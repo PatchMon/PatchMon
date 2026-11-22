@@ -13,6 +13,7 @@ const access = vi.hoisted(() => ({
 	dashboard: true,
 	hosts: true,
 	reports: true,
+	calendar: true,
 }));
 
 vi.mock("../../contexts/AuthContext", () => ({
@@ -20,6 +21,8 @@ vi.mock("../../contexts/AuthContext", () => ({
 		canViewDashboard: () => access.dashboard,
 		canViewHosts: () => access.hosts,
 		canViewReports: () => access.reports,
+		canViewCalendar: () => access.calendar,
+		canSubscribeCalendar: () => access.calendar,
 		hasModule: () => true,
 	}),
 }));
@@ -155,15 +158,14 @@ describe("Calendar tab", () => {
 		expect(labels).toEqual(["Calendar"]);
 	});
 
-	it("needs hosts, reports or dashboard access", () => {
-		const auth = (hosts, reports, dashboard) => ({
-			canViewHosts: () => hosts,
-			canViewReports: () => reports,
-			canViewDashboard: () => dashboard,
+	it("needs can_view_calendar, whatever else the role holds", () => {
+		const auth = (calendar) => ({
+			canViewHosts: () => true,
+			canViewReports: () => true,
+			canViewDashboard: () => true,
+			canViewCalendar: () => calendar,
 		});
-		expect(canSeeCalendar(auth(true, false, false))).toBe(true);
-		expect(canSeeCalendar(auth(false, true, false))).toBe(true);
-		expect(canSeeCalendar(auth(false, false, true))).toBe(true);
-		expect(canSeeCalendar(auth(false, false, false))).toBe(false);
+		expect(canSeeCalendar(auth(true))).toBe(true);
+		expect(canSeeCalendar(auth(false))).toBe(false);
 	});
 });

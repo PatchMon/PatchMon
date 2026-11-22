@@ -41,9 +41,9 @@ func newCalendarFixture(t *testing.T) *calendarFixture {
 	perms := store.NewPermissionsStore(p)
 	ctx := context.Background()
 	for _, rp := range []*models.RolePermission{
-		{ID: "r-cal-viewer", Role: "cal_viewer", CanViewHosts: true},
+		{ID: "r-cal-viewer", Role: "cal_viewer", CanViewHosts: true, CanViewCalendar: true, CanSubscribeCalendar: true},
 		{ID: "r-cal-none", Role: "cal_none"},
-		{ID: "r-cal-admin", Role: "cal_admin", CanViewHosts: true, CanManageUsers: true},
+		{ID: "r-cal-admin", Role: "cal_admin", CanViewHosts: true, CanManageUsers: true, CanViewCalendar: true, CanSubscribeCalendar: true},
 	} {
 		if err := perms.UpsertRole(ctx, rp); err != nil {
 			t.Fatal(err)
@@ -281,7 +281,7 @@ func TestCalendarSourcesAllKindsExecute(t *testing.T) {
 	f.exec(`INSERT INTO alerts (id, type, severity, title, message, updated_at) VALUES ('al-cal', 'host_down', 'critical', 'Host ` + calendarNastyHost + ` down', 'm', NOW())`)
 	f.exec(`INSERT INTO scheduled_reports (id, name, cron_expr, next_run_at) VALUES ('rep-cal', 'Weekly', '0 8 * * *', NOW() + interval '1 day')`)
 	f.exec(`UPDATE settings SET alerts_enabled = true`)
-	f.exec(`INSERT INTO role_permissions (id, role, can_view_hosts, can_view_reports, can_view_dashboard, can_manage_notifications, updated_at) VALUES ('r-all', 'cal_all', true, true, true, true, NOW())`)
+	f.exec(`INSERT INTO role_permissions (id, role, can_view_hosts, can_view_reports, can_view_dashboard, can_manage_notifications, can_view_calendar, can_subscribe_calendar, updated_at) VALUES ('r-all', 'cal_all', true, true, true, true, true, true, NOW())`)
 	from := time.Now().UTC().Add(-48 * time.Hour).Format(time.RFC3339)
 	to := time.Now().UTC().Add(72 * time.Hour).Format(time.RFC3339)
 	code, out := f.as("u-owner", "cal_all", f.h.Events, http.MethodGet,
@@ -337,7 +337,7 @@ func TestCalendarFeedCapHoldsUnderParallelCreates(t *testing.T) {
 func TestCalendarEventsHideHostRefsWithoutViewHosts(t *testing.T) {
 	f := newCalendarFixture(t)
 	if err := store.NewPermissionsStore(&hostctx.DBResolver{Default: f.d}).UpsertRole(context.Background(),
-		&models.RolePermission{ID: "r-dash", Role: "cal_dash", CanViewDashboard: true}); err != nil {
+		&models.RolePermission{ID: "r-dash", Role: "cal_dash", CanViewDashboard: true, CanViewCalendar: true}); err != nil {
 		t.Fatal(err)
 	}
 	from := time.Now().UTC().Add(-24 * time.Hour).Format(time.RFC3339)
@@ -544,5 +544,48 @@ func TestCalendarDeadlineAnswersBusy(t *testing.T) {
 	f.h.Events(rec, httptest.NewRequest(http.MethodGet, "/calendar/events?from="+from+"&to="+to, nil).WithContext(ctx))
 	if rec.Code != http.StatusTooManyRequests || !strings.Contains(rec.Body.String(), "calendar_busy") {
 		t.Fatalf("events past their deadline = %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestCalendarPermissionsGateViewAndSubscribe(t *testing.T) {
+	f := newCalendarFixture(t)
+	perms := store.NewPermissionsStore(&hostctx.DBResolver{Default: f.d})
+	_, path := f.create(`{"name":"Ops"}`)
+	if code, _, _ := f.fetch(path); code != http.StatusOK {
+		t.Fatalf("feed with both permissions = %d", code)
+	}
+	ctx := context.Background()
+	set := func(view, subscribe bool) {
+		t.Helper()
+		if err := perms.UpsertRole(ctx, &models.RolePermission{ID: "r-cal-viewer", Role: "cal_viewer", CanViewHosts: true,
+			CanViewCalendar: view, CanSubscribeCalendar: subscribe}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	set(true, false)
+	if code, _, _ := f.fetch(path); code != http.StatusNotFound {
+		t.Fatalf("feed after can_subscribe_calendar was revoked = %d, want 404", code)
+	}
+	if code, out := f.as("u-owner", "cal_viewer", f.h.CreateFeed, http.MethodPost, "/", `{"name":"Other"}`); code != http.StatusForbidden {
+		t.Fatalf("create without can_subscribe_calendar = %d %s", code, out)
+	}
+	from := time.Now().UTC().Add(-24 * time.Hour).Format(time.RFC3339)
+	to := time.Now().UTC().Add(time.Hour).Format(time.RFC3339)
+	if code, out := f.as("u-owner", "cal_viewer", f.h.Events, http.MethodGet, "/calendar/events?from="+from+"&to="+to, ""); code != http.StatusOK {
+		t.Fatalf("events with can_view_calendar = %d %s", code, out)
+	}
+	if code, _ := f.as("u-owner", "cal_viewer", f.h.ListFeeds, http.MethodGet, "/", ""); code != http.StatusOK {
+		t.Fatalf("own feeds stay listable without can_subscribe_calendar = %d", code)
+	}
+	set(false, true)
+	if code, _, _ := f.fetch(path); code != http.StatusNotFound {
+		t.Fatalf("feed after can_view_calendar was revoked = %d, want 404", code)
+	}
+	if code, _ := f.as("u-owner", "cal_viewer", f.h.Events, http.MethodGet, "/calendar/events?from="+from+"&to="+to, ""); code != http.StatusForbidden {
+		t.Fatalf("events without can_view_calendar = %d", code)
+	}
+	set(true, true)
+	if code, _, _ := f.fetch(path); code != http.StatusOK {
+		t.Fatalf("feed after both permissions were restored = %d", code)
 	}
 }

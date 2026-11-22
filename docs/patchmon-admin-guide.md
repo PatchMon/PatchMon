@@ -233,7 +233,7 @@ Users also get a one-click button to create an auto-enrolment-style API token sc
 
 The Roles editor is where custom roles are authored. A role is a named bundle of permission flags:
 
-- `can_view_dashboard`, `can_view_hosts`, `can_view_users`, `can_view_packages`, `can_view_reports`, `can_view_notification_logs`
+- `can_view_dashboard`, `can_view_hosts`, `can_view_users`, `can_view_packages`, `can_view_reports`, `can_view_notification_logs`, `can_view_calendar`, `can_subscribe_calendar`
 - `can_manage_hosts`, `can_manage_users`, `can_manage_settings`, `can_manage_alerts`, `can_manage_notifications`, `can_manage_compliance`, `can_manage_patching`, `can_reboot_hosts`, `can_manage_policies`, `can_manage_approval_rules`, `can_manage_automation`, `can_manage_docker`, `can_manage_license`
 - `can_use_remote_access` (SSH terminal)
 
@@ -5318,6 +5318,8 @@ Read-only access to dashboards, hosts, packages, reports, and logs.
 | `can_view_hosts` | View Hosts | See the host list, host detail pages, and connection status |
 | `can_view_packages` | View Packages | See the package inventory across all hosts |
 | `can_view_reports` | View Reports | See compliance scan results and alert reports |
+| `can_view_calendar` | View Calendar | Open the calendar. Each type of event on it still needs its own view permission. On upgrade, granted to every role that had `can_view_hosts`, `can_view_reports` or `can_view_dashboard`. See [Calendar and Subscriptions](#calendar) |
+| `can_subscribe_calendar` | Subscribe to Calendar | Create, rename and regenerate calendar subscription feeds. Needs `can_view_calendar` as well. Granted on upgrade to the same roles as `can_view_calendar` |
 | `can_view_notification_logs` | View Notification Logs | See notification delivery history and status |
 
 #### Host & Infrastructure (Medium risk)
@@ -6067,7 +6069,7 @@ For a client added from a metadata document, PatchMon fetches the document again
 
 ### Opening the calendar
 
-Click the calendar icon at the end of the **Dashboard** tabs in the top bar, or go to `/calendar`. You need at least one of `can_view_hosts`, `can_view_reports` or `can_view_dashboard`. On the calendar page the same tabs stay in the top bar, so you can go straight back to any Dashboard tab.
+Click the calendar icon at the end of the **Dashboard** tabs in the top bar, or go to `/calendar`. You need `can_view_calendar`. On the calendar page the same tabs stay in the top bar, so you can go straight back to any Dashboard tab.
 
 The calendar shows what is planned and what has happened:
 
@@ -6110,7 +6112,7 @@ On an event, choose **Hide this policy**, **Hide this kind** (every event of tha
 
 ### Subscribing from Google, Outlook or Apple
 
-Click **Subscribe** in the top bar. A feed is a saved filter that your calendar app fetches by URL; you can create several (for example "Production patch windows" and "My approvals").
+Click **Subscribe** in the top bar. You need `can_subscribe_calendar` as well as `can_view_calendar`; without it the button is not shown. A feed is a saved filter that your calendar app fetches by URL; you can create several (for example "Production patch windows" and "My approvals").
 
 1. Click **New feed** and give it a name.
 2. Choose the event types, host groups and policies. They start from what the calendar page is showing (so server jobs and alerts are left out unless you have turned them on), including your hidden items, which are left out of the feed. Leaving host groups or policies empty includes all of them.
@@ -6123,7 +6125,7 @@ Then add it to your calendar app:
 - **Outlook or Microsoft 365**: **Add calendar**, then **Subscribe from web**, and paste the URL.
 - **Apple Calendar**: **File**, then **New Calendar Subscription**, and paste the URL.
 
-Your calendar app decides how often it fetches the feed, not PatchMon, and it can lag behind by several hours. When nothing in a feed has changed since the app last fetched it, PatchMon tells the app so instead of sending the whole feed again. A feed follows your account: if your account is disabled, or your role loses access to a type of event, the feed stops showing it on the next fetch.
+Your calendar app decides how often it fetches the feed, not PatchMon, and it can lag behind by several hours. When nothing in a feed has changed since the app last fetched it, PatchMon tells the app so instead of sending the whole feed again. A feed follows your account: if your account is disabled, or your role loses `can_view_calendar` or `can_subscribe_calendar`, the feed stops working on the next fetch, and if your role loses access to a type of event, the feed stops showing it.
 
 ### Managing feeds
 
@@ -6132,6 +6134,8 @@ The **Subscribe** window lists your feeds with when they were created, when a ca
 - Click a feed's name to rename it.
 - **Regenerate URL** creates a new URL and asks you to confirm first. The old URL stops working straight away, so update every calendar that uses it. Use this if a URL may have leaked.
 - **Delete** removes the feed. Calendars subscribed to it stop updating.
+
+Listing and deleting your own feeds needs only a signed-in account, so a feed can always be removed by its owner, even after the calendar permissions are taken away. Renaming and regenerating need both calendar permissions.
 
 Users with `can_manage_users` also get an **All feeds** view listing everyone's feeds with their owner, and can delete any of them.
 

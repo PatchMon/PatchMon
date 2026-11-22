@@ -405,6 +405,7 @@ const CalendarPage = ({ prefs }) => {
 };
 
 const CalendarHeader = ({ onRefresh, isRefreshing, onSubscribe }) => {
+	const { canSubscribeCalendar } = useAuth();
 	const { stripTabs } = useDashboardStripTabs();
 	return (
 		<PageHeader
@@ -422,15 +423,17 @@ const CalendarHeader = ({ onRefresh, isRefreshing, onSubscribe }) => {
 						disabled={isRefreshing}
 						spinning={isRefreshing}
 					/>
-					<button
-						type="button"
-						onClick={onSubscribe}
-						className="btn-outline flex items-center gap-2 h-[38px] min-h-[44px] md:min-h-0"
-					>
-						<CalendarPlus className="h-4 w-4" />
-						<span className="hidden sm:inline">Subscribe</span>
-						<span className="sr-only sm:hidden">Subscribe</span>
-					</button>
+					{canSubscribeCalendar() && (
+						<button
+							type="button"
+							onClick={onSubscribe}
+							className="btn-outline flex items-center gap-2 h-[38px] min-h-[44px] md:min-h-0"
+						>
+							<CalendarPlus className="h-4 w-4" />
+							<span className="hidden sm:inline">Subscribe</span>
+							<span className="sr-only sm:hidden">Subscribe</span>
+						</button>
+					)}
 				</>
 			}
 		/>

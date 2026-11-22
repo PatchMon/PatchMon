@@ -37,6 +37,8 @@ func dbRolePermissionToModel(r db.RolePermission) models.RolePermission {
 		CanRebootHosts:          r.CanRebootHosts,
 		CanManagePolicies:       r.CanManagePolicies,
 		CanManageApprovalRules:  r.CanManageApprovalRules,
+		CanViewCalendar:         r.CanViewCalendar,
+		CanSubscribeCalendar:    r.CanSubscribeCalendar,
 		CreatedAt:               pgTime(r.CreatedAt),
 		UpdatedAt:               pgTime(r.UpdatedAt),
 	}

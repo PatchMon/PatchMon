@@ -98,6 +98,10 @@ func hasPermission(p *models.RolePermission, perm string) bool {
 		return p.CanManagePolicies
 	case "can_manage_approval_rules":
 		return p.CanManageApprovalRules
+	case "can_view_calendar":
+		return p.CanViewCalendar
+	case "can_subscribe_calendar":
+		return p.CanSubscribeCalendar
 	default:
 		return false
 	}

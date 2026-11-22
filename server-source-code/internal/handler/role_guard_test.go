@@ -17,7 +17,7 @@ import (
 	"github.com/go-chi/chi/v5"
 )
 
-const allPermsJSON = `{"can_view_dashboard":true,"can_view_hosts":true,"can_manage_hosts":true,"can_view_packages":true,"can_manage_packages":true,"can_view_users":true,"can_manage_users":true,"can_manage_superusers":true,"can_view_reports":true,"can_export_data":true,"can_manage_settings":true,"can_manage_notifications":true,"can_view_notification_logs":true,"can_manage_patching":true,"can_manage_compliance":true,"can_manage_docker":true,"can_manage_alerts":true,"can_manage_automation":true,"can_use_remote_access":true,"can_manage_billing":true,"can_manage_license":true,"can_reboot_hosts":true,"can_manage_policies":true,"can_manage_approval_rules":true}`
+const allPermsJSON = `{"can_view_dashboard":true,"can_view_hosts":true,"can_manage_hosts":true,"can_view_packages":true,"can_manage_packages":true,"can_view_users":true,"can_manage_users":true,"can_manage_superusers":true,"can_view_reports":true,"can_export_data":true,"can_manage_settings":true,"can_manage_notifications":true,"can_view_notification_logs":true,"can_manage_patching":true,"can_manage_compliance":true,"can_manage_docker":true,"can_manage_alerts":true,"can_manage_automation":true,"can_use_remote_access":true,"can_manage_billing":true,"can_manage_license":true,"can_reboot_hosts":true,"can_manage_policies":true,"can_manage_approval_rules":true,"can_view_calendar":true,"can_subscribe_calendar":true}`
 
 func TestMissingPermissionsCoversEveryFlag(t *testing.T) {
 	t.Parallel()
@@ -31,8 +31,8 @@ func TestMissingPermissionsCoversEveryFlag(t *testing.T) {
 		}
 	}
 	missing := missingPermissions(&models.RolePermission{}, all)
-	if len(missing) != flags || flags != 24 {
-		t.Fatalf("missing=%d flags=%d, want 24 each: %v", len(missing), flags, missing)
+	if len(missing) != flags || flags != 26 {
+		t.Fatalf("missing=%d flags=%d, want 26 each: %v", len(missing), flags, missing)
 	}
 	for _, m := range missing {
 		if !strings.HasPrefix(m, "can_") {

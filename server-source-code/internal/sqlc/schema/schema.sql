@@ -29,6 +29,8 @@ CREATE TABLE IF NOT EXISTS role_permissions (
     can_reboot_hosts BOOLEAN NOT NULL DEFAULT false,
     can_manage_policies BOOLEAN NOT NULL DEFAULT false,
     can_manage_approval_rules BOOLEAN NOT NULL DEFAULT false,
+    can_view_calendar BOOLEAN NOT NULL DEFAULT false,
+    can_subscribe_calendar BOOLEAN NOT NULL DEFAULT false,
     created_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP(3) NOT NULL
 );

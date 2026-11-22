@@ -158,13 +158,7 @@ function AppRoutes() {
 					<Route
 						path="/calendar"
 						element={
-							<ProtectedRoute
-								requireAnyPermissions={[
-									"can_view_hosts",
-									"can_view_reports",
-									"can_view_dashboard",
-								]}
-							>
+							<ProtectedRoute requirePermission="can_view_calendar">
 								<Calendar />
 							</ProtectedRoute>
 						}

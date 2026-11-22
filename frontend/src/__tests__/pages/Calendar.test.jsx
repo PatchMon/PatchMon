@@ -18,7 +18,13 @@ import {
 } from "../../utils/routePrefetch";
 
 const state = vi.hoisted(() => ({
-	perms: { dashboard: true, hosts: true, reports: true, users: false },
+	perms: {
+		dashboard: true,
+		hosts: true,
+		reports: true,
+		users: false,
+		subscribe: true,
+	},
 	prefs: { ui_preferences: {} },
 	response: { events: [], kinds_available: [], truncated: false },
 }));
@@ -33,6 +39,8 @@ vi.mock("../../contexts/AuthContext", () => ({
 		canViewDashboard: () => state.perms.dashboard,
 		canViewHosts: () => state.perms.hosts,
 		canViewReports: () => state.perms.reports,
+		canViewCalendar: () => true,
+		canSubscribeCalendar: () => state.perms.subscribe,
 		canManageUsers: () => state.perms.users,
 		hasModule: () => true,
 	}),
@@ -164,7 +172,13 @@ const lastParams = () => api.events.mock.calls.at(-1)[0];
 
 describe("Calendar page", () => {
 	beforeEach(() => {
-		state.perms = { dashboard: true, hosts: true, reports: true, users: false };
+		state.perms = {
+			dashboard: true,
+			hosts: true,
+			reports: true,
+			users: false,
+			subscribe: true,
+		};
 		state.prefs = { ui_preferences: {} };
 		state.response = {
 			events: [EVENT],

@@ -109,6 +109,8 @@ type RolePermission struct {
 	CanRebootHosts          bool      `db:"can_reboot_hosts"`
 	CanManagePolicies       bool      `db:"can_manage_policies"`
 	CanManageApprovalRules  bool      `db:"can_manage_approval_rules"`
+	CanViewCalendar         bool      `db:"can_view_calendar"`
+	CanSubscribeCalendar    bool      `db:"can_subscribe_calendar"`
 	CreatedAt               time.Time `db:"created_at"`
 	UpdatedAt               time.Time `db:"updated_at"`
 }

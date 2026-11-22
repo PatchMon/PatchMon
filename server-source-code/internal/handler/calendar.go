@@ -421,7 +421,7 @@ func (h *CalendarHandler) feedsEnabled(w http.ResponseWriter, r *http.Request) (
 
 func (h *CalendarHandler) CreateFeed(w http.ResponseWriter, r *http.Request) {
 	v, ok := h.sessionViewer(r)
-	if !ok || !calendar.CanSeeCalendar(v.Perms) {
+	if !ok || !calendar.CanSubscribe(v.Perms) {
 		Error(w, http.StatusForbidden, "Insufficient permissions")
 		return
 	}
@@ -494,6 +494,10 @@ func (h *CalendarHandler) UpdateFeed(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusUnauthorized, "Unauthorized")
 		return
 	}
+	if !calendar.CanSubscribe(v.Perms) {
+		Error(w, http.StatusForbidden, "Insufficient permissions")
+		return
+	}
 	s, ok := h.feedsEnabled(w, r)
 	if !ok {
 		return
@@ -563,6 +567,10 @@ func (h *CalendarHandler) RegenerateFeed(w http.ResponseWriter, r *http.Request)
 	v, ok := h.sessionViewer(r)
 	if !ok {
 		Error(w, http.StatusUnauthorized, "Unauthorized")
+		return
+	}
+	if !calendar.CanSubscribe(v.Perms) {
+		Error(w, http.StatusForbidden, "Insufficient permissions")
 		return
 	}
 	if _, ok := h.feedsEnabled(w, r); !ok {
@@ -666,7 +674,7 @@ func (h *CalendarHandler) feedViewer(ctx context.Context, feedID, secret string)
 		return nil, nil, calendar.Viewer{}, false
 	}
 	p, err := h.permissions.GetByRole(ctx, u.Role)
-	if err != nil || p == nil || !calendar.CanSeeCalendar(p) {
+	if err != nil || p == nil || !calendar.CanSubscribe(p) {
 		return nil, nil, calendar.Viewer{}, false
 	}
 	return feed, s, calendar.Viewer{UserID: u.ID, Perms: p}, true

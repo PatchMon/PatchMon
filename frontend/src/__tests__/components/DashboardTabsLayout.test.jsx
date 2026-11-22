@@ -13,6 +13,8 @@ vi.mock("../../contexts/AuthContext", () => ({
 		canViewDashboard: () => true,
 		canViewHosts: () => true,
 		canViewReports: () => true,
+		canViewCalendar: () => true,
+		canSubscribeCalendar: () => true,
 		hasModule: () => true,
 	}),
 }));

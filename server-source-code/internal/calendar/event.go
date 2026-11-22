@@ -124,5 +124,9 @@ func kindAllowed(k Kind, p *models.RolePermission, env Env) bool {
 }
 
 func CanSeeCalendar(p *models.RolePermission) bool {
-	return p != nil && (p.CanViewHosts || p.CanViewReports || p.CanViewDashboard)
+	return p != nil && p.CanViewCalendar
+}
+
+func CanSubscribe(p *models.RolePermission) bool {
+	return CanSeeCalendar(p) && p.CanSubscribeCalendar
 }

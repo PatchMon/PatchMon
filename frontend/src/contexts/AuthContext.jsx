@@ -745,6 +745,9 @@ export const AuthProvider = ({ children }) => {
 	const canManagePolicies = () => hasPermission("can_manage_policies");
 	const canManageApprovalRules = () =>
 		hasPermission("can_manage_approval_rules");
+	const canViewCalendar = () => hasPermission("can_view_calendar");
+	const canSubscribeCalendar = () =>
+		canViewCalendar() && hasPermission("can_subscribe_calendar");
 	const canManageCompliance = () => hasPermission("can_manage_compliance");
 	const canManageDocker = () => hasPermission("can_manage_docker");
 	const canManageAlerts = () => hasPermission("can_manage_alerts");
@@ -972,6 +975,8 @@ export const AuthProvider = ({ children }) => {
 		canRebootHosts,
 		canManagePolicies,
 		canManageApprovalRules,
+		canViewCalendar,
+		canSubscribeCalendar,
 		canManageCompliance,
 		canManageDocker,
 		canManageAlerts,

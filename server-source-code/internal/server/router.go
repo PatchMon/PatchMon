@@ -696,11 +696,11 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 			r.With(middleware.RequirePermission("can_view_users", permissionsStore)).Get("/dashboard/recent-users", dashboardHandler.RecentUsers)
 			r.With(middleware.RequirePermission("can_view_hosts", permissionsStore)).Get("/dashboard/recent-collection", dashboardHandler.RecentCollection)
 
-			viewCalendar := middleware.RequireAnyPermission(permissionsStore, "can_view_hosts", "can_view_reports", "can_view_dashboard")
+			viewCalendar := middleware.RequirePermission("can_view_calendar", permissionsStore)
 			r.With(viewCalendar, middleware.RateLimitPerUser(redisResolver, "calendar-events", 120, time.Minute)).Get("/calendar/events", calendarHandler.Events)
 			r.Get("/calendar/feeds", calendarHandler.ListFeeds)
 			r.With(middleware.RequirePermission("can_manage_users", permissionsStore)).Get("/calendar/feeds/all", calendarHandler.ListAllFeeds)
-			r.With(viewCalendar, middleware.RateLimitPerUser(redisResolver, "calendar-feed-create", 30, time.Hour)).Post("/calendar/feeds", calendarHandler.CreateFeed)
+			r.With(middleware.RateLimitPerUser(redisResolver, "calendar-feed-create", 30, time.Hour)).Post("/calendar/feeds", calendarHandler.CreateFeed)
 			r.Patch("/calendar/feeds/{id}", calendarHandler.UpdateFeed)
 			r.With(middleware.RateLimitPerUser(redisResolver, "calendar-feed-regenerate", 30, time.Hour)).Post("/calendar/feeds/{id}/regenerate", calendarHandler.RegenerateFeed)
 			r.Delete("/calendar/feeds/{id}", calendarHandler.DeleteFeed)

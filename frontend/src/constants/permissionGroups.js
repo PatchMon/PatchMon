@@ -3,6 +3,8 @@ import {
 	BellRing,
 	Bot,
 	Boxes,
+	CalendarDays,
+	CalendarPlus,
 	Container,
 	Crown,
 	Download,
@@ -65,6 +67,20 @@ export const PERMISSION_GROUPS = [
 				label: "View Reports",
 				description: "View compliance scans and alert reports",
 				icon: FileBarChart,
+			},
+			{
+				key: "can_view_calendar",
+				label: "View Calendar",
+				description:
+					"Open the calendar. Each kind of event still needs its own view permission",
+				icon: CalendarDays,
+			},
+			{
+				key: "can_subscribe_calendar",
+				label: "Subscribe to Calendar",
+				description:
+					"Create calendar subscriptions that copy events to an outside calendar app. Needs View Calendar",
+				icon: CalendarPlus,
 			},
 			{
 				key: "can_view_notification_logs",

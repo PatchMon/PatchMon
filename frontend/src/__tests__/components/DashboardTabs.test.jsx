@@ -25,6 +25,8 @@ vi.mock("../../contexts/AuthContext", () => ({
 		canViewDashboard: () => access.dashboard,
 		canViewHosts: () => access.hosts,
 		canViewReports: () => access.reports,
+		canViewCalendar: () => true,
+		canSubscribeCalendar: () => true,
 		hasModule: () => access.pmvas,
 	}),
 }));

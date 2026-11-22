@@ -25,11 +25,7 @@ const CALENDAR_TAB = {
 	iconOnly: true,
 };
 
-export const canSeeCalendar = ({
-	canViewHosts,
-	canViewReports,
-	canViewDashboard,
-}) => canViewHosts() || canViewReports() || canViewDashboard();
+export const canSeeCalendar = ({ canViewCalendar }) => canViewCalendar();
 
 export const useDashboardTabs = () => {
 	const auth = useAuth();
