@@ -97,7 +97,7 @@ func TestValidationRunIndexBuildsWithoutBlockingWrites(t *testing.T) {
 	}
 	runMigrations(t, dbURL)
 	if exists, valid := indexState(t, conn); !exists || !valid {
-		t.Fatalf("index after re-running 000098 and 000099: exists %v, valid %v", exists, valid)
+		t.Fatalf("index after re-running 000098 and 000100: exists %v, valid %v", exists, valid)
 	}
 }
 

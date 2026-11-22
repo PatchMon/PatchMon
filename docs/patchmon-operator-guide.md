@@ -7288,7 +7288,7 @@ Then, whatever the check returned:
 UPDATE schema_migrations SET version = 97, dirty = false;
 ```
 
-and restart PatchMon. If you skip the drop when the index is invalid, migration `000099` notices it and rebuilds it, but that rebuild locks `patch_runs` until it finishes.
+and restart PatchMon. If you skip the drop when the index is invalid, migration `000100` notices it and rebuilds it, but that rebuild locks `patch_runs` until it finishes.
 
 #### Fix: Stuck on Dirty 42 After Upgrading to v2.1.0
 
