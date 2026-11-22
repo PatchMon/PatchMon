@@ -138,7 +138,12 @@ describe("buildSettingsNavigation", () => {
 					flags({ canManageSettings: true, mcpConfigured: true }),
 				),
 			).Integrations,
-		).toEqual(["API integrations", "AI Terminal", "AI assistants (MCP)"]);
+		).toEqual([
+			"API integrations",
+			"AI Terminal",
+			"Calendar feeds",
+			"AI assistants (MCP)",
+		]);
 	});
 });
 
