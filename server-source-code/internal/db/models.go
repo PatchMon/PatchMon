@@ -109,6 +109,7 @@ type CalendarBuildState struct {
 	WindowsCapped    bool             `json:"windows_capped"`
 	BudgetAt         pgtype.Timestamp `json:"budget_at"`
 	BudgetTokens     int64            `json:"budget_tokens"`
+	TzExemptAt       pgtype.Timestamp `json:"tz_exempt_at"`
 	Version          int64            `json:"version"`
 	LastFullBuildAt  pgtype.Timestamp `json:"last_full_build_at"`
 	UpdatedAt        pgtype.Timestamp `json:"updated_at"`

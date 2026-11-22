@@ -387,7 +387,7 @@ func fullPermissions() map[string]bool {
 		"can_reboot_hosts":          true,
 		"can_manage_policies":       true,
 		"can_manage_approval_rules": true,
-		"can_view_calendar":         true,
-		"can_subscribe_calendar":    true,
+		"can_view_calendar":         false,
+		"can_subscribe_calendar":    false,
 	}
 }

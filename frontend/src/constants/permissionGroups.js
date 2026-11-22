@@ -72,15 +72,8 @@ export const PERMISSION_GROUPS = [
 				key: "can_view_calendar",
 				label: "View Calendar",
 				description:
-					"Open the calendar. Each kind of event still needs its own view permission",
+					"Open the calendar. Each type of event still needs its own view permission",
 				icon: CalendarDays,
-			},
-			{
-				key: "can_subscribe_calendar",
-				label: "Subscribe to Calendar",
-				description:
-					"Create calendar subscriptions that copy events to an outside calendar app. Needs View Calendar",
-				icon: CalendarPlus,
 			},
 			{
 				key: "can_view_notification_logs",
@@ -93,7 +86,8 @@ export const PERMISSION_GROUPS = [
 	{
 		id: "infrastructure",
 		name: "Host & Infrastructure",
-		description: "Create, modify, and delete hosts, packages, and containers",
+		description:
+			"Create, modify, and delete hosts, packages, and containers, and copy calendar events to outside calendar apps",
 		riskLevel: RISK_LEVELS.MEDIUM,
 		icon: PencilRuler,
 		permissions: [
@@ -115,6 +109,13 @@ export const PERMISSION_GROUPS = [
 				label: "Manage Docker",
 				description: "Delete Docker containers, images, volumes, and networks",
 				icon: Container,
+			},
+			{
+				key: "can_subscribe_calendar",
+				label: "Subscribe to Calendar",
+				description:
+					"Create calendar subscriptions that copy events to an outside calendar app. Needs View Calendar",
+				icon: CalendarPlus,
 			},
 		],
 	},

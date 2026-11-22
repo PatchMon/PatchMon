@@ -53,6 +53,11 @@ func rateLimitHit(ctx context.Context, client redis.Scripter, key string, window
 	return res[0], time.Duration(res[1]) * time.Millisecond, nil
 }
 
+func RateLimitHit(ctx context.Context, client redis.Scripter, key string, window time.Duration) (int64, error) {
+	n, _, err := rateLimitHit(ctx, client, key, int(window/time.Millisecond))
+	return n, err
+}
+
 // RateLimitType identifies which rate limit config to use.
 type RateLimitType int
 

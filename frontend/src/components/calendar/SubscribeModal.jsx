@@ -687,7 +687,7 @@ const MyFeeds = ({
 	);
 };
 
-const AllFeeds = () => {
+export const AllFeeds = () => {
 	const confirm = useConfirm();
 	const feeds = useQuery(calendarAllFeedsQuery);
 	const { remove } = useOptimisticFeedMutations(calendarKeys.allFeeds);

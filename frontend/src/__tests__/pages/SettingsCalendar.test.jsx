@@ -1,13 +1,40 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { ConfirmProvider } from "../../contexts/ConfirmContext";
 import { ToastProvider } from "../../contexts/ToastContext";
 import SettingsCalendar, {
 	calendarSettingsFrom,
 } from "../../pages/settings/SettingsCalendar";
 
-const state = vi.hoisted(() => ({ settings: {} }));
+const state = vi.hoisted(() => ({
+	settings: {},
+	perms: { settings: true, users: false },
+	feeds: [],
+}));
 const api = vi.hoisted(() => ({ update: vi.fn() }));
+
+vi.mock("../../contexts/AuthContext", () => ({
+	useAuth: () => ({
+		canManageSettings: () => state.perms.settings,
+		canManageUsers: () => state.perms.users,
+	}),
+}));
+vi.mock("../../contexts/ThemeContext", () => ({
+	useTheme: () => ({ isDark: false, isGlass: false }),
+	useThemeOptional: () => null,
+}));
+vi.mock("../../utils/calendarApi", async (importOriginal) => {
+	const actual = await importOriginal();
+	return {
+		...actual,
+		calendarAPI: {
+			...actual.calendarAPI,
+			allFeeds: () => Promise.resolve(state.feeds),
+		},
+	};
+});
 
 vi.mock("../../utils/api", async (importOriginal) => {
 	const actual = await importOriginal();
@@ -28,14 +55,20 @@ const renderPage = () =>
 				new QueryClient({ defaultOptions: { queries: { retry: false } } })
 			}
 		>
-			<ToastProvider>
-				<SettingsCalendar />
-			</ToastProvider>
+			<MemoryRouter>
+				<ToastProvider>
+					<ConfirmProvider>
+						<SettingsCalendar />
+					</ConfirmProvider>
+				</ToastProvider>
+			</MemoryRouter>
 		</QueryClientProvider>,
 	);
 
 describe("Calendar feed settings", () => {
 	beforeEach(() => {
+		state.perms = { settings: true, users: false };
+		state.feeds = [];
 		state.settings = {
 			calendar_feeds_enabled: true,
 			calendar_feed_max_detail: "minimal",
@@ -112,5 +145,25 @@ describe("Calendar feed settings", () => {
 		expect(
 			await screen.findByText("Failed to save calendar settings"),
 		).toBeInTheDocument();
+	});
+
+	it("shows everyone's feeds, and no settings, to can_manage_users alone", async () => {
+		state.perms = { settings: false, users: true };
+		state.feeds = [
+			{
+				id: "f1",
+				name: "Ops windows",
+				username: "alice",
+				filter: {},
+				detail_level: "minimal",
+				created_at: "2026-11-01T10:00:00Z",
+				fetch_count: 0,
+			},
+		];
+		renderPage();
+		expect(await screen.findByText("Ops windows")).toBeInTheDocument();
+		expect(
+			screen.queryByRole("switch", { name: "Allow calendar subscriptions" }),
+		).not.toBeInTheDocument();
 	});
 });

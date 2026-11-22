@@ -370,6 +370,7 @@ function AppRoutes() {
 							<ProtectedRoute
 								requireAnyPermissions={[
 									"can_view_users",
+									"can_manage_users",
 									"can_manage_notifications",
 									"can_view_notification_logs",
 									"can_manage_settings",
@@ -468,7 +469,12 @@ function AppRoutes() {
 						<Route
 							path="calendar"
 							element={
-								<ProtectedRoute requirePermission="can_manage_settings">
+								<ProtectedRoute
+									requireAnyPermissions={[
+										"can_manage_settings",
+										"can_manage_users",
+									]}
+								>
 									<SettingsCalendar />
 								</ProtectedRoute>
 							}

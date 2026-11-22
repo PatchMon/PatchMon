@@ -20,6 +20,7 @@ type CalendarBuildState struct {
 	WindowsCapped           bool
 	BudgetAt                time.Time
 	BudgetTokens            int64
+	TZExemptAt              time.Time
 	Version                 int64
 	PendingWindows          bool
 	PendingReports          bool
@@ -80,6 +81,9 @@ func buildState(ctx context.Context, q *db.Queries) (*CalendarBuildState, error)
 	}
 	if r.BudgetAt.Valid {
 		st.BudgetAt = r.BudgetAt.Time.UTC()
+	}
+	if r.TzExemptAt.Valid {
+		st.TZExemptAt = r.TzExemptAt.Time.UTC()
 	}
 	st.BudgetTokens = r.BudgetTokens
 	return st, nil
@@ -255,6 +259,9 @@ func (t *CalendarRebuildTx) SaveState(ctx context.Context, st CalendarBuildState
 		MaxWindowMinutes: int32(st.MaxWindow / time.Minute), OrgTimezone: st.OrgTimezone, WindowsCapped: st.WindowsCapped, LastFullBuildAt: pgtime.From(st.LastFullBuildAt)}
 	if !st.BudgetAt.IsZero() {
 		p.BudgetAt = pgtime.From(st.BudgetAt)
+	}
+	if !st.TZExemptAt.IsZero() {
+		p.TzExemptAt = pgtime.From(st.TZExemptAt)
 	}
 	p.BudgetTokens = st.BudgetTokens
 	return t.q.SaveCalendarBuildState(ctx, p)

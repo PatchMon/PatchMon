@@ -43,8 +43,12 @@ WHERE id = @id AND user_id = @user_id;
 -- name: DeleteCalendarFeedOwned :execrows
 DELETE FROM calendar_feeds WHERE id = @id AND user_id = @user_id;
 
--- name: DeleteCalendarFeedAny :one
-DELETE FROM calendar_feeds WHERE id = $1 RETURNING user_id;
+-- name: GetCalendarFeedOwnerRole :one
+SELECT f.user_id, u.role FROM calendar_feeds f JOIN users u ON u.id = f.user_id WHERE f.id = $1;
+
+-- name: DeleteCalendarFeedOfRole :execrows
+DELETE FROM calendar_feeds f USING users u
+WHERE f.id = @id AND f.user_id = @user_id AND u.id = f.user_id AND u.role = @role;
 
 -- name: TouchCalendarFeed :exec
 UPDATE calendar_feeds

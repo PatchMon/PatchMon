@@ -178,12 +178,22 @@ func (s *CalendarStore) DeleteOwnedFeed(ctx context.Context, id, userID string) 
 	return n > 0, err
 }
 
-func (s *CalendarStore) DeleteAnyFeed(ctx context.Context, id string) (string, error) {
-	owner, err := s.q(ctx).DeleteCalendarFeedAny(ctx, id)
+func (s *CalendarStore) DeleteAnyFeed(ctx context.Context, id string, allow func(ownerRole string) bool) (owner string, refused bool, err error) {
+	row, err := s.q(ctx).GetCalendarFeedOwnerRole(ctx, id)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return "", nil
+		return "", false, nil
 	}
-	return owner, err
+	if err != nil {
+		return "", false, err
+	}
+	if !allow(row.Role) {
+		return row.UserID, true, nil
+	}
+	n, err := s.q(ctx).DeleteCalendarFeedOfRole(ctx, db.DeleteCalendarFeedOfRoleParams{ID: id, UserID: row.UserID, Role: row.Role})
+	if err != nil || n == 0 {
+		return "", false, err
+	}
+	return row.UserID, false, nil
 }
 
 func (s *CalendarStore) TouchFeed(ctx context.Context, id string, userAgent *string) error {

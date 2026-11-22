@@ -1,5 +1,5 @@
 -- name: GetCalendarBuildState :one
-SELECT s.built_from, s.built_through, s.max_window_minutes, s.org_timezone, s.windows_capped, s.budget_at, s.budget_tokens, s.version, s.last_full_build_at,
+SELECT s.built_from, s.built_through, s.max_window_minutes, s.org_timezone, s.windows_capped, s.budget_at, s.budget_tokens, s.tz_exempt_at, s.version, s.last_full_build_at,
        EXISTS (SELECT 1 FROM calendar_changes c WHERE c.scope IN ('windows', 'policy'))::BOOLEAN AS pending_windows,
        EXISTS (SELECT 1 FROM calendar_changes c WHERE c.scope = 'report')::BOOLEAN AS pending_reports,
        (SELECT MIN(c.created_at) FROM calendar_changes c)::TIMESTAMP AS oldest_pending
@@ -16,11 +16,11 @@ SELECT scope, source_id FROM calendar_changes GROUP BY scope, source_id ORDER BY
 DELETE FROM calendar_changes;
 
 -- name: SaveCalendarBuildState :exec
-INSERT INTO calendar_build_state (id, built_from, built_through, max_window_minutes, org_timezone, windows_capped, budget_at, budget_tokens, version, last_full_build_at, updated_at)
-VALUES (true, @built_from, @built_through, @max_window_minutes, @org_timezone, @windows_capped, sqlc.narg(budget_at), @budget_tokens, 1, @last_full_build_at, CURRENT_TIMESTAMP)
+INSERT INTO calendar_build_state (id, built_from, built_through, max_window_minutes, org_timezone, windows_capped, budget_at, budget_tokens, tz_exempt_at, version, last_full_build_at, updated_at)
+VALUES (true, @built_from, @built_through, @max_window_minutes, @org_timezone, @windows_capped, sqlc.narg(budget_at), @budget_tokens, sqlc.narg(tz_exempt_at), 1, @last_full_build_at, CURRENT_TIMESTAMP)
 ON CONFLICT (id) DO UPDATE SET built_from = EXCLUDED.built_from, built_through = EXCLUDED.built_through,
     max_window_minutes = EXCLUDED.max_window_minutes, org_timezone = EXCLUDED.org_timezone, windows_capped = EXCLUDED.windows_capped,
-    budget_at = EXCLUDED.budget_at, budget_tokens = EXCLUDED.budget_tokens,
+    budget_at = EXCLUDED.budget_at, budget_tokens = EXCLUDED.budget_tokens, tz_exempt_at = EXCLUDED.tz_exempt_at,
     version = calendar_build_state.version + 1, last_full_build_at = EXCLUDED.last_full_build_at, updated_at = CURRENT_TIMESTAMP;
 
 -- name: DeleteCalendarWindowOccurrences :exec
@@ -110,7 +110,8 @@ ORDER BY o.starts_at DESC, o.source_id DESC, o.set_id DESC
 LIMIT @max_rows::INT;
 
 -- name: CalendarWindowSets :many
-SELECT s.id, s.host_count,
+SELECT s.id,
+       (SELECT COUNT(*) FROM calendar_window_set_hosts sh JOIN hosts h ON h.id = sh.host_id WHERE sh.set_id = s.id)::INT AS host_count,
        ARRAY(SELECT x FROM unnest(s.host_ids) WITH ORDINALITY AS u(x, n) WHERE EXISTS (SELECT 1 FROM hosts h WHERE h.id = u.x) ORDER BY u.n)::TEXT[] AS host_ids,
        s.group_ids, s.first_host_id, s.timezone, p.name::TEXT AS policy_name
 FROM calendar_window_sets s

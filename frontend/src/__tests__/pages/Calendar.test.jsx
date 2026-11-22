@@ -1,5 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
+	act,
 	fireEvent,
 	render,
 	screen,
@@ -451,5 +452,33 @@ describe("Calendar page", () => {
 		expect(
 			screen.queryByText("The calendar is busy. Try again in a few seconds."),
 		).not.toBeInTheDocument();
+	});
+	it("shows the retrying state on Try again when older events are on screen", async () => {
+		const busy = Object.assign(new Error("busy"), {
+			response: {
+				status: 429,
+				data: { code: "calendar_busy" },
+				headers: { "retry-after": "5" },
+			},
+		});
+		const client = new QueryClient({
+			defaultOptions: {
+				queries: { retry: shouldRetryQuery, retryDelay: () => 30 },
+			},
+		});
+		renderAt("/calendar", client);
+		expect(await screen.findByText("Patch run on web")).toBeInTheDocument();
+		api.events.mockImplementation(() => Promise.reject(busy));
+		await act(() => client.invalidateQueries());
+		expect(
+			await screen.findByText(
+				"The calendar is busy. Try again in a few seconds.",
+			),
+		).toBeInTheDocument();
+		api.events.mockImplementation(() => new Promise(() => {}));
+		fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+		expect(
+			await screen.findByText("Calendar is busy, retrying"),
+		).toBeInTheDocument();
 	});
 });

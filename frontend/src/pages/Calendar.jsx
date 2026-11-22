@@ -314,7 +314,7 @@ const CalendarPage = ({ prefs }) => {
 			</div>
 			{(isCalendarBusy(eventsQuery.failureReason) ||
 				(busyRetry && eventsQuery.isFetching)) &&
-				!eventsQuery.isError && (
+				(eventsQuery.isFetching || !eventsQuery.isError) && (
 					<div
 						role="status"
 						className="bg-warning-50 dark:bg-warning-900/30 border border-warning-200 dark:border-warning-700 rounded-md p-4 flex items-center gap-3"

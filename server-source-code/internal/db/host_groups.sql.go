@@ -45,15 +45,6 @@ func (q *Queries) DeleteHostGroup(ctx context.Context, id string) error {
 	return err
 }
 
-const deleteHostGroupMemberships = `-- name: DeleteHostGroupMemberships :exec
-DELETE FROM host_group_memberships WHERE host_id = $1
-`
-
-func (q *Queries) DeleteHostGroupMemberships(ctx context.Context, hostID string) error {
-	_, err := q.db.Exec(ctx, deleteHostGroupMemberships, hostID)
-	return err
-}
-
 const deleteHostGroupMembershipsExcept = `-- name: DeleteHostGroupMembershipsExcept :exec
 DELETE FROM host_group_memberships WHERE host_id = $1 AND NOT (host_group_id = ANY($2::TEXT[]))
 `

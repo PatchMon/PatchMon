@@ -1068,7 +1068,7 @@ func TestDebtDoesNotKeepDeletedPoliciesInFeeds(t *testing.T) {
 	if st.BudgetTokens < -rebuildBudgetRows {
 		t.Fatalf("one rebuild left %d tokens, more than one bucket of debt", st.BudgetTokens)
 	}
-	f.exec(`DELETE FROM hosts WHERE id = 'h00017'`)
+	f.exec(`DELETE FROM hosts WHERE id IN ('h00017', 'h00018')`)
 	f.exec(`DELETE FROM policies WHERE id = 'pol07'`)
 	if _, err := f.generator(testNow.Add(2*time.Minute)).Rebuild(f.ctx, false); err == nil {
 		t.Fatalf("the deletion must wait for the debt")
@@ -1084,6 +1084,9 @@ func TestDebtDoesNotKeepDeletedPoliciesInFeeds(t *testing.T) {
 		}
 		if slices.Contains(e.Refs.HostIDs, "h00017") {
 			t.Fatalf("a deleted host is still listed in %s", e.Title)
+		}
+		if e.Refs.HostCount == 0 || (len(e.Refs.HostIDs) < 50 && e.Refs.HostCount != len(e.Refs.HostIDs)) {
+			t.Fatalf("host count %d does not match the hosts left in %s", e.Refs.HostCount, e.Title)
 		}
 	}
 }
@@ -1103,6 +1106,19 @@ func TestTimezoneRebuildIsNotCharged(t *testing.T) {
 	stats, err := gen.Rebuild(f.ctx, false)
 	if err != nil || !stats.Full || stats.Sets == 0 {
 		t.Fatalf("an org time zone change must rebuild even in debt: %+v %v", stats, err)
+	}
+	zone := func(name string, at time.Time) *Generator {
+		return NewGenerator(f.store, func(*string) string { return name }, nil).WithClock(func() time.Time { return at })
+	}
+	_, err = zone("Asia/Tokyo", testNow.Add(3*time.Minute)).Rebuild(f.ctx, false)
+	if _, ok := errors.AsType[*RebuildCooldownError](err); !ok {
+		t.Fatalf("a second time zone change within %s must be charged to the budget: %v", timezoneExemptEvery, err)
+	}
+	later := testNow.Add(2*time.Minute + timezoneExemptEvery)
+	f.exec(`UPDATE calendar_build_state SET budget_tokens = $1, budget_at = $2`, -rebuildBudgetRows, later)
+	stats, err = zone("Asia/Tokyo", later).Rebuild(f.ctx, false)
+	if err != nil || !stats.Full {
+		t.Fatalf("a time zone change after the cooldown must rebuild even in debt: %+v %v", stats, err)
 	}
 }
 

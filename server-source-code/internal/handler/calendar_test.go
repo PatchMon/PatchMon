@@ -3,6 +3,7 @@ package handler
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -21,8 +22,10 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtest"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/queue"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
+	"github.com/alicebob/miniredis/v2"
 	"github.com/go-chi/chi/v5"
 	"github.com/hibiken/asynq"
+	goredis "github.com/redis/go-redis/v9"
 )
 
 const calendarNastyHost = `db,01;edge\west`
@@ -171,14 +174,6 @@ func TestCalendarFeedLifecycle(t *testing.T) {
 	expect404("wrong secret", "/api/v1/calendar-feed/"+id+"/"+strings.Repeat("B", 43)+".ics")
 	expect404("garbage id", "/api/v1/calendar-feed/not-a-uuid/"+secret+".ics")
 	expect404("short secret", "/api/v1/calendar-feed/"+id+"/abc.ics")
-
-	f.exec(`UPDATE users SET is_active = false WHERE id = 'u-owner'`)
-	expect404("inactive owner", path)
-	f.exec(`UPDATE users SET is_active = true WHERE id = 'u-owner'`)
-
-	f.exec(`UPDATE users SET role = 'cal_none' WHERE id = 'u-owner'`)
-	expect404("demoted owner", path)
-	f.exec(`UPDATE users SET role = 'cal_viewer' WHERE id = 'u-owner'`)
 
 	f.exec(`UPDATE settings SET calendar_feeds_enabled = false`)
 	expect404("feeds disabled", path)
@@ -585,7 +580,204 @@ func TestCalendarPermissionsGateViewAndSubscribe(t *testing.T) {
 		t.Fatalf("events without can_view_calendar = %d", code)
 	}
 	set(true, true)
-	if code, _, _ := f.fetch(path); code != http.StatusOK {
-		t.Fatalf("feed after both permissions were restored = %d", code)
+	if code, _, _ := f.fetch(path); code != http.StatusNotFound {
+		t.Fatalf("old feed URL after both permissions were restored = %d, want 404", code)
+	}
+}
+
+func TestCalendarRevokingAccessDeletesFeeds(t *testing.T) {
+	viewer := func(view, subscribe bool) *models.RolePermission {
+		return &models.RolePermission{ID: "r-cal-viewer", Role: "cal_viewer", CanViewHosts: true, CanViewCalendar: view, CanSubscribeCalendar: subscribe}
+	}
+	for _, c := range []struct {
+		name            string
+		revoke, restore func(f *calendarFixture, perms *store.PermissionsStore)
+	}{
+		{"role loses can_subscribe_calendar",
+			func(f *calendarFixture, p *store.PermissionsStore) { mustUpsertRole(t, p, viewer(true, false)) },
+			func(f *calendarFixture, p *store.PermissionsStore) { mustUpsertRole(t, p, viewer(true, true)) }},
+		{"role loses can_view_calendar",
+			func(f *calendarFixture, p *store.PermissionsStore) { mustUpsertRole(t, p, viewer(false, true)) },
+			func(f *calendarFixture, p *store.PermissionsStore) { mustUpsertRole(t, p, viewer(true, true)) }},
+		{"user deactivated",
+			func(f *calendarFixture, _ *store.PermissionsStore) {
+				f.exec(`UPDATE users SET is_active = false WHERE id = 'u-owner'`)
+			},
+			func(f *calendarFixture, _ *store.PermissionsStore) {
+				f.exec(`UPDATE users SET is_active = true WHERE id = 'u-owner'`)
+			}},
+		{"user moved to a role without the calendar permissions",
+			func(f *calendarFixture, _ *store.PermissionsStore) {
+				f.exec(`UPDATE users SET role = 'cal_none' WHERE id = 'u-owner'`)
+			},
+			func(f *calendarFixture, _ *store.PermissionsStore) {
+				f.exec(`UPDATE users SET role = 'cal_viewer' WHERE id = 'u-owner'`)
+			}},
+		{"role deleted",
+			func(f *calendarFixture, _ *store.PermissionsStore) {
+				f.exec(`DELETE FROM role_permissions WHERE role = 'cal_viewer'`)
+			},
+			func(f *calendarFixture, p *store.PermissionsStore) { mustUpsertRole(t, p, viewer(true, true)) }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newCalendarFixture(t)
+			perms := store.NewPermissionsStore(&hostctx.DBResolver{Default: f.d})
+			_, path := f.create(`{"name":"Ops"}`)
+			_, otherPath := f.create(`{"name":"Kept"}`)
+			f.exec(`UPDATE calendar_feeds SET user_id = 'u-admin' WHERE name = 'Kept'`)
+			c.revoke(f, perms)
+			if n := f.count(`SELECT COUNT(*) FROM calendar_feeds WHERE user_id = 'u-owner'`); n != 0 {
+				t.Fatalf("feeds left after revocation = %d", n)
+			}
+			c.restore(f, perms)
+			if code, _, _ := f.fetch(path); code != http.StatusNotFound {
+				t.Fatalf("old feed URL after access was restored = %d, want 404", code)
+			}
+			if code, _, _ := f.fetch(otherPath); code != http.StatusOK {
+				t.Fatalf("another user's feed = %d, want 200", code)
+			}
+		})
+	}
+	t.Run("role update that keeps both permissions keeps feeds", func(t *testing.T) {
+		f := newCalendarFixture(t)
+		perms := store.NewPermissionsStore(&hostctx.DBResolver{Default: f.d})
+		_, path := f.create(`{"name":"Ops"}`)
+		keep := viewer(true, true)
+		keep.CanViewReports = true
+		mustUpsertRole(t, perms, keep)
+		f.exec(`UPDATE users SET role = 'cal_admin' WHERE id = 'u-owner'`)
+		if code, _, _ := f.fetch(path); code != http.StatusOK {
+			t.Fatalf("feed after a harmless change = %d, want 200", code)
+		}
+	})
+}
+
+func mustUpsertRole(t *testing.T, p *store.PermissionsStore, rp *models.RolePermission) {
+	t.Helper()
+	if err := p.UpsertRole(context.Background(), rp); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (f *calendarFixture) count(sql string) int {
+	f.t.Helper()
+	var n int
+	if err := f.d.RawQueryRow(context.Background(), sql).Scan(&n); err != nil {
+		f.t.Fatalf("%s: %v", sql, err)
+	}
+	return n
+}
+
+func TestCalendarAdminFeedDeleteNeedsCoveringRole(t *testing.T) {
+	f := newCalendarFixture(t)
+	perms := store.NewPermissionsStore(&hostctx.DBResolver{Default: f.d})
+	mustUpsertRole(t, perms, &models.RolePermission{ID: "r-cal-top", Role: "cal_top", CanViewHosts: true, CanManageUsers: true,
+		CanManageSettings: true, CanViewCalendar: true, CanSubscribeCalendar: true})
+	id, _ := f.create(`{"name":"Ops"}`)
+	f.exec(`UPDATE users SET role = 'cal_top' WHERE id = 'u-owner'`)
+	if code, out := f.as("u-admin", "cal_admin", f.h.DeleteFeed, http.MethodDelete, "/", "", "id", id); code != http.StatusForbidden {
+		t.Fatalf("delete of a higher role's feed = %d %s, want 403", code, out)
+	}
+	if n := f.count(`SELECT COUNT(*) FROM calendar_feeds`); n != 1 {
+		t.Fatalf("feeds after refused delete = %d", n)
+	}
+	f.exec(`UPDATE users SET role = 'cal_viewer' WHERE id = 'u-owner'`)
+	if code, out := f.as("u-admin", "cal_admin", f.h.DeleteFeed, http.MethodDelete, "/", "", "id", id); code != http.StatusNoContent {
+		t.Fatalf("delete of a covered role's feed = %d %s, want 204", code, out)
+	}
+}
+
+func TestAdminWithoutARoleRowIsNotOfferedTheCalendar(t *testing.T) {
+	d := pgtest.OpenEmpty(t)
+	if _, err := d.Exec(context.Background(), `DELETE FROM role_permissions WHERE role IN ('admin', 'superadmin')`); err != nil {
+		t.Fatal(err)
+	}
+	h := NewPermissionsHandler(store.NewPermissionsStore(&hostctx.DBResolver{Default: d}))
+	for _, role := range []string{"admin", "superadmin"} {
+		rec := httptest.NewRecorder()
+		ctx := context.WithValue(hostctx.WithDB(context.Background(), d), middleware.UserRoleKey, role)
+		h.UserPermissions(rec, httptest.NewRequest(http.MethodGet, "/", nil).WithContext(ctx))
+		body := rec.Body.String()
+		if rec.Code != http.StatusOK || !strings.Contains(body, `"can_view_calendar":false`) || !strings.Contains(body, `"can_subscribe_calendar":false`) {
+			t.Errorf("%s: %d %s", role, rec.Code, body)
+		}
+	}
+}
+
+func TestCalendarWriteSlotsAreCappedPerProcessAndContext(t *testing.T) {
+	s := &writeSlots{total: 3, perKey: 2, held: map[string]int{}}
+	a1, ok1 := s.tryAcquire("a")
+	_, ok2 := s.tryAcquire("a")
+	if _, ok := s.tryAcquire("a"); !ok1 || !ok2 || ok {
+		t.Fatalf("one context may hold at most perKey slots")
+	}
+	b1, ok := s.tryAcquire("b")
+	if !ok {
+		t.Fatalf("another context still gets a slot")
+	}
+	if _, ok := s.tryAcquire("c"); ok {
+		t.Fatalf("the process total is a hard cap")
+	}
+	a1()
+	a1()
+	if s.inUse != 2 || s.held["a"] != 1 {
+		t.Fatalf("a release counts once: inUse=%d held=%v", s.inUse, s.held)
+	}
+	b1()
+	if _, ok := s.tryAcquire("c"); !ok || s.held["b"] != 0 {
+		t.Fatalf("released slots are reusable: %v", s.held)
+	}
+}
+
+func TestCalendarWriteSlotsAnswerBusyWhenFull(t *testing.T) {
+	f := newCalendarFixture(t)
+	_, path := f.create(`{"name":"Ops"}`)
+	f.h.writes = &writeSlots{total: 0, perKey: 0, held: map[string]int{}}
+	if code, _, h := f.fetch(path); code != http.StatusServiceUnavailable || h.Get("Retry-After") == "" || h.Get("ETag") != "" {
+		t.Fatalf("feed with no write slot = %d %v", code, h)
+	}
+	from := time.Now().UTC().Add(-24 * time.Hour).Format(time.RFC3339)
+	to := time.Now().UTC().Add(time.Hour).Format(time.RFC3339)
+	if code, out := f.as("u-owner", "cal_viewer", f.h.Events, http.MethodGet, "/calendar/events?from="+from+"&to="+to, ""); code != http.StatusTooManyRequests || !strings.Contains(out, "calendar_busy") {
+		t.Fatalf("events with no write slot = %d %s", code, out)
+	}
+}
+
+func TestCalendarWriteDeadlineFitsMaxEvents(t *testing.T) {
+	want := calendarWriteTimeout + time.Duration(calendar.MaxEvents*approxEventBytes/writeBytesPerSecond)*time.Second
+	if maxCalendarWriteTimeout != want || maxCalendarWriteTimeout > 90*time.Second {
+		t.Fatalf("maxCalendarWriteTimeout = %s, want %s", maxCalendarWriteTimeout, want)
+	}
+}
+
+func TestExpansionAdmissionIsAtomicAndFallsBackLocally(t *testing.T) {
+	mr := miniredis.RunT(t)
+	rdb := goredis.NewClient(&goredis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() { _ = rdb.Close() })
+	h := &CalendarHandler{}
+	ctx := hostctx.WithRedis(context.Background(), rdb)
+	if err := h.admitExpansion(ctx); err != nil {
+		t.Fatal(err)
+	}
+	key := hostctx.TenantKey(ctx, "ratelimit:context:calendar-expansion")
+	if ttl := mr.TTL(key); ttl <= 0 || ttl > time.Minute {
+		t.Fatalf("the counter must carry its TTL from the first hit: %s", ttl)
+	}
+	addr := mr.Addr()
+	mr.Close()
+	dead := goredis.NewClient(&goredis.Options{Addr: addr, MaxRetries: -1, DialerRetries: 1, DialTimeout: 50 * time.Millisecond})
+	t.Cleanup(func() { _ = dead.Close() })
+	down := hostctx.WithRedis(context.Background(), dead)
+	localExpansions.mu.Lock()
+	delete(localExpansions.m, key)
+	localExpansions.mu.Unlock()
+	var busy int
+	for range expansionsPerContextMinute + 5 {
+		if errors.Is(h.admitExpansion(down), calendar.ErrBusy) {
+			busy++
+		}
+	}
+	if busy != 5 {
+		t.Fatalf("with Redis down the local counter must still limit: %d busy", busy)
 	}
 }

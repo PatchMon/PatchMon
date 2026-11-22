@@ -30,10 +30,11 @@ const (
 )
 
 var (
-	maxWindowRows     int64 = 2_000_000
-	resumeWindowRows  int64 = 1_800_000
-	rebuildBudgetRows int64 = 200_000
-	windowWriteChunk        = 24 * time.Hour
+	maxWindowRows       int64 = 2_000_000
+	resumeWindowRows    int64 = 1_800_000
+	rebuildBudgetRows   int64 = 200_000
+	windowWriteChunk          = 24 * time.Hour
+	timezoneExemptEvery       = 15 * time.Minute
 )
 
 type RebuildCooldownError struct{ RetryAfter time.Duration }
@@ -147,7 +148,8 @@ func (g *Generator) rebuild(ctx context.Context, daily, onlyIfMissing bool) (Reb
 			stats.Skipped = true
 			return nil
 		}
-		exempt := daily || prev == nil || tzChanged
+		tzExempt := tzChanged && (prev.TZExemptAt.IsZero() || now.Sub(prev.TZExemptAt) >= timezoneExemptEvery)
+		exempt := daily || prev == nil || tzExempt
 		tokens := budgetTokens(prev, now)
 		if !exempt && tokens <= 0 {
 			return budgetWaitFor(tokens, 1)
@@ -157,6 +159,9 @@ func (g *Generator) rebuild(ctx context.Context, daily, onlyIfMissing bool) (Reb
 		if prev != nil {
 			next = *prev
 			next.OrgTimezone = tz
+		}
+		if tzExempt {
+			next.TZExemptAt = now
 		}
 		if full {
 			next.BuiltFrom, next.BuiltThrough, next.LastFullBuildAt = now.Add(-MaterialisedPast), now.Add(MaterialisedFuture), now
@@ -298,7 +303,7 @@ func resolveSchedule(row db.ListPolicyScheduleLayersRow, def *policy.Settings, d
 	if err != nil || policyID == "" || e.Schedule.Trigger != "recurring" {
 		return &resolvedSchedule{}
 	}
-	loc := location(e.Schedule.Timezone, orgTZ)
+	loc := policy.Location(e.Schedule.Timezone, orgTZ)
 	timing, err := timingOf(e.Schedule)
 	if err != nil {
 		return &resolvedSchedule{}

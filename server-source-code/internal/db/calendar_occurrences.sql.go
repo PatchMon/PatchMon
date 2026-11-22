@@ -283,7 +283,8 @@ func (q *Queries) CalendarWindowSetIDs(ctx context.Context, arg CalendarWindowSe
 }
 
 const calendarWindowSets = `-- name: CalendarWindowSets :many
-SELECT s.id, s.host_count,
+SELECT s.id,
+       (SELECT COUNT(*) FROM calendar_window_set_hosts sh JOIN hosts h ON h.id = sh.host_id WHERE sh.set_id = s.id)::INT AS host_count,
        ARRAY(SELECT x FROM unnest(s.host_ids) WITH ORDINALITY AS u(x, n) WHERE EXISTS (SELECT 1 FROM hosts h WHERE h.id = u.x) ORDER BY u.n)::TEXT[] AS host_ids,
        s.group_ids, s.first_host_id, s.timezone, p.name::TEXT AS policy_name
 FROM calendar_window_sets s
@@ -482,7 +483,7 @@ func (q *Queries) DeleteCalendarWindowSetsByID(ctx context.Context, setIds []str
 }
 
 const getCalendarBuildState = `-- name: GetCalendarBuildState :one
-SELECT s.built_from, s.built_through, s.max_window_minutes, s.org_timezone, s.windows_capped, s.budget_at, s.budget_tokens, s.version, s.last_full_build_at,
+SELECT s.built_from, s.built_through, s.max_window_minutes, s.org_timezone, s.windows_capped, s.budget_at, s.budget_tokens, s.tz_exempt_at, s.version, s.last_full_build_at,
        EXISTS (SELECT 1 FROM calendar_changes c WHERE c.scope IN ('windows', 'policy'))::BOOLEAN AS pending_windows,
        EXISTS (SELECT 1 FROM calendar_changes c WHERE c.scope = 'report')::BOOLEAN AS pending_reports,
        (SELECT MIN(c.created_at) FROM calendar_changes c)::TIMESTAMP AS oldest_pending
@@ -498,6 +499,7 @@ type GetCalendarBuildStateRow struct {
 	WindowsCapped    bool             `json:"windows_capped"`
 	BudgetAt         pgtype.Timestamp `json:"budget_at"`
 	BudgetTokens     int64            `json:"budget_tokens"`
+	TzExemptAt       pgtype.Timestamp `json:"tz_exempt_at"`
 	Version          int64            `json:"version"`
 	LastFullBuildAt  pgtype.Timestamp `json:"last_full_build_at"`
 	PendingWindows   bool             `json:"pending_windows"`
@@ -516,6 +518,7 @@ func (q *Queries) GetCalendarBuildState(ctx context.Context) (GetCalendarBuildSt
 		&i.WindowsCapped,
 		&i.BudgetAt,
 		&i.BudgetTokens,
+		&i.TzExemptAt,
 		&i.Version,
 		&i.LastFullBuildAt,
 		&i.PendingWindows,
@@ -669,11 +672,11 @@ func (q *Queries) PruneCalendarWindowOccurrences(ctx context.Context, arg PruneC
 }
 
 const saveCalendarBuildState = `-- name: SaveCalendarBuildState :exec
-INSERT INTO calendar_build_state (id, built_from, built_through, max_window_minutes, org_timezone, windows_capped, budget_at, budget_tokens, version, last_full_build_at, updated_at)
-VALUES (true, $1, $2, $3, $4, $5, $6, $7, 1, $8, CURRENT_TIMESTAMP)
+INSERT INTO calendar_build_state (id, built_from, built_through, max_window_minutes, org_timezone, windows_capped, budget_at, budget_tokens, tz_exempt_at, version, last_full_build_at, updated_at)
+VALUES (true, $1, $2, $3, $4, $5, $6, $7, $8, 1, $9, CURRENT_TIMESTAMP)
 ON CONFLICT (id) DO UPDATE SET built_from = EXCLUDED.built_from, built_through = EXCLUDED.built_through,
     max_window_minutes = EXCLUDED.max_window_minutes, org_timezone = EXCLUDED.org_timezone, windows_capped = EXCLUDED.windows_capped,
-    budget_at = EXCLUDED.budget_at, budget_tokens = EXCLUDED.budget_tokens,
+    budget_at = EXCLUDED.budget_at, budget_tokens = EXCLUDED.budget_tokens, tz_exempt_at = EXCLUDED.tz_exempt_at,
     version = calendar_build_state.version + 1, last_full_build_at = EXCLUDED.last_full_build_at, updated_at = CURRENT_TIMESTAMP
 `
 
@@ -685,6 +688,7 @@ type SaveCalendarBuildStateParams struct {
 	WindowsCapped    bool             `json:"windows_capped"`
 	BudgetAt         pgtype.Timestamp `json:"budget_at"`
 	BudgetTokens     int64            `json:"budget_tokens"`
+	TzExemptAt       pgtype.Timestamp `json:"tz_exempt_at"`
 	LastFullBuildAt  pgtype.Timestamp `json:"last_full_build_at"`
 }
 
@@ -697,6 +701,7 @@ func (q *Queries) SaveCalendarBuildState(ctx context.Context, arg SaveCalendarBu
 		arg.WindowsCapped,
 		arg.BudgetAt,
 		arg.BudgetTokens,
+		arg.TzExemptAt,
 		arg.LastFullBuildAt,
 	)
 	return err

@@ -256,6 +256,9 @@ func (bd *build) policyWindowsMaterialised() error {
 				groupIDs[gid] = true
 			}
 		}
+		if ev.Refs.HostCount == 0 {
+			continue
+		}
 		for gid := range groupIDs {
 			ev.Refs.HostGroupIDs = append(ev.Refs.HostGroupIDs, gid)
 		}

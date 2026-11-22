@@ -66,6 +66,13 @@ export const buildSettingsNavigation = ({
 			{ name: "OIDC / SSO", href: "/settings/oidc-auth", icon: KeyRound },
 		);
 	}
+	if (canManageUsers && !canManageSettings) {
+		userItems.push({
+			name: "Calendar feeds",
+			href: "/settings/calendar",
+			icon: CalendarDays,
+		});
+	}
 	nav.push({ section: "User Management", icon: UsersRound, items: userItems });
 
 	if (canManageHosts || canManageSettings) {

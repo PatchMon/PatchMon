@@ -757,15 +757,23 @@ func (q *Queries) CreateCalendarFeed(ctx context.Context, arg CreateCalendarFeed
 	return i, err
 }
 
-const deleteCalendarFeedAny = `-- name: DeleteCalendarFeedAny :one
-DELETE FROM calendar_feeds WHERE id = $1 RETURNING user_id
+const deleteCalendarFeedOfRole = `-- name: DeleteCalendarFeedOfRole :execrows
+DELETE FROM calendar_feeds f USING users u
+WHERE f.id = $1 AND f.user_id = $2 AND u.id = f.user_id AND u.role = $3
 `
 
-func (q *Queries) DeleteCalendarFeedAny(ctx context.Context, id string) (string, error) {
-	row := q.db.QueryRow(ctx, deleteCalendarFeedAny, id)
-	var user_id string
-	err := row.Scan(&user_id)
-	return user_id, err
+type DeleteCalendarFeedOfRoleParams struct {
+	ID     string `json:"id"`
+	UserID string `json:"user_id"`
+	Role   string `json:"role"`
+}
+
+func (q *Queries) DeleteCalendarFeedOfRole(ctx context.Context, arg DeleteCalendarFeedOfRoleParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteCalendarFeedOfRole, arg.ID, arg.UserID, arg.Role)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const deleteCalendarFeedOwned = `-- name: DeleteCalendarFeedOwned :execrows
@@ -853,6 +861,22 @@ func (q *Queries) GetCalendarFeedOwned(ctx context.Context, arg GetCalendarFeedO
 		&i.FetchCount,
 		&i.LastUserAgent,
 	)
+	return i, err
+}
+
+const getCalendarFeedOwnerRole = `-- name: GetCalendarFeedOwnerRole :one
+SELECT f.user_id, u.role FROM calendar_feeds f JOIN users u ON u.id = f.user_id WHERE f.id = $1
+`
+
+type GetCalendarFeedOwnerRoleRow struct {
+	UserID string `json:"user_id"`
+	Role   string `json:"role"`
+}
+
+func (q *Queries) GetCalendarFeedOwnerRole(ctx context.Context, id string) (GetCalendarFeedOwnerRoleRow, error) {
+	row := q.db.QueryRow(ctx, getCalendarFeedOwnerRole, id)
+	var i GetCalendarFeedOwnerRoleRow
+	err := row.Scan(&i.UserID, &i.Role)
 	return i, err
 }
 

@@ -51,6 +51,12 @@ describe("buildSettingsNavigation", () => {
 		expect(nav.Integrations).toContain("Calendar feeds");
 	});
 
+	it("lists Calendar feeds under User Management for can_manage_users alone", () => {
+		const nav = names(buildSettingsNavigation(flags({ canManageUsers: true })));
+		expect(nav["User Management"]).toContain("Calendar feeds");
+		expect(nav.Integrations).toBeUndefined();
+	});
+
 	it("keeps agent items on can_manage_settings", () => {
 		const nav = names(
 			buildSettingsNavigation(flags({ canManageSettings: true })),

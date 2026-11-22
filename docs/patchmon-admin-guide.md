@@ -199,7 +199,7 @@ Some items only appear depending on your deployment. For example, **Server URL**
 | API integrations | `/settings/integrations` | Auto-enrolment tokens, Proxmox LXC, getHomepage, etc. | `can_manage_settings` |
 | AI Terminal | `/settings/ai-terminal` | Configure AI provider for SSH terminal assist | `can_manage_settings` |
 | AI assistants (MCP) | `/settings/mcp` | Let AI assistants such as Claude connect to PatchMon; clients and activity. Shown only when the server has MCP enabled | `can_manage_settings` |
-| Calendar feeds | `/settings/calendar` | Allow calendar subscriptions and set the highest detail level a feed may use | `can_manage_settings` |
+| Calendar feeds | `/settings/calendar` | Allow calendar subscriptions and set the highest detail level a feed may use; list and delete everyone's feeds | `can_manage_settings` for the settings, `can_manage_users` for the feed list |
 | Server URL | `/settings/server-url` | Protocol, host, and port agents use to connect back | `can_manage_settings` |
 | Environment | `/settings/environment` | Read and edit server environment variables from the UI | `can_manage_settings` |
 | Branding | `/settings/branding` | Upload custom logo and favicon | `can_manage_settings` |
@@ -355,14 +355,16 @@ Lets users connect AI assistants such as Claude and Claude Code to PatchMon, con
 #### Calendar feeds
 
 **Path:** `/settings/calendar`
-**Requires:** `can_manage_settings`
+**Requires:** `can_manage_settings` for the two settings below, `can_manage_users` for **All feeds**
 
 Controls whether users can subscribe to their PatchMon calendar from an external calendar app. A subscription copies PatchMon data onto the calendar provider's servers (Google, Microsoft, Apple) and onto every device that syncs that calendar, so decide how much of it you are happy to leave your install.
 
 - **Allow calendar subscriptions** (on by default): turning it off stops every feed straight away. Feeds are kept, and work again if you turn it back on.
 - **Highest detail level allowed** (Minimal by default): **Minimal** feeds carry the event type, the policy or group name, the time, the host count, the status and a link. **Full** also allows host names and run notes. Users choose a level per feed, up to this limit.
 
-These are stored in the database for this PatchMon instance. See [Calendar and Subscriptions](#calendar).
+These are stored in the database for this PatchMon instance.
+
+**All feeds** lists every user's feeds with their owner. Delete one to stop it straight away; you can delete the feed of any user whose role holds no permission you lack. See [Calendar and Subscriptions](#calendar).
 
 ---
 
@@ -5319,7 +5321,6 @@ Read-only access to dashboards, hosts, packages, reports, and logs.
 | `can_view_packages` | View Packages | See the package inventory across all hosts |
 | `can_view_reports` | View Reports | See compliance scan results and alert reports |
 | `can_view_calendar` | View Calendar | Open the calendar. Each type of event on it still needs its own view permission. On upgrade, granted to every role that had `can_view_hosts`, `can_view_reports` or `can_view_dashboard`. See [Calendar and Subscriptions](#calendar) |
-| `can_subscribe_calendar` | Subscribe to Calendar | Create, rename and regenerate calendar subscription feeds. Needs `can_view_calendar` as well. Granted on upgrade to the same roles as `can_view_calendar` |
 | `can_view_notification_logs` | View Notification Logs | See notification delivery history and status |
 
 #### Host & Infrastructure (Medium risk)
@@ -5331,6 +5332,7 @@ Create, modify and delete hosts, packages, and containers.
 | `can_manage_hosts` | Manage Hosts | Create / edit / delete hosts, host groups, repositories and integrations |
 | `can_manage_packages` | Manage Packages | Edit package inventory and metadata |
 | `can_manage_docker` | Manage Docker | Delete Docker containers, images, volumes and networks |
+| `can_subscribe_calendar` | Subscribe to Calendar | Create, rename and regenerate calendar subscription feeds, which copy events to an outside calendar app. Needs `can_view_calendar` as well. Granted on upgrade to the same roles as `can_view_calendar`; new roles made from the Read-only preset do not get it |
 
 #### Operations (Medium-High risk)
 
@@ -6125,7 +6127,7 @@ Then add it to your calendar app:
 - **Outlook or Microsoft 365**: **Add calendar**, then **Subscribe from web**, and paste the URL.
 - **Apple Calendar**: **File**, then **New Calendar Subscription**, and paste the URL.
 
-Your calendar app decides how often it fetches the feed, not PatchMon, and it can lag behind by several hours. When nothing in a feed has changed since the app last fetched it, PatchMon tells the app so instead of sending the whole feed again. A feed follows your account: if your account is disabled, or your role loses `can_view_calendar` or `can_subscribe_calendar`, the feed stops working on the next fetch, and if your role loses access to a type of event, the feed stops showing it.
+Your calendar app decides how often it fetches the feed, not PatchMon, and it can lag behind by several hours. When nothing in a feed has changed since the app last fetched it, PatchMon tells the app so instead of sending the whole feed again. A feed follows your account. If your account is disabled, your role loses `can_view_calendar` or `can_subscribe_calendar`, you are moved to a role without them, or your role is deleted, PatchMon deletes your feeds straight away. Giving the access back does not bring the old links back: create new feeds and add them to your calendar app again. If your role only loses access to a type of event, the feed stays and stops showing that type.
 
 ### Managing feeds
 
@@ -6135,8 +6137,8 @@ The **Subscribe** window lists your feeds with when they were created, when a ca
 - **Regenerate URL** creates a new URL and asks you to confirm first. The old URL stops working straight away, so update every calendar that uses it. Use this if a URL may have leaked.
 - **Delete** removes the feed. Calendars subscribed to it stop updating.
 
-Listing and deleting your own feeds needs only a signed-in account, so a feed can always be removed by its owner, even after the calendar permissions are taken away. Renaming and regenerating need both calendar permissions.
+Renaming and regenerating a feed need both calendar permissions.
 
-Users with `can_manage_users` also get an **All feeds** view listing everyone's feeds with their owner, and can delete any of them.
+Users with `can_manage_users` also get an **All feeds** list of everyone's feeds with their owner: in the **Subscribe** window, and in **Settings → Calendar feeds**, which they can open without the calendar permissions. They can delete the feed of any user whose role holds no permission they lack themselves.
 
 If your administrator has turned subscriptions off, the window says so instead of offering **New feed**. Existing feeds stop updating until subscriptions are turned back on. Administrators control this in **Settings → Calendar feeds** (see [Settings in the Web UI](#settings-in-the-web-ui)).

@@ -269,7 +269,7 @@ type Querier interface {
 	DeleteAlertsByIDs(ctx context.Context, dollar_1 []string) error
 	DeleteAutoEnrollmentToken(ctx context.Context, id string) error
 	DeleteCalendarChanges(ctx context.Context) error
-	DeleteCalendarFeedAny(ctx context.Context, id string) (string, error)
+	DeleteCalendarFeedOfRole(ctx context.Context, arg DeleteCalendarFeedOfRoleParams) (int64, error)
 	DeleteCalendarFeedOwned(ctx context.Context, arg DeleteCalendarFeedOwnedParams) (int64, error)
 	DeleteCalendarOrphanWindows(ctx context.Context) error
 	DeleteCalendarReportOccurrences(ctx context.Context, reportID *string) error
@@ -292,7 +292,6 @@ type Querier interface {
 	DeleteExpiredTrustedDevices(ctx context.Context) error
 	DeleteHost(ctx context.Context, id string) error
 	DeleteHostGroup(ctx context.Context, id string) error
-	DeleteHostGroupMemberships(ctx context.Context, hostID string) error
 	DeleteHostGroupMembershipsExcept(ctx context.Context, arg DeleteHostGroupMembershipsExceptParams) error
 	DeleteHostPackagesByHostID(ctx context.Context, hostID string) error
 	DeleteHostPackagesExceptWindowsUpdates(ctx context.Context, hostID string) error
@@ -378,6 +377,7 @@ type Querier interface {
 	GetCalendarBuildState(ctx context.Context) (GetCalendarBuildStateRow, error)
 	GetCalendarFeedForAuth(ctx context.Context, id string) (GetCalendarFeedForAuthRow, error)
 	GetCalendarFeedOwned(ctx context.Context, arg GetCalendarFeedOwnedParams) (GetCalendarFeedOwnedRow, error)
+	GetCalendarFeedOwnerRole(ctx context.Context, id string) (GetCalendarFeedOwnerRoleRow, error)
 	GetCategories(ctx context.Context) ([]*string, error)
 	GetComplianceProfileByID(ctx context.Context, id string) (ComplianceProfile, error)
 	GetComplianceProfileByName(ctx context.Context, name string) (ComplianceProfile, error)

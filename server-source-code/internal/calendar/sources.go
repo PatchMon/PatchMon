@@ -385,25 +385,6 @@ type windowKey struct {
 	start    int64
 }
 
-func location(tz *string, org string) *time.Location {
-	for _, name := range []string{deref(tz), org} {
-		if name == "" {
-			continue
-		}
-		if loc, err := time.LoadLocation(name); err == nil {
-			return loc
-		}
-	}
-	return time.UTC
-}
-
-func deref(s *string) string {
-	if s == nil {
-		return ""
-	}
-	return *s
-}
-
 func (bd *build) policyWindows() error {
 	rows, err := bd.src.ScheduleLayers(bd.ctx)
 	if err != nil {
@@ -442,7 +423,7 @@ func (bd *build) policyWindows() error {
 		if len(bd.rng.GroupIDs) > 0 && !slices.ContainsFunc(members[row.HostID], func(g string) bool { return slices.Contains(bd.rng.GroupIDs, g) }) {
 			continue
 		}
-		loc := location(e.Schedule.Timezone, bd.env.OrgTimezone)
+		loc := policy.Location(e.Schedule.Timezone, bd.env.OrgTimezone)
 		key, err := windowGroupKey(policyID, loc, e.Schedule)
 		if err != nil {
 			continue

@@ -34,9 +34,6 @@ JOIN host_groups hg ON hg.id = hgm.host_group_id
 WHERE hgm.host_id = ANY($1::text[])
 ORDER BY hgm.host_id, hg.name;
 
--- name: DeleteHostGroupMemberships :exec
-DELETE FROM host_group_memberships WHERE host_id = $1;
-
 -- name: DeleteHostGroupMembershipsExcept :exec
 DELETE FROM host_group_memberships WHERE host_id = @host_id AND NOT (host_group_id = ANY(@keep_group_ids::TEXT[]));
 

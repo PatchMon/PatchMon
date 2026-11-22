@@ -576,7 +576,7 @@ func naivePolicyWindows(layers []db.ListPolicyScheduleLayersRow, members map[str
 		if len(q.HostGroupIDs) > 0 && !slices.ContainsFunc(members[row.HostID], func(g string) bool { return slices.Contains(q.HostGroupIDs, g) }) {
 			continue
 		}
-		loc := location(e.Schedule.Timezone, env.OrgTimezone)
+		loc := policy.Location(e.Schedule.Timezone, env.OrgTimezone)
 		length := policy.WindowLength(e.Schedule)
 		for _, at := range policy.WindowOccurrences(e.Schedule, q.From, q.To, loc, 100000) {
 			key := pid + "|" + at.String()
