@@ -7272,6 +7272,30 @@ After updating `schema_migrations`, exit psql and restart:
 
 You should see migrations advance through 31, 32, 33, then `server starting`.
 
+#### Fix: Stuck on Dirty 98 After Upgrading to v2.1.56
+
+Migration `000098` builds an index on `patch_runs` without locking the table against writes from other sessions. It waits for transactions that were already open on the database to finish first, so a long-running backup or query can make the first start after the upgrade take longer.
+
+If the build is interrupted (the connection drops, or Postgres cancels it), the database is left dirty at 98. Connect to the database as shown above and check the index:
+
+```sql
+SELECT indisvalid FROM pg_index WHERE indexrelid = to_regclass('patch_runs_validation_run_id');
+```
+
+If it returns `f`, drop the half-built index first, as its own statement (not inside `BEGIN`):
+
+```sql
+DROP INDEX CONCURRENTLY IF EXISTS patch_runs_validation_run_id;
+```
+
+Then, whatever the check returned:
+
+```sql
+UPDATE schema_migrations SET version = 97, dirty = false;
+```
+
+and restart PatchMon. If you skip the drop when the index is invalid, migration `000100` notices it and rebuilds it, but that rebuild locks `patch_runs` until it finishes.
+
 #### Fix: Stuck on Dirty 42 After Upgrading to v2.1.0
 
 v2.1.0 shipped a migration (`000042`) that failed on a small number of installs with:

@@ -1,1 +1,1 @@
-DROP INDEX IF EXISTS patch_runs_validation_run_id;
+DROP INDEX CONCURRENTLY IF EXISTS patch_runs_validation_run_id;
