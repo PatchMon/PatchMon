@@ -83,6 +83,18 @@ const SettingsLayout = ({ children }) => {
 				section: "User Management",
 				items: userItems,
 			});
+		} else {
+			// My Profile is available to every signed-in user.
+			nav.push({
+				section: "Account",
+				items: [
+					{
+						name: "My Profile",
+						href: "/settings/profile",
+						icon: UserCircle,
+					},
+				],
+			});
 		}
 
 		// Host Groups
