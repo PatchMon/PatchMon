@@ -1369,7 +1369,7 @@ For each listed container the script first moves the container's `config.yml`, `
 
 **1. Auto-Enrollment Token** (Script → PatchMon)
 - **Purpose**: Create new host entries
-- **Scope**: Limited to enrollment operations only
+- **Scope**: Limited to enrollment operations only. Tokens created for the API or for gethomepage cannot enroll hosts
 - **Storage**: Secret is hashed in database
 - **Lifespan**: Reusable until revoked/expired
 - **Security**: Rate limits + IP restrictions
@@ -2412,6 +2412,8 @@ Authorization: Bearer <jwt_token>
 }
 ```
 
+`metadata.integration_type` must be `proxmox-lxc`, `direct-host`, `api` or `gethomepage`; any other value returns `400` (`Unknown integration type`). Only `proxmox-lxc` and `direct-host` tokens can enroll hosts or download the enrollment script. If it is omitted, `proxmox-lxc` is used.
+
 **Response:** `201 Created`
 ```json
 {
@@ -2540,7 +2542,7 @@ X-Auto-Enrollment-Secret: def456...
 curl "https://patchmon.example.com/api/v1/auto-enrollment/script?type=proxmox-lxc&token_key=KEY&token_secret=SECRET&force=true"
 ```
 
-**Response:** `200 OK` (bash script with credentials injected)
+**Response:** `200 OK` (bash script with credentials injected), or `403 Forbidden` when the token is not an enrollment token.
 
 ##### Enroll Single Host
 
@@ -2583,6 +2585,13 @@ curl "https://patchmon.example.com/api/v1/auto-enrollment/script?type=proxmox-lx
 **Response:** `200 OK` when `host_id` names a host this token created that has never reported. Same body as `201`, with `"message": "Host credentials re-issued"`, `"reenrolled": true` and `host.host_group` set to `null`. The host keeps its ID, API ID and host groups; only the API key is new.
 
 **Error Responses:**
+
+`403 Forbidden` - The token was created for another integration, such as `api` or `gethomepage`:
+```json
+{
+  "error": "Token is not authorized for enrollment"
+}
+```
 
 `409 Conflict` - Nothing is created and no credentials are issued. The `code` field says why:
 
