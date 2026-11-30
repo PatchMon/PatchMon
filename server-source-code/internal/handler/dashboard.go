@@ -226,7 +226,13 @@ func (h *DashboardHandler) HostDetail(w http.ResponseWriter, r *http.Request) {
 	include := r.URL.Query().Get("include")
 
 	detail, err := h.dashboard.GetHostDetail(r.Context(), hostID, limit, offset)
-	if err != nil || detail == nil {
+	if err != nil {
+		// Not a 404: bulk patching treats that as a deleted host and skips it.
+		slog.Error("dashboard: get host detail failed", "host_id", hostID, "error", err)
+		Error(w, http.StatusInternalServerError, "Failed to load host")
+		return
+	}
+	if detail == nil {
 		Error(w, http.StatusNotFound, "Host not found")
 		return
 	}

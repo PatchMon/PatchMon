@@ -201,6 +201,14 @@ export default function PatchWizard({
 		(presetHosts || []).length > 0 &&
 		(presetHosts || []).every((h) => isWindowsOs(hostOsType(h)));
 	const windowsPatchAll = isPatchAll && !isApprove && presetAllWindows;
+	// A locked selection mixing Windows and other hosts has no Validate step to
+	// hold the scope picker, so it goes on Timing instead.
+	const mixedWindowsPatchAll =
+		isPatchAll &&
+		!isApprove &&
+		lockHosts &&
+		!presetAllWindows &&
+		(presetHosts || []).some((h) => isWindowsOs(hostOsType(h)));
 
 	// --- Stable session identity ------------------------------------------
 	// Callers very commonly pass inline array/object literals for presetHosts,
@@ -834,7 +842,9 @@ export default function PatchWizard({
 		...(selectedTargets.length === 0 ? [dryRunPackageLimit("")] : []),
 	);
 
-	const scopeValid = !windowsPatchAll || isWindowsScopeValid(windowsScope);
+	const scopeValid =
+		!(windowsPatchAll || mixedWindowsPatchAll) ||
+		isWindowsScopeValid(windowsScope);
 
 	const windowsScopeBody = (target) =>
 		isPatchAll && isWindowsTarget(target)
@@ -1336,7 +1346,7 @@ export default function PatchWizard({
 	const windowsScopePicker = (
 		<div className="mb-4 space-y-2">
 			<p className="text-sm font-medium text-secondary-700 dark:text-white">
-				Include
+				{mixedWindowsPatchAll ? "Include on Windows hosts" : "Include"}
 			</p>
 			<div className="grid sm:grid-cols-2 gap-2">
 				{[
@@ -1989,6 +1999,7 @@ export default function PatchWizard({
 					    "when" not "what". */}
 					{currentStepId === "timing" && (
 						<div className="space-y-4">
+							{mixedWindowsPatchAll && windowsScopePicker}
 							<p className="text-sm text-secondary-600 dark:text-secondary-400">
 								Choose when this patch should run on each host. By default each
 								host follows its assigned policy; you can override to run
@@ -2742,7 +2753,8 @@ export default function PatchWizard({
 							<button
 								type="button"
 								onClick={goNext}
-								className="btn-primary inline-flex items-center gap-1.5"
+								disabled={!scopeValid}
+								className="btn-primary inline-flex items-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed"
 							>
 								Next
 								<ArrowRight className="h-4 w-4" />

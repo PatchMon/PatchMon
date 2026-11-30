@@ -580,6 +580,40 @@ describe("PatchWizard on Windows hosts", () => {
 		expect(opts.windows_scope).toEqual({ updates: true, apps: false });
 	});
 
+	it("lets a mixed selection choose the scope, sent only to Windows hosts", async () => {
+		patchingAPI.trigger.mockResolvedValue({ patch_run_id: "r1" });
+		renderWizard([...WIN, { ...HOSTS[0], os_type: "Ubuntu" }], {
+			initialStep: 0,
+		});
+		expect(screen.getByText("Include on Windows hosts")).toBeInTheDocument();
+		const next = () => screen.getByRole("button", { name: /Next/ });
+
+		await clickAndSettle(scopeButton("Applications (winget)"));
+		await clickAndSettle(scopeButton("Windows Updates"));
+		expect(next()).toBeDisabled();
+		await clickAndSettle(scopeButton("Windows Updates"));
+		await clickAndSettle(next());
+		await clickAndSettle(next());
+		await clickAndSettle(confirmButton());
+
+		await waitFor(() => expect(patchingAPI.trigger).toHaveBeenCalledTimes(2));
+		const scopes = Object.fromEntries(
+			patchingAPI.trigger.mock.calls.map(([id, , , , opts]) => [
+				id,
+				opts?.windows_scope,
+			]),
+		);
+		expect(scopes).toEqual({
+			w1: { updates: true, apps: false },
+			h1: undefined,
+		});
+	});
+
+	it("offers no Windows scope when no selected host runs Windows", () => {
+		renderWizard(HOSTS, { initialStep: 0 });
+		expect(screen.queryByText("Include on Windows hosts")).toBeNull();
+	});
+
 	it("dry-runs Patch all on Windows with the scope", async () => {
 		const { pollDryRunUntilDone } = await import("../../utils/patchingApi");
 		patchingAPI.trigger.mockResolvedValue({ patch_run_id: "v1" });

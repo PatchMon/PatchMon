@@ -52,6 +52,7 @@ import PatchWizard from "../components/PatchWizard";
 import ModalPortal from "../components/ui/ModalPortal";
 import Tooltip from "../components/ui/Tooltip";
 import { useAuth } from "../contexts/AuthContext";
+import { useToast } from "../contexts/ToastContext";
 import {
 	HOSTS_SORT_FIELDS,
 	useHostsUrlFilters,
@@ -73,6 +74,7 @@ import {
 	countGroupMembers,
 	groupCheckState,
 } from "../utils/bulkGroupChanges";
+import { resolvePatchHosts } from "../utils/bulkPatchHosts";
 import {
 	hasConfigVersionMismatch,
 	hasHostIdMismatch,
@@ -149,8 +151,9 @@ const Hosts = () => {
 	);
 	const [showBulkAssignModal, setShowBulkAssignModal] = useState(false);
 	const [showBulkDeleteModal, setShowBulkDeleteModal] = useState(false);
-	const [showBulkPatchModal, setShowBulkPatchModal] = useState(false);
-	const { canManageHosts } = useAuth();
+	const [bulkPatchHosts, setBulkPatchHosts] = useState(null);
+	const { canManagePatching, hasModule } = useAuth();
+	const toast = useToast();
 	const [bulkFetchReportMessage, setBulkFetchReportMessage] = useState({
 		text: "",
 		type: "success", // "success" or "error"
@@ -854,26 +857,42 @@ const Hosts = () => {
 		bulkFetchReportMutation.mutate(selectedHosts);
 	};
 
-	// Hosts the bulk patch flow can actually target. Windows hosts are excluded
-	// because the agent does not patch them; the wizard would also drop them,
-	// but we filter here so the button reflects reality before opening it.
-	const bulkPatchablePresetHosts = useMemo(
-		() =>
-			(hosts || [])
-				.filter(
-					(h) =>
-						selectedHosts.includes(h.id) &&
-						!(h.os_type || "").toLowerCase().includes("windows"),
-				)
-				.map((h) => ({
-					id: h.id,
-					friendly_name: h.friendly_name,
-					hostname: h.hostname,
-				})),
-		[hosts, selectedHosts],
-	);
-	const bulkPatchSkippedCount =
-		selectedHosts.length - bulkPatchablePresetHosts.length;
+	// The wizard works on a snapshot of the selection taken when it opens, so a
+	// table refetch or page change underneath cannot change what gets patched.
+	const bulkPatchMutation = useMutation({
+		mutationFn: (hostIds) =>
+			resolvePatchHosts(hostIds, hosts, (id) =>
+				dashboardAPI.getHostDetail(id).then((res) => res.data),
+			),
+		onSuccess: ({ hosts: presetHosts, missing }) => {
+			if (missing.length > 0) {
+				toast.warning(
+					`${missing.length} selected host${missing.length !== 1 ? "s no longer exist" : " no longer exists"} and will not be patched.`,
+				);
+			}
+			if (presetHosts.length > 0) setBulkPatchHosts(presetHosts);
+		},
+		onError: (err) =>
+			toast.error(
+				`Could not load the selected hosts: ${err.response?.data?.error || err.message}`,
+			),
+	});
+
+	const handleBulkPatchSuccess = (mode, info) => {
+		queryClient.invalidateQueries({ queryKey: ["patching-runs"] });
+		queryClient.invalidateQueries({ queryKey: ["patching-dashboard"] });
+		const runs = info?.runs || [];
+		const count = `${runs.length} patch run${runs.length !== 1 ? "s" : ""}`;
+		if (mode === "approval") {
+			toast.success(`Submitted ${count} for approval`);
+			return;
+		}
+		if (!info?.deferred && runs.length === 1 && runs[0].immediate) {
+			navigate(`/patching/runs/${runs[0].runId}`);
+			return;
+		}
+		toast.success(`Queued ${count}. View progress in Patching.`);
+	};
 
 	// Resolve selected host IDs for filter=selected (from URL or state)
 	const selectedHostIdsForFilter = useMemo(() => {
@@ -1955,27 +1974,16 @@ const Hosts = () => {
 									<span className="hidden sm:inline">Fetch Reports</span>
 									<span className="sm:hidden">Fetch</span>
 								</button>
-								{canManageHosts() && (
+								{canManagePatching() && hasModule("patching") && (
 									<button
 										type="button"
-										onClick={() => setShowBulkPatchModal(true)}
-										disabled={bulkPatchablePresetHosts.length === 0}
-										className="btn-outline flex items-center gap-1.5 sm:gap-2 px-3 sm:px-4 py-2 min-h-[44px] text-xs sm:text-sm disabled:opacity-50 disabled:cursor-not-allowed"
-										title={
-											bulkPatchablePresetHosts.length === 0
-												? "No patchable hosts selected (Windows hosts cannot be patched via PatchMon)"
-												: bulkPatchSkippedCount > 0
-													? `Patch all available updates on ${bulkPatchablePresetHosts.length} host${bulkPatchablePresetHosts.length !== 1 ? "s" : ""} (${bulkPatchSkippedCount} Windows host${bulkPatchSkippedCount !== 1 ? "s" : ""} will be skipped)`
-													: "Patch all available updates on the selected hosts"
-										}
+										onClick={() => bulkPatchMutation.mutate(selectedHosts)}
+										disabled={bulkPatchMutation.isPending}
+										className="btn-outline flex items-center gap-1.5 sm:gap-2 px-3 sm:px-4 py-2 min-h-[44px] text-xs sm:text-sm"
+										title="Patch all available updates on the selected hosts"
 									>
 										<Wrench className="h-4 w-4 flex-shrink-0" />
-										<span className="hidden sm:inline">
-											Patch Selected
-											{bulkPatchSkippedCount > 0
-												? ` (${bulkPatchablePresetHosts.length})`
-												: ""}
-										</span>
+										<span className="hidden sm:inline">Patch Selected</span>
 										<span className="sm:hidden">Patch</span>
 									</button>
 								)}
@@ -2785,20 +2793,16 @@ const Hosts = () => {
 				/>
 			)}
 
-			{/* Bulk Patch Wizard (patch_all across multiple hosts) */}
-			{showBulkPatchModal && bulkPatchablePresetHosts.length > 0 && (
+			{/* Bulk Patch Wizard (patch_all across the selected hosts) */}
+			{bulkPatchHosts && (
 				<PatchWizard
-					isOpen={showBulkPatchModal}
-					onClose={() => setShowBulkPatchModal(false)}
+					isOpen
+					onClose={() => setBulkPatchHosts(null)}
 					mode="trigger"
 					patchType="patch_all"
 					lockHosts
-					presetHosts={bulkPatchablePresetHosts}
-					onSuccess={() => {
-						setShowBulkPatchModal(false);
-						queryClient.invalidateQueries({ queryKey: ["patching-runs"] });
-						queryClient.invalidateQueries({ queryKey: ["patching-dashboard"] });
-					}}
+					presetHosts={bulkPatchHosts}
+					onSuccess={handleBulkPatchSuccess}
 				/>
 			)}
 

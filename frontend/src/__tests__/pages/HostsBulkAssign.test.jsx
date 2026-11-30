@@ -23,6 +23,13 @@ const { host } = vi.hoisted(() => ({
 	}),
 }));
 
+vi.mock("../../contexts/AuthContext", () => ({
+	useAuth: () => ({ canManagePatching: () => true, hasModule: () => true }),
+}));
+vi.mock("../../contexts/ToastContext", () => ({
+	useToast: () => ({ success: vi.fn(), error: vi.fn(), warning: vi.fn() }),
+}));
+
 vi.mock("../../utils/api", async (importOriginal) => {
 	const actual = await importOriginal();
 	const ok = (data) => vi.fn(() => Promise.resolve({ data }));
