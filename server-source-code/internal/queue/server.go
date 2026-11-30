@@ -101,10 +101,12 @@ type MuxOpts struct {
 	PoolCache     *hostctx.PoolCache  // per-host DB pool; nil in single-host mode
 	QueueClient   *asynq.Client
 	ServerVersion string
-	SSGContentDir string
-	Log           *slog.Logger
-	Emit          *notifications.Emitter
-	Enc           *util.Encryption
+	// RebootBlockedHostIDs are hosts a patch run must never reboot.
+	RebootBlockedHostIDs []string
+	SSGContentDir        string
+	Log                  *slog.Logger
+	Emit                 *notifications.Emitter
+	Enc                  *util.Encryption
 	// GetPatchRunStallTimeoutMin returns the current effective stall timeout
 	// (env -> DB -> default) at sweep time. Lets operators tune via Settings →
 	// Environment without restarting. If nil, the worker falls back to 30.
@@ -154,7 +156,7 @@ func Mux(opts MuxOpts) *asynq.ServeMux {
 	mux.Handle(TypeInstallComplianceTools, wrap(TypeInstallComplianceTools, NewInstallComplianceToolsHandler(registry, db, opts.PoolCache, opts.RDB, opts.RedisCache, log)))
 	patchRunsStore := store.NewPatchRunsStore(&hostctx.DBResolver{Default: db})
 	patchPoliciesStore := store.NewPatchPoliciesStore(dbResolver)
-	mux.Handle(TypeRunPatch, wrap(TypeRunPatch, NewRunPatchHandler(registry, patchRunsStore, patchPoliciesStore, opts.PoolCache, opts.QueueClient, log)))
+	mux.Handle(TypeRunPatch, wrap(TypeRunPatch, NewRunPatchHandler(registry, patchRunsStore, patchPoliciesStore, opts.PoolCache, opts.QueueClient, log).WithRebootBlocked(opts.RebootBlockedHostIDs)))
 	mux.Handle(TypeAutoPatchDispatch, wrap(TypeAutoPatchDispatch, NewAutoPatchDispatchHandler(patchPoliciesStore, patchRunsStore, db, opts.PoolCache, opts.QueueClient, log)))
 	mux.Handle(TypeMetricsSend, wrap(TypeMetricsSend, NewMetricsSendHandler(db, opts.PoolCache, opts.ServerVersion, log)))
 	return mux

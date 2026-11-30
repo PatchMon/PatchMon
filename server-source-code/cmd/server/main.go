@@ -197,6 +197,7 @@ func main() {
 		Enc:                          enc,
 		GetPatchRunStallTimeoutMin:   getPatchRunStallTimeoutMin,
 		GetAgentReportsRetentionDays: getAgentReportsRetentionDays,
+		RebootBlockedHostIDs:         cfg.RebootBlockedHostIDs,
 	})
 	go func() {
 		if err := queueSrv.Run(queueMux); err != nil {

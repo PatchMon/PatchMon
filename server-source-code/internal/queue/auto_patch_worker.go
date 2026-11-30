@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
@@ -212,6 +213,7 @@ func (h *RunPatchHandler) autoPatchRefusal(ctx context.Context, p *RunPatchPaylo
 	if !allowed {
 		return autoPatchSkippedHost, nil
 	}
-	p.RebootIfRequired = p.RebootIfRequired && policy.AutoReboot
+	// The host still gets patched; only the reboot is withheld.
+	p.RebootIfRequired = p.RebootIfRequired && policy.AutoReboot && !h.rebootBlocked[strings.ToLower(run.HostID)]
 	return "", nil
 }

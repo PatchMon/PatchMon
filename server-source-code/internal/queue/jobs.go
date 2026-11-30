@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/agentregistry"
@@ -712,6 +713,17 @@ type RunPatchHandler struct {
 	poolCache   *hostctx.PoolCache
 	queueClient *asynq.Client
 	log         *slog.Logger
+
+	rebootBlocked map[string]bool
+}
+
+// WithRebootBlocked sets hosts that runs must never reboot (REBOOT_BLOCKED_HOST_IDS).
+func (h *RunPatchHandler) WithRebootBlocked(ids []string) *RunPatchHandler {
+	h.rebootBlocked = make(map[string]bool, len(ids))
+	for _, id := range ids {
+		h.rebootBlocked[strings.ToLower(id)] = true
+	}
+	return h
 }
 
 // NewRunPatchHandler creates a run_patch handler.

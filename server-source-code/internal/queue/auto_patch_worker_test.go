@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"sort"
+	"strings"
 	"testing"
 	"time"
 
@@ -352,6 +353,12 @@ func TestAutoPatchRestartNeedsTheCurrentPolicy(t *testing.T) {
 	e.exec(`UPDATE patch_policies SET auto_reboot = true WHERE id = $1`, e.policy)
 	if _, err := e.run.checkAutoPatch(e.ctx, &p); err != nil || p.RebootIfRequired {
 		t.Fatalf("reboot %v, err %v", p.RebootIfRequired, err)
+	}
+	// A host in REBOOT_BLOCKED_HOST_IDS is still patched, never rebooted.
+	p.RebootIfRequired = true
+	e.run.WithRebootBlocked([]string{strings.ToUpper(p.HostID)})
+	if ok, err := e.run.checkAutoPatch(e.ctx, &p); err != nil || !ok || p.RebootIfRequired {
+		t.Fatalf("blocked host: ok %v, reboot %v, err %v", ok, p.RebootIfRequired, err)
 	}
 }
 
