@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import {
 	AlertTriangle,
 	ArrowLeft,
@@ -18,6 +18,9 @@ import {
 } from "lucide-react";
 import { useState } from "react";
 import { Link, useParams } from "react-router-dom";
+import { useAuth } from "../../contexts/AuthContext";
+import { useConfirm } from "../../contexts/ConfirmContext";
+import { useToast } from "../../contexts/ToastContext";
 import { complianceAPI } from "../../utils/complianceApi";
 
 const SEVERITY_COLORS = {
@@ -119,10 +122,28 @@ function get_what_fix_does(remediation, title) {
 export default function RuleDetail() {
 	const { id: ruleId } = useParams();
 	const [remediation_copied, set_remediation_copied] = useState(false);
+	const { canManageCompliance } = useAuth();
+	const confirm = useConfirm();
+	const toast = useToast();
 	const { data, isLoading, isError, error, refetch } = useQuery({
 		queryKey: ["compliance-rule-detail", ruleId],
 		queryFn: () => complianceAPI.getRuleDetail(ruleId),
 		enabled: !!ruleId,
+	});
+
+	const remediate_mutation = useMutation({
+		mutationFn: ({ host_id, rule_ref }) =>
+			complianceAPI.remediateRule(host_id, rule_ref),
+		onSuccess: (_res, { host_name }) => {
+			toast.success(
+				`Remediation sent to ${host_name}. Run a new scan to confirm the fix.`,
+			);
+		},
+		onError: (err, { host_name }) => {
+			toast.error(
+				`Remediation failed on ${host_name}: ${err.response?.data?.error || err.message}`,
+			);
+		},
 	});
 
 	if (isLoading) {
@@ -152,6 +173,27 @@ export default function RuleDetail() {
 	}
 
 	const { rule, affected_hosts = [] } = data;
+
+	// The agent's remediate_rule handler runs an OpenSCAP scan with
+	// remediation enabled, so only OpenSCAP rules can be fixed from here.
+	const can_remediate =
+		canManageCompliance() && rule.profile_type === "openscap" && rule.rule_ref;
+
+	const remediate_host = async (host) => {
+		const host_name = host.friendly_name || host.hostname || "host";
+		const confirmed = await confirm({
+			title: "Remediate rule",
+			subtitle: "This changes system configuration on the host",
+			message: `Apply the OpenSCAP fix for "${rule.title}" on ${host_name}?`,
+			confirmLabel: "Remediate",
+		});
+		if (!confirmed) return;
+		remediate_mutation.mutate({
+			host_id: host.host_id,
+			rule_ref: rule.rule_ref,
+			host_name,
+		});
+	};
 
 	const copy_remediation = () => {
 		if (!rule.remediation) return;
@@ -410,6 +452,11 @@ export default function RuleDetail() {
 									<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white whitespace-nowrap">
 										Why (this host)
 									</th>
+									{can_remediate && (
+										<th className="px-4 py-2 text-right text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider whitespace-nowrap w-32">
+											Action
+										</th>
+									)}
 								</tr>
 							</thead>
 							<tbody className="bg-white dark:bg-secondary-800 divide-y divide-secondary-200 dark:divide-secondary-600 text-sm">
@@ -459,6 +506,25 @@ export default function RuleDetail() {
 													<span className="text-secondary-400"> -</span>
 												)}
 											</td>
+											{can_remediate && (
+												<td className="px-4 py-2 whitespace-nowrap text-right">
+													{host.status === "fail" && (
+														<button
+															type="button"
+															onClick={() => remediate_host(host)}
+															disabled={
+																remediate_mutation.isPending &&
+																remediate_mutation.variables?.host_id ===
+																	host.host_id
+															}
+															className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded text-xs font-medium border border-secondary-300 dark:border-secondary-600 text-secondary-700 dark:text-white hover:bg-secondary-100 dark:hover:bg-secondary-700 disabled:opacity-50"
+														>
+															<Wrench className="h-3.5 w-3.5" />
+															Remediate
+														</button>
+													)}
+												</td>
+											)}
 										</tr>
 									);
 								})}

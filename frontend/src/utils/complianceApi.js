@@ -57,6 +57,14 @@ export const complianceAPI = {
 	getSSGUpgradeJobStatus: (hostId) =>
 		api.get(`/compliance/ssg-upgrade-job/${hostId}`).then((res) => res.data),
 
+	// Latest live progress event reported by the host's agent ({progress: obj|null})
+	getScanProgress: (hostId) =>
+		api.get(`/compliance/scan-progress/${hostId}`).then((res) => res.data),
+
+	// oscap-docker CVE scan: body is one of {image_name}, {container_name}, {scan_all_images: true}
+	triggerDockerImageScan: (hostId, body) =>
+		api.post(`/compliance/docker-image-scan/${hostId}`, body),
+
 	// Get server SSG version info (version + available files)
 	getSSGInfo: () => api.get("/compliance/ssg-info").then((res) => res.data),
 

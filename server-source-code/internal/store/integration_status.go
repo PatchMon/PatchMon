@@ -63,9 +63,12 @@ const (
 	complianceInstallCancelPrefix = "compliance_install_cancel:"
 	complianceScanCancelPrefix    = "compliance_scan_cancel:"
 	ssgUpgradeJobPrefix           = "ssg_upgrade_job:"
+	complianceScanProgressPrefix  = "compliance_scan_progress:"
 	complianceInstallJobTTL       = 3600 // 1 hour
 	complianceScanCancelTTL       = 3600 // 1 hour - cancel flag expires so new scans aren't blocked
 	ssgUpgradeJobTTL              = 3600 // 1 hour
+	// Progress is a live view; a stale entry from a crashed scan should age out.
+	complianceScanProgressTTL = 15 * time.Minute
 )
 
 // SetComplianceInstallJob stores the install job ID for a host.
@@ -256,4 +259,40 @@ func (s *IntegrationStatusStore) GetSSGUpgradeJob(ctx context.Context, hostID st
 		return "", nil
 	}
 	return val, err
+}
+
+// SetComplianceScanProgress stores the latest compliance_scan_progress event an
+// agent reported, keyed by the agent's api_id.
+func (s *IntegrationStatusStore) SetComplianceScanProgress(ctx context.Context, apiID string, progress map[string]interface{}) error {
+	rdb := s.rdb.RDB(ctx)
+	if rdb == nil {
+		return nil
+	}
+	b, err := json.Marshal(progress)
+	if err != nil {
+		return err
+	}
+	key := hostctx.TenantKey(ctx, complianceScanProgressPrefix+apiID)
+	return rdb.Set(ctx, key, b, complianceScanProgressTTL).Err()
+}
+
+// GetComplianceScanProgress returns the latest progress event for an agent, or
+// nil when none was reported recently.
+func (s *IntegrationStatusStore) GetComplianceScanProgress(ctx context.Context, apiID string) (map[string]interface{}, error) {
+	rdb := s.rdb.RDB(ctx)
+	if rdb == nil {
+		return nil, nil
+	}
+	val, err := rdb.Get(ctx, hostctx.TenantKey(ctx, complianceScanProgressPrefix+apiID)).Result()
+	if errors.Is(err, redis.Nil) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var out map[string]interface{}
+	if err := json.Unmarshal([]byte(val), &out); err != nil {
+		return nil, err
+	}
+	return out, nil
 }

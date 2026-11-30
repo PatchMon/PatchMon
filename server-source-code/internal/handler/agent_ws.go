@@ -21,6 +21,10 @@ type OnSshProxyMessage func(apiID string, msg []byte)
 // OnRDPProxyMessage is called when agent sends rdp_proxy_* messages.
 type OnRDPProxyMessage func(apiID string, msg []byte)
 
+// OnComplianceProgress is called when an agent sends compliance_scan_progress.
+// ctx is the agent connection's context, so tenant-scoped stores resolve.
+type OnComplianceProgress func(ctx context.Context, apiID string, msg []byte)
+
 // OnAgentDisconnect is called when an agent's WebSocket disconnects. Used for host_down alerting.
 type OnAgentDisconnect func(ctx context.Context, apiID string)
 
@@ -37,6 +41,7 @@ type AgentWSHandler struct {
 	registry          *agentregistry.Registry
 	onSshProxyMessage OnSshProxyMessage
 	onRDPProxyMessage OnRDPProxyMessage
+	onProgress        OnComplianceProgress
 	onDisconnect      OnAgentDisconnect
 	onConnect         OnAgentConnect
 	onConnClosed      OnAgentConnClosed
@@ -71,6 +76,14 @@ func WithOnAgentConnClosed(f OnAgentConnClosed) AgentWSHandlerOption {
 func WithOnRDPProxyMessage(f OnRDPProxyMessage) AgentWSHandlerOption {
 	return func(h *AgentWSHandler) {
 		h.onRDPProxyMessage = f
+	}
+}
+
+// WithOnComplianceProgress sets the callback invoked when an agent reports
+// compliance scan progress.
+func WithOnComplianceProgress(f OnComplianceProgress) AgentWSHandlerOption {
+	return func(h *AgentWSHandler) {
+		h.onProgress = f
 	}
 }
 
@@ -218,30 +231,26 @@ func (h *AgentWSHandler) ServeWS(w http.ResponseWriter, r *http.Request) {
 		}
 		_ = conn.SetReadDeadline(time.Now().Add(agentWSPongWait))
 
-		// Forward SSH proxy messages to SSH terminal handler
-		if h.onSshProxyMessage != nil {
-			var msg struct {
-				Type string `json:"type"`
-			}
-			if err := json.Unmarshal(message, &msg); err == nil {
-				switch msg.Type {
-				case "ssh_proxy_data", "ssh_proxy_connected", "ssh_proxy_error", "ssh_proxy_closed":
-					h.onSshProxyMessage(apiID, message)
-					continue
-				}
-			}
+		var msg struct {
+			Type string `json:"type"`
 		}
-		// Forward RDP proxy messages to RDP handler
-		if h.onRDPProxyMessage != nil {
-			var msg struct {
-				Type string `json:"type"`
+		if err := json.Unmarshal(message, &msg); err != nil {
+			continue
+		}
+		switch msg.Type {
+		case "ssh_proxy_data", "ssh_proxy_connected", "ssh_proxy_error", "ssh_proxy_closed":
+			// Forward SSH proxy messages to SSH terminal handler
+			if h.onSshProxyMessage != nil {
+				h.onSshProxyMessage(apiID, message)
 			}
-			if err := json.Unmarshal(message, &msg); err == nil {
-				switch msg.Type {
-				case "rdp_proxy_data", "rdp_proxy_connected", "rdp_proxy_error", "rdp_proxy_closed":
-					h.onRDPProxyMessage(apiID, message)
-					continue
-				}
+		case "rdp_proxy_data", "rdp_proxy_connected", "rdp_proxy_error", "rdp_proxy_closed":
+			// Forward RDP proxy messages to RDP handler
+			if h.onRDPProxyMessage != nil {
+				h.onRDPProxyMessage(apiID, message)
+			}
+		case "compliance_scan_progress":
+			if h.onProgress != nil {
+				h.onProgress(connCtx, apiID, message)
 			}
 		}
 	}

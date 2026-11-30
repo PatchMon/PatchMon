@@ -131,7 +131,8 @@ const HostDetail = () => {
 	const location = useLocation();
 	const queryClient = useQueryClient();
 	const toast = useToast();
-	const { canManageHosts, canUseRemoteAccess, hasModule } = useAuth();
+	const { canManageCompliance, canManageHosts, canUseRemoteAccess, hasModule } =
+		useAuth();
 	const [showCredentialsModal, setShowCredentialsModal] = useState(false);
 
 	// Get plaintext API key from navigation state (only available immediately after host creation)
@@ -1112,6 +1113,62 @@ const HostDetail = () => {
 		},
 	});
 
+	// Upgrade SSG content on the agent (queued job); poll until the queue
+	// reports it done, then refresh scanner status for the new content version.
+	const [ssgUpgradePending, setSsgUpgradePending] = useState(false);
+	const upgradeSSGMutation = useMutation({
+		mutationFn: () => complianceAPI.upgradeSSG(hostId),
+		onSuccess: () => {
+			setSsgUpgradePending(true);
+			// Stop polling if the job never reports a final state.
+			safeSetTimeout(() => {
+				if (isMountedRef.current) setSsgUpgradePending(false);
+			}, 120000);
+		},
+		onError: (error) => {
+			setIntegrationRefreshMessage({
+				text: error.response?.data?.error || "Failed to start SSG upgrade",
+				isError: true,
+			});
+			safeSetTimeout(() => {
+				if (isMountedRef.current) {
+					setIntegrationRefreshMessage({ text: "", isError: false });
+				}
+			}, 5000);
+		},
+	});
+	const { data: ssgUpgradeJob } = useQuery({
+		queryKey: ["ssg-upgrade-job", hostId],
+		queryFn: () => complianceAPI.getSSGUpgradeJobStatus(hostId),
+		enabled: ssgUpgradePending && !!hostId,
+		refetchInterval: 2000,
+	});
+	useEffect(() => {
+		if (!ssgUpgradePending) return;
+		const status = ssgUpgradeJob?.status;
+		if (status !== "completed" && status !== "none" && status !== "unknown")
+			return;
+		setSsgUpgradePending(false);
+		setIntegrationRefreshMessage({
+			text: "SSG upgrade sent to agent. Status refreshes shortly.",
+			isError: false,
+		});
+		// The queue completes once the agent has the command; the agent reports
+		// its new content version on its next status update.
+		safeSetTimeout(() => refetchComplianceStatus(), 3000);
+		safeSetTimeout(() => refetchComplianceStatus(), 15000);
+		safeSetTimeout(() => {
+			if (isMountedRef.current) {
+				setIntegrationRefreshMessage({ text: "", isError: false });
+			}
+		}, 5000);
+	}, [
+		ssgUpgradePending,
+		ssgUpgradeJob?.status,
+		refetchComplianceStatus,
+		safeSetTimeout,
+	]);
+
 	// Install compliance scanner (BullMQ job); starts progress polling on success
 	const installComplianceScannerMutation = useMutation({
 		mutationFn: () => complianceAPI.installScanner(hostId),
@@ -1172,39 +1229,6 @@ const HostDetail = () => {
 			safeSetTimeout(() => {
 				if (isMountedRef.current) setComplianceScanFeedback(null);
 			}, 8000);
-		},
-	});
-
-	// Legacy: Toggle compliance on-demand-only mode mutation (kept for backward compatibility)
-	const _toggleComplianceOnDemandOnlyMutation = useMutation({
-		mutationFn: (onDemandOnly) =>
-			adminHostsAPI
-				.setComplianceOnDemandOnly(hostId, onDemandOnly)
-				.then((res) => res.data),
-		onSuccess: (data) => {
-			// Update the cache with the new state
-			queryClient.setQueryData(["host-integrations", hostId], (oldData) => {
-				if (!oldData) return oldData;
-				return {
-					...oldData,
-					compliance_on_demand_only: data.data.on_demand_only,
-					compliance_mode:
-						data.data.mode ||
-						(data.data.on_demand_only ? "on-demand" : "enabled"),
-				};
-			});
-			// Also invalidate to ensure we get fresh data
-			queryClient.invalidateQueries({
-				queryKey: ["host-integrations", hostId],
-			});
-		},
-		onError: (error) => {
-			// On error, refetch to get the actual state
-			refetchIntegrations();
-			console.error(
-				"Failed to toggle compliance on-demand-only:",
-				error.response?.data?.error || error.message,
-			);
 		},
 	});
 
@@ -5147,6 +5171,25 @@ const HostDetail = () => {
 																	.mismatch_warning ||
 																	"Content mismatch with OS"}
 															</p>
+														)}
+														{canManageCompliance() && wsStatus?.connected && (
+															<button
+																type="button"
+																onClick={() => upgradeSSGMutation.mutate()}
+																disabled={
+																	upgradeSSGMutation.isPending ||
+																	ssgUpgradePending
+																}
+																className="btn-outline inline-flex items-center gap-2 text-xs mt-1 disabled:opacity-50"
+															>
+																<RefreshCw
+																	className={`h-3.5 w-3.5 ${upgradeSSGMutation.isPending || ssgUpgradePending ? "animate-spin" : ""}`}
+																/>
+																{upgradeSSGMutation.isPending ||
+																ssgUpgradePending
+																	? ssgUpgradeJob?.message || "Upgrading SSG…"
+																	: "Upgrade SSG content"}
+															</button>
 														)}
 													</div>
 												)}

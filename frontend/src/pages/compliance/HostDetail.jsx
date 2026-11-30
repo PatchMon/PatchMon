@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
 	AlertTriangle,
 	ArrowLeft,
+	Container,
 	ExternalLink,
 	Play,
 	RefreshCw,
@@ -10,6 +11,7 @@ import {
 import { useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import HostComplianceDetail from "../../components/compliance/HostComplianceDetail";
+import { useAuth } from "../../contexts/AuthContext";
 import { useToast } from "../../contexts/ToastContext";
 import { dashboardAPI } from "../../utils/api";
 import { complianceAPI } from "../../utils/complianceApi";
@@ -18,6 +20,7 @@ const ComplianceHostDetail = () => {
 	const { id } = useParams();
 	const queryClient = useQueryClient();
 	const toast = useToast();
+	const { canManageCompliance } = useAuth();
 
 	// Set when a scan is triggered and honoured until the server reports it as
 	// active, mirroring the pendingScans window on the Compliance overview.
@@ -69,6 +72,39 @@ const ComplianceHostDetail = () => {
 
 	const scanInFlight =
 		triggerScanMutation.isPending || hasRunningScan || pendingScanAt !== null;
+
+	const { data: progressData } = useQuery({
+		queryKey: ["compliance-scan-progress", id],
+		queryFn: () => complianceAPI.getScanProgress(id),
+		enabled: scanInFlight,
+		refetchInterval: scanInFlight ? 2000 : false,
+	});
+
+	// Progress is kept for 15 minutes, so drop events from an earlier scan.
+	const progressAt = Date.parse(progressData?.progress?.timestamp || "");
+	const scanProgress =
+		scanInFlight &&
+		progressData?.progress &&
+		(pendingScanAt === null ||
+			Number.isNaN(progressAt) ||
+			progressAt >= pendingScanAt - 5000)
+			? progressData.progress
+			: null;
+
+	const dockerScanMutation = useMutation({
+		mutationFn: () =>
+			complianceAPI.triggerDockerImageScan(id, { scan_all_images: true }),
+		onSuccess: (response) => {
+			toast.success(
+				response?.data?.message || "Docker image CVE scan triggered",
+			);
+			setPendingScanAt(Date.now());
+		},
+		onError: (error) => {
+			const errorMsg = error.response?.data?.error || error.message;
+			toast.error(`Failed to start Docker image scan: ${errorMsg}`);
+		},
+	});
 
 	// Fetch host details
 	const {
@@ -186,6 +222,26 @@ const ComplianceHostDetail = () => {
 									)}
 									{scanInFlight ? "Scanning…" : "Run Scan"}
 								</button>
+								{canManageCompliance() && host.docker_enabled && (
+									<button
+										type="button"
+										onClick={() => dockerScanMutation.mutate()}
+										disabled={
+											scanInFlight ||
+											dockerScanMutation.isPending ||
+											!ws_status?.connected
+										}
+										className="btn-outline inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[44px] sm:min-h-0 text-sm disabled:opacity-50 disabled:cursor-not-allowed"
+										title={
+											!ws_status?.connected
+												? "Host is disconnected"
+												: "Scan all Docker images on this host for CVEs (oscap-docker)"
+										}
+									>
+										<Container className="h-4 w-4" />
+										Scan Docker Images
+									</button>
+								)}
 							</div>
 							<p className="mt-1 text-sm text-secondary-600 dark:text-white">
 								{host.ip} &middot; Compliance Overview
@@ -218,6 +274,41 @@ const ComplianceHostDetail = () => {
 					</div>
 				</div>
 			</div>
+
+			{scanProgress && (
+				<div className="card p-4">
+					<div className="flex items-center justify-between text-sm mb-2">
+						<span className="font-medium text-secondary-900 dark:text-white">
+							{scanProgress.profile_name
+								? `Scanning ${scanProgress.profile_name}`
+								: "Scanning"}
+							{scanProgress.phase ? ` · ${scanProgress.phase}` : ""}
+						</span>
+						<span className="text-secondary-600 dark:text-secondary-300">
+							{Math.round(scanProgress.progress || 0)}%
+						</span>
+					</div>
+					<div
+						className="w-full h-2 rounded-full bg-secondary-200 dark:bg-secondary-700 overflow-hidden"
+						role="progressbar"
+						aria-valuemin={0}
+						aria-valuemax={100}
+						aria-valuenow={Math.round(scanProgress.progress || 0)}
+					>
+						<div
+							className={`h-full transition-all ${scanProgress.phase === "failed" ? "bg-red-500" : "bg-primary-600"}`}
+							style={{ width: `${scanProgress.progress || 0}%` }}
+						/>
+					</div>
+					{(scanProgress.error || scanProgress.message) && (
+						<p
+							className={`mt-2 text-xs ${scanProgress.error ? "text-red-600 dark:text-red-400" : "text-secondary-600 dark:text-secondary-300"}`}
+						>
+							{scanProgress.error || scanProgress.message}
+						</p>
+					)}
+				</div>
+			)}
 
 			{/* Compliance Content */}
 			<HostComplianceDetail hostId={id} />

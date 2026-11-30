@@ -236,6 +236,7 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 	agentOpts := []handler.AgentWSHandlerOption{
 		handler.WithOnAgentDisconnect(handler.NewAgentDisconnectHandler(dbProvider, hostsStore, patchRunsStore, registry, notifyEmit, log)),
 		handler.WithOnAgentConnect(handler.NewAgentConnectHandler(dbProvider, queueClient, queueInspector, integrationStatusStore, notifyEmit, log)),
+		handler.WithOnComplianceProgress(complianceHandler.HandleAgentProgress),
 	}
 	if rdpHandler != nil {
 		agentOpts = append(agentOpts,
@@ -610,6 +611,7 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 			r.With(middleware.RequirePermission("can_view_reports", permissionsStore), hostctx.RequireModule("compliance")).Get("/compliance/profiles", complianceHandler.ListProfiles)
 			r.With(middleware.RequirePermission("can_view_reports", permissionsStore), hostctx.RequireModule("compliance")).Get("/compliance/dashboard", complianceHandler.GetDashboard)
 			r.With(middleware.RequirePermission("can_view_reports", permissionsStore), hostctx.RequireModule("compliance")).Get("/compliance/scans/active", complianceHandler.GetActiveScans)
+			r.With(middleware.RequirePermission("can_view_reports", permissionsStore), hostctx.RequireModule("compliance")).Get("/compliance/scan-progress/{hostId}", complianceHandler.GetScanProgress)
 			r.With(middleware.RequirePermission("can_view_reports", permissionsStore), hostctx.RequireModule("compliance")).Get("/compliance/scans/history", complianceHandler.GetScanHistory)
 			r.With(middleware.RequirePermission("can_view_reports", permissionsStore), hostctx.RequireModule("compliance")).Get("/compliance/scans/stalled", complianceHandler.GetStalledScans)
 			r.With(middleware.RequirePermission("can_view_reports", permissionsStore), hostctx.RequireModule("compliance")).Get("/compliance/scans/{hostId}", complianceHandler.GetHostScans)
@@ -621,6 +623,7 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 			r.With(middleware.RequirePermission("can_view_reports", permissionsStore), hostctx.RequireModule("compliance")).Get("/compliance/trends/{hostId}", complianceHandler.GetTrends)
 			r.With(middleware.RequirePermission("can_manage_compliance", permissionsStore), hostctx.RequireModule("compliance")).Post("/compliance/trigger/{hostId}", complianceHandler.TriggerScan)
 			r.With(middleware.RequirePermission("can_manage_compliance", permissionsStore), hostctx.RequireModule("compliance")).Post("/compliance/trigger/bulk", complianceHandler.TriggerBulkScan)
+			r.With(middleware.RequirePermission("can_manage_compliance", permissionsStore), hostctx.RequireModule("compliance")).Post("/compliance/docker-image-scan/{hostId}", complianceHandler.TriggerDockerImageScan)
 			r.With(middleware.RequirePermission("can_manage_compliance", permissionsStore), hostctx.RequireModule("compliance")).Post("/compliance/cancel/{hostId}", complianceHandler.CancelScan)
 			r.With(middleware.RequirePermission("can_manage_compliance", permissionsStore), hostctx.RequireModule("compliance")).Post("/compliance/install-scanner/{hostId}", complianceHandler.InstallScanner)
 			r.With(middleware.RequirePermission("can_manage_compliance", permissionsStore), hostctx.RequireModule("compliance")).Post("/compliance/install-scanner/{hostId}/cancel", complianceHandler.CancelInstall)
