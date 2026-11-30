@@ -1424,13 +1424,15 @@ func (h *PatchingHandler) decodePolicy(w http.ResponseWriter, r *http.Request) (
 		h.log.Info("patching: ignoring deprecated per-policy timezone",
 			"policy_name", body.Name, "submitted_timezone", *body.Timezone)
 	}
-	return store.PatchPolicyFields{
+	fields := store.PatchPolicyFields{
 		Name: body.Name, Description: body.Description, PatchDelayType: body.PatchDelayType,
 		DelayMinutes: body.DelayMinutes, FixedTimeUtc: body.FixedTimeUtc,
-	}, store.AutoPatchChange{
+	}
+	change := store.AutoPatchChange{
 		Enabled: body.AutoPatchEnabled, Days: body.AutoPatchDays, Time: body.AutoPatchTime,
 		StaggerMinutes: body.AutoPatchStaggerMinutes, AutoReboot: body.AutoReboot,
-	}, true
+	}
+	return fields, change, true
 }
 
 func (h *PatchingHandler) policySaveError(w http.ResponseWriter, err error) {
