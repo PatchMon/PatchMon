@@ -2965,6 +2965,12 @@ func runPatch(patchRunID, patchType string, packageNames []string, dryRun, reboo
 	// buffer or the persisted one.
 	trailer := patchRunTrailer(wasStopped, stepErr, dryRun)
 	sink.WriteString(trailer)
+	// Before the result is sent, so that the outcome is part of it.
+	if rebootIfRequired && !dryRun && !wasStopped && stepErr == nil {
+		outcome := postPatchReboot()
+		logger.Info(logutil.Sanitize(outcome))
+		sink.WriteString(outcome + "\n")
+	}
 	sink.Flush()
 
 	// Use a background context for the final status send so a cancelled
@@ -3015,24 +3021,6 @@ func runPatch(patchRunID, patchType string, packageNames []string, dryRun, reboo
 		return errPatchRunStopped
 	}
 
-	// Policy-driven post-patch reboot (Linux/BSD; the Windows path returned
-	// earlier). Only after a fully successful, non-dry, non-stopped run, and
-	// only if the host still reports a pending reboot — patching that didn't
-	// touch the kernel/libc leaves the box up. Ordered after the post-patch
-	// report so the refreshed inventory reaches the server before the
-	// connection drops. 1-minute delay gives logged-in users the wall notice
-	// and lets the final WS/HTTP exchanges drain.
-	if rebootIfRequired && !dryRun {
-		detector := system.New(logger)
-		if needs, reason := detector.CheckRebootRequired(); needs {
-			logger.WithField("reason", reason).Info("Post-patch reboot required by policy; scheduling reboot")
-			if err := detector.ExecuteReboot(1, "PatchMon post-patch reboot (policy)"); err != nil {
-				logger.WithError(err).Warn("Post-patch reboot scheduling failed")
-			}
-		} else {
-			logger.Info("Post-patch reboot requested by policy but host does not need one; skipping")
-		}
-	}
 	return nil
 }
 

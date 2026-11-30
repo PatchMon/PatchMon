@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"net/http"
 	"regexp"
-	"strconv"
 	"strings"
 	"time"
 
@@ -59,6 +58,9 @@ type PatchingHandler struct {
 	queueInspector *asynq.Inspector
 	notify         *notifications.Emitter
 	log            *slog.Logger
+
+	// audit is optional, see SetAuditLogs.
+	audit *store.AuditLogsStore
 
 	// Optional collaborators for live patch-run streaming.
 	// Populated via SetStreamDependencies after construction so existing
@@ -1311,22 +1313,8 @@ func (h *PatchingHandler) ListPolicies(w http.ResponseWriter, r *http.Request) {
 	for i, p := range policies {
 		assignments, _ := h.assignments.ListByPolicy(r.Context(), p.ID)
 		exclusions, _ := h.exclusions.ListByPolicy(r.Context(), p.ID)
-		out[i] = map[string]interface{}{
-			"id":                 p.ID,
-			"name":               p.Name,
-			"description":        p.Description,
-			"patch_delay_type":   p.PatchDelayType,
-			"delay_minutes":      p.DelayMinutes,
-			"fixed_time_utc":     p.FixedTimeUtc,
-			"timezone":           p.Timezone,
-			"auto_patch_enabled": p.AutoPatchEnabled,
-			"auto_patch_days":    p.AutoPatchDays,
-			"auto_patch_time":    p.AutoPatchTime,
-			"auto_reboot":        p.AutoReboot,
-			"created_at":         pgTimeToISO(p.CreatedAt),
-			"updated_at":         pgTimeToISO(p.UpdatedAt),
-			"_count":             map[string]int{"assignments": len(assignments), "exclusions": len(exclusions)},
-		}
+		out[i] = policyResponse(&p)
+		out[i]["_count"] = map[string]int{"assignments": len(assignments), "exclusions": len(exclusions)}
 	}
 	JSON(w, http.StatusOK, out)
 }
@@ -1338,9 +1326,8 @@ func (h *PatchingHandler) GetPolicy(w http.ResponseWriter, r *http.Request) {
 		JSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid policy ID"})
 		return
 	}
-	policy, err := h.patchPolicies.GetByID(r.Context(), id)
-	if err != nil || policy == nil {
-		JSON(w, http.StatusNotFound, map[string]string{"error": "Policy not found"})
+	policy, ok := h.loadPolicy(w, r, id)
+	if !ok {
 		return
 	}
 	assignments, _ := h.assignments.ListByPolicy(r.Context(), id)
@@ -1369,23 +1356,10 @@ func (h *PatchingHandler) GetPolicy(w http.ResponseWriter, r *http.Request) {
 			"updated_at":  pgTimeToISO(a.UpdatedAt),
 		}
 	}
-	JSON(w, http.StatusOK, map[string]interface{}{
-		"id":                 policy.ID,
-		"name":               policy.Name,
-		"description":        policy.Description,
-		"patch_delay_type":   policy.PatchDelayType,
-		"delay_minutes":      policy.DelayMinutes,
-		"fixed_time_utc":     policy.FixedTimeUtc,
-		"timezone":           policy.Timezone,
-		"auto_patch_enabled": policy.AutoPatchEnabled,
-		"auto_patch_days":    policy.AutoPatchDays,
-		"auto_patch_time":    policy.AutoPatchTime,
-		"auto_reboot":        policy.AutoReboot,
-		"created_at":         pgTimeToISO(policy.CreatedAt),
-		"updated_at":         pgTimeToISO(policy.UpdatedAt),
-		"assignments":        assignmentsResp,
-		"exclusions":         exclusions,
-	})
+	resp := policyResponse(policy)
+	resp["assignments"] = assignmentsResp
+	resp["exclusions"] = exclusions
+	JSON(w, http.StatusOK, resp)
 }
 
 // validatePolicyInput enforces shared rules for CreatePolicy and UpdatePolicy.
@@ -1414,99 +1388,108 @@ func validatePolicyInput(name, patchDelayType string, delayMinutes *int32, fixed
 	return ""
 }
 
-// validateAutoPatchInput enforces rules for the automated-patching fields.
-// Returns a 400 error string when malformed; empty string on success.
-func validateAutoPatchInput(enabled bool, days, timeOfDay *string) string {
-	if !enabled {
-		return ""
-	}
-	if days == nil || strings.TrimSpace(*days) == "" {
-		return "auto_patch_days is required when auto_patch_enabled is true"
-	}
-	for _, part := range strings.Split(*days, ",") {
-		n, err := strconv.Atoi(strings.TrimSpace(part))
-		if err != nil || n < 0 || n > 6 {
-			return "auto_patch_days must be a comma-separated list of weekday numbers 0-6 (0=Sunday)"
-		}
-	}
-	if timeOfDay == nil || strings.TrimSpace(*timeOfDay) == "" {
-		return "auto_patch_time is required when auto_patch_enabled is true"
-	}
-	if _, _, _, err := store.ParseHHMM(*timeOfDay); err != nil {
-		return "auto_patch_time must be HH:MM"
-	}
-	return ""
+// policyBody is the body of CreatePolicy and UpdatePolicy. An automated patching field
+// that is not sent keeps its value.
+type policyBody struct {
+	Name           string  `json:"name"`
+	Description    string  `json:"description"`
+	PatchDelayType string  `json:"patch_delay_type"`
+	DelayMinutes   *int32  `json:"delay_minutes"`
+	FixedTimeUtc   *string `json:"fixed_time_utc"`
+	// Timezone is accepted for backward compatibility with older clients
+	// but ignored — scheduling uses the org-resolved timezone. The DB column
+	// is persisted as NULL.
+	Timezone                *string `json:"timezone"`
+	AutoPatchEnabled        *bool   `json:"auto_patch_enabled"`
+	AutoPatchDays           *string `json:"auto_patch_days"`
+	AutoPatchTime           *string `json:"auto_patch_time"`
+	AutoPatchStaggerMinutes *int32  `json:"auto_patch_stagger_minutes"`
+	AutoReboot              *bool   `json:"auto_reboot"`
 }
 
-// CreatePolicy handles POST /patching/policies.
-func (h *PatchingHandler) CreatePolicy(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		Name           string  `json:"name"`
-		Description    string  `json:"description"`
-		PatchDelayType string  `json:"patch_delay_type"`
-		DelayMinutes   *int32  `json:"delay_minutes"`
-		FixedTimeUtc   *string `json:"fixed_time_utc"`
-		// Timezone is accepted for backward compatibility with older clients
-		// but ignored — fixed-time scheduling now uses the org-resolved
-		// timezone. The DB column is persisted as NULL.
-		Timezone         *string `json:"timezone"`
-		AutoPatchEnabled bool    `json:"auto_patch_enabled"`
-		AutoPatchDays    *string `json:"auto_patch_days"`
-		AutoPatchTime    *string `json:"auto_patch_time"`
-		AutoReboot       bool    `json:"auto_reboot"`
-	}
+func (h *PatchingHandler) decodePolicy(w http.ResponseWriter, r *http.Request) (store.PatchPolicyFields, store.AutoPatchChange, bool) {
+	var body policyBody
 	if err := decodeJSON(r, &body); err != nil {
 		JSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid JSON"})
-		return
+		return store.PatchPolicyFields{}, store.AutoPatchChange{}, false
 	}
 	if msg := validatePolicyInput(body.Name, body.PatchDelayType, body.DelayMinutes, body.FixedTimeUtc); msg != "" {
 		JSON(w, http.StatusBadRequest, map[string]string{"error": msg})
-		return
-	}
-	if msg := validateAutoPatchInput(body.AutoPatchEnabled, body.AutoPatchDays, body.AutoPatchTime); msg != "" {
-		JSON(w, http.StatusBadRequest, map[string]string{"error": msg})
-		return
+		return store.PatchPolicyFields{}, store.AutoPatchChange{}, false
 	}
 	if body.Timezone != nil && *body.Timezone != "" {
 		// Make the silent deprecation observable. The submitted value comes
 		// from an authenticated can_manage_patching user, so logging it is
 		// fine; slog escapes control chars in attribute values.
-		h.log.Info("patching: ignoring deprecated per-policy timezone on create",
+		h.log.Info("patching: ignoring deprecated per-policy timezone",
 			"policy_name", body.Name, "submitted_timezone", *body.Timezone)
 	}
+	return store.PatchPolicyFields{
+		Name: body.Name, Description: body.Description, PatchDelayType: body.PatchDelayType,
+		DelayMinutes: body.DelayMinutes, FixedTimeUtc: body.FixedTimeUtc,
+	}, store.AutoPatchChange{
+		Enabled: body.AutoPatchEnabled, Days: body.AutoPatchDays, Time: body.AutoPatchTime,
+		StaggerMinutes: body.AutoPatchStaggerMinutes, AutoReboot: body.AutoReboot,
+	}, true
+}
 
-	id, err := h.patchPolicies.Create(r.Context(), body.Name, body.Description, body.PatchDelayType, body.DelayMinutes, body.FixedTimeUtc, nil)
+func (h *PatchingHandler) policySaveError(w http.ResponseWriter, err error) {
+	var invalid store.AutoPatchInputError
+	if errors.As(err, &invalid) {
+		JSON(w, http.StatusBadRequest, map[string]string{"error": invalid.Error()})
+		return
+	}
+	h.log.Error("patching: save policy error", "error", err)
+	JSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to save policy"})
+}
+
+// loadPolicy answers the request itself when it returns false.
+func (h *PatchingHandler) loadPolicy(w http.ResponseWriter, r *http.Request, id string) (*db.PatchPolicy, bool) {
+	policy, err := h.patchPolicies.GetByID(r.Context(), id)
 	if err != nil {
-		h.log.Error("patching: create policy error", "error", err)
-		JSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to create policy"})
+		h.log.Error("patching: load policy error", "policy_id", id, "error", err)
+		JSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to load policy"})
+		return nil, false
+	}
+	if policy == nil {
+		JSON(w, http.StatusNotFound, map[string]string{"error": "Policy not found"})
+		return nil, false
+	}
+	return policy, true
+}
+
+func policyResponse(p *db.PatchPolicy) map[string]interface{} {
+	return map[string]interface{}{
+		"id":                         p.ID,
+		"name":                       p.Name,
+		"description":                p.Description,
+		"patch_delay_type":           p.PatchDelayType,
+		"delay_minutes":              p.DelayMinutes,
+		"fixed_time_utc":             p.FixedTimeUtc,
+		"timezone":                   p.Timezone,
+		"auto_patch_enabled":         p.AutoPatchEnabled,
+		"auto_patch_days":            p.AutoPatchDays,
+		"auto_patch_time":            p.AutoPatchTime,
+		"auto_patch_stagger_minutes": p.AutoPatchStaggerMinutes,
+		"auto_reboot":                p.AutoReboot,
+		"created_at":                 pgTimeToISO(p.CreatedAt),
+		"updated_at":                 pgTimeToISO(p.UpdatedAt),
+	}
+}
+
+// CreatePolicy handles POST /patching/policies.
+func (h *PatchingHandler) CreatePolicy(w http.ResponseWriter, r *http.Request) {
+	fields, change, ok := h.decodePolicy(w, r)
+	if !ok {
 		return
 	}
-	if err := h.patchPolicies.SetAutoPatchConfig(r.Context(), id, body.AutoPatchEnabled, body.AutoPatchDays, body.AutoPatchTime, body.AutoReboot); err != nil {
-		h.log.Error("patching: set auto-patch config error", "policy_id", id, "error", err)
-		JSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to save automated patching settings"})
+	policy, err := h.patchPolicies.Create(r.Context(), fields, change)
+	if err != nil {
+		h.policySaveError(w, err)
 		return
 	}
-	policy, _ := h.patchPolicies.GetByID(r.Context(), id)
-	resp := map[string]interface{}{
-		"id":                 id,
-		"name":               body.Name,
-		"description":        body.Description,
-		"patch_delay_type":   body.PatchDelayType,
-		"delay_minutes":      body.DelayMinutes,
-		"fixed_time_utc":     body.FixedTimeUtc,
-		"timezone":           nil,
-		"auto_patch_enabled": body.AutoPatchEnabled,
-		"auto_patch_days":    body.AutoPatchDays,
-		"auto_patch_time":    body.AutoPatchTime,
-		"auto_reboot":        body.AutoReboot,
-		"created_at":         time.Now().UTC().Format(time.RFC3339),
-		"updated_at":         time.Now().UTC().Format(time.RFC3339),
-	}
-	if policy != nil {
-		resp["created_at"] = pgTimeToISO(policy.CreatedAt)
-		resp["updated_at"] = pgTimeToISO(policy.UpdatedAt)
-	}
-	JSON(w, http.StatusCreated, resp)
+	h.auditAutoPatchPolicy(r, nil, policy)
+	JSON(w, http.StatusCreated, policyResponse(policy))
 }
 
 // UpdatePolicy handles PUT /patching/policies/:id.
@@ -1516,67 +1499,21 @@ func (h *PatchingHandler) UpdatePolicy(w http.ResponseWriter, r *http.Request) {
 		JSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid policy ID"})
 		return
 	}
-	var body struct {
-		Name           string  `json:"name"`
-		Description    string  `json:"description"`
-		PatchDelayType string  `json:"patch_delay_type"`
-		DelayMinutes   *int32  `json:"delay_minutes"`
-		FixedTimeUtc   *string `json:"fixed_time_utc"`
-		// Timezone is accepted for backward compatibility but ignored — see
-		// CreatePolicy. The DB column is overwritten with NULL on every
-		// update so the column eventually drains across the fleet.
-		Timezone         *string `json:"timezone"`
-		AutoPatchEnabled bool    `json:"auto_patch_enabled"`
-		AutoPatchDays    *string `json:"auto_patch_days"`
-		AutoPatchTime    *string `json:"auto_patch_time"`
-		AutoReboot       bool    `json:"auto_reboot"`
-	}
-	if err := decodeJSON(r, &body); err != nil {
-		JSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid JSON"})
+	fields, change, ok := h.decodePolicy(w, r)
+	if !ok {
 		return
 	}
-	if msg := validatePolicyInput(body.Name, body.PatchDelayType, body.DelayMinutes, body.FixedTimeUtc); msg != "" {
-		JSON(w, http.StatusBadRequest, map[string]string{"error": msg})
+	before, after, err := h.patchPolicies.Update(r.Context(), id, fields, change)
+	if err != nil {
+		h.policySaveError(w, err)
 		return
 	}
-	if msg := validateAutoPatchInput(body.AutoPatchEnabled, body.AutoPatchDays, body.AutoPatchTime); msg != "" {
-		JSON(w, http.StatusBadRequest, map[string]string{"error": msg})
+	if after == nil {
+		JSON(w, http.StatusNotFound, map[string]string{"error": "Policy not found"})
 		return
 	}
-	if body.Timezone != nil && *body.Timezone != "" {
-		h.log.Info("patching: ignoring deprecated per-policy timezone on update",
-			"policy_id", id, "submitted_timezone", *body.Timezone)
-	}
-
-	if err := h.patchPolicies.Update(r.Context(), id, body.Name, body.Description, body.PatchDelayType, body.DelayMinutes, body.FixedTimeUtc, nil); err != nil {
-		h.log.Error("patching: update policy error", "error", err)
-		JSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to update policy"})
-		return
-	}
-	if err := h.patchPolicies.SetAutoPatchConfig(r.Context(), id, body.AutoPatchEnabled, body.AutoPatchDays, body.AutoPatchTime, body.AutoReboot); err != nil {
-		h.log.Error("patching: set auto-patch config error", "policy_id", id, "error", err)
-		JSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to save automated patching settings"})
-		return
-	}
-	policy, _ := h.patchPolicies.GetByID(r.Context(), id)
-	resp := map[string]interface{}{
-		"id":                 id,
-		"name":               body.Name,
-		"description":        body.Description,
-		"patch_delay_type":   body.PatchDelayType,
-		"delay_minutes":      body.DelayMinutes,
-		"fixed_time_utc":     body.FixedTimeUtc,
-		"timezone":           nil,
-		"auto_patch_enabled": body.AutoPatchEnabled,
-		"auto_patch_days":    body.AutoPatchDays,
-		"auto_patch_time":    body.AutoPatchTime,
-		"auto_reboot":        body.AutoReboot,
-	}
-	if policy != nil {
-		resp["created_at"] = pgTimeToISO(policy.CreatedAt)
-		resp["updated_at"] = pgTimeToISO(policy.UpdatedAt)
-	}
-	JSON(w, http.StatusOK, resp)
+	h.auditAutoPatchPolicy(r, before, after)
+	JSON(w, http.StatusOK, policyResponse(after))
 }
 
 // DeletePolicy handles DELETE /patching/policies/:id.

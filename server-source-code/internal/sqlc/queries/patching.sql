@@ -327,33 +327,54 @@ WHERE id = $1;
 -- name: DeletePatchPolicy :exec
 DELETE FROM patch_policies WHERE id = $1;
 
+-- name: GetPatchPolicyForUpdate :one
+SELECT * FROM patch_policies WHERE id = $1 FOR UPDATE;
+
 -- name: UpdatePatchPolicyAutoPatch :exec
 UPDATE patch_policies
-SET auto_patch_enabled = sqlc.arg('auto_patch_enabled'),
-    auto_patch_days = sqlc.narg('auto_patch_days'),
-    auto_patch_time = sqlc.narg('auto_patch_time'),
-    auto_reboot = sqlc.arg('auto_reboot'),
-    updated_at = NOW()
-WHERE id = sqlc.arg('id');
+SET auto_patch_enabled = $2, auto_patch_days = $3, auto_patch_time = $4,
+    auto_patch_stagger_minutes = $5, auto_reboot = $6, auto_patch_last_slot = $7
+WHERE id = $1;
 
 -- name: ListAutoPatchPolicies :many
-SELECT * FROM patch_policies WHERE auto_patch_enabled = true ORDER BY name ASC;
+SELECT * FROM patch_policies WHERE auto_patch_enabled = true ORDER BY name ASC, id ASC;
 
--- name: SetPatchPolicyAutoPatchLastRun :exec
-UPDATE patch_policies SET auto_patch_last_run_at = NOW() WHERE id = $1;
+-- name: ClaimAutoPatchSlot :execrows
+-- Matches only while the schedule is the one the slot was computed from.
+UPDATE patch_policies SET auto_patch_last_slot = sqlc.arg('slot')
+WHERE id = sqlc.arg('id') AND auto_patch_enabled = true
+  AND auto_patch_days = sqlc.narg('days') AND auto_patch_time = sqlc.narg('time_of_day')
+  AND (auto_patch_last_slot IS NULL OR auto_patch_last_slot < sqlc.arg('slot'));
 
--- name: ListPatchPolicyTargetHostIDs :many
-SELECT ppa1.target_id AS host_id FROM patch_policy_assignments ppa1
-WHERE ppa1.patch_policy_id = $1 AND ppa1.target_type = 'host'
-UNION
-SELECT hgm.host_id AS host_id FROM host_group_memberships hgm
-JOIN patch_policy_assignments ppa2
-  ON ppa2.target_type = 'host_group' AND ppa2.target_id = hgm.host_group_id
-WHERE ppa2.patch_policy_id = $1;
+-- name: ListAutoPatchTargets :many
+SELECT h.id, h.api_id, h.friendly_name, h.hostname, h.os_type, (aph.host_id IS NOT NULL)::boolean AS allowed,
+  EXISTS (SELECT 1 FROM patch_policy_exclusions e WHERE e.patch_policy_id = $1 AND e.host_id = h.id) AS excluded
+FROM hosts h
+LEFT JOIN auto_patch_hosts aph ON aph.host_id = h.id
+WHERE EXISTS (SELECT 1 FROM patch_policy_assignments a
+              WHERE a.patch_policy_id = $1 AND a.target_type = 'host' AND a.target_id = h.id)
+   OR EXISTS (SELECT 1 FROM patch_policy_assignments a
+              JOIN host_group_memberships m ON m.host_group_id = a.target_id
+              WHERE a.patch_policy_id = $1 AND a.target_type = 'host_group' AND m.host_id = h.id)
+ORDER BY h.friendly_name ASC, h.id ASC;
 
--- name: ListHostIDsWithActivePatchRuns :many
+-- name: AllowAutoPatchHost :execrows
+INSERT INTO auto_patch_hosts (host_id, enabled_by_user_id, created_at) VALUES ($1, $2, $3)
+ON CONFLICT (host_id) DO NOTHING;
+
+-- name: DisallowAutoPatchHost :execrows
+DELETE FROM auto_patch_hosts WHERE host_id = $1;
+
+-- name: IsAutoPatchHostAllowed :one
+SELECT EXISTS(SELECT 1 FROM auto_patch_hosts WHERE host_id = $1);
+
+-- name: ListHostIDsWithPendingAutoPatchRuns :many
 SELECT DISTINCT host_id FROM patch_runs
-WHERE status IN ('queued', 'running', 'pending_validation', 'pending_approval', 'validated');
+WHERE status IN ('scheduled', 'queued') AND policy_snapshot->>'auto_patch' = 'true';
+
+-- name: CancelUndispatchedPatchRun :execrows
+UPDATE patch_runs SET status = 'cancelled', error_message = $2, completed_at = NOW(), updated_at = NOW()
+WHERE id = $1 AND status IN ('scheduled', 'queued');
 
 -- patch_policy_assignments
 -- name: GetDirectPatchPolicyAssignment :one
@@ -364,7 +385,7 @@ ORDER BY ppa.created_at ASC
 LIMIT 1;
 
 -- name: GetHostGroupMemberships :many
-SELECT host_group_id FROM host_group_memberships WHERE host_id = $1;
+SELECT host_group_id FROM host_group_memberships WHERE host_id = $1 ORDER BY host_group_id;
 
 -- name: GetPatchPolicyByGroupAssignment :one
 SELECT pp.* FROM patch_policy_assignments ppa

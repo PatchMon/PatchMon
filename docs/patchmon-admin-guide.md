@@ -1064,7 +1064,7 @@ Groups are a **selector** across the product. Wherever a workflow asks "which ho
 
 - When you build a patch run, the target picker offers **Host** or **Host group** as the target type.
 - Choosing a host group expands the target to every current member at the time the run is queued.
-- Patch policies can be assigned to a host group, so a host added to the group automatically picks up that policy. The policy decides when a run someone triggers on that host actually executes; it does not start runs on its own.
+- Patch policies can be assigned to a host group, so a host added to the group automatically picks up that policy. The policy decides when a run someone triggers on that host actually executes. It starts runs on its own only when [Automatic patching](#automatic-patching) is on for the policy and the host is allowed to be patched automatically.
 
 For the full patching flow, see the Patching chapter.
 
@@ -1468,6 +1468,8 @@ Patching uses two RBAC permissions on top of the module gate:
 | Trigger a run, approve, retry validation, stop, delete a run | `can_manage_patching` | `POST /patching/trigger`, `POST /patching/runs/{id}/approve`, etc. |
 | View policies | `can_view_hosts` | `GET /patching/policies` |
 | Create, edit, delete policies and policy assignments / exclusions | `can_manage_patching` | `POST/PUT/DELETE /patching/policies/*` |
+| See which hosts a policy patches automatically | `can_view_hosts` | `GET /patching/policies/{id}/auto-patch-hosts` |
+| Allow or stop automatic patching of a host | `can_manage_patching` | `PUT /patching/hosts/{hostId}/auto-patch` |
 
 If your role has `can_view_hosts` but not `can_manage_patching`, you will see the Patching page read-only. The action buttons (Patch all, Approve, Stop, Delete) either do not appear or return a 403.
 
@@ -1500,7 +1502,7 @@ The server moves a run through these statuses, visible as badges in the Runs & H
 | `validated` | The dry-run finished successfully; the run is waiting for an operator to approve it. |
 | `pending_approval` | A patch run was submitted for approval without a dry-run (e.g. a `patch_all` that cannot be dry-run). An approver needs to sign off before the run is queued. |
 | `approved` | The original validation run after someone approved it. A new execution run (linked by `validation_run_id`) is created alongside this row and queued. |
-| `scheduled` | The run has been accepted but is waiting for its `run_at` timestamp (delayed or fixed-time policy). Scheduled runs do not block other runs on the host; when the window arrives the run moves to `queued`, or is cancelled if another run is still active on the host. |
+| `scheduled` | The run has been accepted but is waiting for its `run_at` timestamp (delayed or fixed-time policy, or its turn in [Automatic patching](#automatic-patching)). Scheduled runs do not block other runs on the host; when the window arrives the run moves to `queued`, or is cancelled if another run is still active on the host. |
 | `running` | The agent is currently executing the package manager command on the host. This is the status that opens the live WebSocket stream. |
 | `completed` | The run finished successfully. The persisted `shell_output` is now authoritative. |
 | `dry_run_completed` | A dry-run finished successfully (terminal state for dry-runs that aren't turned into a real run). |
@@ -1519,7 +1521,7 @@ Each policy has a **delay type**:
 - **Delayed**: wait N minutes after the trigger before running (useful for "give me 30 minutes to change my mind").
 - **Fixed time**: run at a specific wall-clock time (`HH:MM`) interpreted as local time in the **organization timezone** (Settings → General → Timezone). Used for maintenance windows.
 
-Policies are assigned to **hosts** or **host groups**. You can also add per-host **exclusions** to carve specific hosts out of a group-assigned policy. See [Patch Policies and Scheduling](#patch-policies-and-scheduling) for full details.
+Policies are assigned to **hosts** or **host groups**. You can also add per-host **exclusions** to carve specific hosts out of a group-assigned policy. A policy can also patch hosts on a schedule, see [Automatic patching](#automatic-patching). See [Patch Policies and Scheduling](#patch-policies-and-scheduling) for full details.
 
 #### 3. Dry-Run / Validation
 
@@ -2040,7 +2042,7 @@ Another operator already approved or deleted the run while you were looking at i
 
 #### "A patch run is already queued or in progress on this host"
 
-PatchMon allows one queued, validating or running patch run per host at a time, because package managers lock while they work and a second run would fail on the lock. The blocking run is listed under the **Active** status filter in Runs & History. Wait for it to finish, or stop or delete it, then start the new one; in a multi-host wizard, busy hosts are reported as failed and the other hosts go ahead. Runs waiting for a policy window show as **Scheduled** and do not block the host. If the host is still busy when the window arrives, the scheduled run is cancelled with the reason "Skipped: another patch run was in progress on this host when the scheduled window arrived". Runs that are not dispatched to the agent within 24 hours of becoming due (for example because the host stayed offline) are marked **Timed out** by the cleanup sweep, so they never block a host indefinitely.
+PatchMon allows one queued, validating or running patch run per host at a time, because package managers lock while they work and a second run would fail on the lock. The blocking run is listed under the **Active** status filter in Runs & History. Wait for it to finish, or stop or delete it, then start the new one; in a multi-host wizard, busy hosts are reported as failed and the other hosts go ahead. Runs waiting for a policy window show as **Scheduled** and do not block the host. If the host is still busy when the window arrives, the scheduled run is cancelled with the reason "Skipped: another patch run was in progress on this host when the scheduled window arrived". Runs that are not dispatched to the agent within 24 hours of becoming due (for example because the host stayed offline) are marked **Timed out** by the cleanup sweep, so they never block a host indefinitely. Automatic runs are given up much sooner, 30 minutes after they were due.
 
 ---
 
@@ -2057,7 +2059,7 @@ PatchMon allows one queued, validating or running patch run per host at a time, 
 
 A **patch policy** controls *when* an approved patch run actually fires on a host. Policies let you carve out maintenance windows, build in a delay for "I might change my mind" runs, or force an immediate execution on anything that matters. Assignments and exclusions let you apply a policy broadly (to a host group) while still carving specific hosts out of it.
 
-A policy never starts a run by itself, and PatchMon has no recurring patch schedule. A policy only affects runs that a user triggers (from the Patching wizard, **Patch all** on a host, or the Packages page): it decides whether each run executes immediately, after a delay, or at the next fixed time. Assigning a policy with a fixed time of 01:00 to a host therefore does nothing until someone queues a run for that host.
+By default a policy never starts a run by itself. It only affects runs that a user triggers (from the Patching wizard, **Patch all** on a host, or the Packages page): it decides whether each run executes immediately, after a delay, or at the next fixed time. Assigning a policy with a fixed time of 01:00 to a host therefore does nothing until someone queues a run for that host. To have PatchMon start runs on a schedule, turn on [Automatic patching](#automatic-patching).
 
 This page walks through the policy model, how effective policies are resolved, the Settings UI, and how policies interact with run triggers.
 
@@ -2073,6 +2075,7 @@ Patch policies are gated by the `patching_policies` capability module, which is 
 | Create, edit, delete policies | `patching_policies` | `can_manage_patching` |
 | Add or remove policy assignments (host / host group) | `patching_policies` | `can_manage_patching` |
 | Add or remove host exclusions | `patching_policies` | `can_manage_patching` |
+| Allow or stop automatic patching of a host | `patching_policies` | `can_manage_patching` |
 
 If `patching_policies` is not enabled, the **Policies** tab on the Patching page is shown with an "Upgrade required" placeholder and a tier badge.
 
@@ -2101,6 +2104,13 @@ Each policy has the following fields:
 | `delay_minutes` | integer, required when `delayed` | Minutes to wait after the trigger before running. |
 | `fixed_time_utc` | string, required when `fixed_time` | Time of day in `HH:MM` (or `HH:MM:SS`) format. Interpreted as local wall-clock time in the resolved organization timezone. The column name is retained for backward compatibility — see the timezone note below. |
 | `timezone` | string, deprecated | Legacy IANA timezone field. **No longer read by the scheduler** and ignored on create/update. Persisted as `NULL` going forward. Existing values on old rows are kept for audit purposes only. |
+| `auto_patch_enabled` | boolean | Start runs on a schedule. Off by default. |
+| `auto_patch_days` | string | Weekdays as comma-separated numbers, `0` (Sunday) to `6` (Saturday). Required while `auto_patch_enabled` is on. |
+| `auto_patch_time` | string | Time of day as `HH:MM` in the organization timezone. Required while `auto_patch_enabled` is on. |
+| `auto_patch_stagger_minutes` | integer | Minutes between the start of one host and the next, 1 to 240. Default 10. |
+| `auto_reboot` | boolean | Restart a host after an automatic run if it needs one. Off by default. |
+
+The `auto_*` fields can be left out of an update, which keeps their values.
 
 #### The three delay types
 
@@ -2126,6 +2136,36 @@ The policy form shows the resolved zone next to the time input so operators can 
 **Column name.** The DB column is still called `fixed_time_utc` for backward compatibility, but its contents are now local wall-clock time in the resolved timezone — not UTC. Renaming would require a multi-step migration; the name is preserved to avoid churn.
 
 > **Breaking change in this release.** Earlier versions parsed `fixed_time_utc` as a literal UTC time and ignored the per-policy timezone dropdown. Existing fixed-time policies created under the old behavior will now fire at a different absolute instant — review and adjust them after upgrade. The per-policy `timezone` field on the API is silently ignored on create/update going forward.
+
+---
+
+### Automatic Patching {#automatic-patching}
+
+A policy can patch its hosts without anyone triggering a run. Two things have to be on:
+
+1. **The schedule of the policy**: edit the policy, turn on **Automated patching**, and pick the days, the time and the minutes between hosts.
+2. **Each host**: expand the policy and tick the host under **Automated patching**. Every host starts unticked. Allowing a host is a property of the host, so it still applies if the host later moves to another policy with a schedule.
+
+Assigning a policy to a host group therefore never patches a host by itself, and neither does adding a host to a group.
+
+At the scheduled time PatchMon creates a **Patch all** run for each allowed host, the first at once and the rest one after another, separated by the minutes between hosts. No dry run or approval is involved. The delay type of the policy does not apply to these runs. They appear in Runs & History without an initiating user.
+
+**What is left out:**
+
+- Hosts that are not allowed, and Windows hosts.
+- Hosts excluded from the policy, even if the policy is also assigned to them directly. Runs that a user triggers still follow a direct assignment.
+- Hosts whose effective policy is a different one.
+- Hosts that still have an automatic run waiting, including one that waits for an offline agent.
+
+**Checks before each run.** All of this is checked again when a host's turn comes. Unticking the host, excluding it, or turning the schedule off stops runs that have not started, and the run is cancelled with the reason. A run is also dropped, until the next scheduled time, if it cannot start within 30 minutes of its turn because the host is offline or the server was down. If another run is in progress on the host when its turn comes, the automatic run is skipped.
+
+**Changing a schedule** never starts a run for a time that has already passed. During the repeated hour at the end of daylight saving time a schedule fires once.
+
+**Restarts.** With **restart** on, a host that needs one after a successful automatic run restarts five minutes after the run ends. The end of the run output says what was decided. Nothing is restarted if the run failed or was stopped, if the host does not need it, if another patch run is active on the host, or if the option was turned off before the run started. Updating the agent waits until the restart has happened. This needs an agent that supports restarting the host.
+
+Changes to a schedule (`auto_patch_policy`) and to whether a host is allowed (`auto_patch_host`) are recorded in the audit log.
+
+If the timezone setting is not a valid zone, automatic patching does not run and the server logs an error, rather than patching at the wrong time.
 
 ---
 

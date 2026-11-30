@@ -34,7 +34,8 @@ func beginPatchRun() (end func(), ok bool) {
 	return func() {
 		patchUpdateMu.Lock()
 		activePatchRuns--
-		apply := activePatchRuns == 0 && agentUpdateDeferred
+		// An update restarts the agent, which can take the pending restart down with it.
+		apply := activePatchRuns == 0 && agentUpdateDeferred && !rebootPendingLocked()
 		if apply {
 			agentUpdateDeferred = false
 			agentUpdating = true

@@ -122,3 +122,60 @@ func TestRebootResultReported(t *testing.T) {
 		}
 	}
 }
+
+func stubRebootRequired(t *testing.T, needed bool) {
+	t.Helper()
+	prev := checkRebootRequired
+	checkRebootRequired = func() (bool, string) { return needed, "new kernel" }
+	t.Cleanup(func() { checkRebootRequired = prev })
+}
+
+func TestPostPatchReboot(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		needed    bool
+		otherRuns bool
+		execErr   error
+		want      string
+		calls     int
+	}{
+		{"not needed", false, false, nil, "Restart: not needed", 0},
+		{"scheduled", true, false, nil, "Restart: scheduled in 5 minutes (new kernel)", 1},
+		{"another run active", true, true, nil, "Restart: needed (new kernel) but not scheduled: a patch run is in progress on this host", 0},
+		{"command failed", true, false, errors.New("denied"), "Restart: needed (new kernel) but not scheduled: denied", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stubAgentUpdater(t)
+			calls := stubReboot(t, tc.execErr)
+			stubRebootRequired(t, tc.needed)
+			end, _ := beginPatchRun()
+			defer end()
+			if tc.otherRuns {
+				endOther, _ := beginPatchRun()
+				defer endOther()
+			}
+			if got := postPatchReboot(); got != tc.want || *calls != tc.calls {
+				t.Fatalf("got %q after %d commands, want %q after %d", got, *calls, tc.want, tc.calls)
+			}
+		})
+	}
+}
+
+// Restarting the agent for an update can take the scheduled restart down with it.
+func TestPostPatchRebootHoldsBackADeferredUpdate(t *testing.T) {
+	updates := stubAgentUpdater(t)
+	stubReboot(t, nil)
+	stubRebootRequired(t, true)
+	end, _ := beginPatchRun()
+	if deferred, _ := updateAgentUnlessPatching(); !deferred {
+		t.Fatal("update not deferred")
+	}
+	postPatchReboot()
+	end()
+	if *updates != 0 {
+		t.Fatal("the agent updated with a restart pending")
+	}
+	if _, ok := beginPatchRun(); ok {
+		t.Fatal("a patch run started with a restart pending")
+	}
+}

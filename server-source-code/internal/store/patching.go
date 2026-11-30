@@ -484,20 +484,11 @@ func NewPatchRunsStore(db database.DBProvider) *PatchRunsStore {
 	return &PatchRunsStore{db: db}
 }
 
-// HostIDsWithActiveRuns returns the set of host IDs that currently have a
-// patch run in a non-terminal state. The auto-patch dispatcher uses it to
-// skip hosts that are already queued or mid-run.
-func (s *PatchRunsStore) HostIDsWithActiveRuns(ctx context.Context) (map[string]struct{}, error) {
-	d := s.db.DB(ctx)
-	ids, err := d.Queries.ListHostIDsWithActivePatchRuns(ctx)
-	if err != nil {
-		return nil, err
-	}
-	out := make(map[string]struct{}, len(ids))
-	for _, id := range ids {
-		out[id] = struct{}{}
-	}
-	return out, nil
+// CancelUndispatched cancels a run that has not been sent to its agent. It reports
+// false when the run has already moved on.
+func (s *PatchRunsStore) CancelUndispatched(ctx context.Context, id, reason string) (bool, error) {
+	n, err := s.db.DB(ctx).Queries.CancelUndispatchedPatchRun(ctx, db.CancelUndispatchedPatchRunParams{ID: id, ErrorMessage: &reason})
+	return n > 0, err
 }
 
 // CreateRunOpts holds optional fields for CreateRun.
@@ -1289,21 +1280,30 @@ func (s *PatchPoliciesStore) ResolveEffectivePolicy(ctx context.Context, hostID 
 	if err == nil {
 		return &policy, nil
 	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return nil, err
+	}
 
 	// 2. Group assignments - exclusions apply.
 	groupIDs, err := d.Queries.GetHostGroupMemberships(ctx, hostID)
-	if err != nil || len(groupIDs) == 0 {
-		return nil, nil
+	if err != nil {
+		return nil, err
 	}
 	for _, gid := range groupIDs {
 		policy, err := d.Queries.GetPatchPolicyByGroupAssignment(ctx, gid)
-		if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
 			continue
 		}
-		excluded, _ := d.Queries.ExistsPatchPolicyExclusion(ctx, db.ExistsPatchPolicyExclusionParams{
+		if err != nil {
+			return nil, err
+		}
+		excluded, err := d.Queries.ExistsPatchPolicyExclusion(ctx, db.ExistsPatchPolicyExclusionParams{
 			PatchPolicyID: policy.ID,
 			HostID:        hostID,
 		})
+		if err != nil {
+			return nil, err
+		}
 		if !excluded {
 			return &policy, nil
 		}
@@ -1452,87 +1452,100 @@ func (s *PatchPoliciesStore) GetByID(ctx context.Context, id string) (*db.PatchP
 	return &policy, nil
 }
 
-// Create creates a new patch policy.
-func (s *PatchPoliciesStore) Create(ctx context.Context, name, description, patchDelayType string, delayMinutes *int32, fixedTimeUtc, timezone *string) (string, error) {
-	d := s.db.DB(ctx)
-	id := uuid.New().String()
-	var desc *string
-	if description != "" {
-		desc = &description
-	}
-	err := d.Queries.CreatePatchPolicy(ctx, db.CreatePatchPolicyParams{
-		ID:             id,
-		Name:           name,
-		Description:    desc,
-		PatchDelayType: patchDelayType,
-		DelayMinutes:   delayMinutes,
-		FixedTimeUtc:   fixedTimeUtc,
-		Timezone:       timezone,
-	})
-	return id, err
+// PatchPolicyFields are the delay settings of a policy.
+type PatchPolicyFields struct {
+	Name           string
+	Description    string
+	PatchDelayType string
+	DelayMinutes   *int32
+	FixedTimeUtc   *string
 }
 
-// Update updates a patch policy.
-func (s *PatchPoliciesStore) Update(ctx context.Context, id, name, description, patchDelayType string, delayMinutes *int32, fixedTimeUtc, timezone *string) error {
-	d := s.db.DB(ctx)
-	var desc *string
-	if description != "" {
-		desc = &description
+func (f PatchPolicyFields) description() *string {
+	if f.Description == "" {
+		return nil
 	}
-	return d.Queries.UpdatePatchPolicy(ctx, db.UpdatePatchPolicyParams{
-		ID:             id,
-		Name:           name,
-		Description:    desc,
-		PatchDelayType: patchDelayType,
-		DelayMinutes:   delayMinutes,
-		FixedTimeUtc:   fixedTimeUtc,
-		Timezone:       timezone,
-	})
+	return &f.Description
+}
+
+// Create creates a policy and its automated patching settings together.
+func (s *PatchPoliciesStore) Create(ctx context.Context, f PatchPolicyFields, change AutoPatchChange) (*db.PatchPolicy, error) {
+	cfg, err := change.apply(AutoPatchConfig{StaggerMinutes: DefaultAutoPatchStaggerMinutes})
+	if err != nil {
+		return nil, err
+	}
+	d := s.db.DB(ctx)
+	tx, err := d.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	q := d.Queries.WithTx(tx)
+	id := uuid.New().String()
+	if err := q.CreatePatchPolicy(ctx, db.CreatePatchPolicyParams{
+		ID: id, Name: f.Name, Description: f.description(), PatchDelayType: f.PatchDelayType,
+		DelayMinutes: f.DelayMinutes, FixedTimeUtc: f.FixedTimeUtc,
+	}); err != nil {
+		return nil, err
+	}
+	if err := q.UpdatePatchPolicyAutoPatch(ctx, cfg.params(id, time.Now())); err != nil {
+		return nil, err
+	}
+	policy, err := q.GetPatchPolicyByID(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	return &policy, tx.Commit(ctx)
+}
+
+// Update changes a policy, leaving the automated patching settings that are not part
+// of change alone. It returns the policy before and after, both nil when it does not exist.
+func (s *PatchPoliciesStore) Update(ctx context.Context, id string, f PatchPolicyFields, change AutoPatchChange) (before, after *db.PatchPolicy, err error) {
+	d := s.db.DB(ctx)
+	tx, err := d.Begin(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	q := d.Queries.WithTx(tx)
+	old, err := q.GetPatchPolicyForUpdate(ctx, id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil, nil
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	oldCfg := AutoPatchConfigOf(&old)
+	cfg, err := change.apply(oldCfg)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := q.UpdatePatchPolicy(ctx, db.UpdatePatchPolicyParams{
+		ID: id, Name: f.Name, Description: f.description(), PatchDelayType: f.PatchDelayType,
+		DelayMinutes: f.DelayMinutes, FixedTimeUtc: f.FixedTimeUtc,
+	}); err != nil {
+		return nil, nil, err
+	}
+	params := cfg.params(id, time.Now())
+	// An edit that leaves the schedule alone must not swallow a slot that is due now,
+	// and no edit may move the mark back and fire a slot twice.
+	if cfg.sameSchedule(oldCfg) || (old.AutoPatchLastSlot.Valid && old.AutoPatchLastSlot.Time.After(params.AutoPatchLastSlot.Time)) {
+		params.AutoPatchLastSlot = old.AutoPatchLastSlot
+	}
+	if err := q.UpdatePatchPolicyAutoPatch(ctx, params); err != nil {
+		return nil, nil, err
+	}
+	updated, err := q.GetPatchPolicyByID(ctx, id)
+	if err != nil {
+		return nil, nil, err
+	}
+	return &old, &updated, tx.Commit(ctx)
 }
 
 // Delete deletes a patch policy.
 func (s *PatchPoliciesStore) Delete(ctx context.Context, id string) error {
 	d := s.db.DB(ctx)
 	return d.Queries.DeletePatchPolicy(ctx, id)
-}
-
-// SetAutoPatchConfig persists the automated-patching schedule of a policy.
-// Kept separate from Update so the legacy CRUD signature stays stable and
-// callers that don't know about auto-patching can't accidentally clear it.
-func (s *PatchPoliciesStore) SetAutoPatchConfig(ctx context.Context, id string, enabled bool, days, timeOfDay *string, autoReboot bool) error {
-	d := s.db.DB(ctx)
-	return d.Queries.UpdatePatchPolicyAutoPatch(ctx, db.UpdatePatchPolicyAutoPatchParams{
-		ID:               id,
-		AutoPatchEnabled: enabled,
-		AutoPatchDays:    days,
-		AutoPatchTime:    timeOfDay,
-		AutoReboot:       autoReboot,
-	})
-}
-
-// ListAutoPatchEnabled returns policies with auto_patch_enabled = true.
-func (s *PatchPoliciesStore) ListAutoPatchEnabled(ctx context.Context) ([]db.PatchPolicy, error) {
-	d := s.db.DB(ctx)
-	return d.Queries.ListAutoPatchPolicies(ctx)
-}
-
-// MarkAutoPatchFired stamps auto_patch_last_run_at = NOW(). The dispatcher
-// calls this BEFORE enqueueing host runs so a crash mid-dispatch results in
-// a missed slot rather than a double-fire (at-most-once semantics — an
-// unexpected duplicate patch+reboot is worse than a skipped window).
-func (s *PatchPoliciesStore) MarkAutoPatchFired(ctx context.Context, id string) error {
-	d := s.db.DB(ctx)
-	return d.Queries.SetPatchPolicyAutoPatchLastRun(ctx, id)
-}
-
-// ListTargetHostIDs returns every host the policy could apply to: hosts with
-// a direct assignment plus members of assigned groups. Callers must still
-// confirm precedence per host via ResolveEffectivePolicy (a host in an
-// assigned group may have a direct assignment to a different policy) and
-// filter exclusions the same way.
-func (s *PatchPoliciesStore) ListTargetHostIDs(ctx context.Context, policyID string) ([]string, error) {
-	d := s.db.DB(ctx)
-	return d.Queries.ListPatchPolicyTargetHostIDs(ctx, policyID)
 }
 
 // PatchPolicyAssignmentsStore provides patch policy assignment access.

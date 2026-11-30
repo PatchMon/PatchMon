@@ -100,6 +100,12 @@ type AutoEnrollmentToken struct {
 	Scopes             []byte           `json:"scopes"`
 }
 
+type AutoPatchHost struct {
+	HostID          string           `json:"host_id"`
+	EnabledByUserID *string          `json:"enabled_by_user_id"`
+	CreatedAt       pgtype.Timestamp `json:"created_at"`
+}
+
 type ComplianceProfile struct {
 	ID          string           `json:"id"`
 	Name        string           `json:"name"`
@@ -481,20 +487,21 @@ type Package struct {
 }
 
 type PatchPolicy struct {
-	ID                 string           `json:"id"`
-	Name               string           `json:"name"`
-	Description        *string          `json:"description"`
-	PatchDelayType     string           `json:"patch_delay_type"`
-	DelayMinutes       *int32           `json:"delay_minutes"`
-	FixedTimeUtc       *string          `json:"fixed_time_utc"`
-	Timezone           *string          `json:"timezone"`
-	AutoReboot         bool             `json:"auto_reboot"`
-	AutoPatchEnabled   bool             `json:"auto_patch_enabled"`
-	AutoPatchDays      *string          `json:"auto_patch_days"`
-	AutoPatchTime      *string          `json:"auto_patch_time"`
-	AutoPatchLastRunAt pgtype.Timestamp `json:"auto_patch_last_run_at"`
-	CreatedAt          pgtype.Timestamp `json:"created_at"`
-	UpdatedAt          pgtype.Timestamp `json:"updated_at"`
+	ID                      string           `json:"id"`
+	Name                    string           `json:"name"`
+	Description             *string          `json:"description"`
+	PatchDelayType          string           `json:"patch_delay_type"`
+	DelayMinutes            *int32           `json:"delay_minutes"`
+	FixedTimeUtc            *string          `json:"fixed_time_utc"`
+	Timezone                *string          `json:"timezone"`
+	AutoReboot              bool             `json:"auto_reboot"`
+	AutoPatchEnabled        bool             `json:"auto_patch_enabled"`
+	AutoPatchDays           *string          `json:"auto_patch_days"`
+	AutoPatchTime           *string          `json:"auto_patch_time"`
+	AutoPatchStaggerMinutes int32            `json:"auto_patch_stagger_minutes"`
+	AutoPatchLastSlot       pgtype.Timestamp `json:"auto_patch_last_slot"`
+	CreatedAt               pgtype.Timestamp `json:"created_at"`
+	UpdatedAt               pgtype.Timestamp `json:"updated_at"`
 }
 
 type PatchPolicyAssignment struct {

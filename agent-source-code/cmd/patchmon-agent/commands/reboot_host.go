@@ -26,6 +26,9 @@ var (
 	executeReboot = func(delayMinutes int, reason string) error {
 		return system.New(logger).ExecuteReboot(delayMinutes, reason)
 	}
+	checkRebootRequired = func() (bool, string) {
+		return system.New(logger).CheckRebootRequired()
+	}
 	sendRebootResult = writeRebootResult
 )
 
@@ -47,12 +50,34 @@ func patchRefusalReason() string {
 // agent update. The slot is claimed before running the command so that no patch
 // run can start while it is being scheduled.
 func requestReboot(delayMinutes int, reason string) error {
+	return scheduleReboot(delayMinutes, reason, 0)
+}
+
+// postPatchRebootDelayMinutes outlasts what a run still does after scheduling its
+// restart: sending its result and the post-patch report, two minutes each at most.
+const postPatchRebootDelayMinutes = 5
+
+// postPatchReboot restarts the host after the current patch run if it needs to, and
+// returns what happened for the output of the run.
+func postPatchReboot() string {
+	needs, why := checkRebootRequired()
+	if !needs {
+		return "Restart: not needed"
+	}
+	if err := scheduleReboot(postPatchRebootDelayMinutes, "PatchMon post-patch restart (policy)", 1); err != nil {
+		return "Restart: needed (" + why + ") but not scheduled: " + err.Error()
+	}
+	return fmt.Sprintf("Restart: scheduled in %d minutes (%s)", postPatchRebootDelayMinutes, why)
+}
+
+// scheduleReboot allows as many active patch runs as the caller is itself part of.
+func scheduleReboot(delayMinutes int, reason string, ownRuns int) error {
 	if delayMinutes < system.MinRebootDelayMinutes || delayMinutes > system.MaxRebootDelayMinutes {
 		return fmt.Errorf("restart delay must be between %d and %d minutes", system.MinRebootDelayMinutes, system.MaxRebootDelayMinutes)
 	}
 	patchUpdateMu.Lock()
 	switch {
-	case activePatchRuns > 0:
+	case activePatchRuns > ownRuns:
 		patchUpdateMu.Unlock()
 		return errors.New("a patch run is in progress on this host")
 	case agentUpdating:

@@ -31,6 +31,7 @@ import {
 	useNavigate,
 	useSearchParams,
 } from "react-router-dom";
+import AutoPatchHosts from "../components/AutoPatchHosts";
 import { CompactPackageSummary } from "../components/PackageListDisplay";
 import { PatchRunStatusBadge } from "../components/PatchRunStatusBadge";
 import PatchWizard from "../components/PatchWizard";
@@ -1359,6 +1360,7 @@ function PoliciesTab() {
 		auto_patch_enabled: false,
 		auto_patch_days: [],
 		auto_patch_time: "03:00",
+		auto_patch_stagger_minutes: 10,
 		auto_reboot: false,
 	});
 	const [expandedPolicyId, setExpandedPolicyId] = useState(null);
@@ -1423,6 +1425,7 @@ function PoliciesTab() {
 			auto_patch_enabled: false,
 			auto_patch_days: [],
 			auto_patch_time: "03:00",
+			auto_patch_stagger_minutes: 10,
 			auto_reboot: false,
 		});
 
@@ -1448,6 +1451,7 @@ function PoliciesTab() {
 						.filter((d) => !Number.isNaN(d))
 				: [],
 			auto_patch_time: policy.auto_patch_time || "03:00",
+			auto_patch_stagger_minutes: policy.auto_patch_stagger_minutes ?? 10,
 			auto_reboot: policy.auto_reboot || false,
 		});
 		setShowModal(true);
@@ -1481,6 +1485,9 @@ function PoliciesTab() {
 				? form.auto_patch_days.join(",")
 				: null,
 			auto_patch_time: form.auto_patch_enabled ? form.auto_patch_time : null,
+			auto_patch_stagger_minutes: form.auto_patch_enabled
+				? Number(form.auto_patch_stagger_minutes)
+				: null,
 			auto_reboot: form.auto_patch_enabled ? form.auto_reboot : false,
 		};
 		if (editingPolicy) {
@@ -1510,7 +1517,7 @@ function PoliciesTab() {
 			.filter(Boolean)
 			.map((d) => dayNames[Number(d.trim())] ?? d)
 			.join(", ");
-		return `Auto: ${days} at ${policy.auto_patch_time} (${orgTimezone})${policy.auto_reboot ? " + reboot" : ""}`;
+		return `Auto: ${days} at ${policy.auto_patch_time} (${orgTimezone})${policy.auto_reboot ? " + restart" : ""}`;
 	};
 
 	return (
@@ -1798,9 +1805,9 @@ function PoliciesTab() {
 										</span>
 									</label>
 									<p className="text-xs text-secondary-500 dark:text-secondary-400">
-										Automatically run "Patch all" on every host assigned to this
-										policy (directly or via groups, respecting exclusions) on
-										the selected days — no manual trigger needed.
+										Run "Patch all" on the selected days without anyone starting
+										it. Only hosts you allow under this policy's assignments are
+										patched. Windows hosts are skipped.
 									</p>
 									{form.auto_patch_enabled && (
 										<>
@@ -1854,6 +1861,32 @@ function PoliciesTab() {
 													<span className="font-medium">{orgTimezone}</span>).
 												</p>
 											</div>
+											<div>
+												<label
+													htmlFor="auto-patch-stagger"
+													className="block text-sm font-medium text-secondary-700 dark:text-secondary-300 mb-1"
+												>
+													Minutes between hosts
+												</label>
+												<input
+													id="auto-patch-stagger"
+													type="number"
+													min={1}
+													max={240}
+													required
+													value={form.auto_patch_stagger_minutes}
+													onChange={(e) =>
+														setForm((f) => ({
+															...f,
+															auto_patch_stagger_minutes: e.target.value,
+														}))
+													}
+													className="w-full rounded border border-secondary-300 dark:border-secondary-600 bg-white dark:bg-secondary-700 text-secondary-900 dark:text-white px-3 py-2"
+												/>
+												<p className="mt-1 text-xs text-secondary-500 dark:text-secondary-400">
+													Hosts start one after another, this far apart.
+												</p>
+											</div>
 											<label className="flex items-center gap-2 cursor-pointer">
 												<input
 													type="checkbox"
@@ -1867,14 +1900,14 @@ function PoliciesTab() {
 													className="rounded border-secondary-300 dark:border-secondary-600"
 												/>
 												<span className="text-sm text-secondary-700 dark:text-secondary-300">
-													Reboot after patching if the host requires it
+													Restart after patching if the host requires it
 												</span>
 											</label>
 											<p className="text-xs text-amber-600 dark:text-amber-400">
-												Hosts reboot ~1 minute after a successful automated
-												patch run, only when a pending reboot is detected
-												(kernel/libc updates). Manual patch runs never trigger
-												this.
+												A host restarts about 5 minutes after a successful
+												automatic run, and only if it reports that it needs to.
+												The run's output says what happened. Manual runs never
+												restart a host.
 											</p>
 										</>
 									)}
@@ -2094,6 +2127,8 @@ function PolicyAssignments({ policy, hosts, hostGroups, onUpdate }) {
 						Add
 					</button>
 				</div>
+
+				<AutoPatchHosts policy={policy} />
 
 				<div className="flex items-center gap-2 text-sm font-medium text-secondary-700 dark:text-secondary-300 pt-2 border-t border-secondary-200 dark:border-secondary-600">
 					<Clock className="h-4 w-4" />

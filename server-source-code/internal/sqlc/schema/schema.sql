@@ -765,9 +765,17 @@ CREATE TABLE IF NOT EXISTS patch_policies (
     auto_patch_enabled BOOLEAN NOT NULL DEFAULT false,
     auto_patch_days TEXT,
     auto_patch_time TEXT,
-    auto_patch_last_run_at TIMESTAMP(3),
+    auto_patch_stagger_minutes INTEGER NOT NULL DEFAULT 10,
+    auto_patch_last_slot TIMESTAMP(3),
     created_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP(3) NOT NULL
+);
+
+-- auto_patch_hosts
+CREATE TABLE IF NOT EXISTS auto_patch_hosts (
+    host_id TEXT PRIMARY KEY REFERENCES hosts(id) ON DELETE CASCADE,
+    enabled_by_user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+    created_at TIMESTAMP(3) NOT NULL
 );
 
 -- patch_policy_assignments

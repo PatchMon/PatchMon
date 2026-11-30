@@ -148,6 +148,9 @@ type RunPatchPayload struct {
 	// the host still flags a pending reboot. Set by policy-driven automatic
 	// runs (patch_policies.auto_reboot); manual runs leave it false.
 	RebootIfRequired bool `json:"reboot_if_required,omitempty"`
+	// AutoPatchPolicyID marks a run started by a policy's schedule. Such a run is
+	// checked against that policy again before it is sent.
+	AutoPatchPolicyID string `json:"auto_patch_policy_id,omitempty"`
 }
 
 // NewRunPatchTask creates a run_patch task.
@@ -705,14 +708,15 @@ func (h *UpdateAgentHandler) ProcessTask(ctx context.Context, t *asynq.Task) err
 type RunPatchHandler struct {
 	registry    *agentregistry.Registry
 	patchRuns   *store.PatchRunsStore
+	policies    *store.PatchPoliciesStore
 	poolCache   *hostctx.PoolCache
 	queueClient *asynq.Client
 	log         *slog.Logger
 }
 
 // NewRunPatchHandler creates a run_patch handler.
-func NewRunPatchHandler(registry *agentregistry.Registry, patchRuns *store.PatchRunsStore, poolCache *hostctx.PoolCache, queueClient *asynq.Client, log *slog.Logger) *RunPatchHandler {
-	return &RunPatchHandler{registry: registry, patchRuns: patchRuns, poolCache: poolCache, queueClient: queueClient, log: log}
+func NewRunPatchHandler(registry *agentregistry.Registry, patchRuns *store.PatchRunsStore, policies *store.PatchPoliciesStore, poolCache *hostctx.PoolCache, queueClient *asynq.Client, log *slog.Logger) *RunPatchHandler {
+	return &RunPatchHandler{registry: registry, patchRuns: patchRuns, policies: policies, poolCache: poolCache, queueClient: queueClient, log: log}
 }
 
 const scheduledRunSkippedReason = "Skipped: another patch run was in progress on this host when the scheduled window arrived"
@@ -763,6 +767,12 @@ func (h *RunPatchHandler) ProcessTask(ctx context.Context, t *asynq.Task) error 
 	}
 	if rd != nil {
 		ctx = hostctx.WithDB(hctx, rd)
+	}
+
+	if p.AutoPatchPolicyID != "" {
+		if proceed, err := h.checkAutoPatch(ctx, &p); err != nil || !proceed {
+			return err
+		}
 	}
 
 	proceed, err := activateIfScheduled(ctx, h.patchRuns, h.log, p)

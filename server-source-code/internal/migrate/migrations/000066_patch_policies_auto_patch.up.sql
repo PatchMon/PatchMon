@@ -1,21 +1,24 @@
 -- 000066: automated patching schedule on patch_policies.
 --
--- A policy with auto_patch_enabled=true fires patch_all runs for every host
--- it resolves to (direct assignment + group membership minus exclusions, with
--- the usual direct-assignment precedence) on the configured days at the
--- configured time of day, with no operator interaction.
+--   auto_patch_days             csv of weekday numbers, 0=Sunday .. 6=Saturday
+--   auto_patch_time             HH:MM in the organization timezone
+--   auto_patch_stagger_minutes  gap between the start of one host and the next
+--   auto_patch_last_slot        UTC. Slots at or before it never fire. Set to the
+--                               slot when one is claimed, and to the current time
+--                               when the schedule is saved.
 --
---   auto_patch_days   csv of weekday numbers, 0=Sunday .. 6=Saturday ("0,3")
---   auto_patch_time   HH:MM, interpreted in the org-resolved timezone
---   auto_patch_last_run_at  UTC instant of the last automatic fire; used by
---                           the dispatcher to fire at most once per scheduled
---                           slot even though it polls every minute.
---
--- auto_reboot (added in 000042) is consumed by automatic runs only: after a
--- successful scheduled patch the agent reboots iff the host reports a pending
--- reboot. Manual wizard runs are unaffected.
+-- auto_patch_hosts lists the hosts that may be patched without an operator. A
+-- host that is not in it is never patched automatically, whatever its policy says.
 
 ALTER TABLE patch_policies ADD COLUMN IF NOT EXISTS auto_patch_enabled BOOLEAN NOT NULL DEFAULT false;
 ALTER TABLE patch_policies ADD COLUMN IF NOT EXISTS auto_patch_days TEXT;
 ALTER TABLE patch_policies ADD COLUMN IF NOT EXISTS auto_patch_time TEXT;
-ALTER TABLE patch_policies ADD COLUMN IF NOT EXISTS auto_patch_last_run_at TIMESTAMP(3);
+ALTER TABLE patch_policies ADD COLUMN IF NOT EXISTS auto_patch_stagger_minutes INTEGER NOT NULL DEFAULT 10;
+ALTER TABLE patch_policies ADD COLUMN IF NOT EXISTS auto_reboot BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE patch_policies ADD COLUMN IF NOT EXISTS auto_patch_last_slot TIMESTAMP(3);
+
+CREATE TABLE IF NOT EXISTS auto_patch_hosts (
+    host_id TEXT PRIMARY KEY REFERENCES hosts(id) ON DELETE CASCADE,
+    enabled_by_user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+    created_at TIMESTAMP(3) NOT NULL
+);
