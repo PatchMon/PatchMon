@@ -126,7 +126,7 @@ func (h *UserApiTokenHandler) Create(w http.ResponseWriter, r *http.Request) {
 	// silently switch on if the user were promoted later.
 	perms, err := h.permissions.GetByRole(r.Context(), role)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		h.log.Error("api token permission lookup failed", "error", err)
+		h.logError("api token permission lookup failed", err, userID)
 		Error(w, http.StatusInternalServerError, "Failed to check permissions")
 		return
 	}
@@ -157,6 +157,11 @@ func (h *UserApiTokenHandler) Create(w http.ResponseWriter, r *http.Request) {
 	})
 	if errors.Is(err, store.ErrTooManyApiTokens) {
 		Error(w, http.StatusConflict, "You have reached the limit of 25 API tokens. Revoke one first.")
+		return
+	}
+	if errors.Is(err, pgx.ErrNoRows) {
+		// The account was deactivated or deleted after this request authenticated.
+		Error(w, http.StatusForbidden, "Access denied")
 		return
 	}
 	if err != nil {

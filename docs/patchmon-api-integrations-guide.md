@@ -5,7 +5,7 @@ description: "Discord, gethomepage, Ansible, Proxmox auto-enrollment, Microsoft 
 
 # PatchMon API & Integrations Guide
 
-This guide covers PatchMon's third-party integrations (Discord, gethomepage, Ansible, Proxmox LXC auto-enrollment, Microsoft Intune) and the REST APIs exposed by the server (Auto-Enrollment API, Integration API). A live, interactive API browser rendered from the server's OpenAPI spec is embedded in the published version of this book on patchmon.net/docs.
+This guide covers PatchMon's third-party integrations (Discord, gethomepage, Ansible, Proxmox LXC auto-enrollment, Microsoft Intune) and the REST APIs exposed by the server (Auto-Enrollment API, Integration API, and the main API through user API tokens). A live, interactive API browser rendered from the server's OpenAPI spec is embedded in the published version of this book on patchmon.net/docs.
 
 ## Table of Contents
 
@@ -5387,10 +5387,10 @@ A token works on the dashboard, host, package, report, notification log, patchin
 | 401 | `API token expired` | The expiry date has passed |
 | 401 | `User account is inactive` | The owner is deactivated |
 | 403 | `This endpoint is not available to API tokens` | Closed to all tokens |
-| 403 | A missing scope message | The token lacks the scope for this endpoint |
+| 403 | `API token is missing a required scope: ...` | The token lacks the scope for this endpoint |
 | 403 | `Password change required` or `Two-factor enrolment required` | The owner must finish account setup by signing in |
 | 503 | `Authentication is temporarily unavailable` | The database could not be reached; try again |
 
-If the token has the scope but the owner's role does not, the answer is the ordinary permission error.
+If the token has the scope but the owner's role does not, the answer is the ordinary 403 `Insufficient permissions`.
 
 Last-used time is updated at most once a minute.

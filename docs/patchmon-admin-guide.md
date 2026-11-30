@@ -209,7 +209,7 @@ Central directory of all PatchMon accounts. From here you can:
 - Enable, disable, or delete an account
 - See when each user last logged in
 
-Users also get a one-click button to create an auto-enrolment-style API token scoped to themselves, useful for integrations that need to act on behalf of a specific human operator.
+Integrations that act on behalf of a specific person use a token that person creates themselves: see [User API Tokens](#user-api-tokens).
 
 #### Roles
 
@@ -5096,7 +5096,7 @@ Important side effects:
 2. Enter a new password.
 3. Click **Reset Password**.
 
-After a reset, all of that user's sessions and trusted-device records are revoked. This is the standard post-compromise response. The user must sign in with the new password on every device.
+After a reset, all of that user's sessions, trusted-device records and [API tokens](#user-api-tokens) are revoked. This is the standard post-compromise response. The user must sign in with the new password on every device.
 
 > You cannot reset the password of an inactive user. Reactivate them first.
 
@@ -5171,7 +5171,7 @@ You can only assign, modify, delete, or reset the password of users whose role i
 Every user can create tokens for their own scripts under **Settings → API Tokens**. A request made with a token acts as that user, limited to the scopes chosen when the token was created.
 
 - A token needs at least one scope, and you can only choose scopes your role holds. Both are checked again on every request, so lowering a user's role also limits their existing tokens.
-- These permissions can never be given to a token: `can_view_users`, `can_manage_users`, `can_manage_superusers`, `can_manage_settings`, `can_manage_notifications`, `can_export_data`, `can_use_remote_access` and `can_manage_billing`.
+- These permissions can never be given to a token: `can_view_users`, `can_manage_users`, `can_manage_superusers`, `can_manage_packages`, `can_manage_settings`, `can_manage_notifications`, `can_export_data`, `can_use_remote_access` and `can_manage_billing`.
 - `can_manage_patching` and `can_manage_compliance` let a token change managed hosts. Treat those tokens like an administrator password.
 - A token is shown once. PatchMon stores only its SHA-256 hash.
 - Each user can hold 25 tokens. Expiry is optional, so set one unless the script really needs a permanent token.
@@ -5431,7 +5431,8 @@ The reset:
 
 - removes the user's authenticator secret and backup codes;
 - revokes every trusted ("Remember me") device for that user;
-- signs the user out of every session, so they have to sign in again.
+- signs the user out of every session, so they have to sign in again;
+- deletes every [API token](#user-api-tokens) the user created.
 
 On their next sign-in the user enters their password and is taken straight to a **Set up two-factor authentication** screen. They cannot reach any other page, and the server refuses every other API call from that session, until they scan the new QR code, enter a code and save their new backup codes. They can also sign out from that screen.
 
