@@ -39,7 +39,7 @@ var profileMappings = map[string]map[string]string{
 	"level1_server": {
 		"ubuntu":    "xccdf_org.ssgproject.content_profile_cis_level1_server",
 		"debian":    "xccdf_org.ssgproject.content_profile_cis_level1_server",
-		"rhel":      "xccdf_org.ssgproject.content_profile_cis",
+		"rhel":      "xccdf_org.ssgproject.content_profile_cis_server_l1",
 		"centos":    "xccdf_org.ssgproject.content_profile_cis",
 		"rocky":     "xccdf_org.ssgproject.content_profile_cis",
 		"alma":      "xccdf_org.ssgproject.content_profile_cis",
@@ -52,7 +52,7 @@ var profileMappings = map[string]map[string]string{
 	"level2_server": {
 		"ubuntu":    "xccdf_org.ssgproject.content_profile_cis_level2_server",
 		"debian":    "xccdf_org.ssgproject.content_profile_cis_level2_server",
-		"rhel":      "xccdf_org.ssgproject.content_profile_cis_server_l1",
+		"rhel":      "xccdf_org.ssgproject.content_profile_cis",
 		"centos":    "xccdf_org.ssgproject.content_profile_cis_server_l1",
 		"rocky":     "xccdf_org.ssgproject.content_profile_cis_server_l1",
 		"alma":      "xccdf_org.ssgproject.content_profile_cis_server_l1",
