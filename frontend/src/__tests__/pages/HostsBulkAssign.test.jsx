@@ -94,7 +94,9 @@ describe("bulk Assign to Group", () => {
 
 		await selectHost("host-a");
 		await selectHost("host-b");
-		fireEvent.click(screen.getByRole("button", { name: /assign to group/i }));
+		// getByText: role queries compute accessibility for the whole page, which
+		// is slow enough here to time out on a busy machine.
+		fireEvent.click(screen.getByText(/assign to group/i).closest("button"));
 		await screen.findByText("Linux", { selector: "div" });
 
 		// Each group is in one of the two hosts: shown as partly checked.
@@ -105,7 +107,7 @@ describe("bulk Assign to Group", () => {
 		expect(groupCheckbox("Linux").indeterminate).toBe(false);
 
 		fireEvent.click(groupCheckbox("Linux"));
-		fireEvent.click(screen.getByRole("button", { name: "Assign to Groups" }));
+		fireEvent.click(screen.getByText("Assign to Groups"));
 
 		await waitFor(() =>
 			expect(adminHostsAPI.bulkChangeGroups).toHaveBeenCalledWith(

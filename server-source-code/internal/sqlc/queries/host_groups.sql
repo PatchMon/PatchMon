@@ -43,6 +43,19 @@ DELETE FROM host_group_memberships WHERE host_id = $1;
 INSERT INTO host_group_memberships (id, host_id, host_group_id) VALUES ($1, $2, $3)
 ON CONFLICT (host_id, host_group_id) DO NOTHING;
 
+-- name: AddHostGroupMemberships :exec
+-- Joins hosts and host_groups so an id deleted since the caller read it is
+-- skipped instead of failing every other host on the foreign key.
+INSERT INTO host_group_memberships (id, host_id, host_group_id)
+SELECT gen_random_uuid()::text, h.id, g.id
+FROM hosts h CROSS JOIN host_groups g
+WHERE h.id = ANY(sqlc.arg(host_ids)::text[]) AND g.id = ANY(sqlc.arg(group_ids)::text[])
+ON CONFLICT (host_id, host_group_id) DO NOTHING;
+
+-- name: RemoveHostGroupMemberships :exec
+DELETE FROM host_group_memberships
+WHERE host_id = ANY(sqlc.arg(host_ids)::text[]) AND host_group_id = ANY(sqlc.arg(group_ids)::text[]);
+
 -- name: HostInHostGroup :one
 SELECT EXISTS (
     SELECT 1 FROM host_group_memberships WHERE host_id = $1 AND host_group_id = $2

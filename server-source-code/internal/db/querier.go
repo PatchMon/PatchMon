@@ -13,6 +13,9 @@ import (
 type Querier interface {
 	AbortPendingPatchRunItems(ctx context.Context, arg AbortPendingPatchRunItemsParams) error
 	ActivateScheduledPatchRun(ctx context.Context, id string) (int64, error)
+	// Joins hosts and host_groups so an id deleted since the caller read it is
+	// skipped instead of failing every other host on the foreign key.
+	AddHostGroupMemberships(ctx context.Context, arg AddHostGroupMembershipsParams) error
 	// Bulk insert N host_packages rows in a single statement. Replaces the legacy
 	// InsertHostPackage and InsertHostPackageWithWUA per-row inserts — one path
 	// now covers Linux/FreeBSD (all wua_* columns NULL) and Windows (wua_* set).
@@ -585,6 +588,7 @@ type Querier interface {
 	// than going on to create a second patch run and enqueue a second task.
 	MarkValidationApproved(ctx context.Context, arg MarkValidationApprovedParams) (int64, error)
 	ReissueHostApiKey(ctx context.Context, arg ReissueHostApiKeyParams) (int64, error)
+	RemoveHostGroupMemberships(ctx context.Context, arg RemoveHostGroupMembershipsParams) error
 	RequeuePatchRun(ctx context.Context, arg RequeuePatchRunParams) (int64, error)
 	ResetUserTfa(ctx context.Context, id string) (bool, error)
 	ResolveDockerImageIDs(ctx context.Context, arg ResolveDockerImageIDsParams) ([]ResolveDockerImageIDsRow, error)

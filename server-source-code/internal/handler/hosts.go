@@ -877,6 +877,11 @@ func (h *HostsHandler) BulkUpdateGroups(w http.ResponseWriter, r *http.Request) 
 		Error(w, http.StatusBadRequest, "Send either groupIds or addGroupIds/removeGroupIds, not both")
 		return
 	}
+	if !changeOnly && req.GroupIds == nil {
+		// Without this a body naming no group field would clear every group.
+		Error(w, http.StatusBadRequest, "Send groupIds, addGroupIds or removeGroupIds")
+		return
+	}
 	groupIds := req.GroupIds
 	if changeOnly {
 		groupIds = req.AddGroupIds

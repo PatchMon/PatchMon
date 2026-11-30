@@ -68,3 +68,20 @@ describe("bulkGroupChanges", () => {
 		).toEqual({ addGroupIds: [], removeGroupIds: [] });
 	});
 });
+
+describe("when some selected hosts are on another page", () => {
+	it("shows a group no loaded host holds as mixed", () => {
+		expect(groupCheckState("linux", { prod: 1 }, 3, {}, 1)).toBe("mixed");
+	});
+
+	it("leaves untouched groups alone and can still remove one", () => {
+		expect(bulkGroupChanges({ prod: 1 }, 3, {}, 1)).toEqual({
+			addGroupIds: [],
+			removeGroupIds: [],
+		});
+		expect(bulkGroupChanges({ prod: 1 }, 3, { linux: false }, 1)).toEqual({
+			addGroupIds: [],
+			removeGroupIds: ["linux"],
+		});
+	});
+});

@@ -687,42 +687,28 @@ func (s *HostsStore) SetHostGroupsBulk(ctx context.Context, hostIDs, groupIDs []
 	return nil
 }
 
-// ChangeHostGroupsBulk adds and removes group memberships on multiple hosts,
-// keeping every other group a host is already in. One transaction per host.
+// ChangeHostGroupsBulk adds and removes only the given memberships, so a change
+// made concurrently to any other group survives. All hosts change or none do. A
+// group in both lists is removed.
 func (s *HostsStore) ChangeHostGroupsBulk(ctx context.Context, hostIDs, addIDs, removeIDs []string) error {
-	current, err := s.GetHostGroupsForHosts(ctx, hostIDs)
+	d := s.db.DB(ctx)
+	tx, err := d.Begin(ctx)
 	if err != nil {
 		return err
 	}
-	for _, hid := range hostIDs {
-		ids := make([]string, 0, len(current[hid]))
-		for _, g := range current[hid] {
-			ids = append(ids, g.ID)
-		}
-		if err := s.SetHostGroups(ctx, hid, applyGroupChanges(ids, addIDs, removeIDs)); err != nil {
-			return err
-		}
-	}
-	return nil
-}
+	defer func() {
+		rollbackCtx := context.WithoutCancel(ctx)
+		_ = tx.Rollback(rollbackCtx)
+	}()
 
-// applyGroupChanges returns current without removeIDs, plus addIDs it does not
-// already hold, in that order. A group in both lists is removed.
-func applyGroupChanges(current, addIDs, removeIDs []string) []string {
-	drop := make(map[string]bool, len(removeIDs))
-	for _, id := range removeIDs {
-		drop[id] = true
+	q := d.Queries.WithTx(tx)
+	if err := q.AddHostGroupMemberships(ctx, db.AddHostGroupMembershipsParams{HostIds: hostIDs, GroupIds: addIDs}); err != nil {
+		return err
 	}
-	seen := make(map[string]bool, len(current)+len(addIDs))
-	out := make([]string, 0, len(current)+len(addIDs))
-	for _, id := range append(append([]string{}, current...), addIDs...) {
-		if drop[id] || seen[id] {
-			continue
-		}
-		seen[id] = true
-		out = append(out, id)
+	if err := q.RemoveHostGroupMemberships(ctx, db.RemoveHostGroupMembershipsParams{HostIds: hostIDs, GroupIds: removeIDs}); err != nil {
+		return err
 	}
-	return out
+	return tx.Commit(ctx)
 }
 
 // HostPackageStats holds package counts for a host (for scoped API include=stats).

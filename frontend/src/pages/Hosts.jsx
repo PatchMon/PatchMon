@@ -2822,8 +2822,18 @@ const BulkAssignModal = ({
 		() => countGroupMembers(hosts, selectedHosts),
 		[hosts, selectedHosts],
 	);
+	const selectedLoaded = hosts.filter((host) =>
+		selectedHosts.includes(host.id),
+	);
+	const loadedCount = selectedLoaded.length;
 	const checkState = (groupId) =>
-		groupCheckState(groupId, memberCounts, selectedHosts.length, choices);
+		groupCheckState(
+			groupId,
+			memberCounts,
+			selectedHosts.length,
+			choices,
+			loadedCount,
+		);
 
 	// Fetch host groups for selection
 	const { data: hostGroups } = useQuery({
@@ -2831,13 +2841,16 @@ const BulkAssignModal = ({
 		queryFn: () => hostGroupsAPI.list().then((res) => res.data),
 	});
 
-	const selectedHostNames = hosts
-		.filter((host) => selectedHosts.includes(host.id))
-		.map((host) => host.friendly_name);
-
 	const handleSubmit = (e) => {
 		e.preventDefault();
-		onAssign(bulkGroupChanges(memberCounts, selectedHosts.length, choices));
+		onAssign(
+			bulkGroupChanges(
+				memberCounts,
+				selectedHosts.length,
+				choices,
+				loadedCount,
+			),
+		);
 	};
 
 	// A mixed group becomes checked on the first click.
@@ -2868,14 +2881,19 @@ const BulkAssignModal = ({
 						{selectedHosts.length !== 1 ? "s" : ""}:
 					</p>
 					<div className="max-h-32 overflow-y-auto bg-secondary-50 dark:bg-secondary-700 rounded-md p-3">
-						{selectedHostNames.map((friendlyName) => (
+						{selectedLoaded.map((host) => (
 							<div
-								key={friendlyName}
+								key={host.id}
 								className="text-sm text-secondary-700 dark:text-white"
 							>
-								• {friendlyName}
+								• {host.friendly_name}
 							</div>
 						))}
+						{loadedCount < selectedHosts.length && (
+							<div className="text-sm text-secondary-700 dark:text-white">
+								and {selectedHosts.length - loadedCount} not on this page
+							</div>
+						)}
 					</div>
 				</div>
 
@@ -2921,8 +2939,9 @@ const BulkAssignModal = ({
 						</div>
 						<p className="mt-2 text-sm text-secondary-500 dark:text-white">
 							Checked groups are added to every selected host and unchecked ones
-							removed. A partly checked group is in some of the hosts and stays
-							as it is unless you click it.
+							removed. A partly checked group is in some of the hosts, or may be
+							when some are not on this page, and stays as it is unless you
+							click it.
 						</p>
 					</div>
 
