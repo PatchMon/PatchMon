@@ -133,6 +133,17 @@ func TestRebootHosts(t *testing.T) {
 		t.Fatalf("audit rows %d (%d ok), want 6 (2 ok)", n, ok)
 	}
 
+	svc.WithBlockedHosts([]string{needsID})
+	if rec := single(needsID, ``); rec.Code != 409 || !strings.Contains(rec.Body.String(), `"blocked"`) {
+		t.Fatalf("blocked host: %d %s", rec.Code, rec.Body)
+	}
+	if rec := bulk(`{"hostIds":["` + needsID + `"]}`); !strings.Contains(rec.Body.String(), `"code":"blocked"`) || !strings.Contains(rec.Body.String(), `"scheduled":0`) {
+		t.Fatalf("bulk with a blocked host: %s", rec.Body)
+	}
+	if len(seen) != 0 {
+		t.Fatal("a blocked host's agent got a reboot request")
+	}
+
 	if rec := httptest.NewRecorder(); true {
 		(&HostsHandler{hosts: hosts}).RebootHost(rec, withHostIDParam(httptest.NewRequest(http.MethodPost, "/", nil), needsID))
 		if rec.Code != 503 {

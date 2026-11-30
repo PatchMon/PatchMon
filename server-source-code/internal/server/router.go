@@ -185,7 +185,7 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 	hostsHandler := handler.NewHostsHandler(hostsStore, hostGroupsStore, settingsStore, queueClient, registry, integrationStatusStore, pendingConfigStore, dbProvider, notifyEmit).WithQueueInspector(queueInspector)
 	var rebootService *hostreboot.Service
 	if integrationStatusStore != nil {
-		rebootService = hostreboot.New(hostsStore, registry, integrationStatusStore)
+		rebootService = hostreboot.New(hostsStore, registry, integrationStatusStore).WithBlockedHosts(cfg.RebootBlockedHostIDs)
 		hostsHandler.WithReboot(rebootService, auditLogsStore)
 	}
 	packagesHandler := handler.NewPackagesHandler(store.NewPackagesStore(dbProvider))

@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/google/uuid"
 	"github.com/joho/godotenv"
 )
 
@@ -102,6 +103,9 @@ type Config struct {
 	// PatchMon. Env-only: exposing this in the settings UI would let an admin
 	// widen it to 0.0.0.0/0 and restore X-Forwarded-For spoofing.
 	TrustedProxyRanges []string
+	// RebootBlockedHostIDs lists hosts PatchMon must never restart. Env-only, so
+	// nobody with UI or API access can lift the block.
+	RebootBlockedHostIDs []string
 	// Rate limits (env -> DB -> default)
 	RateLimitWindowMs         int
 	RateLimitMax              int
@@ -294,6 +298,7 @@ func Load() (*Config, error) {
 		// Docker deployment); set it when proxies are chained, e.g. Cloudflare
 		// in front of Nginx Proxy Manager.
 		TrustedProxyRanges:          splitAndTrim(getEnv("TRUSTED_PROXY_RANGES", "")),
+		RebootBlockedHostIDs:        splitAndTrim(getEnv("REBOOT_BLOCKED_HOST_IDS", "")),
 		RateLimitWindowMs:           getEnvInt("RATE_LIMIT_WINDOW_MS", 900000),
 		RateLimitMax:                getEnvInt("RATE_LIMIT_MAX", 5000),
 		AuthRateLimitWindowMs:       getEnvInt("AUTH_RATE_LIMIT_WINDOW_MS", 600000),
@@ -368,6 +373,14 @@ func (c *Config) Validate() error {
 	}
 	if c.DBConnectionLimit < 0 || c.DBConnectionLimit > math.MaxInt32 {
 		return fmt.Errorf("DB_CONNECTION_LIMIT must be 0..%d, got %d", math.MaxInt32, c.DBConnectionLimit)
+	}
+	// A mistyped ID would leave a host unprotected, so it stops startup.
+	for i, id := range c.RebootBlockedHostIDs {
+		parsed, err := uuid.Parse(id)
+		if err != nil {
+			return fmt.Errorf("REBOOT_BLOCKED_HOST_IDS: %q is not a host ID", id)
+		}
+		c.RebootBlockedHostIDs[i] = parsed.String()
 	}
 	level := strings.ToLower(c.LogLevel)
 	switch level {

@@ -34,6 +34,7 @@ type Code string
 const (
 	CodeScheduled    Code = "scheduled"
 	CodeNotNeeded    Code = "not_needed"
+	CodeBlocked      Code = "blocked"
 	CodePatchRunning Code = "patch_running"
 	CodeNotConnected Code = "not_connected"
 	CodeRefused      Code = "refused"
@@ -71,6 +72,8 @@ type Service struct {
 	agents Sender
 	acks   Acks
 
+	blocked map[string]bool
+
 	ackWait time.Duration
 	ackPoll time.Duration
 }
@@ -83,6 +86,15 @@ func New(hosts Hosts, agents Sender, acks Acks) *Service {
 // WithAckWait overrides how long to wait for the agent's reply.
 func (s *Service) WithAckWait(d time.Duration) *Service {
 	s.ackWait = d
+	return s
+}
+
+// WithBlockedHosts sets the hosts that must never be restarted, by host ID.
+func (s *Service) WithBlockedHosts(ids []string) *Service {
+	s.blocked = make(map[string]bool, len(ids))
+	for _, id := range ids {
+		s.blocked[strings.ToLower(id)] = true
+	}
 	return s
 }
 
@@ -110,6 +122,9 @@ func CleanReason(reason string) string {
 // Request restarts one host that reports needing it. delayMinutes must be
 // within the bounds above and reason must have been through CleanReason.
 func (s *Service) Request(ctx context.Context, host *models.Host, delayMinutes int, reason string) Result {
+	if s.blocked[strings.ToLower(host.ID)] {
+		return Result{CodeBlocked, "Restarting this host is blocked by the server configuration"}
+	}
 	if host.NeedsReboot == nil || !*host.NeedsReboot {
 		return Result{CodeNotNeeded, "Host does not report needing a restart"}
 	}

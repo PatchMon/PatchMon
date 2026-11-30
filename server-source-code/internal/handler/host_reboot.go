@@ -184,7 +184,7 @@ func (h *HostsHandler) rebootHost(r *http.Request, host *models.Host, delay int,
 
 func rebootStatus(code hostreboot.Code) int {
 	switch code {
-	case hostreboot.CodeNotNeeded, hostreboot.CodePatchRunning, hostreboot.CodeRefused:
+	case hostreboot.CodeBlocked, hostreboot.CodeNotNeeded, hostreboot.CodePatchRunning, hostreboot.CodeRefused:
 		return http.StatusConflict
 	case hostreboot.CodeNotConnected:
 		return http.StatusServiceUnavailable

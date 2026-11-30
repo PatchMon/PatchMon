@@ -100,6 +100,19 @@ func TestRequest(t *testing.T) {
 	}
 }
 
+func TestRequestBlockedHost(t *testing.T) {
+	yes := true
+	agent := &fakeAgent{}
+	// No acks and a failing hosts check: a blocked host must be refused before either.
+	s := New(fakeHosts{err: errors.New("db")}, agent, nil).WithBlockedHosts([]string{"ABC"})
+	if got := s.Request(context.Background(), &models.Host{ID: "abc", ApiID: "a", NeedsReboot: &yes}, 5, "why"); got.Code != CodeBlocked || len(agent.sent) != 0 {
+		t.Fatalf("got %+v with %d sent", got, len(agent.sent))
+	}
+	if got := s.Request(context.Background(), &models.Host{ID: "abd", ApiID: "a", NeedsReboot: &yes}, 5, "why"); got.Code == CodeBlocked {
+		t.Fatal("a host that is not listed was blocked")
+	}
+}
+
 func TestCleanReason(t *testing.T) {
 	if got := CleanReason("a\x1b[2J\nb\u202e\xff"); got != "a [2J b" {
 		t.Fatalf("%q", got)
