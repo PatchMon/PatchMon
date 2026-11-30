@@ -993,7 +993,7 @@ On step 2 of the **Add Host** wizard (**Host details**) tick each group the host
 
 1. Open **Hosts**.
 2. Select multiple rows using the checkboxes in the **Select** column.
-3. A toolbar appears above the table with **Fetch Reports**, **Assign to Group**, and **Delete**.
+3. A toolbar appears above the table with **Fetch Reports**, **Patch Selected** (with `can_manage_patching`), **Assign to Group**, and **Delete**.
 4. Click **Assign to Group**. A modal lists every group with a checkbox.
 5. Tick one or more groups and click **Assign to Groups**. All selected hosts are updated in a single call.
 
@@ -1231,6 +1231,14 @@ Two flows produce a patch run from the Packages page:
 4. If the **Host** filter is already set to a single host, the wizard locks to that host to avoid offering unrelated hosts.
 
 Arch Linux hosts are listed as **Not patchable** in the wizard, and **Patch selected** is disabled when the Host filter is an Arch host. Use **Patch all** on those hosts. See [Arch Linux patching](#arch-patching).
+
+#### Patch all on several hosts
+
+1. Open **Hosts** and select hosts with the checkboxes. The selection can span pages.
+2. Click **Patch Selected** in the toolbar. It needs `can_manage_patching` and the `patching` module.
+3. Follow the patch wizard. If the selection includes Windows hosts, choose on the **Timing** step what to include on them (updates, apps or both). Other hosts get all pending package updates.
+
+A selected host that has since been deleted is left out and reported. If a host cannot be loaded for any other reason, the wizard does not open. If some hosts are refused on submit, the rest keep their runs and **Retry** resubmits only the failed ones.
 
 #### Patch all on a single host
 
