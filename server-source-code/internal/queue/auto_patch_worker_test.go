@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/agentregistry"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
+	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtest"
@@ -460,5 +462,48 @@ func TestAutoPatchSlotStartsOnceAcrossServers(t *testing.T) {
 	}
 	if n := len(e.tasks()); n != 1 {
 		t.Fatalf("%d runs, want 1", n)
+	}
+}
+
+func TestAutoPatchDispatchNeedsTheModule(t *testing.T) {
+	for _, tc := range []struct {
+		modules string
+		want    int
+	}{{"docker", 0}, {"docker,patching_policies", 1}} {
+		t.Run(tc.modules, func(t *testing.T) {
+			e := newAutoPatchEnv(t)
+			e.host("tenant-host", "ubuntu", true)
+
+			// The default database has nothing due; only the registered context does.
+			def := pgtest.OpenEmpty(t)
+			e.exec(`CREATE TABLE tenants (id text, slug text, host text, database_url text, backend_url text, status text,
+				max_db_connections int, min_db_connections int, max_users int, max_hosts int, modules text,
+				created_at timestamptz DEFAULT now(), updated_at timestamptz DEFAULT now())`)
+			t.Cleanup(func() { _, _ = e.d.Exec(e.ctx, `DROP TABLE tenants`) })
+			e.exec(`INSERT INTO tenants (id, slug, host, database_url, backend_url, status, modules)
+				VALUES ('t', 't', 'tenant.example', $1, '', 'active', $2)`, pgtest.URL(t), tc.modules)
+			log := slog.New(slog.NewTextHandler(io.Discard, nil))
+			registry, err := hostctx.NewRegistry(e.ctx, pgtest.URL(t), time.Hour, log)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(registry.Close)
+			cache := hostctx.NewPoolCache(registry, &config.Config{DBConnectTimeout: 5}, 1, log)
+			t.Cleanup(func() { cache.Evict("tenant.example") })
+			resolver := &hostctx.DBResolver{Default: def}
+			e.dispatch = NewAutoPatchDispatchHandler(store.NewPatchPoliciesStore(resolver), store.NewPatchRunsStore(resolver), def, cache, e.client, log)
+			e.dispatch.now = func() time.Time { return e.slot }
+
+			if err := e.dispatch.ProcessTask(e.ctx, nil); err != nil {
+				t.Fatal(err)
+			}
+			got := e.tasks()
+			if len(got) != tc.want {
+				t.Fatalf("queued %d runs, want %d", len(got), tc.want)
+			}
+			if len(got) > 0 && got[0].Host != "tenant.example" {
+				t.Errorf("context host %q", got[0].Host)
+			}
+		})
 	}
 }

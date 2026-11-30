@@ -3211,6 +3211,7 @@ curl -s "https://patchmon.example.com/api/v1/auto-enrollment/script?type=direct-
 **Errors:**
 - `400 Bad Request`: Missing or invalid `type` parameter
 - `401 Unauthorized`: Missing credentials, invalid/inactive token, invalid secret, or expired token
+- `403 Forbidden`: Token is not an enrollment token
 - `404 Not Found`: Script file not found on server
 
 #### Enroll Single Host
