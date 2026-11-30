@@ -651,7 +651,7 @@ The **Host Detail** page is the single-host workbench in PatchMon. Reach it by c
 
 This page is a guided tour of the layout: what to click and what each tab is for.
 
-**Permission required:** `can_view_hosts` to open the page. Mutating actions (trigger report, change groups, toggle integrations, delete host, run patches) need `can_manage_hosts`.
+**Permission required:** `can_view_hosts` to open the page. Mutating actions (trigger report, change groups, toggle integrations, delete host, run patches, reboot) need `can_manage_hosts`.
 
 ### Page Header
 
@@ -734,6 +734,7 @@ Quick reference panel for the host's identity and agent settings. Fields include
   - a **not reported** warning when the agent is 2.1.4 or later but no config version has been recorded;
   - a note that agent 2.1.4 is required when the agent is older.
 - **Agent Auto-update**: per-host toggle, on by default for new hosts so the global setting alone decides whether agents update. Turn it off to keep a single host on its current agent version. If global auto-update is disabled, a yellow warning badge is shown with a tooltip pointing to **Settings → Agent Updates**.
+- **Reboot**: shown in the page header when the host reports needing a restart, and in the **Hosts** bulk toolbar. Pick a delay of 1 to 60 minutes and an optional reason, which logged-in users see where the host has a `shutdown` command. Hosts that do not need a restart or are being patched are left alone, and no patch run or agent update starts while a restart is pending. Each host's result comes from its agent: an agent too old to know the command shows as not confirmed. To call off a restart, run `shutdown -c` on the host (`shutdown /a` on Windows). Hosts without a `shutdown` command, such as a base Alpine install, are restarted by the agent, so stop the agent instead. Patch runs and agent updates are accepted again 5 minutes after the time the restart was due. Every request is written to the audit log.
 - **Force Agent Version Upgrade**: the **Update Now** button sends an immediate upgrade command via WebSocket. Disabled when the agent is offline. While a patch run is queued, validating or running on the host, it is refused with "A patch run is in progress on this host. Try again when it finishes.", and automatic agent updates wait until the run is over, so an agent restart never cuts a patch run short.
 
 See Managing the PatchMon Agent for what the agent does when it receives an upgrade command.
@@ -994,7 +995,7 @@ On step 2 of the **Add Host** wizard (**Host details**) tick each group the host
 
 1. Open **Hosts**.
 2. Select multiple rows using the checkboxes in the **Select** column.
-3. A toolbar appears above the table with **Fetch Reports**, **Patch Selected** (with `can_manage_patching`), **Assign to Group**, and **Delete**.
+3. A toolbar appears above the table with **Fetch Reports**, **Patch Selected** (with `can_manage_patching`), **Reboot** (with `can_manage_hosts`), **Assign to Group**, and **Delete**.
 4. Click **Assign to Group**. A modal lists every group with a checkbox.
 5. Tick one or more groups and click **Assign to Groups**. All selected hosts are updated in a single call.
 

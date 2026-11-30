@@ -42,6 +42,7 @@ type AgentWSHandler struct {
 	onSshProxyMessage OnSshProxyMessage
 	onRDPProxyMessage OnRDPProxyMessage
 	onProgress        OnComplianceProgress
+	onRebootResult    OnRebootResult
 	onDisconnect      OnAgentDisconnect
 	onConnect         OnAgentConnect
 	onConnClosed      OnAgentConnClosed
@@ -84,6 +85,16 @@ func WithOnRDPProxyMessage(f OnRDPProxyMessage) AgentWSHandlerOption {
 func WithOnComplianceProgress(f OnComplianceProgress) AgentWSHandlerOption {
 	return func(h *AgentWSHandler) {
 		h.onProgress = f
+	}
+}
+
+// OnRebootResult is called with an agent's reply to a reboot_host request.
+type OnRebootResult func(ctx context.Context, apiID string, raw []byte)
+
+// WithOnRebootResult sets the callback invoked when an agent answers a reboot request.
+func WithOnRebootResult(f OnRebootResult) AgentWSHandlerOption {
+	return func(h *AgentWSHandler) {
+		h.onRebootResult = f
 	}
 }
 
@@ -251,6 +262,10 @@ func (h *AgentWSHandler) ServeWS(w http.ResponseWriter, r *http.Request) {
 		case "compliance_scan_progress":
 			if h.onProgress != nil {
 				h.onProgress(connCtx, apiID, message)
+			}
+		case "reboot_result":
+			if h.onRebootResult != nil {
+				h.onRebootResult(connCtx, apiID, message)
 			}
 		}
 	}

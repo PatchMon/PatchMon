@@ -25,6 +25,7 @@ import {
 	Monitor,
 	Package,
 	Play,
+	Power,
 	RefreshCw,
 	Send,
 	Server,
@@ -52,6 +53,7 @@ import {
 	ConfigVersionValue,
 	HostIdentityBanners,
 } from "../components/host/HostIdentity";
+import RebootHostsModal from "../components/host/RebootHostsModal";
 import InlineEdit from "../components/InlineEdit";
 import InlineMultiGroupEdit from "../components/InlineMultiGroupEdit";
 import { PackageListDisplay } from "../components/PackageListDisplay";
@@ -425,6 +427,8 @@ const HostDetail = () => {
 		toggleAutoUpdateMutation.mutate(true);
 		setAutoUpdateDialog(false);
 	};
+
+	const [showRebootModal, setShowRebootModal] = useState(false);
 
 	// Force agent update mutation
 	const forceAgentUpdateMutation = useMutation({
@@ -2004,6 +2008,28 @@ const HostDetail = () => {
 								<span className="hidden sm:inline">Patch all</span>
 								<span className="sm:hidden">Patch</span>
 							</button>
+						)}
+						{canManageHosts() && host?.needs_reboot && (
+							<button
+								type="button"
+								onClick={() => setShowRebootModal(true)}
+								disabled={!wsStatus?.connected}
+								className="btn-outline flex items-center gap-2 text-sm whitespace-nowrap"
+								title={
+									wsStatus?.connected
+										? "This host needs a restart"
+										: "Agent is not connected"
+								}
+							>
+								<Power className="h-4 w-4" />
+								Reboot
+							</button>
+						)}
+						{showRebootModal && host && (
+							<RebootHostsModal
+								hosts={[host]}
+								onClose={() => setShowRebootModal(false)}
+							/>
 						)}
 						{reportMessage.text && (
 							<p className="text-xs mt-1.5 text-secondary-600 dark:text-white">

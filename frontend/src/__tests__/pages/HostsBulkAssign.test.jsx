@@ -24,7 +24,11 @@ const { host } = vi.hoisted(() => ({
 }));
 
 vi.mock("../../contexts/AuthContext", () => ({
-	useAuth: () => ({ canManagePatching: () => true, hasModule: () => true }),
+	useAuth: () => ({
+		canManageHosts: () => true,
+		canManagePatching: () => true,
+		hasModule: () => true,
+	}),
 }));
 vi.mock("../../contexts/ToastContext", () => ({
 	useToast: () => ({ success: vi.fn(), error: vi.fn(), warning: vi.fn() }),

@@ -19,12 +19,13 @@ var (
 
 const msgAgentUpdating = "Agent update in progress, retry shortly"
 
-// beginPatchRun marks a patch run active, or refuses it while an agent update is running,
-// since the update ends the process. The returned func ends the run and applies any agent
-// update that arrived meanwhile, after the run's post-patch report.
+// beginPatchRun marks a patch run active, or refuses it while an agent update is running
+// or a requested restart is pending, since either ends the process. The returned func
+// ends the run and applies any agent update that arrived meanwhile, after the run's
+// post-patch report.
 func beginPatchRun() (end func(), ok bool) {
 	patchUpdateMu.Lock()
-	if agentUpdating {
+	if agentUpdating || rebootPendingLocked() {
 		patchUpdateMu.Unlock()
 		return nil, false
 	}
@@ -56,6 +57,11 @@ func updateAgentUnlessPatching() (deferred bool, err error) {
 		patchUpdateMu.Unlock()
 		logger.Info("Deferring agent update until the patch run finishes")
 		return true, nil
+	}
+	// An update restarts the agent, which can take the pending restart down with it.
+	if rebootPendingLocked() {
+		patchUpdateMu.Unlock()
+		return false, errRebootPending
 	}
 	agentUpdating = true
 	patchUpdateMu.Unlock()

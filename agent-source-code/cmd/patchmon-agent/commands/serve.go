@@ -507,7 +507,7 @@ func runServiceLoop(stopCh <-chan struct{}) error {
 			case "run_patch":
 				endPatchRun, ok := beginPatchRun()
 				if !ok {
-					go rejectPatchRun(m.patchRunID, msgAgentUpdating)
+					go rejectPatchRun(m.patchRunID, patchRefusalReason())
 					break
 				}
 				go func(msg wsMsg) {
@@ -528,14 +528,7 @@ func runServiceLoop(stopCh <-chan struct{}) error {
 					}
 				}(m)
 			case "reboot_host":
-				go func(msg wsMsg) {
-					// ExecuteReboot clamps delay_minutes to [0, 60] defensively.
-					if err := system.New(logger).ExecuteReboot(msg.rebootDelayMinutes, msg.rebootReason); err != nil {
-						logger.WithError(err).Warn("reboot_host failed to schedule")
-					} else {
-						logger.WithField("delay_minutes", msg.rebootDelayMinutes).Info("reboot_host scheduled")
-					}
-				}(m)
+				go handleRebootRequest(m.rebootRequestID, m.rebootDelayMinutes, m.rebootReason)
 			case "compliance_scan":
 				logger.WithFields(logutil.SanitizeMap(map[string]interface{}{
 					"profile_type":       m.profileType,
@@ -1442,6 +1435,7 @@ type wsMsg struct {
 	patchParseError string
 	sshProxyData    string // SSH input data
 	// reboot_host fields
+	rebootRequestID    string
 	rebootDelayMinutes int
 	rebootReason       string
 	// RDP proxy fields
@@ -1956,6 +1950,7 @@ func connectOnce(out chan<- wsMsg, backoff *time.Duration) (connected bool, err 
 			IncludeUpdates *bool                         `json:"include_updates"`
 			IncludeApps    *bool                         `json:"include_apps"`
 			// reboot_host fields
+			RequestID          string `json:"request_id"`
 			RebootDelayMinutes int    `json:"reboot_delay_minutes"`
 			RebootReason       string `json:"reboot_reason"`
 		}
@@ -2095,26 +2090,12 @@ func connectOnce(out chan<- wsMsg, backoff *time.Duration) (connected bool, err 
 			logger.WithField("patch_run_id", logutil.Sanitize(payload.PatchRunID)).Info("patch_run_stop received")
 			dispatchWSMessage(out, wsMsg{kind: "patch_run_stop", patchRunID: payload.PatchRunID})
 		case "reboot_host":
-			// delay_minutes is clamped agent-side in ExecuteReboot; we accept
-			// any non-negative integer here. Reason is free-form but trimmed
-			// to a reasonable length so a malicious server message cannot
-			// inject a multi-MB string into wall(1).
-			delay := payload.RebootDelayMinutes
-			if delay < 0 {
-				delay = 0
-			}
-			reason := payload.RebootReason
-			if len(reason) > 200 {
-				reason = reason[:200]
-			}
-			logger.WithFields(logutil.SanitizeMap(map[string]interface{}{
-				"delay_minutes": delay,
-				"reason":        reason,
-			})).Info("reboot_host received")
+			logger.WithField("delay_minutes", payload.RebootDelayMinutes).Info("reboot_host received")
 			dispatchWSMessage(out, wsMsg{
 				kind:               "reboot_host",
-				rebootDelayMinutes: delay,
-				rebootReason:       reason,
+				rebootRequestID:    payload.RequestID,
+				rebootDelayMinutes: payload.RebootDelayMinutes,
+				rebootReason:       payload.RebootReason,
 			})
 		case "upgrade_ssg":
 			logger.WithField("version", payload.Version).Info("upgrade_ssg received from WebSocket")

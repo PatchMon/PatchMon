@@ -12,13 +12,14 @@ import Hosts from "../../pages/Hosts";
 import { dashboardAPI } from "../../utils/api";
 
 const { auth, toast, wizard } = vi.hoisted(() => ({
-	auth: { canManagePatching: true, modules: true },
+	auth: { canManageHosts: true, canManagePatching: true, modules: true },
 	toast: { success: vi.fn(), error: vi.fn(), warning: vi.fn() },
 	wizard: { props: null },
 }));
 
 vi.mock("../../contexts/AuthContext", () => ({
 	useAuth: () => ({
+		canManageHosts: () => auth.canManageHosts,
 		canManagePatching: () => auth.canManagePatching,
 		hasModule: () => auth.modules,
 	}),
@@ -97,6 +98,7 @@ const openAcrossPages = async () => {
 
 beforeEach(() => {
 	vi.clearAllMocks();
+	auth.canManageHosts = true;
 	auth.canManagePatching = true;
 	auth.modules = true;
 	wizard.props = null;
@@ -198,5 +200,46 @@ describe("bulk Patch Selected", () => {
 		if (message) expect(toast.success).toHaveBeenCalledWith(message);
 		else expect(toast.success).not.toHaveBeenCalled();
 		expect(screen.queryByTestId("wizard")).toBeNull();
+	});
+});
+
+describe("bulk Reboot", () => {
+	const load = (...items) =>
+		dashboardAPI.getHosts.mockResolvedValue({
+			data: { items, total: items.length, limit: 50, offset: 0 },
+		});
+	// The table also has a sortable "Reboot" column header.
+	const buttons = () =>
+		screen
+			.queryAllByRole("button", { name: "Reboot" })
+			.filter((b) => !b.closest("th"));
+	const button = () => buttons()[0];
+
+	it("is hidden without can_manage_hosts", async () => {
+		auth.canManageHosts = false;
+		renderHosts();
+		await selectHost("a");
+		await screen.findByText("1 host selected");
+		expect(buttons()).toEqual([]);
+	});
+
+	it("is disabled when no selected host needs a restart", async () => {
+		renderHosts();
+		await selectHost("a");
+		expect(button().disabled).toBe(true);
+	});
+
+	it("lists hosts needing a restart, counts the rest as skipped and includes off-page ones", async () => {
+		load({ ...host("a", "Ubuntu"), needs_reboot: true }, host("c", "Debian"));
+		renderHosts("/hosts?filter=selected&selected=a,b,c");
+		await screen.findAllByText("a");
+		fireEvent.click(button());
+		const dialog = screen.getByRole("dialog");
+		expect(dialog.textContent).toContain("Reboot 2 hosts");
+		expect(dialog.textContent).toContain("1 host not on this page");
+		expect(dialog.textContent).toContain("1 host skipped");
+		expect(
+			[...dialog.querySelectorAll("li")].map((l) => l.textContent),
+		).toEqual(["a"]);
 	});
 });
