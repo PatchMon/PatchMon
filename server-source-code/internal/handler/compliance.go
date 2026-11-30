@@ -742,7 +742,7 @@ func (h *ComplianceHandler) GetScanHistory(w http.ResponseWriter, r *http.Reques
 		rows = append(rows, map[string]interface{}{
 			"id": s.ID, "host_id": s.HostID, "host_name": s.FriendlyName,
 			"profile_name": s.ProfileName, "profile_type": s.ProfileType,
-			"status": s.Status, "started_at": s.StartedAt, "completed_at": s.CompletedAt,
+			"status": s.Status, "started_at": pgTimeToISOPtr(s.StartedAt), "completed_at": pgTimeToISOPtr(s.CompletedAt),
 			"duration_ms": durationMs, "total_rules": s.TotalRules,
 			"passed": s.Passed, "failed": s.Failed, "warnings": s.Warnings,
 			"skipped": s.Skipped, "not_applicable": s.NotApplicable,
@@ -807,7 +807,7 @@ func (h *ComplianceHandler) GetHostScans(w http.ResponseWriter, r *http.Request)
 	for _, s := range scans {
 		rows = append(rows, map[string]interface{}{
 			"id": s.ID, "host_id": s.HostID, "profile_id": s.ProfileID,
-			"started_at": s.StartedAt, "completed_at": s.CompletedAt, "status": s.Status,
+			"started_at": pgTimeToISOPtr(s.StartedAt), "completed_at": pgTimeToISOPtr(s.CompletedAt), "status": s.Status,
 			"total_rules": s.TotalRules, "passed": s.Passed, "failed": s.Failed,
 			"warnings": s.Warnings, "skipped": s.Skipped, "not_applicable": s.NotApplicable,
 			"score": s.Score, "error_message": s.ErrorMessage,
@@ -859,7 +859,7 @@ func (h *ComplianceHandler) GetLatestScan(w http.ResponseWriter, r *http.Request
 	}
 	JSON(w, http.StatusOK, map[string]interface{}{
 		"id": scan.ID, "host_id": scan.HostID, "profile_id": scan.ProfileID,
-		"started_at": scan.StartedAt, "completed_at": scan.CompletedAt, "status": scan.Status,
+		"started_at": pgTimeToISOPtr(scan.StartedAt), "completed_at": pgTimeToISOPtr(scan.CompletedAt), "status": scan.Status,
 		"total_rules": scan.TotalRules, "passed": scan.Passed, "failed": scan.Failed,
 		"warnings": scan.Warnings, "skipped": scan.Skipped, "not_applicable": scan.NotApplicable,
 		"score": scan.Score, "error_message": scan.ErrorMessage,
@@ -1774,7 +1774,7 @@ func (h *ComplianceHandler) GetTrends(w http.ResponseWriter, r *http.Request) {
 	out := make([]map[string]interface{}, 0, len(rows))
 	for _, r := range rows {
 		out = append(out, map[string]interface{}{
-			"completed_at":        r.CompletedAt,
+			"completed_at":        pgTimeToISOPtr(r.CompletedAt),
 			"score":               r.Score,
 			"compliance_profiles": map[string]interface{}{"name": r.ProfileName, "type": r.ProfileType},
 		})

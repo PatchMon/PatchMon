@@ -98,7 +98,14 @@ const ComplianceHostDetail = () => {
 	const scanProgress =
 		scanInFlight || watchingScan ? (progressData?.progress ?? null) : null;
 	const scanPhase = scanProgress?.phase;
-	const scanEnded = scanPhase === "completed" || scanPhase === "failed";
+	const scanEnded = ["completed", "failed", "cancelled"].includes(scanPhase);
+	// The agent's closing message quotes only the first scanner's score, which
+	// contradicts the other scanners' results shown below it.
+	const scanMessage =
+		scanPhase === "completed" &&
+		scanProgress.message?.startsWith("Scan completed! Score:")
+			? ""
+			: scanProgress?.message;
 
 	// Docker image scans never appear in active scans, so the agent's final
 	// event is the only signal that one is over.
@@ -306,7 +313,9 @@ const ComplianceHostDetail = () => {
 								? "Scan completed"
 								: scanPhase === "failed"
 									? "Scan failed"
-									: "Scanning"}
+									: scanPhase === "cancelled"
+										? "Scan cancelled"
+										: "Scanning"}
 							{scanProgress.profile_name
 								? ` · ${scanProgress.profile_name}`
 								: ""}
@@ -328,11 +337,11 @@ const ComplianceHostDetail = () => {
 							style={{ width: `${scanProgress.progress || 0}%` }}
 						/>
 					</div>
-					{(scanProgress.error || scanProgress.message) && (
+					{(scanProgress.error || scanMessage) && (
 						<p
 							className={`mt-2 text-xs ${scanProgress.error ? "text-red-600 dark:text-red-400" : "text-secondary-600 dark:text-secondary-300"}`}
 						>
-							{scanProgress.error || scanProgress.message}
+							{scanProgress.error || scanMessage}
 						</p>
 					)}
 				</div>
