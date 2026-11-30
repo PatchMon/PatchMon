@@ -276,6 +276,16 @@ func (s *IntegrationStatusStore) SetComplianceScanProgress(ctx context.Context, 
 	return rdb.Set(ctx, key, b, complianceScanProgressTTL).Err()
 }
 
+// ClearComplianceScanProgress drops the last scan's progress so a new scan does
+// not start out showing the previous one's result.
+func (s *IntegrationStatusStore) ClearComplianceScanProgress(ctx context.Context, apiID string) error {
+	rdb := s.rdb.RDB(ctx)
+	if rdb == nil {
+		return nil
+	}
+	return rdb.Del(ctx, hostctx.TenantKey(ctx, complianceScanProgressPrefix+apiID)).Err()
+}
+
 // GetComplianceScanProgress returns the latest progress event for an agent, or
 // nil when none was reported recently.
 func (s *IntegrationStatusStore) GetComplianceScanProgress(ctx context.Context, apiID string) (map[string]interface{}, error) {

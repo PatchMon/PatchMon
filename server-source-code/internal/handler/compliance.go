@@ -1043,6 +1043,7 @@ func (h *ComplianceHandler) TriggerScan(w http.ResponseWriter, r *http.Request) 
 	}
 	if h.integrationStatus != nil {
 		_ = h.integrationStatus.ClearComplianceScanCancel(r.Context(), hostID)
+		_ = h.integrationStatus.ClearComplianceScanProgress(r.Context(), host.ApiID)
 	}
 	task, err := queue.NewRunScanTask(queue.RunScanPayload{
 		HostID:               hostID,
@@ -1119,6 +1120,7 @@ func (h *ComplianceHandler) TriggerBulkScan(w http.ResponseWriter, r *http.Reque
 		}
 		if h.integrationStatus != nil {
 			_ = h.integrationStatus.ClearComplianceScanCancel(r.Context(), hostID)
+			_ = h.integrationStatus.ClearComplianceScanProgress(r.Context(), host.ApiID)
 		}
 		if h.queueClient == nil {
 			skipped++
@@ -1721,6 +1723,10 @@ func (h *ComplianceHandler) RemediateRule(w http.ResponseWriter, r *http.Request
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.RuleID == "" {
 		Error(w, http.StatusBadRequest, "rule_id required")
+		return
+	}
+	if !agentRuleIDPattern.MatchString(req.RuleID) {
+		Error(w, http.StatusBadRequest, "Invalid rule ID")
 		return
 	}
 	host, err := h.hostsStore.GetByID(r.Context(), hostID)

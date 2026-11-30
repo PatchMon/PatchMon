@@ -50,6 +50,18 @@ func TestTriggerDockerImageScanRejectsBadRequests(t *testing.T) {
 	}
 }
 
+func TestRemediateRuleRejectsIDsTheAgentDrops(t *testing.T) {
+	h := &ComplianceHandler{registry: agentregistry.New()}
+	for _, body := range []string{`{}`, `{"rule_id":"x; id"}`, `{"rule_id":"a\n"}`, `{"rule_id":"` + strings.Repeat("a", 257) + `"}`} {
+		req := withHostIDParam(httptest.NewRequest(http.MethodPost, "/", strings.NewReader(body)), uuid.NewString())
+		rec := httptest.NewRecorder()
+		h.RemediateRule(rec, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("body %.40s: status = %d, want 400", body, rec.Code)
+		}
+	}
+}
+
 // connectCapturingAgent registers a fake agent and returns the messages it receives.
 func connectCapturingAgent(t *testing.T, reg *agentregistry.Registry, apiID string) <-chan []byte {
 	t.Helper()
@@ -162,5 +174,17 @@ func TestDockerImageScanAndProgressRoundTrip(t *testing.T) {
 	}
 	if ttl := mr.TTL("compliance_scan_progress:" + host.ApiID); ttl <= 0 {
 		t.Fatalf("progress key TTL = %v, want an expiry", ttl)
+	}
+
+	// A new scan must not start out showing the previous scan's result.
+	rec = httptest.NewRecorder()
+	h.TriggerDockerImageScan(rec, withHostIDParam(httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"scan_all_images":true}`)), host.ID))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	rec = httptest.NewRecorder()
+	h.GetScanProgress(rec, withHostIDParam(httptest.NewRequest(http.MethodGet, "/", nil), host.ID))
+	if !strings.Contains(rec.Body.String(), `"progress":null`) {
+		t.Fatalf("stale progress after a new scan: %s", rec.Body.String())
 	}
 }

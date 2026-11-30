@@ -25,6 +25,21 @@ const ComplianceHostDetail = () => {
 	// Set when a scan is triggered and honoured until the server reports it as
 	// active, mirroring the pendingScans window on the Compliance overview.
 	const [pendingScanAt, setPendingScanAt] = useState(null);
+	// Keeps the final progress event on screen after a scan started here ends.
+	const [watchingScan, setWatchingScan] = useState(false);
+
+	// The server drops the previous scan's progress when a scan is triggered, so
+	// discard any poll that was already in flight with the old result.
+	const startWatchingScan = async () => {
+		await queryClient.cancelQueries({
+			queryKey: ["compliance-scan-progress", id],
+		});
+		queryClient.setQueryData(["compliance-scan-progress", id], {
+			progress: null,
+		});
+		setPendingScanAt(Date.now());
+		setWatchingScan(true);
+	};
 
 	const triggerScanMutation = useMutation({
 		mutationFn: () => complianceAPI.triggerScan(id, { profile_type: "all" }),
@@ -32,7 +47,7 @@ const ComplianceHostDetail = () => {
 			const msg = response?.data?.message || "Compliance scan triggered";
 			const jobId = response?.data?.job_id || response?.data?.jobId;
 			toast.success(jobId ? `${msg} - Job ID: ${jobId}` : msg);
-			setPendingScanAt(Date.now());
+			startWatchingScan();
 			queryClient.invalidateQueries({ queryKey: ["compliance-latest", id] });
 			queryClient.invalidateQueries({ queryKey: ["compliance-active-scans"] });
 		},
@@ -80,16 +95,24 @@ const ComplianceHostDetail = () => {
 		refetchInterval: scanInFlight ? 2000 : false,
 	});
 
-	// Progress is kept for 15 minutes, so drop events from an earlier scan.
-	const progressAt = Date.parse(progressData?.progress?.timestamp || "");
 	const scanProgress =
-		scanInFlight &&
-		progressData?.progress &&
-		(pendingScanAt === null ||
-			Number.isNaN(progressAt) ||
-			progressAt >= pendingScanAt - 5000)
-			? progressData.progress
-			: null;
+		scanInFlight || watchingScan ? (progressData?.progress ?? null) : null;
+	const scanPhase = scanProgress?.phase;
+	const scanEnded = scanPhase === "completed" || scanPhase === "failed";
+
+	// Docker image scans never appear in active scans, so the agent's final
+	// event is the only signal that one is over.
+	useEffect(() => {
+		if (scanEnded && !hasRunningScan) setPendingScanAt(null);
+	}, [scanEnded, hasRunningScan]);
+
+	// Each scanner in a run reports its own end, so key on the event timestamp.
+	const scanEndedAt = scanEnded ? scanProgress.timestamp : null;
+	useEffect(() => {
+		if (!scanEndedAt) return;
+		queryClient.invalidateQueries({ queryKey: ["compliance-active-scans"] });
+		queryClient.invalidateQueries({ queryKey: ["compliance-latest", id] });
+	}, [scanEndedAt, queryClient, id]);
 
 	const dockerScanMutation = useMutation({
 		mutationFn: () =>
@@ -98,7 +121,7 @@ const ComplianceHostDetail = () => {
 			toast.success(
 				response?.data?.message || "Docker image CVE scan triggered",
 			);
-			setPendingScanAt(Date.now());
+			startWatchingScan();
 		},
 		onError: (error) => {
 			const errorMsg = error.response?.data?.error || error.message;
@@ -279,10 +302,15 @@ const ComplianceHostDetail = () => {
 				<div className="card p-4">
 					<div className="flex items-center justify-between text-sm mb-2">
 						<span className="font-medium text-secondary-900 dark:text-white">
+							{scanPhase === "completed"
+								? "Scan completed"
+								: scanPhase === "failed"
+									? "Scan failed"
+									: "Scanning"}
 							{scanProgress.profile_name
-								? `Scanning ${scanProgress.profile_name}`
-								: "Scanning"}
-							{scanProgress.phase ? ` · ${scanProgress.phase}` : ""}
+								? ` · ${scanProgress.profile_name}`
+								: ""}
+							{scanPhase && !scanEnded ? ` · ${scanPhase}` : ""}
 						</span>
 						<span className="text-secondary-600 dark:text-secondary-300">
 							{Math.round(scanProgress.progress || 0)}%

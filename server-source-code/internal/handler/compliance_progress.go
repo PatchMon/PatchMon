@@ -16,6 +16,8 @@ import (
 var (
 	agentDockerImagePattern     = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.\-/:@]{0,511}$`)
 	agentDockerContainerPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_\-]{0,255}$`)
+	// Mirrors the agent's validateRuleID, which drops remediate_rule the same way.
+	agentRuleIDPattern = regexp.MustCompile(`^[a-zA-Z0-9_.\-]{1,256}$`)
 )
 
 // maxProgressText bounds agent-supplied strings kept in Redis and shown in the UI.
@@ -140,6 +142,9 @@ func (h *ComplianceHandler) TriggerDockerImageScan(w http.ResponseWriter, r *htt
 	if !h.registry.IsConnected(host.ApiID) {
 		Error(w, http.StatusServiceUnavailable, "Agent is not connected")
 		return
+	}
+	if h.integrationStatus != nil {
+		_ = h.integrationStatus.ClearComplianceScanProgress(r.Context(), host.ApiID)
 	}
 	msg := map[string]interface{}{
 		"type":            "docker_image_scan",
