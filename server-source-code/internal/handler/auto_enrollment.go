@@ -119,8 +119,15 @@ func (h *AutoEnrollmentHandler) Create(w http.ResponseWriter, r *http.Request) {
 	if metaMap == nil {
 		metaMap = map[string]interface{}{}
 	}
-	if _, ok := metaMap["integration_type"]; !ok {
+	if t, ok := metaMap["integration_type"]; !ok || t == nil || t == "" {
 		metaMap["integration_type"] = "proxmox-lxc"
+	}
+	switch metaMap["integration_type"] {
+	case "proxmox-lxc", "direct-host", "api", "gethomepage":
+	default:
+		// No endpoint accepts any other type, so the token could never be used.
+		Error(w, http.StatusBadRequest, "Unknown integration type")
+		return
 	}
 	metadataBytes, _ := json.Marshal(metaMap)
 
@@ -891,8 +898,14 @@ func (h *AutoEnrollmentHandler) ServeScript(w http.ResponseWriter, r *http.Reque
 	_, _ = w.Write(out.Bytes())
 }
 
-// isEnrollmentToken keeps enrollment operations limited to their intended token types.
+// isEnrollmentToken keeps enrollment operations limited to their intended token
+// types. A row with no type counts as enrollment, matching the default Create
+// applies. It grants nothing else: the API and widget middleware require their
+// own type explicitly. Anything malformed or unrecognised is refused.
 func isEnrollmentToken(raw json.RawMessage) bool {
+	if len(raw) == 0 {
+		return true
+	}
 	var metadata struct {
 		IntegrationType string `json:"integration_type"`
 	}
@@ -900,7 +913,7 @@ func isEnrollmentToken(raw json.RawMessage) bool {
 		return false
 	}
 	switch metadata.IntegrationType {
-	case "direct-host", "proxmox-lxc":
+	case "direct-host", "proxmox-lxc", "":
 		return true
 	default:
 		return false

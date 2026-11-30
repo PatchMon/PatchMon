@@ -23,13 +23,13 @@ func TestEnrollmentTokenMetadata(t *testing.T) {
 		{"API", `{"integration_type":"api"}`, false},
 		{"dashboard", `{"integration_type":"gethomepage"}`, false},
 		{"unknown", `{"integration_type":"other"}`, false},
-		{"missing", `{}`, false},
-		{"empty", `{"integration_type":""}`, false},
-		{"null type", `{"integration_type":null}`, false},
+		{"missing", `{}`, true},
+		{"empty", `{"integration_type":""}`, true},
+		{"null type", `{"integration_type":null}`, true},
 		{"numeric type", `{"integration_type":1}`, false},
 		{"array", `[]`, false},
-		{"null", `null`, false},
-		{"unset", ``, false},
+		{"null", `null`, true},
+		{"unset", ``, true},
 		{"invalid", `{`, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -50,8 +50,8 @@ func TestEnrollmentTokenPermissions(t *testing.T) {
 		{"API", `{"integration_type":"api"}`, false},
 		{"dashboard", `{"integration_type":"gethomepage"}`, false},
 		{"unknown", `{"integration_type":"other"}`, false},
-		{"missing", `{}`, false},
-		{"null", `null`, false},
+		{"missing", `{}`, true},
+		{"null", `null`, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newEnrolFixture(t)
@@ -173,5 +173,22 @@ func TestCreatedTokenPermissions(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestCreateRejectsUnknownIntegrationType(t *testing.T) {
+	f := newEnrolFixture(t)
+	for body, want := range map[string]int{
+		`{"token_name":"t","metadata":{"integration_type":"other"}}`: http.StatusBadRequest,
+		`{"token_name":"t","metadata":{"integration_type":1}}`:       http.StatusBadRequest,
+		`{"token_name":"t","metadata":{"integration_type":[]}}`:      http.StatusBadRequest,
+		`{"token_name":"t","metadata":{"integration_type":null}}`:    http.StatusCreated,
+		`{"token_name":"t","metadata":{"integration_type":""}}`:      http.StatusCreated,
+	} {
+		rec := httptest.NewRecorder()
+		f.h.Create(rec, httptest.NewRequest(http.MethodPost, "/auto-enrollment/tokens", strings.NewReader(body)))
+		if rec.Code != want {
+			t.Errorf("%s: status=%d, want %d (%s)", body, rec.Code, want, rec.Body.String())
+		}
 	}
 }
