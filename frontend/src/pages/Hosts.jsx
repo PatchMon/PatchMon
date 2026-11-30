@@ -2714,9 +2714,13 @@ const Hosts = () => {
 				<BulkAssignModal
 					selectedHosts={selectedHosts}
 					hosts={hosts}
-					onClose={() => setShowBulkAssignModal(false)}
+					onClose={() => {
+						bulkUpdateGroupMutation.reset();
+						setShowBulkAssignModal(false);
+					}}
 					onAssign={handleBulkAssign}
 					isLoading={bulkUpdateGroupMutation.isPending}
+					error={bulkUpdateGroupMutation.error}
 				/>
 			)}
 
@@ -2815,6 +2819,7 @@ const BulkAssignModal = ({
 	onClose,
 	onAssign,
 	isLoading,
+	error,
 }) => {
 	// Group id -> checked, only for the groups the user clicked.
 	const [choices, setChoices] = useState({});
@@ -2944,6 +2949,15 @@ const BulkAssignModal = ({
 							click it.
 						</p>
 					</div>
+
+					{error && (
+						<p
+							role="alert"
+							className="text-sm text-danger-600 dark:text-danger-400"
+						>
+							{error.response?.data?.error || "Failed to update host groups"}
+						</p>
+					)}
 
 					<div className="flex justify-end gap-3 pt-4">
 						<button

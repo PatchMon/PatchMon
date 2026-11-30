@@ -3,7 +3,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import Hosts from "../../pages/Hosts";
-import { adminHostsAPI } from "../../utils/api";
+import { adminHostsAPI, dashboardAPI } from "../../utils/api";
 
 const { host } = vi.hoisted(() => ({
 	host: (id, name, groupIds) => ({
@@ -69,7 +69,29 @@ const groupCheckbox = (name) =>
 		.closest("label")
 		.querySelector("input");
 
+const renderHosts = () =>
+	render(
+		<QueryClientProvider
+			client={
+				new QueryClient({ defaultOptions: { queries: { retry: false } } })
+			}
+		>
+			<MemoryRouter initialEntries={["/hosts"]}>
+				<Hosts />
+			</MemoryRouter>
+		</QueryClientProvider>,
+	);
+
+// getByText: role queries compute accessibility for the whole page, which is
+// slow enough here to time out on a busy machine.
+const openModal = async () => {
+	fireEvent.click(screen.getByText(/assign to group/i).closest("button"));
+	await screen.findByText("Linux", { selector: "div" });
+};
+
 beforeEach(() => {
+	vi.clearAllMocks();
+	dashboardAPI.getHosts.mockReset();
 	localStorage.clear();
 	vi.stubGlobal(
 		"fetch",
@@ -81,23 +103,11 @@ beforeEach(() => {
 
 describe("bulk Assign to Group", () => {
 	it("shows current groups and only adds the checked one", async () => {
-		const queryClient = new QueryClient({
-			defaultOptions: { queries: { retry: false } },
-		});
-		render(
-			<QueryClientProvider client={queryClient}>
-				<MemoryRouter initialEntries={["/hosts"]}>
-					<Hosts />
-				</MemoryRouter>
-			</QueryClientProvider>,
-		);
+		renderHosts();
 
 		await selectHost("host-a");
 		await selectHost("host-b");
-		// getByText: role queries compute accessibility for the whole page, which
-		// is slow enough here to time out on a busy machine.
-		fireEvent.click(screen.getByText(/assign to group/i).closest("button"));
-		await screen.findByText("Linux", { selector: "div" });
+		await openModal();
 
 		// Each group is in one of the two hosts: shown as partly checked.
 		for (const name of ["Prod", "Web"]) {
@@ -117,5 +127,59 @@ describe("bulk Assign to Group", () => {
 			),
 		);
 		expect(adminHostsAPI.bulkUpdateGroups).not.toHaveBeenCalled();
+	});
+
+	it("treats hosts on another page as unknown", async () => {
+		dashboardAPI.getHosts.mockImplementation((params) => {
+			const second = Number(params?.offset) > 0;
+			return Promise.resolve({
+				data: {
+					items: [second ? host("b", "host-b", []) : host("a", "host-a", [])],
+					total: 51,
+					limit: 50,
+					offset: second ? 50 : 0,
+				},
+			});
+		});
+		renderHosts();
+
+		await selectHost("host-a");
+		fireEvent.click(screen.getByLabelText("Next hosts page"));
+		await selectHost("host-b");
+		await openModal();
+
+		screen.getByText("and 1 not on this page");
+		// host-a's groups are not loaded, so no group may look unassigned.
+		for (const name of ["Prod", "Web", "Linux"]) {
+			expect(groupCheckbox(name).indeterminate).toBe(true);
+		}
+		// Mixed -> checked -> unchecked: removed even though nobody loaded has it.
+		fireEvent.click(groupCheckbox("Prod"));
+		fireEvent.click(groupCheckbox("Prod"));
+		fireEvent.click(screen.getByText("Assign to Groups"));
+		await waitFor(() =>
+			expect(adminHostsAPI.bulkChangeGroups).toHaveBeenCalledWith(
+				["a", "b"],
+				[],
+				["prod"],
+			),
+		);
+	});
+
+	it("shows why an update failed and keeps the dialog open", async () => {
+		adminHostsAPI.bulkChangeGroups.mockRejectedValueOnce({
+			response: { data: { error: "One or more host groups not found" } },
+		});
+		renderHosts();
+
+		await selectHost("host-a");
+		await openModal();
+		fireEvent.click(groupCheckbox("Linux"));
+		fireEvent.click(screen.getByText("Assign to Groups"));
+
+		await screen.findByText("One or more host groups not found");
+		fireEvent.click(screen.getByText("Cancel"));
+		await openModal();
+		expect(screen.queryByText("One or more host groups not found")).toBeNull();
 	});
 });
