@@ -997,7 +997,7 @@ On step 2 of the **Add Host** wizard (**Host details**) tick each group the host
 4. Click **Assign to Group**. A modal lists every group with a checkbox.
 5. Tick one or more groups and click **Assign to Groups**. All selected hosts are updated in a single call.
 
-> **Note on bulk behaviour:** the bulk assign modal **sets** the selected groups on each host. It does not add to existing memberships. If you want to add a group without removing others, use the inline edit on the Hosts table or the Host Groups selector on the Host Detail page.
+> **Note on bulk behaviour:** only the groups you click are changed. Ticking a group adds it to every selected host, unticking one removes it from every selected host, and all other memberships stay as they are. A partly checked group is in some of the selected hosts, or may be when some of them are not on the current page; it is left alone unless you click it.
 
 #### From the Host Detail page
 
