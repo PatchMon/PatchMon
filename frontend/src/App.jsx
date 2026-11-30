@@ -503,7 +503,7 @@ function AppRoutes() {
 						<Route
 							path="api-tokens"
 							element={
-								<ProtectedRoute requirePermission="can_manage_settings">
+								<ProtectedRoute>
 									<ApiTokensSettings />
 								</ProtectedRoute>
 							}

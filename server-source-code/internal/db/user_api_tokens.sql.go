@@ -11,10 +11,21 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const countUserApiTokens = `-- name: CountUserApiTokens :one
+SELECT COUNT(*) FROM user_api_tokens WHERE user_id = $1
+`
+
+func (q *Queries) CountUserApiTokens(ctx context.Context, userID string) (int64, error) {
+	row := q.db.QueryRow(ctx, countUserApiTokens, userID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const createUserApiToken = `-- name: CreateUserApiToken :one
-INSERT INTO user_api_tokens (id, user_id, name, token_hash, expires_at)
-VALUES ($1, $2, $3, $4, $5)
-RETURNING id, name, created_at, expires_at, last_used_at
+INSERT INTO user_api_tokens (id, user_id, name, token_hash, scopes, expires_at)
+VALUES ($1, $2, $3, $4, $5, $6)
+RETURNING id, name, scopes, created_at, expires_at, last_used_at
 `
 
 type CreateUserApiTokenParams struct {
@@ -22,12 +33,14 @@ type CreateUserApiTokenParams struct {
 	UserID    string             `json:"user_id"`
 	Name      string             `json:"name"`
 	TokenHash string             `json:"token_hash"`
+	Scopes    []string           `json:"scopes"`
 	ExpiresAt pgtype.Timestamptz `json:"expires_at"`
 }
 
 type CreateUserApiTokenRow struct {
 	ID         string             `json:"id"`
 	Name       string             `json:"name"`
+	Scopes     []string           `json:"scopes"`
 	CreatedAt  pgtype.Timestamptz `json:"created_at"`
 	ExpiresAt  pgtype.Timestamptz `json:"expires_at"`
 	LastUsedAt pgtype.Timestamptz `json:"last_used_at"`
@@ -39,12 +52,14 @@ func (q *Queries) CreateUserApiToken(ctx context.Context, arg CreateUserApiToken
 		arg.UserID,
 		arg.Name,
 		arg.TokenHash,
+		arg.Scopes,
 		arg.ExpiresAt,
 	)
 	var i CreateUserApiTokenRow
 	err := row.Scan(
 		&i.ID,
 		&i.Name,
+		&i.Scopes,
 		&i.CreatedAt,
 		&i.ExpiresAt,
 		&i.LastUsedAt,
@@ -52,37 +67,52 @@ func (q *Queries) CreateUserApiToken(ctx context.Context, arg CreateUserApiToken
 	return i, err
 }
 
-const deleteUserApiToken = `-- name: DeleteUserApiToken :exec
-DELETE FROM user_api_tokens WHERE id = $1
+const deleteAllUserApiTokens = `-- name: DeleteAllUserApiTokens :exec
+DELETE FROM user_api_tokens WHERE user_id = $1
 `
 
-func (q *Queries) DeleteUserApiToken(ctx context.Context, id string) error {
-	_, err := q.db.Exec(ctx, deleteUserApiToken, id)
+func (q *Queries) DeleteAllUserApiTokens(ctx context.Context, userID string) error {
+	_, err := q.db.Exec(ctx, deleteAllUserApiTokens, userID)
 	return err
 }
 
+const deleteUserApiToken = `-- name: DeleteUserApiToken :execrows
+DELETE FROM user_api_tokens WHERE id = $1 AND user_id = $2
+`
+
+type DeleteUserApiTokenParams struct {
+	ID     string `json:"id"`
+	UserID string `json:"user_id"`
+}
+
+func (q *Queries) DeleteUserApiToken(ctx context.Context, arg DeleteUserApiTokenParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteUserApiToken, arg.ID, arg.UserID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const getUserApiTokenByHash = `-- name: GetUserApiTokenByHash :one
-SELECT t.id, t.user_id, t.name, t.token_hash, t.created_at, t.expires_at, t.last_used_at,
-       u.id AS u_id, u.username AS u_username, u.email AS u_email,
-       u.role AS u_role, u.is_active AS u_is_active
+SELECT t.id, t.scopes, t.expires_at, t.last_used_at,
+       u.id AS u_id, u.role AS u_role, u.is_active AS u_is_active,
+       (u.tfa_enrolment_required AND u.password_hash IS NOT NULL AND u.oidc_sub IS NULL AND u.oidc_provider IS NULL)::BOOLEAN AS tfa_enrolment_pending,
+       (u.password_change_required AND u.password_hash IS NOT NULL)::BOOLEAN AS password_change_pending
 FROM user_api_tokens t
 JOIN users u ON u.id = t.user_id
 WHERE t.token_hash = $1
 `
 
 type GetUserApiTokenByHashRow struct {
-	ID         string             `json:"id"`
-	UserID     string             `json:"user_id"`
-	Name       string             `json:"name"`
-	TokenHash  string             `json:"token_hash"`
-	CreatedAt  pgtype.Timestamptz `json:"created_at"`
-	ExpiresAt  pgtype.Timestamptz `json:"expires_at"`
-	LastUsedAt pgtype.Timestamptz `json:"last_used_at"`
-	UID        string             `json:"u_id"`
-	UUsername  string             `json:"u_username"`
-	UEmail     string             `json:"u_email"`
-	URole      string             `json:"u_role"`
-	UIsActive  bool               `json:"u_is_active"`
+	ID                    string             `json:"id"`
+	Scopes                []string           `json:"scopes"`
+	ExpiresAt             pgtype.Timestamptz `json:"expires_at"`
+	LastUsedAt            pgtype.Timestamptz `json:"last_used_at"`
+	UID                   string             `json:"u_id"`
+	URole                 string             `json:"u_role"`
+	UIsActive             bool               `json:"u_is_active"`
+	TfaEnrolmentPending   bool               `json:"tfa_enrolment_pending"`
+	PasswordChangePending bool               `json:"password_change_pending"`
 }
 
 func (q *Queries) GetUserApiTokenByHash(ctx context.Context, tokenHash string) (GetUserApiTokenByHashRow, error) {
@@ -90,23 +120,20 @@ func (q *Queries) GetUserApiTokenByHash(ctx context.Context, tokenHash string) (
 	var i GetUserApiTokenByHashRow
 	err := row.Scan(
 		&i.ID,
-		&i.UserID,
-		&i.Name,
-		&i.TokenHash,
-		&i.CreatedAt,
+		&i.Scopes,
 		&i.ExpiresAt,
 		&i.LastUsedAt,
 		&i.UID,
-		&i.UUsername,
-		&i.UEmail,
 		&i.URole,
 		&i.UIsActive,
+		&i.TfaEnrolmentPending,
+		&i.PasswordChangePending,
 	)
 	return i, err
 }
 
 const listUserApiTokens = `-- name: ListUserApiTokens :many
-SELECT id, name, created_at, expires_at, last_used_at
+SELECT id, name, scopes, created_at, expires_at, last_used_at
 FROM user_api_tokens
 WHERE user_id = $1
 ORDER BY created_at DESC
@@ -115,6 +142,7 @@ ORDER BY created_at DESC
 type ListUserApiTokensRow struct {
 	ID         string             `json:"id"`
 	Name       string             `json:"name"`
+	Scopes     []string           `json:"scopes"`
 	CreatedAt  pgtype.Timestamptz `json:"created_at"`
 	ExpiresAt  pgtype.Timestamptz `json:"expires_at"`
 	LastUsedAt pgtype.Timestamptz `json:"last_used_at"`
@@ -132,6 +160,7 @@ func (q *Queries) ListUserApiTokens(ctx context.Context, userID string) ([]ListU
 		if err := rows.Scan(
 			&i.ID,
 			&i.Name,
+			&i.Scopes,
 			&i.CreatedAt,
 			&i.ExpiresAt,
 			&i.LastUsedAt,
@@ -144,6 +173,16 @@ func (q *Queries) ListUserApiTokens(ctx context.Context, userID string) ([]ListU
 		return nil, err
 	}
 	return items, nil
+}
+
+const lockUserForApiTokens = `-- name: LockUserForApiTokens :one
+SELECT id FROM users WHERE id = $1 AND is_active FOR UPDATE
+`
+
+func (q *Queries) LockUserForApiTokens(ctx context.Context, id string) (string, error) {
+	row := q.db.QueryRow(ctx, lockUserForApiTokens, id)
+	err := row.Scan(&id)
+	return id, err
 }
 
 const updateUserApiTokenLastUsed = `-- name: UpdateUserApiTokenLastUsed :exec

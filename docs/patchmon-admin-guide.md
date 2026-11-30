@@ -175,6 +175,7 @@ Some items only appear depending on your deployment or your edition. For example
 | Page | Path | Purpose | Required permission |
 |---|---|---|---|
 | Users | `/settings/users` | Create, edit, and disable accounts | `can_view_users` / `can_manage_users` |
+| API Tokens | `/settings/api-tokens` | Create and revoke your own API tokens | Any signed-in user |
 | Roles | `/settings/roles` | Create and edit custom RBAC roles (Plus tier) | `can_manage_settings` + `rbac_custom` module |
 | My Profile | `/settings/profile` | Your own name, email, password, MFA, trusted devices | Any authenticated user |
 | Discord Auth | `/settings/discord-auth` | Configure Discord OAuth sign-in | `can_manage_settings` |
@@ -5126,6 +5127,7 @@ Disabling is the safer alternative to deletion. The user record, their history, 
 Effects:
 
 - All their sessions are revoked immediately.
+- All their [API tokens](#user-api-tokens) are deleted. Re-activating the account does not bring them back.
 - All their trusted devices are revoked (so re-activating them later cannot reuse a "remember this device" cookie that predates the deactivation window).
 - The user's row is shown with a red **Inactive** badge in the users table.
 - A sign-in attempt with a wrong password gets the usual `Invalid credentials` message. Only someone who enters the account's correct password is told `Account is disabled`, so the message cannot be used to find out which accounts exist.
@@ -5161,6 +5163,23 @@ Restrictions:
 - **Role hierarchy for user management** is based on permissions, not on role names. One role is at or below yours when every permission it grants is also granted to your role. A `superadmin` is above every other role.
 
 You can only assign, modify, delete, or reset the password of users whose role is at or below yours, and you can only create, edit or delete roles that are at or below yours. Changing a user's role and unlinking an SSO identity need a role strictly above the target's current role (see Unlinking a User's SSO Identity). Custom roles are compared by their permissions, not their names, so a custom role that holds all of an admin's permissions plus at least one more outranks `admin` and can change an admin's role, reset their 2FA or unlink their SSO identity. This is enforced separately from the permission checks. A custom role granted `can_manage_users` therefore cannot touch an account whose role has, for example, `can_manage_settings` unless it holds `can_manage_settings` too.
+
+---
+
+### User API Tokens {#user-api-tokens}
+
+Every user can create tokens for their own scripts under **Settings → API Tokens**. A request made with a token acts as that user, limited to the scopes chosen when the token was created.
+
+- A token needs at least one scope, and you can only choose scopes your role holds. Both are checked again on every request, so lowering a user's role also limits their existing tokens.
+- These permissions can never be given to a token: `can_view_users`, `can_manage_users`, `can_manage_superusers`, `can_manage_settings`, `can_manage_notifications`, `can_export_data`, `can_use_remote_access` and `can_manage_billing`.
+- `can_manage_patching` and `can_manage_compliance` let a token change managed hosts. Treat those tokens like an administrator password.
+- A token is shown once. PatchMon stores only its SHA-256 hash.
+- Each user can hold 25 tokens. Expiry is optional, so set one unless the script really needs a permanent token.
+- Nobody else can see or revoke your tokens. Administrators cut off a user's tokens with any action in the next point.
+- All of a user's tokens are deleted when their account is deactivated or deleted, an administrator resets their password or two-factor authentication, or they change their own password. A token is also refused while its owner has a pending password change or two-factor enrolment.
+- Creating and revoking a token is written to the `audit_logs` table (events `api_token_created` and `api_token_revoked`).
+
+For how to call the API with a token, see *User API Tokens* in the API & Integrations Guide.
 
 ---
 

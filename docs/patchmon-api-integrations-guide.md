@@ -16,6 +16,7 @@ This guide covers PatchMon's third-party integrations (Discord, gethomepage, Ans
 - [Chapter 5: Deploying the Windows Agent with Microsoft Intune](#deploying-the-windows-agent-with-microsoft-intune)
 - [Chapter 6: Auto-Enrollment API Documentation](#auto-enrolment-api-docs)
 - [Chapter 7: Integration API Documentation](#integration-api-documentation)
+- [Chapter 8: User API Tokens](#user-api-tokens)
 
 ---
 
@@ -5348,3 +5349,48 @@ If issues persist:
 2. Use the built-in [Swagger UI](#interactive-api-reference-swagger) to test endpoints interactively
 3. Search or create an issue at [github.com/PatchMon/PatchMon](https://github.com/PatchMon/PatchMon/issues)
 4. Join the PatchMon community on [Discord](https://patchmon.net/discord)
+
+---
+
+## Chapter 8: User API Tokens {#user-api-tokens}
+
+A user API token lets a script call the same `/api/v1` endpoints the web UI uses, acting as the user who created it. It is separate from the Integration API credentials in Chapter 7, which use Basic authentication and only reach `/api/v1/api`.
+
+### Creating a Token
+
+1. Go to **Settings → API Tokens** and click **New Token**.
+2. Name it, pick only the scopes the script needs, and set an expiry if you can.
+3. Copy the token. It starts with `patchmon_at_` and is not shown again.
+
+### Using a Token
+
+Send it in the `Authorization` header. Tokens in cookies or query strings are ignored.
+
+```bash
+curl -H "Authorization: Bearer $PATCHMON_TOKEN" https://patchmon.example.com/api/v1/hosts
+```
+
+### What a Token Can Reach
+
+A token works on the dashboard, host, package, report, notification log, patching, compliance, Docker, alert and automation endpoints that its scopes cover. Everything else is closed to tokens, whatever their scopes. That includes:
+
+- accounts, sign-in, settings, notification destinations, AI and terminal endpoints
+- creating and revoking tokens
+- `/search`, which returns user accounts
+- creating a host, regenerating its credentials, or changing its connection, which hand out or redirect agent credentials
+
+### Errors
+
+| Status | Message | Meaning |
+|--------|---------|---------|
+| 401 | `Invalid API token` | Unknown, revoked, or deleted with an account change |
+| 401 | `API token expired` | The expiry date has passed |
+| 401 | `User account is inactive` | The owner is deactivated |
+| 403 | `This endpoint is not available to API tokens` | Closed to all tokens |
+| 403 | A missing scope message | The token lacks the scope for this endpoint |
+| 403 | `Password change required` or `Two-factor enrolment required` | The owner must finish account setup by signing in |
+| 503 | `Authentication is temporarily unavailable` | The database could not be reached; try again |
+
+If the token has the scope but the owner's role does not, the answer is the ordinary permission error.
+
+Last-used time is updated at most once a minute.

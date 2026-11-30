@@ -158,6 +158,7 @@ type Querier interface {
 	CountTfaRememberSessionsByUser(ctx context.Context, userID string) (int64, error)
 	CountUnscannedHosts(ctx context.Context, hostIds []string) (int64, error)
 	CountUpdateHistory(ctx context.Context, hostID string) (int32, error)
+	CountUserApiTokens(ctx context.Context, userID string) (int64, error)
 	CountUsers(ctx context.Context) (int64, error)
 	CountUsersByRole(ctx context.Context, role string) (int64, error)
 	CountVolumes(ctx context.Context, arg CountVolumesParams) (int32, error)
@@ -188,6 +189,7 @@ type Querier interface {
 	CreateUserApiToken(ctx context.Context, arg CreateUserApiTokenParams) (CreateUserApiTokenRow, error)
 	DeleteAlert(ctx context.Context, id string) error
 	DeleteAlertsByIDs(ctx context.Context, dollar_1 []string) error
+	DeleteAllUserApiTokens(ctx context.Context, userID string) error
 	DeleteAutoEnrollmentToken(ctx context.Context, id string) error
 	DeleteComplianceResultsByScan(ctx context.Context, scanID string) error
 	DeleteContainer(ctx context.Context, id string) error
@@ -238,7 +240,7 @@ type Querier interface {
 	DeleteStaleNetworks(ctx context.Context, arg DeleteStaleNetworksParams) error
 	DeleteStaleVolumes(ctx context.Context, arg DeleteStaleVolumesParams) error
 	DeleteUser(ctx context.Context, id string) error
-	DeleteUserApiToken(ctx context.Context, id string) error
+	DeleteUserApiToken(ctx context.Context, arg DeleteUserApiTokenParams) (int64, error)
 	DeleteVolume(ctx context.Context, id string) error
 	DisableTfa(ctx context.Context, id string) error
 	DismissHostIdentityConflict(ctx context.Context, id string) (int64, error)
@@ -569,6 +571,7 @@ type Querier interface {
 	ListVolumes(ctx context.Context, arg ListVolumesParams) ([]DockerVolume, error)
 	LockAdminSet(ctx context.Context) error
 	LockPatchRunStatus(ctx context.Context, arg LockPatchRunStatusParams) (LockPatchRunStatusRow, error)
+	LockUserForApiTokens(ctx context.Context, id string) (string, error)
 	// User-initiated cancel from StopRun. Deliberately does NOT touch shell_output
 	// so progress chunks the agent appended between our read and write are preserved.
 	// Same status guard as UpdatePatchRunCancelled.

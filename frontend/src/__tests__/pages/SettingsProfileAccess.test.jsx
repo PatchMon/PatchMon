@@ -102,12 +102,15 @@ describe("settings access for a role without management permissions", () => {
 		).toBeInTheDocument();
 	});
 
-	it("offers only My Profile in the settings sidebar", async () => {
+	it("offers only the account pages in the settings sidebar", async () => {
 		renderAt("/settings/profile");
 		await screen.findByRole("heading", { name: "Profile page" });
 
 		const links = sidebar().getAllByRole("link");
-		expect(links.map((link) => link.textContent)).toEqual(["My Profile"]);
+		expect(links.map((link) => link.textContent)).toEqual([
+			"My Profile",
+			"API Tokens",
+		]);
 	});
 
 	it.each([

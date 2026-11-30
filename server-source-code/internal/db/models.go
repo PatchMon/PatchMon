@@ -799,6 +799,7 @@ type UserApiToken struct {
 	UserID     string             `json:"user_id"`
 	Name       string             `json:"name"`
 	TokenHash  string             `json:"token_hash"`
+	Scopes     []string           `json:"scopes"`
 	CreatedAt  pgtype.Timestamptz `json:"created_at"`
 	ExpiresAt  pgtype.Timestamptz `json:"expires_at"`
 	LastUsedAt pgtype.Timestamptz `json:"last_used_at"`

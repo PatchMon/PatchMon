@@ -1,52 +1,288 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import {
-	AlertCircle,
-	CheckCircle,
-	Clock,
-	Copy,
-	Eye,
-	EyeOff,
-	Key,
-	Plus,
-	Trash2,
-	X,
-} from "lucide-react";
+import { AlertCircle, Copy, Eye, EyeOff, Key, Plus, X } from "lucide-react";
 import { useEffect, useId, useState } from "react";
-import api, { apiTokensAPI } from "../../utils/api";
+import { useAuth } from "../../contexts/AuthContext";
+import { useConfirm } from "../../contexts/ConfirmContext";
+import { useToast } from "../../contexts/ToastContext";
+import { apiTokensAPI } from "../../utils/api";
+import ModalPortal from "../ui/ModalPortal";
 
-const ApiTokensTab = () => {
-	const [showCreateModal, setShowCreateModal] = useState(false);
-	const [newTokenData, setNewTokenData] = useState(null); // { name, token } — shown once after creation
-	const [showToken, setShowToken] = useState(false);
-	const [copySuccess, setCopySuccess] = useState({});
-	const [serverUrl, setServerUrl] = useState("");
-	const queryClient = useQueryClient();
-	const nameId = useId();
-	const expiresAtId = useId();
+// Mirrors ApiTokenScopes in server-source-code/internal/middleware/api_token.go.
+export const API_TOKEN_SCOPES = [
+	["can_view_dashboard", "View Dashboard"],
+	["can_view_hosts", "View Hosts"],
+	["can_manage_hosts", "Manage Hosts"],
+	["can_view_packages", "View Packages"],
+	["can_view_reports", "View Reports"],
+	["can_view_notification_logs", "View Notification Logs"],
+	["can_manage_patching", "Manage Patching"],
+	["can_manage_compliance", "Manage Compliance"],
+	["can_manage_docker", "Manage Docker"],
+	["can_manage_alerts", "Manage Alerts"],
+	["can_manage_automation", "Manage Automation"],
+];
+const SCOPE_LABELS = Object.fromEntries(API_TOKEN_SCOPES);
 
-	const [form, setForm] = useState({ name: "", expires_at: "" });
+const INPUT =
+	"w-full px-3 py-2 border border-secondary-300 dark:border-secondary-600 rounded-md bg-white dark:bg-secondary-700 text-sm text-secondary-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-primary-500";
+const LABEL =
+	"block text-sm font-medium text-secondary-700 dark:text-secondary-300 mb-1";
+const ICON_BUTTON =
+	"p-2 text-secondary-600 hover:text-secondary-800 dark:text-secondary-300 dark:hover:text-white flex-shrink-0";
+
+const errorText = (error, fallback) => error?.response?.data?.error || fallback;
+
+const formatDate = (value) => new Date(value).toLocaleString();
+
+const Modal = ({ title, onClose, children }) => {
+	const titleId = useId();
 
 	useEffect(() => {
-		api
-			.get("/settings")
-			.then((r) => setServerUrl(r.data.server_url || window.location.origin))
-			.catch(() => setServerUrl(window.location.origin));
-	}, []);
+		const onKeyDown = (e) => {
+			if (e.key === "Escape") onClose?.();
+		};
+		document.addEventListener("keydown", onKeyDown);
+		return () => document.removeEventListener("keydown", onKeyDown);
+	}, [onClose]);
 
-	const copyToClipboard = async (text, key) => {
+	return (
+		<ModalPortal>
+			<div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
+				<div
+					role="dialog"
+					aria-modal="true"
+					aria-labelledby={titleId}
+					className="bg-white dark:bg-secondary-800 rounded-lg max-w-xl w-full max-h-[90vh] overflow-y-auto p-4 md:p-6"
+				>
+					<div className="flex items-center justify-between mb-4 gap-3">
+						<h3
+							id={titleId}
+							className="text-lg font-bold text-secondary-900 dark:text-white"
+						>
+							{title}
+						</h3>
+						{onClose && (
+							<button
+								type="button"
+								onClick={onClose}
+								aria-label="Close"
+								className={ICON_BUTTON}
+							>
+								<X className="h-5 w-5" />
+							</button>
+						)}
+					</div>
+					{children}
+				</div>
+			</div>
+		</ModalPortal>
+	);
+};
+
+const CreateTokenModal = ({ onClose, onCreated }) => {
+	const { hasPermission } = useAuth();
+	const [name, setName] = useState("");
+	const [scopes, setScopes] = useState([]);
+	const [expiresAt, setExpiresAt] = useState("");
+	const nameId = useId();
+	const expiresId = useId();
+	const available = API_TOKEN_SCOPES.filter(([key]) => hasPermission(key));
+
+	const createMutation = useMutation({
+		mutationFn: (data) => apiTokensAPI.create(data).then((r) => r.data),
+		onSuccess: onCreated,
+	});
+
+	const handleSubmit = (e) => {
+		e.preventDefault();
+		createMutation.mutate({
+			name: name.trim(),
+			scopes,
+			// datetime-local has no zone; the server needs an absolute time.
+			expires_at: expiresAt ? new Date(expiresAt).toISOString() : null,
+		});
+	};
+
+	const toggle = (key) =>
+		setScopes((s) =>
+			s.includes(key) ? s.filter((k) => k !== key) : [...s, key],
+		);
+
+	return (
+		<Modal
+			title="Create API Token"
+			onClose={createMutation.isPending ? undefined : onClose}
+		>
+			<form onSubmit={handleSubmit} className="space-y-4">
+				<div>
+					<label htmlFor={nameId} className={LABEL}>
+						Token name
+					</label>
+					<input
+						id={nameId}
+						type="text"
+						required
+						maxLength={100}
+						placeholder="e.g. ansible-prod"
+						value={name}
+						onChange={(e) => setName(e.target.value)}
+						className={INPUT}
+					/>
+				</div>
+				<fieldset>
+					<legend className={LABEL}>Scopes</legend>
+					<p className="text-xs text-secondary-500 dark:text-secondary-400 mb-2">
+						Pick only what the script needs. A token can never do more than your
+						role allows.
+					</p>
+					<div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+						{available.map(([key, label]) => (
+							<label
+								key={key}
+								className="flex items-center gap-2 text-sm text-secondary-900 dark:text-white"
+							>
+								<input
+									type="checkbox"
+									checked={scopes.includes(key)}
+									onChange={() => toggle(key)}
+								/>
+								{label}
+							</label>
+						))}
+					</div>
+					{available.length === 0 && (
+						<p className="text-sm text-secondary-600 dark:text-secondary-300">
+							Your role has no permissions that can be given to a token.
+						</p>
+					)}
+				</fieldset>
+				<div>
+					<label htmlFor={expiresId} className={LABEL}>
+						Expiry date (optional)
+					</label>
+					<input
+						id={expiresId}
+						type="datetime-local"
+						value={expiresAt}
+						onChange={(e) => setExpiresAt(e.target.value)}
+						className={INPUT}
+					/>
+					<p className="mt-1 text-xs text-secondary-500 dark:text-secondary-400">
+						Your local time. Leave empty for a token that does not expire.
+					</p>
+				</div>
+				{createMutation.error && (
+					<p
+						role="alert"
+						className="text-sm text-danger-600 dark:text-danger-400"
+					>
+						{errorText(createMutation.error, "Failed to create the token.")}
+					</p>
+				)}
+				<div className="flex justify-end gap-3">
+					<button
+						type="button"
+						onClick={onClose}
+						disabled={createMutation.isPending}
+						className="btn-outline"
+					>
+						Cancel
+					</button>
+					<button
+						type="submit"
+						disabled={
+							createMutation.isPending || !name.trim() || scopes.length === 0
+						}
+						className="btn-primary disabled:opacity-50"
+					>
+						{createMutation.isPending ? "Creating…" : "Create Token"}
+					</button>
+				</div>
+			</form>
+		</Modal>
+	);
+};
+
+// No close button or Escape: the token cannot be shown again.
+const NewTokenModal = ({ token, onClose }) => {
+	const toast = useToast();
+	const [visible, setVisible] = useState(false);
+	const tokenId = useId();
+	const exampleId = useId();
+	const example = `curl -H "Authorization: Bearer <token>" ${window.location.origin}/api/v1/hosts`;
+
+	const copy = async (text) => {
 		try {
 			await navigator.clipboard.writeText(text);
+			toast.success("Copied");
 		} catch {
-			const el = document.createElement("textarea");
-			el.value = text;
-			document.body.appendChild(el);
-			el.select();
-			document.execCommand("copy");
-			document.body.removeChild(el);
+			// Clipboard access needs HTTPS.
+			setVisible(true);
+			toast.error("Could not copy. Select the text and copy it yourself.");
 		}
-		setCopySuccess((s) => ({ ...s, [key]: true }));
-		setTimeout(() => setCopySuccess((s) => ({ ...s, [key]: false })), 2000);
 	};
+
+	return (
+		<Modal title="API Token Created">
+			<p className="flex items-center gap-2 mb-4 p-3 text-sm rounded-lg bg-warning-50 text-warning-800 dark:bg-warning-900/20 dark:text-warning-200">
+				<AlertCircle className="h-4 w-4 flex-shrink-0" />
+				Save this token now. It won't be shown again.
+			</p>
+			<label htmlFor={tokenId} className={LABEL}>
+				{token.name}
+			</label>
+			<div className="flex items-center gap-2 mb-4">
+				<input
+					id={tokenId}
+					type={visible ? "text" : "password"}
+					autoComplete="off"
+					readOnly
+					value={token.token}
+					className={`${INPUT} font-mono`}
+				/>
+				<button
+					type="button"
+					onClick={() => setVisible((v) => !v)}
+					aria-label={visible ? "Hide token" : "Show token"}
+					className={ICON_BUTTON}
+				>
+					{visible ? (
+						<EyeOff className="h-4 w-4" />
+					) : (
+						<Eye className="h-4 w-4" />
+					)}
+				</button>
+				<button
+					type="button"
+					onClick={() => copy(token.token)}
+					aria-label="Copy token"
+					className={ICON_BUTTON}
+				>
+					<Copy className="h-4 w-4" />
+				</button>
+			</div>
+			<label htmlFor={exampleId} className={LABEL}>
+				Example (needs View Hosts)
+			</label>
+			<input
+				id={exampleId}
+				readOnly
+				value={example}
+				className={`${INPUT} font-mono mb-4`}
+			/>
+			<button type="button" onClick={onClose} className="btn-primary w-full">
+				I've saved the token
+			</button>
+		</Modal>
+	);
+};
+
+const ApiTokensTab = () => {
+	const [creating, setCreating] = useState(false);
+	const [newToken, setNewToken] = useState(null);
+	const queryClient = useQueryClient();
+	const confirm = useConfirm();
+	const toast = useToast();
 
 	const {
 		data: tokens,
@@ -57,376 +293,120 @@ const ApiTokensTab = () => {
 		queryFn: () => apiTokensAPI.list().then((r) => r.data),
 	});
 
-	const createMutation = useMutation({
-		mutationFn: (data) => apiTokensAPI.create(data).then((r) => r.data),
-		onSuccess: (data) => {
-			const name = form.name.trim();
-			queryClient.invalidateQueries(["apiTokens"]);
-			setShowCreateModal(false);
-			setForm({ name: "", expires_at: "" });
-			setNewTokenData({ name, token: data.token });
-			setShowToken(false);
-		},
-	});
+	const refresh = () =>
+		queryClient.invalidateQueries({ queryKey: ["apiTokens"] });
 
 	const revokeMutation = useMutation({
 		mutationFn: (id) => apiTokensAPI.revoke(id),
-		onSuccess: () => {
-			queryClient.invalidateQueries(["apiTokens"]);
-		},
+		onSuccess: () => toast.success("API token revoked"),
+		onError: (e) => toast.error(errorText(e, "Failed to revoke the token")),
+		onSettled: refresh,
 	});
 
-	const handleCreate = (e) => {
-		e.preventDefault();
-		createMutation.mutate({
-			name: form.name.trim(),
-			expires_at: form.expires_at || null,
+	const handleRevoke = async (token) => {
+		const ok = await confirm({
+			title: "Revoke API token",
+			message: `Revoke "${token.name}"? Anything using it stops working immediately.`,
+			confirmLabel: "Revoke",
+			variant: "danger",
 		});
-	};
-
-	const formatDate = (dateStr) => {
-		if (!dateStr) return "—";
-		return new Date(dateStr).toLocaleString();
-	};
-
-	const closeCreatedModal = () => {
-		setNewTokenData(null);
-		setShowToken(false);
+		if (ok) revokeMutation.mutate(token.id);
 	};
 
 	return (
 		<div>
-			{/* Header */}
-			<div className="flex items-center justify-between mb-6">
-				<div className="flex items-center">
-					<Key className="h-6 w-6 text-primary-600 mr-3" />
-					<div>
-						<h2 className="text-xl font-semibold text-secondary-900 dark:text-white">
-							API Tokens
-						</h2>
-						<p className="text-sm text-secondary-500 dark:text-secondary-400 mt-0.5">
-							Long-lived tokens for automation (Ansible, CI/CD). Use{" "}
-							<code className="bg-secondary-100 dark:bg-secondary-700 px-1 rounded text-xs">
-								Authorization: Bearer &lt;token&gt;
-							</code>{" "}
-							to authenticate.
-						</p>
-					</div>
+			<div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-6">
+				<div>
+					<h2 className="text-xl font-semibold text-secondary-900 dark:text-white">
+						API Tokens
+					</h2>
+					<p className="text-sm text-secondary-600 dark:text-secondary-300">
+						Personal tokens for scripts and automation. Changing your password
+						revokes them all.
+					</p>
 				</div>
 				<button
 					type="button"
-					onClick={() => setShowCreateModal(true)}
-					className="btn-primary flex items-center gap-2 w-full sm:w-auto justify-center sm:justify-start px-4 py-2 text-sm"
+					onClick={() => setCreating(true)}
+					className="btn-primary flex items-center justify-center gap-2"
 				>
 					<Plus className="h-4 w-4" />
 					New Token
 				</button>
 			</div>
 
-			{/* Token list */}
-			{isLoading ? (
-				<div className="text-center py-8">
-					<div className="inline-block animate-spin rounded-full h-8 w-8 border-b-2 border-primary-600" />
-				</div>
-			) : error ? (
-				<p className="text-red-600 dark:text-red-400 text-sm">
-					Failed to load tokens.
+			{isLoading && (
+				<p className="text-sm text-secondary-600 dark:text-secondary-300">
+					Loading…
 				</p>
-			) : tokens?.length === 0 ? (
+			)}
+			{error && (
+				<p
+					role="alert"
+					className="text-sm text-danger-600 dark:text-danger-400"
+				>
+					{errorText(error, "Failed to load tokens.")}
+				</p>
+			)}
+			{tokens?.length === 0 && (
 				<div className="text-center py-12 text-secondary-500 dark:text-secondary-400">
 					<Key className="h-10 w-10 mx-auto mb-3 opacity-40" />
-					<p className="text-sm">
-						No API tokens yet. Create one to get started.
-					</p>
+					<p className="text-sm">No API tokens yet.</p>
 				</div>
-			) : (
-				<div className="space-y-3">
-					{tokens?.map((t) => (
-						<div
+			)}
+			<ul className="space-y-3">
+				{tokens?.map((t) => {
+					const expired = t.expires_at && new Date(t.expires_at) <= new Date();
+					return (
+						<li
 							key={t.id}
-							className="border border-secondary-200 dark:border-secondary-600 rounded-lg p-4 hover:border-primary-300 dark:hover:border-primary-700 transition-colors"
+							className="flex justify-between items-start gap-3 border border-secondary-200 dark:border-secondary-600 rounded-lg p-4"
 						>
-							<div className="flex justify-between items-start gap-3">
-								<div className="flex-1 min-w-0">
-									<div className="flex items-center gap-2 flex-wrap">
-										<h4 className="font-medium text-secondary-900 dark:text-white">
-											{t.name}
-										</h4>
-										{t.expires_at && new Date(t.expires_at) < new Date() ? (
-											<span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-red-100 text-red-800 dark:bg-red-900 dark:text-red-200">
-												Expired
-											</span>
-										) : (
-											<span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200">
-												Active
-											</span>
-										)}
-									</div>
-									<div className="mt-2 space-y-1 text-sm text-secondary-600 dark:text-secondary-400">
-										<p>Created: {formatDate(t.created_at)}</p>
-										<p>
-											Expires:{" "}
-											{t.expires_at ? (
-												formatDate(t.expires_at)
-											) : (
-												<span className="italic">Never</span>
-											)}
-										</p>
-										{t.last_used_at && (
-											<p className="flex items-center gap-1">
-												<Clock className="h-3 w-3" />
-												Last used: {formatDate(t.last_used_at)}
-											</p>
-										)}
-									</div>
-								</div>
-								<button
-									type="button"
-									onClick={() => {
-										if (
-											window.confirm(
-												`Revoke token "${t.name}"? This action cannot be undone.`,
-											)
-										) {
-											revokeMutation.mutate(t.id);
-										}
-									}}
-									disabled={revokeMutation.isPending}
-									className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-red-600 dark:text-red-400 border border-red-200 dark:border-red-700 rounded hover:bg-red-50 dark:hover:bg-red-900/30 transition-colors disabled:opacity-50 flex-shrink-0"
-								>
-									<Trash2 className="h-3.5 w-3.5" />
-									Revoke
-								</button>
-							</div>
-						</div>
-					))}
-				</div>
-			)}
-
-			{/* Create Token Modal */}
-			{showCreateModal && (
-				<div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-4">
-					<div className="bg-white dark:bg-secondary-800 rounded-lg max-w-md w-full">
-						<div className="p-4 md:p-6">
-							<div className="flex items-center justify-between mb-5 gap-3">
-								<h3 className="text-lg font-bold text-secondary-900 dark:text-white flex items-center gap-2">
-									<Key className="h-5 w-5 text-primary-600" />
-									Create API Token
-								</h3>
-								<button
-									type="button"
-									onClick={() => setShowCreateModal(false)}
-									className="text-secondary-400 hover:text-secondary-600 dark:hover:text-secondary-200 flex-shrink-0"
-								>
-									<X className="h-5 w-5" />
-								</button>
-							</div>
-
-							<form onSubmit={handleCreate} className="space-y-4">
-								<div>
-									<label
-										htmlFor={nameId}
-										className="block text-sm font-medium text-secondary-700 dark:text-secondary-300 mb-1"
-									>
-										Token name *
-									</label>
-									<input
-										id={nameId}
-										type="text"
-										required
-										placeholder="e.g. ansible-prod"
-										value={form.name}
-										onChange={(e) =>
-											setForm((f) => ({ ...f, name: e.target.value }))
-										}
-										className="w-full px-3 py-2 border border-secondary-300 dark:border-secondary-600 rounded-md bg-white dark:bg-secondary-700 text-sm text-secondary-900 dark:text-white placeholder-secondary-400 focus:outline-none focus:ring-2 focus:ring-primary-500"
-									/>
-								</div>
-								<div>
-									<label
-										htmlFor={expiresAtId}
-										className="block text-sm font-medium text-secondary-700 dark:text-secondary-300 mb-1"
-									>
-										Expiry date{" "}
-										<span className="text-secondary-400 font-normal">
-											(optional)
+							<div className="min-w-0 text-sm text-secondary-600 dark:text-secondary-300 space-y-1">
+								<h4 className="font-medium text-secondary-900 dark:text-white break-words">
+									{t.name}
+									{expired && (
+										<span className="ml-2 text-danger-600 dark:text-danger-400">
+											Expired
 										</span>
-									</label>
-									<input
-										id={expiresAtId}
-										type="datetime-local"
-										value={form.expires_at}
-										onChange={(e) =>
-											setForm((f) => ({ ...f, expires_at: e.target.value }))
-										}
-										className="w-full px-3 py-2 border border-secondary-300 dark:border-secondary-600 rounded-md bg-white dark:bg-secondary-700 text-sm text-secondary-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-primary-500"
-									/>
-									<p className="mt-1 text-xs text-secondary-400">
-										Leave empty for a non-expiring token.
-									</p>
-								</div>
+									)}
+								</h4>
+								<p>{t.scopes.map((s) => SCOPE_LABELS[s] || s).join(", ")}</p>
+								<p>Created: {formatDate(t.created_at)}</p>
+								<p>
+									Expires: {t.expires_at ? formatDate(t.expires_at) : "Never"}
+								</p>
+								<p>
+									Last used:{" "}
+									{t.last_used_at ? formatDate(t.last_used_at) : "Never"}
+								</p>
+							</div>
+							<button
+								type="button"
+								onClick={() => handleRevoke(t)}
+								disabled={revokeMutation.isPending}
+								aria-label={`Revoke ${t.name}`}
+								className="btn-outline text-danger-600 dark:text-danger-400 flex-shrink-0 disabled:opacity-50"
+							>
+								Revoke
+							</button>
+						</li>
+					);
+				})}
+			</ul>
 
-								<div className="flex justify-end gap-3 pt-2">
-									<button
-										type="button"
-										onClick={() => setShowCreateModal(false)}
-										className="px-4 py-2 text-sm font-medium text-secondary-700 dark:text-secondary-300 border border-secondary-300 dark:border-secondary-500 rounded-lg hover:bg-secondary-50 dark:hover:bg-secondary-700 transition-colors"
-									>
-										Cancel
-									</button>
-									<button
-										type="submit"
-										disabled={createMutation.isPending || !form.name.trim()}
-										className="btn-primary px-4 py-2 text-sm disabled:opacity-50"
-									>
-										{createMutation.isPending ? "Creating…" : "Create Token"}
-									</button>
-								</div>
-							</form>
-						</div>
-					</div>
-				</div>
+			{creating && (
+				<CreateTokenModal
+					onClose={() => setCreating(false)}
+					onCreated={(token) => {
+						setCreating(false);
+						setNewToken(token);
+						refresh();
+					}}
+				/>
 			)}
-
-			{/* Token Created Successfully Modal */}
-			{newTokenData && (
-				<div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-4">
-					<div className="bg-white dark:bg-secondary-800 rounded-lg max-w-2xl w-full max-h-[90vh] overflow-y-auto">
-						<div className="p-4 md:p-6">
-							<div className="flex items-center justify-between mb-4 gap-3">
-								<div className="flex items-center gap-2 min-w-0">
-									<CheckCircle className="h-5 w-5 md:h-6 md:w-6 text-green-600 dark:text-green-400 flex-shrink-0" />
-									<h2 className="text-base md:text-lg font-bold text-secondary-900 dark:text-white truncate">
-										API Token Created Successfully
-									</h2>
-								</div>
-								<button
-									type="button"
-									onClick={closeCreatedModal}
-									className="text-secondary-400 hover:text-secondary-600 dark:hover:text-secondary-200 flex-shrink-0"
-								>
-									<X className="h-5 w-5" />
-								</button>
-							</div>
-
-							<div className="bg-yellow-50 dark:bg-yellow-900/20 border border-yellow-200 dark:border-yellow-800 rounded-lg p-3 mb-4">
-								<div className="flex items-center gap-2">
-									<AlertCircle className="h-4 w-4 text-yellow-600 dark:text-yellow-400 flex-shrink-0" />
-									<p className="text-xs text-yellow-800 dark:text-yellow-200">
-										<strong>Important:</strong> Save this token — it won't be
-										shown again.
-									</p>
-								</div>
-							</div>
-
-							<div className="space-y-3">
-								<div>
-									<label className="block text-xs font-medium text-secondary-700 dark:text-secondary-300 mb-1">
-										Token Name
-									</label>
-									<input
-										type="text"
-										value={newTokenData.name}
-										readOnly
-										className="w-full px-3 py-2 text-sm border border-secondary-300 dark:border-secondary-600 rounded-md bg-secondary-50 dark:bg-secondary-900 text-secondary-900 dark:text-white font-mono"
-									/>
-								</div>
-
-								<div>
-									<label className="block text-xs font-medium text-secondary-700 dark:text-secondary-300 mb-1">
-										Token
-									</label>
-									<div className="flex items-center gap-2">
-										<input
-											type={showToken ? "text" : "password"}
-											value={newTokenData.token}
-											readOnly
-											className="flex-1 px-3 py-2 text-xs md:text-sm border border-secondary-300 dark:border-secondary-600 rounded-md bg-secondary-50 dark:bg-secondary-900 text-secondary-900 dark:text-white font-mono break-all"
-										/>
-										<button
-											type="button"
-											onClick={() => setShowToken((s) => !s)}
-											className="p-2 text-secondary-600 hover:text-secondary-800 dark:text-secondary-400 flex-shrink-0"
-											title={showToken ? "Hide token" : "Show token"}
-										>
-											{showToken ? (
-												<EyeOff className="h-4 w-4" />
-											) : (
-												<Eye className="h-4 w-4" />
-											)}
-										</button>
-										<button
-											type="button"
-											onClick={() =>
-												copyToClipboard(newTokenData.token, "new-token")
-											}
-											className="btn-primary p-2 flex-shrink-0"
-											title="Copy Token"
-										>
-											{copySuccess["new-token"] ? (
-												<CheckCircle className="h-4 w-4" />
-											) : (
-												<Copy className="h-4 w-4" />
-											)}
-										</button>
-									</div>
-								</div>
-
-								<div className="mt-4">
-									<div className="block text-sm font-medium text-secondary-700 dark:text-secondary-300 mb-2">
-										Usage Example
-									</div>
-									<p className="text-xs text-secondary-600 dark:text-secondary-400 mb-2">
-										Pass this token in the Authorization header:
-									</p>
-									<div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
-										<input
-											type="text"
-											value={`curl -s -H "Authorization: Bearer ${newTokenData.token}" ${serverUrl}/api/v1/host-groups`}
-											readOnly
-											className="flex-1 px-3 py-2 text-xs border border-secondary-300 dark:border-secondary-600 rounded-md bg-secondary-50 dark:bg-secondary-900 text-secondary-900 dark:text-white font-mono break-all"
-										/>
-										<button
-											type="button"
-											onClick={() =>
-												copyToClipboard(
-													`curl -s -H "Authorization: Bearer ${newTokenData.token}" ${serverUrl}/api/v1/host-groups`,
-													"usage-curl",
-												)
-											}
-											className="btn-primary flex items-center justify-center gap-1 px-3 py-2 whitespace-nowrap"
-										>
-											{copySuccess["usage-curl"] ? (
-												<>
-													<CheckCircle className="h-4 w-4" />
-													Copied
-												</>
-											) : (
-												<>
-													<Copy className="h-4 w-4" />
-													Copy
-												</>
-											)}
-										</button>
-									</div>
-									<p className="text-xs text-secondary-500 dark:text-secondary-400 mt-3">
-										💡 Accepted on all authenticated API endpoints.
-									</p>
-								</div>
-							</div>
-
-							<div className="mt-4 pt-4 border-t border-secondary-200 dark:border-secondary-600">
-								<button
-									type="button"
-									onClick={closeCreatedModal}
-									className="w-full btn-primary py-2 px-4 rounded-md text-sm md:text-base"
-								>
-									I've Saved the Token
-								</button>
-							</div>
-						</div>
-					</div>
-				</div>
+			{newToken && (
+				<NewTokenModal token={newToken} onClose={() => setNewToken(null)} />
 			)}
 		</div>
 	);

@@ -66,6 +66,11 @@ const SettingsLayout = ({ children }) => {
 				href: "/settings/profile",
 				icon: UserCircle,
 			});
+			userItems.push({
+				name: "API Tokens",
+				href: "/settings/api-tokens",
+				icon: Key,
+			});
 			if (canManageSettings()) {
 				userItems.push(
 					{
@@ -93,6 +98,11 @@ const SettingsLayout = ({ children }) => {
 						name: "My Profile",
 						href: "/settings/profile",
 						icon: UserCircle,
+					},
+					{
+						name: "API Tokens",
+						href: "/settings/api-tokens",
+						icon: Key,
 					},
 				],
 			});
@@ -197,11 +207,6 @@ const SettingsLayout = ({ children }) => {
 					name: "Metrics",
 					href: "/settings/metrics",
 					icon: BarChart3,
-				});
-				serverItems.push({
-					name: "API Tokens",
-					href: "/settings/api-tokens",
-					icon: Key,
 				});
 			}
 			nav.push({

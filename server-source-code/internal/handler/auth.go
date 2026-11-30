@@ -31,6 +31,7 @@ import (
 
 // AuthHandler handles auth routes.
 type AuthHandler struct {
+	apiTokens              *store.UserApiTokenStore // optional
 	cfg                    *config.Config
 	resolved               *config.ResolvedConfig
 	users                  *store.UsersStore
@@ -1610,6 +1611,7 @@ func (h *AuthHandler) ChangePassword(w http.ResponseWriter, r *http.Request) {
 	// re-entering the new password on another browser.
 	//   * Trusted-device rows → attacker with a trust cookie cannot skip MFA.
 	//   * Other sessions     → attacker with a refresh_token cannot keep a live session.
+	//   * API tokens         → attacker who minted one cannot keep using it.
 	// We keep the caller's own session alive so the UI doesn't log them out
 	// mid-action after a successful password change.
 	if h.trustedDevices != nil {
@@ -1621,6 +1623,12 @@ func (h *AuthHandler) ChangePassword(w http.ResponseWriter, r *http.Request) {
 	if h.sessions != nil {
 		if err := h.sessions.RevokeAllForUser(r.Context(), userID, currentSessionID); err != nil && h.log != nil {
 			h.log.Error("change password revoke sessions failed", "user_id", userID, "error", err)
+		}
+	}
+	// Last, so a session revoked above cannot mint a token in between.
+	if h.apiTokens != nil {
+		if err := h.apiTokens.RevokeAllForUser(r.Context(), userID); err != nil && h.log != nil {
+			h.log.Error("failed to revoke API tokens after password change", "user_id", userID, "error", err)
 		}
 	}
 	clearDeviceTrustCookie(w, r)
@@ -2175,4 +2183,10 @@ func (h *AuthHandler) buildUserResponse(ctx context.Context, u *models.User) map
 		accepted, _ = h.releaseNotesAcceptance.GetAcceptedVersions(ctx, u.ID)
 	}
 	return userToResponse(u, accepted)
+}
+
+// WithApiTokens lets account changes revoke the user's API tokens.
+func (h *AuthHandler) WithApiTokens(tokens *store.UserApiTokenStore) *AuthHandler {
+	h.apiTokens = tokens
+	return h
 }

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"slices"
+	"strings"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
@@ -18,6 +19,16 @@ func RequirePermission(perm string, permissions *store.PermissionsStore) func(ht
 func RequireAnyPermission(permissions *store.PermissionsStore, perms ...string) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			// An API token must itself carry one of perms, and the same one has to be
+			// held by the owner's role, so a token never exceeds either.
+			allowed := perms
+			if scopes, ok := apiTokenScopes(r.Context()); ok {
+				allowed = intersect(perms, scopes)
+				if len(allowed) == 0 {
+					writeJSONError(w, http.StatusForbidden, "API token is missing a required scope: "+strings.Join(perms, " or "))
+					return
+				}
+			}
 			role, _ := r.Context().Value(UserRoleKey).(string)
 			if role == "" {
 				writeJSONError(w, http.StatusUnauthorized, "Unauthorized")
@@ -28,7 +39,7 @@ func RequireAnyPermission(permissions *store.PermissionsStore, perms ...string) 
 				writeJSONError(w, http.StatusForbidden, "Access denied")
 				return
 			}
-			if !slices.ContainsFunc(perms, func(perm string) bool { return hasPermission(p, perm) }) {
+			if !slices.ContainsFunc(allowed, func(perm string) bool { return HasPermission(p, perm) }) {
 				writeJSONError(w, http.StatusForbidden, "Insufficient permissions")
 				return
 			}
@@ -43,7 +54,8 @@ func writeJSONError(w http.ResponseWriter, status int, msg string) {
 	_ = json.NewEncoder(w).Encode(map[string]string{"error": msg})
 }
 
-func hasPermission(p *models.RolePermission, perm string) bool {
+// HasPermission reports whether p grants the named permission.
+func HasPermission(p *models.RolePermission, perm string) bool {
 	switch perm {
 	case "can_view_dashboard":
 		return p.CanViewDashboard
