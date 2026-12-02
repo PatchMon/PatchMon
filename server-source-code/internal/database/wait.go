@@ -71,7 +71,7 @@ func runProbe(ctx context.Context, timeout time.Duration, probe func(context.Con
 // WaitForDatabase waits until a connection to databaseURL succeeds. A zero
 // opts.AttemptTimeout uses the connect timeout from the URL, or 5s.
 func WaitForDatabase(ctx context.Context, databaseURL string, opts WaitOptions) error {
-	connCfg, err := pgx.ParseConfig(databaseURL)
+	connCfg, err := pgx.ParseConfig(NormalizeURL(databaseURL))
 	if err != nil {
 		return fmt.Errorf("%s: parse DATABASE_URL: %w", opts.Name, err)
 	}

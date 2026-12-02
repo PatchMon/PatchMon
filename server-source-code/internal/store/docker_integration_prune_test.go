@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 type pruneCall struct {
@@ -44,6 +45,7 @@ func (emptyRows) Scan(...any) error                            { return errors.N
 func (emptyRows) Values() ([]any, error)                       { return nil, nil }
 func (emptyRows) RawValues() [][]byte                          { return nil }
 func (emptyRows) Conn() *pgx.Conn                              { return nil }
+func (emptyRows) TypeMap() *pgtype.Map                         { return nil }
 
 func (r *recordingDBTX) Query(context.Context, string, ...interface{}) (pgx.Rows, error) {
 	return emptyRows{}, nil

@@ -28,7 +28,7 @@ type DB struct {
 
 // NewDB creates a pgx pool and sqlc Queries with retry logic.
 func NewDB(ctx context.Context, cfg *config.Config) (*DB, error) {
-	poolCfg, err := pgxpool.ParseConfig(cfg.DatabaseURL)
+	poolCfg, err := pgxpool.ParseConfig(NormalizeURL(cfg.DatabaseURL))
 	if err != nil {
 		return nil, fmt.Errorf("parse pool config: %w", err)
 	}
@@ -62,7 +62,7 @@ func NewFromURL(ctx context.Context, databaseURL string, maxConns, minConns int,
 	if databaseURL == "" {
 		return nil, fmt.Errorf("database URL is required")
 	}
-	poolCfg, err := pgxpool.ParseConfig(databaseURL)
+	poolCfg, err := pgxpool.ParseConfig(NormalizeURL(databaseURL))
 	if err != nil {
 		return nil, fmt.Errorf("parse pool config: %w", err)
 	}
