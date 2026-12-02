@@ -106,7 +106,7 @@ func TestX86OnlyBinaries(t *testing.T) {
 
 func TestWingetDetailsArgs(t *testing.T) {
 	want := []string{"list", "--id", "Mozilla.Thunderbird.de", "--exact", "--source", "winget", "--details", "--accept-source-agreements", "--disable-interactivity"}
-	if got := wingetDetailsArgs("Mozilla.Thunderbird.de"); !reflect.DeepEqual(got, want) {
+	if got := wingetDetailsArgs("Mozilla.Thunderbird.de", "winget"); !reflect.DeepEqual(got, want) {
 		t.Errorf("got %q", got)
 	}
 }
@@ -138,10 +138,10 @@ func TestRunUpgradesX86AppWithX86Installer(t *testing.T) {
 	}}, rec, &fakeWUA{}, g)
 
 	tb := upgradeCallsFor(g, "Mozilla.Thunderbird.de")
-	if want := append(wingetUpgradeArgs("Mozilla.Thunderbird.de"), "--architecture", "x86"); len(tb) != 1 || !reflect.DeepEqual(tb[0], want) {
+	if want := append(wingetUpgradeArgs("Mozilla.Thunderbird.de", "winget"), "--architecture", "x86"); len(tb) != 1 || !reflect.DeepEqual(tb[0], want) {
 		t.Errorf("thunderbird calls = %q", tb)
 	}
-	if zip := upgradeCallsFor(g, "7zip.7zip"); len(zip) != 1 || !reflect.DeepEqual(zip[0], wingetUpgradeArgs("7zip.7zip")) {
+	if zip := upgradeCallsFor(g, "7zip.7zip"); len(zip) != 1 || !reflect.DeepEqual(zip[0], wingetUpgradeArgs("7zip.7zip", "winget")) {
 		t.Errorf("7zip calls = %q", zip)
 	}
 	for _, id := range []string{"Mozilla.Thunderbird.de", "7zip.7zip"} {

@@ -265,23 +265,23 @@ func TestWingetInstallerTechnologyMismatch(t *testing.T) {
 		if !strings.Contains(rec.output(), it.Message) {
 			t.Error("patch output must include the item explanation")
 		}
-		if len(g.calls) != 1 || !reflect.DeepEqual(g.calls[0], wingetUpgradeArgs("Microsoft.Edge")) {
+		if len(g.calls) != 1 || !reflect.DeepEqual(g.calls[0], wingetUpgradeArgs("Microsoft.Edge", "winget")) {
 			t.Errorf("mismatch must not trigger an uninstall or fallback: %q", g.calls)
 		}
 	}
 }
 
 func TestWingetArgs(t *testing.T) {
-	if got, want := wingetUpgradeArgs("Notepad++.Notepad++"), []string{"upgrade", "--id", "Notepad++.Notepad++", "--exact", "--source", "winget", "--silent", "--accept-source-agreements", "--accept-package-agreements", "--disable-interactivity"}; !reflect.DeepEqual(got, want) {
+	if got, want := wingetUpgradeArgs("Notepad++.Notepad++", "winget"), []string{"upgrade", "--id", "Notepad++.Notepad++", "--exact", "--source", "winget", "--silent", "--accept-source-agreements", "--accept-package-agreements", "--disable-interactivity"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("upgrade args = %q", got)
 	}
-	if got, want := wingetListArgs("7zip.7zip"), []string{"list", "--id", "7zip.7zip", "--exact", "--source", "winget", "--upgrade-available", "--accept-source-agreements", "--disable-interactivity"}; !reflect.DeepEqual(got, want) {
+	if got, want := wingetListArgs("7zip.7zip", "winget"), []string{"list", "--id", "7zip.7zip", "--exact", "--source", "winget", "--upgrade-available", "--accept-source-agreements", "--disable-interactivity"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("list args = %q", got)
 	}
-	if got, want := wingetInstalledArgs("7zip.7zip"), []string{"list", "--id", "7zip.7zip", "--exact", "--source", "winget", "--accept-source-agreements", "--disable-interactivity"}; !reflect.DeepEqual(got, want) {
+	if got, want := wingetInstalledArgs("7zip.7zip", "winget"), []string{"list", "--id", "7zip.7zip", "--exact", "--source", "winget", "--accept-source-agreements", "--disable-interactivity"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("installed args = %q", got)
 	}
-	for _, a := range wingetListArgs("x") {
+	for _, a := range wingetListArgs("x", "winget") {
 		if a == "upgrade" {
 			t.Fatal("dry run must never call winget upgrade")
 		}
@@ -538,13 +538,24 @@ type fakeWinget struct {
 	codes      map[string]uint32
 	output     string
 	x86        map[string]bool
+	sources    map[string]string
+	checkedSrc []string
+	archSrc    []string
 	archChecks []string
 	archErr    error
 	onArch     func()
 }
 
-func (f *fakeWinget) KeepsX86(_ context.Context, id string) (bool, error) {
+func (f *fakeWinget) Source(_ context.Context, id string) string {
+	if src, ok := f.sources[id]; ok {
+		return src
+	}
+	return defaultWingetSource
+}
+
+func (f *fakeWinget) KeepsX86(_ context.Context, id, source string) (bool, error) {
 	f.archChecks = append(f.archChecks, id)
+	f.archSrc = append(f.archSrc, source)
 	if f.onArch != nil {
 		f.onArch()
 	}
@@ -580,8 +591,9 @@ func (f *fakeWinget) StoreUpdate(_ context.Context, target string, _ time.Durati
 	return f.storeRes[target], nil
 }
 
-func (f *fakeWinget) UpgradeState(_ context.Context, id string, _ func(string)) (wingetUpgradeState, error) {
+func (f *fakeWinget) UpgradeState(_ context.Context, id, source string, _ func(string)) (wingetUpgradeState, error) {
 	f.checked = append(f.checked, id)
+	f.checkedSrc = append(f.checkedSrc, source)
 	if f.checkErr != nil {
 		return wingetStateNone, f.checkErr
 	}
@@ -724,7 +736,7 @@ func TestRunPatchPackageResults(t *testing.T) {
 	if !res.RebootRequired {
 		t.Error("per-update restart flag must reach the run")
 	}
-	if !reflect.DeepEqual(g.calls[0], wingetUpgradeArgs("7zip.7zip")) {
+	if !reflect.DeepEqual(g.calls[0], wingetUpgradeArgs("7zip.7zip", "winget")) {
 		t.Errorf("winget args = %q", g.calls[0])
 	}
 	for _, batch := range rec.posts {

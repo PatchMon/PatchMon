@@ -494,6 +494,9 @@ func classifyWingetUpgradeExit(code uint32, dryRun bool, output, id string) wing
 	}
 	switch code {
 	case 0:
+		if wingetAsksRestart(output) {
+			return wingetOutcome{Status: itemInstalled, RebootRequired: true, Message: "Upgraded; restart to finish"}
+		}
 		return wingetOutcome{Status: itemInstalled, Message: "Upgraded"}
 	case wingetRebootToFinish, wingetRebootInitiated:
 		return wingetOutcome{Status: itemInstalled, RebootRequired: true, Message: "Upgraded; restart to finish"}
@@ -511,6 +514,37 @@ func classifyWingetUpgradeExit(code uint32, dryRun bool, output, id string) wing
 		return wingetOutcome{Status: itemFailed, Message: "Restart the host, then try again"}
 	}
 	return wingetOutcome{Status: itemFailed, Message: wingetCodeMessage(code)}
+}
+
+// winget exits 0 when an installer reports "restart to finish" and only prints this warning;
+// the strings are its en-US and localised InstallFlowReturnCodeRebootRequiredToFinish.
+var wingetRestartToFinishLines = []string{
+	"Restart your PC to finish installation.",
+	"Starten Sie den PC neu, um die Installation abzuschließen.",
+	"Reinicie el equipo para finalizar la instalación.",
+	"Redémarrez votre PC pour terminer l’installation.",
+	"Riavvia il PC per completare l'installazione.",
+	"PC を再起動してインストールを完了します。",
+	"PC를 다시 시작하여 설치를 완료합니다.",
+	"Reiniciar seu PC para terminar a instalação.",
+	"Перезапустите компьютер, чтобы завершить установку.",
+	"重启电脑以完成安装。",
+	"重新啟動您的電腦以完成安裝。",
+}
+
+func wingetAsksRestart(output string) bool {
+	for _, line := range strings.Split(output, "\n") {
+		t := strings.TrimSpace(line)
+		if t == "" {
+			continue
+		}
+		for _, msg := range wingetRestartToFinishLines {
+			if strings.HasPrefix(t, msg) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func hexCode(code uint32) string {
@@ -550,14 +584,37 @@ func wingetOutputListsID(output, id string) bool {
 	return false
 }
 
-// The inventory's winget Ids come from the winget source. Naming it keeps an msstore failure,
-// which upgrade treats as fatal, from failing every app.
-func wingetUpgradeArgs(id string) []string {
-	return []string{"upgrade", "--id", id, "--exact", "--source", "winget", "--silent", "--accept-source-agreements", "--accept-package-agreements", "--disable-interactivity"}
+const defaultWingetSource = "winget"
+
+// Naming a source keeps an msstore failure, which upgrade treats as fatal, from failing every app.
+func wingetUpgradeArgs(id, source string) []string {
+	return []string{"upgrade", "--id", id, "--exact", "--source", source, "--silent", "--accept-source-agreements", "--accept-package-agreements", "--disable-interactivity"}
 }
 
-func wingetListArgs(id string) []string {
-	return []string{"list", "--id", id, "--exact", "--source", "winget", "--upgrade-available", "--accept-source-agreements", "--disable-interactivity"}
+func wingetListArgs(id, source string) []string {
+	return []string{"list", "--id", id, "--exact", "--source", source, "--upgrade-available", "--accept-source-agreements", "--disable-interactivity"}
+}
+
+// No --source: winget list only warns when a source fails, and its Source column names the
+// source winget matched the installed app to, which may be a private one.
+func wingetSourceArgs(id string) []string {
+	return []string{"list", "--id", id, "--exact", "--accept-source-agreements", "--disable-interactivity"}
+}
+
+var wingetSourceNamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._\-]{0,63}$`)
+
+func wingetSourceFor(entries []wingetEntry, id string) string {
+	for _, e := range entries {
+		if !strings.EqualFold(strings.TrimSpace(e.ID), id) {
+			continue
+		}
+		src := strings.TrimSpace(e.Source)
+		if wingetSourceNamePattern.MatchString(src) && !strings.EqualFold(src, "msstore") {
+			return src
+		}
+		break
+	}
+	return defaultWingetSource
 }
 
 func finalWindowsStage(items []models.PatchRunItem, runErrors []string, stopped, dryRun bool) (stage, errMsg string) {
@@ -655,10 +712,11 @@ type wingetBackend interface {
 	Run(ctx context.Context, args []string, log func(string)) (code uint32, output string, err error)
 	UpdatableApps() []models.Package
 	PendingFileRenames() []string
-	UpgradeState(ctx context.Context, id string, log func(string)) (wingetUpgradeState, error)
+	Source(ctx context.Context, id string) string
+	UpgradeState(ctx context.Context, id, source string, log func(string)) (wingetUpgradeState, error)
 	StoreApps(apps []models.Package) map[string]string
 	StoreUpdate(ctx context.Context, target string, wait time.Duration) (storeUpdateResult, error)
-	KeepsX86(ctx context.Context, id string) (bool, error)
+	KeepsX86(ctx context.Context, id, source string) (bool, error)
 }
 
 const msgStoreApp = "Microsoft Store app: no Store package matches this winget Id"
@@ -901,8 +959,8 @@ func installedUpgradeState(entries []wingetEntry, id string) wingetUpgradeState 
 	return wingetStateNotInstalled
 }
 
-func wingetInstalledArgs(id string) []string {
-	return []string{"list", "--id", id, "--exact", "--source", "winget", "--accept-source-agreements", "--disable-interactivity"}
+func wingetInstalledArgs(id, source string) []string {
+	return []string{"list", "--id", id, "--exact", "--source", source, "--accept-source-agreements", "--disable-interactivity"}
 }
 
 // wingetCheckError is a winget list exit that means the check itself failed, not "no upgrade".
@@ -1514,8 +1572,14 @@ func (r *windowsPatchRun) runWingetPhase(runCtx, stopCtx context.Context, winget
 			continue
 		}
 		it.StartedAt = r.ts()
+		srcCtx, cancelSrc := context.WithTimeout(stopCtx, r.timeouts.wingetList)
+		source := r.winget.Source(srcCtx, it.ID)
+		cancelSrc()
+		if source != defaultWingetSource {
+			r.out("  %s: using winget source %s\n", it.ID, source)
+		}
 		checkCtx, cancelCheck := context.WithTimeout(stopCtx, r.timeouts.wingetList)
-		state, err := r.winget.UpgradeState(checkCtx, it.ID, r.log)
+		state, err := r.winget.UpgradeState(checkCtx, it.ID, source, r.log)
 		cancelCheck()
 		if err != nil {
 			if reason := r.interruptReason(runCtx); reason != "" {
@@ -1545,10 +1609,10 @@ func (r *windowsPatchRun) runWingetPhase(runCtx, stopCtx context.Context, winget
 				r.finish(it, itemWouldInstall, "Upgrade available")
 			} else {
 				archCtx, cancelArch := context.WithTimeout(stopCtx, r.timeouts.wingetList)
-				keepX86, err := r.winget.KeepsX86(archCtx, it.ID)
+				keepX86, err := r.winget.KeepsX86(archCtx, it.ID, source)
 				cancelArch()
 				if err == nil {
-					r.upgradeApp(runCtx, it, keepX86)
+					r.upgradeApp(runCtx, it, source, keepX86)
 					continue
 				}
 				if reason := r.interruptReason(runCtx); reason != "" {
@@ -1620,11 +1684,11 @@ func storeScriptWait(ctx context.Context, now time.Time) time.Duration {
 	return max(deadline.Sub(now)-time.Minute, 30*time.Second)
 }
 
-func (r *windowsPatchRun) upgradeApp(runCtx context.Context, it *models.PatchRunItem, keepX86 bool) {
+func (r *windowsPatchRun) upgradeApp(runCtx context.Context, it *models.PatchRunItem, source string, keepX86 bool) {
 	label := "[winget] Upgrading " + it.ID
 	r.post(it)
 	r.out("%s...\n", label)
-	args := wingetUpgradeArgs(it.ID)
+	args := wingetUpgradeArgs(it.ID, source)
 	if keepX86 {
 		r.out("  %s: installed as 32-bit, upgrading with the 32-bit installer\n", it.ID)
 		args = append(args, "--architecture", "x86")

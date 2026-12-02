@@ -10,8 +10,8 @@ import (
 	"strings"
 )
 
-func wingetDetailsArgs(id string) []string {
-	return []string{"list", "--id", id, "--exact", "--source", "winget", "--details", "--accept-source-agreements", "--disable-interactivity"}
+func wingetDetailsArgs(id, source string) []string {
+	return []string{"list", "--id", id, "--exact", "--source", source, "--details", "--accept-source-agreements", "--disable-interactivity"}
 }
 
 var arpLocalIdentifier = regexp.MustCompile(`(?m)\bARP\\(Machine|User)\\(X86|X64|Arm64|Arm|Neutral)\\([^\r\n]+)`)
