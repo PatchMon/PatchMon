@@ -179,3 +179,56 @@ func TestUsersStoreHasNoPasswordWriteThatSkipsRevocation(t *testing.T) {
 		}
 	}
 }
+
+func TestEveryRevocationDeletesCalendarFeeds(t *testing.T) {
+	ctx := context.Background()
+	d := pgtest.Open(t)
+	s := NewUsersStore(d)
+	codes := `[]`
+	for _, c := range []struct {
+		op  string
+		run func(userID string, a AccessRevocation) error
+	}{
+		{"password_changed", func(u string, a AccessRevocation) error { return s.UpdatePasswordRevoking(ctx, u, "h", a) }},
+		{"sessions_revoked", func(u string, a AccessRevocation) error { return s.RevokeAccess(ctx, u, a) }},
+		{"tfa_enabled", func(u string, a AccessRevocation) error { return s.UpdateTfaEnabledRevoking(ctx, u, &codes, a) }},
+		{"backup_codes_regenerated", func(u string, a AccessRevocation) error { return s.UpdateTfaBackupCodesRevoking(ctx, u, &codes, a) }},
+		{"tfa_disabled", func(u string, a AccessRevocation) error { return s.DisableTfaRevoking(ctx, u, a) }},
+		{"oidc_unlinked", func(u string, a AccessRevocation) error { _, err := s.ClearOidcLinkRevoking(ctx, u, a); return err }},
+	} {
+		t.Run(c.op, func(t *testing.T) {
+			u := seedUser(t, s, "user", true)
+			feed := uuid.NewString()
+			if _, err := d.Exec(ctx, `INSERT INTO calendar_feeds (id, user_id, name, secret_hash) VALUES ($1, $2, 'Ops', '\x00')`, feed, u.ID); err != nil {
+				t.Fatal(err)
+			}
+			if err := c.run(u.ID, AccessRevocation{MCP: MCPAuditEntry{ActorID: u.ID, Detail: c.op, IP: "192.0.2.5"}}); err != nil {
+				t.Fatal(err)
+			}
+			var left int
+			var actor, ip, details string
+			if err := d.RawQueryRow(ctx, `SELECT COUNT(*) FROM calendar_feeds WHERE user_id = $1`, u.ID).Scan(&left); err != nil || left != 0 {
+				t.Fatalf("feeds left = %d %v", left, err)
+			}
+			if err := d.RawQueryRow(ctx, `SELECT user_id, ip_address, details FROM audit_logs WHERE event = 'calendar_feed_deleted' AND target_user_id = $1`, u.ID).Scan(&actor, &ip, &details); err != nil {
+				t.Fatal(err)
+			}
+			if actor != u.ID || ip != "192.0.2.5" || !strings.Contains(details, `"feed_id" : "`+feed+`"`) || !strings.Contains(details, `"op" : "`+c.op+`"`) || !strings.Contains(details, `"reason" : "access_revoked"`) {
+				t.Fatalf("audit actor=%q ip=%q details=%s", actor, ip, details)
+			}
+		})
+	}
+
+	u := seedUser(t, s, "user", true)
+	if _, err := d.Exec(ctx, `INSERT INTO calendar_feeds (id, user_id, name, secret_hash) VALUES ($1, $2, 'Ops', '\x00')`, uuid.NewString(), u.ID); err != nil {
+		t.Fatal(err)
+	}
+	boom := errors.New("change failed")
+	if err := s.revoking(ctx, u.ID, AccessRevocation{}, func(*db.Queries) error { return boom }); !errors.Is(err, boom) {
+		t.Fatalf("err = %v", err)
+	}
+	var left int
+	if err := d.RawQueryRow(ctx, `SELECT COUNT(*) FROM calendar_feeds WHERE user_id = $1`, u.ID).Scan(&left); err != nil || left != 1 {
+		t.Fatalf("a failed change deleted feeds: left = %d %v", left, err)
+	}
+}

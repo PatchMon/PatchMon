@@ -874,7 +874,7 @@ func (q *Queries) GetCalendarFeedOwned(ctx context.Context, arg GetCalendarFeedO
 }
 
 const listAllCalendarFeeds = `-- name: ListAllCalendarFeeds :many
-SELECT f.id, f.user_id, u.username, f.name, f.filter, f.detail_level, f.created_at, f.updated_at, f.last_fetched_at, f.fetch_count, f.last_user_agent
+SELECT f.id, f.user_id, u.username, u.role, f.name, f.filter, f.detail_level, f.created_at, f.updated_at, f.last_fetched_at, f.fetch_count, f.last_user_agent
 FROM calendar_feeds f
 JOIN users u ON u.id = f.user_id
 ORDER BY u.username, f.created_at, f.id
@@ -884,6 +884,7 @@ type ListAllCalendarFeedsRow struct {
 	ID            string           `json:"id"`
 	UserID        string           `json:"user_id"`
 	Username      string           `json:"username"`
+	Role          string           `json:"role"`
 	Name          string           `json:"name"`
 	Filter        []byte           `json:"filter"`
 	DetailLevel   string           `json:"detail_level"`
@@ -907,6 +908,7 @@ func (q *Queries) ListAllCalendarFeeds(ctx context.Context) ([]ListAllCalendarFe
 			&i.ID,
 			&i.UserID,
 			&i.Username,
+			&i.Role,
 			&i.Name,
 			&i.Filter,
 			&i.DetailLevel,
@@ -1053,6 +1055,36 @@ type RegenerateCalendarFeedSecretParams struct {
 
 func (q *Queries) RegenerateCalendarFeedSecret(ctx context.Context, arg RegenerateCalendarFeedSecretParams) (int64, error) {
 	result, err := q.db.Exec(ctx, regenerateCalendarFeedSecret, arg.SecretHash, arg.ID, arg.UserID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const revokeCalendarFeedsForUser = `-- name: RevokeCalendarFeedsForUser :execrows
+WITH gone AS (
+    DELETE FROM calendar_feeds WHERE user_id = $4::TEXT RETURNING id, user_id
+)
+INSERT INTO audit_logs (event, user_id, target_user_id, ip_address, details, success)
+SELECT 'calendar_feed_deleted', NULLIF($1::TEXT, ''), gone.user_id, NULLIF($2::TEXT, ''),
+       json_build_object('feed_id', gone.id, 'reason', 'access_revoked', 'op', $3::TEXT)::TEXT, true
+FROM gone
+`
+
+type RevokeCalendarFeedsForUserParams struct {
+	ActorID   string `json:"actor_id"`
+	IpAddress string `json:"ip_address"`
+	Op        string `json:"op"`
+	UserID    string `json:"user_id"`
+}
+
+func (q *Queries) RevokeCalendarFeedsForUser(ctx context.Context, arg RevokeCalendarFeedsForUserParams) (int64, error) {
+	result, err := q.db.Exec(ctx, revokeCalendarFeedsForUser,
+		arg.ActorID,
+		arg.IpAddress,
+		arg.Op,
+		arg.UserID,
+	)
 	if err != nil {
 		return 0, err
 	}

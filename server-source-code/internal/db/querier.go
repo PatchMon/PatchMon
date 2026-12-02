@@ -945,6 +945,7 @@ type Querier interface {
 	RevokeAllSessionsForUser(ctx context.Context, userID string) error
 	RevokeAllSessionsForUserExcept(ctx context.Context, arg RevokeAllSessionsForUserExceptParams) error
 	RevokeAllTrustedDevicesForUser(ctx context.Context, userID string) error
+	RevokeCalendarFeedsForUser(ctx context.Context, arg RevokeCalendarFeedsForUserParams) (int64, error)
 	RevokeMCPOAuthClientGrants(ctx context.Context, clientID string) (int64, error)
 	RevokeMCPOAuthGrant(ctx context.Context, id string) error
 	RevokeMCPOAuthGrantForUser(ctx context.Context, arg RevokeMCPOAuthGrantForUserParams) (int64, error)

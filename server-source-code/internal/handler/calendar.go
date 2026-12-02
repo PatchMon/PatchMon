@@ -352,9 +352,18 @@ func (h *CalendarHandler) ListAllFeeds(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusInternalServerError, "Failed to load calendar feeds")
 		return
 	}
+	callerRole, _ := r.Context().Value(middleware.UserRoleKey).(string)
+	covered := map[string]bool{}
 	out := make([]feedResponse, 0, len(feeds))
 	for _, f := range feeds {
-		out = append(out, toFeedResponse(f, true))
+		ok, seen := covered[f.OwnerRole]
+		if !seen {
+			ok = feedOwnerCovered(r.Context(), h.permissions, callerRole, f.OwnerRole)
+			covered[f.OwnerRole] = ok
+		}
+		if ok {
+			out = append(out, toFeedResponse(f, true))
+		}
 	}
 	JSON(w, http.StatusOK, map[string]any{"feeds": out})
 }

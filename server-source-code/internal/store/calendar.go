@@ -36,6 +36,7 @@ type CalendarFeed struct {
 	ID            string
 	UserID        string
 	Username      string
+	OwnerRole     string
 	Name          string
 	Filter        []byte
 	DetailLevel   string
@@ -146,7 +147,9 @@ func (s *CalendarStore) ListAllFeeds(ctx context.Context) ([]CalendarFeed, error
 	}
 	out := make([]CalendarFeed, 0, len(rows))
 	for _, r := range rows {
-		out = append(out, feedFromRow(r.ID, r.UserID, r.Username, r.Name, r.Filter, r.DetailLevel, r.CreatedAt, r.UpdatedAt, r.LastFetchedAt, r.FetchCount, r.LastUserAgent))
+		f := feedFromRow(r.ID, r.UserID, r.Username, r.Name, r.Filter, r.DetailLevel, r.CreatedAt, r.UpdatedAt, r.LastFetchedAt, r.FetchCount, r.LastUserAgent)
+		f.OwnerRole = r.Role
+		out = append(out, f)
 	}
 	return out, nil
 }

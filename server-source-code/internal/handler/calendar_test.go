@@ -1060,3 +1060,41 @@ func TestCalendarWriteSlotsAreCappedPerFeedOwner(t *testing.T) {
 		t.Fatalf("feed count = %d %q", code, out)
 	}
 }
+
+func TestCalendarAdminFeedListHidesFeedsItCannotDelete(t *testing.T) {
+	f := newCalendarFixture(t)
+	perms := store.NewPermissionsStore(&hostctx.DBResolver{Default: f.d})
+	mustUpsertRole(t, perms, &models.RolePermission{ID: "r-cal-top", Role: "cal_top", CanViewHosts: true, CanManageUsers: true,
+		CanManageSettings: true, CanViewCalendar: true, CanSubscribeCalendar: true})
+	hidden, _ := f.create(`{"name":"Top"}`)
+	visible, _ := f.create(`{"name":"Ops"}`)
+	f.exec(`INSERT INTO users (id, username, email, role, updated_at) VALUES ('u-top', 'u-top', 'u-top@example.test', 'cal_top', NOW())`)
+	f.exec(`UPDATE calendar_feeds SET user_id = 'u-top' WHERE id = '` + hidden + `'`)
+	list := func(role string) map[string]bool {
+		t.Helper()
+		code, out := f.as("u-admin", role, f.h.ListAllFeeds, http.MethodGet, "/", "")
+		if code != http.StatusOK {
+			t.Fatalf("list as %s = %d %s", role, code, out)
+		}
+		var res struct {
+			Feeds []feedResponse `json:"feeds"`
+		}
+		if err := json.Unmarshal([]byte(out), &res); err != nil {
+			t.Fatal(err)
+		}
+		ids := map[string]bool{}
+		for _, fr := range res.Feeds {
+			ids[fr.ID] = true
+		}
+		return ids
+	}
+	if got := list("cal_admin"); got[hidden] || !got[visible] || len(got) != 1 {
+		t.Fatalf("cal_admin sees %v, want only %s", got, visible)
+	}
+	if code, _ := f.as("u-admin", "cal_admin", f.h.DeleteFeed, http.MethodDelete, "/", "", "id", hidden); code != http.StatusNotFound {
+		t.Fatalf("delete of the hidden feed = %d, want 404", code)
+	}
+	if got := list("superadmin"); !got[hidden] || !got[visible] || len(got) != 2 {
+		t.Fatalf("superadmin sees %v, want both", got)
+	}
+}

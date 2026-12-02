@@ -8,6 +8,7 @@ import (
 )
 
 // AccessRevocation lists what a security change revokes in its own transaction.
+// MCP grants and calendar feeds are always revoked; MCP carries the actor, reason and IP for both audits.
 type AccessRevocation struct {
 	Sessions       bool
 	KeepSessionID  string
@@ -23,6 +24,9 @@ func (s *UsersStore) revoking(ctx context.Context, userID string, a AccessRevoca
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	q := d.Queries.WithTx(tx)
+	if err := q.LockCalendarFeedsForUser(ctx, userID); err != nil {
+		return err
+	}
 	if change != nil {
 		if err := change(q); err != nil {
 			return err
@@ -45,6 +49,9 @@ func (s *UsersStore) revoking(ctx context.Context, userID string, a AccessRevoca
 	}
 	a.MCP.UserID = userID
 	if _, err := revokeUserMCPGrantsTx(ctx, q, a.MCP); err != nil {
+		return err
+	}
+	if _, err := q.RevokeCalendarFeedsForUser(ctx, db.RevokeCalendarFeedsForUserParams{UserID: userID, ActorID: a.MCP.ActorID, IpAddress: a.MCP.IP, Op: a.MCP.Detail}); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)

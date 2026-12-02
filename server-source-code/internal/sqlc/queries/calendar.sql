@@ -19,7 +19,7 @@ WHERE user_id = $1
 ORDER BY created_at, id;
 
 -- name: ListAllCalendarFeeds :many
-SELECT f.id, f.user_id, u.username, f.name, f.filter, f.detail_level, f.created_at, f.updated_at, f.last_fetched_at, f.fetch_count, f.last_user_agent
+SELECT f.id, f.user_id, u.username, u.role, f.name, f.filter, f.detail_level, f.created_at, f.updated_at, f.last_fetched_at, f.fetch_count, f.last_user_agent
 FROM calendar_feeds f
 JOIN users u ON u.id = f.user_id
 ORDER BY u.username, f.created_at, f.id;
@@ -44,6 +44,15 @@ RETURNING id, user_id, name, filter, detail_level, created_at, updated_at, last_
 UPDATE calendar_feeds
 SET secret_hash = @secret_hash, updated_at = CURRENT_TIMESTAMP
 WHERE id = @id AND user_id = @user_id;
+
+-- name: RevokeCalendarFeedsForUser :execrows
+WITH gone AS (
+    DELETE FROM calendar_feeds WHERE user_id = @user_id::TEXT RETURNING id, user_id
+)
+INSERT INTO audit_logs (event, user_id, target_user_id, ip_address, details, success)
+SELECT 'calendar_feed_deleted', NULLIF(@actor_id::TEXT, ''), gone.user_id, NULLIF(@ip_address::TEXT, ''),
+       json_build_object('feed_id', gone.id, 'reason', 'access_revoked', 'op', @op::TEXT)::TEXT, true
+FROM gone;
 
 -- name: DeleteCalendarFeedOwned :execrows
 DELETE FROM calendar_feeds WHERE id = @id AND user_id = @user_id;
