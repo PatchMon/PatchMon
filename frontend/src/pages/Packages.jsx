@@ -41,6 +41,7 @@ import {
 } from "../components/macos/MacPackageSourceBadge";
 import { MAC_PACKAGE_SOURCE_SEGMENTS } from "../components/macos/macSourceSegments";
 import PatchWizard from "../components/PatchWizard";
+import MobileSelectAll from "../components/ui/MobileSelectAll";
 import ModalPortal from "../components/ui/ModalPortal";
 import StatPill from "../components/ui/StatPill";
 import TableShell from "../components/ui/TableShell";
@@ -1381,6 +1382,14 @@ const Packages = () => {
 							<>
 								{/* Mobile Card Layout */}
 								<div className="md:hidden space-y-3 pb-4">
+									{selectableOnPage.length > 0 && (
+										<MobileSelectAll
+											checked={allSelectableOnPageSelected}
+											onToggle={handleSelectAllOnPage}
+											label="Select all on page"
+											checkedLabel="Deselect all on page"
+										/>
+									)}
 									{paginatedPackages.map((pkg) => {
 										const isSelected = selectedPackages.includes(pkg.name);
 										return (

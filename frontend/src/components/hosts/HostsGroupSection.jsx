@@ -9,6 +9,7 @@ import { useEffect, useRef } from "react";
 import { useIsDesktop } from "../../hooks/useMediaQuery";
 import { useWindowedRows } from "../../hooks/useWindowedRows";
 import { spacerHeight } from "../../utils/windowing";
+import MobileSelectAll from "../ui/MobileSelectAll";
 import TableShell from "../ui/TableShell";
 import ColumnFilterMenu from "./ColumnFilterMenu";
 import {
@@ -89,6 +90,18 @@ const HostsGroupSection = ({
 				</div>
 			)}
 
+			{!isDesktop &&
+				groupHosts.length > 0 &&
+				columns.some((column) => column.id === "select") && (
+					<MobileSelectAll
+						checked={allSelected}
+						onToggle={() => onSelectAll(groupHosts)}
+						label={
+							!windowed && !showHeader ? "Select all on page" : selectAllLabel
+						}
+						checkedLabel="Deselect all"
+					/>
+				)}
 			{!isDesktop ? (
 				<div
 					ref={bodyRef}
