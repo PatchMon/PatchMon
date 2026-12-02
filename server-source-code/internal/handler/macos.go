@@ -92,6 +92,9 @@ func packageNameValidator(host *models.Host) func(string) bool {
 	if host != nil && host.PackageManager != nil && *host.PackageManager == macOSPackageManager {
 		return isValidMacOSPackageName
 	}
+	if host != nil && host.PackageManager != nil && *host.PackageManager == "apt" {
+		return isValidAptPackageName
+	}
 	return isValidPackageName
 }
 

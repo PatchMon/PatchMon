@@ -34,6 +34,8 @@ const patchRunJobIDPrefix = "patch-run-"
 
 var packageNameRegex = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._+\-]*$`)
 
+var aptArchRegex = regexp.MustCompile(`^[a-z0-9]+(?:\-[a-z0-9]+)*$`)
+
 // deletablePatchRunStatuses are statuses where the run can be deleted (not yet executed or cancelled).
 var deletablePatchRunStatuses = map[string]bool{
 	"queued":             true,
@@ -321,7 +323,16 @@ func fixedTimeForLog(p *db.PatchPolicy) string {
 }
 
 func isValidPackageName(s string) bool {
-	return len(s) > 0 && len(s) <= 256 && packageNameRegex.MatchString(s)
+	return len(s) > 0 && len(s) <= 256 && packageNameRegex.MatchString(s) && !strings.HasSuffix(s, "-")
+}
+
+// isValidAptPackageName also accepts a Debian multiarch qualifier such as libssl3:i386.
+func isValidAptPackageName(s string) bool {
+	base, arch, qualified := strings.Cut(s, ":")
+	if !qualified {
+		return isValidPackageName(s)
+	}
+	return len(s) <= 256 && aptArchRegex.MatchString(arch) && isValidPackageName(base)
 }
 
 // authenticateAgent resolves the host behind X-API-ID / X-API-KEY, writing a 401 when it cannot.

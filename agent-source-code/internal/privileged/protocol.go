@@ -65,6 +65,7 @@ var (
 	RuleIDPattern      = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.\-]*$`)
 	ssgFilePattern     = regexp.MustCompile(`^ssg-[a-z0-9]+-ds\.xml$`)
 	ssgVersionPattern  = regexp.MustCompile(`^[0-9A-Za-z][0-9A-Za-z.+_\-]{0,63}$`)
+	aptArchPattern     = regexp.MustCompile(`^[a-z0-9]+(?:\-[a-z0-9]+)*$`)
 )
 
 // Request is one helper operation. Every field is typed; the helper builds argv itself.
@@ -210,7 +211,11 @@ func WriteRequest(w io.Writer, req *Request) error {
 }
 
 // ValidPackageName reports whether name is safe to pass to manager as one argument.
+// apt also takes a Debian multiarch qualifier such as libssl3:i386.
 func ValidPackageName(manager, name string) bool {
+	if base, arch, qualified := strings.Cut(name, ":"); qualified && manager == "apt" {
+		return len(name) <= maxNameLen && aptArchPattern.MatchString(arch) && ValidPackageName(manager, base)
+	}
 	if len(name) > maxNameLen || !PackageNamePattern.MatchString(name) {
 		return false
 	}
