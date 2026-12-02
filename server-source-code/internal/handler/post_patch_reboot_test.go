@@ -9,10 +9,12 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/patchstream"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtest"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 	"github.com/alicebob/miniredis/v2"
@@ -338,5 +340,24 @@ func TestALateReportBlockedByANewerRolloutRunIsAcknowledged(t *testing.T) {
 	run, err := f.runs.GetByID(f.ctx, retry)
 	if err != nil || run == nil || run.Status != "queued" {
 		t.Errorf("the newer run is unaffected: %+v %v", run, err)
+	}
+}
+
+func TestAgentStartedStagePublishesTheStartedEvent(t *testing.T) {
+	f := newPostPatchFixture(t)
+	hub := patchstream.NewHub()
+	f.h.SetStreamDependencies(hub, nil)
+	hostID := newAgentHost(t, f.d)
+	runID := f.runningRun(hostID, store.RebootPolicyIfRequired)
+	events, unsubscribe := hub.Subscribe(runID)
+	defer unsubscribe()
+	f.complete(hostID, runID, `{"stage":"started"}`)
+	select {
+	case ev := <-events:
+		if ev.Type != patchstream.EventStarted {
+			t.Fatalf("event = %v, want started", ev.Type)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the agent's started stage published no started event")
 	}
 }
