@@ -3748,6 +3748,7 @@ The secret is wrong, was rotated, or has expired. Create a new one in Entra (**C
 2. Confirm the Entra app has **Microsoft Graph → Delegated permission → User.Read** and that **admin consent** was granted.
 3. Check whether the user actually has a profile photo set in Microsoft 365 / Entra.
 4. Sign out and sign back in after changing scopes or permissions so PatchMon gets a fresh access token.
+5. PatchMon waits up to 3 seconds for Microsoft Graph to return the photo. If Graph is slower, sign-in carries on without it and the user keeps the photo PatchMon already has; the next sign-in tries again.
 
 #### "Too many groups": user belongs to more than 200 groups
 
