@@ -18,7 +18,7 @@ type Pool struct {
 
 // NewPool creates a connection pool with retry logic.
 func NewPool(ctx context.Context, cfg *config.Config) (*Pool, error) {
-	poolCfg, err := pgxpool.ParseConfig(cfg.DatabaseURL)
+	poolCfg, err := pgxpool.ParseConfig(NormalizeURL(cfg.DatabaseURL))
 	if err != nil {
 		return nil, fmt.Errorf("parse database url: %w", err)
 	}

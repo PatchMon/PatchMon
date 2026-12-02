@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -45,7 +46,7 @@ func NewRegistry(ctx stdctx.Context, databaseURL string, pollInterval time.Durat
 	if databaseURL == "" {
 		return nil, nil
 	}
-	cfg, err := pgxpool.ParseConfig(databaseURL)
+	cfg, err := pgxpool.ParseConfig(database.NormalizeURL(databaseURL))
 	if err != nil {
 		return nil, err
 	}
