@@ -411,7 +411,10 @@ func (h *PatchingHandler) ServePatchOutput(w http.ResponseWriter, r *http.Reques
 	}
 
 	ended, err := h.patchRuns.UpdateOutput(r.Context(), patchRunID, host.OSType, body.Stage, body.Output, body.ErrorMessage)
+	startApplied := err == nil
 	switch {
+	case errors.Is(err, store.ErrStartNotApplied), errors.Is(err, store.ErrStartRepeated):
+		err = nil
 	case errors.Is(err, store.ErrHostHasActivePatchRun):
 		h.log.Warn("patching: started report ignored, another patch run is active on this host", "patch_run_id", patchRunID)
 		err = nil
@@ -441,11 +444,13 @@ func (h *PatchingHandler) ServePatchOutput(w http.ResponseWriter, r *http.Reques
 	if h.hub != nil {
 		switch body.Stage {
 		case "started", "running":
-			h.hub.Publish(patchstream.Event{
-				Type:       patchstream.EventStarted,
-				PatchRunID: patchRunID,
-				Stage:      body.Stage,
-			})
+			if startApplied {
+				h.hub.Publish(patchstream.Event{
+					Type:       patchstream.EventStarted,
+					PatchRunID: patchRunID,
+					Stage:      body.Stage,
+				})
+			}
 		case "progress":
 			if body.Output != "" {
 				h.hub.Publish(patchstream.Event{
@@ -497,7 +502,7 @@ func (h *PatchingHandler) ServePatchOutput(w http.ResponseWriter, r *http.Reques
 		}
 	}
 	// Emit patch_run_started when the agent begins execution.
-	if h.notify != nil && (body.Stage == "started" || body.Stage == "running") {
+	if h.notify != nil && startApplied && (body.Stage == "started" || body.Stage == "running") {
 		if d := hostctx.DBFromContext(r.Context()); d != nil {
 			hostName := ""
 			if run.HostFriendlyName != nil && *run.HostFriendlyName != "" {

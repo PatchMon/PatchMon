@@ -796,6 +796,25 @@ const (
 	rolloutRunIndex     = "patch_runs_one_per_rollout_host"
 )
 
+// ErrStartNotApplied means the run was not in a state an agent may start.
+var ErrStartNotApplied = errors.New("patch run start not applied")
+
+// ErrStartRepeated means the run had already started; the report was applied again.
+var ErrStartRepeated = errors.New("patch run already started")
+
+func (s *PatchRunsStore) markStarted(ctx context.Context, d *database.DB, id string) error {
+	first, err := d.Queries.UpdatePatchRunStarted(ctx, id)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return ErrStartNotApplied
+	case err != nil:
+		return mapActiveRunConflict(err)
+	case !first:
+		return ErrStartRepeated
+	}
+	return nil
+}
+
 func mapActiveRunConflict(err error) error {
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) && pgErr.Code == "23505" {
@@ -1029,7 +1048,7 @@ func (s *PatchRunsStore) UpdateOutput(ctx context.Context, id, osType, stage, ou
 	d := s.db.DB(ctx)
 	switch stage {
 	case "started":
-		return false, mapActiveRunConflict(d.Queries.UpdatePatchRunStarted(ctx, id))
+		return false, s.markStarted(ctx, d, id)
 	case "progress":
 		if output == "" {
 			return false, nil
@@ -1137,7 +1156,7 @@ func (s *PatchRunsStore) updateWindowsOutput(ctx context.Context, id, stage, out
 	var err error
 	switch stage {
 	case "started":
-		return false, mapActiveRunConflict(d.Queries.UpdatePatchRunStarted(ctx, id))
+		return false, s.markStarted(ctx, d, id)
 	case "progress":
 		if output == "" {
 			return false, nil

@@ -361,3 +361,37 @@ func TestAgentStartedStagePublishesTheStartedEvent(t *testing.T) {
 		t.Fatal("the agent's started stage published no started event")
 	}
 }
+
+func TestStartedOnlyPublishesForTheFirstRealStart(t *testing.T) {
+	f := newPostPatchFixture(t)
+	hub := patchstream.NewHub()
+	f.h.SetStreamDependencies(hub, nil)
+	hostID := newAgentHost(t, f.d)
+	runID := f.runningRun(hostID, store.RebootPolicyIfRequired)
+	events, unsubscribe := hub.Subscribe(runID)
+	defer unsubscribe()
+	f.complete(hostID, runID, `{"stage":"started"}`)
+	<-events
+	f.complete(hostID, runID, `{"stage":"started"}`)
+
+	otherHost := newAgentHost(t, f.d)
+	cancelled := f.runningRun(otherHost, store.RebootPolicyIfRequired)
+	if _, err := f.d.Exec(f.ctx, `UPDATE patch_runs SET status = 'cancelled' WHERE id = $1`, cancelled); err != nil {
+		t.Fatal(err)
+	}
+	late, unsubscribeLate := hub.Subscribe(cancelled)
+	defer unsubscribeLate()
+	f.complete(otherHost, cancelled, `{"stage":"started"}`)
+
+	select {
+	case ev := <-events:
+		t.Fatalf("a repeated started report published %v", ev.Type)
+	case ev := <-late:
+		t.Fatalf("a started report on a cancelled run published %v", ev.Type)
+	case <-time.After(time.Second):
+	}
+	var status string
+	if err := f.d.RawQueryRow(f.ctx, `SELECT status FROM patch_runs WHERE id = $1`, cancelled).Scan(&status); err != nil || status != "cancelled" {
+		t.Fatalf("cancelled run status = %q %v", status, err)
+	}
+}

@@ -57,14 +57,17 @@ WHERE pr.id = $1;
 -- name: GetPatchRunByIDSimple :one
 SELECT * FROM patch_runs WHERE id = $1;
 
--- name: UpdatePatchRunStarted :exec
+-- name: UpdatePatchRunStarted :one
 -- Clear dry-run output fields so real-run output starts fresh.
 -- Allow-list, not deny-list: agent credentials must not be able to start a
 -- scheduled, pending_approval or approved run. agent_disconnected lets a recovering agent unwedge the row.
+WITH prev AS (SELECT p.started_at AS prev_started_at FROM patch_runs p WHERE p.id = $1 FOR UPDATE)
 UPDATE patch_runs SET status = 'running', started_at = NOW(), completed_at = NULL,
     shell_output = '', packages_affected = NULL, error_message = NULL, updated_at = NOW()
-WHERE id = $1
-  AND status IN ('queued','pending_validation','running','agent_disconnected');
+FROM prev
+WHERE patch_runs.id = $1
+  AND patch_runs.status IN ('queued','pending_validation','running','agent_disconnected')
+RETURNING (prev.prev_started_at IS NULL)::boolean AS first_start;
 
 -- name: ActivateScheduledPatchRun :execrows
 UPDATE patch_runs SET status = 'queued', updated_at = NOW()
