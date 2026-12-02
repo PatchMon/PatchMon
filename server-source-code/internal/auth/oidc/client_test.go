@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"golang.org/x/oauth2"
 )
@@ -171,5 +172,53 @@ func TestResolveProviderPictureLeavesNonMicrosoftProvidersUnchanged(t *testing.T
 	}
 	if got != rawPicture {
 		t.Fatalf("expected raw picture %q, got %q", rawPicture, got)
+	}
+}
+
+func TestResolveProviderPictureGivesUpOnSlowGraphWithoutSpendingTheRequestBudget(t *testing.T) {
+	// Not parallel: mutates package-level microsoftGraphPhotoURL and microsoftGraphPhotoTimeout.
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+		case <-release:
+		}
+	}))
+	t.Cleanup(server.Close)
+	t.Cleanup(func() { close(release) })
+
+	originalURL, originalTimeout := microsoftGraphPhotoURL, microsoftGraphPhotoTimeout
+	microsoftGraphPhotoURL, microsoftGraphPhotoTimeout = server.URL, 200*time.Millisecond
+	t.Cleanup(func() {
+		microsoftGraphPhotoURL, microsoftGraphPhotoTimeout = originalURL, originalTimeout
+	})
+
+	parent, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	ctx := context.WithValue(parent, oauth2.HTTPClient, server.Client())
+
+	start := time.Now()
+	got, _ := resolveProviderPicture(
+		ctx,
+		"https://login.microsoftonline.com/tenant-id/v2.0",
+		&oauth2.Token{AccessToken: "access-token"},
+		"",
+	)
+	elapsed := time.Since(start)
+
+	if got != "" {
+		t.Fatalf("expected no picture after a Graph timeout, got %q", got)
+	}
+	if elapsed > 2*time.Second {
+		t.Fatalf("photo fetch took %v, want it bounded near %v", elapsed, microsoftGraphPhotoTimeout)
+	}
+	if err := parent.Err(); err != nil {
+		t.Fatalf("request context was spent by the photo fetch: %v", err)
+	}
+}
+
+func TestMicrosoftGraphPhotoTimeoutLeavesRoomForLogin(t *testing.T) {
+	if microsoftGraphPhotoTimeout <= 0 || microsoftGraphPhotoTimeout > 5*time.Second {
+		t.Fatalf("microsoftGraphPhotoTimeout = %v, want a short positive bound", microsoftGraphPhotoTimeout)
 	}
 }

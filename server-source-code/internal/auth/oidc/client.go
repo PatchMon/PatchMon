@@ -29,6 +29,8 @@ var errProviderResponseTooLarge = errors.New("oidc: provider response exceeds si
 
 var microsoftGraphPhotoURL = "https://graph.microsoft.com/v1.0/me/photo/$value"
 
+var microsoftGraphPhotoTimeout = 3 * time.Second
+
 // SessionData holds PKCE and state data for the OIDC flow.
 type SessionData struct {
 	State        string
@@ -475,7 +477,9 @@ func resolveProviderPicture(ctx context.Context, issuerURL string, token *oauth2
 	// If Graph fetch succeeds, prefer it; otherwise fall back to the raw claim only
 	// if it's a renderable non-Graph URL (rare but possible for hybrid setups).
 	if token != nil && token.AccessToken != "" {
-		picture, err := fetchMicrosoftGraphPhotoDataURL(ctx, token)
+		photoCtx, cancel := context.WithTimeout(ctx, microsoftGraphPhotoTimeout)
+		picture, err := fetchMicrosoftGraphPhotoDataURL(photoCtx, token)
+		cancel()
 		if err == nil && picture != "" {
 			return picture, nil
 		}
