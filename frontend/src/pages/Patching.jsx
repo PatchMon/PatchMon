@@ -32,6 +32,7 @@ import { CompactPackageSummary } from "../components/PackageListDisplay";
 import { PatchRunStatusBadge } from "../components/PatchRunStatusBadge";
 import PatchWizard from "../components/PatchWizard";
 import PatchingStats from "../components/patching/PatchingStats";
+import MobileSelectAll from "../components/ui/MobileSelectAll";
 import TableShell from "../components/ui/TableShell";
 import { useSettings } from "../contexts/SettingsContext";
 import { searchWithoutTab, useTabParam } from "../hooks/useTabParam";
@@ -713,6 +714,27 @@ function RunsTab({
 					<>
 						{/* Mobile cards (§20.2) */}
 						<div className="md:hidden p-3 space-y-3">
+							{(deletableRuns.length > 0 || approvableRuns.length > 0) && (
+								<div className="flex flex-wrap gap-x-4">
+									{deletableRuns.length > 0 && (
+										<MobileSelectAll
+											checked={allDeletableSelected}
+											onToggle={handleToggleSelectAll}
+											label="Select all deletable runs"
+											checkedLabel="Deselect deletable runs"
+											tone="danger"
+										/>
+									)}
+									{approvableRuns.length > 0 && (
+										<MobileSelectAll
+											checked={allApprovableSelected}
+											onToggle={handleToggleApproveSelectAll}
+											label="Select all approvable runs"
+											checkedLabel="Deselect approvable runs"
+										/>
+									)}
+								</div>
+							)}
 							{runs.map((run) => {
 								const isDeletable = deletableStatuses.has(run.status);
 								const isApprovable = approvableStatuses.has(run.status);

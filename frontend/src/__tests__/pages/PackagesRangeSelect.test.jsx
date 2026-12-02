@@ -211,3 +211,20 @@ describe("Packages shift-click range selection", () => {
 		expect(meta["pkg-b"].source).toBe("winget");
 	});
 });
+
+describe("Packages mobile select all", () => {
+	it("selects and deselects every selectable package from the card list", async () => {
+		packagesAPI.getAll.mockImplementation(() =>
+			Promise.resolve(respond(NAMES, { "pkg-b": false })),
+		);
+		renderPage("/packages?host=h1");
+		await loaded();
+		const toggle = screen.getByRole("button", { name: "Select all on page" });
+		expect(toggle.closest(".md\\:hidden")).not.toBeNull();
+		fireEvent.click(toggle);
+		expect(selectedFlags()).toEqual([true, false, true, true, true]);
+		expect(toggle.textContent).toBe("Deselect all on page");
+		fireEvent.click(toggle);
+		expect(selectedCount()).toBe(0);
+	});
+});

@@ -34,6 +34,7 @@ import {
 	PossibleAppStoreUpdate,
 } from "../components/macos/MacPackageSourceBadge";
 import PatchWizard from "../components/PatchWizard";
+import MobileSelectAll from "../components/ui/MobileSelectAll";
 import TableShell from "../components/ui/TableShell";
 import Toggle from "../components/ui/Toggle";
 import Tooltip from "../components/ui/Tooltip";
@@ -685,6 +686,14 @@ const PackageDetail = () => {
 								<>
 									{/* Mobile Card Layout */}
 									<div className="md:hidden space-y-3 p-4">
+										{canManageHosts() && patchableOnPage.length > 0 && (
+											<MobileSelectAll
+												checked={allOnPageSelected}
+												onToggle={toggleAllOnPage}
+												label="Select all on page"
+												checkedLabel="Deselect all on page"
+											/>
+										)}
 										{hosts.map((host) => (
 											// biome-ignore lint/a11y/useSemanticElements: Complex card layout requires div
 											<div

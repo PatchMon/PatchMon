@@ -11,6 +11,7 @@ import { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { vulnAPI, vulnKeys } from "../../utils/vulnApi";
 import BulkActionBar from "../BulkActionBar";
+import MobileSelectAll from "../ui/MobileSelectAll";
 import TableShell from "../ui/TableShell";
 import {
 	EmptyState,
@@ -289,6 +290,14 @@ const HostsTab = ({ canManage, onScan, scanning, onViewHostCves }) => {
 							</tbody>
 						</table>
 					</TableShell>
+					{canManage && (
+						<MobileSelectAll
+							checked={allSelected}
+							onToggle={toggleAll}
+							label="Select all hosts"
+							checkedLabel="Clear selection"
+						/>
+					)}
 					<ul className="md:hidden space-y-3" data-glass-table>
 						{sort.sorted.map((h) => {
 							const isSel = selected.includes(h.host_id);
