@@ -464,7 +464,7 @@ func (h *CalendarHandler) CreateFeed(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusInternalServerError, "Failed to create calendar feed")
 		return
 	}
-	f, err := h.store.CreateFeed(r.Context(), uuid.NewString(), v.UserID, name, hash, filterJSON, detail, maxCalendarFeedsPerUser)
+	f, err := h.store.CreateFeed(r.Context(), uuid.NewString(), v.UserID, requestSessionID(r), name, hash, filterJSON, detail, maxCalendarFeedsPerUser)
 	if errors.Is(err, store.ErrCalendarFeedLimit) {
 		errorCode(w, http.StatusConflict, "You already have the maximum number of calendar feeds", "calendar_feed_limit")
 		return
@@ -545,7 +545,7 @@ func (h *CalendarHandler) UpdateFeed(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusInternalServerError, "Failed to save calendar feed")
 		return
 	}
-	f, err := h.store.UpdateFeed(r.Context(), id, v.UserID, name, filterJSON, detail)
+	f, err := h.store.UpdateFeed(r.Context(), id, v.UserID, requestSessionID(r), name, filterJSON, detail)
 	if errors.Is(err, store.ErrCalendarAccessRevoked) {
 		Error(w, http.StatusForbidden, "Insufficient permissions")
 		return
@@ -580,7 +580,7 @@ func (h *CalendarHandler) RegenerateFeed(w http.ResponseWriter, r *http.Request)
 		Error(w, http.StatusInternalServerError, "Failed to regenerate calendar feed")
 		return
 	}
-	found, err := h.store.RegenerateSecret(r.Context(), id, v.UserID, hash)
+	found, err := h.store.RegenerateSecret(r.Context(), id, v.UserID, requestSessionID(r), hash)
 	if errors.Is(err, store.ErrCalendarAccessRevoked) {
 		Error(w, http.StatusForbidden, "Insufficient permissions")
 		return
@@ -830,4 +830,9 @@ func feedOwnerCovered(ctx context.Context, perms *store.PermissionsStore, caller
 	c, o := *caller, *owner
 	c.CanViewCalendar, c.CanSubscribeCalendar, o.CanViewCalendar, o.CanSubscribeCalendar = false, false, false, false
 	return len(missingPermissions(&c, &o)) == 0
+}
+
+func requestSessionID(r *http.Request) string {
+	id, _ := r.Context().Value(middleware.SessionIDKey).(string)
+	return id
 }

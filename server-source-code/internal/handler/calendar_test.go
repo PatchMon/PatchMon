@@ -26,6 +26,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 	"github.com/alicebob/miniredis/v2"
 	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
 	"github.com/hibiken/asynq"
 	goredis "github.com/redis/go-redis/v9"
 )
@@ -33,10 +34,11 @@ import (
 const calendarNastyHost = `db,01;edge\west`
 
 type calendarFixture struct {
-	t      *testing.T
-	d      *database.DB
-	h      *CalendarHandler
-	router chi.Router
+	t        *testing.T
+	d        *database.DB
+	h        *CalendarHandler
+	router   chi.Router
+	sessions map[string]string
 }
 
 func newCalendarFixture(t *testing.T) *calendarFixture {
@@ -92,9 +94,28 @@ func (f *calendarFixture) as(userID, role string, fn http.HandlerFunc, method, t
 	}
 	ctx := context.WithValue(context.WithValue(context.WithValue(hostctx.WithDB(context.Background(), f.d), chi.RouteCtxKey, rc),
 		middleware.UserRoleKey, role), middleware.UserIDKey, userID)
+	if sid := f.session(userID); sid != "" {
+		ctx = context.WithValue(ctx, middleware.SessionIDKey, sid)
+	}
 	rec := httptest.NewRecorder()
 	fn(rec, httptest.NewRequest(method, target, strings.NewReader(body)).WithContext(ctx))
 	return rec.Code, rec.Body.String()
+}
+
+func (f *calendarFixture) session(userID string) string {
+	if f.sessions == nil {
+		f.sessions = map[string]string{}
+	}
+	if sid, ok := f.sessions[userID]; ok {
+		return sid
+	}
+	sess, err := store.NewSessionsStore(f.d).Create(context.Background(), userID, uuid.NewString(), "", "", "", "", "", time.Now().Add(time.Hour), false, nil)
+	sid := ""
+	if err == nil {
+		sid = sess.ID
+	}
+	f.sessions[userID] = sid
+	return sid
 }
 
 func (f *calendarFixture) fetch(path string) (int, string, http.Header) {
@@ -1096,5 +1117,21 @@ func TestCalendarAdminFeedListHidesFeedsItCannotDelete(t *testing.T) {
 	}
 	if got := list("superadmin"); !got[hidden] || !got[visible] || len(got) != 2 {
 		t.Fatalf("superadmin sees %v, want both", got)
+	}
+}
+
+func TestCalendarFeedWritesRefuseARevokedSession(t *testing.T) {
+	f := newCalendarFixture(t)
+	id, _ := f.create(`{"name":"Ops"}`)
+	f.exec(`UPDATE user_sessions SET is_revoked = true WHERE user_id = 'u-owner'`)
+	if code, out := f.as("u-owner", "cal_viewer", f.h.CreateFeed, http.MethodPost, "/", `{"name":"Late"}`); code != http.StatusForbidden {
+		t.Fatalf("create with revoked session = %d %s", code, out)
+	}
+	if code, out := f.as("u-owner", "cal_viewer", f.h.RegenerateFeed, http.MethodPost, "/", "", "id", id); code != http.StatusForbidden {
+		t.Fatalf("regenerate with revoked session = %d %s", code, out)
+	}
+	var n int
+	if err := f.d.RawQueryRow(context.Background(), `SELECT COUNT(*) FROM calendar_feeds WHERE user_id = 'u-owner'`).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("feeds = %d %v", n, err)
 	}
 }
