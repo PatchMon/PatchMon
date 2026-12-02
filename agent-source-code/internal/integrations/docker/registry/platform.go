@@ -33,6 +33,7 @@ type platformEntry struct {
 type manifestEntries struct {
 	isList  bool
 	entries []platformEntry
+	err     error
 }
 
 var manifestCache = struct {
@@ -46,6 +47,9 @@ func (c *Client) PlatformDigest(ctx context.Context, ref Ref, digest string, p P
 	if ref.Host == "" || ref.Repository == "" || !digestRe.MatchString(digest) || p.OS == "" || p.Architecture == "" {
 		return "", ErrNoDigest
 	}
+	if strings.EqualFold(p.Architecture, "arm") && p.Variant == "" {
+		return "", ErrNoPlatform
+	}
 	key := ref.Host + "/" + ref.Repository + "@" + digest
 	manifestCache.Lock()
 	m, ok := manifestCache.m[key]
@@ -55,7 +59,9 @@ func (c *Client) PlatformDigest(ctx context.Context, ref Ref, digest string, p P
 		m, err = withSchemes(c, ref.Host, func(scheme string, insecure bool) (manifestEntries, error) {
 			return c.fetchManifestEntries(ctx, scheme, insecure, ref, digest)
 		})
-		if err != nil {
+		if errors.Is(err, ErrNoDigest) {
+			m = manifestEntries{err: err}
+		} else if err != nil {
 			return "", err
 		}
 		manifestCache.Lock()
@@ -64,6 +70,9 @@ func (c *Client) PlatformDigest(ctx context.Context, ref Ref, digest string, p P
 		}
 		manifestCache.m[key] = m
 		manifestCache.Unlock()
+	}
+	if m.err != nil {
+		return "", m.err
 	}
 	if !m.isList {
 		return digest, nil
@@ -143,8 +152,6 @@ func normalisePlatform(p Platform) Platform {
 		switch p.Architecture {
 		case "arm64":
 			p.Variant = "v8"
-		case "arm":
-			p.Variant = "v7"
 		case "amd64":
 			p.Variant = "v1"
 		}

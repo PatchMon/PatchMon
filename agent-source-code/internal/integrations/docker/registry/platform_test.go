@@ -65,7 +65,8 @@ func TestPlatformDigest(t *testing.T) {
 		{"amd64", digestOf(index), Platform{OS: "linux", Architecture: "amd64"}, fakeDigest(1), nil},
 		{"arm64 without variant", digestOf(index), Platform{OS: "linux", Architecture: "arm64"}, fakeDigest(2), nil},
 		{"arm v6", digestOf(index), Platform{OS: "linux", Architecture: "arm", Variant: "v6"}, fakeDigest(3), nil},
-		{"arm defaults to v7", digestOf(index), Platform{OS: "linux", Architecture: "arm"}, fakeDigest(4), nil},
+		{"arm v7", digestOf(index), Platform{OS: "linux", Architecture: "arm", Variant: "v7"}, fakeDigest(4), nil},
+		{"arm without variant", digestOf(index), Platform{OS: "linux", Architecture: "arm"}, "", ErrNoPlatform},
 		{"platform missing", digestOf(index), Platform{OS: "linux", Architecture: "s390x"}, "", ErrNoPlatform},
 		{"single manifest", digestOf(single), Platform{OS: "linux", Architecture: "amd64"}, digestOf(single), nil},
 		{"ambiguous entries", digestOf(ambiguous), Platform{OS: "windows", Architecture: "amd64"}, "", ErrNoPlatform},
@@ -85,7 +86,10 @@ func TestPlatformDigest(t *testing.T) {
 	if _, err := c.PlatformDigest(ctx, ref, digestOf(index), Platform{OS: "linux", Architecture: "amd64"}); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := c.PlatformDigest(ctx, ref, tampered, Platform{OS: "linux", Architecture: "amd64"}); !errors.Is(err, ErrNoDigest) {
+		t.Fatal(err)
+	}
 	if gets.Load() != before {
-		t.Errorf("manifest list fetched again although it is content-addressed")
+		t.Errorf("manifest list fetched again although its digest result is cached")
 	}
 }
