@@ -264,3 +264,41 @@ describe("InlineMultiGroupEdit without ResizeObserver", () => {
 		vi.unstubAllGlobals();
 	});
 });
+
+describe("InlineMultiGroupEdit dropdown placement", () => {
+	it("opens a long list directly above a trigger low in the window", async () => {
+		const many = Array.from({ length: 20 }, (_, i) => ({
+			id: `g${i}`,
+			name: `Group ${i}`,
+			color: "#3b82f6",
+		}));
+		const innerHeight = window.innerHeight;
+		window.innerHeight = 800;
+		const rectSpy = vi.mocked(HTMLElement.prototype.getBoundingClientRect);
+		const fallback = rectSpy.getMockImplementation();
+		rectSpy.mockImplementation(function () {
+			if (this.tagName === "BUTTON" && this.textContent.includes("Group 0")) {
+				return {
+					width: 220,
+					height: 30,
+					top: 600,
+					bottom: 630,
+					left: 300,
+					right: 520,
+				};
+			}
+			return fallback.call(this);
+		});
+		try {
+			renderEdit(["g0"], { options: many });
+			fireEvent.click(screen.getByTitle("Edit groups"));
+			const list = await screen.findByText("Group 19");
+			const dropdown = list.closest("[data-row-ignore]");
+			expect(dropdown.style.top).toBe("356px");
+			expect(dropdown.style.maxHeight).toBe("240px");
+		} finally {
+			rectSpy.mockImplementation(fallback);
+			window.innerHeight = innerHeight;
+		}
+	});
+});

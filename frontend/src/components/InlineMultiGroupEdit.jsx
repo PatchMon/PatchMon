@@ -22,6 +22,7 @@ import Tooltip from "./ui/Tooltip";
 // open upwards. The rendered height is capped by maxHeight either way.
 const OPTION_HEIGHT = 36;
 const LIST_PADDING = 8;
+const MAX_LIST_HEIGHT = 240;
 const MIN_DROPDOWN_WIDTH = 200;
 
 const widthListeners = new WeakMap();
@@ -90,8 +91,10 @@ const InlineMultiGroupEdit = ({
 		if (!buttonRef.current) return;
 		const rect = buttonRef.current.getBoundingClientRect();
 		const width = Math.max(rect.width, MIN_DROPDOWN_WIDTH);
-		const desiredHeight =
-			Math.max(options.length, 1) * OPTION_HEIGHT + LIST_PADDING;
+		const desiredHeight = Math.min(
+			Math.max(options.length, 1) * OPTION_HEIGHT + LIST_PADDING,
+			MAX_LIST_HEIGHT,
+		);
 		const { top, maxHeight } = anchorVertically(rect, desiredHeight);
 		setDropdownPosition({
 			top,
@@ -269,7 +272,7 @@ const InlineMultiGroupEdit = ({
 									top: `${dropdownPosition.top}px`,
 									left: `${dropdownPosition.left}px`,
 									width: `${dropdownPosition.width}px`,
-									maxHeight: `${Math.min(dropdownPosition.maxHeight, 240)}px`,
+									maxHeight: `${Math.min(dropdownPosition.maxHeight, MAX_LIST_HEIGHT)}px`,
 								}}
 							>
 								<div className="py-1">
