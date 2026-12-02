@@ -2,8 +2,7 @@ package database
 
 import "strings"
 
-// NormalizeURL percent-encodes any '@' in a postgres URL's userinfo, splitting on the last '@',
-// so passwords that pgx before 5.11 accepted unescaped still parse.
+// NormalizeURL percent-encodes '@' in a postgres URL's userinfo, taking the last '@' in the authority as the separator.
 func NormalizeURL(databaseURL string) string {
 	i := strings.Index(databaseURL, "://")
 	if i < 0 {
@@ -19,10 +18,11 @@ func NormalizeURL(databaseURL string) string {
 	if end := strings.IndexAny(rest, "/?#"); end >= 0 {
 		authority, tail = rest[:end], rest[end:]
 	}
-	at := strings.LastIndex(authority, "@")
-	if at < 0 || strings.Count(authority, "@") == 1 {
-		return databaseURL
+	if strings.HasPrefix(tail, "?") && strings.Contains(tail, "@") {
+		tail = "/" + tail
 	}
-	userinfo := strings.ReplaceAll(authority[:at], "@", "%40")
-	return prefix + userinfo + authority[at:] + tail
+	if at := strings.LastIndex(authority, "@"); at > 0 {
+		authority = strings.ReplaceAll(authority[:at], "@", "%40") + authority[at:]
+	}
+	return prefix + authority + tail
 }

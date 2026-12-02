@@ -21,6 +21,12 @@ func TestNormalizeURL(t *testing.T) {
 		{"keyword form", "host=db password=p@ss", "host=db password=p@ss"},
 		{"other scheme", "redis://u:p@ss@db", "redis://u:p@ss@db"},
 		{"empty", "", ""},
+		{"query at without path", "postgresql://db?application_name=a@b", "postgresql://db/?application_name=a@b"},
+		{"query at with port", "postgresql://u:p@ss@db:5432?application_name=x@y", "postgresql://u:p%40ss@db:5432/?application_name=x@y"},
+		{"query without at", "postgresql://db:5432?sslmode=disable", "postgresql://db:5432?sslmode=disable"},
+		{"ipv6", "postgresql://u:p@ss@[::1]:5432/x", "postgresql://u:p%40ss@[::1]:5432/x"},
+		{"multi host", "postgresql://u:p@ss@h1:5432,h2:5433/x", "postgresql://u:p%40ss@h1:5432,h2:5433/x"},
+		{"colon in password", "postgresql://u:p@ss:w@rd@db/x", "postgresql://u:p%40ss:w%40rd@db/x"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
