@@ -1452,6 +1452,12 @@ A client that connects to PatchMon directly from any other address cannot change
 
 `X-Forwarded-Proto` handling is not affected by these settings. See the [Environment Variables Reference](#patchmon-environment-variables-reference) for `TRUST_PROXY` and `TRUSTED_PROXY_RANGES`.
 
+#### Calendar feed URLs in proxy access logs
+
+Calendar subscription URLs (`/api/v1/calendar-feed/<id>/<secret>.ics`) carry their secret in the path, because Google Calendar, Outlook and Apple Calendar cannot send a login cookie or header. PatchMon redacts these paths from its own logs, but your reverse proxy's access log (for example Nginx Proxy Manager's per-host logs, or a CDN's request logs) will record the full URL. Treat those logs as sensitive, or exclude `/api/v1/calendar-feed/` from access logging if your proxy allows it.
+
+If a feed URL may have been exposed, the owner can open the calendar's subscription settings and choose **Regenerate**: the old URL stops working at once and the calendar app needs the new one. An administrator can turn off calendar subscriptions for everyone in **Settings**, which makes every feed URL stop working immediately without deleting the feeds.
+
 ---
 
 ### WebSocket endpoints to verify
@@ -7267,6 +7273,30 @@ After updating `schema_migrations`, exit psql and restart:
 - **Docker:** `docker compose down && docker compose up -d`, then `docker compose logs -f server`.
 
 You should see migrations advance through 31, 32, 33, then `server starting`.
+
+#### Fix: Stuck on Dirty 98 After Upgrading to v2.1.56
+
+Migration `000098` builds an index on `patch_runs` without locking the table against writes from other sessions. It waits for transactions that were already open on the database to finish first, so a long-running backup or query can make the first start after the upgrade take longer.
+
+If the build is interrupted (the connection drops, or Postgres cancels it), the database is left dirty at 98. Connect to the database as shown above and check the index:
+
+```sql
+SELECT indisvalid FROM pg_index WHERE indexrelid = to_regclass('patch_runs_validation_run_id');
+```
+
+If it returns `f`, drop the half-built index first, as its own statement (not inside `BEGIN`):
+
+```sql
+DROP INDEX CONCURRENTLY IF EXISTS patch_runs_validation_run_id;
+```
+
+Then, whatever the check returned:
+
+```sql
+UPDATE schema_migrations SET version = 97, dirty = false;
+```
+
+and restart PatchMon. If you skip the drop when the index is invalid, migration `000100` notices it and rebuilds it, but that rebuild locks `patch_runs` until it finishes.
 
 #### Fix: Stuck on Dirty 42 After Upgrading to v2.1.0
 

@@ -1,4 +1,14 @@
 import {
+	eventQueryParams,
+	filtersFromSaved,
+	viewRange,
+} from "../components/calendar/calendarModel";
+import {
+	alertStatsQuery,
+	alertsAllQuery,
+	calendarEventsQuery,
+	complianceActiveScansQuery,
+	complianceDashboardQuery,
 	coordinationRulesQuery,
 	dashboardStatsQuery,
 	hostCountsQuery,
@@ -7,8 +17,10 @@ import {
 	licenseStatusQuery,
 	mcpSettingsQuery,
 	mcpStatusQuery,
+	patchingDashboardQuery,
 	policiesListQuery,
 	policyUpgradeNotesQuery,
+	userPreferencesQuery,
 	vulnActionsQuery,
 	vulnSummaryQuery,
 } from "../queries/pageQueries";
@@ -41,25 +53,56 @@ export const pageLoaders = {
 	Billing: () => import("../pages/Billing"),
 	SettingsLicence: () => import("../pages/settings/SettingsLicence"),
 	Vulnerabilities: () => import("../pages/Vulnerabilities"),
+	VulnerabilitiesOverview: () =>
+		import("../components/vulnerabilities/VulnerabilitiesOverview"),
 	Policies: () => import("../pages/Policies"),
 	PolicyEditor: () => import("../pages/policies/PolicyEditor"),
+	Calendar: () => import("../pages/Calendar"),
+	SettingsCalendar: () => import("../pages/settings/SettingsCalendar"),
 };
+
+const savedCalendarFilters = (qc) =>
+	filtersFromSaved(
+		qc.getQueryData(userPreferencesQuery.queryKey)?.ui_preferences
+			?.calendar_filters,
+	);
+
+export const defaultCalendarEventsQuery = (qc, now = new Date()) =>
+	calendarEventsQuery(
+		eventQueryParams(viewRange("month", now), savedCalendarFilters(qc)),
+	);
 
 const hasCachedModule = (qc, key) =>
 	moduleStatePresent(
 		qc.getQueryData(licenseEntitlementsQuery.queryKey)?.modules?.[key],
 	);
 
+const vulnPrefetch = (qc) =>
+	hasCachedModule(qc, "pmvas")
+		? [qc.prefetchQuery(vulnSummaryQuery), qc.prefetchQuery(vulnActionsQuery)]
+		: [];
+
+const dashboardTabPrefetchers = {
+	overview: (qc) => [qc.prefetchQuery(dashboardStatsQuery)],
+	patching: (qc) => [qc.prefetchQuery(patchingDashboardQuery)],
+	compliance: (qc) => [
+		qc.prefetchQuery(complianceDashboardQuery),
+		qc.prefetchQuery(complianceActiveScansQuery),
+	],
+	vulnerabilities: vulnPrefetch,
+	alerts: (qc) => [
+		qc.prefetchQuery({ ...alertsAllQuery, staleTime: 30 * 1000 }),
+		qc.prefetchQuery({ ...alertStatsQuery, staleTime: 30 * 1000 }),
+	],
+};
+
 const pagePrefetchers = {
-	"/": (qc) => [qc.prefetchQuery(dashboardStatsQuery)],
+	"/": dashboardTabPrefetchers.overview,
 	"/hosts": (qc) => [
 		qc.prefetchQuery(hostCountsQuery),
 		qc.prefetchQuery(hostFilterOptionsQuery),
 	],
-	"/vulnerabilities": (qc) =>
-		hasCachedModule(qc, "pmvas")
-			? [qc.prefetchQuery(vulnSummaryQuery), qc.prefetchQuery(vulnActionsQuery)]
-			: [],
+	"/vulnerabilities": vulnPrefetch,
 	"/policies": (qc) => [
 		qc.prefetchQuery(policiesListQuery),
 		qc.prefetchQuery(policyUpgradeNotesQuery),
@@ -69,6 +112,10 @@ const pagePrefetchers = {
 		qc.prefetchQuery(mcpStatusQuery),
 		qc.prefetchQuery(mcpSettingsQuery),
 	],
+	"/calendar": (qc) =>
+		savedCalendarFilters(qc).kinds?.length === 0
+			? []
+			: [qc.prefetchQuery(defaultCalendarEventsQuery(qc))],
 	"/settings/licence": (qc) => [
 		qc.prefetchQuery(licenseStatusQuery),
 		qc.prefetchQuery(licenseEntitlementsQuery),
@@ -81,8 +128,17 @@ export const registerPrefetchClient = (client) => {
 	queryClient = client;
 };
 
+const resolvePrefetcher = (path) => {
+	const [pathname, search = ""] = String(path).split("?");
+	if (pathname === "/") {
+		const tab = new URLSearchParams(search).get("tab");
+		return dashboardTabPrefetchers[tab] || dashboardTabPrefetchers.overview;
+	}
+	return pagePrefetchers[pathname];
+};
+
 export const prefetchRoute = (path) => {
-	const prefetcher = pagePrefetchers[String(path).split("?")[0]];
+	const prefetcher = resolvePrefetcher(path);
 	if (!prefetcher || !queryClient) return;
 	Promise.all(prefetcher(queryClient)).catch(() => {});
 };

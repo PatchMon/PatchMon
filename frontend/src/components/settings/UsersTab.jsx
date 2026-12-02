@@ -36,6 +36,12 @@ import {
 	settingsAPI,
 } from "../../utils/api";
 import { isRenderableAvatarSrc } from "../../utils/avatar";
+import {
+	calendarAPI,
+	feedCheckFailedMessage,
+	feedDeletionMessage,
+	keepsCalendarFeeds,
+} from "../../utils/calendarApi";
 import { emailError } from "../../utils/email";
 import { usernameAtError } from "../../utils/username";
 import UserMcpConnectionsModal from "../mcp/UserMcpConnectionsModal";
@@ -1431,6 +1437,7 @@ const EditUserModal = ({
 	});
 	const [submitted, setSubmitted] = useState(false);
 	const [checkingTokens, setCheckingTokens] = useState(false);
+	const submittingRef = useRef(false);
 	const [error, setError] = useState("");
 
 	useEffect(() => {
@@ -1461,6 +1468,16 @@ const EditUserModal = ({
 		setSubmitted(true);
 		setError("");
 		if (Object.values(errors).some(Boolean)) return;
+		if (submittingRef.current) return;
+		submittingRef.current = true;
+		try {
+			await submitEdit();
+		} finally {
+			submittingRef.current = false;
+		}
+	};
+
+	const submitEdit = async () => {
 		if (user.is_active && !formData.is_active) {
 			setCheckingTokens(true);
 			const proceed = await confirmDisableWithTokens().finally(() =>
@@ -1468,6 +1485,11 @@ const EditUserModal = ({
 			);
 			if (!proceed) return;
 		}
+		setCheckingTokens(true);
+		const keep = await confirmFeedDeletion().finally(() =>
+			setCheckingTokens(false),
+		);
+		if (!keep) return;
 		try {
 			await onUpdateUser({
 				id: user.id,
@@ -1481,6 +1503,31 @@ const EditUserModal = ({
 		} catch (err) {
 			setError(err.response?.data?.error || "Failed to update user");
 		}
+	};
+
+	const confirmFeedDeletion = async () => {
+		const deactivating = user.is_active && !formData.is_active;
+		const newRole =
+			formData.role !== user.role
+				? roles?.find((r) => r.role === formData.role)
+				: null;
+		const losesCalendar =
+			formData.role !== user.role && !keepsCalendarFeeds(newRole);
+		if (!deactivating && !losesCalendar) return true;
+		let counts = null;
+		try {
+			counts = await calendarAPI.userFeedCount(user.id);
+		} catch {
+			counts = null;
+		}
+		if (counts && !(counts.feeds > 0)) return true;
+		return confirm({
+			title: `Delete ${user.username}'s calendar feeds`,
+			message: counts
+				? feedDeletionMessage(counts.feeds, 1)
+				: feedCheckFailedMessage(`${user.username} has`),
+			confirmLabel: "Save and delete feeds",
+		});
 	};
 
 	const confirmDisableWithTokens = async () => {

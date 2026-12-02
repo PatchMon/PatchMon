@@ -784,10 +784,12 @@ func (h *SettingsHandler) GetPublic(w http.ResponseWriter, r *http.Request) {
 		// No settings row — resolve timezone from env/config defaults (no DB value).
 		adminMode := h.cfg != nil && h.cfg.AdminMode
 		JSON(w, http.StatusOK, map[string]interface{}{
-			"auto_update":    false,
-			"alerts_enabled": true,
-			"timezone":       config.ResolveTimezone(nil, h.cfg),
-			"admin_mode":     adminMode,
+			"auto_update":              false,
+			"alerts_enabled":           true,
+			"timezone":                 config.ResolveTimezone(nil, h.cfg),
+			"admin_mode":               adminMode,
+			"calendar_feeds_enabled":   true,
+			"calendar_feed_max_detail": store.CalendarDetailMinimal,
 		})
 		return
 	}
@@ -810,7 +812,9 @@ func (h *SettingsHandler) GetPublic(w http.ResponseWriter, r *http.Request) {
 		// the Reporting pill correctly (green/amber/red boundary is computed as
 		// multiples of update_interval). Non-sensitive — just the agent
 		// reporting cadence in minutes.
-		"update_interval": s.UpdateInterval,
+		"update_interval":          s.UpdateInterval,
+		"calendar_feeds_enabled":   s.CalendarFeedsEnabled,
+		"calendar_feed_max_detail": s.CalendarFeedMaxDetail,
 	})
 }
 
@@ -901,9 +905,11 @@ func settingsToResponse(s *models.Settings, enc *util.Encryption) map[string]int
 		"update_interval": s.UpdateInterval, "auto_update": s.AutoUpdate,
 		"default_compliance_mode": s.DefaultComplianceMode, "compliance_scan_interval": s.ComplianceScanInterval,
 		"package_cache_refresh_mode": s.PackageCacheRefreshMode, "package_cache_refresh_max_age": s.PackageCacheRefreshMaxAge,
-		"apt_disable_retries": s.AptDisableRetries,
-		"github_repo_url":     s.GithubRepoURL,
-		"ssh_key_path":        s.SSHKeyPath, "repository_type": s.RepositoryType,
+		"apt_disable_retries":      s.AptDisableRetries,
+		"calendar_feeds_enabled":   s.CalendarFeedsEnabled,
+		"calendar_feed_max_detail": s.CalendarFeedMaxDetail,
+		"github_repo_url":          s.GithubRepoURL,
+		"ssh_key_path":             s.SSHKeyPath, "repository_type": s.RepositoryType,
 		"last_update_check": s.LastUpdateCheck, "latest_version": s.LatestVersion,
 		"update_available": s.UpdateAvailable,
 		"signup_enabled":   s.SignupEnabled, "default_user_role": s.DefaultUserRole,
@@ -1100,6 +1106,15 @@ func applySettingsUpdate(s *models.Settings, req map[string]interface{}, enc *ut
 	}
 	if v, ok := getReqBool(req, "apt_disable_retries", "aptDisableRetries"); ok {
 		s.AptDisableRetries = v
+	}
+	if v, ok := getReqBool(req, "calendar_feeds_enabled", "calendarFeedsEnabled"); ok {
+		s.CalendarFeedsEnabled = v
+	}
+	if v, ok := getReqString(req, "calendar_feed_max_detail", "calendarFeedMaxDetail"); ok {
+		if !store.ValidCalendarDetail(v) {
+			return errors.New("calendar_feed_max_detail must be minimal or full")
+		}
+		s.CalendarFeedMaxDetail = v
 	}
 	if v, ok := getReqString(req, "github_repo_url", "githubRepoUrl"); ok {
 		s.GithubRepoURL = v

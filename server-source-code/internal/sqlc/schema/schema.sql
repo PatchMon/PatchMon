@@ -29,6 +29,8 @@ CREATE TABLE IF NOT EXISTS role_permissions (
     can_reboot_hosts BOOLEAN NOT NULL DEFAULT false,
     can_manage_policies BOOLEAN NOT NULL DEFAULT false,
     can_manage_approval_rules BOOLEAN NOT NULL DEFAULT false,
+    can_view_calendar BOOLEAN NOT NULL DEFAULT false,
+    can_subscribe_calendar BOOLEAN NOT NULL DEFAULT false,
     created_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP(3) NOT NULL
 );
@@ -49,6 +51,8 @@ CREATE TABLE IF NOT EXISTS settings (
     package_cache_refresh_mode TEXT NOT NULL DEFAULT 'always',
     package_cache_refresh_max_age INTEGER NOT NULL DEFAULT 60,
     apt_disable_retries BOOLEAN NOT NULL DEFAULT true,
+    calendar_feeds_enabled BOOLEAN NOT NULL DEFAULT true,
+    calendar_feed_max_detail TEXT NOT NULL DEFAULT 'minimal' CHECK (calendar_feed_max_detail IN ('minimal', 'full')),
     github_repo_url TEXT NOT NULL DEFAULT 'https://github.com/PatchMon/PatchMon.git',
     ssh_key_path TEXT,
     repository_type TEXT NOT NULL DEFAULT 'public',
@@ -1545,3 +1549,134 @@ CREATE TABLE IF NOT EXISTS policy_upgrade_notes (
 );
 
 CREATE INDEX IF NOT EXISTS policy_upgrade_notes_open ON policy_upgrade_notes (created_at) WHERE acknowledged_at IS NULL;
+
+CREATE TABLE IF NOT EXISTS calendar_feeds (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    secret_hash BYTEA NOT NULL,
+    filter JSONB NOT NULL DEFAULT '{}'::jsonb CHECK (jsonb_typeof(filter) = 'object'),
+    detail_level TEXT NOT NULL DEFAULT 'minimal' CHECK (detail_level IN ('minimal', 'full')),
+    created_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    last_fetched_at TIMESTAMP(3),
+    fetch_count BIGINT NOT NULL DEFAULT 0,
+    last_user_agent TEXT
+);
+
+CREATE INDEX IF NOT EXISTS calendar_feeds_user_id ON calendar_feeds (user_id);
+
+CREATE OR REPLACE FUNCTION public.calendar_feeds_revoke_role() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    op TEXT;
+BEGIN
+    IF TG_OP = 'DELETE' THEN
+        op := 'role_deleted';
+    ELSIF OLD.role IS DISTINCT FROM NEW.role THEN
+        op := 'role_renamed';
+    ELSIF NOT (NEW.can_view_calendar AND NEW.can_subscribe_calendar) THEN
+        op := 'role_permissions_updated';
+    ELSE
+        RETURN NULL;
+    END IF;
+    WITH gone AS (
+        DELETE FROM public.calendar_feeds f USING public.users u
+        WHERE f.user_id = u.id AND u.role = OLD.role
+        RETURNING f.id, f.user_id
+    )
+    INSERT INTO public.audit_logs (event, user_id, target_user_id, details, success)
+    SELECT 'calendar_feed_deleted', NULLIF(current_setting('patchmon.actor_id', true), ''), gone.user_id,
+           json_build_object('feed_id', gone.id, 'reason', 'access_revoked', 'op', op, 'role', OLD.role)::TEXT, true
+    FROM gone;
+    RETURN NULL;
+END $$;
+
+CREATE OR REPLACE FUNCTION public.calendar_feeds_revoke_user() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    op TEXT;
+BEGIN
+    IF NOT NEW.is_active THEN
+        op := 'user_deactivated';
+    ELSIF OLD.role IS DISTINCT FROM NEW.role AND NOT EXISTS (
+        SELECT 1 FROM public.role_permissions p WHERE p.role = NEW.role AND p.can_view_calendar AND p.can_subscribe_calendar) THEN
+        op := 'user_role_changed';
+    ELSE
+        RETURN NULL;
+    END IF;
+    WITH gone AS (
+        DELETE FROM public.calendar_feeds WHERE user_id = NEW.id RETURNING id, user_id
+    )
+    INSERT INTO public.audit_logs (event, user_id, target_user_id, details, success)
+    SELECT 'calendar_feed_deleted', NULLIF(current_setting('patchmon.actor_id', true), ''), gone.user_id,
+           json_build_object('feed_id', gone.id, 'reason', 'access_revoked', 'op', op, 'role', NEW.role)::TEXT, true
+    FROM gone;
+    RETURN NULL;
+END $$;
+
+CREATE TRIGGER calendar_feeds_revoke_role AFTER UPDATE OR DELETE ON role_permissions
+    FOR EACH ROW EXECUTE FUNCTION public.calendar_feeds_revoke_role();
+
+CREATE TRIGGER calendar_feeds_revoke_user AFTER UPDATE OF is_active, role ON users
+    FOR EACH ROW WHEN (OLD.is_active IS DISTINCT FROM NEW.is_active OR OLD.role IS DISTINCT FROM NEW.role)
+    EXECUTE FUNCTION public.calendar_feeds_revoke_user();
+
+CREATE TABLE IF NOT EXISTS calendar_window_sets (
+    id TEXT PRIMARY KEY,
+    policy_id TEXT NOT NULL,
+    policy_name TEXT NOT NULL,
+    timezone TEXT NOT NULL,
+    timing JSONB NOT NULL DEFAULT '{}'::jsonb,
+    first_host_id TEXT NOT NULL,
+    host_count INTEGER NOT NULL,
+    host_ids TEXT[] NOT NULL DEFAULT '{}',
+    group_ids TEXT[] NOT NULL DEFAULT '{}'
+);
+
+CREATE INDEX IF NOT EXISTS calendar_window_sets_policy ON calendar_window_sets (policy_id);
+
+CREATE TABLE IF NOT EXISTS calendar_window_set_hosts (
+    set_id TEXT NOT NULL REFERENCES calendar_window_sets(id) ON DELETE CASCADE,
+    host_id TEXT NOT NULL,
+    PRIMARY KEY (set_id, host_id)
+);
+
+CREATE INDEX IF NOT EXISTS calendar_window_set_hosts_host ON calendar_window_set_hosts (host_id);
+
+CREATE TABLE IF NOT EXISTS calendar_occurrences (
+    kind TEXT NOT NULL CHECK (kind IN ('policy_window', 'scheduled_report')),
+    source_id TEXT COLLATE "C" NOT NULL,
+    set_id TEXT COLLATE "C" NOT NULL DEFAULT '',
+    starts_at TIMESTAMP(3) NOT NULL,
+    active_until TIMESTAMP(3) NOT NULL,
+    ends_at TIMESTAMP(3) NOT NULL,
+    capped BOOLEAN NOT NULL DEFAULT false,
+    PRIMARY KEY (kind, starts_at, source_id, set_id)
+) WITH (autovacuum_vacuum_scale_factor = 0.02, autovacuum_analyze_scale_factor = 0.02);
+
+CREATE INDEX IF NOT EXISTS calendar_occurrences_report ON calendar_occurrences (source_id) WHERE kind = 'scheduled_report';
+
+CREATE TABLE IF NOT EXISTS calendar_build_state (
+    id BOOLEAN PRIMARY KEY DEFAULT true CHECK (id),
+    built_from TIMESTAMP(3) NOT NULL,
+    built_through TIMESTAMP(3) NOT NULL,
+    max_window_minutes INTEGER NOT NULL DEFAULT 0,
+    org_timezone TEXT NOT NULL,
+    windows_capped BOOLEAN NOT NULL DEFAULT false,
+    budget_at TIMESTAMP(3),
+    budget_tokens BIGINT NOT NULL DEFAULT 0,
+    tz_exempt_at TIMESTAMP(3),
+    version BIGINT NOT NULL DEFAULT 1,
+    last_full_build_at TIMESTAMP(3) NOT NULL,
+    updated_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS calendar_changes (
+    id BIGSERIAL PRIMARY KEY,
+    scope TEXT NOT NULL CHECK (scope IN ('windows', 'policy', 'report')),
+    source_id TEXT NOT NULL DEFAULT '',
+    created_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX CONCURRENTLY IF NOT EXISTS job_history_created_at ON job_history (created_at);
+CREATE INDEX CONCURRENTLY IF NOT EXISTS host_reboots_created_at ON host_reboots (created_at);
+CREATE INDEX CONCURRENTLY IF NOT EXISTS patch_runs_dispatch_deadline ON patch_runs (dispatch_deadline) WHERE dispatch_deadline IS NOT NULL AND NOT dry_run;

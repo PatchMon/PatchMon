@@ -17,7 +17,7 @@ func Recovery(log *slog.Logger) func(http.Handler) http.Handler {
 				if err := recover(); err != nil {
 					log.Error("panic recovered",
 						"error", err,
-						"path", r.URL.Path,
+						"path", LogPath(r),
 						"method", r.Method,
 						"stack", string(debug.Stack()))
 					if strings.HasPrefix(r.URL.Path, "/api") {

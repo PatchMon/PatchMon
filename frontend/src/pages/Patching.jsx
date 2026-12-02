@@ -8,8 +8,6 @@ import {
 	ChevronRight,
 	Clock,
 	History,
-	LayoutDashboard,
-	ListChecks,
 	PlayCircle,
 	RefreshCw,
 	Search,
@@ -20,7 +18,6 @@ import {
 	User,
 	Users,
 	X,
-	XCircle,
 } from "lucide-react";
 import { Fragment, useEffect, useState } from "react";
 import {
@@ -30,30 +27,20 @@ import {
 	useSearchParams,
 } from "react-router-dom";
 import BulkActionBar from "../components/BulkActionBar";
-import CountUp from "../components/glass/CountUp";
 import PageHeader, { HeaderTabs } from "../components/layout/PageHeader";
-import PageStats from "../components/layout/PageStats";
 import { CompactPackageSummary } from "../components/PackageListDisplay";
 import { PatchRunStatusBadge } from "../components/PatchRunStatusBadge";
 import PatchWizard from "../components/PatchWizard";
-import {
-	PatchingActivePolicies,
-	PatchingPendingApproval,
-	PatchingRecentRuns,
-	PatchRunOutcomesDoughnut,
-	PatchRunStatusBoxes,
-	PatchRunsByType,
-} from "../components/patching/widgets";
-import StatPill from "../components/ui/StatPill";
+import PatchingStats from "../components/patching/PatchingStats";
 import TableShell from "../components/ui/TableShell";
 import { useSettings } from "../contexts/SettingsContext";
 import { searchWithoutTab, useTabParam } from "../hooks/useTabParam";
+import { patchingDashboardQuery } from "../queries/pageQueries";
 import { adminHostsAPI, formatDate, hostGroupsAPI } from "../utils/api";
 import { patchingAPI } from "../utils/patchingApi";
 import { hasExtraDependencies } from "../utils/patchRun";
 
 const PATCHING_TABS = [
-	{ id: "overview", label: "Overview", icon: LayoutDashboard },
 	{ id: "runs", label: "Runs & History", icon: History },
 	{ id: "policies", label: "Legacy patch policies", icon: Shield },
 ];
@@ -70,9 +57,7 @@ const Patching = () => {
 	const location = useLocation();
 	const navigate = useNavigate();
 	const urlTab = searchParams.get("tab");
-	const initialTab = ["runs", "policies"].includes(urlTab)
-		? urlTab
-		: "overview";
+	const initialTab = urlTab === "policies" ? "policies" : "runs";
 	const initialStatus = searchParams.get("status") || "";
 	const initialType = searchParams.get("type") || "";
 	const [activeTab, setActiveTab] = useState(initialTab);
@@ -80,7 +65,7 @@ const Patching = () => {
 	useTabParam(activeTab);
 
 	useEffect(() => {
-		if (urlTab && ["overview", "runs", "policies"].includes(urlTab)) {
+		if (urlTab && ["runs", "policies"].includes(urlTab)) {
 			setActiveTab(urlTab);
 		}
 	}, [urlTab]);
@@ -112,12 +97,7 @@ const Patching = () => {
 		data: dashboard,
 		isLoading,
 		error,
-	} = useQuery({
-		queryKey: ["patching-dashboard"],
-		queryFn: () => patchingAPI.getDashboard(),
-		staleTime: 30 * 1000,
-		refetchInterval: 30 * 1000,
-	});
+	} = useQuery(patchingDashboardQuery);
 
 	const { data: runsData } = useQuery({
 		// runsLimit is in the key because the queryFn uses it; without it,
@@ -355,71 +335,7 @@ const Patching = () => {
 				}
 			/>
 
-			<PageStats count={5}>
-				<StatPill
-					icon={ListChecks}
-					iconClass="text-primary-600"
-					label="Total runs"
-					short="Runs"
-					value={<CountUp value={summary.total_runs ?? 0} />}
-					onClick={() => navigate("/patching?tab=runs")}
-					title="View all runs"
-				/>
-				<StatPill
-					icon={Clock}
-					iconClass="text-blue-600"
-					label="Active"
-					value={
-						<CountUp
-							value={
-								(summary.queued ?? 0) +
-								(summary.pending_validation ?? 0) +
-								(summary.running ?? 0)
-							}
-						/>
-					}
-					onClick={() => navigate("/patching?tab=runs&status=active")}
-					title="View queued, validating and running runs"
-				/>
-				<StatPill
-					icon={CheckCircle}
-					iconClass="text-green-600"
-					label="Completed"
-					short="Done"
-					value={<CountUp value={summary.completed ?? 0} />}
-					onClick={() => navigate("/patching?tab=runs&status=completed")}
-					title="View completed runs"
-				/>
-				<StatPill
-					icon={XCircle}
-					iconClass="text-red-600"
-					label="Failed"
-					value={<CountUp value={summary.failed ?? 0} />}
-					onClick={() => navigate("/patching?tab=runs&status=failed")}
-					title="View failed runs"
-				/>
-				<StatPill
-					icon={Shield}
-					iconClass="text-secondary-600"
-					label="Host Policies"
-					short="Policies"
-					value={<ChevronRight className="h-5 w-5" />}
-					valueClass="text-primary-600 dark:text-primary-400"
-					onClick={() => navigate("/policies")}
-					title="Open Host Policies"
-				/>
-			</PageStats>
-
-			{activeTab === "overview" && (
-				<div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-6 motion-stagger">
-					<PatchRunStatusBoxes data={dashboard} />
-					<PatchRunOutcomesDoughnut data={dashboard} />
-					<PatchingRecentRuns data={dashboard} />
-					<PatchingPendingApproval data={dashboard} />
-					<PatchRunsByType data={dashboard} />
-					<PatchingActivePolicies data={dashboard} />
-				</div>
-			)}
+			<PatchingStats summary={summary} />
 
 			{activeTab === "runs" && (
 				<RunsTab
@@ -787,8 +703,8 @@ function RunsTab({
 									No patch runs yet
 								</p>
 								<p className="text-sm text-secondary-400 dark:text-white mt-2">
-									Patch runs triggered from the Overview tab or from host detail
-									pages will appear here
+									Patch runs started from host detail pages or the Packages page
+									will appear here
 								</p>
 							</div>
 						)}

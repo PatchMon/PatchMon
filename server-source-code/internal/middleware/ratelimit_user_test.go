@@ -42,3 +42,32 @@ func TestRateLimitPerUser(t *testing.T) {
 		t.Fatalf("nil resolver = %d, want 503", c)
 	}
 }
+
+func TestRateLimitUnavailableWritesOnlyWhenBlocking(t *testing.T) {
+	for _, tc := range []struct {
+		typ   RateLimitType
+		block bool
+	}{{RateLimitAuth, true}, {RateLimitPassword, true}, {RateLimitGeneral, false}, {RateLimitAgent, false}} {
+		rec := httptest.NewRecorder()
+		got := rateLimitUnavailable(rec, httptest.NewRequest(http.MethodGet, "/", nil), tc.typ)
+		if got != tc.block || (rec.Body.Len() > 0) != tc.block {
+			t.Errorf("type %d: blocked=%v body=%q, want blocked=%v", tc.typ, got, rec.Body.String(), tc.block)
+		}
+	}
+}
+
+func TestRateLimitByKeyRedisErrorFallsThroughOnce(t *testing.T) {
+	client, mr := newRateLimitRedis(t)
+	mr.Close()
+	calls := 0
+	next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls++
+		w.WriteHeader(http.StatusOK)
+	})
+	h := RateLimitByKey(&hostctx.RedisResolver{Default: client}, "t", 1, time.Minute, func(*http.Request) string { return "k" })(next)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	if calls != 1 || rec.Code != http.StatusOK || rec.Body.Len() != 0 {
+		t.Errorf("calls=%d code=%d body=%q", calls, rec.Code, rec.Body.String())
+	}
+}

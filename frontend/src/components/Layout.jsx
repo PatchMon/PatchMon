@@ -2,7 +2,6 @@ import { useQuery } from "@tanstack/react-query";
 import {
 	AlertTriangle,
 	ArrowLeft,
-	BarChart3,
 	Bell,
 	BookOpen,
 	Bug,
@@ -358,8 +357,7 @@ const Layout = ({ children }) => {
 	const buildNavigation = () => {
 		const nav = [];
 
-		// Dashboard - only show if user can view dashboard
-		if (canViewDashboard()) {
+		if (canViewDashboard() || canViewHosts() || canViewReports()) {
 			nav.push({ name: "Dashboard", href: "/", icon: LayoutDashboard });
 		}
 
@@ -382,11 +380,6 @@ const Layout = ({ children }) => {
 
 			if (canViewHosts()) {
 				const patchingChildren = [
-					{
-						name: "Overview",
-						href: "/patching?tab=overview",
-						icon: LayoutDashboard,
-					},
 					{ name: "Runs & History", href: "/patching?tab=runs", icon: History },
 				];
 				opsItems.push({
@@ -425,11 +418,6 @@ const Layout = ({ children }) => {
 					href: "/compliance",
 					icon: Shield,
 					children: [
-						{
-							name: "Overview",
-							href: "/compliance?tab=overview",
-							icon: BarChart3,
-						},
 						{ name: "Hosts", href: "/compliance?tab=hosts", icon: Users },
 						{
 							name: "Scan Results",
@@ -453,11 +441,6 @@ const Layout = ({ children }) => {
 					icon: ShieldAlert,
 					module: "pmvas",
 					children: [
-						{
-							name: "Overview",
-							href: "/vulnerabilities?tab=overview",
-							icon: BarChart3,
-						},
 						{
 							name: "Actions",
 							href: "/vulnerabilities?tab=actions",
@@ -490,11 +473,6 @@ const Layout = ({ children }) => {
 
 			if (canViewReports() && settings?.alerts_enabled !== false) {
 				const reportingChildren = [
-					{
-						name: "Overview",
-						href: "/reporting?tab=overview",
-						icon: LayoutDashboard,
-					},
 					{
 						name: "Alerts",
 						href: "/reporting?tab=alerts",
@@ -616,6 +594,7 @@ const Layout = ({ children }) => {
 		const path = location.pathname;
 
 		if (path === "/") return "Dashboard";
+		if (path === "/calendar") return "Calendar";
 		if (path === "/hosts") return "Hosts";
 		if (path === "/packages") return "Packages";
 		if (path === "/reporting") return "Reporting";

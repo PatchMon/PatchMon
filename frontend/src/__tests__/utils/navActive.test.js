@@ -6,40 +6,46 @@ import {
 	isPathActive,
 } from "../../utils/navActive";
 
-const overview = { name: "Overview", href: "/patching?tab=overview" };
-const runs = { name: "Runs & History", href: "/patching?tab=runs" };
-const patching = { href: "/patching", children: [overview, runs] };
+const hostsTab = { name: "Hosts", href: "/compliance?tab=hosts" };
+const scanResultsTab = {
+	name: "Scan Results",
+	href: "/compliance?tab=scan-results",
+};
+const compliance = {
+	href: "/compliance",
+	children: [hostsTab, scanResultsTab],
+};
 
 describe("isNavChildActive", () => {
 	it("marks the default child active when the tab param is absent", () => {
-		const location = { pathname: "/patching", search: "" };
-		expect(isNavChildActive(location, patching, overview)).toBe(true);
-		expect(isNavChildActive(location, patching, runs)).toBe(false);
+		const location = { pathname: "/compliance", search: "" };
+		expect(isNavChildActive(location, compliance, hostsTab)).toBe(true);
+		expect(isNavChildActive(location, compliance, scanResultsTab)).toBe(false);
 	});
 
 	it("keeps the default child active alongside non-tab params", () => {
-		const location = { pathname: "/patching", search: "?status=failed" };
-		expect(isNavChildActive(location, patching, overview)).toBe(true);
+		const location = { pathname: "/compliance", search: "?status=failed" };
+		expect(isNavChildActive(location, compliance, hostsTab)).toBe(true);
 	});
 
 	it("follows an explicit tab param", () => {
-		const location = { pathname: "/patching", search: "?tab=runs" };
-		expect(isNavChildActive(location, patching, overview)).toBe(false);
-		expect(isNavChildActive(location, patching, runs)).toBe(true);
+		const location = { pathname: "/compliance", search: "?tab=scan-results" };
+		expect(isNavChildActive(location, compliance, hostsTab)).toBe(false);
+		expect(isNavChildActive(location, compliance, scanResultsTab)).toBe(true);
 	});
 
 	it("does not mark children of another page", () => {
 		const location = { pathname: "/docker", search: "" };
-		expect(isNavChildActive(location, patching, overview)).toBe(false);
+		expect(isNavChildActive(location, compliance, hostsTab)).toBe(false);
 	});
 
 	it("matches a tab carried alongside filter params", () => {
 		const location = {
-			pathname: "/patching",
-			search: "?tab=runs&status=failed",
+			pathname: "/compliance",
+			search: "?tab=scan-results&status=failed",
 		};
-		expect(isNavChildActive(location, patching, runs)).toBe(true);
-		expect(isNavChildActive(location, patching, overview)).toBe(false);
+		expect(isNavChildActive(location, compliance, scanResultsTab)).toBe(true);
+		expect(isNavChildActive(location, compliance, hostsTab)).toBe(false);
 	});
 });
 
@@ -91,7 +97,7 @@ describe("isNavChildActive without a tab", () => {
 	});
 
 	it("does not match an unrelated path", () => {
-		const location = { pathname: "/patching", search: "" };
+		const location = { pathname: "/compliance", search: "" };
 		expect(isNavChildActive(location, inventory, hosts)).toBe(false);
 		expect(
 			isNavChildActive({ pathname: "/packages", search: "" }, inventory, hosts),
@@ -159,7 +165,7 @@ describe("findActiveExpandable", () => {
 				{
 					name: "Patching",
 					href: "/patching",
-					children: [{ name: "Overview", href: "/patching?tab=overview" }],
+					children: [{ name: "Runs & History", href: "/patching?tab=runs" }],
 				},
 			],
 		},

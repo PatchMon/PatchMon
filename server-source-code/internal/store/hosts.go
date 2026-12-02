@@ -755,7 +755,7 @@ func (s *HostsStore) GetHostGroupsForHosts(ctx context.Context, hostIDs []string
 func (s *HostsStore) SetHostGroupsChecked(ctx context.Context, hostIDs, groupIDs []string, check PolicyWriteCheck) error {
 	return policyWrite(ctx, s.db.DB(ctx), check, func(_ pgx.Tx, q *db.Queries) error {
 		for _, hid := range hostIDs {
-			if err := q.DeleteHostGroupMemberships(ctx, hid); err != nil {
+			if err := q.DeleteHostGroupMembershipsExcept(ctx, db.DeleteHostGroupMembershipsExceptParams{HostID: hid, KeepGroupIds: emptyIfNil(groupIDs)}); err != nil {
 				return err
 			}
 			for _, gid := range groupIDs {

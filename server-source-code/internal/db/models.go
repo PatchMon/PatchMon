@@ -100,6 +100,69 @@ type AutoEnrollmentToken struct {
 	Scopes             []byte           `json:"scopes"`
 }
 
+type CalendarBuildState struct {
+	ID               bool             `json:"id"`
+	BuiltFrom        pgtype.Timestamp `json:"built_from"`
+	BuiltThrough     pgtype.Timestamp `json:"built_through"`
+	MaxWindowMinutes int32            `json:"max_window_minutes"`
+	OrgTimezone      string           `json:"org_timezone"`
+	WindowsCapped    bool             `json:"windows_capped"`
+	BudgetAt         pgtype.Timestamp `json:"budget_at"`
+	BudgetTokens     int64            `json:"budget_tokens"`
+	TzExemptAt       pgtype.Timestamp `json:"tz_exempt_at"`
+	Version          int64            `json:"version"`
+	LastFullBuildAt  pgtype.Timestamp `json:"last_full_build_at"`
+	UpdatedAt        pgtype.Timestamp `json:"updated_at"`
+}
+
+type CalendarChange struct {
+	ID        int64            `json:"id"`
+	Scope     string           `json:"scope"`
+	SourceID  string           `json:"source_id"`
+	CreatedAt pgtype.Timestamp `json:"created_at"`
+}
+
+type CalendarFeed struct {
+	ID            string           `json:"id"`
+	UserID        string           `json:"user_id"`
+	Name          string           `json:"name"`
+	SecretHash    []byte           `json:"secret_hash"`
+	Filter        []byte           `json:"filter"`
+	DetailLevel   string           `json:"detail_level"`
+	CreatedAt     pgtype.Timestamp `json:"created_at"`
+	UpdatedAt     pgtype.Timestamp `json:"updated_at"`
+	LastFetchedAt pgtype.Timestamp `json:"last_fetched_at"`
+	FetchCount    int64            `json:"fetch_count"`
+	LastUserAgent *string          `json:"last_user_agent"`
+}
+
+type CalendarOccurrence struct {
+	Kind        string           `json:"kind"`
+	SourceID    string           `json:"source_id"`
+	SetID       string           `json:"set_id"`
+	StartsAt    pgtype.Timestamp `json:"starts_at"`
+	ActiveUntil pgtype.Timestamp `json:"active_until"`
+	EndsAt      pgtype.Timestamp `json:"ends_at"`
+	Capped      bool             `json:"capped"`
+}
+
+type CalendarWindowSet struct {
+	ID          string   `json:"id"`
+	PolicyID    string   `json:"policy_id"`
+	PolicyName  string   `json:"policy_name"`
+	Timezone    string   `json:"timezone"`
+	Timing      []byte   `json:"timing"`
+	FirstHostID string   `json:"first_host_id"`
+	HostCount   int32    `json:"host_count"`
+	HostIds     []string `json:"host_ids"`
+	GroupIds    []string `json:"group_ids"`
+}
+
+type CalendarWindowSetHost struct {
+	SetID  string `json:"set_id"`
+	HostID string `json:"host_id"`
+}
+
 type ComplianceProfile struct {
 	ID          string           `json:"id"`
 	Name        string           `json:"name"`
@@ -926,6 +989,8 @@ type RolePermission struct {
 	CanRebootHosts          bool             `json:"can_reboot_hosts"`
 	CanManagePolicies       bool             `json:"can_manage_policies"`
 	CanManageApprovalRules  bool             `json:"can_manage_approval_rules"`
+	CanViewCalendar         bool             `json:"can_view_calendar"`
+	CanSubscribeCalendar    bool             `json:"can_subscribe_calendar"`
 	CreatedAt               pgtype.Timestamp `json:"created_at"`
 	UpdatedAt               pgtype.Timestamp `json:"updated_at"`
 }
@@ -1028,6 +1093,8 @@ type Setting struct {
 	PackageCacheRefreshMode         string           `json:"package_cache_refresh_mode"`
 	PackageCacheRefreshMaxAge       int32            `json:"package_cache_refresh_max_age"`
 	AptDisableRetries               bool             `json:"apt_disable_retries"`
+	CalendarFeedsEnabled            bool             `json:"calendar_feeds_enabled"`
+	CalendarFeedMaxDetail           string           `json:"calendar_feed_max_detail"`
 	GithubRepoUrl                   string           `json:"github_repo_url"`
 	SshKeyPath                      *string          `json:"ssh_key_path"`
 	RepositoryType                  string           `json:"repository_type"`

@@ -1,6 +1,9 @@
 import { lazy, Suspense } from "react";
 import { Navigate, Outlet, Route, Routes, useLocation } from "react-router-dom";
 import AccountSetupRequired from "./components/AccountSetupRequired";
+import DashboardTabs from "./components/dashboard/DashboardTabs";
+import OverviewRedirect from "./components/dashboard/OverviewRedirect";
+import { DASHBOARD_PERMISSIONS } from "./components/dashboard/useDashboardTabs";
 import ErrorBoundary from "./components/ErrorBoundary";
 import FirstTimeWizard from "./components/FirstTimeWizard";
 import Layout from "./components/Layout";
@@ -22,7 +25,6 @@ import Automation from "./pages/Automation";
 import Compliance from "./pages/Compliance";
 import ConnectSso from "./pages/ConnectSso";
 // Eager load main nav pages for instant navigation (no loading flash)
-import Dashboard from "./pages/Dashboard";
 import Docker from "./pages/Docker";
 import Hosts from "./pages/Hosts";
 import Login from "./pages/Login";
@@ -62,6 +64,8 @@ const SettingsLicence = lazy(pageLoaders.SettingsLicence);
 const Vulnerabilities = lazy(pageLoaders.Vulnerabilities);
 const Policies = lazy(pageLoaders.Policies);
 const PolicyEditor = lazy(pageLoaders.PolicyEditor);
+const Calendar = lazy(pageLoaders.Calendar);
+const SettingsCalendar = lazy(pageLoaders.SettingsCalendar);
 
 // Full-screen loading fallback (for initial app load / auth check)
 const LoadingFallback = () => (
@@ -146,8 +150,16 @@ function AppRoutes() {
 					<Route
 						path="/"
 						element={
-							<ProtectedRoute requirePermission="can_view_dashboard">
-								<Dashboard />
+							<ProtectedRoute requireAnyPermissions={DASHBOARD_PERMISSIONS}>
+								<DashboardTabs />
+							</ProtectedRoute>
+						}
+					/>
+					<Route
+						path="/calendar"
+						element={
+							<ProtectedRoute requirePermission="can_view_calendar">
+								<Calendar />
 							</ProtectedRoute>
 						}
 					/>
@@ -179,7 +191,9 @@ function AppRoutes() {
 						path="/reporting"
 						element={
 							<ProtectedRoute requirePermission="can_view_reports">
-								<Reporting />
+								<OverviewRedirect tab="alerts">
+									<Reporting />
+								</OverviewRedirect>
 							</ProtectedRoute>
 						}
 					/>
@@ -211,7 +225,9 @@ function AppRoutes() {
 						path="/patching"
 						element={
 							<ProtectedRoute requirePermission="can_view_hosts">
-								<Patching />
+								<OverviewRedirect tab="patching">
+									<Patching />
+								</OverviewRedirect>
 							</ProtectedRoute>
 						}
 					/>
@@ -227,7 +243,9 @@ function AppRoutes() {
 						path="/compliance"
 						element={
 							<ProtectedRoute requirePermission="can_view_reports">
-								<Compliance />
+								<OverviewRedirect tab="compliance">
+									<Compliance />
+								</OverviewRedirect>
 							</ProtectedRoute>
 						}
 					/>
@@ -267,7 +285,9 @@ function AppRoutes() {
 						path="/vulnerabilities"
 						element={
 							<ProtectedRoute requirePermission="can_view_hosts">
-								<Vulnerabilities />
+								<OverviewRedirect tab="vulnerabilities">
+									<Vulnerabilities />
+								</OverviewRedirect>
 							</ProtectedRoute>
 						}
 					/>
@@ -350,6 +370,7 @@ function AppRoutes() {
 							<ProtectedRoute
 								requireAnyPermissions={[
 									"can_view_users",
+									"can_manage_users",
 									"can_manage_notifications",
 									"can_view_notification_logs",
 									"can_manage_settings",
@@ -442,6 +463,19 @@ function AppRoutes() {
 							element={
 								<ProtectedRoute requirePermission="can_manage_settings">
 									<Integrations />
+								</ProtectedRoute>
+							}
+						/>
+						<Route
+							path="calendar"
+							element={
+								<ProtectedRoute
+									requireAnyPermissions={[
+										"can_manage_settings",
+										"can_manage_users",
+									]}
+								>
+									<SettingsCalendar />
 								</ProtectedRoute>
 							}
 						/>

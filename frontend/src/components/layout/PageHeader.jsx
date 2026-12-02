@@ -151,7 +151,15 @@ const fadeMask = (canLeft, canRight) => {
 	return { maskImage: image, WebkitMaskImage: image };
 };
 
-export const HeaderTabs = ({ tabs, active, onChange, label = "Sections" }) => {
+export const HeaderTabs = ({
+	tabs,
+	active,
+	onChange,
+	onPrefetch,
+	label = "Sections",
+	variant = "segmented",
+}) => {
+	const underline = variant === "underline";
 	const seg = useGlassSegmented([active, tabs.length]);
 	const wrapperRef = useRef(null);
 	const { compact, canLeft, canRight, scrollBy } = useTabStripOverflow(
@@ -185,37 +193,71 @@ export const HeaderTabs = ({ tabs, active, onChange, label = "Sections" }) => {
 				ref={seg.ref}
 				aria-label={label}
 				data-overflowing={canLeft || canRight || undefined}
-				className="glass-segmented flex min-w-0 items-center gap-1 overflow-x-auto scrollbar-hide"
+				className={`glass-segmented flex min-w-0 items-center overflow-x-auto scrollbar-hide ${
+					underline ? "gap-0" : "gap-1"
+				}`}
 				style={fadeMask(canLeft, canRight)}
-				data-track
-				data-tone="soft"
+				data-track={underline ? undefined : true}
+				data-tone={underline ? undefined : "soft"}
+				data-variant={underline ? "underline" : undefined}
 			>
 				{seg.indicator}
 				{tabs.map((tab) => {
 					const isActive = tab.id === active;
 					const Icon = tab.icon;
-					return (
+					const iconOnly = Boolean(tab.iconOnly && Icon);
+					const button = (
 						<button
 							key={tab.id}
 							type="button"
 							aria-current={isActive ? "page" : undefined}
+							aria-label={iconOnly ? tab.label : undefined}
 							onClick={() => onChange(tab.id)}
-							className={`inline-flex flex-shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md text-sm font-medium transition-colors min-h-[44px] md:min-h-0 md:h-8 ${
-								compact ? "px-2" : "px-3"
-							} ${
-								isActive
-									? "bg-primary-100 text-primary-900 dark:bg-primary-600 dark:text-white"
-									: "text-secondary-600 hover:text-secondary-900 hover:bg-secondary-100 dark:text-secondary-300 dark:hover:text-white dark:hover:bg-secondary-700"
-							}`}
+							onMouseEnter={onPrefetch ? () => onPrefetch(tab.id) : undefined}
+							onFocus={onPrefetch ? () => onPrefetch(tab.id) : undefined}
+							className={
+								underline
+									? `inline-flex flex-shrink-0 items-center gap-1.5 whitespace-nowrap border-b-2 text-sm font-medium transition-colors min-h-[44px] md:h-14 ${
+											compact ? "px-2" : "px-3"
+										} ${
+											isActive
+												? "border-primary-500 text-primary-600 dark:text-primary-400"
+												: "border-transparent text-secondary-500 hover:text-secondary-800 dark:text-secondary-300 dark:hover:text-white"
+										}`
+									: `inline-flex flex-shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md text-sm font-medium transition-colors min-h-[44px] md:min-h-0 md:h-8 ${
+											compact ? "px-2" : "px-3"
+										} ${
+											isActive
+												? "bg-primary-100 text-primary-900 dark:bg-primary-600 dark:text-white"
+												: "text-secondary-600 hover:text-secondary-900 hover:bg-secondary-100 dark:text-secondary-300 dark:hover:text-white dark:hover:bg-secondary-700"
+										}`
+							}
 						>
-							{Icon && <Icon className="h-4 w-4 flex-shrink-0" />}
-							{tab.label}
+							{Icon && (
+								<Icon
+									className="h-4 w-4 flex-shrink-0"
+									aria-hidden={iconOnly || undefined}
+								/>
+							)}
+							{!iconOnly && tab.label}
 							{tab.badge != null && tab.badge !== "" && (
 								<span className="ml-0.5 inline-flex items-center justify-center rounded px-1.5 text-xs font-medium bg-secondary-100 text-secondary-700 dark:bg-secondary-600 dark:text-secondary-100">
 									{tab.badge}
 								</span>
 							)}
 						</button>
+					);
+					return iconOnly ? (
+						<Tooltip
+							key={tab.id}
+							content={tab.label}
+							side="bottom"
+							variant="label"
+						>
+							{button}
+						</Tooltip>
+					) : (
+						button
 					);
 				})}
 			</nav>

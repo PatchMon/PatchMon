@@ -3,6 +3,7 @@ import {
 	BadgeCheck,
 	BarChart3,
 	Bot,
+	CalendarDays,
 	Code,
 	Folder,
 	Image,
@@ -65,6 +66,13 @@ export const buildSettingsNavigation = ({
 			{ name: "OIDC / SSO", href: "/settings/oidc-auth", icon: KeyRound },
 		);
 	}
+	if (canManageUsers && !canManageSettings) {
+		userItems.push({
+			name: "Calendar feeds",
+			href: "/settings/calendar",
+			icon: CalendarDays,
+		});
+	}
 	nav.push({ section: "User Management", icon: UsersRound, items: userItems });
 
 	if (canManageHosts || canManageSettings) {
@@ -101,6 +109,11 @@ export const buildSettingsNavigation = ({
 				icon: Wrench,
 			},
 			{ name: "AI Terminal", href: "/settings/ai-terminal", icon: Bot },
+			{
+				name: "Calendar feeds",
+				href: "/settings/calendar",
+				icon: CalendarDays,
+			},
 		];
 		if (mcpConfigured) {
 			integrationItems.push({

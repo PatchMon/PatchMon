@@ -65,7 +65,9 @@ UPDATE settings SET
     package_cache_refresh_max_age = $59,
     oidc_trust_unverified_email = $60,
     oidc_local_auth_fallback = $61,
-    apt_disable_retries = $62
+    apt_disable_retries = $62,
+    calendar_feeds_enabled = $64,
+    calendar_feed_max_detail = $65
 WHERE id = $63;
 
 -- name: UpdateSettingsConfig :exec

@@ -19,6 +19,13 @@ vi.mock("../../contexts/SettingsContext", () => ({
 vi.mock("../../contexts/ToastContext", () => ({
 	useToast: () => ({ success: vi.fn(), error: vi.fn() }),
 }));
+vi.mock("../../utils/calendarApi", async (importOriginal) => {
+	const actual = await importOriginal();
+	return {
+		...actual,
+		calendarAPI: { userFeedCount: () => Promise.resolve({ feeds: 0 }) },
+	};
+});
 vi.mock("../../utils/api", () => ({
 	adminUsersAPI: {
 		list: vi.fn(),

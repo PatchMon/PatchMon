@@ -1,0 +1,73 @@
+import { Bug, Gauge, Server, ShieldAlert, Siren, Wrench } from "lucide-react";
+import { riskMeta } from "../../utils/vulnerabilities";
+import CountUp from "../glass/CountUp";
+import PageStats from "../layout/PageStats";
+import StatPill from "../ui/StatPill";
+
+const VulnStats = ({ summary, goTo }) => {
+	if (!summary) return null;
+	const totals = summary.totals || {};
+	const risk = Math.round(Number(summary.risk?.score) || 0);
+	const rm = riskMeta(risk);
+	return (
+		<PageStats count={6}>
+			<StatPill
+				icon={Gauge}
+				iconClass={rm.text}
+				label="Risk score"
+				short="Risk"
+				value={<CountUp value={risk} />}
+				valueClass={rm.text}
+				suffix="of 100"
+				onClick={() => goTo("hosts")}
+			/>
+			<StatPill
+				icon={Bug}
+				iconClass="text-primary-600"
+				label="Open CVEs"
+				short="CVEs"
+				value={<CountUp value={totals.cves ?? 0} />}
+				onClick={() => goTo("cves")}
+			/>
+			<StatPill
+				icon={ShieldAlert}
+				iconClass="text-danger-600"
+				label="Critical"
+				value={<CountUp value={totals.critical ?? 0} />}
+				suffix={totals.high ? `${totals.high} high` : undefined}
+				onClick={() => goTo("cves", { severity: "critical" })}
+			/>
+			<StatPill
+				icon={Siren}
+				iconClass="text-danger-700"
+				label="Known exploited"
+				short="KEV"
+				value={<CountUp value={totals.kev ?? 0} />}
+				onClick={() => goTo("cves", { kev: "1" })}
+			/>
+			<StatPill
+				icon={Wrench}
+				iconClass="text-success-600"
+				label="Fixable now"
+				short="Fixable"
+				value={<CountUp value={totals.fixable ?? 0} />}
+				suffix={totals.no_fix ? `${totals.no_fix} no fix` : undefined}
+				onClick={() => goTo("cves", { status: "fixable" })}
+			/>
+			<StatPill
+				icon={Server}
+				iconClass="text-secondary-600"
+				label="Hosts scanned"
+				short="Scanned"
+				value={
+					<CountUp
+						value={`${totals.hosts_scanned ?? 0}/${totals.hosts_total ?? 0}`}
+					/>
+				}
+				onClick={() => goTo("scans")}
+			/>
+		</PageStats>
+	);
+};
+
+export default VulnStats;

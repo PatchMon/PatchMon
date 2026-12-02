@@ -35,6 +35,7 @@ This is the day-to-day usage guide for PatchMon administrators and operators wor
 - [Chapter 24: Two-Factor Authentication](#two-factor-authentication)
 - [Chapter 25: Metrics and Telemetry](#metrics-and-telemetry)
 - [Chapter 26: AI Assistant Access (MCP)](#ai-assistant-access-mcp)
+- [Chapter 27: Calendar and Subscriptions](#calendar)
 
 ---
 
@@ -100,6 +101,7 @@ The same links, plus the community channels, support email and Buy Me a Coffee, 
 
 - **Sidebar**: the left sidebar lists every module. Under **Assets**, **Inventory** groups **Hosts**, **Repos** and **Packages**, and **Docker** sits next to it. Collapse the sidebar with the arrow on its edge; hovering a collapsed sidebar expands it temporarily.
 - **Top header**: shows the page's search and filter controls where the page has them (for example on **Hosts**), and the page's actions (for example **Add Host** and, last, **Refresh**). Hover an icon-only button to see what it does. The **Links** button is not in the header; it sits at the bottom of the left sidebar, above your username. On a phone, the header also shows the name of the page you are on.
+- **Dashboard tabs**: the **Dashboard** has tabs for **Overview** (your customisable card grid), **Patching**, **Compliance**, **Vulnerabilities** and **Alerts**. Each module tab is the fleet-wide overview that used to open first on that module's own page; the module pages now open on their first working tab (for example **Patching** opens on **Runs & History**). You only see the tabs your role can view, and the **Alerts** tab is hidden when alerting is turned off. The **Overview** tab needs the dashboard permission; a role that can view hosts or reports but not the dashboard still gets the Dashboard, opening on its first module tab. The selected tab is kept in the address (for example `/?tab=compliance`), and old links to a module's Overview tab open the matching Dashboard tab. The calendar icon at the end of the tabs opens the [Calendar](#calendar).
 - **Page sections**: on pages with several sections (for example **Patching**, **Compliance** and **Docker**), the section tabs sit directly under the summary cards at the top of the page, or at the very top where a page has no cards. The selected tab is kept in the address, so a link or bookmark opens the same section.
 - **Selecting rows**: on pages that support bulk actions, ticking one or more rows brings up a bar floating at the bottom of the screen. It shows how many items are selected and the actions you can take on them. Click **Clear** or press **Esc** to clear the selection. On the Hosts page, once at least one host is selected you can also click the empty space of any other row to add or remove it, and **Ctrl**- or **Cmd**-click a row to start a selection without using the checkbox. Clicks on links, buttons and switches inside a row do not change the selection.
 - **Search**: click the magnifying glass in the sidebar (next to **Dashboard**), or press **Cmd+K** (macOS) or **Ctrl+K** (Windows and Linux) anywhere. Search needs permission to view hosts; without it, the magnifying glass and the shortcut are not available. Type at least 2 characters. Search can cover hosts, packages, repositories, host groups, users, Docker containers and Docker images, showing up to 10 matches per category, but only includes the categories your role can see: users need permission to view users, and packages need permission to view packages. Use the arrow keys and **Enter** to open a result, **Esc** to close. **See all in ...** opens that list page filtered by your search, so you can see every match.
@@ -197,6 +199,7 @@ Some items only appear depending on your deployment. For example, **Server URL**
 | API integrations | `/settings/integrations` | Auto-enrolment tokens, Proxmox LXC, getHomepage, etc. | `can_manage_settings` |
 | AI Terminal | `/settings/ai-terminal` | Configure AI provider for SSH terminal assist | `can_manage_settings` |
 | AI assistants (MCP) | `/settings/mcp` | Let AI assistants such as Claude connect to PatchMon; clients and activity. Shown only when the server has MCP enabled | `can_manage_settings` |
+| Calendar feeds | `/settings/calendar` | Allow calendar subscriptions and set the highest detail level a feed may use; list and delete everyone's feeds | `can_manage_settings` for the settings, `can_manage_users` for the feed list |
 | Server URL | `/settings/server-url` | Protocol, host, and port agents use to connect back | `can_manage_settings` |
 | Environment | `/settings/environment` | Read and edit server environment variables from the UI | `can_manage_settings` |
 | Branding | `/settings/branding` | Upload custom logo and favicon | `can_manage_settings` |
@@ -230,7 +233,7 @@ Users also get a one-click button to create an auto-enrolment-style API token sc
 
 The Roles editor is where custom roles are authored. A role is a named bundle of permission flags:
 
-- `can_view_dashboard`, `can_view_hosts`, `can_view_users`, `can_view_packages`, `can_view_reports`, `can_view_notification_logs`
+- `can_view_dashboard`, `can_view_hosts`, `can_view_users`, `can_view_packages`, `can_view_reports`, `can_view_notification_logs`, `can_view_calendar`, `can_subscribe_calendar`
 - `can_manage_hosts`, `can_manage_users`, `can_manage_settings`, `can_manage_alerts`, `can_manage_notifications`, `can_manage_compliance`, `can_manage_patching`, `can_reboot_hosts`, `can_manage_policies`, `can_manage_approval_rules`, `can_manage_automation`, `can_manage_docker`, `can_manage_license`
 - `can_use_remote_access` (SSH terminal)
 
@@ -348,6 +351,20 @@ Configure the AI provider used by the in-browser SSH terminal's assist feature. 
 **Requires:** `can_manage_settings`
 
 Lets users connect AI assistants such as Claude and Claude Code to PatchMon, controls whether they may patch, and lists clients and activity. The page appears only when the server operator has set `MCP_ENABLED=true`. See [Chapter 26: AI Assistant Access (MCP)](#ai-assistant-access-mcp).
+
+#### Calendar feeds
+
+**Path:** `/settings/calendar`
+**Requires:** `can_manage_settings` for the two settings below, `can_manage_users` for **All feeds**
+
+Controls whether users can subscribe to their PatchMon calendar from an external calendar app. A subscription copies PatchMon data onto the calendar provider's servers (Google, Microsoft, Apple) and onto every device that syncs that calendar, so decide how much of it you are happy to leave your install.
+
+- **Allow calendar subscriptions** (on by default): turning it off stops every feed straight away. Feeds are kept, and work again if you turn it back on.
+- **Highest detail level allowed** (Minimal by default): **Minimal** feeds carry the event type, the policy or group name, the time, the host count, the status and a link. **Full** also allows host names and run notes. Users choose a level per feed, up to this limit.
+
+These are stored in the database for this PatchMon instance.
+
+**All feeds** lists every user's feeds with their owner. Delete one to stop it straight away; you can delete the feed of any user whose role holds no permission you lack, apart from the two calendar permissions. See [Calendar and Subscriptions](#calendar).
 
 ---
 
@@ -991,7 +1008,7 @@ On a Mac the tab shows NIST mSCP results. There is no scanner to install, the pr
 
 Appears on Linux and macOS hosts when the licence includes CVE scanning. Shows the host's CVEs with the package or program each one is in, the fixed version and whether this host can install it, plus the host's findings: firewall state, open ports, local accounts (empty passwords, unused administrators, accounts that never logged in), expiring certificates and running programs that no package manager updates.
 
-The fleet view is the **Vulnerabilities** page in the sidebar, next to Compliance. Its **Actions** tab is the recommended order of work: which package upgrades, reboots and settings changes close the most CVEs, starting with known exploited and exposed ones. Upgrade actions on installable packages can be sent straight to patching.
+The fleet overview (risk score, what to do next, threat map, fixability and top packages) is the **Dashboard → Vulnerabilities** tab. The **Vulnerabilities** page in the sidebar, next to Compliance, opens on its **Actions** tab, which lists the recommended order of work: which package upgrades, reboots and settings changes close the most CVEs, starting with known exploited and exposed ones. Upgrade actions on installable packages can be sent straight to patching.
 
 Each CVE on a host has one status:
 
@@ -2073,7 +2090,7 @@ There are two ways into patching from the left-hand navigation:
 You can also enter the Patching UI from:
 
 - A package link in the Packages page. "Patch this package" starts a `patch_package` wizard pre-loaded with the selected package and the hosts it is installed on.
-- The Dashboard patching cards (queued/running counts), which deep-link into the Runs & History tab with the appropriate status filter applied.
+- The **Dashboard → Patching** tab: the fleet patching overview (run status, outcomes, recent runs, pending approval, runs by type, active policies). Its cards deep-link into the Runs & History tab with the appropriate status filter applied.
 
 ---
 
@@ -2846,7 +2863,7 @@ Filters reset the pagination to page 1. Click **Clear filters** to remove both. 
 #### Empty states
 
 - If the filters match nothing, the table shows "No runs match your filters" with a prompt to adjust the filter.
-- If there are no runs at all (fresh install), the table shows "No patch runs yet. Patch runs triggered from the Overview tab or from host detail pages will appear here."
+- If there are no runs at all (fresh install), the table shows "No patch runs yet. Patch runs started from host detail pages or the Packages page will appear here."
 
 ---
 
@@ -3634,7 +3651,7 @@ Both endpoints accept agent API-key authentication.
 
 There are three ways in:
 
-1. **Security Compliance** (top-level sidebar): the fleet-wide view. Five tabs: Overview (dashboard), Hosts (per-host table with scan controls), Scan Results (drill into rules), History (chronological scan list), Settings (default mode, interval, SSG content).
+1. **Security Compliance** (top-level sidebar): the fleet-wide view. Four tabs: Hosts (per-host table with scan controls, the tab it opens on), Scan Results (drill into rules), History (chronological scan list), Settings (default mode, interval, SSG content). The compliance overview charts are on the **Dashboard → Compliance** tab.
 2. **Hosts → select a host → Compliance tab**: per-host drill-down with the same scan controls, latest scan summary, rule breakdown by status / severity / section, and a per-rule remediation action.
 3. **Dashboard → Compliance cards**: the main PatchMon dashboard includes a compliance summary card that deep-links into the Compliance page with the relevant filter applied.
 
@@ -3736,7 +3753,7 @@ There is no live log stream for compliance scans (unlike patch runs). Instead, t
 
 #### The active-scans widget
 
-On the Compliance page Overview tab, when any scan is running, a blue **Scans in Progress** card appears with a spinner. Each running scan is shown as a pill with:
+On the **Dashboard → Compliance** tab, when any scan is running, a blue **Scans in Progress** card appears with a spinner. Each running scan is shown as a pill with:
 
 - Host name (link to Compliance Host Detail).
 - Profile type badge (OpenSCAP or Docker Bench) and started-at timestamp.
@@ -3971,11 +3988,11 @@ You need `can_view_reports` to see any of this; `can_manage_compliance` to trigg
 
 ### Fleet-Wide Dashboard
 
-The **Security Compliance** landing page opens on the **Overview** tab, which is the fleet-wide dashboard. It's designed to answer "how is my overall compliance posture, and where do I look first?" in a single glance.
+The fleet-wide compliance dashboard is the **Compliance** tab on the main **Dashboard** (`/?tab=compliance`). The **Security Compliance** page itself opens on its **Hosts** tab. The dashboard tab is designed to answer "how is my overall compliance posture, and where do I look first?" in a single glance.
 
 #### The five summary cards
 
-Across the top of every Compliance page view sit five identical cards:
+Across the top of the Dashboard's Compliance tab and of every Security Compliance page view sit five identical cards:
 
 | Card | What it counts | Derived from |
 |---|---|---|
@@ -3987,11 +4004,11 @@ Across the top of every Compliance page view sit five identical cards:
 
 A host is placed by its worst scan, so a host with a compliant OpenSCAP scan and a low Docker Bench scan counts as Warning or Critical. Warnings lower the score but never make a host Critical on their own: a Docker Bench scan that reports only warnings is counted as Warning, however low its score. The **Hosts** tab uses the same rule: each row's status icon and its Passed, Failed and Skipped counts come from that worst scan, and hovering the icon names it. Clicking a count opens **Scan Results** for that host; on a host that runs both OpenSCAP and Docker Bench it also sets the tab's **Scan Type** filter to the worst scan's type, which you can change back to **All Scan Types**. The Passed, Failed and Skipped cards on a host's **Compliance** tab do the same for the scan they show. **Last activity** still shows the host's most recent scan of any type.
 
-The Never scanned card is clickable, it toggles a filter on the **Hosts** tab to show only never-scanned hosts, which is the fastest way to find coverage gaps.
+The Never scanned card is clickable, it toggles a filter on the **Hosts** tab (from the Dashboard it opens the Hosts tab with that filter on) to show only never-scanned hosts, which is the fastest way to find coverage gaps.
 
 #### Six charts
 
-The Overview tab grid has five charts:
+The Dashboard's Compliance tab has five charts:
 
 - **Failures by Severity**: stacked doughnut of critical / high / medium / low failed rules across the fleet. Clicking a slice deep-links into the Scan Results tab filtered to that severity.
 - **OpenSCAP Distribution**: split of pass / fail rules across OpenSCAP scans.
@@ -4186,7 +4203,7 @@ A separate `compliance_scan_failed` event is emitted for each sub-scan that erro
 A typical compliance cycle in PatchMon looks like:
 
 1. **Baseline**, turn compliance on across the fleet (`Default Compliance Mode = On-Demand`, then enable per host) and bulk-scan everything once to build the baseline. Expect a lot of failures; that's the starting point.
-2. **Triage**, open the Overview tab. Use **Failures by Severity** to find critical failures; click through to the Scan Results tab filtered to critical.
+2. **Triage**, open the **Dashboard → Compliance** tab. Use **Failures by Severity** to find critical failures; click through to the Scan Results tab filtered to critical.
 3. **Investigate**, on each rule, open Rule Detail. Read the rationale, read the remediation, pick a handful of identical-finding hosts and fix them manually or via per-rule remediation.
 4. **Rescan**, on each fixed host, click Run Scan. Confirm the rule flipped to Pass.
 5. **Enable scheduling**, once the baseline is clean, switch `compliance_mode=enabled` on the hosts that care, set the scan interval to 24h (or whatever suits your SLO), and leave it running. The dashboard becomes your ongoing signal for drift.
@@ -4258,13 +4275,12 @@ If a type listed in the release notes is not in this table, it is not implemente
 
 ### The Reporting page
 
-Alerts are managed from **Reporting** in the main navigation. The page has a fixed header with four severity cards (Informational, Warning, Error, Critical) plus a **Total Active** card, and a tab bar underneath.
+Alerts are managed from **Reporting** in the main navigation. The page has a fixed header with four severity cards (Informational, Warning, Error, Critical) plus a **Total Active** card, and a tab bar underneath. The page opens on the **Alerts** tab. The alert charts (severity, volume trend, alerts by type, recent alerts, responder workload, deliveries by destination) are on the **Dashboard → Alerts** tab.
 
 #### Tabs
 
 | Tab | Purpose |
 |-----|---------|
-| **Overview** | Dashboards: alerts by severity, volume trend, alerts by type, recent alerts, responder workload, deliveries by destination |
 | **Alerts** | The filterable table of open and historical alerts |
 | **Alert Lifecycle** | Per-type configuration |
 | **Destinations** | Notification destinations (SMTP, webhook, ntfy, internal) |
@@ -5304,6 +5320,7 @@ Read-only access to dashboards, hosts, packages, reports, and logs.
 | `can_view_hosts` | View Hosts | See the host list, host detail pages, and connection status |
 | `can_view_packages` | View Packages | See the package inventory across all hosts |
 | `can_view_reports` | View Reports | See compliance scan results and alert reports |
+| `can_view_calendar` | View Calendar | Open the calendar. Each type of event on it still needs its own view permission. On upgrade, granted to every role that had `can_view_hosts`, `can_view_reports` or `can_view_dashboard`. See [Calendar and Subscriptions](#calendar) |
 | `can_view_notification_logs` | View Notification Logs | See notification delivery history and status |
 
 #### Host & Infrastructure (Medium risk)
@@ -5315,6 +5332,7 @@ Create, modify and delete hosts, packages, and containers.
 | `can_manage_hosts` | Manage Hosts | Create / edit / delete hosts, host groups, repositories and integrations |
 | `can_manage_packages` | Manage Packages | Edit package inventory and metadata |
 | `can_manage_docker` | Manage Docker | Delete Docker containers, images, volumes and networks |
+| `can_subscribe_calendar` | Subscribe to Calendar | Create, rename and regenerate calendar subscription feeds, which copy events to an outside calendar app. Needs `can_view_calendar` as well. Granted on upgrade to the same roles as `can_view_calendar`; new roles made from the Read-only preset do not get it |
 
 #### Operations (Medium-High risk)
 
@@ -6046,3 +6064,81 @@ For a client added from a metadata document, PatchMon fetches the document again
 - If the document breaks another rule, for example a redirect URI PatchMon refuses, a bad name, no `authorization_code` grant, another token authentication method such as `private_key_jwt` or an empty one, or an empty client secret field, new connections to that client are refused and existing ones are kept. The audit log shows **Client metadata rejected** with the reason, at most once a day per client.
 - If the document's address answers 404 or 410, new connections to that client are refused until it is back, and existing connections are kept.
 - Any other problem, such as an error page, a redirect, an outage, or a response that is not this client's document, leaves everything working on the cached copy for up to 7 days past its expiry. After that, new connections are refused until the document can be fetched again; existing connections are kept.
+
+---
+
+## Chapter 27: Calendar and Subscriptions {#calendar}
+
+### Opening the calendar
+
+Click the calendar icon at the end of the **Dashboard** tabs in the top bar, or go to `/calendar`. You need `can_view_calendar`. On the calendar page the same tabs stay in the top bar, so you can go straight back to any Dashboard tab.
+
+The calendar shows what is planned and what has happened:
+
+| Type | What it shows |
+|---|---|
+| Policy windows | The next maintenance windows of each host policy, with the number of hosts it covers |
+| Patch runs | Scheduled, running, finished and failed patch runs |
+| Approval deadlines | When a run waiting for approval has to be approved |
+| Reboots | Scheduled and completed reboots |
+| Rollout rings | When each ring of a rollout starts and finishes |
+| Scheduled reports | When each scheduled report next runs |
+| Server jobs | Background jobs the server runs on a timer. Off by default, because they run several times a day |
+| Alerts | Alerts raised and resolved. Off by default, because it is busy |
+
+You only see the types your role allows, using the same permission as each type's own page: patching, reboots and policies need `can_view_hosts`, alerts need `can_view_reports`, scheduled reports need `can_manage_notifications`, and server jobs need `can_view_dashboard`. Host names appear only if you also have `can_view_hosts`. Each type has its own colour, shown on its filter button.
+
+### Views and navigation
+
+- **Month**, **Week**, **Day** and **List** switch the view. List shows the month as an agenda.
+- **Today**, and the arrows either side of the title, move between periods.
+- Times are shown in your browser's time zone, which is named under the calendar. Dates use the UK format (3 November 2026) and weeks start on Monday.
+- A short event that runs past midnight, such as a policy window from 23:00 to 01:00, is shown on the day it starts in the month and list views. The week and day views show it running across midnight.
+- The view and date are kept in the address, so a bookmark or a shared link opens the same place.
+- If a period has more events than the calendar can show at once, a note says so. Narrow the filters or pick a shorter view to see the rest.
+- Policy windows and scheduled report runs are worked out ahead of time, so the calendar opens quickly on large fleets. Changes to policies, overrides, host groups and scheduled reports show straight away. If the server is busy, the calendar says so and tries again by itself after a few seconds.
+
+Click an event to see its type, status, time, policy, host count and, where PatchMon has them, the host names. **Open in PatchMon** goes to the patch run, policy or report it belongs to. Press **Esc** or click elsewhere to close it.
+
+### Filters
+
+- **Event types**: click a type to turn it on or off.
+- **Host group**, **Policy** and **Status** narrow the calendar further. Host group and policy need `can_view_hosts`.
+- **Clear filters** goes back to the default (every type except server jobs and alerts).
+
+Filters are kept in the address, so you can share a filtered view. PatchMon also remembers your last choice and uses it the next time you open the calendar without filters in the address.
+
+### Hiding things
+
+On an event, choose **Hide this policy**, **Hide this kind** (every event of that type) or **Hide this event**. Hidden items are listed above the calendar. Click the cross on one to show it again, or turn on **Show hidden** to see hidden events faded without removing them from the list. Hidden items are saved to your account and only affect your own calendar.
+
+### Subscribing from Google, Outlook or Apple
+
+Click **Subscribe** in the top bar. You need `can_subscribe_calendar` as well as `can_view_calendar`; without it the button is not shown. A feed is a saved filter that your calendar app fetches by URL; you can create several (for example "Production patch windows" and "My approvals").
+
+1. Click **New feed** and give it a name.
+2. Choose the event types, host groups and policies. They start from what the calendar page is showing (so server jobs and alerts are left out unless you have turned them on), including your hidden items, which are left out of the feed. Leaving host groups or policies empty includes all of them.
+3. Choose a detail level: **Minimal** (type, policy or group name, time, host count, status and link; no host names) or **Full** (adds host names and run notes). **Full** is greyed out when your administrator only allows Minimal.
+4. Click **Create feed** and copy the URL. **It is shown only once.** Anyone with the URL can read the feed, so treat it like a password.
+
+Then add it to your calendar app:
+
+- **Google Calendar**: next to **Other calendars**, click **+** (Add other calendars), then **From URL**, and paste the URL.
+- **Outlook or Microsoft 365**: **Add calendar**, then **Subscribe from web**, and paste the URL.
+- **Apple Calendar**: **File**, then **New Calendar Subscription**, and paste the URL.
+
+Your calendar app decides how often it fetches the feed, not PatchMon, and it can lag behind by several hours. When nothing in a feed has changed since the app last fetched it, PatchMon tells the app so instead of sending the whole feed again. A feed follows your account. If your account is disabled, your role loses `can_view_calendar` or `can_subscribe_calendar`, you are moved to a role without them, or your role is deleted, PatchMon deletes your feeds straight away. Giving the access back does not bring the old links back: create new feeds and add them to your calendar app again. Before saving a change that would do this, the **Roles** editor and the user edit window say how many feeds it deletes and ask you to confirm. Each deleted feed is recorded in the audit log as `calendar_feed_deleted`. If your role only loses access to a type of event, the feed stays and stops showing that type.
+
+### Managing feeds
+
+The **Subscribe** window lists your feeds with when they were created, when a calendar app last fetched them, how many times, and which app it was.
+
+- Click a feed's name to rename it.
+- **Regenerate URL** creates a new URL and asks you to confirm first. The old URL stops working straight away, so update every calendar that uses it. Use this if a URL may have leaked.
+- **Delete** removes the feed. Calendars subscribed to it stop updating.
+
+Renaming and regenerating a feed need both calendar permissions.
+
+Users with `can_manage_users` also get an **All feeds** list of everyone's feeds with their owner: in the **Subscribe** window, and in **Settings → Calendar feeds**, which they can open without the calendar permissions. They can delete the feed of any user whose role holds no permission they lack themselves, apart from the two calendar permissions.
+
+If your administrator has turned subscriptions off, the window says so instead of offering **New feed**. Existing feeds stop updating until subscriptions are turned back on. Administrators control this in **Settings → Calendar feeds** (see [Settings in the Web UI](#settings-in-the-web-ui)).

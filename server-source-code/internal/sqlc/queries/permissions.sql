@@ -17,10 +17,12 @@ INSERT INTO role_permissions (
     can_reboot_hosts,
     can_manage_policies,
     can_manage_approval_rules,
+    can_view_calendar,
+    can_subscribe_calendar,
     created_at, updated_at
 ) VALUES (
     $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15,
-    $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26,
+    $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28,
     CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
 )
 ON CONFLICT (role) DO UPDATE SET
@@ -48,6 +50,8 @@ ON CONFLICT (role) DO UPDATE SET
     can_reboot_hosts = EXCLUDED.can_reboot_hosts,
     can_manage_policies = EXCLUDED.can_manage_policies,
     can_manage_approval_rules = EXCLUDED.can_manage_approval_rules,
+    can_view_calendar = EXCLUDED.can_view_calendar,
+    can_subscribe_calendar = EXCLUDED.can_subscribe_calendar,
     updated_at = CURRENT_TIMESTAMP
 RETURNING *;
 

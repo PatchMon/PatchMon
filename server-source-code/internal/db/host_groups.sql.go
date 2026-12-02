@@ -45,12 +45,17 @@ func (q *Queries) DeleteHostGroup(ctx context.Context, id string) error {
 	return err
 }
 
-const deleteHostGroupMemberships = `-- name: DeleteHostGroupMemberships :exec
-DELETE FROM host_group_memberships WHERE host_id = $1
+const deleteHostGroupMembershipsExcept = `-- name: DeleteHostGroupMembershipsExcept :exec
+DELETE FROM host_group_memberships WHERE host_id = $1 AND NOT (host_group_id = ANY($2::TEXT[]))
 `
 
-func (q *Queries) DeleteHostGroupMemberships(ctx context.Context, hostID string) error {
-	_, err := q.db.Exec(ctx, deleteHostGroupMemberships, hostID)
+type DeleteHostGroupMembershipsExceptParams struct {
+	HostID       string   `json:"host_id"`
+	KeepGroupIds []string `json:"keep_group_ids"`
+}
+
+func (q *Queries) DeleteHostGroupMembershipsExcept(ctx context.Context, arg DeleteHostGroupMembershipsExceptParams) error {
+	_, err := q.db.Exec(ctx, deleteHostGroupMembershipsExcept, arg.HostID, arg.KeepGroupIds)
 	return err
 }
 
@@ -195,8 +200,7 @@ type InsertHostGroupMembershipParams struct {
 	HostGroupID string `json:"host_group_id"`
 }
 
-// ON CONFLICT: callers may pass the same group id twice, and the delete has
-// already run by then.
+// ON CONFLICT: a group the host is already in, or the same id passed twice, is left as it is.
 func (q *Queries) InsertHostGroupMembership(ctx context.Context, arg InsertHostGroupMembershipParams) error {
 	_, err := q.db.Exec(ctx, insertHostGroupMembership, arg.ID, arg.HostID, arg.HostGroupID)
 	return err

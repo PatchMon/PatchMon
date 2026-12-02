@@ -40,3 +40,12 @@ func (q *Queries) InsertAuditLog(ctx context.Context, arg InsertAuditLogParams) 
 	)
 	return err
 }
+
+const setAuditActor = `-- name: SetAuditActor :exec
+SELECT set_config('patchmon.actor_id', $1::TEXT, true)
+`
+
+func (q *Queries) SetAuditActor(ctx context.Context, actorID string) error {
+	_, err := q.db.Exec(ctx, setAuditActor, actorID)
+	return err
+}

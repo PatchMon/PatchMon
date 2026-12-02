@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"reflect"
 	"strings"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
@@ -17,6 +18,12 @@ type PermissionsHandler struct {
 	permissions *store.PermissionsStore
 	terminals   *TerminalConns
 	log         *slog.Logger
+	audit       *store.AuditLogsStore
+}
+
+func (h *PermissionsHandler) WithAudit(a *store.AuditLogsStore) *PermissionsHandler {
+	h.audit = a
+	return h
 }
 
 // WithTerminalConns lets removing can_use_remote_access from a role close its users' SSH terminals.
@@ -67,6 +74,8 @@ func (h *PermissionsHandler) GetRoles(w http.ResponseWriter, r *http.Request) {
 			"can_reboot_hosts":           p.CanRebootHosts,
 			"can_manage_policies":        p.CanManagePolicies,
 			"can_manage_approval_rules":  p.CanManageApprovalRules,
+			"can_view_calendar":          p.CanViewCalendar,
+			"can_subscribe_calendar":     p.CanSubscribeCalendar,
 			"created_at":                 p.CreatedAt,
 			"updated_at":                 p.UpdatedAt,
 		}
@@ -128,6 +137,8 @@ func (h *PermissionsHandler) UpdateRole(w http.ResponseWriter, r *http.Request) 
 		CanRebootHosts          *bool `json:"can_reboot_hosts"`
 		CanManagePolicies       *bool `json:"can_manage_policies"`
 		CanManageApprovalRules  *bool `json:"can_manage_approval_rules"`
+		CanViewCalendar         *bool `json:"can_view_calendar"`
+		CanSubscribeCalendar    *bool `json:"can_subscribe_calendar"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		Error(w, http.StatusBadRequest, "Invalid request body")
@@ -167,11 +178,23 @@ func (h *PermissionsHandler) UpdateRole(w http.ResponseWriter, r *http.Request) 
 	}
 	callerRole, _ := r.Context().Value(middleware.UserRoleKey).(string)
 	callerID, _ := r.Context().Value(middleware.UserIDKey).(string)
+	var before *models.RolePermission
 	err := h.permissions.UpsertRoleChecked(r.Context(), store.CallerExpect{ID: callerID, Role: callerRole}, p, func(rc store.RoleEditCheck) error {
+		before = rc.Current
 		if req.CanManageApprovalRules != nil {
 			p.CanManageApprovalRules = *req.CanManageApprovalRules
 		} else if rc.Current != nil {
 			p.CanManageApprovalRules = rc.Current.CanManageApprovalRules
+		}
+		if req.CanViewCalendar != nil {
+			p.CanViewCalendar = *req.CanViewCalendar
+		} else if rc.Current != nil {
+			p.CanViewCalendar = rc.Current.CanViewCalendar
+		}
+		if req.CanSubscribeCalendar != nil {
+			p.CanSubscribeCalendar = *req.CanSubscribeCalendar
+		} else if rc.Current != nil {
+			p.CanSubscribeCalendar = rc.Current.CanSubscribeCalendar
 		}
 		if rc.Caller == nil {
 			return nil
@@ -190,6 +213,13 @@ func (h *PermissionsHandler) UpdateRole(w http.ResponseWriter, r *http.Request) 
 	if err != nil {
 		h.writeRoleError(w, err, "Failed to update role permissions")
 		return
+	}
+	if h.audit != nil {
+		granted, revoked := permissionChanges(before, p)
+		meta := map[string]any{"role": role, "created": before == nil, "granted": granted, "revoked": revoked}
+		if err := h.audit.Record(r.Context(), newAuditEntry(r, AuditRolePermissionsUpdated, callerID, "", true, meta)); err != nil && h.log != nil {
+			h.log.Warn("role permissions audit write failed", "role", role, "error", err)
+		}
 	}
 	if !p.CanUseRemoteAccess {
 		h.closeRoleTerminals(r, role)
@@ -305,6 +335,8 @@ func roleToResponse(p *models.RolePermission) map[string]interface{} {
 		"can_reboot_hosts":           p.CanRebootHosts,
 		"can_manage_policies":        p.CanManagePolicies,
 		"can_manage_approval_rules":  p.CanManageApprovalRules,
+		"can_view_calendar":          p.CanViewCalendar,
+		"can_subscribe_calendar":     p.CanSubscribeCalendar,
 		"created_at":                 p.CreatedAt, "updated_at": p.UpdatedAt,
 	}
 }
@@ -351,6 +383,8 @@ func (h *PermissionsHandler) UserPermissions(w http.ResponseWriter, r *http.Requ
 		"can_reboot_hosts":           p.CanRebootHosts,
 		"can_manage_policies":        p.CanManagePolicies,
 		"can_manage_approval_rules":  p.CanManageApprovalRules,
+		"can_view_calendar":          p.CanViewCalendar,
+		"can_subscribe_calendar":     p.CanSubscribeCalendar,
 	})
 }
 
@@ -369,5 +403,28 @@ func fullPermissions() map[string]bool {
 		"can_reboot_hosts":          true,
 		"can_manage_policies":       true,
 		"can_manage_approval_rules": true,
+		"can_view_calendar":         false,
+		"can_subscribe_calendar":    false,
 	}
+}
+
+const AuditRolePermissionsUpdated = "role_permissions_updated"
+
+func permissionChanges(before, after *models.RolePermission) (granted, revoked []string) {
+	granted, revoked = []string{}, []string{}
+	if before == nil {
+		before = &models.RolePermission{}
+	}
+	bv, av := reflect.ValueOf(before).Elem(), reflect.ValueOf(after).Elem()
+	for i := 0; i < av.NumField(); i++ {
+		if av.Field(i).Kind() != reflect.Bool || av.Field(i).Bool() == bv.Field(i).Bool() {
+			continue
+		}
+		if name := av.Type().Field(i).Tag.Get("db"); av.Field(i).Bool() {
+			granted = append(granted, name)
+		} else {
+			revoked = append(revoked, name)
+		}
+	}
+	return granted, revoked
 }

@@ -2,6 +2,8 @@ package server
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"io/fs"
 	"net/http"
@@ -30,6 +32,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/swagger"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/util"
 	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
 	"github.com/hibiken/asynq"
 	redisclient "github.com/redis/go-redis/v9"
 	httpSwagger "github.com/swaggo/http-swagger"
@@ -173,7 +176,7 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 		r.Post("/internal/reload-tenant", hostctx.ReloadHandler(poolCache, redisCache, cfg.RegistryReloadSecret, cfgResolver, oidcHandler, lic))
 	}
 
-	permissionsHandler := handler.NewPermissionsHandler(permissionsStore)
+	permissionsHandler := handler.NewPermissionsHandler(permissionsStore).WithAudit(auditLogsStore)
 	licenseHandler := handler.NewLicenseHandler(lic, settingsStore, permissionsStore, log)
 	usersHandler := handler.NewUsersHandler(usersStore, store.NewSessionsStore(dbProvider), trustedDevicesStore, permissionsStore, settingsStore, resolved, cfg, dbProvider, notifyEmit, log).WithConfigResolver(cfgResolver).WithTfaReset(tfaLockout, auditLogsStore, tfaReplay)
 	hostsStore := store.NewHostsStore(dbProvider).WithSeatPolicy(lic)
@@ -319,6 +322,12 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 	searchStore := store.NewSearchStore(dbProvider)
 	searchHandler := handler.NewSearchHandler(searchStore, permissionsStore)
 	communityHandler := handler.NewCommunityHandler(cfg)
+	calendarStore := store.NewCalendarStore(dbProvider)
+	var calendarRebuild *handler.CalendarRebuildNotifier
+	if queueClient != nil {
+		calendarRebuild = handler.NewCalendarRebuildNotifier(queueClient, log)
+	}
+	calendarHandler := handler.NewCalendarHandler(calendarStore, usersStore, permissionsStore, settingsStore, auditLogsStore, lic, cfg, log).WithRebuild(calendarRebuild)
 
 	r.Get("/health", healthHandler(db, rdb))
 
@@ -407,8 +416,13 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 		r.With(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitAgent)).Post("/patching/runs/{id}/items", patchingHandler.ServePatchItems)
 		r.With(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitAgent)).Post("/hosts/reboots/{rebootId}/status", hostRebootsHandler.AgentStatus)
 		// Auto-enrollment (public, token in headers for enroll, query params for script)
-		r.With(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitAgent)).Post("/auto-enrollment/enroll", autoEnrollmentHandler.Enroll)
+		r.With(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitAgent), calendarRebuild.AfterWrite).Post("/auto-enrollment/enroll", autoEnrollmentHandler.Enroll)
 		r.With(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitAgent)).Get("/auto-enrollment/script", autoEnrollmentHandler.ServeScript)
+		// Feed secret in the path: inside context resolution, outside session auth. Do not move under the auth group.
+		r.With(
+			middleware.RateLimitByKey(redisResolver, "calendar-feed-ip", 600, time.Hour, middleware.ClientIPKey),
+			middleware.RateLimitByKey(redisResolver, "calendar-feed", 120, time.Hour, calendarFeedRateKey),
+		).Get("/calendar-feed/{feedId}/{secret}.ics", calendarHandler.ServeFeed)
 		// Agent WebSocket (GET with Upgrade: websocket)
 		r.Get("/agents/ws", agentWsHandler.ServeWS)
 		// SSH terminal WebSocket (ticket auth via query param).
@@ -467,6 +481,7 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 		// Scoped API (Basic Auth with auto_enrollment_tokens, integration_type "api")
 		r.Route("/api", func(r chi.Router) {
 			r.Use(middleware.ApiAuth(autoEnrollmentStore, log))
+			r.Use(calendarRebuild.AfterWrite)
 			r.With(middleware.RequireApiScope("host", "get")).Get("/hosts", apiHostsHandler.ListHosts)
 			r.With(middleware.RequireApiScope("host", "get")).Get("/hosts/{id}/stats", apiHostsHandler.GetHostStats)
 			r.With(middleware.RequireApiScope("host", "get")).Get("/hosts/{id}/info", apiHostsHandler.GetHostInfo)
@@ -491,6 +506,7 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 		r.Group(func(r chi.Router) {
 			r.Use(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitGeneral))
 			r.Use(middleware.AuthWithSessionCheck(cfg, store.NewSessionsStore(dbProvider), cfgResolver, log))
+			r.Use(calendarRebuild.AfterWrite)
 			// Swagger UI - JWT protected, documents integration API endpoints only
 			r.Get("/api-docs", func(w http.ResponseWriter, r *http.Request) {
 				http.Redirect(w, r, r.URL.Path+"/", http.StatusMovedPermanently)
@@ -574,6 +590,7 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 			// Listing roles stays open (used for role dropdowns in Users tab).
 			r.With(middleware.RequirePermission("can_manage_users", permissionsStore)).Get("/permissions/roles", permissionsHandler.GetRoles)
 			r.With(middleware.RequirePermission("can_manage_settings", permissionsStore)).Get("/permissions/roles/{role}", permissionsHandler.GetRole)
+			r.With(middleware.RequirePermission("can_manage_settings", permissionsStore)).Get("/permissions/roles/{role}/calendar-feeds", calendarHandler.RoleFeedCount)
 			r.With(middleware.RequirePermission("can_manage_settings", permissionsStore)).Put("/permissions/roles/{role}", permissionsHandler.UpdateRole)
 			r.With(middleware.RequirePermission("can_manage_settings", permissionsStore)).Delete("/permissions/roles/{role}", permissionsHandler.DeleteRole)
 			r.With(middleware.RequirePermission("can_manage_settings", permissionsStore)).Get("/settings", settingsHandler.Get)
@@ -680,6 +697,14 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 			r.With(middleware.RequirePermission("can_view_users", permissionsStore)).Get("/dashboard/recent-users", dashboardHandler.RecentUsers)
 			r.With(middleware.RequirePermission("can_view_hosts", permissionsStore)).Get("/dashboard/recent-collection", dashboardHandler.RecentCollection)
 
+			viewCalendar := middleware.RequirePermission("can_view_calendar", permissionsStore)
+			r.With(viewCalendar, middleware.RateLimitPerUser(redisResolver, "calendar-events", 120, time.Minute)).Get("/calendar/events", calendarHandler.Events)
+			r.Get("/calendar/feeds", calendarHandler.ListFeeds)
+			r.With(middleware.RequirePermission("can_manage_users", permissionsStore)).Get("/calendar/feeds/all", calendarHandler.ListAllFeeds)
+			r.With(middleware.RateLimitPerUser(redisResolver, "calendar-feed-create", 30, time.Hour)).Post("/calendar/feeds", calendarHandler.CreateFeed)
+			r.Patch("/calendar/feeds/{id}", calendarHandler.UpdateFeed)
+			r.With(middleware.RateLimitPerUser(redisResolver, "calendar-feed-regenerate", 30, time.Hour)).Post("/calendar/feeds/{id}/regenerate", calendarHandler.RegenerateFeed)
+			r.Delete("/calendar/feeds/{id}", calendarHandler.DeleteFeed)
 			r.With(middleware.RequirePermission("can_view_dashboard", permissionsStore)).Get("/automation/overview", automationHandler.Overview)
 			r.With(middleware.RequirePermission("can_view_dashboard", permissionsStore)).Get("/automation/stats", automationHandler.Stats)
 			r.With(middleware.RequirePermission("can_view_dashboard", permissionsStore)).Get("/automation/jobs/{queueName}", automationHandler.Jobs)
@@ -825,6 +850,7 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 			r.With(middleware.RequirePermission("can_view_users", permissionsStore)).Get("/auth/admin/users", usersHandler.List)
 			r.With(middleware.RequirePermission("can_manage_users", permissionsStore)).Post("/auth/admin/users", usersHandler.Create)
 			r.With(middleware.RequirePermission("can_manage_users", permissionsStore)).Put("/auth/admin/users/{userId}", usersHandler.Update)
+			r.With(middleware.RequirePermission("can_manage_users", permissionsStore)).Get("/auth/admin/users/{userId}/calendar-feeds", calendarHandler.UserFeedCount)
 			r.With(middleware.RequirePermission("can_manage_users", permissionsStore)).Delete("/auth/admin/users/{userId}", usersHandler.Delete)
 			r.With(middleware.RequirePermission("can_manage_users", permissionsStore)).Post("/auth/admin/users/{userId}/reset-password", usersHandler.ResetPassword)
 			r.With(middleware.RequirePermission("can_manage_users", permissionsStore)).Post("/auth/admin/users/{userId}/unlink-oidc", usersHandler.UnlinkOidc)
@@ -926,4 +952,13 @@ func corsOriginResolver(ctxRegistry *hostctx.Registry) middleware.OriginResolver
 		}
 		return middleware.EffectiveOrigin(r, host), true
 	}
+}
+
+func calendarFeedRateKey(r *http.Request) string {
+	id := chi.URLParam(r, "feedId")
+	if _, err := uuid.Parse(id); err != nil {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(chi.URLParam(r, "secret")))
+	return id + ":" + hex.EncodeToString(sum[:8])
 }

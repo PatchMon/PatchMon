@@ -86,6 +86,7 @@ func NewServer(opts asynq.RedisClientOpt, registry *agentregistry.Registry, db *
 		QueueLicense:                     1,
 		QueuePolicyScheduler:             1,
 		QueuePolicyHostCheck:             1,
+		QueueCalendar:                    1,
 	}
 	for _, t := range moduleTasks {
 		if t.Queue != "" {
@@ -132,6 +133,8 @@ type MuxOpts struct {
 	RebootsEnabled func(context.Context) (bool, error)
 	// PendingApply applies a chunk of a policy's bulk Apply; nil drops the tasks.
 	PendingApply PendingApplyFunc
+	// CalendarRebuild rebuilds one context's pre-generated calendar; nil drops the tasks.
+	CalendarRebuild CalendarRebuildFunc
 }
 
 // Mux returns a ServeMux with all handlers registered.
@@ -148,6 +151,10 @@ func Mux(opts MuxOpts) *asynq.ServeMux {
 	policyScheduler := NewPolicySchedulerHandler(db, opts.PoolCache, schedQueue, opts.PolicySweep, log)
 	for _, typ := range []string{TypePolicyScheduler, TypePolicySchedulerContext, TypePolicyHostCheck} {
 		mux.Handle(typ, wrap(typ, policyScheduler))
+	}
+	calendarRebuild := NewCalendarRebuildHandler(db, opts.PoolCache, schedQueue, opts.CalendarRebuild, log)
+	for _, typ := range []string{TypeCalendarRebuild, TypeCalendarMaintain} {
+		mux.Handle(typ, wrap(typ, calendarRebuild))
 	}
 	mux.Handle(TypeCoordinationLoops, wrap(TypeCoordinationLoops, NewCoordinationLoopsHandler(db, opts.PoolCache, opts.RDB, opts.RedisCache, log)))
 	mux.Handle(TypePendingApply, wrap(TypePendingApply, NewPendingApplyHandler(db, opts.PoolCache, opts.RDB, opts.RedisCache, opts.PendingApply, log)))
@@ -351,6 +358,10 @@ func NewScheduler(opts asynq.RedisClientOpt, db *database.DB, log *slog.Logger) 
 	}
 
 	metricsSendTask := asynq.NewTask(TypeMetricsSend, nil)
+	calendarMaintainTask := asynq.NewTask(TypeCalendarMaintain, nil)
+	if _, err := scheduler.Register("30 1 * * *", calendarMaintainTask, asynq.Queue(QueueCalendar), asynq.MaxRetry(0), asynq.Retention(AutomationRetention)); err != nil {
+		return nil, err
+	}
 	licenseSweepTask := asynq.NewTask(TypeLicenseSweep, nil)
 	if _, err := scheduler.Register("*/15 * * * *", licenseSweepTask, asynq.Queue(QueueLicense), asynq.Unique(14*time.Minute), asynq.MaxRetry(0), asynq.Retention(AutomationRetention)); err != nil {
 		return nil, err

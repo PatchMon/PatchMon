@@ -20,8 +20,29 @@ export const isLicenseLimitError = (error) =>
 	error?.response?.status === 402 &&
 	LICENSE_LIMIT_CODES.includes(error?.response?.data?.code);
 
-export const shouldRetryQuery = (failureCount, error) =>
-	error?.response?.status !== 402 && failureCount < 1;
+export const isCalendarBusy = (error) =>
+	error?.response?.status === 429 &&
+	error?.response?.data?.code === "calendar_busy";
+
+const CALENDAR_BUSY_RETRIES = 3;
+const CALENDAR_BUSY_DEFAULT_MS = 5000;
+
+export const calendarBusyDelay = (error) => {
+	const seconds = Number(error?.response?.headers?.["retry-after"]);
+	return Number.isFinite(seconds) && seconds > 0
+		? seconds * 1000
+		: CALENDAR_BUSY_DEFAULT_MS;
+};
+
+export const shouldRetryQuery = (failureCount, error) => {
+	if (isCalendarBusy(error)) return failureCount < CALENDAR_BUSY_RETRIES;
+	return error?.response?.status !== 402 && failureCount < 1;
+};
+
+export const queryRetryDelay = (failureCount, error) =>
+	isCalendarBusy(error)
+		? calendarBusyDelay(error)
+		: Math.min(1000 * 2 ** failureCount, 30000);
 
 export const moduleStatePresent = (state) =>
 	state === "active" || state === "read_only";

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/PatchMon/PatchMon/server-source-code/ee"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/agentregistry"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/calendar"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
@@ -236,6 +238,25 @@ func main() {
 	if queueClient != nil {
 		applyHosts.WithApplyQueue(queueClient)
 	}
+	calendarGen := calendar.NewGenerator(store.NewCalendarStore(schedDB), func(tz *string) string { return config.ResolveTimezone(tz, cfg) }, slog)
+	calendarRebuild := func(ctx context.Context, _ *database.DB, full, ifMissing bool) error {
+		rebuild := calendarGen.Rebuild
+		if ifMissing {
+			rebuild = func(ctx context.Context, _ bool) (calendar.RebuildStats, error) { return calendarGen.FirstBuild(ctx) }
+		}
+		stats, err := rebuild(ctx, full)
+		if cool, ok := errors.AsType[*calendar.RebuildCooldownError](err); ok {
+			return &queue.CalendarRebuildLater{After: cool.RetryAfter}
+		}
+		if errors.Is(err, store.ErrCalendarRebuildBusy) {
+			return &queue.CalendarRebuildLater{After: 10 * time.Second}
+		}
+		if err == nil && !stats.Skipped {
+			slog.Debug("calendar rebuild", "context", hostctx.TenantHostKey(ctx), "full", stats.Full, "sets_added", stats.Sets,
+				"sets_updated", stats.SetsUpdated, "sets_deleted", stats.SetsDeleted, "cost_rows", stats.Cost, "windows", stats.Windows, "reports", stats.Reports)
+		}
+		return err
+	}
 	queueMux := queue.Mux(queue.MuxOpts{
 		Registry:                     registry,
 		DB:                           db,
@@ -254,6 +275,7 @@ func main() {
 		LicenseRefresh:               licSvc.RefreshIfDue,
 		PolicySweep:                  policySweep,
 		PendingApply:                 applyHosts.RunPendingApply,
+		CalendarRebuild:              calendarRebuild,
 		RebootsEnabled:               rebootsCheck,
 		PatchGuard: func(ctx context.Context, hostID string) string {
 			h, err := store.NewHostsStore(&hostctx.DBResolver{Default: db}).GetByID(ctx, hostID)
@@ -280,6 +302,11 @@ func main() {
 			}
 		}()
 		slog.Info("scheduler started")
+	}
+	if task, err := queue.NewCalendarFirstBuildsTask(); err == nil {
+		if _, err := queueClient.Enqueue(task); err != nil && !errors.Is(err, asynq.ErrDuplicateTask) {
+			slog.Warn("calendar: could not queue first builds", "error", err)
+		}
 	}
 
 	// Seed event-driven scheduled report chains so reports fire at their next_run_at.
