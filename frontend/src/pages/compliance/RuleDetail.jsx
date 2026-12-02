@@ -262,12 +262,16 @@ export default function RuleDetail() {
 							className={`inline-flex items-center px-2 py-0.5 rounded text-xs font-medium ${
 								rule.profile_type === "docker-bench"
 									? "bg-blue-100 text-blue-800 dark:bg-blue-900/30 dark:text-blue-300"
-									: "bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-300"
+									: rule.profile_type === "oscap-docker"
+										? "bg-purple-100 text-purple-800 dark:bg-purple-900/30 dark:text-purple-300"
+										: "bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-300"
 							}`}
 						>
 							{rule.profile_type === "docker-bench"
 								? "Docker Bench"
-								: "OpenSCAP"}
+								: rule.profile_type === "oscap-docker"
+									? "Docker image CVEs"
+									: "OpenSCAP"}
 						</span>
 					</div>
 				</div>

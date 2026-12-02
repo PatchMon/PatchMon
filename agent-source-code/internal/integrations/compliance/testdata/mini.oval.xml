@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<oval_definitions xmlns="http://oval.mitre.org/XMLSchema/oval-definitions-5">
+ <definitions>
+  <definition class="patch" id="oval:com.redhat.rhsa:def:202698115" version="637">
+   <metadata>
+    <title>RHSA-2026:98115: gcc security update (Moderate)</title>
+    <reference ref_id="RHSA-2026:98115" ref_url="https://access.redhat.com/errata/RHSA-2026:98115" source="RHSA"/>
+    <reference ref_id="CVE-2026-114690" ref_url="https://access.redhat.com/security/cve/CVE-2026-114690" source="CVE"/>
+    <advisory from="secalert@redhat.com">
+     <severity>Moderate</severity>
+     <cve impact="moderate">CVE-2026-114690</cve>
+     <cve impact="moderate">CVE-2026-114691</cve>
+    </advisory>
+   </metadata>
+   <criteria operator="AND"><criterion test_ref="oval:com.redhat.rhsa:tst:1" comment="x"/></criteria>
+  </definition>
+  <definition class="patch" id="oval:com.redhat.rhsa:def:202600001" version="1">
+   <metadata>
+    <title>RHSA-2026:0001: openssl security update (Important)</title>
+    <reference ref_id="RHSA-2026:0001" ref_url="https://access.redhat.com/errata/RHSA-2026:0001" source="RHSA"/>
+    <advisory><severity>Important</severity><cve>CVE-2026-0001</cve></advisory>
+   </metadata>
+  </definition>
+  <definition class="patch" id="oval:com.redhat.rhsa:def:202600002" version="1">
+   <metadata><title>RHSA-2026:0002: unrelated (Low)</title><advisory><severity>Low</severity></advisory></metadata>
+  </definition>
+ </definitions>
+</oval_definitions>

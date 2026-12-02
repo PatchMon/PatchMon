@@ -1224,13 +1224,9 @@ func reportIntegrationStatus(ctx context.Context) {
 					Category:    "docker",
 				})
 			} else {
-				// Check if we're on Ubuntu/Debian where oscap-docker is not supported
-				if _, err := exec.LookPath("apt-get"); err == nil {
-					// Ubuntu/Debian - oscap-docker requires 'atomic' package which isn't available
-					components["oscap-docker"] = "unavailable"
-				} else {
-					components["oscap-docker"] = "failed"
-				}
+				// Needs the oscap binary (installed with OpenSCAP) and a
+				// responding Docker daemon.
+				components["oscap-docker"] = "failed"
 			}
 		} else {
 			// Docker integration not enabled - mark as unavailable (not failed)
@@ -3368,7 +3364,7 @@ func runComplianceScanWithOptions(ctx context.Context, options *models.Complianc
 	return nil
 }
 
-// runDockerImageScan runs a CVE scan on Docker images using oscap-docker
+// runDockerImageScan runs a CVE scan on Docker images with OpenSCAP and Red Hat OVAL data
 func runDockerImageScan(imageName, containerName string, scanAllImages bool) error {
 	logger.WithFields(logutil.SanitizeMap(map[string]interface{}{
 		"image_name":      imageName,
@@ -3383,14 +3379,14 @@ func runDockerImageScan(imageName, containerName string, scanAllImages bool) err
 
 	// Check if compliance integration is enabled (required for oscap-docker)
 	if !cfgManager.IsIntegrationEnabled("compliance") {
-		return fmt.Errorf("compliance integration is not enabled (required for oscap-docker)")
+		return fmt.Errorf("compliance integration is not enabled (required for Docker image CVE scans)")
 	}
 
 	// Create oscap-docker scanner
 	oscapDockerScanner := compliance.NewOscapDockerScanner(logger)
 	if !oscapDockerScanner.IsAvailable() {
-		sendComplianceProgress("failed", "Docker Image CVE Scan", "oscap-docker not available", 0, "oscap-docker is not installed or Docker is not running")
-		return fmt.Errorf("oscap-docker is not available")
+		sendComplianceProgress("failed", "Docker Image CVE Scan", "Docker image CVE scanning not available", 0, "OpenSCAP (oscap) is not installed or Docker is not running")
+		return fmt.Errorf("docker image CVE scanning is not available")
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
@@ -3402,12 +3398,21 @@ func runDockerImageScan(imageName, containerName string, scanAllImages bool) err
 		// Scan all Docker images
 		sendComplianceProgress("started", "Docker Image CVE Scan", "Scanning all Docker images for CVEs...", 5, "")
 
-		results, err := oscapDockerScanner.ScanAllImages(ctx)
+		results, skipped, err := oscapDockerScanner.ScanAllImages(ctx)
 		if err != nil {
 			sendComplianceProgress("failed", "Docker Image CVE Scan", "Failed to scan images", 0, err.Error())
 			return fmt.Errorf("failed to scan all images: %w", err)
 		}
 		scans = results
+		if len(skipped) > 0 {
+			logger.WithField("images", skipped).Info("Skipped Docker images that are not RHEL/UBI-based or could not be scanned")
+		}
+		if len(scans) == 0 && len(skipped) > 0 {
+			msg := fmt.Sprintf("No RHEL/UBI-based images to scan (%d skipped)", len(skipped))
+			sendComplianceProgress("completed", "Docker Image CVE Scan", msg, 100, "")
+			logger.Info(msg)
+			return nil
+		}
 	} else if imageName != "" {
 		// Scan specific image
 		sendComplianceProgress("started", "Docker Image CVE Scan", fmt.Sprintf("Scanning image %s for CVEs...", imageName), 5, "")
@@ -3480,17 +3485,17 @@ func runDockerImageScan(imageName, containerName string, scanAllImages bool) err
 	}
 
 	// Send progress: completed
-	totalCVEs := 0
+	totalAdvisories := 0
 	for _, scan := range scans {
-		totalCVEs += scan.Failed
+		totalAdvisories += scan.Failed
 	}
-	completedMsg := fmt.Sprintf("Scan completed! Found %d CVEs across %d images", totalCVEs, len(scans))
+	completedMsg := fmt.Sprintf("Scan completed! Found %d unpatched security advisories across %d images", totalAdvisories, len(scans))
 	sendComplianceProgress("completed", "Docker Image CVE Scan", completedMsg, 100, "")
 
 	logger.WithFields(logutil.SanitizeMap(map[string]interface{}{
 		"scans_received": response.ScansReceived,
 		"images_scanned": len(scans),
-		"cves_found":     totalCVEs,
+		"advisories":     totalAdvisories,
 	})).Info("Docker image CVE scan results sent to server")
 
 	return nil

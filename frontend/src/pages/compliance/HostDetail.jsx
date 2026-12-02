@@ -265,7 +265,7 @@ const ComplianceHostDetail = () => {
 										title={
 											!ws_status?.connected
 												? "Host is disconnected"
-												: "Scan all Docker images on this host for CVEs (oscap-docker)"
+												: "Scan the RHEL and UBI-based Docker images on this host for unpatched CVEs (OpenSCAP with Red Hat OVAL data)"
 										}
 									>
 										<Container className="h-4 w-4" />
