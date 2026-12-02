@@ -14,6 +14,7 @@ import {
 	sortPolicies,
 	toggleWeekday,
 	updateBody,
+	windowProblems,
 	withNewPriorities,
 } from "../../utils/policySettings";
 
@@ -395,5 +396,60 @@ describe("updateBody", () => {
 		]) {
 			expect(Object.hasOwn(updateBody(policy, form), "priority")).toBe(false);
 		}
+	});
+});
+
+describe("windowProblems", () => {
+	it("names every missing part of a recurring window", () => {
+		expect(
+			Object.keys(windowProblems({ trigger: "recurring", scope: "security" })),
+		).toEqual(["schedule.recurrence", "schedule.window_start"]);
+		expect(
+			Object.keys(
+				windowProblems({
+					trigger: "recurring",
+					recurrence: "weekly",
+					weekdays: [],
+					window_start: "02:00",
+				}),
+			),
+		).toEqual(["schedule.weekdays"]);
+		expect(
+			Object.keys(
+				windowProblems({
+					trigger: "recurring",
+					recurrence: "monthly",
+					window_start: "02:00",
+				}),
+			),
+		).toEqual(["schedule.monthday"]);
+	});
+
+	it("accepts a complete window and other triggers", () => {
+		expect(
+			windowProblems({
+				trigger: "recurring",
+				recurrence: "patch_tuesday",
+				window_start: "22:00",
+			}),
+		).toEqual({});
+		expect(windowProblems({ trigger: "manual" })).toEqual({});
+		expect(windowProblems(undefined)).toEqual({});
+	});
+
+	it("counts what the policy inherits from the Default policy", () => {
+		const inherited = {
+			trigger: "recurring",
+			recurrence: "weekly",
+			weekdays: [6],
+			window_start: "03:00",
+		};
+		expect(windowProblems({}, inherited)).toEqual({});
+		expect(
+			Object.keys(
+				windowProblems({ trigger: "recurring" }, { recurrence: "daily" }),
+			),
+		).toEqual(["schedule.window_start"]);
+		expect(windowProblems({ trigger: "manual" }, inherited)).toEqual({});
 	});
 });

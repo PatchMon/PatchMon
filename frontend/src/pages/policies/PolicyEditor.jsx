@@ -60,6 +60,7 @@ import {
 	setSetting,
 	settingsEqual,
 	updateBody,
+	windowProblems,
 } from "../../utils/policySettings";
 import { invalidateHostScope } from "../../utils/queryScopes";
 
@@ -130,6 +131,7 @@ const PolicyEditor = ({ id }) => {
 	const [errors, setErrors] = useState({});
 	const [saveError, setSaveError] = useState(null);
 	const [applyResult, setApplyResult] = useState(null);
+	const [windowChecked, setWindowChecked] = useState(false);
 
 	useEffect(() => {
 		if (policy && !dirty) setForm(formFrom(policy));
@@ -140,12 +142,24 @@ const PolicyEditor = ({ id }) => {
 		? undefined
 		: defaults.data?.find((p) => p.is_default)?.settings;
 	const inherit = inheritanceFor({ mode, defaultSettings });
+	const windowIssues = inheritedReady
+		? windowProblems(form.settings?.schedule, inherited)
+		: {};
+	const storedIncomplete =
+		inheritedReady &&
+		Object.keys(windowProblems(policy?.settings?.schedule, inherited)).length >
+			0;
+	const windowBlocked = Object.keys(windowIssues).length > 0;
+	const showWindowIssues = windowBlocked && (windowChecked || storedIncomplete);
+	const shownErrors = showWindowIssues
+		? { ...windowIssues, ...errors }
+		: errors;
 	const entries = navEntries({
 		prefix: PREFIX,
 		showWindow:
 			scheduleScope(form.settings?.schedule, { inherited }).trigger ===
 			"recurring",
-		errors,
+		errors: shownErrors,
 	});
 	const { active, goTo } = useSectionNav(entries.map((e) => e.id));
 
@@ -216,6 +230,15 @@ const PolicyEditor = ({ id }) => {
 		},
 	});
 
+	const onSave = () => {
+		if (windowBlocked) {
+			setWindowChecked(true);
+			goTo(`${PREFIX}recurring-window`);
+			return;
+		}
+		once(save);
+	};
+
 	const refreshPending = () => {
 		queryClient.invalidateQueries({ queryKey: policyKeys.detail(id) });
 		setTimeout(
@@ -274,6 +297,7 @@ const PolicyEditor = ({ id }) => {
 		setDirty(false);
 		setErrors({});
 		setSaveError(null);
+		setWindowChecked(false);
 	};
 
 	if (isLoading) {
@@ -322,7 +346,7 @@ const PolicyEditor = ({ id }) => {
 		idPrefix: PREFIX,
 		settings: form.settings,
 		onChange: onSettingChange,
-		errors,
+		errors: shownErrors,
 		mode,
 		disabled: !canWrite,
 	};
@@ -385,7 +409,7 @@ const PolicyEditor = ({ id }) => {
 							)}
 							<button
 								type="button"
-								onClick={() => once(save)}
+								onClick={onSave}
 								disabled={unchanged || !inheritedReady || save.isPending}
 								className="btn-primary gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
 							>
@@ -495,6 +519,20 @@ const PolicyEditor = ({ id }) => {
 				</div>
 			)}
 
+			{showWindowIssues && (
+				<div
+					role="alert"
+					className="p-3 bg-warning-50 dark:bg-warning-900 border border-warning-200 dark:border-warning-700 rounded-md flex gap-2"
+				>
+					<AlertTriangle className="h-5 w-5 text-warning-600 dark:text-warning-400 flex-shrink-0" />
+					<p className="text-sm text-warning-800 dark:text-warning-200">
+						{storedIncomplete && !windowChecked
+							? "This policy's recurring window is missing settings it needs, so its hosts are not patched on the schedule you expect. Fill in the highlighted fields, or choose another trigger."
+							: "This recurring window is missing settings it needs. Fill in the highlighted fields, or choose another trigger, before saving."}
+					</p>
+				</div>
+			)}
+
 			{(policy.pending_hosts ?? 0) > 0 && (
 				<PendingApplyBar
 					detail={pendingSummary(policy)}
@@ -546,7 +584,12 @@ const PolicyEditor = ({ id }) => {
 						{coordination}
 					</section>
 					<div id={`${PREFIX}assignments`} className={scrollSection()}>
-						<AssignmentsPanel policy={policy} canWrite={canWrite} />
+						<AssignmentsPanel
+							policy={policy}
+							canWrite={canWrite}
+							inherited={inherited}
+							ready={inheritedReady}
+						/>
 					</div>
 					<RingsPanel policy={policy} canWrite={canWrite} idPrefix={PREFIX} />
 				</div>

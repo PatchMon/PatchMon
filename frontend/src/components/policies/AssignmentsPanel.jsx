@@ -15,6 +15,12 @@ import {
 	refusalMessage,
 	refusedHostIds,
 } from "../../utils/policiesApi";
+import {
+	AUTOMATIC_TRIGGERS,
+	resolvedSchedule,
+	scheduleSummary,
+	windowProblems,
+} from "../../utils/policySettings";
 import { invalidateHostScope } from "../../utils/queryScopes";
 import ModalPortal from "../ui/ModalPortal";
 import TableShell from "../ui/TableShell";
@@ -148,6 +154,47 @@ export const PreviewHostsModal = ({ isOpen, onClose, policy }) => {
 	);
 };
 
+const windowWarning = (own, inherited) => {
+	const keys = Object.keys(windowProblems(own, inherited));
+	if (keys.length === 0) return undefined;
+	if (keys.length === 1 && keys[0] === "schedule.window_start")
+		return "This policy's recurring window has no start time, so it opens at midnight.";
+	return "This policy's recurring window is incomplete, so these hosts will not be patched on a schedule until it is finished.";
+};
+
+const hostsPhrase = (n) => `${n} ${n === 1 ? "host" : "hosts"}`;
+
+export const automaticAssignConfirm = ({
+	policy,
+	inherited,
+	target,
+	hostCount,
+}) => {
+	const own = policy?.settings?.schedule;
+	const sc = resolvedSchedule(own, inherited);
+	if (!AUTOMATIC_TRIGGERS.includes(sc.trigger)) return null;
+	const when = scheduleSummary({ schedule: sc });
+	const what = sc.scope === "security" ? "security updates" : "all updates";
+	const approval =
+		sc.approval === "approve_first"
+			? " Each run waits for approval before it starts."
+			: "";
+	let who;
+	if (target.type === "host") who = `host ${target.name}`;
+	else if (hostCount === undefined) who = `the hosts in group ${target.name}`;
+	else if (hostCount === 0)
+		who = `group ${target.name} (no hosts yet; hosts added later follow it too)`;
+	else who = `the ${hostsPhrase(hostCount)} in group ${target.name}`;
+	return {
+		title: "Turn on automatic patching?",
+		subtitle: "Applies as soon as you confirm",
+		message: `"${policy.name}" will install ${what} on ${who} without anyone starting a run. Schedule: ${when}.${approval} A host that a policy higher in the list already covers keeps that policy.`,
+		warning: windowWarning(own, inherited),
+		confirmLabel: "Assign and patch automatically",
+		variant: "primary",
+	};
+};
+
 export const viaText = (row) => {
 	if (row?.via === "group")
 		return row.group_name ? `Group ${row.group_name}` : "Group assignment";
@@ -156,11 +203,11 @@ export const viaText = (row) => {
 	return row?.reason || "";
 };
 
-const AssignmentsPanel = ({ policy, canWrite }) => {
+const AssignmentsPanel = ({ policy, canWrite, inherited, ready = true }) => {
 	const queryClient = useQueryClient();
 	const toast = useToast();
 	const confirm = useConfirm();
-	const { hostName, nameOf } = useTargetNames();
+	const { hostName, nameOf, groups } = useTargetNames();
 	const [preview, setPreview] = useState(false);
 	const { data: assignments, isLoading } = useQuery({
 		queryKey: policyKeys.assignments(policy.id),
@@ -194,6 +241,20 @@ const AssignmentsPanel = ({ policy, canWrite }) => {
 			),
 		onSettled: settled,
 	});
+
+	const askAdd = async (t) => {
+		const ask = automaticAssignConfirm({
+			policy,
+			inherited,
+			target: t,
+			hostCount:
+				t.type === "group"
+					? groups.find((g) => g.id === t.id)?._count?.hosts
+					: 1,
+		});
+		if (ask && !(await confirm(ask))) return;
+		add.mutate(t);
+	};
 
 	const askRemove = async (a) => {
 		const name = a.target_name || nameOf(a.target_type, a.target_id);
@@ -251,7 +312,8 @@ const AssignmentsPanel = ({ policy, canWrite }) => {
 						Assignments
 					</h2>
 					<p className="mt-1 text-sm text-secondary-600 dark:text-secondary-300">
-						Groups and hosts this policy applies to.
+						Groups and hosts this policy applies to. Changes here apply straight
+						away; they are not part of Save.
 					</p>
 				</div>
 				{previewButton}
@@ -338,8 +400,8 @@ const AssignmentsPanel = ({ policy, canWrite }) => {
 					</h3>
 					<TargetPicker
 						picked={picked}
-						disabled={add.isPending}
-						onPick={(t) => add.mutate(t)}
+						disabled={add.isPending || !ready}
+						onPick={askAdd}
 					/>
 				</div>
 			)}

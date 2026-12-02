@@ -106,6 +106,41 @@ export const cleanSchedule = (schedule, options = {}) => {
 	return sc;
 };
 
+export const WINDOW_PROBLEMS = {
+	"schedule.recurrence": "Choose how often the window repeats.",
+	"schedule.weekdays": "Pick at least one day.",
+	"schedule.monthday": "Enter the day of the month.",
+	"schedule.window_start": "Choose the time the window opens.",
+};
+
+export const windowProblems = (schedule, inherited) => {
+	const own = cleanSchedule(schedule || {}, { inherited }) || {};
+	const inh = inherited || {};
+	const pick = (k) => own[k] ?? inh[k];
+	if (pick("trigger") !== "recurring") return {};
+	const out = {};
+	const rec = pick("recurrence");
+	if (!rec) out["schedule.recurrence"] = WINDOW_PROBLEMS["schedule.recurrence"];
+	else if (rec === "weekly" && !(pick("weekdays") || []).length)
+		out["schedule.weekdays"] = WINDOW_PROBLEMS["schedule.weekdays"];
+	else if (rec === "monthly" && pick("monthday") == null)
+		out["schedule.monthday"] = WINDOW_PROBLEMS["schedule.monthday"];
+	if (!pick("window_start"))
+		out["schedule.window_start"] = WINDOW_PROBLEMS["schedule.window_start"];
+	return out;
+};
+
+export const AUTOMATIC_TRIGGERS = [
+	"on_available",
+	"on_available_delay",
+	"recurring",
+];
+
+export const resolvedSchedule = (schedule, inherited) => ({
+	...(inherited || {}),
+	...(schedule || {}),
+});
+
 export const OVERRIDE_FORBIDDEN = ["max_concurrent", "stagger_seconds"];
 
 export const settingsForWrite = (
