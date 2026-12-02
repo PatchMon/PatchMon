@@ -31,7 +31,10 @@ var ErrDockerUnavailable = errors.New("docker is not available")
 
 type manifestResolver interface {
 	ManifestDigest(ctx context.Context, ref registry.Ref) (string, error)
+	PlatformDigest(ctx context.Context, ref registry.Ref, digest string, p registry.Platform) (string, error)
 }
+
+type platformLookup func(ctx context.Context, imageID string) (registry.Platform, bool)
 
 type checkTarget struct {
 	result      models.DockerImageCheckResult
@@ -74,7 +77,7 @@ func (d *Integration) CheckImageUpdates(ctx context.Context, agentVersion string
 		UserAgent:   "patchmon-agent/" + agentVersion,
 	}
 
-	results := runImageChecks(ctx, planImageChecks(images, d.pinnedDigests(ctx)), resolver)
+	results := runImageChecks(ctx, planImageChecks(images, d.pinnedDigests(ctx)), resolver, d.imagePlatform)
 	resolver.CloseIdleConnections()
 	if len(results) > models.MaxImageCheckResults {
 		d.logger.WithField("results", len(results)).Warn("Too many Docker images to report, truncating update check results")
@@ -104,6 +107,16 @@ func (d *Integration) CheckImageUpdates(ctx context.Context, agentVersion string
 		AgentVersion: agentVersion,
 		Results:      results,
 	}, nil
+}
+
+func (d *Integration) imagePlatform(ctx context.Context, imageID string) (registry.Platform, bool) {
+	ictx, cancel := context.WithTimeout(ctx, containerInspectTimeout)
+	defer cancel()
+	res, err := d.client.ImageInspect(ictx, imageID)
+	if err != nil || res.Os == "" || res.Architecture == "" {
+		return registry.Platform{}, false
+	}
+	return registry.Platform{OS: res.Os, Architecture: res.Architecture, Variant: res.Variant}, true
 }
 
 type pinnedRefs map[string]map[string]bool
@@ -217,7 +230,7 @@ type remoteOutcome struct {
 	err    error
 }
 
-func runImageChecks(ctx context.Context, targets []checkTarget, resolver manifestResolver) []models.DockerImageCheckResult {
+func runImageChecks(ctx context.Context, targets []checkTarget, resolver manifestResolver, platformOf platformLookup) []models.DockerImageCheckResult {
 	byHost := make(map[string][]registry.Ref)
 	seen := make(map[registry.Ref]bool)
 	var hosts []string
@@ -275,7 +288,7 @@ func runImageChecks(ctx context.Context, targets []checkTarget, resolver manifes
 			case out.err != nil:
 				r.Status = models.ImageCheckUnknown
 				r.Reason = reasonFor(out.err)
-			case slices.Contains(t.localDigest, out.digest):
+			case slices.Contains(t.localDigest, out.digest), samePlatformImage(ctx, t, out.digest, resolver, platformOf):
 				r.Status = models.ImageCheckUpToDate
 				r.RemoteDigest = out.digest
 			default:
@@ -286,6 +299,26 @@ func runImageChecks(ctx context.Context, targets []checkTarget, resolver manifes
 		results = append(results, r)
 	}
 	return results
+}
+
+func samePlatformImage(ctx context.Context, t checkTarget, remoteDigest string, resolver manifestResolver, platformOf platformLookup) bool {
+	if platformOf == nil || ctx.Err() != nil {
+		return false
+	}
+	p, ok := platformOf(ctx, t.result.ImageID)
+	if !ok {
+		return false
+	}
+	remote, err := resolver.PlatformDigest(ctx, t.ref, remoteDigest, p)
+	if err != nil {
+		return false
+	}
+	for _, local := range t.localDigest {
+		if got, err := resolver.PlatformDigest(ctx, t.ref, local, p); err == nil && got == remote {
+			return true
+		}
+	}
+	return false
 }
 
 func reasonFor(err error) string {

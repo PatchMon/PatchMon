@@ -3392,6 +3392,7 @@ The agent on each host does the checking, not the PatchMon server:
 
 - For every tagged image on the host, the agent asks the image's registry which image the tag points at now (its digest) and compares it with the digest of the copy on the host.
 - It only asks for the digest. It does not pull or download the image, and the requests do not count towards Docker Hub's pull rate limits.
+- When the digests differ and the tag is a multi-platform image, the agent reads the tag's list of platform images, old and new, and only reports an update when the image for the host's own platform (for example `linux/amd64`) has changed. A tag republished with only other platforms rebuilt stays **Up to date**, although its two digests differ. Reading those lists counts as a pull on Docker Hub; the agent keeps them in memory while it runs, so each list is normally read only once.
 - It uses the host's own network connection and the registry logins already on the host (from `docker login`), so private registries work wherever Docker itself can pull. Credentials are never sent to PatchMon.
 - Each image is checked once per run even when several containers use it.
 
@@ -3410,7 +3411,7 @@ Hosts whose agent is offline are skipped, so check them again once they reconnec
 
 | Status | Meaning |
 |--------|---------|
-| **Update available** | The registry has a different image for this tag than the one on the host. Pull the image and recreate the container to pick it up. |
+| **Update available** | The registry has a different image for this tag than the one on the host, for the host's platform. Pull the image and recreate the container to pick it up. |
 | **Recreate needed** | A newer image for the container's tag is already pulled on this host, but the container still runs the old one. Recreate the container (for example `docker compose up -d`). Shown for containers, and as a count on images. |
 | **Up to date** | The registry's image for this tag matches the one on the host. Hover to see when it was checked. |
 | **Unknown** | The check ran but could not reach a conclusion. Hover to see the reason (below). PatchMon never shows an inconclusive check as up to date. |
