@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -85,6 +86,24 @@ func TestExtractTarKeepsOnlyScannedPathsInsideRoot(t *testing.T) {
 	id, ver := readOSRelease(root)
 	if id != "rhel" || ver != "8.6" {
 		t.Fatalf("readOSRelease = %q %q", id, ver)
+	}
+}
+
+func TestExtractTarStaysInsideRootThroughSymlinks(t *testing.T) {
+	root := t.TempDir()
+	outside := t.TempDir()
+	// A symlink already in root that points outside must not carry writes out.
+	if err := os.Symlink(outside, filepath.Join(root, "etc")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	_ = extractTar(makeTar(t, []tarEntry{
+		{name: "etc/passwd", typ: tar.TypeReg, body: "x"},
+		{name: "etc/link", typ: tar.TypeSymlink, link: "/usr/lib/os-release"},
+	}), root, 1<<20)
+	for _, p := range []string{"passwd", "link"} {
+		if _, err := os.Lstat(filepath.Join(outside, p)); err == nil {
+			t.Errorf("%s was written outside the root", p)
+		}
 	}
 }
 
@@ -197,7 +216,8 @@ func TestFeedPathDownloadsCachesAndFallsBack(t *testing.T) {
 		t.Fatal("cached feed does not match the decompressed fixture")
 	}
 	info, _ := os.Stat(s.cacheDir)
-	if info.Mode().Perm() != 0o700 {
+	// Windows has no Unix permission bits; oscap-docker only runs on Linux.
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o700 {
 		t.Errorf("cache dir mode = %v", info.Mode().Perm())
 	}
 

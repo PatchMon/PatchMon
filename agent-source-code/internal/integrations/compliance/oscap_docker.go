@@ -307,12 +307,19 @@ func exportContainer(ctx context.Context, container, root string) error {
 	return nil
 }
 
-// extractTar writes the wanted entries of a tar stream under root. Entry
-// names are cleaned and must stay inside root; only directories, regular
-// files and symlinks are written, and symlinks are rewritten so they
-// resolve inside root (an image's /etc/os-release is usually an absolute
-// link to /usr/lib/os-release).
+// extractTar writes the wanted entries of a tar stream under root. Every
+// write goes through an os.Root, so nothing can land outside root even by
+// way of a symlink. Entry names must be local paths; only directories,
+// regular files and symlinks are written, and symlink targets are rewritten
+// relative to root (an image's /etc/os-release is usually an absolute link
+// to /usr/lib/os-release).
 func extractTar(r io.Reader, root string, maxBytes int64) error {
+	dst, err := os.OpenRoot(root)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = dst.Close() }()
+
 	tr := tar.NewReader(r)
 	var written int64
 	for {
@@ -324,23 +331,23 @@ func extractTar(r io.Reader, root string, maxBytes int64) error {
 			return err
 		}
 		name := path.Clean(strings.TrimPrefix(hdr.Name, "./"))
-		if name == "." || strings.HasPrefix(name, "../") || name == ".." || path.IsAbs(name) || !wantPath(name) {
+		local := filepath.FromSlash(name)
+		if !filepath.IsLocal(local) || !wantPath(name) {
 			continue
 		}
-		dest := filepath.Join(root, filepath.FromSlash(name))
 		switch hdr.Typeflag {
 		case tar.TypeDir:
-			if err := os.MkdirAll(dest, 0o700); err != nil {
+			if err := dst.MkdirAll(local, 0o700); err != nil {
 				return err
 			}
 		case tar.TypeReg:
 			if written+hdr.Size > maxBytes {
 				return fmt.Errorf("image filesystem is larger than %d bytes in the scanned paths", maxBytes)
 			}
-			if err := os.MkdirAll(filepath.Dir(dest), 0o700); err != nil {
+			if err := dst.MkdirAll(filepath.Dir(local), 0o700); err != nil {
 				return err
 			}
-			f, err := os.OpenFile(dest, os.O_CREATE|os.O_WRONLY|os.O_TRUNC|os.O_EXCL, 0o600)
+			f, err := dst.OpenFile(local, os.O_CREATE|os.O_WRONLY|os.O_TRUNC|os.O_EXCL, 0o600)
 			if err != nil {
 				if errors.Is(err, os.ErrExist) {
 					continue // duplicate entry; keep the first
@@ -361,18 +368,18 @@ func extractTar(r io.Reader, root string, maxBytes int64) error {
 			if !path.IsAbs(target) {
 				target = path.Join(path.Dir(name), target)
 			}
-			target = path.Clean(strings.TrimPrefix(target, "/"))
-			if target == ".." || strings.HasPrefix(target, "../") {
+			targetLocal := filepath.FromSlash(path.Clean(strings.TrimPrefix(target, "/")))
+			if !filepath.IsLocal(targetLocal) {
 				continue
 			}
-			rel, err := filepath.Rel(filepath.Dir(dest), filepath.Join(root, filepath.FromSlash(target)))
+			rel, err := filepath.Rel(filepath.Dir(local), targetLocal)
 			if err != nil {
 				continue
 			}
-			if err := os.MkdirAll(filepath.Dir(dest), 0o700); err != nil {
+			if err := dst.MkdirAll(filepath.Dir(local), 0o700); err != nil {
 				return err
 			}
-			if err := os.Symlink(rel, dest); err != nil && !errors.Is(err, os.ErrExist) {
+			if err := dst.Symlink(rel, local); err != nil && !errors.Is(err, os.ErrExist) {
 				return err
 			}
 		}
