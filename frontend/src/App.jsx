@@ -84,7 +84,7 @@ const PageLoadingFallback = () => (
 	</div>
 );
 
-function AppRoutes() {
+export function AppRoutes() {
 	const {
 		needsFirstTimeSetup,
 		setupCheckError,
@@ -367,17 +367,7 @@ function AppRoutes() {
 					<Route
 						path="/settings"
 						element={
-							<ProtectedRoute
-								requireAnyPermissions={[
-									"can_view_users",
-									"can_manage_users",
-									"can_manage_notifications",
-									"can_view_notification_logs",
-									"can_manage_settings",
-									"can_manage_hosts",
-									"can_manage_license",
-								]}
-							>
+							<ProtectedRoute>
 								<SettingsLayout>
 									<Suspense fallback={<PageLoadingFallback />}>
 										<Outlet />
