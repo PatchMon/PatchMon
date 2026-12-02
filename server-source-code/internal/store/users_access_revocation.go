@@ -27,6 +27,9 @@ func (s *UsersStore) revoking(ctx context.Context, userID string, a AccessRevoca
 	if err := q.LockCalendarFeedsForUser(ctx, userID); err != nil {
 		return err
 	}
+	if err := q.LockUserForRevocation(ctx, userID); err != nil {
+		return err
+	}
 	if change != nil {
 		if err := change(q); err != nil {
 			return err

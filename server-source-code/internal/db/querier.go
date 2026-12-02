@@ -849,6 +849,7 @@ type Querier interface {
 	LockCalendarFeedAccess(ctx context.Context, userID string) (string, error)
 	LockCalendarFeedOwner(ctx context.Context, id string) (LockCalendarFeedOwnerRow, error)
 	LockCalendarFeedOwnerRole(ctx context.Context, role string) ([]string, error)
+	LockCalendarFeedSession(ctx context.Context, arg LockCalendarFeedSessionParams) (string, error)
 	LockCalendarFeedsForUser(ctx context.Context, userID string) error
 	LockCoordinationRule(ctx context.Context, ruleID string) error
 	LockCoordinationRuleWrites(ctx context.Context) error
@@ -867,6 +868,7 @@ type Querier interface {
 	LockPolicyFireClaim(ctx context.Context, arg LockPolicyFireClaimParams) (string, error)
 	LockPolicyTriggerClaim(ctx context.Context, arg LockPolicyTriggerClaimParams) (string, error)
 	LockRolloutHostClaim(ctx context.Context, arg LockRolloutHostClaimParams) (string, error)
+	LockUserForRevocation(ctx context.Context, userID string) error
 	LockVulnHost(ctx context.Context, hostID string) error
 	LockVulnHostSlots(ctx context.Context) error
 	LockVulnLookups(ctx context.Context) error

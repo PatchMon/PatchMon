@@ -86,7 +86,10 @@ func feedFromRow(id, userID, username, name string, filter []byte, detail string
 	return f
 }
 
-func (s *CalendarStore) withFeedAccess(ctx context.Context, userID string, fn func(*db.Queries) error) error {
+func (s *CalendarStore) withFeedAccess(ctx context.Context, userID, sessionID string, fn func(*db.Queries) error) error {
+	if sessionID == "" {
+		return ErrCalendarAccessRevoked
+	}
 	d := s.db.DB(ctx)
 	tx, err := d.Begin(ctx)
 	if err != nil {
@@ -102,15 +105,20 @@ func (s *CalendarStore) withFeedAccess(ctx context.Context, userID string, fn fu
 	} else if err != nil {
 		return err
 	}
+	if _, err := q.LockCalendarFeedSession(ctx, db.LockCalendarFeedSessionParams{SessionID: sessionID, UserID: userID}); errors.Is(err, pgx.ErrNoRows) {
+		return ErrCalendarAccessRevoked
+	} else if err != nil {
+		return err
+	}
 	if err := fn(q); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
 }
 
-func (s *CalendarStore) CreateFeed(ctx context.Context, id, userID, name string, secretHash, filter []byte, detail string, maxFeeds int32) (*CalendarFeed, error) {
+func (s *CalendarStore) CreateFeed(ctx context.Context, id, userID, sessionID, name string, secretHash, filter []byte, detail string, maxFeeds int32) (*CalendarFeed, error) {
 	var f CalendarFeed
-	err := s.withFeedAccess(ctx, userID, func(q *db.Queries) error {
+	err := s.withFeedAccess(ctx, userID, sessionID, func(q *db.Queries) error {
 		row, err := q.CreateCalendarFeed(ctx, db.CreateCalendarFeedParams{ID: id, UserID: userID, Name: name, SecretHash: secretHash,
 			Filter: filter, DetailLevel: detail, MaxFeeds: maxFeeds})
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -177,9 +185,9 @@ func (s *CalendarStore) GetFeedForAuth(ctx context.Context, id string) (*Calenda
 	return &CalendarFeedAuth{ID: r.ID, UserID: r.UserID, Name: r.Name, SecretHash: r.SecretHash, Filter: r.Filter, DetailLevel: r.DetailLevel}, nil
 }
 
-func (s *CalendarStore) UpdateFeed(ctx context.Context, id, userID, name string, filter []byte, detail string) (*CalendarFeed, error) {
+func (s *CalendarStore) UpdateFeed(ctx context.Context, id, userID, sessionID, name string, filter []byte, detail string) (*CalendarFeed, error) {
 	var f *CalendarFeed
-	err := s.withFeedAccess(ctx, userID, func(q *db.Queries) error {
+	err := s.withFeedAccess(ctx, userID, sessionID, func(q *db.Queries) error {
 		r, err := q.UpdateCalendarFeed(ctx, db.UpdateCalendarFeedParams{ID: id, UserID: userID, Name: name, Filter: filter, DetailLevel: detail})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
@@ -194,9 +202,9 @@ func (s *CalendarStore) UpdateFeed(ctx context.Context, id, userID, name string,
 	return f, err
 }
 
-func (s *CalendarStore) RegenerateSecret(ctx context.Context, id, userID string, secretHash []byte) (bool, error) {
+func (s *CalendarStore) RegenerateSecret(ctx context.Context, id, userID, sessionID string, secretHash []byte) (bool, error) {
 	var found bool
-	err := s.withFeedAccess(ctx, userID, func(q *db.Queries) error {
+	err := s.withFeedAccess(ctx, userID, sessionID, func(q *db.Queries) error {
 		n, err := q.RegenerateCalendarFeedSecret(ctx, db.RegenerateCalendarFeedSecretParams{SecretHash: secretHash, ID: id, UserID: userID})
 		found = n > 0
 		return err

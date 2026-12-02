@@ -1032,12 +1032,39 @@ func (q *Queries) LockCalendarFeedOwnerRole(ctx context.Context, role string) ([
 	return items, nil
 }
 
+const lockCalendarFeedSession = `-- name: LockCalendarFeedSession :one
+SELECT id FROM user_sessions
+WHERE id = $1 AND user_id = $2 AND NOT is_revoked AND expires_at > now()
+FOR SHARE
+`
+
+type LockCalendarFeedSessionParams struct {
+	SessionID string `json:"session_id"`
+	UserID    string `json:"user_id"`
+}
+
+func (q *Queries) LockCalendarFeedSession(ctx context.Context, arg LockCalendarFeedSessionParams) (string, error) {
+	row := q.db.QueryRow(ctx, lockCalendarFeedSession, arg.SessionID, arg.UserID)
+	var id string
+	err := row.Scan(&id)
+	return id, err
+}
+
 const lockCalendarFeedsForUser = `-- name: LockCalendarFeedsForUser :exec
 SELECT pg_advisory_xact_lock(hashtextextended('patchmon.calendar-feeds:' || $1::text, 0))
 `
 
 func (q *Queries) LockCalendarFeedsForUser(ctx context.Context, userID string) error {
 	_, err := q.db.Exec(ctx, lockCalendarFeedsForUser, userID)
+	return err
+}
+
+const lockUserForRevocation = `-- name: LockUserForRevocation :exec
+SELECT id FROM users WHERE id = $1 FOR NO KEY UPDATE
+`
+
+func (q *Queries) LockUserForRevocation(ctx context.Context, userID string) error {
+	_, err := q.db.Exec(ctx, lockUserForRevocation, userID)
 	return err
 }
 

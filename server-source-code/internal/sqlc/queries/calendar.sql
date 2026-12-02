@@ -6,6 +6,14 @@ SELECT u.id FROM users u JOIN role_permissions p ON p.role = u.role
 WHERE u.id = @user_id AND u.is_active AND p.can_view_calendar AND p.can_subscribe_calendar
 FOR SHARE OF u, p;
 
+-- name: LockUserForRevocation :exec
+SELECT id FROM users WHERE id = @user_id FOR NO KEY UPDATE;
+
+-- name: LockCalendarFeedSession :one
+SELECT id FROM user_sessions
+WHERE id = @session_id AND user_id = @user_id AND NOT is_revoked AND expires_at > now()
+FOR SHARE;
+
 -- name: CreateCalendarFeed :one
 INSERT INTO calendar_feeds (id, user_id, name, secret_hash, filter, detail_level)
 SELECT @id::TEXT, @user_id::TEXT, @name::TEXT, @secret_hash::BYTEA, @filter::JSONB, @detail_level::TEXT

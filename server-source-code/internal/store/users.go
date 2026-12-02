@@ -423,6 +423,12 @@ func (s *UsersStore) AdminResetTfa(ctx context.Context, userID string, tempPassw
 	defer func() { _ = tx.Rollback(ctx) }()
 
 	q := d.Queries.WithTx(tx)
+	if err := q.LockCalendarFeedsForUser(ctx, userID); err != nil {
+		return false, false, err
+	}
+	if err := q.LockUserForRevocation(ctx, userID); err != nil {
+		return false, false, err
+	}
 	enrolmentRequired, err = q.ResetUserTfa(ctx, userID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, false, nil
@@ -442,6 +448,9 @@ func (s *UsersStore) AdminResetTfa(ctx context.Context, userID string, tempPassw
 		return false, false, err
 	}
 	if _, err := revokeUserMCPGrantsTx(ctx, q, MCPAuditEntry{UserID: userID, ActorID: audit.ActorUserID, Detail: "tfa_reset", IP: audit.IPAddress}); err != nil {
+		return false, false, err
+	}
+	if _, err := q.RevokeCalendarFeedsForUser(ctx, db.RevokeCalendarFeedsForUserParams{UserID: userID, ActorID: audit.ActorUserID, IpAddress: audit.IPAddress, Op: "tfa_reset"}); err != nil {
 		return false, false, err
 	}
 	if audit.Metadata == nil {
