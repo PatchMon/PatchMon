@@ -88,33 +88,42 @@ func (c *Client) ManifestDigest(ctx context.Context, ref Ref) (string, error) {
 	if ref.Host == "" || ref.Repository == "" || ref.Tag == "" {
 		return "", ErrNoDigest
 	}
-	insecure := c.Insecure != nil && c.Insecure(ref.Host)
+	return withSchemes(c, ref.Host, func(scheme string, insecure bool) (string, error) {
+		return c.manifestDigest(ctx, scheme, insecure, ref)
+	})
+}
+
+func withSchemes[T any](c *Client, host string, fn func(scheme string, insecure bool) (T, error)) (T, error) {
+	insecure := c.Insecure != nil && c.Insecure(host)
 	schemes := []string{"https"}
 	if insecure {
 		schemes = append(schemes, "http")
 	}
-	var lastErr error
+	var (
+		zero    T
+		lastErr error
+	)
 	for _, scheme := range schemes {
-		digest, err := c.manifestDigest(ctx, scheme, insecure, ref)
+		v, err := fn(scheme, insecure)
 		if err == nil || !errors.Is(err, ErrUnreachable) {
-			return digest, err
+			return v, err
 		}
 		lastErr = err
 	}
-	return "", lastErr
+	return zero, lastErr
 }
 
-func (c *Client) manifestDigest(ctx context.Context, scheme string, insecure bool, ref Ref) (string, error) {
-	u := url.URL{Scheme: scheme, Host: ref.Host, Path: "/v2/" + ref.Repository + "/manifests/" + ref.Tag}
+func (c *Client) request(ctx context.Context, scheme string, insecure bool, ref Ref, reference, method string) (*http.Response, error) {
+	u := url.URL{Scheme: scheme, Host: ref.Host, Path: "/v2/" + ref.Repository + "/manifests/" + reference}
 	manifestURL := u.String()
 	hc := c.httpClient(insecure && scheme == "https")
 	scope := "repository:" + ref.Repository + ":pull"
 	tokenKey := ref.Host + " " + scope
 
 	auth := c.cachedToken(tokenKey)
-	resp, err := c.do(ctx, hc, http.MethodHead, manifestURL, auth)
+	resp, err := c.do(ctx, hc, method, manifestURL, auth)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 
 	if resp.StatusCode == http.StatusUnauthorized {
@@ -122,17 +131,25 @@ func (c *Client) manifestDigest(ctx context.Context, scheme string, insecure boo
 		drain(resp, maxTokenBody)
 		auth, err = c.authorise(ctx, ref.Host, challenge, scope)
 		if err != nil {
-			return "", err
+			return nil, err
 		}
 		c.storeToken(tokenKey, auth)
-		resp, err = c.do(ctx, hc, http.MethodHead, manifestURL, auth)
+		resp, err = c.do(ctx, hc, method, manifestURL, auth)
 		if err != nil {
-			return "", err
+			return nil, err
 		}
 	}
 
 	if err := statusError(resp.StatusCode); err != nil {
 		drain(resp, maxTokenBody)
+		return nil, err
+	}
+	return resp, nil
+}
+
+func (c *Client) manifestDigest(ctx context.Context, scheme string, insecure bool, ref Ref) (string, error) {
+	resp, err := c.request(ctx, scheme, insecure, ref, ref.Tag, http.MethodHead)
+	if err != nil {
 		return "", err
 	}
 	digest := resp.Header.Get("Docker-Content-Digest")
@@ -141,14 +158,11 @@ func (c *Client) manifestDigest(ctx context.Context, scheme string, insecure boo
 		return digest, nil
 	}
 
-	resp, err = c.do(ctx, hc, http.MethodGet, manifestURL, auth)
+	resp, err = c.request(ctx, scheme, insecure, ref, ref.Tag, http.MethodGet)
 	if err != nil {
 		return "", err
 	}
 	defer drain(resp, maxManifestBody)
-	if err := statusError(resp.StatusCode); err != nil {
-		return "", err
-	}
 	if digest := resp.Header.Get("Docker-Content-Digest"); digestRe.MatchString(digest) {
 		return digest, nil
 	}

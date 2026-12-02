@@ -20,6 +20,7 @@ type fakeResolver struct {
 	calls    map[registry.Ref]int
 	answers  map[registry.Ref]remoteOutcome
 	inFlight map[string]int
+	platform map[string]string
 	maxHost  int
 	maxAll   int
 	active   int
@@ -42,6 +43,15 @@ func (f *fakeResolver) ManifestDigest(_ context.Context, ref registry.Ref) (stri
 	f.active--
 	f.mu.Unlock()
 	return out.digest, out.err
+}
+
+func (f *fakeResolver) PlatformDigest(_ context.Context, _ registry.Ref, digest string, p registry.Platform) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if d, ok := f.platform[digest+" "+p.OS+"/"+p.Architecture]; ok {
+		return d, nil
+	}
+	return "", registry.ErrNoPlatform
 }
 
 func newFakeResolver(answers map[registry.Ref]remoteOutcome) *fakeResolver {
@@ -72,7 +82,7 @@ func TestImageChecksStatuses(t *testing.T) {
 	pinned := make(pinnedRefs)
 	pinned.add(parseImageRef("busybox@sha256:" + hexA))
 	pinned.add(parseImageRef("redis@sha256:" + hexA))
-	got := runImageChecks(context.Background(), planImageChecks(images, pinned), res)
+	got := runImageChecks(context.Background(), planImageChecks(images, pinned), res, nil)
 	want := []struct{ repo, tag, status, reason, remote, registry string }{
 		{"nginx", "1.25.0", models.ImageCheckUpToDate, "", "sha256:" + hexB, registry.DockerHubHost},
 		{"nginx", "old", models.ImageCheckUpdateAvailable, "", "sha256:" + hexA, registry.DockerHubHost},
@@ -115,7 +125,7 @@ func TestPinnedContainersAlwaysGetAResult(t *testing.T) {
 		{Host: registry.DockerHubHost, Repository: "library/nginx", Tag: "latest"}: {digest: "sha256:" + hexC},
 		{Host: registry.DockerHubHost, Repository: "library/alpine", Tag: "3.18"}:  {digest: "sha256:" + hexA},
 	})
-	got := runImageChecks(context.Background(), planImageChecks(images, pinned), res)
+	got := runImageChecks(context.Background(), planImageChecks(images, pinned), res, nil)
 
 	byKey := make(map[string]models.DockerImageCheckResult)
 	for _, r := range got {
@@ -164,7 +174,7 @@ func TestImageChecksDedupeConcurrencyAndRateLimit(t *testing.T) {
 	answers[registry.Ref{Host: "r2.example.com", Repository: "app", Tag: "a"}] = remoteOutcome{err: registry.ErrRateLimited}
 
 	res := newFakeResolver(answers)
-	got := runImageChecks(context.Background(), planImageChecks(images, nil), res)
+	got := runImageChecks(context.Background(), planImageChecks(images, nil), res, nil)
 
 	if n := res.calls[registry.Ref{Host: "r1.example.com", Repository: "app", Tag: "a"}]; n != 1 {
 		t.Errorf("duplicate ref resolved %d times", n)
@@ -378,5 +388,50 @@ func waitFor(t *testing.T, cond func() bool) {
 			t.Fatal("condition not met in time")
 		}
 		time.Sleep(2 * time.Millisecond)
+	}
+}
+
+func TestImageChecksCompareHostPlatformInManifestLists(t *testing.T) {
+	localIndex, remoteIndex := "sha256:"+hexA, "sha256:"+hexB
+	images := []image.Summary{
+		{ID: "sha256:" + hexC, RepoTags: []string{"postgres:17-alpine"}, RepoDigests: []string{"postgres@sha256:" + hexA}},
+	}
+	ref := registry.Ref{Host: registry.DockerHubHost, Repository: "library/postgres", Tag: "17-alpine"}
+	amd64 := func(context.Context, string) (registry.Platform, bool) {
+		return registry.Platform{OS: "linux", Architecture: "amd64"}, true
+	}
+	unknown := func(context.Context, string) (registry.Platform, bool) { return registry.Platform{}, false }
+
+	tests := []struct {
+		name       string
+		platform   map[string]string
+		platformOf platformLookup
+		want       string
+	}{
+		{"only other platforms changed", map[string]string{
+			localIndex + " linux/amd64":  "sha256:same",
+			remoteIndex + " linux/amd64": "sha256:same",
+		}, amd64, models.ImageCheckUpToDate},
+		{"host platform changed", map[string]string{
+			localIndex + " linux/amd64":  "sha256:old",
+			remoteIndex + " linux/amd64": "sha256:new",
+		}, amd64, models.ImageCheckUpdateAvailable},
+		{"old manifest list gone", map[string]string{
+			remoteIndex + " linux/amd64": "sha256:same",
+		}, amd64, models.ImageCheckUpdateAvailable},
+		{"image platform unknown", map[string]string{
+			localIndex + " linux/amd64":  "sha256:same",
+			remoteIndex + " linux/amd64": "sha256:same",
+		}, unknown, models.ImageCheckUpdateAvailable},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			res := newFakeResolver(map[registry.Ref]remoteOutcome{ref: {digest: remoteIndex}})
+			res.platform = tt.platform
+			got := runImageChecks(context.Background(), planImageChecks(images, nil), res, tt.platformOf)
+			if len(got) != 1 || got[0].Status != tt.want || got[0].RemoteDigest != remoteIndex || got[0].LocalDigest != localIndex {
+				t.Fatalf("got %+v, want status %s", got, tt.want)
+			}
+		})
 	}
 }
