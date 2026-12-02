@@ -3889,7 +3889,7 @@ Hosts in `Enabled` mode with OpenSCAP ticked, on Debian, Ubuntu, RHEL-family or 
 
 The scanner package name is not the same on every release, so the agent asks the archive which one it has rather than assuming. Debian 12 and newer, and Ubuntu 24.04 and newer, provide `openscap-scanner` plus `openscap-common`; Debian 10 and Ubuntu 22.04 provide `libopenscap8` instead. RHEL-family hosts use `openscap-scanner` and SUSE hosts use `openscap-utils`.
 
-Content is handled separately from the scanner, and a host that gets one without the other is not a failure. Ubuntu packages no SSG content at all, so on Ubuntu the datastream always comes from the PatchMon server. The install only fails outright when the host ends up with no working `oscap` binary.
+Content is handled separately from the scanner, and a host that gets one without the other is not a failure. Ubuntu's own `ssg-debderived` package only carries datastreams for earlier Ubuntu releases (on Ubuntu 26.04 it ships the 22.04 and 24.04 files), so the datastream for the running Ubuntu release comes from the PatchMon server. The install only fails outright when the host ends up with no working `oscap` binary.
 
 Install can be cancelled mid-flight from the same UI via `POST /api/v1/compliance/install-scanner/{hostId}/cancel`.
 
