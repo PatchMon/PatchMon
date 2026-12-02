@@ -15,3 +15,8 @@ func EnsureDataDir() error { return nil }
 func SecureUpdateDir() (string, error) {
 	return "", errors.New("SecureUpdateDir is only used on Windows")
 }
+
+// RunningAsSystem is Windows-only.
+func RunningAsSystem() (bool, error) {
+	return false, errors.New("RunningAsSystem is only used on Windows")
+}
