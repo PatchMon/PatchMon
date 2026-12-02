@@ -414,21 +414,57 @@ try {
 		"script":      psScriptPath,
 	})).Info("Launching Windows update script (stop service → replace binary → start service)...")
 
-	cmd := exec.Command(winexec.PowerShellPath(),
-		"-NonInteractive", "-WindowStyle", "Hidden",
-		"-ExecutionPolicy", "Bypass",
-		"-File", psScriptPath)
-	cmd.SysProcAttr = sysProcAttrForDetach()
-	if err := cmd.Start(); err != nil {
-		_ = os.Remove(tempPath)
-		_ = os.Remove(psScriptPath)
-		return fmt.Errorf("failed to launch Windows update script: %w", err)
+	if err := startUpdateScriptViaWMI(psScriptPath); err != nil {
+		logger.WithError(err).Warn("Could not start the update script through WMI; starting it directly")
+		cmd := exec.Command(winexec.PowerShellPath(),
+			"-NonInteractive", "-WindowStyle", "Hidden",
+			"-ExecutionPolicy", "Bypass",
+			"-File", psScriptPath)
+		cmd.SysProcAttr = sysProcAttrForDetach()
+		if err := cmd.Start(); err != nil {
+			_ = os.Remove(tempPath)
+			_ = os.Remove(psScriptPath)
+			return fmt.Errorf("failed to launch Windows update script: %w", err)
+		}
 	}
 
 	logger.Info("Windows update script launched; exiting to allow service replacement")
 	time.Sleep(500 * time.Millisecond)
 	os.Exit(0)
 	return nil // unreachable
+}
+
+// updateScriptCommandLine is the command line the update script runs with.
+// Windows paths cannot contain a double quote, so quoting them is enough.
+func updateScriptCommandLine(psScriptPath string) string {
+	return fmt.Sprintf(`"%s" -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "%s"`,
+		winexec.PowerShellPath(), psScriptPath)
+}
+
+// wmiCreateProcessScript asks WMI to start cmdLine and exits with WMI's return
+// code, so a refusal is not mistaken for a start.
+func wmiCreateProcessScript(cmdLine string) string {
+	return fmt.Sprintf(`$r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{CommandLine='%s'}
+if ($null -eq $r) { exit 1 }
+exit [int]$r.ReturnValue
+`, psQuote(cmdLine))
+}
+
+// startUpdateScriptViaWMI starts the update script from the WMI service. A child
+// started directly stays in the caller's job object, and an OpenSSH session
+// closes its job when the session ends, killing the script before it replaces
+// the binary. Creation flags do not get it out: CREATE_BREAKAWAY_FROM_JOB and
+// DETACHED_PROCESS both start, then die with the session. A process that WMI
+// creates is outside the caller's job and console.
+func startUpdateScriptViaWMI(psScriptPath string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, winexec.PowerShellPath(), "-NoProfile", "-NonInteractive", "-Command",
+		winexec.Script(wmiCreateProcessScript(updateScriptCommandLine(psScriptPath))))
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("Win32_Process.Create: %w: %s", err, strings.TrimSpace(string(out)))
+	}
+	return nil
 }
 
 // getServerVersionInfo fetches version information from the PatchMon server
