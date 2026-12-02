@@ -494,6 +494,9 @@ func classifyWingetUpgradeExit(code uint32, dryRun bool, output, id string) wing
 	}
 	switch code {
 	case 0:
+		if wingetAsksRestart(output) {
+			return wingetOutcome{Status: itemInstalled, RebootRequired: true, Message: "Upgraded; restart to finish"}
+		}
 		return wingetOutcome{Status: itemInstalled, Message: "Upgraded"}
 	case wingetRebootToFinish, wingetRebootInitiated:
 		return wingetOutcome{Status: itemInstalled, RebootRequired: true, Message: "Upgraded; restart to finish"}
@@ -511,6 +514,37 @@ func classifyWingetUpgradeExit(code uint32, dryRun bool, output, id string) wing
 		return wingetOutcome{Status: itemFailed, Message: "Restart the host, then try again"}
 	}
 	return wingetOutcome{Status: itemFailed, Message: wingetCodeMessage(code)}
+}
+
+// winget exits 0 when an installer reports "restart to finish" and only prints this warning;
+// the strings are its en-US and localised InstallFlowReturnCodeRebootRequiredToFinish.
+var wingetRestartToFinishLines = []string{
+	"Restart your PC to finish installation.",
+	"Starten Sie den PC neu, um die Installation abzuschließen.",
+	"Reinicie el equipo para finalizar la instalación.",
+	"Redémarrez votre PC pour terminer l’installation.",
+	"Riavvia il PC per completare l'installazione.",
+	"PC を再起動してインストールを完了します。",
+	"PC를 다시 시작하여 설치를 완료합니다.",
+	"Reiniciar seu PC para terminar a instalação.",
+	"Перезапустите компьютер, чтобы завершить установку.",
+	"重启电脑以完成安装。",
+	"重新啟動您的電腦以完成安裝。",
+}
+
+func wingetAsksRestart(output string) bool {
+	for _, line := range strings.Split(output, "\n") {
+		t := strings.TrimSpace(line)
+		if t == "" {
+			continue
+		}
+		for _, msg := range wingetRestartToFinishLines {
+			if strings.HasPrefix(t, msg) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func hexCode(code uint32) string {

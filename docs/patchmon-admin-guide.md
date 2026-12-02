@@ -1913,6 +1913,7 @@ One failed item does not stop the others. The run ends **Failed** if any item fa
 - Run Detail shows a banner: "A restart is required to finish installing updates." and the item's **Restart** column is marked.
 - The host is flagged as needing a reboot as soon as the run ends, without waiting for the next report, and a `patch_reboot_required` notification is sent.
 - The host keeps showing **Reboot pending** until it has actually restarted, even if Windows' own restart signals clear earlier, with the reason "Restart required to finish a patch run". PatchMon notices the restart from the host's boot time on its next report or ping.
+- An app whose installer reports that a restart is needed to finish is marked as needing a restart with "Upgraded; restart to finish". winget prints "Restart your PC to finish installation." for these and exits successfully, so the agent reads that line (in English and in the languages winget translates it into).
 - An app upgrade that finished while the app was open may leave some files to be replaced at the next restart. That item is marked as needing a restart with "Installed; some files will be replaced at the next restart."
 - An update that has installed and is waiting for the restart shows as **pending restart** in the host's package list and is not offered again.
 
