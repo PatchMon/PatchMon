@@ -56,6 +56,9 @@ func (m *Manager) getCPUModel() string {
 
 	info, err := cpu.InfoWithContext(ctx)
 	if err != nil {
+		if model := cpuModelFallback(); model != "" {
+			return model
+		}
 		m.logger.WithError(err).Warn("Failed to get CPU info")
 		return constants.ErrUnknownValue
 	}
