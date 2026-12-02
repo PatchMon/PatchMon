@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
 import { Bar } from "react-chartjs-2";
 import { useNavigate } from "react-router-dom";
+import { useAuth } from "../../../contexts/AuthContext";
 import { useTheme } from "../../../contexts/ThemeContext";
 import { notificationsAPI } from "../../../utils/api";
 import { decorateBarDatasets } from "../../charts/chartGradients";
@@ -22,6 +23,7 @@ const DEST_COLORS = [
 
 const DeliveryByDestination = () => {
 	const { isDark, isGlass } = useTheme();
+	const { permissions } = useAuth();
 	const navigate = useNavigate();
 	const [period, setPeriod] = useState("7d");
 	const days = period === "7d" ? 7 : 30;
@@ -45,6 +47,7 @@ const DeliveryByDestination = () => {
 			return response.data?.data || response.data || [];
 		},
 		staleTime: 5 * 60 * 1000,
+		enabled: permissions?.can_manage_notifications === true,
 	});
 
 	const dest_map = useMemo(() => {

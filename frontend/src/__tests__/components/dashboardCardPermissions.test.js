@@ -63,11 +63,7 @@ describe("dashboard card permissions", () => {
 		expect(
 			permitted(
 				"deliveryByDestination",
-				allow(
-					"can_view_hosts",
-					"can_manage_notifications",
-					"can_view_notification_logs",
-				),
+				allow("can_view_hosts", "can_view_notification_logs"),
 			),
 		).toBe(true);
 	});

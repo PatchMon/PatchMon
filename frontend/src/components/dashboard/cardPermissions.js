@@ -12,11 +12,7 @@ export const cardPermissionRequirements = (
 	}
 	if (patching.includes(cardId)) return ["can_view_hosts"];
 	if (cardId === "deliveryByDestination") {
-		return [
-			"can_view_hosts",
-			"can_manage_notifications",
-			"can_view_notification_logs",
-		];
+		return ["can_view_hosts", "can_view_notification_logs"];
 	}
 	if (alerting.includes(cardId)) return ["can_view_hosts", "can_view_reports"];
 	return [];
