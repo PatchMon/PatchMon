@@ -11,6 +11,26 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const addHostGroupMemberships = `-- name: AddHostGroupMemberships :exec
+INSERT INTO host_group_memberships (id, host_id, host_group_id)
+SELECT gen_random_uuid()::text, h.id, g.id
+FROM hosts h CROSS JOIN host_groups g
+WHERE h.id = ANY($1::text[]) AND g.id = ANY($2::text[])
+ON CONFLICT (host_id, host_group_id) DO NOTHING
+`
+
+type AddHostGroupMembershipsParams struct {
+	HostIds  []string `json:"host_ids"`
+	GroupIds []string `json:"group_ids"`
+}
+
+// Joins hosts and host_groups so an id deleted since the caller read it is
+// skipped instead of failing every other host on the foreign key.
+func (q *Queries) AddHostGroupMemberships(ctx context.Context, arg AddHostGroupMembershipsParams) error {
+	_, err := q.db.Exec(ctx, addHostGroupMemberships, arg.HostIds, arg.GroupIds)
+	return err
+}
+
 const createHostGroup = `-- name: CreateHostGroup :exec
 INSERT INTO host_groups (id, name, description, color, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6)
 `
@@ -278,6 +298,21 @@ func (q *Queries) ListHostGroupsWithHostCount(ctx context.Context) ([]ListHostGr
 		return nil, err
 	}
 	return items, nil
+}
+
+const removeHostGroupMemberships = `-- name: RemoveHostGroupMemberships :exec
+DELETE FROM host_group_memberships
+WHERE host_id = ANY($1::text[]) AND host_group_id = ANY($2::text[])
+`
+
+type RemoveHostGroupMembershipsParams struct {
+	HostIds  []string `json:"host_ids"`
+	GroupIds []string `json:"group_ids"`
+}
+
+func (q *Queries) RemoveHostGroupMemberships(ctx context.Context, arg RemoveHostGroupMembershipsParams) error {
+	_, err := q.db.Exec(ctx, removeHostGroupMemberships, arg.HostIds, arg.GroupIds)
+	return err
 }
 
 const updateHostGroup = `-- name: UpdateHostGroup :exec

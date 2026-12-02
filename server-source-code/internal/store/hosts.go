@@ -687,6 +687,30 @@ func (s *HostsStore) SetHostGroupsBulk(ctx context.Context, hostIDs, groupIDs []
 	return nil
 }
 
+// ChangeHostGroupsBulk adds and removes only the given memberships, so a change
+// made concurrently to any other group survives. All hosts change or none do. A
+// group in both lists is removed.
+func (s *HostsStore) ChangeHostGroupsBulk(ctx context.Context, hostIDs, addIDs, removeIDs []string) error {
+	d := s.db.DB(ctx)
+	tx, err := d.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		rollbackCtx := context.WithoutCancel(ctx)
+		_ = tx.Rollback(rollbackCtx)
+	}()
+
+	q := d.Queries.WithTx(tx)
+	if err := q.AddHostGroupMemberships(ctx, db.AddHostGroupMembershipsParams{HostIds: hostIDs, GroupIds: addIDs}); err != nil {
+		return err
+	}
+	if err := q.RemoveHostGroupMemberships(ctx, db.RemoveHostGroupMembershipsParams{HostIds: hostIDs, GroupIds: removeIDs}); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
 // HostPackageStats holds package counts for a host (for scoped API include=stats).
 type HostPackageStats struct {
 	Total    int

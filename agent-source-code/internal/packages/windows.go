@@ -15,6 +15,7 @@ import (
 
 	"patchmon-agent/internal/logutil"
 	"patchmon-agent/internal/winexec"
+	"patchmon-agent/internal/winsec"
 	"patchmon-agent/pkg/models"
 
 	"github.com/sirupsen/logrus"
@@ -644,6 +645,30 @@ func normalizePackageName(name string) string {
 // This is the primary collection method — works reliably as SYSTEM in Session 0.
 // Inspired by rmmagent's use of go-win64api (which also reads these same registry keys).
 // Collects: Name, Version, Publisher, InstallDate, EstimatedSize.
+// machineScopeOnly reports whether collection must leave out what is installed
+// only for the account running the agent. The service runs as LocalSystem, and
+// its inventory is the host's. Run from an administrator's shell instead, winget
+// and HKCU add that person's own Store apps and per-user installs, so a manual
+// report would publish a different package list from the service's next one.
+// If the account cannot be determined, nothing is filtered.
+var machineScopeOnly = func() bool {
+	system, err := winsec.RunningAsSystem()
+	return err == nil && !system
+}
+
+// registryUninstallPaths lists the Uninstall keys to read, without HKCU when
+// collection is limited to machine scope.
+func registryUninstallPaths(machineOnly bool) string {
+	paths := []string{
+		`"HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*"`,
+		`"HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*"`,
+	}
+	if !machineOnly {
+		paths = append(paths, `"HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*"`)
+	}
+	return "$paths = @(\n  " + strings.Join(paths, ",\n  ") + "\n)"
+}
+
 func (m *WindowsManager) getPackagesFromRegistry() []models.Package {
 	// SilentlyContinue throughout — never let a single bad entry kill the whole collection.
 	// rmmagent's go-win64api also silently skips entries with missing fields.
@@ -651,11 +676,7 @@ func (m *WindowsManager) getPackagesFromRegistry() []models.Package {
 $ErrorActionPreference = "SilentlyContinue"
 $seen = @{}
 $result = @()
-$paths = @(
-  "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*",
-  "HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*",
-  "HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*"
-)
+` + registryUninstallPaths(machineScopeOnly()) + `
 foreach ($path in $paths) {
   try {
     Get-ItemProperty $path -ErrorAction SilentlyContinue | ForEach-Object {
@@ -789,7 +810,74 @@ func (m *WindowsManager) getPackagesFromWinget() []wingetRow {
 	if len(entries) == 0 {
 		return nil
 	}
-	return wingetEntriesToRows(entries, m.getWingetUpgradeAvailable(w))
+	rows := wingetEntriesToRows(entries, m.getWingetUpgradeAvailable(w))
+	if machineScopeOnly() {
+		rows = m.dropUserScopedRows(w, rows)
+	}
+	return rows
+}
+
+// dropUserScopedRows removes the rows winget itself lists under --scope user:
+// the caller's MSIX registrations and per-user installs. If that listing fails
+// the rows are returned unchanged.
+func (m *WindowsManager) dropUserScopedRows(w wingetCommand, rows []wingetRow) []wingetRow {
+	output, ok := m.runWingetList(w, "list", "--scope", "user")
+	if !ok {
+		m.logger.Warn("winget user-scope listing failed; per-user packages are included in this report")
+		return rows
+	}
+	kept := withoutUserScoped(rows, m.parseWingetTable(output))
+	m.logger.WithFields(logrus.Fields{"dropped": len(rows) - len(kept)}).Info("Left out packages installed only for the current user")
+	return kept
+}
+
+// withoutUserScoped drops each row whose ID is among the user-scope entries.
+// The two listings are separate winget runs whose columns may be truncated at
+// different widths, so an ID cut short by an ellipsis matches as a prefix.
+func withoutUserScoped(rows []wingetRow, user []wingetEntry) []wingetRow {
+	exact := make(map[string]bool, len(user))
+	var full, prefixes []string
+	for _, e := range user {
+		raw := strings.TrimSpace(e.ID)
+		id := strings.TrimSpace(stripEllipsis(raw))
+		switch {
+		case id == "":
+		case id != raw:
+			prefixes = append(prefixes, id)
+		default:
+			exact[id] = true
+			full = append(full, id)
+		}
+	}
+	kept := rows[:0:0]
+	for _, r := range rows {
+		if !userScopedID(r, exact, full, prefixes) {
+			kept = append(kept, r)
+		}
+	}
+	return kept
+}
+
+func userScopedID(r wingetRow, exact map[string]bool, full, prefixes []string) bool {
+	if r.id == "" {
+		return false
+	}
+	if exact[r.id] {
+		return true
+	}
+	for _, p := range prefixes {
+		if strings.HasPrefix(r.id, p) || (r.idTruncated && strings.HasPrefix(p, r.id)) {
+			return true
+		}
+	}
+	if r.idTruncated {
+		for _, id := range full {
+			if strings.HasPrefix(id, r.id) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 type wingetCommand struct {
@@ -846,9 +934,10 @@ func (m *WindowsManager) runWingetList(w wingetCommand, args ...string) (string,
 }
 
 type wingetRow struct {
-	pkg       models.Package
-	id        string
-	truncated bool
+	pkg         models.Package
+	id          string
+	truncated   bool
+	idTruncated bool
 }
 
 func wingetEntriesToRows(entries []wingetEntry, upgradeMap map[string]string) []wingetRow {
@@ -904,8 +993,9 @@ func wingetEntriesToRows(entries []wingetEntry, upgradeMap map[string]string) []
 				WingetID:         wingetID,
 				WingetPinned:     pinned,
 			},
-			id:        id,
-			truncated: truncated,
+			id:          id,
+			truncated:   truncated,
+			idTruncated: id != rawID,
 		})
 	}
 	return rows

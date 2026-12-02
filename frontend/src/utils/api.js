@@ -186,8 +186,8 @@ export const adminHostsAPI = {
 		api.put(`/hosts/${hostId}/groups`, { groupIds }),
 	bulkUpdateGroup: (hostIds, hostGroupId) =>
 		api.put("/hosts/bulk/group", { hostIds, hostGroupId }),
-	bulkUpdateGroups: (hostIds, groupIds) =>
-		api.put("/hosts/bulk/groups", { hostIds, groupIds }),
+	bulkChangeGroups: (hostIds, addGroupIds, removeGroupIds) =>
+		api.put("/hosts/bulk/groups", { hostIds, addGroupIds, removeGroupIds }),
 	toggleAutoUpdate: (hostId, autoUpdate) =>
 		api.patch(`/hosts/${hostId}/auto-update`, { auto_update: autoUpdate }),
 	toggleHostDownAlerts: (hostId, enabled) =>
@@ -195,6 +195,13 @@ export const adminHostsAPI = {
 			host_down_alerts_enabled: enabled,
 		}),
 	forceAgentUpdate: (hostId) => api.post(`/hosts/${hostId}/force-agent-update`),
+	bulkRebootHosts: (hostIds, { delayMinutes, reason } = {}) =>
+		api.post(
+			"/hosts/bulk/reboot",
+			{ hostIds, delay_minutes: delayMinutes, reason },
+			// The server waits up to 10s for agents to confirm.
+			{ timeout: 25000 },
+		),
 	refreshIntegrationStatus: (hostId) =>
 		api.post(`/hosts/${hostId}/refresh-integration-status`),
 	fetchReport: (hostId) => api.post(`/hosts/${hostId}/fetch-report`),
@@ -234,10 +241,6 @@ export const adminHostsAPI = {
 		api.post(`/hosts/${hostId}/integrations/compliance/scanners`, settings),
 	applyPendingConfig: (hostId) =>
 		api.post(`/hosts/${hostId}/integrations/apply-pending-config`),
-	setComplianceOnDemandOnly: (hostId, onDemandOnly) =>
-		api.post(`/hosts/${hostId}/compliance/on-demand-only`, {
-			on_demand_only: onDemandOnly,
-		}),
 };
 
 export const dockerAPI = {
@@ -252,6 +255,13 @@ export const hostGroupsAPI = {
 	update: (id, data) => api.put(`/host-groups/${id}`, data),
 	delete: (id) => api.delete(`/host-groups/${id}`),
 	getHosts: (id) => api.get(`/host-groups/${id}/hosts`),
+};
+
+// API Tokens API (long-lived tokens for automation)
+export const apiTokensAPI = {
+	list: () => api.get("/api-tokens"),
+	create: (data) => api.post("/api-tokens", data),
+	revoke: (id) => api.delete(`/api-tokens/${id}`),
 };
 
 // Admin Users API (for user management)

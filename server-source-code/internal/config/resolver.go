@@ -346,6 +346,23 @@ func ResolveTimezone(dbVal *string, cfg *Config) string {
 	return resolveTimezone(dbVal, defaultVal)
 }
 
+// LoadScheduleLocation resolves the timezone like ResolveTimezone, but reports an unusable
+// value instead of falling back to UTC, for work that must not run at the wrong hour.
+func LoadScheduleLocation(dbVal *string) (*time.Location, error) {
+	tz := os.Getenv("TZ")
+	if tz == "" {
+		tz = os.Getenv("TIMEZONE")
+	}
+	if tz == "" && dbVal != nil {
+		tz = *dbVal
+	}
+	tz = strings.TrimSpace(tz)
+	if tz == "" {
+		return time.UTC, nil
+	}
+	return time.LoadLocation(tz)
+}
+
 // resolveTimezone resolves from TZ env, TIMEZONE env, DB, or default. Validates via time.LoadLocation.
 func resolveTimezone(dbVal *string, defaultVal string) string {
 	if v := os.Getenv("TZ"); v != "" {

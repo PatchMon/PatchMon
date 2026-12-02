@@ -155,10 +155,14 @@ func HasModule(ctx stdctx.Context, module string) bool {
 	if entry == nil {
 		return true // single-context mode - no restrictions
 	}
-	if entry.Modules == nil {
+	return entry.hasModule(module)
+}
+
+func (e *Entry) hasModule(module string) bool {
+	if e.Modules == nil {
 		return true // nil = all modules allowed
 	}
-	modules := strings.TrimSpace(*entry.Modules)
+	modules := strings.TrimSpace(*e.Modules)
 	if modules == "" || modules == "*" {
 		return true // wildcard or empty string = all modules allowed
 	}
@@ -168,6 +172,19 @@ func HasModule(ctx stdctx.Context, module string) bool {
 		}
 	}
 	return false
+}
+
+// HostHasModule reports whether a context's package includes a module. Workers use it
+// because their context carries no package. The default database has no restrictions.
+func (c *PoolCache) HostHasModule(host, module string) bool {
+	if host == "" {
+		return true
+	}
+	if c == nil {
+		return false
+	}
+	entry := c.registry.GetByHost(host)
+	return entry != nil && entry.hasModule(module)
 }
 
 // RequireModule returns middleware that checks if the context's package includes

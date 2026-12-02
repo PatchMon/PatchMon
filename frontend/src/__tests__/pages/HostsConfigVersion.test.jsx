@@ -59,6 +59,17 @@ const { HOSTS } = vi.hoisted(() => {
 	return { HOSTS };
 });
 
+vi.mock("../../contexts/AuthContext", () => ({
+	useAuth: () => ({
+		canManageHosts: () => true,
+		canManagePatching: () => true,
+		hasModule: () => true,
+	}),
+}));
+vi.mock("../../contexts/ToastContext", () => ({
+	useToast: () => ({ success: vi.fn(), error: vi.fn(), warning: vi.fn() }),
+}));
+
 vi.mock("../../utils/api", async (importOriginal) => {
 	const actual = await importOriginal();
 	const ok = (data) => vi.fn(() => Promise.resolve({ data }));

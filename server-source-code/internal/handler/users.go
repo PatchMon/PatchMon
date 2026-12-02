@@ -23,6 +23,7 @@ import (
 
 // UsersHandler handles user admin routes.
 type UsersHandler struct {
+	apiTokens      *store.UserApiTokenStore // optional
 	users          *store.UsersStore
 	sessions       *store.SessionsStore
 	trustedDevices *store.TrustedDevicesStore
@@ -414,6 +415,11 @@ func (h *UsersHandler) Update(w http.ResponseWriter, r *http.Request) {
 			h.log.Error("failed to revoke trusted devices after deactivation", "user_id", userID, "error", err)
 		}
 	}
+	if deactivated && h.apiTokens != nil {
+		if err := h.apiTokens.RevokeAllForUser(r.Context(), userID); err != nil && h.log != nil {
+			h.log.Error("failed to revoke API tokens after deactivation", "user_id", userID, "error", err)
+		}
+	}
 
 	JSON(w, http.StatusOK, map[string]interface{}{
 		"message": "User updated successfully",
@@ -607,7 +613,7 @@ func (h *UsersHandler) ResetPassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Revoke all sessions and trusted devices for the target user after password
+	// Revoke all sessions, trusted devices and API tokens for the target user after password
 	// reset. An admin reset is the canonical post-compromise action; leaving
 	// either surface alive would let an attacker retain access despite the reset.
 	if err := h.sessions.RevokeAllForUser(r.Context(), userID, ""); err != nil && h.log != nil {
@@ -616,6 +622,11 @@ func (h *UsersHandler) ResetPassword(w http.ResponseWriter, r *http.Request) {
 	if h.trustedDevices != nil {
 		if err := h.trustedDevices.RevokeAllForUser(r.Context(), userID); err != nil && h.log != nil {
 			h.log.Error("failed to revoke trusted devices after password reset", "user_id", userID, "error", err)
+		}
+	}
+	if h.apiTokens != nil {
+		if err := h.apiTokens.RevokeAllForUser(r.Context(), userID); err != nil && h.log != nil {
+			h.log.Error("failed to revoke API tokens after password reset", "user_id", userID, "error", err)
 		}
 	}
 
@@ -646,4 +657,10 @@ func userToAdminResponse(u *models.User) map[string]interface{} {
 		res["oidc_provider"] = *u.OidcProvider
 	}
 	return res
+}
+
+// WithApiTokens lets account changes revoke the user's API tokens.
+func (h *UsersHandler) WithApiTokens(tokens *store.UserApiTokenStore) *UsersHandler {
+	h.apiTokens = tokens
+	return h
 }

@@ -214,3 +214,13 @@ func checkPrivateDescriptor(sd *windows.SECURITY_DESCRIPTOR) error {
 	}
 	return nil
 }
+
+// RunningAsSystem reports whether the process token belongs to LocalSystem,
+// which is how the agent service runs.
+func RunningAsSystem() (bool, error) {
+	u, err := windows.GetCurrentProcessToken().GetTokenUser()
+	if err != nil {
+		return false, err
+	}
+	return u.User.Sid.IsWellKnown(windows.WinLocalSystemSid), nil
+}

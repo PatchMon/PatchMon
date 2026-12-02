@@ -124,27 +124,33 @@ func TestLoginRejectionsCostTheSame(t *testing.T) {
 	}
 	f := newLoginFixture(t, 1000)
 
-	median := func(username string) time.Duration {
-		var d []time.Duration
-		for i := 0; i < 5; i++ {
+	users := map[string]string{
+		"real account":     f.active,
+		"unknown user":     "nobody-" + uuid.New().String()[:8],
+		"disabled account": f.disabled,
+		"SSO-only account": f.ssoOnly,
+	}
+	// One sample of each per round, so a busy machine slows them all alike.
+	samples := make(map[string][]time.Duration, len(users))
+	for range 7 {
+		for name, username := range users {
 			start := time.Now()
 			rec := postLogin(f.h, username, "wrong-password")
-			d = append(d, time.Since(start))
+			samples[name] = append(samples[name], time.Since(start))
 			if rec.Code != http.StatusUnauthorized || errorMessage(t, rec) != "Invalid credentials" {
-				t.Fatalf("%s: got %d %s, want 401 Invalid credentials", username, rec.Code, rec.Body.String())
+				t.Fatalf("%s: got %d %s, want 401 Invalid credentials", name, rec.Code, rec.Body.String())
 			}
 		}
+	}
+	median := func(name string) time.Duration {
+		d := samples[name]
 		sort.Slice(d, func(i, j int) bool { return d[i] < d[j] })
 		return d[len(d)/2]
 	}
 
-	reference := median(f.active)
-	for name, username := range map[string]string{
-		"unknown user":     "nobody-" + uuid.New().String()[:8],
-		"disabled account": f.disabled,
-		"SSO-only account": f.ssoOnly,
-	} {
-		if got := median(username); got < reference/2 {
+	reference := median("real account")
+	for name := range users {
+		if got := median(name); got < reference/2 {
 			t.Errorf("%s answered in %v against %v for a real account: the timing still separates them", name, got, reference)
 		}
 	}

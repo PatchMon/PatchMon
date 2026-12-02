@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
 	AlertTriangle,
 	ArrowLeft,
+	Container,
 	ExternalLink,
 	Play,
 	RefreshCw,
@@ -10,6 +11,7 @@ import {
 import { useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import HostComplianceDetail from "../../components/compliance/HostComplianceDetail";
+import { useAuth } from "../../contexts/AuthContext";
 import { useToast } from "../../contexts/ToastContext";
 import { dashboardAPI } from "../../utils/api";
 import { complianceAPI } from "../../utils/complianceApi";
@@ -18,10 +20,26 @@ const ComplianceHostDetail = () => {
 	const { id } = useParams();
 	const queryClient = useQueryClient();
 	const toast = useToast();
+	const { canManageCompliance } = useAuth();
 
 	// Set when a scan is triggered and honoured until the server reports it as
 	// active, mirroring the pendingScans window on the Compliance overview.
 	const [pendingScanAt, setPendingScanAt] = useState(null);
+	// Keeps the final progress event on screen after a scan started here ends.
+	const [watchingScan, setWatchingScan] = useState(false);
+
+	// The server drops the previous scan's progress when a scan is triggered, so
+	// discard any poll that was already in flight with the old result.
+	const startWatchingScan = async () => {
+		await queryClient.cancelQueries({
+			queryKey: ["compliance-scan-progress", id],
+		});
+		queryClient.setQueryData(["compliance-scan-progress", id], {
+			progress: null,
+		});
+		setPendingScanAt(Date.now());
+		setWatchingScan(true);
+	};
 
 	const triggerScanMutation = useMutation({
 		mutationFn: () => complianceAPI.triggerScan(id, { profile_type: "all" }),
@@ -29,7 +47,7 @@ const ComplianceHostDetail = () => {
 			const msg = response?.data?.message || "Compliance scan triggered";
 			const jobId = response?.data?.job_id || response?.data?.jobId;
 			toast.success(jobId ? `${msg} - Job ID: ${jobId}` : msg);
-			setPendingScanAt(Date.now());
+			startWatchingScan();
 			queryClient.invalidateQueries({ queryKey: ["compliance-latest", id] });
 			queryClient.invalidateQueries({ queryKey: ["compliance-active-scans"] });
 		},
@@ -69,6 +87,54 @@ const ComplianceHostDetail = () => {
 
 	const scanInFlight =
 		triggerScanMutation.isPending || hasRunningScan || pendingScanAt !== null;
+
+	const { data: progressData } = useQuery({
+		queryKey: ["compliance-scan-progress", id],
+		queryFn: () => complianceAPI.getScanProgress(id),
+		enabled: scanInFlight,
+		refetchInterval: scanInFlight ? 2000 : false,
+	});
+
+	const scanProgress =
+		scanInFlight || watchingScan ? (progressData?.progress ?? null) : null;
+	const scanPhase = scanProgress?.phase;
+	const scanEnded = ["completed", "failed", "cancelled"].includes(scanPhase);
+	// The agent's closing message quotes only the first scanner's score, which
+	// contradicts the other scanners' results shown below it.
+	const scanMessage =
+		scanPhase === "completed" &&
+		scanProgress.message?.startsWith("Scan completed! Score:")
+			? ""
+			: scanProgress?.message;
+
+	// Docker image scans never appear in active scans, so the agent's final
+	// event is the only signal that one is over.
+	useEffect(() => {
+		if (scanEnded && !hasRunningScan) setPendingScanAt(null);
+	}, [scanEnded, hasRunningScan]);
+
+	// Each scanner in a run reports its own end, so key on the event timestamp.
+	const scanEndedAt = scanEnded ? scanProgress.timestamp : null;
+	useEffect(() => {
+		if (!scanEndedAt) return;
+		queryClient.invalidateQueries({ queryKey: ["compliance-active-scans"] });
+		queryClient.invalidateQueries({ queryKey: ["compliance-latest", id] });
+	}, [scanEndedAt, queryClient, id]);
+
+	const dockerScanMutation = useMutation({
+		mutationFn: () =>
+			complianceAPI.triggerDockerImageScan(id, { scan_all_images: true }),
+		onSuccess: (response) => {
+			toast.success(
+				response?.data?.message || "Docker image CVE scan triggered",
+			);
+			startWatchingScan();
+		},
+		onError: (error) => {
+			const errorMsg = error.response?.data?.error || error.message;
+			toast.error(`Failed to start Docker image scan: ${errorMsg}`);
+		},
+	});
 
 	// Fetch host details
 	const {
@@ -186,6 +252,26 @@ const ComplianceHostDetail = () => {
 									)}
 									{scanInFlight ? "Scanning…" : "Run Scan"}
 								</button>
+								{canManageCompliance() && host.docker_enabled && (
+									<button
+										type="button"
+										onClick={() => dockerScanMutation.mutate()}
+										disabled={
+											scanInFlight ||
+											dockerScanMutation.isPending ||
+											!ws_status?.connected
+										}
+										className="btn-outline inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[44px] sm:min-h-0 text-sm disabled:opacity-50 disabled:cursor-not-allowed"
+										title={
+											!ws_status?.connected
+												? "Host is disconnected"
+												: "Scan the RHEL and UBI-based Docker images on this host for unpatched CVEs (OpenSCAP with Red Hat OVAL data)"
+										}
+									>
+										<Container className="h-4 w-4" />
+										Scan Docker Images
+									</button>
+								)}
 							</div>
 							<p className="mt-1 text-sm text-secondary-600 dark:text-white">
 								{host.ip} &middot; Compliance Overview
@@ -218,6 +304,48 @@ const ComplianceHostDetail = () => {
 					</div>
 				</div>
 			</div>
+
+			{scanProgress && (
+				<div className="card p-4">
+					<div className="flex items-center justify-between text-sm mb-2">
+						<span className="font-medium text-secondary-900 dark:text-white">
+							{scanPhase === "completed"
+								? "Scan completed"
+								: scanPhase === "failed"
+									? "Scan failed"
+									: scanPhase === "cancelled"
+										? "Scan cancelled"
+										: "Scanning"}
+							{scanProgress.profile_name
+								? ` · ${scanProgress.profile_name}`
+								: ""}
+							{scanPhase && !scanEnded ? ` · ${scanPhase}` : ""}
+						</span>
+						<span className="text-secondary-600 dark:text-secondary-300">
+							{Math.round(scanProgress.progress || 0)}%
+						</span>
+					</div>
+					<div
+						className="w-full h-2 rounded-full bg-secondary-200 dark:bg-secondary-700 overflow-hidden"
+						role="progressbar"
+						aria-valuemin={0}
+						aria-valuemax={100}
+						aria-valuenow={Math.round(scanProgress.progress || 0)}
+					>
+						<div
+							className={`h-full transition-all ${scanProgress.phase === "failed" ? "bg-red-500" : "bg-primary-600"}`}
+							style={{ width: `${scanProgress.progress || 0}%` }}
+						/>
+					</div>
+					{(scanProgress.error || scanMessage) && (
+						<p
+							className={`mt-2 text-xs ${scanProgress.error ? "text-red-600 dark:text-red-400" : "text-secondary-600 dark:text-secondary-300"}`}
+						>
+							{scanProgress.error || scanMessage}
+						</p>
+					)}
+				</div>
+			)}
 
 			{/* Compliance Content */}
 			<HostComplianceDetail hostId={id} />

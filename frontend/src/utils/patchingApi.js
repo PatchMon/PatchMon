@@ -203,4 +203,10 @@ export const patchingAPI = {
 			.then((res) => res.data),
 	removePolicyExclusion: (id, hostId) =>
 		api.delete(`/patching/policies/${id}/exclusions/${hostId}`),
+	getAutoPatchHosts: (id) =>
+		api
+			.get(`/patching/policies/${id}/auto-patch-hosts`)
+			.then((res) => res.data),
+	setHostAutoPatch: (hostId, enabled) =>
+		api.put(`/patching/hosts/${hostId}/auto-patch`, { enabled }),
 };

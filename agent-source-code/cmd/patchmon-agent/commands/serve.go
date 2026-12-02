@@ -507,7 +507,7 @@ func runServiceLoop(stopCh <-chan struct{}) error {
 			case "run_patch":
 				endPatchRun, ok := beginPatchRun()
 				if !ok {
-					go rejectPatchRun(m.patchRunID, msgAgentUpdating)
+					go rejectPatchRun(m.patchRunID, patchRefusalReason())
 					break
 				}
 				go func(msg wsMsg) {
@@ -516,7 +516,7 @@ func runServiceLoop(stopCh <-chan struct{}) error {
 					if runtime.GOOS == "windows" {
 						err = runPatchWindows(msg.patchRunID, msg.windowsPatch, msg.patchParseError)
 					} else {
-						err = runPatch(msg.patchRunID, msg.patchType, msg.packageNames, msg.dryRun)
+						err = runPatch(msg.patchRunID, msg.patchType, msg.packageNames, msg.dryRun, msg.rebootIfRequired)
 					}
 					switch {
 					case errors.Is(err, errPatchRunStopped):
@@ -527,6 +527,8 @@ func runServiceLoop(stopCh <-chan struct{}) error {
 						logger.Info("run_patch completed successfully")
 					}
 				}(m)
+			case "reboot_host":
+				go handleRebootRequest(m.rebootRequestID, m.rebootDelayMinutes, m.rebootReason)
 			case "compliance_scan":
 				logger.WithFields(logutil.SanitizeMap(map[string]interface{}{
 					"profile_type":       m.profileType,
@@ -1222,13 +1224,9 @@ func reportIntegrationStatus(ctx context.Context) {
 					Category:    "docker",
 				})
 			} else {
-				// Check if we're on Ubuntu/Debian where oscap-docker is not supported
-				if _, err := exec.LookPath("apt-get"); err == nil {
-					// Ubuntu/Debian - oscap-docker requires 'atomic' package which isn't available
-					components["oscap-docker"] = "unavailable"
-				} else {
-					components["oscap-docker"] = "failed"
-				}
+				// Needs the oscap binary (installed with OpenSCAP) and a
+				// responding Docker daemon.
+				components["oscap-docker"] = "failed"
 			}
 		} else {
 			// Docker integration not enabled - mark as unavailable (not failed)
@@ -1425,13 +1423,18 @@ type wsMsg struct {
 	sshProxyCols       int    // Terminal columns
 	sshProxyRows       int    // Terminal rows
 	// run_patch fields
-	patchRunID      string
-	patchType       string
-	packageNames    []string
-	dryRun          bool
-	windowsPatch    packages.WindowsPatchRequest
-	patchParseError string
-	sshProxyData    string // SSH input data
+	patchRunID       string
+	patchType        string
+	packageNames     []string
+	dryRun           bool
+	windowsPatch     packages.WindowsPatchRequest
+	patchParseError  string
+	rebootIfRequired bool   // reboot after success iff host still needs it
+	sshProxyData     string // SSH input data
+	// reboot_host fields
+	rebootRequestID    string
+	rebootDelayMinutes int
+	rebootReason       string
 	// RDP proxy fields
 	rdpProxySessionID string // Unique session ID for RDP proxy
 	rdpProxyHost      string // RDP target host (default localhost)
@@ -1935,14 +1938,19 @@ func connectOnce(out chan<- wsMsg, backoff *time.Duration) (connected bool, err 
 			Rows       int    `json:"rows"`        // Terminal rows
 			Data       string `json:"data"`        // SSH input data
 			// run_patch fields
-			PatchRunID     string                        `json:"patch_run_id"`
-			PatchType      string                        `json:"patch_type"`
-			PackageName    string                        `json:"package_name"`
-			PackageNames   []string                      `json:"package_names"`
-			DryRun         bool                          `json:"dry_run"`
-			Targets        []packages.WindowsPatchTarget `json:"targets"`
-			IncludeUpdates *bool                         `json:"include_updates"`
-			IncludeApps    *bool                         `json:"include_apps"`
+			PatchRunID       string                        `json:"patch_run_id"`
+			PatchType        string                        `json:"patch_type"`
+			PackageName      string                        `json:"package_name"`
+			PackageNames     []string                      `json:"package_names"`
+			DryRun           bool                          `json:"dry_run"`
+			RebootIfRequired bool                          `json:"reboot_if_required"`
+			Targets          []packages.WindowsPatchTarget `json:"targets"`
+			IncludeUpdates   *bool                         `json:"include_updates"`
+			IncludeApps      *bool                         `json:"include_apps"`
+			// reboot_host fields
+			RequestID          string `json:"request_id"`
+			RebootDelayMinutes int    `json:"reboot_delay_minutes"`
+			RebootReason       string `json:"reboot_reason"`
 		}
 		if err := json.Unmarshal(data, &payload); err != nil {
 			logger.WithError(err).WithField("message_bytes", len(data)).Warn("Failed to parse WebSocket message")
@@ -2033,17 +2041,19 @@ func connectOnce(out chan<- wsMsg, backoff *time.Duration) (connected bool, err 
 				continue
 			}
 			logger.WithFields(logutil.SanitizeMap(map[string]interface{}{
-				"patch_run_id":  payload.PatchRunID,
-				"patch_type":    patchType,
-				"package_names": packageNames,
-				"dry_run":       payload.DryRun,
+				"patch_run_id":       payload.PatchRunID,
+				"patch_type":         patchType,
+				"package_names":      packageNames,
+				"dry_run":            payload.DryRun,
+				"reboot_if_required": payload.RebootIfRequired,
 			})).Info("run_patch received")
 			dispatchWSMessage(out, wsMsg{
-				kind:         "run_patch",
-				patchRunID:   payload.PatchRunID,
-				patchType:    patchType,
-				packageNames: packageNames,
-				dryRun:       payload.DryRun,
+				kind:             "run_patch",
+				patchRunID:       payload.PatchRunID,
+				patchType:        patchType,
+				packageNames:     packageNames,
+				dryRun:           payload.DryRun,
+				rebootIfRequired: payload.RebootIfRequired,
 			})
 		case "compliance_scan":
 			// Validate profile ID to prevent command injection
@@ -2079,6 +2089,14 @@ func connectOnce(out chan<- wsMsg, backoff *time.Duration) (connected bool, err 
 			}
 			logger.WithField("patch_run_id", logutil.Sanitize(payload.PatchRunID)).Info("patch_run_stop received")
 			dispatchWSMessage(out, wsMsg{kind: "patch_run_stop", patchRunID: payload.PatchRunID})
+		case "reboot_host":
+			logger.WithField("delay_minutes", payload.RebootDelayMinutes).Info("reboot_host received")
+			dispatchWSMessage(out, wsMsg{
+				kind:               "reboot_host",
+				rebootRequestID:    payload.RequestID,
+				rebootDelayMinutes: payload.RebootDelayMinutes,
+				rebootReason:       payload.RebootReason,
+			})
 		case "upgrade_ssg":
 			logger.WithField("version", payload.Version).Info("upgrade_ssg received from WebSocket")
 			dispatchWSMessage(out, wsMsg{kind: "upgrade_ssg", version: payload.Version})
@@ -2646,7 +2664,7 @@ func patchTypeRefusal(pkgManager, patchType string, dryRun bool) string {
 // runPatch runs package manager update and upgrade (patch_all) or install (patch_package).
 // Supports apt-get (Debian/Ubuntu), dnf, yum (RHEL-based), pkg (FreeBSD), pacman (Arch),
 // apk (Alpine) and zypper (openSUSE, SLES). When dryRun is true, simulates and sends dry_run_completed instead of completed.
-func runPatch(patchRunID, patchType string, packageNames []string, dryRun bool) error {
+func runPatch(patchRunID, patchType string, packageNames []string, dryRun, rebootIfRequired bool) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
 	defer cancel()
 
@@ -2943,6 +2961,12 @@ func runPatch(patchRunID, patchType string, packageNames []string, dryRun bool) 
 	// buffer or the persisted one.
 	trailer := patchRunTrailer(wasStopped, stepErr, dryRun)
 	sink.WriteString(trailer)
+	// Before the result is sent, so that the outcome is part of it.
+	if rebootIfRequired && !dryRun && !wasStopped && stepErr == nil {
+		outcome := postPatchReboot()
+		logger.Info(logutil.Sanitize(outcome))
+		sink.WriteString(outcome + "\n")
+	}
 	sink.Flush()
 
 	// Use a background context for the final status send so a cancelled
@@ -2992,6 +3016,7 @@ func runPatch(patchRunID, patchType string, packageNames []string, dryRun bool) 
 	if wasStopped {
 		return errPatchRunStopped
 	}
+
 	return nil
 }
 
@@ -3339,7 +3364,7 @@ func runComplianceScanWithOptions(ctx context.Context, options *models.Complianc
 	return nil
 }
 
-// runDockerImageScan runs a CVE scan on Docker images using oscap-docker
+// runDockerImageScan runs a CVE scan on Docker images with OpenSCAP and Red Hat OVAL data
 func runDockerImageScan(imageName, containerName string, scanAllImages bool) error {
 	logger.WithFields(logutil.SanitizeMap(map[string]interface{}{
 		"image_name":      imageName,
@@ -3354,14 +3379,14 @@ func runDockerImageScan(imageName, containerName string, scanAllImages bool) err
 
 	// Check if compliance integration is enabled (required for oscap-docker)
 	if !cfgManager.IsIntegrationEnabled("compliance") {
-		return fmt.Errorf("compliance integration is not enabled (required for oscap-docker)")
+		return fmt.Errorf("compliance integration is not enabled (required for Docker image CVE scans)")
 	}
 
 	// Create oscap-docker scanner
 	oscapDockerScanner := compliance.NewOscapDockerScanner(logger)
 	if !oscapDockerScanner.IsAvailable() {
-		sendComplianceProgress("failed", "Docker Image CVE Scan", "oscap-docker not available", 0, "oscap-docker is not installed or Docker is not running")
-		return fmt.Errorf("oscap-docker is not available")
+		sendComplianceProgress("failed", "Docker Image CVE Scan", "Docker image CVE scanning not available", 0, "OpenSCAP (oscap) is not installed or Docker is not running")
+		return fmt.Errorf("docker image CVE scanning is not available")
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
@@ -3373,12 +3398,21 @@ func runDockerImageScan(imageName, containerName string, scanAllImages bool) err
 		// Scan all Docker images
 		sendComplianceProgress("started", "Docker Image CVE Scan", "Scanning all Docker images for CVEs...", 5, "")
 
-		results, err := oscapDockerScanner.ScanAllImages(ctx)
+		results, skipped, err := oscapDockerScanner.ScanAllImages(ctx)
 		if err != nil {
 			sendComplianceProgress("failed", "Docker Image CVE Scan", "Failed to scan images", 0, err.Error())
 			return fmt.Errorf("failed to scan all images: %w", err)
 		}
 		scans = results
+		if len(skipped) > 0 {
+			logger.WithField("images", skipped).Info("Skipped Docker images that are not RHEL/UBI-based or could not be scanned")
+		}
+		if len(scans) == 0 && len(skipped) > 0 {
+			msg := fmt.Sprintf("No RHEL/UBI-based images to scan (%d skipped)", len(skipped))
+			sendComplianceProgress("completed", "Docker Image CVE Scan", msg, 100, "")
+			logger.Info(msg)
+			return nil
+		}
 	} else if imageName != "" {
 		// Scan specific image
 		sendComplianceProgress("started", "Docker Image CVE Scan", fmt.Sprintf("Scanning image %s for CVEs...", imageName), 5, "")
@@ -3451,17 +3485,17 @@ func runDockerImageScan(imageName, containerName string, scanAllImages bool) err
 	}
 
 	// Send progress: completed
-	totalCVEs := 0
+	totalAdvisories := 0
 	for _, scan := range scans {
-		totalCVEs += scan.Failed
+		totalAdvisories += scan.Failed
 	}
-	completedMsg := fmt.Sprintf("Scan completed! Found %d CVEs across %d images", totalCVEs, len(scans))
+	completedMsg := fmt.Sprintf("Scan completed! Found %d unpatched security advisories across %d images", totalAdvisories, len(scans))
 	sendComplianceProgress("completed", "Docker Image CVE Scan", completedMsg, 100, "")
 
 	logger.WithFields(logutil.SanitizeMap(map[string]interface{}{
 		"scans_received": response.ScansReceived,
 		"images_scanned": len(scans),
-		"cves_found":     totalCVEs,
+		"advisories":     totalAdvisories,
 	})).Info("Docker image CVE scan results sent to server")
 
 	return nil

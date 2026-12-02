@@ -1,6 +1,9 @@
 package commands
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // The update script interpolates paths into single-quoted PowerShell literals.
 // An apostrophe in an install path is legal on Windows, so without doubling it
@@ -34,5 +37,21 @@ func TestPsQuote(t *testing.T) {
 func TestServiceNameIsDeclaredOnce(t *testing.T) {
 	if serviceName != "PatchMonAgent" {
 		t.Errorf("serviceName = %q; the installer and the update script must agree", serviceName)
+	}
+}
+
+// The WMI launcher puts the whole command line inside one single-quoted
+// literal, so an apostrophe in the script path must be doubled there too.
+func TestWMICreateProcessScriptQuotesPath(t *testing.T) {
+	cmdLine := updateScriptCommandLine(`C:\Users\Toby's PC\update.ps1`)
+	if !strings.HasSuffix(cmdLine, `-File "C:\Users\Toby's PC\update.ps1"`) {
+		t.Fatalf("command line = %q", cmdLine)
+	}
+	script := wmiCreateProcessScript(cmdLine)
+	if !strings.Contains(script, `CommandLine='"`) || !strings.Contains(script, `Toby''s PC\update.ps1"'}`) {
+		t.Errorf("script does not quote the path as one literal:\n%s", script)
+	}
+	if strings.Contains(script, `Toby's`) {
+		t.Errorf("script contains an undoubled apostrophe:\n%s", script)
 	}
 }

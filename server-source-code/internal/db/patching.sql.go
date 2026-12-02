@@ -24,6 +24,71 @@ func (q *Queries) ActivateScheduledPatchRun(ctx context.Context, id string) (int
 	return result.RowsAffected(), nil
 }
 
+const allowAutoPatchHost = `-- name: AllowAutoPatchHost :execrows
+INSERT INTO auto_patch_hosts (host_id, enabled_by_user_id, created_at) VALUES ($1, $2, $3)
+ON CONFLICT (host_id) DO NOTHING
+`
+
+type AllowAutoPatchHostParams struct {
+	HostID          string           `json:"host_id"`
+	EnabledByUserID *string          `json:"enabled_by_user_id"`
+	CreatedAt       pgtype.Timestamp `json:"created_at"`
+}
+
+func (q *Queries) AllowAutoPatchHost(ctx context.Context, arg AllowAutoPatchHostParams) (int64, error) {
+	result, err := q.db.Exec(ctx, allowAutoPatchHost, arg.HostID, arg.EnabledByUserID, arg.CreatedAt)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const cancelUndispatchedPatchRun = `-- name: CancelUndispatchedPatchRun :execrows
+UPDATE patch_runs SET status = 'cancelled', error_message = $2, completed_at = NOW(), updated_at = NOW()
+WHERE id = $1 AND status IN ('scheduled', 'queued')
+`
+
+type CancelUndispatchedPatchRunParams struct {
+	ID           string  `json:"id"`
+	ErrorMessage *string `json:"error_message"`
+}
+
+func (q *Queries) CancelUndispatchedPatchRun(ctx context.Context, arg CancelUndispatchedPatchRunParams) (int64, error) {
+	result, err := q.db.Exec(ctx, cancelUndispatchedPatchRun, arg.ID, arg.ErrorMessage)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const claimAutoPatchSlot = `-- name: ClaimAutoPatchSlot :execrows
+UPDATE patch_policies SET auto_patch_last_slot = $1
+WHERE id = $2 AND auto_patch_enabled = true
+  AND auto_patch_days = $3 AND auto_patch_time = $4
+  AND (auto_patch_last_slot IS NULL OR auto_patch_last_slot < $1)
+`
+
+type ClaimAutoPatchSlotParams struct {
+	Slot      pgtype.Timestamp `json:"slot"`
+	ID        string           `json:"id"`
+	Days      *string          `json:"days"`
+	TimeOfDay *string          `json:"time_of_day"`
+}
+
+// Matches only while the schedule is the one the slot was computed from.
+func (q *Queries) ClaimAutoPatchSlot(ctx context.Context, arg ClaimAutoPatchSlotParams) (int64, error) {
+	result, err := q.db.Exec(ctx, claimAutoPatchSlot,
+		arg.Slot,
+		arg.ID,
+		arg.Days,
+		arg.TimeOfDay,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const clearScheduledAt = `-- name: ClearScheduledAt :exec
 UPDATE patch_runs SET scheduled_at = NULL, updated_at = NOW() WHERE id = $1
 `
@@ -228,6 +293,18 @@ func (q *Queries) DeletePatchRun(ctx context.Context, id string) error {
 	return err
 }
 
+const disallowAutoPatchHost = `-- name: DisallowAutoPatchHost :execrows
+DELETE FROM auto_patch_hosts WHERE host_id = $1
+`
+
+func (q *Queries) DisallowAutoPatchHost(ctx context.Context, hostID string) (int64, error) {
+	result, err := q.db.Exec(ctx, disallowAutoPatchHost, hostID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const existsPatchPolicyExclusion = `-- name: ExistsPatchPolicyExclusion :one
 SELECT EXISTS(SELECT 1 FROM patch_policy_exclusions WHERE patch_policy_id = $1 AND host_id = $2)
 `
@@ -245,7 +322,7 @@ func (q *Queries) ExistsPatchPolicyExclusion(ctx context.Context, arg ExistsPatc
 }
 
 const getDirectPatchPolicyAssignment = `-- name: GetDirectPatchPolicyAssignment :one
-SELECT pp.id, pp.name, pp.description, pp.patch_delay_type, pp.delay_minutes, pp.fixed_time_utc, pp.timezone, pp.created_at, pp.updated_at FROM patch_policy_assignments ppa
+SELECT pp.id, pp.name, pp.description, pp.patch_delay_type, pp.delay_minutes, pp.fixed_time_utc, pp.timezone, pp.auto_reboot, pp.auto_patch_enabled, pp.auto_patch_days, pp.auto_patch_time, pp.auto_patch_stagger_minutes, pp.auto_patch_last_slot, pp.created_at, pp.updated_at FROM patch_policy_assignments ppa
 JOIN patch_policies pp ON ppa.patch_policy_id = pp.id
 WHERE ppa.target_type = 'host' AND ppa.target_id = $1
 ORDER BY ppa.created_at ASC
@@ -264,6 +341,12 @@ func (q *Queries) GetDirectPatchPolicyAssignment(ctx context.Context, targetID s
 		&i.DelayMinutes,
 		&i.FixedTimeUtc,
 		&i.Timezone,
+		&i.AutoReboot,
+		&i.AutoPatchEnabled,
+		&i.AutoPatchDays,
+		&i.AutoPatchTime,
+		&i.AutoPatchStaggerMinutes,
+		&i.AutoPatchLastSlot,
 		&i.CreatedAt,
 		&i.UpdatedAt,
 	)
@@ -271,7 +354,7 @@ func (q *Queries) GetDirectPatchPolicyAssignment(ctx context.Context, targetID s
 }
 
 const getHostGroupMemberships = `-- name: GetHostGroupMemberships :many
-SELECT host_group_id FROM host_group_memberships WHERE host_id = $1
+SELECT host_group_id FROM host_group_memberships WHERE host_id = $1 ORDER BY host_group_id
 `
 
 func (q *Queries) GetHostGroupMemberships(ctx context.Context, hostID string) ([]string, error) {
@@ -313,7 +396,7 @@ func (q *Queries) GetPatchPolicyAssignmentByID(ctx context.Context, id string) (
 }
 
 const getPatchPolicyByGroupAssignment = `-- name: GetPatchPolicyByGroupAssignment :one
-SELECT pp.id, pp.name, pp.description, pp.patch_delay_type, pp.delay_minutes, pp.fixed_time_utc, pp.timezone, pp.created_at, pp.updated_at FROM patch_policy_assignments ppa
+SELECT pp.id, pp.name, pp.description, pp.patch_delay_type, pp.delay_minutes, pp.fixed_time_utc, pp.timezone, pp.auto_reboot, pp.auto_patch_enabled, pp.auto_patch_days, pp.auto_patch_time, pp.auto_patch_stagger_minutes, pp.auto_patch_last_slot, pp.created_at, pp.updated_at FROM patch_policy_assignments ppa
 JOIN patch_policies pp ON ppa.patch_policy_id = pp.id
 WHERE ppa.target_type = 'host_group' AND ppa.target_id = $1
 ORDER BY ppa.created_at ASC
@@ -331,6 +414,12 @@ func (q *Queries) GetPatchPolicyByGroupAssignment(ctx context.Context, targetID 
 		&i.DelayMinutes,
 		&i.FixedTimeUtc,
 		&i.Timezone,
+		&i.AutoReboot,
+		&i.AutoPatchEnabled,
+		&i.AutoPatchDays,
+		&i.AutoPatchTime,
+		&i.AutoPatchStaggerMinutes,
+		&i.AutoPatchLastSlot,
 		&i.CreatedAt,
 		&i.UpdatedAt,
 	)
@@ -338,7 +427,7 @@ func (q *Queries) GetPatchPolicyByGroupAssignment(ctx context.Context, targetID 
 }
 
 const getPatchPolicyByID = `-- name: GetPatchPolicyByID :one
-SELECT id, name, description, patch_delay_type, delay_minutes, fixed_time_utc, timezone, created_at, updated_at FROM patch_policies WHERE id = $1
+SELECT id, name, description, patch_delay_type, delay_minutes, fixed_time_utc, timezone, auto_reboot, auto_patch_enabled, auto_patch_days, auto_patch_time, auto_patch_stagger_minutes, auto_patch_last_slot, created_at, updated_at FROM patch_policies WHERE id = $1
 `
 
 func (q *Queries) GetPatchPolicyByID(ctx context.Context, id string) (PatchPolicy, error) {
@@ -352,6 +441,39 @@ func (q *Queries) GetPatchPolicyByID(ctx context.Context, id string) (PatchPolic
 		&i.DelayMinutes,
 		&i.FixedTimeUtc,
 		&i.Timezone,
+		&i.AutoReboot,
+		&i.AutoPatchEnabled,
+		&i.AutoPatchDays,
+		&i.AutoPatchTime,
+		&i.AutoPatchStaggerMinutes,
+		&i.AutoPatchLastSlot,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const getPatchPolicyForUpdate = `-- name: GetPatchPolicyForUpdate :one
+SELECT id, name, description, patch_delay_type, delay_minutes, fixed_time_utc, timezone, auto_reboot, auto_patch_enabled, auto_patch_days, auto_patch_time, auto_patch_stagger_minutes, auto_patch_last_slot, created_at, updated_at FROM patch_policies WHERE id = $1 FOR UPDATE
+`
+
+func (q *Queries) GetPatchPolicyForUpdate(ctx context.Context, id string) (PatchPolicy, error) {
+	row := q.db.QueryRow(ctx, getPatchPolicyForUpdate, id)
+	var i PatchPolicy
+	err := row.Scan(
+		&i.ID,
+		&i.Name,
+		&i.Description,
+		&i.PatchDelayType,
+		&i.DelayMinutes,
+		&i.FixedTimeUtc,
+		&i.Timezone,
+		&i.AutoReboot,
+		&i.AutoPatchEnabled,
+		&i.AutoPatchDays,
+		&i.AutoPatchTime,
+		&i.AutoPatchStaggerMinutes,
+		&i.AutoPatchLastSlot,
 		&i.CreatedAt,
 		&i.UpdatedAt,
 	)
@@ -488,6 +610,17 @@ func (q *Queries) HostHasActivePatchRun(ctx context.Context, hostID string) (boo
 	return exists, err
 }
 
+const isAutoPatchHostAllowed = `-- name: IsAutoPatchHostAllowed :one
+SELECT EXISTS(SELECT 1 FROM auto_patch_hosts WHERE host_id = $1)
+`
+
+func (q *Queries) IsAutoPatchHostAllowed(ctx context.Context, hostID string) (bool, error) {
+	row := q.db.QueryRow(ctx, isAutoPatchHostAllowed, hostID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const listActivePatchRuns = `-- name: ListActivePatchRuns :many
 SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_names, pr.status, pr.shell_output, pr.error_message, pr.started_at, pr.completed_at, pr.scheduled_at, pr.triggered_by_user_id, pr.approved_by_user_id, pr.dry_run, pr.packages_affected, pr.policy_id, pr.policy_name, pr.policy_snapshot, pr.validation_run_id, pr.created_at, pr.updated_at, pr.reboot_required, pr.windows_include_updates, pr.windows_include_apps, h.friendly_name AS host_friendly_name, h.hostname AS host_hostname, h.os_type AS host_os_type, u.username AS triggered_by_username
 FROM patch_runs pr
@@ -579,8 +712,124 @@ func (q *Queries) ListActivePatchRuns(ctx context.Context) ([]ListActivePatchRun
 	return items, nil
 }
 
+const listAutoPatchPolicies = `-- name: ListAutoPatchPolicies :many
+SELECT id, name, description, patch_delay_type, delay_minutes, fixed_time_utc, timezone, auto_reboot, auto_patch_enabled, auto_patch_days, auto_patch_time, auto_patch_stagger_minutes, auto_patch_last_slot, created_at, updated_at FROM patch_policies WHERE auto_patch_enabled = true ORDER BY name ASC, id ASC
+`
+
+func (q *Queries) ListAutoPatchPolicies(ctx context.Context) ([]PatchPolicy, error) {
+	rows, err := q.db.Query(ctx, listAutoPatchPolicies)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []PatchPolicy
+	for rows.Next() {
+		var i PatchPolicy
+		if err := rows.Scan(
+			&i.ID,
+			&i.Name,
+			&i.Description,
+			&i.PatchDelayType,
+			&i.DelayMinutes,
+			&i.FixedTimeUtc,
+			&i.Timezone,
+			&i.AutoReboot,
+			&i.AutoPatchEnabled,
+			&i.AutoPatchDays,
+			&i.AutoPatchTime,
+			&i.AutoPatchStaggerMinutes,
+			&i.AutoPatchLastSlot,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listAutoPatchTargets = `-- name: ListAutoPatchTargets :many
+SELECT h.id, h.api_id, h.friendly_name, h.hostname, h.os_type, (aph.host_id IS NOT NULL)::boolean AS allowed,
+  EXISTS (SELECT 1 FROM patch_policy_exclusions e WHERE e.patch_policy_id = $1 AND e.host_id = h.id) AS excluded
+FROM hosts h
+LEFT JOIN auto_patch_hosts aph ON aph.host_id = h.id
+WHERE EXISTS (SELECT 1 FROM patch_policy_assignments a
+              WHERE a.patch_policy_id = $1 AND a.target_type = 'host' AND a.target_id = h.id)
+   OR EXISTS (SELECT 1 FROM patch_policy_assignments a
+              JOIN host_group_memberships m ON m.host_group_id = a.target_id
+              WHERE a.patch_policy_id = $1 AND a.target_type = 'host_group' AND m.host_id = h.id)
+ORDER BY h.friendly_name ASC, h.id ASC
+`
+
+type ListAutoPatchTargetsRow struct {
+	ID           string  `json:"id"`
+	ApiID        string  `json:"api_id"`
+	FriendlyName string  `json:"friendly_name"`
+	Hostname     *string `json:"hostname"`
+	OsType       string  `json:"os_type"`
+	Allowed      bool    `json:"allowed"`
+	Excluded     bool    `json:"excluded"`
+}
+
+func (q *Queries) ListAutoPatchTargets(ctx context.Context, patchPolicyID string) ([]ListAutoPatchTargetsRow, error) {
+	rows, err := q.db.Query(ctx, listAutoPatchTargets, patchPolicyID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListAutoPatchTargetsRow
+	for rows.Next() {
+		var i ListAutoPatchTargetsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ApiID,
+			&i.FriendlyName,
+			&i.Hostname,
+			&i.OsType,
+			&i.Allowed,
+			&i.Excluded,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listHostIDsWithPendingAutoPatchRuns = `-- name: ListHostIDsWithPendingAutoPatchRuns :many
+SELECT DISTINCT host_id FROM patch_runs
+WHERE status IN ('scheduled', 'queued') AND policy_snapshot->>'auto_patch' = 'true'
+`
+
+func (q *Queries) ListHostIDsWithPendingAutoPatchRuns(ctx context.Context) ([]string, error) {
+	rows, err := q.db.Query(ctx, listHostIDsWithPendingAutoPatchRuns)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var host_id string
+		if err := rows.Scan(&host_id); err != nil {
+			return nil, err
+		}
+		items = append(items, host_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listPatchPolicies = `-- name: ListPatchPolicies :many
-SELECT id, name, description, patch_delay_type, delay_minutes, fixed_time_utc, timezone, created_at, updated_at FROM patch_policies ORDER BY name ASC
+SELECT id, name, description, patch_delay_type, delay_minutes, fixed_time_utc, timezone, auto_reboot, auto_patch_enabled, auto_patch_days, auto_patch_time, auto_patch_stagger_minutes, auto_patch_last_slot, created_at, updated_at FROM patch_policies ORDER BY name ASC
 `
 
 // patch_policies
@@ -601,6 +850,12 @@ func (q *Queries) ListPatchPolicies(ctx context.Context) ([]PatchPolicy, error) 
 			&i.DelayMinutes,
 			&i.FixedTimeUtc,
 			&i.Timezone,
+			&i.AutoReboot,
+			&i.AutoPatchEnabled,
+			&i.AutoPatchDays,
+			&i.AutoPatchTime,
+			&i.AutoPatchStaggerMinutes,
+			&i.AutoPatchLastSlot,
 			&i.CreatedAt,
 			&i.UpdatedAt,
 		); err != nil {
@@ -2071,6 +2326,36 @@ func (q *Queries) UpdatePatchPolicy(ctx context.Context, arg UpdatePatchPolicyPa
 		arg.DelayMinutes,
 		arg.FixedTimeUtc,
 		arg.Timezone,
+	)
+	return err
+}
+
+const updatePatchPolicyAutoPatch = `-- name: UpdatePatchPolicyAutoPatch :exec
+UPDATE patch_policies
+SET auto_patch_enabled = $2, auto_patch_days = $3, auto_patch_time = $4,
+    auto_patch_stagger_minutes = $5, auto_reboot = $6, auto_patch_last_slot = $7
+WHERE id = $1
+`
+
+type UpdatePatchPolicyAutoPatchParams struct {
+	ID                      string           `json:"id"`
+	AutoPatchEnabled        bool             `json:"auto_patch_enabled"`
+	AutoPatchDays           *string          `json:"auto_patch_days"`
+	AutoPatchTime           *string          `json:"auto_patch_time"`
+	AutoPatchStaggerMinutes int32            `json:"auto_patch_stagger_minutes"`
+	AutoReboot              bool             `json:"auto_reboot"`
+	AutoPatchLastSlot       pgtype.Timestamp `json:"auto_patch_last_slot"`
+}
+
+func (q *Queries) UpdatePatchPolicyAutoPatch(ctx context.Context, arg UpdatePatchPolicyAutoPatchParams) error {
+	_, err := q.db.Exec(ctx, updatePatchPolicyAutoPatch,
+		arg.ID,
+		arg.AutoPatchEnabled,
+		arg.AutoPatchDays,
+		arg.AutoPatchTime,
+		arg.AutoPatchStaggerMinutes,
+		arg.AutoReboot,
+		arg.AutoPatchLastSlot,
 	)
 	return err
 }

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/agentregistry"
@@ -36,6 +37,7 @@ const (
 	TypeInstallComplianceTools   = "install_compliance_tools"
 	TypeSSGUpgrade               = "ssg_upgrade"
 	TypeRunPatch                 = "run_patch"
+	TypeAutoPatchDispatch        = "auto_patch_dispatch"
 	TypeScheduledReportsDispatch = "scheduled_reports_dispatch"
 	TypeScheduledReportRun       = "scheduled_report_run"
 	QueueAgentCommands           = "agent-commands"
@@ -143,6 +145,13 @@ type RunPatchPayload struct {
 	PackageName  *string  `json:"package_name,omitempty"`
 	PackageNames []string `json:"package_names,omitempty"`
 	DryRun       bool     `json:"dry_run,omitempty"`
+	// RebootIfRequired tells the agent to reboot after a successful run iff
+	// the host still flags a pending reboot. Set by policy-driven automatic
+	// runs (patch_policies.auto_reboot); manual runs leave it false.
+	RebootIfRequired bool `json:"reboot_if_required,omitempty"`
+	// AutoPatchPolicyID marks a run started by a policy's schedule. Such a run is
+	// checked against that policy again before it is sent.
+	AutoPatchPolicyID string `json:"auto_patch_policy_id,omitempty"`
 }
 
 // NewRunPatchTask creates a run_patch task.
@@ -700,14 +709,26 @@ func (h *UpdateAgentHandler) ProcessTask(ctx context.Context, t *asynq.Task) err
 type RunPatchHandler struct {
 	registry    *agentregistry.Registry
 	patchRuns   *store.PatchRunsStore
+	policies    *store.PatchPoliciesStore
 	poolCache   *hostctx.PoolCache
 	queueClient *asynq.Client
 	log         *slog.Logger
+
+	rebootBlocked map[string]bool
+}
+
+// WithRebootBlocked sets hosts that runs must never reboot (REBOOT_BLOCKED_HOST_IDS).
+func (h *RunPatchHandler) WithRebootBlocked(ids []string) *RunPatchHandler {
+	h.rebootBlocked = make(map[string]bool, len(ids))
+	for _, id := range ids {
+		h.rebootBlocked[strings.ToLower(id)] = true
+	}
+	return h
 }
 
 // NewRunPatchHandler creates a run_patch handler.
-func NewRunPatchHandler(registry *agentregistry.Registry, patchRuns *store.PatchRunsStore, poolCache *hostctx.PoolCache, queueClient *asynq.Client, log *slog.Logger) *RunPatchHandler {
-	return &RunPatchHandler{registry: registry, patchRuns: patchRuns, poolCache: poolCache, queueClient: queueClient, log: log}
+func NewRunPatchHandler(registry *agentregistry.Registry, patchRuns *store.PatchRunsStore, policies *store.PatchPoliciesStore, poolCache *hostctx.PoolCache, queueClient *asynq.Client, log *slog.Logger) *RunPatchHandler {
+	return &RunPatchHandler{registry: registry, patchRuns: patchRuns, policies: policies, poolCache: poolCache, queueClient: queueClient, log: log}
 }
 
 const scheduledRunSkippedReason = "Skipped: another patch run was in progress on this host when the scheduled window arrived"
@@ -758,6 +779,12 @@ func (h *RunPatchHandler) ProcessTask(ctx context.Context, t *asynq.Task) error 
 	}
 	if rd != nil {
 		ctx = hostctx.WithDB(hctx, rd)
+	}
+
+	if p.AutoPatchPolicyID != "" {
+		if proceed, err := h.checkAutoPatch(ctx, &p); err != nil || !proceed {
+			return err
+		}
 	}
 
 	proceed, err := activateIfScheduled(ctx, h.patchRuns, h.log, p)
@@ -910,6 +937,9 @@ func buildRunPatchMessage(p RunPatchPayload, run *db.GetPatchRunByIDRow, windows
 		"patch_run_id": p.PatchRunID,
 		"patch_type":   p.PatchType,
 		"dry_run":      p.DryRun,
+	}
+	if p.RebootIfRequired {
+		payload["reboot_if_required"] = true
 	}
 	if !windows {
 		if p.PackageName != nil {

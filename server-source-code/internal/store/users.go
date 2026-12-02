@@ -444,8 +444,8 @@ func (s *UsersStore) SetNewsletterSubscribed(ctx context.Context, userID string)
 	return s.db.DB(ctx).Queries.SetNewsletterSubscribed(ctx, userID)
 }
 
-// AdminResetTfa clears TFA, flags local accounts for re-enrolment, revokes sessions and trusted
-// devices, optionally sets a temporary password, and writes the audit row in one transaction.
+// AdminResetTfa clears TFA, flags local accounts for re-enrolment, revokes sessions, trusted
+// devices and API tokens, optionally sets a temporary password, and writes the audit row in one transaction.
 // reset is false, changing nothing, when TFA was off.
 func (s *UsersStore) AdminResetTfa(ctx context.Context, userID string, tempPasswordHash *string, audit AuditEntry) (reset, enrolmentRequired bool, err error) {
 	d := s.db.DB(ctx)
@@ -472,6 +472,9 @@ func (s *UsersStore) AdminResetTfa(ctx context.Context, userID string, tempPassw
 		return false, false, err
 	}
 	if err := q.RevokeAllSessionsForUser(ctx, userID); err != nil {
+		return false, false, err
+	}
+	if err := q.DeleteAllUserApiTokens(ctx, userID); err != nil {
 		return false, false, err
 	}
 	if audit.Metadata == nil {

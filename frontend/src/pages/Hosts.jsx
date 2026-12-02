@@ -25,6 +25,7 @@ import {
 	FolderPlus,
 	GripVertical,
 	Plus,
+	Power,
 	RefreshCw,
 	RotateCcw,
 	Search,
@@ -34,6 +35,7 @@ import {
 	Trash2,
 	Wifi,
 	WifiOff,
+	Wrench,
 	X,
 } from "lucide-react";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
@@ -44,11 +46,15 @@ import {
 	AgentVersionIndicators,
 	ConfigVersionValue,
 } from "../components/host/HostIdentity";
+import RebootHostsModal from "../components/host/RebootHostsModal";
 import InlineEdit from "../components/InlineEdit";
 import InlineMultiGroupEdit from "../components/InlineMultiGroupEdit";
 import InlineToggle from "../components/InlineToggle";
+import PatchWizard from "../components/PatchWizard";
 import ModalPortal from "../components/ui/ModalPortal";
 import Tooltip from "../components/ui/Tooltip";
+import { useAuth } from "../contexts/AuthContext";
+import { useToast } from "../contexts/ToastContext";
 import {
 	HOSTS_SORT_FIELDS,
 	useHostsUrlFilters,
@@ -65,6 +71,12 @@ import {
 	settingsAPI,
 	userPreferencesAPI,
 } from "../utils/api";
+import {
+	bulkGroupChanges,
+	countGroupMembers,
+	groupCheckState,
+} from "../utils/bulkGroupChanges";
+import { resolvePatchHosts } from "../utils/bulkPatchHosts";
 import {
 	hasConfigVersionMismatch,
 	hasHostIdMismatch,
@@ -141,6 +153,10 @@ const Hosts = () => {
 	);
 	const [showBulkAssignModal, setShowBulkAssignModal] = useState(false);
 	const [showBulkDeleteModal, setShowBulkDeleteModal] = useState(false);
+	const [bulkPatchHosts, setBulkPatchHosts] = useState(null);
+	const { canManageHosts, canManagePatching, hasModule } = useAuth();
+	const toast = useToast();
+	const [showBulkRebootModal, setShowBulkRebootModal] = useState(false);
 	const [bulkFetchReportMessage, setBulkFetchReportMessage] = useState({
 		text: "",
 		type: "success", // "success" or "error"
@@ -652,8 +668,8 @@ const Hosts = () => {
 	}, [hosts]);
 
 	const bulkUpdateGroupMutation = useMutation({
-		mutationFn: ({ hostIds, groupIds }) =>
-			adminHostsAPI.bulkUpdateGroups(hostIds, groupIds),
+		mutationFn: ({ hostIds, addGroupIds, removeGroupIds }) =>
+			adminHostsAPI.bulkChangeGroups(hostIds, addGroupIds, removeGroupIds),
 		onSuccess: () => {
 			queryClient.invalidateQueries({ queryKey: ["hosts"] });
 			setSelectedHosts([]);
@@ -828,8 +844,12 @@ const Hosts = () => {
 		}
 	};
 
-	const handleBulkAssign = (groupIds) => {
-		bulkUpdateGroupMutation.mutate({ hostIds: selectedHosts, groupIds });
+	const handleBulkAssign = ({ addGroupIds, removeGroupIds }) => {
+		bulkUpdateGroupMutation.mutate({
+			hostIds: selectedHosts,
+			addGroupIds,
+			removeGroupIds,
+		});
 	};
 
 	const handleBulkDelete = () => {
@@ -839,6 +859,59 @@ const Hosts = () => {
 	const handleBulkFetchReport = () => {
 		bulkFetchReportMutation.mutate(selectedHosts);
 	};
+
+	// The wizard works on a snapshot of the selection taken when it opens, so a
+	// table refetch or page change underneath cannot change what gets patched.
+	const bulkPatchMutation = useMutation({
+		mutationFn: (hostIds) =>
+			resolvePatchHosts(hostIds, hosts, (id) =>
+				dashboardAPI.getHostDetail(id).then((res) => res.data),
+			),
+		onSuccess: ({ hosts: presetHosts, missing }) => {
+			if (missing.length > 0) {
+				toast.warning(
+					`${missing.length} selected host${missing.length !== 1 ? "s no longer exist" : " no longer exists"} and will not be patched.`,
+				);
+			}
+			if (presetHosts.length > 0) setBulkPatchHosts(presetHosts);
+		},
+		onError: (err) =>
+			toast.error(
+				`Could not load the selected hosts: ${err.response?.data?.error || err.message}`,
+			),
+	});
+
+	const handleBulkPatchSuccess = (mode, info) => {
+		queryClient.invalidateQueries({ queryKey: ["patching-runs"] });
+		queryClient.invalidateQueries({ queryKey: ["patching-dashboard"] });
+		const runs = info?.runs || [];
+		const count = `${runs.length} patch run${runs.length !== 1 ? "s" : ""}`;
+		if (mode === "approval") {
+			toast.success(`Submitted ${count} for approval`);
+			return;
+		}
+		if (!info?.deferred && runs.length === 1 && runs[0].immediate) {
+			navigate(`/patching/runs/${runs[0].runId}`);
+			return;
+		}
+		toast.success(`Queued ${count}. View progress in Patching.`);
+	};
+
+	// Only hosts that report needing a restart are rebooted. Selected hosts on
+	// other pages are not loaded here, so the server decides for them.
+	const reboot = useMemo(() => {
+		const loaded = new Map((hosts || []).map((h) => [h.id, h]));
+		const known = selectedHosts.filter((id) => loaded.has(id));
+		const needed = known
+			.map((id) => loaded.get(id))
+			.filter((h) => h.needs_reboot === true);
+		return {
+			hosts: needed,
+			otherIds: selectedHosts.filter((id) => !loaded.has(id)),
+			skipped: known.length - needed.length,
+		};
+	}, [hosts, selectedHosts]);
+	const rebootCount = reboot.hosts.length + reboot.otherIds.length;
 
 	// Resolve selected host IDs for filter=selected (from URL or state)
 	const selectedHostIdsForFilter = useMemo(() => {
@@ -1920,6 +1993,35 @@ const Hosts = () => {
 									<span className="hidden sm:inline">Fetch Reports</span>
 									<span className="sm:hidden">Fetch</span>
 								</button>
+								{canManagePatching() && hasModule("patching") && (
+									<button
+										type="button"
+										onClick={() => bulkPatchMutation.mutate(selectedHosts)}
+										disabled={bulkPatchMutation.isPending}
+										className="btn-outline flex items-center gap-1.5 sm:gap-2 px-3 sm:px-4 py-2 min-h-[44px] text-xs sm:text-sm"
+										title="Patch all available updates on the selected hosts"
+									>
+										<Wrench className="h-4 w-4 flex-shrink-0" />
+										<span className="hidden sm:inline">Patch Selected</span>
+										<span className="sm:hidden">Patch</span>
+									</button>
+								)}
+								{canManageHosts() && (
+									<button
+										type="button"
+										onClick={() => setShowBulkRebootModal(true)}
+										disabled={rebootCount === 0}
+										className="btn-outline flex items-center gap-1.5 sm:gap-2 px-3 sm:px-4 py-2 min-h-[44px] text-xs sm:text-sm disabled:opacity-50 disabled:cursor-not-allowed"
+										title={
+											rebootCount === 0
+												? "No selected host needs a restart"
+												: "Reboot the selected hosts that need a restart"
+										}
+									>
+										<Power className="h-4 w-4 flex-shrink-0" />
+										Reboot
+									</button>
+								)}
 								<button
 									type="button"
 									onClick={() => setShowBulkAssignModal(true)}
@@ -2705,9 +2807,13 @@ const Hosts = () => {
 				<BulkAssignModal
 					selectedHosts={selectedHosts}
 					hosts={hosts}
-					onClose={() => setShowBulkAssignModal(false)}
+					onClose={() => {
+						bulkUpdateGroupMutation.reset();
+						setShowBulkAssignModal(false);
+					}}
 					onAssign={handleBulkAssign}
 					isLoading={bulkUpdateGroupMutation.isPending}
+					error={bulkUpdateGroupMutation.error}
 				/>
 			)}
 
@@ -2719,6 +2825,26 @@ const Hosts = () => {
 					onClose={() => setShowBulkDeleteModal(false)}
 					onDelete={handleBulkDelete}
 					isLoading={bulkDeleteMutation.isPending}
+				/>
+			)}
+
+			{/* Bulk Patch Wizard (patch_all across the selected hosts) */}
+			{bulkPatchHosts && (
+				<PatchWizard
+					isOpen
+					onClose={() => setBulkPatchHosts(null)}
+					mode="trigger"
+					patchType="patch_all"
+					lockHosts
+					presetHosts={bulkPatchHosts}
+					onSuccess={handleBulkPatchSuccess}
+				/>
+			)}
+
+			{showBulkRebootModal && (
+				<RebootHostsModal
+					{...reboot}
+					onClose={() => setShowBulkRebootModal(false)}
 				/>
 			)}
 
@@ -2806,8 +2932,26 @@ const BulkAssignModal = ({
 	onClose,
 	onAssign,
 	isLoading,
+	error,
 }) => {
-	const [selectedGroupIds, setSelectedGroupIds] = useState([]);
+	// Group id -> checked, only for the groups the user clicked.
+	const [choices, setChoices] = useState({});
+	const memberCounts = useMemo(
+		() => countGroupMembers(hosts, selectedHosts),
+		[hosts, selectedHosts],
+	);
+	const selectedLoaded = hosts.filter((host) =>
+		selectedHosts.includes(host.id),
+	);
+	const loadedCount = selectedLoaded.length;
+	const checkState = (groupId) =>
+		groupCheckState(
+			groupId,
+			memberCounts,
+			selectedHosts.length,
+			choices,
+			loadedCount,
+		);
 
 	// Fetch host groups for selection
 	const { data: hostGroups } = useQuery({
@@ -2815,23 +2959,22 @@ const BulkAssignModal = ({
 		queryFn: () => hostGroupsAPI.list().then((res) => res.data),
 	});
 
-	const selectedHostNames = hosts
-		.filter((host) => selectedHosts.includes(host.id))
-		.map((host) => host.friendly_name);
-
 	const handleSubmit = (e) => {
 		e.preventDefault();
-		onAssign(selectedGroupIds);
+		onAssign(
+			bulkGroupChanges(
+				memberCounts,
+				selectedHosts.length,
+				choices,
+				loadedCount,
+			),
+		);
 	};
 
+	// A mixed group becomes checked on the first click.
 	const toggleGroup = (groupId) => {
-		setSelectedGroupIds((prev) => {
-			if (prev.includes(groupId)) {
-				return prev.filter((id) => id !== groupId);
-			} else {
-				return [...prev, groupId];
-			}
-		});
+		const checked = checkState(groupId) !== true;
+		setChoices((prev) => ({ ...prev, [groupId]: checked }));
 	};
 
 	const modal = (
@@ -2856,14 +2999,19 @@ const BulkAssignModal = ({
 						{selectedHosts.length !== 1 ? "s" : ""}:
 					</p>
 					<div className="max-h-32 overflow-y-auto bg-secondary-50 dark:bg-secondary-700 rounded-md p-3">
-						{selectedHostNames.map((friendlyName) => (
+						{selectedLoaded.map((host) => (
 							<div
-								key={friendlyName}
+								key={host.id}
 								className="text-sm text-secondary-700 dark:text-white"
 							>
-								• {friendlyName}
+								• {host.friendly_name}
 							</div>
 						))}
+						{loadedCount < selectedHosts.length && (
+							<div className="text-sm text-secondary-700 dark:text-white">
+								and {selectedHosts.length - loadedCount} not on this page
+							</div>
+						)}
 					</div>
 				</div>
 
@@ -2878,14 +3026,18 @@ const BulkAssignModal = ({
 								<label
 									key={group.id}
 									className={`flex items-center gap-3 p-3 border-2 rounded-lg transition-all duration-200 cursor-pointer ${
-										selectedGroupIds.includes(group.id)
+										checkState(group.id) !== false
 											? "border-primary-500 bg-primary-50 dark:bg-primary-900/30"
 											: "border-secondary-300 dark:border-secondary-600 bg-white dark:bg-secondary-700 hover:border-secondary-400 dark:hover:border-secondary-500"
 									}`}
 								>
 									<input
 										type="checkbox"
-										checked={selectedGroupIds.includes(group.id)}
+										checked={checkState(group.id) === true}
+										ref={(el) => {
+											if (el)
+												el.indeterminate = checkState(group.id) === "mixed";
+										}}
 										onChange={() => toggleGroup(group.id)}
 										className="w-4 h-4 text-primary-600 bg-gray-100 border-gray-300 rounded focus:ring-primary-500 dark:focus:ring-primary-600 dark:ring-offset-gray-800 focus:ring-2 dark:bg-gray-700 dark:border-gray-600"
 									/>
@@ -2904,10 +3056,21 @@ const BulkAssignModal = ({
 							))}
 						</div>
 						<p className="mt-2 text-sm text-secondary-500 dark:text-white">
-							Select one or more groups to assign these hosts to, or leave
-							ungrouped.
+							Checked groups are added to every selected host and unchecked ones
+							removed. A partly checked group is in some of the hosts, or may be
+							when some are not on this page, and stays as it is unless you
+							click it.
 						</p>
 					</div>
+
+					{error && (
+						<p
+							role="alert"
+							className="text-sm text-danger-600 dark:text-danger-400"
+						>
+							{error.response?.data?.error || "Failed to update host groups"}
+						</p>
+					)}
 
 					<div className="flex justify-end gap-3 pt-4">
 						<button

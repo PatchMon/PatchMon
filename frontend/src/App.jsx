@@ -65,6 +65,9 @@ const SettingsServerConfig = lazy(
 	() => import("./pages/settings/SettingsServerConfig"),
 );
 const SettingsMetrics = lazy(() => import("./pages/settings/SettingsMetrics"));
+const ApiTokensSettings = lazy(
+	() => import("./pages/settings/ApiTokensSettings"),
+);
 const EnvironmentSettings = lazy(
 	() => import("./pages/settings/EnvironmentSettings"),
 );
@@ -350,18 +353,13 @@ function AppRoutes() {
 							</ProtectedRoute>
 						}
 					/>
-					{/* Settings routes share SettingsLayout so sidebar stays mounted */}
+					{/* Settings routes share SettingsLayout so sidebar stays mounted.
+					    My Profile is open to every signed-in user, so each child
+					    route carries its own permission check. */}
 					<Route
 						path="/settings"
 						element={
-							<ProtectedRoute
-								requireAnyPermissions={[
-									"can_view_users",
-									"can_manage_notifications",
-									"can_view_notification_logs",
-									"can_manage_settings",
-								]}
-							>
+							<ProtectedRoute>
 								<SettingsLayout>
 									<Suspense fallback={<PageLoadingFallback />}>
 										<Outlet />
@@ -499,6 +497,14 @@ function AppRoutes() {
 							element={
 								<ProtectedRoute requirePermission="can_manage_settings">
 									<SettingsMetrics />
+								</ProtectedRoute>
+							}
+						/>
+						<Route
+							path="api-tokens"
+							element={
+								<ProtectedRoute>
+									<ApiTokensSettings />
 								</ProtectedRoute>
 							}
 						/>

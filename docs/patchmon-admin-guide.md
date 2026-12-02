@@ -175,6 +175,7 @@ Some items only appear depending on your deployment or your edition. For example
 | Page | Path | Purpose | Required permission |
 |---|---|---|---|
 | Users | `/settings/users` | Create, edit, and disable accounts | `can_view_users` / `can_manage_users` |
+| API Tokens | `/settings/api-tokens` | Create and revoke your own API tokens | Any signed-in user |
 | Roles | `/settings/roles` | Create and edit custom RBAC roles (Plus tier) | `can_manage_settings` + `rbac_custom` module |
 | My Profile | `/settings/profile` | Your own name, email, password, MFA, trusted devices | Any authenticated user |
 | Discord Auth | `/settings/discord-auth` | Configure Discord OAuth sign-in | `can_manage_settings` |
@@ -208,7 +209,7 @@ Central directory of all PatchMon accounts. From here you can:
 - Enable, disable, or delete an account
 - See when each user last logged in
 
-Users also get a one-click button to create an auto-enrolment-style API token scoped to themselves, useful for integrations that need to act on behalf of a specific human operator.
+Integrations that act on behalf of a specific person use a token that person creates themselves: see [User API Tokens](#user-api-tokens).
 
 #### Roles
 
@@ -650,7 +651,7 @@ The **Host Detail** page is the single-host workbench in PatchMon. Reach it by c
 
 This page is a guided tour of the layout: what to click and what each tab is for.
 
-**Permission required:** `can_view_hosts` to open the page. Mutating actions (trigger report, change groups, toggle integrations, delete host, run patches) need `can_manage_hosts`.
+**Permission required:** `can_view_hosts` to open the page. Mutating actions (trigger report, change groups, toggle integrations, delete host, run patches, reboot) need `can_manage_hosts`.
 
 ### Page Header
 
@@ -733,6 +734,7 @@ Quick reference panel for the host's identity and agent settings. Fields include
   - a **not reported** warning when the agent is 2.1.4 or later but no config version has been recorded;
   - a note that agent 2.1.4 is required when the agent is older.
 - **Agent Auto-update**: per-host toggle, on by default for new hosts so the global setting alone decides whether agents update. Turn it off to keep a single host on its current agent version. If global auto-update is disabled, a yellow warning badge is shown with a tooltip pointing to **Settings → Agent Updates**.
+- **Reboot**: shown in the page header when the host reports needing a restart, and in the **Hosts** bulk toolbar. Pick a delay of 1 to 60 minutes and an optional reason, which logged-in users see where the host has a `shutdown` command. Hosts that do not need a restart or are being patched are left alone, and no patch run or agent update starts while a restart is pending. Each host's result comes from its agent: an agent too old to know the command shows as not confirmed. To call off a restart, run `shutdown -c` on the host (`shutdown /a` on Windows). Hosts without a `shutdown` command, such as a base Alpine install, are restarted by the agent, so stop the agent instead. Patch runs and agent updates are accepted again 5 minutes after the time the restart was due. Hosts listed in `REBOOT_BLOCKED_HOST_IDS` on the server are always refused. Every request is written to the audit log.
 - **Force Agent Version Upgrade**: the **Update Now** button sends an immediate upgrade command via WebSocket. Disabled when the agent is offline. While a patch run is queued, validating or running on the host, it is refused with "A patch run is in progress on this host. Try again when it finishes.", and automatic agent updates wait until the run is over, so an agent restart never cuts a patch run short.
 
 See Managing the PatchMon Agent for what the agent does when it receives an upgrade command.
@@ -993,11 +995,11 @@ On step 2 of the **Add Host** wizard (**Host details**) tick each group the host
 
 1. Open **Hosts**.
 2. Select multiple rows using the checkboxes in the **Select** column.
-3. A toolbar appears above the table with **Fetch Reports**, **Assign to Group**, and **Delete**.
+3. A toolbar appears above the table with **Fetch Reports**, **Patch Selected** (with `can_manage_patching`), **Reboot** (with `can_manage_hosts`), **Assign to Group**, and **Delete**.
 4. Click **Assign to Group**. A modal lists every group with a checkbox.
 5. Tick one or more groups and click **Assign to Groups**. All selected hosts are updated in a single call.
 
-> **Note on bulk behaviour:** the bulk assign modal **sets** the selected groups on each host. It does not add to existing memberships. If you want to add a group without removing others, use the inline edit on the Hosts table or the Host Groups selector on the Host Detail page.
+> **Note on bulk behaviour:** only the groups you click are changed. Ticking a group adds it to every selected host, unticking one removes it from every selected host, and all other memberships stay as they are. A partly checked group is in some of the selected hosts, or may be when some of them are not on the current page; it is left alone unless you click it.
 
 #### From the Host Detail page
 
@@ -1062,7 +1064,7 @@ Groups are a **selector** across the product. Wherever a workflow asks "which ho
 
 - When you build a patch run, the target picker offers **Host** or **Host group** as the target type.
 - Choosing a host group expands the target to every current member at the time the run is queued.
-- Patch policies can be assigned to a host group, so a host added to the group automatically picks up that policy. The policy decides when a run someone triggers on that host actually executes; it does not start runs on its own.
+- Patch policies can be assigned to a host group, so a host added to the group automatically picks up that policy. The policy decides when a run someone triggers on that host actually executes. It starts runs on its own only when [Automatic patching](#automatic-patching) is on for the policy and the host is allowed to be patched automatically.
 
 For the full patching flow, see the Patching chapter.
 
@@ -1231,6 +1233,14 @@ Two flows produce a patch run from the Packages page:
 4. If the **Host** filter is already set to a single host, the wizard locks to that host to avoid offering unrelated hosts.
 
 Arch Linux hosts are listed as **Not patchable** in the wizard, and **Patch selected** is disabled when the Host filter is an Arch host. Use **Patch all** on those hosts. See [Arch Linux patching](#arch-patching).
+
+#### Patch all on several hosts
+
+1. Open **Hosts** and select hosts with the checkboxes. The selection can span pages.
+2. Click **Patch Selected** in the toolbar. It needs `can_manage_patching` and the `patching` module.
+3. Follow the patch wizard. If the selection includes Windows hosts, choose on the **Timing** step what to include on them (updates, apps or both). Other hosts get all pending package updates.
+
+A selected host that has since been deleted is left out and reported. If a host cannot be loaded for any other reason, the wizard does not open. If some hosts are refused on submit, the rest keep their runs and **Retry** resubmits only the failed ones.
 
 #### Patch all on a single host
 
@@ -1458,6 +1468,8 @@ Patching uses two RBAC permissions on top of the module gate:
 | Trigger a run, approve, retry validation, stop, delete a run | `can_manage_patching` | `POST /patching/trigger`, `POST /patching/runs/{id}/approve`, etc. |
 | View policies | `can_view_hosts` | `GET /patching/policies` |
 | Create, edit, delete policies and policy assignments / exclusions | `can_manage_patching` | `POST/PUT/DELETE /patching/policies/*` |
+| See which hosts a policy patches automatically | `can_view_hosts` | `GET /patching/policies/{id}/auto-patch-hosts` |
+| Allow or stop automatic patching of a host | `can_manage_patching` | `PUT /patching/hosts/{hostId}/auto-patch` |
 
 If your role has `can_view_hosts` but not `can_manage_patching`, you will see the Patching page read-only. The action buttons (Patch all, Approve, Stop, Delete) either do not appear or return a 403.
 
@@ -1490,7 +1502,7 @@ The server moves a run through these statuses, visible as badges in the Runs & H
 | `validated` | The dry-run finished successfully; the run is waiting for an operator to approve it. |
 | `pending_approval` | A patch run was submitted for approval without a dry-run (e.g. a `patch_all` that cannot be dry-run). An approver needs to sign off before the run is queued. |
 | `approved` | The original validation run after someone approved it. A new execution run (linked by `validation_run_id`) is created alongside this row and queued. |
-| `scheduled` | The run has been accepted but is waiting for its `run_at` timestamp (delayed or fixed-time policy). Scheduled runs do not block other runs on the host; when the window arrives the run moves to `queued`, or is cancelled if another run is still active on the host. |
+| `scheduled` | The run has been accepted but is waiting for its `run_at` timestamp (delayed or fixed-time policy, or its turn in [Automatic patching](#automatic-patching)). Scheduled runs do not block other runs on the host; when the window arrives the run moves to `queued`, or is cancelled if another run is still active on the host. |
 | `running` | The agent is currently executing the package manager command on the host. This is the status that opens the live WebSocket stream. |
 | `completed` | The run finished successfully. The persisted `shell_output` is now authoritative. |
 | `dry_run_completed` | A dry-run finished successfully (terminal state for dry-runs that aren't turned into a real run). |
@@ -1509,7 +1521,7 @@ Each policy has a **delay type**:
 - **Delayed**: wait N minutes after the trigger before running (useful for "give me 30 minutes to change my mind").
 - **Fixed time**: run at a specific wall-clock time (`HH:MM`) interpreted as local time in the **organization timezone** (Settings → General → Timezone). Used for maintenance windows.
 
-Policies are assigned to **hosts** or **host groups**. You can also add per-host **exclusions** to carve specific hosts out of a group-assigned policy. See [Patch Policies and Scheduling](#patch-policies-and-scheduling) for full details.
+Policies are assigned to **hosts** or **host groups**. You can also add per-host **exclusions** to carve specific hosts out of a group-assigned policy. A policy can also patch hosts on a schedule, see [Automatic patching](#automatic-patching). See [Patch Policies and Scheduling](#patch-policies-and-scheduling) for full details.
 
 #### 3. Dry-Run / Validation
 
@@ -2030,7 +2042,7 @@ Another operator already approved or deleted the run while you were looking at i
 
 #### "A patch run is already queued or in progress on this host"
 
-PatchMon allows one queued, validating or running patch run per host at a time, because package managers lock while they work and a second run would fail on the lock. The blocking run is listed under the **Active** status filter in Runs & History. Wait for it to finish, or stop or delete it, then start the new one; in a multi-host wizard, busy hosts are reported as failed and the other hosts go ahead. Runs waiting for a policy window show as **Scheduled** and do not block the host. If the host is still busy when the window arrives, the scheduled run is cancelled with the reason "Skipped: another patch run was in progress on this host when the scheduled window arrived". Runs that are not dispatched to the agent within 24 hours of becoming due (for example because the host stayed offline) are marked **Timed out** by the cleanup sweep, so they never block a host indefinitely.
+PatchMon allows one queued, validating or running patch run per host at a time, because package managers lock while they work and a second run would fail on the lock. The blocking run is listed under the **Active** status filter in Runs & History. Wait for it to finish, or stop or delete it, then start the new one; in a multi-host wizard, busy hosts are reported as failed and the other hosts go ahead. Runs waiting for a policy window show as **Scheduled** and do not block the host. If the host is still busy when the window arrives, the scheduled run is cancelled with the reason "Skipped: another patch run was in progress on this host when the scheduled window arrived". Runs that are not dispatched to the agent within 24 hours of becoming due (for example because the host stayed offline) are marked **Timed out** by the cleanup sweep, so they never block a host indefinitely. Automatic runs are given up much sooner, 30 minutes after they were due.
 
 ---
 
@@ -2047,7 +2059,7 @@ PatchMon allows one queued, validating or running patch run per host at a time, 
 
 A **patch policy** controls *when* an approved patch run actually fires on a host. Policies let you carve out maintenance windows, build in a delay for "I might change my mind" runs, or force an immediate execution on anything that matters. Assignments and exclusions let you apply a policy broadly (to a host group) while still carving specific hosts out of it.
 
-A policy never starts a run by itself, and PatchMon has no recurring patch schedule. A policy only affects runs that a user triggers (from the Patching wizard, **Patch all** on a host, or the Packages page): it decides whether each run executes immediately, after a delay, or at the next fixed time. Assigning a policy with a fixed time of 01:00 to a host therefore does nothing until someone queues a run for that host.
+By default a policy never starts a run by itself. It only affects runs that a user triggers (from the Patching wizard, **Patch all** on a host, or the Packages page): it decides whether each run executes immediately, after a delay, or at the next fixed time. Assigning a policy with a fixed time of 01:00 to a host therefore does nothing until someone queues a run for that host. To have PatchMon start runs on a schedule, turn on [Automatic patching](#automatic-patching).
 
 This page walks through the policy model, how effective policies are resolved, the Settings UI, and how policies interact with run triggers.
 
@@ -2063,6 +2075,7 @@ Patch policies are gated by the `patching_policies` capability module, which is 
 | Create, edit, delete policies | `patching_policies` | `can_manage_patching` |
 | Add or remove policy assignments (host / host group) | `patching_policies` | `can_manage_patching` |
 | Add or remove host exclusions | `patching_policies` | `can_manage_patching` |
+| Allow or stop automatic patching of a host | `patching_policies` | `can_manage_patching` |
 
 If `patching_policies` is not enabled, the **Policies** tab on the Patching page is shown with an "Upgrade required" placeholder and a tier badge.
 
@@ -2091,6 +2104,13 @@ Each policy has the following fields:
 | `delay_minutes` | integer, required when `delayed` | Minutes to wait after the trigger before running. |
 | `fixed_time_utc` | string, required when `fixed_time` | Time of day in `HH:MM` (or `HH:MM:SS`) format. Interpreted as local wall-clock time in the resolved organization timezone. The column name is retained for backward compatibility — see the timezone note below. |
 | `timezone` | string, deprecated | Legacy IANA timezone field. **No longer read by the scheduler** and ignored on create/update. Persisted as `NULL` going forward. Existing values on old rows are kept for audit purposes only. |
+| `auto_patch_enabled` | boolean | Start runs on a schedule. Off by default. |
+| `auto_patch_days` | string | Weekdays as comma-separated numbers, `0` (Sunday) to `6` (Saturday). Required while `auto_patch_enabled` is on. |
+| `auto_patch_time` | string | Time of day as `HH:MM` in the organization timezone. Required while `auto_patch_enabled` is on. |
+| `auto_patch_stagger_minutes` | integer | Minutes between the start of one host and the next, 1 to 240. Default 10. |
+| `auto_reboot` | boolean | Restart a host after an automatic run if it needs one. Off by default. |
+
+The `auto_*` fields can be left out of an update, which keeps their values.
 
 #### The three delay types
 
@@ -2116,6 +2136,36 @@ The policy form shows the resolved zone next to the time input so operators can 
 **Column name.** The DB column is still called `fixed_time_utc` for backward compatibility, but its contents are now local wall-clock time in the resolved timezone — not UTC. Renaming would require a multi-step migration; the name is preserved to avoid churn.
 
 > **Breaking change in this release.** Earlier versions parsed `fixed_time_utc` as a literal UTC time and ignored the per-policy timezone dropdown. Existing fixed-time policies created under the old behavior will now fire at a different absolute instant — review and adjust them after upgrade. The per-policy `timezone` field on the API is silently ignored on create/update going forward.
+
+---
+
+### Automatic Patching {#automatic-patching}
+
+A policy can patch its hosts without anyone triggering a run. Two things have to be on:
+
+1. **The schedule of the policy**: edit the policy, turn on **Automated patching**, and pick the days, the time and the minutes between hosts.
+2. **Each host**: expand the policy and tick the host under **Automated patching**. Every host starts unticked. Allowing a host is a property of the host, so it still applies if the host later moves to another policy with a schedule.
+
+Assigning a policy to a host group therefore never patches a host by itself, and neither does adding a host to a group.
+
+At the scheduled time PatchMon creates a **Patch all** run for each allowed host, the first at once and the rest one after another, separated by the minutes between hosts. No dry run or approval is involved. The delay type of the policy does not apply to these runs. They appear in Runs & History without an initiating user.
+
+**What is left out:**
+
+- Hosts that are not allowed, and Windows hosts.
+- Hosts excluded from the policy, even if the policy is also assigned to them directly. Runs that a user triggers still follow a direct assignment.
+- Hosts whose effective policy is a different one.
+- Hosts that still have an automatic run waiting, including one that waits for an offline agent.
+
+**Checks before each run.** All of this is checked again when a host's turn comes. Unticking the host, excluding it, or turning the schedule off stops runs that have not started, and the run is cancelled with the reason. A run is also dropped, until the next scheduled time, if it cannot start within 30 minutes of its turn because the host is offline or the server was down. If another run is in progress on the host when its turn comes, the automatic run is skipped.
+
+**Changing a schedule** never starts a run for a time that has already passed. During the repeated hour at the end of daylight saving time a schedule fires once.
+
+**Restarts.** With **restart** on, a host that needs one after a successful automatic run restarts five minutes after the run ends. The end of the run output says what was decided. Nothing is restarted if the run failed or was stopped, if the host does not need it, if another patch run is active on the host, or if the option was turned off before the run started. Updating the agent waits until the restart has happened. This needs an agent that supports restarting the host.
+
+Changes to a schedule (`auto_patch_policy`) and to whether a host is allowed (`auto_patch_host`) are recorded in the audit log.
+
+If the timezone setting is not a valid zone, automatic patching does not run and the server logs an error, rather than patching at the wrong time.
 
 ---
 
@@ -5087,7 +5137,7 @@ Important side effects:
 2. Enter a new password.
 3. Click **Reset Password**.
 
-After a reset, all of that user's sessions and trusted-device records are revoked. This is the standard post-compromise response. The user must sign in with the new password on every device.
+After a reset, all of that user's sessions, trusted-device records and [API tokens](#user-api-tokens) are revoked. This is the standard post-compromise response. The user must sign in with the new password on every device.
 
 > You cannot reset the password of an inactive user. Reactivate them first.
 
@@ -5118,6 +5168,7 @@ Disabling is the safer alternative to deletion. The user record, their history, 
 Effects:
 
 - All their sessions are revoked immediately.
+- All their [API tokens](#user-api-tokens) are deleted. Re-activating the account does not bring them back.
 - All their trusted devices are revoked (so re-activating them later cannot reuse a "remember this device" cookie that predates the deactivation window).
 - The user's row is shown with a red **Inactive** badge in the users table.
 - A sign-in attempt with a wrong password gets the usual `Invalid credentials` message. Only someone who enters the account's correct password is told `Account is disabled`, so the message cannot be used to find out which accounts exist.
@@ -5153,6 +5204,23 @@ Restrictions:
 - **Role hierarchy for user management** is based on permissions, not on role names. One role is at or below yours when every permission it grants is also granted to your role. A `superadmin` is above every other role.
 
 You can only assign, modify, delete, or reset the password of users whose role is at or below yours, and you can only create, edit or delete roles that are at or below yours. Changing a user's role and unlinking an SSO identity need a role strictly above the target's current role (see Unlinking a User's SSO Identity). Custom roles are compared by their permissions, not their names, so a custom role that holds all of an admin's permissions plus at least one more outranks `admin` and can change an admin's role, reset their 2FA or unlink their SSO identity. This is enforced separately from the permission checks. A custom role granted `can_manage_users` therefore cannot touch an account whose role has, for example, `can_manage_settings` unless it holds `can_manage_settings` too.
+
+---
+
+### User API Tokens {#user-api-tokens}
+
+Every user can create tokens for their own scripts under **Settings → API Tokens**. A request made with a token acts as that user, limited to the scopes chosen when the token was created.
+
+- A token needs at least one scope, and you can only choose scopes your role holds. Both are checked again on every request, so lowering a user's role also limits their existing tokens.
+- These permissions can never be given to a token: `can_view_users`, `can_manage_users`, `can_manage_superusers`, `can_manage_packages`, `can_manage_settings`, `can_manage_notifications`, `can_export_data`, `can_use_remote_access` and `can_manage_billing`.
+- `can_manage_patching` and `can_manage_compliance` let a token change managed hosts. Treat those tokens like an administrator password.
+- A token is shown once. PatchMon stores only its SHA-256 hash.
+- Each user can hold 25 tokens. Expiry is optional, so set one unless the script really needs a permanent token.
+- Nobody else can see or revoke your tokens. Administrators cut off a user's tokens with any action in the next point.
+- All of a user's tokens are deleted when their account is deactivated or deleted, an administrator resets their password or two-factor authentication, or they change their own password. A token is also refused while its owner has a pending password change or two-factor enrolment.
+- Creating and revoking a token is written to the `audit_logs` table (events `api_token_created` and `api_token_revoked`).
+
+For how to call the API with a token, see *User API Tokens* in the API & Integrations Guide.
 
 ---
 
@@ -5404,7 +5472,8 @@ The reset:
 
 - removes the user's authenticator secret and backup codes;
 - revokes every trusted ("Remember me") device for that user;
-- signs the user out of every session, so they have to sign in again.
+- signs the user out of every session, so they have to sign in again;
+- deletes every [API token](#user-api-tokens) the user created.
 
 On their next sign-in the user enters their password and is taken straight to a **Set up two-factor authentication** screen. They cannot reach any other page, and the server refuses every other API call from that session, until they scan the new QR code, enter a code and save their new backup codes. They can also sign out from that screen.
 

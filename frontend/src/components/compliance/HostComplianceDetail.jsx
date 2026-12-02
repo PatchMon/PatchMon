@@ -27,6 +27,16 @@ const SEVERITY_COLORS = {
 
 const LIMIT = 25;
 
+const SCANNERS = [
+	{ type: "openscap", label: "OpenSCAP" },
+	{ type: "docker-bench", label: "Docker Bench" },
+	{ type: "oscap-docker", label: "Docker image CVEs" },
+];
+
+// The agent names each image scan's profile "Docker Image CVE Scan: <image>".
+const imageNameFromProfile = (name) =>
+	(name ?? "").replace(/^Docker (Image|Container) CVE Scan: /, "");
+
 const normalize_status_display = (status) => {
 	if (!status) return " -";
 	const s = String(status).toLowerCase();
@@ -58,25 +68,80 @@ const HostComplianceDetail = ({ hostId }) => {
 	const [status_filter, set_status_filter] = useState("");
 	const [severity_filter, set_severity_filter] = useState("");
 	const [page, set_page] = useState(0);
+	const [selected_type, set_selected_type] = useState("");
+	const [selected_image_scan_id, set_selected_image_scan_id] = useState("");
 
-	const { data: latest_scan, isLoading: scan_loading } = useQuery({
-		queryKey: ["compliance-latest", hostId],
+	// One "Run Scan" produces a scan per scanner. Without picking one, the API
+	// returns whichever finished last and the others are unreachable from here.
+	const { data: scans_by_type, isLoading: types_loading } = useQuery({
+		queryKey: ["compliance-latest", hostId, "by-type"],
+		queryFn: async () =>
+			(await complianceAPI.getLatestScansByType(hostId)).data ?? {},
+		enabled: !!hostId,
+		staleTime: 30 * 1000,
+		refetchOnWindowFocus: false,
+		retry: false,
+	});
+	const available_scanners = SCANNERS.filter((s) => scans_by_type?.[s.type]);
+	const active_type =
+		available_scanners.find((s) => s.type === selected_type)?.type ??
+		available_scanners[0]?.type ??
+		null;
+
+	const { data: latest_scan, isLoading: latest_loading } = useQuery({
+		queryKey: ["compliance-latest", hostId, active_type],
 		queryFn: async () => {
 			try {
-				const res = await complianceAPI.getLatestScan(hostId);
+				const res = await complianceAPI.getLatestScan(hostId, active_type);
 				return res.data;
 			} catch (e) {
 				if (e.response?.status === 404) return null;
 				throw e;
 			}
 		},
-		enabled: !!hostId,
+		enabled: !!hostId && !types_loading,
 		staleTime: 30 * 1000,
 		refetchOnWindowFocus: false,
 		retry: false,
 	});
+	const scan_loading = types_loading || latest_loading;
 
-	const scan_id = latest_scan?.id;
+	// A Docker image scan stores one scan per image, so the latest scan only
+	// covers the last image scanned. List the newest scan of every image.
+	const { data: image_scans } = useQuery({
+		queryKey: ["compliance-image-scans", hostId],
+		queryFn: async () => {
+			const data = await complianceAPI.getScanHistory({
+				host_id: hostId,
+				profile_type: "oscap-docker",
+				status: "completed",
+				limit: 100,
+			});
+			const seen = new Set();
+			return (data?.scans ?? []).filter((s) => {
+				if (seen.has(s.profile_name)) return false;
+				seen.add(s.profile_name);
+				return true;
+			});
+		},
+		enabled: !!hostId && active_type === "oscap-docker",
+		staleTime: 30 * 1000,
+		refetchOnWindowFocus: false,
+	});
+	const selected_image_scan =
+		active_type === "oscap-docker"
+			? image_scans?.find((s) => s.id === selected_image_scan_id)
+			: undefined;
+	const shown_scan = selected_image_scan ?? latest_scan;
+	const image_label =
+		active_type === "oscap-docker"
+			? imageNameFromProfile(
+					selected_image_scan?.profile_name ??
+						latest_scan?.compliance_profiles?.name,
+				)
+			: "";
+
+	const scan_id = shown_scan?.id;
 	const { data: scan_results_data, isLoading: results_loading } = useQuery({
 		queryKey: [
 			"compliance-scan-results",
@@ -102,17 +167,17 @@ const HostComplianceDetail = ({ hostId }) => {
 	const total = pagination.total ?? 0;
 	const total_pages = Math.ceil(total / LIMIT);
 
-	const passed = latest_scan?.passed ?? 0;
-	const failed = latest_scan?.failed ?? 0;
-	const warnings_count = latest_scan?.warnings ?? 0;
+	const passed = shown_scan?.passed ?? 0;
+	const failed = shown_scan?.failed ?? 0;
+	const warnings_count = shown_scan?.warnings ?? 0;
 	const na_count =
-		(latest_scan?.skipped ?? 0) + (latest_scan?.not_applicable ?? 0);
-	const completed_at = latest_scan?.completed_at
-		? new Date(latest_scan.completed_at)
+		(shown_scan?.skipped ?? 0) + (shown_scan?.not_applicable ?? 0);
+	const completed_at = shown_scan?.completed_at
+		? new Date(shown_scan.completed_at)
 		: null;
-	const profile_type = latest_scan?.compliance_profiles?.type;
+	const profile_type = latest_scan?.compliance_profiles?.type ?? active_type;
 	const profile_label =
-		profile_type === "docker-bench" ? "Docker Bench" : "OpenSCAP";
+		SCANNERS.find((s) => s.type === profile_type)?.label ?? "OpenSCAP";
 
 	if (scan_loading) {
 		return (
@@ -124,6 +189,28 @@ const HostComplianceDetail = ({ hostId }) => {
 
 	return (
 		<div className="space-y-6">
+			{available_scanners.length > 1 && (
+				<nav className="flex flex-wrap gap-2" aria-label="Scanner">
+					{available_scanners.map((s) => (
+						<button
+							key={s.type}
+							type="button"
+							aria-pressed={s.type === active_type}
+							onClick={() => {
+								set_selected_type(s.type);
+								set_status_filter("");
+								set_severity_filter("");
+								set_page(0);
+							}}
+							className={s.type === active_type ? "btn-primary" : "btn-outline"}
+						>
+							{s.label}
+							{scans_by_type[s.type].score != null &&
+								` (${Math.round(scans_by_type[s.type].score)}%)`}
+						</button>
+					))}
+				</nav>
+			)}
 			{/* 5 summary cards - click to filter the rule results table below */}
 			<div className="grid grid-cols-2 lg:grid-cols-5 gap-4 mb-6">
 				<button
@@ -249,7 +336,30 @@ const HostComplianceDetail = ({ hostId }) => {
 					<p className="text-sm text-secondary-500 dark:text-white mt-0.5">
 						Results for this host from the latest scan
 						{profile_label ? ` (${profile_label})` : ""}
+						{image_label ? `: ${image_label}` : ""}
 					</p>
+					{active_type === "oscap-docker" && image_scans?.length > 1 && (
+						<label className="mt-3 flex flex-col sm:flex-row sm:items-center gap-2 text-sm text-secondary-700 dark:text-white">
+							Image
+							<select
+								value={scan_id ?? ""}
+								onChange={(e) => {
+									set_selected_image_scan_id(e.target.value);
+									set_status_filter("");
+									set_severity_filter("");
+									set_page(0);
+								}}
+								className="block w-full sm:w-auto pl-3 pr-10 py-2 text-base border border-secondary-300 dark:border-secondary-600 rounded-md bg-white dark:bg-secondary-700 text-secondary-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-primary-500 focus:border-primary-500 sm:text-sm"
+							>
+								{image_scans.map((s) => (
+									<option key={s.id} value={s.id}>
+										{imageNameFromProfile(s.profile_name)} ({s.failed}{" "}
+										{s.failed === 1 ? "advisory" : "advisories"})
+									</option>
+								))}
+							</select>
+						</label>
+					)}
 				</div>
 
 				{!scan_id ? (
@@ -398,9 +508,7 @@ const HostComplianceDetail = ({ hostId }) => {
 															</span>
 														</td>
 														<td className="px-4 py-2 whitespace-nowrap text-sm text-secondary-500 dark:text-white">
-															{profile_type === "docker-bench"
-																? "Docker Bench"
-																: "OpenSCAP"}
+															{profile_label}
 														</td>
 													</tr>
 												);

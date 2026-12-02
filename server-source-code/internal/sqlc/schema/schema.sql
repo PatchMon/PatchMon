@@ -437,6 +437,20 @@ CREATE TABLE IF NOT EXISTS user_trusted_devices (
     is_revoked BOOLEAN NOT NULL DEFAULT false
 );
 
+-- user_api_tokens: user-owned long-lived API tokens for automation/scripting.
+CREATE TABLE IF NOT EXISTS user_api_tokens (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    token_hash TEXT NOT NULL UNIQUE,
+    scopes TEXT[] NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    expires_at TIMESTAMPTZ,
+    last_used_at TIMESTAMPTZ
+);
+
+CREATE INDEX IF NOT EXISTS user_api_tokens_user_id_idx ON user_api_tokens(user_id);
+
 -- auto_enrollment_tokens
 CREATE TABLE IF NOT EXISTS auto_enrollment_tokens (
     id TEXT PRIMARY KEY,
@@ -747,8 +761,21 @@ CREATE TABLE IF NOT EXISTS patch_policies (
     delay_minutes INTEGER,
     fixed_time_utc TEXT,
     timezone TEXT,
+    auto_reboot BOOLEAN NOT NULL DEFAULT false,
+    auto_patch_enabled BOOLEAN NOT NULL DEFAULT false,
+    auto_patch_days TEXT,
+    auto_patch_time TEXT,
+    auto_patch_stagger_minutes INTEGER NOT NULL DEFAULT 10,
+    auto_patch_last_slot TIMESTAMP(3),
     created_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP(3) NOT NULL
+);
+
+-- auto_patch_hosts
+CREATE TABLE IF NOT EXISTS auto_patch_hosts (
+    host_id TEXT PRIMARY KEY REFERENCES hosts(id) ON DELETE CASCADE,
+    enabled_by_user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+    created_at TIMESTAMP(3) NOT NULL
 );
 
 -- patch_policy_assignments

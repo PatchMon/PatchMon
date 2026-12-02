@@ -1,11 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../../utils/api", () => ({
-	default: { get: vi.fn() },
+	default: { get: vi.fn(), put: vi.fn() },
 }));
 
 import api from "../../utils/api";
-import { pollDryRunUntilDone } from "../../utils/patchingApi";
+import { patchingAPI, pollDryRunUntilDone } from "../../utils/patchingApi";
 
 const respondWith = (statusAt) => {
 	api.get.mockImplementation(async () => ({ data: statusAt(Date.now()) }));
@@ -156,5 +156,26 @@ describe("pollDryRunUntilDone", () => {
 		const result = await settle(promise, 10_000);
 		expect(result).toBeNull();
 		expect(api.get.mock.calls.length).toBe(calls);
+	});
+});
+
+describe("automatic patching", () => {
+	it("reads the hosts of a policy", async () => {
+		api.get.mockReset();
+		api.get.mockResolvedValue({ data: [{ id: "h1", state: "included" }] });
+		expect(await patchingAPI.getAutoPatchHosts("p1")).toEqual([
+			{ id: "h1", state: "included" },
+		]);
+		expect(api.get).toHaveBeenCalledWith(
+			"/patching/policies/p1/auto-patch-hosts",
+		);
+	});
+
+	it.each([true, false])("sends enabled=%s for a host", async (enabled) => {
+		api.put.mockReset();
+		await patchingAPI.setHostAutoPatch("h1", enabled);
+		expect(api.put).toHaveBeenCalledWith("/patching/hosts/h1/auto-patch", {
+			enabled,
+		});
 	});
 });

@@ -7,6 +7,7 @@ import {
 	Code,
 	Folder,
 	Image,
+	Key,
 	KeyRound,
 	RefreshCw,
 	Settings,
@@ -65,6 +66,11 @@ const SettingsLayout = ({ children }) => {
 				href: "/settings/profile",
 				icon: UserCircle,
 			});
+			userItems.push({
+				name: "API Tokens",
+				href: "/settings/api-tokens",
+				icon: Key,
+			});
 			if (canManageSettings()) {
 				userItems.push(
 					{
@@ -82,6 +88,23 @@ const SettingsLayout = ({ children }) => {
 			nav.push({
 				section: "User Management",
 				items: userItems,
+			});
+		} else {
+			// My Profile is available to every signed-in user.
+			nav.push({
+				section: "Account",
+				items: [
+					{
+						name: "My Profile",
+						href: "/settings/profile",
+						icon: UserCircle,
+					},
+					{
+						name: "API Tokens",
+						href: "/settings/api-tokens",
+						icon: Key,
+					},
+				],
 			});
 		}
 
