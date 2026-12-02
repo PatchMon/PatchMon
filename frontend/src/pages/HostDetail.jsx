@@ -95,7 +95,12 @@ import {
 	settingsAPI,
 } from "../utils/api";
 import { complianceAPI } from "../utils/complianceApi";
-import { MSCP_FALLBACK_PROFILES } from "../utils/complianceProfiles";
+import {
+	MSCP_FALLBACK_PROFILES,
+	pickComplianceProfile,
+	readStoredComplianceProfile,
+	storeComplianceProfile,
+} from "../utils/complianceProfiles";
 import { shortImageId } from "../utils/docker";
 import {
 	hostIsFreeBSD,
@@ -245,9 +250,10 @@ const HostDetail = () => {
 	// Compliance install job (Host Detail Compliance tab): progress and cancel
 	const [complianceInstallJob, setComplianceInstallJob] = useState(null);
 	const [complianceScanFeedback, setComplianceScanFeedback] = useState(null);
-	const [complianceProfileId, setComplianceProfileId] = useState(
-		"xccdf_org.ssgproject.content_profile_cis_level1_server",
-	);
+	const [complianceProfileChoice, setComplianceProfileChoice] = useState({
+		hostId,
+		profileId: "",
+	});
 	const complianceInstallPollRef = useRef(null);
 	const mobileIntegrationsRef = useRef(null);
 
@@ -796,6 +802,41 @@ const HostDetail = () => {
 		enabled: !!hostId,
 		retry: false,
 	});
+	const isMacHost = isMacOSHost(host);
+	const complianceProfiles = useMemo(() => {
+		const agentProfiles =
+			complianceSetupStatus?.status?.scanner_info?.available_profiles;
+		if (agentProfiles?.length > 0) return agentProfiles;
+		if (isMacHost)
+			return MSCP_FALLBACK_PROFILES.map((p) => ({
+				...p,
+				type: "mscp",
+				xccdf_id: p.id,
+			}));
+		return DEFAULT_COMPLIANCE_PROFILES;
+	}, [
+		complianceSetupStatus?.status?.scanner_info?.available_profiles,
+		isMacHost,
+	]);
+	const hostDefaultComplianceProfileId =
+		integrationsData?.compliance_default_profile_id;
+	const storedComplianceProfileId = useMemo(
+		() => readStoredComplianceProfile(hostId),
+		[hostId],
+	);
+	const chosenComplianceProfileId =
+		complianceProfileChoice.hostId === hostId
+			? complianceProfileChoice.profileId
+			: "";
+	const complianceProfileId = pickComplianceProfile(complianceProfiles, [
+		chosenComplianceProfileId,
+		storedComplianceProfileId,
+		hostDefaultComplianceProfileId,
+	]);
+	const setComplianceProfileId = (profileId) => {
+		setComplianceProfileChoice({ hostId, profileId });
+		storeComplianceProfile(hostId, profileId);
+	};
 	const selectedComplianceProfileName =
 		complianceProfileId === "all"
 			? "All Profiles"
@@ -929,34 +970,6 @@ const HostDetail = () => {
 		refetchComplianceStatus,
 		safeSetTimeout,
 	]);
-
-	const isMacHost = isMacOSHost(host);
-	const complianceProfiles = useMemo(() => {
-		const agentProfiles =
-			complianceSetupStatus?.status?.scanner_info?.available_profiles;
-		if (agentProfiles?.length > 0) return agentProfiles;
-		if (isMacHost)
-			return MSCP_FALLBACK_PROFILES.map((p) => ({
-				...p,
-				type: "mscp",
-				xccdf_id: p.id,
-			}));
-		return DEFAULT_COMPLIANCE_PROFILES;
-	}, [
-		complianceSetupStatus?.status?.scanner_info?.available_profiles,
-		isMacHost,
-	]);
-
-	// Sync compliance profile selection when the profile list changes
-	useEffect(() => {
-		const currentInList = complianceProfiles.some(
-			(p) => (p.xccdf_id || p.id) === complianceProfileId,
-		);
-		if (!currentInList && complianceProfileId !== "all") {
-			const firstProfile = complianceProfiles[0];
-			setComplianceProfileId(firstProfile.xccdf_id || firstProfile.id);
-		}
-	}, [complianceProfiles, complianceProfileId]);
 
 	// Fetch Docker data for this host
 	const {

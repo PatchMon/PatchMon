@@ -3734,6 +3734,8 @@ If the agent is disconnected, the button is disabled and the tooltip reads "Host
 You can also pick a specific profile instead of running all scanners:
 
 1. On the Host Detail Compliance tab, expand the profile selector (if visible for your role) and choose a profile, for example, `level2_server` instead of the default `level1_server`.
+
+   The browser remembers the profile you pick for each host, so it is still selected when you come back to that host. A host you have not picked a profile for starts on its default profile, or on CIS Level 1 Server when the host's content has one.
 2. Tick **Enable Remediation** if you want the agent to apply OpenSCAP's remediation scripts for any failed rule during this scan. Remediation in-scan is destructive, only tick this when you've reviewed what the rules would do.
 3. Click **Run Scan**. The request body includes `profile_type`, `profile_id`, and `enable_remediation`.
 

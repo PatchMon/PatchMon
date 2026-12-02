@@ -45,3 +45,40 @@ export const profileTypeBadgeClass = (type) =>
 	PROFILE_TYPE_BADGE_CLASSES[PROFILE_TYPE_OPENSCAP];
 
 export const isReportOnlyProfileType = (type) => type === PROFILE_TYPE_MSCP;
+
+export const complianceProfileKey = (p) => p.xccdf_id || p.id;
+
+const DEFAULT_SCAN_PROFILE =
+	/(^|_)cis_(level1_server|server_l1)$|^level1_server$|^cis_lvl1$/;
+
+export const pickComplianceProfile = (profiles, preferred = []) => {
+	for (const want of preferred) {
+		if (!want) continue;
+		if (want === "all") return "all";
+		const hit = profiles.find(
+			(p) => complianceProfileKey(p) === want || p.id === want,
+		);
+		if (hit) return complianceProfileKey(hit);
+	}
+	const fallback =
+		profiles.find((p) => DEFAULT_SCAN_PROFILE.test(complianceProfileKey(p))) ||
+		profiles.find((p) => DEFAULT_SCAN_PROFILE.test(p.id || "")) ||
+		profiles[0];
+	return fallback ? complianceProfileKey(fallback) : "all";
+};
+
+const storedProfileKey = (hostId) => `compliance-profile:${hostId}`;
+
+export const readStoredComplianceProfile = (hostId) => {
+	try {
+		return localStorage.getItem(storedProfileKey(hostId)) || "";
+	} catch {
+		return "";
+	}
+};
+
+export const storeComplianceProfile = (hostId, profileId) => {
+	try {
+		localStorage.setItem(storedProfileKey(hostId), profileId);
+	} catch {}
+};
