@@ -323,7 +323,7 @@ func fixedTimeForLog(p *db.PatchPolicy) string {
 }
 
 func isValidPackageName(s string) bool {
-	return len(s) > 0 && len(s) <= 256 && packageNameRegex.MatchString(s)
+	return len(s) > 0 && len(s) <= 256 && packageNameRegex.MatchString(s) && !strings.HasSuffix(s, "-")
 }
 
 // isValidAptPackageName also accepts a Debian multiarch qualifier such as libssl3:i386.

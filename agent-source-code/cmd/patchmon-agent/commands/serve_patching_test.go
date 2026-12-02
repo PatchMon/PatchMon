@@ -175,3 +175,15 @@ func TestAptMultiarchNamesReachOnlyApt(t *testing.T) {
 		}
 	}
 }
+
+func TestPreparePatchChecksEveryPackageName(t *testing.T) {
+	if runtime.GOOS == "darwin" {
+		t.Skip("macOS names use their own validator")
+	}
+	for _, name := range []string{"curl-", "curl.-", "libssl3:i386-", "pkg.deb"} {
+		req := &privileged.Request{Op: privileged.OpPkgPatch, Manager: "apt", Kind: privileged.KindNamed, Packages: []string{"openssl", name}}
+		if _, msg, err := preparePatch(req); err == nil || !strings.Contains(msg, "not valid") {
+			t.Errorf("apt accepted %q: %q %v", name, msg, err)
+		}
+	}
+}

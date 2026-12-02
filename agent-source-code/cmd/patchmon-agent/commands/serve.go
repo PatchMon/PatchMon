@@ -2848,7 +2848,7 @@ func preparePatch(req *privileged.Request) (patchEnv, string, error) {
 		return pe, msg, errors.New(msg)
 	}
 	for _, n := range packageNames {
-		if strings.Contains(n, ":") && !privileged.ValidPackageName(pkgManager, n) {
+		if !privileged.ValidPackageName(pkgManager, n) {
 			msg := fmt.Sprintf("package name %q is not valid for %s", n, pkgManager)
 			return pe, msg, errors.New(msg)
 		}
