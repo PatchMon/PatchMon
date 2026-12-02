@@ -40,6 +40,19 @@ var profileMappings = map[string]map[string]string{
 	"level1_server": {
 		"ubuntu":    "xccdf_org.ssgproject.content_profile_cis_level1_server",
 		"debian":    "xccdf_org.ssgproject.content_profile_cis_level1_server",
+		"rhel":      "xccdf_org.ssgproject.content_profile_cis_server_l1",
+		"centos":    "xccdf_org.ssgproject.content_profile_cis_server_l1",
+		"rocky":     "xccdf_org.ssgproject.content_profile_cis_server_l1",
+		"alma":      "xccdf_org.ssgproject.content_profile_cis_server_l1",
+		"almalinux": "xccdf_org.ssgproject.content_profile_cis_server_l1",
+		"ol":        "xccdf_org.ssgproject.content_profile_cis_server_l1",
+		"fedora":    "xccdf_org.ssgproject.content_profile_cis_server_l1",
+		"sles":      "xccdf_org.ssgproject.content_profile_cis_server_l1",
+		"opensuse":  "xccdf_org.ssgproject.content_profile_cis_server_l1",
+	},
+	"level2_server": {
+		"ubuntu":    "xccdf_org.ssgproject.content_profile_cis_level2_server",
+		"debian":    "xccdf_org.ssgproject.content_profile_cis_level2_server",
 		"rhel":      "xccdf_org.ssgproject.content_profile_cis",
 		"centos":    "xccdf_org.ssgproject.content_profile_cis",
 		"rocky":     "xccdf_org.ssgproject.content_profile_cis",
@@ -49,16 +62,6 @@ var profileMappings = map[string]map[string]string{
 		"fedora":    "xccdf_org.ssgproject.content_profile_cis",
 		"sles":      "xccdf_org.ssgproject.content_profile_cis",
 		"opensuse":  "xccdf_org.ssgproject.content_profile_cis",
-	},
-	"level2_server": {
-		"ubuntu":    "xccdf_org.ssgproject.content_profile_cis_level2_server",
-		"debian":    "xccdf_org.ssgproject.content_profile_cis_level2_server",
-		"rhel":      "xccdf_org.ssgproject.content_profile_cis_server_l1",
-		"centos":    "xccdf_org.ssgproject.content_profile_cis_server_l1",
-		"rocky":     "xccdf_org.ssgproject.content_profile_cis_server_l1",
-		"alma":      "xccdf_org.ssgproject.content_profile_cis_server_l1",
-		"almalinux": "xccdf_org.ssgproject.content_profile_cis_server_l1",
-		"ol":        "xccdf_org.ssgproject.content_profile_cis_server_l1",
 	},
 }
 
