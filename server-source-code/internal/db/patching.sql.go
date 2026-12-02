@@ -2774,19 +2774,24 @@ func (q *Queries) UpdatePatchRunScheduledAt(ctx context.Context, arg UpdatePatch
 	return err
 }
 
-const updatePatchRunStarted = `-- name: UpdatePatchRunStarted :exec
+const updatePatchRunStarted = `-- name: UpdatePatchRunStarted :one
+WITH prev AS (SELECT p.started_at AS prev_started_at FROM patch_runs p WHERE p.id = $1 FOR UPDATE)
 UPDATE patch_runs SET status = 'running', started_at = NOW(), completed_at = NULL,
     shell_output = '', packages_affected = NULL, error_message = NULL, updated_at = NOW()
-WHERE id = $1
-  AND status IN ('queued','pending_validation','running','agent_disconnected')
+FROM prev
+WHERE patch_runs.id = $1
+  AND patch_runs.status IN ('queued','pending_validation','running','agent_disconnected')
+RETURNING (prev.prev_started_at IS NULL)::boolean AS first_start
 `
 
 // Clear dry-run output fields so real-run output starts fresh.
 // Allow-list, not deny-list: agent credentials must not be able to start a
 // scheduled, pending_approval or approved run. agent_disconnected lets a recovering agent unwedge the row.
-func (q *Queries) UpdatePatchRunStarted(ctx context.Context, id string) error {
-	_, err := q.db.Exec(ctx, updatePatchRunStarted, id)
-	return err
+func (q *Queries) UpdatePatchRunStarted(ctx context.Context, id string) (bool, error) {
+	row := q.db.QueryRow(ctx, updatePatchRunStarted, id)
+	var first_start bool
+	err := row.Scan(&first_start)
+	return first_start, err
 }
 
 const updatePatchRunValidated = `-- name: UpdatePatchRunValidated :execrows

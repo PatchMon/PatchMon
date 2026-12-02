@@ -3003,7 +3003,7 @@ Run lifecycle events emit notifications via the normal notifications pipeline. D
 
 | Event type | Emitted when | Default severity |
 |---|---|---|
-| `patch_run_started` | Agent reports `running` stage | informational |
+| `patch_run_started` | Agent reports that the run has started (once per run) | informational |
 | `patch_run_approved` | An operator approves a validation | informational |
 | `patch_run_completed` | Agent reports `completed` stage (non-dry-run) | informational |
 | `patch_run_failed` | Agent reports `failed` stage | error |

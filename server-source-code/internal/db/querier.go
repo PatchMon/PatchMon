@@ -1086,7 +1086,7 @@ type Querier interface {
 	// Clear dry-run output fields so real-run output starts fresh.
 	// Allow-list, not deny-list: agent credentials must not be able to start a
 	// scheduled, pending_approval or approved run. agent_disconnected lets a recovering agent unwedge the row.
-	UpdatePatchRunStarted(ctx context.Context, id string) error
+	UpdatePatchRunStarted(ctx context.Context, id string) (bool, error)
 	// Agent streams progress chunks during the run, then sends the final authoritative
 	// output on the terminal stage; REPLACE (not append) so the final record is never
 	// a duplicate of the streamed progress. Only an open dry run can become validated.
