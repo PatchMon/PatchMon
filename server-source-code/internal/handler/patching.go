@@ -427,7 +427,8 @@ func (h *PatchingHandler) ServePatchOutput(w http.ResponseWriter, r *http.Reques
 
 	// Fan-out to any live subscribers on the in-process hub. Agent-facing
 	// stages translate into three kinds of events for the browser:
-	//   running       -> started   (run has begun on the agent)
+	//   started /     -> started   (run has begun on the agent)
+	//   running
 	//   progress      -> chunk     (line-buffered live stdout/stderr)
 	//   completed /   -> done      (terminal state; client closes the WS)
 	//   failed /
@@ -439,7 +440,7 @@ func (h *PatchingHandler) ServePatchOutput(w http.ResponseWriter, r *http.Reques
 	// written by the server itself, not by the agent, so we don't emit here.
 	if h.hub != nil {
 		switch body.Stage {
-		case "running":
+		case "started", "running":
 			h.hub.Publish(patchstream.Event{
 				Type:       patchstream.EventStarted,
 				PatchRunID: patchRunID,
@@ -496,7 +497,7 @@ func (h *PatchingHandler) ServePatchOutput(w http.ResponseWriter, r *http.Reques
 		}
 	}
 	// Emit patch_run_started when the agent begins execution.
-	if h.notify != nil && body.Stage == "running" {
+	if h.notify != nil && (body.Stage == "started" || body.Stage == "running") {
 		if d := hostctx.DBFromContext(r.Context()); d != nil {
 			hostName := ""
 			if run.HostFriendlyName != nil && *run.HostFriendlyName != "" {
