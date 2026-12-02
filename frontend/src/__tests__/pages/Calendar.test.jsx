@@ -431,7 +431,7 @@ describe("Calendar page", () => {
 				queries: { retry: shouldRetryQuery, retryDelay: () => 30 },
 			},
 		});
-		renderAt("/calendar", client);
+		renderAt("/calendar?date=2026-11-20", client);
 		expect(
 			await screen.findByText("Calendar is busy, retrying"),
 		).toBeInTheDocument();
