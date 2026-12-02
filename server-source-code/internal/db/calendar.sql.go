@@ -1034,7 +1034,7 @@ func (q *Queries) LockCalendarFeedOwnerRole(ctx context.Context, role string) ([
 
 const lockCalendarFeedSession = `-- name: LockCalendarFeedSession :one
 SELECT id FROM user_sessions
-WHERE id = $1 AND user_id = $2 AND NOT is_revoked
+WHERE id = $1 AND user_id = $2 AND NOT is_revoked AND expires_at > now()
 FOR SHARE
 `
 

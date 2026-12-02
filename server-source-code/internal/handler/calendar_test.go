@@ -38,6 +38,7 @@ type calendarFixture struct {
 	d        *database.DB
 	h        *CalendarHandler
 	router   chi.Router
+	mu       sync.Mutex
 	sessions map[string]string
 }
 
@@ -103,6 +104,8 @@ func (f *calendarFixture) as(userID, role string, fn http.HandlerFunc, method, t
 }
 
 func (f *calendarFixture) session(userID string) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	if f.sessions == nil {
 		f.sessions = map[string]string{}
 	}
@@ -1129,6 +1132,9 @@ func TestCalendarFeedWritesRefuseARevokedSession(t *testing.T) {
 	}
 	if code, out := f.as("u-owner", "cal_viewer", f.h.RegenerateFeed, http.MethodPost, "/", "", "id", id); code != http.StatusForbidden {
 		t.Fatalf("regenerate with revoked session = %d %s", code, out)
+	}
+	if code, out := f.as("u-owner", "cal_viewer", f.h.UpdateFeed, http.MethodPatch, "/", `{"name":"Renamed"}`, "id", id); code != http.StatusForbidden {
+		t.Fatalf("rename with revoked session = %d %s", code, out)
 	}
 	var n int
 	if err := f.d.RawQueryRow(context.Background(), `SELECT COUNT(*) FROM calendar_feeds WHERE user_id = 'u-owner'`).Scan(&n); err != nil || n != 1 {

@@ -11,7 +11,7 @@ SELECT id FROM users WHERE id = @user_id FOR NO KEY UPDATE;
 
 -- name: LockCalendarFeedSession :one
 SELECT id FROM user_sessions
-WHERE id = @session_id AND user_id = @user_id AND NOT is_revoked
+WHERE id = @session_id AND user_id = @user_id AND NOT is_revoked AND expires_at > now()
 FOR SHARE;
 
 -- name: CreateCalendarFeed :one
