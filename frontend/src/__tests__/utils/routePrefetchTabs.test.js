@@ -13,7 +13,14 @@ import {
 import {
 	prefetchRoute,
 	registerPrefetchClient,
+	registerPrefetchPermissions,
 } from "../../utils/routePrefetch";
+
+const ALL_DASHBOARD = {
+	can_view_dashboard: true,
+	can_view_hosts: true,
+	can_view_reports: true,
+};
 
 const prefetchedKeys = (spy) =>
 	spy.mock.calls.map(([options]) => JSON.stringify(options.queryKey));
@@ -25,6 +32,7 @@ describe("dashboard tab prefetch", () => {
 		const client = new QueryClient();
 		spy = vi.spyOn(client, "prefetchQuery").mockResolvedValue(undefined);
 		registerPrefetchClient(client);
+		registerPrefetchPermissions(ALL_DASHBOARD);
 	});
 
 	it("prefetches the Patching tab with the page's query object", () => {
@@ -60,6 +68,30 @@ describe("dashboard tab prefetch", () => {
 
 	it("skips Vulnerabilities without a cached pmvas entitlement", () => {
 		prefetchRoute("/?tab=vulnerabilities");
+		expect(spy).not.toHaveBeenCalled();
+	});
+
+	it("prefetches the tab a role without the dashboard permission lands on", () => {
+		registerPrefetchPermissions({ can_view_reports: true });
+		prefetchRoute("/");
+		expect(prefetchedKeys(spy)).toEqual([
+			JSON.stringify(complianceDashboardQuery.queryKey),
+			JSON.stringify(complianceActiveScansQuery.queryKey),
+		]);
+	});
+
+	it("falls back to the default tab when the requested one is not allowed", () => {
+		registerPrefetchPermissions({ can_view_hosts: true });
+		prefetchRoute("/?tab=alerts");
+		expect(spy).toHaveBeenCalledWith(patchingDashboardQuery);
+		expect(spy).toHaveBeenCalledTimes(1);
+	});
+
+	it("prefetches nothing for the dashboard without any dashboard permission", () => {
+		registerPrefetchPermissions({ can_manage_settings: true });
+		prefetchRoute("/");
+		registerPrefetchPermissions(null);
+		prefetchRoute("/");
 		expect(spy).not.toHaveBeenCalled();
 	});
 });

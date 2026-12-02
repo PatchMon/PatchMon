@@ -97,7 +97,6 @@ const dashboardTabPrefetchers = {
 };
 
 const pagePrefetchers = {
-	"/": dashboardTabPrefetchers.overview,
 	"/hosts": (qc) => [
 		qc.prefetchQuery(hostCountsQuery),
 		qc.prefetchQuery(hostFilterOptionsQuery),
@@ -122,17 +121,40 @@ const pagePrefetchers = {
 	],
 };
 
+const DASHBOARD_TAB_PERMISSIONS = [
+	["overview", "can_view_dashboard"],
+	["patching", "can_view_hosts"],
+	["compliance", "can_view_reports"],
+	["vulnerabilities", "can_view_hosts"],
+	["alerts", "can_view_reports"],
+];
+
 let queryClient = null;
+let permissions = null;
 
 export const registerPrefetchClient = (client) => {
 	queryClient = client;
 };
 
+export const registerPrefetchPermissions = (next) => {
+	permissions = next ?? null;
+};
+
+const canOpenTab = (id) =>
+	DASHBOARD_TAB_PERMISSIONS.some(
+		([tab, permission]) => tab === id && permissions?.[permission] === true,
+	);
+
+const dashboardTabFor = (requested) =>
+	canOpenTab(requested)
+		? requested
+		: DASHBOARD_TAB_PERMISSIONS.find(([tab]) => canOpenTab(tab))?.[0];
+
 const resolvePrefetcher = (path) => {
 	const [pathname, search = ""] = String(path).split("?");
 	if (pathname === "/") {
-		const tab = new URLSearchParams(search).get("tab");
-		return dashboardTabPrefetchers[tab] || dashboardTabPrefetchers.overview;
+		const tab = dashboardTabFor(new URLSearchParams(search).get("tab"));
+		return tab ? dashboardTabPrefetchers[tab] : undefined;
 	}
 	return pagePrefetchers[pathname];
 };

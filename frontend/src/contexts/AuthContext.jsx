@@ -11,6 +11,7 @@ import { AUTH_PHASES, isAuthPhase } from "../constants/authPhases";
 import { licenseEntitlementsQuery } from "../queries/pageQueries";
 import { isCorsError } from "../utils/api";
 import { LICENSE_QUERY_KEY, moduleStatePresent } from "../utils/license";
+import { registerPrefetchPermissions } from "../utils/routePrefetch";
 import { fetchWithSessionRefresh } from "../utils/sessionRefresh";
 
 // Development-only logging to prevent error details exposure in production
@@ -58,6 +59,10 @@ export const AuthProvider = ({ children }) => {
 	const [authPhase, setAuthPhase] = useState(AUTH_PHASES.INITIALISING);
 	const [permissionsLoading, setPermissionsLoading] = useState(false);
 
+	useEffect(() => {
+		registerPrefetchPermissions(permissions);
+	}, [permissions]);
+
 	// Define functions first
 	const fetchPermissions = useCallback(async (authToken) => {
 		try {
@@ -78,6 +83,7 @@ export const AuthProvider = ({ children }) => {
 
 			if (response.ok) {
 				const data = await response.json();
+				registerPrefetchPermissions(data);
 				setPermissions(data);
 				return data;
 			} else {

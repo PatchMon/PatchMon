@@ -64,6 +64,7 @@ import {
 	OpenSCAPDistributionDoughnut,
 } from "../components/compliance/widgets";
 import { chartGridColor } from "../components/compliance/widgets/chartOptions";
+import { isCardPermitted } from "../components/dashboard/cardPermissions";
 import OsDistributionChart from "../components/dashboard/OsDistributionChart";
 import OsDistributionPie from "../components/dashboard/OsDistributionPie";
 import SortableDashboardCard, {
@@ -120,6 +121,12 @@ ChartJS.register(
 // update-status chart reaches the same list through the `filter` its segment
 // carries, rather than through this constant.
 const ERRORED_HOSTS_FILTER = "inactive";
+
+const WIDGET_CARD_IDS = {
+	compliance: COMPLIANCE_WIDGET_CARD_IDS,
+	patching: PATCHING_WIDGET_CARD_IDS,
+	alerting: ALERTING_WIDGET_CARD_IDS,
+};
 
 // Every monitoring query the dashboard renders. Card layout and preferences are
 // deliberately absent: refreshing the data must not reshuffle a layout the user
@@ -239,6 +246,8 @@ const Dashboard = ({ onEditModeChange }) => {
 	const toast = useToast();
 	const { isDark, isGlass } = useTheme();
 	const { permissions } = useAuth();
+	const cardPermitted = (cardId) =>
+		isCardPermitted(cardId, permissions, WIDGET_CARD_IDS);
 
 	// First-time setup celebration
 	useEffect(() => {
@@ -409,6 +418,7 @@ const Dashboard = ({ onEditModeChange }) => {
 		// day-granular, so refetching it on every remount past a minute costs a
 		// lot and can change nothing. The Refresh button still forces it.
 		staleTime: 5 * 60 * 1000,
+		enabled: cardPermitted("packageTrends"),
 	});
 
 	const trendsHost = packageTrendsData?.hosts?.find(
@@ -446,10 +456,9 @@ const Dashboard = ({ onEditModeChange }) => {
 		queryKey: ["dashboardRecentCollection"],
 		queryFn: () => dashboardAPI.getRecentCollection().then((res) => res.data),
 		staleTime: 60 * 1000,
+		enabled: cardPermitted("recentCollection"),
 	});
 
-	// Fetch compliance dashboard only when at least one compliance card is enabled and user can view hosts
-	const has_view_hosts = permissions?.can_view_hosts === true;
 	const is_any_compliance_card_enabled =
 		cardPreferences.some(
 			(c) => COMPLIANCE_WIDGET_CARD_IDS.includes(c.cardId) && c.enabled,
@@ -459,7 +468,7 @@ const Dashboard = ({ onEditModeChange }) => {
 		queryKey: ["compliance-dashboard"],
 		queryFn: () => complianceAPI.getDashboard().then((res) => res.data),
 		staleTime: 60 * 1000,
-		enabled: has_view_hosts && is_any_compliance_card_enabled,
+		enabled: cardPermitted("complianceStats") && is_any_compliance_card_enabled,
 	});
 
 	// Fetch patching dashboard only when at least one patching card is enabled
@@ -471,13 +480,15 @@ const Dashboard = ({ onEditModeChange }) => {
 		queryFn: () => patchingAPI.getDashboard(),
 		staleTime: 30 * 1000,
 		refetchInterval: 30 * 1000,
-		enabled: has_view_hosts && is_any_patching_card_enabled,
+		enabled: cardPermitted("patchingRunStatus") && is_any_patching_card_enabled,
 	});
 
 	// Fetch alerting data only when at least one alerting card is enabled
-	const is_any_alerting_card_enabled = cardPreferences.some(
-		(c) => ALERTING_WIDGET_CARD_IDS.includes(c.cardId) && c.enabled,
-	);
+	const is_any_alerting_card_enabled =
+		cardPermitted("alertStatusBoxes") &&
+		cardPreferences.some(
+			(c) => ALERTING_WIDGET_CARD_IDS.includes(c.cardId) && c.enabled,
+		);
 	const { data: alerting_alerts } = useQuery({
 		queryKey: ["alerts"],
 		queryFn: async () => {
@@ -509,13 +520,15 @@ const Dashboard = ({ onEditModeChange }) => {
 			}
 		},
 		staleTime: 5 * 60 * 1000,
-		enabled: is_any_alerting_card_enabled,
+		enabled:
+			is_any_alerting_card_enabled && permissions?.can_view_users === true,
 	});
 
 	// Fetch settings to get the agent update interval
 	const { data: settings } = useQuery({
 		queryKey: ["settings"],
 		queryFn: () => settingsAPI.get().then((res) => res.data),
+		enabled: permissions?.can_manage_settings === true,
 	});
 
 	// Fetch default card configuration
@@ -745,34 +758,9 @@ const Dashboard = ({ onEditModeChange }) => {
 	// Helper function to check if a card should be displayed
 	// Also checks permissions to ensure users can't see cards they don't have access to
 	const isCardEnabled = (cardId) => {
+		if (!cardPermitted(cardId)) return false;
 		const card = cardPreferences.find((c) => c.cardId === cardId);
 		if (!card) return true; // Default to enabled if not found
-
-		// Check permissions for cards that require specific permissions
-		if (cardId === "totalUsers" || cardId === "recentUsers") {
-			if (permissions?.can_view_users !== true) {
-				return false; // Hide card if user doesn't have permission
-			}
-		}
-		if (
-			cardId === "complianceStats" ||
-			COMPLIANCE_WIDGET_CARD_IDS.includes(cardId)
-		) {
-			if (permissions?.can_view_hosts !== true) {
-				return false; // Hide compliance cards if user can't view hosts
-			}
-		}
-		if (PATCHING_WIDGET_CARD_IDS.includes(cardId)) {
-			if (permissions?.can_view_hosts !== true) {
-				return false;
-			}
-		}
-		if (ALERTING_WIDGET_CARD_IDS.includes(cardId)) {
-			if (permissions?.can_view_hosts !== true) {
-				return false;
-			}
-		}
-
 		return card.enabled;
 	};
 
@@ -2184,24 +2172,9 @@ const Dashboard = ({ onEditModeChange }) => {
 								charts_columns: dashboard_layout?.charts_columns ?? 4,
 							};
 							// In edit mode show ALL cards (enabled + hidden) so user can toggle visibility; filter only by permissions
-							const all_cards = edit_mode_order.filter((c) => {
-								if (c.cardId === "totalUsers" || c.cardId === "recentUsers") {
-									if (permissions?.can_view_users !== true) return false;
-								}
-								if (
-									c.cardId === "complianceStats" ||
-									COMPLIANCE_WIDGET_CARD_IDS.includes(c.cardId)
-								) {
-									if (permissions?.can_view_hosts !== true) return false;
-								}
-								if (PATCHING_WIDGET_CARD_IDS.includes(c.cardId)) {
-									if (permissions?.can_view_hosts !== true) return false;
-								}
-								if (ALERTING_WIDGET_CARD_IDS.includes(c.cardId)) {
-									if (permissions?.can_view_hosts !== true) return false;
-								}
-								return true;
-							});
+							const all_cards = edit_mode_order.filter((c) =>
+								cardPermitted(c.cardId),
+							);
 							const card_groups = [];
 							let current_group = null;
 							all_cards.forEach((card) => {

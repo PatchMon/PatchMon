@@ -286,7 +286,9 @@ describe("Calendar page", () => {
 		const chip = await screen.findByRole("button", { name: /Patch runs/ });
 		expect(chip).toHaveAttribute("aria-pressed", "false");
 		expect(api.events).not.toHaveBeenCalled();
-		expect(screen.getByTestId("location").textContent).toContain("kinds=");
+		await waitFor(() =>
+			expect(screen.getByTestId("location").textContent).toContain("kinds="),
+		);
 	});
 
 	it("opens event details and closes them on Escape and click-away", async () => {
@@ -416,6 +418,18 @@ describe("Calendar page", () => {
 			),
 		);
 		expect(screen.getByTestId("location")).toHaveTextContent("view=week");
+	});
+
+	it("keeps a fixed calendar height below md instead of a zero flex basis", async () => {
+		renderAt();
+		await screen.findByText("Patch run on web");
+		const classes = screen
+			.getByTestId("calendar-view")
+			.parentElement.className.split(/\s+/);
+		expect(classes).toEqual(
+			expect.arrayContaining(["flex-none", "h-[70vh]", "md:flex-1"]),
+		);
+		expect(classes).not.toContain("flex-1");
 	});
 	it("shows a busy calendar as retrying, then offers to try again", async () => {
 		const busy = Object.assign(new Error("busy"), {

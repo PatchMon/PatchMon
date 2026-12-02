@@ -219,14 +219,14 @@ export const HeaderTabs = ({
 								underline
 									? `inline-flex flex-shrink-0 items-center gap-1.5 whitespace-nowrap border-b-2 text-sm font-medium transition-colors min-h-[44px] md:h-14 ${
 											compact ? "px-2" : "px-3"
-										} ${
+										}${iconOnly ? " justify-center min-w-[44px] md:min-w-0" : ""} ${
 											isActive
 												? "border-primary-500 text-primary-600 dark:text-primary-400"
 												: "border-transparent text-secondary-500 hover:text-secondary-800 dark:text-secondary-300 dark:hover:text-white"
 										}`
 									: `inline-flex flex-shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md text-sm font-medium transition-colors min-h-[44px] md:min-h-0 md:h-8 ${
 											compact ? "px-2" : "px-3"
-										} ${
+										}${iconOnly ? " justify-center min-w-[44px] md:min-w-0" : ""} ${
 											isActive
 												? "bg-primary-100 text-primary-900 dark:bg-primary-600 dark:text-white"
 												: "text-secondary-600 hover:text-secondary-900 hover:bg-secondary-100 dark:text-secondary-300 dark:hover:text-white dark:hover:bg-secondary-700"

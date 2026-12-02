@@ -657,7 +657,7 @@ const MyFeeds = ({
 				</div>
 			)}
 			{feeds.isLoading ? (
-				<div className="flex items-center justify-center py-8">
+				<div className="page-fallback-delayed flex items-center justify-center py-8">
 					<RefreshCw className="h-6 w-6 animate-spin text-primary-600" />
 				</div>
 			) : list.length === 0 ? (
@@ -703,7 +703,7 @@ export const AllFeeds = () => {
 
 	if (feeds.isLoading) {
 		return (
-			<div className="flex items-center justify-center py-8">
+			<div className="page-fallback-delayed flex items-center justify-center py-8">
 				<RefreshCw className="h-6 w-6 animate-spin text-primary-600" />
 			</div>
 		);

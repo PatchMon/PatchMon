@@ -27,10 +27,10 @@ const ProtectedRoute = ({
 		return (
 			<div className="flex items-center justify-center h-64">
 				<div className="text-center">
-					<h2 className="text-xl font-semibold text-secondary-900 mb-2">
+					<h2 className="text-xl font-semibold text-secondary-900 dark:text-white mb-2">
 						Access Denied
 					</h2>
-					<p className="text-secondary-600">
+					<p className="text-secondary-600 dark:text-secondary-400">
 						You don't have permission to access this page.
 					</p>
 				</div>
@@ -43,10 +43,10 @@ const ProtectedRoute = ({
 		return (
 			<div className="flex items-center justify-center h-64">
 				<div className="text-center">
-					<h2 className="text-xl font-semibold text-secondary-900 mb-2">
+					<h2 className="text-xl font-semibold text-secondary-900 dark:text-white mb-2">
 						Access Denied
 					</h2>
-					<p className="text-secondary-600">
+					<p className="text-secondary-600 dark:text-secondary-400">
 						You don't have permission to access this page.
 					</p>
 				</div>

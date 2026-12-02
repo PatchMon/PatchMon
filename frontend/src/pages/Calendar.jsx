@@ -370,7 +370,7 @@ const CalendarPage = ({ prefs }) => {
 					shorter view to see the rest.
 				</p>
 			)}
-			<div className="card p-2 sm:p-3 flex-1 h-[70vh] md:h-auto md:min-h-[420px] overflow-hidden">
+			<div className="card p-2 sm:p-3 flex-none h-[70vh] min-h-[360px] md:flex-1 md:h-auto md:min-h-[420px] overflow-hidden">
 				<CalendarView
 					ref={calendarRef}
 					fcView={view.fc}
