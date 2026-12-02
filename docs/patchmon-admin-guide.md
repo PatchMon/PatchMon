@@ -1843,13 +1843,15 @@ Windows hosts are patched from the same places as Linux hosts: Host Detail, the 
 | Item | Installed by | Shown as |
 |---|---|---|
 | Windows Updates: cumulative, security, .NET, definition, driver and optional updates, and feature upgrades | The Windows Update Agent on the host, from the host's configured update source (Microsoft Update or WSUS) | Source **Windows Update** |
-| Applications that winget can upgrade | winget, by the app's exact winget Id | Source **winget** |
+| Applications that winget can upgrade | winget, by the app's exact winget Id, from the winget source winget matched the app to | Source **winget**, or the name of that source |
 | Applications found only in the registry | Nothing | **Not patchable** |
 | Microsoft Store apps, on a host running agent 2.1.9 or later | The Microsoft Store install service on the host, asked by the agent | Source **winget**; selectable with **Patch selected** |
 | Microsoft Store apps, on a host running an older agent | Nothing | The available update, with a **Microsoft Store app** badge; not selectable |
 | Apps pinned with `winget pin` | Nothing until the pin is removed | The available update, with a **Pinned in winget** badge; not selectable |
 
 The agent reads installed applications from the Windows registry and matches them against winget. PatchMon only ever asks winget to upgrade a package by its exact winget Id. An app that winget has no match for has no Id, so there is no safe way to tell winget which package to upgrade. These apps still report their available version, but they cannot be selected; the tooltip reads "Not patchable: this app was not found in winget. Update it with its own updater." Use the vendor's updater or your software deployment tool for them.
+
+**Private winget sources.** If you add your own source to winget for the Local System account (for example an internal mirror), the agent upgrades each app from the source winget matched it to, as shown in the **Source** column of `winget list`, and the run log says "using winget source <name>" when that is not the public `winget` source. An app winget matches to no source, or to `msstore`, is upgraded from the public `winget` source as before. The source must be registered for Local System, the account the agent runs as.
 
 Hosts without winget (it ships with the App Installer package, which Windows Server 2019 and 2022, Server Core and LTSC editions often do not have) list every app as Not patchable. Windows Updates still patch. Windows Server 2025 includes winget as standard.
 

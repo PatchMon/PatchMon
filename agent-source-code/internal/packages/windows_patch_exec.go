@@ -187,8 +187,18 @@ func renameTempDirs(childEnv []string) []string {
 	return dirs
 }
 
-func (b *wingetExecBackend) UpgradeState(ctx context.Context, id string, log func(string)) (wingetUpgradeState, error) {
-	code, out, err := b.Run(ctx, wingetListArgs(id), log)
+func (b *wingetExecBackend) Source(ctx context.Context, id string) string {
+	_, out, err := b.Run(ctx, wingetSourceArgs(id), nil)
+	if err != nil {
+		return defaultWingetSource
+	}
+	quiet := logrus.New()
+	quiet.SetOutput(io.Discard)
+	return wingetSourceFor(NewWindowsManager(quiet).parseWingetTable(out), id)
+}
+
+func (b *wingetExecBackend) UpgradeState(ctx context.Context, id, source string, log func(string)) (wingetUpgradeState, error) {
+	code, out, err := b.Run(ctx, wingetListArgs(id, source), log)
 	if err != nil {
 		return wingetStateNone, err
 	}
@@ -198,7 +208,7 @@ func (b *wingetExecBackend) UpgradeState(ctx context.Context, id string, log fun
 	if code == 0 && wingetOutputListsID(out, id) {
 		return wingetStateAvailable, nil
 	}
-	code, out, err = b.Run(ctx, wingetInstalledArgs(id), nil)
+	code, out, err = b.Run(ctx, wingetInstalledArgs(id, source), nil)
 	if err != nil {
 		return wingetStateNone, err
 	}
@@ -210,8 +220,8 @@ func (b *wingetExecBackend) UpgradeState(ctx context.Context, id string, log fun
 	return installedUpgradeState(NewWindowsManager(quiet).parseWingetTable(out), id), nil
 }
 
-func (b *wingetExecBackend) KeepsX86(ctx context.Context, id string) (bool, error) {
-	code, out, err := b.Run(ctx, wingetDetailsArgs(id), nil)
+func (b *wingetExecBackend) KeepsX86(ctx context.Context, id, source string) (bool, error) {
+	code, out, err := b.Run(ctx, wingetDetailsArgs(id, source), nil)
 	if err != nil {
 		return false, err
 	}
