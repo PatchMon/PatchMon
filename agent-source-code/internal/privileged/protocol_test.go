@@ -96,3 +96,24 @@ func TestMutating(t *testing.T) {
 		t.Error("scan without remediation must be read-only, with remediation mutating")
 	}
 }
+
+func TestValidPackageNameAptMultiarch(t *testing.T) {
+	for _, ok := range []string{"libssl3:i386", "libc6:amd64", "libfoo:hurd-i386"} {
+		if !ValidPackageName("apt", ok) {
+			t.Errorf("apt rejected %q", ok)
+		}
+		if err := (&Request{Op: OpPkgPatch, Manager: "apt", Kind: KindNamed, Packages: []string{ok}}).Validate(); err != nil {
+			t.Errorf("apt request with %q refused: %v", ok, err)
+		}
+	}
+	for _, bad := range []string{"libssl3:", ":i386", "a:b:c", "libssl3:I386", "libssl3:i386-", "libssl3:-i386", "openssl-:i386", "evil.deb:i386", "-oFoo:i386", "../x:i386", strings.Repeat("a", maxNameLen) + ":i386"} {
+		if ValidPackageName("apt", bad) {
+			t.Errorf("apt accepted %q", bad)
+		}
+	}
+	for _, m := range []string{"dnf", "yum", "pacman", "apk", "zypper"} {
+		if ValidPackageName(m, "glibc:i686") {
+			t.Errorf("%s accepted an arch qualifier", m)
+		}
+	}
+}

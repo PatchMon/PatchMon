@@ -100,3 +100,23 @@ func TestServeMacOSPkgRefusedWithoutLicence(t *testing.T) {
 		t.Fatalf("unlicensed pkg: %d %s", rec.Code, rec.Body.String())
 	}
 }
+
+func TestAptHostAcceptsMultiarchPackageNames(t *testing.T) {
+	pm := func(s string) *string { return &s }
+	apt := packageNameValidator(&models.Host{PackageManager: pm("apt")})
+	for _, ok := range []string{"libssl3:i386", "libc6:amd64", "wine32:i386", "libfoo:hurd-i386", "libssl3"} {
+		if !apt(ok) {
+			t.Errorf("apt host rejected %q", ok)
+		}
+	}
+	for _, bad := range []string{"libssl3:", ":i386", "a:b:c", "libssl3:I386", "libssl3:i386-", "libssl3:-i386", "libssl3:i386=1", "-a:i386", "a/b:i386", "libssl3:../x"} {
+		if apt(bad) {
+			t.Errorf("apt host accepted %q", bad)
+		}
+	}
+	for _, m := range []string{"dnf", "yum", "pacman", "apk", "zypper", "pkg"} {
+		if packageNameValidator(&models.Host{PackageManager: pm(m)})("glibc:i686") {
+			t.Errorf("%s host accepted an arch qualifier", m)
+		}
+	}
+}

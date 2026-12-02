@@ -1523,7 +1523,7 @@ func validPatchPackageName(name string) bool {
 	if runtime.GOOS == "darwin" {
 		return packages.ValidMacOSPackageName(name)
 	}
-	return validAptPackagePattern.MatchString(name)
+	return validAptPackagePattern.MatchString(name) || privileged.ValidPackageName("apt", name)
 }
 
 // validateProfileID validates a compliance profile ID to prevent command injection
@@ -2846,6 +2846,12 @@ func preparePatch(req *privileged.Request) (patchEnv, string, error) {
 	}
 	if msg := patchTypeRefusal(pkgManager, patchType, dryRun); msg != "" {
 		return pe, msg, errors.New(msg)
+	}
+	for _, n := range packageNames {
+		if strings.Contains(n, ":") && !privileged.ValidPackageName(pkgManager, n) {
+			msg := fmt.Sprintf("package name %q is not valid for %s", n, pkgManager)
+			return pe, msg, errors.New(msg)
+		}
 	}
 
 	pe.ucsUpgrade = pkgManager == "apt" && patchType == "patch_all" && packages.IsUCS()

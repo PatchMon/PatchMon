@@ -2,8 +2,11 @@ package commands
 
 import (
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
+
+	"patchmon-agent/internal/privileged"
 )
 
 func TestSplitFreeBSDPatchTargets(t *testing.T) {
@@ -155,5 +158,20 @@ func TestUCSUpgradeArgs(t *testing.T) {
 func TestUCSUpgradeRefusalWithoutRelease(t *testing.T) {
 	if msg := ucsUpgradeRefusal(""); msg == "" {
 		t.Fatal("expected a refusal when the UCS release is unknown")
+	}
+}
+
+func TestAptMultiarchNamesReachOnlyApt(t *testing.T) {
+	if runtime.GOOS == "darwin" {
+		t.Skip("macOS names use their own validator")
+	}
+	if !validPatchPackageName("libssl3:i386") {
+		t.Fatal("run_patch dropped an apt multiarch name")
+	}
+	for _, m := range []string{"dnf", "yum", "apk", "zypper", "pkg"} {
+		req := &privileged.Request{Op: privileged.OpPkgPatch, Manager: m, Kind: privileged.KindNamed, Packages: []string{"glibc:i686"}}
+		if _, msg, err := preparePatch(req); err == nil || !strings.Contains(msg, "not valid") {
+			t.Errorf("%s accepted an arch-qualified name: %q %v", m, msg, err)
+		}
 	}
 }
