@@ -49,6 +49,15 @@ var rules = []rule{
 	}},
 }
 
+// Applies reports whether a run in status has a failure cause.
+func Applies(status string) bool {
+	switch status {
+	case "failed", "timed_out", "agent_disconnected", "cancelled":
+		return true
+	}
+	return false
+}
+
 // Classify returns the cause code and the log line that shows it for a run in status, or two empty
 // strings for a status that is not a failure. Evidence is empty when no single line shows the cause.
 func Classify(status, errorMessage, shellOutput string) (cause, evidence string) {

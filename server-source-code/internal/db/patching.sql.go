@@ -24,6 +24,24 @@ func (q *Queries) ActivateScheduledPatchRun(ctx context.Context, id string) (int
 	return result.RowsAffected(), nil
 }
 
+const claimPatchRunRetry = `-- name: ClaimPatchRunRetry :execrows
+UPDATE patch_runs SET retried_as_run_id = $1, updated_at = NOW()
+WHERE id = $2 AND retried_as_run_id IS NULL
+`
+
+type ClaimPatchRunRetryParams struct {
+	RetriedAsRunID *string `json:"retried_as_run_id"`
+	ID             string  `json:"id"`
+}
+
+func (q *Queries) ClaimPatchRunRetry(ctx context.Context, arg ClaimPatchRunRetryParams) (int64, error) {
+	result, err := q.db.Exec(ctx, claimPatchRunRetry, arg.RetriedAsRunID, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const clearRunOptionsIgnored = `-- name: ClearRunOptionsIgnored :exec
 UPDATE patch_runs SET policy_snapshot = policy_snapshot - 'run_options_ignored'
 WHERE id = $1 AND policy_snapshot ? 'run_options_ignored'
@@ -607,7 +625,7 @@ func (q *Queries) GetPatchPolicyByID(ctx context.Context, id string) (PatchPolic
 }
 
 const getPatchRunByID = `-- name: GetPatchRunByID :one
-SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_names, pr.status, pr.shell_output, pr.error_message, pr.started_at, pr.completed_at, pr.scheduled_at, pr.triggered_by_user_id, pr.approved_by_user_id, pr.dry_run, pr.packages_affected, pr.policy_id, pr.policy_name, pr.policy_snapshot, pr.validation_run_id, pr.created_at, pr.updated_at, pr.reboot_required, pr.windows_include_updates, pr.windows_include_apps, pr.macos_scope, pr.reboot_policy, pr.batch_id, pr.dispatch_deadline, pr.run_options, pr.package_versions, pr.approval_required_by_policy, pr.requested_by_user_id_snapshot, pr.requested_by_username_snapshot, pr.failure_cause, pr.failure_evidence, pr.declined_by_user_id, pr.declined_at, pr.decline_reason, h.friendly_name AS host_friendly_name, h.hostname AS host_hostname, h.os_type AS host_os_type, h.package_manager AS host_package_manager, u.username AS triggered_by_username, au.username AS approved_by_username, du.username AS declined_by_username
+SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_names, pr.status, pr.shell_output, pr.error_message, pr.started_at, pr.completed_at, pr.scheduled_at, pr.triggered_by_user_id, pr.approved_by_user_id, pr.dry_run, pr.packages_affected, pr.policy_id, pr.policy_name, pr.policy_snapshot, pr.validation_run_id, pr.created_at, pr.updated_at, pr.reboot_required, pr.windows_include_updates, pr.windows_include_apps, pr.macos_scope, pr.reboot_policy, pr.batch_id, pr.dispatch_deadline, pr.run_options, pr.package_versions, pr.approval_required_by_policy, pr.requested_by_user_id_snapshot, pr.requested_by_username_snapshot, pr.failure_cause, pr.failure_evidence, pr.declined_by_user_id, pr.declined_at, pr.decline_reason, pr.retried_as_run_id, h.friendly_name AS host_friendly_name, h.hostname AS host_hostname, h.os_type AS host_os_type, h.package_manager AS host_package_manager, u.username AS triggered_by_username, au.username AS approved_by_username, du.username AS declined_by_username
 FROM patch_runs pr
 LEFT JOIN hosts h ON pr.host_id = h.id
 LEFT JOIN users u ON pr.triggered_by_user_id = u.id
@@ -656,6 +674,7 @@ type GetPatchRunByIDRow struct {
 	DeclinedByUserID            *string          `json:"declined_by_user_id"`
 	DeclinedAt                  pgtype.Timestamp `json:"declined_at"`
 	DeclineReason               *string          `json:"decline_reason"`
+	RetriedAsRunID              *string          `json:"retried_as_run_id"`
 	HostFriendlyName            *string          `json:"host_friendly_name"`
 	HostHostname                *string          `json:"host_hostname"`
 	HostOsType                  *string          `json:"host_os_type"`
@@ -708,6 +727,7 @@ func (q *Queries) GetPatchRunByID(ctx context.Context, id string) (GetPatchRunBy
 		&i.DeclinedByUserID,
 		&i.DeclinedAt,
 		&i.DeclineReason,
+		&i.RetriedAsRunID,
 		&i.HostFriendlyName,
 		&i.HostHostname,
 		&i.HostOsType,
@@ -720,7 +740,7 @@ func (q *Queries) GetPatchRunByID(ctx context.Context, id string) (GetPatchRunBy
 }
 
 const getPatchRunByIDSimple = `-- name: GetPatchRunByIDSimple :one
-SELECT id, host_id, job_id, patch_type, package_name, package_names, status, shell_output, error_message, started_at, completed_at, scheduled_at, triggered_by_user_id, approved_by_user_id, dry_run, packages_affected, policy_id, policy_name, policy_snapshot, validation_run_id, created_at, updated_at, reboot_required, windows_include_updates, windows_include_apps, macos_scope, reboot_policy, batch_id, dispatch_deadline, run_options, package_versions, approval_required_by_policy, requested_by_user_id_snapshot, requested_by_username_snapshot, failure_cause, failure_evidence, declined_by_user_id, declined_at, decline_reason FROM patch_runs WHERE id = $1
+SELECT id, host_id, job_id, patch_type, package_name, package_names, status, shell_output, error_message, started_at, completed_at, scheduled_at, triggered_by_user_id, approved_by_user_id, dry_run, packages_affected, policy_id, policy_name, policy_snapshot, validation_run_id, created_at, updated_at, reboot_required, windows_include_updates, windows_include_apps, macos_scope, reboot_policy, batch_id, dispatch_deadline, run_options, package_versions, approval_required_by_policy, requested_by_user_id_snapshot, requested_by_username_snapshot, failure_cause, failure_evidence, declined_by_user_id, declined_at, decline_reason, retried_as_run_id FROM patch_runs WHERE id = $1
 `
 
 func (q *Queries) GetPatchRunByIDSimple(ctx context.Context, id string) (PatchRun, error) {
@@ -766,6 +786,7 @@ func (q *Queries) GetPatchRunByIDSimple(ctx context.Context, id string) (PatchRu
 		&i.DeclinedByUserID,
 		&i.DeclinedAt,
 		&i.DeclineReason,
+		&i.RetriedAsRunID,
 	)
 	return i, err
 }
@@ -782,7 +803,7 @@ func (q *Queries) HostHasActivePatchRun(ctx context.Context, hostID string) (boo
 }
 
 const listActivePatchRuns = `-- name: ListActivePatchRuns :many
-SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_names, pr.status, pr.shell_output, pr.error_message, pr.started_at, pr.completed_at, pr.scheduled_at, pr.triggered_by_user_id, pr.approved_by_user_id, pr.dry_run, pr.packages_affected, pr.policy_id, pr.policy_name, pr.policy_snapshot, pr.validation_run_id, pr.created_at, pr.updated_at, pr.reboot_required, pr.windows_include_updates, pr.windows_include_apps, pr.macos_scope, pr.reboot_policy, pr.batch_id, pr.dispatch_deadline, pr.run_options, pr.package_versions, pr.approval_required_by_policy, pr.requested_by_user_id_snapshot, pr.requested_by_username_snapshot, pr.failure_cause, pr.failure_evidence, pr.declined_by_user_id, pr.declined_at, pr.decline_reason, h.friendly_name AS host_friendly_name, h.hostname AS host_hostname, h.os_type AS host_os_type, u.username AS triggered_by_username
+SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_names, pr.status, pr.shell_output, pr.error_message, pr.started_at, pr.completed_at, pr.scheduled_at, pr.triggered_by_user_id, pr.approved_by_user_id, pr.dry_run, pr.packages_affected, pr.policy_id, pr.policy_name, pr.policy_snapshot, pr.validation_run_id, pr.created_at, pr.updated_at, pr.reboot_required, pr.windows_include_updates, pr.windows_include_apps, pr.macos_scope, pr.reboot_policy, pr.batch_id, pr.dispatch_deadline, pr.run_options, pr.package_versions, pr.approval_required_by_policy, pr.requested_by_user_id_snapshot, pr.requested_by_username_snapshot, pr.failure_cause, pr.failure_evidence, pr.declined_by_user_id, pr.declined_at, pr.decline_reason, pr.retried_as_run_id, h.friendly_name AS host_friendly_name, h.hostname AS host_hostname, h.os_type AS host_os_type, u.username AS triggered_by_username
 FROM patch_runs pr
 LEFT JOIN hosts h ON pr.host_id = h.id
 LEFT JOIN users u ON pr.triggered_by_user_id = u.id
@@ -830,6 +851,7 @@ type ListActivePatchRunsRow struct {
 	DeclinedByUserID            *string          `json:"declined_by_user_id"`
 	DeclinedAt                  pgtype.Timestamp `json:"declined_at"`
 	DeclineReason               *string          `json:"decline_reason"`
+	RetriedAsRunID              *string          `json:"retried_as_run_id"`
 	HostFriendlyName            *string          `json:"host_friendly_name"`
 	HostHostname                *string          `json:"host_hostname"`
 	HostOsType                  *string          `json:"host_os_type"`
@@ -885,6 +907,7 @@ func (q *Queries) ListActivePatchRuns(ctx context.Context) ([]ListActivePatchRun
 			&i.DeclinedByUserID,
 			&i.DeclinedAt,
 			&i.DeclineReason,
+			&i.RetriedAsRunID,
 			&i.HostFriendlyName,
 			&i.HostHostname,
 			&i.HostOsType,
@@ -1050,7 +1073,7 @@ func (q *Queries) ListPatchPolicyExclusions(ctx context.Context, patchPolicyID s
 }
 
 const listPatchRuns = `-- name: ListPatchRuns :many
-SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_names, pr.status, pr.shell_output, pr.error_message, pr.started_at, pr.completed_at, pr.scheduled_at, pr.triggered_by_user_id, pr.approved_by_user_id, pr.dry_run, pr.packages_affected, pr.policy_id, pr.policy_name, pr.policy_snapshot, pr.validation_run_id, pr.created_at, pr.updated_at, pr.reboot_required, pr.windows_include_updates, pr.windows_include_apps, pr.macos_scope, pr.reboot_policy, pr.batch_id, pr.dispatch_deadline, pr.run_options, pr.package_versions, pr.approval_required_by_policy, pr.requested_by_user_id_snapshot, pr.requested_by_username_snapshot, pr.failure_cause, pr.failure_evidence, pr.declined_by_user_id, pr.declined_at, pr.decline_reason, h.friendly_name AS host_friendly_name, h.hostname AS host_hostname, h.os_type AS host_os_type, u.username AS triggered_by_username, du.username AS declined_by_username
+SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_names, pr.status, pr.shell_output, pr.error_message, pr.started_at, pr.completed_at, pr.scheduled_at, pr.triggered_by_user_id, pr.approved_by_user_id, pr.dry_run, pr.packages_affected, pr.policy_id, pr.policy_name, pr.policy_snapshot, pr.validation_run_id, pr.created_at, pr.updated_at, pr.reboot_required, pr.windows_include_updates, pr.windows_include_apps, pr.macos_scope, pr.reboot_policy, pr.batch_id, pr.dispatch_deadline, pr.run_options, pr.package_versions, pr.approval_required_by_policy, pr.requested_by_user_id_snapshot, pr.requested_by_username_snapshot, pr.failure_cause, pr.failure_evidence, pr.declined_by_user_id, pr.declined_at, pr.decline_reason, pr.retried_as_run_id, h.friendly_name AS host_friendly_name, h.hostname AS host_hostname, h.os_type AS host_os_type, u.username AS triggered_by_username, du.username AS declined_by_username
 FROM patch_runs pr
 LEFT JOIN hosts h ON pr.host_id = h.id
 LEFT JOIN users u ON pr.triggered_by_user_id = u.id
@@ -1114,6 +1137,7 @@ type ListPatchRunsRow struct {
 	DeclinedByUserID            *string          `json:"declined_by_user_id"`
 	DeclinedAt                  pgtype.Timestamp `json:"declined_at"`
 	DeclineReason               *string          `json:"decline_reason"`
+	RetriedAsRunID              *string          `json:"retried_as_run_id"`
 	HostFriendlyName            *string          `json:"host_friendly_name"`
 	HostHostname                *string          `json:"host_hostname"`
 	HostOsType                  *string          `json:"host_os_type"`
@@ -1178,6 +1202,7 @@ func (q *Queries) ListPatchRuns(ctx context.Context, arg ListPatchRunsParams) ([
 			&i.DeclinedByUserID,
 			&i.DeclinedAt,
 			&i.DeclineReason,
+			&i.RetriedAsRunID,
 			&i.HostFriendlyName,
 			&i.HostHostname,
 			&i.HostOsType,
@@ -1282,7 +1307,7 @@ func (q *Queries) ListPatchRunsByStatus(ctx context.Context, hostIds []string) (
 }
 
 const listPatchRunsOrderByCompletedAt = `-- name: ListPatchRunsOrderByCompletedAt :many
-SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_names, pr.status, pr.shell_output, pr.error_message, pr.started_at, pr.completed_at, pr.scheduled_at, pr.triggered_by_user_id, pr.approved_by_user_id, pr.dry_run, pr.packages_affected, pr.policy_id, pr.policy_name, pr.policy_snapshot, pr.validation_run_id, pr.created_at, pr.updated_at, pr.reboot_required, pr.windows_include_updates, pr.windows_include_apps, pr.macos_scope, pr.reboot_policy, pr.batch_id, pr.dispatch_deadline, pr.run_options, pr.package_versions, pr.approval_required_by_policy, pr.requested_by_user_id_snapshot, pr.requested_by_username_snapshot, pr.failure_cause, pr.failure_evidence, pr.declined_by_user_id, pr.declined_at, pr.decline_reason, h.friendly_name AS host_friendly_name, h.hostname AS host_hostname, h.os_type AS host_os_type, u.username AS triggered_by_username, du.username AS declined_by_username
+SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_names, pr.status, pr.shell_output, pr.error_message, pr.started_at, pr.completed_at, pr.scheduled_at, pr.triggered_by_user_id, pr.approved_by_user_id, pr.dry_run, pr.packages_affected, pr.policy_id, pr.policy_name, pr.policy_snapshot, pr.validation_run_id, pr.created_at, pr.updated_at, pr.reboot_required, pr.windows_include_updates, pr.windows_include_apps, pr.macos_scope, pr.reboot_policy, pr.batch_id, pr.dispatch_deadline, pr.run_options, pr.package_versions, pr.approval_required_by_policy, pr.requested_by_user_id_snapshot, pr.requested_by_username_snapshot, pr.failure_cause, pr.failure_evidence, pr.declined_by_user_id, pr.declined_at, pr.decline_reason, pr.retried_as_run_id, h.friendly_name AS host_friendly_name, h.hostname AS host_hostname, h.os_type AS host_os_type, u.username AS triggered_by_username, du.username AS declined_by_username
 FROM patch_runs pr
 LEFT JOIN hosts h ON pr.host_id = h.id
 LEFT JOIN users u ON pr.triggered_by_user_id = u.id
@@ -1346,6 +1371,7 @@ type ListPatchRunsOrderByCompletedAtRow struct {
 	DeclinedByUserID            *string          `json:"declined_by_user_id"`
 	DeclinedAt                  pgtype.Timestamp `json:"declined_at"`
 	DeclineReason               *string          `json:"decline_reason"`
+	RetriedAsRunID              *string          `json:"retried_as_run_id"`
 	HostFriendlyName            *string          `json:"host_friendly_name"`
 	HostHostname                *string          `json:"host_hostname"`
 	HostOsType                  *string          `json:"host_os_type"`
@@ -1408,6 +1434,7 @@ func (q *Queries) ListPatchRunsOrderByCompletedAt(ctx context.Context, arg ListP
 			&i.DeclinedByUserID,
 			&i.DeclinedAt,
 			&i.DeclineReason,
+			&i.RetriedAsRunID,
 			&i.HostFriendlyName,
 			&i.HostHostname,
 			&i.HostOsType,
@@ -1425,7 +1452,7 @@ func (q *Queries) ListPatchRunsOrderByCompletedAt(ctx context.Context, arg ListP
 }
 
 const listPatchRunsOrderByCompletedAtAsc = `-- name: ListPatchRunsOrderByCompletedAtAsc :many
-SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_names, pr.status, pr.shell_output, pr.error_message, pr.started_at, pr.completed_at, pr.scheduled_at, pr.triggered_by_user_id, pr.approved_by_user_id, pr.dry_run, pr.packages_affected, pr.policy_id, pr.policy_name, pr.policy_snapshot, pr.validation_run_id, pr.created_at, pr.updated_at, pr.reboot_required, pr.windows_include_updates, pr.windows_include_apps, pr.macos_scope, pr.reboot_policy, pr.batch_id, pr.dispatch_deadline, pr.run_options, pr.package_versions, pr.approval_required_by_policy, pr.requested_by_user_id_snapshot, pr.requested_by_username_snapshot, pr.failure_cause, pr.failure_evidence, pr.declined_by_user_id, pr.declined_at, pr.decline_reason, h.friendly_name AS host_friendly_name, h.hostname AS host_hostname, h.os_type AS host_os_type, u.username AS triggered_by_username, du.username AS declined_by_username
+SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_names, pr.status, pr.shell_output, pr.error_message, pr.started_at, pr.completed_at, pr.scheduled_at, pr.triggered_by_user_id, pr.approved_by_user_id, pr.dry_run, pr.packages_affected, pr.policy_id, pr.policy_name, pr.policy_snapshot, pr.validation_run_id, pr.created_at, pr.updated_at, pr.reboot_required, pr.windows_include_updates, pr.windows_include_apps, pr.macos_scope, pr.reboot_policy, pr.batch_id, pr.dispatch_deadline, pr.run_options, pr.package_versions, pr.approval_required_by_policy, pr.requested_by_user_id_snapshot, pr.requested_by_username_snapshot, pr.failure_cause, pr.failure_evidence, pr.declined_by_user_id, pr.declined_at, pr.decline_reason, pr.retried_as_run_id, h.friendly_name AS host_friendly_name, h.hostname AS host_hostname, h.os_type AS host_os_type, u.username AS triggered_by_username, du.username AS declined_by_username
 FROM patch_runs pr
 LEFT JOIN hosts h ON pr.host_id = h.id
 LEFT JOIN users u ON pr.triggered_by_user_id = u.id
@@ -1489,6 +1516,7 @@ type ListPatchRunsOrderByCompletedAtAscRow struct {
 	DeclinedByUserID            *string          `json:"declined_by_user_id"`
 	DeclinedAt                  pgtype.Timestamp `json:"declined_at"`
 	DeclineReason               *string          `json:"decline_reason"`
+	RetriedAsRunID              *string          `json:"retried_as_run_id"`
 	HostFriendlyName            *string          `json:"host_friendly_name"`
 	HostHostname                *string          `json:"host_hostname"`
 	HostOsType                  *string          `json:"host_os_type"`
@@ -1551,6 +1579,7 @@ func (q *Queries) ListPatchRunsOrderByCompletedAtAsc(ctx context.Context, arg Li
 			&i.DeclinedByUserID,
 			&i.DeclinedAt,
 			&i.DeclineReason,
+			&i.RetriedAsRunID,
 			&i.HostFriendlyName,
 			&i.HostHostname,
 			&i.HostOsType,
@@ -1568,7 +1597,7 @@ func (q *Queries) ListPatchRunsOrderByCompletedAtAsc(ctx context.Context, arg Li
 }
 
 const listPatchRunsOrderByCreatedAtAsc = `-- name: ListPatchRunsOrderByCreatedAtAsc :many
-SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_names, pr.status, pr.shell_output, pr.error_message, pr.started_at, pr.completed_at, pr.scheduled_at, pr.triggered_by_user_id, pr.approved_by_user_id, pr.dry_run, pr.packages_affected, pr.policy_id, pr.policy_name, pr.policy_snapshot, pr.validation_run_id, pr.created_at, pr.updated_at, pr.reboot_required, pr.windows_include_updates, pr.windows_include_apps, pr.macos_scope, pr.reboot_policy, pr.batch_id, pr.dispatch_deadline, pr.run_options, pr.package_versions, pr.approval_required_by_policy, pr.requested_by_user_id_snapshot, pr.requested_by_username_snapshot, pr.failure_cause, pr.failure_evidence, pr.declined_by_user_id, pr.declined_at, pr.decline_reason, h.friendly_name AS host_friendly_name, h.hostname AS host_hostname, h.os_type AS host_os_type, u.username AS triggered_by_username, du.username AS declined_by_username
+SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_names, pr.status, pr.shell_output, pr.error_message, pr.started_at, pr.completed_at, pr.scheduled_at, pr.triggered_by_user_id, pr.approved_by_user_id, pr.dry_run, pr.packages_affected, pr.policy_id, pr.policy_name, pr.policy_snapshot, pr.validation_run_id, pr.created_at, pr.updated_at, pr.reboot_required, pr.windows_include_updates, pr.windows_include_apps, pr.macos_scope, pr.reboot_policy, pr.batch_id, pr.dispatch_deadline, pr.run_options, pr.package_versions, pr.approval_required_by_policy, pr.requested_by_user_id_snapshot, pr.requested_by_username_snapshot, pr.failure_cause, pr.failure_evidence, pr.declined_by_user_id, pr.declined_at, pr.decline_reason, pr.retried_as_run_id, h.friendly_name AS host_friendly_name, h.hostname AS host_hostname, h.os_type AS host_os_type, u.username AS triggered_by_username, du.username AS declined_by_username
 FROM patch_runs pr
 LEFT JOIN hosts h ON pr.host_id = h.id
 LEFT JOIN users u ON pr.triggered_by_user_id = u.id
@@ -1632,6 +1661,7 @@ type ListPatchRunsOrderByCreatedAtAscRow struct {
 	DeclinedByUserID            *string          `json:"declined_by_user_id"`
 	DeclinedAt                  pgtype.Timestamp `json:"declined_at"`
 	DeclineReason               *string          `json:"decline_reason"`
+	RetriedAsRunID              *string          `json:"retried_as_run_id"`
 	HostFriendlyName            *string          `json:"host_friendly_name"`
 	HostHostname                *string          `json:"host_hostname"`
 	HostOsType                  *string          `json:"host_os_type"`
@@ -1694,6 +1724,7 @@ func (q *Queries) ListPatchRunsOrderByCreatedAtAsc(ctx context.Context, arg List
 			&i.DeclinedByUserID,
 			&i.DeclinedAt,
 			&i.DeclineReason,
+			&i.RetriedAsRunID,
 			&i.HostFriendlyName,
 			&i.HostHostname,
 			&i.HostOsType,
@@ -1711,7 +1742,7 @@ func (q *Queries) ListPatchRunsOrderByCreatedAtAsc(ctx context.Context, arg List
 }
 
 const listPatchRunsOrderByStartedAt = `-- name: ListPatchRunsOrderByStartedAt :many
-SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_names, pr.status, pr.shell_output, pr.error_message, pr.started_at, pr.completed_at, pr.scheduled_at, pr.triggered_by_user_id, pr.approved_by_user_id, pr.dry_run, pr.packages_affected, pr.policy_id, pr.policy_name, pr.policy_snapshot, pr.validation_run_id, pr.created_at, pr.updated_at, pr.reboot_required, pr.windows_include_updates, pr.windows_include_apps, pr.macos_scope, pr.reboot_policy, pr.batch_id, pr.dispatch_deadline, pr.run_options, pr.package_versions, pr.approval_required_by_policy, pr.requested_by_user_id_snapshot, pr.requested_by_username_snapshot, pr.failure_cause, pr.failure_evidence, pr.declined_by_user_id, pr.declined_at, pr.decline_reason, h.friendly_name AS host_friendly_name, h.hostname AS host_hostname, h.os_type AS host_os_type, u.username AS triggered_by_username, du.username AS declined_by_username
+SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_names, pr.status, pr.shell_output, pr.error_message, pr.started_at, pr.completed_at, pr.scheduled_at, pr.triggered_by_user_id, pr.approved_by_user_id, pr.dry_run, pr.packages_affected, pr.policy_id, pr.policy_name, pr.policy_snapshot, pr.validation_run_id, pr.created_at, pr.updated_at, pr.reboot_required, pr.windows_include_updates, pr.windows_include_apps, pr.macos_scope, pr.reboot_policy, pr.batch_id, pr.dispatch_deadline, pr.run_options, pr.package_versions, pr.approval_required_by_policy, pr.requested_by_user_id_snapshot, pr.requested_by_username_snapshot, pr.failure_cause, pr.failure_evidence, pr.declined_by_user_id, pr.declined_at, pr.decline_reason, pr.retried_as_run_id, h.friendly_name AS host_friendly_name, h.hostname AS host_hostname, h.os_type AS host_os_type, u.username AS triggered_by_username, du.username AS declined_by_username
 FROM patch_runs pr
 LEFT JOIN hosts h ON pr.host_id = h.id
 LEFT JOIN users u ON pr.triggered_by_user_id = u.id
@@ -1775,6 +1806,7 @@ type ListPatchRunsOrderByStartedAtRow struct {
 	DeclinedByUserID            *string          `json:"declined_by_user_id"`
 	DeclinedAt                  pgtype.Timestamp `json:"declined_at"`
 	DeclineReason               *string          `json:"decline_reason"`
+	RetriedAsRunID              *string          `json:"retried_as_run_id"`
 	HostFriendlyName            *string          `json:"host_friendly_name"`
 	HostHostname                *string          `json:"host_hostname"`
 	HostOsType                  *string          `json:"host_os_type"`
@@ -1837,6 +1869,7 @@ func (q *Queries) ListPatchRunsOrderByStartedAt(ctx context.Context, arg ListPat
 			&i.DeclinedByUserID,
 			&i.DeclinedAt,
 			&i.DeclineReason,
+			&i.RetriedAsRunID,
 			&i.HostFriendlyName,
 			&i.HostHostname,
 			&i.HostOsType,
@@ -1854,7 +1887,7 @@ func (q *Queries) ListPatchRunsOrderByStartedAt(ctx context.Context, arg ListPat
 }
 
 const listPatchRunsOrderByStartedAtAsc = `-- name: ListPatchRunsOrderByStartedAtAsc :many
-SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_names, pr.status, pr.shell_output, pr.error_message, pr.started_at, pr.completed_at, pr.scheduled_at, pr.triggered_by_user_id, pr.approved_by_user_id, pr.dry_run, pr.packages_affected, pr.policy_id, pr.policy_name, pr.policy_snapshot, pr.validation_run_id, pr.created_at, pr.updated_at, pr.reboot_required, pr.windows_include_updates, pr.windows_include_apps, pr.macos_scope, pr.reboot_policy, pr.batch_id, pr.dispatch_deadline, pr.run_options, pr.package_versions, pr.approval_required_by_policy, pr.requested_by_user_id_snapshot, pr.requested_by_username_snapshot, pr.failure_cause, pr.failure_evidence, pr.declined_by_user_id, pr.declined_at, pr.decline_reason, h.friendly_name AS host_friendly_name, h.hostname AS host_hostname, h.os_type AS host_os_type, u.username AS triggered_by_username, du.username AS declined_by_username
+SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_names, pr.status, pr.shell_output, pr.error_message, pr.started_at, pr.completed_at, pr.scheduled_at, pr.triggered_by_user_id, pr.approved_by_user_id, pr.dry_run, pr.packages_affected, pr.policy_id, pr.policy_name, pr.policy_snapshot, pr.validation_run_id, pr.created_at, pr.updated_at, pr.reboot_required, pr.windows_include_updates, pr.windows_include_apps, pr.macos_scope, pr.reboot_policy, pr.batch_id, pr.dispatch_deadline, pr.run_options, pr.package_versions, pr.approval_required_by_policy, pr.requested_by_user_id_snapshot, pr.requested_by_username_snapshot, pr.failure_cause, pr.failure_evidence, pr.declined_by_user_id, pr.declined_at, pr.decline_reason, pr.retried_as_run_id, h.friendly_name AS host_friendly_name, h.hostname AS host_hostname, h.os_type AS host_os_type, u.username AS triggered_by_username, du.username AS declined_by_username
 FROM patch_runs pr
 LEFT JOIN hosts h ON pr.host_id = h.id
 LEFT JOIN users u ON pr.triggered_by_user_id = u.id
@@ -1918,6 +1951,7 @@ type ListPatchRunsOrderByStartedAtAscRow struct {
 	DeclinedByUserID            *string          `json:"declined_by_user_id"`
 	DeclinedAt                  pgtype.Timestamp `json:"declined_at"`
 	DeclineReason               *string          `json:"decline_reason"`
+	RetriedAsRunID              *string          `json:"retried_as_run_id"`
 	HostFriendlyName            *string          `json:"host_friendly_name"`
 	HostHostname                *string          `json:"host_hostname"`
 	HostOsType                  *string          `json:"host_os_type"`
@@ -1980,6 +2014,7 @@ func (q *Queries) ListPatchRunsOrderByStartedAtAsc(ctx context.Context, arg List
 			&i.DeclinedByUserID,
 			&i.DeclinedAt,
 			&i.DeclineReason,
+			&i.RetriedAsRunID,
 			&i.HostFriendlyName,
 			&i.HostHostname,
 			&i.HostOsType,
@@ -1997,7 +2032,7 @@ func (q *Queries) ListPatchRunsOrderByStartedAtAsc(ctx context.Context, arg List
 }
 
 const listPatchRunsOrderByStatus = `-- name: ListPatchRunsOrderByStatus :many
-SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_names, pr.status, pr.shell_output, pr.error_message, pr.started_at, pr.completed_at, pr.scheduled_at, pr.triggered_by_user_id, pr.approved_by_user_id, pr.dry_run, pr.packages_affected, pr.policy_id, pr.policy_name, pr.policy_snapshot, pr.validation_run_id, pr.created_at, pr.updated_at, pr.reboot_required, pr.windows_include_updates, pr.windows_include_apps, pr.macos_scope, pr.reboot_policy, pr.batch_id, pr.dispatch_deadline, pr.run_options, pr.package_versions, pr.approval_required_by_policy, pr.requested_by_user_id_snapshot, pr.requested_by_username_snapshot, pr.failure_cause, pr.failure_evidence, pr.declined_by_user_id, pr.declined_at, pr.decline_reason, h.friendly_name AS host_friendly_name, h.hostname AS host_hostname, h.os_type AS host_os_type, u.username AS triggered_by_username, du.username AS declined_by_username
+SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_names, pr.status, pr.shell_output, pr.error_message, pr.started_at, pr.completed_at, pr.scheduled_at, pr.triggered_by_user_id, pr.approved_by_user_id, pr.dry_run, pr.packages_affected, pr.policy_id, pr.policy_name, pr.policy_snapshot, pr.validation_run_id, pr.created_at, pr.updated_at, pr.reboot_required, pr.windows_include_updates, pr.windows_include_apps, pr.macos_scope, pr.reboot_policy, pr.batch_id, pr.dispatch_deadline, pr.run_options, pr.package_versions, pr.approval_required_by_policy, pr.requested_by_user_id_snapshot, pr.requested_by_username_snapshot, pr.failure_cause, pr.failure_evidence, pr.declined_by_user_id, pr.declined_at, pr.decline_reason, pr.retried_as_run_id, h.friendly_name AS host_friendly_name, h.hostname AS host_hostname, h.os_type AS host_os_type, u.username AS triggered_by_username, du.username AS declined_by_username
 FROM patch_runs pr
 LEFT JOIN hosts h ON pr.host_id = h.id
 LEFT JOIN users u ON pr.triggered_by_user_id = u.id
@@ -2061,6 +2096,7 @@ type ListPatchRunsOrderByStatusRow struct {
 	DeclinedByUserID            *string          `json:"declined_by_user_id"`
 	DeclinedAt                  pgtype.Timestamp `json:"declined_at"`
 	DeclineReason               *string          `json:"decline_reason"`
+	RetriedAsRunID              *string          `json:"retried_as_run_id"`
 	HostFriendlyName            *string          `json:"host_friendly_name"`
 	HostHostname                *string          `json:"host_hostname"`
 	HostOsType                  *string          `json:"host_os_type"`
@@ -2123,6 +2159,7 @@ func (q *Queries) ListPatchRunsOrderByStatus(ctx context.Context, arg ListPatchR
 			&i.DeclinedByUserID,
 			&i.DeclinedAt,
 			&i.DeclineReason,
+			&i.RetriedAsRunID,
 			&i.HostFriendlyName,
 			&i.HostHostname,
 			&i.HostOsType,
@@ -2140,7 +2177,7 @@ func (q *Queries) ListPatchRunsOrderByStatus(ctx context.Context, arg ListPatchR
 }
 
 const listPatchRunsOrderByStatusDesc = `-- name: ListPatchRunsOrderByStatusDesc :many
-SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_names, pr.status, pr.shell_output, pr.error_message, pr.started_at, pr.completed_at, pr.scheduled_at, pr.triggered_by_user_id, pr.approved_by_user_id, pr.dry_run, pr.packages_affected, pr.policy_id, pr.policy_name, pr.policy_snapshot, pr.validation_run_id, pr.created_at, pr.updated_at, pr.reboot_required, pr.windows_include_updates, pr.windows_include_apps, pr.macos_scope, pr.reboot_policy, pr.batch_id, pr.dispatch_deadline, pr.run_options, pr.package_versions, pr.approval_required_by_policy, pr.requested_by_user_id_snapshot, pr.requested_by_username_snapshot, pr.failure_cause, pr.failure_evidence, pr.declined_by_user_id, pr.declined_at, pr.decline_reason, h.friendly_name AS host_friendly_name, h.hostname AS host_hostname, h.os_type AS host_os_type, u.username AS triggered_by_username, du.username AS declined_by_username
+SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_names, pr.status, pr.shell_output, pr.error_message, pr.started_at, pr.completed_at, pr.scheduled_at, pr.triggered_by_user_id, pr.approved_by_user_id, pr.dry_run, pr.packages_affected, pr.policy_id, pr.policy_name, pr.policy_snapshot, pr.validation_run_id, pr.created_at, pr.updated_at, pr.reboot_required, pr.windows_include_updates, pr.windows_include_apps, pr.macos_scope, pr.reboot_policy, pr.batch_id, pr.dispatch_deadline, pr.run_options, pr.package_versions, pr.approval_required_by_policy, pr.requested_by_user_id_snapshot, pr.requested_by_username_snapshot, pr.failure_cause, pr.failure_evidence, pr.declined_by_user_id, pr.declined_at, pr.decline_reason, pr.retried_as_run_id, h.friendly_name AS host_friendly_name, h.hostname AS host_hostname, h.os_type AS host_os_type, u.username AS triggered_by_username, du.username AS declined_by_username
 FROM patch_runs pr
 LEFT JOIN hosts h ON pr.host_id = h.id
 LEFT JOIN users u ON pr.triggered_by_user_id = u.id
@@ -2204,6 +2241,7 @@ type ListPatchRunsOrderByStatusDescRow struct {
 	DeclinedByUserID            *string          `json:"declined_by_user_id"`
 	DeclinedAt                  pgtype.Timestamp `json:"declined_at"`
 	DeclineReason               *string          `json:"decline_reason"`
+	RetriedAsRunID              *string          `json:"retried_as_run_id"`
 	HostFriendlyName            *string          `json:"host_friendly_name"`
 	HostHostname                *string          `json:"host_hostname"`
 	HostOsType                  *string          `json:"host_os_type"`
@@ -2266,6 +2304,7 @@ func (q *Queries) ListPatchRunsOrderByStatusDesc(ctx context.Context, arg ListPa
 			&i.DeclinedByUserID,
 			&i.DeclinedAt,
 			&i.DeclineReason,
+			&i.RetriedAsRunID,
 			&i.HostFriendlyName,
 			&i.HostHostname,
 			&i.HostOsType,
@@ -2283,7 +2322,7 @@ func (q *Queries) ListPatchRunsOrderByStatusDesc(ctx context.Context, arg ListPa
 }
 
 const listRecentPatchRuns = `-- name: ListRecentPatchRuns :many
-SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_names, pr.status, pr.shell_output, pr.error_message, pr.started_at, pr.completed_at, pr.scheduled_at, pr.triggered_by_user_id, pr.approved_by_user_id, pr.dry_run, pr.packages_affected, pr.policy_id, pr.policy_name, pr.policy_snapshot, pr.validation_run_id, pr.created_at, pr.updated_at, pr.reboot_required, pr.windows_include_updates, pr.windows_include_apps, pr.macos_scope, pr.reboot_policy, pr.batch_id, pr.dispatch_deadline, pr.run_options, pr.package_versions, pr.approval_required_by_policy, pr.requested_by_user_id_snapshot, pr.requested_by_username_snapshot, pr.failure_cause, pr.failure_evidence, pr.declined_by_user_id, pr.declined_at, pr.decline_reason, h.friendly_name AS host_friendly_name, h.hostname AS host_hostname, h.os_type AS host_os_type, u.username AS triggered_by_username
+SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_names, pr.status, pr.shell_output, pr.error_message, pr.started_at, pr.completed_at, pr.scheduled_at, pr.triggered_by_user_id, pr.approved_by_user_id, pr.dry_run, pr.packages_affected, pr.policy_id, pr.policy_name, pr.policy_snapshot, pr.validation_run_id, pr.created_at, pr.updated_at, pr.reboot_required, pr.windows_include_updates, pr.windows_include_apps, pr.macos_scope, pr.reboot_policy, pr.batch_id, pr.dispatch_deadline, pr.run_options, pr.package_versions, pr.approval_required_by_policy, pr.requested_by_user_id_snapshot, pr.requested_by_username_snapshot, pr.failure_cause, pr.failure_evidence, pr.declined_by_user_id, pr.declined_at, pr.decline_reason, pr.retried_as_run_id, h.friendly_name AS host_friendly_name, h.hostname AS host_hostname, h.os_type AS host_os_type, u.username AS triggered_by_username
 FROM patch_runs pr
 LEFT JOIN hosts h ON pr.host_id = h.id
 LEFT JOIN users u ON pr.triggered_by_user_id = u.id
@@ -2341,6 +2380,7 @@ type ListRecentPatchRunsRow struct {
 	DeclinedByUserID            *string          `json:"declined_by_user_id"`
 	DeclinedAt                  pgtype.Timestamp `json:"declined_at"`
 	DeclineReason               *string          `json:"decline_reason"`
+	RetriedAsRunID              *string          `json:"retried_as_run_id"`
 	HostFriendlyName            *string          `json:"host_friendly_name"`
 	HostHostname                *string          `json:"host_hostname"`
 	HostOsType                  *string          `json:"host_os_type"`
@@ -2396,6 +2436,7 @@ func (q *Queries) ListRecentPatchRuns(ctx context.Context, arg ListRecentPatchRu
 			&i.DeclinedByUserID,
 			&i.DeclinedAt,
 			&i.DeclineReason,
+			&i.RetriedAsRunID,
 			&i.HostFriendlyName,
 			&i.HostHostname,
 			&i.HostOsType,

@@ -59,18 +59,24 @@ func parseStatusFilter(raw string) (string, bool) {
 }
 
 func runFailure(status string, cause, evidence, errMsg *string, output string) map[string]interface{} {
-	c, e := patchfailure.Classify(status, stringPtrValue(errMsg), output)
+	var c, e string
+	if cause != nil && *cause != "" && patchfailure.Applies(status) {
+		c, e = *cause, stringPtrValue(evidence)
+	} else {
+		c, e = patchfailure.Classify(status, stringPtrValue(errMsg), output)
+	}
 	if c == "" {
 		return nil
-	}
-	if cause != nil && *cause != "" {
-		c, e = *cause, stringPtrValue(evidence)
 	}
 	var ev *string
 	if e != "" {
 		ev = &e
 	}
 	return map[string]interface{}{"cause": c, "evidence": ev}
+}
+
+func cleanDeclineReason(s string) string {
+	return cleanRebootReason(strings.Join(strings.Fields(s), " "))
 }
 
 func setDeclineFields(m map[string]interface{}, username *string, at pgtype.Timestamp, reason *string) {
@@ -133,7 +139,9 @@ func (v *approvalView) forRun(ctx context.Context, run *db.GetPatchRunByIDRow) m
 		reason = "no_permission"
 	case run.DispatchDeadline.Valid && time.Now().After(run.DispatchDeadline.Time):
 		reason = "window_closed"
-	case err == nil && outcome == fourEyesRefused:
+	case err != nil:
+		reason = "unknown"
+	case outcome == fourEyesRefused:
 		reason = "approver_is_requester"
 	}
 	return map[string]interface{}{
@@ -179,7 +187,7 @@ func (h *PatchingHandler) DeclineRun(w http.ResponseWriter, r *http.Request) {
 		JSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid JSON"})
 		return
 	}
-	reason := strings.TrimSpace(body.Reason)
+	reason := cleanDeclineReason(body.Reason)
 	if reason == "" {
 		JSON(w, http.StatusBadRequest, map[string]string{"error": "Give a reason for declining this run", "code": "reason_required"})
 		return
@@ -278,11 +286,16 @@ func (h *PatchingHandler) RetryRun(w http.ResponseWriter, r *http.Request) {
 		JSON(w, http.StatusConflict, map[string]string{"error": "Only a failed, timed out, disconnected or cancelled run can be retried", "code": "not_retryable"})
 		return
 	}
+	if src.RetriedAsRunID != nil {
+		writeRunRequestError(w, alreadyRetried(src.RetriedAsRunID))
+		return
+	}
 	body, e := retryTriggerBody(src)
 	if e != nil {
 		writeRunRequestError(w, e)
 		return
 	}
+	body.retryOf = &src.ID
 	if e := body.validate(); e != nil {
 		writeRunRequestError(w, e)
 		return
@@ -297,6 +310,11 @@ func (h *PatchingHandler) RetryRun(w http.ResponseWriter, r *http.Request) {
 	}
 	out, e := h.createTriggeredRun(r, host, body, nil, 0)
 	if e != nil {
+		if code, _ := e.Body["code"].(string); code == alreadyRetriedCode {
+			if again, err := h.patchRuns.GetByID(r.Context(), id); err == nil && again != nil {
+				e = alreadyRetried(again.RetriedAsRunID)
+			}
+		}
 		writeRunRequestError(w, e)
 		return
 	}
@@ -309,6 +327,16 @@ func (h *PatchingHandler) RetryRun(w http.ResponseWriter, r *http.Request) {
 	resp := triggerResponse(out, false)
 	resp["retry_of"] = id
 	JSON(w, http.StatusOK, resp)
+}
+
+const alreadyRetriedCode = "already_retried"
+
+func alreadyRetried(runID *string) *runRequestError {
+	body := map[string]interface{}{"error": "This run has already been retried", "code": alreadyRetriedCode}
+	if runID != nil {
+		body["patch_run_id"] = *runID
+	}
+	return &runRequestError{Status: http.StatusConflict, Body: body}
 }
 
 func retryTriggerBody(src *db.GetPatchRunByIDRow) (*triggerBody, *runRequestError) {

@@ -680,7 +680,12 @@ type CreateRunOpts struct {
 	// ApprovalRecheck runs in the insert's transaction while policy writes are held off, and refuses
 	// the run (normally with ErrApprovalRuleChanged) if the approval rule it was decided on has changed.
 	ApprovalRecheck func(ctx context.Context, q *db.Queries) error
+	// RetryOf is the failed run this run retries; the insert fails with ErrRunAlreadyRetried if it already has one.
+	RetryOf *string
 }
+
+// ErrRunAlreadyRetried means the run was already retried by another request.
+var ErrRunAlreadyRetried = errors.New("patch run already retried")
 
 // ErrApprovalRuleChanged means the host's approval rule changed while the run was being created or approved.
 var ErrApprovalRuleChanged = errors.New("host approval rule changed")
@@ -836,7 +841,7 @@ func (s *PatchRunsStore) CreateRun(ctx context.Context, id, hostID, jobID, patch
 		return "", err
 	}
 	d := s.db.DB(ctx)
-	if opts == nil || (len(opts.Items) == 0 && opts.PolicyClaim == nil && opts.ApprovalRecheck == nil) {
+	if opts == nil || (len(opts.Items) == 0 && opts.PolicyClaim == nil && opts.ApprovalRecheck == nil && opts.RetryOf == nil) {
 		if err := d.Queries.CreatePatchRun(ctx, params); err != nil {
 			return params.ID, mapActiveRunConflict(err)
 		}
@@ -863,6 +868,15 @@ func (s *PatchRunsStore) CreateRun(ctx context.Context, id, hostID, jobID, patch
 	}
 	if err := insertPatchRunItems(ctx, q, params.ID, hostID, opts.Items); err != nil {
 		return params.ID, err
+	}
+	if opts.RetryOf != nil {
+		n, err := q.ClaimPatchRunRetry(ctx, db.ClaimPatchRunRetryParams{ID: *opts.RetryOf, RetriedAsRunID: &params.ID})
+		if err != nil {
+			return params.ID, err
+		}
+		if n == 0 {
+			return params.ID, ErrRunAlreadyRetried
+		}
 	}
 	return params.ID, tx.Commit(ctx)
 }

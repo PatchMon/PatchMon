@@ -1773,6 +1773,7 @@ type triggerBody struct {
 	WindowsScope     *windowsScope `json:"windows_scope"`
 	MacOSScope       *macOSScope   `json:"macos_scope"`
 	RebootPolicy     string        `json:"reboot_policy"`
+	retryOf          *string
 }
 
 func (b *triggerBody) validate() *runRequestError {
@@ -1916,6 +1917,7 @@ func (h *PatchingHandler) createRun(ctx context.Context, host *models.Host, body
 	}
 	createOpts.RebootPolicy = body.RebootPolicy
 	createOpts.BatchID = batchID
+	createOpts.RetryOf = body.retryOf
 	if origin.fixed != nil {
 		createOpts.PolicyClaim = origin.fixed.claim
 		createOpts.DispatchDeadline = origin.fixed.deadline
@@ -2041,6 +2043,9 @@ func (h *PatchingHandler) createRun(ctx context.Context, host *models.Host, body
 	}
 	if errors.Is(err, store.ErrApprovalRuleChanged) {
 		return nil, &runRequestError{Status: http.StatusConflict, Body: map[string]interface{}{"error": approvalRuleChangedMessage, "code": approvalRuleChangedCode}}
+	}
+	if errors.Is(err, store.ErrRunAlreadyRetried) {
+		return nil, alreadyRetried(nil)
 	}
 	if err != nil {
 		h.log.Error("patching: create run error", "error", err)
@@ -2477,6 +2482,7 @@ func patchRunToResponse(r *db.GetPatchRunByIDRow) map[string]interface{} {
 		"reboot_required":       r.RebootRequired,
 		"reboot_policy":         r.RebootPolicy,
 		"batch_id":              r.BatchID,
+		"retried_as_run_id":     r.RetriedAsRunID,
 		"windows_scope":         windowsScopeResponse(r.WindowsIncludeUpdates, r.WindowsIncludeApps),
 		"macos_scope":           macOSScopeResponse(r.MacosScope),
 		"failure":               runFailure(r.Status, r.FailureCause, r.FailureEvidence, r.ErrorMessage, r.ShellOutput),

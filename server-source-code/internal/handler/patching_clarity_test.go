@@ -3,6 +3,7 @@ package handler
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/policy"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -220,8 +222,18 @@ func TestRetryRun(t *testing.T) {
 	if a := auditEvents(t, d, auditEventPatchRunRetried, newID); len(a) != 1 || a[0]["source_run_id"] != src {
 		t.Fatalf("retry audit: %v", a)
 	}
-	if code, out := retry(asBob, src); code != http.StatusConflict || out["error"] != activePatchRunMessage {
+	if got := asBob.getRun(f.h, src)["retried_as_run_id"]; got != newID {
+		t.Fatalf("source run retried_as_run_id = %v, want %s", got, newID)
+	}
+	if code, out := retry(asBob, src); code != http.StatusConflict || out["code"] != "already_retried" || out["patch_run_id"] != newID {
+		t.Fatalf("retrying a run twice: %d %v", code, out)
+	}
+	other := clarityRun(t, d, host, "patch_all", "failed", &alice, false, nil)
+	if code, out := retry(asBob, other); code != http.StatusConflict || out["error"] != activePatchRunMessage {
 		t.Fatalf("retry while the host has an active run: %d %v", code, out)
+	}
+	if got := asBob.getRun(f.h, other)["retried_as_run_id"]; got != nil {
+		t.Fatalf("a refused retry left a claim: %v", got)
 	}
 
 	completed := clarityRun(t, d, insertBulkTestHost(t, d, "apt"), "patch_all", "completed", &alice, false, nil)
@@ -401,5 +413,105 @@ func TestPreflight(t *testing.T) {
 	}
 	if code, _ := admin.call(f.h.Preflight, http.MethodGet, "/patching/preflight?host_id="+uuid.NewString(), nil, ""); code != http.StatusNotFound {
 		t.Fatalf("unknown host: %d", code)
+	}
+}
+
+func TestRetryRunRace(t *testing.T) {
+	alice, bob := uuid.NewString(), uuid.NewString()
+	d := fourEyesDB(t, true, alice, bob)
+	f := newFourEyesFixture(t, d)
+	host := insertBulkTestHost(t, d, "apt")
+	src := clarityRun(t, d, host, "patch_all", "failed", &alice, false, nil)
+	asBob := clarityCaller{t: t, d: d, role: "superadmin", user: bob}
+	const n = 6
+	codes := make([]int, n)
+	outs := make([]map[string]any, n)
+	var wg sync.WaitGroup
+	for i := range n {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			codes[i], outs[i] = asBob.call(f.h.RetryRun, http.MethodPost, "/patching/runs/"+src+"/retry", map[string]string{"id": src}, "")
+		}()
+	}
+	wg.Wait()
+	var winner string
+	for i, c := range codes {
+		switch c {
+		case http.StatusOK:
+			if winner != "" {
+				t.Fatalf("two retries won: %v", codes)
+			}
+			winner, _ = outs[i]["patch_run_id"].(string)
+		case http.StatusConflict:
+			if outs[i]["code"] != "already_retried" {
+				t.Fatalf("loser: %v", outs[i])
+			}
+		default:
+			t.Fatalf("unexpected status %d: %v", c, outs[i])
+		}
+	}
+	if winner == "" {
+		t.Fatalf("no retry won: %v", codes)
+	}
+	for i, c := range codes {
+		if c == http.StatusConflict && outs[i]["patch_run_id"] != winner {
+			t.Fatalf("loser %v does not name the winning run %s", outs[i], winner)
+		}
+	}
+	var runs int
+	if err := d.RawQueryRow(context.Background(), `SELECT count(*) FROM patch_runs WHERE host_id = $1 AND id <> $2`, host, src).Scan(&runs); err != nil {
+		t.Fatal(err)
+	}
+	if runs != 1 {
+		t.Fatalf("%d runs created by %d parallel retries, want 1", runs, n)
+	}
+}
+
+func TestDeclineReasonIsCleaned(t *testing.T) {
+	alice, bob := uuid.NewString(), uuid.NewString()
+	d := fourEyesDB(t, false, alice, bob)
+	f := newFourEyesFixture(t, d)
+	asBob := clarityCaller{t: t, d: d, role: "superadmin", user: bob}
+	for _, tc := range []struct{ name, reason, want string }{
+		{"NUL", "a\u0000b", "ab"},
+		{"line breaks", "wait\r\nfor\n\tFriday", "wait for Friday"},
+		{"bidi and zero-width", "ok\u202e\u200bay", "okay"},
+		{"slack mention kept as text", "<!channel> look", "<!channel> look"},
+		{"slack link kept as text", "<https://evil.example|Re-login>", "<https://evil.example|Re-login>"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			run := clarityRun(t, d, insertBulkTestHost(t, d, "apt"), "patch_all", "pending_approval", &alice, false, nil)
+			body, _ := json.Marshal(map[string]string{"reason": tc.reason})
+			code, out := asBob.call(f.h.DeclineRun, http.MethodPost, "/patching/runs/"+run+"/decline", map[string]string{"id": run}, string(body))
+			if code != http.StatusOK {
+				t.Fatalf("decline: %d %v", code, out)
+			}
+			if got := asBob.getRun(f.h, run)["decline_reason"]; got != tc.want {
+				t.Fatalf("stored reason %q, want %q", got, tc.want)
+			}
+		})
+	}
+	run := clarityRun(t, d, insertBulkTestHost(t, d, "apt"), "patch_all", "pending_approval", &alice, false, nil)
+	if code, out := asBob.call(f.h.DeclineRun, http.MethodPost, "/patching/runs/"+run+"/decline", map[string]string{"id": run}, `{"reason":"\u0000\u200b\n"}`); code != http.StatusBadRequest || out["code"] != "reason_required" {
+		t.Fatalf("a reason that is only control characters: %d %v", code, out)
+	}
+}
+
+type failingPolicies struct{}
+
+func (failingPolicies) ForHost(context.Context, string) (*policy.Effective, error) {
+	return nil, errors.New("policy store down")
+}
+
+func TestRunApprovalViewWhenThePolicyLookupFails(t *testing.T) {
+	alice, bob := uuid.NewString(), uuid.NewString()
+	d := fourEyesDB(t, true, alice, bob)
+	f := newFourEyesFixture(t, d)
+	f.h.WithPolicies(failingPolicies{})
+	run := clarityRun(t, d, insertBulkTestHost(t, d, "apt"), "patch_all", "pending_approval", &alice, false, nil)
+	a, _ := clarityCaller{t: t, d: d, role: "superadmin", user: bob}.getRun(f.h, run)["approval"].(map[string]any)
+	if a == nil || a["can_approve"] != false || a["reason"] != "unknown" {
+		t.Fatalf("approval when the policy lookup fails: %v", a)
 	}
 }

@@ -130,6 +130,7 @@ type Querier interface {
 	CancelHostReboot(ctx context.Context, id string) (int64, error)
 	CancelRollout(ctx context.Context, arg CancelRolloutParams) (int64, error)
 	ClaimMCPPatchRequest(ctx context.Context, arg ClaimMCPPatchRequestParams) (ClaimMCPPatchRequestRow, error)
+	ClaimPatchRunRetry(ctx context.Context, arg ClaimPatchRunRetryParams) (int64, error)
 	ClaimPolicyFireHost(ctx context.Context, arg ClaimPolicyFireHostParams) (int64, error)
 	// Compare and swap: the claim only succeeds if the row is still what the sweep read.
 	ClaimPolicyHostTrigger(ctx context.Context, arg ClaimPolicyHostTriggerParams) (int64, error)
