@@ -176,7 +176,7 @@ const PackageDetail = () => {
 	const navigate = useNavigate();
 	const queryClient = useQueryClient();
 	const toast = useToast();
-	const { canManageHosts } = useAuth();
+	const { canManagePatching } = useAuth();
 	const [activeTab, setActiveTab] = useState("hosts");
 	const tabSegment = useGlassSegmented([activeTab]);
 	const [searchTerm, setSearchTerm] = useState("");
@@ -637,7 +637,7 @@ const PackageDetail = () => {
 								className="whitespace-nowrap"
 							/>
 							{/* Patch selected button */}
-							{canManageHosts() && selectedHostIds.size > 0 && (
+							{canManagePatching() && selectedHostIds.size > 0 && (
 								<button
 									type="button"
 									onClick={() => setShowMultiHostModal(true)}
@@ -686,7 +686,7 @@ const PackageDetail = () => {
 								<>
 									{/* Mobile Card Layout */}
 									<div className="md:hidden space-y-3 p-4">
-										{canManageHosts() && patchableOnPage.length > 0 && (
+										{canManagePatching() && patchableOnPage.length > 0 && (
 											<MobileSelectAll
 												checked={allOnPageSelected}
 												onToggle={toggleAllOnPage}
@@ -711,7 +711,7 @@ const PackageDetail = () => {
 											>
 												{/* Host Name */}
 												<div className="flex items-center gap-3">
-													{canManageHosts() && isHostPatchable(host) && (
+													{canManagePatching() && isHostPatchable(host) && (
 														<button
 															type="button"
 															onClick={(e) => {
@@ -788,10 +788,10 @@ const PackageDetail = () => {
 														</div>
 													</div>
 													<div className="flex flex-col gap-2 items-end">
-														{canManageHosts() && (
+														{canManagePatching() && (
 															<NotPatchableTag host={host} />
 														)}
-														{canManageHosts() && isHostPatchable(host) && (
+														{canManagePatching() && isHostPatchable(host) && (
 															<button
 																type="button"
 																onClick={(e) => {
@@ -838,7 +838,7 @@ const PackageDetail = () => {
 										<table className="min-w-full divide-y divide-secondary-200 dark:divide-secondary-600">
 											<thead className="bg-secondary-50 dark:bg-secondary-700">
 												<tr>
-													{canManageHosts() && (
+													{canManagePatching() && (
 														<th className="w-10 px-3 py-3 text-left">
 															<button
 																type="button"
@@ -886,7 +886,7 @@ const PackageDetail = () => {
 													<th className="px-6 py-3 text-left text-xs font-medium text-secondary-500 dark:text-white">
 														Reboot Required
 													</th>
-													{canManageHosts() && (
+													{canManagePatching() && (
 														<th className="px-6 py-3 text-left text-xs font-medium text-secondary-500 dark:text-white">
 															Actions
 														</th>
@@ -900,7 +900,7 @@ const PackageDetail = () => {
 														className="hover:bg-secondary-50 dark:hover:bg-secondary-700 cursor-pointer transition-colors"
 														onClick={() => handleHostClick(host.hostId)}
 													>
-														{canManageHosts() && (
+														{canManagePatching() && (
 															<td
 																className="w-10 px-3 py-4"
 																onClick={(e) => e.stopPropagation()}
@@ -990,7 +990,7 @@ const PackageDetail = () => {
 																</span>
 															)}
 														</td>
-														{canManageHosts() && (
+														{canManagePatching() && (
 															<td
 																className="px-6 py-4 whitespace-nowrap"
 																onClick={(e) => e.stopPropagation()}

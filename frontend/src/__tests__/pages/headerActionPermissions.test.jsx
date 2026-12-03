@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ToastProvider } from "../../contexts/ToastContext";
 import HostDetail from "../../pages/HostDetail";
 import Hosts from "../../pages/Hosts";
+import PackageDetail from "../../pages/PackageDetail";
 import Packages from "../../pages/Packages";
 import { DESKTOP_WIDTH, setViewport } from "../viewport";
 
@@ -81,6 +82,22 @@ vi.mock("../../utils/api", async (importOriginal) => {
 				totalInstalls: 0,
 			}),
 			getCategories: ok([]),
+			getById: ok({ id: "p1", name: "openssl", description: "", stats: {} }),
+			getHosts: ok({
+				hosts: [
+					{
+						hostId: "h1",
+						friendlyName: "alpha",
+						hostname: "alpha",
+						osType: "debian",
+						needsUpdate: true,
+						currentVersion: "1",
+						availableVersion: "2",
+					},
+				],
+				pagination: { total: 1, pages: 1, page: 1, limit: 25 },
+			}),
+			getActivity: ok({ data: [] }),
 		},
 		hostGroupsAPI: { list: ok([]) },
 		repositoryAPI: { getByHost: ok([]) },
@@ -203,5 +220,23 @@ describe("Packages page Patch all", () => {
 				name: "Patch all packages on this host",
 			}),
 		).toBeTruthy();
+	});
+});
+
+describe("Package page per-host Patch", () => {
+	const patchButtons = () => screen.queryAllByRole("button", { name: "Patch" });
+
+	it("is hidden from host managers without patching permission", async () => {
+		perms.current = new Set([...viewOnly, "can_manage_hosts"]);
+		renderAt("/packages/p1", <PackageDetail />, "/packages/:packageId");
+		await screen.findAllByText("alpha");
+		expect(patchButtons()).toHaveLength(0);
+	});
+
+	it("is shown to users who can manage patching", async () => {
+		perms.current = new Set([...viewOnly, "can_manage_patching"]);
+		renderAt("/packages/p1", <PackageDetail />, "/packages/:packageId");
+		await screen.findAllByText("alpha");
+		expect(patchButtons().length).toBeGreaterThan(0);
 	});
 });
