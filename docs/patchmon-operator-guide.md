@@ -4055,7 +4055,7 @@ The agent only honours the lock when `/Library/Managed Preferences/net.patchmon.
 
 **To lift the lock**, remove the PatchMon profile from the Mac through your MDM, or redeploy a profile downloaded with **Lock enrolment** unticked. The managed preferences go with the profile, and the commands above work again.
 
-**What the lock does not do.** It stops PatchMon's supported tools, not a determined administrator. Anyone with root on the Mac can still stop the LaunchDaemon with `launchctl` or delete the agent's files by hand. Treat the lock as protection against casual or accidental changes, and rely on the [re-enrolment alert](#macos-reenrolment-alert) and the **Host Agent Down** alert to tell you when a managed Mac drops off.
+**What the lock does not do.** It stops PatchMon's supported tools, not a determined administrator. Anyone with root on the Mac can still stop the LaunchDaemon with `launchctl` or delete the agent's files by hand. Treat the lock as protection against casual or accidental changes, and rely on the [re-enrolment alert](#macos-reenrolment-alert) and the **Host agent down** alert to tell you when a managed Mac drops off.
 
 #### Re-enrolment alert {#macos-reenrolment-alert}
 

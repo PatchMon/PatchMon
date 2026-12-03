@@ -13,9 +13,9 @@ import MobileSelectAll from "../ui/MobileSelectAll";
 import TableShell from "../ui/TableShell";
 import ColumnFilterMenu from "./ColumnFilterMenu";
 import {
-	CELL_DIVIDER,
 	COLUMN_SORT_KEYS,
 	COLUMN_TITLES,
+	cellDivider,
 	getColumnAlignment,
 	getStickyColumns,
 	HostMobileCard,
@@ -212,7 +212,7 @@ const HostsGroupSection = ({
 													: undefined
 											}
 											style={stickyCell.style}
-											className={`px-3 sm:px-4 py-2 ${alignment.text} text-xs font-medium text-secondary-500 dark:text-white whitespace-nowrap ${columnIndex > 0 ? CELL_DIVIDER : ""} ${stickyCell.className}`}
+											className={`px-3 sm:px-4 py-2 ${alignment.text} text-xs font-medium text-secondary-500 dark:text-white whitespace-nowrap ${cellDivider(columns, columnIndex)} ${stickyCell.className}`}
 										>
 											{filter ? (
 												<span

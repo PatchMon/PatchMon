@@ -82,6 +82,12 @@ export const COLUMN_TITLES = {
 export const CELL_DIVIDER =
 	"border-l border-secondary-200/60 dark:border-white/5";
 
+export const cellDivider = (columns, index) =>
+	index === 0 ||
+	(columns[index].id === "host" && columns[index - 1]?.id === "select")
+		? ""
+		: CELL_DIVIDER;
+
 export const SELECT_COLUMN_WIDTH = 48;
 
 const stickyCache = new WeakMap();
@@ -216,6 +222,7 @@ const renderHostCell = (column, host, p) => {
 				<InlineEdit
 					value={host.friendly_name}
 					onSave={(newName) => onRename(host.id, newName)}
+					disabled={!onRename}
 					placeholder="Enter friendly name..."
 					maxLength={100}
 					linkTo={`/hosts/${host.id}`}
@@ -262,6 +269,7 @@ const renderHostCell = (column, host, p) => {
 					key={`${host.id}-${groupIds.join(",")}`}
 					value={groupIds}
 					onSave={(newGroupIds) => onGroupsChange(host.id, newGroupIds)}
+					disabled={!onGroupsChange}
 					options={hostGroups || []}
 					placeholder="Select groups..."
 					className="w-full"
@@ -301,7 +309,8 @@ const renderHostCell = (column, host, p) => {
 					<InlineToggle
 						value={host.auto_update}
 						onSave={(autoUpdate) => onAutoUpdateToggle(host, autoUpdate)}
-						showLabel={false}
+						disabled={!onAutoUpdateToggle}
+						showLabel={!onAutoUpdateToggle}
 						ariaLabel={`Agent auto-update for ${host.friendly_name}`}
 					/>
 					{!globalAutoUpdate && host.auto_update && (
@@ -572,7 +581,7 @@ const HostTableRowImpl = (props) => {
 					<td
 						key={column.id}
 						style={stickyCell.style}
-						className={`px-3 sm:px-4 py-2 whitespace-nowrap ${getColumnAlignment(column.id).text} ${columnIndex > 0 ? CELL_DIVIDER : ""} ${stickyCell.className}`}
+						className={`px-3 sm:px-4 py-2 whitespace-nowrap ${getColumnAlignment(column.id).text} ${cellDivider(columns, columnIndex)} ${stickyCell.className}`}
 					>
 						{renderHostCell(column, host, props)}
 					</td>
@@ -614,52 +623,50 @@ const HostMobileCardImpl = ({
 						: ""
 			}`}
 		>
-			<div className="flex items-start justify-between gap-3">
-				<div className="flex items-center gap-2 flex-1 min-w-0">
-					{has("select") && (
-						<button
-							type="button"
-							onClick={() => onSelect(host.id)}
-							aria-label={`Select ${host.friendly_name}`}
-							aria-pressed={isSelected}
-							className="flex-shrink-0 min-w-[44px] min-h-[44px] flex items-center justify-center"
-						>
-							{isSelected ? (
-								<CheckSquare className="h-5 w-5 text-primary-600" />
-							) : (
-								<Square className="h-5 w-5 text-secondary-400" />
-							)}
-						</button>
-					)}
-					<div className="flex-1 min-w-0">
-						{has("host") && (
-							<Link
-								to={`/hosts/${host.id}`}
-								className="text-base font-semibold text-secondary-900 dark:text-white hover:text-primary-600 dark:hover:text-primary-400 block truncate"
-							>
-								{host.friendly_name || "Unnamed Host"}
-							</Link>
+			<div className="flex items-center gap-2 min-w-0">
+				{has("select") && (
+					<button
+						type="button"
+						onClick={() => onSelect(host.id)}
+						aria-label={`Select ${host.friendly_name}`}
+						aria-pressed={isSelected}
+						className="flex-shrink-0 min-w-[44px] min-h-[44px] flex items-center justify-center"
+					>
+						{isSelected ? (
+							<CheckSquare className="h-5 w-5 text-primary-600" />
+						) : (
+							<Square className="h-5 w-5 text-secondary-400" />
 						)}
-						{has("hostname") && host.hostname && (
-							<div className="text-sm text-secondary-500 dark:text-white font-mono truncate">
-								{host.hostname}
-							</div>
-						)}
-					</div>
-				</div>
-				{has("actions") && (
-					<div className="flex items-center gap-2 flex-shrink-0">
-						<RebootRowButton host={host} onRebootHost={onRebootHost} mobile />
+					</button>
+				)}
+				<div className="flex-1 min-w-0">
+					{has("host") && (
 						<Link
 							to={`/hosts/${host.id}`}
-							className="btn-primary text-sm px-3 py-2 min-h-[44px] flex items-center gap-1"
+							className="text-base font-semibold text-secondary-900 dark:text-white hover:text-primary-600 dark:hover:text-primary-400 block break-words"
 						>
-							View
-							<ExternalLink className="h-4 w-4" />
+							{host.friendly_name || "Unnamed Host"}
 						</Link>
-					</div>
-				)}
+					)}
+					{has("hostname") && host.hostname && (
+						<div className="text-sm text-secondary-500 dark:text-white font-mono break-all">
+							{host.hostname}
+						</div>
+					)}
+				</div>
 			</div>
+			{has("actions") && (
+				<div className="flex items-center justify-end gap-2">
+					<RebootRowButton host={host} onRebootHost={onRebootHost} mobile />
+					<Link
+						to={`/hosts/${host.id}`}
+						className="btn-primary text-sm px-3 py-2 min-h-[44px] flex items-center gap-1"
+					>
+						View
+						<ExternalLink className="h-4 w-4" />
+					</Link>
+				</div>
+			)}
 
 			<div className="flex items-center justify-between gap-2 flex-wrap">
 				{has("os") && (

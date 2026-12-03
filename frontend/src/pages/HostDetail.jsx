@@ -210,6 +210,7 @@ const HostDetail = () => {
 	const queryClient = useQueryClient();
 	const toast = useToast();
 	const {
+		canManageCompliance,
 		canManageHosts,
 		canManagePatching,
 		canManagePolicies,
@@ -217,6 +218,7 @@ const HostDetail = () => {
 		canUseRemoteAccess,
 		hasModule,
 	} = useAuth();
+	const mayManageHost = canManageHosts();
 	const [showCredentialsModal, setShowCredentialsModal] = useState(false);
 	const [showRebootModal, setShowRebootModal] = useState(false);
 
@@ -426,10 +428,15 @@ const HostDetail = () => {
 
 	// Auto-show credentials modal for new/pending hosts (skip if just arrived from Add Host wizard)
 	useEffect(() => {
-		if (host && host.status === "pending" && !location.state?.fromWizard) {
+		if (
+			host &&
+			host.status === "pending" &&
+			!location.state?.fromWizard &&
+			mayManageHost
+		) {
 			setShowCredentialsModal(true);
 		}
-	}, [host, location.state?.fromWizard]);
+	}, [host, location.state?.fromWizard, mayManageHost]);
 
 	// Sync notes state with host data
 	useEffect(() => {
@@ -1680,19 +1687,21 @@ const HostDetail = () => {
 								</button>
 							</Tooltip>
 						)}
-						<HeaderIconButton
-							icon={Download}
-							label={
-								wsStatus?.connected
-									? "Fetch report from agent"
-									: "Fetch report (agent not connected)"
-							}
-							onClick={() => fetchReportMutation.mutate()}
-							disabled={fetchReportMutation.isPending || !wsStatus?.connected}
-							spinning={fetchReportMutation.isPending}
-						/>
-						{rebootAction}
-						{isDesktop && credentialsAction}
+						{canManageHosts() && (
+							<HeaderIconButton
+								icon={Download}
+								label={
+									wsStatus?.connected
+										? "Fetch report from agent"
+										: "Fetch report (agent not connected)"
+								}
+								onClick={() => fetchReportMutation.mutate()}
+								disabled={fetchReportMutation.isPending || !wsStatus?.connected}
+								spinning={fetchReportMutation.isPending}
+							/>
+						)}
+						{canReboot && rebootAction}
+						{isDesktop && canManageHosts() && credentialsAction}
 						<HeaderIconButton
 							icon={RefreshCw}
 							label="Refresh host data"
@@ -1700,7 +1709,7 @@ const HostDetail = () => {
 							disabled={isRefreshing}
 							spinning={isRefreshing}
 						/>
-						{isDesktop && deleteAction}
+						{isDesktop && canManageHosts() && deleteAction}
 					</>
 				}
 			/>
@@ -1721,7 +1730,7 @@ const HostDetail = () => {
 					wsStatus={wsStatus}
 					hostDownThresholdSeconds={hostDownThresholdSeconds}
 					updateIntervalMinutes={updateIntervalMinutes}
-					onRebootClick={() => setShowRebootModal(true)}
+					onRebootClick={canReboot ? () => setShowRebootModal(true) : undefined}
 					rebootUnavailableNote={
 						rebootState.available ? undefined : rebootState.message
 					}
@@ -1744,7 +1753,7 @@ const HostDetail = () => {
 						{displayUptime}
 					</span>
 				)}
-				{!isDesktop && (
+				{!isDesktop && canManageHosts() && (
 					<div className="ml-auto flex items-center gap-2">
 						{credentialsAction}
 						{deleteAction}
@@ -1842,6 +1851,7 @@ const HostDetail = () => {
 										onSave={(newName) =>
 											updateFriendlyNameMutation.mutate(newName)
 										}
+										disabled={!canManageHosts()}
 										placeholder="Enter friendly name..."
 										maxLength={100}
 										validate={(value) => {
@@ -1899,6 +1909,7 @@ const HostDetail = () => {
 												}
 												options={hostGroups || []}
 												placeholder="Select groups..."
+												disabled={!canManageHosts()}
 												className="w-full"
 											/>
 										);
@@ -1963,6 +1974,7 @@ const HostDetail = () => {
 											size="sm"
 											checked={Boolean(host.auto_update)}
 											onChange={() => handleAutoUpdateToggle()}
+											disabled={!canManageHosts()}
 											loading={toggleAutoUpdateMutation.isPending}
 											ariaLabel="Agent auto-update"
 										/>
@@ -1978,45 +1990,50 @@ const HostDetail = () => {
 									</div>
 								</div>
 
-								<div>
-									<p className="text-xs text-secondary-500 dark:text-white mb-1.5">
-										Force Agent Version Upgrade
-									</p>
-									<button
-										type="button"
-										onClick={() => forceAgentUpdateMutation.mutate()}
-										disabled={
-											forceAgentUpdateMutation.isPending || !wsStatus?.connected
-										}
-										title={
-											!wsStatus?.connected
-												? "Agent is not connected"
-												: "Force agent to update now"
-										}
-										className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-primary-600 dark:text-primary-400 bg-primary-50 dark:bg-primary-900/20 border border-primary-200 dark:border-primary-800 rounded-md hover:bg-primary-100 dark:hover:bg-primary-900/40 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-									>
-										<RefreshCw
-											className={`h-3 w-3 ${
-												forceAgentUpdateMutation.isPending ? "animate-spin" : ""
-											}`}
-										/>
-										{forceAgentUpdateMutation.isPending
-											? "Updating..."
-											: wsStatus?.connected
-												? "Update Now"
-												: "Offline"}
-									</button>
-									{updateMessage.text && (
-										<p className="text-xs mt-1.5 text-secondary-600 dark:text-white">
-											{updateMessage.text}
-											{updateMessage.jobId && (
-												<span className="ml-1 font-mono text-secondary-500">
-													(Job #{updateMessage.jobId})
-												</span>
-											)}
+								{canManageHosts() && (
+									<div>
+										<p className="text-xs text-secondary-500 dark:text-white mb-1.5">
+											Force Agent Version Upgrade
 										</p>
-									)}
-								</div>
+										<button
+											type="button"
+											onClick={() => forceAgentUpdateMutation.mutate()}
+											disabled={
+												forceAgentUpdateMutation.isPending ||
+												!wsStatus?.connected
+											}
+											title={
+												!wsStatus?.connected
+													? "Agent is not connected"
+													: "Force agent to update now"
+											}
+											className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-primary-600 dark:text-primary-400 bg-primary-50 dark:bg-primary-900/20 border border-primary-200 dark:border-primary-800 rounded-md hover:bg-primary-100 dark:hover:bg-primary-900/40 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+										>
+											<RefreshCw
+												className={`h-3 w-3 ${
+													forceAgentUpdateMutation.isPending
+														? "animate-spin"
+														: ""
+												}`}
+											/>
+											{forceAgentUpdateMutation.isPending
+												? "Updating..."
+												: wsStatus?.connected
+													? "Update Now"
+													: "Offline"}
+										</button>
+										{updateMessage.text && (
+											<p className="text-xs mt-1.5 text-secondary-600 dark:text-white">
+												{updateMessage.text}
+												{updateMessage.jobId && (
+													<span className="ml-1 font-mono text-secondary-500">
+														(Job #{updateMessage.jobId})
+													</span>
+												)}
+											</p>
+										)}
+									</div>
+								)}
 							</div>
 						</div>
 					</div>
@@ -2510,6 +2527,7 @@ const HostDetail = () => {
 								<textarea
 									value={notes}
 									onChange={(e) => setNotes(e.target.value)}
+									readOnly={!canManageHosts()}
 									placeholder="Add notes about this host..."
 									className="w-full h-32 p-3 border border-secondary-200 dark:border-secondary-600 rounded-lg bg-white dark:bg-secondary-800 text-secondary-900 dark:text-white placeholder-secondary-500 dark:placeholder-secondary-400 focus:ring-2 focus:ring-primary-500 focus:border-primary-500 resize-none"
 									maxLength={1000}
@@ -2518,19 +2536,23 @@ const HostDetail = () => {
 									<p className="text-xs text-secondary-500 dark:text-white">
 										{notes.length}/1000
 									</p>
-									<button
-										type="button"
-										onClick={() => {
-											updateNotesMutation.mutate({
-												hostId: host.id,
-												notes: notes,
-											});
-										}}
-										disabled={updateNotesMutation.isPending}
-										className="btn-primary px-3 py-1.5 text-xs disabled:opacity-50 disabled:cursor-not-allowed"
-									>
-										{updateNotesMutation.isPending ? "Saving..." : "Save Notes"}
-									</button>
+									{canManageHosts() && (
+										<button
+											type="button"
+											onClick={() => {
+												updateNotesMutation.mutate({
+													hostId: host.id,
+													notes: notes,
+												});
+											}}
+											disabled={updateNotesMutation.isPending}
+											className="btn-primary px-3 py-1.5 text-xs disabled:opacity-50 disabled:cursor-not-allowed"
+										>
+											{updateNotesMutation.isPending
+												? "Saving..."
+												: "Save Notes"}
+										</button>
+									)}
 								</div>
 							</div>
 						</div>
@@ -2614,59 +2636,61 @@ const HostDetail = () => {
 								</div>
 
 								{/* Action Buttons */}
-								<div className="flex flex-wrap gap-2">
-									<button
-										type="button"
-										onClick={() => {
-											if (host?.host_down_alerts_enabled !== null) {
-												toggleHostDownAlertsMutation.mutate(null);
-											}
-										}}
-										aria-pressed={host?.host_down_alerts_enabled === null}
-										disabled={toggleHostDownAlertsMutation.isPending}
-										className={`px-3 py-1.5 ${
-											host?.host_down_alerts_enabled === null
-												? "btn-primary cursor-default"
-												: "btn-outline"
-										} disabled:opacity-50 disabled:cursor-not-allowed`}
-									>
-										Inherit
-									</button>
-									<button
-										type="button"
-										onClick={() => {
-											if (host?.host_down_alerts_enabled !== true) {
-												toggleHostDownAlertsMutation.mutate(true);
-											}
-										}}
-										aria-pressed={host?.host_down_alerts_enabled === true}
-										disabled={toggleHostDownAlertsMutation.isPending}
-										className={`px-3 py-1.5 ${
-											host?.host_down_alerts_enabled === true
-												? "btn-success cursor-default"
-												: "btn-outline"
-										} disabled:opacity-50 disabled:cursor-not-allowed`}
-									>
-										Enable
-									</button>
-									<button
-										type="button"
-										onClick={() => {
-											if (host?.host_down_alerts_enabled !== false) {
-												toggleHostDownAlertsMutation.mutate(false);
-											}
-										}}
-										aria-pressed={host?.host_down_alerts_enabled === false}
-										disabled={toggleHostDownAlertsMutation.isPending}
-										className={`px-3 py-1.5 ${
-											host?.host_down_alerts_enabled === false
-												? "btn-danger cursor-default"
-												: "btn-outline"
-										} disabled:opacity-50 disabled:cursor-not-allowed`}
-									>
-										Disable
-									</button>
-								</div>
+								{canManageHosts() && (
+									<div className="flex flex-wrap gap-2">
+										<button
+											type="button"
+											onClick={() => {
+												if (host?.host_down_alerts_enabled !== null) {
+													toggleHostDownAlertsMutation.mutate(null);
+												}
+											}}
+											aria-pressed={host?.host_down_alerts_enabled === null}
+											disabled={toggleHostDownAlertsMutation.isPending}
+											className={`px-3 py-1.5 ${
+												host?.host_down_alerts_enabled === null
+													? "btn-primary cursor-default"
+													: "btn-outline"
+											} disabled:opacity-50 disabled:cursor-not-allowed`}
+										>
+											Inherit
+										</button>
+										<button
+											type="button"
+											onClick={() => {
+												if (host?.host_down_alerts_enabled !== true) {
+													toggleHostDownAlertsMutation.mutate(true);
+												}
+											}}
+											aria-pressed={host?.host_down_alerts_enabled === true}
+											disabled={toggleHostDownAlertsMutation.isPending}
+											className={`px-3 py-1.5 ${
+												host?.host_down_alerts_enabled === true
+													? "btn-success cursor-default"
+													: "btn-outline"
+											} disabled:opacity-50 disabled:cursor-not-allowed`}
+										>
+											Enable
+										</button>
+										<button
+											type="button"
+											onClick={() => {
+												if (host?.host_down_alerts_enabled !== false) {
+													toggleHostDownAlertsMutation.mutate(false);
+												}
+											}}
+											aria-pressed={host?.host_down_alerts_enabled === false}
+											disabled={toggleHostDownAlertsMutation.isPending}
+											className={`px-3 py-1.5 ${
+												host?.host_down_alerts_enabled === false
+													? "btn-danger cursor-default"
+													: "btn-outline"
+											} disabled:opacity-50 disabled:cursor-not-allowed`}
+										>
+											Disable
+										</button>
+									</div>
+								)}
 
 								{/* Success/Error Message */}
 								{updateMessage.text && (
@@ -2701,6 +2725,7 @@ const HostDetail = () => {
 											onSave={(newName) =>
 												updateFriendlyNameMutation.mutate(newName)
 											}
+											disabled={!canManageHosts()}
 											placeholder="Enter friendly name..."
 											maxLength={100}
 											validate={(value) => {
@@ -2734,7 +2759,7 @@ const HostDetail = () => {
 												}
 											}}
 											placeholder="No IP set (click to add)"
-											disabled={!!host?.primary_interface}
+											disabled={!canManageHosts() || !!host?.primary_interface}
 											validate={(value) => {
 												if (
 													value.trim() &&
@@ -2766,6 +2791,7 @@ const HostDetail = () => {
 													});
 												}
 											}}
+											disabled={!canManageHosts()}
 											placeholder="No hostname set (click to add)"
 											maxLength={255}
 											className="w-full text-sm font-mono"
@@ -2805,6 +2831,7 @@ const HostDetail = () => {
 													}
 													options={hostGroups || []}
 													placeholder="Select groups..."
+													disabled={!canManageHosts()}
 													className="w-full"
 												/>
 											);
@@ -2864,6 +2891,7 @@ const HostDetail = () => {
 												size="sm"
 												checked={Boolean(host.auto_update)}
 												onChange={() => handleAutoUpdateToggle()}
+												disabled={!canManageHosts()}
 												loading={toggleAutoUpdateMutation.isPending}
 												ariaLabel="Agent auto-update"
 											/>
@@ -2879,48 +2907,50 @@ const HostDetail = () => {
 										</div>
 									</div>
 
-									<div>
-										<p className="text-xs text-secondary-500 dark:text-white mb-1.5">
-											Force Agent Version Upgrade
-										</p>
-										<button
-											type="button"
-											onClick={() => forceAgentUpdateMutation.mutate()}
-											disabled={
-												forceAgentUpdateMutation.isPending ||
-												!wsStatus?.connected
-											}
-											title={
-												!wsStatus?.connected
-													? "Agent is not connected"
-													: "Force agent to update now"
-											}
-											className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-primary-600 dark:text-primary-400 bg-primary-50 dark:bg-primary-900/20 border border-primary-200 dark:border-primary-800 rounded-md hover:bg-primary-100 dark:hover:bg-primary-900/40 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-										>
-											<RefreshCw
-												className={`h-3 w-3 ${
-													forceAgentUpdateMutation.isPending
-														? "animate-spin"
-														: ""
-												}`}
-											/>
-											{forceAgentUpdateMutation.isPending
-												? "Updating..."
-												: wsStatus?.connected
-													? "Update Now"
-													: "Offline"}
-										</button>
-										{updateMessage.text && (
-											<p className="text-xs mt-1.5 text-secondary-600 dark:text-white">
-												{updateMessage.text}
-												{updateMessage.jobId && (
-													<span className="ml-1 font-mono text-secondary-500">
-														(Job #{updateMessage.jobId})
-													</span>
-												)}
+									{canManageHosts() && (
+										<div>
+											<p className="text-xs text-secondary-500 dark:text-white mb-1.5">
+												Force Agent Version Upgrade
 											</p>
-										)}
-									</div>
+											<button
+												type="button"
+												onClick={() => forceAgentUpdateMutation.mutate()}
+												disabled={
+													forceAgentUpdateMutation.isPending ||
+													!wsStatus?.connected
+												}
+												title={
+													!wsStatus?.connected
+														? "Agent is not connected"
+														: "Force agent to update now"
+												}
+												className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-primary-600 dark:text-primary-400 bg-primary-50 dark:bg-primary-900/20 border border-primary-200 dark:border-primary-800 rounded-md hover:bg-primary-100 dark:hover:bg-primary-900/40 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+											>
+												<RefreshCw
+													className={`h-3 w-3 ${
+														forceAgentUpdateMutation.isPending
+															? "animate-spin"
+															: ""
+													}`}
+												/>
+												{forceAgentUpdateMutation.isPending
+													? "Updating..."
+													: wsStatus?.connected
+														? "Update Now"
+														: "Offline"}
+											</button>
+											{updateMessage.text && (
+												<p className="text-xs mt-1.5 text-secondary-600 dark:text-white">
+													{updateMessage.text}
+													{updateMessage.jobId && (
+														<span className="ml-1 font-mono text-secondary-500">
+															(Job #{updateMessage.jobId})
+														</span>
+													)}
+												</p>
+											)}
+										</div>
+									)}
 								</div>
 							</div>
 						)}
@@ -3497,6 +3527,7 @@ const HostDetail = () => {
 									<textarea
 										value={notes}
 										onChange={(e) => setNotes(e.target.value)}
+										readOnly={!canManageHosts()}
 										placeholder="Add notes about this host... (e.g., purpose, special configurations, maintenance notes)"
 										className="w-full h-32 p-3 border border-secondary-200 dark:border-secondary-600 rounded-lg bg-white dark:bg-secondary-800 text-secondary-900 dark:text-white placeholder-secondary-500 dark:placeholder-secondary-400 focus:ring-2 focus:ring-primary-500 focus:border-primary-500 resize-none"
 										maxLength={1000}
@@ -3510,21 +3541,23 @@ const HostDetail = () => {
 											<span className="text-xs text-secondary-400 dark:text-white">
 												{notes.length}/1000
 											</span>
-											<button
-												type="button"
-												onClick={() => {
-													updateNotesMutation.mutate({
-														hostId: host.id,
-														notes: notes,
-													});
-												}}
-												disabled={updateNotesMutation.isPending}
-												className="btn-primary px-3 py-1.5 text-xs disabled:opacity-50 disabled:cursor-not-allowed"
-											>
-												{updateNotesMutation.isPending
-													? "Saving..."
-													: "Save Notes"}
-											</button>
+											{canManageHosts() && (
+												<button
+													type="button"
+													onClick={() => {
+														updateNotesMutation.mutate({
+															hostId: host.id,
+															notes: notes,
+														});
+													}}
+													disabled={updateNotesMutation.isPending}
+													className="btn-primary px-3 py-1.5 text-xs disabled:opacity-50 disabled:cursor-not-allowed"
+												>
+													{updateNotesMutation.isPending
+														? "Saving..."
+														: "Save Notes"}
+												</button>
+											)}
 										</div>
 									</div>
 								</div>
@@ -3653,17 +3686,19 @@ const HostDetail = () => {
 																{dockerRefreshMessage.text}
 															</span>
 														)}
-														<button
-															onClick={() => refreshDockerMutation.mutate()}
-															disabled={refreshDockerMutation.isPending}
-															className="flex items-center gap-1.5 px-2 py-1.5 text-xs font-medium text-primary-600 dark:text-primary-400 bg-primary-50 dark:bg-primary-900/20 hover:bg-primary-100 dark:hover:bg-primary-900/30 rounded border border-primary-200 dark:border-primary-800 transition-colors disabled:opacity-50"
-															title="Re-sync Docker data from agent"
-														>
-															<RefreshCw
-																className={`h-3.5 w-3.5 ${refreshDockerMutation.isPending ? "animate-spin" : ""}`}
-															/>
-															Re-sync
-														</button>
+														{canManageHosts() && (
+															<button
+																onClick={() => refreshDockerMutation.mutate()}
+																disabled={refreshDockerMutation.isPending}
+																className="flex items-center gap-1.5 px-2 py-1.5 text-xs font-medium text-primary-600 dark:text-primary-400 bg-primary-50 dark:bg-primary-900/20 hover:bg-primary-100 dark:hover:bg-primary-900/30 rounded border border-primary-200 dark:border-primary-800 transition-colors disabled:opacity-50"
+																title="Re-sync Docker data from agent"
+															>
+																<RefreshCw
+																	className={`h-3.5 w-3.5 ${refreshDockerMutation.isPending ? "animate-spin" : ""}`}
+																/>
+																Re-sync
+															</button>
+														)}
 														{canManageHosts() && (
 															<button
 																type="button"
@@ -4618,7 +4653,8 @@ const HostDetail = () => {
 												    any host with Docker permanently stuck: OpenSCAP missing plus
 												    Docker Bench ready resolves to "partial", and the only way to
 												    install OpenSCAP was hidden by that same status. */}
-												{complianceSetupStatus?.status?.status !== "ready" &&
+												{canManageCompliance() &&
+													complianceSetupStatus?.status?.status !== "ready" &&
 													wsStatus?.connected &&
 													(complianceInstallJob?.status !== "active" &&
 													complianceInstallJob?.status !== "waiting" ? (
@@ -4668,90 +4704,92 @@ const HostDetail = () => {
 													<ExternalLink className="h-4 w-4" />
 													View Full Details
 												</Link>
-												<div className="flex w-full sm:w-auto items-center gap-2 min-w-0">
-													<label
-														htmlFor="compliance-profile-select"
-														className="text-sm text-secondary-500 dark:text-white whitespace-nowrap shrink-0"
-													>
-														Profile:
-													</label>
-													<select
-														id="compliance-profile-select"
-														value={complianceProfileId}
-														onChange={(e) =>
-															setComplianceProfileId(e.target.value)
-														}
-														className="input py-1.5 text-sm min-w-0 w-full sm:w-auto sm:max-w-[20rem] truncate"
-														title={
-															selectedComplianceProfileName ||
-															"Select profile for next scan"
-														}
-													>
-														<option value="all">All Profiles</option>
-														{complianceProfiles.map((p) => (
-															<option
-																key={p.xccdf_id || p.id}
-																value={p.xccdf_id || p.id}
-															>
-																{p.name}
-																{p.type === "docker-bench"
-																	? " (Docker Bench)"
-																	: ""}
-															</option>
-														))}
-													</select>
-													<button
-														type="button"
-														onClick={() => {
-															const profiles = complianceProfiles;
-															const profile =
-																profiles.find(
-																	(p) =>
-																		(p.xccdf_id || p.id) ===
-																		complianceProfileId,
-																) ||
-																(complianceProfileId === "all"
-																	? null
-																	: profiles[0]);
-															triggerComplianceScanMutation.mutate({
-																profileType:
-																	complianceProfileId === "all"
-																		? "all"
-																		: (profile?.type ?? "openscap"),
-																profileId:
-																	complianceProfileId === "all"
+												{canManageCompliance() && (
+													<div className="flex w-full sm:w-auto items-center gap-2 min-w-0">
+														<label
+															htmlFor="compliance-profile-select"
+															className="text-sm text-secondary-500 dark:text-white whitespace-nowrap shrink-0"
+														>
+															Profile:
+														</label>
+														<select
+															id="compliance-profile-select"
+															value={complianceProfileId}
+															onChange={(e) =>
+																setComplianceProfileId(e.target.value)
+															}
+															className="input py-1.5 text-sm min-w-0 w-full sm:w-auto sm:max-w-[20rem] truncate"
+															title={
+																selectedComplianceProfileName ||
+																"Select profile for next scan"
+															}
+														>
+															<option value="all">All Profiles</option>
+															{complianceProfiles.map((p) => (
+																<option
+																	key={p.xccdf_id || p.id}
+																	value={p.xccdf_id || p.id}
+																>
+																	{p.name}
+																	{p.type === "docker-bench"
+																		? " (Docker Bench)"
+																		: ""}
+																</option>
+															))}
+														</select>
+														<button
+															type="button"
+															onClick={() => {
+																const profiles = complianceProfiles;
+																const profile =
+																	profiles.find(
+																		(p) =>
+																			(p.xccdf_id || p.id) ===
+																			complianceProfileId,
+																	) ||
+																	(complianceProfileId === "all"
 																		? null
-																		: complianceProfileId,
-															});
-														}}
-														disabled={
-															!effectiveHostId ||
-															triggerComplianceScanMutation.isPending ||
-															(complianceSetupStatus?.status?.status !==
-																"ready" &&
+																		: profiles[0]);
+																triggerComplianceScanMutation.mutate({
+																	profileType:
+																		complianceProfileId === "all"
+																			? "all"
+																			: (profile?.type ?? "openscap"),
+																	profileId:
+																		complianceProfileId === "all"
+																			? null
+																			: complianceProfileId,
+																});
+															}}
+															disabled={
+																!effectiveHostId ||
+																triggerComplianceScanMutation.isPending ||
+																(complianceSetupStatus?.status?.status !==
+																	"ready" &&
+																	complianceSetupStatus?.status?.status !==
+																		"partial")
+															}
+															className="btn-primary inline-flex items-center gap-2 text-sm whitespace-nowrap flex-shrink-0"
+															title={
 																complianceSetupStatus?.status?.status !==
-																	"partial")
-														}
-														className="btn-primary inline-flex items-center gap-2 text-sm whitespace-nowrap flex-shrink-0"
-														title={
-															complianceSetupStatus?.status?.status !==
-																"ready" &&
-															complianceSetupStatus?.status?.status !==
-																"partial"
-																? "Install scanner first"
+																	"ready" &&
+																complianceSetupStatus?.status?.status !==
+																	"partial"
+																	? "Install scanner first"
+																	: wsStatus?.connected
+																		? "Start compliance scan on this host"
+																		: "Queue scan to run when agent is back online (max 1 per host)"
+															}
+														>
+															<Play className="h-4 w-4" />
+															{triggerComplianceScanMutation.isPending
+																? "Starting…"
 																: wsStatus?.connected
-																	? "Start compliance scan on this host"
-																	: "Queue scan to run when agent is back online (max 1 per host)"
-														}
-													>
-														<Play className="h-4 w-4" />
-														{triggerComplianceScanMutation.isPending
-															? "Starting…"
-															: wsStatus?.connected
-																? "Run scan now"
-																: "Queue scan for when agent is online"}
-													</button>
-												</div>
+																	? "Run scan now"
+																	: "Queue scan for when agent is online"}
+														</button>
+													</div>
+												)}
 											</div>
 										</div>
 										{(() => {
@@ -5064,59 +5102,61 @@ const HostDetail = () => {
 									</div>
 
 									{/* Action Buttons */}
-									<div className="flex flex-wrap gap-2">
-										<button
-											type="button"
-											onClick={() => {
-												if (host?.host_down_alerts_enabled !== null) {
-													toggleHostDownAlertsMutation.mutate(null);
-												}
-											}}
-											aria-pressed={host?.host_down_alerts_enabled === null}
-											disabled={toggleHostDownAlertsMutation.isPending}
-											className={`px-3 py-1.5 ${
-												host?.host_down_alerts_enabled === null
-													? "btn-primary cursor-default"
-													: "btn-outline"
-											} disabled:opacity-50 disabled:cursor-not-allowed`}
-										>
-											Inherit
-										</button>
-										<button
-											type="button"
-											onClick={() => {
-												if (host?.host_down_alerts_enabled !== true) {
-													toggleHostDownAlertsMutation.mutate(true);
-												}
-											}}
-											aria-pressed={host?.host_down_alerts_enabled === true}
-											disabled={toggleHostDownAlertsMutation.isPending}
-											className={`px-3 py-1.5 ${
-												host?.host_down_alerts_enabled === true
-													? "btn-success cursor-default"
-													: "btn-outline"
-											} disabled:opacity-50 disabled:cursor-not-allowed`}
-										>
-											Enable
-										</button>
-										<button
-											type="button"
-											onClick={() => {
-												if (host?.host_down_alerts_enabled !== false) {
-													toggleHostDownAlertsMutation.mutate(false);
-												}
-											}}
-											aria-pressed={host?.host_down_alerts_enabled === false}
-											disabled={toggleHostDownAlertsMutation.isPending}
-											className={`px-3 py-1.5 ${
-												host?.host_down_alerts_enabled === false
-													? "btn-danger cursor-default"
-													: "btn-outline"
-											} disabled:opacity-50 disabled:cursor-not-allowed`}
-										>
-											Disable
-										</button>
-									</div>
+									{canManageHosts() && (
+										<div className="flex flex-wrap gap-2">
+											<button
+												type="button"
+												onClick={() => {
+													if (host?.host_down_alerts_enabled !== null) {
+														toggleHostDownAlertsMutation.mutate(null);
+													}
+												}}
+												aria-pressed={host?.host_down_alerts_enabled === null}
+												disabled={toggleHostDownAlertsMutation.isPending}
+												className={`px-3 py-1.5 ${
+													host?.host_down_alerts_enabled === null
+														? "btn-primary cursor-default"
+														: "btn-outline"
+												} disabled:opacity-50 disabled:cursor-not-allowed`}
+											>
+												Inherit
+											</button>
+											<button
+												type="button"
+												onClick={() => {
+													if (host?.host_down_alerts_enabled !== true) {
+														toggleHostDownAlertsMutation.mutate(true);
+													}
+												}}
+												aria-pressed={host?.host_down_alerts_enabled === true}
+												disabled={toggleHostDownAlertsMutation.isPending}
+												className={`px-3 py-1.5 ${
+													host?.host_down_alerts_enabled === true
+														? "btn-success cursor-default"
+														: "btn-outline"
+												} disabled:opacity-50 disabled:cursor-not-allowed`}
+											>
+												Enable
+											</button>
+											<button
+												type="button"
+												onClick={() => {
+													if (host?.host_down_alerts_enabled !== false) {
+														toggleHostDownAlertsMutation.mutate(false);
+													}
+												}}
+												aria-pressed={host?.host_down_alerts_enabled === false}
+												disabled={toggleHostDownAlertsMutation.isPending}
+												className={`px-3 py-1.5 ${
+													host?.host_down_alerts_enabled === false
+														? "btn-danger cursor-default"
+														: "btn-outline"
+												} disabled:opacity-50 disabled:cursor-not-allowed`}
+											>
+												Disable
+											</button>
+										</div>
+									)}
 
 									{/* Success/Error Message */}
 									{updateMessage.text && (
