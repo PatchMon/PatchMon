@@ -174,6 +174,12 @@ type ComplianceProfile struct {
 	UpdatedAt   pgtype.Timestamp `json:"updated_at"`
 }
 
+type ComplianceQueuedScan struct {
+	HostID      string           `json:"host_id"`
+	ProfileType string           `json:"profile_type"`
+	QueuedAt    pgtype.Timestamp `json:"queued_at"`
+}
+
 type ComplianceResult struct {
 	ID          string           `json:"id"`
 	ScanID      string           `json:"scan_id"`

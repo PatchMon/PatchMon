@@ -807,6 +807,13 @@ CREATE INDEX IF NOT EXISTS idx_compliance_scans_stalled
 ON compliance_scans (started_at)
 WHERE status = 'running' OR (completed_at IS NULL AND status != 'failed');
 
+-- compliance_queued_scans: run_scan tasks queued for a host and not yet started
+CREATE TABLE IF NOT EXISTS compliance_queued_scans (
+    host_id TEXT PRIMARY KEY REFERENCES hosts(id) ON DELETE CASCADE,
+    profile_type TEXT NOT NULL,
+    queued_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
 -- compliance_rules
 CREATE TABLE IF NOT EXISTS compliance_rules (
     id TEXT PRIMARY KEY DEFAULT gen_random_uuid()::TEXT,

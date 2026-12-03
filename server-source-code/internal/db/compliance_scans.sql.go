@@ -142,6 +142,29 @@ func (q *Queries) CreateComplianceScan(ctx context.Context, arg CreateCompliance
 	return i, err
 }
 
+const deleteComplianceQueuedScan = `-- name: DeleteComplianceQueuedScan :exec
+DELETE FROM compliance_queued_scans WHERE host_id = $1
+`
+
+func (q *Queries) DeleteComplianceQueuedScan(ctx context.Context, hostID string) error {
+	_, err := q.db.Exec(ctx, deleteComplianceQueuedScan, hostID)
+	return err
+}
+
+const deleteComplianceQueuedScanIfUnchanged = `-- name: DeleteComplianceQueuedScanIfUnchanged :exec
+DELETE FROM compliance_queued_scans WHERE host_id = $1 AND queued_at = $2
+`
+
+type DeleteComplianceQueuedScanIfUnchangedParams struct {
+	HostID   string           `json:"host_id"`
+	QueuedAt pgtype.Timestamp `json:"queued_at"`
+}
+
+func (q *Queries) DeleteComplianceQueuedScanIfUnchanged(ctx context.Context, arg DeleteComplianceQueuedScanIfUnchangedParams) error {
+	_, err := q.db.Exec(ctx, deleteComplianceQueuedScanIfUnchanged, arg.HostID, arg.QueuedAt)
+	return err
+}
+
 const deletePreviousFinishedScansByHostAndProfile = `-- name: DeletePreviousFinishedScansByHostAndProfile :exec
 DELETE FROM compliance_scans
 WHERE host_id = $1 AND profile_id = $2 AND status IN ('completed', 'failed')
@@ -687,6 +710,23 @@ func (q *Queries) GetRemediationProfileNameByHost(ctx context.Context, arg GetRe
 	return name, err
 }
 
+const insertComplianceQueuedScanIfAbsent = `-- name: InsertComplianceQueuedScanIfAbsent :exec
+INSERT INTO compliance_queued_scans (host_id, profile_type, queued_at)
+VALUES ($1, $2, $3)
+ON CONFLICT (host_id) DO NOTHING
+`
+
+type InsertComplianceQueuedScanIfAbsentParams struct {
+	HostID      string           `json:"host_id"`
+	ProfileType string           `json:"profile_type"`
+	QueuedAt    pgtype.Timestamp `json:"queued_at"`
+}
+
+func (q *Queries) InsertComplianceQueuedScanIfAbsent(ctx context.Context, arg InsertComplianceQueuedScanIfAbsentParams) error {
+	_, err := q.db.Exec(ctx, insertComplianceQueuedScanIfAbsent, arg.HostID, arg.ProfileType, arg.QueuedAt)
+	return err
+}
+
 const listActiveComplianceScans = `-- name: ListActiveComplianceScans :many
 SELECT cs.id, cs.host_id, cs.profile_id, cs.started_at, cs.status,
        h.hostname, h.friendly_name, h.api_id,
@@ -731,6 +771,49 @@ func (q *Queries) ListActiveComplianceScans(ctx context.Context) ([]ListActiveCo
 			&i.ApiID,
 			&i.ProfileName,
 			&i.ProfileType,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listComplianceQueuedScans = `-- name: ListComplianceQueuedScans :many
+SELECT q.host_id, q.profile_type, q.queued_at, h.hostname, h.friendly_name, h.api_id
+FROM compliance_queued_scans q
+JOIN hosts h ON h.id = q.host_id
+ORDER BY q.queued_at DESC
+`
+
+type ListComplianceQueuedScansRow struct {
+	HostID       string           `json:"host_id"`
+	ProfileType  string           `json:"profile_type"`
+	QueuedAt     pgtype.Timestamp `json:"queued_at"`
+	Hostname     *string          `json:"hostname"`
+	FriendlyName string           `json:"friendly_name"`
+	ApiID        string           `json:"api_id"`
+}
+
+func (q *Queries) ListComplianceQueuedScans(ctx context.Context) ([]ListComplianceQueuedScansRow, error) {
+	rows, err := q.db.Query(ctx, listComplianceQueuedScans)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListComplianceQueuedScansRow
+	for rows.Next() {
+		var i ListComplianceQueuedScansRow
+		if err := rows.Scan(
+			&i.HostID,
+			&i.ProfileType,
+			&i.QueuedAt,
+			&i.Hostname,
+			&i.FriendlyName,
+			&i.ApiID,
 		); err != nil {
 			return nil, err
 		}
@@ -1022,4 +1105,24 @@ type UpdateStalledComplianceScansParams struct {
 func (q *Queries) UpdateStalledComplianceScans(ctx context.Context, arg UpdateStalledComplianceScansParams) error {
 	_, err := q.db.Exec(ctx, updateStalledComplianceScans, arg.StartedAt, arg.ErrorMessage)
 	return err
+}
+
+const upsertComplianceQueuedScan = `-- name: UpsertComplianceQueuedScan :one
+INSERT INTO compliance_queued_scans (host_id, profile_type, queued_at)
+VALUES ($1, $2, $3)
+ON CONFLICT (host_id) DO UPDATE SET profile_type = EXCLUDED.profile_type, queued_at = EXCLUDED.queued_at
+RETURNING queued_at
+`
+
+type UpsertComplianceQueuedScanParams struct {
+	HostID      string           `json:"host_id"`
+	ProfileType string           `json:"profile_type"`
+	QueuedAt    pgtype.Timestamp `json:"queued_at"`
+}
+
+func (q *Queries) UpsertComplianceQueuedScan(ctx context.Context, arg UpsertComplianceQueuedScanParams) (pgtype.Timestamp, error) {
+	row := q.db.QueryRow(ctx, upsertComplianceQueuedScan, arg.HostID, arg.ProfileType, arg.QueuedAt)
+	var queued_at pgtype.Timestamp
+	err := row.Scan(&queued_at)
+	return queued_at, err
 }

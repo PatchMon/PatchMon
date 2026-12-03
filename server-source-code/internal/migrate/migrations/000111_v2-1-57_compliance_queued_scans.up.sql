@@ -1,0 +1,5 @@
+CREATE TABLE IF NOT EXISTS compliance_queued_scans (
+    host_id TEXT PRIMARY KEY REFERENCES hosts(id) ON DELETE CASCADE,
+    profile_type TEXT NOT NULL,
+    queued_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
+);

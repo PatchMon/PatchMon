@@ -114,6 +114,9 @@ var multiContext atomic.Bool
 // EnableMultiContextChecks turns on the unprefixed-key warning in TenantKey.
 func EnableMultiContextChecks() { multiContext.Store(true) }
 
+// MultiContextEnabled reports whether this process serves more than one context.
+func MultiContextEnabled() bool { return multiContext.Load() }
+
 // TenantKey prefixes a Redis key with the context domain for multi-host isolation.
 // In single-context mode (no entry in context), returns the key unchanged.
 // Example: TenantKey(ctx, "ssh:ticket:abc") -> "t:ctx1.patchmon.cloud:ssh:ticket:abc"

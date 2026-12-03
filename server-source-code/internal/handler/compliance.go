@@ -28,6 +28,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"github.com/hibiken/asynq"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 // ComplianceHandler handles compliance endpoints.
@@ -680,15 +681,30 @@ func (h *ComplianceHandler) GetActiveScans(w http.ResponseWriter, r *http.Reques
 		})
 	}
 
-	if h.queueInspector != nil {
-		queued, _ := queue.ListRunScanTasks(r.Context(), h.queueInspector)
-		for _, q := range h.queuedScansHere(r.Context(), queued, hostIDsInDB) {
-			out = append(out, scanWithStatus{
-				ID: q.ID, HostID: q.HostID, HostName: q.HostName, ApiID: &q.ApiID,
-				ProfileName: &q.ProfileName, ProfileType: &q.ProfileType,
-				StartedAt: q.StartedAt.Format("2006-01-02T15:04:05Z07:00"), Status: "queued", Connected: q.Connected,
-			})
+	queued, err := h.complianceStore.ListQueuedScans(r.Context())
+	if err != nil {
+		slog.Warn("compliance active scans: could not load queued scans", "error", err)
+	}
+	for _, q := range queued {
+		if hostIDsInDB[q.HostID] || !h.queuedScanLive(r.Context(), q.HostID, q.QueuedAt) {
+			continue
 		}
+		hostName := q.FriendlyName
+		if hostName == "" && q.Hostname != nil {
+			hostName = *q.Hostname
+		}
+		if hostName == "" {
+			hostName = "Unknown"
+		}
+		apiID := q.ApiID
+		profileType := q.ProfileType
+		profileName := queue.RunScanProfileName(q.ProfileType)
+		out = append(out, scanWithStatus{
+			ID: queue.RunScanTaskID(q.HostID), HostID: q.HostID, HostName: hostName, ApiID: &apiID,
+			ProfileName: &profileName, ProfileType: &profileType,
+			StartedAt: q.QueuedAt.Time.Format("2006-01-02T15:04:05Z07:00"), Status: "queued",
+			Connected: agentConnectedHere(r.Context(), h.registry, q.ApiID),
+		})
 	}
 
 	JSON(w, http.StatusOK, map[string]interface{}{
@@ -697,50 +713,59 @@ func (h *ComplianceHandler) GetActiveScans(w http.ResponseWriter, r *http.Reques
 	})
 }
 
-type queuedScan struct {
-	queue.RunScanTaskInfo
-	HostName  string
-	Connected bool
+var errRunScanElsewhere = errors.New("run_scan task belongs to another deployment")
+
+// ownRunScanTask returns the host's run_scan task only when it was queued from this request's deployment.
+func (h *ComplianceHandler) ownRunScanTask(ctx context.Context, hostID string) (*asynq.TaskInfo, queue.RunScanPayload, error) {
+	info, p, err := queue.GetRunScanTask(h.queueInspector, hostID)
+	if err != nil {
+		return nil, p, err
+	}
+	if p.HostID != hostID || !payloadHostIsHere(ctx, p.Host) {
+		return nil, p, errRunScanElsewhere
+	}
+	return info, p, nil
 }
 
-// queuedScansHere keeps only tasks for hosts in this request's database: the compliance queue is shared.
-func (h *ComplianceHandler) queuedScansHere(ctx context.Context, tasks []queue.RunScanTaskInfo, skip map[string]bool) []queuedScan {
-	ids := make([]string, 0, len(tasks))
-	for _, t := range tasks {
-		if !skip[t.HostID] && isValidUUID(t.HostID) {
-			ids = append(ids, t.HostID)
+func payloadHostIsHere(ctx context.Context, payloadHost string) bool {
+	here := strings.TrimSpace(hostctx.TenantHostKey(ctx))
+	if here == "" && !hostctx.MultiContextEnabled() {
+		return true
+	}
+	return strings.EqualFold(strings.TrimSpace(payloadHost), here)
+}
+
+// queuedScanLive checks a recorded queued scan against its task and forgets the record once the task is gone.
+func (h *ComplianceHandler) queuedScanLive(ctx context.Context, hostID string, queuedAt pgtype.Timestamp) bool {
+	if h.queueInspector == nil {
+		return false
+	}
+	info, _, err := h.ownRunScanTask(ctx, hostID)
+	switch {
+	case err == nil && queue.RunScanLive(info):
+		return true
+	case err == nil, errors.Is(err, asynq.ErrTaskNotFound), errors.Is(err, errRunScanElsewhere), errors.Is(err, queue.ErrNotRunScanTask):
+		if cerr := h.complianceStore.ClearQueuedScanIfUnchanged(ctx, hostID, queuedAt); cerr != nil {
+			slog.Warn("compliance active scans: could not clear finished queued scan", "error", cerr, "host_id", hostID)
 		}
+		return false
+	default:
+		slog.Warn("compliance active scans: could not check queued scan", "error", err, "host_id", hostID)
+		return true
 	}
-	if len(ids) == 0 {
-		return nil
+}
+
+// recordQueuedScan notes a scan this request queued, or adopts a live one already in the queue for the host.
+func (h *ComplianceHandler) recordQueuedScan(ctx context.Context, hostID, profileType string, alreadyQueued bool) {
+	var err error
+	if !alreadyQueued {
+		err = h.complianceStore.RecordQueuedScan(ctx, hostID, profileType)
+	} else if info, p, terr := h.ownRunScanTask(ctx, hostID); terr == nil && queue.RunScanLive(info) {
+		err = h.complianceStore.RecordQueuedScanIfAbsent(ctx, hostID, p.ProfileType, queue.RunScanQueuedAt(info, p))
 	}
-	hosts, err := h.hostsStore.GetByIDs(ctx, ids)
 	if err != nil {
-		slog.Warn("compliance active scans: could not load queued scan hosts", "error", err)
-		return nil
+		slog.Warn("compliance: could not record queued scan", "error", err, "host_id", hostID)
 	}
-	byID := make(map[string]*models.Host, len(hosts))
-	for i := range hosts {
-		byID[hosts[i].ID] = &hosts[i]
-	}
-	out := make([]queuedScan, 0, len(ids))
-	seen := make(map[string]bool, len(ids))
-	for _, t := range tasks {
-		host := byID[t.HostID]
-		if host == nil || skip[t.HostID] || seen[t.HostID] || host.ApiID != t.ApiID {
-			continue
-		}
-		seen[t.HostID] = true
-		name := host.FriendlyName
-		if name == "" && host.Hostname != nil {
-			name = *host.Hostname
-		}
-		if name == "" {
-			name = "Unknown"
-		}
-		out = append(out, queuedScan{RunScanTaskInfo: t, HostName: name, Connected: agentConnectedHere(ctx, h.registry, host.ApiID)})
-	}
-	return out
 }
 
 // GetScanHistory returns paginated scan history.
@@ -1085,6 +1110,7 @@ func (h *ComplianceHandler) TriggerScan(w http.ResponseWriter, r *http.Request) 
 	}
 	info, err := h.enqueueScan(task, hostID)
 	if errors.Is(err, asynq.ErrTaskIDConflict) {
+		h.recordQueuedScan(r.Context(), hostID, profileType, true)
 		Error(w, http.StatusConflict, "A scan is already queued or running on this host")
 		return
 	}
@@ -1092,6 +1118,7 @@ func (h *ComplianceHandler) TriggerScan(w http.ResponseWriter, r *http.Request) 
 		Error(w, http.StatusInternalServerError, "Failed to enqueue scan")
 		return
 	}
+	h.recordQueuedScan(r.Context(), hostID, profileType, false)
 	JSON(w, http.StatusOK, scanTriggerResponse(info.ID, hostID, agentConnectedHere(r.Context(), h.registry, host.ApiID)))
 }
 
@@ -1167,9 +1194,13 @@ func (h *ComplianceHandler) TriggerBulkScan(w http.ResponseWriter, r *http.Reque
 			continue
 		}
 		if _, err := h.enqueueScan(task, hostID); err != nil {
+			if errors.Is(err, asynq.ErrTaskIDConflict) {
+				h.recordQueuedScan(r.Context(), hostID, "all", true)
+			}
 			skipped++
 			continue
 		}
+		h.recordQueuedScan(r.Context(), hostID, "all", false)
 		enqueued++
 	}
 	resp := map[string]interface{}{
@@ -1197,16 +1228,18 @@ func (h *ComplianceHandler) CancelScan(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusNotFound, "Host not found")
 		return
 	}
-	// Remove queued run_scan job so it won't run when agent connects
-	if h.queueInspector != nil {
-		_ = h.queueInspector.DeleteTask(queue.QueueCompliance, queue.RunScanTaskID(hostID))
+	if info, _, err := h.ownRunScanTask(r.Context(), hostID); err == nil {
+		_ = h.queueInspector.DeleteTask(queue.QueueCompliance, info.ID)
+	}
+	if err := h.complianceStore.ClearQueuedScan(r.Context(), hostID); err != nil {
+		slog.Warn("compliance cancel: could not clear queued scan", "error", err, "host_id", hostID)
 	}
 	// Set cancel flag so worker won't re-queue if it runs before DeleteTask propagates
 	if h.integrationStatus != nil {
 		_ = h.integrationStatus.SetComplianceScanCancel(r.Context(), hostID)
 	}
 	sendErr := agentregistry.ErrNotConnected
-	if h.registry.IsConnected(host.ApiID) {
+	if agentConnectedHere(r.Context(), h.registry, host.ApiID) {
 		sendErr = h.registry.SendJSON(host.ApiID, map[string]interface{}{"type": "compliance_scan_cancel"})
 	}
 	cancelled, err := h.complianceStore.CancelActiveScans(r.Context(), hostID)
