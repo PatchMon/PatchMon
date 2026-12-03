@@ -141,7 +141,7 @@ const Packages = () => {
 	const navigate = useNavigate();
 	const queryClient = useQueryClient();
 	const toast = useToast();
-	const { canManageHosts } = useAuth();
+	const { canManagePatching } = useAuth();
 	const [searchParams, setSearchParams] = useSearchParams();
 	const searchParam = searchParams.get("search");
 	const [searchTerm, setSearchTerm] = useState(() => searchParam || "");
@@ -1197,7 +1197,7 @@ const Packages = () => {
 				toolbar={packagesToolbar}
 				actions={
 					<>
-						{hostFilter && hostFilter !== "all" && canManageHosts() && (
+						{hostFilter && hostFilter !== "all" && canManagePatching() && (
 							<button
 								type="button"
 								onClick={() => setShowPatchConfirmModal(true)}
@@ -1764,7 +1764,7 @@ const Packages = () => {
 				onClear={() => setSelectedPackages([])}
 				label="Bulk package actions"
 			>
-				{canManageHosts() && isPacmanHostFilter && (
+				{canManagePatching() && isPacmanHostFilter && (
 					<Tooltip content={PACMAN_SELECTED_PATCH_UNSUPPORTED}>
 						<span
 							// biome-ignore lint/a11y/noNoninteractiveTabindex: a disabled button cannot take focus, so the wrapper carries the explanation
@@ -1784,7 +1784,7 @@ const Packages = () => {
 						</span>
 					</Tooltip>
 				)}
-				{canManageHosts() && !isPacmanHostFilter && (
+				{canManagePatching() && !isPacmanHostFilter && (
 					<button
 						type="button"
 						onClick={() => setShowPatchPackageMultiHostModal(true)}

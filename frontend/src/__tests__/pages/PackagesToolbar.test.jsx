@@ -14,6 +14,7 @@ vi.mock("../../contexts/AuthContext", () => ({
 		canViewHosts: () => true,
 		canViewPackages: () => true,
 		canManageHosts: () => true,
+		canManagePatching: () => true,
 		hasPermission: () => true,
 	}),
 }));

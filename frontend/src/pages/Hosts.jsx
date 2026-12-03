@@ -1968,14 +1968,16 @@ const Hosts = () => {
 				toolbar={hostsToolbar}
 				actions={
 					<>
-						<button
-							type="button"
-							onClick={() => setShowAddModal(true)}
-							className="btn-primary flex items-center gap-2 whitespace-nowrap"
-						>
-							<Plus className="h-4 w-4" />
-							Add Host
-						</button>
+						{canManageHosts() && (
+							<button
+								type="button"
+								onClick={() => setShowAddModal(true)}
+								className="btn-primary flex items-center gap-2 whitespace-nowrap"
+							>
+								<Plus className="h-4 w-4" />
+								Add Host
+							</button>
+						)}
 						<HeaderIconButton
 							icon={RefreshCw}
 							label="Refresh hosts data"

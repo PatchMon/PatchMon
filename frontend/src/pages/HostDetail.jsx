@@ -1632,7 +1632,7 @@ const HostDetail = () => {
 				}
 				actions={
 					<>
-						{canManageHosts() && (
+						{canManagePatching() && (
 							<EmphasisFrame>
 								<Tooltip content={patchAllTitle} side="bottom" variant="label">
 									<button
