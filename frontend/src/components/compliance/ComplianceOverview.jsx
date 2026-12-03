@@ -35,6 +35,7 @@ import {
 	PROFILE_TYPES,
 	profileTypeLabel,
 } from "../../utils/complianceProfiles";
+import { scanWaitsForHost } from "../../utils/complianceStatus";
 import PageHeader, { HeaderIconButton } from "../layout/PageHeader";
 import ComplianceStats from "./ComplianceStats";
 import {
@@ -306,10 +307,11 @@ const ComplianceOverview = () => {
 											"Scanning..."}
 									</span>
 									<span className="text-xs">
-										Started{" "}
+										{scanWaitsForHost(scan) ? "Queued" : "Started"}{" "}
 										{formatDistanceToNow(new Date(scan.startedAt), {
 											addSuffix: true,
 										})}
+										{scanWaitsForHost(scan) ? ", waiting for the host" : ""}
 									</span>
 								</div>
 							</Link>

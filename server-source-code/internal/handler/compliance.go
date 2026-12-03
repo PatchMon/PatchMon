@@ -1067,12 +1067,21 @@ func (h *ComplianceHandler) TriggerScan(w http.ResponseWriter, r *http.Request) 
 		Error(w, http.StatusInternalServerError, "Failed to enqueue scan")
 		return
 	}
-	JSON(w, http.StatusOK, map[string]interface{}{
-		"success": true,
-		"message": "Compliance scan triggered",
-		"jobId":   info.ID,
-		"hostId":  hostID,
-	})
+	JSON(w, http.StatusOK, scanTriggerResponse(info.ID, hostID, h.registry != nil && h.registry.IsConnected(host.ApiID)))
+}
+
+func scanTriggerResponse(jobID, hostID string, agentConnected bool) map[string]interface{} {
+	message := "Compliance scan triggered"
+	if !agentConnected {
+		message = "Scan queued. The host is offline; it will start when the agent reconnects."
+	}
+	return map[string]interface{}{
+		"success":        true,
+		"message":        message,
+		"jobId":          jobID,
+		"hostId":         hostID,
+		"agentConnected": agentConnected,
+	}
 }
 
 // TriggerBulkScan handles POST /compliance/trigger/bulk.

@@ -2175,6 +2175,8 @@ This is the simplest case: update every out-of-date package on one host.
 5. Click **Next** to advance to **Submit**.
 6. On **Submit**, read the per-host summary (host name, patch type, effective run time) and click **Queue & patch**.
 
+If any selected host is offline, the **Timing** and **Submit** steps say so before you submit, for example "3 of 4 hosts are offline: db-1, db-2, db-3. Their runs are queued and start when each host reconnects." With at least one host online, **Leave offline hosts out** removes the offline ones from this run. After you submit, the toast separates the hosts starting now, those scheduled by their policy, and those waiting for their host to reconnect, for example "Patch queued on 4 hosts: 1 starting now, 3 waiting for their hosts to reconnect." The connection state comes from `GET /patching/preview-run`, which returns `agent_connected` for the host.
+
 What happens next on the server:
 
 - A `patch_runs` row is inserted with `patch_type=patch_all`, `dry_run=false`, and the policy snapshot.
@@ -3748,6 +3750,8 @@ You can also pick a specific profile instead of running all scanners:
 1. Open **Security Compliance** → **Hosts** tab. You see a table of every compliance-enabled host.
 2. Click the green Play button in the **Run** column for the host you want to scan. This has exactly the same effect as **Run Scan** on Host Detail, with `profile_type=all`.
 3. Watch the row turn blue: the **Last activity** column shows an animated "OpenSCAP" / "Docker Bench" / "Scanning…" label while the scan is in progress.
+
+If the host's agent is offline, the scan is queued rather than started. The toast reads "Scan queued. *host* is offline; it will start when the agent reconnects.", and the row shows **Queued, host offline** until the agent reconnects and the scan begins. On the dashboard's **Scans in Progress** card the scan reads "Queued *time ago*, waiting for the host". The trigger response (`POST /api/v1/compliance/trigger/{hostId}`) carries `agentConnected`, `false` when the scan was only queued.
 
 The Play button turns into a red **StopCircle** button when the scan is active. Click it to cancel. See [Cancelling a Scan](#cancelling-a-scan) below.
 

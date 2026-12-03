@@ -29,6 +29,7 @@ vi.mock("../../utils/complianceApi", () => ({
 	complianceAPI: {
 		getDashboard: vi.fn(),
 		getActiveScans: vi.fn(),
+		triggerScan: vi.fn(),
 	},
 }));
 
@@ -364,6 +365,65 @@ describe("Compliance Dashboard", () => {
 				).toBeInTheDocument();
 				expect(screen.getByText("Hosts")).toBeInTheDocument();
 			});
+		});
+	});
+
+	describe("Run scan on an offline host", () => {
+		const offlineHostDashboard = {
+			...mockDashboardData,
+			hosts_with_latest_scan: [
+				{
+					host_id: "host-9",
+					friendly_name: "db-prod-01",
+					hostname: "db-prod-01.local",
+					compliance_enabled: true,
+					last_scan_date: null,
+				},
+			],
+		};
+
+		it("says the scan is queued and shows it waiting, not scanning", async () => {
+			complianceAPI.getDashboard.mockResolvedValue({
+				data: offlineHostDashboard,
+			});
+			complianceAPI.triggerScan.mockResolvedValue({
+				data: {
+					success: true,
+					agentConnected: false,
+					message:
+						"Scan queued. The host is offline; it will start when the agent reconnects.",
+				},
+			});
+			renderComponent();
+
+			fireEvent.click(await screen.findByTitle("Run compliance scan"));
+
+			expect(
+				await screen.findByText(
+					"Scan queued. db-prod-01 is offline; it will start when the agent reconnects.",
+				),
+			).toBeInTheDocument();
+			expect(screen.getByText("Queued, host offline")).toBeInTheDocument();
+			expect(screen.queryByText(/Scan started for/)).toBeNull();
+			expect(screen.queryByText("Starting...")).toBeNull();
+			expect(screen.getByTitle("Cancel queued scan")).toBeInTheDocument();
+		});
+
+		it("still reports a started scan when the agent is connected", async () => {
+			complianceAPI.getDashboard.mockResolvedValue({
+				data: offlineHostDashboard,
+			});
+			complianceAPI.triggerScan.mockResolvedValue({
+				data: { success: true, agentConnected: true },
+			});
+			renderComponent();
+
+			fireEvent.click(await screen.findByTitle("Run compliance scan"));
+
+			expect(
+				await screen.findByText("Scan started for db-prod-01"),
+			).toBeInTheDocument();
+			expect(screen.queryByText("Queued, host offline")).toBeNull();
 		});
 	});
 

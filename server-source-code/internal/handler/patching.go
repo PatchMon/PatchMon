@@ -860,7 +860,16 @@ func (h *PatchingHandler) PreviewRun(w http.ResponseWriter, r *http.Request) {
 		"policy_name":      policyName,
 		"policy_id":        policyID,
 		"patch_delay_type": patchDelayType,
+		"agent_connected":  agentConnectedState(h.registry, host.ApiID),
 	})
+}
+
+func agentConnectedState(reg *agentregistry.Registry, apiID string) *bool {
+	if reg == nil {
+		return nil
+	}
+	connected := reg.IsConnected(apiID)
+	return &connected
 }
 
 // ActiveRuns returns GET /patching/runs/active.
