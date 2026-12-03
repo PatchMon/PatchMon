@@ -1830,7 +1830,7 @@ func dispatchWSMessage(out chan<- wsMsg, m wsMsg) {
 }
 
 func wsLoop(out chan<- wsMsg) {
-	backoff := time.Second
+	backoff := wsBackoffBase
 	for {
 		// connectOnce resets backoff to 1s on a successful dial so a long-lived
 		// agent reconnects fast instead of waiting out the escalated backoff.
@@ -1838,9 +1838,9 @@ func wsLoop(out chan<- wsMsg) {
 		if err != nil {
 			logger.WithError(err).Warn("ws disconnected; retrying")
 		}
-		sleepFor := backoff
-		if !connected && backoff < 30*time.Second {
-			backoff *= 2
+		sleepFor := wsReconnectDelay(backoff)
+		if !connected {
+			backoff = nextWSBackoff(backoff)
 		}
 		time.Sleep(sleepFor)
 	}
