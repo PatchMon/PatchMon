@@ -8,6 +8,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/PatchMon/PatchMon/server-source-code/internal/authfail"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
@@ -72,7 +73,7 @@ func (s *storage) registration(ctx context.Context, id string) (Client, error) {
 		}
 	}
 	r, err := s.q(ctx).Client(ctx, id)
-	if errors.Is(err, pgx.ErrNoRows) {
+	if err != nil && !authfail.Outage(err) {
 		return Client{}, fosite.ErrNotFound
 	}
 	if err != nil {
@@ -84,7 +85,7 @@ func (s *storage) metadataClient(ctx context.Context, id string) (Client, error)
 	rec, err := s.q(ctx).ClientRecord(ctx, id)
 	cached := err == nil
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return Client{}, err
+		return Client{}, unavailableError{err}
 	}
 	if cached {
 		if !rec.Enabled {
@@ -167,7 +168,7 @@ func (s *storage) put(ctx context.Context, kind, signature string, r fosite.Requ
 }
 func (s *storage) get(ctx context.Context, kind, signature string) (fosite.Requester, error) {
 	b, active, err := s.q(ctx).Session(ctx, kind, signature, s.resource)
-	if errors.Is(err, pgx.ErrNoRows) {
+	if err != nil && !authfail.Outage(err) {
 		return nil, fosite.ErrNotFound
 	}
 	if err != nil {

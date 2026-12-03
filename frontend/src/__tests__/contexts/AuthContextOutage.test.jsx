@@ -1,5 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, waitFor as rtlWaitFor, screen } from "@testing-library/react";
+import axios from "axios";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AUTH_PHASES } from "../../constants/authPhases";
 import { AuthProvider, useAuth } from "../../contexts/AuthContext";
@@ -65,6 +66,41 @@ describe("session check during a server outage", () => {
 		expect(global.fetch).toHaveBeenCalledTimes(1);
 		expect(expired).not.toHaveBeenCalled();
 		window.removeEventListener("auth:session-expired", expired);
+	});
+});
+
+describe("session check with an expired access token during an outage", () => {
+	afterEach(() => {
+		localStorage.clear();
+		vi.restoreAllMocks();
+	});
+
+	it("reports the outage when the refresh answers 503", async () => {
+		localStorage.setItem("user", JSON.stringify(user));
+		vi.spyOn(axios, "post").mockRejectedValue({
+			response: {
+				status: 503,
+				data: { error: "Temporarily unavailable, try again shortly" },
+			},
+		});
+		global.fetch = vi.fn((url) =>
+			url === "/api/v1/auth/profile"
+				? json(401, { error: "Invalid token" })
+				: json(200, { hasAdminUsers: true }),
+		);
+		render(
+			<QueryClientProvider client={new QueryClient()}>
+				<AuthProvider>
+					<Probe />
+				</AuthProvider>
+			</QueryClientProvider>,
+		);
+		await waitFor(() =>
+			expect(screen.getByTestId("error")).toHaveTextContent(
+				"session_unavailable",
+			),
+		);
+		expect(localStorage.getItem("user")).not.toBeNull();
 	});
 });
 

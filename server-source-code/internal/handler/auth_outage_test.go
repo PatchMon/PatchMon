@@ -15,6 +15,7 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/redis/go-redis/v9"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/authfail"
@@ -71,10 +72,12 @@ func TestAgentCredentialLookupFailureIsUnavailable(t *testing.T) {
 			rt.serve(store.NewHostsStore(pgtest.Failing(errDBDown)), rec, agentRequest(http.MethodPost, "/"))
 			wantUnavailable(t, rec)
 
-			rec = httptest.NewRecorder()
-			rt.serve(store.NewHostsStore(pgtest.Failing(pgx.ErrNoRows)), rec, agentRequest(http.MethodPost, "/"))
-			if rec.Code != http.StatusUnauthorized {
-				t.Fatalf("unknown API ID: status = %d, want 401", rec.Code)
+			for _, notFound := range []error{pgx.ErrNoRows, &pgconn.PgError{Code: "22021"}} {
+				rec = httptest.NewRecorder()
+				rt.serve(store.NewHostsStore(pgtest.Failing(notFound)), rec, agentRequest(http.MethodPost, "/"))
+				if rec.Code != http.StatusUnauthorized {
+					t.Fatalf("unknown or malformed API ID (%v): status = %d, want 401", notFound, rec.Code)
+				}
 			}
 		})
 	}
