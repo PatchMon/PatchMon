@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ToastProvider } from "../../contexts/ToastContext";
 import Hosts from "../../pages/Hosts";
 import { userPreferencesAPI } from "../../utils/api";
-import { DESKTOP_WIDTH, setViewport } from "../viewport";
+import { DESKTOP_WIDTH, MOBILE_WIDTH, setViewport } from "../viewport";
 
 vi.setConfig({ testTimeout: 15000 });
 
@@ -289,12 +289,17 @@ describe("Hosts table presentation", () => {
 		expect(cells[0]).toHaveClass("text-center");
 	});
 
-	it("adds hairline dividers after the first column and a shell outline", async () => {
+	it("adds hairline dividers after the pinned select and Name pair and a shell outline", async () => {
 		const { container } = renderHosts();
 		await screen.findAllByText("alpha");
 		const ths = container.querySelectorAll("thead th");
 		expect(ths[0].className).not.toContain("border-l");
-		expect(ths[1].className).toContain("border-l");
+		expect(ths[1].className).not.toContain("border-l");
+		expect(ths[2].className).toContain("border-l");
+		const [first] = rows(container);
+		const cells = within(first).getAllByRole("cell");
+		expect(cells[1].className).not.toContain("border-l");
+		expect(cells[2].className).toContain("border-l");
 		expect(container.querySelector(".table-shell").className).toContain(
 			"border-secondary-200/70",
 		);
@@ -540,5 +545,20 @@ describe("Hosts table WebSocket column and links", () => {
 			expect(th.className).not.toContain("uppercase");
 			expect(th.className).not.toContain("tracking-wider");
 		}
+	});
+});
+
+describe("Hosts mobile cards", () => {
+	it("gives the host name its own line, with the actions below it", async () => {
+		setViewport(MOBILE_WIDTH);
+		renderHosts();
+		const name = (await screen.findAllByText("alpha")).find(
+			(el) => el.tagName === "A",
+		);
+		expect(name.className).not.toContain("truncate");
+		const view = screen.getAllByRole("link", { name: /View/ })[0];
+		const nameRow = name.closest(".flex.items-center.gap-2");
+		expect(nameRow.contains(view)).toBe(false);
+		expect(view.className).toContain("min-h-[44px]");
 	});
 });

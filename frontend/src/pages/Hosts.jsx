@@ -213,6 +213,8 @@ const Hosts = () => {
 	const [showBulkRebootModal, setShowBulkRebootModal] = useState(false);
 	const [rowRebootHost, setRowRebootHost] = useState(null);
 	const { canManageHosts, canManagePatching, canRebootHosts } = useAuth();
+	const canSelectHosts =
+		canManageHosts() || canManagePatching() || canRebootHosts();
 	const [showBulkApplyModal, setShowBulkApplyModal] = useState(false);
 	const [bulkFetchReportMessage, setBulkFetchReportMessage] = useState({
 		text: "",
@@ -947,6 +949,7 @@ const Hosts = () => {
 		if (!row) return;
 		if (event.shiftKey || event.altKey) return;
 		const toggleModifier = event.ctrlKey || event.metaKey;
+		if (!canSelectHosts) return;
 		if (!toggleModifier && selectedHosts.length === 0) return;
 		if (event.target.closest(ROW_INTERACTIVE_SELECTOR)) return;
 		if (event.target.closest("[data-row-ignore]")) return;
@@ -1401,9 +1404,9 @@ const Hosts = () => {
 	const columns = useMemo(
 		() =>
 			columnConfig
-				.filter((col) => col.visible)
+				.filter((col) => col.visible && (col.id !== "select" || canSelectHosts))
 				.sort((a, b) => a.order - b.order),
-		[columnConfig],
+		[columnConfig, canSelectHosts],
 	);
 
 	const facetParams = useMemo(() => {
@@ -1537,6 +1540,8 @@ const Hosts = () => {
 	const onRebootHost = useStableCallback((host) =>
 		setRowRebootHost(rebootHostRecord(host)),
 	);
+	const canEditHosts = canManageHosts();
+	const canReboot = canRebootHosts();
 	const rowCtx = useMemo(
 		() => ({
 			globalAutoUpdate,
@@ -1544,11 +1549,11 @@ const Hosts = () => {
 			hostDownThresholdSeconds,
 			updateIntervalMinutes,
 			onSelect: handleSelectHost,
-			onRename,
-			onGroupsChange,
-			onAutoUpdateToggle,
+			onRename: canEditHosts ? onRename : null,
+			onGroupsChange: canEditHosts ? onGroupsChange : null,
+			onAutoUpdateToggle: canEditHosts ? onAutoUpdateToggle : null,
 			onNavigate,
-			onRebootHost,
+			onRebootHost: canReboot ? onRebootHost : null,
 		}),
 		[
 			globalAutoUpdate,
@@ -1561,6 +1566,8 @@ const Hosts = () => {
 			onAutoUpdateToggle,
 			onNavigate,
 			onRebootHost,
+			canEditHosts,
+			canReboot,
 		],
 	);
 	const scrollerRef = useRef(null);
@@ -2283,35 +2290,39 @@ const Hosts = () => {
 
 			{/* Modals */}
 			<BulkActionBar
-				open={selectedHosts.length > 0}
+				open={canSelectHosts && selectedHosts.length > 0}
 				summary={`${selectedHosts.length} ${selectedHosts.length === 1 ? "host" : "hosts"} selected`}
 				onClear={() => setSelectedHosts([])}
 				label="Bulk host actions"
 				spacer={false}
 			>
-				<button
-					type="button"
-					onClick={handleBulkFetchReport}
-					disabled={bulkFetchReportMutation.isPending}
-					aria-label="Fetch Reports (selected hosts)"
-					className="btn-outline flex items-center gap-1.5 px-3 min-h-[44px] sm:min-h-[36px] text-sm"
-				>
-					<Download
-						className={`h-4 w-4 flex-shrink-0 ${
-							bulkFetchReportMutation.isPending ? "animate-spin" : ""
-						}`}
-					/>
-					<span className="hidden sm:inline">Fetch Reports</span>
-				</button>
-				<button
-					type="button"
-					onClick={() => setShowBulkAssignModal(true)}
-					aria-label="Assign to Group (selected hosts)"
-					className="btn-outline flex items-center gap-1.5 px-3 min-h-[44px] sm:min-h-[36px] text-sm"
-				>
-					<FolderPlus className="h-4 w-4 flex-shrink-0" />
-					<span className="hidden sm:inline">Assign to Group</span>
-				</button>
+				{canManageHosts() && (
+					<>
+						<button
+							type="button"
+							onClick={handleBulkFetchReport}
+							disabled={bulkFetchReportMutation.isPending}
+							aria-label="Fetch Reports (selected hosts)"
+							className="btn-outline flex items-center gap-1.5 px-3 min-h-[44px] sm:min-h-[36px] text-sm"
+						>
+							<Download
+								className={`h-4 w-4 flex-shrink-0 ${
+									bulkFetchReportMutation.isPending ? "animate-spin" : ""
+								}`}
+							/>
+							<span className="hidden sm:inline">Fetch Reports</span>
+						</button>
+						<button
+							type="button"
+							onClick={() => setShowBulkAssignModal(true)}
+							aria-label="Assign to Group (selected hosts)"
+							className="btn-outline flex items-center gap-1.5 px-3 min-h-[44px] sm:min-h-[36px] text-sm"
+						>
+							<FolderPlus className="h-4 w-4 flex-shrink-0" />
+							<span className="hidden sm:inline">Assign to Group</span>
+						</button>
+					</>
+				)}
 				{canManagePatching() && (
 					<button
 						type="button"
@@ -2334,24 +2345,28 @@ const Hosts = () => {
 						<span className="hidden sm:inline">Apply pending changes</span>
 					</button>
 				)}
-				<button
-					type="button"
-					onClick={() => setShowBulkRebootModal(true)}
-					aria-label="Reboot selected hosts"
-					className={`btn-outline flex items-center gap-1.5 px-3 min-h-[44px] sm:min-h-[36px] text-sm ${canRebootHosts() ? "" : "opacity-50"}`}
-				>
-					<RotateCcw className="h-4 w-4 flex-shrink-0" />
-					<span className="hidden sm:inline">Reboot selected</span>
-				</button>
-				<button
-					type="button"
-					onClick={() => setShowBulkDeleteModal(true)}
-					aria-label="Delete (selected hosts)"
-					className="btn-danger flex items-center gap-1.5 px-3 min-h-[44px] sm:min-h-[36px] text-sm"
-				>
-					<Trash2 className="h-4 w-4 flex-shrink-0" />
-					<span className="hidden sm:inline">Delete</span>
-				</button>
+				{canRebootHosts() && (
+					<button
+						type="button"
+						onClick={() => setShowBulkRebootModal(true)}
+						aria-label="Reboot selected hosts"
+						className="btn-outline flex items-center gap-1.5 px-3 min-h-[44px] sm:min-h-[36px] text-sm"
+					>
+						<RotateCcw className="h-4 w-4 flex-shrink-0" />
+						<span className="hidden sm:inline">Reboot selected</span>
+					</button>
+				)}
+				{canManageHosts() && (
+					<button
+						type="button"
+						onClick={() => setShowBulkDeleteModal(true)}
+						aria-label="Delete (selected hosts)"
+						className="btn-danger flex items-center gap-1.5 px-3 min-h-[44px] sm:min-h-[36px] text-sm"
+					>
+						<Trash2 className="h-4 w-4 flex-shrink-0" />
+						<span className="hidden sm:inline">Delete</span>
+					</button>
+				)}
 			</BulkActionBar>
 
 			<AddHostWizard

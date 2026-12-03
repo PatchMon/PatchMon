@@ -300,18 +300,18 @@ html[data-ui-style="glass"] .table-shell.table-shell > table > thead {
 	background-color: var(--card-bg, #1e293b);
 }
 
-thead .sticky-col {
-	--sticky-col-tint: theme("colors.secondary.50");
-}
-
-.dark thead .sticky-col {
-	--sticky-col-tint: transparent;
-	background-color: theme("colors.secondary.700");
-}
-
 [data-ui-style="glass"] .sticky-col.sticky-col {
 	--sticky-col-tint: transparent;
 	background-color: var(--glass-surface-solid);
+}
+
+thead > tr:has(> .sticky-col) {
+	background-color: inherit;
+}
+
+thead > tr > .sticky-col.sticky-col.sticky-col {
+	--sticky-col-tint: transparent;
+	background-color: inherit;
 }
 
 .sticky-col-edge::after {

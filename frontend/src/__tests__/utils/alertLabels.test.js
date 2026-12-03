@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { formatAlertType } from "../../utils/alertLabels";
+import { EVENT_TYPE_OPTIONS, formatAlertType } from "../../utils/alertLabels";
 import { humaniseIdentifier } from "../../utils/humanise";
 
 describe("formatAlertType", () => {
@@ -12,9 +12,27 @@ describe("formatAlertType", () => {
 		["host_reboot_failed", "Reboot failed"],
 		["host_reboot_completed", "Reboot completed"],
 		["host_security_updates_exceeded", "Security updates threshold exceeded"],
-		["host_down", "Host Agent Down"],
+		["host_down", "Host agent down"],
+		["host_recovered", "Host agent recovered"],
+		["host_reenrolled", "Host re-enrolled"],
 	])("labels %s as the Event Rules list does", (type, label) => {
 		expect(formatAlertType(type)).toBe(label);
+	});
+
+	it("uses sentence case for every label", () => {
+		const acronyms = new Set(["SSH", "SSO", "2FA"]);
+		const offenders = EVENT_TYPE_OPTIONS.filter(({ label }) =>
+			label
+				.split(" ")
+				.some((word, i) =>
+					acronyms.has(word)
+						? false
+						: i === 0
+							? word[0] !== word[0].toUpperCase()
+							: word !== word.toLowerCase(),
+				),
+		).map(({ label }) => label);
+		expect(offenders).toEqual([]);
 	});
 
 	it("replaces every underscore for an unknown type", () => {

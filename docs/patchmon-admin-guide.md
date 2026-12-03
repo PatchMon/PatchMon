@@ -332,7 +332,7 @@ PatchMon stores only a hash of a token's secret, so the profile can only be buil
 
 If the secret has been lost, create a new token.
 
-**Lock enrolment.** Above the download button is a **Lock enrolment** checkbox, ticked by default. A profile downloaded with it ticked stops local administrators re-enrolling the Mac with another server or uninstalling the agent with PatchMon's tools, until the profile is removed through your MDM. A Mac that is not enrolled yet can still enrol, but only with the server in the profile. Untick it if local administrators should stay free to move or remove the agent. The lock blocks PatchMon's own commands, not someone with root who deletes the agent's files by hand, so pair it with the **Host re-enrolled** and **Host Agent Down** alerts. The Operator Guide section *Enrolment lock* lists exactly what it blocks.
+**Lock enrolment.** Above the download button is a **Lock enrolment** checkbox, ticked by default. A profile downloaded with it ticked stops local administrators re-enrolling the Mac with another server or uninstalling the agent with PatchMon's tools, until the profile is removed through your MDM. A Mac that is not enrolled yet can still enrol, but only with the server in the profile. Untick it if local administrators should stay free to move or remove the agent. The lock blocks PatchMon's own commands, not someone with root who deletes the agent's files by hand, so pair it with the **Host re-enrolled** and **Host agent down** alerts. The Operator Guide section *Enrolment lock* lists exactly what it blocks.
 
 **The profile contains the auto-enrolment secret, and any local user on a managed Mac can read it.** Treat the profile as a credential. The worst case is rogue host enrolments, up to the token's limits, until you disable or delete the token; existing hosts cannot be taken over with it. Use a dedicated token for macOS and set **max hosts per day**, an **expiry** and **allowed IP ranges** on it.
 
@@ -798,7 +798,7 @@ The **Host Detail** page is the single-host workbench in PatchMon. Reach it by c
 
 This page is a guided tour of the layout: what to click and what each tab is for.
 
-**Permission required:** `can_view_hosts` to open the page. Mutating actions (trigger report, change groups, toggle integrations, delete host, run patches) need `can_manage_hosts`.
+**Permission required:** `can_view_hosts` to open the page. A control is shown only to users who hold the permission its action needs, so a read-only user sees the host's details and the **Refresh** button but no editing pencils or action buttons. `can_manage_hosts` covers renaming, the hostname and IP, groups, notes, agent auto-update and **Update Now**, host-down alert settings, **Fetch Report**, **Deploy Agent**, Docker **Re-sync**, the policy tab's **Refresh status** and **Delete host**. **Patch all** needs `can_manage_patching`, **Reboot** needs `can_reboot_hosts`, and the compliance tab's **Install scanner** and **Run scan now** need `can_manage_compliance`.
 
 ### Page Header
 
@@ -806,8 +806,8 @@ The top of the page has four main areas:
 
 #### Identity strip
 
-- **Friendly name** (large heading), editable inline.
-- **Hostname** and **IP** underneath, both editable inline (clicking shows a text field; Enter to save, Esc to cancel).
+- **Friendly name** (large heading), editable inline with `can_manage_hosts`.
+- **Hostname** and **IP** underneath, both editable inline with `can_manage_hosts` (clicking shows a text field; Enter to save, Esc to cancel).
 - **Status pills** (four independent indicators, each with a hover tooltip explaining what it means):
   - **WS**: WebSocket control channel state. Green when connected, amber while disconnected within the configured grace window, red once the grace window elapses. The grace window is the `host_down` alert threshold (default 30 seconds, see [Per-alert-type configuration](#per-alert-type-configuration)).
   - **Reporting**: agent report freshness. Grey ("Awaiting report") until the agent sends its very first report, then green when the agent has reported within its update interval, amber when overdue but the WebSocket is still connected (agent is alive, just hasn't pushed yet), red ("Stale") when overdue *and* the WebSocket is also disconnected.
@@ -824,12 +824,12 @@ If there's a pending patch run awaiting a fresh post-patch report, you'll see an
 | Button | What it does | Requires agent online? |
 |--------|--------------|:---:|
 | **Apply** | Appears only when pending config changes (e.g. integration toggles) need to be pushed to the agent. | Yes |
-| **Fetch Report** | Sends a WebSocket command asking the agent to collect and submit a fresh report now. | Yes |
-| **Patch all** | Opens the Patching wizard pre-scoped to this host. On Windows hosts it needs agent 2.1.4 or later (see [Windows patching](#windows-patching)). | Yes |
+| **Fetch Report** | Sends a WebSocket command asking the agent to collect and submit a fresh report now. Shown only with `can_manage_hosts`. | Yes |
+| **Patch all** | Opens the Patching wizard pre-scoped to this host. Shown only with `can_manage_patching`. On Windows hosts it needs agent 2.1.4 or later (see [Windows patching](#windows-patching)). | Yes |
 | **Reboot** (anticlockwise arrow) | Asks you to confirm, with an optional delay, then reboots the host. Shown only with `can_reboot_hosts`. Greyed out, with the reason in its tooltip, when the host's `policy.yaml` disallows reboots. See [Rebooting hosts](#rebooting-hosts). | Sent when the agent is online |
-| **Deploy Agent** (key icon) | Opens the Credentials modal with the install command and API credentials. | No |
+| **Deploy Agent** (key icon) | Opens the Credentials modal with the install command and API credentials. Shown only with `can_manage_hosts`. | No |
 | **Refresh** (circular arrow) | Re-fetches host data from the PatchMon server (UI only). | No |
-| **Delete host** (trash icon) | Opens a confirmation dialog and then removes the host record. | No |
+| **Delete host** (trash icon) | Opens a confirmation dialog and then removes the host record. Shown only with `can_manage_hosts`. | No |
 
 #### Package statistics cards
 
@@ -1158,7 +1158,7 @@ On step 2 of the **Add Host** wizard (**Host details**) tick each group the host
 
 1. Open **Hosts**.
 2. Select multiple rows using the checkboxes in the **Select** column.
-3. A bar floats at the bottom of the screen showing how many hosts are selected, with **Fetch Reports**, **Assign to Group**, **Patch selected** (with `can_manage_patching`), **Reboot selected** (with `can_reboot_hosts`), **Delete** and **Clear**. On a phone the buttons show icons only. Press **Esc** (or click **Clear**) to clear the selection. **Patch selected** and **Reboot selected** are described in [Patch several hosts at once](#patch-several-hosts) and [Rebooting hosts](#rebooting-hosts).
+3. A bar floats at the bottom of the screen showing how many hosts are selected, with **Fetch Reports**, **Assign to Group** and **Delete** (with `can_manage_hosts`), **Patch selected** (with `can_manage_patching`), **Reboot selected** (with `can_reboot_hosts`) and **Clear**. Users with none of these permissions do not get the **Select** column. On a phone the buttons show icons only. Press **Esc** (or click **Clear**) to clear the selection. **Patch selected** and **Reboot selected** are described in [Patch several hosts at once](#patch-several-hosts) and [Rebooting hosts](#rebooting-hosts).
 4. Click **Assign to Group**. A modal lists every group with a checkbox.
 5. Tick one or more groups and click **Assign to Groups**. All selected hosts are updated in a single call.
 
@@ -4263,10 +4263,10 @@ The following alert types fire from the server code in 2.0. Each can be individu
 
 | Type | Category | Fired when |
 |------|----------|-----------|
-| `host_down` | host | The host's agent WebSocket has been disconnected for longer than the `host_down` threshold (default 30 seconds, configurable in **Reporting → Alert Lifecycle**), or the host has not reported within that threshold during a periodic check. Displayed as **Host Agent Down**. |
-| `host_recovered` | host | A previously-down host's agent reconnects or its agent starts reporting again. Displayed as **Host Agent Recovered**. |
+| `host_down` | host | The host's agent WebSocket has been disconnected for longer than the `host_down` threshold (default 30 seconds, configurable in **Reporting → Alert Lifecycle**), or the host has not reported within that threshold during a periodic check. Displayed as **Host agent down**. |
+| `host_recovered` | host | A previously-down host's agent reconnects or its agent starts reporting again. Displayed as **Host agent recovered**. |
 | `host_enrolled` | host | A new host is successfully enrolled |
-| `host_reenrolled` | host | An enrolled Mac is re-enrolled (`enroll --force` or **Re-enrol…** in the menu bar app) and its agent notifies this server first. Displayed as **Host re-enrolled**, with the new server's address and the macOS user who did it. **Warning** when the Mac moved to another server, **Informational** when it re-enrolled with the same server. On by default and routed to Internal Alerts; add a route in **Settings → Alert Channels** (event type **Host re-enrolled**) to send it to email, chat or other destinations. The notice is best effort: a Mac that cannot reach this server when it re-enrols raises nothing, so watch for **Host Agent Down** too |
+| `host_reenrolled` | host | An enrolled Mac is re-enrolled (`enroll --force` or **Re-enrol…** in the menu bar app) and its agent notifies this server first. Displayed as **Host re-enrolled**, with the new server's address and the macOS user who did it. **Warning** when the Mac moved to another server, **Informational** when it re-enrolled with the same server. On by default and routed to Internal Alerts; add a route in **Settings → Alert Channels** (event type **Host re-enrolled**) to send it to email, chat or other destinations. The notice is best effort: a Mac that cannot reach this server when it re-enrols raises nothing, so watch for **Host agent down** too |
 | `host_deleted` | host | A host is removed from the inventory |
 | `host_security_updates_exceeded` | security | A host has more security updates than the configured threshold |
 | `host_pending_updates_exceeded` | security | A host has more pending updates than the configured threshold |
@@ -4454,7 +4454,7 @@ Admins and superadmins bypass these checks. Regular users without `can_manage_al
 - [Notification Destinations](#notification-destinations)
 - [Notification Routes and Delivery Log](#notification-routes-and-delivery-log)
 - [Scheduled Reports](#scheduled-reports)
-- Host Agent Down and Host Agent Recovered Alerts
+- Host agent down and Host agent recovered alerts
 
 ---
 
@@ -4719,7 +4719,7 @@ A delayed `host_down` is sent once per outage: later checks that find the host s
 
 ### Editing and deleting routes
 
-Each row in **Event Rules** has **Edit** and **Delete** buttons.
+Each row in **Event Rules** lists its events by name, the same names the **Alerts** page uses (for example **Reboot failed**), and has **Edit** and **Delete** buttons.
 
 - **Edit** reopens the modal with the saved values. Save to update; the new criteria take effect for the next matching event.
 - **Delete** removes the rule entirely. Deliveries already enqueued finish, but no new deliveries are produced.
@@ -4750,7 +4750,7 @@ The **Delivery Log** tab shows every outbound notification attempt with its resu
 |--------|---------|
 | **Time** | When the delivery was processed, shown as a relative time ("5m ago"). Hover for the exact timestamp. |
 | **Status** | `sent` for success (green), anything else for failure (red). |
-| **Event** | The event type that produced the delivery (e.g. `host_down`, `patch_run_failed`). |
+| **Event** | The event type that produced the delivery, by name (e.g. **Host agent down**, **Patch run failed**). |
 | **Destination** | The destination display name at the time of delivery. Shows the UUID if the destination has been deleted. |
 | **Reference** | `reference_type:reference_id`, clickable for `host`, `patch_run`, and `alert` references so you can jump to the source. |
 | **Error** | Error message returned by the delivery attempt. Empty for successful deliveries. |

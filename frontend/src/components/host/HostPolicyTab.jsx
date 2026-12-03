@@ -149,22 +149,24 @@ const HostPolicyTab = ({
 					</p>
 				</div>
 				<div className="flex items-center gap-2 flex-shrink-0">
-					<button
-						type="button"
-						onClick={onRefreshStatus}
-						disabled={refreshing || !wsConnected}
-						title={
-							wsConnected
-								? "Refresh integration status from agent"
-								: "Agent is not connected"
-						}
-						className="btn-outline flex items-center gap-1.5 px-3 min-h-[44px] md:min-h-0 text-sm disabled:opacity-50 disabled:cursor-not-allowed"
-					>
-						<RefreshCw
-							className={`h-4 w-4 ${refreshing ? "animate-spin" : ""}`}
-						/>
-						{refreshing ? "Refreshing..." : "Refresh status"}
-					</button>
+					{canManageHosts && (
+						<button
+							type="button"
+							onClick={onRefreshStatus}
+							disabled={refreshing || !wsConnected}
+							title={
+								wsConnected
+									? "Refresh integration status from agent"
+									: "Agent is not connected"
+							}
+							className="btn-outline flex items-center gap-1.5 px-3 min-h-[44px] md:min-h-0 text-sm disabled:opacity-50 disabled:cursor-not-allowed"
+						>
+							<RefreshCw
+								className={`h-4 w-4 ${refreshing ? "animate-spin" : ""}`}
+							/>
+							{refreshing ? "Refreshing..." : "Refresh status"}
+						</button>
+					)}
 					<Link
 						to={editHref}
 						className="btn-primary flex items-center gap-1.5 px-3 min-h-[44px] md:min-h-0 text-sm"

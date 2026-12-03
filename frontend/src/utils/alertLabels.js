@@ -1,8 +1,8 @@
 import { humaniseIdentifier } from "./humanise";
 
 export const EVENT_TYPE_OPTIONS = [
-	{ value: "host_down", label: "Host Agent Down" },
-	{ value: "host_recovered", label: "Host Agent Recovered" },
+	{ value: "host_down", label: "Host agent down" },
+	{ value: "host_recovered", label: "Host agent recovered" },
 	{ value: "host_enrolled", label: "Host enrolled" },
 	{ value: "host_reenrolled", label: "Host re-enrolled" },
 	{ value: "host_deleted", label: "Host deleted" },

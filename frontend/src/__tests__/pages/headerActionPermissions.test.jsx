@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ToastProvider } from "../../contexts/ToastContext";
@@ -7,6 +7,7 @@ import HostDetail from "../../pages/HostDetail";
 import Hosts from "../../pages/Hosts";
 import PackageDetail from "../../pages/PackageDetail";
 import Packages from "../../pages/Packages";
+import { dashboardAPI } from "../../utils/api";
 import { DESKTOP_WIDTH, setViewport } from "../viewport";
 
 vi.setConfig({ testTimeout: 15000 });
@@ -38,7 +39,8 @@ vi.mock("../../contexts/AuthContext", () => {
 			canManageHosts: () => has("can_manage_hosts"),
 			canManagePatching: () => has("can_manage_patching"),
 			canManagePolicies: () => false,
-			canRebootHosts: () => false,
+			canManageCompliance: () => has("can_manage_compliance"),
+			canRebootHosts: () => has("can_reboot_hosts"),
 			canUseRemoteAccess: () => false,
 		}),
 	};
@@ -238,5 +240,147 @@ describe("Package page per-host Patch", () => {
 		renderAt("/packages/p1", <PackageDetail />, "/packages/:packageId");
 		await screen.findAllByText("alpha");
 		expect(patchButtons().length).toBeGreaterThan(0);
+	});
+});
+
+describe("Hosts page selection and bulk actions", () => {
+	const selectAlpha = () =>
+		screen.queryByRole("button", { name: "Select alpha" });
+	const bulkBar = () =>
+		screen.getByRole("region", { name: /Bulk host actions/ });
+
+	it("offers no row selection to users with no bulk action", async () => {
+		perms.current = new Set(viewOnly);
+		renderAt("/hosts", <Hosts />, "/hosts");
+		await screen.findAllByText("alpha");
+		expect(selectAlpha()).toBeNull();
+	});
+
+	it("shows no bulk bar for a selection passed in the URL", async () => {
+		perms.current = new Set(viewOnly);
+		renderAt("/hosts?filter=selected&selected=h1", <Hosts />, "/hosts");
+		await screen.findAllByText("alpha");
+		expect(
+			screen.queryByRole("region", { name: /Bulk host actions/ }),
+		).toBeNull();
+	});
+
+	it("shows patching users only the patch action", async () => {
+		perms.current = new Set([...viewOnly, "can_manage_patching"]);
+		renderAt("/hosts", <Hosts />, "/hosts");
+		await screen.findAllByText("alpha");
+		fireEvent.click(selectAlpha());
+		const bar = bulkBar();
+		expect(
+			within(bar).getByRole("button", { name: "Patch selected hosts" }),
+		).toBeTruthy();
+		for (const name of [
+			/Fetch Reports/,
+			/Assign to Group/,
+			/Apply pending changes/,
+			/Reboot selected/,
+			/^Delete/,
+		]) {
+			expect(within(bar).queryByRole("button", { name })).toBeNull();
+		}
+	});
+
+	it("shows host managers the host actions", async () => {
+		perms.current = new Set([...viewOnly, "can_manage_hosts"]);
+		renderAt("/hosts", <Hosts />, "/hosts");
+		await screen.findAllByText("alpha");
+		fireEvent.click(selectAlpha());
+		const bar = bulkBar();
+		for (const name of [/Fetch Reports/, /Assign to Group/, /^Delete/]) {
+			expect(within(bar).getByRole("button", { name })).toBeTruthy();
+		}
+		expect(
+			within(bar).queryByRole("button", { name: /Reboot selected/ }),
+		).toBeNull();
+	});
+
+	it("hides the rename pencil from users who cannot manage hosts", async () => {
+		perms.current = new Set([...viewOnly, "can_manage_patching"]);
+		renderAt("/hosts", <Hosts />, "/hosts");
+		await screen.findAllByText("alpha");
+		expect(screen.queryAllByTitle("Edit")).toHaveLength(0);
+	});
+
+	it("shows the rename pencil to host managers", async () => {
+		perms.current = new Set([...viewOnly, "can_manage_hosts"]);
+		renderAt("/hosts", <Hosts />, "/hosts");
+		await screen.findAllByText("alpha");
+		expect(screen.queryAllByTitle("Edit").length).toBeGreaterThan(0);
+	});
+});
+
+describe("Host page actions", () => {
+	const managed = [
+		/^Fetch report/,
+		/View host credentials|Deploy agent/,
+		"Delete host",
+	];
+
+	it("shows a read-only user no host-changing actions", async () => {
+		perms.current = new Set(viewOnly);
+		renderAt("/hosts/h1", <HostDetail />, "/hosts/:hostId");
+		await screen.findAllByText("alpha");
+		for (const name of managed) {
+			expect(screen.queryByRole("button", { name }), name).toBeNull();
+		}
+		expect(screen.queryByRole("button", { name: /^Reboot host/ })).toBeNull();
+		expect(screen.queryAllByTitle("Edit")).toHaveLength(0);
+		expect(screen.queryByRole("button", { name: /Save Notes/ })).toBeNull();
+		expect(
+			screen.queryByRole("button", { name: /Update Now|Offline/ }),
+		).toBeNull();
+		expect(
+			screen.getByRole("button", { name: "Refresh host data" }),
+		).toBeTruthy();
+	});
+
+	it("shows host managers the host actions", async () => {
+		perms.current = new Set([...viewOnly, "can_manage_hosts"]);
+		renderAt("/hosts/h1", <HostDetail />, "/hosts/:hostId");
+		await screen.findAllByText("alpha");
+		for (const name of managed) {
+			expect(screen.getByRole("button", { name }), name).toBeTruthy();
+		}
+		expect(screen.queryAllByTitle("Edit").length).toBeGreaterThan(0);
+	});
+
+	it("shows the reboot action only to users who can reboot", async () => {
+		perms.current = new Set([...viewOnly, "can_reboot_hosts"]);
+		renderAt("/hosts/h1", <HostDetail />, "/hosts/:hostId");
+		await screen.findAllByText("alpha");
+		expect(screen.getByRole("button", { name: /^Reboot host/ })).toBeTruthy();
+	});
+});
+
+describe("Pending host setup dialog", () => {
+	let original;
+	beforeEach(() => {
+		original = dashboardAPI.getHostDetail.getMockImplementation();
+		dashboardAPI.getHostDetail.mockImplementation(async () => {
+			const { data } = await original();
+			return { data: { ...data, status: "pending", machine_id: null } };
+		});
+	});
+
+	afterEach(() => {
+		dashboardAPI.getHostDetail.mockImplementation(original);
+	});
+
+	it("does not open for users who cannot manage hosts", async () => {
+		perms.current = new Set(viewOnly);
+		renderAt("/hosts/h1", <HostDetail />, "/hosts/:hostId");
+		await screen.findAllByText("alpha");
+		expect(screen.queryByText(/Host Setup/)).toBeNull();
+	});
+
+	it("opens for host managers", async () => {
+		perms.current = new Set([...viewOnly, "can_manage_hosts"]);
+		renderAt("/hosts/h1", <HostDetail />, "/hosts/:hostId");
+		expect(await screen.findByText(/Host Setup/)).toBeTruthy();
 	});
 });
