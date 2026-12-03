@@ -1046,7 +1046,7 @@ func (s *PatchRunsStore) UpdateOutput(ctx context.Context, id, osType, stage, ou
 		return false, err
 	case "progress":
 		if output == "" {
-			return false, nil
+			return false, d.Queries.TouchPatchRunProgress(ctx, id)
 		}
 		return false, d.Queries.UpdatePatchRunProgress(ctx, db.UpdatePatchRunProgressParams{ID: id, ShellOutput: output})
 	case "completed":
@@ -1155,7 +1155,7 @@ func (s *PatchRunsStore) updateWindowsOutput(ctx context.Context, id, stage, out
 		return false, err
 	case "progress":
 		if output == "" {
-			return false, nil
+			return false, d.Queries.TouchPatchRunProgress(ctx, id)
 		}
 		return false, d.Queries.UpdatePatchRunProgress(ctx, db.UpdatePatchRunProgressParams{ID: id, ShellOutput: output})
 	case "dry_run_completed":
