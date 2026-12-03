@@ -841,9 +841,7 @@ const (
 	ReportRejectedTooManyPackages = "report_too_many_packages"
 )
 
-// MarkReportRejected records that the host's last report was refused, keeping
-// the time of the first refusal. It returns true when the host was not already
-// flagged.
+// MarkReportRejected flags a refused report, keeping the first refusal time; true means newly flagged.
 func (s *HostsStore) MarkReportRejected(ctx context.Context, id, reason, message string, at time.Time) (bool, error) {
 	d := s.db.DB(ctx)
 	return d.Queries.MarkHostReportRejected(ctx, db.MarkHostReportRejectedParams{

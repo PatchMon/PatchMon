@@ -682,10 +682,9 @@ func runCheckIn(ctx context.Context, forceFull bool) (err error) {
 		// updated. The next ping with empty hashes will force a full anyway,
 		// but doing it inline avoids an extra network round-trip.
 		logger.WithError(hashErr).Warn("hash computation failed; falling back to full report")
-		if held := reportBackoff.heldError(); held != nil {
-			return held
+		if reportBackoff.heldError() == nil {
+			return deliverReport(ctx, payload)
 		}
-		return deliverReport(ctx, payload)
 	}
 	payload.Hashes = hashes
 
@@ -835,12 +834,8 @@ func sendMainSections(ctx context.Context, httpClient *client.Client, payload *m
 	if err == nil || isReportTooLarge(err) {
 		return false, err
 	}
-	// A rejected partial delivers nothing at all, and the server's
-	// stored hashes stay stale, so the next tick would build the
-	// same rejected payload — a permanent loop. Retry the tick as a
-	// full report instead: it uses the legacy (sections-free) shape,
-	// so a partial-specific rejection cannot repeat. A size refusal is
-	// excluded above: the full report can only be larger.
+	// A rejected partial would repeat every tick, so retry as a full report;
+	// not after a size refusal, which the full report can only make worse.
 	logger.WithError(err).Warn("partial report failed; falling back to a full report for this tick")
 	if fullErr := deliverReport(ctx, payload); fullErr != nil {
 		return false, fmt.Errorf("partial report failed (%v); full report fallback failed: %w", err, fullErr)

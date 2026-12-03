@@ -28,7 +28,7 @@ const ReportRejectedBanner = ({ host }) => {
 					</p>
 					<p className="text-sm text-warning-700 dark:text-warning-300 mt-1">
 						{lastInventory
-							? `The packages shown here were last updated ${lastInventory}. `
+							? `The last report the server accepted arrived ${lastInventory}. `
 							: ""}
 						{tooManyPackages
 							? "The agent keeps checking in and retries the report at longer intervals."

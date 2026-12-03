@@ -63,7 +63,7 @@ describe("ReportRejectedBanner", () => {
 		const alert = screen.getByRole("alert");
 		expect(alert).toHaveTextContent("Package data is out of date");
 		expect(alert).toHaveTextContent("AGENT_UPDATE_BODY_LIMIT");
-		expect(alert).toHaveTextContent("last updated 3 hours ago");
+		expect(alert).toHaveTextContent("arrived 3 hours ago");
 		expect(alert).toHaveTextContent("Fetch Report");
 	});
 });

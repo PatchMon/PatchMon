@@ -83,22 +83,10 @@ export const deriveReportingState = (
 	return wsConnectedOrUnknown ? "overdue" : "stale";
 };
 
-/**
- * The server refused the host's last package report (too large), so the
- * package data shown for it is older than its check-ins suggest.
- *
- * @param {object|null|undefined} host
- * @returns {boolean}
- */
 export const hasRejectedReport = (host) => !!host?.report_rejected_at;
 
 export const REPORT_REJECTED_LABEL = "Report rejected";
 
-/**
- * @param {object|null|undefined} host
- * @param {(iso: string) => string} formatRelative
- * @returns {string}
- */
 export const rejectedReportTooltip = (host, formatRelative) => {
 	if (!hasRejectedReport(host)) return "";
 	const since = formatRelative(host.report_rejected_at);
@@ -106,5 +94,5 @@ export const rejectedReportTooltip = (host, formatRelative) => {
 		host.report_rejected_reason === "report_too_many_packages"
 			? "it lists more packages than one report can hold"
 			: "it is larger than the server accepts";
-	return `The server first refused this host's package report ${since} because ${reason}. The agent is still checking in, but its package data is out of date.`;
+	return `The server has refused this host's package report since ${since}, most recently because ${reason}. The agent is still checking in, but its package data is out of date.`;
 };
