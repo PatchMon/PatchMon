@@ -3679,6 +3679,8 @@ There are three ways in:
 
 The top of every compliance view has five status cards: Total hosts, Compliant, Warning, Critical, Never scanned. Clicking "Never scanned" filters the Hosts tab to just the never-scanned subset so you can fix coverage gaps.
 
+The Hosts tab lists the hosts that have compliance scanning turned on. Hosts with it off are left out, and the tab says how many: "2 hosts are not listed because compliance scanning is off for them", with **Show never-scanned hosts**. When no host has compliance scanning on, the tab says **Compliance scanning is off** instead of showing an empty table. Compliance scanning is turned on in a host policy's **Integrations** section (**Compliance scanning**) or in a host override, under **Host Policies**, and reaches the hosts when the change is applied. Users with both `can_manage_policies` and `can_manage_hosts` also get an **Open Host Policies** link there (**Turn it on in Host Policies** beside the count). On a phone the hosts are shown as cards with the status, last activity, passed, failed and skipped counts, mode, scanners and the Run button.
+
 ---
 
 ### What a Scan Looks Like End-to-End

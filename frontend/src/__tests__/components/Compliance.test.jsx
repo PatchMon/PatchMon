@@ -42,8 +42,13 @@ vi.mock("../../utils/api", () => ({
 }));
 
 // Mock AuthContext so ThemeProvider can render (ThemeProvider uses useAuth)
+const authPerms = vi.hoisted(() => ({ manage: false }));
 vi.mock("../../contexts/AuthContext", () => ({
-	useAuth: () => ({ user: null }),
+	useAuth: () => ({
+		user: null,
+		canManagePolicies: () => authPerms.manage,
+		canManageHosts: () => authPerms.manage,
+	}),
 }));
 
 // Mock react-chartjs-2 (Chart.js uses canvas, not available in jsdom)
@@ -370,6 +375,7 @@ describe("Compliance Dashboard", () => {
 	});
 
 	describe("Run scan on an offline host", () => {
+		const table = async () => within(await screen.findByRole("table"));
 		const offlineHostDashboard = {
 			...mockDashboardData,
 			hosts_with_latest_scan: [
@@ -397,17 +403,21 @@ describe("Compliance Dashboard", () => {
 			});
 			renderComponent();
 
-			fireEvent.click(await screen.findByTitle("Run compliance scan"));
+			fireEvent.click(await (await table()).findByTitle("Run compliance scan"));
 
 			expect(
 				await screen.findByText(
 					"Scan queued. db-prod-01 is offline; it will start when the agent reconnects.",
 				),
 			).toBeInTheDocument();
-			expect(screen.getByText("Queued, host offline")).toBeInTheDocument();
+			expect(
+				(await table()).getByText("Queued, host offline"),
+			).toBeInTheDocument();
 			expect(screen.queryByText(/Scan started for/)).toBeNull();
-			expect(screen.queryByText("Starting...")).toBeNull();
-			expect(screen.getByTitle("Cancel queued scan")).toBeInTheDocument();
+			expect(screen.queryAllByText("Starting...")).toHaveLength(0);
+			expect(
+				(await table()).getByTitle("Cancel queued scan"),
+			).toBeInTheDocument();
 		});
 
 		const queuedEntry = {
@@ -430,10 +440,12 @@ describe("Compliance Dashboard", () => {
 			renderComponent();
 
 			expect(
-				await screen.findByText("Queued, host offline"),
+				await (await table()).findByText("Queued, host offline"),
 			).toBeInTheDocument();
-			expect(screen.getByTitle("Cancel queued scan")).toBeInTheDocument();
-			expect(screen.queryByTitle("Run compliance scan")).toBeNull();
+			expect(
+				(await table()).getByTitle("Cancel queued scan"),
+			).toBeInTheDocument();
+			expect((await table()).queryByTitle("Run compliance scan")).toBeNull();
 		});
 
 		it("does not call a queued scan completed when it starts running", async () => {
@@ -444,7 +456,7 @@ describe("Compliance Dashboard", () => {
 				data: { activeScans: [queuedEntry], count: 1 },
 			});
 			renderComponent();
-			await screen.findByText("Queued, host offline");
+			await (await table()).findByText("Queued, host offline");
 
 			complianceAPI.getActiveScans.mockResolvedValue({
 				data: {
@@ -463,7 +475,7 @@ describe("Compliance Dashboard", () => {
 				queryClient.refetchQueries({ queryKey: ["compliance-active-scans"] }),
 			);
 			await waitFor(() =>
-				expect(screen.queryByText("Queued, host offline")).toBeNull(),
+				expect(screen.queryAllByText("Queued, host offline")).toHaveLength(0),
 			);
 			expect(screen.queryByText("Compliance scan completed")).toBeNull();
 		});
@@ -479,7 +491,7 @@ describe("Compliance Dashboard", () => {
 				},
 			});
 			renderComponent();
-			const run = await screen.findByTitle("Run compliance scan");
+			const run = await (await table()).findByTitle("Run compliance scan");
 
 			complianceAPI.getActiveScans.mockResolvedValue({
 				data: { activeScans: [queuedEntry], count: 1 },
@@ -487,7 +499,7 @@ describe("Compliance Dashboard", () => {
 			fireEvent.click(run);
 
 			expect(
-				await screen.findByText("Queued, host offline"),
+				await (await table()).findByText("Queued, host offline"),
 			).toBeInTheDocument();
 			expect(
 				screen.getByText(
@@ -506,12 +518,133 @@ describe("Compliance Dashboard", () => {
 			});
 			renderComponent();
 
-			fireEvent.click(await screen.findByTitle("Run compliance scan"));
+			fireEvent.click(await (await table()).findByTitle("Run compliance scan"));
 
 			expect(
 				await screen.findByText("Scan started for db-prod-01"),
 			).toBeInTheDocument();
-			expect(screen.queryByText("Queued, host offline")).toBeNull();
+			expect(screen.queryAllByText("Queued, host offline")).toHaveLength(0);
+		});
+	});
+
+	describe("Hosts tab coverage", () => {
+		const host = (id, name, enabled, extra = {}) => ({
+			host_id: id,
+			friendly_name: name,
+			compliance_enabled: enabled,
+			compliance_mode: enabled ? "enabled" : "disabled",
+			scanner_status: enabled ? "Enabled" : "Never scanned",
+			last_scan_date: null,
+			...extra,
+		});
+
+		beforeEach(() => {
+			authPerms.manage = false;
+		});
+
+		it("lists hosts as mobile cards beside a desktop-only table", async () => {
+			complianceAPI.getDashboard.mockResolvedValue({
+				data: {
+					...mockDashboardData,
+					hosts_with_latest_scan: [
+						host("h1", "web-01", true, {
+							score: 92,
+							passed: 40,
+							failed: 2,
+							skipped: 1,
+							last_scan_date: "2024-01-15T10:00:00Z",
+							scanner_status: "Scanned",
+						}),
+					],
+				},
+			});
+			renderComponent();
+			const card = await screen.findByTestId("compliance-host-card");
+			expect(card.parentElement.className).toContain("md:hidden");
+			expect(within(card).getByText("Compliant (92%)")).toBeInTheDocument();
+			expect(
+				within(card).getByRole("button", { name: "2 failed" }),
+			).toBeInTheDocument();
+			expect(
+				within(card).getByRole("button", {
+					name: "Run compliance scan on web-01",
+				}),
+			).toBeInTheDocument();
+			expect(
+				screen.getByRole("table").closest(".hidden.md\\:block"),
+			).not.toBeNull();
+		});
+
+		it("explains that compliance is off when no host has it, without a link for read-only users", async () => {
+			complianceAPI.getDashboard.mockResolvedValue({
+				data: {
+					...mockDashboardData,
+					hosts_with_latest_scan: [
+						host("h1", "web-01", false),
+						host("h2", "web-02", false),
+					],
+				},
+			});
+			renderComponent();
+			const empty = await screen.findByTestId("compliance-off");
+			expect(empty).toHaveTextContent("Compliance scanning is off");
+			expect(empty).toHaveTextContent(
+				"None of your 2 hosts has compliance scanning turned on.",
+			);
+			expect(empty).toHaveTextContent("counted under Never scanned");
+			expect(
+				within(empty).queryByRole("link", { name: "Open Host Policies" }),
+			).toBeNull();
+			expect(screen.queryByRole("table")).toBeNull();
+
+			fireEvent.click(
+				within(empty).getByRole("button", { name: "Show never-scanned hosts" }),
+			);
+			expect(
+				await screen.findByText(/Showing never-scanned hosts only/),
+			).toBeInTheDocument();
+			expect(
+				within(screen.getByRole("table")).getByText("web-02"),
+			).toBeInTheDocument();
+		});
+
+		it("links to Host Policies for users who can turn compliance on", async () => {
+			authPerms.manage = true;
+			complianceAPI.getDashboard.mockResolvedValue({
+				data: {
+					...mockDashboardData,
+					hosts_with_latest_scan: [host("h1", "web-01", false)],
+				},
+			});
+			renderComponent();
+			const empty = await screen.findByTestId("compliance-off");
+			expect(empty).toHaveTextContent(
+				"Your host does not have compliance scanning turned on.",
+			);
+			expect(
+				within(empty).getByRole("link", { name: "Open Host Policies" }),
+			).toHaveAttribute("href", "/policies");
+		});
+
+		it("says how many hosts are hidden because compliance is off", async () => {
+			authPerms.manage = true;
+			complianceAPI.getDashboard.mockResolvedValue({
+				data: {
+					...mockDashboardData,
+					hosts_with_latest_scan: [
+						host("h1", "web-01", true),
+						host("h2", "web-02", false),
+					],
+				},
+			});
+			renderComponent();
+			const note = await screen.findByTestId("compliance-off-note");
+			expect(note).toHaveTextContent(
+				"1 host is not listed because compliance scanning is off for it.",
+			);
+			expect(
+				within(note).getByRole("link", { name: "Turn it on in Host Policies" }),
+			).toHaveAttribute("href", "/policies");
 		});
 	});
 
