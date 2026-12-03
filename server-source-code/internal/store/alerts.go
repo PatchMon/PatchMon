@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"time"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
@@ -29,6 +30,7 @@ type AlertWithDetails struct {
 	models.Alert
 	UsersAssigned *UserRef      `json:"users_assigned"`
 	CurrentState  *CurrentState `json:"current_state"`
+	HandlingState string        `json:"handling_state,omitempty"`
 }
 
 // UserRef is a minimal user reference for alert assignment.
@@ -179,6 +181,7 @@ func scanAlertWithDetails(rows pgx.Rows) (AlertWithDetails, error) {
 		historyFirstName  *string
 		historyLastName   *string
 		severityRank      int
+		handlingRank      int
 	)
 
 	if err := rows.Scan(
@@ -187,7 +190,7 @@ func scanAlertWithDetails(rows pgx.Rows) (AlertWithDetails, error) {
 		&assignedUserID, &assignedUsername, &assignedEmail, &assignedFirstName, &assignedLastName,
 		&historyAction, &historyCreatedAt, &historyUserID, &historyUsername, &historyEmail,
 		&historyFirstName, &historyLastName,
-		&severityRank,
+		&severityRank, &a.HandlingState, &handlingRank,
 	); err != nil {
 		return AlertWithDetails{}, err
 	}
@@ -247,6 +250,11 @@ func (s *AlertsStore) GetByID(ctx context.Context, id string) (*AlertWithDetails
 		latest = &history[0]
 	}
 	a := getAlertByIDRowToAlertWithDetails(row, latest)
+	if state, err := s.HandlingStateByID(ctx, id); err == nil {
+		a.HandlingState = state
+	} else {
+		slog.Warn("alerts: handling state lookup failed", "alert_id", id, "error", err)
+	}
 	return &a, nil
 }
 
