@@ -4384,9 +4384,27 @@ Alerts are managed from **Reporting** in the main navigation. The page has a fix
 
 Clicking any severity card jumps straight to the **Alerts** tab filtered to that severity and status = `open`.
 
+#### Views: alerts grouped by handling
+
+By default the **Alerts** tab groups alerts by how far they have been handled, most pressing first:
+
+| Group | Which alerts |
+|-------|--------------|
+| **Urgent: critical or error, not acknowledged** | Open critical and error alerts that no user has acknowledged yet |
+| **Not acknowledged: warning or informational** | Other open alerts that no user has acknowledged yet |
+| **In hand** | Open alerts a user has acknowledged, is investigating or has escalated |
+| **Silenced** | Open alerts whose latest action is **Silenced** |
+| **Resolved** | Alerts closed with **Done** or **Resolved**, by a user or by PatchMon |
+
+An alert counts as acknowledged once a user records **Acknowledged**, **Investigating**, **Escalated**, **Silenced**, **Done** or **Resolved** on it. Being assigned to someone, including by **Auto-assign**, does not acknowledge it, and neither does a custom action added to the actions table. Deleting a user also deletes the history entries they recorded, so alerts only they acknowledged count as not acknowledged again. Within each group the most severe alerts come first, then the newest.
+
+The buttons above the filters show one group at a time: **All**, **Urgent**, **Needs acknowledging** (urgent and not acknowledged together), **In hand**, **Silenced** and **Resolved**. The chosen view is kept in the URL (`?tab=alerts&view=urgent`). Sorting by a column header replaces the grouping with that sort; **Group by handling** brings it back.
+
+The **Age** column says how long each alert has been open ("Open for 3 h"), or for a resolved alert how long it took ("Resolved after 40 min"). Hover over it for the date and time it was raised. Sorting by **Age** orders alerts by when they were raised.
+
 #### Filters
 
-The **Alerts** tab supports four filters in addition to a free-text search box:
+The **Alerts** tab supports four filters in addition to the views and a free-text search box:
 
 | Filter | Values |
 |--------|--------|
@@ -4401,9 +4419,9 @@ Filtering and searching are applied by the server across every alert, not just t
 
 #### Sorting
 
-The alerts table shows each alert's **Severity**, **Type**, the alert itself (its title, with the start of the message underneath; the full message is in the alert details modal), **Assigned to**, **Status** and **Created**. On a phone each alert is a card instead, with the same badges, the assignee dropdown and the row menu; **Select all alerts** above the cards selects every alert on the page.
+The alerts table shows each alert's **Severity**, **Type**, the alert itself (its title, with the start of the message underneath; the full message is in the alert details panel), **Assigned to**, **Status** and **Age**. On a phone each alert is a card instead, with the same badges, the assignee control and the row menu; **Select all alerts** above the cards selects every alert on the page.
 
-Three columns in the alerts table are sortable by clicking the header: **Severity**, **Type**, and **Created**. The arrow icon next to the column header indicates the current sort direction. Sorting is applied across the whole filtered set, so the first page always shows the true top of the sort.
+Three columns in the alerts table are sortable by clicking the header: **Severity**, **Type**, and **Age**. The arrow icon next to the column header indicates the current sort direction. Sorting is applied across the whole filtered set, so the first page always shows the true top of the sort.
 
 #### Pagination
 
@@ -4440,21 +4458,37 @@ The available actions are driven by a database table rather than being hardcoded
 
 Running a resolution action on an already-resolved alert is safe. Running a workflow action on a resolved alert re-activates it (this is how "reopen" works in practice: pick a workflow action like `acknowledged`).
 
-Workflow actions appear under **Workflow** and resolution actions under **Resolve** in both the row menu and the alert details modal.
+Workflow actions appear under **Workflow** and resolution actions under **Resolve** in the row menu, and as buttons in the alert details panel.
+
+An action shows on the alert straight away, without waiting for the server. If the server refuses it, for example because your role cannot manage alerts, the alert goes back to how it was and a message says what could not be done.
+
+#### Alert details
+
+Click an alert to open its details in a panel on the right. The panel has its own link: the URL gains `&alert=<id>`, so you can send a colleague straight to one alert, and opening that link shows the same panel. It shows:
+
+- When the alert was raised, how long it has been open, who last acted on it ("Acknowledged by you", or "Nobody has acknowledged it yet") and who it is assigned to.
+- The full message.
+- **Affected host**, for alerts about a host: the host's name, its current status pills, whether the agent is connected now and when it last reported, with **View host**. This is the host as it is now, so you can see whether a host that went down has come back. Users whose role cannot view hosts see a note instead.
+- **Assignment** and **Actions**.
+- **Details**: the alert's extra fields as labelled rows (yes/no values read as **Yes** and **No**).
+- **History**: each entry as a sentence, such as "Assigned to Sam by the system" or "Acknowledged by you", with the time. Entries recorded by PatchMon itself are marked **System**.
 
 #### Assignment
 
-Alerts can be assigned to a user from three places:
+Alerts can be assigned to a user from four places:
 
 1. The **Assigned to** dropdown on the alerts table: changes the assignment inline.
-2. The **Assigned to** dropdown in the alert details modal.
-3. The **Auto-assign** column in **Alert Lifecycle**: sets a default assignee for all new alerts of a given type.
+2. **Assign to me** in the row menu, which takes the alert in one click.
+3. The **Assignment** section of the alert details panel, with a dropdown and **Assign to me**.
+4. The **Auto-assign** column in **Alert Lifecycle**: sets a default assignee for all new alerts of a given type.
 
-Choose **Unassigned** to clear. Every assignment change is written to the alert history.
+Choose **Unassigned** to clear. Every assignment change is written to the alert history, and like actions it shows at once and is undone if the server refuses it.
+
+Listing other users needs the **View users** permission. A role that can manage alerts but cannot view users sees no assignee dropdown: each alert shows its assignee with **Assign to me**, and the details panel says that you can assign alerts only to yourself.
 
 #### History
 
-Every action (created, assigned, unassigned, acknowledged, resolved, and any custom action) is recorded in `alert_history`. Open the alert details modal and scroll to **History** to see who did what and when. System-driven actions (e.g. `host_recovered` auto-resolving a `host_down` alert) are recorded with user "System".
+Every action (created, assigned, unassigned, acknowledged, resolved, and any custom action) is recorded in `alert_history`. Open the alert details panel and scroll to **History** to see who did what and when. System-driven actions (e.g. `host_recovered` auto-resolving a `host_down` alert) read "by the system" and carry a **System** label, with the reason underneath when one was recorded.
 
 ### Bulk actions
 

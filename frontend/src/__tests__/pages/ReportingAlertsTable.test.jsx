@@ -75,7 +75,7 @@ describe("Alerts table layout", () => {
 	it("renders a mobile card list beside a desktop-only table", async () => {
 		renderPage();
 		const card = await screen.findByTestId("alert-card");
-		expect(card.parentElement.className).toContain("md:hidden");
+		expect(card.closest(".md\\:hidden")).not.toBeNull();
 		expect(within(card).getByText("Host web-01 is down")).toBeInTheDocument();
 		expect(
 			within(card).getByRole("combobox", {

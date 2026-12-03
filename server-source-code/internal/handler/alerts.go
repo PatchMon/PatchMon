@@ -1,12 +1,14 @@
 package handler
 
 import (
+	"encoding/json"
 	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 	"github.com/go-chi/chi/v5"
@@ -79,6 +81,8 @@ func (h *AlertsHandler) List(w http.ResponseWriter, r *http.Request) {
 	if status := strings.ToLower(q.Get("status")); alertListStatuses[status] {
 		params.Status = status
 	}
+
+	params.Handling = store.ParseAlertHandling(q.Get("handling"))
 
 	// assignedToMe resolves against the caller, so it wins over an explicit
 	// assignment value. The frontend only ever sends one of the two.
@@ -209,6 +213,11 @@ func (h *AlertsHandler) GetHistory(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusInternalServerError, "Failed to fetch alert history")
 		return
 	}
+	out := alertHistoryResponse(rows)
+	successData(w, out)
+}
+
+func alertHistoryResponse(rows []db.ListAlertHistoryByAlertIDRow) []map[string]interface{} {
 	out := make([]map[string]interface{}, len(rows))
 	for i, row := range rows {
 		u := map[string]interface{}{}
@@ -220,18 +229,24 @@ func (h *AlertsHandler) GetHistory(w http.ResponseWriter, r *http.Request) {
 			if row.Email != nil {
 				u["email"] = *row.Email
 			}
+			u["first_name"] = row.FirstName
+			u["last_name"] = row.LastName
+		}
+		var meta interface{} = map[string]interface{}{}
+		if len(row.Metadata) > 0 && json.Valid(row.Metadata) {
+			meta = json.RawMessage(row.Metadata)
 		}
 		out[i] = map[string]interface{}{
 			"id":         row.ID,
 			"alert_id":   row.AlertID,
 			"user_id":    row.UserID,
 			"action":     row.Action,
-			"metadata":   row.Metadata,
+			"metadata":   meta,
 			"created_at": row.CreatedAt.Time,
 			"user":       u,
 		}
 	}
-	successData(w, out)
+	return out
 }
 
 // PerformAction handles POST /alerts/:id/action.
