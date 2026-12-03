@@ -2504,6 +2504,7 @@ func runStreamingPatchCmdStreams(sink patchSink, cmd *exec.Cmd) (string, string,
 	errStream := &stepStream{sink: sink}
 	cmd.Stdout = outStream
 	cmd.Stderr = errStream
+	setOwnProcessGroup(cmd)
 	if err := cmd.Start(); err != nil {
 		return "", "", fmt.Errorf("start: %w", err)
 	}
@@ -2639,13 +2640,6 @@ func patchTypeRefusal(pkgManager, patchType string, dryRun bool) string {
 // Supports apt-get (Debian/Ubuntu), dnf, yum (RHEL-based), pkg (FreeBSD), pacman (Arch),
 // apk (Alpine) and zypper (openSUSE, SLES). When dryRun is true, simulates and sends dry_run_completed instead of completed.
 func runPatch(patchRunID, patchType string, packageNames []string, dryRun bool, opts *runOptions, versions map[string]string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
-	defer cancel()
-
-	// Register cancel fn so the server can request an interrupt via "patch_run_stop".
-	patchRunCancels.Store(patchRunID, cancel)
-	defer patchRunCancels.Delete(patchRunID)
-
 	httpClient := client.New(cfgManager, logger)
 	packageMgr := packages.New(logger, packages.CacheRefreshConfig{
 		Mode:   cfgManager.GetPackageCacheRefreshMode(),
@@ -2654,6 +2648,14 @@ func runPatch(patchRunID, patchType string, packageNames []string, dryRun bool, 
 	pkgManager := packageMgr.DetectPackageManager()
 	req := newPatchRequest(pkgManager, patchType, packageNames, dryRun, cfgManager.GetAptDisableRetries())
 	opts.apply(req)
+
+	wd := newPatchWatchdog(patchIdleLimit(time.Duration(req.AptLockWaitSeconds)*time.Second), patchMaxDuration)
+	defer wd.Stop()
+	ctx := wd.ctx
+
+	// Register cancel fn so the server can request an interrupt via "patch_run_stop".
+	patchRunCancels.Store(patchRunID, context.CancelFunc(wd.Interrupt))
+	defer patchRunCancels.Delete(patchRunID)
 	if len(versions) > 0 {
 		if why := pinRefusal(req, versions); why != "" {
 			_ = httpClient.SendPatchOutput(ctx, patchRunID, "failed", "", why)
@@ -2677,12 +2679,20 @@ func runPatch(patchRunID, patchType string, packageNames []string, dryRun bool, 
 	fullOutput.Grow(8192)
 	sink := newStreamSink(httpClient, patchRunID, &fullOutput)
 	defer sink.Close()
+	sink.activity = wd.Touch
 
 	_, stepErr := runPatchRequest(ctx, req, sink)
+	wd.Stop()
 	if stepErr != nil && stepErr.Error() == packageNamesRequired && !ownPatchRunner(pkgManager) {
 		sink.Close()
-		_ = httpClient.SendPatchOutput(ctx, patchRunID, "failed", fullOutput.String(), packageNamesRequired)
+		failCtx, failCancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer failCancel()
+		_ = httpClient.SendPatchOutput(failCtx, patchRunID, "failed", fullOutput.String(), packageNamesRequired)
 		return errors.New(packageNamesRequired)
+	}
+	if terr := wd.TimeoutErr(); terr != nil {
+		sink.WriteString("\n[patchmon] " + terr.Error() + "\n")
+		stepErr = terr
 	}
 
 	_, wasStopped := patchRunStopped.LoadAndDelete(patchRunID)
