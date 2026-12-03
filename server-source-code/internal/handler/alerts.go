@@ -40,13 +40,14 @@ var alertListSeverities = map[string]bool{
 }
 
 var alertListStatuses = map[string]bool{
-	"open":          true,
-	"acknowledged":  true,
-	"investigating": true,
-	"escalated":     true,
-	"silenced":      true,
-	"done":          true,
-	"resolved":      true,
+	"open":           true,
+	"unacknowledged": true,
+	"acknowledged":   true,
+	"investigating":  true,
+	"escalated":      true,
+	"silenced":       true,
+	"done":           true,
+	"resolved":       true,
 }
 
 // List handles GET /alerts.

@@ -12,6 +12,7 @@ export const HOST_SCOPE_KEYS = [
 	["navigationStats"],
 	["hostFilterOptions"],
 	["dashboardStats"],
+	["dashboardAttention"],
 ];
 
 export const invalidateHostScope = (queryClient) =>

@@ -29,6 +29,11 @@ export const dashboardStatsQuery = {
 	queryFn: () => dashboardAPI.getStats().then((res) => res.data),
 };
 
+export const dashboardAttentionQuery = {
+	queryKey: ["dashboardAttention"],
+	queryFn: () => dashboardAPI.getAttention().then((res) => res.data),
+};
+
 export const hostFilterOptionsQuery = {
 	queryKey: ["hostFilterOptions"],
 	queryFn: () => dashboardAPI.getHostFilterOptions().then((res) => res.data),

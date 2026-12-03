@@ -69,6 +69,7 @@ import { isCardPermitted } from "../components/dashboard/cardPermissions";
 import GettingStarted, {
 	shouldShowGettingStarted,
 } from "../components/dashboard/GettingStarted";
+import NeedsAttention from "../components/dashboard/NeedsAttention";
 import OsDistributionChart from "../components/dashboard/OsDistributionChart";
 import OsDistributionPie from "../components/dashboard/OsDistributionPie";
 import SortableDashboardCard, {
@@ -139,6 +140,7 @@ const WIDGET_CARD_IDS = {
 // is part-way through editing.
 const DASHBOARD_REFRESH_KEYS = [
 	["dashboardStats"],
+	["dashboardAttention"],
 	["packageTrends"],
 	["dashboardRecentUsers"],
 	["dashboardRecentCollection"],
@@ -2033,6 +2035,11 @@ const Dashboard = ({ onEditModeChange }) => {
 					</>
 				}
 			/>
+
+			{!dashboard_edit_mode &&
+				!shouldShowGettingStarted(stats, dashboard_edit_mode) && (
+					<NeedsAttention />
+				)}
 
 			{/* Edit mode bar: row layout, drag to reorder, Save order, Cancel */}
 			{dashboard_edit_mode && (

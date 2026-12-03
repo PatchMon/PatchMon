@@ -10,6 +10,7 @@ import {
 	complianceActiveScansQuery,
 	complianceDashboardQuery,
 	coordinationRulesQuery,
+	dashboardAttentionQuery,
 	dashboardStatsQuery,
 	hostCountsQuery,
 	hostFilterOptionsQuery,
@@ -83,7 +84,10 @@ const vulnPrefetch = (qc) =>
 		: [];
 
 const dashboardTabPrefetchers = {
-	overview: (qc) => [qc.prefetchQuery(dashboardStatsQuery)],
+	overview: (qc) => [
+		qc.prefetchQuery(dashboardStatsQuery),
+		qc.prefetchQuery(dashboardAttentionQuery),
+	],
 	patching: (qc) => [qc.prefetchQuery(patchingDashboardQuery)],
 	compliance: (qc) => [
 		qc.prefetchQuery(complianceDashboardQuery),
