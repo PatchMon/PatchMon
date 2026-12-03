@@ -2117,13 +2117,26 @@ const Hosts = () => {
 						{(hostCounts?.total ?? hosts?.length ?? 0) === 0 &&
 						activeFilterChips.length === 0 &&
 						!searchTerm ? (
-							<div className="text-center py-8">
+							<div className="text-center py-12">
 								<Server className="h-12 w-12 text-secondary-400 mx-auto mb-4" />
-								<p className="text-secondary-500">No hosts registered yet</p>
-								<p className="text-sm text-secondary-400 mt-2">
-									Click "Add Host" to manually register a new host and get API
-									credentials
+								<h3 className="text-lg font-medium text-secondary-900 dark:text-white mb-2">
+									No hosts yet
+								</h3>
+								<p className="text-secondary-600 dark:text-secondary-300 mb-6">
+									{canManageHosts()
+										? "Add a host to get the install command for its agent."
+										: "Ask someone who can manage hosts to add one."}
 								</p>
+								{canManageHosts() && (
+									<button
+										type="button"
+										onClick={() => setShowAddModal(true)}
+										className="btn-primary flex items-center gap-2 mx-auto min-h-[44px] md:min-h-0"
+									>
+										<Plus className="h-4 w-4" />
+										Add Host
+									</button>
+								)}
 							</div>
 						) : !hosts || hosts.length === 0 || visibleHosts.length === 0 ? (
 							<div className="text-center py-8">

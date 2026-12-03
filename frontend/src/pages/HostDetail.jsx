@@ -129,6 +129,9 @@ import { ssgContentBehind } from "../utils/ssgVersion";
 import AgentActivityTab from "./hostdetail/AgentActivityTab";
 import CredentialsModal from "./hostdetail/CredentialsModal";
 import DeleteConfirmationModal from "./hostdetail/DeleteConfirmationModal";
+import HostPatchActions, {
+	hostSecurityPackagesKey,
+} from "./hostdetail/HostPatchActions";
 import PatchingRunOutput from "./hostdetail/PatchingRunOutput";
 
 /**
@@ -207,6 +210,7 @@ const HostDetail = () => {
 	const toast = useToast();
 	const {
 		canManageHosts,
+		canManagePatching,
 		canManagePolicies,
 		canRebootHosts,
 		canUseRemoteAccess,
@@ -338,6 +342,7 @@ const HostDetail = () => {
 			["compliance-setup-status", hostId],
 			["docker", "host", hostId],
 			["patching-runs", hostId],
+			hostSecurityPackagesKey(hostId),
 		],
 		[hostId],
 	);
@@ -566,7 +571,7 @@ const HostDetail = () => {
 			return;
 		}
 		const immediate = runs.filter((r) => r.immediate);
-		if (immediate.length === 1) {
+		if (!info?.deferred && immediate.length === 1) {
 			navigate(`/patching/runs/${immediate[0].runId}`);
 			return;
 		}
@@ -1809,6 +1814,15 @@ const HostDetail = () => {
 			<div className="flex-1 md:overflow-hidden">
 				{/* Mobile View - All sections as cards stacked vertically */}
 				<div className="md:hidden space-y-4 pb-4">
+					{canManagePatching() && (
+						<HostPatchActions
+							host={host}
+							hostId={hostId}
+							connected={Boolean(wsStatus?.connected)}
+							onPatchAll={() => setShowPatchConfirmModal(true)}
+							onPatchSuccess={handlePatchWizardSuccess}
+						/>
+					)}
 					{/* Host Info Card */}
 					<div className="card p-4">
 						<h3 className="text-lg font-semibold text-secondary-900 dark:text-white mb-4 flex items-center gap-2">
@@ -4150,6 +4164,15 @@ const HostDetail = () => {
 						{/* Patching Tab */}
 						{activeTab === "patching" && (
 							<div className="space-y-4">
+								{canManagePatching() && (
+									<HostPatchActions
+										host={host}
+										hostId={hostId}
+										connected={Boolean(wsStatus?.connected)}
+										onPatchAll={() => setShowPatchConfirmModal(true)}
+										onPatchSuccess={handlePatchWizardSuccess}
+									/>
+								)}
 								<div className="flex flex-wrap items-center gap-3 mb-4">
 									<span className="text-sm text-secondary-600 dark:text-secondary-400">
 										Status:

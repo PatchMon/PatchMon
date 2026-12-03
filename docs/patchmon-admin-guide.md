@@ -540,7 +540,9 @@ You will need:
 ### Opening the Add Host Wizard
 
 1. In the left navigation, open **Inventory** and click **Hosts**. The Hosts page loads with the **Total Hosts**, **Needs Updates**, **Needs Reboots**, and **Connection Status** summary cards at the top.
-2. In the top header, click the blue **Add Host** button (icon: `+`). A modal titled **Add New Host** opens.
+2. In the top header, click the blue **Add Host** button (icon: `+`). A modal titled **Add New Host** opens. When no hosts exist yet, the same button is also in the middle of the page.
+
+Before the first host is added, the Dashboard's **Overview** tab shows an **Add your first host** panel instead of the empty cards. Its button opens the same wizard, and it links to **Create a host group** (with `can_manage_hosts`) and **Set up a host policy** (with `can_manage_policies`). Once one host exists, the Overview shows your usual cards.
 
 The wizard has four steps:
 
@@ -992,10 +994,15 @@ The containers and images lists show an update status for each row, and users wi
 
 Per-host patch run history and trigger point. Shows:
 
+- A **Pending updates** panel, for users with `can_manage_patching`, showing how many security updates and how many updates in total the host has pending, with two buttons:
+    - **Patch security updates (N)** opens the Patch Wizard for this host with every pending security update selected, as a `patch_package` run, so you can trim the list, validate and approve it. On Windows only the updates PatchMon can patch are included.
+    - **Patch all updates (N)** opens the same wizard as the **Patch all** button in the header.
+
+  On a phone the same panel is at the top of the host page. Both buttons are disabled while the agent is offline or when there is nothing to patch, and the reason is shown under them. **Patch security updates** is also disabled on Arch Linux hosts, which do not support partial upgrades; use **Patch all updates** there.
 - A filterable, sortable, paginated list of runs for this host.
 - Status chips (queued, running, completed, failed, approval pending).
 - Inline output for completed runs.
-- The **Patch all** button at the top of the Host Detail page is the quick way to start a new run scoped to this host.
+- The **Patch all** button at the top of the Host Detail page starts the same run as **Patch all updates** from any tab.
 - A link to the host's reboots, which are listed in [Agent Activity](#agent-activity) under the **Reboot** type.
 
 ### Compliance (conditional)
@@ -2092,7 +2099,7 @@ PatchMon restarts a Mac only when you ask it to, with **Reboot after patching** 
 There are two ways into patching from the left-hand navigation:
 
 1. **Patching** (top-level sidebar item): the fleet-wide view. This is the page described in [Running a Patch](#running-a-patch), [Patch Policies and Scheduling](#patch-policies-and-scheduling), and [Patch History and Live Logs](#patch-history-and-live-logs).
-2. **Hosts → *select a host* → Patching tab**: the per-host view. Start a **Patch all** run for that host, watch its packages list, open any previous patch run for this host.
+2. **Hosts → *select a host* → Patching tab**: the per-host view. Patch the host's security updates or all its updates, and open any previous patch run for this host.
 
 You can also enter the Patching UI from:
 
@@ -2138,16 +2145,17 @@ Assumes you have the `can_manage_patching` permission. If the action buttons are
 
 ### Starting Points
 
-There are three entry points into a patch run:
+These are the entry points into a patch run:
 
 | Entry point | What gets pre-filled | Typical use |
 |---|---|---|
-| **Host Detail → Patching tab → Patch all** | Target host is locked; patch type is `patch_all` | "Update everything on this host, now." |
-| **Host Detail → Patching tab → Patch selected packages** | Target host is locked; patch type is `patch_package` with the packages you ticked | "Patch just these two CVEs on this host." |
+| **Host Detail → Patching tab → Patch all updates** (or **Patch all** in the header) | Target host is locked; patch type is `patch_all` | "Update everything on this host, now." |
+| **Host Detail → Patching tab → Patch security updates** | Target host is locked; patch type is `patch_package` with every pending security update selected | "Patch just the security updates on this host." |
+| **Packages → *filter by host* → *select packages* → Patch selected** | Target host is locked; patch type is `patch_package` with the packages you ticked | "Patch just these two packages on this host." |
 | **Packages → *select a package* → Patch this package** | Package name is locked; host list is discovered from fleet inventory (only hosts that actually need the update) | "Roll out this specific package across the fleet." |
 | **Hosts → *select hosts* → Patch selected** | The selected hosts are locked; patch type is `patch_all` | "Update everything on these 40 web servers, five at a time." |
 
-All three funnel into the same **Patch Wizard**, a single modal used everywhere patching is initiated, so the mental model is identical regardless of where you started from.
+All of them funnel into the same **Patch Wizard**, a single modal used everywhere patching is initiated, so the mental model is identical regardless of where you started from.
 
 ---
 
@@ -2173,7 +2181,7 @@ Navigation is forward-only through the wizard; the **Back** button steps through
 This is the simplest case: update every out-of-date package on one host.
 
 1. Open **Hosts** → *select your host* → **Patching** tab.
-2. Click **Patch all**. The wizard opens at the **Timing** step (Hosts, Packages, Validate and Approval are all skipped for `patch_all`).
+2. Click **Patch all updates** (or **Patch all** in the header). The wizard opens at the **Timing** step (Hosts, Packages, Validate and Approval are all skipped for `patch_all`).
 3. Review the effective patch policy shown on the Timing step. If the host has a delayed or fixed-time policy attached, the wizard tells you when the run will actually start (for example "Runs at 03:00 Europe/London").
 4. If you need to bypass the delay, tick **Run immediately**. This sets `schedule_override=immediate` on the trigger call and fires the run as soon as the worker dequeues it.
 5. Click **Next** to advance to **Submit**.

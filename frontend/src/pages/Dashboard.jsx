@@ -41,6 +41,7 @@ import {
 import { useCallback, useEffect, useState } from "react";
 import { Doughnut, Line, Pie } from "react-chartjs-2";
 import { useNavigate } from "react-router-dom";
+import AddHostWizard from "../components/AddHostWizard";
 import {
 	ALERTING_WIDGET_CARD_IDS,
 	AlertResponderWorkload,
@@ -65,6 +66,9 @@ import {
 } from "../components/compliance/widgets";
 import { chartGridColor } from "../components/compliance/widgets/chartOptions";
 import { isCardPermitted } from "../components/dashboard/cardPermissions";
+import GettingStarted, {
+	shouldShowGettingStarted,
+} from "../components/dashboard/GettingStarted";
 import OsDistributionChart from "../components/dashboard/OsDistributionChart";
 import OsDistributionPie from "../components/dashboard/OsDistributionPie";
 import SortableDashboardCard, {
@@ -101,6 +105,7 @@ import {
 } from "../utils/api";
 import { complianceAPI } from "../utils/complianceApi";
 import { patchingAPI } from "../utils/patchingApi";
+import { invalidateHostScope } from "../utils/queryScopes";
 
 // Register Chart.js components
 ChartJS.register(
@@ -245,7 +250,8 @@ const Dashboard = ({ onEditModeChange }) => {
 	const query_client = useQueryClient();
 	const toast = useToast();
 	const { isDark, isGlass } = useTheme();
-	const { permissions } = useAuth();
+	const { permissions, canManageHosts, canManagePolicies } = useAuth();
+	const [showAddHost, setShowAddHost] = useState(false);
 	const cardPermitted = (cardId) =>
 		isCardPermitted(cardId, permissions, WIDGET_CARD_IDS);
 
@@ -2344,6 +2350,13 @@ const Dashboard = ({ onEditModeChange }) => {
 							: null}
 					</DragOverlay>
 				</DndContext>
+			) : shouldShowGettingStarted(stats, dashboard_edit_mode) ? (
+				<GettingStarted
+					canAddHost={canManageHosts()}
+					canManageGroups={canManageHosts()}
+					canManagePolicies={canManagePolicies()}
+					onAddHost={() => setShowAddHost(true)}
+				/>
 			) : (
 				(() => {
 					const order_source = edit_mode_order ?? cardPreferences;
@@ -2394,6 +2407,13 @@ const Dashboard = ({ onEditModeChange }) => {
 					);
 				})()
 			)}
+			<AddHostWizard
+				isOpen={showAddHost}
+				onClose={() => {
+					setShowAddHost(false);
+					invalidateHostScope(query_client);
+				}}
+			/>
 		</div>
 	);
 };
