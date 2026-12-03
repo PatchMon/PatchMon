@@ -323,15 +323,8 @@ func (h *ComplianceHandler) ReceiveScans(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	host, err := h.hostsStore.GetByApiID(r.Context(), apiID)
-	if err != nil || host == nil {
-		JSON(w, http.StatusUnauthorized, map[string]string{"error": "Invalid API credentials"})
-		return
-	}
-
-	ok, err := util.VerifyAPIKey(apiKey, host.ApiKey)
-	if err != nil || !ok {
-		JSON(w, http.StatusUnauthorized, map[string]string{"error": "Invalid API credentials"})
+	host := AuthenticateAgentKey(r.Context(), w, h.hostsStore, apiID, apiKey)
+	if host == nil {
 		return
 	}
 
@@ -1854,7 +1847,7 @@ func (h *ComplianceHandler) SSGContent(w http.ResponseWriter, r *http.Request) {
 }
 
 // authenticateAgent verifies agent API credentials from the request headers,
-// writing a 401 and returning false when they are missing or invalid.
+// writing the failure and returning false when they cannot be accepted.
 func (h *ComplianceHandler) authenticateAgent(w http.ResponseWriter, r *http.Request) bool {
 	apiID := r.Header.Get("X-API-ID")
 	apiKey := r.Header.Get("X-API-KEY")
@@ -1862,20 +1855,7 @@ func (h *ComplianceHandler) authenticateAgent(w http.ResponseWriter, r *http.Req
 		JSON(w, http.StatusUnauthorized, map[string]string{"error": "API credentials required"})
 		return false
 	}
-
-	host, err := h.hostsStore.GetByApiID(r.Context(), apiID)
-	if err != nil || host == nil {
-		JSON(w, http.StatusUnauthorized, map[string]string{"error": "Invalid API credentials"})
-		return false
-	}
-
-	ok, err := util.VerifyAPIKey(apiKey, host.ApiKey)
-	if err != nil || !ok {
-		JSON(w, http.StatusUnauthorized, map[string]string{"error": "Invalid API credentials"})
-		return false
-	}
-
-	return true
+	return AuthenticateAgentKey(r.Context(), w, h.hostsStore, apiID, apiKey) != nil
 }
 
 var agentProfileIDPattern = regexp.MustCompile(`^[a-zA-Z0-9_.\-]{1,256}$`)

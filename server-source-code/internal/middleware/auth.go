@@ -9,6 +9,7 @@ import (
 
 	"log/slog"
 
+	"github.com/PatchMon/PatchMon/server-source-code/internal/authfail"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
@@ -104,6 +105,10 @@ func AuthWithSessionCheck(cfg *config.Config, sessionsStore *store.SessionsStore
 			// setting SESSION_INACTIVITY_TIMEOUT_MINUTES=0.
 			if sessionID != "" && sessionsStore != nil {
 				sess, err := sessionsStore.GetAuthState(r.Context(), sessionID, userID)
+				if authfail.Outage(err) {
+					authfail.WriteUnavailable(w, "auth: session", err, "session_id", sessionID)
+					return
+				}
 				if err != nil || sess == nil {
 					http.Error(w, `{"error":"Session expired"}`, http.StatusUnauthorized)
 					return

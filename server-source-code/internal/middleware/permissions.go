@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"slices"
 
+	"github.com/PatchMon/PatchMon/server-source-code/internal/authfail"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 )
@@ -24,6 +25,10 @@ func RequireAnyPermission(permissions *store.PermissionsStore, perms ...string) 
 				return
 			}
 			p, err := permissions.GetByRole(r.Context(), role)
+			if authfail.Outage(err) {
+				authfail.WriteUnavailable(w, "auth: role permissions", err, "role", role)
+				return
+			}
 			if err != nil || p == nil {
 				writeJSONError(w, http.StatusForbidden, "Access denied")
 				return

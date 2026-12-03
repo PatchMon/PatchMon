@@ -6,6 +6,7 @@ import (
 	"errors"
 	"slices"
 
+	"github.com/PatchMon/PatchMon/server-source-code/internal/authfail"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
@@ -22,6 +23,11 @@ const OfflineAccess = "offline_access"
 var scopes = []string{HostsRead, PackagesRead, RepositoriesRead, PatchingRead, PatchingWrite, OfflineAccess}
 var readScopes = []string{HostsRead, PackagesRead, RepositoriesRead, PatchingRead}
 var errDenied = errors.New("access denied")
+
+type unavailableError struct{ err error }
+
+func (e unavailableError) Error() string { return "storage unavailable: " + e.err.Error() }
+func (e unavailableError) Unwrap() error { return e.err }
 
 var toolScopes = map[string][]string{
 	"list_hosts":               {HostsRead},
@@ -42,6 +48,9 @@ func authorize(ctx context.Context, db database.DBProvider, userID string, grant
 
 func userPermissions(ctx context.Context, queries store.MCPOAuthQueries, userID string) (*models.User, db.RolePermission, error) {
 	row, err := queries.User(ctx, userID)
+	if authfail.Outage(err) {
+		return nil, db.RolePermission{}, unavailableError{err}
+	}
 	if err != nil {
 		return nil, db.RolePermission{}, errDenied
 	}
@@ -50,6 +59,9 @@ func userPermissions(ctx context.Context, queries store.MCPOAuthQueries, userID 
 		return nil, db.RolePermission{}, errDenied
 	}
 	p, err := queries.RolePermissions(ctx, u.Role)
+	if authfail.Outage(err) {
+		return nil, db.RolePermission{}, unavailableError{err}
+	}
 	if err != nil {
 		return nil, db.RolePermission{}, errDenied
 	}

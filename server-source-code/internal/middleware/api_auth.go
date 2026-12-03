@@ -11,6 +11,7 @@ import (
 
 	"log/slog"
 
+	"github.com/PatchMon/PatchMon/server-source-code/internal/authfail"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/clientip"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
@@ -74,6 +75,10 @@ func ApiAuthForIntegration(tokens *store.AutoEnrollmentStore, integrationType st
 
 			ctx := r.Context()
 			token, err := tokens.GetByKey(ctx, apiKey)
+			if authfail.Outage(err) {
+				authfail.WriteUnavailable(w, "api_auth", err, "path", r.URL.Path)
+				return
+			}
 			if err != nil {
 				if log != nil {
 					log.Debug("api_auth failed: token not found", "path", r.URL.Path, "api_key", apiKey, "error", err)

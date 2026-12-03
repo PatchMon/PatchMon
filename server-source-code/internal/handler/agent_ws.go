@@ -13,7 +13,6 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/agentregistry"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
-	"github.com/PatchMon/PatchMon/server-source-code/internal/util"
 	"github.com/gorilla/websocket"
 )
 
@@ -89,15 +88,8 @@ func (h *AgentWSHandler) ServeWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	host, err := h.hosts.GetByApiID(r.Context(), apiID)
-	if err != nil || host == nil {
-		http.Error(w, "Invalid API credentials", http.StatusUnauthorized)
-		return
-	}
-
-	ok, err := util.VerifyAPIKey(apiKey, host.ApiKey)
-	if err != nil || !ok {
-		http.Error(w, "Invalid API credentials", http.StatusUnauthorized)
+	host := AuthenticateAgentKey(r.Context(), w, h.hosts, apiID, apiKey)
+	if host == nil {
 		return
 	}
 

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/PatchMon/PatchMon/server-source-code/internal/authfail"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
@@ -72,6 +73,10 @@ func (h *UsersHandler) ResetTfa(w http.ResponseWriter, r *http.Request) {
 	}
 
 	actor, err := h.users.GetByID(ctx, actorID)
+	if authfail.Outage(err) {
+		authfail.WriteUnavailable(w, "tfa reset: actor", err, "user_id", actorID)
+		return
+	}
 	if err != nil || actor == nil {
 		Error(w, http.StatusUnauthorized, "Unauthorized")
 		return

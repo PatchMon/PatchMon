@@ -15,6 +15,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/PatchMon/PatchMon/server-source-code/internal/authfail"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/calendar"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
@@ -656,42 +657,59 @@ func feedNotFound(w http.ResponseWriter) {
 
 var dummyFeedHash = sha256.Sum256([]byte("calendar-feed-dummy"))
 
-func (h *CalendarHandler) feedViewer(ctx context.Context, feedID, secret string) (*store.CalendarFeedAuth, *models.Settings, calendar.Viewer, bool) {
+func (h *CalendarHandler) feedViewer(ctx context.Context, feedID, secret string) (*store.CalendarFeedAuth, *models.Settings, calendar.Viewer, error) {
 	raw, decErr := base64.RawURLEncoding.DecodeString(secret)
 	sum := sha256.Sum256(raw)
 	if _, err := uuid.Parse(feedID); err != nil || decErr != nil || len(raw) != feedSecretBytes {
 		subtle.ConstantTimeCompare(sum[:], dummyFeedHash[:])
-		return nil, nil, calendar.Viewer{}, false
+		return nil, nil, calendar.Viewer{}, nil
 	}
 	feed, err := h.store.GetFeedForAuth(ctx, feedID)
+	if authfail.Outage(err) {
+		return nil, nil, calendar.Viewer{}, err
+	}
 	if err != nil || feed == nil {
 		subtle.ConstantTimeCompare(sum[:], dummyFeedHash[:])
-		return nil, nil, calendar.Viewer{}, false
+		return nil, nil, calendar.Viewer{}, nil
 	}
 	if subtle.ConstantTimeCompare(sum[:], feed.SecretHash) != 1 {
-		return nil, nil, calendar.Viewer{}, false
+		return nil, nil, calendar.Viewer{}, nil
 	}
 	s, err := h.settingsFor(ctx)
+	if authfail.Outage(err) {
+		return nil, nil, calendar.Viewer{}, err
+	}
 	if err != nil || s == nil || !s.CalendarFeedsEnabled {
-		return nil, nil, calendar.Viewer{}, false
+		return nil, nil, calendar.Viewer{}, nil
 	}
 	if h.modules != nil && h.modules.Has(ctx, "core") == license.ModuleAbsent {
-		return nil, nil, calendar.Viewer{}, false
+		return nil, nil, calendar.Viewer{}, nil
 	}
 	u, err := h.users.GetByID(ctx, feed.UserID)
+	if authfail.Outage(err) {
+		return nil, nil, calendar.Viewer{}, err
+	}
 	if err != nil || u == nil || !u.IsActive || u.PasswordChangePending() || u.TfaEnrolmentPending() {
-		return nil, nil, calendar.Viewer{}, false
+		return nil, nil, calendar.Viewer{}, nil
 	}
 	p, err := h.permissions.GetByRole(ctx, u.Role)
-	if err != nil || p == nil || !calendar.CanSubscribe(p) {
-		return nil, nil, calendar.Viewer{}, false
+	if authfail.Outage(err) {
+		return nil, nil, calendar.Viewer{}, err
 	}
-	return feed, s, calendar.Viewer{UserID: u.ID, Perms: p}, true
+	if err != nil || p == nil || !calendar.CanSubscribe(p) {
+		return nil, nil, calendar.Viewer{}, nil
+	}
+	return feed, s, calendar.Viewer{UserID: u.ID, Perms: p}, nil
 }
 
 func (h *CalendarHandler) ServeFeed(w http.ResponseWriter, r *http.Request) {
-	feed, s, v, ok := h.feedViewer(r.Context(), chi.URLParam(r, "feedId"), chi.URLParam(r, "secret"))
-	if !ok {
+	feed, s, v, err := h.feedViewer(r.Context(), chi.URLParam(r, "feedId"), chi.URLParam(r, "secret"))
+	if err != nil {
+		w.Header().Set("Cache-Control", "no-store")
+		authfail.WriteUnavailable(w, "calendar feed", err)
+		return
+	}
+	if feed == nil {
 		feedNotFound(w)
 		return
 	}

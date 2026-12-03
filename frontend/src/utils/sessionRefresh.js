@@ -30,7 +30,14 @@ export const fetchWithSessionRefresh = async (url, options) => {
 	if (response.status !== 401) return response;
 	try {
 		await requestTokenRefresh();
-	} catch {
+	} catch (refreshError) {
+		const status = refreshError?.response?.status;
+		if (status && status !== 401) {
+			return new Response(JSON.stringify(refreshError.response.data ?? {}), {
+				status,
+				headers: { "Content-Type": "application/json" },
+			});
+		}
 		return response;
 	}
 	return fetch(url, options);

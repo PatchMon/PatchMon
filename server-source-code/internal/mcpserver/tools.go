@@ -157,6 +157,10 @@ func (s *Server) MCP(w http.ResponseWriter, r *http.Request) {
 	st := s.storage(r)
 	p := s.provider(st)
 	_, ar, err := p.IntrospectToken(r.Context(), raw, fosite.AccessToken, &fosite.DefaultSession{})
+	if ue := (unavailableError{}); errors.As(err, &ue) {
+		unavailable(w, ue)
+		return
+	}
 	if err != nil || !ar.GetGrantedAudience().Has(st.resource) {
 		s.challenge(w, r, true)
 		return
@@ -164,6 +168,10 @@ func (s *Server) MCP(w http.ResponseWriter, r *http.Request) {
 	userID := ar.GetSession().GetSubject()
 	granted := []string(ar.GetGrantedScopes())
 	_, perms, err := userPermissions(r.Context(), st.q(r.Context()), userID)
+	if ue := (unavailableError{}); errors.As(err, &ue) {
+		unavailable(w, ue)
+		return
+	}
 	if err != nil {
 		s.challenge(w, r, true)
 		return
