@@ -410,3 +410,42 @@ func TestSigningSecretCoversTheSentBody(t *testing.T) {
 		})
 	}
 }
+
+func TestSlackTextShowsUserTextLiterally(t *testing.T) {
+	p := testPayload()
+	p.EventType = "patch_run_cancelled"
+	p.Title = "Patch Run Declined - <!here>"
+	p.Message = "declined by bob: <!channel> see <https://evil.example|Re-login> & retry"
+	p.Metadata = map[string]interface{}{"host_name": "web-<@U123>", "error_message": "<!everyone>"}
+	got := slackIncomingWebhookText(p)
+	for _, raw := range []string{"<!channel>", "<!here>", "<!everyone>", "<@U123>", "<https://evil.example|Re-login>"} {
+		if strings.Contains(got, raw) {
+			t.Errorf("slack text still carries the control sequence %q: %q", raw, got)
+		}
+	}
+	for _, want := range []string{"&lt;!channel&gt;", "&lt;https://evil.example|Re-login&gt;", "&amp; retry", "web-&lt;@U123&gt;"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("slack text is missing %q: %q", want, got)
+		}
+	}
+}
+
+func TestDiscordBodyAllowsNoMentions(t *testing.T) {
+	p := testPayload()
+	p.Message = "@everyone @here <@&123>"
+	b, err := discordWebhookBody(p)
+	if err != nil {
+		t.Fatalf("discordWebhookBody: %v", err)
+	}
+	var got map[string]interface{}
+	if err := json.Unmarshal(b, &got); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	am, ok := got["allowed_mentions"].(map[string]interface{})
+	if !ok {
+		t.Fatalf("no allowed_mentions in %s", b)
+	}
+	if parse, ok := am["parse"].([]interface{}); !ok || len(parse) != 0 {
+		t.Errorf("allowed_mentions.parse = %v, want an empty list", am["parse"])
+	}
+}
