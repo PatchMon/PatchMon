@@ -341,12 +341,14 @@ type dashboardHostRow struct {
 	TotalPackagesCount     int32
 	// ReportingState is one of "reporting", "overdue", "stale" — derived from
 	// last_update vs the configured update interval. Independent of WS status.
-	ReportingState     string
-	ConfigVersion      *string
-	ReportedHostID     *string
-	HostIDMismatch     bool
-	IdentityConflictAt pgtype.Timestamp
-	AgentPermissions   []byte
+	ReportingState       string
+	ConfigVersion        *string
+	ReportedHostID       *string
+	HostIDMismatch       bool
+	IdentityConflictAt   pgtype.Timestamp
+	ReportRejectedAt     pgtype.Timestamp
+	ReportRejectedReason *string
+	AgentPermissions     []byte
 	// UpdateState is one of "up_to_date", "updates_pending", "security_required"
 	// — derived from per-host package counts.
 	UpdateState string
@@ -628,6 +630,7 @@ func (s *DashboardStore) GetHostsWithCounts(ctx context.Context, params HostsLis
 					SecurityUpdatesCount: r.SecurityUpdatesCount, TotalPackagesCount: r.TotalPackagesCount,
 					ReportingState: r.ReportingState, UpdateState: r.UpdateState,
 					ConfigVersion: r.ConfigVersion, ReportedHostID: r.ReportedHostID, HostIDMismatch: r.HostIDMismatch, IdentityConflictAt: r.IdentityConflictAt,
+					ReportRejectedAt: r.ReportRejectedAt, ReportRejectedReason: r.ReportRejectedReason,
 					AgentPermissions: r.AgentPermissions,
 				}
 			}
@@ -650,6 +653,7 @@ func (s *DashboardStore) GetHostsWithCounts(ctx context.Context, params HostsLis
 					SecurityUpdatesCount: r.SecurityUpdatesCount, TotalPackagesCount: r.TotalPackagesCount,
 					ReportingState: r.ReportingState, UpdateState: r.UpdateState,
 					ConfigVersion: r.ConfigVersion, ReportedHostID: r.ReportedHostID, HostIDMismatch: r.HostIDMismatch, IdentityConflictAt: r.IdentityConflictAt,
+					ReportRejectedAt: r.ReportRejectedAt, ReportRejectedReason: r.ReportRejectedReason,
 					AgentPermissions: r.AgentPermissions,
 				}
 			}
@@ -722,12 +726,14 @@ func (s *DashboardStore) GetHostsWithCounts(ctx context.Context, params HostsLis
 			"totalPackagesCount": h.TotalPackagesCount,
 			// New independent host-status pills (additive, see backend/host-status redesign).
 			// Existing isStale / effectiveStatus / updatesCount remain byte-identical for back-compat.
-			"reportingState":       h.ReportingState,
-			"updateState":          h.UpdateState,
-			"config_version":       h.ConfigVersion,
-			"reported_host_id":     h.ReportedHostID,
-			"host_id_mismatch":     h.HostIDMismatch,
-			"identity_conflict_at": pgTimePtr(h.IdentityConflictAt),
+			"reportingState":         h.ReportingState,
+			"updateState":            h.UpdateState,
+			"config_version":         h.ConfigVersion,
+			"reported_host_id":       h.ReportedHostID,
+			"host_id_mismatch":       h.HostIDMismatch,
+			"identity_conflict_at":   pgTimePtr(h.IdentityConflictAt),
+			"report_rejected_at":     pgTimePtr(h.ReportRejectedAt),
+			"report_rejected_reason": h.ReportRejectedReason,
 		}
 	}
 	return &HostsListResult{
@@ -968,7 +974,9 @@ func (s *DashboardStore) GetHostDetail(ctx context.Context, hostID string, histo
 		"agent_version": host.AgentVersion, "auto_update": host.AutoUpdate, "notes": host.Notes,
 		"config_version": host.ConfigVersion, "reported_host_id": host.ReportedHostID, "host_id_mismatch": host.HostIDMismatch(),
 		"identity_conflict_at": host.IdentityConflictAt, "credentials_reissued_at": host.CredentialsReissuedAt,
-		"system_uptime": host.SystemUptime, "boot_time": host.BootTime, "needs_reboot": host.NeedsReboot,
+		"report_rejected_at": host.ReportRejectedAt, "report_rejected_reason": host.ReportRejectedReason, "report_rejected_message": host.ReportRejectedMessage,
+		"last_full_report_at": host.LastFullReportAt,
+		"system_uptime":       host.SystemUptime, "boot_time": host.BootTime, "needs_reboot": host.NeedsReboot,
 		"reboot_reason":   host.RebootReason,
 		"install_warning": host.InstallWarning,
 		"docker_enabled":  host.DockerEnabled, "compliance_enabled": host.ComplianceEnabled,

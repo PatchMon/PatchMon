@@ -243,3 +243,15 @@ UPDATE hosts SET license_refused_platform = NULL WHERE id = $1 AND license_refus
 
 -- name: SetHostAgentPermissions :exec
 UPDATE hosts SET agent_permissions = $2, agent_permissions_updated_at = NOW() WHERE id = $1;
+
+-- name: MarkHostReportRejected :one
+WITH prev AS (
+    SELECT p.id, p.report_rejected_at FROM hosts p WHERE p.id = sqlc.arg('host_id')::text FOR UPDATE
+)
+UPDATE hosts h SET
+    report_rejected_at = COALESCE(prev.report_rejected_at, sqlc.arg('rejected_at')::timestamp),
+    report_rejected_reason = sqlc.arg('reason')::text,
+    report_rejected_message = sqlc.arg('message')::text
+FROM prev
+WHERE h.id = prev.id
+RETURNING (prev.report_rejected_at IS NULL)::boolean AS entered;

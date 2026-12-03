@@ -1,6 +1,18 @@
-import { Activity, Package, RotateCcw, Wifi, WifiOff } from "lucide-react";
+import {
+	Activity,
+	FileWarning,
+	Package,
+	RotateCcw,
+	Wifi,
+	WifiOff,
+} from "lucide-react";
 import { formatRelativeTime } from "../utils/api";
-import { deriveReportingState } from "../utils/hostStatus";
+import {
+	deriveReportingState,
+	hasRejectedReport,
+	REPORT_REJECTED_LABEL,
+	rejectedReportTooltip,
+} from "../utils/hostStatus";
 import { withRebootHint } from "../utils/rebootApi";
 import Tooltip from "./ui/Tooltip";
 
@@ -232,6 +244,17 @@ const HostStatusPills = ({
 		/>
 	);
 
+	const rejectedPill = hasRejectedReport(host) ? (
+		<Pill
+			key="rejected"
+			variant="danger"
+			icon={FileWarning}
+			label={compact ? null : REPORT_REJECTED_LABEL}
+			srLabel={REPORT_REJECTED_LABEL}
+			tooltip={rejectedReportTooltip(host, formatRelativeTime)}
+		/>
+	) : null;
+
 	// ---------- Reboot pill (only when needed) ----------
 	const rebootReason =
 		host.reboot_reason || "Host requires a reboot to apply pending updates.";
@@ -304,6 +327,7 @@ const HostStatusPills = ({
 		<div className="inline-flex flex-wrap items-center gap-2">
 			{wsPill}
 			{reportingPill}
+			{rejectedPill}
 			{rebootPill}
 			{updatesPill}
 		</div>

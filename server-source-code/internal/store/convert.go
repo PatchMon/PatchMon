@@ -526,6 +526,9 @@ func dbHostToModel(h db.Host) *models.Host {
 		EnrolmentMachineID:           h.EnrolmentMachineID,
 		AgentPermissions:             models.JSON(h.AgentPermissions),
 		AgentPermissionsUpdatedAt:    pgtime.PtrTz(h.AgentPermissionsUpdatedAt),
+		ReportRejectedAt:             pgTimePtr(h.ReportRejectedAt),
+		ReportRejectedReason:         h.ReportRejectedReason,
+		ReportRejectedMessage:        h.ReportRejectedMessage,
 	}
 }
 

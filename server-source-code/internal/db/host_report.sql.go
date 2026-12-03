@@ -439,10 +439,13 @@ UPDATE hosts SET
     interfaces_hash = COALESCE($29::text, interfaces_hash),
     hostname_hash = COALESCE($30::text, hostname_hash),
     last_full_report_at = COALESCE($31::timestamp, last_full_report_at),
+    report_rejected_at = CASE WHEN $32::boolean THEN NULL ELSE report_rejected_at END,
+    report_rejected_reason = CASE WHEN $32::boolean THEN NULL ELSE report_rejected_reason END,
+    report_rejected_message = CASE WHEN $32::boolean THEN NULL ELSE report_rejected_message END,
     awaiting_post_patch_report_run_id = NULL,
     patch_reboot_pending_boot_time = CASE WHEN (patch_reboot_pending_boot_time IS NOT NULL
             AND ABS(EXTRACT(EPOCH FROM (COALESCE($22::timestamptz, boot_time) - patch_reboot_pending_boot_time))) < 60) THEN patch_reboot_pending_boot_time END
-WHERE id = $32
+WHERE id = $33
 `
 
 type UpdateHostFromReportParams struct {
@@ -477,6 +480,7 @@ type UpdateHostFromReportParams struct {
 	InterfacesHash         *string            `json:"interfaces_hash"`
 	HostnameHash           *string            `json:"hostname_hash"`
 	LastFullReportAt       pgtype.Timestamp   `json:"last_full_report_at"`
+	ClearReportRejection   bool               `json:"clear_report_rejection"`
 	ID                     string             `json:"id"`
 }
 
@@ -514,6 +518,7 @@ func (q *Queries) UpdateHostFromReport(ctx context.Context, arg UpdateHostFromRe
 		arg.InterfacesHash,
 		arg.HostnameHash,
 		arg.LastFullReportAt,
+		arg.ClearReportRejection,
 		arg.ID,
 	)
 	return err

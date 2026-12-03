@@ -317,6 +317,7 @@ func deliverReport(ctx context.Context, payload *models.ReportPayload) error {
 	logger.Info("Sending report to PatchMon server...")
 	httpClient := client.New(cfgManager, logger)
 	response, err := httpClient.SendUpdate(ctx, payload)
+	reportBackoff.observe(err)
 	if err != nil {
 		return fmt.Errorf("failed to send report: %w", err)
 	}
@@ -681,11 +682,14 @@ func runCheckIn(ctx context.Context, forceFull bool) (err error) {
 		// updated. The next ping with empty hashes will force a full anyway,
 		// but doing it inline avoids an extra network round-trip.
 		logger.WithError(hashErr).Warn("hash computation failed; falling back to full report")
+		if held := reportBackoff.heldError(); held != nil {
+			return held
+		}
 		return deliverReport(ctx, payload)
 	}
 	payload.Hashes = hashes
 
-	if forceFull {
+	if forceFull && reportBackoff.heldError() == nil {
 		logger.WithField("every_n_ticks", forcedFullReportInterval).Info("Sending periodic forced full report")
 		return deliverReport(ctx, payload)
 	}
@@ -752,6 +756,9 @@ func runCheckIn(ctx context.Context, forceFull bool) (err error) {
 		// not "nothing changed", so ship the full report we already
 		// collected — same content the pre-2.0.3 agent sent every tick.
 		logger.Info("Server does not advertise hash-gated check-in (pre-2.0.3), sending full report")
+		if held := reportBackoff.heldError(); held != nil {
+			return held
+		}
 		return deliverReport(ctx, payload)
 	}
 
@@ -780,19 +787,18 @@ func runCheckIn(ctx context.Context, forceFull bool) (err error) {
 		}
 	}
 
+	var deferredErr error
 	if len(mainSections) > 0 {
-		if err := sendPartialReport(ctx, httpClient, payload, mainSections); err != nil {
-			// A rejected partial delivers nothing at all, and the server's
-			// stored hashes stay stale, so the next tick would build the
-			// same rejected payload — a permanent loop. Retry the tick as a
-			// full report instead: it uses the legacy (sections-free) shape,
-			// so a partial-specific rejection cannot repeat.
-			logger.WithError(err).Warn("partial report failed; falling back to a full report for this tick")
-			if fullErr := deliverReport(ctx, payload); fullErr != nil {
-				return fmt.Errorf("partial report failed (%v); full report fallback failed: %w", err, fullErr)
-			}
-			// deliverReport already uploaded docker inventory via
-			// sendIntegrationData; don't send it twice.
+		fullSent, err := sendMainSections(ctx, httpClient, payload, mainSections)
+		switch {
+		case errors.Is(err, errReportHeld) || isReportTooLarge(err):
+			deferredErr = err
+		case err != nil:
+			return err
+		}
+		// deliverReport already uploaded docker inventory via
+		// sendIntegrationData; don't send it twice.
+		if fullSent {
 			sendDockerNow = false
 		}
 	}
@@ -816,7 +822,30 @@ func runCheckIn(ctx context.Context, forceFull bool) (err error) {
 		go runScheduledComplianceScan()
 	}
 
-	return nil
+	return deferredErr
+}
+
+// sendMainSections sends the stale main-report sections, at most one upload
+// per tick once the server has refused a report for its size.
+func sendMainSections(ctx context.Context, httpClient *client.Client, payload *models.ReportPayload, sections []string) (fullSent bool, err error) {
+	if held := reportBackoff.heldError(); held != nil {
+		return false, held
+	}
+	err = sendPartialReport(ctx, httpClient, payload, sections)
+	if err == nil || isReportTooLarge(err) {
+		return false, err
+	}
+	// A rejected partial delivers nothing at all, and the server's
+	// stored hashes stay stale, so the next tick would build the
+	// same rejected payload — a permanent loop. Retry the tick as a
+	// full report instead: it uses the legacy (sections-free) shape,
+	// so a partial-specific rejection cannot repeat. A size refusal is
+	// excluded above: the full report can only be larger.
+	logger.WithError(err).Warn("partial report failed; falling back to a full report for this tick")
+	if fullErr := deliverReport(ctx, payload); fullErr != nil {
+		return false, fmt.Errorf("partial report failed (%v); full report fallback failed: %w", err, fullErr)
+	}
+	return true, nil
 }
 
 // sendPartialReport ships a /hosts/update payload constrained to the listed
@@ -887,7 +916,9 @@ func sendPartialReport(ctx context.Context, httpClient *client.Client, full *mod
 	logger.WithFields(logrus.Fields{
 		"sections": sections,
 	}).Info("Sending hash-gated partial report")
-	if _, err := httpClient.SendUpdate(ctx, partial); err != nil {
+	_, err := httpClient.SendUpdate(ctx, partial)
+	reportBackoff.observe(err)
+	if err != nil {
 		return fmt.Errorf("send partial report: %w", err)
 	}
 	return nil

@@ -439,6 +439,9 @@ type Host struct {
 	AgentPermissionsUpdatedAt    pgtype.Timestamptz `json:"agent_permissions_updated_at"`
 	VulnScanEnabledAt            pgtype.Timestamptz `json:"vuln_scan_enabled_at"`
 	IntegrationsReapplyAt        pgtype.Timestamptz `json:"integrations_reapply_at"`
+	ReportRejectedAt             pgtype.Timestamp   `json:"report_rejected_at"`
+	ReportRejectedReason         *string            `json:"report_rejected_reason"`
+	ReportRejectedMessage        *string            `json:"report_rejected_message"`
 }
 
 type HostGroup struct {

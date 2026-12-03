@@ -6,6 +6,7 @@ export const EVENT_TYPE_OPTIONS = [
 	{ value: "host_enrolled", label: "Host enrolled" },
 	{ value: "host_reenrolled", label: "Host re-enrolled" },
 	{ value: "host_deleted", label: "Host deleted" },
+	{ value: "host_report_rejected", label: "Host report rejected" },
 	{ value: "server_update", label: "Server update" },
 	{ value: "agent_update", label: "Agent update" },
 	{ value: "patch_run_started", label: "Patch run started" },

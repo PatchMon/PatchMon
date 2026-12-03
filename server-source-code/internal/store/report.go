@@ -558,6 +558,7 @@ func (s *ReportStore) ProcessReport(ctx context.Context, hostID string, payload 
 	if sections.Packages || sections.Repos || sections.Interfaces || sections.Hostname {
 		params.LastFullReportAt = pgtime.Now()
 	}
+	params.ClearReportRejection = sections.Packages
 
 	tx, err := d.BeginLong(ctx)
 	if err != nil {

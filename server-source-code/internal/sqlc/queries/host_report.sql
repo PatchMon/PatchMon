@@ -58,6 +58,9 @@ UPDATE hosts SET
     interfaces_hash = COALESCE(sqlc.narg('interfaces_hash')::text, interfaces_hash),
     hostname_hash = COALESCE(sqlc.narg('hostname_hash')::text, hostname_hash),
     last_full_report_at = COALESCE(sqlc.narg('last_full_report_at')::timestamp, last_full_report_at),
+    report_rejected_at = CASE WHEN sqlc.arg('clear_report_rejection')::boolean THEN NULL ELSE report_rejected_at END,
+    report_rejected_reason = CASE WHEN sqlc.arg('clear_report_rejection')::boolean THEN NULL ELSE report_rejected_reason END,
+    report_rejected_message = CASE WHEN sqlc.arg('clear_report_rejection')::boolean THEN NULL ELSE report_rejected_message END,
     awaiting_post_patch_report_run_id = NULL,
     patch_reboot_pending_boot_time = CASE WHEN (patch_reboot_pending_boot_time IS NOT NULL
             AND ABS(EXTRACT(EPOCH FROM (COALESCE(sqlc.narg('boot_time')::timestamptz, boot_time) - patch_reboot_pending_boot_time))) < 60) THEN patch_reboot_pending_boot_time END

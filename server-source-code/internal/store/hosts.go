@@ -834,3 +834,22 @@ func (s *HostsStore) SetLicenseRefused(ctx context.Context, id, platform string)
 	}
 	return d.Queries.SetHostLicenseRefused(ctx, db.SetHostLicenseRefusedParams{ID: id, LicenseRefusedPlatform: &platform})
 }
+
+// Reasons a host's agent report was refused for its size.
+const (
+	ReportRejectedBodyTooLarge    = "report_body_too_large"
+	ReportRejectedTooManyPackages = "report_too_many_packages"
+)
+
+// MarkReportRejected records that the host's last report was refused, keeping
+// the time of the first refusal. It returns true when the host was not already
+// flagged.
+func (s *HostsStore) MarkReportRejected(ctx context.Context, id, reason, message string, at time.Time) (bool, error) {
+	d := s.db.DB(ctx)
+	return d.Queries.MarkHostReportRejected(ctx, db.MarkHostReportRejectedParams{
+		HostID:     id,
+		Reason:     reason,
+		Message:    message,
+		RejectedAt: pgtime.From(at),
+	})
+}

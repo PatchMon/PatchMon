@@ -70,6 +70,9 @@ type Host struct {
 	EnrolmentMachineID           *string    `db:"enrolment_machine_id" json:"-"`
 	AgentPermissions             JSON       `db:"agent_permissions"`
 	AgentPermissionsUpdatedAt    *time.Time `db:"agent_permissions_updated_at"`
+	ReportRejectedAt             *time.Time `db:"report_rejected_at" json:"-"`
+	ReportRejectedReason         *string    `db:"report_rejected_reason" json:"-"`
+	ReportRejectedMessage        *string    `db:"report_rejected_message" json:"-"`
 }
 
 // HostIDMismatch reports whether the agent last claimed a host_id other than
