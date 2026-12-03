@@ -34,6 +34,7 @@ const (
 	attentionRowLimit         = 10
 	attentionAlertRowLimit    = 50
 	attentionStatementTimeout = 3 * time.Second
+	attentionRequestTimeout   = 5 * time.Second
 )
 
 // AttentionReason is one fact that puts an item on the list.
@@ -128,7 +129,9 @@ type attentionApproval struct {
 
 // Get returns the summary facts and the ranked, de-duplicated list for one caller, read in one read-only snapshot.
 func (s *AttentionStore) Get(ctx context.Context, p AttentionParams) (*Attention, error) {
-	out, f, pending, err := s.read(ctx, p)
+	readCtx, cancel := context.WithTimeout(ctx, attentionRequestTimeout)
+	out, f, pending, err := s.read(readCtx, p)
+	cancel()
 	if err != nil {
 		return nil, err
 	}

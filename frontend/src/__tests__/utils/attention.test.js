@@ -149,6 +149,22 @@ describe("attentionSentence when a source hit its limit", () => {
 		);
 	});
 
+	it("does not count runs as hosts", () => {
+		const items = Array.from({ length: 8 }, (_, i) =>
+			host(`h${i}`, `host-${i}`, [{ code: "offline" }]),
+		);
+		expect(
+			attentionSentence({
+				total: 10,
+				truncated: true,
+				items,
+				summary: { offline_hosts: 10, failed_runs: 25, awaiting_approval: 30 },
+			}),
+		).toBe(
+			"At least 10 hosts need you: host-0 is offline, host-1 is offline, and at least 8 more.",
+		);
+	});
+
 	it("does not call it hosts when unseen alerts may be among the rest", () => {
 		const items = [host("d", "db-02", [{ code: "offline" }])];
 		expect(

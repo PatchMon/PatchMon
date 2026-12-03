@@ -120,8 +120,8 @@ export const attentionSentence = (data) => {
 		? Math.max(
 				total,
 				summary.offline_hosts ?? 0,
-				summary.failed_runs ?? 0,
-				summary.awaiting_approval ?? 0,
+				allHosts ? 0 : (summary.failed_runs ?? 0),
+				allHosts ? 0 : (summary.awaiting_approval ?? 0),
 				summary.hosts_with_security_updates ?? 0,
 				summary.hosts_needing_reboot ?? 0,
 				alertRows,

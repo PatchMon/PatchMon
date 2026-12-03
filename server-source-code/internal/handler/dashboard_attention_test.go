@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -20,6 +21,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/policy"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/puddle/v2"
 )
 
 type fixedAgents []string
@@ -345,12 +347,30 @@ func TestAttentionFlagsHostDownAlertsPastTheAlertRowLimit(t *testing.T) {
 	if *a.Summary.OfflineHosts != 1 || a.Items[0].ID != "host-h-old-down" || a.Items[0].Rank != 100 {
 		t.Fatalf("offline %d, first %+v", *a.Summary.OfflineHosts, a.Items[0])
 	}
+}
 
+func TestAttentionSummaryOmitsAwaitingYourApproval(t *testing.T) {
+	f := newAttentionFixture(t)
+	f.seed()
 	ctx := context.WithValue(context.WithValue(hostctx.WithDB(context.Background(), f.d), middleware.UserRoleKey, "att_all"), middleware.UserIDKey, "u-bob")
 	rec := httptest.NewRecorder()
 	f.h.Get(rec, httptest.NewRequest(http.MethodGet, "/api/v1/dashboard/attention", nil).WithContext(ctx))
-	if strings.Contains(rec.Body.String(), "awaiting_your_approval") {
-		t.Fatal("summary still carries awaiting_your_approval")
+	if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), "awaiting_your_approval") {
+		t.Fatalf("status %d, body %s", rec.Code, rec.Body.String())
+	}
+}
+
+type fixedProvider struct{ d *database.DB }
+
+func (p fixedProvider) DB(context.Context) *database.DB { return p.d }
+
+func TestAttentionAnswers503WhenTheAttentionReadCannotReachTheDatabase(t *testing.T) {
+	f := newAttentionFixture(t)
+	closed := pgtest.OpenEmpty(t)
+	closed.Close()
+	f.h.attention = store.NewAttentionStore(fixedProvider{closed})
+	if code, _ := f.get("att_all", ""); code != http.StatusServiceUnavailable {
+		t.Fatalf("status %d, want 503", code)
 	}
 }
 
@@ -409,6 +429,8 @@ func TestAttentionUnavailableClassifiesOutages(t *testing.T) {
 		{"connection failure", &pgconn.PgError{Code: "08006"}, true},
 		{"deadline", fmt.Errorf("q: %w", context.DeadlineExceeded), true},
 		{"net", &net.OpError{Op: "dial", Err: errors.New("refused")}, true},
+		{"closed pool", fmt.Errorf("q: %w", puddle.ErrClosedPool), true},
+		{"unexpected eof", fmt.Errorf("q: %w", io.ErrUnexpectedEOF), true},
 	}
 	for _, c := range cases {
 		if got := attentionUnavailable(c.err); got != c.want {
