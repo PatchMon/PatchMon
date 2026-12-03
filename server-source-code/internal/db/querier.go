@@ -267,6 +267,8 @@ type Querier interface {
 	CreateUser(ctx context.Context, arg CreateUserParams) error
 	DeactivateMCPOAuthGrantAccess(ctx context.Context, grantID string) error
 	DeactivateMCPOAuthRefresh(ctx context.Context, signature string) error
+	// The status guard is the concurrency control: an approval or a second decline racing this one updates no row.
+	DeclinePatchRun(ctx context.Context, arg DeclinePatchRunParams) (string, error)
 	DeleteAlert(ctx context.Context, id string) error
 	DeleteAlertsByIDs(ctx context.Context, dollar_1 []string) error
 	DeleteAutoEnrollmentToken(ctx context.Context, id string) error
@@ -364,6 +366,7 @@ type Querier interface {
 	FinishMCPPatchRequest(ctx context.Context, arg FinishMCPPatchRequestParams) error
 	FinishVulnScan(ctx context.Context, arg FinishVulnScanParams) error
 	GetAcceptedVersionsByUserID(ctx context.Context, userID string) ([]string, error)
+	GetActivePatchRunForHost(ctx context.Context, hostID string) (GetActivePatchRunForHostRow, error)
 	GetActiveRolloutForPolicy(ctx context.Context, policyID *string) (Rollout, error)
 	GetAlertActionByName(ctx context.Context, name string) (AlertAction, error)
 	GetAlertByID(ctx context.Context, id string) (GetAlertByIDRow, error)
@@ -791,7 +794,7 @@ type Querier interface {
 	ListPatchPolicyExclusions(ctx context.Context, patchPolicyID string) ([]ListPatchPolicyExclusionsRow, error)
 	ListPatchRunItemKeys(ctx context.Context, patchRunID string) ([]ListPatchRunItemKeysRow, error)
 	ListPatchRunItems(ctx context.Context, patchRunID string) ([]PatchRunItem, error)
-	// The 'status' filter accepts an exact status value. The pseudo-value
+	// The 'status' filter is a comma-separated list of statuses. The pseudo-value
 	// 'active' matches the in-flight runs that block a host: queued, pending_validation, running.
 	ListPatchRuns(ctx context.Context, arg ListPatchRunsParams) ([]ListPatchRunsRow, error)
 	ListPatchRunsByPackage(ctx context.Context, arg ListPatchRunsByPackageParams) ([]ListPatchRunsByPackageRow, error)

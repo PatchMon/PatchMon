@@ -1,0 +1,107 @@
+// Package patchfailure names the likely cause of a patch run that did not succeed.
+package patchfailure
+
+import "strings"
+
+// Causes a run can be classified with.
+const (
+	DpkgInterrupted      = "dpkg_interrupted"
+	PackageManagerLocked = "package_manager_locked"
+	NetworkUnreachable   = "network_unreachable"
+	DiskFull             = "disk_full"
+	HeldPackages         = "held_packages"
+	RepoAuth             = "repo_auth"
+	InstallScriptFailed  = "install_script_failed"
+	AgentDisconnected    = "agent_disconnected"
+	TimedOut             = "timed_out"
+	WindowClosed         = "window_closed"
+	Cancelled            = "cancelled"
+	Unknown              = "unknown"
+)
+
+const maxEvidenceRunes = 300
+
+type rule struct {
+	cause   string
+	needles []string
+}
+
+var rules = []rule{
+	{DpkgInterrupted, []string{"dpkg was interrupted", "dpkg --configure -a"}},
+	{PackageManagerLocked, []string{
+		"could not get lock", "unable to acquire the dpkg frontend lock", "is held by process",
+		"waiting for process with pid", "another app is currently holding the yum lock",
+		"database is locked", "system management is locked",
+	}},
+	{DiskFull, []string{"no space left on device", "you don't have enough free space", "disk quota exceeded"}},
+	{RepoAuth, []string{
+		"no_pubkey", "signatures couldn't be verified", "gpg check failed", "is not signed",
+		"401 unauthorized", "403 forbidden",
+	}},
+	{InstallScriptFailed, []string{
+		"subprocess installed post-installation script returned error",
+		"post-installation script subprocess returned error", "scriptlet failed", "error processing package",
+	}},
+	{HeldPackages, []string{"held packages", "have held broken packages", "unmet dependencies", "conflicts with", "problem: ", "nothing provides"}},
+	{NetworkUnreachable, []string{
+		"could not resolve", "temporary failure resolving", "failed to fetch", "cannot retrieve repository",
+		"curl error", "connection timed out", "no route to host", "all mirrors were tried", "failed to download metadata",
+	}},
+}
+
+// Classify returns the cause code and the log line that shows it for a run in status, or two empty
+// strings for a status that is not a failure. Evidence is empty when no single line shows the cause.
+func Classify(status, errorMessage, shellOutput string) (cause, evidence string) {
+	switch status {
+	case "failed":
+		for _, text := range []string{shellOutput, errorMessage} {
+			if c, line := lastMatch(text); c != "" {
+				return c, evidenceLine(line)
+			}
+		}
+		return Unknown, ""
+	case "timed_out":
+		msg := strings.ToLower(errorMessage)
+		if strings.Contains(msg, "maintenance window") || strings.Contains(msg, "window closed") {
+			return WindowClosed, firstLine(errorMessage)
+		}
+		return TimedOut, firstLine(errorMessage)
+	case "agent_disconnected":
+		return AgentDisconnected, firstLine(errorMessage)
+	case "cancelled":
+		return Cancelled, firstLine(errorMessage)
+	}
+	return "", ""
+}
+
+func lastMatch(text string) (string, string) {
+	lines := strings.Split(text, "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		lower := strings.Join(strings.Fields(strings.ToLower(lines[i])), " ")
+		for _, r := range rules {
+			for _, n := range r.needles {
+				if strings.Contains(lower, n) {
+					return r.cause, lines[i]
+				}
+			}
+		}
+	}
+	return "", ""
+}
+
+func firstLine(s string) string {
+	for _, l := range strings.Split(s, "\n") {
+		if t := evidenceLine(l); t != "" {
+			return t
+		}
+	}
+	return ""
+}
+
+func evidenceLine(line string) string {
+	t := strings.TrimSpace(strings.TrimRight(line, "\r"))
+	if r := []rune(t); len(r) > maxEvidenceRunes {
+		t = string(r[:maxEvidenceRunes])
+	}
+	return t
+}

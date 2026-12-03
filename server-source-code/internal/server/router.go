@@ -743,6 +743,7 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 			// Patching (can_view_hosts for read, can_manage_patching for write).
 			r.With(middleware.RequirePermission("can_view_hosts", permissionsStore)).Get("/patching/dashboard", patchingHandler.Dashboard)
 			r.With(middleware.RequirePermission("can_view_hosts", permissionsStore)).Get("/patching/preview-run", patchingHandler.PreviewRun)
+			r.With(middleware.RequirePermission("can_view_hosts", permissionsStore)).Get("/patching/preflight", patchingHandler.Preflight)
 			r.With(middleware.RequirePermission("can_view_hosts", permissionsStore)).Get("/patching/runs/active", patchingHandler.ActiveRuns)
 			r.With(middleware.RequirePermission("can_view_hosts", permissionsStore)).Get("/patching/runs", patchingHandler.ListRuns)
 			r.With(middleware.RequirePermission("can_view_hosts", permissionsStore)).Get("/patching/runs/{id}", patchingHandler.GetRun)
@@ -750,6 +751,8 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 			r.With(middleware.RequirePermission("can_view_hosts", permissionsStore)).Get("/patching/runs/{id}/stream", patchingHandler.ServeRunStream)
 			r.With(middleware.RequirePermission("can_manage_patching", permissionsStore)).Post("/patching/runs/{id}/approve", patchingHandler.ApproveRun)
 			r.With(middleware.RequirePermission("can_manage_patching", permissionsStore)).Post("/patching/runs/{id}/retry-validation", patchingHandler.RetryValidation)
+			r.With(middleware.RequirePermission("can_manage_patching", permissionsStore)).Post("/patching/runs/{id}/decline", patchingHandler.DeclineRun)
+			r.With(middleware.RequirePermission("can_manage_patching", permissionsStore)).Post("/patching/runs/{id}/retry", patchingHandler.RetryRun)
 			r.With(middleware.RequirePermission("can_manage_patching", permissionsStore)).Post("/patching/runs/{id}/stop", patchingHandler.StopRun)
 			r.With(middleware.RequirePermission("can_manage_patching", permissionsStore)).Delete("/patching/runs/{id}", patchingHandler.DeleteRun)
 			r.With(middleware.RequirePermission("can_manage_patching", permissionsStore)).Post("/patching/trigger", patchingHandler.Trigger)

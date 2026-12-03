@@ -1,0 +1,441 @@
+package handler
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/PatchMon/PatchMon/server-source-code/internal/alerts"
+	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/notifications"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/patchfailure"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/policy"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/queue"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
+	"github.com/go-chi/chi/v5"
+	"github.com/jackc/pgx/v5/pgtype"
+)
+
+const (
+	auditEventPatchRunDeclined = "patch_run_declined"
+	auditEventPatchRunRetried  = "patch_run_retried"
+	maxDeclineReasonRunes      = 500
+)
+
+var awaitingApprovalStatuses = map[string]bool{"pending_approval": true, "validated": true, "pending_validation": true}
+
+var retryableStatuses = map[string]bool{"failed": true, "timed_out": true, "agent_disconnected": true, "cancelled": true}
+
+var knownPatchRunStatuses = map[string]bool{
+	"scheduled": true, "queued": true, "pending_validation": true, "pending_approval": true, "validated": true,
+	"approved": true, "running": true, "completed": true, "failed": true, "cancelled": true, "timed_out": true,
+	"agent_disconnected": true, "skipped": true, "dry_run_completed": true, "declined": true, "active": true,
+}
+
+// parseStatusFilter keeps the known values of a comma-separated status filter; ok is false when
+// a filter was given and none of its values is known, so the caller can answer with no runs.
+func parseStatusFilter(raw string) (string, bool) {
+	if strings.TrimSpace(raw) == "" {
+		return "", true
+	}
+	seen := map[string]bool{}
+	var kept []string
+	for _, v := range strings.Split(raw, ",") {
+		v = strings.TrimSpace(v)
+		if knownPatchRunStatuses[v] && !seen[v] {
+			seen[v] = true
+			kept = append(kept, v)
+		}
+	}
+	return strings.Join(kept, ","), len(kept) > 0
+}
+
+func runFailure(status string, cause, evidence, errMsg *string, output string) map[string]interface{} {
+	c, e := patchfailure.Classify(status, stringPtrValue(errMsg), output)
+	if c == "" {
+		return nil
+	}
+	if cause != nil && *cause != "" {
+		c, e = *cause, stringPtrValue(evidence)
+	}
+	var ev *string
+	if e != "" {
+		ev = &e
+	}
+	return map[string]interface{}{"cause": c, "evidence": ev}
+}
+
+func setDeclineFields(m map[string]interface{}, username *string, at pgtype.Timestamp, reason *string) {
+	m["declined_by_username"] = username
+	m["declined_at"] = pgTimeToISO(at)
+	m["decline_reason"] = reason
+}
+
+// approvalView answers, for one request, whether its caller could approve each run it shows.
+type approvalView struct {
+	h         *PatchingHandler
+	userID    string
+	canManage bool
+	must      map[string]mustDiffer
+}
+
+type mustDiffer struct {
+	on  bool
+	err error
+}
+
+func (h *PatchingHandler) roleHas(r *http.Request, perm string) bool {
+	role, _ := r.Context().Value(middleware.UserRoleKey).(string)
+	if h.permissions == nil || role == "" {
+		return false
+	}
+	p, err := h.permissions.GetByRole(r.Context(), role)
+	if err != nil {
+		h.log.Warn("patching: role permissions lookup failed", "role", role, "error", err)
+		return false
+	}
+	return p != nil && middleware.HasPermission(p, perm)
+}
+
+func (h *PatchingHandler) newApprovalView(r *http.Request) *approvalView {
+	userID, _ := r.Context().Value(middleware.UserIDKey).(string)
+	return &approvalView{h: h, userID: userID, canManage: h.roleHas(r, "can_manage_patching"), must: map[string]mustDiffer{}}
+}
+
+func (v *approvalView) mustNow(ctx context.Context, hostID string) (bool, error) {
+	if m, ok := v.must[hostID]; ok {
+		return m.on, m.err
+	}
+	on, err := v.h.approverMustDiffer(ctx, hostID)
+	v.must[hostID] = mustDiffer{on: on, err: err}
+	return on, err
+}
+
+func (v *approvalView) forRun(ctx context.Context, run *db.GetPatchRunByIDRow) map[string]interface{} {
+	if !awaitingApprovalStatuses[run.Status] {
+		return nil
+	}
+	outcome, err := v.h.fourEyesWith(ctx, run, v.userID, v.mustNow)
+	if err != nil {
+		v.h.log.Error("patching: could not resolve the host policy for an approval check", "patch_run_id", run.ID, "error", err)
+	}
+	var reason interface{}
+	switch {
+	case !v.canManage:
+		reason = "no_permission"
+	case run.DispatchDeadline.Valid && time.Now().After(run.DispatchDeadline.Time):
+		reason = "window_closed"
+	case err == nil && outcome == fourEyesRefused:
+		reason = "approver_is_requester"
+	}
+	return map[string]interface{}{
+		"can_approve":            reason == nil,
+		"reason":                 reason,
+		"second_person_required": err == nil && (outcome == fourEyesRefused || outcome == fourEyesPassed),
+	}
+}
+
+func listRowApprovalSubject(r db.ListPatchRunsRow) *db.GetPatchRunByIDRow {
+	return &db.GetPatchRunByIDRow{
+		ID:                        r.ID,
+		HostID:                    r.HostID,
+		Status:                    r.Status,
+		DispatchDeadline:          r.DispatchDeadline,
+		ApprovalRequiredByPolicy:  r.ApprovalRequiredByPolicy,
+		TriggeredByUserID:         r.TriggeredByUserID,
+		RequestedByUserIDSnapshot: r.RequestedByUserIDSnapshot,
+	}
+}
+
+func runHostName(run *db.GetPatchRunByIDRow) string {
+	if run.HostFriendlyName != nil && *run.HostFriendlyName != "" {
+		return *run.HostFriendlyName
+	}
+	if run.HostHostname != nil {
+		return *run.HostHostname
+	}
+	return ""
+}
+
+// DeclineRun handles POST /patching/runs/:id/decline.
+func (h *PatchingHandler) DeclineRun(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	if !isValidPatchUUID(id) {
+		JSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid run ID"})
+		return
+	}
+	var body struct {
+		Reason string `json:"reason"`
+	}
+	if err := decodeJSON(r, &body); err != nil && !errors.Is(err, io.EOF) {
+		JSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid JSON"})
+		return
+	}
+	reason := strings.TrimSpace(body.Reason)
+	if reason == "" {
+		JSON(w, http.StatusBadRequest, map[string]string{"error": "Give a reason for declining this run", "code": "reason_required"})
+		return
+	}
+	if utf8.RuneCountInString(reason) > maxDeclineReasonRunes {
+		JSON(w, http.StatusBadRequest, map[string]string{"error": "The reason must be 500 characters or fewer", "code": "reason_too_long"})
+		return
+	}
+	run, err := h.patchRuns.GetByID(r.Context(), id)
+	if err != nil {
+		h.log.Error("patching: get run for decline error", "patch_run_id", id, "error", err)
+		JSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to load patch run"})
+		return
+	}
+	if run == nil {
+		JSON(w, http.StatusNotFound, map[string]string{"error": "Patch run not found"})
+		return
+	}
+	userID := requestUserID(r)
+	meta := map[string]any{"patch_run_id": id, "host_id": run.HostID, "patch_type": run.PatchType, "reason": reason,
+		"requested_by": runRequester(run), "requested_by_username": run.RequestedByUsernameSnapshot}
+	entry := newAuditEntry(r, auditEventPatchRunDeclined, stringPtrValue(userID), "", true, meta)
+	previous, err := h.patchRuns.Decline(r.Context(), id, userID, reason, &entry)
+	if errors.Is(err, store.ErrRunNotAwaitingApproval) {
+		JSON(w, http.StatusConflict, map[string]string{"error": "This run is no longer waiting for approval", "code": "not_awaiting_approval"})
+		return
+	}
+	if err != nil {
+		h.log.Error("patching: decline run error", "patch_run_id", id, "error", err)
+		JSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to decline patch run"})
+		return
+	}
+	if h.queueInspector != nil {
+		_ = h.queueInspector.DeleteTask(queue.QueuePatching, patchRunJobIDPrefix+id)
+		for _, retryID := range queue.RunPatchRetryTaskIDs(id) {
+			_ = h.queueInspector.DeleteTask(queue.QueuePatching, retryID)
+		}
+	}
+	h.notifyDeclined(r, run, previous, reason)
+	JSON(w, http.StatusOK, map[string]interface{}{"message": "Run declined", "patch_run_id": id, "status": "declined"})
+}
+
+func (h *PatchingHandler) notifyDeclined(r *http.Request, run *db.GetPatchRunByIDRow, previous, reason string) {
+	if h.notify == nil {
+		return
+	}
+	d := hostctx.DBFromContext(r.Context())
+	if d == nil {
+		return
+	}
+	by := "an unknown user"
+	if after, err := h.patchRuns.GetByID(r.Context(), run.ID); err == nil && after != nil && after.DeclinedByUsername != nil {
+		by = *after.DeclinedByUsername
+	}
+	hostName := runHostName(run)
+	h.notify.EmitEvent(r.Context(), d, hostctx.TenantHostKey(r.Context()), notifications.Event{
+		Type:          "patch_run_cancelled",
+		Severity:      alerts.ResolveSeverity(r.Context(), d, "patch_run_cancelled", "informational"),
+		Title:         fmt.Sprintf("Patch Run Declined - %s", hostName),
+		Message:       fmt.Sprintf("Patch run for %s was declined by %s: %s", hostName, by, reason),
+		ReferenceType: "patch_run",
+		ReferenceID:   run.ID,
+		Metadata: map[string]interface{}{
+			"host_id":         run.HostID,
+			"host_name":       hostName,
+			"patch_type":      run.PatchType,
+			"previous_status": previous,
+			"declined":        true,
+			"reason":          reason,
+		},
+	})
+}
+
+// RetryRun handles POST /patching/runs/:id/retry: a new run with the failed run's parameters, requested by the caller.
+func (h *PatchingHandler) RetryRun(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	if !isValidPatchUUID(id) {
+		JSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid run ID"})
+		return
+	}
+	src, err := h.patchRuns.GetByID(r.Context(), id)
+	if err != nil {
+		h.log.Error("patching: get run for retry error", "patch_run_id", id, "error", err)
+		JSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to load patch run"})
+		return
+	}
+	if src == nil {
+		JSON(w, http.StatusNotFound, map[string]string{"error": "Patch run not found"})
+		return
+	}
+	if src.DryRun {
+		JSON(w, http.StatusBadRequest, map[string]string{"error": "A dry run cannot be retried as a patch run; start a new dry run instead", "code": "use_retry_validation"})
+		return
+	}
+	if !retryableStatuses[src.Status] {
+		JSON(w, http.StatusConflict, map[string]string{"error": "Only a failed, timed out, disconnected or cancelled run can be retried", "code": "not_retryable"})
+		return
+	}
+	body, e := retryTriggerBody(src)
+	if e != nil {
+		writeRunRequestError(w, e)
+		return
+	}
+	if e := body.validate(); e != nil {
+		writeRunRequestError(w, e)
+		return
+	}
+	if e := h.rebootPolicyRefusal(r, body.RebootPolicy); e != nil {
+		writeRunRequestError(w, e)
+		return
+	}
+	host, ok := loadHost(w, r, h.hosts, src.HostID)
+	if !ok {
+		return
+	}
+	out, e := h.createTriggeredRun(r, host, body, nil, 0)
+	if e != nil {
+		writeRunRequestError(w, e)
+		return
+	}
+	if h.audit != nil {
+		meta := map[string]any{"source_run_id": id, "patch_run_id": out.PatchRunID, "host_id": src.HostID, "patch_type": src.PatchType}
+		if err := h.audit.Record(context.WithoutCancel(r.Context()), newAuditEntry(r, auditEventPatchRunRetried, stringPtrValue(requestUserID(r)), "", true, meta)); err != nil {
+			h.log.Warn("patching: retry audit write failed", "patch_run_id", out.PatchRunID, "error", err)
+		}
+	}
+	resp := triggerResponse(out, false)
+	resp["retry_of"] = id
+	JSON(w, http.StatusOK, resp)
+}
+
+func retryTriggerBody(src *db.GetPatchRunByIDRow) (*triggerBody, *runRequestError) {
+	body := &triggerBody{HostID: src.HostID, PatchType: src.PatchType, RebootPolicy: src.RebootPolicy}
+	if src.PackageName != nil {
+		body.PackageName = *src.PackageName
+	}
+	if len(src.PackageNames) > 0 {
+		if err := json.Unmarshal(src.PackageNames, &body.PackageNames); err != nil {
+			return nil, serverRunError("Failed to read package list for run")
+		}
+	}
+	if src.WindowsIncludeUpdates != nil || src.WindowsIncludeApps != nil {
+		body.WindowsScope = &windowsScope{Updates: src.WindowsIncludeUpdates, Apps: src.WindowsIncludeApps}
+	}
+	if len(src.MacosScope) > 0 {
+		var scope macOSScope
+		if err := json.Unmarshal(src.MacosScope, &scope); err != nil {
+			return nil, serverRunError("Failed to read the run's macOS scope")
+		}
+		body.MacOSScope = &scope
+	}
+	return body, nil
+}
+
+// Preflight returns GET /patching/preflight?host_id=: what a patch run on the host would do and whether the caller can start one.
+func (h *PatchingHandler) Preflight(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	hostID := r.URL.Query().Get("host_id")
+	if !isValidPatchUUID(hostID) {
+		JSON(w, http.StatusBadRequest, map[string]string{"error": "Valid host_id is required"})
+		return
+	}
+	host, ok := loadHost(w, r, h.hosts, hostID)
+	if !ok {
+		return
+	}
+	stats, err := h.hosts.PackageStats(ctx, hostID)
+	if err != nil {
+		h.log.Error("patching: preflight package stats error", "host_id", hostID, "error", err)
+		JSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to load the host's updates"})
+		return
+	}
+	active, err := h.patchRuns.ActiveRunForHost(ctx, hostID)
+	if err != nil {
+		h.log.Error("patching: preflight active run error", "host_id", hostID, "error", err)
+		JSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to load the host's patch runs"})
+		return
+	}
+	eff := &policy.Effective{}
+	if h.policies != nil {
+		e, err := h.policies.ForHost(ctx, hostID)
+		switch {
+		case errors.Is(err, policy.ErrHostNotFound):
+		case err != nil:
+			h.log.Error("patching: preflight policy error", "host_id", hostID, "error", err)
+			JSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to load the host's policy"})
+			return
+		default:
+			eff = e
+		}
+	}
+
+	legacy, _ := h.patchPolicies.ResolveEffectivePolicy(ctx, hostID)
+	runAt, schedMeta := h.patchPolicies.ComputeRunAtWithMeta(legacy, h.resolveOrgTimezone(ctx))
+	if schedMeta.Err != nil {
+		h.log.Warn("patching: fixed_time_utc parse failed in preflight - returning immediate",
+			"policy_id", policyIDForLog(legacy), "fixed_time_utc", fixedTimeForLog(legacy), "error", schedMeta.Err)
+	}
+	schedule := map[string]interface{}{"run_at": runAt.UTC().Format(time.RFC3339), "delayed": time.Until(runAt) > 0,
+		"policy_name": "Default (immediate)", "patch_delay_type": "immediate"}
+	if legacy != nil {
+		schedule["policy_name"], schedule["patch_delay_type"] = legacy.Name, legacy.PatchDelayType
+	}
+
+	rebootDefault := eff.Reboot.RebootPolicy
+	if rebootDefault == "" {
+		rebootDefault = store.RebootPolicyNever
+	}
+	var rebootSource, approvalPolicy *string
+	if src := eff.Sources["reboot.reboot_policy"]; src.PolicyName != "" {
+		rebootSource = &src.PolicyName
+	}
+	var hostAllows *bool
+	if allowed, ok := eff.HostLocks["allow_reboot"]; ok {
+		hostAllows = &allowed
+	}
+	approvalRequired := requestUserID(r) != nil && eff.Approval.ApproverMustDiffer
+	if src := eff.Sources["approval.approver_must_differ"]; approvalRequired && src.PolicyName != "" {
+		approvalPolicy = &src.PolicyName
+	}
+
+	var activeRun, blocked interface{}
+	if active != nil {
+		activeRun = map[string]string{"id": active.ID, "status": active.Status}
+	}
+	switch licence := patchLicenceRefusalError(ctx, host); {
+	case !h.roleHas(r, "can_manage_patching"):
+		blocked = map[string]string{"code": "no_permission", "message": "Your role cannot start patch runs"}
+	case licence != nil:
+		msg, _ := licence.Body["error"].(string)
+		blocked = map[string]string{"code": "licence", "message": msg}
+	case active != nil:
+		blocked = map[string]string{"code": "active_run", "message": activePatchRunMessage}
+	}
+
+	hostName := host.FriendlyName
+	if hostName == "" && host.Hostname != nil {
+		hostName = *host.Hostname
+	}
+	JSON(w, http.StatusOK, map[string]interface{}{
+		"host_id":          hostID,
+		"host_name":        hostName,
+		"os_type":          host.OSType,
+		"agent_connected":  agentConnectedState(ctx, h.registry, host.ApiID),
+		"pending_updates":  stats.Outdated,
+		"security_updates": stats.Security,
+		"active_run":       activeRun,
+		"schedule":         schedule,
+		"reboot": map[string]interface{}{
+			"default_policy":     rebootDefault,
+			"source_policy_name": rebootSource,
+			"can_reboot":         h.roleHas(r, "can_reboot_hosts"),
+			"host_allows":        hostAllows,
+		},
+		"approval":  map[string]interface{}{"required": approvalRequired, "policy_name": approvalPolicy},
+		"can_patch": blocked == nil,
+		"blocked":   blocked,
+	})
+}

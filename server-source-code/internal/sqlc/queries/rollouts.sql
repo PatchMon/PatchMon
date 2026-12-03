@@ -114,7 +114,7 @@ WHERE rh.rollout_id = @rollout_id AND rh.ring_ordinal = @ring_ordinal AND rh.pat
 UPDATE rollout_ring_hosts rh SET status = 'pending', patch_run_id = NULL, claimed_at = NULL, detail = NULL, updated_at = NOW()
 WHERE rh.rollout_id = @rollout_id AND rh.ring_ordinal = @ring_ordinal
   AND (rh.status = 'failed'
-       OR (rh.status = 'running' AND EXISTS (SELECT 1 FROM patch_runs r WHERE r.id = rh.patch_run_id AND r.status IN ('failed', 'timed_out', 'cancelled', 'skipped', 'agent_disconnected'))));
+       OR (rh.status = 'running' AND EXISTS (SELECT 1 FROM patch_runs r WHERE r.id = rh.patch_run_id AND r.status IN ('failed', 'timed_out', 'cancelled', 'skipped', 'agent_disconnected', 'declined'))));
 
 -- name: SkipRolloutHost :execrows
 UPDATE rollout_ring_hosts SET status = 'skipped', detail = @detail, updated_at = NOW()
@@ -125,7 +125,7 @@ WHERE rollout_id = @rollout_id AND host_id = @host_id AND ring_ordinal = @ring_o
 SELECT count(*)::INTEGER FROM rollout_ring_hosts rh
 WHERE rh.rollout_id = @rollout_id AND rh.ring_ordinal = @ring_ordinal
   AND (rh.status = 'failed'
-       OR (rh.status = 'running' AND EXISTS (SELECT 1 FROM patch_runs r WHERE r.id = rh.patch_run_id AND r.status IN ('failed', 'timed_out', 'cancelled', 'skipped', 'agent_disconnected'))));
+       OR (rh.status = 'running' AND EXISTS (SELECT 1 FROM patch_runs r WHERE r.id = rh.patch_run_id AND r.status IN ('failed', 'timed_out', 'cancelled', 'skipped', 'agent_disconnected', 'declined'))));
 
 -- Ring hosts failed because their agent's result was lost, whose run has since ended.
 -- name: ListRecoveredDisconnectedRingHosts :many
