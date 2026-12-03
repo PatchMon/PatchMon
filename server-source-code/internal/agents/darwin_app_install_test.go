@@ -66,6 +66,11 @@ func TestDarwinInstallApp(t *testing.T) {
 		{name: "Installer fails", setup: map[string]string{"installer-fails": ""}, note: "Installer failed", installer: true, restart: true},
 		{name: "download directory others can enter", setup: map[string]string{"loose-tmp": ""}, note: "is not a private directory"},
 	}
+	// Hard links to one file: macOS scans every new executable file on its first exec.
+	stub := filepath.Join(t.TempDir(), "stub")
+	if err := os.WriteFile(stub, []byte(darwinAppStubs), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	for _, sh := range shells(t) {
 		for _, tc := range cases {
 			t.Run(filepath.Base(sh)+"/"+tc.name, func(t *testing.T) {
@@ -75,7 +80,7 @@ func TestDarwinInstallApp(t *testing.T) {
 					t.Fatal(err)
 				}
 				for _, n := range []string{"codesign", "curl", "pkgutil", "spctl", "installer", "mktemp", "patchmon-agent"} {
-					if err := os.WriteFile(filepath.Join(bin, n), []byte(darwinAppStubs), 0o755); err != nil {
+					if err := os.Link(stub, filepath.Join(bin, n)); err != nil {
 						t.Fatal(err)
 					}
 				}
