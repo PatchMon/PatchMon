@@ -1,20 +1,7 @@
 import { X } from "lucide-react";
 import { useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
-
-const DIALOG = '[role="dialog"], [aria-modal="true"]';
-
-const isModalOpen = () =>
-	[...document.querySelectorAll(`${DIALOG}, .fixed.inset-0`)].some((el) => {
-		const cs = getComputedStyle(el);
-		if (cs.display === "none" || cs.visibility === "hidden") return false;
-		if (el.matches(DIALOG)) return true;
-		return (
-			el.getClientRects().length > 0 &&
-			cs.pointerEvents !== "none" &&
-			Number.parseInt(cs.zIndex, 10) >= 50
-		);
-	});
+import { isOverlayOpen } from "./ui/overlayOpen";
 
 const isEditable = (el) =>
 	el instanceof HTMLElement &&
@@ -36,7 +23,7 @@ const BulkActionBar = ({
 		if (!open) return undefined;
 		const onKey = (e) => {
 			if (e.key !== "Escape" || e.defaultPrevented) return;
-			if (isEditable(e.target) || isModalOpen()) return;
+			if (isEditable(e.target) || isOverlayOpen()) return;
 			onClearRef.current?.();
 		};
 		document.addEventListener("keydown", onKey);

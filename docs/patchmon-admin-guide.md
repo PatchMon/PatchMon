@@ -105,6 +105,11 @@ The same links, plus the community channels, support email and Buy Me a Coffee, 
 - **Page sections**: on pages with several sections (for example **Patching**, **Compliance** and **Docker**), the section tabs sit directly under the summary cards at the top of the page, or at the very top where a page has no cards. The selected tab is kept in the address, so a link or bookmark opens the same section.
 - **Selecting rows**: on pages that support bulk actions, ticking one or more rows brings up a bar floating at the bottom of the screen. It shows how many items are selected and the actions you can take on them. Click **Clear** or press **Esc** to clear the selection. On the Hosts page, once at least one host is selected you can also click the empty space of any other row to add or remove it, and **Ctrl**- or **Cmd**-click a row to start a selection without using the checkbox. Clicks on links, buttons and switches inside a row do not change the selection. On a phone or narrow window, where the table becomes a list of cards, a **Select all** button above the cards does what the header checkbox does on a wider screen.
 - **Search**: click the magnifying glass in the sidebar (next to **Dashboard**), or press **Cmd+K** (macOS) or **Ctrl+K** (Windows and Linux) anywhere. Search needs permission to view hosts; without it, the magnifying glass and the shortcut are not available. Type at least 2 characters. Search can cover hosts, packages, repositories, host groups, users, Docker containers and Docker images, showing up to 10 matches per category, but only includes the categories your role can see: users need permission to view users, and packages need permission to view packages. Use the arrow keys and **Enter** to open a result, **Esc** to close. **See all in ...** opens that list page filtered by your search, so you can see every match.
+- **Keyboard shortcuts**: press **?** anywhere to see the list, or click **Shortcuts** at the bottom of the sidebar (the keyboard icon when the sidebar is collapsed). The list closes with **Esc** or a click outside it.
+  - **1** to **9** open the main sections in the order the main sidebar menu lists them (also while the sidebar is showing the settings menu), top to bottom, counting each top-level entry once (for example **1** Dashboard, **2** Inventory, **3** Docker, **4** Patching). Which section a number opens depends on what your role can see, so the list under **?** always shows your own numbering. Entries after the ninth have no number.
+  - **R** refreshes everything on the page you are looking at, the same as the refresh button next to **Updated** at the bottom of the sidebar.
+  - **Cmd+K** or **Ctrl+K** opens search, as above.
+  - Single-key shortcuts do nothing while you are typing in a field, while a dialog, popover or menu is open, anywhere in the SSH terminal window, or when **Ctrl**, **Cmd** or **Alt** is held, so browser shortcuts such as **Cmd+R** and **Ctrl+1** keep working as usual. Holding **R** down refreshes once, and it does nothing while a refresh is still running.
 
 ---
 
@@ -1034,6 +1039,8 @@ Each CVE on a host has one status:
 - **No fix yet**: a fix exists upstream but not in this host's repositories, or no fixed release exists.
 - **Awaiting distro fix**: the distribution lists the package as affected but has not published a fix or a decision. These are shown separately and do not count towards the risk score or the CVE totals.
 
+An empty result never stands alone. Wherever a vulnerability page shows nothing to report (**No actions needed**, **No open CVEs**, **No vulnerable packages**, **Nothing to fix here**, and the **What to do next**, fixability and top packages panels on the Dashboard), it also says what was checked: how many of the enrolled hosts have been scanned (for example "Checked 38 of 40 hosts. 2 hosts have not been scanned yet, so nothing is known about them."), when the most recent scan finished, that only software matched against known CVE records is covered, and how many unconfirmed matches are left out of the count. A host's own **Vulnerabilities** tab says when that host was last scanned. Hosts that have not been scanned are listed on the **Hosts** tab of the Vulnerabilities page and can be scanned from there.
+
 On a Mac the scan covers macOS itself, applications in `/Applications`, and Homebrew formulae, matched against the NVD by product name and version. Coverage is narrower than on Linux:
 
 - Only a curated list of common applications and formulae is matched: browsers, Apple's own apps, Teams, OneDrive, Zoom, Docker Desktop, 1Password, VS Code, JetBrains IDEs, VLC and similar, plus formulae such as OpenSSL and curl. Other applications are listed in the inventory but never get CVEs.
@@ -1347,6 +1354,8 @@ Arriving without a host filter, the heading reads **Packages on all Hosts** and 
 | **Outdated Packages** | Packages with at least one host needing an update | Filters to **Packages Needing Updates** |
 | **Security Packages** | Packages with at least one host needing a security update | Filters to **Security Updates Only** |
 | **Outdated Hosts** | Distinct hosts that appear in the "needs update" side of those packages | Jumps to **Hosts** filtered to hosts needing updates |
+
+Security update counts only include hosts that have reported their packages. When some hosts have not reported yet, the **Security Packages** card here and the **Security Updates** card on the Dashboard add "N not reported" next to the figure (on a narrow card it moves under the figure rather than being hidden), and hovering the card gives the full sentence (for example "Counted on 38 of 40 hosts. 2 hosts have not reported their packages yet, so their updates are unknown."), so a zero is never read as "the whole fleet is patched".
 
 Arriving with a host filter, for example by clicking **Outdated Packages** on a Host Detail page, the heading reads **Packages for <host> Host** and carries a **Clear filter** button that returns you to the fleet view. Three cards are shown, and every figure counts that host alone:
 
@@ -4061,6 +4070,8 @@ Across the top of the Dashboard's Compliance tab and of every Security Complianc
 A host is placed by its worst scan, so a host with a compliant OpenSCAP scan and a low Docker Bench scan counts as Warning or Critical. Warnings lower the score but never make a host Critical on their own: a Docker Bench scan that reports only warnings is counted as Warning, however low its score. The **Hosts** tab uses the same rule: each row's status icon and its Passed, Failed and Skipped counts come from that worst scan, and hovering the icon names it. Clicking a count opens **Scan Results** for that host; on a host that runs both OpenSCAP and Docker Bench it also sets the tab's **Scan Type** filter to the worst scan's type, which you can change back to **All Scan Types**. The Passed, Failed and Skipped cards on a host's **Compliance** tab do the same for the scan they show. **Last activity** still shows the host's most recent scan of any type.
 
 The Never scanned card is clickable, it toggles a filter on the **Hosts** tab (from the Dashboard it opens the Hosts tab with that filter on) to show only never-scanned hosts, which is the fastest way to find coverage gaps.
+
+Under the cards, one line states what the results cover, for example "Results cover 6 scanned hosts. 7 hosts have never been scanned, so their compliance is unknown. Most recent completed scan 10 min ago." Only hosts with a completed scan count as scanned; a host whose scans have all failed or are still running is in neither figure, so the line never claims the whole fleet.
 
 #### Six charts
 

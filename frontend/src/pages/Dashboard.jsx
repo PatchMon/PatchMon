@@ -106,6 +106,7 @@ import {
 import { complianceAPI } from "../utils/complianceApi";
 import { patchingAPI } from "../utils/patchingApi";
 import { invalidateHostScope } from "../utils/queryScopes";
+import { securityUpdatesCoverage } from "../utils/securityCoverage";
 
 // Register Chart.js components
 ChartJS.register(
@@ -866,6 +867,8 @@ const Dashboard = ({ onEditModeChange }) => {
 		return COL_SPAN_CLASS[span] ?? "";
 	};
 
+	const securityCoverage = securityUpdatesCoverage(stats);
+
 	// Helper function to render a card by ID
 	const renderCard = (cardId) => {
 		switch (cardId) {
@@ -934,6 +937,9 @@ const Dashboard = ({ onEditModeChange }) => {
 						label="Security Updates"
 						short="Sec. Updates"
 						value={<CountUp value={stats.cards.securityUpdates} />}
+						suffix={securityCoverage?.suffix}
+						title={securityCoverage?.sentence}
+						keepSuffix
 						onClick={handleSecurityUpdatesClick}
 					/>
 				);

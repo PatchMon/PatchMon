@@ -19,6 +19,7 @@ import {
 	SearchBox,
 	useUrlSearch,
 } from "./shared";
+import { useVulnCoverage } from "./useVulnCoverage";
 
 const PAGE = 20;
 
@@ -38,6 +39,7 @@ const ActionsTab = ({
 	const [limit, setLimit] = useState(PAGE);
 	const q = urlSearch.toLowerCase();
 	const seg = useGlassSegmented([kind]);
+	const coverage = useVulnCoverage();
 
 	const counts = useMemo(() => countByKind(actions), [actions]);
 	const kinds = ACTION_KINDS.filter((k) => counts[k]);
@@ -72,7 +74,11 @@ const ActionsTab = ({
 	if (!actions?.length) {
 		return (
 			<div className="card">
-				<EmptyState icon={CheckCircle} title="No actions needed">
+				<EmptyState
+					icon={CheckCircle}
+					title="No actions needed"
+					note={coverage}
+				>
 					Every scanned host is clear of known vulnerabilities and exposure
 					findings. New CVEs are matched on every scan.
 				</EmptyState>

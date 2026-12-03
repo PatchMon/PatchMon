@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Link, useLocation, useSearchParams } from "react-router-dom";
+import ComplianceCoverageNote from "../components/compliance/ComplianceCoverageNote";
 import ComplianceSettings from "../components/compliance/ComplianceSettings";
 import ComplianceStats from "../components/compliance/ComplianceStats";
 import ScanHistoryTab from "../components/compliance/ScanHistoryTab";
@@ -517,6 +518,10 @@ const Compliance = () => {
 					);
 					setActiveTab("hosts");
 				}}
+			/>
+			<ComplianceCoverageNote
+				summary={summary}
+				recentScans={dashboard?.recent_scans}
 			/>
 
 			{/* ==================== HOSTS TAB ==================== */}

@@ -11,6 +11,7 @@ import { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { useAuth } from "../../contexts/AuthContext";
 import { vulnActionsQuery } from "../../queries/pageQueries";
+import { hostVulnCoverageSentence } from "../../utils/securityCoverage";
 import { vulnAPI, vulnKeys } from "../../utils/vulnApi";
 import {
 	actionHosts,
@@ -271,7 +272,11 @@ const HostVulnerabilitiesTab = ({ hostId, hostName }) => {
 			<div className="card p-4 sm:p-6 flex flex-col gap-4">
 				<SectionTitle>Vulnerabilities ({vulns.length})</SectionTitle>
 				{vulns.length === 0 ? (
-					<EmptyState icon={CheckCircle} title="No known vulnerabilities">
+					<EmptyState
+						icon={CheckCircle}
+						title="No known vulnerabilities"
+						note={hostVulnCoverageSentence(host)}
+					>
 						No installed package on this host matches a known CVE.
 					</EmptyState>
 				) : (

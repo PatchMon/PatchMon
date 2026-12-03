@@ -19,6 +19,7 @@ import {
 	useUrlSearch,
 } from "./shared";
 import { SortTh, useSortable } from "./sortable";
+import { useVulnCoverage } from "./useVulnCoverage";
 
 const ACCESSORS = {
 	name: (p) => p.name,
@@ -54,6 +55,7 @@ const PatchButton = ({ pkg, onPatch }) => (
 const PackagesTab = ({ canManage, onPatch, onViewCves }) => {
 	const [search, setSearch, urlSearch] = useUrlSearch("q");
 	const q = urlSearch.toLowerCase();
+	const coverage = useVulnCoverage();
 	const { data, isLoading, error, refetch } = useQuery({
 		queryKey: vulnKeys.packages,
 		queryFn: vulnAPI.getPackages,
@@ -78,7 +80,11 @@ const PackagesTab = ({ canManage, onPatch, onViewCves }) => {
 				placeholder="Search packages"
 			/>
 			{(data || []).length === 0 ? (
-				<EmptyState icon={Package} title="No vulnerable packages">
+				<EmptyState
+					icon={Package}
+					title="No vulnerable packages"
+					note={coverage}
+				>
 					No installed package matches a known vulnerability.
 				</EmptyState>
 			) : filtered.length === 0 ? (

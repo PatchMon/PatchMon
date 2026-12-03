@@ -147,6 +147,13 @@ describe("SshTerminal Component", () => {
 			expect(screen.getByText(/Test Host/)).toBeInTheDocument();
 		});
 
+		it("marks the modal as a dialog that single-key shortcuts leave alone", () => {
+			renderComponent();
+			const dialog = screen.getByRole("dialog", { name: /SSH Terminal/i });
+			expect(dialog.getAttribute("aria-modal")).toBe("true");
+			expect(dialog.closest('[data-shortcuts="off"]')).not.toBeNull();
+		});
+
 		it("should render embedded mode when embedded prop is true", () => {
 			renderComponent({ embedded: true });
 			expect(screen.getByText(mockHost.friendly_name)).toBeInTheDocument();
