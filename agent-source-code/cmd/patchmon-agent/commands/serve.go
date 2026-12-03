@@ -2450,83 +2450,8 @@ func formatCmd(name string, args ...string) string {
 	return "$ " + strings.Join(parts, " ") + "\n"
 }
 
-// streamSink accumulates stdout+stderr bytes from streaming patch-run commands,
-// appends them to a fullOutput builder, and periodically POSTs stage="progress"
-// chunks to the server so the UI can render live output.
-//
-// Flushes happen on: (a) buffer reaching 1 KiB, (b) 250ms since last flush,
-// (c) explicit Flush() call (e.g. at command boundaries).
-type streamSink struct {
-	client     *client.Client
-	patchRunID string
-
-	mu         sync.Mutex
-	full       *strings.Builder
-	pending    strings.Builder
-	lastFlush  time.Time
-	flushEvery time.Duration
-	flushBytes int
-}
-
-func newStreamSink(httpClient *client.Client, patchRunID string, full *strings.Builder) *streamSink {
-	return &streamSink{
-		client:     httpClient,
-		patchRunID: patchRunID,
-		full:       full,
-		lastFlush:  time.Now(),
-		flushEvery: 250 * time.Millisecond,
-		flushBytes: 1024,
-	}
-}
-
-// Write records bytes into both the fullOutput builder and the pending flush
-// buffer. It triggers a flush when thresholds are reached.
-func (s *streamSink) Write(p []byte) (int, error) {
-	s.mu.Lock()
-	s.full.Write(p)
-	s.pending.Write(p)
-	shouldFlush := s.pending.Len() >= s.flushBytes || time.Since(s.lastFlush) >= s.flushEvery
-	s.mu.Unlock()
-	if shouldFlush {
-		s.Flush()
-	}
-	return len(p), nil
-}
-
-// WriteString is a convenience wrapper for appending a string.
-func (s *streamSink) WriteString(str string) {
-	_, _ = s.Write([]byte(str))
-}
-
-// Flush sends any buffered bytes to the server as a stage="progress" chunk.
-// Uses a background context so a cancelled parent ctx does not prevent the
-// final chunk from being sent.
-func (s *streamSink) Flush() {
-	s.mu.Lock()
-	if s.pending.Len() == 0 {
-		s.lastFlush = time.Now()
-		s.mu.Unlock()
-		return
-	}
-	chunk := s.pending.String()
-	s.pending.Reset()
-	s.lastFlush = time.Now()
-	s.mu.Unlock()
-
-	// A sink with no client only accumulates.
-	if s.client == nil {
-		return
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	if err := s.client.SendPatchOutput(ctx, s.patchRunID, "progress", chunk, ""); err != nil {
-		logger.WithError(err).WithField("patch_run_id", logutil.Sanitize(s.patchRunID)).Debug("Failed to send patch progress chunk")
-	}
-}
-
 // patchStepWaitDelay is how long a step allows for the process to exit and then
-// for its pipes to close. A flush in flight can still outlast it. Set by tests.
+// for its pipes to close. Set by tests.
 var patchStepWaitDelay = 30 * time.Second
 
 // runStreamingPatchStep executes a command, streaming its stdout+stderr into
@@ -2751,16 +2676,14 @@ func runPatch(patchRunID, patchType string, packageNames []string, dryRun bool, 
 	var fullOutput strings.Builder
 	fullOutput.Grow(8192)
 	sink := newStreamSink(httpClient, patchRunID, &fullOutput)
+	defer sink.Close()
 
 	_, stepErr := runPatchRequest(ctx, req, sink)
 	if stepErr != nil && stepErr.Error() == packageNamesRequired && !ownPatchRunner(pkgManager) {
-		sink.Flush()
+		sink.Close()
 		_ = httpClient.SendPatchOutput(ctx, patchRunID, "failed", fullOutput.String(), packageNamesRequired)
 		return errors.New(packageNamesRequired)
 	}
-
-	// Drain any remaining buffered output before deciding the final stage.
-	sink.Flush()
 
 	_, wasStopped := patchRunStopped.LoadAndDelete(patchRunID)
 
@@ -2773,7 +2696,7 @@ func runPatch(patchRunID, patchType string, packageNames []string, dryRun bool, 
 	// buffer or the persisted one.
 	trailer := patchRunTrailer(wasStopped, stepErr, dryRun)
 	sink.WriteString(trailer)
-	sink.Flush()
+	sink.Close()
 
 	var verdict *bool
 	if !wasStopped && stepErr == nil && !dryRun {
@@ -3182,6 +3105,7 @@ func runPatchWindows(patchRunID string, req packages.WindowsPatchRequest, parseE
 
 	var fullOutput strings.Builder
 	sink := newStreamSink(httpClient, patchRunID, &fullOutput)
+	defer sink.Close()
 	hooks := packages.WindowsPatchHooks{
 		Output: sink.WriteString,
 		PostItems: func(items []models.PatchRunItem) {
@@ -3211,7 +3135,7 @@ func runPatchWindows(patchRunID string, req packages.WindowsPatchRequest, parseE
 		stageErr = errors.New(res.ErrorMessage)
 	}
 	sink.WriteString(patchRunTrailer(wasStopped, stageErr, req.DryRun))
-	sink.Flush()
+	sink.Close()
 
 	var reboot *bool
 	if !req.DryRun {

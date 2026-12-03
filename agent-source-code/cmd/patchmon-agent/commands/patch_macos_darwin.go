@@ -38,6 +38,7 @@ func runPatchMacOS(patchRunID, patchType string, packageNames []string, dryRun b
 
 	var fullOutput strings.Builder
 	sink := newStreamSink(httpClient, patchRunID, &fullOutput)
+	defer sink.Close()
 
 	mgr := packages.NewMacOSManager(logger)
 	mgr.SetAppStoreLookupEnabled(cfgManager.GetAppStoreLookupEnabled())
@@ -73,10 +74,9 @@ func runPatchMacOS(patchRunID, patchType string, packageNames []string, dryRun b
 		}
 	}
 
-	sink.Flush()
 	_, wasStopped := patchRunStopped.LoadAndDelete(patchRunID)
 	sink.WriteString(patchRunTrailer(wasStopped, stepErr, dryRun))
-	sink.Flush()
+	sink.Close()
 
 	var verdict *bool
 	if !wasStopped && stepErr == nil && !dryRun {
