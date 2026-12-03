@@ -1,0 +1,383 @@
+export const PHASE = {
+	DONE: "done",
+	CURRENT: "current",
+	UPCOMING: "upcoming",
+	FAILED: "failed",
+	SKIPPED: "skipped",
+	STOPPED: "stopped",
+};
+
+export const PHASE_SPOKEN = {
+	done: "done",
+	current: "in progress",
+	upcoming: "not started",
+	failed: "failed",
+	skipped: "skipped",
+	stopped: "stopped",
+};
+
+export const REBOOT_QUEUE_GRACE_MS = 2 * 60 * 1000;
+
+const FAILURES = new Set(["failed", "timed_out", "agent_disconnected"]);
+const PREVIEW_DONE = new Set(["validated", "dry_run_completed", "approved"]);
+const ACTIVE_REBOOT = new Set(["queued", "sent", "rebooting"]);
+
+const ts = (value) => {
+	const t = Date.parse(value || "");
+	return Number.isFinite(t) ? t : null;
+};
+
+const iso = (value) => (ts(value) == null ? null : value);
+
+export const roughSpan = (ms) => {
+	const s = Math.max(0, Math.round(ms / 1000));
+	if (s < 60) return `${s} s`;
+	if (s < 3600) return `${Math.floor(s / 60)} min`;
+	const h = Math.floor(s / 3600);
+	const m = Math.floor((s % 3600) / 60);
+	return m ? `${h} h ${m} min` : `${h} h`;
+};
+
+const viewerName = (viewer) =>
+	typeof viewer === "string" ? viewer : viewer?.username || null;
+
+const person = (username, viewer) => {
+	if (!username) return null;
+	const me = viewerName(viewer);
+	return me && me.toLowerCase() === String(username).toLowerCase()
+		? "you"
+		: username;
+};
+
+const phase = (id, title, state, extra = {}) => ({
+	id,
+	title,
+	state,
+	time: null,
+	detail: null,
+	note: null,
+	...extra,
+});
+
+const elapsed = (run, now) => {
+	const start = ts(run.started_at);
+	return start == null ? null : roughSpan(now - start);
+};
+
+const askedPhase = (run, viewer) => {
+	const by = person(run.triggered_by_username, viewer);
+	return phase("asked", by ? `Asked for by ${by}` : "Asked for", PHASE.DONE, {
+		time: iso(run.created_at),
+	});
+};
+
+const rebootPhase = (reboot, now) => {
+	const note = reboot.error_message ? String(reboot.error_message).trim() : "";
+	switch (reboot.status) {
+		case "queued": {
+			const at = ts(reboot.scheduled_at);
+			return at != null && at > now
+				? phase("restart", "Restart scheduled", PHASE.CURRENT, {
+						time: reboot.scheduled_at,
+					})
+				: phase("restart", "Restart queued", PHASE.CURRENT);
+		}
+		case "sent":
+			return phase("restart", "Restart sent to the host", PHASE.CURRENT);
+		case "rebooting":
+			return phase("restart", "Restarting", PHASE.CURRENT);
+		case "completed":
+			return phase("restart", "Restarted", PHASE.DONE, {
+				time: iso(reboot.completed_at),
+			});
+		case "refused":
+			return phase("restart", "Restart refused", PHASE.FAILED, {
+				note: note || null,
+			});
+		case "timed_out":
+			return phase("restart", "Restart timed out", PHASE.FAILED, {
+				note: note || null,
+			});
+		case "cancelled":
+			return phase("restart", "Restart cancelled", PHASE.STOPPED);
+		default:
+			return phase("restart", "Restart failed", PHASE.FAILED, {
+				note: note || null,
+			});
+	}
+};
+
+const restartPhase = (run, { reboot, now }) => {
+	const policy = run.reboot_policy || "never";
+	if (policy === "never") {
+		return phase("restart", "Restart", PHASE.SKIPPED, {
+			detail: "Not asked for",
+		});
+	}
+	if (run.status !== "completed") {
+		const terminal =
+			FAILURES.has(run.status) ||
+			run.status === "cancelled" ||
+			run.status === "approved";
+		return phase(
+			"restart",
+			"Restart",
+			terminal ? PHASE.SKIPPED : PHASE.UPCOMING,
+			{
+				detail: !terminal && policy === "if_required" ? "Only if needed" : null,
+			},
+		);
+	}
+	if (reboot) return rebootPhase(reboot, now);
+	if (policy === "if_required" && run.reboot_required !== true) {
+		return phase("restart", "Restart", PHASE.SKIPPED, { detail: "Not needed" });
+	}
+	if (reboot === undefined) return phase("restart", "Restart", PHASE.UPCOMING);
+	const done = ts(run.completed_at);
+	if (done != null && now - done < REBOOT_QUEUE_GRACE_MS) {
+		return phase("restart", "Restart", PHASE.UPCOMING);
+	}
+	return phase("restart", "Restart", PHASE.SKIPPED, { detail: "Not queued" });
+};
+
+const startFailureTitle = {
+	failed: "Did not start",
+	timed_out: "Did not start in time",
+	agent_disconnected: "Host disconnected before starting",
+};
+
+const installFailureTitle = {
+	failed: "Install failed",
+	timed_out: "Install timed out",
+	agent_disconnected: "Host disconnected",
+};
+
+const executionPhases = (run, viewer, opts) => {
+	const { now } = opts;
+	const s = run.status;
+	const phases = [askedPhase(run, viewer)];
+	const approver = person(run.approved_by_username, viewer);
+
+	if (s === "pending_approval") {
+		phases.push(phase("approval", "Waiting for approval", PHASE.CURRENT));
+	} else if (approver) {
+		phases.push(phase("approval", `Approved by ${approver}`, PHASE.DONE));
+	} else if (s === "approved") {
+		phases.push(phase("approval", "Approved", PHASE.DONE));
+	}
+
+	if (s === "approved") {
+		phases.push(phase("handoff", "Patch run created", PHASE.DONE));
+		return phases;
+	}
+
+	const failed = FAILURES.has(s);
+	const cancelled = s === "cancelled";
+	const started =
+		s === "running" ||
+		s === "completed" ||
+		((failed || cancelled) && ts(run.started_at) != null);
+	const scheduledAt = ts(run.scheduled_at);
+	const waitingForTime =
+		s === "scheduled" ||
+		(s === "queued" && scheduledAt != null && scheduledAt > now);
+
+	if (started) {
+		phases.push(
+			phase("start", "Started on the host", PHASE.DONE, {
+				time: iso(run.started_at),
+			}),
+		);
+	} else if (failed) {
+		phases.push(phase("start", startFailureTitle[s], PHASE.FAILED));
+	} else if (cancelled) {
+		phases.push(phase("start", "Cancelled before starting", PHASE.STOPPED));
+	} else if (waitingForTime) {
+		phases.push(
+			phase("start", "Waiting to start", PHASE.CURRENT, {
+				time: iso(run.scheduled_at),
+			}),
+		);
+	} else if (s === "queued") {
+		phases.push(
+			phase("start", "Waiting for the host to pick it up", PHASE.CURRENT),
+		);
+	} else {
+		phases.push(phase("start", "Start on the host", PHASE.UPCOMING));
+	}
+
+	if (s === "running") {
+		phases.push(
+			phase("install", "Installing updates", PHASE.CURRENT, {
+				detail: elapsed(run, now),
+			}),
+		);
+	} else if (s === "completed") {
+		phases.push(
+			phase("install", "Updates installed", PHASE.DONE, {
+				time: iso(run.completed_at),
+			}),
+		);
+	} else if (started && failed) {
+		phases.push(
+			phase("install", installFailureTitle[s], PHASE.FAILED, {
+				time: iso(run.completed_at),
+			}),
+		);
+	} else if (started && cancelled) {
+		phases.push(
+			phase("install", "Stopped", PHASE.STOPPED, {
+				time: iso(run.completed_at),
+			}),
+		);
+	} else {
+		phases.push(
+			phase(
+				"install",
+				"Install updates",
+				failed || cancelled ? PHASE.SKIPPED : PHASE.UPCOMING,
+			),
+		);
+	}
+
+	if (s === "completed") {
+		const awaiting = run.hosts?.awaiting_post_patch_report_run_id === run.id;
+		if (awaiting) {
+			phases.push(phase("check", "Checking the result", PHASE.CURRENT));
+		} else {
+			const report = ts(run.hosts?.last_update);
+			const done = ts(run.completed_at);
+			phases.push(
+				phase("check", "Result checked", PHASE.DONE, {
+					time:
+						report != null && done != null && report >= done
+							? run.hosts.last_update
+							: null,
+				}),
+			);
+		}
+	} else {
+		phases.push(
+			phase(
+				"check",
+				"Check the result",
+				failed || cancelled ? PHASE.SKIPPED : PHASE.UPCOMING,
+			),
+		);
+	}
+
+	phases.push(restartPhase(run, opts));
+	return phases;
+};
+
+const previewFailureTitle = {
+	failed: "Preview failed",
+	timed_out: "Preview timed out",
+	agent_disconnected: "Host disconnected",
+};
+
+const dryRunPhases = (run, viewer, { now }) => {
+	const s = run.status;
+	const phases = [askedPhase(run, viewer)];
+	const failed = FAILURES.has(s);
+	const cancelled = s === "cancelled";
+	const ended = failed || cancelled;
+
+	if (s === "pending_validation") {
+		phases.push(
+			phase("preview", "Waiting for the host to answer", PHASE.CURRENT),
+		);
+	} else if (s === "running") {
+		phases.push(
+			phase("preview", "Checking what would change", PHASE.CURRENT, {
+				detail: elapsed(run, now),
+			}),
+		);
+	} else if (s === "approved" && ts(run.completed_at) == null) {
+		phases.push(phase("preview", "Preview skipped", PHASE.SKIPPED));
+	} else if (PREVIEW_DONE.has(s)) {
+		phases.push(
+			phase("preview", "Preview finished", PHASE.DONE, {
+				time: iso(run.completed_at),
+			}),
+		);
+	} else if (failed) {
+		phases.push(
+			phase("preview", previewFailureTitle[s], PHASE.FAILED, {
+				time: iso(run.completed_at),
+			}),
+		);
+	} else if (cancelled) {
+		phases.push(phase("preview", "Preview cancelled", PHASE.STOPPED));
+	} else {
+		phases.push(phase("preview", "Preview on the host", PHASE.UPCOMING));
+	}
+
+	const approver = person(run.approved_by_username, viewer);
+	if (s === "validated" || s === "dry_run_completed") {
+		phases.push(phase("approval", "Waiting for approval", PHASE.CURRENT));
+	} else if (s === "approved") {
+		phases.push(
+			phase(
+				"approval",
+				approver ? `Approved by ${approver}` : "Approved",
+				PHASE.DONE,
+			),
+		);
+	} else {
+		phases.push(
+			phase("approval", "Approval", ended ? PHASE.SKIPPED : PHASE.UPCOMING),
+		);
+	}
+
+	if (s === "approved") {
+		phases.push(phase("handoff", "Patch run created", PHASE.DONE));
+	} else {
+		phases.push(
+			phase(
+				"handoff",
+				"Install updates",
+				ended ? PHASE.SKIPPED : PHASE.UPCOMING,
+			),
+		);
+	}
+	return phases;
+};
+
+export const runPhases = (run, viewer, options = {}) => {
+	if (!run?.status) return [];
+	const opts = { now: Date.now(), ...options };
+	const list = run.dry_run
+		? dryRunPhases(run, viewer, opts)
+		: executionPhases(run, viewer, opts);
+	return list.map((p, i) => ({ ...p, step: i + 1 }));
+};
+
+export const RUN_REBOOT_LOOKUP_LIMIT = 50;
+
+export const runRebootFor = (
+	reboots,
+	runId,
+	limit = RUN_REBOOT_LOOKUP_LIMIT,
+) => {
+	if (!Array.isArray(reboots)) return undefined;
+	const found = reboots.find((r) => r?.patch_run_id === runId);
+	if (found) return found;
+	return reboots.length >= limit ? undefined : null;
+};
+
+export const restartNeedsLookup = (run) =>
+	Boolean(
+		run &&
+			!run.dry_run &&
+			run.status === "completed" &&
+			(run.reboot_policy === "always" ||
+				(run.reboot_policy === "if_required" && run.reboot_required === true)),
+	);
+
+export const restartStillMoving = (run, reboot, now = Date.now()) => {
+	if (!restartNeedsLookup(run)) return false;
+	if (reboot) return ACTIVE_REBOOT.has(reboot.status);
+	const done = ts(run.completed_at);
+	return done != null && now - done < REBOOT_QUEUE_GRACE_MS;
+};

@@ -2353,8 +2353,26 @@ Changing the file needs root on the host, so a PatchMon user cannot grant a host
 Once a run is fired and not delayed, the UI redirects you into `/patching/runs/{id}`. The page has:
 
 - A header with the host name, status badge, **Awaiting inventory report** pill (post-patch), and the primary action buttons for the current state (Approve & Patch, Retry Validation, Skip & Patch, Stop Run).
+- A **Progress** card at the top of the left column (first on a phone) that lists the run's steps in order. See [Run progress steps](#run-progress-steps) below.
 - A left-side **Run summary** card: host, type, initiated by, approved by, started / completed timestamps, link to the validation run if any, patch policy in effect, and packages affected. A package name links to its Package Detail page while the package is in the inventory. Names that are no longer in it, such as a Windows update once it is installed, show as plain text.
 - A right-side **Shell output** terminal for the live log stream.
+
+#### Run progress steps
+
+The Progress card numbers each step of the run and marks where it has got to. A green tick is a finished step, a spinning icon is the step happening now, a number is a step still to come, a red cross is the step that failed, a grey dash is a step that was skipped and a grey stop sign is a step the run was cancelled at. Times on the right are when that step happened; while updates install, the time shown is how long they have been running. Screen readers hear one sentence per step, such as "Step 4 of 6: Installing updates, in progress, 5 min".
+
+For a patch run the steps are:
+
+1. **Asked for**, with who asked (shown as "you" when it was you).
+2. **Waiting for approval** or **Approved by**, only when the run needed approval.
+3. **Waiting to start** (with the scheduled time), **Waiting for the host to pick it up**, or **Started on the host**.
+4. **Installing updates** while it runs, then **Updates installed**.
+5. **Checking the result** while PatchMon waits for the host's next inventory report, then **Result checked**.
+6. **Restart**, following the run's restart setting: skipped when no restart was asked for, "Only if needed" before an if-required run finishes, skipped as "Not needed" when the host did not ask for one, and otherwise the state of the restart PatchMon queued after the run (queued, sent, restarting, restarted, refused, failed, timed out or cancelled). A refused or failed restart shows the reason under the step.
+
+A dry run (validation) has four steps: **Asked for**, the preview on the host, **Waiting for approval** or **Approved**, and **Patch run created** once it is approved, because approving starts a separate patch run with its own page.
+
+When a run fails, times out or loses its agent, the step it reached is marked failed and the later steps are skipped. A run that did not start fails at the start step ("Did not start", "Did not start in time" or "Host disconnected before starting"). A run you stop is shown as stopped, not failed. The card updates as the run moves on, along with the rest of the page.
 
 #### Live log streaming
 

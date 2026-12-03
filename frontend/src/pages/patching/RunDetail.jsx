@@ -25,12 +25,21 @@ import {
 } from "../../components/PackageListDisplay";
 import { PatchRunStatusBadge } from "../../components/PatchRunStatusBadge";
 import RunItemsCard from "../../components/patching/RunItemsCard";
+import { RunProgressCard } from "../../components/patching/RunPhaseList";
 import ModalPortal from "../../components/ui/ModalPortal";
 import { useDialogFocus } from "../../components/ui/useDialogFocus";
+import { useAuthOptional } from "../../contexts/AuthContext";
 import { useToast } from "../../contexts/ToastContext";
 import { formatDate } from "../../utils/api";
 import { buildRunStreamURL, patchingAPI } from "../../utils/patchingApi";
 import { hasExtraDependencies, runMessageNotice } from "../../utils/patchRun";
+import { rebootAPI } from "../../utils/rebootApi";
+import {
+	RUN_REBOOT_LOOKUP_LIMIT,
+	restartNeedsLookup,
+	restartStillMoving,
+	runRebootFor,
+} from "../../utils/runPhases";
 import { RESTART_REQUIRED_BANNER } from "../../utils/windowsPatching";
 
 // Statuses where we should open the live WebSocket stream and show the Stop
@@ -112,6 +121,7 @@ const RunDetail = () => {
 	const navigate = useNavigate();
 	const queryClient = useQueryClient();
 	const toast = useToast();
+	const viewer = useAuthOptional()?.user;
 	const [approvingId, setApprovingId] = useState(null);
 	const [stopConfirmOpen, setStopConfirmOpen] = useState(false);
 	const [stopError, setStopError] = useState(null);
@@ -248,6 +258,16 @@ const RunDetail = () => {
 			}
 			return false;
 		},
+	});
+
+	const { data: runReboots } = useQuery({
+		queryKey: ["host-reboots", run?.host_id, "run", id],
+		queryFn: () => rebootAPI.listForHost(run.host_id, RUN_REBOOT_LOOKUP_LIMIT),
+		enabled: restartNeedsLookup(run) && Boolean(run?.host_id),
+		refetchInterval: (query) =>
+			restartStillMoving(run, runRebootFor(query.state.data, id))
+				? 5000
+				: false,
 	});
 
 	// Open / close the live output WebSocket based on run status. We
@@ -558,7 +578,16 @@ const RunDetail = () => {
 			{/* Two-pane layout: summary sidebar (left) + primary content (right) */}
 			<div className="grid grid-cols-1 lg:grid-cols-3 gap-6 motion-stagger">
 				{/* Summary sidebar */}
-				<aside className="lg:col-span-1 lg:self-start">
+				<aside className="lg:col-span-1 lg:self-start flex flex-col gap-6">
+					<RunProgressCard
+						run={run}
+						viewer={viewer}
+						reboot={
+							restartNeedsLookup(run)
+								? runRebootFor(runReboots, run.id)
+								: undefined
+						}
+					/>
 					<div className="card p-4 sm:p-6 flex flex-col">
 						<h3 className="text-lg font-medium text-secondary-900 dark:text-white mb-4 flex-shrink-0">
 							Run summary
