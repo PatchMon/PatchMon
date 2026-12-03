@@ -181,6 +181,16 @@ describe("Compliance Dashboard", () => {
 			});
 		});
 
+		it("states which hosts the compliance results cover", async () => {
+			complianceAPI.getDashboard.mockResolvedValue({ data: mockDashboardData });
+
+			renderComponent();
+
+			expect(await screen.findByTestId("coverage-note")).toHaveTextContent(
+				"Results cover 10 of 14 hosts. 4 hosts have never been scanned, so their compliance is unknown.",
+			);
+		});
+
 		it("should display total hosts count", async () => {
 			complianceAPI.getDashboard.mockResolvedValue({ data: mockDashboardData });
 

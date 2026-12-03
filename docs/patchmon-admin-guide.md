@@ -1024,6 +1024,8 @@ Each CVE on a host has one status:
 - **No fix yet**: a fix exists upstream but not in this host's repositories, or no fixed release exists.
 - **Awaiting distro fix**: the distribution lists the package as affected but has not published a fix or a decision. These are shown separately and do not count towards the risk score or the CVE totals.
 
+An empty result never stands alone. Wherever a vulnerability page shows nothing to report (**No actions needed**, **No open CVEs**, **No vulnerable packages**, **Nothing to fix here**, and the **What to do next**, fixability and top packages panels on the Dashboard), it also says what was checked: how many of the enrolled hosts have been scanned (for example "Checked 38 of 40 hosts. 2 hosts have not been scanned yet, so nothing is known about them."), when the last scan finished, that only software matched against known CVE records is covered, and how many unconfirmed matches are left out of the count. A host's own **Vulnerabilities** tab says when that host was last scanned. Hosts that have not been scanned are listed on the **Hosts** tab of the Vulnerabilities page and can be scanned from there.
+
 On a Mac the scan covers macOS itself, applications in `/Applications`, and Homebrew formulae, matched against the NVD by product name and version. Coverage is narrower than on Linux:
 
 - Only a curated list of common applications and formulae is matched: browsers, Apple's own apps, Teams, OneDrive, Zoom, Docker Desktop, 1Password, VS Code, JetBrains IDEs, VLC and similar, plus formulae such as OpenSSL and curl. Other applications are listed in the inventory but never get CVEs.
@@ -1337,6 +1339,8 @@ Arriving without a host filter, the heading reads **Packages on all Hosts** and 
 | **Outdated Packages** | Packages with at least one host needing an update | Filters to **Packages Needing Updates** |
 | **Security Packages** | Packages with at least one host needing a security update | Filters to **Security Updates Only** |
 | **Outdated Hosts** | Distinct hosts that appear in the "needs update" side of those packages | Jumps to **Hosts** filtered to hosts needing updates |
+
+Security update counts only include hosts that have reported their packages. When some hosts have not reported yet, the **Security Packages** card here and the **Security Updates** card on the Dashboard add "N not reported" next to the figure, and hovering the card gives the full sentence (for example "Counted on 38 of 40 hosts. 2 hosts have not reported their packages yet, so their updates are unknown."), so a zero is never read as "the whole fleet is patched".
 
 Arriving with a host filter, for example by clicking **Outdated Packages** on a Host Detail page, the heading reads **Packages for <host> Host** and carries a **Clear filter** button that returns you to the fleet view. Three cards are shown, and every figure counts that host alone:
 
@@ -4031,6 +4035,8 @@ Across the top of the Dashboard's Compliance tab and of every Security Complianc
 A host is placed by its worst scan, so a host with a compliant OpenSCAP scan and a low Docker Bench scan counts as Warning or Critical. Warnings lower the score but never make a host Critical on their own: a Docker Bench scan that reports only warnings is counted as Warning, however low its score. The **Hosts** tab uses the same rule: each row's status icon and its Passed, Failed and Skipped counts come from that worst scan, and hovering the icon names it. Clicking a count opens **Scan Results** for that host; on a host that runs both OpenSCAP and Docker Bench it also sets the tab's **Scan Type** filter to the worst scan's type, which you can change back to **All Scan Types**. The Passed, Failed and Skipped cards on a host's **Compliance** tab do the same for the scan they show. **Last activity** still shows the host's most recent scan of any type.
 
 The Never scanned card is clickable, it toggles a filter on the **Hosts** tab (from the Dashboard it opens the Hosts tab with that filter on) to show only never-scanned hosts, which is the fastest way to find coverage gaps.
+
+Under the cards, one line states what the results cover, for example "Results cover 6 of 13 hosts. 7 hosts have never been scanned, so their compliance is unknown. Last scan 10 min ago." A fully compliant fleet therefore only reads as such when every host has been scanned.
 
 #### Six charts
 

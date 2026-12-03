@@ -37,6 +37,7 @@ import {
 } from "../../utils/complianceProfiles";
 import { scanWaitsForHost } from "../../utils/complianceStatus";
 import PageHeader, { HeaderIconButton } from "../layout/PageHeader";
+import ComplianceCoverageNote from "./ComplianceCoverageNote";
 import ComplianceStats from "./ComplianceStats";
 import {
 	ComplianceProfilesPie,
@@ -246,6 +247,7 @@ const ComplianceOverview = () => {
 					})
 				}
 			/>
+			<ComplianceCoverageNote summary={summary} recentScans={recent_scans} />
 
 			<div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-6 mb-6 motion-stagger">
 				<FailuresBySeverityDoughnut data={dashboard} />

@@ -106,6 +106,7 @@ import {
 import { complianceAPI } from "../utils/complianceApi";
 import { patchingAPI } from "../utils/patchingApi";
 import { invalidateHostScope } from "../utils/queryScopes";
+import { securityUpdatesCoverage } from "../utils/securityCoverage";
 
 // Register Chart.js components
 ChartJS.register(
@@ -934,6 +935,8 @@ const Dashboard = ({ onEditModeChange }) => {
 						label="Security Updates"
 						short="Sec. Updates"
 						value={<CountUp value={stats.cards.securityUpdates} />}
+						suffix={securityUpdatesCoverage(stats)?.suffix}
+						title={securityUpdatesCoverage(stats)?.sentence}
 						onClick={handleSecurityUpdatesClick}
 					/>
 				);

@@ -68,6 +68,7 @@ import {
 	isPacmanHost,
 	PACMAN_SELECTED_PATCH_UNSUPPORTED,
 } from "../utils/patchSupport";
+import { securityUpdatesCoverage } from "../utils/securityCoverage";
 import {
 	isPendingRestart,
 	RESTART_REQUIRED_BADGE,
@@ -877,6 +878,9 @@ const Packages = () => {
 	const securityUpdatesCount = isHostScoped
 		? (scopedHost?.stats?.security_updates ?? 0)
 		: (dashboardStats?.cards?.securityUpdates ?? 0);
+	const securityCoverage = isHostScoped
+		? null
+		: securityUpdatesCoverage(dashboardStats);
 
 	const [showFilters, setShowFilters] = useState(false);
 	const filtersRef = useRef(null);
@@ -1303,6 +1307,7 @@ const Packages = () => {
 					label="Security Packages"
 					short="Security"
 					value={<CountUp value={securityUpdatesCount} />}
+					suffix={securityCoverage?.suffix}
 					onClick={() => {
 						setUpdateStatusFilter("security-updates");
 						selectCategoryFilter("all");
@@ -1311,7 +1316,12 @@ const Packages = () => {
 					title={
 						isHostScoped
 							? "Click to filter this host's packages with security updates"
-							: "Click to filter packages with security updates"
+							: [
+									securityCoverage?.sentence,
+									"Click to filter packages with security updates",
+								]
+									.filter(Boolean)
+									.join(" ")
 					}
 				/>
 
