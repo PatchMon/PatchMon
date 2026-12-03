@@ -210,11 +210,17 @@ type RunScanTaskInfo struct {
 	ApiID       string
 	ProfileType string
 	ProfileName string
-	State       string // "pending", "active"
+	State       string // "pending", "active", "scheduled", "retry"
 	StartedAt   time.Time
 }
 
-// ListRunScanTasks returns run_scan tasks from the compliance queue (pending + active).
+const (
+	runScanListPageSize = 500
+	runScanListMaxPages = 10
+)
+
+// ListRunScanTasks returns run_scan tasks from the compliance queue that have not finished: active, pending,
+// scheduled, and retrying (an offline agent keeps its scan in the retry set).
 func ListRunScanTasks(ctx context.Context, inspector *asynq.Inspector) ([]RunScanTaskInfo, error) {
 	if inspector == nil {
 		return nil, nil
@@ -228,7 +234,10 @@ func ListRunScanTasks(ctx context.Context, inspector *asynq.Inspector) ([]RunSca
 		if err := json.Unmarshal(t.Payload, &p); err != nil {
 			return
 		}
-		startedAt := t.NextProcessAt
+		startedAt := p.QueuedAt
+		if startedAt.IsZero() && (state == "pending" || state == "active") {
+			startedAt = t.NextProcessAt
+		}
 		if startedAt.IsZero() {
 			startedAt = time.Now()
 		}
@@ -253,13 +262,31 @@ func ListRunScanTasks(ctx context.Context, inspector *asynq.Inspector) ([]RunSca
 			StartedAt:   startedAt,
 		})
 	}
-	active, _ := inspector.ListActiveTasks(QueueCompliance)
-	for _, t := range active {
-		appendTask(t, "active")
+	lists := []struct {
+		state string
+		list  func(string, ...asynq.ListOption) ([]*asynq.TaskInfo, error)
+	}{
+		{"active", inspector.ListActiveTasks},
+		{"pending", inspector.ListPendingTasks},
+		{"scheduled", inspector.ListScheduledTasks},
+		{"retry", inspector.ListRetryTasks},
 	}
-	pending, _ := inspector.ListPendingTasks(QueueCompliance)
-	for _, t := range pending {
-		appendTask(t, "pending")
+	for _, l := range lists {
+		for page := 1; page <= runScanListMaxPages; page++ {
+			if ctx.Err() != nil {
+				return out, ctx.Err()
+			}
+			tasks, err := l.list(QueueCompliance, asynq.Page(page), asynq.PageSize(runScanListPageSize))
+			if err != nil {
+				break
+			}
+			for _, t := range tasks {
+				appendTask(t, l.state)
+			}
+			if len(tasks) < runScanListPageSize {
+				break
+			}
+		}
 	}
 	return out, nil
 }

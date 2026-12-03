@@ -661,7 +661,7 @@ func (h *ComplianceHandler) GetActiveScans(w http.ResponseWriter, r *http.Reques
 	hostIDsInDB := make(map[string]bool)
 	for _, sc := range scans {
 		hostIDsInDB[sc.HostID] = true
-		connected := h.registry.Get(sc.ApiID).Connected
+		connected := agentConnectedHere(r.Context(), h.registry, sc.ApiID)
 		startedAt := ""
 		if sc.StartedAt.Valid {
 			startedAt = sc.StartedAt.Time.Format("2006-01-02T15:04:05Z07:00")
@@ -680,34 +680,13 @@ func (h *ComplianceHandler) GetActiveScans(w http.ResponseWriter, r *http.Reques
 		})
 	}
 
-	// Merge Asynq run_scan jobs (queued, not yet in DB)
 	if h.queueInspector != nil {
 		queued, _ := queue.ListRunScanTasks(r.Context(), h.queueInspector)
-		for _, q := range queued {
-			if hostIDsInDB[q.HostID] {
-				continue // already have DB record for this host
-			}
-			// Context-scoped lookup: skip tasks for hosts we do not own.
-			host, err := h.hostsStore.GetByID(r.Context(), q.HostID)
-			if err != nil || host == nil {
-				continue
-			}
-			hostName := host.FriendlyName
-			if hostName == "" && host.Hostname != nil && *host.Hostname != "" {
-				hostName = *host.Hostname
-			}
-			if hostName == "" {
-				hostName = "Unknown"
-			}
-			connected := h.registry.Get(q.ApiID).Connected
-			startedAt := q.StartedAt.Format("2006-01-02T15:04:05Z07:00")
-			profileName := q.ProfileName
-			profileType := q.ProfileType
-			apiID := q.ApiID
+		for _, q := range h.queuedScansHere(r.Context(), queued, hostIDsInDB) {
 			out = append(out, scanWithStatus{
-				ID: q.ID, HostID: q.HostID, HostName: hostName, ApiID: &apiID,
-				ProfileName: &profileName, ProfileType: &profileType,
-				StartedAt: startedAt, Status: "queued", Connected: connected,
+				ID: q.ID, HostID: q.HostID, HostName: q.HostName, ApiID: &q.ApiID,
+				ProfileName: &q.ProfileName, ProfileType: &q.ProfileType,
+				StartedAt: q.StartedAt.Format("2006-01-02T15:04:05Z07:00"), Status: "queued", Connected: q.Connected,
 			})
 		}
 	}
@@ -716,6 +695,52 @@ func (h *ComplianceHandler) GetActiveScans(w http.ResponseWriter, r *http.Reques
 		"activeScans": out,
 		"count":       len(out),
 	})
+}
+
+type queuedScan struct {
+	queue.RunScanTaskInfo
+	HostName  string
+	Connected bool
+}
+
+// queuedScansHere keeps only tasks for hosts in this request's database: the compliance queue is shared.
+func (h *ComplianceHandler) queuedScansHere(ctx context.Context, tasks []queue.RunScanTaskInfo, skip map[string]bool) []queuedScan {
+	ids := make([]string, 0, len(tasks))
+	for _, t := range tasks {
+		if !skip[t.HostID] && isValidUUID(t.HostID) {
+			ids = append(ids, t.HostID)
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	hosts, err := h.hostsStore.GetByIDs(ctx, ids)
+	if err != nil {
+		slog.Warn("compliance active scans: could not load queued scan hosts", "error", err)
+		return nil
+	}
+	byID := make(map[string]*models.Host, len(hosts))
+	for i := range hosts {
+		byID[hosts[i].ID] = &hosts[i]
+	}
+	out := make([]queuedScan, 0, len(ids))
+	seen := make(map[string]bool, len(ids))
+	for _, t := range tasks {
+		host := byID[t.HostID]
+		if host == nil || skip[t.HostID] || seen[t.HostID] || host.ApiID != t.ApiID {
+			continue
+		}
+		seen[t.HostID] = true
+		name := host.FriendlyName
+		if name == "" && host.Hostname != nil {
+			name = *host.Hostname
+		}
+		if name == "" {
+			name = "Unknown"
+		}
+		out = append(out, queuedScan{RunScanTaskInfo: t, HostName: name, Connected: agentConnectedHere(ctx, h.registry, host.ApiID)})
+	}
+	return out
 }
 
 // GetScanHistory returns paginated scan history.
