@@ -256,6 +256,15 @@ describe("Hosts page selection and bulk actions", () => {
 		expect(selectAlpha()).toBeNull();
 	});
 
+	it("shows no bulk bar for a selection passed in the URL", async () => {
+		perms.current = new Set(viewOnly);
+		renderAt("/hosts?filter=selected&selected=h1", <Hosts />, "/hosts");
+		await screen.findAllByText("alpha");
+		expect(
+			screen.queryByRole("region", { name: /Bulk host actions/ }),
+		).toBeNull();
+	});
+
 	it("shows patching users only the patch action", async () => {
 		perms.current = new Set([...viewOnly, "can_manage_patching"]);
 		renderAt("/hosts", <Hosts />, "/hosts");

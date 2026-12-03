@@ -2290,7 +2290,7 @@ const Hosts = () => {
 
 			{/* Modals */}
 			<BulkActionBar
-				open={selectedHosts.length > 0}
+				open={canSelectHosts && selectedHosts.length > 0}
 				summary={`${selectedHosts.length} ${selectedHosts.length === 1 ? "host" : "hosts"} selected`}
 				onClear={() => setSelectedHosts([])}
 				label="Bulk host actions"
