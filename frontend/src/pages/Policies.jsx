@@ -204,7 +204,7 @@ const UpgradeNotes = ({ canWrite }) => {
 	);
 };
 
-const NewPolicyModal = ({ isOpen, onClose }) => {
+export const NewPolicyModal = ({ isOpen, onClose }) => {
 	const panelRef = useRef(null);
 	const titleId = useId();
 	const nameId = useId();
@@ -226,7 +226,7 @@ const NewPolicyModal = ({ isOpen, onClose }) => {
 		onSuccess: (p) => {
 			toast.success(`Policy "${p.name}" created`);
 			queryClient.invalidateQueries({ queryKey: policyKeys.list });
-			navigate(`/policies/${p.id}?tab=assignments`);
+			navigate(`/policies/${p.id}`);
 		},
 		onError: (err) => {
 			setErrors(fieldErrors(err));
