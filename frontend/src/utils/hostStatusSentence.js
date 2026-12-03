@@ -80,8 +80,8 @@ export const hostStatusSentence = ({
 		now,
 	);
 	const rebootNotice = latestRebootNotice(latestReboot, now);
-	const rebooting =
-		latestReboot?.status === "sent" || latestReboot?.status === "rebooting";
+	const rebootSent = latestReboot?.status === "sent";
+	const rebooting = rebootSent || latestReboot?.status === "rebooting";
 	const rejected = hasRejectedReport(host);
 	const awaitingReport = Boolean(host.awaiting_post_patch_report_run_id);
 
@@ -92,7 +92,9 @@ export const hostStatusSentence = ({
 	let showUpdates = true;
 
 	if (rebooting) {
-		lead = `${name} is rebooting`;
+		lead = rebootSent
+			? `A reboot has been sent to ${name}`
+			: `${name} is rebooting`;
 	} else if (connection === "offline") {
 		const seconds = wsStatus?.disconnected_seconds_ago;
 		lead =
@@ -109,7 +111,10 @@ export const hostStatusSentence = ({
 	} else if (connection === "reconnecting") {
 		lead = `${name} lost its connection a moment ago and may be reconnecting`;
 	} else if (rejected) {
-		lead = `${name} is online but the server is refusing its package reports`;
+		lead =
+			connection === "online"
+				? `${name} is online but the server is refusing its package reports`
+				: `The server is refusing ${name}'s package reports`;
 		past = true;
 		when = "at its last accepted report";
 	} else if (reporting === "overdue" || reporting === "stale") {

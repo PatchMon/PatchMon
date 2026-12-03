@@ -181,6 +181,20 @@ describe("HostRebootCard", () => {
 		expect(onReboot).toHaveBeenCalledTimes(1);
 	});
 
+	it("offers scheduling when the agent is offline", () => {
+		renderCard({
+			rebootState: {
+				available: false,
+				schedulable: true,
+				message:
+					"The agent is not connected, so the host cannot be rebooted now.",
+			},
+		});
+		expect(
+			screen.getByRole("button", { name: /Schedule a reboot/ }).disabled,
+		).toBe(false);
+	});
+
 	it("has no reboot button without can_reboot_hosts", () => {
 		renderCard({ canReboot: false });
 		expect(screen.queryByRole("button")).toBeNull();
@@ -214,8 +228,13 @@ describe("HostRebootCard", () => {
 			},
 		});
 		expect(
-			screen.getByRole("button", { name: /Schedule a reboot/ }).disabled,
+			screen.getByRole("button", { name: /Reboot this host/ }).disabled,
 		).toBe(true);
+		expect(
+			screen
+				.getByRole("button", { name: /Reboot this host/ })
+				.getAttribute("aria-describedby"),
+		).toBeTruthy();
 		expect(
 			screen.getByText("Reboots are turned off on this server."),
 		).toBeTruthy();

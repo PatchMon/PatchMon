@@ -151,6 +151,18 @@ describe("hostStatusSentence", () => {
 		).toBe("web-01 is rebooting.");
 	});
 
+	it("does not call a reboot that is only sent rebooting yet", () => {
+		expect(
+			say({}, { latestReboot: { status: "sent", created_at: minutesAgo(1) } }),
+		).toBe("A reboot has been sent to web-01.");
+	});
+
+	it("does not claim online for a refused report when the connection is unknown", () => {
+		expect(say({ report_rejected_at: minutesAgo(5) }, { wsStatus: null })).toBe(
+			"The server is refusing web-01's package reports; it was up to date at its last accepted report.",
+		);
+	});
+
 	it("reports the outcome of a recent failed reboot", () => {
 		expect(
 			say(

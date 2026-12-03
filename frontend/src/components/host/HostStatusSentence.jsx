@@ -16,8 +16,8 @@ export const useRunningPatchRun = (hostId) =>
 		queryKey: runningPatchRunQueryKey(hostId),
 		queryFn: () =>
 			patchingAPI
-				.getRuns({ host_id: hostId, status: "running", limit: 1 })
-				.then((data) => data?.runs?.[0] || null),
+				.getRuns({ host_id: hostId, status: "running", limit: 5 })
+				.then((data) => (data?.runs || []).find((r) => !r.dry_run) || null),
 		enabled: Boolean(hostId),
 		staleTime: 15 * 1000,
 		refetchInterval: (query) => (query.state.data ? 15000 : 60000),

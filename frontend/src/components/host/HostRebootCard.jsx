@@ -35,6 +35,7 @@ const HostRebootCard = ({
 	framed = false,
 }) => {
 	const titleId = useId();
+	const noteId = useId();
 	const now = useTick(60000);
 	const { data: reboots } = useQuery({
 		queryKey: latestRebootQueryKey(hostId),
@@ -69,15 +70,21 @@ const HostRebootCard = ({
 						type="button"
 						onClick={onReboot}
 						disabled={!action.enabled}
+						aria-describedby={action.note ? noteId : undefined}
 						className="btn-outline gap-2 min-h-[44px] md:min-h-0 disabled:opacity-50 disabled:cursor-not-allowed"
 					>
 						<RotateCcw className="h-4 w-4" />
-						{rebootState?.available ? "Reboot this host" : "Schedule a reboot"}
+						{rebootState?.available || !rebootState?.schedulable
+							? "Reboot this host"
+							: "Schedule a reboot"}
 					</button>
 				)}
 			</div>
 			{action.show && action.note && (
-				<p className="text-sm text-secondary-600 dark:text-secondary-300 mb-4">
+				<p
+					id={noteId}
+					className="text-sm text-secondary-600 dark:text-secondary-300 mb-4"
+				>
 					{action.note}
 				</p>
 			)}

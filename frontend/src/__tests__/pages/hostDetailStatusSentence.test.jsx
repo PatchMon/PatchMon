@@ -1,10 +1,10 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ToastProvider } from "../../contexts/ToastContext";
 import HostDetail from "../../pages/HostDetail";
-import { dashboardAPI } from "../../utils/api";
+import api, { dashboardAPI } from "../../utils/api";
 import { DESKTOP_WIDTH, setViewport } from "../viewport";
 
 vi.setConfig({ testTimeout: 15000 });
@@ -159,6 +159,39 @@ describe("HostDetail status sentence", () => {
 		expect(
 			screen.getByRole("button", { name: "WebSocket disconnected" }),
 		).toBeTruthy();
+	});
+
+	it("does not call a validation run patching", async () => {
+		api.get.mockImplementation((url) =>
+			Promise.resolve({
+				data: url.startsWith("/patching/runs")
+					? { runs: [{ id: "v1", status: "running", dry_run: true }] }
+					: { reboots: [] },
+			}),
+		);
+		renderHost({ ...baseHost, ws_status: { connected: true } });
+		const sentence = await screen.findByTestId("host-status-sentence");
+		await new Promise((r) => setTimeout(r, 50));
+		expect(sentence.textContent).toMatch(/^alpha is online;/);
+		expect(api.get).toHaveBeenCalledWith("/patching/runs", {
+			params: { host_id: "h1", status: "running", limit: 5 },
+		});
+	});
+
+	it("says a real patch run is in progress", async () => {
+		api.get.mockImplementation((url) =>
+			Promise.resolve({
+				data: url.startsWith("/patching/runs")
+					? { runs: [{ id: "r1", status: "running", dry_run: false }] }
+					: { reboots: [] },
+			}),
+		);
+		renderHost({ ...baseHost, ws_status: { connected: true } });
+		await waitFor(() =>
+			expect(screen.getByTestId("host-status-sentence").textContent).toBe(
+				"alpha is being patched; it needs a reboot.",
+			),
+		);
 	});
 
 	it("puts the reboot card on the Host Info tab", async () => {

@@ -71,7 +71,7 @@ type agentConnection interface {
 	Get(apiID string) agentregistry.ConnectionInfo
 }
 
-func attachConnection(detail map[string]interface{}, agents connectedAgents) {
+func attachConnection(detail map[string]interface{}, agents connectedAgents, scope string) {
 	src, ok := agents.(agentConnection)
 	if !ok {
 		return
@@ -80,7 +80,11 @@ func attachConnection(detail map[string]interface{}, agents connectedAgents) {
 	if apiID == "" {
 		return
 	}
-	detail["ws_status"] = toWSStatusResponse(src.Get(apiID))
+	info := src.Get(apiID)
+	if info.Scope != scope {
+		info = agentregistry.ConnectionInfo{}
+	}
+	detail["ws_status"] = toWSStatusResponse(info)
 }
 
 // WithConnectedAgents sets the source of live agent connections used by the
@@ -352,7 +356,7 @@ func (h *DashboardHandler) HostDetail(w http.ResponseWriter, r *http.Request) {
 	if h.reboots != nil {
 		annotateRebootItems(h.reboots.view(r, itemAPIIDs([]map[string]interface{}{detail})), []map[string]interface{}{detail})
 	}
-	attachConnection(detail, h.agents)
+	attachConnection(detail, h.agents, hostctx.TenantHostKey(r.Context()))
 
 	// Include Docker data when requested (matches Node dashboard API)
 	if include == "docker" && h.docker != nil {

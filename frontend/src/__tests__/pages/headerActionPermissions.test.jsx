@@ -110,6 +110,25 @@ vi.mock("../../utils/api", async (importOriginal) => {
 	};
 });
 
+vi.mock("../../utils/patchingApi", async (importOriginal) => {
+	const actual = await importOriginal();
+	return {
+		...actual,
+		patchingAPI: {
+			...actual.patchingAPI,
+			getRuns: () => Promise.resolve({ runs: [] }),
+		},
+	};
+});
+
+vi.mock("../../utils/rebootApi", async (importOriginal) => {
+	const actual = await importOriginal();
+	return {
+		...actual,
+		rebootAPI: { ...actual.rebootAPI, listForHost: () => Promise.resolve([]) },
+	};
+});
+
 vi.mock("../../utils/complianceApi", async (importOriginal) => {
 	const actual = await importOriginal();
 	return {
