@@ -17,8 +17,10 @@ import {
 	COLUMN_SORT_KEYS,
 	COLUMN_TITLES,
 	getColumnAlignment,
+	getStickyColumns,
 	HostMobileCard,
 	HostTableRow,
+	stickyCellProps,
 } from "./HostRows";
 
 export const DESKTOP_ROW_ESTIMATE = 53;
@@ -153,6 +155,10 @@ const HostsGroupSection = ({
 						<thead className="bg-secondary-50 dark:bg-secondary-700">
 							<tr aria-rowindex={windowed ? 1 : undefined}>
 								{columns.map((column, columnIndex) => {
+									const stickyCell = stickyCellProps(
+										getStickyColumns(columns),
+										column.id,
+									);
 									const sortKey = COLUMN_SORT_KEYS[column.id];
 									const fullName = COLUMN_TITLES[column.id] ? (
 										<span className="sr-only">{`, ${COLUMN_TITLES[column.id]}`}</span>
@@ -205,7 +211,8 @@ const HostsGroupSection = ({
 														: "descending"
 													: undefined
 											}
-											className={`px-3 sm:px-4 py-2 ${alignment.text} text-xs font-medium text-secondary-500 dark:text-white whitespace-nowrap ${columnIndex > 0 ? CELL_DIVIDER : ""}`}
+											style={stickyCell.style}
+											className={`px-3 sm:px-4 py-2 ${alignment.text} text-xs font-medium text-secondary-500 dark:text-white whitespace-nowrap ${columnIndex > 0 ? CELL_DIVIDER : ""} ${stickyCell.className}`}
 										>
 											{filter ? (
 												<span

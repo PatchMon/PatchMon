@@ -30,6 +30,7 @@ import PageHeader from "../components/layout/PageHeader";
 import ModalPortal from "../components/ui/ModalPortal";
 import TableShell from "../components/ui/TableShell";
 import Toggle from "../components/ui/Toggle";
+import { useDialogFocus } from "../components/ui/useDialogFocus";
 import {
 	formatDateOnly,
 	formatRelativeTime,
@@ -236,6 +237,16 @@ const RepositoryDetail = () => {
 		setShowDeleteModal(false);
 	};
 
+	const deletePanelRef = useRef(null);
+	const deleteCancelRef = useRef(null);
+	useDialogFocus(deletePanelRef, {
+		isOpen: showDeleteModal,
+		onClose: () => {
+			if (!deleteRepositoryMutation.isPending) cancelDelete();
+		},
+		initialFocusRef: deleteCancelRef,
+	});
+
 	if (isLoading) {
 		return (
 			<div className="flex items-center justify-center h-64">
@@ -314,7 +325,13 @@ const RepositoryDetail = () => {
 							aria-label="Close modal"
 							disabled={deleteRepositoryMutation.isPending}
 						/>
-						<div className="bg-white dark:bg-secondary-800 rounded-lg shadow-xl max-w-md w-full mx-4 relative z-10">
+						<div
+							ref={deletePanelRef}
+							role="dialog"
+							aria-modal="true"
+							aria-labelledby="repository-detail-delete-title"
+							className="bg-white dark:bg-secondary-800 rounded-lg shadow-xl max-w-md w-full mx-4 relative z-10"
+						>
 							<div className="px-6 py-4 border-b border-secondary-200 dark:border-secondary-600">
 								<div className="flex items-center justify-between gap-3">
 									<div className="flex items-center gap-3 min-w-0">
@@ -322,7 +339,10 @@ const RepositoryDetail = () => {
 											<AlertTriangle className="h-5 w-5 text-danger-600 dark:text-danger-400" />
 										</div>
 										<div className="min-w-0">
-											<h3 className="text-lg font-medium text-secondary-900 dark:text-white">
+											<h3
+												id="repository-detail-delete-title"
+												className="text-lg font-medium text-secondary-900 dark:text-white"
+											>
 												Delete Repository
 											</h3>
 											<p className="text-sm text-secondary-600 dark:text-white">
@@ -358,6 +378,7 @@ const RepositoryDetail = () => {
 							</div>
 							<div className="px-6 py-4 border-t border-secondary-200 dark:border-secondary-600 flex justify-end gap-3">
 								<button
+									ref={deleteCancelRef}
 									type="button"
 									onClick={cancelDelete}
 									className="btn-outline"

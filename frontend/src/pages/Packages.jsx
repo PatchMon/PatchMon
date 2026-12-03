@@ -47,6 +47,7 @@ import StatPill from "../components/ui/StatPill";
 import TableShell from "../components/ui/TableShell";
 import Toggle from "../components/ui/Toggle";
 import Tooltip from "../components/ui/Tooltip";
+import { useDialogFocus } from "../components/ui/useDialogFocus";
 import { useAuth } from "../contexts/AuthContext";
 import { useToast } from "../contexts/ToastContext";
 import { useHasMacHosts } from "../hooks/useHasMacHosts";
@@ -151,6 +152,11 @@ const Packages = () => {
 	const [sortDirection, setSortDirection] = useState("asc");
 	const [showColumnSettings, setShowColumnSettings] = useState(false);
 	const [descriptionModal, setDescriptionModal] = useState(null); // { packageName, description }
+	const descriptionPanelRef = useRef(null);
+	useDialogFocus(descriptionPanelRef, {
+		isOpen: Boolean(descriptionModal),
+		onClose: () => setDescriptionModal(null),
+	});
 	const [showPatchConfirmModal, setShowPatchConfirmModal] = useState(false);
 	const [showPatchPackageMultiHostModal, setShowPatchPackageMultiHostModal] =
 		useState(false);
@@ -1820,15 +1826,25 @@ const Packages = () => {
 							className="fixed inset-0 cursor-default"
 							aria-label="Close modal"
 						/>
-						<div className="bg-white dark:bg-secondary-800 rounded-lg shadow-xl max-w-lg w-full mx-4 relative z-10">
+						<div
+							ref={descriptionPanelRef}
+							role="dialog"
+							aria-modal="true"
+							aria-labelledby="package-description-title"
+							className="bg-white dark:bg-secondary-800 rounded-lg shadow-xl max-w-lg w-full mx-4 relative z-10"
+						>
 							<div className="px-6 py-4 border-b border-secondary-200 dark:border-secondary-600">
 								<div className="flex items-center justify-between">
-									<h3 className="text-lg font-medium text-secondary-900 dark:text-white">
+									<h3
+										id="package-description-title"
+										className="text-lg font-medium text-secondary-900 dark:text-white"
+									>
 										{descriptionModal.packageName}
 									</h3>
 									<button
 										type="button"
 										onClick={() => setDescriptionModal(null)}
+										aria-label="Close"
 										className="text-secondary-400 hover:text-secondary-600 dark:text-white dark:hover:text-secondary-300"
 									>
 										<X className="h-5 w-5" />
@@ -1941,6 +1957,8 @@ const ColumnSettingsModal = ({
 	onReset,
 }) => {
 	const [draggedIndex, setDraggedIndex] = useState(null);
+	const panelRef = useRef(null);
+	useDialogFocus(panelRef, { isOpen: true, onClose });
 
 	const handleDragStart = (e, index) => {
 		setDraggedIndex(index);
@@ -1966,14 +1984,24 @@ const ColumnSettingsModal = ({
 
 	const modal = (
 		<div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-[120]">
-			<div className="bg-white dark:bg-secondary-800 rounded-lg p-6 w-full max-w-md">
+			<div
+				ref={panelRef}
+				role="dialog"
+				aria-modal="true"
+				aria-labelledby="packages-column-settings-title"
+				className="bg-white dark:bg-secondary-800 rounded-lg p-6 w-full max-w-md"
+			>
 				<div className="flex justify-between items-center mb-4">
-					<h3 className="text-lg font-medium text-secondary-900 dark:text-white">
+					<h3
+						id="packages-column-settings-title"
+						className="text-lg font-medium text-secondary-900 dark:text-white"
+					>
 						Customize Columns
 					</h3>
 					<button
 						type="button"
 						onClick={onClose}
+						aria-label="Close"
 						className="text-secondary-400 hover:text-secondary-600 dark:text-white dark:hover:text-secondary-300"
 					>
 						<X className="h-5 w-5" />

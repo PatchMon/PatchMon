@@ -36,7 +36,32 @@ const Confirm = ({ onCancel }) =>
 		document.body,
 	);
 
+const Form = ({ withField = true }) => {
+	const panelRef = useRef(null);
+	useDialogFocus(panelRef, { isOpen: true, onClose: () => {} });
+	return createPortal(
+		<div ref={panelRef} role="dialog" aria-modal="true" aria-label="Form">
+			<button type="button" aria-label="Close">
+				X
+			</button>
+			<button type="button">Linux</button>
+			{withField && <input aria-label="Name" />}
+		</div>,
+		document.body,
+	);
+};
+
 describe("useDialogFocus", () => {
+	it("focuses the first field rather than the close button", () => {
+		render(<Form />);
+		expect(screen.getByRole("textbox", { name: "Name" })).toHaveFocus();
+	});
+
+	it("skips the close button when the dialog has no field", () => {
+		render(<Form withField={false} />);
+		expect(screen.getByRole("button", { name: "Linux" })).toHaveFocus();
+	});
+
 	it("focuses the initialFocusRef element when given", () => {
 		render(<Outer onClose={() => {}} withInitial />);
 		expect(screen.getByRole("textbox", { name: "Username" })).toHaveFocus();

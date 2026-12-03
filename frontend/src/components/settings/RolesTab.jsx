@@ -34,6 +34,7 @@ import {
 } from "../../utils/calendarApi";
 import ModalPortal from "../ui/ModalPortal";
 import TableShell from "../ui/TableShell";
+import { useDialogFocus } from "../ui/useDialogFocus";
 
 const PermissionCheckbox = ({ id, checked, onChange, disabled, className }) => (
 	<button
@@ -655,12 +656,29 @@ const AddRoleModal = ({ isOpen, onClose, onSuccess }) => {
 
 	const { enabled, total } = countPermissions(formData);
 
+	const panelRef = useRef(null);
+	useDialogFocus(panelRef, {
+		isOpen,
+		onClose: () => {
+			if (!isLoading) onClose();
+		},
+	});
+
 	if (!isOpen) return null;
 
 	const modal = (
 		<div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-[120]">
-			<div className="bg-white dark:bg-secondary-800 rounded-lg p-6 w-full max-w-2xl max-h-[90vh] overflow-y-auto">
-				<h3 className="text-lg font-medium text-secondary-900 dark:text-white mb-4">
+			<div
+				ref={panelRef}
+				role="dialog"
+				aria-modal="true"
+				aria-labelledby="add-role-modal-title"
+				className="bg-white dark:bg-secondary-800 rounded-lg p-6 w-full max-w-2xl max-h-[90vh] overflow-y-auto"
+			>
+				<h3
+					id="add-role-modal-title"
+					className="text-lg font-medium text-secondary-900 dark:text-white mb-4"
+				>
 					Add New Role
 				</h3>
 

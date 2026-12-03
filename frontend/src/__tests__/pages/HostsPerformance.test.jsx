@@ -63,7 +63,12 @@ vi.mock("../../utils/api", async (importOriginal) => {
 		},
 		hostGroupsAPI: { list: ok([]) },
 		settingsAPI: { getPublic: ok({}), get: ok({}), update: ok({}) },
-		userPreferencesAPI: { get: ok({}), update: ok({}) },
+		userPreferencesAPI: {
+			get: ok({
+				hosts_column_config: [{ id: "hostname", visible: true, order: 2 }],
+			}),
+			update: ok({}),
+		},
 		alertsAPI: { getAlertConfigByType: ok({ data: {} }) },
 		adminHostsAPI: {},
 	};

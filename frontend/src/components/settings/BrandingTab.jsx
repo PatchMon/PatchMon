@@ -1,10 +1,11 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertCircle, Image, RotateCcw, Upload, X } from "lucide-react";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useTheme } from "../../contexts/ThemeContext";
 import { settingsAPI } from "../../utils/api";
 import { isLegacyDefaultPath, resolveLogoPath } from "../../utils/logoPaths";
 import ModalPortal from "../ui/ModalPortal";
+import { useDialogFocus } from "../ui/useDialogFocus";
 
 const BrandingTab = () => {
 	const { isGlass } = useTheme();
@@ -518,14 +519,26 @@ const LogoUploadModal = ({
 		onClose();
 	};
 
+	const panelRef = useRef(null);
+	useDialogFocus(panelRef, { isOpen, onClose: handleClose });
+
 	if (!isOpen) return null;
 
 	const modal = (
 		<div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-[120]">
-			<div className="bg-white dark:bg-secondary-800 rounded-lg shadow-xl max-w-2xl w-full mx-4 max-h-[90vh] overflow-y-auto">
+			<div
+				ref={panelRef}
+				role="dialog"
+				aria-modal="true"
+				aria-labelledby="branding-logo-upload-title"
+				className="bg-white dark:bg-secondary-800 rounded-lg shadow-xl max-w-2xl w-full mx-4 max-h-[90vh] overflow-y-auto"
+			>
 				<div className="px-6 py-4 border-b border-secondary-200 dark:border-secondary-600">
 					<div className="flex items-center justify-between">
-						<h3 className="text-lg font-medium text-secondary-900 dark:text-white">
+						<h3
+							id="branding-logo-upload-title"
+							className="text-lg font-medium text-secondary-900 dark:text-white"
+						>
 							Upload{" "}
 							{logoType === "favicon"
 								? "Favicon"
@@ -534,6 +547,7 @@ const LogoUploadModal = ({
 						<button
 							type="button"
 							onClick={handleClose}
+							aria-label="Close"
 							className="text-secondary-400 hover:text-secondary-600 dark:text-white dark:hover:text-secondary-300"
 						>
 							<X className="h-5 w-5" />

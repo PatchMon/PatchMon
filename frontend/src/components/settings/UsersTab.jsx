@@ -1846,6 +1846,8 @@ const ResetTfaModal = ({
 	const [tempConfirm, setTempConfirm] = useState("");
 	const [error, setError] = useState("");
 	const askForCode = actorTfaEnabled !== false;
+	const panelRef = useRef(null);
+	useDialogFocus(panelRef, { isOpen: true, onClose });
 
 	const handleSubmit = async (e) => {
 		e.preventDefault();
@@ -1892,6 +1894,7 @@ const ResetTfaModal = ({
 				aria-label="Close"
 			/>
 			<div
+				ref={panelRef}
 				role="dialog"
 				aria-modal="true"
 				aria-labelledby={titleId}

@@ -3,6 +3,7 @@ import { CheckCircle, Copy, Download, RefreshCw, Wifi, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import ModalPortal from "../../components/ui/ModalPortal";
+import { useDialogFocus } from "../../components/ui/useDialogFocus";
 import { dashboardAPI } from "../../utils/api";
 
 // Check if host has received initial report (has system info beyond "unknown")
@@ -42,6 +43,8 @@ const WaitingForConnection = ({
 	const [connectionStage, setConnectionStage] = useState("waiting"); // waiting, connected, receiving, done
 	const [hasNavigated, setHasNavigated] = useState(false);
 	const transitionTimeoutRef = useRef(null);
+	const panelRef = useRef(null);
+	useDialogFocus(panelRef, { isOpen: true, onClose });
 	const navigate = useNavigate();
 	const queryClient = useQueryClient();
 
@@ -183,14 +186,24 @@ const WaitingForConnection = ({
 
 	const modal = (
 		<div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-[120] p-4">
-			<div className="bg-white dark:bg-secondary-800 rounded-lg p-6 w-full max-w-md">
+			<div
+				ref={panelRef}
+				role="dialog"
+				aria-modal="true"
+				aria-labelledby="waiting-for-connection-title"
+				className="bg-white dark:bg-secondary-800 rounded-lg p-6 w-full max-w-md"
+			>
 				<div className="flex justify-between items-center mb-6">
-					<h3 className="text-lg font-medium text-secondary-900 dark:text-white">
+					<h3
+						id="waiting-for-connection-title"
+						className="text-lg font-medium text-secondary-900 dark:text-white"
+					>
 						Waiting for Connection
 					</h3>
 					<button
 						type="button"
 						onClick={onClose}
+						aria-label="Close"
 						className="text-secondary-400 hover:text-secondary-600 dark:text-white dark:hover:text-secondary-300"
 					>
 						<X className="h-5 w-5" />

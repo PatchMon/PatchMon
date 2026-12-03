@@ -37,6 +37,7 @@ import PageStats from "../components/layout/PageStats";
 import ModalPortal from "../components/ui/ModalPortal";
 import StatPill from "../components/ui/StatPill";
 import TableShell from "../components/ui/TableShell";
+import { useDialogFocus } from "../components/ui/useDialogFocus";
 import { usePageRefresh } from "../hooks/usePageRefresh";
 import { dashboardAPI, repositoryAPI } from "../utils/api";
 import { getOSIcon } from "../utils/osIcons.jsx";
@@ -375,6 +376,16 @@ const Repositories = () => {
 		setDeleteModalData(null);
 	};
 
+	const deletePanelRef = useRef(null);
+	const deleteCancelRef = useRef(null);
+	useDialogFocus(deletePanelRef, {
+		isOpen: Boolean(deleteModalData),
+		onClose: () => {
+			if (!deleteRepositoryMutation.isPending) cancelDelete();
+		},
+		initialFocusRef: deleteCancelRef,
+	});
+
 	// Repositories are filtered, sorted, and paginated by the backend.
 	const filteredAndSortedRepositories = useMemo(() => {
 		return repositories || [];
@@ -621,7 +632,13 @@ const Repositories = () => {
 							aria-label="Close modal"
 							disabled={deleteRepositoryMutation.isPending}
 						/>
-						<div className="bg-white dark:bg-secondary-800 rounded-lg shadow-xl max-w-md w-full mx-4 relative z-10">
+						<div
+							ref={deletePanelRef}
+							role="dialog"
+							aria-modal="true"
+							aria-labelledby="delete-repository-title"
+							className="bg-white dark:bg-secondary-800 rounded-lg shadow-xl max-w-md w-full mx-4 relative z-10"
+						>
 							<div className="px-6 py-4 border-b border-secondary-200 dark:border-secondary-600">
 								<div className="flex items-center justify-between gap-3">
 									<div className="flex items-center gap-3 min-w-0">
@@ -629,7 +646,10 @@ const Repositories = () => {
 											<AlertTriangle className="h-5 w-5 text-danger-600 dark:text-danger-400" />
 										</div>
 										<div className="min-w-0">
-											<h3 className="text-lg font-medium text-secondary-900 dark:text-white">
+											<h3
+												id="delete-repository-title"
+												className="text-lg font-medium text-secondary-900 dark:text-white"
+											>
 												Delete Repository
 											</h3>
 											<p className="text-sm text-secondary-600 dark:text-white">
@@ -668,6 +688,7 @@ const Repositories = () => {
 							</div>
 							<div className="px-6 py-4 border-t border-secondary-200 dark:border-secondary-600 flex justify-end gap-3">
 								<button
+									ref={deleteCancelRef}
 									type="button"
 									onClick={cancelDelete}
 									className="btn-outline"
@@ -1161,6 +1182,8 @@ const ColumnSettingsModal = ({
 	onReset,
 }) => {
 	const [draggedIndex, setDraggedIndex] = useState(null);
+	const panelRef = useRef(null);
+	useDialogFocus(panelRef, { isOpen: true, onClose });
 
 	const handleDragStart = (e, index) => {
 		setDraggedIndex(index);
@@ -1186,14 +1209,24 @@ const ColumnSettingsModal = ({
 
 	const modal = (
 		<div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-[120]">
-			<div className="bg-white dark:bg-secondary-800 rounded-lg p-6 w-full max-w-md">
+			<div
+				ref={panelRef}
+				role="dialog"
+				aria-modal="true"
+				aria-labelledby="repositories-column-settings-title"
+				className="bg-white dark:bg-secondary-800 rounded-lg p-6 w-full max-w-md"
+			>
 				<div className="flex justify-between items-center mb-4">
-					<h3 className="text-lg font-medium text-secondary-900 dark:text-white">
+					<h3
+						id="repositories-column-settings-title"
+						className="text-lg font-medium text-secondary-900 dark:text-white"
+					>
 						Column Settings
 					</h3>
 					<button
 						type="button"
 						onClick={onClose}
+						aria-label="Close"
 						className="text-secondary-400 hover:text-secondary-600 dark:text-white dark:hover:text-secondary-300"
 					>
 						<X className="h-5 w-5" />
