@@ -19,6 +19,9 @@ export const singleHostReviewApplies = ({
 	return Array.isArray(packageNames) && packageNames.length > 0;
 };
 
+export const reviewUnsupportedOs = (osType) =>
+	isWindowsOs(osType) || isMacOSHost({ os_type: osType });
+
 export const reviewUpdateCount = ({ patchType, packageNames, preflight }) => {
 	if (patchType === "patch_all") {
 		const n = Number(preflight?.pending_updates);

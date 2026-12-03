@@ -139,6 +139,18 @@ export async function pollDryRunUntilDone(runId, { signal, onStatus } = {}) {
 				error: null,
 			};
 		}
+		if (status === "declined") {
+			const by = run.declined_by_username
+				? `Declined by ${run.declined_by_username}`
+				: "Declined";
+			return {
+				status: "failed",
+				declined: true,
+				packages_affected: [],
+				shell_output: run.shell_output || "",
+				error: run.decline_reason ? `${by}: ${run.decline_reason}` : by,
+			};
+		}
 		if (DRY_RUN_FAILED_STATUSES.includes(status)) {
 			return {
 				status: "failed",

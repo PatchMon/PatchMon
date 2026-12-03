@@ -3274,10 +3274,28 @@ function PatchWizardSteps({
 
 export default function PatchWizard({ stepped = false, ...props }) {
 	const [useSteps, setUseSteps] = useState(stepped);
-	if (props.isOpen && !useSteps && singleHostReviewApplies(props)) {
+	const [osOverride, setOsOverride] = useState(null);
+	const { isOpen } = props;
+	useEffect(() => {
+		if (!isOpen) {
+			setUseSteps(stepped);
+			setOsOverride(null);
+		}
+	}, [isOpen, stepped]);
+	if (isOpen && !useSteps && singleHostReviewApplies(props)) {
 		return (
-			<SingleHostPatchReview {...props} onUseWizard={() => setUseSteps(true)} />
+			<SingleHostPatchReview
+				{...props}
+				onUseWizard={(osType) => {
+					if (typeof osType === "string") setOsOverride(osType);
+					setUseSteps(true);
+				}}
+			/>
 		);
 	}
-	return <PatchWizardSteps {...props} />;
+	const presetHosts =
+		osOverride && props.presetHosts
+			? props.presetHosts.map((h) => ({ ...h, os_type: osOverride }))
+			: props.presetHosts;
+	return <PatchWizardSteps {...props} presetHosts={presetHosts} />;
 }

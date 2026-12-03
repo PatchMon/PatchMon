@@ -22,7 +22,7 @@ const RunsNeedYou = ({ onShowGroup }) => {
 		queryFn: () =>
 			patchingAPI.getRuns({
 				status: groupStatusValue(approvalGroup),
-				limit: 200,
+				limit: 50,
 			}),
 		staleTime: 15 * 1000,
 	});

@@ -163,6 +163,7 @@ export const canRetryRun = (run) =>
 	Boolean(run) &&
 	!run.dry_run &&
 	!run.retried_as_run_id &&
+	run.policy_snapshot?.source !== "policy" &&
 	RETRYABLE_STATUSES.has(run.status);
 
 const completedOutcome = (run, host) => {
@@ -506,7 +507,14 @@ export const RUN_GROUPS = [
 	{
 		id: "done",
 		label: "Done",
-		statuses: ["completed", "cancelled", "declined", "approved"],
+		statuses: [
+			"completed",
+			"cancelled",
+			"declined",
+			"approved",
+			"dry_run_completed",
+			"skipped",
+		],
 	},
 ];
 

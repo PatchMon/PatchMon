@@ -239,6 +239,20 @@ describe("runs list groups", () => {
 		expect(groupForStatusValue("failed")).toBeNull();
 	});
 
+	it("puts every terminal status in a group", () => {
+		const grouped = new Set(RUN_GROUPS.flatMap((g) => g.statuses));
+		for (const s of [
+			"completed",
+			"cancelled",
+			"declined",
+			"approved",
+			"dry_run_completed",
+			"skipped",
+		]) {
+			expect(grouped.has(s)).toBe(true);
+		}
+	});
+
 	it("adds the dashboard counts of a group's statuses", () => {
 		const failed = RUN_GROUPS.find((g) => g.id === "failed");
 		expect(
@@ -273,6 +287,13 @@ describe("retry and summary", () => {
 		expect(canRetryRun({ status: "failed", dry_run: false })).toBe(true);
 		expect(canRetryRun({ status: "failed", dry_run: true })).toBe(false);
 		expect(canRetryRun({ status: "completed" })).toBe(false);
+		expect(
+			canRetryRun({
+				status: "failed",
+				dry_run: false,
+				policy_snapshot: { source: "policy" },
+			}),
+		).toBe(false);
 		expect(
 			canRetryRun({ status: "failed", dry_run: false, retried_as_run_id: "x" }),
 		).toBe(false);

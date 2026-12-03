@@ -7,7 +7,7 @@ import {
 	Wrench,
 	X,
 } from "lucide-react";
-import { useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { formatDate } from "../../utils/api";
 import { patchingAPI } from "../../utils/patchingApi";
@@ -17,6 +17,7 @@ import {
 	restartLock,
 	reviewResult,
 	reviewSentences,
+	reviewUnsupportedOs,
 	scheduleDelayed,
 	submitLabel,
 } from "../../utils/patchReview";
@@ -85,6 +86,13 @@ const SingleHostPatchReview = ({
 		queryFn: () => patchingAPI.getPreflight(host.id),
 		staleTime: 10 * 1000,
 	});
+
+	const preflightOs = preflight?.os_type;
+	useEffect(() => {
+		if (preflightOs && reviewUnsupportedOs(preflightOs)) {
+			onUseWizard?.(preflightOs);
+		}
+	}, [preflightOs, onUseWizard]);
 
 	const locked = restartLock(preflight);
 	const restart = locked

@@ -162,6 +162,22 @@ describe("single-host patch review", () => {
 		).not.toBeInTheDocument();
 	});
 
+	it("hands a host the preflight reports as Windows to the stepped wizard", async () => {
+		getPreflight.mockResolvedValue(
+			preflight({ os_type: "Windows Server 2022" }),
+		);
+		renderWizard({
+			presetHosts: [{ id: HOST_ID, friendly_name: "win-01" }],
+		});
+		await waitFor(() => expect(getPreflight).toHaveBeenCalled());
+		await waitFor(() =>
+			expect(
+				screen.queryByTestId("patch-review-sentences"),
+			).not.toBeInTheDocument(),
+		);
+		expect(screen.queryByText(/Patch win-01/)).not.toBeInTheDocument();
+	});
+
 	it("can switch to the step-by-step wizard", async () => {
 		getPreflight.mockResolvedValue(preflight());
 		renderWizard();
