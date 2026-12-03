@@ -114,6 +114,24 @@ describe("attentionSentence", () => {
 	});
 });
 
+describe("attentionSentence when the list is cut at eight", () => {
+	it("says things when an alert is beyond the eight host rows", () => {
+		const items = Array.from({ length: 8 }, (_, i) =>
+			host(`h${i}`, `host-${i}`, [{ code: "offline" }]),
+		);
+		expect(
+			attentionSentence({
+				total: 9,
+				truncated: false,
+				items,
+				summary: { offline_hosts: 8, unacknowledged_error_alerts: 1 },
+			}),
+		).toBe(
+			"9 things need you: host-0 is offline, host-1 is offline, and 7 more.",
+		);
+	});
+});
+
 describe("attentionSentence when a source hit its limit", () => {
 	it("counts from the summary at 30 offline hosts", () => {
 		const items = Array.from({ length: 8 }, (_, i) =>

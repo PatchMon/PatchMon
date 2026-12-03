@@ -3,8 +3,11 @@ package handler
 import (
 	"context"
 	"errors"
+	"io"
 	"log/slog"
+	"net"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/authfail"
@@ -12,6 +15,8 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/policy"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/puddle/v2"
 )
 
 const attentionFailureWindow = 24 * time.Hour
@@ -105,7 +110,7 @@ func (h *AttentionHandler) Get(w http.ResponseWriter, r *http.Request) {
 	}
 
 	out, err := h.attention.Get(ctx, p)
-	if authfail.Outage(err) {
+	if attentionUnavailable(err) {
 		authfail.WriteUnavailable(w, "dashboard attention", err)
 		return
 	}
@@ -115,4 +120,22 @@ func (h *AttentionHandler) Get(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	JSON(w, http.StatusOK, out)
+}
+
+func attentionUnavailable(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) || errors.Is(err, puddle.ErrClosedPool) ||
+		errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || pgconn.Timeout(err) || pgconn.SafeToRetry(err) {
+		return true
+	}
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) {
+		c := pgErr.Code
+		return strings.HasPrefix(c, "08") || strings.HasPrefix(c, "57P0") || c == "57014"
+	}
+	var netErr net.Error
+	var connErr *pgconn.ConnectError
+	return errors.As(err, &netErr) || errors.As(err, &connErr)
 }

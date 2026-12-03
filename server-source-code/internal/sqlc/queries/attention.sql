@@ -4,12 +4,27 @@ WITH security AS (
     FROM host_packages hp
     WHERE hp.needs_update = true AND hp.is_security_update = true
     GROUP BY hp.host_id
+),
+down AS (
+    SELECT DISTINCT a.metadata ->> 'host_id' AS host_id
+    FROM alerts a
+    WHERE sqlc.arg('include_alerts')::boolean
+      AND a.type = 'host_down'
+      AND a.is_active = true
+      AND a.resolved_at IS NULL
+      AND a.metadata ->> 'host_id' IS NOT NULL
+      AND NOT EXISTS (
+          SELECT 1 FROM alert_history ah
+          WHERE ah.alert_id = a.id
+            AND ah.user_id IS NOT NULL
+            AND LOWER(ah.action) IN ('acknowledged', 'investigating', 'escalated', 'silenced', 'done', 'resolved')
+      )
 )
 SELECT
     (SELECT COUNT(*) FROM hosts)::int AS total_hosts,
     (SELECT COUNT(*) FROM hosts h
         WHERE h.status = 'active'
-          AND (h.last_update < sqlc.arg('stale_before')::timestamp OR h.id = ANY(sqlc.arg('down_host_ids')::text[]))
+          AND (h.last_update < sqlc.arg('stale_before')::timestamp OR h.id IN (SELECT host_id FROM down))
           AND NOT (h.api_id = ANY(sqlc.arg('connected_api_ids')::text[]))
     )::int AS offline_hosts,
     (SELECT COUNT(*) FROM hosts h WHERE h.needs_reboot = true)::int AS reboot_hosts,
@@ -23,16 +38,29 @@ SELECT
     (SELECT COALESCE(SUM(updates), 0) FROM security)::int AS security_updates;
 
 -- name: ListAttentionOfflineHosts :many
-SELECT id, friendly_name, hostname, last_update,
-       (id = ANY(sqlc.arg('down_host_ids')::text[]))::boolean AS down_alert
-FROM hosts
-WHERE status = 'active'
-  AND (
-      last_update < sqlc.arg('stale_before')::timestamp
-      OR id = ANY(sqlc.arg('down_host_ids')::text[])
-  )
-  AND NOT (api_id = ANY(sqlc.arg('connected_api_ids')::text[]))
-ORDER BY (id = ANY(sqlc.arg('down_host_ids')::text[])) DESC, last_update DESC, id
+WITH down AS (
+    SELECT DISTINCT a.metadata ->> 'host_id' AS host_id
+    FROM alerts a
+    WHERE sqlc.arg('include_alerts')::boolean
+      AND a.type = 'host_down'
+      AND a.is_active = true
+      AND a.resolved_at IS NULL
+      AND a.metadata ->> 'host_id' IS NOT NULL
+      AND NOT EXISTS (
+          SELECT 1 FROM alert_history ah
+          WHERE ah.alert_id = a.id
+            AND ah.user_id IS NOT NULL
+            AND LOWER(ah.action) IN ('acknowledged', 'investigating', 'escalated', 'silenced', 'done', 'resolved')
+      )
+)
+SELECT h.id, h.friendly_name, h.hostname, h.last_update,
+       (d.host_id IS NOT NULL)::boolean AS down_alert
+FROM hosts h
+LEFT JOIN down d ON d.host_id = h.id
+WHERE h.status = 'active'
+  AND (h.last_update < sqlc.arg('stale_before')::timestamp OR d.host_id IS NOT NULL)
+  AND NOT (h.api_id = ANY(sqlc.arg('connected_api_ids')::text[]))
+ORDER BY (d.host_id IS NOT NULL) DESC, h.last_update DESC, h.id
 LIMIT sqlc.arg('row_limit');
 
 -- name: ListAttentionSecurityHosts :many

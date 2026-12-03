@@ -74,7 +74,6 @@ type AttentionSummary struct {
 	HostsNeedingReboot     *int `json:"hosts_needing_reboot,omitempty"`
 	FailedRuns             *int `json:"failed_runs,omitempty"`
 	AwaitingApproval       *int `json:"awaiting_approval,omitempty"`
-	AwaitingYourApproval   *int `json:"awaiting_your_approval,omitempty"`
 	UnacknowledgedAlerts   *int `json:"unacknowledged_alerts,omitempty"`
 	UnacknowledgedCritical *int `json:"unacknowledged_critical_alerts,omitempty"`
 	UnacknowledgedError    *int `json:"unacknowledged_error_alerts,omitempty"`
@@ -129,9 +128,40 @@ type attentionApproval struct {
 
 // Get returns the summary facts and the ranked, de-duplicated list for one caller, read in one read-only snapshot.
 func (s *AttentionStore) Get(ctx context.Context, p AttentionParams) (*Attention, error) {
-	tx, err := s.db.DB(ctx).BeginRepeatableRead(ctx, attentionStatementTimeout, "SET TRANSACTION READ ONLY", "SET LOCAL jit = off")
+	out, f, pending, err := s.read(ctx, p)
 	if err != nil {
 		return nil, err
+	}
+	for _, r := range pending {
+		f.pending = append(f.pending, attentionApproval{row: r, yours: p.CanApprove && !requesterBlocked(ctx, r, p)})
+	}
+
+	limit := p.Cap
+	if limit <= 0 {
+		limit = attentionDefaultCap
+	}
+	ranked := rankAttention(f)
+	out.Total = len(ranked)
+	if len(ranked) > limit {
+		ranked = ranked[:limit]
+	}
+	out.Items = ranked
+	return out, nil
+}
+
+func capRows[T any](rows []T, limit int, truncated *bool) []T {
+	if len(rows) > limit {
+		*truncated = true
+		return rows[:limit]
+	}
+	return rows
+}
+
+func (s *AttentionStore) read(ctx context.Context, p AttentionParams) (*Attention, attentionFacts, []db.ListAttentionPendingApprovalRunsRow, error) {
+	var f attentionFacts
+	tx, err := s.db.DB(ctx).BeginRepeatableRead(ctx, attentionStatementTimeout, "SET TRANSACTION READ ONLY", "SET LOCAL jit = off")
+	if err != nil {
+		return nil, f, nil, err
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 	q := s.db.DB(ctx).Queries.WithTx(tx)
@@ -141,40 +171,29 @@ func (s *AttentionStore) Get(ctx context.Context, p AttentionParams) (*Attention
 		connected = []string{}
 	}
 	out := &Attention{Items: []AttentionItem{}, GeneratedAt: p.Now}
-	var f attentionFacts
+	var pending []db.ListAttentionPendingApprovalRunsRow
 	truncated := false
-	hit := func(n, limit int) {
-		if n >= limit {
-			truncated = true
-		}
-	}
 
 	if p.IncludeAlerts {
 		counts, err := q.CountUnacknowledgedAlerts(ctx)
 		if err != nil {
-			return nil, err
+			return nil, f, nil, err
 		}
 		out.Summary.UnacknowledgedAlerts = intPtr(int(counts.Unacknowledged))
 		out.Summary.UnacknowledgedCritical = intPtr(int(counts.Critical))
 		out.Summary.UnacknowledgedError = intPtr(int(counts.Error))
-		if f.alerts, err = q.ListAttentionUnacknowledgedAlerts(ctx, attentionAlertRowLimit); err != nil {
-			return nil, err
+		if f.alerts, err = q.ListAttentionUnacknowledgedAlerts(ctx, attentionAlertRowLimit+1); err != nil {
+			return nil, f, nil, err
 		}
-		hit(len(f.alerts), attentionAlertRowLimit)
+		f.alerts = capRows(f.alerts, attentionAlertRowLimit, &truncated)
 	}
 
 	if p.IncludeHosts {
-		downIDs := []string{}
-		for _, a := range f.alerts {
-			if a.Type == "host_down" && a.HostID != "" {
-				downIDs = append(downIDs, a.HostID)
-			}
-		}
 		counts, err := q.CountAttentionHosts(ctx, db.CountAttentionHostsParams{
-			StaleBefore: pgtime.From(p.StaleBefore), DownHostIds: downIDs, ConnectedApiIds: connected,
+			StaleBefore: pgtime.From(p.StaleBefore), ConnectedApiIds: connected, IncludeAlerts: p.IncludeAlerts,
 		})
 		if err != nil {
-			return nil, err
+			return nil, f, nil, err
 		}
 		out.Summary.TotalHosts = intPtr(int(counts.TotalHosts))
 		out.Summary.OfflineHosts = intPtr(int(counts.OfflineHosts))
@@ -185,59 +204,42 @@ func (s *AttentionStore) Get(ctx context.Context, p AttentionParams) (*Attention
 		out.Summary.SecurityUpdates = intPtr(int(counts.SecurityUpdates))
 
 		if f.offline, err = q.ListAttentionOfflineHosts(ctx, db.ListAttentionOfflineHostsParams{
-			StaleBefore: pgtime.From(p.StaleBefore), DownHostIds: downIDs, ConnectedApiIds: connected, RowLimit: attentionRowLimit,
+			StaleBefore: pgtime.From(p.StaleBefore), ConnectedApiIds: connected, IncludeAlerts: p.IncludeAlerts, RowLimit: attentionRowLimit + 1,
 		}); err != nil {
-			return nil, err
+			return nil, f, nil, err
 		}
-		hit(len(f.offline), attentionRowLimit)
-		if f.security, err = q.ListAttentionSecurityHosts(ctx, attentionRowLimit); err != nil {
-			return nil, err
+		f.offline = capRows(f.offline, attentionRowLimit, &truncated)
+		if f.security, err = q.ListAttentionSecurityHosts(ctx, attentionRowLimit+1); err != nil {
+			return nil, f, nil, err
 		}
-		hit(len(f.security), attentionRowLimit)
-		if f.reboot, err = q.ListAttentionRebootHosts(ctx, attentionRowLimit); err != nil {
-			return nil, err
+		f.security = capRows(f.security, attentionRowLimit, &truncated)
+		if f.reboot, err = q.ListAttentionRebootHosts(ctx, attentionRowLimit+1); err != nil {
+			return nil, f, nil, err
 		}
-		hit(len(f.reboot), attentionRowLimit)
+		f.reboot = capRows(f.reboot, attentionRowLimit, &truncated)
 
 		now := pgtime.From(p.Now)
 		runs, err := q.CountAttentionRuns(ctx, db.CountAttentionRunsParams{Now: now, FailedSince: pgtime.From(p.FailedSince)})
 		if err != nil {
-			return nil, err
+			return nil, f, nil, err
 		}
 		out.Summary.FailedRuns = intPtr(int(runs.FailedRecent))
 		out.Summary.AwaitingApproval = intPtr(int(runs.PendingApproval))
-		if f.failed, err = q.ListAttentionFailedRuns(ctx, db.ListAttentionFailedRunsParams{FailedSince: pgtime.From(p.FailedSince), RowLimit: attentionRowLimit}); err != nil {
-			return nil, err
+		if f.failed, err = q.ListAttentionFailedRuns(ctx, db.ListAttentionFailedRunsParams{FailedSince: pgtime.From(p.FailedSince), RowLimit: attentionRowLimit + 1}); err != nil {
+			return nil, f, nil, err
 		}
-		hit(len(f.failed), attentionRowLimit)
-		pending, err := q.ListAttentionPendingApprovalRuns(ctx, db.ListAttentionPendingApprovalRunsParams{Now: now, RowLimit: attentionRowLimit})
-		if err != nil {
-			return nil, err
+		f.failed = capRows(f.failed, attentionRowLimit, &truncated)
+		if pending, err = q.ListAttentionPendingApprovalRuns(ctx, db.ListAttentionPendingApprovalRunsParams{Now: now, RowLimit: attentionRowLimit + 1}); err != nil {
+			return nil, f, nil, err
 		}
-		hit(len(pending), attentionRowLimit)
-		yours := 0
-		for _, r := range pending {
-			a := attentionApproval{row: r, yours: p.CanApprove && !requesterBlocked(ctx, r, p)}
-			if a.yours {
-				yours++
-			}
-			f.pending = append(f.pending, a)
-		}
-		out.Summary.AwaitingYourApproval = intPtr(yours)
+		pending = capRows(pending, attentionRowLimit, &truncated)
 	}
 
-	limit := p.Cap
-	if limit <= 0 {
-		limit = attentionDefaultCap
+	if err := tx.Commit(ctx); err != nil {
+		return nil, f, nil, err
 	}
-	ranked := rankAttention(f)
-	out.Total = len(ranked)
 	out.Truncated = truncated
-	if len(ranked) > limit {
-		ranked = ranked[:limit]
-	}
-	out.Items = ranked
-	return out, nil
+	return out, f, pending, nil
 }
 
 func requesterBlocked(ctx context.Context, r db.ListAttentionPendingApprovalRunsRow, p AttentionParams) bool {
@@ -289,12 +291,12 @@ func rankAttention(f attentionFacts) []AttentionItem {
 	for _, h := range f.offline {
 		reasons := []AttentionReason{{Code: ReasonOffline, At: tsPtr(h.LastUpdate)}}
 		rank := 90
-		if ids := downAlerts[h.ID]; len(ids) > 0 {
+		if h.DownAlert {
 			rank = 100
 			reasons = append(reasons, AttentionReason{Code: ReasonHostDownAlert})
-			for _, id := range ids {
-				absorbed[id] = true
-			}
+		}
+		for _, id := range downAlerts[h.ID] {
+			absorbed[id] = true
 		}
 		items = append(items, AttentionItem{
 			ID: "host-" + h.ID, Kind: AttentionKindHost, Severity: "critical", Rank: rank,

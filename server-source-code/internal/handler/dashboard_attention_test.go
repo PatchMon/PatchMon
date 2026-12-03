@@ -3,9 +3,12 @@ package handler
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -16,6 +19,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtest"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/policy"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 type fixedAgents []string
@@ -161,7 +165,7 @@ func TestAttentionRanksAndCountsForFullAccess(t *testing.T) {
 	}
 	s := a.Summary
 	if *s.TotalHosts != 6 || *s.OfflineHosts != 2 || *s.SecurityUpdates != 2 || *s.HostsNeedingReboot != 1 ||
-		*s.FailedRuns != 1 || *s.AwaitingApproval != 1 || *s.AwaitingYourApproval != 1 ||
+		*s.FailedRuns != 1 || *s.AwaitingApproval != 1 ||
 		*s.UnacknowledgedAlerts != 4 || *s.UnacknowledgedCritical != 3 || *s.UnacknowledgedError != 0 || *s.HostsAwaitingData != 4 {
 		b, _ := json.Marshal(s)
 		t.Fatalf("summary %s", b)
@@ -170,9 +174,6 @@ func TestAttentionRanksAndCountsForFullAccess(t *testing.T) {
 	_, mine := f.get("att_all", "u-alice")
 	if it := itemIDs(mine)["run-run-by-alice"]; it.Reasons[0].Code != store.ReasonApprovalWaiting || it.Rank != 30 {
 		t.Fatalf("alice requested the run under four-eyes, so it waits for someone else: %+v", it)
-	}
-	if *mine.Summary.AwaitingYourApproval != 0 {
-		t.Fatalf("awaiting your approval for alice: %d", *mine.Summary.AwaitingYourApproval)
 	}
 }
 
@@ -295,5 +296,151 @@ func TestAlertsListFiltersUnacknowledged(t *testing.T) {
 	}
 	if total != 4 || !got["al-down"] || !got["al-crit"] || !got["al-auto"] || !got["al-warn"] || got["al-acked"] {
 		t.Fatalf("total %d, ids %v", total, got)
+	}
+}
+
+func TestAttentionFlagsHostDownAlertsOfAnySeverity(t *testing.T) {
+	f := newAttentionFixture(t)
+	now := time.Now().UTC()
+	f.host("h-warn-down", "api-warn-down", now, false)
+	f.host("h-acked-down", "api-acked-down", now, false)
+	f.host("h-fine", "api-fine", now, false)
+	f.exec(`INSERT INTO alerts (id, type, severity, title, message, metadata, updated_at) VALUES
+		('al-warn-down', 'host_down', 'warning', 'Host down', 'm', '{"host_id":"h-warn-down"}', NOW()),
+		('al-acked-down', 'host_down', 'warning', 'Host down', 'm', '{"host_id":"h-acked-down"}', NOW())`)
+	f.exec(`INSERT INTO alert_history (id, alert_id, user_id, action, created_at) VALUES ('ah-acked-down', 'al-acked-down', 'u-bob', 'silenced', NOW())`)
+	f.exec(`INSERT INTO alerts (id, type, severity, title, message, updated_at)
+		SELECT 'al-noise-' || g, 'server_update', 'critical', 'Noise ' || g, 'm', NOW() FROM generate_series(1, 60) g`)
+
+	_, a := f.get("att_all", "")
+	if *a.Summary.OfflineHosts != 1 {
+		t.Fatalf("offline %d, want 1", *a.Summary.OfflineHosts)
+	}
+	first := a.Items[0]
+	if first.ID != "host-h-warn-down" || first.Rank != 100 || !hasCode(first, store.ReasonHostDownAlert) || !hasCode(first, store.ReasonOffline) {
+		t.Fatalf("first item %+v", first)
+	}
+	if _, ok := itemIDs(a)["host-h-acked-down"]; ok {
+		t.Fatal("a silenced host_down alert still flags its host")
+	}
+	if !a.Truncated {
+		t.Fatal("60 critical alerts exceed the alert row limit")
+	}
+
+	_, hosts := f.get("att_hosts", "")
+	if *hosts.Summary.OfflineHosts != 0 || len(hosts.Items) != 0 {
+		t.Fatalf("hosts-only role learns of a host_down alert: offline %d, items %+v", *hosts.Summary.OfflineHosts, hosts.Items)
+	}
+}
+
+func TestAttentionFlagsHostDownAlertsPastTheAlertRowLimit(t *testing.T) {
+	f := newAttentionFixture(t)
+	f.host("h-old-down", "api-old-down", time.Now().UTC(), false)
+	f.exec(`INSERT INTO alerts (id, type, severity, title, message, metadata, updated_at, created_at) VALUES
+		('al-old-down', 'host_down', 'critical', 'Host down', 'm', '{"host_id":"h-old-down"}', NOW(), NOW() - interval '1 hour')`)
+	f.exec(`INSERT INTO alerts (id, type, severity, title, message, updated_at)
+		SELECT 'al-noise-' || g, 'server_update', 'critical', 'Noise ' || g, 'm', NOW() FROM generate_series(1, 60) g`)
+
+	_, a := f.get("att_all", "")
+	if *a.Summary.OfflineHosts != 1 || a.Items[0].ID != "host-h-old-down" || a.Items[0].Rank != 100 {
+		t.Fatalf("offline %d, first %+v", *a.Summary.OfflineHosts, a.Items[0])
+	}
+
+	ctx := context.WithValue(context.WithValue(hostctx.WithDB(context.Background(), f.d), middleware.UserRoleKey, "att_all"), middleware.UserIDKey, "u-bob")
+	rec := httptest.NewRecorder()
+	f.h.Get(rec, httptest.NewRequest(http.MethodGet, "/api/v1/dashboard/attention", nil).WithContext(ctx))
+	if strings.Contains(rec.Body.String(), "awaiting_your_approval") {
+		t.Fatal("summary still carries awaiting_your_approval")
+	}
+}
+
+func hasCode(it store.AttentionItem, code string) bool {
+	for _, r := range it.Reasons {
+		if r.Code == code {
+			return true
+		}
+	}
+	return false
+}
+
+func TestAttentionTruncatesOnlyWhenASourceHasMoreRows(t *testing.T) {
+	f := newAttentionFixture(t)
+	old := time.Now().UTC().Add(-5 * time.Hour)
+	for i := 0; i < 10; i++ {
+		id := fmt.Sprintf("h-off-%02d", i)
+		f.host(id, "api-"+id, old, false)
+	}
+	f.exec(`INSERT INTO alerts (id, type, severity, title, message, updated_at)
+		SELECT 'al-' || g, 'server_update', 'error', 'Alert ' || g, 'm', NOW() FROM generate_series(1, 50) g`)
+	_, a := f.get("att_all", "")
+	if a.Truncated || a.Total != 60 {
+		t.Fatalf("exactly at the limits: truncated %v total %d", a.Truncated, a.Total)
+	}
+
+	f.host("h-off-10", "api-h-off-10", old, false)
+	_, b := f.get("att_all", "")
+	if !b.Truncated || b.Total != 60 || *b.Summary.OfflineHosts != 11 {
+		t.Fatalf("one past the host limit: truncated %v total %d offline %d", b.Truncated, b.Total, *b.Summary.OfflineHosts)
+	}
+}
+
+func TestAttentionAnswers500WhenAQueryFails(t *testing.T) {
+	f := newAttentionFixture(t)
+	f.seed()
+	f.exec(`ALTER TABLE host_packages RENAME TO host_packages_hidden`)
+	if code, _ := f.get("att_all", ""); code != http.StatusInternalServerError {
+		t.Fatalf("status %d, want 500", code)
+	}
+}
+
+func TestAttentionUnavailableClassifiesOutages(t *testing.T) {
+	cases := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"nil", nil, false},
+		{"undefined table", &pgconn.PgError{Code: "42P01"}, false},
+		{"syntax", &pgconn.PgError{Code: "42601"}, false},
+		{"data exception", &pgconn.PgError{Code: "22021"}, false},
+		{"plain error", errors.New("boom"), false},
+		{"statement timeout", fmt.Errorf("q: %w", &pgconn.PgError{Code: "57014"}), true},
+		{"admin shutdown", &pgconn.PgError{Code: "57P01"}, true},
+		{"connection failure", &pgconn.PgError{Code: "08006"}, true},
+		{"deadline", fmt.Errorf("q: %w", context.DeadlineExceeded), true},
+		{"net", &net.OpError{Op: "dial", Err: errors.New("refused")}, true},
+	}
+	for _, c := range cases {
+		if got := attentionUnavailable(c.err); got != c.want {
+			t.Errorf("%s: %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+func TestAttentionLooksUpPoliciesAfterTheSnapshotCloses(t *testing.T) {
+	f := newAttentionFixture(t)
+	f.host("h-pol", "api-pol", time.Now().UTC(), false)
+	f.exec(`INSERT INTO patch_runs (id, host_id, job_id, patch_type, status, updated_at, created_at, triggered_by_user_id, approval_required_by_policy)
+		VALUES ('run-pol', 'h-pol', 'jp', 'patch_all', 'pending_approval', NOW(), NOW(), 'u-alice', false)`)
+	ctx := hostctx.WithDB(context.Background(), f.d)
+	called := false
+	_, err := store.NewAttentionStore(&hostctx.DBResolver{Default: f.d}).Get(ctx, store.AttentionParams{
+		Now: time.Now().UTC(), StaleBefore: time.Now().UTC().Add(-time.Hour), FailedSince: time.Now().UTC().Add(-time.Hour),
+		ViewerID: "u-alice", IncludeHosts: true, CanApprove: true,
+		MustDiffer: func(ctx context.Context, _ string) bool {
+			called = true
+			var open int
+			if err := f.d.RawQueryRow(ctx, `SELECT COUNT(*) FROM pg_stat_activity
+				WHERE datname = current_database() AND pid <> pg_backend_pid() AND state LIKE 'idle in transaction%'`).Scan(&open); err != nil {
+				t.Errorf("pg_stat_activity: %v", err)
+			}
+			if open != 0 {
+				t.Errorf("policy looked up while %d snapshot transaction(s) are still open", open)
+			}
+			return true
+		},
+	})
+	if err != nil || !called {
+		t.Fatalf("err %v, called %v", err, called)
 	}
 }

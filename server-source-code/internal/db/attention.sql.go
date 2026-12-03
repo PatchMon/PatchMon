@@ -17,13 +17,28 @@ WITH security AS (
     FROM host_packages hp
     WHERE hp.needs_update = true AND hp.is_security_update = true
     GROUP BY hp.host_id
+),
+down AS (
+    SELECT DISTINCT a.metadata ->> 'host_id' AS host_id
+    FROM alerts a
+    WHERE $3::boolean
+      AND a.type = 'host_down'
+      AND a.is_active = true
+      AND a.resolved_at IS NULL
+      AND a.metadata ->> 'host_id' IS NOT NULL
+      AND NOT EXISTS (
+          SELECT 1 FROM alert_history ah
+          WHERE ah.alert_id = a.id
+            AND ah.user_id IS NOT NULL
+            AND LOWER(ah.action) IN ('acknowledged', 'investigating', 'escalated', 'silenced', 'done', 'resolved')
+      )
 )
 SELECT
     (SELECT COUNT(*) FROM hosts)::int AS total_hosts,
     (SELECT COUNT(*) FROM hosts h
         WHERE h.status = 'active'
-          AND (h.last_update < $1::timestamp OR h.id = ANY($2::text[]))
-          AND NOT (h.api_id = ANY($3::text[]))
+          AND (h.last_update < $1::timestamp OR h.id IN (SELECT host_id FROM down))
+          AND NOT (h.api_id = ANY($2::text[]))
     )::int AS offline_hosts,
     (SELECT COUNT(*) FROM hosts h WHERE h.needs_reboot = true)::int AS reboot_hosts,
     (SELECT COUNT(*) FROM hosts h WHERE EXISTS (
@@ -38,8 +53,8 @@ SELECT
 
 type CountAttentionHostsParams struct {
 	StaleBefore     pgtype.Timestamp `json:"stale_before"`
-	DownHostIds     []string         `json:"down_host_ids"`
 	ConnectedApiIds []string         `json:"connected_api_ids"`
+	IncludeAlerts   bool             `json:"include_alerts"`
 }
 
 type CountAttentionHostsRow struct {
@@ -53,7 +68,7 @@ type CountAttentionHostsRow struct {
 }
 
 func (q *Queries) CountAttentionHosts(ctx context.Context, arg CountAttentionHostsParams) (CountAttentionHostsRow, error) {
-	row := q.db.QueryRow(ctx, countAttentionHosts, arg.StaleBefore, arg.DownHostIds, arg.ConnectedApiIds)
+	row := q.db.QueryRow(ctx, countAttentionHosts, arg.StaleBefore, arg.ConnectedApiIds, arg.IncludeAlerts)
 	var i CountAttentionHostsRow
 	err := row.Scan(
 		&i.TotalHosts,
@@ -192,24 +207,37 @@ func (q *Queries) ListAttentionFailedRuns(ctx context.Context, arg ListAttention
 }
 
 const listAttentionOfflineHosts = `-- name: ListAttentionOfflineHosts :many
-SELECT id, friendly_name, hostname, last_update,
-       (id = ANY($1::text[]))::boolean AS down_alert
-FROM hosts
-WHERE status = 'active'
-  AND (
-      last_update < $2::timestamp
-      OR id = ANY($1::text[])
-  )
-  AND NOT (api_id = ANY($3::text[]))
-ORDER BY (id = ANY($1::text[])) DESC, last_update DESC, id
-LIMIT $4
+WITH down AS (
+    SELECT DISTINCT a.metadata ->> 'host_id' AS host_id
+    FROM alerts a
+    WHERE $4::boolean
+      AND a.type = 'host_down'
+      AND a.is_active = true
+      AND a.resolved_at IS NULL
+      AND a.metadata ->> 'host_id' IS NOT NULL
+      AND NOT EXISTS (
+          SELECT 1 FROM alert_history ah
+          WHERE ah.alert_id = a.id
+            AND ah.user_id IS NOT NULL
+            AND LOWER(ah.action) IN ('acknowledged', 'investigating', 'escalated', 'silenced', 'done', 'resolved')
+      )
+)
+SELECT h.id, h.friendly_name, h.hostname, h.last_update,
+       (d.host_id IS NOT NULL)::boolean AS down_alert
+FROM hosts h
+LEFT JOIN down d ON d.host_id = h.id
+WHERE h.status = 'active'
+  AND (h.last_update < $1::timestamp OR d.host_id IS NOT NULL)
+  AND NOT (h.api_id = ANY($2::text[]))
+ORDER BY (d.host_id IS NOT NULL) DESC, h.last_update DESC, h.id
+LIMIT $3
 `
 
 type ListAttentionOfflineHostsParams struct {
-	DownHostIds     []string         `json:"down_host_ids"`
 	StaleBefore     pgtype.Timestamp `json:"stale_before"`
 	ConnectedApiIds []string         `json:"connected_api_ids"`
 	RowLimit        int32            `json:"row_limit"`
+	IncludeAlerts   bool             `json:"include_alerts"`
 }
 
 type ListAttentionOfflineHostsRow struct {
@@ -222,10 +250,10 @@ type ListAttentionOfflineHostsRow struct {
 
 func (q *Queries) ListAttentionOfflineHosts(ctx context.Context, arg ListAttentionOfflineHostsParams) ([]ListAttentionOfflineHostsRow, error) {
 	rows, err := q.db.Query(ctx, listAttentionOfflineHosts,
-		arg.DownHostIds,
 		arg.StaleBefore,
 		arg.ConnectedApiIds,
 		arg.RowLimit,
+		arg.IncludeAlerts,
 	)
 	if err != nil {
 		return nil, err

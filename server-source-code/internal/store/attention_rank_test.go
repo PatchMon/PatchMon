@@ -12,7 +12,7 @@ func TestRankAttentionOrdersFoldsAndAbsorbs(t *testing.T) {
 	now := time.Date(2026, 12, 3, 10, 0, 0, 0, time.UTC)
 	f := attentionFacts{
 		offline: []db.ListAttentionOfflineHostsRow{
-			{ID: "h-down", FriendlyName: "db-02", LastUpdate: pgtime.From(now.Add(-4 * time.Hour))},
+			{ID: "h-down", FriendlyName: "db-02", LastUpdate: pgtime.From(now.Add(-4 * time.Hour)), DownAlert: true},
 			{ID: "h-quiet", FriendlyName: "", Hostname: strp("quiet.example"), LastUpdate: pgtime.From(now.Add(-3 * time.Hour))},
 		},
 		failed: []db.ListAttentionFailedRunsRow{

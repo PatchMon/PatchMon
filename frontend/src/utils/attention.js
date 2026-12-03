@@ -114,7 +114,8 @@ export const attentionSentence = (data) => {
 		(summary.unacknowledged_critical_alerts ?? 0) +
 		(summary.unacknowledged_error_alerts ?? 0);
 	const allHosts =
-		items.every((item) => item.host_id) && (!data.truncated || alertRows === 0);
+		items.every((item) => item.host_id) &&
+		(alertRows === 0 || (!data.truncated && total === items.length));
 	const count = data.truncated
 		? Math.max(
 				total,
