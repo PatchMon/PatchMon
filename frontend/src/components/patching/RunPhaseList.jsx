@@ -263,7 +263,7 @@ export const RunProgressCard = ({ run, viewer, reboot }) => {
 			>
 				Progress
 			</h3>
-			<ResponsiveRunPhaseList phases={phases} now={now} label="Run progress" />
+			<RunPhaseList phases={phases} now={now} />
 		</section>
 	);
 };

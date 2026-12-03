@@ -270,6 +270,16 @@ export const patchingAPI = {
 		api.post(`/patching/runs/${id}/retry-validation`).then((res) => res.data),
 	stopRun: (id) =>
 		api.post(`/patching/runs/${id}/stop`).then((res) => res.data),
+	retryRun: (id) =>
+		api.post(`/patching/runs/${id}/retry`).then((res) => res.data),
+	declineRun: (id, reason) =>
+		api
+			.post(`/patching/runs/${id}/decline`, { reason })
+			.then((res) => res.data),
+	getPreflight: (host_id) =>
+		api
+			.get("/patching/preflight", { params: { host_id } })
+			.then((res) => res.data),
 	deleteRun: (id) => api.delete(`/patching/runs/${id}`),
 	getPreviewRun: (host_id) =>
 		api

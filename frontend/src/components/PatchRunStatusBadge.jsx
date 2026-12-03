@@ -50,6 +50,11 @@ const STATUS_MAP = {
 		class: "bg-amber-100 text-amber-800 dark:bg-amber-900 dark:text-amber-200",
 		label: "Timed out",
 	},
+	declined: {
+		class:
+			"bg-secondary-100 text-secondary-700 dark:bg-secondary-600 dark:text-secondary-200",
+		label: "Declined",
+	},
 	agent_disconnected: {
 		class: "bg-amber-100 text-amber-800 dark:bg-amber-900 dark:text-amber-200",
 		label: "Agent disconnected",

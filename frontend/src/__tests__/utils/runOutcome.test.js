@@ -1,0 +1,300 @@
+import { describe, expect, it } from "vitest";
+import {
+	approvalBlockReason,
+	approvalReview,
+	canRetryRun,
+	failureExplanation,
+	groupCount,
+	groupForStatusValue,
+	groupStatusValue,
+	RUN_GROUPS,
+	runListSentence,
+	runOutcome,
+	runQuietness,
+	runSummaryText,
+} from "../../utils/runOutcome";
+
+const NOW = Date.parse("2026-12-03T10:00:00Z");
+const ago = (ms) => new Date(NOW - ms).toISOString();
+
+const host = { id: "h1", friendly_name: "web-01" };
+
+describe("runOutcome", () => {
+	it("states how many updates a completed run installed", () => {
+		const out = runOutcome(
+			{
+				status: "completed",
+				hosts: host,
+				packages_affected: ["a", "b", "c"],
+				reboot_required: true,
+			},
+			null,
+			NOW,
+		);
+		expect(out.tone).toBe("success");
+		expect(out.headline).toBe("3 updates installed on web-01.");
+		expect(out.detail).toBe("web-01 needs a restart to finish.");
+	});
+
+	it("treats nothing recorded as changed as its own outcome", () => {
+		const out = runOutcome(
+			{ status: "completed", hosts: host, packages_affected: [] },
+			null,
+			NOW,
+		);
+		expect(out.tone).toBe("info");
+		expect(out.headline).toMatch(/Nothing is recorded as changed/);
+	});
+
+	it("counts per-item results when the run has items", () => {
+		const out = runOutcome(
+			{
+				status: "completed",
+				hosts: host,
+				items: [
+					{ status: "installed" },
+					{ status: "installed_pending_reboot" },
+					{ status: "failed" },
+					{ status: "skipped" },
+				],
+			},
+			null,
+			NOW,
+		);
+		expect(out.headline).toBe("2 of 4 updates installed on web-01.");
+		expect(out.detail).toBe("1 failed and 1 was skipped.");
+		expect(out.tone).toBe("warning");
+	});
+
+	it("names the likely cause of a failed run", () => {
+		const out = runOutcome(
+			{
+				status: "failed",
+				hosts: host,
+				started_at: ago(60_000),
+				failure: { cause: "disk_full", evidence: "No space left on device" },
+			},
+			null,
+			NOW,
+		);
+		expect(out.tone).toBe("danger");
+		expect(out.headline).toBe("Patching web-01 failed.");
+		expect(out.detail).toBe("Likely cause: the host ran out of disk space.");
+	});
+
+	it("says who declined a run and why", () => {
+		const out = runOutcome(
+			{
+				status: "declined",
+				hosts: host,
+				declined_by_username: "bob",
+				decline_reason: "Release freeze",
+			},
+			{ username: "alice" },
+			NOW,
+		);
+		expect(out.headline).toBe("bob declined patching web-01.");
+		expect(out.detail).toBe("Reason: Release freeze");
+		expect(
+			runOutcome(
+				{ status: "declined", hosts: host, declined_by_username: "Alice" },
+				"alice",
+				NOW,
+			).headline,
+		).toBe("You declined patching web-01.");
+	});
+
+	it("explains a host that went offline mid-run", () => {
+		expect(
+			runOutcome({ status: "agent_disconnected", hosts: host }, null, NOW)
+				.headline,
+		).toBe("web-01 went offline during the patch.");
+	});
+});
+
+describe("failureExplanation", () => {
+	it("returns null without a cause", () => {
+		expect(failureExplanation({ status: "failed" })).toBeNull();
+	});
+
+	it("names the package whose install script failed", () => {
+		const f = failureExplanation({
+			failure: {
+				cause: "install_script_failed",
+				evidence: "dpkg: error processing package nginx-common (--configure):",
+			},
+		});
+		expect(f.title).toBe("The install script for nginx-common failed");
+		expect(f.nextStep).toMatch(/retry/);
+	});
+
+	it("finds the package in dpkg's post-installation line", () => {
+		expect(
+			failureExplanation({
+				failure: {
+					cause: "install_script_failed",
+					evidence:
+						"installed nginx-common package post-installation script subprocess returned error exit status 1",
+				},
+			}).title,
+		).toBe("The install script for nginx-common failed");
+	});
+
+	it("falls back to the unknown wording for a code it does not know", () => {
+		expect(failureExplanation({ failure: { cause: "new_code" } }).title).toBe(
+			"The host gave no reason PatchMon recognises",
+		);
+	});
+});
+
+describe("runQuietness", () => {
+	const running = (updatedMsAgo) => ({
+		status: "running",
+		last_activity_at: ago(updatedMsAgo),
+	});
+
+	it("is silent for runs that are not running", () => {
+		expect(runQuietness({ status: "completed" }, { now: NOW })).toBeNull();
+	});
+
+	it("says output is arriving when the host was just heard from", () => {
+		expect(runQuietness(running(5_000), { now: NOW }).text).toBe(
+			"Output from the host is arriving now.",
+		);
+	});
+
+	it("warns when nothing has been heard for five minutes", () => {
+		const q = runQuietness(running(6 * 60_000), { now: NOW });
+		expect(q.tone).toBe("warning");
+		expect(q.text).toBe(
+			"Nothing from the host for 6 min. It may be busy, or the agent may have stopped.",
+		);
+	});
+
+	it("separates a quiet log from a silent agent", () => {
+		const q = runQuietness(running(30_000), {
+			now: NOW,
+			lastOutputAt: NOW - 3 * 60_000,
+		});
+		expect(q.tone).toBe("info");
+		expect(q.text).toMatch(/^No new output for 3 min\. The agent checked in/);
+	});
+});
+
+describe("approval review", () => {
+	it("explains why the requester cannot approve under four-eyes", () => {
+		expect(
+			approvalBlockReason({
+				can_approve: false,
+				reason: "approver_is_requester",
+			}),
+		).toMatch(/needs a second person/);
+		expect(approvalBlockReason({ can_approve: true })).toBeNull();
+		expect(approvalBlockReason(undefined)).toBeNull();
+	});
+
+	it("states who, what, when, checked and restart", () => {
+		const lines = approvalReview(
+			{
+				status: "validated",
+				hosts: host,
+				triggered_by_username: "alice",
+				created_at: ago(12 * 60_000),
+				patch_type: "patch_package",
+				package_names: ["openssl", "curl"],
+				packages_affected: ["openssl", "curl", "libssl3"],
+				reboot_policy: "if_required",
+			},
+			"bob",
+			NOW,
+		);
+		expect(lines).toEqual([
+			"alice asked to patch web-01 12 min ago.",
+			"2 packages will be installed.",
+			"Checked first: it will also install 1 other package.",
+			"Starts as soon as it is approved.",
+			"The host restarts afterwards if the updates need it.",
+		]);
+	});
+
+	it("is honest that an unchecked patch-all can change", () => {
+		const lines = approvalReview(
+			{ status: "pending_approval", hosts: host, patch_type: "patch_all" },
+			null,
+			NOW,
+		);
+		expect(lines).toContain("All pending updates will be installed.");
+		expect(lines.some((l) => l.startsWith("Not checked first."))).toBe(true);
+	});
+});
+
+describe("runs list groups", () => {
+	it("maps each group to a comma status filter and back", () => {
+		for (const g of RUN_GROUPS) {
+			expect(groupForStatusValue(groupStatusValue(g))).toBe(g);
+		}
+		expect(groupForStatusValue("failed")).toBeNull();
+	});
+
+	it("adds the dashboard counts of a group's statuses", () => {
+		const failed = RUN_GROUPS.find((g) => g.id === "failed");
+		expect(
+			groupCount(failed, { failed: 2, timed_out: 1, agent_disconnected: 0 }),
+		).toBe(3);
+	});
+
+	it("words each row by what the viewer must do", () => {
+		expect(
+			runListSentence({
+				status: "pending_approval",
+				approval: { can_approve: true },
+			}),
+		).toBe("Needs your approval.");
+		expect(
+			runListSentence({
+				status: "pending_approval",
+				approval: { can_approve: false, reason: "approver_is_requester" },
+			}),
+		).toBe("Waiting for another person to approve.");
+		expect(
+			runListSentence({
+				status: "failed",
+				failure: { cause: "package_manager_locked" },
+			}),
+		).toBe("Likely cause: another update was already running on the host.");
+	});
+});
+
+describe("retry and summary", () => {
+	it("only offers retry on failed real runs", () => {
+		expect(canRetryRun({ status: "failed", dry_run: false })).toBe(true);
+		expect(canRetryRun({ status: "failed", dry_run: true })).toBe(false);
+		expect(canRetryRun({ status: "completed" })).toBe(false);
+	});
+
+	it("copies a plain-text summary with the outcome first", () => {
+		const text = runSummaryText(
+			{
+				status: "failed",
+				hosts: host,
+				patch_type: "patch_all",
+				started_at: "2026-12-03T09:00:00Z",
+				triggered_by_username: "alice",
+				reboot_policy: "never",
+				failure: { cause: "network_unreachable" },
+			},
+			null,
+			{ url: "https://pm.example/patching/runs/r1", now: NOW },
+		);
+		const lines = text.split("\n");
+		expect(lines[0]).toBe("Patching web-01 failed.");
+		expect(lines[1]).toBe(
+			"Likely cause: the host could not reach its package repositories.",
+		);
+		expect(text).toContain("Host: web-01");
+		expect(text).toContain("What: All pending updates");
+		expect(text).toContain("Restart: Never");
+		expect(text).toContain("Run: https://pm.example/patching/runs/r1");
+		expect(text).not.toMatch(/—/);
+	});
+});
