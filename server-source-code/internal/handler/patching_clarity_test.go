@@ -515,3 +515,76 @@ func TestRunApprovalViewWhenThePolicyLookupFails(t *testing.T) {
 		t.Fatalf("approval when the policy lookup fails: %v", a)
 	}
 }
+
+func TestRetryRunOnWindowsAndMacOSAndPolicyRuns(t *testing.T) {
+	alice, bob := uuid.NewString(), uuid.NewString()
+	d := fourEyesDB(t, false, alice, bob)
+	f := newFourEyesFixture(t, d)
+	asBob := clarityCaller{t: t, d: d, role: "superadmin", user: bob}
+	retry := func(id string) (int, map[string]any) {
+		return asBob.call(f.h.RetryRun, http.MethodPost, "/patching/runs/"+id+"/retry", map[string]string{"id": id}, "")
+	}
+	newHost := func(osType, pm string) string {
+		id := uuid.NewString()
+		clarityExec(t, d, `INSERT INTO hosts (id, friendly_name, os_type, os_version, status, api_id, api_key, package_manager, agent_version, created_at, updated_at)
+			VALUES ($1, $1, $2, '1', 'active', $1, $1, $3, '9.9.9', NOW(), NOW())`, id, osType, pm)
+		return id
+	}
+	winPackage := func(host, name string, pending bool) {
+		pkg := uuid.NewString()
+		clarityExec(t, d, `INSERT INTO packages (id, name, updated_at) VALUES ($1, $2, NOW())`, pkg, name)
+		clarityExec(t, d, `INSERT INTO host_packages (id, host_id, package_id, current_version, needs_update, wua_guid) VALUES ($1, $2, $3, '1', $4, $5)`,
+			uuid.NewString(), host, pkg, pending, uuid.NewString())
+	}
+
+	win := newHost("Windows 11", "windows")
+	winPackage(win, "KB1 update", false)
+	winPackage(win, "KB2 update", true)
+	partly := clarityRun(t, d, win, "patch_package", "failed", &alice, false, []string{"KB1 update", "KB2 update"})
+	code, out := retry(partly)
+	if code != http.StatusOK {
+		t.Fatalf("retrying a partly installed Windows run: %d %v", code, out)
+	}
+	var names []byte
+	if err := d.RawQueryRow(context.Background(), `SELECT package_names FROM patch_runs WHERE id = $1`, out["patch_run_id"]).Scan(&names); err != nil {
+		t.Fatal(err)
+	}
+	if string(names) != `["KB2 update"]` {
+		t.Fatalf("the Windows retry should install only what is still pending, got %s", names)
+	}
+
+	done := newHost("Windows 11", "windows")
+	winPackage(done, "KB3 update", false)
+	allIn := clarityRun(t, d, done, "patch_package", "failed", &alice, false, []string{"KB3 update"})
+	if code, out := retry(allIn); code != http.StatusConflict || out["code"] != "nothing_to_install" {
+		t.Fatalf("retrying a Windows run whose updates are all installed: %d %v", code, out)
+	}
+
+	prevMacOS := macOS
+	macOS.Refusal = func(context.Context) map[string]any { return nil }
+	t.Cleanup(func() { macOS = prevMacOS })
+	mac := newHost("macOS", "macos")
+	macSrc := uuid.NewString()
+	if _, err := store.NewPatchRunsStore(d).CreateRun(hostctx.WithDB(context.Background(), d), macSrc, mac, macSrc, "patch_all", nil, nil, &alice, false, nil, nil, nil, nil,
+		&store.CreateRunOpts{InitialStatus: "failed", MacOSScope: []byte(`{"formulae":true,"casks":false,"app_store":false,"system_updates":true}`)}); err != nil {
+		t.Fatal(err)
+	}
+	code, out = retry(macSrc)
+	if code != http.StatusOK {
+		t.Fatalf("retrying a macOS run: %d %v", code, out)
+	}
+	var scope []byte
+	if err := d.RawQueryRow(context.Background(), `SELECT macos_scope FROM patch_runs WHERE id = $1`, out["patch_run_id"]).Scan(&scope); err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]bool
+	if err := json.Unmarshal(scope, &got); err != nil || got["casks"] || got["app_store"] || !got["formulae"] || !got["system_updates"] {
+		t.Fatalf("the macOS retry should keep the scope, got %s", scope)
+	}
+
+	policyRun := clarityRun(t, d, insertBulkTestHost(t, d, "apt"), "patch_all", "failed", nil, false, nil)
+	clarityExec(t, d, `UPDATE patch_runs SET policy_snapshot = '{"source":"policy","policy_id":"p1","name":"Weekly"}'::jsonb WHERE id = $1`, policyRun)
+	if code, out := retry(policyRun); code != http.StatusConflict || out["code"] != "policy_run" {
+		t.Fatalf("retrying a policy run: %d %v", code, out)
+	}
+}

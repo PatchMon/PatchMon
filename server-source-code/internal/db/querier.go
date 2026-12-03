@@ -269,7 +269,7 @@ type Querier interface {
 	DeactivateMCPOAuthGrantAccess(ctx context.Context, grantID string) error
 	DeactivateMCPOAuthRefresh(ctx context.Context, signature string) error
 	// The status guard is the concurrency control: an approval or a second decline racing this one updates no row.
-	DeclinePatchRun(ctx context.Context, arg DeclinePatchRunParams) (string, error)
+	DeclinePatchRun(ctx context.Context, arg DeclinePatchRunParams) (DeclinePatchRunRow, error)
 	DeleteAlert(ctx context.Context, id string) error
 	DeleteAlertsByIDs(ctx context.Context, dollar_1 []string) error
 	DeleteAutoEnrollmentToken(ctx context.Context, id string) error

@@ -356,7 +356,8 @@ UPDATE patch_runs SET status = 'declined', declined_by_user_id = $1, declined_at
     decline_reason = $2, completed_at = NOW(), updated_at = NOW()
 FROM prev
 WHERE patch_runs.id = $3 AND patch_runs.status IN ('pending_approval', 'validated', 'pending_validation')
-RETURNING prev.previous_status::text AS previous_status
+RETURNING prev.previous_status::text AS previous_status,
+    COALESCE((SELECT u.username FROM users u WHERE u.id = patch_runs.declined_by_user_id), '')::text AS declined_by_username
 `
 
 type DeclinePatchRunParams struct {
@@ -365,12 +366,17 @@ type DeclinePatchRunParams struct {
 	ID               string  `json:"id"`
 }
 
+type DeclinePatchRunRow struct {
+	PreviousStatus     string `json:"previous_status"`
+	DeclinedByUsername string `json:"declined_by_username"`
+}
+
 // The status guard is the concurrency control: an approval or a second decline racing this one updates no row.
-func (q *Queries) DeclinePatchRun(ctx context.Context, arg DeclinePatchRunParams) (string, error) {
+func (q *Queries) DeclinePatchRun(ctx context.Context, arg DeclinePatchRunParams) (DeclinePatchRunRow, error) {
 	row := q.db.QueryRow(ctx, declinePatchRun, arg.DeclinedByUserID, arg.DeclineReason, arg.ID)
-	var previous_status string
-	err := row.Scan(&previous_status)
-	return previous_status, err
+	var i DeclinePatchRunRow
+	err := row.Scan(&i.PreviousStatus, &i.DeclinedByUsername)
+	return i, err
 }
 
 const deletePatchPolicy = `-- name: DeletePatchPolicy :exec

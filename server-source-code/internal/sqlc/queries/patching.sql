@@ -527,7 +527,8 @@ UPDATE patch_runs SET status = 'declined', declined_by_user_id = sqlc.narg('decl
     decline_reason = sqlc.arg('decline_reason'), completed_at = NOW(), updated_at = NOW()
 FROM prev
 WHERE patch_runs.id = sqlc.arg('id') AND patch_runs.status IN ('pending_approval', 'validated', 'pending_validation')
-RETURNING prev.previous_status::text AS previous_status;
+RETURNING prev.previous_status::text AS previous_status,
+    COALESCE((SELECT u.username FROM users u WHERE u.id = patch_runs.declined_by_user_id), '')::text AS declined_by_username;
 
 -- name: GetActivePatchRunForHost :one
 SELECT id, status FROM patch_runs

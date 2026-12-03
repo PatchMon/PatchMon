@@ -210,7 +210,7 @@ func (h *PatchingHandler) DeclineRun(w http.ResponseWriter, r *http.Request) {
 	meta := map[string]any{"patch_run_id": id, "host_id": run.HostID, "patch_type": run.PatchType, "reason": reason,
 		"requested_by": runRequester(run), "requested_by_username": run.RequestedByUsernameSnapshot}
 	entry := newAuditEntry(r, auditEventPatchRunDeclined, stringPtrValue(userID), "", true, meta)
-	previous, err := h.patchRuns.Decline(r.Context(), id, userID, reason, &entry)
+	declined, err := h.patchRuns.Decline(r.Context(), id, userID, reason, &entry)
 	if errors.Is(err, store.ErrRunNotAwaitingApproval) {
 		JSON(w, http.StatusConflict, map[string]string{"error": "This run is no longer waiting for approval", "code": "not_awaiting_approval"})
 		return
@@ -226,11 +226,11 @@ func (h *PatchingHandler) DeclineRun(w http.ResponseWriter, r *http.Request) {
 			_ = h.queueInspector.DeleteTask(queue.QueuePatching, retryID)
 		}
 	}
-	h.notifyDeclined(r, run, previous, reason)
+	h.notifyDeclined(r, run, declined.PreviousStatus, declined.DeclinedByUsername, reason)
 	JSON(w, http.StatusOK, map[string]interface{}{"message": "Run declined", "patch_run_id": id, "status": "declined"})
 }
 
-func (h *PatchingHandler) notifyDeclined(r *http.Request, run *db.GetPatchRunByIDRow, previous, reason string) {
+func (h *PatchingHandler) notifyDeclined(r *http.Request, run *db.GetPatchRunByIDRow, previous, by, reason string) {
 	if h.notify == nil {
 		return
 	}
@@ -238,9 +238,8 @@ func (h *PatchingHandler) notifyDeclined(r *http.Request, run *db.GetPatchRunByI
 	if d == nil {
 		return
 	}
-	by := "an unknown user"
-	if after, err := h.patchRuns.GetByID(r.Context(), run.ID); err == nil && after != nil && after.DeclinedByUsername != nil {
-		by = *after.DeclinedByUsername
+	if by == "" {
+		by = "an unknown user"
 	}
 	hostName := runHostName(run)
 	h.notify.EmitEvent(r.Context(), d, hostctx.TenantHostKey(r.Context()), notifications.Event{
@@ -290,6 +289,13 @@ func (h *PatchingHandler) RetryRun(w http.ResponseWriter, r *http.Request) {
 		writeRunRequestError(w, alreadyRetried(src.RetriedAsRunID))
 		return
 	}
+	if _, _, fromPolicy := policyRunTiming(src.PolicySnapshot); fromPolicy {
+		JSON(w, http.StatusConflict, map[string]string{
+			"error": "This run was started by a host policy or rollout, which starts its next run itself. Start a new run from the host if you need one now",
+			"code":  "policy_run",
+		})
+		return
+	}
 	body, e := retryTriggerBody(src)
 	if e != nil {
 		writeRunRequestError(w, e)
@@ -307,6 +313,19 @@ func (h *PatchingHandler) RetryRun(w http.ResponseWriter, r *http.Request) {
 	host, ok := loadHost(w, r, h.hosts, src.HostID)
 	if !ok {
 		return
+	}
+	if store.IsWindowsOSType(host.OSType) && body.PatchType == "patch_package" {
+		left, err := h.stillPendingWindowsNames(r.Context(), host.ID, host.AgentVersion, body.PackageNames)
+		if err != nil {
+			h.log.Error("patching: resolve windows targets for retry error", "patch_run_id", id, "error", err)
+			JSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to resolve patch targets"})
+			return
+		}
+		if len(left) == 0 {
+			JSON(w, http.StatusConflict, map[string]string{"error": "Nothing is left to install: every update in this run is already installed", "code": "nothing_to_install"})
+			return
+		}
+		body.PackageNames, body.PackageName = left, ""
 	}
 	out, e := h.createTriggeredRun(r, host, body, nil, 0)
 	if e != nil {
@@ -327,6 +346,28 @@ func (h *PatchingHandler) RetryRun(w http.ResponseWriter, r *http.Request) {
 	resp := triggerResponse(out, false)
 	resp["retry_of"] = id
 	JSON(w, http.StatusOK, resp)
+}
+
+// stillPendingWindowsNames drops the updates a failed run already installed, which no longer resolve as pending.
+func (h *PatchingHandler) stillPendingWindowsNames(ctx context.Context, hostID string, agentVersion *string, names []string) ([]string, error) {
+	rows, err := h.patchRuns.ResolveWindowsPatchTargets(ctx, hostID, names)
+	if err != nil {
+		return nil, err
+	}
+	_, rejects := classifyWindowsTargets(names, rows, agentVersion)
+	gone := map[string]bool{}
+	for _, rj := range rejects {
+		if rj.Reason == rejectNotPending {
+			gone[rj.Name] = true
+		}
+	}
+	left := make([]string, 0, len(names))
+	for _, n := range names {
+		if !gone[n] {
+			left = append(left, n)
+		}
+	}
+	return left, nil
 }
 
 const alreadyRetriedCode = "already_retried"

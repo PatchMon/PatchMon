@@ -2015,29 +2015,32 @@ var ErrRunNotAwaitingApproval = errors.New("patch run is no longer waiting for a
 
 // Decline ends a run that is waiting for approval as declined, with the audit entry in the same
 // transaction, and returns the status it had. Returns ErrRunNotAwaitingApproval when it was not waiting.
-func (s *PatchRunsStore) Decline(ctx context.Context, id string, declinedBy *string, reason string, audit *AuditEntry) (string, error) {
+func (s *PatchRunsStore) Decline(ctx context.Context, id string, declinedBy *string, reason string, audit *AuditEntry) (*db.DeclinePatchRunRow, error) {
 	d := s.db.DB(ctx)
 	tx, err := d.Begin(ctx)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	defer func() {
 		_ = tx.Rollback(context.WithoutCancel(ctx))
 	}()
 	q := d.Queries.WithTx(tx)
-	previous, err := q.DeclinePatchRun(ctx, db.DeclinePatchRunParams{ID: id, DeclinedByUserID: declinedBy, DeclineReason: &reason})
+	row, err := q.DeclinePatchRun(ctx, db.DeclinePatchRunParams{ID: id, DeclinedByUserID: declinedBy, DeclineReason: &reason})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return "", ErrRunNotAwaitingApproval
+		return nil, ErrRunNotAwaitingApproval
 	}
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	if audit != nil {
 		if err := insertAuditLog(ctx, q, *audit); err != nil {
-			return "", err
+			return nil, err
 		}
 	}
-	return previous, tx.Commit(ctx)
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	return &row, nil
 }
 
 // ActiveRunForHost returns the host's queued, validating or running run, or nil.
