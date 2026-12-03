@@ -202,10 +202,11 @@ const ordinalDay = (n) => {
 	return `${n}${s[(v - 20) % 10] || s[v] || s[0]}`;
 };
 
-export const recurrenceSummary = (sc) => {
+export const recurrenceSummary = (sc, { fallbackZone } = {}) => {
 	if (!sc?.recurrence) return "Recurring window";
 	const at = sc.window_start ? ` at ${sc.window_start}` : "";
-	const tz = sc.timezone ? ` (${sc.timezone})` : "";
+	const zone = sc.timezone || fallbackZone;
+	const tz = zone ? ` (${zone})` : "";
 	switch (sc.recurrence) {
 		case "daily":
 			return `Daily${at}${tz}`;
@@ -236,7 +237,7 @@ export const recurrenceSummary = (sc) => {
 	}
 };
 
-export const scheduleSummary = (settings) => {
+export const scheduleSummary = (settings, options) => {
 	const sc = settings?.schedule;
 	if (!sc || sc.trigger === undefined) return "Inherits the schedule";
 	switch (sc.trigger) {
@@ -249,7 +250,7 @@ export const scheduleSummary = (settings) => {
 				? `When updates are available, after ${formatMinutes(sc.delay_minutes)}`
 				: "When updates are available, after a delay";
 		case "recurring":
-			return recurrenceSummary(sc);
+			return recurrenceSummary(sc, options);
 		default:
 			return sc.trigger;
 	}
