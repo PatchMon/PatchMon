@@ -289,6 +289,78 @@ html[data-ui-style="glass"] .table-shell.table-shell > table > thead {
 	background-color: var(--glass-surface-solid) !important;
 }
 
+.sticky-col {
+	position: sticky;
+	z-index: 3;
+	background-color: #ffffff;
+	background-image: linear-gradient(var(--sticky-col-tint, transparent), var(--sticky-col-tint, transparent));
+}
+
+.dark .sticky-col {
+	background-color: var(--card-bg, #1e293b);
+}
+
+thead .sticky-col {
+	--sticky-col-tint: theme("colors.secondary.50");
+}
+
+.dark thead .sticky-col {
+	--sticky-col-tint: transparent;
+	background-color: theme("colors.secondary.700");
+}
+
+[data-ui-style="glass"] .sticky-col.sticky-col {
+	--sticky-col-tint: transparent;
+	background-color: var(--glass-surface-solid);
+}
+
+.sticky-col-edge::after {
+	content: "";
+	position: absolute;
+	top: 0;
+	bottom: 0;
+	right: -6px;
+	width: 6px;
+	pointer-events: none;
+	background: linear-gradient(to right, rgba(15, 23, 42, 0.08), transparent);
+}
+
+.dark .sticky-col-edge::after {
+	background: linear-gradient(to right, rgba(0, 0, 0, 0.35), transparent);
+}
+
+.row-hover:hover > .sticky-col {
+	--sticky-col-tint: theme("colors.secondary.50");
+}
+
+.dark .row-hover:hover > .sticky-col {
+	--sticky-col-tint: theme("colors.secondary.700 / 50%");
+}
+
+tr[class~="bg-red-50"] > .sticky-col {
+	--sticky-col-tint: theme("colors.red.50");
+}
+
+.dark tr[class~="bg-red-50"] > .sticky-col {
+	--sticky-col-tint: theme("colors.red.900 / 20%");
+}
+
+.row-selected > .sticky-col.sticky-col {
+	--sticky-col-tint: theme("colors.primary.50");
+}
+
+.row-selected:hover > .sticky-col.sticky-col {
+	--sticky-col-tint: theme("colors.primary.100");
+}
+
+.dark .row-selected > .sticky-col.sticky-col {
+	--sticky-col-tint: theme("colors.primary.900 / 30%");
+}
+
+.dark .row-selected:hover > .sticky-col.sticky-col {
+	--sticky-col-tint: theme("colors.primary.900 / 45%");
+}
+
 [data-ui-style="glass"] :is(.th-sort, .th-filter):hover {
 	background-color: var(--glass-segment-track);
 }

@@ -551,7 +551,7 @@ The wizard has four steps:
 | **3. Copy command** | Copy the install one-liner, run it on the host |
 | **4. Connection** | The wizard waits for the agent to connect and report |
 
-Step indicators at the top highlight where you are. You can go **Back** at any point before Step 3 is submitted.
+Step indicators at the top highlight where you are. You can go **Back** at any point before Step 3 is submitted. Press **Esc** or click the **X** to close the wizard.
 
 ### Step 1: Choose OS
 
@@ -1231,9 +1231,13 @@ Click **Export** in the header to download the hosts as a CSV file named `patchm
 
 Cells that start with `=`, `+`, `-` or `@` are prefixed with an apostrophe so that a spreadsheet application does not run them as formulas. The file is UTF-8 with a byte order mark so that Excel shows non-English characters correctly.
 
+#### Default columns
+
+By default the Hosts table shows, in this order: Name, WebSocket, Reporting, Updates, Security, Reboot, Group, OS, Last update, Agent, Integrations and Actions, so the status and update columns fit on a laptop screen. Hostname, IP address, OS version, Config version, Auto-update, Uptime, SSG version and Notes are hidden; turn any of them on with **Columns**. If you have already arranged the columns yourself, your layout is kept. **Reset to Default** in **Columns** switches to this layout.
+
 #### Scrolling the table
 
-The column headers stay in place while you scroll down the Hosts table. When the table is wider than the window, a scrollbar runs along the bottom of the table and a soft shadow appears on the side that has more columns; scroll sideways with the scrollbar, a trackpad, or Shift and the mouse wheel. The other tables in PatchMon behave the same way.
+The column headers stay in place while you scroll down the Hosts table. When the table is wider than the window, a scrollbar runs along the bottom of the table and a soft shadow appears on the side that has more columns; scroll sideways with the scrollbar, a trackpad, or Shift and the mouse wheel. The other tables in PatchMon behave the same way. On the Hosts table the select checkbox and the Name column stay pinned on the left while you scroll sideways, as long as they are the first columns.
 
 #### Grouping the table
 
@@ -4315,7 +4319,7 @@ The **Alerts** tab supports four filters in addition to a free-text search box:
 | Filter | Values |
 |--------|--------|
 | **Severity** | `All Severities`, `Informational`, `Warning`, `Error`, `Critical` |
-| **Type** | `All Types` or any alert type that exists in your alert history |
+| **Type** | `All Types` or any alert type that exists in your alert history, named as in the **Event Rules** list (for example **Patch run failed**) |
 | **Status** | `All Status`, `Open`, `Acknowledged`, `Investigating`, `Escalated`, `Silenced`, `Done`, `Resolved` |
 | **Assignment** | `All Assignments`, `Assigned to me`, `Assigned`, `Unassigned`, or a specific responder |
 

@@ -26,6 +26,7 @@ import {
 import { PatchRunStatusBadge } from "../../components/PatchRunStatusBadge";
 import RunItemsCard from "../../components/patching/RunItemsCard";
 import ModalPortal from "../../components/ui/ModalPortal";
+import { useDialogFocus } from "../../components/ui/useDialogFocus";
 import { useToast } from "../../contexts/ToastContext";
 import { formatDate } from "../../utils/api";
 import { buildRunStreamURL, patchingAPI } from "../../utils/patchingApi";
@@ -152,6 +153,13 @@ const RunDetail = () => {
 		},
 	});
 	const [retryingId, setRetryingId] = useState(null);
+	const stopConfirmRef = useRef(null);
+	useDialogFocus(stopConfirmRef, {
+		isOpen: stopConfirmOpen,
+		onClose: () => {
+			if (!stopRunMutation.isPending) setStopConfirmOpen(false);
+		},
+	});
 
 	const handleApprove = async () => {
 		setApprovingId(id);
@@ -845,10 +853,19 @@ const RunDetail = () => {
 							className="fixed inset-0 cursor-default"
 							aria-label="Close"
 						/>
-						<div className="bg-white dark:bg-secondary-800 rounded-lg shadow-xl max-w-md w-full mx-4 relative z-10">
+						<div
+							ref={stopConfirmRef}
+							role="alertdialog"
+							aria-modal="true"
+							aria-labelledby="stop-run-confirm-title"
+							className="bg-white dark:bg-secondary-800 rounded-lg shadow-xl max-w-md w-full mx-4 relative z-10"
+						>
 							<div className="px-6 py-4 border-b border-secondary-200 dark:border-secondary-600">
 								<div className="flex items-center justify-between">
-									<h3 className="text-lg font-medium text-secondary-900 dark:text-white flex items-center gap-3">
+									<h3
+										id="stop-run-confirm-title"
+										className="text-lg font-medium text-secondary-900 dark:text-white flex items-center gap-3"
+									>
 										<span className="w-10 h-10 bg-danger-100 dark:bg-danger-900 rounded-full flex items-center justify-center flex-shrink-0">
 											<AlertTriangle className="h-5 w-5 text-danger-600 dark:text-danger-400" />
 										</span>

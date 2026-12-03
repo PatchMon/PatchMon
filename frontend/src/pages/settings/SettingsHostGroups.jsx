@@ -7,11 +7,12 @@ import {
 	Server,
 	Trash2,
 } from "lucide-react";
-import { useEffect, useId, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import PageHeader from "../../components/layout/PageHeader";
 import ModalPortal from "../../components/ui/ModalPortal";
 import TableShell from "../../components/ui/TableShell";
+import { useDialogFocus } from "../../components/ui/useDialogFocus";
 import { hostGroupsAPI } from "../../utils/api";
 
 const SettingsHostGroups = () => {
@@ -418,6 +419,13 @@ const CreateHostGroupModal = ({ onClose, onSubmit, isLoading }) => {
 	const nameId = useId();
 	const descriptionId = useId();
 	const colorId = useId();
+	const panelRef = useRef(null);
+	useDialogFocus(panelRef, {
+		isOpen: true,
+		onClose: () => {
+			if (!isLoading) onClose();
+		},
+	});
 	const [formData, setFormData] = useState({
 		name: "",
 		description: "",
@@ -438,8 +446,17 @@ const CreateHostGroupModal = ({ onClose, onSubmit, isLoading }) => {
 
 	const modal = (
 		<div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-[120]">
-			<div className="bg-white dark:bg-secondary-800 rounded-lg p-6 w-full max-w-md">
-				<h3 className="text-lg font-semibold text-secondary-900 dark:text-white mb-4">
+			<div
+				ref={panelRef}
+				role="dialog"
+				aria-modal="true"
+				aria-labelledby="create-host-group-title"
+				className="bg-white dark:bg-secondary-800 rounded-lg p-6 w-full max-w-md"
+			>
+				<h3
+					id="create-host-group-title"
+					className="text-lg font-semibold text-secondary-900 dark:text-white mb-4"
+				>
 					Create Host Group
 				</h3>
 
@@ -534,6 +551,13 @@ const EditHostGroupModal = ({ group, onClose, onSubmit, isLoading }) => {
 	const editNameId = useId();
 	const editDescriptionId = useId();
 	const editColorId = useId();
+	const panelRef = useRef(null);
+	useDialogFocus(panelRef, {
+		isOpen: true,
+		onClose: () => {
+			if (!isLoading) onClose();
+		},
+	});
 	const [formData, setFormData] = useState({
 		name: group.name,
 		description: group.description || "",
@@ -554,8 +578,17 @@ const EditHostGroupModal = ({ group, onClose, onSubmit, isLoading }) => {
 
 	const modal = (
 		<div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-[120]">
-			<div className="bg-white dark:bg-secondary-800 rounded-lg p-6 w-full max-w-md">
-				<h3 className="text-lg font-semibold text-secondary-900 dark:text-white mb-4">
+			<div
+				ref={panelRef}
+				role="dialog"
+				aria-modal="true"
+				aria-labelledby="edit-host-group-title"
+				className="bg-white dark:bg-secondary-800 rounded-lg p-6 w-full max-w-md"
+			>
+				<h3
+					id="edit-host-group-title"
+					className="text-lg font-semibold text-secondary-900 dark:text-white mb-4"
+				>
 					Edit Host Group
 				</h3>
 
@@ -678,16 +711,34 @@ const DeleteHostGroupModal = ({ group, onClose, onConfirm, isLoading }) => {
 	});
 
 	const hosts = hostsData || [];
+	const panelRef = useRef(null);
+	const cancelRef = useRef(null);
+	useDialogFocus(panelRef, {
+		isOpen: true,
+		onClose: () => {
+			if (!isLoading) onClose();
+		},
+		initialFocusRef: cancelRef,
+	});
 
 	const modal = (
 		<div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-[120]">
-			<div className="bg-white dark:bg-secondary-800 rounded-lg p-6 w-full max-w-md max-h-[90vh] overflow-y-auto">
+			<div
+				ref={panelRef}
+				role="dialog"
+				aria-modal="true"
+				aria-labelledby="delete-host-group-title"
+				className="bg-white dark:bg-secondary-800 rounded-lg p-6 w-full max-w-md max-h-[90vh] overflow-y-auto"
+			>
 				<div className="flex items-center gap-3 mb-4">
 					<div className="w-10 h-10 bg-danger-100 rounded-full flex items-center justify-center">
 						<AlertTriangle className="h-5 w-5 text-danger-600" />
 					</div>
 					<div>
-						<h3 className="text-lg font-semibold text-secondary-900 dark:text-white">
+						<h3
+							id="delete-host-group-title"
+							className="text-lg font-semibold text-secondary-900 dark:text-white"
+						>
 							Delete Host Group
 						</h3>
 						<p className="text-sm text-secondary-600 dark:text-white">
@@ -733,6 +784,7 @@ const DeleteHostGroupModal = ({ group, onClose, onConfirm, isLoading }) => {
 
 				<div className="flex justify-end gap-3">
 					<button
+						ref={cancelRef}
 						type="button"
 						onClick={onClose}
 						className="btn-outline"

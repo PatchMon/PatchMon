@@ -20,6 +20,7 @@ import {
 import { useEffect, useMemo, useRef, useState } from "react";
 import PageHeader, { HeaderIconButton } from "../components/layout/PageHeader";
 import ModalPortal from "../components/ui/ModalPortal";
+import { useDialogFocus } from "../components/ui/useDialogFocus";
 import {
 	getNextTier,
 	getTier,
@@ -888,16 +889,13 @@ const TierChangeModal = ({
 		},
 	});
 
-	// Close on Escape, unless we're mid-apply (don't lose the request).
-	useEffect(() => {
-		const handler = (e) => {
-			if (e.key === "Escape" && !applyMutation.isPending) {
-				onClose();
-			}
-		};
-		window.addEventListener("keydown", handler);
-		return () => window.removeEventListener("keydown", handler);
-	}, [onClose, applyMutation.isPending]);
+	const panelRef = useRef(null);
+	useDialogFocus(panelRef, {
+		isOpen: true,
+		onClose: () => {
+			if (!applyMutation.isPending) onClose();
+		},
+	});
 
 	const previewData = preview.data;
 	const previewErrMsg =
@@ -917,7 +915,10 @@ const TierChangeModal = ({
 			aria-modal="true"
 			aria-labelledby="tier-change-title"
 		>
-			<div className="card w-full max-w-2xl max-h-[90vh] overflow-y-auto p-4 sm:p-6">
+			<div
+				ref={panelRef}
+				className="card w-full max-w-2xl max-h-[90vh] overflow-y-auto p-4 sm:p-6"
+			>
 				<div className="flex items-start justify-between gap-3 mb-4">
 					<div>
 						<h2

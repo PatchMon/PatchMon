@@ -8,7 +8,7 @@ import {
 	RotateCcw,
 	X,
 } from "lucide-react";
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { useGlassSegmented } from "../../components/glass/useGlassSegmented";
 import MacLicenceNotice from "../../components/licence/MacLicenceNotice";
 import NoLicenceBadge from "../../components/licence/NoLicenceBadge";
@@ -16,6 +16,7 @@ import { MacOSPackageInstall, OptionToggle } from "../../components/macos/lazy";
 import AlphaBadge from "../../components/ui/AlphaBadge";
 import ModalPortal from "../../components/ui/ModalPortal";
 import Toggle from "../../components/ui/Toggle";
+import { useDialogFocus } from "../../components/ui/useDialogFocus";
 import { useMacLicenceGate } from "../../hooks/useMacLicenceGate";
 import { adminHostsAPI, formatDate, settingsAPI } from "../../utils/api";
 import {
@@ -28,6 +29,7 @@ import WaitingForConnection from "./WaitingForConnection";
 const CredentialsModal = ({ host, isOpen, onClose, plaintextApiKey }) => {
 	const [showApiKey, setShowApiKey] = useState(false);
 	const [activeTab, setActiveTab] = useState("quick-install");
+	const panelRef = useRef(null);
 	const { ref: tabNavRef, indicator: tabIndicator } = useGlassSegmented([
 		activeTab,
 		isOpen,
@@ -183,6 +185,11 @@ const CredentialsModal = ({ host, isOpen, onClose, plaintextApiKey }) => {
 		}
 	};
 
+	useDialogFocus(panelRef, {
+		isOpen: Boolean(isOpen && host && !showWaitingScreen),
+		onClose,
+	});
+
 	if (!isOpen || !host) return null;
 
 	// Show waiting screen if enabled
@@ -204,14 +211,24 @@ const CredentialsModal = ({ host, isOpen, onClose, plaintextApiKey }) => {
 
 	const modal = (
 		<div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-[120] p-4">
-			<div className="bg-white dark:bg-secondary-800 rounded-lg p-4 md:p-6 w-full max-w-4xl max-h-[90vh] overflow-y-auto">
+			<div
+				ref={panelRef}
+				role="dialog"
+				aria-modal="true"
+				aria-labelledby="host-setup-modal-title"
+				className="bg-white dark:bg-secondary-800 rounded-lg p-4 md:p-6 w-full max-w-4xl max-h-[90vh] overflow-y-auto"
+			>
 				<div className="flex justify-between items-center mb-4 gap-3">
-					<h3 className="text-base md:text-lg font-medium text-secondary-900 dark:text-white truncate">
+					<h3
+						id="host-setup-modal-title"
+						className="text-base md:text-lg font-medium text-secondary-900 dark:text-white truncate"
+					>
 						Host Setup - {host.friendly_name}
 					</h3>
 					<button
 						type="button"
 						onClick={onClose}
+						aria-label="Close"
 						className="text-secondary-400 hover:text-secondary-600 dark:text-white dark:hover:text-secondary-300 flex-shrink-0"
 					>
 						<X className="h-5 w-5" />

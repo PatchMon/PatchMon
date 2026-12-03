@@ -7,6 +7,23 @@ const MODAL_DIALOG =
 const FOCUSABLE =
 	'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
+const FIELD =
+	'input:not([disabled]):not([readonly]):not([type="hidden"]):not([type="checkbox"]):not([type="radio"]):not([type="button"]):not([type="submit"]):not([type="reset"]), textarea:not([disabled]):not([readonly]), select:not([disabled])';
+
+const isCloseControl = (el) =>
+	el.hasAttribute("data-dialog-close") ||
+	/^(close|dismiss)\b/i.test(el.getAttribute("aria-label") ?? "");
+
+const initialTarget = (panel) => {
+	if (!panel) return null;
+	const all = [...panel.querySelectorAll(FOCUSABLE)];
+	const laidOut = all.filter((el) => el.getClientRects().length > 0);
+	const items = laidOut.length ? laidOut : all;
+	const field = items.find((el) => el.matches(FIELD));
+	if (field) return field;
+	return items.find((el) => !isCloseControl(el)) ?? items[0] ?? null;
+};
+
 export const useDialogFocus = (
 	panelRef,
 	{ isOpen, onClose, initialFocusRef },
@@ -17,8 +34,7 @@ export const useDialogFocus = (
 	useEffect(() => {
 		if (!isOpen) return undefined;
 		const previous = document.activeElement;
-		const target =
-			initialFocusRef?.current ?? panelRef.current?.querySelector(FOCUSABLE);
+		const target = initialFocusRef?.current ?? initialTarget(panelRef.current);
 		target?.focus();
 
 		const onKeyDown = (e) => {

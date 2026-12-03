@@ -79,6 +79,7 @@ import StatPill, { statPillGridClass } from "../components/ui/StatPill";
 import TableShell from "../components/ui/TableShell";
 import Toggle from "../components/ui/Toggle";
 import Tooltip from "../components/ui/Tooltip";
+import { useDialogFocus } from "../components/ui/useDialogFocus";
 import HostVulnerabilitiesTab from "../components/vulnerabilities/HostVulnerabilitiesTab";
 import { useAuth } from "../contexts/AuthContext";
 import { useToast } from "../contexts/ToastContext";
@@ -260,6 +261,11 @@ const HostDetail = () => {
 
 	// State for auto-update confirmation dialog
 	const [autoUpdateDialog, setAutoUpdateDialog] = useState(false);
+	const autoUpdateDialogRef = useRef(null);
+	useDialogFocus(autoUpdateDialogRef, {
+		isOpen: autoUpdateDialog,
+		onClose: () => setAutoUpdateDialog(false),
+	});
 
 	// 60s tick used to recompute live uptime from host.boot_time. Returning
 	// Date.now() lets formatLiveUptime stay pure while the interval re-renders.
@@ -5178,14 +5184,23 @@ const HostDetail = () => {
 			{autoUpdateDialog && (
 				<ModalPortal>
 					<div className="fixed inset-0 bg-black/50 flex items-center justify-center z-[120]">
-						<div className="bg-white dark:bg-secondary-800 rounded-lg shadow-xl max-w-md w-full mx-4 overflow-hidden">
+						<div
+							ref={autoUpdateDialogRef}
+							role="dialog"
+							aria-modal="true"
+							aria-labelledby="host-auto-update-dialog-title"
+							className="bg-white dark:bg-secondary-800 rounded-lg shadow-xl max-w-md w-full mx-4 overflow-hidden"
+						>
 							<div className="p-6">
 								<div className="flex items-start gap-4">
 									<div className="flex-shrink-0 w-10 h-10 rounded-full bg-amber-100 dark:bg-amber-900/30 flex items-center justify-center">
 										<AlertTriangle className="h-5 w-5 text-amber-600 dark:text-amber-400" />
 									</div>
 									<div className="flex-1">
-										<h3 className="text-lg font-semibold text-secondary-900 dark:text-white">
+										<h3
+											id="host-auto-update-dialog-title"
+											className="text-lg font-semibold text-secondary-900 dark:text-white"
+										>
 											Global Auto-Updates Disabled
 										</h3>
 										<p className="mt-2 text-sm text-secondary-600 dark:text-white">

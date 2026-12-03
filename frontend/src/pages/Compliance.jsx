@@ -24,6 +24,7 @@ import PageHeader, { HeaderTabs } from "../components/layout/PageHeader";
 import ModalPortal from "../components/ui/ModalPortal";
 import TableShell from "../components/ui/TableShell";
 import Toggle from "../components/ui/Toggle";
+import { useDialogFocus } from "../components/ui/useDialogFocus";
 import { useToast } from "../contexts/ToastContext";
 import { useTabParam } from "../hooks/useTabParam";
 import {
@@ -114,6 +115,14 @@ const Compliance = () => {
 		enableRemediation: false,
 	});
 	const [bulkScanResult, setBulkScanResult] = useState(null);
+	const bulkScanPanelRef = useRef(null);
+	useDialogFocus(bulkScanPanelRef, {
+		isOpen: showBulkScanModal,
+		onClose: () => {
+			setShowBulkScanModal(false);
+			setBulkScanResult(null);
+		},
+	});
 	const [pendingScans, setPendingScans] = useState([]); // Hosts where scan was triggered but not yet in database
 	const prevActiveScanIds = useRef(new Map());
 	const cancelledHostIds = useRef(new Set());
@@ -808,13 +817,24 @@ const Compliance = () => {
 			{showBulkScanModal && (
 				<ModalPortal>
 					<div className="fixed inset-0 bg-black/50 flex items-center justify-center z-[120]">
-						<div className="bg-white dark:bg-secondary-800 rounded-lg border border-secondary-200 dark:border-secondary-700 w-full max-w-2xl max-h-[80vh] overflow-hidden">
+						<div
+							ref={bulkScanPanelRef}
+							role="dialog"
+							aria-modal="true"
+							aria-labelledby="bulk-compliance-scan-title"
+							className="bg-white dark:bg-secondary-800 rounded-lg border border-secondary-200 dark:border-secondary-700 w-full max-w-2xl max-h-[80vh] overflow-hidden"
+						>
 							{/* Modal Header */}
 							<div className="flex items-center justify-between p-4 border-b border-secondary-200 dark:border-secondary-700">
-								<h2 className="text-lg font-semibold text-secondary-900 dark:text-white">
+								<h2
+									id="bulk-compliance-scan-title"
+									className="text-lg font-semibold text-secondary-900 dark:text-white"
+								>
 									Bulk Compliance Scan
 								</h2>
 								<button
+									type="button"
+									aria-label="Close"
 									onClick={() => {
 										setShowBulkScanModal(false);
 										setBulkScanResult(null);

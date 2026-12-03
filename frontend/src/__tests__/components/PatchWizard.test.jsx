@@ -344,7 +344,7 @@ describe("PatchWizard partial-failure handling", () => {
 			const { onSuccess, onClose } = await submitWithOneFailure();
 
 			await act(async () => {
-				fireEvent.keyDown(window, { key: "Escape" });
+				fireEvent.keyDown(document.activeElement, { key: "Escape" });
 			});
 
 			expectReportedOnce(onSuccess);
@@ -1141,7 +1141,7 @@ describe("PatchWizard validation lifecycle", () => {
 		renderOpen(p);
 		await startValidation();
 		await act(async () => {
-			fireEvent.keyDown(window, { key: "Escape" });
+			fireEvent.keyDown(document.activeElement, { key: "Escape" });
 		});
 		expect(p.onClose).toHaveBeenCalledTimes(1);
 		expect(signals.every((sig) => sig.aborted)).toBe(true);

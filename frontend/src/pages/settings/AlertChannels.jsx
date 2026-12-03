@@ -21,7 +21,7 @@ import {
 	Trash2,
 	X,
 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { SiDiscord, SiNtfy } from "react-icons/si";
 import { Link } from "react-router-dom";
 import PageHeader, {
@@ -30,9 +30,11 @@ import PageHeader, {
 import ModalPortal from "../../components/ui/ModalPortal";
 import TableShell from "../../components/ui/TableShell";
 import Toggle from "../../components/ui/Toggle";
+import { useDialogFocus } from "../../components/ui/useDialogFocus";
 import { useAuth } from "../../contexts/AuthContext";
 import { useConfirm } from "../../contexts/ConfirmContext";
 import { useToast } from "../../contexts/ToastContext";
+import { EVENT_TYPE_OPTIONS } from "../../utils/alertLabels";
 import {
 	failureRouteBody,
 	INTERNAL_ALERTS_ID,
@@ -55,57 +57,7 @@ import {
 
 const EVENT_TYPES = [
 	{ value: "*", label: "All events" },
-	{ value: "host_down", label: "Host Agent Down" },
-	{ value: "host_recovered", label: "Host Agent Recovered" },
-	{ value: "host_enrolled", label: "Host enrolled" },
-	{ value: "host_reenrolled", label: "Host re-enrolled" },
-	{ value: "host_deleted", label: "Host deleted" },
-	{ value: "server_update", label: "Server update" },
-	{ value: "agent_update", label: "Agent update" },
-	{ value: "patch_run_started", label: "Patch run started" },
-	{ value: "patch_run_completed", label: "Patch run completed" },
-	{ value: "patch_run_failed", label: "Patch run failed" },
-	{ value: "patch_run_approved", label: "Patch run approved" },
-	{ value: "patch_run_cancelled", label: "Patch run cancelled" },
-	{ value: "patch_reboot_required", label: "Reboot required" },
-	{ value: "host_reboot_completed", label: "Reboot completed" },
-	{ value: "host_reboot_failed", label: "Reboot failed" },
-	{ value: "rollout_halted", label: "Policy rollout halted" },
-	{ value: "compliance_scan_completed", label: "Compliance scan completed" },
-	{ value: "compliance_scan_failed", label: "Compliance scan failed" },
-	{ value: "container_stopped", label: "Container stopped" },
-	{ value: "container_started", label: "Container started" },
-	{
-		value: "container_image_update_available",
-		label: "Container image update available",
-	},
-	{ value: "ssh_session_started", label: "SSH session started" },
-	{
-		value: "host_security_updates_exceeded",
-		label: "Security updates threshold exceeded",
-	},
-	{
-		value: "host_pending_updates_exceeded",
-		label: "Pending updates threshold exceeded",
-	},
-	{ value: "user_login", label: "User login" },
-	{ value: "user_login_failed", label: "Failed login attempt" },
-	{ value: "account_locked", label: "Account locked" },
-	{
-		value: "sso_fallback_login",
-		label: "Password login during SSO outage",
-	},
-	{
-		value: "sso_fallback_refused",
-		label: "Password login refused during SSO outage",
-	},
-	{
-		value: "oidc_role_sync_refused",
-		label: "SSO role change refused",
-	},
-	{ value: "user_created", label: "User created" },
-	{ value: "user_role_changed", label: "User role changed" },
-	{ value: "user_tfa_disabled", label: "2FA disabled" },
+	...EVENT_TYPE_OPTIONS,
 ];
 
 const SEVERITIES = [
@@ -355,6 +307,9 @@ const DestinationModal = ({
 	);
 	const [isTestingSMTP, setIsTestingSMTP] = useState(false);
 	const toast = useToast();
+
+	const panelRef = useRef(null);
+	useDialogFocus(panelRef, { isOpen, onClose });
 
 	if (!isOpen) return null;
 
@@ -703,11 +658,18 @@ const DestinationModal = ({
 			onClick={onClose}
 		>
 			<div
+				ref={panelRef}
+				role="dialog"
+				aria-modal="true"
+				aria-labelledby="alert-destination-modal-title"
 				className="bg-white dark:bg-secondary-800 rounded-lg shadow-xl max-w-lg w-full mx-4 relative z-10"
 				onClick={(e) => e.stopPropagation()}
 			>
 				<div className="px-6 py-4 border-b border-secondary-200 dark:border-secondary-600 flex items-center justify-between">
-					<h3 className="text-lg font-semibold text-secondary-900 dark:text-white">
+					<h3
+						id="alert-destination-modal-title"
+						className="text-lg font-semibold text-secondary-900 dark:text-white"
+					>
 						{editingDest
 							? "Edit destination"
 							: step === 1
@@ -717,6 +679,7 @@ const DestinationModal = ({
 					<button
 						type="button"
 						onClick={onClose}
+						aria-label="Close"
 						className="text-secondary-400 hover:text-secondary-600 dark:hover:text-white"
 					>
 						<X className="h-5 w-5" />
@@ -882,6 +845,9 @@ const RouteModal = ({
 	});
 	const toast = useToast();
 
+	const panelRef = useRef(null);
+	useDialogFocus(panelRef, { isOpen, onClose });
+
 	if (!isOpen) return null;
 
 	const handleSave = () => {
@@ -944,16 +910,24 @@ const RouteModal = ({
 			onClick={onClose}
 		>
 			<div
+				ref={panelRef}
+				role="dialog"
+				aria-modal="true"
+				aria-labelledby="alert-route-modal-title"
 				className="bg-white dark:bg-secondary-800 rounded-lg shadow-xl max-w-lg w-full mx-4 relative z-10 max-h-[90vh] overflow-y-auto"
 				onClick={(e) => e.stopPropagation()}
 			>
 				<div className="px-6 py-4 border-b border-secondary-200 dark:border-secondary-600 flex items-center justify-between sticky top-0 bg-white dark:bg-secondary-800 z-10">
-					<h3 className="text-lg font-semibold text-secondary-900 dark:text-white">
+					<h3
+						id="alert-route-modal-title"
+						className="text-lg font-semibold text-secondary-900 dark:text-white"
+					>
 						{editingRoute ? "Edit route" : "Add route"}
 					</h3>
 					<button
 						type="button"
 						onClick={onClose}
+						aria-label="Close"
 						className="text-secondary-400 hover:text-secondary-600 dark:hover:text-white"
 					>
 						<X className="h-5 w-5" />
@@ -1172,6 +1146,9 @@ const ReportModal = ({
 	});
 	const toast = useToast();
 
+	const panelRef = useRef(null);
+	useDialogFocus(panelRef, { isOpen, onClose });
+
 	if (!isOpen) return null;
 
 	const upd = (key, value) => setForm((p) => ({ ...p, [key]: value }));
@@ -1224,16 +1201,24 @@ const ReportModal = ({
 			onClick={onClose}
 		>
 			<div
+				ref={panelRef}
+				role="dialog"
+				aria-modal="true"
+				aria-labelledby="alert-report-modal-title"
 				className="bg-white dark:bg-secondary-800 rounded-lg shadow-xl max-w-lg w-full mx-4 relative z-10 max-h-[90vh] overflow-y-auto"
 				onClick={(e) => e.stopPropagation()}
 			>
 				<div className="px-6 py-4 border-b border-secondary-200 dark:border-secondary-600 flex items-center justify-between sticky top-0 bg-white dark:bg-secondary-800 z-10">
-					<h3 className="text-lg font-semibold text-secondary-900 dark:text-white">
+					<h3
+						id="alert-report-modal-title"
+						className="text-lg font-semibold text-secondary-900 dark:text-white"
+					>
 						{editingReport ? "Edit report" : "New scheduled report"}
 					</h3>
 					<button
 						type="button"
 						onClick={onClose}
+						aria-label="Close"
 						className="text-secondary-400 hover:text-secondary-600 dark:hover:text-white"
 					>
 						<X className="h-5 w-5" />

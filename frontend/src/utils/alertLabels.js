@@ -1,22 +1,64 @@
-/**
- * Display label overrides for alert types. The internal alert_type IDs (the
- * keys here) MUST stay unchanged across the codebase — they are used by the
- * DB, the API, and external integrations. This map renames the user-visible
- * label only.
- */
-export const ALERT_LABEL_OVERRIDES = {
-	host_down: "Host Agent Down",
-	host_recovered: "Host Agent Recovered",
-	host_reenrolled: "Host re-enrolled",
-	// Add future overrides here.
-};
+import { humaniseIdentifier } from "./humanise";
 
-/**
- * Resolve a human-readable label for an alert type. Falls back to a Title Case
- * conversion of the snake_case identifier when no override exists.
- */
+export const EVENT_TYPE_OPTIONS = [
+	{ value: "host_down", label: "Host Agent Down" },
+	{ value: "host_recovered", label: "Host Agent Recovered" },
+	{ value: "host_enrolled", label: "Host enrolled" },
+	{ value: "host_reenrolled", label: "Host re-enrolled" },
+	{ value: "host_deleted", label: "Host deleted" },
+	{ value: "server_update", label: "Server update" },
+	{ value: "agent_update", label: "Agent update" },
+	{ value: "patch_run_started", label: "Patch run started" },
+	{ value: "patch_run_completed", label: "Patch run completed" },
+	{ value: "patch_run_failed", label: "Patch run failed" },
+	{ value: "patch_run_approved", label: "Patch run approved" },
+	{ value: "patch_run_cancelled", label: "Patch run cancelled" },
+	{ value: "patch_reboot_required", label: "Reboot required" },
+	{ value: "host_reboot_completed", label: "Reboot completed" },
+	{ value: "host_reboot_failed", label: "Reboot failed" },
+	{ value: "rollout_halted", label: "Policy rollout halted" },
+	{ value: "compliance_scan_completed", label: "Compliance scan completed" },
+	{ value: "compliance_scan_failed", label: "Compliance scan failed" },
+	{ value: "container_stopped", label: "Container stopped" },
+	{ value: "container_started", label: "Container started" },
+	{
+		value: "container_image_update_available",
+		label: "Container image update available",
+	},
+	{ value: "ssh_session_started", label: "SSH session started" },
+	{
+		value: "host_security_updates_exceeded",
+		label: "Security updates threshold exceeded",
+	},
+	{
+		value: "host_pending_updates_exceeded",
+		label: "Pending updates threshold exceeded",
+	},
+	{ value: "user_login", label: "User login" },
+	{ value: "user_login_failed", label: "Failed login attempt" },
+	{ value: "account_locked", label: "Account locked" },
+	{
+		value: "sso_fallback_login",
+		label: "Password login during SSO outage",
+	},
+	{
+		value: "sso_fallback_refused",
+		label: "Password login refused during SSO outage",
+	},
+	{
+		value: "oidc_role_sync_refused",
+		label: "SSO role change refused",
+	},
+	{ value: "user_created", label: "User created" },
+	{ value: "user_role_changed", label: "User role changed" },
+	{ value: "user_tfa_disabled", label: "2FA disabled" },
+];
+
+const EVENT_TYPE_LABELS = Object.fromEntries(
+	EVENT_TYPE_OPTIONS.map(({ value, label }) => [value, label]),
+);
+
 export const formatAlertType = (type) => {
 	if (!type) return "";
-	if (ALERT_LABEL_OVERRIDES[type]) return ALERT_LABEL_OVERRIDES[type];
-	return type.replace(/_/g, " ").replace(/\b\w/g, (l) => l.toUpperCase());
+	return EVENT_TYPE_LABELS[type] ?? humaniseIdentifier(type);
 };
