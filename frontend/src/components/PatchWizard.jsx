@@ -49,6 +49,7 @@ import {
 	pollDryRunUntilDone,
 	STILL_RUNNING_MESSAGE,
 } from "../utils/patchingApi";
+import { singleHostReviewApplies } from "../utils/patchReview";
 import { extraDependencies } from "../utils/patchRun";
 import { REBOOT_POLICY_OPTIONS } from "../utils/rebootApi";
 import {
@@ -66,6 +67,7 @@ import {
 	windowsPatchInfo,
 } from "../utils/windowsPatching";
 import OfflineHostsNotice from "./patching/OfflineHostsNotice";
+import SingleHostPatchReview from "./patching/SingleHostPatchReview";
 import ModalPortal from "./ui/ModalPortal";
 import TableShell from "./ui/TableShell";
 import { useDialogFocus } from "./ui/useDialogFocus";
@@ -195,7 +197,7 @@ async function runWithConcurrency(items, limit, worker) {
  *   presetHosts[].os_type  optional; enables the Windows behaviour.
  *   notice             string - optional informational banner shown on every step.
  */
-export default function PatchWizard({
+function PatchWizardSteps({
 	isOpen,
 	onClose,
 	onSuccess,
@@ -3211,4 +3213,14 @@ export default function PatchWizard({
 	);
 
 	return <ModalPortal>{modal}</ModalPortal>;
+}
+
+export default function PatchWizard({ stepped = false, ...props }) {
+	const [useSteps, setUseSteps] = useState(stepped);
+	if (props.isOpen && !useSteps && singleHostReviewApplies(props)) {
+		return (
+			<SingleHostPatchReview {...props} onUseWizard={() => setUseSteps(true)} />
+		);
+	}
+	return <PatchWizardSteps {...props} />;
 }
