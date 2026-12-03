@@ -585,6 +585,9 @@ func (h *PoliciesHandler) Create(w http.ResponseWriter, r *http.Request) {
 		writeValidation(w, errs)
 		return
 	}
+	if h.refuseIncompleteWindow(w, r, in.Settings, false, nil) {
+		return
+	}
 	if h.settingsRefusal(w, r, nil, in.Settings) {
 		return
 	}
@@ -630,6 +633,9 @@ func (h *PoliciesHandler) Update(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		slog.Error("policies: stored settings do not parse", "policy_id", id, "error", err)
 		Error(w, http.StatusInternalServerError, "Policy change failed")
+		return
+	}
+	if h.refuseIncompleteWindow(w, r, in.Settings, cur.IsDefault, &stored) {
 		return
 	}
 	if h.settingsRefusal(w, r, &stored, in.Settings) {
@@ -873,6 +879,12 @@ func (h *PoliciesHandler) PutOverride(w http.ResponseWriter, r *http.Request) {
 			}
 			writeValidation(w, errs)
 			return
+		}
+		if touchesWindow(&s) {
+			if errs := policy.CheckWindow(append([]*policy.Settings{&s}, inherited...)...); len(errs) > 0 {
+				writeWindowIncomplete(w, errs, "on this host or on its policy")
+				return
+			}
 		}
 	}
 	if a := s.Approval; a != nil && a.ApproverMustDiffer != nil && !*a.ApproverMustDiffer && h.resolver != nil {

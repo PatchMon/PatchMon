@@ -172,6 +172,25 @@ func TestRecurringFiresOncePerWindow(t *testing.T) {
 	}
 }
 
+func TestAnIncompleteRecurringWindowNeverFires(t *testing.T) {
+	f := newFixture(t)
+	f.host("h1", "")
+	f.host("h2", "")
+	f.host("h3", "")
+	f.policy("no-recurrence", `{"version":1,"schedule":{"scope":"security","trigger":"recurring"}}`, "h1")
+	f.policy("weekly-no-days", `{"version":1,"schedule":{"trigger":"recurring","recurrence":"weekly","window_start":"02:00"}}`, "h2")
+	f.policy("monthly-no-day", `{"version":1,"schedule":{"trigger":"recurring","recurrence":"monthly","window_start":"02:00"}}`, "h3")
+	for _, h := range []string{"h1", "h2", "h3"} {
+		f.updates(h, 1, true)
+	}
+	start := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
+	for at := start; at.Before(start.AddDate(0, 0, 35)); at = at.Add(30 * time.Minute) {
+		if res := f.sweep(at, "", ""); res.Created != 0 || res.Fired != 0 {
+			t.Fatalf("sweep at %v fired an incomplete window: %+v %+v", at, res, f.take())
+		}
+	}
+}
+
 func TestWindowBatchesHostsWithTheirLimitAndStagger(t *testing.T) {
 	f := newFixture(t)
 	var hosts []string

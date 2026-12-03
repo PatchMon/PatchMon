@@ -144,6 +144,52 @@ func CheckSchedule(layers ...*Settings) []FieldError {
 	return errs
 }
 
+// CheckWindow refuses a recurring trigger, as the layers combine, whose window can never open: no
+// recurrence, a weekly one with no days, a monthly one with no day, or no start time.
+func CheckWindow(layers ...*Settings) []FieldError {
+	var trigger, rec, start *string
+	var weekdays *[]int32
+	var monthday *int32
+	for _, l := range layers {
+		if l == nil || l.Schedule == nil {
+			continue
+		}
+		sc := l.Schedule
+		if trigger == nil {
+			trigger = sc.Trigger
+		}
+		if rec == nil {
+			rec = sc.Recurrence
+		}
+		if start == nil {
+			start = sc.WindowStart
+		}
+		if weekdays == nil {
+			weekdays = sc.Weekdays
+		}
+		if monthday == nil {
+			monthday = sc.Monthday
+		}
+	}
+	if trigger == nil || *trigger != "recurring" {
+		return nil
+	}
+	var errs []FieldError
+	bad := func(field, msg string) { errs = append(errs, FieldError{Field: field, Message: msg}) }
+	switch {
+	case rec == nil:
+		bad("schedule.recurrence", "is required for a recurring window: choose how often it repeats")
+	case *rec == "weekly" && (weekdays == nil || len(*weekdays) == 0):
+		bad("schedule.weekdays", "needs at least one day for a weekly window")
+	case *rec == "monthly" && monthday == nil:
+		bad("schedule.monthday", "is required for a monthly window: choose the day of the month")
+	}
+	if start == nil {
+		bad("schedule.window_start", "is required for a recurring window: choose the time it opens")
+	}
+	return errs
+}
+
 // ScheduleDoc is the schedule section of a settings document.
 type ScheduleDoc struct {
 	Trigger        *string  `json:"trigger,omitempty"`

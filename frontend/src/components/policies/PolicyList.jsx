@@ -14,6 +14,7 @@ import {
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import {
+	AlertTriangle,
 	ArrowDown,
 	ArrowUp,
 	ChevronRight,
@@ -21,7 +22,7 @@ import {
 	Lock,
 } from "lucide-react";
 import { Link } from "react-router-dom";
-import { scheduleSummary } from "../../utils/policySettings";
+import { scheduleSummary, windowProblems } from "../../utils/policySettings";
 import InfoTooltip from "../ui/InfoTooltip";
 import TableShell from "../ui/TableShell";
 
@@ -30,6 +31,42 @@ const assignmentText = (p) => {
 	const n = p.assignment_count ?? 0;
 	if (n === 0) return "Not assigned";
 	return `${n} ${n === 1 ? "assignment" : "assignments"}`;
+};
+
+const windowBadge = (policy, inherited) => {
+	const keys = Object.keys(
+		windowProblems(
+			policy.settings?.schedule,
+			policy.is_default ? undefined : inherited,
+		),
+	);
+	if (keys.length === 0) return null;
+	if (keys.length === 1 && keys[0] === "schedule.window_start")
+		return {
+			text: "No start time, opens at midnight",
+			title:
+				"The recurring window has no start time, so it opens at 00:00. Open the policy to set one.",
+		};
+	return {
+		text: "Window incomplete, never runs",
+		title:
+			"The recurring window has no repeat or no day set, so it never opens. Open the policy to finish it.",
+	};
+};
+
+const ScheduleCell = ({ policy, inherited }) => {
+	const badge = windowBadge(policy, inherited);
+	return (
+		<span className="inline-flex flex-wrap items-center gap-1.5">
+			{scheduleSummary(policy.settings)}
+			{badge && (
+				<span className="badge-warning gap-1 w-fit" title={badge.title}>
+					<AlertTriangle className="h-3 w-3" aria-hidden="true" />
+					{badge.text}
+				</span>
+			)}
+		</span>
+	);
 };
 
 const MoveButtons = ({ policy, index, count, onMove, busy }) => (
@@ -70,7 +107,15 @@ const NameCell = ({ policy }) => (
 	</div>
 );
 
-const SortableRow = ({ policy, index, count, onMove, canWrite, busy }) => {
+const SortableRow = ({
+	policy,
+	index,
+	count,
+	onMove,
+	canWrite,
+	busy,
+	inherited,
+}) => {
 	const {
 		attributes,
 		listeners,
@@ -125,7 +170,7 @@ const SortableRow = ({ policy, index, count, onMove, canWrite, busy }) => {
 				{policy.priority}
 			</td>
 			<td className="px-3 sm:px-4 py-2 text-sm text-secondary-700 dark:text-secondary-200 xl:whitespace-nowrap">
-				{scheduleSummary(policy.settings)}
+				<ScheduleCell policy={policy} inherited={inherited} />
 			</td>
 			<td className="px-3 sm:px-4 py-2 text-sm text-secondary-700 dark:text-secondary-200 xl:whitespace-nowrap">
 				{assignmentText(policy)}
@@ -158,7 +203,7 @@ const DefaultRow = ({ policy }) => (
 			Fallback
 		</td>
 		<td className="px-3 sm:px-4 py-2 text-sm text-secondary-700 dark:text-secondary-200 xl:whitespace-nowrap">
-			{scheduleSummary(policy.settings)}
+			<ScheduleCell policy={policy} />
 		</td>
 		<td className="px-3 sm:px-4 py-2 text-sm text-secondary-700 dark:text-secondary-200 xl:whitespace-nowrap">
 			{assignmentText(policy)}
@@ -178,6 +223,7 @@ const DefaultRow = ({ policy }) => (
 const PolicyList = ({ policies, canWrite, onReorder, busy }) => {
 	const ordered = policies.filter((p) => !p.is_default);
 	const defaults = policies.filter((p) => p.is_default);
+	const inherited = defaults[0]?.settings?.schedule;
 	const sensors = useSensors(
 		useSensor(PointerSensor, { activationConstraint: { distance: 4 } }),
 		useSensor(KeyboardSensor, {
@@ -263,6 +309,7 @@ const PolicyList = ({ policies, canWrite, onReorder, busy }) => {
 										onMove={onMove}
 										canWrite={canWrite}
 										busy={busy}
+										inherited={inherited}
 									/>
 								))}
 								{defaults.map((p) => (
@@ -293,7 +340,7 @@ const PolicyList = ({ policies, canWrite, onReorder, busy }) => {
 									)}
 								</div>
 								<p className="text-sm text-secondary-500 dark:text-secondary-300">
-									{scheduleSummary(p.settings)}
+									<ScheduleCell policy={p} inherited={inherited} />
 								</p>
 								<p className="text-sm text-secondary-500 dark:text-secondary-300">
 									{assignmentText(p)}

@@ -160,7 +160,7 @@ func (f *policiesFixture) auditCount(event string) int {
 
 func TestPoliciesCRUDAndPriority(t *testing.T) {
 	f := newPoliciesFixture(t)
-	a := f.create(`{"name":"  Web  ","description":"web servers","settings":{"version":1,"schedule":{"trigger":"recurring"}}}`)
+	a := f.create(`{"name":"  Web  ","description":"web servers","settings":{"version":1,"schedule":{"trigger":"recurring","recurrence":"daily","window_start":"02:00"}}}`)
 	b := f.create(`{"name":"DB"}`)
 	c := f.create(`{"name":"Early","priority":5}`)
 	d := f.create(`{"name":"Late"}`)
@@ -677,8 +677,8 @@ func TestPolicySettingsNeedTheFeaturePermissions(t *testing.T) {
 		{"rename keeps the stored reboot", "pol_noreboot", f.h.Update, http.MethodPut, `{"name":"P2","settings":{"version":1,"reboot":{"reboot_policy":"always"},"integrations":{"docker_enabled":true}}}`, []string{"policyId", p.ID}, 200, ""},
 		{"change the reboot", "pol_noreboot", f.h.Update, http.MethodPut, `{"name":"P2","settings":{"version":1,"reboot":{"reboot_policy":"if_required"},"integrations":{"docker_enabled":true}}}`, []string{"policyId", p.ID}, 403, "reboot_permission_required"},
 		{"create with integrations", "pol_nohosts", f.h.Create, http.MethodPost, `{"name":"I","settings":{"version":1,"integrations":{"vuln_scanning_enabled":true}}}`, nil, 403, "integrations_permission_required"},
-		{"automatic trigger needs patching", "pol_nohosts", f.h.Update, http.MethodPut, `{"name":"P2","settings":{"version":1,"schedule":{"trigger":"recurring"},"reboot":{"reboot_policy":"always"},"integrations":{"docker_enabled":true}}}`, []string{"policyId", p.ID}, 403, "patching_permission_required"},
-		{"schedule edit keeps integrations", "pol_patcher", f.h.Update, http.MethodPut, `{"name":"P2","settings":{"version":1,"schedule":{"trigger":"recurring"},"reboot":{"reboot_policy":"always"},"integrations":{"docker_enabled":true}}}`, []string{"policyId", p.ID}, 200, ""},
+		{"automatic trigger needs patching", "pol_nohosts", f.h.Update, http.MethodPut, `{"name":"P2","settings":{"version":1,"schedule":{"trigger":"recurring","recurrence":"daily","window_start":"02:00"},"reboot":{"reboot_policy":"always"},"integrations":{"docker_enabled":true}}}`, []string{"policyId", p.ID}, 403, "patching_permission_required"},
+		{"schedule edit keeps integrations", "pol_patcher", f.h.Update, http.MethodPut, `{"name":"P2","settings":{"version":1,"schedule":{"trigger":"recurring","recurrence":"daily","window_start":"02:00"},"reboot":{"reboot_policy":"always"},"integrations":{"docker_enabled":true}}}`, []string{"policyId", p.ID}, 200, ""},
 		{"change integrations", "pol_nohosts", f.h.Update, http.MethodPut, `{"name":"P2","settings":{"version":1,"reboot":{"reboot_policy":"always"}}}`, []string{"policyId", p.ID}, 403, "integrations_permission_required"},
 		{"override with integrations", "pol_nohosts", f.h.PutOverride, http.MethodPut, `{"settings":{"version":1,"integrations":{"docker_enabled":false}}}`, []string{"hostId", "h1"}, 403, "integrations_permission_required"},
 		{"override with a reboot", "pol_noreboot", f.h.PutOverride, http.MethodPut, `{"settings":{"version":1,"reboot":{"reboot_policy":"always"}}}`, []string{"hostId", "h1"}, 403, "reboot_permission_required"},
