@@ -2168,7 +2168,7 @@ The wizard has a fixed six-step sequence, but it auto-skips steps that have no d
 | 1 | **Hosts** | You entered from Packages (fleet rollout) and need to pick which hosts to patch. Hidden when the host is pre-locked. |
 | 2 | **Packages** | You entered with a multi-package list and want to trim it. Hidden for `patch_all` or single-package runs. |
 | 3 | **Validate** | `patch_package`, plus `patch_all` on Windows hosts. Hidden for `patch_all` on Linux and FreeBSD (cannot dry-run) and for Approve flows (validation already exists). |
-| 4 | **Timing** | Always shown. Review effective policy and optionally override to "run immediately". Also where you choose **Reboot after patching** and, with more than one host, how many hosts patch at once and the gap between them. |
+| 4 | **Timing** | Always shown. Shows each host's policy and when the run starts, and lets you override it to "run immediately". Also where you choose **Reboot after patching** and, with more than one host, how many hosts patch at once and the gap between them. |
 | 5 | **Approval** | `patch_package` only. Choose "Approve & Patch now" or "Submit for approval". Hidden in Approve mode. |
 | 6 | **Submit** | Always shown. Final per-host summary and the fire button. |
 
@@ -2182,7 +2182,7 @@ This is the simplest case: update every out-of-date package on one host.
 
 1. Open **Hosts** → *select your host* → **Patching** tab.
 2. Click **Patch all updates** (or **Patch all** in the header). The wizard opens at the **Timing** step (Hosts, Packages, Validate and Approval are all skipped for `patch_all`).
-3. Review the effective patch policy shown on the Timing step. If the host has a delayed or fixed-time policy attached, the wizard tells you when the run will actually start (for example "Runs at 03:00 Europe/London").
+3. Review the Timing step. For each host it names the host policy that applies (for example **Use host policy (Weekly window)**) and shows **Scheduled at**, when the run will actually start. A run you start here does not wait for the host policy's own schedule: if the policy patches on its own (a recurring window or on-available trigger), the step says so, for example "Weekly window also patches on its own (Weekly on Sun at 02:00). A run you start here does not wait for that schedule; it starts at the time shown." If a patch policy from before Host Policies is still assigned to the host, its delay or fixed time sets the start time and the step says "Start time set by patch policy <name>". The **Host Policies** link opens that host policy in a new tab, so you can change the host's policy there without losing the wizard.
 4. If you need to bypass the delay, tick **Run immediately**. This sets `schedule_override=immediate` on the trigger call and fires the run as soon as the worker dequeues it.
 5. Click **Next** to advance to **Submit**.
 6. On **Submit**, read the per-host summary (host name, patch type, effective run time) and click **Queue & patch**.
@@ -2600,7 +2600,7 @@ If a host is in multiple groups with conflicting policies, the oldest policy ass
 
 #### Checking the effective policy
 
-Before triggering a run, the Patch Wizard's Timing step calls `GET /patching/preview-run?host_id=<id>` for each selected host. The response contains the `run_at_iso` time (what `ComputeRunAt` returns *right now*, computed in the org timezone for fixed-time policies) and the resolved policy's name, ID, and delay type. That's how the wizard tells you "Runs at 03:00 (Europe/London) via Nightly-Window" before you click fire.
+Before triggering a run, the Patch Wizard's Timing step calls `GET /patching/preview-run?host_id=<id>` for each selected host. The response contains the `run_at_iso` time (what `ComputeRunAt` returns *right now*, computed in the org timezone for fixed-time policies) and the resolved patch policy's name, ID, and delay type. The step also reads `GET /hosts/<id>/effective-policy` for each host to name the host policy that applies (`winning_policy`) and its schedule.
 
 #### The policy snapshot
 
