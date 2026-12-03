@@ -17,11 +17,13 @@ import (
 	"time"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/agents"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/alerts"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/authfail"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/license"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/notifications"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/policy"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/queue"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
@@ -44,6 +46,15 @@ type InstallHandler struct {
 	schedQueue PolicySchedulerQueue
 	vulnFlips  *VulnScanFlips
 	onCheckin  func(ctx context.Context, hostID, apiID string)
+	notify     *notifications.Emitter
+	db         database.DBProvider
+}
+
+// WithNotifier lets a refused report raise a host_report_rejected event.
+func (h *InstallHandler) WithNotifier(emit *notifications.Emitter, db database.DBProvider) *InstallHandler {
+	h.notify = emit
+	h.db = db
+	return h
 }
 
 // WithCheckinHook runs after each authenticated ping, the agent's regular check-in; it must not block.
@@ -861,6 +872,11 @@ func (h *InstallHandler) ServeUpdateInterval(w http.ResponseWriter, r *http.Requ
 //
 // Recording the row is best-effort — the response is what matters.
 func (h *InstallHandler) rejectUpdate(w http.ResponseWriter, r *http.Request, hostID, reportType string, sectionsSent []string, status int, reason string, start time.Time) {
+	h.recordRejectedActivity(r, hostID, reportType, sectionsSent, reason, start)
+	JSON(w, status, map[string]string{"error": reason})
+}
+
+func (h *InstallHandler) recordRejectedActivity(r *http.Request, hostID, reportType string, sectionsSent []string, reason string, start time.Time) {
 	if h.reports != nil {
 		procSec := time.Since(start).Seconds()
 		var payloadKb *float64
@@ -881,7 +897,53 @@ func (h *InstallHandler) rejectUpdate(w http.ResponseWriter, r *http.Request, ho
 			slog.Warn("agent check-in: failed to record rejected-request activity row", "host_id", hostID, "error", err)
 		}
 	}
-	JSON(w, status, map[string]string{"error": reason})
+}
+
+const maxReportPackages = 10000
+
+// rejectOversizedReport answers 413 with a machine-readable code and flags the
+// host, so a host whose inventory cannot land does not look current.
+func (h *InstallHandler) rejectOversizedReport(w http.ResponseWriter, r *http.Request, host *models.Host, reportType string, sectionsSent []string, code, message string, start time.Time, extra map[string]any) {
+	ctx := context.WithoutCancel(r.Context())
+	entered, err := h.hosts.MarkReportRejected(ctx, host.ID, code, message, time.Now())
+	if err != nil {
+		slog.Warn("update: failed to flag the host's rejected report", "host_id", host.ID, "error", err)
+	} else if entered {
+		h.emitReportRejected(ctx, r, host, code, message)
+	}
+	h.recordRejectedActivity(r.WithContext(ctx), host.ID, reportType, sectionsSent, message, start)
+	body := map[string]any{"error": message, "code": code}
+	for k, v := range extra {
+		body[k] = v
+	}
+	JSON(w, http.StatusRequestEntityTooLarge, body)
+}
+
+func (h *InstallHandler) emitReportRejected(ctx context.Context, r *http.Request, host *models.Host, code, message string) {
+	if h.notify == nil || h.db == nil {
+		return
+	}
+	d := h.db.DB(ctx)
+	if d == nil {
+		return
+	}
+	name := host.FriendlyName
+	if name == "" && host.Hostname != nil {
+		name = *host.Hostname
+	}
+	h.notify.EmitEvent(ctx, d, hostctx.TenantHostKey(r.Context()), notifications.Event{
+		Type:          "host_report_rejected",
+		Severity:      alerts.ResolveSeverity(ctx, d, "host_report_rejected", "warning"),
+		Title:         fmt.Sprintf("Host Report Rejected - %s", name),
+		Message:       fmt.Sprintf("The server refused the package report from host \"%s\", so its package data is out of date. %s", name, message),
+		ReferenceType: "host",
+		ReferenceID:   host.ID,
+		Metadata: map[string]interface{}{
+			"host_id":   host.ID,
+			"host_name": name,
+			"reason":    code,
+		},
+	})
 }
 
 // ServeUpdate handles POST /api/v1/hosts/update.
@@ -917,9 +979,9 @@ func (h *InstallHandler) ServeUpdate(w http.ResponseWriter, r *http.Request) {
 		var tooLarge *http.MaxBytesError
 		if errors.As(err, &tooLarge) {
 			slog.Warn("update: body exceeded AGENT_UPDATE_BODY_LIMIT", "host_id", host.ID, "limit_bytes", tooLarge.Limit)
-			h.rejectUpdate(w, r, host.ID, "full", nil, http.StatusRequestEntityTooLarge,
+			h.rejectOversizedReport(w, r, host, "full", nil, store.ReportRejectedBodyTooLarge,
 				fmt.Sprintf("Report exceeds the %s AGENT_UPDATE_BODY_LIMIT. Raise it in Settings then Environment, and raise the body size limit on any reverse proxy in front of PatchMon.", formatBytesEnv(tooLarge.Limit)),
-				updateStart)
+				updateStart, map[string]any{"limit_bytes": tooLarge.Limit})
 			return
 		}
 		h.rejectUpdate(w, r, host.ID, "full", nil, http.StatusBadRequest, "Invalid request body", updateStart)
@@ -1010,8 +1072,10 @@ func (h *InstallHandler) ServeUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if len(payload.Packages) > 10000 {
-		reject(http.StatusBadRequest, "Packages array exceeds maximum size")
+	if len(payload.Packages) > maxReportPackages {
+		h.rejectOversizedReport(w, r, host, reportType, payload.Sections, store.ReportRejectedTooManyPackages,
+			fmt.Sprintf("Report lists %d packages, more than the %d one report can hold.", len(payload.Packages), maxReportPackages),
+			updateStart, map[string]any{"max_packages": maxReportPackages})
 		return
 	}
 

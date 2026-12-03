@@ -4,6 +4,7 @@ import {
 	CheckSquare,
 	Container,
 	ExternalLink,
+	FileWarning,
 	RotateCcw,
 	Shield,
 	Square,
@@ -16,7 +17,12 @@ import {
 	hasHostIdMismatch,
 	hasIdentityConflict,
 } from "../../utils/hostIdentity";
-import { deriveReportingState } from "../../utils/hostStatus";
+import {
+	deriveReportingState,
+	hasRejectedReport,
+	REPORT_REJECTED_LABEL,
+	rejectedReportTooltip,
+} from "../../utils/hostStatus";
 import { getOSDisplayName, OSIcon } from "../../utils/osIcons.jsx";
 import { rebootAvailability, withRebootHint } from "../../utils/rebootApi";
 import HostStatusPills from "../HostStatusPills";
@@ -436,7 +442,7 @@ const renderHostCell = (column, host, p) => {
 				label = "Stale";
 				tooltipText = `Agent has not reported and the WebSocket is disconnected. Last update: ${lastUpdateRel}.`;
 			}
-			return (
+			const reportingBadge = (
 				<Tooltip content={tooltipText}>
 					<button
 						type="button"
@@ -446,6 +452,22 @@ const renderHostCell = (column, host, p) => {
 						{label}
 					</button>
 				</Tooltip>
+			);
+			if (!hasRejectedReport(host)) return reportingBadge;
+			return (
+				<div className="flex flex-wrap items-center gap-1">
+					{reportingBadge}
+					<Tooltip content={rejectedReportTooltip(host, formatRelativeTime)}>
+						<button
+							type="button"
+							className="badge-danger gap-1 cursor-help focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-1"
+							onClick={(e) => e.preventDefault()}
+						>
+							<FileWarning className="h-3 w-3" aria-hidden="true" />
+							{REPORT_REJECTED_LABEL}
+						</button>
+					</Tooltip>
+				</div>
 			);
 		}
 		case "needs_reboot":

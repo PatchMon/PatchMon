@@ -60,6 +60,7 @@ import {
 } from "../components/host/HostIdentity";
 import HostPolicyTab from "../components/host/HostPolicyTab";
 import InstallWarningBanner from "../components/host/InstallWarningBanner";
+import ReportRejectedBanner from "../components/host/ReportRejectedBanner";
 import InlineEdit from "../components/InlineEdit";
 import InlineMultiGroupEdit from "../components/InlineMultiGroupEdit";
 import PageHeader, {
@@ -1778,6 +1779,8 @@ const HostDetail = () => {
 			/>
 
 			<InstallWarningBanner host={host} />
+
+			<ReportRejectedBanner host={host} />
 
 			<div className={`motion-stagger mb-6 ${statPillGridClass(4)}`}>
 				<StatPill

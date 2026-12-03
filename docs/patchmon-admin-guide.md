@@ -811,6 +811,7 @@ The top of the page has four main areas:
 - **Status pills** (four independent indicators, each with a hover tooltip explaining what it means):
   - **WS**: WebSocket control channel state. Green when connected, amber while disconnected within the configured grace window, red once the grace window elapses. The grace window is the `host_down` alert threshold (default 30 seconds, see [Per-alert-type configuration](#per-alert-type-configuration)).
   - **Reporting**: agent report freshness. Grey ("Awaiting report") until the agent sends its very first report, then green when the agent has reported within its update interval, amber when overdue but the WebSocket is still connected (agent is alive, just hasn't pushed yet), red ("Stale") when overdue *and* the WebSocket is also disconnected.
+  - **Report rejected**: only shown when the server has refused the host's package report because it is too large (over the `AGENT_UPDATE_BODY_LIMIT` body size, or more than 10,000 packages). The agent is still checking in, so **Reporting** can stay green, but the host's package data is out of date. See [Package report refused as too large](#package-report-refused-as-too-large).
   - **Reboot pending**: only shown when the host has flagged a pending reboot (e.g. `/var/run/reboot-required`, kernel updates). For users with `can_reboot_hosts`, clicking the pill opens the reboot dialog, unless the host's `policy.yaml` disallows reboots.
   - **Updates**: grey "No package data" until the first report arrives, then green "Up to date", amber "Updates pending" (non-security only), red "Security patches required" when one or more security updates are available.
 - **Uptime** and **Last updated** relative timestamps.
@@ -818,6 +819,15 @@ The top of the page has four main areas:
 **Suspended machines catch up on their own.** A laptop or VM does not run its report timer while it is asleep, so it wakes up with an amber Reporting pill (red, while it was still asleep and its WebSocket was down). When an agent connects and the host has not reported within its update interval, the server asks it for a fresh report within the following minute, so the pill clears without anyone pressing **Fetch Report**. The same applies to a host that was powered off, or cut off by a network outage. Hosts that keep reporting on schedule are unaffected.
 
 If there's a pending patch run awaiting a fresh post-patch report, you'll see an **Awaiting inventory report** chip that links to the run.
+
+#### Package report refused as too large
+
+When the server refuses a host's report for its size, the host page shows a **Package data is out of date** warning under the header, with the time of the first refusal, the server's reason, and when the package list on the page was last updated. The **Hosts** list shows a red **Report rejected** badge next to the host's reporting status (an icon-only pill on mobile).
+
+- **Over the body size limit:** raise `AGENT_UPDATE_BODY_LIMIT` in **Settings → Environment** (and the body size limit on any reverse proxy in front of PatchMon), then press **Fetch Report** to send a new report at once.
+- **More than 10,000 packages:** one report cannot hold that many packages; raising the body limit does not help.
+
+After a refusal the agent keeps checking in but holds back its package report, retrying after 1 hour and then at doubling intervals up to every 12 hours, instead of uploading it on every check-in. **Fetch Report** and restarting the agent both retry straight away. The warning and badge clear as soon as a report with the package list is accepted. To be notified, route the **Host report rejected** event (see [Alerts Overview](#alerts-overview)).
 
 #### Action buttons (top right)
 
@@ -4268,6 +4278,7 @@ The following alert types fire from the server code in 2.0. Each can be individu
 | `host_enrolled` | host | A new host is successfully enrolled |
 | `host_reenrolled` | host | An enrolled Mac is re-enrolled (`enroll --force` or **Re-enrol…** in the menu bar app) and its agent notifies this server first. Displayed as **Host re-enrolled**, with the new server's address and the macOS user who did it. **Warning** when the Mac moved to another server, **Informational** when it re-enrolled with the same server. On by default and routed to Internal Alerts; add a route in **Settings → Alert Channels** (event type **Host re-enrolled**) to send it to email, chat or other destinations. The notice is best effort: a Mac that cannot reach this server when it re-enrols raises nothing, so watch for **Host agent down** too |
 | `host_deleted` | host | A host is removed from the inventory |
+| `host_report_rejected` | host | The server refuses a host's package report because it is too large, so the host's package data is going stale. Fires once when the host enters that state, not on every refusal. Displayed as **Host report rejected**, severity **Warning**. Enabled, but not routed anywhere by default: add a route in **Settings → Alert Channels** to receive it. An alert raised from it in Internal Alerts is not resolved automatically when reports are accepted again; resolve it by hand. |
 | `host_security_updates_exceeded` | security | A host has more security updates than the configured threshold |
 | `host_pending_updates_exceeded` | security | A host has more pending updates than the configured threshold |
 | `host_security_updates_resolved` | security | Security updates count drops below threshold again |

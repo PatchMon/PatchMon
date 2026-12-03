@@ -7626,6 +7626,7 @@ docker compose exec server env | grep REDIS_
 #### Symptoms
 
 - Agent reports fail with HTTP 413 `Request Entity Too Large`.
+- A host shows a red **Report rejected** badge in the Hosts list and a **Package data is out of date** warning on its page, while its Reporting status stays green.
 - Web UI pages showing very large tables (huge Docker inventory, thousands of packages) return 413 on save.
 
 #### Cause
@@ -7660,6 +7661,8 @@ COMPLIANCE_BODY_LIMIT=32
 ```
 
 `32` is the highest value accepted. All four are also editable from **Settings > Environment** in the web UI, which takes effect without a restart.
+
+After raising `AGENT_UPDATE_BODY_LIMIT`, press **Fetch Report** on each affected host. Once refused, the agent holds back its package report for an hour or more (doubling up to 12 hours) rather than uploading it on every check-in, so without **Fetch Report** or an agent restart the fix can take that long to show. A report is also refused, with the same 413, when it lists more than 10,000 packages; no limit change fixes that one.
 
 Restart:
 

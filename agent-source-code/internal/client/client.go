@@ -152,6 +152,9 @@ func (c *Client) SendUpdate(ctx context.Context, payload *models.ReportPayload) 
 		return nil, fmt.Errorf("update request failed: %w", err)
 	}
 
+	if resp.StatusCode() == 413 {
+		return nil, newReportTooLargeError(resp.Body())
+	}
 	if resp.StatusCode() != 200 {
 		c.logger.WithField("response", resp.String()).Debug("Full error response from update request")
 		return nil, fmt.Errorf("update request failed with status %d: %s", resp.StatusCode(), truncateResponse(resp.String(), 200))

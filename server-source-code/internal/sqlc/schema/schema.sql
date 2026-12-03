@@ -1502,6 +1502,9 @@ ALTER TABLE coordination_rules ADD COLUMN IF NOT EXISTS cycle_warning BOOLEAN;
 ALTER TABLE rollouts ADD COLUMN IF NOT EXISTS ring_requested_by TEXT REFERENCES users(id) ON DELETE SET NULL;
 ALTER TABLE host_reboots ADD COLUMN IF NOT EXISTS reason TEXT;
 ALTER TABLE host_reboots ADD COLUMN IF NOT EXISTS cancel_requested_at TIMESTAMPTZ;
+ALTER TABLE hosts ADD COLUMN IF NOT EXISTS report_rejected_at TIMESTAMP(3);
+ALTER TABLE hosts ADD COLUMN IF NOT EXISTS report_rejected_reason TEXT;
+ALTER TABLE hosts ADD COLUMN IF NOT EXISTS report_rejected_message TEXT;
 
 CREATE TABLE IF NOT EXISTS policy_fires (
     policy_id TEXT NOT NULL REFERENCES policies(id) ON DELETE CASCADE,

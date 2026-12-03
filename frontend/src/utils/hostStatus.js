@@ -82,3 +82,17 @@ export const deriveReportingState = (
 	if (timeState === "reporting") return "reporting";
 	return wsConnectedOrUnknown ? "overdue" : "stale";
 };
+
+export const hasRejectedReport = (host) => !!host?.report_rejected_at;
+
+export const REPORT_REJECTED_LABEL = "Report rejected";
+
+export const rejectedReportTooltip = (host, formatRelative) => {
+	if (!hasRejectedReport(host)) return "";
+	const since = formatRelative(host.report_rejected_at);
+	const reason =
+		host.report_rejected_reason === "report_too_many_packages"
+			? "it lists more packages than one report can hold"
+			: "it is larger than the server accepts";
+	return `The server has refused this host's package report since ${since}, most recently because ${reason}. The agent is still checking in, but its package data is out of date.`;
+};
