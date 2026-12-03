@@ -860,16 +860,21 @@ func (h *PatchingHandler) PreviewRun(w http.ResponseWriter, r *http.Request) {
 		"policy_name":      policyName,
 		"policy_id":        policyID,
 		"patch_delay_type": patchDelayType,
-		"agent_connected":  agentConnectedState(h.registry, host.ApiID),
+		"agent_connected":  agentConnectedState(r.Context(), h.registry, host.ApiID),
 	})
 }
 
-func agentConnectedState(reg *agentregistry.Registry, apiID string) *bool {
+func agentConnectedState(ctx context.Context, reg *agentregistry.Registry, apiID string) *bool {
 	if reg == nil {
 		return nil
 	}
-	connected := reg.IsConnected(apiID)
+	connected := agentConnectedHere(ctx, reg, apiID)
 	return &connected
+}
+
+// agentConnectedHere reports whether the agent is connected to this request's context.
+func agentConnectedHere(ctx context.Context, reg *agentregistry.Registry, apiID string) bool {
+	return reg != nil && reg.IsConnected(apiID) && reg.Get(apiID).Scope == hostctx.TenantHostKey(ctx)
 }
 
 // ActiveRuns returns GET /patching/runs/active.

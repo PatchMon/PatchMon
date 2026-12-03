@@ -39,8 +39,9 @@ func TestPreviewRunReportsTheAgentConnection(t *testing.T) {
 	reg := agentregistry.New()
 	h.SetStreamDependencies(nil, reg)
 
-	online, offline := insertBulkTestHost(t, d, "apt"), insertBulkTestHost(t, d, "apt")
+	online, offline, elsewhere := insertBulkTestHost(t, d, "apt"), insertBulkTestHost(t, d, "apt"), insertBulkTestHost(t, d, "apt")
 	reg.Register(online, false, "")
+	reg.Register(elsewhere, false, "other.example.test")
 
 	preview := func(hostID string) map[string]any {
 		t.Helper()
@@ -61,6 +62,9 @@ func TestPreviewRunReportsTheAgentConnection(t *testing.T) {
 	}
 	if got := preview(offline)["agent_connected"]; got != false {
 		t.Fatalf("offline host: agent_connected %v", got)
+	}
+	if got := preview(elsewhere)["agent_connected"]; got != false {
+		t.Fatalf("agent connected under another scope: agent_connected %v", got)
 	}
 
 	h.SetStreamDependencies(nil, nil)

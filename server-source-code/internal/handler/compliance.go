@@ -1067,7 +1067,7 @@ func (h *ComplianceHandler) TriggerScan(w http.ResponseWriter, r *http.Request) 
 		Error(w, http.StatusInternalServerError, "Failed to enqueue scan")
 		return
 	}
-	JSON(w, http.StatusOK, scanTriggerResponse(info.ID, hostID, h.registry != nil && h.registry.IsConnected(host.ApiID)))
+	JSON(w, http.StatusOK, scanTriggerResponse(info.ID, hostID, agentConnectedHere(r.Context(), h.registry, host.ApiID)))
 }
 
 func scanTriggerResponse(jobID, hostID string, agentConnected bool) map[string]interface{} {
