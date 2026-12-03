@@ -80,6 +80,9 @@ func TestResolveModel(t *testing.T) {
 
 func TestProviderDefaultsAreListedAndNotRetired(t *testing.T) {
 	for id, cfg := range providers {
+		if id == ProviderCustom {
+			continue // the model is typed in, so there is no list
+		}
 		if retiredModels[id][cfg.defaultModel] {
 			t.Errorf("%s default %q is retired", id, cfg.defaultModel)
 		}

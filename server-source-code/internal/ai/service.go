@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"unicode"
 
@@ -77,6 +78,64 @@ var providers = map[string]struct {
 		},
 		defaultModel: "gemini-3.5-flash-lite",
 	},
+	// The endpoint and model come from settings; see ValidateBaseURL.
+	ProviderCustom: {
+		name:   "OpenAI-compatible (custom URL)",
+		models: []Model{},
+	},
+}
+
+// ProviderCustom is any server speaking the OpenAI chat completions API at a
+// URL the admin sets, such as LocalAI, Ollama, vLLM or LM Studio.
+const ProviderCustom = "custom"
+
+// IsProvider reports whether id names a known provider.
+func IsProvider(id string) bool {
+	_, ok := providers[id]
+	return ok
+}
+
+// RequiresAPIKey reports whether the provider refuses requests without a key.
+// Self-hosted OpenAI-compatible servers often run without one.
+func RequiresAPIKey(provider string) bool {
+	return provider != ProviderCustom
+}
+
+// Ready reports whether settings hold everything a call needs. keyValid and
+// keyInvalid describe the stored API key: set and decryptable, or set and not.
+func Ready(s *models.Settings, keyValid, keyInvalid bool) bool {
+	if keyInvalid {
+		return false
+	}
+	if s.AiProvider == ProviderCustom {
+		return s.AiBaseURL != nil && *s.AiBaseURL != "" && s.AiModel != nil && *s.AiModel != ""
+	}
+	return keyValid
+}
+
+// ValidateBaseURL checks a custom endpoint URL and returns it normalised,
+// without a trailing slash, so "/chat/completions" can be appended. Private and
+// loopback addresses are allowed on purpose: self-hosted models usually live
+// there, and only admins can set this.
+func ValidateBaseURL(raw string) (string, error) {
+	raw = strings.TrimRight(strings.TrimSpace(raw), "/")
+	u, err := url.Parse(raw)
+	if err != nil || raw == "" {
+		return "", fmt.Errorf("base URL is not a valid URL")
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return "", fmt.Errorf("base URL must start with http:// or https://")
+	}
+	if u.Hostname() == "" {
+		return "", fmt.Errorf("base URL must include a host")
+	}
+	if u.User != nil {
+		return "", fmt.Errorf("base URL must not contain credentials; use the API key field")
+	}
+	if u.RawQuery != "" || u.Fragment != "" {
+		return "", fmt.Errorf("base URL must not contain a query string or fragment")
+	}
+	return raw, nil
 }
 
 var retiredModels = map[string]map[string]bool{
@@ -288,12 +347,19 @@ func (s *Service) callAI(settings *models.Settings, prompt string, opts *callOpt
 	if s.enc == nil {
 		return "", fmt.Errorf("encryption not configured")
 	}
-	if settings.AiAPIKey == nil || *settings.AiAPIKey == "" {
-		return "", fmt.Errorf("AI API key not configured")
+	provider := settings.AiProvider
+	if provider == "" {
+		provider = "openrouter"
 	}
-	apiKey, err := s.enc.Decrypt(*settings.AiAPIKey)
-	if err != nil || apiKey == "" {
-		return "", fmt.Errorf("failed to decrypt AI API key")
+	apiKey := ""
+	if settings.AiAPIKey != nil && *settings.AiAPIKey != "" {
+		decrypted, err := s.enc.Decrypt(*settings.AiAPIKey)
+		if err != nil || decrypted == "" {
+			return "", fmt.Errorf("failed to decrypt AI API key")
+		}
+		apiKey = decrypted
+	} else if RequiresAPIKey(provider) {
+		return "", fmt.Errorf("AI API key not configured")
 	}
 
 	messages := []Message{{Role: "system", Content: systemPrompt}}
@@ -306,10 +372,6 @@ func (s *Service) callAI(settings *models.Settings, prompt string, opts *callOpt
 	messages = append(messages, history...)
 	messages = append(messages, Message{Role: "user", Content: prompt})
 
-	provider := settings.AiProvider
-	if provider == "" {
-		provider = "openrouter"
-	}
 	model := ""
 	if settings.AiModel != nil {
 		model = *settings.AiModel
@@ -325,6 +387,12 @@ func (s *Service) callAI(settings *models.Settings, prompt string, opts *callOpt
 		return callOpenAI(apiKey, model, messages, opts)
 	case "gemini":
 		return callGemini(apiKey, model, messages, opts)
+	case ProviderCustom:
+		baseURL := ""
+		if settings.AiBaseURL != nil {
+			baseURL = *settings.AiBaseURL
+		}
+		return callCustom(baseURL, apiKey, model, messages, opts)
 	default:
 		return "", fmt.Errorf("unknown AI provider: %s", provider)
 	}
@@ -507,6 +575,69 @@ func callOpenAI(apiKey, model string, messages []Message, opts *callOptions) (st
 	}
 	if out.Choices[0].Message.Content == "" && out.Choices[0].FinishReason == "length" {
 		return "", fmt.Errorf("OpenAI API returned no text before reaching its token limit")
+	}
+	return out.Choices[0].Message.Content, nil
+}
+
+// maxCustomErrorBody caps how much of an error response from a custom endpoint
+// is echoed back. The URL can point anywhere on the server's network, so the
+// error must not become a way to read other services' responses in full.
+const maxCustomErrorBody = 300
+
+// callCustom talks to an admin-configured OpenAI-compatible endpoint. It sends
+// only the widely supported chat completions fields, and the Authorization
+// header only when a key is set.
+func callCustom(baseURL, apiKey, model string, messages []Message, opts *callOptions) (string, error) {
+	baseURL, err := ValidateBaseURL(baseURL)
+	if err != nil {
+		return "", fmt.Errorf("custom AI endpoint not configured: %w", err)
+	}
+	if model == "" {
+		return "", fmt.Errorf("custom AI endpoint needs a model name")
+	}
+	body := map[string]interface{}{
+		"model":       model,
+		"messages":    messages,
+		"max_tokens":  opts.maxTokens,
+		"temperature": opts.temperature,
+		"stream":      false,
+	}
+	reqBody, _ := json.Marshal(body)
+	req, err := http.NewRequest("POST", baseURL+"/chat/completions", bytes.NewReader(reqBody))
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if apiKey != "" {
+		req.Header.Set("Authorization", "Bearer "+apiKey)
+	}
+
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("custom AI endpoint unreachable: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	data, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if resp.StatusCode != http.StatusOK {
+		snippet := strings.ToValidUTF8(string(data[:min(len(data), maxCustomErrorBody)]), "")
+		return "", fmt.Errorf("custom AI endpoint error: %d - %s", resp.StatusCode, snippet)
+	}
+	var out struct {
+		Choices []struct {
+			Message struct {
+				Content string `json:"content"`
+			} `json:"message"`
+			FinishReason string `json:"finish_reason"`
+		} `json:"choices"`
+	}
+	if err := json.Unmarshal(data, &out); err != nil {
+		return "", fmt.Errorf("custom AI endpoint did not return an OpenAI-compatible response")
+	}
+	if len(out.Choices) == 0 {
+		return "", nil
+	}
+	if out.Choices[0].Message.Content == "" && out.Choices[0].FinishReason == "length" {
+		return "", fmt.Errorf("custom AI endpoint returned no text before reaching its token limit")
 	}
 	return out.Choices[0].Message.Content, nil
 }

@@ -673,6 +673,7 @@ type Setting struct {
 	AiProvider                      string           `json:"ai_provider"`
 	AiModel                         *string          `json:"ai_model"`
 	AiApiKey                        *string          `json:"ai_api_key"`
+	AiBaseUrl                       *string          `json:"ai_base_url"`
 	AlertsEnabled                   bool             `json:"alerts_enabled"`
 	DiscordOauthEnabled             bool             `json:"discord_oauth_enabled"`
 	DiscordClientID                 *string          `json:"discord_client_id"`

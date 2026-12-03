@@ -9,6 +9,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/ai"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/util"
 )
@@ -69,17 +70,12 @@ func (h *AIHandler) GetSettings(w http.ResponseWriter, r *http.Request) {
 			"ai_model":           nil,
 			"ai_api_key_set":     false,
 			"ai_api_key_invalid": false,
+			"ai_configured":      false,
 		})
 		return
 	}
 
-	apiKeyValid := false
-	apiKeyInvalid := false
-	if s.AiAPIKey != nil && *s.AiAPIKey != "" {
-		_, err := h.enc.Decrypt(*s.AiAPIKey)
-		apiKeyValid = err == nil
-		apiKeyInvalid = !apiKeyValid
-	}
+	apiKeyValid, apiKeyInvalid := aiKeyState(s, h.enc)
 
 	if s.AiProvider == "" {
 		s.AiProvider = "openrouter"
@@ -94,9 +90,25 @@ func (h *AIHandler) GetSettings(w http.ResponseWriter, r *http.Request) {
 		"ai_enabled":         s.AiEnabled,
 		"ai_provider":        s.AiProvider,
 		"ai_model":           aiModel,
+		"ai_base_url":        s.AiBaseURL,
 		"ai_api_key_set":     apiKeyValid,
 		"ai_api_key_invalid": apiKeyInvalid,
+		"ai_configured":      ai.Ready(s, apiKeyValid, apiKeyInvalid),
 	})
+}
+
+// aiReadyOrError writes a 400 and returns false when settings cannot make a call.
+func (h *AIHandler) aiReadyOrError(w http.ResponseWriter, s *models.Settings) bool {
+	valid, invalid := aiKeyState(s, h.enc)
+	if ai.Ready(s, valid, invalid) {
+		return true
+	}
+	if s.AiProvider == ai.ProviderCustom && !invalid {
+		Error(w, http.StatusBadRequest, "Custom AI endpoint needs a base URL and a model")
+		return false
+	}
+	Error(w, http.StatusBadRequest, "AI API key not configured")
+	return false
 }
 
 // UpdateSettingsRequest is the body for PUT /ai/settings.
@@ -105,10 +117,61 @@ type UpdateSettingsRequest struct {
 	AiProvider *string `json:"ai_provider"`
 	AiModel    *string `json:"ai_model"`
 	AiAPIKey   *string `json:"ai_api_key"`
+	AiBaseURL  *string `json:"ai_base_url"`
 }
 
-var allowedProviders = map[string]bool{
-	"openrouter": true, "anthropic": true, "openai": true, "gemini": true,
+// aiKeyState reports whether the stored API key is set and decryptable (valid)
+// or set and not decryptable (invalid). enc may be nil.
+func aiKeyState(s *models.Settings, enc *util.Encryption) (valid, invalid bool) {
+	if s.AiAPIKey == nil || *s.AiAPIKey == "" {
+		return false, false
+	}
+	if enc == nil {
+		return true, false
+	}
+	_, err := enc.Decrypt(*s.AiAPIKey)
+	return err == nil, err != nil
+}
+
+// aiKeyDestination names where the stored API key is sent.
+func aiKeyDestination(s *models.Settings) string {
+	if s.AiProvider == "" {
+		return "openrouter" // the default everywhere else
+	}
+	if s.AiProvider != ai.ProviderCustom {
+		return s.AiProvider
+	}
+	if s.AiBaseURL == nil {
+		return ai.ProviderCustom
+	}
+	return ai.ProviderCustom + ":" + *s.AiBaseURL
+}
+
+// applyAIEndpoint sets the provider and the custom base URL. When that changes
+// where the key is sent (another provider, or another custom URL), the stored
+// key is dropped: it was issued for the old destination, and keeping it would
+// let anyone who can edit settings send it to a server of their choosing. A
+// key sent in the same request is applied afterwards.
+func applyAIEndpoint(s *models.Settings, provider, baseURL *string) error {
+	before := aiKeyDestination(s)
+	if provider != nil && ai.IsProvider(*provider) {
+		s.AiProvider = *provider
+	}
+	if baseURL != nil {
+		if strings.TrimSpace(*baseURL) == "" {
+			s.AiBaseURL = nil
+		} else {
+			normalised, err := ai.ValidateBaseURL(*baseURL)
+			if err != nil {
+				return err
+			}
+			s.AiBaseURL = &normalised
+		}
+	}
+	if aiKeyDestination(s) != before {
+		s.AiAPIKey = nil
+	}
+	return nil
 }
 
 // UpdateSettings updates AI settings (admin only).
@@ -125,11 +188,12 @@ func (h *AIHandler) UpdateSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if err := applyAIEndpoint(s, req.AiProvider, req.AiBaseURL); err != nil {
+		Error(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	if req.AiEnabled != nil {
 		s.AiEnabled = *req.AiEnabled
-	}
-	if req.AiProvider != nil && allowedProviders[*req.AiProvider] {
-		s.AiProvider = *req.AiProvider
 	}
 	if req.AiModel != nil {
 		s.AiModel = req.AiModel
@@ -161,6 +225,7 @@ func (h *AIHandler) UpdateSettings(w http.ResponseWriter, r *http.Request) {
 		"ai_enabled":     s.AiEnabled,
 		"ai_provider":    s.AiProvider,
 		"ai_model":       s.AiModel,
+		"ai_base_url":    s.AiBaseURL,
 		"ai_api_key_set": apiKeySet,
 	})
 }
@@ -214,8 +279,7 @@ func (h *AIHandler) TestConnection(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusInternalServerError, "Failed to load settings")
 		return
 	}
-	if s.AiAPIKey == nil || *s.AiAPIKey == "" {
-		Error(w, http.StatusBadRequest, "AI API key not configured")
+	if !h.aiReadyOrError(w, s) {
 		return
 	}
 
@@ -260,8 +324,7 @@ func (h *AIHandler) Assist(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusBadRequest, "AI assistant is not enabled")
 		return
 	}
-	if s.AiAPIKey == nil || *s.AiAPIKey == "" {
-		Error(w, http.StatusBadRequest, "AI API key not configured")
+	if !h.aiReadyOrError(w, s) {
 		return
 	}
 
@@ -332,8 +395,7 @@ func (h *AIHandler) Complete(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusBadRequest, "AI assistant is not enabled")
 		return
 	}
-	if s.AiAPIKey == nil || *s.AiAPIKey == "" {
-		Error(w, http.StatusBadRequest, "AI API key not configured")
+	if !h.aiReadyOrError(w, s) {
 		return
 	}
 
