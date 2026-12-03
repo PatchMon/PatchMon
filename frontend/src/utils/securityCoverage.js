@@ -38,7 +38,7 @@ export const timeAgo = (at, now = Date.now()) => {
 	return `${days} ${days === 1 ? "day" : "days"} ago`;
 };
 
-const lastScanSentence = (at, label = "Last scan") => {
+const lastScanSentence = (at, label = "Most recent scan") => {
 	const ago = at ? timeAgo(at) : null;
 	return ago ? `${label} ${ago}.` : null;
 };
@@ -72,7 +72,7 @@ export const vulnCoverageSentence = (
 
 export const hostVulnCoverageSentence = (host = {}) =>
 	[
-		lastScanSentence(host?.last_scan_at, "Last scanned") ??
+		lastScanSentence(host?.last_scan_at) ??
 			"This host has no completed scan time on record.",
 		CVE_SCOPE,
 		unconfirmedSentence(toInt(host?.unconfirmed)),
@@ -100,7 +100,8 @@ export const securityUpdatesCoverage = (dashboardStats) => {
 
 export const latestCompletedAt = (scans = []) =>
 	(scans || []).reduce((latest, s) => {
-		const t = s?.completed_at ? new Date(s.completed_at).getTime() : Number.NaN;
+		if (s?.status !== "completed" || !s?.completed_at) return latest;
+		const t = new Date(s.completed_at).getTime();
 		if (Number.isNaN(t)) return latest;
 		return latest === null || t > latest ? t : latest;
 	}, null);
@@ -109,17 +110,24 @@ export const complianceCoverageSentence = (summary, recentScans) => {
 	if (!summary) return null;
 	const scanned = toInt(summary.total_hosts);
 	const unscanned = toInt(summary.unscanned);
-	const total = scanned + unscanned;
-	if (total === 0) return "No hosts are enrolled, so nothing has been checked.";
-	if (scanned === 0)
-		return `None of the ${count(total, "host", "hosts")} has been scanned yet, so ${total === 1 ? "its" : "their"} compliance is unknown.`;
-	const latest = latestCompletedAt(recentScans);
-	return [
-		`Results cover ${scanned === total ? (total === 1 ? "the only host" : `all ${count(total, "host", "hosts")}`) : `${scanned.toLocaleString("en-GB")} of ${count(total, "host", "hosts")}`}.`,
+	const neverScanned =
 		unscanned > 0
 			? `${count(unscanned, "host has", "hosts have")} never been scanned, so ${unscanned === 1 ? "its" : "their"} compliance is unknown.`
+			: null;
+	if (scanned === 0)
+		return ["No host has a completed compliance scan yet.", neverScanned]
+			.filter(Boolean)
+			.join(" ");
+	const latest = latestCompletedAt(recentScans);
+	return [
+		`Results cover ${scanned === 1 ? "1 scanned host" : `${scanned.toLocaleString("en-GB")} scanned hosts`}.`,
+		neverScanned,
+		latest !== null
+			? lastScanSentence(
+					new Date(latest).toISOString(),
+					"Most recent completed scan",
+				)
 			: null,
-		latest !== null ? lastScanSentence(new Date(latest).toISOString()) : null,
 	]
 		.filter(Boolean)
 		.join(" ");

@@ -20,7 +20,7 @@ describe("security coverage sentences", () => {
 				"2026-12-03T09:50:00Z",
 			),
 		).toBe(
-			"Checked 38 of 40 hosts. 2 hosts have not been scanned yet, so nothing is known about them. Last scan 10 min ago. This only covers software the scan could match against known CVE records. 4 unconfirmed matches are not counted.",
+			"Checked 38 of 40 hosts. 2 hosts have not been scanned yet, so nothing is known about them. Most recent scan 10 min ago. This only covers software the scan could match against known CVE records. 4 unconfirmed matches are not counted.",
 		);
 	});
 
@@ -51,7 +51,7 @@ describe("security coverage sentences", () => {
 				unconfirmed: 1,
 			}),
 		).toBe(
-			"Last scanned 3 hours ago. This only covers software the scan could match against known CVE records. 1 unconfirmed match is not counted.",
+			"Most recent scan 3 hours ago. This only covers software the scan could match against known CVE records. 1 unconfirmed match is not counted.",
 		);
 	});
 
@@ -75,18 +75,27 @@ describe("security coverage sentences", () => {
 		).toBeNull();
 	});
 
-	it("states compliance coverage with the latest completed scan", () => {
+	it("states compliance coverage without claiming every host", () => {
 		expect(
 			complianceCoverageSentence({ total_hosts: 6, unscanned: 7 }, [
-				{ completed_at: "2026-12-03T08:00:00Z" },
-				{ completed_at: "2026-12-03T09:30:00Z" },
-				{ completed_at: null },
+				{ status: "completed", completed_at: "2026-12-03T08:00:00Z" },
+				{ status: "failed", completed_at: "2026-12-03T09:55:00Z" },
+				{ status: "completed", completed_at: "2026-12-03T09:30:00Z" },
+				{ status: "running", completed_at: null },
 			]),
 		).toBe(
-			"Results cover 6 of 13 hosts. 7 hosts have never been scanned, so their compliance is unknown. Last scan 30 min ago.",
+			"Results cover 6 scanned hosts. 7 hosts have never been scanned, so their compliance is unknown. Most recent completed scan 30 min ago.",
 		);
 		expect(
 			complianceCoverageSentence({ total_hosts: 2, unscanned: 0 }, []),
-		).toBe("Results cover all 2 hosts.");
+		).toBe("Results cover 2 scanned hosts.");
+		expect(
+			complianceCoverageSentence({ total_hosts: 0, unscanned: 4 }, []),
+		).toBe(
+			"No host has a completed compliance scan yet. 4 hosts have never been scanned, so their compliance is unknown.",
+		);
+		expect(
+			complianceCoverageSentence({ total_hosts: 2, unscanned: 0 }, []),
+		).not.toMatch(/\ball\b/);
 	});
 });

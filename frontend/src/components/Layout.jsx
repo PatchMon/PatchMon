@@ -2043,6 +2043,7 @@ const Layout = ({ children }) => {
 					<KeyboardShortcuts
 						navigation={navigation}
 						onRefresh={refreshAll}
+						isRefreshing={isRefreshing}
 						canSearch={canSearch}
 						searchShortcut={searchShortcut}
 						open={shortcutsOpen}

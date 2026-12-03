@@ -187,7 +187,7 @@ describe("Compliance Dashboard", () => {
 			renderComponent();
 
 			expect(await screen.findByTestId("coverage-note")).toHaveTextContent(
-				"Results cover 10 of 14 hosts. 4 hosts have never been scanned, so their compliance is unknown.",
+				"Results cover 10 scanned hosts. 4 hosts have never been scanned, so their compliance is unknown.",
 			);
 		});
 

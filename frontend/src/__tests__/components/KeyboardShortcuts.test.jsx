@@ -23,7 +23,7 @@ const navigation = [
 
 const Where = () => <p data-testid="path">{useLocation().pathname}</p>;
 
-const Harness = ({ onRefresh }) => {
+const Harness = ({ onRefresh, isRefreshing = false, popover = false }) => {
 	const [open, setOpen] = useState(false);
 	return (
 		<>
@@ -33,9 +33,25 @@ const Harness = ({ onRefresh }) => {
 				<button type="button">Terminal</button>
 			</div>
 			<button type="button">Elsewhere</button>
+			{popover && (
+				<div role="dialog" aria-label="Popover">
+					<button type="button">In popover</button>
+				</div>
+			)}
+			<div role="listbox" aria-label="Options">
+				<div role="option" aria-selected="false" tabIndex={-1}>
+					Option
+				</div>
+			</div>
+			<div role="menu">
+				<button type="button" role="menuitem">
+					Menu item
+				</button>
+			</div>
 			<KeyboardShortcuts
 				navigation={navigation}
 				onRefresh={onRefresh}
+				isRefreshing={isRefreshing}
 				canSearch
 				searchShortcut="Ctrl+K"
 				open={open}
@@ -46,11 +62,15 @@ const Harness = ({ onRefresh }) => {
 	);
 };
 
-const setup = () => {
+const setup = ({ isRefreshing = false, popover = false } = {}) => {
 	const onRefresh = vi.fn();
 	render(
 		<MemoryRouter initialEntries={["/"]}>
-			<Harness onRefresh={onRefresh} />
+			<Harness
+				onRefresh={onRefresh}
+				isRefreshing={isRefreshing}
+				popover={popover}
+			/>
 		</MemoryRouter>,
 	);
 	return { onRefresh, path: () => screen.getByTestId("path").textContent };
@@ -133,5 +153,36 @@ describe("keyboard shortcuts", () => {
 			screen.getByLabelText("Close keyboard shortcuts").click();
 		});
 		expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+	});
+
+	it("ignores keys pressed inside listboxes and menus", () => {
+		const { onRefresh, path } = setup();
+		fireEvent.keyDown(screen.getByText("Option"), { key: "2" });
+		fireEvent.keyDown(screen.getByText("Menu item"), { key: "r" });
+		expect(path()).toBe("/");
+		expect(onRefresh).not.toHaveBeenCalled();
+	});
+
+	it("ignores keys while a non-modal popover is open", () => {
+		const { onRefresh, path } = setup({ popover: true });
+		fireEvent.keyDown(screen.getByText("In popover"), { key: "2" });
+		fireEvent.keyDown(document.body, { key: "3" });
+		fireEvent.keyDown(document.body, { key: "r" });
+		expect(path()).toBe("/");
+		expect(onRefresh).not.toHaveBeenCalled();
+	});
+
+	it("does not repeat a held R and accepts Caps Lock R", () => {
+		const { onRefresh } = setup();
+		fireEvent.keyDown(document.body, { key: "r", repeat: true });
+		expect(onRefresh).not.toHaveBeenCalled();
+		fireEvent.keyDown(document.body, { key: "R" });
+		expect(onRefresh).toHaveBeenCalledTimes(1);
+	});
+
+	it("does nothing on R while a refresh is already running", () => {
+		const { onRefresh } = setup({ isRefreshing: true });
+		fireEvent.keyDown(document.body, { key: "r" });
+		expect(onRefresh).not.toHaveBeenCalled();
 	});
 });

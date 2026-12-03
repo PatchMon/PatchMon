@@ -1308,6 +1308,7 @@ const Packages = () => {
 					short="Security"
 					value={<CountUp value={securityUpdatesCount} />}
 					suffix={securityCoverage?.suffix}
+					keepSuffix
 					onClick={() => {
 						setUpdateStatusFilter("security-updates");
 						selectCategoryFilter("all");

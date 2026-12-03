@@ -2,13 +2,13 @@ import { Keyboard, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import ModalPortal from "./ui/ModalPortal";
+import { isOverlayOpen } from "./ui/overlayOpen";
 import { useDialogFocus } from "./ui/useDialogFocus";
 
-const PASSTHROUGH = '[data-shortcuts="off"], .xterm';
+const PASSTHROUGH =
+	'[data-shortcuts="off"], .xterm, [role="dialog"], [role="alertdialog"], [role="listbox"], [role="menu"], [role="menuitem"]';
 const EDITABLE =
 	'input, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="textbox"], [role="combobox"], [role="searchbox"]';
-const OPEN_MODAL =
-	'[role="dialog"][aria-modal="true"], [role="alertdialog"][aria-modal="true"]';
 
 export const sectionShortcuts = (navigation = []) =>
 	navigation
@@ -22,14 +22,14 @@ export const sectionShortcuts = (navigation = []) =>
 		}));
 
 export const shortcutFromEvent = (e) => {
-	if (e.defaultPrevented || e.isComposing) return null;
+	if (e.defaultPrevented || e.isComposing || e.repeat) return null;
 	if (e.metaKey || e.ctrlKey || e.altKey) return null;
 	const target = e.target instanceof Element ? e.target : null;
 	if (target?.closest(EDITABLE) || target?.closest(PASSTHROUGH)) return null;
 	if (e.key === "?") return "?";
 	if (e.shiftKey) return null;
 	if (/^[1-9]$/.test(e.key)) return e.key;
-	if (e.key === "r") return "r";
+	if (e.key.toLowerCase() === "r") return "r";
 	return null;
 };
 
@@ -84,7 +84,7 @@ const ShortcutsDialog = ({ onClose, sections, canSearch, searchShortcut }) => {
 							type="button"
 							onClick={onClose}
 							aria-label="Close"
-							className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded text-secondary-400 hover:bg-secondary-100 hover:text-secondary-600 dark:hover:bg-secondary-700 md:min-h-0 md:min-w-0 md:p-1"
+							className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded text-secondary-400 hover:bg-secondary-100 hover:text-secondary-600 dark:hover:bg-secondary-700 dark:hover:text-white md:min-h-0 md:min-w-0 md:p-1"
 						>
 							<X className="h-5 w-5" />
 						</button>
@@ -111,7 +111,7 @@ const ShortcutsDialog = ({ onClose, sections, canSearch, searchShortcut }) => {
 									Go to a section
 								</h3>
 								<p className="mt-1 text-xs text-secondary-500 dark:text-white/70">
-									Numbers follow the order of the sidebar.
+									Numbers follow the order of the main sidebar menu.
 								</p>
 								<ul className="divide-y divide-secondary-200 dark:divide-secondary-600">
 									{sections.map((s) => (
@@ -124,8 +124,8 @@ const ShortcutsDialog = ({ onClose, sections, canSearch, searchShortcut }) => {
 						)}
 						<p className="mt-4 text-xs text-secondary-500 dark:text-white/70">
 							Single-key shortcuts do nothing while you are typing in a field,
-							while a dialog is open, inside the SSH terminal, or when Ctrl, Cmd
-							or Alt is held.
+							while a dialog is open, in the SSH terminal, inside a menu or
+							popover, or when Ctrl, Cmd or Alt is held.
 						</p>
 					</div>
 				</div>
@@ -137,6 +137,7 @@ const ShortcutsDialog = ({ onClose, sections, canSearch, searchShortcut }) => {
 const KeyboardShortcuts = ({
 	navigation,
 	onRefresh,
+	isRefreshing,
 	canSearch,
 	searchShortcut,
 	open,
@@ -146,22 +147,29 @@ const KeyboardShortcuts = ({
 	const [announcement, setAnnouncement] = useState("");
 	const sections = sectionShortcuts(navigation);
 	const latest = useRef({});
-	latest.current = { sections, onRefresh, open, onOpenChange, navigate };
+	const announceTimer = useRef(null);
+	latest.current = {
+		sections,
+		onRefresh,
+		isRefreshing,
+		open,
+		onOpenChange,
+		navigate,
+	};
 
 	useEffect(() => {
 		const onKeyDown = (e) => {
 			const key = shortcutFromEvent(e);
 			if (!key) return;
-			const { sections, onRefresh, open, onOpenChange, navigate } =
-				latest.current;
-			if (open) {
-				if (key === "?") {
-					e.preventDefault();
-					onOpenChange(false);
-				}
-				return;
-			}
-			if (document.querySelector(OPEN_MODAL)) return;
+			const {
+				sections,
+				onRefresh,
+				isRefreshing,
+				open,
+				onOpenChange,
+				navigate,
+			} = latest.current;
+			if (open || isOverlayOpen()) return;
 			if (key === "?") {
 				e.preventDefault();
 				onOpenChange(true);
@@ -169,9 +177,14 @@ const KeyboardShortcuts = ({
 			}
 			if (key === "r") {
 				e.preventDefault();
+				if (isRefreshing) return;
 				setAnnouncement("");
 				onRefresh?.();
-				setTimeout(() => setAnnouncement("Refreshing this page"), 0);
+				clearTimeout(announceTimer.current);
+				announceTimer.current = setTimeout(
+					() => setAnnouncement("Refreshing this page"),
+					0,
+				);
 				return;
 			}
 			const section = sections.find((s) => s.key === key);
@@ -181,7 +194,10 @@ const KeyboardShortcuts = ({
 			}
 		};
 		document.addEventListener("keydown", onKeyDown);
-		return () => document.removeEventListener("keydown", onKeyDown);
+		return () => {
+			document.removeEventListener("keydown", onKeyDown);
+			clearTimeout(announceTimer.current);
+		};
 	}, []);
 
 	return (
