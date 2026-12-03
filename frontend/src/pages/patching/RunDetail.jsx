@@ -579,19 +579,18 @@ const RunDetail = () => {
 				</div>
 			</div>
 
+			<RunProgressCard
+				run={run}
+				viewer={viewer}
+				reboot={
+					restartNeedsLookup(run) ? runRebootFor(runReboots, run.id) : undefined
+				}
+			/>
+
 			{/* Two-pane layout: summary sidebar (left) + primary content (right) */}
 			<div className="grid grid-cols-1 lg:grid-cols-3 gap-6 motion-stagger">
 				{/* Summary sidebar */}
 				<aside className="lg:col-span-1 lg:self-start flex flex-col gap-6">
-					<RunProgressCard
-						run={run}
-						viewer={viewer}
-						reboot={
-							restartNeedsLookup(run)
-								? runRebootFor(runReboots, run.id)
-								: undefined
-						}
-					/>
 					<div className="card p-4 sm:p-6 flex flex-col">
 						<h3 className="text-lg font-medium text-secondary-900 dark:text-white mb-4 flex-shrink-0">
 							Run summary
