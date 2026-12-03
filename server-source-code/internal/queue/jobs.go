@@ -73,13 +73,14 @@ const (
 
 // RunScanPayload is the payload for run_scan job.
 type RunScanPayload struct {
-	HostID               string  `json:"hostId"`
-	ApiID                string  `json:"api_id"`
-	Host                 string  `json:"host,omitempty"`
-	ProfileType          string  `json:"profile_type"`
-	ProfileID            *string `json:"profile_id,omitempty"`
-	EnableRemediation    bool    `json:"enable_remediation"`
-	FetchRemoteResources bool    `json:"fetch_remote_resources"`
+	HostID               string    `json:"hostId"`
+	ApiID                string    `json:"api_id"`
+	Host                 string    `json:"host,omitempty"`
+	ProfileType          string    `json:"profile_type"`
+	ProfileID            *string   `json:"profile_id,omitempty"`
+	EnableRemediation    bool      `json:"enable_remediation"`
+	FetchRemoteResources bool      `json:"fetch_remote_resources"`
+	QueuedAt             time.Time `json:"queued_at,omitempty"`
 }
 
 // RunScanTaskID is the fixed task ID that deduplicates a host's scans.
@@ -87,6 +88,9 @@ func RunScanTaskID(hostID string) string { return "compliance-scan-" + hostID }
 
 // NewRunScanTask creates a run_scan task. Use TaskID for deduplication: compliance-scan-{hostId}.
 func NewRunScanTask(p RunScanPayload) (*asynq.Task, error) {
+	if p.QueuedAt.IsZero() {
+		p.QueuedAt = time.Now().UTC()
+	}
 	payload, err := json.Marshal(p)
 	if err != nil {
 		return nil, err

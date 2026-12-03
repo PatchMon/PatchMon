@@ -4,6 +4,7 @@
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
+	act,
 	fireEvent,
 	render,
 	screen,
@@ -407,6 +408,93 @@ describe("Compliance Dashboard", () => {
 			expect(screen.queryByText(/Scan started for/)).toBeNull();
 			expect(screen.queryByText("Starting...")).toBeNull();
 			expect(screen.getByTitle("Cancel queued scan")).toBeInTheDocument();
+		});
+
+		const queuedEntry = {
+			id: "compliance-scan-host-9",
+			hostId: "host-9",
+			hostName: "db-prod-01",
+			profileType: "all",
+			startedAt: new Date().toISOString(),
+			status: "queued",
+			connected: false,
+		};
+
+		it("still shows a scan queued for an offline host after a reload", async () => {
+			complianceAPI.getDashboard.mockResolvedValue({
+				data: offlineHostDashboard,
+			});
+			complianceAPI.getActiveScans.mockResolvedValue({
+				data: { activeScans: [queuedEntry], count: 1 },
+			});
+			renderComponent();
+
+			expect(
+				await screen.findByText("Queued, host offline"),
+			).toBeInTheDocument();
+			expect(screen.getByTitle("Cancel queued scan")).toBeInTheDocument();
+			expect(screen.queryByTitle("Run compliance scan")).toBeNull();
+		});
+
+		it("does not call a queued scan completed when it starts running", async () => {
+			complianceAPI.getDashboard.mockResolvedValue({
+				data: offlineHostDashboard,
+			});
+			complianceAPI.getActiveScans.mockResolvedValue({
+				data: { activeScans: [queuedEntry], count: 1 },
+			});
+			renderComponent();
+			await screen.findByText("Queued, host offline");
+
+			complianceAPI.getActiveScans.mockResolvedValue({
+				data: {
+					activeScans: [
+						{
+							...queuedEntry,
+							id: "scan-row-1",
+							status: "running",
+							connected: true,
+						},
+					],
+					count: 1,
+				},
+			});
+			await act(() =>
+				queryClient.refetchQueries({ queryKey: ["compliance-active-scans"] }),
+			);
+			await waitFor(() =>
+				expect(screen.queryByText("Queued, host offline")).toBeNull(),
+			);
+			expect(screen.queryByText("Compliance scan completed")).toBeNull();
+		});
+
+		it("shows the existing queued scan when Run is refused as a duplicate", async () => {
+			complianceAPI.getDashboard.mockResolvedValue({
+				data: offlineHostDashboard,
+			});
+			complianceAPI.triggerScan.mockRejectedValue({
+				response: {
+					status: 409,
+					data: { error: "A scan is already queued or running on this host" },
+				},
+			});
+			renderComponent();
+			const run = await screen.findByTitle("Run compliance scan");
+
+			complianceAPI.getActiveScans.mockResolvedValue({
+				data: { activeScans: [queuedEntry], count: 1 },
+			});
+			fireEvent.click(run);
+
+			expect(
+				await screen.findByText("Queued, host offline"),
+			).toBeInTheDocument();
+			expect(
+				screen.getByText(
+					"db-prod-01: A scan is already queued or running on this host",
+				),
+			).toBeInTheDocument();
+			expect(screen.queryByText(/Scan failed for/)).toBeNull();
 		});
 
 		it("still reports a started scan when the agent is connected", async () => {

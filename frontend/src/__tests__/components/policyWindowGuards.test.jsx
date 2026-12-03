@@ -44,6 +44,7 @@ import AssignmentsPanel, {
 } from "../../components/policies/AssignmentsPanel";
 import PolicyList from "../../components/policies/PolicyList";
 import { ConfirmProvider } from "../../contexts/ConfirmContext";
+import { setGlobalTimezone } from "../../utils/api";
 
 const recurring = {
 	trigger: "recurring",
@@ -133,6 +134,50 @@ describe("assigning a group to an automatic policy", () => {
 				target: { type: "host", name: "web-01" },
 			}),
 		).toBeNull();
+	});
+
+	it("names the time zone the window opens in", async () => {
+		expect(
+			automaticAssignConfirm({
+				policy: { name: "P", settings: { schedule: recurring } },
+				target: { type: "host", name: "web-01" },
+				orgTimezone: "America/New_York",
+			}).message,
+		).toContain("Schedule: Weekly on Sun at 02:00 (Europe/London).");
+		const { timezone: _tz, ...zoneless } = recurring;
+		expect(
+			automaticAssignConfirm({
+				policy: { name: "P", settings: { schedule: zoneless } },
+				target: { type: "host", name: "web-01" },
+				orgTimezone: "America/New_York",
+			}).message,
+		).toContain(
+			"Schedule: Weekly on Sun at 02:00 (organisation time zone, America/New_York).",
+		);
+		expect(
+			automaticAssignConfirm({
+				policy: { name: "P", settings: { schedule: zoneless } },
+				target: { type: "host", name: "web-01" },
+			}).message,
+		).toContain("Schedule: Weekly on Sun at 02:00 (organisation time zone).");
+
+		setGlobalTimezone("Asia/Tokyo");
+		try {
+			const user = userEvent.setup();
+			renderPanel({
+				id: "p3",
+				name: "Zoneless",
+				settings: { version: 1, schedule: zoneless },
+			});
+			await user.click(
+				await screen.findByRole("button", { name: /Production/ }),
+			);
+			expect(await screen.findByRole("dialog")).toHaveTextContent(
+				"Weekly on Sun at 02:00 (organisation time zone, Asia/Tokyo)",
+			);
+		} finally {
+			setGlobalTimezone(null);
+		}
 	});
 
 	it("warns when the window is incomplete", () => {

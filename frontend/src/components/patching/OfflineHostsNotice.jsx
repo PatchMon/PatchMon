@@ -10,6 +10,7 @@ export default function OfflineHostsNotice({ targets, total, onLeaveOut }) {
 	const shown = names.slice(0, MAX_NAMED);
 	const more = names.length - shown.length;
 	const single = total === 1;
+	const oneOffline = targets.length === 1;
 	return (
 		<div
 			role="status"
@@ -26,11 +27,14 @@ export default function OfflineHostsNotice({ targets, total, onLeaveOut }) {
 					) : (
 						<>
 							<strong>
-								{targets.length} of {total} hosts are offline:
+								{targets.length} of {total} hosts {oneOffline ? "is" : "are"}{" "}
+								offline:
 							</strong>{" "}
 							{shown.join(", ")}
-							{more > 0 ? ` and ${more} more` : ""}. Their runs are queued and
-							start when each host reconnects.
+							{more > 0 ? ` and ${more} more` : ""}.{" "}
+							{oneOffline
+								? "Its run is queued and starts when the host reconnects."
+								: "Their runs are queued and start when each host reconnects."}
 						</>
 					)}
 				</p>

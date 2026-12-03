@@ -280,6 +280,8 @@ type Querier interface {
 	DeleteCalendarWindowSetHostPairs(ctx context.Context, arg DeleteCalendarWindowSetHostPairsParams) error
 	DeleteCalendarWindowSets(ctx context.Context, policyID *string) error
 	DeleteCalendarWindowSetsByID(ctx context.Context, setIds []string) error
+	DeleteComplianceQueuedScan(ctx context.Context, hostID string) error
+	DeleteComplianceQueuedScanIfUnchanged(ctx context.Context, arg DeleteComplianceQueuedScanIfUnchangedParams) error
 	DeleteComplianceResultsByScan(ctx context.Context, scanID string) error
 	DeleteContainer(ctx context.Context, id string) error
 	DeleteContainersByIDs(ctx context.Context, dollar_1 []string) error
@@ -651,6 +653,7 @@ type Querier interface {
 	IncrementVulnScanRequest(ctx context.Context, hostID string) (int32, error)
 	InsertAlertHistory(ctx context.Context, arg InsertAlertHistoryParams) (AlertHistory, error)
 	InsertAuditLog(ctx context.Context, arg InsertAuditLogParams) error
+	InsertComplianceQueuedScanIfAbsent(ctx context.Context, arg InsertComplianceQueuedScanIfAbsentParams) error
 	InsertCoordinationRule(ctx context.Context, arg InsertCoordinationRuleParams) error
 	InsertCoordinationRuleTarget(ctx context.Context, arg InsertCoordinationRuleTargetParams) error
 	InsertDashboardPreference(ctx context.Context, arg InsertDashboardPreferenceParams) error
@@ -713,6 +716,7 @@ type Querier interface {
 	ListCalendarWindowSetHosts(ctx context.Context) ([]CalendarWindowSetHost, error)
 	ListCalendarWindowSetsAll(ctx context.Context) ([]CalendarWindowSet, error)
 	ListComplianceProfiles(ctx context.Context) ([]ComplianceProfile, error)
+	ListComplianceQueuedScans(ctx context.Context) ([]ListComplianceQueuedScansRow, error)
 	ListComplianceResultsByScan(ctx context.Context, arg ListComplianceResultsByScanParams) ([]ListComplianceResultsByScanRow, error)
 	ListComplianceRulesByProfile(ctx context.Context, profileID string) ([]ComplianceRule, error)
 	ListComplianceScansByHost(ctx context.Context, arg ListComplianceScansByHostParams) ([]ListComplianceScansByHostRow, error)
@@ -1119,6 +1123,7 @@ type Querier interface {
 	// Deliberately does not touch type: an existing profile keeps the type it was
 	// created with. Overwriting it flips which scanner toggle gates it in SubmitScan.
 	UpsertComplianceProfile(ctx context.Context, arg UpsertComplianceProfileParams) (ComplianceProfile, error)
+	UpsertComplianceQueuedScan(ctx context.Context, arg UpsertComplianceQueuedScanParams) (pgtype.Timestamp, error)
 	// Metadata columns are COALESCE-guarded so a submission omitting a field does
 	// not blank a stored value.
 	//

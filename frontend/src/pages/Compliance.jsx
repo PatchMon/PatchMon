@@ -181,7 +181,7 @@ const Compliance = () => {
 		let finished = false;
 		let completed = false;
 		for (const [prevId, prevHostId] of prevActiveScanIds.current) {
-			if (current.has(prevId)) continue;
+			if (current.has(prevId) || activeHostIds.has(prevHostId)) continue;
 			finished = true;
 			if (!cancelledHostIds.current.has(prevHostId)) completed = true;
 		}
@@ -323,6 +323,13 @@ const Compliance = () => {
 		},
 		onError: (error, { hostName }) => {
 			const errorMsg = error.response?.data?.error || error.message;
+			if (error.response?.status === 409) {
+				queryClient.invalidateQueries({
+					queryKey: ["compliance-active-scans"],
+				});
+				toast.info(`${hostName || "Host"}: ${errorMsg}`);
+				return;
+			}
 			toast.error(`Scan failed for ${hostName || "host"}: ${errorMsg}`);
 		},
 	});

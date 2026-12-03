@@ -9,6 +9,7 @@ import { useId, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { useConfirm } from "../../contexts/ConfirmContext";
 import { useToast } from "../../contexts/ToastContext";
+import { getGlobalTimezone } from "../../utils/api";
 import {
 	policiesAPI,
 	policyKeys,
@@ -169,11 +170,19 @@ export const automaticAssignConfirm = ({
 	inherited,
 	target,
 	hostCount,
+	orgTimezone,
 }) => {
 	const own = policy?.settings?.schedule;
 	const sc = resolvedSchedule(own, inherited);
 	if (!AUTOMATIC_TRIGGERS.includes(sc.trigger)) return null;
-	const when = scheduleSummary({ schedule: sc });
+	const when = scheduleSummary(
+		{ schedule: sc },
+		{
+			fallbackZone: orgTimezone
+				? `organisation time zone, ${orgTimezone}`
+				: "organisation time zone",
+		},
+	);
 	const what = sc.scope === "security" ? "security updates" : "all updates";
 	const approval =
 		sc.approval === "approve_first"
@@ -251,6 +260,7 @@ const AssignmentsPanel = ({ policy, canWrite, inherited, ready = true }) => {
 				t.type === "group"
 					? groups.find((g) => g.id === t.id)?._count?.hosts
 					: 1,
+			orgTimezone: getGlobalTimezone(),
 		});
 		if (ask && !(await confirm(ask))) return;
 		add.mutate(t);

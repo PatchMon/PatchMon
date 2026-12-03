@@ -193,3 +193,26 @@ FROM compliance_scans cs
 JOIN compliance_profiles cp ON cp.id = cs.profile_id
 WHERE cs.host_id = $1 AND cs.status = 'completed'
 ORDER BY cp.type, cs.completed_at DESC;
+
+-- name: UpsertComplianceQueuedScan :one
+INSERT INTO compliance_queued_scans (host_id, profile_type, queued_at)
+VALUES ($1, $2, $3)
+ON CONFLICT (host_id) DO UPDATE SET profile_type = EXCLUDED.profile_type, queued_at = EXCLUDED.queued_at
+RETURNING queued_at;
+
+-- name: InsertComplianceQueuedScanIfAbsent :exec
+INSERT INTO compliance_queued_scans (host_id, profile_type, queued_at)
+VALUES ($1, $2, $3)
+ON CONFLICT (host_id) DO NOTHING;
+
+-- name: ListComplianceQueuedScans :many
+SELECT q.host_id, q.profile_type, q.queued_at, h.hostname, h.friendly_name, h.api_id
+FROM compliance_queued_scans q
+JOIN hosts h ON h.id = q.host_id
+ORDER BY q.queued_at DESC;
+
+-- name: DeleteComplianceQueuedScan :exec
+DELETE FROM compliance_queued_scans WHERE host_id = $1;
+
+-- name: DeleteComplianceQueuedScanIfUnchanged :exec
+DELETE FROM compliance_queued_scans WHERE host_id = $1 AND queued_at = $2;

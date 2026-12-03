@@ -178,7 +178,7 @@ func NewRunScanHandler(registry *agentregistry.Registry, db *database.DB, poolCa
 }
 
 // ProcessTask implements asynq.Handler.
-func (h *RunScanHandler) ProcessTask(ctx context.Context, t *asynq.Task) error {
+func (h *RunScanHandler) ProcessTask(ctx context.Context, t *asynq.Task) (err error) {
 	var p RunScanPayload
 	if err := json.Unmarshal(t.Payload(), &p); err != nil {
 		return fmt.Errorf("decode run_scan payload: %v: %w", err, asynq.SkipRetry)
@@ -192,6 +192,11 @@ func (h *RunScanHandler) ProcessTask(ctx context.Context, t *asynq.Task) error {
 	}
 	if d != nil {
 		ctx = hostctx.WithDB(ctx, d)
+		defer func() {
+			if !errors.Is(err, ErrRetryLater) {
+				_ = d.Queries.DeleteComplianceQueuedScan(ctx, p.HostID)
+			}
+		}()
 	}
 	taskID, _ := asynq.GetTaskID(ctx)
 	retryCount, _ := asynq.GetRetryCount(ctx)

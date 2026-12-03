@@ -711,3 +711,35 @@ func (s *ComplianceStore) GetRemediationProfileName(ctx context.Context, hostID,
 	}
 	return name, err
 }
+
+// RecordQueuedScan notes that a run_scan was queued for the host now.
+func (s *ComplianceStore) RecordQueuedScan(ctx context.Context, hostID, profileType string) error {
+	_, err := s.db.DB(ctx).Queries.UpsertComplianceQueuedScan(ctx, db.UpsertComplianceQueuedScanParams{
+		HostID: hostID, ProfileType: profileType, QueuedAt: pgtime.Now(),
+	})
+	return err
+}
+
+// RecordQueuedScanIfAbsent notes a run_scan already in the queue without moving an existing record's time.
+func (s *ComplianceStore) RecordQueuedScanIfAbsent(ctx context.Context, hostID, profileType string, queuedAt time.Time) error {
+	return s.db.DB(ctx).Queries.InsertComplianceQueuedScanIfAbsent(ctx, db.InsertComplianceQueuedScanIfAbsentParams{
+		HostID: hostID, ProfileType: profileType, QueuedAt: pgtime.From(queuedAt),
+	})
+}
+
+// ListQueuedScans returns the run_scans this database has queued and not yet seen start or end.
+func (s *ComplianceStore) ListQueuedScans(ctx context.Context) ([]db.ListComplianceQueuedScansRow, error) {
+	return s.db.DB(ctx).Queries.ListComplianceQueuedScans(ctx)
+}
+
+// ClearQueuedScan forgets the host's queued run_scan.
+func (s *ComplianceStore) ClearQueuedScan(ctx context.Context, hostID string) error {
+	return s.db.DB(ctx).Queries.DeleteComplianceQueuedScan(ctx, hostID)
+}
+
+// ClearQueuedScanIfUnchanged forgets the host's queued run_scan unless it was queued again after queuedAt was read.
+func (s *ComplianceStore) ClearQueuedScanIfUnchanged(ctx context.Context, hostID string, queuedAt pgtype.Timestamp) error {
+	return s.db.DB(ctx).Queries.DeleteComplianceQueuedScanIfUnchanged(ctx, db.DeleteComplianceQueuedScanIfUnchangedParams{
+		HostID: hostID, QueuedAt: queuedAt,
+	})
+}
