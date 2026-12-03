@@ -220,6 +220,10 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 		rebootAvail = handler.NewRebootAvailability(permissionsStore, handler.RebootsEnabledFunc(settingsStore), registry)
 	}
 	dashboardHandler.WithRebootAvailability(rebootAvail)
+	attentionHandler := handler.NewAttentionHandler(store.NewAttentionStore(dbProvider), permissionsStore, settingsStore, log).WithPolicies(policyResolver)
+	if registry != nil {
+		attentionHandler.WithConnectedAgents(registry)
+	}
 	hostsHandler.WithRebootAvailability(rebootAvail)
 	var loopQueue handler.PendingApplyEnqueuer
 	if queueClient != nil {
@@ -685,6 +689,7 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 			r.With(middleware.RequirePermission("can_manage_hosts", permissionsStore)).Delete("/repositories/{repositoryId}", repositoriesHandler.Delete)
 			r.With(middleware.RequirePermission("can_view_dashboard", permissionsStore)).Get("/dashboard/stats", dashboardHandler.Stats)
 			r.With(middleware.RequirePermission("can_view_dashboard", permissionsStore)).Get("/dashboard/navigation-stats", dashboardHandler.NavigationStats)
+			r.With(middleware.RequirePermission("can_view_dashboard", permissionsStore)).Get("/dashboard/attention", attentionHandler.Get)
 			r.With(middleware.RequirePermission("can_view_hosts", permissionsStore)).Get("/dashboard/host-filter-options", dashboardHandler.HostFilterOptions)
 			r.With(middleware.RequirePermission("can_view_hosts", permissionsStore)).Get("/dashboard/hosts", dashboardHandler.Hosts)
 			r.With(middleware.RequirePermission("can_view_hosts", permissionsStore)).Get("/dashboard/hosts/facets", dashboardHandler.HostFacets)

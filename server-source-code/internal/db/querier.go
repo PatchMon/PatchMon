@@ -179,6 +179,9 @@ type Querier interface {
 	// pgtype.Timestamp{Valid:false} as SQL NULL, which the IS NULL guard catches.
 	CountAgentActivity(ctx context.Context, arg CountAgentActivityParams) (int32, error)
 	CountAllHosts(ctx context.Context) (int64, error)
+	CountAttentionHosts(ctx context.Context, arg CountAttentionHostsParams) (CountAttentionHostsRow, error)
+	CountAttentionRuns(ctx context.Context, failedSince pgtype.Timestamp) (CountAttentionRunsRow, error)
+	CountAttentionSecurityUpdates(ctx context.Context) (int32, error)
 	// Running runs, batch hosts restarting from a post-patch reboot, and runs that just completed and whose
 	// reboot row is not written yet, so a sibling cannot take the slot in between.
 	CountBatchDisruptions(ctx context.Context, batchID *string) (int32, error)
@@ -227,6 +230,7 @@ type Querier interface {
 	CountStaleRepositories(ctx context.Context) (int32, error)
 	CountSuperadmins(ctx context.Context) (int64, error)
 	CountTfaRememberSessionsByUser(ctx context.Context, userID string) (int64, error)
+	CountUnacknowledgedAlerts(ctx context.Context) (CountUnacknowledgedAlertsRow, error)
 	CountUnacknowledgedPolicyUpgradeNotes(ctx context.Context) (int64, error)
 	CountUnacknowledgedPolicyUpgradeNotesByKind(ctx context.Context) ([]CountUnacknowledgedPolicyUpgradeNotesByKindRow, error)
 	CountUnfinishedRolloutRingHosts(ctx context.Context, arg CountUnfinishedRolloutRingHostsParams) (int32, error)
@@ -709,6 +713,12 @@ type Querier interface {
 	ListAllCalendarFeeds(ctx context.Context) ([]ListAllCalendarFeedsRow, error)
 	ListAllHostIDs(ctx context.Context) ([]string, error)
 	ListAllHostVulnerabilities(ctx context.Context) ([]ListAllHostVulnerabilitiesRow, error)
+	ListAttentionFailedRuns(ctx context.Context, arg ListAttentionFailedRunsParams) ([]ListAttentionFailedRunsRow, error)
+	ListAttentionOfflineHosts(ctx context.Context, arg ListAttentionOfflineHostsParams) ([]ListAttentionOfflineHostsRow, error)
+	ListAttentionPendingApprovalRuns(ctx context.Context, rowLimit int32) ([]ListAttentionPendingApprovalRunsRow, error)
+	ListAttentionRebootHosts(ctx context.Context, rowLimit int32) ([]ListAttentionRebootHostsRow, error)
+	ListAttentionSecurityHosts(ctx context.Context, rowLimit int32) ([]ListAttentionSecurityHostsRow, error)
+	ListAttentionUnacknowledgedAlerts(ctx context.Context, rowLimit int32) ([]ListAttentionUnacknowledgedAlertsRow, error)
 	ListAutoEnrollmentTokens(ctx context.Context) ([]ListAutoEnrollmentTokensRow, error)
 	ListCalendarChangeScopes(ctx context.Context) ([]ListCalendarChangeScopesRow, error)
 	ListCalendarFeedsByUser(ctx context.Context, userID string) ([]ListCalendarFeedsByUserRow, error)

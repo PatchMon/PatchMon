@@ -1,4 +1,4 @@
-import {
+import api, {
 	adminUsersAPI,
 	alertsAPI,
 	dashboardAPI,
@@ -27,6 +27,11 @@ export const licenseStatusQuery = {
 export const dashboardStatsQuery = {
 	queryKey: ["dashboardStats"],
 	queryFn: () => dashboardAPI.getStats().then((res) => res.data),
+};
+
+export const dashboardAttentionQuery = {
+	queryKey: ["dashboardAttention"],
+	queryFn: () => api.get("/dashboard/attention").then((res) => res.data),
 };
 
 export const hostFilterOptionsQuery = {

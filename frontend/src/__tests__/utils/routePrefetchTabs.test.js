@@ -6,6 +6,7 @@ import {
 	alertsAllQuery,
 	complianceActiveScansQuery,
 	complianceDashboardQuery,
+	dashboardAttentionQuery,
 	dashboardStatsQuery,
 	patchingDashboardQuery,
 	userPreferencesQuery,
@@ -59,11 +60,13 @@ describe("dashboard tab prefetch", () => {
 		expect(keys).not.toContain(JSON.stringify(alertAssigneesQuery.queryKey));
 	});
 
-	it("falls back to the Overview stats for no tab or an unknown tab", () => {
+	it("falls back to the Overview stats and attention list for no tab or an unknown tab", () => {
 		prefetchRoute("/");
 		prefetchRoute("/?tab=bogus");
 		expect(spy).toHaveBeenNthCalledWith(1, dashboardStatsQuery);
-		expect(spy).toHaveBeenNthCalledWith(2, dashboardStatsQuery);
+		expect(spy).toHaveBeenNthCalledWith(2, dashboardAttentionQuery);
+		expect(spy).toHaveBeenNthCalledWith(3, dashboardStatsQuery);
+		expect(spy).toHaveBeenNthCalledWith(4, dashboardAttentionQuery);
 	});
 
 	it("skips Vulnerabilities without a cached pmvas entitlement", () => {

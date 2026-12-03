@@ -1236,7 +1236,14 @@ const Layout = ({ children }) => {
 																	/>
 																)}
 															{subItem.name === "Reporting" && alertStats && (
-																<div className="ml-2 flex items-center gap-0.5">
+																<div
+																	className="ml-2 flex items-center gap-0.5"
+																	title={
+																		alertStats.unacknowledged > 0
+																			? `${alertStats.unacknowledged} not acknowledged`
+																			: undefined
+																	}
+																>
 																	{(alertStats.informational || 0) > 0 && (
 																		<span className="inline-flex items-center justify-center px-1.5 py-0.5 text-xs rounded bg-blue-100 text-blue-700 dark:bg-blue-900 dark:text-blue-200">
 																			{alertStats.informational}
@@ -1443,7 +1450,14 @@ const Layout = ({ children }) => {
 																/>
 															)}
 														{subItem.name === "Reporting" && alertStats && (
-															<div className="ml-2 flex items-center gap-0.5">
+															<div
+																className="ml-2 flex items-center gap-0.5"
+																title={
+																	alertStats.unacknowledged > 0
+																		? `${alertStats.unacknowledged} not acknowledged`
+																		: undefined
+																}
+															>
 																{(alertStats.informational || 0) > 0 && (
 																	<span className="inline-flex items-center justify-center px-1.5 py-0.5 text-xs rounded bg-blue-100 text-blue-700 dark:bg-blue-900 dark:text-blue-200">
 																		{alertStats.informational}
