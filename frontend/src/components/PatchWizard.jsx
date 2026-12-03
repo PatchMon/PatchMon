@@ -135,29 +135,27 @@ async function runWithConcurrency(items, limit, worker) {
 	await Promise.all(workers);
 }
 
-const HostPolicyNote = ({ hostPolicy, effective, preview }) => {
+const HostPolicyNote = ({ hostPolicy, effective, preview, immediate }) => {
 	if (!hostPolicy) return null;
 	const trigger = effective?.schedule?.trigger;
 	const automatic = Boolean(trigger) && trigger !== "manual";
-	const href = hostPolicy.id
-		? `/policies/${encodeURIComponent(hostPolicy.id)}`
-		: "/policies";
 	return (
 		<div className="mt-1 space-y-1 text-[11px] text-secondary-500 dark:text-secondary-400">
-			{automatic && (
+			{automatic && !immediate && (
 				<p>
 					{hostPolicy.name} also patches on its own (
 					{scheduleSummary({ schedule: effective.schedule })}). A run you start
-					here does not wait for that schedule; it starts at the time shown.
+					here does not wait for that schedule; it starts at the time shown
+					unless a coordination rule holds it.
 				</p>
 			)}
-			{preview?.policy_id && (
+			{preview?.policy_id && !immediate && (
 				<p>Start time set by patch policy {preview.policy_name}.</p>
 			)}
 			<p>
 				To use a different policy, assign one in{" "}
 				<a
-					href={href}
+					href="/policies"
 					target="_blank"
 					rel="noopener noreferrer"
 					className="inline-flex items-center gap-0.5 font-medium text-primary-600 dark:text-primary-400 hover:underline"
@@ -2507,6 +2505,7 @@ export default function PatchWizard({
 														hostPolicy={hostPolicy}
 														effective={effective}
 														preview={preview}
+														immediate={override === "immediate"}
 													/>
 												</div>
 												<div className="shrink-0">

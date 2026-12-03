@@ -1664,7 +1664,7 @@ describe("PatchWizard host policy on the Timing step", () => {
 			screen.getByText(/Weekly window also patches on its own/),
 		).toHaveTextContent("A run you start here does not wait for that schedule");
 		const link = screen.getByRole("link", { name: /Host Policies/ });
-		expect(link).toHaveAttribute("href", "/policies/p1");
+		expect(link).toHaveAttribute("href", "/policies");
 		expect(link).toHaveAttribute("target", "_blank");
 		expect(screen.queryByText(/Patching → Policies/)).toBeNull();
 		expect(screen.queryByText(/Default \(immediate\)/)).toBeNull();
@@ -1686,6 +1686,13 @@ describe("PatchWizard host policy on the Timing step", () => {
 			await screen.findByText("Start time set by patch policy Nightly 03:00."),
 		).toBeInTheDocument();
 		expect(screen.queryByText(/also patches on its own/)).toBeNull();
+		fireEvent.change(
+			screen.getByRole("combobox", { name: "Patch policy for alpha" }),
+			{
+				target: { value: "immediate" },
+			},
+		);
+		expect(screen.queryByText(/Start time set by patch policy/)).toBeNull();
 	});
 
 	it("shows the host policy on the Submit step", async () => {

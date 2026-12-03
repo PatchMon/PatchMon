@@ -1161,7 +1161,10 @@ const Reporting = () => {
 														)}
 													</td>
 													<td className={`${ALERT_TD} whitespace-nowrap`}>
-														{renderAssignSelect(alert, "px-2 py-1 w-36")}
+														{renderAssignSelect(
+															alert,
+															"px-2 py-1 w-full max-w-[12rem]",
+														)}
 													</td>
 													<td
 														className={`${ALERT_TD} whitespace-nowrap cursor-pointer`}
@@ -1182,7 +1185,7 @@ const Reporting = () => {
 													>
 														{renderMenuButton(
 															alert,
-															"p-1 text-secondary-500 hover:text-secondary-700 dark:hover:text-secondary-300 rounded-md hover:bg-secondary-100 dark:hover:bg-secondary-700",
+															"p-1 rounded-md hover:bg-secondary-100 dark:hover:bg-secondary-700",
 														)}
 													</td>
 												</tr>

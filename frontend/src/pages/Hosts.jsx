@@ -2338,7 +2338,7 @@ const Hosts = () => {
 					<button
 						type="button"
 						onClick={() => setShowBulkApplyModal(true)}
-						aria-label="Apply pending changes (selected hosts)"
+						aria-label="Apply changes (selected hosts)"
 						className="btn-outline flex items-center gap-1.5 px-3 min-h-[44px] sm:min-h-[36px] text-sm"
 					>
 						<Send className="h-4 w-4 flex-shrink-0" />
