@@ -38,6 +38,7 @@ import {
 	RUN_REBOOT_LOOKUP_LIMIT,
 	restartNeedsLookup,
 	restartStillMoving,
+	restartVerdictPending,
 	runRebootFor,
 } from "../../utils/runPhases";
 import { RESTART_REQUIRED_BANNER } from "../../utils/windowsPatching";
@@ -255,6 +256,9 @@ const RunDetail = () => {
 				data?.hosts?.awaiting_post_patch_report_run_id === data?.id
 			) {
 				return 3000;
+			}
+			if (restartVerdictPending(data)) {
+				return 5000;
 			}
 			return false;
 		},

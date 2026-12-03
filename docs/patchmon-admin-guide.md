@@ -2368,7 +2368,7 @@ For a patch run the steps are:
 3. **Waiting to start** (with the scheduled time), **Waiting for the host to pick it up**, or **Started on the host**.
 4. **Installing updates** while it runs, then **Updates installed**.
 5. **Checking the result** while PatchMon waits for the host's next inventory report, then **Result checked**.
-6. **Restart**, following the run's restart setting: skipped when no restart was asked for, "Only if needed" before an if-required run finishes, skipped as "Not needed" when the host did not ask for one, and otherwise the state of the restart PatchMon queued after the run (queued, sent, restarting, restarted, refused, failed, timed out or cancelled). A refused or failed restart shows the reason under the step.
+6. **Restart**, following the run's restart setting: skipped when no restart was asked for, "Only if needed" for an if-required run until the host has said whether it needs one (on Linux and FreeBSD that comes with the host's next inventory report after the run), skipped as "Not needed" when it does not, and otherwise the state of the restart PatchMon queued after the run (queued, sent, restarting, restarted, refused, failed, timed out or cancelled). A refused or failed restart shows the reason under the step.
 
 A dry run (validation) has four steps: **Asked for**, the preview on the host, **Waiting for approval** or **Approved**, and **Patch run created** once it is approved, because approving starts a separate patch run with its own page.
 

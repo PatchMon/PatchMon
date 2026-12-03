@@ -4,6 +4,7 @@ import {
 	REBOOT_QUEUE_GRACE_MS,
 	restartNeedsLookup,
 	restartStillMoving,
+	restartVerdictPending,
 	roughSpan,
 	runPhases,
 	runRebootFor,
@@ -182,6 +183,22 @@ describe("runPhases", () => {
 			).toMatchObject({ state: PHASE.SKIPPED, detail: "Not needed" });
 		});
 
+		it("waits for the host's verdict when if_required has none yet", () => {
+			expect(
+				restart(
+					done({ reboot_policy: "if_required", reboot_required: null }),
+					null,
+				),
+			).toMatchObject({ state: PHASE.UPCOMING, detail: "Only if needed" });
+		});
+
+		it("counts the queue grace from the run's last change", () => {
+			expect(
+				restart(done({ updated_at: ago(REBOOT_QUEUE_GRACE_MS / 2) }), null)
+					.state,
+			).toBe(PHASE.UPCOMING);
+		});
+
 		it("is upcoming while the reboot record is still loading", () => {
 			expect(restart(done(), undefined).state).toBe(PHASE.UPCOMING);
 		});
@@ -296,6 +313,13 @@ describe("runPhases", () => {
 				["approval", PHASE.UPCOMING, "Approval"],
 				["handoff", PHASE.UPCOMING, "Install updates"],
 			]);
+		});
+
+		it("queued for an offline host: still waits for the host", () => {
+			expect(phasesOf(dry({ status: "queued" }))[1]).toMatchObject({
+				state: PHASE.CURRENT,
+				title: "Waiting for the host to answer",
+			});
 		});
 
 		it("running: checks what would change", () => {
@@ -415,6 +439,21 @@ describe("restart lookup helpers", () => {
 		expect(restartStillMoving(completed(), { status: "completed" }, NOW)).toBe(
 			false,
 		);
+	});
+
+	it("polls for the restart verdict of a recent if_required run", () => {
+		const pending = completed({
+			reboot_policy: "if_required",
+			reboot_required: null,
+		});
+		expect(restartVerdictPending(pending, NOW)).toBe(true);
+		expect(
+			restartVerdictPending({ ...pending, reboot_required: false }, NOW),
+		).toBe(false);
+		expect(
+			restartVerdictPending({ ...pending, completed_at: ago(60 * MIN) }, NOW),
+		).toBe(false);
+		expect(restartVerdictPending(completed(), NOW)).toBe(false);
 	});
 
 	it("finds the reboot belonging to this run", () => {

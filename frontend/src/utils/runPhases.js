@@ -27,6 +27,13 @@ const ts = (value) => {
 	return Number.isFinite(t) ? t : null;
 };
 
+const lastChange = (run) => {
+	const times = [ts(run.completed_at), ts(run.updated_at)].filter(
+		(t) => t != null,
+	);
+	return times.length ? Math.max(...times) : null;
+};
+
 const iso = (value) => (ts(value) == null ? null : value);
 
 export const roughSpan = (ms) => {
@@ -129,11 +136,16 @@ const restartPhase = (run, { reboot, now }) => {
 		);
 	}
 	if (reboot) return rebootPhase(reboot, now);
+	if (policy === "if_required" && run.reboot_required == null) {
+		return phase("restart", "Restart", PHASE.UPCOMING, {
+			detail: "Only if needed",
+		});
+	}
 	if (policy === "if_required" && run.reboot_required !== true) {
 		return phase("restart", "Restart", PHASE.SKIPPED, { detail: "Not needed" });
 	}
 	if (reboot === undefined) return phase("restart", "Restart", PHASE.UPCOMING);
-	const done = ts(run.completed_at);
+	const done = lastChange(run);
 	if (done != null && now - done < REBOOT_QUEUE_GRACE_MS) {
 		return phase("restart", "Restart", PHASE.UPCOMING);
 	}
@@ -283,7 +295,7 @@ const dryRunPhases = (run, viewer, { now }) => {
 	const cancelled = s === "cancelled";
 	const ended = failed || cancelled;
 
-	if (s === "pending_validation") {
+	if (s === "pending_validation" || s === "queued") {
 		phases.push(
 			phase("preview", "Waiting for the host to answer", PHASE.CURRENT),
 		);
@@ -378,6 +390,22 @@ export const restartNeedsLookup = (run) =>
 export const restartStillMoving = (run, reboot, now = Date.now()) => {
 	if (!restartNeedsLookup(run)) return false;
 	if (reboot) return ACTIVE_REBOOT.has(reboot.status);
-	const done = ts(run.completed_at);
+	const done = lastChange(run);
 	return done != null && now - done < REBOOT_QUEUE_GRACE_MS;
+};
+
+export const RESTART_VERDICT_WAIT_MS = 15 * 60 * 1000;
+
+export const restartVerdictPending = (run, now = Date.now()) => {
+	if (
+		!run ||
+		run.dry_run ||
+		run.status !== "completed" ||
+		run.reboot_policy !== "if_required" ||
+		run.reboot_required != null
+	) {
+		return false;
+	}
+	const done = ts(run.completed_at);
+	return done != null && now - done < RESTART_VERDICT_WAIT_MS;
 };
