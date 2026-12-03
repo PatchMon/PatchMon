@@ -27,6 +27,7 @@ import ModalPortal from "../components/ui/ModalPortal";
 import TableShell from "../components/ui/TableShell";
 import Toggle from "../components/ui/Toggle";
 import { useDialogFocus } from "../components/ui/useDialogFocus";
+import { useAuth } from "../contexts/AuthContext";
 import { useToast } from "../contexts/ToastContext";
 import { useTabParam } from "../hooks/useTabParam";
 import {
@@ -61,6 +62,10 @@ const COMPLIANCE_TABS = [
 const Compliance = () => {
 	const queryClient = useQueryClient();
 	const toast = useToast();
+	const { canManagePolicies, canManageHosts } = useAuth();
+	const canTurnOnCompliance = Boolean(
+		canManagePolicies?.() && canManageHosts?.(),
+	);
 	const location = useLocation();
 	const [searchParams, setSearchParams] = useSearchParams();
 	const [activeTab, setActiveTab] = useState(() => {
@@ -491,6 +496,158 @@ const Compliance = () => {
 		});
 	};
 
+	const offRows = allHostsTableRows.filter(
+		(row) => !(row.compliance_enabled || row.compliance_docker_bench_enabled),
+	);
+	const defaultHostsView =
+		tableFilter !== "never-scanned" && profileTypeFilter === "all";
+	const showComplianceOffState =
+		defaultHostsView && hostsTableRows.length === 0 && offRows.length > 0;
+	const showComplianceOffNote =
+		defaultHostsView && hostsTableRows.length > 0 && offRows.length > 0;
+	const offHostsSentence =
+		offRows.length === 1
+			? "Your host does not have compliance scanning turned on."
+			: `None of your ${offRows.length} hosts has compliance scanning turned on.`;
+
+	const scanStateFor = (row) => {
+		const active_scan = activeScans.find((s) => s.hostId === row.host_id);
+		return {
+			active_scan,
+			is_scanning:
+				!!active_scan ||
+				(triggerSingleScanMutation.isPending &&
+					triggerSingleScanMutation.variables?.hostId === row.host_id),
+			is_cancelling:
+				cancelScanMutation.isPending &&
+				cancelScanMutation.variables?.hostId === row.host_id,
+			is_waiting: scanWaitsForHost(active_scan),
+		};
+	};
+
+	const rowStatusLabel = (row) =>
+		row.score == null
+			? "Not scanned"
+			: {
+					compliant: "Compliant",
+					warning: "Warning",
+					critical: "Critical",
+				}[hostComplianceStatus(row)];
+
+	const statusIcon = (row, size) => {
+		if (row.score == null) {
+			return (
+				<ShieldOff
+					className={`${size} text-secondary-400 dark:text-white`}
+					title="Not scanned"
+				/>
+			);
+		}
+		const status = hostComplianceStatus(row);
+		if (status === "compliant") {
+			return (
+				<ShieldCheck
+					className={`${size} text-green-600 dark:text-green-400`}
+					title="Compliant"
+				/>
+			);
+		}
+		if (status === "warning") {
+			return (
+				<AlertTriangle
+					className={`${size} text-yellow-600 dark:text-yellow-400`}
+					title="Warning"
+				/>
+			);
+		}
+		return (
+			<ShieldAlert
+				className={`${size} text-red-600 dark:text-red-400`}
+				title="Critical"
+			/>
+		);
+	};
+
+	const lastActivityText = (row, st) => {
+		if (st.is_waiting) return "Queued, host offline";
+		if (st.is_scanning) {
+			return st.active_scan?.isPending
+				? "Starting..."
+				: PROFILE_TYPE_LABELS[st.active_scan?.profileType] || "Scanning...";
+		}
+		if (!row.last_scan_date) return "Never scanned";
+		return `${row.last_activity_title || "Scan"} · ${formatDistanceToNow(new Date(row.last_scan_date), { addSuffix: true })}`;
+	};
+
+	const modeBadge = (row) =>
+		row.compliance_mode === "disabled" ? (
+			<span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-secondary-100 text-secondary-600 dark:bg-secondary-700 dark:text-white">
+				Disabled
+			</span>
+		) : (
+			<span
+				className={`inline-flex items-center px-2 py-0.5 rounded text-xs font-medium ${
+					row.compliance_mode === "on-demand"
+						? "bg-amber-100 text-amber-800 dark:bg-amber-900/30 dark:text-amber-400"
+						: "bg-blue-100 text-blue-800 dark:bg-blue-900/30 dark:text-blue-400"
+				}`}
+			>
+				{row.compliance_mode === "on-demand" ? "On-demand" : "Scheduled"}
+			</span>
+		);
+
+	const scannersText = (row) => {
+		const osScanner = isMacRow(row) ? "mSCP" : "OpenSCAP";
+		if (row.compliance_enabled && row.docker_enabled) {
+			return `${osScanner}, Docker`;
+		}
+		if (row.compliance_enabled) return osScanner;
+		return row.docker_enabled ? "Docker" : " -";
+	};
+
+	const renderRunButton = (row, st, size, iconSize) => {
+		const hostName = row.friendly_name || row.hostname || "Host";
+		if (st.is_scanning) {
+			const title = st.is_cancelling
+				? "Cancelling..."
+				: st.is_waiting
+					? "Cancel queued scan"
+					: "Cancel running scan";
+			return (
+				<button
+					type="button"
+					onClick={() =>
+						cancelScanMutation.mutate({ hostId: row.host_id, hostName })
+					}
+					disabled={st.is_cancelling}
+					className={`inline-flex items-center justify-center ${size} border border-transparent rounded text-white bg-red-600 hover:bg-red-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-red-500 transition-colors duration-200 disabled:opacity-50 disabled:cursor-not-allowed`}
+					title={title}
+					aria-label={`${title} on ${hostName}`}
+				>
+					{st.is_cancelling ? (
+						<RefreshCw className={`${iconSize} animate-spin`} />
+					) : (
+						<StopCircle className={iconSize} />
+					)}
+				</button>
+			);
+		}
+		return (
+			<button
+				type="button"
+				onClick={() =>
+					triggerSingleScanMutation.mutate({ hostId: row.host_id, hostName })
+				}
+				disabled={triggerSingleScanMutation.isPending}
+				className={`inline-flex items-center justify-center ${size} border border-transparent rounded text-white bg-green-600 hover:bg-green-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-green-500 transition-colors duration-200 disabled:opacity-50 disabled:cursor-not-allowed`}
+				title="Run compliance scan"
+				aria-label={`Run compliance scan on ${hostName}`}
+			>
+				<Play className={iconSize} />
+			</button>
+		);
+	};
+
 	const _openBulkScanModal = () => {
 		setBulkScanResult(null);
 		setShowBulkScanModal(true);
@@ -526,326 +683,370 @@ const Compliance = () => {
 
 			{/* ==================== HOSTS TAB ==================== */}
 			{activeTab === "hosts" && (
-				<>
-					{/* Hosts table - full width; last activity per row */}
-					<div className="card p-4 md:p-6">
-						{tableFilter === "never-scanned" && (
-							<p className="text-sm text-primary-600 dark:text-primary-400 mb-4">
-								Showing never-scanned hosts only. Click the Never scanned card
-								again to clear.
+				<div className="card p-4 md:p-6">
+					{tableFilter === "never-scanned" && (
+						<p className="text-sm text-primary-600 dark:text-primary-400 mb-4">
+							Showing never-scanned hosts only. Click the Never scanned card
+							again to clear.
+						</p>
+					)}
+					{profileTypeFilter !== "all" && (
+						<div className="flex flex-wrap items-center gap-2 mb-4">
+							<p className="text-sm text-primary-600 dark:text-primary-400">
+								Showing hosts with {getFilterDisplayName()} scanning enabled.
 							</p>
-						)}
-						{profileTypeFilter !== "all" && (
-							<div className="flex flex-wrap items-center gap-2 mb-4">
-								<p className="text-sm text-primary-600 dark:text-primary-400">
-									Showing hosts with {getFilterDisplayName()} scanning enabled.
-								</p>
+							<button
+								type="button"
+								onClick={clearProfileTypeFilter}
+								className="inline-flex items-center gap-1 min-h-[44px] px-2 text-sm font-medium text-primary-600 dark:text-primary-400 hover:text-primary-700 dark:hover:text-primary-300"
+							>
+								<X className="h-3.5 w-3.5" />
+								Clear filter
+							</button>
+						</div>
+					)}
+					{showComplianceOffState ? (
+						<div className="text-center py-12" data-testid="compliance-off">
+							<ShieldOff className="h-12 w-12 text-secondary-400 mx-auto mb-4" />
+							<h3 className="text-lg font-medium text-secondary-900 dark:text-white mb-2">
+								Compliance scanning is off
+							</h3>
+							<p className="text-secondary-600 dark:text-white max-w-xl mx-auto">
+								{offHostsSentence} Hosts that have never been scanned are
+								counted under Never scanned.{" "}
+								{canTurnOnCompliance
+									? "Turn on Compliance scanning in a host policy's Integrations section, then Apply it to the hosts."
+									: "Someone who can manage host policies can turn it on in a host policy under Host Policies."}
+							</p>
+							<div className="mt-6 flex flex-wrap items-center justify-center gap-3">
+								{canTurnOnCompliance && (
+									<Link
+										to="/policies"
+										className="btn-primary inline-flex items-center gap-2 min-h-[44px] sm:min-h-0"
+									>
+										<ShieldCheck className="h-4 w-4" />
+										Open Host Policies
+									</Link>
+								)}
 								<button
 									type="button"
-									onClick={clearProfileTypeFilter}
-									className="inline-flex items-center gap-1 min-h-[44px] px-2 text-sm font-medium text-primary-600 dark:text-primary-400 hover:text-primary-700 dark:hover:text-primary-300"
+									onClick={() => setTableFilter("never-scanned")}
+									className="btn-outline min-h-[44px] sm:min-h-0"
 								>
-									<X className="h-3.5 w-3.5" />
-									Clear filter
+									Show never-scanned hosts
 								</button>
 							</div>
-						)}
-						<TableShell>
-							<table className="min-w-full divide-y divide-secondary-200 dark:divide-secondary-600">
-								<thead className="bg-secondary-50 dark:bg-secondary-700">
-									<tr>
-										<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white whitespace-nowrap w-16">
-											Run
-										</th>
-										<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white">
-											Host name
-										</th>
-										<th
-											className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white w-12"
-											title="Compliance status"
+						</div>
+					) : (
+						<>
+							{showComplianceOffNote && (
+								<div
+									className="mb-4 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-secondary-600 dark:text-secondary-300"
+									data-testid="compliance-off-note"
+								>
+									<span>
+										{offRows.length}{" "}
+										{offRows.length === 1 ? "host is" : "hosts are"} not listed
+										because compliance scanning is off for{" "}
+										{offRows.length === 1 ? "it" : "them"}.
+									</span>
+									<button
+										type="button"
+										onClick={() => setTableFilter("never-scanned")}
+										className="min-h-[44px] sm:min-h-0 font-medium text-primary-600 dark:text-primary-400 hover:underline"
+									>
+										Show never-scanned hosts
+									</button>
+									{canTurnOnCompliance && (
+										<Link
+											to="/policies"
+											className="min-h-[44px] sm:min-h-0 inline-flex items-center font-medium text-primary-600 dark:text-primary-400 hover:underline"
 										>
-											Status
-										</th>
-										<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white">
-											Last activity
-										</th>
-										<th className="px-4 py-2 text-right text-xs font-medium text-secondary-500 dark:text-white">
-											Passed
-										</th>
-										<th className="px-4 py-2 text-right text-xs font-medium text-secondary-500 dark:text-white">
-											Failed
-										</th>
-										<th className="px-4 py-2 text-right text-xs font-medium text-secondary-500 dark:text-white">
-											Skipped
-										</th>
-										<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white">
-											Scanner status
-										</th>
-										<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white">
-											Mode
-										</th>
-										<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white">
-											Scanners
-										</th>
-									</tr>
-								</thead>
-								<tbody className="bg-white dark:bg-secondary-800 divide-y divide-secondary-200 dark:divide-secondary-600 text-sm">
-									{hostsTableRows.length === 0 ? (
-										<tr>
-											<td
-												colSpan={10}
-												className="px-4 py-8 text-center text-secondary-500 dark:text-white"
+											Turn it on in Host Policies
+										</Link>
+									)}
+								</div>
+							)}
+							<div className="md:hidden space-y-3">
+								{hostsTableRows.length === 0 ? (
+									<p className="py-8 text-center text-secondary-500 dark:text-white">
+										No hosts
+									</p>
+								) : (
+									hostsTableRows.map((row) => {
+										const st = scanStateFor(row);
+										const status = rowStatusLabel(row);
+										return (
+											<div
+												key={row.host_id}
+												data-testid="compliance-host-card"
+												className="card p-4 space-y-3"
 											>
-												No hosts
-											</td>
-										</tr>
-									) : (
-										hostsTableRows.map((row) => {
-											const active_scan = activeScans.find(
-												(s) => s.hostId === row.host_id,
-											);
-											const is_scanning =
-												!!active_scan ||
-												(triggerSingleScanMutation.isPending &&
-													triggerSingleScanMutation.variables?.hostId ===
-														row.host_id);
-											const is_cancelling =
-												cancelScanMutation.isPending &&
-												cancelScanMutation.variables?.hostId === row.host_id;
-											const is_waiting = scanWaitsForHost(active_scan);
-											return (
-												<tr
-													key={row.host_id}
-													className={
-														is_scanning && !is_waiting
-															? "bg-blue-950/30 dark:bg-blue-950/30 hover:bg-blue-950/40 dark:hover:bg-blue-950/40"
-															: "hover:bg-secondary-50 dark:hover:bg-secondary-700"
-													}
-												>
-													<td className="px-4 py-2 whitespace-nowrap">
-														{is_scanning ? (
-															<button
-																type="button"
-																onClick={() =>
-																	cancelScanMutation.mutate({
-																		hostId: row.host_id,
-																		hostName:
-																			row.friendly_name ||
-																			row.hostname ||
-																			"Host",
-																	})
-																}
-																disabled={is_cancelling}
-																className="inline-flex items-center justify-center w-6 h-6 border border-transparent rounded text-white bg-red-600 hover:bg-red-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-red-500 transition-colors duration-200 disabled:opacity-50 disabled:cursor-not-allowed"
-																title={
-																	is_cancelling
-																		? "Cancelling..."
-																		: is_waiting
-																			? "Cancel queued scan"
-																			: "Cancel running scan"
-																}
-															>
-																{is_cancelling ? (
-																	<RefreshCw className="h-3 w-3 animate-spin" />
-																) : (
-																	<StopCircle className="h-3.5 w-3.5" />
-																)}
-															</button>
-														) : (
-															<button
-																type="button"
-																onClick={() =>
-																	triggerSingleScanMutation.mutate({
-																		hostId: row.host_id,
-																		hostName:
-																			row.friendly_name ||
-																			row.hostname ||
-																			"Host",
-																	})
-																}
-																disabled={triggerSingleScanMutation.isPending}
-																className="inline-flex items-center justify-center w-6 h-6 border border-transparent rounded text-white bg-green-600 hover:bg-green-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-green-500 transition-colors duration-200 disabled:opacity-50 disabled:cursor-not-allowed"
-																title="Run compliance scan"
-															>
-																<Play className="h-3 w-3" />
-															</button>
-														)}
-													</td>
-													<td className="px-4 py-2 whitespace-nowrap">
+												<div className="flex items-start justify-between gap-3">
+													<div className="min-w-0 flex-1">
 														<Link
 															to={`/compliance/hosts/${row.host_id}`}
-															className="text-secondary-900 dark:text-white hover:text-primary-600 dark:hover:text-primary-400 hover:underline font-medium"
+															className="block text-base font-semibold text-secondary-900 dark:text-white hover:underline truncate"
 														>
 															{row.friendly_name || row.hostname || " -"}
 														</Link>
-													</td>
-													<td
-														className="px-4 py-2 whitespace-nowrap"
-														title={
-															row.score != null
-																? `${{ compliant: "Compliant", warning: "Warning", critical: "Critical" }[hostComplianceStatus(row)]}${row.score_profile_name ? ` · ${row.score_profile_name}` : ""} (${Math.round(row.score)}%)`
-																: undefined
-														}
-													>
-														{row.score != null ? (
-															hostComplianceStatus(row) === "compliant" ? (
-																<ShieldCheck
-																	className="h-5 w-5 text-green-600 dark:text-green-400"
-																	title="Compliant"
-																/>
-															) : hostComplianceStatus(row) === "warning" ? (
-																<AlertTriangle
-																	className="h-5 w-5 text-yellow-600 dark:text-yellow-400"
-																	title="Warning"
-																/>
-															) : (
-																<ShieldAlert
-																	className="h-5 w-5 text-red-600 dark:text-red-400"
-																	title="Critical"
-																/>
-															)
-														) : (
-															<ShieldOff
-																className="h-5 w-5 text-secondary-400 dark:text-white"
-																title="Not scanned"
-															/>
-														)}
-													</td>
-													<td
-														className="px-4 py-2 whitespace-nowrap text-secondary-700 dark:text-white"
-														title={
-															is_waiting
-																? "Host offline. The scan starts when the agent reconnects."
-																: is_scanning
-																	? `Scan running${active_scan?.startedAt ? ` · started ${formatDistanceToNow(new Date(active_scan.startedAt), { addSuffix: true })}` : ""}`
-																	: row.last_scan_date
-																		? `${row.last_activity_title || "Scan"} · ${formatDistanceToNow(new Date(row.last_scan_date), { addSuffix: true })}`
-																		: undefined
-														}
-													>
-														{is_waiting ? (
-															<span className="inline-flex items-center gap-1.5 text-warning-700 dark:text-warning-300">
-																<Clock className="h-3 w-3" />
-																<span className="text-xs font-medium">
-																	Queued, host offline
-																</span>
+														<p className="mt-1 flex items-center gap-1.5 text-sm text-secondary-600 dark:text-secondary-300">
+															{statusIcon(row, "h-4 w-4")}
+															<span>
+																{status}
+																{row.score != null
+																	? ` (${Math.round(row.score)}%)`
+																	: ""}
 															</span>
-														) : is_scanning ? (
-															<span className="inline-flex items-center gap-1.5 text-blue-400">
-																<RefreshCw className="h-3 w-3 animate-spin" />
-																<span className="text-xs font-medium">
-																	{active_scan?.isPending
-																		? "Starting..."
-																		: PROFILE_TYPE_LABELS[
-																				active_scan?.profileType
-																			] || "Scanning..."}
-																</span>
-															</span>
-														) : (
-															row.last_activity_title ||
-															(row.last_scan_date ? "Scan" : " -")
-														)}
-													</td>
-													<td className="px-4 py-2 text-right whitespace-nowrap">
-														{row.passed != null ? (
-															<button
-																type="button"
-																onClick={() => openHostScanResults(row, "pass")}
-																className="text-green-600 dark:text-green-400 hover:underline font-medium tabular-nums"
-																title="View passing rules for this host"
-															>
-																{row.passed}
-															</button>
-														) : (
-															" -"
-														)}
-													</td>
-													<td className="px-4 py-2 text-right whitespace-nowrap">
-														{row.failed != null ? (
-															<button
-																type="button"
-																onClick={() => openHostScanResults(row, "fail")}
-																className="text-red-600 dark:text-red-400 hover:underline font-medium tabular-nums"
-																title="View failing rules for this host"
-															>
-																{row.failed}
-															</button>
-														) : (
-															" -"
-														)}
-													</td>
-													<td className="px-4 py-2 text-right whitespace-nowrap">
-														{row.skipped != null ? (
-															<button
-																type="button"
-																onClick={() =>
-																	openHostScanResults(row, "skipped")
-																}
-																className="text-secondary-600 dark:text-white hover:underline font-medium tabular-nums"
-																title="View skipped/N/A rules for this host"
-															>
-																{row.skipped}
-															</button>
-														) : (
-															" -"
-														)}
-													</td>
-													<td className="px-4 py-2 whitespace-nowrap">
-														<span
-															className={`inline-flex items-center px-2 py-0.5 rounded text-xs font-medium ${
-																row.scanner_status === "Scanned"
-																	? "bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-400"
-																	: row.scanner_status === "Enabled"
-																		? "bg-blue-100 text-blue-800 dark:bg-blue-900/30 dark:text-blue-400"
-																		: "bg-secondary-100 text-secondary-700 dark:bg-secondary-700 dark:text-white"
-															}`}
+														</p>
+														<p className="mt-1 text-xs text-secondary-500 dark:text-secondary-400 truncate">
+															{lastActivityText(row, st)}
+														</p>
+													</div>
+													{renderRunButton(
+														row,
+														st,
+														"min-w-[44px] min-h-[44px] flex-shrink-0",
+														"h-5 w-5",
+													)}
+												</div>
+												{row.passed != null && (
+													<div className="grid grid-cols-3 gap-2 text-center text-sm">
+														<button
+															type="button"
+															onClick={() => openHostScanResults(row, "pass")}
+															className="min-h-[44px] rounded-md bg-secondary-50 dark:bg-secondary-700 text-green-600 dark:text-green-400 font-medium tabular-nums"
 														>
-															{row.scanner_status}
-														</span>
-													</td>
-													<td className="px-4 py-2 whitespace-nowrap">
-														{row.compliance_mode === "disabled" ? (
-															<span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-secondary-100 text-secondary-600 dark:bg-secondary-700 dark:text-white">
-																Disabled
-															</span>
-														) : (
+															{row.passed} passed
+														</button>
+														<button
+															type="button"
+															onClick={() => openHostScanResults(row, "fail")}
+															className="min-h-[44px] rounded-md bg-secondary-50 dark:bg-secondary-700 text-red-600 dark:text-red-400 font-medium tabular-nums"
+														>
+															{row.failed} failed
+														</button>
+														<button
+															type="button"
+															onClick={() =>
+																openHostScanResults(row, "skipped")
+															}
+															className="min-h-[44px] rounded-md bg-secondary-50 dark:bg-secondary-700 text-secondary-600 dark:text-white font-medium tabular-nums"
+														>
+															{row.skipped} skipped
+														</button>
+													</div>
+												)}
+												<div className="pt-2 border-t border-secondary-200 dark:border-secondary-600 flex flex-wrap items-center gap-2 text-xs">
+													{modeBadge(row)}
+													<span className="text-secondary-600 dark:text-secondary-300">
+														{scannersText(row)}
+													</span>
+												</div>
+											</div>
+										);
+									})
+								)}
+							</div>
+							<TableShell className="hidden md:block">
+								<table className="min-w-full divide-y divide-secondary-200 dark:divide-secondary-600">
+									<thead className="bg-secondary-50 dark:bg-secondary-700">
+										<tr>
+											<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white whitespace-nowrap w-16">
+												Run
+											</th>
+											<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white">
+												Host name
+											</th>
+											<th
+												className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white w-12"
+												title="Compliance status"
+											>
+												Status
+											</th>
+											<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white">
+												Last activity
+											</th>
+											<th className="px-4 py-2 text-right text-xs font-medium text-secondary-500 dark:text-white">
+												Passed
+											</th>
+											<th className="px-4 py-2 text-right text-xs font-medium text-secondary-500 dark:text-white">
+												Failed
+											</th>
+											<th className="px-4 py-2 text-right text-xs font-medium text-secondary-500 dark:text-white">
+												Skipped
+											</th>
+											<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white">
+												Scanner status
+											</th>
+											<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white">
+												Mode
+											</th>
+											<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white">
+												Scanners
+											</th>
+										</tr>
+									</thead>
+									<tbody className="bg-white dark:bg-secondary-800 divide-y divide-secondary-200 dark:divide-secondary-600 text-sm">
+										{hostsTableRows.length === 0 ? (
+											<tr>
+												<td
+													colSpan={10}
+													className="px-4 py-8 text-center text-secondary-500 dark:text-white"
+												>
+													No hosts
+												</td>
+											</tr>
+										) : (
+											hostsTableRows.map((row) => {
+												const st = scanStateFor(row);
+												return (
+													<tr
+														key={row.host_id}
+														className={
+															st.is_scanning && !st.is_waiting
+																? "bg-blue-950/30 dark:bg-blue-950/30 hover:bg-blue-950/40 dark:hover:bg-blue-950/40"
+																: "hover:bg-secondary-50 dark:hover:bg-secondary-700"
+														}
+													>
+														<td className="px-4 py-2 whitespace-nowrap">
+															{renderRunButton(
+																row,
+																st,
+																"w-6 h-6",
+																"h-3.5 w-3.5",
+															)}
+														</td>
+														<td className="px-4 py-2 whitespace-nowrap">
+															<Link
+																to={`/compliance/hosts/${row.host_id}`}
+																className="text-secondary-900 dark:text-white hover:text-primary-600 dark:hover:text-primary-400 hover:underline font-medium"
+															>
+																{row.friendly_name || row.hostname || " -"}
+															</Link>
+														</td>
+														<td
+															className="px-4 py-2 whitespace-nowrap"
+															title={
+																row.score != null
+																	? `${rowStatusLabel(row)}${row.score_profile_name ? ` · ${row.score_profile_name}` : ""} (${Math.round(row.score)}%)`
+																	: undefined
+															}
+														>
+															{statusIcon(row, "h-5 w-5")}
+														</td>
+														<td
+															className="px-4 py-2 whitespace-nowrap text-secondary-700 dark:text-white"
+															title={
+																st.is_waiting
+																	? "Host offline. The scan starts when the agent reconnects."
+																	: st.is_scanning
+																		? `Scan running${st.active_scan?.startedAt ? ` · started ${formatDistanceToNow(new Date(st.active_scan.startedAt), { addSuffix: true })}` : ""}`
+																		: row.last_scan_date
+																			? `${row.last_activity_title || "Scan"} · ${formatDistanceToNow(new Date(row.last_scan_date), { addSuffix: true })}`
+																			: undefined
+															}
+														>
+															{st.is_waiting ? (
+																<span className="inline-flex items-center gap-1.5 text-warning-700 dark:text-warning-300">
+																	<Clock className="h-3 w-3" />
+																	<span className="text-xs font-medium">
+																		Queued, host offline
+																	</span>
+																</span>
+															) : st.is_scanning ? (
+																<span className="inline-flex items-center gap-1.5 text-blue-400">
+																	<RefreshCw className="h-3 w-3 animate-spin" />
+																	<span className="text-xs font-medium">
+																		{st.active_scan?.isPending
+																			? "Starting..."
+																			: PROFILE_TYPE_LABELS[
+																					st.active_scan?.profileType
+																				] || "Scanning..."}
+																	</span>
+																</span>
+															) : (
+																row.last_activity_title ||
+																(row.last_scan_date ? "Scan" : " -")
+															)}
+														</td>
+														<td className="px-4 py-2 text-right whitespace-nowrap">
+															{row.passed != null ? (
+																<button
+																	type="button"
+																	onClick={() =>
+																		openHostScanResults(row, "pass")
+																	}
+																	className="text-green-600 dark:text-green-400 hover:underline font-medium tabular-nums"
+																	title="View passing rules for this host"
+																>
+																	{row.passed}
+																</button>
+															) : (
+																" -"
+															)}
+														</td>
+														<td className="px-4 py-2 text-right whitespace-nowrap">
+															{row.failed != null ? (
+																<button
+																	type="button"
+																	onClick={() =>
+																		openHostScanResults(row, "fail")
+																	}
+																	className="text-red-600 dark:text-red-400 hover:underline font-medium tabular-nums"
+																	title="View failing rules for this host"
+																>
+																	{row.failed}
+																</button>
+															) : (
+																" -"
+															)}
+														</td>
+														<td className="px-4 py-2 text-right whitespace-nowrap">
+															{row.skipped != null ? (
+																<button
+																	type="button"
+																	onClick={() =>
+																		openHostScanResults(row, "skipped")
+																	}
+																	className="text-secondary-600 dark:text-white hover:underline font-medium tabular-nums"
+																	title="View skipped/N/A rules for this host"
+																>
+																	{row.skipped}
+																</button>
+															) : (
+																" -"
+															)}
+														</td>
+														<td className="px-4 py-2 whitespace-nowrap">
 															<span
 																className={`inline-flex items-center px-2 py-0.5 rounded text-xs font-medium ${
-																	row.compliance_mode === "on-demand"
-																		? "bg-amber-100 text-amber-800 dark:bg-amber-900/30 dark:text-amber-400"
-																		: "bg-blue-100 text-blue-800 dark:bg-blue-900/30 dark:text-blue-400"
+																	row.scanner_status === "Scanned"
+																		? "bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-400"
+																		: row.scanner_status === "Enabled"
+																			? "bg-blue-100 text-blue-800 dark:bg-blue-900/30 dark:text-blue-400"
+																			: "bg-secondary-100 text-secondary-700 dark:bg-secondary-700 dark:text-white"
 																}`}
 															>
-																{row.compliance_mode === "on-demand"
-																	? "On-demand"
-																	: "Scheduled"}
+																{row.scanner_status}
 															</span>
-														)}
-													</td>
-													<td className="px-4 py-2 whitespace-nowrap text-secondary-700 dark:text-white">
-														{(() => {
-															const osScanner = isMacRow(row)
-																? "mSCP"
-																: "OpenSCAP";
-															return row.compliance_enabled &&
-																row.docker_enabled
-																? `${osScanner}, Docker`
-																: row.compliance_enabled
-																	? osScanner
-																	: row.docker_enabled
-																		? "Docker"
-																		: " -";
-														})()}
-													</td>
-												</tr>
-											);
-										})
-									)}
-								</tbody>
-							</table>
-						</TableShell>
-					</div>
-				</>
+														</td>
+														<td className="px-4 py-2 whitespace-nowrap">
+															{modeBadge(row)}
+														</td>
+														<td className="px-4 py-2 whitespace-nowrap text-secondary-700 dark:text-white">
+															{scannersText(row)}
+														</td>
+													</tr>
+												);
+											})
+										)}
+									</tbody>
+								</table>
+							</TableShell>
+						</>
+					)}
+				</div>
 			)}
 
 			{/* Bulk Scan Modal */}

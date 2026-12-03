@@ -727,6 +727,15 @@ const Layout = ({ children }) => {
 		};
 	}, []);
 
+	useEffect(() => {
+		const root = document.documentElement;
+		root.style.setProperty(
+			"--app-sidebar-w",
+			sidebarCollapsed ? "4rem" : "13.5rem",
+		);
+		return () => root.style.removeProperty("--app-sidebar-w");
+	}, [sidebarCollapsed]);
+
 	const renderSidebarSearch = (collapsed, withLabel = false) => (
 		<Tooltip
 			content={`Search (${searchShortcut})`}

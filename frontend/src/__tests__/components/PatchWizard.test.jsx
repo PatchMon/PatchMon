@@ -20,9 +20,15 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const { toastWarning, authState } = vi.hoisted(() => ({
+const { toastWarning, authState, getEffective } = vi.hoisted(() => ({
 	toastWarning: vi.fn(),
 	authState: { canReboot: true },
+	getEffective: vi.fn(),
+}));
+
+vi.mock("../../utils/hostPolicy", async (importOriginal) => ({
+	...(await importOriginal()),
+	hostPolicyAPI: { getEffective },
 }));
 
 vi.mock("../../contexts/AuthContext", async (importOriginal) => ({
@@ -1614,5 +1620,85 @@ describe("PatchWizard offline hosts", () => {
 		expect(
 			screen.queryByRole("button", { name: "Leave offline hosts out" }),
 		).toBeNull();
+	});
+});
+
+describe("PatchWizard host policy on the Timing step", () => {
+	const weekly = {
+		winning_policy: {
+			id: "p1",
+			name: "Weekly window",
+			via: "group",
+			group_name: "Production",
+		},
+		schedule: {
+			trigger: "recurring",
+			recurrence: "weekly",
+			weekdays: [0],
+			window_start: "02:00",
+			timezone: "Europe/London",
+		},
+	};
+
+	beforeEach(() => {
+		vi.clearAllMocks();
+		patchingAPI.getPreviewRun.mockResolvedValue({
+			policy_name: "Default (immediate)",
+			policy_id: "",
+			run_at_iso: "2026-12-03T10:00:00Z",
+			agent_connected: true,
+		});
+		getEffective.mockResolvedValue(weekly);
+	});
+
+	it("names the host policy that applies and links to Host Policies", async () => {
+		renderWizard(HOSTS.slice(0, 1), { initialStep: 0 });
+		const select = await screen.findByRole("combobox", {
+			name: "Patch policy for alpha",
+		});
+		await waitFor(() =>
+			expect(select).toHaveDisplayValue("Use host policy (Weekly window)"),
+		);
+		expect(getEffective).toHaveBeenCalledWith("h1");
+		expect(
+			screen.getByText(/Weekly window also patches on its own/),
+		).toHaveTextContent("A run you start here does not wait for that schedule");
+		const link = screen.getByRole("link", { name: /Host Policies/ });
+		expect(link).toHaveAttribute("href", "/policies");
+		expect(link).toHaveAttribute("target", "_blank");
+		expect(screen.queryByText(/Patching → Policies/)).toBeNull();
+		expect(screen.queryByText(/Default \(immediate\)/)).toBeNull();
+	});
+
+	it("says when a patch policy still sets the start time", async () => {
+		patchingAPI.getPreviewRun.mockResolvedValue({
+			policy_name: "Nightly 03:00",
+			policy_id: "legacy-1",
+			run_at_iso: "2026-12-04T03:00:00Z",
+			agent_connected: true,
+		});
+		getEffective.mockResolvedValue({
+			winning_policy: { id: "p2", name: "Nightly 03:00", via: "host" },
+			schedule: { trigger: "manual" },
+		});
+		renderWizard(HOSTS.slice(0, 1), { initialStep: 0 });
+		expect(
+			await screen.findByText("Start time set by patch policy Nightly 03:00."),
+		).toBeInTheDocument();
+		expect(screen.queryByText(/also patches on its own/)).toBeNull();
+		fireEvent.change(
+			screen.getByRole("combobox", { name: "Patch policy for alpha" }),
+			{
+				target: { value: "immediate" },
+			},
+		);
+		expect(screen.queryByText(/Start time set by patch policy/)).toBeNull();
+	});
+
+	it("shows the host policy on the Submit step", async () => {
+		renderWizard(HOSTS.slice(0, 1));
+		expect(
+			await screen.findByText("Host policy: Weekly window"),
+		).toBeInTheDocument();
 	});
 });
