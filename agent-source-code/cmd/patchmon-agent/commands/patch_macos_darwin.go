@@ -22,9 +22,10 @@ import (
 )
 
 func runPatchMacOS(patchRunID, patchType string, packageNames []string, dryRun bool, scope packages.MacOSPatchScope) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
-	defer cancel()
-	patchRunCancels.Store(patchRunID, cancel)
+	wd := newPatchWatchdog(patchIdleTimeout, patchMaxDuration)
+	defer wd.Stop()
+	ctx := wd.ctx
+	patchRunCancels.Store(patchRunID, context.CancelFunc(wd.Interrupt))
 	defer patchRunCancels.Delete(patchRunID)
 
 	httpClient := client.New(cfgManager, logger)
@@ -38,6 +39,9 @@ func runPatchMacOS(patchRunID, patchType string, packageNames []string, dryRun b
 
 	var fullOutput strings.Builder
 	sink := newStreamSink(httpClient, patchRunID, &fullOutput)
+	defer sink.Close()
+	sink.activity = wd.Touch
+	sink.heartbeatWhile(wd.Running)
 
 	mgr := packages.NewMacOSManager(logger)
 	mgr.SetAppStoreLookupEnabled(cfgManager.GetAppStoreLookupEnabled())
@@ -66,17 +70,24 @@ func runPatchMacOS(patchRunID, patchType string, packageNames []string, dryRun b
 	default:
 		var confirmed []models.PatchRunItem
 		stepErr = runMacOSPlan(ctx, sink, mgr, plan, dryRun, func(it models.PatchRunItem) { confirmed = append(confirmed, it) })
+		wd.Stop()
 		if len(confirmed) > 0 {
-			if err := httpClient.SendPatchRunItems(ctx, patchRunID, confirmed); err != nil {
+			itemsCtx, itemsCancel := context.WithTimeout(context.Background(), 30*time.Second)
+			if err := httpClient.SendPatchRunItems(itemsCtx, patchRunID, confirmed); err != nil {
 				logger.WithError(err).Warn("Failed to send confirmed softwareupdate items to server")
 			}
+			itemsCancel()
 		}
 	}
+	wd.Stop()
+	if terr := wd.TimeoutErr(); terr != nil {
+		sink.WriteString("\n[patchmon] " + terr.Error() + "\n")
+		stepErr = terr
+	}
 
-	sink.Flush()
 	_, wasStopped := patchRunStopped.LoadAndDelete(patchRunID)
 	sink.WriteString(patchRunTrailer(wasStopped, stepErr, dryRun))
-	sink.Flush()
+	sink.Close()
 
 	var verdict *bool
 	if !wasStopped && stepErr == nil && !dryRun {

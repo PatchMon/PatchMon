@@ -1005,6 +1005,8 @@ type Querier interface {
 	ToggleHostRepository(ctx context.Context, arg ToggleHostRepositoryParams) error
 	TouchCalendarFeed(ctx context.Context, arg TouchCalendarFeedParams) error
 	TouchMCPOAuthGrant(ctx context.Context, id string) error
+	// An empty progress report is the agent's heartbeat while the package manager is silent.
+	TouchPatchRunProgress(ctx context.Context, id string) error
 	TouchSeatLedger(ctx context.Context, arg TouchSeatLedgerParams) error
 	TouchTrustedDeviceLastUsed(ctx context.Context, arg TouchTrustedDeviceLastUsedParams) error
 	TouchVulnCveStubs(ctx context.Context, ids []string) error

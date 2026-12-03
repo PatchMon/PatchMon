@@ -93,6 +93,11 @@ UPDATE patch_runs SET scheduled_at = NULL, updated_at = NOW() WHERE id = $1;
 UPDATE patch_runs SET shell_output = shell_output || $2, updated_at = NOW() WHERE id = $1
   AND status IN ('queued','running','pending_validation');
 
+-- name: TouchPatchRunProgress :exec
+-- An empty progress report is the agent's heartbeat while the package manager is silent.
+UPDATE patch_runs SET updated_at = NOW() WHERE id = $1
+  AND status IN ('queued','running','pending_validation');
+
 -- name: UpdatePatchRunCompleted :execrows
 -- REPLACE (not append) - agent streams progress chunks then sends final full output.
 -- agent_disconnected and timed_out are intentionally NOT in the guard: both are

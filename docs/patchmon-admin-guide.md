@@ -1707,9 +1707,9 @@ The server moves a run through these statuses, visible as badges in the Runs & H
 | `running` | The agent is currently executing the package manager command on the host. This is the status that opens the live WebSocket stream. |
 | `completed` | The run finished successfully. The persisted `shell_output` is now authoritative. |
 | `dry_run_completed` | A dry-run finished successfully (terminal state for dry-runs that aren't turned into a real run). |
-| `failed` | The run finished with a non-zero exit status or the host reported an error. |
+| `failed` | The run finished with a non-zero exit status or the host reported an error. On Linux, FreeBSD and macOS the agent also stops a run, and reports it failed, when the package manager has printed nothing for 30 minutes (longer when the run waits for the apt lock) or the run has lasted 6 hours. The error says which limit was reached. |
 | `cancelled` | The run was stopped by an operator clicking **Stop Run** (or deleted before execution), or a scheduled run was skipped because another run was active on the host when its window arrived. The cancel is applied authoritatively in the database first; if the agent is connected the server also sends a courtesy `patch_run_stop` so the running subprocess is interrupted. With this ordering, an offline or unresponsive agent can't leave the row stuck in `running`. |
-| `timed_out` | The periodic patch-run cleanup found this run still in `running` state past the configured stall timeout (`PATCH_RUN_STALL_TIMEOUT_MIN`, default 30 minutes) and marked it as timed out, or found a `scheduled`, `queued` or `pending_validation` run that was not dispatched within 24 hours of becoming due. The cleanup sweep runs every 10 minutes. |
+| `timed_out` | The periodic patch-run cleanup found this run in `running` state with no progress from the agent for longer than the configured stall timeout (`PATCH_RUN_STALL_TIMEOUT_MIN`, default 30 minutes) and marked it as timed out. Agents from 2.2.0 report every two minutes while a run is working, even when the package manager prints nothing, so a working run is not timed out; this status means the agent stopped reporting. The cleanup also marks a `scheduled`, `queued` or `pending_validation` run timed out when it was not dispatched within 24 hours of becoming due. The cleanup sweep runs every 10 minutes. |
 | `agent_disconnected` | The agent's WebSocket dropped while this run was `running`. The server marks every in-flight run for that host as `agent_disconnected` so the row doesn't sit at `running` indefinitely. If the agent reconnects and posts a late `completed` / `failed` / `cancelled` for the same run, the server will update the row to that final state. An agent keeps a run's result on disk until the server has it, and from 2.1.56 that includes the per-update results of Windows and macOS runs, so they arrive with the late result if the server is reachable again within seven days. |
 
 #### 2. Patch Policy
@@ -2382,6 +2382,8 @@ If you arrive on a run that's already in a terminal state, the server sends a si
 
 When the run is not `queued` or `running`, a **Copy output** button appears above the terminal. It copies the full shell output to your clipboard. Use this for incident reports or to paste into a ticket.
 
+If the PatchMon server is slow to accept output, the agent does not hold up the package manager. It keeps the newest output for the live view and, when it has to drop older lines, shows `[patchmon] N bytes of live output were skipped while the server was slow to accept them`. Nothing is lost: the full output is sent when the run ends and replaces the live copy.
+
 The terminal normalises carriage returns. `apt-get` and `dpkg` use `\r` to overwrite progress bars on a single line, which would be invisible in a scrollback view. The UI converts `\r` to `\n` so every progress update becomes its own readable line.
 
 ---
@@ -2393,7 +2395,7 @@ You can stop a run while it is in the `running` state. This is a hard stop with 
 1. On the Run Detail page, click **Stop Run** in the header.
 2. Confirm in the dialog. The warning "Partially-installed packages may leave the host in an intermediate state" is there for a reason. Interrupting `apt` or `dnf` mid-transaction can leave dpkg or rpmdb needing manual repair.
 3. The browser calls `POST /patching/runs/{id}/stop`. The server looks up the agent in the `agentregistry`, sends a `patch_run_stop` WebSocket message, and returns `202 Accepted`.
-4. The agent cancels the subprocess via `SIGINT`, collects whatever output it has, and reports a terminal `cancelled` stage back to the server.
+4. On Linux, FreeBSD and macOS the agent sends `SIGINT` to the package manager and every process it started, collects whatever output it has, and reports a terminal `cancelled` stage back to the server. Anything still running is killed within 30 seconds. Windows runs stop between items instead (see the Windows patching section).
 5. The live stream closes and the run's final status is `cancelled`.
 
 #### When Stop Run is not available

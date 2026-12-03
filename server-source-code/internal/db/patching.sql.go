@@ -2557,6 +2557,17 @@ func (q *Queries) SkipScheduledPatchRun(ctx context.Context, arg SkipScheduledPa
 	return result.RowsAffected(), nil
 }
 
+const touchPatchRunProgress = `-- name: TouchPatchRunProgress :exec
+UPDATE patch_runs SET updated_at = NOW() WHERE id = $1
+  AND status IN ('queued','running','pending_validation')
+`
+
+// An empty progress report is the agent's heartbeat while the package manager is silent.
+func (q *Queries) TouchPatchRunProgress(ctx context.Context, id string) error {
+	_, err := q.db.Exec(ctx, touchPatchRunProgress, id)
+	return err
+}
+
 const undoPatchRunDispatch = `-- name: UndoPatchRunDispatch :execrows
 UPDATE patch_runs SET status = $2, updated_at = NOW()
 WHERE id = $1 AND status = 'running' AND started_at IS NULL
