@@ -2,12 +2,15 @@ package handler
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"net/http"
 	"time"
 
+	"github.com/PatchMon/PatchMon/server-source-code/internal/authfail"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/policy"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 )
 
@@ -50,6 +53,10 @@ func (h *AttentionHandler) Get(w http.ResponseWriter, r *http.Request) {
 	role, _ := ctx.Value(middleware.UserRoleKey).(string)
 	userID, _ := ctx.Value(middleware.UserIDKey).(string)
 	perms, err := h.permissions.GetByRole(ctx, role)
+	if authfail.Outage(err) {
+		authfail.WriteUnavailable(w, "dashboard attention: role permissions", err, "role", role)
+		return
+	}
 	if err != nil || perms == nil {
 		Error(w, http.StatusForbidden, "Access denied")
 		return
@@ -57,12 +64,15 @@ func (h *AttentionHandler) Get(w http.ResponseWriter, r *http.Request) {
 
 	now := h.now()
 	interval := 60
-	alertsEnabled := true
-	if s, err := h.settings.GetFirst(ctx); err == nil && s != nil {
+	alertsEnabled := false
+	s, err := h.settings.GetFirst(ctx)
+	if err == nil && s != nil {
 		if s.UpdateInterval > 0 {
 			interval = s.UpdateInterval
 		}
 		alertsEnabled = s.AlertsEnabled
+	} else {
+		h.log.Warn("dashboard attention: settings unavailable, leaving alerts out", "error", err)
 	}
 
 	p := store.AttentionParams{
@@ -83,11 +93,22 @@ func (h *AttentionHandler) Get(w http.ResponseWriter, r *http.Request) {
 	if h.policies != nil {
 		p.MustDiffer = func(ctx context.Context, hostID string) bool {
 			eff, err := h.policies.ForHost(ctx, hostID)
-			return err != nil || eff == nil || eff.Approval.ApproverMustDiffer
+			if errors.Is(err, policy.ErrHostNotFound) {
+				return false
+			}
+			if err != nil || eff == nil {
+				h.log.Warn("dashboard attention: host policy unavailable, treating approval as needing a second person", "host_id", hostID, "error", err)
+				return true
+			}
+			return eff.Approval.ApproverMustDiffer
 		}
 	}
 
 	out, err := h.attention.Get(ctx, p)
+	if authfail.Outage(err) {
+		authfail.WriteUnavailable(w, "dashboard attention", err)
+		return
+	}
 	if err != nil {
 		h.log.Error("dashboard attention: query failed", "error", err)
 		Error(w, http.StatusInternalServerError, "Failed to load what needs attention")

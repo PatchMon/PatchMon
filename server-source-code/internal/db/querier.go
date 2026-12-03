@@ -180,8 +180,7 @@ type Querier interface {
 	CountAgentActivity(ctx context.Context, arg CountAgentActivityParams) (int32, error)
 	CountAllHosts(ctx context.Context) (int64, error)
 	CountAttentionHosts(ctx context.Context, arg CountAttentionHostsParams) (CountAttentionHostsRow, error)
-	CountAttentionRuns(ctx context.Context, failedSince pgtype.Timestamp) (CountAttentionRunsRow, error)
-	CountAttentionSecurityUpdates(ctx context.Context) (int32, error)
+	CountAttentionRuns(ctx context.Context, arg CountAttentionRunsParams) (CountAttentionRunsRow, error)
 	// Running runs, batch hosts restarting from a post-patch reboot, and runs that just completed and whose
 	// reboot row is not written yet, so a sibling cannot take the slot in between.
 	CountBatchDisruptions(ctx context.Context, batchID *string) (int32, error)
@@ -715,7 +714,7 @@ type Querier interface {
 	ListAllHostVulnerabilities(ctx context.Context) ([]ListAllHostVulnerabilitiesRow, error)
 	ListAttentionFailedRuns(ctx context.Context, arg ListAttentionFailedRunsParams) ([]ListAttentionFailedRunsRow, error)
 	ListAttentionOfflineHosts(ctx context.Context, arg ListAttentionOfflineHostsParams) ([]ListAttentionOfflineHostsRow, error)
-	ListAttentionPendingApprovalRuns(ctx context.Context, rowLimit int32) ([]ListAttentionPendingApprovalRunsRow, error)
+	ListAttentionPendingApprovalRuns(ctx context.Context, arg ListAttentionPendingApprovalRunsParams) ([]ListAttentionPendingApprovalRunsRow, error)
 	ListAttentionRebootHosts(ctx context.Context, rowLimit int32) ([]ListAttentionRebootHostsRow, error)
 	ListAttentionSecurityHosts(ctx context.Context, rowLimit int32) ([]ListAttentionSecurityHostsRow, error)
 	ListAttentionUnacknowledgedAlerts(ctx context.Context, rowLimit int32) ([]ListAttentionUnacknowledgedAlertsRow, error)

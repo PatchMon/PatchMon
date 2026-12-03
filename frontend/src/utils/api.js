@@ -144,6 +144,7 @@ export const toQueryString = (params = {}) => {
 export const dashboardAPI = {
 	getStats: () => api.get("/dashboard/stats"),
 	getNavigationStats: () => api.get("/dashboard/navigation-stats"),
+	getAttention: () => api.get("/dashboard/attention"),
 	getHosts: (params = {}, config) => {
 		const queryString = toQueryString(params);
 		return api.get(

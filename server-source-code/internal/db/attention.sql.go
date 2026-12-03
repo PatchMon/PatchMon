@@ -12,28 +12,33 @@ import (
 )
 
 const countAttentionHosts = `-- name: CountAttentionHosts :one
+WITH security AS (
+    SELECT hp.host_id, COUNT(*)::int AS updates
+    FROM host_packages hp
+    WHERE hp.needs_update = true AND hp.is_security_update = true
+    GROUP BY hp.host_id
+)
 SELECT
-    COUNT(*)::int AS total_hosts,
-    COUNT(*) FILTER (
-        WHERE status = 'active'
-          AND last_update < $1::timestamp
-          AND NOT (api_id = ANY($2::text[]))
+    (SELECT COUNT(*) FROM hosts)::int AS total_hosts,
+    (SELECT COUNT(*) FROM hosts h
+        WHERE h.status = 'active'
+          AND (h.last_update < $1::timestamp OR h.id = ANY($2::text[]))
+          AND NOT (h.api_id = ANY($3::text[]))
     )::int AS offline_hosts,
-    COUNT(*) FILTER (WHERE needs_reboot = true)::int AS reboot_hosts,
-    COUNT(*) FILTER (WHERE EXISTS (
-        SELECT 1 FROM host_packages hp WHERE hp.host_id = hosts.id AND hp.needs_update = true
+    (SELECT COUNT(*) FROM hosts h WHERE h.needs_reboot = true)::int AS reboot_hosts,
+    (SELECT COUNT(*) FROM hosts h WHERE EXISTS (
+        SELECT 1 FROM host_packages hp WHERE hp.host_id = h.id AND hp.needs_update = true
     ))::int AS hosts_needing_updates,
-    COUNT(*) FILTER (WHERE EXISTS (
-        SELECT 1 FROM host_packages hp WHERE hp.host_id = hosts.id AND hp.needs_update = true AND hp.is_security_update = true
-    ))::int AS security_hosts,
-    COUNT(*) FILTER (WHERE NOT EXISTS (
-        SELECT 1 FROM host_packages hp WHERE hp.host_id = hosts.id
-    ))::int AS hosts_awaiting_data
-FROM hosts
+    (SELECT COUNT(*) FROM hosts h WHERE NOT EXISTS (
+        SELECT 1 FROM host_packages hp WHERE hp.host_id = h.id
+    ))::int AS hosts_awaiting_data,
+    (SELECT COUNT(*) FROM security)::int AS security_hosts,
+    (SELECT COALESCE(SUM(updates), 0) FROM security)::int AS security_updates
 `
 
 type CountAttentionHostsParams struct {
 	StaleBefore     pgtype.Timestamp `json:"stale_before"`
+	DownHostIds     []string         `json:"down_host_ids"`
 	ConnectedApiIds []string         `json:"connected_api_ids"`
 }
 
@@ -42,30 +47,35 @@ type CountAttentionHostsRow struct {
 	OfflineHosts        int32 `json:"offline_hosts"`
 	RebootHosts         int32 `json:"reboot_hosts"`
 	HostsNeedingUpdates int32 `json:"hosts_needing_updates"`
-	SecurityHosts       int32 `json:"security_hosts"`
 	HostsAwaitingData   int32 `json:"hosts_awaiting_data"`
+	SecurityHosts       int32 `json:"security_hosts"`
+	SecurityUpdates     int32 `json:"security_updates"`
 }
 
 func (q *Queries) CountAttentionHosts(ctx context.Context, arg CountAttentionHostsParams) (CountAttentionHostsRow, error) {
-	row := q.db.QueryRow(ctx, countAttentionHosts, arg.StaleBefore, arg.ConnectedApiIds)
+	row := q.db.QueryRow(ctx, countAttentionHosts, arg.StaleBefore, arg.DownHostIds, arg.ConnectedApiIds)
 	var i CountAttentionHostsRow
 	err := row.Scan(
 		&i.TotalHosts,
 		&i.OfflineHosts,
 		&i.RebootHosts,
 		&i.HostsNeedingUpdates,
-		&i.SecurityHosts,
 		&i.HostsAwaitingData,
+		&i.SecurityHosts,
+		&i.SecurityUpdates,
 	)
 	return i, err
 }
 
 const countAttentionRuns = `-- name: CountAttentionRuns :one
 SELECT
-    COUNT(*) FILTER (WHERE r.status = 'pending_approval')::int AS pending_approval,
+    COUNT(*) FILTER (
+        WHERE r.status = 'pending_approval'
+          AND (r.dispatch_deadline IS NULL OR r.dispatch_deadline > $1::timestamp)
+    )::int AS pending_approval,
     COUNT(*) FILTER (
         WHERE r.status IN ('failed', 'timed_out', 'agent_disconnected')
-          AND COALESCE(r.completed_at, r.updated_at) >= $1::timestamp
+          AND COALESCE(r.completed_at, r.updated_at) >= $2::timestamp
           AND NOT EXISTS (
               SELECT 1 FROM patch_runs later
               WHERE later.host_id = r.host_id AND later.status = 'completed' AND NOT later.dry_run
@@ -76,27 +86,21 @@ FROM patch_runs r
 WHERE r.status IN ('pending_approval', 'failed', 'timed_out', 'agent_disconnected')
 `
 
+type CountAttentionRunsParams struct {
+	Now         pgtype.Timestamp `json:"now"`
+	FailedSince pgtype.Timestamp `json:"failed_since"`
+}
+
 type CountAttentionRunsRow struct {
 	PendingApproval int32 `json:"pending_approval"`
 	FailedRecent    int32 `json:"failed_recent"`
 }
 
-func (q *Queries) CountAttentionRuns(ctx context.Context, failedSince pgtype.Timestamp) (CountAttentionRunsRow, error) {
-	row := q.db.QueryRow(ctx, countAttentionRuns, failedSince)
+func (q *Queries) CountAttentionRuns(ctx context.Context, arg CountAttentionRunsParams) (CountAttentionRunsRow, error) {
+	row := q.db.QueryRow(ctx, countAttentionRuns, arg.Now, arg.FailedSince)
 	var i CountAttentionRunsRow
 	err := row.Scan(&i.PendingApproval, &i.FailedRecent)
 	return i, err
-}
-
-const countAttentionSecurityUpdates = `-- name: CountAttentionSecurityUpdates :one
-SELECT COUNT(*)::int FROM host_packages WHERE needs_update = true AND is_security_update = true
-`
-
-func (q *Queries) CountAttentionSecurityUpdates(ctx context.Context) (int32, error) {
-	row := q.db.QueryRow(ctx, countAttentionSecurityUpdates)
-	var column_1 int32
-	err := row.Scan(&column_1)
-	return column_1, err
 }
 
 const countUnacknowledgedAlerts = `-- name: CountUnacknowledgedAlerts :one
@@ -105,16 +109,14 @@ SELECT
     COUNT(*) FILTER (WHERE LOWER(a.severity) = 'critical')::int AS critical,
     COUNT(*) FILTER (WHERE LOWER(a.severity) = 'error')::int AS error
 FROM alerts a
-LEFT JOIN LATERAL (
-    SELECT ah.action
-    FROM alert_history ah
-    WHERE ah.alert_id = a.id
-    ORDER BY ah.created_at DESC
-    LIMIT 1
-) h ON TRUE
 WHERE a.is_active = true
   AND a.resolved_at IS NULL
-  AND (h.action IS NULL OR LOWER(h.action) IN ('created', 'updated'))
+  AND NOT EXISTS (
+      SELECT 1 FROM alert_history ah
+      WHERE ah.alert_id = a.id
+        AND ah.user_id IS NOT NULL
+        AND LOWER(ah.action) IN ('acknowledged', 'investigating', 'escalated', 'silenced', 'done', 'resolved')
+  )
 `
 
 type CountUnacknowledgedAlertsRow struct {
@@ -190,21 +192,22 @@ func (q *Queries) ListAttentionFailedRuns(ctx context.Context, arg ListAttention
 }
 
 const listAttentionOfflineHosts = `-- name: ListAttentionOfflineHosts :many
-SELECT id, friendly_name, hostname, last_update
+SELECT id, friendly_name, hostname, last_update,
+       (id = ANY($1::text[]))::boolean AS down_alert
 FROM hosts
 WHERE status = 'active'
   AND (
-      last_update < $1::timestamp
-      OR id = ANY($2::text[])
+      last_update < $2::timestamp
+      OR id = ANY($1::text[])
   )
   AND NOT (api_id = ANY($3::text[]))
-ORDER BY last_update ASC, id
+ORDER BY (id = ANY($1::text[])) DESC, last_update DESC, id
 LIMIT $4
 `
 
 type ListAttentionOfflineHostsParams struct {
-	StaleBefore     pgtype.Timestamp `json:"stale_before"`
 	DownHostIds     []string         `json:"down_host_ids"`
+	StaleBefore     pgtype.Timestamp `json:"stale_before"`
 	ConnectedApiIds []string         `json:"connected_api_ids"`
 	RowLimit        int32            `json:"row_limit"`
 }
@@ -214,12 +217,13 @@ type ListAttentionOfflineHostsRow struct {
 	FriendlyName string           `json:"friendly_name"`
 	Hostname     *string          `json:"hostname"`
 	LastUpdate   pgtype.Timestamp `json:"last_update"`
+	DownAlert    bool             `json:"down_alert"`
 }
 
 func (q *Queries) ListAttentionOfflineHosts(ctx context.Context, arg ListAttentionOfflineHostsParams) ([]ListAttentionOfflineHostsRow, error) {
 	rows, err := q.db.Query(ctx, listAttentionOfflineHosts,
-		arg.StaleBefore,
 		arg.DownHostIds,
+		arg.StaleBefore,
 		arg.ConnectedApiIds,
 		arg.RowLimit,
 	)
@@ -235,6 +239,7 @@ func (q *Queries) ListAttentionOfflineHosts(ctx context.Context, arg ListAttenti
 			&i.FriendlyName,
 			&i.Hostname,
 			&i.LastUpdate,
+			&i.DownAlert,
 		); err != nil {
 			return nil, err
 		}
@@ -255,9 +260,15 @@ FROM patch_runs r
 JOIN hosts h ON h.id = r.host_id
 LEFT JOIN users u ON u.id = r.triggered_by_user_id
 WHERE r.status = 'pending_approval'
+  AND (r.dispatch_deadline IS NULL OR r.dispatch_deadline > $1::timestamp)
 ORDER BY r.created_at DESC, r.id
-LIMIT $1
+LIMIT $2
 `
+
+type ListAttentionPendingApprovalRunsParams struct {
+	Now      pgtype.Timestamp `json:"now"`
+	RowLimit int32            `json:"row_limit"`
+}
 
 type ListAttentionPendingApprovalRunsRow struct {
 	ID                        string           `json:"id"`
@@ -271,8 +282,8 @@ type ListAttentionPendingApprovalRunsRow struct {
 	ApprovalRequiredByPolicy  *bool            `json:"approval_required_by_policy"`
 }
 
-func (q *Queries) ListAttentionPendingApprovalRuns(ctx context.Context, rowLimit int32) ([]ListAttentionPendingApprovalRunsRow, error) {
-	rows, err := q.db.Query(ctx, listAttentionPendingApprovalRuns, rowLimit)
+func (q *Queries) ListAttentionPendingApprovalRuns(ctx context.Context, arg ListAttentionPendingApprovalRunsParams) ([]ListAttentionPendingApprovalRunsRow, error) {
+	rows, err := q.db.Query(ctx, listAttentionPendingApprovalRuns, arg.Now, arg.RowLimit)
 	if err != nil {
 		return nil, err
 	}
@@ -391,17 +402,15 @@ const listAttentionUnacknowledgedAlerts = `-- name: ListAttentionUnacknowledgedA
 SELECT a.id, a.type, LOWER(a.severity)::text AS severity, a.title, a.created_at,
        COALESCE(a.metadata ->> 'host_id', '')::text AS host_id
 FROM alerts a
-LEFT JOIN LATERAL (
-    SELECT ah.action
-    FROM alert_history ah
-    WHERE ah.alert_id = a.id
-    ORDER BY ah.created_at DESC
-    LIMIT 1
-) h ON TRUE
 WHERE a.is_active = true
   AND a.resolved_at IS NULL
   AND LOWER(a.severity) IN ('critical', 'error')
-  AND (h.action IS NULL OR LOWER(h.action) IN ('created', 'updated'))
+  AND NOT EXISTS (
+      SELECT 1 FROM alert_history ah
+      WHERE ah.alert_id = a.id
+        AND ah.user_id IS NOT NULL
+        AND LOWER(ah.action) IN ('acknowledged', 'investigating', 'escalated', 'silenced', 'done', 'resolved')
+  )
 ORDER BY CASE LOWER(a.severity) WHEN 'critical' THEN 2 ELSE 1 END DESC, a.created_at DESC, a.id
 LIMIT $1
 `

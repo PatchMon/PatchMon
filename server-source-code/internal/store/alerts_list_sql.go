@@ -119,7 +119,9 @@ func alertsListWhereSQL(p AlertListParams) (where string, args []any, needsHisto
 		b.WriteString(u)
 	}
 
-	if p.Status != "" {
+	if p.Status == AlertStatusUnacknowledged {
+		b.WriteString(" AND a.is_active = true AND a.resolved_at IS NULL AND NOT EXISTS (" + userHandledAlertSQL + ")")
+	} else if p.Status != "" {
 		needsHistory = true
 		if p.Status == "open" {
 			// Open means "no terminal action recorded yet" — an alert with
@@ -134,6 +136,14 @@ func alertsListWhereSQL(p AlertListParams) (where string, args []any, needsHisto
 
 	return b.String(), args, needsHistory
 }
+
+// AlertStatusUnacknowledged selects active alerts no user has acknowledged, investigated, escalated, silenced or closed.
+const AlertStatusUnacknowledged = "unacknowledged"
+
+const userHandledAlertSQL = `SELECT 1 FROM alert_history uh
+    WHERE uh.alert_id = a.id
+      AND uh.user_id IS NOT NULL
+      AND LOWER(uh.action) IN ('acknowledged', 'investigating', 'escalated', 'silenced', 'done', 'resolved')`
 
 // latestHistoryJoinSQL resolves the most recent alert_history row per alert.
 // Equivalent to the DISTINCT ON query it replaces, but as a LATERAL it can

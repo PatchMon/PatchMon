@@ -864,6 +864,7 @@ const Reporting = () => {
 								>
 									<option value="all">All Status</option>
 									<option value="open">Open</option>
+									<option value="unacknowledged">Not acknowledged</option>
 									<option value="acknowledged">Acknowledged</option>
 									<option value="investigating">Investigating</option>
 									<option value="escalated">Escalated</option>

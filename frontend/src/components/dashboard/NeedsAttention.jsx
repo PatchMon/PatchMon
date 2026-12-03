@@ -21,12 +21,13 @@ import {
 } from "../../utils/attention";
 
 const SEVERITY_BADGE = {
-	critical: "bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-400",
+	critical:
+		"bg-danger-100 text-danger-700 dark:bg-danger-900/30 dark:text-danger-400",
 	error:
 		"bg-orange-100 text-orange-700 dark:bg-orange-900/30 dark:text-orange-400",
 	warning:
-		"bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-400",
-	info: "bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-400",
+		"bg-warning-100 text-warning-700 dark:bg-warning-900/30 dark:text-warning-400",
+	info: "bg-primary-100 text-primary-700 dark:bg-primary-900/30 dark:text-primary-400",
 };
 
 const REASON_LOOK = {

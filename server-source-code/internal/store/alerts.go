@@ -380,10 +380,5 @@ func (s *AlertsStore) GetStats(ctx context.Context) (map[string]int, error) {
 			out["total"] += int(r.Count)
 		}
 	}
-	unack, err := d.Queries.CountUnacknowledgedAlerts(ctx)
-	if err != nil {
-		return nil, err
-	}
-	out["unacknowledged"] = int(unack.Unacknowledged)
 	return out, nil
 }

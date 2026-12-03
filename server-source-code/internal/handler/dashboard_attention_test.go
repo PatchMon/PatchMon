@@ -3,6 +3,7 @@ package handler
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -100,18 +101,23 @@ func (f *attentionFixture) seed() {
 		('run-old-failed', 'h-ok', 'j2', 'patch_all', 'failed', NOW(), NOW() - interval '3 days', NOW() - interval '3 days'),
 		('run-superseded', 'h-sec', 'j3', 'patch_all', 'failed', NOW(), NOW() - interval '3 hours', NOW() - interval '3 hours'),
 		('run-fixed', 'h-sec', 'j4', 'patch_all', 'completed', NOW(), NOW() - interval '1 hour', NOW() - interval '30 minutes')`)
-	f.exec(`INSERT INTO patch_runs (id, host_id, job_id, patch_type, status, updated_at, created_at, triggered_by_user_id, approval_required_by_policy) VALUES
-		('run-by-alice', 'h-ok', 'j5', 'patch_all', 'pending_approval', NOW(), NOW(), 'u-alice', true)`)
+	f.exec(`INSERT INTO patch_runs (id, host_id, job_id, patch_type, status, updated_at, created_at, triggered_by_user_id, approval_required_by_policy, dispatch_deadline) VALUES
+		('run-by-alice', 'h-ok', 'j5', 'patch_all', 'pending_approval', NOW(), NOW(), 'u-alice', true, NULL),
+		('run-window-closed', 'h-web', 'j6', 'patch_all', 'pending_approval', NOW(), NOW() - interval '1 day', 'u-alice', false, NOW() - interval '1 hour')`)
 
 	f.exec(`INSERT INTO alerts (id, type, severity, title, message, metadata, updated_at) VALUES
 		('al-down', 'host_down', 'critical', 'Host down', 'm', '{"host_id":"h-down"}', NOW()),
 		('al-crit', 'server_update', 'critical', 'Critical thing', 'm', NULL, NOW()),
 		('al-acked', 'other', 'critical', 'Already seen', 'm', NULL, NOW()),
 		('al-warn', 'other', 'warning', 'Just a warning', 'm', NULL, NOW())`)
-	f.exec(`INSERT INTO alert_history (id, alert_id, action, created_at) VALUES
-		('ah1', 'al-crit', 'created', NOW() - interval '1 minute'),
-		('ah2', 'al-acked', 'created', NOW() - interval '2 minutes'),
-		('ah3', 'al-acked', 'acknowledged', NOW() - interval '1 minute')`)
+	f.exec(`INSERT INTO alerts (id, type, severity, title, message, updated_at, created_at) VALUES
+		('al-auto', 'other', 'critical', 'Auto-assigned', 'm', NOW(), NOW() - interval '10 minutes')`)
+	f.exec(`INSERT INTO alert_history (id, alert_id, user_id, action, created_at) VALUES
+		('ah1', 'al-crit', NULL, 'created', NOW() - interval '1 minute'),
+		('ah2', 'al-acked', NULL, 'created', NOW() - interval '2 minutes'),
+		('ah3', 'al-acked', 'u-bob', 'acknowledged', NOW() - interval '1 minute'),
+		('ah4', 'al-auto', NULL, 'created', NOW() - interval '10 minutes'),
+		('ah5', 'al-auto', NULL, 'assigned', NOW() - interval '10 minutes')`)
 }
 
 func itemIDs(a store.Attention) map[string]store.AttentionItem {
@@ -131,12 +137,12 @@ func TestAttentionRanksAndCountsForFullAccess(t *testing.T) {
 		t.Fatalf("status %d", code)
 	}
 	items := itemIDs(a)
-	for _, want := range []string{"host-h-down", "host-h-offline", "alert-al-crit", "run-run-failed", "host-h-sec", "run-run-by-alice"} {
+	for _, want := range []string{"host-h-down", "host-h-offline", "alert-al-crit", "alert-al-auto", "run-run-failed", "host-h-sec", "run-run-by-alice"} {
 		if _, ok := items[want]; !ok {
 			t.Fatalf("missing %s in %+v", want, a.Items)
 		}
 	}
-	for _, unwanted := range []string{"host-h-live-stale", "host-h-ok", "run-run-old-failed", "run-run-superseded", "alert-al-down", "alert-al-acked", "alert-al-warn"} {
+	for _, unwanted := range []string{"host-h-live-stale", "host-h-ok", "run-run-old-failed", "run-run-superseded", "alert-al-down", "alert-al-acked", "alert-al-warn", "run-run-window-closed"} {
 		if _, ok := items[unwanted]; ok {
 			t.Fatalf("%s should not be listed", unwanted)
 		}
@@ -144,13 +150,19 @@ func TestAttentionRanksAndCountsForFullAccess(t *testing.T) {
 	if a.Items[0].ID != "host-h-down" || a.Items[1].ID != "alert-al-crit" {
 		t.Fatalf("ranking: first two are %s, %s", a.Items[0].ID, a.Items[1].ID)
 	}
+	if a.Truncated {
+		t.Fatal("no source reached its row limit")
+	}
+	if items["alert-al-crit"].Link != "/reporting?tab=alerts&status=unacknowledged&severity=critical" {
+		t.Fatalf("alert link %q", items["alert-al-crit"].Link)
+	}
 	if items["run-run-by-alice"].Reasons[0].Code != store.ReasonApprovalYours {
 		t.Fatalf("bob can approve alice's run: %+v", items["run-run-by-alice"].Reasons)
 	}
 	s := a.Summary
 	if *s.TotalHosts != 6 || *s.OfflineHosts != 2 || *s.SecurityUpdates != 2 || *s.HostsNeedingReboot != 1 ||
 		*s.FailedRuns != 1 || *s.AwaitingApproval != 1 || *s.AwaitingYourApproval != 1 ||
-		*s.UnacknowledgedAlerts != 3 || *s.UnacknowledgedCritical != 2 || *s.HostsAwaitingData != 4 {
+		*s.UnacknowledgedAlerts != 4 || *s.UnacknowledgedCritical != 3 || *s.UnacknowledgedError != 0 || *s.HostsAwaitingData != 4 {
 		b, _ := json.Marshal(s)
 		t.Fatalf("summary %s", b)
 	}
@@ -223,28 +235,65 @@ func TestAttentionOmitsWhatTheRoleCannotView(t *testing.T) {
 	}
 }
 
-func TestAttentionCapsTheList(t *testing.T) {
+func TestAttentionCountsEveryOfflineHostAndPutsFreshOutagesFirst(t *testing.T) {
 	f := newAttentionFixture(t)
-	old := time.Now().UTC().Add(-5 * time.Hour)
-	for i := 0; i < 12; i++ {
-		id := "h-cap-" + string(rune('a'+i))
-		f.host(id, "api-"+id, old, false)
+	now := time.Now().UTC()
+	for i := 0; i < 30; i++ {
+		id := fmt.Sprintf("h-stale-%02d", i)
+		f.host(id, "api-"+id, now.Add(-time.Duration(3+i)*time.Hour), false)
 	}
-	_, a := f.get("att_hosts", "")
-	if len(a.Items) != 8 || a.Total != 10 || *a.Summary.OfflineHosts != 12 {
-		t.Fatalf("items %d total %d offline %d", len(a.Items), a.Total, *a.Summary.OfflineHosts)
+	f.host("h-just-down", "api-just-down", now, false)
+	f.exec(`INSERT INTO alerts (id, type, severity, title, message, metadata, updated_at) VALUES
+		('al-just-down', 'host_down', 'critical', 'Host down', 'm', '{"host_id":"h-just-down"}', NOW())`)
+
+	_, a := f.get("att_all", "")
+	if *a.Summary.OfflineHosts != 31 {
+		t.Fatalf("offline %d, want 31", *a.Summary.OfflineHosts)
+	}
+	if len(a.Items) != 8 || !a.Truncated {
+		t.Fatalf("items %d truncated %v", len(a.Items), a.Truncated)
+	}
+	if a.Items[0].ID != "host-h-just-down" || a.Items[1].ID != "host-h-stale-00" {
+		t.Fatalf("order: %s, %s", a.Items[0].ID, a.Items[1].ID)
 	}
 }
 
-func TestAlertStatsCountsUnacknowledged(t *testing.T) {
+func TestAttentionLeavesAlertsOutWhenSettingsCannotBeRead(t *testing.T) {
+	f := newAttentionFixture(t)
+	f.seed()
+	f.exec(`ALTER TABLE settings RENAME TO settings_hidden`)
+	code, a := f.get("att_all", "")
+	if code != http.StatusOK || a.Summary.UnacknowledgedAlerts != nil {
+		t.Fatalf("status %d, alerts %v", code, a.Summary.UnacknowledgedAlerts)
+	}
+	for _, it := range a.Items {
+		if it.Kind == store.AttentionKindAlert {
+			t.Fatalf("alert %s listed without settings", it.ID)
+		}
+	}
+}
+
+func TestAttentionAnswers503WhenTheDatabaseIsDown(t *testing.T) {
+	f := newAttentionFixture(t)
+	f.d.Close()
+	if code, _ := f.get("att_all", ""); code != http.StatusServiceUnavailable {
+		t.Fatalf("status %d, want 503", code)
+	}
+}
+
+func TestAlertsListFiltersUnacknowledged(t *testing.T) {
 	f := newAttentionFixture(t)
 	f.seed()
 	p := &hostctx.DBResolver{Default: f.d}
-	stats, err := store.NewAlertsStore(p).GetStats(hostctx.WithDB(context.Background(), f.d))
+	rows, total, err := store.NewAlertsStore(p).ListFiltered(hostctx.WithDB(context.Background(), f.d), store.AlertListParams{Status: store.AlertStatusUnacknowledged})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if stats["unacknowledged"] != 3 {
-		t.Fatalf("unacknowledged %d, stats %v", stats["unacknowledged"], stats)
+	got := map[string]bool{}
+	for _, r := range rows {
+		got[r.ID] = true
+	}
+	if total != 4 || !got["al-down"] || !got["al-crit"] || !got["al-auto"] || !got["al-warn"] || got["al-acked"] {
+		t.Fatalf("total %d, ids %v", total, got)
 	}
 }

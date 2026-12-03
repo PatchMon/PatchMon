@@ -13,10 +13,11 @@ vi.mock("../../queries/pageQueries", () => ({
 
 import NeedsAttention from "../../components/dashboard/NeedsAttention";
 
-const renderCard = () => {
+const renderCard = (cached) => {
 	const client = new QueryClient({
 		defaultOptions: { queries: { retry: false } },
 	});
+	if (cached) client.setQueryData(["dashboardAttention"], cached);
 	return render(
 		<QueryClientProvider client={client}>
 			<MemoryRouter>
@@ -98,5 +99,30 @@ describe("NeedsAttention", () => {
 		expect(
 			screen.getByRole("button", { name: "Try again" }),
 		).toBeInTheDocument();
+	});
+
+	it("keeps the last list and says so when a refresh fails", async () => {
+		get.mockRejectedValue({ response: { status: 503 } });
+		renderCard({
+			total: 1,
+			summary: {},
+			items: [
+				{
+					id: "host-h2",
+					kind: "host",
+					severity: "critical",
+					title: "db-02",
+					host_id: "h2",
+					link: "/hosts/h2",
+					reasons: [{ code: "offline" }],
+				},
+			],
+		});
+		expect(
+			await screen.findByText(
+				"Could not refresh. Showing what was loaded before.",
+			),
+		).toBeInTheDocument();
+		expect(screen.getByRole("link")).toHaveAttribute("href", "/hosts/h2");
 	});
 });

@@ -21,18 +21,19 @@ const (
 
 // Attention reason codes.
 const (
-	ReasonOffline          = "offline"
-	ReasonHostDownAlert    = "host_down_alert"
-	ReasonFailedRun        = "failed_run"
-	ReasonApprovalYours    = "approval_yours"
-	ReasonApprovalWaiting  = "approval_waiting"
-	ReasonSecurityUpdates  = "security_updates"
-	ReasonRebootNeeded     = "reboot_needed"
-	ReasonCriticalAlert    = "critical_alert"
-	ReasonErrorAlert       = "error_alert"
-	attentionDefaultCap    = 8
-	attentionRowLimit      = 10
-	attentionAlertRowLimit = 50
+	ReasonOffline             = "offline"
+	ReasonHostDownAlert       = "host_down_alert"
+	ReasonFailedRun           = "failed_run"
+	ReasonApprovalYours       = "approval_yours"
+	ReasonApprovalWaiting     = "approval_waiting"
+	ReasonSecurityUpdates     = "security_updates"
+	ReasonRebootNeeded        = "reboot_needed"
+	ReasonCriticalAlert       = "critical_alert"
+	ReasonErrorAlert          = "error_alert"
+	attentionDefaultCap       = 8
+	attentionRowLimit         = 10
+	attentionAlertRowLimit    = 50
+	attentionStatementTimeout = 3 * time.Second
 )
 
 // AttentionReason is one fact that puts an item on the list.
@@ -43,6 +44,7 @@ type AttentionReason struct {
 	Status string     `json:"status,omitempty"`
 	By     string     `json:"by,omitempty"`
 	Detail string     `json:"detail,omitempty"`
+	DryRun bool       `json:"dry_run,omitempty"`
 }
 
 // AttentionItem is one ranked row of the dashboard's Needs attention list.
@@ -75,6 +77,7 @@ type AttentionSummary struct {
 	AwaitingYourApproval   *int `json:"awaiting_your_approval,omitempty"`
 	UnacknowledgedAlerts   *int `json:"unacknowledged_alerts,omitempty"`
 	UnacknowledgedCritical *int `json:"unacknowledged_critical_alerts,omitempty"`
+	UnacknowledgedError    *int `json:"unacknowledged_error_alerts,omitempty"`
 }
 
 // Attention is the response of GET /dashboard/attention.
@@ -82,6 +85,7 @@ type Attention struct {
 	Summary     AttentionSummary `json:"summary"`
 	Items       []AttentionItem  `json:"items"`
 	Total       int              `json:"total"`
+	Truncated   bool             `json:"truncated"`
 	GeneratedAt time.Time        `json:"generated_at"`
 }
 
@@ -123,15 +127,27 @@ type attentionApproval struct {
 	yours bool
 }
 
-// Get returns the summary facts and the ranked, de-duplicated list for one caller.
+// Get returns the summary facts and the ranked, de-duplicated list for one caller, read in one read-only snapshot.
 func (s *AttentionStore) Get(ctx context.Context, p AttentionParams) (*Attention, error) {
-	q := s.db.DB(ctx).Queries
+	tx, err := s.db.DB(ctx).BeginRepeatableRead(ctx, attentionStatementTimeout, "SET TRANSACTION READ ONLY", "SET LOCAL jit = off")
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	q := s.db.DB(ctx).Queries.WithTx(tx)
+
 	connected := p.ConnectedAPIIDs
 	if connected == nil {
 		connected = []string{}
 	}
 	out := &Attention{Items: []AttentionItem{}, GeneratedAt: p.Now}
 	var f attentionFacts
+	truncated := false
+	hit := func(n, limit int) {
+		if n >= limit {
+			truncated = true
+		}
+	}
 
 	if p.IncludeAlerts {
 		counts, err := q.CountUnacknowledgedAlerts(ctx)
@@ -140,53 +156,51 @@ func (s *AttentionStore) Get(ctx context.Context, p AttentionParams) (*Attention
 		}
 		out.Summary.UnacknowledgedAlerts = intPtr(int(counts.Unacknowledged))
 		out.Summary.UnacknowledgedCritical = intPtr(int(counts.Critical))
+		out.Summary.UnacknowledgedError = intPtr(int(counts.Error))
 		if f.alerts, err = q.ListAttentionUnacknowledgedAlerts(ctx, attentionAlertRowLimit); err != nil {
 			return nil, err
 		}
+		hit(len(f.alerts), attentionAlertRowLimit)
 	}
 
 	if p.IncludeHosts {
-		counts, err := q.CountAttentionHosts(ctx, db.CountAttentionHostsParams{StaleBefore: pgtime.From(p.StaleBefore), ConnectedApiIds: connected})
-		if err != nil {
-			return nil, err
-		}
-		secUpdates, err := q.CountAttentionSecurityUpdates(ctx)
-		if err != nil {
-			return nil, err
-		}
-		out.Summary.TotalHosts = intPtr(int(counts.TotalHosts))
-		out.Summary.HostsNeedingUpdates = intPtr(int(counts.HostsNeedingUpdates))
-		out.Summary.HostsAwaitingData = intPtr(int(counts.HostsAwaitingData))
-		out.Summary.HostsNeedingReboot = intPtr(int(counts.RebootHosts))
-		out.Summary.HostsWithSecurity = intPtr(int(counts.SecurityHosts))
-		out.Summary.SecurityUpdates = intPtr(int(secUpdates))
-
 		downIDs := []string{}
 		for _, a := range f.alerts {
 			if a.Type == "host_down" && a.HostID != "" {
 				downIDs = append(downIDs, a.HostID)
 			}
 		}
+		counts, err := q.CountAttentionHosts(ctx, db.CountAttentionHostsParams{
+			StaleBefore: pgtime.From(p.StaleBefore), DownHostIds: downIDs, ConnectedApiIds: connected,
+		})
+		if err != nil {
+			return nil, err
+		}
+		out.Summary.TotalHosts = intPtr(int(counts.TotalHosts))
+		out.Summary.OfflineHosts = intPtr(int(counts.OfflineHosts))
+		out.Summary.HostsNeedingUpdates = intPtr(int(counts.HostsNeedingUpdates))
+		out.Summary.HostsAwaitingData = intPtr(int(counts.HostsAwaitingData))
+		out.Summary.HostsNeedingReboot = intPtr(int(counts.RebootHosts))
+		out.Summary.HostsWithSecurity = intPtr(int(counts.SecurityHosts))
+		out.Summary.SecurityUpdates = intPtr(int(counts.SecurityUpdates))
+
 		if f.offline, err = q.ListAttentionOfflineHosts(ctx, db.ListAttentionOfflineHostsParams{
 			StaleBefore: pgtime.From(p.StaleBefore), DownHostIds: downIDs, ConnectedApiIds: connected, RowLimit: attentionRowLimit,
 		}); err != nil {
 			return nil, err
 		}
-		offline := int(counts.OfflineHosts)
-		for _, h := range f.offline {
-			if !h.LastUpdate.Valid || !h.LastUpdate.Time.Before(p.StaleBefore) {
-				offline++
-			}
-		}
-		out.Summary.OfflineHosts = intPtr(offline)
+		hit(len(f.offline), attentionRowLimit)
 		if f.security, err = q.ListAttentionSecurityHosts(ctx, attentionRowLimit); err != nil {
 			return nil, err
 		}
+		hit(len(f.security), attentionRowLimit)
 		if f.reboot, err = q.ListAttentionRebootHosts(ctx, attentionRowLimit); err != nil {
 			return nil, err
 		}
+		hit(len(f.reboot), attentionRowLimit)
 
-		runs, err := q.CountAttentionRuns(ctx, pgtime.From(p.FailedSince))
+		now := pgtime.From(p.Now)
+		runs, err := q.CountAttentionRuns(ctx, db.CountAttentionRunsParams{Now: now, FailedSince: pgtime.From(p.FailedSince)})
 		if err != nil {
 			return nil, err
 		}
@@ -195,10 +209,12 @@ func (s *AttentionStore) Get(ctx context.Context, p AttentionParams) (*Attention
 		if f.failed, err = q.ListAttentionFailedRuns(ctx, db.ListAttentionFailedRunsParams{FailedSince: pgtime.From(p.FailedSince), RowLimit: attentionRowLimit}); err != nil {
 			return nil, err
 		}
-		pending, err := q.ListAttentionPendingApprovalRuns(ctx, attentionRowLimit)
+		hit(len(f.failed), attentionRowLimit)
+		pending, err := q.ListAttentionPendingApprovalRuns(ctx, db.ListAttentionPendingApprovalRunsParams{Now: now, RowLimit: attentionRowLimit})
 		if err != nil {
 			return nil, err
 		}
+		hit(len(pending), attentionRowLimit)
 		yours := 0
 		for _, r := range pending {
 			a := attentionApproval{row: r, yours: p.CanApprove && !requesterBlocked(ctx, r, p)}
@@ -207,11 +223,7 @@ func (s *AttentionStore) Get(ctx context.Context, p AttentionParams) (*Attention
 			}
 			f.pending = append(f.pending, a)
 		}
-		if p.CanApprove {
-			out.Summary.AwaitingYourApproval = intPtr(yours)
-		} else {
-			out.Summary.AwaitingYourApproval = intPtr(0)
-		}
+		out.Summary.AwaitingYourApproval = intPtr(yours)
 	}
 
 	limit := p.Cap
@@ -220,6 +232,7 @@ func (s *AttentionStore) Get(ctx context.Context, p AttentionParams) (*Attention
 	}
 	ranked := rankAttention(f)
 	out.Total = len(ranked)
+	out.Truncated = truncated
 	if len(ranked) > limit {
 		ranked = ranked[:limit]
 	}
@@ -291,7 +304,7 @@ func rankAttention(f attentionFacts) []AttentionItem {
 	}
 
 	for _, r := range f.failed {
-		reason := AttentionReason{Code: ReasonFailedRun, At: tsPtr(r.FinishedAt), Status: r.Status}
+		reason := AttentionReason{Code: ReasonFailedRun, At: tsPtr(r.FinishedAt), Status: r.Status, DryRun: r.DryRun}
 		items = append(items, AttentionItem{
 			ID: "run-" + r.ID, Kind: AttentionKindFailed, Severity: "error", Rank: 65,
 			Title: attentionHostName(r.FriendlyName, r.Hostname), HostID: r.HostID, RunID: r.ID,
@@ -348,7 +361,7 @@ func rankAttention(f attentionFacts) []AttentionItem {
 		}
 		items = append(items, AttentionItem{
 			ID: "alert-" + a.ID, Kind: AttentionKindAlert, Severity: sev, Rank: rank,
-			Title: truncateRunes(a.Title, 120), AlertID: a.ID, Link: "/reporting?status=open&severity=" + a.Severity,
+			Title: truncateRunes(a.Title, 120), AlertID: a.ID, Link: "/reporting?tab=alerts&status=unacknowledged&severity=" + a.Severity,
 			Reasons: []AttentionReason{{Code: code, At: tsPtr(a.CreatedAt)}}, At: tsPtr(a.CreatedAt),
 			weight: unixOf(a.CreatedAt),
 		})

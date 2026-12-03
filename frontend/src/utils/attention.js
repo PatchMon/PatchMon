@@ -3,11 +3,12 @@ import { formatRelativeTime } from "./api";
 const plural = (n, one, many = `${one}s`) =>
 	`${n.toLocaleString()} ${n === 1 ? one : many}`;
 
-const failedRunText = (status) => {
-	if (status === "timed_out") return "Patch run timed out";
+const failedRunText = (status, dryRun) => {
+	const run = dryRun ? "Dry run" : "Patch run";
+	if (status === "timed_out") return `${run} timed out`;
 	if (status === "agent_disconnected")
-		return "The agent disconnected during the patch run";
-	return "Patch run failed";
+		return `The agent disconnected during the ${run.toLowerCase()}`;
+	return `${run} failed`;
 };
 
 const withAgo = (text, at) => (at ? `${text} ${formatRelativeTime(at)}` : text);
@@ -21,7 +22,7 @@ export const reasonText = (reason) => {
 		case "host_down_alert":
 			return "Host agent down alert not acknowledged";
 		case "failed_run":
-			return withAgo(failedRunText(reason.status), reason.at);
+			return withAgo(failedRunText(reason.status, reason.dry_run), reason.at);
 		case "approval_yours":
 			return reason.by
 				? `Patch run needs your approval. Requested by ${reason.by}`
@@ -55,6 +56,7 @@ export const itemPhrase = (item) => {
 		case "offline":
 			return `${name} is offline`;
 		case "failed_run":
+			if (reason.dry_run) return `a dry run on ${name} failed`;
 			if (reason.status === "timed_out") return `${name} timed out patching`;
 			if (reason.status === "agent_disconnected")
 				return `${name} lost its agent while patching`;
@@ -108,15 +110,31 @@ export const attentionSentence = (data) => {
 		return `Nothing needs you right now. ${waiting.toLocaleString()} of ${plural(hosts, "host")} ${waiting === 1 ? "has" : "have"} updates waiting.`;
 	}
 
-	const allHosts = items.every((item) => item.host_id);
-	const subject = allHosts
-		? `${plural(total, "host")} ${total === 1 ? "needs" : "need"} you`
-		: `${plural(total, "thing")} ${total === 1 ? "needs" : "need"} you`;
+	const alertRows =
+		(summary.unacknowledged_critical_alerts ?? 0) +
+		(summary.unacknowledged_error_alerts ?? 0);
+	const allHosts =
+		items.every((item) => item.host_id) && (!data.truncated || alertRows === 0);
+	const count = data.truncated
+		? Math.max(
+				total,
+				summary.offline_hosts ?? 0,
+				summary.failed_runs ?? 0,
+				summary.awaiting_approval ?? 0,
+				summary.hosts_with_security_updates ?? 0,
+				summary.hosts_needing_reboot ?? 0,
+				alertRows,
+			)
+		: total;
+	const noun = allHosts ? plural(count, "host") : plural(count, "thing");
+	const subject = data.truncated
+		? `At least ${noun} need you`
+		: `${noun} ${count === 1 ? "needs" : "need"} you`;
 	const shown = items.slice(0, 2).map(itemPhrase);
-	const rest = total - shown.length;
+	const rest = count - shown.length;
 	const list =
 		rest > 0
-			? `${shown.join(", ")}, and ${rest.toLocaleString()} more`
+			? `${shown.join(", ")}, and ${data.truncated ? "at least " : ""}${rest.toLocaleString()} more`
 			: shown.join(", ");
 	return `${subject}: ${list}.`;
 };
