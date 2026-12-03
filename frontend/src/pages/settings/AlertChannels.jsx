@@ -34,7 +34,7 @@ import { useDialogFocus } from "../../components/ui/useDialogFocus";
 import { useAuth } from "../../contexts/AuthContext";
 import { useConfirm } from "../../contexts/ConfirmContext";
 import { useToast } from "../../contexts/ToastContext";
-import { EVENT_TYPE_OPTIONS } from "../../utils/alertLabels";
+import { EVENT_TYPE_OPTIONS, formatAlertType } from "../../utils/alertLabels";
 import {
 	failureRouteBody,
 	INTERNAL_ALERTS_ID,
@@ -1937,9 +1937,7 @@ export const NotificationPanel = ({ panel }) => {
 												row.event_types.includes("*")
 													? "All events"
 													: Array.isArray(row.event_types)
-														? row.event_types
-																.map((e) => e.replace(/_/g, " "))
-																.join(", ")
+														? row.event_types.map(formatAlertType).join(", ")
 														: "All events"}
 											</td>
 											<td className={TD}>
@@ -2164,7 +2162,9 @@ export const NotificationPanel = ({ panel }) => {
 														: " -"}
 												</td>
 												<td className="px-4 py-2">{statusBadge(row.status)}</td>
-												<td className={TD}>{row.event_type}</td>
+												<td className={TD}>
+													{formatAlertType(row.event_type)}
+												</td>
 												<td className={TD}>
 													{destNameMap[row.destination_id] ||
 														row.destination_id}
