@@ -126,7 +126,7 @@ export const ErrorPanel = ({
 	</div>
 );
 
-export const EmptyState = ({ icon: Icon, title, children, action }) => (
+export const EmptyState = ({ icon: Icon, title, children, note, action }) => (
 	<div className="text-center py-12 px-4">
 		{Icon && <Icon className="h-12 w-12 text-secondary-400 mx-auto mb-4" />}
 		<h3 className="text-lg font-medium text-secondary-900 dark:text-white mb-2">
@@ -135,6 +135,14 @@ export const EmptyState = ({ icon: Icon, title, children, action }) => (
 		{children && (
 			<p className="text-sm text-secondary-600 dark:text-white/80 max-w-md mx-auto">
 				{children}
+			</p>
+		)}
+		{note && (
+			<p
+				data-testid="coverage-note"
+				className="mt-2 text-xs text-secondary-500 dark:text-white/70 max-w-md mx-auto"
+			>
+				{note}
 			</p>
 		)}
 		{action && <div className="mt-6 flex justify-center">{action}</div>}

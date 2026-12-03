@@ -1,10 +1,12 @@
 import { CheckCircle, ListTodo } from "lucide-react";
 import { useMemo } from "react";
+import { checkedHostsPhrase, vulnCoverage } from "../../utils/securityCoverage";
 import { pct, planImpact, sortActions } from "../../utils/vulnerabilities";
 import { ChartCardHeader } from "../ui/CardLinkIcon";
 import ActionCard from "./ActionCard";
 import { ErrorPanel, LoadingBlock } from "./shared";
 import ThreatMap from "./ThreatMap";
+import { useVulnCoverage } from "./useVulnCoverage";
 import { FixabilityDoughnut, RiskTrend, TopPackages } from "./widgets";
 
 const TOP_ACTIONS = 5;
@@ -25,6 +27,7 @@ export const WhatToDoNext = ({
 		[actions],
 	);
 	const impact = planImpact(top);
+	const coverage = useVulnCoverage();
 	const share =
 		impact.cves <= (totals?.cves || 0) ? pct(impact.cves, totals?.cves) : 0;
 
@@ -60,10 +63,17 @@ export const WhatToDoNext = ({
 			) : top.length === 0 ? (
 				<div className="flex items-center gap-3 rounded-lg bg-success-50 dark:bg-success-900/20 border border-success-200 dark:border-success-700 p-4">
 					<CheckCircle className="h-6 w-6 flex-shrink-0 text-success-600 dark:text-success-400" />
-					<p className="text-sm text-success-800 dark:text-success-200">
-						Nothing to do right now. Keep agents reporting and scans running so
-						new CVEs are caught the day they are published.
-					</p>
+					<div className="text-sm text-success-800 dark:text-success-200">
+						<p>
+							Nothing to do right now. Keep agents reporting and scans running
+							so new CVEs are caught the day they are published.
+						</p>
+						{coverage && (
+							<p data-testid="coverage-note" className="mt-1 text-xs">
+								{coverage}
+							</p>
+						)}
+					</div>
 				</div>
 			) : (
 				<>
@@ -115,49 +125,55 @@ const OverviewTab = ({
 	canManage,
 	onPatch,
 	goTo,
-}) => (
-	<div className="flex flex-col gap-4 sm:gap-6">
-		<WhatToDoNext
-			actions={actions}
-			isLoading={actionsLoading}
-			error={actionsError}
-			onRetry={refetchActions}
-			totals={summary?.totals}
-			canManage={canManage}
-			onPatch={onPatch}
-			onViewAll={() => goTo("actions")}
-			onViewCve={(id) => goTo("cves", { cve: id })}
-		/>
-		<div className="grid grid-cols-1 lg:grid-cols-3 gap-4 sm:gap-6 motion-stagger">
-			<div className="lg:col-span-2">
-				<ThreatMap
-					rows={summary?.severity_by_host}
-					onCell={(row, key) =>
-						goTo(
-							"cves",
-							key === "kev"
-								? { host_id: row.host_id, kev: "1" }
-								: { host_id: row.host_id, severity: key },
-						)
-					}
-					onHost={(row) => goTo("cves", { host_id: row.host_id })}
-					onViewAll={() => goTo("hosts")}
+}) => {
+	const { scanned, total } = vulnCoverage(summary?.totals);
+	const checked = checkedHostsPhrase(scanned, total);
+	return (
+		<div className="flex flex-col gap-4 sm:gap-6">
+			<WhatToDoNext
+				actions={actions}
+				isLoading={actionsLoading}
+				error={actionsError}
+				onRetry={refetchActions}
+				totals={summary?.totals}
+				canManage={canManage}
+				onPatch={onPatch}
+				onViewAll={() => goTo("actions")}
+				onViewCve={(id) => goTo("cves", { cve: id })}
+			/>
+			<div className="grid grid-cols-1 lg:grid-cols-3 gap-4 sm:gap-6 motion-stagger">
+				<div className="lg:col-span-2">
+					<ThreatMap
+						rows={summary?.severity_by_host}
+						onCell={(row, key) =>
+							goTo(
+								"cves",
+								key === "kev"
+									? { host_id: row.host_id, kev: "1" }
+									: { host_id: row.host_id, severity: key },
+							)
+						}
+						onHost={(row) => goTo("cves", { host_id: row.host_id })}
+						onViewAll={() => goTo("hosts")}
+					/>
+				</div>
+				<FixabilityDoughnut
+					coverage={checked}
+					fixability={summary?.fixability}
+					onSlice={(filter) => goTo("cves", { status: filter })}
+				/>
+				<div className="lg:col-span-2">
+					<RiskTrend trend={summary?.risk?.trend} />
+				</div>
+				<TopPackages
+					coverage={checked}
+					packages={summary?.top_packages}
+					onPackage={(p) => goTo("cves", { search: p.name })}
+					onViewAll={() => goTo("packages")}
 				/>
 			</div>
-			<FixabilityDoughnut
-				fixability={summary?.fixability}
-				onSlice={(filter) => goTo("cves", { status: filter })}
-			/>
-			<div className="lg:col-span-2">
-				<RiskTrend trend={summary?.risk?.trend} />
-			</div>
-			<TopPackages
-				packages={summary?.top_packages}
-				onPackage={(p) => goTo("cves", { search: p.name })}
-				onViewAll={() => goTo("packages")}
-			/>
 		</div>
-	</div>
-);
+	);
+};
 
 export default OverviewTab;

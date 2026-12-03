@@ -29,6 +29,7 @@ import {
 	TH_CLASS,
 	THEAD_CLASS,
 } from "./shared";
+import { useVulnCoverage } from "./useVulnCoverage";
 
 export const FINDING_KINDS = [
 	{
@@ -313,6 +314,7 @@ const FirewallHosts = ({ hosts, findings }) => {
 const ExposureTab = ({ section, onSection }) => {
 	const active = KIND_IDS.has(section) ? section : "port";
 	const seg = useGlassSegmented([active]);
+	const coverage = useVulnCoverage({ scope: "exposure" });
 	const results = useQueries({
 		queries: FINDING_KINDS.map((k) => ({
 			queryKey: vulnKeys.findings(k.id),
@@ -357,7 +359,11 @@ const ExposureTab = ({ section, onSection }) => {
 			) : current.error ? (
 				<ErrorPanel error={current.error} onRetry={current.refetch} />
 			) : rows.length === 0 ? (
-				<EmptyState icon={ShieldCheck} title="Nothing to fix here">
+				<EmptyState
+					icon={ShieldCheck}
+					title="Nothing to fix here"
+					note={coverage}
+				>
 					{meta.empty}
 				</EmptyState>
 			) : (

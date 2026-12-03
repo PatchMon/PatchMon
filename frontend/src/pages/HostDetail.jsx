@@ -59,6 +59,8 @@ import {
 	HostIdentityBanners,
 } from "../components/host/HostIdentity";
 import HostPolicyTab from "../components/host/HostPolicyTab";
+import HostRebootCard from "../components/host/HostRebootCard";
+import HostStatusSentence from "../components/host/HostStatusSentence";
 import InstallWarningBanner from "../components/host/InstallWarningBanner";
 import ReportRejectedBanner from "../components/host/ReportRejectedBanner";
 import InlineEdit from "../components/InlineEdit";
@@ -1533,6 +1535,7 @@ const HostDetail = () => {
 		updatesCount: host.stats?.outdated_packages || 0,
 		securityUpdatesCount: host.stats?.security_updates || 0,
 	};
+	const connection = wsStatus ?? host.ws_status ?? null;
 
 	// Prefer live uptime computed from host.boot_time (ticks every 60s); fall
 	// back to the agent-formatted host.system_uptime string for older agents
@@ -1605,7 +1608,7 @@ const HostDetail = () => {
 	const canReboot = canRebootHosts();
 	const rebootState = rebootAvailability(host, {
 		canReboot,
-		connected: wsStatus ? Boolean(wsStatus.connected) : undefined,
+		connected: connection ? Boolean(connection.connected) : undefined,
 	});
 	const rebootAction = (
 		<HeaderIconButton
@@ -1726,9 +1729,16 @@ const HostDetail = () => {
 				<h1 className="text-lg font-semibold text-secondary-900 dark:text-white">
 					{host.friendly_name}
 				</h1>
+				<HostStatusSentence
+					hostId={hostId}
+					host={hostForPills}
+					wsStatus={connection}
+					hostDownThresholdSeconds={hostDownThresholdSeconds}
+					updateIntervalMinutes={updateIntervalMinutes}
+				/>
 				<HostStatusPills
 					host={hostForPills}
-					wsStatus={wsStatus}
+					wsStatus={connection}
 					hostDownThresholdSeconds={hostDownThresholdSeconds}
 					updateIntervalMinutes={updateIntervalMinutes}
 					onRebootClick={canReboot ? () => setShowRebootModal(true) : undefined}
@@ -2040,6 +2050,15 @@ const HostDetail = () => {
 							</div>
 						</div>
 					</div>
+
+					<HostRebootCard
+						framed
+						hostId={hostId}
+						host={host}
+						rebootState={rebootState}
+						canReboot={canReboot}
+						onReboot={() => setShowRebootModal(true)}
+					/>
 
 					{/* Network Card */}
 					{(host.dns_servers || host.network_interfaces) && (
@@ -2955,6 +2974,13 @@ const HostDetail = () => {
 										</div>
 									)}
 								</div>
+								<HostRebootCard
+									hostId={hostId}
+									host={host}
+									rebootState={rebootState}
+									canReboot={canReboot}
+									onReboot={() => setShowRebootModal(true)}
+								/>
 							</div>
 						)}
 

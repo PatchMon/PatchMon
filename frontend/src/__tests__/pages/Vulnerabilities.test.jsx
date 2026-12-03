@@ -438,3 +438,50 @@ describe("scan messages", () => {
 		);
 	});
 });
+
+describe("Vulnerabilities coverage on all-clear states", () => {
+	beforeEach(() => {
+		vi.clearAllMocks();
+		auth.manage = true;
+		auth.module = true;
+		vulnAPI.getSummary.mockResolvedValue({
+			...summaryFixture,
+			totals: { ...summaryFixture.totals, unconfirmed: 2 },
+		});
+		vulnAPI.getActions.mockResolvedValue([]);
+		vulnAPI.getCves.mockResolvedValue({ items: [], total: 0 });
+		vulnAPI.getPackages.mockResolvedValue([]);
+		vulnAPI.getFindings.mockResolvedValue([]);
+	});
+
+	it("says how many hosts the empty action plan covers", async () => {
+		renderPage("/vulnerabilities?tab=actions");
+		await screen.findByText("No actions needed");
+		expect(await screen.findByTestId("coverage-note")).toHaveTextContent(
+			"Checked 3 of 4 hosts. 1 host has not been scanned yet",
+		);
+	});
+
+	it("qualifies an empty CVE list with coverage and unconfirmed matches", async () => {
+		renderPage("/vulnerabilities?tab=cves");
+		await screen.findByText("No open CVEs");
+		const note = await screen.findByTestId("coverage-note");
+		expect(note).toHaveTextContent("Checked 3 of 4 hosts");
+		expect(note).toHaveTextContent("2 unconfirmed matches are not counted");
+	});
+
+	it("qualifies empty packages and exposure lists", async () => {
+		renderPage("/vulnerabilities?tab=packages");
+		await screen.findByText("No vulnerable packages");
+		expect(await screen.findByTestId("coverage-note")).toHaveTextContent(
+			"Checked 3 of 4 hosts",
+		);
+	});
+
+	it("qualifies the overview's nothing-to-do panel", async () => {
+		renderOverview();
+		await screen.findByText(/Nothing to do right now/);
+		const notes = await screen.findAllByTestId("coverage-note");
+		expect(notes[0]).toHaveTextContent("Checked 3 of 4 hosts");
+	});
+});

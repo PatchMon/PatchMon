@@ -10,6 +10,7 @@ import {
 	ChevronRight,
 	ChevronUp,
 	Clock,
+	ExternalLink,
 	Eye,
 	Info,
 	RefreshCw,
@@ -35,6 +36,11 @@ import { useAuthOptional } from "../contexts/AuthContext";
 import { useThemeOptional } from "../contexts/ThemeContext";
 import { useToast } from "../contexts/ToastContext";
 import { formatDate, packagesAPI } from "../utils/api";
+import {
+	effectivePolicyQueryKey,
+	hostPolicyAPI,
+	winningPolicyText,
+} from "../utils/hostPolicy";
 import { isMacOSHost } from "../utils/macosAgent";
 import {
 	DEFAULT_MACOS_SCOPE,
@@ -51,6 +57,7 @@ import {
 } from "../utils/patchingApi";
 import { singleHostReviewApplies } from "../utils/patchReview";
 import { extraDependencies } from "../utils/patchRun";
+import { scheduleSummary } from "../utils/policySettings";
 import { REBOOT_POLICY_OPTIONS } from "../utils/rebootApi";
 import {
 	DEFAULT_WINDOWS_SCOPE,
@@ -129,6 +136,41 @@ async function runWithConcurrency(items, limit, worker) {
 	);
 	await Promise.all(workers);
 }
+
+const HostPolicyNote = ({ hostPolicy, effective, preview, immediate }) => {
+	if (!hostPolicy) return null;
+	const trigger = effective?.schedule?.trigger;
+	const automatic = Boolean(trigger) && trigger !== "manual";
+	return (
+		<div className="mt-1 space-y-1 text-[11px] text-secondary-500 dark:text-secondary-400">
+			{automatic && !immediate && (
+				<p>
+					{hostPolicy.name} also patches on its own (
+					{scheduleSummary({ schedule: effective.schedule })}). A run you start
+					here does not wait for that schedule; it starts at the time shown
+					unless a coordination rule holds it.
+				</p>
+			)}
+			{preview?.policy_id && !immediate && (
+				<p>Start time set by patch policy {preview.policy_name}.</p>
+			)}
+			<p>
+				To use a different policy, assign one in{" "}
+				<a
+					href="/policies"
+					target="_blank"
+					rel="noopener noreferrer"
+					className="inline-flex items-center gap-0.5 font-medium text-primary-600 dark:text-primary-400 hover:underline"
+				>
+					Host Policies
+					<ExternalLink className="h-3 w-3" aria-hidden="true" />
+					<span className="sr-only">(opens in a new tab)</span>
+				</a>
+				.
+			</p>
+		</div>
+	);
+};
 
 /**
  * Unified patch wizard. Every place in the app that initiates patching funnels
@@ -768,6 +810,22 @@ function PatchWizardSteps({
 		}
 		return map;
 	}, [previewQueries, previewHostIds, selectedTargets]);
+
+	const effectiveQueries = useQueries({
+		queries: previewHostIds.map((hostId) => ({
+			queryKey: effectivePolicyQueryKey(hostId),
+			queryFn: () => hostPolicyAPI.getEffective(hostId),
+			staleTime: 30 * 1000,
+			enabled: needsPolicyData,
+		})),
+	});
+	const effectiveByHost = useMemo(() => {
+		const byHost = {};
+		previewHostIds.forEach((hostId, i) => {
+			if (effectiveQueries[i]?.data) byHost[hostId] = effectiveQueries[i].data;
+		});
+		return byHost;
+	}, [effectiveQueries, previewHostIds]);
 
 	const offlineTargets = useMemo(
 		() =>
@@ -2393,6 +2451,8 @@ function PatchWizardSteps({
 
 							{selectedTargets.map((target) => {
 								const preview = previewByTarget[target.id];
+								const effective = effectiveByHost[target.hostId];
+								const hostPolicy = winningPolicyText(effective?.winning_policy);
 								const override = policyOverrides[target.id] || "default";
 								const scheduledAt =
 									override === "immediate"
@@ -2422,14 +2482,7 @@ function PatchWizardSteps({
 														<Shield className="h-3 w-3" />
 														Patch policy
 													</p>
-													{/*
-													 * Only two options are truly honoured by the backend
-													 * right now: keep the host's assigned policy, or
-													 * override to "immediate". Surfacing arbitrary
-													 * policy IDs here would silently no-op and create
-													 * a "I picked Policy X but it ran on the default"
-													 * bug, so we intentionally keep the choice binary.
-													 */}
+													{/* The server honours only default and immediate; any other policy ID would silently no-op. */}
 													<select
 														value={override}
 														onChange={(e) =>
@@ -2438,23 +2491,24 @@ function PatchWizardSteps({
 																[target.id]: e.target.value,
 															}))
 														}
-														className="w-full text-sm rounded border border-secondary-300 dark:border-secondary-600 bg-white dark:bg-secondary-800 text-secondary-900 dark:text-white py-1 px-2"
+														aria-label={`Patch policy for ${hostLabel}`}
+														className="w-full text-sm rounded border border-secondary-300 dark:border-secondary-600 bg-white dark:bg-secondary-800 text-secondary-900 dark:text-white py-1 px-2 min-h-[44px] sm:min-h-0"
 													>
 														<option value="default">
-															{preview?.policy_name
-																? `Use host policy (${preview.policy_name})`
-																: "Use host policy (Default)"}
+															{hostPolicy
+																? `Use host policy (${hostPolicy.name})`
+																: "Use host policy"}
 														</option>
 														<option value="immediate">
 															Override: Run immediately
 														</option>
 													</select>
-													{preview?.policy_name && (
-														<p className="mt-1 text-[11px] text-secondary-500 dark:text-secondary-400">
-															To use a different policy, change the host's
-															assigned policy in Patching → Policies.
-														</p>
-													)}
+													<HostPolicyNote
+														hostPolicy={hostPolicy}
+														effective={effective}
+														preview={preview}
+														immediate={override === "immediate"}
+													/>
 												</div>
 												<div className="shrink-0">
 													<p className="text-xs font-medium text-secondary-500 dark:text-secondary-400 mb-1 flex items-center gap-1">
@@ -2805,6 +2859,9 @@ function PatchWizardSteps({
 								// override from a previous session and collapses to
 								// "default" for display purposes.
 								const override = policyOverrides[target.id] || "default";
+								const submitHostPolicy = winningPolicyText(
+									effectiveByHost[target.hostId]?.winning_policy,
+								);
 								const scheduledAt =
 									override === "immediate"
 										? "Now"
@@ -3015,9 +3072,9 @@ function PatchWizardSteps({
 													<p className="text-sm text-secondary-800 dark:text-secondary-200">
 														{override === "immediate"
 															? "Run immediately (override)"
-															: preview?.policy_name
-																? `Host policy: ${preview.policy_name}`
-																: "Host policy: Default"}
+															: submitHostPolicy
+																? `Host policy: ${submitHostPolicy.name}`
+																: "Host policy"}
 													</p>
 												</div>
 												<div className="shrink-0">

@@ -10,6 +10,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/PatchMon/PatchMon/server-source-code/internal/agentregistry"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/queue"
@@ -64,6 +65,26 @@ func itemAPIIDs(items []map[string]interface{}) []string {
 
 type connectedAgents interface {
 	GetConnectedApiIDs(scope string) []string
+}
+
+type agentConnection interface {
+	Get(apiID string) agentregistry.ConnectionInfo
+}
+
+func attachConnection(detail map[string]interface{}, agents connectedAgents, scope string) {
+	src, ok := agents.(agentConnection)
+	if !ok {
+		return
+	}
+	apiID, _ := detail["api_id"].(string)
+	if apiID == "" {
+		return
+	}
+	info := src.Get(apiID)
+	if info.Scope != scope {
+		info = agentregistry.ConnectionInfo{}
+	}
+	detail["ws_status"] = toWSStatusResponse(info)
 }
 
 // WithConnectedAgents sets the source of live agent connections used by the
@@ -335,6 +356,7 @@ func (h *DashboardHandler) HostDetail(w http.ResponseWriter, r *http.Request) {
 	if h.reboots != nil {
 		annotateRebootItems(h.reboots.view(r, itemAPIIDs([]map[string]interface{}{detail})), []map[string]interface{}{detail})
 	}
+	attachConnection(detail, h.agents, hostctx.TenantHostKey(r.Context()))
 
 	// Include Docker data when requested (matches Node dashboard API)
 	if include == "docker" && h.docker != nil {

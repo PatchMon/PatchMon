@@ -34,6 +34,21 @@ describe("BulkActionBar", () => {
 		expect(onClear).toHaveBeenCalledTimes(2);
 	});
 
+	it("centres over the page content so the sidebar never covers it", () => {
+		render(
+			<BulkActionBar open summary="4 hosts selected" onClear={() => {}}>
+				<button type="button">Delete</button>
+			</BulkActionBar>,
+		);
+		const bar = screen.getByRole("region");
+		expect(bar.className).not.toContain("left-1/2");
+		expect(bar.className).toContain(
+			"lg:left-[calc(var(--app-sidebar-w,0px)+0.75rem)]",
+		);
+		expect(bar.className).toContain("sm:w-fit");
+		expect(bar.className).toContain("sm:mx-auto");
+	});
+
 	it("keeps the live region mounted so the first selection is announced", () => {
 		const { container, rerender } = render(
 			<BulkActionBar

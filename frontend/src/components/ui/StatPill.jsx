@@ -29,6 +29,7 @@ const StatPill = ({
 	value,
 	valueClass = "text-secondary-900 dark:text-white",
 	suffix,
+	keepSuffix = false,
 	onClick,
 	to,
 	state,
@@ -77,6 +78,7 @@ const StatPill = ({
 		to || onClick
 			? "motion-lift transition-shadow duration-200 hover:shadow-card-hover dark:hover:shadow-card-hover-dark disabled:cursor-not-allowed disabled:opacity-50"
 			: "";
+	const wrapSuffix = Boolean(suffix) && keepSuffix && !showSuffix;
 	const tagProps = to
 		? { to, state }
 		: { type: onClick ? "button" : undefined };
@@ -87,7 +89,7 @@ const StatPill = ({
 			{...tagProps}
 			onClick={onClick}
 			title={title ?? description}
-			className={`card flex h-12 w-full min-w-0 items-center gap-2 px-3 text-left ${interactive} ${className}`}
+			className={`card flex ${wrapSuffix ? "min-h-12 py-1.5" : "h-12"} w-full min-w-0 items-center gap-2 px-3 text-left ${interactive} ${className}`}
 			{...rest}
 		>
 			{Icon && <Icon className={`h-5 w-5 flex-shrink-0 ${iconClass}`} />}
@@ -97,7 +99,9 @@ const StatPill = ({
 				title={description}
 				className="min-w-0 flex-1 text-sm text-secondary-600 dark:text-secondary-200"
 			/>
-			<span className="flex flex-shrink-0 items-baseline gap-1 whitespace-nowrap">
+			<span
+				className={`flex flex-shrink-0 whitespace-nowrap ${wrapSuffix ? "flex-col items-end" : "items-baseline gap-1"}`}
+			>
 				<span
 					ref={valueRef}
 					className={`text-base font-semibold tabular-nums ${valueClass}`}
@@ -107,7 +111,7 @@ const StatPill = ({
 				{suffix && (
 					<span
 						className={
-							showSuffix
+							showSuffix || wrapSuffix
 								? "text-xs text-secondary-500 dark:text-secondary-300"
 								: "sr-only"
 						}

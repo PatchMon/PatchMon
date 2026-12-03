@@ -1,0 +1,120 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { MemoryRouter } from "react-router-dom";
+import { describe, expect, it, vi } from "vitest";
+
+vi.mock("../../contexts/AuthContext", () => ({
+	useAuth: () => ({ user: { id: "u1" } }),
+}));
+
+vi.mock("../../contexts/ThemeContext", () => ({
+	useTheme: () => ({ isGlass: false, isDark: false }),
+	useThemeOptional: () => null,
+}));
+
+vi.mock("../../contexts/ToastContext", () => ({
+	useToast: () => ({ success: vi.fn(), error: vi.fn(), info: vi.fn() }),
+}));
+
+vi.mock("../../contexts/ConfirmContext", () => ({
+	useConfirm: () => vi.fn(),
+}));
+
+vi.mock("../../utils/api", async (importOriginal) => {
+	const actual = await importOriginal();
+	const ok = (data) => vi.fn(() => Promise.resolve({ data }));
+	return {
+		...actual,
+		alertsAPI: {
+			getAlerts: ok({
+				data: [
+					{
+						id: "a1",
+						severity: "warning",
+						type: "host_down",
+						title: "Host web-01 is down",
+						message: "The agent has not reported for 10 minutes",
+						created_at: new Date().toISOString(),
+					},
+				],
+				pagination: { total: 1, pages: 1, page: 1, limit: 50 },
+			}),
+			getAlertTypes: ok({ data: ["host_down"] }),
+			getAlertStats: ok({ data: {} }),
+			getAvailableActions: ok({
+				data: [
+					{ name: "acknowledged", display_name: "Acknowledge" },
+					{ name: "done", display_name: "Done", is_state_action: true },
+				],
+			}),
+			getAlertHistory: ok({ data: [] }),
+		},
+		adminUsersAPI: {
+			listForAssignment: ok({ data: [{ id: "u1", username: "admin" }] }),
+		},
+	};
+});
+
+import Reporting from "../../pages/Reporting";
+
+const renderPage = () =>
+	render(
+		<QueryClientProvider
+			client={
+				new QueryClient({ defaultOptions: { queries: { retry: false } } })
+			}
+		>
+			<MemoryRouter initialEntries={["/reporting?tab=alerts"]}>
+				<Reporting />
+			</MemoryRouter>
+		</QueryClientProvider>,
+	);
+
+describe("Alerts table layout", () => {
+	it("renders a mobile card list beside a desktop-only table", async () => {
+		renderPage();
+		const card = await screen.findByTestId("alert-card");
+		expect(card.parentElement.className).toContain("md:hidden");
+		expect(within(card).getByText("Host web-01 is down")).toBeInTheDocument();
+		expect(
+			within(card).getByRole("combobox", {
+				name: "Assign alert Host web-01 is down",
+			}),
+		).toBeInTheDocument();
+		const selectAll = screen.getAllByRole("button", {
+			name: "Select all alerts",
+		});
+		expect(selectAll.some((b) => b.className.includes("md:hidden"))).toBe(true);
+		const table = screen.getByRole("table");
+		expect(table.closest(".hidden.md\\:block")).not.toBeNull();
+	});
+
+	it("folds the message under the title instead of a separate column", async () => {
+		renderPage();
+		const table = await screen.findByRole("table");
+		const headers = within(table)
+			.getAllByRole("columnheader")
+			.map((th) => th.textContent.trim());
+		expect(headers).toContain("Alert");
+		expect(headers).not.toContain("Message");
+		expect(headers).not.toContain("Title");
+		for (const th of within(table).getAllByRole("columnheader")) {
+			expect(th.className).toContain("whitespace-nowrap");
+		}
+	});
+
+	it("opens the action menu from a card and closes it on Escape", async () => {
+		const user = userEvent.setup();
+		renderPage();
+		const card = await screen.findByTestId("alert-card");
+		const trigger = within(card).getByRole("button", {
+			name: "Actions for alert Host web-01 is down",
+		});
+		await user.click(trigger);
+		expect(await screen.findByText("Acknowledge")).toBeInTheDocument();
+		await user.keyboard("{Escape}");
+		await waitFor(() => expect(screen.queryByText("Acknowledge")).toBeNull());
+		expect(trigger).toHaveFocus();
+	});
+});

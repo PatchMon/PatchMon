@@ -1570,14 +1570,25 @@ const SshTerminal = ({ host, isOpen, onClose, embedded = false }) => {
 
 	// Modal mode - full screen overlay
 	const modal = (
-		<div className="fixed inset-0 bg-black bg-opacity-75 flex items-center justify-center z-[120]">
-			<div className="bg-secondary-900 rounded-lg w-full h-full max-w-[95vw] max-h-[95vh] flex flex-col m-2">
+		<div
+			data-shortcuts="off"
+			className="fixed inset-0 bg-black bg-opacity-75 flex items-center justify-center z-[120]"
+		>
+			<div
+				role="dialog"
+				aria-modal="true"
+				aria-labelledby="ssh-terminal-title"
+				className="bg-secondary-900 rounded-lg w-full h-full max-w-[95vw] max-h-[95vh] flex flex-col m-2"
+			>
 				{/* Header */}
 				<div className="flex items-center justify-between p-4 border-b border-secondary-700">
 					<div className="flex items-center gap-3">
 						<TerminalSquare className="h-5 w-5 text-primary-400" />
 						<div>
-							<h3 className="text-lg font-semibold text-white">
+							<h3
+								id="ssh-terminal-title"
+								className="text-lg font-semibold text-white"
+							>
 								SSH Terminal - {host?.friendly_name}
 							</h3>
 							<p className="text-sm text-secondary-400">

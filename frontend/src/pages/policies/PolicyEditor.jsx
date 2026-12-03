@@ -175,6 +175,7 @@ const PolicyEditor = ({ id }) => {
 		);
 		if (!key) {
 			jumped.current = true;
+			window.scrollTo(0, 0);
 			return;
 		}
 		if (entries.some((e) => e.key === key)) {

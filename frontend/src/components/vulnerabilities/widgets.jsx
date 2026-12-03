@@ -52,7 +52,7 @@ export const FIXABILITY_SLICES = [
 	{ key: "mitigated", label: "Mitigated", hex: "#3B82F6", filter: "mitigated" },
 ];
 
-export const FixabilityDoughnut = ({ fixability, onSlice }) => {
+export const FixabilityDoughnut = ({ fixability, onSlice, coverage }) => {
 	const { isDark } = useTheme();
 	const values = FIXABILITY_SLICES.map((s) => Number(fixability?.[s.key]) || 0);
 	const total = values.reduce((a, b) => a + b, 0);
@@ -148,8 +148,13 @@ export const FixabilityDoughnut = ({ fixability, onSlice }) => {
 					</div>
 				</>
 			) : (
-				<div className="flex flex-1 items-center justify-center py-10 text-sm text-secondary-500 dark:text-white">
-					No vulnerabilities found
+				<div className="flex flex-1 flex-col items-center justify-center gap-1 py-10 text-center text-sm text-secondary-500 dark:text-white">
+					<span>No vulnerabilities found</span>
+					{coverage && (
+						<span data-testid="coverage-note" className="text-xs">
+							{coverage}
+						</span>
+					)}
 				</div>
 			)}
 		</div>
@@ -285,7 +290,7 @@ export const RiskTrend = ({ trend }) => {
 	);
 };
 
-export const TopPackages = ({ packages, onPackage, onViewAll }) => {
+export const TopPackages = ({ packages, onPackage, onViewAll, coverage }) => {
 	const rows = (packages || []).slice(0, 8);
 	const max = Math.max(1, ...rows.map((p) => Number(p.cves) || 0));
 	return (
@@ -299,8 +304,13 @@ export const TopPackages = ({ packages, onPackage, onViewAll }) => {
 				}
 			/>
 			{rows.length === 0 ? (
-				<div className="flex flex-1 items-center justify-center py-10 text-sm text-secondary-500 dark:text-white">
-					No vulnerable packages
+				<div className="flex flex-1 flex-col items-center justify-center gap-1 py-10 text-center text-sm text-secondary-500 dark:text-white">
+					<span>No vulnerable packages</span>
+					{coverage && (
+						<span data-testid="coverage-note" className="text-xs">
+							{coverage}
+						</span>
+					)}
 				</div>
 			) : (
 				<ul className="space-y-2 max-h-80 overflow-y-auto pr-1">
