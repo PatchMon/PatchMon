@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { formatDistanceToNow } from "date-fns";
 import {
 	AlertTriangle,
+	Clock,
 	History,
 	ListChecks,
 	Play,
@@ -39,7 +40,10 @@ import {
 	PROFILE_TYPES,
 	profileTypeLabel,
 } from "../utils/complianceProfiles";
-import { hostComplianceStatus } from "../utils/complianceStatus";
+import {
+	hostComplianceStatus,
+	scanWaitsForHost,
+} from "../utils/complianceStatus";
 import {
 	deriveReportingStateByTime,
 	hasNeverReported,
@@ -293,7 +297,8 @@ const Compliance = () => {
 	const triggerSingleScanMutation = useMutation({
 		mutationFn: ({ hostId }) =>
 			complianceAPI.triggerScan(hostId, { profile_type: "all" }),
-		onSuccess: (_, { hostId, hostName }) => {
+		onSuccess: (response, { hostId, hostName }) => {
+			const connected = response?.data?.agentConnected !== false;
 			cancelledHostIds.current.delete(hostId);
 			queryClient.invalidateQueries({ queryKey: ["compliance-active-scans"] });
 			setPendingScans((prev) => [
@@ -305,10 +310,16 @@ const Compliance = () => {
 					profileType: "all",
 					startedAt: new Date().toISOString(),
 					isPending: true,
-					connected: true,
+					connected,
 				},
 			]);
-			toast.success(`Scan started for ${hostName || "host"}`);
+			if (connected) {
+				toast.success(`Scan started for ${hostName || "host"}`);
+			} else {
+				toast.info(
+					`Scan queued. ${hostName || "The host"} is offline; it will start when the agent reconnects.`,
+				);
+			}
 		},
 		onError: (error, { hostName }) => {
 			const errorMsg = error.response?.data?.error || error.message;
@@ -589,11 +600,12 @@ const Compliance = () => {
 											const is_cancelling =
 												cancelScanMutation.isPending &&
 												cancelScanMutation.variables?.hostId === row.host_id;
+											const is_waiting = scanWaitsForHost(active_scan);
 											return (
 												<tr
 													key={row.host_id}
 													className={
-														is_scanning
+														is_scanning && !is_waiting
 															? "bg-blue-950/30 dark:bg-blue-950/30 hover:bg-blue-950/40 dark:hover:bg-blue-950/40"
 															: "hover:bg-secondary-50 dark:hover:bg-secondary-700"
 													}
@@ -616,7 +628,9 @@ const Compliance = () => {
 																title={
 																	is_cancelling
 																		? "Cancelling..."
-																		: "Cancel running scan"
+																		: is_waiting
+																			? "Cancel queued scan"
+																			: "Cancel running scan"
 																}
 															>
 																{is_cancelling ? (
@@ -688,14 +702,23 @@ const Compliance = () => {
 													<td
 														className="px-4 py-2 whitespace-nowrap text-secondary-700 dark:text-white"
 														title={
-															is_scanning
-																? `Scan running${active_scan?.startedAt ? ` · started ${formatDistanceToNow(new Date(active_scan.startedAt), { addSuffix: true })}` : ""}`
-																: row.last_scan_date
-																	? `${row.last_activity_title || "Scan"} · ${formatDistanceToNow(new Date(row.last_scan_date), { addSuffix: true })}`
-																	: undefined
+															is_waiting
+																? "Host offline. The scan starts when the agent reconnects."
+																: is_scanning
+																	? `Scan running${active_scan?.startedAt ? ` · started ${formatDistanceToNow(new Date(active_scan.startedAt), { addSuffix: true })}` : ""}`
+																	: row.last_scan_date
+																		? `${row.last_activity_title || "Scan"} · ${formatDistanceToNow(new Date(row.last_scan_date), { addSuffix: true })}`
+																		: undefined
 														}
 													>
-														{is_scanning ? (
+														{is_waiting ? (
+															<span className="inline-flex items-center gap-1.5 text-warning-700 dark:text-warning-300">
+																<Clock className="h-3 w-3" />
+																<span className="text-xs font-medium">
+																	Queued, host offline
+																</span>
+															</span>
+														) : is_scanning ? (
 															<span className="inline-flex items-center gap-1.5 text-blue-400">
 																<RefreshCw className="h-3 w-3 animate-spin" />
 																<span className="text-xs font-medium">

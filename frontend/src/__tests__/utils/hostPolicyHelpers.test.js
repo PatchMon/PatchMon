@@ -220,6 +220,38 @@ describe("patchRunsToast", () => {
 			"Patch queued. View progress in Patching.",
 		);
 	});
+
+	it("separates hosts that start now from hosts waiting to reconnect", () => {
+		expect(
+			patchRunsToast([
+				{ immediate: true },
+				{ agentOffline: true },
+				{ agentOffline: true },
+				{ agentOffline: true },
+			]),
+		).toEqual({
+			type: "warning",
+			message:
+				"Patch queued on 4 hosts: 1 starting now, 3 waiting for their hosts to reconnect.",
+		});
+		expect(
+			patchRunsToast([{ immediate: false }, { agentOffline: true }]).message,
+		).toBe(
+			"Patch queued on 2 hosts: 1 scheduled by policy, 1 waiting for its host to reconnect.",
+		);
+		expect(patchRunsToast([{ agentOffline: true }]).message).toBe(
+			"Patch queued. The host is offline, so the run starts when it reconnects.",
+		);
+		expect(
+			patchRunsToast([
+				{ agentOffline: true },
+				{ agentOffline: true },
+				{ awaitingApproval: true },
+			]).message,
+		).toBe(
+			"Patch queued on 2 hosts: 2 waiting for their hosts to reconnect. 1 run is waiting for approval by another user.",
+		);
+	});
 });
 
 describe("install command", () => {

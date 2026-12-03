@@ -65,6 +65,7 @@ import {
 	windowsPatchAllSummary,
 	windowsPatchInfo,
 } from "../utils/windowsPatching";
+import OfflineHostsNotice from "./patching/OfflineHostsNotice";
 import ModalPortal from "./ui/ModalPortal";
 import TableShell from "./ui/TableShell";
 import { useDialogFocus } from "./ui/useDialogFocus";
@@ -581,6 +582,7 @@ export default function PatchWizard({
 					runId: r.runId,
 					immediate: !!r.immediate,
 					...(r.awaitingApproval ? { awaitingApproval: true } : {}),
+					...(r.agentOffline ? { agentOffline: true } : {}),
 				})),
 		[submitResultByTarget],
 	);
@@ -614,6 +616,7 @@ export default function PatchWizard({
 						runId: r.runId,
 						immediate: !!r.immediate,
 						...(r.awaitingApproval ? { awaitingApproval: true } : {}),
+						...(r.agentOffline ? { agentOffline: true } : {}),
 					}));
 				const reported = modeOverride || submitMode;
 				onSuccess?.(reported === "approval" ? "approval" : "patch", {
@@ -763,6 +766,14 @@ export default function PatchWizard({
 		}
 		return map;
 	}, [previewQueries, previewHostIds, selectedTargets]);
+
+	const offlineTargets = useMemo(
+		() =>
+			selectedTargets.filter(
+				(t) => previewByTarget[t.id]?.agent_connected === false,
+			),
+		[selectedTargets, previewByTarget],
+	);
 
 	// selectedPkgs is what the user actually wants to patch (after the Select
 	// Packages step has had a chance to trim the list). For callers that
@@ -1293,6 +1304,12 @@ export default function PatchWizard({
 			}
 		}
 
+		const offlineHostIds = new Set(offlineTargets.map((t) => t.hostId));
+		for (const r of Object.values(attempt)) {
+			if (r.status === "success" && offlineHostIds.has(r.hostId)) {
+				r.agentOffline = true;
+			}
+		}
 		const merged = { ...submitResultByTarget, ...attempt };
 		setSubmitResultByTarget(merged);
 		setIsPatching(false);
@@ -1392,6 +1409,25 @@ export default function PatchWizard({
 	}, [selectedTargets, validationByTarget, selectedPkgs, extraDepsFor]);
 
 	if (!isOpen) return null;
+
+	const canLeaveOfflineOut =
+		offlineTargets.length > 0 &&
+		offlineTargets.length < selectedTargets.length &&
+		!isPatching &&
+		Object.keys(submitResultByTarget).length === 0;
+	const leaveOfflineOut = () => {
+		const offlineIds = new Set(offlineTargets.map((t) => t.id));
+		setSelectedTargetIds(
+			(prev) => new Set([...prev].filter((id) => !offlineIds.has(id))),
+		);
+	};
+	const offlineNotice = (
+		<OfflineHostsNotice
+			targets={offlineTargets}
+			total={selectedTargets.length}
+			onLeaveOut={canLeaveOfflineOut ? leaveOfflineOut : undefined}
+		/>
+	);
 
 	// Derive header copy from mode + patchType + current selection so every
 	// entry point shows something accurate without callers having to pass a
@@ -2224,6 +2260,7 @@ export default function PatchWizard({
 					    "when" not "what". */}
 					{currentStepId === "timing" && (
 						<div className="space-y-4">
+							{offlineNotice}
 							<p className="text-sm text-secondary-600 dark:text-secondary-400">
 								Choose when this patch should run on each host. By default each
 								host follows its assigned policy; you can override to run
@@ -2551,6 +2588,7 @@ export default function PatchWizard({
 					{/* Submit step: final per-host summary + fire button. */}
 					{currentStepId === "submit" && (
 						<div className="space-y-4">
+							{offlineNotice}
 							{batchSettings && (
 								<p className="text-xs text-secondary-600 dark:text-secondary-400">
 									This batch runs {batchSettings.max_concurrent} at once with{" "}

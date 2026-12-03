@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
 	AlertTriangle,
 	ArrowLeft,
+	Clock,
 	ExternalLink,
 	Play,
 	RefreshCw,
@@ -29,7 +30,11 @@ const ComplianceHostDetail = () => {
 		onSuccess: (response) => {
 			const msg = response?.data?.message || "Compliance scan triggered";
 			const jobId = response?.data?.job_id || response?.data?.jobId;
-			toast.success(jobId ? `${msg} - Job ID: ${jobId}` : msg);
+			if (response?.data?.agentConnected === false) {
+				toast.info(msg);
+			} else {
+				toast.success(jobId ? `${msg} - Job ID: ${jobId}` : msg);
+			}
 			setPendingScanAt(Date.now());
 			queryClient.invalidateQueries({ queryKey: ["compliance-latest", id] });
 			queryClient.invalidateQueries({ queryKey: ["compliance-active-scans"] });
@@ -166,7 +171,9 @@ const ComplianceHostDetail = () => {
 							className="btn-success inline-flex items-center gap-2 whitespace-nowrap min-h-[44px] md:min-h-0 disabled:opacity-50 disabled:cursor-not-allowed"
 							title={
 								!ws_status?.connected
-									? "Host is disconnected"
+									? hasRunningScan
+										? "Host offline. The queued scan starts when the agent reconnects."
+										: "Host is disconnected"
 									: hasRunningScan
 										? "A compliance scan is already running on this host. Cancel it from Security Compliance."
 										: scanInFlight
@@ -174,12 +181,18 @@ const ComplianceHostDetail = () => {
 											: "Run compliance scan now"
 							}
 						>
-							{scanInFlight ? (
+							{scanInFlight && ws_status?.connected === false ? (
+								<Clock className="h-4 w-4" />
+							) : scanInFlight ? (
 								<RefreshCw className="h-4 w-4 animate-spin" />
 							) : (
 								<Play className="h-4 w-4" />
 							)}
-							{scanInFlight ? "Scanning…" : "Run Scan"}
+							{scanInFlight
+								? ws_status?.connected === false
+									? "Queued"
+									: "Scanning…"
+								: "Run Scan"}
 						</button>
 					</>
 				}

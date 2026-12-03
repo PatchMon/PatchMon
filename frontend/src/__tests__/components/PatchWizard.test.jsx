@@ -1544,3 +1544,75 @@ describe("PatchWizard bulk trigger and reboot policy", () => {
 		).toBeInTheDocument();
 	});
 });
+
+describe("PatchWizard offline hosts", () => {
+	beforeEach(() => {
+		vi.clearAllMocks();
+		patchingAPI.getPreviewRun.mockImplementation(async (hostId) => ({
+			host_id: hostId,
+			agent_connected: hostId === "h1",
+		}));
+		patchingAPI.trigger.mockImplementation(async (hostId) => ({
+			patch_run_id: `run-${hostId}`,
+		}));
+		bulkFollowsTrigger();
+	});
+
+	it("names the offline hosts before submit and flags their runs", async () => {
+		const { onSuccess } = renderWizard();
+
+		expect(
+			await screen.findByText("2 of 3 hosts are offline:"),
+		).toBeInTheDocument();
+		expect(
+			screen.getByText(/bravo, charlie\. Their runs are queued/),
+		).toBeInTheDocument();
+
+		await clickAndSettle(confirmButton());
+		await waitFor(() => expect(onSuccess).toHaveBeenCalledTimes(1));
+		expect(onSuccess).toHaveBeenCalledWith("patch", {
+			runs: [
+				{ hostId: "h1", runId: "run-h1", immediate: false },
+				{
+					hostId: "h2",
+					runId: "run-h2",
+					immediate: false,
+					agentOffline: true,
+				},
+				{
+					hostId: "h3",
+					runId: "run-h3",
+					immediate: false,
+					agentOffline: true,
+				},
+			],
+			deferred: false,
+		});
+	});
+
+	it("lets the user leave the offline hosts out", async () => {
+		const { onSuccess } = renderWizard();
+
+		await clickAndSettle(
+			await screen.findByRole("button", { name: "Leave offline hosts out" }),
+		);
+		expect(screen.queryByText(/hosts are offline/)).toBeNull();
+
+		await clickAndSettle(confirmButton());
+		await waitFor(() => expect(onSuccess).toHaveBeenCalledTimes(1));
+		expect(triggeredHosts()).toEqual(["h1"]);
+		expect(onSuccess.mock.calls[0][1].runs).toEqual([
+			{ hostId: "h1", runId: "run-h1", immediate: false },
+		]);
+	});
+
+	it("does not offer to leave out the only host", async () => {
+		renderWizard(HOSTS.slice(1, 2));
+		expect(
+			await screen.findByText("This host is offline."),
+		).toBeInTheDocument();
+		expect(
+			screen.queryByRole("button", { name: "Leave offline hosts out" }),
+		).toBeNull();
+	});
+});

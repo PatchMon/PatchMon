@@ -16,9 +16,38 @@ export const FOUR_EYES_WAITING_LABEL = "Waiting for approval by another user";
 export const awaitsSecondApprover = (response) =>
 	response?.four_eyes === FOUR_EYES_APPROVAL_REQUIRED;
 
+const offlineRunsToast = (queuedRuns, waiting) => {
+	const offline = queuedRuns.filter((r) => r.agentOffline).length;
+	const startNow = queuedRuns.filter(
+		(r) => !r.agentOffline && r.immediate,
+	).length;
+	const scheduled = queuedRuns.length - offline - startNow;
+	let message;
+	if (queuedRuns.length === 1) {
+		message =
+			"Patch queued. The host is offline, so the run starts when it reconnects.";
+	} else {
+		const parts = [];
+		if (startNow > 0) parts.push(`${startNow} starting now`);
+		if (scheduled > 0) parts.push(`${scheduled} scheduled by policy`);
+		parts.push(
+			`${offline} waiting for ${offline === 1 ? "its host" : "their hosts"} to reconnect`,
+		);
+		message = `Patch queued on ${queuedRuns.length} hosts: ${parts.join(", ")}.`;
+	}
+	if (waiting > 0) {
+		message += ` ${waiting} ${waiting === 1 ? "run is" : "runs are"} ${FOUR_EYES_WAITING_LABEL.toLowerCase()}.`;
+	}
+	return { type: "warning", message };
+};
+
 export const patchRunsToast = (runs = []) => {
 	const waiting = runs.filter((r) => r.awaitingApproval).length;
 	const queued = runs.length - waiting;
+	const queuedRuns = runs.filter((r) => !r.awaitingApproval);
+	if (queuedRuns.some((r) => r.agentOffline)) {
+		return offlineRunsToast(queuedRuns, waiting);
+	}
 	if (waiting === 0) {
 		return {
 			type: "success",

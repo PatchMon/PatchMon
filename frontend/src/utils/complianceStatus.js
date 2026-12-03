@@ -6,3 +6,7 @@ export const hostComplianceStatus = (row) => {
 	if (score >= 60 || !(Number(row?.failed) > 0)) return "warning";
 	return "critical";
 };
+
+export const scanWaitsForHost = (activeScan) =>
+	activeScan?.connected === false &&
+	(activeScan.isPending === true || activeScan.status === "queued");
