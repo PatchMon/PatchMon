@@ -206,6 +206,7 @@ const HostDetail = () => {
 	const toast = useToast();
 	const {
 		canManageHosts,
+		canManagePatching,
 		canManagePolicies,
 		canRebootHosts,
 		canUseRemoteAccess,
@@ -1620,7 +1621,7 @@ const HostDetail = () => {
 				}
 				actions={
 					<>
-						{canManageHosts() && (
+						{canManagePatching() && (
 							<EmphasisFrame>
 								<Tooltip content={patchAllTitle} side="bottom" variant="label">
 									<button
