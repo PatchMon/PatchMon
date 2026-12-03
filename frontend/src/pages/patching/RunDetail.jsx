@@ -246,7 +246,13 @@ const RunDetail = () => {
 			}
 			if (res?.patch_run_id) navigate(`/patching/runs/${res.patch_run_id}`);
 		} catch (err) {
-			toast.error(err?.response?.data?.error || "Failed to retry the run");
+			const data = err?.response?.data;
+			if (data?.code === "already_retried" && data.patch_run_id) {
+				toast.info("This run was already retried. Opening that run.");
+				navigate(`/patching/runs/${data.patch_run_id}`);
+				return;
+			}
+			toast.error(data?.error || "Failed to retry the run");
 		}
 	};
 

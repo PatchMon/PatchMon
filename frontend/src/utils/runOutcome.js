@@ -160,7 +160,10 @@ export const RETRYABLE_STATUSES = new Set([
 ]);
 
 export const canRetryRun = (run) =>
-	Boolean(run) && !run.dry_run && RETRYABLE_STATUSES.has(run.status);
+	Boolean(run) &&
+	!run.dry_run &&
+	!run.retried_as_run_id &&
+	RETRYABLE_STATUSES.has(run.status);
 
 const completedOutcome = (run, host) => {
 	const items = itemCounts(run);
@@ -366,6 +369,8 @@ export const APPROVAL_BLOCK_REASONS = {
 	no_permission: "Your role cannot approve patch runs.",
 	window_closed:
 		"The maintenance window for this run has closed, so it can no longer be approved.",
+	unknown:
+		"PatchMon could not check this host's approval policy just now. Try again in a moment.",
 };
 
 export const approvalBlockReason = (approval) => {

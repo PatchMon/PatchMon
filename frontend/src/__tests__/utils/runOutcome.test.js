@@ -190,6 +190,9 @@ describe("approval review", () => {
 			}),
 		).toMatch(/needs a second person/);
 		expect(approvalBlockReason({ can_approve: true })).toBeNull();
+		expect(
+			approvalBlockReason({ can_approve: false, reason: "unknown" }),
+		).toMatch(/could not check this host's approval policy/);
 		expect(approvalBlockReason(undefined)).toBeNull();
 	});
 
@@ -270,6 +273,9 @@ describe("retry and summary", () => {
 		expect(canRetryRun({ status: "failed", dry_run: false })).toBe(true);
 		expect(canRetryRun({ status: "failed", dry_run: true })).toBe(false);
 		expect(canRetryRun({ status: "completed" })).toBe(false);
+		expect(
+			canRetryRun({ status: "failed", dry_run: false, retried_as_run_id: "x" }),
+		).toBe(false);
 	});
 
 	it("copies a plain-text summary with the outcome first", () => {

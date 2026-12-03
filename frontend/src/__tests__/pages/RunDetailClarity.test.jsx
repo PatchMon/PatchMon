@@ -140,6 +140,19 @@ describe("RunDetail clarity", () => {
 		expect(writeText.mock.calls[0][0]).toMatch(/^The patch on web-1/);
 	});
 
+	it("links to the retry instead of offering another", async () => {
+		getRunById.mockResolvedValue({
+			...baseRun,
+			status: "failed",
+			retried_as_run_id: NEW_RUN_ID,
+		});
+		renderPage();
+		expect(
+			await screen.findByRole("link", { name: "View retry" }),
+		).toHaveAttribute("href", `/patching/runs/${NEW_RUN_ID}`);
+		expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+	});
+
 	it("hides retry from a role that cannot manage patching", async () => {
 		canManage = false;
 		getRunById.mockResolvedValue({ ...baseRun, status: "failed" });

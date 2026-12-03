@@ -114,6 +114,15 @@ const RunOutcomeCard = ({
 							{retrying ? "Retrying…" : "Retry"}
 						</button>
 					)}
+					{run.retried_as_run_id && (
+						<Link
+							to={`/patching/runs/${run.retried_as_run_id}`}
+							className="btn-primary inline-flex items-center justify-center gap-1.5 min-h-[44px] md:min-h-0 whitespace-nowrap"
+						>
+							<RotateCcw className="h-4 w-4" />
+							View retry
+						</Link>
+					)}
 					{run.host_id && (
 						<Link
 							to={`/hosts/${run.host_id}`}
