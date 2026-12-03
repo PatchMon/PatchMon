@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -89,14 +90,14 @@ func TestRootConversionRequestedMatchesBetweenScripts(t *testing.T) {
 func TestInstallScriptConvertsWorkingPrivsepHostToRoot(t *testing.T) {
 	fn := extractShellFunc(t, PatchmonInstallScript, "root_conversion_requested")
 	block := scriptBlock(t, PatchmonInstallScript, "if [ -f /etc/patchmon/config.yml ] && [ -f /etc/patchmon/credentials.yml ]; then", "# Step 2")
+	agent := filepath.Join(t.TempDir(), "patchmon-agent")
+	if err := os.WriteFile(agent, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	for _, sh := range shells(t) {
 		for _, c := range privsepCases {
 			t.Run(filepath.Base(sh)+"/"+c.name, func(t *testing.T) {
 				dir := setupPrivsepDir(t, c.marker)
-				agent := filepath.Join(t.TempDir(), "patchmon-agent")
-				if err := os.WriteFile(agent, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
-					t.Fatal(err)
-				}
 				src := strings.NewReplacer("/etc/patchmon", dir, "/usr/local/bin/patchmon-agent", agent).Replace(logStubs + fn + block)
 				out, cont := runPrivsepSnippet(t, sh, src, c.env)
 				if cont != c.wantCont {
@@ -133,12 +134,16 @@ func TestRevertPrivsepStopsHelper(t *testing.T) {
 	fn := extractShellFunc(t, PatchmonInstallScript, "revert_privsep")
 	stubs := logStubs + "chown() { :; }\nchmod() { :; }\nrm() { :; }\n"
 	after := "stop\nreown /etc/patchmon 1\nreown /var/lib/patchmon 2\nreown /var/cache/patchmon 1\n"
+	stub := filepath.Join(t.TempDir(), "stub")
+	if err := os.WriteFile(stub, []byte("#!/bin/sh\necho \"${0##*/} $*\" >> \"${0%/*}/calls.log\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	for _, sh := range shells(t) {
 		t.Run(filepath.Base(sh), func(t *testing.T) {
 			bin := t.TempDir()
 			log := filepath.Join(bin, "calls.log")
 			for _, name := range []string{"systemctl", "rc-service", "rc-update"} {
-				if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\necho \""+name+" $*\" >> \""+log+"\"\n"), 0o755); err != nil {
+				if err := os.Link(stub, filepath.Join(bin, name)); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -564,6 +569,7 @@ func TestGetMachineIDStoreSwapRace(t *testing.T) {
 	}
 	for _, sh := range shells(t) {
 		t.Run(filepath.Base(sh), func(t *testing.T) {
+			t.Parallel()
 			dir := t.TempDir()
 			src, _, store := machineIDScript(t, dir)
 			if err := os.MkdirAll(filepath.Dir(store), 0o777); err != nil {
@@ -700,11 +706,13 @@ func TestPatchmonIdentitySwapRace(t *testing.T) {
 		for form, fn := range identityScripts(t) {
 			for name, plant := range planters {
 				t.Run(filepath.Base(sh)+"/"+form+"/"+name, func(t *testing.T) {
+					t.Parallel()
 					dir := t.TempDir()
 					if err := os.Chmod(dir, 0o777|os.ModeSticky); err != nil {
 						t.Fatal(err)
 					}
-					stop := swapLoopWith(t, filepath.Join(dir, "credentials.yml"), []byte("api_id: patchmon_ok\napi_key: okkey\n"), plant)
+					stop := sync.OnceFunc(swapLoopWith(t, filepath.Join(dir, "credentials.yml"), []byte("api_id: patchmon_ok\napi_key: okkey\n"), plant))
+					defer stop()
 					read := 0
 					for i := 0; i < 60; i++ {
 						got := runShellTimeout(t, 20*time.Second, sh, fn+`patchmon_identity "$1"`, dir)
@@ -1026,6 +1034,7 @@ func TestPatchmonIdentityFallsBackOnlyWhereNoOneElseCanWrite(t *testing.T) {
 }
 
 func TestPatchmonIdentitySweepsAndCleansUpPrivateDirectories(t *testing.T) {
+	bin := stubBin(t, map[string]string{"dd": "sleep 30"})
 	for _, sh := range shells(t) {
 		for form, fn := range identityScripts(t) {
 			t.Run(filepath.Base(sh)+"/"+form, func(t *testing.T) {
@@ -1058,7 +1067,6 @@ func TestPatchmonIdentitySweepsAndCleansUpPrivateDirectories(t *testing.T) {
 				}
 				_ = os.Remove(filepath.Join(dir, ".identity.open"))
 
-				bin := stubBin(t, map[string]string{"dd": "sleep 30"})
 				cmd := exec.Command(sh, "-c", "PATH="+bin+":$PATH\n"+fn+`patchmon_identity "$1"`, "_", dir)
 				cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 				if err := cmd.Start(); err != nil {
@@ -1081,7 +1089,11 @@ func TestPatchmonIdentitySweepsAndCleansUpPrivateDirectories(t *testing.T) {
 				time.Sleep(200 * time.Millisecond)
 				_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM)
 				_ = cmd.Wait()
-				time.Sleep(200 * time.Millisecond)
+				for deadline = time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+					if left, _ := filepath.Glob(filepath.Join(dir, ".identity.*")); len(left) == 0 {
+						break
+					}
+				}
 				noPrivateDirsLeft(t, dir)
 			})
 		}
