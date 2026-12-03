@@ -52,6 +52,7 @@ import RebootHostsModal from "../components/reboot/RebootHostsModal";
 import ModalPortal from "../components/ui/ModalPortal";
 import ScrollFades from "../components/ui/ScrollFades";
 import StatPill from "../components/ui/StatPill";
+import { useDialogFocus } from "../components/ui/useDialogFocus";
 import { useAuth } from "../contexts/AuthContext";
 import { useToast } from "../contexts/ToastContext";
 import { useAllHosts } from "../hooks/useAllHosts";
@@ -375,39 +376,39 @@ const Hosts = () => {
 		() => [
 			{ id: "select", label: "Select", visible: true, order: 0 },
 			{ id: "host", label: "Name", visible: true, order: 1 },
-			{ id: "hostname", label: "Hostname", visible: true, order: 2 },
-			{ id: "ip", label: "IP address", visible: false, order: 3 },
-			{ id: "group", label: "Group", visible: true, order: 4 },
-			{ id: "os", label: "OS", visible: true, order: 5 },
-			{ id: "os_version", label: "OS version", visible: false, order: 6 },
-			{ id: "agent_version", label: "Agent", visible: true, order: 7 },
-			{
-				id: "config_version",
-				label: "Config version",
-				visible: false,
-				order: 8,
-			},
-			{
-				id: "auto_update",
-				label: "Auto-update",
-				visible: true,
-				order: 9,
-			},
-			{ id: "ws_status", label: "WebSocket", visible: true, order: 10 },
-			{ id: "integrations", label: "Integrations", visible: true, order: 11 },
-			{ id: "status", label: "Reporting", visible: true, order: 12 },
-			{ id: "needs_reboot", label: "Reboot", visible: true, order: 13 },
-			{ id: "uptime", label: "Uptime", visible: true, order: 14 },
-			{ id: "updates", label: "Updates", visible: true, order: 15 },
+			{ id: "ws_status", label: "WebSocket", visible: true, order: 2 },
+			{ id: "status", label: "Reporting", visible: true, order: 3 },
+			{ id: "updates", label: "Updates", visible: true, order: 4 },
 			{
 				id: "security_updates",
 				label: "Security",
 				visible: true,
+				order: 5,
+			},
+			{ id: "needs_reboot", label: "Reboot", visible: true, order: 6 },
+			{ id: "group", label: "Group", visible: true, order: 7 },
+			{ id: "os", label: "OS", visible: true, order: 8 },
+			{ id: "last_update", label: "Last update", visible: true, order: 9 },
+			{ id: "agent_version", label: "Agent", visible: true, order: 10 },
+			{ id: "integrations", label: "Integrations", visible: true, order: 11 },
+			{ id: "os_version", label: "OS version", visible: false, order: 12 },
+			{ id: "hostname", label: "Hostname", visible: false, order: 13 },
+			{ id: "ip", label: "IP address", visible: false, order: 14 },
+			{
+				id: "config_version",
+				label: "Config version",
+				visible: false,
+				order: 15,
+			},
+			{
+				id: "auto_update",
+				label: "Auto-update",
+				visible: false,
 				order: 16,
 			},
-			{ id: "ssg_version", label: "SSG version", visible: false, order: 17 },
-			{ id: "notes", label: "Notes", visible: false, order: 18 },
-			{ id: "last_update", label: "Last update", visible: true, order: 19 },
+			{ id: "uptime", label: "Uptime", visible: false, order: 17 },
+			{ id: "ssg_version", label: "SSG version", visible: false, order: 18 },
+			{ id: "notes", label: "Notes", visible: false, order: 19 },
 			{ id: "actions", label: "Actions", visible: true, order: 20 },
 		],
 		[],
@@ -722,6 +723,12 @@ const Hosts = () => {
 		show: false,
 		hostId: null,
 		hostName: null,
+	});
+	const autoUpdateDialogRef = useRef(null);
+	useDialogFocus(autoUpdateDialogRef, {
+		isOpen: autoUpdateDialog.show,
+		onClose: () =>
+			setAutoUpdateDialog({ show: false, hostId: null, hostName: null }),
 	});
 
 	const [wsStatusMap, setWsStatusMap] = useState({});
@@ -2438,14 +2445,23 @@ const Hosts = () => {
 			{autoUpdateDialog.show && (
 				<ModalPortal>
 					<div className="fixed inset-0 bg-black/50 flex items-center justify-center z-[120]">
-						<div className="bg-white dark:bg-secondary-800 rounded-lg shadow-xl max-w-md w-full mx-4 overflow-hidden">
+						<div
+							ref={autoUpdateDialogRef}
+							role="dialog"
+							aria-modal="true"
+							aria-labelledby="hosts-auto-update-dialog-title"
+							className="bg-white dark:bg-secondary-800 rounded-lg shadow-xl max-w-md w-full mx-4 overflow-hidden"
+						>
 							<div className="p-6">
 								<div className="flex items-start gap-4">
 									<div className="flex-shrink-0 w-10 h-10 rounded-full bg-amber-100 dark:bg-amber-900/30 flex items-center justify-center">
 										<AlertTriangle className="h-5 w-5 text-amber-600 dark:text-amber-400" />
 									</div>
 									<div className="flex-1">
-										<h3 className="text-lg font-semibold text-secondary-900 dark:text-white">
+										<h3
+											id="hosts-auto-update-dialog-title"
+											className="text-lg font-semibold text-secondary-900 dark:text-white"
+										>
 											Global Auto-Updates Disabled
 										</h3>
 										<p className="mt-2 text-sm text-secondary-600 dark:text-white">
@@ -2509,6 +2525,8 @@ const BulkAssignModal = ({
 	isLoading,
 }) => {
 	const [selectedGroupIds, setSelectedGroupIds] = useState([]);
+	const panelRef = useRef(null);
+	useDialogFocus(panelRef, { isOpen: true, onClose });
 
 	// Fetch host groups for selection
 	const { data: hostGroups } = useQuery({
@@ -2538,14 +2556,31 @@ const BulkAssignModal = ({
 
 	const modal = (
 		<div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-[120]">
-			<div className="bg-white dark:bg-secondary-800 rounded-lg p-6 w-full max-w-md">
+			<button
+				type="button"
+				onClick={onClose}
+				className="fixed inset-0 cursor-default"
+				aria-label="Close"
+				tabIndex={-1}
+			/>
+			<div
+				ref={panelRef}
+				role="dialog"
+				aria-modal="true"
+				aria-labelledby="bulk-assign-groups-title"
+				className="bg-white dark:bg-secondary-800 rounded-lg p-6 w-full max-w-md relative z-10"
+			>
 				<div className="flex justify-between items-center mb-4">
-					<h3 className="text-lg font-semibold text-secondary-900 dark:text-white">
+					<h3
+						id="bulk-assign-groups-title"
+						className="text-lg font-semibold text-secondary-900 dark:text-white"
+					>
 						Assign to Host Groups
 					</h3>
 					<button
 						type="button"
 						onClick={onClose}
+						aria-label="Close"
 						className="text-secondary-400 hover:text-secondary-600 dark:text-white dark:hover:text-secondary-100"
 					>
 						<X className="h-5 w-5" />
@@ -2644,6 +2679,13 @@ const BulkDeleteModal = ({
 	const selectedHostNames = hosts
 		.filter((host) => selectedHostsLookup.has(host.id))
 		.map((host) => host.friendly_name || host.hostname || host.id);
+	const panelRef = useRef(null);
+	useDialogFocus(panelRef, {
+		isOpen: true,
+		onClose: () => {
+			if (!isLoading) onClose();
+		},
+	});
 
 	const handleSubmit = (e) => {
 		e.preventDefault();
@@ -2652,15 +2694,25 @@ const BulkDeleteModal = ({
 
 	const modal = (
 		<div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-[120]">
-			<div className="bg-white dark:bg-secondary-800 rounded-lg shadow-xl max-w-md w-full mx-4">
+			<div
+				ref={panelRef}
+				role="dialog"
+				aria-modal="true"
+				aria-labelledby="bulk-delete-hosts-title"
+				className="bg-white dark:bg-secondary-800 rounded-lg shadow-xl max-w-md w-full mx-4"
+			>
 				<div className="px-6 py-4 border-b border-secondary-200 dark:border-secondary-600">
 					<div className="flex items-center justify-between">
-						<h3 className="text-lg font-medium text-secondary-900 dark:text-white">
+						<h3
+							id="bulk-delete-hosts-title"
+							className="text-lg font-medium text-secondary-900 dark:text-white"
+						>
 							Delete Hosts
 						</h3>
 						<button
 							type="button"
 							onClick={onClose}
+							aria-label="Close"
 							className="text-secondary-400 hover:text-secondary-600 dark:text-white dark:hover:text-secondary-300"
 							disabled={isLoading}
 						>
@@ -2735,6 +2787,8 @@ const ColumnSettingsModal = ({
 	onReset,
 }) => {
 	const [draggedIndex, setDraggedIndex] = useState(null);
+	const panelRef = useRef(null);
+	useDialogFocus(panelRef, { isOpen: true, onClose });
 
 	const handleDragStart = (e, index) => {
 		setDraggedIndex(index);
@@ -2760,16 +2814,26 @@ const ColumnSettingsModal = ({
 
 	const modal = (
 		<div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-[120] p-4">
-			<div className="bg-white dark:bg-secondary-800 rounded-lg shadow-xl max-w-lg w-full max-h-[85vh] flex flex-col">
+			<div
+				ref={panelRef}
+				role="dialog"
+				aria-modal="true"
+				aria-labelledby="hosts-column-settings-title"
+				className="bg-white dark:bg-secondary-800 rounded-lg shadow-xl max-w-lg w-full max-h-[85vh] flex flex-col"
+			>
 				{/* Header */}
 				<div className="px-6 py-4 border-b border-secondary-200 dark:border-secondary-600 flex-shrink-0">
 					<div className="flex items-center justify-between">
-						<h3 className="text-lg font-medium text-secondary-900 dark:text-white">
+						<h3
+							id="hosts-column-settings-title"
+							className="text-lg font-medium text-secondary-900 dark:text-white"
+						>
 							Column Settings
 						</h3>
 						<button
 							type="button"
 							onClick={onClose}
+							aria-label="Close"
 							className="text-secondary-400 hover:text-secondary-600 dark:text-white dark:hover:text-secondary-300"
 						>
 							<X className="h-5 w-5" />

@@ -110,9 +110,23 @@ const stubWsStatus = (data) => {
 
 const isSelected = (row) => row.classList.contains("row-selected");
 
+const withColumns = (hosts_column_config) =>
+	userPreferencesAPI.get.mockImplementation(() =>
+		Promise.resolve({ data: { hosts_column_config } }),
+	);
+
+const showDetailColumns = () =>
+	withColumns([
+		{ id: "hostname", visible: true, order: 2 },
+		{ id: "auto_update", visible: true, order: 9 },
+	]);
+
 beforeEach(() => {
 	setViewport(DESKTOP_WIDTH);
 	localStorage.clear();
+	userPreferencesAPI.get.mockImplementation(() =>
+		Promise.resolve({ data: {} }),
+	);
 	vi.stubGlobal(
 		"fetch",
 		vi.fn(() =>
@@ -160,6 +174,7 @@ describe("Hosts table row selection", () => {
 	});
 
 	it("does not toggle when the click lands on a link, button or switch", async () => {
+		showDetailColumns();
 		const { container } = renderHosts();
 		await screen.findAllByText("alpha");
 		const [first, second] = rows(container);
@@ -236,6 +251,7 @@ describe("Hosts table row selection", () => {
 
 describe("Hosts table presentation", () => {
 	it("shows only the switch for agent auto-update, with an accessible name", async () => {
+		showDetailColumns();
 		const { container } = renderHosts();
 		await screen.findAllByText("alpha");
 		const [first, second] = rows(container);
@@ -256,6 +272,7 @@ describe("Hosts table presentation", () => {
 	});
 
 	it("left-aligns text columns and centres switch, badge and number columns", async () => {
+		showDetailColumns();
 		const { container } = renderHosts();
 		await screen.findAllByText("alpha");
 		const headers = Array.from(container.querySelectorAll("thead th"));
@@ -284,6 +301,7 @@ describe("Hosts table presentation", () => {
 	});
 
 	it("exposes the full name of shortened headers to assistive tech", async () => {
+		showDetailColumns();
 		const { container } = renderHosts();
 		await screen.findAllByText("alpha");
 		const sr = container.querySelector('th[title="Agent version"] .sr-only');
@@ -294,6 +312,7 @@ describe("Hosts table presentation", () => {
 	});
 
 	it("gives shortened headers a full-name tooltip", async () => {
+		showDetailColumns();
 		const { container } = renderHosts();
 		await screen.findAllByText("alpha");
 		expect(
@@ -334,6 +353,108 @@ describe("Hosts table presentation", () => {
 		expect(texts).toContain("Auto-update");
 		expect(texts).not.toContain("System Hostname");
 		expect(texts).not.toContain("Agent Auto-Update");
+	});
+});
+
+describe("Hosts table default layout", () => {
+	const headerTexts = (container) =>
+		Array.from(container.querySelectorAll("thead th")).map(headerLabel);
+
+	it("puts status, updates, security and reboot before group and OS", async () => {
+		const { container } = renderHosts();
+		await screen.findAllByText("alpha");
+		const texts = headerTexts(container);
+		expect(texts.slice(1, 10)).toEqual([
+			"Name",
+			"WebSocket",
+			"Reporting",
+			"Updates",
+			"Security",
+			"Reboot",
+			"Group",
+			"OS",
+			"Last update",
+		]);
+		for (const hidden of ["Hostname", "Auto-update", "Uptime"]) {
+			expect(texts).not.toContain(hidden);
+		}
+	});
+
+	it("keeps a layout the user saved under the previous default", async () => {
+		const hidden = new Set([
+			"ip",
+			"os_version",
+			"config_version",
+			"ssg_version",
+			"notes",
+		]);
+		withColumns(
+			[
+				"select",
+				"host",
+				"hostname",
+				"ip",
+				"group",
+				"os",
+				"os_version",
+				"agent_version",
+				"config_version",
+				"auto_update",
+				"ws_status",
+				"integrations",
+				"status",
+				"needs_reboot",
+				"uptime",
+				"updates",
+				"security_updates",
+				"ssg_version",
+				"notes",
+				"last_update",
+				"actions",
+			].map((id, order) => ({ id, order, visible: !hidden.has(id) })),
+		);
+		const { container } = renderHosts();
+		await screen.findAllByText("alpha");
+		expect(headerTexts(container).slice(1, 6)).toEqual([
+			"Name",
+			"Hostname",
+			"Group",
+			"OS",
+			"Agent",
+		]);
+	});
+
+	it("pins the select and Name columns on horizontal scroll", async () => {
+		const { container } = renderHosts();
+		await screen.findAllByText("alpha");
+		const [selectTh, nameTh, thirdTh] = container.querySelectorAll("thead th");
+		expect(selectTh).toHaveClass("sticky-col");
+		expect(selectTh.style.left).toBe("0px");
+		expect(nameTh).toHaveClass("sticky-col", "sticky-col-edge");
+		expect(nameTh.style.left).toBe("48px");
+		expect(thirdTh).not.toHaveClass("sticky-col");
+		const [selectTd, nameTd, thirdTd] = within(rows(container)[0]).getAllByRole(
+			"cell",
+		);
+		expect(selectTd).toHaveClass("sticky-col");
+		expect(nameTd).toHaveClass("sticky-col", "sticky-col-edge");
+		expect(nameTd.style.left).toBe("48px");
+		expect(thirdTd).not.toHaveClass("sticky-col");
+	});
+
+	it("does not pin Name once the user has moved it away from the start", async () => {
+		withColumns([
+			{ id: "select", visible: true, order: 0 },
+			{ id: "os", visible: true, order: 1 },
+			{ id: "host", visible: true, order: 2 },
+		]);
+		const { container } = renderHosts();
+		await screen.findAllByText("alpha");
+		const [selectTh, osTh, nameTh] = container.querySelectorAll("thead th");
+		expect(headerLabel(nameTh)).toBe("Name");
+		expect(selectTh).toHaveClass("sticky-col", "sticky-col-edge");
+		expect(osTh).not.toHaveClass("sticky-col");
+		expect(nameTh).not.toHaveClass("sticky-col");
 	});
 });
 
@@ -385,6 +506,7 @@ describe("Hosts table WebSocket column and links", () => {
 	});
 
 	it("links the hostname to the host detail page like the name", async () => {
+		showDetailColumns();
 		const { container } = renderHosts();
 		await screen.findAllByText("alpha");
 		const [first] = rows(container);
@@ -398,6 +520,7 @@ describe("Hosts table WebSocket column and links", () => {
 	});
 
 	it("does not toggle selection when the hostname link is clicked", async () => {
+		showDetailColumns();
 		const { container } = renderHosts();
 		await screen.findAllByText("alpha");
 		const [first, second] = rows(container);

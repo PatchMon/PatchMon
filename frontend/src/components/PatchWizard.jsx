@@ -67,6 +67,7 @@ import {
 } from "../utils/windowsPatching";
 import ModalPortal from "./ui/ModalPortal";
 import TableShell from "./ui/TableShell";
+import { useDialogFocus } from "./ui/useDialogFocus";
 
 const VALIDATION_CONCURRENCY = 5;
 const DEFAULT_MAX_CONCURRENT = 5;
@@ -696,20 +697,13 @@ export default function PatchWizard({
 		}
 	}, [steps.length, step]);
 
-	// Close on Escape, matching the rest of the app's modals. We intentionally
-	// ignore ESC while the user is mid-submit or mid-validate so they can't
-	// dismiss and miss a half-finished action.
-	useEffect(() => {
-		if (!isOpen) return;
-		const onKeyDown = (e) => {
-			if (e.key !== "Escape") return;
-			if (isPatching) return;
-			e.stopPropagation();
-			handleClose();
-		};
-		window.addEventListener("keydown", onKeyDown);
-		return () => window.removeEventListener("keydown", onKeyDown);
-	}, [isOpen, isPatching, handleClose]);
+	const panelRef = useRef(null);
+	useDialogFocus(panelRef, {
+		isOpen,
+		onClose: () => {
+			if (!isPatching) handleClose();
+		},
+	});
 
 	// --- Navigation helpers ----------------------------------------------
 	// goNext/goBack walk the step list, skipping past steps that are
@@ -1599,7 +1593,13 @@ export default function PatchWizard({
 				className="fixed inset-0 cursor-default"
 				aria-label="Close modal"
 			/>
-			<div className="bg-white dark:bg-secondary-800 rounded-lg shadow-xl max-w-2xl w-full mx-4 max-h-[92vh] flex flex-col relative z-10">
+			<div
+				ref={panelRef}
+				role="dialog"
+				aria-modal="true"
+				aria-labelledby="patch-wizard-title"
+				className="bg-white dark:bg-secondary-800 rounded-lg shadow-xl max-w-2xl w-full mx-4 max-h-[92vh] flex flex-col relative z-10"
+			>
 				{/* Header */}
 				<div className="px-6 py-4 border-b border-secondary-200 dark:border-secondary-600 shrink-0">
 					<div
@@ -1607,13 +1607,17 @@ export default function PatchWizard({
 							showStepIndicator ? "mb-3" : ""
 						}`}
 					>
-						<h3 className="text-lg font-medium text-secondary-900 dark:text-white flex items-center gap-2">
+						<h3
+							id="patch-wizard-title"
+							className="text-lg font-medium text-secondary-900 dark:text-white flex items-center gap-2"
+						>
 							<Wrench className="h-5 w-5 text-primary-600" />
 							{headerTitle}
 						</h3>
 						<button
 							type="button"
 							onClick={() => !isPatching && handleClose()}
+							aria-label="Close"
 							className="p-1 rounded hover:bg-secondary-100 dark:hover:bg-secondary-700 text-secondary-400 hover:text-secondary-600"
 						>
 							<X className="h-5 w-5" />

@@ -14,7 +14,7 @@ import {
 	Trash2,
 	X,
 } from "lucide-react";
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import PageHeader, { HeaderTabs } from "../../components/layout/PageHeader";
 import MacLicenceNotice from "../../components/licence/MacLicenceNotice";
@@ -23,6 +23,7 @@ import { MacOSProfileDownload } from "../../components/macos/lazy";
 import AlphaBadge from "../../components/ui/AlphaBadge";
 import ModalPortal from "../../components/ui/ModalPortal";
 import Toggle from "../../components/ui/Toggle";
+import { useDialogFocus } from "../../components/ui/useDialogFocus";
 import { useConfirm } from "../../contexts/ConfirmContext";
 import { useToast } from "../../contexts/ToastContext";
 import { useMacLicenceGate } from "../../hooks/useMacLicenceGate";
@@ -504,6 +505,36 @@ const Integrations = () => {
 			toast.error("Failed to copy to clipboard. Please copy manually.");
 		}
 	};
+
+	const closeCreateModal = () => {
+		setShowCreateModal(false);
+		setUsageType("proxmox-lxc");
+		setSelectedScriptType("proxmox-lxc");
+	};
+	const closeNewTokenModal = () => {
+		setNewToken(null);
+		setShowSecret(false);
+		setSelectedScriptType("proxmox-lxc");
+	};
+	const closeEditModal = () => {
+		setShowEditModal(false);
+		setEditToken(null);
+	};
+	const createPanelRef = useRef(null);
+	const newTokenPanelRef = useRef(null);
+	const editPanelRef = useRef(null);
+	useDialogFocus(createPanelRef, {
+		isOpen: show_create_modal,
+		onClose: closeCreateModal,
+	});
+	useDialogFocus(newTokenPanelRef, {
+		isOpen: Boolean(new_token),
+		onClose: closeNewTokenModal,
+	});
+	useDialogFocus(editPanelRef, {
+		isOpen: Boolean(show_edit_modal && edit_token),
+		onClose: closeEditModal,
+	});
 
 	return (
 		<div className="space-y-6">
@@ -1662,10 +1693,19 @@ const Integrations = () => {
 			{show_create_modal && (
 				<ModalPortal>
 					<div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-[120] p-4">
-						<div className="bg-white dark:bg-secondary-800 rounded-lg max-w-2xl w-full max-h-[90vh] overflow-y-auto">
+						<div
+							ref={createPanelRef}
+							role="dialog"
+							aria-modal="true"
+							aria-labelledby="integrations-create-token-title"
+							className="bg-white dark:bg-secondary-800 rounded-lg max-w-2xl w-full max-h-[90vh] overflow-y-auto"
+						>
 							<div className="p-4 md:p-6">
 								<div className="flex items-center justify-between mb-4">
-									<h2 className="text-lg md:text-xl font-bold text-secondary-900 dark:text-white">
+									<h2
+										id="integrations-create-token-title"
+										className="text-lg md:text-xl font-bold text-secondary-900 dark:text-white"
+									>
 										{activeTab === "gethomepage"
 											? "Create GetHomepage API Key"
 											: activeTab === "proxmox"
@@ -1678,11 +1718,8 @@ const Integrations = () => {
 									</h2>
 									<button
 										type="button"
-										onClick={() => {
-											setShowCreateModal(false);
-											setUsageType("proxmox-lxc");
-											setSelectedScriptType("proxmox-lxc");
-										}}
+										onClick={closeCreateModal}
+										aria-label="Close"
 										className="text-secondary-400 hover:text-secondary-600 dark:hover:text-secondary-200"
 									>
 										<X className="h-5 w-5 md:h-6 md:w-6" />
@@ -1892,12 +1929,21 @@ const Integrations = () => {
 			{new_token && (
 				<ModalPortal>
 					<div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-[120] p-4">
-						<div className="bg-white dark:bg-secondary-800 rounded-lg max-w-4xl w-full max-h-[90vh] overflow-y-auto">
+						<div
+							ref={newTokenPanelRef}
+							role="dialog"
+							aria-modal="true"
+							aria-labelledby="integrations-new-token-title"
+							className="bg-white dark:bg-secondary-800 rounded-lg max-w-4xl w-full max-h-[90vh] overflow-y-auto"
+						>
 							<div className="p-4 md:p-6">
 								<div className="flex items-center justify-between mb-4 gap-3">
 									<div className="flex items-center gap-2 min-w-0">
 										<CheckCircle className="h-5 w-5 md:h-6 md:w-6 text-green-600 dark:text-green-400 flex-shrink-0" />
-										<h2 className="text-base md:text-lg font-bold text-secondary-900 dark:text-white truncate">
+										<h2
+											id="integrations-new-token-title"
+											className="text-base md:text-lg font-bold text-secondary-900 dark:text-white truncate"
+										>
 											{new_token.metadata?.integration_type === "gethomepage" ||
 											activeTab === "gethomepage"
 												? "API Key Created Successfully"
@@ -1913,11 +1959,8 @@ const Integrations = () => {
 									</div>
 									<button
 										type="button"
-										onClick={() => {
-											setNewToken(null);
-											setShowSecret(false);
-											setSelectedScriptType("proxmox-lxc");
-										}}
+										onClick={closeNewTokenModal}
+										aria-label="Close"
 										className="text-secondary-400 hover:text-secondary-600 dark:hover:text-secondary-200 flex-shrink-0"
 									>
 										<X className="h-5 w-5" />
@@ -2422,18 +2465,25 @@ const Integrations = () => {
 			{show_edit_modal && edit_token && (
 				<ModalPortal>
 					<div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-[120] p-4">
-						<div className="bg-white dark:bg-secondary-800 rounded-lg max-w-2xl w-full max-h-[90vh] overflow-y-auto">
+						<div
+							ref={editPanelRef}
+							role="dialog"
+							aria-modal="true"
+							aria-labelledby="integrations-edit-token-title"
+							className="bg-white dark:bg-secondary-800 rounded-lg max-w-2xl w-full max-h-[90vh] overflow-y-auto"
+						>
 							<div className="p-4 md:p-6">
 								<div className="flex items-center justify-between mb-4 md:mb-6 gap-3">
-									<h2 className="text-lg md:text-xl font-bold text-secondary-900 dark:text-white">
+									<h2
+										id="integrations-edit-token-title"
+										className="text-lg md:text-xl font-bold text-secondary-900 dark:text-white"
+									>
 										Edit Token
 									</h2>
 									<button
 										type="button"
-										onClick={() => {
-											setShowEditModal(false);
-											setEditToken(null);
-										}}
+										onClick={closeEditModal}
+										aria-label="Close"
 										className="text-secondary-400 hover:text-secondary-600 dark:hover:text-secondary-200 flex-shrink-0"
 									>
 										<X className="h-5 w-5 md:h-6 md:w-6" />

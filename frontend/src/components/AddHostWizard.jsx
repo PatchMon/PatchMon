@@ -36,6 +36,7 @@ import ServerUrlCorsWarning from "./ServerUrlCorsWarning";
 import AlphaBadge from "./ui/AlphaBadge";
 import ModalPortal from "./ui/ModalPortal";
 import Toggle from "./ui/Toggle";
+import { useDialogFocus } from "./ui/useDialogFocus";
 
 const STEPS = [
 	{ key: 1, label: "Choose OS" },
@@ -153,6 +154,7 @@ const AddHostWizard = ({ isOpen, onClose, onSuccess }) => {
 	const [allowDockerChoice, setAllowDocker] = useState(null);
 	const allowDocker = allowDockerChoice ?? Boolean(formData.docker_enabled);
 	const transitionTimeoutRef = useRef(null);
+	const panelRef = useRef(null);
 	const navigate = useNavigate();
 	const queryClient = useQueryClient();
 	const macGate = useMacLicenceGate();
@@ -428,6 +430,13 @@ const AddHostWizard = ({ isOpen, onClose, onSuccess }) => {
 		setLicenceLimitHit(false);
 	};
 
+	const closeWizard = () => {
+		resetWizard();
+		onClose();
+	};
+
+	useDialogFocus(panelRef, { isOpen, onClose: closeWizard });
+
 	if (!isOpen) return null;
 
 	const sendToMacLicence = () => {
@@ -465,17 +474,24 @@ const AddHostWizard = ({ isOpen, onClose, onSuccess }) => {
 
 	const modal = (
 		<div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-[120] p-4">
-			<div className="bg-white dark:bg-secondary-800 rounded-lg p-4 sm:p-6 w-full max-w-lg max-h-[90vh] overflow-y-auto">
+			<div
+				ref={panelRef}
+				role="dialog"
+				aria-modal="true"
+				aria-labelledby="add-host-wizard-title"
+				className="bg-white dark:bg-secondary-800 rounded-lg p-4 sm:p-6 w-full max-w-lg max-h-[90vh] overflow-y-auto"
+			>
 				<div className="flex justify-between items-center mb-2">
-					<h3 className="text-lg font-medium text-secondary-900 dark:text-white">
+					<h3
+						id="add-host-wizard-title"
+						className="text-lg font-medium text-secondary-900 dark:text-white"
+					>
 						Add New Host
 					</h3>
 					<button
 						type="button"
-						onClick={() => {
-							resetWizard();
-							onClose();
-						}}
+						onClick={closeWizard}
+						aria-label="Close"
 						className="text-secondary-400 hover:text-secondary-600 dark:text-white dark:hover:text-secondary-300"
 					>
 						<X className="h-5 w-5" />

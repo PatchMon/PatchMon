@@ -55,6 +55,7 @@ import {
 import { isRenderableAvatarSrc } from "../utils/avatar";
 import { emailError } from "../utils/email";
 import { ambientColours } from "../utils/glassStyle";
+import { humaniseIdentifier } from "../utils/humanise";
 import { usernameAtError } from "../utils/username";
 
 const UI_STYLE_OPTIONS = [
@@ -468,8 +469,7 @@ const Profile = () => {
 								<Shield className="h-3 w-3 mr-1" />
 								{user?.role === "superadmin"
 									? "Super Admin"
-									: user?.role?.charAt(0).toUpperCase() +
-										user?.role?.slice(1).replace("_", " ")}
+									: humaniseIdentifier(user?.role)}
 							</span>
 						</div>
 					</div>

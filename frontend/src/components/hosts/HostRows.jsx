@@ -82,6 +82,41 @@ export const COLUMN_TITLES = {
 export const CELL_DIVIDER =
 	"border-l border-secondary-200/60 dark:border-white/5";
 
+export const SELECT_COLUMN_WIDTH = 48;
+
+const stickyCache = new WeakMap();
+
+export const getStickyColumns = (columns) => {
+	const cached = stickyCache.get(columns);
+	if (cached) return cached;
+	const sticky = {};
+	let left = 0;
+	let last = null;
+	for (const [index, column] of columns.entries()) {
+		const leads =
+			(column.id === "select" && index === 0) ||
+			(column.id === "host" && (index === 0 || last === "select"));
+		if (!leads) break;
+		sticky[column.id] = { left, className: "sticky-col" };
+		left += SELECT_COLUMN_WIDTH;
+		last = column.id;
+	}
+	if (last) sticky[last].className = "sticky-col sticky-col-edge";
+	stickyCache.set(columns, sticky);
+	return sticky;
+};
+
+export const stickyCellProps = (sticky, columnId) => {
+	const entry = sticky[columnId];
+	if (!entry) return { className: "", style: undefined };
+	const style = { left: entry.left };
+	if (columnId === "select") {
+		style.width = SELECT_COLUMN_WIDTH;
+		style.minWidth = SELECT_COLUMN_WIDTH;
+	}
+	return { className: entry.className, style };
+};
+
 const shallowEqual = (a, b) => {
 	if (Object.is(a, b)) return true;
 	if (!a || !b || typeof a !== "object" || typeof b !== "object") return false;
@@ -516,6 +551,7 @@ const renderHostCell = (column, host, p) => {
 
 const HostTableRowImpl = (props) => {
 	const { host, columns, isSelected } = props;
+	const sticky = getStickyColumns(columns);
 	const isInactive = (host.effectiveStatus || host.status) === "inactive";
 	let rowClasses = "row-hover";
 	if (isSelected) {
@@ -530,14 +566,18 @@ const HostTableRowImpl = (props) => {
 			aria-rowindex={props.rowIndex}
 			className={rowClasses}
 		>
-			{columns.map((column, columnIndex) => (
-				<td
-					key={column.id}
-					className={`px-3 sm:px-4 py-2 whitespace-nowrap ${getColumnAlignment(column.id).text} ${columnIndex > 0 ? CELL_DIVIDER : ""}`}
-				>
-					{renderHostCell(column, host, props)}
-				</td>
-			))}
+			{columns.map((column, columnIndex) => {
+				const stickyCell = stickyCellProps(sticky, column.id);
+				return (
+					<td
+						key={column.id}
+						style={stickyCell.style}
+						className={`px-3 sm:px-4 py-2 whitespace-nowrap ${getColumnAlignment(column.id).text} ${columnIndex > 0 ? CELL_DIVIDER : ""} ${stickyCell.className}`}
+					>
+						{renderHostCell(column, host, props)}
+					</td>
+				);
+			})}
 		</tr>
 	);
 };

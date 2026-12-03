@@ -34,6 +34,7 @@ import PageHeader, {
 } from "../components/layout/PageHeader";
 import ModalPortal from "../components/ui/ModalPortal";
 import TableShell from "../components/ui/TableShell";
+import { useDialogFocus } from "../components/ui/useDialogFocus";
 import { useAuth } from "../contexts/AuthContext";
 import { useConfirm } from "../contexts/ConfirmContext";
 import { useToast } from "../contexts/ToastContext";
@@ -41,13 +42,8 @@ import { searchWithoutTab, useTabParam } from "../hooks/useTabParam";
 import { alertAssigneesQuery, alertStatsQuery } from "../queries/pageQueries";
 import { formatAlertType } from "../utils/alertLabels";
 
-const FORMATTED_ALERT_TYPES = new Set(["host_reenrolled"]);
-const alertTypeLabel = (type) =>
-	FORMATTED_ALERT_TYPES.has(type)
-		? formatAlertType(type)
-		: type.replace("_", " ");
-
 import { alertsAPI, formatDate, formatRelativeTime } from "../utils/api";
+import { humaniseIdentifier } from "../utils/humanise";
 import { anchorVertically } from "../utils/popoverPosition";
 import { NotificationPanel } from "./settings/AlertChannels";
 import { AlertSettings } from "./settings/AlertSettings";
@@ -124,6 +120,14 @@ const Reporting = () => {
 	const [sortDirection, setSortDirection] = useState("desc");
 	const [selectedAlert, setSelectedAlert] = useState(null);
 	const [showAlertModal, setShowAlertModal] = useState(false);
+	const alertModalRef = useRef(null);
+	useDialogFocus(alertModalRef, {
+		isOpen: Boolean(showAlertModal && selectedAlert),
+		onClose: () => {
+			setShowAlertModal(false);
+			setSelectedAlert(null);
+		},
+	});
 	const [openActionMenu, setOpenActionMenu] = useState(null);
 	const [menuPosition, setMenuPosition] = useState({
 		top: 0,
@@ -436,8 +440,7 @@ const Reporting = () => {
 		const style =
 			statusStyles[action] ||
 			"bg-blue-100 text-blue-800 dark:bg-blue-900 dark:text-blue-200";
-		const label =
-			action.charAt(0).toUpperCase() + action.slice(1).replace("_", " ");
+		const label = humaniseIdentifier(action);
 
 		return (
 			<span className={`px-2 py-1 text-xs font-medium rounded ${style}`}>
@@ -476,7 +479,7 @@ const Reporting = () => {
 				}`}
 			>
 				{TypeIcon && <TypeIcon className="h-3 w-3" />}
-				{alertTypeLabel(type)}
+				{formatAlertType(type)}
 			</span>
 		);
 	};
@@ -797,7 +800,7 @@ const Reporting = () => {
 									<option value="all">All Types</option>
 									{(alertTypes || []).map((type) => (
 										<option key={type} value={type}>
-											{alertTypeLabel(String(type))}
+											{formatAlertType(String(type))}
 										</option>
 									))}
 								</select>
@@ -1306,14 +1309,24 @@ const Reporting = () => {
 							className="fixed inset-0 cursor-default"
 							aria-label="Close modal"
 						/>
-						<div className="bg-white dark:bg-secondary-800 rounded-lg shadow-xl max-w-3xl w-full mx-4 relative z-10 max-h-[90vh] overflow-y-auto">
+						<div
+							ref={alertModalRef}
+							role="dialog"
+							aria-modal="true"
+							aria-labelledby="alert-details-title"
+							className="bg-white dark:bg-secondary-800 rounded-lg shadow-xl max-w-3xl w-full mx-4 relative z-10 max-h-[90vh] overflow-y-auto"
+						>
 							<div className="px-6 py-4 border-b border-secondary-200 dark:border-secondary-600 sticky top-0 bg-white dark:bg-secondary-800">
 								<div className="flex items-center justify-between">
-									<h3 className="text-lg font-medium text-secondary-900 dark:text-white">
+									<h3
+										id="alert-details-title"
+										className="text-lg font-medium text-secondary-900 dark:text-white"
+									>
 										Alert Details
 									</h3>
 									<button
 										type="button"
+										aria-label="Close"
 										onClick={() => {
 											setShowAlertModal(false);
 											setSelectedAlert(null);

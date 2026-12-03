@@ -32,6 +32,7 @@ import ModalPortal from "../components/ui/ModalPortal";
 import ScrollFades from "../components/ui/ScrollFades";
 import StatPill from "../components/ui/StatPill";
 import TableShell from "../components/ui/TableShell";
+import { useDialogFocus } from "../components/ui/useDialogFocus";
 import { useAuth } from "../contexts/AuthContext";
 import { useToast } from "../contexts/ToastContext";
 import { usePageRefresh } from "../hooks/usePageRefresh";
@@ -303,6 +304,43 @@ const Docker = () => {
 				`Failed to delete network: ${error.response?.data?.error || error.message}`,
 			);
 		},
+	});
+
+	const deleteContainerPanelRef = useRef(null);
+	const deleteContainerCancelRef = useRef(null);
+	useDialogFocus(deleteContainerPanelRef, {
+		isOpen: Boolean(deleteContainerModal),
+		onClose: () => {
+			if (!deleteContainerMutation.isPending) setDeleteContainerModal(null);
+		},
+		initialFocusRef: deleteContainerCancelRef,
+	});
+	const deleteImagePanelRef = useRef(null);
+	const deleteImageCancelRef = useRef(null);
+	useDialogFocus(deleteImagePanelRef, {
+		isOpen: Boolean(deleteImageModal),
+		onClose: () => {
+			if (!deleteImageMutation.isPending) setDeleteImageModal(null);
+		},
+		initialFocusRef: deleteImageCancelRef,
+	});
+	const deleteVolumePanelRef = useRef(null);
+	const deleteVolumeCancelRef = useRef(null);
+	useDialogFocus(deleteVolumePanelRef, {
+		isOpen: Boolean(deleteVolumeModal),
+		onClose: () => {
+			if (!deleteVolumeMutation.isPending) setDeleteVolumeModal(null);
+		},
+		initialFocusRef: deleteVolumeCancelRef,
+	});
+	const deleteNetworkPanelRef = useRef(null);
+	const deleteNetworkCancelRef = useRef(null);
+	useDialogFocus(deleteNetworkPanelRef, {
+		isOpen: Boolean(deleteNetworkModal),
+		onClose: () => {
+			if (!deleteNetworkMutation.isPending) setDeleteNetworkModal(null);
+		},
+		initialFocusRef: deleteNetworkCancelRef,
 	});
 
 	// Filter and sort containers
@@ -2107,13 +2145,22 @@ const Docker = () => {
 			{deleteContainerModal && (
 				<ModalPortal>
 					<div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-[120]">
-						<div className="bg-white dark:bg-secondary-800 rounded-lg p-6 max-w-md w-full mx-4">
+						<div
+							ref={deleteContainerPanelRef}
+							role="dialog"
+							aria-modal="true"
+							aria-labelledby="docker-delete-container-title"
+							className="bg-white dark:bg-secondary-800 rounded-lg p-6 max-w-md w-full mx-4"
+						>
 							<div className="flex items-start mb-4">
 								<div className="flex-shrink-0">
 									<AlertTriangle className="h-6 w-6 text-red-600" />
 								</div>
 								<div className="ml-3 flex-1">
-									<h3 className="text-lg font-medium text-secondary-900 dark:text-white">
+									<h3
+										id="docker-delete-container-title"
+										className="text-lg font-medium text-secondary-900 dark:text-white"
+									>
 										Delete Container
 									</h3>
 									<div className="mt-2 text-sm text-secondary-600 dark:text-white">
@@ -2156,6 +2203,7 @@ const Docker = () => {
 										: "Delete from Inventory"}
 								</button>
 								<button
+									ref={deleteContainerCancelRef}
 									type="button"
 									onClick={() => setDeleteContainerModal(null)}
 									disabled={deleteContainerMutation.isPending}
@@ -2173,13 +2221,22 @@ const Docker = () => {
 			{deleteImageModal && (
 				<ModalPortal>
 					<div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-[120]">
-						<div className="bg-white dark:bg-secondary-800 rounded-lg p-6 max-w-md w-full mx-4">
+						<div
+							ref={deleteImagePanelRef}
+							role="dialog"
+							aria-modal="true"
+							aria-labelledby="docker-delete-image-title"
+							className="bg-white dark:bg-secondary-800 rounded-lg p-6 max-w-md w-full mx-4"
+						>
 							<div className="flex items-start mb-4">
 								<div className="flex-shrink-0">
 									<AlertTriangle className="h-6 w-6 text-red-600" />
 								</div>
 								<div className="ml-3 flex-1">
-									<h3 className="text-lg font-medium text-secondary-900 dark:text-white">
+									<h3
+										id="docker-delete-image-title"
+										className="text-lg font-medium text-secondary-900 dark:text-white"
+									>
 										Delete Image
 									</h3>
 									<div className="mt-2 text-sm text-secondary-600 dark:text-white">
@@ -2231,6 +2288,7 @@ const Docker = () => {
 										: "Delete from Inventory"}
 								</button>
 								<button
+									ref={deleteImageCancelRef}
 									type="button"
 									onClick={() => setDeleteImageModal(null)}
 									disabled={deleteImageMutation.isPending}
@@ -2248,13 +2306,22 @@ const Docker = () => {
 			{deleteVolumeModal && (
 				<ModalPortal>
 					<div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-[120]">
-						<div className="bg-white dark:bg-secondary-800 rounded-lg p-6 max-w-md w-full mx-4">
+						<div
+							ref={deleteVolumePanelRef}
+							role="dialog"
+							aria-modal="true"
+							aria-labelledby="docker-delete-volume-title"
+							className="bg-white dark:bg-secondary-800 rounded-lg p-6 max-w-md w-full mx-4"
+						>
 							<div className="flex items-start mb-4">
 								<div className="flex-shrink-0">
 									<AlertTriangle className="h-6 w-6 text-red-600" />
 								</div>
 								<div className="ml-3 flex-1">
-									<h3 className="text-lg font-medium text-secondary-900 dark:text-white">
+									<h3
+										id="docker-delete-volume-title"
+										className="text-lg font-medium text-secondary-900 dark:text-white"
+									>
 										Delete Volume
 									</h3>
 									<div className="mt-2 text-sm text-secondary-600 dark:text-white">
@@ -2303,6 +2370,7 @@ const Docker = () => {
 										: "Delete from Inventory"}
 								</button>
 								<button
+									ref={deleteVolumeCancelRef}
 									type="button"
 									onClick={() => setDeleteVolumeModal(null)}
 									disabled={deleteVolumeMutation.isPending}
@@ -2320,13 +2388,22 @@ const Docker = () => {
 			{deleteNetworkModal && (
 				<ModalPortal>
 					<div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-[120]">
-						<div className="bg-white dark:bg-secondary-800 rounded-lg p-6 max-w-md w-full mx-4">
+						<div
+							ref={deleteNetworkPanelRef}
+							role="dialog"
+							aria-modal="true"
+							aria-labelledby="docker-delete-network-title"
+							className="bg-white dark:bg-secondary-800 rounded-lg p-6 max-w-md w-full mx-4"
+						>
 							<div className="flex items-start mb-4">
 								<div className="flex-shrink-0">
 									<AlertTriangle className="h-6 w-6 text-red-600" />
 								</div>
 								<div className="ml-3 flex-1">
-									<h3 className="text-lg font-medium text-secondary-900 dark:text-white">
+									<h3
+										id="docker-delete-network-title"
+										className="text-lg font-medium text-secondary-900 dark:text-white"
+									>
 										Delete Network
 									</h3>
 									<div className="mt-2 text-sm text-secondary-600 dark:text-white">
@@ -2379,6 +2456,7 @@ const Docker = () => {
 										: "Delete from Inventory"}
 								</button>
 								<button
+									ref={deleteNetworkCancelRef}
 									type="button"
 									onClick={() => setDeleteNetworkModal(null)}
 									disabled={deleteNetworkMutation.isPending}
