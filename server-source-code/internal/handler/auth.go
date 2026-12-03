@@ -14,6 +14,7 @@ import (
 
 	"log/slog"
 
+	"github.com/PatchMon/PatchMon/server-source-code/internal/authfail"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
@@ -24,7 +25,6 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/util"
 	"github.com/go-chi/chi/v5"
 	"github.com/golang-jwt/jwt/v5"
-	"github.com/jackc/pgx/v5"
 	"golang.org/x/crypto/bcrypt"
 )
 
@@ -326,11 +326,8 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 			h.writeLoginBusy(w, r, req.Username)
 			return
 		}
-		if !errors.Is(err, pgx.ErrNoRows) {
-			if h.log != nil {
-				h.log.Error("auth login lookup failed", "ip", h.clientIP(r), "error", err)
-			}
-			Error(w, http.StatusUnauthorized, "Invalid credentials")
+		if authfail.Outage(err) {
+			authfail.WriteUnavailable(w, "auth login", err, "ip", h.clientIP(r))
 			return
 		}
 		// An unknown username consumes an attempt too, so that a 429 is reachable
@@ -589,6 +586,10 @@ func (h *AuthHandler) VerifyTfa(w http.ResponseWriter, r *http.Request) {
 	}
 
 	user, err := h.users.GetByID(r.Context(), userID)
+	if authfail.Outage(err) {
+		authfail.WriteUnavailable(w, "auth verify-tfa", err, "user_id", userID)
+		return
+	}
 	if err != nil || user == nil || !user.IsActive || !user.TfaEnabled || user.TfaSecret == nil || (ssoFallback != "" && user.Role != "superadmin") {
 		h.logLoginFailure(r, "tfa_user_ineligible", "", userID)
 		Error(w, http.StatusUnauthorized, "Invalid credentials or TFA not enabled")
@@ -1370,6 +1371,10 @@ func (h *AuthHandler) Profile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	user, err := h.users.GetByID(r.Context(), userID)
+	if authfail.Outage(err) {
+		authfail.WriteUnavailable(w, "auth profile", err, "user_id", userID)
+		return
+	}
 	if err != nil {
 		Error(w, http.StatusNotFound, "User not found")
 		return
@@ -1405,6 +1410,10 @@ func (h *AuthHandler) MeContext(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	user, err := h.users.GetByID(r.Context(), userID)
+	if authfail.Outage(err) {
+		authfail.WriteUnavailable(w, "auth profile", err, "user_id", userID)
+		return
+	}
 	if err != nil {
 		Error(w, http.StatusNotFound, "User not found")
 		return
@@ -1815,6 +1824,10 @@ func (h *AuthHandler) Refresh(w http.ResponseWriter, r *http.Request) {
 	// GetByRefreshToken already filters on is_revoked and expires_at, so a logged
 	// out or reaped session cannot be refreshed.
 	sess, err := h.sessions.GetByRefreshToken(r.Context(), c.Value)
+	if authfail.Outage(err) {
+		authfail.WriteUnavailable(w, "auth refresh: session", err, "user_id", userID)
+		return
+	}
 	if err != nil || sess == nil || sess.UserID != userID {
 		deny("Session expired")
 		return
@@ -1833,6 +1846,10 @@ func (h *AuthHandler) Refresh(w http.ResponseWriter, r *http.Request) {
 	}
 
 	user, err := h.users.GetByID(r.Context(), userID)
+	if authfail.Outage(err) {
+		authfail.WriteUnavailable(w, "auth refresh: user", err, "user_id", userID)
+		return
+	}
 	if err != nil || user == nil || !user.IsActive {
 		deny("Session expired")
 		return

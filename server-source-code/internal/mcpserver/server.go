@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/PatchMon/PatchMon/server-source-code/internal/authfail"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
@@ -67,6 +68,10 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 }
 func fail(w http.ResponseWriter, status int, message string) {
 	writeJSON(w, status, map[string]string{"error": message})
+}
+func unavailable(w http.ResponseWriter, err error) {
+	w.Header().Set("Cache-Control", "no-store")
+	authfail.WriteUnavailable(w, "mcp", err)
 }
 func (s *Server) Metadata(w http.ResponseWriter, r *http.Request) {
 	issuer := s.issuer(r.Context())

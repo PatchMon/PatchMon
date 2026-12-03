@@ -12,7 +12,6 @@ import (
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/notifications"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
-	"github.com/PatchMon/PatchMon/server-source-code/internal/util"
 )
 
 const (
@@ -112,14 +111,8 @@ func (h *IntegrationsHandler) ReceiveDockerImageChecks(w http.ResponseWriter, r 
 		JSON(w, http.StatusUnauthorized, map[string]string{"error": "API credentials required"})
 		return
 	}
-	host, err := h.hosts.GetByApiID(r.Context(), apiID)
-	if err != nil || host == nil {
-		JSON(w, http.StatusUnauthorized, map[string]string{"error": "Invalid API credentials"})
-		return
-	}
-	ok, err := util.VerifyAPIKey(apiKey, host.ApiKey)
-	if err != nil || !ok {
-		JSON(w, http.StatusUnauthorized, map[string]string{"error": "Invalid API credentials"})
+	host := AuthenticateAgentKey(r.Context(), w, h.hosts, apiID, apiKey)
+	if host == nil {
 		return
 	}
 

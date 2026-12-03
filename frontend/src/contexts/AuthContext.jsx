@@ -258,6 +258,11 @@ export const AuthProvider = ({ children }) => {
 				} else {
 					const errorData = await response.json().catch(() => ({}));
 					devLog("Profile validation failed:", response.status, errorData);
+					if (response.status >= 500 && !abortController.signal.aborted) {
+						setSetupCheckError("session_unavailable");
+						setAuthPhase(AUTH_PHASES.READY);
+						return;
+					}
 				}
 			} catch (error) {
 				if (error.name === "AbortError") return;

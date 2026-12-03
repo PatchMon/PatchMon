@@ -22,7 +22,6 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/policy/vulngate"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/server"
-	"github.com/PatchMon/PatchMon/server-source-code/internal/util"
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -91,13 +90,8 @@ func (a *api) ingest(w http.ResponseWriter, r *http.Request) {
 		handler.Error(w, http.StatusUnauthorized, "API credentials required")
 		return
 	}
-	host, err := a.d.Hosts.GetByApiID(ctx, apiID)
-	if err != nil || host == nil {
-		handler.Error(w, http.StatusUnauthorized, "Invalid API credentials")
-		return
-	}
-	if ok, err := util.VerifyAPIKey(apiKey, host.ApiKey); err != nil || !ok {
-		handler.Error(w, http.StatusUnauthorized, "Invalid API credentials")
+	host := handler.AuthenticateAgentKey(ctx, w, a.d.Hosts, apiID, apiKey)
+	if host == nil {
 		return
 	}
 	if a.d.License != nil {

@@ -22,7 +22,6 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtime"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/queue"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
-	"github.com/PatchMon/PatchMon/server-source-code/internal/util"
 	"github.com/go-chi/chi/v5"
 	"github.com/gorilla/websocket"
 	"github.com/hibiken/asynq"
@@ -650,13 +649,8 @@ func (h *HostRebootsHandler) AgentStatus(w http.ResponseWriter, r *http.Request)
 		JSON(w, http.StatusUnauthorized, map[string]string{"error": "API ID and Key required"})
 		return
 	}
-	host, err := h.hosts.GetByApiID(r.Context(), apiID)
-	if err != nil || host == nil {
-		JSON(w, http.StatusUnauthorized, map[string]string{"error": "Invalid API credentials"})
-		return
-	}
-	if ok, err := util.VerifyAPIKey(apiKey, host.ApiKey); err != nil || !ok {
-		JSON(w, http.StatusUnauthorized, map[string]string{"error": "Invalid API credentials"})
+	host := AuthenticateAgentKey(r.Context(), w, h.hosts, apiID, apiKey)
+	if host == nil {
 		return
 	}
 	id := chi.URLParam(r, "rebootId")
@@ -675,6 +669,7 @@ func (h *HostRebootsHandler) AgentStatus(w http.ResponseWriter, r *http.Request)
 	}
 	msg := truncateRebootError(body.Error)
 	var changed bool
+	var err error
 	switch body.Status {
 	case store.RebootStatusRebooting:
 		changed, err = h.reboots.MarkRebooting(r.Context(), id, host.ID, body.BootTime)

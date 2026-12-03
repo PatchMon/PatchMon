@@ -12,7 +12,6 @@ import (
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/notifications"
-	"github.com/PatchMon/PatchMon/server-source-code/internal/util"
 )
 
 const hostReenrolledEvent = "host_reenrolled"
@@ -33,13 +32,8 @@ func (h *HostsHandler) ReenrolmentNotice(w http.ResponseWriter, r *http.Request)
 		JSON(w, http.StatusUnauthorized, map[string]string{"error": "API credentials required"})
 		return
 	}
-	host, err := h.hosts.GetByApiID(r.Context(), apiID)
-	if err != nil || host == nil {
-		JSON(w, http.StatusUnauthorized, map[string]string{"error": "Invalid API credentials"})
-		return
-	}
-	if ok, err := util.VerifyAPIKey(apiKey, host.ApiKey); err != nil || !ok {
-		JSON(w, http.StatusUnauthorized, map[string]string{"error": "Invalid API credentials"})
+	host := AuthenticateAgentKey(r.Context(), w, h.hosts, apiID, apiKey)
+	if host == nil {
 		return
 	}
 	var req reenrolmentNotice

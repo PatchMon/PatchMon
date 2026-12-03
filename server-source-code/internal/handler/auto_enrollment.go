@@ -15,6 +15,7 @@ import (
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/agentregistry"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/agents"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/authfail"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/clientip"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
@@ -434,6 +435,10 @@ func (h *AutoEnrollmentHandler) Enroll(w http.ResponseWriter, r *http.Request) {
 
 	ctx := r.Context()
 	token, err := h.tokens.GetByKey(ctx, tokenKey)
+	if authfail.Outage(err) {
+		authfail.WriteUnavailable(w, "auto-enrollment token", err)
+		return
+	}
 	if err != nil {
 		JSON(w, http.StatusUnauthorized, map[string]string{"error": "Invalid or inactive token"})
 		return
@@ -903,6 +908,10 @@ func (h *AutoEnrollmentHandler) ServeScript(w http.ResponseWriter, r *http.Reque
 
 	ctx := r.Context()
 	token, err := h.tokens.GetByKey(ctx, tokenKey)
+	if authfail.Outage(err) {
+		authfail.WriteUnavailable(w, "auto-enrollment token", err)
+		return
+	}
 	if err != nil {
 		JSON(w, http.StatusUnauthorized, map[string]string{"error": "Invalid or inactive token"})
 		return

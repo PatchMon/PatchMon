@@ -23,7 +23,6 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/policy"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/queue"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
-	"github.com/PatchMon/PatchMon/server-source-code/internal/util"
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"github.com/hibiken/asynq"
@@ -335,7 +334,7 @@ func isValidAptPackageName(s string) bool {
 	return len(s) <= 256 && aptArchRegex.MatchString(arch) && isValidPackageName(base)
 }
 
-// authenticateAgent resolves the host behind X-API-ID / X-API-KEY, writing a 401 when it cannot.
+// authenticateAgent resolves the host behind X-API-ID / X-API-KEY, writing the failure when it cannot.
 func (h *PatchingHandler) authenticateAgent(w http.ResponseWriter, r *http.Request) (*models.Host, bool) {
 	apiID := r.Header.Get("X-API-ID")
 	apiKey := r.Header.Get("X-API-KEY")
@@ -343,14 +342,8 @@ func (h *PatchingHandler) authenticateAgent(w http.ResponseWriter, r *http.Reque
 		JSON(w, http.StatusUnauthorized, map[string]string{"error": "API ID and Key required"})
 		return nil, false
 	}
-	host, err := h.hosts.GetByApiID(r.Context(), apiID)
-	if err != nil || host == nil {
-		JSON(w, http.StatusUnauthorized, map[string]string{"error": "Invalid API credentials"})
-		return nil, false
-	}
-	ok, err := util.VerifyAPIKey(apiKey, host.ApiKey)
-	if err != nil || !ok {
-		JSON(w, http.StatusUnauthorized, map[string]string{"error": "Invalid API credentials"})
+	host := AuthenticateAgentKey(r.Context(), w, h.hosts, apiID, apiKey)
+	if host == nil {
 		return nil, false
 	}
 	return host, true

@@ -75,7 +75,10 @@ func (s *storage) registration(ctx context.Context, id string) (Client, error) {
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Client{}, fosite.ErrNotFound
 	}
-	return Client{ID: r.ID, Name: r.Name, RedirectURIs: r.RedirectURIs}, err
+	if err != nil {
+		return Client{}, unavailableError{err}
+	}
+	return Client{ID: r.ID, Name: r.Name, RedirectURIs: r.RedirectURIs}, nil
 }
 func (s *storage) metadataClient(ctx context.Context, id string) (Client, error) {
 	rec, err := s.q(ctx).ClientRecord(ctx, id)
@@ -168,7 +171,7 @@ func (s *storage) get(ctx context.Context, kind, signature string) (fosite.Reque
 		return nil, fosite.ErrNotFound
 	}
 	if err != nil {
-		return nil, err
+		return nil, unavailableError{err}
 	}
 	r := fosite.NewRequest()
 	r.Session = &fosite.DefaultSession{}

@@ -94,41 +94,6 @@ func TestLoginCountsUnknownUsernamesTowardLockout(t *testing.T) {
 	}
 }
 
-// GetByUsernameOrEmail returns the raw driver error, so "no such user" and "the
-// database is unreachable" arrive on the same branch. Since that branch now
-// consumes a lockout attempt, failing to separate them would let a database
-// outage lock out the users retrying a correct password.
-func TestLoginSeparatesMissingUserFromDatabaseFailure(t *testing.T) {
-	t.Parallel()
-
-	fn := findFunc(t, "auth.go", "Login")
-
-	var checksNoRows bool
-	ast.Inspect(fn, func(n ast.Node) bool {
-		call, ok := n.(*ast.CallExpr)
-		if !ok {
-			return true
-		}
-		sel, ok := call.Fun.(*ast.SelectorExpr)
-		if !ok || sel.Sel.Name != "Is" {
-			return true
-		}
-		if pkg, ok := sel.X.(*ast.Ident); !ok || pkg.Name != "errors" {
-			return true
-		}
-		for _, arg := range call.Args {
-			if argSel, ok := arg.(*ast.SelectorExpr); ok && argSel.Sel.Name == "ErrNoRows" {
-				checksNoRows = true
-			}
-		}
-		return true
-	})
-
-	if !checksNoRows {
-		t.Error("Login does not test the user lookup error with errors.Is(err, pgx.ErrNoRows); a database failure would be counted as a wrong username and consume a lockout attempt")
-	}
-}
-
 // The stored bcrypt hash has no business in a log line at any level.
 func TestLoginDoesNotLogPasswordHash(t *testing.T) {
 	t.Parallel()

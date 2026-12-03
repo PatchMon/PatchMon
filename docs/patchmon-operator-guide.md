@@ -7458,6 +7458,12 @@ You can also set `CORS_ORIGIN` in **Settings → Server → CORS_ORIGIN** via th
 - Agent log shows repeated `websocket: bad handshake` or reconnection loops.
 - The "Waiting for Connection" screen after enrolment gets past **Waiting** to **Connected** slowly or never.
 
+If the agent log names a status, it tells you which side to look at:
+
+- `server temporarily unavailable (HTTP 503)`: the server is up but cannot reach its database. The agent's credentials are fine and it keeps retrying; see [503 from PatchMon itself](#database-unavailable).
+- `server rejected the agent credentials (HTTP 401)`: the host's API ID or key is wrong or was regenerated. Re-enrol the host or update its `credentials.yml`.
+- No status, only `bad handshake`: the request never reached PatchMon intact. Carry on with the proxy checks below.
+
 #### Cause
 
 The agent opens a WebSocket at `GET /api/v1/agents/ws` with `Upgrade: websocket` / `Connection: Upgrade`. If your reverse proxy is **not forwarding those headers**, the upgrade handshake fails and the connection falls back to HTTP, which the agent then drops.
@@ -7554,6 +7560,17 @@ curl -v http://<server-host>:3000/health
 - **Wrong upstream port**: the default is `3000`. If you changed `PORT` in `.env`, update the reverse-proxy config to match.
 - **Firewall blocking 3000**: if the reverse proxy is on a different host, open TCP/3000 between them, or bind the container on a UNIX socket / private interface.
 - **Healthcheck grace too short**: on slow storage, Postgres may take 20-60 s to become healthy on first boot. Increase `start_period` on the `database` and `redis` healthcheck, or simply wait.
+
+#### 503 from PatchMon Itself (Database Unavailable) {#database-unavailable}
+
+When PatchMon is running but cannot reach Postgres (the database container is restarting, a failover is in progress, or the connection limit is exhausted), it answers sign-in, session and agent requests with `503` and `{"error":"Temporarily unavailable, try again shortly"}`, plus a `Retry-After` header. It does not treat the outage as a failed sign-in:
+
+- Signed-in users stay signed in. A page that is already open shows errors until the database is back; a page loaded during the outage shows **Server not available** with a **Try again** button that reloads once the database is reachable.
+- A sign-in attempt during the outage is not counted towards the login lockout.
+- Agents keep their credentials and retry. Patch results that could not be delivered are kept on the host and sent again later.
+- The server log has one `lookup failed` error line per refused request, naming the lookup and the database error.
+
+Check the database first: `docker compose ps database`, then `docker compose logs --tail 100 database`. `curl http://localhost:3000/health` reports the database as down while this lasts. No action is needed on the hosts once the database is back.
 
 ### 6. Redis Connection Refused / NOAUTH
 

@@ -1891,9 +1891,9 @@ func connectOnce(out chan<- wsMsg, backoff *time.Duration) (connected bool, err 
 	}
 	dialer := newWSDialer(skipSSLVerify)
 
-	conn, _, err := dialer.Dial(wsURL, header)
+	conn, resp, err := dialer.Dial(wsURL, header)
 	if err != nil {
-		return false, err
+		return false, wsDialError(resp, err)
 	}
 	// Reset reconnect backoff now that the session is live. Without this, a
 	// long-lived agent that has escalated backoff from earlier drops would wait
