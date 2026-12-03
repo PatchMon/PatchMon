@@ -14,6 +14,7 @@ import {
 	GitBranch,
 	GitMerge,
 	History,
+	Keyboard,
 	LayoutDashboard,
 	Link2,
 	ListChecks,
@@ -65,6 +66,7 @@ import { prefetchRoute, warmPages } from "../utils/routePrefetch";
 import DonateModal from "./DonateModal";
 import AmbientBackground from "./glass/AmbientBackground";
 import { useMotionAllowed } from "./glass/useMotionAllowed";
+import KeyboardShortcuts from "./KeyboardShortcuts";
 import LinksModal from "./LinksModal";
 import Logo from "./Logo";
 import MenuSwap, { MENU_SWAP_MS } from "./layout/MenuSwap";
@@ -191,6 +193,7 @@ const Layout = ({ children }) => {
 	// setter always mutates the pinned state, not the ephemeral hover state.
 	const setSidebarCollapsed = setPinnedCollapsed;
 	const [linksOpen, setLinksOpen] = useState(false);
+	const [shortcutsOpen, setShortcutsOpen] = useState(false);
 	const [searchOpen, setSearchOpen] = useState(false);
 	const [titleOverride, setTitleOverride] = useState(null);
 	const [headerStatsEl, setHeaderStatsEl] = useState(null);
@@ -1784,6 +1787,20 @@ const Layout = ({ children }) => {
 									<div>
 										<button
 											type="button"
+											onClick={() => setShortcutsOpen(true)}
+											aria-keyshortcuts="?"
+											className="flex w-full items-center gap-x-3 rounded-md px-2 py-1.5 text-left transition-all duration-200 hover:bg-secondary-50 dark:hover:bg-secondary-700"
+										>
+											<Keyboard className="h-5 w-5 shrink-0 text-secondary-500 dark:text-white" />
+											<span className="flex-1 text-sm leading-6 font-semibold truncate text-secondary-700 dark:text-secondary-200">
+												Shortcuts
+											</span>
+											<kbd className="rounded border border-secondary-300 px-1.5 font-mono text-[11px] text-secondary-500 dark:border-white/20 dark:text-white/70">
+												?
+											</kbd>
+										</button>
+										<button
+											type="button"
 											onClick={() => setLinksOpen(true)}
 											className="mb-1 flex w-full items-center gap-x-3 rounded-md px-2 py-1.5 text-left transition-all duration-200 hover:bg-secondary-50 dark:hover:bg-secondary-700"
 										>
@@ -1852,7 +1869,8 @@ const Layout = ({ children }) => {
 														onClick={() => refreshAll()}
 														disabled={isRefreshing}
 														className="p-1 hover:bg-secondary-100 dark:hover:bg-secondary-700 rounded flex-shrink-0 disabled:opacity-50"
-														title="Refresh all data"
+														title="Refresh all data (R)"
+														aria-keyshortcuts="R"
 													>
 														<RefreshCw
 															className={`h-3 w-3 ${isRefreshing ? "animate-spin" : ""}`}
@@ -1864,6 +1882,21 @@ const Layout = ({ children }) => {
 									</div>
 								) : (
 									<div className="space-y-1">
+										<Tooltip
+											content="Keyboard shortcuts (?)"
+											side="right"
+											variant="label"
+										>
+											<button
+												type="button"
+												onClick={() => setShortcutsOpen(true)}
+												aria-label="Keyboard shortcuts"
+												aria-keyshortcuts="?"
+												className="flex items-center justify-center w-full p-2 rounded-md transition-colors text-secondary-700 dark:text-secondary-200 hover:bg-secondary-50 dark:hover:bg-secondary-700"
+											>
+												<Keyboard className="h-5 w-5" />
+											</button>
+										</Tooltip>
 										<Tooltip content="Links" side="right" variant="label">
 											<button
 												type="button"
@@ -2007,6 +2040,14 @@ const Layout = ({ children }) => {
 						onDonate={openDonate}
 					/>
 					<SearchModal isOpen={searchOpen} onClose={closeSearch} />
+					<KeyboardShortcuts
+						navigation={navigation}
+						onRefresh={refreshAll}
+						canSearch={canSearch}
+						searchShortcut={searchShortcut}
+						open={shortcutsOpen}
+						onOpenChange={setShortcutsOpen}
+					/>
 
 					{/* Donate Modal */}
 					<DonateModal
