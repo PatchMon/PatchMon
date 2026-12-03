@@ -813,6 +813,7 @@ The top of the page has four main areas:
 
 - **Friendly name** (large heading), editable inline with `can_manage_hosts`.
 - **Hostname** and **IP** underneath, both editable inline with `can_manage_hosts` (clicking shows a text field; Enter to save, Esc to cancel).
+- **Status sentence**: one line under the name that sums up the host from the same information as the pills, most important fact first, for example "web-01 is online and up to date." or "web-01 has been offline for 3 hours; at its last report 3 security updates were waiting (12 in total)." It leads with the host's state, in this order: waiting for its first report, rebooting, offline (and for how long), being patched, patched and waiting for its next report, reconnecting, the server refusing its package reports, report overdue, then online. It then adds the waiting updates (security updates first, with the total), whether the host needs a reboot, and a reboot that is queued or scheduled, or that failed, was refused or timed out in the last seven days. While the host is offline, or its reports are being refused, the update counts are given in the past tense, because they come from the last report the server accepted. While a patch run is in progress, or the host has been patched and its next report has not arrived, the counts are left out because they are out of date.
 - **Status pills** (four independent indicators, each with a hover tooltip explaining what it means):
   - **WS**: WebSocket control channel state. Green when connected, amber while disconnected within the configured grace window, red once the grace window elapses. The grace window is the `host_down` alert threshold (default 30 seconds, see [Per-alert-type configuration](#per-alert-type-configuration)).
   - **Reporting**: agent report freshness. Grey ("Awaiting report") until the agent sends its very first report, then green when the agent has reported within its update interval, amber when overdue but the WebSocket is still connected (agent is alive, just hasn't pushed yet), red ("Stale") when overdue *and* the WebSocket is also disconnected.
@@ -899,6 +900,18 @@ Quick reference panel for the host's identity and agent settings. Fields include
 - **Force Agent Version Upgrade**: the **Update Now** button sends an immediate upgrade command via WebSocket. Disabled when the agent is offline. While a patch run is queued, validating or running on the host, it is refused with "A patch run is in progress on this host. Try again when it finishes.", and automatic agent updates wait until the run is over, so an agent restart never cuts a patch run short.
 
 See Managing the PatchMon Agent for what the agent does when it receives an upgrade command.
+
+#### Reboot card {#reboot-card}
+
+Below the host's details, the **Reboot** card answers whether the host needs a reboot and what happened to the last one:
+
+- **Reboot needed**: **Yes**, with the reason the agent gave (or, when the running kernel is older than the installed one and the agent gave no reason, that the new kernel only takes effect after a reboot), **No**, or **Not known yet** until the first report.
+- **Last booted**: when the host last started, from the boot time the agent reports.
+- **Kernel**: the running and installed kernel, shown only when they differ.
+- **Last reboot request**: the status of the latest reboot requested through PatchMon (for example **Completed**, **Failed**, **Timed out**, or **Scheduled** with its time), when it happened, where it came from (**Manual**, **After patching**, **Policy** or **Rollout**), and its reason and error, if any.
+- **Reboot history** opens the host's reboots in Agent Activity, where an active reboot can be cancelled.
+
+Users with `can_reboot_hosts` also get a **Reboot this host** button, which opens the same reboot dialog as the header's **Reboot** icon. When the agent is offline the button reads **Schedule a reboot**. When the host cannot be rebooted at all (for example its `policy.yaml` does not allow it, or reboots are turned off on the server), the button is disabled and the reason and its fix are written above the details. It is also disabled while a reboot is already queued, scheduled or in progress for the host; cancel that one from **Reboot history** to request another.
 
 #### Host identity warnings
 
@@ -2314,7 +2327,7 @@ The reboot is requested one minute after the run completes successfully and show
 
 You can reboot a host on demand, without patching it. You need the `can_reboot_hosts` permission. When it was added, it was granted to the `superadmin`, `admin` and `host_manager` roles if they could already manage patching. Custom roles do not get it automatically: tick **Reboot Hosts** for them in **Settings → Roles**.
 
-The reboot control is always shown: the **Reboot** icon in the Host Detail header, the reboot button in each row of the **Hosts** table (next to **View**), and the **Reboot pending** pill or **Required** badge. When the host cannot be rebooted it is greyed out, but you can still click it: the dialog then says why and how to fix it, and has no reboot button. The reasons are:
+The reboot control is always shown: the **Reboot** icon in the Host Detail header, the **Reboot this host** button on the [Reboot card](#reboot-card) (disabled, with the reason beside it, when the host cannot be rebooted or scheduled), the reboot button in each row of the **Hosts** table (next to **View**), and the **Reboot pending** pill or **Required** badge. When the host cannot be rebooted it is greyed out, but you can still click it: the dialog then says why and how to fix it, and has no reboot button. The reasons are:
 
 | Reason | Fix |
 |---|---|
