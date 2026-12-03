@@ -57,7 +57,7 @@ const BulkActionBar = ({
 					<section
 						data-bulk-action-bar
 						aria-label={label}
-						className="fixed bottom-3 sm:bottom-6 left-1/2 -translate-x-1/2 z-40 flex w-[calc(100%-1.5rem)] sm:w-auto max-w-[calc(100%-1.5rem)] flex-wrap items-center justify-center gap-2 rounded-xl border border-secondary-200 dark:border-secondary-600 bg-white dark:bg-secondary-800 px-3 py-2 shadow-2xl"
+						className="fixed bottom-3 sm:bottom-6 inset-x-3 lg:left-[calc(var(--app-sidebar-w,0px)+0.75rem)] sm:mx-auto sm:w-fit z-40 flex flex-wrap items-center justify-center gap-2 lg:gap-1.5 2xl:gap-2 rounded-xl border border-secondary-200 dark:border-secondary-600 bg-white dark:bg-secondary-800 px-3 py-2 shadow-2xl"
 					>
 						<span
 							aria-hidden="true"
@@ -78,7 +78,9 @@ const BulkActionBar = ({
 							className="inline-flex items-center justify-center gap-1 rounded-md px-2 min-h-[44px] sm:min-h-[36px] text-sm text-secondary-600 hover:text-secondary-900 hover:bg-secondary-100 dark:text-secondary-300 dark:hover:text-white dark:hover:bg-secondary-700"
 						>
 							<X className="h-4 w-4" />
-							<span className="hidden sm:inline">Clear</span>
+							<span className="hidden sm:inline lg:hidden 2xl:inline">
+								Clear
+							</span>
 						</button>
 					</section>,
 					document.body,
