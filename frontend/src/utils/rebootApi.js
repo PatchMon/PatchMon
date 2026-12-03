@@ -179,6 +179,57 @@ export const REBOOT_STATUS_META = {
 	cancelled: { label: "Cancelled", badge: "badge-secondary" },
 };
 
+const FAILED_REBOOT_TEXT = {
+	failed: { label: "Reboot failed", lead: "The last reboot failed" },
+	refused: {
+		label: "Reboot refused",
+		lead: "The agent refused the last reboot",
+	},
+	timed_out: { label: "Reboot timed out", lead: "The last reboot timed out" },
+};
+
+export const FAILED_REBOOT_NOTICE_MS = 7 * 24 * 60 * 60 * 1000;
+
+export const latestRebootNotice = (reboot, now = Date.now()) => {
+	if (!reboot) return null;
+	if (ACTIVE_REBOOT_STATUSES.includes(reboot.status)) {
+		const scheduled = Date.parse(reboot.scheduled_at || "");
+		if (reboot.status === "queued" && scheduled > now) {
+			return {
+				kind: "active",
+				label: "Reboot scheduled",
+				message: `A reboot is scheduled for ${new Date(scheduled).toLocaleString()}.`,
+			};
+		}
+		return {
+			kind: "active",
+			label: {
+				queued: "Reboot queued",
+				sent: "Reboot sent",
+				rebooting: "Rebooting",
+			}[reboot.status],
+			message:
+				reboot.status === "queued"
+					? "The reboot is queued and has not been sent to the agent yet."
+					: "Waiting for the host to restart and report back.",
+		};
+	}
+	if (!FAILED_REBOOT_TEXT[reboot.status]) return null;
+	const ended = Date.parse(
+		reboot.completed_at || reboot.updated_at || reboot.created_at || "",
+	);
+	if (Number.isFinite(ended) && now - ended > FAILED_REBOOT_NOTICE_MS) {
+		return null;
+	}
+	const text = FAILED_REBOOT_TEXT[reboot.status];
+	const detail = String(reboot.error_message || "").trim();
+	return {
+		kind: "failed",
+		label: text.label,
+		message: detail ? `${text.lead}: ${detail}` : `${text.lead}.`,
+	};
+};
+
 export const REBOOT_SOURCE_LABELS = {
 	manual: "Manual",
 	patch_run: "After patching",
@@ -267,6 +318,12 @@ export const rebootAPI = {
 				created: res.data?.created || [],
 				skipped: res.data?.skipped || [],
 			})),
+	listForHost: (hostId, limit = 1) =>
+		api
+			.get(`/hosts/${encodeURIComponent(hostId)}/reboots`, {
+				params: { limit },
+			})
+			.then((res) => res.data?.reboots || []),
 	cancel: (rebootId) =>
 		api
 			.post(`/hosts/reboots/${encodeURIComponent(rebootId)}/cancel`)

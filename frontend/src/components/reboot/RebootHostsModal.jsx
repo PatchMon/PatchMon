@@ -169,6 +169,7 @@ const RebootHostsModal = ({
 		for (const id of hostIds) {
 			queryClient.invalidateQueries({ queryKey: ["host", id] });
 			queryClient.invalidateQueries({ queryKey: ["host-activity", id] });
+			queryClient.invalidateQueries({ queryKey: ["host-reboots", id] });
 		}
 		queryClient.invalidateQueries({ queryKey: ["hosts"] });
 	};
