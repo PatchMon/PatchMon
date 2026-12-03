@@ -70,6 +70,9 @@ func (w *patchWatchdog) watch(idle, ceiling, every time.Duration) {
 // Touch records output from the run.
 func (w *patchWatchdog) Touch() { w.last.Store(time.Now().UnixNano()) }
 
+// Running reports whether the run has not been stopped yet.
+func (w *patchWatchdog) Running() bool { return w.ctx.Err() == nil }
+
 // Interrupt ends the run's context without a timeout reason, as a user stop does.
 func (w *patchWatchdog) Interrupt() { w.cancel(nil) }
 

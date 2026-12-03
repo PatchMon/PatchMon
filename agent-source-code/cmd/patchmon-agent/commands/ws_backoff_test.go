@@ -32,3 +32,15 @@ func TestWSReconnectDelayIsSpreadAndBounded(t *testing.T) {
 		}
 	}
 }
+
+func TestWSBackoffResetsOnlyAfterAStableSession(t *testing.T) {
+	if sleep, next := wsReconnectCeiling(16*time.Second, true, time.Minute); sleep != wsBackoffBase || next != wsBackoffBase {
+		t.Errorf("stable session: sleep %v next %v, want both %v", sleep, next, wsBackoffBase)
+	}
+	if sleep, next := wsReconnectCeiling(16*time.Second, true, time.Second); sleep != 16*time.Second || next != 30*time.Second {
+		t.Errorf("session dropped at once: sleep %v next %v, want 16s then 30s", sleep, next)
+	}
+	if sleep, next := wsReconnectCeiling(4*time.Second, false, 0); sleep != 4*time.Second || next != 8*time.Second {
+		t.Errorf("failed dial: sleep %v next %v", sleep, next)
+	}
+}

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"patchmon-agent/internal/client"
@@ -34,6 +35,7 @@ type chunkSender func(ctx context.Context, chunk string) error
 type streamSink struct {
 	send     chunkSender
 	activity func()
+	alive    atomic.Pointer[func() bool]
 
 	mu      sync.Mutex
 	full    *strings.Builder
@@ -142,6 +144,14 @@ func (s *streamSink) Close() {
 	})
 }
 
+// heartbeatWhile limits heartbeats to while alive reports true.
+func (s *streamSink) heartbeatWhile(alive func() bool) { s.alive.Store(&alive) }
+
+func (s *streamSink) running() bool {
+	f := s.alive.Load()
+	return f == nil || (*f)()
+}
+
 func (s *streamSink) take() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -190,7 +200,7 @@ func (s *streamSink) run() {
 		default:
 		}
 		chunk := s.take()
-		if chunk == "" && time.Since(lastSent) < streamHeartbeat {
+		if chunk == "" && (time.Since(lastSent) < streamHeartbeat || !s.running()) {
 			continue
 		}
 		s.post(chunk)

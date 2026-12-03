@@ -41,6 +41,7 @@ func runPatchMacOS(patchRunID, patchType string, packageNames []string, dryRun b
 	sink := newStreamSink(httpClient, patchRunID, &fullOutput)
 	defer sink.Close()
 	sink.activity = wd.Touch
+	sink.heartbeatWhile(wd.Running)
 
 	mgr := packages.NewMacOSManager(logger)
 	mgr.SetAppStoreLookupEnabled(cfgManager.GetAppStoreLookupEnabled())
@@ -69,6 +70,7 @@ func runPatchMacOS(patchRunID, patchType string, packageNames []string, dryRun b
 	default:
 		var confirmed []models.PatchRunItem
 		stepErr = runMacOSPlan(ctx, sink, mgr, plan, dryRun, func(it models.PatchRunItem) { confirmed = append(confirmed, it) })
+		wd.Stop()
 		if len(confirmed) > 0 {
 			itemsCtx, itemsCancel := context.WithTimeout(context.Background(), 30*time.Second)
 			if err := httpClient.SendPatchRunItems(itemsCtx, patchRunID, confirmed); err != nil {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -157,5 +158,24 @@ func TestStreamSinkWithoutClientStartsNoGoroutine(t *testing.T) {
 	sink.Close()
 	if full.String() != "a" {
 		t.Fatalf("full = %q", full.String())
+	}
+}
+
+func TestStreamSinkStopsHeartbeatsOnceTheRunIsStopped(t *testing.T) {
+	setStreamTiming(t, 5*time.Millisecond, 20*time.Millisecond, time.Second, 4096)
+	rec := &recordingSender{}
+	var full strings.Builder
+	sink := newChunkStreamSink(rec.send, &full)
+	var stopped atomic.Bool
+	stopped.Store(true)
+	sink.heartbeatWhile(func() bool { return !stopped.Load() })
+	time.Sleep(150 * time.Millisecond)
+	if n := rec.count(); n != 0 {
+		t.Fatalf("sent %d heartbeats for a stopped run", n)
+	}
+	sink.WriteString("tail\n")
+	sink.Close()
+	if rec.joined() != "tail\n" {
+		t.Fatalf("output after the stop was not sent: %q", rec.joined())
 	}
 }

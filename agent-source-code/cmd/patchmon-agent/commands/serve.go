@@ -1834,15 +1834,14 @@ func wsLoop(out chan<- wsMsg) {
 	for {
 		// connectOnce resets backoff to 1s on a successful dial so a long-lived
 		// agent reconnects fast instead of waiting out the escalated backoff.
+		prev, dialled := backoff, time.Now()
 		connected, err := connectOnce(out, &backoff)
 		if err != nil {
 			logger.WithError(err).Warn("ws disconnected; retrying")
 		}
-		sleepFor := wsReconnectDelay(backoff)
-		if !connected {
-			backoff = nextWSBackoff(backoff)
-		}
-		time.Sleep(sleepFor)
+		var ceiling time.Duration
+		ceiling, backoff = wsReconnectCeiling(prev, connected, time.Since(dialled))
+		time.Sleep(wsReconnectDelay(ceiling))
 	}
 }
 
@@ -2680,6 +2679,7 @@ func runPatch(patchRunID, patchType string, packageNames []string, dryRun bool, 
 	sink := newStreamSink(httpClient, patchRunID, &fullOutput)
 	defer sink.Close()
 	sink.activity = wd.Touch
+	sink.heartbeatWhile(wd.Running)
 
 	_, stepErr := runPatchRequest(ctx, req, sink)
 	wd.Stop()
