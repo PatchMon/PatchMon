@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/agentregistry"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/ai"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
@@ -258,21 +259,15 @@ func (h *SettingsHandler) AIStatus(w http.ResponseWriter, r *http.Request) {
 		JSON(w, http.StatusOK, map[string]interface{}{
 			"ai_enabled":     false,
 			"ai_api_key_set": false,
+			"ai_configured":  false,
 		})
 		return
 	}
-	apiKeySet := false
-	if s.AiAPIKey != nil && *s.AiAPIKey != "" {
-		if h.enc != nil {
-			_, err := h.enc.Decrypt(*s.AiAPIKey)
-			apiKeySet = err == nil
-		} else {
-			apiKeySet = true
-		}
-	}
+	apiKeySet, apiKeyInvalid := aiKeyState(s, h.enc)
 	JSON(w, http.StatusOK, map[string]interface{}{
 		"ai_enabled":     s.AiEnabled,
 		"ai_api_key_set": apiKeySet,
+		"ai_configured":  ai.Ready(s, apiKeySet, apiKeyInvalid),
 	})
 }
 
@@ -877,6 +872,7 @@ func settingsToResponse(s *models.Settings, enc *util.Encryption) map[string]int
 		"metrics_last_sent":            s.MetricsLastSent,
 		"show_github_version_on_login": s.ShowGithubVersionOnLogin,
 		"ai_enabled":                   s.AiEnabled, "ai_provider": s.AiProvider, "ai_model": s.AiModel,
+		"ai_base_url":           s.AiBaseURL,
 		"alerts_enabled":        s.AlertsEnabled,
 		"discord_oauth_enabled": s.DiscordOAuthEnabled, "discord_client_id": s.DiscordClientID,
 		"discord_client_secret_set": discordSecretSet,
@@ -1128,10 +1124,15 @@ func applySettingsUpdate(s *models.Settings, req map[string]interface{}, enc *ut
 	if v, ok := getReqBool(req, "ai_enabled", "aiEnabled"); ok {
 		s.AiEnabled = v
 	}
+	var aiProvider, aiBaseURL *string
 	if v, ok := getReqString(req, "ai_provider", "aiProvider"); ok {
-		if v == "openrouter" || v == "anthropic" || v == "openai" || v == "gemini" {
-			s.AiProvider = v
-		}
+		aiProvider = &v
+	}
+	if v, ok := getReqStringOrEmpty(req, "ai_base_url", "aiBaseUrl"); ok {
+		aiBaseURL = &v
+	}
+	if err := applyAIEndpoint(s, aiProvider, aiBaseURL); err != nil {
+		return err
 	}
 	if v, ok := getReqString(req, "ai_model", "aiModel"); ok {
 		s.AiModel = &v

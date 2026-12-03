@@ -20,3 +20,14 @@ func TestSettingsAptDisableRetriesRoundTrip(t *testing.T) {
 		}
 	}
 }
+
+func TestSettingsAiBaseURLRoundTrip(t *testing.T) {
+	t.Parallel()
+	want := "http://localhost:8080/v1"
+	if got := settingsToUpdateParams(&models.Settings{AiBaseURL: &want}).AiBaseUrl; got == nil || *got != want {
+		t.Errorf("update params AiBaseUrl = %v, want %q", got, want)
+	}
+	if got := dbSettingToModel(db.Setting{AiBaseUrl: &want}).AiBaseURL; got == nil || *got != want {
+		t.Errorf("model AiBaseURL = %v, want %q", got, want)
+	}
+}

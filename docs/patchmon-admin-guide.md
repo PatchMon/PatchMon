@@ -309,7 +309,7 @@ Auto-enrolment tokens and per-integration API credentials:
 **Path:** `/settings/ai-terminal`
 **Requires:** `ai` module (Max tier)
 
-Configure the AI provider used by the in-browser SSH terminal's assist feature. Supported providers: OpenAI, Anthropic, Google Gemini, OpenRouter. Credentials are encrypted at rest using `AI_ENCRYPTION_KEY` (see Environment Variables Reference). The page includes a "Test connection" button so you can confirm the key works before saving.
+Configure the AI provider used by the in-browser SSH terminal's assist feature. Supported providers: OpenAI, Anthropic, Google Gemini, OpenRouter, and any OpenAI-compatible endpoint at a URL you set (LocalAI, Ollama, vLLM and similar). Credentials are encrypted at rest using `AI_ENCRYPTION_KEY` (see Environment Variables Reference). The page includes a "Test connection" button so you can confirm the key works before saving.
 
 ---
 
@@ -4746,13 +4746,13 @@ Server logs include `rdp-ticket` and `rdp session opened` lines with the session
 
 The **AI Terminal Assistant** is an optional chat panel inside PatchMon's [Web SSH Terminal](#web-ssh-terminal). Operators open it alongside the terminal to ask questions about what they are seeing ("why did `apt` fail?", "how do I restart this service?", "explain this stack trace") and get answers from an LLM of their choice. The assistant can also turn code snippets in its replies into paste-to-terminal actions, so you stay inside a single window.
 
-The assistant uses PatchMon as a proxy to a supported third-party AI provider (OpenRouter, Anthropic, OpenAI, or Google Gemini). The provider, model, and API key are configured once at the system level; individual operators don't have to set anything up.
+The assistant uses PatchMon as a proxy to a supported AI provider (OpenRouter, Anthropic, OpenAI, Google Gemini, or a self-hosted OpenAI-compatible endpoint). The provider, model, API key and, for a custom endpoint, its URL are configured once at the system level; individual operators don't have to set anything up.
 
 Web SSH shipped in 1.4.0, and the AI assistant in the same release.
 
 ### Supported providers
 
-Four providers are supported in 2.0, each with a curated list of models:
+Four hosted providers are supported, each with a curated list of models, plus a custom endpoint where you type the model name:
 
 | Provider | Default model | Additional models |
 |----------|---------------|-------------------|
@@ -4760,10 +4760,11 @@ Four providers are supported in 2.0, each with a curated list of models:
 | **Anthropic** | `claude-sonnet-5-5` | Claude Opus 5.5, Claude Haiku 5.5 |
 | **OpenAI** | `gpt-4o-mini` | GPT-4o, GPT-5.6 Sol |
 | **Google Gemini** | `gemini-3.5-flash-lite` | Gemini 3.6 Flash, Gemini 3.8 Flash |
+| **OpenAI-compatible (custom URL)** | none, you type it | Whatever your server serves |
 
 If a saved model has since been retired by its provider, PatchMon uses that provider's default model instead, so the assistant keeps working without you re-saving the settings. A saved model that is no longer in the list but still served by its provider (for example Gemini 2.5, which Google now offers only to accounts that used it before) stays selected until you pick another.
 
-Pick one provider per PatchMon deployment. To change providers, edit the AI settings. The API key is cleared automatically when you switch, and you'll be asked to enter a new one for the new provider.
+Pick one provider per PatchMon deployment. To change providers, edit the AI settings. The API key is cleared automatically when you switch, and when you change a custom endpoint's URL, so a saved key is never sent somewhere other than where it was entered for. You'll be asked to enter a new one.
 
 ### Module gate
 
@@ -4785,6 +4786,16 @@ Go to **Settings → AI Terminal Assistant**.
 #### 1. Pick your provider
 
 Use the **Provider** dropdown. The **Model** dropdown below it repopulates with that provider's models and auto-selects the provider's default. Changing the provider immediately clears the stored API key (because keys belong to one provider each).
+
+#### Using a self-hosted or other OpenAI-compatible endpoint
+
+Choose **OpenAI-compatible (custom URL)** to use a server that implements the OpenAI chat completions API, such as LocalAI, Ollama, vLLM, LM Studio or a hosted service that offers an OpenAI-compatible API.
+
+- **Base URL**: the URL that `/chat/completions` is appended to, usually ending in `/v1`, for example `http://192.168.1.20:11434/v1` for Ollama or `http://localai:8080/v1` for LocalAI. It must start with `http://` or `https://` and must not contain credentials, a query string or a fragment. Private and loopback addresses are allowed. The PatchMon **server** makes the request, so the URL must be reachable from the server, not from your browser.
+- **Model**: the model name exactly as your server lists it, for example `llama3.1:8b`.
+- **API key**: optional. Leave it empty if your server does not check keys; if you set one, it is sent as `Authorization: Bearer <key>`.
+
+PatchMon sends only the common fields (`model`, `messages`, `max_tokens`, `temperature`), so any server that follows the OpenAI chat completions format should work. Small local models can be slow, and command completion is only useful when replies come back quickly.
 
 #### 2. Enter your API key
 
@@ -4830,7 +4841,7 @@ Each request to `/api/v1/ai/assist` includes:
 - The **conversation history**: up to the last 10 messages (user + assistant) from the current chat session, each trimmed to 2 000 characters.
 - The **question**: your current message, 1–2 000 characters.
 
-The question is then proxied to the provider you configured (OpenRouter, Anthropic, OpenAI, or Gemini). PatchMon does not retain the request beyond the normal server access log.
+The question is then proxied to the provider you configured (OpenRouter, Anthropic, OpenAI, Gemini, or your custom endpoint). PatchMon does not retain the request beyond the normal server access log.
 
 Command-completion requests (when you pause while typing into the terminal, if completion is enabled) send:
 

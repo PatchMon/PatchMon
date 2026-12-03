@@ -17,6 +17,10 @@ const AiSettings = () => {
 	const queryClient = useQueryClient();
 	const [showApiKey, setShowApiKey] = useState(false);
 	const [apiKeyInput, setApiKeyInput] = useState("");
+	// null means "not edited": the field shows the saved value, so a refetch
+	// never overwrites what the user is typing.
+	const [baseUrlInput, setBaseUrlInput] = useState(null);
+	const [customModelInput, setCustomModelInput] = useState(null);
 	const [testResult, setTestResult] = useState(null);
 
 	// Fetch AI settings
@@ -36,9 +40,12 @@ const AiSettings = () => {
 	// Update settings mutation
 	const updateMutation = useMutation({
 		mutationFn: (data) => aiAPI.updateSettings(data),
-		onSuccess: () => {
+		onSuccess: (_res, variables) => {
 			queryClient.invalidateQueries({ queryKey: ["aiSettings"] });
-			setApiKeyInput("");
+			queryClient.invalidateQueries({ queryKey: ["aiStatus"] });
+			if ("ai_api_key" in variables) setApiKeyInput("");
+			if ("ai_base_url" in variables) setBaseUrlInput(null);
+			if ("ai_model" in variables) setCustomModelInput(null);
 		},
 	});
 
@@ -65,12 +72,26 @@ const AiSettings = () => {
 		const providerConfig = providers.find((p) => p.id === provider);
 		updateMutation.mutate({
 			ai_provider: provider,
-			ai_model: providerConfig?.defaultModel || null,
+			// "" clears the model: the custom provider has no default, and null
+			// would leave the previous provider's model in place.
+			ai_model: providerConfig?.defaultModel || "",
 		});
 	};
 
 	const handleModelChange = (e) => {
 		updateMutation.mutate({ ai_model: e.target.value });
+	};
+
+	const handleSaveBaseUrl = () => {
+		if (baseUrlInput !== null) {
+			updateMutation.mutate({ ai_base_url: baseUrlInput.trim() });
+		}
+	};
+
+	const handleSaveCustomModel = () => {
+		if (customModelInput !== null) {
+			updateMutation.mutate({ ai_model: customModelInput.trim() });
+		}
 	};
 
 	const handleSaveApiKey = () => {
@@ -82,6 +103,13 @@ const AiSettings = () => {
 	const selectedProvider = providers.find(
 		(p) => p.id === settings?.ai_provider,
 	);
+	const isCustom = settings?.ai_provider === "custom";
+	const baseUrlValue = baseUrlInput ?? settings?.ai_base_url ?? "";
+	const customModelValue = customModelInput ?? settings?.ai_model ?? "";
+	const inputClass =
+		"w-full px-3 py-2 bg-white dark:bg-secondary-900 border border-secondary-300 dark:border-secondary-600 rounded-md text-secondary-900 dark:text-white focus:ring-2 focus:ring-primary-500 focus:border-primary-500";
+	const saveButtonClass =
+		"px-4 py-2 bg-primary-600 text-white rounded-md hover:bg-primary-700 disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-2";
 
 	if (settingsLoading) {
 		return (
@@ -200,8 +228,46 @@ const AiSettings = () => {
 								"Direct access to OpenAI GPT models"}
 							{settings?.ai_provider === "gemini" &&
 								"Direct access to Google Gemini models"}
+							{isCustom &&
+								"Any server with an OpenAI-compatible API, such as LocalAI, Ollama, vLLM or LM Studio"}
 						</p>
 					</div>
+
+					{/* Custom Base URL */}
+					{isCustom && (
+						<div>
+							<label
+								htmlFor="ai-base-url"
+								className="block text-sm font-medium text-secondary-700 dark:text-white mb-1"
+							>
+								Base URL
+							</label>
+							<div className="flex gap-2">
+								<input
+									id="ai-base-url"
+									type="url"
+									value={baseUrlValue}
+									onChange={(e) => setBaseUrlInput(e.target.value)}
+									placeholder="http://localhost:8080/v1"
+									className={inputClass}
+								/>
+								<button
+									type="button"
+									onClick={handleSaveBaseUrl}
+									disabled={baseUrlInput === null || updateMutation.isPending}
+									className={saveButtonClass}
+								>
+									<Check className="h-4 w-4" />
+									Save
+								</button>
+							</div>
+							<p className="mt-1 text-xs text-secondary-500 dark:text-white">
+								The URL that <code>/chat/completions</code> is appended to,
+								usually ending in <code>/v1</code>. PatchMon's server must be
+								able to reach it. Changing it clears the saved API key.
+							</p>
+						</div>
+					)}
 
 					{/* Model Selection */}
 					<div>
@@ -211,25 +277,58 @@ const AiSettings = () => {
 						>
 							Model
 						</label>
-						<select
-							id="ai-model"
-							value={settings?.ai_model || selectedProvider?.defaultModel || ""}
-							onChange={handleModelChange}
-							disabled={updateMutation.isPending}
-							className="w-full px-3 py-2 bg-white dark:bg-secondary-900 border border-secondary-300 dark:border-secondary-600 rounded-md text-secondary-900 dark:text-white focus:ring-2 focus:ring-primary-500 focus:border-primary-500"
-						>
-							{settings?.ai_model &&
-								!selectedProvider?.models.some(
-									(model) => model.id === settings.ai_model,
-								) && (
-									<option value={settings.ai_model}>{settings.ai_model}</option>
-								)}
-							{selectedProvider?.models.map((model) => (
-								<option key={model.id} value={model.id}>
-									{model.name}
-								</option>
-							))}
-						</select>
+						{isCustom ? (
+							<div className="flex gap-2">
+								<input
+									id="ai-model"
+									type="text"
+									value={customModelValue}
+									onChange={(e) => setCustomModelInput(e.target.value)}
+									placeholder="e.g. llama3.1:8b"
+									className={inputClass}
+								/>
+								<button
+									type="button"
+									onClick={handleSaveCustomModel}
+									disabled={
+										customModelInput === null || updateMutation.isPending
+									}
+									className={saveButtonClass}
+								>
+									<Check className="h-4 w-4" />
+									Save
+								</button>
+							</div>
+						) : (
+							<select
+								id="ai-model"
+								value={
+									settings?.ai_model || selectedProvider?.defaultModel || ""
+								}
+								onChange={handleModelChange}
+								disabled={updateMutation.isPending}
+								className="w-full px-3 py-2 bg-white dark:bg-secondary-900 border border-secondary-300 dark:border-secondary-600 rounded-md text-secondary-900 dark:text-white focus:ring-2 focus:ring-primary-500 focus:border-primary-500"
+							>
+								{settings?.ai_model &&
+									!selectedProvider?.models.some(
+										(model) => model.id === settings.ai_model,
+									) && (
+										<option value={settings.ai_model}>
+											{settings.ai_model}
+										</option>
+									)}
+								{selectedProvider?.models.map((model) => (
+									<option key={model.id} value={model.id}>
+										{model.name}
+									</option>
+								))}
+							</select>
+						)}
+						{isCustom && (
+							<p className="mt-1 text-xs text-secondary-500 dark:text-white">
+								The model name exactly as your server lists it.
+							</p>
+						)}
 					</div>
 
 					{/* API Key Input */}
@@ -238,7 +337,7 @@ const AiSettings = () => {
 							htmlFor="ai-api-key"
 							className="block text-sm font-medium text-secondary-700 dark:text-white mb-1"
 						>
-							API Key
+							API Key{isCustom && " (optional)"}
 						</label>
 						<div className="flex gap-2">
 							<div className="relative flex-1">
@@ -250,7 +349,9 @@ const AiSettings = () => {
 									placeholder={
 										settings?.ai_api_key_set
 											? "••••••••••••••••"
-											: "Enter your API key"
+											: isCustom
+												? "Leave empty if your server needs no key"
+												: "Enter your API key"
 									}
 									className="w-full px-3 py-2 pr-10 bg-white dark:bg-secondary-900 border border-secondary-300 dark:border-secondary-600 rounded-md text-secondary-900 dark:text-white focus:ring-2 focus:ring-primary-500 focus:border-primary-500"
 								/>
@@ -290,50 +391,60 @@ const AiSettings = () => {
 								API key needs to be re-entered (encryption key changed)
 							</p>
 						)}
-						<p className="mt-1 text-xs text-secondary-500 dark:text-white">
-							Get your API key from:{" "}
-							{settings?.ai_provider === "openrouter" && (
-								<a
-									href="https://openrouter.ai/keys"
-									target="_blank"
-									rel="noopener noreferrer"
-									className="text-primary-600 hover:underline"
-								>
-									openrouter.ai/keys
-								</a>
-							)}
-							{settings?.ai_provider === "anthropic" && (
-								<a
-									href="https://console.anthropic.com/settings/keys"
-									target="_blank"
-									rel="noopener noreferrer"
-									className="text-primary-600 hover:underline"
-								>
-									console.anthropic.com
-								</a>
-							)}
-							{settings?.ai_provider === "openai" && (
-								<a
-									href="https://platform.openai.com/api-keys"
-									target="_blank"
-									rel="noopener noreferrer"
-									className="text-primary-600 hover:underline"
-								>
-									platform.openai.com
-								</a>
-							)}
-							{settings?.ai_provider === "gemini" && (
-								<a
-									href="https://aistudio.google.com/apikey"
-									target="_blank"
-									rel="noopener noreferrer"
-									className="text-primary-600 hover:underline"
-								>
-									aistudio.google.com
-								</a>
-							)}
-						</p>
+						{!isCustom && (
+							<p className="mt-1 text-xs text-secondary-500 dark:text-white">
+								Get your API key from:{" "}
+								{settings?.ai_provider === "openrouter" && (
+									<a
+										href="https://openrouter.ai/keys"
+										target="_blank"
+										rel="noopener noreferrer"
+										className="text-primary-600 hover:underline"
+									>
+										openrouter.ai/keys
+									</a>
+								)}
+								{settings?.ai_provider === "anthropic" && (
+									<a
+										href="https://console.anthropic.com/settings/keys"
+										target="_blank"
+										rel="noopener noreferrer"
+										className="text-primary-600 hover:underline"
+									>
+										console.anthropic.com
+									</a>
+								)}
+								{settings?.ai_provider === "openai" && (
+									<a
+										href="https://platform.openai.com/api-keys"
+										target="_blank"
+										rel="noopener noreferrer"
+										className="text-primary-600 hover:underline"
+									>
+										platform.openai.com
+									</a>
+								)}
+								{settings?.ai_provider === "gemini" && (
+									<a
+										href="https://aistudio.google.com/apikey"
+										target="_blank"
+										rel="noopener noreferrer"
+										className="text-primary-600 hover:underline"
+									>
+										aistudio.google.com
+									</a>
+								)}
+							</p>
+						)}
 					</div>
+
+					{updateMutation.isError && (
+						<div className="p-2 rounded-md text-sm bg-red-100 dark:bg-red-900/30 text-red-700 dark:text-red-400">
+							<X className="h-4 w-4 inline mr-1" />
+							{updateMutation.error?.response?.data?.error ||
+								"Failed to save AI settings"}
+						</div>
+					)}
 
 					{/* Test Connection */}
 					<div className="pt-2 border-t border-secondary-200 dark:border-secondary-700">
@@ -343,7 +454,7 @@ const AiSettings = () => {
 								setTestResult(null);
 								testMutation.mutate();
 							}}
-							disabled={!settings?.ai_api_key_set || testMutation.isPending}
+							disabled={!settings?.ai_configured || testMutation.isPending}
 							className="px-4 py-2 bg-secondary-100 dark:bg-secondary-700 text-secondary-700 dark:text-secondary-200 rounded-md hover:bg-secondary-200 dark:hover:bg-secondary-600 disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-2"
 						>
 							{testMutation.isPending ? (
