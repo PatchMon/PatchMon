@@ -4343,6 +4343,8 @@ Filtering and searching are applied by the server across every alert, not just t
 
 #### Sorting
 
+The alerts table shows each alert's **Severity**, **Type**, the alert itself (its title, with the start of the message underneath; the full message is in the alert details modal), **Assigned to**, **Status** and **Created**. On a phone each alert is a card instead, with the same badges, the assignee dropdown and the row menu; **Select all alerts** above the cards selects every alert on the page.
+
 Three columns in the alerts table are sortable by clicking the header: **Severity**, **Type**, and **Created**. The arrow icon next to the column header indicates the current sort direction. Sorting is applied across the whole filtered set, so the first page always shows the true top of the sort.
 
 #### Pagination
@@ -4386,8 +4388,8 @@ Workflow actions appear under **Workflow** and resolution actions under **Resolv
 
 Alerts can be assigned to a user from three places:
 
-1. The **Assigned To** dropdown on the alerts table: changes the assignment inline.
-2. The **Assigned To** dropdown in the alert details modal.
+1. The **Assigned to** dropdown on the alerts table: changes the assignment inline.
+2. The **Assigned to** dropdown in the alert details modal.
 3. The **Auto-assign** column in **Alert Lifecycle**: sets a default assignee for all new alerts of a given type.
 
 Choose **Unassigned** to clear. Every assignment change is written to the alert history.

@@ -32,6 +32,7 @@ import PageHeader, {
 	HeaderIconButton,
 	HeaderTabs,
 } from "../components/layout/PageHeader";
+import MobileSelectAll from "../components/ui/MobileSelectAll";
 import ModalPortal from "../components/ui/ModalPortal";
 import TableShell from "../components/ui/TableShell";
 import { useDialogFocus } from "../components/ui/useDialogFocus";
@@ -82,6 +83,10 @@ const VALID_TABS = new Set([
 	"reports",
 	"log",
 ]);
+
+const ALERT_TH =
+	"px-3 sm:px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white whitespace-nowrap";
+const ALERT_TD = "px-3 sm:px-4 py-2";
 
 const PAGE_SIZE_OPTIONS = [25, 50, 100, 200];
 const DEFAULT_PAGE_SIZE = 50;
@@ -134,7 +139,7 @@ const Reporting = () => {
 		right: 0,
 		maxHeight: 0,
 	});
-	const menuButtonRefs = useRef({});
+	const menuAnchorRef = useRef(null);
 	const [selectedAlerts, setSelectedAlerts] = useState(new Set());
 	const [activeTab, setActiveTab] = useState(
 		VALID_TABS.has(urlTab) ? urlTab : "alerts",
@@ -565,38 +570,35 @@ const Reporting = () => {
 	};
 
 	// Calculate menu position based on button location
-	const calculateMenuPosition = useCallback(
-		(alertId) => {
-			const buttonRef = menuButtonRefs.current[alertId];
-			if (!buttonRef) return;
-			const rect = buttonRef.getBoundingClientRect();
-			const desiredHeight =
-				(workflowActions.length + resolutionActions.length) * ACTION_HEIGHT +
-				(workflowActions.length > 0 ? SECTION_HEADING_HEIGHT : 0) +
-				(resolutionActions.length > 0 ? SECTION_HEADING_HEIGHT : 0) +
-				MENU_PADDING;
-			const { top, maxHeight } = anchorVertically(rect, desiredHeight);
-			setMenuPosition({
-				top,
-				right: Math.max(0, window.innerWidth - rect.right),
-				maxHeight,
-			});
-		},
-		[workflowActions.length, resolutionActions.length],
-	);
+	const calculateMenuPosition = useCallback(() => {
+		const anchor = menuAnchorRef.current;
+		if (!anchor) return;
+		const rect = anchor.getBoundingClientRect();
+		const desiredHeight =
+			(workflowActions.length + resolutionActions.length) * ACTION_HEIGHT +
+			(workflowActions.length > 0 ? SECTION_HEADING_HEIGHT : 0) +
+			(resolutionActions.length > 0 ? SECTION_HEADING_HEIGHT : 0) +
+			MENU_PADDING;
+		const { top, maxHeight } = anchorVertically(rect, desiredHeight);
+		setMenuPosition({
+			top,
+			right: Math.max(0, window.innerWidth - rect.right),
+			maxHeight,
+		});
+	}, [workflowActions.length, resolutionActions.length]);
 
 	// Update menu position when menu opens
 	useEffect(() => {
 		if (openActionMenu) {
-			calculateMenuPosition(openActionMenu);
+			calculateMenuPosition();
 			const handleScroll = () => {
 				if (openActionMenu) {
-					calculateMenuPosition(openActionMenu);
+					calculateMenuPosition();
 				}
 			};
 			const handleResize = () => {
 				if (openActionMenu) {
-					calculateMenuPosition(openActionMenu);
+					calculateMenuPosition();
 				}
 			};
 			window.addEventListener("scroll", handleScroll, true);
@@ -608,30 +610,77 @@ const Reporting = () => {
 		}
 	}, [openActionMenu, calculateMenuPosition]);
 
-	// Close menu when clicking outside
 	useEffect(() => {
+		if (!openActionMenu) return undefined;
 		const handleClickOutside = (event) => {
-			if (openActionMenu) {
-				const buttonRef = menuButtonRefs.current[openActionMenu];
-				if (buttonRef && !buttonRef.contains(event.target)) {
-					// Check if click is outside the menu as well
-					const menuElement = document.querySelector(
-						`[data-menu-id="${openActionMenu}"]`,
-					);
-					if (menuElement && !menuElement.contains(event.target)) {
-						setOpenActionMenu(null);
-					}
-				}
+			const anchor = menuAnchorRef.current;
+			if (anchor?.contains(event.target)) return;
+			const menuElement = document.querySelector(
+				`[data-menu-id="${openActionMenu}"]`,
+			);
+			if (menuElement && !menuElement.contains(event.target)) {
+				setOpenActionMenu(null);
 			}
 		};
-
-		if (openActionMenu) {
-			document.addEventListener("mousedown", handleClickOutside);
-			return () => {
-				document.removeEventListener("mousedown", handleClickOutside);
-			};
-		}
+		const handleKey = (event) => {
+			if (event.key !== "Escape") return;
+			event.preventDefault();
+			setOpenActionMenu(null);
+			menuAnchorRef.current?.focus();
+		};
+		document.addEventListener("mousedown", handleClickOutside);
+		document.addEventListener("keydown", handleKey);
+		return () => {
+			document.removeEventListener("mousedown", handleClickOutside);
+			document.removeEventListener("keydown", handleKey);
+		};
 	}, [openActionMenu]);
+
+	const toggleActionMenu = (alertId, anchor) => {
+		if (openActionMenu === alertId) {
+			setOpenActionMenu(null);
+			return;
+		}
+		menuAnchorRef.current = anchor;
+		setOpenActionMenu(alertId);
+		setTimeout(() => calculateMenuPosition(), 0);
+	};
+
+	const renderMenuButton = (alert, className) => (
+		<button
+			type="button"
+			onClick={(e) => {
+				e.stopPropagation();
+				toggleActionMenu(alert.id, e.currentTarget);
+			}}
+			aria-label={`Actions for alert ${alert.title}`}
+			aria-haspopup="menu"
+			aria-expanded={openActionMenu === alert.id}
+			className={`text-secondary-500 hover:text-secondary-700 dark:text-secondary-300 dark:hover:text-white ${className}`}
+			disabled={performActionMutation.isPending}
+		>
+			<MoreVertical className="h-5 w-5" />
+		</button>
+	);
+
+	const renderAssignSelect = (alert, className) => (
+		<select
+			value={alert.assigned_to_user_id || ""}
+			onChange={(e) => handleInlineAssign(alert.id, e.target.value, e)}
+			aria-label={`Assign alert ${alert.title}`}
+			className={`text-sm border border-secondary-300 dark:border-secondary-600 rounded-md bg-white dark:bg-secondary-800 text-secondary-900 dark:text-white hover:border-primary-500 focus:outline-none focus:ring-2 focus:ring-primary-500 focus:border-primary-500 ${className}`}
+			disabled={
+				assignAlertMutation.isPending || unassignAlertMutation.isPending
+			}
+		>
+			<option value="">Unassigned</option>
+			{usersData?.map((u) => (
+				<option key={u.id} value={u.id}>
+					{u.username || u.email}
+				</option>
+			))}
+		</select>
+	);
 
 	// Handle row click to show details
 	const handleRowClick = (alert) => {
@@ -665,6 +714,9 @@ const Reporting = () => {
 		}
 		setSelectedAlerts(newSelected);
 	};
+
+	const allOnPageSelected =
+		selectedAlerts.size > 0 && selectedAlerts.size === alerts.length;
 
 	// Handle select all (current page only)
 	const handleSelectAll = (checked) => {
@@ -893,8 +945,8 @@ const Reporting = () => {
 						)}
 						{alertsLoading ? (
 							<div className="text-center py-8">
-								<div className="animate-spin rounded-full h-8 w-8 border-b-2 border-blue-600 mx-auto"></div>
-								<p className="mt-2 text-sm text-secondary-500">
+								<RefreshCw className="h-8 w-8 animate-spin text-primary-600 mx-auto" />
+								<p className="mt-2 text-sm text-secondary-500 dark:text-white">
 									Loading alerts...
 								</p>
 							</div>
@@ -911,243 +963,234 @@ const Reporting = () => {
 								</p>
 							</div>
 						) : (
-							<TableShell>
-								<table className="min-w-full divide-y divide-secondary-200 dark:divide-secondary-700">
-									<thead className="bg-secondary-50 dark:bg-secondary-800">
-										<tr>
-											<th
-												scope="col"
-												className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white"
-												onClick={(e) => e.stopPropagation()}
-											>
-												<button
-													type="button"
-													onClick={(e) => {
-														e.stopPropagation();
-														handleSelectAll(
-															!(
-																selectedAlerts.size > 0 &&
-																selectedAlerts.size === alerts.length
-															),
-														);
-													}}
-													aria-label="Select all alerts"
-													aria-pressed={
-														selectedAlerts.size > 0 &&
-														selectedAlerts.size === alerts.length
-													}
-													className="flex items-center"
-												>
-													{selectedAlerts.size > 0 &&
-													selectedAlerts.size === alerts.length ? (
-														<CheckSquare className="h-4 w-4 text-primary-600" />
-													) : (
-														<Square className="h-4 w-4 text-secondary-400" />
-													)}
-												</button>
-											</th>
-											<th
-												scope="col"
-												className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white cursor-pointer"
-												onClick={() => handleSort("severity")}
-											>
-												<div className="flex items-center gap-2">
-													Severity
-													{getSortIcon("severity")}
-												</div>
-											</th>
-											<th
-												scope="col"
-												className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white cursor-pointer"
-												onClick={() => handleSort("type")}
-											>
-												<div className="flex items-center gap-2">
-													Type
-													{getSortIcon("type")}
-												</div>
-											</th>
-											<th
-												scope="col"
-												className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white"
-											>
-												Title
-											</th>
-											<th
-												scope="col"
-												className="hidden md:table-cell px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white"
-											>
-												Message
-											</th>
-											<th
-												scope="col"
-												className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white"
-											>
-												Assigned To
-											</th>
-											<th
-												scope="col"
-												className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white"
-											>
-												Status
-											</th>
-											<th
-												scope="col"
-												className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white cursor-pointer"
-												onClick={() => handleSort("created_at")}
-											>
-												<div className="flex items-center gap-2">
-													Created
-													{getSortIcon("created_at")}
-												</div>
-											</th>
-											<th
-												scope="col"
-												className="px-4 py-2 text-right text-xs font-medium text-secondary-500 dark:text-white"
-											>
-												Actions
-											</th>
-										</tr>
-									</thead>
-									<tbody className="bg-white dark:bg-secondary-900 divide-y divide-secondary-200 dark:divide-secondary-700">
-										{alerts.map((alert) => (
-											<tr
+							<>
+								<div className="md:hidden p-3 space-y-3">
+									<MobileSelectAll
+										checked={allOnPageSelected}
+										onToggle={() => handleSelectAll(!allOnPageSelected)}
+										label="Select all alerts"
+										checkedLabel="Deselect all alerts"
+									/>
+									{alerts.map((alert) => {
+										const selected = selectedAlerts.has(alert.id);
+										return (
+											<div
 												key={alert.id}
-												className={
-													selectedAlerts.has(alert.id)
-														? "row-selected"
-														: "row-hover"
-												}
+												data-testid="alert-card"
+												className={`card p-4 space-y-3 ${selected ? "ring-2 ring-primary-500" : ""}`}
 											>
-												<td
-													className="px-4 py-2 whitespace-nowrap"
-													onClick={(e) => e.stopPropagation()}
-												>
+												<div className="flex items-start gap-2">
 													<button
 														type="button"
-														onClick={(e) => {
-															e.stopPropagation();
-															handleSelectAlert(
-																alert.id,
-																!selectedAlerts.has(alert.id),
-															);
-														}}
+														onClick={() =>
+															handleSelectAlert(alert.id, !selected)
+														}
 														aria-label={`Select alert ${alert.title}`}
-														aria-pressed={selectedAlerts.has(alert.id)}
+														aria-pressed={selected}
+														className="-ml-2 -mt-2 min-w-[44px] min-h-[44px] flex items-center justify-center flex-shrink-0"
+													>
+														{selected ? (
+															<CheckSquare className="h-5 w-5 text-primary-600" />
+														) : (
+															<Square className="h-5 w-5 text-secondary-400" />
+														)}
+													</button>
+													<button
+														type="button"
+														onClick={() => handleRowClick(alert)}
+														className="min-w-0 flex-1 text-left"
+													>
+														<span className="flex flex-wrap items-center gap-1.5">
+															{getSeverityBadge(alert.severity)}
+															{getTypeBadge(alert.type)}
+															{getStatusBadge(alert)}
+														</span>
+														<span className="mt-2 block text-base font-semibold text-secondary-900 dark:text-white break-words">
+															{alert.title}
+														</span>
+														{alert.message && (
+															<span className="mt-1 block text-sm text-secondary-500 dark:text-secondary-300 line-clamp-2 break-words">
+																{alert.message}
+															</span>
+														)}
+														<span className="mt-1 block text-xs text-secondary-500 dark:text-secondary-400">
+															{alert.created_at
+																? formatRelativeTime(alert.created_at)
+																: "-"}
+														</span>
+													</button>
+													{renderMenuButton(
+														alert,
+														"-mr-2 -mt-2 min-w-[44px] min-h-[44px] flex items-center justify-center flex-shrink-0",
+													)}
+												</div>
+												<div className="pt-2 border-t border-secondary-200 dark:border-secondary-600">
+													<label className="block">
+														<span className="text-xs font-medium text-secondary-500 dark:text-white">
+															Assigned to
+														</span>
+														{renderAssignSelect(
+															alert,
+															"mt-1 w-full min-h-[44px] px-3",
+														)}
+													</label>
+												</div>
+											</div>
+										);
+									})}
+								</div>
+								<TableShell className="hidden md:block">
+									<table className="min-w-full divide-y divide-secondary-200 dark:divide-secondary-700">
+										<thead className="bg-secondary-50 dark:bg-secondary-800">
+											<tr>
+												<th scope="col" className={`${ALERT_TH} w-10`}>
+													<button
+														type="button"
+														onClick={() => handleSelectAll(!allOnPageSelected)}
+														aria-label="Select all alerts"
+														aria-pressed={allOnPageSelected}
 														className="flex items-center"
 													>
-														{selectedAlerts.has(alert.id) ? (
+														{allOnPageSelected ? (
 															<CheckSquare className="h-4 w-4 text-primary-600" />
 														) : (
 															<Square className="h-4 w-4 text-secondary-400" />
 														)}
 													</button>
-												</td>
-												<td
-													className="px-4 py-2 whitespace-nowrap cursor-pointer"
-													onClick={() => handleRowClick(alert)}
-												>
-													{getSeverityBadge(alert.severity)}
-												</td>
-												<td
-													className="px-4 py-2 whitespace-nowrap cursor-pointer"
-													onClick={() => handleRowClick(alert)}
-												>
-													{getTypeBadge(alert.type)}
-												</td>
-												<td
-													className="px-4 py-2 cursor-pointer"
-													onClick={() => handleRowClick(alert)}
-												>
-													<div className="text-sm font-medium text-secondary-900 dark:text-white">
-														{alert.title}
-													</div>
-												</td>
-												<td
-													className="hidden md:table-cell px-4 py-2 cursor-pointer"
-													onClick={() => handleRowClick(alert)}
-												>
-													<div className="text-sm text-secondary-500 dark:text-white max-w-md truncate">
-														{alert.message}
-													</div>
-												</td>
-												<td
-													className="px-4 py-2 whitespace-nowrap"
-													onClick={(e) => e.stopPropagation()}
-												>
-													<select
-														value={alert.assigned_to_user_id || ""}
-														onChange={(e) => {
-															const newUserId = e.target.value;
-															handleInlineAssign(alert.id, newUserId, e);
-														}}
-														onClick={(e) => e.stopPropagation()}
-														className="px-2 py-1 text-sm border border-secondary-300 dark:border-secondary-600 rounded-md bg-white dark:bg-secondary-800 text-secondary-900 dark:text-white hover:border-primary-500 focus:outline-none focus:ring-2 focus:ring-primary-500 focus:border-primary-500 min-w-[120px]"
-														disabled={
-															assignAlertMutation.isPending ||
-															unassignAlertMutation.isPending
-														}
+												</th>
+												<th scope="col" className={ALERT_TH}>
+													<button
+														type="button"
+														onClick={() => handleSort("severity")}
+														className="th-sort"
 													>
-														<option value="">Unassigned</option>
-														{usersData?.map((u) => (
-															<option key={u.id} value={u.id}>
-																{u.username || u.email}
-															</option>
-														))}
-													</select>
-												</td>
-												<td
-													className="px-4 py-2 whitespace-nowrap cursor-pointer"
-													onClick={() => handleRowClick(alert)}
-												>
-													{getStatusBadge(alert)}
-												</td>
-												<td
-													className="px-4 py-2 whitespace-nowrap text-sm text-secondary-500 dark:text-white cursor-pointer"
-													onClick={() => handleRowClick(alert)}
-												>
-													{alert.created_at
-														? formatRelativeTime(alert.created_at)
-														: " -"}
-												</td>
-												<td
-													className="px-4 py-2 whitespace-nowrap text-right text-sm font-medium"
-													onClick={(e) => e.stopPropagation()}
-												>
-													<div className="relative inline-block">
-														<button
-															ref={(el) => {
-																if (el) {
-																	menuButtonRefs.current[alert.id] = el;
-																} else {
-																	delete menuButtonRefs.current[alert.id];
-																}
-															}}
-															type="button"
-															onClick={(e) => {
-																e.stopPropagation();
-																const newMenuId =
-																	openActionMenu === alert.id ? null : alert.id;
-																setOpenActionMenu(newMenuId);
-																if (newMenuId) {
-																	// Calculate position after state update
-																	setTimeout(
-																		() => calculateMenuPosition(newMenuId),
-																		0,
-																	);
-																}
-															}}
-															className="p-1 text-secondary-500 hover:text-secondary-700 dark:hover:text-secondary-300 rounded-md hover:bg-secondary-100 dark:hover:bg-secondary-700"
-															disabled={performActionMutation.isPending}
-														>
-															<MoreVertical className="h-5 w-5" />
-														</button>
-													</div>
-												</td>
+														Severity
+														{getSortIcon("severity")}
+													</button>
+												</th>
+												<th scope="col" className={ALERT_TH}>
+													<button
+														type="button"
+														onClick={() => handleSort("type")}
+														className="th-sort"
+													>
+														Type
+														{getSortIcon("type")}
+													</button>
+												</th>
+												<th scope="col" className={`${ALERT_TH} w-full`}>
+													Alert
+												</th>
+												<th scope="col" className={ALERT_TH}>
+													Assigned to
+												</th>
+												<th scope="col" className={ALERT_TH}>
+													Status
+												</th>
+												<th scope="col" className={ALERT_TH}>
+													<button
+														type="button"
+														onClick={() => handleSort("created_at")}
+														className="th-sort"
+													>
+														Created
+														{getSortIcon("created_at")}
+													</button>
+												</th>
+												<th scope="col" className={ALERT_TH}>
+													<span className="sr-only">Actions</span>
+												</th>
 											</tr>
-										))}
-									</tbody>
-								</table>
-							</TableShell>
+										</thead>
+										<tbody className="bg-white dark:bg-secondary-900 divide-y divide-secondary-200 dark:divide-secondary-700">
+											{alerts.map((alert) => (
+												<tr
+													key={alert.id}
+													className={
+														selectedAlerts.has(alert.id)
+															? "row-selected"
+															: "row-hover"
+													}
+												>
+													<td className={`${ALERT_TD} whitespace-nowrap`}>
+														<button
+															type="button"
+															onClick={() =>
+																handleSelectAlert(
+																	alert.id,
+																	!selectedAlerts.has(alert.id),
+																)
+															}
+															aria-label={`Select alert ${alert.title}`}
+															aria-pressed={selectedAlerts.has(alert.id)}
+															className="flex items-center"
+														>
+															{selectedAlerts.has(alert.id) ? (
+																<CheckSquare className="h-4 w-4 text-primary-600" />
+															) : (
+																<Square className="h-4 w-4 text-secondary-400" />
+															)}
+														</button>
+													</td>
+													<td
+														className={`${ALERT_TD} whitespace-nowrap cursor-pointer`}
+														onClick={() => handleRowClick(alert)}
+													>
+														{getSeverityBadge(alert.severity)}
+													</td>
+													<td
+														className={`${ALERT_TD} whitespace-nowrap cursor-pointer`}
+														onClick={() => handleRowClick(alert)}
+													>
+														{getTypeBadge(alert.type)}
+													</td>
+													<td
+														className={`${ALERT_TD} cursor-pointer min-w-[14rem] max-w-0`}
+														onClick={() => handleRowClick(alert)}
+													>
+														<div className="text-sm font-medium text-secondary-900 dark:text-white truncate">
+															{alert.title}
+														</div>
+														{alert.message && (
+															<div
+																className="text-xs text-secondary-500 dark:text-secondary-300 truncate"
+																title={alert.message}
+															>
+																{alert.message}
+															</div>
+														)}
+													</td>
+													<td className={`${ALERT_TD} whitespace-nowrap`}>
+														{renderAssignSelect(alert, "px-2 py-1 w-36")}
+													</td>
+													<td
+														className={`${ALERT_TD} whitespace-nowrap cursor-pointer`}
+														onClick={() => handleRowClick(alert)}
+													>
+														{getStatusBadge(alert)}
+													</td>
+													<td
+														className={`${ALERT_TD} whitespace-nowrap text-sm text-secondary-500 dark:text-white cursor-pointer`}
+														onClick={() => handleRowClick(alert)}
+													>
+														{alert.created_at
+															? formatRelativeTime(alert.created_at)
+															: " -"}
+													</td>
+													<td
+														className={`${ALERT_TD} whitespace-nowrap text-sm`}
+													>
+														{renderMenuButton(
+															alert,
+															"p-1 text-secondary-500 hover:text-secondary-700 dark:hover:text-secondary-300 rounded-md hover:bg-secondary-100 dark:hover:bg-secondary-700",
+														)}
+													</td>
+												</tr>
+											))}
+										</tbody>
+									</table>
+								</TableShell>
+							</>
 						)}
 
 						{/* Pagination Controls */}
