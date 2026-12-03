@@ -36,9 +36,10 @@ import { useConfirm } from "../../contexts/ConfirmContext";
 import { useToast } from "../../contexts/ToastContext";
 import { EVENT_TYPE_OPTIONS } from "../../utils/alertLabels";
 import {
-	failedRunsRouteBody,
+	failureRouteBody,
 	INTERNAL_ALERTS_ID,
-	routesEventToInternalAlerts,
+	unroutedFailureEvents,
+	unroutedFailuresMessage,
 } from "../../utils/alertRouting";
 import {
 	adminHostsAPI,
@@ -1481,6 +1482,7 @@ export const NotificationPanel = ({ panel }) => {
 		queryFn: () => notificationsAPI.listRoutes().then((r) => r.data),
 		enabled: canManage,
 	});
+	const unroutedFailures = unroutedFailureEvents(routes);
 	const { data: deliveryLog = [], isLoading: logLoading } = useQuery({
 		queryKey: ["notifications", "delivery-log", logPage],
 		queryFn: () =>
@@ -1570,6 +1572,22 @@ export const NotificationPanel = ({ panel }) => {
 		},
 		onError: (err) =>
 			toast.error(err.response?.data?.error || "Failed to create"),
+	});
+	const routeFailures = useMutation({
+		mutationFn: (events) =>
+			Promise.all(
+				events.map((e) =>
+					notificationsAPI.createRoute(failureRouteBody(e.value)),
+				),
+			),
+		onSuccess: () => {
+			invalidate();
+			toast.success("Failures now appear on the Alerts page");
+		},
+		onError: (err) => {
+			invalidate();
+			toast.error(err.response?.data?.error || "Failed to create");
+		},
 	});
 	const updateRoute = useMutation({
 		mutationFn: ({ id, body }) => notificationsAPI.updateRoute(id, body),
@@ -1864,22 +1882,21 @@ export const NotificationPanel = ({ panel }) => {
 
 					{!routesLoading &&
 						destinations.some((d) => d.id === INTERNAL_ALERTS_ID) &&
-						!routesEventToInternalAlerts(routes, "patch_run_failed") && (
+						unroutedFailures.length > 0 && (
 							<div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 rounded-md p-4 bg-blue-50 dark:bg-blue-900/20 border border-blue-200 dark:border-blue-800">
 								<p className="text-sm text-blue-800 dark:text-blue-200">
-									Failed patch runs are not sent to Internal Alerts, so a failed
-									run does not appear on the Alerts page.
+									{unroutedFailuresMessage(unroutedFailures)}
 								</p>
 								<button
 									type="button"
 									className="btn-outline flex-shrink-0 min-h-[44px] md:min-h-0"
-									onClick={() => createRoute.mutate(failedRunsRouteBody)}
-									disabled={createRoute.isPending}
+									onClick={() => routeFailures.mutate(unroutedFailures)}
+									disabled={routeFailures.isPending}
 								>
-									{createRoute.isPending ? (
+									{routeFailures.isPending ? (
 										<RefreshCw className="h-4 w-4 animate-spin" />
 									) : (
-										"Route failed patch runs to Internal Alerts"
+										"Send to Internal Alerts"
 									)}
 								</button>
 							</div>

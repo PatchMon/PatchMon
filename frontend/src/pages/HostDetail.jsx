@@ -69,6 +69,7 @@ import PageHeader, {
 import { PackageListDisplay } from "../components/PackageListDisplay";
 import { PatchRunStatusBadge } from "../components/PatchRunStatusBadge";
 import PatchWizard from "../components/PatchWizard";
+import LatestRebootStatus from "../components/reboot/LatestRebootStatus";
 import RebootHostsModal from "../components/reboot/RebootHostsModal";
 import SshTerminal from "../components/SshTerminal";
 import UpgradeRequiredContent from "../components/UpgradeRequiredContent";
@@ -1725,6 +1726,7 @@ const HostDetail = () => {
 						rebootState.available ? undefined : rebootState.message
 					}
 				/>
+				<LatestRebootStatus hostId={hostId} />
 				{host.awaiting_post_patch_report_run_id && (
 					<Link
 						to={`/patching/runs/${host.awaiting_post_patch_report_run_id}`}

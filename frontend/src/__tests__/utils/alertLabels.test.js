@@ -9,6 +9,8 @@ describe("formatAlertType", () => {
 		["patch_run_failed", "Patch run failed"],
 		["compliance_scan_completed", "Compliance scan completed"],
 		["patch_reboot_required", "Reboot required"],
+		["host_reboot_failed", "Reboot failed"],
+		["host_reboot_completed", "Reboot completed"],
 		["host_security_updates_exceeded", "Security updates threshold exceeded"],
 		["host_down", "Host Agent Down"],
 	])("labels %s as the Event Rules list does", (type, label) => {

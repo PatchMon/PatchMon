@@ -2311,6 +2311,8 @@ A host can have only one reboot in progress at a time, and a reboot is not start
 
 A host whose agent is offline can still be given a reboot at a scheduled time (`reboot_schedulable` on the host is `true`): it is sent as soon as the agent is back online, up to about 55 minutes after the scheduled time. A scheduled time must be in the future (400 `scheduled_at_in_past`). Several hosts can be given a scheduled time too (`scheduled_at` on `POST /hosts/bulk/reboot`), and offline hosts are then included. With `stagger_seconds`, each host's reboot is scheduled that much later than the one before, and each host's reboot shows its own time. The last host's time must also fall within 30 days, or the request is refused with 400 `scheduled_at_too_far`. Each host the request skips is listed in `skipped` with its `reason` and, when the reboot is unavailable on that host, the same `code`, `reboot_unavailable_reason` and `reboot_unavailable_fix` a single-host request returns. A reboot of several hosts without a scheduled time fails for each host that is offline. Once a cancel of a sent reboot has reached the agent, its Agent Activity row shows `cancel_requested` until the agent confirms.
 
+**Following a reboot.** The **Reboot requested** toast only confirms that PatchMon accepted the request. Next to the status pills in the Host Detail header, a badge then follows the host's latest reboot: **Reboot scheduled**, **Reboot queued**, **Reboot sent** or **Rebooting** while it is in progress, and **Reboot failed**, **Reboot refused** or **Reboot timed out** if it did not complete. Hover over it for the reason the agent gave, and click it to open the host's reboots in Agent Activity. A failure badge stays for seven days or until the next reboot; a completed or cancelled reboot shows no badge. A reboot that fails, is refused or times out also raises a **Reboot failed** alert on the Alerts page (see [Failures on the Alerts page](#failures-on-the-alerts-page)).
+
 Each reboot records a reason, shown in Agent Activity. A reboot you request can carry a reason of up to 500 characters. A reboot after a patch run records why the host needed a restart, as the agent reported it, `reboot_policy: always` when the run was set to reboot always and the host did not need it, or `policy <name>: <reboot policy>` when a host policy started the run.
 
 #### Reboot statuses
@@ -3020,7 +3022,7 @@ Run lifecycle events emit notifications via the normal notifications pipeline. D
 | `patch_run_started` | Agent reports that the run has started (once per run) | informational |
 | `patch_run_approved` | An operator approves a validation | informational |
 | `patch_run_completed` | Agent reports `completed` stage (non-dry-run) | informational |
-| `patch_run_failed` | Agent reports `failed` stage | error |
+| `patch_run_failed` | Agent reports `failed` stage. Routed to Internal Alerts by default, so it shows on the Alerts page | error |
 | `patch_run_cancelled` | An operator deletes a not-yet-running run | informational |
 
 The notification message includes the host name, patch type, package list (truncated to 5 with "... and N more"), effective policy name, and (for failures) the captured error message truncated to 300 characters. Severity is resolved via the per-event alert settings, so you can raise or lower the default by event type in the alerts configuration.
@@ -4270,13 +4272,15 @@ The following alert types fire from the server code in 2.0. Each can be individu
 | `agent_update` | system | A newer agent version is released |
 | `patch_run_started` | patching | A patch run begins |
 | `patch_run_completed` | patching | A patch run finishes |
-| `patch_run_failed` | patching | A patch run exits with errors. Not routed anywhere by default. When no Internal Alerts rule covers it, **Settings → Alert Channels** shows **Route failed patch runs to Internal Alerts** above the event rules, which adds that rule in one click (all hosts, any severity); you can edit or delete it like any other rule |
+| `patch_run_failed` | patching | A patch run exits with errors. On by default and routed to Internal Alerts, so a failed run shows on the Alerts page. See [Failures on the Alerts page](#failures-on-the-alerts-page) |
 | `patch_run_approved` | patching | A patch run is approved for execution |
 | `patch_run_cancelled` | patching | A patch run is cancelled by an operator |
 | `patch_reboot_required` | patching | Packages requiring a reboot were installed |
+| `host_reboot_completed` | patching | A reboot finished and the host reported a new boot time. Displayed as **Reboot completed** |
+| `host_reboot_failed` | patching | A reboot failed, was refused by the agent, or the host did not come back within 30 minutes. Displayed as **Reboot failed**, with the agent's reason. On by default and routed to Internal Alerts. See [Failures on the Alerts page](#failures-on-the-alerts-page) |
 | `rollout_halted` | patching | A policy rollout halts because a ring host failed or a ring did not pass within its wait. Displayed as **Policy rollout halted**. On by default and routed to Internal Alerts; add a route in **Settings → Alert Channels** (event type **Policy rollout halted**) to send it to email, chat or other destinations. An upgrade adds the Internal Alerts rule unless one of your Internal Alerts rules already covers this event |
 | `compliance_scan_completed` | compliance | An OpenSCAP compliance scan finishes |
-| `compliance_scan_failed` | compliance | A compliance scan errors out |
+| `compliance_scan_failed` | compliance | A compliance scan errors out. On by default and routed to Internal Alerts. See [Failures on the Alerts page](#failures-on-the-alerts-page) |
 | `container_stopped` | docker | A tracked Docker container stops unexpectedly |
 | `container_started` | docker | A previously-stopped container starts again |
 | `container_image_update_available` | docker | An image update check finds that the registry has a different image for a tag on the host. Raised once per host and image |
@@ -4290,6 +4294,14 @@ The following alert types fire from the server code in 2.0. Each can be individu
 | `sso_fallback_login` | system | A superadmin signs in with a password because the SSO provider is unreachable (see **Superadmin password login if SSO is down**) |
 | `sso_fallback_refused` | system | A superadmin without two-factor authentication gives the correct password while the SSO provider is unreachable, and is refused |
 | `oidc_role_sync_refused` | system | An SSO sign-in with role sync on would have demoted the last active superadmin, or the last active administrator, so the user kept their role |
+
+#### Failures on the Alerts page {#failures-on-the-alerts-page}
+
+Failed patch runs (`patch_run_failed`), failed reboots (`host_reboot_failed`) and failed compliance scans (`compliance_scan_failed`) each have an Internal Alerts event rule out of the box (all hosts, any severity), so they appear on the Alerts page without any setup. Host down, server update, agent update, policy rollout halted and host re-enrolled are routed the same way. An upgrade adds a rule only for a failure that none of your Internal Alerts rules covers yet, counting rules for all events and disabled rules, so a rule you already set up is never doubled or changed. You can edit, disable or delete these rules like any other.
+
+If one of these failures is not covered by an Internal Alerts rule, for example because you deleted its rule, **Reporting → Event Rules** says which failures do not reach the Alerts page and offers **Send to Internal Alerts**, which adds the missing rules in one click. To be told elsewhere as well, add rules for the same events to an email, chat or webhook destination.
+
+PatchMon does not raise an event when an agent's self-update fails; the **Agent update** alert covers a newer agent being available.
 
 If a type listed in the release notes is not in this table, it is not implemented in the server. Anything absent from the `alert_config` table is treated as enabled by default for backwards compatibility, but only types with emitters in the server code actually fire.
 
