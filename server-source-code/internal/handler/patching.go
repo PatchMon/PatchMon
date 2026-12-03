@@ -410,11 +410,15 @@ func (h *PatchingHandler) ServePatchOutput(w http.ResponseWriter, r *http.Reques
 		h.recordFinalItems(r.Context(), run, host.ID, body.Stage, body.Items)
 	}
 
-	ended, err := h.patchRuns.UpdateOutput(r.Context(), patchRunID, host.OSType, body.Stage, body.Output, body.ErrorMessage)
-	startApplied := err == nil
+	var ended, startApplied bool
+	var err error
+	if body.Stage == "started" {
+		startApplied, err = h.patchRuns.MarkStarted(r.Context(), patchRunID)
+	} else {
+		ended, err = h.patchRuns.UpdateOutput(r.Context(), patchRunID, host.OSType, body.Stage, body.Output, body.ErrorMessage)
+		startApplied = err == nil
+	}
 	switch {
-	case errors.Is(err, store.ErrStartNotApplied), errors.Is(err, store.ErrStartRepeated):
-		err = nil
 	case errors.Is(err, store.ErrHostHasActivePatchRun):
 		h.log.Warn("patching: started report ignored, another patch run is active on this host", "patch_run_id", patchRunID)
 		err = nil
