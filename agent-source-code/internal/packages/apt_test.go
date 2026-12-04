@@ -21,7 +21,7 @@ func TestAPTManager_parseInstalledPackages(t *testing.T) {
 	}{
 		{
 			name: "valid single package",
-			input: `vim 2:8.2.3995-1ubuntu2.17 Vi IMproved - enhanced vi editor
+			input: `installed vim 2:8.2.3995-1ubuntu2.17 Vi IMproved - enhanced vi editor
 `,
 			expected: map[string]models.Package{
 				"vim": {
@@ -33,9 +33,9 @@ func TestAPTManager_parseInstalledPackages(t *testing.T) {
 		},
 		{
 			name: "multiple packages",
-			input: `vim 2:8.2.3995-1ubuntu2.17 Vi IMproved
-libc6 2.35-0ubuntu3.8 GNU C Library
-bash 5.1-6ubuntu1.1 GNU Bourne Again SHell
+			input: `installed vim 2:8.2.3995-1ubuntu2.17 Vi IMproved
+installed libc6 2.35-0ubuntu3.8 GNU C Library
+installed bash 5.1-6ubuntu1.1 GNU Bourne Again SHell
 `,
 			expected: map[string]models.Package{
 				"vim": {
@@ -52,6 +52,30 @@ bash 5.1-6ubuntu1.1 GNU Bourne Again SHell
 					Name:           "bash",
 					CurrentVersion: "5.1-6ubuntu1.1",
 					Description:    "GNU Bourne Again SHell",
+				},
+			},
+		},
+		{
+			name: "keeps only installed packages and their descriptions",
+			input: `installed bash 5.2.15-2+b7 GNU Bourne Again SHell
+ Installed continuation.
+ .
+ Another paragraph.
+config-files postgresql-common 248 database-cluster manager
+ Removed package continuation.
+unpacked example-package 1.0 unpacked package summary
+ Unpacked package continuation.
+installed vim 2:9.0.1378-2
+`,
+			expected: map[string]models.Package{
+				"bash": {
+					Name:           "bash",
+					CurrentVersion: "5.2.15-2+b7",
+					Description:    "GNU Bourne Again SHell\nInstalled continuation.\n.\nAnother paragraph.",
+				},
+				"vim": {
+					Name:           "vim",
+					CurrentVersion: "2:9.0.1378-2",
 				},
 			},
 		},
