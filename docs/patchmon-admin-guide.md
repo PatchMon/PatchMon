@@ -1107,6 +1107,8 @@ A few patterns worth knowing:
 
 The **Packages** page is PatchMon's fleet-wide package inventory. It aggregates every package reported by every agent across your fleet into a single searchable list, with one row per unique package name, showing how many hosts have it installed, how many need updates, whether any of those updates are security-flagged, and which repositories supply the latest version.
 
+On Debian and Ubuntu, the inventory excludes packages removed with configuration files left behind (`config-files` in dpkg).
+
 This page walks through the Packages list, the filters, the per-package detail page, and how the inventory ties into the **Outdated Packages** card on the Dashboard.
 
 **Permission required:** `can_view_packages` to view packages. `can_manage_hosts` to trigger patch runs from this page.

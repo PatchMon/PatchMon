@@ -78,7 +78,7 @@ func (m *APTManager) GetPackages() ([]models.Package, error) {
 	go func() {
 		defer wg.Done()
 		m.logger.Debug("Getting installed packages...")
-		installedCmd, cancel := boundedCommand(collectorTimeout, "dpkg-query", "-W", "-f", "${Package} ${Version} ${Description}\n")
+		installedCmd, cancel := boundedCommand(collectorTimeout, "dpkg-query", "-W", "-f", "${db:Status-Status} ${Package} ${Version} ${Description}\n")
 		defer cancel()
 		installedCmd.Env = append(os.Environ(), "LANG=C")
 		out, err := installedCmd.Output()
@@ -432,7 +432,7 @@ func (m *APTManager) parseAPTUpgrade(output string) []models.Package {
 	return packages
 }
 
-// parseInstalledPackages parses dpkg-query output and returns a map of package name to version
+// parseInstalledPackages parses installed package records from dpkg-query output.
 func (m *APTManager) parseInstalledPackages(output string) map[string]models.Package {
 	installedPackages := make(map[string]models.Package)
 
@@ -446,30 +446,30 @@ func (m *APTManager) parseInstalledPackages(output string) map[string]models.Pac
 			continue
 		}
 
-		// Check if this line is a continuation of the description (starts with space)
-		if strings.HasPrefix(line, " ") && currentPkg != nil {
-			// It's a description continuation
-			// For now, we can append it or just skip if we only want the summary.
-			// Let's append it to have full description, joining with newline
-			currentPkg.Description += "\n" + trimmedLine
-			installedPackages[currentPkg.Name] = *currentPkg // Update map
+		if strings.HasPrefix(line, " ") {
+			if currentPkg != nil {
+				currentPkg.Description += "\n" + trimmedLine
+				installedPackages[currentPkg.Name] = *currentPkg
+			}
 			continue
 		}
 
-		// New package line: Package Version Description
-		// We use SplitN with 3 parts. Description is the rest.
-		parts := strings.SplitN(trimmedLine, " ", 3)
-		if len(parts) < 2 {
+		// New package line: Status Package Version Description
+		currentPkg = nil
+		parts := strings.SplitN(trimmedLine, " ", 4)
+		if len(parts) < 3 {
 			m.logger.WithField("line", line).Debug("Skipping malformed installed package line")
-			currentPkg = nil
+			continue
+		}
+		if parts[0] != "installed" {
 			continue
 		}
 
-		packageName := parts[0]
-		version := parts[1]
+		packageName := parts[1]
+		version := parts[2]
 		description := ""
-		if len(parts) == 3 {
-			description = parts[2]
+		if len(parts) == 4 {
+			description = parts[3]
 		}
 
 		pkg := models.Package{
