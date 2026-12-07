@@ -31,7 +31,7 @@ func Run(databaseURL string, log *slog.Logger) error {
 		return fmt.Errorf("DATABASE_URL is required for migrations")
 	}
 
-	databaseURL = ensureSSLMode(databaseURL)
+	databaseURL = EnsureSSLMode(databaseURL)
 
 	_, _ = fmt.Fprintln(os.Stdout, "[migrate] running migrations from embedded binary")
 	log.Info("running migrations", "path", "embedded")
@@ -43,6 +43,10 @@ func Run(databaseURL string, log *slog.Logger) error {
 
 	m, err := migrate.NewWithSourceInstance("iofs", source, databaseURL)
 	if err != nil {
+		var ue *url.Error
+		if errors.As(err, &ue) {
+			return errors.New("create migrate instance: invalid database URL")
+		}
 		return fmt.Errorf("create migrate instance: %w", err)
 	}
 	defer func() { _, _ = m.Close() }()
@@ -85,7 +89,7 @@ func Open(databaseURL string) (*migrate.Migrate, error) {
 		return nil, fmt.Errorf("DATABASE_URL is required for migrations")
 	}
 
-	databaseURL = ensureSSLMode(databaseURL)
+	databaseURL = EnsureSSLMode(databaseURL)
 
 	source, err := iofs.New(migrationsFS, "migrations")
 	if err != nil {
@@ -179,7 +183,8 @@ func databaseName(databaseURL string) string {
 	return "unknown"
 }
 
-func ensureSSLMode(databaseURL string) string {
+// EnsureSSLMode appends sslmode=disable when the URL sets no sslmode, as migrations require.
+func EnsureSSLMode(databaseURL string) string {
 	if !strings.Contains(databaseURL, "sslmode=") {
 		if strings.Contains(databaseURL, "?") {
 			databaseURL += "&sslmode=disable"
