@@ -65,8 +65,10 @@ UPDATE settings SET
     package_cache_refresh_max_age = $59,
     oidc_trust_unverified_email = $60,
     oidc_local_auth_fallback = $61,
-    apt_disable_retries = $62
-WHERE id = $63;
+    apt_disable_retries = $62,
+    discord_allow_registration = $63,
+    discord_required_guild_id = $64
+WHERE id = $65;
 
 -- name: UpdateSettingsConfig :exec
 UPDATE settings SET
