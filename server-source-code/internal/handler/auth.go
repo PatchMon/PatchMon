@@ -1760,6 +1760,9 @@ func (h *AuthHandler) sessionFromRefreshCookie(r *http.Request) (userID, session
 		return "", ""
 	}
 	sess, err := h.sessions.GetByRefreshToken(r.Context(), c.Value)
+	if authfail.Outage(err) && h.log != nil {
+		h.log.Error("logout session lookup failed, session not revoked", "user_id", sub, "error", err)
+	}
 	if err != nil || sess == nil || sess.UserID != sub {
 		return "", ""
 	}
