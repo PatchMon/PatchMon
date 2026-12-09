@@ -1233,7 +1233,7 @@ func (h *ComplianceHandler) CancelScan(w http.ResponseWriter, r *http.Request) {
 	}
 	sendErr := agentregistry.ErrNotConnected
 	if agentConnectedHere(r.Context(), h.registry, host.ApiID) {
-		sendErr = h.registry.SendJSON(host.ApiID, map[string]interface{}{"type": "compliance_scan_cancel"})
+		sendErr = h.registry.SendJSONScoped(host.ApiID, hostctx.TenantHostKey(r.Context()), map[string]interface{}{"type": "compliance_scan_cancel"})
 	}
 	cancelled, err := h.complianceStore.CancelActiveScans(r.Context(), hostID)
 	if err != nil {
@@ -1901,7 +1901,7 @@ func (h *ComplianceHandler) RemediateRule(w http.ResponseWriter, r *http.Request
 	if isAgentProfileID(profileName) {
 		msg["profile_id"] = profileName
 	}
-	if err := h.registry.SendJSON(host.ApiID, msg); err != nil {
+	if err := h.registry.SendJSONScoped(host.ApiID, hostctx.TenantHostKey(r.Context()), msg); err != nil {
 		Error(w, http.StatusServiceUnavailable, "Failed to send remediate command")
 		return
 	}

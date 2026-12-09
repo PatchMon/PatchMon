@@ -877,8 +877,9 @@ func (h *SettingsHandler) Update(w http.ResponseWriter, r *http.Request) {
 		// Scoped to the caller's context: the registry pools every context this
 		// process serves, so an unscoped fan-out would push one context's
 		// settings onto every other context's agents.
-		for _, apiID := range h.registry.GetConnectedApiIDs(hostctx.TenantHostKey(r.Context())) {
-			if err := h.registry.SendJSON(apiID, msg); err != nil {
+		scope := hostctx.TenantHostKey(r.Context())
+		for _, apiID := range h.registry.GetConnectedApiIDs(scope) {
+			if err := h.registry.SendJSONScoped(apiID, scope, msg); err != nil {
 				slog.Warn("failed to push settings_update to agent", "api_id", apiID, "error", err)
 			} else {
 				pushed++

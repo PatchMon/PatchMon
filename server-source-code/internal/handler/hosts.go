@@ -870,7 +870,7 @@ func (h *HostsHandler) DockerImageCheck(w http.ResponseWriter, r *http.Request) 
 		Error(w, http.StatusConflict, "Agent is not connected, so the image update check cannot be started")
 		return
 	}
-	if err := h.registry.SendMessage(host.ApiID, websocket.TextMessage, dockerImageCheckCommand); err != nil {
+	if err := h.registry.SendMessageScoped(host.ApiID, hostctx.TenantHostKey(r.Context()), websocket.TextMessage, dockerImageCheckCommand); err != nil {
 		slog.Warn("docker image check: send failed", "host_id", host.ID, "error", err)
 		Error(w, http.StatusServiceUnavailable, "Failed to send the image update check to the agent")
 		return
@@ -1535,7 +1535,7 @@ func (h *HostsHandler) deliverPending(ctx context.Context, host *models.Host, on
 	unlock := lockDelivery(hostctx.TenantHostKey(ctx), host.ID)
 	defer unlock()
 	d, err := h.pendingConfig.Deliver(ctx, host.ID, onlyRequested, func(d store.Delivery) error {
-		return h.registry.SendJSONWithTimeout(host.ApiID, applyConfigMessage(d.Applied), applySendTimeout)
+		return h.registry.SendJSONScopedWithTimeout(host.ApiID, hostctx.TenantHostKey(ctx), applyConfigMessage(d.Applied), applySendTimeout)
 	})
 	switch {
 	case err != nil:

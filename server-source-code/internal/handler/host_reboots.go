@@ -41,7 +41,7 @@ const (
 type rebootAgentSender interface {
 	IsConnected(apiID string) bool
 	Get(apiID string) agentregistry.ConnectionInfo
-	SendMessage(apiID string, messageType int, data []byte) error
+	SendMessageScoped(apiID, scope string, messageType int, data []byte) error
 }
 
 type rebootEnqueuer interface {
@@ -629,7 +629,7 @@ func (h *HostRebootsHandler) requestAgentCancel(w http.ResponseWriter, r *http.R
 	}
 	msg, err := json.Marshal(map[string]string{"type": "reboot_cancel", "reboot_id": row.ID})
 	if err == nil {
-		err = h.agents.SendMessage(host.ApiID, websocket.TextMessage, msg)
+		err = h.agents.SendMessageScoped(host.ApiID, hostctx.TenantHostKey(r.Context()), websocket.TextMessage, msg)
 	}
 	if err != nil {
 		h.log.Warn("reboot: cancel send failed", "reboot_id", row.ID, "error", err)

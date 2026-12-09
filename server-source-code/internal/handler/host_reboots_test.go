@@ -226,7 +226,7 @@ func (f *fakeRebootAgents) IsConnected(string) bool { return f.connected }
 func (f *fakeRebootAgents) Get(string) agentregistry.ConnectionInfo {
 	return agentregistry.ConnectionInfo{Connected: f.connected, Scope: f.scope}
 }
-func (f *fakeRebootAgents) SendMessage(_ string, _ int, data []byte) error {
+func (f *fakeRebootAgents) SendMessageScoped(_, _ string, _ int, data []byte) error {
 	f.sent = append(f.sent, string(data))
 	return nil
 }

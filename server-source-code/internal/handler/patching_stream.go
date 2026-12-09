@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/agentregistry"
+	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/patchstream"
 	"github.com/go-chi/chi/v5"
@@ -196,7 +197,7 @@ func (h *PatchingHandler) StopRun(w http.ResponseWriter, r *http.Request) {
 		} else {
 			// Serialised write with a bounded deadline that is reset automatically
 			// so we don't poison subsequent writers on this shared agent connection.
-			if sendErr := h.registry.SendMessageWithTimeout(host.ApiID, websocket.TextMessage, msg, patchStreamWriteTimeout); sendErr != nil {
+			if sendErr := h.registry.SendMessageScopedWithTimeout(host.ApiID, hostctx.TenantHostKey(r.Context()), websocket.TextMessage, msg, patchStreamWriteTimeout); sendErr != nil {
 				h.log.Warn("patching: failed to send patch_run_stop to agent (cancel still applied DB-side)", "api_id", host.ApiID, "patch_run_id", patchRunID, "error", sendErr)
 			} else {
 				cancelledVia = "agent_signal"
