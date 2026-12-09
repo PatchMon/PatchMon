@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/PatchMon/PatchMon/server-source-code/internal/authfail"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
@@ -616,6 +617,10 @@ func (h *UsersHandler) ResetPassword(w http.ResponseWriter, r *http.Request) {
 	}
 	if existing.Role == "superadmin" && callerRole != "superadmin" {
 		perm, permErr := h.permissions.GetByRole(r.Context(), callerRole)
+		if authfail.Outage(permErr) {
+			authfail.WriteUnavailable(w, "password reset: role permissions", permErr, "role", callerRole)
+			return
+		}
 		if permErr != nil || perm == nil || !perm.CanManageSuperusers {
 			Error(w, http.StatusForbidden, "You do not have permission to reset superadmin passwords")
 			return
@@ -624,6 +629,10 @@ func (h *UsersHandler) ResetPassword(w http.ResponseWriter, r *http.Request) {
 	if existing.TfaEnrolmentRequired || existing.PasswordChangeRequired {
 		callerID, _ := r.Context().Value(middleware.UserIDKey).(string)
 		caller, err := h.users.GetByID(r.Context(), callerID)
+		if authfail.Outage(err) {
+			authfail.WriteUnavailable(w, "password reset: caller", err, "user_id", callerID)
+			return
+		}
 		if err != nil || caller == nil || !h.canResetTfaOf(r.Context(), caller, existing) {
 			Error(w, http.StatusForbidden, "This user is part-way through a two-factor reset. Only a superadmin or a user with a higher role can reset their password now.")
 			return
