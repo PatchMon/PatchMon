@@ -353,7 +353,7 @@ const Patching = () => {
 
 			{activeTab === "runs" && (
 				<RunsTab
-					summary={summary}
+					groupCounts={dashboard?.run_groups}
 					runs={runs}
 					runsPage={runsPage}
 					setRunsPage={setRunsPage}
@@ -468,7 +468,7 @@ function RunSentence({ run, className = "" }) {
 	);
 }
 
-function RunGroupChips({ summary, value, onChange }) {
+function RunGroupChips({ counts, value, onChange }) {
 	const active = groupForStatusValue(value);
 	const activeId = value ? active?.id || "custom" : "all";
 	const seg = useGlassSegmented([activeId]);
@@ -478,7 +478,7 @@ function RunGroupChips({ summary, value, onChange }) {
 			id: g.id,
 			label: g.label,
 			value: groupStatusValue(g),
-			count: groupCount(g, summary),
+			count: groupCount(g, counts),
 		})),
 	];
 	return (
@@ -628,7 +628,7 @@ function RunRowActions({
 }
 
 function RunsTab({
-	summary,
+	groupCounts,
 	runs,
 	runsPage,
 	setRunsPage,
@@ -710,7 +710,7 @@ function RunsTab({
 			{/* Card containing filters + table/cards + pagination */}
 			<div className="card">
 				<RunGroupChips
-					summary={summary}
+					counts={groupCounts}
 					value={runsFilterStatus}
 					onChange={(value) => {
 						setRunsFilterStatus(value);

@@ -593,3 +593,40 @@ func TestRetryRunOnWindowsAndMacOSAndPolicyRuns(t *testing.T) {
 		t.Fatalf("retrying a policy run: %d %v", code, out)
 	}
 }
+
+func TestRunGroupCountsMatchTheGroupFilter(t *testing.T) {
+	alice := uuid.NewString()
+	d := fourEyesDB(t, false, alice)
+	f := newFourEyesFixture(t, d)
+	for _, r := range []struct {
+		status string
+		dryRun bool
+	}{
+		{"completed", false}, {"cancelled", false}, {"skipped", false}, {"declined", false},
+		{"declined", true}, {"approved", true}, {"dry_run_completed", true},
+		{"failed", false}, {"failed", true}, {"timed_out", false},
+		{"queued", false}, {"scheduled", false}, {"pending_approval", false}, {"validated", true},
+	} {
+		clarityRun(t, d, insertBulkTestHost(t, d, "apt"), "patch_all", r.status, &alice, r.dryRun, nil)
+	}
+	c := clarityCaller{t: t, d: d, role: "superadmin", user: alice}
+	code, dash := c.call(f.h.Dashboard, http.MethodGet, "/patching/dashboard", nil, "")
+	if code != http.StatusOK {
+		t.Fatalf("dashboard: %d %v", code, dash)
+	}
+	counts, _ := dash["run_groups"].(map[string]any)
+	for group, want := range map[string]int{"done": 7, "failed": 3, "running": 1, "scheduled": 1, "approval": 2} {
+		code, out := c.call(f.h.ListRuns, http.MethodGet, "/patching/runs?status=group:"+group, nil, "")
+		if code != http.StatusOK {
+			t.Fatalf("list %s: %d %v", group, code, out)
+		}
+		listed := int(out["pagination"].(map[string]any)["total"].(float64))
+		counted, _ := counts[group].(float64)
+		if listed != want || int(counted) != want {
+			t.Errorf("group %s: chip count %v, list total %d, want %d", group, counts[group], listed, want)
+		}
+	}
+	if code, out := c.call(f.h.ListRuns, http.MethodGet, "/patching/runs?status=group:nope", nil, ""); code != http.StatusOK || len(out["runs"].([]any)) != 0 {
+		t.Fatalf("unknown group: %d %v", code, out)
+	}
+}

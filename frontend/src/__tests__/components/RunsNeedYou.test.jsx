@@ -34,15 +34,16 @@ describe("RunsNeedYou", () => {
 		).toEqual({ approve: 1, failed: 1 });
 	});
 
-	it("asks the server for each group by status list and opens a group", async () => {
+	it("asks the server for each group and opens a group", async () => {
 		getRuns.mockImplementation(({ status }) =>
 			Promise.resolve({
-				runs: status.startsWith("pending_approval")
-					? [
-							{ id: "a", approval: { can_approve: true } },
-							{ id: "b", approval: { can_approve: true } },
-						]
-					: [{ id: "c", completed_at: new Date().toISOString() }],
+				runs:
+					status === "group:approval"
+						? [
+								{ id: "a", approval: { can_approve: true } },
+								{ id: "b", approval: { can_approve: true } },
+							]
+						: [{ id: "c", completed_at: new Date().toISOString() }],
 			}),
 		);
 		const onShowGroup = vi.fn();
@@ -67,13 +68,13 @@ describe("RunsNeedYou", () => {
 		await waitFor(() =>
 			expect(getRuns).toHaveBeenCalledWith(
 				expect.objectContaining({
-					status: "pending_approval,validated,pending_validation",
+					status: "group:approval",
 				}),
 			),
 		);
 		expect(getRuns).toHaveBeenCalledWith(
 			expect.objectContaining({
-				status: "failed,timed_out,agent_disconnected",
+				status: "group:failed",
 			}),
 		);
 	});

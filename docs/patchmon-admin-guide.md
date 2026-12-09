@@ -2985,7 +2985,9 @@ The first row of the table card groups the runs: **All**, **Awaiting approval**,
 | Failed | `failed`, `timed_out`, `agent_disconnected` |
 | In progress | `queued`, `running` |
 | Scheduled | `scheduled` |
-| Done | `completed`, `cancelled`, `declined`, `approved` |
+| Done | `completed`, `cancelled`, `declined`, `approved`, `dry_run_completed`, `skipped` |
+
+Each count is the number of runs its group lists, validation (dry) runs included. The API takes the same groups as `status=group:approval`, `group:failed`, `group:running`, `group:scheduled` or `group:done` on `GET /api/v1/patching/runs`, and `GET /api/v1/patching/dashboard` returns their counts as `run_groups`.
 
 Under the status badge each row says what it means for you: "Needs your approval.", "Waiting for another person to approve." (when you asked for it on a four-eyes host), "Likely cause: the host ran out of disk space.", "Installing updates, 4 min so far." or the reason a run was declined.
 

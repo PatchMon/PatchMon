@@ -320,6 +320,9 @@ WHERE ((dry_run = false OR dry_run IS NULL) OR status IN ('pending_validation', 
   AND (sqlc.narg('host_ids')::text[] IS NULL OR host_id = ANY(sqlc.narg('host_ids')::text[]))
 GROUP BY status;
 
+-- name: CountAllPatchRunsByStatus :many
+SELECT status, COUNT(*)::int AS count FROM patch_runs GROUP BY status;
+
 -- name: ListRecentPatchRuns :many
 SELECT pr.*, h.friendly_name AS host_friendly_name, h.hostname AS host_hostname, h.os_type AS host_os_type, u.username AS triggered_by_username
 FROM patch_runs pr

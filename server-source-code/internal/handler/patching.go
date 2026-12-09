@@ -782,6 +782,12 @@ func (h *PatchingHandler) Dashboard(w http.ResponseWriter, r *http.Request) {
 		JSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to load patching dashboard"})
 		return
 	}
+	allByStatus, err := h.patchRuns.CountByStatus(r.Context())
+	if err != nil {
+		h.log.Error("patching: dashboard group counts error", "error", err)
+		JSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to load patching dashboard"})
+		return
+	}
 	statusCounts := map[string]int{
 		"scheduled": 0, "queued": 0, "running": 0, "completed": 0, "failed": 0, "cancelled": 0,
 		"timed_out": 0, "agent_disconnected": 0,
@@ -810,6 +816,7 @@ func (h *PatchingHandler) Dashboard(w http.ResponseWriter, r *http.Request) {
 	h.attachPackageIDs(r.Context(), append(append([]map[string]interface{}{}, recentResp...), activeResp...))
 	JSON(w, http.StatusOK, map[string]interface{}{
 		"summary":     summary,
+		"run_groups":  runGroupCounts(allByStatus),
 		"recent_runs": recentResp,
 		"active_runs": activeResp,
 	})

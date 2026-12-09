@@ -180,6 +180,7 @@ type Querier interface {
 	// pgtype.Timestamp{Valid:false} as SQL NULL, which the IS NULL guard catches.
 	CountAgentActivity(ctx context.Context, arg CountAgentActivityParams) (int32, error)
 	CountAllHosts(ctx context.Context) (int64, error)
+	CountAllPatchRunsByStatus(ctx context.Context) ([]CountAllPatchRunsByStatusRow, error)
 	// Running runs, batch hosts restarting from a post-patch reboot, and runs that just completed and whose
 	// reboot row is not written yet, so a sibling cannot take the slot in between.
 	CountBatchDisruptions(ctx context.Context, batchID *string) (int32, error)

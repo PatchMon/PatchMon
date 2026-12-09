@@ -1682,6 +1682,19 @@ func (s *PatchRunsStore) GetDashboard(ctx context.Context, hostIDs []string) (to
 	return total, byStatus, recent, active, nil
 }
 
+// CountByStatus counts every run by status, dry runs included, as the runs list sees them.
+func (s *PatchRunsStore) CountByStatus(ctx context.Context) (map[string]int, error) {
+	rows, err := s.db.DB(ctx).Queries.CountAllPatchRunsByStatus(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]int, len(rows))
+	for _, r := range rows {
+		out[r.Status] = int(r.Count)
+	}
+	return out, nil
+}
+
 // PatchPoliciesStore provides patch policy access.
 type PatchPoliciesStore struct {
 	db database.DBProvider

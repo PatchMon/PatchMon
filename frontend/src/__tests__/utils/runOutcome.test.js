@@ -232,32 +232,18 @@ describe("approval review", () => {
 });
 
 describe("runs list groups", () => {
-	it("maps each group to a comma status filter and back", () => {
+	it("maps each group to the server's group filter and back", () => {
 		for (const g of RUN_GROUPS) {
+			expect(groupStatusValue(g)).toBe(`group:${g.id}`);
 			expect(groupForStatusValue(groupStatusValue(g))).toBe(g);
 		}
 		expect(groupForStatusValue("failed")).toBeNull();
 	});
 
-	it("puts every terminal status in a group", () => {
-		const grouped = new Set(RUN_GROUPS.flatMap((g) => g.statuses));
-		for (const s of [
-			"completed",
-			"cancelled",
-			"declined",
-			"approved",
-			"dry_run_completed",
-			"skipped",
-		]) {
-			expect(grouped.has(s)).toBe(true);
-		}
-	});
-
-	it("adds the dashboard counts of a group's statuses", () => {
+	it("reads a group's count from the server's group counts", () => {
 		const failed = RUN_GROUPS.find((g) => g.id === "failed");
-		expect(
-			groupCount(failed, { failed: 2, timed_out: 1, agent_disconnected: 0 }),
-		).toBe(3);
+		expect(groupCount(failed, { failed: 3, done: 7 })).toBe(3);
+		expect(groupCount(failed, undefined)).toBe(0);
 	});
 
 	it("words each row by what the viewer must do", () => {

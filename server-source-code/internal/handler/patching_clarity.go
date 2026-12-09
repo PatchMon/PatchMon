@@ -40,6 +40,27 @@ var knownPatchRunStatuses = map[string]bool{
 	"agent_disconnected": true, "skipped": true, "dry_run_completed": true, "declined": true, "active": true,
 }
 
+const runGroupFilterPrefix = "group:"
+
+// runStatusGroups is the one definition of the runs list groups: the status filter and the dashboard counts both read it.
+var runStatusGroups = map[string][]string{
+	"approval":  {"pending_approval", "validated", "pending_validation"},
+	"failed":    {"failed", "timed_out", "agent_disconnected"},
+	"running":   {"queued", "running"},
+	"scheduled": {"scheduled"},
+	"done":      {"completed", "cancelled", "declined", "approved", "dry_run_completed", "skipped"},
+}
+
+func runGroupCounts(byStatus map[string]int) map[string]int {
+	out := make(map[string]int, len(runStatusGroups))
+	for id, statuses := range runStatusGroups {
+		for _, s := range statuses {
+			out[id] += byStatus[s]
+		}
+	}
+	return out
+}
+
 // parseStatusFilter keeps the known values of a comma-separated status filter; ok is false when
 // a filter was given and none of its values is known, so the caller can answer with no runs.
 func parseStatusFilter(raw string) (string, bool) {
@@ -50,9 +71,15 @@ func parseStatusFilter(raw string) (string, bool) {
 	var kept []string
 	for _, v := range strings.Split(raw, ",") {
 		v = strings.TrimSpace(v)
-		if knownPatchRunStatuses[v] && !seen[v] {
-			seen[v] = true
-			kept = append(kept, v)
+		values := []string{v}
+		if id, ok := strings.CutPrefix(v, runGroupFilterPrefix); ok {
+			values = runStatusGroups[id]
+		}
+		for _, s := range values {
+			if knownPatchRunStatuses[s] && !seen[s] {
+				seen[s] = true
+				kept = append(kept, s)
+			}
 		}
 	}
 	return strings.Join(kept, ","), len(kept) > 0

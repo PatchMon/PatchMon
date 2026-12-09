@@ -136,6 +136,35 @@ func (q *Queries) CloseWindowForPatchRuns(ctx context.Context, errorMessage *str
 	return items, nil
 }
 
+const countAllPatchRunsByStatus = `-- name: CountAllPatchRunsByStatus :many
+SELECT status, COUNT(*)::int AS count FROM patch_runs GROUP BY status
+`
+
+type CountAllPatchRunsByStatusRow struct {
+	Status string `json:"status"`
+	Count  int32  `json:"count"`
+}
+
+func (q *Queries) CountAllPatchRunsByStatus(ctx context.Context) ([]CountAllPatchRunsByStatusRow, error) {
+	rows, err := q.db.Query(ctx, countAllPatchRunsByStatus)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []CountAllPatchRunsByStatusRow
+	for rows.Next() {
+		var i CountAllPatchRunsByStatusRow
+		if err := rows.Scan(&i.Status, &i.Count); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const countBatchDisruptions = `-- name: CountBatchDisruptions :one
 SELECT ((SELECT COUNT(*) FROM patch_runs pr WHERE pr.batch_id = $1 AND pr.status = 'running')
      + (SELECT COUNT(DISTINCT r.host_id) FROM host_reboots r JOIN patch_runs pr ON pr.id = r.patch_run_id

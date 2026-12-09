@@ -492,39 +492,19 @@ export const runSummaryText = (run, viewer, { url, now = Date.now() } = {}) => {
 };
 
 export const RUN_GROUPS = [
-	{
-		id: "approval",
-		label: "Awaiting approval",
-		statuses: ["pending_approval", "validated", "pending_validation"],
-	},
-	{
-		id: "failed",
-		label: "Failed",
-		statuses: ["failed", "timed_out", "agent_disconnected"],
-	},
-	{ id: "running", label: "In progress", statuses: ["queued", "running"] },
-	{ id: "scheduled", label: "Scheduled", statuses: ["scheduled"] },
-	{
-		id: "done",
-		label: "Done",
-		statuses: [
-			"completed",
-			"cancelled",
-			"declined",
-			"approved",
-			"dry_run_completed",
-			"skipped",
-		],
-	},
+	{ id: "approval", label: "Awaiting approval" },
+	{ id: "failed", label: "Failed" },
+	{ id: "running", label: "In progress" },
+	{ id: "scheduled", label: "Scheduled" },
+	{ id: "done", label: "Done" },
 ];
 
-export const groupStatusValue = (group) => group.statuses.join(",");
+export const groupStatusValue = (group) => `group:${group.id}`;
 
 export const groupForStatusValue = (value) =>
 	RUN_GROUPS.find((g) => groupStatusValue(g) === value) || null;
 
-export const groupCount = (group, summary) =>
-	group.statuses.reduce((sum, s) => sum + (Number(summary?.[s]) || 0), 0);
+export const groupCount = (group, counts) => Number(counts?.[group.id]) || 0;
 
 export const runListSentence = (run, now = Date.now()) => {
 	const failure = failureExplanation(run);
