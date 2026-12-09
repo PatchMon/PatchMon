@@ -1511,6 +1511,8 @@ ALTER TABLE patch_runs ADD COLUMN IF NOT EXISTS declined_by_user_id TEXT REFEREN
 ALTER TABLE patch_runs ADD COLUMN IF NOT EXISTS declined_at TIMESTAMP(3);
 ALTER TABLE patch_runs ADD COLUMN IF NOT EXISTS decline_reason TEXT;
 ALTER TABLE patch_runs ADD COLUMN IF NOT EXISTS retried_as_run_id TEXT REFERENCES patch_runs(id) ON DELETE SET NULL;
+CREATE INDEX IF NOT EXISTS patch_runs_retried_as_run_id
+    ON patch_runs (retried_as_run_id) WHERE retried_as_run_id IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS policy_fires (
     policy_id TEXT NOT NULL REFERENCES policies(id) ON DELETE CASCADE,
