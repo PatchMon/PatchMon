@@ -402,7 +402,7 @@ func policyInput(b policyBody) (store.PolicyInput, []policy.FieldError) {
 }
 
 func (h *PoliciesHandler) writeStoreError(w http.ResponseWriter, err error) {
-	if writePolicyPermissionError(w, err) {
+	if writePolicyPermissionError(w, err) || writeWindowGapError(w, err) {
 		return
 	}
 	var def *store.DefaultPolicyError
@@ -585,13 +585,13 @@ func (h *PoliciesHandler) Create(w http.ResponseWriter, r *http.Request) {
 		writeValidation(w, errs)
 		return
 	}
-	if h.refuseIncompleteWindow(w, r, in.Settings, false, nil) {
+	if h.refuseIncompleteWindow(w, r, in.Settings, false) {
 		return
 	}
 	if h.settingsRefusal(w, r, nil, in.Settings) {
 		return
 	}
-	p, err := h.store.CreatePolicy(r.Context(), in, nil)
+	p, err := h.store.CreatePolicy(r.Context(), in, &windowCheck{ownAll: true, where: whereOnPolicy})
 	if err != nil {
 		h.writeStoreError(w, err)
 		return
@@ -635,7 +635,7 @@ func (h *PoliciesHandler) Update(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusInternalServerError, "Policy change failed")
 		return
 	}
-	if h.refuseIncompleteWindow(w, r, in.Settings, cur.IsDefault, &stored) {
+	if h.refuseIncompleteWindow(w, r, in.Settings, cur.IsDefault) {
 		return
 	}
 	if h.settingsRefusal(w, r, &stored, in.Settings) {
@@ -645,7 +645,7 @@ func (h *PoliciesHandler) Update(w http.ResponseWriter, r *http.Request) {
 	if vulnSetting(cur.Settings) != vulnSetting(in.Settings) {
 		before = h.flips.Before(r.Context(), h.hostsForPolicy(r.Context(), cur))
 	}
-	p, err := h.store.UpdatePolicy(r.Context(), id, in, h.checkPolicy(r, cur))
+	p, err := h.store.UpdatePolicy(r.Context(), id, in, &windowCheck{inner: h.checkPolicy(r, cur), own: "policy:" + id, where: whereOnPolicy})
 	if err != nil {
 		h.writeStoreError(w, err)
 		return
@@ -880,9 +880,9 @@ func (h *PoliciesHandler) PutOverride(w http.ResponseWriter, r *http.Request) {
 			writeValidation(w, errs)
 			return
 		}
-		if touchesWindow(&s) {
+		if policy.TouchesWindow(&s) {
 			if errs := policy.CheckWindow(append([]*policy.Settings{&s}, inherited...)...); len(errs) > 0 {
-				writeWindowIncomplete(w, errs, "on this host or on its policy")
+				writeWindowIncomplete(w, errs, whereOnHost)
 				return
 			}
 		}
@@ -929,7 +929,8 @@ func (h *PoliciesHandler) PutOverride(w http.ResponseWriter, r *http.Request) {
 	if vulnSetting(oldRaw) != vulnSetting(raw) {
 		before = h.flips.Before(r.Context(), []string{hostID})
 	}
-	if err := h.store.SetHostOverride(r.Context(), hostID, raw, h.check(r, hostsOf(hostID))); err != nil {
+	check := &windowCheck{inner: h.check(r, hostsOf(hostID)), own: "host:" + hostID, where: whereOnHost}
+	if err := h.store.SetHostOverride(r.Context(), hostID, raw, check); err != nil {
 		h.writeStoreError(w, err)
 		return
 	}

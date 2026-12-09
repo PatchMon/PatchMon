@@ -898,6 +898,59 @@ func (q *Queries) ListHostUpdateFingerprints(ctx context.Context, hostIds []stri
 	return items, nil
 }
 
+const listOverrideScheduleLayers = `-- name: ListOverrideScheduleLayers :many
+SELECT o.host_id, h.friendly_name, o.settings AS override_settings,
+       COALESCE(w.settings, '{}'::jsonb) AS policy_settings
+FROM host_policy_overrides o
+JOIN hosts h ON h.id = o.host_id
+LEFT JOIN LATERAL (
+    SELECT p.settings
+    FROM policy_assignments pa
+    JOIN policies p ON p.id = pa.policy_id
+    WHERE NOT p.is_default
+      AND ((pa.target_type = 'host' AND pa.target_id = h.id)
+           OR (pa.target_type = 'group' AND EXISTS (
+                SELECT 1 FROM host_group_memberships m WHERE m.host_id = h.id AND m.host_group_id = pa.target_id)))
+    ORDER BY (pa.target_type = 'host') DESC, p.priority, p.created_at, p.id
+    LIMIT 1
+) w ON true
+WHERE o.settings -> 'schedule' IS NOT NULL
+ORDER BY h.friendly_name, o.host_id
+`
+
+type ListOverrideScheduleLayersRow struct {
+	HostID           string `json:"host_id"`
+	FriendlyName     string `json:"friendly_name"`
+	OverrideSettings []byte `json:"override_settings"`
+	PolicySettings   []byte `json:"policy_settings"`
+}
+
+// Keep the winner's ORDER BY in step with GetAssignedPolicyForHost.
+func (q *Queries) ListOverrideScheduleLayers(ctx context.Context) ([]ListOverrideScheduleLayersRow, error) {
+	rows, err := q.db.Query(ctx, listOverrideScheduleLayers)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListOverrideScheduleLayersRow
+	for rows.Next() {
+		var i ListOverrideScheduleLayersRow
+		if err := rows.Scan(
+			&i.HostID,
+			&i.FriendlyName,
+			&i.OverrideSettings,
+			&i.PolicySettings,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listPolicies = `-- name: ListPolicies :many
 SELECT p.id, p.name, p.description, p.priority, p.is_default, p.settings, p.created_at, p.updated_at,
        (SELECT count(*) FROM policy_assignments pa WHERE pa.policy_id = p.id)::INTEGER AS assignment_count

@@ -149,6 +149,15 @@ func (f *policiesFixture) count(sql string, args ...any) int {
 	return n
 }
 
+func (f *policiesFixture) text(sql string, args ...any) string {
+	f.t.Helper()
+	var s string
+	if err := f.d.RawQueryRow(f.ctx, sql, args...).Scan(&s); err != nil {
+		f.t.Fatalf("%s: %v", sql, err)
+	}
+	return s
+}
+
 func (f *policiesFixture) auditCount(event string) int {
 	f.t.Helper()
 	var n int

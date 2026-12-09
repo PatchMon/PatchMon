@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/policy"
@@ -137,5 +138,137 @@ func TestAHostOverrideCannotLeaveARecurringWindowThatNeverOpens(t *testing.T) {
 	f.exec(`UPDATE policies SET settings = '{"version":1,"schedule":{"trigger":"recurring"}}' WHERE is_default`)
 	if rec := f.do(f.h.PutOverride, http.MethodPut, "/", `{"settings":{"version":1,"reboot":{"reboot_policy":"always"}}}`, params...); rec.Code != http.StatusOK {
 		t.Errorf("an override that leaves the schedule alone: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestAPolicyChangeCannotBreakAWindowAHostOverrideInherits(t *testing.T) {
+	const window = `"recurrence":"weekly","weekdays":[6],"window_start":"03:00"`
+	cases := []struct {
+		name             string
+		defaultSchedule  string
+		assignedSchedule string
+		override         string
+		editAssigned     bool
+		edit             string
+		refused          bool
+		fields           []string
+	}{
+		{name: "the window comes from the Default policy", defaultSchedule: `{` + window + `}`,
+			override: `{"trigger":"recurring"}`, edit: `{"recurrence":"weekly","window_start":"03:00"}`,
+			refused: true, fields: []string{"settings.schedule.weekdays"}},
+		{name: "the window comes from the assigned policy", assignedSchedule: `{` + window + `}`,
+			override: `{"trigger":"recurring"}`, editAssigned: true, edit: `{"recurrence":"weekly","weekdays":[6]}`,
+			refused: true, fields: []string{"settings.schedule.window_start"}},
+		{name: "the start time comes from the Default and the recurrence from the assigned policy",
+			defaultSchedule: `{"window_start":"03:00"}`, assignedSchedule: `{"recurrence":"daily"}`,
+			override: `{"trigger":"recurring"}`, edit: `{"scope":"security"}`,
+			refused: true, fields: []string{"settings.schedule.window_start"}},
+		{name: "the override has its own window", defaultSchedule: `{` + window + `}`,
+			override: `{"trigger":"recurring","recurrence":"daily","window_start":"04:00"}`, edit: `{"scope":"security"}`},
+		{name: "the override is not recurring", defaultSchedule: `{` + window + `}`,
+			override: `{"trigger":"manual"}`, edit: `{"scope":"security"}`},
+		{name: "the assigned policy still completes the window", defaultSchedule: `{` + window + `}`,
+			assignedSchedule: `{` + window + `}`, override: `{"trigger":"recurring"}`, edit: `{"scope":"security"}`},
+		{name: "the assigned policy changes but the Default still completes the window", defaultSchedule: `{` + window + `}`,
+			assignedSchedule: `{"window_start":"05:00"}`, override: `{"trigger":"recurring"}`, editAssigned: true, edit: `{"scope":"security"}`},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f := newPoliciesFixture(t)
+			f.host("h1")
+			if c.defaultSchedule != "" {
+				f.update("policy-default", `{`+defaultPolicyBody+`,"settings":{"version":1,"schedule":`+c.defaultSchedule+`}}`)
+			}
+			target, body := "policy-default", `{`+defaultPolicyBody
+			if c.assignedSchedule != "" {
+				p := f.create(`{"name":"Assigned","settings":{"version":1,"schedule":` + c.assignedSchedule + `}}`)
+				if rec := f.assign(p.ID, "host", "h1"); rec.Code != http.StatusCreated {
+					t.Fatalf("assign: %d %s", rec.Code, rec.Body.String())
+				}
+				if c.editAssigned {
+					target, body = p.ID, `{"name":"Assigned"`
+				}
+			}
+			if rec := f.do(f.h.PutOverride, http.MethodPut, "/", `{"settings":{"version":1,"schedule":`+c.override+`}}`, "hostId", "h1"); rec.Code != http.StatusOK {
+				t.Fatalf("override: %d %s", rec.Code, rec.Body.String())
+			}
+			stored := f.text(`SELECT settings::TEXT FROM policies WHERE id = $1`, target)
+
+			rec := f.do(f.h.Update, http.MethodPut, "/", body+`,"settings":{"version":1,"schedule":`+c.edit+`}}`, "policyId", target)
+			if !c.refused {
+				if rec.Code != http.StatusOK {
+					t.Errorf("%d %s", rec.Code, rec.Body.String())
+				}
+				return
+			}
+			r := readRefusal(t, rec.Body.Bytes())
+			if rec.Code != http.StatusBadRequest || r.Code != codeWindowIncomplete || !strings.Contains(r.Error, `Host "h1-name"`) || !slices.Equal(fieldNames(r), c.fields) {
+				t.Errorf("%d %+v", rec.Code, r)
+			}
+			if now := f.text(`SELECT settings::TEXT FROM policies WHERE id = $1`, target); now != stored {
+				t.Errorf("the refused change was stored: %s, was %s", now, stored)
+			}
+		})
+	}
+}
+
+func TestAPolicyChangeIsNotBlockedByAnOverrideWindowThatWasAlreadyIncomplete(t *testing.T) {
+	f := newPoliciesFixture(t)
+	f.host("h1")
+	f.exec(`INSERT INTO host_policy_overrides (host_id, settings) VALUES ('h1', '{"version":1,"schedule":{"trigger":"recurring"}}')`)
+	if rec := f.do(f.h.Update, http.MethodPut, "/", `{`+defaultPolicyBody+`,"settings":{"version":1,"schedule":{"scope":"security"}}}`, "policyId", "policy-default"); rec.Code != http.StatusOK {
+		t.Errorf("%d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestSeveralHostsThatWouldLoseTheirWindowAreNamedTogether(t *testing.T) {
+	f := newPoliciesFixture(t)
+	f.update("policy-default", `{`+defaultPolicyBody+`,"settings":{"version":1,"schedule":{"recurrence":"daily","window_start":"03:00"}}}`)
+	for _, h := range []string{"h1", "h2", "h3", "h4", "h5"} {
+		f.host(h)
+		if rec := f.do(f.h.PutOverride, http.MethodPut, "/", `{"settings":{"version":1,"schedule":{"trigger":"recurring"}}}`, "hostId", h); rec.Code != http.StatusOK {
+			t.Fatalf("override %s: %d %s", h, rec.Code, rec.Body.String())
+		}
+	}
+	rec := f.do(f.h.Update, http.MethodPut, "/", `{`+defaultPolicyBody+`,"settings":{"version":1,"schedule":{"recurrence":"daily"}}}`, "policyId", "policy-default")
+	r := readRefusal(t, rec.Body.Bytes())
+	if rec.Code != http.StatusBadRequest || !strings.HasPrefix(r.Error, `Hosts "h1-name", "h2-name", "h3-name" and 2 more use the recurring window set here`) {
+		t.Errorf("%d %+v", rec.Code, r)
+	}
+}
+
+func TestADefaultChangeAndAPolicySavedAtOnceNeverLeaveAWindowThatCannotOpen(t *testing.T) {
+	f := newPoliciesFixture(t)
+	const withWindow = `{` + defaultPolicyBody + `,"settings":{"version":1,"schedule":{"recurrence":"daily","window_start":"03:00"}}}`
+	const withoutWindow = `{` + defaultPolicyBody + `,"settings":{"version":1,"schedule":{"recurrence":"daily"}}}`
+	for i := 0; i < 25; i++ {
+		f.exec(`DELETE FROM policies WHERE NOT is_default`)
+		f.update("policy-default", withWindow)
+		var wg sync.WaitGroup
+		start := make(chan struct{})
+		codes := make([]int, 2)
+		for n, call := range []func() int{
+			func() int {
+				return f.do(f.h.Update, http.MethodPut, "/", withoutWindow, "policyId", "policy-default").Code
+			},
+			func() int {
+				return f.do(f.h.Create, http.MethodPost, "/", `{"name":"P","settings":{"version":1,"schedule":{"trigger":"recurring"}}}`).Code
+			},
+		} {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				<-start
+				codes[n] = call()
+			}()
+		}
+		close(start)
+		wg.Wait()
+		if codes[0] == http.StatusOK && codes[1] == http.StatusCreated {
+			t.Fatalf("round %d: both changes were stored, leaving P with a window that can never open", i)
+		}
+		if codes[0] != http.StatusOK && codes[1] != http.StatusCreated {
+			t.Fatalf("round %d: both changes were refused: %v", i, codes)
+		}
 	}
 }

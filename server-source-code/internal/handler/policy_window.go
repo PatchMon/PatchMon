@@ -2,12 +2,15 @@ package handler
 
 import (
 	"context"
+	"errors"
 	"fmt"
-	"log/slog"
 	"net/http"
+	"strconv"
 	"strings"
 
+	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/policy"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 )
 
 const codeWindowIncomplete = "recurring_window_incomplete"
@@ -69,8 +72,8 @@ func (h *PoliciesHandler) defaultSettings(ctx context.Context) (*policy.Settings
 }
 
 // refuseIncompleteWindow refuses settings whose recurring window, combined with the Default policy, can never
-// open. A Default policy change is also refused when it would leave another policy's inherited window so.
-func (h *PoliciesHandler) refuseIncompleteWindow(w http.ResponseWriter, r *http.Request, raw []byte, isDefault bool, before *policy.Settings) bool {
+// open. What the change does to the windows other policies and host overrides inherit is checked by windowCheck.
+func (h *PoliciesHandler) refuseIncompleteWindow(w http.ResponseWriter, r *http.Request, raw []byte, isDefault bool) bool {
 	s, err := policy.Parse(raw)
 	if err != nil {
 		writeValidation(w, []policy.FieldError{{Field: "settings", Message: err.Error()}})
@@ -81,7 +84,7 @@ func (h *PoliciesHandler) refuseIncompleteWindow(w http.ResponseWriter, r *http.
 			writeWindowIncomplete(w, errs, "on this policy")
 			return true
 		}
-		return h.refuseInheritedWindowBreak(w, r, &s, before)
+		return false
 	}
 	def, err := h.defaultSettings(r.Context())
 	if err != nil {
@@ -89,48 +92,132 @@ func (h *PoliciesHandler) refuseIncompleteWindow(w http.ResponseWriter, r *http.
 		return true
 	}
 	if errs := policy.CheckWindow(&s, def); len(errs) > 0 {
-		writeWindowIncomplete(w, errs, "on this policy or on the Default policy")
+		writeWindowIncomplete(w, errs, whereOnPolicy)
 		return true
 	}
 	return false
 }
 
-func (h *PoliciesHandler) refuseInheritedWindowBreak(w http.ResponseWriter, r *http.Request, next, before *policy.Settings) bool {
-	rows, err := h.store.ListPolicies(r.Context())
+const (
+	whereOnPolicy = "on this policy or on the Default policy"
+	whereOnHost   = "on this host or on its policy"
+	namedHostsMax = 3
+)
+
+// windowCheck refuses a write that newly leaves a policy or a host override with a recurring window that can
+// never open. It must stay inside the write's transaction: two writes can each be complete on their own.
+type windowCheck struct {
+	inner store.PolicyWriteCheck
+	// own is the gapKey of the document being written; ownAll treats every new gap as its own.
+	own    string
+	ownAll bool
+	where  string
+	before map[string]bool
+}
+
+func gapKey(g policy.WindowGap) string {
+	if g.Host {
+		return "host:" + g.ID
+	}
+	return "policy:" + g.ID
+}
+
+func (c *windowCheck) Before(ctx context.Context, q *db.Queries) error {
+	if c.inner != nil {
+		if err := c.inner.Before(ctx, q); err != nil {
+			return err
+		}
+	}
+	gaps, err := policy.IncompleteWindows(ctx, q)
 	if err != nil {
-		h.writeStoreError(w, err)
-		return true
+		return err
 	}
-	for _, row := range rows {
-		if row.IsDefault {
-			continue
-		}
-		p, err := policy.Parse(row.Settings)
-		if err != nil {
-			slog.Warn("policies: stored settings do not parse", "policy_id", row.ID, "error", err)
-			continue
-		}
-		errs := policy.CheckWindow(&p, next)
-		if len(errs) == 0 || len(policy.CheckWindow(&p, before)) > 0 {
-			continue
-		}
-		fields := make([]policy.FieldError, len(errs))
-		for i, f := range errs {
-			fields[i] = policy.FieldError{Field: "settings." + f.Field, Message: fmt.Sprintf("is used by the recurring window of %q", row.Name)}
-		}
-		JSON(w, http.StatusBadRequest, map[string]any{
-			"error": fmt.Sprintf("Policy %q uses the recurring window set here, and this change would leave it with a window that can never open. Set its schedule on %q first.",
-				row.Name, row.Name),
-			"code":   codeWindowIncomplete,
-			"fields": fields,
-		})
-		return true
+	c.before = make(map[string]bool, len(gaps))
+	for _, g := range gaps {
+		c.before[gapKey(g)] = true
 	}
-	return false
+	return nil
 }
 
-// touchesWindow reports whether a host override sets the trigger or any part of a recurring window.
-func touchesWindow(s *policy.Settings) bool {
-	sc := s.Schedule
-	return sc != nil && (sc.Trigger != nil || sc.Recurrence != nil || sc.Weekdays != nil || sc.Monthday != nil || sc.WindowStart != nil)
+func (c *windowCheck) After(ctx context.Context, q *db.Queries) error {
+	if c.inner != nil {
+		if err := c.inner.After(ctx, q); err != nil {
+			return err
+		}
+	}
+	gaps, err := policy.IncompleteWindows(ctx, q)
+	if err != nil {
+		return err
+	}
+	e := &windowGapError{where: c.where}
+	for _, g := range gaps {
+		switch {
+		case c.before[gapKey(g)]:
+		case c.ownAll || gapKey(g) == c.own:
+			e.own = g.Missing
+		case g.Host:
+			e.hosts = append(e.hosts, g)
+		default:
+			e.policies = append(e.policies, g)
+		}
+	}
+	if e.own == nil && len(e.policies) == 0 && len(e.hosts) == 0 {
+		return nil
+	}
+	return e
+}
+
+type windowGapError struct {
+	own      []policy.FieldError
+	where    string
+	policies []policy.WindowGap
+	hosts    []policy.WindowGap
+}
+
+func (e *windowGapError) Error() string {
+	return "the change leaves a recurring window that can never open"
+}
+
+func usedByFields(missing []policy.FieldError, who string) []policy.FieldError {
+	fields := make([]policy.FieldError, len(missing))
+	for i, f := range missing {
+		fields[i] = policy.FieldError{Field: "settings." + f.Field, Message: "is used by the recurring window of " + who}
+	}
+	return fields
+}
+
+// writeWindowGapError writes a 400 for a windowCheck refusal and reports whether err was one.
+func writeWindowGapError(w http.ResponseWriter, err error) bool {
+	var e *windowGapError
+	if !errors.As(err, &e) {
+		return false
+	}
+	var msg string
+	var fields []policy.FieldError
+	switch {
+	case e.own != nil:
+		writeWindowIncomplete(w, e.own, e.where)
+		return true
+	case len(e.policies) > 0:
+		p := e.policies[0]
+		msg = fmt.Sprintf("Policy %q uses the recurring window set here, and this change would leave it with a window that can never open. Set its schedule on %q first.", p.Name, p.Name)
+		fields = usedByFields(p.Missing, strconv.Quote(p.Name))
+	case len(e.hosts) == 1:
+		h := e.hosts[0]
+		msg = fmt.Sprintf("Host %q uses the recurring window set here, and this change would leave it with a window that can never open. Set its schedule in its host override first.", h.Name)
+		fields = usedByFields(h.Missing, "host "+strconv.Quote(h.Name))
+	default:
+		names := make([]string, 0, namedHostsMax)
+		for _, h := range e.hosts[:min(len(e.hosts), namedHostsMax)] {
+			names = append(names, strconv.Quote(h.Name))
+		}
+		list := joinParts(names)
+		if more := len(e.hosts) - len(names); more > 0 {
+			list = fmt.Sprintf("%s and %d more", strings.Join(names, ", "), more)
+		}
+		msg = fmt.Sprintf("Hosts %s use the recurring window set here, and this change would leave them with a window that can never open. Set their schedules in their host overrides first.", list)
+		fields = usedByFields(e.hosts[0].Missing, "host "+strconv.Quote(e.hosts[0].Name))
+	}
+	JSON(w, http.StatusBadRequest, map[string]any{"error": msg, "code": codeWindowIncomplete, "fields": fields})
+	return true
 }
