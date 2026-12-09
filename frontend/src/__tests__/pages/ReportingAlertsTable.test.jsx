@@ -1,4 +1,8 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+	hashKey,
+	QueryClient,
+	QueryClientProvider,
+} from "@tanstack/react-query";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
@@ -63,6 +67,10 @@ import {
 	TypeBadge,
 } from "../../components/alerting/alertBadges";
 import Reporting from "../../pages/Reporting";
+import {
+	prefetchRoute,
+	registerPrefetchClient,
+} from "../../utils/routePrefetch";
 
 const renderPage = () =>
 	render(
@@ -133,6 +141,47 @@ describe("Alerts table layout", () => {
 		await user.keyboard("{Escape}");
 		await waitFor(() => expect(screen.queryByText("Acknowledge")).toBeNull());
 		expect(trigger).toHaveFocus();
+	});
+});
+
+describe("Alerts page prefetch", () => {
+	it.each([
+		"/reporting",
+		"/reporting?tab=alerts",
+		"/reporting?tab=alerts&view=urgent&severity=critical&assignment=unassigned",
+	])("warms the query the page then reads for %s", async (url) => {
+		const client = new QueryClient({
+			defaultOptions: { queries: { retry: false } },
+		});
+		const spy = vi.spyOn(client, "prefetchQuery");
+		registerPrefetchClient(client);
+		prefetchRoute(url);
+		const warmed = spy.mock.calls
+			.map(([options]) => options.queryKey)
+			.filter((key) => key[0] === "alerts");
+		expect(warmed).toHaveLength(1);
+
+		render(
+			<QueryClientProvider client={client}>
+				<MemoryRouter initialEntries={[url]}>
+					<Reporting />
+				</MemoryRouter>
+			</QueryClientProvider>,
+		);
+		await screen.findByRole("table");
+		const used = client
+			.getQueryCache()
+			.findAll({ queryKey: ["alerts", "page"] })
+			.map((q) => q.queryHash);
+		expect(used).toEqual([hashKey(warmed[0])]);
+	});
+
+	it("leaves the other Reporting tabs alone", () => {
+		const client = new QueryClient();
+		const spy = vi.spyOn(client, "prefetchQuery");
+		registerPrefetchClient(client);
+		prefetchRoute("/reporting?tab=log");
+		expect(spy).not.toHaveBeenCalled();
 	});
 });
 

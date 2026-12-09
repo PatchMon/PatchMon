@@ -46,6 +46,60 @@ export const HANDLING_VIEWS = [
 export const handlingView = (id) =>
 	HANDLING_VIEWS.find((v) => v.id === id) || HANDLING_VIEWS[0];
 
+export const ALERT_PAGE_SIZE_OPTIONS = [25, 50, 100, 200];
+export const ALERT_PAGE_SIZE_STORAGE_KEY = "alerts-page-size";
+export const DEFAULT_ALERT_SORT = "handling";
+const DEFAULT_ALERT_PAGE_SIZE = 50;
+
+export const readStoredAlertPageSize = () => {
+	const stored = Number.parseInt(
+		localStorage.getItem(ALERT_PAGE_SIZE_STORAGE_KEY),
+		10,
+	);
+	return ALERT_PAGE_SIZE_OPTIONS.includes(stored)
+		? stored
+		: DEFAULT_ALERT_PAGE_SIZE;
+};
+
+export const alertListParams = ({
+	page = 1,
+	limit,
+	sortBy = DEFAULT_ALERT_SORT,
+	sortOrder = "asc",
+	search = "",
+	severity = "all",
+	type = "all",
+	status = "all",
+	assignment = "all",
+	viewId,
+}) => {
+	const params = { page, limit, sortBy, sortOrder };
+	if (search) params.search = search;
+	if (severity !== "all") params.severity = severity;
+	if (type !== "all") params.type = type;
+	if (status !== "all") params.status = status;
+	const view = handlingView(viewId);
+	if (view.handling) params.handling = view.handling;
+	if (assignment === "assignedToMe") {
+		params.assignedToMe = "true";
+	} else if (assignment !== "all") {
+		params.assignment = assignment;
+	}
+	return params;
+};
+
+export const landingAlertListParams = (search = "") => {
+	const url = new URLSearchParams(search);
+	return alertListParams({
+		limit: readStoredAlertPageSize(),
+		severity: url.get("severity") || "all",
+		type: url.get("type") || "all",
+		status: url.get("status") || "all",
+		assignment: url.get("assignment") || "all",
+		viewId: handlingView(url.get("view")).id,
+	});
+};
+
 const ACK_ACTIONS = new Set([
 	"acknowledged",
 	"investigating",

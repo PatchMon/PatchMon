@@ -44,12 +44,21 @@ import { useConfirm } from "../contexts/ConfirmContext";
 import { useToast } from "../contexts/ToastContext";
 import { useAlertMutations } from "../hooks/useAlertMutations";
 import { searchWithoutTab, useTabParam } from "../hooks/useTabParam";
-import { alertAssigneesQuery, alertStatsQuery } from "../queries/pageQueries";
 import {
+	alertAssigneesQuery,
+	alertStatsQuery,
+	alertsPageQuery,
+} from "../queries/pageQueries";
+import {
+	ALERT_PAGE_SIZE_OPTIONS,
+	ALERT_PAGE_SIZE_STORAGE_KEY,
 	alertAge,
+	alertListParams,
+	DEFAULT_ALERT_SORT,
 	HANDLING_GROUPS,
 	HANDLING_VIEWS,
 	handlingView,
+	readStoredAlertPageSize,
 	userLabel,
 } from "../utils/alertHandling";
 import { ASSIGNMENT_ACTIONS, formatAlertType } from "../utils/alertLabels";
@@ -99,7 +108,7 @@ const ALERT_TH =
 const ALERT_TD = "px-3 sm:px-4 py-2";
 
 const ALERT_COLUMNS = 8;
-const DEFAULT_SORT = "handling";
+const DEFAULT_SORT = DEFAULT_ALERT_SORT;
 
 const withoutDrawerParams = (search) => {
 	const params = new URLSearchParams(searchWithoutTab(search));
@@ -118,18 +127,6 @@ const groupRuns = (alerts, grouped) => {
 		else runs.push({ key: `${state}-${runs.length}`, state, alerts: [alert] });
 	}
 	return runs;
-};
-
-const PAGE_SIZE_OPTIONS = [25, 50, 100, 200];
-const DEFAULT_PAGE_SIZE = 50;
-const PAGE_SIZE_STORAGE_KEY = "alerts-page-size";
-
-const readStoredPageSize = () => {
-	const stored = Number.parseInt(
-		localStorage.getItem(PAGE_SIZE_STORAGE_KEY),
-		10,
-	);
-	return PAGE_SIZE_OPTIONS.includes(stored) ? stored : DEFAULT_PAGE_SIZE;
 };
 
 const Reporting = () => {
@@ -174,7 +171,7 @@ const Reporting = () => {
 		VALID_TABS.has(urlTab) ? urlTab : "alerts",
 	);
 	const [currentPage, setCurrentPage] = useState(1);
-	const [pageSize, setPageSize] = useState(readStoredPageSize);
+	const [pageSize, setPageSize] = useState(readStoredAlertPageSize);
 	const [debouncedSearch, setDebouncedSearch] = useState("");
 
 	const searchDebounceRef = useRef(null);
@@ -258,37 +255,33 @@ const Reporting = () => {
 	];
 
 	// Server-side filtering, sorting and pagination for the alerts table.
-	const alertsQueryParams = useMemo(() => {
-		const params = {
-			page: currentPage,
-			limit: pageSize,
-			sortBy: sortField,
-			sortOrder: sortDirection,
-		};
-		if (debouncedSearch) params.search = debouncedSearch;
-		if (severityFilter !== "all") params.severity = severityFilter;
-		if (typeFilter !== "all") params.type = typeFilter;
-		if (statusFilter !== "all") params.status = statusFilter;
-		const view = handlingView(viewId);
-		if (view.handling) params.handling = view.handling;
-		if (assignmentFilter === "assignedToMe") {
-			params.assignedToMe = "true";
-		} else if (assignmentFilter !== "all") {
-			params.assignment = assignmentFilter;
-		}
-		return params;
-	}, [
-		currentPage,
-		pageSize,
-		sortField,
-		sortDirection,
-		debouncedSearch,
-		severityFilter,
-		typeFilter,
-		statusFilter,
-		assignmentFilter,
-		viewId,
-	]);
+	const alertsQueryParams = useMemo(
+		() =>
+			alertListParams({
+				page: currentPage,
+				limit: pageSize,
+				sortBy: sortField,
+				sortOrder: sortDirection,
+				search: debouncedSearch,
+				severity: severityFilter,
+				type: typeFilter,
+				status: statusFilter,
+				assignment: assignmentFilter,
+				viewId,
+			}),
+		[
+			currentPage,
+			pageSize,
+			sortField,
+			sortDirection,
+			debouncedSearch,
+			severityFilter,
+			typeFilter,
+			statusFilter,
+			assignmentFilter,
+			viewId,
+		],
+	);
 
 	const {
 		data: alertsResponse,
@@ -296,11 +289,7 @@ const Reporting = () => {
 		isFetching: isFetchingAlerts,
 		error: alertsError,
 	} = useQuery({
-		queryKey: ["alerts", "page", alertsQueryParams],
-		queryFn: async () => {
-			const response = await alertsAPI.getAlerts(alertsQueryParams);
-			return response.data;
-		},
+		...alertsPageQuery(alertsQueryParams),
 		enabled: activeTab === "alerts",
 		placeholderData: keepPreviousData,
 		refetchInterval: 30000,
@@ -473,7 +462,7 @@ const Reporting = () => {
 
 	const handlePageSizeChange = (newPageSize) => {
 		setPageSize(newPageSize);
-		localStorage.setItem(PAGE_SIZE_STORAGE_KEY, String(newPageSize));
+		localStorage.setItem(ALERT_PAGE_SIZE_STORAGE_KEY, String(newPageSize));
 	};
 
 	const handleRefresh = () => {
@@ -1254,7 +1243,7 @@ const Reporting = () => {
 											}
 											className="text-sm border border-secondary-300 dark:border-secondary-600 rounded px-2 py-1 bg-white dark:bg-secondary-700 text-secondary-900 dark:text-white"
 										>
-											{PAGE_SIZE_OPTIONS.map((size) => (
+											{ALERT_PAGE_SIZE_OPTIONS.map((size) => (
 												<option key={size} value={size}>
 													{size}
 												</option>
