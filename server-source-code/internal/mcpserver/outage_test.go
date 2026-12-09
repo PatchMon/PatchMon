@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtest"
 )
@@ -32,5 +33,8 @@ func TestTokenStoreFailureIsUnavailable(t *testing.T) {
 	}
 	if rec := serve(pgx.ErrNoRows); rec.Code != http.StatusUnauthorized {
 		t.Fatalf("unknown token: status = %d, want 401", rec.Code)
+	}
+	if rec := serve(&pgconn.PgError{Code: "22021"}); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("token the database rejects: status = %d, want 401", rec.Code)
 	}
 }
