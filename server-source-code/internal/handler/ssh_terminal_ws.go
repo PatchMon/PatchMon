@@ -208,7 +208,7 @@ func (h *SshTerminalWSHandler) handleConnection(conn *websocket.Conn, host *mode
 		mu.Lock()
 		defer mu.Unlock()
 		if proxySessionID != "" {
-			_ = h.registry.SendJSON(host.ApiID, map[string]interface{}{
+			_ = h.registry.SendJSONScoped(host.ApiID, tenantKey, map[string]interface{}{
 				"type":       "ssh_proxy_disconnect",
 				"session_id": proxySessionID,
 			})
@@ -226,6 +226,19 @@ func (h *SshTerminalWSHandler) handleConnection(conn *websocket.Conn, host *mode
 		sshStdin = nil
 	}
 	defer cleanup()
+
+	endProxyIfAgentGone := func(pid string, err error) {
+		if !errors.Is(err, agentregistry.ErrNotConnected) {
+			return
+		}
+		mu.Lock()
+		if proxySessionID == pid {
+			proxySessionID = ""
+		}
+		mu.Unlock()
+		h.proxySess.Delete(pid)
+		send(map[string]string{"type": "closed"})
+	}
 
 	conn.SetReadLimit(512 * 1024)
 
@@ -342,7 +355,7 @@ func (h *SshTerminalWSHandler) handleConnection(conn *websocket.Conn, host *mode
 						req["passphrase"] = msg.Passphrase
 					}
 				}
-				if err := h.registry.SendJSON(host.ApiID, req); err != nil {
+				if err := h.registry.SendJSONScoped(host.ApiID, tenantKey, req); err != nil {
 					h.proxySess.Delete(proxySessionID)
 					proxySessionID = ""
 					send(map[string]string{"type": "error", "message": "Failed to send proxy request to agent"})
@@ -510,11 +523,11 @@ func (h *SshTerminalWSHandler) handleConnection(conn *websocket.Conn, host *mode
 			sid := sshStdin
 			mu.Unlock()
 			if pid != "" {
-				_ = h.registry.SendJSON(host.ApiID, map[string]interface{}{
+				endProxyIfAgentGone(pid, h.registry.SendJSONScoped(host.ApiID, tenantKey, map[string]interface{}{
 					"type":       "ssh_proxy_input",
 					"session_id": pid,
 					"data":       msg.Data,
-				})
+				}))
 			} else if sid != nil {
 				_, _ = sid.Write([]byte(msg.Data))
 			}
@@ -525,12 +538,12 @@ func (h *SshTerminalWSHandler) handleConnection(conn *websocket.Conn, host *mode
 			sess := sshSession
 			mu.Unlock()
 			if pid != "" {
-				_ = h.registry.SendJSON(host.ApiID, map[string]interface{}{
+				endProxyIfAgentGone(pid, h.registry.SendJSONScoped(host.ApiID, tenantKey, map[string]interface{}{
 					"type":       "ssh_proxy_resize",
 					"session_id": pid,
 					"cols":       termDim(msg.Cols, 80),
 					"rows":       termDim(msg.Rows, 24),
-				})
+				}))
 			} else if sess != nil {
 				_ = sess.WindowChange(termDim(msg.Rows, 24), termDim(msg.Cols, 80))
 			}
