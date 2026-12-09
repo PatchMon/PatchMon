@@ -119,12 +119,12 @@ func (s *storage) metadataClient(ctx context.Context, id string) (Client, error)
 	if errors.Is(err, pgx.ErrNoRows) {
 		r, err := s.q(ctx).Client(ctx, id)
 		if err != nil {
-			return Client{}, fosite.ErrNotFound
+			return Client{}, lookupError(err)
 		}
 		return Client{ID: r.ID, Name: r.Name, RedirectURIs: r.RedirectURIs}, nil
 	}
 	if err != nil {
-		return Client{}, err
+		return Client{}, lookupError(err)
 	}
 	if !enabled {
 		return Client{}, fosite.ErrNotFound
