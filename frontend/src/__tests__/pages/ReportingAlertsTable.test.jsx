@@ -45,6 +45,8 @@ vi.mock("../../utils/api", async (importOriginal) => {
 			getAvailableActions: ok({
 				data: [
 					{ name: "acknowledged", display_name: "Acknowledge" },
+					{ name: "assigned", display_name: "Assigned" },
+					{ name: "unassigned", display_name: "Unassigned" },
 					{ name: "done", display_name: "Done", is_state_action: true },
 				],
 			}),
@@ -117,6 +119,12 @@ describe("Alerts table layout", () => {
 		});
 		await user.click(trigger);
 		expect(await screen.findByText("Acknowledge")).toBeInTheDocument();
+		const menu = document.querySelector('[data-menu-id="a1"]');
+		expect(
+			within(menu)
+				.getAllByRole("button")
+				.map((b) => b.textContent.trim()),
+		).toEqual(["Assign to me", "Acknowledge", "Done"]);
 		for (const label of ["Workflow", "Resolve"]) {
 			expect(screen.getByText(label).className).not.toMatch(
 				/uppercase|tracking-wider/,
@@ -125,6 +133,24 @@ describe("Alerts table layout", () => {
 		await user.keyboard("{Escape}");
 		await waitFor(() => expect(screen.queryByText("Acknowledge")).toBeNull());
 		expect(trigger).toHaveFocus();
+	});
+});
+
+describe("Alert bulk bar", () => {
+	it("offers only actions that change the alert", async () => {
+		const user = userEvent.setup();
+		renderPage();
+		const table = await screen.findByRole("table");
+		await user.click(
+			within(table).getByRole("button", {
+				name: "Select alert Host web-01 is down",
+			}),
+		);
+		expect(
+			await screen.findByRole("button", { name: "Acknowledge" }),
+		).toBeInTheDocument();
+		expect(screen.queryByRole("button", { name: "Assigned" })).toBeNull();
+		expect(screen.queryByRole("button", { name: "Unassigned" })).toBeNull();
 	});
 });
 

@@ -59,6 +59,8 @@ const EVENT_TYPE_LABELS = Object.fromEntries(
 	EVENT_TYPE_OPTIONS.map(({ value, label }) => [value, label]),
 );
 
+export const ASSIGNMENT_ACTIONS = new Set(["assigned", "unassigned"]);
+
 export const formatAlertType = (type) => {
 	if (!type) return "";
 	return EVENT_TYPE_LABELS[type] ?? humaniseIdentifier(type);

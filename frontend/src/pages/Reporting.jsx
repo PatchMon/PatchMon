@@ -52,7 +52,7 @@ import {
 	handlingView,
 	userLabel,
 } from "../utils/alertHandling";
-import { formatAlertType } from "../utils/alertLabels";
+import { ASSIGNMENT_ACTIONS, formatAlertType } from "../utils/alertLabels";
 
 import { alertsAPI, formatDate } from "../utils/api";
 import { anchorVertically } from "../utils/popoverPosition";
@@ -345,6 +345,10 @@ const Reporting = () => {
 			),
 		[availableActions],
 	);
+	const stepActions = useMemo(
+		() => workflowActions.filter((a) => !ASSIGNMENT_ACTIONS.has(a.name)),
+		[workflowActions],
+	);
 	const resolutionActions = useMemo(
 		() => (availableActions || []).filter((a) => a.is_state_action),
 		[availableActions],
@@ -517,8 +521,8 @@ const Reporting = () => {
 		if (!anchor) return;
 		const rect = anchor.getBoundingClientRect();
 		const desiredHeight =
-			(workflowActions.length + resolutionActions.length + 1) * ACTION_HEIGHT +
-			(workflowActions.length > 0 ? SECTION_HEADING_HEIGHT : 0) +
+			(stepActions.length + resolutionActions.length + 1) * ACTION_HEIGHT +
+			(stepActions.length > 0 ? SECTION_HEADING_HEIGHT : 0) +
 			(resolutionActions.length > 0 ? SECTION_HEADING_HEIGHT : 0) +
 			MENU_PADDING;
 		const { top, maxHeight } = anchorVertically(rect, desiredHeight);
@@ -527,7 +531,7 @@ const Reporting = () => {
 			right: Math.max(0, window.innerWidth - rect.right),
 			maxHeight,
 		});
-	}, [workflowActions.length, resolutionActions.length]);
+	}, [stepActions.length, resolutionActions.length]);
 
 	// Update menu position when menu opens
 	useEffect(() => {
@@ -902,7 +906,7 @@ const Reporting = () => {
 									{selectedAlerts.size} alert(s) selected
 								</div>
 								<div className="flex items-center gap-2 flex-wrap">
-									{workflowActions.map((action) => (
+									{stepActions.map((action) => (
 										<button
 											key={action.name}
 											type="button"
@@ -1316,12 +1320,12 @@ const Reporting = () => {
 											Assign to me
 										</button>
 									)}
-									{workflowActions.length > 0 && (
+									{stepActions.length > 0 && (
 										<>
 											<div className="px-4 py-1 text-xs font-semibold text-secondary-400 dark:text-secondary-300">
 												Workflow
 											</div>
-											{workflowActions.map((action) => (
+											{stepActions.map((action) => (
 												<button
 													key={action.name}
 													type="button"
@@ -1337,10 +1341,9 @@ const Reporting = () => {
 											))}
 										</>
 									)}
-									{workflowActions.length > 0 &&
-										resolutionActions.length > 0 && (
-											<div className="border-t border-secondary-200 dark:border-secondary-600 my-1" />
-										)}
+									{stepActions.length > 0 && resolutionActions.length > 0 && (
+										<div className="border-t border-secondary-200 dark:border-secondary-600 my-1" />
+									)}
 									{resolutionActions.length > 0 && (
 										<>
 											<div className="px-4 py-1 text-xs font-semibold text-secondary-400 dark:text-secondary-300">
