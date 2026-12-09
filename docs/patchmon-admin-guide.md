@@ -2306,7 +2306,7 @@ When you cannot approve, the Approve button is not shown and the panel says why:
 - **Your role cannot approve patch runs** (no `can_manage_patching`).
 - **The maintenance window for the run has closed.**
 
-The same answer is on every run waiting for approval in the API, as `approval: { can_approve, reason, second_person_required }` with `reason` one of `approver_is_requester`, `no_permission` or `window_closed`. Approving still checks four-eyes on the server; this only tells you beforehand.
+The same answer is on every run waiting for approval in the API, as `approval: { can_approve, reason, second_person_required }` with `reason` one of `approver_is_requester`, `no_permission`, `window_closed` or `unknown` (the host's policy could not be read just now, so PatchMon cannot say whether you may approve; try again). Approving still checks four-eyes on the server; this only tells you beforehand.
 
 **Decline** refuses a run without deleting it. Give a reason (required, up to 500 characters; line breaks become spaces and control or invisible formatting characters are removed); the run moves to `declined`, nothing is installed, and the Run Detail page shows who declined it and why. The person who asked for the run can decline it too, which withdraws it. Every decline is recorded in the audit log (`patch_run_declined`, with the reason) and sends the `patch_run_cancelled` notification event with "Patch Run Declined" in its title and `declined: true` and the reason in its metadata, so anyone routed to cancellations hears about it. The API is `POST /api/v1/patching/runs/{id}/decline` with `{"reason": "..."}`; a run that is no longer waiting for approval answers 409 `not_awaiting_approval`.
 
