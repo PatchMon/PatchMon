@@ -4246,7 +4246,7 @@ If this fails:
 
 - **DNS**: `nslookup patchmon.example.com` or `dig patchmon.example.com`. Fix `/etc/resolv.conf` or update your internal DNS.
 - **Routing / firewall**: `traceroute patchmon.example.com` and check outbound TCP/443 is allowed. Corporate firewalls frequently block egress to new hostnames.
-- **Proxy**: if the host is behind an outbound HTTP proxy, set `HTTPS_PROXY` and `HTTP_PROXY` in the environment before pasting the install command.
+- **Proxy**: if the host is behind an outbound HTTP proxy, set `HTTPS_PROXY` and `HTTP_PROXY` in the environment before pasting the install command. That covers the installer only: the systemd unit it writes does not pass the shell's environment on to the agent, so also give the service the same variables with a drop-in, as shown under [Cannot reach server: firewall](#cannot-reach-server--firewall).
 
 #### 2. Certificate validation fails
 
@@ -8034,6 +8034,8 @@ nc -vz patchmon.example.com 443
   ```
 
   then `sudo systemctl daemon-reload && sudo systemctl restart patchmon-agent`.
+
+  The agent reads the standard `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` variables for its API requests, its WebSocket connection, the version check and the agent update download. The unit file the installer writes has no `Environment=` or `EnvironmentFile=` line, so the agent service sees only what a drop-in like the one above gives it.
 
 **Full details:** [Managing the PatchMon Agent: "Connectivity Test Failed"](#connectivity-test-failed).
 
