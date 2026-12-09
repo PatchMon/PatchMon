@@ -1318,7 +1318,7 @@ const Reporting = () => {
 									)}
 									{workflowActions.length > 0 && (
 										<>
-											<div className="px-4 py-1 text-xs font-semibold text-secondary-400 dark:text-secondary-300 uppercase tracking-wider">
+											<div className="px-4 py-1 text-xs font-semibold text-secondary-400 dark:text-secondary-300">
 												Workflow
 											</div>
 											{workflowActions.map((action) => (
@@ -1343,7 +1343,7 @@ const Reporting = () => {
 										)}
 									{resolutionActions.length > 0 && (
 										<>
-											<div className="px-4 py-1 text-xs font-semibold text-secondary-400 dark:text-secondary-300 uppercase tracking-wider">
+											<div className="px-4 py-1 text-xs font-semibold text-secondary-400 dark:text-secondary-300">
 												Resolve
 											</div>
 											{resolutionActions.map((action) => (

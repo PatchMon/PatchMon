@@ -12,7 +12,8 @@ const SEVERITY_STYLES = {
 		"bg-yellow-100 text-yellow-800 dark:bg-yellow-900 dark:text-yellow-200",
 	error:
 		"bg-orange-100 text-orange-800 dark:bg-orange-900 dark:text-orange-200",
-	critical: "bg-red-100 text-red-800 dark:bg-red-900 dark:text-red-200",
+	critical:
+		"bg-danger-100 text-danger-800 dark:bg-danger-900 dark:text-danger-200",
 };
 
 export const SeverityBadge = ({ severity }) => {
@@ -55,7 +56,8 @@ const TYPE_STYLES = {
 		"bg-purple-100 text-purple-800 dark:bg-purple-900 dark:text-purple-200",
 	agent_update:
 		"bg-indigo-100 text-indigo-800 dark:bg-indigo-900 dark:text-indigo-200",
-	host_down: "bg-red-100 text-red-800 dark:bg-red-900 dark:text-red-200",
+	host_down:
+		"bg-danger-100 text-danger-800 dark:bg-danger-900 dark:text-danger-200",
 	host_reenrolled:
 		"bg-amber-100 text-amber-800 dark:bg-amber-900 dark:text-amber-200",
 };

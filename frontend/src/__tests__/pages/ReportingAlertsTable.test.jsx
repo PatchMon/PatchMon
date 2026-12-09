@@ -56,6 +56,10 @@ vi.mock("../../utils/api", async (importOriginal) => {
 	};
 });
 
+import {
+	SeverityBadge,
+	TypeBadge,
+} from "../../components/alerting/alertBadges";
 import Reporting from "../../pages/Reporting";
 
 const renderPage = () =>
@@ -113,8 +117,31 @@ describe("Alerts table layout", () => {
 		});
 		await user.click(trigger);
 		expect(await screen.findByText("Acknowledge")).toBeInTheDocument();
+		for (const label of ["Workflow", "Resolve"]) {
+			expect(screen.getByText(label).className).not.toMatch(
+				/uppercase|tracking-wider/,
+			);
+		}
 		await user.keyboard("{Escape}");
 		await waitFor(() => expect(screen.queryByText("Acknowledge")).toBeNull());
 		expect(trigger).toHaveFocus();
+	});
+});
+
+describe("Alert badges", () => {
+	it("colour critical severity and host down from the danger tokens", () => {
+		render(
+			<>
+				<SeverityBadge severity="critical" />
+				<TypeBadge type="host_down" />
+			</>,
+		);
+		for (const badge of [
+			screen.getByText("critical"),
+			screen.getByText("Host agent down"),
+		]) {
+			expect(badge.className).toContain("bg-danger-100");
+			expect(badge.className).not.toMatch(/\bred-/);
+		}
 	});
 });
