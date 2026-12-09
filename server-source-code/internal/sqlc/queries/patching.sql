@@ -536,6 +536,9 @@ WHERE host_id = $1 AND status IN ('queued', 'pending_validation', 'running')
 ORDER BY created_at DESC
 LIMIT 1;
 
+-- name: LockPatchRunForRetry :one
+SELECT retried_as_run_id FROM patch_runs WHERE id = $1 FOR UPDATE;
+
 -- name: ClaimPatchRunRetry :execrows
 UPDATE patch_runs SET retried_as_run_id = sqlc.arg('retried_as_run_id'), updated_at = NOW()
 WHERE id = sqlc.arg('id') AND retried_as_run_id IS NULL;

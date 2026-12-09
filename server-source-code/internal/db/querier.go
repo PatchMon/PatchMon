@@ -870,6 +870,7 @@ type Querier interface {
 	LockMCPConsentUser(ctx context.Context, id string) (string, error)
 	LockMCPOAuthAuditKey(ctx context.Context, key string) error
 	LockPatchBatch(ctx context.Context, id string) (int32, error)
+	LockPatchRunForRetry(ctx context.Context, id string) (*string, error)
 	LockPatchRunStatus(ctx context.Context, arg LockPatchRunStatusParams) (LockPatchRunStatusRow, error)
 	LockPendingConfig(ctx context.Context, hostID string) (LockPendingConfigRow, error)
 	// Held FOR UPDATE while the run is inserted; patch_runs_one_per_policy_fire is what finally rules out a second run.

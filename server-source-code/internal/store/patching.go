@@ -863,6 +863,16 @@ func (s *PatchRunsStore) CreateRun(ctx context.Context, id, hostID, jobID, patch
 			return params.ID, err
 		}
 	}
+	if opts.RetryOf != nil {
+		// Taken before the insert so a second retry waits here, not on the one-active-run index.
+		retriedAs, err := q.LockPatchRunForRetry(ctx, *opts.RetryOf)
+		if errors.Is(err, pgx.ErrNoRows) || (err == nil && retriedAs != nil) {
+			return params.ID, ErrRunAlreadyRetried
+		}
+		if err != nil {
+			return params.ID, err
+		}
+	}
 	if err := q.CreatePatchRun(ctx, params); err != nil {
 		return params.ID, mapActiveRunConflict(err)
 	}

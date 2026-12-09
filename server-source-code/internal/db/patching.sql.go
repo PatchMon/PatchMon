@@ -2469,6 +2469,17 @@ func (q *Queries) LockPatchBatch(ctx context.Context, id string) (int32, error) 
 	return max_concurrent, err
 }
 
+const lockPatchRunForRetry = `-- name: LockPatchRunForRetry :one
+SELECT retried_as_run_id FROM patch_runs WHERE id = $1 FOR UPDATE
+`
+
+func (q *Queries) LockPatchRunForRetry(ctx context.Context, id string) (*string, error) {
+	row := q.db.QueryRow(ctx, lockPatchRunForRetry, id)
+	var retried_as_run_id *string
+	err := row.Scan(&retried_as_run_id)
+	return retried_as_run_id, err
+}
+
 const markPatchRunCancelledByUser = `-- name: MarkPatchRunCancelledByUser :execrows
 UPDATE patch_runs SET status = 'cancelled', error_message = $2, completed_at = NOW(), updated_at = NOW()
 WHERE id = $1

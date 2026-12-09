@@ -417,8 +417,13 @@ func TestPreflight(t *testing.T) {
 }
 
 func TestRetryRunRace(t *testing.T) {
+	t.Run("second approver needed", func(t *testing.T) { retryRunRace(t, true) })
+	t.Run("no second approver", func(t *testing.T) { retryRunRace(t, false) })
+}
+
+func retryRunRace(t *testing.T, mustDiffer bool) {
 	alice, bob := uuid.NewString(), uuid.NewString()
-	d := fourEyesDB(t, true, alice, bob)
+	d := fourEyesDB(t, mustDiffer, alice, bob)
 	f := newFourEyesFixture(t, d)
 	host := insertBulkTestHost(t, d, "apt")
 	src := clarityRun(t, d, host, "patch_all", "failed", &alice, false, nil)
