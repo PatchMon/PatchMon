@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/PatchMon/PatchMon/server-source-code/internal/authfail"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 	"github.com/go-chi/chi/v5"
@@ -81,6 +82,9 @@ func guardTarget(guard TargetGuard) func(http.Handler) http.Handler {
 				next.ServeHTTP(w, r)
 			case http.StatusNotFound:
 				fail(w, http.StatusNotFound, "User not found")
+			case http.StatusServiceUnavailable:
+				w.Header().Set("Retry-After", authfail.RetryAfterSeconds)
+				fail(w, http.StatusServiceUnavailable, authfail.Message)
 			default:
 				fail(w, http.StatusForbidden, "Cannot manage connections of a user whose role is above yours")
 			}
