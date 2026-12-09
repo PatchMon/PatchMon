@@ -268,7 +268,9 @@ func TestActiveScansForgetAQueuedScanWhoseTaskEnded(t *testing.T) {
 		if err := f.h.complianceStore.RecordQueuedScan(ctx, hostID, "all"); err != nil {
 			t.Fatal(err)
 		}
-		f.h.queuedScanLive(ctx, hostID, read)
+		if live, err := f.h.queuedScanLive(ctx, hostID, read); live || err != nil {
+			t.Fatalf("a record without a task read as live=%v err=%v", live, err)
+		}
 		if !f.recorded(hostID) {
 			t.Error("a scan queued after the check read its record was forgotten")
 		}
