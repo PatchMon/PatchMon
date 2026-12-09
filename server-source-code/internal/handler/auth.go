@@ -2178,6 +2178,10 @@ func (h *AuthHandler) Signup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s, err := h.settings.GetFirst(r.Context())
+	if authfail.Outage(err) {
+		authfail.WriteUnavailable(w, "auth signup: settings", err)
+		return
+	}
 	if err != nil || s == nil || !s.SignupEnabled {
 		Error(w, http.StatusForbidden, "User signup is currently disabled")
 		return
