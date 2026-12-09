@@ -281,7 +281,7 @@ func (h *SshTerminalWSHandler) handleConnection(conn *websocket.Conn, host *mode
 			}
 
 			if connectionMode == "proxy" {
-				if !h.registry.Get(host.ApiID).Connected {
+				if info := h.registry.Get(host.ApiID); !info.Connected || info.Scope != tenantKey {
 					send(map[string]string{"type": "error", "message": "Agent not connected. Please ensure the agent is running and connected."})
 					continue
 				}

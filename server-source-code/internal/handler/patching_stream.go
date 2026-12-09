@@ -184,7 +184,7 @@ func (h *PatchingHandler) StopRun(w http.ResponseWriter, r *http.Request) {
 	}
 
 	cancelledVia := "db_only"
-	if h.registry.IsConnected(host.ApiID) {
+	if agentConnectedHere(r.Context(), h.registry, host.ApiID) {
 		msg, mErr := json.Marshal(map[string]any{
 			"type":         "patch_run_stop",
 			"patch_run_id": patchRunID,

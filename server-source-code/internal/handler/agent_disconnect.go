@@ -40,8 +40,8 @@ func NewAgentDisconnectHandler(
 	emit *notifications.Emitter,
 	log *slog.Logger,
 ) OnAgentDisconnect {
-	reconnected := func(apiID string) bool {
-		return registry != nil && registry.IsConnected(apiID)
+	reconnected := func(ctx context.Context, apiID string) bool {
+		return agentConnectedHere(ctx, registry, apiID)
 	}
 	return func(ctx context.Context, apiID string) {
 		disconnectedAt := time.Now()
@@ -57,7 +57,7 @@ func NewAgentDisconnectHandler(
 		dbCtx, cancel := context.WithTimeout(hostctx.WithDB(context.Background(), resolvedDB), agentDisconnectDBTimeout)
 		defer cancel()
 
-		if reconnected(apiID) {
+		if reconnected(ctx, apiID) {
 			log.Debug("agent disconnect: agent already reconnected, skipping host_down alert", "api_id", apiID)
 		} else {
 			alerts.OnDisconnect(dbCtx, resolvedDB, apiID, tenantHost, disconnectedAt, emit, log)
@@ -78,7 +78,7 @@ func NewAgentDisconnectHandler(
 		// round-trip's worth of time for a reconnect to land, and marking a run
 		// agent_disconnected while the agent is actively patching discards the
 		// real outcome.
-		if reconnected(apiID) {
+		if reconnected(ctx, apiID) {
 			log.Debug("agent disconnect: agent already reconnected, leaving patch runs running", "api_id", apiID, "host_id", host.ID)
 			return
 		}

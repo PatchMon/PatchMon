@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/PatchMon/PatchMon/server-source-code/internal/agentregistry"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
@@ -217,10 +218,14 @@ func newAgentHost(t *testing.T, d *database.DB) string {
 
 type fakeRebootAgents struct {
 	connected bool
+	scope     string
 	sent      []string
 }
 
 func (f *fakeRebootAgents) IsConnected(string) bool { return f.connected }
+func (f *fakeRebootAgents) Get(string) agentregistry.ConnectionInfo {
+	return agentregistry.ConnectionInfo{Connected: f.connected, Scope: f.scope}
+}
 func (f *fakeRebootAgents) SendMessage(_ string, _ int, data []byte) error {
 	f.sent = append(f.sent, string(data))
 	return nil

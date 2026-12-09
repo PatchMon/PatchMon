@@ -13,6 +13,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/PatchMon/PatchMon/server-source-code/internal/agentregistry"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
@@ -39,6 +40,7 @@ const (
 
 type rebootAgentSender interface {
 	IsConnected(apiID string) bool
+	Get(apiID string) agentregistry.ConnectionInfo
 	SendMessage(apiID string, messageType int, data []byte) error
 }
 
@@ -621,7 +623,7 @@ func (h *HostRebootsHandler) requestAgentCancel(w http.ResponseWriter, r *http.R
 		JSON(w, http.StatusNotFound, map[string]string{"error": "Host not found"})
 		return
 	}
-	if h.agents == nil || !h.agents.IsConnected(host.ApiID) {
+	if h.agents == nil || !h.agents.IsConnected(host.ApiID) || h.agents.Get(host.ApiID).Scope != hostctx.TenantHostKey(r.Context()) {
 		JSON(w, http.StatusConflict, map[string]string{"error": "The agent is not connected, so the reboot cannot be cancelled"})
 		return
 	}

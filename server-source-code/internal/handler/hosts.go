@@ -1088,7 +1088,7 @@ func (h *HostsHandler) GetIntegrations(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusNotFound, "Host not found")
 		return
 	}
-	connected := h.registry != nil && h.registry.IsConnected(host.ApiID)
+	connected := h.agentHere(r.Context(), host)
 
 	// Merge pending config with host for effective display values
 	dockerEnabled := host.DockerEnabled
@@ -1681,7 +1681,7 @@ func (h *HostsHandler) DeliverOnReconnect(ctx context.Context, apiID string) {
 // DeliverOnCheckin sends, in the background, a config waiting for the next check-in to an agent that stayed
 // connected. A host whose last send timed out, or a context with no free apply slot, waits for a later check-in.
 func (h *HostsHandler) DeliverOnCheckin(ctx context.Context, hostID, apiID string) {
-	if h.pendingConfig == nil || h.registry == nil || !h.registry.IsConnected(apiID) {
+	if h.pendingConfig == nil || !agentConnectedHere(ctx, h.registry, apiID) {
 		return
 	}
 	if h.noneAwaitingCheckIn(ctx) {

@@ -1889,7 +1889,7 @@ func (h *ComplianceHandler) RemediateRule(w http.ResponseWriter, r *http.Request
 		Error(w, http.StatusBadRequest, msg)
 		return
 	}
-	if !h.registry.IsConnected(host.ApiID) {
+	if !agentConnectedHere(r.Context(), h.registry, host.ApiID) {
 		Error(w, http.StatusServiceUnavailable, "Agent is not connected")
 		return
 	}
