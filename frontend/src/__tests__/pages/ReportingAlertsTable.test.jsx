@@ -136,6 +136,44 @@ describe("Alerts table layout", () => {
 	});
 });
 
+describe("Alert rows from the keyboard", () => {
+	it.each([
+		["Enter", "{Enter}"],
+		["Space", " "],
+	])("open the alert with %s on its title", async (_name, key) => {
+		const user = userEvent.setup();
+		renderPage();
+		const table = await screen.findByRole("table");
+		const title = within(table).getByRole("button", {
+			name: "Host web-01 is down",
+		});
+		expect(title.className).toContain("focus-visible:ring-2");
+		title.focus();
+		await user.keyboard(key);
+		const dialog = await screen.findByRole("dialog");
+		await user.click(within(dialog).getByRole("button", { name: "Close" }));
+		await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+		expect(title).toHaveFocus();
+	});
+
+	it("keeps the row checkbox and menu from opening the alert", async () => {
+		const user = userEvent.setup();
+		renderPage();
+		const table = await screen.findByRole("table");
+		await user.click(
+			within(table).getByRole("button", {
+				name: "Select alert Host web-01 is down",
+			}),
+		);
+		await user.click(
+			within(table).getByRole("button", {
+				name: "Actions for alert Host web-01 is down",
+			}),
+		);
+		expect(screen.queryByRole("dialog")).toBeNull();
+	});
+});
+
 describe("Alert bulk bar", () => {
 	it("offers only actions that change the alert", async () => {
 		const user = userEvent.setup();

@@ -1179,9 +1179,17 @@ const Reporting = () => {
 															className={`${ALERT_TD} cursor-pointer min-w-[14rem] max-w-0`}
 															onClick={() => handleRowClick(alert)}
 														>
-															<div className="text-sm font-medium text-secondary-900 dark:text-white truncate">
+															<button
+																type="button"
+																onClick={(e) => {
+																	e.stopPropagation();
+																	handleRowClick(alert);
+																}}
+																aria-haspopup="dialog"
+																className="block max-w-full text-left text-sm font-medium text-secondary-900 dark:text-white truncate rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary-500"
+															>
 																{alert.title}
-															</div>
+															</button>
 															{alert.message && (
 																<div
 																	className="text-xs text-secondary-500 dark:text-secondary-300 truncate"
