@@ -72,7 +72,7 @@ func runSource(src migrationSource, databaseURL string, log *slog.Logger) error 
 
 	upErr := m.Up()
 	if upErr != nil && upErr != migrate.ErrNoChange {
-		if brief := withoutStatement(upErr); brief != upErr {
+		if brief, ok := WithoutStatement(upErr); ok {
 			log.Debug("migration failed", "source", src.label, "error", upErr.Error())
 			upErr = brief
 		}
@@ -112,35 +112,38 @@ type statementError struct {
 func (e *statementError) Error() string { return e.msg }
 func (e *statementError) Unwrap() error { return e.cause }
 
-// withoutStatement drops the failing SQL text from the message; errors.As still reaches the original.
-func withoutStatement(err error) error {
+// WithoutStatement drops the failing SQL text from the message; errors.As still reaches the original.
+// It reports false, and returns err itself, when err carries no statement.
+func WithoutStatement(err error) (error, bool) {
 	var dbErr database.Error
 	if !errors.As(err, &dbErr) {
 		var p *database.Error
 		if !errors.As(err, &p) || p == nil {
-			return err
+			return err, false
 		}
 		dbErr = *p
 	}
 	if len(dbErr.Query) == 0 {
-		return err
+		return err, false
 	}
 
 	msg := dbErr.Err
-	if msg == "" && dbErr.OrigErr != nil {
+	switch {
+	case msg == "" && dbErr.OrigErr != nil:
 		msg = dbErr.OrigErr.Error()
-	}
-	if msg == "" {
+	case msg == "":
 		msg = "migration failed"
+	case dbErr.OrigErr != nil && !strings.HasPrefix(msg, "migration failed: "):
+		msg = msg + ": " + dbErr.OrigErr.Error()
 	}
 	if dbErr.Line > 0 {
 		msg = fmt.Sprintf("%s (line %d)", msg, dbErr.Line)
 	}
 	var state interface{ SQLState() string }
-	if dbErr.Err != "" && errors.As(dbErr.OrigErr, &state) && state.SQLState() != "" {
+	if strings.HasPrefix(dbErr.Err, "migration failed: ") && errors.As(dbErr.OrigErr, &state) && state.SQLState() != "" {
 		msg = fmt.Sprintf("%s (%s)", msg, state.SQLState())
 	}
-	return &statementError{msg: msg, cause: err}
+	return &statementError{msg: msg, cause: err}, true
 }
 
 // Open returns a migrate instance for the core migrations, for use by the CLI (up/down/force/version).
