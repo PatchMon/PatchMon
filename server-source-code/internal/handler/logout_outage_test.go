@@ -2,6 +2,8 @@ package handler
 
 import (
 	"bytes"
+	"context"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -39,6 +41,9 @@ func TestLogoutThatCannotRevokeClearsCookiesAndLogsIt(t *testing.T) {
 	}
 	if !strings.Contains(logged, "level=ERROR") || !strings.Contains(logged, "user_id=user-1") {
 		t.Errorf("the failed revocation was not logged at error level: %q", logged)
+	}
+	if _, logged := logout(fmt.Errorf("get session: %w", context.Canceled)); strings.Contains(logged, "level=ERROR") {
+		t.Errorf("a cancelled request was logged as a failure: %q", logged)
 	}
 	if _, logged := logout(pgx.ErrNoRows); strings.Contains(logged, "level=ERROR") {
 		t.Errorf("a session that no longer exists was logged as a failure: %q", logged)
