@@ -687,6 +687,9 @@ type CreateRunOpts struct {
 // ErrRunAlreadyRetried means the run was already retried by another request.
 var ErrRunAlreadyRetried = errors.New("patch run already retried")
 
+// ErrRetrySourceNotFound means the run to retry no longer exists.
+var ErrRetrySourceNotFound = errors.New("patch run to retry not found")
+
 // ErrApprovalRuleChanged means the host's approval rule changed while the run was being created or approved.
 var ErrApprovalRuleChanged = errors.New("host approval rule changed")
 
@@ -866,7 +869,10 @@ func (s *PatchRunsStore) CreateRun(ctx context.Context, id, hostID, jobID, patch
 	if opts.RetryOf != nil {
 		// Taken before the insert so a second retry waits here, not on the one-active-run index.
 		retriedAs, err := q.LockPatchRunForRetry(ctx, *opts.RetryOf)
-		if errors.Is(err, pgx.ErrNoRows) || (err == nil && retriedAs != nil) {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return params.ID, ErrRetrySourceNotFound
+		}
+		if err == nil && retriedAs != nil {
 			return params.ID, ErrRunAlreadyRetried
 		}
 		if err != nil {
@@ -1682,7 +1688,6 @@ func (s *PatchRunsStore) GetDashboard(ctx context.Context, hostIDs []string) (to
 	return total, byStatus, recent, active, nil
 }
 
-// CountByStatus counts every run by status, dry runs included, as the runs list sees them.
 func (s *PatchRunsStore) CountByStatus(ctx context.Context) (map[string]int, error) {
 	rows, err := s.db.DB(ctx).Queries.CountAllPatchRunsByStatus(ctx)
 	if err != nil {

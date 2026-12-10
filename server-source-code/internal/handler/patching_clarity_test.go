@@ -630,3 +630,27 @@ func TestRunGroupCountsMatchTheGroupFilter(t *testing.T) {
 		t.Fatalf("unknown group: %d %v", code, out)
 	}
 }
+
+func TestRetryOfARunDeletedMeanwhileIsNotFound(t *testing.T) {
+	alice := uuid.NewString()
+	d := fourEyesDB(t, false, alice)
+	f := newFourEyesFixture(t, d)
+	ctx := hostctx.WithDB(context.Background(), d)
+	hostID := insertBulkTestHost(t, d, "apt")
+	host, err := f.h.hosts.GetByID(ctx, hostID)
+	if err != nil || host == nil {
+		t.Fatalf("host: %v %v", host, err)
+	}
+	gone := uuid.NewString()
+	_, e := f.h.createRun(ctx, host, &triggerBody{HostID: hostID, PatchType: "patch_all", retryOf: &gone}, nil, 0, runOrigin{by: &alice})
+	if e == nil || e.Status != http.StatusNotFound || e.Body["code"] != nil {
+		t.Fatalf("retry of a deleted run: %+v", e)
+	}
+	var runs int
+	if err := d.RawQueryRow(ctx, `SELECT count(*) FROM patch_runs WHERE host_id = $1`, hostID).Scan(&runs); err != nil {
+		t.Fatal(err)
+	}
+	if runs != 0 {
+		t.Fatalf("%d runs left behind", runs)
+	}
+}

@@ -42,7 +42,6 @@ var knownPatchRunStatuses = map[string]bool{
 
 const runGroupFilterPrefix = "group:"
 
-// runStatusGroups is the one definition of the runs list groups: the status filter and the dashboard counts both read it.
 var runStatusGroups = map[string][]string{
 	"approval":  {"pending_approval", "validated", "pending_validation"},
 	"failed":    {"failed", "timed_out", "agent_disconnected"},
