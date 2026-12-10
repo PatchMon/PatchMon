@@ -7207,6 +7207,8 @@ docker stats --no-stream
 
 The health endpoint at `/health` is **public and unauthenticated** and reports the status of both the Postgres connection and the Redis connection. A `503 Service Unavailable` from `/health` means at least one dependency is down.
 
+Point uptime monitors and load balancer checks at `/health` on the server's root, not under `/api/v1`. `/api/v1/health` is not a health endpoint: the server answers it with the web interface and status `200` whatever state the database and Redis are in.
+
 Check the values of your `.env` without leaking secrets:
 
 ```bash
