@@ -540,7 +540,7 @@ ORDER BY created_at DESC
 LIMIT 1;
 
 -- name: LockPatchRunForRetry :one
-SELECT retried_as_run_id FROM patch_runs WHERE id = $1 FOR UPDATE;
+SELECT retried_as_run_id FROM patch_runs WHERE id = $1 FOR NO KEY UPDATE;
 
 -- name: ClaimPatchRunRetry :execrows
 UPDATE patch_runs SET retried_as_run_id = sqlc.arg('retried_as_run_id'), updated_at = NOW()

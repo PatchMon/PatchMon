@@ -2499,7 +2499,7 @@ func (q *Queries) LockPatchBatch(ctx context.Context, id string) (int32, error) 
 }
 
 const lockPatchRunForRetry = `-- name: LockPatchRunForRetry :one
-SELECT retried_as_run_id FROM patch_runs WHERE id = $1 FOR UPDATE
+SELECT retried_as_run_id FROM patch_runs WHERE id = $1 FOR NO KEY UPDATE
 `
 
 func (q *Queries) LockPatchRunForRetry(ctx context.Context, id string) (*string, error) {
