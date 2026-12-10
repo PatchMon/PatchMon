@@ -279,8 +279,6 @@ func (r *Registry) forwardScoped(pod, apiID, scope string, messageType int, data
 	return nil
 }
 
-// SendJSONScoped is SendJSON for an agent connected in scope (hostctx.TenantHostKey of the caller); it
-// returns ErrNotConnected when the agent is not connected in that scope.
 func (r *Registry) SendJSONScoped(apiID, scope string, v any) error {
 	e, pod, ok := r.scopedEntry(apiID, scope)
 	if !ok {
@@ -298,7 +296,6 @@ func (r *Registry) SendJSONScoped(apiID, scope string, v any) error {
 	return e.ws.WriteJSON(v)
 }
 
-// SendJSONScopedWithTimeout is SendJSONWithTimeout for an agent connected in scope.
 func (r *Registry) SendJSONScopedWithTimeout(apiID, scope string, v any, timeout time.Duration) error {
 	e, _, ok := r.scopedEntry(apiID, scope)
 	if !ok {
@@ -322,7 +319,6 @@ func (r *Registry) SendJSONScopedWithTimeout(apiID, scope string, v any, timeout
 	return e.ws.WriteJSON(v)
 }
 
-// SendMessageScoped is SendMessage for an agent connected in scope.
 func (r *Registry) SendMessageScoped(apiID, scope string, messageType int, data []byte) error {
 	e, pod, ok := r.scopedEntry(apiID, scope)
 	if !ok {
@@ -336,7 +332,6 @@ func (r *Registry) SendMessageScoped(apiID, scope string, messageType int, data 
 	return e.ws.WriteMessage(messageType, data)
 }
 
-// SendMessageScopedWithTimeout is SendMessageWithTimeout for an agent connected in scope.
 func (r *Registry) SendMessageScopedWithTimeout(apiID, scope string, messageType int, data []byte, timeout time.Duration) error {
 	e, pod, ok := r.scopedEntry(apiID, scope)
 	if !ok {
@@ -682,9 +677,8 @@ func (r *Registry) handlePubSubMessage(channel string, payload []byte) {
 			return
 		}
 		e.writeMu.Lock()
-		err := e.ws.WriteMessage(fwd.MessageType, data)
-		e.writeMu.Unlock()
-		if err != nil {
+		defer e.writeMu.Unlock()
+		if err := e.ws.WriteMessage(fwd.MessageType, data); err != nil {
 			slog.Error("agentregistry: forward to local send failed", "error", err)
 		}
 		return
