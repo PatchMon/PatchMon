@@ -17,6 +17,7 @@ import (
 
 	eemigrations "github.com/PatchMon/PatchMon/server-source-code/ee/migrations"
 	"github.com/golang-migrate/migrate/v4"
+	"github.com/golang-migrate/migrate/v4/database"
 	_ "github.com/golang-migrate/migrate/v4/database/postgres"
 	"github.com/golang-migrate/migrate/v4/source/iofs"
 )
@@ -71,6 +72,10 @@ func runSource(src migrationSource, databaseURL string, log *slog.Logger) error 
 
 	upErr := m.Up()
 	if upErr != nil && upErr != migrate.ErrNoChange {
+		if brief := withoutStatement(upErr); brief != upErr {
+			log.Debug("migration failed", "source", src.label, "error", upErr.Error())
+			upErr = brief
+		}
 		fmt.Fprintf(os.Stderr, "[migrate] %s failed: %v\n", src.label, upErr)
 		var dirty migrate.ErrDirty
 		if errors.As(upErr, &dirty) {
@@ -97,6 +102,45 @@ func runSource(src migrationSource, databaseURL string, log *slog.Logger) error 
 	_, _ = fmt.Fprintf(os.Stdout, "[migrate] %s applied successfully (version %d)\n", src.label, version)
 	log.Info("migrations applied successfully", "source", src.label, "version", version)
 	return nil
+}
+
+type statementError struct {
+	msg   string
+	cause error
+}
+
+func (e *statementError) Error() string { return e.msg }
+func (e *statementError) Unwrap() error { return e.cause }
+
+// withoutStatement drops the failing SQL text from the message; errors.As still reaches the original.
+func withoutStatement(err error) error {
+	var dbErr database.Error
+	if !errors.As(err, &dbErr) {
+		var p *database.Error
+		if !errors.As(err, &p) || p == nil {
+			return err
+		}
+		dbErr = *p
+	}
+	if len(dbErr.Query) == 0 {
+		return err
+	}
+
+	msg := dbErr.Err
+	if msg == "" && dbErr.OrigErr != nil {
+		msg = dbErr.OrigErr.Error()
+	}
+	if msg == "" {
+		msg = "migration failed"
+	}
+	if dbErr.Line > 0 {
+		msg = fmt.Sprintf("%s (line %d)", msg, dbErr.Line)
+	}
+	var state interface{ SQLState() string }
+	if dbErr.Err != "" && errors.As(dbErr.OrigErr, &state) && state.SQLState() != "" {
+		msg = fmt.Sprintf("%s (%s)", msg, state.SQLState())
+	}
+	return &statementError{msg: msg, cause: err}
 }
 
 // Open returns a migrate instance for the core migrations, for use by the CLI (up/down/force/version).
