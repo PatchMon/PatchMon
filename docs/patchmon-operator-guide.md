@@ -406,11 +406,11 @@ docker compose up -d
 **Verify**
 
 - `docker compose ps` shows `server`, `database` and `redis` running, and `server` becomes healthy.
-- `docker compose logs server` contains `[migrate] applied successfully` and no errors after it.
+- `docker compose logs server` contains a `[migrate]` line ending `applied successfully (version N)`, where `N` is a number, and no errors after it.
 - You can log in with your existing account, and your hosts, packages and history are present.
 - Agents reconnect and their last check-in time updates.
 
-If the server exits straight after `[migrate] applied successfully`, check the server logs (see **Troubleshooting** below) and that `REDIS_PASSWORD` and the database settings in `.env` are set.
+If the server exits straight after the `applied successfully` line, check the server logs (see **Troubleshooting** below) and that `REDIS_PASSWORD` and the database settings in `.env` are set.
 
 **Roll back**
 
@@ -483,7 +483,7 @@ Verify that `REDIS_PASSWORD` in your `.env` is set. The Redis container uses thi
 
 At startup the server logs a `connecting to redis` line whose `addr` field shows the Redis address it resolved (for example `redis:6379`), and the same address appears in the `[fatal] redis` line if the connection fails. If it shows `localhost:6379`, `REDIS_HOST` is not reaching the `server` container: check the variable is set in `.env` (or the service's `environment:` block) and recreate the container.
 
-#### Server exits straight after "[migrate] applied successfully"
+#### Server exits straight after the migrations are applied
 
 The server stopped on a fatal startup error, most often Redis being unreachable or rejecting `REDIS_PASSWORD`. Fatal startup errors are always printed to the container output as a line starting `[fatal]`, even when `ENABLE_LOGGING=false`, so check `docker compose logs server` for it.
 
@@ -1427,7 +1427,7 @@ Migrations run inside the server pod on startup. Follow the startup logs:
 kubectl logs -n patchmon deploy/patchmon-server --since=5m | grep migrate
 ```
 
-You should see lines like `[migrate] running migrations from embedded binary` and either `[migrate] applied successfully (version N)` or `[migrate] already up to date`.
+You should see lines like `[migrate] running migrations from embedded binary` and, for each set of migrations, either a line ending `applied successfully (version N)` (for example `[migrate] core applied successfully (version N)`, where `N` is a number) or one ending `already up to date`.
 
 #### Health check
 
@@ -7398,6 +7398,10 @@ Usernames and email addresses are unique regardless of letter case, so `Bob` and
 
 The message lists up to 20 collisions of each kind; the queries in step 1 list them all. The migration is left marked dirty, so the next start prints the `[migrate]` dirty-marker block described above instead of this list. Do not clear the marker until the duplicates are resolved, or the migration fails again.
 
+With the stock compose file the `server` service has `restart: unless-stopped`, so Docker keeps restarting it and the list is only printed by the first of those starts. To find it, run `docker compose logs server | grep -m1 'cannot make usernames'`. Stop the loop while you work with `docker compose stop server`; the `database` service stays up.
+
+The database is now part-way through the upgrade: the migrations before this one are applied and stay applied. The version you upgraded from will not start against it, so either finish the upgrade with the steps below or restore the database backup you took beforehand (see [Before you upgrade to 2.2.0](#before-you-upgrade-to-2-2-0)).
+
 ##### 1. List the duplicates
 
 Connect to the database as in step 1 of "Fix: Stuck on Dirty" above, then run:
@@ -7445,11 +7449,11 @@ UPDATE users SET email = '<new unique address>', is_active = false, updated_at =
 WHERE id = '<id of the account to change>';
 ```
 
-For a username that equals another account's email, rename the username with the first statement, unless the email belongs to the account nobody uses, in which case change that email with the second.
+The two statements are not alternatives. An account that appears in both the username list and the email list, such as `Bob` with `Bob@Example.com` next to `bob` with `bob@example.com`, needs both.
+
+For a username that equals another account's email, rename the username with the first statement, unless the email belongs to the account nobody uses, in which case change that email with the second. The renamed username keeps its `@`, for example `erin@example.com_dup_3f2a91c0`. That is valid for an existing account, and the person can sign in with it.
 
 Run all three queries from step 1 again. They must return no rows.
-
-If a name stays blocked after its account was deleted with triggers disabled, list and remove leftover `user_identifiers` rows that no longer belong to any account with `SELECT * FROM user_identifiers ui WHERE NOT EXISTS (SELECT 1 FROM users u WHERE u.id = ui.user_id);` followed by `DELETE FROM user_identifiers ui WHERE NOT EXISTS (SELECT 1 FROM users u WHERE u.id = ui.user_id);`.
 
 ##### 4. Clear the marker and restart
 
@@ -7459,7 +7463,11 @@ Clear the marker so the migration runs again:
 UPDATE schema_migrations SET version = 86, dirty = false;
 ```
 
-This is the same statement the `[migrate]` block prints on the next start. Then restart PatchMon as in step 4 of "Fix: Stuck on Dirty". The migration runs again, creates the indexes and the `user_identifiers` table, and the server starts. Tell the affected people about any username or email you changed: they sign in with the new one from then on.
+This is the same statement the `[migrate]` block prints on the next start. Then restart PatchMon as in step 4 of "Fix: Stuck on Dirty" (`docker compose up -d` is enough if you stopped the server earlier). The migration runs again, creates the indexes and the `user_identifiers` table, and the server starts. Tell the affected people about any username or email you changed: they sign in with the new one from then on.
+
+##### Later: a name stays blocked after its account was deleted
+
+This applies only to a server that has completed this migration. The `user_identifiers` table does not exist before then, so do not run these statements while recovering from the failed start above. If a name stays blocked after its account was deleted with triggers disabled, list and remove leftover `user_identifiers` rows that no longer belong to any account with `SELECT * FROM user_identifiers ui WHERE NOT EXISTS (SELECT 1 FROM users u WHERE u.id = ui.user_id);` followed by `DELETE FROM user_identifiers ui WHERE NOT EXISTS (SELECT 1 FROM users u WHERE u.id = ui.user_id);`.
 
 #### Fix: Run Migrations Manually
 
