@@ -282,7 +282,7 @@ docker compose exec -T database pg_dump -U patchmon_user -d patchmon_db > patchm
 
 Use your own `POSTGRES_USER` and `POSTGRES_DB` if you changed them in `.env`, and check that the file is not empty before you continue. On a community-script install (Proxmox LXC, bare-metal Postgres) the equivalent is `sudo -u postgres pg_dump -d patchmon_db > patchmon-before-2.2.0.sql`.
 
-Setting the image tag back to the old version is not a way back: the old server refuses to start against the upgraded database and Docker restarts it in a loop. Going back means setting the image tag (and the compose file, if you changed it) back to the old version, restoring this backup into an empty database, and starting the stack:
+Switching back to the old image alone is not a way back: the old server refuses to start against the upgraded database and Docker restarts it in a loop. Going back means pinning the image tag to the version you were running (for example `ghcr.io/patchmon/patchmon-server:2.1.8`; `latest` now pulls 2.2.0), putting back your old compose file if you changed it, restoring this backup into an empty database, and starting the stack:
 
 ```bash
 docker compose down
