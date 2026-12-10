@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"slices"
@@ -8,7 +9,10 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/policy"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 )
 
 const defaultPolicyBody = `"name":"Default","description":"Applies to every host that no other policy covers."`
@@ -270,5 +274,96 @@ func TestADefaultChangeAndAPolicySavedAtOnceNeverLeaveAWindowThatCannotOpen(t *t
 		if codes[0] != http.StatusOK && codes[1] != http.StatusCreated {
 			t.Fatalf("round %d: both changes were refused: %v", i, codes)
 		}
+	}
+}
+
+const recurringOverride = `{"settings":{"version":1,"schedule":{"trigger":"recurring"}}}`
+
+func TestHostsThatWouldLoseTheirWindowAreNamedOnlyToThoseWhoMaySeeThem(t *testing.T) {
+	const withWindow = `{` + defaultPolicyBody + `,"settings":{"version":1,"schedule":{"recurrence":"daily","window_start":"03:00"}}}`
+	const withoutWindow = `{` + defaultPolicyBody + `,"settings":{"version":1,"schedule":{"recurrence":"daily"}}}`
+	cases := []struct {
+		name, role string
+		hosts      []string
+		prefix     string
+		field      string
+	}{
+		{"one host, may view hosts", "superadmin", []string{"h1"}, `Host "h1-name" uses the recurring window set here`, `is used by the recurring window of host "h1-name"`},
+		{"one host, may not view hosts", "policies_only", []string{"h1"}, `1 host uses the recurring window set here`, `is used by the recurring window of a host override`},
+		{"two hosts, may view hosts", "superadmin", []string{"h1", "h2"}, `Hosts "h1-name" and "h2-name" use the recurring window set here`, `is used by the recurring window of host "h1-name"`},
+		{"two hosts, may not view hosts", "policies_only", []string{"h1", "h2"}, `2 hosts use the recurring window set here`, `is used by the recurring window of a host override`},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f := newPoliciesFixture(t)
+			if err := store.NewPermissionsStore(f.d).UpsertRole(context.Background(), &models.RolePermission{ID: "r-blind", Role: "policies_only", CanManagePolicies: true, CanManagePatching: true, CanRebootHosts: true}); err != nil {
+				t.Fatal(err)
+			}
+			f.update("policy-default", withWindow)
+			for _, h := range c.hosts {
+				f.host(h)
+				if rec := f.do(f.h.PutOverride, http.MethodPut, "/", recurringOverride, "hostId", h); rec.Code != http.StatusOK {
+					t.Fatalf("override %s: %d %s", h, rec.Code, rec.Body.String())
+				}
+			}
+			f.ctx = context.WithValue(f.ctx, middleware.UserRoleKey, c.role)
+			rec := f.do(f.h.Update, http.MethodPut, "/", withoutWindow, "policyId", "policy-default")
+			r := readRefusal(t, rec.Body.Bytes())
+			if rec.Code != http.StatusBadRequest || r.Code != codeWindowIncomplete || !strings.HasPrefix(r.Error, c.prefix) ||
+				!slices.Equal(fieldNames(r), []string{"settings.schedule.window_start"}) || r.Fields[0].Message != c.field {
+				t.Errorf("%d %+v", rec.Code, r)
+			}
+			if c.role != "superadmin" && strings.Contains(rec.Body.String(), "-name") {
+				t.Errorf("a role without can_view_hosts was shown a host name: %s", rec.Body.String())
+			}
+		})
+	}
+}
+
+func TestAPriorityChangeCannotMoveAHostOverrideOntoAPolicyWithoutItsWindow(t *testing.T) {
+	f := newPoliciesFixture(t)
+	f.host("h1")
+	a := f.create(`{"name":"A","priority":10,"settings":{"version":1,"schedule":{"recurrence":"daily","window_start":"03:00"}}}`)
+	b := f.create(`{"name":"B","priority":20,"settings":{"version":1,"schedule":{"recurrence":"weekly"}}}`)
+	for _, id := range []string{a.ID, b.ID} {
+		if rec := f.assign(id, "host", "h1"); rec.Code != http.StatusCreated {
+			t.Fatalf("assign: %d %s", rec.Code, rec.Body.String())
+		}
+	}
+	if rec := f.do(f.h.PutOverride, http.MethodPut, "/", recurringOverride, "hostId", "h1"); rec.Code != http.StatusOK {
+		t.Fatalf("override: %d %s", rec.Code, rec.Body.String())
+	}
+	rec := f.do(f.h.Update, http.MethodPut, "/", `{"name":"B","priority":5,"settings":{"version":1,"schedule":{"recurrence":"weekly"}}}`, "policyId", b.ID)
+	r := readRefusal(t, rec.Body.Bytes())
+	if rec.Code != http.StatusBadRequest || r.Code != codeWindowIncomplete || !strings.Contains(r.Error, `Host "h1-name"`) || !slices.Equal(fieldNames(r), []string{"settings.schedule.weekdays", "settings.schedule.window_start"}) {
+		t.Errorf("%d %+v", rec.Code, r)
+	}
+	if n := f.count(`SELECT priority FROM policies WHERE id = $1`, b.ID); n != 20 {
+		t.Errorf("the refused priority was stored: %d", n)
+	}
+	if rec := f.do(f.h.Update, http.MethodPut, "/", `{"name":"B","priority":15,"settings":{"version":1,"schedule":{"recurrence":"weekly"}}}`, "policyId", b.ID); rec.Code != http.StatusOK {
+		t.Errorf("a priority change that leaves A the winner: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestAPolicyAssignedThroughAGroupCannotBreakAHostOverridesWindow(t *testing.T) {
+	f := newPoliciesFixture(t)
+	f.host("h1")
+	f.host("h2")
+	f.group("g", "h1")
+	p := f.create(`{"name":"Grouped","settings":{"version":1,"schedule":{"recurrence":"daily","window_start":"03:00"}}}`)
+	if rec := f.assign(p.ID, "group", "g"); rec.Code != http.StatusCreated {
+		t.Fatalf("assign: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := f.do(f.h.PutOverride, http.MethodPut, "/", recurringOverride, "hostId", "h1"); rec.Code != http.StatusOK {
+		t.Fatalf("override: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := f.do(f.h.PutOverride, http.MethodPut, "/", recurringOverride, "hostId", "h2"); rec.Code != http.StatusBadRequest {
+		t.Fatalf("a host outside the group has no window to inherit: %d %s", rec.Code, rec.Body.String())
+	}
+	rec := f.do(f.h.Update, http.MethodPut, "/", `{"name":"Grouped","settings":{"version":1,"schedule":{"recurrence":"daily"}}}`, "policyId", p.ID)
+	r := readRefusal(t, rec.Body.Bytes())
+	if rec.Code != http.StatusBadRequest || r.Code != codeWindowIncomplete || !strings.HasPrefix(r.Error, `Host "h1-name" uses`) || !slices.Equal(fieldNames(r), []string{"settings.schedule.window_start"}) {
+		t.Errorf("%d %+v", rec.Code, r)
 	}
 }

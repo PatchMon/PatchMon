@@ -7,7 +7,6 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
 )
 
-// WindowGap is a policy, or a host with an override, whose recurring window can never open as its layers combine.
 type WindowGap struct {
 	Host    bool
 	ID      string
@@ -15,7 +14,6 @@ type WindowGap struct {
 	Missing []FieldError
 }
 
-// TouchesWindow reports whether the settings set the trigger or any part of a recurring window.
 func TouchesWindow(s *Settings) bool {
 	sc := s.Schedule
 	return sc != nil && (sc.Trigger != nil || sc.Recurrence != nil || sc.Weekdays != nil || sc.Monthday != nil || sc.WindowStart != nil)

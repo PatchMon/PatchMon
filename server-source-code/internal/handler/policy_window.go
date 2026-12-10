@@ -107,12 +107,12 @@ const (
 // windowCheck refuses a write that newly leaves a policy or a host override with a recurring window that can
 // never open. It must stay inside the write's transaction: two writes can each be complete on their own.
 type windowCheck struct {
-	inner store.PolicyWriteCheck
-	// own is the gapKey of the document being written; ownAll treats every new gap as its own.
-	own    string
-	ownAll bool
-	where  string
-	before map[string]bool
+	inner     store.PolicyWriteCheck
+	own       string
+	ownAll    bool
+	where     string
+	showHosts bool
+	before    map[string]bool
 }
 
 func gapKey(g policy.WindowGap) string {
@@ -149,7 +149,7 @@ func (c *windowCheck) After(ctx context.Context, q *db.Queries) error {
 	if err != nil {
 		return err
 	}
-	e := &windowGapError{where: c.where}
+	e := &windowGapError{where: c.where, showHosts: c.showHosts}
 	for _, g := range gaps {
 		switch {
 		case c.before[gapKey(g)]:
@@ -168,10 +168,11 @@ func (c *windowCheck) After(ctx context.Context, q *db.Queries) error {
 }
 
 type windowGapError struct {
-	own      []policy.FieldError
-	where    string
-	policies []policy.WindowGap
-	hosts    []policy.WindowGap
+	own       []policy.FieldError
+	where     string
+	policies  []policy.WindowGap
+	hosts     []policy.WindowGap
+	showHosts bool
 }
 
 func (e *windowGapError) Error() string {
@@ -186,7 +187,6 @@ func usedByFields(missing []policy.FieldError, who string) []policy.FieldError {
 	return fields
 }
 
-// writeWindowGapError writes a 400 for a windowCheck refusal and reports whether err was one.
 func writeWindowGapError(w http.ResponseWriter, err error) bool {
 	var e *windowGapError
 	if !errors.As(err, &e) {
@@ -202,6 +202,12 @@ func writeWindowGapError(w http.ResponseWriter, err error) bool {
 		p := e.policies[0]
 		msg = fmt.Sprintf("Policy %q uses the recurring window set here, and this change would leave it with a window that can never open. Set its schedule on %q first.", p.Name, p.Name)
 		fields = usedByFields(p.Missing, strconv.Quote(p.Name))
+	case !e.showHosts && len(e.hosts) == 1:
+		msg = "1 host uses the recurring window set here, and this change would leave it with a window that can never open. Set its schedule in its host override first."
+		fields = usedByFields(e.hosts[0].Missing, "a host override")
+	case !e.showHosts:
+		msg = fmt.Sprintf("%d hosts use the recurring window set here, and this change would leave them with a window that can never open. Set their schedules in their host overrides first.", len(e.hosts))
+		fields = usedByFields(e.hosts[0].Missing, "a host override")
 	case len(e.hosts) == 1:
 		h := e.hosts[0]
 		msg = fmt.Sprintf("Host %q uses the recurring window set here, and this change would leave it with a window that can never open. Set its schedule in its host override first.", h.Name)

@@ -645,7 +645,8 @@ func (h *PoliciesHandler) Update(w http.ResponseWriter, r *http.Request) {
 	if vulnSetting(cur.Settings) != vulnSetting(in.Settings) {
 		before = h.flips.Before(r.Context(), h.hostsForPolicy(r.Context(), cur))
 	}
-	p, err := h.store.UpdatePolicy(r.Context(), id, in, &windowCheck{inner: h.checkPolicy(r, cur), own: "policy:" + id, where: whereOnPolicy})
+	p, err := h.store.UpdatePolicy(r.Context(), id, in, &windowCheck{inner: h.checkPolicy(r, cur), own: "policy:" + id, where: whereOnPolicy,
+		showHosts: h.hasPermission(r, "can_view_hosts")})
 	if err != nil {
 		h.writeStoreError(w, err)
 		return
