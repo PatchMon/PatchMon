@@ -42,3 +42,21 @@ func TestConsentPageLookupFailureIsUnavailable(t *testing.T) {
 		t.Fatalf("unknown user: status = %d, want 403", rec.Code)
 	}
 }
+
+func TestConsentPageClientLookupFailureIsUnavailable(t *testing.T) {
+	f := newFixture(t)
+	q := f.authorizeQuery()
+	q.Set("client_id", "registered-in-the-database")
+	real := f.s.db
+	for n := range int64(3) {
+		f.s.db = pgtest.FailingAfter(f.db, n, errStoreDown)
+		rec := f.browser(http.MethodGet, "/oauth/authorize?"+q.Encode(), nil)
+		if rec.Code != http.StatusServiceUnavailable || rec.Header().Get("Retry-After") == "" {
+			t.Fatalf("lookup %d failing: status = %d (%s), want 503 with Retry-After", n+1, rec.Code, strings.TrimSpace(rec.Body.String()))
+		}
+	}
+	f.s.db = real
+	if rec := f.browser(http.MethodGet, "/oauth/authorize?"+q.Encode(), nil); rec.Code != http.StatusBadRequest {
+		t.Fatalf("unknown client: status = %d, want 400", rec.Code)
+	}
+}
