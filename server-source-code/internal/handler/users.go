@@ -600,6 +600,10 @@ func (h *UsersHandler) ResetPassword(w http.ResponseWriter, r *http.Request) {
 	}
 
 	existing, err := h.users.GetByID(r.Context(), userID)
+	if authfail.Outage(err) {
+		authfail.WriteUnavailable(w, "password reset: target", err, "user_id", userID)
+		return
+	}
 	if err != nil || existing == nil {
 		Error(w, http.StatusNotFound, "User not found")
 		return
@@ -611,7 +615,12 @@ func (h *UsersHandler) ResetPassword(w http.ResponseWriter, r *http.Request) {
 
 	// Prevent resetting the password of users with a higher-privilege role.
 	callerRole, _ := r.Context().Value(middleware.UserRoleKey).(string)
-	if !roleCovers(r.Context(), h.permissions, callerRole, existing.Role) {
+	covers, err := roleCoverage(r.Context(), h.permissions, callerRole, existing.Role)
+	if err != nil {
+		authfail.WriteUnavailable(w, "password reset: role permissions", err, "role", callerRole)
+		return
+	}
+	if !covers {
 		Error(w, http.StatusForbidden, "Cannot reset password for a user with a higher-privilege role")
 		return
 	}

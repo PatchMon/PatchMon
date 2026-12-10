@@ -33,7 +33,11 @@ func MCPTargetGuard(users *store.UsersStore, perms *store.PermissionsStore) func
 			return http.StatusNotFound
 		}
 		callerRole, _ := r.Context().Value(middleware.UserRoleKey).(string)
-		if !roleCovers(r.Context(), perms, callerRole, target.Role) {
+		covers, err := roleCoverage(r.Context(), perms, callerRole, target.Role)
+		if err != nil {
+			return mcpGuardUnavailable(err)
+		}
+		if !covers {
 			return http.StatusForbidden
 		}
 		if target.Role == "superadmin" && callerRole != "superadmin" {

@@ -55,8 +55,13 @@ func TestResetPasswordLookupFailureIsUnavailable(t *testing.T) {
 	}
 	full := x.mkUser(ctx, "outage_full", false)
 	superBefore := x.reload(ctx, super.ID)
-	x.h.permissions = store.NewPermissionsStore(pgtest.FailingAfter(d, 2, errDBDown))
+	x.h.users = store.NewUsersStore(pgtest.Failing(errDBDown))
 	wantUnavailable(t, resetPassword(full, super.ID))
+	x.h.users = x.users
+	for n := range int64(3) {
+		x.h.permissions = store.NewPermissionsStore(pgtest.FailingAfter(d, n, errDBDown))
+		wantUnavailable(t, resetPassword(full, super.ID))
+	}
 	x.h.permissions = x.perms
 	if after := x.reload(ctx, super.ID); !sameHash(superBefore.PasswordHash, after.PasswordHash) {
 		t.Fatal("a superadmin password changed although the caller's permissions could not be read")
