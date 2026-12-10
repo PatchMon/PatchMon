@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
@@ -13,6 +14,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/queue"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 	"github.com/alicebob/miniredis/v2"
+	"github.com/alicebob/miniredis/v2/server"
 	"github.com/google/uuid"
 	"github.com/hibiken/asynq"
 	"github.com/jackc/pgx/v5"
@@ -50,7 +52,6 @@ type queuedPollFixture struct {
 	rows    []db.ListComplianceQueuedScansRow
 }
 
-// newQueuedPollFixture records n queued scans and queues a task for each one whose index is not in ended.
 func newQueuedPollFixture(t *testing.T, n int, ended ...int) *queuedPollFixture {
 	t.Helper()
 	mr := miniredis.RunT(t)
@@ -149,14 +150,31 @@ func TestQueuedScanPollReachesEveryRecordOverTime(t *testing.T) {
 	}
 }
 
+// failRedis fails every command from the given task lookup on and counts the lookups (each starts with one
+// SISMEMBER). SetError would answer before miniredis counts anything.
+func failRedis(mr *miniredis.Miniredis, fromLookup int64) *atomic.Int64 {
+	var lookups atomic.Int64
+	mr.Server().SetPreHook(func(c *server.Peer, cmd string, _ ...string) bool {
+		seen := lookups.Load()
+		if strings.EqualFold(cmd, "SISMEMBER") {
+			seen = lookups.Add(1)
+		}
+		if seen < fromLookup {
+			return false
+		}
+		c.WriteError("ERR redis is unavailable")
+		return true
+	})
+	return &lookups
+}
+
 func TestQueuedScanPollStopsAtTheFirstFailedLookup(t *testing.T) {
 	f := newQueuedPollFixture(t, 500)
-	f.mr.SetError("ERR redis is unavailable")
+	lookups := failRedis(f.mr, 1)
 
-	var shown []db.ListComplianceQueuedScansRow
-	got := f.commands(func() { shown = f.h.liveQueuedScans(context.Background(), f.rows) })
-	if got > 1 {
-		t.Fatalf("poll ran %d redis commands after the first one failed", got)
+	shown := f.h.liveQueuedScans(context.Background(), f.rows)
+	if got := lookups.Load(); got != 1 {
+		t.Fatalf("poll made %d task lookups against a failing queue, want it to stop after the first", got)
 	}
 	if len(shown) != len(f.rows) {
 		t.Fatalf("poll listed %d of %d queued scans; an unreachable queue must not hide them", len(shown), len(f.rows))
@@ -213,22 +231,29 @@ func TestPayloadHostMatches(t *testing.T) {
 	}
 }
 
-func TestCancelScanKeepsTheRecordWhenTheQueueCannotBeRead(t *testing.T) {
-	f := newQueuedScanFixture(t)
-	hostID, _ := f.host("unreachable-queue")
-	if code := f.trigger(hostID, ""); code != http.StatusOK {
-		t.Fatalf("trigger = %d", code)
-	}
-	f.mr.SetError("ERR redis is unavailable")
-	rec := f.call(f.h.CancelScan, http.MethodPost, "/compliance/cancel/"+hostID, "", map[string]string{"hostId": hostID})
-	if rec.Code != http.StatusOK {
-		t.Fatalf("cancel = %d: %s", rec.Code, rec.Body)
-	}
-	f.mr.SetError("")
-	if !f.taskExists(hostID) {
-		t.Fatal("test setup: the task was expected to survive a cancel that could not reach the queue")
-	}
-	if !f.recorded(hostID) {
-		t.Fatal("a scan still in the queue must stay recorded as queued")
+func TestCancelScanKeepsTheRecordUnlessTheTaskWasRemoved(t *testing.T) {
+	for name, failFrom := range map[string]int64{"queue cannot be read": 1, "task cannot be removed": 2} {
+		t.Run(name, func(t *testing.T) {
+			f := newQueuedScanFixture(t)
+			hostID, _ := f.host("unreachable-queue")
+			if code := f.trigger(hostID, ""); code != http.StatusOK {
+				t.Fatalf("trigger = %d", code)
+			}
+			lookups := failRedis(f.mr, failFrom)
+			rec := f.call(f.h.CancelScan, http.MethodPost, "/compliance/cancel/"+hostID, "", map[string]string{"hostId": hostID})
+			f.mr.Server().SetPreHook(nil)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("cancel = %d: %s", rec.Code, rec.Body)
+			}
+			if lookups.Load() != failFrom {
+				t.Fatalf("test setup: %d queue calls were made, want the failure on call %d", lookups.Load(), failFrom)
+			}
+			if !f.taskExists(hostID) {
+				t.Fatal("test setup: the task was expected to survive")
+			}
+			if !f.recorded(hostID) {
+				t.Fatal("a scan still in the queue must stay recorded as queued")
+			}
+		})
 	}
 }

@@ -35,12 +35,11 @@ import (
 
 // ComplianceHandler handles compliance endpoints.
 type ComplianceHandler struct {
-	complianceStore *store.ComplianceStore
-	hostsStore      *store.HostsStore
-	registry        *agentregistry.Registry
-	queueClient     *asynq.Client
-	queueInspector  *asynq.Inspector
-	// queuedScanWindowStart overrides the random start of the queued scan check window in tests.
+	complianceStore       *store.ComplianceStore
+	hostsStore            *store.HostsStore
+	registry              *agentregistry.Registry
+	queueClient           *asynq.Client
+	queueInspector        *asynq.Inspector
 	queuedScanWindowStart func(n int) int
 	integrationStatus     *store.IntegrationStatusStore
 	ssgContentDir         string
@@ -739,15 +738,13 @@ func payloadHostMatches(here, payloadHost string, multiContext bool) bool {
 	return strings.EqualFold(strings.TrimSpace(payloadHost), here)
 }
 
-// runScanTaskAbsent reports whether a lookup showed this deployment has no run_scan task for the host.
 func runScanTaskAbsent(err error) bool {
 	return errors.Is(err, asynq.ErrTaskNotFound) || errors.Is(err, errRunScanElsewhere) || errors.Is(err, queue.ErrNotRunScanTask)
 }
 
 const queuedScanChecksPerPoll = 100
 
-// liveQueuedScans drops records whose task has ended. It checks at most queuedScanChecksPerPoll tasks per call,
-// from a random start so every record is reached over time, and stops at the first failed lookup.
+// The start is random so that records past the per-poll cap are still reached on later polls.
 func (h *ComplianceHandler) liveQueuedScans(ctx context.Context, queued []db.ListComplianceQueuedScansRow) []db.ListComplianceQueuedScansRow {
 	if h.queueInspector == nil {
 		return nil
@@ -790,7 +787,6 @@ func (h *ComplianceHandler) queuedScanStart(n int) int {
 }
 
 // queuedScanLive checks a recorded queued scan against its task and forgets the record once the task is gone.
-// An error means the task could not be looked up, so nothing is known about it.
 func (h *ComplianceHandler) queuedScanLive(ctx context.Context, hostID string, queuedAt pgtype.Timestamp) (bool, error) {
 	info, _, err := h.ownRunScanTask(ctx, hostID)
 	switch {
@@ -1279,16 +1275,16 @@ func (h *ComplianceHandler) CancelScan(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusNotFound, "Host not found")
 		return
 	}
-	info, _, lookupErr := h.ownRunScanTask(r.Context(), hostID)
-	if lookupErr == nil {
-		_ = h.queueInspector.DeleteTask(queue.QueueCompliance, info.ID)
+	info, _, taskErr := h.ownRunScanTask(r.Context(), hostID)
+	if taskErr == nil {
+		taskErr = h.queueInspector.DeleteTask(queue.QueueCompliance, info.ID)
 	}
-	if lookupErr == nil || runScanTaskAbsent(lookupErr) {
+	if taskErr == nil || runScanTaskAbsent(taskErr) {
 		if err := h.complianceStore.ClearQueuedScan(r.Context(), hostID); err != nil {
 			slog.Warn("compliance cancel: could not clear queued scan", "error", err, "host_id", hostID)
 		}
 	} else {
-		slog.Warn("compliance cancel: could not look up queued scan", "error", lookupErr, "host_id", hostID)
+		slog.Warn("compliance cancel: could not remove queued scan", "error", taskErr, "host_id", hostID)
 	}
 	// Set cancel flag so worker won't re-queue if it runs before DeleteTask propagates
 	if h.integrationStatus != nil {
