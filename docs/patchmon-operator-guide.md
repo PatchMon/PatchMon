@@ -270,6 +270,71 @@ docker compose up -d
 
 Check the [GitHub releases page](https://github.com/PatchMon/PatchMon/releases) for version-specific changes and migration notes before upgrading.
 
+#### Before you upgrade to 2.2.0 {#before-you-upgrade-to-2-2-0}
+
+PatchMon 2.2.0 changes the database the first time it starts, and an earlier version will not start against the upgraded database. Do steps 1 and 2 while your current version is still running.
+
+**1. Back up the database**
+
+```bash
+docker compose exec -T database pg_dump -U patchmon_user -d patchmon_db > patchmon-before-2.2.0.sql
+```
+
+Use your own `POSTGRES_USER` and `POSTGRES_DB` if you changed them in `.env`, and check that the file is not empty before you continue. On a community-script install (Proxmox LXC, bare-metal Postgres) the equivalent is `sudo -u postgres pg_dump -d patchmon_db > patchmon-before-2.2.0.sql`.
+
+Setting the image tag back to the old version is not a way back: the old server refuses to start against the upgraded database and Docker restarts it in a loop. Going back means setting the image tag (and the compose file, if you changed it) back to the old version, restoring this backup into an empty database, and starting the stack:
+
+```bash
+docker compose down
+docker volume rm <project>_postgres_data
+docker compose up -d --wait database
+docker compose exec -T database psql -U patchmon_user -d patchmon_db < patchmon-before-2.2.0.sql
+docker compose up -d
+```
+
+Replace `<project>` with your Compose project name (`patchmon` unless you changed it; `docker volume ls` shows it). Anything recorded after the backup was taken is lost.
+
+**2. Check for duplicate usernames and emails**
+
+From 2.2.0, usernames and email addresses are unique regardless of letter case, and a username cannot equal another account's email address. Earlier versions allowed both, and the upgrade stops part-way if your install holds such accounts. Connect to the database:
+
+```bash
+docker compose exec database psql -U patchmon_user -d patchmon_db
+```
+
+and run these three queries, which only read:
+
+```sql
+SELECT LOWER(username) AS duplicate, COUNT(*) FROM users GROUP BY LOWER(username) HAVING COUNT(*) > 1;
+
+SELECT LOWER(email) AS duplicate, COUNT(*) FROM users GROUP BY LOWER(email) HAVING COUNT(*) > 1;
+
+SELECT a.id, a.username, b.id AS email_owner_id, b.email
+FROM users a JOIN users b ON LOWER(b.email) = LOWER(a.username) AND b.id <> a.id;
+```
+
+All three must return no rows. If any returns rows, resolve them now, before upgrading, with steps 1 to 3 of [Fix: Duplicate Usernames or Emails Block Startup](#fix-duplicate-usernames-or-emails). Skip step 4 of that section: there is no migration marker to clear until an upgrade has failed.
+
+**3. Remove the `guacd` service**
+
+In-browser RDP has been removed and the server no longer uses the `guacd` container. Follow [Upgrading to 2.1.55: in-browser RDP removed](#upgrading-to-2-1-55-rdp-removed), which ends with the `docker compose pull` and `docker compose up -d --remove-orphans` that perform the upgrade.
+
+**4. Let the first start finish**
+
+On its first start the new server applies its database migrations before it listens for connections, so PatchMon is unavailable until they finish. They add new tables and columns, copy your existing patch policies and each host's integration settings into Host Policies (see [the note on rollout rings](#upgrading-rollout-rings)), and add the uniqueness rules checked in step 2. No existing table or column is removed.
+
+How long this takes depends mostly on how many patch runs the database holds. These figures were measured in a lab (Postgres 17 on a shared, busy server) and are examples, not guarantees:
+
+| Install | Database size | Migrations | `docker compose up -d` to healthy |
+|---------|---------------|------------|-----------------------------------|
+| 6 hosts, 60 patch runs | under 10 MB | about 2 seconds | about 5 seconds |
+| 200 hosts, 200,000 patch runs, 200,000 host package rows | about 300 MB | about 4 seconds | about 6 seconds |
+| 2,000 hosts, 2 million patch runs, 2 million host package rows | about 3.4 GB | about 21 seconds | about 23 seconds |
+
+Do not restart or stop the server while the migrations run. If the first start is interrupted, the next start stops with a `[migrate]` block that names the statement to run; see "Fix: Stuck on Dirty" in [Server Troubleshooting](#server-troubleshooting).
+
+The upgrade is complete when `docker compose logs server` shows a `[migrate]` line ending `applied successfully (version N)` and `curl http://localhost:3000/health` returns `healthy`.
+
 #### Upgrading to the release with policy rollout rings {#upgrading-rollout-rings}
 
 One of its database migrations adds a unique index to the `patch_runs` table, and the index is not built `CONCURRENTLY`. While it is being built, new patch runs and patch run output cannot be written, so the server finishes starting only once it is done. How long that takes depends on how many patch runs the database holds. On an install with a large patch history, upgrade outside a patching window.
@@ -833,6 +898,8 @@ helm upgrade patchmon oci://ghcr.io/ruthlessbeat200/charts/patchmon \
 ```
 
 When the new pod starts, `golang-migrate` applies any pending schema migrations automatically. No manual Job is required.
+
+Before moving to 2.2.0, back up the database and run the duplicate username and email check described in [Before you upgrade to 2.2.0](#before-you-upgrade-to-2-2-0) against your PatchMon database. An earlier image will not start against a database that 2.2.0 has upgraded.
 
 #### Pinning individual tags
 
