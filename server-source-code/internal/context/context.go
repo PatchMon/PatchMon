@@ -108,6 +108,12 @@ func TenantHostKey(ctx stdctx.Context) string {
 	return e.Host
 }
 
+// SameContextHost reports whether two context host values name one context, matched as the registry
+// matches hosts: trimmed and case-insensitive.
+func SameContextHost(a, b string) bool {
+	return strings.EqualFold(strings.TrimSpace(a), strings.TrimSpace(b))
+}
+
 // Set once at startup when a registry is configured.
 var multiContext atomic.Bool
 

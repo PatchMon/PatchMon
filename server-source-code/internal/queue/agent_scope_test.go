@@ -1,9 +1,11 @@
 package queue
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -136,5 +138,32 @@ func TestRebootDispatchTreatsAnAgentOfAnotherContextAsOffline(t *testing.T) {
 	}
 	if !s.sent || agents.sent == nil {
 		t.Fatalf("sent=%v message=%s", s.sent, agents.sent)
+	}
+}
+
+func TestScopeMismatchIsLoggedOncePerAgentAndContext(t *testing.T) {
+	setMultiContext(t, true)
+	var buf bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+
+	reg := agentregistry.New()
+	reg.Register("api-log-once", false, "ctx2.example.test")
+	reg.Register("api-log-other", false, "ctx2.example.test")
+	for range 3 {
+		if agentInTaskScope(reg, "api-log-once", "ctx1.example.test") {
+			t.Fatal("want a refusal")
+		}
+		if err := sendJSONInTaskScope(reg, "api-log-once", "ctx1.example.test", "x"); !errors.Is(err, agentregistry.ErrNotConnected) {
+			t.Fatalf("want ErrNotConnected, got %v", err)
+		}
+	}
+	if n := strings.Count(buf.String(), "agent command not sent"); n != 1 {
+		t.Fatalf("logged %d times, want 1:\n%s", n, buf.String())
+	}
+	agentInTaskScope(reg, "api-log-other", "ctx1.example.test")
+	if n := strings.Count(buf.String(), "agent command not sent"); n != 2 {
+		t.Fatalf("another agent: logged %d times, want 2", n)
 	}
 }

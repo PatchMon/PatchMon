@@ -209,19 +209,12 @@ func main() {
 	policySweep := func(ctx context.Context, d *database.DB, contextHost, onlyHost string) error {
 		res, err := policysched.Sweep(ctx, d, contextHost, onlyHost, policysched.Deps{
 			CreateRun: schedPatching.CreatePolicyRun, OrgTimezone: schedPatching.PolicySchedulerOrgTimezone, RebootsEnabled: rebootsEnabled, Log: slog,
-			HostOnline: func(apiID, contextHost string) bool {
-				return registry.IsConnected(apiID) && registry.Get(apiID).Scope == contextHost
-			},
+			HostOnline: func(apiID, contextHost string) bool { return schedulerHostOnline(registry, apiID, contextHost) },
 			HostConnectedAt: func(apiID, contextHost string) (time.Time, bool) {
-				info := registry.Get(apiID)
-				if info.Scope != contextHost || info.LastConnectedAt == nil {
-					return time.Time{}, false
-				}
-				return *info.LastConnectedAt, true
+				return schedulerHostConnectedAt(registry, apiID, contextHost)
 			},
 			HostCapability: func(apiID, contextHost, capability string) bool {
-				info := registry.Get(apiID)
-				return info.Scope == contextHost && info.HasCapability(capability)
+				return schedulerHostCapability(registry, apiID, contextHost, capability)
 			},
 			RolloutHalted: func(ctx context.Context, rolloutID, policyName, reason string) {
 				queue.EmitRolloutHalted(ctx, notifyEmit, d, contextHost, rolloutID, policyName, reason)

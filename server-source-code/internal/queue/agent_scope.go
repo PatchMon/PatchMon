@@ -3,6 +3,8 @@ package queue
 import (
 	"log/slog"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/agentregistry"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
@@ -29,8 +31,35 @@ var multiContextEnabled = hostctx.MultiContextEnabled
 
 var logValue = strings.NewReplacer("\n", " ", "\r", " ")
 
+const (
+	scopeMismatchLogEvery = 15 * time.Minute
+	scopeMismatchLogKeys  = 1024
+)
+
+var scopeMismatchLogged = struct {
+	sync.Mutex
+	at map[string]time.Time
+}{at: map[string]time.Time{}}
+
+func warnScopeMismatch(apiID, contextHost, scope string) {
+	key := apiID + "\x00" + contextHost + "\x00" + scope
+	now := time.Now()
+	scopeMismatchLogged.Lock()
+	if last, ok := scopeMismatchLogged.at[key]; ok && now.Sub(last) < scopeMismatchLogEvery {
+		scopeMismatchLogged.Unlock()
+		return
+	}
+	if len(scopeMismatchLogged.at) >= scopeMismatchLogKeys {
+		clear(scopeMismatchLogged.at)
+	}
+	scopeMismatchLogged.at[key] = now
+	scopeMismatchLogged.Unlock()
+	slog.Warn("agent command not sent: the agent is not connected in the task's context",
+		"api_id", logValue.Replace(apiID), "task_context", logValue.Replace(contextHost), "connection_context", logValue.Replace(scope))
+}
+
 // taskAgentScope reports whether apiID's agent is connected for a task of contextHost. With enforce, sends
-// must use scope. contextHost is compared as the context registry matches hosts: trimmed, case-insensitive.
+// must use scope.
 func taskAgentScope(reg taskAgents, apiID, contextHost string) (scope string, enforce, ok bool) {
 	if !reg.IsConnected(apiID) {
 		return "", false, false
@@ -39,9 +68,8 @@ func taskAgentScope(reg taskAgents, apiID, contextHost string) (scope string, en
 		return "", false, true
 	}
 	scope = reg.Get(apiID).Scope
-	if !strings.EqualFold(strings.TrimSpace(scope), strings.TrimSpace(contextHost)) {
-		slog.Warn("agent command not sent: the agent is not connected in the task's context",
-			"api_id", logValue.Replace(apiID), "task_context", logValue.Replace(contextHost), "connection_context", logValue.Replace(scope))
+	if !hostctx.SameContextHost(scope, contextHost) {
+		warnScopeMismatch(apiID, contextHost, scope)
 		return "", true, false
 	}
 	return scope, true, true
