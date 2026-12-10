@@ -711,7 +711,7 @@ const AgentCapability = "vuln-inventory"
 // agentSkipReason is why a connected agent cannot be asked for an inventory, or "".
 func agentSkipReason(info agentregistry.ConnectionInfo, scope string) string {
 	switch {
-	case !info.Connected || info.Scope != scope:
+	case !info.Connected || !hostctx.SameContextHost(info.Scope, scope):
 		return "offline"
 	case !info.HasCapability(AgentCapability):
 		return "agent_update_required"
@@ -826,7 +826,7 @@ func (a *api) triggerScan(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		_ = q.SetVulnManualRequest(ctx, s.HostID)
-		if err := a.d.Registry.SendJSON(s.ApiID, map[string]any{"type": "vuln_scan"}); err != nil {
+		if err := a.d.Registry.SendJSONScoped(s.ApiID, hostctx.TenantHostKey(ctx), map[string]any{"type": "vuln_scan"}); err != nil {
 			skip(s, "offline")
 			continue
 		}

@@ -24,7 +24,10 @@ type fakeAgents struct {
 
 func (f *fakeAgents) Get(apiID string) agentregistry.ConnectionInfo { return f.info[apiID] }
 
-func (f *fakeAgents) SendJSON(apiID string, v any) error {
+func (f *fakeAgents) SendJSONScoped(apiID, scope string, v any) error {
+	if f.info[apiID].Scope != scope {
+		return agentregistry.ErrNotConnected
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if m, ok := v.(map[string]any); !ok || m["type"] != "vuln_scan" {
