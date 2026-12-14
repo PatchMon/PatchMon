@@ -201,6 +201,14 @@ export const alertsAllQuery = {
 	staleTime: 0,
 };
 
+export const alertsPageQuery = (params) => ({
+	queryKey: ["alerts", "page", params],
+	queryFn: async () => {
+		const response = await alertsAPI.getAlerts(params);
+		return response.data;
+	},
+});
+
 export const alertStatsQuery = {
 	queryKey: ["alert-stats"],
 	queryFn: async () => {

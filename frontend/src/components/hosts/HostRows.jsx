@@ -588,7 +588,7 @@ const HostTableRowImpl = (props) => {
 	if (isSelected) {
 		rowClasses = "row-selected";
 	} else if (isInactive) {
-		rowClasses += " bg-red-50 dark:bg-red-900/20";
+		rowClasses += " bg-danger-50 dark:bg-danger-900/20";
 	}
 	rowClasses += " group-data-[selecting=true]/hosts:cursor-pointer";
 	return (
@@ -641,7 +641,7 @@ const HostMobileCardImpl = ({
 				isSelected
 					? "ring-2 ring-primary-500 !bg-primary-50 dark:!bg-primary-900/30"
 					: isInactive
-						? "bg-red-50 dark:bg-red-900/20"
+						? "bg-danger-50 dark:bg-danger-900/20"
 						: ""
 			}`}
 		>

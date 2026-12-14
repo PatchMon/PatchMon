@@ -25,7 +25,9 @@ const offlineRunsToast = (queuedRuns, waiting) => {
 	let message;
 	if (queuedRuns.length === 1) {
 		message =
-			"Patch queued. The host is offline, so the run starts when it reconnects.";
+			queuedRuns[0].immediate === false
+				? "Patch queued and scheduled by policy. The host is offline, so the run starts once its scheduled time has passed and the host has reconnected."
+				: "Patch queued. The host is offline, so the run starts when it reconnects.";
 	} else {
 		const parts = [];
 		if (startNow > 0) parts.push(`${startNow} starting now`);

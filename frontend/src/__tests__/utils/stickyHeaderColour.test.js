@@ -21,3 +21,20 @@ describe("pinned header cells", () => {
 		}
 	});
 });
+
+describe("pinned cells on a tinted row", () => {
+	it("key on a row class that the hosts table really sets", () => {
+		const rows = fs.readFileSync(
+			path.resolve(__dirname, "../../components/hosts/HostRows.jsx"),
+			"utf8",
+		);
+		const keyed = [
+			...css.matchAll(/tr\[class~="([^"]+)"\]\s*>\s*\.sticky-col/g),
+		];
+		expect(keyed.length).toBeGreaterThan(0);
+		for (const [, rowClass] of keyed) {
+			expect(rowClass).not.toMatch(/^bg-red-/);
+			expect(rows).toContain(`${rowClass} `);
+		}
+	});
+});

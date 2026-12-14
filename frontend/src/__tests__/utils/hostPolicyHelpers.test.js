@@ -239,8 +239,15 @@ describe("patchRunsToast", () => {
 		).toBe(
 			"Patch queued on 2 hosts: 1 scheduled by policy, 1 waiting for its host to reconnect.",
 		);
-		expect(patchRunsToast([{ agentOffline: true }]).message).toBe(
+		expect(
+			patchRunsToast([{ agentOffline: true, immediate: true }]).message,
+		).toBe(
 			"Patch queued. The host is offline, so the run starts when it reconnects.",
+		);
+		expect(
+			patchRunsToast([{ agentOffline: true, immediate: false }]).message,
+		).toBe(
+			"Patch queued and scheduled by policy. The host is offline, so the run starts once its scheduled time has passed and the host has reconnected.",
 		);
 		expect(
 			patchRunsToast([

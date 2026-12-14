@@ -546,7 +546,7 @@ You will need:
 ### Opening the Add Host Wizard
 
 1. In the left navigation, open **Inventory** and click **Hosts**. The Hosts page loads with the **Total Hosts**, **Needs Updates**, **Needs Reboots**, and **Connection Status** summary cards at the top.
-2. In the top header, click the blue **Add Host** button (icon: `+`). A modal titled **Add New Host** opens. When no hosts exist yet, the same button is also in the middle of the page.
+2. In the top header, click the blue **Add Host** button (icon: `+`). A modal titled **Add New Host** opens. When no hosts exist yet, the same button is also in the middle of the page. The button is only shown to users with `can_manage_hosts` (**Manage Hosts**); if you cannot see it, ask an administrator to add that permission to your role.
 
 Before the first host is added, the Dashboard's **Overview** tab shows an **Add your first host** panel instead of the empty cards. Its button opens the same wizard, and it links to **Create a host group** (with `can_manage_hosts`) and **Set up a host policy** (with `can_manage_policies`). Once one host exists, the Overview shows your usual cards.
 

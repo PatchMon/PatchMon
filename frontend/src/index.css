@@ -337,12 +337,12 @@ thead > tr > .sticky-col.sticky-col.sticky-col {
 	--sticky-col-tint: theme("colors.secondary.700 / 50%");
 }
 
-tr[class~="bg-red-50"] > .sticky-col {
-	--sticky-col-tint: theme("colors.red.50");
+tr[class~="bg-danger-50"] > .sticky-col {
+	--sticky-col-tint: theme("colors.danger.50");
 }
 
-.dark tr[class~="bg-red-50"] > .sticky-col {
-	--sticky-col-tint: theme("colors.red.900 / 20%");
+.dark tr[class~="bg-danger-50"] > .sticky-col {
+	--sticky-col-tint: theme("colors.danger.900 / 20%");
 }
 
 .row-selected > .sticky-col.sticky-col {

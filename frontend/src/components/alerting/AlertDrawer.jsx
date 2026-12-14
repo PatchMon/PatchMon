@@ -17,6 +17,7 @@ import {
 	metadataRows,
 	userLabel,
 } from "../../utils/alertHandling";
+import { ASSIGNMENT_ACTIONS } from "../../utils/alertLabels";
 import {
 	alertsAPI,
 	dashboardAPI,
@@ -28,8 +29,6 @@ import HostStatusPills from "../HostStatusPills";
 import ModalPortal from "../ui/ModalPortal";
 import { useDialogFocus } from "../ui/useDialogFocus";
 import { SeverityBadge, StatusBadge, TypeBadge } from "./alertBadges";
-
-const ASSIGNMENT_ACTIONS = new Set(["assigned", "unassigned"]);
 
 const SECTION_TITLE =
 	"text-sm font-medium text-secondary-900 dark:text-white mb-2";

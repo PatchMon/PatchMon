@@ -6,6 +6,7 @@ import {
 import {
 	alertStatsQuery,
 	alertsAllQuery,
+	alertsPageQuery,
 	calendarEventsQuery,
 	complianceActiveScansQuery,
 	complianceDashboardQuery,
@@ -25,6 +26,7 @@ import {
 	vulnActionsQuery,
 	vulnSummaryQuery,
 } from "../queries/pageQueries";
+import { landingAlertListParams } from "./alertHandling";
 import { moduleStatePresent } from "./license";
 
 export const pageLoaders = {
@@ -119,6 +121,17 @@ const pagePrefetchers = {
 		savedCalendarFilters(qc).kinds?.length === 0
 			? []
 			: [qc.prefetchQuery(defaultCalendarEventsQuery(qc))],
+	"/reporting": (qc, search) => {
+		const tab = new URLSearchParams(search).get("tab");
+		if (tab && tab !== "alerts") return [];
+		return [
+			qc.prefetchQuery({
+				...alertsPageQuery(landingAlertListParams(search)),
+				staleTime: 30 * 1000,
+			}),
+			qc.prefetchQuery({ ...alertStatsQuery, staleTime: 30 * 1000 }),
+		];
+	},
 	"/settings/licence": (qc) => [
 		qc.prefetchQuery(licenseStatusQuery),
 		qc.prefetchQuery(licenseEntitlementsQuery),
@@ -160,7 +173,8 @@ const resolvePrefetcher = (path) => {
 		const tab = dashboardTabFor(new URLSearchParams(search).get("tab"));
 		return tab ? dashboardTabPrefetchers[tab] : undefined;
 	}
-	return pagePrefetchers[pathname];
+	const page = pagePrefetchers[pathname];
+	return page && ((qc) => page(qc, search));
 };
 
 export const prefetchRoute = (path) => {
