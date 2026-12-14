@@ -270,6 +270,71 @@ docker compose up -d
 
 Check the [GitHub releases page](https://github.com/PatchMon/PatchMon/releases) for version-specific changes and migration notes before upgrading.
 
+#### Before you upgrade to 2.2.0 {#before-you-upgrade-to-2-2-0}
+
+PatchMon 2.2.0 changes the database the first time it starts, and an earlier version will not start against the upgraded database. Do steps 1 and 2 while your current version is still running.
+
+**1. Back up the database**
+
+```bash
+docker compose exec -T database pg_dump -U patchmon_user -d patchmon_db > patchmon-before-2.2.0.sql
+```
+
+Use your own `POSTGRES_USER` and `POSTGRES_DB` if you changed them in `.env`, and check that the file is not empty before you continue. On a community-script install (Proxmox LXC, bare-metal Postgres) the equivalent is `sudo -u postgres pg_dump -d patchmon_db > patchmon-before-2.2.0.sql`.
+
+Switching back to the old image alone is not a way back: the old server refuses to start against the upgraded database and Docker restarts it in a loop. Going back means pinning the image tag to the version you were running (for example `ghcr.io/patchmon/patchmon-server:2.1.8`; `latest` now pulls 2.2.0), putting back your old compose file if you changed it, restoring this backup into an empty database, and starting the stack:
+
+```bash
+docker compose down
+docker volume rm <project>_postgres_data
+docker compose up -d --wait database
+docker compose exec -T database psql -U patchmon_user -d patchmon_db < patchmon-before-2.2.0.sql
+docker compose up -d
+```
+
+Replace `<project>` with your Compose project name (`patchmon` unless you changed it; `docker volume ls` shows it). Anything recorded after the backup was taken is lost.
+
+**2. Check for duplicate usernames and emails**
+
+From 2.2.0, usernames and email addresses are unique regardless of letter case, and a username cannot equal another account's email address. Earlier versions allowed both, and the upgrade stops part-way if your install holds such accounts. Connect to the database:
+
+```bash
+docker compose exec database psql -U patchmon_user -d patchmon_db
+```
+
+and run these three queries, which only read:
+
+```sql
+SELECT LOWER(username) AS duplicate, COUNT(*) FROM users GROUP BY LOWER(username) HAVING COUNT(*) > 1;
+
+SELECT LOWER(email) AS duplicate, COUNT(*) FROM users GROUP BY LOWER(email) HAVING COUNT(*) > 1;
+
+SELECT a.id, a.username, b.id AS email_owner_id, b.email
+FROM users a JOIN users b ON LOWER(b.email) = LOWER(a.username) AND b.id <> a.id;
+```
+
+All three must return no rows. If any returns rows, resolve them now, before upgrading, with steps 1 to 3 of [Fix: Duplicate Usernames or Emails Block Startup](#fix-duplicate-usernames-or-emails). Skip step 4 of that section: there is no migration marker to clear until an upgrade has failed.
+
+**3. Remove the `guacd` service**
+
+In-browser RDP has been removed and the server no longer uses the `guacd` container. Follow [Upgrading to 2.1.55: in-browser RDP removed](#upgrading-to-2-1-55-rdp-removed), which ends with the `docker compose pull` and `docker compose up -d --remove-orphans` that perform the upgrade.
+
+**4. Let the first start finish**
+
+On its first start the new server applies its database migrations before it listens for connections, so PatchMon is unavailable until they finish. They add new tables and columns, copy your existing patch policies and each host's integration settings into Host Policies (see [the note on rollout rings](#upgrading-rollout-rings)), and add the uniqueness rules checked in step 2. No existing table or column is removed.
+
+How long this takes depends mostly on how many patch runs the database holds. These figures were measured in a lab (Postgres 17 on a shared, busy server) and are examples, not guarantees:
+
+| Install | Database size | Migrations | `docker compose up -d` to healthy |
+|---------|---------------|------------|-----------------------------------|
+| 6 hosts, 60 patch runs | under 10 MB | about 2 seconds | about 5 seconds |
+| 200 hosts, 200,000 patch runs, 200,000 host package rows | about 300 MB | about 4 seconds | about 6 seconds |
+| 2,000 hosts, 2 million patch runs, 2 million host package rows | about 3.4 GB | about 21 seconds | about 23 seconds |
+
+Do not restart or stop the server while the migrations run. If the first start is interrupted, the next start stops with a `[migrate]` block that names the statement to run; see "Fix: Stuck on Dirty" in [Server Troubleshooting](#server-troubleshooting).
+
+The upgrade is complete when `docker compose logs server` shows a `[migrate]` line ending `applied successfully (version N)` and `curl http://localhost:3000/health` returns `healthy`.
+
 #### Upgrading to the release with policy rollout rings {#upgrading-rollout-rings}
 
 One of its database migrations adds a unique index to the `patch_runs` table, and the index is not built `CONCURRENTLY`. While it is being built, new patch runs and patch run output cannot be written, so the server finishes starting only once it is done. How long that takes depends on how many patch runs the database holds. On an install with a large patch history, upgrade outside a patching window.
@@ -341,11 +406,11 @@ docker compose up -d
 **Verify**
 
 - `docker compose ps` shows `server`, `database` and `redis` running, and `server` becomes healthy.
-- `docker compose logs server` contains `[migrate] applied successfully` and no errors after it.
+- `docker compose logs server` contains a `[migrate]` line ending `applied successfully (version N)`, where `N` is a number, and no errors after it.
 - You can log in with your existing account, and your hosts, packages and history are present.
 - Agents reconnect and their last check-in time updates.
 
-If the server exits straight after `[migrate] applied successfully`, check the server logs (see **Troubleshooting** below) and that `REDIS_PASSWORD` and the database settings in `.env` are set.
+If the server exits straight after the `applied successfully` line, check the server logs (see **Troubleshooting** below) and that `REDIS_PASSWORD` and the database settings in `.env` are set.
 
 **Roll back**
 
@@ -418,7 +483,7 @@ Verify that `REDIS_PASSWORD` in your `.env` is set. The Redis container uses thi
 
 At startup the server logs a `connecting to redis` line whose `addr` field shows the Redis address it resolved (for example `redis:6379`), and the same address appears in the `[fatal] redis` line if the connection fails. If it shows `localhost:6379`, `REDIS_HOST` is not reaching the `server` container: check the variable is set in `.env` (or the service's `environment:` block) and recreate the container.
 
-#### Server exits straight after "[migrate] applied successfully"
+#### Server exits straight after the migrations are applied
 
 The server stopped on a fatal startup error, most often Redis being unreachable or rejecting `REDIS_PASSWORD`. Fatal startup errors are always printed to the container output as a line starting `[fatal]`, even when `ENABLE_LOGGING=false`, so check `docker compose logs server` for it.
 
@@ -833,6 +898,8 @@ helm upgrade patchmon oci://ghcr.io/ruthlessbeat200/charts/patchmon \
 ```
 
 When the new pod starts, `golang-migrate` applies any pending schema migrations automatically. No manual Job is required.
+
+Before moving to 2.2.0, back up the database and run the duplicate username and email check described in [Before you upgrade to 2.2.0](#before-you-upgrade-to-2-2-0) against your PatchMon database. An earlier image will not start against a database that 2.2.0 has upgraded.
 
 #### Pinning individual tags
 
@@ -1360,7 +1427,7 @@ Migrations run inside the server pod on startup. Follow the startup logs:
 kubectl logs -n patchmon deploy/patchmon-server --since=5m | grep migrate
 ```
 
-You should see lines like `[migrate] running migrations from embedded binary` and either `[migrate] applied successfully (version N)` or `[migrate] already up to date`.
+You should see lines like `[migrate] running migrations from embedded binary` and, for each set of migrations, either a line ending `applied successfully (version N)` (for example `[migrate] core applied successfully (version N)`, where `N` is a number) or one ending `already up to date`.
 
 #### Health check
 
@@ -7140,6 +7207,8 @@ docker stats --no-stream
 
 The health endpoint at `/health` is **public and unauthenticated** and reports the status of both the Postgres connection and the Redis connection. A `503 Service Unavailable` from `/health` means at least one dependency is down.
 
+Point uptime monitors and load balancer checks at `/health` on the server's root, not under `/api/v1`. `/api/v1/health` is not a health endpoint: the server answers it with the web interface and status `200` whatever state the database and Redis are in.
+
 Check the values of your `.env` without leaking secrets:
 
 ```bash
@@ -7331,7 +7400,9 @@ Usernames and email addresses are unique regardless of letter case, so `Bob` and
 
 The message lists up to 20 collisions of each kind; the queries in step 1 list them all. The migration is left marked dirty, so the next start prints the `[migrate]` dirty-marker block described above instead of this list. Do not clear the marker until the duplicates are resolved, or the migration fails again.
 
-To avoid the stop altogether, run the three queries in step 1 on the old version before you upgrade. If they all return no rows, this check passes; if any returns rows, resolve them with steps 2 and 3 first, and skip step 4, since there is no marker to clear.
+With the stock compose file the `server` service has `restart: unless-stopped`, so Docker keeps restarting it and the list is only printed by the first of those starts. To find it, run `docker compose logs server | grep -m1 'cannot make usernames'`. Stop the loop while you work with `docker compose stop server`; the `database` service stays up.
+
+The database is now part-way through the upgrade: the migrations before this one are applied and stay applied. The version you upgraded from will not start against it, so either finish the upgrade with the steps below or restore the database backup you took beforehand (see [Before you upgrade to 2.2.0](#before-you-upgrade-to-2-2-0)).
 
 ##### 1. List the duplicates
 
@@ -7380,11 +7451,11 @@ UPDATE users SET email = '<new unique address>', is_active = false, updated_at =
 WHERE id = '<id of the account to change>';
 ```
 
-For a username that equals another account's email, rename the username with the first statement, unless the email belongs to the account nobody uses, in which case change that email with the second.
+The two statements are not alternatives. An account that appears in both the username list and the email list, such as `Bob` with `Bob@Example.com` next to `bob` with `bob@example.com`, needs both.
+
+For a username that equals another account's email, rename the username with the first statement, unless the email belongs to the account nobody uses, in which case change that email with the second. The renamed username keeps its `@`, for example `erin@example.com_dup_3f2a91c0`. That is valid for an existing account, and the person can sign in with it.
 
 Run all three queries from step 1 again. They must return no rows.
-
-If a name stays blocked after its account was deleted with triggers disabled, list and remove leftover `user_identifiers` rows that no longer belong to any account with `SELECT * FROM user_identifiers ui WHERE NOT EXISTS (SELECT 1 FROM users u WHERE u.id = ui.user_id);` followed by `DELETE FROM user_identifiers ui WHERE NOT EXISTS (SELECT 1 FROM users u WHERE u.id = ui.user_id);`.
 
 ##### 4. Clear the marker and restart
 
@@ -7394,7 +7465,11 @@ Clear the marker so the migration runs again:
 UPDATE schema_migrations SET version = 86, dirty = false;
 ```
 
-This is the same statement the `[migrate]` block prints on the next start. Then restart PatchMon as in step 4 of "Fix: Stuck on Dirty". The migration runs again, creates the indexes and the `user_identifiers` table, and the server starts. Tell the affected people about any username or email you changed: they sign in with the new one from then on.
+This is the same statement the `[migrate]` block prints on the next start. Then restart PatchMon as in step 4 of "Fix: Stuck on Dirty" (`docker compose up -d` is enough if you stopped the server earlier). The migration runs again, creates the indexes and the `user_identifiers` table, and the server starts. Tell the affected people about any username or email you changed: they sign in with the new one from then on.
+
+##### Later: a name stays blocked after its account was deleted
+
+This applies only to a server that has completed this migration. The `user_identifiers` table does not exist before then, so do not run these statements while recovering from the failed start above. If a name stays blocked after its account was deleted with triggers disabled, list and remove leftover `user_identifiers` rows that no longer belong to any account with `SELECT * FROM user_identifiers ui WHERE NOT EXISTS (SELECT 1 FROM users u WHERE u.id = ui.user_id);` followed by `DELETE FROM user_identifiers ui WHERE NOT EXISTS (SELECT 1 FROM users u WHERE u.id = ui.user_id);`.
 
 #### Fix: Run Migrations Manually
 

@@ -64,6 +64,11 @@ func main() {
 	}
 }
 
+func briefErr(err error) error {
+	brief, _ := ourmigrate.WithoutStatement(err)
+	return brief
+}
+
 func run(s sequence, dbURL string, args []string) error {
 	m, err := s.open(dbURL)
 	if err != nil {
@@ -79,7 +84,7 @@ func run(s sequence, dbURL string, args []string) error {
 			return nil
 		}
 		if upErr != nil {
-			return fmt.Errorf("%s migration up failed: %w", s.label, upErr)
+			return fmt.Errorf("%s migration up failed: %w", s.label, briefErr(upErr))
 		}
 		fmt.Printf("%s: migrations completed successfully\n", s.label)
 	case "down":
@@ -93,7 +98,7 @@ func run(s sequence, dbURL string, args []string) error {
 			return nil
 		}
 		if downErr != nil {
-			return fmt.Errorf("%s migration down failed: %w", s.label, downErr)
+			return fmt.Errorf("%s migration down failed: %w", s.label, briefErr(downErr))
 		}
 		fmt.Printf("%s: rollback completed successfully\n", s.label)
 	case "force":
