@@ -12,6 +12,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -504,24 +505,11 @@ func getServerVersionInfo() (*ServerVersionInfo, error) {
 	req.Header.Set("X-API-ID", credentials.APIID)
 	req.Header.Set("X-API-KEY", credentials.APIKey)
 
-	// Create HTTP client with proper timeouts (shorter for version checks)
-	httpClient := &http.Client{
-		Timeout: versionCheckTimeout,
-		Transport: &http.Transport{
-			ResponseHeaderTimeout: 5 * time.Second,
-		},
-	}
-
-	// Operator-gated insecure TLS for lab/air-gapped deployments.
-	if cfg.SkipSSLVerify || client.IsSkipSSLVerifyEnvSet() {
+	skipVerify := cfg.SkipSSLVerify || client.IsSkipSSLVerifyEnvSet()
+	if skipVerify {
 		logger.Warn("TLS verification disabled for version check")
-		httpClient.Transport = &http.Transport{
-			ResponseHeaderTimeout: 5 * time.Second,
-			TLSClientConfig: &tls.Config{
-				InsecureSkipVerify: true,
-			},
-		}
 	}
+	httpClient := newVersionCheckClient(skipVerify, http.ProxyFromEnvironment)
 
 	resp, err := httpClient.Do(req)
 	if err != nil {
@@ -544,6 +532,23 @@ func getServerVersionInfo() (*ServerVersionInfo, error) {
 	offerKeyBundle(versionInfo.KeyBundle)
 
 	return &versionInfo, nil
+}
+
+func newVersionCheckClient(skipVerify bool, proxy func(*http.Request) (*url.URL, error)) *http.Client {
+	transport := &http.Transport{
+		Proxy:                 proxy,
+		ResponseHeaderTimeout: 5 * time.Second,
+	}
+	// Operator-gated insecure TLS for lab/air-gapped deployments.
+	if skipVerify {
+		transport.TLSClientConfig = &tls.Config{
+			InsecureSkipVerify: true,
+		}
+	}
+	return &http.Client{
+		Timeout:   versionCheckTimeout,
+		Transport: transport,
+	}
 }
 
 type stallReader struct {
