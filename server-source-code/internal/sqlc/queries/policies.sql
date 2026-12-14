@@ -213,6 +213,26 @@ LEFT JOIN LATERAL (
 WHERE sqlc.narg(host_ids)::TEXT[] IS NULL OR h.id = ANY(sqlc.narg(host_ids)::TEXT[])
 ORDER BY h.id;
 
+-- Keep the winner's ORDER BY in step with GetAssignedPolicyForHost.
+-- name: ListOverrideScheduleLayers :many
+SELECT o.host_id, h.friendly_name, o.settings AS override_settings,
+       COALESCE(w.settings, '{}'::jsonb) AS policy_settings
+FROM host_policy_overrides o
+JOIN hosts h ON h.id = o.host_id
+LEFT JOIN LATERAL (
+    SELECT p.settings
+    FROM policy_assignments pa
+    JOIN policies p ON p.id = pa.policy_id
+    WHERE NOT p.is_default
+      AND ((pa.target_type = 'host' AND pa.target_id = h.id)
+           OR (pa.target_type = 'group' AND EXISTS (
+                SELECT 1 FROM host_group_memberships m WHERE m.host_id = h.id AND m.host_group_id = pa.target_id)))
+    ORDER BY (pa.target_type = 'host') DESC, p.priority, p.created_at, p.id
+    LIMIT 1
+) w ON true
+WHERE o.settings -> 'schedule' IS NOT NULL
+ORDER BY h.friendly_name, o.host_id;
+
 -- name: GetDefaultPolicySettings :one
 SELECT id, name, settings FROM policies WHERE is_default;
 
