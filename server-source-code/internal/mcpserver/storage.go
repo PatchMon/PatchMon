@@ -81,11 +81,17 @@ func (s *storage) registration(ctx context.Context, id string) (Client, error) {
 	}
 	return Client{ID: r.ID, Name: r.Name, RedirectURIs: r.RedirectURIs}, nil
 }
+func lookupError(err error) error {
+	if authfail.Outage(err) {
+		return unavailableError{err}
+	}
+	return fosite.ErrNotFound
+}
 func (s *storage) metadataClient(ctx context.Context, id string) (Client, error) {
 	rec, err := s.q(ctx).ClientRecord(ctx, id)
 	cached := err == nil
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return Client{}, unavailableError{err}
+		return Client{}, lookupError(err)
 	}
 	if cached {
 		if !rec.Enabled {
@@ -113,12 +119,12 @@ func (s *storage) metadataClient(ctx context.Context, id string) (Client, error)
 	if errors.Is(err, pgx.ErrNoRows) {
 		r, err := s.q(ctx).Client(ctx, id)
 		if err != nil {
-			return Client{}, fosite.ErrNotFound
+			return Client{}, lookupError(err)
 		}
 		return Client{ID: r.ID, Name: r.Name, RedirectURIs: r.RedirectURIs}, nil
 	}
 	if err != nil {
-		return Client{}, err
+		return Client{}, lookupError(err)
 	}
 	if !enabled {
 		return Client{}, fosite.ErrNotFound

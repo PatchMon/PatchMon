@@ -2,6 +2,7 @@ package authfail
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -58,5 +59,26 @@ func TestWriteUnavailableTruncatesLoggedInput(t *testing.T) {
 	WriteUnavailable(httptest.NewRecorder(), "test", errors.New("down"), "api_id", strings.Repeat("x", 100000))
 	if buf.Len() > 1024 {
 		t.Errorf("log line is %d bytes, want attacker input truncated", buf.Len())
+	}
+}
+
+func TestWriteUnavailableDoesNotLogACancelledRequest(t *testing.T) {
+	var buf bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+	defer slog.SetDefault(prev)
+
+	rec := httptest.NewRecorder()
+	WriteUnavailable(rec, "test", fmt.Errorf("get user: %w", context.Canceled))
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d, want 503", rec.Code)
+	}
+	if buf.Len() != 0 {
+		t.Errorf("a cancelled request was logged: %s", buf.String())
+	}
+
+	WriteUnavailable(httptest.NewRecorder(), "test", errors.New("down"))
+	if !strings.Contains(buf.String(), "test: lookup failed") {
+		t.Errorf("an outage was not logged: %q", buf.String())
 	}
 }

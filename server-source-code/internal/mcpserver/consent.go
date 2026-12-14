@@ -132,6 +132,14 @@ func hasResourceScope(list []string) bool {
 	return false
 }
 
+func refuse(w http.ResponseWriter, err error, status int, message string) {
+	if ue := (unavailableError{}); errors.As(err, &ue) {
+		unavailable(w, ue)
+		return
+	}
+	fail(w, status, message)
+}
+
 func (s *Server) Authorize(w http.ResponseWriter, r *http.Request) {
 	securityHeaders(w)
 	w = &issuerResponseWriter{ResponseWriter: w, issuer: s.issuer(r.Context())}
@@ -174,12 +182,12 @@ func (s *Server) Authorize(w http.ResponseWriter, r *http.Request) {
 	}
 	u, perms, err := userPermissions(ctx, st.q(ctx), userID)
 	if err != nil {
-		fail(w, 403, "insufficient_permissions")
+		refuse(w, err, 403, "insufficient_permissions")
 		return
 	}
 	client, err := st.GetClient(ctx, query.Get("client_id"))
 	if err != nil {
-		fail(w, 400, "invalid_client")
+		refuse(w, err, 400, "invalid_client")
 		return
 	}
 	matched := false
@@ -260,7 +268,7 @@ func (s *Server) Authorize(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if _, perms, err = userPermissions(ctx, tx.MCPOAuthQueries, userID); err != nil {
-		fail(w, 403, "insufficient_permissions")
+		refuse(w, err, 403, "insufficient_permissions")
 		return
 	}
 	current, err := tx.Settings(ctx)
@@ -285,7 +293,7 @@ func (s *Server) Authorize(w http.ResponseWriter, r *http.Request) {
 	ar.GrantAudience(st.resource)
 	b, _ := json.Marshal(allowed)
 	if _, err := st.GetClient(ctx, client.GetID()); err != nil {
-		fail(w, 400, "invalid_client")
+		refuse(w, err, 400, "invalid_client")
 		return
 	}
 	expires := time.Now().Add(time.Hour + 5*time.Minute)

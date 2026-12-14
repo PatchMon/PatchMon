@@ -1760,6 +1760,9 @@ func (h *AuthHandler) sessionFromRefreshCookie(r *http.Request) (userID, session
 		return "", ""
 	}
 	sess, err := h.sessions.GetByRefreshToken(r.Context(), c.Value)
+	if authfail.Outage(err) && !errors.Is(err, context.Canceled) && h.log != nil {
+		h.log.Error("logout session lookup failed, session not revoked", "user_id", sub, "error", err)
+	}
 	if err != nil || sess == nil || sess.UserID != sub {
 		return "", ""
 	}
@@ -2178,6 +2181,10 @@ func (h *AuthHandler) Signup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s, err := h.settings.GetFirst(r.Context())
+	if authfail.Outage(err) {
+		authfail.WriteUnavailable(w, "auth signup: settings", err)
+		return
+	}
 	if err != nil || s == nil || !s.SignupEnabled {
 		Error(w, http.StatusForbidden, "User signup is currently disabled")
 		return

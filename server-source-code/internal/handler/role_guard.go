@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"strings"
 
+	"github.com/PatchMon/PatchMon/server-source-code/internal/authfail"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 	"github.com/jackc/pgx/v5"
@@ -27,22 +28,34 @@ func missingPermissions(holder, target *models.RolePermission) []string {
 // roleCovers reports whether callerRole may assign targetRole, or edit or act on its users:
 // superadmin always may, anyone else must hold every permission targetRole grants.
 func roleCovers(ctx context.Context, perms *store.PermissionsStore, callerRole, targetRole string) bool {
+	ok, _ := roleCoverage(ctx, perms, callerRole, targetRole)
+	return ok
+}
+
+// roleCoverage is roleCovers that also returns the error of a permission lookup that could not run.
+func roleCoverage(ctx context.Context, perms *store.PermissionsStore, callerRole, targetRole string) (bool, error) {
 	if callerRole == "superadmin" {
-		return true
+		return true, nil
 	}
 	caller, err := perms.GetByRole(ctx, callerRole)
+	if authfail.Outage(err) {
+		return false, err
+	}
 	if err != nil || caller == nil {
-		return false
+		return false, nil
 	}
 	target, err := perms.GetByRole(ctx, targetRole)
 	if errors.Is(err, pgx.ErrNoRows) {
 		// UserPermissions grants full access to admin and superadmin when their row is missing.
-		return targetRole != "admin" && targetRole != "superadmin"
+		return targetRole != "admin" && targetRole != "superadmin", nil
+	}
+	if authfail.Outage(err) {
+		return false, err
 	}
 	if err != nil || target == nil {
-		return false
+		return false, nil
 	}
-	return len(missingPermissions(caller, target)) == 0
+	return len(missingPermissions(caller, target)) == 0, nil
 }
 
 // canGrantRole reports whether callerRole may give targetRole, which must exist, to someone.
