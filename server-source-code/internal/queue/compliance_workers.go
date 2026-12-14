@@ -178,7 +178,7 @@ func NewRunScanHandler(registry *agentregistry.Registry, db *database.DB, poolCa
 }
 
 // ProcessTask implements asynq.Handler.
-func (h *RunScanHandler) ProcessTask(ctx context.Context, t *asynq.Task) (err error) {
+func (h *RunScanHandler) ProcessTask(ctx context.Context, t *asynq.Task) error {
 	var p RunScanPayload
 	if err := json.Unmarshal(t.Payload(), &p); err != nil {
 		return fmt.Errorf("decode run_scan payload: %v: %w", err, asynq.SkipRetry)
@@ -192,12 +192,16 @@ func (h *RunScanHandler) ProcessTask(ctx context.Context, t *asynq.Task) (err er
 	}
 	if d != nil {
 		ctx = hostctx.WithDB(ctx, d)
-		defer func() {
-			if !errors.Is(err, ErrRetryLater) {
-				_ = d.Queries.DeleteComplianceQueuedScan(ctx, p.HostID)
-			}
-		}()
 	}
+	// Not deferred: a panic leaves the task to be retried, so its queued record must stay.
+	err = h.runScan(ctx, p, d)
+	if d != nil && !errors.Is(err, ErrRetryLater) {
+		_ = d.Queries.DeleteComplianceQueuedScan(ctx, p.HostID)
+	}
+	return err
+}
+
+func (h *RunScanHandler) runScan(ctx context.Context, p RunScanPayload, d *database.DB) error {
 	taskID, _ := asynq.GetTaskID(ctx)
 	retryCount, _ := asynq.GetRetryCount(ctx)
 	attempt := int32(retryCount + 1)
