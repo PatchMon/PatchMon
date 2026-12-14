@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -45,6 +46,40 @@ func freshDatabase(t *testing.T) string {
 	u, _ := url.Parse(shared)
 	u.Path = "/" + name
 	return u.String()
+}
+
+// The migration lists each group's values in the database's collation order, which differs between C and en_US.
+func listedValues(msg, prefix string) ([]string, bool) {
+	_, rest, ok := strings.Cut(msg, prefix)
+	if !ok {
+		return nil, false
+	}
+	list, _, ok := strings.Cut(rest, ")")
+	if !ok {
+		return nil, false
+	}
+	values := strings.Split(list, ", ")
+	slices.Sort(values)
+	return values, true
+}
+
+func TestListedValuesIgnoresCollationOrder(t *testing.T) {
+	want := []string{"'BOB'", "'Bob'", "'bob'"}
+	for _, msg := range []string{
+		"users.username: bob (3 rows: 'BOB', 'Bob', 'bob'). users.email: x (2 rows: 'X', 'x')",
+		"users.username: bob (3 rows: 'bob', 'Bob', 'BOB'). users.email: x (2 rows: 'x', 'X')",
+	} {
+		got, ok := listedValues(msg, "users.username: bob (3 rows: ")
+		if !ok || !slices.Equal(got, want) {
+			t.Errorf("listedValues(%q) = %v, %v, want %v", msg, got, ok, want)
+		}
+	}
+	if got, ok := listedValues("users.username: bob (2 rows: 'Bob', 'bob')", "users.username: bob (3 rows: "); ok {
+		t.Errorf("a different row count matched: %v", got)
+	}
+	if got, _ := listedValues("users.username: bob (3 rows: 'Bob', 'bob', 'bobby')", "users.username: bob (3 rows: "); slices.Equal(got, want) {
+		t.Error("a different set of values compared equal")
+	}
 }
 
 func TestUsersCaseInsensitiveUniquePreflight(t *testing.T) {
@@ -123,9 +158,23 @@ func TestUsersCaseInsensitiveUniquePreflight(t *testing.T) {
 		t.Fatal("migration applied over case-variant duplicates")
 	}
 	t.Logf("refusal: %v", err)
+	for _, group := range []struct {
+		prefix string
+		values []string
+	}{
+		{"users.username: bob (3 rows: ", []string{"'BOB'", "'Bob'", "'bob'"}},
+		{"users.email: carol@example.com (2 rows: ", []string{"'Carol@Example.com'", "'carol@example.com'"}},
+	} {
+		got, ok := listedValues(err.Error(), group.prefix)
+		if !ok {
+			t.Errorf("error lacks %q", group.prefix)
+			continue
+		}
+		if !slices.Equal(got, group.values) {
+			t.Errorf("%q lists %v, want %v in any order", group.prefix, got, group.values)
+		}
+	}
 	for _, want := range []string{
-		"users.username: bob (3 rows: 'BOB', 'Bob', 'bob')",
-		"users.email: carol@example.com (2 rows: 'Carol@Example.com', 'carol@example.com')",
 		"username matching another account's email: erin@example.com (username 'erin@example.com' of user u7, email 'Erin@Example.com' of user u8)",
 		`"Fix: Duplicate Usernames or Emails Block Startup"`,
 		"No changes were made",

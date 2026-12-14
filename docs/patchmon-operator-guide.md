@@ -7331,6 +7331,8 @@ Usernames and email addresses are unique regardless of letter case, so `Bob` and
 
 The message lists up to 20 collisions of each kind; the queries in step 1 list them all. The migration is left marked dirty, so the next start prints the `[migrate]` dirty-marker block described above instead of this list. Do not clear the marker until the duplicates are resolved, or the migration fails again.
 
+To avoid the stop altogether, run the three queries in step 1 on the old version before you upgrade. If they all return no rows, this check passes; if any returns rows, resolve them with steps 2 and 3 first, and skip step 4, since there is no marker to clear.
+
 ##### 1. List the duplicates
 
 Connect to the database as in step 1 of "Fix: Stuck on Dirty" above, then run:
