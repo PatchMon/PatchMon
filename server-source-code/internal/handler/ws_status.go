@@ -147,8 +147,9 @@ func (h *WSStatusHandler) authorizedBulkStatus(w http.ResponseWriter, r *http.Re
 		Error(w, http.StatusInternalServerError, "failed to load host status")
 		return nil
 	}
-	for apiID := range statusMap {
-		if _, ok := allowed[apiID]; !ok {
+	scope := hostctx.TenantHostKey(r.Context())
+	for apiID, info := range statusMap {
+		if _, ok := allowed[apiID]; !ok || info.Scope != scope {
 			statusMap[apiID] = agentregistry.ConnectionInfo{Connected: false, Secure: false}
 		}
 	}

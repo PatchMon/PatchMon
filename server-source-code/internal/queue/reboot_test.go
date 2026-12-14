@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/PatchMon/PatchMon/server-source-code/internal/agentregistry"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtime"
@@ -53,11 +54,21 @@ func (f fakeHosts) GetByID(context.Context, string) (*models.Host, error) { retu
 
 type fakeAgents struct {
 	connected bool
+	scope     string
 	sent      []byte
 	err       error
 }
 
 func (f *fakeAgents) IsConnected(string) bool { return f.connected }
+func (f *fakeAgents) Get(string) agentregistry.ConnectionInfo {
+	return agentregistry.ConnectionInfo{Connected: f.connected, Scope: f.scope}
+}
+func (f *fakeAgents) SendMessageScoped(apiID, scope string, messageType int, data []byte) error {
+	if scope != f.scope {
+		return agentregistry.ErrNotConnected
+	}
+	return f.SendMessage(apiID, messageType, data)
+}
 func (f *fakeAgents) SendMessage(_ string, _ int, data []byte) error {
 	f.sent = data
 	return f.err

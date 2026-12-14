@@ -19,7 +19,7 @@ import (
 
 type scanAgents interface {
 	Get(apiID string) agentregistry.ConnectionInfo
-	SendJSON(apiID string, v any) error
+	SendJSONScoped(apiID, scope string, v any) error
 }
 
 type scanLicence interface {
@@ -143,11 +143,12 @@ func startPolicyScans(agents scanAgents, dbp database.DBProvider, lic scanLicenc
 					continue
 				}
 			}
-			if agentSkipReason(agents.Get(s.ApiID), scope) != "" {
+			info := agents.Get(s.ApiID)
+			if agentSkipReason(info, scope) != "" {
 				continue
 			}
 			_ = q.SetVulnManualRequest(ctx, s.HostID)
-			if err := agents.SendJSON(s.ApiID, map[string]any{"type": "vuln_scan"}); err != nil {
+			if err := agents.SendJSONScoped(s.ApiID, info.Scope, map[string]any{"type": "vuln_scan"}); err != nil {
 				continue
 			}
 			sent = append(sent, s.HostID)

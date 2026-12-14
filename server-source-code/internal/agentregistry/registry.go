@@ -54,6 +54,7 @@ type ConnectionInfo struct {
 type agentConn struct {
 	ws      *websocket.Conn
 	writeMu sync.Mutex
+	scope   string
 }
 
 // Registry tracks agent WebSocket connections for frontend status display and
@@ -117,7 +118,6 @@ func (c ConnectionInfo) HasCapability(cap string) bool {
 func (r *Registry) SetConnection(apiID string, conn *websocket.Conn) {
 	now := time.Now().UTC()
 	r.mu.Lock()
-	r.conns[apiID] = &agentConn{ws: conn}
 	r.podMap[apiID] = r.podID
 	// Mirror Register() so SetConnection alone is enough to flip the entry to
 	// "connected" with a fresh LastConnectedAt and a cleared DisconnectedAt.
@@ -128,6 +128,7 @@ func (r *Registry) SetConnection(apiID string, conn *websocket.Conn) {
 	prev.LastConnectedAt = &now
 	prev.DisconnectedAt = nil
 	r.meta[apiID] = prev
+	r.conns[apiID] = &agentConn{ws: conn, scope: prev.Scope}
 	// Both carried from the Register call that precedes this on the upgrade
 	// path, so the presence record republished below keeps the agent's context
 	// label and its real TLS state. Secure must never be a constant here: the
@@ -243,6 +244,101 @@ func (r *Registry) SendMessageWithTimeout(apiID string, messageType int, data []
 			}
 		}
 		return ErrNotConnected
+	}
+	e.writeMu.Lock()
+	defer e.writeMu.Unlock()
+	_ = e.ws.SetWriteDeadline(time.Now().Add(timeout))
+	err := e.ws.WriteMessage(messageType, data)
+	_ = e.ws.SetWriteDeadline(time.Time{})
+	return err
+}
+
+// scopedEntry returns the connection for apiID only while the agent is connected in scope. ok is false on
+// any mismatch; a nil entry with ok means the agent is held by the pod named in pod.
+func (r *Registry) scopedEntry(apiID, scope string) (e *agentConn, pod string, ok bool) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	info, has := r.meta[apiID]
+	if !has || !info.Connected || info.Scope != scope {
+		return nil, "", false
+	}
+	e = r.conns[apiID]
+	if e != nil && e.scope != scope {
+		return nil, "", false
+	}
+	return e, r.podMap[apiID], true
+}
+
+func (r *Registry) forwardScoped(pod, apiID, scope string, messageType int, data []byte) error {
+	if r.rdb == nil {
+		return ErrNotConnected
+	}
+	if err := r.publishToPod(pod, apiID, messageType, data, &scope); err != nil {
+		return ErrNotConnected
+	}
+	return nil
+}
+
+func (r *Registry) SendJSONScoped(apiID, scope string, v any) error {
+	e, pod, ok := r.scopedEntry(apiID, scope)
+	if !ok {
+		return ErrNotConnected
+	}
+	if e == nil {
+		b, err := json.Marshal(v)
+		if err != nil {
+			return ErrNotConnected
+		}
+		return r.forwardScoped(pod, apiID, scope, websocket.TextMessage, b)
+	}
+	e.writeMu.Lock()
+	defer e.writeMu.Unlock()
+	return e.ws.WriteJSON(v)
+}
+
+func (r *Registry) SendJSONScopedWithTimeout(apiID, scope string, v any, timeout time.Duration) error {
+	e, _, ok := r.scopedEntry(apiID, scope)
+	if !ok {
+		return ErrNotConnected
+	}
+	if e == nil {
+		return r.SendJSONScoped(apiID, scope, v)
+	}
+	deadline := time.Now().Add(timeout)
+	for !e.writeMu.TryLock() {
+		if !time.Now().Before(deadline) {
+			return ErrSendTimeout
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	defer e.writeMu.Unlock()
+	if err := e.ws.SetWriteDeadline(deadline); err != nil {
+		return err
+	}
+	defer func() { _ = e.ws.SetWriteDeadline(time.Time{}) }()
+	return e.ws.WriteJSON(v)
+}
+
+func (r *Registry) SendMessageScoped(apiID, scope string, messageType int, data []byte) error {
+	e, pod, ok := r.scopedEntry(apiID, scope)
+	if !ok {
+		return ErrNotConnected
+	}
+	if e == nil {
+		return r.forwardScoped(pod, apiID, scope, messageType, data)
+	}
+	e.writeMu.Lock()
+	defer e.writeMu.Unlock()
+	return e.ws.WriteMessage(messageType, data)
+}
+
+func (r *Registry) SendMessageScopedWithTimeout(apiID, scope string, messageType int, data []byte, timeout time.Duration) error {
+	e, pod, ok := r.scopedEntry(apiID, scope)
+	if !ok {
+		return ErrNotConnected
+	}
+	if e == nil {
+		return r.forwardScoped(pod, apiID, scope, messageType, data)
 	}
 	e.writeMu.Lock()
 	defer e.writeMu.Unlock()
@@ -560,9 +656,10 @@ func (r *Registry) handlePubSubMessage(channel string, payload []byte) {
 	}
 	// per-pod channel: forward message to local WS
 	var fwd struct {
-		APIID       string `json:"api_id"`
-		MessageType int    `json:"message_type"`
-		DataB64     string `json:"data"`
+		APIID       string  `json:"api_id"`
+		MessageType int     `json:"message_type"`
+		DataB64     string  `json:"data"`
+		Scope       *string `json:"scope"`
 	}
 	if err := json.Unmarshal(payload, &fwd); err != nil {
 		slog.Error("agentregistry: invalid forward payload", "error", err)
@@ -571,6 +668,19 @@ func (r *Registry) handlePubSubMessage(channel string, payload []byte) {
 	data, err := base64.StdEncoding.DecodeString(fwd.DataB64)
 	if err != nil {
 		slog.Error("agentregistry: invalid forward data b64", "error", err)
+		return
+	}
+	if fwd.Scope != nil {
+		e, _, ok := r.scopedEntry(fwd.APIID, *fwd.Scope)
+		if !ok || e == nil {
+			slog.Error("agentregistry: forward to local send failed", "error", ErrNotConnected)
+			return
+		}
+		e.writeMu.Lock()
+		defer e.writeMu.Unlock()
+		if err := e.ws.WriteMessage(fwd.MessageType, data); err != nil {
+			slog.Error("agentregistry: forward to local send failed", "error", err)
+		}
 		return
 	}
 	// attempt local send
@@ -633,6 +743,13 @@ func (r *Registry) removePresence(apiID string) error {
 func (r *Registry) publishForward(apiID string, messageType int, data []byte) error {
 	r.mu.RLock()
 	pod := r.podMap[apiID]
+	r.mu.RUnlock()
+	return r.publishToPod(pod, apiID, messageType, data, nil)
+}
+
+// A nil scope keeps the envelope as peers without scoped sends expect it.
+func (r *Registry) publishToPod(pod, apiID string, messageType int, data []byte, scope *string) error {
+	r.mu.RLock()
 	self := r.podID
 	r.mu.RUnlock()
 	if pod == "" {
@@ -643,6 +760,9 @@ func (r *Registry) publishForward(apiID string, messageType int, data []byte) er
 	}
 	b64 := base64.StdEncoding.EncodeToString(data)
 	fwd := map[string]any{"api_id": apiID, "message_type": messageType, "data": b64}
+	if scope != nil {
+		fwd["scope"] = *scope
+	}
 	b, _ := json.Marshal(fwd)
 	ch := fmt.Sprintf("agent:pod:%s", pod)
 	return r.rdb.Publish(r.distCtx, ch, b).Err()

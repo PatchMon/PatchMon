@@ -262,9 +262,10 @@ func (h *DockerHandler) RunImageChecks(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusInternalServerError, "Failed to list Docker hosts")
 		return
 	}
+	scope := hostctx.TenantHostKey(r.Context())
 	connected := map[string]bool{}
 	if h.registry != nil {
-		for _, apiID := range h.registry.GetConnectedApiIDs(hostctx.TenantHostKey(r.Context())) {
+		for _, apiID := range h.registry.GetConnectedApiIDs(scope) {
 			connected[apiID] = true
 		}
 	}
@@ -274,7 +275,7 @@ func (h *DockerHandler) RunImageChecks(w http.ResponseWriter, r *http.Request) {
 			skipped++
 			continue
 		}
-		if err := h.registry.SendMessage(host.ApiID, websocket.TextMessage, dockerImageCheckCommand); err != nil {
+		if err := h.registry.SendMessageScoped(host.ApiID, scope, websocket.TextMessage, dockerImageCheckCommand); err != nil {
 			slog.Warn("docker image check: send failed", "host_id", host.HostID, "error", err)
 			skipped++
 			continue

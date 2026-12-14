@@ -13,6 +13,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/PatchMon/PatchMon/server-source-code/internal/agentregistry"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
@@ -39,7 +40,8 @@ const (
 
 type rebootAgentSender interface {
 	IsConnected(apiID string) bool
-	SendMessage(apiID string, messageType int, data []byte) error
+	Get(apiID string) agentregistry.ConnectionInfo
+	SendMessageScoped(apiID, scope string, messageType int, data []byte) error
 }
 
 type rebootEnqueuer interface {
@@ -621,13 +623,13 @@ func (h *HostRebootsHandler) requestAgentCancel(w http.ResponseWriter, r *http.R
 		JSON(w, http.StatusNotFound, map[string]string{"error": "Host not found"})
 		return
 	}
-	if h.agents == nil || !h.agents.IsConnected(host.ApiID) {
+	if h.agents == nil || !h.agents.IsConnected(host.ApiID) || h.agents.Get(host.ApiID).Scope != hostctx.TenantHostKey(r.Context()) {
 		JSON(w, http.StatusConflict, map[string]string{"error": "The agent is not connected, so the reboot cannot be cancelled"})
 		return
 	}
 	msg, err := json.Marshal(map[string]string{"type": "reboot_cancel", "reboot_id": row.ID})
 	if err == nil {
-		err = h.agents.SendMessage(host.ApiID, websocket.TextMessage, msg)
+		err = h.agents.SendMessageScoped(host.ApiID, hostctx.TenantHostKey(r.Context()), websocket.TextMessage, msg)
 	}
 	if err != nil {
 		h.log.Warn("reboot: cancel send failed", "reboot_id", row.ID, "error", err)

@@ -225,7 +225,7 @@ func (h *RunScanHandler) runScan(ctx context.Context, p RunScanPayload, d *datab
 		})
 	}
 
-	if !h.registry.IsConnected(p.ApiID) {
+	if !agentInTaskScope(h.registry, p.ApiID, p.Host) {
 		if h.integrationStatus != nil && h.integrationStatus.IsComplianceScanCancelled(ctx, p.HostID) {
 			h.log.Info("run_scan: cancelled, not re-queuing", "api_id", p.ApiID, "host_id", p.HostID)
 			if taskID != "" && d != nil {
@@ -320,7 +320,7 @@ func (h *RunScanHandler) runScan(ctx context.Context, p RunScanPayload, d *datab
 	if profileID != "" {
 		msg["profile_id"] = profileID
 	}
-	if err := h.registry.SendJSON(p.ApiID, msg); err != nil {
+	if err := sendJSONInTaskScope(h.registry, p.ApiID, p.Host, msg); err != nil {
 		if h.integrationStatus != nil && h.integrationStatus.IsComplianceScanCancelled(ctx, p.HostID) {
 			h.log.Info("run_scan: cancelled after write failed", "api_id", p.ApiID, "host_id", p.HostID)
 			if taskID != "" && d != nil {
@@ -348,7 +348,7 @@ func (h *RunScanHandler) runScan(ctx context.Context, p RunScanPayload, d *datab
 
 	if h.integrationStatus != nil && h.integrationStatus.IsComplianceScanCancelled(ctx, p.HostID) {
 		h.log.Info("run_scan: cancelled after dispatch, recalling scan", "api_id", p.ApiID, "host_id", p.HostID)
-		_ = h.registry.SendJSON(p.ApiID, map[string]interface{}{"type": "compliance_scan_cancel"})
+		_ = sendJSONInTaskScope(h.registry, p.ApiID, p.Host, map[string]interface{}{"type": "compliance_scan_cancel"})
 		if taskID != "" && d != nil {
 			_ = d.Queries.UpdateJobHistoryCompleted(ctx, taskID)
 		}
@@ -473,7 +473,7 @@ func (h *InstallComplianceToolsHandler) ProcessTask(ctx context.Context, t *asyn
 		}
 	}
 
-	if !h.registry.IsConnected(p.ApiID) {
+	if !agentInTaskScope(h.registry, p.ApiID, p.Host) {
 		msg := "Agent is not connected. Cannot run install."
 		maxRetry, _ := asynq.GetMaxRetry(ctx)
 		if taskID != "" && d != nil {
@@ -488,7 +488,7 @@ func (h *InstallComplianceToolsHandler) ProcessTask(ctx context.Context, t *asyn
 	}
 
 	msg := map[string]interface{}{"type": "install_scanner", "job_id": taskID}
-	if err := h.registry.SendJSON(p.ApiID, msg); err != nil {
+	if err := sendJSONInTaskScope(h.registry, p.ApiID, p.Host, msg); err != nil {
 		errMsg := "Failed to send install_scanner command to agent"
 		if taskID != "" && d != nil {
 			_ = d.Queries.UpdateJobHistoryFailed(ctx, db.UpdateJobHistoryFailedParams{JobID: taskID, ErrorMessage: &errMsg})

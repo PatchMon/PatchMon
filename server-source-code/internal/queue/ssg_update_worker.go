@@ -220,7 +220,7 @@ func (h *SSGUpgradeHandler) ProcessTask(ctx context.Context, t *asynq.Task) erro
 		})
 	}
 
-	if !h.registry.IsConnected(p.ApiID) {
+	if !agentInTaskScope(h.registry, p.ApiID, p.Host) {
 		h.log.Warn("ssg_upgrade: agent not connected", "api_id", p.ApiID, "host_id", p.HostID)
 		if taskID != "" && d != nil {
 			msg := "Agent not connected"
@@ -233,7 +233,7 @@ func (h *SSGUpgradeHandler) ProcessTask(ctx context.Context, t *asynq.Task) erro
 		"type":    "upgrade_ssg",
 		"version": p.SSGVersion,
 	})
-	if err := h.registry.SendMessage(p.ApiID, websocket.TextMessage, msg); err != nil {
+	if err := sendMessageInTaskScope(h.registry, p.ApiID, p.Host, websocket.TextMessage, msg); err != nil {
 		h.log.Warn("ssg_upgrade: write failed", "api_id", p.ApiID, "error", err)
 		if taskID != "" && d != nil {
 			errMsg := "Failed to send upgrade command to agent"

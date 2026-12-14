@@ -527,7 +527,7 @@ func (h *ReportNowHandler) ProcessTask(ctx context.Context, t *asynq.Task) error
 		})
 	}
 
-	if !h.registry.IsConnected(p.ApiID) {
+	if !agentInTaskScope(h.registry, p.ApiID, p.Host) {
 		h.log.Warn("report_now: agent not connected", "api_id", p.ApiID)
 		if taskID != "" && d != nil {
 			msg := "Agent not connected"
@@ -536,7 +536,7 @@ func (h *ReportNowHandler) ProcessTask(ctx context.Context, t *asynq.Task) error
 		return nil // Don't retry - agent may connect later, user can retry
 	}
 	msg := []byte(`{"type":"report_now"}`)
-	if err := h.registry.SendMessage(p.ApiID, websocket.TextMessage, msg); err != nil {
+	if err := sendMessageInTaskScope(h.registry, p.ApiID, p.Host, websocket.TextMessage, msg); err != nil {
 		h.log.Warn("report_now: write failed", "api_id", p.ApiID, "error", err)
 		return err // Retry on write failure - don't update job_history yet
 	}
@@ -579,7 +579,7 @@ func sendAgentCommand(ctx context.Context, h *ReportNowHandler, p ReportNowPaylo
 		})
 	}
 
-	if !h.registry.IsConnected(p.ApiID) {
+	if !agentInTaskScope(h.registry, p.ApiID, p.Host) {
 		h.log.Warn(msgType+": agent not connected", "api_id", p.ApiID)
 		if taskID != "" && d != nil {
 			msg := "Agent not connected"
@@ -588,7 +588,7 @@ func sendAgentCommand(ctx context.Context, h *ReportNowHandler, p ReportNowPaylo
 		return nil
 	}
 	msg := []byte(`{"type":"` + msgType + `"}`)
-	if err := h.registry.SendMessage(p.ApiID, websocket.TextMessage, msg); err != nil {
+	if err := sendMessageInTaskScope(h.registry, p.ApiID, p.Host, websocket.TextMessage, msg); err != nil {
 		h.log.Warn(msgType+": write failed", "api_id", p.ApiID, "error", err)
 		return err
 	}
@@ -778,7 +778,7 @@ func (h *UpdateAgentHandler) ProcessTask(ctx context.Context, t *asynq.Task) err
 		}
 	}
 
-	if !h.registry.IsConnected(p.ApiID) {
+	if !agentInTaskScope(h.registry, p.ApiID, p.Host) {
 		h.log.Warn("update_agent: agent not connected", "api_id", p.ApiID)
 		if taskID != "" && d != nil {
 			msg := "Agent not connected"
@@ -787,7 +787,7 @@ func (h *UpdateAgentHandler) ProcessTask(ctx context.Context, t *asynq.Task) err
 		return nil
 	}
 	msg := []byte(`{"type":"update_agent"}`)
-	if err := h.registry.SendMessage(p.ApiID, websocket.TextMessage, msg); err != nil {
+	if err := sendMessageInTaskScope(h.registry, p.ApiID, p.Host, websocket.TextMessage, msg); err != nil {
 		h.log.Warn("update_agent: write failed", "api_id", p.ApiID, "error", err)
 		return err
 	}
@@ -925,7 +925,7 @@ func (h *RunPatchHandler) ProcessTask(ctx context.Context, t *asynq.Task) error 
 		return err
 	}
 
-	if !h.registry.IsConnected(p.ApiID) {
+	if !agentInTaskScope(h.registry, p.ApiID, p.Host) {
 		// Check if the patch run still exists in the DB (user may have deleted it).
 		run, runErr := h.patchRuns.GetByID(ctx, p.PatchRunID)
 		if runErr != nil || run == nil {
@@ -1072,7 +1072,7 @@ func (h *RunPatchHandler) ProcessTask(ctx context.Context, t *asynq.Task) error 
 		h.log.Info("run_patch: run no longer awaiting dispatch, dropping task", "api_id", p.ApiID, "patch_run_id", p.PatchRunID)
 		return nil
 	}
-	if err := h.registry.SendMessage(p.ApiID, websocket.TextMessage, msg); err != nil {
+	if err := sendMessageInTaskScope(h.registry, p.ApiID, p.Host, websocket.TextMessage, msg); err != nil {
 		h.log.Warn("run_patch: write failed", "api_id", p.ApiID, "error", err)
 		if uerr := h.patchRuns.UndoDispatch(ctx, p.PatchRunID, run.Status); uerr != nil {
 			h.log.Warn("run_patch: failed to return run to the queue", "patch_run_id", p.PatchRunID, "error", uerr)

@@ -870,7 +870,7 @@ func (h *HostsHandler) DockerImageCheck(w http.ResponseWriter, r *http.Request) 
 		Error(w, http.StatusConflict, "Agent is not connected, so the image update check cannot be started")
 		return
 	}
-	if err := h.registry.SendMessage(host.ApiID, websocket.TextMessage, dockerImageCheckCommand); err != nil {
+	if err := h.registry.SendMessageScoped(host.ApiID, hostctx.TenantHostKey(r.Context()), websocket.TextMessage, dockerImageCheckCommand); err != nil {
 		slog.Warn("docker image check: send failed", "host_id", host.ID, "error", err)
 		Error(w, http.StatusServiceUnavailable, "Failed to send the image update check to the agent")
 		return
@@ -1088,7 +1088,7 @@ func (h *HostsHandler) GetIntegrations(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusNotFound, "Host not found")
 		return
 	}
-	connected := h.registry != nil && h.registry.IsConnected(host.ApiID)
+	connected := h.agentHere(r.Context(), host)
 
 	// Merge pending config with host for effective display values
 	dockerEnabled := host.DockerEnabled
@@ -1535,7 +1535,7 @@ func (h *HostsHandler) deliverPending(ctx context.Context, host *models.Host, on
 	unlock := lockDelivery(hostctx.TenantHostKey(ctx), host.ID)
 	defer unlock()
 	d, err := h.pendingConfig.Deliver(ctx, host.ID, onlyRequested, func(d store.Delivery) error {
-		return h.registry.SendJSONWithTimeout(host.ApiID, applyConfigMessage(d.Applied), applySendTimeout)
+		return h.registry.SendJSONScopedWithTimeout(host.ApiID, hostctx.TenantHostKey(ctx), applyConfigMessage(d.Applied), applySendTimeout)
 	})
 	switch {
 	case err != nil:
@@ -1681,7 +1681,7 @@ func (h *HostsHandler) DeliverOnReconnect(ctx context.Context, apiID string) {
 // DeliverOnCheckin sends, in the background, a config waiting for the next check-in to an agent that stayed
 // connected. A host whose last send timed out, or a context with no free apply slot, waits for a later check-in.
 func (h *HostsHandler) DeliverOnCheckin(ctx context.Context, hostID, apiID string) {
-	if h.pendingConfig == nil || h.registry == nil || !h.registry.IsConnected(apiID) {
+	if h.pendingConfig == nil || !agentConnectedHere(ctx, h.registry, apiID) {
 		return
 	}
 	if h.noneAwaitingCheckIn(ctx) {

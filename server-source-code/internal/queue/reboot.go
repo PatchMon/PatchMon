@@ -98,10 +98,7 @@ type rebootHostLookup interface {
 	GetByID(ctx context.Context, id string) (*models.Host, error)
 }
 
-type agentSender interface {
-	IsConnected(apiID string) bool
-	SendMessage(apiID string, messageType int, data []byte) error
-}
+type agentSender = taskMessageSender
 
 type taskEnqueuer interface {
 	Enqueue(task *asynq.Task, opts ...asynq.Option) (*asynq.TaskInfo, error)
@@ -183,7 +180,7 @@ func (h *RebootHostHandler) dispatch(ctx context.Context, d *database.DB, p Rebo
 			return h.fail(ctx, d, p, r, host, store.RebootsDisabledMessage)
 		}
 	}
-	if h.registry == nil || !h.registry.IsConnected(host.ApiID) {
+	if h.registry == nil || !agentInTaskScope(h.registry, host.ApiID, p.Host) {
 		if r.Source == store.RebootSourceManual && !r.ScheduledAt.Valid {
 			return h.fail(ctx, d, p, r, host, "Host offline: the agent was not connected")
 		}
@@ -235,7 +232,7 @@ func (h *RebootHostHandler) dispatch(ctx context.Context, d *database.DB, p Rebo
 	if err != nil {
 		return err
 	}
-	if err := h.registry.SendMessage(host.ApiID, websocket.TextMessage, msg); err != nil {
+	if err := sendMessageInTaskScope(h.registry, host.ApiID, p.Host, websocket.TextMessage, msg); err != nil {
 		h.log.Warn("reboot_host: send failed", "reboot_id", r.ID, "host_id", host.ID, "error", err)
 		return h.fail(ctx, d, p, r, host, "Could not send the reboot to the agent")
 	}
