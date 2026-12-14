@@ -916,40 +916,121 @@ func TestCalendarProgressDeadlineDropsAStalledReader(t *testing.T) {
 
 func TestCalendarFeedWritesRacingRevocationLeaveNoFeed(t *testing.T) {
 	f := newCalendarFixture(t)
+	ctx := context.Background()
 	perms := store.NewPermissionsStore(&hostctx.DBResolver{Default: f.d})
 	grant := &models.RolePermission{ID: "r-cal-viewer", Role: "cal_viewer", CanViewHosts: true, CanViewCalendar: true, CanSubscribeCalendar: true}
 	revoke := &models.RolePermission{ID: "r-cal-viewer", Role: "cal_viewer", CanViewHosts: true, CanViewCalendar: true}
-	created, survived := 0, 0
-	for i := range 40 {
-		mustUpsertRole(t, perms, grant)
-		f.exec(`DELETE FROM calendar_feeds`)
-		var wg sync.WaitGroup
-		var mu sync.Mutex
-		for range 6 {
-			wg.Add(1)
+	sid := f.session("u-owner")
+	if sid == "" {
+		t.Fatal("no session for u-owner")
+	}
+	const writers = 4
+	blocked := func(t *testing.T, want int) {
+		t.Helper()
+		deadline := time.Now().Add(30 * time.Second)
+		for {
+			n := f.count(`SELECT COUNT(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`)
+			if n == want {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("%d sessions wait on a lock, want %d", n, want)
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
+	write := func(codes chan<- int) {
+		for range writers {
 			go func() {
-				defer wg.Done()
 				code, _ := f.as("u-owner", "cal_viewer", f.h.CreateFeed, http.MethodPost, "/", `{"name":"Race"}`)
-				if code == http.StatusCreated {
-					mu.Lock()
-					created++
-					mu.Unlock()
-				}
+				codes <- code
 			}()
 		}
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			time.Sleep(time.Duration(i%8) * time.Millisecond)
-			mustUpsertRole(t, perms, revoke)
-		}()
-		wg.Wait()
-		survived += f.count(`SELECT COUNT(*) FROM calendar_feeds`)
 	}
-	if survived != 0 || created == 0 {
-		t.Fatalf("%d of %d feeds created during revocation survived it", survived, created)
+	collect := func(t *testing.T, codes <-chan int) (created, refused int) {
+		t.Helper()
+		for range writers {
+			switch code := <-codes; code {
+			case http.StatusCreated:
+				created++
+			case http.StatusForbidden:
+				refused++
+			default:
+				t.Fatalf("create during revocation = %d", code)
+			}
+		}
+		return created, refused
 	}
-	t.Logf("created during revocation: %d, survived: %d", created, survived)
+
+	t.Run("write holds its access lock first", func(t *testing.T) {
+		mustUpsertRole(t, perms, grant)
+		hold, err := f.d.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = hold.Rollback(ctx) }()
+		if _, err := hold.Exec(ctx, `SELECT id FROM user_sessions WHERE id = $1 FOR UPDATE`, sid); err != nil {
+			t.Fatal(err)
+		}
+		codes := make(chan int, writers)
+		write(codes)
+		blocked(t, writers)
+		revoked := make(chan error, 1)
+		go func() { revoked <- perms.UpsertRole(ctx, revoke) }()
+		blocked(t, writers+1)
+		if err := hold.Rollback(ctx); err != nil {
+			t.Fatal(err)
+		}
+		created, _ := collect(t, codes)
+		if err := <-revoked; err != nil {
+			t.Fatal(err)
+		}
+		if n := f.count(`SELECT COUNT(*) FROM calendar_feeds`); n != 0 || created == 0 {
+			t.Fatalf("%d of %d feeds created ahead of the revocation survived it", n, created)
+		}
+	})
+
+	t.Run("revocation holds the role first", func(t *testing.T) {
+		mustUpsertRole(t, perms, grant)
+		hold, err := f.d.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = hold.Rollback(ctx) }()
+		if _, err := hold.Exec(ctx, `UPDATE role_permissions SET can_subscribe_calendar = false WHERE role = 'cal_viewer'`); err != nil {
+			t.Fatal(err)
+		}
+		codes := make(chan int, writers)
+		write(codes)
+		blocked(t, writers)
+		if err := hold.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+		created, refused := collect(t, codes)
+		if n := f.count(`SELECT COUNT(*) FROM calendar_feeds`); n != 0 || created != 0 || refused != writers {
+			t.Fatalf("writes that passed the permission check before the revocation committed: %d created, %d refused, %d feeds left", created, refused, n)
+		}
+	})
+
+	t.Run("unordered", func(t *testing.T) {
+		for i := range 8 {
+			mustUpsertRole(t, perms, grant)
+			codes := make(chan int, writers)
+			revoked := make(chan error, 1)
+			write(codes)
+			go func() {
+				time.Sleep(time.Duration(i) * 2 * time.Millisecond)
+				revoked <- perms.UpsertRole(ctx, revoke)
+			}()
+			collect(t, codes)
+			if err := <-revoked; err != nil {
+				t.Fatal(err)
+			}
+			if n := f.count(`SELECT COUNT(*) FROM calendar_feeds`); n != 0 {
+				t.Fatalf("round %d: %d feeds survived the revocation", i, n)
+			}
+		}
+	})
 }
 
 func TestCalendarRevocationIsAudited(t *testing.T) {
