@@ -156,12 +156,13 @@ func (s *Server) MCP(w http.ResponseWriter, r *http.Request) {
 	}
 	st := s.storage(r)
 	p := s.provider(st)
-	_, ar, err := p.IntrospectToken(r.Context(), raw, fosite.AccessToken, &fosite.DefaultSession{})
+	// IntrospectToken also resolves refresh tokens; the returned use is what restricts this to access tokens.
+	use, ar, err := p.IntrospectToken(r.Context(), raw, fosite.AccessToken, &fosite.DefaultSession{})
 	if ue := (unavailableError{}); errors.As(err, &ue) {
 		unavailable(w, ue)
 		return
 	}
-	if err != nil || !ar.GetGrantedAudience().Has(st.resource) {
+	if err != nil || use != fosite.AccessToken || !ar.GetGrantedAudience().Has(st.resource) {
 		s.challenge(w, r, true)
 		return
 	}
