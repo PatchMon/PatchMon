@@ -354,6 +354,16 @@ WHERE status IN ('pending_approval', 'validated', 'pending_validation')
   AND COALESCE(NULLIF(triggered_by_user_id, ''), NULLIF(requested_by_user_id_snapshot, '')) = sqlc.arg('user_id')::text
   AND approval_required_by_policy IS NOT TRUE;
 
+-- Who else could approve a run: an active user whose role can view hosts and manage patching, and for a run
+-- that may reboot its host also reboot hosts, as ApproveRun requires.
+-- name: OtherPatchRunApprovers :one
+SELECT
+    EXISTS (SELECT 1 FROM users u JOIN role_permissions rp ON rp.role = u.role
+            WHERE u.is_active AND u.id <> sqlc.arg('user_id')::text AND rp.can_view_hosts AND rp.can_manage_patching)::boolean AS without_reboot,
+    EXISTS (SELECT 1 FROM users u JOIN role_permissions rp ON rp.role = u.role
+            WHERE u.is_active AND u.id <> sqlc.arg('user_id')::text AND rp.can_view_hosts AND rp.can_manage_patching
+              AND rp.can_reboot_hosts)::boolean AS with_reboot;
+
 -- name: CountAllPatchRunsByStatus :many
 SELECT status, COUNT(*)::int AS count FROM patch_runs GROUP BY status;
 

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"regexp"
 	"strings"
@@ -205,6 +206,21 @@ func (h *PatchingHandler) fourEyesWith(ctx context.Context, run *db.GetPatchRunB
 		return fourEyesRefused, nil
 	}
 	return fourEyesPassed, nil
+}
+
+// selfApprovedReason is recorded when a run asked to wait for approval had no one else who could approve it.
+const selfApprovedReason = "only_approver"
+
+// onlyApprover reports whether no active user other than userID could approve a run with rebootPolicy.
+func (h *PatchingHandler) onlyApprover(ctx context.Context, userID, rebootPolicy string) (bool, error) {
+	withoutReboot, withReboot, err := h.patchRuns.OtherApprovers(ctx, userID)
+	if err != nil {
+		return false, err
+	}
+	if rebootPolicy == "" || rebootPolicy == store.RebootPolicyNever {
+		return !withoutReboot, nil
+	}
+	return !withReboot, nil
 }
 
 // WithAudit records every approval in the audit log.
@@ -1396,14 +1412,15 @@ func (h *PatchingHandler) cancelOrphanedRun(ctx context.Context, runID string) e
 }
 
 // cancelOrphanedTrigger is cancelOrphanedRun for a new run; a retry also gives its source run back.
-func (h *PatchingHandler) cancelOrphanedTrigger(ctx context.Context, hostID, runID string, retryOf *string) {
+func (h *PatchingHandler) cancelOrphanedTrigger(ctx context.Context, hostID, runID string, retryOf *string) error {
 	if retryOf == nil {
-		_ = h.cancelOrphanedRun(ctx, runID)
-		return
+		return h.cancelOrphanedRun(ctx, runID)
 	}
-	if _, err := h.patchRuns.CancelOrphanedRetry(context.WithoutCancel(ctx), hostID, runID, *retryOf, "Failed to queue patch run"); err != nil {
+	_, err := h.patchRuns.CancelOrphanedRetry(context.WithoutCancel(ctx), hostID, runID, *retryOf, "Failed to queue patch run")
+	if err != nil {
 		h.log.Error("patching: failed to cancel orphaned retry after enqueue error", "run_id", runID, "retry_of", *retryOf, "error", err)
 	}
+	return err
 }
 
 // RetryValidation handles POST /patching/runs/:id/retry-validation.
@@ -1627,13 +1644,18 @@ func triggerResponse(out *triggerOutcome, dryRun bool) map[string]interface{} {
 	} else if out.Delayed {
 		msg = "Patch scheduled for " + out.RunAt.UTC().Format(time.RFC3339)
 	}
-	return map[string]interface{}{
+	resp := map[string]interface{}{
 		"message":      msg,
 		"patch_run_id": out.PatchRunID,
 		"job_id":       out.JobID,
 		"run_at":       out.RunAt.UTC().Format(time.RFC3339),
 		"queued":       true,
 	}
+	if out.SelfApproved {
+		resp["self_approved"] = true
+		resp["message"] = "No one else can approve this run, so it was approved in your name. " + msg
+	}
+	return resp
 }
 
 const (
@@ -1701,7 +1723,7 @@ func (h *PatchingHandler) TriggerBulk(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	batchID, stagger := batch.ID, int(batch.StaggerSeconds)
-	created := []map[string]string{}
+	created := []map[string]interface{}{}
 	skipped := []map[string]string{}
 	for _, id := range ids {
 		host := byID[id]
@@ -1726,9 +1748,12 @@ func (h *PatchingHandler) TriggerBulk(w http.ResponseWriter, r *http.Request) {
 			skipped = append(skipped, map[string]string{"host_id": id, "reason": runRequestErrorMessage(e)})
 			continue
 		}
-		row := map[string]string{"host_id": id, "patch_run_id": out.PatchRunID, "status": out.Status, "run_at": out.RunAt.UTC().Format(time.RFC3339)}
+		row := map[string]interface{}{"host_id": id, "patch_run_id": out.PatchRunID, "status": out.Status, "run_at": out.RunAt.UTC().Format(time.RFC3339)}
 		if out.FourEyes != "" {
 			row["four_eyes"] = out.FourEyes
+		}
+		if out.SelfApproved {
+			row["self_approved"] = true
 		}
 		created = append(created, row)
 	}
@@ -1826,6 +1851,8 @@ type triggerOutcome struct {
 	Status          string
 	// FourEyes is "approval_required" when the host's policy turned the run into one awaiting approval.
 	FourEyes string
+	// SelfApproved is set when approval was asked for but no one else could give it, so the requester approved it.
+	SelfApproved bool
 }
 
 func serverRunError(msg string) *runRequestError {
@@ -1837,10 +1864,12 @@ func serverRunError(msg string) *runRequestError {
 type runOrigin struct {
 	by          *string
 	contextHost string
-	fixed       *fixedRunTiming
-	runID       string
-	review      func(runReview) *runRequestError
-	deadline    *time.Time
+	// request is set for a run a person asked for directly; only such a run can be approved by its requester on submission.
+	request  *http.Request
+	fixed    *fixedRunTiming
+	runID    string
+	review   func(runReview) *runRequestError
+	deadline *time.Time
 }
 
 type runReview struct {
@@ -1871,7 +1900,7 @@ type fixedRunTiming struct {
 // createTriggeredRun validates body against host, creates the run and queues it.
 // extraDelay postpones dispatch on top of the host's patch policy; batchID ties the run to a bulk trigger.
 func (h *PatchingHandler) createTriggeredRun(r *http.Request, host *models.Host, body *triggerBody, batchID *string, extraDelay time.Duration) (*triggerOutcome, *runRequestError) {
-	return h.createRun(r.Context(), host, body, batchID, extraDelay, runOrigin{by: requestUserID(r), contextHost: r.Header.Get("X-Forwarded-Host")})
+	return h.createRun(r.Context(), host, body, batchID, extraDelay, runOrigin{by: requestUserID(r), contextHost: r.Header.Get("X-Forwarded-Host"), request: r})
 }
 
 func (h *PatchingHandler) createRun(ctx context.Context, host *models.Host, body *triggerBody, batchID *string, extraDelay time.Duration, origin runOrigin) (*triggerOutcome, *runRequestError) {
@@ -1952,6 +1981,7 @@ func (h *PatchingHandler) createRun(ctx context.Context, host *models.Host, body
 		createOpts.DispatchDeadline = origin.deadline
 	}
 	fourEyes := ""
+	selfApproved := false
 	if origin.by != nil && *origin.by != "" {
 		must, err := h.approverMustDiffer(ctx, host.ID)
 		if err != nil {
@@ -1972,6 +2002,17 @@ func (h *PatchingHandler) createRun(ctx context.Context, host *models.Host, body
 		if must && !body.DryRun {
 			body.PendingApproval = true
 			fourEyes = fourEyesApprovalRequired
+		} else if !must && body.PendingApproval && origin.request != nil && h.audit != nil {
+			only, err := h.onlyApprover(ctx, *origin.by, body.RebootPolicy)
+			if err != nil {
+				h.log.Error("patching: could not check who else can approve", "host_id", host.ID, "error", err)
+				return nil, serverRunError("Failed to check who can approve this run")
+			}
+			if only {
+				body.PendingApproval = false
+				selfApproved = true
+				createOpts.ApprovedByUserID = origin.by
+			}
 		}
 	}
 
@@ -2049,6 +2090,16 @@ func (h *PatchingHandler) createRun(ctx context.Context, host *models.Host, body
 			return nil, e
 		}
 	}
+	var selfMeta map[string]any
+	if selfApproved {
+		selfMeta = map[string]any{"patch_run_id": patchRunID, "host_id": host.ID, "patch_type": body.PatchType, "four_eyes": fourEyesNotRequired,
+			"requested_by": *origin.by, "self_approved": true, "reason": selfApprovedReason}
+		if policyID != nil {
+			selfMeta["policy_id"] = *policyID
+		}
+		entry := newAuditEntry(origin.request, auditEventPatchRunApproved, *origin.by, "", true, selfMeta)
+		createOpts.Audit = &entry
+	}
 	status := "queued"
 	switch {
 	case body.PendingApproval:
@@ -2085,7 +2136,7 @@ func (h *PatchingHandler) createRun(ctx context.Context, host *models.Host, body
 		h.log.Error("patching: create run error", "error", err)
 		return nil, serverRunError("Failed to create patch run")
 	}
-	out := &triggerOutcome{PatchRunID: patchRunID, JobID: jobID, RunAt: runAt, Delayed: delay > 0, PendingApproval: body.PendingApproval, Status: status, FourEyes: fourEyes}
+	out := &triggerOutcome{PatchRunID: patchRunID, JobID: jobID, RunAt: runAt, Delayed: delay > 0, PendingApproval: body.PendingApproval, Status: status, FourEyes: fourEyes, SelfApproved: selfApproved}
 	if body.PendingApproval {
 		return out, nil
 	}
@@ -2103,7 +2154,7 @@ func (h *PatchingHandler) createRun(ctx context.Context, host *models.Host, body
 	})
 	if err != nil {
 		h.log.Error("patching: create task error", "error", err)
-		h.cancelOrphanedTrigger(ctx, host.ID, patchRunID, body.retryOf)
+		h.unqueuedSelfApproval(origin, selfMeta, h.cancelOrphanedTrigger(ctx, host.ID, patchRunID, body.retryOf))
 		return nil, serverRunError("Patch queue is not available")
 	}
 	opts := []asynq.Option{}
@@ -2112,10 +2163,52 @@ func (h *PatchingHandler) createRun(ctx context.Context, host *models.Host, body
 	}
 	if _, err := h.queueClient.Enqueue(task, opts...); err != nil {
 		h.log.Error("patching: enqueue error", "error", err)
-		h.cancelOrphanedTrigger(ctx, host.ID, patchRunID, body.retryOf)
+		h.unqueuedSelfApproval(origin, selfMeta, h.cancelOrphanedTrigger(ctx, host.ID, patchRunID, body.retryOf))
 		return nil, serverRunError("Failed to queue patch")
 	}
+	if selfApproved {
+		h.notifySelfApproved(ctx, host, patchRunID, body.PatchType)
+	}
 	return out, nil
+}
+
+// unqueuedSelfApproval records that a run approved in its requester's name never reached the queue.
+func (h *PatchingHandler) unqueuedSelfApproval(origin runOrigin, meta map[string]any, cancelErr error) {
+	if meta == nil {
+		return
+	}
+	failed := maps.Clone(meta)
+	failed["error"], failed["run_outcome"] = "the approved run could not be queued and was cancelled", "cancelled"
+	if cancelErr != nil {
+		failed["error"], failed["run_outcome"] = "the approved run could not be queued, and cancelling it failed: it is left queued", "orphaned"
+	}
+	h.auditApproval(origin.request, origin.by, false, failed)
+}
+
+func (h *PatchingHandler) notifySelfApproved(ctx context.Context, host *models.Host, runID, patchType string) {
+	d := hostctx.DBFromContext(ctx)
+	if h.notify == nil || d == nil {
+		return
+	}
+	hostName := host.FriendlyName
+	if hostName == "" && host.Hostname != nil {
+		hostName = *host.Hostname
+	}
+	h.notify.EmitEvent(ctx, d, hostctx.TenantHostKey(ctx), notifications.Event{
+		Type:          "patch_run_approved",
+		Severity:      alerts.ResolveSeverity(ctx, d, "patch_run_approved", "informational"),
+		Title:         fmt.Sprintf("Patch Run Approved - %s", hostName),
+		Message:       fmt.Sprintf("Patch run approved for host %s by the person who asked for it, as no one else can approve it.", hostName),
+		ReferenceType: "patch_run",
+		ReferenceID:   runID,
+		Metadata: map[string]interface{}{
+			"host_id":       host.ID,
+			"host_name":     hostName,
+			"patch_type":    patchType,
+			"self_approved": true,
+			"reason":        selfApprovedReason,
+		},
+	})
 }
 
 // ListPolicies returns GET /patching/policies.

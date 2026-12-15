@@ -626,6 +626,7 @@ function PatchWizardSteps({
 					runId: r.runId,
 					immediate: !!r.immediate,
 					...(r.awaitingApproval ? { awaitingApproval: true } : {}),
+					...(r.selfApproved ? { selfApproved: true } : {}),
 					...(r.agentOffline ? { agentOffline: true } : {}),
 				})),
 		[submitResultByTarget],
@@ -660,10 +661,14 @@ function PatchWizardSteps({
 						runId: r.runId,
 						immediate: !!r.immediate,
 						...(r.awaitingApproval ? { awaitingApproval: true } : {}),
+						...(r.selfApproved ? { selfApproved: true } : {}),
 						...(r.agentOffline ? { agentOffline: true } : {}),
 					}));
 				const reported = modeOverride || submitMode;
-				onSuccess?.(reported === "approval" ? "approval" : "patch", {
+				const sentForApproval =
+					reported === "approval" &&
+					(runs.length === 0 || runs.some((r) => !r.selfApproved));
+				onSuccess?.(sentForApproval ? "approval" : "patch", {
 					runs,
 					deferred,
 				});
@@ -1239,11 +1244,13 @@ function PatchWizardSteps({
 				throw new Error("The server did not return a run for this host");
 			}
 			const awaitingApproval = awaitsSecondApprover(response);
+			const selfApproved = response.self_approved === true;
 			return {
 				runId: response.patch_run_id,
 				awaitingApproval,
+				selfApproved,
 				immediate:
-					userChoseSubmit || awaitingApproval
+					(userChoseSubmit && !selfApproved) || awaitingApproval
 						? false
 						: immediateFrom(response.run_at, trigger.override),
 			};
@@ -1310,13 +1317,15 @@ function PatchWizardSteps({
 					const row = created.get(target.hostId);
 					if (row?.patch_run_id) {
 						const awaitingApproval = awaitsSecondApprover(row);
+						const selfApproved = row.self_approved === true;
 						attempt[target.id] = {
 							status: "success",
 							hostId: target.hostId,
 							runId: row.patch_run_id,
 							awaitingApproval,
+							selfApproved,
 							immediate:
-								userChoseSubmit || awaitingApproval
+								(userChoseSubmit && !selfApproved) || awaitingApproval
 									? false
 									: immediateFrom(
 											row.run_at,
@@ -2572,8 +2581,7 @@ function PatchWizardSteps({
 							{isPatchAll && !dryRunPatchAll && (
 								<div className="text-xs text-secondary-500 dark:text-secondary-400">
 									Patch All doesn't use dry-run validation, so submit will
-									create a pending approval run per host for a second approver
-									to release later.
+									create one run per host that waits for approval.
 								</div>
 							)}
 							<div className="grid sm:grid-cols-2 gap-3">
@@ -2631,7 +2639,7 @@ function PatchWizardSteps({
 										className="text-xs text-secondary-600 dark:text-secondary-400"
 									>
 										{canSubmitForApproval
-											? "Create a pending run for a second approver. Review and release later from Runs & History."
+											? "Create a run that waits for approval. Review and approve it later from Runs & History."
 											: selectedTargetIds.size === 0
 												? "Select at least one host first."
 												: "Not available in approve mode."}
@@ -2929,7 +2937,10 @@ function PatchWizardSteps({
 												) : (
 													<span className="inline-flex items-center gap-1 text-xs font-medium px-2 py-0.5 rounded bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200">
 														<Check className="h-3 w-3" />
-														{submitMode === "approval" ? "Submitted" : "Queued"}
+														{submitMode === "approval" &&
+														!submitResult.selfApproved
+															? "Submitted"
+															: "Queued"}
 													</span>
 												))}
 											{submitResult?.status === "failed" && (

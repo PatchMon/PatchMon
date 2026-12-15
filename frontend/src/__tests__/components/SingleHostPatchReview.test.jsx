@@ -142,6 +142,96 @@ describe("single-host patch review", () => {
 		).toBeInTheDocument();
 	});
 
+	it("waits for approval when asked and someone else can give it", async () => {
+		getPreflight.mockResolvedValue(
+			preflight({
+				approval: {
+					required: false,
+					others_can_approve: true,
+					others_can_approve_reboot: true,
+				},
+			}),
+		);
+		trigger.mockResolvedValue({
+			patch_run_id: RUN_ID,
+			pending_approval: true,
+			status: "pending_approval",
+		});
+		const { onSuccess } = renderWizard();
+		fireEvent.click(
+			await screen.findByRole("radio", {
+				name: "Wait for approval before it runs",
+			}),
+		);
+		expect(
+			screen.getByText("It waits for approval before it runs."),
+		).toBeInTheDocument();
+		fireEvent.click(
+			screen.getByRole("button", { name: "Request approval for 49 updates" }),
+		);
+		await waitFor(() =>
+			expect(trigger).toHaveBeenCalledWith(HOST_ID, "patch_all", null, null, {
+				reboot_policy: "if_required",
+				pending_approval: true,
+			}),
+		);
+		expect(
+			await screen.findByText(
+				"Sent for approval. web-01 is patched once the run is approved.",
+			),
+		).toBeInTheDocument();
+		fireEvent.click(screen.getByRole("button", { name: "Done" }));
+		expect(onSuccess).toHaveBeenCalledWith("approval", expect.anything());
+	});
+
+	it("runs without waiting when no one else can approve the run", async () => {
+		getPreflight.mockResolvedValue(
+			preflight({
+				approval: {
+					required: false,
+					others_can_approve: true,
+					others_can_approve_reboot: false,
+				},
+			}),
+		);
+		trigger.mockResolvedValue({
+			patch_run_id: RUN_ID,
+			run_at: new Date().toISOString(),
+			queued: true,
+			self_approved: true,
+		});
+		renderWizard();
+		expect(
+			await screen.findByTestId("patch-review-only-approver"),
+		).toHaveTextContent(
+			"No one else can approve this run, so it starts without waiting for approval.",
+		);
+		expect(
+			screen.queryByRole("radio", { name: "Wait for approval before it runs" }),
+		).not.toBeInTheDocument();
+		fireEvent.click(screen.getByRole("radio", { name: /Do not restart/ }));
+		fireEvent.click(
+			await screen.findByRole("radio", {
+				name: "Wait for approval before it runs",
+			}),
+		);
+		fireEvent.click(screen.getByRole("radio", { name: /Always restart/ }));
+		expect(
+			screen.getByTestId("patch-review-only-approver"),
+		).toBeInTheDocument();
+		fireEvent.click(screen.getByRole("button", { name: "Patch 49 updates" }));
+		await waitFor(() =>
+			expect(trigger).toHaveBeenCalledWith(HOST_ID, "patch_all", null, null, {
+				reboot_policy: "always",
+			}),
+		);
+		expect(
+			await screen.findByText(
+				"No one else can approve this run, so it was approved in your name. Patch run queued for web-01. It starts now.",
+			),
+		).toBeInTheDocument();
+	});
+
 	it("replaces the button with the reason when the host cannot be patched", async () => {
 		getPreflight.mockResolvedValue(
 			preflight({

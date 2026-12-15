@@ -13,6 +13,8 @@ import { formatDate } from "../../utils/api";
 import { patchingAPI } from "../../utils/patchingApi";
 import {
 	defaultRestart,
+	ONLY_APPROVER_NOTE,
+	onlyApprover,
 	RESTART_CHOICES,
 	restartLock,
 	reviewResult,
@@ -99,6 +101,8 @@ const SingleHostPatchReview = ({
 		? "never"
 		: (restartChoice ?? defaultRestart(preflight));
 	const delayed = scheduleDelayed(preflight);
+	const selfApproves = Boolean(preflight) && onlyApprover(preflight, restart);
+	const waitForApproval = askApproval && !selfApproves;
 	const formatTime = (iso) => formatDate(iso);
 	const sentences = preflight
 		? reviewSentences({
@@ -151,7 +155,7 @@ const SingleHostPatchReview = ({
 				patchType === "patch_all" ? null : packageNames,
 				{
 					reboot_policy: restart,
-					...(askApproval ? { pending_approval: true } : {}),
+					...(waitForApproval ? { pending_approval: true } : {}),
 					...(delayed && when === "now"
 						? { schedule_override: "immediate" }
 						: {}),
@@ -176,7 +180,7 @@ const SingleHostPatchReview = ({
 	};
 
 	const label = preflight
-		? submitLabel({ patchType, packageNames, preflight, askApproval })
+		? submitLabel({ patchType, packageNames, preflight, askApproval, restart })
 		: "Patch";
 
 	return (
@@ -256,26 +260,28 @@ const SingleHostPatchReview = ({
 									))}
 								</div>
 
-								{delayed && !preflight?.approval?.required && !askApproval && (
-									<Section title="When">
-										<RadioRow
-											name="patch-when"
-											value="window"
-											checked={when === "window"}
-											onChange={setWhen}
-										>
-											{`In its patch window (${formatTime(preflight.schedule.run_at)})`}
-										</RadioRow>
-										<RadioRow
-											name="patch-when"
-											value="now"
-											checked={when === "now"}
-											onChange={setWhen}
-										>
-											Now
-										</RadioRow>
-									</Section>
-								)}
+								{delayed &&
+									!preflight?.approval?.required &&
+									!waitForApproval && (
+										<Section title="When">
+											<RadioRow
+												name="patch-when"
+												value="window"
+												checked={when === "window"}
+												onChange={setWhen}
+											>
+												{`In its patch window (${formatTime(preflight.schedule.run_at)})`}
+											</RadioRow>
+											<RadioRow
+												name="patch-when"
+												value="now"
+												checked={when === "now"}
+												onChange={setWhen}
+											>
+												Now
+											</RadioRow>
+										</Section>
+									)}
 
 								<Section title="Restart">
 									{RESTART_CHOICES.map((c) => (
@@ -305,22 +311,33 @@ const SingleHostPatchReview = ({
 
 								{!preflight?.approval?.required && (
 									<Section title="Approval">
-										<RadioRow
-											name="patch-approval"
-											value="no"
-											checked={!askApproval}
-											onChange={() => setAskApproval(false)}
-										>
-											Run without approval
-										</RadioRow>
-										<RadioRow
-											name="patch-approval"
-											value="yes"
-											checked={askApproval}
-											onChange={() => setAskApproval(true)}
-										>
-											Ask another person to approve it first
-										</RadioRow>
+										{selfApproves ? (
+											<p
+												data-testid="patch-review-only-approver"
+												className="text-sm text-secondary-600 dark:text-secondary-300"
+											>
+												{ONLY_APPROVER_NOTE}
+											</p>
+										) : (
+											<>
+												<RadioRow
+													name="patch-approval"
+													value="no"
+													checked={!askApproval}
+													onChange={() => setAskApproval(false)}
+												>
+													Run without approval
+												</RadioRow>
+												<RadioRow
+													name="patch-approval"
+													value="yes"
+													checked={askApproval}
+													onChange={() => setAskApproval(true)}
+												>
+													Wait for approval before it runs
+												</RadioRow>
+											</>
+										)}
 									</Section>
 								)}
 

@@ -1,4 +1,5 @@
 import { isMacOSHost } from "./macosAgent";
+import { FOUR_EYES_APPROVAL_REQUIRED } from "./patchingApi";
 import { hostOsType, isWindowsOs } from "./windowsPatching";
 
 const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
@@ -65,6 +66,25 @@ export const defaultRestart = (preflight) => {
 export const scheduleDelayed = (preflight) =>
 	Boolean(preflight?.schedule?.delayed);
 
+export const othersCanApprove = (preflight, restart) => {
+	const approval = preflight?.approval;
+	const others =
+		restart && restart !== "never"
+			? approval?.others_can_approve_reboot
+			: approval?.others_can_approve;
+	return others !== false;
+};
+
+export const onlyApprover = (preflight, restart) =>
+	!preflight?.approval?.required && !othersCanApprove(preflight, restart);
+
+export const ONLY_APPROVER_NOTE =
+	"No one else can approve this run, so it starts without waiting for approval.";
+
+const waitsForApproval = ({ preflight, askApproval, restart }) =>
+	Boolean(preflight?.approval?.required) ||
+	(Boolean(askApproval) && othersCanApprove(preflight, restart));
+
 export const reviewSentences = ({
 	hostName,
 	patchType,
@@ -94,12 +114,11 @@ export const reviewSentences = ({
 	} else {
 		lines.push(`${plural(n, "update")} will be installed on ${hostName}.`);
 	}
-	const needsApproval = Boolean(preflight?.approval?.required) || askApproval;
-	if (needsApproval) {
+	if (waitsForApproval({ preflight, askApproval, restart })) {
 		lines.push(
 			preflight?.approval?.required
 				? "Someone else must approve this before it runs."
-				: "It waits for another person to approve it before it runs.",
+				: "It waits for approval before it runs.",
 		);
 	} else if (scheduleDelayed(preflight) && when !== "now") {
 		lines.push(
@@ -122,19 +141,17 @@ export const submitLabel = ({
 	packageNames,
 	preflight,
 	askApproval,
+	restart,
 }) => {
 	const n = reviewUpdateCount({ patchType, packageNames, preflight });
 	const what = n == null ? "all updates" : plural(n, "update");
-	if (preflight?.approval?.required || askApproval) {
+	if (waitsForApproval({ preflight, askApproval, restart })) {
 		return `Request approval for ${what}`;
 	}
 	return n == null ? "Patch all updates" : `Patch ${what}`;
 };
 
-export const reviewResult = ({ response, hostName, preflight, formatTime }) => {
-	if (response?.pending_approval) {
-		return `Sent for approval. ${hostName} is patched once someone else approves it.`;
-	}
+const queuedResult = ({ response, hostName, preflight, formatTime }) => {
 	const runAt = Date.parse(response?.run_at || "");
 	const later = Number.isFinite(runAt) && runAt - Date.now() > 60 * 1000;
 	if (later) {
@@ -144,4 +161,16 @@ export const reviewResult = ({ response, hostName, preflight, formatTime }) => {
 		return `Patch run queued for ${hostName}. It starts when the host reconnects.`;
 	}
 	return `Patch run queued for ${hostName}. It starts now.`;
+};
+
+export const reviewResult = ({ response, hostName, preflight, formatTime }) => {
+	if (response?.pending_approval) {
+		return response.four_eyes === FOUR_EYES_APPROVAL_REQUIRED
+			? `Sent for approval. ${hostName} is patched once someone else approves it.`
+			: `Sent for approval. ${hostName} is patched once the run is approved.`;
+	}
+	const queued = queuedResult({ response, hostName, preflight, formatTime });
+	return response?.self_approved
+		? `No one else can approve this run, so it was approved in your name. ${queued}`
+		: queued;
 };

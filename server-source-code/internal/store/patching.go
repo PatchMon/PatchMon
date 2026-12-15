@@ -675,7 +675,7 @@ type CreateRunOpts struct {
 	ApprovalRequired *bool
 	// Requester is the requester snapshot; nil records triggeredByUserID.
 	Requester *string
-	// Audit, for ApproveAndCreateRun, is written in the same transaction as the approval.
+	// Audit is written in the same transaction as the run or, for ApproveAndCreateRun, the approval.
 	Audit *AuditEntry
 	// ApprovalRecheck runs in the insert's transaction while policy writes are held off, and refuses
 	// the run (normally with ErrApprovalRuleChanged) if the approval rule it was decided on has changed.
@@ -881,7 +881,7 @@ func (s *PatchRunsStore) CreateRun(ctx context.Context, id, hostID, jobID, patch
 		return "", err
 	}
 	d := s.db.DB(ctx)
-	if opts == nil || (len(opts.Items) == 0 && opts.PolicyClaim == nil && opts.ApprovalRecheck == nil && opts.RetryOf == nil) {
+	if opts == nil || (len(opts.Items) == 0 && opts.PolicyClaim == nil && opts.ApprovalRecheck == nil && opts.RetryOf == nil && opts.Audit == nil) {
 		if err := d.Queries.CreatePatchRun(ctx, params); err != nil {
 			return params.ID, mapActiveRunConflict(err)
 		}
@@ -920,6 +920,11 @@ func (s *PatchRunsStore) CreateRun(ctx context.Context, id, hostID, jobID, patch
 	}
 	if err := insertPatchRunItems(ctx, q, params.ID, hostID, opts.Items); err != nil {
 		return params.ID, err
+	}
+	if opts.Audit != nil {
+		if err := insertAuditLog(ctx, q, *opts.Audit); err != nil {
+			return params.ID, err
+		}
 	}
 	if opts.RetryOf != nil {
 		n, err := q.ClaimPatchRunRetry(ctx, db.ClaimPatchRunRetryParams{ID: *opts.RetryOf, RetriedAsRunID: &params.ID})
@@ -1755,6 +1760,13 @@ func (s *PatchRunsStore) GetDashboard(ctx context.Context, hostIDs []string) (to
 		return 0, nil, nil, nil, err
 	}
 	return total, byStatus, recent, active, nil
+}
+
+// OtherApprovers says whether a user other than userID could approve a run that does not reboot its host,
+// and one that may.
+func (s *PatchRunsStore) OtherApprovers(ctx context.Context, userID string) (withoutReboot, withReboot bool, err error) {
+	row, err := s.db.DB(ctx).Queries.OtherPatchRunApprovers(ctx, userID)
+	return row.WithoutReboot, row.WithReboot, err
 }
 
 // RunsThatNeedYou are the counts behind the runs list's "Needs you" line.

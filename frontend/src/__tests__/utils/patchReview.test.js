@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
 	defaultRestart,
+	onlyApprover,
+	othersCanApprove,
 	restartLock,
 	reviewResult,
 	reviewSentences,
@@ -158,13 +160,65 @@ describe("review sentences and button", () => {
 		]);
 	});
 
+	it("waits for approval only when someone else can give it", () => {
+		const opts = (approval, restart) => ({
+			hostName: "web-01",
+			patchType: "patch_package",
+			packageNames: ["openssl"],
+			preflight: { ...preflight, approval, schedule: { delayed: false } },
+			when: "window",
+			restart,
+			askApproval: true,
+		});
+		const others = {
+			required: false,
+			others_can_approve: true,
+			others_can_approve_reboot: false,
+		};
+		expect(reviewSentences(opts(others, "never"))).toContain(
+			"It waits for approval before it runs.",
+		);
+		expect(submitLabel(opts(others, "never"))).toBe(
+			"Request approval for 1 update",
+		);
+		expect(reviewSentences(opts(others, "always"))).toContain("Starts now.");
+		expect(submitLabel(opts(others, "always"))).toBe("Patch 1 update");
+		expect(othersCanApprove({ approval: others }, "if_required")).toBe(false);
+		expect(onlyApprover({ approval: others }, "never")).toBe(false);
+		expect(onlyApprover({ approval: others }, "always")).toBe(true);
+		expect(
+			onlyApprover({ approval: { ...others, required: true } }, "always"),
+		).toBe(false);
+		expect(othersCanApprove({ approval: { required: false } }, "always")).toBe(
+			true,
+		);
+	});
+
 	it("words the result of the submit", () => {
 		expect(
 			reviewResult({
 				response: { pending_approval: true },
 				hostName: "web-01",
 			}),
-		).toMatch(/^Sent for approval/);
+		).toBe("Sent for approval. web-01 is patched once the run is approved.");
+		expect(
+			reviewResult({
+				response: { pending_approval: true, four_eyes: "approval_required" },
+				hostName: "web-01",
+			}),
+		).toBe(
+			"Sent for approval. web-01 is patched once someone else approves it.",
+		);
+		expect(
+			reviewResult({
+				response: { run_at: new Date().toISOString(), self_approved: true },
+				hostName: "web-01",
+				preflight: { agent_connected: true },
+				formatTime: (x) => x,
+			}),
+		).toBe(
+			"No one else can approve this run, so it was approved in your name. Patch run queued for web-01. It starts now.",
+		);
 		expect(
 			reviewResult({
 				response: { run_at: new Date().toISOString() },

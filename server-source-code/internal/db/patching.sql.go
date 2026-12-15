@@ -2825,6 +2825,29 @@ func (q *Queries) MarkValidationApproved(ctx context.Context, arg MarkValidation
 	return result.RowsAffected(), nil
 }
 
+const otherPatchRunApprovers = `-- name: OtherPatchRunApprovers :one
+SELECT
+    EXISTS (SELECT 1 FROM users u JOIN role_permissions rp ON rp.role = u.role
+            WHERE u.is_active AND u.id <> $1::text AND rp.can_view_hosts AND rp.can_manage_patching)::boolean AS without_reboot,
+    EXISTS (SELECT 1 FROM users u JOIN role_permissions rp ON rp.role = u.role
+            WHERE u.is_active AND u.id <> $1::text AND rp.can_view_hosts AND rp.can_manage_patching
+              AND rp.can_reboot_hosts)::boolean AS with_reboot
+`
+
+type OtherPatchRunApproversRow struct {
+	WithoutReboot bool `json:"without_reboot"`
+	WithReboot    bool `json:"with_reboot"`
+}
+
+// Who else could approve a run: an active user whose role can view hosts and manage patching, and for a run
+// that may reboot its host also reboot hosts, as ApproveRun requires.
+func (q *Queries) OtherPatchRunApprovers(ctx context.Context, userID string) (OtherPatchRunApproversRow, error) {
+	row := q.db.QueryRow(ctx, otherPatchRunApprovers, userID)
+	var i OtherPatchRunApproversRow
+	err := row.Scan(&i.WithoutReboot, &i.WithReboot)
+	return i, err
+}
+
 const patchBatchHasOpenWork = `-- name: PatchBatchHasOpenWork :one
 SELECT NOT EXISTS (SELECT 1 FROM patch_runs a WHERE a.batch_id = $1)
     OR EXISTS (SELECT 1 FROM patch_runs o WHERE o.batch_id = $1

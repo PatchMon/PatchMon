@@ -221,6 +221,17 @@ describe("patchRunsToast", () => {
 		);
 	});
 
+	it("says when runs were approved in the requester's name", () => {
+		expect(patchRunsToast([{ selfApproved: true }]).message).toBe(
+			"Patch queued. View progress in Patching. No one else can approve this run, so it was approved in your name.",
+		);
+		expect(
+			patchRunsToast([{ selfApproved: true }, { selfApproved: true }]).message,
+		).toBe(
+			"Patch queued on 2 hosts. View progress in Patching. No one else can approve these 2 runs, so they were approved in your name.",
+		);
+	});
+
 	it("separates hosts that start now from hosts waiting to reconnect", () => {
 		expect(
 			patchRunsToast([

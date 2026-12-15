@@ -583,13 +583,23 @@ func (h *PatchingHandler) Preflight(w http.ResponseWriter, r *http.Request) {
 	if src := eff.Sources["approval.approver_must_differ"]; approvalRequired && src.PolicyName != "" {
 		approvalPolicy = &src.PolicyName
 	}
+	canManage := h.roleHas(r, "can_manage_patching")
+	var othersWithoutReboot, othersWithReboot *bool
+	if by := requestUserID(r); by != nil && canManage {
+		without, with, err := h.patchRuns.OtherApprovers(ctx, *by)
+		if err != nil {
+			h.log.Warn("patching: preflight could not check who else can approve", "host_id", hostID, "error", err)
+		} else {
+			othersWithoutReboot, othersWithReboot = &without, &with
+		}
+	}
 
 	var activeRun, blocked interface{}
 	if active != nil {
 		activeRun = map[string]string{"id": active.ID, "status": active.Status}
 	}
 	switch licence := patchLicenceRefusalError(ctx, host); {
-	case !h.roleHas(r, "can_manage_patching"):
+	case !canManage:
 		blocked = map[string]string{"code": "no_permission", "message": "Your role cannot start patch runs"}
 	case licence != nil:
 		msg, _ := licence.Body["error"].(string)
@@ -617,7 +627,8 @@ func (h *PatchingHandler) Preflight(w http.ResponseWriter, r *http.Request) {
 			"can_reboot":         h.roleHas(r, "can_reboot_hosts"),
 			"host_allows":        hostAllows,
 		},
-		"approval":  map[string]interface{}{"required": approvalRequired, "policy_name": approvalPolicy},
+		"approval": map[string]interface{}{"required": approvalRequired, "policy_name": approvalPolicy,
+			"others_can_approve": othersWithoutReboot, "others_can_approve_reboot": othersWithReboot},
 		"can_patch": blocked == nil,
 		"blocked":   blocked,
 	})

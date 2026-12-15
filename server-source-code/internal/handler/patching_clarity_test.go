@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -1002,5 +1003,181 @@ func TestRunsNeedingYou(t *testing.T) {
 	}
 	if got := needs(clarityCaller{t: t, d: d, role: "patch_viewer", user: alice}); got["approve"] != float64(0) || got["failed"] != float64(3) {
 		t.Fatalf("role without can_manage_patching: %v", got)
+	}
+}
+
+func TestApprovalWhenTheRequesterIsTheOnlyApprover(t *testing.T) {
+	alice, bob := uuid.NewString(), uuid.NewString()
+	d := fourEyesDB(t, false, alice, bob)
+	f := newFourEyesFixture(t, d)
+	clarityExec(t, d, `UPDATE role_permissions SET can_view_hosts = true, can_manage_patching = true, can_reboot_hosts = true WHERE role = 'superadmin'`)
+	clarityExec(t, d, `INSERT INTO role_permissions (id, role, can_view_hosts, can_manage_patching, updated_at) VALUES ($1, 'approver', true, true, NOW())`, uuid.NewString())
+	clarityExec(t, d, `UPDATE users SET role = 'superadmin' WHERE id = $1`, alice)
+	clarityExec(t, d, `UPDATE users SET role = 'approver' WHERE id = $1`, bob)
+	asAlice := clarityCaller{t: t, d: d, role: "superadmin", user: alice}
+	approval := func(hostID string) map[string]any {
+		t.Helper()
+		code, out := asAlice.call(f.h.Preflight, http.MethodGet, "/patching/preflight?host_id="+hostID, nil, "")
+		if code != http.StatusOK {
+			t.Fatalf("preflight: %d %v", code, out)
+		}
+		return out["approval"].(map[string]any)
+	}
+	trigger := func(hostID, reboot string) map[string]any {
+		t.Helper()
+		code, out := asAlice.call(f.h.Trigger, http.MethodPost, "/patching/trigger", nil,
+			`{"host_id":"`+hostID+`","patch_type":"patch_all","pending_approval":true,"reboot_policy":"`+reboot+`"}`)
+		if code != http.StatusOK {
+			t.Fatalf("trigger: %d %v", code, out)
+		}
+		return out
+	}
+	approvedBy := func(runID string) (status string, by *string) {
+		t.Helper()
+		if err := d.RawQueryRow(context.Background(), `SELECT status, approved_by_user_id FROM patch_runs WHERE id = $1`, runID).Scan(&status, &by); err != nil {
+			t.Fatal(err)
+		}
+		return status, by
+	}
+
+	host := insertBulkTestHost(t, d, "apt")
+	if a := approval(host); a["required"] != false || a["others_can_approve"] != true || a["others_can_approve_reboot"] != false {
+		t.Fatalf("preflight with bob able to approve runs that do not reboot: %v", a)
+	}
+	out := trigger(host, "never")
+	waiting, _ := out["patch_run_id"].(string)
+	if out["pending_approval"] != true || out["self_approved"] != nil || out["four_eyes"] != nil {
+		t.Fatalf("someone else can approve, so the run waits: %v", out)
+	}
+	if status, by := approvedBy(waiting); status != "pending_approval" || by != nil {
+		t.Fatalf("waiting run: %s %v", status, by)
+	}
+
+	rebootHost := insertBulkTestHost(t, d, "apt")
+	out = trigger(rebootHost, "always")
+	selfID, _ := out["patch_run_id"].(string)
+	if out["pending_approval"] != nil || out["queued"] != true || out["self_approved"] != true || !strings.HasPrefix(out["message"].(string), "No one else can approve this run") {
+		t.Fatalf("no one else may approve a run that reboots, so it runs: %v", out)
+	}
+	if status, by := approvedBy(selfID); status != "queued" || by == nil || *by != alice {
+		t.Fatalf("self-approved run: %s %v", status, by)
+	}
+	audits := auditEvents(t, d, auditEventPatchRunApproved, selfID)
+	if len(audits) != 1 || audits[0]["reason"] != selfApprovedReason || audits[0]["self_approved"] != true || audits[0]["requested_by"] != alice || audits[0]["four_eyes"] != fourEyesNotRequired {
+		t.Fatalf("self-approval audit: %v", audits)
+	}
+	var actor string
+	var success bool
+	if err := d.RawQueryRow(context.Background(), `SELECT user_id, success FROM audit_logs WHERE event = $1 AND details LIKE '%' || $2 || '%'`, auditEventPatchRunApproved, selfID).Scan(&actor, &success); err != nil {
+		t.Fatal(err)
+	}
+	if actor != alice || !success {
+		t.Fatalf("audit actor %s success %v", actor, success)
+	}
+
+	clarityExec(t, d, `UPDATE users SET is_active = false WHERE id = $1`, bob)
+	quiet := insertBulkTestHost(t, d, "apt")
+	if a := approval(quiet); a["others_can_approve"] != false || a["others_can_approve_reboot"] != false {
+		t.Fatalf("preflight with bob deactivated: %v", a)
+	}
+	clarityExec(t, d, `UPDATE users SET is_active = true WHERE id = $1`, bob)
+	if out := trigger(quiet, "never"); out["pending_approval"] != true || out["self_approved"] != nil {
+		t.Fatalf("bob was reactivated after the preflight, so the server makes the run wait: %v", out)
+	}
+
+	clarityExec(t, d, `UPDATE policies SET settings = settings || '{"approval":{"approver_must_differ":true}}'::jsonb WHERE is_default`)
+	clarityExec(t, d, `UPDATE users SET is_active = false WHERE id = $1`, bob)
+	strict := insertBulkTestHost(t, d, "apt")
+	if a := approval(strict); a["required"] != true {
+		t.Fatalf("four-eyes preflight: %v", a)
+	}
+	out = trigger(strict, "never")
+	if out["pending_approval"] != true || out["four_eyes"] != fourEyesApprovalRequired || out["self_approved"] != nil {
+		t.Fatalf("four-eyes still waits for another person, even with no one else to approve: %v", out)
+	}
+	clarityExec(t, d, `UPDATE policies SET settings = settings - 'approval' WHERE is_default`)
+
+	bulkHosts := []string{insertBulkTestHost(t, d, "apt"), insertBulkTestHost(t, d, "apt")}
+	code, bulk := asAlice.call(f.h.TriggerBulk, http.MethodPost, "/patching/trigger/bulk", nil,
+		`{"host_ids":["`+bulkHosts[0]+`","`+bulkHosts[1]+`"],"patch_type":"patch_all","pending_approval":true}`)
+	created, _ := bulk["created"].([]any)
+	if code != http.StatusOK || len(created) != 2 {
+		t.Fatalf("bulk: %d %v", code, bulk)
+	}
+	for _, c := range created {
+		if row := c.(map[string]any); row["self_approved"] != true || row["status"] != "queued" {
+			t.Fatalf("bulk row: %v", row)
+		}
+	}
+}
+
+func TestSelfApprovedRunThatCouldNotBeQueued(t *testing.T) {
+	alice := uuid.NewString()
+	d := fourEyesDB(t, false, alice)
+	clarityExec(t, d, `UPDATE role_permissions SET can_view_hosts = true, can_manage_patching = true WHERE role = 'superadmin'`)
+	clarityExec(t, d, `INSERT INTO role_permissions (id, role, can_view_hosts, updated_at) VALUES ($1, 'patch_viewer', true, NOW())`, uuid.NewString())
+	clarityExec(t, d, `UPDATE users SET role = 'superadmin' WHERE id = $1`, alice)
+	mr := miniredis.RunT(t)
+	opt := asynq.RedisClientOpt{Addr: mr.Addr()}
+	client, inspector := asynq.NewClient(opt), asynq.NewInspector(opt)
+	t.Cleanup(func() { _ = client.Close(); _ = inspector.Close() })
+	p := &hostctx.DBResolver{Default: d}
+	h := NewPatchingHandler(store.NewPatchRunsStore(p), store.NewPatchPoliciesStore(p), store.NewPatchPolicyAssignmentsStore(p), store.NewPatchPolicyExclusionsStore(p),
+		store.NewHostsStore(p), store.NewSettingsStore(p), &config.Config{}, client, inspector, nil, slog.Default()).
+		WithPermissions(store.NewPermissionsStore(p)).WithAudit(store.NewAuditLogsStore(p)).WithPolicies(policy.NewResolver(store.NewPoliciesStore(p)))
+	host := insertBulkTestHost(t, d, "apt")
+
+	code, out := clarityCaller{t: t, d: d, role: "patch_viewer", user: alice}.call(h.Preflight, http.MethodGet, "/patching/preflight?host_id="+host, nil, "")
+	if a, _ := out["approval"].(map[string]any); code != http.StatusOK || a["others_can_approve"] != nil || a["others_can_approve_reboot"] != nil {
+		t.Fatalf("a role that cannot patch is not told who else could approve: %d %v", code, out)
+	}
+
+	mr.Close()
+	code, out = clarityCaller{t: t, d: d, role: "superadmin", user: alice}.call(h.Trigger, http.MethodPost, "/patching/trigger", nil,
+		`{"host_id":"`+host+`","patch_type":"patch_all","pending_approval":true}`)
+	if code != http.StatusInternalServerError {
+		t.Fatalf("trigger with the queue down: %d %v", code, out)
+	}
+	var runID, status string
+	if err := d.RawQueryRow(context.Background(), `SELECT id, status FROM patch_runs WHERE host_id = $1`, host).Scan(&runID, &status); err != nil {
+		t.Fatal(err)
+	}
+	if status != "cancelled" {
+		t.Fatalf("unqueued run status %s", status)
+	}
+	rows, err := d.Raw(context.Background(), `SELECT success, details FROM audit_logs WHERE event = $1 AND details LIKE '%' || $2 || '%' ORDER BY created_at, success DESC`, auditEventPatchRunApproved, runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var got []string
+	for rows.Next() {
+		var success bool
+		var details string
+		if err := rows.Scan(&success, &details); err != nil {
+			t.Fatal(err)
+		}
+		m := map[string]any{}
+		_ = json.Unmarshal([]byte(details), &m)
+		got = append(got, fmt.Sprintf("%v %v %v", success, m["reason"], m["run_outcome"]))
+	}
+	if strings.Join(got, "; ") != "true only_approver <nil>; false only_approver cancelled" {
+		t.Fatalf("audit rows: %v", got)
+	}
+}
+
+func TestRunsNotAskedForDirectlyAreNeverApprovedByTheirRequester(t *testing.T) {
+	alice := uuid.NewString()
+	d := fourEyesDB(t, false, alice)
+	f := newFourEyesFixture(t, d)
+	ctx := hostctx.WithDB(context.Background(), d)
+	hostID := insertBulkTestHost(t, d, "apt")
+	host, err := f.h.hosts.GetByID(ctx, hostID)
+	if err != nil || host == nil {
+		t.Fatalf("host: %v %v", host, err)
+	}
+	out, e := f.h.createRun(ctx, host, &triggerBody{HostID: hostID, PatchType: "patch_all", PendingApproval: true, RebootPolicy: "never"}, nil, 0, runOrigin{by: &alice})
+	if e != nil || !out.PendingApproval || out.SelfApproved || out.Status != "pending_approval" {
+		t.Fatalf("a run started by a policy, rollout or MCP with approve_first waits: %+v %+v", out, e)
 	}
 }

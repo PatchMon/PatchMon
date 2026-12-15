@@ -937,6 +937,9 @@ type Querier interface {
 	MarkVulnScanningTurnedOn(ctx context.Context, hostIds []string) error
 	MaxRolloutRing(ctx context.Context, rolloutID string) (int32, error)
 	NextPolicyPriority(ctx context.Context) (int32, error)
+	// Who else could approve a run: an active user whose role can view hosts and manage patching, and for a run
+	// that may reboot its host also reboot hosts, as ApproveRun requires.
+	OtherPatchRunApprovers(ctx context.Context, userID string) (OtherPatchRunApproversRow, error)
 	PatchBatchHasOpenWork(ctx context.Context, batchID *string) (*bool, error)
 	PolicyFireHasOtherRun(ctx context.Context, arg PolicyFireHasOtherRunParams) (bool, error)
 	PruneCalendarWindowOccurrences(ctx context.Context, arg PruneCalendarWindowOccurrencesParams) error

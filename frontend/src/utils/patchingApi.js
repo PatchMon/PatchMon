@@ -43,7 +43,20 @@ const offlineRunsToast = (queuedRuns, waiting) => {
 	return { type: "warning", message };
 };
 
+const selfApprovedNote = (runs) => {
+	const n = runs.filter((r) => r.selfApproved).length;
+	if (n === 0) return "";
+	return n === 1
+		? " No one else can approve this run, so it was approved in your name."
+		: ` No one else can approve these ${n} runs, so they were approved in your name.`;
+};
+
 export const patchRunsToast = (runs = []) => {
+	const t = patchRunsToastBase(runs);
+	return { ...t, message: `${t.message}${selfApprovedNote(runs)}` };
+};
+
+const patchRunsToastBase = (runs = []) => {
 	const waiting = runs.filter((r) => r.awaitingApproval).length;
 	const queued = runs.length - waiting;
 	const queuedRuns = runs.filter((r) => !r.awaitingApproval);
