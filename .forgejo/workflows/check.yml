@@ -5,8 +5,8 @@ on:
     - '**'
   workflow_dispatch: {}
 jobs:
-  test:
-    name: Test (server)
+  test-handler:
+    name: 'Test (server: handler)'
     runs-on: docker
     services:
       postgres:
@@ -16,6 +16,90 @@ jobs:
           POSTGRES_PASSWORD: patchmon_test
           POSTGRES_DB: patchmon_test
         options: --health-cmd "pg_isready -U patchmon_test -d patchmon_test" --health-interval 5s --health-timeout 5s --health-retries 10
+        cmd:
+        - postgres
+        - -c
+        - fsync=off
+        - -c
+        - synchronous_commit=off
+        - -c
+        - full_page_writes=off
+        - -c
+        - max_connections=400
+    steps:
+    - name: Checkout code
+      uses: https://github.com/actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+    - name: Set up Go
+      uses: https://github.com/actions/setup-go@4b73464bb391d4059bd26b0524d20df3927bd417
+      with:
+        go-version-file: server-source-code/go.mod
+        cache-dependency-path: server-source-code/go.sum
+    - name: Download dependencies
+      working-directory: server-source-code
+      run: go mod download
+    - name: Run tests
+      working-directory: server-source-code
+      env:
+        PATCHMON_TEST_DATABASE_URL: postgresql://patchmon_test:patchmon_test@postgres:5432/patchmon_test?sslmode=disable
+      run: go test -v -race -count=1 -timeout 25m ./internal/handler
+  test-slow:
+    name: 'Test (server: calendar, server, policysched)'
+    runs-on: docker
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: patchmon_test
+          POSTGRES_PASSWORD: patchmon_test
+          POSTGRES_DB: patchmon_test
+        options: --health-cmd "pg_isready -U patchmon_test -d patchmon_test" --health-interval 5s --health-timeout 5s --health-retries 10
+        cmd:
+        - postgres
+        - -c
+        - fsync=off
+        - -c
+        - synchronous_commit=off
+        - -c
+        - full_page_writes=off
+        - -c
+        - max_connections=400
+    steps:
+    - name: Checkout code
+      uses: https://github.com/actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+    - name: Set up Go
+      uses: https://github.com/actions/setup-go@4b73464bb391d4059bd26b0524d20df3927bd417
+      with:
+        go-version-file: server-source-code/go.mod
+        cache-dependency-path: server-source-code/go.sum
+    - name: Download dependencies
+      working-directory: server-source-code
+      run: go mod download
+    - name: Run tests
+      working-directory: server-source-code
+      env:
+        PATCHMON_TEST_DATABASE_URL: postgresql://patchmon_test:patchmon_test@postgres:5432/patchmon_test?sslmode=disable
+      run: go test -v -race -count=1 -timeout 25m ./internal/calendar ./internal/server ./internal/policysched
+  test:
+    name: 'Test (server: other packages)'
+    runs-on: docker
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: patchmon_test
+          POSTGRES_PASSWORD: patchmon_test
+          POSTGRES_DB: patchmon_test
+        options: --health-cmd "pg_isready -U patchmon_test -d patchmon_test" --health-interval 5s --health-timeout 5s --health-retries 10
+        cmd:
+        - postgres
+        - -c
+        - fsync=off
+        - -c
+        - synchronous_commit=off
+        - -c
+        - full_page_writes=off
+        - -c
+        - max_connections=400
     steps:
     - name: Checkout code
       uses: https://github.com/actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
@@ -42,10 +126,7 @@ jobs:
       working-directory: server-source-code
       env:
         PATCHMON_TEST_DATABASE_URL: postgresql://patchmon_test:patchmon_test@postgres:5432/patchmon_test?sslmode=disable
-      run: go test -v -race -count=1 -timeout 25m -coverprofile=coverage.out ./...
-    - name: Generate coverage report
-      working-directory: server-source-code
-      run: go tool cover -html=coverage.out -o coverage.html
+      run: go test -v -race -count=1 -timeout 25m $(go list ./... | grep -vE '/(internal/handler|internal/calendar|internal/server|internal/policysched)$')
   lint:
     name: Lint (server)
     runs-on: docker
