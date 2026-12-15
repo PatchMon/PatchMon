@@ -948,6 +948,7 @@ type Querier interface {
 	RefusePolicyHostTrigger(ctx context.Context, arg RefusePolicyHostTriggerParams) error
 	RegenerateCalendarFeedSecret(ctx context.Context, arg RegenerateCalendarFeedSecretParams) (int64, error)
 	ReissueHostApiKey(ctx context.Context, arg ReissueHostApiKeyParams) (int64, error)
+	ReleasePatchRunRetry(ctx context.Context, arg ReleasePatchRunRetryParams) (int64, error)
 	ReleasePolicyFireHost(ctx context.Context, arg ReleasePolicyFireHostParams) error
 	ReleasePolicySchedulerLease(ctx context.Context, arg ReleasePolicySchedulerLeaseParams) error
 	ReleaseRolloutHost(ctx context.Context, arg ReleaseRolloutHostParams) error

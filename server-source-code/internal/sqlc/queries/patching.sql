@@ -546,6 +546,10 @@ SELECT id FROM hosts WHERE id = $1 FOR KEY SHARE;
 -- name: LockPatchRunForRetry :one
 SELECT retried_as_run_id, status FROM patch_runs WHERE id = $1 FOR NO KEY UPDATE;
 
+-- name: ReleasePatchRunRetry :execrows
+UPDATE patch_runs SET retried_as_run_id = NULL, updated_at = NOW()
+WHERE id = sqlc.arg('id') AND retried_as_run_id = sqlc.arg('retried_as_run_id');
+
 -- Keep the status list in step with store.IsRetryableRunStatus.
 -- name: ClaimPatchRunRetry :execrows
 UPDATE patch_runs SET retried_as_run_id = sqlc.arg('retried_as_run_id'), updated_at = NOW()

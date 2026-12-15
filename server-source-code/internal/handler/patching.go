@@ -1390,6 +1390,17 @@ func (h *PatchingHandler) cancelOrphanedRun(ctx context.Context, runID string) e
 	return err
 }
 
+// cancelOrphanedTrigger is cancelOrphanedRun for a new run; a retry also gives its source run back.
+func (h *PatchingHandler) cancelOrphanedTrigger(ctx context.Context, hostID, runID string, retryOf *string) {
+	if retryOf == nil {
+		_ = h.cancelOrphanedRun(ctx, runID)
+		return
+	}
+	if _, err := h.patchRuns.CancelOrphanedRetry(context.WithoutCancel(ctx), hostID, runID, *retryOf, "Failed to queue patch run"); err != nil {
+		h.log.Error("patching: failed to cancel orphaned retry after enqueue error", "run_id", runID, "retry_of", *retryOf, "error", err)
+	}
+}
+
 // RetryValidation handles POST /patching/runs/:id/retry-validation.
 // Re-enqueues the dry-run task for a run stuck in pending_validation (e.g. host was offline).
 func (h *PatchingHandler) RetryValidation(w http.ResponseWriter, r *http.Request) {
@@ -2087,7 +2098,7 @@ func (h *PatchingHandler) createRun(ctx context.Context, host *models.Host, body
 	})
 	if err != nil {
 		h.log.Error("patching: create task error", "error", err)
-		_ = h.cancelOrphanedRun(ctx, patchRunID)
+		h.cancelOrphanedTrigger(ctx, host.ID, patchRunID, body.retryOf)
 		return nil, serverRunError("Patch queue is not available")
 	}
 	opts := []asynq.Option{}
@@ -2096,7 +2107,7 @@ func (h *PatchingHandler) createRun(ctx context.Context, host *models.Host, body
 	}
 	if _, err := h.queueClient.Enqueue(task, opts...); err != nil {
 		h.log.Error("patching: enqueue error", "error", err)
-		_ = h.cancelOrphanedRun(ctx, patchRunID)
+		h.cancelOrphanedTrigger(ctx, host.ID, patchRunID, body.retryOf)
 		return nil, serverRunError("Failed to queue patch")
 	}
 	return out, nil

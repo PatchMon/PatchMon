@@ -1522,6 +1522,33 @@ func (s *PatchRunsStore) Cancel(ctx context.Context, id, errorMessage string) (i
 	})
 }
 
+// CancelOrphanedRetry cancels a retry whose task never reached the queue and frees the run it retried,
+// so that run can be retried again. Returns the number of runs cancelled.
+func (s *PatchRunsStore) CancelOrphanedRetry(ctx context.Context, hostID, runID, sourceID, errorMessage string) (int64, error) {
+	d := s.db.DB(ctx)
+	tx, err := d.Begin(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer func() {
+		_ = tx.Rollback(context.WithoutCancel(ctx))
+	}()
+	q := d.Queries.WithTx(tx)
+	if err := lockRunHost(ctx, q, hostID); err != nil {
+		return 0, err
+	}
+	n, err := q.MarkPatchRunCancelledByUser(ctx, db.MarkPatchRunCancelledByUserParams{ID: runID, ErrorMessage: nonEmpty(errorMessage)})
+	if err != nil {
+		return 0, err
+	}
+	if n > 0 {
+		if _, err := q.ReleasePatchRunRetry(ctx, db.ReleasePatchRunRetryParams{ID: sourceID, RetriedAsRunID: &runID}); err != nil {
+			return 0, err
+		}
+	}
+	return n, tx.Commit(ctx)
+}
+
 // MarkRunsAgentDisconnected marks every running patch run for the given host
 // as agent_disconnected. Returns the number of rows updated.
 func (s *PatchRunsStore) MarkRunsAgentDisconnected(ctx context.Context, hostID, errorMessage string) (int64, error) {

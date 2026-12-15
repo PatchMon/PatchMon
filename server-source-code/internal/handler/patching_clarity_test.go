@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -11,13 +12,16 @@ import (
 	"testing"
 	"time"
 
+	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/policy"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
+	"github.com/alicebob/miniredis/v2"
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
+	"github.com/hibiken/asynq"
 )
 
 type clarityCaller struct {
@@ -757,5 +761,51 @@ func TestRunWritesWaitForAHostDeleteInsteadOfDeadlocking(t *testing.T) {
 				t.Fatalf("run write after the host was deleted: %v, want %v", err, tc.want)
 			}
 		})
+	}
+}
+
+func TestRetryWhoseRunCouldNotBeQueuedCanBeRetriedAgain(t *testing.T) {
+	alice, bob := uuid.NewString(), uuid.NewString()
+	d := fourEyesDB(t, false, alice, bob)
+	mr := miniredis.RunT(t)
+	opt := asynq.RedisClientOpt{Addr: mr.Addr()}
+	client, inspector := asynq.NewClient(opt), asynq.NewInspector(opt)
+	t.Cleanup(func() { _ = client.Close(); _ = inspector.Close() })
+	p := &hostctx.DBResolver{Default: d}
+	h := NewPatchingHandler(store.NewPatchRunsStore(p), store.NewPatchPoliciesStore(p), store.NewPatchPolicyAssignmentsStore(p), store.NewPatchPolicyExclusionsStore(p),
+		store.NewHostsStore(p), store.NewSettingsStore(p), &config.Config{}, client, inspector, nil, slog.Default()).
+		WithPermissions(store.NewPermissionsStore(p)).WithAudit(store.NewAuditLogsStore(p)).WithPolicies(policy.NewResolver(store.NewPoliciesStore(p)))
+	asBob := clarityCaller{t: t, d: d, role: "superadmin", user: bob}
+	host := insertBulkTestHost(t, d, "apt")
+	source := clarityRun(t, d, host, "patch_all", "failed", &alice, false, nil)
+	call := func() (int, map[string]any) {
+		return asBob.call(h.RetryRun, http.MethodPost, "/patching/runs/"+source+"/retry", map[string]string{"id": source}, "")
+	}
+
+	mr.Close()
+	if code, out := call(); code != http.StatusInternalServerError {
+		t.Fatalf("retry with the queue down: %d %v", code, out)
+	}
+	var orphan string
+	var status string
+	if err := d.RawQueryRow(context.Background(), `SELECT id, status FROM patch_runs WHERE host_id = $1 AND id <> $2`, host, source).Scan(&orphan, &status); err != nil {
+		t.Fatal(err)
+	}
+	if status != "cancelled" {
+		t.Fatalf("orphaned retry status %s, want cancelled", status)
+	}
+	if got := asBob.getRun(h, source)["retried_as_run_id"]; got != nil {
+		t.Fatalf("the source still points at the cancelled retry: %v", got)
+	}
+
+	if err := mr.Restart(); err != nil {
+		t.Fatal(err)
+	}
+	code, out := call()
+	if code != http.StatusOK || out["patch_run_id"] == orphan {
+		t.Fatalf("second retry after the queue came back: %d %v", code, out)
+	}
+	if got := asBob.getRun(h, source)["retried_as_run_id"]; got != out["patch_run_id"] {
+		t.Fatalf("source retried_as_run_id = %v, want %v", got, out["patch_run_id"])
 	}
 }

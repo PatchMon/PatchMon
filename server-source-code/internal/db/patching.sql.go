@@ -2728,6 +2728,24 @@ func (q *Queries) PatchBatchHasOpenWork(ctx context.Context, batchID *string) (*
 	return column_1, err
 }
 
+const releasePatchRunRetry = `-- name: ReleasePatchRunRetry :execrows
+UPDATE patch_runs SET retried_as_run_id = NULL, updated_at = NOW()
+WHERE id = $1 AND retried_as_run_id = $2
+`
+
+type ReleasePatchRunRetryParams struct {
+	ID             string  `json:"id"`
+	RetriedAsRunID *string `json:"retried_as_run_id"`
+}
+
+func (q *Queries) ReleasePatchRunRetry(ctx context.Context, arg ReleasePatchRunRetryParams) (int64, error) {
+	result, err := q.db.Exec(ctx, releasePatchRunRetry, arg.ID, arg.RetriedAsRunID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const requeuePatchRun = `-- name: RequeuePatchRun :execrows
 UPDATE patch_runs SET status = $2, updated_at = NOW()
 WHERE id = $1 AND status IN ('queued', 'pending_validation')
