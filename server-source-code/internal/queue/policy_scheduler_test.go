@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"sync"
 	"testing"
 	"time"
 
@@ -13,11 +14,14 @@ import (
 )
 
 type fakeSchedEnqueuer struct {
+	mu    sync.Mutex
 	tasks []*asynq.Task
 	err   error
 }
 
 func (f *fakeSchedEnqueuer) EnqueueContext(_ context.Context, t *asynq.Task, _ ...asynq.Option) (*asynq.TaskInfo, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.tasks = append(f.tasks, t)
 	return &asynq.TaskInfo{}, f.err
 }
