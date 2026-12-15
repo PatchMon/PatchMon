@@ -105,7 +105,9 @@ WHERE id = @id AND patch_run_id = @from_run_id AND status IN ('running', 'succee
 
 -- Before a resume resets them, the lost runs of hosts whose agent disconnected are ended, so a late report is refused.
 -- name: SupersedeDisconnectedRolloutRuns :execrows
-UPDATE patch_runs pr SET status = 'failed', error_message = @error_message, updated_at = NOW()
+UPDATE patch_runs pr SET status = 'failed', error_message = @error_message, updated_at = NOW(),
+    failure_cause = COALESCE(pr.failure_cause, @failure_cause::text),
+    failure_evidence = COALESCE(pr.failure_evidence, NULLIF(left(btrim(split_part(COALESCE(pr.error_message, ''), E'\n', 1), E' \t\r'), 300), ''))
 FROM rollout_ring_hosts rh
 WHERE rh.rollout_id = @rollout_id AND rh.ring_ordinal = @ring_ordinal AND rh.patch_run_id = pr.id
   AND rh.status IN ('failed', 'running') AND pr.status = 'agent_disconnected';

@@ -1399,21 +1399,29 @@ func (q *Queries) StartRollout(ctx context.Context, arg StartRolloutParams) (int
 }
 
 const supersedeDisconnectedRolloutRuns = `-- name: SupersedeDisconnectedRolloutRuns :execrows
-UPDATE patch_runs pr SET status = 'failed', error_message = $1, updated_at = NOW()
+UPDATE patch_runs pr SET status = 'failed', error_message = $1, updated_at = NOW(),
+    failure_cause = COALESCE(pr.failure_cause, $2::text),
+    failure_evidence = COALESCE(pr.failure_evidence, NULLIF(left(btrim(split_part(COALESCE(pr.error_message, ''), E'\n', 1), E' \t\r'), 300), ''))
 FROM rollout_ring_hosts rh
-WHERE rh.rollout_id = $2 AND rh.ring_ordinal = $3 AND rh.patch_run_id = pr.id
+WHERE rh.rollout_id = $3 AND rh.ring_ordinal = $4 AND rh.patch_run_id = pr.id
   AND rh.status IN ('failed', 'running') AND pr.status = 'agent_disconnected'
 `
 
 type SupersedeDisconnectedRolloutRunsParams struct {
 	ErrorMessage *string `json:"error_message"`
+	FailureCause string  `json:"failure_cause"`
 	RolloutID    string  `json:"rollout_id"`
 	RingOrdinal  int32   `json:"ring_ordinal"`
 }
 
 // Before a resume resets them, the lost runs of hosts whose agent disconnected are ended, so a late report is refused.
 func (q *Queries) SupersedeDisconnectedRolloutRuns(ctx context.Context, arg SupersedeDisconnectedRolloutRunsParams) (int64, error) {
-	result, err := q.db.Exec(ctx, supersedeDisconnectedRolloutRuns, arg.ErrorMessage, arg.RolloutID, arg.RingOrdinal)
+	result, err := q.db.Exec(ctx, supersedeDisconnectedRolloutRuns,
+		arg.ErrorMessage,
+		arg.FailureCause,
+		arg.RolloutID,
+		arg.RingOrdinal,
+	)
 	if err != nil {
 		return 0, err
 	}

@@ -158,6 +158,18 @@ UPDATE patch_runs SET status = 'cancelled', error_message = $2, completed_at = N
 WHERE id = $1
   AND status NOT IN ('cancelled','timed_out','completed','failed','validated','dry_run_completed','declined');
 
+-- name: ListUnclassifiedFailedPatchRuns :many
+SELECT id, octet_length(shell_output)::bigint AS output_bytes FROM patch_runs
+WHERE status = 'failed' AND failure_cause IS NULL
+LIMIT sqlc.arg('row_limit');
+
+-- name: GetUnclassifiedFailedPatchRun :one
+SELECT error_message, shell_output FROM patch_runs WHERE id = $1 AND status = 'failed' AND failure_cause IS NULL;
+
+-- name: SetPatchRunFailureCause :execrows
+UPDATE patch_runs SET failure_cause = sqlc.arg('failure_cause'), failure_evidence = sqlc.narg('failure_evidence')
+WHERE id = sqlc.arg('id') AND status = 'failed' AND failure_cause IS NULL;
+
 -- name: ListPatchRuns :many
 -- The 'status' filter is a comma-separated list of statuses. The pseudo-value
 -- 'active' matches the in-flight runs that block a host: queued, pending_validation, running.

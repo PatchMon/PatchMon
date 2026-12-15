@@ -690,8 +690,18 @@ func (h *PatchRunCleanupHandler) cleanupDB(ctx context.Context, d *database.DB, 
 		}
 		h.log.Warn("patch run cleanup: no post-patch report within 10 minutes, recorded reboot_required=false", attrs...)
 	}
+	if n, err := store.BackfillFailureCauses(ctx, d.Queries, failureCauseBackfillRows, failureCauseBackfillBytes); err != nil {
+		h.log.Warn("patch run cleanup: failed to store failure causes", "context", contextHost, "error", err)
+	} else if n > 0 {
+		h.log.Info("patch run cleanup: stored failure causes for earlier failed runs", "context", contextHost, "runs", n)
+	}
 	return h.cleanupReboots(ctx, d, contextHost)
 }
+
+const (
+	failureCauseBackfillRows  = 500
+	failureCauseBackfillBytes = 64 << 20
+)
 
 // EmitRolloutHalted sends rollout_halted when a policy rollout stops between rings.
 func EmitRolloutHalted(ctx context.Context, emit *notifications.Emitter, d *database.DB, contextHost, rolloutID, policyName, reason string) {

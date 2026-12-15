@@ -615,6 +615,7 @@ type Querier interface {
 	GetSystemStatsForInsert(ctx context.Context) (GetSystemStatsForInsertRow, error)
 	GetTopFailingRulesFromScans(ctx context.Context, dollar_1 []string) ([]GetTopFailingRulesFromScansRow, error)
 	GetTopWarningRulesFromScans(ctx context.Context, dollar_1 []string) ([]GetTopWarningRulesFromScansRow, error)
+	GetUnclassifiedFailedPatchRun(ctx context.Context, id string) (GetUnclassifiedFailedPatchRunRow, error)
 	GetUpdateHistory(ctx context.Context, arg GetUpdateHistoryParams) ([]GetUpdateHistoryRow, error)
 	GetUpdateHistoryDaily(ctx context.Context, arg GetUpdateHistoryDailyParams) ([]GetUpdateHistoryDailyRow, error)
 	GetUpdateTrends(ctx context.Context, timestamp pgtype.Timestamp) ([]GetUpdateTrendsRow, error)
@@ -857,6 +858,7 @@ type Querier interface {
 	ListSystemStatisticsByDateRange(ctx context.Context, arg ListSystemStatisticsByDateRangeParams) ([]SystemStatistic, error)
 	ListTrustedDevicesForUser(ctx context.Context, userID string) ([]UserTrustedDevice, error)
 	ListUnacknowledgedPolicyUpgradeNotes(ctx context.Context, perKind int32) ([]ListUnacknowledgedPolicyUpgradeNotesRow, error)
+	ListUnclassifiedFailedPatchRuns(ctx context.Context, rowLimit int32) ([]ListUnclassifiedFailedPatchRunsRow, error)
 	ListUpdateHistoryByDateRange(ctx context.Context, arg ListUpdateHistoryByDateRangeParams) ([]ListUpdateHistoryByDateRangeRow, error)
 	ListUserIDsByRole(ctx context.Context, role string) ([]string, error)
 	ListUsers(ctx context.Context, arg ListUsersParams) ([]User, error)
@@ -994,6 +996,7 @@ type Querier interface {
 	SetMCPAdminClientEnabled(ctx context.Context, arg SetMCPAdminClientEnabledParams) (int64, error)
 	SetMCPOAuthGrantAccessExpiry(ctx context.Context, arg SetMCPOAuthGrantAccessExpiryParams) error
 	SetNewsletterSubscribed(ctx context.Context, id string) error
+	SetPatchRunFailureCause(ctx context.Context, arg SetPatchRunFailureCauseParams) (int64, error)
 	SetPatchRunPolicySnapshot(ctx context.Context, arg SetPatchRunPolicySnapshotParams) error
 	SetPatchRunRebootRequired(ctx context.Context, arg SetPatchRunRebootRequiredParams) error
 	SetPendingTrial(ctx context.Context, arg SetPendingTrialParams) error

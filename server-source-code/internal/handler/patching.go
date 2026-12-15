@@ -2671,7 +2671,7 @@ func patchRunsListToResponse(rows []db.ListPatchRunsRow) []map[string]interface{
 		m["validation_run_id"] = r.ValidationRunID
 		m["windows_scope"] = windowsScopeResponse(r.WindowsIncludeUpdates, r.WindowsIncludeApps)
 		m["macos_scope"] = macOSScopeResponse(r.MacosScope)
-		m["failure"] = runFailure(r.Status, r.FailureCause, r.FailureEvidence, r.ErrorMessage, r.ShellOutput)
+		m["failure"] = listRunFailure(r.Status, r.FailureCause, r.FailureEvidence, r.ErrorMessage)
 		setDeclineFields(m, r.DeclinedByUsername, r.DeclinedAt, r.DeclineReason)
 		if len(r.PackagesAffected) > 0 {
 			var pkgs []string

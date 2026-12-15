@@ -2107,6 +2107,40 @@ func failureCause(status string, errorMessage *string, output string) (*string, 
 	return nonEmpty(cause), nonEmpty(evidence)
 }
 
+// BackfillFailureCauses stores the likely cause of up to maxRows failed runs that have none (runs that
+// failed before causes were stored), reading at most about maxBytes of their logs. Returns how many it stored.
+func BackfillFailureCauses(ctx context.Context, q *db.Queries, maxRows int32, maxBytes int64) (int, error) {
+	rows, err := q.ListUnclassifiedFailedPatchRuns(ctx, maxRows)
+	if err != nil {
+		return 0, err
+	}
+	stored := 0
+	var read int64
+	for i, r := range rows {
+		if i > 0 && read+r.OutputBytes > maxBytes {
+			break
+		}
+		read += r.OutputBytes
+		in, err := q.GetUnclassifiedFailedPatchRun(ctx, r.ID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return stored, err
+		}
+		cause, evidence := failureCause("failed", in.ErrorMessage, in.ShellOutput)
+		if cause == nil {
+			continue
+		}
+		n, err := q.SetPatchRunFailureCause(ctx, db.SetPatchRunFailureCauseParams{ID: r.ID, FailureCause: cause, FailureEvidence: evidence})
+		if err != nil {
+			return stored, err
+		}
+		stored += int(n)
+	}
+	return stored, nil
+}
+
 // ErrRunNotAwaitingApproval is returned when a run to decline is no longer waiting for approval.
 var ErrRunNotAwaitingApproval = errors.New("patch run is no longer waiting for approval")
 

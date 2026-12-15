@@ -809,3 +809,69 @@ func TestRetryWhoseRunCouldNotBeQueuedCanBeRetriedAgain(t *testing.T) {
 		t.Fatalf("source retried_as_run_id = %v, want %v", got, out["patch_run_id"])
 	}
 }
+
+func TestFailedRunsWithoutAStoredCause(t *testing.T) {
+	alice := uuid.NewString()
+	d := fourEyesDB(t, false, alice)
+	f := newFourEyesFixture(t, d)
+	as := clarityCaller{t: t, d: d, role: "superadmin", user: alice}
+	ctx := context.Background()
+	host := insertBulkTestHost(t, d, "apt")
+	legacy := clarityRun(t, d, host, "patch_all", "failed", &alice, false, nil)
+	clarityExec(t, d, `UPDATE patch_runs SET shell_output = $2, error_message = 'exit status 100', failure_cause = NULL, failure_evidence = NULL,
+		updated_at = '2026-01-02 03:04:05' WHERE id = $1`, legacy, "E: Could not get lock /var/lib/dpkg/lock-frontend\n"+strings.Repeat("Reading package lists...\n", 50))
+	named := clarityRun(t, d, insertBulkTestHost(t, d, "apt"), "patch_all", "failed", &alice, false, nil)
+	clarityExec(t, d, `UPDATE patch_runs SET error_message = 'E: You don''t have enough free space in /var/cache/apt/archives/.', failure_cause = NULL WHERE id = $1`, named)
+
+	listed := func() map[string]any {
+		t.Helper()
+		code, out := as.call(f.h.ListRuns, http.MethodGet, "/patching/runs?status=failed", nil, "")
+		if code != http.StatusOK {
+			t.Fatalf("list: %d %v", code, out)
+		}
+		byID := map[string]any{}
+		for _, r := range out["runs"].([]any) {
+			m := r.(map[string]any)
+			byID[m["id"].(string)] = m["failure"]
+		}
+		return byID
+	}
+	cause := func(v any) any {
+		m, _ := v.(map[string]any)
+		return m["cause"]
+	}
+	before := listed()
+	if before[legacy] != nil || cause(before[named]) != "disk_full" {
+		t.Fatalf("list before the sweep: legacy %v, named %v", before[legacy], before[named])
+	}
+	if got := cause(as.getRun(f.h, legacy)["failure"]); got != "package_manager_locked" {
+		t.Fatalf("run page before the sweep: %v", got)
+	}
+
+	if n, err := store.BackfillFailureCauses(ctx, d.Queries, 10, 1<<20); err != nil || n != 2 {
+		t.Fatalf("backfill: %d %v", n, err)
+	}
+	var storedCause, evidence, updated string
+	if err := d.RawQueryRow(ctx, `SELECT failure_cause, failure_evidence, updated_at::text FROM patch_runs WHERE id = $1`, legacy).Scan(&storedCause, &evidence, &updated); err != nil {
+		t.Fatal(err)
+	}
+	if storedCause != "package_manager_locked" || evidence != "E: Could not get lock /var/lib/dpkg/lock-frontend" || updated != "2026-01-02 03:04:05" {
+		t.Fatalf("stored: %q %q, updated_at %s", storedCause, evidence, updated)
+	}
+	if after := listed(); cause(after[legacy]) != "package_manager_locked" || cause(after[named]) != "disk_full" {
+		t.Fatalf("list after the sweep: %v", after)
+	}
+	if n, err := store.BackfillFailureCauses(ctx, d.Queries, 10, 1<<20); err != nil || n != 0 {
+		t.Fatalf("second backfill: %d %v", n, err)
+	}
+
+	for range 2 {
+		id := clarityRun(t, d, insertBulkTestHost(t, d, "apt"), "patch_all", "failed", &alice, false, nil)
+		clarityExec(t, d, `UPDATE patch_runs SET shell_output = repeat('x', 1000), failure_cause = NULL WHERE id = $1`, id)
+	}
+	for i, want := range []int{1, 1, 0} {
+		if n, err := store.BackfillFailureCauses(ctx, d.Queries, 10, 1500); err != nil || n != want {
+			t.Fatalf("budgeted backfill %d: %d %v, want %d", i, n, err, want)
+		}
+	}
+}

@@ -89,6 +89,22 @@ func runFailure(status string, cause, evidence, errMsg *string, output string) m
 	} else {
 		c, e = patchfailure.Classify(status, stringPtrValue(errMsg), output)
 	}
+	return failureView(c, e)
+}
+
+// listRunFailure never reads the log: a failed run with no stored cause yet shows only a cause its error message names.
+func listRunFailure(status string, cause, evidence, errMsg *string) map[string]interface{} {
+	if cause != nil && *cause != "" && patchfailure.Applies(status) {
+		return failureView(*cause, stringPtrValue(evidence))
+	}
+	c, e := patchfailure.Classify(status, stringPtrValue(errMsg), "")
+	if status == "failed" && c == patchfailure.Unknown {
+		return nil
+	}
+	return failureView(c, e)
+}
+
+func failureView(c, e string) map[string]interface{} {
 	if c == "" {
 		return nil
 	}

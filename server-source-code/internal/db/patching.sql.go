@@ -828,6 +828,22 @@ func (q *Queries) GetPatchRunByIDSimple(ctx context.Context, id string) (PatchRu
 	return i, err
 }
 
+const getUnclassifiedFailedPatchRun = `-- name: GetUnclassifiedFailedPatchRun :one
+SELECT error_message, shell_output FROM patch_runs WHERE id = $1 AND status = 'failed' AND failure_cause IS NULL
+`
+
+type GetUnclassifiedFailedPatchRunRow struct {
+	ErrorMessage *string `json:"error_message"`
+	ShellOutput  string  `json:"shell_output"`
+}
+
+func (q *Queries) GetUnclassifiedFailedPatchRun(ctx context.Context, id string) (GetUnclassifiedFailedPatchRunRow, error) {
+	row := q.db.QueryRow(ctx, getUnclassifiedFailedPatchRun, id)
+	var i GetUnclassifiedFailedPatchRunRow
+	err := row.Scan(&i.ErrorMessage, &i.ShellOutput)
+	return i, err
+}
+
 const hostHasActivePatchRun = `-- name: HostHasActivePatchRun :one
 SELECT EXISTS(SELECT 1 FROM patch_runs WHERE host_id = $1 AND status IN ('queued', 'pending_validation', 'running'))
 `
@@ -2489,6 +2505,37 @@ func (q *Queries) ListRecentPatchRuns(ctx context.Context, arg ListRecentPatchRu
 	return items, nil
 }
 
+const listUnclassifiedFailedPatchRuns = `-- name: ListUnclassifiedFailedPatchRuns :many
+SELECT id, octet_length(shell_output)::bigint AS output_bytes FROM patch_runs
+WHERE status = 'failed' AND failure_cause IS NULL
+LIMIT $1
+`
+
+type ListUnclassifiedFailedPatchRunsRow struct {
+	ID          string `json:"id"`
+	OutputBytes int64  `json:"output_bytes"`
+}
+
+func (q *Queries) ListUnclassifiedFailedPatchRuns(ctx context.Context, rowLimit int32) ([]ListUnclassifiedFailedPatchRunsRow, error) {
+	rows, err := q.db.Query(ctx, listUnclassifiedFailedPatchRuns, rowLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListUnclassifiedFailedPatchRunsRow
+	for rows.Next() {
+		var i ListUnclassifiedFailedPatchRunsRow
+		if err := rows.Scan(&i.ID, &i.OutputBytes); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const lockHostForPatchRunWrite = `-- name: LockHostForPatchRunWrite :one
 SELECT id FROM hosts WHERE id = $1 FOR KEY SHARE
 `
@@ -2805,6 +2852,25 @@ func (q *Queries) ResolvePatchRunPendingReboot(ctx context.Context, arg ResolveP
 		arg.HostID,
 		arg.ReportAgeSeconds,
 	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const setPatchRunFailureCause = `-- name: SetPatchRunFailureCause :execrows
+UPDATE patch_runs SET failure_cause = $1, failure_evidence = $2
+WHERE id = $3 AND status = 'failed' AND failure_cause IS NULL
+`
+
+type SetPatchRunFailureCauseParams struct {
+	FailureCause    *string `json:"failure_cause"`
+	FailureEvidence *string `json:"failure_evidence"`
+	ID              string  `json:"id"`
+}
+
+func (q *Queries) SetPatchRunFailureCause(ctx context.Context, arg SetPatchRunFailureCauseParams) (int64, error) {
+	result, err := q.db.Exec(ctx, setPatchRunFailureCause, arg.FailureCause, arg.FailureEvidence, arg.ID)
 	if err != nil {
 		return 0, err
 	}

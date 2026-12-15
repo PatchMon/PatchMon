@@ -2458,7 +2458,7 @@ When a run fails, times out, loses its agent or is stopped, a panel above the sh
 | The maintenance window closed before the run started | Start a new run in the next window |
 | The run was stopped | Retry when ready |
 
-Anything else is shown as "The host gave no reason PatchMon recognises", and the log has the details. The raw log and the host's own error message are always kept and shown too. The cause is worked out on the server when the agent reports the failure and stored with the run (`failure: { cause, evidence }` in the API), so older runs get one when they are viewed.
+Anything else is shown as "The host gave no reason PatchMon recognises", and the log has the details. The raw log and the host's own error message are always kept and shown too. The cause is worked out on the server when the run fails and stored with the run (`failure: { cause, evidence }` in the API). Runs that failed before PatchMon stored causes get theirs from the patch run cleanup, which runs every 10 minutes and works through up to 500 of them each time; until then the run page works the cause out when you open the run, and the runs list shows it only when the run's error message names it.
 
 #### When a run goes quiet {#run-quiet}
 

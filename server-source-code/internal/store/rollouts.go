@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/patchfailure"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtime"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -186,7 +187,7 @@ func (s *PoliciesStore) ResumeRollout(ctx context.Context, id string, fromRing i
 			return ErrRolloutState
 		}
 		superseded := SupersededDisconnectedRunMessage
-		if _, err := q.SupersedeDisconnectedRolloutRuns(ctx, db.SupersedeDisconnectedRolloutRunsParams{RolloutID: id, RingOrdinal: r.CurrentRing, ErrorMessage: &superseded}); err != nil {
+		if _, err := q.SupersedeDisconnectedRolloutRuns(ctx, db.SupersedeDisconnectedRolloutRunsParams{RolloutID: id, RingOrdinal: r.CurrentRing, ErrorMessage: &superseded, FailureCause: patchfailure.AgentDisconnected}); err != nil {
 			return err
 		}
 		reset, err := q.ResetFailedRolloutHosts(ctx, db.ResetFailedRolloutHostsParams{RolloutID: id, RingOrdinal: r.CurrentRing})

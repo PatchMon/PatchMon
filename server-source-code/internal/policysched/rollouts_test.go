@@ -1277,12 +1277,12 @@ func TestALateReportOnASupersededDisconnectedRunIsRefusedCleanly(t *testing.T) {
 	if err := store.NewPoliciesStore(f.d).ResumeRollout(f.ctx, id, 1, nil, nil); err != nil {
 		t.Fatal(err)
 	}
-	var status, msg string
-	if err := f.d.RawQueryRow(f.ctx, `SELECT status, COALESCE(error_message, '') FROM patch_runs WHERE id = $1`, oldID).Scan(&status, &msg); err != nil {
+	var status, msg, cause string
+	if err := f.d.RawQueryRow(f.ctx, `SELECT status, COALESCE(error_message, ''), COALESCE(failure_cause, '') FROM patch_runs WHERE id = $1`, oldID).Scan(&status, &msg, &cause); err != nil {
 		t.Fatal(err)
 	}
-	if status != "failed" || msg != store.SupersededDisconnectedRunMessage {
-		t.Fatalf("resume ends the lost run: %s %q", status, msg)
+	if status != "failed" || msg != store.SupersededDisconnectedRunMessage || cause != "agent_disconnected" {
+		t.Fatalf("resume ends the lost run: %s %q, cause %q", status, msg, cause)
 	}
 	sweep(nextDay, true)
 	runs := f.take()
