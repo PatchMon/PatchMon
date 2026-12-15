@@ -7,7 +7,6 @@ import (
 	"regexp"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/alicebob/miniredis/v2"
 	"github.com/go-chi/chi/v5"
@@ -54,9 +53,7 @@ func TestRouterCookieWritesMustComeFromTheAppsOrigin(t *testing.T) {
 	h := NewRouter(ctx, cfg, d, rdb, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 
 	send := func(method, path, origin string, cookies []*http.Cookie, bearer string) *httptest.ResponseRecorder {
-		reqCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-		defer cancel()
-		req := httptest.NewRequest(method, "http://a.example.com"+path, strings.NewReader(`{"username":"`+u.Username+`","password":"`+password+`"}`)).WithContext(reqCtx)
+		req := httptest.NewRequest(method, "http://a.example.com"+path, strings.NewReader(`{"username":"`+u.Username+`","password":"`+password+`"}`))
 		req.Header.Set("Content-Type", "text/plain")
 		if origin != "" {
 			req.Header.Set("Origin", origin)
