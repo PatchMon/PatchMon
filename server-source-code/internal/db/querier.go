@@ -228,6 +228,8 @@ type Querier interface {
 	CountRepositoriesForList(ctx context.Context, arg CountRepositoriesForListParams) (int32, error)
 	CountRolloutEvents(ctx context.Context, rolloutID string) (int32, error)
 	CountRolloutRingHosts(ctx context.Context, arg CountRolloutRingHostsParams) (int32, error)
+	// Keep the approval statuses in step with awaitingApprovalStatuses and the failed ones with runStatusGroups["failed"].
+	CountRunsThatNeedYou(ctx context.Context, arg CountRunsThatNeedYouParams) (CountRunsThatNeedYouRow, error)
 	CountSecureRepositories(ctx context.Context) (int32, error)
 	CountStaleRepositories(ctx context.Context) (int32, error)
 	CountSuperadmins(ctx context.Context) (int64, error)
@@ -800,6 +802,7 @@ type Querier interface {
 	ListOrphanedRepositories(ctx context.Context) ([]ListOrphanedRepositoriesRow, error)
 	// Keep the winner's ORDER BY in step with GetAssignedPolicyForHost.
 	ListOverrideScheduleLayers(ctx context.Context) ([]ListOverrideScheduleLayersRow, error)
+	ListOwnRunsAwaitingApproval(ctx context.Context, arg ListOwnRunsAwaitingApprovalParams) ([]string, error)
 	ListPackageIDsByNames(ctx context.Context, names []string) ([]ListPackageIDsByNamesRow, error)
 	// patch_policies
 	ListPatchPolicies(ctx context.Context) ([]PatchPolicy, error)
@@ -824,6 +827,8 @@ type Querier interface {
 	ListPendingConfigHostIDs(ctx context.Context) ([]string, error)
 	ListPendingPatchRunItems(ctx context.Context, patchRunID string) ([]PatchRunItem, error)
 	ListPolicies(ctx context.Context) ([]ListPoliciesRow, error)
+	// Keep the winner's ORDER BY in step with GetAssignedPolicyForHost.
+	ListPolicyApprovalLayers(ctx context.Context, hostIds []string) ([]ListPolicyApprovalLayersRow, error)
 	ListPolicyAssignments(ctx context.Context, policyID string) ([]ListPolicyAssignmentsRow, error)
 	// A claim older than stale_seconds (by the DB clock) whose run was never created was left by a sweep that died.
 	ListPolicyFireCoveredHosts(ctx context.Context, arg ListPolicyFireCoveredHostsParams) ([]string, error)

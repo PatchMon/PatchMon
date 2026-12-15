@@ -750,6 +750,7 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 			r.With(middleware.RequirePermission("can_view_hosts", permissionsStore)).Get("/patching/preview-run", patchingHandler.PreviewRun)
 			r.With(middleware.RequirePermission("can_view_hosts", permissionsStore)).Get("/patching/preflight", patchingHandler.Preflight)
 			r.With(middleware.RequirePermission("can_view_hosts", permissionsStore)).Get("/patching/runs/active", patchingHandler.ActiveRuns)
+			r.With(middleware.RequirePermission("can_view_hosts", permissionsStore)).Get("/patching/runs/needs-you", patchingHandler.RunsNeedingYou)
 			r.With(middleware.RequirePermission("can_view_hosts", permissionsStore)).Get("/patching/runs", patchingHandler.ListRuns)
 			r.With(middleware.RequirePermission("can_view_hosts", permissionsStore)).Get("/patching/runs/{id}", patchingHandler.GetRun)
 			// Live patch-run output stream (WebSocket, JWT cookie/bearer auth via outer group).

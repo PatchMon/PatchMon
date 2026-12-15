@@ -2976,7 +2976,7 @@ These are the same URLs the Patching dashboard cards link to when you click the 
 
 ### Grouped by what you need to do
 
-Above the table, **Needs you** appears when something is waiting on you: "2 runs are waiting for your approval" (runs you are allowed to approve) and "1 run failed in the last 24 hours". Each line shows that group.
+Above the table, **Needs you** appears when something is waiting on you: "2 runs are waiting for your approval" (runs you are allowed to approve) and "1 run failed in the last 24 hours". Each line shows that group. The counts come from `GET /api/v1/patching/runs/needs-you` (needs `can_view_hosts`), which returns `{ "approve": 2, "failed": 1 }`: `approve` counts runs awaiting approval whose window has not closed and that you could approve (0 without `can_manage_patching`), and `failed` counts runs in the **Failed** group that ended in the last 24 hours.
 
 The first row of the table card groups the runs: **All**, **Awaiting approval**, **Failed**, **In progress**, **Scheduled** and **Done**, each with its count. A group filters on several statuses at once:
 

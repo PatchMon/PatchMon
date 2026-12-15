@@ -224,6 +224,40 @@ func (q *Queries) CountPatchRunsTotal(ctx context.Context, hostIds []string) (in
 	return count, err
 }
 
+const countRunsThatNeedYou = `-- name: CountRunsThatNeedYou :one
+SELECT
+    COUNT(*) FILTER (
+        WHERE status IN ('pending_approval', 'validated', 'pending_validation')
+          AND (dispatch_deadline IS NULL OR dispatch_deadline >= $1::timestamp)
+          AND COALESCE(NULLIF(triggered_by_user_id, ''), NULLIF(requested_by_user_id_snapshot, '')) IS DISTINCT FROM $2::text
+    )::int AS awaiting_from_others,
+    COUNT(*) FILTER (
+        WHERE status IN ('failed', 'timed_out', 'agent_disconnected')
+          AND COALESCE(completed_at, updated_at) >= $3::timestamp
+    )::int AS failed_recent
+FROM patch_runs
+WHERE status IN ('pending_approval', 'validated', 'pending_validation', 'failed', 'timed_out', 'agent_disconnected')
+`
+
+type CountRunsThatNeedYouParams struct {
+	Now         pgtype.Timestamp `json:"now"`
+	UserID      string           `json:"user_id"`
+	FailedSince pgtype.Timestamp `json:"failed_since"`
+}
+
+type CountRunsThatNeedYouRow struct {
+	AwaitingFromOthers int32 `json:"awaiting_from_others"`
+	FailedRecent       int32 `json:"failed_recent"`
+}
+
+// Keep the approval statuses in step with awaitingApprovalStatuses and the failed ones with runStatusGroups["failed"].
+func (q *Queries) CountRunsThatNeedYou(ctx context.Context, arg CountRunsThatNeedYouParams) (CountRunsThatNeedYouRow, error) {
+	row := q.db.QueryRow(ctx, countRunsThatNeedYou, arg.Now, arg.UserID, arg.FailedSince)
+	var i CountRunsThatNeedYouRow
+	err := row.Scan(&i.AwaitingFromOthers, &i.FailedRecent)
+	return i, err
+}
+
 const createPatchBatch = `-- name: CreatePatchBatch :exec
 INSERT INTO patch_batches (id, created_by_user_id, max_concurrent, stagger_seconds, reserved_slots, created_at)
 VALUES ($1, $2, $3, $4, $5, NOW())
@@ -969,6 +1003,39 @@ func (q *Queries) ListActivePatchRuns(ctx context.Context) ([]ListActivePatchRun
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listOwnRunsAwaitingApproval = `-- name: ListOwnRunsAwaitingApproval :many
+SELECT host_id FROM patch_runs
+WHERE status IN ('pending_approval', 'validated', 'pending_validation')
+  AND (dispatch_deadline IS NULL OR dispatch_deadline >= $1::timestamp)
+  AND COALESCE(NULLIF(triggered_by_user_id, ''), NULLIF(requested_by_user_id_snapshot, '')) = $2::text
+  AND approval_required_by_policy IS NOT TRUE
+`
+
+type ListOwnRunsAwaitingApprovalParams struct {
+	Now    pgtype.Timestamp `json:"now"`
+	UserID string           `json:"user_id"`
+}
+
+func (q *Queries) ListOwnRunsAwaitingApproval(ctx context.Context, arg ListOwnRunsAwaitingApprovalParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, listOwnRunsAwaitingApproval, arg.Now, arg.UserID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var host_id string
+		if err := rows.Scan(&host_id); err != nil {
+			return nil, err
+		}
+		items = append(items, host_id)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

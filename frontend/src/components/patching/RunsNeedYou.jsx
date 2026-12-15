@@ -1,43 +1,23 @@
 import { useQuery } from "@tanstack/react-query";
 import { AlertTriangle, ShieldCheck } from "lucide-react";
 import { patchingAPI } from "../../utils/patchingApi";
-import { groupStatusValue, RUN_GROUPS } from "../../utils/runOutcome";
+import { RUN_GROUPS } from "../../utils/runOutcome";
 
-const DAY_MS = 24 * 60 * 60 * 1000;
 const approvalGroup = RUN_GROUPS.find((g) => g.id === "approval");
 const failedGroup = RUN_GROUPS.find((g) => g.id === "failed");
 
-export const needsYouCounts = (approvalRuns, failedRuns, now = Date.now()) => ({
-	approve: (approvalRuns || []).filter((r) => r.approval?.can_approve === true)
-		.length,
-	failed: (failedRuns || []).filter((r) => {
-		const t = Date.parse(r.completed_at || r.updated_at || "");
-		return Number.isFinite(t) && now - t < DAY_MS;
-	}).length,
+export const needsYouCounts = (data) => ({
+	approve: Number(data?.approve) || 0,
+	failed: Number(data?.failed) || 0,
 });
 
 const RunsNeedYou = ({ onShowGroup }) => {
-	const { data: approvalData } = useQuery({
-		queryKey: ["patching-runs", "needs-you", "approval"],
-		queryFn: () =>
-			patchingAPI.getRuns({
-				status: groupStatusValue(approvalGroup),
-				limit: 50,
-			}),
+	const { data } = useQuery({
+		queryKey: ["patching-runs", "needs-you"],
+		queryFn: () => patchingAPI.getRunsNeedingYou(),
 		staleTime: 15 * 1000,
 	});
-	const { data: failedData } = useQuery({
-		queryKey: ["patching-runs", "needs-you", "failed"],
-		queryFn: () =>
-			patchingAPI.getRuns({
-				status: groupStatusValue(failedGroup),
-				limit: 100,
-				sort_by: "completed_at",
-				sort_dir: "desc",
-			}),
-		staleTime: 15 * 1000,
-	});
-	const counts = needsYouCounts(approvalData?.runs, failedData?.runs);
+	const counts = needsYouCounts(data);
 	if (counts.approve === 0 && counts.failed === 0) return null;
 	return (
 		<section

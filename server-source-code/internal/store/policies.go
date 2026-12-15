@@ -64,6 +64,14 @@ func (s *PoliciesStore) HostAgentPermissions(ctx context.Context, hostID string)
 	return perms, true, nil
 }
 
+// ApprovalLayers returns the documents that decide approval.approver_must_differ for each existing host in hostIDs.
+func (s *PoliciesStore) ApprovalLayers(ctx context.Context, hostIDs []string) ([]db.ListPolicyApprovalLayersRow, error) {
+	if len(hostIDs) == 0 {
+		return nil, nil
+	}
+	return s.db.DB(ctx).Queries.ListPolicyApprovalLayers(ctx, hostIDs)
+}
+
 // VulnScanningEnabledFor resolves CVE scanning for many hosts in one query; unknown hosts map to false.
 func (s *PoliciesStore) VulnScanningEnabledFor(ctx context.Context, hostIDs []string) (map[string]bool, error) {
 	out := make(map[string]bool, len(hostIDs))

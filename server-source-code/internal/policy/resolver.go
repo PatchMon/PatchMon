@@ -117,6 +117,7 @@ type Store interface {
 	HostOverride(ctx context.Context, hostID string) (*db.HostPolicyOverride, error)
 	HostAgentPermissions(ctx context.Context, hostID string) ([]byte, bool, error)
 	VulnScanningEnabledFor(ctx context.Context, hostIDs []string) (map[string]bool, error)
+	ApprovalLayers(ctx context.Context, hostIDs []string) ([]db.ListPolicyApprovalLayersRow, error)
 }
 
 // Resolver resolves policies against the database of the request's context.
@@ -241,6 +242,53 @@ func (r *Resolver) forHost(ctx context.Context, hostID string, withOverride bool
 	}
 
 	return combine(layers, builtin, perms), nil
+}
+
+// ApproverMustDifferFor is ForHost's approval.approver_must_differ for many hosts, read in three queries.
+// Hosts that do not exist, and hosts whose override or policy cannot be read, are left out.
+func (r *Resolver) ApproverMustDifferFor(ctx context.Context, hostIDs []string) (map[string]bool, error) {
+	out := make(map[string]bool, len(hostIDs))
+	if len(hostIDs) == 0 {
+		return out, nil
+	}
+	rows, err := r.store.ApprovalLayers(ctx, hostIDs)
+	if err != nil {
+		return nil, err
+	}
+	l := HostLayers{DefaultSrc: Source{Kind: SourceDefault}}
+	if d, err := r.store.DefaultPolicy(ctx); err != nil {
+		return nil, err
+	} else if d != nil {
+		l.DefaultSrc = Source{Kind: SourceDefault, PolicyID: d.ID, PolicyName: d.Name}
+		def, err := r.policyLayer(ctx, d.ID, l.DefaultSrc)
+		if err != nil {
+			return nil, err
+		}
+		if def != nil {
+			l.Default = def.s
+		}
+	}
+	for _, row := range rows {
+		ov, err := Parse(row.OverrideSettings)
+		if err != nil {
+			continue
+		}
+		h := l
+		h.Perms, h.Override, h.Assigned = row.AgentPermissions, &ov, nil
+		if row.PolicyID != "" {
+			s, err := Parse(row.PolicySettings)
+			if err != nil {
+				continue
+			}
+			kind := SourceGroup
+			if row.TargetType == "host" {
+				kind = SourceHost
+			}
+			h.Assigned, h.AssignedSrc = &s, Source{Kind: kind, PolicyID: row.PolicyID, PolicyName: row.PolicyName}
+		}
+		out[row.HostID] = Combine(h).Approval.ApproverMustDiffer
+	}
+	return out, nil
 }
 
 // HostLayers are the documents that decide one host's policy, for resolving many hosts from one query.

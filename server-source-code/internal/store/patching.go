@@ -1757,6 +1757,32 @@ func (s *PatchRunsStore) GetDashboard(ctx context.Context, hostIDs []string) (to
 	return total, byStatus, recent, active, nil
 }
 
+// RunsThatNeedYou are the counts behind the runs list's "Needs you" line.
+type RunsThatNeedYou struct {
+	// AwaitingFromOthers is runs waiting for approval, inside their window, that userID did not request.
+	AwaitingFromOthers int
+	// OwnHostIDs has one host per run userID requested that waits for approval without a pinned four-eyes rule.
+	OwnHostIDs []string
+	// FailedRecent is runs that failed, timed out or lost their agent since failedSince.
+	FailedRecent int
+}
+
+// RunsThatNeedYou counts what the runs list's "Needs you" line shows to userID.
+func (s *PatchRunsStore) RunsThatNeedYou(ctx context.Context, userID string, now, failedSince time.Time) (*RunsThatNeedYou, error) {
+	q := s.db.DB(ctx).Queries
+	c, err := q.CountRunsThatNeedYou(ctx, db.CountRunsThatNeedYouParams{Now: pgtime.From(now), UserID: userID, FailedSince: pgtime.From(failedSince)})
+	if err != nil {
+		return nil, err
+	}
+	out := &RunsThatNeedYou{AwaitingFromOthers: int(c.AwaitingFromOthers), FailedRecent: int(c.FailedRecent)}
+	if userID != "" {
+		if out.OwnHostIDs, err = q.ListOwnRunsAwaitingApproval(ctx, db.ListOwnRunsAwaitingApprovalParams{Now: pgtime.From(now), UserID: userID}); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
 func (s *PatchRunsStore) CountByStatus(ctx context.Context) (map[string]int, error) {
 	rows, err := s.db.DB(ctx).Queries.CountAllPatchRunsByStatus(ctx)
 	if err != nil {

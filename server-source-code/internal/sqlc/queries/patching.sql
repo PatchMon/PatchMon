@@ -332,6 +332,28 @@ WHERE ((dry_run = false OR dry_run IS NULL) OR status IN ('pending_validation', 
   AND (sqlc.narg('host_ids')::text[] IS NULL OR host_id = ANY(sqlc.narg('host_ids')::text[]))
 GROUP BY status;
 
+-- Keep the approval statuses in step with awaitingApprovalStatuses and the failed ones with runStatusGroups["failed"].
+-- name: CountRunsThatNeedYou :one
+SELECT
+    COUNT(*) FILTER (
+        WHERE status IN ('pending_approval', 'validated', 'pending_validation')
+          AND (dispatch_deadline IS NULL OR dispatch_deadline >= sqlc.arg('now')::timestamp)
+          AND COALESCE(NULLIF(triggered_by_user_id, ''), NULLIF(requested_by_user_id_snapshot, '')) IS DISTINCT FROM sqlc.arg('user_id')::text
+    )::int AS awaiting_from_others,
+    COUNT(*) FILTER (
+        WHERE status IN ('failed', 'timed_out', 'agent_disconnected')
+          AND COALESCE(completed_at, updated_at) >= sqlc.arg('failed_since')::timestamp
+    )::int AS failed_recent
+FROM patch_runs
+WHERE status IN ('pending_approval', 'validated', 'pending_validation', 'failed', 'timed_out', 'agent_disconnected');
+
+-- name: ListOwnRunsAwaitingApproval :many
+SELECT host_id FROM patch_runs
+WHERE status IN ('pending_approval', 'validated', 'pending_validation')
+  AND (dispatch_deadline IS NULL OR dispatch_deadline >= sqlc.arg('now')::timestamp)
+  AND COALESCE(NULLIF(triggered_by_user_id, ''), NULLIF(requested_by_user_id_snapshot, '')) = sqlc.arg('user_id')::text
+  AND approval_required_by_policy IS NOT TRUE;
+
 -- name: CountAllPatchRunsByStatus :many
 SELECT status, COUNT(*)::int AS count FROM patch_runs GROUP BY status;
 

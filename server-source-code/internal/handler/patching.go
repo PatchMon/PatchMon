@@ -947,8 +947,13 @@ func (h *PatchingHandler) ListRuns(w http.ResponseWriter, r *http.Request) {
 	}
 	runsResp := patchRunsListToResponse(runs)
 	approvals := h.newApprovalView(r)
+	subjects := make([]*db.GetPatchRunByIDRow, len(runs))
 	for i := range runs {
-		runsResp[i]["approval"] = approvals.forRun(r.Context(), listRowApprovalSubject(runs[i]))
+		subjects[i] = listRowApprovalSubject(runs[i])
+	}
+	approvals.prefetch(r.Context(), subjects)
+	for i := range runs {
+		runsResp[i]["approval"] = approvals.forRun(r.Context(), subjects[i])
 	}
 	h.attachPackageIDs(r.Context(), runsResp)
 	JSON(w, http.StatusOK, map[string]interface{}{

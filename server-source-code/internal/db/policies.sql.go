@@ -1000,6 +1000,66 @@ func (q *Queries) ListPolicies(ctx context.Context) ([]ListPoliciesRow, error) {
 	return items, nil
 }
 
+const listPolicyApprovalLayers = `-- name: ListPolicyApprovalLayers :many
+SELECT h.id AS host_id, h.agent_permissions,
+       COALESCE(o.settings, '{}'::jsonb) AS override_settings,
+       COALESCE(w.id, '')::TEXT AS policy_id, COALESCE(w.name, '')::TEXT AS policy_name,
+       COALESCE(w.settings, '{}'::jsonb) AS policy_settings, COALESCE(w.target_type, '')::TEXT AS target_type
+FROM hosts h
+LEFT JOIN host_policy_overrides o ON o.host_id = h.id
+LEFT JOIN LATERAL (
+    SELECT p.id, p.name, p.settings, pa.target_type
+    FROM policy_assignments pa
+    JOIN policies p ON p.id = pa.policy_id
+    WHERE NOT p.is_default
+      AND ((pa.target_type = 'host' AND pa.target_id = h.id)
+           OR (pa.target_type = 'group' AND EXISTS (
+                SELECT 1 FROM host_group_memberships m WHERE m.host_id = h.id AND m.host_group_id = pa.target_id)))
+    ORDER BY (pa.target_type = 'host') DESC, p.priority, p.created_at, p.id
+    LIMIT 1
+) w ON true
+WHERE h.id = ANY($1::TEXT[])
+`
+
+type ListPolicyApprovalLayersRow struct {
+	HostID           string `json:"host_id"`
+	AgentPermissions []byte `json:"agent_permissions"`
+	OverrideSettings []byte `json:"override_settings"`
+	PolicyID         string `json:"policy_id"`
+	PolicyName       string `json:"policy_name"`
+	PolicySettings   []byte `json:"policy_settings"`
+	TargetType       string `json:"target_type"`
+}
+
+// Keep the winner's ORDER BY in step with GetAssignedPolicyForHost.
+func (q *Queries) ListPolicyApprovalLayers(ctx context.Context, hostIds []string) ([]ListPolicyApprovalLayersRow, error) {
+	rows, err := q.db.Query(ctx, listPolicyApprovalLayers, hostIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListPolicyApprovalLayersRow
+	for rows.Next() {
+		var i ListPolicyApprovalLayersRow
+		if err := rows.Scan(
+			&i.HostID,
+			&i.AgentPermissions,
+			&i.OverrideSettings,
+			&i.PolicyID,
+			&i.PolicyName,
+			&i.PolicySettings,
+			&i.TargetType,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listPolicyAssignments = `-- name: ListPolicyAssignments :many
 SELECT pa.id, pa.policy_id, pa.target_type, pa.target_id, pa.created_at,
        COALESCE(g.name, h.friendly_name, '')::TEXT AS target_name

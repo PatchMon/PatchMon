@@ -240,6 +240,8 @@ export const patchingAPI = {
 	getRuns: (params = {}) =>
 		api.get("/patching/runs", { params }).then((res) => res.data),
 	getActiveRuns: () => api.get("/patching/runs/active").then((res) => res.data),
+	getRunsNeedingYou: () =>
+		api.get("/patching/runs/needs-you").then((res) => res.data),
 	getRunById: (id) => api.get(`/patching/runs/${id}`).then((res) => res.data),
 	trigger: (
 		host_id,

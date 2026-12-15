@@ -387,3 +387,57 @@ func TestSettingsRejectANonBooleanVulnScanningValue(t *testing.T) {
 		}
 	}
 }
+
+func TestApproverMustDifferForMatchesForHost(t *testing.T) {
+	f := newFixture(t)
+	setApproval := func(table, where string, on bool, args ...any) {
+		t.Helper()
+		v := "false"
+		if on {
+			v = "true"
+		}
+		f.exec(`UPDATE `+table+` SET settings = settings || jsonb_build_object('approval', jsonb_build_object('approver_must_differ', `+v+`::boolean)) WHERE `+where, args...)
+	}
+	for _, h := range []string{"plain", "grouped", "direct", "overridden", "both"} {
+		f.host(h, "")
+	}
+	f.group("g1", "grouped", "both")
+	f.policy(pol{id: "strict", trigger: "manual", reboot: "never", priority: 10})
+	f.policy(pol{id: "loose", trigger: "manual", reboot: "never", priority: 20})
+	setApproval("policies", "id = $1", true, "strict")
+	setApproval("policies", "id = $1", false, "loose")
+	f.assign("strict", "group", "g1")
+	f.assign("loose", "host", "direct")
+	f.assign("loose", "host", "both")
+	f.exec(`INSERT INTO host_policy_overrides (host_id, settings) VALUES ('overridden', '{"approval":{"approver_must_differ":true}}')`)
+	ids := []string{"plain", "grouped", "direct", "overridden", "both", "missing"}
+
+	for _, defaultOn := range []bool{false, true} {
+		setApproval("policies", "is_default", defaultOn)
+		got, err := f.r.ApproverMustDifferFor(f.ctx, ids)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := got["missing"]; ok || len(got) != 5 {
+			t.Fatalf("default %v: %v", defaultOn, got)
+		}
+		for _, h := range ids[:5] {
+			if want := f.resolve(h).Approval.ApproverMustDiffer; got[h] != want {
+				t.Errorf("default %v, host %s: batch %v, ForHost %v", defaultOn, h, got[h], want)
+			}
+		}
+	}
+	if got, err := f.r.ApproverMustDifferFor(f.ctx, nil); err != nil || len(got) != 0 {
+		t.Fatalf("no hosts: %v %v", got, err)
+	}
+
+	f.host("broken", "")
+	f.exec(`INSERT INTO host_policy_overrides (host_id, settings) VALUES ('broken', '{"approval":{"approver_must_differ":"yes"}}')`)
+	if _, err := f.r.ForHost(f.ctx, "broken"); err == nil {
+		t.Fatal("the fixture override should not parse")
+	}
+	got, err := f.r.ApproverMustDifferFor(f.ctx, []string{"plain", "broken"})
+	if _, ok := got["broken"]; err != nil || ok || len(got) != 1 {
+		t.Fatalf("one unreadable override fails only its host: %v %v", got, err)
+	}
+}

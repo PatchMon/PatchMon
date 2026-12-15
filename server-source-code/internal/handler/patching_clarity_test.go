@@ -875,3 +875,132 @@ func TestFailedRunsWithoutAStoredCause(t *testing.T) {
 		}
 	}
 }
+
+type countingPolicies struct {
+	real                  *policy.Resolver
+	fail                  bool
+	single, batch, hostsN int
+}
+
+func (c *countingPolicies) ForHost(ctx context.Context, hostID string) (*policy.Effective, error) {
+	c.single++
+	return c.real.ForHost(ctx, hostID)
+}
+
+func (c *countingPolicies) ApproverMustDifferFor(ctx context.Context, hostIDs []string) (map[string]bool, error) {
+	c.batch++
+	c.hostsN += len(hostIDs)
+	if c.fail {
+		return nil, errors.New("policy store down")
+	}
+	return c.real.ApproverMustDifferFor(ctx, hostIDs)
+}
+
+func TestListRunsResolvesApprovalOncePerPage(t *testing.T) {
+	alice, bob := uuid.NewString(), uuid.NewString()
+	d := fourEyesDB(t, true, alice, bob)
+	f := newFourEyesFixture(t, d)
+	counted := &countingPolicies{real: policy.NewResolver(store.NewPoliciesStore(d))}
+	f.h.WithPolicies(counted)
+	asAlice := clarityCaller{t: t, d: d, role: "superadmin", user: alice}
+	hosts := []string{insertBulkTestHost(t, d, "apt"), insertBulkTestHost(t, d, "apt"), insertBulkTestHost(t, d, "apt")}
+	mine := clarityRun(t, d, hosts[0], "patch_all", "pending_approval", &alice, false, nil)
+	theirs := clarityRun(t, d, hosts[1], "patch_all", "pending_approval", &bob, false, nil)
+	pinned := clarityRun(t, d, hosts[2], "patch_all", "pending_approval", &alice, false, nil)
+	clarityExec(t, d, `UPDATE patch_runs SET approval_required_by_policy = true WHERE id = $1`, pinned)
+	clarityExec(t, d, `UPDATE patch_runs SET approval_required_by_policy = false WHERE id <> $1`, pinned)
+	clarityRun(t, d, hosts[1], "patch_all", "completed", &alice, false, nil)
+
+	approvals := func() map[string]map[string]any {
+		t.Helper()
+		code, out := asAlice.call(f.h.ListRuns, http.MethodGet, "/patching/runs", nil, "")
+		if code != http.StatusOK {
+			t.Fatalf("list: %d %v", code, out)
+		}
+		got := map[string]map[string]any{}
+		for _, r := range out["runs"].([]any) {
+			m := r.(map[string]any)
+			a, _ := m["approval"].(map[string]any)
+			got[m["id"].(string)] = a
+		}
+		return got
+	}
+	got := approvals()
+	if counted.single != 0 || counted.batch != 1 || counted.hostsN != 2 {
+		t.Fatalf("policy reads for one page: %d single, %d batch over %d hosts", counted.single, counted.batch, counted.hostsN)
+	}
+	for id, want := range map[string]any{mine: "approver_is_requester", theirs: nil, pinned: "approver_is_requester"} {
+		if got[id]["reason"] != want || got[id]["can_approve"] != (want == nil) {
+			t.Errorf("run %s: %v, want reason %v", id, got[id], want)
+		}
+	}
+
+	broken := insertBulkTestHost(t, d, "apt")
+	clarityExec(t, d, `INSERT INTO host_policy_overrides (host_id, settings) VALUES ($1, '{"approval":{"approver_must_differ":"yes"}}')`, broken)
+	brokenRun := clarityRun(t, d, broken, "patch_all", "pending_approval", &bob, false, nil)
+	clarityExec(t, d, `UPDATE patch_runs SET approval_required_by_policy = false WHERE id = $1`, brokenRun)
+	got = approvals()
+	if got[brokenRun]["reason"] != "unknown" || got[theirs]["can_approve"] != true || got[mine]["reason"] != "approver_is_requester" {
+		t.Fatalf("one unreadable host policy marks only its own run unknown: %v", got)
+	}
+	if counted.single != 1 {
+		t.Fatalf("only the unreadable host is resolved on its own: %d single reads", counted.single)
+	}
+	clarityExec(t, d, `DELETE FROM hosts WHERE id = $1`, broken)
+
+	counted.fail = true
+	for id, a := range approvals() {
+		if want := map[string]any{mine: "unknown", theirs: "unknown", pinned: "approver_is_requester"}[id]; a != nil && a["reason"] != want {
+			t.Errorf("run %s when the batch fails: %v, want reason %v", id, a, want)
+		}
+	}
+}
+
+func TestRunsNeedingYou(t *testing.T) {
+	alice, bob := uuid.NewString(), uuid.NewString()
+	d := fourEyesDB(t, false, alice, bob)
+	f := newFourEyesFixture(t, d)
+	clarityExec(t, d, `INSERT INTO role_permissions (id, role, can_view_hosts, updated_at) VALUES ($1, 'patch_viewer', true, NOW())`, uuid.NewString())
+	needs := func(c clarityCaller) map[string]any {
+		t.Helper()
+		code, out := c.call(f.h.RunsNeedingYou, http.MethodGet, "/patching/runs/needs-you", nil, "")
+		if code != http.StatusOK {
+			t.Fatalf("needs you: %d %v", code, out)
+		}
+		return out
+	}
+	asAlice := clarityCaller{t: t, d: d, role: "superadmin", user: alice}
+	strictHost := insertBulkTestHost(t, d, "apt")
+	clarityExec(t, d, `INSERT INTO host_policy_overrides (host_id, settings) VALUES ($1, '{"approval":{"approver_must_differ":true}}')`, strictHost)
+
+	clarityRun(t, d, insertBulkTestHost(t, d, "apt"), "patch_all", "pending_approval", &bob, false, nil)
+	clarityRun(t, d, insertBulkTestHost(t, d, "apt"), "patch_all", "validated", nil, true, nil)
+	clarityRun(t, d, insertBulkTestHost(t, d, "apt"), "patch_all", "pending_approval", &alice, false, nil)
+	clarityRun(t, d, strictHost, "patch_all", "pending_approval", &alice, false, nil)
+	pinned := clarityRun(t, d, insertBulkTestHost(t, d, "apt"), "patch_all", "pending_approval", &alice, false, nil)
+	clarityExec(t, d, `UPDATE patch_runs SET approval_required_by_policy = true WHERE id = $1`, pinned)
+	closed := clarityRun(t, d, insertBulkTestHost(t, d, "apt"), "patch_all", "pending_approval", &bob, false, nil)
+	clarityExec(t, d, `UPDATE patch_runs SET dispatch_deadline = NOW() - INTERVAL '1 hour' WHERE id = $1`, closed)
+	for _, st := range []string{"failed", "timed_out", "agent_disconnected", "cancelled", "completed"} {
+		clarityRun(t, d, insertBulkTestHost(t, d, "apt"), "patch_all", st, &alice, false, nil)
+	}
+	old := clarityRun(t, d, insertBulkTestHost(t, d, "apt"), "patch_all", "failed", &alice, false, nil)
+	clarityExec(t, d, `UPDATE patch_runs SET completed_at = NOW() - INTERVAL '2 days' WHERE id = $1`, old)
+
+	if got := needs(asAlice); got["approve"] != float64(3) || got["failed"] != float64(3) {
+		t.Fatalf("alice: %v, want 3 to approve (bob's, the unrequested dry run, her own on a host without four-eyes) and 3 failed", got)
+	}
+	code, list := asAlice.call(f.h.ListRuns, http.MethodGet, "/patching/runs?status=group:approval&limit=200", nil, "")
+	listed := 0
+	for _, r := range list["runs"].([]any) {
+		if a, _ := r.(map[string]any)["approval"].(map[string]any); a != nil && a["can_approve"] == true {
+			listed++
+		}
+	}
+	if code != http.StatusOK || listed != 3 {
+		t.Fatalf("the approval list shows %d runs alice can approve, the count says 3", listed)
+	}
+	if got := needs(clarityCaller{t: t, d: d, role: "patch_viewer", user: alice}); got["approve"] != float64(0) || got["failed"] != float64(3) {
+		t.Fatalf("role without can_manage_patching: %v", got)
+	}
+}

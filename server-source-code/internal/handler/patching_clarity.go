@@ -156,6 +156,38 @@ func (h *PatchingHandler) newApprovalView(r *http.Request) *approvalView {
 	return &approvalView{h: h, userID: userID, canManage: h.roleHas(r, "can_manage_patching"), must: map[string]mustDiffer{}}
 }
 
+type batchApprovalPolicies interface {
+	ApproverMustDifferFor(ctx context.Context, hostIDs []string) (map[string]bool, error)
+}
+
+// prefetch resolves approval.approver_must_differ for the hosts of the awaiting runs in one batch.
+func (v *approvalView) prefetch(ctx context.Context, runs []*db.GetPatchRunByIDRow) {
+	b, ok := v.h.policies.(batchApprovalPolicies)
+	if !ok {
+		return
+	}
+	var ids []string
+	for _, run := range runs {
+		pinned := run.ApprovalRequiredByPolicy != nil && *run.ApprovalRequiredByPolicy
+		if _, seen := v.must[run.HostID]; awaitingApprovalStatuses[run.Status] && !pinned && !seen {
+			v.must[run.HostID] = mustDiffer{}
+			ids = append(ids, run.HostID)
+		}
+	}
+	if len(ids) == 0 {
+		return
+	}
+	got, err := b.ApproverMustDifferFor(ctx, ids)
+	for _, id := range ids {
+		on, ok := got[id]
+		if err == nil && !ok {
+			delete(v.must, id)
+			continue
+		}
+		v.must[id] = mustDiffer{on: on, err: err}
+	}
+}
+
 func (v *approvalView) mustNow(ctx context.Context, hostID string) (bool, error) {
 	if m, ok := v.must[hostID]; ok {
 		return m.on, m.err
@@ -211,6 +243,42 @@ func runHostName(run *db.GetPatchRunByIDRow) string {
 		return *run.HostHostname
 	}
 	return ""
+}
+
+const needsYouFailedWindow = 24 * time.Hour
+
+// RunsNeedingYou returns GET /patching/runs/needs-you: how many runs waiting for approval the caller can
+// approve, and how many runs failed in the last 24 hours.
+func (h *PatchingHandler) RunsNeedingYou(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	userID, _ := ctx.Value(middleware.UserIDKey).(string)
+	now := time.Now()
+	c, err := h.patchRuns.RunsThatNeedYou(ctx, userID, now, now.Add(-needsYouFailedWindow))
+	if err != nil {
+		h.log.Error("patching: runs that need you error", "error", err)
+		JSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to load patch runs"})
+		return
+	}
+	approve := 0
+	if v := h.newApprovalView(r); v.canManage {
+		approve = c.AwaitingFromOthers
+		own := make([]*db.GetPatchRunByIDRow, len(c.OwnHostIDs))
+		for i, hostID := range c.OwnHostIDs {
+			own[i] = &db.GetPatchRunByIDRow{HostID: hostID, Status: "pending_approval"}
+		}
+		v.prefetch(ctx, own)
+		for _, run := range own {
+			must, err := v.mustNow(ctx, run.HostID)
+			if err != nil {
+				h.log.Error("patching: could not resolve the host policy for an approval check", "host_id", run.HostID, "error", err)
+				continue
+			}
+			if !must {
+				approve++
+			}
+		}
+	}
+	JSON(w, http.StatusOK, map[string]int{"approve": approve, "failed": c.FailedRecent})
 }
 
 // DeclineRun handles POST /patching/runs/:id/decline.
