@@ -47,11 +47,12 @@ UPDATE patch_runs SET packages_affected = $2, updated_at = NOW() WHERE id = $1;
 DELETE FROM patch_runs WHERE id = $1;
 
 -- name: GetPatchRunByID :one
-SELECT pr.*, h.friendly_name AS host_friendly_name, h.hostname AS host_hostname, h.os_type AS host_os_type, h.package_manager AS host_package_manager, u.username AS triggered_by_username, au.username AS approved_by_username
+SELECT pr.*, h.friendly_name AS host_friendly_name, h.hostname AS host_hostname, h.os_type AS host_os_type, h.package_manager AS host_package_manager, u.username AS triggered_by_username, au.username AS approved_by_username, du.username AS declined_by_username
 FROM patch_runs pr
 LEFT JOIN hosts h ON pr.host_id = h.id
 LEFT JOIN users u ON pr.triggered_by_user_id = u.id
 LEFT JOIN users au ON pr.approved_by_user_id = au.id
+LEFT JOIN users du ON pr.declined_by_user_id = du.id
 WHERE pr.id = $1;
 
 -- name: GetPatchRunByIDSimple :one
@@ -111,13 +112,13 @@ WHERE id = sqlc.arg('id') AND NOT dry_run
 -- REPLACE (not append) - agent streams progress chunks then sends final full output.
 -- agent_disconnected and timed_out are intentionally NOT in the guard so a
 -- recovering agent that posts a late "failed" can still unwedge the row.
-UPDATE patch_runs SET status = 'failed', shell_output = $2, error_message = $3, completed_at = NOW(), updated_at = NOW()
+UPDATE patch_runs SET status = 'failed', shell_output = $2, error_message = $3, failure_cause = $4, failure_evidence = $5, completed_at = NOW(), updated_at = NOW()
 WHERE id = $1
-  AND status NOT IN ('cancelled','completed','failed','validated','dry_run_completed','skipped','approved');
+  AND status NOT IN ('cancelled','completed','failed','validated','dry_run_completed','skipped','approved','declined');
 
 -- name: UpdatePatchRunFailedByAgent :execrows
 -- The agent's own failed report; server-side failures use UpdatePatchRunFailed.
-UPDATE patch_runs SET status = 'failed', shell_output = $2, error_message = $3, completed_at = NOW(), updated_at = NOW()
+UPDATE patch_runs SET status = 'failed', shell_output = $2, error_message = $3, failure_cause = $4, failure_evidence = $5, completed_at = NOW(), updated_at = NOW()
 WHERE id = $1
   AND status IN ('queued','running','pending_validation','agent_disconnected','timed_out');
 
@@ -130,7 +131,7 @@ WHERE id = $1
 -- 'cancelled' STAYS in the guard: a DB-first user cancel already owns the row,
 -- and the fields-only UpdatePatchRunCancelledOutput below is the path that
 -- lets the agent's authoritative output land on it without a status change.
-UPDATE patch_runs SET status = 'cancelled', shell_output = $2, error_message = $3, completed_at = NOW(), updated_at = NOW()
+UPDATE patch_runs SET status = 'cancelled', shell_output = $2, error_message = $3, failure_cause = $4, failure_evidence = $5, completed_at = NOW(), updated_at = NOW()
 WHERE id = $1
   AND status IN ('queued','running','pending_validation','agent_disconnected','timed_out');
 
@@ -155,125 +156,133 @@ WHERE id = $1
 -- so progress chunks the agent appended between our read and write are preserved.
 UPDATE patch_runs SET status = 'cancelled', error_message = $2, completed_at = NOW(), updated_at = NOW()
 WHERE id = $1
-  AND status NOT IN ('cancelled','timed_out','completed','failed','validated','dry_run_completed');
+  AND status NOT IN ('cancelled','timed_out','completed','failed','validated','dry_run_completed','declined');
 
 -- name: ListPatchRuns :many
--- The 'status' filter accepts an exact status value. The pseudo-value
+-- The 'status' filter is a comma-separated list of statuses. The pseudo-value
 -- 'active' matches the in-flight runs that block a host: queued, pending_validation, running.
-SELECT pr.*, h.friendly_name AS host_friendly_name, h.hostname AS host_hostname, h.os_type AS host_os_type, u.username AS triggered_by_username
+SELECT pr.*, h.friendly_name AS host_friendly_name, h.hostname AS host_hostname, h.os_type AS host_os_type, u.username AS triggered_by_username, du.username AS declined_by_username
 FROM patch_runs pr
 LEFT JOIN hosts h ON pr.host_id = h.id
 LEFT JOIN users u ON pr.triggered_by_user_id = u.id
+LEFT JOIN users du ON pr.declined_by_user_id = du.id
 WHERE (sqlc.arg('host_id')::text = '' OR pr.host_id = sqlc.arg('host_id'))
   AND (
     sqlc.arg('status')::text = ''
-    OR (sqlc.arg('status')::text = 'active' AND pr.status IN ('queued', 'pending_validation', 'running'))
-    OR (sqlc.arg('status')::text <> 'active' AND pr.status = sqlc.arg('status'))
+    OR pr.status = ANY(string_to_array(sqlc.arg('status')::text, ','))
+    OR ('active' = ANY(string_to_array(sqlc.arg('status')::text, ',')) AND pr.status IN ('queued', 'pending_validation', 'running'))
   )
   AND (sqlc.arg('patch_type')::text = '' OR pr.patch_type = sqlc.arg('patch_type'))
 ORDER BY pr.created_at DESC
 LIMIT sqlc.arg('limit_arg') OFFSET sqlc.arg('offset_arg');
 
 -- name: ListPatchRunsOrderByCreatedAtAsc :many
-SELECT pr.*, h.friendly_name AS host_friendly_name, h.hostname AS host_hostname, h.os_type AS host_os_type, u.username AS triggered_by_username
+SELECT pr.*, h.friendly_name AS host_friendly_name, h.hostname AS host_hostname, h.os_type AS host_os_type, u.username AS triggered_by_username, du.username AS declined_by_username
 FROM patch_runs pr
 LEFT JOIN hosts h ON pr.host_id = h.id
 LEFT JOIN users u ON pr.triggered_by_user_id = u.id
+LEFT JOIN users du ON pr.declined_by_user_id = du.id
 WHERE (sqlc.arg('host_id')::text = '' OR pr.host_id = sqlc.arg('host_id'))
   AND (
     sqlc.arg('status')::text = ''
-    OR (sqlc.arg('status')::text = 'active' AND pr.status IN ('queued', 'pending_validation', 'running'))
-    OR (sqlc.arg('status')::text <> 'active' AND pr.status = sqlc.arg('status'))
+    OR pr.status = ANY(string_to_array(sqlc.arg('status')::text, ','))
+    OR ('active' = ANY(string_to_array(sqlc.arg('status')::text, ',')) AND pr.status IN ('queued', 'pending_validation', 'running'))
   )
   AND (sqlc.arg('patch_type')::text = '' OR pr.patch_type = sqlc.arg('patch_type'))
 ORDER BY pr.created_at ASC
 LIMIT sqlc.arg('limit_arg') OFFSET sqlc.arg('offset_arg');
 
 -- name: ListPatchRunsOrderByStartedAt :many
-SELECT pr.*, h.friendly_name AS host_friendly_name, h.hostname AS host_hostname, h.os_type AS host_os_type, u.username AS triggered_by_username
+SELECT pr.*, h.friendly_name AS host_friendly_name, h.hostname AS host_hostname, h.os_type AS host_os_type, u.username AS triggered_by_username, du.username AS declined_by_username
 FROM patch_runs pr
 LEFT JOIN hosts h ON pr.host_id = h.id
 LEFT JOIN users u ON pr.triggered_by_user_id = u.id
+LEFT JOIN users du ON pr.declined_by_user_id = du.id
 WHERE (sqlc.arg('host_id')::text = '' OR pr.host_id = sqlc.arg('host_id'))
   AND (
     sqlc.arg('status')::text = ''
-    OR (sqlc.arg('status')::text = 'active' AND pr.status IN ('queued', 'pending_validation', 'running'))
-    OR (sqlc.arg('status')::text <> 'active' AND pr.status = sqlc.arg('status'))
+    OR pr.status = ANY(string_to_array(sqlc.arg('status')::text, ','))
+    OR ('active' = ANY(string_to_array(sqlc.arg('status')::text, ',')) AND pr.status IN ('queued', 'pending_validation', 'running'))
   )
   AND (sqlc.arg('patch_type')::text = '' OR pr.patch_type = sqlc.arg('patch_type'))
 ORDER BY COALESCE(pr.started_at, pr.created_at) DESC NULLS LAST, pr.created_at DESC
 LIMIT sqlc.arg('limit_arg') OFFSET sqlc.arg('offset_arg');
 
 -- name: ListPatchRunsOrderByStartedAtAsc :many
-SELECT pr.*, h.friendly_name AS host_friendly_name, h.hostname AS host_hostname, h.os_type AS host_os_type, u.username AS triggered_by_username
+SELECT pr.*, h.friendly_name AS host_friendly_name, h.hostname AS host_hostname, h.os_type AS host_os_type, u.username AS triggered_by_username, du.username AS declined_by_username
 FROM patch_runs pr
 LEFT JOIN hosts h ON pr.host_id = h.id
 LEFT JOIN users u ON pr.triggered_by_user_id = u.id
+LEFT JOIN users du ON pr.declined_by_user_id = du.id
 WHERE (sqlc.arg('host_id')::text = '' OR pr.host_id = sqlc.arg('host_id'))
   AND (
     sqlc.arg('status')::text = ''
-    OR (sqlc.arg('status')::text = 'active' AND pr.status IN ('queued', 'pending_validation', 'running'))
-    OR (sqlc.arg('status')::text <> 'active' AND pr.status = sqlc.arg('status'))
+    OR pr.status = ANY(string_to_array(sqlc.arg('status')::text, ','))
+    OR ('active' = ANY(string_to_array(sqlc.arg('status')::text, ',')) AND pr.status IN ('queued', 'pending_validation', 'running'))
   )
   AND (sqlc.arg('patch_type')::text = '' OR pr.patch_type = sqlc.arg('patch_type'))
 ORDER BY COALESCE(pr.started_at, pr.created_at) ASC NULLS LAST, pr.created_at DESC
 LIMIT sqlc.arg('limit_arg') OFFSET sqlc.arg('offset_arg');
 
 -- name: ListPatchRunsOrderByCompletedAt :many
-SELECT pr.*, h.friendly_name AS host_friendly_name, h.hostname AS host_hostname, h.os_type AS host_os_type, u.username AS triggered_by_username
+SELECT pr.*, h.friendly_name AS host_friendly_name, h.hostname AS host_hostname, h.os_type AS host_os_type, u.username AS triggered_by_username, du.username AS declined_by_username
 FROM patch_runs pr
 LEFT JOIN hosts h ON pr.host_id = h.id
 LEFT JOIN users u ON pr.triggered_by_user_id = u.id
+LEFT JOIN users du ON pr.declined_by_user_id = du.id
 WHERE (sqlc.arg('host_id')::text = '' OR pr.host_id = sqlc.arg('host_id'))
   AND (
     sqlc.arg('status')::text = ''
-    OR (sqlc.arg('status')::text = 'active' AND pr.status IN ('queued', 'pending_validation', 'running'))
-    OR (sqlc.arg('status')::text <> 'active' AND pr.status = sqlc.arg('status'))
+    OR pr.status = ANY(string_to_array(sqlc.arg('status')::text, ','))
+    OR ('active' = ANY(string_to_array(sqlc.arg('status')::text, ',')) AND pr.status IN ('queued', 'pending_validation', 'running'))
   )
   AND (sqlc.arg('patch_type')::text = '' OR pr.patch_type = sqlc.arg('patch_type'))
 ORDER BY COALESCE(pr.completed_at, pr.created_at) DESC NULLS LAST, pr.created_at DESC
 LIMIT sqlc.arg('limit_arg') OFFSET sqlc.arg('offset_arg');
 
 -- name: ListPatchRunsOrderByCompletedAtAsc :many
-SELECT pr.*, h.friendly_name AS host_friendly_name, h.hostname AS host_hostname, h.os_type AS host_os_type, u.username AS triggered_by_username
+SELECT pr.*, h.friendly_name AS host_friendly_name, h.hostname AS host_hostname, h.os_type AS host_os_type, u.username AS triggered_by_username, du.username AS declined_by_username
 FROM patch_runs pr
 LEFT JOIN hosts h ON pr.host_id = h.id
 LEFT JOIN users u ON pr.triggered_by_user_id = u.id
+LEFT JOIN users du ON pr.declined_by_user_id = du.id
 WHERE (sqlc.arg('host_id')::text = '' OR pr.host_id = sqlc.arg('host_id'))
   AND (
     sqlc.arg('status')::text = ''
-    OR (sqlc.arg('status')::text = 'active' AND pr.status IN ('queued', 'pending_validation', 'running'))
-    OR (sqlc.arg('status')::text <> 'active' AND pr.status = sqlc.arg('status'))
+    OR pr.status = ANY(string_to_array(sqlc.arg('status')::text, ','))
+    OR ('active' = ANY(string_to_array(sqlc.arg('status')::text, ',')) AND pr.status IN ('queued', 'pending_validation', 'running'))
   )
   AND (sqlc.arg('patch_type')::text = '' OR pr.patch_type = sqlc.arg('patch_type'))
 ORDER BY COALESCE(pr.completed_at, pr.created_at) ASC NULLS LAST, pr.created_at DESC
 LIMIT sqlc.arg('limit_arg') OFFSET sqlc.arg('offset_arg');
 
 -- name: ListPatchRunsOrderByStatus :many
-SELECT pr.*, h.friendly_name AS host_friendly_name, h.hostname AS host_hostname, h.os_type AS host_os_type, u.username AS triggered_by_username
+SELECT pr.*, h.friendly_name AS host_friendly_name, h.hostname AS host_hostname, h.os_type AS host_os_type, u.username AS triggered_by_username, du.username AS declined_by_username
 FROM patch_runs pr
 LEFT JOIN hosts h ON pr.host_id = h.id
 LEFT JOIN users u ON pr.triggered_by_user_id = u.id
+LEFT JOIN users du ON pr.declined_by_user_id = du.id
 WHERE (sqlc.arg('host_id')::text = '' OR pr.host_id = sqlc.arg('host_id'))
   AND (
     sqlc.arg('status')::text = ''
-    OR (sqlc.arg('status')::text = 'active' AND pr.status IN ('queued', 'pending_validation', 'running'))
-    OR (sqlc.arg('status')::text <> 'active' AND pr.status = sqlc.arg('status'))
+    OR pr.status = ANY(string_to_array(sqlc.arg('status')::text, ','))
+    OR ('active' = ANY(string_to_array(sqlc.arg('status')::text, ',')) AND pr.status IN ('queued', 'pending_validation', 'running'))
   )
   AND (sqlc.arg('patch_type')::text = '' OR pr.patch_type = sqlc.arg('patch_type'))
 ORDER BY pr.status ASC, pr.created_at DESC
 LIMIT sqlc.arg('limit_arg') OFFSET sqlc.arg('offset_arg');
 
 -- name: ListPatchRunsOrderByStatusDesc :many
-SELECT pr.*, h.friendly_name AS host_friendly_name, h.hostname AS host_hostname, h.os_type AS host_os_type, u.username AS triggered_by_username
+SELECT pr.*, h.friendly_name AS host_friendly_name, h.hostname AS host_hostname, h.os_type AS host_os_type, u.username AS triggered_by_username, du.username AS declined_by_username
 FROM patch_runs pr
 LEFT JOIN hosts h ON pr.host_id = h.id
 LEFT JOIN users u ON pr.triggered_by_user_id = u.id
+LEFT JOIN users du ON pr.declined_by_user_id = du.id
 WHERE (sqlc.arg('host_id')::text = '' OR pr.host_id = sqlc.arg('host_id'))
   AND (
     sqlc.arg('status')::text = ''
-    OR (sqlc.arg('status')::text = 'active' AND pr.status IN ('queued', 'pending_validation', 'running'))
-    OR (sqlc.arg('status')::text <> 'active' AND pr.status = sqlc.arg('status'))
+    OR pr.status = ANY(string_to_array(sqlc.arg('status')::text, ','))
+    OR ('active' = ANY(string_to_array(sqlc.arg('status')::text, ',')) AND pr.status IN ('queued', 'pending_validation', 'running'))
   )
   AND (sqlc.arg('patch_type')::text = '' OR pr.patch_type = sqlc.arg('patch_type'))
 ORDER BY pr.status DESC, pr.created_at DESC
@@ -284,8 +293,8 @@ SELECT COUNT(*) FROM patch_runs
 WHERE (sqlc.arg('host_id')::text = '' OR host_id = sqlc.arg('host_id'))
   AND (
     sqlc.arg('status')::text = ''
-    OR (sqlc.arg('status')::text = 'active' AND status IN ('queued', 'pending_validation', 'running'))
-    OR (sqlc.arg('status')::text <> 'active' AND status = sqlc.arg('status'))
+    OR status = ANY(string_to_array(sqlc.arg('status')::text, ','))
+    OR ('active' = ANY(string_to_array(sqlc.arg('status')::text, ',')) AND status IN ('queued', 'pending_validation', 'running'))
   )
   AND (sqlc.arg('patch_type')::text = '' OR patch_type = sqlc.arg('patch_type'));
 
@@ -310,6 +319,9 @@ SELECT status, COUNT(*)::int AS count FROM patch_runs
 WHERE ((dry_run = false OR dry_run IS NULL) OR status IN ('pending_validation', 'pending_approval', 'validated'))
   AND (sqlc.narg('host_ids')::text[] IS NULL OR host_id = ANY(sqlc.narg('host_ids')::text[]))
 GROUP BY status;
+
+-- name: CountAllPatchRunsByStatus :many
+SELECT status, COUNT(*)::int AS count FROM patch_runs GROUP BY status;
 
 -- name: ListRecentPatchRuns :many
 SELECT pr.*, h.friendly_name AS host_friendly_name, h.hostname AS host_hostname, h.os_type AS host_os_type, u.username AS triggered_by_username
@@ -510,3 +522,26 @@ SELECT * FROM patch_batches WHERE id = $1;
 
 -- name: GetApprovedExecutionRunID :one
 SELECT id FROM patch_runs WHERE validation_run_id = $1 ORDER BY created_at DESC, id DESC LIMIT 1;
+
+-- name: DeclinePatchRun :one
+-- The status guard is the concurrency control: an approval or a second decline racing this one updates no row.
+WITH prev AS (SELECT p.status AS previous_status FROM patch_runs p WHERE p.id = sqlc.arg('id') FOR UPDATE)
+UPDATE patch_runs SET status = 'declined', declined_by_user_id = sqlc.narg('declined_by_user_id'), declined_at = NOW(),
+    decline_reason = sqlc.arg('decline_reason'), completed_at = NOW(), updated_at = NOW()
+FROM prev
+WHERE patch_runs.id = sqlc.arg('id') AND patch_runs.status IN ('pending_approval', 'validated', 'pending_validation')
+RETURNING prev.previous_status::text AS previous_status,
+    COALESCE((SELECT u.username FROM users u WHERE u.id = patch_runs.declined_by_user_id), '')::text AS declined_by_username;
+
+-- name: GetActivePatchRunForHost :one
+SELECT id, status FROM patch_runs
+WHERE host_id = $1 AND status IN ('queued', 'pending_validation', 'running')
+ORDER BY created_at DESC
+LIMIT 1;
+
+-- name: LockPatchRunForRetry :one
+SELECT retried_as_run_id FROM patch_runs WHERE id = $1 FOR NO KEY UPDATE;
+
+-- name: ClaimPatchRunRetry :execrows
+UPDATE patch_runs SET retried_as_run_id = sqlc.arg('retried_as_run_id'), updated_at = NOW()
+WHERE id = sqlc.arg('id') AND retried_as_run_id IS NULL;

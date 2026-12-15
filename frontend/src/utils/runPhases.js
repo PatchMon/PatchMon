@@ -152,6 +152,19 @@ const restartPhase = (run, { reboot, now }) => {
 	return phase("restart", "Restart", PHASE.SKIPPED, { detail: "Not queued" });
 };
 
+const declinedPhase = (run, viewer) => {
+	const by = person(run.declined_by_username, viewer);
+	return phase(
+		"approval",
+		by ? `Declined by ${by}` : "Declined",
+		PHASE.STOPPED,
+		{
+			time: iso(run.declined_at || run.completed_at),
+			note: run.decline_reason ? String(run.decline_reason) : null,
+		},
+	);
+};
+
 const startFailureTitle = {
 	failed: "Did not start",
 	timed_out: "Did not start in time",
@@ -169,6 +182,15 @@ const executionPhases = (run, viewer, opts) => {
 	const s = run.status;
 	const phases = [askedPhase(run, viewer)];
 	const approver = person(run.approved_by_username, viewer);
+
+	if (s === "declined") {
+		phases.push(declinedPhase(run, viewer));
+		phases.push(phase("start", "Start on the host", PHASE.SKIPPED));
+		phases.push(phase("install", "Install updates", PHASE.SKIPPED));
+		phases.push(phase("check", "Check the result", PHASE.SKIPPED));
+		phases.push(phase("restart", "Restart", PHASE.SKIPPED));
+		return phases;
+	}
 
 	if (s === "pending_approval") {
 		phases.push(phase("approval", "Waiting for approval", PHASE.CURRENT));
@@ -321,12 +343,20 @@ const dryRunPhases = (run, viewer, { now }) => {
 		);
 	} else if (cancelled) {
 		phases.push(phase("preview", "Preview cancelled", PHASE.STOPPED));
+	} else if (s === "declined") {
+		phases.push(
+			ts(run.started_at) != null
+				? phase("preview", "Preview finished", PHASE.DONE)
+				: phase("preview", "Preview skipped", PHASE.SKIPPED),
+		);
 	} else {
 		phases.push(phase("preview", "Preview on the host", PHASE.UPCOMING));
 	}
 
 	const approver = person(run.approved_by_username, viewer);
-	if (s === "validated" || s === "dry_run_completed") {
+	if (s === "declined") {
+		phases.push(declinedPhase(run, viewer));
+	} else if (s === "validated" || s === "dry_run_completed") {
 		phases.push(phase("approval", "Waiting for approval", PHASE.CURRENT));
 	} else if (s === "approved") {
 		phases.push(
@@ -344,6 +374,8 @@ const dryRunPhases = (run, viewer, { now }) => {
 
 	if (s === "approved") {
 		phases.push(phase("handoff", "Patch run created", PHASE.DONE));
+	} else if (s === "declined") {
+		phases.push(phase("handoff", "Install updates", PHASE.SKIPPED));
 	} else {
 		phases.push(
 			phase(

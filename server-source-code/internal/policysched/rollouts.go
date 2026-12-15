@@ -474,7 +474,7 @@ func (s *sweep) advance(ctx context.Context, r db.Rollout, rp *ringPolicy) error
 					return err
 				}
 				failed = append(failed, hostID+": "+d)
-			case "failed", "cancelled", "skipped":
+			case "failed", "cancelled", "skipped", "declined":
 				d := "patch run " + h.RunStatus
 				if _, err := s.q.SetRolloutHostStatus(ctx, db.SetRolloutHostStatusParams{ID: h.ID, Status: RingHostFailed, FromStatus: RingHostRunning, Detail: &d}); err != nil {
 					return err

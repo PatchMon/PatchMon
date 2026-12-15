@@ -4262,6 +4262,7 @@ const HostDetail = () => {
 										<option value="agent_disconnected">
 											Agent disconnected
 										</option>
+										<option value="declined">Declined</option>
 									</select>
 								</div>
 								{(patchingRunsData?.runs?.length === 0 ||

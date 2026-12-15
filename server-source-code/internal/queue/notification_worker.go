@@ -460,8 +460,9 @@ func discordWebhookBody(p notifications.NotificationDeliverPayload) ([]byte, err
 		"timestamp":   time.Now().UTC().Format(time.RFC3339),
 	}
 	body := map[string]interface{}{
-		"username": "PatchMon",
-		"embeds":   []interface{}{embed},
+		"username":         "PatchMon",
+		"allowed_mentions": map[string]interface{}{"parse": []string{}},
+		"embeds":           []interface{}{embed},
 	}
 	return json.Marshal(body)
 }
@@ -484,7 +485,7 @@ func buildSlackNOCFields(p notifications.NotificationDeliverPayload) string {
 			sb.WriteString("*")
 			sb.WriteString(label)
 			sb.WriteString(":* ")
-			sb.WriteString(value)
+			sb.WriteString(slackEscape(value))
 			sb.WriteString("\n")
 		}
 	}
@@ -511,7 +512,7 @@ func buildSlackNOCFields(p notifications.NotificationDeliverPayload) string {
 				errMsg = errMsg[:500] + "…"
 			}
 			sb.WriteString("*Error:*\n```\n")
-			sb.WriteString(errMsg)
+			sb.WriteString(slackEscape(errMsg))
 			sb.WriteString("\n```\n")
 		}
 
@@ -577,6 +578,12 @@ func buildSlackNOCFields(p notifications.NotificationDeliverPayload) string {
 	return sb.String()
 }
 
+func slackEscape(s string) string {
+	return slackEscaper.Replace(s)
+}
+
+var slackEscaper = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;")
+
 func slackIncomingWebhookBody(p notifications.NotificationDeliverPayload) ([]byte, error) {
 	out := map[string]interface{}{
 		"text":       slackIncomingWebhookText(p),
@@ -600,13 +607,13 @@ func slackIncomingWebhookText(p notifications.NotificationDeliverPayload) string
 	// Header line with severity icon
 	sb.WriteString(severityEmoji(sev))
 	sb.WriteString(" *")
-	sb.WriteString(title)
+	sb.WriteString(slackEscape(title))
 	sb.WriteString("*\n")
 
 	// Description
 	if msg := strings.TrimSpace(p.Message); msg != "" {
 		sb.WriteString("\n")
-		sb.WriteString(msg)
+		sb.WriteString(slackEscape(msg))
 		sb.WriteString("\n")
 	}
 
@@ -669,8 +676,9 @@ func discordScheduledReportWebhookBody(subject, html, csv string) ([]byte, error
 		embed["fields"] = fields
 	}
 	body := map[string]interface{}{
-		"username": "PatchMon",
-		"embeds":   []interface{}{embed},
+		"username":         "PatchMon",
+		"allowed_mentions": map[string]interface{}{"parse": []string{}},
+		"embeds":           []interface{}{embed},
 	}
 	return json.Marshal(body)
 }

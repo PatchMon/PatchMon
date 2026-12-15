@@ -66,7 +66,7 @@ func runStatus(statuses []string) Status {
 		return StatusScheduled
 	case has("failed", "timed_out", "agent_disconnected"):
 		return StatusFailed
-	case len(statuses) > 0 && !slices.ContainsFunc(statuses, func(s string) bool { return s != "cancelled" }):
+	case len(statuses) > 0 && !slices.ContainsFunc(statuses, func(s string) bool { return s != "cancelled" && s != "declined" }):
 		return StatusCancelled
 	}
 	return StatusDone

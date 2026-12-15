@@ -86,23 +86,97 @@ const Marker = ({ phase }) => {
 	}
 };
 
-const RunPhaseList = ({ phases, now = Date.now(), label = "Run progress" }) => {
+const spokenStep = (p, count, now) => {
+	const when = p.time ? formatPhaseTime(p.time, now) : "";
+	return [
+		`Step ${p.step} of ${count}: ${p.title}`,
+		PHASE_SPOKEN[p.state],
+		p.detail,
+		when,
+		p.note,
+	]
+		.filter(Boolean)
+		.join(", ");
+};
+
+const connectorClass = (done) =>
+	done
+		? "bg-success-500 dark:bg-success-500"
+		: "bg-secondary-200 dark:bg-white/15";
+
+const HorizontalPhaseList = ({ phases, now, label }) => (
+	<ol aria-label={label} data-orientation="horizontal" className="flex w-full">
+		{phases.map((p, i) => {
+			const first = i === 0;
+			const last = i === phases.length - 1;
+			const when = p.time ? formatPhaseTime(p.time, now) : "";
+			const aside = p.detail || when;
+			return (
+				<li
+					key={p.id}
+					data-state={p.state}
+					aria-current={p.state === PHASE.CURRENT ? "step" : undefined}
+					className="flex min-w-0 flex-1 flex-col items-center text-center"
+				>
+					<span className="sr-only">{spokenStep(p, phases.length, now)}</span>
+					<div className="flex w-full items-center" aria-hidden="true">
+						<span
+							className={`h-0.5 flex-1 ${
+								first
+									? "bg-transparent"
+									: connectorClass(phases[i - 1].state === PHASE.DONE)
+							}`}
+						/>
+						<Marker phase={p} />
+						<span
+							className={`h-0.5 flex-1 ${
+								last ? "bg-transparent" : connectorClass(p.state === PHASE.DONE)
+							}`}
+						/>
+					</div>
+					<div aria-hidden="true" className="mt-2 min-w-0 px-1.5">
+						<p
+							className={`text-sm leading-snug break-words ${TITLE[p.state] || ""}`}
+						>
+							{p.title}
+						</p>
+						{aside && (
+							<p className="mt-0.5 text-xs tabular-nums text-secondary-500 dark:text-secondary-400">
+								{aside}
+							</p>
+						)}
+						{p.note && (
+							<p className="mt-0.5 text-xs text-secondary-600 dark:text-secondary-300 break-words">
+								{p.note}
+							</p>
+						)}
+					</div>
+				</li>
+			);
+		})}
+	</ol>
+);
+
+const RunPhaseList = ({
+	phases,
+	now = Date.now(),
+	label = "Run progress",
+	orientation = "vertical",
+}) => {
 	if (!phases?.length) return null;
+	if (orientation === "horizontal") {
+		return <HorizontalPhaseList phases={phases} now={now} label={label} />;
+	}
 	return (
-		<ol aria-label={label} className="flex flex-col">
+		<ol
+			aria-label={label}
+			data-orientation="vertical"
+			className="flex flex-col"
+		>
 			{phases.map((p, i) => {
 				const last = i === phases.length - 1;
 				const when = p.time ? formatPhaseTime(p.time, now) : "";
 				const aside = p.detail || when;
-				const spoken = [
-					`Step ${p.step} of ${phases.length}: ${p.title}`,
-					PHASE_SPOKEN[p.state],
-					p.detail,
-					when,
-					p.note,
-				]
-					.filter(Boolean)
-					.join(", ");
 				return (
 					<li
 						key={p.id}
@@ -110,16 +184,14 @@ const RunPhaseList = ({ phases, now = Date.now(), label = "Run progress" }) => {
 						aria-current={p.state === PHASE.CURRENT ? "step" : undefined}
 						className="flex gap-3"
 					>
-						<span className="sr-only">{spoken}</span>
+						<span className="sr-only">{spokenStep(p, phases.length, now)}</span>
 						<div className="flex flex-col items-center" aria-hidden="true">
 							<Marker phase={p} />
 							{!last && (
 								<span
-									className={`w-0.5 flex-1 min-h-[12px] ${
-										p.state === PHASE.DONE
-											? "bg-success-500 dark:bg-success-500"
-											: "bg-secondary-200 dark:bg-white/15"
-									}`}
+									className={`w-0.5 flex-1 min-h-[12px] ${connectorClass(
+										p.state === PHASE.DONE,
+									)}`}
 								/>
 							)}
 						</div>
@@ -150,9 +222,25 @@ const RunPhaseList = ({ phases, now = Date.now(), label = "Run progress" }) => {
 	);
 };
 
+export const ResponsiveRunPhaseList = ({ phases, now, label }) => (
+	<>
+		<div className="md:hidden" data-testid="run-steps-vertical">
+			<RunPhaseList phases={phases} now={now} label={label} />
+		</div>
+		<div className="hidden md:block" data-testid="run-steps-horizontal">
+			<RunPhaseList
+				phases={phases}
+				now={now}
+				label={label}
+				orientation="horizontal"
+			/>
+		</div>
+	</>
+);
+
 const TICK_MS = 10_000;
 
-export const RunProgressCard = ({ run, viewer, reboot }) => {
+export const useRunPhases = (run, viewer, reboot) => {
 	const [now, setNow] = useState(() => Date.now());
 	const ticking = ["running", "scheduled", "queued"].includes(run?.status);
 	useEffect(() => {
@@ -161,7 +249,11 @@ export const RunProgressCard = ({ run, viewer, reboot }) => {
 		const timer = setInterval(() => setNow(Date.now()), TICK_MS);
 		return () => clearInterval(timer);
 	}, [ticking]);
-	const phases = runPhases(run, viewer, { reboot, now: Date.now() });
+	return { phases: runPhases(run, viewer, { reboot, now: Date.now() }), now };
+};
+
+export const RunProgressCard = ({ run, viewer, reboot }) => {
+	const { phases, now } = useRunPhases(run, viewer, reboot);
 	if (phases.length === 0) return null;
 	return (
 		<section aria-labelledby="run-progress-title" className="card p-4 sm:p-6">

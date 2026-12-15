@@ -100,7 +100,8 @@ func (s *PatchRunsStore) FailRun(ctx context.Context, id, errorMessage string) e
 
 // FailRunIfOpen is FailRun reporting whether the run was still open and is now failed.
 func (s *PatchRunsStore) FailRunIfOpen(ctx context.Context, id, errorMessage string) (bool, error) {
-	n, err := s.db.DB(ctx).Queries.UpdatePatchRunFailed(ctx, db.UpdatePatchRunFailedParams{ID: id, ShellOutput: "", ErrorMessage: &errorMessage})
+	cause, evidence := failureCause("failed", &errorMessage, "")
+	n, err := s.db.DB(ctx).Queries.UpdatePatchRunFailed(ctx, db.UpdatePatchRunFailedParams{ID: id, ShellOutput: "", ErrorMessage: &errorMessage, FailureCause: cause, FailureEvidence: evidence})
 	return n > 0, err
 }
 

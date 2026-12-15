@@ -27,11 +27,13 @@ import {
 	useSearchParams,
 } from "react-router-dom";
 import BulkActionBar from "../components/BulkActionBar";
+import { useGlassSegmented } from "../components/glass/useGlassSegmented";
 import PageHeader, { HeaderTabs } from "../components/layout/PageHeader";
 import { CompactPackageSummary } from "../components/PackageListDisplay";
 import { PatchRunStatusBadge } from "../components/PatchRunStatusBadge";
 import PatchWizard from "../components/PatchWizard";
 import PatchingStats from "../components/patching/PatchingStats";
+import RunsNeedYou from "../components/patching/RunsNeedYou";
 import MobileSelectAll from "../components/ui/MobileSelectAll";
 import TableShell from "../components/ui/TableShell";
 import { useSettings } from "../contexts/SettingsContext";
@@ -40,6 +42,14 @@ import { patchingDashboardQuery } from "../queries/pageQueries";
 import { adminHostsAPI, formatDate, hostGroupsAPI } from "../utils/api";
 import { patchingAPI } from "../utils/patchingApi";
 import { hasExtraDependencies } from "../utils/patchRun";
+import {
+	approvalBlockReason,
+	groupCount,
+	groupForStatusValue,
+	groupStatusValue,
+	RUN_GROUPS,
+	runListSentence,
+} from "../utils/runOutcome";
 
 const PATCHING_TABS = [
 	{ id: "runs", label: "Runs & History", icon: History },
@@ -167,7 +177,10 @@ const Patching = () => {
 		"pending_validation",
 		"pending_approval",
 	]);
-	const approvableRuns = runs.filter((r) => approvableStatuses.has(r.status));
+	const approvableRuns = runs.filter(
+		(r) =>
+			approvableStatuses.has(r.status) && r.approval?.can_approve !== false,
+	);
 	const allApprovableSelected =
 		approvableRuns.length > 0 &&
 		approvableRuns.every((r) => selectedApproveIds.has(r.id));
@@ -340,6 +353,7 @@ const Patching = () => {
 
 			{activeTab === "runs" && (
 				<RunsTab
+					groupCounts={dashboard?.run_groups}
 					runs={runs}
 					runsPage={runsPage}
 					setRunsPage={setRunsPage}
@@ -433,6 +447,7 @@ const STATUS_OPTIONS = [
 	{ value: "cancelled", label: "Cancelled" },
 	{ value: "timed_out", label: "Timed out" },
 	{ value: "agent_disconnected", label: "Agent disconnected" },
+	{ value: "declined", label: "Declined" },
 ];
 
 const TYPE_OPTIONS = [
@@ -440,6 +455,68 @@ const TYPE_OPTIONS = [
 	{ value: "patch_all", label: "Patch all" },
 	{ value: "patch_package", label: "Patch package" },
 ];
+
+function RunSentence({ run, className = "" }) {
+	const sentence = runListSentence(run);
+	if (!sentence) return null;
+	return (
+		<p
+			className={`text-xs text-secondary-600 dark:text-secondary-300 break-words ${className}`}
+		>
+			{sentence}
+		</p>
+	);
+}
+
+function RunGroupChips({ counts, value, onChange }) {
+	const active = groupForStatusValue(value);
+	const activeId = value ? active?.id || "custom" : "all";
+	const seg = useGlassSegmented([activeId]);
+	const chips = [
+		{ id: "all", label: "All", value: "" },
+		...RUN_GROUPS.map((g) => ({
+			id: g.id,
+			label: g.label,
+			value: groupStatusValue(g),
+			count: groupCount(g, counts),
+		})),
+	];
+	return (
+		<div className="p-3 sm:p-4 border-b border-secondary-200 dark:border-secondary-600">
+			<fieldset
+				ref={seg.ref}
+				aria-label="Show runs"
+				className="flex flex-wrap gap-1 glass-segmented border-0 p-0 m-0 min-w-0"
+				data-tone="soft"
+			>
+				{seg.indicator}
+				{chips.map((c) => {
+					const pressed = c.id === activeId;
+					return (
+						<button
+							key={c.id}
+							type="button"
+							aria-pressed={pressed}
+							onClick={() => onChange(c.value)}
+							className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-sm min-h-[44px] md:min-h-0 transition-colors ${
+								pressed
+									? "bg-primary-100 text-primary-800 dark:bg-primary-900/40 dark:text-primary-200 font-medium"
+									: "text-secondary-600 hover:bg-secondary-100 dark:text-secondary-300 dark:hover:bg-secondary-700"
+							}`}
+						>
+							{c.label}
+							{c.count > 0 && (
+								<span className="tabular-nums text-xs text-secondary-500 dark:text-secondary-400">
+									{c.count}
+								</span>
+							)}
+						</button>
+					);
+				})}
+			</fieldset>
+		</div>
+	);
+}
 
 /**
  * Inline row-action buttons shared between mobile cards and desktop rows.
@@ -458,9 +535,20 @@ function RunRowActions({
 		? "inline-flex items-center justify-center gap-1.5 text-sm px-3 py-2 rounded-md min-h-[44px] disabled:opacity-50 disabled:cursor-not-allowed"
 		: "inline-flex items-center gap-1 text-xs px-2 py-1 rounded disabled:opacity-50 disabled:cursor-not-allowed";
 	const iconSize = isMobile ? "h-4 w-4" : "h-3 w-3";
+	const blocked = approvalBlockReason(run.approval);
 
 	return (
 		<>
+			{blocked && (
+				<span
+					className="text-xs text-secondary-500 dark:text-secondary-400 whitespace-normal"
+					title={blocked}
+				>
+					{run.approval?.reason === "approver_is_requester"
+						? "Needs another approver"
+						: "Cannot approve"}
+				</span>
+			)}
 			{run.status === "pending_validation" && (
 				<>
 					<button
@@ -475,23 +563,25 @@ function RunRowActions({
 						/>
 						Retry
 					</button>
-					<button
-						type="button"
-						onClick={() => onApprove(run.id)}
-						disabled={approvingId === run.id}
-						className={`${baseBtn} bg-amber-600 hover:bg-amber-700 text-white`}
-						title="Skip validation and patch immediately"
-					>
-						{approvingId === run.id ? (
-							<RefreshCw className={`${iconSize} animate-spin`} />
-						) : (
-							<PlayCircle className={iconSize} />
-						)}
-						Skip & Patch
-					</button>
+					{!blocked && (
+						<button
+							type="button"
+							onClick={() => onApprove(run.id)}
+							disabled={approvingId === run.id}
+							className={`${baseBtn} bg-amber-600 hover:bg-amber-700 text-white`}
+							title="Skip validation and patch immediately"
+						>
+							{approvingId === run.id ? (
+								<RefreshCw className={`${iconSize} animate-spin`} />
+							) : (
+								<PlayCircle className={iconSize} />
+							)}
+							Skip & Patch
+						</button>
+					)}
 				</>
 			)}
-			{run.status === "pending_approval" && (
+			{run.status === "pending_approval" && !blocked && (
 				<button
 					type="button"
 					onClick={() => onApprove(run.id)}
@@ -507,7 +597,7 @@ function RunRowActions({
 					Approve
 				</button>
 			)}
-			{run.status === "validated" && (
+			{run.status === "validated" && !blocked && (
 				<button
 					type="button"
 					onClick={() => onApprove(run.id)}
@@ -538,6 +628,7 @@ function RunRowActions({
 }
 
 function RunsTab({
+	groupCounts,
 	runs,
 	runsPage,
 	setRunsPage,
@@ -609,8 +700,23 @@ function RunsTab({
 				</div>
 			)}
 
+			<RunsNeedYou
+				onShowGroup={(group) => {
+					setRunsFilterStatus(groupStatusValue(group));
+					setRunsPage(1);
+				}}
+			/>
+
 			{/* Card containing filters + table/cards + pagination */}
 			<div className="card">
+				<RunGroupChips
+					counts={groupCounts}
+					value={runsFilterStatus}
+					onChange={(value) => {
+						setRunsFilterStatus(value);
+						setRunsPage(1);
+					}}
+				/>
 				{/* Filter bar (§5.1) */}
 				<div className="p-3 sm:p-4 border-b border-secondary-200 dark:border-secondary-600">
 					<div className="flex flex-col sm:flex-row sm:items-center gap-3">
@@ -624,7 +730,11 @@ function RunsTab({
 							<div className="relative">
 								<select
 									id="patching-runs-filter-status"
-									value={runsFilterStatus}
+									value={
+										STATUS_OPTIONS.some((o) => o.value === runsFilterStatus)
+											? runsFilterStatus
+											: ""
+									}
 									onChange={(e) => {
 										setRunsFilterStatus(e.target.value);
 										setRunsPage(1);
@@ -737,7 +847,9 @@ function RunsTab({
 							)}
 							{runs.map((run) => {
 								const isDeletable = deletableStatuses.has(run.status);
-								const isApprovable = approvableStatuses.has(run.status);
+								const isApprovable =
+									approvableStatuses.has(run.status) &&
+									run.approval?.can_approve !== false;
 								const isSelectedForDelete = selectedRunIds.has(run.id);
 								const isSelectedForApprove = selectedApproveIds.has(run.id);
 								const hasExtraDeps = hasExtraDependencies(run);
@@ -804,6 +916,7 @@ function RunsTab({
 											<PatchRunStatusBadge run={run} />
 											{hasExtraDeps && <ValidatedBadge />}
 										</div>
+										<RunSentence run={run} />
 
 										<div className="grid grid-cols-2 gap-2 text-xs text-secondary-500 dark:text-secondary-400 pt-2 border-t border-secondary-200 dark:border-secondary-600">
 											<div className="min-w-0">
@@ -950,7 +1063,9 @@ function RunsTab({
 								<tbody className="bg-white dark:bg-secondary-800 divide-y divide-secondary-200 dark:divide-secondary-600">
 									{runs.map((run) => {
 										const isDeletable = deletableStatuses.has(run.status);
-										const isApprovable = approvableStatuses.has(run.status);
+										const isApprovable =
+											approvableStatuses.has(run.status) &&
+											run.approval?.can_approve !== false;
 										const isSelectedForDelete = selectedRunIds.has(run.id);
 										const isSelectedForApprove = selectedApproveIds.has(run.id);
 										const isSelected =
@@ -1019,6 +1134,10 @@ function RunsTab({
 														<PatchRunStatusBadge run={run} />
 														{hasExtraDeps && <ValidatedBadge />}
 													</div>
+													<RunSentence
+														run={run}
+														className="mt-1 max-w-[280px] whitespace-normal"
+													/>
 												</td>
 												<td className="px-3 sm:px-4 py-2 whitespace-nowrap text-sm text-secondary-600 dark:text-secondary-400">
 													{run.triggered_by_username ? (

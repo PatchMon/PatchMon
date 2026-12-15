@@ -55,6 +55,7 @@ import {
 	pollDryRunUntilDone,
 	STILL_RUNNING_MESSAGE,
 } from "../utils/patchingApi";
+import { singleHostReviewApplies } from "../utils/patchReview";
 import { extraDependencies } from "../utils/patchRun";
 import { scheduleSummary } from "../utils/policySettings";
 import { REBOOT_POLICY_OPTIONS } from "../utils/rebootApi";
@@ -73,6 +74,7 @@ import {
 	windowsPatchInfo,
 } from "../utils/windowsPatching";
 import OfflineHostsNotice from "./patching/OfflineHostsNotice";
+import SingleHostPatchReview from "./patching/SingleHostPatchReview";
 import ModalPortal from "./ui/ModalPortal";
 import TableShell from "./ui/TableShell";
 import { useDialogFocus } from "./ui/useDialogFocus";
@@ -237,7 +239,7 @@ const HostPolicyNote = ({ hostPolicy, effective, preview, immediate }) => {
  *   presetHosts[].os_type  optional; enables the Windows behaviour.
  *   notice             string - optional informational banner shown on every step.
  */
-export default function PatchWizard({
+function PatchWizardSteps({
 	isOpen,
 	onClose,
 	onSuccess,
@@ -3268,4 +3270,32 @@ export default function PatchWizard({
 	);
 
 	return <ModalPortal>{modal}</ModalPortal>;
+}
+
+export default function PatchWizard({ stepped = false, ...props }) {
+	const [useSteps, setUseSteps] = useState(stepped);
+	const [osOverride, setOsOverride] = useState(null);
+	const { isOpen } = props;
+	useEffect(() => {
+		if (!isOpen) {
+			setUseSteps(stepped);
+			setOsOverride(null);
+		}
+	}, [isOpen, stepped]);
+	if (isOpen && !useSteps && singleHostReviewApplies(props)) {
+		return (
+			<SingleHostPatchReview
+				{...props}
+				onUseWizard={(osType) => {
+					if (typeof osType === "string") setOsOverride(osType);
+					setUseSteps(true);
+				}}
+			/>
+		);
+	}
+	const presetHosts =
+		osOverride && props.presetHosts
+			? props.presetHosts.map((h) => ({ ...h, os_type: osOverride }))
+			: props.presetHosts;
+	return <PatchWizardSteps {...props} presetHosts={presetHosts} />;
 }

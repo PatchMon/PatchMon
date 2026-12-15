@@ -92,6 +92,7 @@ const renderWizard = (presetHosts = HOSTS, extraProps = {}) => {
 		<QueryClientProvider client={queryClient}>
 			<PatchWizard
 				isOpen
+				stepped
 				onClose={onClose}
 				onSuccess={onSuccess}
 				mode="trigger"
@@ -864,6 +865,7 @@ describe("PatchWizard on Windows hosts", () => {
 			<QueryClientProvider client={queryClient}>
 				<PatchWizard
 					isOpen
+					stepped
 					onClose={vi.fn()}
 					mode="trigger"
 					patchType="patch_package"
@@ -1064,7 +1066,7 @@ describe("PatchWizard validation lifecycle", () => {
 		});
 		const ui = (open) => (
 			<QueryClientProvider client={queryClient}>
-				<PatchWizard isOpen={open} {...p} />
+				<PatchWizard isOpen={open} stepped {...p} />
 			</QueryClientProvider>
 		);
 		const view = render(ui(true));

@@ -782,10 +782,16 @@ func (h *PatchingHandler) Dashboard(w http.ResponseWriter, r *http.Request) {
 		JSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to load patching dashboard"})
 		return
 	}
+	allByStatus, err := h.patchRuns.CountByStatus(r.Context())
+	if err != nil {
+		h.log.Error("patching: dashboard group counts error", "error", err)
+		JSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to load patching dashboard"})
+		return
+	}
 	statusCounts := map[string]int{
 		"scheduled": 0, "queued": 0, "running": 0, "completed": 0, "failed": 0, "cancelled": 0,
 		"timed_out": 0, "agent_disconnected": 0,
-		"pending_validation": 0, "pending_approval": 0, "validated": 0,
+		"pending_validation": 0, "pending_approval": 0, "validated": 0, "declined": 0,
 	}
 	for k, v := range byStatus {
 		statusCounts[k] = v
@@ -803,12 +809,14 @@ func (h *PatchingHandler) Dashboard(w http.ResponseWriter, r *http.Request) {
 		"pending_validation": statusCounts["pending_validation"],
 		"pending_approval":   statusCounts["pending_approval"],
 		"validated":          statusCounts["validated"],
+		"declined":           statusCounts["declined"],
 	}
 	recentResp := patchRunsToResponse(recent)
 	activeResp := patchRunsActiveToResponse(active)
 	h.attachPackageIDs(r.Context(), append(append([]map[string]interface{}{}, recentResp...), activeResp...))
 	JSON(w, http.StatusOK, map[string]interface{}{
 		"summary":     summary,
+		"run_groups":  runGroupCounts(allByStatus),
 		"recent_runs": recentResp,
 		"active_runs": activeResp,
 	})
@@ -901,7 +909,7 @@ func (h *PatchingHandler) ListRuns(w http.ResponseWriter, r *http.Request) {
 		offset = 0
 	}
 	hostID := r.URL.Query().Get("host_id")
-	status := r.URL.Query().Get("status")
+	status, statusOK := parseStatusFilter(r.URL.Query().Get("status"))
 	patchType := r.URL.Query().Get("patch_type")
 	sortBy := r.URL.Query().Get("sort_by")
 	sortDir := r.URL.Query().Get("sort_dir")
@@ -919,6 +927,13 @@ func (h *PatchingHandler) ListRuns(w http.ResponseWriter, r *http.Request) {
 	if sortDir != "asc" && sortDir != "desc" {
 		sortDir = "desc"
 	}
+	if !statusOK {
+		JSON(w, http.StatusOK, map[string]interface{}{
+			"runs":       []map[string]interface{}{},
+			"pagination": map[string]interface{}{"total": 0, "limit": limit, "offset": offset, "pages": 0},
+		})
+		return
+	}
 
 	runs, total, err := h.patchRuns.List(r.Context(), hostID, status, patchType, sortBy, sortDir, limit, offset)
 	if err != nil {
@@ -931,6 +946,10 @@ func (h *PatchingHandler) ListRuns(w http.ResponseWriter, r *http.Request) {
 		pages++
 	}
 	runsResp := patchRunsListToResponse(runs)
+	approvals := h.newApprovalView(r)
+	for i := range runs {
+		runsResp[i]["approval"] = approvals.forRun(r.Context(), listRowApprovalSubject(runs[i]))
+	}
 	h.attachPackageIDs(r.Context(), runsResp)
 	JSON(w, http.StatusOK, map[string]interface{}{
 		"runs": runsResp,
@@ -963,9 +982,15 @@ func (h *PatchingHandler) GetRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	resp["items"] = patchRunItemsToResponse(items)
+	resp["approval"] = h.newApprovalView(r).forRun(r.Context(), run)
+	resp["last_activity_at"] = pgTimeToISO(run.UpdatedAt)
 	h.attachPackageIDs(r.Context(), []map[string]interface{}{resp})
+	if hosts, ok := resp["hosts"].(map[string]interface{}); ok {
+		hosts["agent_connected"] = nil
+	}
 	if host, err := h.hosts.GetByID(r.Context(), run.HostID); err == nil && host != nil {
 		if hosts, ok := resp["hosts"].(map[string]interface{}); ok {
+			hosts["agent_connected"] = agentConnectedState(r.Context(), h.registry, host.ApiID)
 			hosts["awaiting_post_patch_report_run_id"] = host.AwaitingPostPatchReportRunID
 			// Expose the host's last inventory report timestamp so the
 			// frontend can tell when a post-patch report has arrived and
@@ -1558,6 +1583,10 @@ func (h *PatchingHandler) Trigger(w http.ResponseWriter, r *http.Request) {
 		writeRunRequestError(w, e)
 		return
 	}
+	JSON(w, http.StatusOK, triggerResponse(out, body.DryRun))
+}
+
+func triggerResponse(out *triggerOutcome, dryRun bool) map[string]interface{} {
 	if out.PendingApproval {
 		resp := map[string]interface{}{
 			"message":          "Submitted for approval",
@@ -1572,22 +1601,21 @@ func (h *PatchingHandler) Trigger(w http.ResponseWriter, r *http.Request) {
 			resp["four_eyes"] = out.FourEyes
 			resp["message"] = "This host's policy needs a second person to approve, so the run is waiting for approval"
 		}
-		JSON(w, http.StatusOK, resp)
-		return
+		return resp
 	}
 	msg := "Patch queued"
-	if body.DryRun {
+	if dryRun {
 		msg = "Dry run queued"
 	} else if out.Delayed {
 		msg = "Patch scheduled for " + out.RunAt.UTC().Format(time.RFC3339)
 	}
-	JSON(w, http.StatusOK, map[string]interface{}{
+	return map[string]interface{}{
 		"message":      msg,
 		"patch_run_id": out.PatchRunID,
 		"job_id":       out.JobID,
 		"run_at":       out.RunAt.UTC().Format(time.RFC3339),
 		"queued":       true,
-	})
+	}
 }
 
 const (
@@ -1752,6 +1780,7 @@ type triggerBody struct {
 	WindowsScope     *windowsScope `json:"windows_scope"`
 	MacOSScope       *macOSScope   `json:"macos_scope"`
 	RebootPolicy     string        `json:"reboot_policy"`
+	retryOf          *string
 }
 
 func (b *triggerBody) validate() *runRequestError {
@@ -1895,6 +1924,7 @@ func (h *PatchingHandler) createRun(ctx context.Context, host *models.Host, body
 	}
 	createOpts.RebootPolicy = body.RebootPolicy
 	createOpts.BatchID = batchID
+	createOpts.RetryOf = body.retryOf
 	if origin.fixed != nil {
 		createOpts.PolicyClaim = origin.fixed.claim
 		createOpts.DispatchDeadline = origin.fixed.deadline
@@ -2020,6 +2050,12 @@ func (h *PatchingHandler) createRun(ctx context.Context, host *models.Host, body
 	}
 	if errors.Is(err, store.ErrApprovalRuleChanged) {
 		return nil, &runRequestError{Status: http.StatusConflict, Body: map[string]interface{}{"error": approvalRuleChangedMessage, "code": approvalRuleChangedCode}}
+	}
+	if errors.Is(err, store.ErrRunAlreadyRetried) {
+		return nil, alreadyRetried(nil)
+	}
+	if errors.Is(err, store.ErrRetrySourceNotFound) {
+		return nil, &runRequestError{Status: http.StatusNotFound, Body: map[string]interface{}{"error": "Patch run not found"}}
 	}
 	if err != nil {
 		h.log.Error("patching: create run error", "error", err)
@@ -2456,9 +2492,12 @@ func patchRunToResponse(r *db.GetPatchRunByIDRow) map[string]interface{} {
 		"reboot_required":       r.RebootRequired,
 		"reboot_policy":         r.RebootPolicy,
 		"batch_id":              r.BatchID,
+		"retried_as_run_id":     r.RetriedAsRunID,
 		"windows_scope":         windowsScopeResponse(r.WindowsIncludeUpdates, r.WindowsIncludeApps),
 		"macos_scope":           macOSScopeResponse(r.MacosScope),
+		"failure":               runFailure(r.Status, r.FailureCause, r.FailureEvidence, r.ErrorMessage, r.ShellOutput),
 	}
+	setDeclineFields(m, r.DeclinedByUsername, r.DeclinedAt, r.DeclineReason)
 	if len(r.PolicySnapshot) > 0 {
 		var snap map[string]interface{}
 		if json.Unmarshal(r.PolicySnapshot, &snap) == nil {
@@ -2613,6 +2652,8 @@ func patchRunsListToResponse(rows []db.ListPatchRunsRow) []map[string]interface{
 		m["validation_run_id"] = r.ValidationRunID
 		m["windows_scope"] = windowsScopeResponse(r.WindowsIncludeUpdates, r.WindowsIncludeApps)
 		m["macos_scope"] = macOSScopeResponse(r.MacosScope)
+		m["failure"] = runFailure(r.Status, r.FailureCause, r.FailureEvidence, r.ErrorMessage, r.ShellOutput)
+		setDeclineFields(m, r.DeclinedByUsername, r.DeclinedAt, r.DeclineReason)
 		if len(r.PackagesAffected) > 0 {
 			var pkgs []string
 			_ = json.Unmarshal(r.PackagesAffected, &pkgs)

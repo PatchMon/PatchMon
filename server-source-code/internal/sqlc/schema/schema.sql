@@ -1505,6 +1505,14 @@ ALTER TABLE host_reboots ADD COLUMN IF NOT EXISTS cancel_requested_at TIMESTAMPT
 ALTER TABLE hosts ADD COLUMN IF NOT EXISTS report_rejected_at TIMESTAMP(3);
 ALTER TABLE hosts ADD COLUMN IF NOT EXISTS report_rejected_reason TEXT;
 ALTER TABLE hosts ADD COLUMN IF NOT EXISTS report_rejected_message TEXT;
+ALTER TABLE patch_runs ADD COLUMN IF NOT EXISTS failure_cause TEXT;
+ALTER TABLE patch_runs ADD COLUMN IF NOT EXISTS failure_evidence TEXT;
+ALTER TABLE patch_runs ADD COLUMN IF NOT EXISTS declined_by_user_id TEXT REFERENCES users(id) ON DELETE SET NULL;
+ALTER TABLE patch_runs ADD COLUMN IF NOT EXISTS declined_at TIMESTAMP(3);
+ALTER TABLE patch_runs ADD COLUMN IF NOT EXISTS decline_reason TEXT;
+ALTER TABLE patch_runs ADD COLUMN IF NOT EXISTS retried_as_run_id TEXT REFERENCES patch_runs(id) ON DELETE SET NULL;
+CREATE INDEX IF NOT EXISTS patch_runs_retried_as_run_id
+    ON patch_runs (retried_as_run_id) WHERE retried_as_run_id IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS policy_fires (
     policy_id TEXT NOT NULL REFERENCES policies(id) ON DELETE CASCADE,

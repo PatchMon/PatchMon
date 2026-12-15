@@ -38,16 +38,19 @@ vi.mock("../../contexts/AuthContext", () => ({
 	useAuthOptional: () => ({ user: { username: "alice" } }),
 }));
 
-const { default: RunPhaseList } = await import(
+const { default: RunPhaseList, ResponsiveRunPhaseList } = await import(
 	"../../components/patching/RunPhaseList"
 );
 const { default: RunDetail } = await import("../../pages/patching/RunDetail");
 const { PHASE } = await import("../../utils/runPhases");
 
-const steps = () =>
-	within(screen.getByRole("list", { name: "Run progress" })).getAllByRole(
+const steps = (scope = screen) =>
+	within(scope.getByRole("list", { name: "Run progress" })).getAllByRole(
 		"listitem",
 	);
+
+const verticalSteps = () =>
+	steps(within(screen.getByTestId("run-steps-vertical")));
 
 describe("RunPhaseList", () => {
 	const phases = [
@@ -93,6 +96,39 @@ describe("RunPhaseList", () => {
 		expect(items[3]).toHaveTextContent("policy.yaml forbids it");
 		expect(items[4]).toHaveTextContent(
 			"Step 5 of 5: Restart, skipped, Not asked for",
+		);
+	});
+
+	it("lays the steps out left to right when horizontal", () => {
+		render(<RunPhaseList phases={phases} orientation="horizontal" />);
+		const list = screen.getByRole("list", { name: "Run progress" });
+		expect(list).toHaveAttribute("data-orientation", "horizontal");
+		expect(list.className).toMatch(/\bflex\b/);
+		expect(list.className).not.toMatch(/flex-col/);
+		const items = steps();
+		expect(items).toHaveLength(5);
+		expect(items[1]).toHaveAttribute("aria-current", "step");
+		expect(items[1]).toHaveTextContent(
+			"Step 2 of 5: Installing updates, in progress, 4 min",
+		);
+		expect(items[0].className).toMatch(/flex-col/);
+	});
+
+	it("shows the vertical list below md and the horizontal one from md up", () => {
+		render(<ResponsiveRunPhaseList phases={phases} label="Run progress" />);
+		const vertical = screen.getByTestId("run-steps-vertical");
+		const horizontal = screen.getByTestId("run-steps-horizontal");
+		expect(vertical.className.split(" ")).toContain("md:hidden");
+		expect(horizontal.className.split(" ")).toEqual(
+			expect.arrayContaining(["hidden", "md:block"]),
+		);
+		expect(within(vertical).getByRole("list")).toHaveAttribute(
+			"data-orientation",
+			"vertical",
+		);
+		expect(within(horizontal).getByRole("list")).toHaveAttribute(
+			"data-orientation",
+			"horizontal",
 		);
 	});
 
@@ -165,14 +201,15 @@ describe("RunDetail progress card", () => {
 		expect(
 			await screen.findByRole("heading", { name: "Progress" }),
 		).toBeInTheDocument();
+		const vertical = within(screen.getByTestId("run-steps-vertical"));
 		expect(
-			await screen.findByText(/Step 6 of 6: Restarted, done/),
+			await vertical.findByText(/Step 6 of 6: Restarted, done/),
 		).toBeInTheDocument();
 		expect(
-			screen.getByText(/Step 1 of 6: Asked for by you/),
+			vertical.getByText(/Step 1 of 6: Asked for by you/),
 		).toBeInTheDocument();
 		expect(
-			screen.getByText(/Step 2 of 6: Approved by bob/),
+			vertical.getByText(/Step 2 of 6: Approved by bob/),
 		).toBeInTheDocument();
 		expect(listForHost).toHaveBeenCalledWith(HOST_ID, 50);
 	});
@@ -186,7 +223,7 @@ describe("RunDetail progress card", () => {
 		});
 		renderPage();
 		await screen.findByRole("heading", { name: "Progress" });
-		const items = steps();
+		const items = verticalSteps();
 		expect(items.map((li) => li.getAttribute("data-state"))).toEqual([
 			PHASE.DONE,
 			PHASE.DONE,

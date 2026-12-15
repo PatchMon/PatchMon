@@ -861,6 +861,12 @@ type PatchRun struct {
 	ApprovalRequiredByPolicy    *bool            `json:"approval_required_by_policy"`
 	RequestedByUserIDSnapshot   *string          `json:"requested_by_user_id_snapshot"`
 	RequestedByUsernameSnapshot *string          `json:"requested_by_username_snapshot"`
+	FailureCause                *string          `json:"failure_cause"`
+	FailureEvidence             *string          `json:"failure_evidence"`
+	DeclinedByUserID            *string          `json:"declined_by_user_id"`
+	DeclinedAt                  pgtype.Timestamp `json:"declined_at"`
+	DeclineReason               *string          `json:"decline_reason"`
+	RetriedAsRunID              *string          `json:"retried_as_run_id"`
 }
 
 type PatchRunItem struct {

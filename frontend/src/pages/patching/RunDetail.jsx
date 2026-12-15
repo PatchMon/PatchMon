@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
 	AlertTriangle,
 	ArrowLeft,
+	Ban,
 	CheckCircle2,
 	Copy,
 	Info,
@@ -24,8 +25,11 @@ import {
 	PackageNameList,
 } from "../../components/PackageListDisplay";
 import { PatchRunStatusBadge } from "../../components/PatchRunStatusBadge";
+import ApprovalReviewCard from "../../components/patching/ApprovalReviewCard";
+import DeclineRunModal from "../../components/patching/DeclineRunModal";
+import FailureCausePanel from "../../components/patching/FailureCausePanel";
 import RunItemsCard from "../../components/patching/RunItemsCard";
-import { RunProgressCard } from "../../components/patching/RunPhaseList";
+import RunOutcomeCard from "../../components/patching/RunOutcomeCard";
 import ModalPortal from "../../components/ui/ModalPortal";
 import { useDialogFocus } from "../../components/ui/useDialogFocus";
 import { useAuthOptional } from "../../contexts/AuthContext";
@@ -34,6 +38,12 @@ import { formatDate } from "../../utils/api";
 import { buildRunStreamURL, patchingAPI } from "../../utils/patchingApi";
 import { hasExtraDependencies, runMessageNotice } from "../../utils/patchRun";
 import { rebootAPI } from "../../utils/rebootApi";
+import {
+	canRetryRun,
+	failureExplanation,
+	runOutcome,
+	runSummaryText,
+} from "../../utils/runOutcome";
 import {
 	RUN_REBOOT_LOOKUP_LIMIT,
 	restartNeedsLookup,
@@ -57,6 +67,7 @@ const TERMINAL_STATUSES = new Set([
 	"dry_run_completed",
 	"timed_out",
 	"agent_disconnected",
+	"declined",
 ]);
 
 // PostPatchReportPill renders one of two pills next to the run status:
@@ -122,7 +133,12 @@ const RunDetail = () => {
 	const navigate = useNavigate();
 	const queryClient = useQueryClient();
 	const toast = useToast();
-	const viewer = useAuthOptional()?.user;
+	const auth = useAuthOptional();
+	const viewer = auth?.user;
+	const canManage = auth?.canManagePatching ? auth.canManagePatching() : true;
+	const [declineOpen, setDeclineOpen] = useState(false);
+	const [declineError, setDeclineError] = useState(null);
+	const [lastOutputAt, setLastOutputAt] = useState(null);
 	const [approvingId, setApprovingId] = useState(null);
 	const [stopConfirmOpen, setStopConfirmOpen] = useState(false);
 	const [stopError, setStopError] = useState(null);
@@ -163,6 +179,21 @@ const RunDetail = () => {
 			queryClient.invalidateQueries({ queryKey: ["patching-runs"] });
 		},
 	});
+	const retryRunMutation = useMutation({
+		mutationFn: (runId) => patchingAPI.retryRun(runId),
+		onSuccess: () => {
+			queryClient.invalidateQueries({ queryKey: ["patching-runs"] });
+			queryClient.invalidateQueries({ queryKey: ["patching-dashboard"] });
+		},
+	});
+	const declineMutation = useMutation({
+		mutationFn: ({ runId, reason }) => patchingAPI.declineRun(runId, reason),
+		onSuccess: () => {
+			queryClient.invalidateQueries({ queryKey: ["patching-run", id] });
+			queryClient.invalidateQueries({ queryKey: ["patching-runs"] });
+			queryClient.invalidateQueries({ queryKey: ["patching-dashboard"] });
+		},
+	});
 	const [retryingId, setRetryingId] = useState(null);
 	const stopConfirmRef = useRef(null);
 	useDialogFocus(stopConfirmRef, {
@@ -199,6 +230,42 @@ const RunDetail = () => {
 			await retryValidationMutation.mutateAsync(id);
 		} finally {
 			setRetryingId(null);
+		}
+	};
+
+	const handleRetryRun = async () => {
+		try {
+			const res = await retryRunMutation.mutateAsync(id);
+			if (res?.pending_approval) {
+				toast.info(
+					res.message ||
+						"The new run is waiting for approval by another person.",
+				);
+			} else {
+				toast.success("Retry queued");
+			}
+			if (res?.patch_run_id) navigate(`/patching/runs/${res.patch_run_id}`);
+		} catch (err) {
+			const data = err?.response?.data;
+			if (data?.code === "already_retried" && data.patch_run_id) {
+				toast.info("This run was already retried. Opening that run.");
+				navigate(`/patching/runs/${data.patch_run_id}`);
+				return;
+			}
+			toast.error(data?.error || "Failed to retry the run");
+		}
+	};
+
+	const handleDecline = async (reason) => {
+		setDeclineError(null);
+		try {
+			await declineMutation.mutateAsync({ runId: id, reason });
+			setDeclineOpen(false);
+			toast.success("Run declined");
+		} catch (err) {
+			setDeclineError(
+				err?.response?.data?.error || "Failed to decline the run",
+			);
 		}
 	};
 
@@ -306,6 +373,7 @@ const RunDetail = () => {
 				case "chunk":
 					if (typeof msg.chunk === "string" && msg.chunk.length > 0) {
 						setLiveOutput((prev) => prev + msg.chunk);
+						setLastOutputAt(Date.now());
 					}
 					break;
 				case "done":
@@ -347,6 +415,7 @@ const RunDetail = () => {
 	// biome-ignore lint/correctness/useExhaustiveDependencies: this effect is intentionally keyed on id only.
 	useEffect(() => {
 		setLiveOutput("");
+		setLastOutputAt(null);
 		stickToBottomRef.current = true;
 	}, [id]);
 
@@ -459,6 +528,24 @@ const RunDetail = () => {
 	const hasPolicy = Boolean(run.policy_name || run.policy_snapshot);
 	const showDefaultPolicy = !hasPolicy && !run.dry_run;
 
+	const outcome = runOutcome(run, viewer);
+	const failure = failureExplanation(run);
+	const approvalBlocked = run.approval?.can_approve === false;
+	const showApprove = canManage && !approvalBlocked;
+
+	const handleCopySummary = async () => {
+		try {
+			await navigator.clipboard.writeText(
+				runSummaryText(run, viewer, {
+					url: `${window.location.origin}/patching/runs/${run.id}`,
+				}),
+			);
+			toast.success("Run summary copied");
+		} catch {
+			toast.error("Unable to copy the summary");
+		}
+	};
+
 	const handleCopyOutput = async () => {
 		try {
 			await navigator.clipboard.writeText(shellDisplay);
@@ -496,7 +583,7 @@ const RunDetail = () => {
 	// users don't have to scroll past summary content to act on them.
 	const headerActions = (
 		<>
-			{run.status === "pending_validation" && (
+			{run.status === "pending_validation" && canManage && (
 				<>
 					<button
 						type="button"
@@ -509,40 +596,54 @@ const RunDetail = () => {
 						/>
 						{retryingId === id ? "Retrying…" : "Retry Validation"}
 					</button>
+					{showApprove && (
+						<button
+							type="button"
+							onClick={handleApprove}
+							disabled={approvingId === id}
+							className="btn-warning inline-flex items-center gap-1.5 min-h-[44px] md:min-h-0 whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed"
+						>
+							{approvingId === id ? (
+								<RefreshCw className="h-4 w-4 animate-spin" />
+							) : (
+								<PlayCircle className="h-4 w-4" />
+							)}
+							{approvingId === id ? "Queuing…" : "Skip & Patch"}
+						</button>
+					)}
+					<button
+						type="button"
+						onClick={() => {
+							setDeclineError(null);
+							setDeclineOpen(true);
+						}}
+						className="btn-outline inline-flex items-center gap-1.5 min-h-[44px] md:min-h-0 whitespace-nowrap"
+					>
+						<Ban className="h-4 w-4" />
+						Decline
+					</button>
+				</>
+			)}
+			{(run.status === "pending_approval" || run.status === "validated") &&
+				showApprove && (
 					<button
 						type="button"
 						onClick={handleApprove}
 						disabled={approvingId === id}
-						className="btn-warning inline-flex items-center gap-1.5 min-h-[44px] md:min-h-0 whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed"
+						className="btn-primary inline-flex items-center gap-1.5 min-h-[44px] md:min-h-0 whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed"
 					>
 						{approvingId === id ? (
 							<RefreshCw className="h-4 w-4 animate-spin" />
 						) : (
 							<PlayCircle className="h-4 w-4" />
 						)}
-						{approvingId === id ? "Queuing…" : "Skip & Patch"}
+						{approvingId === id
+							? run.status === "validated"
+								? "Approving…"
+								: "Queuing…"
+							: "Approve & Patch"}
 					</button>
-				</>
-			)}
-			{(run.status === "pending_approval" || run.status === "validated") && (
-				<button
-					type="button"
-					onClick={handleApprove}
-					disabled={approvingId === id}
-					className="btn-primary inline-flex items-center gap-1.5 min-h-[44px] md:min-h-0 whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed"
-				>
-					{approvingId === id ? (
-						<RefreshCw className="h-4 w-4 animate-spin" />
-					) : (
-						<PlayCircle className="h-4 w-4" />
-					)}
-					{approvingId === id
-						? run.status === "validated"
-							? "Approving…"
-							: "Queuing…"
-						: "Approve & Patch"}
-				</button>
-			)}
+				)}
 			{canStop && (
 				<button
 					type="button"
@@ -579,19 +680,24 @@ const RunDetail = () => {
 				</div>
 			</div>
 
+			<RunOutcomeCard
+				run={run}
+				viewer={viewer}
+				reboot={
+					restartNeedsLookup(run) ? runRebootFor(runReboots, run.id) : undefined
+				}
+				outcome={outcome}
+				lastOutputAt={lastOutputAt}
+				canRetry={canManage && canRetryRun(run)}
+				retrying={retryRunMutation.isPending}
+				onRetry={handleRetryRun}
+				onCopySummary={handleCopySummary}
+			/>
+
 			{/* Two-pane layout: summary sidebar (left) + primary content (right) */}
 			<div className="grid grid-cols-1 lg:grid-cols-3 gap-6 motion-stagger">
 				{/* Summary sidebar */}
 				<aside className="lg:col-span-1 lg:self-start flex flex-col gap-6">
-					<RunProgressCard
-						run={run}
-						viewer={viewer}
-						reboot={
-							restartNeedsLookup(run)
-								? runRebootFor(runReboots, run.id)
-								: undefined
-						}
-					/>
 					<div className="card p-4 sm:p-6 flex flex-col">
 						<h3 className="text-lg font-medium text-secondary-900 dark:text-white mb-4 flex-shrink-0">
 							Run summary
@@ -630,6 +736,19 @@ const RunDetail = () => {
 									</span>
 								</SummaryRow>
 							</div>
+
+							{run.status === "declined" && (
+								<SummaryRow label="Declined by" icon={User}>
+									<span className="break-words">
+										{run.declined_by_username || "-"}
+									</span>
+									{run.decline_reason && (
+										<p className="mt-1 text-xs text-secondary-600 dark:text-secondary-300 break-words">
+											{run.decline_reason}
+										</p>
+									)}
+								</SummaryRow>
+							)}
 
 							{/* Timing: Started + Completed side-by-side. Scheduled-for
 							    remains full width since it's mutually exclusive with a
@@ -743,40 +862,25 @@ const RunDetail = () => {
 						</div>
 					)}
 
-					{run.status === "pending_approval" && (
-						<div className="rounded-lg bg-warning-50 dark:bg-warning-900/30 border border-warning-200 dark:border-warning-600 p-4 flex items-start gap-3">
-							<AlertTriangle className="h-5 w-5 text-warning-600 dark:text-warning-400 mt-0.5 flex-shrink-0" />
-							<div className="min-w-0">
-								<p className="text-sm font-medium text-warning-800 dark:text-warning-200">
-									Awaiting approval
-								</p>
-								<p className="text-xs text-warning-700 dark:text-warning-300 mt-0.5">
-									{run.patch_type === "patch_all"
-										? "This Patch All run was submitted for approval and hasn't been executed yet. Approve to queue it, or delete it from Runs & History."
-										: "This run was submitted for approval without a dry-run. Approve to queue it, or delete it from Runs & History."}
-								</p>
-							</div>
-						</div>
-					)}
-
-					{run.status === "validated" && (
-						<div className="rounded-lg bg-warning-50 dark:bg-warning-900/30 border border-warning-200 dark:border-warning-600 p-4 flex items-start gap-3">
-							<AlertTriangle className="h-5 w-5 text-warning-600 dark:text-warning-400 mt-0.5 flex-shrink-0" />
-							<div className="min-w-0">
-								<p className="text-sm font-medium text-warning-800 dark:text-warning-200">
-									Validation complete: approval required
-								</p>
-								<p className="text-xs text-warning-700 dark:text-warning-300 mt-0.5">
-									{hasExtraDeps
-										? `This run will install ${run.packages_affected.length} packages including additional dependencies. Review the output and approve to proceed.`
-										: "Review the dry-run output and approve to proceed with patching."}
-								</p>
-							</div>
-						</div>
+					{(run.status === "pending_approval" ||
+						run.status === "validated") && (
+						<ApprovalReviewCard
+							run={run}
+							viewer={viewer}
+							canManage={canManage}
+							approving={approvingId === id}
+							onApprove={handleApprove}
+							onDecline={() => {
+								setDeclineError(null);
+								setDeclineOpen(true);
+							}}
+						/>
 					)}
 
 					{/* Error panel (§16.1) */}
-					{notice?.tone === "error" && (
+					{failure && <FailureCausePanel run={run} />}
+
+					{notice?.tone === "error" && !failure && (
 						<div className="bg-danger-50 border border-danger-200 rounded-md p-4 dark:bg-danger-900/30 dark:border-danger-700">
 							<div className="flex">
 								<AlertTriangle className="h-5 w-5 text-danger-400 flex-shrink-0" />
@@ -873,6 +977,16 @@ const RunDetail = () => {
 					</div>
 				</div>
 			</div>
+
+			{declineOpen && (
+				<DeclineRunModal
+					hostName={hostName}
+					onClose={() => setDeclineOpen(false)}
+					onDecline={handleDecline}
+					pending={declineMutation.isPending}
+					error={declineError}
+				/>
+			)}
 
 			{/* Stop confirm modal (§9.1 + §9.4 warning badge) */}
 			{stopConfirmOpen && (

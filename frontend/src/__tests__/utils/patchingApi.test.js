@@ -49,6 +49,20 @@ describe("pollDryRunUntilDone", () => {
 		expect(result.packages_affected).toEqual(["KB5001"]);
 	});
 
+	it("reports a declined validation as declined, with who and why", async () => {
+		respondWith(() => ({
+			status: "declined",
+			declined_by_username: "bob",
+			decline_reason: "Release freeze",
+		}));
+		const result = await settle(pollDryRunUntilDone("r9"), 5_000);
+		expect(result).toMatchObject({
+			status: "failed",
+			declined: true,
+			error: "Declined by bob: Release freeze",
+		});
+	});
+
 	it("reports offline when the run is never dispatched", async () => {
 		respondWith(() => ({ status: "pending_validation" }));
 		const result = await settle(pollDryRunUntilDone("r2"), 60_000);

@@ -1733,6 +1733,7 @@ The server moves a run through these statuses, visible as badges in the Runs & H
 | `failed` | The run finished with a non-zero exit status or the host reported an error. On Linux, FreeBSD and macOS the agent also stops a run, and reports it failed, when the package manager has printed nothing for 30 minutes (longer when the run waits for the apt lock) or the run has lasted 6 hours. The error says which limit was reached. |
 | `cancelled` | The run was stopped by an operator clicking **Stop Run** (or deleted before execution), or a scheduled run was skipped because another run was active on the host when its window arrived. The cancel is applied authoritatively in the database first; if the agent is connected the server also sends a courtesy `patch_run_stop` so the running subprocess is interrupted. With this ordering, an offline or unresponsive agent can't leave the row stuck in `running`. |
 | `timed_out` | The periodic patch-run cleanup found this run in `running` state with no progress from the agent for longer than the configured stall timeout (`PATCH_RUN_STALL_TIMEOUT_MIN`, default 30 minutes) and marked it as timed out. Agents from 2.2.0 report every two minutes while a run is working, even when the package manager prints nothing, so a working run is not timed out; this status means the agent stopped reporting. The cleanup also marks a `scheduled`, `queued` or `pending_validation` run timed out when it was not dispatched within 24 hours of becoming due. The cleanup sweep runs every 10 minutes. |
+| `declined` | Someone with `can_manage_patching` declined a run that was waiting for approval (`pending_approval`, `validated` or `pending_validation`), with a reason. Nothing is installed and the run is kept, with who declined it, when and why, as a record. A declined run cannot be approved, retried or deleted. |
 | `agent_disconnected` | The agent's WebSocket dropped while this run was `running`. The server marks every in-flight run for that host as `agent_disconnected` so the row doesn't sit at `running` indefinitely. If the agent reconnects and posts a late `completed` / `failed` / `cancelled` for the same run, the server will update the row to that final state. An agent keeps a run's result on disk until the server has it, and from 2.1.56 that includes the per-update results of Windows and macOS runs, so they arrive with the late result if the server is reachable again within seven days. |
 
 #### 2. Patch Policy
@@ -2213,8 +2214,26 @@ Navigation is forward-only through the wizard; the **Back** button steps through
 
 This is the simplest case: update every out-of-date package on one host.
 
+#### The single-host review {#single-host-patch-review}
+
+On a Linux or FreeBSD host, **Patch all updates**, **Patch security updates** and any other patch of one host open a single review screen instead of the stepped wizard. It opens with sentences that say exactly what will happen, for example:
+
+> 49 updates will be installed on web-01. 15 are security updates. Starts Tue 8 Dec 02:00 in this host's patch window. The host restarts afterwards if the updates need it.
+
+Below them are the choices that apply:
+
+- **When**: shown only when the host's patch policy would delay the run. Choose **In its patch window** (with the date) or **Now**.
+- **Restart**: **Do not restart**, **Restart if the updates need it** or **Always restart**. It starts on the host's effective policy setting (marked "this host's policy"). If your role lacks `can_reboot_hosts`, or the host's `policy.yaml` does not allow reboots, it is fixed to **Do not restart** and says why.
+- **Approval**: **Run without approval** or **Ask another person to approve it first**. When the host's policy needs a second person (four-eyes), this choice is replaced by "Someone else must approve this before it runs."
+
+The button says what it will do and how many updates, for example **Patch 49 updates** or **Request approval for 49 updates**. If the host cannot be patched, the button is replaced by the reason: your role lacks `can_manage_patching`, a run is already in progress (with a link to it), or the host is not covered by your licence. If the host is offline the review says the patch starts when its agent reconnects. After you submit, the same screen shows the result ("Patch run queued for web-01. It starts now.") with **View run** and **Done**.
+
+The review reads everything it needs from one call, `GET /api/v1/patching/preflight?host_id=`. **Use the step-by-step wizard** at the bottom switches to the wizard below, for example to validate a package list first. Several hosts, Windows and macOS hosts, and approvals always use the wizard; if the page that opened the patch did not know the host's system, the review checks it and hands a Windows or macOS host to the wizard.
+
+#### With the step-by-step wizard
+
 1. Open **Hosts** → *select your host* → **Patching** tab.
-2. Click **Patch all updates** (or **Patch all** in the header). The wizard opens at the **Timing** step (Hosts, Packages, Validate and Approval are all skipped for `patch_all`).
+2. Click **Patch all updates** (or **Patch all** in the header), then **Use the step-by-step wizard**. The wizard opens at the **Timing** step (Hosts, Packages, Validate and Approval are all skipped for `patch_all`).
 3. Review the Timing step. For each host it names the host policy that applies (for example **Use host policy (Weekly window)**) and shows **Scheduled at**, when the run will actually start. A run you start here does not wait for the host policy's own schedule: if the policy patches on its own (a recurring window or on-available trigger), the step says so, for example "Weekly window also patches on its own (Weekly on Sun at 02:00). A run you start here does not wait for that schedule; it starts at the time shown unless a coordination rule holds it." A coordination rule on the host can still hold the run when it is due. If a patch policy from before Host Policies is still assigned to the host, its delay or fixed time sets the start time and the step says "Start time set by patch policy <name>". The **Host Policies** link opens the Host Policies list in a new tab, so you can assign the host another policy there without losing the wizard. With **Override: Run immediately** chosen, the notes about the policy schedule and the patch policy start time are hidden.
 4. If you need to bypass the delay, tick **Run immediately**. This sets `schedule_override=immediate` on the trigger call and fires the run as soon as the worker dequeues it.
 5. Click **Next** to advance to **Submit**.
@@ -2273,6 +2292,24 @@ Both options are available from the Runs & History table, from the Run Detail pa
 #### Submitting a patch_all run for approval
 
 `patch_all` can't be dry-run, but you can still route it through an approval gate. In the wizard's **Approval** step tick **Submit for approval**. The run is created in `pending_approval` status with no execution task enqueued. A second reviewer with `can_manage_patching` can then open Runs & History, click **Approve** on that row, and the server builds the real execution run the same way as a validated approval. Until that happens the run sits in the DB and can also be deleted.
+
+#### Reviewing, approving and declining {#approval-review}
+
+A run waiting for approval (`pending_approval` or `validated`) opens with a **Review before approving** panel on its Run Detail page:
+
+> alice asked to patch web-01 12 min ago. 12 packages will be installed. Checked first: it will also install 2 other packages. Starts as soon as it is approved. The host restarts afterwards if the updates need it.
+
+A `patch_all` that was not checked first says so: "Not checked first. The list is what the host has pending now, so it can change before the patch starts."
+
+When you cannot approve, the Approve button is not shown and the panel says why:
+
+- **You asked for the run and the host's policy needs a second person** ([four-eyes](#host-policies)): ask another administrator to approve it.
+- **Your role cannot approve patch runs** (no `can_manage_patching`).
+- **The maintenance window for the run has closed.**
+
+The same answer is on every run waiting for approval in the API, as `approval: { can_approve, reason, second_person_required }` with `reason` one of `approver_is_requester`, `no_permission`, `window_closed` or `unknown` (the host's policy could not be read just now, so PatchMon cannot say whether you may approve; try again). Approving still checks four-eyes on the server; this only tells you beforehand.
+
+**Decline** refuses a run without deleting it. Give a reason (required, up to 500 characters; line breaks become spaces and control or invisible formatting characters are removed); the run moves to `declined`, nothing is installed, and the Run Detail page shows who declined it and why. The person who asked for the run can decline it too, which withdraws it. Every decline is recorded in the audit log (`patch_run_declined`, with the reason) and sends the `patch_run_cancelled` notification event with "Patch Run Declined" in its title and `declined: true` and the reason in its metadata, so anyone routed to cancellations hears about it. The API is `POST /api/v1/patching/runs/{id}/decline` with `{"reason": "..."}`; a run that is no longer waiting for approval answers 409 `not_awaiting_approval`.
 
 ---
 
@@ -2385,14 +2422,51 @@ Changing the file needs root on the host, so a PatchMon user cannot grant a host
 
 Once a run is fired and not delayed, the UI redirects you into `/patching/runs/{id}`. The page has:
 
-- A header with the host name, status badge, **Awaiting inventory report** pill (post-patch), and the primary action buttons for the current state (Approve & Patch, Retry Validation, Skip & Patch, Stop Run).
-- A **Progress** card at the top of the left column (first on a phone) that lists the run's steps in order. See [Run progress steps](#run-progress-steps) below.
+- A header with the host name, status badge, **Awaiting inventory report** pill (post-patch), and the primary action buttons for the current state (Approve & Patch, Retry Validation, Skip & Patch, Decline, Stop Run). Approve buttons are only shown when you can approve the run.
+- A full-width **outcome** card under the header. It states the result as a sentence, such as "49 updates installed on web-01." or "web-01 went offline during the patch.", with one line of consequence underneath ("web-01 needs a restart to finish."), and the next actions: **Retry** (failed, timed out, disconnected or stopped runs), **View host** and **Copy summary**. Below them are the run's numbered steps. See [Outcome and next actions](#run-outcome) and [Run progress steps](#run-progress-steps).
 - A left-side **Run summary** card: host, type, initiated by, approved by, started / completed timestamps, link to the validation run if any, patch policy in effect, and packages affected. A package name links to its Package Detail page while the package is in the inventory. Names that are no longer in it, such as a Windows update once it is installed, show as plain text.
 - A right-side **Shell output** terminal for the live log stream.
 
+#### Outcome and next actions {#run-outcome}
+
+The outcome sentence is worked out from the run:
+
+- A finished run counts what it installed: from the per-update results on Windows and macOS ("9 of 12 updates installed on web-01. 2 failed and 1 was skipped."), otherwise from the packages affected. When nothing is recorded as changed it says so ("Patch finished on web-01. Nothing is recorded as changed.") rather than calling it a success; the log has the package manager's own summary.
+- A failed run says whether it failed on the host or never started, and names the likely cause (below).
+- A timed-out run says whether it stopped reporting mid-run (some updates may be installed) or never started.
+- A stopped run says whether anything was installed before it stopped; a declined run says who declined it and the reason.
+
+**Retry** (needs `can_manage_patching`) starts a new run with the same host, packages, Windows or macOS scope and restart setting, as if you had started it now: you become its requester, so on a four-eyes host it waits for someone else to approve it, the host's patch policy timing applies, and it is refused while another run is active on the host. The page then opens the new run. The API is `POST /api/v1/patching/runs/{id}/retry`; it answers 409 `not_retryable` for a run that did not fail, and 400 `use_retry_validation` for a dry run (use **Retry Validation**). A run can be retried once: the run records its retry (`retried_as_run_id`), the page then shows **View retry** instead of **Retry**, and a second retry, including one sent at the same moment, answers 409 `already_retried` with the existing run's `patch_run_id`. If the retry is deleted before it starts, the run can be retried again. A Windows retry installs only the updates the failed run did not already install, and answers 409 `nothing_to_install` when none are left. A run that a host policy or rollout started cannot be retried (409 `policy_run`): the policy or rollout starts its next run itself, so start a new run from the host if you need one now. Each retry is audited as `patch_run_retried` with the source run.
+
+**Copy summary** puts a few plain lines on the clipboard for a ticket or a chat message: the outcome, its detail, then the host, status, what was patched, who asked and approved, start and finish times, the restart setting, the likely cause and next step for a failure, and a link to the run.
+
+#### Likely cause of a failure {#run-failure-cause}
+
+When a run fails, times out, loses its agent or is stopped, a panel above the shell output names the likely cause in plain words, with a next step and the log line that gave it away. PatchMon recognises:
+
+| Cause | Next step it suggests |
+|---|---|
+| An earlier package install was interrupted (`dpkg was interrupted`) | Run `sudo dpkg --configure -a` on the host, then retry |
+| Another update was already running (package manager lock held) | Wait for it to finish, then retry |
+| The host could not reach its package repositories (DNS, mirror or network errors) | Check the host's network, DNS and proxy settings |
+| The host ran out of disk space | Free some space, for example by clearing the package cache |
+| Some packages are held back or conflict | Review the held or conflicting packages |
+| A package repository could not be verified (missing signing key, failed signature, refused credentials) | Check the repository's key or credentials |
+| A package's install script failed (names the package when the log does) | Read that package's error in the log and fix it |
+| The agent disconnected during the run | Check the host is up; the result is not known until it reports again |
+| The host stopped reporting and the run timed out | Check the host is reachable, then retry |
+| The maintenance window closed before the run started | Start a new run in the next window |
+| The run was stopped | Retry when ready |
+
+Anything else is shown as "The host gave no reason PatchMon recognises", and the log has the details. The raw log and the host's own error message are always kept and shown too. The cause is worked out on the server when the agent reports the failure and stored with the run (`failure: { cause, evidence }` in the API), so older runs get one when they are viewed.
+
+#### When a run goes quiet {#run-quiet}
+
+While a run is `running`, the outcome card says when PatchMon last heard from the host: "Output from the host is arriving now.", "No new output for 3 min. The agent checked in 40 s ago, so the run is still going." or, after five minutes with nothing at all, "Nothing from the host for 6 min. It may be busy, or the agent may have stopped." Agents from 2.2.0 check in every two minutes while the package manager prints nothing, so a working run never reaches the warning. The API exposes the time as `last_activity_at` on the run.
+
 #### Run progress steps
 
-The Progress card numbers each step of the run and marks where it has got to. A green tick is a finished step, a spinning icon is the step happening now, a number is a step still to come, a red cross is the step that failed, a grey dash is a step that was skipped and a grey stop sign is a step the run was cancelled at. Times on the right are when that step happened; while updates install, the time shown is how long they have been running. Screen readers hear one sentence per step, such as "Step 4 of 6: Installing updates, in progress, 5 min".
+The run's steps are numbered and marked with where the run has got to. On a desktop-width screen they run left to right across the outcome card, with the title under each marker and its time or detail under the title; on a phone they are a vertical list. A green tick is a finished step, a spinning icon is the step happening now, a number is a step still to come, a red cross is the step that failed, a grey dash is a step that was skipped and a grey stop sign is a step the run was cancelled at. Times on the right are when that step happened; while updates install, the time shown is how long they have been running. Screen readers hear one sentence per step, such as "Step 4 of 6: Installing updates, in progress, 5 min".
 
 For a patch run the steps are:
 
@@ -2405,7 +2479,7 @@ For a patch run the steps are:
 
 A dry run (validation) has four steps: **Asked for**, the preview on the host, **Waiting for approval** or **Approved**, and **Patch run created** once it is approved, because approving starts a separate patch run with its own page.
 
-When a run fails, times out or loses its agent, the step it reached is marked failed and the later steps are skipped. A run that did not start fails at the start step ("Did not start", "Did not start in time" or "Host disconnected before starting"). A run you stop is shown as stopped, not failed. The card updates as the run moves on, along with the rest of the page.
+When a run fails, times out or loses its agent, the step it reached is marked failed and the later steps are skipped. A declined run shows **Declined by** (with the reason under it) as a stopped step and skips the rest. A run that did not start fails at the start step ("Did not start", "Did not start in time" or "Host disconnected before starting"). A run you stop is shown as stopped, not failed. The card updates as the run moves on, along with the rest of the page.
 
 #### Live log streaming
 
@@ -2894,10 +2968,29 @@ Deep-link filters are also supported via URL parameters:
 - `/patching?tab=runs&status=failed`: only failed runs
 - `/patching?tab=runs&status=completed`: only completed runs
 - `/patching?tab=runs&status=pending_approval&type=patch_all`: combined filter
+- `/patching?tab=runs&status=failed,timed_out,agent_disconnected`: several statuses at once (the server accepts a comma-separated `status` list)
 
 These are the same URLs the Patching dashboard cards link to when you click the **Total runs / Queued / Completed / Failed** tiles at the top of the page.
 
 ---
+
+### Grouped by what you need to do
+
+Above the table, **Needs you** appears when something is waiting on you: "2 runs are waiting for your approval" (runs you are allowed to approve) and "1 run failed in the last 24 hours". Each line shows that group.
+
+The first row of the table card groups the runs: **All**, **Awaiting approval**, **Failed**, **In progress**, **Scheduled** and **Done**, each with its count. A group filters on several statuses at once:
+
+| Group | Statuses |
+|---|---|
+| Awaiting approval | `pending_approval`, `validated`, `pending_validation` |
+| Failed | `failed`, `timed_out`, `agent_disconnected` |
+| In progress | `queued`, `running` |
+| Scheduled | `scheduled` |
+| Done | `completed`, `cancelled`, `declined`, `approved`, `dry_run_completed`, `skipped` |
+
+Each count is the number of runs its group lists, validation (dry) runs included. The API takes the same groups as `status=group:approval`, `group:failed`, `group:running`, `group:scheduled` or `group:done` on `GET /api/v1/patching/runs`, and `GET /api/v1/patching/dashboard` returns their counts as `run_groups`.
+
+Under the status badge each row says what it means for you: "Needs your approval.", "Waiting for another person to approve." (when you asked for it on a four-eyes host), "Likely cause: the host ran out of disk space.", "Installing updates, 4 min so far." or the reason a run was declined.
 
 ### The Runs & History Table
 
@@ -2906,7 +2999,7 @@ The table has eight columns on desktop:
 | Column | What it shows |
 |---|---|
 | Delete checkbox | Selects the row for bulk delete. Only shown for deletable statuses (`queued`, `pending_validation`, `pending_approval`, `validated`, `approved`, `scheduled`). |
-| Approve checkbox | Selects the row for bulk approval. Only shown for approvable statuses (`validated`, `pending_validation`, `pending_approval`). |
+| Approve checkbox | Selects the row for bulk approval. Only shown for approvable statuses (`validated`, `pending_validation`, `pending_approval`) that you are allowed to approve. |
 | Host | Friendly name if set, otherwise hostname, otherwise host UUID. Clickable from the Run Detail page sidebar. |
 | Type | Summary of the run type: "Patch all", or a compact list of package names for `patch_package` (e.g. `curl, openssl`). Dry-runs render the same way but the status badge tells you it was a validation. |
 | Status | The [run status badge](#patching-overview) plus an **Extra deps** pill when a validated run would install more packages than you requested. |
@@ -2929,7 +3022,7 @@ The runs list is sorted by `created_at` descending by default, with newest runs 
 
 Two filters are available above the table:
 
-- **Status**: `All`, `Active (queued, validating or running)`, `Queued`, `Pending validation`, `Pending approval`, `Validated (awaiting approval)`, `Approved`, `Scheduled`, `Running`, `Completed`, `Failed`, `Cancelled`.
+- **Status**: `All`, `Active (queued, validating or running)`, `Queued`, `Pending validation`, `Pending approval`, `Validated (awaiting approval)`, `Approved`, `Scheduled`, `Running`, `Completed`, `Failed`, `Cancelled`, `Timed out`, `Agent disconnected`, `Declined`. While a group above is selected this shows `All statuses`.
 - **Type**: `All`, `Patch all`, `Patch package`.
 
 Filters reset the pagination to page 1. Click **Clear filters** to remove both. The selected filters are also encoded in the URL, so you can bookmark or share a filtered view.
@@ -2951,6 +3044,8 @@ The rightmost **Actions** column shows action buttons specific to the row's curr
 | `pending_approval` | **Approve**, **View** |
 | `validated` | **Approve**, **View** |
 | All others | **View** only |
+
+When you cannot approve a run, its Approve and Skip & Patch buttons are replaced by "Needs another approver" (you asked for it on a four-eyes host) or "Cannot approve", with the reason on hover and on the Run Detail page.
 
 **View** always opens the Run Detail page at `/patching/runs/{id}`.
 
@@ -2986,8 +3081,7 @@ Click **View** on any row, or navigate directly to `/patching/runs/{id}`, to ope
 The Run Detail page shows a context-specific banner for every non-terminal state so you immediately know what the run is waiting for:
 
 - **Pending validation**: "Validation pending. Host may be offline." Explains that you can retry when the host is back, or skip validation.
-- **Pending approval**: "Awaiting approval." Explains that the run was submitted for approval and needs a second reviewer.
-- **Validated**: "Validation complete. Approval required." If the run would install more packages than you asked for, the banner includes the dependency count so you know to review the **Packages affected** panel.
+- **Pending approval** and **Validated**: the **Review before approving** panel (who asked, what will be installed, whether it was checked first, when it starts, the restart) with **Approve and patch** and **Decline**, or the reason you cannot approve. See [Reviewing, approving and declining](#approval-review).
 
 #### Polling cadence
 
@@ -3092,7 +3186,7 @@ Runs in `queued`, `pending_validation`, `pending_approval`, `validated`, `approv
 2. Removes the asynq task (`patch-run-<id>` and `patch-run-<id>-retry` if it exists) from the queue.
 3. Emits a `patch_run_cancelled` notification event.
 
-Terminal runs (`completed`, `failed`, `cancelled`, `dry_run_completed`) cannot be deleted from the UI; they are historical audit records. If you need to purge old runs for storage reasons, contact support or write a direct database query targeting `patch_runs.created_at`.
+Terminal runs (`completed`, `failed`, `cancelled`, `declined`, `dry_run_completed`) cannot be deleted from the UI; they are historical audit records. If you need to purge old runs for storage reasons, contact support or write a direct database query targeting `patch_runs.created_at`.
 
 **Running runs** cannot be deleted. Use **Stop Run** (see [Running a Patch](#running-a-patch)) instead; that issues a graceful cancel through the agent.
 
@@ -4603,6 +4697,8 @@ Pick this for **generic JSON webhooks, Discord, Slack, Mattermost or Rocket.Chat
 > **Mattermost and Rocket.Chat.** Both are self-hosted on your own domain, so PatchMon cannot detect them by hostname. It detects them by the `/hooks/<token>` path that both use for incoming webhooks, and sends the Slack-compatible payload they expect. A URL such as `https://chat.example.com/hooks/xxxgeneratedkeyxxx` is matched, and so is one behind a subpath proxy, for example `https://example.com/mattermost/hooks/xxxgeneratedkeyxxx`. The match requires one or two long opaque tokens after `/hooks/`, so an automation platform that happens to use a `/hooks/` path for routing (a Zapier catch hook, for example) is not mistaken for a chat server and keeps the generic body. Jira and Confluence automation URLs on `automation.atlassian.com` are excluded by name, because they are shaped like a chat webhook but are consumed as structured data.
 
 The generic JSON body also carries a top-level `text` key, alongside the structured `event_type`, `severity`, `title`, `message`, `reference` and `metadata` fields. Receivers that read the structured fields are unaffected, and any receiver that requires a `text` key works without extra configuration. Note that `text` is formatted in Slack-style markdown, so it contains `*bold*` markers and Slack link syntax such as `<https://…|View in PatchMon>`; a receiver that renders it as literal text will show that markup. On scheduled reports the `text` key is a short preview only, because the full report is already present in the `html` and `csv` fields.
+
+Text that comes from people or hosts (titles, messages, host names, reasons, error output) is shown literally in chat. In Slack-compatible payloads `&`, `<` and `>` are escaped, so a mention such as `<!channel>` or a link such as `<https://…|label>` inside that text is displayed as typed instead of notifying anyone or becoming a link. Discord payloads set `allowed_mentions` to none, so `@everyone`, `@here`, user and role mentions in a notification never ping.
 
 > **Blocked destination addresses.** For security, PatchMon rejects webhook and ntfy server URLs that point at the server's own loopback interface (`127.0.0.1`, `::1`) or at cloud-metadata and link-local addresses (`169.254.169.254`, the rest of `169.254.0.0/16`, `fe80::/10`, and the name `metadata.google.internal`). The URL is checked when you save the destination and again at delivery, against the address the hostname actually resolves to. Private LAN addresses (for example `10.x`, `172.16.x`, `192.168.x`) stay allowed, so you can still send notifications to an internal ntfy, Gotify or webhook receiver.
 

@@ -851,3 +851,17 @@ func (s *HostsStore) MarkReportRejected(ctx context.Context, id, reason, message
 		RejectedAt: pgtime.From(at),
 	})
 }
+
+// PackageStats returns the host's installed, outdated and security update counts.
+func (s *HostsStore) PackageStats(ctx context.Context, hostID string) (HostPackageStats, error) {
+	rows, err := s.db.DB(ctx).Queries.GetHostPackageStatsByHostIDs(ctx, []string{hostID})
+	if err != nil {
+		return HostPackageStats{}, err
+	}
+	for _, r := range rows {
+		if r.HostID == hostID {
+			return HostPackageStats{Total: int(r.Total), Outdated: int(r.Outdated), Security: int(r.Security)}, nil
+		}
+	}
+	return HostPackageStats{}, nil
+}

@@ -130,6 +130,7 @@ type Querier interface {
 	CancelHostReboot(ctx context.Context, id string) (int64, error)
 	CancelRollout(ctx context.Context, arg CancelRolloutParams) (int64, error)
 	ClaimMCPPatchRequest(ctx context.Context, arg ClaimMCPPatchRequestParams) (ClaimMCPPatchRequestRow, error)
+	ClaimPatchRunRetry(ctx context.Context, arg ClaimPatchRunRetryParams) (int64, error)
 	ClaimPolicyFireHost(ctx context.Context, arg ClaimPolicyFireHostParams) (int64, error)
 	// Compare and swap: the claim only succeeds if the row is still what the sweep read.
 	ClaimPolicyHostTrigger(ctx context.Context, arg ClaimPolicyHostTriggerParams) (int64, error)
@@ -179,6 +180,7 @@ type Querier interface {
 	// pgtype.Timestamp{Valid:false} as SQL NULL, which the IS NULL guard catches.
 	CountAgentActivity(ctx context.Context, arg CountAgentActivityParams) (int32, error)
 	CountAllHosts(ctx context.Context) (int64, error)
+	CountAllPatchRunsByStatus(ctx context.Context) ([]CountAllPatchRunsByStatusRow, error)
 	CountAttentionHosts(ctx context.Context, arg CountAttentionHostsParams) (CountAttentionHostsRow, error)
 	CountAttentionRuns(ctx context.Context, arg CountAttentionRunsParams) (CountAttentionRunsRow, error)
 	// Running runs, batch hosts restarting from a post-patch reboot, and runs that just completed and whose
@@ -270,6 +272,8 @@ type Querier interface {
 	CreateUser(ctx context.Context, arg CreateUserParams) error
 	DeactivateMCPOAuthGrantAccess(ctx context.Context, grantID string) error
 	DeactivateMCPOAuthRefresh(ctx context.Context, signature string) error
+	// The status guard is the concurrency control: an approval or a second decline racing this one updates no row.
+	DeclinePatchRun(ctx context.Context, arg DeclinePatchRunParams) (DeclinePatchRunRow, error)
 	DeleteAlert(ctx context.Context, id string) error
 	DeleteAlertsByIDs(ctx context.Context, dollar_1 []string) error
 	DeleteAutoEnrollmentToken(ctx context.Context, id string) error
@@ -367,6 +371,7 @@ type Querier interface {
 	FinishMCPPatchRequest(ctx context.Context, arg FinishMCPPatchRequestParams) error
 	FinishVulnScan(ctx context.Context, arg FinishVulnScanParams) error
 	GetAcceptedVersionsByUserID(ctx context.Context, userID string) ([]string, error)
+	GetActivePatchRunForHost(ctx context.Context, hostID string) (GetActivePatchRunForHostRow, error)
 	GetActiveRolloutForPolicy(ctx context.Context, policyID *string) (Rollout, error)
 	GetAlertActionByName(ctx context.Context, name string) (AlertAction, error)
 	GetAlertByID(ctx context.Context, id string) (GetAlertByIDRow, error)
@@ -802,7 +807,7 @@ type Querier interface {
 	ListPatchPolicyExclusions(ctx context.Context, patchPolicyID string) ([]ListPatchPolicyExclusionsRow, error)
 	ListPatchRunItemKeys(ctx context.Context, patchRunID string) ([]ListPatchRunItemKeysRow, error)
 	ListPatchRunItems(ctx context.Context, patchRunID string) ([]PatchRunItem, error)
-	// The 'status' filter accepts an exact status value. The pseudo-value
+	// The 'status' filter is a comma-separated list of statuses. The pseudo-value
 	// 'active' matches the in-flight runs that block a host: queued, pending_validation, running.
 	ListPatchRuns(ctx context.Context, arg ListPatchRunsParams) ([]ListPatchRunsRow, error)
 	ListPatchRunsByPackage(ctx context.Context, arg ListPatchRunsByPackageParams) ([]ListPatchRunsByPackageRow, error)
@@ -877,6 +882,7 @@ type Querier interface {
 	LockMCPConsentUser(ctx context.Context, id string) (string, error)
 	LockMCPOAuthAuditKey(ctx context.Context, key string) error
 	LockPatchBatch(ctx context.Context, id string) (int32, error)
+	LockPatchRunForRetry(ctx context.Context, id string) (*string, error)
 	LockPatchRunStatus(ctx context.Context, arg LockPatchRunStatusParams) (LockPatchRunStatusRow, error)
 	LockPendingConfig(ctx context.Context, hostID string) (LockPendingConfigRow, error)
 	// Held FOR UPDATE while the run is inserted; patch_runs_one_per_policy_fire is what finally rules out a second run.

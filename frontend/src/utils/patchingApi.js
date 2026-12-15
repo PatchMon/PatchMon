@@ -141,6 +141,18 @@ export async function pollDryRunUntilDone(runId, { signal, onStatus } = {}) {
 				error: null,
 			};
 		}
+		if (status === "declined") {
+			const by = run.declined_by_username
+				? `Declined by ${run.declined_by_username}`
+				: "Declined";
+			return {
+				status: "failed",
+				declined: true,
+				packages_affected: [],
+				shell_output: run.shell_output || "",
+				error: run.decline_reason ? `${by}: ${run.decline_reason}` : by,
+			};
+		}
 		if (DRY_RUN_FAILED_STATUSES.includes(status)) {
 			return {
 				status: "failed",
@@ -272,6 +284,16 @@ export const patchingAPI = {
 		api.post(`/patching/runs/${id}/retry-validation`).then((res) => res.data),
 	stopRun: (id) =>
 		api.post(`/patching/runs/${id}/stop`).then((res) => res.data),
+	retryRun: (id) =>
+		api.post(`/patching/runs/${id}/retry`).then((res) => res.data),
+	declineRun: (id, reason) =>
+		api
+			.post(`/patching/runs/${id}/decline`, { reason })
+			.then((res) => res.data),
+	getPreflight: (host_id) =>
+		api
+			.get("/patching/preflight", { params: { host_id } })
+			.then((res) => res.data),
 	deleteRun: (id) => api.delete(`/patching/runs/${id}`),
 	getPreviewRun: (host_id) =>
 		api

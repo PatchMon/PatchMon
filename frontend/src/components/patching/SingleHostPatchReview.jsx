@@ -1,0 +1,413 @@
+import { useQuery } from "@tanstack/react-query";
+import {
+	CheckCircle2,
+	Info,
+	ListChecks,
+	RefreshCw,
+	Wrench,
+	X,
+} from "lucide-react";
+import { useEffect, useId, useRef, useState } from "react";
+import { Link, useNavigate } from "react-router-dom";
+import { formatDate } from "../../utils/api";
+import { patchingAPI } from "../../utils/patchingApi";
+import {
+	defaultRestart,
+	RESTART_CHOICES,
+	restartLock,
+	reviewResult,
+	reviewSentences,
+	reviewUnsupportedOs,
+	scheduleDelayed,
+	submitLabel,
+} from "../../utils/patchReview";
+import ModalPortal from "../ui/ModalPortal";
+import { useDialogFocus } from "../ui/useDialogFocus";
+
+const RadioRow = ({ name, value, checked, onChange, disabled, children }) => (
+	<label
+		className={`flex items-start gap-3 rounded-md border px-3 py-2.5 min-h-[44px] ${
+			checked
+				? "border-primary-500 bg-primary-50 dark:bg-primary-900/30 dark:border-primary-400"
+				: "border-secondary-200 dark:border-secondary-600"
+		} ${disabled ? "opacity-60 cursor-not-allowed" : "cursor-pointer"}`}
+	>
+		<input
+			type="radio"
+			name={name}
+			value={value}
+			checked={checked}
+			disabled={disabled}
+			onChange={() => onChange(value)}
+			className="mt-0.5 h-4 w-4 text-primary-600 focus:ring-primary-500"
+		/>
+		<span className="text-sm text-secondary-900 dark:text-white">
+			{children}
+		</span>
+	</label>
+);
+
+const Section = ({ title, children }) => (
+	<fieldset className="space-y-2">
+		<legend className="text-sm font-medium text-secondary-900 dark:text-white mb-2">
+			{title}
+		</legend>
+		{children}
+	</fieldset>
+);
+
+const SingleHostPatchReview = ({
+	onClose,
+	onSuccess,
+	patchType = "patch_package",
+	packageNames,
+	presetHosts,
+	notice,
+	onUseWizard,
+}) => {
+	const host = presetHosts[0];
+	const hostName = host.friendly_name || host.hostname || host.id;
+	const panelRef = useRef(null);
+	const titleId = useId();
+	const navigate = useNavigate();
+	const [when, setWhen] = useState("window");
+	const [restartChoice, setRestart] = useState(null);
+	const [askApproval, setAskApproval] = useState(false);
+	const [submitting, setSubmitting] = useState(false);
+	const [error, setError] = useState(null);
+	const [result, setResult] = useState(null);
+
+	const {
+		data: preflight,
+		isLoading,
+		error: loadError,
+	} = useQuery({
+		queryKey: ["patching-preflight", host.id],
+		queryFn: () => patchingAPI.getPreflight(host.id),
+		staleTime: 10 * 1000,
+	});
+
+	const preflightOs = preflight?.os_type;
+	useEffect(() => {
+		if (preflightOs && reviewUnsupportedOs(preflightOs)) {
+			onUseWizard?.(preflightOs);
+		}
+	}, [preflightOs, onUseWizard]);
+
+	const locked = restartLock(preflight);
+	const restart = locked
+		? "never"
+		: (restartChoice ?? defaultRestart(preflight));
+	const delayed = scheduleDelayed(preflight);
+	const formatTime = (iso) => formatDate(iso);
+	const sentences = preflight
+		? reviewSentences({
+				hostName,
+				patchType,
+				packageNames,
+				preflight,
+				when,
+				restart,
+				askApproval,
+				formatTime,
+			})
+		: [];
+	const blocked = preflight?.blocked || null;
+
+	const finish = (navigateTo) => {
+		if (result) {
+			onSuccess?.(result.response.pending_approval ? "approval" : "patch", {
+				runs: [
+					{
+						hostId: host.id,
+						runId: result.response.patch_run_id,
+						immediate: false,
+						...(result.response.pending_approval
+							? { awaitingApproval: true }
+							: {}),
+					},
+				],
+				deferred: true,
+			});
+		}
+		onClose?.();
+		if (navigateTo) navigate(navigateTo);
+	};
+
+	const close = () => {
+		if (submitting) return;
+		finish();
+	};
+	useDialogFocus(panelRef, { isOpen: true, onClose: close });
+
+	const submit = async () => {
+		setError(null);
+		setSubmitting(true);
+		try {
+			const response = await patchingAPI.trigger(
+				host.id,
+				patchType,
+				null,
+				patchType === "patch_all" ? null : packageNames,
+				{
+					reboot_policy: restart,
+					...(askApproval ? { pending_approval: true } : {}),
+					...(delayed && when === "now"
+						? { schedule_override: "immediate" }
+						: {}),
+				},
+			);
+			if (!response?.patch_run_id) {
+				throw new Error("The server did not return a run for this host");
+			}
+			setResult({
+				response,
+				message: reviewResult({ response, hostName, preflight, formatTime }),
+			});
+		} catch (err) {
+			setError(
+				err?.response?.data?.error ||
+					err?.message ||
+					"Failed to start the patch",
+			);
+		} finally {
+			setSubmitting(false);
+		}
+	};
+
+	const label = preflight
+		? submitLabel({ patchType, packageNames, preflight, askApproval })
+		: "Patch";
+
+	return (
+		<ModalPortal>
+			<div className="fixed inset-0 bg-black/50 flex items-center justify-center z-[120] p-4">
+				<button
+					type="button"
+					onClick={close}
+					className="fixed inset-0 cursor-default"
+					aria-label="Close"
+				/>
+				<div
+					ref={panelRef}
+					role="dialog"
+					aria-modal="true"
+					aria-labelledby={titleId}
+					className="bg-white dark:bg-secondary-800 rounded-lg shadow-xl max-w-lg w-full mx-4 relative z-10 max-h-[85vh] flex flex-col"
+				>
+					<div className="px-6 py-4 border-b border-secondary-200 dark:border-secondary-600 flex items-center justify-between flex-shrink-0">
+						<h3
+							id={titleId}
+							className="text-lg font-medium text-secondary-900 dark:text-white flex items-center gap-2"
+						>
+							<Wrench className="h-5 w-5 text-primary-600" />
+							{`Patch ${hostName}`}
+						</h3>
+						<button
+							type="button"
+							onClick={close}
+							disabled={submitting}
+							className="p-1 rounded hover:bg-secondary-100 dark:hover:bg-secondary-700 text-secondary-400 hover:text-secondary-600 disabled:opacity-50 disabled:cursor-not-allowed"
+							aria-label="Close dialog"
+						>
+							<X className="h-5 w-5" />
+						</button>
+					</div>
+
+					<div className="px-6 py-4 space-y-5 flex-1 overflow-y-auto">
+						{result ? (
+							<div role="status" className="flex items-start gap-3">
+								<CheckCircle2 className="h-6 w-6 text-success-600 dark:text-success-400 flex-shrink-0" />
+								<p className="text-sm text-secondary-900 dark:text-white">
+									{result.message}
+								</p>
+							</div>
+						) : isLoading ? (
+							<div className="page-fallback-delayed flex justify-center py-8">
+								<RefreshCw className="h-6 w-6 animate-spin text-primary-600" />
+							</div>
+						) : loadError ? (
+							<p
+								role="alert"
+								className="text-sm text-danger-700 dark:text-danger-300"
+							>
+								Could not check this host before patching. Use the step-by-step
+								wizard instead.
+							</p>
+						) : (
+							<>
+								{notice && (
+									<p className="flex items-start gap-2 text-sm text-secondary-600 dark:text-secondary-300">
+										<Info className="h-4 w-4 mt-0.5 flex-shrink-0" />
+										{notice}
+									</p>
+								)}
+								<div
+									data-testid="patch-review-sentences"
+									className="rounded-md bg-secondary-50 dark:bg-secondary-700/40 border border-secondary-200 dark:border-secondary-600 p-3 space-y-1"
+								>
+									{sentences.map((line) => (
+										<p
+											key={line}
+											className="text-sm text-secondary-900 dark:text-white"
+										>
+											{line}
+										</p>
+									))}
+								</div>
+
+								{delayed && !preflight?.approval?.required && !askApproval && (
+									<Section title="When">
+										<RadioRow
+											name="patch-when"
+											value="window"
+											checked={when === "window"}
+											onChange={setWhen}
+										>
+											{`In its patch window (${formatTime(preflight.schedule.run_at)})`}
+										</RadioRow>
+										<RadioRow
+											name="patch-when"
+											value="now"
+											checked={when === "now"}
+											onChange={setWhen}
+										>
+											Now
+										</RadioRow>
+									</Section>
+								)}
+
+								<Section title="Restart">
+									{RESTART_CHOICES.map((c) => (
+										<RadioRow
+											key={c.value}
+											name="patch-restart"
+											value={c.value}
+											checked={restart === c.value}
+											disabled={Boolean(locked) && c.value !== "never"}
+											onChange={setRestart}
+										>
+											{c.label}
+											{c.value === preflight?.reboot?.default_policy &&
+												!locked && (
+													<span className="ml-1 text-xs text-secondary-500 dark:text-secondary-400">
+														(this host's policy)
+													</span>
+												)}
+										</RadioRow>
+									))}
+									{locked && (
+										<p className="text-xs text-secondary-500 dark:text-secondary-400">
+											{locked}
+										</p>
+									)}
+								</Section>
+
+								{!preflight?.approval?.required && (
+									<Section title="Approval">
+										<RadioRow
+											name="patch-approval"
+											value="no"
+											checked={!askApproval}
+											onChange={() => setAskApproval(false)}
+										>
+											Run without approval
+										</RadioRow>
+										<RadioRow
+											name="patch-approval"
+											value="yes"
+											checked={askApproval}
+											onChange={() => setAskApproval(true)}
+										>
+											Ask another person to approve it first
+										</RadioRow>
+									</Section>
+								)}
+
+								{error && (
+									<div
+										role="alert"
+										className="p-3 bg-danger-50 dark:bg-danger-900/40 border border-danger-300 dark:border-danger-700 rounded-md text-sm text-danger-700 dark:text-danger-200"
+									>
+										{error}
+									</div>
+								)}
+							</>
+						)}
+					</div>
+
+					<div className="px-6 py-4 border-t border-secondary-200 dark:border-secondary-600 flex flex-col-reverse gap-3 sm:flex-row sm:items-center sm:justify-between flex-shrink-0">
+						{result ? (
+							<>
+								<button
+									type="button"
+									onClick={() => finish()}
+									className="btn-outline min-h-[44px]"
+								>
+									Done
+								</button>
+								<button
+									type="button"
+									onClick={() =>
+										finish(`/patching/runs/${result.response.patch_run_id}`)
+									}
+									className="btn-primary min-h-[44px]"
+								>
+									View run
+								</button>
+							</>
+						) : (
+							<>
+								<button
+									type="button"
+									onClick={() => {
+										if (submitting) return;
+										onUseWizard?.();
+									}}
+									className="text-sm text-primary-600 dark:text-primary-400 hover:underline inline-flex items-center gap-1.5 min-h-[44px] sm:min-h-0"
+								>
+									<ListChecks className="h-4 w-4" />
+									Use the step-by-step wizard
+								</button>
+								{blocked ? (
+									<p
+										data-testid="patch-review-blocked"
+										className="text-sm text-secondary-700 dark:text-secondary-200 sm:text-right"
+									>
+										{blocked.message}
+										{preflight?.active_run?.id && (
+											<>
+												{" "}
+												<Link
+													to={`/patching/runs/${preflight.active_run.id}`}
+													onClick={() => onClose?.()}
+													className="text-primary-600 dark:text-primary-400 hover:underline"
+												>
+													View that run
+												</Link>
+											</>
+										)}
+									</p>
+								) : (
+									<button
+										type="button"
+										onClick={submit}
+										disabled={!preflight || submitting}
+										className="btn-primary inline-flex items-center justify-center gap-1.5 min-h-[44px] disabled:opacity-50 disabled:cursor-not-allowed"
+									>
+										{submitting && (
+											<RefreshCw className="h-4 w-4 animate-spin" />
+										)}
+										{submitting ? "Starting…" : label}
+									</button>
+								)}
+							</>
+						)}
+					</div>
+				</div>
+			</div>
+		</ModalPortal>
+	);
+};
+
+export default SingleHostPatchReview;
