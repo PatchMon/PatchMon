@@ -665,7 +665,7 @@ func notifiesRunEnd(stage string, ended bool) bool {
 	return ended && (stage == "completed" || stage == "failed")
 }
 
-const patchRestartReason = "Restart required to finish a patch run"
+const patchRestartReason = "Reboot required to finish a patch run"
 
 // verdictFromPostPatchReport reports whether a completed run without a restart verdict waits for the host's next inventory report.
 func verdictFromPostPatchReport(stage, policy, osType string) bool {
@@ -744,7 +744,7 @@ func (h *PatchingHandler) notifyRunRebootRequired(ctx context.Context, host *mod
 		Type:          "patch_reboot_required",
 		Severity:      "warning",
 		Title:         "Reboot Required - " + hostName,
-		Message:       "Host \"" + hostName + "\" needs a restart to finish a patch run.",
+		Message:       "Host \"" + hostName + "\" needs a reboot to finish a patch run.",
 		ReferenceType: "host",
 		ReferenceID:   host.ID,
 		Metadata: map[string]interface{}{

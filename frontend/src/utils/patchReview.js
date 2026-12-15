@@ -34,26 +34,26 @@ export const reviewUpdateCount = ({ patchType, packageNames, preflight }) => {
 export const RESTART_CHOICES = [
 	{
 		value: "never",
-		label: "Do not restart",
-		sentence: "The host is not restarted afterwards.",
+		label: "Do not reboot",
+		sentence: "The host is not rebooted afterwards.",
 	},
 	{
 		value: "if_required",
-		label: "Restart if the updates need it",
-		sentence: "The host restarts afterwards if the updates need it.",
+		label: "Reboot if the updates need it",
+		sentence: "The host reboots afterwards if the updates need it.",
 	},
 	{
 		value: "always",
-		label: "Always restart",
-		sentence: "The host restarts afterwards.",
+		label: "Always reboot",
+		sentence: "The host reboots afterwards.",
 	},
 ];
 
 export const restartLock = (preflight) => {
 	if (preflight?.reboot?.can_reboot === false)
-		return "Your role cannot restart hosts, so this patch will not restart it.";
+		return "Your role cannot reboot hosts, so this patch will not reboot it.";
 	if (preflight?.reboot?.host_allows === false)
-		return "This host does not allow PatchMon to restart it.";
+		return "This host does not allow PatchMon to reboot it.";
 	return null;
 };
 

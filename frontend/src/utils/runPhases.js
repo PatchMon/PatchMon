@@ -84,31 +84,31 @@ const rebootPhase = (reboot, now) => {
 		case "queued": {
 			const at = ts(reboot.scheduled_at);
 			return at != null && at > now
-				? phase("restart", "Restart scheduled", PHASE.CURRENT, {
+				? phase("restart", "Reboot scheduled", PHASE.CURRENT, {
 						time: reboot.scheduled_at,
 					})
-				: phase("restart", "Restart queued", PHASE.CURRENT);
+				: phase("restart", "Reboot queued", PHASE.CURRENT);
 		}
 		case "sent":
-			return phase("restart", "Restart sent to the host", PHASE.CURRENT);
+			return phase("restart", "Reboot sent to the host", PHASE.CURRENT);
 		case "rebooting":
-			return phase("restart", "Restarting", PHASE.CURRENT);
+			return phase("restart", "Rebooting", PHASE.CURRENT);
 		case "completed":
-			return phase("restart", "Restarted", PHASE.DONE, {
+			return phase("restart", "Rebooted", PHASE.DONE, {
 				time: iso(reboot.completed_at),
 			});
 		case "refused":
-			return phase("restart", "Restart refused", PHASE.FAILED, {
+			return phase("restart", "Reboot refused", PHASE.FAILED, {
 				note: note || null,
 			});
 		case "timed_out":
-			return phase("restart", "Restart timed out", PHASE.FAILED, {
+			return phase("restart", "Reboot timed out", PHASE.FAILED, {
 				note: note || null,
 			});
 		case "cancelled":
-			return phase("restart", "Restart cancelled", PHASE.STOPPED);
+			return phase("restart", "Reboot cancelled", PHASE.STOPPED);
 		default:
-			return phase("restart", "Restart failed", PHASE.FAILED, {
+			return phase("restart", "Reboot failed", PHASE.FAILED, {
 				note: note || null,
 			});
 	}
@@ -117,7 +117,7 @@ const rebootPhase = (reboot, now) => {
 const restartPhase = (run, { reboot, now }) => {
 	const policy = run.reboot_policy || "never";
 	if (policy === "never") {
-		return phase("restart", "Restart", PHASE.SKIPPED, {
+		return phase("restart", "Reboot", PHASE.SKIPPED, {
 			detail: "Not asked for",
 		});
 	}
@@ -128,7 +128,7 @@ const restartPhase = (run, { reboot, now }) => {
 			run.status === "approved";
 		return phase(
 			"restart",
-			"Restart",
+			"Reboot",
 			terminal ? PHASE.SKIPPED : PHASE.UPCOMING,
 			{
 				detail: !terminal && policy === "if_required" ? "Only if needed" : null,
@@ -137,19 +137,19 @@ const restartPhase = (run, { reboot, now }) => {
 	}
 	if (reboot) return rebootPhase(reboot, now);
 	if (policy === "if_required" && run.reboot_required == null) {
-		return phase("restart", "Restart", PHASE.UPCOMING, {
+		return phase("restart", "Reboot", PHASE.UPCOMING, {
 			detail: "Only if needed",
 		});
 	}
 	if (policy === "if_required" && run.reboot_required !== true) {
-		return phase("restart", "Restart", PHASE.SKIPPED, { detail: "Not needed" });
+		return phase("restart", "Reboot", PHASE.SKIPPED, { detail: "Not needed" });
 	}
-	if (reboot === undefined) return phase("restart", "Restart", PHASE.UPCOMING);
+	if (reboot === undefined) return phase("restart", "Reboot", PHASE.UPCOMING);
 	const done = lastChange(run);
 	if (done != null && now - done < REBOOT_QUEUE_GRACE_MS) {
-		return phase("restart", "Restart", PHASE.UPCOMING);
+		return phase("restart", "Reboot", PHASE.UPCOMING);
 	}
-	return phase("restart", "Restart", PHASE.SKIPPED, { detail: "Not queued" });
+	return phase("restart", "Reboot", PHASE.SKIPPED, { detail: "Not queued" });
 };
 
 const declinedPhase = (run, viewer) => {
@@ -188,7 +188,7 @@ const executionPhases = (run, viewer, opts) => {
 		phases.push(phase("start", "Start on the host", PHASE.SKIPPED));
 		phases.push(phase("install", "Install updates", PHASE.SKIPPED));
 		phases.push(phase("check", "Check the result", PHASE.SKIPPED));
-		phases.push(phase("restart", "Restart", PHASE.SKIPPED));
+		phases.push(phase("restart", "Reboot", PHASE.SKIPPED));
 		return phases;
 	}
 

@@ -280,7 +280,7 @@ func TestTheRingGateWaitsForOnlineReportedAndRebootedHosts(t *testing.T) {
 				t.Fatalf("the gate let ring 2 start: %s ring %d", status, ring)
 			}
 			waitingWant := map[string]string{"offline": "offline", "no report": "no inventory report", "no report since the run": "no inventory report",
-				"reboot": "waiting for a restart", "failed reboot": "a reboot failed", "rebooting": "a reboot is pending"}[name]
+				"reboot": "waiting for a reboot", "failed reboot": "a reboot failed", "rebooting": "a reboot is pending"}[name]
 			var waiting *string
 			if err := f.d.RawQueryRow(f.ctx, `SELECT waiting_reason FROM rollout_ring_hosts WHERE rollout_id = $1 AND host_id = 'a'`, id).Scan(&waiting); err != nil {
 				t.Fatal(err)
@@ -291,13 +291,13 @@ func TestTheRingGateWaitsForOnlineReportedAndRebootedHosts(t *testing.T) {
 			sweep(window.Add(policysched.DefaultRingWait + time.Minute))
 			_, status, _, reason := f.rollout("nightly")
 			want := map[string]string{"offline": "offline", "no report": "no inventory report", "no report since the run": "no inventory report",
-				"reboot": "1 host is waiting for a restart (restart it, or skip it or override the ring); a: waiting for a restart", "failed reboot": "reboot failed",
+				"reboot": "1 host is waiting for a reboot (reboot it, or skip it or override the ring); a: waiting for a reboot", "failed reboot": "reboot failed",
 				"rebooting": "a: a reboot is pending"}[name]
 			if status != policysched.RolloutHalted || !strings.Contains(reason, want) {
 				t.Errorf("after the ring's wait: %s %q, want %q", status, reason, want)
 			}
-			if name == "rebooting" && strings.Contains(reason, "waiting for a restart") {
-				t.Errorf("a host already rebooting is not counted as waiting for a restart: %q", reason)
+			if name == "rebooting" && strings.Contains(reason, "waiting for a reboot") {
+				t.Errorf("a host already rebooting is not counted as waiting for a reboot: %q", reason)
 			}
 		})
 	}

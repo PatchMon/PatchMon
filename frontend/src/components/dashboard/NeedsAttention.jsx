@@ -36,7 +36,7 @@ const REASON_LOOK = {
 	approval_yours: { icon: UserCheck, tag: "Approval" },
 	approval_waiting: { icon: UserCheck, tag: "Approval" },
 	security_updates: { icon: ShieldAlert, tag: "Security" },
-	reboot_needed: { icon: RotateCcw, tag: "Restart" },
+	reboot_needed: { icon: RotateCcw, tag: "Reboot" },
 	critical_alert: { icon: AlertOctagon, tag: "Alert" },
 	error_alert: { icon: AlertTriangle, tag: "Alert" },
 };

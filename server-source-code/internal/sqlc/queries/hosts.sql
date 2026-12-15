@@ -170,7 +170,7 @@ UPDATE hosts SET
     reboot_reason  = CASE
         WHEN (patch_reboot_pending_boot_time IS NOT NULL
                 AND ABS(EXTRACT(EPOCH FROM (COALESCE(sqlc.narg('boot_time')::timestamptz, boot_time) - patch_reboot_pending_boot_time))) < 60)
-             AND NOT COALESCE(sqlc.narg('needs_reboot')::boolean, false) THEN 'Restart required to finish a patch run'
+             AND NOT COALESCE(sqlc.narg('needs_reboot')::boolean, false) THEN 'Reboot required to finish a patch run'
         WHEN sqlc.narg('needs_reboot')::boolean IS NULL THEN reboot_reason
         WHEN sqlc.narg('needs_reboot')::boolean IS TRUE
              AND sqlc.narg('reboot_reason')::text IS NULL THEN reboot_reason

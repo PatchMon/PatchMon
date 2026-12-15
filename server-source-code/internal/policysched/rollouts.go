@@ -1027,7 +1027,7 @@ func BuildPackageSet(ctx context.Context, q *db.Queries, rows []db.ListRolloutRi
 }
 
 // restartPendingText is why a host whose patch run needs a restart holds its ring, whatever the reboot policy.
-const restartPendingText = "waiting for a restart to finish installing its updates"
+const restartPendingText = "waiting for a reboot to finish installing its updates"
 
 // restartSummary leads a timeout halt with how many hosts only need a restart, and what to do about it.
 func restartSummary(waiting []string) string {
@@ -1041,9 +1041,9 @@ func restartSummary(waiting []string) string {
 	case 0:
 		return ""
 	case 1:
-		return "1 host is waiting for a restart (restart it, or skip it or override the ring); "
+		return "1 host is waiting for a reboot (reboot it, or skip it or override the ring); "
 	}
-	return fmt.Sprintf("%d hosts are waiting for a restart (restart them, or skip them or override the ring); ", n)
+	return fmt.Sprintf("%d hosts are waiting for a reboot (reboot them, or skip them or override the ring); ", n)
 }
 
 // agentDisconnectedDetail fails a ring host whose agent came back and reported without its run's result.

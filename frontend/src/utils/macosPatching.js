@@ -20,7 +20,7 @@ export const MACOS_SCOPE_OPTIONS = [
 	{
 		key: "system_updates",
 		label: "macOS system updates",
-		hint: "Updates that need a restart are report-only",
+		hint: "Updates that need a reboot are report-only",
 	},
 ];
 
@@ -44,5 +44,5 @@ export const macosPatchAllSummary = (scope) => {
 		chosen.length === 1
 			? chosen[0]
 			: `${chosen.slice(0, -1).join(", ")} and ${chosen[chosen.length - 1]}`;
-	return `Updates ${list}. Apps that update themselves and macOS updates that need a restart are skipped.`;
+	return `Updates ${list}. Apps that update themselves and macOS updates that need a reboot are skipped.`;
 };

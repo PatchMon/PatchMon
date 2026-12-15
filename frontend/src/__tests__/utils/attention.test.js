@@ -188,7 +188,7 @@ describe("item helpers", () => {
 			{ code: "reboot_needed", detail: "kernel 6.1 installed" },
 		]);
 		expect(itemDetail(item)).toBe(
-			"Patch run timed out. 12 security updates waiting. Restart needed: kernel 6.1 installed",
+			"Patch run timed out. 12 security updates waiting. Reboot needed: kernel 6.1 installed",
 		);
 	});
 

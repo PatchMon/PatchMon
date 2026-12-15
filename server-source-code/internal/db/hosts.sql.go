@@ -1293,7 +1293,7 @@ UPDATE hosts SET
     reboot_reason  = CASE
         WHEN (patch_reboot_pending_boot_time IS NOT NULL
                 AND ABS(EXTRACT(EPOCH FROM (COALESCE($7::timestamptz, boot_time) - patch_reboot_pending_boot_time))) < 60)
-             AND NOT COALESCE($9::boolean, false) THEN 'Restart required to finish a patch run'
+             AND NOT COALESCE($9::boolean, false) THEN 'Reboot required to finish a patch run'
         WHEN $9::boolean IS NULL THEN reboot_reason
         WHEN $9::boolean IS TRUE
              AND $10::text IS NULL THEN reboot_reason

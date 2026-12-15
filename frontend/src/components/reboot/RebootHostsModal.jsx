@@ -342,7 +342,7 @@ const RebootHostsModal = ({
 		return (
 			<>
 				<p className="text-sm text-secondary-700 dark:text-secondary-300">
-					The host will restart and be unavailable until it boots again.
+					The host will reboot and be unavailable until it boots again.
 				</p>
 				<div className="p-3 bg-warning-50 dark:bg-warning-900/30 border border-warning-200 dark:border-warning-700 rounded-md flex gap-2">
 					<AlertTriangle className="h-4 w-4 text-warning-600 dark:text-warning-400 flex-shrink-0 mt-0.5" />
@@ -415,8 +415,8 @@ const RebootHostsModal = ({
 	const renderBulk = () => (
 		<>
 			<p className="text-sm text-secondary-700 dark:text-secondary-300">
-				Each selected host will restart. Hosts with a reboot or patch run
-				already in progress are skipped.
+				Each selected host will reboot. Hosts with a reboot or patch run already
+				in progress are skipped.
 			</p>
 			<div className="p-3 bg-warning-50 dark:bg-warning-900/30 border border-warning-200 dark:border-warning-700 rounded-md flex gap-2">
 				<AlertTriangle className="h-4 w-4 text-warning-600 dark:text-warning-400 flex-shrink-0 mt-0.5" />

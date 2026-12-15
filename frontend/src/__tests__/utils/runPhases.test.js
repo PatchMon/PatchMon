@@ -64,7 +64,7 @@ describe("runPhases", () => {
 			["start", PHASE.CURRENT, "Waiting for the host to pick it up"],
 			["install", PHASE.UPCOMING, "Install updates"],
 			["check", PHASE.UPCOMING, "Check the result"],
-			["restart", PHASE.SKIPPED, "Restart"],
+			["restart", PHASE.SKIPPED, "Reboot"],
 		]);
 		expect(phasesOf(run())[0].time).toBe(ago(30 * MIN));
 		expect(phasesOf(run())[4].detail).toBe("Not asked for");
@@ -89,7 +89,7 @@ describe("runPhases", () => {
 			["start", PHASE.UPCOMING, "Start on the host"],
 			["install", PHASE.UPCOMING, "Install updates"],
 			["check", PHASE.UPCOMING, "Check the result"],
-			["restart", PHASE.SKIPPED, "Restart"],
+			["restart", PHASE.SKIPPED, "Reboot"],
 		]);
 	});
 
@@ -118,7 +118,7 @@ describe("runPhases", () => {
 			["start", PHASE.DONE, "Started on the host"],
 			["install", PHASE.CURRENT, "Installing updates"],
 			["check", PHASE.UPCOMING, "Check the result"],
-			["restart", PHASE.UPCOMING, "Restart"],
+			["restart", PHASE.UPCOMING, "Reboot"],
 		]);
 		expect(list[2].time).toBe(ago(5 * MIN));
 		expect(list[3].detail).toBe("5 min");
@@ -163,7 +163,7 @@ describe("runPhases", () => {
 		expect(list.every((p) => p.state !== PHASE.CURRENT)).toBe(true);
 	});
 
-	describe("restart after a completed run", () => {
+	describe("reboot after a completed run", () => {
 		const done = (overrides = {}) =>
 			run({
 				status: "completed",
@@ -213,14 +213,14 @@ describe("runPhases", () => {
 		});
 
 		it.each([
-			["queued", PHASE.CURRENT, "Restart queued"],
-			["sent", PHASE.CURRENT, "Restart sent to the host"],
-			["rebooting", PHASE.CURRENT, "Restarting"],
-			["completed", PHASE.DONE, "Restarted"],
-			["failed", PHASE.FAILED, "Restart failed"],
-			["refused", PHASE.FAILED, "Restart refused"],
-			["timed_out", PHASE.FAILED, "Restart timed out"],
-			["cancelled", PHASE.STOPPED, "Restart cancelled"],
+			["queued", PHASE.CURRENT, "Reboot queued"],
+			["sent", PHASE.CURRENT, "Reboot sent to the host"],
+			["rebooting", PHASE.CURRENT, "Rebooting"],
+			["completed", PHASE.DONE, "Rebooted"],
+			["failed", PHASE.FAILED, "Reboot failed"],
+			["refused", PHASE.FAILED, "Reboot refused"],
+			["timed_out", PHASE.FAILED, "Reboot timed out"],
+			["cancelled", PHASE.STOPPED, "Reboot cancelled"],
 		])("maps a %s reboot", (status, state, title) => {
 			const p = restart(done(), {
 				status,
@@ -233,13 +233,13 @@ describe("runPhases", () => {
 			if (status === "completed") expect(p.time).toBe(ago(MIN));
 		});
 
-		it("shows a scheduled restart with its time", () => {
+		it("shows a scheduled reboot with its time", () => {
 			const at = new Date(NOW + 10 * MIN).toISOString();
 			expect(
 				restart(done(), { status: "queued", scheduled_at: at }),
 			).toMatchObject({
 				state: PHASE.CURRENT,
-				title: "Restart scheduled",
+				title: "Reboot scheduled",
 				time: at,
 			});
 		});
@@ -265,7 +265,7 @@ describe("runPhases", () => {
 				["start", PHASE.DONE, "Started on the host"],
 				["install", PHASE.FAILED, title],
 				["check", PHASE.SKIPPED, "Check the result"],
-				["restart", PHASE.SKIPPED, "Restart"],
+				["restart", PHASE.SKIPPED, "Reboot"],
 			]);
 		},
 	);
@@ -392,7 +392,7 @@ describe("runPhases", () => {
 			});
 		});
 
-		it("has no restart step", () => {
+		it("has no reboot step", () => {
 			expect(
 				phasesOf(dry({ reboot_policy: "always" })).some(
 					(p) => p.id === "restart",
@@ -402,7 +402,7 @@ describe("runPhases", () => {
 	});
 });
 
-describe("restart lookup helpers", () => {
+describe("reboot lookup helpers", () => {
 	const completed = (overrides = {}) =>
 		run({
 			status: "completed",
@@ -430,7 +430,7 @@ describe("restart lookup helpers", () => {
 		expect(restartNeedsLookup(run({ reboot_policy: "always" }))).toBe(false);
 	});
 
-	it("keeps polling while the restart is active or not yet queued", () => {
+	it("keeps polling while the reboot is active or not yet queued", () => {
 		expect(restartStillMoving(completed(), null, NOW)).toBe(true);
 		expect(
 			restartStillMoving(completed({ completed_at: ago(10 * MIN) }), null, NOW),
@@ -441,7 +441,7 @@ describe("restart lookup helpers", () => {
 		);
 	});
 
-	it("polls for the restart verdict of a recent if_required run", () => {
+	it("polls for the reboot verdict of a recent if_required run", () => {
 		const pending = completed({
 			reboot_policy: "if_required",
 			reboot_required: null,

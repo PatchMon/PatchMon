@@ -283,7 +283,7 @@ const SingleHostPatchReview = ({
 										</Section>
 									)}
 
-								<Section title="Restart">
+								<Section title="Reboot">
 									{RESTART_CHOICES.map((c) => (
 										<RadioRow
 											key={c.value}

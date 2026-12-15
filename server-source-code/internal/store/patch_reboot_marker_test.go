@@ -16,7 +16,7 @@ func TestReportWritersHonourPatchRebootMarker(t *testing.T) {
 		q := namedQueryIn(t, string(b), query)
 		for _, want := range []string{
 			"needs_reboot = COALESCE(sqlc.narg('needs_reboot')::boolean, needs_reboot) OR (patch_reboot_pending_boot_time IS NOT NULL",
-			"THEN 'Restart required to finish a patch run'",
+			"THEN 'Reboot required to finish a patch run'",
 			"patch_reboot_pending_boot_time = CASE WHEN (patch_reboot_pending_boot_time IS NOT NULL",
 			"COALESCE(sqlc.narg('boot_time')::timestamptz, boot_time) - patch_reboot_pending_boot_time",
 		} {

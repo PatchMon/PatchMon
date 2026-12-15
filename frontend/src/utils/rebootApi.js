@@ -211,7 +211,7 @@ export const latestRebootNotice = (reboot, now = Date.now()) => {
 			message:
 				reboot.status === "queued"
 					? "The reboot is queued and has not been sent to the agent yet."
-					: "Waiting for the host to restart and report back.",
+					: "Waiting for the host to reboot and report back.",
 		};
 	}
 	if (!FAILED_REBOOT_TEXT[reboot.status]) return null;

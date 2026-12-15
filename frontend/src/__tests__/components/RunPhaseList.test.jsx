@@ -66,14 +66,14 @@ describe("RunPhaseList", () => {
 		{
 			id: "d",
 			step: 4,
-			title: "Restart refused",
+			title: "Reboot refused",
 			state: PHASE.FAILED,
 			note: "policy.yaml forbids it",
 		},
 		{
 			id: "e",
 			step: 5,
-			title: "Restart",
+			title: "Reboot",
 			state: PHASE.SKIPPED,
 			detail: "Not asked for",
 		},
@@ -95,7 +95,7 @@ describe("RunPhaseList", () => {
 		expect(items[3]).toHaveAttribute("data-state", PHASE.FAILED);
 		expect(items[3]).toHaveTextContent("policy.yaml forbids it");
 		expect(items[4]).toHaveTextContent(
-			"Step 5 of 5: Restart, skipped, Not asked for",
+			"Step 5 of 5: Reboot, skipped, Not asked for",
 		);
 	});
 
@@ -182,7 +182,7 @@ describe("RunDetail progress card", () => {
 		listForHost.mockReset();
 	});
 
-	it("shows the restart that followed a completed run", async () => {
+	it("shows the reboot that followed a completed run", async () => {
 		getRunById.mockResolvedValue({
 			...baseRun,
 			status: "completed",
@@ -203,7 +203,7 @@ describe("RunDetail progress card", () => {
 		).toBeInTheDocument();
 		const vertical = within(screen.getByTestId("run-steps-vertical"));
 		expect(
-			await vertical.findByText(/Step 6 of 6: Restarted, done/),
+			await vertical.findByText(/Step 6 of 6: Rebooted, done/),
 		).toBeInTheDocument();
 		expect(
 			vertical.getByText(/Step 1 of 6: Asked for by you/),

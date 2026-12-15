@@ -33,7 +33,7 @@ describe("runOutcome", () => {
 		);
 		expect(out.tone).toBe("success");
 		expect(out.headline).toBe("3 updates installed on web-01.");
-		expect(out.detail).toBe("web-01 needs a restart to finish.");
+		expect(out.detail).toBe("web-01 needs a reboot to finish.");
 	});
 
 	it("treats nothing recorded as changed as its own outcome", () => {
@@ -196,7 +196,7 @@ describe("approval review", () => {
 		expect(approvalBlockReason(undefined)).toBeNull();
 	});
 
-	it("states who, what, when, checked and restart", () => {
+	it("states who, what, when, checked and reboot", () => {
 		const lines = approvalReview(
 			{
 				status: "validated",
@@ -216,7 +216,7 @@ describe("approval review", () => {
 			"2 packages will be installed.",
 			"Checked first: it will also install 1 other package.",
 			"Starts as soon as it is approved.",
-			"The host restarts afterwards if the updates need it.",
+			"The host reboots afterwards if the updates need it.",
 		]);
 	});
 
@@ -306,7 +306,7 @@ describe("retry and summary", () => {
 		);
 		expect(text).toContain("Host: web-01");
 		expect(text).toContain("What: All pending updates");
-		expect(text).toContain("Restart: Never");
+		expect(text).toContain("Reboot: Never");
 		expect(text).toContain("Run: https://pm.example/patching/runs/r1");
 		expect(text).not.toMatch(/—/);
 	});

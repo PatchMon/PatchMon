@@ -35,8 +35,8 @@ export const reasonText = (reason) => {
 			return `${plural(reason.count ?? 0, "security update")} waiting`;
 		case "reboot_needed":
 			return reason.detail
-				? `Restart needed: ${reason.detail}`
-				: "Restart needed";
+				? `Reboot needed: ${reason.detail}`
+				: "Reboot needed";
 		case "critical_alert":
 			return withAgo("Critical alert, not acknowledged yet. Raised", reason.at);
 		case "error_alert":
@@ -68,7 +68,7 @@ export const itemPhrase = (item) => {
 		case "security_updates":
 			return `${name} has ${plural(reason.count ?? 0, "security update")}`;
 		case "reboot_needed":
-			return `${name} needs a restart`;
+			return `${name} needs a reboot`;
 		case "critical_alert":
 			return "a critical alert is not acknowledged";
 		case "error_alert":

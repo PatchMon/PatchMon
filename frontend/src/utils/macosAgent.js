@@ -1,7 +1,7 @@
 export const MACOS_PLATFORM = "macos";
 
 export const MACOS_PATCH_ALL_TITLE =
-	"Upgrade Homebrew packages and install macOS updates that need no restart on this host. macOS updates that need a restart are report-only";
+	"Upgrade Homebrew packages and install macOS updates that need no reboot on this host. macOS updates that need a reboot are report-only";
 
 export const MACOS_ENROLMENT_CODE_TTL_MS = 5 * 60 * 1000;
 

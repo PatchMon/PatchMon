@@ -53,23 +53,23 @@ export const patchErrorMessage = (err, fallback = "Request failed") => {
 };
 
 export const FEATURE_UPGRADE_WARNING =
-	"Feature upgrades download several GB, can take over an hour and need one or more restarts to finish.";
+	"Feature upgrades download several GB, can take over an hour and need one or more reboots to finish.";
 
 export const RESTART_NOT_AUTOMATIC =
-	"The host may need a restart afterwards. PatchMon does not restart it.";
+	"The host may need a reboot afterwards. PatchMon does not reboot it.";
 
 export const restartNote = (rebootPolicy) => {
 	if (rebootPolicy === "always")
-		return "PatchMon restarts the host after patching.";
+		return "PatchMon reboots the host after patching.";
 	if (rebootPolicy === "if_required") {
-		return "PatchMon restarts the host after patching if a restart is needed.";
+		return "PatchMon reboots the host after patching if a reboot is needed.";
 	}
 	if (rebootPolicy === "never") return RESTART_NOT_AUTOMATIC;
-	return "The host may need a restart afterwards.";
+	return "The host may need a reboot afterwards.";
 };
 
 export const RESTART_REQUIRED_BANNER =
-	"A restart is required to finish installing updates.";
+	"A reboot is required to finish installing updates.";
 
 export const DEFAULT_WINDOWS_SCOPE = Object.freeze({
 	updates: true,
@@ -77,9 +77,9 @@ export const DEFAULT_WINDOWS_SCOPE = Object.freeze({
 });
 
 export const RESTART_REQUIRED_BADGE = Object.freeze({
-	label: "Restart required",
+	label: "Reboot required",
 	className: "badge-warning",
-	title: "Installed, but the host must restart to finish installing it",
+	title: "Installed, but the host must reboot to finish installing it",
 });
 
 export const isPendingRestart = (row) =>
@@ -262,7 +262,7 @@ export const RUN_ITEM_STATUS = {
 		className: "badge-secondary",
 	},
 	installed_pending_reboot: {
-		label: "Installed, restart required",
+		label: "Installed, reboot required",
 		className: "badge-warning",
 	},
 	installed_with_errors: {

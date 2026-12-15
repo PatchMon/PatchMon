@@ -281,7 +281,7 @@ describe("run item results", () => {
 			className: "badge-secondary",
 		});
 		expect(runItemStatus("installed_pending_reboot")).toEqual({
-			label: "Installed, restart required",
+			label: "Installed, reboot required",
 			className: "badge-warning",
 		});
 		expect(runItemStatus("would_install").className).toBe("badge-primary");
@@ -337,7 +337,7 @@ describe("patchErrorMessage", () => {
 	});
 });
 
-describe("pending restart and result parts", () => {
+describe("pending reboot and result parts", () => {
 	it("reads pendingRestart in either case", () => {
 		expect(isPendingRestart({ pendingRestart: true })).toBe(true);
 		expect(isPendingRestart({ pending_restart: true })).toBe(true);
@@ -478,9 +478,9 @@ describe("restartNote", () => {
 	it("matches the reboot choice", () => {
 		expect(restartNote("never")).toBe(RESTART_NOT_AUTOMATIC);
 		expect(restartNote("always")).toBe(
-			"PatchMon restarts the host after patching.",
+			"PatchMon reboots the host after patching.",
 		);
-		expect(restartNote("if_required")).toMatch(/if a restart is needed/);
-		expect(restartNote(null)).toBe("The host may need a restart afterwards.");
+		expect(restartNote("if_required")).toMatch(/if a reboot is needed/);
+		expect(restartNote(null)).toBe("The host may need a reboot afterwards.");
 	});
 });

@@ -83,7 +83,7 @@ const RunItemsCard = ({ items }) => {
 						<ResultText item={item} />
 						<div className="flex items-center gap-2 pt-2 border-t border-secondary-200 dark:border-secondary-600">
 							<span className="text-xs text-secondary-500 dark:text-white">
-								Restart:
+								Reboot:
 							</span>
 							<RestartCell required={item.reboot_required} />
 						</div>
@@ -101,7 +101,7 @@ const RunItemsCard = ({ items }) => {
 					</colgroup>
 					<thead className="bg-secondary-50 dark:bg-secondary-700">
 						<tr>
-							{["Name", "Status", "Result", "Restart"].map((label) => (
+							{["Name", "Status", "Result", "Reboot"].map((label) => (
 								<th
 									key={label}
 									className="px-3 sm:px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white whitespace-nowrap"

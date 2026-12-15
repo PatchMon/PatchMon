@@ -144,11 +144,11 @@ export const failureExplanation = (run) => {
 const restartSentence = (policy) => {
 	switch (policy) {
 		case "always":
-			return "The host restarts afterwards.";
+			return "The host reboots afterwards.";
 		case "if_required":
-			return "The host restarts afterwards if the updates need it.";
+			return "The host reboots afterwards if the updates need it.";
 		default:
-			return "The host is not restarted afterwards.";
+			return "The host is not rebooted afterwards.";
 	}
 };
 
@@ -172,7 +172,7 @@ const completedOutcome = (run, host) => {
 		Boolean(run.id) && run.hosts?.awaiting_post_patch_report_run_id === run.id;
 	const restartLine =
 		run.reboot_required === true
-			? `${host} needs a restart to finish.`
+			? `${host} needs a reboot to finish.`
 			: awaiting
 				? "Waiting for the host to send its new package list."
 				: null;
@@ -475,7 +475,7 @@ export const runSummaryText = (run, viewer, { url, now = Date.now() } = {}) => {
 		["Declined by", run.declined_by_username],
 		["Started", run.started_at],
 		["Finished", run.completed_at],
-		["Restart", RESTART_WORDS[run.reboot_policy || "never"]],
+		["Reboot", RESTART_WORDS[run.reboot_policy || "never"]],
 		["Likely cause", failure?.title],
 		["Next step", failure?.nextStep],
 		["Run", url],

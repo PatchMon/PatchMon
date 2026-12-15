@@ -66,7 +66,7 @@ describe("singleHostReviewApplies", () => {
 	});
 });
 
-describe("restart default", () => {
+describe("reboot default", () => {
 	it("follows the host's effective policy", () => {
 		expect(
 			defaultRestart({
@@ -75,12 +75,12 @@ describe("restart default", () => {
 		).toBe("if_required");
 	});
 
-	it("is never, with a reason, when the user or host cannot restart", () => {
+	it("is never, with a reason, when the user or host cannot reboot", () => {
 		const noRole = {
 			reboot: { default_policy: "always", can_reboot: false },
 		};
 		expect(defaultRestart(noRole)).toBe("never");
-		expect(restartLock(noRole)).toMatch(/Your role cannot restart hosts/);
+		expect(restartLock(noRole)).toMatch(/Your role cannot reboot hosts/);
 		const hostLocked = {
 			reboot: {
 				default_policy: "always",
@@ -103,7 +103,7 @@ describe("review sentences and button", () => {
 		agent_connected: true,
 	};
 
-	it("states what, when and restart for patch all", () => {
+	it("states what, when and reboot for patch all", () => {
 		expect(
 			reviewSentences({
 				hostName: "web-01",
@@ -117,7 +117,7 @@ describe("review sentences and button", () => {
 			"49 updates will be installed on web-01.",
 			"15 are security updates.",
 			"Starts Tue 8 Dec 02:00 in this host's patch window.",
-			"The host restarts afterwards if the updates need it.",
+			"The host reboots afterwards if the updates need it.",
 		]);
 		expect(
 			submitLabel({ patchType: "patch_all", preflight, askApproval: false }),
@@ -156,7 +156,7 @@ describe("review sentences and button", () => {
 		expect(lines).toEqual([
 			"2 updates will be installed on web-01.",
 			"The host is offline, so the patch starts when its agent reconnects.",
-			"The host restarts afterwards.",
+			"The host reboots afterwards.",
 		]);
 	});
 

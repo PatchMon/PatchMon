@@ -91,7 +91,7 @@ describe("single-host patch review", () => {
 		trigger.mockReset();
 	});
 
-	it("states the consequences and submits with the host's restart policy", async () => {
+	it("states the consequences and submits with the host's reboot policy", async () => {
 		getPreflight.mockResolvedValue(preflight());
 		trigger.mockResolvedValue({
 			patch_run_id: RUN_ID,
@@ -105,10 +105,10 @@ describe("single-host patch review", () => {
 		);
 		expect(sentences).toHaveTextContent("15 are security updates.");
 		expect(sentences).toHaveTextContent(
-			"The host restarts afterwards if the updates need it.",
+			"The host reboots afterwards if the updates need it.",
 		);
 		expect(
-			screen.getByRole("radio", { name: /Restart if the updates need it/ }),
+			screen.getByRole("radio", { name: /Reboot if the updates need it/ }),
 		).toBeChecked();
 		fireEvent.click(screen.getByRole("button", { name: "Patch 49 updates" }));
 		await waitFor(() =>
@@ -209,13 +209,13 @@ describe("single-host patch review", () => {
 		expect(
 			screen.queryByRole("radio", { name: "Wait for approval before it runs" }),
 		).not.toBeInTheDocument();
-		fireEvent.click(screen.getByRole("radio", { name: /Do not restart/ }));
+		fireEvent.click(screen.getByRole("radio", { name: /Do not reboot/ }));
 		fireEvent.click(
 			await screen.findByRole("radio", {
 				name: "Wait for approval before it runs",
 			}),
 		);
-		fireEvent.click(screen.getByRole("radio", { name: /Always restart/ }));
+		fireEvent.click(screen.getByRole("radio", { name: /Always reboot/ }));
 		expect(
 			screen.getByTestId("patch-review-only-approver"),
 		).toBeInTheDocument();

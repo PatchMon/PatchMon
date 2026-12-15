@@ -78,11 +78,11 @@ func NewRebootHostTask(p RebootHostPayload) (*asynq.Task, error) {
 func RebootReason(source string) string {
 	switch source {
 	case store.RebootSourcePatchRun:
-		return "Restart after a PatchMon patch run"
+		return "Reboot after a PatchMon patch run"
 	case store.RebootSourcePolicy:
-		return "Restart scheduled by a PatchMon host policy"
+		return "Reboot scheduled by a PatchMon host policy"
 	}
-	return "Restart requested from PatchMon"
+	return "Reboot requested from PatchMon"
 }
 
 type disrupter interface {
@@ -308,7 +308,7 @@ func EmitRebootEvent(ctx context.Context, emit *notifications.Emitter, d *databa
 		Type:          "host_reboot_completed",
 		Severity:      "informational",
 		Title:         "Host Rebooted - " + name,
-		Message:       fmt.Sprintf("Host %q restarted and reported back.", name),
+		Message:       fmt.Sprintf("Host %q rebooted and reported back.", name),
 		ReferenceType: "host",
 		ReferenceID:   host.ID,
 		Metadata: map[string]interface{}{
@@ -332,7 +332,7 @@ func EmitRebootEvent(ctx context.Context, emit *notifications.Emitter, d *databa
 }
 
 const (
-	rebootNotReceivedMsg = "The agent never received the reboot, so the host was not restarted"
+	rebootNotReceivedMsg = "The agent never received the reboot, so the host was not rebooted"
 	rebootNoBootMsg      = "The agent accepted the reboot, but the host did not report a new boot within 30 minutes"
 )
 
