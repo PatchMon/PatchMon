@@ -127,8 +127,8 @@ jobs:
       env:
         PATCHMON_TEST_DATABASE_URL: postgresql://patchmon_test:patchmon_test@postgres:5432/patchmon_test?sslmode=disable
       run: go test -v -race -count=1 -timeout 25m $(go list ./... | grep -vE '/(internal/handler|internal/calendar|internal/server|internal/policysched)$')
-  lint:
-    name: Lint (server)
+  server-checks:
+    name: Server checks (Biome, format, lint, build)
     runs-on: docker
     steps:
     - name: Checkout code
@@ -149,33 +149,15 @@ jobs:
       with:
         go-version-file: server-source-code/go.mod
         cache-dependency-path: server-source-code/go.sum
-    - name: Run golangci-lint
-      uses: https://github.com/golangci/golangci-lint-action@4afd733a84b1f43292c63897423277bb7f4313a9
-      with:
-        version: v2.15.0
-        working-directory: server-source-code
-  fmt-check:
-    name: Format Check (server)
-    runs-on: docker
-    steps:
-    - name: Checkout code
-      uses: https://github.com/actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
-    - name: Set up Node
-      uses: https://github.com/actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f
-      with:
-        node-version-file: package.json
-        cache: npm
-    - name: Build frontend for embed
+    - name: Run Biome CI
+      env:
+        BIOME_VCS_ENABLED: 'false'
       run: |
-        npm ci
-        npm run build --workspace=frontend
-        mkdir -p server-source-code/cmd/server/static/frontend
-        cp -r frontend/dist server-source-code/cmd/server/static/frontend/
-    - name: Set up Go
-      uses: https://github.com/actions/setup-go@4b73464bb391d4059bd26b0524d20df3927bd417
-      with:
-        go-version-file: server-source-code/go.mod
-        cache-dependency-path: server-source-code/go.sum
+        npx biome ci \
+          --no-errors-on-unmatched \
+          --files-ignore-unknown=true \
+          .
+      if: ${{ !cancelled() }}
     - name: Check formatting
       working-directory: server-source-code
       run: |
@@ -185,39 +167,153 @@ jobs:
           echo "$unformatted"
           exit 1
         fi
-  build:
-    name: Build (server)
-    runs-on: docker
-    steps:
-    - name: Checkout code
-      uses: https://github.com/actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
-    - name: Set up Node
-      uses: https://github.com/actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f
+      if: ${{ !cancelled() }}
+    - name: Run golangci-lint
+      uses: https://github.com/golangci/golangci-lint-action@4afd733a84b1f43292c63897423277bb7f4313a9
       with:
-        node-version-file: package.json
-        cache: npm
-    - name: Build frontend for embed
-      run: |
-        npm ci
-        npm run build --workspace=frontend
-        mkdir -p server-source-code/cmd/server/static/frontend
-        cp -r frontend/dist server-source-code/cmd/server/static/frontend/
-    - name: Set up Go
-      uses: https://github.com/actions/setup-go@4b73464bb391d4059bd26b0524d20df3927bd417
-      with:
-        go-version-file: server-source-code/go.mod
-        cache-dependency-path: server-source-code/go.sum
+        version: v2.15.0
+        working-directory: server-source-code
+      if: ${{ !cancelled() }}
     - name: Verify server source structure
       run: |
         echo "=== server-source-code structure ==="
         ls -la server-source-code/ || true
         echo "=== cmd/server contents ==="
         ls -la server-source-code/cmd/server/ 2>/dev/null || echo "cmd/server not found or empty"
+      if: ${{ !cancelled() }}
     - name: Build
       working-directory: server-source-code
       env:
         CGO_ENABLED: 0
       run: go build -buildvcs=false -o patchmon-server ./cmd/server
+      if: ${{ !cancelled() }}
+  agent-checks:
+    name: Agent checks (format, lint, build, Windows cross-compile, mSCP data)
+    runs-on: docker
+    env:
+      MSCP_CACHE: ${{ github.workspace }}/.mscp-cache
+    steps:
+    - name: Checkout code
+      uses: https://github.com/actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+    - name: Set up Go
+      uses: https://github.com/actions/setup-go@4b73464bb391d4059bd26b0524d20df3927bd417
+      with:
+        go-version-file: agent-source-code/go.mod
+        cache-dependency-path: agent-source-code/go.sum
+    - name: Check formatting
+      working-directory: agent-source-code
+      run: |
+        unformatted=$(gofmt -l . 2>/dev/null)
+        if [ -n "$unformatted" ]; then
+          echo "Code is not formatted. Run 'make fmt'"
+          echo "$unformatted"
+          exit 1
+        fi
+      if: ${{ !cancelled() }}
+    - name: Run golangci-lint
+      uses: https://github.com/golangci/golangci-lint-action@4afd733a84b1f43292c63897423277bb7f4313a9
+      with:
+        version: v2.15.0
+        working-directory: agent-source-code
+      if: ${{ !cancelled() }}
+    - name: Run golangci-lint with GOOS=windows
+      uses: https://github.com/golangci/golangci-lint-action@4afd733a84b1f43292c63897423277bb7f4313a9
+      env:
+        GOOS: windows
+        GOARCH: amd64
+      with:
+        version: v2.15.0
+        working-directory: agent-source-code
+      if: ${{ !cancelled() }}
+    - name: Run golangci-lint with GOOS=darwin
+      uses: https://github.com/golangci/golangci-lint-action@4afd733a84b1f43292c63897423277bb7f4313a9
+      env:
+        GOOS: darwin
+        GOARCH: arm64
+      with:
+        version: v2.13.1
+        working-directory: agent-source-code
+      if: ${{ !cancelled() }}
+    - name: Build
+      working-directory: agent-source-code
+      env:
+        CGO_ENABLED: 0
+      run: go build -buildvcs=false -o patchmon-agent ./cmd/patchmon-agent
+      if: ${{ !cancelled() }}
+    - env:
+        CGO_ENABLED: 0
+        GOARCH: amd64
+        GOOS: windows
+      name: Build for windows/amd64
+      run: go build -buildvcs=false -o patchmon-agent.exe ./cmd/patchmon-agent
+      working-directory: agent-source-code
+      if: ${{ !cancelled() }}
+    - env:
+        CGO_ENABLED: 0
+        GOARCH: amd64
+        GOOS: windows
+      name: Vet for windows/amd64
+      run: go vet ./...
+      working-directory: agent-source-code
+      if: ${{ !cancelled() }}
+    - env:
+        CGO_ENABLED: 0
+        GOARCH: amd64
+        GOOS: windows
+      name: Compile Windows test binaries (windows/amd64)
+      run: |
+        go list ./... | while read -r pkg; do
+          go test -c -o /dev/null "$pkg" || exit 1
+        done
+      working-directory: agent-source-code
+      if: ${{ !cancelled() }}
+    - env:
+        CGO_ENABLED: 0
+        GOARCH: arm64
+        GOOS: windows
+      name: Build for windows/arm64
+      run: go build -buildvcs=false -o patchmon-agent.exe ./cmd/patchmon-agent
+      working-directory: agent-source-code
+      if: ${{ !cancelled() }}
+    - env:
+        CGO_ENABLED: 0
+        GOARCH: arm64
+        GOOS: windows
+      name: Vet for windows/arm64
+      run: go vet ./...
+      working-directory: agent-source-code
+      if: ${{ !cancelled() }}
+    - env:
+        CGO_ENABLED: 0
+        GOARCH: arm64
+        GOOS: windows
+      name: Compile Windows test binaries (windows/arm64)
+      run: |
+        go list ./... | while read -r pkg; do
+          go test -c -o /dev/null "$pkg" || exit 1
+        done
+      working-directory: agent-source-code
+      if: ${{ !cancelled() }}
+    - name: Restore mSCP tarballs
+      id: mscp-cache
+      uses: https://github.com/actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      with:
+        path: .mscp-cache
+        key: mscp-${{ hashFiles('agent-source-code/internal/integrations/compliance/mscp/gen/main.go') }}
+      if: ${{ !cancelled() }}
+    - name: Download mSCP tarballs
+      if: ${{ !cancelled() && (steps.mscp-cache.outputs.cache-hit != 'true') }}
+      run: |
+        set -euo pipefail
+        mkdir -p "$MSCP_CACHE"
+        for t in ventura_rev6 sonoma_rev5 sequoia_rev4 tahoe_rev3 release_27.0; do
+          curl -fsSL --retry 3 -o "$MSCP_CACHE/$t.tar.gz" \
+            "https://github.com/usnistgov/macos_security/archive/refs/tags/$t.tar.gz"
+        done
+    - name: Regenerate and diff embedded mSCP data
+      working-directory: agent-source-code
+      run: go run ./internal/integrations/compliance/mscp/gen -check -cache "$MSCP_CACHE"
+      if: ${{ !cancelled() }}
   agent-test:
     name: Agent Tests
     runs-on: docker
@@ -234,194 +330,4 @@ jobs:
       run: go mod download
     - name: Run tests
       working-directory: agent-source-code
-      run: go test -v -race -coverprofile=coverage.out ./...
-    - name: Generate coverage report
-      working-directory: agent-source-code
-      run: go tool cover -html=coverage.out -o coverage.html
-  agent-fmt-check:
-    name: Agent Format Check
-    runs-on: docker
-    steps:
-    - name: Checkout code
-      uses: https://github.com/actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
-    - name: Set up Go
-      uses: https://github.com/actions/setup-go@4b73464bb391d4059bd26b0524d20df3927bd417
-      with:
-        go-version-file: agent-source-code/go.mod
-        cache-dependency-path: agent-source-code/go.sum
-    - name: Check formatting
-      working-directory: agent-source-code
-      run: |
-        unformatted=$(gofmt -l . 2>/dev/null)
-        if [ -n "$unformatted" ]; then
-          echo "Code is not formatted. Run 'make fmt'"
-          echo "$unformatted"
-          exit 1
-        fi
-  agent-lint:
-    name: Agent Lint
-    runs-on: docker
-    steps:
-    - name: Checkout code
-      uses: https://github.com/actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
-    - name: Set up Go
-      uses: https://github.com/actions/setup-go@4b73464bb391d4059bd26b0524d20df3927bd417
-      with:
-        go-version-file: agent-source-code/go.mod
-        cache-dependency-path: agent-source-code/go.sum
-    - name: Run golangci-lint
-      uses: https://github.com/golangci/golangci-lint-action@4afd733a84b1f43292c63897423277bb7f4313a9
-      with:
-        version: v2.15.0
-        working-directory: agent-source-code
-  agent-build:
-    name: Agent Build
-    runs-on: docker
-    steps:
-    - name: Checkout code
-      uses: https://github.com/actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
-    - name: Set up Go
-      uses: https://github.com/actions/setup-go@4b73464bb391d4059bd26b0524d20df3927bd417
-      with:
-        go-version-file: agent-source-code/go.mod
-        cache-dependency-path: agent-source-code/go.sum
-    - name: Build
-      working-directory: agent-source-code
-      env:
-        CGO_ENABLED: 0
-      run: go build -buildvcs=false -o patchmon-agent ./cmd/patchmon-agent
-  agent-windows-crosscompile:
-    name: Agent Cross-Compile (windows)
-    runs-on: docker
-    strategy:
-      fail-fast: false
-      matrix:
-        goarch:
-        - amd64
-        - arm64
-    steps:
-    - name: Checkout code
-      uses: https://github.com/actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
-    - name: Set up Go
-      uses: https://github.com/actions/setup-go@4b73464bb391d4059bd26b0524d20df3927bd417
-      with:
-        go-version-file: agent-source-code/go.mod
-        cache-dependency-path: agent-source-code/go.sum
-    - name: Build for windows/${{ matrix.goarch }}
-      working-directory: agent-source-code
-      env:
-        GOOS: windows
-        GOARCH: ${{ matrix.goarch }}
-        CGO_ENABLED: 0
-      run: go build -buildvcs=false -o patchmon-agent.exe ./cmd/patchmon-agent
-    - name: Vet for windows/${{ matrix.goarch }}
-      working-directory: agent-source-code
-      env:
-        GOOS: windows
-        GOARCH: ${{ matrix.goarch }}
-        CGO_ENABLED: 0
-      run: go vet ./...
-    - name: Compile Windows test binaries
-      working-directory: agent-source-code
-      env:
-        GOOS: windows
-        GOARCH: ${{ matrix.goarch }}
-        CGO_ENABLED: 0
-      run: |
-        go list ./... | while read -r pkg; do
-          go test -c -o /dev/null "$pkg" || exit 1
-        done
-  agent-windows-lint:
-    name: Agent Lint (windows build tags)
-    runs-on: docker
-    steps:
-    - name: Checkout code
-      uses: https://github.com/actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
-    - name: Set up Go
-      uses: https://github.com/actions/setup-go@4b73464bb391d4059bd26b0524d20df3927bd417
-      with:
-        go-version-file: agent-source-code/go.mod
-        cache-dependency-path: agent-source-code/go.sum
-    - name: Run golangci-lint with GOOS=windows
-      uses: https://github.com/golangci/golangci-lint-action@4afd733a84b1f43292c63897423277bb7f4313a9
-      env:
-        GOOS: windows
-        GOARCH: amd64
-      with:
-        version: v2.15.0
-        working-directory: agent-source-code
-  agent-darwin-lint:
-    name: Agent Lint (darwin build tags)
-    runs-on: docker
-    steps:
-    - name: Checkout code
-      uses: https://github.com/actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
-    - name: Set up Go
-      uses: https://github.com/actions/setup-go@4b73464bb391d4059bd26b0524d20df3927bd417
-      with:
-        go-version-file: agent-source-code/go.mod
-        cache-dependency-path: agent-source-code/go.sum
-    - name: Run golangci-lint with GOOS=darwin
-      uses: https://github.com/golangci/golangci-lint-action@4afd733a84b1f43292c63897423277bb7f4313a9
-      env:
-        GOOS: darwin
-        GOARCH: arm64
-      with:
-        version: v2.13.1
-        working-directory: agent-source-code
-  agent-mscp-data:
-    name: Agent mSCP data matches pinned releases
-    runs-on: docker
-    env:
-      MSCP_CACHE: ${{ github.workspace }}/.mscp-cache
-    steps:
-    - name: Checkout code
-      uses: https://github.com/actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
-    - name: Set up Go
-      uses: https://github.com/actions/setup-go@4b73464bb391d4059bd26b0524d20df3927bd417
-      with:
-        go-version-file: agent-source-code/go.mod
-        cache-dependency-path: agent-source-code/go.sum
-    - name: Restore mSCP tarballs
-      id: mscp-cache
-      uses: https://github.com/actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-      with:
-        path: .mscp-cache
-        key: mscp-${{ hashFiles('agent-source-code/internal/integrations/compliance/mscp/gen/main.go') }}
-    - name: Download mSCP tarballs
-      if: steps.mscp-cache.outputs.cache-hit != 'true'
-      run: |
-        set -euo pipefail
-        mkdir -p "$MSCP_CACHE"
-        for t in ventura_rev6 sonoma_rev5 sequoia_rev4 tahoe_rev3 release_27.0; do
-          curl -fsSL --retry 3 -o "$MSCP_CACHE/$t.tar.gz" \
-            "https://github.com/usnistgov/macos_security/archive/refs/tags/$t.tar.gz"
-        done
-    - name: Regenerate and diff embedded mSCP data
-      working-directory: agent-source-code
-      run: go run ./internal/integrations/compliance/mscp/gen -check -cache "$MSCP_CACHE"
-  biome:
-    name: Biome (frontend)
-    runs-on: docker
-    permissions:
-      contents: read
-    steps:
-    - name: Checkout
-      uses: https://github.com/actions/checkout@v5
-      with:
-        persist-credentials: false
-    - name: Setup Node
-      uses: https://github.com/actions/setup-node@v4
-      with:
-        node-version-file: package.json
-        cache: npm
-    - name: Install dependencies
-      run: npm ci
-    - name: Run Biome CI
-      env:
-        BIOME_VCS_ENABLED: 'false'
-      run: |
-        npx biome ci \
-          --no-errors-on-unmatched \
-          --files-ignore-unknown=true \
-          .
+      run: go test -v -race ./...
