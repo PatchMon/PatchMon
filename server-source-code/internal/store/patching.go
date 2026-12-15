@@ -690,6 +690,32 @@ var ErrRunAlreadyRetried = errors.New("patch run already retried")
 // ErrRetrySourceNotFound means the run to retry no longer exists.
 var ErrRetrySourceNotFound = errors.New("patch run to retry not found")
 
+// ErrRunNotRetryable means the run to retry is no longer in a status that can be retried.
+var ErrRunNotRetryable = errors.New("patch run can no longer be retried")
+
+// IsRetryableRunStatus reports whether a run in status can be retried.
+func IsRetryableRunStatus(status string) bool {
+	switch status {
+	case "failed", "timed_out", "agent_disconnected", "cancelled":
+		return true
+	}
+	return false
+}
+
+func retrySourceError(row db.LockPatchRunForRetryRow, err error) error {
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return ErrRetrySourceNotFound
+	case err != nil:
+		return err
+	case row.RetriedAsRunID != nil:
+		return ErrRunAlreadyRetried
+	case !IsRetryableRunStatus(row.Status):
+		return ErrRunNotRetryable
+	}
+	return nil
+}
+
 // ErrApprovalRuleChanged means the host's approval rule changed while the run was being created or approved.
 var ErrApprovalRuleChanged = errors.New("host approval rule changed")
 
@@ -868,14 +894,7 @@ func (s *PatchRunsStore) CreateRun(ctx context.Context, id, hostID, jobID, patch
 	}
 	if opts.RetryOf != nil {
 		// Taken before the insert so a second retry waits here, not on the one-active-run index.
-		retriedAs, err := q.LockPatchRunForRetry(ctx, *opts.RetryOf)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return params.ID, ErrRetrySourceNotFound
-		}
-		if err == nil && retriedAs != nil {
-			return params.ID, ErrRunAlreadyRetried
-		}
-		if err != nil {
+		if err := retrySourceError(q.LockPatchRunForRetry(ctx, *opts.RetryOf)); err != nil {
 			return params.ID, err
 		}
 	}
@@ -891,6 +910,9 @@ func (s *PatchRunsStore) CreateRun(ctx context.Context, id, hostID, jobID, patch
 			return params.ID, err
 		}
 		if n == 0 {
+			if err := retrySourceError(q.LockPatchRunForRetry(ctx, *opts.RetryOf)); err != nil {
+				return params.ID, err
+			}
 			return params.ID, ErrRunAlreadyRetried
 		}
 	}

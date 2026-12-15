@@ -654,3 +654,44 @@ func TestRetryOfARunDeletedMeanwhileIsNotFound(t *testing.T) {
 		t.Fatalf("%d runs left behind", runs)
 	}
 }
+
+type onFirstPolicyRead struct {
+	real effectivePolicies
+	fn   func()
+	once sync.Once
+}
+
+func (o *onFirstPolicyRead) ForHost(ctx context.Context, hostID string) (*policy.Effective, error) {
+	o.once.Do(o.fn)
+	return o.real.ForHost(ctx, hostID)
+}
+
+func TestRetryOfARunThatFinishedMeanwhileIsRefused(t *testing.T) {
+	alice, bob := uuid.NewString(), uuid.NewString()
+	d := fourEyesDB(t, false, alice, bob)
+	f := newFourEyesFixture(t, d)
+	asBob := clarityCaller{t: t, d: d, role: "superadmin", user: bob}
+	host := insertBulkTestHost(t, d, "apt")
+	src := clarityRun(t, d, host, "patch_all", "timed_out", &alice, false, nil)
+	f.h.WithPolicies(&onFirstPolicyRead{real: f.h.policies, fn: func() {
+		clarityExec(t, d, `UPDATE patch_runs SET status = 'completed' WHERE id = $1`, src)
+	}})
+
+	code, out := asBob.call(f.h.RetryRun, http.MethodPost, "/patching/runs/"+src+"/retry", map[string]string{"id": src}, "")
+	if code != http.StatusConflict || out["code"] != "not_retryable" {
+		t.Fatalf("retry of a run that completed after it was read: %d %v", code, out)
+	}
+	if n := runCount(t, d, host); n != 1 {
+		t.Fatalf("%d runs on the host, want only the source", n)
+	}
+	if got := asBob.getRun(f.h, src)["retried_as_run_id"]; got != nil {
+		t.Fatalf("the refused retry left a claim: %v", got)
+	}
+
+	completed := clarityRun(t, d, insertBulkTestHost(t, d, "apt"), "patch_all", "completed", &alice, false, nil)
+	_, err := store.NewPatchRunsStore(d).CreateRun(hostctx.WithDB(context.Background(), d), uuid.NewString(), host, uuid.NewString(), "patch_all", nil, nil, &bob, false, nil, nil, nil, nil,
+		&store.CreateRunOpts{RetryOf: &completed})
+	if !errors.Is(err, store.ErrRunNotRetryable) {
+		t.Fatalf("store retry of a completed run: %v", err)
+	}
+}

@@ -27,6 +27,7 @@ func (q *Queries) ActivateScheduledPatchRun(ctx context.Context, id string) (int
 const claimPatchRunRetry = `-- name: ClaimPatchRunRetry :execrows
 UPDATE patch_runs SET retried_as_run_id = $1, updated_at = NOW()
 WHERE id = $2 AND retried_as_run_id IS NULL
+  AND status IN ('failed', 'timed_out', 'agent_disconnected', 'cancelled')
 `
 
 type ClaimPatchRunRetryParams struct {
@@ -34,6 +35,7 @@ type ClaimPatchRunRetryParams struct {
 	ID             string  `json:"id"`
 }
 
+// Keep the status list in step with store.IsRetryableRunStatus.
 func (q *Queries) ClaimPatchRunRetry(ctx context.Context, arg ClaimPatchRunRetryParams) (int64, error) {
 	result, err := q.db.Exec(ctx, claimPatchRunRetry, arg.RetriedAsRunID, arg.ID)
 	if err != nil {
@@ -2499,14 +2501,19 @@ func (q *Queries) LockPatchBatch(ctx context.Context, id string) (int32, error) 
 }
 
 const lockPatchRunForRetry = `-- name: LockPatchRunForRetry :one
-SELECT retried_as_run_id FROM patch_runs WHERE id = $1 FOR NO KEY UPDATE
+SELECT retried_as_run_id, status FROM patch_runs WHERE id = $1 FOR NO KEY UPDATE
 `
 
-func (q *Queries) LockPatchRunForRetry(ctx context.Context, id string) (*string, error) {
+type LockPatchRunForRetryRow struct {
+	RetriedAsRunID *string `json:"retried_as_run_id"`
+	Status         string  `json:"status"`
+}
+
+func (q *Queries) LockPatchRunForRetry(ctx context.Context, id string) (LockPatchRunForRetryRow, error) {
 	row := q.db.QueryRow(ctx, lockPatchRunForRetry, id)
-	var retried_as_run_id *string
-	err := row.Scan(&retried_as_run_id)
-	return retried_as_run_id, err
+	var i LockPatchRunForRetryRow
+	err := row.Scan(&i.RetriedAsRunID, &i.Status)
+	return i, err
 }
 
 const markPatchRunCancelledByUser = `-- name: MarkPatchRunCancelledByUser :execrows

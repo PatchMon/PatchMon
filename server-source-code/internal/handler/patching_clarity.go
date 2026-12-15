@@ -32,8 +32,6 @@ const (
 
 var awaitingApprovalStatuses = map[string]bool{"pending_approval": true, "validated": true, "pending_validation": true}
 
-var retryableStatuses = map[string]bool{"failed": true, "timed_out": true, "agent_disconnected": true, "cancelled": true}
-
 var knownPatchRunStatuses = map[string]bool{
 	"scheduled": true, "queued": true, "pending_validation": true, "pending_approval": true, "validated": true,
 	"approved": true, "running": true, "completed": true, "failed": true, "cancelled": true, "timed_out": true,
@@ -307,8 +305,8 @@ func (h *PatchingHandler) RetryRun(w http.ResponseWriter, r *http.Request) {
 		JSON(w, http.StatusBadRequest, map[string]string{"error": "A dry run cannot be retried as a patch run; start a new dry run instead", "code": "use_retry_validation"})
 		return
 	}
-	if !retryableStatuses[src.Status] {
-		JSON(w, http.StatusConflict, map[string]string{"error": "Only a failed, timed out, disconnected or cancelled run can be retried", "code": "not_retryable"})
+	if !store.IsRetryableRunStatus(src.Status) {
+		writeRunRequestError(w, notRetryable())
 		return
 	}
 	if src.RetriedAsRunID != nil {
@@ -397,6 +395,12 @@ func (h *PatchingHandler) stillPendingWindowsNames(ctx context.Context, hostID s
 }
 
 const alreadyRetriedCode = "already_retried"
+
+func notRetryable() *runRequestError {
+	return &runRequestError{Status: http.StatusConflict, Body: map[string]interface{}{
+		"error": "Only a failed, timed out, disconnected or cancelled run can be retried", "code": "not_retryable",
+	}}
+}
 
 func alreadyRetried(runID *string) *runRequestError {
 	body := map[string]interface{}{"error": "This run has already been retried", "code": alreadyRetriedCode}

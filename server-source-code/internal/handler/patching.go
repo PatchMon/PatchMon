@@ -2054,6 +2054,9 @@ func (h *PatchingHandler) createRun(ctx context.Context, host *models.Host, body
 	if errors.Is(err, store.ErrRunAlreadyRetried) {
 		return nil, alreadyRetried(nil)
 	}
+	if errors.Is(err, store.ErrRunNotRetryable) {
+		return nil, notRetryable()
+	}
 	if errors.Is(err, store.ErrRetrySourceNotFound) {
 		return nil, &runRequestError{Status: http.StatusNotFound, Body: map[string]interface{}{"error": "Patch run not found"}}
 	}
