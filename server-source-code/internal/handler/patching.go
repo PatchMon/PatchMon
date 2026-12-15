@@ -1284,6 +1284,8 @@ func (h *PatchingHandler) ApproveRun(w http.ResponseWriter, r *http.Request) {
 			JSON(w, http.StatusConflict, map[string]string{"error": activePatchRunMessage})
 		case errors.Is(err, store.ErrApprovalRuleChanged):
 			JSON(w, http.StatusConflict, map[string]string{"error": approvalRuleChangedMessage, "code": approvalRuleChangedCode})
+		case errors.Is(err, store.ErrPatchRunHostNotFound):
+			JSON(w, http.StatusNotFound, map[string]string{"error": "Host not found"})
 		default:
 			h.log.Error("patching: approve and create run error", "error", err)
 			JSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to create patch run"})
@@ -2059,6 +2061,9 @@ func (h *PatchingHandler) createRun(ctx context.Context, host *models.Host, body
 	}
 	if errors.Is(err, store.ErrRetrySourceNotFound) {
 		return nil, &runRequestError{Status: http.StatusNotFound, Body: map[string]interface{}{"error": "Patch run not found"}}
+	}
+	if errors.Is(err, store.ErrPatchRunHostNotFound) {
+		return nil, &runRequestError{Status: http.StatusNotFound, Body: map[string]interface{}{"error": "Host not found"}}
 	}
 	if err != nil {
 		h.log.Error("patching: create run error", "error", err)

@@ -877,6 +877,8 @@ type Querier interface {
 	// Locked before the pending row, in the same order as a policy write, which stamps hosts first.
 	LockHostForDelivery(ctx context.Context, id string) (LockHostForDeliveryRow, error)
 	LockHostForDisruption(ctx context.Context, hostID string) error
+	// Run writes lock the host before any run row, the order a host delete and its cascade lock them in.
+	LockHostForPatchRunWrite(ctx context.Context, id string) (string, error)
 	LockHostForPolicy(ctx context.Context, id string) (bool, error)
 	LockHostGroupForPolicy(ctx context.Context, id string) (bool, error)
 	LockMCPConsentSession(ctx context.Context, arg LockMCPConsentSessionParams) (string, error)

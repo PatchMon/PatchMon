@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
@@ -693,5 +694,68 @@ func TestRetryOfARunThatFinishedMeanwhileIsRefused(t *testing.T) {
 		&store.CreateRunOpts{RetryOf: &completed})
 	if !errors.Is(err, store.ErrRunNotRetryable) {
 		t.Fatalf("store retry of a completed run: %v", err)
+	}
+}
+
+func waitForRunWriteToBlock(t *testing.T, d *database.DB) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		var n int
+		if err := d.RawQueryRow(context.Background(), `SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		if n > 0 {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("the run write never waited on the host delete")
+}
+
+func TestRunWritesWaitForAHostDeleteInsteadOfDeadlocking(t *testing.T) {
+	alice := uuid.NewString()
+	d := fourEyesDB(t, false, alice)
+	ctx := hostctx.WithDB(context.Background(), d)
+	runs := store.NewPatchRunsStore(d)
+
+	for _, tc := range []struct {
+		name   string
+		status string
+		write  func(host, src string) error
+		want   error
+	}{
+		{"retry", "failed", func(host, src string) error {
+			_, err := runs.CreateRun(ctx, uuid.NewString(), host, uuid.NewString(), "patch_all", nil, nil, &alice, false, nil, nil, nil, nil, &store.CreateRunOpts{RetryOf: &src})
+			return err
+		}, store.ErrRetrySourceNotFound},
+		{"approve", "pending_approval", func(host, src string) error {
+			return runs.ApproveAndCreateRun(ctx, src, &alice, uuid.NewString(), host, uuid.NewString(), "patch_all", nil, nil, &alice, nil, nil, nil, nil, nil)
+		}, store.ErrPatchRunHostNotFound},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			host := insertBulkTestHost(t, d, "apt")
+			src := clarityRun(t, d, host, "patch_all", tc.status, &alice, false, nil)
+			del, err := d.Begin(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = del.Rollback(context.Background()) }()
+			if _, err := del.Exec(context.Background(), `SELECT 1 FROM hosts WHERE id = $1 FOR UPDATE`, host); err != nil {
+				t.Fatal(err)
+			}
+			done := make(chan error, 1)
+			go func() { done <- tc.write(host, src) }()
+			waitForRunWriteToBlock(t, d)
+			if _, err := del.Exec(context.Background(), `DELETE FROM hosts WHERE id = $1`, host); err != nil {
+				t.Fatalf("host delete: %v", err)
+			}
+			if err := del.Commit(context.Background()); err != nil {
+				t.Fatalf("host delete commit: %v", err)
+			}
+			if err := <-done; !errors.Is(err, tc.want) {
+				t.Fatalf("run write after the host was deleted: %v, want %v", err, tc.want)
+			}
+		})
 	}
 }

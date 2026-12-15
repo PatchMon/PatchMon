@@ -2489,6 +2489,17 @@ func (q *Queries) ListRecentPatchRuns(ctx context.Context, arg ListRecentPatchRu
 	return items, nil
 }
 
+const lockHostForPatchRunWrite = `-- name: LockHostForPatchRunWrite :one
+SELECT id FROM hosts WHERE id = $1 FOR KEY SHARE
+`
+
+// Run writes lock the host before any run row, the order a host delete and its cascade lock them in.
+func (q *Queries) LockHostForPatchRunWrite(ctx context.Context, id string) (string, error) {
+	row := q.db.QueryRow(ctx, lockHostForPatchRunWrite, id)
+	err := row.Scan(&id)
+	return id, err
+}
+
 const lockPatchBatch = `-- name: LockPatchBatch :one
 SELECT max_concurrent FROM patch_batches WHERE id = $1 FOR UPDATE
 `

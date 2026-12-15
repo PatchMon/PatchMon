@@ -539,6 +539,10 @@ WHERE host_id = $1 AND status IN ('queued', 'pending_validation', 'running')
 ORDER BY created_at DESC
 LIMIT 1;
 
+-- Run writes lock the host before any run row, the order a host delete and its cascade lock them in.
+-- name: LockHostForPatchRunWrite :one
+SELECT id FROM hosts WHERE id = $1 FOR KEY SHARE;
+
 -- name: LockPatchRunForRetry :one
 SELECT retried_as_run_id, status FROM patch_runs WHERE id = $1 FOR NO KEY UPDATE;
 

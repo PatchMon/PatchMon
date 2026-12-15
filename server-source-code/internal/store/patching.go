@@ -690,6 +690,17 @@ var ErrRunAlreadyRetried = errors.New("patch run already retried")
 // ErrRetrySourceNotFound means the run to retry no longer exists.
 var ErrRetrySourceNotFound = errors.New("patch run to retry not found")
 
+// ErrPatchRunHostNotFound means the run's host was deleted while the run was being written.
+var ErrPatchRunHostNotFound = errors.New("patch run host not found")
+
+func lockRunHost(ctx context.Context, q *db.Queries, hostID string) error {
+	_, err := q.LockHostForPatchRunWrite(ctx, hostID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrPatchRunHostNotFound
+	}
+	return err
+}
+
 // ErrRunNotRetryable means the run to retry is no longer in a status that can be retried.
 var ErrRunNotRetryable = errors.New("patch run can no longer be retried")
 
@@ -887,6 +898,12 @@ func (s *PatchRunsStore) CreateRun(ctx context.Context, id, hostID, jobID, patch
 	if err := recheckApproval(ctx, tx, q, opts); err != nil {
 		return params.ID, err
 	}
+	if err := lockRunHost(ctx, q, hostID); err != nil {
+		if errors.Is(err, ErrPatchRunHostNotFound) && opts.RetryOf != nil {
+			return params.ID, ErrRetrySourceNotFound
+		}
+		return params.ID, err
+	}
 	if opts.PolicyClaim != nil {
 		if err := lockPolicyClaim(ctx, q, opts.PolicyClaim, hostID, params.ID); err != nil {
 			return params.ID, err
@@ -945,6 +962,9 @@ func (s *PatchRunsStore) ApproveAndCreateRun(ctx context.Context, validationRunI
 	}()
 	q := d.Queries.WithTx(tx)
 	if err := recheckApproval(ctx, tx, q, &runOpts); err != nil {
+		return err
+	}
+	if err := lockRunHost(ctx, q, hostID); err != nil {
 		return err
 	}
 	n, err := q.MarkValidationApproved(ctx, db.MarkValidationApprovedParams{
