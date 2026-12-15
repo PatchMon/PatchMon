@@ -261,11 +261,12 @@ describe("single-host patch review", () => {
 		});
 		await waitFor(() => expect(getPreflight).toHaveBeenCalled());
 		await waitFor(() =>
-			expect(
-				screen.queryByTestId("patch-review-sentences"),
-			).not.toBeInTheDocument(),
+			expect(document.getElementById("patch-wizard-title")).not.toBeNull(),
 		);
 		expect(screen.queryByText(/Patch win-01/)).not.toBeInTheDocument();
+		expect(
+			screen.queryByTestId("patch-review-sentences"),
+		).not.toBeInTheDocument();
 	});
 
 	it("can switch to the step-by-step wizard", async () => {
