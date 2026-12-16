@@ -26,7 +26,7 @@ export const renderMonthEvent = (info) => {
 	return (
 		<>
 			{info.timeText && <div className={info.timeClass}>{info.timeText}</div>}
-			<div className={info.titleClass}>
+			<div className={info.titleClass} title={info.event.title}>
 				<span aria-hidden="true">{short}</span>
 				<span className="sr-only">{info.event.title}</span>
 			</div>

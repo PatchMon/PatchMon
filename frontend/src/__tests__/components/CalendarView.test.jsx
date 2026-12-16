@@ -73,6 +73,10 @@ describe("CalendarView with FullCalendar", () => {
 		expect(screen.getByText("Patch window: nightly servers")).toHaveClass(
 			"sr-only",
 		);
+		expect(screen.getByText("Window").parentElement).toHaveAttribute(
+			"title",
+			"Patch window: nightly servers",
+		);
 		expect(screen.getByText("20:00")).toBeInTheDocument();
 	});
 
