@@ -224,6 +224,20 @@
 	.row-hover {
 		@apply hover:bg-secondary-50 dark:hover:bg-secondary-700/50;
 	}
+
+	.toast-surface {
+		background-color: var(--glass-surface-strong, #ffffff);
+		border: 1px solid var(--card-border, #e5e7eb);
+		box-shadow: var(
+			--glass-shadow-raised,
+			0 10px 15px -3px rgba(15, 23, 42, 0.1),
+			0 4px 6px -4px rgba(15, 23, 42, 0.1)
+		);
+	}
+
+	.dark .toast-surface {
+		background-color: var(--glass-surface-strong, var(--card-bg, #1e293b));
+	}
 }
 
 @layer utilities {

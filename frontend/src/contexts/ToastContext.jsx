@@ -51,10 +51,11 @@ export function ToastProvider({ children }) {
 }
 
 function ToastContainer({ toasts, onRemove }) {
-	if (toasts.length === 0) return null;
-
 	return (
-		<div className="fixed bottom-4 right-4 z-[130] flex flex-col gap-2 max-w-sm">
+		<div
+			role="status"
+			className="fixed bottom-4 right-4 z-[130] flex flex-col gap-2 max-w-sm"
+		>
 			{toasts.map((toast) => (
 				<Toast key={toast.id} toast={toast} onRemove={onRemove} />
 			))}
@@ -62,30 +63,51 @@ function ToastContainer({ toasts, onRemove }) {
 	);
 }
 
-function Toast({ toast, onRemove }) {
-	const icons = {
-		success: <CheckCircle className="h-5 w-5 text-green-400" />,
-		error: <XCircle className="h-5 w-5 text-red-400" />,
-		warning: <AlertTriangle className="h-5 w-5 text-yellow-400" />,
-		info: <Info className="h-5 w-5 text-blue-400" />,
-	};
+const TOAST_TONES = {
+	success: {
+		Icon: CheckCircle,
+		icon: "text-success-600 dark:text-success-400",
+		accent: "bg-success-500",
+	},
+	error: {
+		Icon: XCircle,
+		icon: "text-danger-600 dark:text-danger-400",
+		accent: "bg-danger-500",
+	},
+	warning: {
+		Icon: AlertTriangle,
+		icon: "text-warning-600 dark:text-warning-400",
+		accent: "bg-warning-500",
+	},
+	info: {
+		Icon: Info,
+		icon: "text-primary-600 dark:text-primary-400",
+		accent: "bg-primary-500",
+	},
+};
 
-	const bgColors = {
-		success: "bg-green-900/90 border-green-700",
-		error: "bg-red-900/90 border-red-700",
-		warning: "bg-yellow-900/90 border-yellow-700",
-		info: "bg-blue-900/90 border-blue-700",
-	};
+function Toast({ toast, onRemove }) {
+	const tone = TOAST_TONES[toast.type] || TOAST_TONES.info;
+	const { Icon } = tone;
 
 	return (
 		<div
-			className={`flex items-start gap-3 p-4 rounded-lg border shadow-lg animate-slide-in ${bgColors[toast.type] || bgColors.info}`}
+			data-toast-type={toast.type}
+			className="toast-surface relative flex items-start gap-3 overflow-hidden rounded-lg p-4 pl-5 animate-slide-in"
 		>
-			{icons[toast.type] || icons.info}
-			<p className="flex-1 text-sm text-gray-100">{toast.message}</p>
+			<span
+				aria-hidden="true"
+				className={`absolute inset-y-0 left-0 w-[3px] ${tone.accent}`}
+			/>
+			<Icon className={`h-5 w-5 flex-shrink-0 ${tone.icon}`} />
+			<p className="flex-1 text-sm text-secondary-900 dark:text-white">
+				{toast.message}
+			</p>
 			<button
+				type="button"
+				aria-label="Dismiss"
 				onClick={() => onRemove(toast.id)}
-				className="text-gray-400 hover:text-gray-200 transition-colors"
+				className="text-secondary-500 hover:text-secondary-700 dark:text-secondary-300 dark:hover:text-white transition-colors"
 			>
 				<X className="h-4 w-4" />
 			</button>
