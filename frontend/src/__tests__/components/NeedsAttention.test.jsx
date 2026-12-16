@@ -93,6 +93,20 @@ describe("NeedsAttention", () => {
 		expect(screen.queryByText("Needs attention")).toBeNull();
 	});
 
+	it("labels an install with no reporting hosts as getting started", async () => {
+		get.mockResolvedValue({
+			data: { total: 0, items: [], summary: { total_hosts: 0 } },
+		});
+		renderCard();
+		expect(
+			await screen.findByRole("heading", {
+				name: "No hosts are reporting yet.",
+			}),
+		).toBeInTheDocument();
+		expect(screen.getByText("Getting started")).toBeInTheDocument();
+		expect(screen.queryByText("All clear")).toBeNull();
+	});
+
 	it("offers a retry when the first load fails", async () => {
 		get.mockRejectedValue({ response: { status: 500 } });
 		renderCard();
