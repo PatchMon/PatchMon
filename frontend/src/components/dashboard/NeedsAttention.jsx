@@ -163,7 +163,7 @@ const NeedsAttention = () => {
 				/>
 				<div className="flex-1 min-w-0">
 					<p className="text-xs font-medium text-secondary-500 dark:text-secondary-400">
-						Needs attention
+						{items.length > 0 ? "Needs attention" : "All clear"}
 					</p>
 					<h2
 						id="needs-attention-sentence"

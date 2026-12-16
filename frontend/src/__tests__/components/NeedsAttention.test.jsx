@@ -70,6 +70,8 @@ describe("NeedsAttention", () => {
 		]);
 		expect(links[0]).toHaveTextContent("Patch run failed");
 		expect(links[1]).toHaveTextContent("Offline");
+		expect(screen.getByText("Needs attention")).toBeInTheDocument();
+		expect(screen.queryByText("All clear")).toBeNull();
 	});
 
 	it("says all hosts are up to date with no list", async () => {
@@ -87,6 +89,8 @@ describe("NeedsAttention", () => {
 			}),
 		).toBeInTheDocument();
 		expect(screen.queryByRole("list")).not.toBeInTheDocument();
+		expect(screen.getByText("All clear")).toBeInTheDocument();
+		expect(screen.queryByText("Needs attention")).toBeNull();
 	});
 
 	it("offers a retry when the first load fails", async () => {
