@@ -265,7 +265,7 @@ describe("Alert badges", () => {
 		(type) => {
 			const { container } = render(<TypeBadge type={type} />);
 			const badge = container.firstChild;
-			expect(badge.className).toContain("bg-secondary-100");
+			expect(badge).toHaveClass("badge-secondary");
 			expect(badge.className).not.toMatch(/danger|purple|indigo|amber|red-/);
 		},
 	);

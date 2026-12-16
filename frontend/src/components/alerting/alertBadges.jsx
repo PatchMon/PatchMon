@@ -4,8 +4,6 @@ import { humaniseIdentifier } from "../../utils/humanise";
 
 const BADGE = "px-2 py-1 text-xs font-medium rounded";
 const NEUTRAL = "bg-gray-100 text-gray-800 dark:bg-gray-700 dark:text-gray-200";
-const TYPE_NEUTRAL =
-	"bg-secondary-100 text-secondary-800 dark:bg-secondary-700 dark:text-secondary-200";
 
 const SEVERITY_STYLES = {
 	informational:
@@ -61,7 +59,7 @@ export const TypeBadge = ({ type }) => {
 	}
 	const Icon = TYPE_ICONS[type];
 	return (
-		<span className={`inline-flex items-center gap-1 ${BADGE} ${TYPE_NEUTRAL}`}>
+		<span className={`badge-secondary gap-1 ${BADGE}`}>
 			{Icon && <Icon className="h-3 w-3" />}
 			{formatAlertType(type)}
 		</span>
