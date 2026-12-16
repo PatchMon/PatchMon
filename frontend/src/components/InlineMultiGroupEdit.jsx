@@ -345,9 +345,7 @@ const InlineMultiGroupEdit = ({
 	return (
 		<div className={`flex items-center gap-1 group ${className}`}>
 			{displayGroups.length === 0 ? (
-				<span className="inline-flex items-center px-2.5 py-0.5 rounded-md text-xs font-medium bg-secondary-100 text-secondary-800">
-					Ungrouped
-				</span>
+				<span className="badge-secondary">Ungrouped</span>
 			) : compactEnabled ? (
 				<div
 					ref={areaRef}

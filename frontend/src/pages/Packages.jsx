@@ -787,7 +787,7 @@ const Packages = () => {
 						</span>
 					) : (
 						<div className="flex flex-col gap-1">
-							<span className="badge-success w-fit">Up to Date</span>
+							<span className="badge-success w-fit">Up to date</span>
 							<PossibleAppStoreUpdate
 								pkg={pkg}
 								hostRow={possibleUpdateRowFor(pkg)}
@@ -1517,7 +1517,7 @@ const Packages = () => {
 																) : (
 																	<span className="inline-flex flex-col gap-1">
 																		<span className="badge-success text-xs w-fit">
-																			Up to Date
+																			Up to date
 																		</span>
 																		<PossibleAppStoreUpdate
 																			pkg={pkg}

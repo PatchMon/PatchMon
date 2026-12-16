@@ -1410,7 +1410,7 @@ Default columns:
 | **(select)** | Checkbox. Tick to include the package in a multi-host patch run. |
 | **Package** | Package name with a `Package` icon. Click the name to open the Package Detail page. An `Info` bubble appears when the package has a description; click it to see the description in a modal. |
 | **Installed On** | Number of hosts with the package. When some (but not all) of those hosts need an update, the column shows `N/M hosts` (for example `3/12 hosts` means 3 of 12 are outdated). Clicking the cell opens the relevant set of hosts on the Hosts page. |
-| **Status** | One of three badges: **Up to Date** (green), **Update Available** (amber), **Security Update Available** (red, with a shield icon). |
+| **Status** | One of three badges: **Up to date** (green), **Update Available** (amber), **Security Update Available** (red, with a shield icon). |
 | **Latest Version** | The newest version PatchMon has seen reported across all hosts for this package. |
 | **Source Repos** | Repo chips. Each chip links to that repository. If more than three sources are reported, the overflow is shown as `+N`. |
 
@@ -1429,7 +1429,7 @@ A package is "security" when at least one host sees a security-flagged update fo
 ### Sorting and Pagination
 
 - Click any sortable column header to toggle sort direction.
-- The status sort uses a priority: **Security Update Available** first, then **Update Available**, then **Up to Date**, so ascending order puts the highest-risk packages at the top.
+- The status sort uses a priority: **Security Update Available** first, then **Update Available**, then **Up to date**, so ascending order puts the highest-risk packages at the top.
 - The page size selector (bottom of the table) supports 25, 50, 100, or 200 rows. Your choice is remembered per browser.
 
 ### Clicking into a Package
@@ -1440,7 +1440,7 @@ Clicking a package name (or using the filter chip from a host's detail page) ope
 
 Lists every host where the package is installed. Key elements:
 
-- Top summary cards: **Updates Needed**, **Latest Version**, **Updated** (when PatchMon last saw a report for the package), **Hosts with Package**, **Up to Date**.
+- Top summary cards: **Updates Needed**, **Latest Version**, **Updated** (when PatchMon last saw a report for the package), **Hosts with Package**, **Up to date**.
 - A **Source Repositories** strip showing every repo across the fleet that supplies this package (click through to a repo detail).
 - **Description** panel: the package description as reported by the host's package manager.
 - **Only pending** filter: ticked by default; untick to see every host, including ones already up to date.
@@ -1612,7 +1612,7 @@ A searchable, paginated list of every package PatchMon has seen delivered throug
 
 - Package name (link to the Package Detail page).
 - Latest version.
-- Status badge: **Up to Date**, **Update Available**, or **Security Update**.
+- Status badge: **Up to date**, **Update Available**, or **Security Update**.
 - Source repo chip.
 
 This is the easy way to audit "which packages on my fleet come from this third-party repository?"
