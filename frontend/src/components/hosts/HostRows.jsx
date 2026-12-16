@@ -530,7 +530,11 @@ const renderHostCell = (column, host, p) => {
 					onClick={() =>
 						onNavigate(`/packages?host=${host.id}&filter=security-updates`)
 					}
-					className="text-sm text-red-600 hover:text-red-900 dark:text-red-400 dark:hover:text-red-300 font-medium hover:underline"
+					className={`text-sm font-medium hover:underline ${
+						host.securityUpdatesCount > 0
+							? "text-danger-600 hover:text-danger-700 dark:text-danger-400 dark:hover:text-danger-300"
+							: "text-secondary-900 hover:text-secondary-700 dark:text-white dark:hover:text-secondary-200"
+					}`}
 					title="View security updates for this host"
 				>
 					{host.securityUpdatesCount || 0}
@@ -769,7 +773,11 @@ const HostMobileCardImpl = ({
 						onClick={() =>
 							onNavigate(`/packages?host=${host.id}&filter=security-updates`)
 						}
-						className="text-sm text-danger-600 hover:text-danger-700 dark:text-danger-400 dark:hover:text-danger-300 font-medium min-h-[44px] flex items-center"
+						className={`text-sm font-medium min-h-[44px] flex items-center ${
+							host.securityUpdatesCount > 0
+								? "text-danger-600 hover:text-danger-700 dark:text-danger-400 dark:hover:text-danger-300"
+								: "text-secondary-900 hover:text-secondary-700 dark:text-white dark:hover:text-secondary-200"
+						}`}
 					>
 						{host.securityUpdatesCount || 0} Security
 					</button>
