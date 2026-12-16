@@ -5,6 +5,7 @@ import {
 	Container,
 	ExternalLink,
 	FileWarning,
+	Power,
 	RotateCcw,
 	Shield,
 	Square,
@@ -174,7 +175,7 @@ const RebootRowButton = ({ host, onRebootHost, mobile = false }) => {
 				}}
 				className={`inline-flex items-center justify-center rounded ${mobile ? "btn-outline min-h-[44px] min-w-[44px] px-3" : "p-1 hover:bg-secondary-100 dark:hover:bg-secondary-700"} ${note ? "opacity-50" : ""} text-secondary-600 hover:text-secondary-900 dark:text-secondary-300 dark:hover:text-white focus:outline-none focus:ring-2 focus:ring-primary-500`}
 			>
-				<RotateCcw className="h-4 w-4" />
+				<Power className="h-4 w-4" />
 			</button>
 		</Tooltip>
 	);

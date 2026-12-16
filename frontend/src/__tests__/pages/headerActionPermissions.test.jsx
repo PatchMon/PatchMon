@@ -220,6 +220,43 @@ describe("Host page Patch all", () => {
 		await screen.findAllByText("alpha");
 		expect(patchAll()).toBeTruthy();
 	});
+
+	describe("by outdated package count", () => {
+		let original;
+		const withOutdated = (count) =>
+			dashboardAPI.getHostDetail.mockImplementation(async () => {
+				const { data } = await original();
+				return { data: { ...data, stats: { outdated_packages: count } } };
+			});
+		beforeEach(() => {
+			original = dashboardAPI.getHostDetail.getMockImplementation();
+			perms.current = new Set([...viewOnly, "can_manage_patching"]);
+		});
+		afterEach(() => {
+			dashboardAPI.getHostDetail.mockImplementation(original);
+		});
+
+		it("is disabled with the reason and no emphasis when nothing is outdated", async () => {
+			withOutdated(0);
+			renderAt("/hosts/h1", <HostDetail />, "/hosts/:hostId");
+			await screen.findAllByText("alpha");
+			const button = screen.getByRole("button", {
+				name: "Patch all: Nothing to patch",
+			});
+			expect(button).toBeDisabled();
+			expect(button.closest(".emphasis-frame")).toBeNull();
+		});
+
+		it("carries the emphasis frame when packages are outdated", async () => {
+			withOutdated(4);
+			renderAt("/hosts/h1", <HostDetail />, "/hosts/:hostId");
+			await screen.findAllByText("alpha");
+			expect(patchAll().closest(".emphasis-frame")).not.toBeNull();
+			expect(patchAll()).not.toHaveAccessibleName(
+				"Patch all: Nothing to patch",
+			);
+		});
+	});
 });
 
 describe("Packages page Patch all", () => {

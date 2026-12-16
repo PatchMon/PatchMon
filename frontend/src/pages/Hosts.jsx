@@ -19,6 +19,7 @@ import {
 	FolderPlus,
 	GripVertical,
 	Plus,
+	Power,
 	RefreshCw,
 	RotateCcw,
 	Search,
@@ -2353,7 +2354,7 @@ const Hosts = () => {
 						aria-label="Reboot selected hosts"
 						className="btn-outline flex items-center gap-1.5 px-3 min-h-[44px] sm:min-h-[36px] text-sm"
 					>
-						<RotateCcw className="h-4 w-4 flex-shrink-0" />
+						<Power className="h-4 w-4 flex-shrink-0" />
 						<span className="hidden sm:inline">Reboot selected</span>
 					</button>
 				)}

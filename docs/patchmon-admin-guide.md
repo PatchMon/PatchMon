@@ -842,11 +842,11 @@ After a refusal the agent keeps checking in but holds back its package report, r
 |--------|--------------|:---:|
 | **Apply** | Appears only when pending config changes (e.g. integration toggles) need to be pushed to the agent. | Yes |
 | **Fetch Report** | Sends a WebSocket command asking the agent to collect and submit a fresh report now. Shown only with `can_manage_hosts`. | Yes |
-| **Patch all** | Opens the Patching wizard pre-scoped to this host. Shown only with `can_manage_patching`. On Windows hosts it needs agent 2.1.4 or later (see [Windows patching](#windows-patching)). | Yes |
-| **Reboot** (anticlockwise arrow) | Asks you to confirm, with an optional delay, then reboots the host. Shown only with `can_reboot_hosts`. Greyed out, with the reason in its tooltip, when the host's `policy.yaml` disallows reboots. See [Rebooting hosts](#rebooting-hosts). | Sent when the agent is online |
+| **Patch all** | Opens the Patching wizard pre-scoped to this host. Shown only with `can_manage_patching`. Disabled, with **Nothing to patch** in its tooltip, when the host has no outdated packages; it is highlighted only when there is something to patch. On Windows hosts it needs agent 2.1.4 or later (see [Windows patching](#windows-patching)). | Yes |
+| **Reboot** (power icon) | Asks you to confirm, with an optional delay, then reboots the host. Shown only with `can_reboot_hosts`. Greyed out, with the reason in its tooltip, when the host's `policy.yaml` disallows reboots. See [Rebooting hosts](#rebooting-hosts). | Sent when the agent is online |
 | **Deploy Agent** (key icon) | Opens the Credentials modal with the install command and API credentials. Shown only with `can_manage_hosts`. | No |
 | **Refresh** (circular arrow) | Re-fetches host data from the PatchMon server (UI only). | No |
-| **Delete host** (trash icon) | Opens a confirmation dialog and then removes the host record. Shown only with `can_manage_hosts`. | No |
+| **Delete host** (trash icon) | Last, after a divider. Opens a confirmation dialog and then removes the host record. Shown only with `can_manage_hosts`. | No |
 
 #### Package statistics cards
 
