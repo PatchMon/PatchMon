@@ -30,6 +30,7 @@ describe("ToastProvider", () => {
 			</ToastProvider>,
 		);
 		expect(screen.getByRole("status")).toBeEmptyDOMElement();
+		expect(screen.getByRole("status")).toHaveAttribute("aria-atomic", "false");
 	});
 
 	it("uses the theme surface and normal text colour, not a saturated block", () => {
@@ -57,6 +58,10 @@ describe("ToastProvider", () => {
 
 	it("names the close button and removes the toast", () => {
 		show("error", "Failed to save");
+		expect(screen.getByRole("button", { name: "Dismiss" })).toHaveClass(
+			"min-h-[44px]",
+			"min-w-[44px]",
+		);
 		fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
 		expect(screen.queryByText("Failed to save")).toBeNull();
 	});

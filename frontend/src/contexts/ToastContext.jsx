@@ -54,6 +54,7 @@ function ToastContainer({ toasts, onRemove }) {
 	return (
 		<div
 			role="status"
+			aria-atomic="false"
 			className="fixed bottom-4 right-4 z-[130] flex flex-col gap-2 max-w-sm"
 		>
 			{toasts.map((toast) => (
@@ -107,7 +108,7 @@ function Toast({ toast, onRemove }) {
 				type="button"
 				aria-label="Dismiss"
 				onClick={() => onRemove(toast.id)}
-				className="text-secondary-500 hover:text-secondary-700 dark:text-secondary-300 dark:hover:text-white transition-colors"
+				className="-m-3 inline-flex min-h-[44px] min-w-[44px] flex-shrink-0 items-center justify-center text-secondary-500 hover:text-secondary-700 dark:text-secondary-300 dark:hover:text-white transition-colors md:m-0 md:min-h-0 md:min-w-0"
 			>
 				<X className="h-4 w-4" />
 			</button>
