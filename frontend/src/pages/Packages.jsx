@@ -807,10 +807,7 @@ const Packages = () => {
 			}
 			case "latestVersion":
 				return (
-					<div
-						className="text-sm text-secondary-900 dark:text-white max-w-[10rem] mx-auto truncate"
-						title={pkg.latestVersion || "N/A"}
-					>
+					<div className="text-sm text-secondary-900 dark:text-white whitespace-normal break-all">
 						{pkg.latestVersion || "N/A"}
 					</div>
 				);

@@ -179,8 +179,8 @@ While you are in Settings, the left sidebar shows the settings menu in place of 
 
 The settings menu groups pages into four sections, and only shows the pages your role can use:
 
-1. **User Management**: your own profile (everyone), users and roles, and social/SSO authentication
-2. **Host Management**: host groups (`can_manage_hosts`) and agent update behaviour
+1. **Users**: your own profile (everyone), users and roles, and social/SSO authentication
+2. **Hosts**: host groups (`can_manage_hosts`) and agent update behaviour
 3. **Integrations**: API integrations (auto-enrolment tokens) and AI Terminal
 4. **Server**: server URL, environment variables, branding, server version, metrics, and licence
 

@@ -1,12 +1,32 @@
 export const CALENDAR_KINDS = [
-	{ id: "policy_window", label: "Policy windows", color: "#3b82f6" },
-	{ id: "patch_run", label: "Patch runs", color: "#10b981" },
-	{ id: "approval_deadline", label: "Approval deadlines", color: "#f59e0b" },
-	{ id: "reboot", label: "Reboots", color: "#f97316" },
-	{ id: "rollout_ring", label: "Rollout rings", color: "#8b5cf6" },
-	{ id: "scheduled_report", label: "Scheduled reports", color: "#06b6d4" },
-	{ id: "server_job", label: "Server jobs", color: "#6b7280" },
-	{ id: "alert", label: "Alerts", color: "#ef4444" },
+	{
+		id: "policy_window",
+		label: "Policy windows",
+		short: "Window",
+		color: "#3b82f6",
+	},
+	{ id: "patch_run", label: "Patch runs", short: "Run", color: "#10b981" },
+	{
+		id: "approval_deadline",
+		label: "Approval deadlines",
+		short: "Approval",
+		color: "#f59e0b",
+	},
+	{ id: "reboot", label: "Reboots", short: "Reboot", color: "#f97316" },
+	{
+		id: "rollout_ring",
+		label: "Rollout rings",
+		short: "Ring",
+		color: "#8b5cf6",
+	},
+	{
+		id: "scheduled_report",
+		label: "Scheduled reports",
+		short: "Report",
+		color: "#06b6d4",
+	},
+	{ id: "server_job", label: "Server jobs", short: "Job", color: "#6b7280" },
+	{ id: "alert", label: "Alerts", short: "Alert", color: "#ef4444" },
 ];
 
 export const CALENDAR_STATUSES = [
