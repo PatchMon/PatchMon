@@ -518,7 +518,11 @@ const renderHostCell = (column, host, p) => {
 					onClick={() =>
 						onNavigate(`/packages?host=${host.id}&filter=outdated`)
 					}
-					className="text-sm text-primary-600 hover:text-primary-900 dark:text-primary-400 dark:hover:text-primary-300 font-medium hover:underline"
+					className={`text-sm font-medium hover:underline ${
+						host.updatesCount > 0
+							? "text-primary-600 hover:text-primary-900 dark:text-primary-400 dark:hover:text-primary-300"
+							: "text-secondary-900 hover:text-secondary-700 dark:text-white dark:hover:text-secondary-200"
+					}`}
 					title="View outdated packages for this host"
 				>
 					{host.updatesCount || 0}
@@ -763,7 +767,11 @@ const HostMobileCardImpl = ({
 						onClick={() =>
 							onNavigate(`/packages?host=${host.id}&filter=outdated`)
 						}
-						className="text-sm text-primary-600 hover:text-primary-900 dark:text-primary-400 dark:hover:text-primary-300 font-medium min-h-[44px] flex items-center"
+						className={`text-sm font-medium min-h-[44px] flex items-center ${
+							host.updatesCount > 0
+								? "text-primary-600 hover:text-primary-900 dark:text-primary-400 dark:hover:text-primary-300"
+								: "text-secondary-900 hover:text-secondary-700 dark:text-white dark:hover:text-secondary-200"
+						}`}
 					>
 						{host.updatesCount || 0} Updates
 					</button>
