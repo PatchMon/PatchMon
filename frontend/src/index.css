@@ -645,8 +645,8 @@ html:not(.dark) .patchmon-mesh-bg {
 	--glass-control-border: rgba(15, 23, 42, 0.16);
 	--glass-blur: blur(20px) saturate(160%);
 	--glass-glow: rgba(37, 99, 235, 0.45);
-	--glass-indicator-bg: rgba(37, 99, 235, 0.12);
-	--glass-indicator-ring: rgba(37, 99, 235, 0.22);
+	--glass-indicator-bg: rgba(37, 99, 235, 0.2);
+	--glass-indicator-ring: rgba(37, 99, 235, 0.5);
 	--glass-blob-opacity: 0.45;
 	--glass-ease: cubic-bezier(0.22, 1, 0.36, 1);
 	--glass-segment-surface: rgba(255, 255, 255, 0.92);
