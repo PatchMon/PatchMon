@@ -667,7 +667,7 @@ html:not(.dark) .patchmon-mesh-bg {
 	--glass-surface-strong: rgba(15, 23, 42, 0.94);
 	--glass-surface-solid: #1e293b;
 	--glass-subtle: rgba(255, 255, 255, 0.04);
-	--glass-control-bg: rgba(255, 255, 255, 0.05);
+	--glass-control-bg: color-mix(in srgb, var(--glass-surface-solid) 94%, #fff);
 	--glass-control-border: rgba(255, 255, 255, 0.16);
 	--glass-glow: rgba(59, 130, 246, 0.5);
 	--glass-indicator-bg: rgba(37, 99, 235, 0.85);

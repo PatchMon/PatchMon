@@ -66,6 +66,17 @@ describe("glassShellVars", () => {
 		expect(vars["--app-bg-primary"]).toBe("#0a0820");
 	});
 
+	it("gives dark buttons the same opaque fill as selects", () => {
+		const vars = glassShellVars(true, { cardBg: "#1a1f3a" });
+		expect(vars["--theme-button-bg"]).toBe(
+			"color-mix(in srgb, var(--glass-surface-solid) 94%, #fff)",
+		);
+		expect(vars["--theme-button-hover"]).toBe(
+			"color-mix(in srgb, var(--glass-surface-solid) 88%, #fff)",
+		);
+		expect(vars["--glass-surface-solid"]).toBe("rgba(26, 31, 58, 1)");
+	});
+
 	it("keeps light cards near-opaque whether or not blur is supported", () => {
 		vi.stubGlobal("CSS", { supports: () => true });
 		expect(glassShellVars(false)["--card-bg"]).toBe(
