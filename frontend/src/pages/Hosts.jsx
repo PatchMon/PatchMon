@@ -21,7 +21,6 @@ import {
 	Plus,
 	Power,
 	RefreshCw,
-	RotateCcw,
 	Search,
 	Send,
 	Server,
@@ -2022,7 +2021,7 @@ const Hosts = () => {
 					onClick={handleNeedsUpdatesClick}
 				/>
 				<StatPill
-					icon={RotateCcw}
+					icon={Power}
 					iconClass="text-orange-600"
 					label="Needs Reboots"
 					short="Reboots"

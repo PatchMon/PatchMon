@@ -28,6 +28,7 @@ import {
 	Folder,
 	GitBranch,
 	Package,
+	Power,
 	RefreshCw,
 	RotateCcw,
 	Save,
@@ -877,7 +878,7 @@ const Dashboard = ({ onEditModeChange }) => {
 			case "hostsNeedingReboot":
 				return (
 					<StatPill
-						icon={RotateCcw}
+						icon={Power}
 						iconClass={statTone(stats.cards.hostsNeedingReboot > 0).iconClass}
 						label="Needs Reboots"
 						short="Reboots"
