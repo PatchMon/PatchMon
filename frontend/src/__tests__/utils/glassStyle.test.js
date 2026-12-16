@@ -66,17 +66,25 @@ describe("glassShellVars", () => {
 		expect(vars["--app-bg-primary"]).toBe("#0a0820");
 	});
 
-	it("uses translucent white in light mode when blur is supported", () => {
+	it("keeps light cards near-opaque whether or not blur is supported", () => {
 		vi.stubGlobal("CSS", { supports: () => true });
 		expect(glassShellVars(false)["--card-bg"]).toBe(
-			"rgba(255, 255, 255, 0.58)",
+			"rgba(255, 255, 255, 0.88)",
+		);
+		expect(glassShellVars(false)["--card-bg-hover"]).toBe(
+			"rgba(255, 255, 255, 0.94)",
+		);
+		expect(glassShellVars(false)["--sidebar-bg"]).toBe(
+			"rgba(255, 255, 255, 0.8)",
 		);
 		vi.unstubAllGlobals();
 	});
 
 	it("falls back to near-opaque surfaces without backdrop-filter", () => {
 		vi.stubGlobal("CSS", { supports: () => false });
-		expect(glassShellVars(false)["--card-bg"]).toBe("rgba(255, 255, 255, 0.9)");
+		expect(glassShellVars(false)["--card-bg"]).toBe(
+			"rgba(255, 255, 255, 0.88)",
+		);
 		expect(glassShellVars(false)["--sidebar-blur"]).toBe("none");
 		vi.unstubAllGlobals();
 	});

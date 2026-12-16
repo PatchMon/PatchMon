@@ -108,7 +108,7 @@ export const glassShellVars = (isDark, appColours) => {
 	return {
 		"--app-bg-primary": "#eef2f7",
 		"--sidebar-bg": blur
-			? "rgba(255, 255, 255, 0.6)"
+			? "rgba(255, 255, 255, 0.8)"
 			: "rgba(255,255,255,0.96)",
 		"--sidebar-blur": shellBlur,
 		"--topbar-bg": blur
@@ -117,11 +117,9 @@ export const glassShellVars = (isDark, appColours) => {
 		"--topbar-blur": shellBlur,
 		"--button-bg": "rgba(255, 255, 255, 0.6)",
 		"--button-blur": buttonBlur,
-		"--card-bg": blur
-			? "rgba(255, 255, 255, 0.58)"
-			: "rgba(255, 255, 255, 0.9)",
+		"--card-bg": "rgba(255, 255, 255, 0.88)",
 		"--card-border": "rgba(15, 23, 42, 0.08)",
-		"--card-bg-hover": "rgba(255, 255, 255, 0.72)",
+		"--card-bg-hover": "rgba(255, 255, 255, 0.94)",
 		"--theme-button-bg": "rgba(255, 255, 255, 0.6)",
 		"--theme-button-hover": "rgba(255, 255, 255, 0.85)",
 		"--glass-surface-solid": "#ffffff",
