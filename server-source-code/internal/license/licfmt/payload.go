@@ -14,12 +14,16 @@ import (
 // TimeLayout is the only accepted timestamp form inside a payload.
 const TimeLayout = "2006-01-02T15:04:05Z"
 
-// Version is the payload version implemented by this package.
-const Version = 1
+// Version is the base payload version; VersionLabelled adds the optional label and label_colour fields.
+const (
+	Version         = 1
+	VersionLabelled = 2
+)
 
 // Limits from design doc section 6.3.
 const (
 	MaxCustomerBytes = 200
+	MaxLabelBytes    = 40
 	MaxCap           = 1000000
 	MaxGraceDays     = 30
 	maxInt           = 1<<31 - 1
@@ -37,28 +41,30 @@ const (
 	OverLimitBlock = "block"
 )
 
-// Payload is the v1 licence payload. Field order here is the canonical order.
+// Payload is the licence payload. Field order here is the canonical order.
 type Payload struct {
-	Customer   string
-	CustomerID string
-	DocID      string
-	Expires    time.Time
-	GraceDays  int
-	InstallID  string
-	Issued     time.Time
-	LicenceID  string
-	Limits     map[string]int
-	MaxHosts   *int
-	MaxUsers   *int
-	MinHosts   int
-	Mode       string
-	Modules    []string
-	NotBefore  time.Time
-	OverLimit  string
-	Plan       string
-	TermEnd    time.Time
-	Trial      bool
-	V          int
+	Customer    string
+	CustomerID  string
+	DocID       string
+	Expires     time.Time
+	GraceDays   int
+	InstallID   string
+	Issued      time.Time
+	Label       string
+	LabelColour string
+	LicenceID   string
+	Limits      map[string]int
+	MaxHosts    *int
+	MaxUsers    *int
+	MinHosts    int
+	Mode        string
+	Modules     []string
+	NotBefore   time.Time
+	OverLimit   string
+	Plan        string
+	TermEnd     time.Time
+	Trial       bool
+	V           int
 }
 
 var (
@@ -77,6 +83,19 @@ func ValidModuleKey(s string) bool { return reKey.MatchString(s) }
 
 // ValidPlanKey reports whether s is a syntactically valid plan key (including "custom").
 func ValidPlanKey(s string) bool { return reKey.MatchString(s) }
+
+// Versions returns the payload versions this package verifies.
+func Versions() []int { return []int{Version, VersionLabelled} }
+
+func supportedVersion(v int) bool { return v == Version || v == VersionLabelled }
+
+// ValidLabel reports whether s is a display label: 1 to 40 bytes, no forbidden characters, no leading or trailing space.
+func ValidLabel(s string) bool {
+	return len(s) >= 1 && len(s) <= MaxLabelBytes && ValidString(s) && s[0] != ' ' && s[len(s)-1] != ' '
+}
+
+// ValidLabelColour reports whether s is a syntactically valid label colour token.
+func ValidLabelColour(s string) bool { return reKey.MatchString(s) }
 
 // ValidInstallID reports whether s is a lowercase canonical UUID.
 func ValidInstallID(s string) bool { return reInstallID.MatchString(s) }
@@ -149,6 +168,12 @@ func Encode(p *Payload) ([]byte, error) {
 	num("grace_days", p.GraceDays)
 	str("install_id", p.InstallID)
 	ts("issued", p.Issued)
+	if p.Label != "" {
+		str("label", p.Label)
+	}
+	if p.LabelColour != "" {
+		str("label_colour", p.LabelColour)
+	}
 	str("licence_id", p.LicenceID)
 	key("limits")
 	b.WriteByte('{')
@@ -296,7 +321,7 @@ func probeVersion(b []byte) error {
 	if !reUint.MatchString(s) {
 		return nil
 	}
-	if v, err := strconv.Atoi(s); err == nil && v != Version {
+	if v, err := strconv.Atoi(s); err == nil && !supportedVersion(v) {
 		return fail(CodeUnsupportedVersion, "payload version "+s)
 	}
 	return nil
@@ -404,6 +429,10 @@ func strictDecode(b []byte) (*Payload, error) {
 			p.InstallID, err = d.str(k)
 		case "issued":
 			p.Issued, err = d.timestamp(k)
+		case "label":
+			p.Label, err = d.str(k)
+		case "label_colour":
+			p.LabelColour, err = d.str(k)
 		case "licence_id":
 			p.LicenceID, err = d.str(k)
 		case "limits":
@@ -457,6 +486,13 @@ func strictDecode(b []byte) (*Payload, error) {
 	for _, f := range fieldNames {
 		if !seen[f] {
 			return nil, fail(CodeMalformed, "missing field "+strconv.Quote(f))
+		}
+	}
+	if p.V == Version {
+		for _, f := range labelFields {
+			if seen[f] {
+				return nil, fail(CodeUnknownField, "unknown field "+strconv.Quote(f))
+			}
 		}
 	}
 	return p, nil
@@ -523,12 +559,20 @@ var fieldNames = []string{
 	"over_limit", "plan", "term_end", "trial", "v",
 }
 
+var labelFields = []string{"label", "label_colour"}
+
 // Validate applies the field rules of design doc 6.3; grace_days above 30 is left to [CheckClass].
 func Validate(p *Payload) error {
 	bad := func(msg string) error { return fail(CodeMalformed, msg) }
 	switch {
-	case p.V != Version:
+	case !supportedVersion(p.V):
 		return fail(CodeUnsupportedVersion, "payload version "+strconv.Itoa(p.V))
+	case p.V == Version && (p.Label != "" || p.LabelColour != ""):
+		return bad("label: requires payload version 2")
+	case p.V == VersionLabelled && !ValidLabel(p.Label):
+		return bad("label: must be 1..40 bytes with no leading or trailing space")
+	case p.LabelColour != "" && !ValidLabelColour(p.LabelColour):
+		return bad("label_colour: invalid format")
 	case len(p.Customer) < 1 || len(p.Customer) > MaxCustomerBytes || !ValidString(p.Customer):
 		return bad("customer: must be 1..200 bytes")
 	case !reCustomer.MatchString(p.CustomerID):

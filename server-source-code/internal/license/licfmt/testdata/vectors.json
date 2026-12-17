@@ -1628,9 +1628,9 @@
       }
     },
     {
-      "name": "version_2",
-      "description": "Payload v 2",
-      "token": "pmlic1.test-vector-on.eyJjdXN0b21lciI6IkV4YW1wbGUgTHRkIiwiY3VzdG9tZXJfaWQiOiJjdXNfMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDEiLCJkb2NfaWQiOiJsZG9jXzAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDE4IiwiZXhwaXJlcyI6IjIwMjYtMTItMDlUMTI6MDA6MDBaIiwiZ3JhY2VfZGF5cyI6MzAsImluc3RhbGxfaWQiOiI2YjFkMmYwZS04YzRhLTRlNTctOWExYi0zYzJkNGU1ZjZhN2IiLCJpc3N1ZWQiOiIyMDI2LTExLTA5VDEyOjAwOjAwWiIsImxpY2VuY2VfaWQiOiJsaWNfMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDEiLCJsaW1pdHMiOnt9LCJtYXhfaG9zdHMiOjI1MCwibWF4X3VzZXJzIjoxMCwibWluX2hvc3RzIjowLCJtb2RlIjoib25saW5lIiwibW9kdWxlcyI6WyJjb21wbGlhbmNlIiwibWFjb3MiLCJwbXZhcyJdLCJub3RfYmVmb3JlIjoiMjAyNi0xMS0wOVQxMjowMDowMFoiLCJvdmVyX2xpbWl0Ijoid2FybiIsInBsYW4iOiJjdXN0b20iLCJ0ZXJtX2VuZCI6IjIwMjctMTItMTRUMTI6MDA6MDBaIiwidHJpYWwiOmZhbHNlLCJ2IjoyfQ.NhjrizO81PJRx7B7yZXaX97A3N1Tu3fVlByv0VqCsD0z1QTs7UpKG02muFDK2KTOxwZR2uZ6VQXxKGn8aac3Bg",
+      "name": "version_3",
+      "description": "Payload v 3",
+      "token": "pmlic1.test-vector-on.eyJjdXN0b21lciI6IkV4YW1wbGUgTHRkIiwiY3VzdG9tZXJfaWQiOiJjdXNfMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDEiLCJkb2NfaWQiOiJsZG9jXzAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDE4IiwiZXhwaXJlcyI6IjIwMjYtMTItMDlUMTI6MDA6MDBaIiwiZ3JhY2VfZGF5cyI6MzAsImluc3RhbGxfaWQiOiI2YjFkMmYwZS04YzRhLTRlNTctOWExYi0zYzJkNGU1ZjZhN2IiLCJpc3N1ZWQiOiIyMDI2LTExLTA5VDEyOjAwOjAwWiIsImxpY2VuY2VfaWQiOiJsaWNfMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDEiLCJsaW1pdHMiOnt9LCJtYXhfaG9zdHMiOjI1MCwibWF4X3VzZXJzIjoxMCwibWluX2hvc3RzIjowLCJtb2RlIjoib25saW5lIiwibW9kdWxlcyI6WyJjb21wbGlhbmNlIiwibWFjb3MiLCJwbXZhcyJdLCJub3RfYmVmb3JlIjoiMjAyNi0xMS0wOVQxMjowMDowMFoiLCJvdmVyX2xpbWl0Ijoid2FybiIsInBsYW4iOiJjdXN0b20iLCJ0ZXJtX2VuZCI6IjIwMjctMTItMTRUMTI6MDA6MDBaIiwidHJpYWwiOmZhbHNlLCJ2IjozfQ.XFLdq7ZLUg9UMo8y4efVANr74yavJex_Za0VSTsG5H0t_2_Xs2ZXjfTWL93RdBj_xlMJAOvj1mpSSkFrvMO9BA",
       "keyring": [
         {
           "kid": "test-vector-1",
@@ -3128,6 +3128,1576 @@
       "name": "over_limit_null",
       "description": "over_limit may not be null",
       "token": "pmlic1.test-vector-on.eyJjdXN0b21lciI6IkV4YW1wbGUgTHRkIiwiY3VzdG9tZXJfaWQiOiJjdXNfMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDEiLCJkb2NfaWQiOiJsZG9jXzAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDM5IiwiZXhwaXJlcyI6IjIwMjYtMTItMDlUMTI6MDA6MDBaIiwiZ3JhY2VfZGF5cyI6MzAsImluc3RhbGxfaWQiOiI2YjFkMmYwZS04YzRhLTRlNTctOWExYi0zYzJkNGU1ZjZhN2IiLCJpc3N1ZWQiOiIyMDI2LTExLTA5VDEyOjAwOjAwWiIsImxpY2VuY2VfaWQiOiJsaWNfMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDEiLCJsaW1pdHMiOnt9LCJtYXhfaG9zdHMiOjI1MCwibWF4X3VzZXJzIjoxMCwibWluX2hvc3RzIjowLCJtb2RlIjoib25saW5lIiwibW9kdWxlcyI6WyJjb21wbGlhbmNlIiwibWFjb3MiLCJwbXZhcyJdLCJub3RfYmVmb3JlIjoiMjAyNi0xMS0wOVQxMjowMDowMFoiLCJvdmVyX2xpbWl0IjpudWxsLCJwbGFuIjoiY3VzdG9tIiwidGVybV9lbmQiOiIyMDI3LTEyLTE0VDEyOjAwOjAwWiIsInRyaWFsIjpmYWxzZSwidiI6MX0.Z-2aPPcIUROw-mtDtFYocExYOmatURJioLDzKvEz22SoHUaYjapHU6ZtwiAnBwDo-_iU_ukxgYszQjzIJoRrCA",
+      "keyring": [
+        {
+          "kid": "test-vector-1",
+          "class": "dev",
+          "public_key": "cKzAjFgaPPCKr1p6SbR9FzjSM1Fz8j8lLRo551v/z6I="
+        },
+        {
+          "kid": "test-vector-2",
+          "class": "dev",
+          "public_key": "WKMfDN4BWaVgxKq1K8RYbbw7w1cFFn5P2zr8Ad/8yZk="
+        },
+        {
+          "kid": "test-vector-on",
+          "class": "online",
+          "public_key": "YBbtSSIPL5Zwevcb7TSj8w8M5XoOMNNHx7L51WWUlPo="
+        },
+        {
+          "kid": "test-vector-off",
+          "class": "offline",
+          "public_key": "22tElwpTp+1pKvz4FQonFop9QZ1AgAKd5unHcu5fQ+Q="
+        }
+      ],
+      "install_id": "6b1d2f0e-8c4a-4e57-9a1b-3c2d4e5f6a7b",
+      "now": "2026-11-10T12:00:00Z",
+      "known_modules": [
+        "ai",
+        "alerts_advanced",
+        "alerts_basic",
+        "api",
+        "audit_export",
+        "automation",
+        "compliance",
+        "core",
+        "custom_branding",
+        "custom_domain",
+        "discord_oauth",
+        "docker",
+        "macos",
+        "msp",
+        "notifications",
+        "oidc_sso",
+        "patching",
+        "patching_policies",
+        "pmvas",
+        "rbac_basic",
+        "rbac_custom",
+        "rdp",
+        "scheduled_reports",
+        "security_basic",
+        "ssh_terminal",
+        "trusted_devices"
+      ],
+      "known_limits": [
+        "macos",
+        "pmvas",
+        "pmvas_lookups_month",
+        "pmvas_scans_day"
+      ],
+      "expect": {
+        "result": "reject",
+        "error": "malformed",
+        "in_grace": false,
+        "trial": false
+      }
+    },
+    {
+      "name": "label_with_colour",
+      "description": "Payload v 2 with label and label_colour",
+      "token": "pmlic1.test-vector-on.eyJjdXN0b21lciI6IkV4YW1wbGUgTHRkIiwiY3VzdG9tZXJfaWQiOiJjdXNfMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDEiLCJkb2NfaWQiOiJsZG9jXzAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDQwIiwiZXhwaXJlcyI6IjIwMjYtMTItMDlUMTI6MDA6MDBaIiwiZ3JhY2VfZGF5cyI6MzAsImluc3RhbGxfaWQiOiI2YjFkMmYwZS04YzRhLTRlNTctOWExYi0zYzJkNGU1ZjZhN2IiLCJpc3N1ZWQiOiIyMDI2LTExLTA5VDEyOjAwOjAwWiIsImxhYmVsIjoiQ2xvdWQgUHJvIiwibGFiZWxfY29sb3VyIjoiYmx1ZSIsImxpY2VuY2VfaWQiOiJsaWNfMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDEiLCJsaW1pdHMiOnt9LCJtYXhfaG9zdHMiOjI1MCwibWF4X3VzZXJzIjoxMCwibWluX2hvc3RzIjowLCJtb2RlIjoib25saW5lIiwibW9kdWxlcyI6WyJjb21wbGlhbmNlIiwibWFjb3MiLCJwbXZhcyJdLCJub3RfYmVmb3JlIjoiMjAyNi0xMS0wOVQxMjowMDowMFoiLCJvdmVyX2xpbWl0Ijoid2FybiIsInBsYW4iOiJjdXN0b20iLCJ0ZXJtX2VuZCI6IjIwMjctMTItMTRUMTI6MDA6MDBaIiwidHJpYWwiOmZhbHNlLCJ2IjoyfQ.1R7BEHd4gSF22rQrgTQzC8i7blQs82Jcwnc_9OWuRYAz-KzFy5MoGFKn8XOHA-LkjShyNrhrM9lfB6_A5dJLDg",
+      "keyring": [
+        {
+          "kid": "test-vector-1",
+          "class": "dev",
+          "public_key": "cKzAjFgaPPCKr1p6SbR9FzjSM1Fz8j8lLRo551v/z6I="
+        },
+        {
+          "kid": "test-vector-2",
+          "class": "dev",
+          "public_key": "WKMfDN4BWaVgxKq1K8RYbbw7w1cFFn5P2zr8Ad/8yZk="
+        },
+        {
+          "kid": "test-vector-on",
+          "class": "online",
+          "public_key": "YBbtSSIPL5Zwevcb7TSj8w8M5XoOMNNHx7L51WWUlPo="
+        },
+        {
+          "kid": "test-vector-off",
+          "class": "offline",
+          "public_key": "22tElwpTp+1pKvz4FQonFop9QZ1AgAKd5unHcu5fQ+Q="
+        }
+      ],
+      "install_id": "6b1d2f0e-8c4a-4e57-9a1b-3c2d4e5f6a7b",
+      "now": "2026-11-10T12:00:00Z",
+      "known_modules": [
+        "ai",
+        "alerts_advanced",
+        "alerts_basic",
+        "api",
+        "audit_export",
+        "automation",
+        "compliance",
+        "core",
+        "custom_branding",
+        "custom_domain",
+        "discord_oauth",
+        "docker",
+        "macos",
+        "msp",
+        "notifications",
+        "oidc_sso",
+        "patching",
+        "patching_policies",
+        "pmvas",
+        "rbac_basic",
+        "rbac_custom",
+        "rdp",
+        "scheduled_reports",
+        "security_basic",
+        "ssh_terminal",
+        "trusted_devices"
+      ],
+      "known_limits": [
+        "macos",
+        "pmvas",
+        "pmvas_lookups_month",
+        "pmvas_scans_day"
+      ],
+      "expect": {
+        "result": "accept",
+        "in_grace": false,
+        "trial": false,
+        "modules": [
+          "compliance",
+          "macos",
+          "pmvas"
+        ],
+        "max_hosts": 250,
+        "max_users": 10,
+        "over_limit": "warn",
+        "label": "Cloud Pro",
+        "label_colour": "blue"
+      }
+    },
+    {
+      "name": "label_without_colour",
+      "description": "Payload v 2 with a label only",
+      "token": "pmlic1.test-vector-on.eyJjdXN0b21lciI6IkV4YW1wbGUgTHRkIiwiY3VzdG9tZXJfaWQiOiJjdXNfMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDEiLCJkb2NfaWQiOiJsZG9jXzAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDQxIiwiZXhwaXJlcyI6IjIwMjYtMTItMDlUMTI6MDA6MDBaIiwiZ3JhY2VfZGF5cyI6MzAsImluc3RhbGxfaWQiOiI2YjFkMmYwZS04YzRhLTRlNTctOWExYi0zYzJkNGU1ZjZhN2IiLCJpc3N1ZWQiOiIyMDI2LTExLTA5VDEyOjAwOjAwWiIsImxhYmVsIjoiSG9tZSBMYWIiLCJsaWNlbmNlX2lkIjoibGljXzAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAxIiwibGltaXRzIjp7fSwibWF4X2hvc3RzIjoyNTAsIm1heF91c2VycyI6MTAsIm1pbl9ob3N0cyI6MCwibW9kZSI6Im9ubGluZSIsIm1vZHVsZXMiOlsiY29tcGxpYW5jZSIsIm1hY29zIiwicG12YXMiXSwibm90X2JlZm9yZSI6IjIwMjYtMTEtMDlUMTI6MDA6MDBaIiwib3Zlcl9saW1pdCI6Indhcm4iLCJwbGFuIjoiY3VzdG9tIiwidGVybV9lbmQiOiIyMDI3LTEyLTE0VDEyOjAwOjAwWiIsInRyaWFsIjpmYWxzZSwidiI6Mn0.xy98BlUx-J0OVYJy_uyl03O0GGJJGSlecOKjtgv_KUhb1_xf-0eHuUJLpSaKa15F5a491Q41QU7b5PW9Zy-YCQ",
+      "keyring": [
+        {
+          "kid": "test-vector-1",
+          "class": "dev",
+          "public_key": "cKzAjFgaPPCKr1p6SbR9FzjSM1Fz8j8lLRo551v/z6I="
+        },
+        {
+          "kid": "test-vector-2",
+          "class": "dev",
+          "public_key": "WKMfDN4BWaVgxKq1K8RYbbw7w1cFFn5P2zr8Ad/8yZk="
+        },
+        {
+          "kid": "test-vector-on",
+          "class": "online",
+          "public_key": "YBbtSSIPL5Zwevcb7TSj8w8M5XoOMNNHx7L51WWUlPo="
+        },
+        {
+          "kid": "test-vector-off",
+          "class": "offline",
+          "public_key": "22tElwpTp+1pKvz4FQonFop9QZ1AgAKd5unHcu5fQ+Q="
+        }
+      ],
+      "install_id": "6b1d2f0e-8c4a-4e57-9a1b-3c2d4e5f6a7b",
+      "now": "2026-11-10T12:00:00Z",
+      "known_modules": [
+        "ai",
+        "alerts_advanced",
+        "alerts_basic",
+        "api",
+        "audit_export",
+        "automation",
+        "compliance",
+        "core",
+        "custom_branding",
+        "custom_domain",
+        "discord_oauth",
+        "docker",
+        "macos",
+        "msp",
+        "notifications",
+        "oidc_sso",
+        "patching",
+        "patching_policies",
+        "pmvas",
+        "rbac_basic",
+        "rbac_custom",
+        "rdp",
+        "scheduled_reports",
+        "security_basic",
+        "ssh_terminal",
+        "trusted_devices"
+      ],
+      "known_limits": [
+        "macos",
+        "pmvas",
+        "pmvas_lookups_month",
+        "pmvas_scans_day"
+      ],
+      "expect": {
+        "result": "accept",
+        "in_grace": false,
+        "trial": false,
+        "modules": [
+          "compliance",
+          "macos",
+          "pmvas"
+        ],
+        "max_hosts": 250,
+        "max_users": 10,
+        "over_limit": "warn",
+        "label": "Home Lab"
+      }
+    },
+    {
+      "name": "label_unicode",
+      "description": "A non-ASCII label in NFC",
+      "token": "pmlic1.test-vector-on.eyJjdXN0b21lciI6IkV4YW1wbGUgTHRkIiwiY3VzdG9tZXJfaWQiOiJjdXNfMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDEiLCJkb2NfaWQiOiJsZG9jXzAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDQyIiwiZXhwaXJlcyI6IjIwMjYtMTItMDlUMTI6MDA6MDBaIiwiZ3JhY2VfZGF5cyI6MzAsImluc3RhbGxfaWQiOiI2YjFkMmYwZS04YzRhLTRlNTctOWExYi0zYzJkNGU1ZjZhN2IiLCJpc3N1ZWQiOiIyMDI2LTExLTA5VDEyOjAwOjAwWiIsImxhYmVsIjoiw4lkdWNhdGlvbiIsImxhYmVsX2NvbG91ciI6ImdyZWVuIiwibGljZW5jZV9pZCI6ImxpY18wMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMSIsImxpbWl0cyI6e30sIm1heF9ob3N0cyI6MjUwLCJtYXhfdXNlcnMiOjEwLCJtaW5faG9zdHMiOjAsIm1vZGUiOiJvbmxpbmUiLCJtb2R1bGVzIjpbImNvbXBsaWFuY2UiLCJtYWNvcyIsInBtdmFzIl0sIm5vdF9iZWZvcmUiOiIyMDI2LTExLTA5VDEyOjAwOjAwWiIsIm92ZXJfbGltaXQiOiJ3YXJuIiwicGxhbiI6ImN1c3RvbSIsInRlcm1fZW5kIjoiMjAyNy0xMi0xNFQxMjowMDowMFoiLCJ0cmlhbCI6ZmFsc2UsInYiOjJ9.XAn82xw3tDWCmg58CVtd2UrmMq8pZIvh5QjN66-G_Ht-axRqH3WZAGKrCRHdM8mRyfoyxG4e0-ZTicB1Vk2IDQ",
+      "keyring": [
+        {
+          "kid": "test-vector-1",
+          "class": "dev",
+          "public_key": "cKzAjFgaPPCKr1p6SbR9FzjSM1Fz8j8lLRo551v/z6I="
+        },
+        {
+          "kid": "test-vector-2",
+          "class": "dev",
+          "public_key": "WKMfDN4BWaVgxKq1K8RYbbw7w1cFFn5P2zr8Ad/8yZk="
+        },
+        {
+          "kid": "test-vector-on",
+          "class": "online",
+          "public_key": "YBbtSSIPL5Zwevcb7TSj8w8M5XoOMNNHx7L51WWUlPo="
+        },
+        {
+          "kid": "test-vector-off",
+          "class": "offline",
+          "public_key": "22tElwpTp+1pKvz4FQonFop9QZ1AgAKd5unHcu5fQ+Q="
+        }
+      ],
+      "install_id": "6b1d2f0e-8c4a-4e57-9a1b-3c2d4e5f6a7b",
+      "now": "2026-11-10T12:00:00Z",
+      "known_modules": [
+        "ai",
+        "alerts_advanced",
+        "alerts_basic",
+        "api",
+        "audit_export",
+        "automation",
+        "compliance",
+        "core",
+        "custom_branding",
+        "custom_domain",
+        "discord_oauth",
+        "docker",
+        "macos",
+        "msp",
+        "notifications",
+        "oidc_sso",
+        "patching",
+        "patching_policies",
+        "pmvas",
+        "rbac_basic",
+        "rbac_custom",
+        "rdp",
+        "scheduled_reports",
+        "security_basic",
+        "ssh_terminal",
+        "trusted_devices"
+      ],
+      "known_limits": [
+        "macos",
+        "pmvas",
+        "pmvas_lookups_month",
+        "pmvas_scans_day"
+      ],
+      "expect": {
+        "result": "accept",
+        "in_grace": false,
+        "trial": false,
+        "modules": [
+          "compliance",
+          "macos",
+          "pmvas"
+        ],
+        "max_hosts": 250,
+        "max_users": 10,
+        "over_limit": "warn",
+        "label": "Éducation",
+        "label_colour": "green"
+      }
+    },
+    {
+      "name": "label_40_bytes",
+      "description": "A label at the 40-byte cap",
+      "token": "pmlic1.test-vector-on.eyJjdXN0b21lciI6IkV4YW1wbGUgTHRkIiwiY3VzdG9tZXJfaWQiOiJjdXNfMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDEiLCJkb2NfaWQiOiJsZG9jXzAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDQzIiwiZXhwaXJlcyI6IjIwMjYtMTItMDlUMTI6MDA6MDBaIiwiZ3JhY2VfZGF5cyI6MzAsImluc3RhbGxfaWQiOiI2YjFkMmYwZS04YzRhLTRlNTctOWExYi0zYzJkNGU1ZjZhN2IiLCJpc3N1ZWQiOiIyMDI2LTExLTA5VDEyOjAwOjAwWiIsImxhYmVsIjoiTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTCIsImxpY2VuY2VfaWQiOiJsaWNfMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDEiLCJsaW1pdHMiOnt9LCJtYXhfaG9zdHMiOjI1MCwibWF4X3VzZXJzIjoxMCwibWluX2hvc3RzIjowLCJtb2RlIjoib25saW5lIiwibW9kdWxlcyI6WyJjb21wbGlhbmNlIiwibWFjb3MiLCJwbXZhcyJdLCJub3RfYmVmb3JlIjoiMjAyNi0xMS0wOVQxMjowMDowMFoiLCJvdmVyX2xpbWl0Ijoid2FybiIsInBsYW4iOiJjdXN0b20iLCJ0ZXJtX2VuZCI6IjIwMjctMTItMTRUMTI6MDA6MDBaIiwidHJpYWwiOmZhbHNlLCJ2IjoyfQ.kG5pkRxX09yuc-i7kHPVYOEwGH-Gts-RudLG1AAAH-hqoAPiP9DCE667l5pXYAhcLjo1vojth78Chm1nuyI5Cw",
+      "keyring": [
+        {
+          "kid": "test-vector-1",
+          "class": "dev",
+          "public_key": "cKzAjFgaPPCKr1p6SbR9FzjSM1Fz8j8lLRo551v/z6I="
+        },
+        {
+          "kid": "test-vector-2",
+          "class": "dev",
+          "public_key": "WKMfDN4BWaVgxKq1K8RYbbw7w1cFFn5P2zr8Ad/8yZk="
+        },
+        {
+          "kid": "test-vector-on",
+          "class": "online",
+          "public_key": "YBbtSSIPL5Zwevcb7TSj8w8M5XoOMNNHx7L51WWUlPo="
+        },
+        {
+          "kid": "test-vector-off",
+          "class": "offline",
+          "public_key": "22tElwpTp+1pKvz4FQonFop9QZ1AgAKd5unHcu5fQ+Q="
+        }
+      ],
+      "install_id": "6b1d2f0e-8c4a-4e57-9a1b-3c2d4e5f6a7b",
+      "now": "2026-11-10T12:00:00Z",
+      "known_modules": [
+        "ai",
+        "alerts_advanced",
+        "alerts_basic",
+        "api",
+        "audit_export",
+        "automation",
+        "compliance",
+        "core",
+        "custom_branding",
+        "custom_domain",
+        "discord_oauth",
+        "docker",
+        "macos",
+        "msp",
+        "notifications",
+        "oidc_sso",
+        "patching",
+        "patching_policies",
+        "pmvas",
+        "rbac_basic",
+        "rbac_custom",
+        "rdp",
+        "scheduled_reports",
+        "security_basic",
+        "ssh_terminal",
+        "trusted_devices"
+      ],
+      "known_limits": [
+        "macos",
+        "pmvas",
+        "pmvas_lookups_month",
+        "pmvas_scans_day"
+      ],
+      "expect": {
+        "result": "accept",
+        "in_grace": false,
+        "trial": false,
+        "modules": [
+          "compliance",
+          "macos",
+          "pmvas"
+        ],
+        "max_hosts": 250,
+        "max_users": 10,
+        "over_limit": "warn",
+        "label": "LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL"
+      }
+    },
+    {
+      "name": "label_colour_unknown_token",
+      "description": "A colour token this build does not know is still accepted",
+      "token": "pmlic1.test-vector-on.eyJjdXN0b21lciI6IkV4YW1wbGUgTHRkIiwiY3VzdG9tZXJfaWQiOiJjdXNfMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDEiLCJkb2NfaWQiOiJsZG9jXzAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDQ0IiwiZXhwaXJlcyI6IjIwMjYtMTItMDlUMTI6MDA6MDBaIiwiZ3JhY2VfZGF5cyI6MzAsImluc3RhbGxfaWQiOiI2YjFkMmYwZS04YzRhLTRlNTctOWExYi0zYzJkNGU1ZjZhN2IiLCJpc3N1ZWQiOiIyMDI2LTExLTA5VDEyOjAwOjAwWiIsImxhYmVsIjoiUHJvIiwibGFiZWxfY29sb3VyIjoienpfZnV0dXJlX2NvbG91ciIsImxpY2VuY2VfaWQiOiJsaWNfMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDEiLCJsaW1pdHMiOnt9LCJtYXhfaG9zdHMiOjI1MCwibWF4X3VzZXJzIjoxMCwibWluX2hvc3RzIjowLCJtb2RlIjoib25saW5lIiwibW9kdWxlcyI6WyJjb21wbGlhbmNlIiwibWFjb3MiLCJwbXZhcyJdLCJub3RfYmVmb3JlIjoiMjAyNi0xMS0wOVQxMjowMDowMFoiLCJvdmVyX2xpbWl0Ijoid2FybiIsInBsYW4iOiJjdXN0b20iLCJ0ZXJtX2VuZCI6IjIwMjctMTItMTRUMTI6MDA6MDBaIiwidHJpYWwiOmZhbHNlLCJ2IjoyfQ.cV2XnOwhEcCbDupaJOH90N9fo0DBw7vKNGEGCm_sp5CVE1-sSqw49gabBcUZPSGyeZHxeNHTdjLd4fSIKcuCDg",
+      "keyring": [
+        {
+          "kid": "test-vector-1",
+          "class": "dev",
+          "public_key": "cKzAjFgaPPCKr1p6SbR9FzjSM1Fz8j8lLRo551v/z6I="
+        },
+        {
+          "kid": "test-vector-2",
+          "class": "dev",
+          "public_key": "WKMfDN4BWaVgxKq1K8RYbbw7w1cFFn5P2zr8Ad/8yZk="
+        },
+        {
+          "kid": "test-vector-on",
+          "class": "online",
+          "public_key": "YBbtSSIPL5Zwevcb7TSj8w8M5XoOMNNHx7L51WWUlPo="
+        },
+        {
+          "kid": "test-vector-off",
+          "class": "offline",
+          "public_key": "22tElwpTp+1pKvz4FQonFop9QZ1AgAKd5unHcu5fQ+Q="
+        }
+      ],
+      "install_id": "6b1d2f0e-8c4a-4e57-9a1b-3c2d4e5f6a7b",
+      "now": "2026-11-10T12:00:00Z",
+      "known_modules": [
+        "ai",
+        "alerts_advanced",
+        "alerts_basic",
+        "api",
+        "audit_export",
+        "automation",
+        "compliance",
+        "core",
+        "custom_branding",
+        "custom_domain",
+        "discord_oauth",
+        "docker",
+        "macos",
+        "msp",
+        "notifications",
+        "oidc_sso",
+        "patching",
+        "patching_policies",
+        "pmvas",
+        "rbac_basic",
+        "rbac_custom",
+        "rdp",
+        "scheduled_reports",
+        "security_basic",
+        "ssh_terminal",
+        "trusted_devices"
+      ],
+      "known_limits": [
+        "macos",
+        "pmvas",
+        "pmvas_lookups_month",
+        "pmvas_scans_day"
+      ],
+      "expect": {
+        "result": "accept",
+        "in_grace": false,
+        "trial": false,
+        "modules": [
+          "compliance",
+          "macos",
+          "pmvas"
+        ],
+        "max_hosts": 250,
+        "max_users": 10,
+        "over_limit": "warn",
+        "label": "Pro",
+        "label_colour": "zz_future_colour"
+      }
+    },
+    {
+      "name": "label_offline",
+      "description": "Offline-class kid, labelled document",
+      "token": "pmlic1.test-vector-off.eyJjdXN0b21lciI6IkV4YW1wbGUgTHRkIiwiY3VzdG9tZXJfaWQiOiJjdXNfMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDEiLCJkb2NfaWQiOiJsZG9jXzAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDQ1IiwiZXhwaXJlcyI6IjIwMjctMTEtMDlUMTI6MDA6MDBaIiwiZ3JhY2VfZGF5cyI6MzAsImluc3RhbGxfaWQiOiI2YjFkMmYwZS04YzRhLTRlNTctOWExYi0zYzJkNGU1ZjZhN2IiLCJpc3N1ZWQiOiIyMDI2LTExLTA5VDEyOjAwOjAwWiIsImxhYmVsIjoiUGVycGV0dWFsIiwibGFiZWxfY29sb3VyIjoicHVycGxlIiwibGljZW5jZV9pZCI6ImxpY18wMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMSIsImxpbWl0cyI6e30sIm1heF9ob3N0cyI6MjUwLCJtYXhfdXNlcnMiOjEwLCJtaW5faG9zdHMiOjAsIm1vZGUiOiJvZmZsaW5lIiwibW9kdWxlcyI6WyJjb21wbGlhbmNlIiwibWFjb3MiLCJwbXZhcyJdLCJub3RfYmVmb3JlIjoiMjAyNi0xMS0wOVQxMjowMDowMFoiLCJvdmVyX2xpbWl0Ijoid2FybiIsInBsYW4iOiJjdXN0b20iLCJ0ZXJtX2VuZCI6IjIwMjctMTItMTRUMTI6MDA6MDBaIiwidHJpYWwiOmZhbHNlLCJ2IjoyfQ.kSprOii8qaZcDkBt8GjxZi4Xg0IkS_WinXSS2OuVjUyRuv66YlH1LT3ocErtAqB4JQLeVOwgGSxbAlUFxwo9AA",
+      "keyring": [
+        {
+          "kid": "test-vector-1",
+          "class": "dev",
+          "public_key": "cKzAjFgaPPCKr1p6SbR9FzjSM1Fz8j8lLRo551v/z6I="
+        },
+        {
+          "kid": "test-vector-2",
+          "class": "dev",
+          "public_key": "WKMfDN4BWaVgxKq1K8RYbbw7w1cFFn5P2zr8Ad/8yZk="
+        },
+        {
+          "kid": "test-vector-on",
+          "class": "online",
+          "public_key": "YBbtSSIPL5Zwevcb7TSj8w8M5XoOMNNHx7L51WWUlPo="
+        },
+        {
+          "kid": "test-vector-off",
+          "class": "offline",
+          "public_key": "22tElwpTp+1pKvz4FQonFop9QZ1AgAKd5unHcu5fQ+Q="
+        }
+      ],
+      "install_id": "6b1d2f0e-8c4a-4e57-9a1b-3c2d4e5f6a7b",
+      "now": "2027-05-28T12:00:00Z",
+      "known_modules": [
+        "ai",
+        "alerts_advanced",
+        "alerts_basic",
+        "api",
+        "audit_export",
+        "automation",
+        "compliance",
+        "core",
+        "custom_branding",
+        "custom_domain",
+        "discord_oauth",
+        "docker",
+        "macos",
+        "msp",
+        "notifications",
+        "oidc_sso",
+        "patching",
+        "patching_policies",
+        "pmvas",
+        "rbac_basic",
+        "rbac_custom",
+        "rdp",
+        "scheduled_reports",
+        "security_basic",
+        "ssh_terminal",
+        "trusted_devices"
+      ],
+      "known_limits": [
+        "macos",
+        "pmvas",
+        "pmvas_lookups_month",
+        "pmvas_scans_day"
+      ],
+      "expect": {
+        "result": "accept",
+        "in_grace": false,
+        "trial": false,
+        "modules": [
+          "compliance",
+          "macos",
+          "pmvas"
+        ],
+        "max_hosts": 250,
+        "max_users": 10,
+        "over_limit": "warn",
+        "label": "Perpetual",
+        "label_colour": "purple"
+      }
+    },
+    {
+      "name": "label_in_v1",
+      "description": "label is not a v 1 field",
+      "token": "pmlic1.test-vector-on.eyJjdXN0b21lciI6IkV4YW1wbGUgTHRkIiwiY3VzdG9tZXJfaWQiOiJjdXNfMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDEiLCJkb2NfaWQiOiJsZG9jXzAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDQ2IiwiZXhwaXJlcyI6IjIwMjYtMTItMDlUMTI6MDA6MDBaIiwiZ3JhY2VfZGF5cyI6MzAsImluc3RhbGxfaWQiOiI2YjFkMmYwZS04YzRhLTRlNTctOWExYi0zYzJkNGU1ZjZhN2IiLCJpc3N1ZWQiOiIyMDI2LTExLTA5VDEyOjAwOjAwWiIsImxhYmVsIjoiUHJvIiwibGljZW5jZV9pZCI6ImxpY18wMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMSIsImxpbWl0cyI6e30sIm1heF9ob3N0cyI6MjUwLCJtYXhfdXNlcnMiOjEwLCJtaW5faG9zdHMiOjAsIm1vZGUiOiJvbmxpbmUiLCJtb2R1bGVzIjpbImNvbXBsaWFuY2UiLCJtYWNvcyIsInBtdmFzIl0sIm5vdF9iZWZvcmUiOiIyMDI2LTExLTA5VDEyOjAwOjAwWiIsIm92ZXJfbGltaXQiOiJ3YXJuIiwicGxhbiI6ImN1c3RvbSIsInRlcm1fZW5kIjoiMjAyNy0xMi0xNFQxMjowMDowMFoiLCJ0cmlhbCI6ZmFsc2UsInYiOjF9.0dyz49rpiSVykK-SFFGUsYoabVxZ5r7VuMdAK0Fd-LJnEZuyG8LWC0cQUYmlbQm-y7rk5A4u8qg0n9ur0SJDDw",
+      "keyring": [
+        {
+          "kid": "test-vector-1",
+          "class": "dev",
+          "public_key": "cKzAjFgaPPCKr1p6SbR9FzjSM1Fz8j8lLRo551v/z6I="
+        },
+        {
+          "kid": "test-vector-2",
+          "class": "dev",
+          "public_key": "WKMfDN4BWaVgxKq1K8RYbbw7w1cFFn5P2zr8Ad/8yZk="
+        },
+        {
+          "kid": "test-vector-on",
+          "class": "online",
+          "public_key": "YBbtSSIPL5Zwevcb7TSj8w8M5XoOMNNHx7L51WWUlPo="
+        },
+        {
+          "kid": "test-vector-off",
+          "class": "offline",
+          "public_key": "22tElwpTp+1pKvz4FQonFop9QZ1AgAKd5unHcu5fQ+Q="
+        }
+      ],
+      "install_id": "6b1d2f0e-8c4a-4e57-9a1b-3c2d4e5f6a7b",
+      "now": "2026-11-10T12:00:00Z",
+      "known_modules": [
+        "ai",
+        "alerts_advanced",
+        "alerts_basic",
+        "api",
+        "audit_export",
+        "automation",
+        "compliance",
+        "core",
+        "custom_branding",
+        "custom_domain",
+        "discord_oauth",
+        "docker",
+        "macos",
+        "msp",
+        "notifications",
+        "oidc_sso",
+        "patching",
+        "patching_policies",
+        "pmvas",
+        "rbac_basic",
+        "rbac_custom",
+        "rdp",
+        "scheduled_reports",
+        "security_basic",
+        "ssh_terminal",
+        "trusted_devices"
+      ],
+      "known_limits": [
+        "macos",
+        "pmvas",
+        "pmvas_lookups_month",
+        "pmvas_scans_day"
+      ],
+      "expect": {
+        "result": "reject",
+        "error": "unknown_field",
+        "in_grace": false,
+        "trial": false
+      }
+    },
+    {
+      "name": "label_colour_in_v1",
+      "description": "label_colour is not a v 1 field",
+      "token": "pmlic1.test-vector-on.eyJjdXN0b21lciI6IkV4YW1wbGUgTHRkIiwiY3VzdG9tZXJfaWQiOiJjdXNfMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDEiLCJkb2NfaWQiOiJsZG9jXzAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDQ3IiwiZXhwaXJlcyI6IjIwMjYtMTItMDlUMTI6MDA6MDBaIiwiZ3JhY2VfZGF5cyI6MzAsImluc3RhbGxfaWQiOiI2YjFkMmYwZS04YzRhLTRlNTctOWExYi0zYzJkNGU1ZjZhN2IiLCJpc3N1ZWQiOiIyMDI2LTExLTA5VDEyOjAwOjAwWiIsImxhYmVsX2NvbG91ciI6ImJsdWUiLCJsaWNlbmNlX2lkIjoibGljXzAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAxIiwibGltaXRzIjp7fSwibWF4X2hvc3RzIjoyNTAsIm1heF91c2VycyI6MTAsIm1pbl9ob3N0cyI6MCwibW9kZSI6Im9ubGluZSIsIm1vZHVsZXMiOlsiY29tcGxpYW5jZSIsIm1hY29zIiwicG12YXMiXSwibm90X2JlZm9yZSI6IjIwMjYtMTEtMDlUMTI6MDA6MDBaIiwib3Zlcl9saW1pdCI6Indhcm4iLCJwbGFuIjoiY3VzdG9tIiwidGVybV9lbmQiOiIyMDI3LTEyLTE0VDEyOjAwOjAwWiIsInRyaWFsIjpmYWxzZSwidiI6MX0.6QupEn1b2YvRmx9BvlP9zrsKosCUTCxy5DsDbabQiDh3tNWs2Cij3ZMKhoUsMmgSfxDt8M3h65Dfpv3x9IxADA",
+      "keyring": [
+        {
+          "kid": "test-vector-1",
+          "class": "dev",
+          "public_key": "cKzAjFgaPPCKr1p6SbR9FzjSM1Fz8j8lLRo551v/z6I="
+        },
+        {
+          "kid": "test-vector-2",
+          "class": "dev",
+          "public_key": "WKMfDN4BWaVgxKq1K8RYbbw7w1cFFn5P2zr8Ad/8yZk="
+        },
+        {
+          "kid": "test-vector-on",
+          "class": "online",
+          "public_key": "YBbtSSIPL5Zwevcb7TSj8w8M5XoOMNNHx7L51WWUlPo="
+        },
+        {
+          "kid": "test-vector-off",
+          "class": "offline",
+          "public_key": "22tElwpTp+1pKvz4FQonFop9QZ1AgAKd5unHcu5fQ+Q="
+        }
+      ],
+      "install_id": "6b1d2f0e-8c4a-4e57-9a1b-3c2d4e5f6a7b",
+      "now": "2026-11-10T12:00:00Z",
+      "known_modules": [
+        "ai",
+        "alerts_advanced",
+        "alerts_basic",
+        "api",
+        "audit_export",
+        "automation",
+        "compliance",
+        "core",
+        "custom_branding",
+        "custom_domain",
+        "discord_oauth",
+        "docker",
+        "macos",
+        "msp",
+        "notifications",
+        "oidc_sso",
+        "patching",
+        "patching_policies",
+        "pmvas",
+        "rbac_basic",
+        "rbac_custom",
+        "rdp",
+        "scheduled_reports",
+        "security_basic",
+        "ssh_terminal",
+        "trusted_devices"
+      ],
+      "known_limits": [
+        "macos",
+        "pmvas",
+        "pmvas_lookups_month",
+        "pmvas_scans_day"
+      ],
+      "expect": {
+        "result": "reject",
+        "error": "unknown_field",
+        "in_grace": false,
+        "trial": false
+      }
+    },
+    {
+      "name": "v2_without_label",
+      "description": "Payload v 2 must carry a label",
+      "token": "pmlic1.test-vector-on.eyJjdXN0b21lciI6IkV4YW1wbGUgTHRkIiwiY3VzdG9tZXJfaWQiOiJjdXNfMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDEiLCJkb2NfaWQiOiJsZG9jXzAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDQ4IiwiZXhwaXJlcyI6IjIwMjYtMTItMDlUMTI6MDA6MDBaIiwiZ3JhY2VfZGF5cyI6MzAsImluc3RhbGxfaWQiOiI2YjFkMmYwZS04YzRhLTRlNTctOWExYi0zYzJkNGU1ZjZhN2IiLCJpc3N1ZWQiOiIyMDI2LTExLTA5VDEyOjAwOjAwWiIsImxpY2VuY2VfaWQiOiJsaWNfMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDEiLCJsaW1pdHMiOnt9LCJtYXhfaG9zdHMiOjI1MCwibWF4X3VzZXJzIjoxMCwibWluX2hvc3RzIjowLCJtb2RlIjoib25saW5lIiwibW9kdWxlcyI6WyJjb21wbGlhbmNlIiwibWFjb3MiLCJwbXZhcyJdLCJub3RfYmVmb3JlIjoiMjAyNi0xMS0wOVQxMjowMDowMFoiLCJvdmVyX2xpbWl0Ijoid2FybiIsInBsYW4iOiJjdXN0b20iLCJ0ZXJtX2VuZCI6IjIwMjctMTItMTRUMTI6MDA6MDBaIiwidHJpYWwiOmZhbHNlLCJ2IjoyfQ.E9pFV9P08stUZ3LXyAgb9bHWT5dQ92FdAyH5Ji-dmiYkss2jtj4RjmlGg-4BNrC-LwfNZHkDaIjx9r2r_Ix9Bg",
+      "keyring": [
+        {
+          "kid": "test-vector-1",
+          "class": "dev",
+          "public_key": "cKzAjFgaPPCKr1p6SbR9FzjSM1Fz8j8lLRo551v/z6I="
+        },
+        {
+          "kid": "test-vector-2",
+          "class": "dev",
+          "public_key": "WKMfDN4BWaVgxKq1K8RYbbw7w1cFFn5P2zr8Ad/8yZk="
+        },
+        {
+          "kid": "test-vector-on",
+          "class": "online",
+          "public_key": "YBbtSSIPL5Zwevcb7TSj8w8M5XoOMNNHx7L51WWUlPo="
+        },
+        {
+          "kid": "test-vector-off",
+          "class": "offline",
+          "public_key": "22tElwpTp+1pKvz4FQonFop9QZ1AgAKd5unHcu5fQ+Q="
+        }
+      ],
+      "install_id": "6b1d2f0e-8c4a-4e57-9a1b-3c2d4e5f6a7b",
+      "now": "2026-11-10T12:00:00Z",
+      "known_modules": [
+        "ai",
+        "alerts_advanced",
+        "alerts_basic",
+        "api",
+        "audit_export",
+        "automation",
+        "compliance",
+        "core",
+        "custom_branding",
+        "custom_domain",
+        "discord_oauth",
+        "docker",
+        "macos",
+        "msp",
+        "notifications",
+        "oidc_sso",
+        "patching",
+        "patching_policies",
+        "pmvas",
+        "rbac_basic",
+        "rbac_custom",
+        "rdp",
+        "scheduled_reports",
+        "security_basic",
+        "ssh_terminal",
+        "trusted_devices"
+      ],
+      "known_limits": [
+        "macos",
+        "pmvas",
+        "pmvas_lookups_month",
+        "pmvas_scans_day"
+      ],
+      "expect": {
+        "result": "reject",
+        "error": "malformed",
+        "in_grace": false,
+        "trial": false
+      }
+    },
+    {
+      "name": "label_colour_without_label",
+      "description": "label_colour needs a label",
+      "token": "pmlic1.test-vector-on.eyJjdXN0b21lciI6IkV4YW1wbGUgTHRkIiwiY3VzdG9tZXJfaWQiOiJjdXNfMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDEiLCJkb2NfaWQiOiJsZG9jXzAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDQ5IiwiZXhwaXJlcyI6IjIwMjYtMTItMDlUMTI6MDA6MDBaIiwiZ3JhY2VfZGF5cyI6MzAsImluc3RhbGxfaWQiOiI2YjFkMmYwZS04YzRhLTRlNTctOWExYi0zYzJkNGU1ZjZhN2IiLCJpc3N1ZWQiOiIyMDI2LTExLTA5VDEyOjAwOjAwWiIsImxhYmVsX2NvbG91ciI6ImJsdWUiLCJsaWNlbmNlX2lkIjoibGljXzAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAxIiwibGltaXRzIjp7fSwibWF4X2hvc3RzIjoyNTAsIm1heF91c2VycyI6MTAsIm1pbl9ob3N0cyI6MCwibW9kZSI6Im9ubGluZSIsIm1vZHVsZXMiOlsiY29tcGxpYW5jZSIsIm1hY29zIiwicG12YXMiXSwibm90X2JlZm9yZSI6IjIwMjYtMTEtMDlUMTI6MDA6MDBaIiwib3Zlcl9saW1pdCI6Indhcm4iLCJwbGFuIjoiY3VzdG9tIiwidGVybV9lbmQiOiIyMDI3LTEyLTE0VDEyOjAwOjAwWiIsInRyaWFsIjpmYWxzZSwidiI6Mn0.FsMBexBabp_pc0GCvaZhXN-wVJJrPH8zFhKR9AlhZ1yBmzVi1Y1IANsNlO7dpA7L9RmtBub_f7XAZNDT_fs6Dw",
+      "keyring": [
+        {
+          "kid": "test-vector-1",
+          "class": "dev",
+          "public_key": "cKzAjFgaPPCKr1p6SbR9FzjSM1Fz8j8lLRo551v/z6I="
+        },
+        {
+          "kid": "test-vector-2",
+          "class": "dev",
+          "public_key": "WKMfDN4BWaVgxKq1K8RYbbw7w1cFFn5P2zr8Ad/8yZk="
+        },
+        {
+          "kid": "test-vector-on",
+          "class": "online",
+          "public_key": "YBbtSSIPL5Zwevcb7TSj8w8M5XoOMNNHx7L51WWUlPo="
+        },
+        {
+          "kid": "test-vector-off",
+          "class": "offline",
+          "public_key": "22tElwpTp+1pKvz4FQonFop9QZ1AgAKd5unHcu5fQ+Q="
+        }
+      ],
+      "install_id": "6b1d2f0e-8c4a-4e57-9a1b-3c2d4e5f6a7b",
+      "now": "2026-11-10T12:00:00Z",
+      "known_modules": [
+        "ai",
+        "alerts_advanced",
+        "alerts_basic",
+        "api",
+        "audit_export",
+        "automation",
+        "compliance",
+        "core",
+        "custom_branding",
+        "custom_domain",
+        "discord_oauth",
+        "docker",
+        "macos",
+        "msp",
+        "notifications",
+        "oidc_sso",
+        "patching",
+        "patching_policies",
+        "pmvas",
+        "rbac_basic",
+        "rbac_custom",
+        "rdp",
+        "scheduled_reports",
+        "security_basic",
+        "ssh_terminal",
+        "trusted_devices"
+      ],
+      "known_limits": [
+        "macos",
+        "pmvas",
+        "pmvas_lookups_month",
+        "pmvas_scans_day"
+      ],
+      "expect": {
+        "result": "reject",
+        "error": "malformed",
+        "in_grace": false,
+        "trial": false
+      }
+    },
+    {
+      "name": "label_empty",
+      "description": "An empty label is never written",
+      "token": "pmlic1.test-vector-on.eyJjdXN0b21lciI6IkV4YW1wbGUgTHRkIiwiY3VzdG9tZXJfaWQiOiJjdXNfMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDEiLCJkb2NfaWQiOiJsZG9jXzAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDUwIiwiZXhwaXJlcyI6IjIwMjYtMTItMDlUMTI6MDA6MDBaIiwiZ3JhY2VfZGF5cyI6MzAsImluc3RhbGxfaWQiOiI2YjFkMmYwZS04YzRhLTRlNTctOWExYi0zYzJkNGU1ZjZhN2IiLCJpc3N1ZWQiOiIyMDI2LTExLTA5VDEyOjAwOjAwWiIsImxhYmVsIjoiIiwibGFiZWxfY29sb3VyIjoiYmx1ZSIsImxpY2VuY2VfaWQiOiJsaWNfMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDEiLCJsaW1pdHMiOnt9LCJtYXhfaG9zdHMiOjI1MCwibWF4X3VzZXJzIjoxMCwibWluX2hvc3RzIjowLCJtb2RlIjoib25saW5lIiwibW9kdWxlcyI6WyJjb21wbGlhbmNlIiwibWFjb3MiLCJwbXZhcyJdLCJub3RfYmVmb3JlIjoiMjAyNi0xMS0wOVQxMjowMDowMFoiLCJvdmVyX2xpbWl0Ijoid2FybiIsInBsYW4iOiJjdXN0b20iLCJ0ZXJtX2VuZCI6IjIwMjctMTItMTRUMTI6MDA6MDBaIiwidHJpYWwiOmZhbHNlLCJ2IjoyfQ.nVlqVrVACs9QDSsZFV2jwmPm-wZi6p45lh9THY2OFHUrqNreC5X8CsfFL9xHxt_6FvH4rIV6eMNdcy-Gxey5BA",
+      "keyring": [
+        {
+          "kid": "test-vector-1",
+          "class": "dev",
+          "public_key": "cKzAjFgaPPCKr1p6SbR9FzjSM1Fz8j8lLRo551v/z6I="
+        },
+        {
+          "kid": "test-vector-2",
+          "class": "dev",
+          "public_key": "WKMfDN4BWaVgxKq1K8RYbbw7w1cFFn5P2zr8Ad/8yZk="
+        },
+        {
+          "kid": "test-vector-on",
+          "class": "online",
+          "public_key": "YBbtSSIPL5Zwevcb7TSj8w8M5XoOMNNHx7L51WWUlPo="
+        },
+        {
+          "kid": "test-vector-off",
+          "class": "offline",
+          "public_key": "22tElwpTp+1pKvz4FQonFop9QZ1AgAKd5unHcu5fQ+Q="
+        }
+      ],
+      "install_id": "6b1d2f0e-8c4a-4e57-9a1b-3c2d4e5f6a7b",
+      "now": "2026-11-10T12:00:00Z",
+      "known_modules": [
+        "ai",
+        "alerts_advanced",
+        "alerts_basic",
+        "api",
+        "audit_export",
+        "automation",
+        "compliance",
+        "core",
+        "custom_branding",
+        "custom_domain",
+        "discord_oauth",
+        "docker",
+        "macos",
+        "msp",
+        "notifications",
+        "oidc_sso",
+        "patching",
+        "patching_policies",
+        "pmvas",
+        "rbac_basic",
+        "rbac_custom",
+        "rdp",
+        "scheduled_reports",
+        "security_basic",
+        "ssh_terminal",
+        "trusted_devices"
+      ],
+      "known_limits": [
+        "macos",
+        "pmvas",
+        "pmvas_lookups_month",
+        "pmvas_scans_day"
+      ],
+      "expect": {
+        "result": "reject",
+        "error": "non_canonical",
+        "in_grace": false,
+        "trial": false
+      }
+    },
+    {
+      "name": "label_colour_empty",
+      "description": "An empty label_colour is never written",
+      "token": "pmlic1.test-vector-on.eyJjdXN0b21lciI6IkV4YW1wbGUgTHRkIiwiY3VzdG9tZXJfaWQiOiJjdXNfMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDEiLCJkb2NfaWQiOiJsZG9jXzAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDUxIiwiZXhwaXJlcyI6IjIwMjYtMTItMDlUMTI6MDA6MDBaIiwiZ3JhY2VfZGF5cyI6MzAsImluc3RhbGxfaWQiOiI2YjFkMmYwZS04YzRhLTRlNTctOWExYi0zYzJkNGU1ZjZhN2IiLCJpc3N1ZWQiOiIyMDI2LTExLTA5VDEyOjAwOjAwWiIsImxhYmVsIjoiUHJvIiwibGFiZWxfY29sb3VyIjoiIiwibGljZW5jZV9pZCI6ImxpY18wMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMSIsImxpbWl0cyI6e30sIm1heF9ob3N0cyI6MjUwLCJtYXhfdXNlcnMiOjEwLCJtaW5faG9zdHMiOjAsIm1vZGUiOiJvbmxpbmUiLCJtb2R1bGVzIjpbImNvbXBsaWFuY2UiLCJtYWNvcyIsInBtdmFzIl0sIm5vdF9iZWZvcmUiOiIyMDI2LTExLTA5VDEyOjAwOjAwWiIsIm92ZXJfbGltaXQiOiJ3YXJuIiwicGxhbiI6ImN1c3RvbSIsInRlcm1fZW5kIjoiMjAyNy0xMi0xNFQxMjowMDowMFoiLCJ0cmlhbCI6ZmFsc2UsInYiOjJ9.T5RZi7YtIui6euAj8rOYk4-Yi30OKx9CMzPZ9Jky4XQcnwPyPtG7Y7xtsJ-VHwlupVOiI7piMuTjzn3qlYzyDQ",
+      "keyring": [
+        {
+          "kid": "test-vector-1",
+          "class": "dev",
+          "public_key": "cKzAjFgaPPCKr1p6SbR9FzjSM1Fz8j8lLRo551v/z6I="
+        },
+        {
+          "kid": "test-vector-2",
+          "class": "dev",
+          "public_key": "WKMfDN4BWaVgxKq1K8RYbbw7w1cFFn5P2zr8Ad/8yZk="
+        },
+        {
+          "kid": "test-vector-on",
+          "class": "online",
+          "public_key": "YBbtSSIPL5Zwevcb7TSj8w8M5XoOMNNHx7L51WWUlPo="
+        },
+        {
+          "kid": "test-vector-off",
+          "class": "offline",
+          "public_key": "22tElwpTp+1pKvz4FQonFop9QZ1AgAKd5unHcu5fQ+Q="
+        }
+      ],
+      "install_id": "6b1d2f0e-8c4a-4e57-9a1b-3c2d4e5f6a7b",
+      "now": "2026-11-10T12:00:00Z",
+      "known_modules": [
+        "ai",
+        "alerts_advanced",
+        "alerts_basic",
+        "api",
+        "audit_export",
+        "automation",
+        "compliance",
+        "core",
+        "custom_branding",
+        "custom_domain",
+        "discord_oauth",
+        "docker",
+        "macos",
+        "msp",
+        "notifications",
+        "oidc_sso",
+        "patching",
+        "patching_policies",
+        "pmvas",
+        "rbac_basic",
+        "rbac_custom",
+        "rdp",
+        "scheduled_reports",
+        "security_basic",
+        "ssh_terminal",
+        "trusted_devices"
+      ],
+      "known_limits": [
+        "macos",
+        "pmvas",
+        "pmvas_lookups_month",
+        "pmvas_scans_day"
+      ],
+      "expect": {
+        "result": "reject",
+        "error": "non_canonical",
+        "in_grace": false,
+        "trial": false
+      }
+    },
+    {
+      "name": "label_null",
+      "description": "label may not be null",
+      "token": "pmlic1.test-vector-on.eyJjdXN0b21lciI6IkV4YW1wbGUgTHRkIiwiY3VzdG9tZXJfaWQiOiJjdXNfMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDEiLCJkb2NfaWQiOiJsZG9jXzAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDUyIiwiZXhwaXJlcyI6IjIwMjYtMTItMDlUMTI6MDA6MDBaIiwiZ3JhY2VfZGF5cyI6MzAsImluc3RhbGxfaWQiOiI2YjFkMmYwZS04YzRhLTRlNTctOWExYi0zYzJkNGU1ZjZhN2IiLCJpc3N1ZWQiOiIyMDI2LTExLTA5VDEyOjAwOjAwWiIsImxhYmVsIjpudWxsLCJsYWJlbF9jb2xvdXIiOiJibHVlIiwibGljZW5jZV9pZCI6ImxpY18wMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMSIsImxpbWl0cyI6e30sIm1heF9ob3N0cyI6MjUwLCJtYXhfdXNlcnMiOjEwLCJtaW5faG9zdHMiOjAsIm1vZGUiOiJvbmxpbmUiLCJtb2R1bGVzIjpbImNvbXBsaWFuY2UiLCJtYWNvcyIsInBtdmFzIl0sIm5vdF9iZWZvcmUiOiIyMDI2LTExLTA5VDEyOjAwOjAwWiIsIm92ZXJfbGltaXQiOiJ3YXJuIiwicGxhbiI6ImN1c3RvbSIsInRlcm1fZW5kIjoiMjAyNy0xMi0xNFQxMjowMDowMFoiLCJ0cmlhbCI6ZmFsc2UsInYiOjJ9.MWxIdvjQEJtlyz5ckDzlHb-5aMFvcBPbYfbJeQwbxNmqxbmWaumyIXkxtYgSdnj65sr2IRv4w_4BHhhs-fXICw",
+      "keyring": [
+        {
+          "kid": "test-vector-1",
+          "class": "dev",
+          "public_key": "cKzAjFgaPPCKr1p6SbR9FzjSM1Fz8j8lLRo551v/z6I="
+        },
+        {
+          "kid": "test-vector-2",
+          "class": "dev",
+          "public_key": "WKMfDN4BWaVgxKq1K8RYbbw7w1cFFn5P2zr8Ad/8yZk="
+        },
+        {
+          "kid": "test-vector-on",
+          "class": "online",
+          "public_key": "YBbtSSIPL5Zwevcb7TSj8w8M5XoOMNNHx7L51WWUlPo="
+        },
+        {
+          "kid": "test-vector-off",
+          "class": "offline",
+          "public_key": "22tElwpTp+1pKvz4FQonFop9QZ1AgAKd5unHcu5fQ+Q="
+        }
+      ],
+      "install_id": "6b1d2f0e-8c4a-4e57-9a1b-3c2d4e5f6a7b",
+      "now": "2026-11-10T12:00:00Z",
+      "known_modules": [
+        "ai",
+        "alerts_advanced",
+        "alerts_basic",
+        "api",
+        "audit_export",
+        "automation",
+        "compliance",
+        "core",
+        "custom_branding",
+        "custom_domain",
+        "discord_oauth",
+        "docker",
+        "macos",
+        "msp",
+        "notifications",
+        "oidc_sso",
+        "patching",
+        "patching_policies",
+        "pmvas",
+        "rbac_basic",
+        "rbac_custom",
+        "rdp",
+        "scheduled_reports",
+        "security_basic",
+        "ssh_terminal",
+        "trusted_devices"
+      ],
+      "known_limits": [
+        "macos",
+        "pmvas",
+        "pmvas_lookups_month",
+        "pmvas_scans_day"
+      ],
+      "expect": {
+        "result": "reject",
+        "error": "malformed",
+        "in_grace": false,
+        "trial": false
+      }
+    },
+    {
+      "name": "label_number",
+      "description": "label must be a string",
+      "token": "pmlic1.test-vector-on.eyJjdXN0b21lciI6IkV4YW1wbGUgTHRkIiwiY3VzdG9tZXJfaWQiOiJjdXNfMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDEiLCJkb2NfaWQiOiJsZG9jXzAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDUzIiwiZXhwaXJlcyI6IjIwMjYtMTItMDlUMTI6MDA6MDBaIiwiZ3JhY2VfZGF5cyI6MzAsImluc3RhbGxfaWQiOiI2YjFkMmYwZS04YzRhLTRlNTctOWExYi0zYzJkNGU1ZjZhN2IiLCJpc3N1ZWQiOiIyMDI2LTExLTA5VDEyOjAwOjAwWiIsImxhYmVsIjoxLCJsYWJlbF9jb2xvdXIiOiJibHVlIiwibGljZW5jZV9pZCI6ImxpY18wMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMSIsImxpbWl0cyI6e30sIm1heF9ob3N0cyI6MjUwLCJtYXhfdXNlcnMiOjEwLCJtaW5faG9zdHMiOjAsIm1vZGUiOiJvbmxpbmUiLCJtb2R1bGVzIjpbImNvbXBsaWFuY2UiLCJtYWNvcyIsInBtdmFzIl0sIm5vdF9iZWZvcmUiOiIyMDI2LTExLTA5VDEyOjAwOjAwWiIsIm92ZXJfbGltaXQiOiJ3YXJuIiwicGxhbiI6ImN1c3RvbSIsInRlcm1fZW5kIjoiMjAyNy0xMi0xNFQxMjowMDowMFoiLCJ0cmlhbCI6ZmFsc2UsInYiOjJ9.S4f0CptGBTdcx69o_6dIJV1uYxHXG2-bwdIyBoe_Gmr0k6ay98ZtB8FcemlBSzhXqd1RaAlXrGeXtjxB86fSDQ",
+      "keyring": [
+        {
+          "kid": "test-vector-1",
+          "class": "dev",
+          "public_key": "cKzAjFgaPPCKr1p6SbR9FzjSM1Fz8j8lLRo551v/z6I="
+        },
+        {
+          "kid": "test-vector-2",
+          "class": "dev",
+          "public_key": "WKMfDN4BWaVgxKq1K8RYbbw7w1cFFn5P2zr8Ad/8yZk="
+        },
+        {
+          "kid": "test-vector-on",
+          "class": "online",
+          "public_key": "YBbtSSIPL5Zwevcb7TSj8w8M5XoOMNNHx7L51WWUlPo="
+        },
+        {
+          "kid": "test-vector-off",
+          "class": "offline",
+          "public_key": "22tElwpTp+1pKvz4FQonFop9QZ1AgAKd5unHcu5fQ+Q="
+        }
+      ],
+      "install_id": "6b1d2f0e-8c4a-4e57-9a1b-3c2d4e5f6a7b",
+      "now": "2026-11-10T12:00:00Z",
+      "known_modules": [
+        "ai",
+        "alerts_advanced",
+        "alerts_basic",
+        "api",
+        "audit_export",
+        "automation",
+        "compliance",
+        "core",
+        "custom_branding",
+        "custom_domain",
+        "discord_oauth",
+        "docker",
+        "macos",
+        "msp",
+        "notifications",
+        "oidc_sso",
+        "patching",
+        "patching_policies",
+        "pmvas",
+        "rbac_basic",
+        "rbac_custom",
+        "rdp",
+        "scheduled_reports",
+        "security_basic",
+        "ssh_terminal",
+        "trusted_devices"
+      ],
+      "known_limits": [
+        "macos",
+        "pmvas",
+        "pmvas_lookups_month",
+        "pmvas_scans_day"
+      ],
+      "expect": {
+        "result": "reject",
+        "error": "malformed",
+        "in_grace": false,
+        "trial": false
+      }
+    },
+    {
+      "name": "label_41_bytes",
+      "description": "A label above the 40-byte cap",
+      "token": "pmlic1.test-vector-on.eyJjdXN0b21lciI6IkV4YW1wbGUgTHRkIiwiY3VzdG9tZXJfaWQiOiJjdXNfMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDEiLCJkb2NfaWQiOiJsZG9jXzAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDU0IiwiZXhwaXJlcyI6IjIwMjYtMTItMDlUMTI6MDA6MDBaIiwiZ3JhY2VfZGF5cyI6MzAsImluc3RhbGxfaWQiOiI2YjFkMmYwZS04YzRhLTRlNTctOWExYi0zYzJkNGU1ZjZhN2IiLCJpc3N1ZWQiOiIyMDI2LTExLTA5VDEyOjAwOjAwWiIsImxhYmVsIjoiTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTEwiLCJsYWJlbF9jb2xvdXIiOiJibHVlIiwibGljZW5jZV9pZCI6ImxpY18wMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMSIsImxpbWl0cyI6e30sIm1heF9ob3N0cyI6MjUwLCJtYXhfdXNlcnMiOjEwLCJtaW5faG9zdHMiOjAsIm1vZGUiOiJvbmxpbmUiLCJtb2R1bGVzIjpbImNvbXBsaWFuY2UiLCJtYWNvcyIsInBtdmFzIl0sIm5vdF9iZWZvcmUiOiIyMDI2LTExLTA5VDEyOjAwOjAwWiIsIm92ZXJfbGltaXQiOiJ3YXJuIiwicGxhbiI6ImN1c3RvbSIsInRlcm1fZW5kIjoiMjAyNy0xMi0xNFQxMjowMDowMFoiLCJ0cmlhbCI6ZmFsc2UsInYiOjJ9.tkOQ7QeIe8i2mHVmME-eMxMS29vluP2d3XBnlHATb9Sf4v3qf0Dp6dI9ZdWQMVq_NW4S1AAGoYV9lxBzQ75kCA",
+      "keyring": [
+        {
+          "kid": "test-vector-1",
+          "class": "dev",
+          "public_key": "cKzAjFgaPPCKr1p6SbR9FzjSM1Fz8j8lLRo551v/z6I="
+        },
+        {
+          "kid": "test-vector-2",
+          "class": "dev",
+          "public_key": "WKMfDN4BWaVgxKq1K8RYbbw7w1cFFn5P2zr8Ad/8yZk="
+        },
+        {
+          "kid": "test-vector-on",
+          "class": "online",
+          "public_key": "YBbtSSIPL5Zwevcb7TSj8w8M5XoOMNNHx7L51WWUlPo="
+        },
+        {
+          "kid": "test-vector-off",
+          "class": "offline",
+          "public_key": "22tElwpTp+1pKvz4FQonFop9QZ1AgAKd5unHcu5fQ+Q="
+        }
+      ],
+      "install_id": "6b1d2f0e-8c4a-4e57-9a1b-3c2d4e5f6a7b",
+      "now": "2026-11-10T12:00:00Z",
+      "known_modules": [
+        "ai",
+        "alerts_advanced",
+        "alerts_basic",
+        "api",
+        "audit_export",
+        "automation",
+        "compliance",
+        "core",
+        "custom_branding",
+        "custom_domain",
+        "discord_oauth",
+        "docker",
+        "macos",
+        "msp",
+        "notifications",
+        "oidc_sso",
+        "patching",
+        "patching_policies",
+        "pmvas",
+        "rbac_basic",
+        "rbac_custom",
+        "rdp",
+        "scheduled_reports",
+        "security_basic",
+        "ssh_terminal",
+        "trusted_devices"
+      ],
+      "known_limits": [
+        "macos",
+        "pmvas",
+        "pmvas_lookups_month",
+        "pmvas_scans_day"
+      ],
+      "expect": {
+        "result": "reject",
+        "error": "malformed",
+        "in_grace": false,
+        "trial": false
+      }
+    },
+    {
+      "name": "label_leading_space",
+      "description": "A label may not start with a space",
+      "token": "pmlic1.test-vector-on.eyJjdXN0b21lciI6IkV4YW1wbGUgTHRkIiwiY3VzdG9tZXJfaWQiOiJjdXNfMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDEiLCJkb2NfaWQiOiJsZG9jXzAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDU1IiwiZXhwaXJlcyI6IjIwMjYtMTItMDlUMTI6MDA6MDBaIiwiZ3JhY2VfZGF5cyI6MzAsImluc3RhbGxfaWQiOiI2YjFkMmYwZS04YzRhLTRlNTctOWExYi0zYzJkNGU1ZjZhN2IiLCJpc3N1ZWQiOiIyMDI2LTExLTA5VDEyOjAwOjAwWiIsImxhYmVsIjoiIFBybyIsImxhYmVsX2NvbG91ciI6ImJsdWUiLCJsaWNlbmNlX2lkIjoibGljXzAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAxIiwibGltaXRzIjp7fSwibWF4X2hvc3RzIjoyNTAsIm1heF91c2VycyI6MTAsIm1pbl9ob3N0cyI6MCwibW9kZSI6Im9ubGluZSIsIm1vZHVsZXMiOlsiY29tcGxpYW5jZSIsIm1hY29zIiwicG12YXMiXSwibm90X2JlZm9yZSI6IjIwMjYtMTEtMDlUMTI6MDA6MDBaIiwib3Zlcl9saW1pdCI6Indhcm4iLCJwbGFuIjoiY3VzdG9tIiwidGVybV9lbmQiOiIyMDI3LTEyLTE0VDEyOjAwOjAwWiIsInRyaWFsIjpmYWxzZSwidiI6Mn0.Lgc7i09Trzw60nskzQ4YbrNm8OcTsA5lSslWh5To0DQYx5owRoXqkOo6ZiR1PkUjZ20R45eIDNKG0E3AsXrgDA",
+      "keyring": [
+        {
+          "kid": "test-vector-1",
+          "class": "dev",
+          "public_key": "cKzAjFgaPPCKr1p6SbR9FzjSM1Fz8j8lLRo551v/z6I="
+        },
+        {
+          "kid": "test-vector-2",
+          "class": "dev",
+          "public_key": "WKMfDN4BWaVgxKq1K8RYbbw7w1cFFn5P2zr8Ad/8yZk="
+        },
+        {
+          "kid": "test-vector-on",
+          "class": "online",
+          "public_key": "YBbtSSIPL5Zwevcb7TSj8w8M5XoOMNNHx7L51WWUlPo="
+        },
+        {
+          "kid": "test-vector-off",
+          "class": "offline",
+          "public_key": "22tElwpTp+1pKvz4FQonFop9QZ1AgAKd5unHcu5fQ+Q="
+        }
+      ],
+      "install_id": "6b1d2f0e-8c4a-4e57-9a1b-3c2d4e5f6a7b",
+      "now": "2026-11-10T12:00:00Z",
+      "known_modules": [
+        "ai",
+        "alerts_advanced",
+        "alerts_basic",
+        "api",
+        "audit_export",
+        "automation",
+        "compliance",
+        "core",
+        "custom_branding",
+        "custom_domain",
+        "discord_oauth",
+        "docker",
+        "macos",
+        "msp",
+        "notifications",
+        "oidc_sso",
+        "patching",
+        "patching_policies",
+        "pmvas",
+        "rbac_basic",
+        "rbac_custom",
+        "rdp",
+        "scheduled_reports",
+        "security_basic",
+        "ssh_terminal",
+        "trusted_devices"
+      ],
+      "known_limits": [
+        "macos",
+        "pmvas",
+        "pmvas_lookups_month",
+        "pmvas_scans_day"
+      ],
+      "expect": {
+        "result": "reject",
+        "error": "malformed",
+        "in_grace": false,
+        "trial": false
+      }
+    },
+    {
+      "name": "label_trailing_space",
+      "description": "A label may not end with a space",
+      "token": "pmlic1.test-vector-on.eyJjdXN0b21lciI6IkV4YW1wbGUgTHRkIiwiY3VzdG9tZXJfaWQiOiJjdXNfMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDEiLCJkb2NfaWQiOiJsZG9jXzAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDU2IiwiZXhwaXJlcyI6IjIwMjYtMTItMDlUMTI6MDA6MDBaIiwiZ3JhY2VfZGF5cyI6MzAsImluc3RhbGxfaWQiOiI2YjFkMmYwZS04YzRhLTRlNTctOWExYi0zYzJkNGU1ZjZhN2IiLCJpc3N1ZWQiOiIyMDI2LTExLTA5VDEyOjAwOjAwWiIsImxhYmVsIjoiUHJvICIsImxhYmVsX2NvbG91ciI6ImJsdWUiLCJsaWNlbmNlX2lkIjoibGljXzAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAxIiwibGltaXRzIjp7fSwibWF4X2hvc3RzIjoyNTAsIm1heF91c2VycyI6MTAsIm1pbl9ob3N0cyI6MCwibW9kZSI6Im9ubGluZSIsIm1vZHVsZXMiOlsiY29tcGxpYW5jZSIsIm1hY29zIiwicG12YXMiXSwibm90X2JlZm9yZSI6IjIwMjYtMTEtMDlUMTI6MDA6MDBaIiwib3Zlcl9saW1pdCI6Indhcm4iLCJwbGFuIjoiY3VzdG9tIiwidGVybV9lbmQiOiIyMDI3LTEyLTE0VDEyOjAwOjAwWiIsInRyaWFsIjpmYWxzZSwidiI6Mn0.rwjuouAmzfe3eZxz3af8xuTeFNXfGW7Aw8gDM_EnQ3vXdskrlrZoZLVtTpZxuN60Ipx8DPwBfeiaXNVwrkvCCA",
+      "keyring": [
+        {
+          "kid": "test-vector-1",
+          "class": "dev",
+          "public_key": "cKzAjFgaPPCKr1p6SbR9FzjSM1Fz8j8lLRo551v/z6I="
+        },
+        {
+          "kid": "test-vector-2",
+          "class": "dev",
+          "public_key": "WKMfDN4BWaVgxKq1K8RYbbw7w1cFFn5P2zr8Ad/8yZk="
+        },
+        {
+          "kid": "test-vector-on",
+          "class": "online",
+          "public_key": "YBbtSSIPL5Zwevcb7TSj8w8M5XoOMNNHx7L51WWUlPo="
+        },
+        {
+          "kid": "test-vector-off",
+          "class": "offline",
+          "public_key": "22tElwpTp+1pKvz4FQonFop9QZ1AgAKd5unHcu5fQ+Q="
+        }
+      ],
+      "install_id": "6b1d2f0e-8c4a-4e57-9a1b-3c2d4e5f6a7b",
+      "now": "2026-11-10T12:00:00Z",
+      "known_modules": [
+        "ai",
+        "alerts_advanced",
+        "alerts_basic",
+        "api",
+        "audit_export",
+        "automation",
+        "compliance",
+        "core",
+        "custom_branding",
+        "custom_domain",
+        "discord_oauth",
+        "docker",
+        "macos",
+        "msp",
+        "notifications",
+        "oidc_sso",
+        "patching",
+        "patching_policies",
+        "pmvas",
+        "rbac_basic",
+        "rbac_custom",
+        "rdp",
+        "scheduled_reports",
+        "security_basic",
+        "ssh_terminal",
+        "trusted_devices"
+      ],
+      "known_limits": [
+        "macos",
+        "pmvas",
+        "pmvas_lookups_month",
+        "pmvas_scans_day"
+      ],
+      "expect": {
+        "result": "reject",
+        "error": "malformed",
+        "in_grace": false,
+        "trial": false
+      }
+    },
+    {
+      "name": "label_control_character",
+      "description": "A label may not carry a control character",
+      "token": "pmlic1.test-vector-on.eyJjdXN0b21lciI6IkV4YW1wbGUgTHRkIiwiY3VzdG9tZXJfaWQiOiJjdXNfMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDEiLCJkb2NfaWQiOiJsZG9jXzAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDU3IiwiZXhwaXJlcyI6IjIwMjYtMTItMDlUMTI6MDA6MDBaIiwiZ3JhY2VfZGF5cyI6MzAsImluc3RhbGxfaWQiOiI2YjFkMmYwZS04YzRhLTRlNTctOWExYi0zYzJkNGU1ZjZhN2IiLCJpc3N1ZWQiOiIyMDI2LTExLTA5VDEyOjAwOjAwWiIsImxhYmVsIjoiUHJvXHUwMDg1IiwibGFiZWxfY29sb3VyIjoiYmx1ZSIsImxpY2VuY2VfaWQiOiJsaWNfMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDEiLCJsaW1pdHMiOnt9LCJtYXhfaG9zdHMiOjI1MCwibWF4X3VzZXJzIjoxMCwibWluX2hvc3RzIjowLCJtb2RlIjoib25saW5lIiwibW9kdWxlcyI6WyJjb21wbGlhbmNlIiwibWFjb3MiLCJwbXZhcyJdLCJub3RfYmVmb3JlIjoiMjAyNi0xMS0wOVQxMjowMDowMFoiLCJvdmVyX2xpbWl0Ijoid2FybiIsInBsYW4iOiJjdXN0b20iLCJ0ZXJtX2VuZCI6IjIwMjctMTItMTRUMTI6MDA6MDBaIiwidHJpYWwiOmZhbHNlLCJ2IjoyfQ.GA42K9GWfSlzFlMiD7XFYSAuDFA82FTcO5PVHDqahVjolRnAQnMkkUrI7p7YAGY0eF2CKqJrW7y_JuIl3A7NAA",
+      "keyring": [
+        {
+          "kid": "test-vector-1",
+          "class": "dev",
+          "public_key": "cKzAjFgaPPCKr1p6SbR9FzjSM1Fz8j8lLRo551v/z6I="
+        },
+        {
+          "kid": "test-vector-2",
+          "class": "dev",
+          "public_key": "WKMfDN4BWaVgxKq1K8RYbbw7w1cFFn5P2zr8Ad/8yZk="
+        },
+        {
+          "kid": "test-vector-on",
+          "class": "online",
+          "public_key": "YBbtSSIPL5Zwevcb7TSj8w8M5XoOMNNHx7L51WWUlPo="
+        },
+        {
+          "kid": "test-vector-off",
+          "class": "offline",
+          "public_key": "22tElwpTp+1pKvz4FQonFop9QZ1AgAKd5unHcu5fQ+Q="
+        }
+      ],
+      "install_id": "6b1d2f0e-8c4a-4e57-9a1b-3c2d4e5f6a7b",
+      "now": "2026-11-10T12:00:00Z",
+      "known_modules": [
+        "ai",
+        "alerts_advanced",
+        "alerts_basic",
+        "api",
+        "audit_export",
+        "automation",
+        "compliance",
+        "core",
+        "custom_branding",
+        "custom_domain",
+        "discord_oauth",
+        "docker",
+        "macos",
+        "msp",
+        "notifications",
+        "oidc_sso",
+        "patching",
+        "patching_policies",
+        "pmvas",
+        "rbac_basic",
+        "rbac_custom",
+        "rdp",
+        "scheduled_reports",
+        "security_basic",
+        "ssh_terminal",
+        "trusted_devices"
+      ],
+      "known_limits": [
+        "macos",
+        "pmvas",
+        "pmvas_lookups_month",
+        "pmvas_scans_day"
+      ],
+      "expect": {
+        "result": "reject",
+        "error": "malformed",
+        "in_grace": false,
+        "trial": false
+      }
+    },
+    {
+      "name": "label_escaped",
+      "description": "A label written with an escape that canonical form does not use",
+      "token": "pmlic1.test-vector-on.eyJjdXN0b21lciI6IkV4YW1wbGUgTHRkIiwiY3VzdG9tZXJfaWQiOiJjdXNfMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDEiLCJkb2NfaWQiOiJsZG9jXzAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDU4IiwiZXhwaXJlcyI6IjIwMjYtMTItMDlUMTI6MDA6MDBaIiwiZ3JhY2VfZGF5cyI6MzAsImluc3RhbGxfaWQiOiI2YjFkMmYwZS04YzRhLTRlNTctOWExYi0zYzJkNGU1ZjZhN2IiLCJpc3N1ZWQiOiIyMDI2LTExLTA5VDEyOjAwOjAwWiIsImxhYmVsIjoiXHUwMDUwcm8iLCJsYWJlbF9jb2xvdXIiOiJibHVlIiwibGljZW5jZV9pZCI6ImxpY18wMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMSIsImxpbWl0cyI6e30sIm1heF9ob3N0cyI6MjUwLCJtYXhfdXNlcnMiOjEwLCJtaW5faG9zdHMiOjAsIm1vZGUiOiJvbmxpbmUiLCJtb2R1bGVzIjpbImNvbXBsaWFuY2UiLCJtYWNvcyIsInBtdmFzIl0sIm5vdF9iZWZvcmUiOiIyMDI2LTExLTA5VDEyOjAwOjAwWiIsIm92ZXJfbGltaXQiOiJ3YXJuIiwicGxhbiI6ImN1c3RvbSIsInRlcm1fZW5kIjoiMjAyNy0xMi0xNFQxMjowMDowMFoiLCJ0cmlhbCI6ZmFsc2UsInYiOjJ9.elNOecawhnJgMRCR95DI4N-7vW6OUnkvIhzU4ldqckc1z8rvUWy3ff-w2VP0MD7ddtuC90EFfJC5TyLBpZkaAA",
+      "keyring": [
+        {
+          "kid": "test-vector-1",
+          "class": "dev",
+          "public_key": "cKzAjFgaPPCKr1p6SbR9FzjSM1Fz8j8lLRo551v/z6I="
+        },
+        {
+          "kid": "test-vector-2",
+          "class": "dev",
+          "public_key": "WKMfDN4BWaVgxKq1K8RYbbw7w1cFFn5P2zr8Ad/8yZk="
+        },
+        {
+          "kid": "test-vector-on",
+          "class": "online",
+          "public_key": "YBbtSSIPL5Zwevcb7TSj8w8M5XoOMNNHx7L51WWUlPo="
+        },
+        {
+          "kid": "test-vector-off",
+          "class": "offline",
+          "public_key": "22tElwpTp+1pKvz4FQonFop9QZ1AgAKd5unHcu5fQ+Q="
+        }
+      ],
+      "install_id": "6b1d2f0e-8c4a-4e57-9a1b-3c2d4e5f6a7b",
+      "now": "2026-11-10T12:00:00Z",
+      "known_modules": [
+        "ai",
+        "alerts_advanced",
+        "alerts_basic",
+        "api",
+        "audit_export",
+        "automation",
+        "compliance",
+        "core",
+        "custom_branding",
+        "custom_domain",
+        "discord_oauth",
+        "docker",
+        "macos",
+        "msp",
+        "notifications",
+        "oidc_sso",
+        "patching",
+        "patching_policies",
+        "pmvas",
+        "rbac_basic",
+        "rbac_custom",
+        "rdp",
+        "scheduled_reports",
+        "security_basic",
+        "ssh_terminal",
+        "trusted_devices"
+      ],
+      "known_limits": [
+        "macos",
+        "pmvas",
+        "pmvas_lookups_month",
+        "pmvas_scans_day"
+      ],
+      "expect": {
+        "result": "reject",
+        "error": "non_canonical",
+        "in_grace": false,
+        "trial": false
+      }
+    },
+    {
+      "name": "label_colour_bad_format",
+      "description": "label_colour outside ^[a-z][a-z0-9_]{0,31}$",
+      "token": "pmlic1.test-vector-on.eyJjdXN0b21lciI6IkV4YW1wbGUgTHRkIiwiY3VzdG9tZXJfaWQiOiJjdXNfMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDEiLCJkb2NfaWQiOiJsZG9jXzAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDU5IiwiZXhwaXJlcyI6IjIwMjYtMTItMDlUMTI6MDA6MDBaIiwiZ3JhY2VfZGF5cyI6MzAsImluc3RhbGxfaWQiOiI2YjFkMmYwZS04YzRhLTRlNTctOWExYi0zYzJkNGU1ZjZhN2IiLCJpc3N1ZWQiOiIyMDI2LTExLTA5VDEyOjAwOjAwWiIsImxhYmVsIjoiUHJvIiwibGFiZWxfY29sb3VyIjoiIzAwMDBmZiIsImxpY2VuY2VfaWQiOiJsaWNfMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDEiLCJsaW1pdHMiOnt9LCJtYXhfaG9zdHMiOjI1MCwibWF4X3VzZXJzIjoxMCwibWluX2hvc3RzIjowLCJtb2RlIjoib25saW5lIiwibW9kdWxlcyI6WyJjb21wbGlhbmNlIiwibWFjb3MiLCJwbXZhcyJdLCJub3RfYmVmb3JlIjoiMjAyNi0xMS0wOVQxMjowMDowMFoiLCJvdmVyX2xpbWl0Ijoid2FybiIsInBsYW4iOiJjdXN0b20iLCJ0ZXJtX2VuZCI6IjIwMjctMTItMTRUMTI6MDA6MDBaIiwidHJpYWwiOmZhbHNlLCJ2IjoyfQ.VHlcqdDCQSaL6GBNBkXuAa28snjK6KkRw-Z5JMw4WrnRLS1RbOsGdCFU36zCu5DwyhkZD3VxzjskF4n-h8DFCw",
+      "keyring": [
+        {
+          "kid": "test-vector-1",
+          "class": "dev",
+          "public_key": "cKzAjFgaPPCKr1p6SbR9FzjSM1Fz8j8lLRo551v/z6I="
+        },
+        {
+          "kid": "test-vector-2",
+          "class": "dev",
+          "public_key": "WKMfDN4BWaVgxKq1K8RYbbw7w1cFFn5P2zr8Ad/8yZk="
+        },
+        {
+          "kid": "test-vector-on",
+          "class": "online",
+          "public_key": "YBbtSSIPL5Zwevcb7TSj8w8M5XoOMNNHx7L51WWUlPo="
+        },
+        {
+          "kid": "test-vector-off",
+          "class": "offline",
+          "public_key": "22tElwpTp+1pKvz4FQonFop9QZ1AgAKd5unHcu5fQ+Q="
+        }
+      ],
+      "install_id": "6b1d2f0e-8c4a-4e57-9a1b-3c2d4e5f6a7b",
+      "now": "2026-11-10T12:00:00Z",
+      "known_modules": [
+        "ai",
+        "alerts_advanced",
+        "alerts_basic",
+        "api",
+        "audit_export",
+        "automation",
+        "compliance",
+        "core",
+        "custom_branding",
+        "custom_domain",
+        "discord_oauth",
+        "docker",
+        "macos",
+        "msp",
+        "notifications",
+        "oidc_sso",
+        "patching",
+        "patching_policies",
+        "pmvas",
+        "rbac_basic",
+        "rbac_custom",
+        "rdp",
+        "scheduled_reports",
+        "security_basic",
+        "ssh_terminal",
+        "trusted_devices"
+      ],
+      "known_limits": [
+        "macos",
+        "pmvas",
+        "pmvas_lookups_month",
+        "pmvas_scans_day"
+      ],
+      "expect": {
+        "result": "reject",
+        "error": "malformed",
+        "in_grace": false,
+        "trial": false
+      }
+    },
+    {
+      "name": "label_out_of_order",
+      "description": "label after licence_id",
+      "token": "pmlic1.test-vector-on.eyJjdXN0b21lciI6IkV4YW1wbGUgTHRkIiwiY3VzdG9tZXJfaWQiOiJjdXNfMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDEiLCJkb2NfaWQiOiJsZG9jXzAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDYwIiwiZXhwaXJlcyI6IjIwMjYtMTItMDlUMTI6MDA6MDBaIiwiZ3JhY2VfZGF5cyI6MzAsImluc3RhbGxfaWQiOiI2YjFkMmYwZS04YzRhLTRlNTctOWExYi0zYzJkNGU1ZjZhN2IiLCJpc3N1ZWQiOiIyMDI2LTExLTA5VDEyOjAwOjAwWiIsImxpY2VuY2VfaWQiOiJsaWNfMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDEiLCJsYWJlbCI6IlBybyIsImxhYmVsX2NvbG91ciI6ImJsdWUiLCJsaW1pdHMiOnt9LCJtYXhfaG9zdHMiOjI1MCwibWF4X3VzZXJzIjoxMCwibWluX2hvc3RzIjowLCJtb2RlIjoib25saW5lIiwibW9kdWxlcyI6WyJjb21wbGlhbmNlIiwibWFjb3MiLCJwbXZhcyJdLCJub3RfYmVmb3JlIjoiMjAyNi0xMS0wOVQxMjowMDowMFoiLCJvdmVyX2xpbWl0Ijoid2FybiIsInBsYW4iOiJjdXN0b20iLCJ0ZXJtX2VuZCI6IjIwMjctMTItMTRUMTI6MDA6MDBaIiwidHJpYWwiOmZhbHNlLCJ2IjoyfQ.WuADuEHVnFhdpOM5VVxH9K0DKeTrv5Za_Gxv8GXaEfgXC4wz82jh_s49wCBXNpsM5byhb41t4UJFEqe3gRNNCg",
+      "keyring": [
+        {
+          "kid": "test-vector-1",
+          "class": "dev",
+          "public_key": "cKzAjFgaPPCKr1p6SbR9FzjSM1Fz8j8lLRo551v/z6I="
+        },
+        {
+          "kid": "test-vector-2",
+          "class": "dev",
+          "public_key": "WKMfDN4BWaVgxKq1K8RYbbw7w1cFFn5P2zr8Ad/8yZk="
+        },
+        {
+          "kid": "test-vector-on",
+          "class": "online",
+          "public_key": "YBbtSSIPL5Zwevcb7TSj8w8M5XoOMNNHx7L51WWUlPo="
+        },
+        {
+          "kid": "test-vector-off",
+          "class": "offline",
+          "public_key": "22tElwpTp+1pKvz4FQonFop9QZ1AgAKd5unHcu5fQ+Q="
+        }
+      ],
+      "install_id": "6b1d2f0e-8c4a-4e57-9a1b-3c2d4e5f6a7b",
+      "now": "2026-11-10T12:00:00Z",
+      "known_modules": [
+        "ai",
+        "alerts_advanced",
+        "alerts_basic",
+        "api",
+        "audit_export",
+        "automation",
+        "compliance",
+        "core",
+        "custom_branding",
+        "custom_domain",
+        "discord_oauth",
+        "docker",
+        "macos",
+        "msp",
+        "notifications",
+        "oidc_sso",
+        "patching",
+        "patching_policies",
+        "pmvas",
+        "rbac_basic",
+        "rbac_custom",
+        "rdp",
+        "scheduled_reports",
+        "security_basic",
+        "ssh_terminal",
+        "trusted_devices"
+      ],
+      "known_limits": [
+        "macos",
+        "pmvas",
+        "pmvas_lookups_month",
+        "pmvas_scans_day"
+      ],
+      "expect": {
+        "result": "reject",
+        "error": "non_canonical",
+        "in_grace": false,
+        "trial": false
+      }
+    },
+    {
+      "name": "label_duplicate",
+      "description": "label twice",
+      "token": "pmlic1.test-vector-on.eyJjdXN0b21lciI6IkV4YW1wbGUgTHRkIiwiY3VzdG9tZXJfaWQiOiJjdXNfMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDEiLCJkb2NfaWQiOiJsZG9jXzAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDYxIiwiZXhwaXJlcyI6IjIwMjYtMTItMDlUMTI6MDA6MDBaIiwiZ3JhY2VfZGF5cyI6MzAsImluc3RhbGxfaWQiOiI2YjFkMmYwZS04YzRhLTRlNTctOWExYi0zYzJkNGU1ZjZhN2IiLCJpc3N1ZWQiOiIyMDI2LTExLTA5VDEyOjAwOjAwWiIsImxhYmVsIjoiUHJvIiwibGFiZWwiOiJQcm8iLCJsYWJlbF9jb2xvdXIiOiJibHVlIiwibGljZW5jZV9pZCI6ImxpY18wMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMSIsImxpbWl0cyI6e30sIm1heF9ob3N0cyI6MjUwLCJtYXhfdXNlcnMiOjEwLCJtaW5faG9zdHMiOjAsIm1vZGUiOiJvbmxpbmUiLCJtb2R1bGVzIjpbImNvbXBsaWFuY2UiLCJtYWNvcyIsInBtdmFzIl0sIm5vdF9iZWZvcmUiOiIyMDI2LTExLTA5VDEyOjAwOjAwWiIsIm92ZXJfbGltaXQiOiJ3YXJuIiwicGxhbiI6ImN1c3RvbSIsInRlcm1fZW5kIjoiMjAyNy0xMi0xNFQxMjowMDowMFoiLCJ0cmlhbCI6ZmFsc2UsInYiOjJ9.YgmF0gSIJcycIU-uTvmnzEC9NlS23VX21ZQegSD7mNkLN56c-LBJFtEGCtch1nvCPHXMMssz3fyMVV0HsKC7Cg",
       "keyring": [
         {
           "kid": "test-vector-1",

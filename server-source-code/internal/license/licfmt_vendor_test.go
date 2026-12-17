@@ -31,13 +31,15 @@ type vectorFile struct {
 		KnownModules []string `json:"known_modules"`
 		KnownLimits  []string `json:"known_limits"`
 		Expect       struct {
-			Result    string         `json:"result"`
-			Error     licfmt.Code    `json:"error"`
-			InGrace   bool           `json:"in_grace"`
-			Trial     bool           `json:"trial"`
-			Modules   []string       `json:"modules"`
-			Limits    map[string]int `json:"limits"`
-			OverLimit string         `json:"over_limit"`
+			Result      string         `json:"result"`
+			Error       licfmt.Code    `json:"error"`
+			InGrace     bool           `json:"in_grace"`
+			Trial       bool           `json:"trial"`
+			Modules     []string       `json:"modules"`
+			Limits      map[string]int `json:"limits"`
+			OverLimit   string         `json:"over_limit"`
+			Label       string         `json:"label"`
+			LabelColour string         `json:"label_colour"`
 		} `json:"expect"`
 	} `json:"cases"`
 }
@@ -51,8 +53,8 @@ func TestVendoredVectors(t *testing.T) {
 	if err := json.Unmarshal(raw, &vf); err != nil {
 		t.Fatal(err)
 	}
-	if len(vf.Cases) < 45 {
-		t.Fatalf("expected at least 45 vectors, got %d", len(vf.Cases))
+	if len(vf.Cases) < 69 {
+		t.Fatalf("expected at least 69 vectors, got %d", len(vf.Cases))
 	}
 	for _, c := range vf.Cases {
 		t.Run(c.Name, func(t *testing.T) {
@@ -90,6 +92,9 @@ func TestVendoredVectors(t *testing.T) {
 			}
 			if !maps.Equal(res.Limits, c.Expect.Limits) || res.Payload.OverLimit != c.Expect.OverLimit {
 				t.Fatalf("limits %v %q, want %v %q", res.Limits, res.Payload.OverLimit, c.Expect.Limits, c.Expect.OverLimit)
+			}
+			if res.Payload.Label != c.Expect.Label || res.Payload.LabelColour != c.Expect.LabelColour {
+				t.Fatalf("label %q %q, want %q %q", res.Payload.Label, res.Payload.LabelColour, c.Expect.Label, c.Expect.LabelColour)
 			}
 		})
 	}
