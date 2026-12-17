@@ -129,3 +129,23 @@ func TestForEachDBRunsOncePerContext(t *testing.T) {
 		t.Fatalf("calls = %v", calls)
 	}
 }
+
+func TestMuxRunsHandlersUnderTheSignUpHostname(t *testing.T) {
+	pc, db1, _ := aliasPoolCache(t, "patch.customer.test")
+	var sweptHost, identity string
+	var sweptDB *database.DB
+	mux := Mux(MuxOpts{PoolCache: pc, PolicySweep: func(ctx context.Context, d *database.DB, contextHost, _ string) error {
+		sweptHost, sweptDB, identity = contextHost, d, hostctx.TenantHostKey(ctx)
+		return nil
+	}})
+	task, err := NewPolicySchedulerHostTask("patch.customer.test", "h1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := mux.ProcessTask(context.Background(), task); err != nil {
+		t.Fatal(err)
+	}
+	if sweptHost != "ctx1.example.test" || identity != "ctx1.example.test" || sweptDB != db1 {
+		t.Fatalf("handler ran as %q (payload host %q) on db %p", identity, sweptHost, sweptDB)
+	}
+}
