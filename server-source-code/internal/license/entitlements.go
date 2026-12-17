@@ -171,6 +171,7 @@ func (s *Service) entitlementsStrict(ctx context.Context) (Entitlements, error) 
 func (s *Service) ForHost(ctx context.Context, host string) Entitlements {
 	var entry *hostctx.Entry
 	if host != "" && s.registry != nil {
+		host = s.registry.CanonicalHost(host)
 		entry = s.registry.GetByHost(host)
 	}
 	return merge(entry, s.verified(ctx, host))
