@@ -58,6 +58,9 @@ type Service struct {
 	enc      *util.Encryption
 	audit    Auditor
 
+	refusals   *store.AgentRefusalStore
+	disconnect func(scope string, hosts []store.SeatHost)
+
 	mu      sync.Mutex
 	cache   map[string]*cacheEntry
 	refused map[string]time.Time

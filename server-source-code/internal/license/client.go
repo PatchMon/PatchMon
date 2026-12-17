@@ -27,6 +27,24 @@ type Config struct {
 	MultiContext   bool
 	ProductVersion string
 	allowLocalHTTP bool
+
+	ReadOnlyRemoval     bool
+	ReadOnlyRemovalDays int
+	ReadOnlyWarningDays int
+}
+
+// Defaults for hosts that are read-only because the context is over its host limit.
+const (
+	DefaultReadOnlyRemovalDays = 30
+	DefaultReadOnlyWarningDays = 7
+)
+
+func envDays(key string, def, lo, hi int) int {
+	v, err := strconv.Atoi(strings.TrimSpace(os.Getenv(key)))
+	if err != nil || v < lo || v > hi {
+		return def
+	}
+	return v
 }
 
 // ConfigFromEnv reads PATCHMON_LICENSE_* variables.
@@ -40,7 +58,11 @@ func ConfigFromEnv(adminMode, multiContext bool, version string) Config {
 		MultiContext:   multiContext,
 		ProductVersion: version,
 		allowLocalHTTP: devBuild,
+
+		ReadOnlyRemoval:     strings.EqualFold(strings.TrimSpace(os.Getenv("PATCHMON_LICENSE_READ_ONLY_REMOVAL")), "on"),
+		ReadOnlyRemovalDays: envDays("PATCHMON_LICENSE_READ_ONLY_REMOVAL_DAYS", DefaultReadOnlyRemovalDays, 1, 3650),
 	}
+	c.ReadOnlyWarningDays = envDays("PATCHMON_LICENSE_READ_ONLY_WARNING_DAYS", min(DefaultReadOnlyWarningDays, c.ReadOnlyRemovalDays), 0, c.ReadOnlyRemovalDays)
 	if c.MultiContext {
 		c.File = ""
 	}
@@ -97,6 +119,11 @@ type usageBody struct {
 	ActiveUsers    int            `json:"active_users"`
 	ByPlatform     map[string]int `json:"active_hosts_by_platform,omitempty"`
 	ByModule       map[string]int `json:"by_module,omitempty"`
+
+	ReadOnlyHosts     int    `json:"read_only_hosts,omitempty"`
+	ReadOnlySince     string `json:"read_only_since,omitempty"`
+	ReadOnlyWarningAt string `json:"read_only_warning_at,omitempty"`
+	ReadOnlyRemovalAt string `json:"read_only_removal_at,omitempty"`
 }
 
 type installDescriptor struct {

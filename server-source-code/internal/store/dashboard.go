@@ -348,6 +348,7 @@ type dashboardHostRow struct {
 	IdentityConflictAt   pgtype.Timestamp
 	ReportRejectedAt     pgtype.Timestamp
 	ReportRejectedReason *string
+	ReadOnlyAt           pgtype.Timestamp
 	AgentPermissions     []byte
 	// UpdateState is one of "up_to_date", "updates_pending", "security_required"
 	// — derived from per-host package counts.
@@ -631,6 +632,7 @@ func (s *DashboardStore) GetHostsWithCounts(ctx context.Context, params HostsLis
 					ReportingState: r.ReportingState, UpdateState: r.UpdateState,
 					ConfigVersion: r.ConfigVersion, ReportedHostID: r.ReportedHostID, HostIDMismatch: r.HostIDMismatch, IdentityConflictAt: r.IdentityConflictAt,
 					ReportRejectedAt: r.ReportRejectedAt, ReportRejectedReason: r.ReportRejectedReason,
+					ReadOnlyAt:       r.ReadOnlyAt,
 					AgentPermissions: r.AgentPermissions,
 				}
 			}
@@ -654,6 +656,7 @@ func (s *DashboardStore) GetHostsWithCounts(ctx context.Context, params HostsLis
 					ReportingState: r.ReportingState, UpdateState: r.UpdateState,
 					ConfigVersion: r.ConfigVersion, ReportedHostID: r.ReportedHostID, HostIDMismatch: r.HostIDMismatch, IdentityConflictAt: r.IdentityConflictAt,
 					ReportRejectedAt: r.ReportRejectedAt, ReportRejectedReason: r.ReportRejectedReason,
+					ReadOnlyAt:       r.ReadOnlyAt,
 					AgentPermissions: r.AgentPermissions,
 				}
 			}
@@ -734,6 +737,7 @@ func (s *DashboardStore) GetHostsWithCounts(ctx context.Context, params HostsLis
 			"identity_conflict_at":   pgTimePtr(h.IdentityConflictAt),
 			"report_rejected_at":     pgTimePtr(h.ReportRejectedAt),
 			"report_rejected_reason": h.ReportRejectedReason,
+			"read_only_at":           pgTimePtr(h.ReadOnlyAt),
 		}
 	}
 	return &HostsListResult{
@@ -975,6 +979,7 @@ func (s *DashboardStore) GetHostDetail(ctx context.Context, hostID string, histo
 		"config_version": host.ConfigVersion, "reported_host_id": host.ReportedHostID, "host_id_mismatch": host.HostIDMismatch(),
 		"identity_conflict_at": host.IdentityConflictAt, "credentials_reissued_at": host.CredentialsReissuedAt,
 		"report_rejected_at": host.ReportRejectedAt, "report_rejected_reason": host.ReportRejectedReason, "report_rejected_message": host.ReportRejectedMessage,
+		"read_only_at":        host.ReadOnlyAt,
 		"last_full_report_at": host.LastFullReportAt,
 		"system_uptime":       host.SystemUptime, "boot_time": host.BootTime, "needs_reboot": host.NeedsReboot,
 		"reboot_reason":   host.RebootReason,
