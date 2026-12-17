@@ -39,3 +39,11 @@ func wsReconnectDelay(ceiling time.Duration) time.Duration {
 	}
 	return wsBackoffFloor + rand.N(ceiling-wsBackoffFloor+1)
 }
+
+const wsLicenceHoldPoll = 30 * time.Second
+
+func waitOutLicenceHold(remaining func() time.Duration, sleep func(time.Duration)) {
+	for wait := remaining(); wait > 0; wait = remaining() {
+		sleep(min(wait, wsLicenceHoldPoll))
+	}
+}
