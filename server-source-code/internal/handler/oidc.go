@@ -907,7 +907,6 @@ func (h *OidcHandler) rejectRestrictedOidcChange(w http.ResponseWriter, r *http.
 	return true
 }
 
-// WithLicense wires the licence service that decides whether a hosted context may connect its own identity provider.
 func (h *OidcHandler) WithLicense(l *license.Service) *OidcHandler {
 	h.lic = l
 	return h
@@ -917,8 +916,6 @@ func customSSOChange(before, after *models.Settings) bool {
 	return after.OidcEnabled && oidcTrustChanged(before, after)
 }
 
-// rejectCustomSSOChange writes a 402 and returns true when before -> after would leave SSO enabled with a
-// changed provider, credentials or mapping in a context whose plan does not include its own identity provider.
 func (h *OidcHandler) rejectCustomSSOChange(w http.ResponseWriter, r *http.Request, before, after *models.Settings) bool {
 	if !customSSOChange(before, after) {
 		return false

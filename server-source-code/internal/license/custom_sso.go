@@ -8,7 +8,6 @@ import (
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 )
 
-// CustomSSOModule is the plan key that lets a hosted context connect its own identity provider.
 const CustomSSOModule = "oidc_sso"
 
 const customSSORefusedCode = "custom_sso_not_in_plan"
@@ -32,8 +31,6 @@ func customSSOInPlan(entry *hostctx.Entry) bool {
 	return !listed
 }
 
-// CustomSSOAllowed reports whether the request's context may connect its own identity provider.
-// Requests without a registry entry are always allowed. Safe on a nil Service.
 func (s *Service) CustomSSOAllowed(ctx context.Context) bool {
 	entry := hostctx.EntryFromContext(ctx)
 	if customSSOInPlan(entry) {
@@ -47,7 +44,6 @@ func (s *Service) CustomSSOAllowed(ctx context.Context) bool {
 	return v.Usable() && v.Payload != nil && slices.Contains(v.Payload.Modules, CustomSSOModule)
 }
 
-// CustomSSOUpgradeURL returns the configured upgrade link, or "".
 func (s *Service) CustomSSOUpgradeURL() string {
 	if s == nil {
 		return ""
@@ -55,7 +51,6 @@ func (s *Service) CustomSSOUpgradeURL() string {
 	return s.cfg.UpgradeURL
 }
 
-// RefuseCustomSSO returns the 402 refusal for a context that may not connect its own identity provider, or nil.
 func (s *Service) RefuseCustomSSO(ctx context.Context) *Refusal {
 	if s.CustomSSOAllowed(ctx) {
 		return nil

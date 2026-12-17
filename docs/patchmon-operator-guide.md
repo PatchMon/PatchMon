@@ -3453,7 +3453,7 @@ The OIDC login state has a configurable window (default 600 seconds via `OIDC_SE
 
 On PatchMon Cloud, connecting your own identity provider depends on your plan. On a self-hosted server it is always available and none of this applies.
 
-When your Cloud plan does not include it, **Settings → OIDC / SSO** shows the notice "Single sign-on with your own identity provider is not included in your plan" and the settings on the page cannot be changed. The server enforces the same rule: a request that would leave SSO switched on with a different provider, client ID, client secret, redirect URI, role mapping or sign-in policy is refused with HTTP 402 and the code `custom_sso_not_in_plan`. Loading settings from `.env` follows the same rule.
+When your Cloud plan does not include it, **Settings → OIDC / SSO** shows the notice "Single sign-on with your own identity provider is not included in your plan" and the settings on the page are disabled. The server enforces the rule as well: a request that would leave SSO switched on with a different provider, client ID, client secret, redirect URI, role mapping or sign-in policy is refused with HTTP 402 and the code `custom_sso_not_in_plan`. Loading settings from `.env` follows the same rule.
 
 What still works on such a plan:
 
