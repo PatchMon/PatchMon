@@ -444,7 +444,7 @@ Shows which edition this server runs, the licence status, its limits and usage, 
 
 The page shows:
 
-- **Status**: **Community**, **Active**, **Trial** (with days left), **Grace period**, **Read-only** or **Not valid**, with the licence ID, customer, plan, expiry date and the over-limit mode.
+- **Status**: **Community**, **Active**, **Trial** (with days left), **Grace period**, **Read-only** or **Not valid**, with the licence ID, customer, the name of your licence (for example **Pro** or **Cloud Pro**; a licence without a name shows its plan), expiry date and the over-limit mode.
 - **Hosts, last 30 days**, against the host limit that applies (the lower of the licence and, in PatchMon Cloud, your plan), and each licence limit with its usage, such as **macOS agents**. CVE scanning limits are shown but not yet enforced by this version; their label says **not enforced yet**.
 - **Included usage**: allowances counted by another service, such as **CVE lookups per month**, with the amount included in the licence, how much has been used, when it resets and how far over it is. Until the service reports usage, the page says **No usage reported yet**. PatchMon never blocks on these: when CVE lookups run out, scanning and assessment keep working and only new CVE details wait for the reset.
 - The server's **install ID**, with a copy button. A licence is bound to this ID. The install fingerprint sent to the licence service also includes the Postgres cluster identifier, so restoring the database into a new Postgres cluster changes the fingerprint but not the install ID.
@@ -456,6 +456,8 @@ To add a licence, use one of the two tabs:
 - **Offline**: offline licence files are not available yet. This version ships no offline signing key, so **Upload licence file** refuses every offline licence file; use an online licence key. **Download licence request** already works.
 
 When the server can reach the licence service and has no licence, a **Free trial** card lets you start a trial of every PRO module: enter your email address, then the 6-digit code from the email.
+
+**Refresh licence now**, shown for an online licence, fetches the current licence from the licence service straight away instead of waiting for the daily renewal. Use it after your licence has been changed, for example when a trial becomes a paid licence: the server keeps its activation, so there is no key to enter.
 
 **Remove licence** turns the PRO modules off on this server; their data is kept and core features are unaffected. For an online licence it also releases the licence so you can activate it on another server. If the licence service cannot be reached, PatchMon offers **Remove from this server only**; you may need to contact us before using that licence elsewhere.
 

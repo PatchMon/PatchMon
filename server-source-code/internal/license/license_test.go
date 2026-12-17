@@ -323,3 +323,46 @@ func TestEditionAndUIFlags(t *testing.T) {
 		})
 	}
 }
+
+func TestStatusLicenceCarriesTheLabel(t *testing.T) {
+	registerEE(t)
+	kr, priv := testKey(t)
+	status := func(mut func(*licfmt.Payload)) *StatusLicence {
+		t.Helper()
+		p := payload([]string{"core", "macos"}, 30)
+		mut(p)
+		v := evaluate(verifyInput{token: sign(t, priv, p), keyring: kr, installID: testInstall, now: base.Add(time.Hour)})
+		if v.State != StateActive {
+			t.Fatalf("state %s reason %q", v.State, v.Reason)
+		}
+		return statusLicence(v, "")
+	}
+	if got := status(func(*licfmt.Payload) {}); got.Label != "" || got.LabelColour != "" || got.Plan != "pro" {
+		t.Fatalf("unlabelled licence: %+v", got)
+	}
+	got := status(func(p *licfmt.Payload) { p.V, p.Label, p.LabelColour = licfmt.VersionLabelled, "Cloud Pro", "teal" })
+	if got.Label != "Cloud Pro" || got.LabelColour != "teal" || got.Plan != "pro" {
+		t.Fatalf("labelled licence: %+v", got)
+	}
+	got = status(func(p *licfmt.Payload) { p.V, p.Label, p.LabelColour = licfmt.VersionLabelled, "Pro", "zz_future" })
+	if got.Label != "Pro" || got.LabelColour != "" {
+		t.Fatalf("a colour this build does not know is dropped: %+v", got)
+	}
+
+	p := payload([]string{"core"}, 30)
+	p.Label = "Pro"
+	if v := evaluate(verifyInput{token: sign(t, priv, p), keyring: kr, installID: testInstall, now: base.Add(time.Hour)}); v.State != StateInvalid || v.Reason != "unknown_field" {
+		t.Fatalf("label in a version 1 document: %s %q", v.State, v.Reason)
+	}
+	body, err := json.Marshal(status(func(*licfmt.Payload) {}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(body, &m); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := m["label"]; ok {
+		t.Fatalf("label must be absent when the licence has none: %s", body)
+	}
+}
