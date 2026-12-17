@@ -1160,12 +1160,12 @@ func (h *InstallHandler) ServeUpdate(w http.ResponseWriter, r *http.Request) {
 		if len(payload.Sections) > 0 {
 			h.postPatch.KeepAwaitingPostPatchReport(r.Context(), host)
 		} else {
-			h.postPatch.ResolvePostPatchReport(r.Context(), r.Header.Get("X-Forwarded-Host"), host, payload.NeedsReboot, reportAge(updateStart, &payload))
+			h.postPatch.ResolvePostPatchReport(r.Context(), hostFromRequest(r), host, payload.NeedsReboot, reportAge(updateStart, &payload))
 		}
 	}
 
 	if h.schedQueue != nil {
-		if t, err := queue.NewPolicySchedulerHostTask(r.Header.Get("X-Forwarded-Host"), host.ID); err == nil {
+		if t, err := queue.NewPolicySchedulerHostTask(hostFromRequest(r), host.ID); err == nil {
 			if _, err := h.schedQueue.Enqueue(t); err != nil && !errors.Is(err, asynq.ErrDuplicateTask) && !errors.Is(err, asynq.ErrTaskIDConflict) {
 				slog.Warn("could not queue the policy check after a report", "host_id", host.ID, "error", err)
 			}

@@ -5,16 +5,16 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
-	"strings"
 	"unicode"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
+	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 )
 
-// hostFromRequest returns the X-Forwarded-Host value for use in job payloads,
-// so queue workers can resolve the correct database for the request.
+// hostFromRequest returns the context host for use in job payloads, so queue workers can resolve
+// the correct database for the request. Every hostname of a context yields its sign-up hostname.
 func hostFromRequest(r *http.Request) string {
-	return strings.TrimSpace(r.Header.Get("X-Forwarded-Host"))
+	return hostctx.JobHost(r.Context(), r.Header.Get("X-Forwarded-Host"))
 }
 
 // passwordPolicy is the client-side validation shape shared with the login and
