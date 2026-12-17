@@ -281,6 +281,8 @@ The toggles at the top of the page that control password sign-in:
 - **Disable local auth**: once SSO is fully configured, the login page shows only the SSO button and the server refuses password sign-in and self-service signup.
 - **Superadmin password login if SSO is down**: only matters while **Disable local auth** is on. Off by default. When on, superadmins who have two-factor authentication set up can sign in with their PatchMon password while your identity provider cannot be reached (a network failure, or the provider returning a server error). Nobody else can. Each such sign-in raises a `sso_fallback_login` event. Changing this setting needs the Manage Superusers permission. Anyone who can cut PatchMon off from your provider and holds a superadmin's password and second factor can get in this way, so only enable it if that risk is acceptable. See [Password Login When the SSO Provider Is Unreachable](https://patchmon.net/docs/patchmon-operator-guide#sso-provider-unreachable-password-login) in the operator guide.
 
+On PatchMon Cloud, connecting your own identity provider depends on your plan. If your plan does not include it, this page shows a notice and its settings cannot be changed. Sign-in through a provider that is already set up keeps working, and you can still switch SSO off, but you cannot change it or switch it back on. Discord sign-in is not affected. On a self-hosted server SSO is always available. See [SSO on PatchMon Cloud](https://patchmon.net/docs/patchmon-operator-guide#sso-on-patchmon-cloud) in the operator guide.
+
 For a step-by-step walk-through (Authentik, Keycloak, Entra ID, Okta), see Setting up OIDC SSO.
 
 ---

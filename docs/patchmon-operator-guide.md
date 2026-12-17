@@ -2687,7 +2687,7 @@ These variables are read from the environment only. They are not shown or editab
 | `PATCHMON_LICENSE_SERVER_URL` | `https://license.verify.patchmon.cloud` | No | Base URL of the PatchMon licence service, used for online activation, renewal, release and trials. It must be an `https://` URL; any other value turns online licensing off. |
 | `PATCHMON_LICENSE_ONLINE` | _(on)_ | No | Set to `off` (any other value leaves it on) to stop the server contacting the licence service. Online activation, renewal and trials are then unavailable; offline licence files still work. |
 | `PATCHMON_LICENSE_FILE` | _(none)_ | No | Path to a licence file inside the container. The server loads it at startup and checks it every 15 minutes, loading it again when the file's modification time changes. The file must be at most 16 KiB. While this is set, the licence cannot be changed from **Settings → Licence**. A file that does not hold a licence this server accepts is ignored with a warning in the server log. |
-| `PATCHMON_LICENSE_UPGRADE_URL` | _(none)_ | No | Link returned as `upgrade_url` in the HTTP 402 response when a request needs a module the licence does not include. |
+| `PATCHMON_LICENSE_UPGRADE_URL` | _(none)_ | No | Link returned as `upgrade_url` in the HTTP 402 response when a request needs a module the licence does not include, or when a PatchMon Cloud plan does not include connecting your own identity provider. |
 
 #### Online or offline
 
@@ -2871,6 +2871,8 @@ Any OIDC-compliant provider works, including:
 - PatchMon already installed and running
 - An OIDC-compatible Identity Provider with an OAuth2/OIDC application configured
 - HTTPS in production (OIDC routes enforce HTTPS when `OIDC_ENFORCE_HTTPS=true`, which is the default)
+
+> **PatchMon Cloud:** connecting your own identity provider depends on your plan. See [SSO on PatchMon Cloud](#sso-on-patchmon-cloud). On a self-hosted server SSO is always available.
 
 ---
 
@@ -3447,6 +3449,20 @@ The OIDC login state has a configurable window (default 600 seconds via `OIDC_SE
 - If the logs show `oidc no groups in token`, your IdP sent no groups at all. Configure it to include the groups claim. In Authentik this means adding a Scope Mapping that emits `groups`
 - Group matching is case-insensitive, so `patchmon admins` matches `PatchMon Admins`
 
+#### SSO on PatchMon Cloud {#sso-on-patchmon-cloud}
+
+On PatchMon Cloud, connecting your own identity provider depends on your plan. On a self-hosted server it is always available and none of this applies.
+
+When your Cloud plan does not include it, **Settings → OIDC / SSO** shows the notice "Single sign-on with your own identity provider is not included in your plan" and the settings on the page cannot be changed. The server enforces the same rule: a request that would leave SSO switched on with a different provider, client ID, client secret, redirect URI, role mapping or sign-in policy is refused with HTTP 402 and the code `custom_sso_not_in_plan`. Loading settings from `.env` follows the same rule.
+
+What still works on such a plan:
+
+- **Signing in.** If SSO was already set up, your users keep signing in with it exactly as before.
+- **Switching SSO off.** You can switch it off at any time. You cannot switch it back on, or point it at a different provider, until your plan includes it.
+- **Discord sign-in** is separate and is not affected.
+
+To change your plan, open **Billing** in PatchMon, or ask the person who manages billing for your account.
+
 #### OIDC Banners / Restrictions Appearing When They Shouldn't
 
 If you see "OIDC Authentication Enabled" banners on the Users or Roles settings pages, or the "Add User" / "Add Role" buttons are missing, `OIDC_SYNC_ROLES` is enabled. These restrictions only apply when role sync is active. If you want to use OIDC for login but manage roles locally, set `OIDC_SYNC_ROLES=false` (or leave it unset; it defaults to `false`).
@@ -3513,6 +3529,7 @@ You'll need:
 | A running PatchMon instance | Reachable at a fixed URL, e.g. `https://patchmon.example.com` |
 | HTTPS on your PatchMon URL | Entra ID **will not** accept plain `http://` redirect URIs (except `http://localhost`) |
 | An existing admin account in PatchMon | So you can sign in and open Settings. If you don't have one, complete the normal setup wizard first |
+| On PatchMon Cloud, a plan that includes your own identity provider | See [SSO on PatchMon Cloud](#sso-on-patchmon-cloud). Does not apply to self-hosted servers |
 | Access to the Microsoft Entra admin center | `https://entra.microsoft.com`. You need **Application Administrator** or **Global Administrator** role on the tenant |
 
 Open two browser tabs side-by-side:
