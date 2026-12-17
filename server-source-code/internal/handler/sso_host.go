@@ -22,18 +22,19 @@ func ssoStartRedirect(r *http.Request, redirectURI string) string {
 	if err != nil || u.User != nil || u.Opaque != "" || (u.Scheme != "https" && u.Scheme != "http") {
 		return ""
 	}
-	if p := u.Port(); p != "" && (u.Scheme != "https" || p != "443") && (u.Scheme != "http" || p != "80") {
+	if !defaultPort(u) || !entry.HasHostname(u.Hostname()) || hostctx.SameContextHost(u.Hostname(), requestHost) {
 		return ""
 	}
-	target := ""
-	for _, h := range append([]string{entry.Host}, entry.Aliases...) {
-		if hostctx.SameContextHost(h, u.Hostname()) {
-			target = strings.ToLower(strings.TrimSpace(h))
-			break
-		}
-	}
-	if target == "" || hostctx.SameContextHost(target, requestHost) {
-		return ""
-	}
+	target := strings.ToLower(u.Hostname())
 	return (&url.URL{Scheme: u.Scheme, Host: target, Path: r.URL.Path, RawQuery: r.URL.RawQuery}).String()
+}
+
+func defaultPort(u *url.URL) bool {
+	p := u.Port()
+	return p == "" || (u.Scheme == "https" && p == "443") || (u.Scheme == "http" && p == "80")
+}
+
+func contextServesURL(r *http.Request, u *url.URL) bool {
+	entry := hostctx.EntryFromContext(r.Context())
+	return entry != nil && len(entry.Aliases) > 0 && defaultPort(u) && entry.HasHostname(u.Hostname())
 }

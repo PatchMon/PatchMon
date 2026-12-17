@@ -945,8 +945,8 @@ func boolStatus(ok bool) string {
 	return "unhealthy"
 }
 
-// corsOriginResolver returns the dynamic origins for context-aware mode.
-// When ctxRegistry has an entry for X-Forwarded-Host, returns the origins of that context's hostnames, the request's first.
+// corsOriginResolver returns a dynamic origin for context-aware mode.
+// When ctxRegistry has an entry for X-Forwarded-Host, returns (origin, true).
 func corsOriginResolver(ctxRegistry *hostctx.Registry) middleware.OriginResolver {
 	return func(r *http.Request) (string, bool) {
 		if ctxRegistry == nil {
@@ -956,20 +956,10 @@ func corsOriginResolver(ctxRegistry *hostctx.Registry) middleware.OriginResolver
 		if host == "" {
 			return "", false
 		}
-		entry := ctxRegistry.GetByHost(host)
-		if entry == nil {
+		if ctxRegistry.GetByHost(host) == nil {
 			return "", false
 		}
-		origins := middleware.EffectiveOrigin(r, host)
-		if len(entry.Aliases) == 0 {
-			return origins, true
-		}
-		for _, h := range append([]string{entry.Host}, entry.Aliases...) {
-			if !hostctx.SameContextHost(h, host) {
-				origins += "," + middleware.EffectiveOrigin(r, h)
-			}
-		}
-		return origins, true
+		return middleware.EffectiveOrigin(r, host), true
 	}
 }
 

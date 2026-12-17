@@ -129,7 +129,7 @@ func checkServerURLCORS(r *http.Request, serverURL string) serverURLCORSCheckRes
 		return resp
 	}
 	u, _ := url.Parse(serverURL)
-	if !middleware.CORSAllowsHost(r, u.Host) {
+	if !middleware.CORSAllowsHost(r, u.Host) && !contextServesURL(r, u) {
 		resp.Reason = "host_not_in_cors_origin"
 		return resp
 	}
