@@ -49,6 +49,8 @@ import {
 import {
 	deriveReportingStateByTime,
 	hasNeverReported,
+	isReadOnlyHost,
+	READ_ONLY_LABEL,
 } from "../utils/hostStatus";
 import { isMacOSHost } from "../utils/macosAgent";
 
@@ -1155,32 +1157,39 @@ const Compliance = () => {
 									</div>
 									<div className="grid grid-cols-1 md:grid-cols-2 gap-2 max-h-[200px] overflow-y-auto">
 										{allHosts.map((host) => {
-											const reportingState = hasNeverReported(host)
-												? "awaiting"
-												: deriveReportingStateByTime(
-														host.last_update,
-														updateIntervalMinutes,
-													);
+											const reportingState = isReadOnlyHost(host)
+												? "read_only"
+												: hasNeverReported(host)
+													? "awaiting"
+													: deriveReportingStateByTime(
+															host.last_update,
+															updateIntervalMinutes,
+														);
 											const dotVariant =
-												reportingState === "awaiting"
+												reportingState === "read_only"
 													? {
-															className: "bg-secondary-400",
-															label: "Awaiting first report",
+															className: "bg-warning-500",
+															label: READ_ONLY_LABEL,
 														}
-													: reportingState === "reporting"
+													: reportingState === "awaiting"
 														? {
-																className: "bg-success-500",
-																label: "Reporting",
+																className: "bg-secondary-400",
+																label: "Awaiting first report",
 															}
-														: reportingState === "overdue"
+														: reportingState === "reporting"
 															? {
-																	className: "bg-warning-500",
-																	label: "Overdue",
+																	className: "bg-success-500",
+																	label: "Reporting",
 																}
-															: {
-																	className: "bg-danger-500",
-																	label: "Not reporting",
-																};
+															: reportingState === "overdue"
+																? {
+																		className: "bg-warning-500",
+																		label: "Overdue",
+																	}
+																: {
+																		className: "bg-danger-500",
+																		label: "Not reporting",
+																	};
 											return (
 												<label
 													key={host.id}

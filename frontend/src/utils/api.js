@@ -421,6 +421,10 @@ export const dashboardPreferencesAPI = {
 	updateLayout: (layout) => api.put("/dashboard-preferences/layout", layout),
 };
 
+export const readOnlyHostsAPI = {
+	getSummary: () => api.get("/hosts/read-only-summary"),
+};
+
 export const licenseAPI = {
 	getEntitlements: () => api.get("/license/entitlements"),
 	getStatus: () => api.get("/license/status"),

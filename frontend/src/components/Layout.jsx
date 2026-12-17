@@ -74,6 +74,7 @@ import {
 	LicenceBanner,
 	useLicenseModuleRequired,
 } from "./licence/LicenceNotices";
+import ReadOnlyHostsBanner from "./licence/ReadOnlyHostsBanner";
 import ReleaseNotesModal from "./ReleaseNotesModal";
 import SearchModal from "./search/SearchModal";
 import { isMacPlatform } from "./search/searchConfig";
@@ -2032,6 +2033,7 @@ const Layout = ({ children }) => {
 									/>
 								</div>
 								<LicenceBanner />
+								<ReadOnlyHostsBanner />
 								{content}
 							</div>
 						</main>
