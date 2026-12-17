@@ -11,10 +11,16 @@ import (
 	"time"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/auth/oidc"
+	"github.com/alicebob/miniredis/v2"
+	"github.com/redis/go-redis/v9"
+
 	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/context/hostctxtest"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtest"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/util"
 )
 
 func throughContext(t *testing.T, aliases []string, h http.HandlerFunc) http.Handler {
@@ -189,5 +195,64 @@ func TestSSOStartRedirectNeverDowngradesToPlainHTTP(t *testing.T) {
 		if got != "" {
 			t.Errorf("%s: redirected to %q", name, got)
 		}
+	}
+}
+
+func TestDiscordLoginOnTheOtherHostnameStartsOnTheRedirectHost(t *testing.T) {
+	d := pgtest.OpenEmpty(t)
+	t.Setenv("AI_ENCRYPTION_KEY", "discord-alias-test-encryption-key-01")
+	enc, err := util.NewEncryption()
+	if err != nil {
+		t.Fatal(err)
+	}
+	secret, err := enc.Encrypt("discord-secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(context.Background(), `UPDATE settings SET discord_oauth_enabled=true, discord_client_id='123', discord_client_secret=$1,
+		discord_redirect_uri='https://ctx1.example.test/api/v1/auth/discord/callback'`, secret); err != nil {
+		t.Fatal(err)
+	}
+	mr := miniredis.RunT(t)
+	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() { _ = rdb.Close() })
+	h := &DiscordHandler{
+		cfg:          &config.Config{},
+		resolved:     &config.ResolvedConfig{CORSOrigin: "http://127.0.0.1"},
+		settings:     store.NewSettingsStore(d),
+		discordStore: store.NewDiscordSessionStore(&hostctx.RedisResolver{Default: rdb}),
+		auth:         (&AuthHandler{cfg: &config.Config{}}).WithLocalAuthPolicy(fixedLocalAuthPolicy{}),
+		enc:          enc,
+	}
+	srv := throughContext(t, []string{"patch.customer.test"}, h.Login)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/auth/discord/login?return_to=%2Fhosts", nil)
+	req.Header.Set("X-Forwarded-Host", "patch.customer.test")
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusFound || rec.Header().Get("Location") != "https://ctx1.example.test/api/v1/auth/discord/login?return_to=%2Fhosts" {
+		t.Fatalf("got %d Location %q: %s", rec.Code, rec.Header().Get("Location"), rec.Body.String())
+	}
+	if len(rec.Result().Cookies()) != 0 {
+		t.Fatal("no state cookie may be set on the hostname the callback will not arrive on")
+	}
+	if len(mr.Keys()) != 0 {
+		t.Fatalf("no sign-in session may be stored before the redirect, have %v", mr.Keys())
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/auth/discord/login", nil)
+	req.Header.Set("X-Forwarded-Host", "ctx1.example.test")
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	loc, _ := url.Parse(rec.Header().Get("Location"))
+	if rec.Code != http.StatusFound || loc == nil || loc.Hostname() == "ctx1.example.test" || loc.Hostname() == "patch.customer.test" || loc.Hostname() == "" {
+		t.Fatalf("a login on the redirect host must go to Discord, got %d Location %q", rec.Code, rec.Header().Get("Location"))
+	}
+	var state bool
+	for _, c := range rec.Result().Cookies() {
+		state = state || c.Name == "discord_state"
+	}
+	if !state {
+		t.Fatal("the state cookie must be set on the redirect host")
 	}
 }
