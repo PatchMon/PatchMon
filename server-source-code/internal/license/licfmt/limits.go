@@ -12,6 +12,7 @@ var limitModules = map[string]string{
 	"pmvas_scans_day":     "pmvas",
 }
 
+// Append only: removing a token stops every licence that still uses it from being signed.
 var labelColours = []string{"amber", "blue", "green", "grey", "pink", "purple", "red", "teal"}
 
 // LabelColours returns the registered label colour tokens in byte order.

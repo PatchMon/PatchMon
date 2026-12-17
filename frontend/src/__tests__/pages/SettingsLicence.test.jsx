@@ -213,7 +213,7 @@ describe("SettingsLicence states", () => {
 		renderPage({
 			...base,
 			state: "active",
-			licence: { ...licence, label: "Charity" },
+			licence: { ...licence, label: "Charity", label_colour: "grey" },
 		});
 		expect(await screen.findByText("Charity")).toHaveClass("badge-secondary");
 	});

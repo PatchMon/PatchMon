@@ -53,8 +53,8 @@ func TestVendoredVectors(t *testing.T) {
 	if err := json.Unmarshal(raw, &vf); err != nil {
 		t.Fatal(err)
 	}
-	if len(vf.Cases) < 69 {
-		t.Fatalf("expected at least 69 vectors, got %d", len(vf.Cases))
+	if len(vf.Cases) < 73 {
+		t.Fatalf("expected at least 73 vectors, got %d", len(vf.Cases))
 	}
 	for _, c := range vf.Cases {
 		t.Run(c.Name, func(t *testing.T) {

@@ -57,8 +57,8 @@ const LABEL_COLOUR_CLASS = {
 
 export const licenceLabelClass = (colour) =>
 	Object.hasOwn(LABEL_COLOUR_CLASS, colour ?? "")
-		? `badge ${LABEL_COLOUR_CLASS[colour]}`
-		: "badge-secondary";
+		? `badge whitespace-nowrap ${LABEL_COLOUR_CLASS[colour]}`
+		: "badge-secondary whitespace-nowrap";
 
 export const invalidReasonText = (reason) =>
 	licenseErrorText(reason) ?? "The stored licence could not be verified.";

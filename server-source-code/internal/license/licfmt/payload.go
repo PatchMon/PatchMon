@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"time"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -89,9 +90,19 @@ func Versions() []int { return []int{Version, VersionLabelled} }
 
 func supportedVersion(v int) bool { return v == Version || v == VersionLabelled }
 
-// ValidLabel reports whether s is a display label: 1 to 40 bytes, no forbidden characters, no leading or trailing space.
+// ValidLabel reports whether s is a display label: 1 to 40 bytes, no forbidden or format characters, no leading or trailing white space.
 func ValidLabel(s string) bool {
-	return len(s) >= 1 && len(s) <= MaxLabelBytes && ValidString(s) && s[0] != ' ' && s[len(s)-1] != ' '
+	if len(s) < 1 || len(s) > MaxLabelBytes || !ValidString(s) {
+		return false
+	}
+	for _, r := range s {
+		if unicode.Is(unicode.Cf, r) {
+			return false
+		}
+	}
+	first, _ := utf8.DecodeRuneInString(s)
+	last, _ := utf8.DecodeLastRuneInString(s)
+	return !unicode.IsSpace(first) && !unicode.IsSpace(last)
 }
 
 // ValidLabelColour reports whether s is a syntactically valid label colour token.
@@ -288,10 +299,11 @@ func parseTime(s string) (time.Time, bool) {
 
 // ParsePayload applies design doc 6.5 steps 4 to 6: strict parse, canonical re-encode check and field rules.
 func ParsePayload(b []byte) (*Payload, error) {
-	if err := probeVersion(b); err != nil {
+	v, err := probeVersion(b)
+	if err != nil {
 		return nil, err
 	}
-	p, err := strictDecode(b)
+	p, err := strictDecode(b, v == VersionLabelled)
 	if err != nil {
 		return nil, err
 	}
@@ -308,23 +320,27 @@ func ParsePayload(b []byte) (*Payload, error) {
 	return p, nil
 }
 
-func probeVersion(b []byte) error {
+func probeVersion(b []byte) (int, error) {
 	var probe map[string]json.RawMessage
 	if err := json.Unmarshal(b, &probe); err != nil {
-		return fail(CodeMalformed, "payload is not a JSON object")
+		return 0, fail(CodeMalformed, "payload is not a JSON object")
 	}
 	raw, ok := probe["v"]
 	if !ok {
-		return nil
+		return 0, nil
 	}
 	s := string(raw)
 	if !reUint.MatchString(s) {
-		return nil
+		return 0, nil
 	}
-	if v, err := strconv.Atoi(s); err == nil && !supportedVersion(v) {
-		return fail(CodeUnsupportedVersion, "payload version "+s)
+	v, err := strconv.Atoi(s)
+	if err != nil {
+		return 0, nil
 	}
-	return nil
+	if !supportedVersion(v) {
+		return 0, fail(CodeUnsupportedVersion, "payload version "+s)
+	}
+	return v, nil
 }
 
 type decoder struct {
@@ -386,7 +402,7 @@ func (d decoder) timestamp(field string) (time.Time, error) {
 	return t, nil
 }
 
-func strictDecode(b []byte) (*Payload, error) {
+func strictDecode(b []byte, labelled bool) (*Payload, error) {
 	d := decoder{d: json.NewDecoder(bytes.NewReader(b))}
 	d.d.UseNumber()
 	t, err := d.next()
@@ -411,6 +427,9 @@ func strictDecode(b []byte) (*Payload, error) {
 			return nil, fail(CodeMalformed, "duplicate key "+strconv.Quote(k))
 		}
 		seen[k] = true
+		if !labelled && (k == "label" || k == "label_colour") {
+			return nil, fail(CodeUnknownField, "unknown field "+strconv.Quote(k))
+		}
 		var ip *int
 		switch k {
 		case "customer":
@@ -488,13 +507,6 @@ func strictDecode(b []byte) (*Payload, error) {
 			return nil, fail(CodeMalformed, "missing field "+strconv.Quote(f))
 		}
 	}
-	if p.V == Version {
-		for _, f := range labelFields {
-			if seen[f] {
-				return nil, fail(CodeUnknownField, "unknown field "+strconv.Quote(f))
-			}
-		}
-	}
 	return p, nil
 }
 
@@ -559,8 +571,6 @@ var fieldNames = []string{
 	"over_limit", "plan", "term_end", "trial", "v",
 }
 
-var labelFields = []string{"label", "label_colour"}
-
 // Validate applies the field rules of design doc 6.3; grace_days above 30 is left to [CheckClass].
 func Validate(p *Payload) error {
 	bad := func(msg string) error { return fail(CodeMalformed, msg) }
@@ -570,7 +580,7 @@ func Validate(p *Payload) error {
 	case p.V == Version && (p.Label != "" || p.LabelColour != ""):
 		return bad("label: requires payload version 2")
 	case p.V == VersionLabelled && !ValidLabel(p.Label):
-		return bad("label: must be 1..40 bytes with no leading or trailing space")
+		return bad("label: must be 1..40 bytes with no format characters or outer white space")
 	case p.LabelColour != "" && !ValidLabelColour(p.LabelColour):
 		return bad("label_colour: invalid format")
 	case len(p.Customer) < 1 || len(p.Customer) > MaxCustomerBytes || !ValidString(p.Customer):
