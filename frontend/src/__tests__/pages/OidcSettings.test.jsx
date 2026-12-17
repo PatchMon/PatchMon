@@ -1,0 +1,169 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import OidcSettings from "../../pages/settings/OidcSettings";
+
+const mocks = vi.hoisted(() => ({
+	confirm: vi.fn(),
+	toast: { success: vi.fn(), error: vi.fn() },
+	auth: { canBill: false },
+	publicSettings: { admin_mode: true },
+	api: {
+		getSettings: vi.fn(),
+		updateSettings: vi.fn(),
+		importFromEnv: vi.fn(),
+	},
+}));
+
+vi.mock("../../contexts/ConfirmContext", () => ({
+	useConfirm: () => mocks.confirm,
+}));
+vi.mock("../../contexts/ToastContext", () => ({
+	useToast: () => mocks.toast,
+}));
+vi.mock("../../contexts/SettingsContext", () => ({
+	useSettings: () => ({ settings: mocks.publicSettings }),
+}));
+vi.mock("../../contexts/AuthContext", () => ({
+	useAuth: () => ({
+		hasPermission: (p) => p === "can_manage_billing" && mocks.auth.canBill,
+	}),
+}));
+vi.mock("../../utils/api", () => ({
+	oidcAPI: mocks.api,
+	permissionsAPI: { getRoles: () => Promise.resolve({ data: [] }) },
+}));
+
+const LOCK_TITLE =
+	/Single sign-on with your own identity provider is not included in your plan/;
+
+const renderPage = (settings) => {
+	mocks.api.getSettings.mockResolvedValue({
+		data: {
+			oidc_enabled: false,
+			oidc_issuer_url: "https://idp.example",
+			oidc_client_id: "pm",
+			oidc_client_secret_set: true,
+			callback_url: "https://pm.example/api/v1/auth/oidc/callback",
+			configured_via_env: false,
+			...settings,
+		},
+	});
+	const queryClient = new QueryClient({
+		defaultOptions: { queries: { retry: false } },
+	});
+	render(
+		<QueryClientProvider client={queryClient}>
+			<MemoryRouter>
+				<OidcSettings />
+			</MemoryRouter>
+		</QueryClientProvider>,
+	);
+};
+
+const enableToggle = () =>
+	screen.findByRole("switch", { name: "Enable OIDC / SSO" });
+
+beforeEach(() => {
+	vi.clearAllMocks();
+	mocks.auth.canBill = false;
+	mocks.publicSettings = { admin_mode: true };
+	mocks.api.updateSettings.mockResolvedValue({ data: {} });
+});
+
+describe("OidcSettings plan lock", () => {
+	it("shows no plan notice and leaves the form editable when not locked", async () => {
+		renderPage({ custom_sso_locked: false });
+		expect(await enableToggle()).not.toBeDisabled();
+		expect(screen.queryByText(LOCK_TITLE)).toBeNull();
+		expect(screen.queryByText(/plan/i)).toBeNull();
+		expect(
+			screen.getByPlaceholderText("https://your-idp.com/realms/your-realm"),
+		).not.toBeDisabled();
+		expect(screen.getByRole("button", { name: "Apply" })).not.toBeDisabled();
+	});
+
+	it("shows no plan notice when the server sends no lock flag", async () => {
+		renderPage({});
+		expect(await enableToggle()).not.toBeDisabled();
+		expect(screen.queryByText(LOCK_TITLE)).toBeNull();
+	});
+
+	it("explains the lock and disables every control when locked and off", async () => {
+		renderPage({
+			custom_sso_locked: true,
+			configured_via_env: true,
+			env_preview: {},
+		});
+		expect(await screen.findByText(LOCK_TITLE)).toBeInTheDocument();
+		expect(await enableToggle()).toBeDisabled();
+		for (const control of [
+			...screen.getAllByRole("switch"),
+			...screen.getAllByRole("textbox"),
+			screen.getByRole("button", { name: "Apply" }),
+			screen.getByRole("button", { name: "Load from .env" }),
+		]) {
+			expect(control).toBeDisabled();
+		}
+		expect(
+			screen.getByText(/Ask the person who manages billing/),
+		).toBeInTheDocument();
+		expect(screen.queryByRole("link", { name: "Open Billing" })).toBeNull();
+	});
+
+	it("links to Billing for a user who manages billing", async () => {
+		mocks.auth.canBill = true;
+		renderPage({ custom_sso_locked: true });
+		expect(
+			await screen.findByRole("link", { name: "Open Billing" }),
+		).toHaveAttribute("href", "/billing");
+	});
+
+	it("links to the upgrade page only when it is an https address", async () => {
+		renderPage({
+			custom_sso_locked: true,
+			upgrade_url: "https://example.invalid/plans",
+		});
+		expect(
+			await screen.findByRole("link", { name: "View plans" }),
+		).toHaveAttribute("href", "https://example.invalid/plans");
+	});
+
+	it("ignores an upgrade address that is not https", async () => {
+		renderPage({
+			custom_sso_locked: true,
+			upgrade_url: "javascript:alert(1)",
+		});
+		await screen.findByText(LOCK_TITLE);
+		expect(screen.queryByRole("link", { name: "View plans" })).toBeNull();
+	});
+
+	it("lets a locked context switch existing SSO off after confirming", async () => {
+		mocks.confirm.mockResolvedValue(true);
+		renderPage({ custom_sso_locked: true, oidc_enabled: true });
+		const toggle = await enableToggle();
+		expect(toggle).not.toBeDisabled();
+		expect(
+			screen.getByText(/Sign-in through the provider already set up here/),
+		).toBeInTheDocument();
+		expect(
+			screen.getByPlaceholderText("https://your-idp.com/realms/your-realm"),
+		).toBeDisabled();
+		fireEvent.click(toggle);
+		await waitFor(() =>
+			expect(mocks.api.updateSettings).toHaveBeenCalledWith({
+				oidc_enabled: false,
+			}),
+		);
+		expect(mocks.confirm).toHaveBeenCalledTimes(1);
+	});
+
+	it("keeps SSO on when the switch-off is not confirmed", async () => {
+		mocks.confirm.mockResolvedValue(false);
+		renderPage({ custom_sso_locked: true, oidc_enabled: true });
+		fireEvent.click(await enableToggle());
+		await waitFor(() => expect(mocks.confirm).toHaveBeenCalledTimes(1));
+		expect(mocks.api.updateSettings).not.toHaveBeenCalled();
+	});
+});
