@@ -159,7 +159,7 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 					"source", source)
 			}
 		}
-		oidcHandler = handler.NewOidcHandler(cfg, resolvedPtr, resolved, oidcClient, valid, store.NewOidcSessionStore(redisResolver), usersStore, authHandler, settingsStore, enc, log).WithPermissions(permissionsStore)
+		oidcHandler = handler.NewOidcHandler(cfg, resolvedPtr, resolved, oidcClient, valid, store.NewOidcSessionStore(redisResolver), usersStore, authHandler, settingsStore, enc, log).WithPermissions(permissionsStore).WithLicense(lic)
 		authHandler.WithLocalAuthPolicy(oidcHandler)
 	}
 	var discordHandler *handler.DiscordHandler
