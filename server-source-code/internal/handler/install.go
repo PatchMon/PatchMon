@@ -173,9 +173,7 @@ func (h *InstallHandler) admitReport(ctx context.Context, host *models.Host, pay
 	}
 	if err := h.lic.AdmitHostChange(ctx, host, &after); err != nil {
 		if _, refused := license.AsRefusal(err); refused {
-			if serr := h.hosts.SetLicenseRefused(ctx, host.ID, reportedPlatform(&after)); serr != nil {
-				slog.Warn("update: could not mark host refused by licence", "host_id", host.ID, "error", serr)
-			}
+			h.noteLicenseRefused(ctx, host, reportedPlatform(&after))
 		}
 		return err
 	}
@@ -186,6 +184,15 @@ func (h *InstallHandler) admitReport(ctx context.Context, host *models.Host, pay
 	}
 	h.lic.TouchSeat(ctx, &after)
 	return nil
+}
+
+func (h *InstallHandler) noteLicenseRefused(ctx context.Context, host *models.Host, platform string) {
+	if host.ReadOnlyAt != nil || (host.LicenseRefusedPlatform != nil && *host.LicenseRefusedPlatform == platform) {
+		return
+	}
+	if err := h.hosts.SetLicenseRefused(ctx, host.ID, platform); err != nil {
+		slog.Warn("could not mark host refused by licence", "host_id", host.ID, "error", err)
+	}
 }
 
 // NewInstallHandler creates a new install handler.
@@ -539,6 +546,10 @@ func (h *InstallHandler) ServePing(w http.ResponseWriter, r *http.Request) {
 		JSON(w, http.StatusUnauthorized, map[string]string{"error": "Invalid API credentials"})
 		return
 	}
+	if h.lic != nil && checkin.Seat.ReadOnlyAt != nil {
+		refuseAgent(r.Context(), w, apiID, apiKey, license.ReadOnlyRefusal())
+		return
+	}
 
 	// Decode body. Empty body (legacy heartbeat, including chunked-encoded
 	// empty bodies that arrive with ContentLength=-1) is supported.
@@ -577,10 +588,8 @@ func (h *InstallHandler) ServePing(w http.ResponseWriter, r *http.Request) {
 	if h.lic != nil {
 		if err := h.lic.AdmitHostChange(r.Context(), &checkin.Seat, &checkin.Seat); err != nil {
 			if ref, ok := license.AsRefusal(err); ok {
-				if serr := h.hosts.SetLicenseRefused(r.Context(), checkin.ID, reportedPlatform(&checkin.Seat)); serr != nil {
-					slog.Warn("ping: could not mark host refused by licence", "host_id", checkin.ID, "error", serr)
-				}
-				license.WriteRefusal(w, ref)
+				h.noteLicenseRefused(r.Context(), &checkin.Seat, reportedPlatform(&checkin.Seat))
+				refuseAgent(r.Context(), w, apiID, apiKey, ref)
 				return
 			}
 			slog.Error("ping: licence check failed", "host_id", checkin.ID, "error", err)
@@ -1064,7 +1073,7 @@ func (h *InstallHandler) ServeUpdate(w http.ResponseWriter, r *http.Request) {
 
 	if err := h.admitReport(r.Context(), host, &payload); err != nil {
 		if ref, ok := license.AsRefusal(err); ok {
-			license.WriteRefusal(w, ref)
+			refuseAgent(r.Context(), w, apiID, apiKey, ref)
 			return
 		}
 		slog.Error("update: licence check failed", "host_id", host.ID, "error", err)

@@ -2824,6 +2824,7 @@ type patchLicenceBlock int
 const (
 	patchLicenceAllowed patchLicenceBlock = iota
 	patchLicenceHostRefused
+	patchLicenceHostReadOnly
 	patchLicenceMacOS
 )
 
@@ -2831,6 +2832,8 @@ func patchLicenceCheck(ctx context.Context, host *models.Host) patchLicenceBlock
 	switch {
 	case host == nil:
 		return patchLicenceAllowed
+	case host.ReadOnlyAt != nil:
+		return patchLicenceHostReadOnly
 	case host.LicenseRefusedPlatform != nil:
 		return patchLicenceHostRefused
 	case isMacOSHost(host) && !macOSAgentsEnabled(ctx):
@@ -2855,6 +2858,8 @@ func patchLicenceRefusalError(ctx context.Context, host *models.Host) *runReques
 			"code":     "host_license_refused",
 			"platform": *host.LicenseRefusedPlatform,
 		}}
+	case patchLicenceHostReadOnly:
+		return &runRequestError{Status: http.StatusPaymentRequired, Body: readOnlyHostBody()}
 	case patchLicenceMacOS:
 		return &runRequestError{Status: http.StatusPaymentRequired, Body: macOSAgentsDisabledBody(ctx)}
 	}
@@ -2866,6 +2871,8 @@ func PatchLicenceRefusal(ctx context.Context, host *models.Host) string {
 	switch patchLicenceCheck(ctx, host) {
 	case patchLicenceHostRefused:
 		return "Refused by the licence: the licence refused this host's last check-in"
+	case patchLicenceHostReadOnly:
+		return "Refused by the licence: this host is read-only because the plan's host limit is exceeded"
 	case patchLicenceMacOS:
 		return "Refused by the licence: macOS agents need a licence with the macOS module"
 	}
