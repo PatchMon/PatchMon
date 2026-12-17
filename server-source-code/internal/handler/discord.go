@@ -131,6 +131,10 @@ func (h *DiscordHandler) Login(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusBadRequest, "Discord is not fully configured. Please set Client ID and Client Secret in Settings > Discord Auth.")
 		return
 	}
+	if to := ssoStartRedirect(r, cfg.RedirectURI); to != "" {
+		http.Redirect(w, r, to, http.StatusFound)
+		return
+	}
 	state, err := discord.GenerateState()
 	if err != nil {
 		if h.log != nil {
