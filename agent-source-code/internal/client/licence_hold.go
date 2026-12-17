@@ -11,6 +11,8 @@ import (
 	"sync"
 	"time"
 
+	"patchmon-agent/internal/logutil"
+
 	"github.com/go-resty/resty/v2"
 )
 
@@ -128,7 +130,7 @@ func parseLicenceRefusal(status int, header http.Header, body []byte) *LicenceRe
 	if hint < 0 || hint > licenceHoldMax {
 		hint = licenceHoldMax
 	}
-	return &LicenceRefusedError{Code: parsed.Code, Message: truncateResponse(parsed.Error, 300), RetryAfter: hint}
+	return &LicenceRefusedError{Code: parsed.Code, Message: logutil.Sanitize(truncateResponse(parsed.Error, 300)), RetryAfter: hint}
 }
 
 // ObserveLicenceRefusal starts the hold when a response refuses the whole host under the licence,
@@ -143,6 +145,10 @@ func ObserveLicenceRefusal(status int, header http.Header, body []byte) *Licence
 
 func licenceRefusalOf(resp *resty.Response) *LicenceRefusedError {
 	return parseLicenceRefusal(resp.StatusCode(), resp.Header(), resp.Body())
+}
+
+func isResultURL(url string) bool {
+	return strings.Contains(url, "/patching/runs/") || strings.Contains(url, "/hosts/reboots/")
 }
 
 func isCheckInURL(url string) bool {

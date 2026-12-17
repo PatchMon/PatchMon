@@ -138,3 +138,26 @@ func TestOnlyWholeHostRefusalsStartTheHold(t *testing.T) {
 		t.Errorf("limit refusal from a server that sends no hint: %v, hold %v", e, LicenceHoldRemaining())
 	}
 }
+
+func TestPatchAndRebootResultsAreSentWhileHeld(t *testing.T) {
+	now := time.Now()
+	h := withFreshLicenceHold(t, func() time.Time { return now })
+	h.refused(6 * time.Hour)
+	var calls, status atomic.Int32
+	status.Store(http.StatusOK)
+	srv := refusingServer(t, &calls, &status, "", "")
+	c := newTestClient(t, srv.URL)
+
+	if err := c.SendRebootStatus(context.Background(), "reboot-1", "completed", "", nil); err != nil {
+		t.Fatalf("reboot status while held: %v", err)
+	}
+	if err := c.SendPatchRunItems(context.Background(), "run-1", nil); err != nil {
+		t.Fatalf("patch items while held: %v", err)
+	}
+	if calls.Load() != 2 {
+		t.Fatalf("results that reached the server: %d, want 2", calls.Load())
+	}
+	if LicenceHoldRemaining() == 0 {
+		t.Fatal("a delivered result lifted the hold")
+	}
+}

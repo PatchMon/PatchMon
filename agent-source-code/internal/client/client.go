@@ -61,7 +61,10 @@ func New(configMgr *config.Manager, logger *logrus.Logger) *Client {
 	}
 
 	client.SetLogger(retryLogger{logger})
-	client.OnBeforeRequest(func(_ *resty.Client, _ *resty.Request) error {
+	client.OnBeforeRequest(func(_ *resty.Client, r *resty.Request) error {
+		if isResultURL(r.URL) {
+			return nil
+		}
 		return licenceHeldError()
 	})
 	client.OnAfterResponse(func(_ *resty.Client, resp *resty.Response) error {
