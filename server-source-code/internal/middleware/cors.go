@@ -227,13 +227,19 @@ func EffectiveOrigin(r *http.Request, host string) string {
 	if host == "" {
 		return ""
 	}
-	scheme := "https"
-	if proto := r.Header.Get("X-Forwarded-Proto"); proto != "" {
-		scheme = strings.ToLower(proto)
-	} else if r.TLS == nil {
-		scheme = "http"
+	return RequestScheme(r) + "://" + host
+}
+
+// RequestScheme is X-Forwarded-Proto when it is exactly http or https, else the connection's own.
+func RequestScheme(r *http.Request) string {
+	switch proto := strings.ToLower(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto"))); proto {
+	case "http", "https":
+		return proto
 	}
-	return scheme + "://" + host
+	if r.TLS == nil {
+		return "http"
+	}
+	return "https"
 }
 
 // buildAllowedHosts maps each origin's host[:port] to true. Origins on a

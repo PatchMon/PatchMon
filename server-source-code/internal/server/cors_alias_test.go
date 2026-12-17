@@ -96,3 +96,26 @@ func TestCORSOriginResolverReadsEveryForwardedHostLine(t *testing.T) {
 		t.Fatalf("got %q %v, want the last header line", got, ok)
 	}
 }
+
+func TestCORSOriginIgnoresAForwardedProtoThatIsNotAScheme(t *testing.T) {
+	resolve := corsOriginResolver(corsRegistry(t))
+	for _, proto := range []string{"https://evil.test,https", "https,http", "javascript", "https://evil.test", " "} {
+		r := corsRequest("GET", "ctx1.example.test", "")
+		r.Header.Set("X-Forwarded-Proto", proto)
+		if got, _ := resolve(r); got != "http://ctx1.example.test" {
+			t.Errorf("X-Forwarded-Proto %q: origin %q", proto, got)
+		}
+		h := middleware.CORS("https://static.example.test", resolve)(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+		r.Header.Set("Origin", "https://evil.test")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, r)
+		if got := rec.Header().Get("Access-Control-Allow-Origin"); got != "" {
+			t.Errorf("X-Forwarded-Proto %q: allowed origin %q", proto, got)
+		}
+	}
+	r := corsRequest("GET", "ctx1.example.test", "")
+	r.Header.Set("X-Forwarded-Proto", "HTTPS")
+	if got, _ := resolve(r); got != "https://ctx1.example.test" {
+		t.Errorf("HTTPS: origin %q", got)
+	}
+}

@@ -139,12 +139,7 @@ func checkServerURLCORS(r *http.Request, serverURL string) serverURLCORSCheckRes
 
 // GetCurrentURL handles GET /settings/current-url (public). Returns the effective URL from X-Forwarded-* or Host.
 func (h *SettingsHandler) GetCurrentURL(w http.ResponseWriter, r *http.Request) {
-	scheme := "https"
-	if proto := r.Header.Get("X-Forwarded-Proto"); proto != "" {
-		scheme = strings.ToLower(proto)
-	} else if r.TLS == nil {
-		scheme = "http"
-	}
+	scheme := middleware.RequestScheme(r)
 	host := r.Header.Get("X-Forwarded-Host")
 	if host == "" {
 		host = r.Host
