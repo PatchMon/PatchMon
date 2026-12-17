@@ -22,6 +22,9 @@ func ssoStartRedirect(r *http.Request, redirectURI string) string {
 	if err != nil || u.User != nil || u.Opaque != "" || (u.Scheme != "https" && u.Scheme != "http") {
 		return ""
 	}
+	if u.Scheme == "http" && isSecureRequest(r) {
+		return ""
+	}
 	if !defaultPort(u) || !entry.HasHostname(u.Hostname()) || hostctx.SameContextHost(u.Hostname(), requestHost) {
 		return ""
 	}

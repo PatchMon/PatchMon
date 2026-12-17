@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"crypto/tls"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -169,5 +170,24 @@ func TestOidcLoginWithoutACustomDomainIsNotRedirected(t *testing.T) {
 	srv.ServeHTTP(rec, req)
 	if loc := rec.Header().Get("Location"); strings.Contains(loc, "/auth/oidc/login") {
 		t.Fatalf("got %d Location %q", rec.Code, loc)
+	}
+}
+
+func TestSSOStartRedirectNeverDowngradesToPlainHTTP(t *testing.T) {
+	for name, secure := range map[string]func(*http.Request){
+		"forwarded as https": func(r *http.Request) { r.Header.Set("X-Forwarded-Proto", "https") },
+		"direct TLS":         func(r *http.Request) { r.TLS = &tls.ConnectionState{} },
+	} {
+		got := "unset"
+		h := throughContext(t, []string{"patch.customer.test"}, func(_ http.ResponseWriter, r *http.Request) {
+			got = ssoStartRedirect(r, "http://ctx1.example.test/api/v1/auth/oidc/callback")
+		})
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/auth/oidc/login", nil)
+		req.Header.Set("X-Forwarded-Host", "patch.customer.test")
+		secure(req)
+		h.ServeHTTP(httptest.NewRecorder(), req)
+		if got != "" {
+			t.Errorf("%s: redirected to %q", name, got)
+		}
 	}
 }
