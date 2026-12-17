@@ -141,3 +141,23 @@ func TestCommandsForAReadOnlyHostAreRefused(t *testing.T) {
 		t.Fatalf("handler reached %d times, want 2", reached)
 	}
 }
+
+func TestOnlyWholeHostRefusalsAreRemembered(t *testing.T) {
+	hosts := &countingHosts{host: &models.Host{ID: "h1", ApiID: "api-1", ApiKey: "plain-key"}}
+	limit := &license.Refusal{Body: map[string]any{"error": "Licence limit reached: macOS agents", "code": "module_limit_reached"}}
+	h := testGate(t).Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if AuthenticateAgentKey(r.Context(), w, hosts, "api-1", "plain-key") != nil {
+			refuseAgent(r.Context(), w, "api-1", "plain-key", limit)
+		}
+	}))
+	for i := 0; i < 2; i++ {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, gatedRequest("plain-key"))
+		if rec.Code != http.StatusPaymentRequired || rec.Header().Get("Retry-After") == "" {
+			t.Fatalf("call %d: %d", i, rec.Code)
+		}
+	}
+	if hosts.calls != 2 {
+		t.Fatalf("host lookups=%d, want 2: a refusal tied to one report must not be remembered", hosts.calls)
+	}
+}

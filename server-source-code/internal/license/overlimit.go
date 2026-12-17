@@ -19,6 +19,11 @@ const (
 	CodeHostReadOnly     = "host_read_only"
 )
 
+const (
+	hostsChangedTimeout = 10 * time.Second
+	maxRemovalsPerSweep = 50
+)
+
 // RefusalRetryAfter is how long a refused agent is asked to wait before it calls again.
 const RefusalRetryAfter = 6 * time.Hour
 
@@ -37,6 +42,12 @@ func ReadOnlyRefusal() *Refusal {
 		"error": "This host is read-only because the plan's host limit is exceeded",
 		"code":  CodeHostReadOnly,
 	}}
+}
+
+// WholeHost reports whether a refusal applies to every request from the host, whatever it sends.
+func WholeHost(r *Refusal) bool {
+	code, _ := r.Body["code"].(string)
+	return code == CodeHostReadOnly || code == CodeHostLimitReached
 }
 
 // HostRefusalBody is the JSON an agent receives for a refusal, with the retry hint.
@@ -114,18 +125,15 @@ func needsReconcile(limit *int, c store.OverLimitCounts) bool {
 // HostsChanged brings the read-only hosts of the context in ctx in line with its host limit;
 // it implements store.SeatPolicy and runs after hosts are added or deleted and after the licence changes.
 func (s *Service) HostsChanged(ctx context.Context) {
-	ctx = context.WithoutCancel(ctx)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), hostsChangedTimeout)
+	defer cancel()
+	s.resetRefusals(ctx)
 	e, ok := s.entitlementsFor(ctx)
 	if !ok {
 		return
 	}
-	limit := e.BlockingMaxHosts()
-	changed, err := s.reconcile(ctx, limit)
-	if err != nil {
+	if _, err := s.reconcile(ctx, e.BlockingMaxHosts()); err != nil {
 		s.log.Warn("read-only hosts not reconciled", "context", hostctx.TenantHostKey(ctx), "error", err)
-	}
-	if !changed && (limit != nil || len(e.Limits) > 0) {
-		s.resetRefusals(ctx)
 	}
 }
 
@@ -195,6 +203,7 @@ func (s *Service) markReadOnly(ctx context.Context, h *models.Host) {
 	if h.ApiID != "" {
 		s.disconnectHosts(hostctx.TenantHostKey(ctx), []store.SeatHost{{ID: h.ID, ApiID: h.ApiID}})
 	}
+	s.HostsChanged(ctx)
 }
 
 func (s *Service) sweepReadOnly(ctx context.Context, host string) {
@@ -221,6 +230,11 @@ func (s *Service) removeExpired(ctx context.Context, host string) {
 	if err != nil {
 		s.log.Warn("read-only hosts due for removal not listed", "context", host, "error", err)
 		return
+	}
+	if len(due) > maxRemovalsPerSweep {
+		s.log.Warn("more read-only hosts are due for removal than one sweep removes; the rest wait for the next sweep",
+			"context", host, "due", len(due), "removing", maxRemovalsPerSweep)
+		due = due[:maxRemovalsPerSweep]
 	}
 	for _, h := range due {
 		removed, err := s.store.DeleteReadOnlyFor(ctx, h.ID, days)

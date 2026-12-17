@@ -473,12 +473,10 @@ func overLimitCounts(ctx context.Context, q *db.Queries) (OverLimitCounts, error
 	return OverLimitCounts{Working: int(r.Working), ReadOnly: int(r.ReadOnly), EarliestReadOnlyAt: tsPtr(r.EarliestReadOnlyAt)}, nil
 }
 
-// OverLimit counts working and read-only hosts inside the transaction.
 func (t SeatTx) OverLimit(ctx context.Context) (OverLimitCounts, error) {
 	return overLimitCounts(ctx, t.q)
 }
 
-// MarkNewestReadOnly makes the n most recently enrolled working hosts read-only.
 func (t SeatTx) MarkNewestReadOnly(ctx context.Context, n int) ([]SeatHost, error) {
 	rows, err := t.q.MarkNewestHostsReadOnly(ctx, safeconv.ClampToInt32(n))
 	if err != nil {
@@ -491,7 +489,6 @@ func (t SeatTx) MarkNewestReadOnly(ctx context.Context, n int) ([]SeatHost, erro
 	return out, nil
 }
 
-// ReleaseOldestReadOnly returns the n earliest enrolled read-only hosts to service.
 func (t SeatTx) ReleaseOldestReadOnly(ctx context.Context, n int) ([]SeatHost, error) {
 	rows, err := t.q.ReleaseOldestReadOnlyHosts(ctx, safeconv.ClampToInt32(n))
 	if err != nil {
@@ -504,7 +501,6 @@ func (t SeatTx) ReleaseOldestReadOnly(ctx context.Context, n int) ([]SeatHost, e
 	return out, nil
 }
 
-// ReleaseAllReadOnly returns every read-only host to service.
 func (t SeatTx) ReleaseAllReadOnly(ctx context.Context) ([]SeatHost, error) {
 	rows, err := t.q.ReleaseAllReadOnlyHosts(ctx)
 	if err != nil {
@@ -517,7 +513,6 @@ func (t SeatTx) ReleaseAllReadOnly(ctx context.Context) ([]SeatHost, error) {
 	return out, nil
 }
 
-// OverLimit counts working and read-only hosts without the seat lock.
 func (s *LicenseStore) OverLimit(ctx context.Context) (OverLimitCounts, error) {
 	return overLimitCounts(ctx, s.db.DB(ctx).Queries)
 }

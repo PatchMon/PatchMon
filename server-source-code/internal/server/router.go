@@ -420,9 +420,9 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 			}
 		}
 		// Patching agent output (API key auth)
-		r.With(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitAgent), agentGate).Post("/patching/runs/{id}/output", patchingHandler.ServePatchOutput)
-		r.With(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitAgent), agentGate).Post("/patching/runs/{id}/items", patchingHandler.ServePatchItems)
-		r.With(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitAgent), agentGate).Post("/hosts/reboots/{rebootId}/status", hostRebootsHandler.AgentStatus)
+		r.With(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitAgent)).Post("/patching/runs/{id}/output", patchingHandler.ServePatchOutput)
+		r.With(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitAgent)).Post("/patching/runs/{id}/items", patchingHandler.ServePatchItems)
+		r.With(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitAgent)).Post("/hosts/reboots/{rebootId}/status", hostRebootsHandler.AgentStatus)
 		// Auto-enrollment (public, token in headers for enroll, query params for script)
 		r.With(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitAgent), calendarRebuild.AfterWrite).Post("/auto-enrollment/enroll", autoEnrollmentHandler.Enroll)
 		r.With(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitAgent)).Get("/auto-enrollment/script", autoEnrollmentHandler.ServeScript)

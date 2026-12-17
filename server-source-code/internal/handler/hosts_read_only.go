@@ -9,7 +9,6 @@ import (
 	"github.com/go-chi/chi/v5"
 )
 
-// ReadOnlyHostsSummary handles GET /hosts/read-only-summary.
 func ReadOnlyHostsSummary(lic *license.Service) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		sum, err := lic.ReadOnlySummary(r.Context())
@@ -21,7 +20,6 @@ func ReadOnlyHostsSummary(lic *license.Service) http.HandlerFunc {
 	}
 }
 
-// HostByID finds a host by ID.
 type HostByID interface {
 	GetByID(ctx context.Context, id string) (*models.Host, error)
 }
