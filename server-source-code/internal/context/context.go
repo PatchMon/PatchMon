@@ -108,6 +108,20 @@ func TenantHostKey(ctx stdctx.Context) string {
 	return e.Host
 }
 
+// EntryGrants reports whether the context's registry modules name key itself. Unlike the core module
+// list, an unset, empty or "*" value grants nothing here.
+func EntryGrants(e *Entry, key string) bool {
+	if e == nil || e.Modules == nil || key == "" || key == "*" {
+		return false
+	}
+	for _, m := range strings.Split(*e.Modules, ",") {
+		if strings.TrimSpace(m) == key {
+			return true
+		}
+	}
+	return false
+}
+
 // SameContextHost reports whether two context host values name one context, matched as the registry
 // matches hosts: trimmed and case-insensitive.
 func SameContextHost(a, b string) bool {
