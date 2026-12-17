@@ -1,6 +1,7 @@
 package context
 
 import (
+	stdctx "context"
 	"crypto/subtle"
 	"encoding/json"
 	"net/http"
@@ -45,8 +46,8 @@ func RegistryReloadHandler(registry *Registry, reloadSecret string) http.Handler
 func Middleware(registry *Registry, poolCache *PoolCache, redisCache *RedisCache, defaultDB *database.DB, defaultRDB *redis.Client, reloadSecret string) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			host := strings.TrimSpace(r.Header.Get("X-Forwarded-Host"))
-			if host == "" {
+			forwarded := strings.TrimSpace(r.Header.Get("X-Forwarded-Host"))
+			if forwarded == "" {
 				ctx := r.Context()
 				if defaultDB != nil {
 					ctx = WithDB(ctx, defaultDB)
@@ -63,7 +64,9 @@ func Middleware(registry *Registry, poolCache *PoolCache, redisCache *RedisCache
 				return
 			}
 
-			db, err := poolCache.GetOrCreate(r.Context(), host)
+			host := RightmostHost(forwarded)
+			entry := registry.GetByHost(host)
+			db, err := poolCache.ForEntry(r.Context(), entry)
 			if err != nil {
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(http.StatusServiceUnavailable)
@@ -84,11 +87,8 @@ func Middleware(registry *Registry, poolCache *PoolCache, redisCache *RedisCache
 			}
 
 			ctx := WithDB(r.Context(), db)
-
-			// Inject host registry entry so handlers can check package limits (MaxUsers, MaxHosts, Modules).
-			if entry := registry.GetByHost(host); entry != nil {
-				ctx = WithEntry(ctx, entry)
-			}
+			ctx = WithEntry(ctx, entry)
+			ctx = stdctx.WithValue(ctx, requestHostContextKey, host)
 
 			// Resolve per-host Redis; falls back to defaultRDB if no Redis credentials in registry.
 			if redisCache != nil {
@@ -134,6 +134,7 @@ func ReloadHandler(poolCache *PoolCache, redisCache *RedisCache, reloadSecret st
 			http.Error(w, "host query param required", http.StatusBadRequest)
 			return
 		}
+		host = poolCache.CanonicalHost(host)
 		if poolCache != nil {
 			poolCache.Evict(host)
 		}

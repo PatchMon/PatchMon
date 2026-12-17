@@ -18,6 +18,7 @@ type contextKey string
 const dbContextKey contextKey = "request_db"
 const redisContextKey contextKey = "request_rdb"
 const entryContextKey contextKey = "host_entry"
+const requestHostContextKey contextKey = "request_host"
 
 // WithDB injects the request's database into the context.
 func WithDB(ctx stdctx.Context, db *database.DB) stdctx.Context {
@@ -98,6 +99,31 @@ func EntryFromContext(ctx stdctx.Context) *Entry {
 	return e
 }
 
+// RequestHost is the hostname the browser used. Never an identity: use TenantHostKey.
+func RequestHost(ctx stdctx.Context) string {
+	h, _ := ctx.Value(requestHostContextKey).(string)
+	return h
+}
+
+// Rightmost entry: an appending proxy puts its own value after whatever the client sent.
+func RightmostHost(header string) string {
+	parts := strings.Split(header, ",")
+	for i := len(parts) - 1; i >= 0; i-- {
+		if p := strings.TrimSpace(parts[i]); p != "" {
+			return p
+		}
+	}
+	return ""
+}
+
+func JobHost(ctx stdctx.Context, forwardedHost string) string {
+	host := strings.TrimSpace(forwardedHost)
+	if e := EntryFromContext(ctx); e != nil && e.Host != "" && !SameContextHost(e.Host, host) {
+		return e.Host
+	}
+	return host
+}
+
 // TenantHostKey returns the canonical per-context identifier (the domain/host) for jobs and Redis.
 // Empty when not in multi-host context.
 func TenantHostKey(ctx stdctx.Context) string {
@@ -108,8 +134,7 @@ func TenantHostKey(ctx stdctx.Context) string {
 	return e.Host
 }
 
-// EntryGrants reports whether the context's registry modules name key itself. Unlike the core module
-// list, an unset, empty or "*" value grants nothing here.
+// Unlike the core module list, an unset, empty or "*" value grants nothing here.
 func EntryGrants(e *Entry, key string) bool {
 	if e == nil || e.Modules == nil || key == "" || key == "*" {
 		return false

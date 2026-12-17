@@ -8,6 +8,8 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+
+	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 )
 
 // OriginResolver returns the allowed origin for a request in multi-context mode.
@@ -140,13 +142,7 @@ func rejectHost(w http.ResponseWriter, reflectOrigin, msg, code string) {
 // Rightmost entry: an appending proxy puts its own value after whatever the
 // client sent, as with X-Forwarded-For, so anything further left is untrusted.
 func forwardedHost(r *http.Request) string {
-	parts := strings.Split(r.Header.Get("X-Forwarded-Host"), ",")
-	for i := len(parts) - 1; i >= 0; i-- {
-		if p := strings.TrimSpace(parts[i]); p != "" {
-			return p
-		}
-	}
-	return ""
+	return hostctx.RightmostHost(r.Header.Get("X-Forwarded-Host"))
 }
 
 func hostAllowed(hosts map[string]bool, hostPort string) bool {

@@ -100,16 +100,23 @@ func withConnectTimeout(dsn string, seconds int) string {
 // GetOrCreate returns the database for the given host, creating it on first access.
 // Runs migrations before creating the pool. Returns nil if the host is not found or suspended.
 func (c *PoolCache) GetOrCreate(ctx stdctx.Context, host string) (*database.DB, error) {
-	key := strings.ToLower(strings.TrimSpace(host))
-	if key == "" {
+	if strings.TrimSpace(host) == "" {
 		return nil, nil
 	}
+	return c.ForEntry(ctx, c.registry.GetByHost(host))
+}
 
-	entry := c.registry.GetByHost(host)
-	if entry == nil {
+// Keyed on the sign-up hostname so every hostname of a context shares one pool.
+func poolKey(entry *Entry) string {
+	return strings.ToLower(strings.TrimSpace(entry.Host))
+}
+
+func (c *PoolCache) ForEntry(ctx stdctx.Context, entry *Entry) (*database.DB, error) {
+	if entry == nil || entry.DatabaseURL == "" {
 		return nil, nil
 	}
-	if entry.DatabaseURL == "" {
+	key := poolKey(entry)
+	if key == "" {
 		return nil, nil
 	}
 
@@ -217,9 +224,16 @@ func (c *PoolCache) ListHosts() []string {
 	return c.registry.ListHosts()
 }
 
+func (c *PoolCache) CanonicalHost(host string) string {
+	if c == nil {
+		return host
+	}
+	return c.registry.CanonicalHost(host)
+}
+
 // Evict removes the host's pool from the cache and closes it.
 func (c *PoolCache) Evict(host string) {
-	key := strings.ToLower(strings.TrimSpace(host))
+	key := strings.ToLower(strings.TrimSpace(c.registry.CanonicalHost(host)))
 	if key == "" {
 		return
 	}
