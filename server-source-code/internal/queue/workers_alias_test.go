@@ -7,24 +7,22 @@ import (
 	"testing"
 
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/context/hostctxtest"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/hibiken/asynq"
 )
 
-func aliasPoolCache(aliases ...string) (*hostctx.PoolCache, *database.DB, *database.DB) {
-	reg := hostctx.NewStaticRegistry(
+func aliasPoolCache(t *testing.T, aliases ...string) (*hostctx.PoolCache, *database.DB, *database.DB) {
+	reg := hostctxtest.Registry(t,
 		&hostctx.Entry{ID: "c1", Host: "ctx1.example.test", DatabaseURL: "postgresql://u:p@127.0.0.1:1/one", Aliases: aliases},
 		&hostctx.Entry{ID: "c2", Host: "ctx2.example.test", DatabaseURL: "postgresql://u:p@127.0.0.1:1/two"},
 	)
-	pc := hostctx.NewPoolCache(reg, nil, 0, nil)
 	db1, db2 := &database.DB{}, &database.DB{}
-	pc.SeedForTest("ctx1.example.test", db1)
-	pc.SeedForTest("ctx2.example.test", db2)
-	return pc, db1, db2
+	return hostctxtest.PoolCache(reg, map[string]*database.DB{"ctx1.example.test": db1, "ctx2.example.test": db2}), db1, db2
 }
 
 func TestResolveDBForHostTreatsACustomDomainAsItsContext(t *testing.T) {
-	pc, db1, db2 := aliasPoolCache("patch.customer.test")
+	pc, db1, db2 := aliasPoolCache(t, "patch.customer.test")
 	def := &database.DB{}
 
 	for _, host := range []string{"ctx1.example.test", "patch.customer.test", "PATCH.customer.test"} {
@@ -52,7 +50,7 @@ func TestResolveDBForHostTreatsACustomDomainAsItsContext(t *testing.T) {
 }
 
 func TestResolveDBForHostWithoutCustomDomainsKeepsThePayloadHost(t *testing.T) {
-	pc, db1, _ := aliasPoolCache()
+	pc, db1, _ := aliasPoolCache(t)
 	ctx, d, err := resolveDBForHost(context.Background(), "CTX1.example.test", nil, pc)
 	if err != nil || d != db1 || hostctx.TenantHostKey(ctx) != "CTX1.example.test" {
 		t.Fatalf("db=%p err=%v identity=%q", d, err, hostctx.TenantHostKey(ctx))
@@ -64,7 +62,7 @@ func TestResolveDBForHostWithoutCustomDomainsKeepsThePayloadHost(t *testing.T) {
 }
 
 func TestCanonicalPayloadHost(t *testing.T) {
-	pc, _, _ := aliasPoolCache("patch.customer.test")
+	pc, _, _ := aliasPoolCache(t, "patch.customer.test")
 
 	in := asynq.NewTask(TypeRunPatch, []byte(`{"hostId":"h1","host":"patch.customer.test","packages":["a","b"],"n":18446744073709551615}`))
 	out := withCanonicalPayloadHost(in, pc)
@@ -113,7 +111,7 @@ func TestCanonicalPayloadHost(t *testing.T) {
 }
 
 func TestForEachDBRunsOncePerContext(t *testing.T) {
-	pc, db1, db2 := aliasPoolCache("patch.customer.test", "second.customer.test")
+	pc, db1, db2 := aliasPoolCache(t, "patch.customer.test", "second.customer.test")
 	calls := map[string]int{}
 	forEachDB(context.Background(), nil, pc, func(ctx context.Context, d *database.DB, host string) {
 		if host == "" {

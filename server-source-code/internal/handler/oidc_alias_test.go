@@ -12,18 +12,17 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/auth/oidc"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/context/hostctxtest"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 )
 
 func throughContext(t *testing.T, aliases []string, h http.HandlerFunc) http.Handler {
 	t.Helper()
-	reg := hostctx.NewStaticRegistry(
+	reg := hostctxtest.Registry(t,
 		&hostctx.Entry{ID: "c1", Host: "ctx1.example.test", DatabaseURL: "postgresql://u:p@127.0.0.1:1/one", Aliases: aliases},
 		&hostctx.Entry{ID: "c2", Host: "ctx2.example.test", DatabaseURL: "postgresql://u:p@127.0.0.1:1/two"},
 	)
-	pc := hostctx.NewPoolCache(reg, &config.Config{}, 0, nil)
-	pc.SeedForTest("ctx1.example.test", &database.DB{})
-	pc.SeedForTest("ctx2.example.test", &database.DB{})
+	pc := hostctxtest.PoolCache(reg, map[string]*database.DB{"ctx1.example.test": {}, "ctx2.example.test": {}})
 	return hostctx.Middleware(reg, pc, nil, nil, nil, "")(h)
 }
 
@@ -86,6 +85,8 @@ func TestSSOStartRedirect(t *testing.T) {
 		{"scheme relative", alias, "patch.customer.test", login, "//ctx1.example.test/cb", ""},
 		{"relative", alias, "patch.customer.test", login, "/api/v1/auth/oidc/callback", ""},
 		{"empty", alias, "patch.customer.test", login, "", ""},
+		{"plain http redirect URI on a plain http request", alias, "patch.customer.test", login,
+			"http://ctx1.example.test/api/v1/auth/oidc/callback", "http://ctx1.example.test" + login},
 		{"unparseable", alias, "patch.customer.test", login, "https://ctx1.example.test/%zz", ""},
 	} {
 		if got := ssoRedirectFor(t, tc.aliases, tc.host, tc.target, tc.redirectURI); got != tc.want {

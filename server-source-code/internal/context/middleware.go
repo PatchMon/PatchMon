@@ -46,8 +46,7 @@ func RegistryReloadHandler(registry *Registry, reloadSecret string) http.Handler
 func Middleware(registry *Registry, poolCache *PoolCache, redisCache *RedisCache, defaultDB *database.DB, defaultRDB *redis.Client, reloadSecret string) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			forwarded := strings.TrimSpace(r.Header.Get("X-Forwarded-Host"))
-			if forwarded == "" {
+			if strings.TrimSpace(ForwardedHostHeader(r)) == "" {
 				ctx := r.Context()
 				if defaultDB != nil {
 					ctx = WithDB(ctx, defaultDB)
@@ -64,7 +63,7 @@ func Middleware(registry *Registry, poolCache *PoolCache, redisCache *RedisCache
 				return
 			}
 
-			host := RightmostHost(forwarded)
+			host := ForwardedHost(r)
 			entry := registry.GetByHost(host)
 			db, err := poolCache.ForEntry(r.Context(), entry)
 			if err != nil {

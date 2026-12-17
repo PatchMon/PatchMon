@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -38,14 +39,23 @@ type Entry struct {
 	UpdatedAt time.Time
 }
 
-type aliasRow struct {
-	domain    string
-	contextID string
+type CustomDomain struct {
+	Domain    string
+	ContextID string
 }
+
+// reservedHosts must hold every context's sign-up hostname whatever its status; no custom domain may take one.
+type RegistrySource interface {
+	Entries(stdctx.Context) ([]*Entry, error)
+	CustomDomains(stdctx.Context) (domains []CustomDomain, reservedHosts []string, err error)
+}
+
+type pgSource struct{ pool *pgxpool.Pool }
 
 // Registry maintains an in-memory cache of host -> Entry, polling the provisioner DB.
 type Registry struct {
 	pool    *pgxpool.Pool
+	src     RegistrySource
 	mu      sync.RWMutex
 	byHost  map[string]*Entry
 	pollDur time.Duration
@@ -53,10 +63,17 @@ type Registry struct {
 	stopped chan struct{}
 	log     *slog.Logger
 
-	loadEntries func(stdctx.Context) ([]*Entry, error)
-	loadAliases func(stdctx.Context) ([]aliasRow, error)
-	aliasErr    string
-	refreshMu   sync.Mutex
+	aliasErr  string
+	refreshMu sync.Mutex
+}
+
+// NewRegistryFromSource returns a registry loaded once from src, with no poller.
+func NewRegistryFromSource(ctx stdctx.Context, src RegistrySource, log *slog.Logger) (*Registry, error) {
+	r := &Registry{src: src, byHost: make(map[string]*Entry), log: log}
+	if err := r.refresh(ctx); err != nil {
+		return nil, err
+	}
+	return r, nil
 }
 
 // NewRegistry connects to the registry DB and starts a background poller.
@@ -78,6 +95,7 @@ func NewRegistry(ctx stdctx.Context, databaseURL string, pollInterval time.Durat
 	}
 	r := &Registry{
 		pool:    pool,
+		src:     pgSource{pool: pool},
 		byHost:  make(map[string]*Entry),
 		pollDur: pollInterval,
 		stop:    make(chan struct{}),
@@ -97,9 +115,13 @@ func (r *Registry) Close() {
 	if r == nil {
 		return
 	}
-	close(r.stop)
-	<-r.stopped
-	r.pool.Close()
+	if r.stop != nil {
+		close(r.stop)
+		<-r.stopped
+	}
+	if r.pool != nil {
+		r.pool.Close()
+	}
 }
 
 func (r *Registry) poll() {
@@ -123,25 +145,18 @@ func (r *Registry) poll() {
 func (r *Registry) refresh(ctx stdctx.Context) error {
 	r.refreshMu.Lock()
 	defer r.refreshMu.Unlock()
-	loadEntries, loadAliases := r.loadEntries, r.loadAliases
-	if loadEntries == nil {
-		loadEntries = r.queryEntries
-	}
-	if loadAliases == nil {
-		loadAliases = r.queryAliases
-	}
-	entries, err := loadEntries(ctx)
+	entries, err := r.src.Entries(ctx)
 	if err != nil {
 		return err
 	}
 	actx, cancel := stdctx.WithTimeout(ctx, aliasLoadTimeout)
-	aliases, err := loadAliases(actx)
+	aliases, reserved, err := r.src.CustomDomains(actx)
 	cancel()
 	r.noteAliasLoad(err)
 	if err != nil {
 		aliases = nil
 	}
-	newMap := buildHostMap(entries, aliases, r.log)
+	newMap := buildHostMap(entries, aliases, reserved, r.log)
 
 	r.mu.Lock()
 	r.byHost = newMap
@@ -168,8 +183,8 @@ func (r *Registry) noteAliasLoad(err error) {
 	r.log.Info("registry: custom domains loaded again")
 }
 
-func (r *Registry) queryEntries(ctx stdctx.Context) ([]*Entry, error) {
-	rows, err := r.pool.Query(ctx, `
+func (s pgSource) Entries(ctx stdctx.Context) ([]*Entry, error) {
+	rows, err := s.pool.Query(ctx, `
 		-- The registry table also carries redis_host/redis_port/redis_db per
 		-- context. They are deliberately not selected: every context shares one
 		-- Redis client (see RedisCache.GetOrCreate) and isolation there is by key
@@ -209,8 +224,8 @@ func (r *Registry) queryEntries(ctx stdctx.Context) ([]*Entry, error) {
 	return entries, nil
 }
 
-func (r *Registry) queryAliases(ctx stdctx.Context) ([]aliasRow, error) {
-	rows, err := r.pool.Query(ctx, `
+func (s pgSource) CustomDomains(ctx stdctx.Context) ([]CustomDomain, []string, error) {
+	rows, err := s.pool.Query(ctx, `
 		SELECT d.domain, d.tenant_id
 		FROM tenant_domains d
 		JOIN tenants t ON t.id = d.tenant_id
@@ -219,25 +234,27 @@ func (r *Registry) queryAliases(ctx stdctx.Context) ([]aliasRow, error) {
 		statusActive, domainTypeCustom,
 	)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	defer rows.Close()
-
-	var out []aliasRow
-	for rows.Next() {
-		var a aliasRow
-		if err := rows.Scan(&a.domain, &a.contextID); err != nil {
-			return nil, err
-		}
-		out = append(out, a)
+	domains, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (CustomDomain, error) {
+		var d CustomDomain
+		return d, row.Scan(&d.Domain, &d.ContextID)
+	})
+	if err != nil || len(domains) == 0 {
+		return nil, nil, err
 	}
-	if err := rows.Err(); err != nil {
-		return nil, err
+	rows, err = s.pool.Query(ctx, `SELECT host FROM tenants`)
+	if err != nil {
+		return nil, nil, err
 	}
-	return out, nil
+	reserved, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, nil, err
+	}
+	return domains, reserved, nil
 }
 
-func buildHostMap(entries []*Entry, aliases []aliasRow, log *slog.Logger) map[string]*Entry {
+func buildHostMap(entries []*Entry, aliases []CustomDomain, reservedHosts []string, log *slog.Logger) map[string]*Entry {
 	warn := func(msg string, args ...any) {
 		if log != nil {
 			log.Warn(msg, args...)
@@ -256,19 +273,24 @@ func buildHostMap(entries []*Entry, aliases []aliasRow, log *slog.Logger) map[st
 		}
 	}
 
+	reserved := make(map[string]bool, len(reservedHosts))
+	for _, h := range reservedHosts {
+		reserved[strings.ToLower(strings.TrimSpace(h))] = true
+	}
+
 	claims := make(map[string]string, len(aliases))
 	contested := make(map[string]bool)
 	malformed := make(map[string]bool)
 	for _, a := range aliases {
-		d := strings.ToLower(strings.TrimSpace(a.domain))
-		if d != a.domain || !validAliasName(d) {
+		d := strings.ToLower(strings.TrimSpace(a.Domain))
+		if d != a.Domain || !validAliasName(d) {
 			malformed[d] = true
 		}
-		if prev, ok := claims[d]; ok && prev != a.contextID {
+		if prev, ok := claims[d]; ok && prev != a.ContextID {
 			contested[d] = true
 			continue
 		}
-		claims[d] = a.contextID
+		claims[d] = a.ContextID
 	}
 
 	domains := make([]string, 0, len(claims))
@@ -287,6 +309,8 @@ func buildHostMap(entries []*Entry, aliases []aliasRow, log *slog.Logger) map[st
 			if newMap[d].ID != id {
 				warn("registry: custom domain refused, it is another hostname already in use", "domain", d, "context_id", id)
 			}
+		case reserved[d]:
+			warn("registry: custom domain refused, it is the sign-up hostname of a context that is not active", "domain", d, "context_id", id)
 		default:
 			e := byID[id]
 			if e == nil || newMap[strings.ToLower(strings.TrimSpace(e.Host))] != e {
@@ -305,7 +329,7 @@ func validAliasName(d string) bool {
 		return false
 	}
 	labels := strings.Split(d, ".")
-	if len(labels) < 2 {
+	if last := labels[len(labels)-1]; len(labels) < 2 || last == "" || last[0] < 'a' || last[0] > 'z' {
 		return false
 	}
 	for _, l := range labels {

@@ -952,7 +952,7 @@ func corsOriginResolver(ctxRegistry *hostctx.Registry) middleware.OriginResolver
 		if ctxRegistry == nil {
 			return "", false
 		}
-		host := hostctx.RightmostHost(r.Header.Get("X-Forwarded-Host"))
+		host := hostctx.ForwardedHost(r)
 		if host == "" {
 			return "", false
 		}

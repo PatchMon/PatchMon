@@ -6,11 +6,12 @@ import (
 	"testing"
 
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/context/hostctxtest"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
 )
 
-func corsRegistry(aliases ...string) *hostctx.Registry {
-	return hostctx.NewStaticRegistry(
+func corsRegistry(t *testing.T, aliases ...string) *hostctx.Registry {
+	return hostctxtest.Registry(t,
 		&hostctx.Entry{ID: "c1", Host: "ctx1.example.test", DatabaseURL: "postgresql://u:p@127.0.0.1:1/one", Aliases: aliases},
 		&hostctx.Entry{ID: "c2", Host: "ctx2.example.test", DatabaseURL: "postgresql://u:p@127.0.0.1:1/two"},
 	)
@@ -29,7 +30,7 @@ func corsRequest(method, forwardedHost, origin string) *http.Request {
 }
 
 func TestCORSOriginResolverWithoutCustomDomainsIsUnchanged(t *testing.T) {
-	resolve := corsOriginResolver(corsRegistry())
+	resolve := corsOriginResolver(corsRegistry(t))
 	if got, ok := resolve(corsRequest("GET", "ctx1.example.test", "")); !ok || got != "https://ctx1.example.test" {
 		t.Fatalf("got %q %v", got, ok)
 	}
@@ -47,7 +48,7 @@ func TestCORSOriginResolverWithoutCustomDomainsIsUnchanged(t *testing.T) {
 }
 
 func TestCORSOriginResolverListsEveryHostnameOfTheContext(t *testing.T) {
-	resolve := corsOriginResolver(corsRegistry("patch.customer.test"))
+	resolve := corsOriginResolver(corsRegistry(t, "patch.customer.test"))
 	if got, _ := resolve(corsRequest("GET", "ctx1.example.test", "")); got != "https://ctx1.example.test,https://patch.customer.test" {
 		t.Fatalf("on the sign-up hostname: %q", got)
 	}
@@ -61,7 +62,7 @@ func TestCORSOriginResolverListsEveryHostnameOfTheContext(t *testing.T) {
 
 func TestCORSAcrossTheHostnamesOfOneContext(t *testing.T) {
 	serverURLHostAllowed := map[string]bool{}
-	h := middleware.CORS("https://static.example.test", corsOriginResolver(corsRegistry("patch.customer.test")))(
+	h := middleware.CORS("https://static.example.test", corsOriginResolver(corsRegistry(t, "patch.customer.test")))(
 		middleware.RequireSameOrigin(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			for _, host := range []string{"ctx1.example.test", "patch.customer.test", "ctx2.example.test"} {
 				serverURLHostAllowed[host] = middleware.CORSAllowsHost(r, host)
@@ -106,5 +107,15 @@ func TestCORSAcrossTheHostnamesOfOneContext(t *testing.T) {
 	h.ServeHTTP(rec, corsRequest("GET", "ctx2.example.test", ""))
 	if serverURLHostAllowed["ctx1.example.test"] || serverURLHostAllowed["patch.customer.test"] || !serverURLHostAllowed["ctx2.example.test"] {
 		t.Fatalf("server URL check on another context: %v", serverURLHostAllowed)
+	}
+}
+
+func TestCORSOriginResolverReadsEveryForwardedHostLine(t *testing.T) {
+	resolve := corsOriginResolver(corsRegistry(t))
+	r := corsRequest("GET", "", "")
+	r.Header.Add("X-Forwarded-Host", "ctx1.example.test")
+	r.Header.Add("X-Forwarded-Host", "ctx2.example.test")
+	if got, ok := resolve(r); !ok || got != "https://ctx2.example.test" {
+		t.Fatalf("got %q %v, want the last header line", got, ok)
 	}
 }

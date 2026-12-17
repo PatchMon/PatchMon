@@ -14,7 +14,7 @@ import (
 // hostFromRequest returns the context host for use in job payloads, so queue workers can resolve
 // the correct database for the request. Every hostname of a context yields its sign-up hostname.
 func hostFromRequest(r *http.Request) string {
-	return hostctx.JobHost(r.Context(), r.Header.Get("X-Forwarded-Host"))
+	return hostctx.JobHost(r)
 }
 
 // passwordPolicy is the client-side validation shape shared with the login and

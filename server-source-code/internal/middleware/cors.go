@@ -139,10 +139,8 @@ func rejectHost(w http.ResponseWriter, reflectOrigin, msg, code string) {
 	_ = json.NewEncoder(w).Encode(map[string]string{"error": msg, "code": code})
 }
 
-// Rightmost entry: an appending proxy puts its own value after whatever the
-// client sent, as with X-Forwarded-For, so anything further left is untrusted.
 func forwardedHost(r *http.Request) string {
-	return hostctx.RightmostHost(r.Header.Get("X-Forwarded-Host"))
+	return hostctx.ForwardedHost(r)
 }
 
 func hostAllowed(hosts map[string]bool, hostPort string) bool {

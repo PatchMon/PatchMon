@@ -51,6 +51,9 @@ const registryDomainsLegacyDDL = `
 	);
 	INSERT INTO tenant_domains (tenant_id, domain, domain_type) VALUES ('c1', 'legacy.customer.test', 'custom');`
 
+const registryDomainsStatusDDL = `
+	ALTER TABLE tenant_domains ADD COLUMN status TEXT NOT NULL DEFAULT 'pending';`
+
 func registryOn(t *testing.T, ddl ...string) (*Registry, *bytes.Buffer) {
 	t.Helper()
 	url := pgtest.URL(t)
@@ -109,8 +112,7 @@ func TestRegistryStartsOnTheSchemaWithoutStatus(t *testing.T) {
 }
 
 func TestRegistryLoadsOnlyActiveCustomDomains(t *testing.T) {
-	r, buf := registryOn(t, registryTenantsDDL, registryDomainsLegacyDDL, `
-		ALTER TABLE tenant_domains ADD COLUMN status TEXT NOT NULL DEFAULT 'pending';
+	r, buf := registryOn(t, registryTenantsDDL, registryDomainsLegacyDDL, registryDomainsStatusDDL, `
 		INSERT INTO tenant_domains (tenant_id, domain, domain_type, status) VALUES
 			('c1', 'patch.customer.test',    'custom',    'active'),
 			('c1', 'pending.customer.test',  'custom',    'pending'),
@@ -120,7 +122,8 @@ func TestRegistryLoadsOnlyActiveCustomDomains(t *testing.T) {
 			('c1', 'upper.customer.test',    'custom',    'ACTIVE'),
 			('c2', 'sub.customer.test',      'subdomain', 'active'),
 			('c3', 'paused.customer.test',   'custom',    'active'),
-			('c2', 'ctx1.example.test',      'custom',    'active');`)
+			('c2', 'ctx1.example.test',      'custom',    'active'),
+			('c2', 'ctx3.example.test',      'custom',    'active');`)
 
 	e := r.GetByHost("patch.customer.test")
 	if e == nil || e.ID != "c1" || e != r.GetByHost("ctx1.example.test") || !slices.Equal(e.Aliases, []string{"patch.customer.test"}) {
@@ -137,8 +140,10 @@ func TestRegistryLoadsOnlyActiveCustomDomains(t *testing.T) {
 	if got := r.GetByHost("ctx1.example.test"); got.ID != "c1" {
 		t.Fatalf("a custom domain row must never take over a sign-up hostname, got %s", got.ID)
 	}
-	if !strings.Contains(buf.String(), "another hostname already in use") {
-		t.Fatalf("want a refusal warning, got %s", buf.String())
+	for _, want := range []string{"another hostname already in use", "sign-up hostname of a context that is not active"} {
+		if !strings.Contains(buf.String(), want) {
+			t.Fatalf("want a warning containing %q, got %s", want, buf.String())
+		}
 	}
 	hosts := r.ListHosts()
 	slices.Sort(hosts)

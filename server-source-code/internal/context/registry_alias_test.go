@@ -10,20 +10,39 @@ import (
 	"testing"
 )
 
-func fakeRegistry(entries []*Entry, aliases []aliasRow, aliasErr error) (*Registry, *bytes.Buffer) {
-	var buf bytes.Buffer
-	r := &Registry{byHost: map[string]*Entry{}, log: slog.New(slog.NewTextHandler(&buf, nil))}
-	r.loadEntries = func(stdctx.Context) ([]*Entry, error) {
-		out := make([]*Entry, len(entries))
-		for i, e := range entries {
-			c := *e
-			c.Aliases = nil
-			out[i] = &c
-		}
-		return out, nil
+type fakeSource struct {
+	entries  []*Entry
+	entryErr error
+	aliases  []CustomDomain
+	reserved []string
+	aliasErr error
+}
+
+func (f *fakeSource) Entries(stdctx.Context) ([]*Entry, error) {
+	if f.entryErr != nil {
+		return nil, f.entryErr
 	}
-	r.loadAliases = func(stdctx.Context) ([]aliasRow, error) { return aliases, aliasErr }
-	return r, &buf
+	out := make([]*Entry, len(f.entries))
+	for i, e := range f.entries {
+		c := *e
+		c.Aliases = nil
+		out[i] = &c
+	}
+	return out, nil
+}
+
+func (f *fakeSource) CustomDomains(stdctx.Context) ([]CustomDomain, []string, error) {
+	reserved := f.reserved
+	for _, e := range f.entries {
+		reserved = append(reserved, e.Host)
+	}
+	return f.aliases, reserved, f.aliasErr
+}
+
+func fakeRegistry(entries []*Entry, aliases []CustomDomain, aliasErr error) (*Registry, *bytes.Buffer) {
+	var buf bytes.Buffer
+	src := &fakeSource{entries: entries, aliases: aliases, aliasErr: aliasErr}
+	return &Registry{src: src, byHost: map[string]*Entry{}, log: slog.New(slog.NewTextHandler(&buf, nil))}, &buf
 }
 
 func twoContexts() []*Entry {
@@ -41,7 +60,7 @@ func mustRefresh(t *testing.T, r *Registry) {
 }
 
 func TestAliasResolvesToTheSameEntry(t *testing.T) {
-	r, _ := fakeRegistry(twoContexts(), []aliasRow{{"patch.customer.test", "c1"}}, nil)
+	r, _ := fakeRegistry(twoContexts(), []CustomDomain{{"patch.customer.test", "c1"}}, nil)
 	mustRefresh(t, r)
 
 	canonical := r.GetByHost("ctx1.example.test")
@@ -86,74 +105,89 @@ func TestNoAliasRowsLeavesTheMapAsBefore(t *testing.T) {
 
 func TestAliasRefusals(t *testing.T) {
 	for name, tc := range map[string]struct {
-		aliases []aliasRow
+		aliases []CustomDomain
 		absent  []string
 		log     string
 	}{
 		"another context's sign-up hostname": {
-			aliases: []aliasRow{{"ctx2.example.test", "c1"}},
+			aliases: []CustomDomain{{"ctx2.example.test", "c1"}},
 			log:     "another hostname already in use",
 		},
 		"another context's sign-up hostname in another case": {
-			aliases: []aliasRow{{"CTX2.example.test", "c1"}},
+			aliases: []CustomDomain{{"CTX2.example.test", "c1"}},
 			log:     "refused",
 		},
 		"claimed by two contexts": {
-			aliases: []aliasRow{{"patch.customer.test", "c1"}, {"patch.customer.test", "c2"}},
+			aliases: []CustomDomain{{"patch.customer.test", "c1"}, {"patch.customer.test", "c2"}},
 			absent:  []string{"patch.customer.test"},
 			log:     "more than one context claims it",
 		},
 		"claimed by two contexts in different case": {
-			aliases: []aliasRow{{"patch.customer.test", "c1"}, {"Patch.Customer.Test", "c2"}},
+			aliases: []CustomDomain{{"patch.customer.test", "c1"}, {"Patch.Customer.Test", "c2"}},
 			absent:  []string{"patch.customer.test"},
 			log:     "more than one context claims it",
 		},
 		"context not active": {
-			aliases: []aliasRow{{"patch.customer.test", "c9"}},
+			aliases: []CustomDomain{{"patch.customer.test", "c9"}},
 			absent:  []string{"patch.customer.test"},
 			log:     "its context is not loaded",
 		},
 		"upper case": {
-			aliases: []aliasRow{{"Patch.Customer.Test", "c1"}},
+			aliases: []CustomDomain{{"Patch.Customer.Test", "c1"}},
 			absent:  []string{"patch.customer.test"},
 			log:     "not a plain lower-case hostname",
 		},
 		"trailing dot": {
-			aliases: []aliasRow{{"patch.customer.test.", "c1"}},
+			aliases: []CustomDomain{{"patch.customer.test.", "c1"}},
 			absent:  []string{"patch.customer.test.", "patch.customer.test"},
 			log:     "not a plain lower-case hostname",
 		},
 		"port": {
-			aliases: []aliasRow{{"patch.customer.test:443", "c1"}},
+			aliases: []CustomDomain{{"patch.customer.test:443", "c1"}},
 			absent:  []string{"patch.customer.test:443", "patch.customer.test"},
 			log:     "not a plain lower-case hostname",
 		},
 		"list": {
-			aliases: []aliasRow{{"a.customer.test,ctx2.example.test", "c1"}},
+			aliases: []CustomDomain{{"a.customer.test,ctx2.example.test", "c1"}},
 			absent:  []string{"a.customer.test,ctx2.example.test", "a.customer.test"},
 			log:     "not a plain lower-case hostname",
 		},
 		"wildcard": {
-			aliases: []aliasRow{{"*.customer.test", "c1"}},
+			aliases: []CustomDomain{{"*.customer.test", "c1"}},
 			absent:  []string{"*.customer.test"},
 			log:     "not a plain lower-case hostname",
 		},
 		"address": {
-			aliases: []aliasRow{{"192.0.2.10", "c1"}},
+			aliases: []CustomDomain{{"192.0.2.10", "c1"}},
 			absent:  []string{"192.0.2.10"},
 			log:     "not a plain lower-case hostname",
 		},
+		"numeric last label": {
+			aliases: []CustomDomain{{"1.2", "c1"}},
+			absent:  []string{"1.2"},
+			log:     "not a plain lower-case hostname",
+		},
+		"hexadecimal address": {
+			aliases: []CustomDomain{{"0x7f.1", "c1"}},
+			absent:  []string{"0x7f.1"},
+			log:     "not a plain lower-case hostname",
+		},
+		"last label starts with a digit": {
+			aliases: []CustomDomain{{"patch.customer.0x7f", "c1"}},
+			absent:  []string{"patch.customer.0x7f"},
+			log:     "not a plain lower-case hostname",
+		},
 		"single label": {
-			aliases: []aliasRow{{"localhost", "c1"}},
+			aliases: []CustomDomain{{"localhost", "c1"}},
 			absent:  []string{"localhost"},
 			log:     "not a plain lower-case hostname",
 		},
 		"empty": {
-			aliases: []aliasRow{{"", "c1"}},
+			aliases: []CustomDomain{{"", "c1"}},
 			log:     "not a plain lower-case hostname",
 		},
 		"unicode": {
-			aliases: []aliasRow{{"pätch.customer.test", "c1"}},
+			aliases: []CustomDomain{{"pätch.customer.test", "c1"}},
 			absent:  []string{"pätch.customer.test"},
 			log:     "not a plain lower-case hostname",
 		},
@@ -181,7 +215,7 @@ func TestAliasRefusals(t *testing.T) {
 }
 
 func TestAliasRepeatedForOneContextLoadsOnce(t *testing.T) {
-	r, _ := fakeRegistry(twoContexts(), []aliasRow{{"patch.customer.test", "c1"}, {"patch.customer.test", "c1"}, {"ctx1.example.test", "c1"}}, nil)
+	r, _ := fakeRegistry(twoContexts(), []CustomDomain{{"patch.customer.test", "c1"}, {"patch.customer.test", "c1"}, {"ctx1.example.test", "c1"}}, nil)
 	mustRefresh(t, r)
 	if e := r.GetByHost("patch.customer.test"); e == nil || e.ID != "c1" || !slices.Equal(e.Aliases, []string{"patch.customer.test"}) {
 		t.Fatalf("entry = %+v", e)
@@ -189,14 +223,14 @@ func TestAliasRepeatedForOneContextLoadsOnce(t *testing.T) {
 }
 
 func TestAliasQueryErrorKeepsSignUpHostnames(t *testing.T) {
-	r, buf := fakeRegistry(twoContexts(), []aliasRow{{"patch.customer.test", "c1"}}, nil)
+	r, buf := fakeRegistry(twoContexts(), []CustomDomain{{"patch.customer.test", "c1"}}, nil)
 	mustRefresh(t, r)
 	if r.GetByHost("patch.customer.test") == nil {
 		t.Fatal("alias should be loaded first")
 	}
 
 	boom := errors.New(`relation "tenant_domains" does not exist`)
-	r.loadAliases = func(stdctx.Context) ([]aliasRow, error) { return nil, boom }
+	r.src.(*fakeSource).aliasErr = boom
 	mustRefresh(t, r)
 	mustRefresh(t, r)
 	if r.GetByHost("patch.customer.test") != nil {
@@ -209,7 +243,7 @@ func TestAliasQueryErrorKeepsSignUpHostnames(t *testing.T) {
 		t.Fatalf("want one warning for a repeated failure, got %d: %s", n, buf.String())
 	}
 
-	r.loadAliases = func(stdctx.Context) ([]aliasRow, error) { return []aliasRow{{"patch.customer.test", "c1"}}, nil }
+	r.src.(*fakeSource).aliasErr = nil
 	mustRefresh(t, r)
 	if r.GetByHost("patch.customer.test") == nil {
 		t.Fatal("alias must return once the query works again")
@@ -227,9 +261,9 @@ func TestAliasQueryErrorAtStartIsNotFatal(t *testing.T) {
 }
 
 func TestEntryQueryErrorKeepsThePreviousMap(t *testing.T) {
-	r, _ := fakeRegistry(twoContexts(), []aliasRow{{"patch.customer.test", "c1"}}, nil)
+	r, _ := fakeRegistry(twoContexts(), []CustomDomain{{"patch.customer.test", "c1"}}, nil)
 	mustRefresh(t, r)
-	r.loadEntries = func(stdctx.Context) ([]*Entry, error) { return nil, errors.New("down") }
+	r.src.(*fakeSource).entryErr = errors.New("down")
 	if err := r.refresh(stdctx.Background()); err == nil {
 		t.Fatal("want the entry query error")
 	}
@@ -239,7 +273,7 @@ func TestEntryQueryErrorKeepsThePreviousMap(t *testing.T) {
 }
 
 func TestListHostsReturnsEachContextOnce(t *testing.T) {
-	r, _ := fakeRegistry(twoContexts(), []aliasRow{{"patch.customer.test", "c1"}, {"b.customer.test", "c2"}}, nil)
+	r, _ := fakeRegistry(twoContexts(), []CustomDomain{{"patch.customer.test", "c1"}, {"b.customer.test", "c2"}}, nil)
 	mustRefresh(t, r)
 	hosts := r.ListHosts()
 	slices.Sort(hosts)
@@ -249,9 +283,9 @@ func TestListHostsReturnsEachContextOnce(t *testing.T) {
 }
 
 func TestAliasGoesDarkWhenItsRowIsNoLongerReturned(t *testing.T) {
-	r, _ := fakeRegistry(twoContexts(), []aliasRow{{"patch.customer.test", "c1"}}, nil)
+	r, _ := fakeRegistry(twoContexts(), []CustomDomain{{"patch.customer.test", "c1"}}, nil)
 	mustRefresh(t, r)
-	r.loadAliases = func(stdctx.Context) ([]aliasRow, error) { return nil, nil }
+	r.src.(*fakeSource).aliases = nil
 	mustRefresh(t, r)
 	if r.GetByHost("patch.customer.test") != nil || len(r.GetByHost("ctx1.example.test").Aliases) != 0 {
 		t.Fatal("alias must stop resolving on the next refresh")
@@ -297,4 +331,27 @@ func TestEntryGrants(t *testing.T) {
 			t.Errorf("key %q must never be granted", key)
 		}
 	}
+}
+
+func TestAliasCannotTakeTheHostnameOfAContextThatIsNotActive(t *testing.T) {
+	for _, reserved := range []string{"paused.example.test", " Paused.Example.Test "} {
+		r, buf := fakeRegistry(twoContexts(), []CustomDomain{{"paused.example.test", "c1"}, {"patch.customer.test", "c1"}}, nil)
+		r.src.(*fakeSource).reserved = []string{reserved}
+		mustRefresh(t, r)
+		if r.GetByHost("paused.example.test") != nil {
+			t.Fatalf("reserved as %q: the sign-up hostname of a suspended context must not resolve to another context", reserved)
+		}
+		if e := r.GetByHost("patch.customer.test"); e == nil || e.ID != "c1" || !slices.Equal(e.Aliases, []string{"patch.customer.test"}) {
+			t.Fatalf("the context's other custom domain must still load, got %+v", e)
+		}
+		if !strings.Contains(buf.String(), "sign-up hostname of a context that is not active") {
+			t.Fatalf("want a refusal warning, got %s", buf.String())
+		}
+	}
+}
+
+func TestCloseWithoutAPoolOrPoller(t *testing.T) {
+	r, _ := fakeRegistry(twoContexts(), nil, nil)
+	r.Close()
+	(*Registry)(nil).Close()
 }

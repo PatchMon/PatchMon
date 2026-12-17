@@ -1,9 +1,11 @@
 package context
 
 import (
+	stdctx "context"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
@@ -37,18 +39,18 @@ type resolved struct {
 	requestHost string
 }
 
-func serveThrough(mw func(http.Handler) http.Handler, forwardedHost string) resolved {
+func serveThrough(mw func(http.Handler) http.Handler, forwardedHost ...string) resolved {
 	var got resolved
 	h := mw(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 		got.entry = EntryFromContext(r.Context())
 		got.db = DBFromContext(r.Context())
 		got.key = TenantKey(r.Context(), "k")
-		got.jobHost = JobHost(r.Context(), r.Header.Get("X-Forwarded-Host"))
+		got.jobHost = JobHost(r)
 		got.requestHost = RequestHost(r.Context())
 	}))
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/x", nil)
-	if forwardedHost != "" {
-		req.Header.Set("X-Forwarded-Host", forwardedHost)
+	for _, line := range forwardedHost {
+		req.Header.Add("X-Forwarded-Host", line)
 	}
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
@@ -57,14 +59,12 @@ func serveThrough(mw func(http.Handler) http.Handler, forwardedHost string) reso
 }
 
 func aliasFixture() (*Registry, *PoolCache, *database.DB, *database.DB, *database.DB) {
-	reg := NewStaticRegistry(
-		&Entry{ID: "c1", Host: "ctx1.example.test", DatabaseURL: "postgresql://u:p@127.0.0.1:1/one", Aliases: []string{"patch.customer.test", "ctx2.example.test"}},
-		&Entry{ID: "c2", Host: "ctx2.example.test", DatabaseURL: "postgresql://u:p@127.0.0.1:1/two"},
-	)
-	pc := NewPoolCache(reg, &config.Config{DBConnectTimeout: 1}, 0, nil)
+	reg, _ := fakeRegistry(twoContexts(), []CustomDomain{{"patch.customer.test", "c1"}, {"ctx2.example.test", "c1"}}, nil)
+	_ = reg.refresh(stdctx.Background())
 	db1, db2, def := &database.DB{}, &database.DB{}, &database.DB{}
-	pc.SeedForTest("ctx1.example.test", db1)
-	pc.SeedForTest("ctx2.example.test", db2)
+	pc := NewPoolCache(reg, &config.Config{DBConnectTimeout: 1}, 0, nil).WithOpener(func(_ stdctx.Context, e *Entry) (*database.DB, error) {
+		return map[string]*database.DB{"ctx1.example.test": db1, "ctx2.example.test": db2}[e.Host], nil
+	})
 	return reg, pc, db1, db2, def
 }
 
@@ -91,8 +91,8 @@ func TestEveryHostnameOfAContextIsOneIdentity(t *testing.T) {
 	if canonical.requestHost != "ctx1.example.test" || alias.requestHost != "patch.customer.test" {
 		t.Fatalf("request hosts %q, %q", canonical.requestHost, alias.requestHost)
 	}
-	if len(pc.entries) != 2 {
-		t.Fatalf("a custom domain must not open its own pool, have %d pools", len(pc.entries))
+	if len(pc.entries) != 1 || pc.entries["ctx1.example.test"] == nil {
+		t.Fatalf("a custom domain must not open its own pool, have %v", pc.entries)
 	}
 
 	other := serveThrough(mw, "ctx2.example.test")
@@ -108,10 +108,10 @@ func TestMiddlewareWithoutACustomDomainIsUnchanged(t *testing.T) {
 	reg, pc, _, db2, def := aliasFixture()
 	mw := Middleware(reg, pc, nil, def, nil, "")
 
-	if got := serveThrough(mw, ""); got.status != http.StatusOK || got.db != def || got.entry != nil || got.key != "k" || got.requestHost != "" {
+	if got := serveThrough(mw); got.status != http.StatusOK || got.db != def || got.entry != nil || got.key != "k" || got.requestHost != "" {
 		t.Fatalf("no X-Forwarded-Host must use the default database with no entry: %+v", got)
 	}
-	if got := serveThrough(mw, "CTX2.Example.Test"); got.db != db2 || got.entry == nil || got.entry.ID != "c2" || got.jobHost != "CTX2.Example.Test" {
+	if got := serveThrough(mw, "CTX2.Example.Test"); got.db != db2 || got.entry == nil || got.entry.ID != "c2" || got.jobHost != "ctx2.example.test" {
 		t.Fatalf("sign-up hostname in another case: %+v", got)
 	}
 	for _, unknown := range []string{"unknown.example.test", "patch.customer.test:443", ",", "ctx2.example.test, unknown.example.test"} {
@@ -122,12 +122,22 @@ func TestMiddlewareWithoutACustomDomainIsUnchanged(t *testing.T) {
 	if got := serveThrough(mw, "attacker.example.test, ctx2.example.test"); got.entry == nil || got.entry.ID != "c2" || got.requestHost != "ctx2.example.test" {
 		t.Fatalf("the rightmost entry names the context: %+v", got)
 	}
+	if got := serveThrough(mw, "ctx1.example.test", "ctx2.example.test"); got.entry == nil || got.entry.ID != "c2" || got.requestHost != "ctx2.example.test" {
+		t.Fatalf("the last header line names the context: %+v", got)
+	}
+	if got := serveThrough(mw, "ctx2.example.test", "unknown.example.test"); got.status != http.StatusServiceUnavailable {
+		t.Fatalf("an unknown last header line must answer 503, got %d", got.status)
+	}
+	if got := serveThrough(mw, "", "ctx2.example.test"); got.entry == nil || got.entry.ID != "c2" {
+		t.Fatalf("an empty first header line must not hide the second: %+v", got)
+	}
 }
 
 func TestEvictAndReloadCanonicaliseACustomDomain(t *testing.T) {
-	reg, pc, _, _, _ := aliasFixture()
-	pc.entries["ctx1.example.test"].db = nil
-	pc.entries["ctx2.example.test"].db = nil
+	_, pc, _, _, _ := aliasFixture()
+	seed := func(host string) { pc.entries[host] = &poolEntry{expiresAt: time.Now().Add(time.Hour)} }
+	seed("ctx1.example.test")
+	seed("ctx2.example.test")
 
 	pc.Evict("patch.customer.test")
 	if _, ok := pc.entries["ctx1.example.test"]; ok {
@@ -137,7 +147,7 @@ func TestEvictAndReloadCanonicaliseACustomDomain(t *testing.T) {
 		t.Fatal("another context's pool must stay")
 	}
 
-	pc.SeedForTest("ctx1.example.test", nil)
+	seed("ctx1.example.test")
 	ev := &recordingEvictor{}
 	h := ReloadHandler(pc, nil, "s3cret", ev)
 	req := httptest.NewRequest(http.MethodPost, "/internal/reload-tenant?host=patch.customer.test", nil)
@@ -158,7 +168,6 @@ func TestEvictAndReloadCanonicaliseACustomDomain(t *testing.T) {
 	if len(ev.hosts) != 1 || ev.hosts[0] != "ctx2.example.test" {
 		t.Fatalf("a sign-up hostname must be passed through unchanged, got %v", ev.hosts)
 	}
-	_ = reg
 }
 
 type recordingEvictor struct{ hosts []string }

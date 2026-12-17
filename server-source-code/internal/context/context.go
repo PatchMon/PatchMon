@@ -4,6 +4,7 @@ import (
 	stdctx "context"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -105,9 +106,13 @@ func RequestHost(ctx stdctx.Context) string {
 	return h
 }
 
-// Rightmost entry: an appending proxy puts its own value after whatever the client sent.
-func RightmostHost(header string) string {
-	parts := strings.Split(header, ",")
+func ForwardedHostHeader(r *http.Request) string {
+	return strings.Join(r.Header.Values("X-Forwarded-Host"), ",")
+}
+
+// Rightmost entry of every header line: an appending proxy puts its own value after whatever the client sent.
+func ForwardedHost(r *http.Request) string {
+	parts := strings.Split(ForwardedHostHeader(r), ",")
 	for i := len(parts) - 1; i >= 0; i-- {
 		if p := strings.TrimSpace(parts[i]); p != "" {
 			return p
@@ -116,12 +121,26 @@ func RightmostHost(header string) string {
 	return ""
 }
 
-func JobHost(ctx stdctx.Context, forwardedHost string) string {
-	host := strings.TrimSpace(forwardedHost)
-	if e := EntryFromContext(ctx); e != nil && e.Host != "" && !SameContextHost(e.Host, host) {
+func JobHost(r *http.Request) string {
+	if e := EntryFromContext(r.Context()); e != nil && e.Host != "" {
 		return e.Host
 	}
-	return host
+	return strings.TrimSpace(r.Header.Get("X-Forwarded-Host"))
+}
+
+func (e *Entry) HasHostname(name string) bool {
+	if e == nil || strings.TrimSpace(name) == "" {
+		return false
+	}
+	if SameContextHost(e.Host, name) {
+		return true
+	}
+	for _, a := range e.Aliases {
+		if SameContextHost(a, name) {
+			return true
+		}
+	}
+	return false
 }
 
 // TenantHostKey returns the canonical per-context identifier (the domain/host) for jobs and Redis.

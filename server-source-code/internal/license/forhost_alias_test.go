@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/context/hostctxtest"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtest"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 )
@@ -12,7 +13,7 @@ import (
 func TestForHostKeepsOneCacheEntryPerContext(t *testing.T) {
 	d := pgtest.OpenEmpty(t)
 	modules := "core"
-	reg := hostctx.NewStaticRegistry(&hostctx.Entry{
+	reg := hostctxtest.Registry(t, &hostctx.Entry{
 		ID: "c1", Host: "ctx1.example.test", DatabaseURL: "postgresql://u:p@127.0.0.1:1/one",
 		Modules: &modules, Aliases: []string{"patch.customer.test"},
 	})

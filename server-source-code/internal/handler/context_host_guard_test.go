@@ -25,7 +25,7 @@ func TestHostFromRequest(t *testing.T) {
 		{"single-context, no header", "", nil, ""},
 		{"no entry keeps the header", " direct.example.test ", nil, "direct.example.test"},
 		{"sign-up hostname", "ctx1.example.test", entry, "ctx1.example.test"},
-		{"sign-up hostname in another case is unchanged", "CTX1.example.test", entry, "CTX1.example.test"},
+		{"sign-up hostname in another case", "CTX1.example.test", entry, "ctx1.example.test"},
 		{"custom domain", "patch.customer.test", entry, "ctx1.example.test"},
 		{"custom domain in another case", "Patch.Customer.Test", entry, "ctx1.example.test"},
 		{"appended header", "attacker.example.test, patch.customer.test", entry, "ctx1.example.test"},
@@ -46,12 +46,8 @@ func TestHostFromRequest(t *testing.T) {
 // A new reader of the raw header gives a context with a custom domain two identities; use hostFromRequest.
 func TestForwardedHostIsReadOnlyWhereAllowed(t *testing.T) {
 	allowed := map[string]int{
-		"internal/context/middleware.go": 1,
-		"internal/handler/calendar.go":   2,
-		"internal/handler/common.go":     1,
-		"internal/handler/settings.go":   1,
-		"internal/middleware/cors.go":    1,
-		"internal/server/router.go":      1,
+		"internal/context/context.go":  2,
+		"internal/handler/settings.go": 1,
 	}
 	root := filepath.Join("..", "..")
 	found := map[string]int{}
