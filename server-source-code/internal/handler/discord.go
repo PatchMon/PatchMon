@@ -565,11 +565,11 @@ func applyDiscordSettingsUpdate(s *models.Settings, req map[string]interface{}, 
 		if v == "" {
 			s.DiscordClientSecret = nil
 		} else {
-			sealed, err := sealSecret(enc, "discord_client_secret", v)
+			encrypted, err := encryptSecret(enc, "discord_client_secret", v)
 			if err != nil {
 				return err
 			}
-			s.DiscordClientSecret = &sealed
+			s.DiscordClientSecret = &encrypted
 		}
 	}
 	if v, ok := getReqString(req, "discord_redirect_uri", "discordRedirectUri"); ok {

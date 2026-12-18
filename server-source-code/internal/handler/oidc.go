@@ -1066,11 +1066,11 @@ func applyOidcSettingsUpdate(s *models.Settings, req map[string]interface{}, enc
 		if v == "" {
 			s.OidcClientSecret = nil
 		} else {
-			sealed, err := sealSecret(enc, "oidc_client_secret", v)
+			encrypted, err := encryptSecret(enc, "oidc_client_secret", v)
 			if err != nil {
 				return err
 			}
-			s.OidcClientSecret = &sealed
+			s.OidcClientSecret = &encrypted
 		}
 	}
 	if v, ok := getReqString(req, "oidc_redirect_uri", "oidcRedirectUri"); ok {

@@ -44,7 +44,7 @@ func assertSealed(t *testing.T, enc *util.Encryption, stored, plain string) {
 	}
 }
 
-func TestSealSecretFailsClosed(t *testing.T) {
+func TestEncryptSecretFailsClosed(t *testing.T) {
 	enc := testEncryption(t)
 	own, err := enc.Encrypt("own")
 	if err != nil {
@@ -52,18 +52,15 @@ func TestSealSecretFailsClosed(t *testing.T) {
 	}
 	for name, bad := range unavailableEncryption() {
 		for _, v := range []string{"plain-secret", own} {
-			out, err := sealSecret(bad, "test", v)
+			out, err := encryptSecret(bad, "test", v)
 			if !errors.Is(err, errSecretEncryption) || out != "" {
-				t.Errorf("%s: sealSecret(%q) = %q, %v; want errSecretEncryption", name, v, out, err)
+				t.Errorf("%s: encryptSecret(%q) = %q, %v; want errSecretEncryption", name, v, out, err)
 			}
-		}
-		if out, err := encryptSecret(bad, "test", "plain-secret"); !errors.Is(err, errSecretEncryption) || out != "" {
-			t.Errorf("%s: encryptSecret = %q, %v; want errSecretEncryption", name, out, err)
 		}
 	}
 }
 
-func TestSealSecretOnlyKeepsCiphertextUnderTheCurrentKey(t *testing.T) {
+func TestEncryptSecretNeverKeepsSubmittedCiphertext(t *testing.T) {
 	t.Setenv("AI_ENCRYPTION_KEY", "some-other-installation-key")
 	other, err := util.NewEncryption()
 	if err != nil {
@@ -78,18 +75,17 @@ func TestSealSecretOnlyKeepsCiphertextUnderTheCurrentKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-
-	if out, err := sealSecret(enc, "test", own); err != nil || out != own {
-		t.Fatalf("own ciphertext: got %q, %v; want it unchanged", out, err)
-	}
 	shaped := strings.Repeat("a", 24) + ":" + strings.Repeat("b", 32) + ":plain-secret"
 	if !util.IsEncrypted(shaped) {
 		t.Fatal("test value does not have the ciphertext shape")
 	}
-	for _, v := range []string{"plain-secret", shaped, foreign} {
-		out, err := sealSecret(enc, "test", v)
+	for _, v := range []string{"plain-secret", shaped, foreign, own} {
+		out, err := encryptSecret(enc, "test", v)
 		if err != nil {
-			t.Fatalf("sealSecret(%q): %v", v, err)
+			t.Fatalf("encryptSecret(%q): %v", v, err)
+		}
+		if out == v {
+			t.Fatalf("encryptSecret(%q) kept the submitted value", v)
 		}
 		assertSealed(t, enc, out, v)
 	}
@@ -136,6 +132,15 @@ func TestApplySecretUpdatesFailClosed(t *testing.T) {
 			t.Fatalf("%s %s: field cleared", a.name, a.key)
 		}
 		assertSealed(t, enc, *got, a.plain)
+
+		s = withPrior()
+		if err := a.run(s, map[string]interface{}{a.key: prior}, enc); err != nil {
+			t.Fatalf("%s %s with ciphertext input: %v", a.name, a.key, err)
+		}
+		if got := a.field(s); got == nil || *got == prior {
+			t.Fatalf("%s %s: submitted ciphertext stored verbatim", a.name, a.key)
+		}
+		assertSealed(t, enc, *a.field(s), prior)
 	}
 }
 

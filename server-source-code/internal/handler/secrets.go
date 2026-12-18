@@ -23,13 +23,3 @@ func encryptSecret(enc *util.Encryption, field, plaintext string) (string, error
 	}
 	return out, nil
 }
-
-// sealSecret keeps a value unchanged only when it is ciphertext under the current key.
-func sealSecret(enc *util.Encryption, field, v string) (string, error) {
-	if enc != nil && util.IsEncrypted(v) {
-		if _, err := enc.Decrypt(v); err == nil {
-			return v, nil
-		}
-	}
-	return encryptSecret(enc, field, v)
-}

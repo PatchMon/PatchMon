@@ -1165,11 +1165,11 @@ func applySettingsUpdate(s *models.Settings, req map[string]interface{}, enc *ut
 		if v == "" {
 			s.DiscordClientSecret = nil
 		} else {
-			sealed, err := sealSecret(enc, "discord_client_secret", v)
+			encrypted, err := encryptSecret(enc, "discord_client_secret", v)
 			if err != nil {
 				return err
 			}
-			s.DiscordClientSecret = &sealed
+			s.DiscordClientSecret = &encrypted
 		}
 	}
 	// AI settings
@@ -1188,11 +1188,11 @@ func applySettingsUpdate(s *models.Settings, req map[string]interface{}, enc *ut
 		}
 	}
 	if v, ok := getReqString(req, "ai_api_key", "aiApiKey"); ok && v != "" {
-		sealed, err := sealSecret(enc, "ai_api_key", v)
+		encrypted, err := encryptSecret(enc, "ai_api_key", v)
 		if err != nil {
 			return err
 		}
-		s.AiAPIKey = &sealed
+		s.AiAPIKey = &encrypted
 	}
 	return nil
 }
