@@ -55,12 +55,12 @@ type credential struct {
 	licence bool
 }
 
-// credential picks the licence document, else the API key; a named context (multi-context) never gets the process-wide key.
+// credential picks the licence document, else the API key; a named context gets the process-wide key only in eedev builds.
 func (c *cveapiClient) credential(licenceDoc, host string) (credential, error) {
 	if licenceDoc != "" && strings.HasPrefix(c.base, "https://") {
 		return credential{header: "PMLIC " + licenceDoc, licence: true}, nil
 	}
-	if c.apiKey != "" && host == "" {
+	if c.apiKey != "" && (host == "" || contextsUseAPIKey) {
 		return credential{header: "Bearer " + c.apiKey}, nil
 	}
 	return credential{}, errNoCredentials
