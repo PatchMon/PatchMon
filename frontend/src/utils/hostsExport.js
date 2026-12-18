@@ -1,5 +1,9 @@
 import { formatLiveUptime } from "./api";
-import { deriveReportingState } from "./hostStatus";
+import {
+	deriveReportingState,
+	isReadOnlyHost,
+	READ_ONLY_LABEL,
+} from "./hostStatus";
 import { getOSDisplayName } from "./osIcons.jsx";
 
 export const HOSTS_EXPORT_PAGE_SIZE = 500;
@@ -40,9 +44,11 @@ const EXPORT_COLUMNS = {
 	agent_version: (h) => h.agent_version,
 	config_version: (h) => h.config_version,
 	auto_update: (h) => yesNo(h.auto_update),
-	ws_status: (h, ctx) => connectionLabel(ctx.wsStatusMap?.[h.api_id]),
+	ws_status: (h, ctx) =>
+		isReadOnlyHost(h) ? "" : connectionLabel(ctx.wsStatusMap?.[h.api_id]),
 	integrations: integrationNames,
 	status: (h, ctx) => {
+		if (isReadOnlyHost(h)) return READ_ONLY_LABEL;
 		const entry = ctx.wsStatusMap?.[h.api_id];
 		const connected = entry === undefined || entry?.connected === true;
 		const state = deriveReportingState(h, connected, ctx.updateIntervalMinutes);

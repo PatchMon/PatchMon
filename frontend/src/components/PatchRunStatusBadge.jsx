@@ -38,7 +38,7 @@ const STATUS_MAP = {
 	},
 	approved: {
 		class:
-			"bg-emerald-100 text-emerald-800 dark:bg-emerald-900 dark:text-emerald-200",
+			"bg-primary-100 text-primary-800 dark:bg-primary-900 dark:text-primary-200",
 		label: "Approved",
 	},
 	cancelled: {

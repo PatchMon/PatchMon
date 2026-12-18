@@ -18,6 +18,24 @@ const GRID_COLUMNS = {
 export const statPillGridClass = (count) =>
 	`grid gap-2 sm:gap-3 ${count >= 3 ? "max-md:[&>*:last-child:nth-child(odd)]:col-span-2 " : ""}${GRID_COLUMNS[count] ?? GRID_COLUMNS[4]}`;
 
+const STAT_TONES = {
+	neutral: {
+		iconClass: "text-secondary-500 dark:text-secondary-300",
+		valueClass: "text-secondary-900 dark:text-white",
+	},
+	warning: {
+		iconClass: "text-warning-600 dark:text-warning-400",
+		valueClass: "text-warning-600 dark:text-warning-400",
+	},
+	danger: {
+		iconClass: "text-danger-600 dark:text-danger-400",
+		valueClass: "text-danger-600 dark:text-danger-400",
+	},
+};
+
+export const statTone = (needsAttention, tone = "warning") =>
+	STAT_TONES[needsAttention ? tone : "neutral"] ?? STAT_TONES.neutral;
+
 export const suffixFits = ({ width, shortLabel, value, suffix }) =>
 	shortLabel + value + suffix + 4 + GAP * 2 + ICON <= width;
 

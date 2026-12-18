@@ -542,6 +542,7 @@ func runServiceLoop(stopCh <-chan struct{}) error {
 				}
 				applyAptDisableRetries(m.aptDisableRetries)
 			case "report_now":
+				client.RetryLicenceNow()
 				if err := sendReport(false); err != nil {
 					warnUnlessStopping(err, "report_now failed")
 				}
@@ -1842,6 +1843,7 @@ func wsLoop(out chan<- wsMsg) {
 		var ceiling time.Duration
 		ceiling, backoff = wsReconnectCeiling(prev, connected, time.Since(dialled))
 		time.Sleep(wsReconnectDelay(ceiling))
+		waitOutLicenceHold(client.LicenceHoldRemaining, time.Sleep)
 	}
 }
 

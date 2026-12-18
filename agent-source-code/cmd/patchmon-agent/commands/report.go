@@ -661,6 +661,9 @@ func serverSupportsHashGate(resp *models.PingResponse) bool {
 func runCheckIn(ctx context.Context, forceFull bool) (err error) {
 	logger.Debug("Starting hash-gated check-in")
 	defer func() { statusRecordReport(err) }()
+	if wait := client.LicenceHoldRemaining(); wait > 0 {
+		return fmt.Errorf("%w: next attempt in %s", client.ErrLicenceHeld, wait.Round(time.Minute))
+	}
 	if err := cfgManager.LoadCredentials(); err != nil {
 		return err
 	}

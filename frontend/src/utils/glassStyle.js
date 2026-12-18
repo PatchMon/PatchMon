@@ -94,8 +94,10 @@ export const glassShellVars = (isDark, appColours) => {
 			"--card-bg": tint(app.cardBg, 0.64, "rgba(30,41,59,0.64)"),
 			"--card-border": "rgba(255, 255, 255, 0.12)",
 			"--card-bg-hover": tint(app.bgTertiary, 0.55, "rgba(51,65,85,0.55)"),
-			"--theme-button-bg": "rgba(255, 255, 255, 0.07)",
-			"--theme-button-hover": "rgba(255, 255, 255, 0.12)",
+			"--theme-button-bg":
+				"color-mix(in srgb, var(--glass-surface-solid) 94%, #fff)",
+			"--theme-button-hover":
+				"color-mix(in srgb, var(--glass-surface-solid) 88%, #fff)",
 			"--glass-surface-solid": tint(app.cardBg, 1, "#1e293b"),
 			"--glass-surface-strong": tint(
 				app.cardBg,
@@ -108,7 +110,7 @@ export const glassShellVars = (isDark, appColours) => {
 	return {
 		"--app-bg-primary": "#eef2f7",
 		"--sidebar-bg": blur
-			? "rgba(255, 255, 255, 0.6)"
+			? "rgba(255, 255, 255, 0.8)"
 			: "rgba(255,255,255,0.96)",
 		"--sidebar-blur": shellBlur,
 		"--topbar-bg": blur
@@ -117,11 +119,9 @@ export const glassShellVars = (isDark, appColours) => {
 		"--topbar-blur": shellBlur,
 		"--button-bg": "rgba(255, 255, 255, 0.6)",
 		"--button-blur": buttonBlur,
-		"--card-bg": blur
-			? "rgba(255, 255, 255, 0.58)"
-			: "rgba(255, 255, 255, 0.9)",
+		"--card-bg": "rgba(255, 255, 255, 0.88)",
 		"--card-border": "rgba(15, 23, 42, 0.08)",
-		"--card-bg-hover": "rgba(255, 255, 255, 0.72)",
+		"--card-bg-hover": "rgba(255, 255, 255, 0.94)",
 		"--theme-button-bg": "rgba(255, 255, 255, 0.6)",
 		"--theme-button-hover": "rgba(255, 255, 255, 0.85)",
 		"--glass-surface-solid": "#ffffff",

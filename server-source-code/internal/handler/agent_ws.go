@@ -108,6 +108,13 @@ func (h *AgentWSHandler) ServeWS(w http.ResponseWriter, r *http.Request) {
 	// can be scoped without a database round-trip. Empty in single-context mode.
 	h.registry.Register(apiID, secure, hostctx.TenantHostKey(connCtx), agentCapabilitiesHeader(r.Header.Get("X-Agent-Capabilities"))...)
 	h.registry.SetConnection(apiID, conn)
+	if _, gated := gatedRoute(connCtx); gated {
+		if now, err := h.hosts.GetByApiID(connCtx, apiID); err == nil && now != nil && now.ReadOnlyAt != nil {
+			h.registry.UnregisterConn(apiID, conn)
+			_ = conn.Close()
+			return
+		}
+	}
 	if h.onConnect != nil {
 		h.onConnect(connCtx, apiID)
 	}

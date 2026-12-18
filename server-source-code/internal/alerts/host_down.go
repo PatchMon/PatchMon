@@ -101,7 +101,7 @@ func ProcessHostStatusMonitor(ctx context.Context, d *database.DB, tenantHost st
 	now := time.Now()
 	for _, host := range hostRows {
 		lastUpdate := host.LastUpdate
-		if !lastUpdate.Valid {
+		if !lastUpdate.Valid || host.ReadOnlyAt.Valid {
 			continue
 		}
 		decision := hostDownState(reg, host.ApiID, now, wsThreshold, lastUpdate.Time, reportCadenceThreshold, updateIntervalMin)
@@ -216,7 +216,7 @@ func OnDisconnect(ctx context.Context, d *database.DB, apiID string, tenantHost 
 	}
 
 	host, err := d.Queries.GetHostByApiID(ctx, apiID)
-	if err != nil {
+	if err != nil || host.ReadOnlyAt.Valid {
 		return
 	}
 	shouldCreate := cfg.IsEnabled

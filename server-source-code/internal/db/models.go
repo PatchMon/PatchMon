@@ -442,6 +442,8 @@ type Host struct {
 	ReportRejectedAt             pgtype.Timestamp   `json:"report_rejected_at"`
 	ReportRejectedReason         *string            `json:"report_rejected_reason"`
 	ReportRejectedMessage        *string            `json:"report_rejected_message"`
+	ReadOnlyAt                   pgtype.Timestamp   `json:"read_only_at"`
+	ReadOnlyReleasedAt           pgtype.Timestamp   `json:"read_only_released_at"`
 }
 
 type HostGroup struct {

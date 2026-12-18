@@ -73,6 +73,8 @@ type Host struct {
 	ReportRejectedAt             *time.Time `db:"report_rejected_at" json:"-"`
 	ReportRejectedReason         *string    `db:"report_rejected_reason" json:"-"`
 	ReportRejectedMessage        *string    `db:"report_rejected_message" json:"-"`
+	ReadOnlyAt                   *time.Time `db:"read_only_at" json:"-"`
+	ReadOnlyReleasedAt           *time.Time `db:"read_only_released_at" json:"-"`
 }
 
 // HostIDMismatch reports whether the agent last claimed a host_id other than

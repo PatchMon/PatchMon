@@ -176,6 +176,14 @@ func (s *Server) Authorize(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if query.Has("request") {
+		fail(w, 400, "request_not_supported")
+		return
+	}
+	if query.Has("request_uri") {
+		fail(w, 400, "request_uri_not_supported")
+		return
+	}
 	if !validResource(query, st.resource) || query.Get("code_challenge_method") != "S256" || len(query.Get("code_challenge")) != 43 || len(query.Get("scope")) == 0 {
 		fail(w, 400, "invalid_request")
 		return

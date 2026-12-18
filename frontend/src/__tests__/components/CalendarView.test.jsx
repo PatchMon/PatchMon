@@ -1,7 +1,9 @@
 import { render, screen, waitFor } from "@testing-library/react";
 import { createRef } from "react";
 import { beforeAll, describe, expect, it, vi } from "vitest";
-import CalendarView from "../../components/calendar/CalendarView";
+import CalendarView, {
+	renderMonthEvent,
+} from "../../components/calendar/CalendarView";
 import { viewRange } from "../../components/calendar/calendarModel";
 
 beforeAll(() => {
@@ -43,6 +45,50 @@ describe("CalendarView with FullCalendar", () => {
 		expect(end.toISOString()).toBe(expected.to);
 		expect(title).toMatch(/November 2026/);
 		expect(await screen.findByText("Patch run on web")).toBeInTheDocument();
+	});
+
+	it("shows the time and a short kind label in month view, the full title to screen readers", async () => {
+		render(
+			<CalendarView
+				ref={createRef()}
+				fcView="dayGridMonth"
+				initialDate={new Date(2026, 11, 3)}
+				events={[
+					{
+						id: "w1",
+						title: "Patch window: nightly servers",
+						start: new Date(2026, 11, 3, 20).toISOString(),
+						color: "#3b82f6",
+						extendedProps: { source: { kind: "policy_window" } },
+					},
+				]}
+				onDatesSet={() => {}}
+				onEventClick={() => {}}
+			/>,
+		);
+		expect(await screen.findByText("Window")).toHaveAttribute(
+			"aria-hidden",
+			"true",
+		);
+		expect(screen.getByText("Patch window: nightly servers")).toHaveClass(
+			"sr-only",
+		);
+		expect(screen.getByText("Window").parentElement).toHaveAttribute(
+			"title",
+			"Patch window: nightly servers",
+		);
+		expect(screen.getByText("20:00")).toBeInTheDocument();
+	});
+
+	it("keeps full titles outside month view", () => {
+		const info = {
+			view: { type: "listMonth" },
+			event: {
+				title: "Patch window: nightly servers",
+				extendedProps: { source: { kind: "policy_window" } },
+			},
+		};
+		expect(renderMonthEvent(info)).toBe(true);
 	});
 
 	it("navigates through the imperative handle", async () => {

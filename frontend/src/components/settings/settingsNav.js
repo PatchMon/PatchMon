@@ -73,7 +73,7 @@ export const buildSettingsNavigation = ({
 			icon: CalendarDays,
 		});
 	}
-	nav.push({ section: "User Management", icon: UsersRound, items: userItems });
+	nav.push({ section: "Users", icon: UsersRound, items: userItems });
 
 	if (canManageHosts || canManageSettings) {
 		const hostItems = [];
@@ -98,7 +98,7 @@ export const buildSettingsNavigation = ({
 				},
 			);
 		}
-		nav.push({ section: "Host Management", icon: Server, items: hostItems });
+		nav.push({ section: "Hosts", icon: Server, items: hostItems });
 	}
 
 	if (canManageSettings) {

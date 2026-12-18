@@ -15,7 +15,8 @@ type AgentHostLookup interface {
 }
 
 // AuthenticateAgentKey returns the host whose API ID and key match, or writes the
-// response and returns nil: 401 for unknown or wrong credentials, 503 when the lookup failed.
+// response and returns nil: 401 for unknown or wrong credentials, 503 when the lookup failed,
+// 402 on a gated route when the host is read-only.
 func AuthenticateAgentKey(ctx context.Context, w http.ResponseWriter, hosts AgentHostLookup, apiID, apiKey string) *models.Host {
 	host, err := hosts.GetByApiID(ctx, apiID)
 	if authfail.Outage(err) {
@@ -28,6 +29,9 @@ func AuthenticateAgentKey(ctx context.Context, w http.ResponseWriter, hosts Agen
 	}
 	if ok, err := util.VerifyAPIKey(apiKey, host.ApiKey); err != nil || !ok {
 		Error(w, http.StatusUnauthorized, "Invalid API credentials")
+		return nil
+	}
+	if refuseReadOnlyAgent(ctx, w, host, apiID, apiKey) {
 		return nil
 	}
 	return host

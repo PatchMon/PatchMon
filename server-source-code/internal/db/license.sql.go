@@ -72,6 +72,7 @@ SELECT
 FROM hosts h
 WHERE (h.status = 'pending' AND h.created_at >= CURRENT_TIMESTAMP - interval '30 days')
    OR (h.status <> 'pending' AND h.last_update >= CURRENT_TIMESTAMP - interval '30 days')
+   OR h.read_only_released_at >= CURRENT_TIMESTAMP - interval '30 days'
 GROUP BY 1
 `
 
@@ -126,7 +127,8 @@ const countLicenseSeats = `-- name: CountLicenseSeats :one
 SELECT (
     (SELECT count(*) FROM hosts h
       WHERE (h.status = 'pending' AND h.created_at >= CURRENT_TIMESTAMP - interval '30 days')
-         OR (h.status <> 'pending' AND h.last_update >= CURRENT_TIMESTAMP - interval '30 days'))
+         OR (h.status <> 'pending' AND h.last_update >= CURRENT_TIMESTAMP - interval '30 days')
+         OR h.read_only_released_at >= CURRENT_TIMESTAMP - interval '30 days')
   + (SELECT count(*) FROM license_seat_ledger l
       WHERE l.last_seen_at >= CURRENT_TIMESTAMP - interval '30 days'
         AND NOT EXISTS (SELECT 1 FROM hosts h2
@@ -139,6 +141,26 @@ func (q *Queries) CountLicenseSeats(ctx context.Context) (int64, error) {
 	var seats int64
 	err := row.Scan(&seats)
 	return seats, err
+}
+
+const deleteHostReadOnlyFor = `-- name: DeleteHostReadOnlyFor :execrows
+DELETE FROM hosts
+WHERE id = $1
+  AND read_only_at IS NOT NULL
+  AND read_only_at <= CURRENT_TIMESTAMP - make_interval(days => $2::int)
+`
+
+type DeleteHostReadOnlyForParams struct {
+	ID   string `json:"id"`
+	Days int32  `json:"days"`
+}
+
+func (q *Queries) DeleteHostReadOnlyFor(ctx context.Context, arg DeleteHostReadOnlyForParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteHostReadOnlyFor, arg.ID, arg.Days)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const ensureLicenseStateRow = `-- name: EnsureLicenseStateRow :exec
@@ -265,6 +287,50 @@ func (q *Queries) LicenseSeatLock(ctx context.Context) error {
 	return err
 }
 
+const listHostsReadOnlyFor = `-- name: ListHostsReadOnlyFor :many
+SELECT id, api_id, friendly_name, hostname, created_at, read_only_at
+FROM hosts
+WHERE read_only_at IS NOT NULL
+  AND read_only_at <= CURRENT_TIMESTAMP - make_interval(days => $1::int)
+ORDER BY read_only_at, id
+`
+
+type ListHostsReadOnlyForRow struct {
+	ID           string           `json:"id"`
+	ApiID        string           `json:"api_id"`
+	FriendlyName string           `json:"friendly_name"`
+	Hostname     *string          `json:"hostname"`
+	CreatedAt    pgtype.Timestamp `json:"created_at"`
+	ReadOnlyAt   pgtype.Timestamp `json:"read_only_at"`
+}
+
+func (q *Queries) ListHostsReadOnlyFor(ctx context.Context, days int32) ([]ListHostsReadOnlyForRow, error) {
+	rows, err := q.db.Query(ctx, listHostsReadOnlyFor, days)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListHostsReadOnlyForRow
+	for rows.Next() {
+		var i ListHostsReadOnlyForRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ApiID,
+			&i.FriendlyName,
+			&i.Hostname,
+			&i.CreatedAt,
+			&i.ReadOnlyAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listPoolUsage = `-- name: ListPoolUsage :many
 SELECT limit_key, included, used, reset_at, reported_at FROM license_pool_usage
 `
@@ -293,6 +359,82 @@ func (q *Queries) ListPoolUsage(ctx context.Context) ([]LicensePoolUsage, error)
 		return nil, err
 	}
 	return items, nil
+}
+
+const markHostReadOnly = `-- name: MarkHostReadOnly :execrows
+UPDATE hosts SET read_only_at = CURRENT_TIMESTAMP, read_only_released_at = NULL
+WHERE id = $1 AND read_only_at IS NULL
+`
+
+func (q *Queries) MarkHostReadOnly(ctx context.Context, id string) (int64, error) {
+	result, err := q.db.Exec(ctx, markHostReadOnly, id)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const markNewestHostsReadOnly = `-- name: MarkNewestHostsReadOnly :many
+UPDATE hosts SET read_only_at = CURRENT_TIMESTAMP, read_only_released_at = NULL
+WHERE id IN (
+    SELECT h.id FROM hosts h
+    WHERE h.read_only_at IS NULL
+      AND ((h.status = 'pending' AND h.created_at >= CURRENT_TIMESTAMP - interval '30 days')
+        OR (h.status <> 'pending' AND h.last_update >= CURRENT_TIMESTAMP - interval '30 days')
+        OR h.read_only_released_at >= CURRENT_TIMESTAMP - interval '30 days')
+    ORDER BY h.created_at DESC, h.id DESC
+    LIMIT $1::int
+)
+RETURNING id, api_id
+`
+
+type MarkNewestHostsReadOnlyRow struct {
+	ID    string `json:"id"`
+	ApiID string `json:"api_id"`
+}
+
+func (q *Queries) MarkNewestHostsReadOnly(ctx context.Context, n int32) ([]MarkNewestHostsReadOnlyRow, error) {
+	rows, err := q.db.Query(ctx, markNewestHostsReadOnly, n)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []MarkNewestHostsReadOnlyRow
+	for rows.Next() {
+		var i MarkNewestHostsReadOnlyRow
+		if err := rows.Scan(&i.ID, &i.ApiID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const overLimitCounts = `-- name: OverLimitCounts :one
+SELECT
+    (SELECT count(*) FROM hosts h
+      WHERE h.read_only_at IS NULL
+        AND ((h.status = 'pending' AND h.created_at >= CURRENT_TIMESTAMP - interval '30 days')
+          OR (h.status <> 'pending' AND h.last_update >= CURRENT_TIMESTAMP - interval '30 days')
+          OR h.read_only_released_at >= CURRENT_TIMESTAMP - interval '30 days'))::bigint AS working,
+    (SELECT count(*) FROM hosts h WHERE h.read_only_at IS NOT NULL)::bigint AS read_only,
+    (SELECT min(h.read_only_at) FROM hosts h WHERE h.read_only_at IS NOT NULL)::timestamp AS earliest_read_only_at
+`
+
+type OverLimitCountsRow struct {
+	Working            int64            `json:"working"`
+	ReadOnly           int64            `json:"read_only"`
+	EarliestReadOnlyAt pgtype.Timestamp `json:"earliest_read_only_at"`
+}
+
+func (q *Queries) OverLimitCounts(ctx context.Context) (OverLimitCountsRow, error) {
+	row := q.db.QueryRow(ctx, overLimitCounts)
+	var i OverLimitCountsRow
+	err := row.Scan(&i.Working, &i.ReadOnly, &i.EarliestReadOnlyAt)
+	return i, err
 }
 
 const pruneLicenseDocuments = `-- name: PruneLicenseDocuments :exec
@@ -365,6 +507,73 @@ func (q *Queries) RecordRefreshFailure(ctx context.Context, arg RecordRefreshFai
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const releaseAllReadOnlyHosts = `-- name: ReleaseAllReadOnlyHosts :many
+UPDATE hosts SET read_only_at = NULL, read_only_released_at = CURRENT_TIMESTAMP
+WHERE read_only_at IS NOT NULL
+RETURNING id, api_id
+`
+
+type ReleaseAllReadOnlyHostsRow struct {
+	ID    string `json:"id"`
+	ApiID string `json:"api_id"`
+}
+
+func (q *Queries) ReleaseAllReadOnlyHosts(ctx context.Context) ([]ReleaseAllReadOnlyHostsRow, error) {
+	rows, err := q.db.Query(ctx, releaseAllReadOnlyHosts)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ReleaseAllReadOnlyHostsRow
+	for rows.Next() {
+		var i ReleaseAllReadOnlyHostsRow
+		if err := rows.Scan(&i.ID, &i.ApiID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const releaseOldestReadOnlyHosts = `-- name: ReleaseOldestReadOnlyHosts :many
+UPDATE hosts SET read_only_at = NULL, read_only_released_at = CURRENT_TIMESTAMP
+WHERE id IN (
+    SELECT h.id FROM hosts h
+    WHERE h.read_only_at IS NOT NULL
+    ORDER BY h.created_at ASC, h.id ASC
+    LIMIT $1::int
+)
+RETURNING id, api_id
+`
+
+type ReleaseOldestReadOnlyHostsRow struct {
+	ID    string `json:"id"`
+	ApiID string `json:"api_id"`
+}
+
+func (q *Queries) ReleaseOldestReadOnlyHosts(ctx context.Context, n int32) ([]ReleaseOldestReadOnlyHostsRow, error) {
+	rows, err := q.db.Query(ctx, releaseOldestReadOnlyHosts, n)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ReleaseOldestReadOnlyHostsRow
+	for rows.Next() {
+		var i ReleaseOldestReadOnlyHostsRow
+		if err := rows.Scan(&i.ID, &i.ApiID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const seatHeldByDeletedMachine = `-- name: SeatHeldByDeletedMachine :one

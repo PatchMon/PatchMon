@@ -138,6 +138,15 @@ func (s *Service) usage(ctx context.Context) (*usageBody, error) {
 		return nil, err
 	}
 	out := &usageBody{ActiveHosts30d: u.ActiveHosts30d, TotalHosts: u.TotalHosts, ActiveUsers: u.ActiveUsers, ByPlatform: u.ByPlatform}
+	if c, err := s.store.OverLimit(ctx); err != nil {
+		return nil, err
+	} else if c.ReadOnly > 0 {
+		sum := s.summarise(c, nil)
+		out.ReadOnlyHosts = sum.Hosts
+		out.ReadOnlySince = rfc3339(sum.Since)
+		out.ReadOnlyWarningAt = rfc3339(sum.WarningAt)
+		out.ReadOnlyRemovalAt = rfc3339(sum.RemovalAt)
+	}
 	by := map[string]int{}
 	err = s.store.Read(ctx, func(tx store.SeatTx) error {
 		for _, l := range registeredLimits() {
@@ -175,7 +184,7 @@ func (s *Service) descriptor(ctx context.Context) (installDescriptor, *store.Ins
 		InstallFingerprint:  fingerprint(id, s.store.ClusterIdentifier(ctx)),
 		ProductVersion:      s.cfg.ProductVersion,
 		AcceptedKids:        AcceptedKids(s.keyring),
-		AcceptedDocVersions: []int{licfmt.Version},
+		AcceptedDocVersions: licfmt.Versions(),
 		Usage:               u,
 	}, id, nil
 }
@@ -236,6 +245,7 @@ func (s *Service) saveDocument(ctx context.Context, doc store.StoredDocument) er
 		return err
 	}
 	s.EvictHost(hostctx.TenantHostKey(ctx))
+	s.HostsChanged(ctx)
 	return nil
 }
 
@@ -427,8 +437,19 @@ func mapServerError(err error) error {
 		return flowErr(http.StatusGone, se.Code, "The code has expired. Start the trial again.")
 	case "release_limit":
 		return flowErr(http.StatusTooManyRequests, se.Code, "This licence has been moved too often this month. Contact support.")
+	case "service_unavailable":
+		return flowErr(http.StatusServiceUnavailable, "license_service_unavailable", "The licence service is not available right now. Try again later.")
 	}
 	return flowErr(http.StatusBadGateway, "license_server_error", "The licence service refused the request")
+}
+
+func mapTrialError(err error) error {
+	mapped := mapServerError(err)
+	var fe *FlowError
+	if errors.As(mapped, &fe) && fe.Code == "license_service_unavailable" {
+		return flowErr(http.StatusServiceUnavailable, "trial_service_unavailable", "Trials are not available right now. Try again later, or contact us.")
+	}
+	return mapped
 }
 
 // Refresh renews an online licence now.
@@ -511,6 +532,7 @@ func (s *Service) refresh(ctx context.Context, st *store.LicenseState) error {
 	s.EvictHost(hostctx.TenantHostKey(ctx))
 	if termsChanged(prev.Payload, v.Payload) {
 		s.record(ctx, "", "license.refreshed", true, docMeta(v, st.Source))
+		s.HostsChanged(ctx)
 	}
 	return nil
 }
@@ -606,6 +628,7 @@ func (s *Service) Release(ctx context.Context, userID string, localOnly bool) er
 	}
 	s.EvictHost(hostctx.TenantHostKey(ctx))
 	s.record(ctx, userID, "license.released", true, map[string]any{"source": st.Source, "local_only": localOnly})
+	s.HostsChanged(ctx)
 	return nil
 }
 
@@ -633,7 +656,7 @@ func (s *Service) StartTrial(ctx context.Context, userID, email string) (*TrialS
 	}
 	resp, err := s.client.startTrial(ctx, email, d)
 	if err != nil {
-		return nil, mapServerError(err)
+		return nil, mapTrialError(err)
 	}
 	exp := resp.VerificationExpiresAt.UTC()
 	if err := s.store.SetPendingTrial(ctx, resp.TrialRequestID, &exp, email); err != nil {
@@ -673,7 +696,7 @@ func (s *Service) VerifyTrial(ctx context.Context, userID, code string) error {
 			_ = s.store.SetPendingTrial(ctx, "", nil, "")
 			s.EvictHost(hostctx.TenantHostKey(ctx))
 		}
-		return mapServerError(err)
+		return mapTrialError(err)
 	}
 	v, err := s.verifyNew(ctx, resp.Licence.Token)
 	if err != nil {
@@ -800,6 +823,7 @@ func (s *Service) Sweep(ctx context.Context, host string) bool {
 	if before != after {
 		s.record(ctx, "", "license.state_changed", true, map[string]any{"from": string(before), "to": string(after)})
 	}
+	s.sweepReadOnly(ctx, host)
 	st, err := s.store.State(ctx)
 	return err == nil && s.refreshDue(st, now)
 }

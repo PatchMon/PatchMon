@@ -96,3 +96,13 @@ export const rejectedReportTooltip = (host, formatRelative) => {
 			: "it is larger than the server accepts";
 	return `The server has refused this host's package report since ${since}, most recently because ${reason}. The agent is still checking in, but its package data is out of date.`;
 };
+
+export const isReadOnlyHost = (host) => !!host?.read_only_at;
+
+export const READ_ONLY_LABEL = "Read-only";
+
+export const readOnlyTooltip = (host, formatRelative) => {
+	if (!isReadOnlyHost(host)) return "";
+	const since = formatRelative(host.read_only_at);
+	return `Read-only since ${since}: your plan's host limit is exceeded. PatchMon shows this host's last data but accepts no new reports and runs no patching, scans or commands on it. It returns to service when the limit is raised or older hosts are removed.`;
+};

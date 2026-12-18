@@ -129,16 +129,16 @@ const SegmentedControl = ({
 						aria-label={opt.ariaLabel}
 						onClick={() => choose(index)}
 						onKeyDown={(e) => onKeyDown(e, index)}
-						className={`inline-flex items-center justify-center rounded-md px-3 py-1 text-sm font-medium transition-colors min-h-[44px] md:min-h-[34px] focus:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 disabled:cursor-not-allowed disabled:opacity-50 ${
+						className={`inline-flex items-center justify-center rounded-md px-3 py-1 text-sm transition-colors min-h-[44px] md:min-h-[34px] focus:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 disabled:cursor-not-allowed disabled:opacity-50 ${
 							stack
 								? "w-full text-center whitespace-nowrap sm:w-auto"
 								: "whitespace-nowrap"
 						} ${spanLast ? "col-span-2 sm:col-span-1" : ""} ${
 							checked
 								? opt.neutral
-									? "bg-white text-secondary-800 shadow-sm ring-1 ring-secondary-300 dark:bg-secondary-700 dark:text-white dark:ring-secondary-500"
-									: "bg-white text-primary-900 shadow-sm dark:bg-primary-600 dark:text-white"
-								: "text-secondary-600 hover:text-secondary-900 hover:bg-white/60 dark:text-secondary-300 dark:hover:text-white dark:hover:bg-secondary-700"
+									? "font-semibold bg-white text-secondary-800 shadow-sm ring-1 ring-secondary-300 dark:bg-secondary-700 dark:text-white dark:ring-secondary-500"
+									: "font-semibold bg-white text-primary-900 shadow-sm dark:bg-primary-600 dark:text-white"
+								: "font-medium text-secondary-600 hover:text-secondary-900 hover:bg-white/60 dark:text-secondary-300 dark:hover:text-white dark:hover:bg-secondary-700"
 						}`}
 					>
 						{opt.label}

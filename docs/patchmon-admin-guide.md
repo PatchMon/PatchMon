@@ -101,8 +101,8 @@ The same links, plus the community channels, support email and Buy Me a Coffee, 
 
 - **Sidebar**: the left sidebar lists every module. Under **Assets**, **Inventory** groups **Hosts**, **Repos** and **Packages**, and **Docker** sits next to it. Collapse the sidebar with the arrow on its edge; hovering a collapsed sidebar expands it temporarily.
 - **Top header**: shows the page's search and filter controls where the page has them (for example on **Hosts**), and the page's actions (for example **Add Host** and, last, **Refresh**). Hover an icon-only button to see what it does. The **Links** button is not in the header; it sits at the bottom of the left sidebar, above your username. On a phone, the header also shows the name of the page you are on.
-- **Dashboard tabs**: the **Dashboard** has tabs for **Overview** (your customisable card grid), **Patching**, **Compliance**, **Vulnerabilities** and **Alerts**. Each module tab is the fleet-wide overview that used to open first on that module's own page; the module pages now open on their first working tab (for example **Patching** opens on **Runs & History**). You only see the tabs your role can view, and the **Alerts** tab is hidden when alerting is turned off. The **Overview** tab needs the dashboard permission; a role that can view hosts or reports but not the dashboard still gets the Dashboard, opening on its first module tab. The selected tab is kept in the address (for example `/?tab=compliance`), and old links to a module's Overview tab open the matching Dashboard tab. The calendar icon at the end of the tabs opens the [Calendar](#calendar).
-- **Needs attention**: the top of the **Overview** tab says in one sentence what needs you, for example "2 hosts need you: web-01 failed to patch, db-02 is offline.", or "All 40 hosts are up to date." when nothing does. A host that has not yet sent its package list is never counted as up to date. Below the sentence, up to eight rows are listed, most urgent first: an offline host with an unacknowledged host agent down alert, a critical alert no one has acknowledged, an offline host, a patch run waiting for your approval, an unacknowledged error alert, a patch run or dry run that failed in the last 24 hours (unless a later run on that host succeeded), a host with security updates (most first), a host that needs a reboot, and a patch run waiting for someone else to approve it. Each host appears once, with all of its reasons on one line, and an alert already explained by a host or run row is not repeated. When PatchMon could not count everything, the sentence says "At least" before the number; when there are more rows than fit, the list says how many it shows. Click a row to open the host, the run, or the Alerts list filtered to alerts no one has acknowledged. What you see depends on your role: host and patch run rows need permission to view hosts, and alert rows need permission to view reports with alerting turned on. A run only says it needs *your* approval when you can manage patching, its patch window has not closed, and the host's policy does not require someone other than the requester to approve it. A host counts as offline when its agent is not connected and it has not reported for twice the update interval; if you can also see alerts, a host with an unacknowledged host agent down alert of any severity counts as offline too. An alert counts as acknowledged once someone has acknowledged, investigated, escalated, silenced, marked done or resolved it; an alert assigned automatically still counts as not acknowledged. An alert someone has acted on stays acknowledged even if it is later reopened or unsilenced, so check the **Alerts** tab for alerts that have come back. The list refreshes every minute and with the dashboard's **Refresh** button.
+- **Dashboard tabs**: the **Dashboard** has tabs for **Overview** (your customisable card grid; until you change it, it shows Total Hosts, the four Quick Stats pills (Need Updates, Security, Reporting and Avg/Host), Needs Reboots and Compliance, the OS Distribution bar chart, Package Trends, Recent Runs and Recent Alerts; **Edit dashboard** shows or hides the other cards and **Reset to Defaults** returns to this set), **Patching**, **Compliance**, **Vulnerabilities** and **Alerts**. Each module tab is the fleet-wide overview that used to open first on that module's own page; the module pages now open on their first working tab (for example **Patching** opens on **Runs & History**). You only see the tabs your role can view, and the **Alerts** tab is hidden when alerting is turned off. The **Overview** tab needs the dashboard permission; a role that can view hosts or reports but not the dashboard still gets the Dashboard, opening on its first module tab. The selected tab is kept in the address (for example `/?tab=compliance`), and old links to a module's Overview tab open the matching Dashboard tab. The calendar icon at the end of the tabs opens the [Calendar](#calendar).
+- **Needs attention**: the top of the **Overview** tab says in one sentence what needs you, for example "2 hosts need you: web-01 failed to patch, db-02 is offline.", or "All 40 hosts are up to date." when nothing does; the card's label then reads **All clear** instead of **Needs attention**. A host that has not yet sent its package list is never counted as up to date. Below the sentence, up to eight rows are listed, most urgent first: an offline host with an unacknowledged host agent down alert, a critical alert no one has acknowledged, an offline host, a patch run waiting for your approval, an unacknowledged error alert, a patch run or dry run that failed in the last 24 hours (unless a later run on that host succeeded), a host with security updates (most first), a host that needs a reboot, and a patch run waiting for someone else to approve it. Each host appears once, with all of its reasons on one line, and an alert already explained by a host or run row is not repeated. When PatchMon could not count everything, the sentence says "At least" before the number; when there are more rows than fit, the list says how many it shows. Click a row to open the host, the run, or the Alerts list filtered to alerts no one has acknowledged. What you see depends on your role: host and patch run rows need permission to view hosts, and alert rows need permission to view reports with alerting turned on. A run only says it needs *your* approval when you can manage patching, its patch window has not closed, and the host's policy does not require someone other than the requester to approve it. A host counts as offline when its agent is not connected and it has not reported for twice the update interval; if you can also see alerts, a host with an unacknowledged host agent down alert of any severity counts as offline too. An alert counts as acknowledged once someone has acknowledged, investigated, escalated, silenced, marked done or resolved it; an alert assigned automatically still counts as not acknowledged. An alert someone has acted on stays acknowledged even if it is later reopened or unsilenced, so check the **Alerts** tab for alerts that have come back. The list refreshes every minute and with the dashboard's **Refresh** button.
 - **Page sections**: on pages with several sections (for example **Patching**, **Compliance** and **Docker**), the section tabs sit directly under the summary cards at the top of the page, or at the very top where a page has no cards. The selected tab is kept in the address, so a link or bookmark opens the same section.
 - **Selecting rows**: on pages that support bulk actions, ticking one or more rows brings up a bar floating at the bottom of the screen. It shows how many items are selected and the actions you can take on them. Click **Clear** or press **Esc** to clear the selection. On the Hosts page, once at least one host is selected you can also click the empty space of any other row to add or remove it, and **Ctrl**- or **Cmd**-click a row to start a selection without using the checkbox. Clicks on links, buttons and switches inside a row do not change the selection. On a phone or narrow window, where the table becomes a list of cards, a **Select all** button above the cards does what the header checkbox does on a wider screen.
 - **Search**: click the magnifying glass in the sidebar (next to **Dashboard**), or press **Cmd+K** (macOS) or **Ctrl+K** (Windows and Linux) anywhere. Search needs permission to view hosts; without it, the magnifying glass and the shortcut are not available. Type at least 2 characters. Search can cover hosts, packages, repositories, host groups, users, Docker containers and Docker images, showing up to 10 matches per category, but only includes the categories your role can see: users need permission to view users, and packages need permission to view packages. Use the arrow keys and **Enter** to open a result, **Esc** to close. **See all in ...** opens that list page filtered by your search, so you can see every match.
@@ -179,8 +179,8 @@ While you are in Settings, the left sidebar shows the settings menu in place of 
 
 The settings menu groups pages into four sections, and only shows the pages your role can use:
 
-1. **User Management**: your own profile (everyone), users and roles, and social/SSO authentication
-2. **Host Management**: host groups (`can_manage_hosts`) and agent update behaviour
+1. **Users**: your own profile (everyone), users and roles, and social/SSO authentication
+2. **Hosts**: host groups (`can_manage_hosts`) and agent update behaviour
 3. **Integrations**: API integrations (auto-enrolment tokens) and AI Terminal
 4. **Server**: server URL, environment variables, branding, server version, metrics, and licence
 
@@ -280,6 +280,8 @@ The toggles at the top of the page that control password sign-in:
 
 - **Disable local auth**: once SSO is fully configured, the login page shows only the SSO button and the server refuses password sign-in and self-service signup.
 - **Superadmin password login if SSO is down**: only matters while **Disable local auth** is on. Off by default. When on, superadmins who have two-factor authentication set up can sign in with their PatchMon password while your identity provider cannot be reached (a network failure, or the provider returning a server error). Nobody else can. Each such sign-in raises a `sso_fallback_login` event. Changing this setting needs the Manage Superusers permission. Anyone who can cut PatchMon off from your provider and holds a superadmin's password and second factor can get in this way, so only enable it if that risk is acceptable. See [Password Login When the SSO Provider Is Unreachable](https://patchmon.net/docs/patchmon-operator-guide#sso-provider-unreachable-password-login) in the operator guide.
+
+On PatchMon Cloud, connecting your own identity provider depends on your plan. If your plan does not include it, this page shows a notice and its settings cannot be changed. Sign-in through a provider that is already set up keeps working, and you can still switch SSO off, but you cannot change it or switch it back on. Discord sign-in is not affected. On a self-hosted server SSO is always available. See [SSO on PatchMon Cloud](https://patchmon.net/docs/patchmon-operator-guide#sso-on-patchmon-cloud) in the operator guide.
 
 For a step-by-step walk-through (Authentik, Keycloak, Entra ID, Okta), see Setting up OIDC SSO.
 
@@ -444,7 +446,7 @@ Shows which edition this server runs, the licence status, its limits and usage, 
 
 The page shows:
 
-- **Status**: **Community**, **Active**, **Trial** (with days left), **Grace period**, **Read-only** or **Not valid**, with the licence ID, customer, plan, expiry date and the over-limit mode.
+- **Status**: **Community**, **Active**, **Trial** (with days left), **Grace period**, **Read-only** or **Not valid**, with the licence ID, customer, the name of your licence (for example **Pro** or **Cloud Pro**; a licence without a name shows its plan), expiry date and the over-limit mode.
 - **Hosts, last 30 days**, against the host limit that applies (the lower of the licence and, in PatchMon Cloud, your plan), and each licence limit with its usage, such as **macOS agents**. CVE scanning limits are shown but not yet enforced by this version; their label says **not enforced yet**.
 - **Included usage**: allowances counted by another service, such as **CVE lookups per month**, with the amount included in the licence, how much has been used, when it resets and how far over it is. Until the service reports usage, the page says **No usage reported yet**. PatchMon never blocks on these: when CVE lookups run out, scanning and assessment keep working and only new CVE details wait for the reset.
 - The server's **install ID**, with a copy button. A licence is bound to this ID. The install fingerprint sent to the licence service also includes the Postgres cluster identifier, so restoring the database into a new Postgres cluster changes the fingerprint but not the install ID.
@@ -455,7 +457,9 @@ To add a licence, use one of the two tabs:
 - **Online**: enter your licence key (`PMK1-...`) and click **Activate**. The server then renews the licence in the background. This needs outbound HTTPS from the server to the PatchMon licence service.
 - **Offline**: offline licence files are not available yet. This version ships no offline signing key, so **Upload licence file** refuses every offline licence file; use an online licence key. **Download licence request** already works.
 
-When the server can reach the licence service and has no licence, a **Free trial** card lets you start a trial of every PRO module: enter your email address, then the 6-digit code from the email.
+When the server can reach the licence service and has no licence, a **Free trial** card lets you start a trial of every PRO module: enter your email address, then the 6-digit code from the email. If trials are switched off on the licence service, requesting a code shows **Trials are not available right now**; try again later, or contact us.
+
+**Refresh licence now**, shown for an online licence, fetches the current licence from the licence service straight away instead of waiting for the daily renewal. Use it after your licence has been changed, for example when a trial becomes a paid licence: the server keeps its activation, so there is no key to enter.
 
 **Remove licence** turns the PRO modules off on this server; their data is kept and core features are unaffected. For an online licence it also releases the licence so you can activate it on another server. If the licence service cannot be reached, PatchMon offers **Remove from this server only**; you may need to contact us before using that licence elsewhere.
 
@@ -468,9 +472,22 @@ If the operator has set `PATCHMON_LICENSE_FILE`, the page shows **Supplied by PA
 | Mode | New hosts | Existing hosts |
 |---|---|---|
 | **Warn and keep enrolling** | Accepted. A banner tells users with **Manage licence** how far over the limit you are. | Keep working |
-| **Block new hosts** | Refused with HTTP 402 (`host_limit_reached`, or `module_limit_reached` for a module limit such as macOS agents) | Keep working |
+| **Block new hosts** | Refused with HTTP 402 (`host_limit_reached`, or `module_limit_reached` for a module limit such as macOS agents) | Keep working while the number of working hosts is within the limit. If the limit drops below it, the most recently enrolled hosts above the limit become **Read-only** (see below). |
 
-Remove hosts you no longer use, or contact us to raise the limit. On PatchMon Cloud, the host limit of your plan always refuses new hosts once reached.
+Remove hosts you no longer use, or contact us to raise the limit. On PatchMon Cloud, the host limit of your plan always refuses new hosts once reached, and always makes hosts above it read-only.
+
+**Read-only hosts.** When a blocking host limit is lower than the number of working hosts, for example when a PatchMon Cloud trial ends and the plan's allowance drops, PatchMon keeps the hosts that were enrolled first, up to the limit, and makes the rest read-only, starting with the most recently enrolled. Two hosts enrolled at the same moment are ordered by host ID. Licences in **Warn and keep enrolling** mode and Community installs never have read-only hosts.
+
+- A read-only host stays in the Hosts list with the data from its last accepted report. It shows a **Read-only** badge in place of its connection and reporting status, and its Host Detail page says so in a banner.
+- PatchMon accepts no reports, check-ins, Docker, compliance or CVE scan data from it, closes its agent connection, and refuses patch runs, scans, reboots, SSH terminal sessions and other commands for it. It raises no **Host agent down** alert.
+- The agent stops contacting the server on its schedule: after a refusal it waits for the time the server asks (6 hours) before trying again, instead of retrying every check-in. Agents older than this release keep retrying at their normal interval and are refused each time.
+- Users with **Manage licence** see a banner on every page with the number of read-only hosts.
+
+A read-only host returns to service by itself, earliest enrolled first, as soon as there is room: when the limit is raised, or when working hosts are deleted. Deleting a host frees its place for a read-only host straight away. The server checks this when a host is added or deleted, when the licence changes, and every 15 minutes. The agent then comes back at its next attempt, within 6 hours; to bring it back at once, restart the agent service on the host. Deleting a read-only host and enrolling it again does not move it ahead: it counts as the newest host.
+
+A host that had given up its seat by not reporting for 30 days, and reports again while the limit is full, also becomes read-only and waits its turn in the same way.
+
+**Removal of read-only hosts.** If the operator has switched it on (see the Operator Guide, *18. Licensing*; it is off by default), a host that has been read-only for 30 days is deleted with all its data, and the banner and the host's page show the date. Each removal is written to the audit log as `license.read_only_host_removed`. A host that returns to service before then is not removed, and the 30 days start again if it becomes read-only later.
 
 ---
 
@@ -815,7 +832,7 @@ The top of the page has four main areas:
 - **Friendly name** (large heading), editable inline with `can_manage_hosts`.
 - **Hostname** and **IP** underneath, both editable inline with `can_manage_hosts` (clicking shows a text field; Enter to save, Esc to cancel).
 - **Status sentence**: one line under the name that sums up the host from the same information as the pills, most important fact first, for example "web-01 is online and up to date." or "web-01 has been offline for 3 hours; at its last report 3 security updates were waiting (12 in total)." It leads with the host's state, in this order: waiting for its first report, rebooting, offline (and for how long), being patched, patched and waiting for its next report, reconnecting, the server refusing its package reports, report overdue, then online. It then adds the waiting updates (security updates first, with the total), whether the host needs a reboot, and a reboot that is queued or scheduled, or that failed, was refused or timed out in the last seven days. While the host is offline, or its reports are being refused, the update counts are given in the past tense, because they come from the last report the server accepted. While a patch run is in progress, or the host has been patched and its next report has not arrived, the counts are left out because they are out of date.
-- **Status pills** (four independent indicators, each with a hover tooltip explaining what it means):
+- **Status pills** (four independent indicators, each with a hover tooltip explaining what it means). A host that is read-only because the host limit is exceeded shows a single **Read-only** pill in place of **WS** and **Reporting** (see [Licence](#licence), *Read-only hosts*):
   - **WS**: WebSocket control channel state. Green when connected, amber while disconnected within the configured grace window, red once the grace window elapses. The grace window is the `host_down` alert threshold (default 30 seconds, see [Per-alert-type configuration](#per-alert-type-configuration)).
   - **Reporting**: agent report freshness. Grey ("Awaiting report") until the agent sends its very first report, then green when the agent has reported within its update interval, amber when overdue but the WebSocket is still connected (agent is alive, just hasn't pushed yet), red ("Stale") when overdue *and* the WebSocket is also disconnected.
   - **Report rejected**: only shown when the server has refused the host's package report because it is too large (over the `AGENT_UPDATE_BODY_LIMIT` body size, or more than 10,000 packages). The agent is still checking in, so **Reporting** can stay green, but the host's package data is out of date. See [Package report refused as too large](#package-report-refused-as-too-large).
@@ -842,11 +859,11 @@ After a refusal the agent keeps checking in but holds back its package report, r
 |--------|--------------|:---:|
 | **Apply** | Appears only when pending config changes (e.g. integration toggles) need to be pushed to the agent. | Yes |
 | **Fetch Report** | Sends a WebSocket command asking the agent to collect and submit a fresh report now. Shown only with `can_manage_hosts`. | Yes |
-| **Patch all** | Opens the Patching wizard pre-scoped to this host. Shown only with `can_manage_patching`. On Windows hosts it needs agent 2.1.4 or later (see [Windows patching](#windows-patching)). | Yes |
-| **Reboot** (anticlockwise arrow) | Asks you to confirm, with an optional delay, then reboots the host. Shown only with `can_reboot_hosts`. Greyed out, with the reason in its tooltip, when the host's `policy.yaml` disallows reboots. See [Rebooting hosts](#rebooting-hosts). | Sent when the agent is online |
+| **Patch all** | Opens the Patching wizard pre-scoped to this host. Shown only with `can_manage_patching`. Disabled, with **Nothing to patch** in its tooltip, when the host has no outdated packages; it is highlighted only when there is something to patch. On Windows hosts it needs agent 2.1.4 or later (see [Windows patching](#windows-patching)). | Yes |
+| **Reboot** (power icon) | Asks you to confirm, with an optional delay, then reboots the host. Shown only with `can_reboot_hosts`. Greyed out, with the reason in its tooltip, when the host's `policy.yaml` disallows reboots. See [Rebooting hosts](#rebooting-hosts). | Sent when the agent is online |
 | **Deploy Agent** (key icon) | Opens the Credentials modal with the install command and API credentials. Shown only with `can_manage_hosts`. | No |
 | **Refresh** (circular arrow) | Re-fetches host data from the PatchMon server (UI only). | No |
-| **Delete host** (trash icon) | Opens a confirmation dialog and then removes the host record. Shown only with `can_manage_hosts`. | No |
+| **Delete host** (trash icon) | Last, after a divider. Opens a confirmation dialog and then removes the host record. Shown only with `can_manage_hosts`. | No |
 
 #### Package statistics cards
 
@@ -1410,7 +1427,7 @@ Default columns:
 | **(select)** | Checkbox. Tick to include the package in a multi-host patch run. |
 | **Package** | Package name with a `Package` icon. Click the name to open the Package Detail page. An `Info` bubble appears when the package has a description; click it to see the description in a modal. |
 | **Installed On** | Number of hosts with the package. When some (but not all) of those hosts need an update, the column shows `N/M hosts` (for example `3/12 hosts` means 3 of 12 are outdated). Clicking the cell opens the relevant set of hosts on the Hosts page. |
-| **Status** | One of three badges: **Up to Date** (green), **Update Available** (amber), **Security Update Available** (red, with a shield icon). |
+| **Status** | One of three badges: **Up to date** (green), **Update Available** (amber), **Security Update Available** (red, with a shield icon). |
 | **Latest Version** | The newest version PatchMon has seen reported across all hosts for this package. |
 | **Source Repos** | Repo chips. Each chip links to that repository. If more than three sources are reported, the overflow is shown as `+N`. |
 
@@ -1429,7 +1446,7 @@ A package is "security" when at least one host sees a security-flagged update fo
 ### Sorting and Pagination
 
 - Click any sortable column header to toggle sort direction.
-- The status sort uses a priority: **Security Update Available** first, then **Update Available**, then **Up to Date**, so ascending order puts the highest-risk packages at the top.
+- The status sort uses a priority: **Security Update Available** first, then **Update Available**, then **Up to date**, so ascending order puts the highest-risk packages at the top.
 - The page size selector (bottom of the table) supports 25, 50, 100, or 200 rows. Your choice is remembered per browser.
 
 ### Clicking into a Package
@@ -1440,7 +1457,7 @@ Clicking a package name (or using the filter chip from a host's detail page) ope
 
 Lists every host where the package is installed. Key elements:
 
-- Top summary cards: **Updates Needed**, **Latest Version**, **Updated** (when PatchMon last saw a report for the package), **Hosts with Package**, **Up to Date**.
+- Top summary cards: **Updates Needed**, **Latest Version**, **Updated** (when PatchMon last saw a report for the package), **Hosts with Package**, **Up to date**.
 - A **Source Repositories** strip showing every repo across the fleet that supplies this package (click through to a repo detail).
 - **Description** panel: the package description as reported by the host's package manager.
 - **Only pending** filter: ticked by default; untick to see every host, including ones already up to date.
@@ -1475,7 +1492,7 @@ Both flows route you into the Patching chapter. See the patch-run pages there fo
 
 ### The Outdated Packages Dashboard Card
 
-The Dashboard shows a **Outdated Packages** card near the top of the Cards layout (the actual position depends on your personal dashboard customisation). The number shown is the fleet-wide count of packages with at least one host needing an update, which is the same figure as the **Outdated Packages** card on the Packages page when that page is not filtered to a single host.
+The Dashboard can show an **Outdated Packages** card. It is hidden in the default layout; to add it, click **Edit dashboard** on the **Overview** tab and use **Show card** on it. The number shown is the fleet-wide count of packages with at least one host needing an update, which is the same figure as the **Outdated Packages** card on the Packages page when that page is not filtered to a single host.
 
 Clicking the Dashboard card navigates to `/packages?filter=outdated`, which:
 
@@ -1612,7 +1629,7 @@ A searchable, paginated list of every package PatchMon has seen delivered throug
 
 - Package name (link to the Package Detail page).
 - Latest version.
-- Status badge: **Up to Date**, **Update Available**, or **Security Update**.
+- Status badge: **Up to date**, **Update Available**, or **Security Update**.
 - Source repo chip.
 
 This is the easy way to audit "which packages on my fleet come from this third-party repository?"

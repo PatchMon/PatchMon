@@ -4,8 +4,8 @@ import {
 	AlertTriangle,
 	CheckCircle2,
 	ChevronRight,
+	Power,
 	RefreshCw,
-	RotateCcw,
 	ShieldAlert,
 	UserCheck,
 	WifiOff,
@@ -36,7 +36,7 @@ const REASON_LOOK = {
 	approval_yours: { icon: UserCheck, tag: "Approval" },
 	approval_waiting: { icon: UserCheck, tag: "Approval" },
 	security_updates: { icon: ShieldAlert, tag: "Security" },
-	reboot_needed: { icon: RotateCcw, tag: "Reboot" },
+	reboot_needed: { icon: Power, tag: "Reboot" },
 	critical_alert: { icon: AlertOctagon, tag: "Alert" },
 	error_alert: { icon: AlertTriangle, tag: "Alert" },
 };
@@ -163,7 +163,11 @@ const NeedsAttention = () => {
 				/>
 				<div className="flex-1 min-w-0">
 					<p className="text-xs font-medium text-secondary-500 dark:text-secondary-400">
-						Needs attention
+						{items.length > 0
+							? "Needs attention"
+							: data.summary?.total_hosts === 0
+								? "Getting started"
+								: "All clear"}
 					</p>
 					<h2
 						id="needs-attention-sentence"
