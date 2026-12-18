@@ -2347,6 +2347,7 @@ func userToResponse(u *models.User, acceptedVersions []string) map[string]interf
 		"updated_at":               u.UpdatedAt,
 		"has_password":             u.PasswordHash != nil && *u.PasswordHash != "",
 		"can_set_first_password":   u.PasswordHash == nil && !hasOtherSignIn(u),
+		"portal_linked":            u.PortalSubject != nil,
 		"tfa_enrolment_required":   u.TfaEnrolmentPending(),
 		"password_change_required": u.PasswordChangePending(),
 	}
