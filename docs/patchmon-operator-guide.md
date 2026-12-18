@@ -2627,7 +2627,7 @@ PatchMon encrypts sensitive values at rest: AI provider credentials, bootstrap e
 
 If you rotate this value, every encrypted secret in the database becomes unreadable. Set it once at install time and treat it with the same care as `JWT_SECRET`.
 
-Secrets are only ever stored encrypted: if no usable key is available, saving a secret setting fails and nothing is written.
+Secrets are only ever stored encrypted. The server does not start without a key, and if encryption fails, saving a secret setting fails and nothing is written.
 
 | Variable | Default | Required | Description |
 |----------|---------|----------|-------------|

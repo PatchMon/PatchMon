@@ -4806,7 +4806,7 @@ Click **Edit** in the destinations table. The modal re-loads the current configu
 
 The **enabled** switch is inline in the table; click it to toggle without opening the modal.
 
-Secrets are always encrypted at rest using PatchMon's `SESSION_SECRET`. When you re-enter a secret and save, the value is re-encrypted. The decrypted value is returned only to operators with `can_manage_notifications`.
+Secrets are always encrypted at rest using the server's encryption key, taken from `AI_ENCRYPTION_KEY`, else `SESSION_SECRET`, else derived from `DATABASE_URL`. When you re-enter a secret and save, the value is re-encrypted. The decrypted value is returned only to operators with `can_manage_notifications`.
 
 ### Testing a destination
 
@@ -4842,7 +4842,7 @@ Every destination is a database row with:
 - `channel_type` from the list above.
 - `display_name`.
 - `enabled` boolean.
-- `config_encrypted`: the JSON configuration, encrypted with `SESSION_SECRET` so a database dump does not expose SMTP passwords, ntfy tokens, or HMAC secrets.
+- `config_encrypted`: the JSON configuration, encrypted with the server's encryption key (`AI_ENCRYPTION_KEY`, else `SESSION_SECRET`, else derived from `DATABASE_URL`) so a database dump does not expose SMTP passwords, ntfy tokens, or HMAC secrets.
 - `created_at` / `updated_at` timestamps.
 
 The list endpoint never returns the raw config, only a `has_secret` flag. The decrypted config is fetched on demand from a separate endpoint when the edit modal opens.
