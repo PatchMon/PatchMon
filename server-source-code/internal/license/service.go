@@ -138,6 +138,15 @@ func (s *Service) usage(ctx context.Context) (*usageBody, error) {
 		return nil, err
 	}
 	out := &usageBody{ActiveHosts30d: u.ActiveHosts30d, TotalHosts: u.TotalHosts, ActiveUsers: u.ActiveUsers, ByPlatform: u.ByPlatform}
+	if c, err := s.store.OverLimit(ctx); err != nil {
+		return nil, err
+	} else if c.ReadOnly > 0 {
+		sum := s.summarise(c, nil)
+		out.ReadOnlyHosts = sum.Hosts
+		out.ReadOnlySince = rfc3339(sum.Since)
+		out.ReadOnlyWarningAt = rfc3339(sum.WarningAt)
+		out.ReadOnlyRemovalAt = rfc3339(sum.RemovalAt)
+	}
 	by := map[string]int{}
 	err = s.store.Read(ctx, func(tx store.SeatTx) error {
 		for _, l := range registeredLimits() {
@@ -175,7 +184,7 @@ func (s *Service) descriptor(ctx context.Context) (installDescriptor, *store.Ins
 		InstallFingerprint:  fingerprint(id, s.store.ClusterIdentifier(ctx)),
 		ProductVersion:      s.cfg.ProductVersion,
 		AcceptedKids:        AcceptedKids(s.keyring),
-		AcceptedDocVersions: []int{licfmt.Version},
+		AcceptedDocVersions: licfmt.Versions(),
 		Usage:               u,
 	}, id, nil
 }
@@ -236,6 +245,7 @@ func (s *Service) saveDocument(ctx context.Context, doc store.StoredDocument) er
 		return err
 	}
 	s.EvictHost(hostctx.TenantHostKey(ctx))
+	s.HostsChanged(ctx)
 	return nil
 }
 
@@ -511,6 +521,7 @@ func (s *Service) refresh(ctx context.Context, st *store.LicenseState) error {
 	s.EvictHost(hostctx.TenantHostKey(ctx))
 	if termsChanged(prev.Payload, v.Payload) {
 		s.record(ctx, "", "license.refreshed", true, docMeta(v, st.Source))
+		s.HostsChanged(ctx)
 	}
 	return nil
 }
@@ -606,6 +617,7 @@ func (s *Service) Release(ctx context.Context, userID string, localOnly bool) er
 	}
 	s.EvictHost(hostctx.TenantHostKey(ctx))
 	s.record(ctx, userID, "license.released", true, map[string]any{"source": st.Source, "local_only": localOnly})
+	s.HostsChanged(ctx)
 	return nil
 }
 
@@ -800,6 +812,7 @@ func (s *Service) Sweep(ctx context.Context, host string) bool {
 	if before != after {
 		s.record(ctx, "", "license.state_changed", true, map[string]any{"from": string(before), "to": string(after)})
 	}
+	s.sweepReadOnly(ctx, host)
 	st, err := s.store.State(ctx)
 	return err == nil && s.refreshDue(st, now)
 }

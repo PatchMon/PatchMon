@@ -1181,7 +1181,7 @@ const Reporting = () => {
 															</button>
 															{alert.message && (
 																<div
-																	className="text-xs text-secondary-500 dark:text-secondary-300 truncate"
+																	className="text-xs text-secondary-500 dark:text-secondary-300 line-clamp-2 break-words"
 																	title={alert.message}
 																>
 																	{alert.message}

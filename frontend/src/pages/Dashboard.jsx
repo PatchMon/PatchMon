@@ -28,6 +28,7 @@ import {
 	Folder,
 	GitBranch,
 	Package,
+	Power,
 	RefreshCw,
 	RotateCcw,
 	Save,
@@ -89,7 +90,7 @@ import {
 	PatchRunsByType,
 } from "../components/patching/widgets";
 import { ChartCardHeader } from "../components/ui/CardLinkIcon";
-import StatPill from "../components/ui/StatPill";
+import StatPill, { statTone } from "../components/ui/StatPill";
 import WidgetList from "../components/ui/WidgetList";
 import { useAuth } from "../contexts/AuthContext";
 import { useTheme } from "../contexts/ThemeContext";
@@ -877,8 +878,8 @@ const Dashboard = ({ onEditModeChange }) => {
 			case "hostsNeedingReboot":
 				return (
 					<StatPill
-						icon={RotateCcw}
-						iconClass="text-orange-600"
+						icon={Power}
+						iconClass={statTone(stats.cards.hostsNeedingReboot > 0).iconClass}
 						label="Needs Reboots"
 						short="Reboots"
 						value={<CountUp value={stats.cards.hostsNeedingReboot} />}
@@ -889,7 +890,7 @@ const Dashboard = ({ onEditModeChange }) => {
 				return (
 					<StatPill
 						icon={Server}
-						iconClass="text-primary-600"
+						iconClass={statTone(false).iconClass}
 						label="Total Hosts"
 						value={<CountUp value={stats.cards.totalHosts} />}
 						onClick={handleTotalHostsClick}
@@ -900,7 +901,7 @@ const Dashboard = ({ onEditModeChange }) => {
 				return (
 					<StatPill
 						icon={AlertTriangle}
-						iconClass="text-warning-600"
+						iconClass={statTone(stats.cards.hostsNeedingUpdates > 0).iconClass}
 						label="Needs Updating"
 						short="Updating"
 						value={<CountUp value={stats.cards.hostsNeedingUpdates} />}
@@ -912,7 +913,7 @@ const Dashboard = ({ onEditModeChange }) => {
 				return (
 					<StatPill
 						icon={CheckCircle}
-						iconClass="text-success-600"
+						iconClass={statTone(false).iconClass}
 						label="Up to date"
 						value={<CountUp value={stats.cards.upToDateHosts} />}
 						onClick={handleUpToDateClick}
@@ -923,7 +924,9 @@ const Dashboard = ({ onEditModeChange }) => {
 				return (
 					<StatPill
 						icon={Package}
-						iconClass="text-secondary-600"
+						iconClass={
+							statTone(stats.cards.totalOutdatedPackages > 0).iconClass
+						}
 						label="Outdated Packages"
 						short="Outdated"
 						value={<CountUp value={stats.cards.totalOutdatedPackages} />}
@@ -935,7 +938,9 @@ const Dashboard = ({ onEditModeChange }) => {
 				return (
 					<StatPill
 						icon={Shield}
-						iconClass="text-danger-600"
+						iconClass={
+							statTone(stats.cards.securityUpdates > 0, "danger").iconClass
+						}
 						label="Security Updates"
 						short="Sec. Updates"
 						value={<CountUp value={stats.cards.securityUpdates} />}
@@ -950,7 +955,7 @@ const Dashboard = ({ onEditModeChange }) => {
 				return (
 					<StatPill
 						icon={Folder}
-						iconClass="text-primary-600"
+						iconClass={statTone(false).iconClass}
 						label="Host Groups"
 						short="Groups"
 						value={<CountUp value={stats.cards.totalHostGroups} />}
@@ -962,7 +967,7 @@ const Dashboard = ({ onEditModeChange }) => {
 				return (
 					<StatPill
 						icon={Users}
-						iconClass="text-success-600"
+						iconClass={statTone(false).iconClass}
 						label="Users"
 						value={<CountUp value={stats.cards.totalUsers} />}
 						onClick={handleUsersClick}
@@ -973,7 +978,7 @@ const Dashboard = ({ onEditModeChange }) => {
 				return (
 					<StatPill
 						icon={GitBranch}
-						iconClass="text-warning-600"
+						iconClass={statTone(false).iconClass}
 						label="Repositories"
 						short="Repos"
 						value={<CountUp value={stats.cards.totalRepos} />}
@@ -989,7 +994,9 @@ const Dashboard = ({ onEditModeChange }) => {
 				return (
 					<StatPill
 						icon={Shield}
-						iconClass="text-primary-600"
+						iconClass={
+							statTone(compliance_compliant < compliance_total).iconClass
+						}
 						label="Compliance"
 						value={
 							<CountUp value={`${compliance_compliant}/${compliance_total}`} />
@@ -1470,38 +1477,35 @@ const Dashboard = ({ onEditModeChange }) => {
 					{
 						key: "updates",
 						icon: Package,
-						iconClass: "text-primary-600",
+						...statTone(stats.cards.hostsNeedingUpdates > 0),
 						label: "Need Updates",
 						short: "Updates",
 						value: <CountUp value={`${updatePercentage}%`} />,
-						valueClass: "text-primary-600 dark:text-primary-400",
 						suffix: `${stats.cards.hostsNeedingUpdates}/${stats.cards.totalHosts}`,
 						onClick: handleHostsNeedingUpdatesClick,
 					},
 					{
 						key: "security",
 						icon: Shield,
-						iconClass: "text-danger-600",
+						...statTone(stats.cards.securityUpdates > 0, "danger"),
 						label: "Security",
 						value: <CountUp value={stats.cards.securityUpdates} />,
-						valueClass: "text-danger-600 dark:text-danger-400",
 						suffix: `${securityPercentage}%`,
 						onClick: handleSecurityUpdatesClick,
 					},
 					{
 						key: "reporting",
 						icon: Activity,
-						iconClass: "text-success-600",
+						...statTone(onlineHosts < stats.cards.totalHosts),
 						label: "Reporting",
 						value: <CountUp value={`${onlinePercentage}%`} />,
-						valueClass: "text-success-600 dark:text-success-400",
 						suffix: `${onlineHosts}/${stats.cards.totalHosts}`,
 						onClick: handleTotalHostsClick,
 					},
 					{
 						key: "avg",
 						icon: BarChart3,
-						iconClass: "text-secondary-500",
+						iconClass: statTone(false).iconClass,
 						label: "Avg outdated per host",
 						short: "Avg/Host",
 						value: <CountUp value={avgPackagesPerHost} />,

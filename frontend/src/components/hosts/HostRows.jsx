@@ -5,6 +5,8 @@ import {
 	Container,
 	ExternalLink,
 	FileWarning,
+	Lock,
+	Power,
 	RotateCcw,
 	Shield,
 	Square,
@@ -20,7 +22,10 @@ import {
 import {
 	deriveReportingState,
 	hasRejectedReport,
+	isReadOnlyHost,
+	READ_ONLY_LABEL,
 	REPORT_REJECTED_LABEL,
+	readOnlyTooltip,
 	rejectedReportTooltip,
 } from "../../utils/hostStatus";
 import { getOSDisplayName, OSIcon } from "../../utils/osIcons.jsx";
@@ -174,7 +179,7 @@ const RebootRowButton = ({ host, onRebootHost, mobile = false }) => {
 				}}
 				className={`inline-flex items-center justify-center rounded ${mobile ? "btn-outline min-h-[44px] min-w-[44px] px-3" : "p-1 hover:bg-secondary-100 dark:hover:bg-secondary-700"} ${note ? "opacity-50" : ""} text-secondary-600 hover:text-secondary-900 dark:text-secondary-300 dark:hover:text-white focus:outline-none focus:ring-2 focus:ring-primary-500`}
 			>
-				<RotateCcw className="h-4 w-4" />
+				<Power className="h-4 w-4" />
 			</button>
 		</Tooltip>
 	);
@@ -330,6 +335,11 @@ const renderHostCell = (column, host, p) => {
 				</div>
 			);
 		case "ws_status": {
+			if (isReadOnlyHost(host)) {
+				return (
+					<span className="text-xs text-secondary-400 dark:text-white">-</span>
+				);
+			}
 			const wsStatus = wsEntry;
 			if (!wsStatus) {
 				return (
@@ -409,6 +419,20 @@ const renderHostCell = (column, host, p) => {
 				</div>
 			);
 		case "status": {
+			if (isReadOnlyHost(host)) {
+				return (
+					<Tooltip content={readOnlyTooltip(host, formatRelativeTime)}>
+						<button
+							type="button"
+							className="badge-warning gap-1 cursor-help focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-1"
+							onClick={(e) => e.preventDefault()}
+						>
+							<Lock className="h-3 w-3" aria-hidden="true" />
+							{READ_ONLY_LABEL}
+						</button>
+					</Tooltip>
+				);
+			}
 			const wsConnectedOrUnknown =
 				wsEntry === undefined || wsEntry?.connected === true;
 			const reportingState = deriveReportingState(
@@ -517,7 +541,11 @@ const renderHostCell = (column, host, p) => {
 					onClick={() =>
 						onNavigate(`/packages?host=${host.id}&filter=outdated`)
 					}
-					className="text-sm text-primary-600 hover:text-primary-900 dark:text-primary-400 dark:hover:text-primary-300 font-medium hover:underline"
+					className={`text-sm font-medium hover:underline ${
+						host.updatesCount > 0
+							? "text-primary-600 hover:text-primary-900 dark:text-primary-400 dark:hover:text-primary-300"
+							: "text-secondary-900 hover:text-secondary-700 dark:text-white dark:hover:text-secondary-200"
+					}`}
 					title="View outdated packages for this host"
 				>
 					{host.updatesCount || 0}
@@ -530,7 +558,11 @@ const renderHostCell = (column, host, p) => {
 					onClick={() =>
 						onNavigate(`/packages?host=${host.id}&filter=security-updates`)
 					}
-					className="text-sm text-red-600 hover:text-red-900 dark:text-red-400 dark:hover:text-red-300 font-medium hover:underline"
+					className={`text-sm font-medium hover:underline ${
+						host.securityUpdatesCount > 0
+							? "text-danger-600 hover:text-danger-700 dark:text-danger-400 dark:hover:text-danger-300"
+							: "text-secondary-900 hover:text-secondary-700 dark:text-white dark:hover:text-secondary-200"
+					}`}
 					title="View security updates for this host"
 				>
 					{host.securityUpdatesCount || 0}
@@ -758,7 +790,11 @@ const HostMobileCardImpl = ({
 						onClick={() =>
 							onNavigate(`/packages?host=${host.id}&filter=outdated`)
 						}
-						className="text-sm text-primary-600 hover:text-primary-900 dark:text-primary-400 dark:hover:text-primary-300 font-medium min-h-[44px] flex items-center"
+						className={`text-sm font-medium min-h-[44px] flex items-center ${
+							host.updatesCount > 0
+								? "text-primary-600 hover:text-primary-900 dark:text-primary-400 dark:hover:text-primary-300"
+								: "text-secondary-900 hover:text-secondary-700 dark:text-white dark:hover:text-secondary-200"
+						}`}
 					>
 						{host.updatesCount || 0} Updates
 					</button>
@@ -769,7 +805,11 @@ const HostMobileCardImpl = ({
 						onClick={() =>
 							onNavigate(`/packages?host=${host.id}&filter=security-updates`)
 						}
-						className="text-sm text-danger-600 hover:text-danger-700 dark:text-danger-400 dark:hover:text-danger-300 font-medium min-h-[44px] flex items-center"
+						className={`text-sm font-medium min-h-[44px] flex items-center ${
+							host.securityUpdatesCount > 0
+								? "text-danger-600 hover:text-danger-700 dark:text-danger-400 dark:hover:text-danger-300"
+								: "text-secondary-900 hover:text-secondary-700 dark:text-white dark:hover:text-secondary-200"
+						}`}
 					>
 						{host.securityUpdatesCount || 0} Security
 					</button>

@@ -188,6 +188,36 @@ describe("SettingsLicence states", () => {
 		).toBeInTheDocument();
 	});
 
+	it("shows the licence label as a coloured badge in place of the plan key", async () => {
+		renderPage({
+			...base,
+			state: "active",
+			source: "online",
+			licence: { ...licence, label: "Cloud Pro", label_colour: "teal" },
+		});
+		const badge = await screen.findByText("Cloud Pro");
+		expect(badge).toHaveClass("badge", "bg-teal-100", "dark:bg-teal-900");
+		expect(screen.getByText("Example Ltd")).toBeInTheDocument();
+		expect(screen.queryByText(/pro plan/)).not.toBeInTheDocument();
+	});
+
+	it("shows a label without a known colour as a neutral badge", async () => {
+		const { unmount } = renderPage({
+			...base,
+			state: "active",
+			licence: { ...licence, label: "Home Lab", label_colour: "constructor" },
+		});
+		expect(await screen.findByText("Home Lab")).toHaveClass("badge-secondary");
+		unmount();
+
+		renderPage({
+			...base,
+			state: "active",
+			licence: { ...licence, label: "Charity", label_colour: "grey" },
+		});
+		expect(await screen.findByText("Charity")).toHaveClass("badge-secondary");
+	});
+
 	it("shows the block mode text", async () => {
 		renderPage({
 			...base,

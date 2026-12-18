@@ -61,6 +61,21 @@ func New(configMgr *config.Manager, logger *logrus.Logger) *Client {
 	}
 
 	client.SetLogger(retryLogger{logger})
+	client.OnBeforeRequest(func(_ *resty.Client, r *resty.Request) error {
+		if isResultURL(r.URL) {
+			return nil
+		}
+		return licenceHeldError()
+	})
+	client.OnAfterResponse(func(_ *resty.Client, resp *resty.Response) error {
+		if resp.StatusCode() == 200 && isCheckInURL(resp.Request.URL) {
+			licenceHold.lifted()
+		} else if e := ObserveLicenceRefusal(resp.StatusCode(), resp.Header(), resp.Body()); e != nil {
+			logger.WithFields(logrus.Fields{"code": e.Code, "next_attempt_in": LicenceHoldRemaining().Round(time.Minute).String()}).
+				Warn("Server refused this host under its licence; holding back requests")
+		}
+		return nil
+	})
 
 	// Configure TLS based on skip_ssl_verify (config or PATCHMON_SKIP_SSL_VERIFY env)
 	cfg := configMgr.GetConfig()
@@ -114,6 +129,9 @@ func (c *Client) Ping(ctx context.Context, req *models.PingRequest) (*models.Pin
 		return nil, fmt.Errorf("ping request failed: %w", err)
 	}
 
+	if e := licenceRefusalOf(resp); e != nil {
+		return nil, e
+	}
 	if resp.StatusCode() != 200 {
 		c.logger.WithField("response", resp.String()).Debug("Full error response from ping request")
 		return nil, fmt.Errorf("ping request failed with status %d: %s", resp.StatusCode(), truncateResponse(resp.String(), 200))
@@ -154,6 +172,9 @@ func (c *Client) SendUpdate(ctx context.Context, payload *models.ReportPayload) 
 
 	if resp.StatusCode() == 413 {
 		return nil, newReportTooLargeError(resp.Body())
+	}
+	if e := licenceRefusalOf(resp); e != nil {
+		return nil, e
 	}
 	if resp.StatusCode() != 200 {
 		c.logger.WithField("response", resp.String()).Debug("Full error response from update request")

@@ -27,8 +27,8 @@ describe("buildSettingsNavigation", () => {
 			}),
 		);
 		expect(nav.map((s) => s.section)).toEqual([
-			"User Management",
-			"Host Management",
+			"Users",
+			"Hosts",
 			"Integrations",
 			"Server",
 		]);
@@ -39,8 +39,8 @@ describe("buildSettingsNavigation", () => {
 		expect(
 			names(buildSettingsNavigation(flags({ canManageHosts: true }))),
 		).toEqual({
-			"User Management": ["My Profile"],
-			"Host Management": ["Host Groups"],
+			Users: ["My Profile"],
+			Hosts: ["Host Groups"],
 		});
 	});
 
@@ -51,9 +51,9 @@ describe("buildSettingsNavigation", () => {
 		expect(nav.Integrations).toContain("Calendar feeds");
 	});
 
-	it("lists Calendar feeds under User Management for can_manage_users alone", () => {
+	it("lists Calendar feeds under Users for can_manage_users alone", () => {
 		const nav = names(buildSettingsNavigation(flags({ canManageUsers: true })));
-		expect(nav["User Management"]).toContain("Calendar feeds");
+		expect(nav.Users).toContain("Calendar feeds");
 		expect(nav.Integrations).toBeUndefined();
 	});
 
@@ -61,7 +61,7 @@ describe("buildSettingsNavigation", () => {
 		const nav = names(
 			buildSettingsNavigation(flags({ canManageSettings: true })),
 		);
-		expect(nav["Host Management"]).toEqual(["Agent Updates", "Agent Version"]);
+		expect(nav.Hosts).toEqual(["Agent Updates", "Agent Version"]);
 	});
 
 	it("hides process-level server items in admin mode", () => {

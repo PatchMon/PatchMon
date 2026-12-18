@@ -33,6 +33,7 @@ import {
 	daysText,
 	FLAG_TEXT,
 	formatLicenceDate,
+	licenceLabelClass,
 	moduleSourceText,
 	moduleStateBadge,
 	overLimitModeText,
@@ -159,12 +160,22 @@ const StatusCard = ({ status, onRelease, releasing }) => {
 			</div>
 
 			<div className="flex flex-col gap-1 text-sm text-secondary-700 dark:text-secondary-200">
-				{licence && (licence.plan || licence.customer) && (
-					<p className="text-base font-medium text-secondary-900 dark:text-white">
-						{[licence.plan && `${licence.plan} plan`, licence.customer]
-							.filter(Boolean)
-							.join(" · ")}
+				{licence?.label ? (
+					<p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-base font-medium text-secondary-900 dark:text-white">
+						<span className={licenceLabelClass(licence.label_colour)}>
+							{licence.label}
+						</span>
+						{licence.customer && <span>{licence.customer}</span>}
 					</p>
+				) : (
+					licence &&
+					(licence.plan || licence.customer) && (
+						<p className="text-base font-medium text-secondary-900 dark:text-white">
+							{[licence.plan && `${licence.plan} plan`, licence.customer]
+								.filter(Boolean)
+								.join(" · ")}
+						</p>
+					)
 				)}
 				{summary && <p>{summary}</p>}
 				{termEnd && (

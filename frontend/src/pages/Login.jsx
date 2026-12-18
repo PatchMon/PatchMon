@@ -16,11 +16,17 @@ import AmbientBackground from "../components/glass/AmbientBackground";
 import { useMotionAllowed } from "../components/glass/useMotionAllowed";
 import Toggle from "../components/ui/Toggle";
 import { useAuth } from "../contexts/AuthContext";
-import { useTheme } from "../contexts/ThemeContext";
+import { useForcedDark, useTheme } from "../contexts/ThemeContext";
 import { authAPI, getGlobalTimezone, isCorsError } from "../utils/api";
 import { emailError } from "../utils/email";
 import { LOGIN_EXIT_MS, markShellEntrance } from "../utils/loginTransition";
 import { resolveLogoPath } from "../utils/logoPaths";
+import {
+	formatReleaseDate,
+	isIsoDate,
+	nameRepeatsVersion,
+	releaseExcerpt,
+} from "../utils/releaseExcerpt";
 import { leaveForReturnTo, safeReturnTo } from "../utils/returnTo";
 import { prefetchRoute } from "../utils/routePrefetch";
 import { usernameAtError } from "../utils/username";
@@ -36,6 +42,7 @@ const Login = () => {
 	const rememberMeId = useId();
 	const { login, setAuthState } = useAuth();
 	const { isGlass } = useTheme();
+	useForcedDark();
 	const motionAllowed = useMotionAllowed();
 	const [leaving, setLeaving] = useState(false);
 	const exitTimer = useRef(null);
@@ -221,17 +228,25 @@ const Login = () => {
 				const cacheTime = localStorage.getItem("githubReleaseCacheTime");
 				const now = Date.now();
 
-				// Load cached data immediately
+				let cacheUsable = false;
 				if (cachedRelease && isMounted) {
 					try {
-						setLatestRelease(JSON.parse(cachedRelease));
+						const parsed = JSON.parse(cachedRelease);
+						if (isIsoDate(parsed?.publishedAt)) {
+							setLatestRelease(parsed);
+							cacheUsable = true;
+						} else {
+							localStorage.removeItem("githubLatestRelease");
+						}
 					} catch (_e) {
 						localStorage.removeItem("githubLatestRelease");
 					}
 				}
 				// Use cache if less than 1 hour old
 				const shouldFetchFresh =
-					!cacheTime || now - parseInt(cacheTime, 10) >= 3600000;
+					!cacheUsable ||
+					!cacheTime ||
+					now - parseInt(cacheTime, 10) >= 3600000;
 
 				// Fetch latest release from GitHub API (for release notes, published date, etc.)
 				if (shouldFetchFresh) {
@@ -251,16 +266,8 @@ const Login = () => {
 							const releaseInfo = {
 								version: data.tag_name,
 								name: data.name,
-								publishedAt: new Date(data.published_at).toLocaleDateString(
-									"en-US",
-									{
-										year: "numeric",
-										month: "long",
-										day: "numeric",
-										timeZone: getGlobalTimezone() || undefined,
-									},
-								),
-								body: data.body?.split("\n").slice(0, 3).join("\n") || "", // First 3 lines
+								publishedAt: data.published_at,
+								body: releaseExcerpt(data.body),
 							};
 
 							setLatestRelease(releaseInfo);
@@ -619,11 +626,15 @@ const Login = () => {
 											</span>
 										</div>
 
-										{latestRelease.name && (
-											<h3 className="text-lg font-semibold text-white">
-												{latestRelease.name}
-											</h3>
-										)}
+										{latestRelease.name &&
+											!nameRepeatsVersion(
+												latestRelease.version,
+												latestRelease.name,
+											) && (
+												<h3 className="text-lg font-semibold text-white">
+													{latestRelease.name}
+												</h3>
+											)}
 
 										<div className="flex items-center gap-2 text-sm text-gray-300">
 											<svg
@@ -641,7 +652,13 @@ const Login = () => {
 													d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z"
 												/>
 											</svg>
-											<span>Released {latestRelease.publishedAt}</span>
+											<span>
+												Released{" "}
+												{formatReleaseDate(
+													latestRelease.publishedAt,
+													getGlobalTimezone(),
+												)}
+											</span>
 										</div>
 
 										{latestRelease.body && (

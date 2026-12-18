@@ -26,8 +26,8 @@ import {
 	Monitor,
 	Package,
 	Play,
+	Power,
 	RefreshCw,
-	RotateCcw,
 	Send,
 	Server,
 	Shield,
@@ -62,6 +62,7 @@ import HostPolicyTab from "../components/host/HostPolicyTab";
 import HostRebootCard from "../components/host/HostRebootCard";
 import HostStatusSentence from "../components/host/HostStatusSentence";
 import InstallWarningBanner from "../components/host/InstallWarningBanner";
+import ReadOnlyHostBanner from "../components/host/ReadOnlyHostBanner";
 import ReportRejectedBanner from "../components/host/ReportRejectedBanner";
 import InlineEdit from "../components/InlineEdit";
 import InlineMultiGroupEdit from "../components/InlineMultiGroupEdit";
@@ -454,15 +455,18 @@ const HostDetail = () => {
 	});
 	const isFreeBSDHost = hostIsFreeBSD(host);
 	const showSELinux = showsSELinuxStatus(host);
-	const patchAllTitle = !wsStatus?.connected
-		? "Agent must be connected to patch"
-		: isWindowsHost
-			? "Install pending Windows updates and winget app upgrades on this host"
-			: isFreeBSDHost
-				? "Run FreeBSD base-system and pkg updates on this host"
-				: isMacOSHost(host)
-					? MACOS_PATCH_ALL_TITLE
-					: "Run system package updates on this host";
+	const nothingToPatch = host?.stats?.outdated_packages === 0;
+	const patchAllTitle = nothingToPatch
+		? "Nothing to patch"
+		: !wsStatus?.connected
+			? "Agent must be connected to patch"
+			: isWindowsHost
+				? "Install pending Windows updates and winget app upgrades on this host"
+				: isFreeBSDHost
+					? "Run FreeBSD base-system and pkg updates on this host"
+					: isMacOSHost(host)
+						? MACOS_PATCH_ALL_TITLE
+						: "Run system package updates on this host";
 
 	const deleteHostMutation = useMutation({
 		mutationFn: (hostId) => adminHostsAPI.delete(hostId),
@@ -1612,7 +1616,7 @@ const HostDetail = () => {
 	});
 	const rebootAction = (
 		<HeaderIconButton
-			icon={RotateCcw}
+			icon={Power}
 			label={
 				rebootState.available
 					? "Reboot host"
@@ -1644,12 +1648,12 @@ const HostDetail = () => {
 				actions={
 					<>
 						{canManagePatching() && (
-							<EmphasisFrame>
+							<EmphasisFrame active={host.stats?.outdated_packages > 0}>
 								<Tooltip content={patchAllTitle} side="bottom" variant="label">
 									<button
 										type="button"
 										onClick={() => setShowPatchConfirmModal(true)}
-										disabled={!wsStatus?.connected}
+										disabled={!wsStatus?.connected || nothingToPatch}
 										aria-label={`Patch all: ${patchAllTitle}`}
 										className="btn-outline gap-2 px-0 sm:px-3 h-[38px] min-h-[44px] min-w-[44px] md:min-h-0 md:min-w-0 disabled:opacity-50 disabled:cursor-not-allowed"
 									>
@@ -1713,7 +1717,15 @@ const HostDetail = () => {
 							disabled={isRefreshing}
 							spinning={isRefreshing}
 						/>
-						{isDesktop && canManageHosts() && deleteAction}
+						{isDesktop && canManageHosts() && (
+							<>
+								<span
+									aria-hidden="true"
+									className="mx-1 h-6 w-px self-center bg-secondary-300 dark:bg-secondary-600"
+								/>
+								{deleteAction}
+							</>
+						)}
 					</>
 				}
 			/>
@@ -1791,6 +1803,8 @@ const HostDetail = () => {
 			<InstallWarningBanner host={host} />
 
 			<ReportRejectedBanner host={host} />
+
+			<ReadOnlyHostBanner host={host} />
 
 			<div className={`motion-stagger mb-6 ${statPillGridClass(4)}`}>
 				<StatPill

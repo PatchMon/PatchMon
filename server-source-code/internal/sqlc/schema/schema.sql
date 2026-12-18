@@ -1701,3 +1701,8 @@ CREATE TABLE IF NOT EXISTS calendar_changes (
 CREATE INDEX CONCURRENTLY IF NOT EXISTS job_history_created_at ON job_history (created_at);
 CREATE INDEX CONCURRENTLY IF NOT EXISTS host_reboots_created_at ON host_reboots (created_at);
 CREATE INDEX CONCURRENTLY IF NOT EXISTS patch_runs_dispatch_deadline ON patch_runs (dispatch_deadline) WHERE dispatch_deadline IS NOT NULL AND NOT dry_run;
+
+ALTER TABLE hosts ADD COLUMN IF NOT EXISTS read_only_at TIMESTAMP(3);
+ALTER TABLE hosts ADD COLUMN IF NOT EXISTS read_only_released_at TIMESTAMP(3);
+
+CREATE INDEX IF NOT EXISTS idx_hosts_read_only_at ON hosts (read_only_at) WHERE read_only_at IS NOT NULL;

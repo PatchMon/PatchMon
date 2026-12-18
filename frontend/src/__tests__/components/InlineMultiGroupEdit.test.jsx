@@ -87,7 +87,7 @@ describe("InlineMultiGroupEdit compactWhenCrowded", () => {
 	it("shows Ungrouped for no groups and observes nothing", () => {
 		areaWidth = 10;
 		renderEdit([], { compactWhenCrowded: true });
-		expect(screen.getByText("Ungrouped")).toBeInTheDocument();
+		expect(screen.getByText("Ungrouped")).toHaveClass("badge-secondary");
 		expect(observedCount()).toBe(0);
 	});
 

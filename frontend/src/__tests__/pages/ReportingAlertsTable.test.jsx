@@ -242,19 +242,31 @@ describe("Alert bulk bar", () => {
 });
 
 describe("Alert badges", () => {
-	it("colour critical severity and host down from the danger tokens", () => {
+	it("colours critical severity from the danger tokens, in sentence case", () => {
+		render(<SeverityBadge severity="critical" />);
+		const badge = screen.getByText("Critical");
+		expect(badge.className).toContain("bg-danger-100");
+		expect(badge.className).not.toMatch(/\bred-/);
+	});
+
+	it("writes every severity in sentence case", () => {
 		render(
 			<>
-				<SeverityBadge severity="critical" />
-				<TypeBadge type="host_down" />
+				<SeverityBadge severity="warning" />
+				<SeverityBadge severity="informational" />
 			</>,
 		);
-		for (const badge of [
-			screen.getByText("critical"),
-			screen.getByText("Host agent down"),
-		]) {
-			expect(badge.className).toContain("bg-danger-100");
-			expect(badge.className).not.toMatch(/\bred-/);
-		}
+		expect(screen.getByText("Warning")).toBeInTheDocument();
+		expect(screen.getByText("Informational")).toBeInTheDocument();
 	});
+
+	it.each(["host_down", "server_update", "agent_update", "host_reenrolled"])(
+		"leaves the %s type badge neutral so severity carries the colour",
+		(type) => {
+			const { container } = render(<TypeBadge type={type} />);
+			const badge = container.firstChild;
+			expect(badge).toHaveClass("badge-secondary");
+			expect(badge.className).not.toMatch(/danger|purple|indigo|amber|red-/);
+		},
+	);
 });

@@ -531,6 +531,8 @@ func dbHostToModel(h db.Host) *models.Host {
 		ReportRejectedAt:             pgTimePtr(h.ReportRejectedAt),
 		ReportRejectedReason:         h.ReportRejectedReason,
 		ReportRejectedMessage:        h.ReportRejectedMessage,
+		ReadOnlyAt:                   pgTimePtr(h.ReadOnlyAt),
+		ReadOnlyReleasedAt:           pgTimePtr(h.ReadOnlyReleasedAt),
 	}
 }
 

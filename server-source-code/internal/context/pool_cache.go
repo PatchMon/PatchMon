@@ -2,7 +2,7 @@ package context
 
 import (
 	stdctx "context"
-	"fmt"
+	"errors"
 	"log/slog"
 	"net/url"
 	"strconv"
@@ -37,6 +37,7 @@ type PoolCache struct {
 	entries  map[string]*poolEntry
 	failures map[string]failedEntry
 	hostMu   sync.Map // per-host chan struct{} (capacity 1) for migration/pool creation
+	open     func(stdctx.Context, *Entry) (*database.DB, error)
 	log      *slog.Logger
 }
 
@@ -100,16 +101,22 @@ func withConnectTimeout(dsn string, seconds int) string {
 // GetOrCreate returns the database for the given host, creating it on first access.
 // Runs migrations before creating the pool. Returns nil if the host is not found or suspended.
 func (c *PoolCache) GetOrCreate(ctx stdctx.Context, host string) (*database.DB, error) {
-	key := strings.ToLower(strings.TrimSpace(host))
-	if key == "" {
+	if strings.TrimSpace(host) == "" {
 		return nil, nil
 	}
+	return c.ForEntry(ctx, c.registry.GetByHost(host))
+}
 
-	entry := c.registry.GetByHost(host)
-	if entry == nil {
+func poolKey(entry *Entry) string {
+	return strings.ToLower(strings.TrimSpace(entry.Host))
+}
+
+func (c *PoolCache) ForEntry(ctx stdctx.Context, entry *Entry) (*database.DB, error) {
+	if entry == nil || entry.DatabaseURL == "" {
 		return nil, nil
 	}
-	if entry.DatabaseURL == "" {
+	key := poolKey(entry)
+	if key == "" {
 		return nil, nil
 	}
 
@@ -158,6 +165,42 @@ func (c *PoolCache) GetOrCreate(ctx stdctx.Context, host string) (*database.DB, 
 		c.mu.Unlock()
 	}
 
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	open := c.open
+	if open == nil {
+		open = c.openPool
+	}
+	db, err := open(ctx, entry)
+	if err != nil {
+		var me migrateError
+		if ctx.Err() != nil && !errors.As(err, &me) {
+			return nil, err
+		}
+		return nil, c.recordFailure(key, err)
+	}
+	if db == nil {
+		return nil, nil
+	}
+
+	expiresAt := time.Time{}
+	if c.ttl > 0 {
+		expiresAt = time.Now().Add(c.ttl)
+	}
+	c.mu.Lock()
+	c.entries[key] = &poolEntry{db: db, expiresAt: expiresAt}
+	delete(c.failures, key)
+	c.mu.Unlock()
+	return db, nil
+}
+
+type migrateError struct{ err error }
+
+func (e migrateError) Error() string { return "migrate: " + e.err.Error() }
+func (e migrateError) Unwrap() error { return e.err }
+
+func (c *PoolCache) openPool(ctx stdctx.Context, entry *Entry) (*database.DB, error) {
 	maxConns := c.cfg.HostPoolMaxConns
 	if maxConns <= 0 {
 		maxConns = 5
@@ -181,32 +224,23 @@ func (c *PoolCache) GetOrCreate(ctx stdctx.Context, host string) (*database.DB, 
 	if connectTimeout <= 0 {
 		connectTimeout = 10
 	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
 	// Migrations run outside the global lock - only the per-host lock is held.
 	if err := migrate.Run(withConnectTimeout(entry.DatabaseURL, connectTimeout), log); err != nil {
-		return nil, c.recordFailure(key, fmt.Errorf("migrate: %w", err))
+		return nil, migrateError{err}
 	}
 
 	db, err := database.NewFromURL(ctx, entry.DatabaseURL, maxConns, minConns, c.cfg)
 	if err != nil {
-		if ctx.Err() != nil {
-			return nil, err
-		}
-		return nil, c.recordFailure(key, err)
+		return nil, err
 	}
-
-	expiresAt := time.Time{}
-	if c.ttl > 0 {
-		expiresAt = time.Now().Add(c.ttl)
-	}
-	database.LogPolicyUpgradeNotes(ctx, db, log.With("host", key))
-	c.mu.Lock()
-	c.entries[key] = &poolEntry{db: db, expiresAt: expiresAt}
-	delete(c.failures, key)
-	c.mu.Unlock()
+	database.LogPolicyUpgradeNotes(ctx, db, log.With("host", poolKey(entry)))
 	return db, nil
+}
+
+// WithOpener replaces how a context's pool is opened; tests use it to avoid a real database.
+func (c *PoolCache) WithOpener(open func(stdctx.Context, *Entry) (*database.DB, error)) *PoolCache {
+	c.open = open
+	return c
 }
 
 // ListHosts returns all hosts from the registry. Returns nil if single-host.
@@ -217,9 +251,16 @@ func (c *PoolCache) ListHosts() []string {
 	return c.registry.ListHosts()
 }
 
+func (c *PoolCache) CanonicalHost(host string) string {
+	if c == nil {
+		return host
+	}
+	return c.registry.CanonicalHost(host)
+}
+
 // Evict removes the host's pool from the cache and closes it.
 func (c *PoolCache) Evict(host string) {
-	key := strings.ToLower(strings.TrimSpace(host))
+	key := strings.ToLower(strings.TrimSpace(c.registry.CanonicalHost(host)))
 	if key == "" {
 		return
 	}

@@ -511,7 +511,7 @@ func (h *PatchingHandler) ServePatchOutput(w http.ResponseWriter, r *http.Reques
 			h.log.Error("patching: failed to set awaiting post-patch report", "host_id", run.HostID, "patch_run_id", patchRunID, "error", err)
 		}
 		if !verdictPending {
-			h.reboots.AfterPatchRun(r.Context(), r.Header.Get("X-Forwarded-Host"), host, run.ID, run.RebootPolicy, rebootRequired, run.PolicySnapshot)
+			h.reboots.AfterPatchRun(r.Context(), hostFromRequest(r), host, run.ID, run.RebootPolicy, rebootRequired, run.PolicySnapshot)
 		}
 	}
 	// Emit patch_run_started when the agent begins execution.
@@ -1225,7 +1225,7 @@ func (h *PatchingHandler) ApproveRun(w http.ResponseWriter, r *http.Request) {
 
 	task, err := queue.NewRunPatchTask(queue.RunPatchPayload{
 		HostID:       valRun.HostID,
-		Host:         r.Header.Get("X-Forwarded-Host"),
+		Host:         hostFromRequest(r),
 		ApiID:        host.ApiID,
 		PatchRunID:   newRunID,
 		PatchType:    valRun.PatchType,
@@ -1503,7 +1503,7 @@ func (h *PatchingHandler) RetryValidation(w http.ResponseWriter, r *http.Request
 
 	task, err := queue.NewRunPatchTask(queue.RunPatchPayload{
 		HostID:       run.HostID,
-		Host:         r.Header.Get("X-Forwarded-Host"),
+		Host:         hostFromRequest(r),
 		ApiID:        host.ApiID,
 		PatchRunID:   id,
 		PatchType:    run.PatchType,
@@ -1900,7 +1900,7 @@ type fixedRunTiming struct {
 // createTriggeredRun validates body against host, creates the run and queues it.
 // extraDelay postpones dispatch on top of the host's patch policy; batchID ties the run to a bulk trigger.
 func (h *PatchingHandler) createTriggeredRun(r *http.Request, host *models.Host, body *triggerBody, batchID *string, extraDelay time.Duration) (*triggerOutcome, *runRequestError) {
-	return h.createRun(r.Context(), host, body, batchID, extraDelay, runOrigin{by: requestUserID(r), contextHost: r.Header.Get("X-Forwarded-Host"), request: r})
+	return h.createRun(r.Context(), host, body, batchID, extraDelay, runOrigin{by: requestUserID(r), contextHost: hostFromRequest(r), request: r})
 }
 
 func (h *PatchingHandler) createRun(ctx context.Context, host *models.Host, body *triggerBody, batchID *string, extraDelay time.Duration, origin runOrigin) (*triggerOutcome, *runRequestError) {
@@ -2824,6 +2824,7 @@ type patchLicenceBlock int
 const (
 	patchLicenceAllowed patchLicenceBlock = iota
 	patchLicenceHostRefused
+	patchLicenceHostReadOnly
 	patchLicenceMacOS
 )
 
@@ -2831,6 +2832,8 @@ func patchLicenceCheck(ctx context.Context, host *models.Host) patchLicenceBlock
 	switch {
 	case host == nil:
 		return patchLicenceAllowed
+	case host.ReadOnlyAt != nil:
+		return patchLicenceHostReadOnly
 	case host.LicenseRefusedPlatform != nil:
 		return patchLicenceHostRefused
 	case isMacOSHost(host) && !macOSAgentsEnabled(ctx):
@@ -2855,6 +2858,8 @@ func patchLicenceRefusalError(ctx context.Context, host *models.Host) *runReques
 			"code":     "host_license_refused",
 			"platform": *host.LicenseRefusedPlatform,
 		}}
+	case patchLicenceHostReadOnly:
+		return &runRequestError{Status: http.StatusPaymentRequired, Body: readOnlyHostBody()}
 	case patchLicenceMacOS:
 		return &runRequestError{Status: http.StatusPaymentRequired, Body: macOSAgentsDisabledBody(ctx)}
 	}
@@ -2866,6 +2871,8 @@ func PatchLicenceRefusal(ctx context.Context, host *models.Host) string {
 	switch patchLicenceCheck(ctx, host) {
 	case patchLicenceHostRefused:
 		return "Refused by the licence: the licence refused this host's last check-in"
+	case patchLicenceHostReadOnly:
+		return "Refused by the licence: this host is read-only because the plan's host limit is exceeded"
 	case patchLicenceMacOS:
 		return "Refused by the licence: macOS agents need a licence with the macOS module"
 	}

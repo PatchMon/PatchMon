@@ -209,10 +209,7 @@ func (h *CalendarHandler) env(r *http.Request, s *models.Settings) calendar.Env 
 func contextHostName(r *http.Request) string {
 	host := hostctx.TenantHostKey(r.Context())
 	if host == "" {
-		parts := strings.Split(r.Header.Get("X-Forwarded-Host"), ",")
-		for i := len(parts) - 1; i >= 0 && host == ""; i-- {
-			host = strings.TrimSpace(parts[i])
-		}
+		host = hostctx.ForwardedHost(r)
 	}
 	if host == "" {
 		host = r.Host
@@ -789,11 +786,8 @@ func etagMatches(header, etag string) bool {
 }
 
 func requestHost(r *http.Request) string {
-	parts := strings.Split(r.Header.Get("X-Forwarded-Host"), ",")
-	for i := len(parts) - 1; i >= 0; i-- {
-		if p := strings.TrimSpace(parts[i]); p != "" {
-			return p
-		}
+	if h := hostctx.ForwardedHost(r); h != "" {
+		return h
 	}
 	return r.Host
 }

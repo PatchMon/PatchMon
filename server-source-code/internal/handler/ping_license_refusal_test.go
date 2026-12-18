@@ -74,7 +74,7 @@ func TestPingRefusedByTheLicenceMarksTheHost(t *testing.T) {
 		t.Fatalf("host not marked refused: %+v %v", got, err)
 	}
 
-	if err := hosts.Delete(ctx, other.ID); err != nil {
+	if err := store.NewHostsStore(d).WithSeatPolicy(svc).Delete(ctx, other.ID); err != nil {
 		t.Fatal(err)
 	}
 	rec = httptest.NewRecorder()
@@ -94,4 +94,45 @@ func pingRequest(ctx context.Context, host *models.Host) *http.Request {
 	req.Header.Set("X-API-ID", host.ApiID)
 	req.Header.Set("X-API-KEY", host.ApiKey)
 	return req
+}
+
+func TestPingFromAReadOnlyHostIsRefusedAndWritesNothing(t *testing.T) {
+	d := pgtest.OpenEmpty(t)
+	ctx := hostctx.WithDB(context.Background(), d)
+	hosts := store.NewHostsStore(d)
+	kr, err := license.CompiledKeyring()
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := license.NewService(store.NewLicenseStore(d), kr, nil, license.Config{}, nil)
+	host := newTestHost(t, hosts, "active")
+	tx, err := d.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `UPDATE hosts SET read_only_at = CURRENT_TIMESTAMP WHERE id = $1`, host.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	before, err := hosts.GetByID(ctx, host.ID)
+	if err != nil || before == nil || before.ReadOnlyAt == nil {
+		t.Fatalf("host not read-only: %+v %v", before, err)
+	}
+
+	h := NewInstallHandler(hosts, store.NewSettingsStore(d), nil, store.NewReportStore(d), nil).WithLicense(svc)
+	rec := httptest.NewRecorder()
+	h.ServePing(rec, pingRequest(ctx, host))
+	if rec.Code != http.StatusPaymentRequired || rec.Header().Get("Retry-After") != "21600" {
+		t.Fatalf("ping from a read-only host: %d Retry-After=%q %s", rec.Code, rec.Header().Get("Retry-After"), rec.Body.String())
+	}
+	after, err := hosts.GetByID(ctx, host.ID)
+	if err != nil || after == nil {
+		t.Fatal(err)
+	}
+	if !after.UpdatedAt.Equal(before.UpdatedAt) || !after.LastUpdate.Equal(before.LastUpdate) || after.LicenseRefusedPlatform != nil {
+		t.Fatalf("refused ping wrote to the host: before %v/%v after %v/%v refused=%v",
+			before.UpdatedAt, before.LastUpdate, after.UpdatedAt, after.LastUpdate, after.LicenseRefusedPlatform)
+	}
 }

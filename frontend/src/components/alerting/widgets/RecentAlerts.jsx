@@ -1,6 +1,7 @@
 import { formatDistanceToNow } from "date-fns";
 import { BellOff, ChevronRight } from "lucide-react";
 import { Link, useNavigate } from "react-router-dom";
+import { humaniseIdentifier } from "../../../utils/humanise";
 import WidgetList from "../../ui/WidgetList";
 
 const DISPLAY_LIMIT = 5;
@@ -76,7 +77,7 @@ const RecentAlerts = ({ alerts }) => {
 												SEVERITY_COLORS.informational
 											}`}
 										>
-											{alert.severity}
+											{humaniseIdentifier(alert.severity)}
 										</span>
 										<span className="flex items-center gap-1.5">
 											<span
