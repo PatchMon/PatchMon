@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/license/licfmt"
@@ -23,8 +24,9 @@ import (
 )
 
 const (
-	testKeyText   = "PMK1-ABCD-EFGH-JKMN-PQRS-TVWX-YZ01-2345-6789"
-	testLicenceID = "lic_00000000000000000000000001"
+	testKeyText    = "PMK1-ABCD-EFGH-JKMN-PQRS-TVWX-YZ01-2345-6789"
+	testLicenceID  = "lic_00000000000000000000000001"
+	otherLicenceID = "lic_00000000000000000000000002"
 )
 
 type fakeLicenceServer struct {
@@ -38,9 +40,10 @@ type fakeLicenceServer struct {
 	refuseActivate atomic.Bool
 	onActivate     atomic.Value
 
-	mu       sync.Mutex
-	issued   []string
-	released []string
+	mu           sync.Mutex
+	issued       []string
+	released     []string
+	tokenLicence map[string]string
 }
 
 func (f *fakeLicenceServer) tokens() (issued, released []string) {
@@ -51,7 +54,7 @@ func (f *fakeLicenceServer) tokens() (issued, released []string) {
 
 func newFakeLicenceServer(t *testing.T, priv ed25519.PrivateKey) *fakeLicenceServer {
 	t.Helper()
-	f := &fakeLicenceServer{}
+	f := &fakeLicenceServer{tokenLicence: map[string]string{}}
 	f.maxHosts.Store(10)
 	f.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.calls.Add(1)
@@ -82,13 +85,28 @@ func newFakeLicenceServer(t *testing.T, priv ed25519.PrivateKey) *fakeLicenceSer
 			return
 		}
 		var body struct {
-			Install installDescriptor `json:"install"`
+			LicenceKey string            `json:"licence_key"`
+			Install    installDescriptor `json:"install"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&body)
+		token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+		f.mu.Lock()
+		licenceID := f.tokenLicence[token]
+		if r.URL.Path == "/v1/activate" {
+			licenceID = testLicenceID
+			if !sameLicenceKey(body.LicenceKey, testKeyText) {
+				licenceID = otherLicenceID
+			}
+			token = fmt.Sprintf("tok_%d", f.activations.Add(1))
+			f.issued = append(f.issued, token)
+			f.tokenLicence[token] = licenceID
+		}
+		f.mu.Unlock()
 		now := time.Now().UTC().Truncate(time.Second)
 		p := payload([]string{"core", "macos"}, 30)
 		hosts := int(f.maxHosts.Load())
 		p.MaxHosts = &hosts
+		p.LicenceID = licenceID
 		p.InstallID, p.Issued, p.NotBefore = body.Install.InstallID, now.Add(-time.Minute), now.Add(-time.Minute)
 		p.Expires, p.TermEnd = now.Add(30*24*time.Hour), now.Add(30*24*time.Hour)
 		tok, err := licfmt.Sign("off-unit", p, priv)
@@ -96,13 +114,7 @@ func newFakeLicenceServer(t *testing.T, priv ed25519.PrivateKey) *fakeLicenceSer
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
-		token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 		if r.URL.Path == "/v1/activate" {
-			n := f.activations.Add(1)
-			token = fmt.Sprintf("tok_%d", n)
-			f.mu.Lock()
-			f.issued = append(f.issued, token)
-			f.mu.Unlock()
 			if hook, _ := f.onActivate.Load().(func()); hook != nil {
 				hook()
 			}
@@ -569,6 +581,7 @@ func TestPlatformAndSweepRefreshesWaitForADelivery(t *testing.T) {
 
 func TestProvisionAnswersBusyWhenTheStateMovesDuringActivation(t *testing.T) {
 	svc, f, ctx, st, _ := provisionFixture(t)
+	audit := withAudit(t, svc)
 	f.onActivate.Store(func() {
 		if err := st.StoreDocument(context.Background(), store.StoredDocument{Source: SourceOnline, Token: "admin-token", LicenceKeyHint: "AAAA"}); err != nil {
 			t.Error(err)
@@ -586,6 +599,15 @@ func TestProvisionAnswersBusyWhenTheStateMovesDuringActivation(t *testing.T) {
 	}
 	if f.releases.Load() != 0 {
 		t.Fatalf("a refused delivery released %d activations", f.releases.Load())
+	}
+	ev := audit.find("license.provision_conflict")
+	if ev == nil || ev.Success || ev.Metadata["licence_id"] != testLicenceID || ev.Metadata["key_hint"] != "6789" || ev.Metadata["actor"] != "platform" {
+		t.Fatalf("conflict audit %+v", ev)
+	}
+	for k, v := range ev.Metadata {
+		if s, ok := v.(string); ok && strings.Contains(strings.ReplaceAll(strings.ToUpper(s), "-", ""), "ABCDEFGH") {
+			t.Fatalf("audit %s carries the key", k)
+		}
 	}
 }
 
@@ -621,5 +643,92 @@ func TestSameKeyInAnotherSpellingOnlyRefreshes(t *testing.T) {
 	}
 	if f.activations.Load() != 1 {
 		t.Fatalf("activations %d, want 1", f.activations.Load())
+	}
+}
+
+func TestTwoStaleReactivationsOfOneLicenceKeepTheNewest(t *testing.T) {
+	svc, f, ctx, st, _ := provisionFixture(t)
+	if err := svc.Provision(ctx, testKeyText, ""); err != nil {
+		t.Fatal(err)
+	}
+	first, err := st.State(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := st.State(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.refreshUnknown.Store(true)
+	if err := svc.refresh(ctx, first); err != nil {
+		t.Fatalf("first stale refresh: %v", err)
+	}
+	if err := svc.refresh(ctx, second); err != nil {
+		t.Fatalf("second stale refresh: %v", err)
+	}
+	state, err := st.State(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, err := svc.decrypt(state.ActivationTokenEnc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	issued, released := f.tokens()
+	if state.Source != SourceProvisioned || state.LicenceKeyHint != "6789" || len(issued) != 3 || token != issued[2] {
+		t.Fatalf("stored activation %q of %v, state %+v: want the newest", token, issued, state)
+	}
+	if len(released) != 0 {
+		t.Fatalf("released %v: the held licence must stay bound", released)
+	}
+}
+
+func TestRefreshIfDueRenewsOnAOneConnectionPool(t *testing.T) {
+	registerEE(t)
+	t.Setenv("AI_ENCRYPTION_KEY", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
+	enc, err := util.NewEncryption()
+	if err != nil {
+		t.Fatal(err)
+	}
+	kr, priv := testKey(t)
+	f := newFakeLicenceServer(t, priv)
+	cfg := Config{ServerURL: f.URL, Online: true, AdminMode: true, MultiContext: true, allowLocalHTTP: true}
+	entry := &hostctx.Entry{Host: "pool.example.invalid", Status: "active"}
+	wide := pgtest.Open(t)
+	narrow, err := database.NewFromURL(context.Background(), pgtest.URL(t), 1, 1, &config.Config{DBConnectTimeout: 5})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(narrow.Close)
+
+	deliver := NewService(store.NewLicenseStore(wide), kr, nil, cfg, nil)
+	deliver.SetDeps(Deps{Enc: enc})
+	wctx := hostctx.WithEntry(hostctx.WithDB(context.Background(), wide), entry)
+	if err := deliver.Provision(wctx, testKeyText, ""); err != nil {
+		t.Fatal(err)
+	}
+	ws := store.NewLicenseStore(wide)
+	cur, err := ws.State(wctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ws.RecordRefreshFailure(wctx, cur.Revision, store.RefreshFailure{Error: "x", NextRefreshAt: time.Now().Add(-time.Minute)}); err != nil {
+		t.Fatal(err)
+	}
+
+	worker := NewService(store.NewLicenseStore(narrow), kr, nil, cfg, nil)
+	worker.SetDeps(Deps{Enc: enc})
+	nctx := hostctx.WithEntry(hostctx.WithDB(context.Background(), narrow), entry)
+	before := f.calls.Load()
+	worker.RefreshIfDue(nctx)
+	if f.calls.Load() != before+1 {
+		t.Fatalf("licence server calls %d, want 1 refresh", f.calls.Load()-before)
+	}
+	after, err := ws.State(wctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.LastRefreshError != "" || after.NextRefreshAt == nil || !after.NextRefreshAt.After(time.Now()) {
+		t.Fatalf("not renewed: %+v", after)
 	}
 }

@@ -407,7 +407,12 @@ func codeOf(err error) string {
 }
 
 // staleActivation is returned when an activation succeeded but license_state moved on before it could be stored.
-type staleActivation struct{ token string }
+type staleActivation struct {
+	token     string
+	licenceID string
+	key       string
+	doc       store.StoredDocument
+}
 
 func (e *staleActivation) Error() string { return "licence state changed while activating" }
 
@@ -446,7 +451,7 @@ func (s *Service) activateWith(ctx context.Context, userID, key, source string, 
 	doc.UpdatedByUserID = userID
 	if err := s.saveDocumentAt(ctx, doc, atRevision); err != nil {
 		if errors.Is(err, store.ErrLicenseRevisionChanged) {
-			return &staleActivation{token: resp.ActivationToken}
+			return &staleActivation{token: resp.ActivationToken, licenceID: v.Payload.LicenceID, key: key, doc: doc}
 		}
 		return err
 	}
@@ -612,7 +617,7 @@ func (s *Service) reactivate(ctx context.Context, st *store.LicenseState) error 
 	err = s.activateWith(ctx, "", key, st.Source, &st.Revision)
 	var stale *staleActivation
 	if errors.As(err, &stale) {
-		s.releaseActivation(ctx, stale.token)
+		s.settleStaleReactivation(ctx, stale)
 		return nil
 	}
 	var fe *FlowError
@@ -627,6 +632,29 @@ func (s *Service) reactivate(ctx context.Context, st *store.LicenseState) error 
 		s.EvictHost(hostctx.TenantHostKey(ctx))
 	}
 	return err
+}
+
+// settleStaleReactivation keeps a reactivation that lost a race when the context still holds the same licence,
+// since the licence server has just replaced the stored activation with it; otherwise it releases it.
+func (s *Service) settleStaleReactivation(ctx context.Context, stale *staleActivation) {
+	cur, err := s.store.State(ctx)
+	if err != nil {
+		return
+	}
+	if cur.Source != stale.doc.Source || !s.holdsLicence(ctx, cur, stale.key, stale.licenceID) {
+		s.releaseActivation(ctx, stale.token)
+		return
+	}
+	if err := s.saveDocumentAt(ctx, stale.doc, &cur.Revision); err != nil && !errors.Is(err, store.ErrLicenseRevisionChanged) {
+		s.log.Warn("reactivated licence not stored", "error", err)
+	}
+}
+
+func (s *Service) holdsLicence(ctx context.Context, st *store.LicenseState, key, licenceID string) bool {
+	if held, err := s.decrypt(st.LicenceKeyEnc); err == nil && held != "" && sameLicenceKey(held, key) {
+		return true
+	}
+	return licenceID != "" && s.heldLicenceID(ctx, st) == licenceID
 }
 
 func (s *Service) releaseActivation(ctx context.Context, token string) {
@@ -940,6 +968,13 @@ func (s *Service) RefreshIfDue(ctx context.Context) {
 		if errors.Is(err, store.ErrProvisionBusy) {
 			s.log.Debug("licence refresh skipped: a licence delivery holds the lock")
 			return
+		}
+		if errors.Is(err, store.ErrProvisionPoolTooSmall) {
+			host := hostctx.TenantHostKey(rctx)
+			if _, warned := s.poolWarned.LoadOrStore(host, true); !warned {
+				s.log.Warn("licence refresh runs without the provisioning lock: the context's database pool is below 2 connections (HOST_POOL_MAX_CONNS)", "context", host)
+			}
+			err = s.refresh(rctx, st)
 		}
 	} else {
 		err = s.refresh(rctx, st)

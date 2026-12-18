@@ -83,6 +83,7 @@ func (s *Service) Provision(ctx context.Context, key, expectLicenceID string) er
 		err = s.activateWith(ctx, "", key, SourceProvisioned, &st.Revision)
 		var stale *staleActivation
 		if errors.As(err, &stale) {
+			s.record(ctx, "", "license.provision_conflict", false, mergeMeta(map[string]any{"key_hint": keyHint(key), "licence_id": stale.licenceID}, platformActor))
 			return provisionBusy()
 		}
 		if err != nil {
