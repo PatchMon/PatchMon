@@ -57,10 +57,9 @@ pre-commit:
           echo "govulncheck not found. Install: go install golang.org/x/vuln/cmd/govulncheck@latest"
           exit 1
         fi
-        echo "  govulncheck server-source-code..."
-        (cd server-source-code && govulncheck ./...) || exit 1
-        echo "  govulncheck agent-source-code..."
-        (cd agent-source-code && govulncheck ./...) || exit 1
+        tools/govulncheck/check_test.sh >/dev/null || exit 1
+        tools/govulncheck/check.sh server-source-code || exit 1
+        tools/govulncheck/check.sh agent-source-code || exit 1
       stage_fixed: false
       fail_text: "Vulnerable dependencies found (npm audit or govulncheck). Fix or update dependencies."
       skip: merge

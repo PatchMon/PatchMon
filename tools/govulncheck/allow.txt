@@ -1,0 +1,4 @@
+# <OSV id> <expires YYYY-MM-DD> <reason>. An entry stops applying after its date.
+GO-2026-6810 2027-01-31 upstream fix pending; mitigated
+GO-2026-6812 2027-01-31 upstream fix pending; mitigated
+GO-2026-6813 2027-01-31 upstream fix pending; mitigated

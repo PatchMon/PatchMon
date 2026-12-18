@@ -120,10 +120,11 @@ jobs:
       - name: Install govulncheck
         run: go install golang.org/x/vuln/cmd/govulncheck@latest
 
+      - name: Govulncheck allow-list test
+        run: tools/govulncheck/check_test.sh
+
       - name: Govulncheck server
-        working-directory: server-source-code
-        run: govulncheck ./...
+        run: tools/govulncheck/check.sh server-source-code
 
       - name: Govulncheck agent
-        working-directory: agent-source-code
-        run: govulncheck ./...
+        run: tools/govulncheck/check.sh agent-source-code
