@@ -6,12 +6,16 @@ import PortalSignInSettings, {
 } from "../../components/settings/PortalSignInSettings";
 
 const mocks = vi.hoisted(() => ({
-	toast: { success: vi.fn(), error: vi.fn() },
+	confirm: vi.fn(),
+	user: { id: "me", role: "superadmin", has_password: true },
 	api: { getSettings: vi.fn(), updateSettings: vi.fn() },
 }));
 
-vi.mock("../../contexts/ToastContext", () => ({
-	useToast: () => mocks.toast,
+vi.mock("../../contexts/AuthContext", () => ({
+	useAuth: () => ({ user: mocks.user }),
+}));
+vi.mock("../../contexts/ConfirmContext", () => ({
+	useConfirm: () => mocks.confirm,
 }));
 vi.mock("../../utils/api", () => ({ portalAPI: mocks.api }));
 
@@ -38,6 +42,7 @@ const httpError = (status, error) =>
 
 beforeEach(() => {
 	vi.clearAllMocks();
+	mocks.user = { id: "me", role: "superadmin", has_password: true };
 });
 
 describe("PortalSignInSettings", () => {
@@ -103,26 +108,100 @@ describe("PortalSignInSettings", () => {
 		expect(mocks.api.updateSettings).not.toHaveBeenCalled();
 	});
 
-	it("puts the switch back and says why when the server refuses", async () => {
+	it.each([
+		[
+			409,
+			"Turning this off would leave no superadmin able to sign in. Give a superadmin a password or another sign-in first.",
+		],
+		[
+			403,
+			"Only a superadmin can turn sign-in through the client portal on or off",
+		],
+	])(
+		"puts the switch back and shows the server's %i refusal in the panel",
+		async (status, message) => {
+			mocks.api.getSettings.mockResolvedValue({
+				data: { portal_signin_enabled: true, can_change: true },
+			});
+			mocks.api.updateSettings.mockRejectedValue(httpError(status, message));
+			renderCard();
+			fireEvent.click(await screen.findByRole("switch", { name: LABEL }));
+			expect(await screen.findByRole("alert")).toHaveTextContent(message);
+			expect(screen.getByRole("switch", { name: LABEL })).toHaveAttribute(
+				"aria-checked",
+				"true",
+			);
+		},
+	);
+
+	it("clears the refusal on the next attempt", async () => {
 		mocks.api.getSettings.mockResolvedValue({
 			data: { portal_signin_enabled: true, can_change: true },
 		});
-		mocks.api.updateSettings.mockRejectedValue(
-			httpError(
-				403,
-				"Only a superadmin can turn sign-in through the client portal on or off",
-			),
-		);
+		mocks.api.updateSettings
+			.mockRejectedValueOnce(httpError(409, "Refused"))
+			.mockResolvedValueOnce({
+				data: { portal_signin_enabled: false, can_change: true },
+			});
 		renderCard();
 		fireEvent.click(await screen.findByRole("switch", { name: LABEL }));
-		await waitFor(() =>
-			expect(mocks.toast.error).toHaveBeenCalledWith(
-				"Only a superadmin can turn sign-in through the client portal on or off",
-			),
-		);
+		expect(await screen.findByRole("alert")).toHaveTextContent("Refused");
+		fireEvent.click(screen.getByRole("switch", { name: LABEL }));
+		await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+	});
+
+	it("warns a superadmin with no password before turning it off", async () => {
+		mocks.user = { id: "me", role: "superadmin", has_password: false };
+		mocks.confirm.mockResolvedValue(false);
+		mocks.api.getSettings.mockResolvedValue({
+			data: { portal_signin_enabled: true, can_change: true },
+		});
+		renderCard();
+		fireEvent.click(await screen.findByRole("switch", { name: LABEL }));
+		await waitFor(() => expect(mocks.confirm).toHaveBeenCalledTimes(1));
+		const opts = mocks.confirm.mock.calls[0][0];
+		expect(opts.title).toBe("Turn off PatchMon account sign-in");
+		expect(opts.message).toMatch(/no PatchMon password/);
+		expect(opts.warning).toMatch(/Set a password in My Profile first/);
+		expect(mocks.api.updateSettings).not.toHaveBeenCalled();
 		expect(screen.getByRole("switch", { name: LABEL })).toHaveAttribute(
 			"aria-checked",
 			"true",
 		);
+	});
+
+	it("turns it off after the warning is accepted", async () => {
+		mocks.user = { id: "me", role: "superadmin", has_password: false };
+		mocks.confirm.mockResolvedValue(true);
+		mocks.api.getSettings.mockResolvedValue({
+			data: { portal_signin_enabled: true, can_change: true },
+		});
+		mocks.api.updateSettings.mockResolvedValue({
+			data: { portal_signin_enabled: false, can_change: true },
+		});
+		renderCard();
+		fireEvent.click(await screen.findByRole("switch", { name: LABEL }));
+		await waitFor(() =>
+			expect(mocks.api.updateSettings).toHaveBeenCalledWith(false),
+		);
+	});
+
+	it.each([
+		["a superadmin with a password turns it off", true, true],
+		["a superadmin with no password turns it on", false, false],
+	])("does not warn when %s", async (_l, hasPassword, enabled) => {
+		mocks.user = { id: "me", role: "superadmin", has_password: hasPassword };
+		mocks.api.getSettings.mockResolvedValue({
+			data: { portal_signin_enabled: enabled, can_change: true },
+		});
+		mocks.api.updateSettings.mockResolvedValue({
+			data: { portal_signin_enabled: !enabled, can_change: true },
+		});
+		renderCard();
+		fireEvent.click(await screen.findByRole("switch", { name: LABEL }));
+		await waitFor(() =>
+			expect(mocks.api.updateSettings).toHaveBeenCalledWith(!enabled),
+		);
+		expect(mocks.confirm).not.toHaveBeenCalled();
 	});
 });
