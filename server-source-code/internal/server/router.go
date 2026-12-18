@@ -544,23 +544,8 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 				r.With(middleware.RateLimitPerContext(redisResolver, "license-trial", 5, time.Hour)).Post("/trial", licenseHandler.StartTrial)
 				r.With(middleware.RateLimitPerContext(redisResolver, "license-trial-verify", 10, time.Hour)).Post("/trial/verify", licenseHandler.VerifyTrial)
 			})
-			// PatchMon-native Billing page (managed/cloud only). Both endpoints are
-			// double-gated: AdminMode=on AND can_manage_billing permission. When
-			// either fails we return 404 (not 403) so the surface area is invisible
-			// on self-hosted installs. Gating is enforced inside the handler rather
-			// than via middleware so both failure modes collapse to 404.
-			r.Get("/me/billing", billingHandler.GetMyBilling(permissionsStore))
+			// Cloud only (AdminMode + can_manage_billing, else 404): opens the Stripe customer portal for payment details.
 			r.Post("/me/billing/portal", billingHandler.GetMyBillingPortal(permissionsStore))
-			// Tier-change flow: preview (read-only upcoming-invoice estimate)
-			// and the mutating apply. Both inject the caller's context id
-			// server-side so one workspace cannot target another's sub.
-			r.Post("/me/billing/tier-change", billingHandler.PostMyBillingTierChange(permissionsStore))
-			r.Post("/me/billing/tier-change/preview", billingHandler.PostMyBillingTierChangePreview(permissionsStore))
-			// Pull-model host-count sync: proxied to the regional provisioner,
-			// which performs a live count on the tenant DB and pushes through
-			// to the manager + Stripe. Gated identically to the other billing
-			// endpoints (AdminMode + can_manage_billing; 404 on failure).
-			r.Post("/me/billing/sync", billingHandler.PostMyBillingSync(permissionsStore))
 			r.With(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitPassword)).Put("/auth/change-password", authHandler.ChangePassword)
 			r.Post("/auth/heartbeat", authHandler.Heartbeat)
 			r.Get("/auth/sessions", authHandler.GetSessions)

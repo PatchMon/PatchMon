@@ -3511,7 +3511,7 @@ What still works on such a plan:
 - **Switching SSO off.** You can switch it off at any time. You cannot switch it back on, or point it at a different provider, until your plan includes it.
 - **Discord sign-in** is separate and is not affected.
 
-To change your plan, open **Billing** in PatchMon, or ask the person who manages billing for your account.
+To change your plan, open **Settings > Licence** and choose **Manage billing and licence**, or ask the person who manages billing for your account.
 
 #### Signing in with Your PatchMon Account (PatchMon Cloud) {#signing-in-with-your-patchmon-account}
 

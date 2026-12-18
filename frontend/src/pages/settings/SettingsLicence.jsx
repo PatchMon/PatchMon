@@ -12,7 +12,6 @@ import {
 	Upload,
 } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
-import { Link } from "react-router-dom";
 import CountUp from "../../components/glass/CountUp";
 import { useGlassSegmented } from "../../components/glass/useGlassSegmented";
 import PageHeader, {
@@ -28,7 +27,7 @@ import {
 	licenseEntitlementsQuery,
 	licenseStatusQuery,
 } from "../../queries/pageQueries";
-import { formatRelativeTime, licenseAPI } from "../../utils/api";
+import { billingAPI, formatRelativeTime, licenseAPI } from "../../utils/api";
 import {
 	daysText,
 	FLAG_TEXT,
@@ -861,6 +860,21 @@ const SettingsLicence = () => {
 		}
 	}, [statusKey, queryClient]);
 
+	const paymentPortal = useMutation({
+		mutationFn: () =>
+			billingAPI
+				.createPortalSession(window.location.href)
+				.then((res) => res.data),
+		onSuccess: (data) => {
+			if (typeof data?.url === "string" && data.url.startsWith("https://")) {
+				window.location.assign(data.url);
+				return;
+			}
+			toast.error("The payment portal could not be opened.");
+		},
+		onError: () => toast.error("The payment portal could not be opened."),
+	});
+
 	const refresh = useMutation({
 		mutationFn: () => licenseAPI.refresh(),
 		onSuccess: () => {
@@ -952,10 +966,9 @@ const SettingsLicence = () => {
 	const viewStatus = { ...status, actions };
 	const showAdd = actions.activate || actions.upload || actions.request_file;
 	const billingInPortal = publicSettings?.billing_portal === true;
-	const showBillingLink =
-		managed &&
-		!billingInPortal &&
+	const showPaymentDetails =
 		publicSettings?.admin_mode === true &&
+		!billingInPortal &&
 		hasPermission("can_manage_billing");
 
 	return (
@@ -980,12 +993,20 @@ const SettingsLicence = () => {
 				releasing={release.isPending}
 			/>
 
-			{showBillingLink && (
+			{showPaymentDetails && (
 				<div className="card p-4 sm:p-6 flex flex-col gap-2 text-sm text-secondary-700 dark:text-secondary-200 sm:flex-row sm:items-center sm:justify-between">
-					<p>Plan changes are made in Billing.</p>
-					<Link to="/billing" className="btn-outline min-h-[44px] w-fit">
-						Open Billing
-					</Link>
+					<p>Your payment details are held by our payment provider.</p>
+					<button
+						type="button"
+						onClick={() => paymentPortal.mutate()}
+						disabled={paymentPortal.isPending}
+						className="btn-outline min-h-[44px] w-fit inline-flex items-center gap-2"
+					>
+						{paymentPortal.isPending && (
+							<RefreshCw className="h-4 w-4 animate-spin" />
+						)}
+						Manage payment details
+					</button>
 				</div>
 			)}
 
@@ -1000,7 +1021,7 @@ const SettingsLicence = () => {
 						rel="noopener noreferrer"
 						className="btn-outline min-h-[44px] w-fit"
 					>
-						Open the client portal
+						Manage billing and licence
 					</a>
 				</div>
 			)}

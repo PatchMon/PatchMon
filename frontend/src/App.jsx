@@ -16,7 +16,7 @@ import { isAuthPhase } from "./constants/authPhases";
 import { AuthProvider, useAuth } from "./contexts/AuthContext";
 import { ColorThemeProvider } from "./contexts/ColorThemeContext";
 import { ConfirmProvider } from "./contexts/ConfirmContext";
-import { SettingsProvider, useSettings } from "./contexts/SettingsContext";
+import { SettingsProvider } from "./contexts/SettingsContext";
 import { ThemeProvider } from "./contexts/ThemeContext";
 import { ToastProvider } from "./contexts/ToastContext";
 import { UpdateNotificationProvider } from "./contexts/UpdateNotificationContext";
@@ -64,7 +64,6 @@ const AiSettings = lazy(pageLoaders.AiSettings);
 const McpSettings = lazy(pageLoaders.McpSettings);
 const DiscordSettings = lazy(pageLoaders.DiscordSettings);
 const OidcSettings = lazy(pageLoaders.OidcSettings);
-const Billing = lazy(pageLoaders.Billing);
 const SettingsLicence = lazy(pageLoaders.SettingsLicence);
 const Vulnerabilities = lazy(pageLoaders.Vulnerabilities);
 const Policies = lazy(pageLoaders.Policies);
@@ -360,11 +359,7 @@ export function AppRoutes() {
 					/>
 					<Route
 						path="/billing"
-						element={
-							<ProtectedRoute requirePermission="can_manage_billing">
-								<BillingOrPortal />
-							</ProtectedRoute>
-						}
+						element={<Navigate to="/settings/licence" replace />}
 					/>
 					<Route
 						path="/permissions"
@@ -583,14 +578,6 @@ export function AppRoutes() {
 		</Suspense>
 	);
 }
-
-const BillingOrPortal = () => {
-	const { settings } = useSettings();
-	if (settings?.billing_portal === true) {
-		return <Navigate to="/settings/licence" replace />;
-	}
-	return <Billing />;
-};
 
 const OptionsRedirect = () => {
 	const { search } = useLocation();

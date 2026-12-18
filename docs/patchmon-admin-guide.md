@@ -444,7 +444,7 @@ Shows which edition this server runs, the licence status, its limits and usage, 
 
 **Edition badge.** The badge next to the logo shows **PRO** when the licence holds a PRO module, including during the grace period and when it is read-only. Otherwise it shows **CE** (Community Edition).
 
-**macOS options without a licence.** When macOS is not licensed, the macOS options in **Add Host**, the host credentials window and **Integrations** stay visible with a **No licence** badge. Pressing one opens **Settings > Licence** for licence managers, or **Billing** in PatchMon Cloud for billing managers. Anyone else sees a message asking them to contact an administrator.
+**macOS options without a licence.** When macOS is not licensed, the macOS options in **Add Host**, the host credentials window and **Integrations** stay visible with a **No licence** badge. Pressing one opens **Settings > Licence** for licence managers. Anyone else sees a message asking them to contact an administrator.
 
 The page shows:
 
@@ -465,7 +465,7 @@ When the server can reach the licence service and has no licence, a **Free trial
 
 **Remove licence** turns the PRO modules off on this server; their data is kept and core features are unaffected. For an online licence it also releases the licence so you can activate it on another server. If the licence service cannot be reached, PatchMon offers **Remove from this server only**; you may need to contact us before using that licence elsewhere.
 
-If the operator has set `PATCHMON_LICENSE_FILE`, the page shows **Supplied by PATCHMON_LICENSE_FILE** and the licence cannot be changed here. On PatchMon Cloud the page is read-only and says **Your licence is managed by PatchMon Cloud**. Where your billing is handled in the PatchMon client portal, the page links to it and the **Billing** page is not shown; otherwise plan changes are made in **Billing**. The badge next to the PatchMon name shows your licence's label, such as **Cloud Pro** or **Cloud Free**, or **Cloud** when the licence has no label. See the Operator Guide, *PatchMon Environment Variables Reference*, *18. Licensing*.
+If the operator has set `PATCHMON_LICENSE_FILE`, the page shows **Supplied by PATCHMON_LICENSE_FILE** and the licence cannot be changed here. On PatchMon Cloud the page is read-only and says **Your licence is managed by PatchMon Cloud**. PatchMon has no billing page of its own. On PatchMon Cloud, **Manage billing and licence** opens the PatchMon client portal, where plans, invoices and payment details are managed. Accounts still paid by card through our previous payment provider see **Manage payment details** instead, until they move to the client portal. Self-hosted installs show the licence only. The badge next to the PatchMon name shows your licence's label, such as **Cloud Pro** or **Cloud Free**, or **Cloud** when the licence has no label. See the Operator Guide, *PatchMon Environment Variables Reference*, *18. Licensing*.
 
 **When a licence ends.** After the expiry date the licence enters its grace period and everything keeps working. When grace ends, PRO modules turn **Read-only**: nothing is deleted and core features are unaffected, and the licence's limits no longer apply. Macs that are already enrolled keep reporting, but new Macs cannot enrol and Macs cannot be patched.
 
@@ -5612,7 +5612,7 @@ Organisation-wide control.
 | `can_manage_license` | Manage licence | Activate, upload, refresh and remove the licence, and start a trial. Granted to `superadmin` and `admin` by default. See [Licence](#licence) |
 | `can_export_data` | Export Data | Download and export data and reports |
 
-> **Billing:** On PatchMon Cloud there is also a `can_manage_billing` permission that governs access to the Billing page. On self-hosted instances this permission exists in the schema but the Billing page is not enabled by default.
+> **Billing:** On PatchMon Cloud the `can_manage_billing` permission shows **Manage payment details** on **Settings > Licence** for accounts still paid through our previous payment provider. It has no effect on self-hosted installs.
 
 ---
 

@@ -1,22 +1,16 @@
 import { ArrowUpRight, Lock, Mail } from "lucide-react";
 import { Link } from "react-router-dom";
 import { useAuth } from "../contexts/AuthContext";
-import { useSettings } from "../contexts/SettingsContext";
 
 const UpgradeRequiredContent = ({ module: moduleKey, variant = "page" }) => {
-	const { hasPermission, canManageLicense, entitlements } = useAuth();
-	const { settings: publicSettings } = useSettings();
+	const { canManageLicense, entitlements } = useAuth();
 
 	const label =
 		entitlements?.catalogue?.find((entry) => entry.key === moduleKey)?.label ??
 		moduleKey;
-	const cloud = publicSettings?.admin_mode === true;
-	const link =
-		cloud && hasPermission("can_manage_billing")
-			? { to: "/billing", text: "Open Billing" }
-			: !cloud && canManageLicense()
-				? { to: "/settings/licence", text: "Open Licence settings" }
-				: null;
+	const link = canManageLicense()
+		? { to: "/settings/licence", text: "Open Licence settings" }
+		: null;
 
 	const containerCls =
 		variant === "inline"

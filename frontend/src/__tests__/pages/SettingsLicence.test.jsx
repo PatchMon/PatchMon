@@ -11,7 +11,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import SettingsLicence, {
 	MAX_LICENCE_FILE_BYTES,
 } from "../../pages/settings/SettingsLicence";
-import { licenseAPI } from "../../utils/api";
+import { billingAPI, licenseAPI } from "../../utils/api";
 
 const toast = vi.hoisted(() => ({
 	success: vi.fn(),
@@ -48,6 +48,7 @@ vi.mock("../../utils/api", async (importOriginal) => ({
 		verifyTrial: vi.fn(),
 		downloadRequestFile: vi.fn(),
 	},
+	billingAPI: { createPortalSession: vi.fn() },
 }));
 
 const ALL_ACTIONS = {
@@ -380,7 +381,7 @@ describe("SettingsLicence states", () => {
 		).toBeInTheDocument();
 	});
 
-	it("shows managed text, a billing link and no actions in admin mode", async () => {
+	it("shows managed text, a payment-details button and no actions in admin mode", async () => {
 		auth.hasPermission = (p) => p === "can_manage_billing";
 		publicSettings.value = { admin_mode: true };
 		renderPage({
@@ -394,15 +395,91 @@ describe("SettingsLicence states", () => {
 		expect(
 			await screen.findByText("Your licence is managed by PatchMon Cloud."),
 		).toBeInTheDocument();
-		expect(screen.getByRole("link", { name: "Open Billing" })).toHaveAttribute(
-			"href",
-			"/billing",
-		);
+		expect(
+			screen.getByRole("button", { name: "Manage payment details" }),
+		).toBeInTheDocument();
+		expect(screen.queryByRole("link", { name: /Billing/ })).toBeNull();
 		expect(screen.queryByText("Add or change licence")).not.toBeInTheDocument();
 		expect(screen.queryByText("Free trial")).not.toBeInTheDocument();
 		expect(
 			screen.queryByRole("button", { name: "Remove licence" }),
 		).not.toBeInTheDocument();
+	});
+
+	it("links to the client portal, not the payment provider, when billing is in the portal", async () => {
+		auth.hasPermission = (p) => p === "can_manage_billing";
+		publicSettings.value = { admin_mode: true, billing_portal: true };
+		renderPage({
+			...base,
+			state: "active",
+			source: "provisioned",
+			managed: true,
+			licence,
+			actions: {},
+		});
+		expect(
+			await screen.findByRole("link", { name: "Manage billing and licence" }),
+		).toHaveAttribute("href", "https://portal.patchmon.net");
+		expect(
+			screen.queryByRole("button", { name: "Manage payment details" }),
+		).toBeNull();
+	});
+
+	it("opens the payment provider's portal from Manage payment details", async () => {
+		auth.hasPermission = (p) => p === "can_manage_billing";
+		publicSettings.value = { admin_mode: true };
+		billingAPI.createPortalSession.mockResolvedValueOnce({
+			data: { url: "https://billing.example.invalid/session" },
+		});
+		const assign = vi.fn();
+		const original = window.location;
+		Object.defineProperty(window, "location", {
+			configurable: true,
+			value: { ...original, assign },
+		});
+		try {
+			renderPage({
+				...base,
+				state: "active",
+				source: "provisioned",
+				managed: true,
+				licence,
+				actions: {},
+			});
+			fireEvent.click(
+				await screen.findByRole("button", { name: "Manage payment details" }),
+			);
+			await waitFor(() =>
+				expect(assign).toHaveBeenCalledWith(
+					"https://billing.example.invalid/session",
+				),
+			);
+		} finally {
+			Object.defineProperty(window, "location", {
+				configurable: true,
+				value: original,
+			});
+		}
+	});
+
+	it("shows no billing pointer on a self-hosted install", async () => {
+		auth.hasPermission = () => true;
+		publicSettings.value = { admin_mode: false };
+		renderPage({
+			...base,
+			state: "active",
+			source: "online",
+			licence,
+			actions: {},
+		});
+		await waitFor(() => expect(licenseAPI.getStatus).toHaveBeenCalled());
+		expect(await screen.findByText("Modules")).toBeInTheDocument();
+		expect(
+			screen.queryByRole("button", { name: "Manage payment details" }),
+		).toBeNull();
+		expect(
+			screen.queryByRole("link", { name: "Manage billing and licence" }),
+		).toBeNull();
 	});
 
 	it("shows the error panel and retries", async () => {
