@@ -201,7 +201,7 @@ func TestEveryRevocationDeletesCalendarFeeds(t *testing.T) {
 				return err
 			}
 			a.KeepSessionID = sess.ID
-			return s.SetFirstPasswordRevoking(ctx, u, sess.ID, "h", a, AuditEntry{Event: "user_password_set", ActorUserID: u, TargetUserID: u})
+			return s.SetFirstPasswordRevoking(ctx, u, sess.ID, time.Now(), "h", a, AuditEntry{Event: "user_password_set", ActorUserID: u, TargetUserID: u})
 		}},
 	} {
 		t.Run(c.op, func(t *testing.T) {
