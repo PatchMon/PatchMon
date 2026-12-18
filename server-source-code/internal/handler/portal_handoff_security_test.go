@@ -333,3 +333,13 @@ func TestPortalOffKeepsASuperadminWayIn(t *testing.T) {
 		}
 	})
 }
+
+func TestAdminUserObjectSaysWhichSignInsAreLinked(t *testing.T) {
+	discord := "424242"
+	if resp := userToAdminResponse(&models.User{DiscordID: &discord}); resp["discord_linked"] != true || resp["oidc_linked"] != false {
+		t.Fatalf("Discord-linked user: %v", resp)
+	}
+	if resp := userToAdminResponse(&models.User{}); resp["discord_linked"] != false {
+		t.Fatalf("plain user: %v", resp)
+	}
+}
