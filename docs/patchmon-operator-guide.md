@@ -1884,6 +1884,8 @@ The first time you open a fresh PatchMon install in a browser, you see the **fir
 
 The wizard only runs while no admin user exists in the database. Once the superadmin account is created, the wizard disappears forever and the login page takes over.
 
+> **PatchMon Cloud:** a new Cloud instance has no setup wizard. The person who signed up for it opens the instance and clicks **Continue with your PatchMon account**, which makes them its first superadmin. See [Signing in with your PatchMon account](#signing-in-with-your-patchmon-account).
+
 This page walks through every step so you know what to expect.
 
 #### Prerequisites
@@ -2542,6 +2544,16 @@ OIDC_AUTO_CREATE_USERS=true
 OIDC_DEFAULT_ROLE=user
 OIDC_BUTTON_TEXT=Login with Keycloak
 ```
+
+#### Client Portal Sign-in (PatchMon Cloud)
+
+These three variables let PatchMon Cloud instances accept **Continue with your PatchMon account** sign-ins from the PatchMon client portal. They have no effect on a self-hosted server: leave them unset. If any one of them is set, all three must be set and valid, or the server will not start. They are read from the environment only, at startup. See [Signing in with your PatchMon account](#signing-in-with-your-patchmon-account).
+
+| Variable | Default | Required | Description |
+|----------|---------|----------|-------------|
+| `PORTAL_HANDOFF_PUBLIC_KEYS` | _(none)_ | No | The client portal's public signing keys, as `keyid=key`, comma-separated. Each key is the base64 encoding of a 32-byte Ed25519 public key. List two while a key is being replaced. |
+| `PORTAL_HANDOFF_ISSUER` | _(none)_ | No | The issuer name the client portal puts in every sign-in it signs. Must match exactly. |
+| `PORTAL_HANDOFF_URL` | _(none)_ | No | The client portal address PatchMon sends the browser to. Must be an `https` URL with no user name, password or `#` fragment, and must not already contain `ctx` or `state` query parameters, which PatchMon adds. |
 
 ---
 
@@ -3473,6 +3485,12 @@ What still works on such a plan:
 - **Discord sign-in** is separate and is not affected.
 
 To change your plan, open **Billing** in PatchMon, or ask the person who manages billing for your account.
+
+#### Signing in with Your PatchMon Account (PatchMon Cloud) {#signing-in-with-your-patchmon-account}
+
+PatchMon Cloud instances also offer **Continue with your PatchMon account** on the sign-in page, which signs people in with their PatchMon client portal account. It is separate from your own identity provider: it does not use the OIDC settings, is available whatever your plan, and does not stop OIDC sign-in from working. It does follow **Disable local auth**: while that is on, the button is hidden and such sign-ins are refused, so OIDC stays the only way in.
+
+Only people who already have an active user in the instance can use it, matched by email address the first time; it never creates users, apart from making the person who signed up for the instance its first superadmin. Two-factor authentication is still asked for. A superadmin can turn it off for the instance with the **Continue with your PatchMon account** switch in the **PatchMon account sign-in** panel of **Settings → OIDC / SSO**. Full details, including what users see the first time, are in the admin guide under Users, Roles, and RBAC: Signing in with your PatchMon account.
 
 #### OIDC Banners / Restrictions Appearing When They Shouldn't
 
