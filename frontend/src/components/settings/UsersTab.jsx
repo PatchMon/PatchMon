@@ -1534,6 +1534,9 @@ const EditUserModal = ({
 			});
 			toast.success(`User "${formData.username.trim()}" updated`);
 		} catch (err) {
+			if (err.response?.status === 409) {
+				setFormData((prev) => ({ ...prev, email: user.email || "" }));
+			}
 			setError(err.response?.data?.error || "Failed to update user");
 		}
 	};

@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
 	user: {},
 	tfaStatus: vi.fn(),
 	changePassword: vi.fn(),
+	updateProfile: vi.fn(),
 	refetchUser: vi.fn(),
 	discordUnlink: vi.fn(),
 }));
@@ -15,7 +16,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock("../../contexts/AuthContext", () => ({
 	useAuth: () => ({
 		user: mocks.user,
-		updateProfile: vi.fn(),
+		updateProfile: mocks.updateProfile,
 		changePassword: mocks.changePassword,
 		refetchUser: mocks.refetchUser,
 	}),
@@ -297,5 +298,49 @@ describe("Profile Discord unlink guard", () => {
 			"title",
 			"Cannot unlink - no other login method available",
 		);
+	});
+});
+
+describe("Profile email change refused by the server", () => {
+	const MESSAGE =
+		"This change would leave no active superadmin who can sign in with a PatchMon password, through the client portal or with SSO. Give another superadmin a way in first.";
+
+	it("shows the refusal and puts the saved email back", async () => {
+		mocks.user = { ...baseUser, has_password: false };
+		mocks.updateProfile.mockResolvedValue({
+			success: false,
+			status: 409,
+			error: MESSAGE,
+		});
+		renderAt("profile");
+		const email = await screen.findByLabelText("Email Address");
+		fireEvent.change(email, {
+			target: { name: "email", value: "new@corp.test" },
+		});
+		expect(email).toHaveValue("new@corp.test");
+		fireEvent.click(screen.getByRole("button", { name: "Save Changes" }));
+		expect(await screen.findByText(MESSAGE)).toBeInTheDocument();
+		expect(screen.getByLabelText("Email Address")).toHaveValue(
+			"owner@corp.test",
+		);
+	});
+
+	it("keeps the typed email after any other refusal", async () => {
+		mocks.user = { ...baseUser, has_password: true };
+		mocks.updateProfile.mockResolvedValue({
+			success: false,
+			status: 400,
+			error: "Invalid email address",
+		});
+		renderAt("profile");
+		const email = await screen.findByLabelText("Email Address");
+		fireEvent.change(email, {
+			target: { name: "email", value: "new@corp.test" },
+		});
+		fireEvent.click(screen.getByRole("button", { name: "Save Changes" }));
+		expect(
+			await screen.findByText("Invalid email address"),
+		).toBeInTheDocument();
+		expect(screen.getByLabelText("Email Address")).toHaveValue("new@corp.test");
 	});
 });

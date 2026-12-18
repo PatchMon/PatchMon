@@ -275,6 +275,23 @@ describe("OidcSettings refusal when no superadmin keeps a way in", () => {
 		expect(await screen.findByRole("alert")).toHaveTextContent(MESSAGE);
 	});
 
+	it("shows the refusal when turning SSO off and leaves it on", async () => {
+		const keepWayIn =
+			"This change would leave no active superadmin who can sign in with a PatchMon password, through the client portal or with SSO. Give another superadmin a way in first.";
+		mocks.api.updateSettings.mockRejectedValue(
+			Object.assign(new Error("409"), {
+				response: { status: 409, data: { error: keepWayIn } },
+			}),
+		);
+		renderPage({ oidc_enabled: true });
+		fireEvent.click(await enableToggle());
+		expect(await screen.findByRole("alert")).toHaveTextContent(keepWayIn);
+		expect(
+			screen.getByRole("switch", { name: "Enable OIDC / SSO" }),
+		).toHaveAttribute("aria-checked", "true");
+		expect(mocks.toast.error).not.toHaveBeenCalled();
+	});
+
 	it("keeps other failures as a toast", async () => {
 		mocks.api.updateSettings.mockRejectedValue(
 			Object.assign(new Error("500"), {

@@ -581,7 +581,11 @@ export const AuthProvider = ({ children }) => {
 					};
 				}
 
-				return { success: false, error: data.error || "Update failed" };
+				return {
+					success: false,
+					error: data.error || "Update failed",
+					status: response.status,
+				};
 			}
 		} catch (error) {
 			// Check for CORS/network errors first

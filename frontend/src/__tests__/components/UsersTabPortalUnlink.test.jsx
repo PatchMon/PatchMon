@@ -331,4 +331,21 @@ describe("unlinking a user's client portal sign-in", () => {
 		).toBeInTheDocument();
 		expect(screen.getByRole("button", { name: BUTTON })).toBeInTheDocument();
 	});
+
+	it("puts the saved email back when the server refuses the edit", async () => {
+		const message =
+			"This change would leave no active superadmin who can sign in with a PatchMon password, through the client portal or with SSO. Give another superadmin a way in first.";
+		adminUsersAPI.update.mockRejectedValue(
+			Object.assign(new Error("409"), {
+				response: { status: 409, data: { error: message } },
+			}),
+		);
+		await openEditor([user({ role: "superadmin" })]);
+		const email = screen.getByLabelText(/^Email/);
+		fireEvent.change(email, { target: { value: "new@corp.test" } });
+		fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+		await waitFor(() => expect(adminUsersAPI.update).toHaveBeenCalled());
+		expect(await screen.findByRole("alert")).toHaveTextContent(message);
+		expect(screen.getByLabelText(/^Email/)).toHaveValue("a@x.test");
+	});
 });

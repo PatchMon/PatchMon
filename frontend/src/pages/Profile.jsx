@@ -277,6 +277,9 @@ const Profile = () => {
 			if (result.success) {
 				setMessage({ type: "success", text: "Profile updated successfully!" });
 			} else {
+				if (result.status === 409) {
+					setProfileData((prev) => ({ ...prev, email: user?.email || "" }));
+				}
 				setMessage({
 					type: "error",
 					text: result.error || "Failed to update profile",
