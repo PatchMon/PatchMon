@@ -279,6 +279,10 @@ func (h *PortalHandoffHandler) Callback(w http.ResponseWriter, r *http.Request) 
 		}
 		Error(w, http.StatusForbidden, portalMsgNoAccount)
 		return
+	case outcome == portalReconfirm:
+		h.refuse(r, claims, user.ID, "email_mismatch")
+		h.startPendingLink(w, r, user, claims)
+		return
 	case outcome == portalNeedsConfirmation:
 		h.startPendingLink(w, r, user, claims)
 		return
@@ -294,11 +298,12 @@ const (
 	portalSignIn portalOutcome = iota + 1
 	portalLinkedNow
 	portalNeedsConfirmation
+	portalReconfirm
 	portalOwnerCreated
 )
 
-// resolveUser: the user bound to the subject; else an active user with the same email, bound now only without a password or 2FA;
-// else, for the owner before setup, the first superadmin. Never creates any other user.
+// resolveUser: the user bound to the subject while its email still matches; else an active user with the same email, bound now
+// only without a password or 2FA; else, for the owner before setup, the first superadmin. Never creates any other user.
 func (h *PortalHandoffHandler) resolveUser(r *http.Request, c *portalhandoff.Claims) (*models.User, portalOutcome, string, error) {
 	ctx := r.Context()
 	user, err := h.users.GetByPortalSubject(ctx, c.Subject)
@@ -307,7 +312,13 @@ func (h *PortalHandoffHandler) resolveUser(r *http.Request, c *portalhandoff.Cla
 		if !user.IsActive {
 			return user, 0, "account_disabled", nil
 		}
-		return user, portalSignIn, "", nil
+		if portalEmailsMatch(user.Email, c.Email) {
+			return user, portalSignIn, "", nil
+		}
+		if hasOwnCredential(user) {
+			return user, portalReconfirm, "", nil
+		}
+		return user, 0, "email_mismatch", nil
 	case !errors.Is(err, pgx.ErrNoRows):
 		return nil, 0, "", err
 	}
@@ -320,6 +331,9 @@ func (h *PortalHandoffHandler) resolveUser(r *http.Request, c *portalhandoff.Cla
 	}
 	if err != nil {
 		return nil, 0, "", err
+	}
+	if !portalEmailsMatch(user.Email, c.Email) {
+		return nil, 0, "no_matching_user", nil
 	}
 	if !user.IsActive {
 		return user, 0, "account_disabled", nil
@@ -359,10 +373,14 @@ func (h *PortalHandoffHandler) createOwner(r *http.Request, c *portalhandoff.Cla
 		return nil, 0, "", err
 	}
 	if !done {
+		email := c.Email
+		if isASCII(email) {
+			email = strings.ToLower(email)
+		}
 		u := &models.User{
 			ID:        uuid.New().String(),
 			Username:  portalUsername(c.Email),
-			Email:     strings.ToLower(c.Email),
+			Email:     email,
 			Role:      "superadmin",
 			IsActive:  true,
 			FirstName: strPtr(c.GivenName),
@@ -383,10 +401,27 @@ func (h *PortalHandoffHandler) createOwner(r *http.Request, c *portalhandoff.Cla
 			return nil, 0, "", err
 		}
 	}
-	if bound, err := h.users.GetByPortalSubject(ctx, c.Subject); err == nil && bound.IsActive {
+	if bound, err := h.users.GetByPortalSubject(ctx, c.Subject); err == nil && bound.IsActive && portalEmailsMatch(bound.Email, c.Email) {
 		return bound, portalSignIn, "", nil
 	}
 	return nil, 0, "no_matching_user", nil
+}
+
+// portalEmailsMatch folds case only for ASCII addresses: the portal and Postgres lower-case non-ASCII differently.
+func portalEmailsMatch(a, b string) bool {
+	if a == b {
+		return true
+	}
+	return isASCII(a) && isASCII(b) && strings.EqualFold(a, b)
+}
+
+func isASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			return false
+		}
+	}
+	return true
 }
 
 func portalUsername(email string) string {
@@ -474,25 +509,30 @@ func (h *PortalHandoffHandler) confirmPendingLink(w http.ResponseWriter, r *http
 		Error(w, http.StatusGone, pendingLinkGoneMessage)
 		return
 	}
-	linked, err := h.users.LinkPortalIfUnlinked(ctx, user.ID, pending.Sub)
-	if errors.Is(err, store.ErrPortalSubjectTaken) {
-		h.auth.recordAuditAsyncFor(r, auditEventPortalLinkRefused, user.ID, false, map[string]any{"reason": "subject_taken", "sub": pending.Sub})
-		Error(w, http.StatusConflict, "This client portal account is already connected to another PatchMon account.")
-		return
+	method := "owner_confirmed"
+	if user.PortalSubject != nil && *user.PortalSubject == pending.Sub {
+		method = "owner_reconfirmed"
+	} else {
+		linked, err := h.users.LinkPortalIfUnlinked(ctx, user.ID, pending.Sub)
+		if errors.Is(err, store.ErrPortalSubjectTaken) {
+			h.auth.recordAuditAsyncFor(r, auditEventPortalLinkRefused, user.ID, false, map[string]any{"reason": "subject_taken", "sub": pending.Sub})
+			Error(w, http.StatusConflict, "This client portal account is already connected to another PatchMon account.")
+			return
+		}
+		if err != nil || !linked {
+			h.auth.recordAuditAsyncFor(r, auditEventPortalLinkRefused, user.ID, false, map[string]any{"reason": "already_linked", "sub": pending.Sub})
+			Error(w, http.StatusConflict, "This account is already connected to a client portal account. Start again from the sign-in page.")
+			return
+		}
+		h.auth.recordAuditAsyncFor(r, auditEventPortalLinkConfirmed, user.ID, true, map[string]any{"sub": pending.Sub, "issuer": pending.Issuer})
+		sub := pending.Sub
+		user.PortalSubject = &sub
 	}
-	if err != nil || !linked {
-		h.auth.recordAuditAsyncFor(r, auditEventPortalLinkRefused, user.ID, false, map[string]any{"reason": "already_linked", "sub": pending.Sub})
-		Error(w, http.StatusConflict, "This account is already connected to a client portal account. Start again from the sign-in page.")
-		return
-	}
-	h.auth.recordAuditAsyncFor(r, auditEventPortalLinkConfirmed, user.ID, true, map[string]any{"sub": pending.Sub, "issuer": pending.Issuer})
-	sub := pending.Sub
-	user.PortalSubject = &sub
 	if status, msg := h.startSession(w, r, user); status != 0 {
 		Error(w, status, msg)
 		return
 	}
-	h.auth.recordAuditAsyncFor(r, auditEventPortalLogin, user.ID, true, map[string]any{"sub": pending.Sub, "issuer": pending.Issuer, "method": "owner_confirmed"})
+	h.auth.recordAuditAsyncFor(r, auditEventPortalLogin, user.ID, true, map[string]any{"sub": pending.Sub, "issuer": pending.Issuer, "method": method})
 	JSON(w, http.StatusOK, map[string]any{"redirect": portalSuccessPath})
 }
 

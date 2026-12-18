@@ -2,6 +2,7 @@ package portalhandoff
 
 import (
 	"crypto/ed25519"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -296,5 +297,16 @@ func TestParsePublicKeys(t *testing.T) {
 		if _, err := ParsePublicKeys(bad); err == nil {
 			t.Errorf("accepted %q", bad)
 		}
+	}
+}
+
+func TestVerifyAcceptsTheEmailBoundContactSubject(t *testing.T) {
+	f := newFixture(t)
+	c := f.claims()
+	sum := sha256.Sum256([]byte(strings.ToLower(strings.TrimSpace(c.Email))))
+	c.Subject = "contact:42-" + base64.RawURLEncoding.EncodeToString(sum[:])[:22]
+	got, err := f.v.Verify(f.sign(t, "k1", c), f.expect())
+	if err != nil || got.Subject != c.Subject {
+		t.Fatalf("got %+v, %v", got, err)
 	}
 }

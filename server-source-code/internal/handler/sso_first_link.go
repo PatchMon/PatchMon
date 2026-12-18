@@ -43,7 +43,7 @@ func pendingLinkMethod(p *store.OidcPendingLink) string {
 
 func pendingLinkBound(u *models.User, p *store.OidcPendingLink) bool {
 	if pendingLinkMethod(p) == pendingLinkMethodPortal {
-		return u.PortalSubject != nil
+		return u.PortalSubject != nil && *u.PortalSubject != p.Sub
 	}
 	return u.OidcSub != nil
 }

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -225,6 +226,21 @@ func (f *portalFixture) userCount() int {
 	return n
 }
 
+// portalSub is the portal's subject: contact id plus the first 22 characters of base64url(sha256(lower(trim(email)))).
+func portalSub(id, email string) string {
+	sum := sha256.Sum256([]byte(strings.ToLower(strings.TrimSpace(email))))
+	return "contact:" + id + "-" + base64.RawURLEncoding.EncodeToString(sum[:])[:22]
+}
+
+func pendingCookie(rec *httptest.ResponseRecorder) *http.Cookie {
+	for _, c := range rec.Result().Cookies() {
+		if c.Name == oidcPendingLinkCookie && c.Value != "" {
+			return c
+		}
+	}
+	return nil
+}
+
 func signedIn(rec *httptest.ResponseRecorder) bool {
 	return rec.Code == http.StatusOK && strings.Contains(rec.Body.String(), `"redirect":"/?portal=success"`) && hasCookie(rec, "token") && hasCookie(rec, "refresh_token")
 }
@@ -313,11 +329,12 @@ func TestPortalHandoffSignIn(t *testing.T) {
 		}
 	})
 
-	t.Run("bound user signs in, whatever email the portal now sends", func(t *testing.T) {
+	t.Run("bound user signs in when the email matches, ASCII case ignored", func(t *testing.T) {
 		f := newPortalFixture(t)
-		u := f.create("bound", "bound@example.test", true, false, true)
-		f.bind(u, "contact:7")
-		rec := f.handoff(f.claims("contact:7", "renamed@example.test", ""))
+		u := f.create("bound", "Bound@Example.test", true, false, true)
+		sub := portalSub("7", "bound@example.test")
+		f.bind(u, sub)
+		rec := f.handoff(f.claims(sub, "bound@example.test", ""))
 		if !signedIn(rec) {
 			t.Fatalf("%d %s", rec.Code, rec.Body.String())
 		}
@@ -669,6 +686,23 @@ func TestPortalHandoffOwnerBecomesFirstSuperadmin(t *testing.T) {
 		}
 	})
 
+	t.Run("non-ASCII owner email is stored as sent, so the next sign-in matches", func(t *testing.T) {
+		f := newPortalFixture(t)
+		sub := portalSub("74", "Zoë@Example.test")
+		c := f.claims(sub, "Zoë@Example.test", "")
+		c.Owner = true
+		if rec := f.handoff(c); !signedIn(rec) {
+			t.Fatalf("owner: %d %s", rec.Code, rec.Body.String())
+		}
+		u, err := f.users.GetByPortalSubject(f.ctx, sub)
+		if err != nil || u.Email != "Zoë@Example.test" {
+			t.Fatalf("owner %+v %v", u, err)
+		}
+		if rec := f.handoff(f.claims(sub, "Zoë@Example.test", "")); !signedIn(rec) {
+			t.Fatalf("next sign-in: %d %s", rec.Code, rec.Body.String())
+		}
+	})
+
 	t.Run("not owner before setup creates nobody", func(t *testing.T) {
 		f := newPortalFixture(t)
 		if rec := f.handoff(f.claims("contact:73", "someone@example.test", "")); rec.Code != http.StatusForbidden || f.userCount() != 0 {
@@ -828,5 +862,114 @@ func TestLoginSettingsSkipsTheWizardWhereSetupIsThroughThePortal(t *testing.T) {
 	f.create("first", "first@example.test", false, false, true)
 	if body := get(f.ctx, f.auth.cfg); !strings.Contains(body, off) || !strings.Contains(body, `"hasAdminUsers":true`) {
 		t.Fatalf("after setup: %s", body)
+	}
+}
+
+func TestPortalHandoffBoundUserEmailMustStillMatch(t *testing.T) {
+	t.Run("changed PatchMon email asks the owner to confirm, then signs in without rebinding", func(t *testing.T) {
+		f := newPortalFixture(t)
+		u := f.create("owner", "owner@example.test", true, false, true)
+		sub := portalSub("90", "owner@example.test")
+		f.bind(u, sub)
+		if _, err := f.d.Exec(f.ctx, `UPDATE users SET email = 'moved@example.test' WHERE id = $1`, u.ID); err != nil {
+			t.Fatal(err)
+		}
+		rec := f.handoff(f.claims(sub, "owner@example.test", ""))
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"confirmLink":true`) || hasCookie(rec, "token") {
+			t.Fatalf("%d %s", rec.Code, rec.Body.String())
+		}
+		if f.audit(auditEventPortalLoginRefused) != 1 {
+			t.Fatal("mismatch not audited")
+		}
+		pending := pendingCookie(rec)
+		if pending == nil {
+			t.Fatal("no pending-link cookie")
+		}
+		get := httptest.NewRecorder()
+		greq := httptest.NewRequest(http.MethodGet, oidcPendingLinkPath, nil).WithContext(f.ctx)
+		greq.AddCookie(pending)
+		f.oh.PendingLink(get, greq)
+		if get.Code != http.StatusOK || !strings.Contains(get.Body.String(), `"method":"portal"`) {
+			t.Fatalf("pending: %d %s", get.Code, get.Body.String())
+		}
+		confirm := func(password string) *httptest.ResponseRecorder {
+			b, _ := json.Marshal(map[string]string{"password": password})
+			req := httptest.NewRequest(http.MethodPost, oidcPendingLinkPath, bytes.NewReader(b)).WithContext(f.ctx)
+			req.RemoteAddr = "198.51.100.34:40000"
+			req.AddCookie(pending)
+			out := httptest.NewRecorder()
+			f.oh.ConfirmPendingLink(out, req)
+			return out
+		}
+		if out := confirm("wrong-password"); out.Code != http.StatusUnauthorized || hasCookie(out, "token") {
+			t.Fatalf("wrong password: %d %s", out.Code, out.Body.String())
+		}
+		if out := confirm(hardeningPassword); !signedIn(out) {
+			t.Fatalf("confirm: %d %s", out.Code, out.Body.String())
+		}
+		after := f.reload(u.ID)
+		if after.PortalSubject == nil || *after.PortalSubject != sub || after.Email != "moved@example.test" {
+			t.Fatalf("binding or email changed: %v %s", after.PortalSubject, after.Email)
+		}
+		if rec := f.handoff(f.claims(sub, "owner@example.test", "")); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"confirmLink":true`) {
+			t.Fatalf("still mismatched, so still asks: %d %s", rec.Code, rec.Body.String())
+		}
+	})
+
+	t.Run("changed email on a user with no own credential is refused", func(t *testing.T) {
+		f := newPortalFixture(t)
+		u := f.create("nocred", "nocred@example.test", false, false, true)
+		sub := portalSub("91", "nocred@example.test")
+		f.bind(u, sub)
+		if _, err := f.d.Exec(f.ctx, `UPDATE users SET email = 'moved@example.test' WHERE id = $1`, u.ID); err != nil {
+			t.Fatal(err)
+		}
+		rec := f.handoff(f.claims(sub, "nocred@example.test", ""))
+		if rec.Code != http.StatusForbidden || hasCookie(rec, "token") || pendingCookie(rec) != nil {
+			t.Fatalf("%d %s", rec.Code, rec.Body.String())
+		}
+	})
+
+	t.Run("non-ASCII addresses must match exactly", func(t *testing.T) {
+		f := newPortalFixture(t)
+		bound := f.create("jurgen", "jürgen@example.test", false, false, true)
+		sub := portalSub("92", "jürgen@example.test")
+		f.bind(bound, sub)
+		if rec := f.handoff(f.claims(sub, "jürgen@example.test", "")); !signedIn(rec) {
+			t.Fatalf("exact: %d %s", rec.Code, rec.Body.String())
+		}
+		if rec := f.handoff(f.claims(sub, "JÜRGEN@example.test", "")); rec.Code != http.StatusForbidden || hasCookie(rec, "token") {
+			t.Fatalf("case differs outside ASCII: %d %s", rec.Code, rec.Body.String())
+		}
+		unbound := f.create("zoe", "zoë@example.test", false, false, true)
+		if rec := f.handoff(f.claims(portalSub("93", "ZOË@example.test"), "ZOË@example.test", "")); rec.Code != http.StatusForbidden || hasCookie(rec, "token") {
+			t.Fatalf("email match outside ASCII: %d %s", rec.Code, rec.Body.String())
+		}
+		if f.reload(unbound.ID).PortalSubject != nil {
+			t.Fatal("bound on a non-ASCII case-folded match")
+		}
+	})
+}
+
+func TestPortalHandoffLoginKeepsThePortalURLQuery(t *testing.T) {
+	f := newPortalFixture(t)
+	cfg := *f.auth.cfg
+	cfg.PortalHandoffURL = portalTestURL + "?region=uk-1"
+	h := NewPortalHandoffHandler(&cfg, nil, f.ph.handoff, f.ph.links, f.users, f.ph.settings, f.auth, nil)
+	rec := httptest.NewRecorder()
+	h.Login(rec, httptest.NewRequest(http.MethodGet, "/api/v1/auth/portal/login", nil).WithContext(f.ctx))
+	loc, err := url.Parse(rec.Header().Get("Location"))
+	if rec.Code != http.StatusFound || err != nil {
+		t.Fatalf("%d %v", rec.Code, err)
+	}
+	var state string
+	for _, c := range rec.Result().Cookies() {
+		if c.Name == portalStateCookie {
+			state = c.Value
+		}
+	}
+	q := loc.Query()
+	if loc.Scheme+"://"+loc.Host+loc.Path != portalTestURL || q.Get("region") != "uk-1" || q.Get("ctx") != portalTestSlug || state == "" || q.Get("state") != state || len(q) != 3 {
+		t.Fatalf("redirect %s", loc)
 	}
 }

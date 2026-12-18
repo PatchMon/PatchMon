@@ -9,7 +9,7 @@ import (
 
 func TestSPAHandlerPortalLandingSendsNoReferrer(t *testing.T) {
 	h := SPAHandler(fstest.MapFS{"index.html": {Data: []byte("<!doctype html>")}})
-	for path, want := range map[string]string{"/login/portal": "no-referrer", "/login": "", "/": ""} {
+	for path, want := range map[string]string{"/login/portal": "no-referrer", "/login/portal/": "no-referrer", "/login": "", "/": ""} {
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
 		if rec.Code != http.StatusOK || rec.Header().Get("Referrer-Policy") != want {
