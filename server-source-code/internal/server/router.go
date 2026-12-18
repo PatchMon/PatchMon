@@ -935,20 +935,8 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 		}
 	}
 
-	var internal http.Handler
-	if ctxRegistry != nil && poolCache != nil && cfg.LicenseDeliverySecret != "" {
-		ir := chi.NewRouter()
-		ir.Use(middleware.RequestID())
-		ir.Use(middleware.Recovery(log))
-		ir.Use(hostctx.RequireSecretHeader("X-Licence-Delivery-Secret", cfg.LicenseDeliverySecret))
-		ir.Use(hostctx.RequireRegisteredHost(ctxRegistry))
-		ir.Use(hostctx.Middleware(ctxRegistry, poolCache, redisCache, db, rdb, cfg.RegistryReloadSecret))
-		ir.Use(middleware.Timeout(60 * time.Second))
-		ir.Use(middleware.BodyLimitFor(cfgResolver, func(rc *config.ResolvedConfig) int64 { return rc.JSONBodyLimitBytes }))
-		ir.Post("/api/v1/internal/license/key", licenseHandler.InternalKey)
-		ir.Post("/api/v1/internal/license/refresh", licenseHandler.InternalRefresh)
-		internal = ir
-	}
+	internal := newInternalRouter(internalRouterDeps{cfg: cfg, db: db, rdb: rdb, registry: ctxRegistry, poolCache: poolCache, redisCache: redisCache,
+		cfgResolver: cfgResolver, licence: licenseHandler, log: log})
 	return r, internal
 }
 

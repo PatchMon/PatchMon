@@ -374,7 +374,7 @@ func main() {
 	case internalHandler != nil:
 		slog.Warn("LICENSE_DELIVERY_SECRET is set but INTERNAL_LISTEN_ADDR is not; platform licence delivery is off")
 	case cfg.InternalListenAddr != "":
-		slog.Warn("INTERNAL_LISTEN_ADDR is set but the internal listener is off; it needs LICENSE_DELIVERY_SECRET and a context registry")
+		slog.Warn("INTERNAL_LISTEN_ADDR is set but the internal listener is off; it needs a usable LICENSE_DELIVERY_SECRET (at least 32 characters, not REGISTRY_RELOAD_SECRET) and a context registry")
 	}
 
 	// Profiling listens on its own loopback-only port. See internal/server/pprof.go.
