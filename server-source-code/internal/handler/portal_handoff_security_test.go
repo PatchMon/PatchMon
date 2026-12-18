@@ -235,7 +235,7 @@ func TestFirstPasswordNeedsARecentLiveSessionAndTheCode(t *testing.T) {
 		if rec := put(u, sid, newPassword); rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), `"code":"tfa_required"`) || f.reload(u.ID).PasswordHash != nil {
 			t.Fatalf("no code: %d %s", rec.Code, rec.Body.String())
 		}
-		if rec := put(u, sid, map[string]string{"newPassword": hardeningPassword, "token": "000000"}); rec.Code != http.StatusUnauthorized || f.reload(u.ID).PasswordHash != nil {
+		if rec := put(u, sid, map[string]string{"newPassword": hardeningPassword, "token": "000000"}); rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), `"code":"invalid_tfa_code"`) || f.reload(u.ID).PasswordHash != nil {
 			t.Fatalf("wrong code: %d %s", rec.Code, rec.Body.String())
 		}
 		code, err := totp.GenerateCode(f.secret, time.Now().UTC())

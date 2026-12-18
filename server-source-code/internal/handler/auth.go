@@ -1761,7 +1761,7 @@ func (h *AuthHandler) setFirstPassword(w http.ResponseWriter, r *http.Request, u
 					return
 				}
 			}
-			Error(w, http.StatusUnauthorized, "Invalid verification code")
+			JSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid verification code", "code": "invalid_tfa_code"})
 			return
 		}
 		if h.tfaLockout != nil {
