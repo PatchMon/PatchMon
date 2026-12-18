@@ -92,7 +92,8 @@ api.interceptors.response.use(
 		const isTfaError =
 			requestUrl.includes("/verify-tfa") ||
 			requestUrl.includes("/tfa/") ||
-			requestUrl.includes("/auth/oidc/link");
+			requestUrl.includes("/auth/oidc/link") ||
+			requestUrl.includes("/auth/portal/callback");
 
 		if (currentPath === "/login" || isTfaError) {
 			return Promise.reject(error);
@@ -306,6 +307,8 @@ export const adminUsersAPI = {
 	resetPassword: (userId, newPassword) =>
 		api.post(`/auth/admin/users/${userId}/reset-password`, { newPassword }),
 	unlinkOidc: (userId) => api.post(`/auth/admin/users/${userId}/unlink-oidc`),
+	unlinkPortal: (userId) =>
+		api.post(`/auth/admin/users/${userId}/unlink-portal`),
 	createdTokens: (userId) => api.get(`/auth/admin/users/${userId}/api-tokens`),
 	resetTfa: (userId, { password, tfaToken, newPassword }) =>
 		api.post(`/auth/admin/users/${userId}/reset-tfa`, {
@@ -847,6 +850,13 @@ export const oidcAPI = {
 	getSettings: () => api.get("/auth/oidc/settings"),
 	updateSettings: (data) => api.put("/auth/oidc/settings", data),
 	importFromEnv: () => api.post("/auth/oidc/settings/import-from-env"),
+};
+
+export const portalAPI = {
+	callback: (assertion) => api.post("/auth/portal/callback", { assertion }),
+	getSettings: () => api.get("/auth/portal/settings"),
+	updateSettings: (enabled) =>
+		api.put("/auth/portal/settings", { portal_signin_enabled: enabled }),
 };
 
 // Alerts API

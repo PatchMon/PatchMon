@@ -178,7 +178,8 @@ export const AuthProvider = ({ children }) => {
 			const urlParams = new URLSearchParams(window.location.search);
 			const ssoReturn =
 				urlParams.get("oidc") === "success" ||
-				urlParams.get("discord") === "success";
+				urlParams.get("discord") === "success" ||
+				urlParams.get("portal") === "success";
 
 			// Strip the SSO marker from the URL IMMEDIATELY (before any fetch fires) so it
 			// cannot leak via Referer headers to cross-origin requests (avatar URLs, GitHub
@@ -816,6 +817,8 @@ export const AuthProvider = ({ children }) => {
 					devLog(
 						"No admin users, but OIDC can handle first user - bypassing welcome page",
 					);
+					setNeedsFirstTimeSetup(false);
+				} else if (!data.hasAdminUsers && data.portal?.canBypassWelcome) {
 					setNeedsFirstTimeSetup(false);
 				} else {
 					setNeedsFirstTimeSetup(!data.hasAdminUsers);

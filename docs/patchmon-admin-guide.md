@@ -198,7 +198,7 @@ Some items only appear depending on your deployment. For example, **Server URL**
 | Roles | `/settings/roles` | Create and edit custom RBAC roles | `can_manage_settings` |
 | My Profile | `/settings/profile` | Your own name, email, password, MFA, trusted devices | Any authenticated user |
 | Discord Auth | `/settings/discord-auth` | Configure Discord OAuth sign-in | `can_manage_settings` |
-| OIDC / SSO | `/settings/oidc-auth` | Configure OpenID Connect single sign-on | `can_manage_settings` |
+| OIDC / SSO | `/settings/oidc-auth` | Configure OpenID Connect single sign-on; on PatchMon Cloud, also the **Continue with your PatchMon account** switch | `can_manage_settings` |
 | Host Groups | `/settings/host-groups` | Organise hosts into groups for policy and visibility | `can_manage_hosts` |
 | Agent Updates | `/settings/agent-config` | Global auto-update behaviour, update interval | `can_manage_settings` |
 | Agent Version | `/settings/agent-version` | Check and manage bundled agent binary versions | `can_manage_settings` |
@@ -282,6 +282,8 @@ The toggles at the top of the page that control password sign-in:
 - **Superadmin password login if SSO is down**: only matters while **Disable local auth** is on. Off by default. When on, superadmins who have two-factor authentication set up can sign in with their PatchMon password while your identity provider cannot be reached (a network failure, or the provider returning a server error). Nobody else can. Each such sign-in raises a `sso_fallback_login` event. Changing this setting needs the Manage Superusers permission. Anyone who can cut PatchMon off from your provider and holds a superadmin's password and second factor can get in this way, so only enable it if that risk is acceptable. See [Password Login When the SSO Provider Is Unreachable](https://patchmon.net/docs/patchmon-operator-guide#sso-provider-unreachable-password-login) in the operator guide.
 
 On PatchMon Cloud, connecting your own identity provider depends on your plan. If your plan does not include it, this page shows a notice and its settings cannot be changed. Sign-in through a provider that is already set up keeps working, and you can still switch SSO off, but you cannot change it or switch it back on. Discord sign-in is not affected. On a self-hosted server SSO is always available. See [SSO on PatchMon Cloud](https://patchmon.net/docs/patchmon-operator-guide#sso-on-patchmon-cloud) in the operator guide.
+
+On PatchMon Cloud the page also starts with a **PatchMon account sign-in** panel. Its **Continue with your PatchMon account** switch is on by default: the sign-in page then shows a **Continue with your PatchMon account** button, which signs users in with the account they use for the client portal (see [Signing In with Your PatchMon Account](#signing-in-with-your-patchmon-account)). Turning the switch off hides the button and refuses any sign-in that has already started from the client portal. Only a superadmin can change it; anyone else who can open this page sees it read-only. The button is never offered while **Disable local auth** is on, whatever the switch says. The panel is not shown on a self-hosted server, and is not affected by whether your plan includes your own identity provider.
 
 For a step-by-step walk-through (Authentik, Keycloak, Entra ID, Okta), see Setting up OIDC SSO.
 
@@ -5898,6 +5900,7 @@ This page covers enabling 2FA per user, using backup codes, the "Remember Me" tr
 
 - 2FA is **opt-in per user**. Each user decides whether to turn it on from their own profile.
 - 2FA is **not available for OIDC accounts.** If a user signs in via OIDC / SSO, their IdP is responsible for MFA. The PatchMon TFA tab is hidden on the profile page for OIDC-only accounts, and the setup endpoint refuses with *"MFA is managed by your OIDC provider"*.
+- Signing in with **Continue with your PatchMon account** on PatchMon Cloud does not skip 2FA: a user who has it turned on is asked for their code after coming back from the client portal, unless they chose to remember the device. See [Signing In with Your PatchMon Account](#signing-in-with-your-patchmon-account).
 - There is **no global "require 2FA for all users"** flag in the current release. Administrators cannot enforce 2FA for every account from the UI or an environment variable. If you need enforced 2FA, drive authentication through an OIDC provider that enforces MFA (e.g. Authentik, Entra ID) and set `OIDC_DISABLE_LOCAL_AUTH=true`.
 - The first-time setup wizard offers new admins the option to set up 2FA during initial account creation (Step 2 of the wizard). This is voluntary and can be skipped.
 

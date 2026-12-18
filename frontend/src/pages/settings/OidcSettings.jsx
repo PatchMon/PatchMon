@@ -13,6 +13,9 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
+import PortalSignInSettings, {
+	portalSettingsQuery,
+} from "../../components/settings/PortalSignInSettings";
 import Toggle from "../../components/ui/Toggle";
 import { useAuth } from "../../contexts/AuthContext";
 import { useConfirm } from "../../contexts/ConfirmContext";
@@ -101,6 +104,10 @@ const OidcSettings = () => {
 		queryKey: ["oidcSettings"],
 		queryFn: () => oidcAPI.getSettings().then((res) => res.data),
 	});
+
+	const portalSettings = useQuery(portalSettingsQuery);
+	const portalFirstLoad =
+		portalSettings.isLoading && portalSettings.errorUpdateCount === 0;
 
 	// Fetch roles for dynamic role mapping table
 	const { data: rolesData } = useQuery({
@@ -260,7 +267,7 @@ const OidcSettings = () => {
 		updateMutation.mutate({ oidc_client_secret: "" });
 	};
 
-	if (settingsLoading) {
+	if (settingsLoading || portalFirstLoad) {
 		return (
 			<div className="flex items-center justify-center h-64">
 				<Loader2 className="h-8 w-8 animate-spin text-primary-500" />
@@ -270,6 +277,7 @@ const OidcSettings = () => {
 
 	return (
 		<div className="space-y-6">
+			<PortalSignInSettings />
 			{locked && (
 				<div
 					role="status"
