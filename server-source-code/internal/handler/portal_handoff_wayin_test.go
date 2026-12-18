@@ -213,3 +213,16 @@ func TestPortalUnlinkAnswers409WhenNoSuperadminCouldSignIn(t *testing.T) {
 		t.Fatalf("audit %q %v", details, err)
 	}
 }
+
+func TestPortalSwitchRefusalWhileLocalAuthIsOffDoesNotAdviseAPassword(t *testing.T) {
+	f := newPortalFixture(t)
+	owner := f.owner(t, "s1")
+	f.superadmin("bpw", true, "")
+	f.ssoOn(true)
+	ctx := context.WithValue(context.WithValue(f.ctx, middleware.UserIDKey, owner.ID), middleware.UserRoleKey, "superadmin")
+	rec := httptest.NewRecorder()
+	f.ph.UpdateSettings(rec, httptest.NewRequest(http.MethodPut, "/api/v1/auth/portal/settings", strings.NewReader(`{"portal_signin_enabled":false}`)).WithContext(ctx))
+	if rec.Code != http.StatusConflict || strings.Contains(rec.Body.String(), "Set a password for a superadmin first") || !strings.Contains(rec.Body.String(), "SSO") {
+		t.Fatalf("%d %s", rec.Code, rec.Body.String())
+	}
+}
