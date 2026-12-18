@@ -98,7 +98,10 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 
 	dashboardPrefsStore := store.NewDashboardPreferencesStore(dbProvider)
 
-	enc, _ := util.NewEncryption()
+	enc, encErr := util.NewEncryption()
+	if encErr != nil && log != nil {
+		log.Error("encryption unavailable: secret settings cannot be saved", "error", encErr)
+	}
 	signInPolicy := handler.SignInPolicy(cfg, enc)
 	usersStore.WithSignInPolicy(signInPolicy)
 	settingsStore.WithSignInPolicy(signInPolicy)
@@ -128,11 +131,9 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 	var oidcHandler *handler.OidcHandler
 	if rdb != nil {
 		oidcResolved, _ := config.ResolveOidcConfig(ctx, cfg, settingsStore.GetFirst)
-		clientSecret := oidcResolved.ClientSecret
-		if !oidcResolved.ConfiguredViaEnv && clientSecret != "" && enc != nil {
-			if dec, err := enc.Decrypt(clientSecret); err == nil {
-				clientSecret = dec
-			}
+		clientSecret, ok := handler.OidcClientSecret(oidcResolved, enc)
+		if !ok && log != nil {
+			log.Warn(handler.OidcSecretUnreadableWarning)
 		}
 		valid := oidcResolved.Enabled && oidcResolved.IssuerURL != "" && oidcResolved.ClientID != "" && clientSecret != "" && oidcResolved.RedirectURI != ""
 		if oidcResolved.ConfiguredViaEnv && !valid && (oidcResolved.IssuerURL != "" || oidcResolved.ClientID != "" || clientSecret != "" || oidcResolved.RedirectURI != "") {
@@ -469,19 +470,7 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 		} else {
 			// Redis unavailable: still serve the config endpoint so the frontend
 			// can show the SSO button based on env/DB configuration.
-			r.Get("/auth/oidc/config", func(w http.ResponseWriter, r *http.Request) {
-				oidcResolved, _ := config.ResolveOidcConfig(r.Context(), cfg, settingsStore.GetFirst)
-				valid := oidcResolved.Enabled && oidcResolved.IssuerURL != "" && oidcResolved.ClientID != "" && oidcResolved.ClientSecret != "" && oidcResolved.RedirectURI != ""
-				buttonText := oidcResolved.ButtonText
-				if buttonText == "" {
-					buttonText = "Login with SSO"
-				}
-				handler.JSON(w, http.StatusOK, map[string]interface{}{
-					"enabled":          valid,
-					"buttonText":       buttonText,
-					"disableLocalAuth": valid && oidcResolved.DisableLocalAuth,
-				})
-			})
+			r.Get("/auth/oidc/config", oidcConfigWithoutRedis(cfg, settingsStore, enc))
 		}
 		// Public by design: each refuses with 404 unless the request carries a registry entry and the hand-off keys are set.
 		r.With(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitGeneral)).Get("/auth/portal/config", portalHandler.Config)
@@ -1008,4 +997,21 @@ func logPortalHandoffConfig(cfg *config.Config, registry bool, log *slog.Logger)
 	}
 	sort.Strings(kids)
 	log.Info("portal hand-off configured", "issuer", cfg.PortalHandoffIssuer, "url", cfg.PortalHandoffURL, "key_ids", strings.Join(kids, ","))
+}
+
+func oidcConfigWithoutRedis(cfg *config.Config, settingsStore *store.SettingsStore, enc *util.Encryption) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		oidcResolved, _ := config.ResolveOidcConfig(r.Context(), cfg, settingsStore.GetFirst)
+		clientSecret, _ := handler.OidcClientSecret(oidcResolved, enc)
+		valid := oidcResolved.Enabled && oidcResolved.IssuerURL != "" && oidcResolved.ClientID != "" && clientSecret != "" && oidcResolved.RedirectURI != ""
+		buttonText := oidcResolved.ButtonText
+		if buttonText == "" {
+			buttonText = "Login with SSO"
+		}
+		handler.JSON(w, http.StatusOK, map[string]interface{}{
+			"enabled":          valid,
+			"buttonText":       buttonText,
+			"disableLocalAuth": valid && oidcResolved.DisableLocalAuth,
+		})
+	}
 }

@@ -133,11 +133,14 @@ func main() {
 		slog.Info("multi-host mode enabled", "registry_poll_interval", "60s")
 	}
 
-	// Validate encryption (required for bootstrap/install flow and notification destination secrets)
 	enc, encErr := util.NewEncryption()
 	if encErr != nil {
-		slog.Error("encryption init failed (bootstrap tokens will be unavailable)", "error", encErr)
-		slog.Info("hint: set DATABASE_URL, SESSION_SECRET, or AI_ENCRYPTION_KEY in environment")
+		fatal(slog, "encryption key (set AI_ENCRYPTION_KEY, SESSION_SECRET or DATABASE_URL)", encErr)
+	}
+	if w := util.WeakKeyWarning(); w != "" {
+		const msg = "weak encryption key: secrets already stored with it stay readable, and changing it makes them unreadable until they are re-entered"
+		_, _ = fmt.Fprintf(os.Stderr, "[warn] %s (%s)\n", msg, w)
+		slog.Warn(msg, "reason", w)
 	}
 
 	licKeyring, licErr := license.CompiledKeyring()

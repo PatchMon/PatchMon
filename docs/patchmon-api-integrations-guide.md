@@ -95,7 +95,7 @@ If PatchMon is showing the wrong hostname (for example `http://localhost:3000` w
 2. Go to **Settings â†’ Discord Auth**.
 3. Fill in the OAuth2 Configuration panel:
    - **Client ID**: the Application ID from Discord's app overview.
-   - **Client Secret**: paste the secret from Step 2 into the field and click **Save**. The **Not set** badge should flip to **Set** (green tick). PatchMon encrypts the secret at rest using its configured `SECRET_ENCRYPTION_KEY`.
+   - **Client Secret**: paste the secret from Step 2 into the field and click **Save**. The **Not set** badge should flip to **Set** (green tick). PatchMon encrypts the secret at rest using the server's encryption key (`AI_ENCRYPTION_KEY`; see the Operator Guide, *PatchMon Environment Variables Reference*, *14. Encryption Keys*).
    - **Redirect URI**: usually leave blank. PatchMon derives the callback from the server URL automatically. Only override if you're behind a proxy that presents a different public URL.
    - **Button Text**: customise the login button label, e.g. `Sign in with Discord`. Defaults to `Login with Discord`.
 4. Click **Apply** to save the text fields.
@@ -299,7 +299,7 @@ The webhook URL encodes the target channel. In Discord, go to server settings â†
 
 #### OAuth login
 
-- The Discord **Client Secret** is stored encrypted in the PatchMon database using the server's `SECRET_ENCRYPTION_KEY`. Make sure that environment variable is set and is not the default value in production.
+- The Discord **Client Secret** is stored encrypted in the PatchMon database using the server's encryption key (`AI_ENCRYPTION_KEY`; see the Operator Guide, *PatchMon Environment Variables Reference*, *14. Encryption Keys*). Set `AI_ENCRYPTION_KEY` explicitly in production.
 - Account linking by email is only performed when Discord reports the user's email as **verified**, to prevent account takeover via an unverified email address.
 - PatchMon uses **PKCE (S256)** for Discord OAuth2 code exchange, so the authorisation code can't be replayed even if intercepted.
 - The Discord OAuth **state** is tied to a short-lived (10-minute) session stored in Redis; it's one-time-use and bound to an HttpOnly `discord_state` cookie.
@@ -307,7 +307,7 @@ The webhook URL encodes the target channel. In Discord, go to server settings â†
 #### Webhooks
 
 - Discord webhook URLs are **bearer tokens**. Anyone with the URL can post to your channel. Treat the webhook URL like a password.
-- PatchMon stores webhook URLs encrypted at rest if a `SECRET_ENCRYPTION_KEY` is configured. Without one, URLs are stored in plaintext. Don't skip setting the encryption key.
+- PatchMon always stores webhook URLs encrypted at rest, using the server's encryption key (`AI_ENCRYPTION_KEY`; see the Operator Guide, *PatchMon Environment Variables Reference*, *14. Encryption Keys*). If encryption is unavailable, saving the destination fails and nothing is written.
 - Do not paste webhook URLs into public GitHub issues, screenshots, or chat channels.
 - Consider creating a dedicated Discord channel and webhook per PatchMon environment (prod / staging) so you can revoke them independently.
 

@@ -184,17 +184,12 @@ func (h *OidcHandler) buildEntry(ctx context.Context) (*oidcContextEntry, error)
 	oidcResolved, _ := config.ResolveOidcConfig(ctx, h.cfg, func(context.Context) (*models.Settings, error) {
 		return s, nil
 	})
-	clientSecret := oidcResolved.ClientSecret
-	if !oidcResolved.ConfiguredViaEnv && clientSecret != "" && h.enc != nil {
-		dec, decErr := h.enc.Decrypt(clientSecret)
-		if decErr != nil {
-			// Fail closed: a non-empty ciphertext would read as configured.
-			if h.log != nil {
-				h.log.Warn("OIDC client secret could not be decrypted; treating OIDC as unconfigured")
-			}
-			return empty, nil
+	clientSecret, ok := OidcClientSecret(oidcResolved, h.enc)
+	if !ok {
+		if h.log != nil {
+			h.log.Warn(OidcSecretUnreadableWarning, "context", hostctx.TenantHostKey(ctx))
 		}
-		clientSecret = dec
+		return empty, nil
 	}
 	valid := oidcResolved.Enabled && oidcResolved.IssuerURL != "" && oidcResolved.ClientID != "" && clientSecret != "" && oidcResolved.RedirectURI != ""
 	if !valid {
@@ -856,11 +851,13 @@ func (h *OidcHandler) ImportFromEnv(w http.ResponseWriter, r *http.Request) {
 	s.OidcUserGroup = strOrNil(strings.TrimSpace(h.cfg.OidcUserGroup))
 	s.OidcEnforceHTTPS = h.cfg.OidcEnforceHTTPS
 	s.OidcTrustUnverifiedEmail = h.cfg.OidcTrustUnverifiedEmail
-	if secret := strings.TrimSpace(h.cfg.OidcClientSecret); secret != "" && h.enc != nil {
-		encrypted, err := h.enc.Encrypt(secret)
-		if err == nil {
-			s.OidcClientSecret = &encrypted
+	if secret := strings.TrimSpace(h.cfg.OidcClientSecret); secret != "" {
+		encrypted, err := encryptSecret(h.enc, "oidc_client_secret", secret)
+		if err != nil {
+			Error(w, http.StatusInternalServerError, secretEncryptionFailedMsg)
+			return
 		}
+		s.OidcClientSecret = &encrypted
 	}
 	if h.rejectRestrictedOidcChange(w, r, &before, s) || h.rejectCustomSSOChange(w, r, &before, s) {
 		return
@@ -992,7 +989,10 @@ func (h *OidcHandler) UpdateSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	before := *s
-	applyOidcSettingsUpdate(s, req, h.enc)
+	if err := applyOidcSettingsUpdate(s, req, h.enc); err != nil {
+		Error(w, http.StatusInternalServerError, secretEncryptionFailedMsg)
+		return
+	}
 	if h.rejectRestrictedOidcChange(w, r, &before, s) || h.rejectCustomSSOChange(w, r, &before, s) {
 		return
 	}
@@ -1084,7 +1084,7 @@ func buildOidcCallbackURL(cfg *config.Config, s *models.Settings) string {
 	return base + "/api/v1/auth/oidc/callback"
 }
 
-func applyOidcSettingsUpdate(s *models.Settings, req map[string]interface{}, enc *util.Encryption) {
+func applyOidcSettingsUpdate(s *models.Settings, req map[string]interface{}, enc *util.Encryption) error {
 	if v, ok := getReqBool(req, "oidc_enabled", "oidcEnabled"); ok {
 		s.OidcEnabled = v
 	}
@@ -1103,15 +1103,12 @@ func applyOidcSettingsUpdate(s *models.Settings, req map[string]interface{}, enc
 	if v, ok := getReqStringOrEmpty(req, "oidc_client_secret", "oidcClientSecret"); ok {
 		if v == "" {
 			s.OidcClientSecret = nil
-		} else if util.IsEncrypted(v) {
-			s.OidcClientSecret = &v
-		} else if enc != nil {
-			encrypted, err := enc.Encrypt(v)
-			if err == nil {
-				s.OidcClientSecret = &encrypted
-			}
 		} else {
-			s.OidcClientSecret = &v
+			encrypted, err := encryptSecret(enc, "oidc_client_secret", v)
+			if err != nil {
+				return err
+			}
+			s.OidcClientSecret = &encrypted
 		}
 	}
 	if v, ok := getReqString(req, "oidc_redirect_uri", "oidcRedirectUri"); ok {
@@ -1174,6 +1171,7 @@ func applyOidcSettingsUpdate(s *models.Settings, req map[string]interface{}, enc
 	if v, ok := getReqBool(req, "oidc_local_auth_fallback", "oidcLocalAuthFallback"); ok {
 		s.OidcLocalAuthFallback = v
 	}
+	return nil
 }
 
 func strOrNil(s string) *string {

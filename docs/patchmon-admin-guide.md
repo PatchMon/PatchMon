@@ -278,7 +278,7 @@ Full OpenID Connect configuration: issuer URL, client ID and secret, redirect UR
 
 The toggles at the top of the page that control password sign-in:
 
-- **Disable local auth**: once SSO is fully configured, the login page shows only the SSO button and the server refuses password sign-in and self-service signup. On PatchMon Cloud it also blocks **Continue with your PatchMon account**, so PatchMon refuses to turn it on (or to turn SSO on while it is set) until at least one active superadmin has signed in with SSO: otherwise an instance whose superadmins use only the client portal would have no way in.
+- **Disable local auth**: once SSO is fully configured, the login page shows only the SSO button and the server refuses password sign-in and self-service signup. On PatchMon Cloud it also blocks **Continue with your PatchMon account**, so PatchMon refuses to turn it on (or to turn SSO on while it is set) until at least one active superadmin has signed in with SSO: otherwise an instance whose superadmins use only the client portal would have no way in. If the stored client secret can't be decrypted with the server's encryption key (for example after the operator changes `AI_ENCRYPTION_KEY`), PatchMon treats SSO as not configured, so password sign-in works again and admins aren't locked out. Enter the client secret again to restore SSO; see [SSO stops working after the encryption key changes](https://patchmon.net/docs/patchmon-operator-guide#sso-after-encryption-key-change) in the operator guide.
 - **Superadmin password login if SSO is down**: only matters while **Disable local auth** is on. Off by default. When on, superadmins who have two-factor authentication set up can sign in with their PatchMon password while your identity provider cannot be reached (a network failure, or the provider returning a server error). Nobody else can. Each such sign-in raises a `sso_fallback_login` event. Changing this setting needs the Manage Superusers permission. Anyone who can cut PatchMon off from your provider and holds a superadmin's password and second factor can get in this way, so only enable it if that risk is acceptable. See [Password Login When the SSO Provider Is Unreachable](https://patchmon.net/docs/patchmon-operator-guide#sso-provider-unreachable-password-login) in the operator guide.
 
 On PatchMon Cloud, connecting your own identity provider depends on your plan. If your plan does not include it, this page shows a notice and its settings cannot be changed. Sign-in through a provider that is already set up keeps working, and you can still switch SSO off, but you cannot change it or switch it back on. Discord sign-in is not affected. On a self-hosted server SSO is always available. See [SSO on PatchMon Cloud](https://patchmon.net/docs/patchmon-operator-guide#sso-on-patchmon-cloud) in the operator guide.
@@ -4808,7 +4808,7 @@ Click **Edit** in the destinations table. The modal re-loads the current configu
 
 The **enabled** switch is inline in the table; click it to toggle without opening the modal.
 
-Secrets are always encrypted at rest using PatchMon's `SESSION_SECRET`. When you re-enter a secret and save, the value is re-encrypted. The decrypted value is returned only to operators with `can_manage_notifications`.
+Secrets are always encrypted at rest using the server's encryption key, taken from `AI_ENCRYPTION_KEY`, else `SESSION_SECRET`, else derived from `DATABASE_URL`. When you re-enter a secret and save, the value is re-encrypted. The decrypted value is returned only to operators with `can_manage_notifications`.
 
 ### Testing a destination
 
@@ -4844,7 +4844,7 @@ Every destination is a database row with:
 - `channel_type` from the list above.
 - `display_name`.
 - `enabled` boolean.
-- `config_encrypted`: the JSON configuration, encrypted with `SESSION_SECRET` so a database dump does not expose SMTP passwords, ntfy tokens, or HMAC secrets.
+- `config_encrypted`: the JSON configuration, encrypted with the server's encryption key (`AI_ENCRYPTION_KEY`, else `SESSION_SECRET`, else derived from `DATABASE_URL`) so a database dump does not expose SMTP passwords, ntfy tokens, or HMAC secrets.
 - `created_at` / `updated_at` timestamps.
 
 The list endpoint never returns the raw config, only a `has_secret` flag. The decrypted config is fetched on demand from a separate endpoint when the edit modal opens.

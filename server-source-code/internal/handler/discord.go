@@ -11,6 +11,7 @@ import (
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/auth/discord"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
+	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
@@ -65,10 +66,10 @@ func (h *DiscordHandler) loadDiscordConfig(ctx context.Context) (*discord.Config
 	if s.DiscordClientID == nil || *s.DiscordClientID == "" || s.DiscordClientSecret == nil || *s.DiscordClientSecret == "" {
 		return nil, nil
 	}
-	secret, err := h.enc.Decrypt(*s.DiscordClientSecret)
-	if err != nil || secret == "" {
+	secret := util.DecryptStored(h.enc, *s.DiscordClientSecret)
+	if secret == "" {
 		if h.log != nil {
-			h.log.Warn("discord client secret cannot be decrypted", "error", err)
+			h.log.Warn("discord client secret cannot be decrypted", "context", hostctx.TenantHostKey(ctx))
 		}
 		return nil, nil
 	}
@@ -525,7 +526,10 @@ func (h *DiscordHandler) UpdateSettings(w http.ResponseWriter, r *http.Request) 
 		Error(w, http.StatusBadRequest, "Invalid request body")
 		return
 	}
-	applyDiscordSettingsUpdate(s, req, h.enc)
+	if err := applyDiscordSettingsUpdate(s, req, h.enc); err != nil {
+		Error(w, http.StatusInternalServerError, secretEncryptionFailedMsg)
+		return
+	}
 	if err := h.settings.Update(r.Context(), s); err != nil {
 		Error(w, http.StatusInternalServerError, "Failed to update Discord settings")
 		return
@@ -552,7 +556,7 @@ func ptrOrDefault(p *string, def string) string {
 	return def
 }
 
-func applyDiscordSettingsUpdate(s *models.Settings, req map[string]interface{}, enc *util.Encryption) {
+func applyDiscordSettingsUpdate(s *models.Settings, req map[string]interface{}, enc *util.Encryption) error {
 	if v, ok := getReqBool(req, "discord_oauth_enabled", "discordOauthEnabled"); ok {
 		s.DiscordOAuthEnabled = v
 	}
@@ -565,15 +569,12 @@ func applyDiscordSettingsUpdate(s *models.Settings, req map[string]interface{}, 
 	if v, ok := getReqStringOrEmpty(req, "discord_client_secret", "discordClientSecret"); ok {
 		if v == "" {
 			s.DiscordClientSecret = nil
-		} else if util.IsEncrypted(v) {
-			s.DiscordClientSecret = &v
-		} else if enc != nil {
-			encrypted, err := enc.Encrypt(v)
-			if err == nil {
-				s.DiscordClientSecret = &encrypted
-			}
 		} else {
-			s.DiscordClientSecret = &v
+			encrypted, err := encryptSecret(enc, "discord_client_secret", v)
+			if err != nil {
+				return err
+			}
+			s.DiscordClientSecret = &encrypted
 		}
 	}
 	if v, ok := getReqString(req, "discord_redirect_uri", "discordRedirectUri"); ok {
@@ -589,4 +590,5 @@ func applyDiscordSettingsUpdate(s *models.Settings, req map[string]interface{}, 
 		}
 		s.DiscordButtonText = &t
 	}
+	return nil
 }

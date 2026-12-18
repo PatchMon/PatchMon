@@ -49,6 +49,41 @@ func deriveKey() []byte {
 	return nil
 }
 
+// WeakKeyWarning describes why the key deriveKey would pick is weak, or returns "".
+func WeakKeyWarning() string {
+	if v := os.Getenv("AI_ENCRYPTION_KEY"); v != "" {
+		switch s := strings.TrimSpace(v); {
+		case s == "":
+			return "AI_ENCRYPTION_KEY is only spaces, so the encryption key is derived from an empty string"
+		case len(s) < 32:
+			return "AI_ENCRYPTION_KEY is shorter than 32 characters"
+		}
+		return ""
+	}
+	if v := os.Getenv("SESSION_SECRET"); v != "" {
+		if len(strings.TrimSpace(v)) < 32 {
+			return "the encryption key comes from SESSION_SECRET, which is shorter than 32 characters"
+		}
+		return ""
+	}
+	if os.Getenv("DATABASE_URL") != "" {
+		return "the encryption key is derived from DATABASE_URL"
+	}
+	return ""
+}
+
+// DecryptStored returns the plaintext of a stored secret, or "" when enc is nil or v does not decrypt.
+func DecryptStored(enc *Encryption, v string) string {
+	if enc == nil || v == "" {
+		return ""
+	}
+	out, err := enc.Decrypt(v)
+	if err != nil {
+		return ""
+	}
+	return out
+}
+
 func keyFromHexOrHash(s string) []byte {
 	s = strings.TrimSpace(s)
 	if len(s) == 64 {

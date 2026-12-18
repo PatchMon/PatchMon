@@ -2631,7 +2631,7 @@ TZ=Asia/Tokyo
 
 ### 14. Encryption Keys
 
-PatchMon encrypts sensitive values at rest: AI provider credentials, bootstrap enrolment tokens, OIDC client secrets, notification destination secrets. The encryption key is resolved from the first non-empty value in this list:
+PatchMon encrypts sensitive values at rest: AI provider credentials, bootstrap enrolment tokens, OIDC and Discord client secrets, notification destination secrets. The encryption key is resolved from the first non-empty value in this list:
 
 1. `AI_ENCRYPTION_KEY`
 2. `SESSION_SECRET`
@@ -2639,9 +2639,11 @@ PatchMon encrypts sensitive values at rest: AI provider credentials, bootstrap e
 
 If you rotate this value, every encrypted secret in the database becomes unreadable. Set it once at install time and treat it with the same care as `JWT_SECRET`.
 
+Secrets are only ever stored encrypted. The server does not start without a key, and if encryption fails, saving a secret setting fails and nothing is written.
+
 | Variable | Default | Required | Description |
 |----------|---------|----------|-------------|
-| `AI_ENCRYPTION_KEY` | _(none)_ | Recommended | 32+ byte random secret used to encrypt AI provider keys, bootstrap tokens, OIDC client secrets, and notification destination credentials. Configure via `.env` only (not editable from the Settings UI). |
+| `AI_ENCRYPTION_KEY` | _(none)_ | Recommended | 32+ byte random secret used to encrypt AI provider keys, bootstrap tokens, OIDC and Discord client secrets, and notification destination credentials. Configure via `.env` only (not editable from the Settings UI). |
 | `SESSION_SECRET` | _(none)_ | No | Fallback encryption key used if `AI_ENCRYPTION_KEY` is not set. Exists for backward compatibility with early 1.x installs; prefer `AI_ENCRYPTION_KEY` for new deployments. |
 
 **Generating a secure value:**
@@ -2651,6 +2653,10 @@ openssl rand -hex 32
 ```
 
 > If neither `AI_ENCRYPTION_KEY` nor `SESSION_SECRET` is set, the server derives an encryption key from `DATABASE_URL`. This works but means your encryption key is only as strong as your database connection string. Any change to the DB host, port, or password rotates the encryption key and invalidates every encrypted value. Always set `AI_ENCRYPTION_KEY` explicitly in production.
+
+> The server logs a `weak encryption key` warning at start-up, to standard error as well as the log, when `AI_ENCRYPTION_KEY` is set to only spaces or is shorter than 32 characters, when the key comes from a `SESSION_SECRET` shorter than 32 characters, or when it is derived from `DATABASE_URL`. An empty `AI_ENCRYPTION_KEY=` counts as unset. The server keeps using the key, so secrets already stored with it stay readable. Changing the key makes those secrets unreadable, so re-enter them after you replace it.
+
+> If the key changes, stored SSO client secrets can no longer be read, so PatchMon treats SSO as not configured and password sign-in works again, even with **Disable local auth** on. See [SSO stops working after the encryption key changes](#sso-after-encryption-key-change) to restore it.
 
 ---
 
@@ -3424,6 +3430,25 @@ docker compose exec database psql -U patchmon_user -d patchmon_db \
 ```
 
 Replace the address with the account's email, check that it reports `UPDATE 1`, then sign in with SSO again straight away. If `OIDC_TRUST_UNVERIFIED_EMAIL` is on, turn it off before running this, for the reason above.
+
+#### SSO stops working after the encryption key changes {#sso-after-encryption-key-change}
+
+PatchMon stores the OIDC client secret encrypted with the server's encryption key (see [Encryption Keys](#14-encryption-keys)). If that key changes, the stored secret can no longer be read. This happens, for example, when `AI_ENCRYPTION_KEY` is replaced, or when the key is derived from `DATABASE_URL` and the database password, host or port changes. PatchMon then treats SSO as not configured:
+
+- the SSO button disappears
+- the server logs `OIDC client secret could not be decrypted, so SSO is treated as unconfigured and password sign-in is allowed even if local auth is disabled`
+- **Settings → OIDC / SSO** shows the client secret as **Not set**
+- password sign-in is allowed again, even with **Disable local auth** on
+
+Restore SSO in one of these ways:
+
+1. **Put the previous key back.** If you still have the old value, set `AI_ENCRYPTION_KEY` back to it (or `SESSION_SECRET`, or `DATABASE_URL` if the key was derived from it) and restart the server with `docker compose restart server`. SSO works again straight away.
+2. **Re-enter the client secret.** Sign in with your password as a superadmin, or as a user whose role has both the **Manage Settings** and **Manage Superusers** permissions. In **Settings → OIDC / SSO**, enter the client secret from your identity provider in **Client Secret** and select **Save**. SSO is available again immediately. If **Disable local auth** is on, password sign-in stops at the same moment, so keep that browser session open and check SSO sign-in in a private window before you sign out. If SSO sign-in fails, correct the secret from the session that is still open, or follow [Re-enable Local Login When OIDC is Broken](#workaround-re-enable-local-login-when-oidc-is-broken).
+3. **If no such account has a password**, for example because your superadmins have only ever signed in with SSO, set a password for one of them from the database as described in step 3 of [Recovering administrator access](#recovering-administrator-access). Sign in with that password, then follow step 2. Once SSO works again with **Disable local auth** on, that password no longer signs in on its own.
+
+After a key change, also re-enter the AI provider key, the Discord client secret and any notification destination secrets, because they were encrypted with the old key too.
+
+If the licence was activated online with a licence key, re-enter that key as well: in **Settings → Licence**, under **Add or change licence**, open the **Online** tab, enter the key in **Licence key** and select **Activate**. Until you do, the licence keeps working until its current licence document expires, but it cannot renew online, and **Refresh licence now** reports that the stored licence key cannot be read. An uploaded licence file is not affected.
 
 #### "Failed to reach the OIDC provider" When Clicking the SSO Button
 
@@ -7295,7 +7320,7 @@ Look at the first 30 lines. The crash cause is almost always logged right there.
 | `migrations failed: ...` | Database migration error at boot | See **Database Migration Errors** below. |
 | `database: ...: connect: connection refused` | Postgres is not yet healthy or `DATABASE_URL` hostname is wrong | `docker compose ps database` and ensure it shows `healthy`. The hostname in `DATABASE_URL` must match the service name in `docker-compose.yml` (`database`, not `localhost`). |
 | `redis: ... NOAUTH Authentication required` | Server is connecting to Redis without a password but Redis has one set | Set `REDIS_PASSWORD` to the same value as the one passed to `redis-server --requirepass` in `docker-compose.yml`. Both are read from the same `.env`. |
-| `encryption init failed` | Bootstrap tokens / OIDC secrets will not work. Set at least one of `DATABASE_URL`, `SESSION_SECRET`, or `AI_ENCRYPTION_KEY`. | Set `SESSION_SECRET` in `.env` (32+ characters, random). |
+| `encryption key (set AI_ENCRYPTION_KEY, SESSION_SECRET or DATABASE_URL): ...` | No encryption key could be derived, so the server does not start. | Set `AI_ENCRYPTION_KEY` in `.env` (see **Encryption Keys**). |
 
 #### Escape Hatch: Start a Shell in the Server Image
 
