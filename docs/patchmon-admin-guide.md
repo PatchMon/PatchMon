@@ -457,7 +457,7 @@ To add a licence, use one of the two tabs:
 - **Online**: enter your licence key (`PMK1-...`) and click **Activate**. The server then renews the licence in the background. This needs outbound HTTPS from the server to the PatchMon licence service.
 - **Offline**: offline licence files are not available yet. This version ships no offline signing key, so **Upload licence file** refuses every offline licence file; use an online licence key. **Download licence request** already works.
 
-When the server can reach the licence service and has no licence, a **Free trial** card lets you start a trial of every PRO module: enter your email address, then the 6-digit code from the email.
+When the server can reach the licence service and has no licence, a **Free trial** card lets you start a trial of every PRO module: enter your email address, then the 6-digit code from the email. If trials are switched off on the licence service, requesting a code shows **Trials are not available right now**; try again later, or contact us.
 
 **Refresh licence now**, shown for an online licence, fetches the current licence from the licence service straight away instead of waiting for the daily renewal. Use it after your licence has been changed, for example when a trial becomes a paid licence: the server keeps its activation, so there is no key to enter.
 

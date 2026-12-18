@@ -62,6 +62,10 @@ const ERROR_TEXT = {
 		"The licence is supplied by PATCHMON_LICENSE_FILE and cannot be changed here.",
 	license_online_disabled: "Online activation is turned off on this server.",
 	trial_unavailable: "A trial is not available for this server.",
+	trial_service_unavailable:
+		"Trials are not available right now. Try again later, or contact us.",
+	license_service_unavailable:
+		"The PatchMon licence service is not available right now. Try again later.",
 	invalid_code: "That code is not right.",
 	verification_expired: "The code has expired. Request a new one.",
 	malformed: "That file is not a PatchMon licence.",
