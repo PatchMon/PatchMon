@@ -45,6 +45,7 @@ const (
 	portalMsgExpired     = "This sign-in has expired. Start again from the sign-in page."
 	portalMsgUnavailable = "Sign-in through the client portal is temporarily unavailable."
 	portalMsgNoAccount   = "Unable to sign in with this account. Ask an administrator of this PatchMon instance to add you."
+	portalMsgKeepWayIn   = "Sign-in through the client portal is turned off, so this change would leave no active superadmin with a PatchMon password or an SSO sign-in. Turn client portal sign-in back on, or give another superadmin a password first."
 	portalMsgLastWayIn   = "Sign-in through the client portal cannot be turned off while no active superadmin has a PatchMon password or an SSO sign-in. Set a password for a superadmin first."
 	portalMsgSetupOnly   = "This PatchMon instance is set up through the client portal. Use \"" + portalButtonText + "\" on the sign-in page."
 )
@@ -77,7 +78,16 @@ type PortalHandoffHandler struct {
 	users     *store.UsersStore
 	settings  *store.SettingsStore
 	auth      *AuthHandler
+	ssoUsable func(context.Context) bool
 	log       *slog.Logger
+}
+
+// WithSSOUsable tells the switch guard whether the context's own SSO can sign users in.
+func (h *PortalHandoffHandler) WithSSOUsable(fn func(context.Context) bool) *PortalHandoffHandler {
+	if h != nil {
+		h.ssoUsable = fn
+	}
+	return h
 }
 
 // NewPortalHandoffHandler builds the handler; without PORTAL_HANDOFF_* it answers 404 everywhere.
@@ -651,7 +661,7 @@ func (h *PortalHandoffHandler) UpdateSettings(w http.ResponseWriter, r *http.Req
 	if s.PortalSigninEnabled != *req.Enabled {
 		actor, _ := ctx.Value(middleware.UserIDKey).(string)
 		entry := newAuditEntry(r, auditEventPortalSettingChanged, actor, "", true, map[string]any{"from": s.PortalSigninEnabled, "to": *req.Enabled})
-		err := h.settings.SetPortalSigninEnabled(ctx, s.ID, *req.Enabled, entry)
+		err := h.settings.SetPortalSigninEnabled(ctx, s.ID, *req.Enabled, h.ssoUsable != nil && h.ssoUsable(ctx), entry)
 		if errors.Is(err, store.ErrNoOtherSuperadminSignIn) {
 			Error(w, http.StatusConflict, portalMsgLastWayIn)
 			return

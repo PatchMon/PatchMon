@@ -27,6 +27,8 @@ var (
 	ErrCallerChanged = errors.New("caller's role or activation changed")
 	// ErrUsernameOrEmailTaken means another user already has the username or email.
 	ErrUsernameOrEmailTaken = errors.New("username or email already exists")
+	// ErrLastWayIn means client portal sign-in is off and the change would leave no active superadmin with a password or usable SSO.
+	ErrLastWayIn = errors.New("change would leave no superadmin able to sign in")
 )
 
 // SetupCompleted reports whether first-run setup has finished: the install
@@ -119,6 +121,7 @@ type AdminUserChanges struct {
 // ErrUserChanged, ErrCallerChanged, ErrLastSuperadmin or ErrLastAdmin.
 func (s *UsersStore) ApplyAdminEdit(ctx context.Context, id string, expect AdminEditExpect, caller CallerExpect, ch AdminUserChanges) (before, after *models.User, err error) {
 	var b, a db.User
+	countSSO := s.countSSO(ctx)
 	err = s.inAdminTx(ctx, func(q *db.Queries) error {
 		if err := q.SetAuditActor(ctx, caller.ID); err != nil {
 			return err
@@ -181,6 +184,9 @@ func (s *UsersStore) ApplyAdminEdit(ctx context.Context, id string, expect Admin
 				return ErrLastAdmin
 			}
 		}
+		if b.IsActive && b.Role == "superadmin" && (!a.IsActive || a.Role != "superadmin") {
+			return keepsWayIn(ctx, q, countSSO)
+		}
 		return nil
 	})
 	if err != nil {
@@ -192,6 +198,7 @@ func (s *UsersStore) ApplyAdminEdit(ctx context.Context, id string, expect Admin
 
 // DeleteKeepingAdmin deletes a user under the same lock and checks as ApplyAdminEdit.
 func (s *UsersStore) DeleteKeepingAdmin(ctx context.Context, id string, expect AdminEditExpect, caller CallerExpect) error {
+	countSSO := s.countSSO(ctx)
 	return s.inAdminTx(ctx, func(q *db.Queries) error {
 		target, err := lockExpected(ctx, q, id, expect, caller, "")
 		if err != nil {
@@ -223,7 +230,13 @@ func (s *UsersStore) DeleteKeepingAdmin(ctx context.Context, id string, expect A
 				}
 			}
 		}
-		return q.DeleteUser(ctx, id)
+		if err := q.DeleteUser(ctx, id); err != nil {
+			return err
+		}
+		if target.IsActive && target.Role == "superadmin" {
+			return keepsWayIn(ctx, q, countSSO)
+		}
+		return nil
 	})
 }
 
@@ -249,6 +262,7 @@ type OidcRoleSyncResult struct {
 func (s *UsersStore) ApplyOidcRoleSync(ctx context.Context, id string, p OidcLoginProfile, role string, refused AuditEntry) (OidcRoleSyncResult, error) {
 	var stored OidcRoleSyncResult
 	var guard error
+	countSSO := s.countSSO(ctx)
 	err := s.inAdminTx(ctx, func(q *db.Queries) error {
 		b, err := q.GetUserByIDForUpdate(ctx, id)
 		if err != nil {
@@ -258,7 +272,7 @@ func (s *UsersStore) ApplyOidcRoleSync(ctx context.Context, id string, p OidcLog
 		if !b.IsActive {
 			return nil
 		}
-		guard, err = oidcRoleSyncGuard(ctx, q, b, role)
+		guard, err = oidcRoleSyncGuard(ctx, q, b, role, countSSO)
 		if err != nil {
 			return err
 		}
@@ -335,7 +349,7 @@ func (s *UsersStore) RecordOidcLoginKeepRole(ctx context.Context, id string, p O
 	return stored, nil
 }
 
-func oidcRoleSyncGuard(ctx context.Context, q *db.Queries, b db.User, role string) (refusal, err error) {
+func oidcRoleSyncGuard(ctx context.Context, q *db.Queries, b db.User, role string, countSSO bool) (refusal, err error) {
 	if b.Role == "superadmin" && role != "superadmin" {
 		n, cerr := q.CountSuperadmins(ctx)
 		if cerr != nil {
@@ -354,7 +368,49 @@ func oidcRoleSyncGuard(ctx context.Context, q *db.Queries, b db.User, role strin
 			return ErrLastAdmin, nil
 		}
 	}
+	if b.Role == "superadmin" && role != "superadmin" {
+		self := b.PasswordHash != nil || (countSSO && b.OidcSub != nil)
+		if werr := keepsWayInWithout(ctx, q, countSSO, self); werr != nil {
+			if errors.Is(werr, ErrLastWayIn) {
+				return werr, nil
+			}
+			return nil, werr
+		}
+	}
 	return nil, nil
+}
+
+func (s *UsersStore) countSSO(ctx context.Context) bool {
+	return s.ssoUsable != nil && s.ssoUsable(ctx)
+}
+
+// keepsWayIn refuses, while client portal sign-in is off, a state with no active superadmin who has a password or usable SSO.
+func keepsWayIn(ctx context.Context, q *db.Queries, countSSO bool) error {
+	return keepsWayInWithout(ctx, q, countSSO, false)
+}
+
+func keepsWayInWithout(ctx context.Context, q *db.Queries, countSSO, excludeOne bool) error {
+	st, err := q.GetFirstSettings(ctx)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if st.PortalSigninEnabled {
+		return nil
+	}
+	n, err := q.CountSuperadminsWithOwnWayIn(ctx, db.CountSuperadminsWithOwnWayInParams{CountPassword: true, CountSso: countSSO})
+	if err != nil {
+		return err
+	}
+	if excludeOne {
+		n--
+	}
+	if n <= 0 {
+		return ErrLastWayIn
+	}
+	return nil
 }
 
 func lockExpected(ctx context.Context, q *db.Queries, id string, expect AdminEditExpect, caller CallerExpect, newRole string) (db.User, error) {

@@ -17,6 +17,11 @@ type AccessRevocation struct {
 }
 
 func (s *UsersStore) revoking(ctx context.Context, userID string, a AccessRevocation, change func(*db.Queries) error) error {
+	return s.revokingTx(ctx, userID, a, false, change)
+}
+
+// revokingTx with adminLock takes the admin-set lock first, in the same order as the admin guards.
+func (s *UsersStore) revokingTx(ctx context.Context, userID string, a AccessRevocation, adminLock bool, change func(*db.Queries) error) error {
 	d := s.db.DB(ctx)
 	tx, err := d.Begin(ctx)
 	if err != nil {
@@ -24,6 +29,11 @@ func (s *UsersStore) revoking(ctx context.Context, userID string, a AccessRevoca
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	q := d.Queries.WithTx(tx)
+	if adminLock {
+		if err := q.LockAdminSet(ctx); err != nil {
+			return err
+		}
+	}
 	if err := q.LockCalendarFeedsForUser(ctx, userID); err != nil {
 		return err
 	}
@@ -99,10 +109,21 @@ const OidcRelinkAllowance = 24 * time.Hour
 // ClearOidcLinkRevoking removes a user's OIDC subject binding, grants the one-time relink allowance and applies a revocation, in one transaction.
 func (s *UsersStore) ClearOidcLinkRevoking(ctx context.Context, userID string, a AccessRevocation) (time.Time, error) {
 	var until time.Time
-	err := s.revoking(ctx, userID, a, func(q *db.Queries) error {
+	countSSO := s.countSSO(ctx)
+	err := s.revokingTx(ctx, userID, a, true, func(q *db.Queries) error {
+		b, err := q.GetUserByID(ctx, userID)
+		if err != nil {
+			return err
+		}
 		ts, err := q.ClearUserOidcLinkAllowRelink(ctx, db.ClearUserOidcLinkAllowRelinkParams{ID: userID, AllowSeconds: int32(OidcRelinkAllowance / time.Second)})
+		if err != nil {
+			return err
+		}
 		until = ts.Time
-		return err
+		if b.IsActive && b.Role == "superadmin" {
+			return keepsWayIn(ctx, q, countSSO)
+		}
+		return nil
 	})
 	return until, err
 }

@@ -329,6 +329,11 @@ func (h *OidcHandler) LocalAuthDecision(ctx context.Context) (disabled bool, fal
 	return true, ""
 }
 
+// SSOConfigured reports whether the request's context has a complete, enabled OIDC configuration.
+func (h *OidcHandler) SSOConfigured(ctx context.Context) bool {
+	return h != nil && h.entryFor(ctx).configuredValid
+}
+
 // Config handles GET /api/v1/auth/oidc/config.
 func (h *OidcHandler) Config(w http.ResponseWriter, r *http.Request) {
 	e := h.entryFor(r.Context())
@@ -571,7 +576,7 @@ func (h *OidcHandler) syncOidcRole(r *http.Request, user *models.User, userInfo 
 	role := res.Role
 	switch {
 	case err == nil:
-	case errors.Is(err, store.ErrLastSuperadmin), errors.Is(err, store.ErrLastAdmin):
+	case errors.Is(err, store.ErrLastSuperadmin), errors.Is(err, store.ErrLastAdmin), errors.Is(err, store.ErrLastWayIn):
 		if h.log != nil {
 			h.log.Warn("oidc role sync kept the stored role", "user_id", user.ID, "email", userInfo.Email,
 				"stored_role", role, "mapped_role", mapped, "reason", err.Error(),
@@ -604,6 +609,9 @@ func roleSyncRefusedEvent(r *http.Request, ip string, user *models.User, stored,
 	which := "administrator"
 	if errors.Is(reason, store.ErrLastSuperadmin) {
 		which = "superadmin"
+	}
+	if errors.Is(reason, store.ErrLastWayIn) {
+		which = "superadmin with a PatchMon password or an SSO sign-in while client portal sign-in is off"
 	}
 	return notifications.Event{
 		Type:          auditEventOidcRoleSyncRefused,
