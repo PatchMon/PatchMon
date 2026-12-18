@@ -99,6 +99,9 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 	dashboardPrefsStore := store.NewDashboardPreferencesStore(dbProvider)
 
 	enc, _ := util.NewEncryption()
+	signInPolicy := handler.SignInPolicy(cfg, enc)
+	usersStore.WithSignInPolicy(signInPolicy)
+	settingsStore.WithSignInPolicy(signInPolicy)
 	if lic == nil {
 		kr, _ := license.CompiledKeyring()
 		lic = license.NewService(store.NewLicenseStore(dbProvider), kr, ctxRegistry, license.ConfigFromEnv(cfg.AdminMode, ctxRegistry != nil, cfg.Version), log)
@@ -167,8 +170,6 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 	if rdb != nil {
 		portalHandler = handler.NewPortalHandoffHandler(cfg, resolved, store.NewPortalHandoffStore(redisResolver), store.NewOidcSessionStore(redisResolver), usersStore, settingsStore, authHandler, log)
 		oidcHandler.WithPortalHandoff(portalHandler)
-		portalHandler.WithSSOUsable(oidcHandler.SSOConfigured)
-		usersStore.WithSSOUsable(oidcHandler.SSOConfigured)
 	}
 	logPortalHandoffConfig(cfg, ctxRegistry != nil, log)
 	var discordHandler *handler.DiscordHandler

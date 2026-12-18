@@ -47,11 +47,9 @@ UPDATE users SET password_hash = sqlc.arg(password_hash), password_change_requir
 WHERE id = sqlc.arg(id) AND is_active AND password_hash IS NULL
   AND oidc_sub IS NULL AND oidc_provider IS NULL AND discord_id IS NULL;
 
--- name: CountSuperadminsWithOwnWayIn :one
-SELECT count(*) FROM users
-WHERE role = 'superadmin' AND is_active
-  AND ((sqlc.arg(count_password)::bool AND password_hash IS NOT NULL)
-       OR (sqlc.arg(count_sso)::bool AND oidc_sub IS NOT NULL));
+-- name: ListActiveSuperadminSignIns :many
+SELECT id, (password_hash IS NOT NULL)::BOOLEAN AS has_password, (portal_subject IS NOT NULL)::BOOLEAN AS has_portal, oidc_sub, oidc_provider
+FROM users WHERE role = 'superadmin' AND is_active;
 
 -- name: LinkUserPortalWithoutCredential :execrows
 UPDATE users SET portal_subject = sqlc.arg('portal_subject'),

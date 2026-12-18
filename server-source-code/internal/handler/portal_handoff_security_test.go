@@ -160,7 +160,7 @@ func TestDisableLocalAuthKeepsASuperadminWayIn(t *testing.T) {
 	if rec := f.handoff(c); !signedIn(rec) {
 		t.Fatalf("owner: %d %s", rec.Code, rec.Body.String())
 	}
-	oh := &OidcHandler{cfg: f.auth.cfg, settings: store.NewSettingsStore(f.d), users: f.users}
+	oh := &OidcHandler{cfg: f.auth.cfg, settings: store.NewSettingsStore(f.d).WithSignInPolicy(SignInPolicy(f.auth.cfg, nil)), users: f.users}
 	put := func(ctx context.Context, body string) *httptest.ResponseRecorder {
 		ctx = context.WithValue(ctx, middleware.UserRoleKey, "superadmin")
 		rec := httptest.NewRecorder()
@@ -178,6 +178,7 @@ func TestDisableLocalAuthKeepsASuperadminWayIn(t *testing.T) {
 	if rec := put(f.ctx, sso); rec.Code != http.StatusOK {
 		t.Fatalf("enable SSO: %d %s", rec.Code, rec.Body.String())
 	}
+	f.exec(`UPDATE settings SET oidc_client_secret = 'secret'`)
 	if rec := put(f.ctx, `{"oidc_disable_local_auth":true}`); rec.Code != http.StatusConflict || localAuthOff() {
 		t.Fatalf("no superadmin signs in with SSO: %d %s", rec.Code, rec.Body.String())
 	}
@@ -319,7 +320,7 @@ func TestPortalOffKeepsASuperadminWayIn(t *testing.T) {
 		if _, _, err := f.users.ApplyAdminEdit(f.ctx, b.ID, expect, caller, store.AdminUserChanges{Role: &role}); !errors.Is(err, store.ErrLastWayIn) {
 			t.Fatalf("SSO not usable, so only the password counts: %v", err)
 		}
-		f.users.WithSSOUsable(func(context.Context) bool { return true })
+		f.ssoOn(false)
 		if _, _, err := f.users.ApplyAdminEdit(f.ctx, b.ID, expect, caller, store.AdminUserChanges{Role: &role}); err != nil {
 			t.Fatalf("SSO usable, so D still counts: %v", err)
 		}

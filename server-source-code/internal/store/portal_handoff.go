@@ -19,10 +19,6 @@ var (
 	ErrPortalSubjectTaken = errors.New("portal subject is linked to another user")
 	// ErrPortalNotLinked means the user has no portal subject and no relink window to reset.
 	ErrPortalNotLinked = errors.New("user has no portal subject")
-	// ErrNoOtherSuperadminSignIn means no active superadmin could sign in without the portal.
-	ErrNoOtherSuperadminSignIn = errors.New("no active superadmin has a password or an SSO binding")
-	// ErrNoSSOSuperadmin means no active superadmin has an OIDC binding.
-	ErrNoSSOSuperadmin = errors.New("no active superadmin has an SSO binding")
 )
 
 // PortalRelinkAllowance is how long, after an unlink, the account can be bound again by email.
@@ -103,28 +99,34 @@ func (s *UsersStore) CreateFirstPortalUser(ctx context.Context, u *models.User, 
 
 func (s *UsersStore) ClearPortalLinkRevoking(ctx context.Context, userID string, a AccessRevocation) (time.Time, error) {
 	var until time.Time
-	err := s.revoking(ctx, userID, a, func(q *db.Queries) error {
+	err := s.revokingTx(ctx, userID, a, true, func(q *db.Queries) error {
+		b, err := q.GetUserByID(ctx, userID)
+		if err != nil {
+			return err
+		}
 		ts, err := q.ClearUserPortalLinkAllowRelink(ctx, db.ClearUserPortalLinkAllowRelinkParams{ID: userID, AllowSeconds: int32(PortalRelinkAllowance / time.Second)})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrPortalNotLinked
 		}
+		if err != nil {
+			return err
+		}
 		until = ts.Time
-		return err
+		if b.IsActive && b.Role == "superadmin" {
+			return superadminCanSignIn(ctx, q, s.signInPolicy, wayInChange{})
+		}
+		return nil
 	})
 	return until, err
 }
 
-// UpdateKeepingSSOSuperadmin is Update under the admin-set lock, refusing while no active superadmin has an OIDC binding.
-func (s *SettingsStore) UpdateKeepingSSOSuperadmin(ctx context.Context, settings *models.Settings) error {
+// UpdateKeepingWayIn is Update under the admin-set lock, refusing a result in which no active superadmin can sign in.
+func (s *SettingsStore) UpdateKeepingWayIn(ctx context.Context, settings *models.Settings) error {
 	return adminTx(ctx, s.db, func(q *db.Queries) error {
-		n, err := q.CountSuperadminsWithOwnWayIn(ctx, db.CountSuperadminsWithOwnWayInParams{CountPassword: false, CountSso: true})
-		if err != nil {
+		if err := q.UpdateSettings(ctx, settingsToUpdateParams(settings)); err != nil {
 			return err
 		}
-		if n == 0 {
-			return ErrNoSSOSuperadmin
-		}
-		return q.UpdateSettings(ctx, settingsToUpdateParams(settings))
+		return superadminCanSignIn(ctx, q, s.signInPolicy, wayInChange{})
 	})
 }
 
@@ -146,23 +148,19 @@ func portalLinkError(err error) error {
 }
 
 // SetPortalSigninEnabled runs under the admin-set lock so the superadmin count and the switch cannot race.
-func (s *SettingsStore) SetPortalSigninEnabled(ctx context.Context, settingsID string, enabled, countSSO bool, audit AuditEntry) error {
+func (s *SettingsStore) SetPortalSigninEnabled(ctx context.Context, settingsID string, enabled bool, audit AuditEntry) error {
 	return adminTx(ctx, s.db, func(q *db.Queries) error {
-		if !enabled {
-			n, err := q.CountSuperadminsWithOwnWayIn(ctx, db.CountSuperadminsWithOwnWayInParams{CountPassword: true, CountSso: countSSO})
-			if err != nil {
-				return err
-			}
-			if n == 0 {
-				return ErrNoOtherSuperadminSignIn
-			}
-		}
 		n, err := q.SetPortalSigninEnabled(ctx, db.SetPortalSigninEnabledParams{ID: settingsID, Enabled: enabled})
 		if err != nil {
 			return err
 		}
 		if n != 1 {
 			return errors.New("settings row not found")
+		}
+		if !enabled {
+			if err := superadminCanSignIn(ctx, q, s.signInPolicy, wayInChange{}); err != nil {
+				return err
+			}
 		}
 		return insertAuditLog(ctx, q, audit)
 	})

@@ -144,25 +144,6 @@ func (q *Queries) CountSuperadmins(ctx context.Context) (int64, error) {
 	return count, err
 }
 
-const countSuperadminsWithOwnWayIn = `-- name: CountSuperadminsWithOwnWayIn :one
-SELECT count(*) FROM users
-WHERE role = 'superadmin' AND is_active
-  AND (($1::bool AND password_hash IS NOT NULL)
-       OR ($2::bool AND oidc_sub IS NOT NULL))
-`
-
-type CountSuperadminsWithOwnWayInParams struct {
-	CountPassword bool `json:"count_password"`
-	CountSso      bool `json:"count_sso"`
-}
-
-func (q *Queries) CountSuperadminsWithOwnWayIn(ctx context.Context, arg CountSuperadminsWithOwnWayInParams) (int64, error) {
-	row := q.db.QueryRow(ctx, countSuperadminsWithOwnWayIn, arg.CountPassword, arg.CountSso)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
-}
-
 const countUsers = `-- name: CountUsers :one
 SELECT COUNT(*) FROM users
 `
@@ -977,6 +958,45 @@ func (q *Queries) LinkUserPortalWithoutCredential(ctx context.Context, arg LinkU
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const listActiveSuperadminSignIns = `-- name: ListActiveSuperadminSignIns :many
+SELECT id, (password_hash IS NOT NULL)::BOOLEAN AS has_password, (portal_subject IS NOT NULL)::BOOLEAN AS has_portal, oidc_sub, oidc_provider
+FROM users WHERE role = 'superadmin' AND is_active
+`
+
+type ListActiveSuperadminSignInsRow struct {
+	ID           string  `json:"id"`
+	HasPassword  bool    `json:"has_password"`
+	HasPortal    bool    `json:"has_portal"`
+	OidcSub      *string `json:"oidc_sub"`
+	OidcProvider *string `json:"oidc_provider"`
+}
+
+func (q *Queries) ListActiveSuperadminSignIns(ctx context.Context) ([]ListActiveSuperadminSignInsRow, error) {
+	rows, err := q.db.Query(ctx, listActiveSuperadminSignIns)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListActiveSuperadminSignInsRow
+	for rows.Next() {
+		var i ListActiveSuperadminSignInsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.HasPassword,
+			&i.HasPortal,
+			&i.OidcSub,
+			&i.OidcProvider,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listActiveUsers = `-- name: ListActiveUsers :many

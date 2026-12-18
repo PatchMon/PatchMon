@@ -15,7 +15,8 @@ import (
 
 // SettingsStore provides settings access.
 type SettingsStore struct {
-	db database.DBProvider
+	db           database.DBProvider
+	signInPolicy SignInPolicyFunc
 }
 
 // NewSettingsStore creates a new settings store.
