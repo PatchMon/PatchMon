@@ -22,11 +22,13 @@ import { emailError } from "../utils/email";
 import { LOGIN_EXIT_MS, markShellEntrance } from "../utils/loginTransition";
 import { resolveLogoPath } from "../utils/logoPaths";
 import {
+	claimPortalAutoStart,
 	PORTAL_BUTTON_TEXT,
 	PORTAL_CONFIG_URL,
 	PORTAL_LOGIN_URL,
 	PORTAL_REAUTH_RETURN,
 	takePortalReauth,
+	wantsPortalAutoStart,
 } from "../utils/portalAssertion";
 import {
 	formatReleaseDate,
@@ -211,6 +213,29 @@ const Login = () => {
 			cancelled = true;
 		};
 	}, []);
+
+	useEffect(() => {
+		if (!portalConfigLoaded) return;
+		const params = new URLSearchParams(window.location.search);
+		if (!params.has("portal")) return;
+		const auto = wantsPortalAutoStart(window.location.search);
+		params.delete("portal");
+		const rest = params.toString();
+		window.history.replaceState(
+			window.history.state,
+			"",
+			`${window.location.pathname}${rest ? `?${rest}` : ""}`,
+		);
+		if (
+			auto &&
+			portalEnabled &&
+			!params.has("error") &&
+			claimPortalAutoStart()
+		) {
+			sessionStorage.removeItem("explicit_logout");
+			window.location.href = PORTAL_LOGIN_URL;
+		}
+	}, [portalConfigLoaded, portalEnabled]);
 
 	// NOTE: We intentionally do NOT auto-redirect to the IdP when disableLocalAuth
 	// is true. Auto-bouncing the user off the login page the moment it mounts is
