@@ -36,6 +36,7 @@ type SettingsHandler struct {
 	evictors    []hostctx.HostEvictor
 	permissions *store.PermissionsStore
 	audit       *store.AuditLogsStore
+	lookupTXT   func(string) (string, error)
 }
 
 // WithAudit records every environment setting change in the audit log.
@@ -192,7 +193,11 @@ func (h *SettingsHandler) VersionCheckUpdates(currentVersion string) http.Handle
 		}
 
 		// Fetch fresh version from DNS (same as Node and agent version detection)
-		latestVersion, err := util.LookupVersionFromDNS(serverVersionDNS)
+		lookup := h.lookupTXT
+		if lookup == nil {
+			lookup = util.LookupVersionFromDNS
+		}
+		latestVersion, err := lookup(serverVersionDNS)
 		if err != nil {
 			// Fall back to cached data from settings
 			if s.LatestVersion != nil && *s.LatestVersion != "" {
@@ -231,7 +236,9 @@ func (h *SettingsHandler) VersionCheckUpdates(currentVersion string) http.Handle
 			}
 
 			// Persist to settings so /version/current shows fresh data (like Node versionUpdateCheck job)
-			_ = h.settings.RecordVersionCheck(ctx, s.ID, time.Now(), &latestVersion, isUpdateAvailable)
+			now := time.Now()
+			s.LastUpdateCheck = &now
+			_ = h.settings.RecordVersionCheck(ctx, s.ID, now, &latestVersion, isUpdateAvailable)
 		}
 
 		var lastCheck interface{}

@@ -168,17 +168,6 @@ func oidcUserParams(u *models.User, oidcSub, oidcProvider string, avatarURL *str
 	}
 }
 
-// UpdateOidcLink links OIDC to an existing user.
-func (s *UsersStore) UpdateOidcLink(ctx context.Context, userID, oidcSub, oidcProvider string, avatarURL *string) error {
-	d := s.db.DB(ctx)
-	return d.Queries.UpdateUserOidcLink(ctx, db.UpdateUserOidcLinkParams{
-		ID:           userID,
-		OidcSub:      &oidcSub,
-		OidcProvider: &oidcProvider,
-		AvatarUrl:    avatarURL,
-	})
-}
-
 // LinkOidcByEmail links an OIDC subject only to a user with no other binding, password or 2FA, checked in the same statement.
 func (s *UsersStore) LinkOidcByEmail(ctx context.Context, userID, oidcSub, oidcProvider string, avatarURL *string) (bool, error) {
 	n, err := s.db.DB(ctx).Queries.LinkUserOidcByEmail(ctx, db.LinkUserOidcByEmailParams{
