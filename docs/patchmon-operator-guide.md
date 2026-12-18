@@ -2687,7 +2687,18 @@ These variables are read from the environment only. They are not shown or editab
 | `PATCHMON_LICENSE_SERVER_URL` | `https://license.verify.patchmon.cloud` | No | Base URL of the PatchMon licence service, used for online activation, renewal, release and trials. It must be an `https://` URL; any other value turns online licensing off. |
 | `PATCHMON_LICENSE_ONLINE` | _(on)_ | No | Set to `off` (any other value leaves it on) to stop the server contacting the licence service. Online activation, renewal and trials are then unavailable; offline licence files still work. |
 | `PATCHMON_LICENSE_FILE` | _(none)_ | No | Path to a licence file inside the container. The server loads it at startup and checks it every 15 minutes, loading it again when the file's modification time changes. The file must be at most 16 KiB. While this is set, the licence cannot be changed from **Settings → Licence**. A file that does not hold a licence this server accepts is ignored with a warning in the server log. |
-| `PATCHMON_LICENSE_UPGRADE_URL` | _(none)_ | No | Link returned as `upgrade_url` in the HTTP 402 response when a request needs a module the licence does not include, or when a PatchMon Cloud plan does not include connecting your own identity provider. |
+| `PATCHMON_LICENSE_UPGRADE_URL` | _(none)_ | No | Link returned as `upgrade_url` in the HTTP 402 response when a request needs a module the licence does not include, or when a PatchMon Cloud plan does not include connecting your own identity provider. The read-only hosts banner links to it when set. |
+| `PATCHMON_LICENSE_READ_ONLY_REMOVAL` | _(off)_ | No | Set to `on` (any other value leaves it off) to delete hosts that have stayed read-only for the removal period. This deletes the host and all its data and cannot be undone. Each removal is logged at warning level and written to the audit log as `license.read_only_host_removed`. |
+| `PATCHMON_LICENSE_READ_ONLY_REMOVAL_DAYS` | `30` | No | Days a host stays read-only before it is removed, 1 to 3650. Used only while removal is on. |
+| `PATCHMON_LICENSE_READ_ONLY_WARNING_DAYS` | `7` | No | Days before removal at which the warning date reported to the licence service falls, 0 up to the removal period. PatchMon itself sends no warning email. |
+
+#### Hosts over the limit
+
+When a blocking host limit (a licence in **Block new hosts** mode, or a PatchMon Cloud plan) is lower than the number of working hosts, the most recently enrolled hosts above the limit become read-only: they stay visible with their last data, but the server accepts nothing from their agents and runs nothing on them. They return to service when the limit is raised or working hosts are deleted. See the Admin Guide, *Licence*, *Read-only hosts*. An install with no licence, or with a licence in warn mode, is not affected.
+
+A refused agent is answered with HTTP 402, a `Retry-After` header and `retry_after_seconds` in the body (6 hours), and from this release the agent waits that long before it contacts the server again. Repeat calls inside an hour are answered from Redis without reading the database.
+
+The removal settings apply to the whole server process, so in a deployment that serves several contexts they apply to every context alike. Removal runs with the licence check every 15 minutes. Each online licence renewal reports the number of read-only hosts to the licence service and, while removal is on, the dates of the first warning and the first removal.
 
 #### Online or offline
 

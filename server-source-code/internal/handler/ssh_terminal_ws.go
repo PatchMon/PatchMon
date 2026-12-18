@@ -123,6 +123,10 @@ func (h *SshTerminalWSHandler) ServeWS(w http.ResponseWriter, r *http.Request) {
 		h.rejectUpgrade(w, r, 404, "Host not found")
 		return
 	}
+	if host.ReadOnlyAt != nil {
+		h.rejectUpgrade(w, r, http.StatusPaymentRequired, "This host is read-only because the plan's host limit is exceeded")
+		return
+	}
 
 	if !h.remoteAccessAllowed(r, user.Role) {
 		h.log.Info("ssh-terminal access denied", "user_id", userID, "role", user.Role)

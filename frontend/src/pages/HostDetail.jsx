@@ -62,6 +62,7 @@ import HostPolicyTab from "../components/host/HostPolicyTab";
 import HostRebootCard from "../components/host/HostRebootCard";
 import HostStatusSentence from "../components/host/HostStatusSentence";
 import InstallWarningBanner from "../components/host/InstallWarningBanner";
+import ReadOnlyHostBanner from "../components/host/ReadOnlyHostBanner";
 import ReportRejectedBanner from "../components/host/ReportRejectedBanner";
 import InlineEdit from "../components/InlineEdit";
 import InlineMultiGroupEdit from "../components/InlineMultiGroupEdit";
@@ -1802,6 +1803,8 @@ const HostDetail = () => {
 			<InstallWarningBanner host={host} />
 
 			<ReportRejectedBanner host={host} />
+
+			<ReadOnlyHostBanner host={host} />
 
 			<div className={`motion-stagger mb-6 ${statPillGridClass(4)}`}>
 				<StatPill

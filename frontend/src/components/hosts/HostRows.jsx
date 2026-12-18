@@ -5,6 +5,7 @@ import {
 	Container,
 	ExternalLink,
 	FileWarning,
+	Lock,
 	Power,
 	RotateCcw,
 	Shield,
@@ -21,7 +22,10 @@ import {
 import {
 	deriveReportingState,
 	hasRejectedReport,
+	isReadOnlyHost,
+	READ_ONLY_LABEL,
 	REPORT_REJECTED_LABEL,
+	readOnlyTooltip,
 	rejectedReportTooltip,
 } from "../../utils/hostStatus";
 import { getOSDisplayName, OSIcon } from "../../utils/osIcons.jsx";
@@ -331,6 +335,11 @@ const renderHostCell = (column, host, p) => {
 				</div>
 			);
 		case "ws_status": {
+			if (isReadOnlyHost(host)) {
+				return (
+					<span className="text-xs text-secondary-400 dark:text-white">-</span>
+				);
+			}
 			const wsStatus = wsEntry;
 			if (!wsStatus) {
 				return (
@@ -410,6 +419,20 @@ const renderHostCell = (column, host, p) => {
 				</div>
 			);
 		case "status": {
+			if (isReadOnlyHost(host)) {
+				return (
+					<Tooltip content={readOnlyTooltip(host, formatRelativeTime)}>
+						<button
+							type="button"
+							className="badge-warning gap-1 cursor-help focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-1"
+							onClick={(e) => e.preventDefault()}
+						>
+							<Lock className="h-3 w-3" aria-hidden="true" />
+							{READ_ONLY_LABEL}
+						</button>
+					</Tooltip>
+				);
+			}
 			const wsConnectedOrUnknown =
 				wsEntry === undefined || wsEntry?.connected === true;
 			const reportingState = deriveReportingState(

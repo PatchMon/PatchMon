@@ -472,9 +472,22 @@ If the operator has set `PATCHMON_LICENSE_FILE`, the page shows **Supplied by PA
 | Mode | New hosts | Existing hosts |
 |---|---|---|
 | **Warn and keep enrolling** | Accepted. A banner tells users with **Manage licence** how far over the limit you are. | Keep working |
-| **Block new hosts** | Refused with HTTP 402 (`host_limit_reached`, or `module_limit_reached` for a module limit such as macOS agents) | Keep working |
+| **Block new hosts** | Refused with HTTP 402 (`host_limit_reached`, or `module_limit_reached` for a module limit such as macOS agents) | Keep working while the number of working hosts is within the limit. If the limit drops below it, the most recently enrolled hosts above the limit become **Read-only** (see below). |
 
-Remove hosts you no longer use, or contact us to raise the limit. On PatchMon Cloud, the host limit of your plan always refuses new hosts once reached.
+Remove hosts you no longer use, or contact us to raise the limit. On PatchMon Cloud, the host limit of your plan always refuses new hosts once reached, and always makes hosts above it read-only.
+
+**Read-only hosts.** When a blocking host limit is lower than the number of working hosts, for example when a PatchMon Cloud trial ends and the plan's allowance drops, PatchMon keeps the hosts that were enrolled first, up to the limit, and makes the rest read-only, starting with the most recently enrolled. Two hosts enrolled at the same moment are ordered by host ID. Licences in **Warn and keep enrolling** mode and Community installs never have read-only hosts.
+
+- A read-only host stays in the Hosts list with the data from its last accepted report. It shows a **Read-only** badge in place of its connection and reporting status, and its Host Detail page says so in a banner.
+- PatchMon accepts no reports, check-ins, Docker, compliance or CVE scan data from it, closes its agent connection, and refuses patch runs, scans, reboots, SSH terminal sessions and other commands for it. It raises no **Host agent down** alert.
+- The agent stops contacting the server on its schedule: after a refusal it waits for the time the server asks (6 hours) before trying again, instead of retrying every check-in. Agents older than this release keep retrying at their normal interval and are refused each time.
+- Users with **Manage licence** see a banner on every page with the number of read-only hosts.
+
+A read-only host returns to service by itself, earliest enrolled first, as soon as there is room: when the limit is raised, or when working hosts are deleted. Deleting a host frees its place for a read-only host straight away. The server checks this when a host is added or deleted, when the licence changes, and every 15 minutes. The agent then comes back at its next attempt, within 6 hours; to bring it back at once, restart the agent service on the host. Deleting a read-only host and enrolling it again does not move it ahead: it counts as the newest host.
+
+A host that had given up its seat by not reporting for 30 days, and reports again while the limit is full, also becomes read-only and waits its turn in the same way.
+
+**Removal of read-only hosts.** If the operator has switched it on (see the Operator Guide, *18. Licensing*; it is off by default), a host that has been read-only for 30 days is deleted with all its data, and the banner and the host's page show the date. Each removal is written to the audit log as `license.read_only_host_removed`. A host that returns to service before then is not removed, and the 30 days start again if it becomes read-only later.
 
 ---
 
@@ -819,7 +832,7 @@ The top of the page has four main areas:
 - **Friendly name** (large heading), editable inline with `can_manage_hosts`.
 - **Hostname** and **IP** underneath, both editable inline with `can_manage_hosts` (clicking shows a text field; Enter to save, Esc to cancel).
 - **Status sentence**: one line under the name that sums up the host from the same information as the pills, most important fact first, for example "web-01 is online and up to date." or "web-01 has been offline for 3 hours; at its last report 3 security updates were waiting (12 in total)." It leads with the host's state, in this order: waiting for its first report, rebooting, offline (and for how long), being patched, patched and waiting for its next report, reconnecting, the server refusing its package reports, report overdue, then online. It then adds the waiting updates (security updates first, with the total), whether the host needs a reboot, and a reboot that is queued or scheduled, or that failed, was refused or timed out in the last seven days. While the host is offline, or its reports are being refused, the update counts are given in the past tense, because they come from the last report the server accepted. While a patch run is in progress, or the host has been patched and its next report has not arrived, the counts are left out because they are out of date.
-- **Status pills** (four independent indicators, each with a hover tooltip explaining what it means):
+- **Status pills** (four independent indicators, each with a hover tooltip explaining what it means). A host that is read-only because the host limit is exceeded shows a single **Read-only** pill in place of **WS** and **Reporting** (see [Licence](#licence), *Read-only hosts*):
   - **WS**: WebSocket control channel state. Green when connected, amber while disconnected within the configured grace window, red once the grace window elapses. The grace window is the `host_down` alert threshold (default 30 seconds, see [Per-alert-type configuration](#per-alert-type-configuration)).
   - **Reporting**: agent report freshness. Grey ("Awaiting report") until the agent sends its very first report, then green when the agent has reported within its update interval, amber when overdue but the WebSocket is still connected (agent is alive, just hasn't pushed yet), red ("Stale") when overdue *and* the WebSocket is also disconnected.
   - **Report rejected**: only shown when the server has refused the host's package report because it is too large (over the `AGENT_UPDATE_BODY_LIMIT` body size, or more than 10,000 packages). The agent is still checking in, so **Reporting** can stay green, but the host's package data is out of date. See [Package report refused as too large](#package-report-refused-as-too-large).

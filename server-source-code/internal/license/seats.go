@@ -52,8 +52,22 @@ func (s *Service) admitSeat(ctx context.Context, tx store.SeatTx, e Entitlements
 	if err != nil {
 		return err
 	}
+	full := func(limit int) (bool, error) {
+		if seats < limit {
+			return false, nil
+		}
+		if isNew {
+			return true, nil
+		}
+		c, err := tx.OverLimit(ctx)
+		return c.Working >= limit, err
+	}
 	if e.RegistryMaxHosts != nil {
-		if seats >= *e.RegistryMaxHosts {
+		refuse, err := full(*e.RegistryMaxHosts)
+		if err != nil {
+			return err
+		}
+		if refuse {
 			return s.refusedHost(ctx, hostLimitRefusal(*e.RegistryMaxHosts, seats))
 		}
 		if isNew {
@@ -68,7 +82,14 @@ func (s *Service) admitSeat(ctx context.Context, tx store.SeatTx, e Entitlements
 	}
 	if e.LicenceMaxHosts != nil && seats >= *e.LicenceMaxHosts {
 		if e.OverLimit == licfmt.OverLimitBlock {
-			return s.refusedHost(ctx, hostLimitRefusal(*e.LicenceMaxHosts, seats))
+			refuse, err := full(*e.LicenceMaxHosts)
+			if err != nil {
+				return err
+			}
+			if refuse {
+				return s.refusedHost(ctx, hostLimitRefusal(*e.LicenceMaxHosts, seats))
+			}
+			return nil
 		}
 		s.log.Warn("licence host limit exceeded; enrolling because the licence is in warn mode", "max_hosts", *e.LicenceMaxHosts, "active_hosts_30d", seats)
 	}
@@ -105,7 +126,7 @@ func (s *Service) admitLimit(ctx context.Context, tx store.SeatTx, e Entitlement
 
 const seatWindow = 30 * 24 * time.Hour
 
-func holdsSeat(h *models.Host, now time.Time) bool {
+func reportedInWindow(h *models.Host, now time.Time) bool {
 	since := now.Add(-seatWindow)
 	if h.Status == "pending" {
 		return !h.CreatedAt.Before(since)
@@ -113,9 +134,19 @@ func holdsSeat(h *models.Host, now time.Time) bool {
 	return !h.LastUpdate.Before(since)
 }
 
+func holdsSeat(h *models.Host, now time.Time) bool {
+	if h.ReadOnlyReleasedAt != nil && !h.ReadOnlyReleasedAt.Before(now.Add(-seatWindow)) {
+		return true
+	}
+	return reportedInWindow(h, now)
+}
+
 // AdmitHostChange admits an existing host that is about to report: one outside the seat window must take a seat again,
 // and one that would start consuming a limit must fit under it.
 func (s *Service) AdmitHostChange(ctx context.Context, before, after *models.Host) error {
+	if before.ReadOnlyAt != nil {
+		return ReadOnlyRefusal()
+	}
 	needSeat := !holdsSeat(before, s.now().UTC())
 	var pending []LimitInfo
 	for _, l := range registeredLimits() {
@@ -130,7 +161,7 @@ func (s *Service) AdmitHostChange(ctx context.Context, before, after *models.Hos
 	if err != nil {
 		return unavailable(err)
 	}
-	return unavailable(s.store.WithSeatLock(ctx, func(tx store.SeatTx) error {
+	err = s.store.WithSeatLock(ctx, func(tx store.SeatTx) error {
 		if needSeat {
 			if err := s.admitSeat(ctx, tx, e, after, false); err != nil {
 				return err
@@ -150,7 +181,11 @@ func (s *Service) AdmitHostChange(ctx context.Context, before, after *models.Hos
 			return tx.RecordSeat(ctx, before.ID, after.MachineID)
 		}
 		return nil
-	}))
+	})
+	if r, ok := AsRefusal(err); ok && r.Body["code"] == CodeHostLimitReached {
+		s.markReadOnly(ctx, before)
+	}
+	return unavailable(err)
 }
 
 // TouchSeat records a report from a host in the seat ledger.
@@ -197,7 +232,7 @@ func unavailable(err error) error {
 func hostLimitRefusal(max, seats int) *Refusal {
 	return &Refusal{Body: map[string]any{
 		"error":            "Licence host limit reached",
-		"code":             "host_limit_reached",
+		"code":             CodeHostLimitReached,
 		"max_hosts":        max,
 		"active_hosts_30d": seats,
 	}}

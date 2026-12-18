@@ -2,6 +2,7 @@ import {
 	deriveReportingState,
 	hasNeverReported,
 	hasRejectedReport,
+	isReadOnlyHost,
 } from "./hostStatus";
 import { latestRebootNotice } from "./rebootApi";
 
@@ -67,6 +68,10 @@ export const hostStatusSentence = ({
 }) => {
 	if (!host) return "";
 	const name = host.friendly_name || host.hostname || "This host";
+
+	if (isReadOnlyHost(host)) {
+		return `${name} is read-only because your plan's host limit is exceeded; its data is from its last accepted report.`;
+	}
 
 	if (hasNeverReported(host)) {
 		return `${name} is waiting for its first report; the agent has not sent any data yet.`;

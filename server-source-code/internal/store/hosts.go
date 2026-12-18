@@ -24,6 +24,7 @@ type HostsStore struct {
 // SeatPolicy prepares, outside any transaction, the check that admits or refuses a new host under the seat lock.
 type SeatPolicy interface {
 	SeatCheck(ctx context.Context, h *models.Host) (func(context.Context, SeatTx) error, error)
+	HostsChanged(ctx context.Context)
 }
 
 // WithSeatPolicy makes every Create run the policy under the seat lock.
@@ -313,7 +314,13 @@ func (s *HostsStore) CreateWithGroups(ctx context.Context, h *models.Host, group
 			}
 		}
 	}
-	return tx.Commit(ctx)
+	if err := tx.Commit(ctx); err != nil {
+		return err
+	}
+	if s.seats != nil {
+		s.seats.HostsChanged(ctx)
+	}
+	return nil
 }
 
 // ReissueApiKey replaces the API key of a host that no agent has ever reported
@@ -598,6 +605,7 @@ func (s *HostsStore) GetCheckin(ctx context.Context, apiID string) (*HostCheckin
 		},
 		Seat: models.Host{
 			ID:                     row.ID,
+			ApiID:                  apiID,
 			Status:                 row.Status,
 			CreatedAt:              row.CreatedAt.Time,
 			LastUpdate:             row.LastUpdate.Time,
@@ -606,6 +614,8 @@ func (s *HostsStore) GetCheckin(ctx context.Context, apiID string) (*HostCheckin
 			PackageManager:         row.PackageManager,
 			ExpectedPlatform:       row.ExpectedPlatform,
 			LicenseRefusedPlatform: row.LicenseRefusedPlatform,
+			ReadOnlyAt:             pgTimePtr(row.ReadOnlyAt),
+			ReadOnlyReleasedAt:     pgTimePtr(row.ReadOnlyReleasedAt),
 		},
 	}, nil
 }
@@ -706,7 +716,13 @@ func (s *HostsStore) UpdateComplianceHash(ctx context.Context, id, hash string) 
 // Delete deletes a host.
 func (s *HostsStore) Delete(ctx context.Context, id string) error {
 	d := s.db.DB(ctx)
-	return d.Queries.DeleteHost(ctx, id)
+	if err := d.Queries.DeleteHost(ctx, id); err != nil {
+		return err
+	}
+	if s.seats != nil {
+		s.seats.HostsChanged(ctx)
+	}
+	return nil
 }
 
 // DeleteMany deletes multiple hosts.
@@ -717,6 +733,9 @@ func (s *HostsStore) DeleteMany(ctx context.Context, ids []string) (int64, error
 	}
 	if err := d.Queries.DeleteHostsByIDs(ctx, ids); err != nil {
 		return 0, err
+	}
+	if s.seats != nil {
+		s.seats.HostsChanged(ctx)
 	}
 	return int64(len(ids)), nil
 }
