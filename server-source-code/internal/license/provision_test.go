@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -23,9 +24,11 @@ const testKeyText = "PMK1-ABCD-EFGH-JKMN-PQRS-TVWX-YZ01-2345-6789"
 
 type fakeLicenceServer struct {
 	*httptest.Server
-	maxHosts atomic.Int32
-	calls    atomic.Int32
-	releases atomic.Int32
+	maxHosts       atomic.Int32
+	calls          atomic.Int32
+	releases       atomic.Int32
+	inactive       atomic.Value
+	refreshUnknown atomic.Bool
 }
 
 func newFakeLicenceServer(t *testing.T, priv ed25519.PrivateKey) *fakeLicenceServer {
@@ -37,6 +40,18 @@ func newFakeLicenceServer(t *testing.T, priv ed25519.PrivateKey) *fakeLicenceSer
 		if r.URL.Path == "/v1/release" {
 			f.releases.Add(1)
 			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		if r.URL.Path == "/v1/refresh" && f.refreshUnknown.Load() {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusUnauthorized)
+			_ = json.NewEncoder(w).Encode(map[string]string{"code": "activation_unknown"})
+			return
+		}
+		if reason, _ := f.inactive.Load().(string); reason != "" {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusForbidden)
+			_ = json.NewEncoder(w).Encode(map[string]string{"code": "licence_inactive", "reason": reason})
 			return
 		}
 		var body struct {
@@ -249,5 +264,164 @@ func TestProvisionLockIsNotTheVulnSlotLock(t *testing.T) {
 	}
 	if err := svc.Provision(ctx, testKeyText, nil); err != nil {
 		t.Fatalf("provision while the vuln slot lock is held: %v", err)
+	}
+}
+
+type recordedAudit struct {
+	mu     sync.Mutex
+	events []store.AuditEntry
+}
+
+func (a *recordedAudit) Record(_ context.Context, e store.AuditEntry) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.events = append(a.events, e)
+	return nil
+}
+
+func (a *recordedAudit) find(event string) *store.AuditEntry {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for i := range a.events {
+		if a.events[i].Event == event {
+			return &a.events[i]
+		}
+	}
+	return nil
+}
+
+func withAudit(t *testing.T, svc *Service) *recordedAudit {
+	t.Helper()
+	enc, err := util.NewEncryption()
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := &recordedAudit{}
+	svc.SetDeps(Deps{Enc: enc, Audit: a})
+	return a
+}
+
+func TestRevokedProvisionedLicenceIsClearedOnRefresh(t *testing.T) {
+	svc, f, ctx, st, _ := provisionFixture(t)
+	audit := withAudit(t, svc)
+	if err := svc.Provision(ctx, testKeyText, nil); err != nil {
+		t.Fatal(err)
+	}
+	f.inactive.Store("revoked")
+	if err := svc.PlatformRefresh(ctx); flowCode(err) != "licence_inactive" {
+		t.Fatalf("refresh of a revoked licence: %v", err)
+	}
+	state, err := st.State(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state.Source != SourceNone || state.Token != "" || state.LicenceKeyEnc != "" || state.ActivationTokenEnc != "" || state.NextRefreshAt != nil {
+		t.Fatalf("state after revocation %+v", state)
+	}
+	if source, held := svc.Held(ctx); source != SourceNone || held != "" {
+		t.Fatalf("held after revocation %s %q", source, held)
+	}
+	e := svc.Entitlements(ctx)
+	if e.LicenceMaxHosts != nil || e.Module("macos") != ModuleAbsent || e.Module("core") != ModuleActive {
+		t.Fatalf("entitlements after revocation licence_max_hosts=%v macos=%s core=%s", e.LicenceMaxHosts, e.Module("macos"), e.Module("core"))
+	}
+	ev := audit.find("license.revoked")
+	if ev == nil || ev.Metadata["licence_id"] != "lic_00000000000000000000000001" || ev.Metadata["source"] != SourceProvisioned {
+		t.Fatalf("audit %+v", ev)
+	}
+	if err := svc.PlatformRefresh(ctx); flowCode(err) != "license_not_online" {
+		t.Fatalf("refresh after revocation: %v", err)
+	}
+}
+
+func TestRevokedLicenceFoundOnReactivationIsCleared(t *testing.T) {
+	svc, f, ctx, st, _ := provisionFixture(t)
+	if err := svc.Provision(ctx, testKeyText, nil); err != nil {
+		t.Fatal(err)
+	}
+	f.refreshUnknown.Store(true)
+	f.inactive.Store("revoked")
+	if err := svc.PlatformRefresh(ctx); flowCode(err) != "licence_inactive" {
+		t.Fatalf("refresh needing reactivation of a revoked licence: %v", err)
+	}
+	state, err := st.State(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state.Source != SourceNone || state.Token != "" {
+		t.Fatalf("state after revocation found on reactivation %+v", state)
+	}
+}
+
+func TestSuspendedOrEndedProvisionedLicenceKeepsItsDocument(t *testing.T) {
+	for _, reason := range []string{"suspended", "term_ended"} {
+		t.Run(reason, func(t *testing.T) {
+			svc, f, ctx, st, _ := provisionFixture(t)
+			audit := withAudit(t, svc)
+			if err := svc.Provision(ctx, testKeyText, nil); err != nil {
+				t.Fatal(err)
+			}
+			f.inactive.Store(reason)
+			if err := svc.PlatformRefresh(ctx); flowCode(err) != "licence_inactive" {
+				t.Fatalf("refresh: %v", err)
+			}
+			state, err := st.State(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if state.Source != SourceProvisioned || state.Token == "" || state.LastRefreshError != "licence_inactive:"+reason {
+				t.Fatalf("state %+v", state)
+			}
+			if e := svc.Entitlements(ctx); e.LicenceMaxHosts == nil || e.Module("macos") != ModuleActive {
+				t.Fatalf("entitlements lost on %s", reason)
+			}
+			if audit.find("license.revoked") != nil {
+				t.Fatal("license.revoked audited")
+			}
+		})
+	}
+}
+
+func TestRevokedSelfHostedLicenceKeepsItsDocument(t *testing.T) {
+	svc, f, _, st, d := provisionFixture(t)
+	svc.cfg.AdminMode, svc.cfg.MultiContext = false, false
+	ctx := hostctx.WithDB(context.Background(), d)
+	if err := svc.Activate(ctx, "", testKeyText); err != nil {
+		t.Fatal(err)
+	}
+	f.inactive.Store("revoked")
+	if err := svc.Refresh(ctx); flowCode(err) != "licence_inactive" {
+		t.Fatalf("refresh: %v", err)
+	}
+	state, err := st.State(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state.Source != SourceOnline || state.Token == "" || state.LastRefreshError != "licence_inactive:revoked" {
+		t.Fatalf("self-hosted state after revocation %+v", state)
+	}
+}
+
+func TestClearAtRevisionLeavesANewerLicence(t *testing.T) {
+	svc, _, ctx, st, _ := provisionFixture(t)
+	if err := svc.Provision(ctx, testKeyText, nil); err != nil {
+		t.Fatal(err)
+	}
+	before, err := st.State(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RecordRefreshFailure(ctx, before.Revision, store.RefreshFailure{Error: "x", NextRefreshAt: time.Now().Add(time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.ClearAtRevision(ctx, before.Revision); !errors.Is(err, store.ErrLicenseRevisionChanged) {
+		t.Fatalf("clear at a stale revision: %v", err)
+	}
+	after, err := st.State(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.Source != SourceProvisioned || after.Token == "" {
+		t.Fatalf("a stale clear removed the licence: %+v", after)
 	}
 }

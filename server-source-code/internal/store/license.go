@@ -319,6 +319,18 @@ func (s *LicenseStore) Clear(ctx context.Context, userID string) error {
 	return d.Queries.ClearLicenseState(ctx, nilIfEmpty(userID))
 }
 
+// ClearAtRevision removes the current licence only while license_state is still at expectedRevision.
+func (s *LicenseStore) ClearAtRevision(ctx context.Context, expectedRevision int64) error {
+	n, err := s.db.DB(ctx).Queries.ClearLicenseStateAtRevision(ctx, expectedRevision)
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return ErrLicenseRevisionChanged
+	}
+	return nil
+}
+
 // SetPendingTrial records or clears a pending online trial request.
 func (s *LicenseStore) SetPendingTrial(ctx context.Context, requestID string, expiresAt *time.Time, email string) error {
 	d := s.db.DB(ctx)

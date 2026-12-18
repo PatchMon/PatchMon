@@ -53,6 +53,40 @@ func (q *Queries) ClearLicenseState(ctx context.Context, updatedByUserID *string
 	return err
 }
 
+const clearLicenseStateAtRevision = `-- name: ClearLicenseStateAtRevision :execrows
+UPDATE license_state SET
+    revision = revision + 1,
+    source = 'none',
+    token = NULL,
+    doc_issued_at = NULL,
+    licence_key_enc = NULL,
+    licence_key_hint = NULL,
+    activation_id = NULL,
+    activation_token_enc = NULL,
+    next_refresh_at = NULL,
+    last_refresh_attempt_at = NULL,
+    last_refresh_ok_at = NULL,
+    last_refresh_error = NULL,
+    refresh_failures = 0,
+    refresh_blocked_reason = NULL,
+    server_notices = NULL,
+    env_file_mtime = NULL,
+    trial_request_id = NULL,
+    trial_request_expires_at = NULL,
+    trial_email = NULL,
+    updated_at = CURRENT_TIMESTAMP,
+    updated_by_user_id = NULL
+WHERE id = 1 AND revision = $1
+`
+
+func (q *Queries) ClearLicenseStateAtRevision(ctx context.Context, expectedRevision int64) (int64, error) {
+	result, err := q.db.Exec(ctx, clearLicenseStateAtRevision, expectedRevision)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const countActiveHostsByPlatform = `-- name: CountActiveHostsByPlatform :many
 SELECT
     CASE

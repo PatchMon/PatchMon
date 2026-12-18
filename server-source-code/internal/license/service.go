@@ -488,6 +488,8 @@ func (s *Service) refresh(ctx context.Context, st *store.LicenseState) error {
 				return s.reactivate(ctx, st)
 			}
 			fail("activation_unknown", false, "", now.Add(24*time.Hour))
+		case errors.As(err, &se) && se.Code == "licence_inactive" && se.Reason == "revoked" && st.Source == SourceProvisioned:
+			s.clearRevoked(ctx, st)
 		case errors.As(err, &se) && se.Code == "licence_inactive":
 			fail("licence_inactive:"+se.Reason, false, "", now.Add(24*time.Hour))
 		case errors.As(err, &se) && (se.Code == "no_acceptable_key" || se.Code == "unsupported_doc_version"):
@@ -548,6 +550,10 @@ func (s *Service) reactivate(ctx context.Context, st *store.LicenseState) error 
 	}
 	err = s.activateWith(ctx, "", key, st.Source)
 	var fe *FlowError
+	if errors.As(err, &fe) && fe.Code == "licence_inactive" && fe.Extra["reason"] == "revoked" && st.Source == SourceProvisioned {
+		s.clearRevoked(ctx, st)
+		return err
+	}
 	if errors.As(err, &fe) && fe.Code == "licence_bound_elsewhere" {
 		if ferr := s.store.RecordRefreshFailure(ctx, st.Revision, store.RefreshFailure{Error: fe.Code, BlockedReason: "bound_elsewhere", NextRefreshAt: s.now().UTC().Add(24 * time.Hour)}); ferr != nil && !errors.Is(ferr, store.ErrLicenseRevisionChanged) {
 			s.log.Warn("could not record licence refresh failure", "error", ferr)
@@ -555,6 +561,19 @@ func (s *Service) reactivate(ctx context.Context, st *store.LicenseState) error 
 		s.EvictHost(hostctx.TenantHostKey(ctx))
 	}
 	return err
+}
+
+func (s *Service) clearRevoked(ctx context.Context, st *store.LicenseState) {
+	licenceID := s.heldLicenceID(ctx, st)
+	if err := s.store.ClearAtRevision(ctx, st.Revision); err != nil {
+		if !errors.Is(err, store.ErrLicenseRevisionChanged) {
+			s.log.Warn("revoked licence not cleared", "error", err)
+		}
+		return
+	}
+	s.EvictHost(hostctx.TenantHostKey(ctx))
+	s.record(ctx, "", "license.revoked", true, map[string]any{"source": st.Source, "licence_id": licenceID, "key_hint": st.LicenceKeyHint})
+	s.HostsChanged(ctx)
 }
 
 func clampDur(d, lo, hi time.Duration) time.Duration {
