@@ -111,7 +111,7 @@ describe("PortalSignInSettings", () => {
 	it.each([
 		[
 			409,
-			"Sign-in through the client portal cannot be turned off while no active superadmin has a PatchMon password or an SSO sign-in. Set a password for a superadmin first.",
+			"Sign-in through the client portal cannot be turned off while no active superadmin could sign in another way. Connect a superadmin to SSO first, or set a PatchMon password for one if local authentication is not disabled.",
 		],
 		[
 			403,
