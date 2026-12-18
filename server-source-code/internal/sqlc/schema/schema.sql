@@ -205,6 +205,8 @@ CREATE TABLE IF NOT EXISTS users (
     oidc_relink_allowed_until TIMESTAMP(3),
     oidc_relink_email TEXT,
     portal_subject TEXT,
+    portal_relink_allowed_until TIMESTAMP(3),
+    portal_relink_email TEXT,
     avatar_url TEXT,
     discord_id TEXT UNIQUE,
     discord_username TEXT,

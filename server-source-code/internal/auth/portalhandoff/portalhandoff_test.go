@@ -310,3 +310,12 @@ func TestVerifyAcceptsTheEmailBoundContactSubject(t *testing.T) {
 		t.Fatalf("got %+v, %v", got, err)
 	}
 }
+
+func TestLifetimeDoesNotWrapAround(t *testing.T) {
+	f := newFixture(t)
+	c := f.claims()
+	c.Expiry = c.IssuedAt + 9223372037
+	if _, err := f.v.Verify(f.sign(t, "k1", c), f.expect()); !errors.Is(err, ErrLifetime) {
+		t.Fatalf("exp-iat=%d: %v", c.Expiry-c.IssuedAt, err)
+	}
+}

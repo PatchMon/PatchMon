@@ -1,6 +1,4 @@
-// Package portalhandoff verifies the signed assertion the client portal hands to a
-// context when a portal user signs in to it. The wire format is described in
-// the design notes.
+// Package portalhandoff verifies the client portal's sign-in assertion.
 package portalhandoff
 
 import (
@@ -151,13 +149,11 @@ func NewVerifier(keys map[string]ed25519.PublicKey, issuer string) *Verifier {
 	return &Verifier{keys: pinned, issuer: issuer, now: time.Now}
 }
 
-// WithClock replaces the clock, for tests.
 func (v *Verifier) WithClock(now func() time.Time) *Verifier {
 	v.now = now
 	return v
 }
 
-// Issuer returns the issuer this verifier accepts.
 func (v *Verifier) Issuer() string { return v.issuer }
 
 // Verify checks the signature before reading any claim.
@@ -225,7 +221,7 @@ func (v *Verifier) check(c *Claims, want Expect) error {
 	if c.IssuedAt <= 0 || c.Expiry <= c.IssuedAt {
 		return signed(ErrClaims, c.Subject)
 	}
-	if time.Duration(c.Expiry-c.IssuedAt)*time.Second > MaxLifetime {
+	if c.Expiry-c.IssuedAt > int64(MaxLifetime/time.Second) {
 		return signed(ErrLifetime, c.Subject)
 	}
 	now := v.now()

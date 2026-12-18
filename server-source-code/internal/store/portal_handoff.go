@@ -10,16 +10,21 @@ import (
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/redis/go-redis/v9"
 )
 
 var (
 	// ErrPortalSubjectTaken means another user already holds the portal subject.
 	ErrPortalSubjectTaken = errors.New("portal subject is linked to another user")
-	// ErrPortalNotLinked means the user has no portal subject to clear.
+	// ErrPortalNotLinked means the user has no portal subject and no relink window to reset.
 	ErrPortalNotLinked = errors.New("user has no portal subject")
+	// ErrNoOtherSuperadminSignIn means no active superadmin could sign in without the portal.
+	ErrNoOtherSuperadminSignIn = errors.New("no active superadmin has a password or an SSO binding")
 )
+
+// PortalRelinkAllowance is how long, after an unlink, the account can be bound again by email.
+const PortalRelinkAllowance = 24 * time.Hour
 
 const portalSubjectConstraint = "users_portal_subject_key"
 
@@ -28,7 +33,8 @@ const (
 	portalJTIPrefix   = "portal:jti:"
 )
 
-// GetByPortalSubject returns the user bound to a portal subject.
+var errPortalNoRedis = errors.New("portal hand-off: redis not available")
+
 func (s *UsersStore) GetByPortalSubject(ctx context.Context, subject string) (*models.User, error) {
 	u, err := s.db.DB(ctx).Queries.GetUserByPortalSubject(ctx, &subject)
 	if err != nil {
@@ -38,16 +44,42 @@ func (s *UsersStore) GetByPortalSubject(ctx context.Context, subject string) (*m
 	return &out, nil
 }
 
-// LinkPortalIfUnlinked binds a portal subject to a user that has none, and reports whether it did.
-func (s *UsersStore) LinkPortalIfUnlinked(ctx context.Context, userID, subject string) (bool, error) {
-	n, err := s.db.DB(ctx).Queries.LinkUserPortalIfUnlinked(ctx, db.LinkUserPortalIfUnlinkedParams{ID: userID, PortalSubject: &subject})
-	return n == 1, portalLinkError(err)
+// LinkPortalIfUnlinked binds a portal subject to a user with no portal, OIDC or Discord binding, inside an
+// open relink window if the user was unlinked, and writes audit in the same transaction when it binds.
+func (s *UsersStore) LinkPortalIfUnlinked(ctx context.Context, userID, subject string, audit *AuditEntry) (bool, error) {
+	return s.portalLinkTx(ctx, audit, func(q *db.Queries) (int64, error) {
+		return q.LinkUserPortalIfUnlinked(ctx, db.LinkUserPortalIfUnlinkedParams{ID: userID, PortalSubject: &subject})
+	})
 }
 
-// LinkPortalWithoutCredential binds a portal subject only to an active, unbound user with no password and no 2FA, checked in the same statement.
-func (s *UsersStore) LinkPortalWithoutCredential(ctx context.Context, userID, subject string) (bool, error) {
-	n, err := s.db.DB(ctx).Queries.LinkUserPortalWithoutCredential(ctx, db.LinkUserPortalWithoutCredentialParams{ID: userID, PortalSubject: &subject})
-	return n == 1, portalLinkError(err)
+// LinkPortalWithoutCredential is LinkPortalIfUnlinked for an active user that also has no password and no 2FA.
+func (s *UsersStore) LinkPortalWithoutCredential(ctx context.Context, userID, subject string, audit *AuditEntry) (bool, error) {
+	return s.portalLinkTx(ctx, audit, func(q *db.Queries) (int64, error) {
+		return q.LinkUserPortalWithoutCredential(ctx, db.LinkUserPortalWithoutCredentialParams{ID: userID, PortalSubject: &subject})
+	})
+}
+
+func (s *UsersStore) portalLinkTx(ctx context.Context, audit *AuditEntry, link func(*db.Queries) (int64, error)) (bool, error) {
+	d := s.db.DB(ctx)
+	tx, err := d.Begin(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	q := d.Queries.WithTx(tx)
+	n, err := link(q)
+	if err != nil {
+		return false, portalLinkError(err)
+	}
+	if n != 1 {
+		return false, nil
+	}
+	if audit != nil {
+		if err := insertAuditLog(ctx, q, *audit); err != nil {
+			return false, err
+		}
+	}
+	return true, tx.Commit(ctx)
 }
 
 // CreateFirstPortalUser is CreateFirstAdmin for the owner's first sign-in through the portal hand-off, bound to the portal subject.
@@ -68,18 +100,18 @@ func (s *UsersStore) CreateFirstPortalUser(ctx context.Context, u *models.User, 
 	})
 }
 
-// ClearPortalLinkRevoking removes a user's portal subject and applies a revocation, in one transaction.
-func (s *UsersStore) ClearPortalLinkRevoking(ctx context.Context, userID string, a AccessRevocation) error {
-	return s.revoking(ctx, userID, a, func(q *db.Queries) error {
-		n, err := q.ClearUserPortalLink(ctx, userID)
-		if err != nil {
-			return err
-		}
-		if n != 1 {
+// ClearPortalLinkRevoking removes a user's portal subject, opens the relink window and applies a revocation, in one transaction.
+func (s *UsersStore) ClearPortalLinkRevoking(ctx context.Context, userID string, a AccessRevocation) (time.Time, error) {
+	var until time.Time
+	err := s.revoking(ctx, userID, a, func(q *db.Queries) error {
+		ts, err := q.ClearUserPortalLinkAllowRelink(ctx, db.ClearUserPortalLinkAllowRelinkParams{ID: userID, AllowSeconds: int32(PortalRelinkAllowance / time.Second)})
+		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrPortalNotLinked
 		}
-		return nil
+		until = ts.Time
+		return err
 	})
+	return until, err
 }
 
 func portalLinkError(err error) error {
@@ -90,13 +122,28 @@ func portalLinkError(err error) error {
 	return err
 }
 
-// SetPortalSigninEnabled turns sign-in through the client portal on or off for this context.
-func (s *SettingsStore) SetPortalSigninEnabled(ctx context.Context, settingsID string, enabled bool) error {
-	n, err := s.db.DB(ctx).Queries.SetPortalSigninEnabled(ctx, db.SetPortalSigninEnabledParams{ID: settingsID, Enabled: enabled})
-	if err == nil && n != 1 {
-		return errors.New("settings row not found")
-	}
-	return err
+// SetPortalSigninEnabled turns portal sign-in on or off under the admin-set lock, refusing to turn it off
+// while no active superadmin could sign in another way, and writes audit in the same transaction.
+func (s *SettingsStore) SetPortalSigninEnabled(ctx context.Context, settingsID string, enabled bool, audit AuditEntry) error {
+	return adminTx(ctx, s.db, func(q *db.Queries) error {
+		if !enabled {
+			n, err := q.CountSuperadminsWithOtherSignIn(ctx)
+			if err != nil {
+				return err
+			}
+			if n == 0 {
+				return ErrNoOtherSuperadminSignIn
+			}
+		}
+		n, err := q.SetPortalSigninEnabled(ctx, db.SetPortalSigninEnabledParams{ID: settingsID, Enabled: enabled})
+		if err != nil {
+			return err
+		}
+		if n != 1 {
+			return errors.New("settings row not found")
+		}
+		return insertAuditLog(ctx, q, audit)
+	})
 }
 
 // PortalHandoffStore keeps the hand-off's state values and consumed assertion ids in the context's Redis.
@@ -104,7 +151,6 @@ type PortalHandoffStore struct {
 	rdb *hostctx.RedisResolver
 }
 
-// NewPortalHandoffStore creates the store.
 func NewPortalHandoffStore(rdb *hostctx.RedisResolver) *PortalHandoffStore {
 	return &PortalHandoffStore{rdb: rdb}
 }
@@ -114,11 +160,13 @@ func portalKey(ctx context.Context, prefix, value string) string {
 	return hostctx.TenantKey(ctx, prefix+hex.EncodeToString(sum[:]))
 }
 
-// CreateState records a state value this context issued.
 func (s *PortalHandoffStore) CreateState(ctx context.Context, state string, ttl time.Duration) error {
 	rdb := s.rdb.RDB(ctx)
-	if rdb == nil || state == "" {
-		return redis.Nil
+	if rdb == nil {
+		return errPortalNoRedis
+	}
+	if state == "" {
+		return errors.New("portal hand-off: empty state")
 	}
 	return rdb.Set(ctx, portalKey(ctx, portalStatePrefix, state), "1", ttl).Err()
 }
@@ -126,8 +174,11 @@ func (s *PortalHandoffStore) CreateState(ctx context.Context, state string, ttl 
 // ConsumeState deletes a state value and reports whether this call removed it.
 func (s *PortalHandoffStore) ConsumeState(ctx context.Context, state string) (bool, error) {
 	rdb := s.rdb.RDB(ctx)
-	if rdb == nil || state == "" {
-		return false, redis.Nil
+	if rdb == nil {
+		return false, errPortalNoRedis
+	}
+	if state == "" {
+		return false, nil
 	}
 	n, err := rdb.Del(ctx, portalKey(ctx, portalStatePrefix, state)).Result()
 	return n == 1, err
@@ -136,8 +187,11 @@ func (s *PortalHandoffStore) ConsumeState(ctx context.Context, state string) (bo
 // ConsumeJTI marks an assertion id as used and reports whether this call was the first.
 func (s *PortalHandoffStore) ConsumeJTI(ctx context.Context, jti string, ttl time.Duration) (bool, error) {
 	rdb := s.rdb.RDB(ctx)
-	if rdb == nil || jti == "" {
-		return false, redis.Nil
+	if rdb == nil {
+		return false, errPortalNoRedis
+	}
+	if jti == "" {
+		return false, errors.New("portal hand-off: empty jti")
 	}
 	return rdb.SetNX(ctx, portalKey(ctx, portalJTIPrefix, jti), "1", ttl).Result()
 }

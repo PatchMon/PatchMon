@@ -19,7 +19,6 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/redis/go-redis/v9"
 )
 
 const (
@@ -46,6 +45,7 @@ const (
 	portalMsgExpired     = "This sign-in has expired. Start again from the sign-in page."
 	portalMsgUnavailable = "Sign-in through the client portal is temporarily unavailable."
 	portalMsgNoAccount   = "Unable to sign in with this account. Ask an administrator of this PatchMon instance to add you."
+	portalMsgLastWayIn   = "Sign-in through the client portal cannot be turned off while no active superadmin has a PatchMon password or an SSO sign-in. Set a password for a superadmin first."
 	portalMsgSetupOnly   = "This PatchMon instance is set up through the client portal. Use \"" + portalButtonText + "\" on the sign-in page."
 )
 
@@ -126,7 +126,6 @@ func (h *PortalHandoffHandler) signInAllowed(ctx context.Context) bool {
 	return err == nil && block == ""
 }
 
-// Config handles GET /api/v1/auth/portal/config.
 func (h *PortalHandoffHandler) Config(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	enabled, setupViaPortal := false, false
@@ -146,7 +145,6 @@ func (h *PortalHandoffHandler) insecure(r *http.Request) bool {
 	return h.resolved == nil || !h.resolved.TrustProxy || r.Header.Get("X-Forwarded-Proto") != "https"
 }
 
-// Login handles GET /api/v1/auth/portal/login.
 func (h *PortalHandoffHandler) Login(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	aud := h.audience(ctx)
@@ -232,7 +230,7 @@ func (h *PortalHandoffHandler) Callback(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	issued, err := h.handoff.ConsumeState(ctx, cookie.Value)
-	if err != nil && !errors.Is(err, redis.Nil) {
+	if err != nil {
 		h.logError("portal state lookup failed", err)
 		Error(w, http.StatusServiceUnavailable, portalMsgUnavailable)
 		return
@@ -286,8 +284,6 @@ func (h *PortalHandoffHandler) Callback(w http.ResponseWriter, r *http.Request) 
 	case outcome == portalNeedsConfirmation:
 		h.startPendingLink(w, r, user, claims)
 		return
-	case outcome == portalLinkedNow:
-		h.auth.recordAuditAsyncFor(r, auditEventPortalLinked, user.ID, true, portalAuditMeta(claims, "linked_without_credential"))
 	}
 	h.finishSignIn(w, r, user, claims)
 }
@@ -344,10 +340,17 @@ func (h *PortalHandoffHandler) resolveUser(r *http.Request, c *portalhandoff.Cla
 		}
 		return user, 0, "linked_to_different_subject", nil
 	}
+	if hasOtherSignIn(user) {
+		return user, 0, "bound_to_other_sign_in", nil
+	}
+	if !portalRelinkOpen(user) {
+		return user, 0, "relink_window_expired", nil
+	}
 	if hasOwnCredential(user) {
 		return user, portalNeedsConfirmation, "", nil
 	}
-	linked, err := h.users.LinkPortalWithoutCredential(ctx, user.ID, c.Subject)
+	audit := newAuditEntry(r, auditEventPortalLinked, user.ID, user.ID, true, portalAuditMeta(c, "linked_without_credential"))
+	linked, err := h.users.LinkPortalWithoutCredential(ctx, user.ID, c.Subject, &audit)
 	if errors.Is(err, store.ErrPortalSubjectTaken) {
 		return user, 0, "subject_taken", nil
 	}
@@ -391,7 +394,7 @@ func (h *PortalHandoffHandler) createOwner(r *http.Request, c *portalhandoff.Cla
 		err = h.users.CreateFirstPortalUser(ctx, u, c.Subject, audit)
 		if err == nil {
 			if h.log != nil {
-				h.log.Info("portal hand-off created the first superadmin", "user_id", u.ID, "username", u.Username, "sub", c.Subject, "host", hostctx.TenantHostKey(ctx))
+				h.log.Info("portal hand-off created the first superadmin", "user_id", u.ID, "sub", c.Subject, "host", hostctx.TenantHostKey(ctx))
 			}
 			h.auth.emitFirstUserCreated(ctx, u, "portal")
 			AutoSubscribeIfHosted(ctx, h.cfg.AdminMode, h.users, h.log, u)
@@ -422,6 +425,13 @@ func isASCII(s string) bool {
 		}
 	}
 	return true
+}
+
+func portalRelinkOpen(u *models.User) bool {
+	if u.PortalRelinkUntil == nil {
+		return true
+	}
+	return time.Now().Before(*u.PortalRelinkUntil) && u.PortalRelinkEmail != nil && portalEmailsMatch(*u.PortalRelinkEmail, u.Email)
 }
 
 func portalUsername(email string) string {
@@ -513,18 +523,22 @@ func (h *PortalHandoffHandler) confirmPendingLink(w http.ResponseWriter, r *http
 	if user.PortalSubject != nil && *user.PortalSubject == pending.Sub {
 		method = "owner_reconfirmed"
 	} else {
-		linked, err := h.users.LinkPortalIfUnlinked(ctx, user.ID, pending.Sub)
+		audit := newAuditEntry(r, auditEventPortalLinkConfirmed, user.ID, user.ID, true, map[string]any{"sub": pending.Sub, "issuer": pending.Issuer})
+		linked, err := h.users.LinkPortalIfUnlinked(ctx, user.ID, pending.Sub, &audit)
 		if errors.Is(err, store.ErrPortalSubjectTaken) {
 			h.auth.recordAuditAsyncFor(r, auditEventPortalLinkRefused, user.ID, false, map[string]any{"reason": "subject_taken", "sub": pending.Sub})
 			Error(w, http.StatusConflict, "This client portal account is already connected to another PatchMon account.")
 			return
 		}
 		if err != nil || !linked {
-			h.auth.recordAuditAsyncFor(r, auditEventPortalLinkRefused, user.ID, false, map[string]any{"reason": "already_linked", "sub": pending.Sub})
-			Error(w, http.StatusConflict, "This account is already connected to a client portal account. Start again from the sign-in page.")
+			reason, msg := "account_changed", "This account changed while you were confirming. Start again from the sign-in page."
+			if fresh, ferr := h.users.GetByID(ctx, user.ID); ferr == nil && fresh.PortalSubject != nil {
+				reason, msg = "already_linked", "This account is already connected to a client portal account. Start again from the sign-in page."
+			}
+			h.auth.recordAuditAsyncFor(r, auditEventPortalLinkRefused, user.ID, false, map[string]any{"reason": reason, "sub": pending.Sub})
+			Error(w, http.StatusConflict, msg)
 			return
 		}
-		h.auth.recordAuditAsyncFor(r, auditEventPortalLinkConfirmed, user.ID, true, map[string]any{"sub": pending.Sub, "issuer": pending.Issuer})
 		sub := pending.Sub
 		user.PortalSubject = &sub
 	}
@@ -594,7 +608,6 @@ func (h *PortalHandoffHandler) callerIsSuperadmin(ctx context.Context) bool {
 	return err == nil && u != nil && u.IsActive && u.Role == "superadmin"
 }
 
-// GetSettings handles GET /api/v1/auth/portal/settings.
 func (h *PortalHandoffHandler) GetSettings(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	if h.audience(ctx) == "" {
@@ -609,7 +622,6 @@ func (h *PortalHandoffHandler) GetSettings(w http.ResponseWriter, r *http.Reques
 	JSON(w, http.StatusOK, map[string]any{"portal_signin_enabled": s.PortalSigninEnabled, "can_change": h.callerIsSuperadmin(ctx)})
 }
 
-// UpdateSettings handles PUT /api/v1/auth/portal/settings; superadmins only.
 func (h *PortalHandoffHandler) UpdateSettings(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	if h.audience(ctx) == "" {
@@ -633,16 +645,17 @@ func (h *PortalHandoffHandler) UpdateSettings(w http.ResponseWriter, r *http.Req
 		return
 	}
 	if s.PortalSigninEnabled != *req.Enabled {
-		if err := h.settings.SetPortalSigninEnabled(ctx, s.ID, *req.Enabled); err != nil {
-			Error(w, http.StatusInternalServerError, "Failed to update settings")
+		actor, _ := ctx.Value(middleware.UserIDKey).(string)
+		entry := newAuditEntry(r, auditEventPortalSettingChanged, actor, "", true, map[string]any{"from": s.PortalSigninEnabled, "to": *req.Enabled})
+		err := h.settings.SetPortalSigninEnabled(ctx, s.ID, *req.Enabled, entry)
+		if errors.Is(err, store.ErrNoOtherSuperadminSignIn) {
+			Error(w, http.StatusConflict, portalMsgLastWayIn)
 			return
 		}
-		actor, _ := ctx.Value(middleware.UserIDKey).(string)
-		if h.auth != nil && h.auth.audit != nil {
-			entry := newAuditEntry(r, auditEventPortalSettingChanged, actor, "", true, map[string]any{"from": s.PortalSigninEnabled, "to": *req.Enabled})
-			if err := h.auth.audit.Record(ctx, entry); err != nil {
-				h.logError("portal setting audit write failed", err)
-			}
+		if err != nil {
+			h.logError("portal setting update failed", err)
+			Error(w, http.StatusInternalServerError, "Failed to update settings")
+			return
 		}
 	}
 	JSON(w, http.StatusOK, map[string]any{"portal_signin_enabled": *req.Enabled, "can_change": true})

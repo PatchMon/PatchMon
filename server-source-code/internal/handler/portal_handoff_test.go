@@ -108,8 +108,15 @@ func (f *portalFixture) create(username, email string, password, twoFactor, acti
 
 func (f *portalFixture) bind(u *models.User, sub string) {
 	f.t.Helper()
-	if ok, err := f.users.LinkPortalIfUnlinked(f.ctx, u.ID, sub); err != nil || !ok {
+	if ok, err := f.users.LinkPortalIfUnlinked(f.ctx, u.ID, sub, nil); err != nil || !ok {
 		f.t.Fatalf("bind: %v %v", ok, err)
+	}
+}
+
+func (f *portalFixture) portalOff() {
+	f.t.Helper()
+	if _, err := f.d.Exec(f.ctx, `UPDATE settings SET portal_signin_enabled = false`); err != nil {
+		f.t.Fatal(err)
 	}
 }
 
@@ -480,10 +487,7 @@ func TestPortalHandoffSignIn(t *testing.T) {
 				pending = c
 			}
 		}
-		s, _ := f.ph.settings.GetFirst(f.ctx)
-		if err := f.ph.settings.SetPortalSigninEnabled(f.ctx, s.ID, false); err != nil {
-			t.Fatal(err)
-		}
+		f.portalOff()
 		b, _ := json.Marshal(map[string]string{"password": hardeningPassword})
 		req := httptest.NewRequest(http.MethodPost, oidcPendingLinkPath, bytes.NewReader(b)).WithContext(f.ctx)
 		req.AddCookie(pending)
@@ -558,10 +562,7 @@ func TestPortalHandoffSignIn(t *testing.T) {
 		u := f.create("bound", "bound@example.test", false, false, true)
 		f.bind(u, "contact:50")
 		cookie := f.login(f.ctx)
-		s, _ := f.ph.settings.GetFirst(f.ctx)
-		if err := f.ph.settings.SetPortalSigninEnabled(f.ctx, s.ID, false); err != nil {
-			t.Fatal(err)
-		}
+		f.portalOff()
 		if rec := f.callback(f.ctx, cookie, f.sign(f.claims("contact:50", "bound@example.test", cookie.Value))); rec.Code != http.StatusForbidden || hasCookie(rec, "token") {
 			t.Fatalf("callback: %d %s", rec.Code, rec.Body.String())
 		}
