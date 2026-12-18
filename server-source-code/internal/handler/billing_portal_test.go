@@ -37,3 +37,23 @@ func TestBillingInPortal(t *testing.T) {
 		})
 	}
 }
+
+func TestClientPortalURLFollowsTheHandOffPortal(t *testing.T) {
+	cases := map[string]string{
+		"": "https://portal.patchmon.net",
+		"https://portal.dev.example.test/patchmon/cloud/handoff": "https://portal.dev.example.test",
+		"https://portal.patchmon.net/x":                           "https://portal.patchmon.net",
+		"http://portal.example.test/start":                        "https://portal.patchmon.net",
+		"https://user:pw@portal.example.test/":                    "https://portal.patchmon.net",
+		"not a url":                                               "https://portal.patchmon.net",
+	}
+	for in, want := range cases {
+		h := &SettingsHandler{cfg: &config.Config{PortalHandoffURL: in}}
+		if got := h.clientPortalURL(); got != want {
+			t.Errorf("%q: got %q, want %q", in, got, want)
+		}
+	}
+	if got := (&SettingsHandler{}).clientPortalURL(); got != "https://portal.patchmon.net" {
+		t.Errorf("no config: %q", got)
+	}
+}

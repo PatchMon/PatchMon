@@ -2553,7 +2553,7 @@ These three variables let PatchMon Cloud instances accept **Continue with your P
 |----------|---------|----------|-------------|
 | `PORTAL_HANDOFF_PUBLIC_KEYS` | _(none)_ | No | The client portal's public signing keys, as `keyid=key`, comma-separated. Each key is the base64 encoding of a 32-byte Ed25519 public key. List two while a key is being replaced. |
 | `PORTAL_HANDOFF_ISSUER` | _(none)_ | No | The issuer name the client portal puts in every sign-in it signs. Must match exactly. |
-| `PORTAL_HANDOFF_URL` | _(none)_ | No | The client portal address PatchMon sends the browser to. Must be an `https` URL with no user name, password or `#` fragment, and must not already contain `ctx` or `state` query parameters, which PatchMon adds. |
+| `PORTAL_HANDOFF_URL` | _(none)_ | No | The client portal address PatchMon sends the browser to. Must be an `https` URL with no user name, password or `#` fragment, and must not already contain `ctx` or `state` query parameters, which PatchMon adds. Its address also sets where **Manage billing and licence** on **Settings > Licence** points; without it, that link opens https://portal.patchmon.net. |
 
 ---
 

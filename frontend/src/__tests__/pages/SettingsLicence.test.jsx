@@ -425,6 +425,26 @@ describe("SettingsLicence states", () => {
 		).toBeNull();
 	});
 
+	it("links to the server's own client portal when one is configured", async () => {
+		auth.hasPermission = () => true;
+		publicSettings.value = {
+			admin_mode: true,
+			billing_portal: true,
+			client_portal_url: "https://portal.dev.example.test",
+		};
+		renderPage({
+			...base,
+			state: "active",
+			source: "provisioned",
+			managed: true,
+			licence,
+			actions: {},
+		});
+		expect(
+			await screen.findByRole("link", { name: "Manage billing and licence" }),
+		).toHaveAttribute("href", "https://portal.dev.example.test");
+	});
+
 	it("opens the payment provider's portal from Manage payment details", async () => {
 		auth.hasPermission = (p) => p === "can_manage_billing";
 		publicSettings.value = { admin_mode: true };

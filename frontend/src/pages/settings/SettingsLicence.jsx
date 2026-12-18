@@ -966,6 +966,11 @@ const SettingsLicence = () => {
 	const viewStatus = { ...status, actions };
 	const showAdd = actions.activate || actions.upload || actions.request_file;
 	const billingInPortal = publicSettings?.billing_portal === true;
+	const clientPortalURL =
+		typeof publicSettings?.client_portal_url === "string" &&
+		publicSettings.client_portal_url.startsWith("https://")
+			? publicSettings.client_portal_url
+			: "https://portal.patchmon.net";
 	const showPaymentDetails =
 		publicSettings?.admin_mode === true &&
 		!billingInPortal &&
@@ -1016,7 +1021,7 @@ const SettingsLicence = () => {
 						Your billing and licence are managed in the PatchMon client portal.
 					</p>
 					<a
-						href="https://portal.patchmon.net"
+						href={clientPortalURL}
 						target="_blank"
 						rel="noopener noreferrer"
 						className="btn-outline min-h-[44px] w-fit"
