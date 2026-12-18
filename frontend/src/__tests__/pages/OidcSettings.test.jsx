@@ -231,3 +231,66 @@ describe("OidcSettings PatchMon account sign-in panel", () => {
 		expect(screen.queryByText("PatchMon account sign-in")).toBeNull();
 	});
 });
+
+describe("OidcSettings refusal when no superadmin keeps a way in", () => {
+	const MESSAGE =
+		"Local authentication cannot be disabled while no active superadmin has signed in with SSO, because it would also block sign-in through the client portal. Sign in with SSO as a superadmin first.";
+	const conflict = () =>
+		Object.assign(new Error("409"), {
+			response: { status: 409, data: { error: MESSAGE } },
+		});
+
+	it("shows the refusal in the panel and turns Disable local auth back off", async () => {
+		mocks.api.updateSettings.mockRejectedValue(conflict());
+		renderPage({ oidc_enabled: true, oidc_disable_local_auth: false });
+		const toggle = await screen.findByRole("switch", {
+			name: "Disable local auth",
+		});
+		fireEvent.click(toggle);
+		expect(toggle).toHaveAttribute("aria-checked", "true");
+		fireEvent.click(screen.getByRole("button", { name: "Apply" }));
+		expect(await screen.findByRole("alert")).toHaveTextContent(MESSAGE);
+		expect(
+			screen.getByRole("switch", { name: "Disable local auth" }),
+		).toHaveAttribute("aria-checked", "false");
+		expect(mocks.toast.error).not.toHaveBeenCalled();
+	});
+
+	it("shows the refusal when turning SSO on with local auth disabled", async () => {
+		mocks.api.updateSettings.mockRejectedValue(conflict());
+		renderPage({ oidc_enabled: false, oidc_disable_local_auth: true });
+		fireEvent.click(await enableToggle());
+		expect(await screen.findByRole("alert")).toHaveTextContent(MESSAGE);
+		expect(
+			screen.getByRole("switch", { name: "Enable OIDC / SSO" }),
+		).toHaveAttribute("aria-checked", "false");
+	});
+
+	it("shows the refusal when importing from .env", async () => {
+		mocks.api.importFromEnv.mockRejectedValue(conflict());
+		renderPage({ configured_via_env: true });
+		fireEvent.click(
+			await screen.findByRole("button", { name: "Load from .env" }),
+		);
+		expect(await screen.findByRole("alert")).toHaveTextContent(MESSAGE);
+	});
+
+	it("keeps other failures as a toast", async () => {
+		mocks.api.updateSettings.mockRejectedValue(
+			Object.assign(new Error("500"), {
+				response: {
+					status: 500,
+					data: { error: "Failed to update OIDC settings" },
+				},
+			}),
+		);
+		renderPage({ oidc_enabled: false });
+		fireEvent.click(await enableToggle());
+		await waitFor(() =>
+			expect(mocks.toast.error).toHaveBeenCalledWith(
+				"Failed to update OIDC settings",
+			),
+		);
+		expect(screen.queryByRole("alert")).toBeNull();
+	});
+});
