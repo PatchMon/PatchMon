@@ -128,9 +128,15 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 	if rdb != nil {
 		oidcResolved, _ := config.ResolveOidcConfig(ctx, cfg, settingsStore.GetFirst)
 		clientSecret := oidcResolved.ClientSecret
-		if !oidcResolved.ConfiguredViaEnv && clientSecret != "" && enc != nil {
-			if dec, err := enc.Decrypt(clientSecret); err == nil {
-				clientSecret = dec
+		if !oidcResolved.ConfiguredViaEnv && clientSecret != "" {
+			clientSecret = ""
+			if enc != nil {
+				if dec, err := enc.Decrypt(oidcResolved.ClientSecret); err == nil {
+					clientSecret = dec
+				}
+			}
+			if clientSecret == "" && log != nil {
+				log.Warn("OIDC client secret could not be decrypted; treating OIDC as unconfigured")
 			}
 		}
 		valid := oidcResolved.Enabled && oidcResolved.IssuerURL != "" && oidcResolved.ClientID != "" && clientSecret != "" && oidcResolved.RedirectURI != ""
