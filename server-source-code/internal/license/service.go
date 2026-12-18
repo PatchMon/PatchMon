@@ -175,7 +175,7 @@ func (s *Service) descriptor(ctx context.Context) (installDescriptor, *store.Ins
 		InstallFingerprint:  fingerprint(id, s.store.ClusterIdentifier(ctx)),
 		ProductVersion:      s.cfg.ProductVersion,
 		AcceptedKids:        AcceptedKids(s.keyring),
-		AcceptedDocVersions: []int{licfmt.Version},
+		AcceptedDocVersions: licfmt.Versions(),
 		Usage:               u,
 	}, id, nil
 }

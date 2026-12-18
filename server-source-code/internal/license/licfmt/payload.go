@@ -14,12 +14,16 @@ import (
 // TimeLayout is the only accepted timestamp form inside a payload.
 const TimeLayout = "2006-01-02T15:04:05Z"
 
-// Version is the payload version implemented by this package.
-const Version = 1
+// Version is the base payload version; VersionLabelled adds the optional label and label_colour fields.
+const (
+	Version         = 1
+	VersionLabelled = 2
+)
 
 // Limits from design doc section 6.3.
 const (
 	MaxCustomerBytes = 200
+	MaxLabelBytes    = 40
 	MaxCap           = 1000000
 	MaxGraceDays     = 30
 	maxInt           = 1<<31 - 1
@@ -37,28 +41,30 @@ const (
 	OverLimitBlock = "block"
 )
 
-// Payload is the v1 licence payload. Field order here is the canonical order.
+// Payload is the licence payload. Field order here is the canonical order.
 type Payload struct {
-	Customer   string
-	CustomerID string
-	DocID      string
-	Expires    time.Time
-	GraceDays  int
-	InstallID  string
-	Issued     time.Time
-	LicenceID  string
-	Limits     map[string]int
-	MaxHosts   *int
-	MaxUsers   *int
-	MinHosts   int
-	Mode       string
-	Modules    []string
-	NotBefore  time.Time
-	OverLimit  string
-	Plan       string
-	TermEnd    time.Time
-	Trial      bool
-	V          int
+	Customer    string
+	CustomerID  string
+	DocID       string
+	Expires     time.Time
+	GraceDays   int
+	InstallID   string
+	Issued      time.Time
+	Label       string
+	LabelColour string
+	LicenceID   string
+	Limits      map[string]int
+	MaxHosts    *int
+	MaxUsers    *int
+	MinHosts    int
+	Mode        string
+	Modules     []string
+	NotBefore   time.Time
+	OverLimit   string
+	Plan        string
+	TermEnd     time.Time
+	Trial       bool
+	V           int
 }
 
 var (
@@ -77,6 +83,14 @@ func ValidModuleKey(s string) bool { return reKey.MatchString(s) }
 
 // ValidPlanKey reports whether s is a syntactically valid plan key (including "custom").
 func ValidPlanKey(s string) bool { return reKey.MatchString(s) }
+
+// Versions returns the payload versions this package verifies.
+func Versions() []int { return []int{Version, VersionLabelled} }
+
+func supportedVersion(v int) bool { return v == Version || v == VersionLabelled }
+
+// ValidLabelColour reports whether s is a syntactically valid label colour token.
+func ValidLabelColour(s string) bool { return reKey.MatchString(s) }
 
 // ValidInstallID reports whether s is a lowercase canonical UUID.
 func ValidInstallID(s string) bool { return reInstallID.MatchString(s) }
@@ -149,6 +163,12 @@ func Encode(p *Payload) ([]byte, error) {
 	num("grace_days", p.GraceDays)
 	str("install_id", p.InstallID)
 	ts("issued", p.Issued)
+	if p.Label != "" {
+		str("label", p.Label)
+	}
+	if p.LabelColour != "" {
+		str("label_colour", p.LabelColour)
+	}
 	str("licence_id", p.LicenceID)
 	key("limits")
 	b.WriteByte('{')
@@ -263,10 +283,11 @@ func parseTime(s string) (time.Time, bool) {
 
 // ParsePayload applies design doc 6.5 steps 4 to 6: strict parse, canonical re-encode check and field rules.
 func ParsePayload(b []byte) (*Payload, error) {
-	if err := probeVersion(b); err != nil {
+	v, err := probeVersion(b)
+	if err != nil {
 		return nil, err
 	}
-	p, err := strictDecode(b)
+	p, err := strictDecode(b, v == VersionLabelled)
 	if err != nil {
 		return nil, err
 	}
@@ -283,23 +304,27 @@ func ParsePayload(b []byte) (*Payload, error) {
 	return p, nil
 }
 
-func probeVersion(b []byte) error {
+func probeVersion(b []byte) (int, error) {
 	var probe map[string]json.RawMessage
 	if err := json.Unmarshal(b, &probe); err != nil {
-		return fail(CodeMalformed, "payload is not a JSON object")
+		return 0, fail(CodeMalformed, "payload is not a JSON object")
 	}
 	raw, ok := probe["v"]
 	if !ok {
-		return nil
+		return 0, nil
 	}
 	s := string(raw)
 	if !reUint.MatchString(s) {
-		return nil
+		return 0, nil
 	}
-	if v, err := strconv.Atoi(s); err == nil && v != Version {
-		return fail(CodeUnsupportedVersion, "payload version "+s)
+	v, err := strconv.Atoi(s)
+	if err != nil {
+		return 0, nil
 	}
-	return nil
+	if !supportedVersion(v) {
+		return 0, fail(CodeUnsupportedVersion, "payload version "+s)
+	}
+	return v, nil
 }
 
 type decoder struct {
@@ -361,7 +386,7 @@ func (d decoder) timestamp(field string) (time.Time, error) {
 	return t, nil
 }
 
-func strictDecode(b []byte) (*Payload, error) {
+func strictDecode(b []byte, labelled bool) (*Payload, error) {
 	d := decoder{d: json.NewDecoder(bytes.NewReader(b))}
 	d.d.UseNumber()
 	t, err := d.next()
@@ -386,6 +411,9 @@ func strictDecode(b []byte) (*Payload, error) {
 			return nil, fail(CodeMalformed, "duplicate key "+strconv.Quote(k))
 		}
 		seen[k] = true
+		if !labelled && (k == "label" || k == "label_colour") {
+			return nil, fail(CodeUnknownField, "unknown field "+strconv.Quote(k))
+		}
 		var ip *int
 		switch k {
 		case "customer":
@@ -404,6 +432,10 @@ func strictDecode(b []byte) (*Payload, error) {
 			p.InstallID, err = d.str(k)
 		case "issued":
 			p.Issued, err = d.timestamp(k)
+		case "label":
+			p.Label, err = d.str(k)
+		case "label_colour":
+			p.LabelColour, err = d.str(k)
 		case "licence_id":
 			p.LicenceID, err = d.str(k)
 		case "limits":
@@ -527,8 +559,14 @@ var fieldNames = []string{
 func Validate(p *Payload) error {
 	bad := func(msg string) error { return fail(CodeMalformed, msg) }
 	switch {
-	case p.V != Version:
+	case !supportedVersion(p.V):
 		return fail(CodeUnsupportedVersion, "payload version "+strconv.Itoa(p.V))
+	case p.V == Version && (p.Label != "" || p.LabelColour != ""):
+		return bad("label: requires payload version 2")
+	case p.V == VersionLabelled && !ValidLabel(p.Label):
+		return bad("label: must be 1..40 bytes of letters, marks, numbers, punctuation or ASCII symbols with single interior spaces")
+	case p.LabelColour != "" && !ValidLabelColour(p.LabelColour):
+		return bad("label_colour: invalid format")
 	case len(p.Customer) < 1 || len(p.Customer) > MaxCustomerBytes || !ValidString(p.Customer):
 		return bad("customer: must be 1..200 bytes")
 	case !reCustomer.MatchString(p.CustomerID):
