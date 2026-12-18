@@ -145,11 +145,18 @@ func (q *Queries) CountSuperadmins(ctx context.Context) (int64, error) {
 
 const countSuperadminsWithOwnWayIn = `-- name: CountSuperadminsWithOwnWayIn :one
 SELECT count(*) FROM users
-WHERE role = 'superadmin' AND is_active AND (password_hash IS NOT NULL OR oidc_sub IS NOT NULL)
+WHERE role = 'superadmin' AND is_active
+  AND (($1::bool AND password_hash IS NOT NULL)
+       OR ($2::bool AND oidc_sub IS NOT NULL))
 `
 
-func (q *Queries) CountSuperadminsWithOwnWayIn(ctx context.Context) (int64, error) {
-	row := q.db.QueryRow(ctx, countSuperadminsWithOwnWayIn)
+type CountSuperadminsWithOwnWayInParams struct {
+	CountPassword bool `json:"count_password"`
+	CountSso      bool `json:"count_sso"`
+}
+
+func (q *Queries) CountSuperadminsWithOwnWayIn(ctx context.Context, arg CountSuperadminsWithOwnWayInParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countSuperadminsWithOwnWayIn, arg.CountPassword, arg.CountSso)
 	var count int64
 	err := row.Scan(&count)
 	return count, err

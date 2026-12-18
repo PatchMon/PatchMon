@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/util"
@@ -145,5 +147,51 @@ func TestPortalEmailMatchWaitsOutAnOIDCRelinkWindow(t *testing.T) {
 	f.exec(`UPDATE users SET oidc_relink_allowed_until = (NOW() AT TIME ZONE 'UTC') - interval '1 minute' WHERE id = $1`, u.ID)
 	if rec := f.handoff(f.claims(sub, "kim@example.test", "")); !signedIn(rec) {
 		t.Fatalf("after the OIDC relink window: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestDisableLocalAuthKeepsASuperadminWayIn(t *testing.T) {
+	f := newPortalFixture(t)
+	c := f.claims(portalSub("996", "own@example.test"), "own@example.test", "")
+	c.Owner = true
+	if rec := f.handoff(c); !signedIn(rec) {
+		t.Fatalf("owner: %d %s", rec.Code, rec.Body.String())
+	}
+	oh := &OidcHandler{cfg: f.auth.cfg, settings: store.NewSettingsStore(f.d), users: f.users}
+	put := func(ctx context.Context, body string) *httptest.ResponseRecorder {
+		ctx = context.WithValue(ctx, middleware.UserRoleKey, "superadmin")
+		rec := httptest.NewRecorder()
+		oh.UpdateSettings(rec, httptest.NewRequest(http.MethodPut, "/api/v1/auth/oidc/settings", strings.NewReader(body)).WithContext(ctx))
+		return rec
+	}
+	localAuthOff := func() bool {
+		s, err := oh.settings.GetFirst(f.ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s.OidcEnabled && s.OidcDisableLocalAuth
+	}
+	sso := `{"oidc_enabled":true,"oidc_issuer_url":"https://idp.example.test","oidc_client_id":"pm","oidc_redirect_uri":"https://acme.example.test/api/v1/auth/oidc/callback"}`
+	if rec := put(f.ctx, sso); rec.Code != http.StatusOK {
+		t.Fatalf("enable SSO: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := put(f.ctx, `{"oidc_disable_local_auth":true}`); rec.Code != http.StatusConflict || localAuthOff() {
+		t.Fatalf("no superadmin signs in with SSO: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := put(f.ctx, `{"oidc_enabled":false}`); rec.Code != http.StatusOK {
+		t.Fatalf("disable SSO: %d %s", rec.Code, rec.Body.String())
+	}
+	f.exec(`UPDATE settings SET oidc_disable_local_auth = true`)
+	if rec := put(f.ctx, `{"oidc_enabled":true}`); rec.Code != http.StatusConflict || localAuthOff() {
+		t.Fatalf("enabling SSO while local auth is set to off: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := put(context.Background(), `{"oidc_enabled":true}`); rec.Code != http.StatusOK || !localAuthOff() {
+		t.Fatalf("without the client portal the rule does not apply: %d %s", rec.Code, rec.Body.String())
+	}
+	f.exec(`UPDATE settings SET oidc_enabled = false`)
+	ssoAdmin := f.create("ssoadmin", "ssoadmin@example.test", false, false, true)
+	f.exec(`UPDATE users SET role = 'superadmin', oidc_sub = 'idp|sa', oidc_provider = 'https://idp.example.test' WHERE id = $1`, ssoAdmin.ID)
+	if rec := put(f.ctx, `{"oidc_enabled":true}`); rec.Code != http.StatusOK || !localAuthOff() {
+		t.Fatalf("a superadmin signs in with SSO: %d %s", rec.Code, rec.Body.String())
 	}
 }

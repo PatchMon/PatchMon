@@ -235,7 +235,7 @@ type Querier interface {
 	CountSecureRepositories(ctx context.Context) (int32, error)
 	CountStaleRepositories(ctx context.Context) (int32, error)
 	CountSuperadmins(ctx context.Context) (int64, error)
-	CountSuperadminsWithOwnWayIn(ctx context.Context) (int64, error)
+	CountSuperadminsWithOwnWayIn(ctx context.Context, arg CountSuperadminsWithOwnWayInParams) (int64, error)
 	CountTfaRememberSessionsByUser(ctx context.Context, userID string) (int64, error)
 	CountUnacknowledgedAlerts(ctx context.Context) (CountUnacknowledgedAlertsRow, error)
 	CountUnacknowledgedPolicyUpgradeNotes(ctx context.Context) (int64, error)

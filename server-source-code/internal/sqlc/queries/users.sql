@@ -49,7 +49,9 @@ WHERE id = sqlc.arg(id) AND is_active AND password_hash IS NULL
 
 -- name: CountSuperadminsWithOwnWayIn :one
 SELECT count(*) FROM users
-WHERE role = 'superadmin' AND is_active AND (password_hash IS NOT NULL OR oidc_sub IS NOT NULL);
+WHERE role = 'superadmin' AND is_active
+  AND ((sqlc.arg(count_password)::bool AND password_hash IS NOT NULL)
+       OR (sqlc.arg(count_sso)::bool AND oidc_sub IS NOT NULL));
 
 -- name: LinkUserPortalWithoutCredential :execrows
 UPDATE users SET portal_subject = sqlc.arg('portal_subject'),

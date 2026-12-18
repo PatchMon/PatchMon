@@ -21,6 +21,8 @@ var (
 	ErrPortalNotLinked = errors.New("user has no portal subject")
 	// ErrNoOtherSuperadminSignIn means no active superadmin could sign in without the portal.
 	ErrNoOtherSuperadminSignIn = errors.New("no active superadmin has a password or an SSO binding")
+	// ErrNoSSOSuperadmin means no active superadmin has an OIDC binding.
+	ErrNoSSOSuperadmin = errors.New("no active superadmin has an SSO binding")
 )
 
 // PortalRelinkAllowance is how long, after an unlink, the account can be bound again by email.
@@ -112,6 +114,20 @@ func (s *UsersStore) ClearPortalLinkRevoking(ctx context.Context, userID string,
 	return until, err
 }
 
+// UpdateKeepingSSOSuperadmin is Update under the admin-set lock, refusing while no active superadmin has an OIDC binding.
+func (s *SettingsStore) UpdateKeepingSSOSuperadmin(ctx context.Context, settings *models.Settings) error {
+	return adminTx(ctx, s.db, func(q *db.Queries) error {
+		n, err := q.CountSuperadminsWithOwnWayIn(ctx, db.CountSuperadminsWithOwnWayInParams{CountPassword: false, CountSso: true})
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return ErrNoSSOSuperadmin
+		}
+		return q.UpdateSettings(ctx, settingsToUpdateParams(settings))
+	})
+}
+
 // ReopenPortalRelink restarts an unlinked user's relink window; it matches nothing once the user is bound again.
 func (s *UsersStore) ReopenPortalRelink(ctx context.Context, userID string) (time.Time, error) {
 	ts, err := s.db.DB(ctx).Queries.ReopenUserPortalRelink(ctx, db.ReopenUserPortalRelinkParams{ID: userID, AllowSeconds: int32(PortalRelinkAllowance / time.Second)})
@@ -133,7 +149,7 @@ func portalLinkError(err error) error {
 func (s *SettingsStore) SetPortalSigninEnabled(ctx context.Context, settingsID string, enabled bool, audit AuditEntry) error {
 	return adminTx(ctx, s.db, func(q *db.Queries) error {
 		if !enabled {
-			n, err := q.CountSuperadminsWithOwnWayIn(ctx)
+			n, err := q.CountSuperadminsWithOwnWayIn(ctx, db.CountSuperadminsWithOwnWayInParams{CountPassword: true, CountSso: true})
 			if err != nil {
 				return err
 			}
