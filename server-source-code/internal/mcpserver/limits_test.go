@@ -1,0 +1,346 @@
+package mcpserver
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"math/big"
+	"mime/multipart"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/ory/fosite"
+)
+
+const jwtBearer = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer"
+
+type nextProbe struct {
+	calls atomic.Int32
+	form  url.Values
+}
+
+func (p *nextProbe) handler() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p.calls.Add(1)
+		if strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/") {
+			_ = r.ParseMultipartForm(maxOAuthBody)
+		} else {
+			_ = r.ParseForm()
+		}
+		p.form = r.Form
+		w.WriteHeader(http.StatusOK)
+	})
+}
+
+type countingReader struct {
+	r     io.Reader
+	reads atomic.Int32
+}
+
+func (c *countingReader) Read(p []byte) (int, error) {
+	c.reads.Add(1)
+	return c.r.Read(p)
+}
+
+func seg(s string) string { return base64.RawURLEncoding.EncodeToString([]byte(s)) }
+
+func compactJWS(header, payload string) string {
+	return seg(header) + "." + seg(payload) + "." + seg("signature")
+}
+
+func nesting(n int) string { return strings.Repeat("[", n) + strings.Repeat("]", n) }
+
+const smallJWK = `{"kty":"EC","crv":"P-256","x":"f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU","y":"x_FEzRu9m36HLN_tue659LNpXW6pCyStikYjKIWI5a0"}`
+
+func tokenForm(extra url.Values) url.Values {
+	form := url.Values{
+		"client_id":     {"https://app.example.com/oauth/client.json"},
+		"grant_type":    {"authorization_code"},
+		"code":          {"ory_ac_" + strings.Repeat("a", 43) + "." + strings.Repeat("b", 43)},
+		"code_verifier": {strings.Repeat("v", 64)},
+		"redirect_uri":  {"http://127.0.0.1:8089/callback"},
+		"resource":      {"https://ctx.example.com/mcp"},
+	}
+	for k, v := range extra {
+		form[k] = v
+	}
+	return form
+}
+
+func postForm(h http.Handler, form url.Values) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(http.MethodPost, "/oauth/token", strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	return rec
+}
+
+func TestBoundOAuthInputPassesOAuthRequests(t *testing.T) {
+	authorize := url.Values{
+		"response_type":         {"code"},
+		"client_id":             {"test"},
+		"redirect_uri":          {"http://127.0.0.1:8089/callback"},
+		"scope":                 {"hosts:read offline_access"},
+		"code_challenge":        {strings.Repeat("c", 43)},
+		"code_challenge_method": {"S256"},
+		"resource":              {"https://ctx.example.com/mcp"},
+	}
+	for name, state := range map[string]string{
+		"opaque":               "xyz",
+		"shallow JSON":         `{"return":"/hosts","n":[1,[2]]}`,
+		"JWT":                  compactJWS(`{"alg":"HS256"}`, `{"sub":"x","nonce":"y"}`),
+		"depth at the limit":   nesting(maxOAuthJSONDepth),
+		"brackets in a string": `"` + strings.Repeat("[", 200) + `"`,
+	} {
+		t.Run("authorize/"+name, func(t *testing.T) {
+			p := &nextProbe{}
+			q := url.Values{}
+			for k, v := range authorize {
+				q[k] = v
+			}
+			q.Set("state", state)
+			rec := httptest.NewRecorder()
+			BoundOAuthInput(p.handler()).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/oauth/authorize?"+q.Encode(), nil))
+			if rec.Code != http.StatusOK || p.calls.Load() != 1 || p.form.Get("state") != state {
+				t.Fatalf("got %d, calls %d, state %q", rec.Code, p.calls.Load(), p.form.Get("state"))
+			}
+		})
+	}
+	for name, form := range map[string]url.Values{
+		"code exchange": tokenForm(nil),
+		"refresh":       {"client_id": {"test"}, "grant_type": {"refresh_token"}, "refresh_token": {"ory_rt_abc.def"}},
+		"revoke":        {"client_id": {"test"}, "token": {"ory_at_abc.def"}, "token_type_hint": {"access_token"}},
+		"consent":       {"consent": {strings.Repeat("k", 43)}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := &nextProbe{}
+			rec := postForm(BoundOAuthInput(p.handler()), form)
+			if rec.Code != http.StatusOK || p.calls.Load() != 1 || p.form.Encode() != form.Encode() {
+				t.Fatalf("got %d, calls %d, handler saw %q", rec.Code, p.calls.Load(), p.form.Encode())
+			}
+		})
+	}
+}
+
+func TestBoundOAuthInputRefusesOversizeBody(t *testing.T) {
+	limit := "a=" + strings.Repeat("x", maxOAuthBody-2)
+	p := &nextProbe{}
+	req := httptest.NewRequest(http.MethodPost, "/oauth/token", strings.NewReader(limit))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	rec := httptest.NewRecorder()
+	BoundOAuthInput(p.handler()).ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || len(p.form.Get("a")) != maxOAuthBody-2 {
+		t.Fatalf("body at the limit: %d", rec.Code)
+	}
+
+	over := limit + "x"
+	declared := &countingReader{r: strings.NewReader(over)}
+	req = httptest.NewRequest(http.MethodPost, "/oauth/token", declared)
+	req.ContentLength = int64(len(over))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	rec = httptest.NewRecorder()
+	p = &nextProbe{}
+	BoundOAuthInput(p.handler()).ServeHTTP(rec, req)
+	if rec.Code != http.StatusRequestEntityTooLarge || declared.reads.Load() != 0 || p.calls.Load() != 0 {
+		t.Fatalf("declared oversize: %d, reads %d, calls %d", rec.Code, declared.reads.Load(), p.calls.Load())
+	}
+
+	req = httptest.NewRequest(http.MethodPost, "/oauth/revoke", io.MultiReader(strings.NewReader(over)))
+	req.ContentLength = -1
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	rec = httptest.NewRecorder()
+	BoundOAuthInput(p.handler()).ServeHTTP(rec, req)
+	if rec.Code != http.StatusRequestEntityTooLarge || p.calls.Load() != 0 {
+		t.Fatalf("chunked oversize: %d, calls %d", rec.Code, p.calls.Load())
+	}
+}
+
+func TestBoundOAuthInputRefusesDeepJSON(t *testing.T) {
+	deep := nesting(maxOAuthJSONDepth + 1)
+	for name, value := range map[string]string{
+		"array":          deep,
+		"object":         `{"a":` + nesting(maxOAuthJSONDepth) + `}`,
+		"leading space":  " \n\t" + deep,
+		"spread spaces":  strings.Join(strings.Split(deep, ""), " "),
+		"unclosed":       strings.Repeat("{\"a\":", maxOAuthJSONDepth+1),
+		"after a string": `["]",` + deep + `]`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := &nextProbe{}
+			if rec := postForm(BoundOAuthInput(p.handler()), tokenForm(url.Values{"state": {value}})); rec.Code != http.StatusBadRequest || p.calls.Load() != 0 {
+				t.Fatalf("form: %d, calls %d", rec.Code, p.calls.Load())
+			}
+			rec := httptest.NewRecorder()
+			BoundOAuthInput(p.handler()).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/oauth/authorize?state="+url.QueryEscape(value), nil))
+			if rec.Code != http.StatusBadRequest || p.calls.Load() != 0 {
+				t.Fatalf("query: %d, calls %d", rec.Code, p.calls.Load())
+			}
+		})
+	}
+}
+
+func TestBoundOAuthInputRefusesDeepJOSESegments(t *testing.T) {
+	deep := nesting(maxOAuthJSONDepth + 1)
+	for name, value := range map[string]string{
+		"payload":              compactJWS(`{"alg":"RS256"}`, `{"sub":`+deep+`}`),
+		"header":               compactJWS(`{"alg":"RS256","x":`+deep+`}`, `{}`),
+		"padded segments":      seg(`{"alg":"RS256"}`) + "==." + seg(`{"a":`+deep+`}`) + "==." + seg("s") + "==",
+		"JWE header":           seg(`{"alg":"RSA-OAEP","enc":"A128GCM","x":`+deep+`}`) + ".AA.AA.AA.AA",
+		"JSON payload":         `{"payload":"` + seg(`{"a":`+deep+`}`) + `","protected":"` + seg(`{"alg":"RS256"}`) + `","signature":"AA"}`,
+		"JSON protected":       `{"payload":"e30","protected":"` + seg(`{"alg":"RS256","x":`+deep+`}`) + `","signature":"AA"}`,
+		"client assertion JWT": compactJWS(`{"alg":"RS256"}`, `{"iss":"test","sub":"test","x":`+deep+`}`),
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := &nextProbe{}
+			rec := postForm(BoundOAuthInput(p.handler()), tokenForm(url.Values{"client_assertion_type": {jwtBearer}, "client_assertion": {value}}))
+			if rec.Code != http.StatusBadRequest || p.calls.Load() != 0 {
+				t.Fatalf("got %d, calls %d", rec.Code, p.calls.Load())
+			}
+		})
+	}
+}
+
+func TestBoundOAuthInputRefusesEmbeddedKeys(t *testing.T) {
+	refused := map[string]string{
+		"compact jwk":        compactJWS(`{"alg":"ES256","jwk":`+smallJWK+`}`, `{"sub":"test"}`),
+		"compact epk":        compactJWS(`{"alg":"ES256","epk":`+smallJWK+`}`, `{"sub":"test"}`),
+		"escaped member":     compactJWS(`{"alg":"ES256","\u006awk":`+smallJWK+`}`, `{"sub":"test"}`),
+		"overflowing number": compactJWS(`{"alg":"RS256","n":1e400,"jwk":`+smallJWK+`}`, `{"sub":"test"}`),
+		"JSON protected":     `{"payload":"e30","protected":"` + seg(`{"alg":"ES256","jwk":`+smallJWK+`}`) + `","signature":"AA"}`,
+		"JSON header":        `{"payload":"e30","protected":"` + seg(`{"alg":"ES256"}`) + `","header":{"jwk":` + smallJWK + `},"signature":"AA"}`,
+		"JSON signatures":    `{"payload":"e30","signatures":[{"protected":"` + seg(`{"alg":"ES256","jwk":`+smallJWK+`}`) + `","signature":"AA"}]}`,
+	}
+	for name, value := range refused {
+		t.Run(name, func(t *testing.T) {
+			p := &nextProbe{}
+			rec := postForm(BoundOAuthInput(p.handler()), tokenForm(url.Values{"client_assertion_type": {jwtBearer}, "client_assertion": {value}}))
+			if rec.Code != http.StatusBadRequest || p.calls.Load() != 0 {
+				t.Fatalf("got %d, calls %d", rec.Code, p.calls.Load())
+			}
+		})
+	}
+	p := &nextProbe{}
+	control := compactJWS(`{"alg":"ES256","kid":"k1"}`, `{"sub":"test"}`)
+	if rec := postForm(BoundOAuthInput(p.handler()), tokenForm(url.Values{"client_assertion_type": {jwtBearer}, "client_assertion": {control}})); rec.Code != http.StatusOK || p.calls.Load() != 1 {
+		t.Fatalf("assertion without an embedded key: %d, calls %d", rec.Code, p.calls.Load())
+	}
+}
+
+func TestBoundOAuthInputInspectsMultipartBodies(t *testing.T) {
+	build := func(fields map[string]string) (*bytes.Buffer, string) {
+		var buf bytes.Buffer
+		mw := multipart.NewWriter(&buf)
+		for k, v := range fields {
+			_ = mw.WriteField(k, v)
+		}
+		_ = mw.Close()
+		return &buf, mw.FormDataContentType()
+	}
+	keyed := compactJWS(`{"alg":"ES256","jwk":`+smallJWK+`}`, `{"sub":"test"}`)
+	body, ct := build(map[string]string{"client_id": "test", "token": "ory_at_a.b", "client_assertion_type": jwtBearer, "client_assertion": keyed})
+	req := httptest.NewRequest(http.MethodPost, "/oauth/revoke", body)
+	req.Header.Set("Content-Type", ct)
+	rec := httptest.NewRecorder()
+	p := &nextProbe{}
+	BoundOAuthInput(p.handler()).ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest || p.calls.Load() != 0 {
+		t.Fatalf("multipart assertion: %d, calls %d", rec.Code, p.calls.Load())
+	}
+
+	body, ct = build(map[string]string{"client_id": "test", "token": "ory_at_a.b"})
+	req = httptest.NewRequest(http.MethodPost, "/oauth/revoke", body)
+	req.Header.Set("Content-Type", ct)
+	rec = httptest.NewRecorder()
+	BoundOAuthInput(p.handler()).ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || p.calls.Load() != 1 || p.form.Get("token") != "ory_at_a.b" {
+		t.Fatalf("multipart control: %d, calls %d, token %q", rec.Code, p.calls.Load(), p.form.Get("token"))
+	}
+}
+
+type assertionOnlyStore struct{ fosite.Storage }
+
+func (assertionOnlyStore) GetClient(context.Context, string) (fosite.Client, error) {
+	return nil, fosite.ErrNotFound
+}
+
+func largeRSAClientAssertion(t *testing.T, bits int) string {
+	t.Helper()
+	odd := func(n int) *big.Int {
+		x, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), uint(n)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		x.SetBit(x, n-1, 1)
+		return x.SetBit(x, 0, 1)
+	}
+	enc := func(x *big.Int) string { return base64.RawURLEncoding.EncodeToString(x.Bytes()) }
+	one := big.NewInt(1)
+	var p, q, d *big.Int
+	for d == nil {
+		p, q = odd(bits/2), odd(bits/2)
+		phi := new(big.Int).Mul(new(big.Int).Sub(p, one), new(big.Int).Sub(q, one))
+		d = new(big.Int).ModInverse(big.NewInt(65537), phi)
+	}
+	header, err := json.Marshal(map[string]any{"alg": "RS256", "jwk": map[string]string{"kty": "RSA", "n": enc(new(big.Int).Mul(p, q)), "e": "AQAB", "d": enc(d), "p": enc(p), "q": enc(q)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return compactJWS(string(header), `{"iss":"test","sub":"test","aud":"https://ctx.example.com/oauth/token","jti":"1","exp":4102444800}`)
+}
+
+func TestClientAssertionWithLargeRSAKeyNeverReachesFosite(t *testing.T) {
+	form := tokenForm(url.Values{"client_id": {"test"}, "client_assertion_type": {jwtBearer}, "client_assertion": {largeRSAClientAssertion(t, 16384)}})
+	if n := len(form.Encode()); n > maxOAuthBody {
+		t.Fatalf("form is %d bytes, so the size cap alone would refuse it", n)
+	}
+	f := &fosite.Fosite{Store: assertionOnlyStore{}, Config: &fosite.Config{}}
+	var calls atomic.Int32
+	strategy := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		_ = r.ParseForm()
+		if _, err := f.DefaultClientAuthenticationStrategy(r.Context(), r, r.PostForm); err != nil {
+			w.WriteHeader(http.StatusUnauthorized)
+		}
+	})
+
+	start := time.Now()
+	if rec := postForm(strategy, form); rec.Code != http.StatusUnauthorized || calls.Load() != 1 {
+		t.Fatalf("control: the assertion did not reach fosite: %d, calls %d", rec.Code, calls.Load())
+	}
+	t.Logf("fosite and go-jose took %v on the assertion", time.Since(start))
+
+	start = time.Now()
+	if rec := postForm(BoundOAuthInput(strategy), form); rec.Code != http.StatusBadRequest || calls.Load() != 1 {
+		t.Fatalf("assertion with an embedded RSA key: %d, calls %d", rec.Code, calls.Load())
+	}
+	t.Logf("BoundOAuthInput refused it in %v", time.Since(start))
+}
+
+func TestGateRefusesBeforeBoundOAuthInputReadsBody(t *testing.T) {
+	multi := &Server{log: slog.Default()}
+	multi.SetMultiContext(true)
+	multi.SetLicence(func(context.Context) bool { return true })
+	unlicensed := &Server{log: slog.Default()}
+	for name, s := range map[string]*Server{"multi-context without a resolved context": multi, "unlicensed": unlicensed} {
+		t.Run(name, func(t *testing.T) {
+			body := &countingReader{r: strings.NewReader(tokenForm(nil).Encode())}
+			req := httptest.NewRequest(http.MethodPost, "/oauth/token", body)
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			rec := httptest.NewRecorder()
+			p := &nextProbe{}
+			s.Gate(BoundOAuthInput(p.handler())).ServeHTTP(rec, req)
+			if rec.Code != http.StatusNotFound || body.reads.Load() != 0 || p.calls.Load() != 0 {
+				t.Fatalf("got %d, body reads %d, calls %d", rec.Code, body.reads.Load(), p.calls.Load())
+			}
+		})
+	}
+}
