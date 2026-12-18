@@ -220,13 +220,15 @@ func TestBoundOAuthInputRefusesEmbeddedKeys(t *testing.T) {
 		"JSON signatures":    `{"payload":"e30","signatures":[{"protected":"` + seg(`{"alg":"ES256","jwk":`+smallJWK+`}`) + `","signature":"AA"}]}`,
 	}
 	for name, value := range refused {
-		t.Run(name, func(t *testing.T) {
-			p := &nextProbe{}
-			rec := postForm(BoundOAuthInput(p.handler()), tokenForm(url.Values{"client_assertion_type": {clientAssertionJWT}, "client_assertion": {value}}))
-			if rec.Code != http.StatusBadRequest || p.calls.Load() != 0 {
-				t.Fatalf("got %d, calls %d", rec.Code, p.calls.Load())
-			}
-		})
+		for _, field := range []string{"client_assertion", "state", "redirect_uri", "resource"} {
+			t.Run(name+"/"+field, func(t *testing.T) {
+				p := &nextProbe{}
+				rec := postForm(BoundOAuthInput(p.handler()), tokenForm(url.Values{field: {value}}))
+				if rec.Code != http.StatusBadRequest || p.calls.Load() != 0 {
+					t.Fatalf("got %d, calls %d", rec.Code, p.calls.Load())
+				}
+			})
+		}
 	}
 	p := &nextProbe{}
 	control := compactJWS(`{"alg":"ES256","kid":"k1"}`, `{"sub":"test"}`)
@@ -323,6 +325,24 @@ func TestClientAssertionWithLargeRSAKeyNeverReachesFosite(t *testing.T) {
 		t.Fatalf("assertion with an embedded RSA key: %d, calls %d", rec.Code, calls.Load())
 	}
 	t.Logf("BoundOAuthInput refused it in %v", time.Since(start))
+
+	state := tokenForm(url.Values{"state": {largeRSAClientAssertion(t, 16384)}})
+	p := &nextProbe{}
+	if rec := postForm(BoundOAuthInput(p.handler()), state); rec.Code != http.StatusBadRequest || p.calls.Load() != 0 {
+		t.Fatalf("embedded RSA key outside client_assertion: %d, calls %d", rec.Code, p.calls.Load())
+	}
+}
+
+func TestBoundOAuthInputRefusesBeforeTheTokenHandler(t *testing.T) {
+	s := &Server{log: slog.Default()}
+	keyed := compactJWS(`{"alg":"ES256","jwk":`+smallJWK+`}`, `{"sub":"test"}`)
+	form := tokenForm(url.Values{"client_assertion_type": {clientAssertionJWT}, "client_assertion": {keyed}})
+	if rec := postForm(http.HandlerFunc(s.Token), form); rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), `"invalid_client"`) {
+		t.Fatalf("handler alone: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := postForm(BoundOAuthInput(http.HandlerFunc(s.Token)), form); rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), `"invalid_request"`) {
+		t.Fatalf("middleware first: %d %s", rec.Code, rec.Body.String())
+	}
 }
 
 func TestGateRefusesBeforeBoundOAuthInputReadsBody(t *testing.T) {
