@@ -18,6 +18,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/auth/oidc"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/license"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/notifications"
@@ -38,6 +39,7 @@ type OidcHandler struct {
 	enc         *util.Encryption
 	log         *slog.Logger
 	permissions *store.PermissionsStore
+	lic         *license.Service
 
 	// clientMu protects entries, keyed by context.
 	clientMu sync.RWMutex
@@ -751,12 +753,12 @@ func (h *OidcHandler) resolveOidcUser(ctx context.Context, userInfo *oidc.UserIn
 // GetSettings handles GET /api/v1/auth/oidc/settings.
 func (h *OidcHandler) GetSettings(w http.ResponseWriter, r *http.Request) {
 	if h.settings == nil {
-		JSON(w, http.StatusOK, oidcSettingsResponse(nil, nil, true, nil))
+		JSON(w, http.StatusOK, h.withCustomSSOLock(r.Context(), oidcSettingsResponse(nil, nil, true, nil)))
 		return
 	}
 	s, err := h.settings.GetFirst(r.Context())
 	if err != nil {
-		JSON(w, http.StatusOK, oidcSettingsResponse(nil, nil, config.ConfiguredViaEnv(h.cfg), config.EnvPreview(h.cfg)))
+		JSON(w, http.StatusOK, h.withCustomSSOLock(r.Context(), oidcSettingsResponse(nil, nil, config.ConfiguredViaEnv(h.cfg), config.EnvPreview(h.cfg))))
 		return
 	}
 	secretSet := false
@@ -765,7 +767,7 @@ func (h *OidcHandler) GetSettings(w http.ResponseWriter, r *http.Request) {
 		secretSet = err == nil
 	}
 	callbackURL := buildOidcCallbackURL(h.cfg, s)
-	JSON(w, http.StatusOK, oidcSettingsResponse(s, &secretSet, config.ConfiguredViaEnv(h.cfg), config.EnvPreview(h.cfg), callbackURL))
+	JSON(w, http.StatusOK, h.withCustomSSOLock(r.Context(), oidcSettingsResponse(s, &secretSet, config.ConfiguredViaEnv(h.cfg), config.EnvPreview(h.cfg), callbackURL)))
 }
 
 // ImportFromEnv handles POST /api/v1/auth/oidc/settings/import-from-env.
@@ -821,7 +823,7 @@ func (h *OidcHandler) ImportFromEnv(w http.ResponseWriter, r *http.Request) {
 			s.OidcClientSecret = &encrypted
 		}
 	}
-	if h.rejectRestrictedOidcChange(w, r, &before, s) {
+	if h.rejectRestrictedOidcChange(w, r, &before, s) || h.rejectCustomSSOChange(w, r, &before, s) {
 		return
 	}
 	if err := h.settings.Update(r.Context(), s); err != nil {
@@ -835,7 +837,7 @@ func (h *OidcHandler) ImportFromEnv(w http.ResponseWriter, r *http.Request) {
 		secretSet = err == nil
 	}
 	callbackURL := buildOidcCallbackURL(h.cfg, s)
-	JSON(w, http.StatusOK, oidcSettingsResponse(s, &secretSet, config.ConfiguredViaEnv(h.cfg), config.EnvPreview(h.cfg), callbackURL))
+	JSON(w, http.StatusOK, h.withCustomSSOLock(r.Context(), oidcSettingsResponse(s, &secretSet, config.ConfiguredViaEnv(h.cfg), config.EnvPreview(h.cfg), callbackURL)))
 }
 
 // WithPermissions wires the role store used to stop role mapping changes granting more than the caller holds.
@@ -905,6 +907,36 @@ func (h *OidcHandler) rejectRestrictedOidcChange(w http.ResponseWriter, r *http.
 	return true
 }
 
+func (h *OidcHandler) WithLicense(l *license.Service) *OidcHandler {
+	h.lic = l
+	return h
+}
+
+func customSSOChange(before, after *models.Settings) bool {
+	return after.OidcEnabled && oidcTrustChanged(before, after)
+}
+
+func (h *OidcHandler) rejectCustomSSOChange(w http.ResponseWriter, r *http.Request, before, after *models.Settings) bool {
+	if !customSSOChange(before, after) {
+		return false
+	}
+	ref := h.lic.RefuseCustomSSO(r.Context())
+	if ref == nil {
+		return false
+	}
+	license.WriteRefusal(w, ref)
+	return true
+}
+
+func (h *OidcHandler) withCustomSSOLock(ctx context.Context, res map[string]interface{}) map[string]interface{} {
+	locked := !h.lic.CustomSSOAllowed(ctx)
+	res["custom_sso_locked"] = locked
+	if u := h.lic.CustomSSOUpgradeURL(); locked && u != "" {
+		res["upgrade_url"] = u
+	}
+	return res
+}
+
 // UpdateSettings handles PUT /api/v1/auth/oidc/settings.
 func (h *OidcHandler) UpdateSettings(w http.ResponseWriter, r *http.Request) {
 	if h.settings == nil {
@@ -923,7 +955,7 @@ func (h *OidcHandler) UpdateSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	before := *s
 	applyOidcSettingsUpdate(s, req, h.enc)
-	if h.rejectRestrictedOidcChange(w, r, &before, s) {
+	if h.rejectRestrictedOidcChange(w, r, &before, s) || h.rejectCustomSSOChange(w, r, &before, s) {
 		return
 	}
 	if err := h.settings.Update(r.Context(), s); err != nil {
@@ -937,7 +969,7 @@ func (h *OidcHandler) UpdateSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	h.evictOidcClient(r.Context())
 	callbackURL := buildOidcCallbackURL(h.cfg, s)
-	JSON(w, http.StatusOK, oidcSettingsResponse(s, &secretSet, config.ConfiguredViaEnv(h.cfg), config.EnvPreview(h.cfg), callbackURL))
+	JSON(w, http.StatusOK, h.withCustomSSOLock(r.Context(), oidcSettingsResponse(s, &secretSet, config.ConfiguredViaEnv(h.cfg), config.EnvPreview(h.cfg), callbackURL)))
 }
 
 func oidcSettingsResponse(s *models.Settings, secretSet *bool, configuredViaEnv bool, envPreview map[string]string, callbackURL ...string) map[string]interface{} {
