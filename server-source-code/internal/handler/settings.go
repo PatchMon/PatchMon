@@ -840,6 +840,10 @@ func (h *SettingsHandler) Update(w http.ResponseWriter, r *http.Request) {
 	oldAptDisableRetries := s.AptDisableRetries
 	before := *s
 	if err := applySettingsUpdate(s, req, h.enc); err != nil {
+		if errors.Is(err, errSecretEncryption) {
+			Error(w, http.StatusInternalServerError, secretEncryptionFailedMsg)
+			return
+		}
 		Error(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -1160,15 +1164,12 @@ func applySettingsUpdate(s *models.Settings, req map[string]interface{}, enc *ut
 	if v, ok := getReqStringOrEmpty(req, "discord_client_secret", "discordClientSecret"); ok {
 		if v == "" {
 			s.DiscordClientSecret = nil
-		} else if util.IsEncrypted(v) {
-			s.DiscordClientSecret = &v
-		} else if enc != nil {
-			encrypted, err := enc.Encrypt(v)
-			if err == nil {
-				s.DiscordClientSecret = &encrypted
-			}
 		} else {
-			s.DiscordClientSecret = &v
+			sealed, err := sealSecret(enc, "discord_client_secret", v)
+			if err != nil {
+				return err
+			}
+			s.DiscordClientSecret = &sealed
 		}
 	}
 	// AI settings
@@ -1187,16 +1188,11 @@ func applySettingsUpdate(s *models.Settings, req map[string]interface{}, enc *ut
 		}
 	}
 	if v, ok := getReqString(req, "ai_api_key", "aiApiKey"); ok && v != "" {
-		if util.IsEncrypted(v) {
-			s.AiAPIKey = &v
-		} else if enc != nil {
-			encrypted, err := enc.Encrypt(v)
-			if err == nil {
-				s.AiAPIKey = &encrypted
-			}
-		} else {
-			s.AiAPIKey = &v
+		sealed, err := sealSecret(enc, "ai_api_key", v)
+		if err != nil {
+			return err
 		}
+		s.AiAPIKey = &sealed
 	}
 	return nil
 }

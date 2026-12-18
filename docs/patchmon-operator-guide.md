@@ -2627,6 +2627,8 @@ PatchMon encrypts sensitive values at rest: AI provider credentials, bootstrap e
 
 If you rotate this value, every encrypted secret in the database becomes unreadable. Set it once at install time and treat it with the same care as `JWT_SECRET`.
 
+Secrets are only ever stored encrypted: if no usable key is available, saving a secret setting fails and nothing is written.
+
 | Variable | Default | Required | Description |
 |----------|---------|----------|-------------|
 | `AI_ENCRYPTION_KEY` | _(none)_ | Recommended | 32+ byte random secret used to encrypt AI provider keys, bootstrap tokens, OIDC client secrets, and notification destination credentials. Configure via `.env` only (not editable from the Settings UI). |
@@ -7275,7 +7277,7 @@ Look at the first 30 lines. The crash cause is almost always logged right there.
 | `migrations failed: ...` | Database migration error at boot | See **Database Migration Errors** below. |
 | `database: ...: connect: connection refused` | Postgres is not yet healthy or `DATABASE_URL` hostname is wrong | `docker compose ps database` and ensure it shows `healthy`. The hostname in `DATABASE_URL` must match the service name in `docker-compose.yml` (`database`, not `localhost`). |
 | `redis: ... NOAUTH Authentication required` | Server is connecting to Redis without a password but Redis has one set | Set `REDIS_PASSWORD` to the same value as the one passed to `redis-server --requirepass` in `docker-compose.yml`. Both are read from the same `.env`. |
-| `encryption init failed` | Bootstrap tokens / OIDC secrets will not work. Set at least one of `DATABASE_URL`, `SESSION_SECRET`, or `AI_ENCRYPTION_KEY`. | Set `SESSION_SECRET` in `.env` (32+ characters, random). |
+| `encryption key (set AI_ENCRYPTION_KEY, SESSION_SECRET or DATABASE_URL): ...` | No encryption key could be derived, so the server does not start. | Set `AI_ENCRYPTION_KEY` in `.env` (see **Encryption Keys**). |
 
 #### Escape Hatch: Start a Shell in the Server Image
 

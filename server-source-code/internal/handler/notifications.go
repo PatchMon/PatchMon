@@ -125,11 +125,10 @@ func (h *NotificationsHandler) CreateDestination(w http.ResponseWriter, r *http.
 		return
 	}
 	cfgJSON, _ := json.Marshal(req.Config)
-	encStr := string(cfgJSON)
-	if h.enc != nil {
-		if e, err := h.enc.Encrypt(encStr); err == nil {
-			encStr = e
-		}
+	encStr, err := encryptSecret(h.enc, "notification_destination_config", string(cfgJSON))
+	if err != nil {
+		Error(w, http.StatusInternalServerError, secretEncryptionFailedMsg)
+		return
 	}
 	en := true
 	if req.Enabled != nil {
@@ -181,11 +180,10 @@ func (h *NotificationsHandler) UpdateDestination(w http.ResponseWriter, r *http.
 	encStr := existing.ConfigEncrypted
 	if req.Config != nil {
 		b, _ := json.Marshal(req.Config)
-		encStr = string(b)
-		if h.enc != nil {
-			if e, err := h.enc.Encrypt(encStr); err == nil {
-				encStr = e
-			}
+		encStr, err = encryptSecret(h.enc, "notification_destination_config", string(b))
+		if err != nil {
+			Error(w, http.StatusInternalServerError, secretEncryptionFailedMsg)
+			return
 		}
 	}
 	en := existing.Enabled

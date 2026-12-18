@@ -97,7 +97,10 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 
 	dashboardPrefsStore := store.NewDashboardPreferencesStore(dbProvider)
 
-	enc, _ := util.NewEncryption()
+	enc, encErr := util.NewEncryption()
+	if encErr != nil && log != nil {
+		log.Error("encryption unavailable: secret settings cannot be saved", "error", encErr)
+	}
 	if lic == nil {
 		kr, _ := license.CompiledKeyring()
 		lic = license.NewService(store.NewLicenseStore(dbProvider), kr, ctxRegistry, license.ConfigFromEnv(cfg.AdminMode, ctxRegistry != nil, cfg.Version), log)

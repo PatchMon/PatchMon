@@ -138,16 +138,12 @@ func (h *AIHandler) UpdateSettings(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if req.AiAPIKey != nil && *req.AiAPIKey != "" {
-		if util.IsEncrypted(*req.AiAPIKey) {
-			s.AiAPIKey = req.AiAPIKey
-		} else {
-			encrypted, err := h.enc.Encrypt(*req.AiAPIKey)
-			if err != nil {
-				Error(w, http.StatusInternalServerError, "Failed to encrypt API key")
-				return
-			}
-			s.AiAPIKey = &encrypted
+		sealed, err := sealSecret(h.enc, "ai_api_key", *req.AiAPIKey)
+		if err != nil {
+			Error(w, http.StatusInternalServerError, secretEncryptionFailedMsg)
+			return
 		}
+		s.AiAPIKey = &sealed
 	}
 
 	if err := h.settings.Update(r.Context(), s); err != nil {
