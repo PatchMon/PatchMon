@@ -2619,7 +2619,7 @@ TZ=Asia/Tokyo
 
 ### 14. Encryption Keys
 
-PatchMon encrypts sensitive values at rest: AI provider credentials, bootstrap enrolment tokens, OIDC client secrets, notification destination secrets. The encryption key is resolved from the first non-empty value in this list:
+PatchMon encrypts sensitive values at rest: AI provider credentials, bootstrap enrolment tokens, OIDC and Discord client secrets, notification destination secrets. The encryption key is resolved from the first non-empty value in this list:
 
 1. `AI_ENCRYPTION_KEY`
 2. `SESSION_SECRET`
@@ -2631,7 +2631,7 @@ Secrets are only ever stored encrypted. The server does not start without a key,
 
 | Variable | Default | Required | Description |
 |----------|---------|----------|-------------|
-| `AI_ENCRYPTION_KEY` | _(none)_ | Recommended | 32+ byte random secret used to encrypt AI provider keys, bootstrap tokens, OIDC client secrets, and notification destination credentials. Configure via `.env` only (not editable from the Settings UI). |
+| `AI_ENCRYPTION_KEY` | _(none)_ | Recommended | 32+ byte random secret used to encrypt AI provider keys, bootstrap tokens, OIDC and Discord client secrets, and notification destination credentials. Configure via `.env` only (not editable from the Settings UI). |
 | `SESSION_SECRET` | _(none)_ | No | Fallback encryption key used if `AI_ENCRYPTION_KEY` is not set. Exists for backward compatibility with early 1.x installs; prefer `AI_ENCRYPTION_KEY` for new deployments. |
 
 **Generating a secure value:**
@@ -2641,6 +2641,8 @@ openssl rand -hex 32
 ```
 
 > If neither `AI_ENCRYPTION_KEY` nor `SESSION_SECRET` is set, the server derives an encryption key from `DATABASE_URL`. This works but means your encryption key is only as strong as your database connection string. Any change to the DB host, port, or password rotates the encryption key and invalidates every encrypted value. Always set `AI_ENCRYPTION_KEY` explicitly in production.
+
+> If `AI_ENCRYPTION_KEY` is set but blank, or shorter than 32 characters, the server logs a `weak encryption key` warning at start-up and keeps using that key, so secrets already stored with it stay readable. Changing the key makes those secrets unreadable, so re-enter them after you replace it.
 
 ---
 

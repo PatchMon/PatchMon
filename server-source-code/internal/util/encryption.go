@@ -49,6 +49,21 @@ func deriveKey() []byte {
 	return nil
 }
 
+// WeakKeyWarning describes why AI_ENCRYPTION_KEY is weak, or returns "" when it is unset or long enough.
+func WeakKeyWarning() string {
+	v := os.Getenv("AI_ENCRYPTION_KEY")
+	if v == "" {
+		return ""
+	}
+	switch s := strings.TrimSpace(v); {
+	case s == "":
+		return "AI_ENCRYPTION_KEY is blank, so the encryption key is derived from an empty string"
+	case len(s) < 32:
+		return "AI_ENCRYPTION_KEY is shorter than 32 characters"
+	}
+	return ""
+}
+
 func keyFromHexOrHash(s string) []byte {
 	s = strings.TrimSpace(s)
 	if len(s) == 64 {

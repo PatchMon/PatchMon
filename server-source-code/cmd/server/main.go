@@ -137,6 +137,9 @@ func main() {
 	if encErr != nil {
 		fatal(slog, "encryption key (set AI_ENCRYPTION_KEY, SESSION_SECRET or DATABASE_URL)", encErr)
 	}
+	if w := util.WeakKeyWarning(); w != "" {
+		slog.Warn("weak encryption key: secrets already stored with it stay readable, and changing it makes them unreadable until they are re-entered", "reason", w)
+	}
 
 	licKeyring, licErr := license.CompiledKeyring()
 	if licErr != nil {
