@@ -49,6 +49,7 @@ type portalFixture struct {
 	oh     *OidcHandler
 	priv   ed25519.PrivateKey
 	secret string
+	enc    *util.Encryption
 	seq    int
 	mu     sync.Mutex
 }
@@ -74,15 +75,25 @@ func newPortalFixture(t *testing.T) *portalFixture {
 	auth := &AuthHandler{cfg: cfg, users: users, sessions: store.NewSessionsStore(d), pendingLogin: store.NewPendingLoginStore(rr),
 		loginLockout: store.NewLoginLockoutStore(rr, nil, 3, 15), tfaLockout: store.NewTfaLockoutStore(rr, nil, 3, 15), tfaReplay: store.NewTfaReplayStore(rr)}
 	auth.WithAudit(store.NewAuditLogsStore(d))
-	users.WithSignInPolicy(SignInPolicy(cfg, nil))
-	ph := NewPortalHandoffHandler(cfg, nil, store.NewPortalHandoffStore(rr), store.NewOidcSessionStore(rr), users, store.NewSettingsStore(d).WithSignInPolicy(SignInPolicy(cfg, nil)), auth, nil)
+	enc := testEncryption(t)
+	users.WithSignInPolicy(SignInPolicy(cfg, enc))
+	ph := NewPortalHandoffHandler(cfg, nil, store.NewPortalHandoffStore(rr), store.NewOidcSessionStore(rr), users, store.NewSettingsStore(d).WithSignInPolicy(SignInPolicy(cfg, enc)), auth, nil)
 	oh := (&OidcHandler{cfg: &config.Config{}, users: users, auth: auth, oidcStore: store.NewOidcSessionStore(rr), entries: map[string]*oidcContextEntry{}}).WithPortalHandoff(ph)
 	secret, _, err := util.GenerateTOTPSecret("PatchMon", "test")
 	if err != nil {
 		t.Fatal(err)
 	}
 	ctx := hostctx.WithEntry(context.Background(), &hostctx.Entry{Slug: portalTestSlug, Host: portalTestHost})
-	return &portalFixture{t: t, ctx: ctx, d: d, mr: mr, users: users, auth: auth, ph: ph, oh: oh, priv: priv, secret: secret}
+	return &portalFixture{t: t, ctx: ctx, d: d, mr: mr, users: users, auth: auth, ph: ph, oh: oh, priv: priv, secret: secret, enc: enc}
+}
+
+func (f *portalFixture) encrypted(plaintext string) string {
+	f.t.Helper()
+	v, err := f.enc.Encrypt(plaintext)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return v
 }
 
 func (f *portalFixture) create(username, email string, password, twoFactor, active bool) *models.User {

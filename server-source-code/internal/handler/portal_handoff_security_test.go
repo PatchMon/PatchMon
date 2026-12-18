@@ -21,7 +21,6 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
-	"github.com/PatchMon/PatchMon/server-source-code/internal/util"
 )
 
 type fakeDiscordAPI struct{ email, id string }
@@ -42,20 +41,11 @@ func (rt fakeDiscordAPI) RoundTrip(r *http.Request) (*http.Response, error) {
 
 func (f *portalFixture) discordHandler(t *testing.T) *DiscordHandler {
 	t.Helper()
-	t.Setenv("AI_ENCRYPTION_KEY", strings.Repeat("ab", 32))
-	enc, err := util.NewEncryption()
-	if err != nil {
-		t.Fatal(err)
-	}
-	secret, err := enc.Encrypt("client-secret")
-	if err != nil {
-		t.Fatal(err)
-	}
-	f.exec(`UPDATE settings SET discord_oauth_enabled = true, discord_client_id = 'cid', discord_client_secret = $1, discord_redirect_uri = 'https://acme.example.test/api/v1/auth/discord/callback', signup_enabled = false`, secret)
+	f.exec(`UPDATE settings SET discord_oauth_enabled = true, discord_client_id = 'cid', discord_client_secret = $1, discord_redirect_uri = 'https://acme.example.test/api/v1/auth/discord/callback', signup_enabled = false`, f.encrypted("client-secret"))
 	rdb := redis.NewClient(&redis.Options{Addr: f.mr.Addr()})
 	t.Cleanup(func() { _ = rdb.Close() })
 	return &DiscordHandler{cfg: &config.Config{}, resolved: &config.ResolvedConfig{CORSOrigin: "https://acme.example.test"}, settings: store.NewSettingsStore(f.d),
-		users: f.users, discordStore: store.NewDiscordSessionStore(&hostctx.RedisResolver{Default: rdb}), dashboardPrefs: store.NewDashboardPreferencesStore(f.d), auth: f.auth, enc: enc}
+		users: f.users, discordStore: store.NewDiscordSessionStore(&hostctx.RedisResolver{Default: rdb}), dashboardPrefs: store.NewDashboardPreferencesStore(f.d), auth: f.auth, enc: f.enc}
 }
 
 func (f *portalFixture) discordSignIn(t *testing.T, h *DiscordHandler, discordID, email string) *httptest.ResponseRecorder {
@@ -160,7 +150,7 @@ func TestDisableLocalAuthKeepsASuperadminWayIn(t *testing.T) {
 	if rec := f.handoff(c); !signedIn(rec) {
 		t.Fatalf("owner: %d %s", rec.Code, rec.Body.String())
 	}
-	oh := &OidcHandler{cfg: f.auth.cfg, settings: store.NewSettingsStore(f.d).WithSignInPolicy(SignInPolicy(f.auth.cfg, nil)), users: f.users}
+	oh := &OidcHandler{cfg: f.auth.cfg, settings: store.NewSettingsStore(f.d).WithSignInPolicy(SignInPolicy(f.auth.cfg, f.enc)), users: f.users, enc: f.enc}
 	put := func(ctx context.Context, body string) *httptest.ResponseRecorder {
 		ctx = context.WithValue(ctx, middleware.UserRoleKey, "superadmin")
 		rec := httptest.NewRecorder()
@@ -178,7 +168,7 @@ func TestDisableLocalAuthKeepsASuperadminWayIn(t *testing.T) {
 	if rec := put(f.ctx, sso); rec.Code != http.StatusOK {
 		t.Fatalf("enable SSO: %d %s", rec.Code, rec.Body.String())
 	}
-	f.exec(`UPDATE settings SET oidc_client_secret = 'secret'`)
+	f.exec(`UPDATE settings SET oidc_client_secret = $1`, f.encrypted("secret"))
 	if rec := put(f.ctx, `{"oidc_disable_local_auth":true}`); rec.Code != http.StatusConflict || localAuthOff() {
 		t.Fatalf("no superadmin signs in with SSO: %d %s", rec.Code, rec.Body.String())
 	}

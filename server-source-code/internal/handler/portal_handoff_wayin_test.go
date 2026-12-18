@@ -32,8 +32,8 @@ func (f *portalFixture) owner(t *testing.T, id string) *models.User {
 }
 
 func (f *portalFixture) ssoOn(localAuthOff bool) {
-	f.exec(`UPDATE settings SET oidc_enabled = true, oidc_issuer_url = 'https://idp.example.test', oidc_client_id = 'pm', oidc_client_secret = 'secret',
-		oidc_redirect_uri = 'https://acme.example.test/api/v1/auth/oidc/callback', oidc_disable_local_auth = $1`, localAuthOff)
+	f.exec(`UPDATE settings SET oidc_enabled = true, oidc_issuer_url = 'https://idp.example.test', oidc_client_id = 'pm', oidc_client_secret = $2,
+		oidc_redirect_uri = 'https://acme.example.test/api/v1/auth/oidc/callback', oidc_disable_local_auth = $1`, localAuthOff, f.encrypted("secret"))
 }
 
 func (f *portalFixture) superadmin(name string, password bool, ssoSub string) *models.User {
@@ -56,7 +56,7 @@ func TestSuperadminWayInGuard(t *testing.T) {
 		f.superadmin("dsso", false, "idp|d")
 		f.ssoOn(false)
 		f.portalOff()
-		oh := &OidcHandler{cfg: f.auth.cfg, settings: store.NewSettingsStore(f.d).WithSignInPolicy(SignInPolicy(f.auth.cfg, nil)), users: f.users}
+		oh := &OidcHandler{cfg: f.auth.cfg, settings: store.NewSettingsStore(f.d).WithSignInPolicy(SignInPolicy(f.auth.cfg, f.enc)), users: f.users, enc: f.enc}
 		rec := httptest.NewRecorder()
 		oh.UpdateSettings(rec, httptest.NewRequest(http.MethodPut, "/api/v1/auth/oidc/settings", strings.NewReader(`{"oidc_enabled":false}`)).WithContext(context.WithValue(f.ctx, middleware.UserRoleKey, "superadmin")))
 		if rec.Code != http.StatusConflict {

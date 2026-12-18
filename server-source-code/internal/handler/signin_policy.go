@@ -17,14 +17,7 @@ func SignInPolicy(cfg *config.Config, enc *util.Encryption) store.SignInPolicyFu
 			return store.SignInPolicy{}
 		}
 		r, _ := config.ResolveOidcConfig(ctx, cfg, func(context.Context) (*models.Settings, error) { return s, nil })
-		secret := r.ClientSecret
-		if !r.ConfiguredViaEnv && secret != "" && enc != nil {
-			dec, err := enc.Decrypt(secret)
-			if err != nil {
-				dec = ""
-			}
-			secret = dec
-		}
+		secret, _ := OidcClientSecret(r, enc)
 		sso := r.Enabled && r.IssuerURL != "" && r.ClientID != "" && secret != "" && r.RedirectURI != ""
 		issuer := r.IssuerURL
 		return store.SignInPolicy{
