@@ -18,8 +18,8 @@ func seedUser(t *testing.T, s *UsersStore, role string, active bool) *models.Use
 	t.Helper()
 	u := &models.User{
 		ID:       uuid.New().String(),
-		Username: "u" + uuid.New().String()[:12],
-		Email:    "u" + uuid.New().String()[:8] + "@example.com",
+		Username: "u" + uuid.NewString(),
+		Email:    "u" + uuid.NewString() + "@example.com",
 		Role:     role,
 		IsActive: active,
 	}
