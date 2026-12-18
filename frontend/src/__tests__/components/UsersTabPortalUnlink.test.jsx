@@ -179,6 +179,29 @@ describe("unlinking a user's client portal sign-in", () => {
 		expect(screen.queryByRole("button", { name: REOPEN })).toBeNull();
 	});
 
+	it.each([
+		["SSO", { oidc_linked: true, oidc_provider: "Keycloak" }, FUTURE],
+		["Discord", { discord_linked: true }, PAST],
+	])(
+		"says an unlinked user who now signs in with %s cannot connect again",
+		async (_l, binding, until) => {
+			await openEditor([
+				user({
+					portal_linked: false,
+					portal_relink_allowed_until: until,
+					...binding,
+				}),
+			]);
+			expect(
+				screen.getByText(
+					"Unlinked. This user now signs in with SSO or Discord, so sign-in through the client portal is refused while that sign-in is linked.",
+				),
+			).toBeInTheDocument();
+			expect(screen.queryByText(/^Unlinked\. Until/)).toBeNull();
+			expect(screen.queryByRole("button", { name: REOPEN })).toBeNull();
+		},
+	);
+
 	it("does not show the window to an admin who is not a superadmin", async () => {
 		mocks.me = { id: "me", role: "admin", has_password: true };
 		await openEditor([

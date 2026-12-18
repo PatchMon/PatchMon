@@ -1609,6 +1609,8 @@ const EditUserModal = ({
 		portalRelinkUntil !== null &&
 		portalRelinkUntil.getTime() > Date.now();
 	const reopeningPortal = !user.portal_linked && portalRelinkUntil !== null;
+	const portalBlockedByOtherSignIn =
+		reopeningPortal && Boolean(user.oidc_linked || user.discord_linked);
 
 	const handleUnlinkPortal = async () => {
 		const reconnect =
@@ -1777,11 +1779,13 @@ const EditUserModal = ({
 					<p className="mt-1 text-sm text-secondary-500 dark:text-secondary-400">
 						{user.portal_linked
 							? "Linked to a client portal account. Unlink it if the user's client portal account was replaced and their sign-in with Continue with your PatchMon account is refused."
-							: portalRelinkOpen
-								? `Unlinked. Until ${formatDate(user.portal_relink_allowed_until)}, their next sign-in with Continue with your PatchMon account connects it again by email address.`
-								: "Unlinked, and the 24 hours to connect again have passed, so sign-in through the client portal is refused. Reopen it to give the user another 24 hours."}
+							: portalBlockedByOtherSignIn
+								? "Unlinked. This user now signs in with SSO or Discord, so sign-in through the client portal is refused while that sign-in is linked."
+								: portalRelinkOpen
+									? `Unlinked. Until ${formatDate(user.portal_relink_allowed_until)}, their next sign-in with Continue with your PatchMon account connects it again by email address.`
+									: "Unlinked, and the 24 hours to connect again have passed, so sign-in through the client portal is refused. Reopen it to give the user another 24 hours."}
 					</p>
-					{!portalRelinkOpen && (
+					{!portalRelinkOpen && !portalBlockedByOtherSignIn && (
 						<button
 							type="button"
 							onClick={handleUnlinkPortal}
