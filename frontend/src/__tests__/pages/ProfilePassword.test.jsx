@@ -122,7 +122,9 @@ describe("Profile password for an account without one", () => {
 			await screen.findByRole("heading", { name: "Set a Password" }),
 		).toBeInTheDocument();
 		expect(
-			screen.getByText(/has no PatchMon password yet/),
+			screen.getByText(
+				/has no PatchMon password yet\. Set one so you can also sign in with your username and password\. Setting it signs you out on your other devices and removes your remembered devices, AI assistant connections and calendar feeds\./,
+			),
 		).toBeInTheDocument();
 		expect(screen.queryByLabelText("Current Password")).toBeNull();
 		fill("New Password", "a-strong-pass-1");

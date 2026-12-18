@@ -937,7 +937,10 @@ const Profile = () => {
 								{settingFirstPassword && (
 									<p className="-mt-2 mb-4 text-sm text-secondary-600 dark:text-secondary-300">
 										Your account has no PatchMon password yet. Set one so you
-										can also sign in with your username and password.
+										can also sign in with your username and password. Setting it
+										signs you out on your other devices and removes your
+										remembered devices, AI assistant connections and calendar
+										feeds.
 									</p>
 								)}
 								<div className="space-y-4">
