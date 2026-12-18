@@ -5754,6 +5754,29 @@ Unlinking also opens a 24-hour window: the user's next SSO sign-in in that time,
 - Unlinking does not lock out the SSO identity that was linked: within the window it can sign in again and relink. To keep a suspected compromised identity out, deactivate the account instead (deactivation also removes the window).
 - If **Trust unverified email** is on in **Settings > OIDC / SSO**, the verified-email check is skipped for accounts with no PatchMon password and no two-factor authentication, so whoever next signs in with that address claims such an account. Ask the user to sign in straight after you unlink. While the setting is on, superadmins cannot be unlinked.
 
+#### Signing In with Your PatchMon Account {#signing-in-with-your-patchmon-account}
+
+On PatchMon Cloud the sign-in page can show **Continue with your PatchMon account**. It signs people in with the account they use for the PatchMon client portal, so they do not need a separate PatchMon password. On a self-hosted server the button does not appear and none of this applies.
+
+1. On the PatchMon sign-in page, click **Continue with your PatchMon account**.
+2. PatchMon sends you to the client portal. Sign in there if you are not signed in already.
+3. The client portal sends you back and PatchMon signs you in. If your PatchMon user has two-factor authentication, PatchMon asks for your code first, exactly as it does after a password, unless the device is remembered.
+
+Which PatchMon user you are signed in as:
+
+- **The first time**, PatchMon looks for an active user with the same email address as your client portal account. If that user has no PatchMon password and no two-factor authentication, the two are connected straight away. If it has either, PatchMon shows **Connect your client portal** and asks once for that password, and the authenticator code if two-factor authentication is on, in the same way as [First SSO Sign-in to an Existing Account](#first-sso-sign-in-to-an-existing-account). That page expires after 10 minutes, and wrong passwords count towards the normal sign-in lockout.
+- **After that**, your client portal account always signs in as that user, even if the email address later changes in either place.
+- **No other users are created.** If no active user has your email address, sign-in is refused with "Unable to sign in with this account. Ask an administrator of this PatchMon instance to add you." An administrator can add you in **Settings → Users** with the email address of your client portal account. The same message appears if the user is already connected to a different client portal account; there is no button to disconnect it yet, so contact PatchMon support. A deactivated user sees "Account is disabled".
+
+**The first superadmin.** A new Cloud instance has no users and no setup wizard. The person who signed up for it opens the instance, clicks **Continue with your PatchMon account** and becomes its first superadmin, with no PatchMon password. This works once: after that the button only signs in existing users.
+
+Each sign-in from the client portal works once, only in the browser that started it, and only for a few minutes. If it has expired, has already been used or is refused, PatchMon shows **Sign-in did not complete** with the reason. Click **Back to sign in** and start again.
+
+**Turning it off.** The switch is **Continue with your PatchMon account** in the **PatchMon account sign-in** panel of **Settings → OIDC / SSO**. It is on by default. Only a superadmin can change it; anyone else who can open the page sees it read-only. While it is off the button is hidden and sign-ins already started from the client portal are refused, so users who only ever sign in this way cannot get in: give them another way in first. The button is also hidden, and such sign-ins refused, while **Disable local auth** is on.
+
+- **Signing out** of PatchMon does not sign you out of the client portal, and signing out of the client portal does not sign you out of PatchMon.
+- **Audit.** Sign-ins, connections, refusals and changes to the switch are written to the `audit_logs` table, with event names starting `portal_`. The first superadmin created this way is recorded as `first_user_created`.
+
 ---
 
 ### Disabling (Deactivating) a User
