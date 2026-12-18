@@ -32,7 +32,14 @@ func IsUserIdentityConflict(err error) bool {
 
 // UsersStore provides user access.
 type UsersStore struct {
-	db database.DBProvider
+	db        database.DBProvider
+	ssoUsable func(context.Context) bool
+}
+
+// WithSSOUsable tells the admin guards whether the context's own SSO can sign users in, so an OIDC binding counts as a way in.
+func (s *UsersStore) WithSSOUsable(fn func(context.Context) bool) *UsersStore {
+	s.ssoUsable = fn
+	return s
 }
 
 // NewUsersStore creates a new users store.

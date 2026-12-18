@@ -341,6 +341,10 @@ func TestPortalSwitchKeepsAWayInForASuperadmin(t *testing.T) {
 	}
 	sso := f.create("sso", "sso@example.test", false, false, true)
 	f.exec(`UPDATE users SET role = 'superadmin', oidc_sub = 'idp|s', oidc_provider = 'https://idp.example.test' WHERE id = $1`, sso.ID)
+	if rec := put(false); rec.Code != http.StatusConflict || !enabled() {
+		t.Fatalf("an SSO binding counts only while SSO is usable: %d", rec.Code)
+	}
+	f.ph.WithSSOUsable(func(context.Context) bool { return true })
 	f.auth.audit = nil
 	if rec := put(false); rec.Code != http.StatusOK || enabled() {
 		t.Fatalf("another superadmin signs in with SSO: %d %s", rec.Code, rec.Body.String())

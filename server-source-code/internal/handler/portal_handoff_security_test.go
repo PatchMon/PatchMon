@@ -3,6 +3,7 @@ package handler
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -260,6 +261,75 @@ func TestFirstPasswordNeedsARecentLiveSessionAndTheCode(t *testing.T) {
 		fresh := newSession(u)
 		if rec := put(u, fresh, newPassword); rec.Code != http.StatusOK {
 			t.Fatalf("fresh session: %d %s", rec.Code, rec.Body.String())
+		}
+	})
+}
+
+func TestPortalOffKeepsASuperadminWayIn(t *testing.T) {
+	setup := func(t *testing.T) (*portalFixture, *models.User, *models.User) {
+		f := newPortalFixture(t)
+		c := f.claims(portalSub("997", "owner@example.test"), "owner@example.test", "")
+		c.Owner = true
+		if rec := f.handoff(c); !signedIn(rec) {
+			t.Fatalf("owner: %d", rec.Code)
+		}
+		owner, err := f.users.GetByPortalSubject(f.ctx, portalSub("997", "owner@example.test"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		b := f.create("bpass", "bpass@example.test", true, false, true)
+		f.exec(`UPDATE users SET role = 'superadmin' WHERE id = $1`, b.ID)
+		return f, owner, f.reload(b.ID)
+	}
+	expect := store.AdminEditExpect{Role: "superadmin", IsActive: true}
+	role, inactive := "admin", false
+
+	t.Run("demote, deactivate or delete the last superadmin with a password", func(t *testing.T) {
+		f, owner, b := setup(t)
+		f.portalOff()
+		caller := store.CallerExpect{ID: owner.ID, Role: "superadmin"}
+		if _, _, err := f.users.ApplyAdminEdit(f.ctx, b.ID, expect, caller, store.AdminUserChanges{Role: &role}); !errors.Is(err, store.ErrLastWayIn) {
+			t.Fatalf("demote: %v", err)
+		}
+		if _, _, err := f.users.ApplyAdminEdit(f.ctx, b.ID, expect, caller, store.AdminUserChanges{IsActive: &inactive}); !errors.Is(err, store.ErrLastWayIn) {
+			t.Fatalf("deactivate: %v", err)
+		}
+		if err := f.users.DeleteKeepingAdmin(f.ctx, b.ID, expect, caller); !errors.Is(err, store.ErrLastWayIn) {
+			t.Fatalf("delete: %v", err)
+		}
+		if after := f.reload(b.ID); after.Role != "superadmin" || !after.IsActive {
+			t.Fatalf("changed: %s %v", after.Role, after.IsActive)
+		}
+	})
+
+	t.Run("allowed while portal sign-in is on", func(t *testing.T) {
+		f, owner, b := setup(t)
+		if _, _, err := f.users.ApplyAdminEdit(f.ctx, b.ID, expect, store.CallerExpect{ID: owner.ID, Role: "superadmin"}, store.AdminUserChanges{Role: &role}); err != nil {
+			t.Fatalf("demote: %v", err)
+		}
+	})
+
+	t.Run("SSO counts only while it is usable", func(t *testing.T) {
+		f, owner, b := setup(t)
+		d := f.create("dsso", "dsso@example.test", false, false, true)
+		f.exec(`UPDATE users SET role = 'superadmin', oidc_sub = 'idp|d', oidc_provider = 'https://idp.example.test' WHERE id = $1`, d.ID)
+		f.portalOff()
+		caller := store.CallerExpect{ID: owner.ID, Role: "superadmin"}
+		if _, _, err := f.users.ApplyAdminEdit(f.ctx, b.ID, expect, caller, store.AdminUserChanges{Role: &role}); !errors.Is(err, store.ErrLastWayIn) {
+			t.Fatalf("SSO not usable, so only the password counts: %v", err)
+		}
+		f.users.WithSSOUsable(func(context.Context) bool { return true })
+		if _, _, err := f.users.ApplyAdminEdit(f.ctx, b.ID, expect, caller, store.AdminUserChanges{Role: &role}); err != nil {
+			t.Fatalf("SSO usable, so D still counts: %v", err)
+		}
+		if _, err := f.users.ClearOidcLinkRevoking(f.ctx, d.ID, store.AccessRevocation{}); !errors.Is(err, store.ErrLastWayIn) {
+			t.Fatalf("OIDC unlink of the last superadmin with a way in: %v", err)
+		}
+		if _, err := f.users.ApplyOidcRoleSync(f.ctx, d.ID, store.OidcLoginProfile{LastLogin: time.Now()}, "user", store.AuditEntry{Event: "oidc_role_sync_refused"}); !errors.Is(err, store.ErrLastWayIn) {
+			t.Fatalf("role sync demotion: %v", err)
+		}
+		if after := f.reload(d.ID); after.Role != "superadmin" || after.OidcSub == nil {
+			t.Fatalf("changed: %s %v", after.Role, after.OidcSub)
 		}
 	})
 }

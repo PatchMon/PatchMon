@@ -392,6 +392,8 @@ func (h *UsersHandler) Update(w http.ResponseWriter, r *http.Request) {
 			Error(w, http.StatusBadRequest, "Cannot deactivate or demote the last active superadmin")
 		case errors.Is(err, store.ErrLastAdmin):
 			Error(w, http.StatusBadRequest, "Cannot deactivate or demote the last active admin")
+		case errors.Is(err, store.ErrLastWayIn):
+			Error(w, http.StatusConflict, portalMsgKeepWayIn)
 		case errors.Is(err, pgx.ErrNoRows):
 			Error(w, http.StatusNotFound, "User not found")
 		default:
@@ -484,6 +486,8 @@ func (h *UsersHandler) Delete(w http.ResponseWriter, r *http.Request) {
 			Error(w, http.StatusBadRequest, "Cannot delete the last superadmin user")
 		case errors.Is(err, store.ErrLastAdmin):
 			Error(w, http.StatusBadRequest, "Cannot delete the last admin user")
+		case errors.Is(err, store.ErrLastWayIn):
+			Error(w, http.StatusConflict, portalMsgKeepWayIn)
 		case errors.Is(err, pgx.ErrNoRows):
 			Error(w, http.StatusNotFound, "User not found")
 		default:
@@ -539,6 +543,11 @@ func (h *UsersHandler) UnlinkOidc(w http.ResponseWriter, r *http.Request) {
 	}
 	revoke := store.AccessRevocation{Sessions: true, TrustedDevices: true, MCP: mcpRevocation(r, "oidc_unlinked")}
 	relinkUntil, err := h.users.ClearOidcLinkRevoking(r.Context(), userID, revoke)
+	if errors.Is(err, store.ErrLastWayIn) {
+		h.recordUnlinkAudit(r, callerID, existing.ID, false, map[string]any{"reason": "last_way_in"})
+		Error(w, http.StatusConflict, portalMsgKeepWayIn)
+		return
+	}
 	if err != nil {
 		if h.log != nil {
 			h.log.Error("oidc unlink failed", "user_id", userID, "error", err)

@@ -146,10 +146,10 @@ func portalLinkError(err error) error {
 }
 
 // SetPortalSigninEnabled runs under the admin-set lock so the superadmin count and the switch cannot race.
-func (s *SettingsStore) SetPortalSigninEnabled(ctx context.Context, settingsID string, enabled bool, audit AuditEntry) error {
+func (s *SettingsStore) SetPortalSigninEnabled(ctx context.Context, settingsID string, enabled, countSSO bool, audit AuditEntry) error {
 	return adminTx(ctx, s.db, func(q *db.Queries) error {
 		if !enabled {
-			n, err := q.CountSuperadminsWithOwnWayIn(ctx, db.CountSuperadminsWithOwnWayInParams{CountPassword: true, CountSso: true})
+			n, err := q.CountSuperadminsWithOwnWayIn(ctx, db.CountSuperadminsWithOwnWayInParams{CountPassword: true, CountSso: countSSO})
 			if err != nil {
 				return err
 			}
