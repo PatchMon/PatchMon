@@ -21,7 +21,7 @@ import (
 	"github.com/ory/fosite"
 )
 
-const jwtBearer = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer"
+const clientAssertionJWT = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer"
 
 type nextProbe struct {
 	calls atomic.Int32
@@ -201,7 +201,7 @@ func TestBoundOAuthInputRefusesDeepJOSESegments(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			p := &nextProbe{}
-			rec := postForm(BoundOAuthInput(p.handler()), tokenForm(url.Values{"client_assertion_type": {jwtBearer}, "client_assertion": {value}}))
+			rec := postForm(BoundOAuthInput(p.handler()), tokenForm(url.Values{"client_assertion_type": {clientAssertionJWT}, "client_assertion": {value}}))
 			if rec.Code != http.StatusBadRequest || p.calls.Load() != 0 {
 				t.Fatalf("got %d, calls %d", rec.Code, p.calls.Load())
 			}
@@ -222,7 +222,7 @@ func TestBoundOAuthInputRefusesEmbeddedKeys(t *testing.T) {
 	for name, value := range refused {
 		t.Run(name, func(t *testing.T) {
 			p := &nextProbe{}
-			rec := postForm(BoundOAuthInput(p.handler()), tokenForm(url.Values{"client_assertion_type": {jwtBearer}, "client_assertion": {value}}))
+			rec := postForm(BoundOAuthInput(p.handler()), tokenForm(url.Values{"client_assertion_type": {clientAssertionJWT}, "client_assertion": {value}}))
 			if rec.Code != http.StatusBadRequest || p.calls.Load() != 0 {
 				t.Fatalf("got %d, calls %d", rec.Code, p.calls.Load())
 			}
@@ -230,7 +230,7 @@ func TestBoundOAuthInputRefusesEmbeddedKeys(t *testing.T) {
 	}
 	p := &nextProbe{}
 	control := compactJWS(`{"alg":"ES256","kid":"k1"}`, `{"sub":"test"}`)
-	if rec := postForm(BoundOAuthInput(p.handler()), tokenForm(url.Values{"client_assertion_type": {jwtBearer}, "client_assertion": {control}})); rec.Code != http.StatusOK || p.calls.Load() != 1 {
+	if rec := postForm(BoundOAuthInput(p.handler()), tokenForm(url.Values{"client_assertion_type": {clientAssertionJWT}, "client_assertion": {control}})); rec.Code != http.StatusOK || p.calls.Load() != 1 {
 		t.Fatalf("assertion without an embedded key: %d, calls %d", rec.Code, p.calls.Load())
 	}
 }
@@ -246,7 +246,7 @@ func TestBoundOAuthInputInspectsMultipartBodies(t *testing.T) {
 		return &buf, mw.FormDataContentType()
 	}
 	keyed := compactJWS(`{"alg":"ES256","jwk":`+smallJWK+`}`, `{"sub":"test"}`)
-	body, ct := build(map[string]string{"client_id": "test", "token": "ory_at_a.b", "client_assertion_type": jwtBearer, "client_assertion": keyed})
+	body, ct := build(map[string]string{"client_id": "test", "token": "ory_at_a.b", "client_assertion_type": clientAssertionJWT, "client_assertion": keyed})
 	req := httptest.NewRequest(http.MethodPost, "/oauth/revoke", body)
 	req.Header.Set("Content-Type", ct)
 	rec := httptest.NewRecorder()
@@ -298,7 +298,7 @@ func largeRSAClientAssertion(t *testing.T, bits int) string {
 }
 
 func TestClientAssertionWithLargeRSAKeyNeverReachesFosite(t *testing.T) {
-	form := tokenForm(url.Values{"client_id": {"test"}, "client_assertion_type": {jwtBearer}, "client_assertion": {largeRSAClientAssertion(t, 16384)}})
+	form := tokenForm(url.Values{"client_id": {"test"}, "client_assertion_type": {clientAssertionJWT}, "client_assertion": {largeRSAClientAssertion(t, 16384)}})
 	if n := len(form.Encode()); n > maxOAuthBody {
 		t.Fatalf("form is %d bytes, so the size cap alone would refuse it", n)
 	}
