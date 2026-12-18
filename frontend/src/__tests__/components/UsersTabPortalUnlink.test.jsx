@@ -50,10 +50,14 @@ vi.mock("../../utils/api", () => ({
 		),
 	},
 	settingsAPI: { get: vi.fn(() => Promise.resolve({ data: {} })) },
+	formatDate: (d) => `at ${d}`,
 	formatDateOnly: () => "2026-01-01",
 }));
 
 const BUTTON = "Unlink client portal sign-in";
+const REOPEN = "Reopen client portal sign-in";
+const FUTURE = "2999-01-01T00:00:00Z";
+const PAST = "2000-01-01T00:00:00Z";
 
 const user = (overrides) => ({
 	id: "alice",
@@ -90,10 +94,13 @@ describe("unlinking a user's client portal sign-in", () => {
 		mocks.me = { id: "me", role: "superadmin", has_password: true };
 	});
 
-	it("asks first, then unlinks and hides the section", async () => {
+	it("asks first, then unlinks and shows the 24-hour window", async () => {
 		mocks.confirm.mockResolvedValue(true);
 		adminUsersAPI.unlinkPortal.mockResolvedValue({
-			data: { message: "Client portal sign-in unlinked" },
+			data: {
+				message: "Client portal sign-in unlinked",
+				relink_allowed_until: FUTURE,
+			},
 		});
 		await openEditor([user()]);
 		expect(screen.getByText("Client portal sign-in")).toBeInTheDocument();
@@ -107,15 +114,78 @@ describe("unlinking a user's client portal sign-in", () => {
 		expect(opts.message).toMatch(
 			/signs them out everywhere and removes their remembered devices, AI assistant connections and calendar feeds\./,
 		);
+		expect(opts.message).toMatch(
+			/For the next 24 hours, their next sign-in with Continue with your PatchMon account connects it again by email address/,
+		);
+		expect(opts.message).toMatch(/refused until a superadmin reopens it\.$/);
 		expect(opts.warning).toMatch(/Ask the user to sign in straight after/);
 		await waitFor(() =>
 			expect(mocks.toast.success).toHaveBeenCalledWith(
 				'Client portal sign-in unlinked from "alice"',
 			),
 		);
+		expect(
+			await screen.findByText(
+				`Unlinked. Until at ${FUTURE}, their next sign-in with Continue with your PatchMon account connects it again by email address.`,
+			),
+		).toBeInTheDocument();
+		expect(screen.queryByRole("button", { name: BUTTON })).toBeNull();
+		expect(screen.queryByRole("button", { name: REOPEN })).toBeNull();
+	});
+
+	it("shows an open window without a button", async () => {
+		await openEditor([
+			user({ portal_linked: false, portal_relink_allowed_until: FUTURE }),
+		]);
+		expect(
+			screen.getByText(new RegExp(`^Unlinked\\. Until at ${FUTURE}`)),
+		).toBeInTheDocument();
+		expect(screen.queryByRole("button", { name: BUTTON })).toBeNull();
+		expect(screen.queryByRole("button", { name: REOPEN })).toBeNull();
+	});
+
+	it("reopens an expired window after asking", async () => {
+		mocks.confirm.mockResolvedValue(true);
+		adminUsersAPI.unlinkPortal.mockResolvedValue({
+			data: {
+				message: "Client portal sign-in unlinked",
+				relink_allowed_until: FUTURE,
+			},
+		});
+		await openEditor([
+			user({ portal_linked: false, portal_relink_allowed_until: PAST }),
+		]);
+		expect(
+			screen.getByText(/the 24 hours to connect again have passed/),
+		).toBeInTheDocument();
+		fireEvent.click(screen.getByRole("button", { name: REOPEN }));
 		await waitFor(() =>
-			expect(screen.queryByRole("button", { name: BUTTON })).toBeNull(),
+			expect(adminUsersAPI.unlinkPortal).toHaveBeenCalledWith("alice"),
 		);
+		const opts = mocks.confirm.mock.calls[0][0];
+		expect(opts.title).toBe(REOPEN);
+		expect(opts.confirmLabel).toBe(REOPEN);
+		expect(opts.message).toMatch(
+			/^Let "alice" connect their client portal account again\?/,
+		);
+		await waitFor(() =>
+			expect(mocks.toast.success).toHaveBeenCalledWith(
+				'Client portal sign-in reopened for "alice" for 24 hours',
+			),
+		);
+		expect(
+			await screen.findByText(new RegExp(`^Unlinked\\. Until at ${FUTURE}`)),
+		).toBeInTheDocument();
+		expect(screen.queryByRole("button", { name: REOPEN })).toBeNull();
+	});
+
+	it("does not show the window to an admin who is not a superadmin", async () => {
+		mocks.me = { id: "me", role: "admin", has_password: true };
+		await openEditor([
+			user({ portal_linked: false, portal_relink_allowed_until: PAST }),
+		]);
+		expect(screen.queryByText("Client portal sign-in")).toBeNull();
+		expect(screen.queryByRole("button", { name: REOPEN })).toBeNull();
 	});
 
 	it("does nothing when the superadmin cancels", async () => {
