@@ -202,6 +202,69 @@ describe("unlinking a user's client portal sign-in", () => {
 		},
 	);
 
+	it.each([
+		["still open", FUTURE],
+		["passed", PAST],
+	])(
+		"shows the portal as waiting while an SSO relink window is open and the portal window has %s",
+		async (_l, portalUntil) => {
+			await openEditor([
+				user({
+					portal_linked: false,
+					portal_relink_allowed_until: portalUntil,
+					oidc_relink_allowed_until: FUTURE,
+				}),
+			]);
+			expect(
+				screen.getByText(
+					`Unlinked. Until at ${FUTURE}, this account is waiting to be connected again through SSO, so sign-in through the client portal is refused until then.`,
+				),
+			).toBeInTheDocument();
+			expect(screen.queryByRole("button", { name: REOPEN })).toBeNull();
+		},
+	);
+
+	it("shows the portal as waiting straight after the SSO identity is unlinked", async () => {
+		mocks.confirm.mockResolvedValue(true);
+		adminUsersAPI.unlinkOidc.mockResolvedValue({
+			data: { message: "SSO identity unlinked", relink_allowed_until: FUTURE },
+		});
+		await openEditor([
+			user({
+				portal_linked: false,
+				portal_relink_allowed_until: FUTURE,
+				oidc_linked: true,
+				oidc_provider: "Keycloak",
+			}),
+		]);
+		expect(
+			screen.getByText(/now signs in with SSO or Discord/),
+		).toBeInTheDocument();
+		fireEvent.click(
+			screen.getByRole("button", { name: "Unlink SSO identity" }),
+		);
+		expect(
+			await screen.findByText(
+				/this account is waiting to be connected again through SSO/,
+			),
+		).toBeInTheDocument();
+	});
+
+	it("ignores an SSO relink window that has passed", async () => {
+		await openEditor([
+			user({
+				portal_linked: false,
+				portal_relink_allowed_until: FUTURE,
+				oidc_relink_allowed_until: PAST,
+			}),
+		]);
+		expect(
+			screen.getByText(
+				new RegExp(`^Unlinked\\. Until at ${FUTURE}, their next`),
+			),
+		).toBeInTheDocument();
+	});
+
 	it("does not show the window to an admin who is not a superadmin", async () => {
 		mocks.me = { id: "me", role: "admin", has_password: true };
 		await openEditor([

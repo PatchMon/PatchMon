@@ -523,12 +523,18 @@ const UsersTab = () => {
 	});
 
 	const unlinkOidcMutation = useMutation({
-		mutationFn: (userId) => adminUsersAPI.unlinkOidc(userId),
-		onSuccess: (_, userId) => {
+		mutationFn: (userId) =>
+			adminUsersAPI.unlinkOidc(userId).then((res) => res.data),
+		onSuccess: (data, userId) => {
 			queryClient.invalidateQueries({ queryKey: ["users"] });
 			setEditingUser((current) =>
 				current?.id === userId
-					? { ...current, oidc_linked: false, oidc_provider: undefined }
+					? {
+							...current,
+							oidc_linked: false,
+							oidc_provider: undefined,
+							oidc_relink_allowed_until: data?.relink_allowed_until,
+						}
 					: current,
 			);
 		},
@@ -1611,6 +1617,14 @@ const EditUserModal = ({
 	const reopeningPortal = !user.portal_linked && portalRelinkUntil !== null;
 	const portalBlockedByOtherSignIn =
 		reopeningPortal && Boolean(user.oidc_linked || user.discord_linked);
+	const oidcRelinkUntil = user.oidc_relink_allowed_until
+		? new Date(user.oidc_relink_allowed_until)
+		: null;
+	const portalWaitsForOidcRelink =
+		reopeningPortal &&
+		!portalBlockedByOtherSignIn &&
+		oidcRelinkUntil !== null &&
+		oidcRelinkUntil.getTime() > Date.now();
 
 	const handleUnlinkPortal = async () => {
 		const reconnect =
@@ -1781,29 +1795,33 @@ const EditUserModal = ({
 							? "Linked to a client portal account. Unlink it if the user's client portal account was replaced and their sign-in with Continue with your PatchMon account is refused."
 							: portalBlockedByOtherSignIn
 								? "Unlinked. This user now signs in with SSO or Discord, so sign-in through the client portal is refused while that sign-in is linked."
-								: portalRelinkOpen
-									? `Unlinked. Until ${formatDate(user.portal_relink_allowed_until)}, their next sign-in with Continue with your PatchMon account connects it again by email address.`
-									: "Unlinked, and the 24 hours to connect again have passed, so sign-in through the client portal is refused. Reopen it to give the user another 24 hours."}
+								: portalWaitsForOidcRelink
+									? `Unlinked. Until ${formatDate(user.oidc_relink_allowed_until)}, this account is waiting to be connected again through SSO, so sign-in through the client portal is refused until then.`
+									: portalRelinkOpen
+										? `Unlinked. Until ${formatDate(user.portal_relink_allowed_until)}, their next sign-in with Continue with your PatchMon account connects it again by email address.`
+										: "Unlinked, and the 24 hours to connect again have passed, so sign-in through the client portal is refused. Reopen it to give the user another 24 hours."}
 					</p>
-					{!portalRelinkOpen && !portalBlockedByOtherSignIn && (
-						<button
-							type="button"
-							onClick={handleUnlinkPortal}
-							disabled={isUnlinkingPortal}
-							className="btn-danger mt-3 inline-flex items-center gap-2 min-h-[44px] md:min-h-0"
-						>
-							{isUnlinkingPortal && (
-								<RefreshCw className="h-4 w-4 animate-spin" />
-							)}
-							{isUnlinkingPortal
-								? reopeningPortal
-									? "Reopening..."
-									: "Unlinking..."
-								: reopeningPortal
-									? "Reopen client portal sign-in"
-									: "Unlink client portal sign-in"}
-						</button>
-					)}
+					{!portalRelinkOpen &&
+						!portalBlockedByOtherSignIn &&
+						!portalWaitsForOidcRelink && (
+							<button
+								type="button"
+								onClick={handleUnlinkPortal}
+								disabled={isUnlinkingPortal}
+								className="btn-danger mt-3 inline-flex items-center gap-2 min-h-[44px] md:min-h-0"
+							>
+								{isUnlinkingPortal && (
+									<RefreshCw className="h-4 w-4 animate-spin" />
+								)}
+								{isUnlinkingPortal
+									? reopeningPortal
+										? "Reopening..."
+										: "Unlinking..."
+									: reopeningPortal
+										? "Reopen client portal sign-in"
+										: "Unlink client portal sign-in"}
+							</button>
+						)}
 				</div>
 			)}
 
