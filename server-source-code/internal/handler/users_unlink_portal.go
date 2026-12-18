@@ -56,6 +56,11 @@ func (h *UsersHandler) UnlinkPortal(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusConflict, "This user changed while you were unlinking. Reload and try again.")
 		return
 	}
+	if errors.Is(err, store.ErrLastWayIn) {
+		h.recordPortalAudit(r, auditEventUserPortalUnlink, callerID, existing.ID, false, map[string]any{"reason": "last_way_in"})
+		Error(w, http.StatusConflict, msgKeepWayIn)
+		return
+	}
 	if err != nil {
 		if h.log != nil {
 			h.log.Error("portal unlink failed", "user_id", userID, "error", err)

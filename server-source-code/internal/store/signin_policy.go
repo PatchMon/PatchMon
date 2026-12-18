@@ -6,7 +6,6 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 )
 
-// SignInPolicy is how a context's superadmins can sign in, given its settings.
 type SignInPolicy struct {
 	Applies      bool
 	LocalAuthOff bool
@@ -14,7 +13,7 @@ type SignInPolicy struct {
 	SSOMatches   func(provider string) bool
 }
 
-// SignInPolicyFunc derives the policy for the request's context from settings, without touching the database.
+// SignInPolicyFunc must not touch the database: it runs inside the admin-set transaction.
 type SignInPolicyFunc func(ctx context.Context, s *models.Settings) SignInPolicy
 
 func (s *UsersStore) WithSignInPolicy(fn SignInPolicyFunc) *UsersStore {

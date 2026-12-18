@@ -103,7 +103,8 @@ FROM user_sessions s JOIN users u ON u.id = s.user_id
 WHERE s.id = $1 AND s.user_id = $2 AND s.is_revoked = false AND s.expires_at > NOW() AND u.is_active = true;
 
 -- name: GetSessionReauthState :one
-SELECT (authenticated_at IS NOT NULL AND authenticated_at > NOW() - make_interval(secs => sqlc.arg(max_age_seconds)::int))::BOOLEAN AS fresh
+SELECT (authenticated_at IS NOT NULL AND authenticated_at > NOW() - make_interval(secs => sqlc.arg(max_age_seconds)::int))::BOOLEAN AS fresh,
+    authenticated_at
 FROM user_sessions
 WHERE id = sqlc.arg(id) AND user_id = sqlc.arg(user_id) AND NOT is_revoked AND expires_at > NOW()
 FOR SHARE;

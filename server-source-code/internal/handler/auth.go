@@ -1580,6 +1580,10 @@ func (h *AuthHandler) UpdateProfile(w http.ResponseWriter, r *http.Request) {
 			Error(w, http.StatusConflict, "Username or email already exists")
 			return
 		}
+		if errors.Is(err, store.ErrLastWayIn) {
+			Error(w, http.StatusConflict, msgKeepWayIn)
+			return
+		}
 		Error(w, http.StatusInternalServerError, "Failed to update profile")
 		return
 	}
@@ -1735,11 +1739,14 @@ func (h *AuthHandler) setFirstPassword(w http.ResponseWriter, r *http.Request, u
 		Error(w, http.StatusForbidden, "Setting a first password needs a signed-in session")
 		return
 	}
-	if !h.writeFirstPasswordSessionError(w, h.sessions.SessionReauthState(ctx, sessionID, user.ID)) {
+	iat, _ := ctx.Value(middleware.TokenIssuedAtKey).(int64)
+	issuedAt := time.Unix(iat, 0)
+	if !h.writeFirstPasswordSessionError(w, user.ID, h.sessions.SessionReauthState(ctx, sessionID, user.ID, issuedAt)) {
 		return
 	}
 	if user.TfaEnabled {
-		if strings.TrimSpace(token) == "" {
+		token = strings.TrimSpace(token)
+		if token == "" {
 			JSON(w, http.StatusBadRequest, map[string]string{"error": "Enter the code from your authenticator app", "code": "tfa_required"})
 			return
 		}
@@ -1775,12 +1782,12 @@ func (h *AuthHandler) setFirstPassword(w http.ResponseWriter, r *http.Request, u
 	}
 	audit := newAuditEntry(r, auditEventFirstPasswordSet, user.ID, user.ID, true, nil)
 	revoke := store.AccessRevocation{Sessions: true, KeepSessionID: sessionID, TrustedDevices: true, MCP: mcpRevocation(r, "password_set")}
-	err = h.users.SetFirstPasswordRevoking(ctx, user.ID, sessionID, string(hash), revoke, audit)
+	err = h.users.SetFirstPasswordRevoking(ctx, user.ID, sessionID, issuedAt, string(hash), revoke, audit)
 	if errors.Is(err, store.ErrPasswordAlreadySet) {
 		Error(w, http.StatusConflict, "This account already has a password or signs in with SSO. Reload the page.")
 		return
 	}
-	if !h.writeFirstPasswordSessionError(w, err) {
+	if !h.writeFirstPasswordSessionError(w, user.ID, err) {
 		return
 	}
 	h.terminals.CloseOtherSessions(ctx, user.ID, sessionID, TerminalCloseSessionEnded)
@@ -1791,7 +1798,7 @@ func (h *AuthHandler) setFirstPassword(w http.ResponseWriter, r *http.Request, u
 	JSON(w, http.StatusOK, map[string]string{"message": "Password set"})
 }
 
-func (h *AuthHandler) writeFirstPasswordSessionError(w http.ResponseWriter, err error) bool {
+func (h *AuthHandler) writeFirstPasswordSessionError(w http.ResponseWriter, userID string, err error) bool {
 	switch {
 	case err == nil:
 		return true
@@ -1801,7 +1808,7 @@ func (h *AuthHandler) writeFirstPasswordSessionError(w http.ResponseWriter, err 
 		JSON(w, http.StatusForbidden, map[string]string{"error": "Sign in again to set a password", "code": "reauth_required"})
 	default:
 		if h.log != nil {
-			h.log.Error("set first password failed", "error", err)
+			h.log.Error("set first password failed", "user_id", userID, "error", err)
 		}
 		Error(w, http.StatusInternalServerError, "Failed to set password")
 	}

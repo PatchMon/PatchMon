@@ -182,8 +182,14 @@ func (s *UsersStore) ApplyAdminEdit(ctx context.Context, id string, expect Admin
 				return ErrLastAdmin
 			}
 		}
-		if b.IsActive && b.Role == "superadmin" && (!a.IsActive || a.Role != "superadmin") {
-			return superadminCanSignIn(ctx, q, s.signInPolicy, wayInChange{})
+		lostRole := b.IsActive && b.Role == "superadmin" && (!a.IsActive || a.Role != "superadmin")
+		movedEmail := b.IsActive && b.Role == "superadmin" && b.PortalSubject != nil && a.Email != b.Email
+		if lostRole || movedEmail {
+			ch := wayInChange{}
+			if movedEmail {
+				ch.noPortal = id
+			}
+			return superadminCanSignIn(ctx, q, s.signInPolicy, ch)
 		}
 		return nil
 	})

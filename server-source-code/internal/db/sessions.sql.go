@@ -328,7 +328,8 @@ func (q *Queries) GetSessionByRefreshToken(ctx context.Context, refreshToken str
 }
 
 const getSessionReauthState = `-- name: GetSessionReauthState :one
-SELECT (authenticated_at IS NOT NULL AND authenticated_at > NOW() - make_interval(secs => $1::int))::BOOLEAN AS fresh
+SELECT (authenticated_at IS NOT NULL AND authenticated_at > NOW() - make_interval(secs => $1::int))::BOOLEAN AS fresh,
+    authenticated_at
 FROM user_sessions
 WHERE id = $2 AND user_id = $3 AND NOT is_revoked AND expires_at > NOW()
 FOR SHARE
@@ -340,11 +341,16 @@ type GetSessionReauthStateParams struct {
 	UserID        string `json:"user_id"`
 }
 
-func (q *Queries) GetSessionReauthState(ctx context.Context, arg GetSessionReauthStateParams) (bool, error) {
+type GetSessionReauthStateRow struct {
+	Fresh           bool             `json:"fresh"`
+	AuthenticatedAt pgtype.Timestamp `json:"authenticated_at"`
+}
+
+func (q *Queries) GetSessionReauthState(ctx context.Context, arg GetSessionReauthStateParams) (GetSessionReauthStateRow, error) {
 	row := q.db.QueryRow(ctx, getSessionReauthState, arg.MaxAgeSeconds, arg.ID, arg.UserID)
-	var fresh bool
-	err := row.Scan(&fresh)
-	return fresh, err
+	var i GetSessionReauthStateRow
+	err := row.Scan(&i.Fresh, &i.AuthenticatedAt)
+	return i, err
 }
 
 const listSessionsByUserID = `-- name: ListSessionsByUserID :many

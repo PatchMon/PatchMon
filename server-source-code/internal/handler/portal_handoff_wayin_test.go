@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-chi/chi/v5"
+
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
@@ -147,4 +149,67 @@ func TestSuperadminWayInGuard(t *testing.T) {
 			t.Fatalf("no registry entry: %v", err)
 		}
 	})
+}
+
+func TestEmailEditKeepsTheOwnerAbleToSignIn(t *testing.T) {
+	t.Run("own profile", func(t *testing.T) {
+		f := newPortalFixture(t)
+		owner := f.owner(t, "m1")
+		ctx := context.WithValue(f.ctx, middleware.UserIDKey, owner.ID)
+		rec := httptest.NewRecorder()
+		f.auth.UpdateProfile(rec, httptest.NewRequest(http.MethodPut, "/api/v1/auth/profile", strings.NewReader(`{"email":"typo@example.test"}`)).WithContext(ctx))
+		if rec.Code != http.StatusConflict || f.reload(owner.ID).Email != owner.Email {
+			t.Fatalf("%d %s", rec.Code, rec.Body.String())
+		}
+	})
+
+	t.Run("admin edit", func(t *testing.T) {
+		f := newPortalFixture(t)
+		owner := f.owner(t, "m2")
+		email := "typo2@example.test"
+		_, _, err := f.users.ApplyAdminEdit(f.ctx, owner.ID, store.AdminEditExpect{Role: "superadmin", IsActive: true}, store.CallerExpect{ID: owner.ID, Role: "superadmin"}, store.AdminUserChanges{Email: &email})
+		if !errors.Is(err, store.ErrLastWayIn) || f.reload(owner.ID).Email != owner.Email {
+			t.Fatalf("%v", err)
+		}
+	})
+
+	t.Run("allowed when another superadmin can sign in", func(t *testing.T) {
+		f := newPortalFixture(t)
+		owner := f.owner(t, "m3")
+		f.superadmin("bpw", true, "")
+		ctx := context.WithValue(f.ctx, middleware.UserIDKey, owner.ID)
+		rec := httptest.NewRecorder()
+		f.auth.UpdateProfile(rec, httptest.NewRequest(http.MethodPut, "/api/v1/auth/profile", strings.NewReader(`{"email":"new@example.test"}`)).WithContext(ctx))
+		if rec.Code != http.StatusOK || f.reload(owner.ID).Email != "new@example.test" {
+			t.Fatalf("%d %s", rec.Code, rec.Body.String())
+		}
+	})
+}
+
+func TestRoleSyncRefusalForLastWayInAdvisesAPassword(t *testing.T) {
+	ev := roleSyncRefusedEvent(httptest.NewRequest(http.MethodGet, "/", nil), "192.0.2.1", &models.User{ID: "u", Username: "dsso"}, "superadmin", "admin", store.ErrLastWayIn)
+	if !strings.Contains(ev.Message, "PatchMon password") || strings.Contains(ev.Message, "Give another user that role") {
+		t.Fatal(ev.Message)
+	}
+}
+
+func TestPortalUnlinkAnswers409WhenNoSuperadminCouldSignIn(t *testing.T) {
+	f := newPortalFixture(t)
+	h := &UsersHandler{users: f.users, permissions: store.NewPermissionsStore(f.d), audit: store.NewAuditLogsStore(f.d)}
+	target := f.owner(t, "u1")
+	caller := f.superadmin("caller", true, "")
+	f.ssoOn(true)
+	rctx := chi.NewRouteContext()
+	rctx.URLParams.Add("userId", target.ID)
+	ctx := context.WithValue(context.WithValue(f.ctx, chi.RouteCtxKey, rctx), middleware.UserIDKey, caller.ID)
+	ctx = context.WithValue(ctx, middleware.UserRoleKey, "superadmin")
+	rec := httptest.NewRecorder()
+	h.UnlinkPortal(rec, httptest.NewRequest(http.MethodPost, "/", nil).WithContext(ctx))
+	if rec.Code != http.StatusConflict || f.reload(target.ID).PortalSubject == nil {
+		t.Fatalf("%d %s", rec.Code, rec.Body.String())
+	}
+	var details string
+	if err := f.d.RawQueryRow(f.ctx, `SELECT coalesce(details, '') FROM audit_logs WHERE event = 'user_portal_unlink' AND target_user_id = $1`, target.ID).Scan(&details); err != nil || !strings.Contains(details, "last_way_in") {
+		t.Fatalf("audit %q %v", details, err)
+	}
 }

@@ -519,7 +519,29 @@ type ProfileChanges struct {
 
 // UpdateProfile writes only the profile columns present in ch, leaving role and is_active untouched.
 func (s *UsersStore) UpdateProfile(ctx context.Context, userID string, ch ProfileChanges) error {
-	n, err := s.db.DB(ctx).Queries.UpdateUserProfile(ctx, db.UpdateUserProfileParams{
+	if ch.Email == nil {
+		return s.updateProfile(ctx, s.db.DB(ctx).Queries, userID, ch)
+	}
+	return s.inAdminTx(ctx, func(q *db.Queries) error {
+		b, err := q.GetUserByIDForUpdate(ctx, userID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrUserNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if err := s.updateProfile(ctx, q, userID, ch); err != nil {
+			return err
+		}
+		if b.IsActive && b.Role == "superadmin" && b.PortalSubject != nil && *ch.Email != b.Email {
+			return superadminCanSignIn(ctx, q, s.signInPolicy, wayInChange{noPortal: userID})
+		}
+		return nil
+	})
+}
+
+func (s *UsersStore) updateProfile(ctx context.Context, q *db.Queries, userID string, ch ProfileChanges) error {
+	n, err := q.UpdateUserProfile(ctx, db.UpdateUserProfileParams{
 		Username:     ch.Username,
 		Email:        ch.Email,
 		SetFirstName: ch.SetFirstName,
@@ -535,7 +557,7 @@ func (s *UsersStore) UpdateProfile(ctx context.Context, userID string, ch Profil
 		return err
 	}
 	if n == 0 {
-		_, err := s.db.DB(ctx).Queries.GetUserByID(ctx, userID)
+		_, err := q.GetUserByID(ctx, userID)
 		switch {
 		case errors.Is(err, pgx.ErrNoRows):
 			return ErrUserNotFound

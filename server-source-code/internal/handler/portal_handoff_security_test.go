@@ -214,6 +214,7 @@ func TestFirstPasswordNeedsARecentLiveSessionAndTheCode(t *testing.T) {
 	put := func(u *models.User, sessionID string, body map[string]string) *httptest.ResponseRecorder {
 		b, _ := json.Marshal(body)
 		ctx := context.WithValue(context.WithValue(f.ctx, middleware.UserIDKey, u.ID), middleware.SessionIDKey, sessionID)
+		ctx = context.WithValue(ctx, middleware.TokenIssuedAtKey, time.Now().Unix())
 		rec := httptest.NewRecorder()
 		f.auth.ChangePassword(rec, httptest.NewRequest(http.MethodPut, "/api/v1/auth/change-password", strings.NewReader(string(b))).WithContext(ctx))
 		return rec
@@ -382,6 +383,52 @@ func TestOpenPortalRelinkWindowBlocksOtherEmailAdoption(t *testing.T) {
 		t.Fatalf("after the window: %v %v", ok, err)
 	}
 	if ok, err := f.users.LinkOidcByEmail(f.ctx, o.ID, "idp|wo", testIssuer, nil); !ok || err != nil {
+		t.Fatalf("after the window: %v %v", ok, err)
+	}
+}
+
+func TestFirstPasswordRejectsATokenIssuedBeforeTheLastSignIn(t *testing.T) {
+	f := newPortalFixture(t)
+	u := f.create("victim", "victim@example.test", false, false, true)
+	f.bind(u, portalSub("999", "victim@example.test"))
+	s, err := store.NewSessionsStore(f.d).Create(f.ctx, u.ID, uuid.NewString(), uuid.NewString(), "127.0.0.1", "t", "", "", time.Now().Add(time.Hour), false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stolenAt := time.Now().Add(-20 * time.Minute)
+	f.exec(`UPDATE user_sessions SET authenticated_at = $1 WHERE id = $2`, stolenAt.UTC(), s.ID)
+	put := func(issuedAt time.Time) *httptest.ResponseRecorder {
+		ctx := context.WithValue(context.WithValue(f.ctx, middleware.UserIDKey, u.ID), middleware.SessionIDKey, s.ID)
+		ctx = context.WithValue(ctx, middleware.TokenIssuedAtKey, issuedAt.Unix())
+		rec := httptest.NewRecorder()
+		f.auth.ChangePassword(rec, httptest.NewRequest(http.MethodPut, "/api/v1/auth/change-password", strings.NewReader(`{"newPassword":"`+hardeningPassword+`"}`)).WithContext(ctx))
+		return rec
+	}
+	if rec := put(stolenAt); rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "reauth_required") {
+		t.Fatalf("stale session: %d %s", rec.Code, rec.Body.String())
+	}
+	f.exec(`UPDATE user_sessions SET authenticated_at = NOW() WHERE id = $1`, s.ID)
+	if rec := put(stolenAt); rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "reauth_required") || f.reload(u.ID).PasswordHash != nil {
+		t.Fatalf("token from before the victim signed in again: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := put(time.Now()); rec.Code != http.StatusOK {
+		t.Fatalf("token from the new sign-in: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestOpenOIDCRelinkWindowBlocksDiscordAdoption(t *testing.T) {
+	f := newPortalFixture(t)
+	h := f.discordHandler(t)
+	u := f.create("oidcwind", "oidcwind@example.test", false, false, true)
+	f.exec(`UPDATE users SET oidc_relink_allowed_until = (NOW() AT TIME ZONE 'UTC') + interval '1 hour' WHERE id = $1`, u.ID)
+	if rec := f.discordSignIn(t, h, "4101", "oidcwind@example.test"); hasCookie(rec, "token") || f.reload(u.ID).DiscordID != nil {
+		t.Fatalf("Discord adopted inside an OIDC relink window: %d %s", rec.Code, rec.Header().Get("Location"))
+	}
+	if ok, err := f.users.AdoptDiscordByEmail(f.ctx, u.ID, "4101", "d4101", nil); ok || err != nil {
+		t.Fatalf("store adopted inside the window: %v %v", ok, err)
+	}
+	f.exec(`UPDATE users SET oidc_relink_allowed_until = (NOW() AT TIME ZONE 'UTC') - interval '1 minute' WHERE id = $1`, u.ID)
+	if ok, err := f.users.AdoptDiscordByEmail(f.ctx, u.ID, "4101", "d4101", nil); !ok || err != nil {
 		t.Fatalf("after the window: %v %v", ok, err)
 	}
 }
