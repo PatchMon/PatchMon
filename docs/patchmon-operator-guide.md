@@ -3434,6 +3434,8 @@ Restore SSO in one of these ways:
 
 After a key change, also re-enter the AI provider key, the Discord client secret and any notification destination secrets, because they were encrypted with the old key too.
 
+If the licence was activated online with a licence key, re-enter that key as well: in **Settings → Licence**, under **Add or change licence**, open the **Online** tab, enter the key in **Licence key** and select **Activate**. Until you do, the licence keeps working until its current licence document expires, but it cannot renew online, and **Refresh licence now** reports that the stored licence key cannot be read. An uploaded licence file is not affected.
+
 #### "Failed to reach the OIDC provider" When Clicking the SSO Button
 
 You get this immediately on clicking the SSO button, before your IdP's login page ever appears. The browser shows it as a bare JSON response rather than a styled error page, and the logs show `oidc auth url failed`.
