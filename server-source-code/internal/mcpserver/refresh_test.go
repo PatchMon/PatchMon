@@ -43,7 +43,7 @@ func (f *fixture) refresh(token string, mutate func(url.Values)) *httptest.Respo
 	r := httptest.NewRequest("POST", "/oauth/token", strings.NewReader(v.Encode()))
 	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	out := httptest.NewRecorder()
-	f.s.Token(out, r)
+	BoundOAuthInput(http.HandlerFunc(f.s.Token)).ServeHTTP(out, r)
 	return out
 }
 func TestRefreshRotationAndReuse(t *testing.T) {
@@ -182,7 +182,7 @@ func TestOAuthClientAutomaticRefreshAndMCP(t *testing.T) {
 	f := newFixture(t)
 	pair := f.pair()
 	mux := http.NewServeMux()
-	mux.HandleFunc("/oauth/token", f.s.Token)
+	mux.Handle("/oauth/token", BoundOAuthInput(http.HandlerFunc(f.s.Token)))
 	mux.HandleFunc("/mcp", f.s.MCP)
 	srv := httptest.NewServer(mux)
 	defer srv.Close()

@@ -80,7 +80,7 @@ func (f *fixture) browser(method, path string, form url.Values) *httptest.Respon
 	ctx := context.WithValue(req.Context(), middleware.UserIDKey, f.user)
 	ctx = context.WithValue(ctx, middleware.SessionIDKey, f.session)
 	out := httptest.NewRecorder()
-	f.s.Authorize(out, req.WithContext(ctx))
+	BoundOAuthInput(http.HandlerFunc(f.s.Authorize)).ServeHTTP(out, req.WithContext(ctx))
 	return out
 }
 func (f *fixture) code(q url.Values) string {
@@ -111,7 +111,7 @@ func (f *fixture) exchange(code, verifier string) *httptest.ResponseRecorder {
 	req := httptest.NewRequest("POST", "/oauth/token", strings.NewReader(form.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	out := httptest.NewRecorder()
-	f.s.Token(out, req)
+	BoundOAuthInput(http.HandlerFunc(f.s.Token)).ServeHTTP(out, req)
 	return out
 }
 func (f *fixture) token(q url.Values) string {
@@ -319,7 +319,7 @@ func TestExpirationAndRevocationEndpoint(t *testing.T) {
 	req := httptest.NewRequest("POST", "/oauth/revoke", strings.NewReader(form.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	out := httptest.NewRecorder()
-	f.s.Revoke(out, req)
+	BoundOAuthInput(http.HandlerFunc(f.s.Revoke)).ServeHTTP(out, req)
 	if out.Code != 200 {
 		t.Fatalf("revoke %d: %s", out.Code, out.Body.String())
 	}
