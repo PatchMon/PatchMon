@@ -727,6 +727,13 @@ func (h *OidcHandler) resolveOidcUser(ctx context.Context, userInfo *oidc.UserIn
 			}
 			return nil, "/login?error=Unable+to+sign+in+with+this+account"
 		}
+		if user.DiscordID != nil && !hasOwnCredential(user) {
+			if h.log != nil {
+				h.log.Error("oidc login rejected: account signs in with Discord only",
+					"user_id", user.ID, "sub", userInfo.Sub, "issuer", userInfo.Issuer)
+			}
+			return nil, "/login?error=Unable+to+sign+in+with+this+account"
+		}
 		if hasOwnCredential(user) {
 			// Only a claim the IdP itself verified may skip the owner's confirmation, whatever trust_unverified_email says.
 			if userInfo.EmailVerified {

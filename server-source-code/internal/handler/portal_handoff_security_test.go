@@ -14,6 +14,7 @@ import (
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/util"
 )
@@ -84,5 +85,32 @@ func TestDiscordAutoAdoptionLeavesOtherSignInsAlone(t *testing.T) {
 	plain := f.create("plain", "plain@example.test", false, false, true)
 	if rec := f.discordSignIn(t, h, "1002", "plain@example.test"); f.reload(plain.ID).DiscordID == nil {
 		t.Fatalf("plain account not adopted: %d %s", rec.Code, rec.Header().Get("Location"))
+	}
+}
+
+func TestEmailAdoptionWritesRefuseAnyOtherBindingOrCredential(t *testing.T) {
+	f := newPortalFixture(t)
+	oidcBound := f.create("oidcb", "oidcb@example.test", false, false, true)
+	f.exec(`UPDATE users SET oidc_sub = 'idp|ob', oidc_provider = 'https://idp.example.test' WHERE id = $1`, oidcBound.ID)
+	discordBound := f.create("discordb", "discordb@example.test", false, false, true)
+	f.exec(`UPDATE users SET discord_id = '3001' WHERE id = $1`, discordBound.ID)
+	withPassword := f.create("pwd", "pwd@example.test", true, false, true)
+	withTfa := f.create("tfa", "tfa@example.test", false, true, true)
+	portal := f.create("portalb", "portalb@example.test", false, false, true)
+	f.bind(portal, portalSub("980", "portalb@example.test"))
+
+	for _, u := range []*models.User{oidcBound, withPassword, withTfa, portal} {
+		if ok, err := f.users.AdoptDiscordByEmail(f.ctx, u.ID, "d-"+u.Username, u.Username, nil); ok || err != nil {
+			t.Errorf("Discord adopted %s: %v %v", u.Username, ok, err)
+		}
+	}
+	for _, u := range []*models.User{discordBound, withPassword, withTfa, portal} {
+		if ok, err := f.users.LinkOidcByEmail(f.ctx, u.ID, "idp|"+u.Username, testIssuer, nil); ok || err != nil {
+			t.Errorf("OIDC email link on %s: %v %v", u.Username, ok, err)
+		}
+	}
+	plain := f.create("plainx", "plainx@example.test", false, false, true)
+	if ok, err := f.users.LinkOidcByEmail(f.ctx, plain.ID, "idp|plainx", testIssuer, nil); !ok || err != nil {
+		t.Fatalf("plain account: %v %v", ok, err)
 	}
 }
