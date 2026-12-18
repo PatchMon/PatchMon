@@ -437,6 +437,10 @@ func isASCII(s string) bool {
 	return true
 }
 
+func portalRelinkPending(u *models.User) bool {
+	return u.PortalRelinkUntil != nil && time.Now().Before(*u.PortalRelinkUntil)
+}
+
 func oidcRelinkOpen(u *models.User) bool {
 	return u.OidcRelinkUntil != nil && time.Now().Before(*u.OidcRelinkUntil)
 }

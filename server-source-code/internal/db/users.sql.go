@@ -17,6 +17,7 @@ UPDATE users SET
     discord_linked_at = $4, updated_at = NOW()
 WHERE id = $5 AND discord_id IS NULL AND portal_subject IS NULL
   AND oidc_sub IS NULL AND oidc_provider IS NULL AND password_hash IS NULL AND NOT tfa_enabled
+  AND (portal_relink_allowed_until IS NULL OR portal_relink_allowed_until <= (NOW() AT TIME ZONE 'UTC'))
 `
 
 type AdoptUserDiscordByEmailParams struct {
@@ -849,6 +850,7 @@ UPDATE users SET
     oidc_relink_allowed_until = NULL, oidc_relink_email = NULL, updated_at = NOW()
 WHERE id = $4 AND oidc_sub IS NULL AND portal_subject IS NULL AND discord_id IS NULL
   AND password_hash IS NULL AND NOT tfa_enabled
+  AND (portal_relink_allowed_until IS NULL OR portal_relink_allowed_until <= (NOW() AT TIME ZONE 'UTC'))
 `
 
 type LinkUserOidcByEmailParams struct {

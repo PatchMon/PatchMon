@@ -15,6 +15,7 @@ import (
 	"github.com/pquerna/otp/totp"
 	"github.com/redis/go-redis/v9"
 
+	"github.com/PatchMon/PatchMon/server-source-code/internal/auth/oidc"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
@@ -341,5 +342,45 @@ func TestAdminUserObjectSaysWhichSignInsAreLinked(t *testing.T) {
 	}
 	if resp := userToAdminResponse(&models.User{}); resp["discord_linked"] != false {
 		t.Fatalf("plain user: %v", resp)
+	}
+}
+
+func TestOpenPortalRelinkWindowBlocksOtherEmailAdoption(t *testing.T) {
+	f := newPortalFixture(t)
+	h := f.discordHandler(t)
+	unlinked := func(name string) *models.User {
+		t.Helper()
+		u := f.create(name, name+"@example.test", false, false, true)
+		f.bind(u, portalSub("998", name+"@example.test"))
+		if _, err := f.users.ClearPortalLinkRevoking(f.ctx, u.ID, store.AccessRevocation{}); err != nil {
+			t.Fatal(err)
+		}
+		return f.reload(u.ID)
+	}
+
+	d := unlinked("winddiscord")
+	if rec := f.discordSignIn(t, h, "4001", "winddiscord@example.test"); hasCookie(rec, "token") || f.reload(d.ID).DiscordID != nil {
+		t.Fatalf("Discord adopted inside a portal relink window: %d %s", rec.Code, rec.Header().Get("Location"))
+	}
+	if ok, err := f.users.AdoptDiscordByEmail(f.ctx, d.ID, "4001", "d4001", nil); ok || err != nil {
+		t.Fatalf("store adopted inside the window: %v %v", ok, err)
+	}
+
+	o := unlinked("windoidc")
+	oh := &OidcHandler{cfg: &config.Config{}, users: f.users, auth: f.auth, entries: map[string]*oidcContextEntry{"": {
+		resolved: &config.ResolvedOidcConfig{IssuerURL: testIssuer, DefaultRole: "user"}, client: &oidc.Client{}, configuredValid: true, expiresAt: time.Now().Add(time.Hour)}}}
+	if got, failURL := oh.resolveOidcUser(context.Background(), &oidc.UserInfo{Issuer: testIssuer, Sub: "idp|wo", Email: "windoidc@example.test", EmailVerified: true}); got != nil || f.reload(o.ID).OidcSub != nil {
+		t.Fatalf("OIDC email link inside a portal relink window: %v %q", got, failURL)
+	}
+	if ok, err := f.users.LinkOidcByEmail(f.ctx, o.ID, "idp|wo", testIssuer, nil); ok || err != nil {
+		t.Fatalf("store linked inside the window: %v %v", ok, err)
+	}
+
+	f.exec(`UPDATE users SET portal_relink_allowed_until = (NOW() AT TIME ZONE 'UTC') - interval '1 minute' WHERE id IN ($1, $2)`, d.ID, o.ID)
+	if ok, err := f.users.AdoptDiscordByEmail(f.ctx, d.ID, "4001", "d4001", nil); !ok || err != nil {
+		t.Fatalf("after the window: %v %v", ok, err)
+	}
+	if ok, err := f.users.LinkOidcByEmail(f.ctx, o.ID, "idp|wo", testIssuer, nil); !ok || err != nil {
+		t.Fatalf("after the window: %v %v", ok, err)
 	}
 }

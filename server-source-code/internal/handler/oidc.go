@@ -771,6 +771,12 @@ func (h *OidcHandler) resolveOidcUser(ctx context.Context, userInfo *oidc.UserIn
 			}
 			return nil, "/login?error=Unable+to+sign+in+with+this+account"
 		}
+		if portalRelinkPending(user) {
+			if h.log != nil {
+				h.log.Error("oidc login rejected: account is inside a client portal relink window", "user_id", user.ID, "sub", userInfo.Sub)
+			}
+			return nil, "/login?error=Unable+to+sign+in+with+this+account"
+		}
 		issuer := userInfo.Issuer
 		linked, err := h.users.LinkOidcByEmail(ctx, user.ID, userInfo.Sub, issuer, strPtr(userInfo.Picture))
 		if err != nil || !linked {
