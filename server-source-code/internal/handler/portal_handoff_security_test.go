@@ -114,3 +114,19 @@ func TestEmailAdoptionWritesRefuseAnyOtherBindingOrCredential(t *testing.T) {
 		t.Fatalf("plain account: %v %v", ok, err)
 	}
 }
+
+func TestPortalRelinkWindowNeedsTheExactEmail(t *testing.T) {
+	f := newPortalFixture(t)
+	u := f.create("jurgen", "jürgen@example.test", false, false, true)
+	f.bind(u, portalSub("990", "jürgen@example.test"))
+	if _, err := f.users.ClearPortalLinkRevoking(f.ctx, u.ID, store.AccessRevocation{}); err != nil {
+		t.Fatal(err)
+	}
+	f.exec(`UPDATE users SET email = 'JÜRGEN@example.test' WHERE id = $1`, u.ID)
+	if ok, err := f.users.LinkPortalWithoutCredential(f.ctx, u.ID, portalSub("991", "x"), nil); ok || err != nil {
+		t.Fatalf("relink after a case change of the email: %v %v", ok, err)
+	}
+	if ok, err := f.users.LinkPortalIfUnlinked(f.ctx, u.ID, portalSub("992", "x"), nil); ok || err != nil {
+		t.Fatalf("confirmed relink after a case change of the email: %v %v", ok, err)
+	}
+}

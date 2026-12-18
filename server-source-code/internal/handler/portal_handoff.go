@@ -431,7 +431,7 @@ func portalRelinkOpen(u *models.User) bool {
 	if u.PortalRelinkUntil == nil {
 		return true
 	}
-	return time.Now().Before(*u.PortalRelinkUntil) && u.PortalRelinkEmail != nil && portalEmailsMatch(*u.PortalRelinkEmail, u.Email)
+	return time.Now().Before(*u.PortalRelinkUntil) && u.PortalRelinkEmail != nil && *u.PortalRelinkEmail == u.Email
 }
 
 func portalUsername(email string) string {
