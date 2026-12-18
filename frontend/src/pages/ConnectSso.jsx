@@ -1,16 +1,33 @@
 import { AlertCircle, KeyRound, RefreshCw } from "lucide-react";
 import { useEffect, useId, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useLocation } from "react-router-dom";
 import AmbientBackground from "../components/glass/AmbientBackground";
 import { useTheme } from "../contexts/ThemeContext";
 import { oidcAPI } from "../utils/api";
+import { isSameOriginPath } from "../utils/portalAssertion";
 
-const EXPIRED_MESSAGE = "This SSO sign-in has expired. Sign in with SSO again.";
+const COPY = {
+	oidc: {
+		title: "Connect your SSO",
+		expired: "This SSO sign-in has expired. Sign in with SSO again.",
+		connect: "To connect your SSO sign-in to it",
+		after: "After that, SSO signs you straight in.",
+		tooMany:
+			"Too many failed attempts. Wait a few minutes, then sign in with SSO again.",
+	},
+	portal: {
+		title: "Connect your client portal",
+		expired: "This sign-in has expired. Start again from the sign-in page.",
+		connect: "To connect sign-in through the client portal to it",
+		after: "After that, the client portal signs you straight in.",
+		tooMany:
+			"Too many failed attempts. Wait a few minutes, then start again from the sign-in page.",
+	},
+};
 
-const errorFor = (err) => {
+const errorFor = (err, copy) => {
 	const status = err.response?.status;
-	if (status === 429)
-		return "Too many failed attempts. Wait a few minutes, then sign in with SSO again.";
+	if (status === 429) return copy.tooMany;
 	return (
 		err.response?.data?.error ||
 		err.response?.data?.message ||
@@ -20,6 +37,7 @@ const errorFor = (err) => {
 
 const ConnectSso = () => {
 	const { isGlass } = useTheme();
+	const location = useLocation();
 	const passwordId = useId();
 	const tokenId = useId();
 	const [pending, setPending] = useState(null);
@@ -48,6 +66,12 @@ const ConnectSso = () => {
 		};
 	}, []);
 
+	const copy =
+		pending?.method === "portal" ||
+		(!pending && location.state?.via === "portal")
+			? COPY.portal
+			: COPY.oidc;
+
 	const handleSubmit = async (e) => {
 		e.preventDefault();
 		if (submitting) return;
@@ -63,12 +87,13 @@ const ConnectSso = () => {
 		setError("");
 		try {
 			const res = await oidcAPI.confirmLink(password, token);
-			window.location.assign(res.data?.redirect || "/");
+			const redirect = res.data?.redirect;
+			window.location.assign(isSameOriginPath(redirect) ? redirect : "/");
 		} catch (err) {
 			if (err.response?.status === 410) {
 				setExpired(true);
 			} else {
-				setError(errorFor(err));
+				setError(errorFor(err, copy));
 			}
 			setSubmitting(false);
 		}
@@ -102,7 +127,7 @@ const ConnectSso = () => {
 						<KeyRound className="h-6 w-6 text-primary-600 dark:text-primary-300" />
 					</div>
 					<h1 className="mt-4 text-xl sm:text-2xl font-bold text-secondary-900 dark:text-secondary-100">
-						Connect your SSO <span className="whitespace-nowrap">sign-in</span>
+						{copy.title} <span className="whitespace-nowrap">sign-in</span>
 					</h1>
 				</div>
 
@@ -115,7 +140,7 @@ const ConnectSso = () => {
 				{!loading && expired && (
 					<div className="space-y-6">
 						<p className="text-sm text-secondary-700 dark:text-secondary-200">
-							{EXPIRED_MESSAGE}
+							{copy.expired}
 						</p>
 						<Link to="/login" className="btn-primary w-full min-h-[44px]">
 							Back to sign in
@@ -134,8 +159,8 @@ const ConnectSso = () => {
 							<span className="font-medium [overflow-wrap:anywhere]">
 								{pending.email}
 							</span>
-							. To connect your SSO sign-in to it, confirm it is yours once with{" "}
-							{proof}. After that, SSO signs you straight in.
+							. {copy.connect}, confirm it is yours once with {proof}.{" "}
+							{copy.after}
 						</p>
 						<p className="text-xs text-secondary-500 dark:text-secondary-400">
 							If this is not your account, do not enter a password someone else

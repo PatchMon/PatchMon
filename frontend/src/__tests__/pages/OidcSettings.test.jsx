@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => ({
 		updateSettings: vi.fn(),
 		importFromEnv: vi.fn(),
 	},
+	portal: { getSettings: vi.fn(), updateSettings: vi.fn() },
 }));
 
 vi.mock("../../contexts/ConfirmContext", () => ({
@@ -33,6 +34,7 @@ vi.mock("../../contexts/AuthContext", () => ({
 vi.mock("../../utils/api", () => ({
 	oidcAPI: mocks.api,
 	permissionsAPI: { getRoles: () => Promise.resolve({ data: [] }) },
+	portalAPI: mocks.portal,
 }));
 
 const LOCK_TITLE =
@@ -70,6 +72,9 @@ beforeEach(() => {
 	mocks.auth.canBill = false;
 	mocks.publicSettings = { admin_mode: true };
 	mocks.api.updateSettings.mockResolvedValue({ data: {} });
+	mocks.portal.getSettings.mockRejectedValue(
+		Object.assign(new Error("404"), { response: { status: 404 } }),
+	);
 });
 
 describe("OidcSettings plan lock", () => {
@@ -165,5 +170,26 @@ describe("OidcSettings plan lock", () => {
 		fireEvent.click(await enableToggle());
 		await waitFor(() => expect(mocks.confirm).toHaveBeenCalledTimes(1));
 		expect(mocks.api.updateSettings).not.toHaveBeenCalled();
+	});
+});
+
+describe("OidcSettings PatchMon account sign-in panel", () => {
+	it("leaves the panel out where the server does not offer it", async () => {
+		renderPage({ custom_sso_locked: false });
+		expect(await enableToggle()).toBeInTheDocument();
+		expect(screen.queryByText("PatchMon account sign-in")).toBeNull();
+	});
+
+	it("shows the panel above the plan notice, whatever the plan", async () => {
+		mocks.portal.getSettings.mockResolvedValue({
+			data: { portal_signin_enabled: true, can_change: true },
+		});
+		renderPage({ custom_sso_locked: true, oidc_enabled: false });
+		const panelSwitch = await screen.findByRole("switch", {
+			name: "Continue with your PatchMon account",
+		});
+		expect(panelSwitch).not.toBeDisabled();
+		expect(screen.getByText(LOCK_TITLE)).toBeInTheDocument();
+		expect(await enableToggle()).toBeDisabled();
 	});
 });

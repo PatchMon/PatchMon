@@ -9,7 +9,7 @@ import {
 } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 
-import { useNavigate, useSearchParams } from "react-router-dom";
+import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { LoginCommunityLinks } from "../components/CommunityLinks";
 import DiscordIcon from "../components/DiscordIcon";
 import AmbientBackground from "../components/glass/AmbientBackground";
@@ -21,6 +21,11 @@ import { authAPI, getGlobalTimezone, isCorsError } from "../utils/api";
 import { emailError } from "../utils/email";
 import { LOGIN_EXIT_MS, markShellEntrance } from "../utils/loginTransition";
 import { resolveLogoPath } from "../utils/logoPaths";
+import {
+	PORTAL_BUTTON_TEXT,
+	PORTAL_CONFIG_URL,
+	PORTAL_LOGIN_URL,
+} from "../utils/portalAssertion";
 import {
 	formatReleaseDate,
 	isIsoDate,
@@ -48,6 +53,8 @@ const Login = () => {
 	const exitTimer = useRef(null);
 
 	useEffect(() => () => window.clearTimeout(exitTimer.current), []);
+	const location = useLocation();
+	const portalTfa = location.state?.portalTfa;
 	const [isSignupMode, setIsSignupMode] = useState(false);
 	const [formData, setFormData] = useState({
 		username: "",
@@ -63,10 +70,10 @@ const Login = () => {
 	const [showPassword, setShowPassword] = useState(false);
 	const [isLoading, setIsLoading] = useState(false);
 	const [error, setError] = useState("");
-	const [requiresTfa, setRequiresTfa] = useState(false);
+	const [requiresTfa, setRequiresTfa] = useState(Boolean(portalTfa?.tfaTicket));
 	// Single-use proof that the password step already succeeded.
-	const [tfaTicket, setTfaTicket] = useState("");
-	const [tfaUsername, setTfaUsername] = useState("");
+	const [tfaTicket, setTfaTicket] = useState(portalTfa?.tfaTicket || "");
+	const [tfaUsername, setTfaUsername] = useState(portalTfa?.username || "");
 	const [signupEnabled, setSignupEnabled] = useState(false);
 	// null = not yet loaded; don't fetch GitHub until we know the setting
 	const [showGithubVersionOnLogin, setShowGithubVersionOnLogin] =
@@ -84,11 +91,21 @@ const Login = () => {
 		enabled: false,
 		buttonText: "Login with Discord",
 	});
+	const [portalEnabled, setPortalEnabled] = useState(false);
 	const [oidcProcessed, setOidcProcessed] = useState(false); // Track if OIDC callback was processed
 
 	const navigate = useNavigate();
 	const [searchParams] = useSearchParams();
 	const returnTo = safeReturnTo(searchParams.get("return_to"));
+
+	useEffect(() => {
+		if (portalTfa) {
+			navigate(`${location.pathname}${location.search}`, {
+				replace: true,
+				state: null,
+			});
+		}
+	}, [portalTfa, location.pathname, location.search, navigate]);
 
 	// Logo/favicon settings from login-settings (public, no auth needed)
 	const [settings, setSettings] = useState(null);
@@ -170,6 +187,19 @@ const Login = () => {
 			}
 		};
 		fetchOidcConfig();
+	}, []);
+
+	useEffect(() => {
+		let cancelled = false;
+		fetch(PORTAL_CONFIG_URL)
+			.then((response) => (response.ok ? response.json() : null))
+			.then((config) => {
+				if (!cancelled) setPortalEnabled(config?.enabled === true);
+			})
+			.catch(() => {});
+		return () => {
+			cancelled = true;
+		};
 	}, []);
 
 	// NOTE: We intentionally do NOT auto-redirect to the IdP when disableLocalAuth
@@ -944,7 +974,7 @@ const Login = () => {
 							)}
 
 							{/* SSO Login Button */}
-							{oidcConfig.enabled && (
+							{(oidcConfig.enabled || portalEnabled) && (
 								<div className={oidcConfig.disableLocalAuth ? "" : "mt-4"}>
 									{!oidcConfig.disableLocalAuth &&
 										(isGlass ? (
@@ -966,16 +996,36 @@ const Login = () => {
 											</div>
 										))}
 
-									<button
-										onClick={() => {
-											sessionStorage.removeItem("explicit_logout");
-											window.location.href = `/api/v1/auth/oidc/login${returnTo ? `?return_to=${encodeURIComponent(returnTo)}` : ""}`;
-										}}
-										className={`btn-outline w-full ${oidcConfig.disableLocalAuth ? "" : "mt-4"}`}
-										type="button"
-									>
-										{oidcConfig.buttonText || "Login with SSO"}
-									</button>
+									{portalEnabled && (
+										<button
+											onClick={() => {
+												sessionStorage.removeItem("explicit_logout");
+												window.location.href = PORTAL_LOGIN_URL;
+											}}
+											className={`btn-outline w-full gap-2 ${oidcConfig.disableLocalAuth ? "" : "mt-4"}`}
+											type="button"
+										>
+											<img
+												src="/assets/logo_square_default.svg"
+												alt=""
+												className="h-5 w-5"
+											/>
+											{PORTAL_BUTTON_TEXT}
+										</button>
+									)}
+
+									{oidcConfig.enabled && (
+										<button
+											onClick={() => {
+												sessionStorage.removeItem("explicit_logout");
+												window.location.href = `/api/v1/auth/oidc/login${returnTo ? `?return_to=${encodeURIComponent(returnTo)}` : ""}`;
+											}}
+											className={`btn-outline w-full ${oidcConfig.disableLocalAuth && !portalEnabled ? "" : "mt-4"}`}
+											type="button"
+										>
+											{oidcConfig.buttonText || "Login with SSO"}
+										</button>
+									)}
 								</div>
 							)}
 

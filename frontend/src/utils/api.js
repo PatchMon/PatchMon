@@ -92,7 +92,8 @@ api.interceptors.response.use(
 		const isTfaError =
 			requestUrl.includes("/verify-tfa") ||
 			requestUrl.includes("/tfa/") ||
-			requestUrl.includes("/auth/oidc/link");
+			requestUrl.includes("/auth/oidc/link") ||
+			requestUrl.includes("/auth/portal/callback");
 
 		if (currentPath === "/login" || isTfaError) {
 			return Promise.reject(error);
@@ -847,6 +848,13 @@ export const oidcAPI = {
 	getSettings: () => api.get("/auth/oidc/settings"),
 	updateSettings: (data) => api.put("/auth/oidc/settings", data),
 	importFromEnv: () => api.post("/auth/oidc/settings/import-from-env"),
+};
+
+export const portalAPI = {
+	callback: (assertion) => api.post("/auth/portal/callback", { assertion }),
+	getSettings: () => api.get("/auth/portal/settings"),
+	updateSettings: (enabled) =>
+		api.put("/auth/portal/settings", { portal_signin_enabled: enabled }),
 };
 
 // Alerts API

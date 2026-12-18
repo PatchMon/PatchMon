@@ -5,8 +5,11 @@ import { BrowserRouter } from "react-router-dom";
 import App from "./App.jsx";
 import "./index.css";
 import { queryRetryDelay, shouldRetryQuery } from "./utils/license";
+import { capturePortalAssertion } from "./utils/portalAssertion";
 import { handlePreloadError } from "./utils/preloadErrorReload";
 import { registerPrefetchClient } from "./utils/routePrefetch";
+
+capturePortalAssertion();
 
 window.addEventListener("vite:preloadError", (event) =>
 	handlePreloadError(event),
