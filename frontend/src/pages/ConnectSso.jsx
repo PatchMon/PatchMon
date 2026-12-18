@@ -10,7 +10,8 @@ const COPY = {
 	oidc: {
 		title: "Connect your SSO",
 		expired: "This SSO sign-in has expired. Sign in with SSO again.",
-		connect: "To connect your SSO sign-in to it",
+		uses: "already uses",
+		confirm: "To connect your SSO sign-in to it, confirm it is yours once with",
 		after: "After that, SSO signs you straight in.",
 		tooMany:
 			"Too many failed attempts. Wait a few minutes, then sign in with SSO again.",
@@ -18,8 +19,11 @@ const COPY = {
 	portal: {
 		title: "Connect your client portal",
 		expired: "This sign-in has expired. Start again from the sign-in page.",
-		connect: "To connect sign-in through the client portal to it",
-		after: "After that, the client portal signs you straight in.",
+		uses: "uses",
+		confirm:
+			"To sign in to it through the client portal, confirm it is yours with",
+		after:
+			"After that, the client portal signs you straight in while this email address matches your client portal account.",
 		tooMany:
 			"Too many failed attempts. Wait a few minutes, then start again from the sign-in page.",
 	},
@@ -155,12 +159,11 @@ const ConnectSso = () => {
 							<span className="font-medium [overflow-wrap:anywhere]">
 								{pending.username}
 							</span>{" "}
-							already uses the email{" "}
+							{copy.uses} the email{" "}
 							<span className="font-medium [overflow-wrap:anywhere]">
 								{pending.email}
 							</span>
-							. {copy.connect}, confirm it is yours once with {proof}.{" "}
-							{copy.after}
+							. {copy.confirm} {proof}. {copy.after}
 						</p>
 						<p className="text-xs text-secondary-500 dark:text-secondary-400">
 							If this is not your account, do not enter a password someone else

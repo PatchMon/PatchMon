@@ -48,6 +48,11 @@ describe("ConnectSso", () => {
 		expect(await screen.findByText("owner@corp.test")).toBeInTheDocument();
 		expect(screen.getByText("owner")).toBeInTheDocument();
 		expect(screen.getByText(/If this is not your account/)).toBeInTheDocument();
+		expect(
+			screen.getByText(
+				/already uses the email.*To connect your SSO sign-in to it, confirm it is yours once with its PatchMon password\. After that, SSO signs you straight in\./,
+			),
+		).toBeInTheDocument();
 		expect(screen.queryByLabelText("Authenticator code")).toBeNull();
 		fireEvent.click(
 			screen.getByRole("button", { name: "Connect and sign in" }),
@@ -160,7 +165,9 @@ describe("ConnectSso", () => {
 			}),
 		).toBeInTheDocument();
 		expect(
-			screen.getByText(/the client portal signs you straight in/),
+			screen.getByText(
+				/To sign in to it through the client portal, confirm it is yours with its PatchMon password\. After that, the client portal signs you straight in while this email address matches your client portal account\./,
+			),
 		).toBeInTheDocument();
 		expect(screen.queryByText(/SSO/)).toBeNull();
 	});
