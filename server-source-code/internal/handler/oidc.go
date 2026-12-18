@@ -1010,7 +1010,7 @@ func (h *OidcHandler) UpdateSettings(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *OidcHandler) saveSettings(w http.ResponseWriter, r *http.Request, after *models.Settings, failMsg string) bool {
-	err := h.settings.UpdateKeepingWayIn(r.Context(), after)
+	err := h.settings.UpdateOidcKeepingWayIn(r.Context(), after)
 	if errors.Is(err, store.ErrLastWayIn) {
 		Error(w, http.StatusConflict, msgKeepWayIn)
 		return false

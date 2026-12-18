@@ -120,9 +120,9 @@ func (s *UsersStore) ClearPortalLinkRevoking(ctx context.Context, userID string,
 	return until, err
 }
 
-func (s *SettingsStore) UpdateKeepingWayIn(ctx context.Context, settings *models.Settings) error {
+func (s *SettingsStore) UpdateOidcKeepingWayIn(ctx context.Context, settings *models.Settings) error {
 	return adminTx(ctx, s.db, func(q *db.Queries) error {
-		if err := q.UpdateSettings(ctx, settingsToUpdateParams(settings)); err != nil {
+		if err := q.UpdateOidcSettings(ctx, settingsToOidcParams(settings)); err != nil {
 			return err
 		}
 		return superadminCanSignIn(ctx, q, s.signInPolicy, wayInChange{})

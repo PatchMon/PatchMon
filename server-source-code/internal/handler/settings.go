@@ -231,11 +231,7 @@ func (h *SettingsHandler) VersionCheckUpdates(currentVersion string) http.Handle
 			}
 
 			// Persist to settings so /version/current shows fresh data (like Node versionUpdateCheck job)
-			now := time.Now()
-			s.LatestVersion = &latestVersion
-			s.UpdateAvailable = isUpdateAvailable
-			s.LastUpdateCheck = &now
-			_ = h.settings.Update(ctx, s)
+			_ = h.settings.RecordVersionCheck(ctx, s.ID, time.Now(), &latestVersion, isUpdateAvailable)
 		}
 
 		var lastCheck interface{}
