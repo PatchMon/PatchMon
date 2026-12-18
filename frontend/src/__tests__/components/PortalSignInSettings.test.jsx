@@ -1,7 +1,9 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import PortalSignInSettings from "../../components/settings/PortalSignInSettings";
+import PortalSignInSettings, {
+	PORTAL_SETTINGS_KEY,
+} from "../../components/settings/PortalSignInSettings";
 
 const mocks = vi.hoisted(() => ({
 	toast: { success: vi.fn(), error: vi.fn() },
@@ -19,13 +21,14 @@ const renderCard = () => {
 	const queryClient = new QueryClient({
 		defaultOptions: { queries: { retry: false } },
 	});
-	return render(
+	render(
 		<QueryClientProvider client={queryClient}>
 			<div data-testid="host">
 				<PortalSignInSettings />
 			</div>
 		</QueryClientProvider>,
 	);
+	return queryClient;
 };
 
 const httpError = (status, error) =>
@@ -40,17 +43,24 @@ beforeEach(() => {
 describe("PortalSignInSettings", () => {
 	it("renders nothing where sign-in with a PatchMon account is not available", async () => {
 		mocks.api.getSettings.mockRejectedValue(httpError(404, "Not found"));
-		renderCard();
-		await waitFor(() => expect(mocks.api.getSettings).toHaveBeenCalled());
-		await new Promise((r) => setTimeout(r, 0));
+		const queryClient = renderCard();
+		await waitFor(() =>
+			expect(queryClient.getQueryState(PORTAL_SETTINGS_KEY)?.status).toBe(
+				"success",
+			),
+		);
+		expect(queryClient.getQueryData(PORTAL_SETTINGS_KEY)).toBeNull();
 		expect(screen.getByTestId("host")).toBeEmptyDOMElement();
 	});
 
 	it("renders nothing when the settings cannot be loaded", async () => {
 		mocks.api.getSettings.mockRejectedValue(httpError(500, "Boom"));
-		renderCard();
-		await waitFor(() => expect(mocks.api.getSettings).toHaveBeenCalled());
-		await new Promise((r) => setTimeout(r, 0));
+		const queryClient = renderCard();
+		await waitFor(() =>
+			expect(queryClient.getQueryState(PORTAL_SETTINGS_KEY)?.status).toBe(
+				"error",
+			),
+		);
 		expect(screen.getByTestId("host")).toBeEmptyDOMElement();
 	});
 

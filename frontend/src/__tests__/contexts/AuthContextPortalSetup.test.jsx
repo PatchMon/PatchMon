@@ -40,10 +40,13 @@ const renderProvider = () =>
 	);
 
 const stubFetch = (loginSettings) => {
-	global.fetch = vi.fn((url) =>
-		url === "/api/v1/settings/login-settings"
-			? json(200, loginSettings)
-			: json(404, {}),
+	vi.stubGlobal(
+		"fetch",
+		vi.fn((url) =>
+			url === "/api/v1/settings/login-settings"
+				? json(200, loginSettings)
+				: json(404, {}),
+		),
 	);
 };
 
@@ -51,6 +54,7 @@ describe("first-run setup on an instance set up through the client portal", () =
 	afterEach(() => {
 		localStorage.clear();
 		vi.restoreAllMocks();
+		vi.unstubAllGlobals();
 		window.history.replaceState(null, "", "/");
 	});
 
@@ -114,15 +118,19 @@ describe("return from a client portal sign-in", () => {
 	afterEach(() => {
 		localStorage.clear();
 		vi.restoreAllMocks();
+		vi.unstubAllGlobals();
 		window.history.replaceState(null, "", "/");
 	});
 
 	it("drops the portal=success marker from the address bar and checks the session", async () => {
 		window.history.replaceState(null, "", "/?portal=success");
-		global.fetch = vi.fn((url) =>
-			url === "/api/v1/auth/profile"
-				? json(200, { user: { id: "u1", username: "owner", role: "admin" } })
-				: json(200, {}),
+		vi.stubGlobal(
+			"fetch",
+			vi.fn((url) =>
+				url === "/api/v1/auth/profile"
+					? json(200, { user: { id: "u1", username: "owner", role: "admin" } })
+					: json(200, {}),
+			),
 		);
 		renderProvider();
 		expect(window.location.search).toBe("");

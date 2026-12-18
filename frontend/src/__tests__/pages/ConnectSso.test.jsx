@@ -165,6 +165,30 @@ describe("ConnectSso", () => {
 		expect(screen.queryByText(/SSO/)).toBeNull();
 	});
 
+	it.each([
+		["/?portal=success", "/?portal=success"],
+		["//evil.example", "/"],
+		["https://evil.example", "/"],
+	])(
+		"follows the redirect %s only on this site",
+		async (redirect, expected) => {
+			oidcAPI.pendingLink.mockResolvedValue({
+				data: { email: "a@b.test", requiresPassword: true, requiresTfa: false },
+			});
+			oidcAPI.confirmLink.mockResolvedValue({ data: { redirect } });
+			renderPage();
+			fireEvent.change(await screen.findByLabelText("PatchMon password"), {
+				target: { value: "secret" },
+			});
+			fireEvent.click(
+				screen.getByRole("button", { name: "Connect and sign in" }),
+			);
+			await waitFor(() =>
+				expect(window.location.assign).toHaveBeenCalledWith(expected),
+			);
+		},
+	);
+
 	it("explains a lockout in client portal terms", async () => {
 		oidcAPI.pendingLink.mockResolvedValue({
 			data: {

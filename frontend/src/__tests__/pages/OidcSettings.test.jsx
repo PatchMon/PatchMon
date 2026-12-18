@@ -1,5 +1,15 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+	focusManager,
+	QueryClient,
+	QueryClientProvider,
+} from "@tanstack/react-query";
+import {
+	act,
+	fireEvent,
+	render,
+	screen,
+	waitFor,
+} from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import OidcSettings from "../../pages/settings/OidcSettings";
@@ -189,7 +199,35 @@ describe("OidcSettings PatchMon account sign-in panel", () => {
 			name: "Continue with your PatchMon account",
 		});
 		expect(panelSwitch).not.toBeDisabled();
-		expect(screen.getByText(LOCK_TITLE)).toBeInTheDocument();
+		expect(
+			panelSwitch.compareDocumentPosition(screen.getByText(LOCK_TITLE)) &
+				Node.DOCUMENT_POSITION_FOLLOWING,
+		).toBeTruthy();
 		expect(await enableToggle()).toBeDisabled();
+	});
+
+	it("does not blank the page when the panel's settings fail and are fetched again", async () => {
+		mocks.portal.getSettings.mockRejectedValue(
+			Object.assign(new Error("500"), { response: { status: 500 } }),
+		);
+		renderPage({ custom_sso_locked: false });
+		const toggle = await enableToggle();
+		const calls = mocks.portal.getSettings.mock.calls.length;
+		try {
+			act(() => focusManager.setFocused(false));
+			act(() => focusManager.setFocused(true));
+			await waitFor(() =>
+				expect(mocks.portal.getSettings.mock.calls.length).toBeGreaterThan(
+					calls,
+				),
+			);
+		} finally {
+			act(() => focusManager.setFocused(undefined));
+		}
+		expect(document.querySelector(".lucide-loader-circle")).toBeNull();
+		expect(screen.getByRole("switch", { name: "Enable OIDC / SSO" })).toBe(
+			toggle,
+		);
+		expect(screen.queryByText("PatchMon account sign-in")).toBeNull();
 	});
 });

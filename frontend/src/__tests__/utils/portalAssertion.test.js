@@ -68,6 +68,9 @@ describe("isSameOriginPath", () => {
 	it.each([
 		["/", true],
 		["/login/connect-sso", true],
+		["/?oidc=success", true],
+		["/?portal=success", true],
+		["/oauth/authorize?client_id=x", true],
 		["//evil.example", false],
 		["/\\evil.example", false],
 		["/\t/evil.example/", false],
