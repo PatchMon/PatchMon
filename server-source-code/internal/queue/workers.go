@@ -51,14 +51,57 @@ func resolveDBForHost(ctx context.Context, host string, defaultDB *database.DB, 
 	if poolCache == nil || strings.TrimSpace(host) == "" {
 		return ctx, defaultDB, nil
 	}
-	resolved, err := poolCache.GetOrCreate(ctx, host)
+	canonical := poolCache.CanonicalHost(host)
+	resolved, err := poolCache.GetOrCreate(ctx, canonical)
 	if err != nil {
 		return ctx, nil, fmt.Errorf("resolve database for %q: %w", host, err)
 	}
 	if resolved == nil {
 		return ctx, nil, fmt.Errorf("no database registered for %q: %w", host, asynq.SkipRetry)
 	}
-	return hostctx.WithEntry(ctx, &hostctx.Entry{Host: host}), resolved, nil
+	return hostctx.WithEntry(ctx, &hostctx.Entry{Host: canonical}), resolved, nil
+}
+
+// Handlers read the payload host directly, so a custom domain in it is rewritten before they run.
+func canonicalPayloadHost(poolCache *hostctx.PoolCache) asynq.MiddlewareFunc {
+	return func(next asynq.Handler) asynq.Handler {
+		return asynq.HandlerFunc(func(ctx context.Context, t *asynq.Task) error {
+			return next.ProcessTask(ctx, withCanonicalPayloadHost(t, poolCache))
+		})
+	}
+}
+
+func withCanonicalPayloadHost(t *asynq.Task, poolCache *hostctx.PoolCache) *asynq.Task {
+	if poolCache == nil || len(t.Payload()) == 0 {
+		return t
+	}
+	var p struct {
+		Host string `json:"host"`
+	}
+	if json.Unmarshal(t.Payload(), &p) != nil || p.Host == "" {
+		return t
+	}
+	canonical := poolCache.CanonicalHost(p.Host)
+	if canonical == p.Host {
+		return t
+	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(t.Payload(), &fields) != nil {
+		return t
+	}
+	if _, ok := fields["host"]; !ok {
+		return t
+	}
+	host, err := json.Marshal(canonical)
+	if err != nil {
+		return t
+	}
+	fields["host"] = host
+	payload, err := json.Marshal(fields)
+	if err != nil {
+		return t
+	}
+	return asynq.NewTask(t.Type(), payload)
 }
 
 // workerTenantKey prefixes a Redis key with the context domain for multi-context isolation.

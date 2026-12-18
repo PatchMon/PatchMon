@@ -421,7 +421,7 @@ func (h *HostRebootsHandler) Reboot(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	row, reqErr := h.schedule(r.Context(), host, rebootRequest{
-		contextHost: r.Header.Get("X-Forwarded-Host"),
+		contextHost: hostFromRequest(r),
 		source:      store.RebootSourceManual,
 		requestedBy: requestUserID(r),
 		delay:       delay,
@@ -511,7 +511,7 @@ func (h *HostRebootsHandler) BulkReboot(w http.ResponseWriter, r *http.Request) 
 	created := []map[string]string{}
 	skipped := []map[string]string{}
 	userID := requestUserID(r)
-	contextHost := r.Header.Get("X-Forwarded-Host")
+	contextHost := hostFromRequest(r)
 	for _, id := range ids {
 		host := byID[id]
 		if host == nil {

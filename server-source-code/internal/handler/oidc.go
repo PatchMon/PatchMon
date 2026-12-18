@@ -360,7 +360,8 @@ func (h *OidcHandler) Config(w http.ResponseWriter, r *http.Request) {
 
 // Login handles GET /api/v1/auth/oidc/login.
 func (h *OidcHandler) Login(w http.ResponseWriter, r *http.Request) {
-	client := h.entryFor(r.Context()).client
+	entry := h.entryFor(r.Context())
+	client := entry.client
 
 	if client == nil {
 		Error(w, http.StatusBadRequest, "OIDC authentication is not configured")
@@ -368,6 +369,12 @@ func (h *OidcHandler) Login(w http.ResponseWriter, r *http.Request) {
 	}
 	if h.requireHTTPS(w, r) {
 		return
+	}
+	if entry.resolved != nil {
+		if to := ssoStartRedirect(r, entry.resolved.RedirectURI); to != "" {
+			http.Redirect(w, r, to, http.StatusFound)
+			return
+		}
 	}
 	state := generateState()
 	authURL, session, err := client.AuthCodeURL(r.Context(), state)
