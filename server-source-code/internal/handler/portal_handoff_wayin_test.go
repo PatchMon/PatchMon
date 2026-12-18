@@ -1,0 +1,150 @@
+package handler
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
+)
+
+func (f *portalFixture) owner(t *testing.T, id string) *models.User {
+	t.Helper()
+	email := "owner" + id + "@example.test"
+	c := f.claims(portalSub(id, email), email, "")
+	c.Owner = true
+	if rec := f.handoff(c); !signedIn(rec) {
+		t.Fatalf("owner: %d %s", rec.Code, rec.Body.String())
+	}
+	u, err := f.users.GetByPortalSubject(f.ctx, portalSub(id, email))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return u
+}
+
+func (f *portalFixture) ssoOn(localAuthOff bool) {
+	f.exec(`UPDATE settings SET oidc_enabled = true, oidc_issuer_url = 'https://idp.example.test', oidc_client_id = 'pm', oidc_client_secret = 'secret',
+		oidc_redirect_uri = 'https://acme.example.test/api/v1/auth/oidc/callback', oidc_disable_local_auth = $1`, localAuthOff)
+}
+
+func (f *portalFixture) superadmin(name string, password bool, ssoSub string) *models.User {
+	f.t.Helper()
+	u := f.create(name, name+"@example.test", password, false, true)
+	f.exec(`UPDATE users SET role = 'superadmin' WHERE id = $1`, u.ID)
+	if ssoSub != "" {
+		f.exec(`UPDATE users SET oidc_sub = $1, oidc_provider = 'https://idp.example.test' WHERE id = $2`, ssoSub, u.ID)
+	}
+	return f.reload(u.ID)
+}
+
+func TestSuperadminWayInGuard(t *testing.T) {
+	expect := store.AdminEditExpect{Role: "superadmin", IsActive: true}
+	role, inactive := "admin", false
+
+	t.Run("(a) SSO switched off while portal sign-in is off", func(t *testing.T) {
+		f := newPortalFixture(t)
+		f.owner(t, "a1")
+		f.superadmin("dsso", false, "idp|d")
+		f.ssoOn(false)
+		f.portalOff()
+		oh := &OidcHandler{cfg: f.auth.cfg, settings: store.NewSettingsStore(f.d).WithSignInPolicy(SignInPolicy(f.auth.cfg, nil)), users: f.users}
+		rec := httptest.NewRecorder()
+		oh.UpdateSettings(rec, httptest.NewRequest(http.MethodPut, "/api/v1/auth/oidc/settings", strings.NewReader(`{"oidc_enabled":false}`)).WithContext(context.WithValue(f.ctx, middleware.UserRoleKey, "superadmin")))
+		if rec.Code != http.StatusConflict {
+			t.Fatalf("%d %s", rec.Code, rec.Body.String())
+		}
+		if s, _ := oh.settings.GetFirst(f.ctx); !s.OidcEnabled {
+			t.Fatal("SSO switched off")
+		}
+	})
+
+	t.Run("(b) portal on but local auth off: the SSO superadmin is the only way in", func(t *testing.T) {
+		f := newPortalFixture(t)
+		owner := f.owner(t, "b1")
+		d := f.superadmin("dsso", false, "idp|d")
+		f.ssoOn(true)
+		caller := store.CallerExpect{ID: owner.ID, Role: "superadmin"}
+		if _, _, err := f.users.ApplyAdminEdit(f.ctx, d.ID, expect, caller, store.AdminUserChanges{Role: &role}); !errors.Is(err, store.ErrLastWayIn) {
+			t.Fatalf("demote: %v", err)
+		}
+		if _, _, err := f.users.ApplyAdminEdit(f.ctx, d.ID, expect, caller, store.AdminUserChanges{IsActive: &inactive}); !errors.Is(err, store.ErrLastWayIn) {
+			t.Fatalf("deactivate: %v", err)
+		}
+		if err := f.users.DeleteKeepingAdmin(f.ctx, d.ID, expect, caller); !errors.Is(err, store.ErrLastWayIn) {
+			t.Fatalf("delete: %v", err)
+		}
+		if _, err := f.users.ClearOidcLinkRevoking(f.ctx, d.ID, store.AccessRevocation{}); !errors.Is(err, store.ErrLastWayIn) {
+			t.Fatalf("OIDC unlink: %v", err)
+		}
+		if _, err := f.users.ApplyOidcRoleSync(f.ctx, d.ID, store.OidcLoginProfile{LastLogin: time.Now()}, "user", store.AuditEntry{Event: "oidc_role_sync_refused"}); !errors.Is(err, store.ErrLastWayIn) {
+			t.Fatalf("role sync: %v", err)
+		}
+		if after := f.reload(d.ID); after.Role != "superadmin" || !after.IsActive || after.OidcSub == nil {
+			t.Fatalf("changed: %s %v %v", after.Role, after.IsActive, after.OidcSub)
+		}
+	})
+
+	t.Run("(c) a password does not count while local auth is off", func(t *testing.T) {
+		f := newPortalFixture(t)
+		owner := f.owner(t, "c1")
+		f.superadmin("bpw", true, "")
+		d := f.superadmin("dsso", false, "idp|d")
+		f.ssoOn(true)
+		f.portalOff()
+		if _, _, err := f.users.ApplyAdminEdit(f.ctx, d.ID, expect, store.CallerExpect{ID: owner.ID, Role: "superadmin"}, store.AdminUserChanges{Role: &role}); !errors.Is(err, store.ErrLastWayIn) {
+			t.Fatalf("demote: %v", err)
+		}
+	})
+
+	t.Run("an SSO binding to another issuer does not count", func(t *testing.T) {
+		f := newPortalFixture(t)
+		owner := f.owner(t, "d1")
+		d := f.superadmin("dsso", false, "idp|d")
+		other := f.superadmin("other", false, "idp|o")
+		f.exec(`UPDATE users SET oidc_provider = 'https://old-idp.example.test' WHERE id = $1`, other.ID)
+		f.ssoOn(true)
+		if _, _, err := f.users.ApplyAdminEdit(f.ctx, d.ID, expect, store.CallerExpect{ID: owner.ID, Role: "superadmin"}, store.AdminUserChanges{Role: &role}); !errors.Is(err, store.ErrLastWayIn) {
+			t.Fatalf("demote: %v", err)
+		}
+	})
+
+	t.Run("unlinking the owner's portal sign-in when it is the only way in", func(t *testing.T) {
+		f := newPortalFixture(t)
+		owner := f.owner(t, "e1")
+		if _, err := f.users.ClearPortalLinkRevoking(f.ctx, owner.ID, store.AccessRevocation{}); !errors.Is(err, store.ErrLastWayIn) {
+			t.Fatalf("portal unlink: %v", err)
+		}
+		if f.reload(owner.ID).PortalSubject == nil {
+			t.Fatal("unlinked")
+		}
+	})
+
+	t.Run("allowed when another superadmin can still sign in", func(t *testing.T) {
+		f := newPortalFixture(t)
+		owner := f.owner(t, "f1")
+		d := f.superadmin("dsso", false, "idp|d")
+		f.ssoOn(false)
+		if _, _, err := f.users.ApplyAdminEdit(f.ctx, d.ID, expect, store.CallerExpect{ID: owner.ID, Role: "superadmin"}, store.AdminUserChanges{Role: &role}); err != nil {
+			t.Fatalf("portal still works for the owner: %v", err)
+		}
+	})
+
+	t.Run("self-hosted is unchanged", func(t *testing.T) {
+		f := newPortalFixture(t)
+		owner := f.owner(t, "g1")
+		d := f.superadmin("dsso", false, "idp|d")
+		f.ssoOn(true)
+		f.portalOff()
+		ctx := context.Background()
+		if _, _, err := f.users.ApplyAdminEdit(ctx, d.ID, expect, store.CallerExpect{ID: owner.ID, Role: "superadmin"}, store.AdminUserChanges{Role: &role}); err != nil {
+			t.Fatalf("no registry entry: %v", err)
+		}
+	})
+}

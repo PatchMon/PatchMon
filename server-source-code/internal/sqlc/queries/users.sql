@@ -47,11 +47,9 @@ UPDATE users SET password_hash = sqlc.arg(password_hash), password_change_requir
 WHERE id = sqlc.arg(id) AND is_active AND password_hash IS NULL
   AND oidc_sub IS NULL AND oidc_provider IS NULL AND discord_id IS NULL;
 
--- name: CountSuperadminsWithOwnWayIn :one
-SELECT count(*) FROM users
-WHERE role = 'superadmin' AND is_active
-  AND ((sqlc.arg(count_password)::bool AND password_hash IS NOT NULL)
-       OR (sqlc.arg(count_sso)::bool AND oidc_sub IS NOT NULL));
+-- name: ListActiveSuperadminSignIns :many
+SELECT id, (password_hash IS NOT NULL)::BOOLEAN AS has_password, (portal_subject IS NOT NULL)::BOOLEAN AS has_portal, oidc_sub, oidc_provider
+FROM users WHERE role = 'superadmin' AND is_active;
 
 -- name: LinkUserPortalWithoutCredential :execrows
 UPDATE users SET portal_subject = sqlc.arg('portal_subject'),
@@ -170,7 +168,8 @@ UPDATE users SET
     oidc_sub = $1, oidc_provider = $2, avatar_url = $3,
     oidc_relink_allowed_until = NULL, oidc_relink_email = NULL, updated_at = NOW()
 WHERE id = $4 AND oidc_sub IS NULL AND portal_subject IS NULL AND discord_id IS NULL
-  AND password_hash IS NULL AND NOT tfa_enabled;
+  AND password_hash IS NULL AND NOT tfa_enabled
+  AND (portal_relink_allowed_until IS NULL OR portal_relink_allowed_until <= (NOW() AT TIME ZONE 'UTC'));
 
 -- name: UpdateUserOidcProvider :exec
 UPDATE users SET oidc_provider = $1, updated_at = NOW()
@@ -252,7 +251,8 @@ UPDATE users SET
     discord_id = sqlc.arg(discord_id), discord_username = sqlc.arg(discord_username), discord_avatar = sqlc.narg(discord_avatar),
     discord_linked_at = sqlc.arg(discord_linked_at), updated_at = NOW()
 WHERE id = sqlc.arg(id) AND discord_id IS NULL AND portal_subject IS NULL
-  AND oidc_sub IS NULL AND oidc_provider IS NULL AND password_hash IS NULL AND NOT tfa_enabled;
+  AND oidc_sub IS NULL AND oidc_provider IS NULL AND password_hash IS NULL AND NOT tfa_enabled
+  AND (portal_relink_allowed_until IS NULL OR portal_relink_allowed_until <= (NOW() AT TIME ZONE 'UTC'));
 
 -- name: UpdateUserDiscordUnlink :exec
 UPDATE users SET

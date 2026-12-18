@@ -74,7 +74,8 @@ func newPortalFixture(t *testing.T) *portalFixture {
 	auth := &AuthHandler{cfg: cfg, users: users, sessions: store.NewSessionsStore(d), pendingLogin: store.NewPendingLoginStore(rr),
 		loginLockout: store.NewLoginLockoutStore(rr, nil, 3, 15), tfaLockout: store.NewTfaLockoutStore(rr, nil, 3, 15), tfaReplay: store.NewTfaReplayStore(rr)}
 	auth.WithAudit(store.NewAuditLogsStore(d))
-	ph := NewPortalHandoffHandler(cfg, nil, store.NewPortalHandoffStore(rr), store.NewOidcSessionStore(rr), users, store.NewSettingsStore(d), auth, nil)
+	users.WithSignInPolicy(SignInPolicy(cfg, nil))
+	ph := NewPortalHandoffHandler(cfg, nil, store.NewPortalHandoffStore(rr), store.NewOidcSessionStore(rr), users, store.NewSettingsStore(d).WithSignInPolicy(SignInPolicy(cfg, nil)), auth, nil)
 	oh := (&OidcHandler{cfg: &config.Config{}, users: users, auth: auth, oidcStore: store.NewOidcSessionStore(rr), entries: map[string]*oidcContextEntry{}}).WithPortalHandoff(ph)
 	secret, _, err := util.GenerateTOTPSecret("PatchMon", "test")
 	if err != nil {

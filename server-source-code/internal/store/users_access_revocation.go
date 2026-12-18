@@ -109,7 +109,6 @@ const OidcRelinkAllowance = 24 * time.Hour
 // ClearOidcLinkRevoking removes a user's OIDC subject binding, grants the one-time relink allowance and applies a revocation, in one transaction.
 func (s *UsersStore) ClearOidcLinkRevoking(ctx context.Context, userID string, a AccessRevocation) (time.Time, error) {
 	var until time.Time
-	countSSO := s.countSSO(ctx)
 	err := s.revokingTx(ctx, userID, a, true, func(q *db.Queries) error {
 		b, err := q.GetUserByID(ctx, userID)
 		if err != nil {
@@ -121,7 +120,7 @@ func (s *UsersStore) ClearOidcLinkRevoking(ctx context.Context, userID string, a
 		}
 		until = ts.Time
 		if b.IsActive && b.Role == "superadmin" {
-			return keepsWayIn(ctx, q, countSSO)
+			return superadminCanSignIn(ctx, q, s.signInPolicy, wayInChange{})
 		}
 		return nil
 	})

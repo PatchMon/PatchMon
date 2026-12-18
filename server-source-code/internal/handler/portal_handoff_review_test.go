@@ -344,7 +344,7 @@ func TestPortalSwitchKeepsAWayInForASuperadmin(t *testing.T) {
 	if rec := put(false); rec.Code != http.StatusConflict || !enabled() {
 		t.Fatalf("an SSO binding counts only while SSO is usable: %d", rec.Code)
 	}
-	f.ph.WithSSOUsable(func(context.Context) bool { return true })
+	f.ssoOn(false)
 	f.auth.audit = nil
 	if rec := put(false); rec.Code != http.StatusOK || enabled() {
 		t.Fatalf("another superadmin signs in with SSO: %d %s", rec.Code, rec.Body.String())
