@@ -674,6 +674,10 @@ func (h *AuthHandler) recordAudit(r *http.Request, event string, user *models.Us
 var pendingAuditWrites = make(chan struct{}, 16)
 
 func (h *AuthHandler) recordAuditAsync(r *http.Request, event string, user *models.User, success bool, metadata map[string]any) {
+	h.recordAuditAsyncFor(r, event, user.ID, success, metadata)
+}
+
+func (h *AuthHandler) recordAuditAsyncFor(r *http.Request, event, userID string, success bool, metadata map[string]any) {
 	if h.audit == nil {
 		return
 	}
@@ -681,18 +685,18 @@ func (h *AuthHandler) recordAuditAsync(r *http.Request, event string, user *mode
 	case pendingAuditWrites <- struct{}{}:
 	default:
 		if h.log != nil {
-			h.log.Warn("audit write dropped: too many pending", "event", event, "user_id", user.ID)
+			h.log.Warn("audit write dropped: too many pending", "event", event, "user_id", userID)
 		}
 		return
 	}
-	entry := newAuditEntry(r, event, user.ID, user.ID, success, metadata)
+	entry := newAuditEntry(r, event, userID, userID, success, metadata)
 	ctx := context.WithoutCancel(r.Context())
 	go func() {
 		defer func() { <-pendingAuditWrites }()
 		ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
 		if err := h.audit.Record(ctx, entry); err != nil && h.log != nil {
-			h.log.Error("auth: audit write failed", "event", event, "user_id", user.ID, "error", err)
+			h.log.Error("auth: audit write failed", "event", event, "user_id", userID, "error", err)
 		}
 	}()
 }
@@ -1166,12 +1170,18 @@ func (h *AuthHandler) CompleteOidcLogin(w http.ResponseWriter, r *http.Request, 
 
 // startOidcSession creates the session and sets the auth cookies for an SSO sign-in.
 func (h *AuthHandler) startOidcSession(w http.ResponseWriter, r *http.Request, user *models.User) bool {
+	return h.startSSOSession(w, r, user, "oidc")
+}
+
+var ssoMethodLabels = map[string]string{"oidc": "OIDC", "portal": "the client portal"}
+
+func (h *AuthHandler) startSSOSession(w http.ResponseWriter, r *http.Request, user *models.User, method string) bool {
 	expiresIn := h.getJwtExpiresInSeconds(r.Context())
 	refreshExpSec := int64(7 * 24 * 3600)
 	refreshToken, err := h.createRefreshToken(user.ID, user.Role, refreshExpSec)
 	if err != nil {
 		if h.log != nil {
-			h.log.Error("oidc token creation failed", "user_id", user.ID, "error", err)
+			h.log.Error("sso token creation failed", "method", method, "user_id", user.ID, "error", err)
 		}
 		return false
 	}
@@ -1181,7 +1191,7 @@ func (h *AuthHandler) startOidcSession(w http.ResponseWriter, r *http.Request, u
 	sess, err := h.sessions.CreateOrReuseSession(r.Context(), user.ID, refreshToken, "", h.clientIP(r), r.UserAgent(), fingerprint, deviceID, expiresAtSession, false, nil)
 	if err != nil || sess == nil || sess.ID == "" {
 		if h.log != nil {
-			h.log.Error("oidc session creation failed", "user_id", user.ID, "error", err)
+			h.log.Error("sso session creation failed", "method", method, "user_id", user.ID, "error", err)
 		}
 		return false
 	}
@@ -1189,20 +1199,19 @@ func (h *AuthHandler) startOidcSession(w http.ResponseWriter, r *http.Request, u
 	accessToken, err := h.createAccessToken(user.ID, user.Role, sessionID, expiresIn)
 	if err != nil {
 		if h.log != nil {
-			h.log.Error("oidc token creation failed", "user_id", user.ID, "error", err)
+			h.log.Error("sso token creation failed", "method", method, "user_id", user.ID, "error", err)
 		}
 		return false
 	}
 	setAuthCookiesWithRemember(w, r, accessToken, refreshToken, expiresIn, false, h.cfg.Env, true, h.authBrowserSessionCookies(r.Context()))
 
-	// Emit user_login event for OIDC login
 	if h.notify != nil {
 		if d := h.db.DB(r.Context()); d != nil {
 			h.notify.EmitEvent(r.Context(), d, hostctx.TenantHostKey(r.Context()), notifications.Event{
 				Type:          "user_login",
 				Severity:      "informational",
 				Title:         "User Login",
-				Message:       "User " + user.Username + " logged in via OIDC.",
+				Message:       "User " + user.Username + " logged in via " + ssoMethodLabels[method] + ".",
 				ReferenceType: "user",
 				ReferenceID:   user.ID,
 				Metadata: map[string]interface{}{
@@ -1211,7 +1220,7 @@ func (h *AuthHandler) startOidcSession(w http.ResponseWriter, r *http.Request, u
 					"role":       user.Role,
 					"ip_address": h.clientIP(r),
 					"user_agent": r.UserAgent(),
-					"method":     "oidc",
+					"method":     method,
 				},
 			})
 		}

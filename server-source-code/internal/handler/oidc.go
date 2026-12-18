@@ -38,6 +38,7 @@ type OidcHandler struct {
 	enc         *util.Encryption
 	log         *slog.Logger
 	permissions *store.PermissionsStore
+	portal      *PortalHandoffHandler
 
 	// clientMu protects entries, keyed by context.
 	clientMu sync.RWMutex

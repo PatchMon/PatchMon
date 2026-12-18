@@ -1,0 +1,509 @@
+package handler
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/base64"
+	"errors"
+	"log/slog"
+	"net/http"
+	"net/url"
+	"time"
+
+	"github.com/PatchMon/PatchMon/server-source-code/internal/auth/portalhandoff"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
+	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
+	"github.com/jackc/pgx/v5"
+	"github.com/redis/go-redis/v9"
+)
+
+const (
+	portalStateCookie = "pm_portal_state"
+	portalCookiePath  = "/api/v1/auth/portal"
+	portalStateTTL    = 5 * time.Minute
+	portalBodyLimit   = 16 << 10
+
+	auditEventPortalLogin          = "portal_login"
+	auditEventPortalLoginRefused   = "portal_login_refused"
+	auditEventPortalTfaRequired    = "portal_login_tfa_required"
+	auditEventPortalLinked         = "portal_link_created"
+	auditEventPortalLinkPending    = "portal_link_pending"
+	auditEventPortalLinkConfirmed  = "portal_link_confirmed"
+	auditEventPortalLinkRefused    = "portal_link_refused"
+	auditEventPortalSettingChanged = "portal_signin_setting_changed"
+
+	portalBlockTurnedOff = "turned_off"
+	portalBlockLocalAuth = "local_auth_disabled"
+
+	portalMsgFailed      = "Sign-in through the client portal failed. Start again from the client portal."
+	portalMsgExpired     = "This sign-in has expired. Start again from the client portal."
+	portalMsgUnavailable = "Sign-in through the client portal is temporarily unavailable."
+	portalMsgNoAccount   = "Unable to sign in with this account. Ask an administrator of this PatchMon instance to add you."
+)
+
+var portalBlockMessages = map[string]string{
+	portalBlockTurnedOff: "Sign-in through the client portal is turned off for this PatchMon instance.",
+	portalBlockLocalAuth: "This PatchMon instance only allows sign-in through its own SSO provider.",
+}
+
+// PortalHandoffHandler serves sign-in to a registry context through the client portal.
+type PortalHandoffHandler struct {
+	cfg       *config.Config
+	resolved  *config.ResolvedConfig
+	verifier  *portalhandoff.Verifier
+	portalURL string
+	handoff   *store.PortalHandoffStore
+	links     *store.OidcSessionStore
+	users     *store.UsersStore
+	settings  *store.SettingsStore
+	auth      *AuthHandler
+	log       *slog.Logger
+}
+
+// NewPortalHandoffHandler builds the handler; without PORTAL_HANDOFF_* it answers 404 everywhere.
+func NewPortalHandoffHandler(cfg *config.Config, resolved *config.ResolvedConfig, handoff *store.PortalHandoffStore, links *store.OidcSessionStore,
+	users *store.UsersStore, settings *store.SettingsStore, auth *AuthHandler, log *slog.Logger) *PortalHandoffHandler {
+	return &PortalHandoffHandler{
+		cfg: cfg, resolved: resolved,
+		verifier:  portalhandoff.NewVerifier(cfg.PortalHandoffKeys(), cfg.PortalHandoffIssuer),
+		portalURL: cfg.PortalHandoffURL,
+		handoff:   handoff, links: links, users: users, settings: settings, auth: auth, log: log,
+	}
+}
+
+// audience is this context's registry slug, or "" when the hand-off is not available here.
+func (h *PortalHandoffHandler) audience(ctx context.Context) string {
+	if h == nil || h.verifier == nil || h.portalURL == "" {
+		return ""
+	}
+	if e := hostctx.EntryFromContext(ctx); e != nil {
+		return e.Slug
+	}
+	return ""
+}
+
+func (h *PortalHandoffHandler) signInBlock(ctx context.Context) (string, error) {
+	s, err := h.settings.GetFirst(ctx)
+	if err != nil {
+		return "", err
+	}
+	if !s.PortalSigninEnabled {
+		return portalBlockTurnedOff, nil
+	}
+	if h.auth != nil {
+		if off, fallback := h.auth.localAuthDecision(ctx); off || fallback != "" {
+			return portalBlockLocalAuth, nil
+		}
+	}
+	return "", nil
+}
+
+func (h *PortalHandoffHandler) signInAllowed(ctx context.Context) bool {
+	if h.audience(ctx) == "" {
+		return false
+	}
+	block, err := h.signInBlock(ctx)
+	return err == nil && block == ""
+}
+
+// Config handles GET /api/v1/auth/portal/config.
+func (h *PortalHandoffHandler) Config(w http.ResponseWriter, r *http.Request) {
+	JSON(w, http.StatusOK, map[string]any{"enabled": h.signInAllowed(r.Context())})
+}
+
+func (h *PortalHandoffHandler) insecure(r *http.Request) bool {
+	if h.cfg.Env != "production" || r.TLS != nil {
+		return false
+	}
+	return h.resolved == nil || !h.resolved.TrustProxy || r.Header.Get("X-Forwarded-Proto") != "https"
+}
+
+// Login handles GET /api/v1/auth/portal/login.
+func (h *PortalHandoffHandler) Login(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	aud := h.audience(ctx)
+	if aud == "" {
+		Error(w, http.StatusNotFound, "Not found")
+		return
+	}
+	if h.insecure(r) {
+		Error(w, http.StatusForbidden, "HTTPS required for authentication")
+		return
+	}
+	block, err := h.signInBlock(ctx)
+	if err != nil {
+		h.logError("portal sign-in settings read failed", err)
+		http.Redirect(w, r, "/login?error="+url.QueryEscape(portalMsgUnavailable), http.StatusFound)
+		return
+	}
+	if block != "" {
+		http.Redirect(w, r, "/login?error="+url.QueryEscape(portalBlockMessages[block]), http.StatusFound)
+		return
+	}
+	state := generateState()
+	if err := h.handoff.CreateState(ctx, state, portalStateTTL); err != nil {
+		h.logError("portal state store failed", err)
+		Error(w, http.StatusServiceUnavailable, portalMsgUnavailable)
+		return
+	}
+	target, err := url.Parse(h.portalURL)
+	if err != nil {
+		Error(w, http.StatusServiceUnavailable, portalMsgUnavailable)
+		return
+	}
+	q := target.Query()
+	q.Set("ctx", aud)
+	q.Set("state", state)
+	target.RawQuery = q.Encode()
+	http.SetCookie(w, &http.Cookie{Name: portalStateCookie, Value: state, Path: portalCookiePath, MaxAge: int(portalStateTTL.Seconds()),
+		HttpOnly: true, Secure: isSecureRequest(r), SameSite: http.SameSiteLaxMode})
+	http.Redirect(w, r, target.String(), http.StatusFound)
+}
+
+func clearPortalStateCookie(w http.ResponseWriter, r *http.Request) {
+	http.SetCookie(w, &http.Cookie{Name: portalStateCookie, Value: "", Path: portalCookiePath, MaxAge: -1,
+		HttpOnly: true, Secure: isSecureRequest(r), SameSite: http.SameSiteLaxMode})
+}
+
+// Callback handles POST /api/v1/auth/portal/callback with {"assertion": "<jwt>"}.
+func (h *PortalHandoffHandler) Callback(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	aud := h.audience(ctx)
+	if aud == "" {
+		Error(w, http.StatusNotFound, "Not found")
+		return
+	}
+	clearPortalStateCookie(w, r)
+	block, err := h.signInBlock(ctx)
+	if err != nil {
+		h.logError("portal sign-in settings read failed", err)
+		Error(w, http.StatusServiceUnavailable, portalMsgUnavailable)
+		return
+	}
+	if block != "" {
+		h.logRefusal(r, block, nil)
+		Error(w, http.StatusForbidden, portalBlockMessages[block])
+		return
+	}
+	var req struct {
+		Assertion string `json:"assertion"`
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, portalBodyLimit)
+	if err := decodeJSON(r, &req); err != nil || req.Assertion == "" {
+		Error(w, http.StatusBadRequest, "Invalid request body")
+		return
+	}
+	cookie, err := r.Cookie(portalStateCookie)
+	if err != nil || cookie.Value == "" {
+		h.logRefusal(r, "missing_state_cookie", nil)
+		Error(w, http.StatusBadRequest, portalMsgFailed)
+		return
+	}
+	issued, err := h.handoff.ConsumeState(ctx, cookie.Value)
+	if err != nil && !errors.Is(err, redis.Nil) {
+		h.logError("portal state lookup failed", err)
+		Error(w, http.StatusServiceUnavailable, portalMsgUnavailable)
+		return
+	}
+	if !issued {
+		h.logRefusal(r, "unknown_state", nil)
+		Error(w, http.StatusBadRequest, portalMsgExpired)
+		return
+	}
+	claims, err := h.verifier.Verify(req.Assertion, portalhandoff.Expect{Audience: aud, Nonce: cookie.Value})
+	if err != nil {
+		h.refuseAssertion(r, err)
+		Error(w, http.StatusUnauthorized, portalMsgFailed)
+		return
+	}
+	first, err := h.handoff.ConsumeJTI(ctx, claims.ID, claims.ReplayWindow(time.Now()))
+	if err != nil {
+		h.logError("portal assertion id store failed", err)
+		Error(w, http.StatusServiceUnavailable, portalMsgUnavailable)
+		return
+	}
+	if !first {
+		h.refuse(r, claims, "", "replayed")
+		Error(w, http.StatusUnauthorized, portalMsgFailed)
+		return
+	}
+
+	user, outcome, reason, err := h.resolveUser(ctx, claims)
+	if err != nil {
+		h.logError("portal user lookup failed", err)
+		Error(w, http.StatusServiceUnavailable, portalMsgUnavailable)
+		return
+	}
+	switch {
+	case reason != "":
+		uid := ""
+		if user != nil {
+			uid = user.ID
+		}
+		h.refuse(r, claims, uid, reason)
+		if reason == "account_disabled" {
+			Error(w, http.StatusForbidden, "Account is disabled")
+			return
+		}
+		Error(w, http.StatusForbidden, portalMsgNoAccount)
+		return
+	case outcome == portalNeedsConfirmation:
+		h.startPendingLink(w, r, user, claims)
+		return
+	case outcome == portalLinkedNow:
+		h.auth.recordAuditAsyncFor(r, auditEventPortalLinked, user.ID, true, portalAuditMeta(claims, "linked_without_credential"))
+	}
+	h.finishSignIn(w, r, user, claims)
+}
+
+type portalOutcome int
+
+const (
+	portalSignIn portalOutcome = iota + 1
+	portalLinkedNow
+	portalNeedsConfirmation
+)
+
+// resolveUser: the user bound to the subject; else an active user with the same email, bound now only without a password or 2FA. Never creates a user.
+func (h *PortalHandoffHandler) resolveUser(ctx context.Context, c *portalhandoff.Claims) (*models.User, portalOutcome, string, error) {
+	user, err := h.users.GetByPortalSubject(ctx, c.Subject)
+	switch {
+	case err == nil:
+		if !user.IsActive {
+			return user, 0, "account_disabled", nil
+		}
+		return user, portalSignIn, "", nil
+	case !errors.Is(err, pgx.ErrNoRows):
+		return nil, 0, "", err
+	}
+	user, err = h.users.GetByEmail(ctx, c.Email)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, 0, "no_matching_user", nil
+	}
+	if err != nil {
+		return nil, 0, "", err
+	}
+	if !user.IsActive {
+		return user, 0, "account_disabled", nil
+	}
+	if user.PortalSubject != nil {
+		return user, 0, "linked_to_different_subject", nil
+	}
+	if hasOwnCredential(user) {
+		return user, portalNeedsConfirmation, "", nil
+	}
+	linked, err := h.users.LinkPortalWithoutCredential(ctx, user.ID, c.Subject)
+	if errors.Is(err, store.ErrPortalSubjectTaken) {
+		return user, 0, "subject_taken", nil
+	}
+	if err != nil {
+		return nil, 0, "", err
+	}
+	if !linked {
+		return user, 0, "account_changed", nil
+	}
+	sub := c.Subject
+	user.PortalSubject = &sub
+	return user, portalLinkedNow, "", nil
+}
+
+func (h *PortalHandoffHandler) finishSignIn(w http.ResponseWriter, r *http.Request, user *models.User, c *portalhandoff.Claims) {
+	ctx := r.Context()
+	if user.TfaEnabled {
+		if td := h.auth.hasValidDeviceTrust(r, user.ID); td != nil {
+			if err := h.auth.trustedDevices.TouchLastUsed(ctx, td.ID); err != nil && h.log != nil {
+				h.log.Debug("trusted device touch failed", "id", td.ID, "error", err)
+			}
+		} else {
+			if h.auth.pendingLogin == nil {
+				Error(w, http.StatusInternalServerError, "Unable to start two-factor verification")
+				return
+			}
+			ticket, err := h.auth.pendingLogin.Create(ctx, user.ID)
+			if err != nil {
+				h.logError("portal pending-login ticket failed", err)
+				Error(w, http.StatusInternalServerError, "Unable to start two-factor verification")
+				return
+			}
+			h.auth.recordAuditAsyncFor(r, auditEventPortalTfaRequired, user.ID, true, portalAuditMeta(c, ""))
+			JSON(w, http.StatusOK, map[string]any{"requiresTfa": true, "username": user.Username, "tfaTicket": ticket})
+			return
+		}
+	}
+	if status, msg := h.startSession(w, r, user); status != 0 {
+		Error(w, status, msg)
+		return
+	}
+	h.auth.recordAuditAsyncFor(r, auditEventPortalLogin, user.ID, true, portalAuditMeta(c, ""))
+	JSON(w, http.StatusOK, map[string]any{"redirect": "/"})
+}
+
+func (h *PortalHandoffHandler) startSession(w http.ResponseWriter, r *http.Request, user *models.User) (int, string) {
+	res, err := h.users.RecordOidcLoginKeepRole(r.Context(), user.ID, store.OidcLoginProfile{LastLogin: time.Now()})
+	if err != nil {
+		h.logError("portal login record failed", err)
+		return http.StatusInternalServerError, portalMsgFailed
+	}
+	if !res.IsActive {
+		return http.StatusForbidden, "Account is disabled"
+	}
+	user.Role = res.Role
+	if !h.auth.startSSOSession(w, r, user, pendingLinkMethodPortal) {
+		return http.StatusInternalServerError, portalMsgFailed
+	}
+	return 0, ""
+}
+
+func (h *PortalHandoffHandler) startPendingLink(w http.ResponseWriter, r *http.Request, user *models.User, c *portalhandoff.Claims) {
+	var raw [32]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		Error(w, http.StatusInternalServerError, portalMsgFailed)
+		return
+	}
+	token := base64.RawURLEncoding.EncodeToString(raw[:])
+	pending := &store.OidcPendingLink{Method: pendingLinkMethodPortal, UserID: user.ID, Email: user.Email, Sub: c.Subject, Issuer: c.Issuer}
+	if err := h.links.StorePendingLink(r.Context(), token, pending, oidcPendingLinkTTL); err != nil {
+		h.logError("portal pending link store failed", err)
+		Error(w, http.StatusServiceUnavailable, portalMsgUnavailable)
+		return
+	}
+	h.auth.recordAuditAsyncFor(r, auditEventPortalLinkPending, user.ID, true, portalAuditMeta(c, ""))
+	setPendingLinkCookie(w, r, token, int(oidcPendingLinkTTL.Seconds()))
+	JSON(w, http.StatusOK, map[string]any{"redirect": oidcConfirmLinkPath, "confirmLink": true})
+}
+
+// confirmPendingLink runs after ConfirmPendingLink has checked the owner's password and 2FA.
+func (h *PortalHandoffHandler) confirmPendingLink(w http.ResponseWriter, r *http.Request, token string, pending *store.OidcPendingLink, user *models.User) {
+	ctx := r.Context()
+	won, err := h.links.ConsumePendingLink(ctx, token)
+	setPendingLinkCookie(w, r, "", -1)
+	if err != nil || !won {
+		Error(w, http.StatusGone, pendingLinkGoneMessage)
+		return
+	}
+	linked, err := h.users.LinkPortalIfUnlinked(ctx, user.ID, pending.Sub)
+	if errors.Is(err, store.ErrPortalSubjectTaken) {
+		h.auth.recordAuditAsyncFor(r, auditEventPortalLinkRefused, user.ID, false, map[string]any{"reason": "subject_taken", "sub": pending.Sub})
+		Error(w, http.StatusConflict, "This client portal account is already connected to another PatchMon account.")
+		return
+	}
+	if err != nil || !linked {
+		h.auth.recordAuditAsyncFor(r, auditEventPortalLinkRefused, user.ID, false, map[string]any{"reason": "already_linked", "sub": pending.Sub})
+		Error(w, http.StatusConflict, "This account is already connected to a client portal account. Start again from the client portal.")
+		return
+	}
+	h.auth.recordAuditAsyncFor(r, auditEventPortalLinkConfirmed, user.ID, true, map[string]any{"sub": pending.Sub, "issuer": pending.Issuer})
+	sub := pending.Sub
+	user.PortalSubject = &sub
+	if status, msg := h.startSession(w, r, user); status != 0 {
+		Error(w, status, msg)
+		return
+	}
+	h.auth.recordAuditAsyncFor(r, auditEventPortalLogin, user.ID, true, map[string]any{"sub": pending.Sub, "issuer": pending.Issuer, "method": "owner_confirmed"})
+	JSON(w, http.StatusOK, map[string]any{"redirect": "/"})
+}
+
+func portalAuditMeta(c *portalhandoff.Claims, method string) map[string]any {
+	m := map[string]any{"sub": c.Subject, "issuer": c.Issuer, "jti": c.ID}
+	if method != "" {
+		m["method"] = method
+	}
+	return m
+}
+
+func (h *PortalHandoffHandler) refuse(r *http.Request, c *portalhandoff.Claims, userID, reason string) {
+	m := portalAuditMeta(c, "")
+	m["reason"] = reason
+	m["email"] = c.Email
+	h.auth.recordAuditAsyncFor(r, auditEventPortalLoginRefused, userID, false, m)
+	h.logRefusal(r, reason, c)
+}
+
+func (h *PortalHandoffHandler) refuseAssertion(r *http.Request, err error) {
+	var e *portalhandoff.Error
+	if !errors.As(err, &e) {
+		h.logRefusal(r, "invalid_assertion", nil)
+		return
+	}
+	if e.Signed {
+		h.auth.recordAuditAsyncFor(r, auditEventPortalLoginRefused, "", false, map[string]any{"reason": e.Code, "sub": e.Subject})
+	}
+	h.logRefusal(r, e.Code, nil)
+}
+
+func (h *PortalHandoffHandler) logRefusal(r *http.Request, reason string, c *portalhandoff.Claims) {
+	if h.log == nil {
+		return
+	}
+	attrs := []any{"reason", reason, "ip", requestClientIP(r)}
+	if host := hostctx.TenantHostKey(r.Context()); host != "" {
+		attrs = append(attrs, "host", host)
+	}
+	if c != nil {
+		attrs = append(attrs, "sub", c.Subject)
+	}
+	h.log.Warn("portal sign-in refused", attrs...)
+}
+
+func (h *PortalHandoffHandler) logError(msg string, err error) {
+	if h.log != nil {
+		h.log.Error(msg, "error", err)
+	}
+}
+
+// GetSettings handles GET /api/v1/auth/portal/settings.
+func (h *PortalHandoffHandler) GetSettings(w http.ResponseWriter, r *http.Request) {
+	if h.audience(r.Context()) == "" {
+		Error(w, http.StatusNotFound, "Not found")
+		return
+	}
+	s, err := h.settings.GetFirst(r.Context())
+	if err != nil {
+		Error(w, http.StatusInternalServerError, "Failed to load settings")
+		return
+	}
+	role, _ := r.Context().Value(middleware.UserRoleKey).(string)
+	JSON(w, http.StatusOK, map[string]any{"portal_signin_enabled": s.PortalSigninEnabled, "can_change": role == "superadmin"})
+}
+
+// UpdateSettings handles PUT /api/v1/auth/portal/settings; superadmins only.
+func (h *PortalHandoffHandler) UpdateSettings(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	if h.audience(ctx) == "" {
+		Error(w, http.StatusNotFound, "Not found")
+		return
+	}
+	if role, _ := ctx.Value(middleware.UserRoleKey).(string); role != "superadmin" {
+		Error(w, http.StatusForbidden, "Only a superadmin can turn sign-in through the client portal on or off")
+		return
+	}
+	var req struct {
+		Enabled *bool `json:"portal_signin_enabled"`
+	}
+	if err := decodeJSON(r, &req); err != nil || req.Enabled == nil {
+		Error(w, http.StatusBadRequest, "portal_signin_enabled (true or false) is required")
+		return
+	}
+	s, err := h.settings.GetFirst(ctx)
+	if err != nil {
+		Error(w, http.StatusInternalServerError, "Failed to load settings")
+		return
+	}
+	if s.PortalSigninEnabled != *req.Enabled {
+		if err := h.settings.SetPortalSigninEnabled(ctx, s.ID, *req.Enabled); err != nil {
+			Error(w, http.StatusInternalServerError, "Failed to update settings")
+			return
+		}
+		actor, _ := ctx.Value(middleware.UserIDKey).(string)
+		if h.auth != nil && h.auth.audit != nil {
+			entry := newAuditEntry(r, auditEventPortalSettingChanged, actor, "", true, map[string]any{"from": s.PortalSigninEnabled, "to": *req.Enabled})
+			if err := h.auth.audit.Record(ctx, entry); err != nil {
+				h.logError("portal setting audit write failed", err)
+			}
+		}
+	}
+	JSON(w, http.StatusOK, map[string]any{"portal_signin_enabled": *req.Enabled, "can_change": true})
+}

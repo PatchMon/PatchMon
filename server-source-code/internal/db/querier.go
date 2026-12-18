@@ -632,6 +632,7 @@ type Querier interface {
 	// input rather than a takeover (the oidc_sub cross-check blocks a second such
 	// login) but should not reach account matching at all.
 	GetUserByOidcSubOrEmail(ctx context.Context, arg GetUserByOidcSubOrEmailParams) (User, error)
+	GetUserByPortalSubject(ctx context.Context, portalSubject *string) (User, error)
 	GetUserByUsername(ctx context.Context, lower string) (User, error)
 	GetUserByUsernameOrEmail(ctx context.Context, lower string) (User, error)
 	GetUserRoleForShare(ctx context.Context, id string) (GetUserRoleForShareRow, error)
@@ -708,6 +709,8 @@ type Querier interface {
 	LicenseSeatLock(ctx context.Context) error
 	LinkUserOidcByRelinkAllowance(ctx context.Context, arg LinkUserOidcByRelinkAllowanceParams) (int64, error)
 	LinkUserOidcIfUnlinked(ctx context.Context, arg LinkUserOidcIfUnlinkedParams) (int64, error)
+	LinkUserPortalIfUnlinked(ctx context.Context, arg LinkUserPortalIfUnlinkedParams) (int64, error)
+	LinkUserPortalWithoutCredential(ctx context.Context, arg LinkUserPortalWithoutCredentialParams) (int64, error)
 	ListActiveAlertsByType(ctx context.Context, type_ string) ([]ListActiveAlertsByTypeRow, error)
 	ListActiveComplianceScans(ctx context.Context) ([]ListActiveComplianceScansRow, error)
 	ListActivePatchRuns(ctx context.Context) ([]ListActivePatchRunsRow, error)
@@ -1010,6 +1013,7 @@ type Querier interface {
 	SetPendingTrial(ctx context.Context, arg SetPendingTrialParams) error
 	SetPolicyFireRollout(ctx context.Context, arg SetPolicyFireRolloutParams) error
 	SetPolicyPriority(ctx context.Context, arg SetPolicyPriorityParams) (int64, error)
+	SetPortalSigninEnabled(ctx context.Context, arg SetPortalSigninEnabledParams) (int64, error)
 	SetRolloutHostRun(ctx context.Context, arg SetRolloutHostRunParams) (int64, error)
 	SetRolloutHostStatus(ctx context.Context, arg SetRolloutHostStatusParams) (int64, error)
 	SetRolloutHostWaitingReasons(ctx context.Context, arg SetRolloutHostWaitingReasonsParams) error

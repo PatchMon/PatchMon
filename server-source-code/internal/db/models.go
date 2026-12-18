@@ -1161,6 +1161,7 @@ type Setting struct {
 	OidcEnforceHttps                bool             `json:"oidc_enforce_https"`
 	OidcTrustUnverifiedEmail        bool             `json:"oidc_trust_unverified_email"`
 	OidcLocalAuthFallback           bool             `json:"oidc_local_auth_fallback"`
+	PortalSigninEnabled             bool             `json:"portal_signin_enabled"`
 	MaxLoginAttempts                *int32           `json:"max_login_attempts"`
 	LockoutDurationMinutes          *int32           `json:"lockout_duration_minutes"`
 	SessionInactivityTimeoutMinutes *int32           `json:"session_inactivity_timeout_minutes"`
@@ -1248,6 +1249,7 @@ type User struct {
 	OidcProvider           *string          `json:"oidc_provider"`
 	OidcRelinkAllowedUntil pgtype.Timestamp `json:"oidc_relink_allowed_until"`
 	OidcRelinkEmail        *string          `json:"oidc_relink_email"`
+	PortalSubject          *string          `json:"portal_subject"`
 	AvatarUrl              *string          `json:"avatar_url"`
 	DiscordID              *string          `json:"discord_id"`
 	DiscordUsername        *string          `json:"discord_username"`

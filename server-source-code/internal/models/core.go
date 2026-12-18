@@ -23,6 +23,7 @@ type User struct {
 	UIPreferences          JSON       `db:"ui_preferences"`
 	OidcSub                *string    `db:"oidc_sub"`
 	OidcProvider           *string    `db:"oidc_provider"`
+	PortalSubject          *string    `db:"portal_subject"`
 	AvatarURL              *string    `db:"avatar_url"`
 	DiscordID              *string    `db:"discord_id"`
 	DiscordUsername        *string    `db:"discord_username"`
@@ -184,6 +185,7 @@ type Settings struct {
 	OidcEnforceHTTPS                bool       `db:"oidc_enforce_https"`
 	OidcTrustUnverifiedEmail        bool       `db:"oidc_trust_unverified_email"`
 	OidcLocalAuthFallback           bool       `db:"oidc_local_auth_fallback"`
+	PortalSigninEnabled             bool       `db:"portal_signin_enabled"`
 	MaxLoginAttempts                *int       `db:"max_login_attempts"`
 	LockoutDurationMinutes          *int       `db:"lockout_duration_minutes"`
 	SessionInactivityTimeoutMinutes *int       `db:"session_inactivity_timeout_minutes"`

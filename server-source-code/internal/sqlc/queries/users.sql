@@ -16,6 +16,18 @@ SELECT * FROM users WHERE LOWER(email) = LOWER($1);
 -- name: GetUserByOidcSub :one
 SELECT * FROM users WHERE oidc_sub = $1;
 
+-- name: GetUserByPortalSubject :one
+SELECT * FROM users WHERE portal_subject = $1;
+
+-- name: LinkUserPortalIfUnlinked :execrows
+UPDATE users SET portal_subject = sqlc.arg('portal_subject'), updated_at = NOW()
+WHERE id = sqlc.arg('id') AND portal_subject IS NULL;
+
+-- name: LinkUserPortalWithoutCredential :execrows
+UPDATE users SET portal_subject = sqlc.arg('portal_subject'), updated_at = NOW()
+WHERE id = sqlc.arg('id') AND portal_subject IS NULL AND is_active
+  AND password_hash IS NULL AND NOT tfa_enabled;
+
 -- name: GetUserByDiscordID :one
 SELECT * FROM users WHERE discord_id = $1;
 

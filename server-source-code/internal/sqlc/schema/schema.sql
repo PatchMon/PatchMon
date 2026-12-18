@@ -104,6 +104,7 @@ CREATE TABLE IF NOT EXISTS settings (
     oidc_enforce_https BOOLEAN NOT NULL DEFAULT true,
     oidc_trust_unverified_email BOOLEAN NOT NULL DEFAULT false,
     oidc_local_auth_fallback BOOLEAN NOT NULL DEFAULT false,
+    portal_signin_enabled BOOLEAN NOT NULL DEFAULT true,
     max_login_attempts INTEGER,
     lockout_duration_minutes INTEGER,
     session_inactivity_timeout_minutes INTEGER,
@@ -203,6 +204,7 @@ CREATE TABLE IF NOT EXISTS users (
     oidc_provider TEXT,
     oidc_relink_allowed_until TIMESTAMP(3),
     oidc_relink_email TEXT,
+    portal_subject TEXT,
     avatar_url TEXT,
     discord_id TEXT UNIQUE,
     discord_username TEXT,
@@ -217,6 +219,7 @@ CREATE TABLE IF NOT EXISTS users (
 
 CREATE UNIQUE INDEX IF NOT EXISTS users_username_lower_key ON users (LOWER(username));
 CREATE UNIQUE INDEX IF NOT EXISTS users_email_lower_key ON users (LOWER(email));
+CREATE UNIQUE INDEX IF NOT EXISTS users_portal_subject_key ON users (portal_subject) WHERE portal_subject IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS user_identifiers (
     identifier TEXT PRIMARY KEY,

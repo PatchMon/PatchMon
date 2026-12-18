@@ -111,3 +111,7 @@ UPDATE settings SET
     agent_ping_body_limit = COALESCE($36, agent_ping_body_limit),
     reboots_enabled = COALESCE($38, reboots_enabled)
 WHERE id = $37;
+
+-- name: SetPortalSigninEnabled :execrows
+UPDATE settings SET portal_signin_enabled = sqlc.arg('enabled'), updated_at = NOW()
+WHERE id = sqlc.arg('id');
