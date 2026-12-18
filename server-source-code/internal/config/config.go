@@ -171,6 +171,11 @@ type Config struct {
 	OidcEnforceHTTPS         bool
 	OidcTrustUnverifiedEmail bool
 
+	// Portal hand-off (env only): sign-in from the client portal into a registry context.
+	PortalHandoffPublicKeys string
+	PortalHandoffIssuer     string
+	PortalHandoffURL        string
+
 	// SSG (SCAP Security Guide) content directory for compliance scanning
 	SSGContentDir string
 
@@ -278,6 +283,10 @@ func Load() (*Config, error) {
 		OidcUserGroup:            getEnv("OIDC_USER_GROUP", ""),
 		OidcEnforceHTTPS:         getEnv("OIDC_ENFORCE_HTTPS", "true") != "false",
 		OidcTrustUnverifiedEmail: getEnv("OIDC_TRUST_UNVERIFIED_EMAIL", "") == "true",
+
+		PortalHandoffPublicKeys: strings.TrimSpace(getEnv("PORTAL_HANDOFF_PUBLIC_KEYS", "")),
+		PortalHandoffIssuer:     strings.TrimSpace(getEnv("PORTAL_HANDOFF_ISSUER", "")),
+		PortalHandoffURL:        strings.TrimSpace(getEnv("PORTAL_HANDOFF_URL", "")),
 
 		SSGContentDir:         getEnv("SSG_CONTENT_DIR", "./ssg-content"),
 		AdminMode:             getEnv("ADMIN_MODE", "") == "on",
@@ -391,7 +400,7 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("OIDC is enabled but missing required config: OIDC_ISSUER_URL, OIDC_CLIENT_ID, OIDC_CLIENT_SECRET, OIDC_REDIRECT_URI")
 		}
 	}
-	return nil
+	return c.validatePortalHandoff()
 }
 
 func lookupEnv(key, defaultVal string) string {

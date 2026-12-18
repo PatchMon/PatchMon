@@ -32,7 +32,8 @@ func IsUserIdentityConflict(err error) bool {
 
 // UsersStore provides user access.
 type UsersStore struct {
-	db database.DBProvider
+	db           database.DBProvider
+	signInPolicy SignInPolicyFunc
 }
 
 // NewUsersStore creates a new users store.
@@ -167,15 +168,15 @@ func oidcUserParams(u *models.User, oidcSub, oidcProvider string, avatarURL *str
 	}
 }
 
-// UpdateOidcLink links OIDC to an existing user.
-func (s *UsersStore) UpdateOidcLink(ctx context.Context, userID, oidcSub, oidcProvider string, avatarURL *string) error {
-	d := s.db.DB(ctx)
-	return d.Queries.UpdateUserOidcLink(ctx, db.UpdateUserOidcLinkParams{
+// LinkOidcByEmail links an OIDC subject only to a user with no other binding, password or 2FA, checked in the same statement.
+func (s *UsersStore) LinkOidcByEmail(ctx context.Context, userID, oidcSub, oidcProvider string, avatarURL *string) (bool, error) {
+	n, err := s.db.DB(ctx).Queries.LinkUserOidcByEmail(ctx, db.LinkUserOidcByEmailParams{
 		ID:           userID,
 		OidcSub:      &oidcSub,
 		OidcProvider: &oidcProvider,
 		AvatarUrl:    avatarURL,
 	})
+	return n == 1, err
 }
 
 // LinkOidcIfUnlinked links an OIDC subject to a user that has none yet, and reports whether it did.
@@ -375,6 +376,18 @@ func (s *UsersStore) CreateDiscordUser(ctx context.Context, id, username, email,
 	return d.Queries.CreateDiscordUser(ctx, arg)
 }
 
+// AdoptDiscordByEmail links Discord only to a user with no other binding, password or 2FA, checked in the same statement.
+func (s *UsersStore) AdoptDiscordByEmail(ctx context.Context, userID, discordID, username string, avatar *string) (bool, error) {
+	n, err := s.db.DB(ctx).Queries.AdoptUserDiscordByEmail(ctx, db.AdoptUserDiscordByEmailParams{
+		ID:              userID,
+		DiscordID:       &discordID,
+		DiscordUsername: &username,
+		DiscordAvatar:   avatar,
+		DiscordLinkedAt: pgtime.From(time.Now()),
+	})
+	return n == 1, err
+}
+
 // UpdateDiscordLink links Discord to an existing user.
 func (s *UsersStore) UpdateDiscordLink(ctx context.Context, userID, discordID, username string, avatar *string) error {
 	d := s.db.DB(ctx)
@@ -495,7 +508,29 @@ type ProfileChanges struct {
 
 // UpdateProfile writes only the profile columns present in ch, leaving role and is_active untouched.
 func (s *UsersStore) UpdateProfile(ctx context.Context, userID string, ch ProfileChanges) error {
-	n, err := s.db.DB(ctx).Queries.UpdateUserProfile(ctx, db.UpdateUserProfileParams{
+	if ch.Email == nil {
+		return s.updateProfile(ctx, s.db.DB(ctx).Queries, userID, ch)
+	}
+	return s.inAdminTx(ctx, func(q *db.Queries) error {
+		b, err := q.GetUserByIDForUpdate(ctx, userID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrUserNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if err := s.updateProfile(ctx, q, userID, ch); err != nil {
+			return err
+		}
+		if b.IsActive && b.Role == "superadmin" && b.PortalSubject != nil && !PortalEmailsMatch(*ch.Email, b.Email) {
+			return superadminCanSignIn(ctx, q, s.signInPolicy, wayInChange{noPortal: userID})
+		}
+		return nil
+	})
+}
+
+func (s *UsersStore) updateProfile(ctx context.Context, q *db.Queries, userID string, ch ProfileChanges) error {
+	n, err := q.UpdateUserProfile(ctx, db.UpdateUserProfileParams{
 		Username:     ch.Username,
 		Email:        ch.Email,
 		SetFirstName: ch.SetFirstName,
@@ -511,7 +546,7 @@ func (s *UsersStore) UpdateProfile(ctx context.Context, userID string, ch Profil
 		return err
 	}
 	if n == 0 {
-		_, err := s.db.DB(ctx).Queries.GetUserByID(ctx, userID)
+		_, err := q.GetUserByID(ctx, userID)
 		switch {
 		case errors.Is(err, pgx.ErrNoRows):
 			return ErrUserNotFound

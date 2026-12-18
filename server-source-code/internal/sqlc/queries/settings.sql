@@ -37,38 +37,55 @@ UPDATE settings SET
     discord_client_secret = $31,
     discord_redirect_uri = $32,
     discord_button_text = $33,
-    oidc_enabled = $34,
-    oidc_issuer_url = $35,
-    oidc_client_id = $36,
-    oidc_client_secret = $37,
-    oidc_redirect_uri = $38,
-    oidc_scopes = $39,
-    oidc_auto_create_users = $40,
-    oidc_default_role = $41,
-    oidc_disable_local_auth = $42,
-    oidc_button_text = $43,
-    oidc_sync_roles = $44,
-    oidc_admin_group = $45,
-    oidc_superadmin_group = $46,
-    oidc_host_manager_group = $47,
-    oidc_readonly_group = $48,
-    oidc_user_group = $49,
-    oidc_enforce_https = $50,
-    logo_dark_data = $51,
-    logo_light_data = $52,
-    favicon_data = $53,
-    logo_dark_content_type = $54,
-    logo_light_content_type = $55,
-    favicon_content_type = $56,
-    compliance_scan_interval = $57,
-    package_cache_refresh_mode = $58,
-    package_cache_refresh_max_age = $59,
-    oidc_trust_unverified_email = $60,
-    oidc_local_auth_fallback = $61,
-    apt_disable_retries = $62,
-    calendar_feeds_enabled = $64,
-    calendar_feed_max_detail = $65
-WHERE id = $63;
+    logo_dark_data = $34,
+    logo_light_data = $35,
+    favicon_data = $36,
+    logo_dark_content_type = $37,
+    logo_light_content_type = $38,
+    favicon_content_type = $39,
+    compliance_scan_interval = $40,
+    package_cache_refresh_mode = $41,
+    package_cache_refresh_max_age = $42,
+    apt_disable_retries = $43,
+    calendar_feeds_enabled = $44,
+    calendar_feed_max_detail = $45
+WHERE id = $46;
+
+-- name: UpdateOidcSettings :exec
+UPDATE settings SET
+    updated_at = NOW(),
+    oidc_enabled = sqlc.arg(oidc_enabled),
+    oidc_issuer_url = sqlc.arg(oidc_issuer_url),
+    oidc_client_id = sqlc.arg(oidc_client_id),
+    oidc_client_secret = sqlc.arg(oidc_client_secret),
+    oidc_redirect_uri = sqlc.arg(oidc_redirect_uri),
+    oidc_scopes = sqlc.arg(oidc_scopes),
+    oidc_auto_create_users = sqlc.arg(oidc_auto_create_users),
+    oidc_default_role = sqlc.arg(oidc_default_role),
+    oidc_disable_local_auth = sqlc.arg(oidc_disable_local_auth),
+    oidc_button_text = sqlc.arg(oidc_button_text),
+    oidc_sync_roles = sqlc.arg(oidc_sync_roles),
+    oidc_admin_group = sqlc.arg(oidc_admin_group),
+    oidc_superadmin_group = sqlc.arg(oidc_superadmin_group),
+    oidc_host_manager_group = sqlc.arg(oidc_host_manager_group),
+    oidc_readonly_group = sqlc.arg(oidc_readonly_group),
+    oidc_user_group = sqlc.arg(oidc_user_group),
+    oidc_enforce_https = sqlc.arg(oidc_enforce_https),
+    oidc_trust_unverified_email = sqlc.arg(oidc_trust_unverified_email),
+    oidc_local_auth_fallback = sqlc.arg(oidc_local_auth_fallback)
+WHERE id = sqlc.arg(id);
+
+-- name: RecordSettingsVersionCheck :exec
+UPDATE settings SET
+    updated_at = NOW(),
+    last_update_check = sqlc.arg(last_update_check),
+    latest_version = COALESCE(sqlc.narg(latest_version), latest_version),
+    update_available = COALESCE(sqlc.narg(update_available), update_available)
+WHERE id = sqlc.arg(id);
+
+-- name: RecordSettingsMetricsSent :exec
+UPDATE settings SET updated_at = NOW(), metrics_last_sent = sqlc.arg(metrics_last_sent)
+WHERE id = sqlc.arg(id);
 
 -- name: UpdateSettingsConfig :exec
 UPDATE settings SET
@@ -111,3 +128,7 @@ UPDATE settings SET
     agent_ping_body_limit = COALESCE($36, agent_ping_body_limit),
     reboots_enabled = COALESCE($38, reboots_enabled)
 WHERE id = $37;
+
+-- name: SetPortalSigninEnabled :execrows
+UPDATE settings SET portal_signin_enabled = sqlc.arg('enabled'), updated_at = NOW()
+WHERE id = sqlc.arg('id');

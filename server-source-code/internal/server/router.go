@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io/fs"
 	"net/http"
+	"sort"
 	"strings"
 	"time"
 
@@ -98,6 +99,9 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 	dashboardPrefsStore := store.NewDashboardPreferencesStore(dbProvider)
 
 	enc, _ := util.NewEncryption()
+	signInPolicy := handler.SignInPolicy(cfg, enc)
+	usersStore.WithSignInPolicy(signInPolicy)
+	settingsStore.WithSignInPolicy(signInPolicy)
 	if lic == nil {
 		kr, _ := license.CompiledKeyring()
 		lic = license.NewService(store.NewLicenseStore(dbProvider), kr, ctxRegistry, license.ConfigFromEnv(cfg.AdminMode, ctxRegistry != nil, cfg.Version), log)
@@ -162,6 +166,12 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 		oidcHandler = handler.NewOidcHandler(cfg, resolvedPtr, resolved, oidcClient, valid, store.NewOidcSessionStore(redisResolver), usersStore, authHandler, settingsStore, enc, log).WithPermissions(permissionsStore).WithLicense(lic)
 		authHandler.WithLocalAuthPolicy(oidcHandler)
 	}
+	var portalHandler *handler.PortalHandoffHandler
+	if rdb != nil {
+		portalHandler = handler.NewPortalHandoffHandler(cfg, resolved, store.NewPortalHandoffStore(redisResolver), store.NewOidcSessionStore(redisResolver), usersStore, settingsStore, authHandler, log)
+		oidcHandler.WithPortalHandoff(portalHandler)
+	}
+	logPortalHandoffConfig(cfg, ctxRegistry != nil, log)
 	var discordHandler *handler.DiscordHandler
 	if rdb != nil {
 		discordHandler = handler.NewDiscordHandler(cfg, resolved, settingsStore, usersStore, store.NewDiscordSessionStore(redisResolver), dashboardPrefsStore, authHandler, enc, log)
@@ -473,6 +483,10 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 				})
 			})
 		}
+		// Public by design: each refuses with 404 unless the request carries a registry entry and the hand-off keys are set.
+		r.With(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitGeneral)).Get("/auth/portal/config", portalHandler.Config)
+		r.With(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitAuth)).Get("/auth/portal/login", portalHandler.Login)
+		r.With(middleware.RequireSameOrigin, middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitAuth)).Post("/auth/portal/callback", portalHandler.Callback)
 		if discordHandler != nil {
 			r.Get("/auth/discord/config", discordHandler.Config)
 			r.Get("/auth/discord/login", discordHandler.Login)
@@ -572,6 +586,8 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 				r.With(middleware.RequirePermission("can_manage_settings", permissionsStore)).Get("/auth/discord/settings", discordHandler.GetSettings)
 				r.With(middleware.RequirePermission("can_manage_settings", permissionsStore)).Put("/auth/discord/settings", discordHandler.UpdateSettings)
 			}
+			r.With(middleware.RequirePermission("can_manage_settings", permissionsStore)).Get("/auth/portal/settings", portalHandler.GetSettings)
+			r.With(middleware.RequirePermission("can_manage_settings", permissionsStore)).Put("/auth/portal/settings", portalHandler.UpdateSettings)
 			if oidcHandler != nil {
 				r.With(middleware.RequirePermission("can_manage_settings", permissionsStore)).Get("/auth/oidc/settings", oidcHandler.GetSettings)
 				r.With(middleware.RequirePermission("can_manage_settings", permissionsStore)).Put("/auth/oidc/settings", oidcHandler.UpdateSettings)
@@ -868,6 +884,7 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 			r.With(middleware.RequirePermission("can_manage_users", permissionsStore)).Delete("/auth/admin/users/{userId}", usersHandler.Delete)
 			r.With(middleware.RequirePermission("can_manage_users", permissionsStore)).Post("/auth/admin/users/{userId}/reset-password", usersHandler.ResetPassword)
 			r.With(middleware.RequirePermission("can_manage_users", permissionsStore)).Post("/auth/admin/users/{userId}/unlink-oidc", usersHandler.UnlinkOidc)
+			r.With(middleware.RequirePermission("can_manage_users", permissionsStore)).Post("/auth/admin/users/{userId}/unlink-portal", usersHandler.UnlinkPortal)
 			r.With(middleware.RequirePermission("can_manage_users", permissionsStore)).Get("/auth/admin/users/{userId}/api-tokens", usersHandler.CreatedTokens)
 			r.With(middleware.RateLimitPerUser(redisResolver, "reset-tfa", 10, 15*time.Minute), middleware.RequirePermission("can_manage_users", permissionsStore)).Post("/auth/admin/users/{userId}/reset-tfa", usersHandler.ResetTfa)
 
@@ -975,4 +992,20 @@ func calendarFeedRateKey(r *http.Request) string {
 	}
 	sum := sha256.Sum256([]byte(chi.URLParam(r, "secret")))
 	return id + ":" + hex.EncodeToString(sum[:8])
+}
+
+func logPortalHandoffConfig(cfg *config.Config, registry bool, log *slog.Logger) {
+	if log == nil || !cfg.PortalHandoffConfigured() {
+		return
+	}
+	if !registry {
+		log.Warn("PORTAL_HANDOFF_* is set but this server has no context registry, so sign-in through the client portal stays off")
+		return
+	}
+	kids := make([]string, 0, 2)
+	for kid := range cfg.PortalHandoffKeys() {
+		kids = append(kids, kid)
+	}
+	sort.Strings(kids)
+	log.Info("portal hand-off configured", "issuer", cfg.PortalHandoffIssuer, "url", cfg.PortalHandoffURL, "key_ids", strings.Join(kids, ","))
 }

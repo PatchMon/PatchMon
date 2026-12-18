@@ -1,0 +1,14 @@
+{
+  "note": "Test-only key derived from the seed 00..1f. Never use it outside tests.",
+  "seed_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+  "public_key_base64url": "A6EHv_POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg",
+  "kid": "golden-1",
+  "issuer": "https://portal.example.test",
+  "audience": "golden-ctx",
+  "nonce": "c3RhdGUtdmFsdWUtZnJvbS10aGUtY29udGV4dC0wMDE",
+  "header_json": "{\"alg\":\"EdDSA\",\"kid\":\"golden-1\",\"typ\":\"JWT\"}",
+  "claims_json": "{\"iss\":\"https://portal.example.test\",\"aud\":\"golden-ctx\",\"sub\":\"contact:42\",\"email\":\"ada@example.test\",\"given_name\":\"Ada\",\"family_name\":\"Lovelace\",\"nonce\":\"c3RhdGUtdmFsdWUtZnJvbS10aGUtY29udGV4dC0wMDE\",\"jti\":\"0f8e2c4a9b7d4e1f8a3c5b6d7e8f9a0b\",\"iat\":1797379200,\"exp\":1797379260,\"owner\":false}",
+  "token": "eyJhbGciOiJFZERTQSIsImtpZCI6ImdvbGRlbi0xIiwidHlwIjoiSldUIn0.eyJpc3MiOiJodHRwczovL3BvcnRhbC5leGFtcGxlLnRlc3QiLCJhdWQiOiJnb2xkZW4tY3R4Iiwic3ViIjoiY29udGFjdDo0MiIsImVtYWlsIjoiYWRhQGV4YW1wbGUudGVzdCIsImdpdmVuX25hbWUiOiJBZGEiLCJmYW1pbHlfbmFtZSI6IkxvdmVsYWNlIiwibm9uY2UiOiJjM1JoZEdVdGRtRnNkV1V0Wm5KdmJTMTBhR1V0WTI5dWRHVjRkQzB3TURFIiwianRpIjoiMGY4ZTJjNGE5YjdkNGUxZjhhM2M1YjZkN2U4ZjlhMGIiLCJpYXQiOjE3OTczNzkyMDAsImV4cCI6MTc5NzM3OTI2MCwib3duZXIiOmZhbHNlfQ.8L4HVpmtnL9nMwwwOx7_ePBpj8dYj13sExTQljkmRklJ5O9e5KrlIkCtx95rMp7V5I5zyFFhd6apGewwgk-DBQ",
+  "verify_at_unix": 1797379210,
+  "portal_handoff_public_keys": "golden-1=A6EHv_POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg"
+}

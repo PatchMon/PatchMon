@@ -178,7 +178,8 @@ export const AuthProvider = ({ children }) => {
 			const urlParams = new URLSearchParams(window.location.search);
 			const ssoReturn =
 				urlParams.get("oidc") === "success" ||
-				urlParams.get("discord") === "success";
+				urlParams.get("discord") === "success" ||
+				urlParams.get("portal") === "success";
 
 			// Strip the SSO marker from the URL IMMEDIATELY (before any fetch fires) so it
 			// cannot leak via Referer headers to cross-origin requests (avatar URLs, GitHub
@@ -580,7 +581,11 @@ export const AuthProvider = ({ children }) => {
 					};
 				}
 
-				return { success: false, error: data.error || "Update failed" };
+				return {
+					success: false,
+					error: data.error || "Update failed",
+					status: response.status,
+				};
 			}
 		} catch (error) {
 			// Check for CORS/network errors first
@@ -608,14 +613,18 @@ export const AuthProvider = ({ children }) => {
 		}
 	};
 
-	const changePassword = async (currentPassword, newPassword) => {
+	const changePassword = async (currentPassword, newPassword, tfaToken) => {
 		try {
 			const fetchOptions = {
 				method: "PUT",
 				headers: {
 					"Content-Type": "application/json",
 				},
-				body: JSON.stringify({ currentPassword, newPassword }),
+				body: JSON.stringify(
+					tfaToken
+						? { currentPassword, newPassword, token: tfaToken }
+						: { currentPassword, newPassword },
+				),
 				credentials: "include",
 			};
 			if (token) {
@@ -650,6 +659,7 @@ export const AuthProvider = ({ children }) => {
 				return {
 					success: false,
 					error: data.error || "Password change failed",
+					code: data.code,
 				};
 			}
 		} catch (error) {
@@ -816,6 +826,8 @@ export const AuthProvider = ({ children }) => {
 					devLog(
 						"No admin users, but OIDC can handle first user - bypassing welcome page",
 					);
+					setNeedsFirstTimeSetup(false);
+				} else if (!data.hasAdminUsers && data.portal?.canBypassWelcome) {
 					setNeedsFirstTimeSetup(false);
 				} else {
 					setNeedsFirstTimeSetup(!data.hasAdminUsers);

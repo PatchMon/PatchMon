@@ -22,6 +22,7 @@ const tokenTypeAccess = "access"
 const UserIDKey contextKey = "user_id"
 const UserRoleKey contextKey = "user_role"
 const SessionIDKey contextKey = "session_id"
+const TokenIssuedAtKey contextKey = "token_iat"
 
 // UserActivityHeader marks a request as the direct result of a person using the
 // UI. Only these requests slide the inactivity window. The frontend polls several
@@ -156,6 +157,9 @@ func AuthWithSessionCheck(cfg *config.Config, sessionsStore *store.SessionsStore
 			ctx = context.WithValue(ctx, UserRoleKey, role)
 			if sessionID != "" {
 				ctx = context.WithValue(ctx, SessionIDKey, sessionID)
+			}
+			if iat, ok := claims["iat"].(float64); ok {
+				ctx = context.WithValue(ctx, TokenIssuedAtKey, int64(iat))
 			}
 			next.ServeHTTP(w, r.WithContext(ctx))
 		})

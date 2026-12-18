@@ -1884,6 +1884,8 @@ The first time you open a fresh PatchMon install in a browser, you see the **fir
 
 The wizard only runs while no admin user exists in the database. Once the superadmin account is created, the wizard disappears forever and the login page takes over.
 
+> **PatchMon Cloud:** a new Cloud instance has no setup wizard. The person who signed up for it opens the instance and clicks **Continue with your PatchMon account**, which makes them its first superadmin. See [Signing in with your PatchMon account](#signing-in-with-your-patchmon-account).
+
 This page walks through every step so you know what to expect.
 
 #### Prerequisites
@@ -2543,6 +2545,16 @@ OIDC_DEFAULT_ROLE=user
 OIDC_BUTTON_TEXT=Login with Keycloak
 ```
 
+#### Client Portal Sign-in (PatchMon Cloud)
+
+These three variables let PatchMon Cloud instances accept **Continue with your PatchMon account** sign-ins from the PatchMon client portal. They have no effect on a self-hosted server: leave them unset. If any one of them is set, all three must be set and valid, or the server will not start. They are read from the environment only, at startup. See [Signing in with your PatchMon account](#signing-in-with-your-patchmon-account).
+
+| Variable | Default | Required | Description |
+|----------|---------|----------|-------------|
+| `PORTAL_HANDOFF_PUBLIC_KEYS` | _(none)_ | No | The client portal's public signing keys, as `keyid=key`, comma-separated. Each key is the base64 encoding of a 32-byte Ed25519 public key. List two while a key is being replaced. |
+| `PORTAL_HANDOFF_ISSUER` | _(none)_ | No | The issuer name the client portal puts in every sign-in it signs. Must match exactly. |
+| `PORTAL_HANDOFF_URL` | _(none)_ | No | The client portal address PatchMon sends the browser to. Must be an `https` URL with no user name, password or `#` fragment, and must not already contain `ctx` or `state` query parameters, which PatchMon adds. |
+
 ---
 
 ### 10. Compliance / SSG
@@ -3126,6 +3138,8 @@ How the link is made depends on whether the account can already sign in on its o
 
 - **The account has no password and no two-factor authentication** (for example one that was created by SSO and later unlinked): PatchMon links it straight away and signs the user in.
 - **The account has a PatchMon password or two-factor authentication**: the first SSO sign-in does not link it automatically. PatchMon shows a **Connect your SSO sign-in** page that names the account and its email address and asks for the account's PatchMon password once, plus the authenticator code if the account uses two-factor authentication. When they are correct, PatchMon links the SSO identity, applies role sync if it is on, and signs the user in. From then on SSO signs them straight in.
+- **The account signs in with Discord and has no password and no two-factor authentication**, or **is connected to a client portal sign-in** (see [Signing in with Your PatchMon Account](#signing-in-with-your-patchmon-account)): the SSO sign-in is refused with "Unable to sign in with this account". Such an account belongs to that sign-in and is never linked by email. To move a Discord-only user to SSO, set a PatchMon password for them first; they then confirm it once on the **Connect your SSO sign-in** page.
+- **A superadmin unlinked the account's client portal sign-in less than 24 hours ago**, and the account has no password and no two-factor authentication: the SSO sign-in is refused until those 24 hours have passed, because that window is kept for the user's next client portal sign-in.
 
 The confirmation page works when **Disable local auth** is on, because the password only proves the account is theirs alongside the SSO sign-in; it does not allow password sign-in. Wrong passwords count towards the normal sign-in lockout (`MAX_LOGIN_ATTEMPTS`, `LOCKOUT_DURATION_MINUTES`) and wrong codes towards the two-factor lockout. The page expires 10 minutes after the SSO sign-in; after that the user signs in with SSO again. Until the link is made, PatchMon does not change the account's role, name or avatar, and it does not create a second account with the same email. The audit log records each parked sign-in (`oidc_link_pending`), each wrong password or code (`oidc_link_refused`) and each confirmed link (`oidc_link_confirmed`), and wrong passwords and lockouts raise the same failed-login and account-locked notifications as the sign-in page. Repeated `oidc_link_pending` entries for an account whose owner never confirms can mean someone else has set that account's email to the SSO user's address: check the account before resetting its password.
 
@@ -3473,6 +3487,12 @@ What still works on such a plan:
 - **Discord sign-in** is separate and is not affected.
 
 To change your plan, open **Billing** in PatchMon, or ask the person who manages billing for your account.
+
+#### Signing in with Your PatchMon Account (PatchMon Cloud) {#signing-in-with-your-patchmon-account}
+
+PatchMon Cloud instances also offer **Continue with your PatchMon account** on the sign-in page, which signs people in with their PatchMon client portal account. It is separate from your own identity provider: it does not use the OIDC settings, is available whatever your plan, and does not stop OIDC sign-in from working. It does follow **Disable local auth**: while that is on, the button is hidden and such sign-ins are refused, so OIDC stays the only way in.
+
+Only people who already have an active user in the instance can use it, matched by email address the first time; it never creates users, apart from making the person who signed up for the instance its first superadmin. Two-factor authentication is still asked for. A superadmin can turn it off for the instance with the **Continue with your PatchMon account** switch in the **PatchMon account sign-in** panel of **Settings → OIDC / SSO**. Full details, including what users see the first time, are in the admin guide under Users, Roles, and RBAC: Signing in with your PatchMon account.
 
 #### OIDC Banners / Restrictions Appearing When They Shouldn't
 

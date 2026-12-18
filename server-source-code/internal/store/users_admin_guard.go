@@ -27,6 +27,7 @@ var (
 	ErrCallerChanged = errors.New("caller's role or activation changed")
 	// ErrUsernameOrEmailTaken means another user already has the username or email.
 	ErrUsernameOrEmailTaken = errors.New("username or email already exists")
+	ErrLastWayIn            = errors.New("change would leave no superadmin able to sign in")
 )
 
 // SetupCompleted reports whether first-run setup has finished: the install
@@ -181,6 +182,15 @@ func (s *UsersStore) ApplyAdminEdit(ctx context.Context, id string, expect Admin
 				return ErrLastAdmin
 			}
 		}
+		lostRole := b.IsActive && b.Role == "superadmin" && (!a.IsActive || a.Role != "superadmin")
+		movedEmail := b.IsActive && b.Role == "superadmin" && b.PortalSubject != nil && !PortalEmailsMatch(a.Email, b.Email)
+		if lostRole || movedEmail {
+			ch := wayInChange{}
+			if movedEmail {
+				ch.noPortal = id
+			}
+			return superadminCanSignIn(ctx, q, s.signInPolicy, ch)
+		}
 		return nil
 	})
 	if err != nil {
@@ -223,7 +233,13 @@ func (s *UsersStore) DeleteKeepingAdmin(ctx context.Context, id string, expect A
 				}
 			}
 		}
-		return q.DeleteUser(ctx, id)
+		if err := q.DeleteUser(ctx, id); err != nil {
+			return err
+		}
+		if target.IsActive && target.Role == "superadmin" {
+			return superadminCanSignIn(ctx, q, s.signInPolicy, wayInChange{})
+		}
+		return nil
 	})
 }
 
@@ -258,7 +274,7 @@ func (s *UsersStore) ApplyOidcRoleSync(ctx context.Context, id string, p OidcLog
 		if !b.IsActive {
 			return nil
 		}
-		guard, err = oidcRoleSyncGuard(ctx, q, b, role)
+		guard, err = oidcRoleSyncGuard(ctx, q, b, role, s.signInPolicy)
 		if err != nil {
 			return err
 		}
@@ -335,7 +351,7 @@ func (s *UsersStore) RecordOidcLoginKeepRole(ctx context.Context, id string, p O
 	return stored, nil
 }
 
-func oidcRoleSyncGuard(ctx context.Context, q *db.Queries, b db.User, role string) (refusal, err error) {
+func oidcRoleSyncGuard(ctx context.Context, q *db.Queries, b db.User, role string, policy SignInPolicyFunc) (refusal, err error) {
 	if b.Role == "superadmin" && role != "superadmin" {
 		n, cerr := q.CountSuperadmins(ctx)
 		if cerr != nil {
@@ -354,7 +370,55 @@ func oidcRoleSyncGuard(ctx context.Context, q *db.Queries, b db.User, role strin
 			return ErrLastAdmin, nil
 		}
 	}
+	if b.Role == "superadmin" && role != "superadmin" {
+		if werr := superadminCanSignIn(ctx, q, policy, wayInChange{notSuperadmin: b.ID}); werr != nil {
+			if errors.Is(werr, ErrLastWayIn) {
+				return werr, nil
+			}
+			return nil, werr
+		}
+	}
 	return nil, nil
+}
+
+type wayInChange struct {
+	notSuperadmin string
+	noPortal      string
+}
+
+// superadminCanSignIn runs inside the admin-set lock against the state after the write.
+func superadminCanSignIn(ctx context.Context, q *db.Queries, policy SignInPolicyFunc, ch wayInChange) error {
+	if policy == nil {
+		return nil
+	}
+	row, err := q.GetFirstSettings(ctx)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	st := dbSettingToModel(row)
+	p := policy(ctx, &st)
+	if !p.Applies {
+		return nil
+	}
+	rows, err := q.ListActiveSuperadminSignIns(ctx)
+	if err != nil {
+		return err
+	}
+	for _, u := range rows {
+		switch {
+		case u.ID == ch.notSuperadmin:
+		case !p.LocalAuthOff && u.HasPassword:
+			return nil
+		case !p.LocalAuthOff && st.PortalSigninEnabled && u.HasPortal && u.ID != ch.noPortal:
+			return nil
+		case p.SSOUsable && p.SSOMatches != nil && u.OidcSub != nil && u.OidcProvider != nil && p.SSOMatches(*u.OidcProvider):
+			return nil
+		}
+	}
+	return ErrLastWayIn
 }
 
 func lockExpected(ctx context.Context, q *db.Queries, id string, expect AdminEditExpect, caller CallerExpect, newRole string) (db.User, error) {

@@ -56,6 +56,11 @@ import { isRenderableAvatarSrc } from "../utils/avatar";
 import { emailError } from "../utils/email";
 import { ambientColours } from "../utils/glassStyle";
 import { humaniseIdentifier } from "../utils/humanise";
+import {
+	markPortalReauth,
+	PORTAL_BUTTON_TEXT,
+	PORTAL_LOGIN_URL,
+} from "../utils/portalAssertion";
 import { usernameAtError } from "../utils/username";
 
 const UI_STYLE_OPTIONS = [
@@ -179,6 +184,19 @@ const Profile = () => {
 
 	// Check if user is OIDC user
 	const isOIDCUser = user?.oidc_sub || user?.oidc_provider;
+	const settingFirstPassword = user?.can_set_first_password === true;
+	const tfaCodeId = useId();
+	const [firstPasswordCode, setFirstPasswordCode] = useState("");
+	const [needsTfaCode, setNeedsTfaCode] = useState(false);
+	const [reauthNeeded, setReauthNeeded] = useState(false);
+	const { data: passwordTfaStatus } = useQuery({
+		queryKey: ["tfaStatus"],
+		queryFn: () => tfaAPI.status().then((res) => res.data),
+		enabled: settingFirstPassword,
+	});
+	const askForTfaCode =
+		settingFirstPassword &&
+		(passwordTfaStatus?.enabled === true || needsTfaCode);
 
 	const [profileData, setProfileData] = useState({
 		username: user?.username || "",
@@ -259,6 +277,9 @@ const Profile = () => {
 			if (result.success) {
 				setMessage({ type: "success", text: "Profile updated successfully!" });
 			} else {
+				if (result.status === 409) {
+					setProfileData((prev) => ({ ...prev, email: user?.email || "" }));
+				}
 				setMessage({
 					type: "error",
 					text: result.error || "Failed to update profile",
@@ -300,20 +321,40 @@ const Profile = () => {
 
 		try {
 			const result = await changePassword(
-				passwordData.currentPassword,
+				settingFirstPassword ? "" : passwordData.currentPassword,
 				passwordData.newPassword,
+				askForTfaCode ? firstPasswordCode.trim() : undefined,
 			);
+			if (!result.success && result.code === "reauth_required") {
+				setReauthNeeded(true);
+				return;
+			}
+			if (!result.success && result.code === "tfa_required") {
+				setNeedsTfaCode(true);
+			}
 			if (result.success) {
-				setMessage({ type: "success", text: "Password changed successfully!" });
+				setReauthNeeded(false);
+				setFirstPasswordCode("");
+				setMessage({
+					type: "success",
+					text: settingFirstPassword
+						? "Password set. You can now also sign in with your username and password."
+						: "Password changed successfully!",
+				});
 				setPasswordData({
 					currentPassword: "",
 					newPassword: "",
 					confirmPassword: "",
 				});
+				if (settingFirstPassword) await refetchUser?.();
 			} else {
 				setMessage({
 					type: "error",
-					text: result.error || "Failed to change password",
+					text:
+						result.error ||
+						(settingFirstPassword
+							? "Failed to set password"
+							: "Failed to change password"),
 				});
 			}
 		} catch (error) {
@@ -350,7 +391,12 @@ const Profile = () => {
 			short: "Profile",
 			icon: User,
 		},
-		{ id: "password", name: "Change Password", short: "Password", icon: Key },
+		{
+			id: "password",
+			name: settingFirstPassword ? "Set a Password" : "Change Password",
+			short: "Password",
+			icon: Key,
+		},
 		...(isOIDCUser
 			? []
 			: [
@@ -913,40 +959,51 @@ const Profile = () => {
 						<form onSubmit={handlePasswordSubmit} className="space-y-6">
 							<div>
 								<h3 className="text-lg font-medium text-secondary-900 dark:text-white mb-4">
-									Change Password
+									{settingFirstPassword ? "Set a Password" : "Change Password"}
 								</h3>
+								{settingFirstPassword && (
+									<p className="-mt-2 mb-4 text-sm text-secondary-600 dark:text-secondary-300">
+										Your account has no PatchMon password yet. Set one so you
+										can also sign in with your username and password. Setting it
+										signs you out on your other devices and removes your
+										remembered devices, AI assistant connections and calendar
+										feeds.
+									</p>
+								)}
 								<div className="space-y-4">
-									<div>
-										<label
-											htmlFor={currentPasswordId}
-											className="block text-sm font-medium text-secondary-700 dark:text-secondary-200"
-										>
-											Current Password
-										</label>
-										<div className="mt-1 relative">
-											<input
-												type={showPasswords.current ? "text" : "password"}
-												name="currentPassword"
-												id={currentPasswordId}
-												value={passwordData.currentPassword}
-												onChange={handleInputChange}
-												className="block w-full border-secondary-300 dark:border-secondary-600 rounded-md shadow-sm focus:ring-primary-500 focus:border-primary-500 pl-10 pr-10 bg-white dark:bg-secondary-700 text-secondary-900 dark:text-white"
-												required
-											/>
-											<Key className="absolute left-3 top-1/2 transform -translate-y-1/2 h-4 w-4 text-secondary-400 dark:text-white" />
-											<button
-												type="button"
-												onClick={() => togglePasswordVisibility("current")}
-												className="absolute right-3 top-1/2 transform -translate-y-1/2 text-secondary-400 dark:text-white hover:text-secondary-600 dark:hover:text-secondary-300"
+									{!settingFirstPassword && (
+										<div>
+											<label
+												htmlFor={currentPasswordId}
+												className="block text-sm font-medium text-secondary-700 dark:text-secondary-200"
 											>
-												{showPasswords.current ? (
-													<EyeOff className="h-4 w-4" />
-												) : (
-													<Eye className="h-4 w-4" />
-												)}
-											</button>
+												Current Password
+											</label>
+											<div className="mt-1 relative">
+												<input
+													type={showPasswords.current ? "text" : "password"}
+													name="currentPassword"
+													id={currentPasswordId}
+													value={passwordData.currentPassword}
+													onChange={handleInputChange}
+													className="block w-full border-secondary-300 dark:border-secondary-600 rounded-md shadow-sm focus:ring-primary-500 focus:border-primary-500 pl-10 pr-10 bg-white dark:bg-secondary-700 text-secondary-900 dark:text-white"
+													required
+												/>
+												<Key className="absolute left-3 top-1/2 transform -translate-y-1/2 h-4 w-4 text-secondary-400 dark:text-white" />
+												<button
+													type="button"
+													onClick={() => togglePasswordVisibility("current")}
+													className="absolute right-3 top-1/2 transform -translate-y-1/2 text-secondary-400 dark:text-white hover:text-secondary-600 dark:hover:text-secondary-300"
+												>
+													{showPasswords.current ? (
+														<EyeOff className="h-4 w-4" />
+													) : (
+														<Eye className="h-4 w-4" />
+													)}
+												</button>
+											</div>
 										</div>
-									</div>
+									)}
 
 									<div>
 										<label
@@ -1016,8 +1073,60 @@ const Profile = () => {
 											</button>
 										</div>
 									</div>
+
+									{askForTfaCode && (
+										<div>
+											<label
+												htmlFor={tfaCodeId}
+												className="block text-sm font-medium text-secondary-700 dark:text-secondary-200"
+											>
+												Authenticator code
+											</label>
+											<input
+												id={tfaCodeId}
+												type="text"
+												autoComplete="one-time-code"
+												maxLength={6}
+												value={firstPasswordCode}
+												onChange={(e) => setFirstPasswordCode(e.target.value)}
+												className="mt-1 block w-full border-secondary-300 dark:border-secondary-600 rounded-md shadow-sm focus:ring-primary-500 focus:border-primary-500 bg-white dark:bg-secondary-700 text-secondary-900 dark:text-white"
+												required
+											/>
+											<p className="mt-1 text-xs text-secondary-500 dark:text-white">
+												Six characters from your authenticator app, or a backup
+												code.
+											</p>
+										</div>
+									)}
 								</div>
 							</div>
+
+							{settingFirstPassword && reauthNeeded && (
+								<div
+									role="alert"
+									className="p-4 rounded-md bg-warning-50 dark:bg-warning-900/20 border border-warning-200 dark:border-warning-800"
+								>
+									<p className="text-sm text-warning-800 dark:text-warning-200">
+										For your security, sign in again before you set a password.
+										You come back to this page afterwards.
+									</p>
+									<button
+										type="button"
+										onClick={() => {
+											markPortalReauth();
+											window.location.href = PORTAL_LOGIN_URL;
+										}}
+										className="btn-outline mt-3 gap-2 min-h-[44px] md:min-h-0"
+									>
+										<img
+											src="/assets/logo_square_default.svg"
+											alt=""
+											className="h-5 w-5"
+										/>
+										{PORTAL_BUTTON_TEXT}
+									</button>
+								</div>
+							)}
 
 							<div className="flex justify-end">
 								<button
@@ -1026,7 +1135,13 @@ const Profile = () => {
 									className="btn-primary w-full sm:w-auto disabled:opacity-50 disabled:cursor-not-allowed"
 								>
 									<Key className="h-4 w-4 mr-2" />
-									{isLoading ? "Changing..." : "Change Password"}
+									{settingFirstPassword
+										? isLoading
+											? "Setting..."
+											: "Set Password"
+										: isLoading
+											? "Changing..."
+											: "Change Password"}
 								</button>
 							</div>
 						</form>

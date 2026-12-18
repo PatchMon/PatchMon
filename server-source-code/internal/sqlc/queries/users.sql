@@ -16,6 +16,51 @@ SELECT * FROM users WHERE LOWER(email) = LOWER($1);
 -- name: GetUserByOidcSub :one
 SELECT * FROM users WHERE oidc_sub = $1;
 
+-- name: GetUserByPortalSubject :one
+SELECT * FROM users WHERE portal_subject = $1;
+
+-- name: LinkUserPortalIfUnlinked :execrows
+UPDATE users SET portal_subject = sqlc.arg('portal_subject'),
+    portal_relink_allowed_until = NULL, portal_relink_email = NULL, updated_at = NOW()
+WHERE id = sqlc.arg('id') AND portal_subject IS NULL
+  AND oidc_sub IS NULL AND oidc_provider IS NULL AND discord_id IS NULL
+  AND (oidc_relink_allowed_until IS NULL OR oidc_relink_allowed_until <= (NOW() AT TIME ZONE 'UTC'))
+  AND (portal_relink_allowed_until IS NULL
+       OR (portal_relink_allowed_until > (NOW() AT TIME ZONE 'UTC') AND email = portal_relink_email));
+
+-- name: ClearUserPortalLinkAllowRelink :one
+UPDATE users SET portal_subject = NULL,
+    portal_relink_allowed_until = (NOW() AT TIME ZONE 'UTC') + make_interval(secs => sqlc.arg(allow_seconds)::int),
+    portal_relink_email = email, updated_at = NOW()
+WHERE id = sqlc.arg(id) AND portal_subject IS NOT NULL
+RETURNING portal_relink_allowed_until;
+
+-- name: ReopenUserPortalRelink :one
+UPDATE users SET
+    portal_relink_allowed_until = (NOW() AT TIME ZONE 'UTC') + make_interval(secs => sqlc.arg(allow_seconds)::int),
+    portal_relink_email = email, updated_at = NOW()
+WHERE id = sqlc.arg(id) AND portal_subject IS NULL AND portal_relink_allowed_until IS NOT NULL
+RETURNING portal_relink_allowed_until;
+
+-- name: SetFirstPassword :execrows
+UPDATE users SET password_hash = sqlc.arg(password_hash), password_change_required = false, previous_password_hash = NULL, updated_at = NOW()
+WHERE id = sqlc.arg(id) AND is_active AND password_hash IS NULL
+  AND oidc_sub IS NULL AND oidc_provider IS NULL AND discord_id IS NULL;
+
+-- name: ListActiveSuperadminSignIns :many
+SELECT id, (password_hash IS NOT NULL)::BOOLEAN AS has_password, (portal_subject IS NOT NULL)::BOOLEAN AS has_portal, oidc_sub, oidc_provider
+FROM users WHERE role = 'superadmin' AND is_active;
+
+-- name: LinkUserPortalWithoutCredential :execrows
+UPDATE users SET portal_subject = sqlc.arg('portal_subject'),
+    portal_relink_allowed_until = NULL, portal_relink_email = NULL, updated_at = NOW()
+WHERE id = sqlc.arg('id') AND portal_subject IS NULL AND is_active
+  AND password_hash IS NULL AND NOT tfa_enabled
+  AND oidc_sub IS NULL AND oidc_provider IS NULL AND discord_id IS NULL
+  AND (oidc_relink_allowed_until IS NULL OR oidc_relink_allowed_until <= (NOW() AT TIME ZONE 'UTC'))
+  AND (portal_relink_allowed_until IS NULL
+       OR (portal_relink_allowed_until > (NOW() AT TIME ZONE 'UTC') AND email = portal_relink_email));
+
 -- name: GetUserByDiscordID :one
 SELECT * FROM users WHERE discord_id = $1;
 
@@ -112,11 +157,13 @@ UPDATE users SET
 WHERE id = sqlc.arg('id')
 RETURNING *;
 
--- name: UpdateUserOidcLink :exec
+-- name: LinkUserOidcByEmail :execrows
 UPDATE users SET
     oidc_sub = $1, oidc_provider = $2, avatar_url = $3,
     oidc_relink_allowed_until = NULL, oidc_relink_email = NULL, updated_at = NOW()
-WHERE id = $4;
+WHERE id = $4 AND oidc_sub IS NULL AND portal_subject IS NULL AND discord_id IS NULL
+  AND password_hash IS NULL AND NOT tfa_enabled
+  AND (portal_relink_allowed_until IS NULL OR portal_relink_allowed_until <= (NOW() AT TIME ZONE 'UTC'));
 
 -- name: UpdateUserOidcProvider :exec
 UPDATE users SET oidc_provider = $1, updated_at = NOW()
@@ -193,6 +240,15 @@ UPDATE users SET
     discord_linked_at = $4, updated_at = NOW()
 WHERE id = $5;
 
+-- name: AdoptUserDiscordByEmail :execrows
+UPDATE users SET
+    discord_id = sqlc.arg(discord_id), discord_username = sqlc.arg(discord_username), discord_avatar = sqlc.narg(discord_avatar),
+    discord_linked_at = sqlc.arg(discord_linked_at), updated_at = NOW()
+WHERE id = sqlc.arg(id) AND discord_id IS NULL AND portal_subject IS NULL
+  AND oidc_sub IS NULL AND oidc_provider IS NULL AND password_hash IS NULL AND NOT tfa_enabled
+  AND (portal_relink_allowed_until IS NULL OR portal_relink_allowed_until <= (NOW() AT TIME ZONE 'UTC'))
+  AND (oidc_relink_allowed_until IS NULL OR oidc_relink_allowed_until <= (NOW() AT TIME ZONE 'UTC'));
+
 -- name: UpdateUserDiscordUnlink :exec
 UPDATE users SET
     discord_id = NULL, discord_username = NULL, discord_avatar = NULL,
@@ -221,13 +277,13 @@ WHERE id = sqlc.arg(id) AND tfa_backup_codes = sqlc.arg(old_codes)::TEXT;
 UPDATE users SET
     oidc_sub = $1, oidc_provider = $2, avatar_url = COALESCE($3, avatar_url),
     oidc_relink_allowed_until = NULL, oidc_relink_email = NULL, updated_at = NOW()
-WHERE id = $4 AND oidc_sub IS NULL;
+WHERE id = $4 AND oidc_sub IS NULL AND portal_subject IS NULL;
 
 -- name: LinkUserOidcByRelinkAllowance :execrows
 UPDATE users SET
     oidc_sub = $1, oidc_provider = $2, avatar_url = COALESCE($3, avatar_url),
     oidc_relink_allowed_until = NULL, oidc_relink_email = NULL, updated_at = NOW()
-WHERE id = $4 AND oidc_sub IS NULL AND is_active
+WHERE id = $4 AND oidc_sub IS NULL AND portal_subject IS NULL AND is_active
   AND oidc_relink_allowed_until > (NOW() AT TIME ZONE 'UTC')
   AND LOWER(email) = LOWER(oidc_relink_email)
   AND LOWER(oidc_relink_email) = LOWER(sqlc.arg(claim_email)::text);

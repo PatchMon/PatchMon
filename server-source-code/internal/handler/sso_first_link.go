@@ -25,6 +25,8 @@ const (
 	auditEventOidcLinkFail  = "oidc_link_refused"
 	auditEventOidcRelinkUse = "oidc_relink_allowance_used"
 	pendingLinkGoneMessage  = "This SSO sign-in has expired. Sign in with SSO again."
+	pendingLinkMethodOidc   = "oidc"
+	pendingLinkMethodPortal = "portal"
 )
 
 // hasOwnCredential reports whether an account can sign in on its own, so an email match from SSO or Discord must not take it over.
@@ -32,7 +34,53 @@ func hasOwnCredential(u *models.User) bool {
 	return u.PasswordHash != nil || u.TfaEnabled
 }
 
-func (h *OidcHandler) setPendingLinkCookie(w http.ResponseWriter, r *http.Request, value string, maxAge int) {
+// hasOtherSignIn reports an OIDC or Discord binding, which belongs to that provider and must not be taken over by a portal email match.
+func hasOtherSignIn(u *models.User) bool {
+	return u.OidcSub != nil || u.OidcProvider != nil || u.DiscordID != nil
+}
+
+func discordMayAdopt(u *models.User) bool {
+	return !hasOwnCredential(u) && !hasOtherSignIn(u) && u.PortalSubject == nil && !portalRelinkPending(u) && !oidcRelinkOpen(u)
+}
+
+func pendingLinkMethod(p *store.OidcPendingLink) string {
+	if p.Method == pendingLinkMethodPortal {
+		return pendingLinkMethodPortal
+	}
+	return pendingLinkMethodOidc
+}
+
+func pendingLinkBound(u *models.User, p *store.OidcPendingLink) bool {
+	if pendingLinkMethod(p) == pendingLinkMethodPortal {
+		if u.PortalSubject != nil {
+			return *u.PortalSubject != p.Sub
+		}
+		return hasOtherSignIn(u) || oidcRelinkOpen(u) || !portalRelinkOpen(u)
+	}
+	return u.OidcSub != nil || u.PortalSubject != nil
+}
+
+func pendingLinkRefusedEvent(p *store.OidcPendingLink) string {
+	if pendingLinkMethod(p) == pendingLinkMethodPortal {
+		return auditEventPortalLinkRefused
+	}
+	return auditEventOidcLinkFail
+}
+
+// WithPortalHandoff lets owner confirmations of portal sign-ins finish through the portal hand-off.
+func (h *OidcHandler) WithPortalHandoff(p *PortalHandoffHandler) *OidcHandler {
+	h.portal = p
+	return h
+}
+
+func (h *OidcHandler) pendingLinkAvailable(r *http.Request, p *store.OidcPendingLink) bool {
+	if pendingLinkMethod(p) == pendingLinkMethodPortal {
+		return h.portal.signInAllowed(r.Context())
+	}
+	return h.entryFor(r.Context()).client != nil
+}
+
+func setPendingLinkCookie(w http.ResponseWriter, r *http.Request, value string, maxAge int) {
 	http.SetCookie(w, &http.Cookie{Name: oidcPendingLinkCookie, Value: value, Path: oidcPendingLinkPath, MaxAge: maxAge,
 		HttpOnly: true, Secure: isSecureRequest(r), SameSite: http.SameSiteStrictMode})
 }
@@ -55,7 +103,7 @@ func (h *OidcHandler) startPendingLink(w http.ResponseWriter, r *http.Request, u
 		return
 	}
 	h.auth.recordAuditAsync(r, auditEventOidcLinkWait, user, true, map[string]any{"issuer": info.Issuer, "sub": info.Sub})
-	h.setPendingLinkCookie(w, r, token, int(oidcPendingLinkTTL.Seconds()))
+	setPendingLinkCookie(w, r, token, int(oidcPendingLinkTTL.Seconds()))
 	http.Redirect(w, r, oidcConfirmLinkPath, http.StatusFound)
 }
 
@@ -69,7 +117,7 @@ func (h *OidcHandler) loadPendingLink(r *http.Request) (string, *store.OidcPendi
 		return c.Value, nil, nil
 	}
 	user, err := h.users.GetByID(r.Context(), pending.UserID)
-	if err != nil || user == nil || user.OidcSub != nil || !strings.EqualFold(user.Email, pending.Email) || !hasOwnCredential(user) {
+	if err != nil || user == nil || pendingLinkBound(user, pending) || !strings.EqualFold(user.Email, pending.Email) || !hasOwnCredential(user) {
 		return c.Value, nil, nil
 	}
 	return c.Value, pending, user
@@ -79,7 +127,7 @@ func (h *OidcHandler) pendingLinkGone(w http.ResponseWriter, r *http.Request, to
 	if token != "" && h.oidcStore != nil {
 		_, _ = h.oidcStore.ConsumePendingLink(r.Context(), token)
 	}
-	h.setPendingLinkCookie(w, r, "", -1)
+	setPendingLinkCookie(w, r, "", -1)
 	Error(w, http.StatusGone, pendingLinkGoneMessage)
 }
 
@@ -96,6 +144,7 @@ func (h *OidcHandler) PendingLink(w http.ResponseWriter, r *http.Request) {
 		"requiresPassword": user.PasswordHash != nil,
 		"requiresTfa":      user.TfaEnabled,
 		"expiresAt":        pending.ExpiresAt,
+		"method":           pendingLinkMethod(pending),
 	})
 }
 
@@ -110,7 +159,7 @@ func (h *OidcHandler) ConfirmPendingLink(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	token, pending, user := h.loadPendingLink(r)
-	if pending == nil || h.entryFor(r.Context()).client == nil {
+	if pending == nil || !h.pendingLinkAvailable(r, pending) {
 		h.pendingLinkGone(w, r, token)
 		return
 	}
@@ -136,7 +185,7 @@ func (h *OidcHandler) ConfirmPendingLink(w http.ResponseWriter, r *http.Request)
 				a.writeLoginBusy(w, r, user.Username)
 				return
 			}
-			a.recordAuditAsync(r, auditEventOidcLinkFail, user, false, map[string]any{"reason": "invalid_password", "issuer": pending.Issuer, "sub": pending.Sub})
+			a.recordAuditAsync(r, pendingLinkRefusedEvent(pending), user, false, map[string]any{"reason": "invalid_password", "issuer": pending.Issuer, "sub": pending.Sub})
 			if identifier != "" {
 				if _, locked := a.loginLockout.RecordFailedAttempt(ctx, identifier); locked {
 					a.emitLinkFailure(r, user, "account_locked")
@@ -165,7 +214,7 @@ func (h *OidcHandler) ConfirmPendingLink(w http.ResponseWriter, r *http.Request)
 			return
 		}
 		if !verified {
-			a.recordAuditAsync(r, auditEventOidcLinkFail, user, false, map[string]any{"reason": "invalid_tfa_code", "issuer": pending.Issuer, "sub": pending.Sub})
+			a.recordAuditAsync(r, pendingLinkRefusedEvent(pending), user, false, map[string]any{"reason": "invalid_tfa_code", "issuer": pending.Issuer, "sub": pending.Sub})
 			if a.tfaLockout != nil {
 				if _, locked := a.tfaLockout.RecordFailedAttempt(ctx, user.ID); locked {
 					a.logLoginFailure(r, "sso_link_invalid_tfa_code", user.Username, user.ID, "locked", true)
@@ -187,6 +236,10 @@ func (h *OidcHandler) ConfirmPendingLink(w http.ResponseWriter, r *http.Request)
 	if !user.IsActive {
 		a.logLoginFailure(r, "sso_link_account_disabled", user.Username, user.ID)
 		Error(w, http.StatusUnauthorized, "Account is disabled")
+		return
+	}
+	if pendingLinkMethod(pending) == pendingLinkMethodPortal {
+		h.portal.confirmPendingLink(w, r, token, pending, user)
 		return
 	}
 	if !h.linkPending(w, r, token, pending, user) {
@@ -212,7 +265,7 @@ func (h *OidcHandler) ConfirmPendingLink(w http.ResponseWriter, r *http.Request)
 func (h *OidcHandler) linkPending(w http.ResponseWriter, r *http.Request, token string, pending *store.OidcPendingLink, user *models.User) bool {
 	ctx := r.Context()
 	won, err := h.oidcStore.ConsumePendingLink(ctx, token)
-	h.setPendingLinkCookie(w, r, "", -1)
+	setPendingLinkCookie(w, r, "", -1)
 	if err != nil || !won {
 		Error(w, http.StatusGone, pendingLinkGoneMessage)
 		return false

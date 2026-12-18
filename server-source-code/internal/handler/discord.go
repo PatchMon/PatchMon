@@ -375,9 +375,9 @@ func (h *DiscordHandler) Callback(w http.ResponseWriter, r *http.Request) {
 	// would otherwise be enough to take it over, and PatchMon has no
 	// self-service password reset. Those users link from Settings instead.
 	if user != nil && user.DiscordID == nil && discordUser.Verified && discordUser.Email != "" {
-		if hasOwnCredential(user) {
+		if !discordMayAdopt(user) {
 			if h.log != nil {
-				h.log.Warn("discord auto-link refused: account already has its own credential",
+				h.log.Warn("discord auto-link refused: account already has its own credential or another sign-in",
 					"user_id", user.ID, "discord_id", discordUser.ID)
 			}
 			redirectTo("/login?error=An+account+with+this+email+already+exists.+Sign+in+and+link+Discord+from+Settings.")
@@ -385,7 +385,11 @@ func (h *DiscordHandler) Callback(w http.ResponseWriter, r *http.Request) {
 		}
 		existing, _ := h.users.GetByDiscordID(r.Context(), discordUser.ID)
 		if existing == nil {
-			_ = h.users.UpdateDiscordLink(r.Context(), user.ID, discordUser.ID, discordUser.Username, avatarPtr)
+			adopted, err := h.users.AdoptDiscordByEmail(r.Context(), user.ID, discordUser.ID, discordUser.Username, avatarPtr)
+			if err != nil || !adopted {
+				redirectTo("/login?error=An+account+with+this+email+already+exists.+Sign+in+and+link+Discord+from+Settings.")
+				return
+			}
 			user.DiscordID = &discordUser.ID
 			user.DiscordUsername = &discordUser.Username
 			user.DiscordAvatar = avatarPtr

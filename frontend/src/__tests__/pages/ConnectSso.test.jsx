@@ -11,9 +11,9 @@ vi.mock("../../utils/api", () => ({
 	oidcAPI: { pendingLink: vi.fn(), confirmLink: vi.fn() },
 }));
 
-const renderPage = () =>
+const renderPage = (entry = "/login/connect-sso") =>
 	render(
-		<MemoryRouter>
+		<MemoryRouter initialEntries={[entry]}>
 			<ConnectSso />
 		</MemoryRouter>,
 	);
@@ -48,6 +48,11 @@ describe("ConnectSso", () => {
 		expect(await screen.findByText("owner@corp.test")).toBeInTheDocument();
 		expect(screen.getByText("owner")).toBeInTheDocument();
 		expect(screen.getByText(/If this is not your account/)).toBeInTheDocument();
+		expect(
+			screen.getByText(
+				/already uses the email.*To connect your SSO sign-in to it, confirm it is yours once with its PatchMon password\. After that, SSO signs you straight in\./,
+			),
+		).toBeInTheDocument();
 		expect(screen.queryByLabelText("Authenticator code")).toBeNull();
 		fireEvent.click(
 			screen.getByRole("button", { name: "Connect and sign in" }),
@@ -141,5 +146,85 @@ describe("ConnectSso", () => {
 			screen.getByRole("button", { name: "Connect and sign in" }),
 		);
 		expect(await screen.findByText(/has expired/)).toBeInTheDocument();
+	});
+
+	it("names the client portal for a sign-in that came from it", async () => {
+		oidcAPI.pendingLink.mockResolvedValue({
+			data: {
+				username: "owner",
+				email: "owner@corp.test",
+				requiresPassword: true,
+				requiresTfa: false,
+				method: "portal",
+			},
+		});
+		renderPage();
+		expect(
+			await screen.findByRole("heading", {
+				name: "Connect your client portal sign-in",
+			}),
+		).toBeInTheDocument();
+		expect(
+			screen.getByText(
+				/To sign in to it through the client portal, confirm it is yours with its PatchMon password\. After that, the client portal signs you straight in while this email address matches your client portal account\./,
+			),
+		).toBeInTheDocument();
+		expect(screen.queryByText(/SSO/)).toBeNull();
+	});
+
+	it.each([
+		["/?portal=success", "/?portal=success"],
+		["//evil.example", "/"],
+		["https://evil.example", "/"],
+	])(
+		"follows the redirect %s only on this site",
+		async (redirect, expected) => {
+			oidcAPI.pendingLink.mockResolvedValue({
+				data: { email: "a@b.test", requiresPassword: true, requiresTfa: false },
+			});
+			oidcAPI.confirmLink.mockResolvedValue({ data: { redirect } });
+			renderPage();
+			fireEvent.change(await screen.findByLabelText("PatchMon password"), {
+				target: { value: "secret" },
+			});
+			fireEvent.click(
+				screen.getByRole("button", { name: "Connect and sign in" }),
+			);
+			await waitFor(() =>
+				expect(window.location.assign).toHaveBeenCalledWith(expected),
+			);
+		},
+	);
+
+	it("explains a lockout in client portal terms", async () => {
+		oidcAPI.pendingLink.mockResolvedValue({
+			data: {
+				email: "a@b.test",
+				requiresPassword: true,
+				requiresTfa: false,
+				method: "portal",
+			},
+		});
+		oidcAPI.confirmLink.mockRejectedValue(httpError(429));
+		renderPage();
+		fireEvent.change(await screen.findByLabelText("PatchMon password"), {
+			target: { value: "x" },
+		});
+		fireEvent.click(
+			screen.getByRole("button", { name: "Connect and sign in" }),
+		);
+		expect(await screen.findByRole("alert")).toHaveTextContent(
+			"Too many failed attempts. Wait a few minutes, then start again from the sign-in page.",
+		);
+	});
+
+	it("sends an expired client portal sign-in back to the sign-in page", async () => {
+		oidcAPI.pendingLink.mockRejectedValue(httpError(410));
+		renderPage({ pathname: "/login/connect-sso", state: { via: "portal" } });
+		expect(
+			await screen.findByText(
+				"This sign-in has expired. Start again from the sign-in page.",
+			),
+		).toBeInTheDocument();
 	});
 });
