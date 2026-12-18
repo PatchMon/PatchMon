@@ -2265,6 +2265,7 @@ func hostToResponse(h *models.Host, groups []models.HostGroup, staleCutoff time.
 		"report_rejected_at":                h.ReportRejectedAt,
 		"report_rejected_reason":            h.ReportRejectedReason,
 		"report_rejected_message":           h.ReportRejectedMessage,
+		"read_only_at":                      h.ReadOnlyAt,
 		"credentials_reissued_at":           h.CredentialsReissuedAt,
 		"agent_permissions":                 h.AgentPermissions,
 		"agent_permissions_updated_at":      h.AgentPermissionsUpdatedAt,

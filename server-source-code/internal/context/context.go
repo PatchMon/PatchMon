@@ -4,6 +4,7 @@ import (
 	stdctx "context"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -18,6 +19,7 @@ type contextKey string
 const dbContextKey contextKey = "request_db"
 const redisContextKey contextKey = "request_rdb"
 const entryContextKey contextKey = "host_entry"
+const requestHostContextKey contextKey = "request_host"
 
 // WithDB injects the request's database into the context.
 func WithDB(ctx stdctx.Context, db *database.DB) stdctx.Context {
@@ -98,6 +100,49 @@ func EntryFromContext(ctx stdctx.Context) *Entry {
 	return e
 }
 
+// RequestHost is the hostname the browser used. Never an identity: use TenantHostKey.
+func RequestHost(ctx stdctx.Context) string {
+	h, _ := ctx.Value(requestHostContextKey).(string)
+	return h
+}
+
+func ForwardedHostHeader(r *http.Request) string {
+	return strings.Join(r.Header.Values("X-Forwarded-Host"), ",")
+}
+
+// Rightmost entry of every header line: an appending proxy puts its own value after whatever the client sent.
+func ForwardedHost(r *http.Request) string {
+	parts := strings.Split(ForwardedHostHeader(r), ",")
+	for i := len(parts) - 1; i >= 0; i-- {
+		if p := strings.TrimSpace(parts[i]); p != "" {
+			return p
+		}
+	}
+	return ""
+}
+
+func JobHost(r *http.Request) string {
+	if e := EntryFromContext(r.Context()); e != nil && e.Host != "" {
+		return e.Host
+	}
+	return strings.TrimSpace(r.Header.Get("X-Forwarded-Host"))
+}
+
+func (e *Entry) HasHostname(name string) bool {
+	if e == nil || strings.TrimSpace(name) == "" {
+		return false
+	}
+	if SameContextHost(e.Host, name) {
+		return true
+	}
+	for _, a := range e.Aliases {
+		if SameContextHost(a, name) {
+			return true
+		}
+	}
+	return false
+}
+
 // TenantHostKey returns the canonical per-context identifier (the domain/host) for jobs and Redis.
 // Empty when not in multi-host context.
 func TenantHostKey(ctx stdctx.Context) string {
@@ -106,6 +151,19 @@ func TenantHostKey(ctx stdctx.Context) string {
 		return ""
 	}
 	return e.Host
+}
+
+// Unlike the core module list, an unset, empty or "*" value grants nothing here.
+func EntryGrants(e *Entry, key string) bool {
+	if e == nil || e.Modules == nil || key == "" || key == "*" {
+		return false
+	}
+	for _, m := range strings.Split(*e.Modules, ",") {
+		if strings.TrimSpace(m) == key {
+			return true
+		}
+	}
+	return false
 }
 
 // SameContextHost reports whether two context host values name one context, matched as the registry

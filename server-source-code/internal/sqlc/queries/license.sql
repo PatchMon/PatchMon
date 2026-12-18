@@ -137,7 +137,8 @@ DELETE FROM license_seat_ledger WHERE last_seen_at < CURRENT_TIMESTAMP - interva
 SELECT (
     (SELECT count(*) FROM hosts h
       WHERE (h.status = 'pending' AND h.created_at >= CURRENT_TIMESTAMP - interval '30 days')
-         OR (h.status <> 'pending' AND h.last_update >= CURRENT_TIMESTAMP - interval '30 days'))
+         OR (h.status <> 'pending' AND h.last_update >= CURRENT_TIMESTAMP - interval '30 days')
+         OR h.read_only_released_at >= CURRENT_TIMESTAMP - interval '30 days')
   + (SELECT count(*) FROM license_seat_ledger l
       WHERE l.last_seen_at >= CURRENT_TIMESTAMP - interval '30 days'
         AND NOT EXISTS (SELECT 1 FROM hosts h2
@@ -172,6 +173,7 @@ SELECT
 FROM hosts h
 WHERE (h.status = 'pending' AND h.created_at >= CURRENT_TIMESTAMP - interval '30 days')
    OR (h.status <> 'pending' AND h.last_update >= CURRENT_TIMESTAMP - interval '30 days')
+   OR h.read_only_released_at >= CURRENT_TIMESTAMP - interval '30 days'
 GROUP BY 1;
 
 -- name: CountAllHosts :one
@@ -202,3 +204,58 @@ UPDATE hosts SET
     machine_id = COALESCE(sqlc.narg(machine_id), machine_id),
     updated_at = CURRENT_TIMESTAMP
 WHERE id = sqlc.arg(id);
+
+-- name: OverLimitCounts :one
+SELECT
+    (SELECT count(*) FROM hosts h
+      WHERE h.read_only_at IS NULL
+        AND ((h.status = 'pending' AND h.created_at >= CURRENT_TIMESTAMP - interval '30 days')
+          OR (h.status <> 'pending' AND h.last_update >= CURRENT_TIMESTAMP - interval '30 days')
+          OR h.read_only_released_at >= CURRENT_TIMESTAMP - interval '30 days'))::bigint AS working,
+    (SELECT count(*) FROM hosts h WHERE h.read_only_at IS NOT NULL)::bigint AS read_only,
+    (SELECT min(h.read_only_at) FROM hosts h WHERE h.read_only_at IS NOT NULL)::timestamp AS earliest_read_only_at;
+
+-- name: MarkNewestHostsReadOnly :many
+UPDATE hosts SET read_only_at = CURRENT_TIMESTAMP, read_only_released_at = NULL
+WHERE id IN (
+    SELECT h.id FROM hosts h
+    WHERE h.read_only_at IS NULL
+      AND ((h.status = 'pending' AND h.created_at >= CURRENT_TIMESTAMP - interval '30 days')
+        OR (h.status <> 'pending' AND h.last_update >= CURRENT_TIMESTAMP - interval '30 days')
+        OR h.read_only_released_at >= CURRENT_TIMESTAMP - interval '30 days')
+    ORDER BY h.created_at DESC, h.id DESC
+    LIMIT sqlc.arg(n)::int
+)
+RETURNING id, api_id;
+
+-- name: ReleaseOldestReadOnlyHosts :many
+UPDATE hosts SET read_only_at = NULL, read_only_released_at = CURRENT_TIMESTAMP
+WHERE id IN (
+    SELECT h.id FROM hosts h
+    WHERE h.read_only_at IS NOT NULL
+    ORDER BY h.created_at ASC, h.id ASC
+    LIMIT sqlc.arg(n)::int
+)
+RETURNING id, api_id;
+
+-- name: ReleaseAllReadOnlyHosts :many
+UPDATE hosts SET read_only_at = NULL, read_only_released_at = CURRENT_TIMESTAMP
+WHERE read_only_at IS NOT NULL
+RETURNING id, api_id;
+
+-- name: MarkHostReadOnly :execrows
+UPDATE hosts SET read_only_at = CURRENT_TIMESTAMP, read_only_released_at = NULL
+WHERE id = $1 AND read_only_at IS NULL;
+
+-- name: ListHostsReadOnlyFor :many
+SELECT id, api_id, friendly_name, hostname, created_at, read_only_at
+FROM hosts
+WHERE read_only_at IS NOT NULL
+  AND read_only_at <= CURRENT_TIMESTAMP - make_interval(days => sqlc.arg(days)::int)
+ORDER BY read_only_at, id;
+
+-- name: DeleteHostReadOnlyFor :execrows
+DELETE FROM hosts
+WHERE id = sqlc.arg(id)
+  AND read_only_at IS NOT NULL
+  AND read_only_at <= CURRENT_TIMESTAMP - make_interval(days => sqlc.arg(days)::int);

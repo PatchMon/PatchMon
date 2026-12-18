@@ -14,6 +14,7 @@ vi.mock("../../contexts/AuthContext", () => ({
 vi.mock("../../contexts/ThemeContext", () => ({
 	useTheme: () => ({ isGlass: false, isDark: false }),
 	useThemeOptional: () => ({ isGlass: false, isDark: false }),
+	useForcedDark: () => {},
 }));
 
 const deferred = () => {

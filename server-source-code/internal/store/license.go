@@ -452,6 +452,106 @@ func (t SeatTx) MarkExpectedPlatform(ctx context.Context, hostID, platform strin
 	return t.q.SetHostExpectedPlatform(ctx, db.SetHostExpectedPlatformParams{ID: hostID, ExpectedPlatform: &platform})
 }
 
+// SeatHost names a host whose read-only state changed.
+type SeatHost struct {
+	ID    string
+	ApiID string
+}
+
+// OverLimitCounts is the working and read-only host count of one context.
+type OverLimitCounts struct {
+	Working            int
+	ReadOnly           int
+	EarliestReadOnlyAt *time.Time
+}
+
+func overLimitCounts(ctx context.Context, q *db.Queries) (OverLimitCounts, error) {
+	r, err := q.OverLimitCounts(ctx)
+	if err != nil {
+		return OverLimitCounts{}, err
+	}
+	return OverLimitCounts{Working: int(r.Working), ReadOnly: int(r.ReadOnly), EarliestReadOnlyAt: tsPtr(r.EarliestReadOnlyAt)}, nil
+}
+
+func (t SeatTx) OverLimit(ctx context.Context) (OverLimitCounts, error) {
+	return overLimitCounts(ctx, t.q)
+}
+
+func (t SeatTx) MarkNewestReadOnly(ctx context.Context, n int) ([]SeatHost, error) {
+	rows, err := t.q.MarkNewestHostsReadOnly(ctx, safeconv.ClampToInt32(n))
+	if err != nil {
+		return nil, err
+	}
+	out := make([]SeatHost, len(rows))
+	for i, r := range rows {
+		out[i] = SeatHost{ID: r.ID, ApiID: r.ApiID}
+	}
+	return out, nil
+}
+
+func (t SeatTx) ReleaseOldestReadOnly(ctx context.Context, n int) ([]SeatHost, error) {
+	rows, err := t.q.ReleaseOldestReadOnlyHosts(ctx, safeconv.ClampToInt32(n))
+	if err != nil {
+		return nil, err
+	}
+	out := make([]SeatHost, len(rows))
+	for i, r := range rows {
+		out[i] = SeatHost{ID: r.ID, ApiID: r.ApiID}
+	}
+	return out, nil
+}
+
+func (t SeatTx) ReleaseAllReadOnly(ctx context.Context) ([]SeatHost, error) {
+	rows, err := t.q.ReleaseAllReadOnlyHosts(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]SeatHost, len(rows))
+	for i, r := range rows {
+		out[i] = SeatHost{ID: r.ID, ApiID: r.ApiID}
+	}
+	return out, nil
+}
+
+func (s *LicenseStore) OverLimit(ctx context.Context) (OverLimitCounts, error) {
+	return overLimitCounts(ctx, s.db.DB(ctx).Queries)
+}
+
+// MarkHostReadOnly makes one host read-only and reports whether its state changed.
+func (s *LicenseStore) MarkHostReadOnly(ctx context.Context, hostID string) (bool, error) {
+	n, err := s.db.DB(ctx).Queries.MarkHostReadOnly(ctx, hostID)
+	return n > 0, err
+}
+
+// ReadOnlyHost is a host that has been read-only for at least the removal period.
+type ReadOnlyHost struct {
+	ID           string
+	ApiID        string
+	FriendlyName string
+	Hostname     string
+	CreatedAt    time.Time
+	ReadOnlyAt   time.Time
+}
+
+// ReadOnlyFor lists hosts that have been read-only for at least days.
+func (s *LicenseStore) ReadOnlyFor(ctx context.Context, days int) ([]ReadOnlyHost, error) {
+	rows, err := s.db.DB(ctx).Queries.ListHostsReadOnlyFor(ctx, safeconv.ClampToInt32(days))
+	if err != nil {
+		return nil, err
+	}
+	out := make([]ReadOnlyHost, len(rows))
+	for i, r := range rows {
+		out[i] = ReadOnlyHost{ID: r.ID, ApiID: r.ApiID, FriendlyName: r.FriendlyName, Hostname: strOrEmpty(r.Hostname), CreatedAt: r.CreatedAt.Time.UTC(), ReadOnlyAt: r.ReadOnlyAt.Time.UTC()}
+	}
+	return out, nil
+}
+
+// DeleteReadOnlyFor deletes a host only while it is still read-only and has been for at least days.
+func (s *LicenseStore) DeleteReadOnlyFor(ctx context.Context, hostID string, days int) (bool, error) {
+	n, err := s.db.DB(ctx).Queries.DeleteHostReadOnlyFor(ctx, db.DeleteHostReadOnlyForParams{ID: hostID, Days: safeconv.ClampToInt32(days)})
+	return n > 0, err
+}
+
 // Read runs fn against the context database without the seat lock.
 func (s *LicenseStore) Read(ctx context.Context, fn func(SeatTx) error) error {
 	d := s.db.DB(ctx)

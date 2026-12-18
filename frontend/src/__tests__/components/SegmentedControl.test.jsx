@@ -54,6 +54,16 @@ describe("SegmentedControl", () => {
 		expect(radios.map((r) => r.tabIndex)).toEqual([-1, 0, -1]);
 	});
 
+	it("sets the selected option in semibold and the others in medium", () => {
+		render(<Harness initial="on_available" />);
+		const selected = screen.getByRole("radio", { name: "When available" });
+		expect(selected).toHaveClass("font-semibold");
+		expect(selected).not.toHaveClass("font-medium");
+		expect(screen.getByRole("radio", { name: "Manual" })).toHaveClass(
+			"font-medium",
+		);
+	});
+
 	it("selects on click", async () => {
 		const onChange = vi.fn();
 		render(<Harness initial="manual" onChange={onChange} />);

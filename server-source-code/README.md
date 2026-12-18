@@ -18,7 +18,7 @@ The server also:
 
 ## Requirements
 
-- **Go 1.26.11** or later
+- **Go 1.26.12** or later
 - **PostgreSQL** database
 - **Redis** server
 - **Node.js** (to build the frontend before embedding — see [Building](#building))

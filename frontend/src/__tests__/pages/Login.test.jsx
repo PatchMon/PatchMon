@@ -23,6 +23,7 @@ vi.mock("../../contexts/AuthContext", () => ({
 
 vi.mock("../../contexts/ThemeContext", () => ({
 	useTheme: () => ({ isGlass: false, isDark: false }),
+	useForcedDark: () => {},
 }));
 
 vi.mock("../../components/glass/useMotionAllowed", () => ({

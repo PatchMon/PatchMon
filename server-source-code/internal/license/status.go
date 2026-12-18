@@ -5,25 +5,42 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"slices"
 	"time"
 
+	"github.com/PatchMon/PatchMon/server-source-code/internal/license/licfmt"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 )
 
 // StatusLicence is the decoded, verified document shown on the Licence page.
 type StatusLicence struct {
-	LicenceID string    `json:"licence_id"`
-	Customer  string    `json:"customer"`
-	Plan      string    `json:"plan"`
-	Mode      string    `json:"mode"`
-	Issued    time.Time `json:"issued"`
-	NotBefore time.Time `json:"not_before"`
-	Expires   time.Time `json:"expires"`
-	GraceEnds time.Time `json:"grace_ends"`
-	TermEnd   time.Time `json:"term_end"`
-	Kid       string    `json:"kid"`
-	KeyHint   string    `json:"key_hint,omitempty"`
-	OverLimit string    `json:"over_limit"`
+	LicenceID   string    `json:"licence_id"`
+	Customer    string    `json:"customer"`
+	Plan        string    `json:"plan"`
+	Label       string    `json:"label,omitempty"`
+	LabelColour string    `json:"label_colour,omitempty"`
+	Mode        string    `json:"mode"`
+	Issued      time.Time `json:"issued"`
+	NotBefore   time.Time `json:"not_before"`
+	Expires     time.Time `json:"expires"`
+	GraceEnds   time.Time `json:"grace_ends"`
+	TermEnd     time.Time `json:"term_end"`
+	Kid         string    `json:"kid"`
+	KeyHint     string    `json:"key_hint,omitempty"`
+	OverLimit   string    `json:"over_limit"`
+}
+
+func statusLicence(v Verified, keyHint string) *StatusLicence {
+	p := v.Payload
+	out := &StatusLicence{
+		LicenceID: p.LicenceID, Customer: p.Customer, Plan: p.Plan, Label: p.Label, Mode: p.Mode,
+		Issued: p.Issued, NotBefore: p.NotBefore, Expires: p.Expires, GraceEnds: v.GraceEnds, TermEnd: p.TermEnd,
+		Kid: v.Kid, KeyHint: keyHint, OverLimit: v.OverLimitMode(),
+	}
+	if slices.Contains(licfmt.LabelColours(), p.LabelColour) {
+		out.LabelColour = p.LabelColour
+	}
+	return out
 }
 
 // StatusLimit is one licence limit with its usage.
@@ -157,11 +174,7 @@ func (s *Service) Status(ctx context.Context) (*Status, error) {
 		out.Flags = append(out.Flags, "upgrade_required")
 	}
 	if p := v.Payload; p != nil {
-		out.Licence = &StatusLicence{
-			LicenceID: p.LicenceID, Customer: p.Customer, Plan: p.Plan, Mode: p.Mode,
-			Issued: p.Issued, NotBefore: p.NotBefore, Expires: p.Expires, GraceEnds: v.GraceEnds, TermEnd: p.TermEnd,
-			Kid: v.Kid, KeyHint: st.LicenceKeyHint, OverLimit: v.OverLimitMode(),
-		}
+		out.Licence = statusLicence(v, st.LicenceKeyHint)
 		out.DaysLeft["term"] = daysUntil(p.TermEnd, now)
 		out.DaysLeft["document"] = daysUntil(p.Expires, now)
 		if v.State == StateGrace {

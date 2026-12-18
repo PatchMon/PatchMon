@@ -1,6 +1,7 @@
 import {
 	Activity,
 	FileWarning,
+	Lock,
 	Package,
 	RotateCcw,
 	Wifi,
@@ -10,7 +11,10 @@ import { formatRelativeTime } from "../utils/api";
 import {
 	deriveReportingState,
 	hasRejectedReport,
+	isReadOnlyHost,
+	READ_ONLY_LABEL,
 	REPORT_REJECTED_LABEL,
+	readOnlyTooltip,
 	rejectedReportTooltip,
 } from "../utils/hostStatus";
 import { withRebootHint } from "../utils/rebootApi";
@@ -322,6 +326,22 @@ const HostStatusPills = ({
 			tooltip={updatesTooltip}
 		/>
 	);
+
+	if (isReadOnlyHost(host)) {
+		return (
+			<div className="inline-flex flex-wrap items-center gap-2">
+				<Pill
+					key="read-only"
+					variant="warning"
+					icon={Lock}
+					label={compact ? null : READ_ONLY_LABEL}
+					srLabel={READ_ONLY_LABEL}
+					tooltip={readOnlyTooltip(host, formatRelativeTime)}
+				/>
+				{updatesPill}
+			</div>
+		);
+	}
 
 	return (
 		<div className="inline-flex flex-wrap items-center gap-2">

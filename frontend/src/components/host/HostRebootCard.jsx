@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { ChevronRight, RotateCcw } from "lucide-react";
+import { ChevronRight, Power } from "lucide-react";
 import { useId } from "react";
 import { Link } from "react-router-dom";
 import { useTick } from "../../hooks/useTick";
@@ -62,7 +62,7 @@ const HostRebootCard = ({
 					id={titleId}
 					className="text-lg font-medium text-secondary-900 dark:text-white flex items-center gap-2"
 				>
-					<RotateCcw className="h-5 w-5 text-primary-600" />
+					<Power className="h-5 w-5 text-primary-600" />
 					Reboot
 				</h3>
 				{action.show && (
@@ -73,7 +73,7 @@ const HostRebootCard = ({
 						aria-describedby={action.note ? noteId : undefined}
 						className="btn-outline gap-2 min-h-[44px] md:min-h-0 disabled:opacity-50 disabled:cursor-not-allowed"
 					>
-						<RotateCcw className="h-4 w-4" />
+						<Power className="h-4 w-4" />
 						{rebootState?.available || !rebootState?.schedulable
 							? "Reboot this host"
 							: "Schedule a reboot"}
