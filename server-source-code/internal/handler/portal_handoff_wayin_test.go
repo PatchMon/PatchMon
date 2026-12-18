@@ -148,3 +148,38 @@ func TestSuperadminWayInGuard(t *testing.T) {
 		}
 	})
 }
+
+func TestEmailEditKeepsTheOwnerAbleToSignIn(t *testing.T) {
+	t.Run("own profile", func(t *testing.T) {
+		f := newPortalFixture(t)
+		owner := f.owner(t, "m1")
+		ctx := context.WithValue(f.ctx, middleware.UserIDKey, owner.ID)
+		rec := httptest.NewRecorder()
+		f.auth.UpdateProfile(rec, httptest.NewRequest(http.MethodPut, "/api/v1/auth/profile", strings.NewReader(`{"email":"typo@example.test"}`)).WithContext(ctx))
+		if rec.Code != http.StatusConflict || f.reload(owner.ID).Email != owner.Email {
+			t.Fatalf("%d %s", rec.Code, rec.Body.String())
+		}
+	})
+
+	t.Run("admin edit", func(t *testing.T) {
+		f := newPortalFixture(t)
+		owner := f.owner(t, "m2")
+		email := "typo2@example.test"
+		_, _, err := f.users.ApplyAdminEdit(f.ctx, owner.ID, store.AdminEditExpect{Role: "superadmin", IsActive: true}, store.CallerExpect{ID: owner.ID, Role: "superadmin"}, store.AdminUserChanges{Email: &email})
+		if !errors.Is(err, store.ErrLastWayIn) || f.reload(owner.ID).Email != owner.Email {
+			t.Fatalf("%v", err)
+		}
+	})
+
+	t.Run("allowed when another superadmin can sign in", func(t *testing.T) {
+		f := newPortalFixture(t)
+		owner := f.owner(t, "m3")
+		f.superadmin("bpw", true, "")
+		ctx := context.WithValue(f.ctx, middleware.UserIDKey, owner.ID)
+		rec := httptest.NewRecorder()
+		f.auth.UpdateProfile(rec, httptest.NewRequest(http.MethodPut, "/api/v1/auth/profile", strings.NewReader(`{"email":"new@example.test"}`)).WithContext(ctx))
+		if rec.Code != http.StatusOK || f.reload(owner.ID).Email != "new@example.test" {
+			t.Fatalf("%d %s", rec.Code, rec.Body.String())
+		}
+	})
+}

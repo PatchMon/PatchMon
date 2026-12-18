@@ -1580,6 +1580,10 @@ func (h *AuthHandler) UpdateProfile(w http.ResponseWriter, r *http.Request) {
 			Error(w, http.StatusConflict, "Username or email already exists")
 			return
 		}
+		if errors.Is(err, store.ErrLastWayIn) {
+			Error(w, http.StatusConflict, msgKeepWayIn)
+			return
+		}
 		Error(w, http.StatusInternalServerError, "Failed to update profile")
 		return
 	}
