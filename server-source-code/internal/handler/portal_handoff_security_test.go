@@ -415,3 +415,20 @@ func TestFirstPasswordRejectsATokenIssuedBeforeTheLastSignIn(t *testing.T) {
 		t.Fatalf("token from the new sign-in: %d %s", rec.Code, rec.Body.String())
 	}
 }
+
+func TestOpenOIDCRelinkWindowBlocksDiscordAdoption(t *testing.T) {
+	f := newPortalFixture(t)
+	h := f.discordHandler(t)
+	u := f.create("oidcwind", "oidcwind@example.test", false, false, true)
+	f.exec(`UPDATE users SET oidc_relink_allowed_until = (NOW() AT TIME ZONE 'UTC') + interval '1 hour' WHERE id = $1`, u.ID)
+	if rec := f.discordSignIn(t, h, "4101", "oidcwind@example.test"); hasCookie(rec, "token") || f.reload(u.ID).DiscordID != nil {
+		t.Fatalf("Discord adopted inside an OIDC relink window: %d %s", rec.Code, rec.Header().Get("Location"))
+	}
+	if ok, err := f.users.AdoptDiscordByEmail(f.ctx, u.ID, "4101", "d4101", nil); ok || err != nil {
+		t.Fatalf("store adopted inside the window: %v %v", ok, err)
+	}
+	f.exec(`UPDATE users SET oidc_relink_allowed_until = (NOW() AT TIME ZONE 'UTC') - interval '1 minute' WHERE id = $1`, u.ID)
+	if ok, err := f.users.AdoptDiscordByEmail(f.ctx, u.ID, "4101", "d4101", nil); !ok || err != nil {
+		t.Fatalf("after the window: %v %v", ok, err)
+	}
+}
