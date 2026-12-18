@@ -1,3 +1,5 @@
+// Must stay the first import: it takes the sign-in assertion out of the URL before any other module runs.
+import "./portalAssertionCapture";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { StrictMode } from "react";
 import ReactDOM from "react-dom/client";
@@ -5,11 +7,8 @@ import { BrowserRouter } from "react-router-dom";
 import App from "./App.jsx";
 import "./index.css";
 import { queryRetryDelay, shouldRetryQuery } from "./utils/license";
-import { capturePortalAssertion } from "./utils/portalAssertion";
 import { handlePreloadError } from "./utils/preloadErrorReload";
 import { registerPrefetchClient } from "./utils/routePrefetch";
-
-capturePortalAssertion();
 
 window.addEventListener("vite:preloadError", (event) =>
 	handlePreloadError(event),
