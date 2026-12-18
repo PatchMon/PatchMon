@@ -2644,7 +2644,7 @@ openssl rand -hex 32
 
 > The server logs a `weak encryption key` warning at start-up, to standard error as well as the log, when `AI_ENCRYPTION_KEY` is set to only spaces or is shorter than 32 characters, when the key comes from a `SESSION_SECRET` shorter than 32 characters, or when it is derived from `DATABASE_URL`. An empty `AI_ENCRYPTION_KEY=` counts as unset. The server keeps using the key, so secrets already stored with it stay readable. Changing the key makes those secrets unreadable, so re-enter them after you replace it.
 
-> If a stored SSO client secret can't be decrypted with the server's key (for example after `AI_ENCRYPTION_KEY` changes), PatchMon treats SSO as not configured and logs a warning. Password sign-in then works again even where **Disable local auth** is set, so admins aren't locked out. To restore SSO, enter the client secret again in the SSO settings.
+> If the key changes, stored SSO client secrets can no longer be read, so PatchMon treats SSO as not configured and password sign-in works again, even with **Disable local auth** on. See [SSO stops working after the encryption key changes](#sso-after-encryption-key-change) to restore it.
 
 ---
 
@@ -3416,6 +3416,23 @@ docker compose exec database psql -U patchmon_user -d patchmon_db \
 ```
 
 Replace the address with the account's email, check that it reports `UPDATE 1`, then sign in with SSO again straight away. If `OIDC_TRUST_UNVERIFIED_EMAIL` is on, turn it off before running this, for the reason above.
+
+#### SSO stops working after the encryption key changes {#sso-after-encryption-key-change}
+
+PatchMon stores the OIDC client secret encrypted with the server's encryption key (see [Encryption Keys](#14-encryption-keys)). If that key changes, the stored secret can no longer be read. This happens, for example, when `AI_ENCRYPTION_KEY` is replaced, or when the key is derived from `DATABASE_URL` and the database password, host or port changes. PatchMon then treats SSO as not configured:
+
+- the SSO button disappears
+- the server logs `OIDC client secret could not be decrypted, so SSO is treated as unconfigured and password sign-in is allowed even if local auth is disabled`
+- **Settings → OIDC / SSO** shows the client secret as **Not set**
+- password sign-in is allowed again, even with **Disable local auth** on
+
+Restore SSO in one of these ways:
+
+1. **Put the previous key back.** If you still have the old value, set `AI_ENCRYPTION_KEY` back to it (or `SESSION_SECRET`, or `DATABASE_URL` if the key was derived from it) and restart the server with `docker compose restart server`. SSO works again straight away.
+2. **Re-enter the client secret.** Sign in with your password as a superadmin, or as a user whose role has both the **Manage Settings** and **Manage Superusers** permissions. In **Settings → OIDC / SSO**, enter the client secret from your identity provider in **Client Secret** and select **Save**. SSO is available again immediately. If **Disable local auth** is on, password sign-in stops at the same moment, so keep that browser session open and check SSO sign-in in a private window before you sign out. If SSO sign-in fails, correct the secret from the session that is still open, or follow [Re-enable Local Login When OIDC is Broken](#workaround-re-enable-local-login-when-oidc-is-broken).
+3. **If no such account has a password**, for example because your superadmins have only ever signed in with SSO, set a password for one of them from the database as described in step 3 of [Recovering administrator access](#recovering-administrator-access). Sign in with that password, then follow step 2. Once SSO works again with **Disable local auth** on, that password no longer signs in on its own.
+
+After a key change, also re-enter the AI provider key, the Discord client secret and any notification destination secrets, because they were encrypted with the old key too.
 
 #### "Failed to reach the OIDC provider" When Clicking the SSO Button
 
