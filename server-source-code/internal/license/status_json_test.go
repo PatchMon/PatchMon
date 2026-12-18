@@ -16,7 +16,8 @@ func TestStatusJSONFieldNamesThePlatformReads(t *testing.T) {
 		t.Fatal(err)
 	}
 	licence, _ := body["licence"].(map[string]any)
-	if body["state"] != "active" || licence == nil || licence["licence_id"] != "lic_x" {
+	seats, _ := body["seats"].(map[string]any)
+	if body["state"] != "active" || licence == nil || licence["licence_id"] != "lic_x" || seats == nil || seats["licence_max_hosts"] != float64(25) {
 		t.Fatalf("status body %s", raw)
 	}
 }

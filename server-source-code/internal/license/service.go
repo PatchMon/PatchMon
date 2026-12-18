@@ -238,10 +238,20 @@ func uploadMessage(code string) string {
 }
 
 func (s *Service) saveDocument(ctx context.Context, doc store.StoredDocument) error {
+	return s.saveDocumentAt(ctx, doc, nil)
+}
+
+func (s *Service) saveDocumentAt(ctx context.Context, doc store.StoredDocument, atRevision *int64) error {
 	if doc.VerifiedAt.IsZero() {
 		doc.VerifiedAt = s.now().UTC()
 	}
-	if err := s.store.StoreDocument(ctx, doc); err != nil {
+	var err error
+	if atRevision != nil {
+		err = s.store.StoreDocumentAtRevision(ctx, *atRevision, doc)
+	} else {
+		err = s.store.StoreDocument(ctx, doc)
+	}
+	if err != nil {
 		return err
 	}
 	s.EvictHost(hostctx.TenantHostKey(ctx))
@@ -294,6 +304,47 @@ func (s *Service) Upload(ctx context.Context, userID, text string) error {
 
 var reLicenceKey = regexp.MustCompile(`^PMK1-?[0-9A-Za-z -]{20,80}$`)
 
+const crockford = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+
+// normaliseLicenceKey mirrors the licence server's secrets.NormaliseLicenceKey, so two spellings of one key compare equal.
+func normaliseLicenceKey(in string) (string, bool) {
+	const prefix, bodyLen = "PMK1", 32
+	if len(in) > 80 {
+		return "", false
+	}
+	var b strings.Builder
+	for _, r := range strings.ToUpper(in) {
+		switch {
+		case r == ' ' || r == '-' || r == '\t':
+		case r == 'I' || r == 'L':
+			b.WriteByte('1')
+		case r == 'O':
+			b.WriteByte('0')
+		case r < 128 && strings.IndexByte(crockford, byte(r)) >= 0:
+			b.WriteRune(r)
+		default:
+			return "", false
+		}
+	}
+	k := b.String()
+	if len(k) == bodyLen {
+		k = prefix + k
+	}
+	if len(k) != len(prefix)+bodyLen || !strings.HasPrefix(k, prefix) {
+		return "", false
+	}
+	return k, true
+}
+
+func sameLicenceKey(a, b string) bool {
+	na, oka := normaliseLicenceKey(a)
+	nb, okb := normaliseLicenceKey(b)
+	if oka && okb {
+		return na == nb
+	}
+	return strings.TrimSpace(a) == strings.TrimSpace(b)
+}
+
 func keyHint(key string) string {
 	k := strings.ToUpper(strings.NewReplacer("-", "", " ", "").Replace(key))
 	if len(k) < 4 {
@@ -340,7 +391,7 @@ func (s *Service) Activate(ctx context.Context, userID, key string) error {
 	if !reLicenceKey.MatchString(strings.ToUpper(key)) {
 		return flowErr(http.StatusBadRequest, "invalid_request", "Enter a licence key in the form PMK1-XXXX-XXXX")
 	}
-	if err := s.activateWith(ctx, userID, key, SourceOnline); err != nil {
+	if err := s.activateWith(ctx, userID, key, SourceOnline, nil); err != nil {
 		s.record(ctx, userID, "license.activation_failed", false, map[string]any{"key_hint": keyHint(key), "code": codeOf(err)})
 		return err
 	}
@@ -355,7 +406,14 @@ func codeOf(err error) string {
 	return "internal_error"
 }
 
-func (s *Service) activateWith(ctx context.Context, userID, key, source string) error {
+// staleActivation is returned when an activation succeeded but license_state moved on before it could be stored.
+type staleActivation struct{ token string }
+
+func (e *staleActivation) Error() string { return "licence state changed while activating" }
+
+func (e *staleActivation) Unwrap() error { return store.ErrLicenseRevisionChanged }
+
+func (s *Service) activateWith(ctx context.Context, userID, key, source string, atRevision *int64) error {
 	d, _, err := s.descriptor(ctx)
 	if err != nil {
 		return err
@@ -386,7 +444,10 @@ func (s *Service) activateWith(ctx context.Context, userID, key, source string) 
 	doc.NextRefreshAt = &next
 	doc.ServerNotices = noticesJSON(resp.Notices)
 	doc.UpdatedByUserID = userID
-	if err := s.saveDocument(ctx, doc); err != nil {
+	if err := s.saveDocumentAt(ctx, doc, atRevision); err != nil {
+		if errors.Is(err, store.ErrLicenseRevisionChanged) {
+			return &staleActivation{token: resp.ActivationToken}
+		}
 		return err
 	}
 	s.record(ctx, userID, "license.activated", true, mergeMeta(docMeta(v, source), map[string]any{"key_hint": keyHint(key)}))
@@ -548,7 +609,12 @@ func (s *Service) reactivate(ctx context.Context, st *store.LicenseState) error 
 	if err != nil || key == "" {
 		return flowErr(http.StatusConflict, "license_not_online", "The stored licence key cannot be read. Enter it again.")
 	}
-	err = s.activateWith(ctx, "", key, st.Source)
+	err = s.activateWith(ctx, "", key, st.Source, &st.Revision)
+	var stale *staleActivation
+	if errors.As(err, &stale) {
+		s.releaseActivation(ctx, stale.token)
+		return nil
+	}
 	var fe *FlowError
 	if errors.As(err, &fe) && fe.Code == "licence_inactive" && fe.Extra["reason"] == "revoked" && st.Source == SourceProvisioned {
 		s.clearRevoked(ctx, st)
@@ -561,6 +627,19 @@ func (s *Service) reactivate(ctx context.Context, st *store.LicenseState) error 
 		s.EvictHost(hostctx.TenantHostKey(ctx))
 	}
 	return err
+}
+
+func (s *Service) releaseActivation(ctx context.Context, token string) {
+	if token == "" {
+		return
+	}
+	id, err := s.installIdentity(ctx)
+	if err != nil {
+		return
+	}
+	if err := s.client.release(ctx, token, id.InstallID); err != nil {
+		s.log.Info("licence activation was not released", "error", err)
+	}
 }
 
 func (s *Service) clearRevoked(ctx context.Context, st *store.LicenseState) {
@@ -850,7 +929,22 @@ func (s *Service) RefreshIfDue(ctx context.Context) {
 	}
 	rctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	if err := s.refresh(rctx, st); err != nil {
+	if st.Source == SourceProvisioned {
+		err = s.store.WithProvisionLock(rctx, func(lctx context.Context) error {
+			st, err := s.store.State(lctx)
+			if err != nil || !s.refreshDue(st, s.now().UTC()) {
+				return err
+			}
+			return s.refresh(lctx, st)
+		})
+		if errors.Is(err, store.ErrProvisionBusy) {
+			s.log.Debug("licence refresh skipped: a licence delivery holds the lock")
+			return
+		}
+	} else {
+		err = s.refresh(rctx, st)
+	}
+	if err != nil {
 		s.log.Info("licence refresh did not complete", "error", err)
 	}
 }

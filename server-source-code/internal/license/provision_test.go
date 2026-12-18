@@ -5,8 +5,10 @@ import (
 	"crypto/ed25519"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -20,15 +22,31 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/util"
 )
 
-const testKeyText = "PMK1-ABCD-EFGH-JKMN-PQRS-TVWX-YZ01-2345-6789"
+const (
+	testKeyText   = "PMK1-ABCD-EFGH-JKMN-PQRS-TVWX-YZ01-2345-6789"
+	testLicenceID = "lic_00000000000000000000000001"
+)
 
 type fakeLicenceServer struct {
 	*httptest.Server
 	maxHosts       atomic.Int32
 	calls          atomic.Int32
 	releases       atomic.Int32
+	activations    atomic.Int32
 	inactive       atomic.Value
 	refreshUnknown atomic.Bool
+	refuseActivate atomic.Bool
+	onActivate     atomic.Value
+
+	mu       sync.Mutex
+	issued   []string
+	released []string
+}
+
+func (f *fakeLicenceServer) tokens() (issued, released []string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string{}, f.issued...), append([]string{}, f.released...)
 }
 
 func newFakeLicenceServer(t *testing.T, priv ed25519.PrivateKey) *fakeLicenceServer {
@@ -39,7 +57,16 @@ func newFakeLicenceServer(t *testing.T, priv ed25519.PrivateKey) *fakeLicenceSer
 		f.calls.Add(1)
 		if r.URL.Path == "/v1/release" {
 			f.releases.Add(1)
+			f.mu.Lock()
+			f.released = append(f.released, strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
+			f.mu.Unlock()
 			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		if r.URL.Path == "/v1/activate" && f.refuseActivate.Load() {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusUnprocessableEntity)
+			_ = json.NewEncoder(w).Encode(map[string]string{"code": "activation_refused"})
 			return
 		}
 		if r.URL.Path == "/v1/refresh" && f.refreshUnknown.Load() {
@@ -69,9 +96,20 @@ func newFakeLicenceServer(t *testing.T, priv ed25519.PrivateKey) *fakeLicenceSer
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
+		token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+		if r.URL.Path == "/v1/activate" {
+			n := f.activations.Add(1)
+			token = fmt.Sprintf("tok_%d", n)
+			f.mu.Lock()
+			f.issued = append(f.issued, token)
+			f.mu.Unlock()
+			if hook, _ := f.onActivate.Load().(func()); hook != nil {
+				hook()
+			}
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"activation_id": "act_1", "activation_token": "tok_1",
+			"activation_id": "act_1", "activation_token": token,
 			"licence": map[string]string{"token": tok}, "refresh_after": now.Add(24 * time.Hour),
 		})
 	}))
@@ -108,14 +146,14 @@ func flowCode(err error) string {
 func TestProvisionRefusesWithoutAContext(t *testing.T) {
 	svc, f, ctx, _, _ := provisionFixture(t)
 	noEntry := hostctx.WithDB(context.Background(), hostctx.DBFromContext(ctx))
-	if err := svc.Provision(noEntry, testKeyText, nil); flowCode(err) != "unknown_context" {
+	if err := svc.Provision(noEntry, testKeyText, ""); flowCode(err) != "unknown_context" {
 		t.Fatalf("provision without context: %v", err)
 	}
 	if err := svc.PlatformRefresh(noEntry); flowCode(err) != "unknown_context" {
 		t.Fatalf("refresh without context: %v", err)
 	}
 	svc.cfg.MultiContext = false
-	if err := svc.Provision(ctx, testKeyText, nil); flowCode(err) != "unknown_context" {
+	if err := svc.Provision(ctx, testKeyText, ""); flowCode(err) != "unknown_context" {
 		t.Fatalf("provision in single-context mode: %v", err)
 	}
 	if f.calls.Load() != 0 {
@@ -128,7 +166,7 @@ func TestProvisionStoresAProvisionedLicenceAndRefreshPicksUpNewLimits(t *testing
 	if err := svc.PlatformRefresh(ctx); flowCode(err) != "license_not_online" {
 		t.Fatalf("refresh before provisioning: %v", err)
 	}
-	if err := svc.Provision(ctx, testKeyText, nil); err != nil {
+	if err := svc.Provision(ctx, testKeyText, ""); err != nil {
 		t.Fatal(err)
 	}
 	state, err := st.State(ctx)
@@ -159,7 +197,7 @@ func TestProvisionStoresAProvisionedLicenceAndRefreshPicksUpNewLimits(t *testing
 	}
 
 	before := f.calls.Load()
-	if err := svc.Provision(ctx, testKeyText, nil); err != nil {
+	if err := svc.Provision(ctx, testKeyText, ""); err != nil {
 		t.Fatal(err)
 	}
 	if f.calls.Load() != before+1 {
@@ -169,14 +207,14 @@ func TestProvisionStoresAProvisionedLicenceAndRefreshPicksUpNewLimits(t *testing
 
 func TestProvisioningANewKeyReleasesTheOldActivation(t *testing.T) {
 	svc, f, ctx, st, _ := provisionFixture(t)
-	if err := svc.Provision(ctx, testKeyText, nil); err != nil {
+	if err := svc.Provision(ctx, testKeyText, ""); err != nil {
 		t.Fatal(err)
 	}
 	if f.releases.Load() != 0 {
 		t.Fatalf("first provision released %d activations", f.releases.Load())
 	}
 	other := "PMK1-ZZZZ-EFGH-JKMN-PQRS-TVWX-YZ01-2345-1111"
-	if err := svc.Provision(ctx, other, nil); err != nil {
+	if err := svc.Provision(ctx, other, testLicenceID); err != nil {
 		t.Fatal(err)
 	}
 	if f.releases.Load() != 1 {
@@ -194,32 +232,32 @@ func TestProvisioningANewKeyReleasesTheOldActivation(t *testing.T) {
 func TestProvisionHonoursTheExpectedLicence(t *testing.T) {
 	svc, f, ctx, _, _ := provisionFixture(t)
 	wrong := "lic_00000000000000000000000099"
-	if err := svc.Provision(ctx, testKeyText, &wrong); flowCode(err) != "licence_mismatch" {
+	if err := svc.Provision(ctx, testKeyText, wrong); flowCode(err) != "licence_mismatch" {
 		t.Fatalf("expecting a licence on an empty context: %v", err)
 	}
 	none := ""
-	if err := svc.Provision(ctx, testKeyText, &none); err != nil {
+	if err := svc.Provision(ctx, testKeyText, none); err != nil {
 		t.Fatal(err)
 	}
 	source, held := svc.Held(ctx)
 	if source != SourceProvisioned || held != "lic_00000000000000000000000001" {
 		t.Fatalf("held %s %s", source, held)
 	}
-	if err := svc.Provision(ctx, testKeyText, &none); err != nil {
+	if err := svc.Provision(ctx, testKeyText, none); err != nil {
 		t.Fatalf("retrying the same key after a lost response: %v", err)
 	}
 	other := "PMK1-ZZZZ-EFGH-JKMN-PQRS-TVWX-YZ01-2345-1111"
 	before := f.calls.Load()
-	if err := svc.Provision(ctx, other, &none); flowCode(err) != "licence_mismatch" {
+	if err := svc.Provision(ctx, other, none); flowCode(err) != "licence_mismatch" {
 		t.Fatalf("expecting nothing on a licensed context: %v", err)
 	}
-	if err := svc.Provision(ctx, other, &wrong); flowCode(err) != "licence_mismatch" {
+	if err := svc.Provision(ctx, other, wrong); flowCode(err) != "licence_mismatch" {
 		t.Fatalf("expecting another licence: %v", err)
 	}
 	if f.calls.Load() != before {
 		t.Fatal("a refused precondition contacted the licence server")
 	}
-	if err := svc.Provision(ctx, other, &held); err != nil {
+	if err := svc.Provision(ctx, other, held); err != nil {
 		t.Fatalf("expecting the held licence: %v", err)
 	}
 }
@@ -236,7 +274,7 @@ func TestProvisionAnswersBusyWhileAnotherDeliveryHoldsTheLock(t *testing.T) {
 		})
 	}()
 	<-held
-	err := svc.Provision(ctx, testKeyText, nil)
+	err := svc.Provision(ctx, testKeyText, "")
 	close(release)
 	if lerr := <-done; lerr != nil {
 		t.Fatal(lerr)
@@ -247,7 +285,7 @@ func TestProvisionAnswersBusyWhileAnotherDeliveryHoldsTheLock(t *testing.T) {
 	if f.calls.Load() != 0 {
 		t.Fatalf("a busy provision contacted the licence server %d times", f.calls.Load())
 	}
-	if err := svc.Provision(ctx, testKeyText, nil); err != nil {
+	if err := svc.Provision(ctx, testKeyText, ""); err != nil {
 		t.Fatalf("provision after the lock is released: %v", err)
 	}
 }
@@ -262,7 +300,7 @@ func TestProvisionLockIsNotTheVulnSlotLock(t *testing.T) {
 	if err := d.Queries.WithTx(tx).LockVulnHostSlots(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if err := svc.Provision(ctx, testKeyText, nil); err != nil {
+	if err := svc.Provision(ctx, testKeyText, ""); err != nil {
 		t.Fatalf("provision while the vuln slot lock is held: %v", err)
 	}
 }
@@ -304,7 +342,7 @@ func withAudit(t *testing.T, svc *Service) *recordedAudit {
 func TestRevokedProvisionedLicenceIsClearedOnRefresh(t *testing.T) {
 	svc, f, ctx, st, _ := provisionFixture(t)
 	audit := withAudit(t, svc)
-	if err := svc.Provision(ctx, testKeyText, nil); err != nil {
+	if err := svc.Provision(ctx, testKeyText, ""); err != nil {
 		t.Fatal(err)
 	}
 	f.inactive.Store("revoked")
@@ -336,7 +374,7 @@ func TestRevokedProvisionedLicenceIsClearedOnRefresh(t *testing.T) {
 
 func TestRevokedLicenceFoundOnReactivationIsCleared(t *testing.T) {
 	svc, f, ctx, st, _ := provisionFixture(t)
-	if err := svc.Provision(ctx, testKeyText, nil); err != nil {
+	if err := svc.Provision(ctx, testKeyText, ""); err != nil {
 		t.Fatal(err)
 	}
 	f.refreshUnknown.Store(true)
@@ -358,7 +396,7 @@ func TestSuspendedOrEndedProvisionedLicenceKeepsItsDocument(t *testing.T) {
 		t.Run(reason, func(t *testing.T) {
 			svc, f, ctx, st, _ := provisionFixture(t)
 			audit := withAudit(t, svc)
-			if err := svc.Provision(ctx, testKeyText, nil); err != nil {
+			if err := svc.Provision(ctx, testKeyText, ""); err != nil {
 				t.Fatal(err)
 			}
 			f.inactive.Store(reason)
@@ -404,7 +442,7 @@ func TestRevokedSelfHostedLicenceKeepsItsDocument(t *testing.T) {
 
 func TestClearAtRevisionLeavesANewerLicence(t *testing.T) {
 	svc, _, ctx, st, _ := provisionFixture(t)
-	if err := svc.Provision(ctx, testKeyText, nil); err != nil {
+	if err := svc.Provision(ctx, testKeyText, ""); err != nil {
 		t.Fatal(err)
 	}
 	before, err := st.State(ctx)
@@ -429,7 +467,7 @@ func TestClearAtRevisionLeavesANewerLicence(t *testing.T) {
 func TestStatusJSONKeepsTheFieldsThePlatformReads(t *testing.T) {
 	svc, f, ctx, _, _ := provisionFixture(t)
 	f.maxHosts.Store(25)
-	if err := svc.Provision(ctx, testKeyText, nil); err != nil {
+	if err := svc.Provision(ctx, testKeyText, ""); err != nil {
 		t.Fatal(err)
 	}
 	status, err := svc.Status(ctx)
@@ -454,5 +492,134 @@ func TestStatusJSONKeepsTheFieldsThePlatformReads(t *testing.T) {
 	}
 	if body.State != "active" || body.Licence.LicenceID != "lic_00000000000000000000000001" || body.Seats.LicenceMaxHosts == nil || *body.Seats.LicenceMaxHosts != 25 {
 		t.Fatalf("status body %s", raw)
+	}
+}
+
+func TestStaleRefreshDoesNotOverwriteADeliveredKey(t *testing.T) {
+	svc, f, ctx, st, _ := provisionFixture(t)
+	if err := svc.Provision(ctx, testKeyText, ""); err != nil {
+		t.Fatal(err)
+	}
+	stale, err := st.State(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := "PMK1-ZZZZ-EFGH-JKMN-PQRS-TVWX-YZ01-2345-1111"
+	if err := svc.Provision(ctx, other, testLicenceID); err != nil {
+		t.Fatal(err)
+	}
+	f.refreshUnknown.Store(true)
+	if err := svc.refresh(ctx, stale); err != nil {
+		t.Fatalf("stale refresh: %v", err)
+	}
+	state, err := st.State(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state.Source != SourceProvisioned || state.LicenceKeyHint != "1111" {
+		t.Fatalf("the delivered key was overwritten: %+v", state)
+	}
+	issued, released := f.tokens()
+	if len(issued) != 3 || len(released) != 2 || released[1] != issued[2] {
+		t.Fatalf("issued %v released %v: want the stale reactivation's token released", issued, released)
+	}
+}
+
+func TestPlatformAndSweepRefreshesWaitForADelivery(t *testing.T) {
+	svc, f, ctx, st, _ := provisionFixture(t)
+	if err := svc.Provision(ctx, testKeyText, ""); err != nil {
+		t.Fatal(err)
+	}
+	cur, err := st.State(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RecordRefreshFailure(ctx, cur.Revision, store.RefreshFailure{Error: "x", NextRefreshAt: time.Now().Add(-time.Minute)}); err != nil {
+		t.Fatal(err)
+	}
+	held, release := make(chan struct{}), make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		done <- st.WithProvisionLock(ctx, func(context.Context) error {
+			close(held)
+			<-release
+			return nil
+		})
+	}()
+	<-held
+	before := f.calls.Load()
+	perr := svc.PlatformRefresh(ctx)
+	svc.RefreshIfDue(ctx)
+	after := f.calls.Load()
+	close(release)
+	if lerr := <-done; lerr != nil {
+		t.Fatal(lerr)
+	}
+	if flowCode(perr) != "provision_in_progress" {
+		t.Fatalf("platform refresh during a delivery: %v", perr)
+	}
+	if after != before {
+		t.Fatalf("refreshes during a delivery contacted the licence server %d times", after-before)
+	}
+	svc.RefreshIfDue(ctx)
+	if f.calls.Load() != after+1 {
+		t.Fatal("a due refresh did not run once the delivery ended")
+	}
+}
+
+func TestProvisionAnswersBusyWhenTheStateMovesDuringActivation(t *testing.T) {
+	svc, f, ctx, st, _ := provisionFixture(t)
+	f.onActivate.Store(func() {
+		if err := st.StoreDocument(context.Background(), store.StoredDocument{Source: SourceOnline, Token: "admin-token", LicenceKeyHint: "AAAA"}); err != nil {
+			t.Error(err)
+		}
+	})
+	if err := svc.Provision(ctx, testKeyText, ""); flowCode(err) != "provision_in_progress" {
+		t.Fatalf("delivery overtaken by another write: %v", err)
+	}
+	state, err := st.State(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state.Source != SourceOnline || state.LicenceKeyHint != "AAAA" {
+		t.Fatalf("the other write was overwritten: %+v", state)
+	}
+	if f.releases.Load() != 0 {
+		t.Fatalf("a refused delivery released %d activations", f.releases.Load())
+	}
+}
+
+func TestNewKeyWhoseActivationFailsKeepsTheOldKey(t *testing.T) {
+	svc, f, ctx, st, _ := provisionFixture(t)
+	if err := svc.Provision(ctx, testKeyText, ""); err != nil {
+		t.Fatal(err)
+	}
+	f.refuseActivate.Store(true)
+	other := "PMK1-ZZZZ-EFGH-JKMN-PQRS-TVWX-YZ01-2345-1111"
+	if err := svc.Provision(ctx, other, testLicenceID); flowCode(err) != "activation_refused" {
+		t.Fatalf("refused activation: %v", err)
+	}
+	state, err := st.State(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state.Source != SourceProvisioned || state.LicenceKeyHint != "6789" {
+		t.Fatalf("old key lost: %+v", state)
+	}
+	if f.releases.Load() != 0 {
+		t.Fatalf("a failed activation released %d activations", f.releases.Load())
+	}
+}
+
+func TestSameKeyInAnotherSpellingOnlyRefreshes(t *testing.T) {
+	svc, f, ctx, _, _ := provisionFixture(t)
+	if err := svc.Provision(ctx, testKeyText, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Provision(ctx, "pmk1 abcd efgh jkmn pqrs tvwx yzOl 2345 6789", ""); err != nil {
+		t.Fatalf("same key, other spelling: %v", err)
+	}
+	if f.activations.Load() != 1 {
+		t.Fatalf("activations %d, want 1", f.activations.Load())
 	}
 }

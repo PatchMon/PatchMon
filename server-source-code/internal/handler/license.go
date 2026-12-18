@@ -249,14 +249,18 @@ func (h *LicenseHandler) InternalKey(w http.ResponseWriter, r *http.Request) {
 		ExpectLicenceID *string `json:"expect_licence_id"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
-		Error(w, http.StatusBadRequest, "Invalid request body")
+		h.writePlatformErr(w, r, &license.FlowError{Status: http.StatusBadRequest, Code: "invalid_request", Message: "Invalid request body"})
+		return
+	}
+	if req.ExpectLicenceID == nil {
+		h.writePlatformErr(w, r, &license.FlowError{Status: http.StatusBadRequest, Code: "invalid_request", Message: "expect_licence_id is required (\"\" expects no licence)"})
 		return
 	}
 	key := req.Key
 	if key == "" {
 		key = req.LicenceKey
 	}
-	if err := h.svc.Provision(r.Context(), key, req.ExpectLicenceID); err != nil {
+	if err := h.svc.Provision(r.Context(), key, *req.ExpectLicenceID); err != nil {
 		h.writePlatformErr(w, r, err)
 		return
 	}

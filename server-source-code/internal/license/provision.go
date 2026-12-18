@@ -22,6 +22,20 @@ func (s *Service) guardPlatform(ctx context.Context) error {
 
 var platformActor = map[string]any{"actor": "platform"}
 
+func provisionBusy() *FlowError {
+	return flowErr(http.StatusConflict, "provision_in_progress", "Another licence delivery for this context is in progress. Retry shortly.")
+}
+
+func provisionLockErr(err error) error {
+	switch {
+	case errors.Is(err, store.ErrProvisionBusy):
+		return provisionBusy()
+	case errors.Is(err, store.ErrProvisionPoolTooSmall):
+		return flowErr(http.StatusServiceUnavailable, "db_error", "Licence delivery needs a database pool of at least 2 connections for this context (HOST_POOL_MAX_CONNS)")
+	}
+	return err
+}
+
 // Held reports the source of the request's context licence and its licence id, read from the database rather than the cache.
 func (s *Service) Held(ctx context.Context) (source, licenceID string) {
 	st, err := s.store.State(ctx)
@@ -42,9 +56,9 @@ func (s *Service) heldLicenceID(ctx context.Context, st *store.LicenseState) str
 	return v.Payload.LicenceID
 }
 
-// Provision activates a platform-delivered key for the request's context; the same key again only refreshes,
-// and a non-nil expectLicenceID must match the held licence ("" for none).
-func (s *Service) Provision(ctx context.Context, key string, expectLicenceID *string) error {
+// Provision activates a platform-delivered key for the request's context; the same key again only refreshes.
+// Otherwise the context must hold expectLicenceID, or nothing when it is "".
+func (s *Service) Provision(ctx context.Context, key, expectLicenceID string) error {
 	if err := s.guardPlatform(ctx); err != nil {
 		return err
 	}
@@ -58,17 +72,20 @@ func (s *Service) Provision(ctx context.Context, key string, expectLicenceID *st
 			return err
 		}
 		if st.Source == SourceProvisioned && st.ActivationTokenEnc != "" {
-			if prev, derr := s.decrypt(st.LicenceKeyEnc); derr == nil && prev == key {
+			if prev, derr := s.decrypt(st.LicenceKeyEnc); derr == nil && sameLicenceKey(prev, key) {
 				return s.refresh(ctx, st)
 			}
 		}
-		if expectLicenceID != nil {
-			held := s.heldLicenceID(ctx, st)
-			if held != *expectLicenceID || (*expectLicenceID == "" && st.Source != SourceNone) {
-				return flowErr(http.StatusConflict, "licence_mismatch", "This context holds a different licence")
-			}
+		held := s.heldLicenceID(ctx, st)
+		if held != expectLicenceID || (expectLicenceID == "" && st.Source != SourceNone) {
+			return flowErr(http.StatusConflict, "licence_mismatch", "This context holds a different licence")
 		}
-		if err := s.activateWith(ctx, "", key, SourceProvisioned); err != nil {
+		err = s.activateWith(ctx, "", key, SourceProvisioned, &st.Revision)
+		var stale *staleActivation
+		if errors.As(err, &stale) {
+			return provisionBusy()
+		}
+		if err != nil {
 			s.record(ctx, "", "license.provision_failed", false, mergeMeta(map[string]any{"key_hint": keyHint(key), "code": codeOf(err)}, platformActor))
 			return err
 		}
@@ -76,10 +93,7 @@ func (s *Service) Provision(ctx context.Context, key string, expectLicenceID *st
 		s.releasePrevious(ctx, st)
 		return nil
 	})
-	if errors.Is(err, store.ErrProvisionBusy) {
-		return flowErr(http.StatusConflict, "provision_in_progress", "Another licence delivery for this context is in progress. Retry shortly.")
-	}
-	return err
+	return provisionLockErr(err)
 }
 
 func (s *Service) releasePrevious(ctx context.Context, prev *store.LicenseState) {
@@ -87,16 +101,10 @@ func (s *Service) releasePrevious(ctx context.Context, prev *store.LicenseState)
 		return
 	}
 	token, err := s.decrypt(prev.ActivationTokenEnc)
-	if err != nil || token == "" {
-		return
-	}
-	id, err := s.installIdentity(ctx)
 	if err != nil {
 		return
 	}
-	if err := s.client.release(ctx, token, id.InstallID); err != nil {
-		s.log.Info("previous licence activation was not released", "error", err)
-	}
+	s.releaseActivation(ctx, token)
 }
 
 // PlatformRefresh renews the request's context licence now, on behalf of the platform.
@@ -108,6 +116,19 @@ func (s *Service) PlatformRefresh(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	if st.Source == SourceProvisioned {
+		return provisionLockErr(s.store.WithProvisionLock(ctx, func(ctx context.Context) error {
+			st, err := s.store.State(ctx)
+			if err != nil {
+				return err
+			}
+			return s.refreshOnline(ctx, st)
+		}))
+	}
+	return s.refreshOnline(ctx, st)
+}
+
+func (s *Service) refreshOnline(ctx context.Context, st *store.LicenseState) error {
 	if st.Source != SourceOnline && st.Source != SourceProvisioned {
 		return flowErr(http.StatusConflict, "license_not_online", "This licence does not renew online")
 	}
