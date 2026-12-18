@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"math/big"
@@ -13,12 +14,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/ory/fosite"
+	fjwt "github.com/ory/fosite/token/jwt"
 )
 
 const clientAssertionJWT = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer"
@@ -100,6 +103,7 @@ func TestBoundOAuthInputPassesOAuthRequests(t *testing.T) {
 		"JWT":                  compactJWS(`{"alg":"HS256"}`, `{"sub":"x","nonce":"y"}`),
 		"depth at the limit":   nesting(maxOAuthJSONDepth),
 		"brackets in a string": `"` + strings.Repeat("[", 200) + `"`,
+		"many shallow arrays":  "[" + strings.Repeat("[1],", 40) + "]",
 	} {
 		t.Run("authorize/"+name, func(t *testing.T) {
 			p := &nextProbe{}
@@ -173,6 +177,7 @@ func TestBoundOAuthInputRefusesDeepJSON(t *testing.T) {
 		"spread spaces":  strings.Join(strings.Split(deep, ""), " "),
 		"unclosed":       strings.Repeat("{\"a\":", maxOAuthJSONDepth+1),
 		"after a string": `["]",` + deep + `]`,
+		"escaped quote":  `["\"",` + deep + `]`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			p := &nextProbe{}
@@ -218,6 +223,9 @@ func TestBoundOAuthInputRefusesEmbeddedKeys(t *testing.T) {
 		"JSON protected":     `{"payload":"e30","protected":"` + seg(`{"alg":"ES256","jwk":`+smallJWK+`}`) + `","signature":"AA"}`,
 		"JSON header":        `{"payload":"e30","protected":"` + seg(`{"alg":"ES256"}`) + `","header":{"jwk":` + smallJWK + `},"signature":"AA"}`,
 		"JSON signatures":    `{"payload":"e30","signatures":[{"protected":"` + seg(`{"alg":"ES256","jwk":`+smallJWK+`}`) + `","signature":"AA"}]}`,
+		"JSON after spaces":  " \n" + `{"payload":"e30","protected":"` + seg(`{"alg":"ES256"}`) + `","header":{"jwk":` + smallJWK + `},"signature":"AA"}`,
+		"duplicate header":   `{"payload":"e30","protected":"` + seg(`{"alg":"ES256"}`) + `","header":{"jwk":` + smallJWK + `},"header":{},"signature":"AA"}`,
+		"duplicate later":    `{"payload":"e30","protected":"` + seg(`{"alg":"ES256"}`) + `","header":{},"header":{"jwk":` + smallJWK + `},"signature":"AA"}`,
 	}
 	for name, value := range refused {
 		for _, field := range []string{"client_assertion", "state", "redirect_uri", "resource"} {
@@ -342,6 +350,75 @@ func TestBoundOAuthInputRefusesBeforeTheTokenHandler(t *testing.T) {
 	}
 	if rec := postForm(BoundOAuthInput(http.HandlerFunc(s.Token)), form); rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), `"invalid_request"`) {
 		t.Fatalf("middleware first: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestBoundOAuthInputRefusesLongQueriesBeforeParsing(t *testing.T) {
+	p := &nextProbe{}
+	h := BoundOAuthInput(p.handler())
+	long := httptest.NewRequest(http.MethodGet, "/oauth/authorize?state="+strings.Repeat("x", 64<<10), nil)
+	const runs = 20
+	codes := map[int]int{}
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	for range runs {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, long)
+		codes[rec.Code]++
+	}
+	runtime.ReadMemStats(&after)
+	perRequest := (after.TotalAlloc - before.TotalAlloc) / runs
+	if codes[http.StatusBadRequest] != runs || p.calls.Load() != 0 || perRequest > 8<<10 {
+		t.Fatalf("64 KiB query: codes %v, calls %d, %d bytes allocated per request", codes, p.calls.Load(), perRequest)
+	}
+	t.Logf("64 KiB query refused with %d bytes allocated per request", perRequest)
+	atCap := "state=" + strings.Repeat("x", maxAuthorizeQuery-len("state="))
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/oauth/authorize?"+atCap, nil))
+	if rec.Code != http.StatusOK || p.calls.Load() != 1 {
+		t.Fatalf("query at the cap: %d, calls %d", rec.Code, p.calls.Load())
+	}
+}
+
+func TestBoundOAuthInputRefusesUnparseableInput(t *testing.T) {
+	for name, req := range map[string]*http.Request{
+		"bad escape in body":      httptest.NewRequest(http.MethodPost, "/oauth/token", strings.NewReader("client_id=test&state=%zz")),
+		"semicolon in query":      httptest.NewRequest(http.MethodGet, "/oauth/authorize?client_id=test;state=x", nil),
+		"broken multipart body":   httptest.NewRequest(http.MethodPost, "/oauth/revoke", strings.NewReader("--x\r\nno headers")),
+		"bad escape in the query": httptest.NewRequest(http.MethodGet, "/oauth/authorize?state=%zz", nil),
+	} {
+		t.Run(name, func(t *testing.T) {
+			switch {
+			case strings.Contains(name, "multipart"):
+				req.Header.Set("Content-Type", "multipart/form-data; boundary=x")
+			case req.Method == http.MethodPost:
+				req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			}
+			p := &nextProbe{}
+			rec := httptest.NewRecorder()
+			BoundOAuthInput(p.handler()).ServeHTTP(rec, req)
+			if rec.Code != http.StatusBadRequest || p.calls.Load() != 0 {
+				t.Fatalf("got %d, calls %d", rec.Code, p.calls.Load())
+			}
+		})
+	}
+}
+
+func TestGoJoseRejectsDuplicateMembers(t *testing.T) {
+	protected := seg(`{"alg":"ES256"}`)
+	var ve *fjwt.ValidationError
+	for _, dup := range []string{
+		`{"payload":"e30","protected":"` + protected + `","header":{"jwk":` + smallJWK + `},"header":{},"signature":"AA"}`,
+		seg(`{"alg":"ES256","kid":"a","kid":"b"}`) + ".e30.AA",
+	} {
+		_, err := fjwt.ParseWithClaims(dup, fjwt.MapClaims{}, nil)
+		if !errors.As(err, &ve) || ve.Errors&fjwt.ValidationErrorMalformed == 0 || !strings.Contains(err.Error(), "duplicate") {
+			t.Fatalf("go-jose no longer refuses duplicate members, so BoundOAuthInput's token walk is the only layer: %v", err)
+		}
+	}
+	control := `{"payload":"e30","protected":"` + protected + `","header":{"kid":"a"},"signature":"AA"}`
+	if _, err := fjwt.ParseWithClaims(control, fjwt.MapClaims{}, nil); !errors.As(err, &ve) || ve.Errors&fjwt.ValidationErrorMalformed != 0 {
+		t.Fatalf("control should parse and fail only verification: %v", err)
 	}
 }
 

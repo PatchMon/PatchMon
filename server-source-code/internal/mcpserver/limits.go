@@ -19,6 +19,10 @@ const (
 
 func BoundOAuthInput(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if len(r.URL.RawQuery) > maxAuthorizeQuery {
+			fail(w, http.StatusBadRequest, "invalid_request")
+			return
+		}
 		if r.ContentLength > maxOAuthBody {
 			fail(w, http.StatusRequestEntityTooLarge, "invalid_request")
 			return
@@ -58,9 +62,15 @@ func inspectForm(w http.ResponseWriter, r *http.Request) (url.Values, error) {
 	probe := r.Clone(r.Context())
 	probe.Body = io.NopCloser(bytes.NewReader(body))
 	probe.Form, probe.PostForm, probe.MultipartForm = nil, nil, nil
-	_ = probe.ParseForm()
-	if probe.ParseMultipartForm(maxOAuthBody) == nil && probe.MultipartForm != nil {
+	if err := probe.ParseForm(); err != nil {
+		return nil, err
+	}
+	err := probe.ParseMultipartForm(maxOAuthBody)
+	if probe.MultipartForm != nil {
 		_ = probe.MultipartForm.RemoveAll()
+	}
+	if err != nil && !errors.Is(err, http.ErrNotMultipart) {
+		return nil, err
 	}
 	return probe.Form, nil
 }
@@ -79,11 +89,11 @@ func boundedValue(v string) bool {
 	if strings.HasPrefix(s, "{") {
 		return boundedDocument([]byte(s), true)
 	}
-	parts := strings.Split(s, ".")
-	if len(parts) != 3 && len(parts) != 5 {
+	dots := strings.Count(s, ".")
+	if dots != 2 && dots != 4 {
 		return true
 	}
-	for _, part := range parts {
+	for _, part := range strings.SplitN(s, ".", dots+1) {
 		if b, err := decodeSegment(part); err == nil && !boundedDocument(b, false) {
 			return false
 		}
@@ -91,41 +101,48 @@ func boundedValue(v string) bool {
 	return true
 }
 
+type jsonFrame struct{ object, expectKey bool }
+
+// A token walk rather than a map decode, so every member name is seen, duplicates included.
 func boundedDocument(b []byte, decodeStrings bool) bool {
 	if jsonDepth(b) > maxOAuthJSONDepth {
 		return false
 	}
 	dec := json.NewDecoder(bytes.NewReader(b))
 	dec.UseNumber()
-	var doc any
-	if dec.Decode(&doc) != nil {
-		return true
+	var stack []jsonFrame
+	for {
+		tok, err := dec.Token()
+		if err != nil {
+			return true
+		}
+		switch t := tok.(type) {
+		case json.Delim:
+			if t == '{' || t == '[' {
+				stack = append(stack, jsonFrame{object: t == '{', expectKey: t == '{'})
+				continue
+			}
+			stack = stack[:len(stack)-1]
+		case string:
+			if n := len(stack); n > 0 && stack[n-1].expectKey {
+				if t == "jwk" || t == "epk" {
+					return false
+				}
+				stack[n-1].expectKey = false
+				continue
+			}
+			if decodeStrings {
+				if raw, err := decodeSegment(t); err == nil && !boundedDocument(raw, false) {
+					return false
+				}
+			}
+		}
+		n := len(stack)
+		if n == 0 {
+			return true
+		}
+		stack[n-1].expectKey = stack[n-1].object
 	}
-	return boundedJSON(doc, decodeStrings)
-}
-
-func boundedJSON(v any, decodeStrings bool) bool {
-	switch t := v.(type) {
-	case map[string]any:
-		for k, child := range t {
-			if k == "jwk" || k == "epk" || !boundedJSON(child, decodeStrings) {
-				return false
-			}
-		}
-	case []any:
-		for _, child := range t {
-			if !boundedJSON(child, decodeStrings) {
-				return false
-			}
-		}
-	case string:
-		if decodeStrings {
-			if b, err := decodeSegment(t); err == nil {
-				return boundedDocument(b, false)
-			}
-		}
-	}
-	return true
 }
 
 func decodeSegment(s string) ([]byte, error) {
