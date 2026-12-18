@@ -690,7 +690,7 @@ UPDATE license_state SET
     END,
     updated_at = CURRENT_TIMESTAMP,
     updated_by_user_id = $13
-WHERE id = 1
+WHERE id = 1 AND ($14::bigint IS NULL OR revision = $14::bigint)
 RETURNING revision
 `
 
@@ -708,6 +708,7 @@ type StoreLicenseDocumentParams struct {
 	EnvFileMtime       pgtype.Timestamp `json:"env_file_mtime"`
 	VerifiedAt         pgtype.Timestamp `json:"verified_at"`
 	UpdatedByUserID    *string          `json:"updated_by_user_id"`
+	ExpectedRevision   *int64           `json:"expected_revision"`
 }
 
 func (q *Queries) StoreLicenseDocument(ctx context.Context, arg StoreLicenseDocumentParams) (int64, error) {
@@ -725,6 +726,7 @@ func (q *Queries) StoreLicenseDocument(ctx context.Context, arg StoreLicenseDocu
 		arg.EnvFileMtime,
 		arg.VerifiedAt,
 		arg.UpdatedByUserID,
+		arg.ExpectedRevision,
 	)
 	var revision int64
 	err := row.Scan(&revision)

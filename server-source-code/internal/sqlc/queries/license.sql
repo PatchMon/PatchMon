@@ -43,7 +43,7 @@ UPDATE license_state SET
     END,
     updated_at = CURRENT_TIMESTAMP,
     updated_by_user_id = sqlc.narg(updated_by_user_id)
-WHERE id = 1
+WHERE id = 1 AND (sqlc.narg(expected_revision)::bigint IS NULL OR revision = sqlc.narg(expected_revision)::bigint)
 RETURNING revision;
 
 -- name: StoreRefreshedDocument :execrows
