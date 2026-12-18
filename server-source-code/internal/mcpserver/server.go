@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"mime"
 	"net/http"
 	"net/url"
 	"slices"
@@ -58,7 +59,32 @@ func (s *Server) fetchingStorage(r *http.Request) *storage {
 }
 func (s *Server) provider(st *storage) fosite.OAuth2Provider {
 	cfg := &fosite.Config{GlobalSecret: s.config.Secret, AccessTokenLifespan: time.Hour, RefreshTokenLifespan: 30 * 24 * time.Hour, AuthorizeCodeLifespan: 5 * time.Minute, EnforcePKCE: true, EnablePKCEPlainChallengeMethod: false, ScopeStrategy: fosite.ExactScopeStrategy, TokenURL: strings.TrimSuffix(st.resource, Endpoint) + "/oauth/token", RefreshTokenScopes: []string{OfflineAccess}}
-	return compose.Compose(cfg, st, compose.NewOAuth2HMACStrategy(cfg), compose.OAuth2AuthorizeExplicitFactory, compose.OAuth2PKCEFactory, compose.OAuth2RefreshTokenGrantFactory, compose.OAuth2TokenIntrospectionFactory, compose.OAuth2TokenRevocationFactory)
+	p := compose.Compose(cfg, st, compose.NewOAuth2HMACStrategy(cfg), compose.OAuth2AuthorizeExplicitFactory, compose.OAuth2PKCEFactory, compose.OAuth2RefreshTokenGrantFactory, compose.OAuth2TokenIntrospectionFactory, compose.OAuth2TokenRevocationFactory)
+	cfg.ClientAuthenticationStrategy = refuseClientAssertions(p.(*fosite.Fosite).DefaultClientAuthenticationStrategy)
+	return p
+}
+
+// Clients are public: assertions are refused before fosite parses them.
+func refuseClientAssertions(next fosite.ClientAuthenticationStrategy) fosite.ClientAuthenticationStrategy {
+	return func(ctx context.Context, r *http.Request, form url.Values) (fosite.Client, error) {
+		if hasClientAssertion(r, form) {
+			return nil, fosite.ErrInvalidClient.WithHint("Only public clients are supported; client assertions are not accepted.")
+		}
+		return next(ctx, r, form)
+	}
+}
+func hasClientAssertion(r *http.Request, form url.Values) bool {
+	query := r.URL.Query()
+	for _, key := range []string{"client_assertion", "client_assertion_type"} {
+		if form.Has(key) || query.Has(key) {
+			return true
+		}
+	}
+	return false
+}
+func formEncoded(r *http.Request) bool {
+	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	return err == nil && mediaType == "application/x-www-form-urlencoded"
 }
 func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
@@ -122,6 +148,10 @@ func credentialTooLong(form url.Values) bool {
 	return false
 }
 func (s *Server) Token(w http.ResponseWriter, r *http.Request) {
+	if !formEncoded(r) {
+		fail(w, 400, "invalid_request")
+		return
+	}
 	r.Body = http.MaxBytesReader(w, r.Body, 16384)
 	if err := r.ParseForm(); err != nil {
 		fail(w, 400, "invalid_request")
@@ -135,6 +165,10 @@ func (s *Server) Token(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(r.URL.Query()) != 0 || credentialTooLong(r.PostForm) {
 		fail(w, 400, "invalid_request")
+		return
+	}
+	if hasClientAssertion(r, r.PostForm) {
+		fail(w, 400, "invalid_client")
 		return
 	}
 	st := s.storage(r)
@@ -213,9 +247,17 @@ func (s *Server) Token(w http.ResponseWriter, r *http.Request) {
 	p.WriteAccessResponse(r.Context(), w, ar, response)
 }
 func (s *Server) Revoke(w http.ResponseWriter, r *http.Request) {
+	if !formEncoded(r) {
+		fail(w, 400, "invalid_request")
+		return
+	}
 	r.Body = http.MaxBytesReader(w, r.Body, 16384)
 	if err := r.ParseForm(); err != nil || credentialTooLong(r.PostForm) {
 		fail(w, 400, "invalid_request")
+		return
+	}
+	if hasClientAssertion(r, r.PostForm) {
+		fail(w, 400, "invalid_client")
 		return
 	}
 	st := s.storage(r)

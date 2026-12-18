@@ -5527,7 +5527,7 @@ See the [Claude Code MCP documentation](https://code.claude.com/docs/en/mcp) for
 
 Any MCP client that supports the Streamable HTTP transport and OAuth sign-in with PKCE can connect. If the client identifies itself with a client metadata document at a URL the operator trusts (`MCP_CIMD_TRUSTED_PREFIXES`), point it at the MCP URL and approve it. Otherwise, register it manually first (next section) and give the client the same client ID and callback.
 
-PatchMon does not support dynamic client registration or client secrets: register a public client and leave the secret empty.
+PatchMon accepts only public clients. It does not support dynamic client registration, client secrets or any other client authentication: register a public client and leave the secret empty. Clients send requests to `/oauth/token` and `/oauth/revoke` as `application/x-www-form-urlencoded` forms, as OAuth specifies; other content types are refused with `invalid_request`.
 
 The configurations below were tested with the client versions shown. Client configuration formats change between versions; check each client's own documentation.
 
