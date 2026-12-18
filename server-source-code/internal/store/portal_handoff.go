@@ -44,8 +44,7 @@ func (s *UsersStore) GetByPortalSubject(ctx context.Context, subject string) (*m
 	return &out, nil
 }
 
-// LinkPortalIfUnlinked binds a portal subject to a user with no portal, OIDC or Discord binding, inside an
-// open relink window if the user was unlinked, and writes audit in the same transaction when it binds.
+// LinkPortalIfUnlinked writes audit in the same transaction when it binds.
 func (s *UsersStore) LinkPortalIfUnlinked(ctx context.Context, userID, subject string, audit *AuditEntry) (bool, error) {
 	return s.portalLinkTx(ctx, audit, func(q *db.Queries) (int64, error) {
 		return q.LinkUserPortalIfUnlinked(ctx, db.LinkUserPortalIfUnlinkedParams{ID: userID, PortalSubject: &subject})
@@ -100,7 +99,6 @@ func (s *UsersStore) CreateFirstPortalUser(ctx context.Context, u *models.User, 
 	})
 }
 
-// ClearPortalLinkRevoking removes a user's portal subject, opens the relink window and applies a revocation, in one transaction.
 func (s *UsersStore) ClearPortalLinkRevoking(ctx context.Context, userID string, a AccessRevocation) (time.Time, error) {
 	var until time.Time
 	err := s.revoking(ctx, userID, a, func(q *db.Queries) error {
@@ -114,6 +112,15 @@ func (s *UsersStore) ClearPortalLinkRevoking(ctx context.Context, userID string,
 	return until, err
 }
 
+// ReopenPortalRelink restarts an unlinked user's relink window; it matches nothing once the user is bound again.
+func (s *UsersStore) ReopenPortalRelink(ctx context.Context, userID string) (time.Time, error) {
+	ts, err := s.db.DB(ctx).Queries.ReopenUserPortalRelink(ctx, db.ReopenUserPortalRelinkParams{ID: userID, AllowSeconds: int32(PortalRelinkAllowance / time.Second)})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return time.Time{}, ErrPortalNotLinked
+	}
+	return ts.Time, err
+}
+
 func portalLinkError(err error) error {
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == portalSubjectConstraint {
@@ -122,12 +129,11 @@ func portalLinkError(err error) error {
 	return err
 }
 
-// SetPortalSigninEnabled turns portal sign-in on or off under the admin-set lock, refusing to turn it off
-// while no active superadmin could sign in another way, and writes audit in the same transaction.
+// SetPortalSigninEnabled runs under the admin-set lock so the superadmin count and the switch cannot race.
 func (s *SettingsStore) SetPortalSigninEnabled(ctx context.Context, settingsID string, enabled bool, audit AuditEntry) error {
 	return adminTx(ctx, s.db, func(q *db.Queries) error {
 		if !enabled {
-			n, err := q.CountSuperadminsWithOtherSignIn(ctx)
+			n, err := q.CountSuperadminsWithOwnWayIn(ctx)
 			if err != nil {
 				return err
 			}

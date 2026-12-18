@@ -385,7 +385,11 @@ func (h *DiscordHandler) Callback(w http.ResponseWriter, r *http.Request) {
 		}
 		existing, _ := h.users.GetByDiscordID(r.Context(), discordUser.ID)
 		if existing == nil {
-			_ = h.users.UpdateDiscordLink(r.Context(), user.ID, discordUser.ID, discordUser.Username, avatarPtr)
+			adopted, err := h.users.AdoptDiscordByEmail(r.Context(), user.ID, discordUser.ID, discordUser.Username, avatarPtr)
+			if err != nil || !adopted {
+				redirectTo("/login?error=An+account+with+this+email+already+exists.+Sign+in+and+link+Discord+from+Settings.")
+				return
+			}
 			user.DiscordID = &discordUser.ID
 			user.DiscordUsername = &discordUser.Username
 			user.DiscordAvatar = avatarPtr

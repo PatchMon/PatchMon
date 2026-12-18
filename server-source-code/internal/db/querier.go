@@ -16,6 +16,7 @@ type Querier interface {
 	AcknowledgePolicyUpgradeNotes(ctx context.Context, ids []string) (int64, error)
 	AcknowledgePolicyUpgradeNotesOfKind(ctx context.Context, kind string) (int64, error)
 	ActivateScheduledPatchRun(ctx context.Context, id string) (int64, error)
+	AdoptUserDiscordByEmail(ctx context.Context, arg AdoptUserDiscordByEmailParams) (int64, error)
 	AdvanceClockHighWater(ctx context.Context, observed pgtype.Timestamp) error
 	AdvanceRollout(ctx context.Context, arg AdvanceRolloutParams) (int64, error)
 	AnyHostNeedsDelivery(ctx context.Context) (bool, error)
@@ -234,7 +235,7 @@ type Querier interface {
 	CountSecureRepositories(ctx context.Context) (int32, error)
 	CountStaleRepositories(ctx context.Context) (int32, error)
 	CountSuperadmins(ctx context.Context) (int64, error)
-	CountSuperadminsWithOtherSignIn(ctx context.Context) (int64, error)
+	CountSuperadminsWithOwnWayIn(ctx context.Context) (int64, error)
 	CountTfaRememberSessionsByUser(ctx context.Context, userID string) (int64, error)
 	CountUnacknowledgedAlerts(ctx context.Context) (CountUnacknowledgedAlertsRow, error)
 	CountUnacknowledgedPolicyUpgradeNotes(ctx context.Context) (int64, error)
@@ -710,6 +711,7 @@ type Querier interface {
 	InvalidateMCPOAuthCode(ctx context.Context, signature string) (int64, error)
 	IsVulnHostScanned(ctx context.Context, hostID string) (bool, error)
 	LicenseSeatLock(ctx context.Context) error
+	LinkUserOidcByEmail(ctx context.Context, arg LinkUserOidcByEmailParams) (int64, error)
 	LinkUserOidcByRelinkAllowance(ctx context.Context, arg LinkUserOidcByRelinkAllowanceParams) (int64, error)
 	LinkUserOidcIfUnlinked(ctx context.Context, arg LinkUserOidcIfUnlinkedParams) (int64, error)
 	LinkUserPortalIfUnlinked(ctx context.Context, arg LinkUserPortalIfUnlinkedParams) (int64, error)
@@ -974,6 +976,7 @@ type Querier interface {
 	ReleasePolicyFireHost(ctx context.Context, arg ReleasePolicyFireHostParams) error
 	ReleasePolicySchedulerLease(ctx context.Context, arg ReleasePolicySchedulerLeaseParams) error
 	ReleaseRolloutHost(ctx context.Context, arg ReleaseRolloutHostParams) error
+	ReopenUserPortalRelink(ctx context.Context, arg ReopenUserPortalRelinkParams) (pgtype.Timestamp, error)
 	// The snapshot is what Apply covers: the host's settings with what is pending now merged in.
 	RequestPendingApply(ctx context.Context, hostID string) (int64, error)
 	RequeuePatchRun(ctx context.Context, arg RequeuePatchRunParams) (int64, error)
