@@ -42,9 +42,8 @@ func (s *Service) heldLicenceID(ctx context.Context, st *store.LicenseState) str
 	return v.Payload.LicenceID
 }
 
-// Provision stores a licence key delivered by the platform for the request's context and activates it.
-// The same key again only refreshes. Otherwise, with expectLicenceID set, it installs only while the
-// context holds that licence, or nothing when it is empty.
+// Provision activates a platform-delivered key for the request's context; the same key again only refreshes,
+// and a non-nil expectLicenceID must match the held licence ("" for none).
 func (s *Service) Provision(ctx context.Context, key string, expectLicenceID *string) error {
 	if err := s.guardPlatform(ctx); err != nil {
 		return err
