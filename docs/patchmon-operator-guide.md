@@ -2642,7 +2642,9 @@ openssl rand -hex 32
 
 > If neither `AI_ENCRYPTION_KEY` nor `SESSION_SECRET` is set, the server derives an encryption key from `DATABASE_URL`. This works but means your encryption key is only as strong as your database connection string. Any change to the DB host, port, or password rotates the encryption key and invalidates every encrypted value. Always set `AI_ENCRYPTION_KEY` explicitly in production.
 
-> If `AI_ENCRYPTION_KEY` is set but blank, or shorter than 32 characters, the server logs a `weak encryption key` warning at start-up and keeps using that key, so secrets already stored with it stay readable. Changing the key makes those secrets unreadable, so re-enter them after you replace it.
+> The server logs a `weak encryption key` warning at start-up, to standard error as well as the log, when `AI_ENCRYPTION_KEY` is set to only spaces or is shorter than 32 characters, when the key comes from a `SESSION_SECRET` shorter than 32 characters, or when it is derived from `DATABASE_URL`. An empty `AI_ENCRYPTION_KEY=` counts as unset. The server keeps using the key, so secrets already stored with it stay readable. Changing the key makes those secrets unreadable, so re-enter them after you replace it.
+
+> If a stored SSO client secret can't be decrypted with the server's key (for example after `AI_ENCRYPTION_KEY` changes), PatchMon treats SSO as not configured and logs a warning. Password sign-in then works again even where **Disable local auth** is set, so admins aren't locked out. To restore SSO, enter the client secret again in the SSO settings.
 
 ---
 
