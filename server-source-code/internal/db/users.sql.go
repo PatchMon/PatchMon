@@ -1404,30 +1404,6 @@ func (q *Queries) UpdateUserDiscordUnlink(ctx context.Context, id string) error 
 	return err
 }
 
-const updateUserOidcLink = `-- name: UpdateUserOidcLink :exec
-UPDATE users SET
-    oidc_sub = $1, oidc_provider = $2, avatar_url = $3,
-    oidc_relink_allowed_until = NULL, oidc_relink_email = NULL, updated_at = NOW()
-WHERE id = $4
-`
-
-type UpdateUserOidcLinkParams struct {
-	OidcSub      *string `json:"oidc_sub"`
-	OidcProvider *string `json:"oidc_provider"`
-	AvatarUrl    *string `json:"avatar_url"`
-	ID           string  `json:"id"`
-}
-
-func (q *Queries) UpdateUserOidcLink(ctx context.Context, arg UpdateUserOidcLinkParams) error {
-	_, err := q.db.Exec(ctx, updateUserOidcLink,
-		arg.OidcSub,
-		arg.OidcProvider,
-		arg.AvatarUrl,
-		arg.ID,
-	)
-	return err
-}
-
 const updateUserOidcProfile = `-- name: UpdateUserOidcProfile :exec
 UPDATE users SET
     last_login = $1, avatar_url = COALESCE($2, avatar_url),

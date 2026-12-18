@@ -157,12 +157,6 @@ UPDATE users SET
 WHERE id = sqlc.arg('id')
 RETURNING *;
 
--- name: UpdateUserOidcLink :exec
-UPDATE users SET
-    oidc_sub = $1, oidc_provider = $2, avatar_url = $3,
-    oidc_relink_allowed_until = NULL, oidc_relink_email = NULL, updated_at = NOW()
-WHERE id = $4;
-
 -- name: LinkUserOidcByEmail :execrows
 UPDATE users SET
     oidc_sub = $1, oidc_provider = $2, avatar_url = $3,
