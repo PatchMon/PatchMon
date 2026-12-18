@@ -57,7 +57,7 @@ func pendingLinkBound(u *models.User, p *store.OidcPendingLink) bool {
 		}
 		return hasOtherSignIn(u) || !portalRelinkOpen(u)
 	}
-	return u.OidcSub != nil
+	return u.OidcSub != nil || u.PortalSubject != nil
 }
 
 func pendingLinkRefusedEvent(p *store.OidcPendingLink) string {

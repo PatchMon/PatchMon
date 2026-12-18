@@ -11,6 +11,36 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const adoptUserDiscordByEmail = `-- name: AdoptUserDiscordByEmail :execrows
+UPDATE users SET
+    discord_id = $1, discord_username = $2, discord_avatar = $3,
+    discord_linked_at = $4, updated_at = NOW()
+WHERE id = $5 AND discord_id IS NULL AND portal_subject IS NULL
+  AND password_hash IS NULL AND NOT tfa_enabled
+`
+
+type AdoptUserDiscordByEmailParams struct {
+	DiscordID       *string          `json:"discord_id"`
+	DiscordUsername *string          `json:"discord_username"`
+	DiscordAvatar   *string          `json:"discord_avatar"`
+	DiscordLinkedAt pgtype.Timestamp `json:"discord_linked_at"`
+	ID              string           `json:"id"`
+}
+
+func (q *Queries) AdoptUserDiscordByEmail(ctx context.Context, arg AdoptUserDiscordByEmailParams) (int64, error) {
+	result, err := q.db.Exec(ctx, adoptUserDiscordByEmail,
+		arg.DiscordID,
+		arg.DiscordUsername,
+		arg.DiscordAvatar,
+		arg.DiscordLinkedAt,
+		arg.ID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const clearUserOidcLinkAllowRelink = `-- name: ClearUserOidcLinkAllowRelink :one
 UPDATE users SET oidc_sub = NULL, oidc_provider = NULL,
     oidc_relink_allowed_until = (NOW() AT TIME ZONE 'UTC') + make_interval(secs => $1::int),
@@ -45,7 +75,7 @@ const clearUserPortalLinkAllowRelink = `-- name: ClearUserPortalLinkAllowRelink 
 UPDATE users SET portal_subject = NULL,
     portal_relink_allowed_until = (NOW() AT TIME ZONE 'UTC') + make_interval(secs => $1::int),
     portal_relink_email = email, updated_at = NOW()
-WHERE id = $2 AND (portal_subject IS NOT NULL OR portal_relink_allowed_until IS NOT NULL)
+WHERE id = $2 AND portal_subject IS NOT NULL
 RETURNING portal_relink_allowed_until
 `
 
@@ -113,13 +143,13 @@ func (q *Queries) CountSuperadmins(ctx context.Context) (int64, error) {
 	return count, err
 }
 
-const countSuperadminsWithOtherSignIn = `-- name: CountSuperadminsWithOtherSignIn :one
+const countSuperadminsWithOwnWayIn = `-- name: CountSuperadminsWithOwnWayIn :one
 SELECT count(*) FROM users
 WHERE role = 'superadmin' AND is_active AND (password_hash IS NOT NULL OR oidc_sub IS NOT NULL)
 `
 
-func (q *Queries) CountSuperadminsWithOtherSignIn(ctx context.Context) (int64, error) {
-	row := q.db.QueryRow(ctx, countSuperadminsWithOtherSignIn)
+func (q *Queries) CountSuperadminsWithOwnWayIn(ctx context.Context) (int64, error) {
+	row := q.db.QueryRow(ctx, countSuperadminsWithOwnWayIn)
 	var count int64
 	err := row.Scan(&count)
 	return count, err
@@ -806,11 +836,38 @@ func (q *Queries) GetUserRoleForShare(ctx context.Context, id string) (GetUserRo
 	return i, err
 }
 
+const linkUserOidcByEmail = `-- name: LinkUserOidcByEmail :execrows
+UPDATE users SET
+    oidc_sub = $1, oidc_provider = $2, avatar_url = $3,
+    oidc_relink_allowed_until = NULL, oidc_relink_email = NULL, updated_at = NOW()
+WHERE id = $4 AND oidc_sub IS NULL AND portal_subject IS NULL
+`
+
+type LinkUserOidcByEmailParams struct {
+	OidcSub      *string `json:"oidc_sub"`
+	OidcProvider *string `json:"oidc_provider"`
+	AvatarUrl    *string `json:"avatar_url"`
+	ID           string  `json:"id"`
+}
+
+func (q *Queries) LinkUserOidcByEmail(ctx context.Context, arg LinkUserOidcByEmailParams) (int64, error) {
+	result, err := q.db.Exec(ctx, linkUserOidcByEmail,
+		arg.OidcSub,
+		arg.OidcProvider,
+		arg.AvatarUrl,
+		arg.ID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const linkUserOidcByRelinkAllowance = `-- name: LinkUserOidcByRelinkAllowance :execrows
 UPDATE users SET
     oidc_sub = $1, oidc_provider = $2, avatar_url = COALESCE($3, avatar_url),
     oidc_relink_allowed_until = NULL, oidc_relink_email = NULL, updated_at = NOW()
-WHERE id = $4 AND oidc_sub IS NULL AND is_active
+WHERE id = $4 AND oidc_sub IS NULL AND portal_subject IS NULL AND is_active
   AND oidc_relink_allowed_until > (NOW() AT TIME ZONE 'UTC')
   AND LOWER(email) = LOWER(oidc_relink_email)
   AND LOWER(oidc_relink_email) = LOWER($5::text)
@@ -842,7 +899,7 @@ const linkUserOidcIfUnlinked = `-- name: LinkUserOidcIfUnlinked :execrows
 UPDATE users SET
     oidc_sub = $1, oidc_provider = $2, avatar_url = COALESCE($3, avatar_url),
     oidc_relink_allowed_until = NULL, oidc_relink_email = NULL, updated_at = NOW()
-WHERE id = $4 AND oidc_sub IS NULL
+WHERE id = $4 AND oidc_sub IS NULL AND portal_subject IS NULL
 `
 
 type LinkUserOidcIfUnlinkedParams struct {
@@ -1031,6 +1088,26 @@ func (q *Queries) ListUsers(ctx context.Context, arg ListUsersParams) ([]User, e
 		return nil, err
 	}
 	return items, nil
+}
+
+const reopenUserPortalRelink = `-- name: ReopenUserPortalRelink :one
+UPDATE users SET
+    portal_relink_allowed_until = (NOW() AT TIME ZONE 'UTC') + make_interval(secs => $1::int),
+    portal_relink_email = email, updated_at = NOW()
+WHERE id = $2 AND portal_subject IS NULL AND portal_relink_allowed_until IS NOT NULL
+RETURNING portal_relink_allowed_until
+`
+
+type ReopenUserPortalRelinkParams struct {
+	AllowSeconds int32  `json:"allow_seconds"`
+	ID           string `json:"id"`
+}
+
+func (q *Queries) ReopenUserPortalRelink(ctx context.Context, arg ReopenUserPortalRelinkParams) (pgtype.Timestamp, error) {
+	row := q.db.QueryRow(ctx, reopenUserPortalRelink, arg.AllowSeconds, arg.ID)
+	var portal_relink_allowed_until pgtype.Timestamp
+	err := row.Scan(&portal_relink_allowed_until)
+	return portal_relink_allowed_until, err
 }
 
 const resetUserTfa = `-- name: ResetUserTfa :one

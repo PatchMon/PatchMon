@@ -178,6 +178,17 @@ func (s *UsersStore) UpdateOidcLink(ctx context.Context, userID, oidcSub, oidcPr
 	})
 }
 
+// LinkOidcByEmail links an OIDC subject to an unbound user that is not connected to the client portal.
+func (s *UsersStore) LinkOidcByEmail(ctx context.Context, userID, oidcSub, oidcProvider string, avatarURL *string) (bool, error) {
+	n, err := s.db.DB(ctx).Queries.LinkUserOidcByEmail(ctx, db.LinkUserOidcByEmailParams{
+		ID:           userID,
+		OidcSub:      &oidcSub,
+		OidcProvider: &oidcProvider,
+		AvatarUrl:    avatarURL,
+	})
+	return n == 1, err
+}
+
 // LinkOidcIfUnlinked links an OIDC subject to a user that has none yet, and reports whether it did.
 func (s *UsersStore) LinkOidcIfUnlinked(ctx context.Context, userID, oidcSub, oidcProvider string, avatarURL *string) (bool, error) {
 	n, err := s.db.DB(ctx).Queries.LinkUserOidcIfUnlinked(ctx, db.LinkUserOidcIfUnlinkedParams{
@@ -373,6 +384,18 @@ func (s *UsersStore) CreateDiscordUser(ctx context.Context, id, username, email,
 		DiscordLinkedAt: linkedTs,
 	}
 	return d.Queries.CreateDiscordUser(ctx, arg)
+}
+
+// AdoptDiscordByEmail links Discord to a user with no Discord, portal, password or 2FA, checked in the same statement.
+func (s *UsersStore) AdoptDiscordByEmail(ctx context.Context, userID, discordID, username string, avatar *string) (bool, error) {
+	n, err := s.db.DB(ctx).Queries.AdoptUserDiscordByEmail(ctx, db.AdoptUserDiscordByEmailParams{
+		ID:              userID,
+		DiscordID:       &discordID,
+		DiscordUsername: &username,
+		DiscordAvatar:   avatar,
+		DiscordLinkedAt: pgtime.From(time.Now()),
+	})
+	return n == 1, err
 }
 
 // UpdateDiscordLink links Discord to an existing user.

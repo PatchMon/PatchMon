@@ -757,7 +757,13 @@ func (h *OidcHandler) resolveOidcUser(ctx context.Context, userInfo *oidc.UserIn
 			return nil, "/login?error=Unable+to+sign+in+with+this+account"
 		}
 		issuer := userInfo.Issuer
-		_ = h.users.UpdateOidcLink(ctx, user.ID, userInfo.Sub, issuer, strPtr(userInfo.Picture))
+		linked, err := h.users.LinkOidcByEmail(ctx, user.ID, userInfo.Sub, issuer, strPtr(userInfo.Picture))
+		if err != nil || !linked {
+			if h.log != nil {
+				h.log.Error("oidc email link not written: the account changed during sign-in", "user_id", user.ID, "error", err)
+			}
+			return nil, "/login?error=Unable+to+sign+in+with+this+account"
+		}
 		user.OidcSub = &userInfo.Sub
 		user.OidcProvider = &issuer
 		user.AvatarURL = strPtr(userInfo.Picture)

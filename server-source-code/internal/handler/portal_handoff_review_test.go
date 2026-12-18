@@ -182,8 +182,18 @@ func TestPortalRelinkWindowAfterAnUnlink(t *testing.T) {
 		t.Fatal("store bound after the window")
 	}
 
-	if rec := unlink(u.ID); rec.Code != http.StatusOK {
+	kept, err := store.NewSessionsStore(f.d).Create(f.ctx, u.ID, uuid.NewString(), uuid.NewString(), "127.0.0.1", "test", "", "", time.Now().Add(time.Hour), false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec := unlink(u.ID); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "reopened") {
 		t.Fatalf("unlink again reopens the window: %d %s", rec.Code, rec.Body.String())
+	}
+	if st, err := store.NewSessionsStore(f.d).GetAuthState(f.ctx, kept.ID, u.ID); err != nil || st == nil {
+		t.Fatalf("reopening revoked a session: %v", err)
+	}
+	if f.auditNow(auditEventUserPortalReopened) != 1 {
+		t.Fatal("reopen not audited as its own event")
 	}
 	if rec := f.handoff(f.claims(newSub, "dave@example.test", "")); !signedIn(rec) {
 		t.Fatalf("inside the reopened window: %d %s", rec.Code, rec.Body.String())
@@ -277,12 +287,12 @@ func TestFirstPasswordForAPortalOnlyAccount(t *testing.T) {
 		t.Fatalf("store second set: %v", err)
 	}
 
-	for _, bind := range []string{
-		`UPDATE users SET oidc_sub = 'idp|g', oidc_provider = 'https://idp.example.test' WHERE id = $1`,
-		`UPDATE users SET discord_id = '777' WHERE id = $1`,
+	for _, tc := range []struct{ username, bind string }{
+		{"oidcuser", `UPDATE users SET oidc_sub = 'idp|g', oidc_provider = 'https://idp.example.test' WHERE id = $1`},
+		{"discorduser", `UPDATE users SET discord_id = '777' WHERE id = $1`},
 	} {
-		u := f.create("ext"+bind[23:27], "ext"+bind[23:27]+"@example.test", false, false, true)
-		f.exec(bind, u.ID)
+		u := f.create(tc.username, tc.username+"@example.test", false, false, true)
+		f.exec(tc.bind, u.ID)
 		if userToResponse(f.reload(u.ID), nil)["can_set_first_password"] != false {
 			t.Fatal("flag true for an SSO account")
 		}
@@ -330,6 +340,7 @@ func TestPortalSwitchKeepsAWayInForASuperadmin(t *testing.T) {
 	}
 	sso := f.create("sso", "sso@example.test", false, false, true)
 	f.exec(`UPDATE users SET role = 'superadmin', oidc_sub = 'idp|s', oidc_provider = 'https://idp.example.test' WHERE id = $1`, sso.ID)
+	f.auth.audit = nil
 	if rec := put(false); rec.Code != http.StatusOK || enabled() {
 		t.Fatalf("another superadmin signs in with SSO: %d %s", rec.Code, rec.Body.String())
 	}
@@ -344,6 +355,7 @@ func TestPortalSwitchKeepsAWayInForASuperadmin(t *testing.T) {
 func TestPortalLinkAuditIsWrittenWithTheBinding(t *testing.T) {
 	f := newPortalFixture(t)
 	u := f.create("gina", "gina@example.test", false, false, true)
+	f.auth.audit = nil
 	if rec := f.handoff(f.claims(portalSub("570", "gina@example.test"), "gina@example.test", "")); !signedIn(rec) {
 		t.Fatalf("%d %s", rec.Code, rec.Body.String())
 	}
@@ -360,5 +372,74 @@ func TestPortalCallbackWithoutRedisIsUnavailable(t *testing.T) {
 	rec := f.callback(f.ctx, cookie, f.sign(f.claims("contact:1", "x@example.test", cookie.Value)))
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("%d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestSSOEmailLinksRecheckThePortalBindingInSQL(t *testing.T) {
+	f := newPortalFixture(t)
+	bound := f.create("bound", "bound@example.test", false, false, true)
+	f.bind(bound, portalSub("590", "bound@example.test"))
+	plain := f.create("plain", "plain@example.test", false, false, true)
+	withPassword := f.create("pw", "pw@example.test", true, false, true)
+
+	if ok, err := f.users.LinkOidcByEmail(f.ctx, bound.ID, "idp|b", testIssuer, nil); ok || err != nil {
+		t.Fatalf("OIDC email link on a portal account: %v %v", ok, err)
+	}
+	if ok, err := f.users.LinkOidcIfUnlinked(f.ctx, bound.ID, "idp|b", testIssuer, nil); ok || err != nil {
+		t.Fatalf("OIDC confirmed link on a portal account: %v %v", ok, err)
+	}
+	f.exec(`UPDATE users SET oidc_relink_allowed_until = (NOW() AT TIME ZONE 'UTC') + interval '1 hour', oidc_relink_email = email WHERE id = $1`, bound.ID)
+	if ok, err := f.users.LinkOidcByRelinkAllowance(f.ctx, bound.ID, "idp|b", testIssuer, "bound@example.test", nil); ok || err != nil {
+		t.Fatalf("OIDC relink allowance on a portal account: %v %v", ok, err)
+	}
+	for _, u := range []*models.User{bound, withPassword} {
+		if ok, err := f.users.AdoptDiscordByEmail(f.ctx, u.ID, "d-"+u.Username, u.Username, nil); ok || err != nil {
+			t.Fatalf("Discord adoption of %s: %v %v", u.Username, ok, err)
+		}
+	}
+	if ok, err := f.users.LinkOidcByEmail(f.ctx, plain.ID, "idp|p", testIssuer, nil); !ok || err != nil {
+		t.Fatalf("OIDC email link on a plain account: %v %v", ok, err)
+	}
+	other := f.create("other", "other@example.test", false, false, true)
+	if ok, err := f.users.AdoptDiscordByEmail(f.ctx, other.ID, "d-other", "other", nil); !ok || err != nil {
+		t.Fatalf("Discord adoption of a plain account: %v %v", ok, err)
+	}
+	if after := f.reload(bound.ID); after.OidcSub != nil || after.DiscordID != nil {
+		t.Fatalf("portal account gained %v %v", after.OidcSub, after.DiscordID)
+	}
+}
+
+func TestOIDCPendingLinkGoesStaleOnAPortalBinding(t *testing.T) {
+	f := newPortalFixture(t)
+	ctx := context.Background()
+	oh := &OidcHandler{cfg: &config.Config{}, users: f.users, auth: f.auth, oidcStore: f.oh.oidcStore, entries: map[string]*oidcContextEntry{"": {
+		resolved: &config.ResolvedOidcConfig{IssuerURL: testIssuer, DefaultRole: "user"}, client: &oidc.Client{}, configuredValid: true, expiresAt: time.Now().Add(time.Hour)}}}
+	u := f.create("jade", "jade@example.test", true, false, true)
+	info := &oidc.UserInfo{Issuer: testIssuer, Sub: "idp|jade", Email: "jade@example.test", EmailVerified: true}
+	got, failURL := oh.resolveOidcUser(ctx, info)
+	if got == nil || failURL != oidcConfirmLinkPath {
+		t.Fatalf("got %v %q", got, failURL)
+	}
+	rec := httptest.NewRecorder()
+	oh.startPendingLink(rec, httptest.NewRequest(http.MethodGet, "/api/v1/auth/oidc/callback", nil).WithContext(ctx), got, info, "")
+	var pending *http.Cookie
+	for _, c := range rec.Result().Cookies() {
+		if c.Name == oidcPendingLinkCookie && c.Value != "" {
+			pending = c
+		}
+	}
+	if pending == nil {
+		t.Fatal("no pending-link cookie")
+	}
+	f.bind(u, portalSub("591", "jade@example.test"))
+	req := httptest.NewRequest(http.MethodGet, oidcPendingLinkPath, nil).WithContext(ctx)
+	req.AddCookie(pending)
+	out := httptest.NewRecorder()
+	oh.PendingLink(out, req)
+	if out.Code != http.StatusGone {
+		t.Fatalf("%d %s", out.Code, out.Body.String())
+	}
+	if f.reload(u.ID).OidcSub != nil {
+		t.Fatal("linked")
 	}
 }
