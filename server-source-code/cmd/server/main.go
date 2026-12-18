@@ -331,7 +331,7 @@ func main() {
 		}
 	}()
 
-	httpHandler := server.NewRouter(ctx, cfg, db, rdb, registry, queueClient, queueInspector, ctxRegistry, poolCache, redisCache, notifyEmit, slog, frontendFS, licSvc)
+	httpHandler, internalHandler := server.NewRouters(ctx, cfg, db, rdb, registry, queueClient, queueInspector, ctxRegistry, poolCache, redisCache, notifyEmit, slog, frontendFS, licSvc)
 
 	var memstatsCancel context.CancelFunc
 	if cfg.EnablePprof {
@@ -360,6 +360,22 @@ func main() {
 			fatal(slog, "server", err)
 		}
 	}()
+
+	var internalSrv *http.Server
+	switch {
+	case internalHandler != nil && cfg.InternalListenAddr != "":
+		internalSrv = &http.Server{Addr: cfg.InternalListenAddr, Handler: internalHandler, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second, IdleTimeout: 60 * time.Second}
+		go func() {
+			slog.Info("internal listener", "addr", internalSrv.Addr)
+			if err := internalSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+				fatal(slog, "internal listener", err)
+			}
+		}()
+	case internalHandler != nil:
+		slog.Warn("LICENSE_DELIVERY_SECRET is set but INTERNAL_LISTEN_ADDR is not; platform licence delivery is off")
+	case cfg.InternalListenAddr != "":
+		slog.Warn("INTERNAL_LISTEN_ADDR is set but the internal listener is off; it needs LICENSE_DELIVERY_SECRET and a context registry")
+	}
 
 	// Profiling listens on its own loopback-only port. See internal/server/pprof.go.
 	var pprofSrv *http.Server
@@ -394,6 +410,16 @@ func main() {
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
+	var internalDone chan struct{}
+	if internalSrv != nil {
+		internalDone = make(chan struct{})
+		go func() {
+			defer close(internalDone)
+			if err := internalSrv.Shutdown(shutdownCtx); err != nil {
+				slog.Error("internal listener shutdown", "error", err)
+			}
+		}()
+	}
 	if pprofSrv != nil {
 		if err := pprofSrv.Shutdown(shutdownCtx); err != nil {
 			slog.Error("pprof shutdown", "error", err)
@@ -402,6 +428,9 @@ func main() {
 
 	if err := srv.Shutdown(shutdownCtx); err != nil {
 		slog.Error("shutdown", "error", err)
+	}
+	if internalDone != nil {
+		<-internalDone
 	}
 	slog.Info("server stopped")
 }

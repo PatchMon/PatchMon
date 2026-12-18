@@ -142,11 +142,13 @@ type Config struct {
 	DBTransactionLongTimeout int
 
 	// Multi-host (registry + per-host pools)
-	RegistryDatabaseURL  string
-	RegistryReloadSecret string
-	HostPoolMaxConns     int
-	HostPoolMinConns     int
-	HostCacheTTLMin      int
+	RegistryDatabaseURL   string
+	RegistryReloadSecret  string
+	LicenseDeliverySecret string
+	InternalListenAddr    string
+	HostPoolMaxConns      int
+	HostPoolMinConns      int
+	HostCacheTTLMin       int
 
 	// OIDC (OpenID Connect / SSO)
 	OidcEnabled          bool
@@ -337,11 +339,13 @@ func Load() (*Config, error) {
 		TfaMaxRememberSessions:      getEnvInt("TFA_MAX_REMEMBER_SESSIONS", 5),
 		DBTransactionLongTimeout:    getEnvInt("DB_TRANSACTION_LONG_TIMEOUT", 60000),
 
-		RegistryDatabaseURL:  getEnv("REGISTRY_DATABASE_URL", ""),
-		RegistryReloadSecret: getEnv("REGISTRY_RELOAD_SECRET", ""),
-		HostPoolMaxConns:     getEnvInt("HOST_POOL_MAX_CONNS", 5),
-		HostPoolMinConns:     getEnvInt("HOST_POOL_MIN_CONNS", 1),
-		HostCacheTTLMin:      getEnvInt("HOST_CACHE_TTL_MINUTES", 10),
+		RegistryDatabaseURL:   getEnv("REGISTRY_DATABASE_URL", ""),
+		RegistryReloadSecret:  getEnv("REGISTRY_RELOAD_SECRET", ""),
+		LicenseDeliverySecret: getEnv("LICENSE_DELIVERY_SECRET", ""),
+		InternalListenAddr:    getEnv("INTERNAL_LISTEN_ADDR", ""),
+		HostPoolMaxConns:      getEnvInt("HOST_POOL_MAX_CONNS", 5),
+		HostPoolMinConns:      getEnvInt("HOST_POOL_MIN_CONNS", 1),
+		HostCacheTTLMin:       getEnvInt("HOST_CACHE_TTL_MINUTES", 10),
 	}
 
 	if _, set := os.LookupEnv("MCP_CIMD_TRUSTED_HOSTS"); set {

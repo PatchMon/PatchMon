@@ -215,3 +215,63 @@ func (h *LicenseHandler) RequestFile(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	JSON(w, http.StatusOK, rf)
 }
+
+func (h *LicenseHandler) writePlatformErr(w http.ResponseWriter, r *http.Request, err error) {
+	var fe *license.FlowError
+	if errors.As(err, &fe) && fe.Code != "unknown_context" {
+		source, id := h.svc.Held(r.Context())
+		extra := map[string]any{"source": source, "licence_id": id}
+		for k, v := range fe.Extra {
+			extra[k] = v
+		}
+		err = &license.FlowError{Status: fe.Status, Code: fe.Code, Message: fe.Message, Extra: extra}
+	}
+	h.writeErr(w, err)
+}
+
+func platformHostKnown(r *http.Request) bool {
+	return strings.TrimSpace(hostctx.ForwardedHost(r)) != "" && hostctx.EntryFromContext(r.Context()) != nil
+}
+
+func writeUnknownContext(w http.ResponseWriter) {
+	JSON(w, http.StatusNotFound, map[string]string{"error": "No context matches this host", "code": "unknown_context"})
+}
+
+// InternalKey handles POST /internal/license/key from the platform.
+func (h *LicenseHandler) InternalKey(w http.ResponseWriter, r *http.Request) {
+	if !platformHostKnown(r) {
+		writeUnknownContext(w)
+		return
+	}
+	var req struct {
+		Key             string  `json:"key"`
+		LicenceKey      string  `json:"licence_key"`
+		ExpectLicenceID *string `json:"expect_licence_id"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		Error(w, http.StatusBadRequest, "Invalid request body")
+		return
+	}
+	key := req.Key
+	if key == "" {
+		key = req.LicenceKey
+	}
+	if err := h.svc.Provision(r.Context(), key, req.ExpectLicenceID); err != nil {
+		h.writePlatformErr(w, r, err)
+		return
+	}
+	h.writeStatus(w, r, http.StatusAccepted)
+}
+
+// InternalRefresh handles POST /internal/license/refresh from the platform.
+func (h *LicenseHandler) InternalRefresh(w http.ResponseWriter, r *http.Request) {
+	if !platformHostKnown(r) {
+		writeUnknownContext(w)
+		return
+	}
+	if err := h.svc.PlatformRefresh(r.Context()); err != nil {
+		h.writePlatformErr(w, r, err)
+		return
+	}
+	h.writeStatus(w, r, http.StatusOK)
+}
