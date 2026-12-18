@@ -226,3 +226,24 @@ func TestPortalSwitchRefusalWhileLocalAuthIsOffDoesNotAdviseAPassword(t *testing
 		t.Fatalf("%d %s", rec.Code, rec.Body.String())
 	}
 }
+
+func TestCaseOnlyEmailEditKeepsThePortalWayIn(t *testing.T) {
+	f := newPortalFixture(t)
+	owner := f.owner(t, "k1")
+	lower := owner.Email
+	upper := strings.ToUpper(lower[:1]) + lower[1:]
+	f.exec(`UPDATE users SET email = $1 WHERE id = $2`, upper, owner.ID)
+	ctx := context.WithValue(f.ctx, middleware.UserIDKey, owner.ID)
+	rec := httptest.NewRecorder()
+	f.auth.UpdateProfile(rec, httptest.NewRequest(http.MethodPut, "/api/v1/auth/profile", strings.NewReader(`{"email":"`+lower+`"}`)).WithContext(ctx))
+	if rec.Code != http.StatusOK || f.reload(owner.ID).Email != lower {
+		t.Fatalf("own profile: %d %s", rec.Code, rec.Body.String())
+	}
+	if _, _, err := f.users.ApplyAdminEdit(f.ctx, owner.ID, store.AdminEditExpect{Role: "superadmin", IsActive: true}, store.CallerExpect{ID: owner.ID, Role: "superadmin"}, store.AdminUserChanges{Email: &upper}); err != nil {
+		t.Fatalf("admin edit: %v", err)
+	}
+	nonASCII := "ówner" + owner.Email[5:]
+	if _, _, err := f.users.ApplyAdminEdit(f.ctx, owner.ID, store.AdminEditExpect{Role: "superadmin", IsActive: true}, store.CallerExpect{ID: owner.ID, Role: "superadmin"}, store.AdminUserChanges{Email: &nonASCII}); !errors.Is(err, store.ErrLastWayIn) {
+		t.Fatalf("non-ASCII change: %v", err)
+	}
+}

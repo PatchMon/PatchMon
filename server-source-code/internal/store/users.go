@@ -533,7 +533,7 @@ func (s *UsersStore) UpdateProfile(ctx context.Context, userID string, ch Profil
 		if err := s.updateProfile(ctx, q, userID, ch); err != nil {
 			return err
 		}
-		if b.IsActive && b.Role == "superadmin" && b.PortalSubject != nil && *ch.Email != b.Email {
+		if b.IsActive && b.Role == "superadmin" && b.PortalSubject != nil && !PortalEmailsMatch(*ch.Email, b.Email) {
 			return superadminCanSignIn(ctx, q, s.signInPolicy, wayInChange{noPortal: userID})
 		}
 		return nil

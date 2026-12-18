@@ -183,7 +183,7 @@ func (s *UsersStore) ApplyAdminEdit(ctx context.Context, id string, expect Admin
 			}
 		}
 		lostRole := b.IsActive && b.Role == "superadmin" && (!a.IsActive || a.Role != "superadmin")
-		movedEmail := b.IsActive && b.Role == "superadmin" && b.PortalSubject != nil && a.Email != b.Email
+		movedEmail := b.IsActive && b.Role == "superadmin" && b.PortalSubject != nil && !PortalEmailsMatch(a.Email, b.Email)
 		if lostRole || movedEmail {
 			ch := wayInChange{}
 			if movedEmail {

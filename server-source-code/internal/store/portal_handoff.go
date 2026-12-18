@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"strings"
 	"time"
 
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
@@ -213,4 +214,21 @@ func (s *PortalHandoffStore) ConsumeJTI(ctx context.Context, jti string, ttl tim
 		return false, errors.New("portal hand-off: empty jti")
 	}
 	return rdb.SetNX(ctx, portalKey(ctx, portalJTIPrefix, jti), "1", ttl).Result()
+}
+
+// PortalEmailsMatch is the client portal's email rule: ASCII case is ignored, any other address must match exactly.
+func PortalEmailsMatch(a, b string) bool {
+	if a == b {
+		return true
+	}
+	return asciiOnly(a) && asciiOnly(b) && strings.EqualFold(a, b)
+}
+
+func asciiOnly(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			return false
+		}
+	}
+	return true
 }

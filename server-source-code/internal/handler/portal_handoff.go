@@ -413,10 +413,7 @@ func (h *PortalHandoffHandler) createOwner(r *http.Request, c *portalhandoff.Cla
 
 // portalEmailsMatch folds case only for ASCII addresses: the portal and Postgres lower-case non-ASCII differently.
 func portalEmailsMatch(a, b string) bool {
-	if a == b {
-		return true
-	}
-	return isASCII(a) && isASCII(b) && strings.EqualFold(a, b)
+	return store.PortalEmailsMatch(a, b)
 }
 
 func isASCII(s string) bool {
