@@ -437,8 +437,19 @@ func mapServerError(err error) error {
 		return flowErr(http.StatusGone, se.Code, "The code has expired. Start the trial again.")
 	case "release_limit":
 		return flowErr(http.StatusTooManyRequests, se.Code, "This licence has been moved too often this month. Contact support.")
+	case "service_unavailable":
+		return flowErr(http.StatusServiceUnavailable, "license_service_unavailable", "The licence service is not available right now. Try again later.")
 	}
 	return flowErr(http.StatusBadGateway, "license_server_error", "The licence service refused the request")
+}
+
+func mapTrialError(err error) error {
+	mapped := mapServerError(err)
+	var fe *FlowError
+	if errors.As(mapped, &fe) && fe.Code == "license_service_unavailable" {
+		return flowErr(http.StatusServiceUnavailable, "trial_service_unavailable", "Trials are not available right now. Try again later, or contact us.")
+	}
+	return mapped
 }
 
 // Refresh renews an online licence now.
@@ -645,7 +656,7 @@ func (s *Service) StartTrial(ctx context.Context, userID, email string) (*TrialS
 	}
 	resp, err := s.client.startTrial(ctx, email, d)
 	if err != nil {
-		return nil, mapServerError(err)
+		return nil, mapTrialError(err)
 	}
 	exp := resp.VerificationExpiresAt.UTC()
 	if err := s.store.SetPendingTrial(ctx, resp.TrialRequestID, &exp, email); err != nil {
@@ -685,7 +696,7 @@ func (s *Service) VerifyTrial(ctx context.Context, userID, code string) error {
 			_ = s.store.SetPendingTrial(ctx, "", nil, "")
 			s.EvictHost(hostctx.TenantHostKey(ctx))
 		}
-		return mapServerError(err)
+		return mapTrialError(err)
 	}
 	v, err := s.verifyNew(ctx, resp.Licence.Token)
 	if err != nil {
