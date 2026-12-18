@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
 	"github.com/ory/fosite"
 )
 
@@ -296,6 +297,29 @@ func TestTokenEndpointsRefuseOtherContentTypes(t *testing.T) {
 	}
 	if n := db.calls.Load(); n != 0 {
 		t.Fatalf("refused content types reached storage %d times", n)
+	}
+}
+
+func TestAuthorizeRefusesRequestObjects(t *testing.T) {
+	s, _ := newOfflineServer(t)
+	for _, tc := range []struct{ param, value, want string }{
+		{"request", assertionSamples()["compact"], "request_not_supported"},
+		{"request", "", "request_not_supported"},
+		{"request_uri", "https://203.0.113.1/request.jwt", "request_uri_not_supported"},
+		{"request_uri", "urn:ietf:params:oauth:request_uri:abc", "request_uri_not_supported"},
+	} {
+		for _, clientID := range []string{"test", "https://example.com/client"} {
+			q := url.Values{"client_id": {clientID}, "redirect_uri": {"http://127.0.0.1:8089/callback"}, "response_type": {"code"}, "scope": {"openid " + HostsRead}, "state": {strings.Repeat("state", 8)}, "resource": {s.config.Issuer + Endpoint}, "code_challenge": {strings.Repeat("c", 43)}, "code_challenge_method": {"S256"}}
+			q.Set(tc.param, tc.value)
+			req := httptest.NewRequest("GET", "/oauth/authorize?"+q.Encode(), nil)
+			ctx := context.WithValue(req.Context(), middleware.UserIDKey, "user")
+			ctx = context.WithValue(ctx, middleware.SessionIDKey, "session")
+			rec := httptest.NewRecorder()
+			within(t, time.Second, func() { s.Authorize(rec, req.WithContext(ctx)) })
+			if rec.Code != 400 || decodeJSON(t, rec)["error"] != tc.want {
+				t.Fatalf("%s=%.40q client %s: %d %s", tc.param, tc.value, clientID, rec.Code, rec.Body.String())
+			}
+		}
 	}
 }
 
