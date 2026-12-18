@@ -94,3 +94,18 @@ func TestInternalRequestLog(t *testing.T) {
 		}
 	}
 }
+
+func TestInternalRouterRecoversWithoutALogger(t *testing.T) {
+	const host = "acme.example.test"
+	reg := hostctxtest.Registry(t, &hostctx.Entry{ID: "c1", Slug: "acme", Host: host, DatabaseURL: "postgresql://u:p@127.0.0.1:1/acme"})
+	pool := hostctxtest.PoolCache(reg, map[string]*database.DB{host: {}})
+	h := newInternalRouter(internalRouterDeps{cfg: &config.Config{LicenseDeliverySecret: goodDeliverySecret}, registry: reg, poolCache: pool})
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/internal/license/refresh", nil)
+	req.Header.Set("X-Forwarded-Host", host)
+	req.Header.Set("X-Licence-Delivery-Secret", goodDeliverySecret)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("status %d, want the recovered 500", rec.Code)
+	}
+}
