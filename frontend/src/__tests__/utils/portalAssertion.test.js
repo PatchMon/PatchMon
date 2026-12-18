@@ -3,7 +3,9 @@ import {
 	capturePortalAssertion,
 	isPortalSignInPath,
 	isSameOriginPath,
+	markPortalReauth,
 	takePortalAssertion,
+	takePortalReauth,
 } from "../../utils/portalAssertion";
 
 describe("portal assertion capture", () => {
@@ -82,5 +84,33 @@ describe("isSameOriginPath", () => {
 		[undefined, false],
 	])("%s -> %s", (value, expected) => {
 		expect(isSameOriginPath(value)).toBe(expected);
+	});
+});
+
+describe("return to My Profile after a fresh sign-in", () => {
+	afterEach(() => {
+		sessionStorage.clear();
+	});
+
+	it("is taken once", () => {
+		markPortalReauth();
+		expect(takePortalReauth()).toBe(true);
+		expect(takePortalReauth()).toBe(false);
+	});
+
+	it("expires after ten minutes", () => {
+		sessionStorage.setItem(
+			"portal_reauth_at",
+			String(Date.now() - 10 * 60 * 1000 - 1),
+		);
+		expect(takePortalReauth()).toBe(false);
+		expect(sessionStorage.getItem("portal_reauth_at")).toBeNull();
+	});
+
+	it("ignores a value it did not write", () => {
+		sessionStorage.setItem("portal_reauth_at", "not a time");
+		expect(takePortalReauth()).toBe(false);
+		sessionStorage.setItem("portal_reauth_at", String(Date.now() + 60000));
+		expect(takePortalReauth()).toBe(false);
 	});
 });

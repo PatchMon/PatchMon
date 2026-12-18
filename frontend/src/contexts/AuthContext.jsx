@@ -609,14 +609,18 @@ export const AuthProvider = ({ children }) => {
 		}
 	};
 
-	const changePassword = async (currentPassword, newPassword) => {
+	const changePassword = async (currentPassword, newPassword, tfaToken) => {
 		try {
 			const fetchOptions = {
 				method: "PUT",
 				headers: {
 					"Content-Type": "application/json",
 				},
-				body: JSON.stringify({ currentPassword, newPassword }),
+				body: JSON.stringify(
+					tfaToken
+						? { currentPassword, newPassword, token: tfaToken }
+						: { currentPassword, newPassword },
+				),
 				credentials: "include",
 			};
 			if (token) {
@@ -651,6 +655,7 @@ export const AuthProvider = ({ children }) => {
 				return {
 					success: false,
 					error: data.error || "Password change failed",
+					code: data.code,
 				};
 			}
 		} catch (error) {

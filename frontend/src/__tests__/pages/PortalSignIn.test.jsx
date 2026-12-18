@@ -86,6 +86,34 @@ describe("PortalSignIn", () => {
 		expect(sessionStorage.getItem("explicit_logout")).toBeNull();
 	});
 
+	it("goes back to My Profile when the sign-in was asked for by Set a Password", async () => {
+		sessionStorage.setItem("portal_reauth_at", String(Date.now()));
+		mocks.callback.mockResolvedValue({
+			data: { redirect: "/?portal=success" },
+		});
+		renderPage();
+		await waitFor(() =>
+			expect(mocks.replace).toHaveBeenCalledWith(
+				"/settings/profile?tab=password",
+			),
+		);
+		expect(sessionStorage.getItem("portal_reauth_at")).toBeNull();
+	});
+
+	it("ignores a stale request to go back to My Profile", async () => {
+		sessionStorage.setItem(
+			"portal_reauth_at",
+			String(Date.now() - 11 * 60 * 1000),
+		);
+		mocks.callback.mockResolvedValue({
+			data: { redirect: "/?portal=success" },
+		});
+		renderPage();
+		await waitFor(() =>
+			expect(mocks.replace).toHaveBeenCalledWith("/?portal=success"),
+		);
+	});
+
 	it.each(["//evil.example/", "/\t/evil.example/", "https://evil.example/"])(
 		"never follows the redirect %j off the site",
 		async (redirect) => {

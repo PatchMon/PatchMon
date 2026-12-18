@@ -56,6 +56,11 @@ import { isRenderableAvatarSrc } from "../utils/avatar";
 import { emailError } from "../utils/email";
 import { ambientColours } from "../utils/glassStyle";
 import { humaniseIdentifier } from "../utils/humanise";
+import {
+	markPortalReauth,
+	PORTAL_BUTTON_TEXT,
+	PORTAL_LOGIN_URL,
+} from "../utils/portalAssertion";
 import { usernameAtError } from "../utils/username";
 
 const UI_STYLE_OPTIONS = [
@@ -180,6 +185,18 @@ const Profile = () => {
 	// Check if user is OIDC user
 	const isOIDCUser = user?.oidc_sub || user?.oidc_provider;
 	const settingFirstPassword = user?.can_set_first_password === true;
+	const tfaCodeId = useId();
+	const [firstPasswordCode, setFirstPasswordCode] = useState("");
+	const [needsTfaCode, setNeedsTfaCode] = useState(false);
+	const [reauthNeeded, setReauthNeeded] = useState(false);
+	const { data: passwordTfaStatus } = useQuery({
+		queryKey: ["tfaStatus"],
+		queryFn: () => tfaAPI.status().then((res) => res.data),
+		enabled: settingFirstPassword,
+	});
+	const askForTfaCode =
+		settingFirstPassword &&
+		(passwordTfaStatus?.enabled === true || needsTfaCode);
 
 	const [profileData, setProfileData] = useState({
 		username: user?.username || "",
@@ -303,8 +320,18 @@ const Profile = () => {
 			const result = await changePassword(
 				settingFirstPassword ? "" : passwordData.currentPassword,
 				passwordData.newPassword,
+				askForTfaCode ? firstPasswordCode.trim() : undefined,
 			);
+			if (!result.success && result.code === "reauth_required") {
+				setReauthNeeded(true);
+				return;
+			}
+			if (!result.success && result.code === "tfa_required") {
+				setNeedsTfaCode(true);
+			}
 			if (result.success) {
+				setReauthNeeded(false);
+				setFirstPasswordCode("");
 				setMessage({
 					type: "success",
 					text: settingFirstPassword
@@ -1043,8 +1070,60 @@ const Profile = () => {
 											</button>
 										</div>
 									</div>
+
+									{askForTfaCode && (
+										<div>
+											<label
+												htmlFor={tfaCodeId}
+												className="block text-sm font-medium text-secondary-700 dark:text-secondary-200"
+											>
+												Authenticator code
+											</label>
+											<input
+												id={tfaCodeId}
+												type="text"
+												autoComplete="one-time-code"
+												maxLength={6}
+												value={firstPasswordCode}
+												onChange={(e) => setFirstPasswordCode(e.target.value)}
+												className="mt-1 block w-full border-secondary-300 dark:border-secondary-600 rounded-md shadow-sm focus:ring-primary-500 focus:border-primary-500 bg-white dark:bg-secondary-700 text-secondary-900 dark:text-white"
+												required
+											/>
+											<p className="mt-1 text-xs text-secondary-500 dark:text-white">
+												Six characters from your authenticator app, or a backup
+												code.
+											</p>
+										</div>
+									)}
 								</div>
 							</div>
+
+							{settingFirstPassword && reauthNeeded && (
+								<div
+									role="alert"
+									className="p-4 rounded-md bg-warning-50 dark:bg-warning-900/20 border border-warning-200 dark:border-warning-800"
+								>
+									<p className="text-sm text-warning-800 dark:text-warning-200">
+										For your security, sign in again before you set a password.
+										You come back to this page afterwards.
+									</p>
+									<button
+										type="button"
+										onClick={() => {
+											markPortalReauth();
+											window.location.href = PORTAL_LOGIN_URL;
+										}}
+										className="btn-outline mt-3 gap-2 min-h-[44px] md:min-h-0"
+									>
+										<img
+											src="/assets/logo_square_default.svg"
+											alt=""
+											className="h-5 w-5"
+										/>
+										{PORTAL_BUTTON_TEXT}
+									</button>
+								</div>
+							)}
 
 							<div className="flex justify-end">
 								<button

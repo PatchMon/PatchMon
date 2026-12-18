@@ -2,6 +2,10 @@ export const PORTAL_SIGNIN_PATH = "/login/portal";
 export const PORTAL_LOGIN_URL = "/api/v1/auth/portal/login";
 export const PORTAL_CONFIG_URL = "/api/v1/auth/portal/config";
 export const PORTAL_BUTTON_TEXT = "Continue with your PatchMon account";
+export const PORTAL_REAUTH_RETURN = "/settings/profile?tab=password";
+
+const REAUTH_KEY = "portal_reauth_at";
+const REAUTH_TTL_MS = 10 * 60 * 1000;
 
 let captured = null;
 
@@ -38,4 +42,23 @@ export const isSameOriginPath = (value) => {
 		if (code < 0x20 || code === 0x7f) return false;
 	}
 	return true;
+};
+
+export const markPortalReauth = () => {
+	try {
+		sessionStorage.setItem(REAUTH_KEY, String(Date.now()));
+	} catch {
+		// Storage unavailable: the user lands on the dashboard instead.
+	}
+};
+
+export const takePortalReauth = () => {
+	try {
+		const at = Number(sessionStorage.getItem(REAUTH_KEY));
+		sessionStorage.removeItem(REAUTH_KEY);
+		const age = Date.now() - at;
+		return at > 0 && age >= 0 && age < REAUTH_TTL_MS;
+	} catch {
+		return false;
+	}
 };

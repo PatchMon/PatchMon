@@ -6,7 +6,9 @@ import { useForcedDark, useTheme } from "../contexts/ThemeContext";
 import { portalAPI } from "../utils/api";
 import {
 	isSameOriginPath,
+	PORTAL_REAUTH_RETURN,
 	takePortalAssertion,
+	takePortalReauth,
 } from "../utils/portalAssertion";
 
 const MISSING = Symbol("missing assertion");
@@ -63,7 +65,9 @@ const PortalSignIn = () => {
 					return;
 				}
 				sessionStorage.removeItem("explicit_logout");
-				window.location.replace(target);
+				window.location.replace(
+					takePortalReauth() ? PORTAL_REAUTH_RETURN : target,
+				);
 			},
 			(err) => {
 				if (cancelled) return;

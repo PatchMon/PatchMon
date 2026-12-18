@@ -25,6 +25,8 @@ import {
 	PORTAL_BUTTON_TEXT,
 	PORTAL_CONFIG_URL,
 	PORTAL_LOGIN_URL,
+	PORTAL_REAUTH_RETURN,
+	takePortalReauth,
 } from "../utils/portalAssertion";
 import {
 	formatReleaseDate,
@@ -55,6 +57,7 @@ const Login = () => {
 	useEffect(() => () => window.clearTimeout(exitTimer.current), []);
 	const location = useLocation();
 	const portalTfa = location.state?.portalTfa;
+	const cameFromPortal = useRef(Boolean(portalTfa));
 	const [isSignupMode, setIsSignupMode] = useState(false);
 	const [formData, setFormData] = useState({
 		username: "",
@@ -353,14 +356,19 @@ const Login = () => {
 			leaveForReturnTo(returnTo);
 			return;
 		}
-		prefetchRoute("/");
+		const destination =
+			cameFromPortal.current && takePortalReauth() ? PORTAL_REAUTH_RETURN : "/";
+		prefetchRoute(destination);
 		markShellEntrance();
 		if (!motionAllowed) {
-			navigate("/");
+			navigate(destination);
 			return;
 		}
 		setLeaving(true);
-		exitTimer.current = window.setTimeout(() => navigate("/"), LOGIN_EXIT_MS);
+		exitTimer.current = window.setTimeout(
+			() => navigate(destination),
+			LOGIN_EXIT_MS,
+		);
 	};
 
 	const handleSubmit = async (e) => {
