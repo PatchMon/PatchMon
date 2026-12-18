@@ -1597,7 +1597,7 @@ const EditUserModal = ({
 		const confirmed = await confirm({
 			title: "Unlink client portal sign-in",
 			subtitle: null,
-			message: `Unlink "${user.username}" from their client portal account? This signs them out everywhere. Their next sign-in with Continue with your PatchMon account connects it again by email address. If the account has a PatchMon password or two-factor authentication, they confirm the connection once with it; otherwise it connects straight away.`,
+			message: `Unlink "${user.username}" from their client portal account? This signs them out everywhere and removes their remembered devices, AI assistant connections and calendar feeds. Their next sign-in with Continue with your PatchMon account connects it again by email address. If the account has a PatchMon password or two-factor authentication, they confirm the connection once with it; otherwise it connects straight away.`,
 			warning:
 				"If this account has no PatchMon password and no two-factor authentication, whoever next signs in through the client portal with its email address gets the account. Ask the user to sign in straight after you unlink.",
 			confirmLabel: "Unlink client portal sign-in",

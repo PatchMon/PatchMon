@@ -104,7 +104,9 @@ describe("unlinking a user's client portal sign-in", () => {
 		const opts = mocks.confirm.mock.calls[0][0];
 		expect(opts.title).toBe("Unlink client portal sign-in");
 		expect(opts.confirmLabel).toBe("Unlink client portal sign-in");
-		expect(opts.message).toMatch(/signs them out everywhere/);
+		expect(opts.message).toMatch(
+			/signs them out everywhere and removes their remembered devices, AI assistant connections and calendar feeds\./,
+		);
 		expect(opts.warning).toMatch(/Ask the user to sign in straight after/);
 		await waitFor(() =>
 			expect(mocks.toast.success).toHaveBeenCalledWith(
