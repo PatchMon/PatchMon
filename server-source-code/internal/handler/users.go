@@ -708,6 +708,9 @@ func userToAdminResponse(u *models.User) map[string]interface{} {
 	if u.PortalRelinkUntil != nil {
 		res["portal_relink_allowed_until"] = u.PortalRelinkUntil.UTC().Format(time.RFC3339)
 	}
+	if u.OidcRelinkUntil != nil {
+		res["oidc_relink_allowed_until"] = u.OidcRelinkUntil.UTC().Format(time.RFC3339)
+	}
 	if u.OidcProvider != nil {
 		res["oidc_provider"] = *u.OidcProvider
 	}
