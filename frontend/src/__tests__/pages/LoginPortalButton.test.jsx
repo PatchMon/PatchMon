@@ -196,7 +196,7 @@ describe("Login: Continue with your PatchMon account", () => {
 		).not.toBeInTheDocument();
 		expect(screen.queryByText("or")).not.toBeInTheDocument();
 		expect(
-			screen.queryByRole("button", { name: "Login with Discord" }),
+			screen.queryByRole("button", { name: /Login with Discord/ }),
 		).not.toBeInTheDocument();
 		expect(
 			screen.queryByRole("button", { name: "Login with SSO" }),
@@ -220,6 +220,20 @@ describe("Login: Continue with your PatchMon account", () => {
 		});
 		renderLogin();
 		await expectSetupOnly();
+	});
+
+	it("keeps the Discord button on an instance that is already set up", async () => {
+		stubFetch({
+			portal: json({ enabled: true }),
+			loginSettings: {
+				show_github_version_on_login: false,
+				discord: { enabled: true, buttonText: "Login with Discord" },
+			},
+		});
+		renderLogin();
+		expect(
+			await screen.findByRole("button", { name: /Login with Discord/ }),
+		).toBeInTheDocument();
 	});
 
 	it("also takes the first-run signal from the login settings", async () => {
