@@ -183,7 +183,7 @@ func (s *UsersStore) ApplyAdminEdit(ctx context.Context, id string, expect Admin
 			}
 		}
 		lostRole := b.IsActive && b.Role == "superadmin" && (!a.IsActive || a.Role != "superadmin")
-		movedEmail := b.IsActive && b.Role == "superadmin" && b.PortalSubject != nil && a.Email != b.Email
+		movedEmail := b.IsActive && b.Role == "superadmin" && b.PortalSubject != nil && !PortalEmailsMatch(a.Email, b.Email)
 		if lostRole || movedEmail {
 			ch := wayInChange{}
 			if movedEmail {
@@ -382,7 +382,6 @@ func oidcRoleSyncGuard(ctx context.Context, q *db.Queries, b db.User, role strin
 }
 
 type wayInChange struct {
-	settings      *models.Settings
 	notSuperadmin string
 	noPortal      string
 }
@@ -392,19 +391,15 @@ func superadminCanSignIn(ctx context.Context, q *db.Queries, policy SignInPolicy
 	if policy == nil {
 		return nil
 	}
-	st := ch.settings
-	if st == nil {
-		row, err := q.GetFirstSettings(ctx)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		m := dbSettingToModel(row)
-		st = &m
+	row, err := q.GetFirstSettings(ctx)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
 	}
-	p := policy(ctx, st)
+	if err != nil {
+		return err
+	}
+	st := dbSettingToModel(row)
+	p := policy(ctx, &st)
 	if !p.Applies {
 		return nil
 	}

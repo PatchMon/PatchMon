@@ -1114,9 +1114,7 @@ func (h *MetricsSendHandler) sendMetrics(ctx context.Context, d *database.DB, te
 		return fmt.Errorf("metrics API returned status %d", resp.StatusCode)
 	}
 
-	now := time.Now()
-	s.MetricsLastSent = &now
-	_ = settingsStore.Update(ctx, s)
+	_ = settingsStore.RecordMetricsSent(ctx, s.ID, time.Now())
 
 	h.log.Info("metrics sent", "host", tenantHost, "host_count", hostCount)
 	return nil

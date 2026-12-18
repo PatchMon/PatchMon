@@ -967,6 +967,8 @@ type Querier interface {
 	RecentMCPOAuthAuditExists(ctx context.Context, arg RecentMCPOAuthAuditExistsParams) (bool, error)
 	RecordHostSeat(ctx context.Context, arg RecordHostSeatParams) error
 	RecordRefreshFailure(ctx context.Context, arg RecordRefreshFailureParams) (int64, error)
+	RecordSettingsMetricsSent(ctx context.Context, arg RecordSettingsMetricsSentParams) error
+	RecordSettingsVersionCheck(ctx context.Context, arg RecordSettingsVersionCheckParams) error
 	RefusePolicyFireHost(ctx context.Context, arg RefusePolicyFireHostParams) error
 	RefusePolicyHostTrigger(ctx context.Context, arg RefusePolicyHostTriggerParams) error
 	RegenerateCalendarFeedSecret(ctx context.Context, arg RegenerateCalendarFeedSecretParams) (int64, error)
@@ -1105,6 +1107,7 @@ type Querier interface {
 	UpdateLastLogin(ctx context.Context, arg UpdateLastLoginParams) error
 	UpdateNotificationDestination(ctx context.Context, arg UpdateNotificationDestinationParams) (NotificationDestination, error)
 	UpdateNotificationRoute(ctx context.Context, arg UpdateNotificationRouteParams) (NotificationRoute, error)
+	UpdateOidcSettings(ctx context.Context, arg UpdateOidcSettingsParams) error
 	UpdatePassword(ctx context.Context, arg UpdatePasswordParams) error
 	UpdatePatchPolicy(ctx context.Context, arg UpdatePatchPolicyParams) error
 	// Terminal cancelled state set by the agent's late "cancelled" stage report.

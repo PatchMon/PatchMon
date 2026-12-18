@@ -6,11 +6,13 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtime"
 )
 
 // SettingsStore provides settings access.
@@ -40,6 +42,18 @@ func (s *SettingsStore) Update(ctx context.Context, settings *models.Settings) e
 	d := s.db.DB(ctx)
 	arg := settingsToUpdateParams(settings)
 	return d.Queries.UpdateSettings(ctx, arg)
+}
+
+func (s *SettingsStore) RecordVersionCheck(ctx context.Context, settingsID string, checkedAt time.Time, latest *string, updateAvailable bool) error {
+	arg := db.RecordSettingsVersionCheckParams{ID: settingsID, LastUpdateCheck: pgtime.From(checkedAt), LatestVersion: latest}
+	if latest != nil {
+		arg.UpdateAvailable = &updateAvailable
+	}
+	return s.db.DB(ctx).Queries.RecordSettingsVersionCheck(ctx, arg)
+}
+
+func (s *SettingsStore) RecordMetricsSent(ctx context.Context, settingsID string, sentAt time.Time) error {
+	return s.db.DB(ctx).Queries.RecordSettingsMetricsSent(ctx, db.RecordSettingsMetricsSentParams{ID: settingsID, MetricsLastSent: pgtime.From(sentAt)})
 }
 
 // UpdateConfigKey updates a single config key. Key must be one of the DB-backed config keys.

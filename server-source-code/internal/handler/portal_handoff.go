@@ -46,7 +46,7 @@ const (
 	portalMsgUnavailable = "Sign-in through the client portal is temporarily unavailable."
 	portalMsgNoAccount   = "Unable to sign in with this account. Ask an administrator of this PatchMon instance to add you."
 	msgKeepWayIn         = "This change would leave no active superadmin who can sign in with a PatchMon password, through the client portal or with SSO. Give another superadmin a way in first."
-	portalMsgLastWayIn   = "Sign-in through the client portal cannot be turned off while no active superadmin has a PatchMon password or an SSO sign-in. Set a password for a superadmin first."
+	portalMsgLastWayIn   = "Sign-in through the client portal cannot be turned off while no active superadmin could sign in another way. Connect a superadmin to SSO first, or set a PatchMon password for one if local authentication is not disabled."
 	portalMsgSetupOnly   = "This PatchMon instance is set up through the client portal. Use \"" + portalButtonText + "\" on the sign-in page."
 )
 
@@ -413,10 +413,7 @@ func (h *PortalHandoffHandler) createOwner(r *http.Request, c *portalhandoff.Cla
 
 // portalEmailsMatch folds case only for ASCII addresses: the portal and Postgres lower-case non-ASCII differently.
 func portalEmailsMatch(a, b string) bool {
-	if a == b {
-		return true
-	}
-	return isASCII(a) && isASCII(b) && strings.EqualFold(a, b)
+	return store.PortalEmailsMatch(a, b)
 }
 
 func isASCII(s string) bool {

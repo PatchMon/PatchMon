@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"strings"
 	"time"
 
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
@@ -120,9 +121,9 @@ func (s *UsersStore) ClearPortalLinkRevoking(ctx context.Context, userID string,
 	return until, err
 }
 
-func (s *SettingsStore) UpdateKeepingWayIn(ctx context.Context, settings *models.Settings) error {
+func (s *SettingsStore) UpdateOidcKeepingWayIn(ctx context.Context, settings *models.Settings) error {
 	return adminTx(ctx, s.db, func(q *db.Queries) error {
-		if err := q.UpdateSettings(ctx, settingsToUpdateParams(settings)); err != nil {
+		if err := q.UpdateOidcSettings(ctx, settingsToOidcParams(settings)); err != nil {
 			return err
 		}
 		return superadminCanSignIn(ctx, q, s.signInPolicy, wayInChange{})
@@ -213,4 +214,21 @@ func (s *PortalHandoffStore) ConsumeJTI(ctx context.Context, jti string, ttl tim
 		return false, errors.New("portal hand-off: empty jti")
 	}
 	return rdb.SetNX(ctx, portalKey(ctx, portalJTIPrefix, jti), "1", ttl).Result()
+}
+
+// PortalEmailsMatch is the client portal's email rule: ASCII case is ignored, any other address must match exactly.
+func PortalEmailsMatch(a, b string) bool {
+	if a == b {
+		return true
+	}
+	return asciiOnly(a) && asciiOnly(b) && strings.EqualFold(a, b)
+}
+
+func asciiOnly(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			return false
+		}
+	}
+	return true
 }
