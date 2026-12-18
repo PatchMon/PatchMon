@@ -425,3 +425,34 @@ func TestClearAtRevisionLeavesANewerLicence(t *testing.T) {
 		t.Fatalf("a stale clear removed the licence: %+v", after)
 	}
 }
+
+func TestStatusJSONKeepsTheFieldsThePlatformReads(t *testing.T) {
+	svc, f, ctx, _, _ := provisionFixture(t)
+	f.maxHosts.Store(25)
+	if err := svc.Provision(ctx, testKeyText, nil); err != nil {
+		t.Fatal(err)
+	}
+	status, err := svc.Status(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(status)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var body struct {
+		State   string `json:"state"`
+		Licence struct {
+			LicenceID string `json:"licence_id"`
+		} `json:"licence"`
+		Seats struct {
+			LicenceMaxHosts *int `json:"licence_max_hosts"`
+		} `json:"seats"`
+	}
+	if err := json.Unmarshal(raw, &body); err != nil {
+		t.Fatal(err)
+	}
+	if body.State != "active" || body.Licence.LicenceID != "lic_00000000000000000000000001" || body.Seats.LicenceMaxHosts == nil || *body.Seats.LicenceMaxHosts != 25 {
+		t.Fatalf("status body %s", raw)
+	}
+}
