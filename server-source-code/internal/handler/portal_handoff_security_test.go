@@ -432,3 +432,16 @@ func TestOpenOIDCRelinkWindowBlocksDiscordAdoption(t *testing.T) {
 		t.Fatalf("after the window: %v %v", ok, err)
 	}
 }
+
+func TestAdminUserObjectCarriesTheOIDCRelinkWindow(t *testing.T) {
+	f := newPortalFixture(t)
+	u := f.create("relinkdisplay", "relinkdisplay@example.test", false, false, true)
+	if resp := userToAdminResponse(f.reload(u.ID)); resp["oidc_relink_allowed_until"] != nil {
+		t.Fatalf("no window: %v", resp["oidc_relink_allowed_until"])
+	}
+	until := time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC)
+	f.exec(`UPDATE users SET oidc_relink_allowed_until = $1 WHERE id = $2`, until, u.ID)
+	if resp := userToAdminResponse(f.reload(u.ID)); resp["oidc_relink_allowed_until"] != "2030-01-02T03:04:05Z" {
+		t.Fatalf("open window: %v", resp["oidc_relink_allowed_until"])
+	}
+}
