@@ -446,6 +446,7 @@ func dbUserToModel(u db.User) models.User {
 		UIPreferences:          models.JSON(u.UiPreferences),
 		OidcSub:                u.OidcSub,
 		OidcProvider:           u.OidcProvider,
+		OidcRelinkUntil:        pgTimePtr(u.OidcRelinkAllowedUntil),
 		PortalSubject:          u.PortalSubject,
 		PortalRelinkUntil:      pgTimePtr(u.PortalRelinkAllowedUntil),
 		PortalRelinkEmail:      u.PortalRelinkEmail,

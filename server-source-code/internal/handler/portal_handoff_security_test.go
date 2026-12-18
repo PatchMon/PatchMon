@@ -130,3 +130,20 @@ func TestPortalRelinkWindowNeedsTheExactEmail(t *testing.T) {
 		t.Fatalf("confirmed relink after a case change of the email: %v %v", ok, err)
 	}
 }
+
+func TestPortalEmailMatchWaitsOutAnOIDCRelinkWindow(t *testing.T) {
+	f := newPortalFixture(t)
+	u := f.create("kim", "kim@example.test", false, false, true)
+	f.exec(`UPDATE users SET oidc_relink_allowed_until = (NOW() AT TIME ZONE 'UTC') + interval '1 hour', oidc_relink_email = email WHERE id = $1`, u.ID)
+	sub := portalSub("995", "kim@example.test")
+	if rec := f.handoff(f.claims(sub, "kim@example.test", "")); rec.Code != http.StatusForbidden || hasCookie(rec, "token") {
+		t.Fatalf("inside an OIDC relink window: %d %s", rec.Code, rec.Body.String())
+	}
+	if ok, err := f.users.LinkPortalWithoutCredential(f.ctx, u.ID, sub, nil); ok || err != nil {
+		t.Fatalf("store bound inside an OIDC relink window: %v %v", ok, err)
+	}
+	f.exec(`UPDATE users SET oidc_relink_allowed_until = (NOW() AT TIME ZONE 'UTC') - interval '1 minute' WHERE id = $1`, u.ID)
+	if rec := f.handoff(f.claims(sub, "kim@example.test", "")); !signedIn(rec) {
+		t.Fatalf("after the OIDC relink window: %d %s", rec.Code, rec.Body.String())
+	}
+}

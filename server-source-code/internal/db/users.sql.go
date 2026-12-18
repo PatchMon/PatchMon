@@ -928,6 +928,7 @@ UPDATE users SET portal_subject = $1,
     portal_relink_allowed_until = NULL, portal_relink_email = NULL, updated_at = NOW()
 WHERE id = $2 AND portal_subject IS NULL
   AND oidc_sub IS NULL AND oidc_provider IS NULL AND discord_id IS NULL
+  AND (oidc_relink_allowed_until IS NULL OR oidc_relink_allowed_until <= (NOW() AT TIME ZONE 'UTC'))
   AND (portal_relink_allowed_until IS NULL
        OR (portal_relink_allowed_until > (NOW() AT TIME ZONE 'UTC') AND email = portal_relink_email))
 `
@@ -951,6 +952,7 @@ UPDATE users SET portal_subject = $1,
 WHERE id = $2 AND portal_subject IS NULL AND is_active
   AND password_hash IS NULL AND NOT tfa_enabled
   AND oidc_sub IS NULL AND oidc_provider IS NULL AND discord_id IS NULL
+  AND (oidc_relink_allowed_until IS NULL OR oidc_relink_allowed_until <= (NOW() AT TIME ZONE 'UTC'))
   AND (portal_relink_allowed_until IS NULL
        OR (portal_relink_allowed_until > (NOW() AT TIME ZONE 'UTC') AND email = portal_relink_email))
 `
