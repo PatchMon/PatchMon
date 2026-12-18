@@ -115,7 +115,6 @@ describe("Profile password for an account without one", () => {
 			...baseUser,
 			has_password: false,
 			can_set_first_password: true,
-			portal_linked: true,
 		};
 		renderAt("password");
 		expect(
@@ -186,18 +185,7 @@ describe("Profile password for an account without one", () => {
 describe("Profile Discord unlink guard", () => {
 	const unlinkButton = () => screen.findByRole("button", { name: "Unlink" });
 
-	it("counts client portal sign-in as another way in", async () => {
-		mocks.user = {
-			...baseUser,
-			has_password: false,
-			discord_id: "d1",
-			portal_linked: true,
-		};
-		renderAt("connections");
-		expect(await unlinkButton()).not.toBeDisabled();
-	});
-
-	it("still blocks the unlink when Discord is the only way in", async () => {
+	it("blocks the unlink when Discord is the only way in", async () => {
 		mocks.user = { ...baseUser, has_password: false, discord_id: "d1" };
 		renderAt("connections");
 		const button = await unlinkButton();

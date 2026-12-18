@@ -180,9 +180,6 @@ const Profile = () => {
 	// Check if user is OIDC user
 	const isOIDCUser = user?.oidc_sub || user?.oidc_provider;
 	const settingFirstPassword = user?.can_set_first_password === true;
-	const hasSignInBesidesDiscord = Boolean(
-		user?.has_password || user?.oidc_sub || user?.portal_linked,
-	);
 
 	const [profileData, setProfileData] = useState({
 		username: user?.username || "",
@@ -1123,7 +1120,7 @@ const Profile = () => {
 											<button
 												type="button"
 												onClick={async () => {
-													if (!hasSignInBesidesDiscord) {
+													if (!user?.has_password && !user?.oidc_sub) {
 														setMessage({
 															type: "error",
 															text: "Cannot unlink Discord - you need at least one login method. Set a password first.",
@@ -1149,10 +1146,13 @@ const Profile = () => {
 														setDiscordUnlinking(false);
 													}
 												}}
-												disabled={discordUnlinking || !hasSignInBesidesDiscord}
+												disabled={
+													discordUnlinking ||
+													(!user?.has_password && !user?.oidc_sub)
+												}
 												className="btn-danger gap-1.5 px-3 py-1.5 disabled:opacity-50 disabled:cursor-not-allowed"
 												title={
-													!hasSignInBesidesDiscord
+													!user?.has_password && !user?.oidc_sub
 														? "Cannot unlink - no other login method available"
 														: ""
 												}
