@@ -23,6 +23,10 @@ SELECT * FROM users WHERE portal_subject = $1;
 UPDATE users SET portal_subject = sqlc.arg('portal_subject'), updated_at = NOW()
 WHERE id = sqlc.arg('id') AND portal_subject IS NULL;
 
+-- name: ClearUserPortalLink :execrows
+UPDATE users SET portal_subject = NULL, updated_at = NOW()
+WHERE id = $1 AND portal_subject IS NOT NULL;
+
 -- name: LinkUserPortalWithoutCredential :execrows
 UPDATE users SET portal_subject = sqlc.arg('portal_subject'), updated_at = NOW()
 WHERE id = sqlc.arg('id') AND portal_subject IS NULL AND is_active

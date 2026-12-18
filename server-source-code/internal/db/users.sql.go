@@ -41,6 +41,19 @@ func (q *Queries) ClearUserOidcRelinkAllowance(ctx context.Context, id string) e
 	return err
 }
 
+const clearUserPortalLink = `-- name: ClearUserPortalLink :execrows
+UPDATE users SET portal_subject = NULL, updated_at = NOW()
+WHERE id = $1 AND portal_subject IS NOT NULL
+`
+
+func (q *Queries) ClearUserPortalLink(ctx context.Context, id string) (int64, error) {
+	result, err := q.db.Exec(ctx, clearUserPortalLink, id)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const consumeTfaBackupCode = `-- name: ConsumeTfaBackupCode :execrows
 UPDATE users SET tfa_backup_codes = $1, updated_at = NOW()
 WHERE id = $2 AND tfa_backup_codes = $3::TEXT

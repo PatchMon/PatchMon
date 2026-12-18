@@ -14,8 +14,12 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
-// ErrPortalSubjectTaken means another user already holds the portal subject.
-var ErrPortalSubjectTaken = errors.New("portal subject is linked to another user")
+var (
+	// ErrPortalSubjectTaken means another user already holds the portal subject.
+	ErrPortalSubjectTaken = errors.New("portal subject is linked to another user")
+	// ErrPortalNotLinked means the user has no portal subject to clear.
+	ErrPortalNotLinked = errors.New("user has no portal subject")
+)
 
 const portalSubjectConstraint = "users_portal_subject_key"
 
@@ -60,6 +64,20 @@ func (s *UsersStore) CreateFirstPortalUser(ctx context.Context, u *models.User, 
 			return errors.New("portal subject not written")
 		}
 		u.PortalSubject = &subject
+		return nil
+	})
+}
+
+// ClearPortalLinkRevoking removes a user's portal subject and applies a revocation, in one transaction.
+func (s *UsersStore) ClearPortalLinkRevoking(ctx context.Context, userID string, a AccessRevocation) error {
+	return s.revoking(ctx, userID, a, func(q *db.Queries) error {
+		n, err := q.ClearUserPortalLink(ctx, userID)
+		if err != nil {
+			return err
+		}
+		if n != 1 {
+			return ErrPortalNotLinked
+		}
 		return nil
 	})
 }

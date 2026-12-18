@@ -694,6 +694,7 @@ func userToAdminResponse(u *models.User) map[string]interface{} {
 	}
 	res["avatar_url"] = u.AvatarURL
 	res["oidc_linked"] = u.OidcSub != nil || u.OidcProvider != nil
+	res["portal_linked"] = u.PortalSubject != nil
 	if u.OidcProvider != nil {
 		res["oidc_provider"] = *u.OidcProvider
 	}
