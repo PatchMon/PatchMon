@@ -42,8 +42,8 @@ const (
 	portalBlockTurnedOff = "turned_off"
 	portalBlockLocalAuth = "local_auth_disabled"
 
-	portalMsgFailed      = "Sign-in through the client portal failed. Start again from the client portal."
-	portalMsgExpired     = "This sign-in has expired. Start again from the client portal."
+	portalMsgFailed      = "Sign-in through the client portal failed. Start again from the sign-in page."
+	portalMsgExpired     = "This sign-in has expired. Start again from the sign-in page."
 	portalMsgUnavailable = "Sign-in through the client portal is temporarily unavailable."
 	portalMsgNoAccount   = "Unable to sign in with this account. Ask an administrator of this PatchMon instance to add you."
 	portalMsgSetupOnly   = "This PatchMon instance is set up through the client portal. Use \"" + portalButtonText + "\" on the sign-in page."
@@ -482,7 +482,7 @@ func (h *PortalHandoffHandler) confirmPendingLink(w http.ResponseWriter, r *http
 	}
 	if err != nil || !linked {
 		h.auth.recordAuditAsyncFor(r, auditEventPortalLinkRefused, user.ID, false, map[string]any{"reason": "already_linked", "sub": pending.Sub})
-		Error(w, http.StatusConflict, "This account is already connected to a client portal account. Start again from the client portal.")
+		Error(w, http.StatusConflict, "This account is already connected to a client portal account. Start again from the sign-in page.")
 		return
 	}
 	h.auth.recordAuditAsyncFor(r, auditEventPortalLinkConfirmed, user.ID, true, map[string]any{"sub": pending.Sub, "issuer": pending.Issuer})

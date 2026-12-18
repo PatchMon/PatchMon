@@ -803,3 +803,30 @@ func TestPortalSigninSwitchIsSuperadminOnly(t *testing.T) {
 		t.Fatalf("deactivated superadmin: %d", rec.Code)
 	}
 }
+
+func TestLoginSettingsSkipsTheWizardWhereSetupIsThroughThePortal(t *testing.T) {
+	f := newPortalFixture(t)
+	get := func(ctx context.Context, cfg *config.Config) string {
+		h := &SettingsHandler{settings: store.NewSettingsStore(f.d), users: f.users, cfg: cfg}
+		rec := httptest.NewRecorder()
+		h.GetLoginSettings(rec, httptest.NewRequest(http.MethodGet, "/api/v1/settings/login-settings", nil).WithContext(ctx))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%d %s", rec.Code, rec.Body.String())
+		}
+		return rec.Body.String()
+	}
+	const on, off = `"portal":{"canBypassWelcome":true}`, `"portal":{"canBypassWelcome":false}`
+	if body := get(f.ctx, f.auth.cfg); !strings.Contains(body, on) {
+		t.Fatalf("context with hand-off, no users: %s", body)
+	}
+	if body := get(context.Background(), f.auth.cfg); !strings.Contains(body, off) {
+		t.Fatalf("no registry entry: %s", body)
+	}
+	if body := get(f.ctx, &config.Config{}); !strings.Contains(body, off) {
+		t.Fatalf("variables not set: %s", body)
+	}
+	f.create("first", "first@example.test", false, false, true)
+	if body := get(f.ctx, f.auth.cfg); !strings.Contains(body, off) || !strings.Contains(body, `"hasAdminUsers":true`) {
+		t.Fatalf("after setup: %s", body)
+	}
+}

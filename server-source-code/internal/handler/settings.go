@@ -319,9 +319,11 @@ func (h *SettingsHandler) GetLoginSettings(w http.ResponseWriter, r *http.Reques
 		// Settings table may be empty (e.g. fresh Docker deploy without default row).
 		// Still check users table for admin existence - do not assume hasAdminUsers=false.
 		hasAdminUsers := false
+		portalBypass := false
 		if h.users != nil {
 			if done, doneErr := h.users.SetupCompleted(r.Context()); doneErr == nil {
 				hasAdminUsers = done
+				portalBypass = !done && portalHandoffEntry(r.Context(), h.cfg) != nil
 			}
 		}
 		// In admin/multi-context mode, always hide GitHub version info on login.
@@ -348,6 +350,7 @@ func (h *SettingsHandler) GetLoginSettings(w http.ResponseWriter, r *http.Reques
 				"autoCreateUsers":  false,
 				"canBypassWelcome": false,
 			},
+			"portal":          map[string]interface{}{"canBypassWelcome": portalBypass},
 			"password_policy": resolvePasswordPolicy(h.resolvedConfigFor(r.Context(), nil)),
 		})
 		return
@@ -359,11 +362,13 @@ func (h *SettingsHandler) GetLoginSettings(w http.ResponseWriter, r *http.Reques
 
 	hasAdminUsers := false
 	canBypassWelcome := false
+	portalBypass := false
 	if h.users != nil {
 		done, err := h.users.SetupCompleted(r.Context())
 		if err == nil {
 			hasAdminUsers = done
 			canBypassWelcome = s.OidcEnabled && s.OidcAutoCreateUsers && !done
+			portalBypass = !done && portalHandoffEntry(r.Context(), h.cfg) != nil
 		}
 	}
 
@@ -401,6 +406,7 @@ func (h *SettingsHandler) GetLoginSettings(w http.ResponseWriter, r *http.Reques
 			"autoCreateUsers":  s.OidcAutoCreateUsers,
 			"canBypassWelcome": canBypassWelcome,
 		},
+		"portal":          map[string]interface{}{"canBypassWelcome": portalBypass},
 		"password_policy": resolvePasswordPolicy(h.resolvedConfigFor(r.Context(), s)),
 	})
 }
