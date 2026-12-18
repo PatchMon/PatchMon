@@ -605,14 +605,16 @@ func roleSyncRefusedEvent(r *http.Request, ip string, user *models.User, stored,
 	if errors.Is(reason, store.ErrLastSuperadmin) {
 		which = "superadmin"
 	}
+	advice := "Give another user that role before removing this user from the identity provider group."
 	if errors.Is(reason, store.ErrLastWayIn) {
-		which = "superadmin with a PatchMon password or an SSO sign-in while client portal sign-in is off"
+		which = "superadmin who can sign in"
+		advice = "Give another superadmin a PatchMon password before removing this user from the identity provider group."
 	}
 	return notifications.Event{
 		Type:          auditEventOidcRoleSyncRefused,
 		Severity:      "warning",
 		Title:         "SSO Role Change Refused",
-		Message:       "SSO sign-in for " + user.Username + " would have changed their role from " + stored + " to " + mapped + ", leaving no active " + which + ". They kept the " + stored + " role. Give another user that role before removing this user from the identity provider group.",
+		Message:       "SSO sign-in for " + user.Username + " would have changed their role from " + stored + " to " + mapped + ", leaving no active " + which + ". They kept the " + stored + " role. " + advice,
 		ReferenceType: "user",
 		ReferenceID:   user.ID,
 		Metadata: map[string]interface{}{
@@ -1007,7 +1009,6 @@ func (h *OidcHandler) UpdateSettings(w http.ResponseWriter, r *http.Request) {
 	JSON(w, http.StatusOK, h.withCustomSSOLock(r.Context(), oidcSettingsResponse(s, &secretSet, config.ConfiguredViaEnv(h.cfg), config.EnvPreview(h.cfg), callbackURL)))
 }
 
-// saveSettings refuses, where the client portal applies, settings that leave no superadmin able to sign in.
 func (h *OidcHandler) saveSettings(w http.ResponseWriter, r *http.Request, after *models.Settings, failMsg string) bool {
 	err := h.settings.UpdateKeepingWayIn(r.Context(), after)
 	if errors.Is(err, store.ErrLastWayIn) {

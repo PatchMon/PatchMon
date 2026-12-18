@@ -120,7 +120,6 @@ func (s *UsersStore) ClearPortalLinkRevoking(ctx context.Context, userID string,
 	return until, err
 }
 
-// UpdateKeepingWayIn is Update under the admin-set lock, refusing a result in which no active superadmin can sign in.
 func (s *SettingsStore) UpdateKeepingWayIn(ctx context.Context, settings *models.Settings) error {
 	return adminTx(ctx, s.db, func(q *db.Queries) error {
 		if err := q.UpdateSettings(ctx, settingsToUpdateParams(settings)); err != nil {

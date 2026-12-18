@@ -1741,11 +1741,12 @@ func (h *AuthHandler) setFirstPassword(w http.ResponseWriter, r *http.Request, u
 	}
 	iat, _ := ctx.Value(middleware.TokenIssuedAtKey).(int64)
 	issuedAt := time.Unix(iat, 0)
-	if !h.writeFirstPasswordSessionError(w, h.sessions.SessionReauthState(ctx, sessionID, user.ID, issuedAt)) {
+	if !h.writeFirstPasswordSessionError(w, user.ID, h.sessions.SessionReauthState(ctx, sessionID, user.ID, issuedAt)) {
 		return
 	}
 	if user.TfaEnabled {
-		if strings.TrimSpace(token) == "" {
+		token = strings.TrimSpace(token)
+		if token == "" {
 			JSON(w, http.StatusBadRequest, map[string]string{"error": "Enter the code from your authenticator app", "code": "tfa_required"})
 			return
 		}
@@ -1786,7 +1787,7 @@ func (h *AuthHandler) setFirstPassword(w http.ResponseWriter, r *http.Request, u
 		Error(w, http.StatusConflict, "This account already has a password or signs in with SSO. Reload the page.")
 		return
 	}
-	if !h.writeFirstPasswordSessionError(w, err) {
+	if !h.writeFirstPasswordSessionError(w, user.ID, err) {
 		return
 	}
 	h.terminals.CloseOtherSessions(ctx, user.ID, sessionID, TerminalCloseSessionEnded)
@@ -1797,7 +1798,7 @@ func (h *AuthHandler) setFirstPassword(w http.ResponseWriter, r *http.Request, u
 	JSON(w, http.StatusOK, map[string]string{"message": "Password set"})
 }
 
-func (h *AuthHandler) writeFirstPasswordSessionError(w http.ResponseWriter, err error) bool {
+func (h *AuthHandler) writeFirstPasswordSessionError(w http.ResponseWriter, userID string, err error) bool {
 	switch {
 	case err == nil:
 		return true
@@ -1807,7 +1808,7 @@ func (h *AuthHandler) writeFirstPasswordSessionError(w http.ResponseWriter, err 
 		JSON(w, http.StatusForbidden, map[string]string{"error": "Sign in again to set a password", "code": "reauth_required"})
 	default:
 		if h.log != nil {
-			h.log.Error("set first password failed", "error", err)
+			h.log.Error("set first password failed", "user_id", userID, "error", err)
 		}
 		Error(w, http.StatusInternalServerError, "Failed to set password")
 	}

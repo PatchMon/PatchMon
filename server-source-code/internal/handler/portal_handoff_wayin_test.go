@@ -183,3 +183,10 @@ func TestEmailEditKeepsTheOwnerAbleToSignIn(t *testing.T) {
 		}
 	})
 }
+
+func TestRoleSyncRefusalForLastWayInAdvisesAPassword(t *testing.T) {
+	ev := roleSyncRefusedEvent(httptest.NewRequest(http.MethodGet, "/", nil), "192.0.2.1", &models.User{ID: "u", Username: "dsso"}, "superadmin", "admin", store.ErrLastWayIn)
+	if !strings.Contains(ev.Message, "PatchMon password") || strings.Contains(ev.Message, "Give another user that role") {
+		t.Fatal(ev.Message)
+	}
+}

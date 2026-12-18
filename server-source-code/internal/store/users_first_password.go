@@ -11,15 +11,11 @@ import (
 )
 
 var (
-	// ErrPasswordAlreadySet means the account has a password, or an OIDC or Discord binding, or is inactive.
 	ErrPasswordAlreadySet = errors.New("account cannot take a first password")
-	// ErrSessionEnded means the caller's session was revoked or has expired.
-	ErrSessionEnded = errors.New("session ended")
-	// ErrReauthRequired means the caller's session last signed in longer ago than FirstPasswordReauthWindow.
-	ErrReauthRequired = errors.New("recent sign-in required")
+	ErrSessionEnded       = errors.New("session ended")
+	ErrReauthRequired     = errors.New("recent sign-in required")
 )
 
-// FirstPasswordReauthWindow is how recently the session must have signed in to set a first password.
 const FirstPasswordReauthWindow = 15 * time.Minute
 
 func (s *SessionsStore) SessionReauthState(ctx context.Context, sessionID, userID string, tokenIssuedAt time.Time) error {
