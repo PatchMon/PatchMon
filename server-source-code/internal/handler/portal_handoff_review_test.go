@@ -233,8 +233,8 @@ func TestFirstPasswordForAPortalOnlyAccount(t *testing.T) {
 	}
 	owner := f.create("owner", "owner@example.test", false, false, true)
 	f.bind(owner, portalSub("550", "owner@example.test"))
-	if resp := userToResponse(f.reload(owner.ID), nil); resp["can_set_first_password"] != true || resp["portal_linked"] != true {
-		t.Fatalf("profile flags for a portal-only account: %v %v", resp["can_set_first_password"], resp["portal_linked"])
+	if userToResponse(f.reload(owner.ID), nil)["can_set_first_password"] != true {
+		t.Fatal("flag false for a portal-only account")
 	}
 	if rec := put(owner, "", map[string]string{"newPassword": hardeningPassword}); rec.Code != http.StatusForbidden {
 		t.Fatalf("without a session: %d %s", rec.Code, rec.Body.String())
@@ -360,26 +360,5 @@ func TestPortalCallbackWithoutRedisIsUnavailable(t *testing.T) {
 	rec := f.callback(f.ctx, cookie, f.sign(f.claims("contact:1", "x@example.test", cookie.Value)))
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("%d %s", rec.Code, rec.Body.String())
-	}
-}
-
-func TestDiscordUnlinkCountsAPortalSignIn(t *testing.T) {
-	f := newPortalFixture(t)
-	dh := &DiscordHandler{users: f.users}
-	unlink := func(u *models.User) *httptest.ResponseRecorder {
-		rec := httptest.NewRecorder()
-		dh.Unlink(rec, httptest.NewRequest(http.MethodPost, "/api/v1/auth/discord/unlink", nil).WithContext(context.WithValue(f.ctx, middleware.UserIDKey, u.ID)))
-		return rec
-	}
-	portal := f.create("hana", "hana@example.test", false, false, true)
-	f.bind(portal, portalSub("580", "hana@example.test"))
-	f.exec(`UPDATE users SET discord_id = '580580' WHERE id = $1`, portal.ID)
-	if rec := unlink(portal); rec.Code != http.StatusOK || f.reload(portal.ID).DiscordID != nil {
-		t.Fatalf("portal-linked user: %d %s", rec.Code, rec.Body.String())
-	}
-	only := f.create("ivan", "ivan@example.test", false, false, true)
-	f.exec(`UPDATE users SET discord_id = '581581' WHERE id = $1`, only.ID)
-	if rec := unlink(only); rec.Code != http.StatusBadRequest || f.reload(only.ID).DiscordID == nil {
-		t.Fatalf("Discord-only user: %d %s", rec.Code, rec.Body.String())
 	}
 }

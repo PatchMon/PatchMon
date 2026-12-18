@@ -471,7 +471,7 @@ func (h *DiscordHandler) Unlink(w http.ResponseWriter, r *http.Request) {
 	}
 	hasPassword := user.PasswordHash != nil && *user.PasswordHash != ""
 	hasOIDC := user.OidcSub != nil && *user.OidcSub != ""
-	if !hasPassword && !hasOIDC && user.PortalSubject == nil {
+	if !hasPassword && !hasOIDC {
 		Error(w, http.StatusBadRequest, "Cannot unlink Discord. You must have a password or another login method configured first.")
 		return
 	}
