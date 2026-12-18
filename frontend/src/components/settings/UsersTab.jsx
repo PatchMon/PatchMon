@@ -533,6 +533,16 @@ const UsersTab = () => {
 		},
 	});
 
+	const unlinkPortalMutation = useMutation({
+		mutationFn: (userId) => adminUsersAPI.unlinkPortal(userId),
+		onSuccess: (_, userId) => {
+			queryClient.invalidateQueries({ queryKey: ["users"] });
+			setEditingUser((current) =>
+				current?.id === userId ? { ...current, portal_linked: false } : current,
+			);
+		},
+	});
+
 	// Reset password mutation
 	const resetPasswordMutation = useMutation({
 		mutationFn: ({ userId, newPassword }) =>
@@ -989,6 +999,12 @@ const UsersTab = () => {
 					isLoading={updateUserMutation.isPending}
 					onUnlinkOidc={unlinkOidcMutation.mutateAsync}
 					isUnlinkingOidc={unlinkOidcMutation.isPending}
+					canUnlinkPortal={
+						currentUser?.role === "superadmin" &&
+						currentUser?.id !== editingUser.id
+					}
+					onUnlinkPortal={unlinkPortalMutation.mutateAsync}
+					isUnlinkingPortal={unlinkPortalMutation.isPending}
 					roles={roles}
 				/>
 			)}
@@ -1417,6 +1433,9 @@ const EditUserModal = ({
 	isLoading,
 	onUnlinkOidc,
 	isUnlinkingOidc,
+	canUnlinkPortal,
+	onUnlinkPortal,
+	isUnlinkingPortal,
 	roles,
 }) => {
 	const confirm = useConfirm();
@@ -1574,6 +1593,26 @@ const EditUserModal = ({
 		}
 	};
 
+	const handleUnlinkPortal = async () => {
+		const confirmed = await confirm({
+			title: "Unlink client portal sign-in",
+			subtitle: null,
+			message: `Unlink "${user.username}" from their client portal account? This signs them out everywhere. Their next sign-in with Continue with your PatchMon account connects it again by email address. If the account has a PatchMon password or two-factor authentication, they confirm the connection once with it; otherwise it connects straight away.`,
+			warning:
+				"If this account has no PatchMon password and no two-factor authentication, whoever next signs in through the client portal with its email address gets the account. Ask the user to sign in straight after you unlink.",
+			confirmLabel: "Unlink client portal sign-in",
+		});
+		if (!confirmed) return;
+		try {
+			await onUnlinkPortal(user.id);
+			toast.success(`Client portal sign-in unlinked from "${user.username}"`);
+		} catch (err) {
+			toast.error(
+				err.response?.data?.error || "Failed to unlink client portal sign-in",
+			);
+		}
+	};
+
 	const handleChange = (e) => {
 		const { name, value } = e.target;
 		setFormData((prev) => ({ ...prev, [name]: value }));
@@ -1692,6 +1731,32 @@ const EditUserModal = ({
 					>
 						{isUnlinkingOidc && <RefreshCw className="h-4 w-4 animate-spin" />}
 						{isUnlinkingOidc ? "Unlinking..." : "Unlink SSO identity"}
+					</button>
+				</div>
+			)}
+
+			{user.portal_linked && canUnlinkPortal && (
+				<div className="border-t border-secondary-200 dark:border-secondary-600 pt-4">
+					<p className="text-sm font-medium text-secondary-700 dark:text-secondary-200">
+						Client portal sign-in
+					</p>
+					<p className="mt-1 text-sm text-secondary-500 dark:text-secondary-400">
+						Linked to a client portal account. Unlink it if the user's client
+						portal account was replaced and their sign-in with Continue with
+						your PatchMon account is refused.
+					</p>
+					<button
+						type="button"
+						onClick={handleUnlinkPortal}
+						disabled={isUnlinkingPortal}
+						className="btn-danger mt-3 inline-flex items-center gap-2 min-h-[44px] md:min-h-0"
+					>
+						{isUnlinkingPortal && (
+							<RefreshCw className="h-4 w-4 animate-spin" />
+						)}
+						{isUnlinkingPortal
+							? "Unlinking..."
+							: "Unlink client portal sign-in"}
 					</button>
 				</div>
 			)}
