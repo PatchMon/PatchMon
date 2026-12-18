@@ -382,7 +382,6 @@ func oidcRoleSyncGuard(ctx context.Context, q *db.Queries, b db.User, role strin
 }
 
 type wayInChange struct {
-	settings      *models.Settings
 	notSuperadmin string
 	noPortal      string
 }
@@ -392,19 +391,15 @@ func superadminCanSignIn(ctx context.Context, q *db.Queries, policy SignInPolicy
 	if policy == nil {
 		return nil
 	}
-	st := ch.settings
-	if st == nil {
-		row, err := q.GetFirstSettings(ctx)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		m := dbSettingToModel(row)
-		st = &m
+	row, err := q.GetFirstSettings(ctx)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
 	}
-	p := policy(ctx, st)
+	if err != nil {
+		return err
+	}
+	st := dbSettingToModel(row)
+	p := policy(ctx, &st)
 	if !p.Applies {
 		return nil
 	}
