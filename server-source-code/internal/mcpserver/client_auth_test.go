@@ -6,6 +6,8 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"io"
+	"log/slog"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -15,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/ory/fosite"
 )
 
@@ -26,14 +29,31 @@ func rsaJWK(primeBytes int) string {
 	return `{"kty":"RSA","n":"` + b64url(bytes.Repeat([]byte{0xc3}, 16)) + `","e":"AQAB","d":"Aw","p":"` + b64url(bytes.Repeat([]byte{0xa5}, primeBytes)) + `","q":"BQ"}`
 }
 
-func expensiveAssertions() map[string]string {
+func assertionSamples() map[string]string {
 	return map[string]string{
 		"compact":  b64url([]byte(`{"alg":"RS256","jwk":`+rsaJWK(8900)+`}`)) + ".e30.AA",
 		"jws json": `{"payload":"e30","protected":"` + b64url([]byte(`{"alg":"RS256"}`)) + `","signature":"AA","header":{"jwk":` + rsaJWK(11600) + `}}`,
 	}
 }
 
-func (f *fixture) assertionForm(path, assertion string) url.Values {
+type nilDB struct{ calls atomic.Int64 }
+
+func (n *nilDB) DB(context.Context) *database.DB {
+	n.calls.Add(1)
+	return nil
+}
+
+func newOfflineServer(t *testing.T) (*Server, *nilDB) {
+	t.Helper()
+	db := &nilDB{}
+	s, err := New(Config{Issuer: "http://localhost:3000", Secret: []byte(strings.Repeat("s", 32)), Clients: []Client{{ID: "test", Name: "Test app", RedirectURIs: []string{"http://127.0.0.1:8089/callback"}}}, CIMDTrustedPrefixes: []string{"https://example.com/"}}, db, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s, db
+}
+
+func assertionForm(s *Server, path, assertion string) url.Values {
 	form := url.Values{"client_id": {"test"}, "client_assertion_type": {jwtBearer}, "client_assertion": {assertion}}
 	if path == "/oauth/revoke" {
 		form.Set("token", "ory_at_x.y")
@@ -43,15 +63,15 @@ func (f *fixture) assertionForm(path, assertion string) url.Values {
 	form.Set("code", "ory_ac_x.y")
 	form.Set("code_verifier", strings.Repeat("v", 43))
 	form.Set("redirect_uri", "http://127.0.0.1:8089/callback")
-	form.Set("resource", f.s.config.Issuer+Endpoint)
+	form.Set("resource", s.config.Issuer+Endpoint)
 	return form
 }
 
-func (f *fixture) endpoint(path string) http.HandlerFunc {
+func tokenHandler(s *Server, path string) http.HandlerFunc {
 	if path == "/oauth/revoke" {
-		return f.s.Revoke
+		return s.Revoke
 	}
-	return f.s.Token
+	return s.Token
 }
 
 func formRequest(path, contentType string, form url.Values) *http.Request {
@@ -81,15 +101,41 @@ func multipartRequest(t *testing.T, path string, form url.Values) *http.Request 
 	return req
 }
 
+func refusedContentTypes(t *testing.T, path string, form url.Values) map[string]*http.Request {
+	t.Helper()
+	flat := map[string]string{}
+	for k := range form {
+		flat[k] = form.Get(k)
+	}
+	body, err := json.Marshal(flat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	jsonReq := httptest.NewRequest("POST", path, bytes.NewReader(body))
+	jsonReq.Header.Set("Content-Type", "application/json")
+	return map[string]*http.Request{
+		"multipart":       multipartRequest(t, path, form),
+		"json":            jsonReq,
+		"text":            formRequest(path, "text/plain", form),
+		"no content type": formRequest(path, "", form),
+		"malformed":       formRequest(path, "application/x-www-form-urlencoded; charset", form),
+	}
+}
+
 func within(t *testing.T, limit time.Duration, run func()) {
 	t.Helper()
 	done := make(chan struct{})
+	var panicked any
 	go func() {
 		defer close(done)
+		defer func() { panicked = recover() }()
 		run()
 	}()
 	select {
 	case <-done:
+		if panicked != nil {
+			t.Fatalf("panicked: %v", panicked)
+		}
 	case <-time.After(limit):
 		t.Fatalf("still running after %v", limit)
 	}
@@ -105,12 +151,11 @@ func (c *clientLookups) GetClient(ctx context.Context, id string) (fosite.Client
 	return c.Storage.GetClient(ctx, id)
 }
 
-func (f *fixture) countingProvider(req *http.Request) (fosite.OAuth2Provider, *clientLookups) {
-	p := f.s.provider(f.s.storage(req))
-	fp := p.(*fosite.Fosite)
+func countingProvider(s *Server, req *http.Request) (*fosite.Fosite, *clientLookups) {
+	fp := s.provider(s.storage(req)).(*fosite.Fosite)
 	lookups := &clientLookups{Storage: fp.Store}
 	fp.Store = lookups
-	return p, lookups
+	return fp, lookups
 }
 
 func TestRefuseClientAssertionsSkipsDefaultStrategy(t *testing.T) {
@@ -148,21 +193,21 @@ func TestRefuseClientAssertionsSkipsDefaultStrategy(t *testing.T) {
 }
 
 func TestProviderRefusesClientAssertionsBeforeClientLookup(t *testing.T) {
-	f := newFixture(t)
-	for name, assertion := range expensiveAssertions() {
+	s, _ := newOfflineServer(t)
+	for name, assertion := range assertionSamples() {
 		for _, path := range []string{"/oauth/token", "/oauth/revoke"} {
-			form := f.assertionForm(path, assertion)
+			form := assertionForm(s, path, assertion)
 			for encoding, req := range map[string]*http.Request{
 				"form":      formRequest(path, "application/x-www-form-urlencoded", form),
 				"multipart": multipartRequest(t, path, form),
 			} {
-				p, lookups := f.countingProvider(req)
+				fp, lookups := countingProvider(s, req)
 				var err error
 				within(t, time.Second, func() {
 					if path == "/oauth/token" {
-						_, err = p.NewAccessRequest(req.Context(), req, &fosite.DefaultSession{})
+						_, err = fp.NewAccessRequest(req.Context(), req, &fosite.DefaultSession{})
 					} else {
-						err = p.NewRevocationRequest(req.Context(), req)
+						err = fp.NewRevocationRequest(req.Context(), req)
 					}
 				})
 				if !errors.Is(err, fosite.ErrInvalidClient) || !strings.Contains(fosite.ErrorToRFC6749Error(err).HintField, "client assertions") {
@@ -176,24 +221,27 @@ func TestProviderRefusesClientAssertionsBeforeClientLookup(t *testing.T) {
 	}
 	plain := url.Values{"client_id": {"test"}, "token": {"ory_at_x.y"}}
 	req := formRequest("/oauth/revoke?client_assertion_type="+url.QueryEscape(jwtBearer)+"&client_assertion=x", "application/x-www-form-urlencoded", plain)
-	p, lookups := f.countingProvider(req)
-	if err := p.NewRevocationRequest(req.Context(), req); !errors.Is(err, fosite.ErrInvalidClient) || lookups.n.Load() != 0 {
+	fp, lookups := countingProvider(s, req)
+	var err error
+	within(t, time.Second, func() { err = fp.NewRevocationRequest(req.Context(), req) })
+	if !errors.Is(err, fosite.ErrInvalidClient) || lookups.n.Load() != 0 {
 		t.Fatalf("assertion in query: %v, %d client lookups", err, lookups.n.Load())
 	}
 	req = formRequest("/oauth/revoke", "application/x-www-form-urlencoded", plain)
-	p, lookups = f.countingProvider(req)
-	if err := p.NewRevocationRequest(req.Context(), req); err != nil || lookups.n.Load() != 1 {
-		t.Fatalf("public client revocation: %v, %d client lookups", err, lookups.n.Load())
+	if err := req.ParseForm(); err != nil {
+		t.Fatal(err)
+	}
+	fp, lookups = countingProvider(s, req)
+	if client, err := fp.AuthenticateClient(req.Context(), req, req.PostForm); err != nil || client.GetID() != "test" || lookups.n.Load() != 1 {
+		t.Fatalf("public client: %v, %d client lookups", err, lookups.n.Load())
 	}
 }
 
 func TestTokenEndpointsRefuseClientAssertions(t *testing.T) {
-	f := newFixture(t)
-	counter := &countingDB{inner: f.s.db}
-	f.s.db = counter
-	for name, assertion := range expensiveAssertions() {
+	s, db := newOfflineServer(t)
+	for name, assertion := range assertionSamples() {
 		for _, path := range []string{"/oauth/token", "/oauth/revoke"} {
-			form := f.assertionForm(path, assertion)
+			form := assertionForm(s, path, assertion)
 			if n := len(form.Encode()); n > 16384 {
 				t.Fatalf("%s %s: %d-byte body does not fit the request cap", path, name, n)
 			}
@@ -203,15 +251,51 @@ func TestTokenEndpointsRefuseClientAssertions(t *testing.T) {
 					req = multipartRequest(t, path, form)
 				}
 				rec := httptest.NewRecorder()
-				within(t, time.Second, func() { f.endpoint(path)(rec, req) })
+				within(t, time.Second, func() { tokenHandler(s, path)(rec, req) })
 				if rec.Code != 400 || decodeJSON(t, rec)["error"] != want {
 					t.Fatalf("%s %s %s: %d %s", path, name, encoding, rec.Code, rec.Body.String())
 				}
 			}
 		}
 	}
-	if n := counter.calls.Load(); n != 0 {
+	query := "?client_assertion_type=" + url.QueryEscape(jwtBearer) + "&client_assertion=" + assertionSamples()["compact"]
+	for path, want := range map[string]string{"/oauth/revoke": "invalid_client", "/oauth/token": "invalid_request"} {
+		plain := assertionForm(s, path, "")
+		plain.Del("client_assertion_type")
+		plain.Del("client_assertion")
+		rec := httptest.NewRecorder()
+		within(t, time.Second, func() {
+			tokenHandler(s, path)(rec, formRequest(path+query, "application/x-www-form-urlencoded", plain))
+		})
+		if rec.Code != 400 || decodeJSON(t, rec)["error"] != want {
+			t.Fatalf("%s assertion in query: %d %s", path, rec.Code, rec.Body.String())
+		}
+	}
+	if n := db.calls.Load(); n != 0 {
 		t.Fatalf("client assertions reached storage %d times", n)
+	}
+}
+
+func TestTokenEndpointsRefuseOtherContentTypes(t *testing.T) {
+	s, db := newOfflineServer(t)
+	for _, tc := range []struct {
+		path string
+		form url.Values
+	}{
+		{"/oauth/token", url.Values{"client_id": {"test"}, "grant_type": {"refresh_token"}, "refresh_token": {"ory_rt_x.y"}, "resource": {s.config.Issuer + Endpoint}}},
+		{"/oauth/revoke", url.Values{"client_id": {"test"}, "token": {"ory_at_x.y"}, "token_type_hint": {"access_token"}}},
+		{"/oauth/revoke", url.Values{"client_id": {"test"}, "token": {strings.Repeat("a", 2000)}}},
+	} {
+		for kind, req := range refusedContentTypes(t, tc.path, tc.form) {
+			rec := httptest.NewRecorder()
+			within(t, time.Second, func() { tokenHandler(s, tc.path)(rec, req) })
+			if rec.Code != 400 || decodeJSON(t, rec)["error"] != "invalid_request" {
+				t.Fatalf("%s %s: %d %s", tc.path, kind, rec.Code, rec.Body.String())
+			}
+		}
+	}
+	if n := db.calls.Load(); n != 0 {
+		t.Fatalf("refused content types reached storage %d times", n)
 	}
 }
 
@@ -222,35 +306,12 @@ func TestTokenEndpointsRequireFormEncoding(t *testing.T) {
 	revoke := url.Values{"client_id": {"test"}, "token": {pair.Access}, "token_type_hint": {"access_token"}}
 	counter := &countingDB{inner: f.s.db}
 	f.s.db = counter
-	for _, tc := range []struct {
-		path string
-		form url.Values
-	}{
-		{"/oauth/token", refresh},
-		{"/oauth/revoke", revoke},
-		{"/oauth/revoke", url.Values{"client_id": {"test"}, "token": {strings.Repeat("a", 2000)}}},
-	} {
-		flat := map[string]string{}
-		for k := range tc.form {
-			flat[k] = tc.form.Get(k)
-		}
-		body, err := json.Marshal(flat)
-		if err != nil {
-			t.Fatal(err)
-		}
-		jsonReq := httptest.NewRequest("POST", tc.path, bytes.NewReader(body))
-		jsonReq.Header.Set("Content-Type", "application/json")
-		for kind, req := range map[string]*http.Request{
-			"multipart":       multipartRequest(t, tc.path, tc.form),
-			"json":            jsonReq,
-			"text":            formRequest(tc.path, "text/plain", tc.form),
-			"no content type": formRequest(tc.path, "", tc.form),
-			"malformed":       formRequest(tc.path, "application/x-www-form-urlencoded; charset", tc.form),
-		} {
+	for path, form := range map[string]url.Values{"/oauth/token": refresh, "/oauth/revoke": revoke} {
+		for kind, req := range refusedContentTypes(t, path, form) {
 			rec := httptest.NewRecorder()
-			f.endpoint(tc.path)(rec, req)
+			tokenHandler(f.s, path)(rec, req)
 			if rec.Code != 400 || decodeJSON(t, rec)["error"] != "invalid_request" {
-				t.Fatalf("%s %s: %d %s", tc.path, kind, rec.Code, rec.Body.String())
+				t.Fatalf("%s %s: %d %s", path, kind, rec.Code, rec.Body.String())
 			}
 		}
 	}
