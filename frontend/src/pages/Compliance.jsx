@@ -815,14 +815,22 @@ const Compliance = () => {
 														<button
 															type="button"
 															onClick={() => openHostScanResults(row, "pass")}
-															className="min-h-[44px] rounded-md bg-secondary-50 dark:bg-secondary-700 text-green-600 dark:text-green-400 font-medium tabular-nums"
+															className={`min-h-[44px] rounded-md bg-secondary-50 dark:bg-secondary-700 font-medium tabular-nums ${
+																row.passed > 0
+																	? "text-success-600 dark:text-success-400"
+																	: "text-secondary-900 dark:text-white"
+															}`}
 														>
 															{row.passed} passed
 														</button>
 														<button
 															type="button"
 															onClick={() => openHostScanResults(row, "fail")}
-															className="min-h-[44px] rounded-md bg-secondary-50 dark:bg-secondary-700 text-red-600 dark:text-red-400 font-medium tabular-nums"
+															className={`min-h-[44px] rounded-md bg-secondary-50 dark:bg-secondary-700 font-medium tabular-nums ${
+																row.failed > 0
+																	? "text-danger-600 dark:text-danger-400"
+																	: "text-secondary-900 dark:text-white"
+															}`}
 														>
 															{row.failed} failed
 														</button>
@@ -977,7 +985,11 @@ const Compliance = () => {
 																	onClick={() =>
 																		openHostScanResults(row, "pass")
 																	}
-																	className="text-green-600 dark:text-green-400 hover:underline font-medium tabular-nums"
+																	className={`hover:underline font-medium tabular-nums ${
+																		row.passed > 0
+																			? "text-success-600 dark:text-success-400"
+																			: "text-secondary-900 dark:text-white"
+																	}`}
 																	title="View passing rules for this host"
 																>
 																	{row.passed}
@@ -993,7 +1005,11 @@ const Compliance = () => {
 																	onClick={() =>
 																		openHostScanResults(row, "fail")
 																	}
-																	className="text-red-600 dark:text-red-400 hover:underline font-medium tabular-nums"
+																	className={`hover:underline font-medium tabular-nums ${
+																		row.failed > 0
+																			? "text-danger-600 dark:text-danger-400"
+																			: "text-secondary-900 dark:text-white"
+																	}`}
 																	title="View failing rules for this host"
 																>
 																	{row.failed}

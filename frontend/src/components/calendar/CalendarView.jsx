@@ -14,10 +14,25 @@ import {
 	useImperativeHandle,
 	useRef,
 } from "react";
-import { FIRST_DAY, NEXT_DAY_THRESHOLD } from "./calendarModel";
+import { FIRST_DAY, kindInfo, NEXT_DAY_THRESHOLD } from "./calendarModel";
 
 const PLUGINS = [classicThemePlugin, dayGridPlugin, timeGridPlugin, listPlugin];
 const TIME_FORMAT = { hour: "2-digit", minute: "2-digit", hour12: false };
+
+export const renderMonthEvent = (info) => {
+	if (info.view?.type !== "dayGridMonth") return true;
+	const short = kindInfo(info.event.extendedProps?.source?.kind).short;
+	if (!short) return true;
+	return (
+		<>
+			{info.timeText && <div className={info.timeClass}>{info.timeText}</div>}
+			<div className={info.titleClass} title={info.event.title}>
+				<span aria-hidden="true">{short}</span>
+				<span className="sr-only">{info.event.title}</span>
+			</div>
+		</>
+	);
+};
 
 const CalendarView = forwardRef(
 	({ fcView, initialDate, events, onDatesSet, onEventClick }, ref) => {
@@ -75,6 +90,7 @@ const CalendarView = forwardRef(
 					nowIndicator
 					dayMaxEvents
 					eventTimeFormat={TIME_FORMAT}
+					eventContent={renderMonthEvent}
 					slotHeaderFormat={TIME_FORMAT}
 					events={events}
 					datesSet={handleDatesSet}

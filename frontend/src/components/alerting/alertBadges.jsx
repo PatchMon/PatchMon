@@ -22,7 +22,7 @@ export const SeverityBadge = ({ severity }) => {
 		<span
 			className={`${BADGE} ${SEVERITY_STYLES[key] || SEVERITY_STYLES.informational}`}
 		>
-			{severity}
+			{humaniseIdentifier(severity)}
 		</span>
 	);
 };
@@ -51,17 +51,6 @@ export const StatusBadge = ({ alert }) => {
 	);
 };
 
-const TYPE_STYLES = {
-	server_update:
-		"bg-purple-100 text-purple-800 dark:bg-purple-900 dark:text-purple-200",
-	agent_update:
-		"bg-indigo-100 text-indigo-800 dark:bg-indigo-900 dark:text-indigo-200",
-	host_down:
-		"bg-danger-100 text-danger-800 dark:bg-danger-900 dark:text-danger-200",
-	host_reenrolled:
-		"bg-amber-100 text-amber-800 dark:bg-amber-900 dark:text-amber-200",
-};
-
 const TYPE_ICONS = { host_reenrolled: RotateCcw };
 
 export const TypeBadge = ({ type }) => {
@@ -70,9 +59,7 @@ export const TypeBadge = ({ type }) => {
 	}
 	const Icon = TYPE_ICONS[type];
 	return (
-		<span
-			className={`inline-flex items-center gap-1 ${BADGE} ${TYPE_STYLES[type] || NEUTRAL}`}
-		>
+		<span className={`badge-secondary gap-1 ${BADGE}`}>
 			{Icon && <Icon className="h-3 w-3" />}
 			{formatAlertType(type)}
 		</span>

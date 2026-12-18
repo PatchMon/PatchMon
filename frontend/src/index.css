@@ -224,6 +224,20 @@
 	.row-hover {
 		@apply hover:bg-secondary-50 dark:hover:bg-secondary-700/50;
 	}
+
+	.toast-surface {
+		background-color: var(--glass-surface-strong, #ffffff);
+		border: 1px solid var(--card-border, #e5e7eb);
+		box-shadow: var(
+			--glass-shadow-raised,
+			0 10px 15px -3px rgba(15, 23, 42, 0.1),
+			0 4px 6px -4px rgba(15, 23, 42, 0.1)
+		);
+	}
+
+	.dark .toast-surface {
+		background-color: var(--glass-surface-strong, var(--card-bg, #1e293b));
+	}
 }
 
 @layer utilities {
@@ -631,9 +645,9 @@ html:not(.dark) .patchmon-mesh-bg {
 	--glass-control-border: rgba(15, 23, 42, 0.16);
 	--glass-blur: blur(20px) saturate(160%);
 	--glass-glow: rgba(37, 99, 235, 0.45);
-	--glass-indicator-bg: rgba(37, 99, 235, 0.12);
-	--glass-indicator-ring: rgba(37, 99, 235, 0.22);
-	--glass-blob-opacity: 0.62;
+	--glass-indicator-bg: rgba(37, 99, 235, 0.2);
+	--glass-indicator-ring: rgba(37, 99, 235, 0.5);
+	--glass-blob-opacity: 0.45;
 	--glass-ease: cubic-bezier(0.22, 1, 0.36, 1);
 	--glass-segment-surface: rgba(255, 255, 255, 0.92);
 	--glass-segment-text: #0f172a;
@@ -653,7 +667,7 @@ html:not(.dark) .patchmon-mesh-bg {
 	--glass-surface-strong: rgba(15, 23, 42, 0.94);
 	--glass-surface-solid: #1e293b;
 	--glass-subtle: rgba(255, 255, 255, 0.04);
-	--glass-control-bg: rgba(255, 255, 255, 0.05);
+	--glass-control-bg: color-mix(in srgb, var(--glass-surface-solid) 94%, #fff);
 	--glass-control-border: rgba(255, 255, 255, 0.16);
 	--glass-glow: rgba(59, 130, 246, 0.5);
 	--glass-indicator-bg: rgba(37, 99, 235, 0.85);

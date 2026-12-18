@@ -500,7 +500,7 @@ function RunGroupChips({ counts, value, onChange }) {
 							onClick={() => onChange(c.value)}
 							className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-sm min-h-[44px] md:min-h-0 transition-colors ${
 								pressed
-									? "bg-primary-100 text-primary-800 dark:bg-primary-900/40 dark:text-primary-200 font-medium"
+									? "bg-primary-100 text-primary-800 dark:bg-primary-900/40 dark:text-white font-medium"
 									: "text-secondary-600 hover:bg-secondary-100 dark:text-secondary-300 dark:hover:bg-secondary-700"
 							}`}
 						>

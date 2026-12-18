@@ -176,6 +176,57 @@ export const WizardCommunityLinks = () => {
 	);
 };
 
+const LOGIN_SOCIAL_IDS = ["discord", "github", "linkedin", "youtube"];
+
+const renderLoginLink = (link) => {
+	const IconComponent = ICON_MAP[link.id];
+	const colorClass = ICON_COLORS[link.id] || "";
+	const isMailto = link.url?.startsWith("mailto:");
+
+	return (
+		<a
+			key={link.id}
+			href={link.url}
+			target={isMailto ? undefined : "_blank"}
+			rel={isMailto ? undefined : "noopener noreferrer"}
+			className="flex items-center justify-center gap-1.5 px-3 h-10 bg-white/10 hover:bg-white/20 rounded-lg transition-colors border border-white/10"
+			title={link.label}
+		>
+			{IconComponent && (
+				<IconComponent
+					className={`h-5 w-5 flex-shrink-0 ${
+						link.id === "discord" ||
+						link.id === "linkedin" ||
+						link.id === "youtube"
+							? colorClass
+							: "text-white"
+					}`}
+				/>
+			)}
+			{link.statLabel === "stars" && (
+				<>
+					<Star className="h-3.5 w-3.5 fill-current text-yellow-400" />
+					<span className="text-sm font-medium text-white">{link.stat}</span>
+				</>
+			)}
+			{link.statLabel === "members" && link.stat && (
+				<span className="text-sm font-medium text-white">{link.stat}</span>
+			)}
+			{!link.statLabel && link.stat && link.id !== "email" && (
+				<span className="text-sm font-medium text-white">{link.stat}</span>
+			)}
+			{!link.stat &&
+				[
+					"roadmap",
+					"github_issues",
+					"docs",
+					"website",
+					"buymeacoffee",
+				].includes(link.id) && <span className="sr-only">{link.label}</span>}
+		</a>
+	);
+};
+
 /**
  * Renders community links for the Login page footer.
  * Uses same API, different layout/styling for dark overlay.
@@ -197,65 +248,18 @@ export const LoginCommunityLinks = () => {
 		"website",
 	];
 	const filtered = links.filter((l) => navIds.includes(l.id));
+	const rows = [
+		filtered.filter((l) => LOGIN_SOCIAL_IDS.includes(l.id)),
+		filtered.filter((l) => !LOGIN_SOCIAL_IDS.includes(l.id)),
+	].filter((row) => row.length > 0);
 
 	return (
-		<div className="flex flex-wrap items-center gap-2">
-			{filtered.map((link) => {
-				const IconComponent = ICON_MAP[link.id];
-				const colorClass = ICON_COLORS[link.id] || "";
-				const isMailto = link.url?.startsWith("mailto:");
-
-				return (
-					<a
-						key={link.id}
-						href={link.url}
-						target={isMailto ? undefined : "_blank"}
-						rel={isMailto ? undefined : "noopener noreferrer"}
-						className="flex items-center justify-center gap-1.5 px-3 h-10 bg-white/10 hover:bg-white/20 backdrop-blur-sm rounded-lg transition-colors border border-white/10"
-						title={link.label}
-					>
-						{IconComponent && (
-							<IconComponent
-								className={`h-5 w-5 flex-shrink-0 ${
-									link.id === "discord" ||
-									link.id === "linkedin" ||
-									link.id === "youtube"
-										? colorClass
-										: "text-white"
-								}`}
-							/>
-						)}
-						{link.statLabel === "stars" && (
-							<>
-								<Star className="h-3.5 w-3.5 fill-current text-yellow-400" />
-								<span className="text-sm font-medium text-white">
-									{link.stat}
-								</span>
-							</>
-						)}
-						{link.statLabel === "members" && link.stat && (
-							<span className="text-sm font-medium text-white">
-								{link.stat}
-							</span>
-						)}
-						{!link.statLabel && link.stat && link.id !== "email" && (
-							<span className="text-sm font-medium text-white">
-								{link.stat}
-							</span>
-						)}
-						{!link.stat &&
-							[
-								"roadmap",
-								"github_issues",
-								"docs",
-								"website",
-								"buymeacoffee",
-							].includes(link.id) && (
-								<span className="sr-only">{link.label}</span>
-							)}
-					</a>
-				);
-			})}
+		<div className="flex flex-col gap-2">
+			{rows.map((row) => (
+				<div key={row[0].id} className="flex flex-wrap items-center gap-2">
+					{row.map(renderLoginLink)}
+				</div>
+			))}
 		</div>
 	);
 };

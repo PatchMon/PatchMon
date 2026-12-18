@@ -40,6 +40,15 @@ const writeStorage = (key, value) => {
 
 export const useThemeOptional = () => useContext(ThemeContext);
 
+export const useForcedDark = () => {
+	const { setForcedDark } = useTheme();
+	useLayoutEffect(() => {
+		document.documentElement.classList.add("dark");
+		setForcedDark(true);
+		return () => setForcedDark(false);
+	}, [setForcedDark]);
+};
+
 export const ThemeProvider = ({ children }) => {
 	const queryClient = useQueryClient();
 	const [theme, setTheme] = useState(() => {
@@ -60,6 +69,8 @@ export const ThemeProvider = ({ children }) => {
 	const [reduceMotion, setReduceMotionState] = useState(
 		() => readStorage("reduceMotion") === "true",
 	);
+	const [forcedDark, setForcedDark] = useState(false);
+	const isDark = theme === "dark" || forcedDark;
 
 	// Use reactive authentication state from AuthContext
 	// This ensures the query re-enables when user logs in
@@ -99,9 +110,9 @@ export const ThemeProvider = ({ children }) => {
 		}
 	}, [userPreferences?.reduce_motion, user?.reduce_motion]);
 
-	useEffect(() => {
+	useLayoutEffect(() => {
 		// Apply theme to document
-		if (theme === "dark") {
+		if (isDark) {
 			document.documentElement.classList.add("dark");
 		} else {
 			document.documentElement.classList.remove("dark");
@@ -109,7 +120,7 @@ export const ThemeProvider = ({ children }) => {
 
 		// Save to localStorage
 		localStorage.setItem("theme", theme);
-	}, [theme]);
+	}, [theme, isDark]);
 
 	useLayoutEffect(() => {
 		document.documentElement.dataset.uiStyle = uiStyle;
@@ -169,7 +180,8 @@ export const ThemeProvider = ({ children }) => {
 	const value = {
 		theme,
 		toggleTheme,
-		isDark: theme === "dark",
+		isDark,
+		setForcedDark,
 		uiStyle,
 		setUiStyle,
 		isGlass: uiStyle === "glass",

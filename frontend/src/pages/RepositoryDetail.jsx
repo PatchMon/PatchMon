@@ -127,7 +127,7 @@ const RepositoryDetail = () => {
 		if ((stats?.updatesNeeded || 0) > 0) {
 			return <span className="badge-warning">Update Available</span>;
 		}
-		return <span className="badge-success">Up to Date</span>;
+		return <span className="badge-success">Up to date</span>;
 	};
 
 	const getRebootBadge = (host) => {

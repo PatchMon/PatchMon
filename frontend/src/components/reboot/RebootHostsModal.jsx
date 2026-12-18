@@ -1,5 +1,5 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { AlertTriangle, Info, RefreshCw, RotateCcw, X } from "lucide-react";
+import { AlertTriangle, Info, Power, RefreshCw, X } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 import { useToast } from "../../contexts/ToastContext";
 import {
@@ -518,7 +518,7 @@ const RebootHostsModal = ({
 								id={titleId}
 								className="text-lg font-medium text-secondary-900 dark:text-white flex items-center gap-2 min-w-0"
 							>
-								<RotateCcw className="h-5 w-5 text-warning-600 flex-shrink-0" />
+								<Power className="h-5 w-5 text-warning-600 flex-shrink-0" />
 								<span className="truncate">
 									{showSummary ? "Some hosts were skipped" : title}
 								</span>

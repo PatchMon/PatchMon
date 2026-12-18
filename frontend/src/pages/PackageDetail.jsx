@@ -123,7 +123,7 @@ const UpToDateBadge = ({ host, className = "" }) =>
 			{RESTART_REQUIRED_BADGE.label}
 		</span>
 	) : (
-		<span className={`badge-success ${className}`}>Up to Date</span>
+		<span className={`badge-success ${className}`}>Up to date</span>
 	);
 
 const NotPatchableTag = ({ host }) => {
@@ -456,7 +456,7 @@ const PackageDetail = () => {
 						{RESTART_REQUIRED_BADGE.label}
 					</span>
 				) : (
-					<span className="badge-success">Up to Date</span>
+					<span className="badge-success">Up to date</span>
 				)}
 			</div>
 
@@ -513,7 +513,7 @@ const PackageDetail = () => {
 						<Shield className="h-5 w-5 text-success-600 mr-2 flex-shrink-0" />
 						<div className="min-w-0 flex-1">
 							<p className="text-sm text-secondary-500 dark:text-white">
-								Up to Date
+								Up to date
 							</p>
 							<p className="text-xl font-semibold text-secondary-900 dark:text-white">
 								<CountUp
