@@ -178,7 +178,7 @@ func (s *UsersStore) UpdateOidcLink(ctx context.Context, userID, oidcSub, oidcPr
 	})
 }
 
-// LinkOidcByEmail links an OIDC subject to an unbound user that is not connected to the client portal.
+// LinkOidcByEmail links an OIDC subject only to a user with no other binding, password or 2FA, checked in the same statement.
 func (s *UsersStore) LinkOidcByEmail(ctx context.Context, userID, oidcSub, oidcProvider string, avatarURL *string) (bool, error) {
 	n, err := s.db.DB(ctx).Queries.LinkUserOidcByEmail(ctx, db.LinkUserOidcByEmailParams{
 		ID:           userID,
@@ -386,7 +386,7 @@ func (s *UsersStore) CreateDiscordUser(ctx context.Context, id, username, email,
 	return d.Queries.CreateDiscordUser(ctx, arg)
 }
 
-// AdoptDiscordByEmail links Discord to a user with no Discord, portal, password or 2FA, checked in the same statement.
+// AdoptDiscordByEmail links Discord only to a user with no other binding, password or 2FA, checked in the same statement.
 func (s *UsersStore) AdoptDiscordByEmail(ctx context.Context, userID, discordID, username string, avatar *string) (bool, error) {
 	n, err := s.db.DB(ctx).Queries.AdoptUserDiscordByEmail(ctx, db.AdoptUserDiscordByEmailParams{
 		ID:              userID,

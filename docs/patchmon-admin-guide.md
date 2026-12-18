@@ -252,7 +252,7 @@ The `superadmin`, `admin` and `user` roles cannot be edited. The other two built
 Your own account settings. Every authenticated user has access. Covers:
 
 - First name, last name, email
-- Password change (rate-limited; by default 5 attempts per 15-minute window). On PatchMon Cloud, an account that signs in only through the client portal sees **Set a Password** instead, with no current-password field, until it has a password; setting it signs you out on your other devices, as a password change does
+- Password change (rate-limited; by default 5 attempts per 15-minute window). On PatchMon Cloud, an account that signs in only through the client portal sees **Set a Password** instead, with no current-password field, until it has a password. It needs a sign-in within the last 15 minutes (otherwise sign in again with **Continue with your PatchMon account**) and your authenticator code if two-factor authentication is on; setting it signs you out on your other devices, as a password change does
 - **Two-Factor Authentication**: enable or disable TOTP, regenerate backup codes
 - **Trusted Devices**: list and revoke "remember this device" exemptions from MFA challenges
 - **Dashboard preferences**: light/dark mode, card layout, default landing tab
@@ -278,7 +278,7 @@ Full OpenID Connect configuration: issuer URL, client ID and secret, redirect UR
 
 The toggles at the top of the page that control password sign-in:
 
-- **Disable local auth**: once SSO is fully configured, the login page shows only the SSO button and the server refuses password sign-in and self-service signup.
+- **Disable local auth**: once SSO is fully configured, the login page shows only the SSO button and the server refuses password sign-in and self-service signup. On PatchMon Cloud it also blocks **Continue with your PatchMon account**, so PatchMon refuses to turn it on (or to turn SSO on while it is set) until at least one active superadmin has signed in with SSO: otherwise an instance whose superadmins use only the client portal would have no way in.
 - **Superadmin password login if SSO is down**: only matters while **Disable local auth** is on. Off by default. When on, superadmins who have two-factor authentication set up can sign in with their PatchMon password while your identity provider cannot be reached (a network failure, or the provider returning a server error). Nobody else can. Each such sign-in raises a `sso_fallback_login` event. Changing this setting needs the Manage Superusers permission. Anyone who can cut PatchMon off from your provider and holds a superadmin's password and second factor can get in this way, so only enable it if that risk is acceptable. See [Password Login When the SSO Provider Is Unreachable](https://patchmon.net/docs/patchmon-operator-guide#sso-provider-unreachable-password-login) in the operator guide.
 
 On PatchMon Cloud, connecting your own identity provider depends on your plan. If your plan does not include it, this page shows a notice and its settings cannot be changed. Sign-in through a provider that is already set up keeps working, and you can still switch SSO off, but you cannot change it or switch it back on. Discord sign-in is not affected. On a self-hosted server SSO is always available. See [SSO on PatchMon Cloud](https://patchmon.net/docs/patchmon-operator-guide#sso-on-patchmon-cloud) in the operator guide.

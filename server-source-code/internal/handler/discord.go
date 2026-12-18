@@ -377,7 +377,7 @@ func (h *DiscordHandler) Callback(w http.ResponseWriter, r *http.Request) {
 	if user != nil && user.DiscordID == nil && discordUser.Verified && discordUser.Email != "" {
 		if !discordMayAdopt(user) {
 			if h.log != nil {
-				h.log.Warn("discord auto-link refused: account already has its own credential or client portal sign-in",
+				h.log.Warn("discord auto-link refused: account already has its own credential or another sign-in",
 					"user_id", user.ID, "discord_id", discordUser.ID)
 			}
 			redirectTo("/login?error=An+account+with+this+email+already+exists.+Sign+in+and+link+Discord+from+Settings.")

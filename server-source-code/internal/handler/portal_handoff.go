@@ -340,7 +340,7 @@ func (h *PortalHandoffHandler) resolveUser(r *http.Request, c *portalhandoff.Cla
 		}
 		return user, 0, "linked_to_different_subject", nil
 	}
-	if hasOtherSignIn(user) {
+	if hasOtherSignIn(user) || oidcRelinkOpen(user) {
 		return user, 0, "bound_to_other_sign_in", nil
 	}
 	if !portalRelinkOpen(user) {
@@ -427,11 +427,15 @@ func isASCII(s string) bool {
 	return true
 }
 
+func oidcRelinkOpen(u *models.User) bool {
+	return u.OidcRelinkUntil != nil && time.Now().Before(*u.OidcRelinkUntil)
+}
+
 func portalRelinkOpen(u *models.User) bool {
 	if u.PortalRelinkUntil == nil {
 		return true
 	}
-	return time.Now().Before(*u.PortalRelinkUntil) && u.PortalRelinkEmail != nil && portalEmailsMatch(*u.PortalRelinkEmail, u.Email)
+	return time.Now().Before(*u.PortalRelinkUntil) && u.PortalRelinkEmail != nil && *u.PortalRelinkEmail == u.Email
 }
 
 func portalUsername(email string) string {

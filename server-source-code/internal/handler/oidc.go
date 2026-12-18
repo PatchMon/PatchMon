@@ -727,6 +727,13 @@ func (h *OidcHandler) resolveOidcUser(ctx context.Context, userInfo *oidc.UserIn
 			}
 			return nil, "/login?error=Unable+to+sign+in+with+this+account"
 		}
+		if user.DiscordID != nil && !hasOwnCredential(user) {
+			if h.log != nil {
+				h.log.Error("oidc login rejected: account signs in with Discord only",
+					"user_id", user.ID, "sub", userInfo.Sub, "issuer", userInfo.Issuer)
+			}
+			return nil, "/login?error=Unable+to+sign+in+with+this+account"
+		}
 		if hasOwnCredential(user) {
 			// Only a claim the IdP itself verified may skip the owner's confirmation, whatever trust_unverified_email says.
 			if userInfo.EmailVerified {
@@ -847,8 +854,7 @@ func (h *OidcHandler) ImportFromEnv(w http.ResponseWriter, r *http.Request) {
 	if h.rejectRestrictedOidcChange(w, r, &before, s) || h.rejectCustomSSOChange(w, r, &before, s) {
 		return
 	}
-	if err := h.settings.Update(r.Context(), s); err != nil {
-		Error(w, http.StatusInternalServerError, "Failed to import OIDC settings")
+	if !h.saveSettings(w, r, &before, s, "Failed to import OIDC settings") {
 		return
 	}
 	h.evictOidcClient(r.Context())
@@ -979,8 +985,7 @@ func (h *OidcHandler) UpdateSettings(w http.ResponseWriter, r *http.Request) {
 	if h.rejectRestrictedOidcChange(w, r, &before, s) || h.rejectCustomSSOChange(w, r, &before, s) {
 		return
 	}
-	if err := h.settings.Update(r.Context(), s); err != nil {
-		Error(w, http.StatusInternalServerError, "Failed to update OIDC settings")
+	if !h.saveSettings(w, r, &before, s, "Failed to update OIDC settings") {
 		return
 	}
 	secretSet := false
@@ -991,6 +996,32 @@ func (h *OidcHandler) UpdateSettings(w http.ResponseWriter, r *http.Request) {
 	h.evictOidcClient(r.Context())
 	callbackURL := buildOidcCallbackURL(h.cfg, s)
 	JSON(w, http.StatusOK, h.withCustomSSOLock(r.Context(), oidcSettingsResponse(s, &secretSet, config.ConfiguredViaEnv(h.cfg), config.EnvPreview(h.cfg), callbackURL)))
+}
+
+const oidcMsgNoSSOSuperadmin = "Local authentication cannot be disabled while no active superadmin has signed in with SSO, because it would also block sign-in through the client portal. Sign in with SSO as a superadmin first."
+
+// saveSettings keeps a superadmin way in where the client portal applies: disabling local auth also blocks portal sign-in.
+func (h *OidcHandler) saveSettings(w http.ResponseWriter, r *http.Request, before, after *models.Settings, failMsg string) bool {
+	ctx := r.Context()
+	var err error
+	if localAuthOff(after) && !localAuthOff(before) && portalHandoffEntry(ctx, h.cfg) != nil {
+		err = h.settings.UpdateKeepingSSOSuperadmin(ctx, after)
+	} else {
+		err = h.settings.Update(ctx, after)
+	}
+	if errors.Is(err, store.ErrNoSSOSuperadmin) {
+		Error(w, http.StatusConflict, oidcMsgNoSSOSuperadmin)
+		return false
+	}
+	if err != nil {
+		Error(w, http.StatusInternalServerError, failMsg)
+		return false
+	}
+	return true
+}
+
+func localAuthOff(s *models.Settings) bool {
+	return s.OidcEnabled && s.OidcDisableLocalAuth
 }
 
 func oidcSettingsResponse(s *models.Settings, secretSet *bool, configuredViaEnv bool, envPreview map[string]string, callbackURL ...string) map[string]interface{} {

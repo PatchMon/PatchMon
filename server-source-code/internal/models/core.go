@@ -23,6 +23,7 @@ type User struct {
 	UIPreferences          JSON       `db:"ui_preferences"`
 	OidcSub                *string    `db:"oidc_sub"`
 	OidcProvider           *string    `db:"oidc_provider"`
+	OidcRelinkUntil        *time.Time `db:"oidc_relink_allowed_until"`
 	PortalSubject          *string    `db:"portal_subject"`
 	PortalRelinkUntil      *time.Time `db:"portal_relink_allowed_until"`
 	PortalRelinkEmail      *string    `db:"portal_relink_email"`

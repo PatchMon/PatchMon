@@ -16,7 +16,7 @@ UPDATE users SET
     discord_id = $1, discord_username = $2, discord_avatar = $3,
     discord_linked_at = $4, updated_at = NOW()
 WHERE id = $5 AND discord_id IS NULL AND portal_subject IS NULL
-  AND password_hash IS NULL AND NOT tfa_enabled
+  AND oidc_sub IS NULL AND oidc_provider IS NULL AND password_hash IS NULL AND NOT tfa_enabled
 `
 
 type AdoptUserDiscordByEmailParams struct {
@@ -145,11 +145,18 @@ func (q *Queries) CountSuperadmins(ctx context.Context) (int64, error) {
 
 const countSuperadminsWithOwnWayIn = `-- name: CountSuperadminsWithOwnWayIn :one
 SELECT count(*) FROM users
-WHERE role = 'superadmin' AND is_active AND (password_hash IS NOT NULL OR oidc_sub IS NOT NULL)
+WHERE role = 'superadmin' AND is_active
+  AND (($1::bool AND password_hash IS NOT NULL)
+       OR ($2::bool AND oidc_sub IS NOT NULL))
 `
 
-func (q *Queries) CountSuperadminsWithOwnWayIn(ctx context.Context) (int64, error) {
-	row := q.db.QueryRow(ctx, countSuperadminsWithOwnWayIn)
+type CountSuperadminsWithOwnWayInParams struct {
+	CountPassword bool `json:"count_password"`
+	CountSso      bool `json:"count_sso"`
+}
+
+func (q *Queries) CountSuperadminsWithOwnWayIn(ctx context.Context, arg CountSuperadminsWithOwnWayInParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countSuperadminsWithOwnWayIn, arg.CountPassword, arg.CountSso)
 	var count int64
 	err := row.Scan(&count)
 	return count, err
@@ -840,7 +847,8 @@ const linkUserOidcByEmail = `-- name: LinkUserOidcByEmail :execrows
 UPDATE users SET
     oidc_sub = $1, oidc_provider = $2, avatar_url = $3,
     oidc_relink_allowed_until = NULL, oidc_relink_email = NULL, updated_at = NOW()
-WHERE id = $4 AND oidc_sub IS NULL AND portal_subject IS NULL
+WHERE id = $4 AND oidc_sub IS NULL AND portal_subject IS NULL AND discord_id IS NULL
+  AND password_hash IS NULL AND NOT tfa_enabled
 `
 
 type LinkUserOidcByEmailParams struct {
@@ -927,8 +935,9 @@ UPDATE users SET portal_subject = $1,
     portal_relink_allowed_until = NULL, portal_relink_email = NULL, updated_at = NOW()
 WHERE id = $2 AND portal_subject IS NULL
   AND oidc_sub IS NULL AND oidc_provider IS NULL AND discord_id IS NULL
+  AND (oidc_relink_allowed_until IS NULL OR oidc_relink_allowed_until <= (NOW() AT TIME ZONE 'UTC'))
   AND (portal_relink_allowed_until IS NULL
-       OR (portal_relink_allowed_until > (NOW() AT TIME ZONE 'UTC') AND LOWER(email) = LOWER(portal_relink_email)))
+       OR (portal_relink_allowed_until > (NOW() AT TIME ZONE 'UTC') AND email = portal_relink_email))
 `
 
 type LinkUserPortalIfUnlinkedParams struct {
@@ -950,8 +959,9 @@ UPDATE users SET portal_subject = $1,
 WHERE id = $2 AND portal_subject IS NULL AND is_active
   AND password_hash IS NULL AND NOT tfa_enabled
   AND oidc_sub IS NULL AND oidc_provider IS NULL AND discord_id IS NULL
+  AND (oidc_relink_allowed_until IS NULL OR oidc_relink_allowed_until <= (NOW() AT TIME ZONE 'UTC'))
   AND (portal_relink_allowed_until IS NULL
-       OR (portal_relink_allowed_until > (NOW() AT TIME ZONE 'UTC') AND LOWER(email) = LOWER(portal_relink_email)))
+       OR (portal_relink_allowed_until > (NOW() AT TIME ZONE 'UTC') AND email = portal_relink_email))
 `
 
 type LinkUserPortalWithoutCredentialParams struct {
