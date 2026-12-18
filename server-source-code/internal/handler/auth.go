@@ -2082,6 +2082,13 @@ func (h *AuthHandler) SetupAdmin(w http.ResponseWriter, r *http.Request) {
 	if h.log != nil {
 		h.log.Debug("auth request", "method", r.Method, "path", r.URL.Path)
 	}
+	if e := portalHandoffEntry(r.Context(), h.cfg); e != nil {
+		if h.log != nil {
+			h.log.Warn("setup-admin refused: the first administrator comes through the client portal", "host", e.Host, "ip", h.clientIP(r))
+		}
+		Error(w, http.StatusForbidden, portalMsgSetupOnly)
+		return
+	}
 	var req struct {
 		FirstName string `json:"firstName"`
 		LastName  string `json:"lastName"`

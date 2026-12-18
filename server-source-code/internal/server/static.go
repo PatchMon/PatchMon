@@ -35,6 +35,9 @@ func SPAHandler(fsys fs.FS) http.Handler {
 		w.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
 		w.Header().Set("Pragma", "no-cache")
 		w.Header().Set("Expires", "0")
+		if r.URL.Path == "/login/portal" {
+			w.Header().Set("Referrer-Policy", "no-referrer")
+		}
 		r2 := r.Clone(r.Context())
 		r2.URL.Path = "/"
 		fileServer.ServeHTTP(w, r2)

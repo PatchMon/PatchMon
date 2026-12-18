@@ -46,6 +46,24 @@ func (s *UsersStore) LinkPortalWithoutCredential(ctx context.Context, userID, su
 	return n == 1, portalLinkError(err)
 }
 
+// CreateFirstPortalUser is CreateFirstAdmin for the owner's first sign-in through the portal hand-off, bound to the portal subject.
+func (s *UsersStore) CreateFirstPortalUser(ctx context.Context, u *models.User, subject string, audit AuditEntry) error {
+	return s.createFirst(ctx, u, audit, func(q *db.Queries) error {
+		if err := q.CreateUser(ctx, userParams(u)); err != nil {
+			return err
+		}
+		n, err := q.LinkUserPortalIfUnlinked(ctx, db.LinkUserPortalIfUnlinkedParams{ID: u.ID, PortalSubject: &subject})
+		if err != nil {
+			return portalLinkError(err)
+		}
+		if n != 1 {
+			return errors.New("portal subject not written")
+		}
+		u.PortalSubject = &subject
+		return nil
+	})
+}
+
 func portalLinkError(err error) error {
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == portalSubjectConstraint {

@@ -277,29 +277,3 @@ func decodeStrict(b []byte, v any) error {
 	}
 	return nil
 }
-
-// Sign produces an assertion in the wire format. The issuer side is the client portal;
-// this exists for tests and as the reference encoding.
-func Sign(priv ed25519.PrivateKey, kid string, c Claims) (string, error) {
-	h, err := compactJSON(header{Alg: Algorithm, Kid: kid, Typ: TokenType})
-	if err != nil {
-		return "", err
-	}
-	p, err := compactJSON(c)
-	if err != nil {
-		return "", err
-	}
-	input := base64.RawURLEncoding.EncodeToString(h) + "." + base64.RawURLEncoding.EncodeToString(p)
-	sig := ed25519.Sign(priv, []byte(input))
-	return input + "." + base64.RawURLEncoding.EncodeToString(sig), nil
-}
-
-func compactJSON(v any) ([]byte, error) {
-	var buf bytes.Buffer
-	enc := json.NewEncoder(&buf)
-	enc.SetEscapeHTML(false)
-	if err := enc.Encode(v); err != nil {
-		return nil, err
-	}
-	return bytes.TrimSuffix(buf.Bytes(), []byte("\n")), nil
-}
