@@ -1623,7 +1623,7 @@ const EditUserModal = ({
 				: "Unlink client portal sign-in",
 			subtitle: null,
 			message: reopeningPortal
-				? `Let "${user.username}" connect their client portal account again? ${revoked} ${reconnect}`
+				? `Let "${user.username}" connect their client portal account again? ${reconnect} They are not signed out.`
 				: `Unlink "${user.username}" from their client portal account? ${revoked} ${reconnect} After that, sign-in through the client portal is refused until a superadmin reopens it.`,
 			warning:
 				"If this account has no PatchMon password and no two-factor authentication, whoever next signs in through the client portal with its email address gets the account. Ask the user to sign in straight after.",

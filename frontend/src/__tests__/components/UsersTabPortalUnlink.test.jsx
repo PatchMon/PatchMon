@@ -148,7 +148,7 @@ describe("unlinking a user's client portal sign-in", () => {
 		mocks.confirm.mockResolvedValue(true);
 		adminUsersAPI.unlinkPortal.mockResolvedValue({
 			data: {
-				message: "Client portal sign-in unlinked",
+				message: "Client portal sign-in reopened",
 				relink_allowed_until: FUTURE,
 			},
 		});
@@ -165,8 +165,8 @@ describe("unlinking a user's client portal sign-in", () => {
 		const opts = mocks.confirm.mock.calls[0][0];
 		expect(opts.title).toBe(REOPEN);
 		expect(opts.confirmLabel).toBe(REOPEN);
-		expect(opts.message).toMatch(
-			/^Let "alice" connect their client portal account again\?/,
+		expect(opts.message).toBe(
+			'Let "alice" connect their client portal account again? For the next 24 hours, their next sign-in with Continue with your PatchMon account connects it again by email address; if the account has a PatchMon password or two-factor authentication, they confirm the connection once with it. They are not signed out.',
 		);
 		await waitFor(() =>
 			expect(mocks.toast.success).toHaveBeenCalledWith(
