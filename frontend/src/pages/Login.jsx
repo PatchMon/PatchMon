@@ -92,6 +92,8 @@ const Login = () => {
 		buttonText: "Login with Discord",
 	});
 	const [portalEnabled, setPortalEnabled] = useState(false);
+	const [portalSetupFlag, setPortalSetupFlag] = useState(false);
+	const [portalConfigLoaded, setPortalConfigLoaded] = useState(false);
 	const [oidcProcessed, setOidcProcessed] = useState(false); // Track if OIDC callback was processed
 
 	const navigate = useNavigate();
@@ -194,9 +196,14 @@ const Login = () => {
 		fetch(PORTAL_CONFIG_URL)
 			.then((response) => (response.ok ? response.json() : null))
 			.then((config) => {
-				if (!cancelled) setPortalEnabled(config?.enabled === true);
+				if (cancelled) return;
+				setPortalEnabled(config?.enabled === true);
+				setPortalSetupFlag(config?.setupViaPortal === true);
 			})
-			.catch(() => {});
+			.catch(() => {})
+			.finally(() => {
+				if (!cancelled) setPortalConfigLoaded(true);
+			});
 		return () => {
 			cancelled = true;
 		};
@@ -545,6 +552,15 @@ const Login = () => {
 		setError("");
 	};
 
+	const portalSetup =
+		portalSetupFlag || settings?.portal?.canBypassWelcome === true;
+	const localAuthShown =
+		oidcConfigLoaded &&
+		portalConfigLoaded &&
+		!oidcConfig.disableLocalAuth &&
+		!portalSetup;
+	const oidcShown = oidcConfig.enabled && !portalSetup;
+
 	const toggleMode = () => {
 		// Only allow signup mode if signup is enabled
 		if (!signupEnabled && !isSignupMode) {
@@ -792,8 +808,16 @@ const Login = () => {
 									</p>
 								</div>
 							)}
+							{portalSetup && (
+								<div className="p-3 rounded-md bg-primary-50 dark:bg-primary-900/20 border border-primary-200 dark:border-primary-800">
+									<p className="text-sm text-primary-800 dark:text-primary-200">
+										This PatchMon instance is new. The person who signed up for
+										it sets it up by signing in with their PatchMon account.
+									</p>
+								</div>
+							)}
 							{/* Only show form fields if local auth is not disabled */}
-							{oidcConfigLoaded && !oidcConfig.disableLocalAuth && (
+							{localAuthShown && (
 								<div className="space-y-4">
 									<div>
 										<label
@@ -952,7 +976,7 @@ const Login = () => {
 							)}
 
 							{/* Only show local auth form if not disabled by OIDC config */}
-							{oidcConfigLoaded && !oidcConfig.disableLocalAuth && (
+							{localAuthShown && (
 								<div>
 									<button
 										type="submit"
@@ -974,9 +998,9 @@ const Login = () => {
 							)}
 
 							{/* SSO Login Button */}
-							{(oidcConfig.enabled || portalEnabled) && (
-								<div className={oidcConfig.disableLocalAuth ? "" : "mt-4"}>
-									{!oidcConfig.disableLocalAuth &&
+							{(oidcShown || portalEnabled) && (
+								<div className={localAuthShown ? "mt-4" : ""}>
+									{localAuthShown &&
 										(isGlass ? (
 											<div className="flex items-center gap-3 text-sm text-secondary-500 dark:text-secondary-300">
 												<div className="flex-1 border-t border-secondary-300 dark:border-white/15" />
@@ -1002,7 +1026,7 @@ const Login = () => {
 												sessionStorage.removeItem("explicit_logout");
 												window.location.href = PORTAL_LOGIN_URL;
 											}}
-											className={`btn-outline w-full gap-2 ${oidcConfig.disableLocalAuth ? "" : "mt-4"}`}
+											className={`btn-outline w-full gap-2 ${localAuthShown ? "mt-4" : ""}`}
 											type="button"
 										>
 											<img
@@ -1014,13 +1038,13 @@ const Login = () => {
 										</button>
 									)}
 
-									{oidcConfig.enabled && (
+									{oidcShown && (
 										<button
 											onClick={() => {
 												sessionStorage.removeItem("explicit_logout");
 												window.location.href = `/api/v1/auth/oidc/login${returnTo ? `?return_to=${encodeURIComponent(returnTo)}` : ""}`;
 											}}
-											className={`btn-outline w-full ${oidcConfig.disableLocalAuth && !portalEnabled ? "" : "mt-4"}`}
+											className={`btn-outline w-full ${localAuthShown || portalEnabled ? "mt-4" : ""}`}
 											type="button"
 										>
 											{oidcConfig.buttonText || "Login with SSO"}
@@ -1029,7 +1053,7 @@ const Login = () => {
 								</div>
 							)}
 
-							{discordConfig.enabled && (
+							{discordConfig.enabled && !portalSetup && (
 								<div className="mt-4">
 									<button
 										onClick={() => {
@@ -1046,9 +1070,8 @@ const Login = () => {
 								</div>
 							)}
 
-							{oidcConfigLoaded &&
+							{localAuthShown &&
 								signupEnabled &&
-								!oidcConfig.disableLocalAuth &&
 								!oidcConfig.passwordFallback && (
 									<div className="text-center">
 										<p className="text-sm text-secondary-700 dark:text-white">

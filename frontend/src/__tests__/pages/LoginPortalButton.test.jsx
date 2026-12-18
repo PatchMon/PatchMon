@@ -29,11 +29,14 @@ const BUTTON = "Continue with your PatchMon account";
 
 const json = (body) => Promise.resolve({ ok: true, json: () => body });
 
-const stubFetch = ({ portal, oidc }) =>
+const stubFetch = ({ portal, oidc, loginSettings }) =>
 	vi.stubGlobal(
 		"fetch",
 		vi.fn((url) => {
 			if (url === "/api/v1/auth/portal/config") return portal;
+			if (url === "/api/v1/settings/login-settings" && loginSettings) {
+				return json(loginSettings);
+			}
 			if (url === "/api/v1/auth/oidc/config") {
 				return json(
 					oidc ?? {
@@ -175,5 +178,76 @@ describe("Login: Continue with your PatchMon account", () => {
 			"ticket-1",
 		);
 		expect(mocks.setAuthState).toHaveBeenCalledWith("t", { id: "u1" });
+	});
+
+	const HINT =
+		/This PatchMon instance is new\. The person who signed up for it sets it up by signing in with their PatchMon account\./;
+
+	const expectSetupOnly = async () => {
+		expect(await screen.findByText(HINT)).toBeInTheDocument();
+		expect(screen.getByRole("button", { name: BUTTON })).toBeInTheDocument();
+		await act(async () => {});
+		expect(screen.queryByLabelText("Password")).not.toBeInTheDocument();
+		expect(
+			screen.queryByLabelText("Username or Email"),
+		).not.toBeInTheDocument();
+		expect(
+			screen.queryByRole("button", { name: "Sign in" }),
+		).not.toBeInTheDocument();
+		expect(screen.queryByText("or")).not.toBeInTheDocument();
+		expect(
+			screen.queryByRole("button", { name: "Login with Discord" }),
+		).not.toBeInTheDocument();
+		expect(
+			screen.queryByRole("button", { name: "Login with SSO" }),
+		).not.toBeInTheDocument();
+	};
+
+	it("offers only the button on a new instance set up through the client portal", async () => {
+		stubFetch({
+			portal: json({ enabled: true, setupViaPortal: true }),
+			loginSettings: {
+				signup_enabled: true,
+				show_github_version_on_login: false,
+				discord: { enabled: true, buttonText: "Login with Discord" },
+			},
+			oidc: {
+				enabled: true,
+				buttonText: "Login with SSO",
+				disableLocalAuth: false,
+				passwordFallback: false,
+			},
+		});
+		renderLogin();
+		await expectSetupOnly();
+	});
+
+	it("also takes the first-run signal from the login settings", async () => {
+		stubFetch({
+			portal: json({ enabled: true }),
+			loginSettings: {
+				show_github_version_on_login: false,
+				portal: { canBypassWelcome: true },
+			},
+		});
+		renderLogin();
+		await expectSetupOnly();
+	});
+
+	it("keeps the password form hidden until the portal check answers", async () => {
+		let answer;
+		stubFetch({
+			portal: new Promise((resolve) => {
+				answer = resolve;
+			}),
+		});
+		renderLogin();
+		await act(async () => {});
+		expect(screen.queryByLabelText("Password")).not.toBeInTheDocument();
+		await act(async () => {
+			answer({ ok: true, json: () => ({ enabled: false }) });
+		});
+		expect(await screen.findByLabelText("Password")).toBeInTheDocument();
+		expect(screen.queryByText(HINT)).not.toBeInTheDocument();
 	});
 });
