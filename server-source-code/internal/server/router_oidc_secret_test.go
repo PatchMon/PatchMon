@@ -13,6 +13,7 @@ import (
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtest"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/util"
 )
 
@@ -84,6 +85,53 @@ func TestStartupOidcEntryRefusesAnUndecryptableSecret(t *testing.T) {
 		}
 		if res.Enabled != c.want {
 			t.Errorf("%s: SSO enabled %v, want %v", c.name, res.Enabled, c.want)
+		}
+	}
+}
+
+func TestOidcConfigWithoutRedisRefusesAnUnreadableSecret(t *testing.T) {
+	for _, k := range []string{"OIDC_ISSUER_URL", "OIDC_CLIENT_ID", "OIDC_CLIENT_SECRET", "OIDC_REDIRECT_URI", "OIDC_SCOPES", "OIDC_ENABLED"} {
+		t.Setenv(k, "")
+	}
+	t.Setenv("AI_ENCRYPTION_KEY", "router-test-encryption-key-0123456")
+	enc, err := util.NewEncryption()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ciphertext, err := enc.Encrypt("s3cret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := pgtest.OpenEmpty(t)
+	settings := store.NewSettingsStore(d)
+	cases := []struct {
+		name   string
+		secret string
+		enc    *util.Encryption
+		want   bool
+	}{
+		{"ciphertext under the key", ciphertext, enc, true},
+		{"nil encryption", ciphertext, nil, false},
+		{"failing encryption", ciphertext, &util.Encryption{}, false},
+		{"plaintext row", "s3cret", enc, false},
+	}
+	for _, c := range cases {
+		if _, err := d.Exec(context.Background(), `UPDATE settings SET oidc_enabled = true, oidc_disable_local_auth = true,
+			oidc_issuer_url = 'https://idp.example.invalid', oidc_client_id = 'patchmon', oidc_client_secret = $1,
+			oidc_redirect_uri = 'http://127.0.0.1/api/v1/auth/oidc/callback'`, c.secret); err != nil {
+			t.Fatal(err)
+		}
+		rec := httptest.NewRecorder()
+		oidcConfigWithoutRedis(&config.Config{}, settings, c.enc)(rec, httptest.NewRequest(http.MethodGet, "/api/v1/auth/oidc/config", nil))
+		var res struct {
+			Enabled          bool `json:"enabled"`
+			DisableLocalAuth bool `json:"disableLocalAuth"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &res); err != nil {
+			t.Fatal(err)
+		}
+		if res.Enabled != c.want || res.DisableLocalAuth != c.want {
+			t.Errorf("%s: enabled %v disableLocalAuth %v, want both %v", c.name, res.Enabled, res.DisableLocalAuth, c.want)
 		}
 	}
 }

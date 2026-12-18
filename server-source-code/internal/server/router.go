@@ -127,17 +127,9 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 	var oidcHandler *handler.OidcHandler
 	if rdb != nil {
 		oidcResolved, _ := config.ResolveOidcConfig(ctx, cfg, settingsStore.GetFirst)
-		clientSecret := oidcResolved.ClientSecret
-		if !oidcResolved.ConfiguredViaEnv && clientSecret != "" {
-			clientSecret = ""
-			if enc != nil {
-				if dec, err := enc.Decrypt(oidcResolved.ClientSecret); err == nil {
-					clientSecret = dec
-				}
-			}
-			if clientSecret == "" && log != nil {
-				log.Warn("OIDC client secret could not be decrypted; treating OIDC as unconfigured")
-			}
+		clientSecret, ok := handler.OidcClientSecret(oidcResolved, enc)
+		if !ok && log != nil {
+			log.Warn(handler.OidcSecretUnreadableWarning)
 		}
 		valid := oidcResolved.Enabled && oidcResolved.IssuerURL != "" && oidcResolved.ClientID != "" && clientSecret != "" && oidcResolved.RedirectURI != ""
 		if oidcResolved.ConfiguredViaEnv && !valid && (oidcResolved.IssuerURL != "" || oidcResolved.ClientID != "" || clientSecret != "" || oidcResolved.RedirectURI != "") {
@@ -468,19 +460,7 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 		} else {
 			// Redis unavailable: still serve the config endpoint so the frontend
 			// can show the SSO button based on env/DB configuration.
-			r.Get("/auth/oidc/config", func(w http.ResponseWriter, r *http.Request) {
-				oidcResolved, _ := config.ResolveOidcConfig(r.Context(), cfg, settingsStore.GetFirst)
-				valid := oidcResolved.Enabled && oidcResolved.IssuerURL != "" && oidcResolved.ClientID != "" && oidcResolved.ClientSecret != "" && oidcResolved.RedirectURI != ""
-				buttonText := oidcResolved.ButtonText
-				if buttonText == "" {
-					buttonText = "Login with SSO"
-				}
-				handler.JSON(w, http.StatusOK, map[string]interface{}{
-					"enabled":          valid,
-					"buttonText":       buttonText,
-					"disableLocalAuth": valid && oidcResolved.DisableLocalAuth,
-				})
-			})
+			r.Get("/auth/oidc/config", oidcConfigWithoutRedis(cfg, settingsStore, enc))
 		}
 		if discordHandler != nil {
 			r.Get("/auth/discord/config", discordHandler.Config)
@@ -984,4 +964,21 @@ func calendarFeedRateKey(r *http.Request) string {
 	}
 	sum := sha256.Sum256([]byte(chi.URLParam(r, "secret")))
 	return id + ":" + hex.EncodeToString(sum[:8])
+}
+
+func oidcConfigWithoutRedis(cfg *config.Config, settingsStore *store.SettingsStore, enc *util.Encryption) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		oidcResolved, _ := config.ResolveOidcConfig(r.Context(), cfg, settingsStore.GetFirst)
+		clientSecret, _ := handler.OidcClientSecret(oidcResolved, enc)
+		valid := oidcResolved.Enabled && oidcResolved.IssuerURL != "" && oidcResolved.ClientID != "" && clientSecret != "" && oidcResolved.RedirectURI != ""
+		buttonText := oidcResolved.ButtonText
+		if buttonText == "" {
+			buttonText = "Login with SSO"
+		}
+		handler.JSON(w, http.StatusOK, map[string]interface{}{
+			"enabled":          valid,
+			"buttonText":       buttonText,
+			"disableLocalAuth": valid && oidcResolved.DisableLocalAuth,
+		})
+	}
 }

@@ -183,17 +183,12 @@ func (h *OidcHandler) buildEntry(ctx context.Context) (*oidcContextEntry, error)
 	oidcResolved, _ := config.ResolveOidcConfig(ctx, h.cfg, func(context.Context) (*models.Settings, error) {
 		return s, nil
 	})
-	clientSecret := oidcResolved.ClientSecret
-	if !oidcResolved.ConfiguredViaEnv && clientSecret != "" && h.enc != nil {
-		dec, decErr := h.enc.Decrypt(clientSecret)
-		if decErr != nil {
-			// Fail closed: a non-empty ciphertext would read as configured.
-			if h.log != nil {
-				h.log.Warn("OIDC client secret could not be decrypted; treating OIDC as unconfigured")
-			}
-			return empty, nil
+	clientSecret, ok := OidcClientSecret(oidcResolved, h.enc)
+	if !ok {
+		if h.log != nil {
+			h.log.Warn(OidcSecretUnreadableWarning, "context", hostctx.TenantHostKey(ctx))
 		}
-		clientSecret = dec
+		return empty, nil
 	}
 	valid := oidcResolved.Enabled && oidcResolved.IssuerURL != "" && oidcResolved.ClientID != "" && clientSecret != "" && oidcResolved.RedirectURI != ""
 	if !valid {

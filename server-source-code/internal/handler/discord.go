@@ -11,6 +11,7 @@ import (
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/auth/discord"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
+	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
@@ -65,10 +66,10 @@ func (h *DiscordHandler) loadDiscordConfig(ctx context.Context) (*discord.Config
 	if s.DiscordClientID == nil || *s.DiscordClientID == "" || s.DiscordClientSecret == nil || *s.DiscordClientSecret == "" {
 		return nil, nil
 	}
-	secret, err := h.enc.Decrypt(*s.DiscordClientSecret)
-	if err != nil || secret == "" {
+	secret := util.DecryptStored(h.enc, *s.DiscordClientSecret)
+	if secret == "" {
 		if h.log != nil {
-			h.log.Warn("discord client secret cannot be decrypted", "error", err)
+			h.log.Warn("discord client secret cannot be decrypted", "context", hostctx.TenantHostKey(ctx))
 		}
 		return nil, nil
 	}
