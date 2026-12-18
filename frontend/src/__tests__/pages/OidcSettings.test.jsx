@@ -234,7 +234,7 @@ describe("OidcSettings PatchMon account sign-in panel", () => {
 
 describe("OidcSettings refusal when no superadmin keeps a way in", () => {
 	const MESSAGE =
-		"Local authentication cannot be disabled while no active superadmin has signed in with SSO, because it would also block sign-in through the client portal. Sign in with SSO as a superadmin first.";
+		"This change would leave no active superadmin who can sign in with a PatchMon password, through the client portal or with SSO. Give another superadmin a way in first.";
 	const conflict = () =>
 		Object.assign(new Error("409"), {
 			response: { status: 409, data: { error: MESSAGE } },
