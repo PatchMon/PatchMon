@@ -8,6 +8,7 @@ import (
 	"slices"
 	"time"
 
+	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/license/licfmt"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 )
@@ -255,12 +256,18 @@ type EntitlementsView struct {
 	Banner    map[string]string      `json:"banner"`
 	Edition   string                 `json:"edition"`
 	UI        map[string]string      `json:"ui"`
+	Label     string                 `json:"label,omitempty"`
+	Cloud     bool                   `json:"cloud"`
 }
 
 // View builds the entitlements body; the banner is only computed for licence managers.
 func (s *Service) View(ctx context.Context, withBanner bool) EntitlementsView {
 	e := s.Entitlements(ctx)
-	out := EntitlementsView{State: e.Licence.State, Trial: e.Licence.Trial(), Modules: e.Modules, Catalogue: Catalogue(), Edition: edition(e), UI: uiFlags(e)}
+	out := EntitlementsView{State: e.Licence.State, Trial: e.Licence.Trial(), Modules: e.Modules, Catalogue: Catalogue(), Edition: edition(e), UI: uiFlags(e),
+		Cloud: hostctx.EntryFromContext(ctx) != nil}
+	if e.Licence.Usable() && e.Licence.Payload != nil {
+		out.Label = e.Licence.Payload.Label
+	}
 	if withBanner {
 		out.Banner = s.banner(ctx, e)
 	}

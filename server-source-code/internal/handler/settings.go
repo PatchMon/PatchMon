@@ -781,6 +781,18 @@ func orEmpty(s, fallback string) string {
 	return fallback
 }
 
+// billingInPortal reports a Cloud context whose billing is managed in the client portal: billed through the client portal, or no billing service here.
+func (h *SettingsHandler) billingInPortal(r *http.Request) bool {
+	if h.cfg == nil || !h.cfg.AdminMode {
+		return false
+	}
+	entry := hostctx.EntryFromContext(r.Context())
+	if entry == nil {
+		return false
+	}
+	return entry.BillingSource == "sirius" || strings.TrimSpace(h.cfg.BillingServiceURL) == ""
+}
+
 // GetPublic handles GET /settings/public (read-only settings for all authenticated users).
 func (h *SettingsHandler) GetPublic(w http.ResponseWriter, r *http.Request) {
 	s, err := h.settings.GetFirst(r.Context())
@@ -788,6 +800,7 @@ func (h *SettingsHandler) GetPublic(w http.ResponseWriter, r *http.Request) {
 		// No settings row — resolve timezone from env/config defaults (no DB value).
 		adminMode := h.cfg != nil && h.cfg.AdminMode
 		JSON(w, http.StatusOK, map[string]interface{}{
+			"billing_portal":           h.billingInPortal(r),
 			"auto_update":              false,
 			"alerts_enabled":           true,
 			"timezone":                 config.ResolveTimezone(nil, h.cfg),
@@ -804,6 +817,7 @@ func (h *SettingsHandler) GetPublic(w http.ResponseWriter, r *http.Request) {
 
 	adminMode := h.cfg != nil && h.cfg.AdminMode
 	JSON(w, http.StatusOK, map[string]interface{}{
+		"billing_portal": h.billingInPortal(r),
 		"auto_update":    s.AutoUpdate,
 		"alerts_enabled": s.AlertsEnabled,
 		"logo_dark":      s.LogoDark,

@@ -11,7 +11,7 @@ import {
 	Trash2,
 	Upload,
 } from "lucide-react";
-import { useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import CountUp from "../../components/glass/CountUp";
 import { useGlassSegmented } from "../../components/glass/useGlassSegmented";
@@ -852,6 +852,15 @@ const SettingsLicence = () => {
 	const invalidate = () =>
 		queryClient.invalidateQueries({ queryKey: LICENSE_QUERY_KEY });
 
+	const statusKey = `${status?.state ?? ""}:${status?.licence?.licence_id ?? ""}`;
+	useEffect(() => {
+		if (statusKey !== ":") {
+			queryClient.invalidateQueries({
+				queryKey: licenseEntitlementsQuery.queryKey,
+			});
+		}
+	}, [statusKey, queryClient]);
+
 	const refresh = useMutation({
 		mutationFn: () => licenseAPI.refresh(),
 		onSuccess: () => {
@@ -942,8 +951,10 @@ const SettingsLicence = () => {
 	const actions = managed ? {} : (status.actions ?? {});
 	const viewStatus = { ...status, actions };
 	const showAdd = actions.activate || actions.upload || actions.request_file;
+	const billingInPortal = publicSettings?.billing_portal === true;
 	const showBillingLink =
 		managed &&
+		!billingInPortal &&
 		publicSettings?.admin_mode === true &&
 		hasPermission("can_manage_billing");
 
@@ -975,6 +986,22 @@ const SettingsLicence = () => {
 					<Link to="/billing" className="btn-outline min-h-[44px] w-fit">
 						Open Billing
 					</Link>
+				</div>
+			)}
+
+			{billingInPortal && (
+				<div className="card p-4 sm:p-6 flex flex-col gap-2 text-sm text-secondary-700 dark:text-secondary-200 sm:flex-row sm:items-center sm:justify-between">
+					<p>
+						Your billing and licence are managed in the PatchMon client portal.
+					</p>
+					<a
+						href="https://portal.patchmon.net"
+						target="_blank"
+						rel="noopener noreferrer"
+						className="btn-outline min-h-[44px] w-fit"
+					>
+						Open the client portal
+					</a>
 				</div>
 			)}
 

@@ -16,7 +16,7 @@ import { isAuthPhase } from "./constants/authPhases";
 import { AuthProvider, useAuth } from "./contexts/AuthContext";
 import { ColorThemeProvider } from "./contexts/ColorThemeContext";
 import { ConfirmProvider } from "./contexts/ConfirmContext";
-import { SettingsProvider } from "./contexts/SettingsContext";
+import { SettingsProvider, useSettings } from "./contexts/SettingsContext";
 import { ThemeProvider } from "./contexts/ThemeContext";
 import { ToastProvider } from "./contexts/ToastContext";
 import { UpdateNotificationProvider } from "./contexts/UpdateNotificationContext";
@@ -362,7 +362,7 @@ export function AppRoutes() {
 						path="/billing"
 						element={
 							<ProtectedRoute requirePermission="can_manage_billing">
-								<Billing />
+								<BillingOrPortal />
 							</ProtectedRoute>
 						}
 					/>
@@ -583,6 +583,14 @@ export function AppRoutes() {
 		</Suspense>
 	);
 }
+
+const BillingOrPortal = () => {
+	const { settings } = useSettings();
+	if (settings?.billing_portal === true) {
+		return <Navigate to="/settings/licence" replace />;
+	}
+	return <Billing />;
+};
 
 const OptionsRedirect = () => {
 	const { search } = useLocation();

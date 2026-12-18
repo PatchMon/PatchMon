@@ -34,6 +34,40 @@ describe("ProBadge", () => {
 		expect(badge.className).toContain("dark:bg-warning-900");
 	});
 
+	it("shows the licence label on a Cloud context", () => {
+		state.entitlements = {
+			edition: "pro",
+			cloud: true,
+			label: "Cloud Pro",
+			ui: {},
+		};
+		const { container } = render(<ProBadge />);
+		expect(container.textContent).toBe("Cloud Pro");
+		expect(
+			screen.getByRole("img", { name: "PatchMon Cloud Pro" }).className,
+		).toContain("from-primary-600");
+	});
+
+	it("shows Cloud, not CE, on a Cloud context without a labelled licence", () => {
+		state.entitlements = { edition: "ce", cloud: true, ui: {} };
+		const { container } = render(<ProBadge />);
+		expect(container.textContent).toBe("Cloud");
+		expect(
+			screen.getByRole("img", { name: "PatchMon Cloud" }),
+		).toBeInTheDocument();
+	});
+
+	it("shows a labelled self-hosted licence by its label", () => {
+		state.entitlements = {
+			edition: "pro",
+			cloud: false,
+			label: "Enterprise",
+			ui: {},
+		};
+		const { container } = render(<ProBadge />);
+		expect(container.textContent).toBe("Enterprise");
+	});
+
 	it("renders nothing while entitlements are loading", () => {
 		const { container } = render(<ProBadge />);
 		expect(container).toBeEmptyDOMElement();

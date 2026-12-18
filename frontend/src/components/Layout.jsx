@@ -243,7 +243,9 @@ const Layout = ({ children }) => {
 	const { settings: publicSettings, isLoading: publicSettingsLoading } =
 		useSettings();
 	const canManageBilling =
-		publicSettings?.admin_mode === true && hasPermission("can_manage_billing");
+		publicSettings?.admin_mode === true &&
+		publicSettings?.billing_portal !== true &&
+		hasPermission("can_manage_billing");
 	const canViewHostsAllowed = canViewHosts();
 	useLicenseModuleRequired();
 	const { updateAvailable } = useUpdateNotification();
