@@ -284,7 +284,7 @@ func TestFirstPasswordForAPortalOnlyAccount(t *testing.T) {
 	if rec := put(after, "sess-1", map[string]string{"newPassword": "Another-Horse-9!"}); rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "Current password is required") {
 		t.Fatalf("second set without the current password: %d %s", rec.Code, rec.Body.String())
 	}
-	if err := f.users.SetFirstPasswordRevoking(f.ctx, owner.ID, "x", store.AccessRevocation{}, store.AuditEntry{Event: auditEventFirstPasswordSet}); err != store.ErrPasswordAlreadySet {
+	if err := f.users.SetFirstPasswordRevoking(f.ctx, owner.ID, keep.ID, "x", store.AccessRevocation{}, store.AuditEntry{Event: auditEventFirstPasswordSet}); err != store.ErrPasswordAlreadySet {
 		t.Fatalf("store second set: %v", err)
 	}
 

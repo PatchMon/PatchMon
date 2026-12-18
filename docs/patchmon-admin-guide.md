@@ -252,7 +252,7 @@ The `superadmin`, `admin` and `user` roles cannot be edited. The other two built
 Your own account settings. Every authenticated user has access. Covers:
 
 - First name, last name, email
-- Password change (rate-limited; by default 5 attempts per 15-minute window). On PatchMon Cloud, an account that signs in only through the client portal sees **Set a Password** instead, with no current-password field, until it has a password; setting it signs you out on your other devices, as a password change does
+- Password change (rate-limited; by default 5 attempts per 15-minute window). On PatchMon Cloud, an account that signs in only through the client portal sees **Set a Password** instead, with no current-password field, until it has a password. It needs a sign-in within the last 15 minutes (otherwise sign in again with **Continue with your PatchMon account**) and your authenticator code if two-factor authentication is on; setting it signs you out on your other devices, as a password change does
 - **Two-Factor Authentication**: enable or disable TOTP, regenerate backup codes
 - **Trusted Devices**: list and revoke "remember this device" exemptions from MFA challenges
 - **Dashboard preferences**: light/dark mode, card layout, default landing tab

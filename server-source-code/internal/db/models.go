@@ -1288,6 +1288,7 @@ type UserSession struct {
 	TfaBypassUntil    pgtype.Timestamp `json:"tfa_bypass_until"`
 	LoginCount        int32            `json:"login_count"`
 	LastLoginIp       *string          `json:"last_login_ip"`
+	AuthenticatedAt   pgtype.Timestamp `json:"authenticated_at"`
 }
 
 type UserTrustedDevice struct {

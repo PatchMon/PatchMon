@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/pquerna/otp/totp"
 	"github.com/redis/go-redis/v9"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
@@ -194,4 +195,71 @@ func TestDisableLocalAuthKeepsASuperadminWayIn(t *testing.T) {
 	if rec := put(f.ctx, `{"oidc_enabled":true}`); rec.Code != http.StatusOK || !localAuthOff() {
 		t.Fatalf("a superadmin signs in with SSO: %d %s", rec.Code, rec.Body.String())
 	}
+}
+
+func TestFirstPasswordNeedsARecentLiveSessionAndTheCode(t *testing.T) {
+	f := newPortalFixture(t)
+	sessions := store.NewSessionsStore(f.d)
+	newSession := func(u *models.User) string {
+		t.Helper()
+		s, err := sessions.Create(f.ctx, u.ID, uuid.NewString(), uuid.NewString(), "127.0.0.1", "t", "", "", time.Now().Add(time.Hour), false, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s.ID
+	}
+	put := func(u *models.User, sessionID string, body map[string]string) *httptest.ResponseRecorder {
+		b, _ := json.Marshal(body)
+		ctx := context.WithValue(context.WithValue(f.ctx, middleware.UserIDKey, u.ID), middleware.SessionIDKey, sessionID)
+		rec := httptest.NewRecorder()
+		f.auth.ChangePassword(rec, httptest.NewRequest(http.MethodPut, "/api/v1/auth/change-password", strings.NewReader(string(b))).WithContext(ctx))
+		return rec
+	}
+	newPassword := map[string]string{"newPassword": hardeningPassword}
+
+	t.Run("revoked session", func(t *testing.T) {
+		u := f.create("revoked", "revoked@example.test", false, false, true)
+		sid := newSession(u)
+		if err := sessions.RevokeByID(f.ctx, sid, u.ID); err != nil {
+			t.Fatal(err)
+		}
+		if rec := put(u, sid, newPassword); rec.Code != http.StatusUnauthorized || f.reload(u.ID).PasswordHash != nil {
+			t.Fatalf("%d %s", rec.Code, rec.Body.String())
+		}
+	})
+
+	t.Run("2FA code required", func(t *testing.T) {
+		u := f.create("withtfa", "withtfa@example.test", false, true, true)
+		sid := newSession(u)
+		if rec := put(u, sid, newPassword); rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), `"code":"tfa_required"`) || f.reload(u.ID).PasswordHash != nil {
+			t.Fatalf("no code: %d %s", rec.Code, rec.Body.String())
+		}
+		if rec := put(u, sid, map[string]string{"newPassword": hardeningPassword, "token": "000000"}); rec.Code != http.StatusUnauthorized || f.reload(u.ID).PasswordHash != nil {
+			t.Fatalf("wrong code: %d %s", rec.Code, rec.Body.String())
+		}
+		code, err := totp.GenerateCode(f.secret, time.Now().UTC())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rec := put(u, sid, map[string]string{"newPassword": hardeningPassword, "token": code}); rec.Code != http.StatusOK || f.reload(u.ID).PasswordHash == nil {
+			t.Fatalf("right code: %d %s", rec.Code, rec.Body.String())
+		}
+	})
+
+	t.Run("sign-in more than 15 minutes ago", func(t *testing.T) {
+		u := f.create("stale", "stale@example.test", false, false, true)
+		sid := newSession(u)
+		f.exec(`UPDATE user_sessions SET authenticated_at = NOW() - interval '16 minutes' WHERE id = $1`, sid)
+		if rec := put(u, sid, newPassword); rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), `"code":"reauth_required"`) || f.reload(u.ID).PasswordHash != nil {
+			t.Fatalf("%d %s", rec.Code, rec.Body.String())
+		}
+		f.exec(`UPDATE user_sessions SET authenticated_at = NULL WHERE id = $1`, sid)
+		if rec := put(u, sid, newPassword); rec.Code != http.StatusForbidden || f.reload(u.ID).PasswordHash != nil {
+			t.Fatalf("session from before the column existed: %d %s", rec.Code, rec.Body.String())
+		}
+		fresh := newSession(u)
+		if rec := put(u, fresh, newPassword); rec.Code != http.StatusOK {
+			t.Fatalf("fresh session: %d %s", rec.Code, rec.Body.String())
+		}
+	})
 }

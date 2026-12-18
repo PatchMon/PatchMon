@@ -492,7 +492,8 @@ CREATE TABLE IF NOT EXISTS user_sessions (
     tfa_remember_me BOOLEAN NOT NULL DEFAULT false,
     tfa_bypass_until TIMESTAMP(3),
     login_count INTEGER NOT NULL DEFAULT 1,
-    last_login_ip TEXT
+    last_login_ip TEXT,
+    authenticated_at TIMESTAMP(3)
 );
 
 -- user_trusted_devices: MFA "remember this device" trust tokens.

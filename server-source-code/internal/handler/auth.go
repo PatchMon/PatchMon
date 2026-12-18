@@ -1665,6 +1665,7 @@ func (h *AuthHandler) ChangePassword(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		CurrentPassword string `json:"currentPassword"`
 		NewPassword     string `json:"newPassword"`
+		Token           string `json:"token"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		Error(w, http.StatusBadRequest, "Invalid request body")
@@ -1686,7 +1687,7 @@ func (h *AuthHandler) ChangePassword(w http.ResponseWriter, r *http.Request) {
 			Error(w, http.StatusBadRequest, "Cannot change password for accounts that sign in with SSO or Discord")
 			return
 		}
-		h.setFirstPassword(w, r, user, req.NewPassword)
+		h.setFirstPassword(w, r, user, req.NewPassword, req.Token)
 		return
 	}
 	if req.CurrentPassword == "" {
@@ -1726,12 +1727,46 @@ func (h *AuthHandler) ChangePassword(w http.ResponseWriter, r *http.Request) {
 	JSON(w, http.StatusOK, map[string]string{"message": "Password changed successfully"})
 }
 
-// setFirstPassword needs a session-bound access token: a token without a session must not add a credential.
-func (h *AuthHandler) setFirstPassword(w http.ResponseWriter, r *http.Request, user *models.User, newPassword string) {
-	sessionID, _ := r.Context().Value(middleware.SessionIDKey).(string)
+// setFirstPassword needs a session-bound access token that signed in recently: a stolen session must not add a lasting credential.
+func (h *AuthHandler) setFirstPassword(w http.ResponseWriter, r *http.Request, user *models.User, newPassword, token string) {
+	ctx := r.Context()
+	sessionID, _ := ctx.Value(middleware.SessionIDKey).(string)
 	if sessionID == "" {
 		Error(w, http.StatusForbidden, "Setting a first password needs a signed-in session")
 		return
+	}
+	if !h.writeFirstPasswordSessionError(w, h.sessions.SessionReauthState(ctx, sessionID, user.ID)) {
+		return
+	}
+	if user.TfaEnabled {
+		if strings.TrimSpace(token) == "" {
+			JSON(w, http.StatusBadRequest, map[string]string{"error": "Enter the code from your authenticator app", "code": "tfa_required"})
+			return
+		}
+		if h.tfaLockout != nil {
+			if locked, _ := h.tfaLockout.IsTFALocked(ctx, user.ID); locked {
+				Error(w, http.StatusTooManyRequests, "Too many failed TFA attempts. Please try again later.")
+				return
+			}
+		}
+		verified, err := verifyTfaCode(ctx, h.users, h.tfaReplay, user, token)
+		if err != nil {
+			Error(w, http.StatusInternalServerError, "Two-factor verification unavailable")
+			return
+		}
+		if !verified {
+			if h.tfaLockout != nil {
+				if _, locked := h.tfaLockout.RecordFailedAttempt(ctx, user.ID); locked {
+					Error(w, http.StatusTooManyRequests, "Too many failed TFA attempts. Please try again later.")
+					return
+				}
+			}
+			Error(w, http.StatusUnauthorized, "Invalid verification code")
+			return
+		}
+		if h.tfaLockout != nil {
+			h.tfaLockout.ClearFailedAttempts(ctx, user.ID)
+		}
 	}
 	hash, err := bcrypt.GenerateFromPassword([]byte(newPassword), 12)
 	if err != nil {
@@ -1740,24 +1775,37 @@ func (h *AuthHandler) setFirstPassword(w http.ResponseWriter, r *http.Request, u
 	}
 	audit := newAuditEntry(r, auditEventFirstPasswordSet, user.ID, user.ID, true, nil)
 	revoke := store.AccessRevocation{Sessions: true, KeepSessionID: sessionID, TrustedDevices: true, MCP: mcpRevocation(r, "password_set")}
-	err = h.users.SetFirstPasswordRevoking(r.Context(), user.ID, string(hash), revoke, audit)
+	err = h.users.SetFirstPasswordRevoking(ctx, user.ID, sessionID, string(hash), revoke, audit)
 	if errors.Is(err, store.ErrPasswordAlreadySet) {
 		Error(w, http.StatusConflict, "This account already has a password or signs in with SSO. Reload the page.")
 		return
 	}
-	if err != nil {
-		if h.log != nil {
-			h.log.Error("set first password failed", "user_id", user.ID, "error", err)
-		}
-		Error(w, http.StatusInternalServerError, "Failed to set password")
+	if !h.writeFirstPasswordSessionError(w, err) {
 		return
 	}
-	h.terminals.CloseOtherSessions(r.Context(), user.ID, sessionID, TerminalCloseSessionEnded)
+	h.terminals.CloseOtherSessions(ctx, user.ID, sessionID, TerminalCloseSessionEnded)
 	clearDeviceTrustCookie(w, r)
 	if h.log != nil {
 		h.log.Info("first password set", "user_id", user.ID)
 	}
 	JSON(w, http.StatusOK, map[string]string{"message": "Password set"})
+}
+
+func (h *AuthHandler) writeFirstPasswordSessionError(w http.ResponseWriter, err error) bool {
+	switch {
+	case err == nil:
+		return true
+	case errors.Is(err, store.ErrSessionEnded):
+		Error(w, http.StatusUnauthorized, "Session expired")
+	case errors.Is(err, store.ErrReauthRequired):
+		JSON(w, http.StatusForbidden, map[string]string{"error": "Sign in again to set a password", "code": "reauth_required"})
+	default:
+		if h.log != nil {
+			h.log.Error("set first password failed", "error", err)
+		}
+		Error(w, http.StatusInternalServerError, "Failed to set password")
+	}
+	return false
 }
 
 const auditEventFirstPasswordSet = "user_password_set"

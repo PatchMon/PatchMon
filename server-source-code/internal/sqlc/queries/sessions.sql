@@ -2,13 +2,13 @@
 INSERT INTO user_sessions (
     id, user_id, refresh_token, access_token_hash, ip_address, user_agent,
     device_fingerprint, device_id, last_activity, expires_at, created_at, is_revoked,
-    tfa_remember_me, tfa_bypass_until, login_count, last_login_ip
-) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, false, $12, $13, 1, $14);
+    tfa_remember_me, tfa_bypass_until, login_count, last_login_ip, authenticated_at
+) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, false, $12, $13, 1, $14, $11);
 
 -- name: FindSessionWithTfaBypass :one
 SELECT id, user_id, refresh_token, access_token_hash, ip_address, user_agent,
     device_fingerprint, last_activity, expires_at, created_at, is_revoked,
-    tfa_remember_me, tfa_bypass_until, login_count, last_login_ip
+    tfa_remember_me, tfa_bypass_until, login_count, last_login_ip, authenticated_at
 FROM user_sessions
 WHERE user_id = $1 AND device_fingerprint = $2 AND tfa_remember_me = true
   AND tfa_bypass_until > NOW() AND is_revoked = false AND expires_at > NOW()
@@ -18,7 +18,7 @@ LIMIT 1;
 -- name: FindSessionByUserAndDevice :one
 SELECT id, user_id, refresh_token, access_token_hash, ip_address, user_agent,
     device_fingerprint, device_id, last_activity, expires_at, created_at, is_revoked,
-    tfa_remember_me, tfa_bypass_until, login_count, last_login_ip
+    tfa_remember_me, tfa_bypass_until, login_count, last_login_ip, authenticated_at
 FROM user_sessions
 WHERE user_id = $1 AND device_fingerprint = $2 AND is_revoked = false AND expires_at > NOW()
 ORDER BY last_activity DESC
@@ -27,7 +27,7 @@ LIMIT 1;
 -- name: FindSessionByUserAndDeviceID :one
 SELECT id, user_id, refresh_token, access_token_hash, ip_address, user_agent,
     device_fingerprint, device_id, last_activity, expires_at, created_at, is_revoked,
-    tfa_remember_me, tfa_bypass_until, login_count, last_login_ip
+    tfa_remember_me, tfa_bypass_until, login_count, last_login_ip, authenticated_at
 FROM user_sessions
 WHERE user_id = $1 AND device_id = $2 AND device_id IS NOT NULL
   AND is_revoked = false AND expires_at > NOW()
@@ -45,25 +45,26 @@ UPDATE user_sessions SET
     tfa_remember_me = $8,
     tfa_bypass_until = $9,
     device_id = COALESCE($10, device_id),
-    login_count = login_count + 1
+    login_count = login_count + 1,
+    authenticated_at = $3
 WHERE id = $1 AND user_id = $11;
 
 -- name: GetSessionByRefreshToken :one
 SELECT id, user_id, refresh_token, access_token_hash, ip_address, user_agent,
     device_fingerprint, device_id, last_activity, expires_at, created_at, is_revoked,
-    tfa_remember_me, tfa_bypass_until, login_count, last_login_ip
+    tfa_remember_me, tfa_bypass_until, login_count, last_login_ip, authenticated_at
 FROM user_sessions WHERE refresh_token = $1 AND is_revoked = false AND expires_at > NOW();
 
 -- name: GetSessionByID :one
 SELECT id, user_id, refresh_token, access_token_hash, ip_address, user_agent,
     device_fingerprint, device_id, last_activity, expires_at, created_at, is_revoked,
-    tfa_remember_me, tfa_bypass_until, login_count, last_login_ip
+    tfa_remember_me, tfa_bypass_until, login_count, last_login_ip, authenticated_at
 FROM user_sessions WHERE id = $1 AND user_id = $2 AND is_revoked = false AND expires_at > NOW();
 
 -- name: ListSessionsByUserID :many
 SELECT id, user_id, refresh_token, access_token_hash, ip_address, user_agent,
     device_fingerprint, device_id, last_activity, expires_at, created_at, is_revoked,
-    tfa_remember_me, tfa_bypass_until, login_count, last_login_ip
+    tfa_remember_me, tfa_bypass_until, login_count, last_login_ip, authenticated_at
 FROM user_sessions WHERE user_id = $1 AND is_revoked = false AND expires_at > NOW() ORDER BY last_activity DESC;
 
 -- name: RevokeSessionByID :exec
@@ -100,3 +101,9 @@ SELECT s.last_activity,
     (u.password_change_required AND u.password_hash IS NOT NULL)::BOOLEAN AS password_change_pending
 FROM user_sessions s JOIN users u ON u.id = s.user_id
 WHERE s.id = $1 AND s.user_id = $2 AND s.is_revoked = false AND s.expires_at > NOW() AND u.is_active = true;
+
+-- name: GetSessionReauthState :one
+SELECT (authenticated_at IS NOT NULL AND authenticated_at > NOW() - make_interval(secs => sqlc.arg(max_age_seconds)::int))::BOOLEAN AS fresh
+FROM user_sessions
+WHERE id = sqlc.arg(id) AND user_id = sqlc.arg(user_id) AND NOT is_revoked AND expires_at > NOW()
+FOR SHARE;
