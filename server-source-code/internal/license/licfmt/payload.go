@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strconv"
 	"time"
-	"unicode"
 	"unicode/utf8"
 )
 
@@ -89,21 +88,6 @@ func ValidPlanKey(s string) bool { return reKey.MatchString(s) }
 func Versions() []int { return []int{Version, VersionLabelled} }
 
 func supportedVersion(v int) bool { return v == Version || v == VersionLabelled }
-
-// ValidLabel reports whether s is a display label: 1 to 40 bytes, no forbidden or format characters, no leading or trailing white space.
-func ValidLabel(s string) bool {
-	if len(s) < 1 || len(s) > MaxLabelBytes || !ValidString(s) {
-		return false
-	}
-	for _, r := range s {
-		if unicode.Is(unicode.Cf, r) {
-			return false
-		}
-	}
-	first, _ := utf8.DecodeRuneInString(s)
-	last, _ := utf8.DecodeLastRuneInString(s)
-	return !unicode.IsSpace(first) && !unicode.IsSpace(last)
-}
 
 // ValidLabelColour reports whether s is a syntactically valid label colour token.
 func ValidLabelColour(s string) bool { return reKey.MatchString(s) }
@@ -580,7 +564,7 @@ func Validate(p *Payload) error {
 	case p.V == Version && (p.Label != "" || p.LabelColour != ""):
 		return bad("label: requires payload version 2")
 	case p.V == VersionLabelled && !ValidLabel(p.Label):
-		return bad("label: must be 1..40 bytes with no format characters or outer white space")
+		return bad("label: must be 1..40 bytes of letters, marks, numbers, punctuation or ASCII symbols with single interior spaces")
 	case p.LabelColour != "" && !ValidLabelColour(p.LabelColour):
 		return bad("label_colour: invalid format")
 	case len(p.Customer) < 1 || len(p.Customer) > MaxCustomerBytes || !ValidString(p.Customer):
