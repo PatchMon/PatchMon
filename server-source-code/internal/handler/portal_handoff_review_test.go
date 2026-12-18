@@ -133,6 +133,7 @@ func TestSSOEmailMatchNeverTakesOverAPortalAccount(t *testing.T) {
 		{"plain", models.User{}, true},
 		{"portal", models.User{PortalSubject: &sub}, false},
 		{"password", models.User{PasswordHash: strPtr("x")}, false},
+		{"oidc", models.User{OidcSub: strPtr("idp|x")}, false},
 	} {
 		if got := discordMayAdopt(&tc.u); got != tc.want {
 			t.Errorf("discord %s: %v", tc.name, got)
