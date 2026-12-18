@@ -20,17 +20,37 @@ SELECT * FROM users WHERE oidc_sub = $1;
 SELECT * FROM users WHERE portal_subject = $1;
 
 -- name: LinkUserPortalIfUnlinked :execrows
-UPDATE users SET portal_subject = sqlc.arg('portal_subject'), updated_at = NOW()
-WHERE id = sqlc.arg('id') AND portal_subject IS NULL;
+UPDATE users SET portal_subject = sqlc.arg('portal_subject'),
+    portal_relink_allowed_until = NULL, portal_relink_email = NULL, updated_at = NOW()
+WHERE id = sqlc.arg('id') AND portal_subject IS NULL
+  AND oidc_sub IS NULL AND oidc_provider IS NULL AND discord_id IS NULL
+  AND (portal_relink_allowed_until IS NULL
+       OR (portal_relink_allowed_until > (NOW() AT TIME ZONE 'UTC') AND LOWER(email) = LOWER(portal_relink_email)));
 
--- name: ClearUserPortalLink :execrows
-UPDATE users SET portal_subject = NULL, updated_at = NOW()
-WHERE id = $1 AND portal_subject IS NOT NULL;
+-- name: ClearUserPortalLinkAllowRelink :one
+UPDATE users SET portal_subject = NULL,
+    portal_relink_allowed_until = (NOW() AT TIME ZONE 'UTC') + make_interval(secs => sqlc.arg(allow_seconds)::int),
+    portal_relink_email = email, updated_at = NOW()
+WHERE id = sqlc.arg(id) AND (portal_subject IS NOT NULL OR portal_relink_allowed_until IS NOT NULL)
+RETURNING portal_relink_allowed_until;
+
+-- name: SetFirstPassword :execrows
+UPDATE users SET password_hash = sqlc.arg(password_hash), password_change_required = false, previous_password_hash = NULL, updated_at = NOW()
+WHERE id = sqlc.arg(id) AND is_active AND password_hash IS NULL
+  AND oidc_sub IS NULL AND oidc_provider IS NULL AND discord_id IS NULL;
+
+-- name: CountSuperadminsWithOtherSignIn :one
+SELECT count(*) FROM users
+WHERE role = 'superadmin' AND is_active AND (password_hash IS NOT NULL OR oidc_sub IS NOT NULL);
 
 -- name: LinkUserPortalWithoutCredential :execrows
-UPDATE users SET portal_subject = sqlc.arg('portal_subject'), updated_at = NOW()
+UPDATE users SET portal_subject = sqlc.arg('portal_subject'),
+    portal_relink_allowed_until = NULL, portal_relink_email = NULL, updated_at = NOW()
 WHERE id = sqlc.arg('id') AND portal_subject IS NULL AND is_active
-  AND password_hash IS NULL AND NOT tfa_enabled;
+  AND password_hash IS NULL AND NOT tfa_enabled
+  AND oidc_sub IS NULL AND oidc_provider IS NULL AND discord_id IS NULL
+  AND (portal_relink_allowed_until IS NULL
+       OR (portal_relink_allowed_until > (NOW() AT TIME ZONE 'UTC') AND LOWER(email) = LOWER(portal_relink_email)));
 
 -- name: GetUserByDiscordID :one
 SELECT * FROM users WHERE discord_id = $1;

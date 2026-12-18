@@ -79,15 +79,18 @@ func TestUnlinkPortalIsSuperadminOnlyAndLetsTheEmailBindAgain(t *testing.T) {
 	if f.reload(target.ID).PortalSubject != nil {
 		t.Fatal("subject still stored")
 	}
-	if rows := auditRows(target.ID); !strings.Contains(rows, `true {"previous_sub":"`+oldSub+`"}`) {
+	if rows := auditRows(target.ID); !strings.Contains(rows, `true {"previous_sub":"`+oldSub+`","relink_allowed_until":"`) {
 		t.Fatalf("success not audited: %s", rows)
 	}
 	if st, err := store.NewSessionsStore(f.d).GetAuthState(f.ctx, sess.ID, target.ID); err == nil && st != nil {
 		t.Fatal("session survived the unlink")
 	}
 
-	if rec := unlink(target.ID, super, "superadmin"); rec.Code != http.StatusBadRequest {
-		t.Fatalf("already unlinked: %d %s", rec.Code, rec.Body.String())
+	if rec := unlink(target.ID, super, "superadmin"); rec.Code != http.StatusOK {
+		t.Fatalf("unlinked again resets the relink window: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := unlink(admin.ID, super, "superadmin"); rec.Code != http.StatusBadRequest {
+		t.Fatalf("never linked: %d %s", rec.Code, rec.Body.String())
 	}
 	if rec := unlink(super.ID, super, "superadmin"); rec.Code != http.StatusBadRequest {
 		t.Fatalf("self: %d %s", rec.Code, rec.Body.String())

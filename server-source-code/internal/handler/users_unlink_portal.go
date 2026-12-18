@@ -3,6 +3,7 @@ package handler
 import (
 	"errors"
 	"net/http"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 
@@ -12,8 +13,8 @@ import (
 
 const auditEventUserPortalUnlink = "user_portal_unlink"
 
-// UnlinkPortal handles POST /auth/admin/users/{userId}/unlink-portal; superadmins only.
-// The user's next portal sign-in binds again by email.
+// UnlinkPortal handles POST /auth/admin/users/{userId}/unlink-portal; superadmins only. It also reopens an
+// expired relink window. The user's next portal sign-in within PortalRelinkAllowance binds again by email.
 func (h *UsersHandler) UnlinkPortal(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	userID := chi.URLParam(r, "userId")
@@ -43,13 +44,14 @@ func (h *UsersHandler) UnlinkPortal(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusNotFound, "User not found")
 		return
 	}
-	if existing.PortalSubject == nil {
+	if existing.PortalSubject == nil && existing.PortalRelinkUntil == nil {
 		audit(existing.ID, false, map[string]any{"reason": "not_linked"})
 		Error(w, http.StatusBadRequest, "User is not linked to a client portal sign-in")
 		return
 	}
 	revoke := store.AccessRevocation{Sessions: true, TrustedDevices: true, MCP: mcpRevocation(r, "portal_unlinked")}
-	if err := h.users.ClearPortalLinkRevoking(ctx, userID, revoke); err != nil {
+	relinkUntil, err := h.users.ClearPortalLinkRevoking(ctx, userID, revoke)
+	if err != nil {
 		if errors.Is(err, store.ErrPortalNotLinked) {
 			audit(existing.ID, false, map[string]any{"reason": "not_linked"})
 			Error(w, http.StatusBadRequest, "User is not linked to a client portal sign-in")
@@ -64,9 +66,11 @@ func (h *UsersHandler) UnlinkPortal(w http.ResponseWriter, r *http.Request) {
 	if n := h.terminals.CloseUser(ctx, userID, TerminalCloseAccountChanged); n > 0 && h.log != nil {
 		h.log.Info("closed SSH terminals after a client portal unlink", "user_id", userID, "terminals", n)
 	}
+	previous := strVal(existing.PortalSubject, "")
+	until := relinkUntil.UTC().Format(time.RFC3339)
 	if h.log != nil {
-		h.log.Warn("client portal sign-in unlinked by superadmin", "actor_id", callerID, "user_id", existing.ID, "email", existing.Email, "previous_sub", *existing.PortalSubject)
+		h.log.Warn("client portal sign-in unlinked by superadmin", "actor_id", callerID, "user_id", existing.ID, "previous_sub", previous, "relink_allowed_until", until)
 	}
-	audit(existing.ID, true, map[string]any{"previous_sub": *existing.PortalSubject})
-	JSON(w, http.StatusOK, map[string]string{"message": "Client portal sign-in unlinked"})
+	audit(existing.ID, true, map[string]any{"previous_sub": previous, "relink_allowed_until": until})
+	JSON(w, http.StatusOK, map[string]string{"message": "Client portal sign-in unlinked", "relink_allowed_until": until})
 }

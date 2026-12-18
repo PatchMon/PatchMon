@@ -151,7 +151,7 @@ type Querier interface {
 	ClearScheduledAt(ctx context.Context, id string) error
 	ClearUserOidcLinkAllowRelink(ctx context.Context, arg ClearUserOidcLinkAllowRelinkParams) (pgtype.Timestamp, error)
 	ClearUserOidcRelinkAllowance(ctx context.Context, id string) error
-	ClearUserPortalLink(ctx context.Context, id string) (int64, error)
+	ClearUserPortalLinkAllowRelink(ctx context.Context, arg ClearUserPortalLinkAllowRelinkParams) (pgtype.Timestamp, error)
 	// Ends a run whose dispatch deadline has passed before it started; a run that has started is never touched.
 	CloseWindowForPatchRun(ctx context.Context, arg CloseWindowForPatchRunParams) (CloseWindowForPatchRunRow, error)
 	CloseWindowForPatchRuns(ctx context.Context, errorMessage *string) ([]CloseWindowForPatchRunsRow, error)
@@ -234,6 +234,7 @@ type Querier interface {
 	CountSecureRepositories(ctx context.Context) (int32, error)
 	CountStaleRepositories(ctx context.Context) (int32, error)
 	CountSuperadmins(ctx context.Context) (int64, error)
+	CountSuperadminsWithOtherSignIn(ctx context.Context) (int64, error)
 	CountTfaRememberSessionsByUser(ctx context.Context, userID string) (int64, error)
 	CountUnacknowledgedAlerts(ctx context.Context) (CountUnacknowledgedAlertsRow, error)
 	CountUnacknowledgedPolicyUpgradeNotes(ctx context.Context) (int64, error)
@@ -1006,6 +1007,7 @@ type Querier interface {
 	SeatHeldByDeletedMachine(ctx context.Context, machineKey string) (bool, error)
 	SetAuditActor(ctx context.Context, actorID string) error
 	SetCoordinationLoopWarnings(ctx context.Context, arg SetCoordinationLoopWarningsParams) error
+	SetFirstPassword(ctx context.Context, arg SetFirstPasswordParams) (int64, error)
 	SetHostAgentPermissions(ctx context.Context, arg SetHostAgentPermissionsParams) error
 	SetHostAwaitingPostPatchReport(ctx context.Context, arg SetHostAwaitingPostPatchReportParams) error
 	SetHostExpectedPlatform(ctx context.Context, arg SetHostExpectedPlatformParams) error

@@ -447,6 +447,8 @@ func dbUserToModel(u db.User) models.User {
 		OidcSub:                u.OidcSub,
 		OidcProvider:           u.OidcProvider,
 		PortalSubject:          u.PortalSubject,
+		PortalRelinkUntil:      pgTimePtr(u.PortalRelinkAllowedUntil),
+		PortalRelinkEmail:      u.PortalRelinkEmail,
 		AvatarURL:              u.AvatarUrl,
 		DiscordID:              u.DiscordID,
 		DiscordUsername:        u.DiscordUsername,

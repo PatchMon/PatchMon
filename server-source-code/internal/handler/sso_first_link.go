@@ -34,6 +34,15 @@ func hasOwnCredential(u *models.User) bool {
 	return u.PasswordHash != nil || u.TfaEnabled
 }
 
+// hasOtherSignIn reports an OIDC or Discord binding, which belongs to that provider and must not be taken over by a portal email match.
+func hasOtherSignIn(u *models.User) bool {
+	return u.OidcSub != nil || u.OidcProvider != nil || u.DiscordID != nil
+}
+
+func discordMayAdopt(u *models.User) bool {
+	return !hasOwnCredential(u) && u.PortalSubject == nil
+}
+
 func pendingLinkMethod(p *store.OidcPendingLink) string {
 	if p.Method == pendingLinkMethodPortal {
 		return pendingLinkMethodPortal
@@ -43,7 +52,10 @@ func pendingLinkMethod(p *store.OidcPendingLink) string {
 
 func pendingLinkBound(u *models.User, p *store.OidcPendingLink) bool {
 	if pendingLinkMethod(p) == pendingLinkMethodPortal {
-		return u.PortalSubject != nil && *u.PortalSubject != p.Sub
+		if u.PortalSubject != nil {
+			return *u.PortalSubject != p.Sub
+		}
+		return hasOtherSignIn(u) || !portalRelinkOpen(u)
 	}
 	return u.OidcSub != nil
 }

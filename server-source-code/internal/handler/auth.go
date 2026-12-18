@@ -1672,10 +1672,6 @@ func (h *AuthHandler) ChangePassword(w http.ResponseWriter, r *http.Request) {
 	}
 	req.CurrentPassword = strings.TrimSpace(req.CurrentPassword)
 	req.NewPassword = strings.TrimSpace(req.NewPassword)
-	if req.CurrentPassword == "" {
-		Error(w, http.StatusBadRequest, "Current password is required")
-		return
-	}
 	if err := ValidatePasswordPolicy(h.resolvedFor(r.Context()), req.NewPassword); err != nil {
 		Error(w, http.StatusBadRequest, err.Error())
 		return
@@ -1686,7 +1682,15 @@ func (h *AuthHandler) ChangePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if user.PasswordHash == nil {
-		Error(w, http.StatusBadRequest, "Cannot change password for OIDC-only accounts")
+		if hasOtherSignIn(user) {
+			Error(w, http.StatusBadRequest, "Cannot change password for OIDC-only accounts")
+			return
+		}
+		h.setFirstPassword(w, r, user, req.NewPassword)
+		return
+	}
+	if req.CurrentPassword == "" {
+		Error(w, http.StatusBadRequest, "Current password is required")
 		return
 	}
 	hash := strings.TrimSpace(*user.PasswordHash)
@@ -1721,6 +1725,42 @@ func (h *AuthHandler) ChangePassword(w http.ResponseWriter, r *http.Request) {
 	clearDeviceTrustCookie(w, r)
 	JSON(w, http.StatusOK, map[string]string{"message": "Password changed successfully"})
 }
+
+// setFirstPassword needs a session-bound access token: a token without a session must not add a credential.
+func (h *AuthHandler) setFirstPassword(w http.ResponseWriter, r *http.Request, user *models.User, newPassword string) {
+	sessionID, _ := r.Context().Value(middleware.SessionIDKey).(string)
+	if sessionID == "" {
+		Error(w, http.StatusForbidden, "Setting a first password needs a signed-in session")
+		return
+	}
+	hash, err := bcrypt.GenerateFromPassword([]byte(newPassword), 12)
+	if err != nil {
+		Error(w, http.StatusInternalServerError, "Failed to hash password")
+		return
+	}
+	audit := newAuditEntry(r, auditEventFirstPasswordSet, user.ID, user.ID, true, nil)
+	revoke := store.AccessRevocation{Sessions: true, KeepSessionID: sessionID, TrustedDevices: true, MCP: mcpRevocation(r, "password_set")}
+	err = h.users.SetFirstPasswordRevoking(r.Context(), user.ID, string(hash), revoke, audit)
+	if errors.Is(err, store.ErrPasswordAlreadySet) {
+		Error(w, http.StatusConflict, "This account already has a password or signs in with SSO. Reload the page.")
+		return
+	}
+	if err != nil {
+		if h.log != nil {
+			h.log.Error("set first password failed", "user_id", user.ID, "error", err)
+		}
+		Error(w, http.StatusInternalServerError, "Failed to set password")
+		return
+	}
+	h.terminals.CloseOtherSessions(r.Context(), user.ID, sessionID, TerminalCloseSessionEnded)
+	clearDeviceTrustCookie(w, r)
+	if h.log != nil {
+		h.log.Info("first password set", "user_id", user.ID)
+	}
+	JSON(w, http.StatusOK, map[string]string{"message": "Password set"})
+}
+
+const auditEventFirstPasswordSet = "user_password_set"
 
 // Logout handles POST /auth/logout.
 // Revokes the current session server-side and clears auth cookies on the client.
@@ -2306,6 +2346,7 @@ func userToResponse(u *models.User, acceptedVersions []string) map[string]interf
 		"reduce_motion":            reduceMotionFrom(uiPrefs),
 		"updated_at":               u.UpdatedAt,
 		"has_password":             u.PasswordHash != nil && *u.PasswordHash != "",
+		"can_set_first_password":   u.PasswordHash == nil && !hasOtherSignIn(u),
 		"tfa_enrolment_required":   u.TfaEnrolmentPending(),
 		"password_change_required": u.PasswordChangePending(),
 	}
