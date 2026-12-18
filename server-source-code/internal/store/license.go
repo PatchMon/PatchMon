@@ -580,6 +580,36 @@ func withSeatLock(ctx context.Context, d *database.DB, fn func(*db.Queries) erro
 	return tx.Commit(ctx)
 }
 
+// ErrProvisionBusy means another provisioning call for this context holds the lock.
+var ErrProvisionBusy = errors.New("licence provisioning already in progress")
+
+// ProvisionLockTimeout bounds how long a provisioning call holds its lock and pool connection.
+const ProvisionLockTimeout = 45 * time.Second
+
+// WithProvisionLock runs fn while holding this context's provisioning advisory lock, so replicas serialise.
+// It does not wait: a held lock returns ErrProvisionBusy, so at most one connection per context is pinned.
+func (s *LicenseStore) WithProvisionLock(ctx context.Context, fn func(context.Context) error) error {
+	lctx, cancel := context.WithTimeout(ctx, ProvisionLockTimeout)
+	defer cancel()
+	d := s.db.DB(lctx)
+	tx, err := d.Begin(lctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	locked, err := d.Queries.WithTx(tx).TryLicenseProvisionLock(lctx)
+	if err != nil {
+		return err
+	}
+	if !locked {
+		return ErrProvisionBusy
+	}
+	if err := fn(lctx); err != nil {
+		return err
+	}
+	return tx.Commit(lctx)
+}
+
 // PoolUsage is the latest usage an external service reported for a pooled licence limit.
 type PoolUsage struct {
 	Key        string

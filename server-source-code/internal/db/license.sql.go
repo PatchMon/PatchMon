@@ -760,6 +760,17 @@ func (q *Queries) TouchSeatLedger(ctx context.Context, arg TouchSeatLedgerParams
 	return err
 }
 
+const tryLicenseProvisionLock = `-- name: TryLicenseProvisionLock :one
+SELECT pg_try_advisory_xact_lock(hashtextextended('patchmon.license-provision', 0))::bool AS locked
+`
+
+func (q *Queries) TryLicenseProvisionLock(ctx context.Context) (bool, error) {
+	row := q.db.QueryRow(ctx, tryLicenseProvisionLock)
+	var locked bool
+	err := row.Scan(&locked)
+	return locked, err
+}
+
 const upsertPoolUsage = `-- name: UpsertPoolUsage :exec
 INSERT INTO license_pool_usage (limit_key, included, used, reset_at, reported_at)
 VALUES ($1, $2, $3, $4, CURRENT_TIMESTAMP)

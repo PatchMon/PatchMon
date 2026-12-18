@@ -259,3 +259,6 @@ DELETE FROM hosts
 WHERE id = sqlc.arg(id)
   AND read_only_at IS NOT NULL
   AND read_only_at <= CURRENT_TIMESTAMP - make_interval(days => sqlc.arg(days)::int);
+
+-- name: TryLicenseProvisionLock :one
+SELECT pg_try_advisory_xact_lock(hashtextextended('patchmon.license-provision', 0))::bool AS locked;
