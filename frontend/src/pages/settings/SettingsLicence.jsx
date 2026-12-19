@@ -20,6 +20,7 @@ import PageHeader, {
 } from "../../components/layout/PageHeader";
 import PlanComparison, {
 	currentPlan,
+	LOOKUPS_POOL,
 	planCells,
 	planUsage,
 } from "../../components/licence/PlanComparison";
@@ -548,17 +549,9 @@ const StatusCard = ({ status, onRelease, releasing }) => {
 	);
 };
 
-const TABLE_LIMITS = ["pmvas", "pmvas_scans_day"];
+const TABLE_LIMITS = ["pmvas", "pmvas_scans_day", "pmvas_live"];
 
-const StatusBar = ({
-	status,
-	onRelease,
-	releasing,
-	onApply,
-	canApply,
-	onBuy,
-	portalBase,
-}) => {
+const StatusBar = ({ status, onApply, canApply, onBuy, portalBase }) => {
 	const toast = useToast();
 	const [copied, setCopied] = useState(false);
 	const badge = statusBadge(status);
@@ -730,29 +723,17 @@ const StatusBar = ({
 					)}
 				</Notice>
 			)}
-
-			{status.actions?.release && (
-				<div className="flex justify-end border-t border-secondary-200 dark:border-secondary-600 pt-4">
-					<button
-						type="button"
-						onClick={onRelease}
-						disabled={releasing}
-						className="btn-danger flex items-center gap-2 min-h-[44px] disabled:opacity-50 disabled:cursor-not-allowed"
-					>
-						{releasing ? (
-							<RefreshCw className="h-4 w-4 animate-spin" />
-						) : (
-							<Trash2 className="h-4 w-4" />
-						)}
-						{releasing ? "Removing..." : "Remove licence"}
-					</button>
-				</div>
-			)}
 		</div>
 	);
 };
 
-const ApplyLicenceDialog = ({ status, onChanged, onClose }) => {
+const ApplyLicenceDialog = ({
+	status,
+	onChanged,
+	onClose,
+	onRelease,
+	releasing,
+}) => {
 	const toast = useToast();
 	const actions = status.actions ?? {};
 	const onlineOff = status.online?.enabled === false;
@@ -1048,6 +1029,18 @@ const ApplyLicenceDialog = ({ status, onChanged, onClose }) => {
 										months.
 									</p>
 								)}
+							</div>
+						)}
+						{status.actions?.release && onRelease && (
+							<div className="flex justify-end border-t border-secondary-200 pt-3 dark:border-secondary-600">
+								<button
+									type="button"
+									onClick={onRelease}
+									disabled={releasing}
+									className="inline-flex min-h-[44px] items-center text-xs font-medium text-danger-600 hover:text-danger-700 hover:underline disabled:cursor-not-allowed disabled:opacity-50 dark:text-danger-400 dark:hover:text-danger-300"
+								>
+									{releasing ? "Removing..." : "Remove licence"}
+								</button>
 							</div>
 						)}
 					</div>
@@ -1444,6 +1437,9 @@ const SettingsLicence = () => {
 		onClick: buy,
 		disabled: !status.install?.install_id,
 	});
+	const otherPools = (status.pools ?? []).filter(
+		(p) => p?.key !== LOOKUPS_POOL || plan === "community",
+	);
 	const planActions = {
 		...(plan === "community"
 			? {
@@ -1470,8 +1466,6 @@ const SettingsLicence = () => {
 
 			<StatusBar
 				status={viewStatus}
-				onRelease={handleRelease}
-				releasing={release.isPending}
 				onApply={() => setApplying(true)}
 				canApply={canApply}
 				onBuy={buy}
@@ -1485,13 +1479,18 @@ const SettingsLicence = () => {
 				actions={planActions}
 			/>
 
-			{status.pools?.length > 0 && <PoolsCard pools={status.pools} />}
+			{otherPools.length > 0 && <PoolsCard pools={otherPools} />}
 
 			{applying && canApply && (
 				<ApplyLicenceDialog
 					status={viewStatus}
 					onChanged={invalidate}
 					onClose={() => setApplying(false)}
+					onRelease={() => {
+						setApplying(false);
+						handleRelease();
+					}}
+					releasing={release.isPending}
 				/>
 			)}
 		</div>

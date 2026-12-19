@@ -348,8 +348,78 @@ describe("SettingsLicence states", () => {
 		expect(screen.queryByText(/Hosts over the limit/)).toBeNull();
 		expect(screen.getByText("Licence key ending 7KQ2")).toBeInTheDocument();
 		expect(
-			screen.getByRole("button", { name: "Remove licence" }),
-		).toBeInTheDocument();
+			screen.queryByRole("button", { name: "Remove licence" }),
+		).not.toBeInTheDocument();
+		await openApply();
+		const remove = within(
+			screen.getByRole("dialog", { name: "Apply licence" }),
+		).getByRole("button", { name: "Remove licence" });
+		expect(remove.className).toContain("text-danger-600");
+		expect(remove).toHaveClass("min-h-[44px]", "text-xs");
+		expect(remove.className).not.toContain("btn-danger");
+	});
+
+	it("hides Remove licence in the dialog when release is not allowed", async () => {
+		renderPage({
+			...base,
+			state: "active",
+			licence,
+			actions: { ...ALL_ACTIONS, release: false },
+		});
+		await openApply();
+		expect(
+			screen.queryByRole("button", { name: "Remove licence" }),
+		).not.toBeInTheDocument();
+	});
+
+	it("puts CVE live updates and monthly lookups in the plan table, not the status bar", async () => {
+		renderPage({
+			...base,
+			state: "active",
+			licence,
+			limits: [
+				{
+					key: "pmvas_live",
+					label: "CVE live updates",
+					module: "pmvas",
+					limit: 0,
+					used: null,
+					over: false,
+					enforced: true,
+					flag: true,
+				},
+			],
+			pools: [
+				{
+					key: "pmvas_lookups_month",
+					label: "CVE lookups a month",
+					module: "pmvas",
+					included: 100000,
+					used: 0,
+					reset_at: null,
+					reported_at: "2026-11-11T00:00:00Z",
+					over_by: 0,
+				},
+				{
+					key: "pooltwo",
+					label: "Second pool",
+					module: "eeone",
+					included: 30,
+					used: 42,
+					reset_at: null,
+					reported_at: "2026-11-11T00:00:00Z",
+					over_by: 12,
+				},
+			],
+		});
+		await screen.findByText("Compare plans");
+		expect(screen.getAllByText("CVE live updates").length).toBeGreaterThan(0);
+		expect(screen.getAllByText("Off").length).toBeGreaterThan(0);
+		expect(screen.getAllByText("0 of 100,000 used").length).toBeGreaterThan(0);
+		expect(screen.queryByText("CVE live updates: Off")).toBeNull();
+		expect(screen.getByText("Included usage")).toBeInTheDocument();
+		expect(screen.getByText("Second pool")).toBeInTheDocument();
+		expect(screen.queryByText("100000 included each month")).toBeNull();
 	});
 
 	it("shows the licence label as a coloured badge in place of the plan key", async () => {
@@ -1191,6 +1261,7 @@ describe("SettingsLicence actions", () => {
 	it("removes the licence only after a danger confirm", async () => {
 		confirm.mockResolvedValueOnce(false);
 		renderPage({ ...base, state: "active", licence, actions: ALL_ACTIONS });
+		await openApply();
 		fireEvent.click(
 			await screen.findByRole("button", { name: "Remove licence" }),
 		);
@@ -1198,6 +1269,8 @@ describe("SettingsLicence actions", () => {
 		expect(confirm.mock.calls[0][0]).toMatchObject({
 			variant: "danger",
 			confirmLabel: "Remove licence",
+			message:
+				"PRO modules stop working on this server. Their data is kept. Core features are unaffected.",
 		});
 		expect(licenseAPI.release).not.toHaveBeenCalled();
 	});
@@ -1213,6 +1286,7 @@ describe("SettingsLicence actions", () => {
 			})
 			.mockResolvedValueOnce({ data: base });
 		renderPage({ ...base, state: "active", licence, actions: ALL_ACTIONS });
+		await openApply();
 		fireEvent.click(
 			await screen.findByRole("button", { name: "Remove licence" }),
 		);
