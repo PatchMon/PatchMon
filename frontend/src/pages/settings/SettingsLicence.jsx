@@ -81,8 +81,15 @@ export const claimConfirmOptions = (info, status) => {
 				? `Install the ${plan} licence for ${licensee}?`
 				: "Install the licence from the PatchMon portal?",
 		subtitle: null,
-		message:
+		message: [
+			info?.licence_id_hint && `Licence ending ${info.licence_id_hint}.`,
+			info?.plan_key !== "community" &&
+				formatLicenceDate(info?.term_end) &&
+				`Term ends ${formatLicenceDate(info.term_end)}.`,
 			"Only continue if you started this from the PatchMon portal just now.",
+		]
+			.filter(Boolean)
+			.join(" "),
 		warning: held
 			? currentText
 				? `This replaces your current licence (${currentText}).`
@@ -135,6 +142,8 @@ const useClaimInstall = (status, onChanged) => {
 	return {
 		redeem: redeem.mutate,
 		confirmAndInstall,
+		inspecting,
+		installing: redeem.isPending,
 		busy: inspecting || redeem.isPending,
 	};
 };
@@ -647,7 +656,11 @@ const AddLicenceCard = ({ status, onChanged }) => {
 							className="btn-primary flex items-center justify-center gap-2 min-h-[44px] disabled:opacity-50 disabled:cursor-not-allowed"
 						>
 							<ButtonSpinner active={claim.busy} />
-							{claim.busy ? "Checking..." : "Install"}
+							{claim.installing
+								? "Installing..."
+								: claim.inspecting
+									? "Checking..."
+									: "Install"}
 						</button>
 					</div>
 					<p className="text-xs text-secondary-500 dark:text-secondary-400">

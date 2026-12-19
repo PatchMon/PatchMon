@@ -1091,11 +1091,15 @@ describe("licence claim links", () => {
 		const options = confirm.mock.calls[0][0];
 		expect(options).toMatchObject({
 			title: "Install the Pro licence for Example Ltd?",
-			message:
-				"Only continue if you started this from the PatchMon portal just now.",
 			confirmLabel: "Install",
 			cancelLabel: "Cancel",
 		});
+		expect(options.message).toMatch(
+			/^Licence ending 0001\. Term ends .*2027\. /,
+		);
+		expect(options.message).toMatch(
+			/Only continue if you started this from the PatchMon portal just now\.$/,
+		);
 		expect(options.warning).toBeUndefined();
 		await waitFor(() =>
 			expect(licenseAPI.redeemClaim).toHaveBeenCalledWith(CODE, false),
@@ -1218,6 +1222,37 @@ describe("licence claim links", () => {
 		await waitFor(() => expect(input).toHaveValue(""));
 	});
 
+	it("labels the button Checking during inspect and Installing during the redeem", async () => {
+		let inspected;
+		licenseAPI.inspectClaim.mockReturnValue(
+			new Promise((r) => {
+				inspected = r;
+			}),
+		);
+		let redeemed;
+		licenseAPI.redeemClaim.mockReturnValue(
+			new Promise((r) => {
+				redeemed = r;
+			}),
+		);
+		confirm.mockResolvedValue(true);
+		renderPage(base);
+		const input = await screen.findByLabelText("Enter claim code");
+		fireEvent.change(input, { target: { value: CODE } });
+		fireEvent.click(screen.getByRole("button", { name: "Install" }));
+		expect(
+			await screen.findByRole("button", { name: "Checking..." }),
+		).toBeDisabled();
+		await act(async () => inspected({ data: INFO }));
+		expect(
+			await screen.findByRole("button", { name: "Installing..." }),
+		).toBeDisabled();
+		await act(async () => redeemed({ data: base }));
+		expect(
+			await screen.findByRole("button", { name: "Install" }),
+		).toBeDisabled();
+	});
+
 	it("keeps an entered code when the admin cancels", async () => {
 		confirm.mockResolvedValue(false);
 		renderPage(base);
@@ -1256,6 +1291,22 @@ describe("claim helpers", () => {
 		expect(claimFromHash("#claim=h")).toEqual({ code: "h", state: null });
 		expect(claimFromHash("#top")).toBeNull();
 		expect(claimFromHash("")).toBeNull();
+	});
+
+	it("leaves out the term on a Community plan", () => {
+		const { message } = claimConfirmOptions(
+			{
+				licence_id_hint: "7ZQ4",
+				licensee: "Example Ltd",
+				plan_key: "community",
+				plan_label: "Community",
+				term_end: "2126-12-19T00:00:00Z",
+			},
+			{ source: "none" },
+		);
+		expect(message).toBe(
+			"Licence ending 7ZQ4. Only continue if you started this from the PatchMon portal just now.",
+		);
 	});
 
 	it("falls back to the plan key when there is no plan label", () => {

@@ -26,6 +26,12 @@ const ProtectedRoute = ({
 		navigate(`${LICENCE_PATH}${pending}`, { replace: true });
 	}, [signedIn, navigate]);
 
+	useEffect(() => {
+		if (!isLoading && !signedIn) {
+			stashLicenceClaim(location.pathname, location.hash);
+		}
+	}, [isLoading, signedIn, location.pathname, location.hash]);
+
 	if (isLoading) {
 		return (
 			<div className="page-fallback-delayed flex items-center justify-center h-64">
@@ -35,7 +41,6 @@ const ProtectedRoute = ({
 	}
 
 	if (!isAuthenticated()) {
-		stashLicenceClaim(location.pathname, location.hash);
 		return <Navigate to="/login" replace />;
 	}
 

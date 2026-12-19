@@ -61,6 +61,8 @@ const ERROR_TEXT = {
 	license_env_managed:
 		"The licence is supplied by PATCHMON_LICENSE_FILE and cannot be changed here.",
 	license_online_disabled: "Online activation is turned off on this server.",
+	provision_in_progress:
+		"Another licence change is in progress. Try again in a moment.",
 	trial_unavailable: "A trial is not available for this server.",
 	trial_service_unavailable:
 		"Trials are not available right now. Try again later, or contact us.",
