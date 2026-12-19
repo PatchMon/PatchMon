@@ -118,7 +118,7 @@ jobs:
           cache-dependency-path: "server-source-code/go.sum"
 
       - name: Install govulncheck
-        run: go install golang.org/x/vuln/cmd/govulncheck@latest
+        run: go install golang.org/x/vuln/cmd/govulncheck@v1.9.0
 
       - name: Govulncheck allow-list test
         run: tools/govulncheck/check_test.sh

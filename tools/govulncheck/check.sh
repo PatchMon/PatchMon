@@ -13,6 +13,10 @@ else
 fi
 
 called=$(jq -r 'select(.finding) | select(.finding.trace[0].function != null) | .finding.osv' <<<"$json" | sort -u)
+if bad=$(awk '!/^#/ && NF > 0 && $2 !~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]$/' "$allow") && [[ -n $bad ]]; then
+	echo "govulncheck: $allow has an entry without a YYYY-MM-DD expiry: $bad" >&2
+	exit 1
+fi
 allowed=$(awk -v today="$today" '!/^#/ && NF >= 2 && $2 >= today { print $1 }' "$allow" | sort -u)
 blocking=$(comm -23 <(printf '%s\n' "$called" | sed '/^$/d') <(printf '%s\n' "$allowed" | sed '/^$/d'))
 
