@@ -12,7 +12,7 @@ export const clientPortalURL = (settings) =>
 export const portalBaseURL = (settings) =>
 	clientPortalURL(settings).replace(/\/+$/, "");
 
-export const licenceManageURL = (portalBase, licenceId, installId) => {
+export const licenceManageURL = (portalBase, { licenceId, installId } = {}) => {
 	if (licenceId) {
 		return `${portalBase}/patchmon/self-hosted/setup?licence=${encodeURIComponent(licenceId)}`;
 	}
