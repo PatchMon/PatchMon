@@ -5,11 +5,15 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"io/fs"
 	"net/url"
 	"os"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
+	eemigrations "github.com/PatchMon/PatchMon/server-source-code/ee/migrations"
 	pmmigrate "github.com/PatchMon/PatchMon/server-source-code/internal/migrate"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtest"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/policy"
@@ -68,18 +72,6 @@ func migrateTo(t *testing.T, open func(string) (*migrate.Migrate, error), dbURL 
 	defer func() { _, _ = m.Close() }()
 	if err := m.Migrate(version); err != nil && !errors.Is(err, migrate.ErrNoChange) {
 		t.Fatalf("migrate to %d: %v", version, err)
-	}
-}
-
-func steps(t *testing.T, open func(string) (*migrate.Migrate, error), dbURL string, n int) {
-	t.Helper()
-	m, err := open(dbURL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _, _ = m.Close() }()
-	if err := m.Steps(n); err != nil {
-		t.Fatalf("steps %d: %v", n, err)
 	}
 }
 
@@ -240,7 +232,7 @@ func TestPoliciesMigrationCopiesLegacyState(t *testing.T) {
 		t.Fatal(err)
 	}
 	exec(`UPDATE hosts SET docker_enabled = true, compliance_enabled = true, compliance_on_demand_only = false WHERE id = 'h-plain'`)
-	steps(t, pmmigrate.OpenEE, dbURL, -1)
+	migrateTo(t, pmmigrate.OpenEE, dbURL, lastEEBeforePolicies)
 	migrateTo(t, pmmigrate.Open, dbURL, lastCoreBeforePolicies)
 	var exists *string
 	if err := conn.QueryRow(ctx, `SELECT to_regclass('policies')::text`).Scan(&exists); err != nil || exists != nil {
@@ -313,9 +305,33 @@ func TestEEUpAloneBeforeCorePoliciesIsClean(t *testing.T) {
 	if err := m.Up(); err != nil {
 		t.Fatalf("ee up with core at %d: %v", lastCoreBeforePolicies, err)
 	}
-	if v, dirty, err := m.Version(); err != nil || dirty || v != lastEEBeforePolicies+1 {
+	if v, dirty, err := m.Version(); err != nil || dirty || v != latestEEVersion(t) {
 		t.Fatalf("ee version %d dirty %v err %v", v, dirty, err)
 	}
+}
+
+func latestEEVersion(t *testing.T) uint {
+	t.Helper()
+	entries, err := fs.ReadDir(eemigrations.FS, ".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var latest uint
+	for _, e := range entries {
+		head, _, ok := strings.Cut(e.Name(), "_")
+		if !ok || !strings.HasSuffix(e.Name(), ".up.sql") {
+			continue
+		}
+		n, err := strconv.ParseUint(head, 10, 32)
+		if err != nil {
+			t.Fatalf("migration %s: %v", e.Name(), err)
+		}
+		latest = max(latest, uint(n))
+	}
+	if latest <= lastEEBeforePolicies {
+		t.Fatalf("latest EE migration %d is not past %d", latest, lastEEBeforePolicies)
+	}
+	return latest
 }
 
 func assertValidSettings(t *testing.T, conn *pgx.Conn) {
