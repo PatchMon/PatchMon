@@ -38,7 +38,8 @@ func (s *Service) SeatCheck(ctx context.Context, h *models.Host) (func(context.C
 }
 
 func (s *Service) admitSeat(ctx context.Context, tx store.SeatTx, e Entitlements, h *models.Host, isNew bool) error {
-	if e.RegistryMaxHosts == nil && e.LicenceMaxHosts == nil {
+	licCap := e.licenceHostCap()
+	if e.RegistryMaxHosts == nil && licCap == nil {
 		return nil
 	}
 	held, err := tx.HeldByDeletedMachine(ctx, h.MachineID)
@@ -80,18 +81,18 @@ func (s *Service) admitSeat(ctx context.Context, tx store.SeatTx, e Entitlements
 			}
 		}
 	}
-	if e.LicenceMaxHosts != nil && seats >= *e.LicenceMaxHosts {
+	if licCap != nil && seats >= *licCap {
 		if e.OverLimit == licfmt.OverLimitBlock {
-			refuse, err := full(*e.LicenceMaxHosts)
+			refuse, err := full(*licCap)
 			if err != nil {
 				return err
 			}
 			if refuse {
-				return s.refusedHost(ctx, hostLimitRefusal(*e.LicenceMaxHosts, seats))
+				return s.refusedHost(ctx, hostLimitRefusal(*licCap, seats))
 			}
 			return nil
 		}
-		s.log.Warn("licence host limit exceeded; enrolling because the licence is in warn mode", "max_hosts", *e.LicenceMaxHosts, "active_hosts_30d", seats)
+		s.log.Warn("licence host limit exceeded; enrolling because the licence is in warn mode", "max_hosts", *licCap, "active_hosts_30d", seats)
 	}
 	return nil
 }

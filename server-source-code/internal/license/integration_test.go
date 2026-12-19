@@ -116,9 +116,12 @@ func cappedService(t *testing.T, d *database.DB, maxHosts int, mode string) (*Se
 	return svc, store.NewHostsStore(d).WithSeatPolicy(svc)
 }
 
-func raceCreate(t *testing.T, hosts *store.HostsStore, d *database.DB, n int) (created, refused int64) {
+func cloudCtx(d *database.DB) context.Context {
+	return hostctx.WithEntry(hostctx.WithDB(context.Background(), d), &hostctx.Entry{Host: ""})
+}
+
+func raceCreate(t *testing.T, ctx context.Context, hosts *store.HostsStore, n int) (created, refused int64) {
 	t.Helper()
-	ctx := hostctx.WithDB(context.Background(), d)
 	var wg sync.WaitGroup
 	for i := 0; i < n; i++ {
 		wg.Add(1)
@@ -157,7 +160,7 @@ func TestSeatCapHoldsUnderParallelEnrolment(t *testing.T) {
 	for i := 0; i < 4; i++ {
 		insertHost(t, d, "active", fmt.Sprintf("m-%d", i), time.Now().UTC())
 	}
-	created, refused := raceCreate(t, hosts, d, 50)
+	created, refused := raceCreate(t, cloudCtx(d), hosts, 50)
 	if created != 1 || refused != 49 || countHosts(t, d) != 5 {
 		t.Fatalf("created %d refused %d rows %d, want 1 49 5", created, refused, countHosts(t, d))
 	}
@@ -166,7 +169,7 @@ func TestSeatCapHoldsUnderParallelEnrolment(t *testing.T) {
 func TestWarnModeKeepsEnrolling(t *testing.T) {
 	d := pgtest.OpenEmpty(t)
 	_, hosts := cappedService(t, d, 2, licfmt.OverLimitWarn)
-	created, refused := raceCreate(t, hosts, d, 6)
+	created, refused := raceCreate(t, cloudCtx(d), hosts, 6)
 	if created != 6 || refused != 0 {
 		t.Fatalf("created %d refused %d, want 6 0", created, refused)
 	}
@@ -424,7 +427,7 @@ func loadHost(t *testing.T, d *database.DB, id string) *models.Host {
 func TestHostsOutsideTheSeatWindowMustTakeASeatAgain(t *testing.T) {
 	d := pgtest.OpenEmpty(t)
 	svc, _ := cappedService(t, d, 3, licfmt.OverLimitBlock)
-	ctx := hostctx.WithDB(context.Background(), d)
+	ctx := cloudCtx(d)
 	now := time.Now().UTC()
 	for i := 0; i < 3; i++ {
 		insertHost(t, d, "active", fmt.Sprintf("live-%d", i), now)
@@ -623,7 +626,7 @@ func parallelAdmit(t *testing.T, svc *Service, ctx context.Context, hosts []*mod
 func TestParallelStaleHostsNeverExceedTheCap(t *testing.T) {
 	d := pgtest.OpenEmpty(t)
 	svc, _ := cappedService(t, d, 3, licfmt.OverLimitBlock)
-	ctx := hostctx.WithDB(context.Background(), d)
+	ctx := cloudCtx(d)
 	var hosts []*models.Host
 	for i := 0; i < 9; i++ {
 		hosts = append(hosts, loadHost(t, d, insertHost(t, d, "active", fmt.Sprintf("stale-%d", i), time.Now().UTC().Add(-40*24*time.Hour))))
@@ -641,7 +644,7 @@ func TestParallelStaleHostsNeverExceedTheCap(t *testing.T) {
 func TestParallelReportsClaimingOneDeletedMachineTakeOneSeat(t *testing.T) {
 	d := pgtest.OpenEmpty(t)
 	svc, _ := cappedService(t, d, 1, licfmt.OverLimitBlock)
-	ctx := hostctx.WithDB(context.Background(), d)
+	ctx := cloudCtx(d)
 	exec(t, d, `INSERT INTO license_seat_ledger (machine_key, last_seen_at) VALUES ('deletedmachine', $1)`, time.Now().UTC())
 	var befores, afters []*models.Host
 	for i := 0; i < 5; i++ {
@@ -674,5 +677,64 @@ func TestReportedMachineIDWithNULIsSanitisedNotFatal(t *testing.T) {
 	}
 	if err := store.NewLicenseStore(d).TouchSeat(ctx, &mid, h.ID); err != nil {
 		t.Fatalf("ledger write with a NUL: %v", err)
+	}
+}
+
+func TestSelfHostedLicenceNeverCapsCoreHosts(t *testing.T) {
+	for _, mode := range []string{licfmt.OverLimitBlock, licfmt.OverLimitWarn} {
+		t.Run(mode, func(t *testing.T) {
+			d := pgtest.OpenEmpty(t)
+			svc, hosts := cappedService(t, d, 50, mode)
+			ctx := hostctx.WithDB(context.Background(), d)
+			e := svc.Entitlements(ctx)
+			if e.BlockingMaxHosts() != nil || e.MaxHosts != nil || e.LicenceMaxHosts == nil || *e.LicenceMaxHosts != 50 {
+				t.Fatalf("blocking %v max %v licence %v", e.BlockingMaxHosts(), e.MaxHosts, e.LicenceMaxHosts)
+			}
+			now := time.Now().UTC()
+			for i := 0; i < 52; i++ {
+				insertHost(t, d, "active", fmt.Sprintf("live-%d", i), now)
+			}
+			created, refused := raceCreate(t, ctx, hosts, 3)
+			if created != 3 || refused != 0 {
+				t.Fatalf("created %d refused %d past the licence max_hosts, want 3 0", created, refused)
+			}
+			silent := loadHost(t, d, insertHost(t, d, "active", "silent", now.Add(-40*24*time.Hour)))
+			if err := svc.AdmitHostChange(ctx, silent, silent); err != nil {
+				t.Fatalf("returning host refused on a self-hosted licence: %v", err)
+			}
+			exec(t, d, `UPDATE hosts SET read_only_at = CURRENT_TIMESTAMP WHERE friendly_name IN ('live-50', 'live-51')`)
+			svc.HostsChanged(ctx)
+			var readOnly int
+			scanOne(t, d, &readOnly, `SELECT count(*) FROM hosts WHERE read_only_at IS NOT NULL`)
+			if readOnly != 0 {
+				t.Fatalf("%d hosts still read-only on a self-hosted licence", readOnly)
+			}
+		})
+	}
+}
+
+func TestCloudLicenceCapStillBlocks(t *testing.T) {
+	d := pgtest.OpenEmpty(t)
+	svc, hosts := cappedService(t, d, 2, licfmt.OverLimitBlock)
+	ctx := cloudCtx(d)
+	if b := svc.Entitlements(ctx).BlockingMaxHosts(); b == nil || *b != 2 {
+		t.Fatalf("Cloud blocking limit %v, want 2", b)
+	}
+	now := time.Now().UTC()
+	for i := 0; i < 2; i++ {
+		insertHost(t, d, "active", fmt.Sprintf("live-%d", i), now)
+	}
+	created, refused := raceCreate(t, ctx, hosts, 3)
+	if created != 0 || refused != 3 {
+		t.Fatalf("created %d refused %d over a Cloud licence cap, want 0 3", created, refused)
+	}
+}
+
+func TestExpiredSelfHostedLicenceDoesNotCap(t *testing.T) {
+	n := 1
+	ro := Verified{State: StateReadOnly, Modules: []string{"macos"}, Payload: payload(nil, 30)}
+	ro.Payload.MaxHosts, ro.Payload.OverLimit = &n, licfmt.OverLimitBlock
+	if e := merge(nil, ro); e.BlockingMaxHosts() != nil || e.MaxHosts != nil {
+		t.Fatalf("read-only licence caps: blocking %v max %v", e.BlockingMaxHosts(), e.MaxHosts)
 	}
 }

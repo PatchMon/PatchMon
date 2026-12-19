@@ -96,6 +96,7 @@ type Status struct {
 	Online       map[string]any `json:"online"`
 	PendingTrial map[string]any `json:"pending_trial"`
 	EnvFilePath  *string        `json:"env_file_path"`
+	SupportTier  *string        `json:"support_tier"`
 	Actions      map[string]any `json:"actions"`
 }
 
@@ -110,8 +111,11 @@ func daysUntil(t, now time.Time) *int {
 	return &d
 }
 
+const macOSLimitKey = "macos"
+
 type usageView struct {
 	seats  int
+	macs   int
 	limits map[string]int
 }
 
@@ -133,6 +137,15 @@ func (s *Service) usageView(ctx context.Context) (usageView, error) {
 			}
 			out.limits[l.Key] = u
 		}
+		if u, ok := out.limits[macOSLimitKey]; ok {
+			out.macs = u
+			return nil
+		}
+		by, err := tx.PlatformCounts(ctx)
+		if err != nil {
+			return err
+		}
+		out.macs = by["darwin"]
 		return nil
 	})
 	return out, err
@@ -187,6 +200,7 @@ func (s *Service) Status(ctx context.Context) (*Status, error) {
 	over := e.MaxHosts != nil && u.seats > *e.MaxHosts
 	out.Seats = map[string]any{
 		"active_hosts_30d":   u.seats,
+		"macos_agents":       u.macs,
 		"max_hosts":          e.MaxHosts,
 		"licence_max_hosts":  e.LicenceMaxHosts,
 		"registry_max_hosts": e.RegistryMaxHosts,
@@ -235,6 +249,9 @@ func (s *Service) Status(ctx context.Context) (*Status, error) {
 	if s.cfg.File != "" {
 		p := s.cfg.File
 		out.EnvFilePath = &p
+	}
+	if t := supportTier(st.SupportTier); t != "" && v.Usable() {
+		out.SupportTier = &t
 	}
 	mutable := s.guardMutation(ctx) == nil && st.Source != SourceProvisioned
 	onlineOK := mutable && s.cfg.OnlineAvailable()

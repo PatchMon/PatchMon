@@ -12,6 +12,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import SettingsLicence, {
 	claimConfirmOptions,
 	claimFromHash,
+	installUsage,
 	MAX_LICENCE_FILE_BYTES,
 	newSignupState,
 	SIGNUP_STATE_KEY,
@@ -84,6 +85,7 @@ const base = {
 	install: { install_id: "6b1d2f0e-8c4a-4e57-9a1b-3c2d4e5f6a7b" },
 	seats: {
 		active_hosts_30d: 12,
+		macos_agents: 2,
 		max_hosts: null,
 		registry_max_hosts: null,
 		over: false,
@@ -290,6 +292,8 @@ describe("SettingsLicence states", () => {
 			);
 			expect(url.searchParams.get("product")).toBe("patchmon");
 			expect(url.searchParams.get("intent")).toBe("selfhosted");
+			expect(url.searchParams.get("hosts")).toBe("12");
+			expect(url.searchParams.get("macs")).toBe("2");
 			expect(url.searchParams.get("install")).toBe(base.install.install_id);
 			expect(url.searchParams.get("return")).toBe(
 				"https://patchmon.example.invalid",
@@ -318,7 +322,7 @@ describe("SettingsLicence states", () => {
 		expect(screen.queryByRole("link", { name: "Buy PRO" })).toBeNull();
 	});
 
-	it("renders an active online licence with plan, term and over-limit mode", async () => {
+	it("renders an active online licence with plan and term", async () => {
 		renderPage({
 			...base,
 			state: "active",
@@ -334,9 +338,7 @@ describe("SettingsLicence states", () => {
 		).toBeInTheDocument();
 		expect(screen.getByText("pro plan · Example Ltd")).toBeInTheDocument();
 		expect(screen.getByText(/364 days left/)).toBeInTheDocument();
-		expect(
-			screen.getByText("Hosts over the limit: still enrolled, with a warning"),
-		).toBeInTheDocument();
+		expect(screen.queryByText(/Hosts over the limit/)).toBeNull();
 		expect(screen.getByText("Ending 7KQ2")).toBeInTheDocument();
 		expect(
 			screen.queryByText("Or start a 14-day PRO trial here"),
@@ -376,15 +378,15 @@ describe("SettingsLicence states", () => {
 		expect(await screen.findByText("Charity")).toHaveClass("badge-secondary");
 	});
 
-	it("shows the block mode text", async () => {
+	it("shows no over-limit mode line on a self-hosted licence", async () => {
 		renderPage({
 			...base,
 			state: "active",
 			licence: { ...licence, over_limit: "block" },
 		});
-		expect(
-			await screen.findByText("Hosts over the limit: refused"),
-		).toBeInTheDocument();
+		await screen.findByText("Active");
+		expect(screen.queryByText(/Hosts over the limit/)).toBeNull();
+		expect(screen.queryByText(/refused/)).toBeNull();
 	});
 
 	it("says new hosts are refused when a managed licence is over its limit", async () => {
@@ -405,17 +407,64 @@ describe("SettingsLicence states", () => {
 		expect(screen.queryByText(/Existing hosts keep working/)).toBeNull();
 	});
 
-	it("says hosts above the limit are read-only in block mode", async () => {
+	it("names the module limit on a self-hosted licence, without refused or read-only wording", async () => {
 		renderPage({
 			...base,
 			state: "active",
 			source: "online",
 			licence: { ...licence, over_limit: "block" },
+			limits: [
+				{
+					key: "macos",
+					label: "macOS agents",
+					module: "macos",
+					limit: 3,
+					used: 4,
+					over: true,
+					enforced: true,
+				},
+			],
+		});
+		expect(
+			await screen.findByText(
+				"You are over a licence limit: macOS agents. Remove hosts that use it, or raise the limit.",
+			),
+		).toBeInTheDocument();
+		expect(screen.queryByText(/refused/)).toBeNull();
+		expect(screen.queryByText(/read-only\./)).toBeNull();
+	});
+
+	it("uses the refused wording for an unmanaged context over its host cap", async () => {
+		renderPage({
+			...base,
+			managed: false,
 			seats: { ...base.seats, active_hosts_30d: 30, max_hosts: 25, over: true },
 		});
 		expect(
-			await screen.findByText(/Hosts above the limit are read-only\./),
+			await screen.findByText(/New hosts are refused until you remove hosts/),
 		).toBeInTheDocument();
+		expect(screen.queryByText(/limit: \./)).toBeNull();
+	});
+
+	it("shows the support tier for a licensed install, and nothing when the server sends none", async () => {
+		const { unmount } = renderPage({
+			...base,
+			state: "active",
+			source: "online",
+			licence,
+			support_tier: "priority",
+		});
+		expect(await screen.findByText("Support: Priority")).toBeInTheDocument();
+		unmount();
+		renderPage({ ...base, state: "active", source: "online", licence });
+		await screen.findByText("Active");
+		expect(screen.queryByText(/^Support:/)).toBeNull();
+	});
+
+	it("shows no support tier on a Community install", async () => {
+		renderPage({ ...base, support_tier: "community" });
+		await screen.findByText("Modules");
+		expect(screen.queryByText(/^Support:/)).toBeNull();
 	});
 
 	it("hides the over-limit line on a managed licence", async () => {
@@ -1114,6 +1163,69 @@ describe("licence signup link", () => {
 		const b = newSignupState();
 		expect(a).toMatch(/^[A-Za-z0-9_-]{43}$/);
 		expect(a).not.toBe(b);
+	});
+
+	it("adds hosts and macs only when they are whole numbers", () => {
+		const base =
+			"https://portal.example.invalid/customer-signup?product=patchmon&intent=selfhosted&install=i&return=r&state=s";
+		expect(
+			signupURL("https://portal.example.invalid", "i", "r", "s", {
+				hosts: 12,
+				macs: 3,
+			}),
+		).toBe(`${base}&hosts=12&macs=3`);
+		expect(
+			signupURL("https://portal.example.invalid", "i", "r", "s", { hosts: 0 }),
+		).toBe(`${base}&hosts=0`);
+		expect(
+			signupURL("https://portal.example.invalid", "i", "r", "s", {
+				hosts: 1.5,
+				macs: "4",
+			}),
+		).toBe(base);
+		expect(
+			signupURL("https://portal.example.invalid", "i", "r", "s", {
+				hosts: undefined,
+				macs: null,
+			}),
+		).toBe(base);
+		expect(signupURL("https://portal.example.invalid", "i", "r", "s")).toBe(
+			base,
+		);
+	});
+
+	it("clamps hosts and macs to 0..100000", () => {
+		const url = new URL(
+			signupURL("https://portal.example.invalid", "i", "r", "s", {
+				hosts: 250000,
+				macs: -2,
+			}),
+		);
+		expect(url.searchParams.get("hosts")).toBe("100000");
+		expect(url.searchParams.get("macs")).toBe("0");
+		expect(
+			new URL(
+				signupURL("https://portal.example.invalid", "i", "r", "s", {
+					hosts: 100000,
+				}),
+			).searchParams.get("hosts"),
+		).toBe("100000");
+	});
+
+	it("takes hosts from the 30-day seats and macs from the enrolled macOS agents", () => {
+		expect(
+			installUsage({
+				seats: { active_hosts_30d: 12, macos_agents: 3 },
+				limits: [{ key: "macos", used: 9 }],
+			}),
+		).toEqual({ hosts: 12, macs: 3 });
+		expect(
+			installUsage({ seats: { active_hosts_30d: 12, macos_agents: 0 } }),
+		).toEqual({ hosts: 12, macs: 0 });
+		expect(installUsage({ seats: {}, limits: [] })).toEqual({
+			hosts: undefined,
+			macs: undefined,
+		});
 	});
 
 	it("URL-encodes every value", () => {

@@ -26,10 +26,12 @@ func TestBlockingMaxHosts(t *testing.T) {
 		want *int
 	}{
 		{"no limit", Entitlements{}, nil},
-		{"licence in warn mode does not block", Entitlements{LicenceMaxHosts: intp(10), OverLimit: licfmt.OverLimitWarn}, nil},
-		{"licence in block mode", Entitlements{LicenceMaxHosts: intp(10), OverLimit: licfmt.OverLimitBlock}, intp(10)},
-		{"registry limit always blocks", Entitlements{RegistryMaxHosts: intp(5), LicenceMaxHosts: intp(50), OverLimit: licfmt.OverLimitWarn}, intp(5)},
-		{"lower of the two in block mode", Entitlements{RegistryMaxHosts: intp(50), LicenceMaxHosts: intp(10), OverLimit: licfmt.OverLimitBlock}, intp(10)},
+		{"Cloud licence in warn mode does not block", Entitlements{Cloud: true, LicenceMaxHosts: intp(10), OverLimit: licfmt.OverLimitWarn}, nil},
+		{"Cloud licence in block mode", Entitlements{Cloud: true, LicenceMaxHosts: intp(10), OverLimit: licfmt.OverLimitBlock}, intp(10)},
+		{"registry limit always blocks", Entitlements{Cloud: true, RegistryMaxHosts: intp(5), LicenceMaxHosts: intp(50), OverLimit: licfmt.OverLimitWarn}, intp(5)},
+		{"lower of the two in block mode", Entitlements{Cloud: true, RegistryMaxHosts: intp(50), LicenceMaxHosts: intp(10), OverLimit: licfmt.OverLimitBlock}, intp(10)},
+		{"self-hosted licence in block mode never blocks", Entitlements{LicenceMaxHosts: intp(50), OverLimit: licfmt.OverLimitBlock}, nil},
+		{"self-hosted licence in warn mode never blocks", Entitlements{LicenceMaxHosts: intp(50), OverLimit: licfmt.OverLimitWarn}, nil},
 	}
 	for _, c := range cases {
 		got := c.e.BlockingMaxHosts()
@@ -239,7 +241,7 @@ func TestLoweredLimitMakesTheNewestHostsReadOnly(t *testing.T) {
 func TestWarnModeAndNoLimitLeaveHostsAlone(t *testing.T) {
 	d := pgtest.OpenEmpty(t)
 	svc, _ := cappedService(t, d, 2, licfmt.OverLimitWarn)
-	ctx := hostctx.WithDB(context.Background(), d)
+	ctx := cloudCtx(d)
 	now := time.Now().UTC()
 	for i := 0; i < 5; i++ {
 		enrol(t, d, fmt.Sprintf("host-%d", i), now.Add(time.Duration(i-10)*time.Hour), now)
@@ -258,7 +260,7 @@ func TestWarnModeAndNoLimitLeaveHostsAlone(t *testing.T) {
 func TestReturningHostOverTheLimitBecomesReadOnly(t *testing.T) {
 	d := pgtest.OpenEmpty(t)
 	svc, _ := cappedService(t, d, 2, licfmt.OverLimitBlock)
-	ctx := hostctx.WithDB(context.Background(), d)
+	ctx := cloudCtx(d)
 	now := time.Now().UTC()
 	enrol(t, d, "live-0", now.Add(-3*time.Hour), now)
 	enrol(t, d, "live-1", now.Add(-2*time.Hour), now)
@@ -279,7 +281,7 @@ func TestReturningHostOverTheLimitBecomesReadOnly(t *testing.T) {
 func TestReturningHostIsAdmittedWhenOnlyDeletedMachinesFillTheLimit(t *testing.T) {
 	d := pgtest.OpenEmpty(t)
 	svc, _ := cappedService(t, d, 2, licfmt.OverLimitBlock)
-	ctx := hostctx.WithDB(context.Background(), d)
+	ctx := cloudCtx(d)
 	now := time.Now().UTC()
 	enrol(t, d, "live-0", now.Add(-3*time.Hour), now)
 	exec(t, d, `INSERT INTO license_seat_ledger (machine_key, last_seen_at, last_host_id) VALUES ('deletedmachine', CURRENT_TIMESTAMP, 'gone')`)
@@ -294,7 +296,7 @@ func TestRemovalIsOffUnlessEnabledAndRunsOnce(t *testing.T) {
 	d := pgtest.OpenEmpty(t)
 	svc, _ := cappedService(t, d, 1, licfmt.OverLimitBlock)
 	svc.SetDeps(Deps{Audit: store.NewAuditLogsStore(d)})
-	ctx := hostctx.WithDB(context.Background(), d)
+	ctx := cloudCtx(d)
 	now := time.Now().UTC()
 	enrol(t, d, "keeps", now.Add(-50*24*time.Hour), now)
 	enrol(t, d, "recent", now.Add(-20*24*time.Hour), now.Add(-10*24*time.Hour))
@@ -327,7 +329,7 @@ func TestUsageReportsReadOnlyHosts(t *testing.T) {
 	d := pgtest.OpenEmpty(t)
 	svc, _ := cappedService(t, d, 1, licfmt.OverLimitBlock)
 	svc.cfg.ReadOnlyRemoval, svc.cfg.ReadOnlyRemovalDays, svc.cfg.ReadOnlyWarningDays = true, 30, 7
-	ctx := hostctx.WithDB(context.Background(), d)
+	ctx := cloudCtx(d)
 	now := time.Now().UTC()
 	enrol(t, d, "keeps", now.Add(-50*24*time.Hour), now)
 	u, err := svc.usage(ctx)

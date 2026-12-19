@@ -722,7 +722,8 @@ CREATE TABLE IF NOT EXISTS license_state (
     trial_request_expires_at TIMESTAMP(3),
     trial_email TEXT,
     updated_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    updated_by_user_id TEXT
+    updated_by_user_id TEXT,
+    support_tier TEXT
 );
 
 -- license_documents

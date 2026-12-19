@@ -39,6 +39,7 @@ type LicenseState struct {
 	TrialRequestExpiresAt *time.Time
 	TrialEmail            string
 	UpdatedAt             *time.Time
+	SupportTier           string
 }
 
 // InstallIdentity is the immutable identity of one context's database.
@@ -62,6 +63,7 @@ type StoredDocument struct {
 	ActivationTokenEnc string
 	NextRefreshAt      *time.Time
 	ServerNotices      []byte
+	SupportTier        string
 	EnvFileMtime       *time.Time
 	UpdatedByUserID    string
 	VerifiedAt         time.Time
@@ -201,6 +203,7 @@ func (s *LicenseStore) State(ctx context.Context) (*LicenseState, error) {
 		TrialRequestExpiresAt: tsPtr(r.TrialRequestExpiresAt),
 		TrialEmail:            strOrEmpty(r.TrialEmail),
 		UpdatedAt:             tsPtr(r.UpdatedAt),
+		SupportTier:           strOrEmpty(r.SupportTier),
 	}, nil
 }
 
@@ -246,6 +249,7 @@ func (s *LicenseStore) storeDocument(ctx context.Context, doc StoredDocument, ex
 		NextRefreshAt:      pgtime.FromPtr(doc.NextRefreshAt),
 		LastRefreshOkAt:    lastOK,
 		ServerNotices:      doc.ServerNotices,
+		SupportTier:        nilIfEmpty(doc.SupportTier),
 		EnvFileMtime:       pgtime.FromPtr(doc.EnvFileMtime),
 		UpdatedByUserID:    nilIfEmpty(doc.UpdatedByUserID),
 		VerifiedAt:         pgtime.From(doc.VerifiedAt),
@@ -293,6 +297,7 @@ func (s *LicenseStore) StoreRefreshed(ctx context.Context, expectedRevision int6
 		ActivationTokenEnc: nilIfEmpty(doc.ActivationTokenEnc),
 		NextRefreshAt:      pgtime.FromPtr(doc.NextRefreshAt),
 		ServerNotices:      doc.ServerNotices,
+		SupportTier:        nilIfEmpty(doc.SupportTier),
 		ExpectedRevision:   expectedRevision,
 	})
 	if err != nil {

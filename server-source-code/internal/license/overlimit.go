@@ -27,11 +27,11 @@ const (
 // RefusalRetryAfter is how long a refused agent is asked to wait before it calls again.
 const RefusalRetryAfter = 6 * time.Hour
 
-// BlockingMaxHosts is the host limit that refuses hosts: the registry limit, and the licence limit in block mode.
+// BlockingMaxHosts is the host limit that refuses hosts: the registry limit, and on Cloud the licence limit in block mode.
 func (e Entitlements) BlockingMaxHosts() *int {
 	limit := e.RegistryMaxHosts
-	if e.LicenceMaxHosts != nil && e.OverLimit == licfmt.OverLimitBlock {
-		limit = minCap(limit, e.LicenceMaxHosts)
+	if lic := e.licenceHostCap(); lic != nil && e.OverLimit == licfmt.OverLimitBlock {
+		limit = minCap(limit, lic)
 	}
 	return limit
 }

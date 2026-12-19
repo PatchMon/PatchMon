@@ -39,6 +39,7 @@ UPDATE license_state SET
     refresh_failures = 0,
     refresh_blocked_reason = NULL,
     server_notices = NULL,
+    support_tier = NULL,
     env_file_mtime = NULL,
     trial_request_id = NULL,
     trial_request_expires_at = NULL,
@@ -70,6 +71,7 @@ UPDATE license_state SET
     refresh_failures = 0,
     refresh_blocked_reason = NULL,
     server_notices = NULL,
+    support_tier = NULL,
     env_file_mtime = NULL,
     trial_request_id = NULL,
     trial_request_expires_at = NULL,
@@ -234,7 +236,7 @@ func (q *Queries) GetLicenseRevision(ctx context.Context) (int64, error) {
 }
 
 const getLicenseState = `-- name: GetLicenseState :one
-SELECT id, revision, source, token, doc_issued_at, high_water_at, clock_high_water_at, licence_key_enc, licence_key_hint, activation_id, activation_token_enc, next_refresh_at, last_refresh_attempt_at, last_refresh_ok_at, last_refresh_error, refresh_failures, refresh_blocked_reason, server_notices, env_file_mtime, trial_request_id, trial_request_expires_at, trial_email, updated_at, updated_by_user_id FROM license_state WHERE id = 1
+SELECT id, revision, source, token, doc_issued_at, high_water_at, clock_high_water_at, licence_key_enc, licence_key_hint, activation_id, activation_token_enc, next_refresh_at, last_refresh_attempt_at, last_refresh_ok_at, last_refresh_error, refresh_failures, refresh_blocked_reason, server_notices, env_file_mtime, trial_request_id, trial_request_expires_at, trial_email, updated_at, updated_by_user_id, support_tier FROM license_state WHERE id = 1
 `
 
 func (q *Queries) GetLicenseState(ctx context.Context) (LicenseState, error) {
@@ -265,6 +267,7 @@ func (q *Queries) GetLicenseState(ctx context.Context) (LicenseState, error) {
 		&i.TrialEmail,
 		&i.UpdatedAt,
 		&i.UpdatedByUserID,
+		&i.SupportTier,
 	)
 	return i, err
 }
@@ -679,18 +682,19 @@ UPDATE license_state SET
     refresh_failures = 0,
     refresh_blocked_reason = NULL,
     server_notices = $10,
-    env_file_mtime = $11,
+    support_tier = $11,
+    env_file_mtime = $12,
     trial_request_id = NULL,
     trial_request_expires_at = NULL,
     trial_email = NULL,
     clock_high_water_at = CASE
         WHEN clock_high_water_at IS NOT NULL AND $3::timestamp >= clock_high_water_at - interval '48 hours'
-            THEN LEAST(clock_high_water_at, GREATEST($3::timestamp, $12::timestamp))
+            THEN LEAST(clock_high_water_at, GREATEST($3::timestamp, $13::timestamp))
         ELSE clock_high_water_at
     END,
     updated_at = CURRENT_TIMESTAMP,
-    updated_by_user_id = $13
-WHERE id = 1 AND ($14::bigint IS NULL OR revision = $14::bigint)
+    updated_by_user_id = $14
+WHERE id = 1 AND ($15::bigint IS NULL OR revision = $15::bigint)
 RETURNING revision
 `
 
@@ -705,6 +709,7 @@ type StoreLicenseDocumentParams struct {
 	NextRefreshAt      pgtype.Timestamp `json:"next_refresh_at"`
 	LastRefreshOkAt    pgtype.Timestamp `json:"last_refresh_ok_at"`
 	ServerNotices      []byte           `json:"server_notices"`
+	SupportTier        *string          `json:"support_tier"`
 	EnvFileMtime       pgtype.Timestamp `json:"env_file_mtime"`
 	VerifiedAt         pgtype.Timestamp `json:"verified_at"`
 	UpdatedByUserID    *string          `json:"updated_by_user_id"`
@@ -723,6 +728,7 @@ func (q *Queries) StoreLicenseDocument(ctx context.Context, arg StoreLicenseDocu
 		arg.NextRefreshAt,
 		arg.LastRefreshOkAt,
 		arg.ServerNotices,
+		arg.SupportTier,
 		arg.EnvFileMtime,
 		arg.VerifiedAt,
 		arg.UpdatedByUserID,
@@ -748,8 +754,9 @@ UPDATE license_state SET
     refresh_failures = 0,
     refresh_blocked_reason = NULL,
     server_notices = $6,
+    support_tier = COALESCE($7, support_tier),
     updated_at = CURRENT_TIMESTAMP
-WHERE id = 1 AND revision = $7
+WHERE id = 1 AND revision = $8
 `
 
 type StoreRefreshedDocumentParams struct {
@@ -759,6 +766,7 @@ type StoreRefreshedDocumentParams struct {
 	ActivationTokenEnc *string          `json:"activation_token_enc"`
 	NextRefreshAt      pgtype.Timestamp `json:"next_refresh_at"`
 	ServerNotices      []byte           `json:"server_notices"`
+	SupportTier        *string          `json:"support_tier"`
 	ExpectedRevision   int64            `json:"expected_revision"`
 }
 
@@ -770,6 +778,7 @@ func (q *Queries) StoreRefreshedDocument(ctx context.Context, arg StoreRefreshed
 		arg.ActivationTokenEnc,
 		arg.NextRefreshAt,
 		arg.ServerNotices,
+		arg.SupportTier,
 		arg.ExpectedRevision,
 	)
 	if err != nil {

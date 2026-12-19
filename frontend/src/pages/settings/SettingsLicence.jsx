@@ -39,12 +39,13 @@ import {
 	limitValueText,
 	moduleSourceText,
 	moduleStateBadge,
-	overLimitModeText,
+	overLimitNoticeText,
 	poolIncludedText,
 	poolUsageText,
 	sourceLabel,
 	statusBadge,
 	statusSummary,
+	supportTierText,
 	usageText,
 	visibleLimits,
 } from "../../utils/licenceDisplay";
@@ -245,13 +246,10 @@ const StatusCard = ({ status, onRelease, releasing }) => {
 	const installId = status.install?.install_id;
 	const seats = status.seats ?? {};
 	const limits = visibleLimits(status.limits);
-	const overLimitMode = overLimitModeText(
-		licence?.over_limit,
-		status.managed === true,
-	);
 	const community = licence?.plan === "community";
 	const termEnd = community ? null : formatLicenceDate(licence?.term_end);
 	const documentEnd = formatLicenceDate(licence?.expires);
+	const supportText = licence ? supportTierText(status.support_tier) : null;
 	const lastChecked = status.online?.last_ok;
 
 	const pillCount =
@@ -310,7 +308,7 @@ const StatusCard = ({ status, onRelease, releasing }) => {
 							` Last checked ${formatRelativeTime(lastChecked)}.`}
 					</p>
 				)}
-				{overLimitMode && <p>{overLimitMode}</p>}
+				{supportText && <p>{supportText}</p>}
 				{status.managed && <p>Your licence is managed by PatchMon Cloud.</p>}
 				{status.source === "env_file" && (
 					<p>
@@ -413,11 +411,7 @@ const StatusCard = ({ status, onRelease, releasing }) => {
 			</div>
 
 			{(seats.over || limits.some((l) => l.over)) && (
-				<Notice tone="danger">
-					{licence?.over_limit === "block" || status.managed === true
-						? "You are over a licence limit. New hosts are refused until you remove hosts or raise the limit. Hosts above the limit are read-only."
-						: "You are over a licence limit. New hosts are still accepted. Remove hosts or raise the limit."}
-				</Notice>
+				<Notice tone="danger">{overLimitNoticeText(status, limits)}</Notice>
 			)}
 
 			<div className="flex flex-col gap-3 border-t border-secondary-200 dark:border-secondary-600 pt-4 sm:flex-row sm:items-end sm:justify-between">
@@ -943,7 +937,14 @@ export const newSignupState = () => {
 		.replace(/=+$/, "");
 };
 
-export const signupURL = (portalBase, installId, returnURL, state) => {
+const MAX_USAGE_PARAM = 100000;
+
+export const installUsage = (status) => ({
+	hosts: status?.seats?.active_hosts_30d,
+	macs: status?.seats?.macos_agents,
+});
+
+export const signupURL = (portalBase, installId, returnURL, state, usage) => {
 	const params = new URLSearchParams({
 		product: "patchmon",
 		intent: "selfhosted",
@@ -951,16 +952,24 @@ export const signupURL = (portalBase, installId, returnURL, state) => {
 		return: returnURL ?? "",
 		state,
 	});
+	for (const key of ["hosts", "macs"]) {
+		const value = usage?.[key];
+		if (Number.isInteger(value)) {
+			params.set(key, String(Math.min(Math.max(value, 0), MAX_USAGE_PARAM)));
+		}
+	}
 	return `${portalBase}/customer-signup?${params.toString()}`;
 };
 
-const GetLicenceCard = ({ portalBase, installId, returnURL }) => {
+const GetLicenceCard = ({ portalBase, installId, returnURL, usage }) => {
 	const handleClick = () => {
 		const state = newSignupState();
 		try {
 			sessionStorage.setItem(SIGNUP_STATE_KEY, state);
 		} catch {}
-		window.location.assign(signupURL(portalBase, installId, returnURL, state));
+		window.location.assign(
+			signupURL(portalBase, installId, returnURL, state, usage),
+		);
 	};
 	return (
 		<div className="card p-4 sm:p-6 flex flex-col gap-3">
@@ -1397,6 +1406,7 @@ const SettingsLicence = () => {
 					portalBase={portalBase}
 					installId={status.install?.install_id}
 					returnURL={window.location.origin}
+					usage={installUsage(status)}
 				/>
 			)}
 

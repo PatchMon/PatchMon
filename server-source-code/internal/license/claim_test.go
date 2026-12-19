@@ -13,6 +13,7 @@ import (
 	"time"
 
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/license/licfmt"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtest"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/util"
@@ -88,6 +89,9 @@ type fakeClaimServer struct {
 	tokens    atomic.Int32
 	inspects  atomic.Int32
 	onRedeem  atomic.Value
+	tier      atomic.Value
+	signDoc   func(*licfmt.Payload) string
+	installID string
 }
 
 func claimFixture(t *testing.T) (*Service, context.Context, *store.LicenseStore, *recordingAuditor, *fakeClaimServer) {
@@ -106,9 +110,10 @@ func claimFixture(t *testing.T) (*Service, context.Context, *store.LicenseStore,
 	if err != nil {
 		t.Fatal(err)
 	}
-	f := &fakeClaimServer{}
+	f := &fakeClaimServer{installID: id.InstallID, signDoc: func(p *licfmt.Payload) string { return sign(t, priv, p) }}
 	f.licenceID.Store(testLicenceID)
 	f.fail.Store("")
+	f.tier.Store("")
 	f.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/v1/release" {
 			f.releases.Add(1)
@@ -154,11 +159,15 @@ func claimFixture(t *testing.T) (*Service, context.Context, *store.LicenseStore,
 		p.InstallID, p.Issued, p.NotBefore = id.InstallID, now.Add(-time.Minute), now.Add(-time.Minute)
 		p.Expires, p.TermEnd = now.Add(30*24*time.Hour), now.Add(30*24*time.Hour)
 		n := f.tokens.Add(1)
-		_ = json.NewEncoder(w).Encode(map[string]any{
+		body := map[string]any{
 			"activation_id": "act_claim", "activation_token": "tok_claim_" + string(rune('0'+n)),
 			"licence": map[string]string{"token": sign(t, priv, p)}, "refresh_after": now.Add(24 * time.Hour),
 			"licence_key": testKeyText,
-		})
+		}
+		if tier, _ := f.tier.Load().(string); tier != "" {
+			body["support_tier"] = tier
+		}
+		_ = json.NewEncoder(w).Encode(body)
 	}))
 	t.Cleanup(f.Close)
 	svc := NewService(st, kr, nil, Config{ServerURL: f.URL, Online: true, allowLocalHTTP: true, ProductVersion: "2.2.0"}, nil)
@@ -407,5 +416,137 @@ func TestCleanClaimText(t *testing.T) {
 	}
 	if n := len([]rune(cleanClaimText(long))); n != claimTextMaxRunes {
 		t.Errorf("capped length %d runes", n)
+	}
+}
+
+func TestSupportTierAcceptsOnlyKnownValues(t *testing.T) {
+	for in, want := range map[string]string{"community": "community", "standard": "standard", "priority": "priority", "": "", "gold": "", "Priority": ""} {
+		if got := supportTier(in); got != want {
+			t.Errorf("supportTier(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestActivationResponseCarriesTheSupportTier(t *testing.T) {
+	var r activationResponse
+	if err := json.Unmarshal([]byte(`{"activation_id":"a","support_tier":"standard"}`), &r); err != nil || r.SupportTier != "standard" {
+		t.Fatalf("support tier %q, %v", r.SupportTier, err)
+	}
+	if err := json.Unmarshal([]byte(`{"activation_id":"a"}`), &r); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestClaimStoresTheSupportTierAndStatusShowsIt(t *testing.T) {
+	svc, ctx, st, _, f := claimFixture(t)
+	f.tier.Store("priority")
+	if err := svc.RedeemClaim(ctx, "", testClaimCode, false); err != nil {
+		t.Fatal(err)
+	}
+	state, err := st.State(ctx)
+	if err != nil || state.SupportTier != "priority" {
+		t.Fatalf("stored support tier %q, %v", state.SupportTier, err)
+	}
+	status, err := svc.Status(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status.SupportTier == nil || *status.SupportTier != "priority" {
+		t.Fatalf("status support tier %v", status.SupportTier)
+	}
+	if macs, ok := status.Seats["macos_agents"].(int); !ok || macs != 0 {
+		t.Fatalf("macos_agents %#v", status.Seats["macos_agents"])
+	}
+	f.tier.Store("")
+	if err := svc.RedeemClaim(ctx, "", testClaimCode, false); err != nil {
+		t.Fatal(err)
+	}
+	status, err = svc.Status(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status.SupportTier == nil || *status.SupportTier != "priority" {
+		t.Fatalf("last known support tier not kept after a response without one: %v", status.SupportTier)
+	}
+	f.tier.Store("standard")
+	if err := svc.RedeemClaim(ctx, "", testClaimCode, false); err != nil {
+		t.Fatal(err)
+	}
+	if state, err := st.State(ctx); err != nil || state.SupportTier != "standard" {
+		t.Fatalf("support tier after a new value %q, %v", state.SupportTier, err)
+	}
+	if err := st.Clear(ctx, ""); err != nil {
+		t.Fatal(err)
+	}
+	if state, err := st.State(ctx); err != nil || state.SupportTier != "" {
+		t.Fatalf("support tier after clearing %q, %v", state.SupportTier, err)
+	}
+}
+
+func TestSupportTierFollowsTheLicence(t *testing.T) {
+	svc, ctx, st, _, f := claimFixture(t)
+	tier := func() string {
+		t.Helper()
+		state, err := st.State(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return state.SupportTier
+	}
+	f.tier.Store("priority")
+	if err := svc.RedeemClaim(ctx, "", testClaimCode, false); err != nil {
+		t.Fatal(err)
+	}
+	state, err := st.State(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	next := now.Add(24 * time.Hour)
+	if err := st.StoreRefreshed(ctx, state.Revision, store.StoredDocument{Token: state.Token, IssuedAt: now, NextRefreshAt: &next}); err != nil {
+		t.Fatal(err)
+	}
+	if got := tier(); got != "priority" {
+		t.Fatalf("after a refresh without a tier: %q", got)
+	}
+	f.tier.Store("")
+	if err := svc.RedeemClaim(ctx, "", testClaimCode, false); err != nil {
+		t.Fatal(err)
+	}
+	if got := tier(); got != "priority" {
+		t.Fatalf("after the same licence was activated again without a tier: %q", got)
+	}
+	f.licenceID.Store(otherLicenceID)
+	if err := svc.RedeemClaim(ctx, "", testClaimCode, false); err != nil {
+		t.Fatal(err)
+	}
+	if got := tier(); got != "" {
+		t.Fatalf("an activation of a different licence without a tier kept %q", got)
+	}
+}
+
+func TestUploadingADifferentLicenceDropsTheSupportTier(t *testing.T) {
+	svc, ctx, _, _, f := claimFixture(t)
+	f.tier.Store("priority")
+	if err := svc.RedeemClaim(ctx, "", testClaimCode, false); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Truncate(time.Second)
+	p := payload([]string{"core"}, 30)
+	p.LicenceID, p.DocID = otherLicenceID, "ldoc_00000000000000000000000009"
+	p.InstallID, p.Issued, p.NotBefore = f.installID, now.Add(-time.Minute), now.Add(-time.Minute)
+	p.Expires, p.TermEnd = now.Add(30*24*time.Hour), now.Add(30*24*time.Hour)
+	if err := svc.Upload(ctx, "", f.signDoc(p)); err != nil {
+		t.Fatal(err)
+	}
+	status, err := svc.Status(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status.Licence == nil || status.Licence.LicenceID != otherLicenceID {
+		t.Fatalf("uploaded licence not current: %+v", status.Licence)
+	}
+	if status.SupportTier != nil {
+		t.Fatalf("a different licence inherited the support tier %q", *status.SupportTier)
 	}
 }

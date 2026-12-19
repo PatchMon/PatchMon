@@ -151,6 +151,7 @@ type activationResponse struct {
 	Licence         signedLicence `json:"licence"`
 	RefreshAfter    time.Time     `json:"refresh_after"`
 	Notices         []Notice      `json:"notices"`
+	SupportTier     string        `json:"support_tier"`
 }
 
 type claimRedeemResponse struct {

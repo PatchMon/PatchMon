@@ -94,12 +94,28 @@ export const FLAG_TEXT = {
 	refresh_failing: "The last attempts to renew this licence online failed.",
 };
 
-export const overLimitModeText = (mode, managed = false) => {
-	if (managed) return null;
-	if (mode === "block") return "Hosts over the limit: refused";
-	if (mode === "warn")
-		return "Hosts over the limit: still enrolled, with a warning";
-	return null;
+const SUPPORT_TIER_TEXT = {
+	community: "Community",
+	standard: "Standard",
+	priority: "Priority",
+};
+
+export const supportTierText = (tier) =>
+	Object.hasOwn(SUPPORT_TIER_TEXT, tier ?? "")
+		? `Support: ${SUPPORT_TIER_TEXT[tier]}`
+		: null;
+
+export const overLimitNoticeText = (status, limits) => {
+	if (status?.managed === true || status?.seats?.over) {
+		return "You are over a licence limit. New hosts are refused until you remove hosts or raise the limit. Hosts above the limit are read-only.";
+	}
+	const labels = (limits ?? [])
+		.filter((l) => l?.over && l.enforced !== false && l.label)
+		.map((l) => l.label);
+	if (labels.length === 0) {
+		return "You are over a licence limit. Remove hosts or raise the limit.";
+	}
+	return `You are over a licence limit: ${labels.join(", ")}. Remove hosts that use ${labels.length === 1 ? "it" : "them"}, or raise the limit.`;
 };
 
 export const visibleLimits = (limits) =>

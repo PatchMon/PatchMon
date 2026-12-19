@@ -32,6 +32,7 @@ UPDATE license_state SET
     refresh_failures = 0,
     refresh_blocked_reason = NULL,
     server_notices = sqlc.narg(server_notices),
+    support_tier = sqlc.narg(support_tier),
     env_file_mtime = sqlc.narg(env_file_mtime),
     trial_request_id = NULL,
     trial_request_expires_at = NULL,
@@ -61,6 +62,7 @@ UPDATE license_state SET
     refresh_failures = 0,
     refresh_blocked_reason = NULL,
     server_notices = sqlc.narg(server_notices),
+    support_tier = COALESCE(sqlc.narg(support_tier), support_tier),
     updated_at = CURRENT_TIMESTAMP
 WHERE id = 1 AND revision = sqlc.arg(expected_revision);
 
@@ -92,6 +94,7 @@ UPDATE license_state SET
     refresh_failures = 0,
     refresh_blocked_reason = NULL,
     server_notices = NULL,
+    support_tier = NULL,
     env_file_mtime = NULL,
     trial_request_id = NULL,
     trial_request_expires_at = NULL,
@@ -117,6 +120,7 @@ UPDATE license_state SET
     refresh_failures = 0,
     refresh_blocked_reason = NULL,
     server_notices = NULL,
+    support_tier = NULL,
     env_file_mtime = NULL,
     trial_request_id = NULL,
     trial_request_expires_at = NULL,
