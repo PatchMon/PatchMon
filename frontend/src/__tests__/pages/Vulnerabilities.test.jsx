@@ -454,9 +454,19 @@ describe("scan messages", () => {
 	});
 
 	it("explains the daily scan limit", () => {
-		expect(scanErrorMessage({ response: { status: 429, data: {} } })).toMatch(
-			/daily CVE scan limit is reached\. The next scan runs tomorrow/,
+		expect(scanErrorMessage({ response: { status: 429, data: {} } })).toBe(
+			"Too many requests. Try again later.",
 		);
+		expect(
+			scanErrorMessage({
+				response: { status: 429, data: { message: "Slow down, please." } },
+			}),
+		).toBe("Slow down, please.");
+		expect(
+			scanErrorMessage({
+				response: { status: 429, data: { error: "Rate limited" } },
+			}),
+		).toBe("Rate limited");
 		expect(
 			scanErrorMessage({
 				response: { status: 429, data: { limit: 2 } },

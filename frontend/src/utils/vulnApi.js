@@ -221,7 +221,14 @@ export const scanErrorMessage = (error) => {
 	const status = error?.response?.status;
 	const msg = error?.response?.data?.error;
 	const limit = error?.response?.data?.limit;
-	if (status === 429) return limitReasonText("daily_limit", limit);
+	if (status === 429) {
+		if (Number.isInteger(limit)) return limitReasonText("daily_limit", limit);
+		return (
+			error?.response?.data?.message ||
+			msg ||
+			"Too many requests. Try again later."
+		);
+	}
 	if (status === 402 && error?.response?.data?.limit_key === "pmvas")
 		return limitReasonText("host_limit", limit);
 	if (status === 402)
