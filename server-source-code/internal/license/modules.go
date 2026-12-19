@@ -27,6 +27,8 @@ type LimitInfo struct {
 	Mark     func(ctx context.Context, tx store.SeatTx, hostID string) error
 	Pooled   bool
 	Flag     bool
+	// External limits are enforced by their module, never at host enrolment.
+	External bool
 }
 
 var coreModules = []ModuleInfo{

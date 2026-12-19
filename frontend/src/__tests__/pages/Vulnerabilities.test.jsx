@@ -8,6 +8,7 @@ import {
 } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import HostVulnerabilitiesTab from "../../components/vulnerabilities/HostVulnerabilitiesTab";
 import VulnerabilitiesOverview from "../../components/vulnerabilities/VulnerabilitiesOverview";
 import Vulnerabilities from "../../pages/Vulnerabilities";
 import {
@@ -452,6 +453,47 @@ describe("Vulnerabilities coverage on all-clear states", () => {
 		vulnAPI.getCves.mockResolvedValue({ items: [], total: 0 });
 		vulnAPI.getPackages.mockResolvedValue([]);
 		vulnAPI.getFindings.mockResolvedValue([]);
+	});
+
+	it("says a host is not scanned because of the licence host limit", async () => {
+		vulnAPI.getHosts.mockResolvedValueOnce([
+			{
+				host_id: "h1",
+				hostname: "web1",
+				scanned: false,
+				limit_reason: "host_limit",
+			},
+			{ host_id: "h2", hostname: "web2", scanned: false, limit_reason: null },
+		]);
+		renderPage("/vulnerabilities?tab=hosts");
+		expect(
+			(await screen.findAllByText("Not scanned: host limit")).length,
+		).toBeGreaterThan(0);
+		expect(screen.getAllByText("Not scanned").length).toBeGreaterThan(0);
+	});
+
+	it("explains on the host page why it was not scanned", async () => {
+		vulnAPI.getHost.mockResolvedValueOnce({
+			host: {
+				host_id: "h1",
+				hostname: "web1",
+				scanned: false,
+				limit_reason: "host_limit",
+			},
+		});
+		const client = new QueryClient({
+			defaultOptions: { queries: { retry: false } },
+		});
+		render(
+			<QueryClientProvider client={client}>
+				<MemoryRouter>
+					<HostVulnerabilitiesTab hostId="h1" hostName="web1" />
+				</MemoryRouter>
+			</QueryClientProvider>,
+		);
+		expect(
+			await screen.findByText(/Not scanned: licence host limit reached\./),
+		).toBeInTheDocument();
 	});
 
 	it("says how many hosts the empty action plan covers", async () => {

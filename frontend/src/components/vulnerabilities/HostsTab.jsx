@@ -9,7 +9,7 @@ import {
 } from "lucide-react";
 import { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
-import { vulnAPI, vulnKeys } from "../../utils/vulnApi";
+import { skipReasonText, vulnAPI, vulnKeys } from "../../utils/vulnApi";
 import BulkActionBar from "../BulkActionBar";
 import MobileSelectAll from "../ui/MobileSelectAll";
 import TableShell from "../ui/TableShell";
@@ -203,8 +203,17 @@ const HostsTab = ({ canManage, onScan, scanning, onViewHostCves }) => {
 											</td>
 											<td className={TD_CLASS}>
 												{h.scanned === false ? (
-													<span className="badge-secondary whitespace-nowrap">
-														Not scanned
+													<span
+														className="badge-secondary whitespace-nowrap"
+														title={
+															h.limit_reason
+																? skipReasonText(h.limit_reason)
+																: undefined
+														}
+													>
+														{h.limit_reason === "host_limit"
+															? "Not scanned: host limit"
+															: "Not scanned"}
 													</span>
 												) : (
 													<RiskMeter score={h.risk} />
@@ -337,7 +346,11 @@ const HostsTab = ({ canManage, onScan, scanning, onViewHostCves }) => {
 										<FirewallBadge firewall={h.firewall} />
 									</div>
 									{h.scanned === false ? (
-										<span className="badge-secondary">Not scanned</span>
+										<span className="badge-secondary">
+											{h.limit_reason === "host_limit"
+												? "Not scanned: host limit"
+												: "Not scanned"}
+										</span>
 									) : (
 										<RiskMeter score={h.risk} />
 									)}

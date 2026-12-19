@@ -345,7 +345,7 @@ func limitRows(e Entitlements, used map[string]int) ([]StatusLimit, bool) {
 		if l.Pooled || e.Module(l.Module) == ModuleAbsent {
 			continue
 		}
-		sl := StatusLimit{Key: l.Key, Label: l.Label, Module: l.Module, Enforced: l.Usage != nil && l.Consumes != nil, Flag: l.Flag}
+		sl := StatusLimit{Key: l.Key, Label: l.Label, Module: l.Module, Enforced: l.External || (l.Usage != nil && l.Consumes != nil), Flag: l.Flag}
 		if lim, ok := e.Limits[l.Key]; ok {
 			sl.Limit = &lim
 		}

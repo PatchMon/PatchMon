@@ -738,3 +738,47 @@ func TestExpiredSelfHostedLicenceDoesNotCap(t *testing.T) {
 		t.Fatalf("read-only licence caps: blocking %v max %v", e.BlockingMaxHosts(), e.MaxHosts)
 	}
 }
+
+func TestExternalModuleLimitsNeverBlockEnrolment(t *testing.T) {
+	d := pgtest.OpenEmpty(t)
+	registerEE(t)
+	kr, priv := testKey(t)
+	st := store.NewLicenseStore(d)
+	id, err := st.InstallIdentity(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	resetRegistryForTest()
+	RegisterModule("pmvas", "CVE scanning", "")
+	RegisterLimit(LimitInfo{Key: "pmvas", Label: "CVE scanning hosts", Module: "pmvas", External: true,
+		Usage: func(context.Context, store.SeatTx) (int, error) { return 5, nil }})
+	RegisterLimit(LimitInfo{Key: "pmvas_scans_day", Label: "CVE scans per host per day", Module: "pmvas", External: true})
+	now := time.Now().UTC().Truncate(time.Second)
+	p := payload([]string{"core", "pmvas"}, 30)
+	p.InstallID, p.Issued, p.NotBefore = id.InstallID, now.Add(-time.Hour), now.Add(-time.Hour)
+	p.Expires, p.TermEnd = now.Add(30*24*time.Hour), now.Add(30*24*time.Hour)
+	p.MaxHosts, p.Limits = nil, map[string]int{"pmvas": 0, "pmvas_scans_day": 1}
+	svc := NewService(st, kr, nil, Config{}, nil)
+	if err := svc.Upload(context.Background(), "", sign(t, priv, p)); err != nil {
+		t.Fatal(err)
+	}
+	ctx := hostctx.WithDB(context.Background(), d)
+	created, refused := raceCreate(t, ctx, store.NewHostsStore(d).WithSeatPolicy(svc), 3)
+	if created != 3 || refused != 0 {
+		t.Fatalf("created %d refused %d with CVE limits at 0, want 3 0", created, refused)
+	}
+	status, err := svc.Status(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := map[string]StatusLimit{}
+	for _, l := range status.Limits {
+		rows[l.Key] = l
+	}
+	if r := rows["pmvas"]; !r.Enforced || r.Used == nil || *r.Used != 5 || r.Limit == nil || *r.Limit != 0 || !r.Over {
+		t.Fatalf("pmvas row %+v", r)
+	}
+	if r := rows["pmvas_scans_day"]; !r.Enforced || r.Used != nil || r.Limit == nil || *r.Limit != 1 {
+		t.Fatalf("pmvas_scans_day row %+v", r)
+	}
+}

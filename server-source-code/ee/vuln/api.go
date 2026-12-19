@@ -146,7 +146,7 @@ func (a *api) ingest(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if !claimed && a.overLimitBlocks(r, "pmvas", lim) {
-			handler.JSON(w, http.StatusPaymentRequired, map[string]any{"error": "Licence limit reached: CVE scanning hosts", "code": "module_limit_reached", "limit_key": "pmvas", "limit": lim})
+			handler.JSON(w, http.StatusAccepted, limitSkip(skipHostLimit, lim))
 			return
 		}
 	}
@@ -156,7 +156,7 @@ func (a *api) ingest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if lim, ok := a.limit(r, "pmvas_scans_day"); ok && int(count) > lim && a.overLimitBlocks(r, "pmvas_scans_day", lim) {
-		handler.JSON(w, http.StatusTooManyRequests, map[string]any{"error": "Licence limit reached: CVE scans per host per day", "code": "module_limit_reached", "limit_key": "pmvas_scans_day", "limit": lim})
+		handler.JSON(w, http.StatusAccepted, limitSkip(skipDailyLimit, lim))
 		return
 	}
 	collected, err := time.Parse(time.RFC3339, inv.CollectedAt)
@@ -187,6 +187,48 @@ func (a *api) ingest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	handler.JSON(w, http.StatusAccepted, map[string]any{"scan_id": scanID})
+}
+
+const (
+	skipHostLimit  = "host_limit"
+	skipDailyLimit = "daily_limit"
+)
+
+func optionalText(v string) any {
+	if v == "" {
+		return nil
+	}
+	return v
+}
+
+func limitSkip(reason string, lim int) map[string]any {
+	return map[string]any{"status": "skipped", "reason": reason, "limit": lim}
+}
+
+type scanLimits struct {
+	host, day       int
+	hasHost, hasDay bool
+	scanned         int64
+}
+
+func (a *api) scanLimits(r *http.Request, q *db.Queries) scanLimits {
+	var l scanLimits
+	l.host, l.hasHost = a.limit(r, "pmvas")
+	l.day, l.hasDay = a.limit(r, "pmvas_scans_day")
+	if l.hasHost {
+		l.scanned, _ = q.CountVulnScannedHosts(r.Context())
+	}
+	return l
+}
+
+func (l scanLimits) hostLimitReason(s db.ListVulnHostStatesRow, scansToday int) string {
+	if l.hasHost && !s.HasSlot && !s.Scanned && l.scanned >= int64(l.host) {
+		return skipHostLimit
+	}
+	if l.hasDay && scansToday >= l.day {
+		return skipDailyLimit
+	}
+	return ""
 }
 
 // claimHostSlot reports whether the host holds or has just taken one of the licence's pmvas host slots.
@@ -576,9 +618,10 @@ func (a *api) listPackages(w http.ResponseWriter, r *http.Request) {
 	handler.JSON(w, http.StatusOK, map[string]any{"items": aggregatePackages(rows)})
 }
 
-func hostRow(s db.ListVulnHostStatesRow) map[string]any {
+func hostRow(s db.ListVulnHostStatesRow, limitReason string) map[string]any {
 	return map[string]any{
-		"host_id": s.HostID, "hostname": s.Hostname, "os": strings.TrimSpace(s.OsType + " " + s.OsVersion), "scanned": s.Scanned,
+		"limit_reason": optionalText(limitReason),
+		"host_id":      s.HostID, "hostname": s.Hostname, "os": strings.TrimSpace(s.OsType + " " + s.OsVersion), "scanned": s.Scanned,
 		"risk": round1(s.Risk), "cves": s.Cves, "critical": s.Critical, "high": s.High, "medium": s.Medium, "low": s.Low,
 		"kev": s.Kev, "fixable": s.Fixable, "no_fix": s.NoFix, "reboot_pending": s.RebootRequired || s.Reboot > 0,
 		"exposed": s.Exposed, "firewall": map[string]any{"backend": s.FirewallBackend, "active": s.FirewallActive},
@@ -587,14 +630,16 @@ func hostRow(s db.ListVulnHostStatesRow) map[string]any {
 }
 
 func (a *api) listHosts(w http.ResponseWriter, r *http.Request) {
-	states, err := a.q(r).ListVulnHostStates(r.Context())
+	q := a.q(r)
+	states, err := q.ListVulnHostStates(r.Context())
 	if err != nil {
 		handler.Error(w, http.StatusInternalServerError, "Failed to load hosts")
 		return
 	}
+	limits := a.scanLimits(r, q)
 	out := make([]map[string]any, 0, len(states))
 	for _, s := range states {
-		out = append(out, hostRow(s))
+		out = append(out, hostRow(s, limits.hostLimitReason(s, 0)))
 	}
 	handler.JSON(w, http.StatusOK, map[string]any{"items": out})
 }
@@ -611,7 +656,14 @@ func (a *api) getHost(w http.ResponseWriter, r *http.Request) {
 	var row map[string]any
 	for _, s := range states {
 		if s.HostID == hostID {
-			row = hostRow(s)
+			limits := a.scanLimits(r, q)
+			today := 0
+			if limits.hasDay {
+				if n, err := q.GetVulnScanRequestCount(ctx, hostID); err == nil {
+					today = int(n)
+				}
+			}
+			row = hostRow(s, limits.hostLimitReason(s, today))
 			break
 		}
 	}

@@ -12,7 +12,7 @@ import { Link } from "react-router-dom";
 import { useAuth } from "../../contexts/AuthContext";
 import { vulnActionsQuery } from "../../queries/pageQueries";
 import { hostVulnCoverageSentence } from "../../utils/securityCoverage";
-import { vulnAPI, vulnKeys } from "../../utils/vulnApi";
+import { skipReasonText, vulnAPI, vulnKeys } from "../../utils/vulnApi";
 import {
 	actionHosts,
 	actionPackageNames,
@@ -141,8 +141,9 @@ const HostVulnerabilitiesTab = ({ hostId, hostName }) => {
 						) : null
 					}
 				>
-					The agent sends an inventory once a day. Results show here after the
-					first scan.
+					{data?.host?.limit_reason
+						? `Not scanned: ${skipReasonText(data.host.limit_reason)}. Raise the limit in Settings, Licence.`
+						: "The agent sends an inventory once a day. Results show here after the first scan."}
 				</EmptyState>
 			</div>
 		);
@@ -202,6 +203,11 @@ const HostVulnerabilitiesTab = ({ hostId, hostName }) => {
 						<span className="text-xs text-secondary-500 dark:text-white/70">
 							Scanned <RelativeTime value={host.last_scan_at} />
 						</span>
+						{host.limit_reason && (
+							<span className="badge-warning">
+								{`Next scan skipped: ${skipReasonText(host.limit_reason)}`}
+							</span>
+						)}
 						<button
 							type="button"
 							onClick={() => refetch()}
