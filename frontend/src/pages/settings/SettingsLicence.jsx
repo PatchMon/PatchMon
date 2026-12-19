@@ -31,6 +31,7 @@ import {
 	licenseStatusQuery,
 } from "../../queries/pageQueries";
 import { billingAPI, formatRelativeTime, licenseAPI } from "../../utils/api";
+import { licenceLabel } from "../../utils/edition";
 import { clearLicenceClaim } from "../../utils/licenceClaimHandoff";
 import {
 	installUsage,
@@ -263,6 +264,7 @@ const StatusCard = ({ status, onRelease, releasing }) => {
 	const limits = visibleLimits(status.limits);
 	const notice = overLimitNotice(status, limits);
 	const community = licence?.plan === "community";
+	const displayLabel = licence ? licenceLabel(licence.label, licence.plan) : "";
 	const termEnd = community ? null : formatLicenceDate(licence?.term_end);
 	const documentEnd = formatLicenceDate(licence?.expires);
 	const supportText = licence ? supportTierText(status.support_tier) : null;
@@ -289,10 +291,10 @@ const StatusCard = ({ status, onRelease, releasing }) => {
 			</div>
 
 			<div className="flex flex-col gap-1 text-sm text-secondary-700 dark:text-secondary-200">
-				{licence?.label ? (
+				{displayLabel ? (
 					<p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-base font-medium text-secondary-900 dark:text-white">
 						<span className={licenceLabelClass(licence.label_colour)}>
-							{licence.label}
+							{displayLabel}
 						</span>
 						{licence.customer && <span>{licence.customer}</span>}
 					</p>

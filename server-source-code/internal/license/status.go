@@ -282,6 +282,7 @@ type EntitlementsView struct {
 	Edition   string                 `json:"edition"`
 	UI        map[string]string      `json:"ui"`
 	Label     string                 `json:"label,omitempty"`
+	Plan      string                 `json:"plan,omitempty"`
 	LicenceID string                 `json:"licence_id,omitempty"`
 	Cloud     bool                   `json:"cloud"`
 }
@@ -293,6 +294,7 @@ func (s *Service) View(ctx context.Context, withBanner bool) EntitlementsView {
 		Cloud: hostctx.EntryFromContext(ctx) != nil}
 	if e.Licence.Usable() && e.Licence.Payload != nil {
 		out.Label = e.Licence.Payload.Label
+		out.Plan = e.Licence.Payload.Plan
 	}
 	if withBanner {
 		out.Banner = s.banner(ctx, e)

@@ -461,6 +461,32 @@ describe("SettingsLicence states", () => {
 		expect(screen.queryByText(/^Support:/)).toBeNull();
 	});
 
+	it("labels the free licence Community Registered and an unlicensed install Community", async () => {
+		const { unmount } = renderPage({
+			...base,
+			state: "active",
+			source: "online",
+			licence: { ...licence, plan: "community", label: undefined },
+		});
+		expect(await screen.findByText("Community Registered")).toBeInTheDocument();
+		expect(screen.getByText("Example Ltd")).toBeInTheDocument();
+		expect(screen.queryByText(/community plan/)).toBeNull();
+		unmount();
+		renderPage(base);
+		expect(await screen.findByText("Community")).toBeInTheDocument();
+		expect(screen.queryByText("Community Registered")).toBeNull();
+	});
+
+	it("keeps the licence's own label on the free plan", async () => {
+		renderPage({
+			...base,
+			state: "active",
+			source: "online",
+			licence: { ...licence, plan: "community", label: "Community Registered" },
+		});
+		expect(await screen.findByText("Community Registered")).toBeInTheDocument();
+	});
+
 	it("shows no support tier on a Community install", async () => {
 		renderPage({ ...base, support_tier: "community" });
 		await screen.findByText("Modules");
