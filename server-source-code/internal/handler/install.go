@@ -288,18 +288,17 @@ func (h *InstallHandler) ServeInstall(w http.ResponseWriter, r *http.Request) {
 	}
 
 	settings, _ := h.settings.GetFirst(r.Context())
-	serverURL := "http://localhost:3001"
+	storedURL := ""
 	curlFlags := "-s"
 	skipSSLVerify := "false"
 	if settings != nil {
-		if settings.ServerURL != "" {
-			serverURL = settings.ServerURL
-		}
+		storedURL = settings.ServerURL
 		if settings.IgnoreSSLSelfSigned {
 			curlFlags = "-sk"
 			skipSSLVerify = "true"
 		}
 	}
+	serverURL := EffectiveServerURL(r, storedURL)
 
 	forceInstall := r.URL.Query().Get("force") == "true" || r.URL.Query().Get("force") == "1"
 	architecture := r.URL.Query().Get("arch")

@@ -929,19 +929,18 @@ func (h *AutoEnrollmentHandler) ServeScript(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	serverURL := "http://localhost:3001"
+	storedURL := ""
 	curlFlags := "-s"
 	forceInstall := r.URL.Query().Get("force") == "true" || r.URL.Query().Get("force") == "1"
 	if h.settings != nil {
 		if s, _ := h.settings.GetFirst(ctx); s != nil {
-			if s.ServerURL != "" {
-				serverURL = s.ServerURL
-			}
+			storedURL = s.ServerURL
 			if s.IgnoreSSLSelfSigned {
 				curlFlags = "-sk"
 			}
 		}
 	}
+	serverURL := EffectiveServerURL(r, storedURL)
 
 	out := bytes.Buffer{}
 	out.WriteString(buildEnrollmentScript(script, scriptType, enrollmentScriptEnv{
