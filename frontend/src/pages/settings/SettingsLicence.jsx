@@ -940,7 +940,12 @@ export const newSignupState = () => {
 		.replace(/=+$/, "");
 };
 
-export const signupURL = (portalBase, installId, returnURL, state) => {
+export const installUsage = (status) => ({
+	hosts: status?.seats?.active_hosts_30d,
+	macs: (status?.limits ?? []).find((l) => l?.key === "macos")?.used,
+});
+
+export const signupURL = (portalBase, installId, returnURL, state, usage) => {
 	const params = new URLSearchParams({
 		product: "patchmon",
 		intent: "selfhosted",
@@ -948,16 +953,22 @@ export const signupURL = (portalBase, installId, returnURL, state) => {
 		return: returnURL ?? "",
 		state,
 	});
+	for (const key of ["hosts", "macs"]) {
+		const value = usage?.[key];
+		if (Number.isInteger(value) && value >= 0) params.set(key, String(value));
+	}
 	return `${portalBase}/customer-signup?${params.toString()}`;
 };
 
-const GetLicenceCard = ({ portalBase, installId, returnURL }) => {
+const GetLicenceCard = ({ portalBase, installId, returnURL, usage }) => {
 	const handleClick = () => {
 		const state = newSignupState();
 		try {
 			sessionStorage.setItem(SIGNUP_STATE_KEY, state);
 		} catch {}
-		window.location.assign(signupURL(portalBase, installId, returnURL, state));
+		window.location.assign(
+			signupURL(portalBase, installId, returnURL, state, usage),
+		);
 	};
 	return (
 		<div className="card p-4 sm:p-6 flex flex-col gap-3">
@@ -1394,6 +1405,7 @@ const SettingsLicence = () => {
 					portalBase={portalBase}
 					installId={status.install?.install_id}
 					returnURL={window.location.origin}
+					usage={installUsage(status)}
 				/>
 			)}
 

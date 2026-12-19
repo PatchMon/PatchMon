@@ -12,6 +12,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import SettingsLicence, {
 	claimConfirmOptions,
 	claimFromHash,
+	installUsage,
 	MAX_LICENCE_FILE_BYTES,
 	newSignupState,
 	SIGNUP_STATE_KEY,
@@ -290,6 +291,8 @@ describe("SettingsLicence states", () => {
 			);
 			expect(url.searchParams.get("product")).toBe("patchmon");
 			expect(url.searchParams.get("intent")).toBe("selfhosted");
+			expect(url.searchParams.get("hosts")).toBe("12");
+			expect(url.searchParams.has("macs")).toBe(false);
 			expect(url.searchParams.get("install")).toBe(base.install.install_id);
 			expect(url.searchParams.get("return")).toBe(
 				"https://patchmon.example.invalid",
@@ -1126,6 +1129,51 @@ describe("licence signup link", () => {
 		const b = newSignupState();
 		expect(a).toMatch(/^[A-Za-z0-9_-]{43}$/);
 		expect(a).not.toBe(b);
+	});
+
+	it("adds hosts and macs only when they are whole numbers", () => {
+		const base =
+			"https://portal.example.invalid/customer-signup?product=patchmon&intent=selfhosted&install=i&return=r&state=s";
+		expect(
+			signupURL("https://portal.example.invalid", "i", "r", "s", {
+				hosts: 12,
+				macs: 3,
+			}),
+		).toBe(`${base}&hosts=12&macs=3`);
+		expect(
+			signupURL("https://portal.example.invalid", "i", "r", "s", { hosts: 0 }),
+		).toBe(`${base}&hosts=0`);
+		expect(
+			signupURL("https://portal.example.invalid", "i", "r", "s", {
+				hosts: 1.5,
+				macs: "4",
+			}),
+		).toBe(base);
+		expect(
+			signupURL("https://portal.example.invalid", "i", "r", "s", {
+				hosts: undefined,
+				macs: null,
+			}),
+		).toBe(base);
+		expect(signupURL("https://portal.example.invalid", "i", "r", "s")).toBe(
+			base,
+		);
+	});
+
+	it("takes hosts from the 30-day seats and macs from the macOS usage", () => {
+		expect(
+			installUsage({
+				seats: { active_hosts_30d: 12 },
+				limits: [
+					{ key: "macos", used: 3 },
+					{ key: "pmvas", used: 9 },
+				],
+			}),
+		).toEqual({ hosts: 12, macs: 3 });
+		expect(installUsage({ seats: {}, limits: [] })).toEqual({
+			hosts: undefined,
+			macs: undefined,
+		});
 	});
 
 	it("URL-encodes every value", () => {
