@@ -18,6 +18,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/agentregistry"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/alerts"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/notifications"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/queue"
@@ -742,7 +743,7 @@ func (h *ComplianceHandler) GetScanHistory(w http.ResponseWriter, r *http.Reques
 		rows = append(rows, map[string]interface{}{
 			"id": s.ID, "host_id": s.HostID, "host_name": s.FriendlyName,
 			"profile_name": s.ProfileName, "profile_type": s.ProfileType,
-			"status": s.Status, "started_at": s.StartedAt, "completed_at": s.CompletedAt,
+			"status": s.Status, "started_at": pgTime(s.StartedAt), "completed_at": pgTime(s.CompletedAt),
 			"duration_ms": durationMs, "total_rules": s.TotalRules,
 			"passed": s.Passed, "failed": s.Failed, "warnings": s.Warnings,
 			"skipped": s.Skipped, "not_applicable": s.NotApplicable,
@@ -805,14 +806,7 @@ func (h *ComplianceHandler) GetHostScans(w http.ResponseWriter, r *http.Request)
 	}
 	rows := make([]interface{}, 0, len(scans))
 	for _, s := range scans {
-		rows = append(rows, map[string]interface{}{
-			"id": s.ID, "host_id": s.HostID, "profile_id": s.ProfileID,
-			"started_at": s.StartedAt, "completed_at": s.CompletedAt, "status": s.Status,
-			"total_rules": s.TotalRules, "passed": s.Passed, "failed": s.Failed,
-			"warnings": s.Warnings, "skipped": s.Skipped, "not_applicable": s.NotApplicable,
-			"score": s.Score, "error_message": s.ErrorMessage,
-			"compliance_profiles": map[string]interface{}{"name": s.ProfileName, "type": s.ProfileType},
-		})
+		rows = append(rows, hostScanRow(s))
 	}
 	JSON(w, http.StatusOK, map[string]interface{}{
 		"scans":      rows,
@@ -857,15 +851,34 @@ func (h *ComplianceHandler) GetLatestScan(w http.ResponseWriter, r *http.Request
 			},
 		})
 	}
-	JSON(w, http.StatusOK, map[string]interface{}{
+	JSON(w, http.StatusOK, latestScanResponse(scan, resultsOut))
+}
+
+// compliance_scans stores started_at/completed_at as UTC in "timestamp without
+// time zone" columns. pgtype.Timestamp marshals to JSON without a zone suffix,
+// which browsers parse as local time, so the timestamps go through pgTime to be
+// sent as RFC 3339 UTC.
+func hostScanRow(s db.ListComplianceScansByHostRow) map[string]interface{} {
+	return map[string]interface{}{
+		"id": s.ID, "host_id": s.HostID, "profile_id": s.ProfileID,
+		"started_at": pgTime(s.StartedAt), "completed_at": pgTime(s.CompletedAt), "status": s.Status,
+		"total_rules": s.TotalRules, "passed": s.Passed, "failed": s.Failed,
+		"warnings": s.Warnings, "skipped": s.Skipped, "not_applicable": s.NotApplicable,
+		"score": s.Score, "error_message": s.ErrorMessage,
+		"compliance_profiles": map[string]interface{}{"name": s.ProfileName, "type": s.ProfileType},
+	}
+}
+
+func latestScanResponse(scan *db.GetLatestComplianceScanByHostRow, resultsOut []map[string]interface{}) map[string]interface{} {
+	return map[string]interface{}{
 		"id": scan.ID, "host_id": scan.HostID, "profile_id": scan.ProfileID,
-		"started_at": scan.StartedAt, "completed_at": scan.CompletedAt, "status": scan.Status,
+		"started_at": pgTime(scan.StartedAt), "completed_at": pgTime(scan.CompletedAt), "status": scan.Status,
 		"total_rules": scan.TotalRules, "passed": scan.Passed, "failed": scan.Failed,
 		"warnings": scan.Warnings, "skipped": scan.Skipped, "not_applicable": scan.NotApplicable,
 		"score": scan.Score, "error_message": scan.ErrorMessage,
 		"compliance_profiles": map[string]interface{}{"id": scan.ProfileID, "name": scan.ProfileName, "type": scan.ProfileType},
 		"compliance_results":  resultsOut,
-	})
+	}
 }
 
 // GetLatestScansByType returns latest scan per profile type for a host.
@@ -1768,7 +1781,7 @@ func (h *ComplianceHandler) GetTrends(w http.ResponseWriter, r *http.Request) {
 	out := make([]map[string]interface{}, 0, len(rows))
 	for _, r := range rows {
 		out = append(out, map[string]interface{}{
-			"completed_at":        r.CompletedAt,
+			"completed_at":        pgTime(r.CompletedAt),
 			"score":               r.Score,
 			"compliance_profiles": map[string]interface{}{"name": r.ProfileName, "type": r.ProfileType},
 		})
