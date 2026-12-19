@@ -73,46 +73,45 @@ describe("ProBadge", () => {
 		expect(container).toBeEmptyDOMElement();
 	});
 
-	it("wraps a long label in the compact form used by the collapsed sidebar", () => {
-		state.entitlements = {
+	it("uses a short label on one line in the compact form", () => {
+		const compactText = (entitlements) => {
+			state.entitlements = { ui: {}, ...entitlements };
+			const { container, unmount } = render(<ProBadge compact />);
+			const badge = container.querySelector("[role=img]");
+			const out = {
+				text: badge.textContent,
+				classes: badge.className.split(/\s+/),
+				title: badge.title,
+			};
+			unmount();
+			return out;
+		};
+		expect(compactText({ edition: "ce" }).text).toBe("CE");
+		expect(compactText({ edition: "pro", plan: "community" }).text).toBe("CR");
+		expect(compactText({ edition: "pro" }).text).toBe("PRO");
+		const cloud = compactText({
 			edition: "pro",
 			cloud: true,
 			label: "Cloud Pro",
-			ui: {},
-		};
-		render(<ProBadge compact />);
-		const badge = screen.getByRole("img", { name: "PatchMon Cloud Pro" });
-		expect(badge.className).toContain("whitespace-normal");
-		expect(badge.className).toContain("break-normal");
-		expect(badge.className).not.toContain("break-words");
-		expect(badge.className).toContain("line-clamp-2");
-		expect(badge.className).toContain("max-w-10");
-		expect(badge.className).not.toContain("rounded-full");
-		expect(badge.className).toContain("from-primary-600");
-	});
-
-	it("keeps a long label to two clipped lines in the compact form", () => {
-		state.entitlements = {
+		});
+		expect(cloud.text).toBe("Cloud");
+		expect(cloud.title).toBe("PatchMon Cloud Pro");
+		const long = compactText({
 			edition: "pro",
 			cloud: true,
 			label: "Enterprise Cloud Unlimited",
-			ui: {},
-		};
-		render(<ProBadge compact />);
-		const badge = screen.getByRole("img", {
-			name: "PatchMon Enterprise Cloud Unlimited",
 		});
-		expect(badge).toHaveAttribute(
-			"title",
-			"PatchMon Enterprise Cloud Unlimited",
-		);
-		const classes = badge.className.split(/\s+/);
-		expect(classes).toContain("line-clamp-2");
-		expect(classes).not.toContain("block");
-		expect(classes).not.toContain("inline-flex");
-		expect(classes).toContain("max-h-[22px]");
-		expect(classes).toContain("overflow-hidden");
-		expect(classes).toContain("max-w-10");
+		expect(long.text).toBe("ECU");
+		for (const cls of [
+			"truncate",
+			"max-w-10",
+			"uppercase",
+			"text-[8px]",
+			"px-1",
+		]) {
+			expect(cloud.classes).toContain(cls);
+		}
+		expect(cloud.classes).not.toContain("line-clamp-2");
 	});
 
 	it("shows Community Registered for the free licence without a label", () => {
@@ -138,15 +137,25 @@ describe("ProBadge", () => {
 		expect(render(<ProBadge />).container.textContent).toBe("Pro");
 	});
 
-	it("fits Community Registered on two lines in the compact form", () => {
+	it("uses the Community tone for the free plan and never Community Registered on Cloud", () => {
 		state.entitlements = { edition: "pro", plan: "community", ui: {} };
-		render(<ProBadge compact />);
-		const classes = screen
-			.getByRole("img", { name: "PatchMon Community Registered" })
-			.className.split(/\s+/);
-		expect(classes).toContain("line-clamp-2");
-		expect(classes).toContain("break-normal");
-		expect(classes).not.toContain("uppercase");
-		expect(classes).toContain("text-[8px]");
+		const { unmount } = render(<ProBadge />);
+		const free = screen.getByRole("img", {
+			name: "PatchMon Community Registered",
+		});
+		expect(free.className).toContain("bg-warning-100");
+		expect(free.className).not.toContain("from-primary-600");
+		unmount();
+		state.entitlements = {
+			edition: "pro",
+			plan: "community",
+			cloud: true,
+			ui: {},
+		};
+		render(<ProBadge />);
+		expect(
+			screen.getByRole("img", { name: "PatchMon Cloud" }),
+		).toBeInTheDocument();
+		expect(screen.queryByText("Community Registered")).toBeNull();
 	});
 });

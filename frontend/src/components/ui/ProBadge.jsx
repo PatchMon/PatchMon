@@ -1,11 +1,15 @@
 import { useAuth } from "../../contexts/AuthContext";
-import { editionBadge, PRO_EDITION } from "../../utils/edition";
+import {
+	compactBadgeLabel,
+	editionBadge,
+	PRO_EDITION,
+} from "../../utils/edition";
 
 const BASE =
 	"inline-flex shrink-0 select-none items-center rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase leading-none tracking-wide ring-1 ring-inset";
 
 const COMPACT =
-	"max-h-[22px] max-w-10 select-none overflow-hidden rounded-md px-1 py-0.5 text-center text-[8px] font-semibold leading-none whitespace-normal break-normal line-clamp-2 ring-1 ring-inset";
+	"block max-w-10 select-none truncate rounded-full px-1 py-0.5 text-center text-[8px] font-semibold uppercase leading-none tracking-wide ring-1 ring-inset";
 
 const PRO_CLASSES =
 	"bg-gradient-to-br from-primary-600 to-primary-700 text-white ring-primary-800/40 dark:ring-white/25";
@@ -17,7 +21,10 @@ const ProBadge = ({ className = "", compact = false }) => {
 	const { entitlements } = useAuth();
 	const badge = editionBadge(entitlements);
 	if (!badge) return null;
-	const tone = entitlements.edition === PRO_EDITION ? PRO_CLASSES : CE_CLASSES;
+	const tone =
+		badge.community || entitlements.edition !== PRO_EDITION
+			? CE_CLASSES
+			: PRO_CLASSES;
 	return (
 		<span
 			role="img"
@@ -25,7 +32,9 @@ const ProBadge = ({ className = "", compact = false }) => {
 			title={badge.title}
 			className={`${compact ? COMPACT : BASE} ${tone} ${className}`}
 		>
-			<span aria-hidden="true">{badge.label}</span>
+			<span aria-hidden="true">
+				{compact ? compactBadgeLabel(badge.label) : badge.label}
+			</span>
 		</span>
 	);
 };
