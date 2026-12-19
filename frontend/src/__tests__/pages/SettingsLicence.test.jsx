@@ -1142,4 +1142,21 @@ describe("licence claim links", () => {
 			expect(licenseAPI.redeemClaim).toHaveBeenCalledWith(CODE),
 		);
 	});
+
+	it("hides the term countdown on a Community plan licence", async () => {
+		renderPage({
+			...base,
+			state: "active",
+			source: "online",
+			licence: {
+				...licence,
+				plan: "community",
+				term_end: "2126-12-19T00:00:00Z",
+			},
+			days_left: { term: 36524, document: 29, grace: null },
+		});
+		await screen.findByText("Active");
+		expect(screen.queryByText(/Licence term ends/)).toBeNull();
+		expect(screen.queryByText(/36524 days/)).toBeNull();
+	});
 });

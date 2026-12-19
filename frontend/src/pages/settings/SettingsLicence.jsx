@@ -153,7 +153,8 @@ const StatusCard = ({ status, onRelease, releasing }) => {
 	const seats = status.seats ?? {};
 	const limits = status.limits ?? [];
 	const overLimitMode = overLimitModeText(licence?.over_limit);
-	const termEnd = formatLicenceDate(licence?.term_end);
+	const community = licence?.plan === "community";
+	const termEnd = community ? null : formatLicenceDate(licence?.term_end);
 	const documentEnd = formatLicenceDate(licence?.expires);
 	const lastChecked = status.online?.last_ok;
 
