@@ -85,6 +85,7 @@ const base = {
 	install: { install_id: "6b1d2f0e-8c4a-4e57-9a1b-3c2d4e5f6a7b" },
 	seats: {
 		active_hosts_30d: 12,
+		macos_agents: 2,
 		max_hosts: null,
 		registry_max_hosts: null,
 		over: false,
@@ -292,7 +293,7 @@ describe("SettingsLicence states", () => {
 			expect(url.searchParams.get("product")).toBe("patchmon");
 			expect(url.searchParams.get("intent")).toBe("selfhosted");
 			expect(url.searchParams.get("hosts")).toBe("12");
-			expect(url.searchParams.has("macs")).toBe(false);
+			expect(url.searchParams.get("macs")).toBe("2");
 			expect(url.searchParams.get("install")).toBe(base.install.install_id);
 			expect(url.searchParams.get("return")).toBe(
 				"https://patchmon.example.invalid",
@@ -443,6 +444,27 @@ describe("SettingsLicence states", () => {
 			await screen.findByText(/New hosts are refused until you remove hosts/),
 		).toBeInTheDocument();
 		expect(screen.queryByText(/limit: \./)).toBeNull();
+	});
+
+	it("shows the support tier for a licensed install, and nothing when the server sends none", async () => {
+		const { unmount } = renderPage({
+			...base,
+			state: "active",
+			source: "online",
+			licence,
+			support_tier: "priority",
+		});
+		expect(await screen.findByText("Support: Priority")).toBeInTheDocument();
+		unmount();
+		renderPage({ ...base, state: "active", source: "online", licence });
+		await screen.findByText("Active");
+		expect(screen.queryByText(/^Support:/)).toBeNull();
+	});
+
+	it("shows no support tier on a Community install", async () => {
+		renderPage({ ...base, support_tier: "community" });
+		await screen.findByText("Modules");
+		expect(screen.queryByText(/^Support:/)).toBeNull();
 	});
 
 	it("hides the over-limit line on a managed licence", async () => {
@@ -1190,16 +1212,16 @@ describe("licence signup link", () => {
 		).toBe("100000");
 	});
 
-	it("takes hosts from the 30-day seats and macs from the macOS usage", () => {
+	it("takes hosts from the 30-day seats and macs from the enrolled macOS agents", () => {
 		expect(
 			installUsage({
-				seats: { active_hosts_30d: 12 },
-				limits: [
-					{ key: "macos", used: 3 },
-					{ key: "pmvas", used: 9 },
-				],
+				seats: { active_hosts_30d: 12, macos_agents: 3 },
+				limits: [{ key: "macos", used: 9 }],
 			}),
 		).toEqual({ hosts: 12, macs: 3 });
+		expect(
+			installUsage({ seats: { active_hosts_30d: 12, macos_agents: 0 } }),
+		).toEqual({ hosts: 12, macs: 0 });
 		expect(installUsage({ seats: {}, limits: [] })).toEqual({
 			hosts: undefined,
 			macs: undefined,

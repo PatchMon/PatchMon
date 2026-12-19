@@ -649,6 +649,7 @@ type LicenseState struct {
 	TrialEmail            *string          `json:"trial_email"`
 	UpdatedAt             pgtype.Timestamp `json:"updated_at"`
 	UpdatedByUserID       *string          `json:"updated_by_user_id"`
+	SupportTier           *string          `json:"support_tier"`
 }
 
 type McpOauthActivity struct {

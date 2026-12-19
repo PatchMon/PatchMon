@@ -21,3 +21,23 @@ func TestStatusJSONFieldNamesThePlatformReads(t *testing.T) {
 		t.Fatalf("status body %s", raw)
 	}
 }
+
+func TestStatusJSONCarriesSupportTierAndMacs(t *testing.T) {
+	tier := "standard"
+	raw, err := json.Marshal(&Status{SupportTier: &tier, Seats: map[string]any{"macos_agents": 2}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var body map[string]any
+	if err := json.Unmarshal(raw, &body); err != nil {
+		t.Fatal(err)
+	}
+	seats, _ := body["seats"].(map[string]any)
+	if body["support_tier"] != "standard" || seats["macos_agents"] != float64(2) {
+		t.Fatalf("status body %s", raw)
+	}
+	raw, _ = json.Marshal(&Status{})
+	if err := json.Unmarshal(raw, &body); err != nil || body["support_tier"] != nil {
+		t.Fatalf("empty status support_tier %v", body["support_tier"])
+	}
+}

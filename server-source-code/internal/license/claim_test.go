@@ -88,6 +88,7 @@ type fakeClaimServer struct {
 	tokens    atomic.Int32
 	inspects  atomic.Int32
 	onRedeem  atomic.Value
+	tier      atomic.Value
 }
 
 func claimFixture(t *testing.T) (*Service, context.Context, *store.LicenseStore, *recordingAuditor, *fakeClaimServer) {
@@ -109,6 +110,7 @@ func claimFixture(t *testing.T) (*Service, context.Context, *store.LicenseStore,
 	f := &fakeClaimServer{}
 	f.licenceID.Store(testLicenceID)
 	f.fail.Store("")
+	f.tier.Store("")
 	f.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/v1/release" {
 			f.releases.Add(1)
@@ -154,11 +156,15 @@ func claimFixture(t *testing.T) (*Service, context.Context, *store.LicenseStore,
 		p.InstallID, p.Issued, p.NotBefore = id.InstallID, now.Add(-time.Minute), now.Add(-time.Minute)
 		p.Expires, p.TermEnd = now.Add(30*24*time.Hour), now.Add(30*24*time.Hour)
 		n := f.tokens.Add(1)
-		_ = json.NewEncoder(w).Encode(map[string]any{
+		body := map[string]any{
 			"activation_id": "act_claim", "activation_token": "tok_claim_" + string(rune('0'+n)),
 			"licence": map[string]string{"token": sign(t, priv, p)}, "refresh_after": now.Add(24 * time.Hour),
 			"licence_key": testKeyText,
-		})
+		}
+		if tier, _ := f.tier.Load().(string); tier != "" {
+			body["support_tier"] = tier
+		}
+		_ = json.NewEncoder(w).Encode(body)
 	}))
 	t.Cleanup(f.Close)
 	svc := NewService(st, kr, nil, Config{ServerURL: f.URL, Online: true, allowLocalHTTP: true, ProductVersion: "2.2.0"}, nil)
@@ -407,5 +413,56 @@ func TestCleanClaimText(t *testing.T) {
 	}
 	if n := len([]rune(cleanClaimText(long))); n != claimTextMaxRunes {
 		t.Errorf("capped length %d runes", n)
+	}
+}
+
+func TestSupportTierAcceptsOnlyKnownValues(t *testing.T) {
+	for in, want := range map[string]string{"community": "community", "standard": "standard", "priority": "priority", "": "", "gold": "", "Priority": ""} {
+		if got := supportTier(in); got != want {
+			t.Errorf("supportTier(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestActivationResponseCarriesTheSupportTier(t *testing.T) {
+	var r activationResponse
+	if err := json.Unmarshal([]byte(`{"activation_id":"a","support_tier":"standard"}`), &r); err != nil || r.SupportTier != "standard" {
+		t.Fatalf("support tier %q, %v", r.SupportTier, err)
+	}
+	if err := json.Unmarshal([]byte(`{"activation_id":"a"}`), &r); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestClaimStoresTheSupportTierAndStatusShowsIt(t *testing.T) {
+	svc, ctx, st, _, f := claimFixture(t)
+	f.tier.Store("priority")
+	if err := svc.RedeemClaim(ctx, "", testClaimCode, false); err != nil {
+		t.Fatal(err)
+	}
+	state, err := st.State(ctx)
+	if err != nil || state.SupportTier != "priority" {
+		t.Fatalf("stored support tier %q, %v", state.SupportTier, err)
+	}
+	status, err := svc.Status(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status.SupportTier == nil || *status.SupportTier != "priority" {
+		t.Fatalf("status support tier %v", status.SupportTier)
+	}
+	if macs, ok := status.Seats["macos_agents"].(int); !ok || macs != 0 {
+		t.Fatalf("macos_agents %#v", status.Seats["macos_agents"])
+	}
+	f.tier.Store("")
+	if err := svc.RedeemClaim(ctx, "", testClaimCode, false); err != nil {
+		t.Fatal(err)
+	}
+	status, err = svc.Status(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status.SupportTier != nil {
+		t.Fatalf("support tier kept after a response without one: %v", *status.SupportTier)
 	}
 }

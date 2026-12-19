@@ -45,6 +45,7 @@ import {
 	sourceLabel,
 	statusBadge,
 	statusSummary,
+	supportTierText,
 	usageText,
 	visibleLimits,
 } from "../../utils/licenceDisplay";
@@ -248,6 +249,7 @@ const StatusCard = ({ status, onRelease, releasing }) => {
 	const community = licence?.plan === "community";
 	const termEnd = community ? null : formatLicenceDate(licence?.term_end);
 	const documentEnd = formatLicenceDate(licence?.expires);
+	const supportText = licence ? supportTierText(status.support_tier) : null;
 	const lastChecked = status.online?.last_ok;
 
 	const pillCount =
@@ -306,6 +308,7 @@ const StatusCard = ({ status, onRelease, releasing }) => {
 							` Last checked ${formatRelativeTime(lastChecked)}.`}
 					</p>
 				)}
+				{supportText && <p>{supportText}</p>}
 				{status.managed && <p>Your licence is managed by PatchMon Cloud.</p>}
 				{status.source === "env_file" && (
 					<p>
@@ -938,7 +941,7 @@ const MAX_USAGE_PARAM = 100000;
 
 export const installUsage = (status) => ({
 	hosts: status?.seats?.active_hosts_30d,
-	macs: (status?.limits ?? []).find((l) => l?.key === "macos")?.used,
+	macs: status?.seats?.macos_agents,
 });
 
 export const signupURL = (portalBase, installId, returnURL, state, usage) => {

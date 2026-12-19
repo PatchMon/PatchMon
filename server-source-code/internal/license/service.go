@@ -375,6 +375,15 @@ func (s *Service) encrypt(v string) (string, error) {
 	return s.enc.Encrypt(v)
 }
 
+var supportTiers = []string{"community", "standard", "priority"}
+
+func supportTier(v string) string {
+	if slices.Contains(supportTiers, v) {
+		return v
+	}
+	return ""
+}
+
 func noticesJSON(n []Notice) []byte {
 	if len(n) == 0 {
 		return nil
@@ -458,6 +467,7 @@ func (s *Service) storeActivation(ctx context.Context, userID, key, source strin
 	doc.ActivationID, doc.ActivationTokenEnc = resp.ActivationID, tokEnc
 	doc.NextRefreshAt = &next
 	doc.ServerNotices = noticesJSON(resp.Notices)
+	doc.SupportTier = supportTier(resp.SupportTier)
 	doc.UpdatedByUserID = userID
 	if err := s.saveDocumentAt(ctx, doc, atRevision); err != nil {
 		if errors.Is(err, store.ErrLicenseRevisionChanged) {
@@ -755,6 +765,7 @@ func (s *Service) refresh(ctx context.Context, st *store.LicenseState) error {
 	doc := storedFrom(v, resp.Licence.Token, st.Source)
 	doc.NextRefreshAt = &next
 	doc.ServerNotices = noticesJSON(resp.Notices)
+	doc.SupportTier = supportTier(resp.SupportTier)
 	prev := s.verified(ctx, hostctx.TenantHostKey(ctx))
 	if err := s.store.StoreRefreshed(ctx, st.Revision, doc); err != nil {
 		if errors.Is(err, store.ErrLicenseRevisionChanged) {

@@ -94,6 +94,17 @@ export const FLAG_TEXT = {
 	refresh_failing: "The last attempts to renew this licence online failed.",
 };
 
+const SUPPORT_TIER_TEXT = {
+	community: "Community",
+	standard: "Standard",
+	priority: "Priority",
+};
+
+export const supportTierText = (tier) =>
+	Object.hasOwn(SUPPORT_TIER_TEXT, tier ?? "")
+		? `Support: ${SUPPORT_TIER_TEXT[tier]}`
+		: null;
+
 export const overLimitNoticeText = (status, limits) => {
 	if (status?.managed === true || status?.seats?.over) {
 		return "You are over a licence limit. New hosts are refused until you remove hosts or raise the limit. Hosts above the limit are read-only.";
