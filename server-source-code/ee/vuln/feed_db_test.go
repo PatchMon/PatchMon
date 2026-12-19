@@ -63,8 +63,11 @@ func TestFeedStoreAgainstPostgres(t *testing.T) {
 	cvss := float32(9.8)
 	cursor := "e.42"
 	plan := &feedPlan{
-		order:      []string{"CVE-2024-0001", "CVE-2024-0002"},
-		updates:    map[string]heldCVE{"CVE-2024-0001": {Severity: "critical", CVSS: &cvss, KEV: true}, "CVE-2024-0002": {Severity: "medium", Rejected: true}},
+		order: []string{"CVE-2024-0001", "CVE-2024-0002"},
+		updates: map[string]heldCVE{
+			"CVE-2024-0001": {Severity: "critical", CVSS: &cvss, KEV: true, ExploitSources: []string{"metasploit"}, FixedIn: new(3)},
+			"CVE-2024-0002": {Severity: "medium", Rejected: true},
+		},
 		reject:     []string{"CVE-2024-0002"},
 		invalidate: []string{"CVE-2024-0001"},
 	}
@@ -74,6 +77,16 @@ func TestFeedStoreAgainstPostgres(t *testing.T) {
 	c, err := d.Queries.GetVulnCve(ctx, "CVE-2024-0001")
 	if err != nil || c.Severity != "critical" || !c.Kev || c.Cvss == nil || *c.Cvss != cvss {
 		t.Fatalf("updated cve %+v %v", c, err)
+	}
+	h1, err := s.held(ctx, []string{"CVE-2024-0001", "CVE-2024-0002"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := h1["CVE-2024-0001"]; !slices.Equal(got.ExploitSources, []string{"metasploit"}) || got.FixedIn == nil || *got.FixedIn != 3 || got.WindowsFixes != nil || len(got.Doc) == 0 {
+		t.Fatalf("held after commit %+v", got)
+	}
+	if got := h1["CVE-2024-0002"]; got.ExploitSources != nil || got.FixedIn != nil {
+		t.Fatalf("unknown lists became known: %+v", got)
 	}
 	var open, cached int
 	if err := d.RawQueryRow(ctx, `SELECT COUNT(*) FROM host_vulnerabilities WHERE cve_id = 'CVE-2024-0002'`).Scan(&open); err != nil || open != 0 {
@@ -94,7 +107,30 @@ func TestFeedStoreAgainstPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	if again, _ := d.Queries.ListRejectedVulnCveIDs(ctx, []string{"CVE-2024-0002"}); len(again) != 1 {
-		t.Fatal("a scan's refresh of the CVE cleared the rejected mark")
+		t.Fatal("a refresh without a status cleared the rejected mark")
+	}
+	if err := d.Queries.UpsertVulnCve(ctx, cveParams("CVE-2024-0002", json.RawMessage(`{"flags":{"status":"published"}}`))); err != nil {
+		t.Fatal(err)
+	}
+	if again, _ := d.Queries.ListRejectedVulnCveIDs(ctx, []string{"CVE-2024-0002"}); len(again) != 0 {
+		t.Fatal("a refresh saying published left the CVE rejected")
+	}
+	if err := d.Queries.UpsertVulnCve(ctx, cveParams("CVE-2024-0003", json.RawMessage(`{"flags":{"status":"REJECTED"}}`))); err != nil {
+		t.Fatal(err)
+	}
+	if again, _ := d.Queries.ListRejectedVulnCveIDs(ctx, []string{"CVE-2024-0003"}); len(again) != 1 {
+		t.Fatal("a refresh saying rejected did not mark the CVE")
+	}
+	if err := d.Queries.UpsertVulnCve(ctx, cveParams("CVE-2024-0004", json.RawMessage(`{"flags":{"status":"rejected"}}`))); err != nil {
+		t.Fatal(err)
+	}
+	if again, _ := d.Queries.ListRejectedVulnCveIDs(ctx, []string{"CVE-2024-0004"}); len(again) != 1 {
+		t.Fatal("a new CVE inserted as rejected was not marked")
+	}
+	s.audit(ctx, auditCVEsRejected, map[string]any{"cves": []string{"CVE-2024-0002"}})
+	var audits int
+	if err := d.RawQueryRow(ctx, `SELECT COUNT(*) FROM audit_logs WHERE event = $1`, auditCVEsRejected).Scan(&audits); err != nil || audits != 1 {
+		t.Fatalf("audit rows %d %v", audits, err)
 	}
 
 	ids, err := s.heldIDsAfter(ctx, "CVE-2024-0001", 1)
@@ -121,6 +157,21 @@ func TestFeedStoreAgainstPostgres(t *testing.T) {
 	}
 	if got, _ := loadFeedState(ctx, d); got.Cursor != "" || got.Status != feedStatusNotLicensed {
 		t.Fatalf("cleared cursor %+v", got)
+	}
+	if err := s.setResync(ctx, true, "CVE-2024-0001", "e2.5"); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveFeedState(ctx, d, want); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := loadFeedState(ctx, d); !got.ResyncActive || got.ResyncAfter != "CVE-2024-0001" || got.ResyncCursor != "e2.5" {
+		t.Fatalf("resync progress lost: %+v", got)
+	}
+	if err := s.setResync(ctx, false, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := loadFeedState(ctx, d); got.ResyncActive || got.ResyncAfter != "" || got.ResyncCursor != "" {
+		t.Fatalf("resync not cleared: %+v", got)
 	}
 
 	var types []string

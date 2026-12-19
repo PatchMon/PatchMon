@@ -1306,23 +1306,26 @@ type UserTrustedDevice struct {
 }
 
 type VulnCfe struct {
-	ID             string             `json:"id"`
-	Severity       string             `json:"severity"`
-	Cvss           *float32           `json:"cvss"`
-	CvssVector     *string            `json:"cvss_vector"`
-	Epss           *float32           `json:"epss"`
-	EpssPercentile *float32           `json:"epss_percentile"`
-	Kev            bool               `json:"kev"`
-	KevRansomware  bool               `json:"kev_ransomware"`
-	HasExploit     bool               `json:"has_exploit"`
-	Remote         bool               `json:"remote"`
-	Published      pgtype.Timestamptz `json:"published"`
-	Summary        *string            `json:"summary"`
-	Doc            []byte             `json:"doc"`
-	FullDoc        []byte             `json:"full_doc"`
-	FullFetchedAt  pgtype.Timestamptz `json:"full_fetched_at"`
-	FetchedAt      pgtype.Timestamptz `json:"fetched_at"`
-	Rejected       bool               `json:"rejected"`
+	ID                string             `json:"id"`
+	Severity          string             `json:"severity"`
+	Cvss              *float32           `json:"cvss"`
+	CvssVector        *string            `json:"cvss_vector"`
+	Epss              *float32           `json:"epss"`
+	EpssPercentile    *float32           `json:"epss_percentile"`
+	Kev               bool               `json:"kev"`
+	KevRansomware     bool               `json:"kev_ransomware"`
+	HasExploit        bool               `json:"has_exploit"`
+	Remote            bool               `json:"remote"`
+	Published         pgtype.Timestamptz `json:"published"`
+	Summary           *string            `json:"summary"`
+	Doc               []byte             `json:"doc"`
+	FullDoc           []byte             `json:"full_doc"`
+	FullFetchedAt     pgtype.Timestamptz `json:"full_fetched_at"`
+	FetchedAt         pgtype.Timestamptz `json:"fetched_at"`
+	Rejected          bool               `json:"rejected"`
+	ExploitSources    []string           `json:"exploit_sources"`
+	FixedInCount      *int32             `json:"fixed_in_count"`
+	WindowsFixesCount *int32             `json:"windows_fixes_count"`
 }
 
 type VulnFeedState struct {
@@ -1335,6 +1338,9 @@ type VulnFeedState struct {
 	LastError      *string            `json:"last_error"`
 	LastPolledAt   pgtype.Timestamptz `json:"last_polled_at"`
 	LastSuccessAt  pgtype.Timestamptz `json:"last_success_at"`
+	ResyncActive   bool               `json:"resync_active"`
+	ResyncAfter    string             `json:"resync_after"`
+	ResyncCursor   *string            `json:"resync_cursor"`
 	UpdatedAt      pgtype.Timestamptz `json:"updated_at"`
 }
 

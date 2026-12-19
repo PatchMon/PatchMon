@@ -26,9 +26,6 @@ func RegisterModuleTask(t ModuleTask) {
 // ResolveDBForHost returns the context-scoped ctx and database for a module task's host.
 var ResolveDBForHost = resolveDBForHost
 
-// ForEachDB runs fn for the default database and then every context database, with ctx scoped to each.
-var ForEachDB = forEachDB
-
 func registerModuleSchedules(scheduler interface {
 	Register(cronspec string, task *asynq.Task, opts ...asynq.Option) (string, error)
 }) error {

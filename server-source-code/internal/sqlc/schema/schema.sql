@@ -1252,7 +1252,10 @@ CREATE TABLE IF NOT EXISTS vuln_cves (
     full_doc JSONB,
     full_fetched_at TIMESTAMPTZ,
     fetched_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    rejected BOOLEAN NOT NULL DEFAULT FALSE
+    rejected BOOLEAN NOT NULL DEFAULT FALSE,
+    exploit_sources TEXT[],
+    fixed_in_count INTEGER,
+    windows_fixes_count INTEGER
 );
 
 CREATE TABLE IF NOT EXISTS host_vulnerabilities (
@@ -1350,6 +1353,9 @@ CREATE TABLE IF NOT EXISTS vuln_feed_state (
     last_error TEXT,
     last_polled_at TIMESTAMPTZ,
     last_success_at TIMESTAMPTZ,
+    resync_active BOOLEAN NOT NULL DEFAULT FALSE,
+    resync_after TEXT NOT NULL DEFAULT '',
+    resync_cursor TEXT,
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 ALTER TABLE host_vulnerabilities DROP CONSTRAINT IF EXISTS host_vulnerabilities_pkey;

@@ -18,18 +18,24 @@ UPDATE vuln_cves SET
     kev = $3,
     kev_ransomware = $4,
     has_exploit = $5,
-    rejected = $6
-WHERE id = $7
+    rejected = $6,
+    exploit_sources = $7::text[],
+    fixed_in_count = $8::int,
+    windows_fixes_count = $9::int
+WHERE id = $10
 `
 
 type ApplyVulnCveChangeParams struct {
-	Severity      string   `json:"severity"`
-	Cvss          *float32 `json:"cvss"`
-	Kev           bool     `json:"kev"`
-	KevRansomware bool     `json:"kev_ransomware"`
-	HasExploit    bool     `json:"has_exploit"`
-	Rejected      bool     `json:"rejected"`
-	ID            string   `json:"id"`
+	Severity          string   `json:"severity"`
+	Cvss              *float32 `json:"cvss"`
+	Kev               bool     `json:"kev"`
+	KevRansomware     bool     `json:"kev_ransomware"`
+	HasExploit        bool     `json:"has_exploit"`
+	Rejected          bool     `json:"rejected"`
+	ExploitSources    []string `json:"exploit_sources"`
+	FixedInCount      *int32   `json:"fixed_in_count"`
+	WindowsFixesCount *int32   `json:"windows_fixes_count"`
+	ID                string   `json:"id"`
 }
 
 func (q *Queries) ApplyVulnCveChange(ctx context.Context, arg ApplyVulnCveChangeParams) error {
@@ -40,6 +46,9 @@ func (q *Queries) ApplyVulnCveChange(ctx context.Context, arg ApplyVulnCveChange
 		arg.KevRansomware,
 		arg.HasExploit,
 		arg.Rejected,
+		arg.ExploitSources,
+		arg.FixedInCount,
+		arg.WindowsFixesCount,
 		arg.ID,
 	)
 	return err
@@ -257,7 +266,8 @@ func (q *Queries) GetVulnCve(ctx context.Context, id string) (GetVulnCveRow, err
 }
 
 const getVulnFeedState = `-- name: GetVulnFeedState :one
-SELECT cursor, next_poll_at, status, stopped_licence, failures, last_error, last_polled_at, last_success_at
+SELECT cursor, next_poll_at, status, stopped_licence, failures, last_error, last_polled_at, last_success_at,
+       resync_active, resync_after, resync_cursor
 FROM vuln_feed_state WHERE id = 1
 `
 
@@ -270,6 +280,9 @@ type GetVulnFeedStateRow struct {
 	LastError      *string            `json:"last_error"`
 	LastPolledAt   pgtype.Timestamptz `json:"last_polled_at"`
 	LastSuccessAt  pgtype.Timestamptz `json:"last_success_at"`
+	ResyncActive   bool               `json:"resync_active"`
+	ResyncAfter    string             `json:"resync_after"`
+	ResyncCursor   *string            `json:"resync_cursor"`
 }
 
 func (q *Queries) GetVulnFeedState(ctx context.Context) (GetVulnFeedStateRow, error) {
@@ -284,6 +297,9 @@ func (q *Queries) GetVulnFeedState(ctx context.Context) (GetVulnFeedStateRow, er
 		&i.LastError,
 		&i.LastPolledAt,
 		&i.LastSuccessAt,
+		&i.ResyncActive,
+		&i.ResyncAfter,
+		&i.ResyncCursor,
 	)
 	return i, err
 }
@@ -645,18 +661,23 @@ func (q *Queries) ListFreshVulnCveIDs(ctx context.Context, arg ListFreshVulnCveI
 }
 
 const listHeldVulnCves = `-- name: ListHeldVulnCves :many
-SELECT id, severity, cvss, kev, kev_ransomware, has_exploit, rejected
+SELECT id, severity, cvss, kev, kev_ransomware, has_exploit, rejected, exploit_sources,
+       fixed_in_count, windows_fixes_count, doc
 FROM vuln_cves WHERE id = ANY($1::text[])
 `
 
 type ListHeldVulnCvesRow struct {
-	ID            string   `json:"id"`
-	Severity      string   `json:"severity"`
-	Cvss          *float32 `json:"cvss"`
-	Kev           bool     `json:"kev"`
-	KevRansomware bool     `json:"kev_ransomware"`
-	HasExploit    bool     `json:"has_exploit"`
-	Rejected      bool     `json:"rejected"`
+	ID                string   `json:"id"`
+	Severity          string   `json:"severity"`
+	Cvss              *float32 `json:"cvss"`
+	Kev               bool     `json:"kev"`
+	KevRansomware     bool     `json:"kev_ransomware"`
+	HasExploit        bool     `json:"has_exploit"`
+	Rejected          bool     `json:"rejected"`
+	ExploitSources    []string `json:"exploit_sources"`
+	FixedInCount      *int32   `json:"fixed_in_count"`
+	WindowsFixesCount *int32   `json:"windows_fixes_count"`
+	Doc               []byte   `json:"doc"`
 }
 
 func (q *Queries) ListHeldVulnCves(ctx context.Context, ids []string) ([]ListHeldVulnCvesRow, error) {
@@ -676,6 +697,10 @@ func (q *Queries) ListHeldVulnCves(ctx context.Context, ids []string) ([]ListHel
 			&i.KevRansomware,
 			&i.HasExploit,
 			&i.Rejected,
+			&i.ExploitSources,
+			&i.FixedInCount,
+			&i.WindowsFixesCount,
+			&i.Doc,
 		); err != nil {
 			return nil, err
 		}
@@ -1373,6 +1398,27 @@ func (q *Queries) SetVulnFeedCursor(ctx context.Context, cursor *string) error {
 	return err
 }
 
+const setVulnFeedResync = `-- name: SetVulnFeedResync :exec
+INSERT INTO vuln_feed_state (id, resync_active, resync_after, resync_cursor, updated_at)
+VALUES (1, $1, $2, $3, NOW())
+ON CONFLICT (id) DO UPDATE SET
+    resync_active = EXCLUDED.resync_active,
+    resync_after = EXCLUDED.resync_after,
+    resync_cursor = EXCLUDED.resync_cursor,
+    updated_at = NOW()
+`
+
+type SetVulnFeedResyncParams struct {
+	ResyncActive bool    `json:"resync_active"`
+	ResyncAfter  string  `json:"resync_after"`
+	ResyncCursor *string `json:"resync_cursor"`
+}
+
+func (q *Queries) SetVulnFeedResync(ctx context.Context, arg SetVulnFeedResyncParams) error {
+	_, err := q.db.Exec(ctx, setVulnFeedResync, arg.ResyncActive, arg.ResyncAfter, arg.ResyncCursor)
+	return err
+}
+
 const setVulnManualRequest = `-- name: SetVulnManualRequest :exec
 INSERT INTO vuln_manual_requests (host_id, requested_at) VALUES ($1, NOW())
 ON CONFLICT (host_id) DO UPDATE SET requested_at = NOW()
@@ -1526,9 +1572,10 @@ func (q *Queries) UpsertHostVulnerabilities(ctx context.Context, arg UpsertHostV
 
 const upsertVulnCve = `-- name: UpsertVulnCve :exec
 INSERT INTO vuln_cves (id, severity, cvss, cvss_vector, epss, epss_percentile, kev, kev_ransomware,
-                       has_exploit, remote, published, summary, doc, fetched_at)
+                       has_exploit, remote, published, summary, doc, fetched_at, rejected)
 VALUES ($1, $2, $3, $4, $5, $6,
-        $7, $8, $9, $10, $11, $12, $13, NOW())
+        $7, $8, $9, $10, $11, $12, $13, NOW(),
+        COALESCE($14::bool, FALSE))
 ON CONFLICT (id) DO UPDATE SET
     severity = EXCLUDED.severity,
     cvss = EXCLUDED.cvss,
@@ -1542,7 +1589,8 @@ ON CONFLICT (id) DO UPDATE SET
     published = EXCLUDED.published,
     summary = COALESCE(EXCLUDED.summary, vuln_cves.summary),
     doc = EXCLUDED.doc,
-    fetched_at = NOW()
+    fetched_at = NOW(),
+    rejected = COALESCE($14::bool, vuln_cves.rejected)
 `
 
 type UpsertVulnCveParams struct {
@@ -1559,6 +1607,7 @@ type UpsertVulnCveParams struct {
 	Published      pgtype.Timestamptz `json:"published"`
 	Summary        *string            `json:"summary"`
 	Doc            []byte             `json:"doc"`
+	Rejected       *bool              `json:"rejected"`
 }
 
 func (q *Queries) UpsertVulnCve(ctx context.Context, arg UpsertVulnCveParams) error {
@@ -1576,6 +1625,7 @@ func (q *Queries) UpsertVulnCve(ctx context.Context, arg UpsertVulnCveParams) er
 		arg.Published,
 		arg.Summary,
 		arg.Doc,
+		arg.Rejected,
 	)
 	return err
 }

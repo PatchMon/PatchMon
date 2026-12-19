@@ -79,9 +79,10 @@ SELECT id FROM vuln_cves WHERE id = ANY(@ids::text[]) AND fetched_at > @fresh_af
 
 -- name: UpsertVulnCve :exec
 INSERT INTO vuln_cves (id, severity, cvss, cvss_vector, epss, epss_percentile, kev, kev_ransomware,
-                       has_exploit, remote, published, summary, doc, fetched_at)
+                       has_exploit, remote, published, summary, doc, fetched_at, rejected)
 VALUES (@id, @severity, sqlc.narg(cvss), sqlc.narg(cvss_vector), sqlc.narg(epss), sqlc.narg(epss_percentile),
-        @kev, @kev_ransomware, @has_exploit, @remote, sqlc.narg(published), sqlc.narg(summary), @doc, NOW())
+        @kev, @kev_ransomware, @has_exploit, @remote, sqlc.narg(published), sqlc.narg(summary), @doc, NOW(),
+        COALESCE(sqlc.narg(rejected)::bool, FALSE))
 ON CONFLICT (id) DO UPDATE SET
     severity = EXCLUDED.severity,
     cvss = EXCLUDED.cvss,
@@ -95,7 +96,8 @@ ON CONFLICT (id) DO UPDATE SET
     published = EXCLUDED.published,
     summary = COALESCE(EXCLUDED.summary, vuln_cves.summary),
     doc = EXCLUDED.doc,
-    fetched_at = NOW();
+    fetched_at = NOW(),
+    rejected = COALESCE(sqlc.narg(rejected)::bool, vuln_cves.rejected);
 
 -- name: GetVulnCve :one
 SELECT id, severity, cvss, cvss_vector, epss, epss_percentile, kev, kev_ransomware, has_exploit, remote,
@@ -327,8 +329,18 @@ SELECT host_id FROM vuln_manual_requests
 WHERE host_id = ANY(@host_ids::text[]) AND requested_at > NOW() - INTERVAL '60 minutes';
 
 -- name: GetVulnFeedState :one
-SELECT cursor, next_poll_at, status, stopped_licence, failures, last_error, last_polled_at, last_success_at
+SELECT cursor, next_poll_at, status, stopped_licence, failures, last_error, last_polled_at, last_success_at,
+       resync_active, resync_after, resync_cursor
 FROM vuln_feed_state WHERE id = 1;
+
+-- name: SetVulnFeedResync :exec
+INSERT INTO vuln_feed_state (id, resync_active, resync_after, resync_cursor, updated_at)
+VALUES (1, @resync_active, @resync_after, sqlc.narg(resync_cursor), NOW())
+ON CONFLICT (id) DO UPDATE SET
+    resync_active = EXCLUDED.resync_active,
+    resync_after = EXCLUDED.resync_after,
+    resync_cursor = EXCLUDED.resync_cursor,
+    updated_at = NOW();
 
 -- name: SaveVulnFeedState :exec
 INSERT INTO vuln_feed_state (id, next_poll_at, status, stopped_licence, failures, last_error, last_polled_at, last_success_at, updated_at)
@@ -348,7 +360,8 @@ INSERT INTO vuln_feed_state (id, cursor, updated_at) VALUES (1, sqlc.narg(cursor
 ON CONFLICT (id) DO UPDATE SET cursor = EXCLUDED.cursor, updated_at = NOW();
 
 -- name: ListHeldVulnCves :many
-SELECT id, severity, cvss, kev, kev_ransomware, has_exploit, rejected
+SELECT id, severity, cvss, kev, kev_ransomware, has_exploit, rejected, exploit_sources,
+       fixed_in_count, windows_fixes_count, doc
 FROM vuln_cves WHERE id = ANY(@ids::text[]);
 
 -- name: ApplyVulnCveChange :exec
@@ -358,7 +371,10 @@ UPDATE vuln_cves SET
     kev = @kev,
     kev_ransomware = @kev_ransomware,
     has_exploit = @has_exploit,
-    rejected = @rejected
+    rejected = @rejected,
+    exploit_sources = sqlc.narg(exploit_sources)::text[],
+    fixed_in_count = sqlc.narg(fixed_in_count)::int,
+    windows_fixes_count = sqlc.narg(windows_fixes_count)::int
 WHERE id = @id;
 
 -- name: ListVulnCveHostSample :many

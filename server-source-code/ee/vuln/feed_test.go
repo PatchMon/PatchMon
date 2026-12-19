@@ -63,6 +63,19 @@ type fakeFeedStore struct {
 	stored    map[string]json.RawMessage
 	rejected  []string
 	invalid   []string
+	resyncs   []string
+	audits    []string
+	resync    feedState
+}
+
+func (s *fakeFeedStore) setResync(_ context.Context, active bool, after, cursor string) error {
+	s.resyncs = append(s.resyncs, fmt.Sprintf("%v|%s|%s", active, after, cursor))
+	s.resync = feedState{ResyncActive: active, ResyncAfter: after, ResyncCursor: cursor}
+	return nil
+}
+
+func (s *fakeFeedStore) audit(_ context.Context, event string, meta map[string]any) {
+	s.audits = append(s.audits, fmt.Sprintf("%s %v", event, meta["cves"]))
 }
 
 func (s *fakeFeedStore) held(_ context.Context, ids []string) (map[string]heldCVE, error) {
@@ -139,6 +152,10 @@ func (s *fakeFeedStore) storeDocs(_ context.Context, docs map[string]json.RawMes
 		p := cveParams(id, d)
 		h := s.heldCVEs[id]
 		h.Severity, h.KEV, h.KEVRansomware, h.HasExploit = p.Severity, p.Kev, p.KevRansomware, p.HasExploit
+		if p.Rejected != nil {
+			h.Rejected = *p.Rejected
+		}
+		h.Doc = d
 		s.heldCVEs[id] = h
 	}
 	return nil
@@ -243,7 +260,9 @@ func TestFeedErrorRows(t *testing.T) {
 		{"403 not licensed stops", &feedError{Status: 403, Code: "live_updates_not_licensed"}, feedStatusNotLicensed, feedLicenceWait, "e.5", true},
 		{"403 revoked waits for a new licence", &feedError{Status: 403, Code: "licence_revoked"}, feedStatusLicence, feedLicenceWait, "e.5", true},
 		{"404 backs off a day", &feedError{Status: 404, Code: "not_found"}, feedStatusUnavailable, feedNotFoundWait, "e.5", false},
-		{"410 without a cursor starts again", &feedError{Status: 410, Code: "cursor_expired"}, feedStatusBackoff, feedMinGap, "", false},
+		{"400 on another field backs off", &feedError{Status: 400, Code: "invalid_request", Field: "body"}, feedStatusBackoff, feedMinGap, "e.5", false},
+		{"410 without a cursor refreshes then starts again", &feedError{Status: 410, Code: "cursor_expired"}, feedStatusOK, feedMinGap, "", false},
+		{"410 with a malformed cursor backs off", &feedError{Status: 410, Code: "cursor_expired", Cursor: "bad cursor/../"}, feedStatusBackoff, feedMinGap, "e.5", false},
 		{"429 honours Retry-After", &feedError{Status: 429, Code: "rate_limited", RetryAfter: 2 * time.Minute}, feedStatusBackoff, 2 * time.Minute, "e.5", false},
 		{"429 never under a minute", &feedError{Status: 429, Code: "rate_limited", RetryAfter: 5 * time.Second}, feedStatusBackoff, feedMinGap, "e.5", false},
 		{"429 capped at an hour", &feedError{Status: 429, Code: "rate_limited", RetryAfter: 5 * time.Hour}, feedStatusBackoff, feedMaxBackoff, "e.5", false},
@@ -317,10 +336,14 @@ func TestFeedDue(t *testing.T) {
 func TestFeedCursorIsNotStoredWhenTheApplyFails(t *testing.T) {
 	api := &fakeFeedAPI{replies: []feedReply{{page: &feedPage{Cursor: "e.7", Changes: []feedChange{change("CVE-2024-0001", map[string][2]any{"kev": {false, true}})}}}}}
 	st := &fakeFeedStore{cursor: "e.6", heldCVEs: map[string]heldCVE{"CVE-2024-0001": {Severity: "high"}}, commitErr: errors.New("db down")}
-	p, _ := newTestPoller(api, st)
+	st.hosts = map[string][]feedHost{"CVE-2024-0001": {{ID: "h1", Name: "web"}}}
+	p, fx := newTestPoller(api, st)
 	got := p.poll(context.Background(), feedState{Cursor: "e.6"}, "doc")
 	if st.cursor != "e.6" || got.Cursor != "e.6" || got.Status != feedStatusBackoff {
 		t.Fatalf("cursor %q state %+v", st.cursor, got)
+	}
+	if len(fx.alerts) != 0 || len(fx.rescans) != 0 {
+		t.Fatalf("alerts %v rescans %v raised for a page that was not committed", fx.alerts, fx.rescans)
 	}
 }
 
@@ -362,7 +385,7 @@ func TestFeedGoneTwiceInOnePollBacksOff(t *testing.T) {
 	st := &fakeFeedStore{cursor: "e1.1"}
 	p, _ := newTestPoller(api, st)
 	got := p.poll(context.Background(), feedState{Cursor: "e1.1"}, "doc")
-	if len(api.cursors) != 2 || got.Status != feedStatusBackoff || st.cursor != "" {
+	if len(api.cursors) != 2 || got.Status != feedStatusBackoff || st.cursor != "e2.1" {
 		t.Fatalf("calls %d state %+v cursor %q", len(api.cursors), got, st.cursor)
 	}
 }
@@ -381,6 +404,8 @@ func TestPlanChangesAlertSelection(t *testing.T) {
 		{"ransomware", heldCVE{Severity: "high", KEV: true}, []feedChange{change(id, map[string][2]any{"kev_ransomware": {false, true}})}, []string{eventEscalated + ":kev_ransomware"}, "critical"},
 		{"public exploit", heldCVE{Severity: "medium"}, []feedChange{change(id, map[string][2]any{"exploit_public": {false, true}})}, []string{eventEscalated + ":exploit_public"}, "error"},
 		{"new exploit source", heldCVE{Severity: "medium", HasExploit: true}, []feedChange{change(id, map[string][2]any{"exploit_sources": {[]string{"exploitdb"}, []string{"exploitdb", "metasploit"}}})}, []string{eventEscalated + ":exploit_sources"}, "error"},
+		{"sources already held", heldCVE{Severity: "medium", HasExploit: true, ExploitSources: []string{"exploitdb", "metasploit"}}, []feedChange{change(id, map[string][2]any{"exploit_sources": {[]string{}, []string{"exploitdb", "metasploit"}}})}, nil, ""},
+		{"bad and excess sources dropped", heldCVE{Severity: "medium", HasExploit: true, ExploitSources: []string{"a"}}, []feedChange{change(id, map[string][2]any{"exploit_sources": {[]string{"a"}, []string{"a", "<script>", strings.Repeat("x", 65)}}})}, nil, ""},
 		{"same exploit sources", heldCVE{Severity: "medium", HasExploit: true}, []feedChange{change(id, map[string][2]any{"exploit_sources": {[]string{"a", "b"}, []string{"b"}}})}, nil, ""},
 		{"medium to high", heldCVE{Severity: "medium"}, []feedChange{change(id, map[string][2]any{"severity": {"medium", "high"}})}, []string{eventEscalated + ":severity"}, "warning"},
 		{"unscored to critical", heldCVE{Severity: "unknown"}, []feedChange{change(id, map[string][2]any{"severity": {"", "critical"}})}, []string{eventEscalated + ":severity"}, "error"},
@@ -390,6 +415,8 @@ func TestPlanChangesAlertSelection(t *testing.T) {
 		{"cvss inside a bucket", heldCVE{Severity: "high"}, []feedChange{change(id, map[string][2]any{"cvss_score": {7.1, 7.5}})}, nil, ""},
 		{"fix available", heldCVE{Severity: "high"}, []feedChange{change(id, map[string][2]any{"fixed_in": {map[string]int{"count": 0}, map[string]int{"count": 2}}})}, []string{eventFixAvailable + ":fix_available"}, "informational"},
 		{"windows fix available", heldCVE{Severity: "high"}, []feedChange{change(id, map[string][2]any{"windows_fixes": {map[string]int{"count": 0}, map[string]int{"count": 1}}})}, []string{eventFixAvailable + ":fix_available"}, "informational"},
+		{"fix already held", heldCVE{Severity: "high", FixedIn: new(int(2))}, []feedChange{change(id, map[string][2]any{"fixed_in": {map[string]int{"count": 0}, map[string]int{"count": 3}}})}, nil, ""},
+		{"first fix against held zero", heldCVE{Severity: "high", FixedIn: new(int(0))}, []feedChange{change(id, map[string][2]any{"fixed_in": {map[string]int{"count": 5}, map[string]int{"count": 6}}})}, []string{eventFixAvailable + ":fix_available"}, "informational"},
 		{"another fix", heldCVE{Severity: "high"}, []feedChange{change(id, map[string][2]any{"fixed_in": {map[string]int{"count": 1}, map[string]int{"count": 2}}})}, nil, ""},
 		{"rejected never alerts", heldCVE{Severity: "high"}, []feedChange{change(id, map[string][2]any{"kev": {false, true}, "status": {"published", "rejected"}})}, nil, ""},
 		{"two events cancel out", heldCVE{Severity: "high"}, []feedChange{change(id, map[string][2]any{"kev": {false, true}}), change(id, map[string][2]any{"kev": {true, false}})}, nil, ""},
@@ -397,7 +424,7 @@ func TestPlanChangesAlertSelection(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			plan := planChanges(c.changes, map[string]heldCVE{id: c.held})
+			plan := planChanges(c.changes, map[string]heldCVE{id: c.held}, nil)
 			var got []string
 			for _, a := range plan.alerts {
 				got = append(got, a.Type+":"+strings.Join(a.Reasons, ","))
@@ -426,7 +453,7 @@ func TestPlanChangesUpdatesRejectsAndInvalidates(t *testing.T) {
 		change("CVE-2024-0004", map[string][2]any{"epss_spike": {0.1, 0.9}}),
 		change("CVE-2024-0004", map[string][2]any{"advisories": {map[string]int{"count": 1}, map[string]int{"count": 2}}}),
 		{ID: "not-a-cve", Kinds: []string{"kev"}, After: map[string]json.RawMessage{"kev": raw(true)}},
-	}, held)
+	}, held, nil)
 	u := plan.updates["CVE-2024-0001"]
 	if u.Severity != "critical" || u.CVSS == nil || *u.CVSS != float32(9.8) || !u.KEV {
 		t.Fatalf("update %+v", u)
@@ -506,11 +533,17 @@ func TestFeedRejectedClosesFindingsWithoutAlerting(t *testing.T) {
 		heldCVEs: map[string]heldCVE{"CVE-2024-0001": {Severity: "critical"}},
 		hosts:    map[string][]feedHost{"CVE-2024-0001": {{ID: "h1", Name: "db"}}},
 	}
-	api := &fakeFeedAPI{replies: []feedReply{{page: &feedPage{Cursor: "e.1", Changes: []feedChange{change("CVE-2024-0001", map[string][2]any{"status": {"published", "rejected"}})}}}}}
+	api := &fakeFeedAPI{
+		docs:    map[string]json.RawMessage{"CVE-2024-0001": raw(map[string]any{"flags": map[string]any{"status": "rejected"}})},
+		replies: []feedReply{{page: &feedPage{Cursor: "e.1", Changes: []feedChange{change("CVE-2024-0001", map[string][2]any{"status": {"published", "rejected"}})}}}},
+	}
 	p, fx := newTestPoller(api, st)
 	p.poll(context.Background(), feedState{}, "doc")
 	if len(fx.alerts) != 0 || !slices.Equal(st.rejected, []string{"CVE-2024-0001"}) {
 		t.Fatalf("alerts %+v rejected %v", fx.alerts, st.rejected)
+	}
+	if len(st.audits) != 1 || !strings.HasPrefix(st.audits[0], auditCVEsRejected) {
+		t.Fatalf("audits %v", st.audits)
 	}
 	if len(fx.rescans) != 1 || !slices.Equal(fx.rescans[0], []string{"h1"}) {
 		t.Fatalf("rescans %v", fx.rescans)
@@ -576,5 +609,154 @@ func TestSynthChangesFromARefresh(t *testing.T) {
 	got := synthChanges(held, docs)
 	if len(got) != 1 || got[0].ID != "CVE-2024-0001" || !slices.Equal(got[0].Kinds, []string{"exploit_public"}) {
 		t.Fatalf("synth %+v", got)
+	}
+}
+
+func TestFeedRejectionNeedsConfirmationAndIsCapped(t *testing.T) {
+	held := map[string]heldCVE{}
+	hosts := map[string][]feedHost{}
+	docs := map[string]json.RawMessage{}
+	var changes []feedChange
+	for i := range feedMaxRejects + 5 {
+		id := fmt.Sprintf("CVE-2024-%05d", i)
+		held[id] = heldCVE{Severity: "high"}
+		hosts[id] = []feedHost{{ID: "h1", Name: "web"}}
+		docs[id] = raw(map[string]any{"flags": map[string]any{"status": "rejected"}})
+		changes = append(changes, change(id, map[string][2]any{"status": {"published", "rejected"}}))
+	}
+	docs["CVE-2024-00003"] = raw(map[string]any{"flags": map[string]any{"status": "published"}})
+	api := &fakeFeedAPI{docs: docs, replies: []feedReply{{page: &feedPage{Cursor: "e.1", Changes: changes}}}}
+	st := &fakeFeedStore{heldCVEs: held, hosts: hosts}
+	p, _ := newTestPoller(api, st)
+	p.poll(context.Background(), feedState{}, "doc")
+	if len(api.searches[0]) != feedMaxRejects {
+		t.Fatalf("confirmed %d ids, want the first %d", len(api.searches[0]), feedMaxRejects)
+	}
+	if len(st.rejected) != feedMaxRejects-1 || slices.Contains(st.rejected, "CVE-2024-00003") || slices.Contains(st.rejected, "CVE-2024-00050") {
+		t.Fatalf("rejected %d: %v", len(st.rejected), st.rejected)
+	}
+	if st.heldCVEs["CVE-2024-00003"].Rejected || st.heldCVEs["CVE-2024-00052"].Rejected {
+		t.Fatal("an unconfirmed or over-limit rejection was applied")
+	}
+	joined := strings.Join(st.audits, "\n")
+	if !strings.Contains(joined, "over_limit") && !strings.Contains(joined, auditCVERejectionSkipped) {
+		t.Fatalf("audits %v", st.audits)
+	}
+
+	failing := &fakeFeedAPI{searchErr: errors.New("down"), replies: []feedReply{{page: &feedPage{Cursor: "e.2", Changes: changes[:1]}}}}
+	st2 := &fakeFeedStore{cursor: "e.1", heldCVEs: map[string]heldCVE{changes[0].ID: {Severity: "high"}}}
+	p, _ = newTestPoller(failing, st2)
+	if got := p.poll(context.Background(), feedState{Cursor: "e.1"}, "doc"); got.Status != feedStatusBackoff || st2.cursor != "e.1" {
+		t.Fatalf("an unconfirmable rejection advanced the cursor: %+v %q", got, st2.cursor)
+	}
+}
+
+func TestFeedRejectedDuringTheGoneGapThenReinstated(t *testing.T) {
+	const id = "CVE-2024-0001"
+	st := &fakeFeedStore{
+		cursor:   "e1.1",
+		heldCVEs: map[string]heldCVE{id: {Severity: "high", Doc: raw(map[string]any{"cvss": map[string]any{"score": 7.5, "severity": "HIGH"}})}},
+		hosts:    map[string][]feedHost{id: {{ID: "h1", Name: "web"}}},
+	}
+	api := &fakeFeedAPI{
+		docs: map[string]json.RawMessage{id: raw(map[string]any{"cvss": map[string]any{"score": 7.5, "severity": "HIGH"}, "flags": map[string]any{"status": "rejected"}})},
+		replies: []feedReply{
+			{err: &feedError{Status: 410, Code: "cursor_expired", Cursor: "e2.1"}},
+			{page: &feedPage{Cursor: "e2.2"}},
+		},
+	}
+	p, fx := newTestPoller(api, st)
+	p.poll(context.Background(), feedState{Cursor: "e1.1"}, "doc")
+	if !st.heldCVEs[id].Rejected || !slices.Equal(st.rejected, []string{id}) || !slices.Contains(st.invalid, id) || len(fx.alerts) != 0 {
+		t.Fatalf("held %+v rejected %v invalid %v alerts %v", st.heldCVEs[id], st.rejected, st.invalid, fx.alerts)
+	}
+	if len(fx.rescans) != 1 || !slices.Equal(fx.rescans[0], []string{"h1"}) {
+		t.Fatalf("rescans %v", fx.rescans)
+	}
+	st.hosts = map[string][]feedHost{}
+	st.invalid = nil
+	api = &fakeFeedAPI{
+		docs:    map[string]json.RawMessage{id: raw(map[string]any{"flags": map[string]any{"status": "published"}})},
+		replies: []feedReply{{page: &feedPage{Cursor: "e2.3", Changes: []feedChange{change(id, map[string][2]any{"status": {"rejected", "published"}})}}}},
+	}
+	p, fx = newTestPoller(api, st)
+	p.poll(context.Background(), feedState{Cursor: "e2.2"}, "doc")
+	if st.heldCVEs[id].Rejected || !slices.Equal(st.invalid, []string{id}) || len(fx.alerts) != 0 {
+		t.Fatalf("reinstated: held %+v invalid %v alerts %v", st.heldCVEs[id], st.invalid, fx.alerts)
+	}
+}
+
+func TestFeedGoneResyncResumesWhereItStopped(t *testing.T) {
+	held := map[string]heldCVE{}
+	for i := range 1200 {
+		held[fmt.Sprintf("CVE-2024-%05d", i)] = heldCVE{Severity: "medium"}
+	}
+	st := &fakeFeedStore{cursor: "e1.1", heldCVEs: held}
+	api := &failAfter{fakeFeedAPI: fakeFeedAPI{replies: []feedReply{{err: &feedError{Status: 410, Code: "cursor_expired", Cursor: "e2.9"}}}}, ok: 1}
+	p, _ := newTestPoller(&api.fakeFeedAPI, st)
+	p.api = api
+	got := p.poll(context.Background(), feedState{Cursor: "e1.1"}, "doc")
+	if got.Status != feedStatusBackoff || !st.resync.ResyncActive || st.resync.ResyncAfter != "CVE-2024-00499" || st.resync.ResyncCursor != "e2.9" || st.cursor != "e1.1" {
+		t.Fatalf("after a failed batch: state %+v resync %+v cursor %q", got, st.resync, st.cursor)
+	}
+	resume := &fakeFeedAPI{replies: []feedReply{{page: &feedPage{Cursor: "e2.10"}}}}
+	p, _ = newTestPoller(resume, st)
+	next := got
+	next.ResyncActive, next.ResyncAfter, next.ResyncCursor = st.resync.ResyncActive, st.resync.ResyncAfter, st.resync.ResyncCursor
+	got = p.poll(context.Background(), next, "doc")
+	if len(resume.searches) != 2 || resume.searches[0][0] != "CVE-2024-00500" {
+		t.Fatalf("resume searched %d batches starting %v", len(resume.searches), resume.searches)
+	}
+	if !slices.Equal(resume.cursors, []string{"e2.9"}) || st.cursor != "e2.10" || st.resync.ResyncActive || got.Status != feedStatusOK {
+		t.Fatalf("cursors %q stored %q resync %+v state %+v", resume.cursors, st.cursor, st.resync, got)
+	}
+}
+
+type failAfter struct {
+	fakeFeedAPI
+	ok int
+}
+
+func (f *failAfter) searchIDs(ctx context.Context, cred credential, ids []string) (map[string]json.RawMessage, error) {
+	if f.ok == 0 {
+		return nil, errors.New("timeout")
+	}
+	f.ok--
+	return f.fakeFeedAPI.searchIDs(ctx, cred, ids)
+}
+
+func TestFeedRefusesMalformedCursorsAndScores(t *testing.T) {
+	for _, c := range []string{"", "a b", strings.Repeat("a", feedMaxCursorBytes+1), "e.1\n"} {
+		api := &fakeFeedAPI{replies: []feedReply{{page: &feedPage{Cursor: c}}}}
+		st := &fakeFeedStore{cursor: "e.1"}
+		p, _ := newTestPoller(api, st)
+		if got := p.poll(context.Background(), feedState{Cursor: "e.1"}, "doc"); got.Status != feedStatusBackoff || st.cursor != "e.1" {
+			t.Fatalf("cursor %q accepted: %+v", c, got)
+		}
+	}
+	if !validCursor("5f3a9c0d1e2b4a67.48213") || !validCursor(strings.Repeat("a", feedMaxCursorBytes)) {
+		t.Fatal("a valid cursor was refused")
+	}
+	held := map[string]heldCVE{"CVE-2024-0001": {Severity: "high", CVSS: new(float32(7.5))}}
+	for _, bad := range []any{11.0, -1.0, "nan"} {
+		plan := planChanges([]feedChange{change("CVE-2024-0001", map[string][2]any{"cvss_score": {7.5, bad}})}, held, nil)
+		if u := plan.updates["CVE-2024-0001"]; u.CVSS == nil || *u.CVSS != 7.5 {
+			t.Fatalf("score %v applied: %+v", bad, u)
+		}
+	}
+}
+
+func TestErrorBodyIsParsedBeforeTruncation(t *testing.T) {
+	long := "60." + strings.Repeat("9", 240)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusGone)
+		_, _ = fmt.Fprintf(w, `{"error":"cursor_expired","message":"%s","cursor":"%s"}`, strings.Repeat("m", 200), long)
+	}))
+	defer srv.Close()
+	c := &cveapiClient{base: srv.URL, http: srv.Client()}
+	_, err := c.changes(context.Background(), credential{header: "PMLIC x", licence: true}, "e.1", 10)
+	var fe *feedError
+	if !errors.As(err, &fe) || fe.Cursor != long {
+		t.Fatalf("cursor %q lost from a long body: %v", fe.Cursor, err)
 	}
 }

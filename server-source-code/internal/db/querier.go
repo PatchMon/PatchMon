@@ -1050,6 +1050,7 @@ type Querier interface {
 	SetTemporaryPassword(ctx context.Context, arg SetTemporaryPasswordParams) error
 	SetVulnCveFullDoc(ctx context.Context, arg SetVulnCveFullDocParams) error
 	SetVulnFeedCursor(ctx context.Context, cursor *string) error
+	SetVulnFeedResync(ctx context.Context, arg SetVulnFeedResyncParams) error
 	SetVulnManualRequest(ctx context.Context, hostID string) error
 	// After a snapshot is delivered: the request ends, and pending values the host now has, or that a host lock
 	// held off, are cleared.

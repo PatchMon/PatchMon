@@ -1,6 +1,7 @@
 package vuln
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -8,9 +9,11 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"math/rand/v2"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -18,16 +21,19 @@ import (
 )
 
 const (
-	liveLimit        = "pmvas_live"
-	feedEvery        = 15 * time.Minute
-	feedJitter       = 5 * time.Minute
-	feedMinGap       = time.Minute
-	feedPageLimit    = 500
-	feedMaxPages     = 20
-	feedNotFoundWait = 24 * time.Hour
-	feedLicenceWait  = 6 * time.Hour
-	feedMaxBackoff   = time.Hour
-	feedHostSample   = 20
+	liveLimit          = "pmvas_live"
+	feedEvery          = 15 * time.Minute
+	feedJitter         = 5 * time.Minute
+	feedMinGap         = time.Minute
+	feedPageLimit      = 500
+	feedMaxPages       = 20
+	feedNotFoundWait   = 24 * time.Hour
+	feedLicenceWait    = 6 * time.Hour
+	feedMaxBackoff     = time.Hour
+	feedHostSample     = 20
+	feedMaxRejects     = 50
+	feedMaxSources     = 10
+	feedMaxCursorBytes = 256
 
 	feedStatusOK          = "ok"
 	feedStatusMore        = "paging"
@@ -39,6 +45,14 @@ const (
 
 	eventEscalated    = "vuln_cve_escalated"
 	eventFixAvailable = "vuln_fix_available"
+
+	auditCVEsRejected        = "vuln_cves_rejected"
+	auditCVERejectionSkipped = "vuln_cve_rejections_skipped"
+)
+
+var (
+	feedCursorPattern = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
+	feedSourcePattern = regexp.MustCompile(`^[A-Za-z0-9 ._:-]{1,64}$`)
 )
 
 type feedChange struct {
@@ -70,6 +84,10 @@ func (e *feedError) Error() string {
 	return fmt.Sprintf("cveapi change feed returned %d %s", e.Status, e.Code)
 }
 
+func validCursor(c string) bool {
+	return len(c) <= feedMaxCursorBytes && feedCursorPattern.MatchString(c)
+}
+
 func (c *cveapiClient) changes(ctx context.Context, cred credential, cursor string, limit int) (*feedPage, error) {
 	q := url.Values{}
 	q.Set("limit", strconv.Itoa(limit))
@@ -91,7 +109,7 @@ func (c *cveapiClient) changes(ctx context.Context, cred credential, cursor stri
 		Field  string `json:"field"`
 		Cursor string `json:"cursor"`
 	}
-	if json.Unmarshal([]byte(ae.Body), &body) == nil {
+	if json.Unmarshal(ae.full, &body) == nil {
 		fe.Code, fe.Field, fe.Cursor = body.Error, body.Field, body.Cursor
 	}
 	return nil, fe
@@ -125,6 +143,9 @@ type feedState struct {
 	LastError      string
 	LastPolledAt   *time.Time
 	LastSuccessAt  *time.Time
+	ResyncActive   bool
+	ResyncAfter    string
+	ResyncCursor   string
 }
 
 func licenceHash(doc string) string {
@@ -148,12 +169,16 @@ func feedDue(st *feedState, hash string, now time.Time) bool {
 }
 
 type heldCVE struct {
-	Severity      string
-	CVSS          *float32
-	KEV           bool
-	KEVRansomware bool
-	HasExploit    bool
-	Rejected      bool
+	Severity       string
+	CVSS           *float32
+	KEV            bool
+	KEVRansomware  bool
+	HasExploit     bool
+	Rejected       bool
+	ExploitSources []string
+	FixedIn        *int
+	WindowsFixes   *int
+	Doc            json.RawMessage
 }
 
 type feedHost struct {
@@ -198,8 +223,10 @@ type feedStore interface {
 	hostsFor(ctx context.Context, ids []string) ([]string, error)
 	commit(ctx context.Context, plan *feedPlan, cursor *string) error
 	setCursor(ctx context.Context, cursor string) error
+	setResync(ctx context.Context, active bool, after, cursor string) error
 	heldIDsAfter(ctx context.Context, after string, n int) ([]string, error)
 	storeDocs(ctx context.Context, docs map[string]json.RawMessage) error
+	audit(ctx context.Context, event string, meta map[string]any)
 }
 
 type feedEffects interface {
@@ -216,6 +243,7 @@ type feedPoller struct {
 	log    *slog.Logger
 
 	rescans map[string]bool
+	rejects int
 }
 
 func randomJitter() time.Duration {
@@ -244,20 +272,56 @@ func feedCount(raw json.RawMessage) (int, bool) {
 	var c struct {
 		Count *int `json:"count"`
 	}
-	if json.Unmarshal(raw, &c) != nil || c.Count == nil {
+	if json.Unmarshal(raw, &c) != nil || c.Count == nil || *c.Count < 0 {
 		return 0, false
 	}
 	return *c.Count, true
 }
 
-func feedStrings(raw json.RawMessage) []string {
-	var s []string
-	_ = json.Unmarshal(raw, &s)
-	return s
+func feedSources(raw json.RawMessage) []string {
+	var in []string
+	_ = json.Unmarshal(raw, &in)
+	out := make([]string, 0, min(len(in), feedMaxSources))
+	for _, s := range in {
+		if len(out) == feedMaxSources {
+			break
+		}
+		if feedSourcePattern.MatchString(s) && !slices.Contains(out, s) {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func feedRejected(raw json.RawMessage) (bool, bool) {
+	var s string
+	if json.Unmarshal(raw, &s) != nil {
+		return false, false
+	}
+	return strings.EqualFold(strings.TrimSpace(s), "rejected"), true
+}
+
+func docRejected(doc json.RawMessage) bool {
+	p := cveParams("", doc)
+	return p.Rejected != nil && *p.Rejected
+}
+
+func rejectionsIn(changes []feedChange, held map[string]heldCVE) []string {
+	var out []string
+	for _, c := range changes {
+		h, ok := held[c.ID]
+		if !ok || h.Rejected || !slices.Contains(c.Kinds, "status") {
+			continue
+		}
+		if rej, ok := feedRejected(c.After["status"]); ok && rej && !slices.Contains(out, c.ID) {
+			out = append(out, c.ID)
+		}
+	}
+	return out
 }
 
 // Alerts compare against the held value, not "before", so a replayed page never alerts twice.
-func planChanges(changes []feedChange, held map[string]heldCVE) *feedPlan {
+func planChanges(changes []feedChange, held map[string]heldCVE, skipReject map[string]bool) *feedPlan {
 	p := &feedPlan{updates: map[string]heldCVE{}}
 	type pending struct {
 		reasons []string
@@ -266,7 +330,7 @@ func planChanges(changes []feedChange, held map[string]heldCVE) *feedPlan {
 		fix     bool
 	}
 	acc := map[string]*pending{}
-	invalidate, rescan, refresh, rejected := map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]bool{}
+	invalidate := map[string]bool{}
 	for _, c := range changes {
 		orig, ok := held[c.ID]
 		if !ok || !cveIDPattern.MatchString(c.ID) {
@@ -309,13 +373,21 @@ func planChanges(changes []feedChange, held map[string]heldCVE) *feedPlan {
 					cur.HasExploit = b
 				}
 			case "exploit_sources":
-				before := feedStrings(c.Before[kind])
-				for _, s := range feedStrings(after) {
-					if !slices.Contains(before, s) && !slices.Contains(a.sources, s) {
+				if !has {
+					break
+				}
+				base := cur.ExploitSources
+				if base == nil {
+					base = feedSources(c.Before[kind])
+				}
+				next := feedSources(after)
+				for _, s := range next {
+					if !slices.Contains(base, s) && !slices.Contains(a.sources, s) {
 						a.sources = append(a.sources, s)
 						addReason("exploit_sources")
 					}
 				}
+				cur.ExploitSources = next
 			case "severity":
 				if s, ok := feedSeverity(after); has && ok {
 					if sevRank[s] > sevRank[cur.Severity] && sevRank[s] >= sevRank["high"] {
@@ -328,39 +400,53 @@ func planChanges(changes []feedChange, held map[string]heldCVE) *feedPlan {
 					break
 				}
 				var f *float64
-				if json.Unmarshal(after, &f) == nil {
-					if f == nil {
-						cur.CVSS = nil
-					} else {
-						v := float32(*f)
-						cur.CVSS = &v
-					}
+				if json.Unmarshal(after, &f) != nil {
+					break
+				}
+				if f == nil {
+					cur.CVSS = nil
+				} else if !math.IsNaN(*f) && !math.IsInf(*f, 0) && *f >= 0 && *f <= 10 {
+					v := float32(*f)
+					cur.CVSS = &v
 				}
 			case "status":
-				var s string
-				if has && json.Unmarshal(after, &s) == nil {
-					rej := strings.EqualFold(strings.TrimSpace(s), "rejected")
-					if rej != cur.Rejected {
-						invalidate[c.ID] = true
-					}
-					cur.Rejected = rej
+				rej, ok := feedRejected(after)
+				if !has || !ok || (rej && !cur.Rejected && skipReject[c.ID]) {
+					break
 				}
+				if rej != cur.Rejected {
+					invalidate[c.ID] = true
+				}
+				cur.Rejected = rej
 			case "fixed_in", "windows_fixes":
-				b, bok := feedCount(c.Before[kind])
-				n, nok := feedCount(after)
-				if bok && nok && b == 0 && n > 0 {
+				invalidate[c.ID] = true
+				n, ok := feedCount(after)
+				if !has || !ok {
+					break
+				}
+				heldCount := cur.FixedIn
+				if kind == "windows_fixes" {
+					heldCount = cur.WindowsFixes
+				}
+				base, bok := 0, false
+				if heldCount != nil {
+					base, bok = *heldCount, true
+				} else {
+					base, bok = feedCount(c.Before[kind])
+				}
+				if bok && base == 0 && n > 0 {
 					a.fix = true
 				}
-				invalidate[c.ID] = true
-			case "advisories", "affected_products":
-				invalidate[c.ID] = true
+				if kind == "windows_fixes" {
+					cur.WindowsFixes = &n
+				} else {
+					cur.FixedIn = &n
+				}
 			default:
 				invalidate[c.ID] = true
 			}
 		}
 		p.updates[c.ID] = cur
-		rescan[c.ID] = true
-		refresh[c.ID] = true
 	}
 	for _, id := range p.order {
 		cur, a := p.updates[id], acc[id]
@@ -377,9 +463,14 @@ func planChanges(changes []feedChange, held map[string]heldCVE) *feedPlan {
 			}
 			return false
 		})
+		p.rescan = append(p.rescan, id)
+		p.refresh = append(p.refresh, id)
+		if invalidate[id] {
+			p.invalidate = append(p.invalidate, id)
+		}
 		if cur.Rejected {
 			if !held[id].Rejected {
-				rejected[id] = true
+				p.reject = append(p.reject, id)
 			}
 			continue
 		}
@@ -388,20 +479,6 @@ func planChanges(changes []feedChange, held map[string]heldCVE) *feedPlan {
 		}
 		if a.fix {
 			p.alerts = append(p.alerts, feedAlert{Type: eventFixAvailable, CVE: id, Severity: "informational", Reasons: []string{"fix_available"}, Before: a.before, After: cur})
-		}
-	}
-	for _, id := range p.order {
-		if rejected[id] {
-			p.reject = append(p.reject, id)
-		}
-		if invalidate[id] {
-			p.invalidate = append(p.invalidate, id)
-		}
-		if rescan[id] {
-			p.rescan = append(p.rescan, id)
-		}
-		if refresh[id] {
-			p.refresh = append(p.refresh, id)
 		}
 	}
 	return p
@@ -451,11 +528,32 @@ func synthChanges(held map[string]heldCVE, docs map[string]json.RawMessage) []fe
 		if n.Severity != h.Severity {
 			set("severity", h.Severity, n.Severity)
 		}
+		if n.Rejected != nil && *n.Rejected != h.Rejected {
+			status := "published"
+			if *n.Rejected {
+				status = "rejected"
+			}
+			set("status", "", status)
+		}
 		if len(c.Kinds) > 0 {
 			out = append(out, c)
 		}
 	}
 	return out
+}
+
+func sameJSON(a, b json.RawMessage) bool {
+	var ca, cb bytes.Buffer
+	if json.Compact(&ca, a) != nil || json.Compact(&cb, b) != nil {
+		return bytes.Equal(a, b)
+	}
+	var va, vb any
+	if json.Unmarshal(ca.Bytes(), &va) != nil || json.Unmarshal(cb.Bytes(), &vb) != nil {
+		return bytes.Equal(ca.Bytes(), cb.Bytes())
+	}
+	ja, _ := json.Marshal(va)
+	jb, _ := json.Marshal(vb)
+	return bytes.Equal(ja, jb)
 }
 
 func (p *feedPoller) cred(doc string) credential {
@@ -464,6 +562,7 @@ func (p *feedPoller) cred(doc string) credential {
 
 func (p *feedPoller) poll(ctx context.Context, st feedState, doc string) feedState {
 	p.rescans = map[string]bool{}
+	p.rejects = 0
 	st = p.pollPages(ctx, st, doc)
 	if len(p.rescans) > 0 {
 		hosts := make([]string, 0, len(p.rescans))
@@ -490,26 +589,39 @@ func (p *feedPoller) pollPages(ctx context.Context, st feedState, doc string) fe
 	st.LastPolledAt = &now
 	cred := p.cred(doc)
 	hash := licenceHash(doc)
+	if st.ResyncActive {
+		if err := p.resync(ctx, cred, &st); err != nil {
+			return p.backoff(st, err, now)
+		}
+	}
 	resynced := false
 	for range feedMaxPages {
 		page, err := p.api.changes(ctx, cred, st.Cursor, feedPageLimit)
 		if err != nil {
 			var fe *feedError
-			if errors.As(err, &fe) && fe.Status == http.StatusGone && fe.Cursor != "" && !resynced {
+			if errors.As(err, &fe) && fe.Status == http.StatusGone && !resynced {
 				resynced = true
-				if err := p.resync(ctx, cred); err != nil {
+				if fe.Cursor != "" && !validCursor(fe.Cursor) {
+					return p.backoff(st, errors.New("cveapi change feed returned a malformed cursor"), now)
+				}
+				st.ResyncActive, st.ResyncAfter, st.ResyncCursor = true, "", fe.Cursor
+				if err := p.store.setResync(ctx, true, "", fe.Cursor); err != nil {
 					return p.backoff(st, err, now)
 				}
-				if err := p.store.setCursor(ctx, fe.Cursor); err != nil {
+				if err := p.resync(ctx, cred, &st); err != nil {
 					return p.backoff(st, err, now)
 				}
-				st.Cursor = fe.Cursor
+				if st.Cursor == "" {
+					st = p.done(st, now)
+					st.NextPollAt = now.Add(feedMinGap)
+					return st
+				}
 				continue
 			}
 			return p.failed(ctx, st, hash, err, now)
 		}
-		if page.Cursor == "" {
-			return p.backoff(st, errors.New("cveapi change feed returned no cursor"), now)
+		if !validCursor(page.Cursor) {
+			return p.backoff(st, errors.New("cveapi change feed returned a missing or malformed cursor"), now)
 		}
 		cursor := page.Cursor
 		if err := p.apply(ctx, cred, page.Changes, &cursor); err != nil {
@@ -554,7 +666,7 @@ func (p *feedPoller) failed(ctx context.Context, st feedState, hash string, err 
 		return p.backoff(st, err, now)
 	}
 	switch {
-	case fe.Status == http.StatusBadRequest:
+	case fe.Status == http.StatusBadRequest && fe.Code == "invalid_request" && (fe.Field == "cursor" || fe.Field == "limit"):
 		if cerr := p.store.setCursor(ctx, ""); cerr != nil {
 			return p.backoff(st, cerr, now)
 		}
@@ -581,12 +693,6 @@ func (p *feedPoller) failed(ctx context.Context, st feedState, hash string, err 
 		st.LastError = truncate(err.Error(), 500)
 		st.NextPollAt = now.Add(feedNotFoundWait)
 		return st
-	case fe.Status == http.StatusGone:
-		if cerr := p.store.setCursor(ctx, ""); cerr != nil {
-			return p.backoff(st, cerr, now)
-		}
-		st.Cursor = ""
-		return p.backoff(st, err, now)
 	case fe.Status == http.StatusTooManyRequests && fe.RetryAfter > 0:
 		st.Failures++
 		st.Status = feedStatusBackoff
@@ -595,6 +701,46 @@ func (p *feedPoller) failed(ctx context.Context, st feedState, hash string, err 
 		return st
 	}
 	return p.backoff(st, err, now)
+}
+
+func (p *feedPoller) confirmRejections(ctx context.Context, cred credential, ids []string) (map[string]bool, error) {
+	skip := map[string]bool{}
+	if len(ids) == 0 {
+		return skip, nil
+	}
+	room := max(feedMaxRejects-p.rejects, 0)
+	var over []string
+	if len(ids) > room {
+		over = ids[room:]
+		ids = ids[:room]
+	}
+	for _, id := range over {
+		skip[id] = true
+	}
+	if len(over) > 0 {
+		p.store.audit(ctx, auditCVERejectionSkipped, map[string]any{"cves": over, "reason": "over_limit", "limit": feedMaxRejects})
+		if p.log != nil {
+			p.log.Warn("vuln: change feed rejections over the per-poll limit were not applied", "count", len(over))
+		}
+	}
+	if len(ids) == 0 {
+		return skip, nil
+	}
+	docs, err := p.api.searchIDs(ctx, cred, ids)
+	if err != nil {
+		return nil, fmt.Errorf("confirm rejections: %w", err)
+	}
+	var unconfirmed []string
+	for _, id := range ids {
+		if d, ok := docs[id]; !ok || !docRejected(d) {
+			skip[id] = true
+			unconfirmed = append(unconfirmed, id)
+		}
+	}
+	if len(unconfirmed) > 0 {
+		p.store.audit(ctx, auditCVERejectionSkipped, map[string]any{"cves": unconfirmed, "reason": "not_confirmed"})
+	}
+	return skip, nil
 }
 
 func (p *feedPoller) apply(ctx context.Context, cred credential, changes []feedChange, cursor *string) error {
@@ -606,25 +752,25 @@ func (p *feedPoller) apply(ctx context.Context, cred credential, changes []feedC
 	}
 	ids = uniq(ids)
 	if len(ids) == 0 {
-		if cursor == nil {
-			return nil
-		}
 		return p.store.setCursor(ctx, *cursor)
 	}
 	held, err := p.store.held(ctx, ids)
 	if err != nil {
 		return err
 	}
-	plan := planChanges(changes, held)
-	if len(plan.order) == 0 {
-		if cursor == nil {
-			return nil
-		}
-		return p.store.setCursor(ctx, *cursor)
-	}
-	if err := p.raise(ctx, plan.alerts); err != nil {
+	skip, err := p.confirmRejections(ctx, cred, rejectionsIn(changes, held))
+	if err != nil {
 		return err
 	}
+	plan := planChanges(changes, held, skip)
+	if len(plan.order) == 0 {
+		return p.store.setCursor(ctx, *cursor)
+	}
+	refresh := slices.DeleteFunc(slices.Clone(plan.refresh), func(id string) bool { return skip[id] })
+	return p.commitPlan(ctx, plan, cursor, func() { p.refresh(ctx, cred, refresh) })
+}
+
+func (p *feedPoller) commitPlan(ctx context.Context, plan *feedPlan, cursor *string, after func()) error {
 	hosts, err := p.store.hostsFor(ctx, plan.rescan)
 	if err != nil {
 		return err
@@ -632,8 +778,17 @@ func (p *feedPoller) apply(ctx context.Context, cred credential, changes []feedC
 	if err := p.store.commit(ctx, plan, cursor); err != nil {
 		return err
 	}
+	if len(plan.reject) > 0 {
+		p.rejects += len(plan.reject)
+		p.store.audit(ctx, auditCVEsRejected, map[string]any{"cves": plan.reject, "source": "change_feed"})
+	}
 	p.queueRescan(hosts)
-	p.refresh(ctx, cred, plan.refresh)
+	if after != nil {
+		after()
+	}
+	if err := p.raise(ctx, plan.alerts); err != nil && p.log != nil {
+		p.log.Warn("vuln: change feed alerts not raised", "error", err)
+	}
 	return nil
 }
 
@@ -676,41 +831,83 @@ func (p *feedPoller) refresh(ctx context.Context, cred credential, ids []string)
 	}
 }
 
-func (p *feedPoller) resync(ctx context.Context, cred credential) error {
-	after := ""
+// resync saves its place after every batch, so a context too large for one poll resumes where it stopped.
+func (p *feedPoller) resync(ctx context.Context, cred credential, st *feedState) error {
 	for {
-		ids, err := p.store.heldIDsAfter(ctx, after, maxSearchIDs)
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		ids, err := p.store.heldIDsAfter(ctx, st.ResyncAfter, maxSearchIDs)
 		if err != nil {
 			return err
 		}
-		if len(ids) == 0 {
-			return nil
+		if len(ids) > 0 {
+			if err := p.resyncBatch(ctx, cred, ids); err != nil {
+				return err
+			}
+			st.ResyncAfter = ids[len(ids)-1]
+			if err := p.store.setResync(ctx, true, st.ResyncAfter, st.ResyncCursor); err != nil {
+				return err
+			}
 		}
-		after = ids[len(ids)-1]
-		held, err := p.store.held(ctx, ids)
-		if err != nil {
-			return err
-		}
-		docs, err := p.api.searchIDs(ctx, cred, ids)
-		if err != nil {
-			return err
-		}
-		plan := planChanges(synthChanges(held, docs), held)
-		if err := p.raise(ctx, plan.alerts); err != nil {
-			return err
-		}
-		hosts, err := p.store.hostsFor(ctx, plan.rescan)
-		if err != nil {
-			return err
-		}
-		if err := p.store.storeDocs(ctx, docs); err != nil {
-			return err
-		}
-		p.queueRescan(hosts)
 		if len(ids) < maxSearchIDs {
-			return nil
+			break
 		}
 	}
+	if err := p.store.setCursor(ctx, st.ResyncCursor); err != nil {
+		return err
+	}
+	if err := p.store.setResync(ctx, false, "", ""); err != nil {
+		return err
+	}
+	st.Cursor = st.ResyncCursor
+	st.ResyncActive, st.ResyncAfter, st.ResyncCursor = false, "", ""
+	return nil
+}
+
+func (p *feedPoller) resyncBatch(ctx context.Context, cred credential, ids []string) error {
+	held, err := p.store.held(ctx, ids)
+	if err != nil {
+		return err
+	}
+	docs, err := p.api.searchIDs(ctx, cred, ids)
+	if err != nil {
+		return err
+	}
+	changes := synthChanges(held, docs)
+	room := max(feedMaxRejects-p.rejects, 0)
+	skip := map[string]bool{}
+	var over []string
+	for _, id := range rejectionsIn(changes, held) {
+		if room > 0 {
+			room--
+			continue
+		}
+		skip[id] = true
+		over = append(over, id)
+	}
+	if len(over) > 0 {
+		p.store.audit(ctx, auditCVERejectionSkipped, map[string]any{"cves": over, "reason": "over_limit", "limit": feedMaxRejects})
+	}
+	plan := planChanges(changes, held, skip)
+	for _, id := range ids {
+		d, ok := docs[id]
+		if !ok || sameJSON(held[id].Doc, d) || slices.Contains(plan.invalidate, id) {
+			continue
+		}
+		plan.invalidate = append(plan.invalidate, id)
+		if !slices.Contains(plan.rescan, id) {
+			plan.rescan = append(plan.rescan, id)
+		}
+	}
+	for id := range skip {
+		delete(docs, id)
+	}
+	return p.commitPlan(ctx, plan, nil, func() {
+		if err := p.store.storeDocs(ctx, docs); err != nil && p.log != nil {
+			p.log.Warn("vuln: change feed resync could not store refreshed cves", "error", err)
+		}
+	})
 }
 
 func reasonText(a feedAlert) string {

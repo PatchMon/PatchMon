@@ -106,6 +106,7 @@ type matchResponse struct {
 type apiError struct {
 	Status int
 	Body   string
+	full   []byte
 }
 
 func (e *apiError) Error() string {
@@ -272,7 +273,7 @@ func (c *cveapiClient) doH(ctx context.Context, cred credential, method, path st
 		if len(msg) > 300 {
 			msg = msg[:300]
 		}
-		return resp.Header, &apiError{Status: resp.StatusCode, Body: msg}
+		return resp.Header, &apiError{Status: resp.StatusCode, Body: msg, full: raw}
 	}
 	return resp.Header, json.Unmarshal(raw, out)
 }

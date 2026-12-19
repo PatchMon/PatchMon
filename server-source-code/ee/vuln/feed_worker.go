@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"sync"
 	"time"
 
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
@@ -15,6 +16,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/license"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/notifications"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/queue"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 	"github.com/google/uuid"
 	"github.com/hibiken/asynq"
 	"github.com/jackc/pgx/v5"
@@ -47,9 +49,28 @@ func (s dbFeedStore) held(ctx context.Context, ids []string) (map[string]heldCVE
 	}
 	out := make(map[string]heldCVE, len(rows))
 	for _, r := range rows {
-		out[r.ID] = heldCVE{Severity: r.Severity, CVSS: r.Cvss, KEV: r.Kev, KEVRansomware: r.KevRansomware, HasExploit: r.HasExploit, Rejected: r.Rejected}
+		out[r.ID] = heldCVE{
+			Severity: r.Severity, CVSS: r.Cvss, KEV: r.Kev, KEVRansomware: r.KevRansomware, HasExploit: r.HasExploit, Rejected: r.Rejected,
+			ExploitSources: r.ExploitSources, FixedIn: intPtr(r.FixedInCount), WindowsFixes: intPtr(r.WindowsFixesCount), Doc: r.Doc,
+		}
 	}
 	return out, nil
+}
+
+func intPtr(v *int32) *int {
+	if v == nil {
+		return nil
+	}
+	n := int(*v)
+	return &n
+}
+
+func int32Ptr(v *int) *int32 {
+	if v == nil {
+		return nil
+	}
+	n := int32(min(max(*v, 0), 1<<30))
+	return &n
 }
 
 func (s dbFeedStore) hostSample(ctx context.Context, ids []string) (map[string]cveHosts, error) {
@@ -83,7 +104,10 @@ func (s dbFeedStore) commit(ctx context.Context, plan *feedPlan, cursor *string)
 	q := s.d.Queries.WithTx(tx)
 	for _, id := range plan.order {
 		u := plan.updates[id]
-		if err := q.ApplyVulnCveChange(ctx, db.ApplyVulnCveChangeParams{ID: id, Severity: u.Severity, Cvss: u.CVSS, Kev: u.KEV, KevRansomware: u.KEVRansomware, HasExploit: u.HasExploit, Rejected: u.Rejected}); err != nil {
+		if err := q.ApplyVulnCveChange(ctx, db.ApplyVulnCveChangeParams{
+			ID: id, Severity: u.Severity, Cvss: u.CVSS, Kev: u.KEV, KevRansomware: u.KEVRansomware, HasExploit: u.HasExploit, Rejected: u.Rejected,
+			ExploitSources: u.ExploitSources, FixedInCount: int32Ptr(u.FixedIn), WindowsFixesCount: int32Ptr(u.WindowsFixes),
+		}); err != nil {
 			return fmt.Errorf("apply cve change %s: %w", id, err)
 		}
 	}
@@ -111,6 +135,18 @@ func (s dbFeedStore) setCursor(ctx context.Context, cursor string) error {
 		c = &cursor
 	}
 	return s.d.Queries.SetVulnFeedCursor(ctx, c)
+}
+
+func (s dbFeedStore) setResync(ctx context.Context, active bool, after, cursor string) error {
+	var c *string
+	if cursor != "" {
+		c = &cursor
+	}
+	return s.d.Queries.SetVulnFeedResync(ctx, db.SetVulnFeedResyncParams{ResyncActive: active, ResyncAfter: after, ResyncCursor: c})
+}
+
+func (s dbFeedStore) audit(ctx context.Context, event string, meta map[string]any) {
+	_ = store.NewAuditLogsStore(s.d).Record(ctx, store.AuditEntry{Event: event, Success: true, Metadata: meta})
 }
 
 func (s dbFeedStore) heldIDsAfter(ctx context.Context, after string, n int) ([]string, error) {
@@ -146,6 +182,10 @@ func loadFeedState(ctx context.Context, d *database.DB) (*feedState, error) {
 	}
 	if r.LastError != nil {
 		st.LastError = *r.LastError
+	}
+	st.ResyncActive, st.ResyncAfter = r.ResyncActive, r.ResyncAfter
+	if r.ResyncCursor != nil {
+		st.ResyncCursor = *r.ResyncCursor
 	}
 	return st, nil
 }
@@ -224,6 +264,12 @@ func liveDocument(ctx context.Context, lic *license.Service, api *cveapiClient, 
 	return lic.OnlineDocument(ctx, host, Module)
 }
 
+type sweepEntry struct {
+	next     time.Time
+	revision int64
+	known    bool
+}
+
 type feedSweeper struct {
 	defaultDB *database.DB
 	poolCache *hostctx.PoolCache
@@ -232,6 +278,9 @@ type feedSweeper struct {
 	queue     *asynq.Client
 	log       *slog.Logger
 	now       func() time.Time
+
+	mu  sync.Mutex
+	due map[string]sweepEntry
 }
 
 func (s *feedSweeper) ProcessTask(ctx context.Context, _ *asynq.Task) error {
@@ -239,25 +288,66 @@ func (s *feedSweeper) ProcessTask(ctx context.Context, _ *asynq.Task) error {
 		return nil
 	}
 	now := s.now()
-	queue.ForEachDB(ctx, s.defaultDB, s.poolCache, func(ctx context.Context, d *database.DB, host string) {
-		ctx = hostctx.WithDB(ctx, d)
-		doc := liveDocument(ctx, s.lic, s.api, host)
-		if doc == "" {
-			return
+	hosts := []string{""}
+	if s.poolCache != nil {
+		hosts = append(hosts, s.poolCache.ListHosts()...)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.due == nil {
+		s.due = map[string]sweepEntry{}
+	}
+	seen := make(map[string]bool, len(hosts))
+	for _, host := range hosts {
+		seen[host] = true
+		if ctx.Err() != nil {
+			return nil
 		}
-		st, err := loadFeedState(ctx, d)
-		if err != nil {
-			s.log.Warn("vuln: change feed state unreadable", "host", host, "error", err)
-			return
+		rev, revOK := s.lic.CachedRevision(host)
+		if e, ok := s.due[host]; ok && now.Before(e.next) && (!revOK || !e.known || rev == e.revision) {
+			continue
 		}
-		if !feedDue(st, licenceHash(doc), now) {
-			return
+		s.due[host] = s.check(ctx, host, now)
+	}
+	for host := range s.due {
+		if !seen[host] {
+			delete(s.due, host)
 		}
-		if err := enqueueFeedPoll(ctx, s.queue, host); err != nil {
+	}
+	return nil
+}
+
+func (s *feedSweeper) check(ctx context.Context, host string, now time.Time) sweepEntry {
+	later := sweepEntry{next: now.Add(feedEvery)}
+	stamp := func(e sweepEntry) sweepEntry {
+		e.revision, e.known = s.lic.CachedRevision(host)
+		return e
+	}
+	hctx, d, err := queue.ResolveDBForHost(ctx, host, s.defaultDB, s.poolCache)
+	if err != nil || d == nil {
+		return later
+	}
+	hctx = hostctx.WithDB(hctx, d)
+	doc := liveDocument(hctx, s.lic, s.api, host)
+	if doc == "" {
+		return stamp(later)
+	}
+	st, err := loadFeedState(hctx, d)
+	if err != nil {
+		s.log.Warn("vuln: change feed state unreadable", "host", host, "error", err)
+		return stamp(sweepEntry{next: now.Add(feedMinGap)})
+	}
+	if feedDue(st, licenceHash(doc), now) {
+		if err := enqueueFeedPoll(hctx, s.queue, host); err != nil {
 			s.log.Warn("vuln: change feed poll not queued", "host", host, "error", err)
 		}
-	})
-	return nil
+		return stamp(sweepEntry{next: now.Add(feedMinGap)})
+	}
+	next := later.next
+	if st != nil && st.NextPollAt.Before(next) && (st.Status != feedStatusNotLicensed || st.StoppedLicence != licenceHash(doc)) {
+		next = st.NextPollAt
+	}
+	return stamp(sweepEntry{next: next})
 }
 
 func enqueueFeedPoll(ctx context.Context, qc *asynq.Client, host string) error {
@@ -293,6 +383,7 @@ func (w *feedWorker) ProcessTask(ctx context.Context, t *asynq.Task) error {
 	case feedSlots <- struct{}{}:
 		defer func() { <-feedSlots }()
 	default:
+		w.log.Info("vuln: change feed poll dropped, both poll slots are busy; the next sweep queues it again", "host", p.Host)
 		return nil
 	}
 	ctx, d, err := queue.ResolveDBForHost(ctx, p.Host, w.defaultDB, w.poolCache)

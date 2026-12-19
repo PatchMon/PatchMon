@@ -730,9 +730,10 @@ type cveSummaryDoc struct {
 		} `json:"kev"`
 	} `json:"enrichment"`
 	Flags *struct {
-		Remote     bool `json:"remote"`
-		HasExploit bool `json:"has_exploit"`
-		InKEV      bool `json:"in_kev"`
+		Remote     bool    `json:"remote"`
+		HasExploit bool    `json:"has_exploit"`
+		InKEV      bool    `json:"in_kev"`
+		Status     *string `json:"status"`
 	} `json:"flags"`
 }
 
@@ -773,6 +774,10 @@ func cveParams(id string, raw json.RawMessage) db.UpsertVulnCveParams {
 	if f := d.Flags; f != nil {
 		p.Remote, p.HasExploit = f.Remote, f.HasExploit
 		p.Kev = p.Kev || f.InKEV
+		if f.Status != nil {
+			rej := strings.EqualFold(strings.TrimSpace(*f.Status), "rejected")
+			p.Rejected = &rej
+		}
 	}
 	if d.Published != nil {
 		p.Published = ts(*d.Published)

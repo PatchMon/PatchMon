@@ -8,10 +8,16 @@ CREATE TABLE IF NOT EXISTS vuln_feed_state (
     last_error TEXT,
     last_polled_at TIMESTAMPTZ,
     last_success_at TIMESTAMPTZ,
+    resync_active BOOLEAN NOT NULL DEFAULT FALSE,
+    resync_after TEXT NOT NULL DEFAULT '',
+    resync_cursor TEXT,
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
 ALTER TABLE vuln_cves ADD COLUMN IF NOT EXISTS rejected BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE vuln_cves ADD COLUMN IF NOT EXISTS exploit_sources TEXT[];
+ALTER TABLE vuln_cves ADD COLUMN IF NOT EXISTS fixed_in_count INTEGER;
+ALTER TABLE vuln_cves ADD COLUMN IF NOT EXISTS windows_fixes_count INTEGER;
 
 INSERT INTO alert_config (id, alert_type, is_enabled, default_severity, auto_assign_enabled, notification_enabled, category, updated_at)
 VALUES (gen_random_uuid()::TEXT, 'vuln_cve_escalated', true, 'critical', false, true, 'security', NOW()),
