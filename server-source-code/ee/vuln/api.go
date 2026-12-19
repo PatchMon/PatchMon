@@ -221,6 +221,13 @@ func (a *api) scanLimits(r *http.Request, q *db.Queries) scanLimits {
 	return l
 }
 
+func (l scanLimits) value(reason string) int {
+	if reason == skipDailyLimit {
+		return l.day
+	}
+	return l.host
+}
+
 func (l scanLimits) hostLimitReason(s db.ListVulnHostStatesRow, scansToday int) string {
 	if l.hasHost && !s.HasSlot && !s.Scanned && l.scanned >= int64(l.host) {
 		return skipHostLimit
@@ -618,10 +625,14 @@ func (a *api) listPackages(w http.ResponseWriter, r *http.Request) {
 	handler.JSON(w, http.StatusOK, map[string]any{"items": aggregatePackages(rows)})
 }
 
-func hostRow(s db.ListVulnHostStatesRow, limitReason string) map[string]any {
+func hostRow(s db.ListVulnHostStatesRow, limitReason string, limitValue int) map[string]any {
+	var value any
+	if limitReason != "" {
+		value = limitValue
+	}
 	return map[string]any{
-		"limit_reason": optionalText(limitReason),
-		"host_id":      s.HostID, "hostname": s.Hostname, "os": strings.TrimSpace(s.OsType + " " + s.OsVersion), "scanned": s.Scanned,
+		"limit_reason": optionalText(limitReason), "limit_value": value,
+		"host_id": s.HostID, "hostname": s.Hostname, "os": strings.TrimSpace(s.OsType + " " + s.OsVersion), "scanned": s.Scanned,
 		"risk": round1(s.Risk), "cves": s.Cves, "critical": s.Critical, "high": s.High, "medium": s.Medium, "low": s.Low,
 		"kev": s.Kev, "fixable": s.Fixable, "no_fix": s.NoFix, "reboot_pending": s.RebootRequired || s.Reboot > 0,
 		"exposed": s.Exposed, "firewall": map[string]any{"backend": s.FirewallBackend, "active": s.FirewallActive},
@@ -639,7 +650,8 @@ func (a *api) listHosts(w http.ResponseWriter, r *http.Request) {
 	limits := a.scanLimits(r, q)
 	out := make([]map[string]any, 0, len(states))
 	for _, s := range states {
-		out = append(out, hostRow(s, limits.hostLimitReason(s, 0)))
+		reason := limits.hostLimitReason(s, 0)
+		out = append(out, hostRow(s, reason, limits.value(reason)))
 	}
 	handler.JSON(w, http.StatusOK, map[string]any{"items": out})
 }
@@ -663,7 +675,8 @@ func (a *api) getHost(w http.ResponseWriter, r *http.Request) {
 					today = int(n)
 				}
 			}
-			row = hostRow(s, limits.hostLimitReason(s, today))
+			reason := limits.hostLimitReason(s, today)
+			row = hostRow(s, reason, limits.value(reason))
 			break
 		}
 	}
@@ -837,7 +850,14 @@ func (a *api) triggerScan(w http.ResponseWriter, r *http.Request) {
 	scanned, _ := q.CountVulnScannedHosts(ctx)
 	queued, skipped := []map[string]any{}, []map[string]any{}
 	skip := func(s db.ListVulnHostStatesRow, reason string) {
-		skipped = append(skipped, map[string]any{"host_id": s.HostID, "hostname": s.Hostname, "reason": reason})
+		entry := map[string]any{"host_id": s.HostID, "hostname": s.Hostname, "reason": reason}
+		switch reason {
+		case skipHostLimit:
+			entry["limit"] = hostLimit
+		case skipDailyLimit:
+			entry["limit"] = dayLimit
+		}
+		skipped = append(skipped, entry)
 	}
 	selected := make([]db.ListVulnHostStatesRow, 0, len(states))
 	for _, s := range states {
@@ -860,12 +880,12 @@ func (a *api) triggerScan(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		if hasHostLimit && !s.HasSlot && scanned >= int64(hostLimit) {
-			skip(s, "host_limit")
+			skip(s, skipHostLimit)
 			continue
 		}
 		if hasDayLimit {
 			if n, err := q.GetVulnScanRequestCount(ctx, s.HostID); err == nil && int(n) >= dayLimit {
-				skip(s, "daily_limit")
+				skip(s, skipDailyLimit)
 				continue
 			}
 		}

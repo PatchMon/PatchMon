@@ -138,6 +138,26 @@ export const SCAN_SKIP_REASONS = {
 export const skipReasonText = (reason) =>
 	SCAN_SKIP_REASONS[reason] || reason || "not available";
 
+export const isLimitReason = (reason) =>
+	reason === "host_limit" || reason === "daily_limit";
+
+const plural = (n, one, many) => (n === 1 ? one : many);
+
+export const limitReasonText = (reason, limit) => {
+	const n = Number.isInteger(limit) ? limit : null;
+	if (reason === "host_limit") {
+		return n === null
+			? "Your licence's CVE scanning host limit is reached. Add a pack to scan more."
+			: `Your licence covers CVE scanning on ${n} ${plural(n, "host", "hosts")}. Add a pack to scan more.`;
+	}
+	if (reason === "daily_limit") {
+		return n === null
+			? "Your licence's daily CVE scan limit is reached. The next scan runs tomorrow."
+			: `Your licence allows ${n} CVE ${plural(n, "scan", "scans")} per host a day. The next scan runs tomorrow.`;
+	}
+	return skipReasonText(reason);
+};
+
 export const VULN_KEY = "vulnerabilities";
 
 export const vulnKeys = {
@@ -161,7 +181,15 @@ export const invalidateVulnData = (queryClient) =>
 export const scanResultMessage = (res, body) => {
 	const queued = res?.queued?.length ?? (body?.host_ids?.length || 0);
 	const skipped = res?.skipped || [];
+	const limited = skipped.find((s) => isLimitReason(s?.reason));
 	if (!queued && skipped.length) {
+		if (limited) {
+			return {
+				level: "warning",
+				text: `No scans started. ${limitReasonText(limited.reason, limited.limit)}`,
+				licenceLink: true,
+			};
+		}
 		return {
 			level: "warning",
 			text: `No scans started: ${skipReasonText(skipped[0]?.reason)}.`,
@@ -174,6 +202,13 @@ export const scanResultMessage = (res, body) => {
 		};
 	}
 	const base = `Scan requested for ${queued} ${queued === 1 ? "host" : "hosts"}.`;
+	if (limited) {
+		return {
+			level: "warning",
+			text: `${base} ${skipped.length} skipped. ${limitReasonText(limited.reason, limited.limit)}`,
+			licenceLink: true,
+		};
+	}
 	return {
 		level: skipped.length ? "warning" : "success",
 		text: skipped.length
@@ -185,10 +220,10 @@ export const scanResultMessage = (res, body) => {
 export const scanErrorMessage = (error) => {
 	const status = error?.response?.status;
 	const msg = error?.response?.data?.error;
-	if (status === 429)
-		return (
-			msg || "Daily scan limit reached for this licence. Try again tomorrow."
-		);
+	const limit = error?.response?.data?.limit;
+	if (status === 429) return limitReasonText("daily_limit", limit);
+	if (status === 402 && error?.response?.data?.limit_key === "pmvas")
+		return limitReasonText("host_limit", limit);
 	if (status === 402)
 		return (
 			msg || "Your licence host limit for vulnerability scanning is reached."

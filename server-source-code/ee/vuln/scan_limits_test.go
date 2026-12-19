@@ -41,3 +41,29 @@ func TestLimitSkipIsNotAnError(t *testing.T) {
 		t.Fatal("optionalText")
 	}
 }
+
+func TestMissingLimitKeysAreUnlimited(t *testing.T) {
+	l := scanLimits{scanned: 1000}
+	if got := l.hostLimitReason(db.ListVulnHostStatesRow{}, 1000); got != "" {
+		t.Fatalf("no pmvas or pmvas_scans_day key: %q", got)
+	}
+	onlyHost := scanLimits{host: 25, hasHost: true, scanned: 3}
+	if got := onlyHost.hostLimitReason(db.ListVulnHostStatesRow{HasSlot: true, Scanned: true}, 50); got != "" {
+		t.Fatalf("pack without pmvas_scans_day limited the day: %q", got)
+	}
+}
+
+func TestLimitValueFollowsTheReason(t *testing.T) {
+	l := scanLimits{host: 25, hasHost: true, day: 1, hasDay: true}
+	if l.value(skipHostLimit) != 25 || l.value(skipDailyLimit) != 1 {
+		t.Fatalf("values %d %d", l.value(skipHostLimit), l.value(skipDailyLimit))
+	}
+	row := hostRow(db.ListVulnHostStatesRow{HostID: "h"}, skipHostLimit, 25)
+	if row["limit_reason"] != skipHostLimit || row["limit_value"] != 25 {
+		t.Fatalf("row %v", row)
+	}
+	row = hostRow(db.ListVulnHostStatesRow{HostID: "h"}, "", 25)
+	if row["limit_reason"] != nil || row["limit_value"] != nil {
+		t.Fatalf("row without a reason %v", row)
+	}
+}

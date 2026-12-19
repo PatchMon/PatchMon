@@ -412,12 +412,32 @@ describe("scan messages", () => {
 		});
 		expect(
 			scanResultMessage(
-				{ queued: [], skipped: [{ host_id: "a", reason: "daily_limit" }] },
+				{
+					queued: [],
+					skipped: [{ host_id: "a", reason: "daily_limit", limit: 1 }],
+				},
 				{ all: true },
 			),
 		).toEqual({
 			level: "warning",
-			text: "No scans started: daily scan limit reached.",
+			text: "No scans started. Your licence allows 1 CVE scan per host a day. The next scan runs tomorrow.",
+			licenceLink: true,
+		});
+		expect(
+			scanResultMessage(
+				{
+					queued: [{ host_id: "a" }],
+					skipped: [
+						{ host_id: "b", reason: "offline" },
+						{ host_id: "c", reason: "host_limit", limit: 25 },
+					],
+				},
+				{ all: true },
+			),
+		).toEqual({
+			level: "warning",
+			text: "Scan requested for 1 host. 2 skipped. Your licence covers CVE scanning on 25 hosts. Add a pack to scan more.",
+			licenceLink: true,
 		});
 		expect(
 			scanResultMessage(
@@ -435,7 +455,21 @@ describe("scan messages", () => {
 
 	it("explains the daily scan limit", () => {
 		expect(scanErrorMessage({ response: { status: 429, data: {} } })).toMatch(
-			/daily scan limit/i,
+			/daily CVE scan limit is reached\. The next scan runs tomorrow/,
+		);
+		expect(
+			scanErrorMessage({
+				response: { status: 429, data: { limit: 2 } },
+			}),
+		).toBe(
+			"Your licence allows 2 CVE scans per host a day. The next scan runs tomorrow.",
+		);
+		expect(
+			scanErrorMessage({
+				response: { status: 402, data: { limit_key: "pmvas", limit: 1 } },
+			}),
+		).toBe(
+			"Your licence covers CVE scanning on 1 host. Add a pack to scan more.",
 		);
 	});
 });
@@ -462,6 +496,7 @@ describe("Vulnerabilities coverage on all-clear states", () => {
 				hostname: "web1",
 				scanned: false,
 				limit_reason: "host_limit",
+				limit_value: 25,
 			},
 			{ host_id: "h2", hostname: "web2", scanned: false, limit_reason: null },
 		]);
@@ -469,6 +504,14 @@ describe("Vulnerabilities coverage on all-clear states", () => {
 		expect(
 			(await screen.findAllByText("Not scanned: host limit")).length,
 		).toBeGreaterThan(0);
+		expect(
+			screen.getByText(
+				/Your licence covers CVE scanning on 25 hosts\. Add a pack to scan more\./,
+			),
+		).toBeInTheDocument();
+		expect(
+			screen.getByRole("link", { name: "Open the PatchMon portal" }),
+		).toHaveAttribute("href", "https://portal.patchmon.net");
 		expect(screen.getAllByText("Not scanned").length).toBeGreaterThan(0);
 	});
 
@@ -479,6 +522,7 @@ describe("Vulnerabilities coverage on all-clear states", () => {
 				hostname: "web1",
 				scanned: false,
 				limit_reason: "host_limit",
+				limit_value: 3,
 			},
 		});
 		const client = new QueryClient({
@@ -492,7 +536,9 @@ describe("Vulnerabilities coverage on all-clear states", () => {
 			</QueryClientProvider>,
 		);
 		expect(
-			await screen.findByText(/Not scanned: licence host limit reached\./),
+			await screen.findByText(
+				/Your licence covers CVE scanning on 3 hosts\. Add a pack to scan more\./,
+			),
 		).toBeInTheDocument();
 	});
 

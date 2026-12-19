@@ -12,7 +12,7 @@ import { Link } from "react-router-dom";
 import { useAuth } from "../../contexts/AuthContext";
 import { vulnActionsQuery } from "../../queries/pageQueries";
 import { hostVulnCoverageSentence } from "../../utils/securityCoverage";
-import { skipReasonText, vulnAPI, vulnKeys } from "../../utils/vulnApi";
+import { limitReasonText, vulnAPI, vulnKeys } from "../../utils/vulnApi";
 import {
 	actionHosts,
 	actionPackageNames,
@@ -29,6 +29,7 @@ import CveDrawer from "./CveDrawer";
 import { FindingsList } from "./ExposureTab";
 import { FirewallBadge } from "./HostsTab";
 import { INVENTORY_SECTIONS, InventorySection } from "./InventorySections";
+import LicenceLimitLink from "./LicenceLimitLink";
 import PatchActionWizard from "./PatchActionWizard";
 import {
 	EmptyState,
@@ -141,9 +142,15 @@ const HostVulnerabilitiesTab = ({ hostId, hostName }) => {
 						) : null
 					}
 				>
-					{data?.host?.limit_reason
-						? `Not scanned: ${skipReasonText(data.host.limit_reason)}. Raise the limit in Settings, Licence.`
-						: "The agent sends an inventory once a day. Results show here after the first scan."}
+					{data?.host?.limit_reason ? (
+						<>
+							Not scanned.{" "}
+							{limitReasonText(data.host.limit_reason, data.host.limit_value)}{" "}
+							<LicenceLimitLink />
+						</>
+					) : (
+						"The agent sends an inventory once a day. Results show here after the first scan."
+					)}
 				</EmptyState>
 			</div>
 		);
@@ -204,8 +211,9 @@ const HostVulnerabilitiesTab = ({ hostId, hostName }) => {
 							Scanned <RelativeTime value={host.last_scan_at} />
 						</span>
 						{host.limit_reason && (
-							<span className="badge-warning">
-								{`Next scan skipped: ${skipReasonText(host.limit_reason)}`}
+							<span className="text-xs text-warning-700 dark:text-warning-300">
+								{limitReasonText(host.limit_reason, host.limit_value)}{" "}
+								<LicenceLimitLink />
 							</span>
 						)}
 						<button

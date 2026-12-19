@@ -9,10 +9,11 @@ import {
 } from "lucide-react";
 import { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
-import { skipReasonText, vulnAPI, vulnKeys } from "../../utils/vulnApi";
+import { limitReasonText, vulnAPI, vulnKeys } from "../../utils/vulnApi";
 import BulkActionBar from "../BulkActionBar";
 import MobileSelectAll from "../ui/MobileSelectAll";
 import TableShell from "../ui/TableShell";
+import LicenceLimitLink from "./LicenceLimitLink";
 import {
 	EmptyState,
 	ErrorPanel,
@@ -116,8 +117,17 @@ const HostsTab = ({ canManage, onScan, scanning, onViewHostCves }) => {
 	if (isLoading) return <LoadingBlock />;
 	if (error) return <ErrorPanel error={error} onRetry={refetch} />;
 
+	const overLimit = (data || []).filter((h) => h.limit_reason === "host_limit");
+
 	return (
 		<div className="card p-4 sm:p-6 flex flex-col gap-4">
+			{overLimit.length > 0 && (
+				<p className="rounded-md border border-warning-200 bg-warning-50 p-3 text-sm text-warning-800 dark:border-warning-700 dark:bg-warning-900/30 dark:text-warning-200">
+					{overLimit.length} {overLimit.length === 1 ? "host is" : "hosts are"}{" "}
+					not scanned. {limitReasonText("host_limit", overLimit[0].limit_value)}{" "}
+					<LicenceLimitLink />
+				</p>
+			)}
 			<SearchBox
 				value={search}
 				onChange={setSearch}
@@ -207,7 +217,7 @@ const HostsTab = ({ canManage, onScan, scanning, onViewHostCves }) => {
 														className="badge-secondary whitespace-nowrap"
 														title={
 															h.limit_reason
-																? skipReasonText(h.limit_reason)
+																? limitReasonText(h.limit_reason, h.limit_value)
 																: undefined
 														}
 													>
