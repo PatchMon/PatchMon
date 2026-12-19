@@ -791,17 +791,31 @@ export const AuthProvider = ({ children }) => {
 
 	const SETUP_COMPLETE_CACHE_KEY = "patchmon_setup_complete";
 
+	const clearStaleInstallState = useCallback(() => {
+		setToken(null);
+		setUser(null);
+		setPermissions(null);
+		setTenant({ modules: "*", host: "", slug: "", multi_context: false });
+		queryClient.clear();
+		for (const key of ["token", "user", SETUP_COMPLETE_CACHE_KEY]) {
+			localStorage.removeItem(key);
+		}
+	}, [queryClient]);
+
 	// Check if any admin users exist (for first-time setup)
 	// Uses login-settings (includes hasAdminUsers) and caches result to avoid repeated public API calls
 	const checkAdminUsersExist = useCallback(async () => {
 		setSetupCheckError(null);
 
-		// Skip API call if we've already confirmed setup is complete (cached)
-		if (localStorage.getItem(SETUP_COMPLETE_CACHE_KEY) === "1") {
+		const cachedComplete =
+			localStorage.getItem(SETUP_COMPLETE_CACHE_KEY) === "1";
+		const trustCache = () => {
+			if (!cachedComplete) return false;
+			setSetupCheckError(null);
 			setNeedsFirstTimeSetup(false);
 			setAuthPhase(AUTH_PHASES.READY);
-			return;
-		}
+			return true;
+		};
 
 		try {
 			const response = await fetch("/api/v1/settings/login-settings", {
@@ -825,14 +839,18 @@ export const AuthProvider = ({ children }) => {
 					setNeedsFirstTimeSetup(false);
 				} else {
 					setNeedsFirstTimeSetup(!data.hasAdminUsers);
-					// Cache setup complete to avoid repeated API calls on subsequent visits
 					if (data.hasAdminUsers) {
 						localStorage.setItem(SETUP_COMPLETE_CACHE_KEY, "1");
 					}
 				}
+				if (!data.hasAdminUsers) {
+					clearStaleInstallState();
+				}
 
 				setSetupCheckError(null);
 				setAuthPhase(AUTH_PHASES.READY); // Setup check complete, move to ready phase
+			} else if (trustCache()) {
+				return;
 			} else if (response.status === 429) {
 				// Rate limited - do not show first-time setup
 				setSetupCheckError("rate_limited");
@@ -870,12 +888,13 @@ export const AuthProvider = ({ children }) => {
 			}
 		} catch (error) {
 			console.error("Error checking admin users:", error);
+			if (trustCache()) return;
 			// Network error or backend unreachable - could be CORS when behind proxy
 			setSetupCheckError("server_or_cors");
 			setNeedsFirstTimeSetup(false);
 			setAuthPhase(AUTH_PHASES.READY);
 		}
-	}, []);
+	}, [clearStaleInstallState]);
 
 	// Check for admin users ONLY when in CHECKING_SETUP phase
 	useEffect(() => {
