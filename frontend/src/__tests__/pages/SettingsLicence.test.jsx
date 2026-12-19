@@ -141,7 +141,7 @@ const renderPage = (status) => {
 describe("SettingsLicence states", () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
-		auth.hasPermission = () => false;
+		auth.hasPermission = (p) => p === "can_manage_license";
 		publicSettings.value = { admin_mode: false };
 	});
 
@@ -382,7 +382,8 @@ describe("SettingsLicence states", () => {
 	});
 
 	it("shows managed text, a payment-details button and no actions in admin mode", async () => {
-		auth.hasPermission = (p) => p === "can_manage_billing";
+		auth.hasPermission = (p) =>
+			p === "can_manage_billing" || p === "can_manage_license";
 		publicSettings.value = { admin_mode: true };
 		renderPage({
 			...base,
@@ -482,6 +483,54 @@ describe("SettingsLicence states", () => {
 		}
 	});
 
+	it("shows a billing-only role the billing pointer and nothing that needs the licence", async () => {
+		auth.hasPermission = (p) => p === "can_manage_billing";
+		publicSettings.value = { admin_mode: true };
+		renderPage({ ...base, actions: ALL_ACTIONS });
+		expect(
+			await screen.findByRole("button", { name: "Manage payment details" }),
+		).toBeInTheDocument();
+		expect(licenseAPI.getStatus).not.toHaveBeenCalled();
+		expect(screen.queryByText("Add or change licence")).toBeNull();
+		expect(screen.queryByText("Free trial")).toBeNull();
+		expect(screen.queryByText("Error loading licence")).toBeNull();
+	});
+
+	it("hides billing pointers from a licence-only role in admin mode", async () => {
+		auth.hasPermission = (p) => p === "can_manage_license";
+		publicSettings.value = { admin_mode: true };
+		renderPage({ ...base, state: "active", licence, actions: {} });
+		expect(await screen.findByText("Modules")).toBeInTheDocument();
+		expect(
+			screen.queryByRole("button", { name: "Manage payment details" }),
+		).toBeNull();
+	});
+
+	it("refetches entitlements only when they disagree with the status", async () => {
+		const cached = {
+			data: { state: "active", licence_id: "lic_1", modules: {} },
+		};
+		licenseAPI.getEntitlements
+			.mockResolvedValueOnce(cached)
+			.mockResolvedValueOnce(cached)
+			.mockResolvedValueOnce(cached);
+		renderPage({ ...base, state: "active", licence, actions: {} });
+		expect(await screen.findByText("Modules")).toBeInTheDocument();
+		await waitFor(() =>
+			expect(licenseAPI.getEntitlements).toHaveBeenCalledTimes(1),
+		);
+		licenseAPI.getEntitlements.mockClear();
+		renderPage({
+			...base,
+			state: "active",
+			licence: { ...licence, licence_id: "lic_2" },
+			actions: {},
+		});
+		await waitFor(() =>
+			expect(licenseAPI.getEntitlements).toHaveBeenCalledTimes(2),
+		);
+	});
+
 	it("shows no billing pointer on a self-hosted install", async () => {
 		auth.hasPermission = () => true;
 		publicSettings.value = { admin_mode: false };
@@ -535,7 +584,7 @@ describe("SettingsLicence states", () => {
 describe("SettingsLicence actions", () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
-		auth.hasPermission = () => false;
+		auth.hasPermission = (p) => p === "can_manage_license";
 		publicSettings.value = { admin_mode: false };
 	});
 

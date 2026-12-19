@@ -30,4 +30,12 @@ func TestViewCarriesTheCloudFlagAndTheLicenceLabel(t *testing.T) {
 	if v.Label != "" {
 		t.Fatalf("an unusable licence must not lend its label: %q", v.Label)
 	}
+
+	if v.LicenceID != "" {
+		t.Fatalf("the licence id is only for licence managers: %q", v.LicenceID)
+	}
+	v = ssoService(host, Verified{State: StateInvalid, Payload: labelled}).View(entryCtx(host, nil), true)
+	if v.LicenceID != labelled.LicenceID {
+		t.Fatalf("licence managers get the stored licence id: %q", v.LicenceID)
+	}
 }

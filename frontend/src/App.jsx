@@ -16,7 +16,7 @@ import { isAuthPhase } from "./constants/authPhases";
 import { AuthProvider, useAuth } from "./contexts/AuthContext";
 import { ColorThemeProvider } from "./contexts/ColorThemeContext";
 import { ConfirmProvider } from "./contexts/ConfirmContext";
-import { SettingsProvider } from "./contexts/SettingsContext";
+import { SettingsProvider, useSettings } from "./contexts/SettingsContext";
 import { ThemeProvider } from "./contexts/ThemeContext";
 import { ToastProvider } from "./contexts/ToastContext";
 import { UpdateNotificationProvider } from "./contexts/UpdateNotificationContext";
@@ -70,6 +70,21 @@ const Policies = lazy(pageLoaders.Policies);
 const PolicyEditor = lazy(pageLoaders.PolicyEditor);
 const Calendar = lazy(pageLoaders.Calendar);
 const SettingsCalendar = lazy(pageLoaders.SettingsCalendar);
+
+const LicenceRoute = ({ children }) => {
+	const { settings } = useSettings();
+	return settings?.admin_mode === true ? (
+		<ProtectedRoute
+			requireAnyPermissions={["can_manage_license", "can_manage_billing"]}
+		>
+			{children}
+		</ProtectedRoute>
+	) : (
+		<ProtectedRoute requirePermission="can_manage_license">
+			{children}
+		</ProtectedRoute>
+	);
+};
 
 // Full-screen loading fallback (for initial app load / auth check)
 const LoadingFallback = () => (
@@ -542,9 +557,9 @@ export function AppRoutes() {
 						<Route
 							path="licence"
 							element={
-								<ProtectedRoute requirePermission="can_manage_license">
+								<LicenceRoute>
 									<SettingsLicence />
-								</ProtectedRoute>
+								</LicenceRoute>
 							}
 						/>
 						<Route

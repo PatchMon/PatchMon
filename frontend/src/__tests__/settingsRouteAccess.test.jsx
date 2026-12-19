@@ -3,6 +3,12 @@ import { MemoryRouter } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const auth = vi.hoisted(() => ({ permissions: [], authenticated: true }));
+const publicSettings = vi.hoisted(() => ({ value: {} }));
+
+vi.mock("../contexts/SettingsContext", () => ({
+	SettingsProvider: ({ children }) => children,
+	useSettings: () => ({ settings: publicSettings.value }),
+}));
 
 vi.mock("../contexts/AuthContext", () => {
 	const has = (p) => auth.permissions.includes(p);
@@ -105,6 +111,7 @@ describe("settings routes for a role with no admin permissions", () => {
 	beforeEach(() => {
 		auth.permissions = READONLY;
 		auth.authenticated = true;
+		publicSettings.value = {};
 	});
 
 	it("opens My Profile", async () => {
@@ -128,5 +135,31 @@ describe("settings routes for a role with no admin permissions", () => {
 		auth.authenticated = false;
 		renderAt("/settings/profile");
 		expect(await screen.findByText("page:Login")).toBeTruthy();
+	});
+});
+
+describe("the licence route", () => {
+	beforeEach(() => {
+		auth.authenticated = true;
+		publicSettings.value = {};
+	});
+
+	it("opens for a billing-only role on Cloud", async () => {
+		auth.permissions = [...READONLY, "can_manage_billing"];
+		publicSettings.value = { admin_mode: true };
+		renderAt("/settings/licence");
+		expect(await screen.findByText("page:SettingsLicence")).toBeTruthy();
+	});
+
+	it("denies a billing-only role on a self-hosted install", async () => {
+		auth.permissions = [...READONLY, "can_manage_billing"];
+		renderAt("/settings/licence");
+		expect(await screen.findByText("Access Denied")).toBeTruthy();
+	});
+
+	it("opens for a licence manager", async () => {
+		auth.permissions = [...READONLY, "can_manage_license"];
+		renderAt("/settings/licence");
+		expect(await screen.findByText("page:SettingsLicence")).toBeTruthy();
 	});
 });

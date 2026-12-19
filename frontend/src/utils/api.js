@@ -450,8 +450,7 @@ export const licenseAPI = {
 };
 
 export const billingAPI = {
-	createPortalSession: (returnUrl) =>
-		api.post("/me/billing/portal", { return_url: returnUrl }),
+	createPortalSession: () => api.post("/me/billing/portal"),
 };
 
 // Hosts API (for agent communication - kept for compatibility)

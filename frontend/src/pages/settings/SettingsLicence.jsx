@@ -840,31 +840,35 @@ const SettingsLicence = () => {
 	const confirm = useConfirm();
 	const { hasPermission } = useAuth();
 	const { settings: publicSettings } = useSettings();
+	const canManageLicence = hasPermission("can_manage_license");
+	const canManageBilling =
+		publicSettings?.admin_mode === true && hasPermission("can_manage_billing");
 	const {
 		data: status,
 		isLoading,
 		error,
 		refetch,
-	} = useQuery(licenseStatusQuery);
-	useQuery(licenseEntitlementsQuery);
+	} = useQuery({ ...licenseStatusQuery, enabled: canManageLicence });
+	const { data: entitlements } = useQuery(licenseEntitlementsQuery);
 
 	const invalidate = () =>
 		queryClient.invalidateQueries({ queryKey: LICENSE_QUERY_KEY });
 
-	const statusKey = `${status?.state ?? ""}:${status?.licence?.licence_id ?? ""}`;
+	const statusState = status?.state;
+	const statusLicenceID = status?.licence?.licence_id ?? "";
+	const cachedState = entitlements?.state;
+	const cachedLicenceID = entitlements?.licence_id ?? "";
 	useEffect(() => {
-		if (statusKey !== ":") {
+		if (statusState === undefined || cachedState === undefined) return;
+		if (statusState !== cachedState || statusLicenceID !== cachedLicenceID) {
 			queryClient.invalidateQueries({
 				queryKey: licenseEntitlementsQuery.queryKey,
 			});
 		}
-	}, [statusKey, queryClient]);
+	}, [statusState, statusLicenceID, cachedState, cachedLicenceID, queryClient]);
 
 	const paymentPortal = useMutation({
-		mutationFn: () =>
-			billingAPI
-				.createPortalSession(window.location.href)
-				.then((res) => res.data),
+		mutationFn: () => billingAPI.createPortalSession().then((res) => res.data),
 		onSuccess: (data) => {
 			if (typeof data?.url === "string" && data.url.startsWith("https://")) {
 				window.location.assign(data.url);
@@ -925,6 +929,54 @@ const SettingsLicence = () => {
 		}
 	};
 
+	const billingInPortal = publicSettings?.billing_portal === true;
+	const clientPortalURL =
+		typeof publicSettings?.client_portal_url === "string" &&
+		publicSettings.client_portal_url.startsWith("https://")
+			? publicSettings.client_portal_url
+			: "https://portal.patchmon.net";
+
+	const billingCards = canManageBilling && (
+		<>
+			{!billingInPortal && (
+				<div className="card p-4 sm:p-6 flex flex-col gap-2 text-sm text-secondary-700 dark:text-secondary-200 sm:flex-row sm:items-center sm:justify-between">
+					<p>Your payment details are held by our payment provider.</p>
+					<button
+						type="button"
+						onClick={() => paymentPortal.mutate()}
+						disabled={paymentPortal.isPending}
+						className="btn-outline min-h-[44px] w-fit inline-flex items-center gap-2"
+					>
+						{paymentPortal.isPending && (
+							<RefreshCw className="h-4 w-4 animate-spin" />
+						)}
+						Manage payment details
+					</button>
+				</div>
+			)}
+
+			{billingInPortal && (
+				<div className="card p-4 sm:p-6 flex flex-col gap-2 text-sm text-secondary-700 dark:text-secondary-200 sm:flex-row sm:items-center sm:justify-between">
+					<p>
+						Your billing and licence are managed in the PatchMon client portal.
+					</p>
+					<a
+						href={clientPortalURL}
+						target="_blank"
+						rel="noopener noreferrer"
+						className="btn-outline min-h-[44px] w-fit"
+					>
+						Manage billing and licence
+					</a>
+				</div>
+			)}
+		</>
+	);
+
+	if (!canManageLicence) {
+		return <div className="flex flex-col gap-6">{billingCards}</div>;
+	}
+
 	if (isLoading) {
 		return (
 			<div className="page-fallback-delayed flex items-center justify-center h-64">
@@ -965,17 +1017,6 @@ const SettingsLicence = () => {
 	const actions = managed ? {} : (status.actions ?? {});
 	const viewStatus = { ...status, actions };
 	const showAdd = actions.activate || actions.upload || actions.request_file;
-	const billingInPortal = publicSettings?.billing_portal === true;
-	const clientPortalURL =
-		typeof publicSettings?.client_portal_url === "string" &&
-		publicSettings.client_portal_url.startsWith("https://")
-			? publicSettings.client_portal_url
-			: "https://portal.patchmon.net";
-	const showPaymentDetails =
-		publicSettings?.admin_mode === true &&
-		!billingInPortal &&
-		hasPermission("can_manage_billing");
-
 	return (
 		<div className="flex flex-col gap-6">
 			<PageHeader
@@ -998,38 +1039,7 @@ const SettingsLicence = () => {
 				releasing={release.isPending}
 			/>
 
-			{showPaymentDetails && (
-				<div className="card p-4 sm:p-6 flex flex-col gap-2 text-sm text-secondary-700 dark:text-secondary-200 sm:flex-row sm:items-center sm:justify-between">
-					<p>Your payment details are held by our payment provider.</p>
-					<button
-						type="button"
-						onClick={() => paymentPortal.mutate()}
-						disabled={paymentPortal.isPending}
-						className="btn-outline min-h-[44px] w-fit inline-flex items-center gap-2"
-					>
-						{paymentPortal.isPending && (
-							<RefreshCw className="h-4 w-4 animate-spin" />
-						)}
-						Manage payment details
-					</button>
-				</div>
-			)}
-
-			{billingInPortal && (
-				<div className="card p-4 sm:p-6 flex flex-col gap-2 text-sm text-secondary-700 dark:text-secondary-200 sm:flex-row sm:items-center sm:justify-between">
-					<p>
-						Your billing and licence are managed in the PatchMon client portal.
-					</p>
-					<a
-						href={clientPortalURL}
-						target="_blank"
-						rel="noopener noreferrer"
-						className="btn-outline min-h-[44px] w-fit"
-					>
-						Manage billing and licence
-					</a>
-				</div>
-			)}
+			{billingCards}
 
 			{showAdd && <AddLicenceCard status={viewStatus} onChanged={invalidate} />}
 
