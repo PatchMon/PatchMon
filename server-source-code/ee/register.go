@@ -15,5 +15,6 @@ func Register(lic *license.Service) {
 	license.RegisterLimit(license.LimitInfo{Key: "pmvas", Label: "CVE scanning hosts", Module: "pmvas"})
 	license.RegisterLimit(license.LimitInfo{Key: "pmvas_scans_day", Label: "CVE scans per host per day", Module: "pmvas"})
 	license.RegisterLimit(license.LimitInfo{Key: "pmvas_lookups_month", Label: "CVE lookups per month", Module: "pmvas", Pooled: true})
+	license.RegisterLimit(license.LimitInfo{Key: "pmvas_live", Label: "CVE live updates", Module: "pmvas", Flag: true})
 	vuln.Register(lic)
 }

@@ -304,6 +304,16 @@ describe("SettingsLicence states", () => {
 					over: false,
 					enforced: false,
 				},
+				{
+					key: "eeflag",
+					label: "Flag limit label",
+					module: "eeone",
+					limit: 1,
+					used: null,
+					over: false,
+					enforced: false,
+					flag: true,
+				},
 			],
 		});
 		expect(
@@ -313,6 +323,12 @@ describe("SettingsLicence states", () => {
 		expect(
 			screen.getByText("Second limit label (not enforced yet)"),
 		).toBeInTheDocument();
+		const flagPill = screen
+			.getAllByText("Flag limit label")
+			.map((el) => el.closest(".card, button, [class*='rounded']"))
+			.find(Boolean);
+		expect(within(flagPill).getByText("On")).toBeInTheDocument();
+		expect(flagPill).not.toHaveTextContent("not enforced");
 	});
 
 	it("shows included usage, with no usage reported and with overage", async () => {
@@ -341,12 +357,25 @@ describe("SettingsLicence states", () => {
 					reported_at: "2026-11-11T00:00:00Z",
 					over_by: 12,
 				},
+				{
+					key: "poolthree",
+					label: "Uncapped pool",
+					module: "eeone",
+					included: null,
+					used: 7,
+					reset_at: null,
+					reported_at: "2026-11-11T00:00:00Z",
+					over_by: 0,
+					unlimited: true,
+				},
 			],
 		});
 		expect(await screen.findByText("Included usage")).toBeInTheDocument();
 		expect(screen.getByText("No usage reported yet")).toBeInTheDocument();
 		expect(screen.getByText(/42 used, resets/)).toBeInTheDocument();
 		expect(screen.getByText("Over by 12")).toBeInTheDocument();
+		expect(screen.getByText("No monthly limit")).toBeInTheDocument();
+		expect(screen.getByText("7 used")).toBeInTheDocument();
 	});
 
 	it("shows the env-managed path and no action buttons", async () => {

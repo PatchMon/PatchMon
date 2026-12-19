@@ -224,6 +224,22 @@ func TestLimitRowsNeedTheirModule(t *testing.T) {
 	}
 }
 
+func TestFlagLimitRowsCarryNoUsage(t *testing.T) {
+	registerEE(t)
+	RegisterLimit(LimitInfo{Key: "eeflag", Label: "Live updates", Module: "macos", Flag: true})
+	e := merge(nil, Verified{State: StateActive, Modules: []string{"core", "macos"}, Payload: payload(nil, 30), Limits: map[string]int{"eeflag": 1}})
+	rows, over := limitRows(e, map[string]int{"eeflag": 5})
+	var flag *StatusLimit
+	for i := range rows {
+		if rows[i].Key == "eeflag" {
+			flag = &rows[i]
+		}
+	}
+	if flag == nil || !flag.Flag || flag.Limit == nil || *flag.Limit != 1 || flag.Used != nil || flag.Over || over {
+		t.Fatalf("flag row %+v over=%v", flag, over)
+	}
+}
+
 func TestPoolRowsShowIncludedUsedAndOverage(t *testing.T) {
 	registerEE(t)
 	RegisterLimit(LimitInfo{Key: "eepool", Label: "Pooled lookups", Module: "macos", Pooled: true})
@@ -239,6 +255,17 @@ func TestPoolRowsShowIncludedUsedAndOverage(t *testing.T) {
 	}
 	if limits, _ := limitRows(e, nil); len(limits) != 1 || limits[0].Key != "macos" {
 		t.Fatalf("a pooled limit must not show as an enforced limit row: %+v", limits)
+	}
+	if rows[0].Unlimited {
+		t.Fatalf("a pool with an included number shows as unlimited: %+v", rows[0])
+	}
+	uncapped := merge(nil, Verified{State: StateActive, Modules: []string{"core", "macos"}, Payload: payload(nil, 30)})
+	if rows := poolRows(uncapped, nil); rows[0].Unlimited || rows[0].Included != nil {
+		t.Fatalf("unreported pool without a limit key: %+v", rows[0])
+	}
+	rows = poolRows(uncapped, map[string]store.PoolUsage{"eepool": {Key: "eepool", Used: 7, ReportedAt: reset}})
+	if !rows[0].Unlimited || rows[0].Included != nil || rows[0].OverBy != 0 {
+		t.Fatalf("cveapi reported no number for a licence without the key: %+v", rows[0])
 	}
 	none := merge(nil, Verified{State: StateActive, Modules: []string{"core"}, Payload: payload(nil, 30), Limits: map[string]int{"eepool": 30}})
 	if rows := poolRows(none, nil); len(rows) != 0 {

@@ -52,6 +52,7 @@ type StatusLimit struct {
 	Used     *int   `json:"used"`
 	Over     bool   `json:"over"`
 	Enforced bool   `json:"enforced"`
+	Flag     bool   `json:"flag"`
 }
 
 // StatusPool is a pooled allowance that another service enforces; PatchMon only shows it.
@@ -64,6 +65,7 @@ type StatusPool struct {
 	ResetAt    *time.Time `json:"reset_at"`
 	ReportedAt *time.Time `json:"reported_at"`
 	OverBy     int        `json:"over_by"`
+	Unlimited  bool       `json:"unlimited"`
 }
 
 // StatusModule is one module row.
@@ -310,9 +312,13 @@ func limitRows(e Entitlements, used map[string]int) ([]StatusLimit, bool) {
 		if l.Pooled || e.Module(l.Module) == ModuleAbsent {
 			continue
 		}
-		sl := StatusLimit{Key: l.Key, Label: l.Label, Module: l.Module, Enforced: l.Usage != nil && l.Consumes != nil}
+		sl := StatusLimit{Key: l.Key, Label: l.Label, Module: l.Module, Enforced: l.Usage != nil && l.Consumes != nil, Flag: l.Flag}
 		if lim, ok := e.Limits[l.Key]; ok {
 			sl.Limit = &lim
+		}
+		if l.Flag {
+			rows = append(rows, sl)
+			continue
 		}
 		if u, ok := used[l.Key]; ok {
 			sl.Used = &u
@@ -339,6 +345,7 @@ func poolRows(e Entitlements, reported map[string]store.PoolUsage) []StatusPool 
 			p.Used, p.ResetAt, p.ReportedAt = &used, r.ResetAt, &at
 			if p.Included == nil {
 				p.Included = r.Included
+				p.Unlimited = r.Included == nil
 			}
 			if p.Included != nil && used > *p.Included {
 				p.OverBy = used - *p.Included
