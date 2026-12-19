@@ -213,9 +213,6 @@ type scanLimits struct {
 
 func (a *api) scanLimits(r *http.Request, q *db.Queries) scanLimits {
 	var l scanLimits
-	if a.d.License != nil && a.d.License.Entitlements(r.Context()).OverLimit != licfmt.OverLimitBlock {
-		return l
-	}
 	l.host, l.hasHost = a.limit(r, "pmvas")
 	l.day, l.hasDay = a.limit(r, "pmvas_scans_day")
 	if l.hasHost {

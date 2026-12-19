@@ -126,13 +126,9 @@ func TestPolicyScanStarter(t *testing.T) {
 	}
 
 	startPolicyScans(agents, d, fakeLicence{warn: true, limits: map[string]int{"pmvas": 0}})(ctx, []string{"ok"})
-	if !slices.Equal(agents.sends, []string{"api-ok"}) {
-		t.Errorf("warn mode skipped a host past the host limit: %v", agents.sends)
+	if len(agents.sends) != 0 {
+		t.Errorf("warn mode sent past the host limit: %v", agents.sends)
 	}
-	if _, err := d.Exec(ctx, `DELETE FROM vuln_manual_requests`); err != nil {
-		t.Fatal(err)
-	}
-	agents.sends = nil
 
 	startPolicyScans(agents, d, nil)(ctx, []string{"busy"})
 	if !slices.Equal(agents.sends, []string{"api-busy"}) {
