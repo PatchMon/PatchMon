@@ -2,13 +2,14 @@ package macos
 
 import (
 	"bytes"
-	"context"
 	"encoding/base64"
 	"encoding/json"
 	"encoding/xml"
 	"fmt"
+	"net/http"
 	"strconv"
 
+	"github.com/PatchMon/PatchMon/server-source-code/internal/handler"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 	"github.com/google/uuid"
 )
@@ -17,18 +18,15 @@ const macOSAgentLabel = "net.patchmon.agent"
 
 var macOSProfileNamespace = uuid.NewSHA1(uuid.NameSpaceDNS, []byte("macos-profile.agent.patchmon.net"))
 
-func agentServerSettings(ctx context.Context, settings *store.SettingsStore) (serverURL string, skipSSLVerify bool) {
-	serverURL = "http://localhost:3001"
-	if settings == nil {
-		return serverURL, false
-	}
-	if s, _ := settings.GetFirst(ctx); s != nil {
-		if s.ServerURL != "" {
-			serverURL = s.ServerURL
+func agentServerSettings(r *http.Request, settings *store.SettingsStore) (serverURL string, skipSSLVerify bool) {
+	stored := ""
+	if settings != nil {
+		if s, _ := settings.GetFirst(r.Context()); s != nil {
+			stored = s.ServerURL
+			skipSSLVerify = s.IgnoreSSLSelfSigned
 		}
-		skipSSLVerify = s.IgnoreSSLSelfSigned
 	}
-	return serverURL, skipSSLVerify
+	return handler.EffectiveServerURL(r, stored), skipSSLVerify
 }
 
 type enrollmentCodePayload struct {

@@ -47,7 +47,7 @@ func enrollmentCode(w http.ResponseWriter, r *http.Request, d handler.MacOSDeps)
 		handler.Error(w, http.StatusInternalServerError, "Failed to generate bootstrap token")
 		return
 	}
-	serverURL, skipSSLVerify := agentServerSettings(ctx, d.Settings)
+	serverURL, skipSSLVerify := agentServerSettings(r, d.Settings)
 	code, err := encodeEnrollmentCode(enrollmentCodePayload{URL: serverURL, Token: token, SkipSSLVerify: skipSSLVerify, MacTools: req.MacTools})
 	if err != nil {
 		handler.Error(w, http.StatusInternalServerError, "Failed to build enrollment code")
@@ -90,7 +90,7 @@ func profile(w http.ResponseWriter, r *http.Request, d handler.MacOSDeps) {
 		handler.Error(w, http.StatusBadRequest, "Token is inactive or expired")
 		return
 	}
-	serverURL, skipSSLVerify := agentServerSettings(ctx, d.Settings)
+	serverURL, skipSSLVerify := agentServerSettings(r, d.Settings)
 	body, err := buildMacOSProfile(macOSProfileParams{
 		TokenID:         token.ID,
 		TokenName:       token.TokenName,

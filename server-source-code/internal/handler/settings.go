@@ -93,14 +93,10 @@ func (h *SettingsHandler) Get(w http.ResponseWriter, r *http.Request) {
 func (h *SettingsHandler) GetServerURL(w http.ResponseWriter, r *http.Request) {
 	s, err := h.settings.GetFirst(r.Context())
 	if err != nil {
-		JSON(w, http.StatusOK, map[string]string{"server_url": "http://localhost:3001"})
+		JSON(w, http.StatusOK, map[string]string{"server_url": EffectiveServerURL(r, "")})
 		return
 	}
-	url := s.ServerURL
-	if url == "" {
-		url = "http://localhost:3001"
-	}
-	JSON(w, http.StatusOK, map[string]string{"server_url": url})
+	JSON(w, http.StatusOK, map[string]string{"server_url": EffectiveServerURL(r, s.ServerURL)})
 }
 
 type serverURLCORSCheckResponse struct {
@@ -116,11 +112,7 @@ func (h *SettingsHandler) ServerURLCORSCheck(w http.ResponseWriter, r *http.Requ
 		Error(w, http.StatusInternalServerError, "Failed to load settings")
 		return
 	}
-	serverURL := s.ServerURL
-	if serverURL == "" {
-		serverURL = "http://localhost:3001"
-	}
-	JSON(w, http.StatusOK, checkServerURLCORS(r, serverURL))
+	JSON(w, http.StatusOK, checkServerURLCORS(r, EffectiveServerURL(r, s.ServerURL)))
 }
 
 func checkServerURLCORS(r *http.Request, serverURL string) serverURLCORSCheckResponse {
