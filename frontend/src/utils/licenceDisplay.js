@@ -94,14 +94,6 @@ export const FLAG_TEXT = {
 	refresh_failing: "The last attempts to renew this licence online failed.",
 };
 
-export const overLimitModeText = (mode, managed = false) => {
-	if (managed) return null;
-	if (mode === "block") return "Hosts over the limit: refused";
-	if (mode === "warn")
-		return "Hosts over the limit: still enrolled, with a warning";
-	return null;
-};
-
 export const visibleLimits = (limits) =>
 	(limits ?? []).filter(
 		(l) => l?.label && (l.flag || l.limit != null || l.used != null),

@@ -30,6 +30,15 @@ type Entitlements struct {
 	LicenceMaxHosts  *int
 	Limits           map[string]int
 	OverLimit        string
+	Cloud            bool
+}
+
+// licenceHostCap is the licence host limit that may refuse hosts; a self-hosted licence never caps core hosts.
+func (e Entitlements) licenceHostCap() *int {
+	if !e.Cloud {
+		return nil
+	}
+	return e.LicenceMaxHosts
 }
 
 // Module returns the state of a module key.
@@ -222,7 +231,7 @@ func registryCore(entry *hostctx.Entry) []string {
 }
 
 func merge(entry *hostctx.Entry, v Verified) Entitlements {
-	e := Entitlements{Licence: v, Modules: map[string]ModuleState{}, From: map[string][]string{}, OverLimit: v.OverLimitMode()}
+	e := Entitlements{Licence: v, Modules: map[string]ModuleState{}, From: map[string][]string{}, OverLimit: v.OverLimitMode(), Cloud: entry != nil}
 	coreFrom := "core"
 	if entry != nil {
 		coreFrom = "plan"
@@ -250,7 +259,7 @@ func merge(entry *hostctx.Entry, v Verified) Entitlements {
 		e.LicenceMaxHosts = v.Payload.MaxHosts
 		e.Limits = v.Limits
 	}
-	e.MaxHosts = minCap(e.RegistryMaxHosts, e.LicenceMaxHosts)
+	e.MaxHosts = minCap(e.RegistryMaxHosts, e.licenceHostCap())
 	return e
 }
 

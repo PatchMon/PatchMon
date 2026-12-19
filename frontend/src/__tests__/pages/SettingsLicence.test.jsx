@@ -318,7 +318,7 @@ describe("SettingsLicence states", () => {
 		expect(screen.queryByRole("link", { name: "Buy PRO" })).toBeNull();
 	});
 
-	it("renders an active online licence with plan, term and over-limit mode", async () => {
+	it("renders an active online licence with plan and term", async () => {
 		renderPage({
 			...base,
 			state: "active",
@@ -334,9 +334,7 @@ describe("SettingsLicence states", () => {
 		).toBeInTheDocument();
 		expect(screen.getByText("pro plan · Example Ltd")).toBeInTheDocument();
 		expect(screen.getByText(/364 days left/)).toBeInTheDocument();
-		expect(
-			screen.getByText("Hosts over the limit: still enrolled, with a warning"),
-		).toBeInTheDocument();
+		expect(screen.queryByText(/Hosts over the limit/)).toBeNull();
 		expect(screen.getByText("Ending 7KQ2")).toBeInTheDocument();
 		expect(
 			screen.queryByText("Or start a 14-day PRO trial here"),
@@ -376,15 +374,15 @@ describe("SettingsLicence states", () => {
 		expect(await screen.findByText("Charity")).toHaveClass("badge-secondary");
 	});
 
-	it("shows the block mode text", async () => {
+	it("shows no over-limit mode line on a self-hosted licence", async () => {
 		renderPage({
 			...base,
 			state: "active",
 			licence: { ...licence, over_limit: "block" },
 		});
-		expect(
-			await screen.findByText("Hosts over the limit: refused"),
-		).toBeInTheDocument();
+		await screen.findByText("Active");
+		expect(screen.queryByText(/Hosts over the limit/)).toBeNull();
+		expect(screen.queryByText(/refused/)).toBeNull();
 	});
 
 	it("says new hosts are refused when a managed licence is over its limit", async () => {
@@ -405,17 +403,31 @@ describe("SettingsLicence states", () => {
 		expect(screen.queryByText(/Existing hosts keep working/)).toBeNull();
 	});
 
-	it("says hosts above the limit are read-only in block mode", async () => {
+	it("names the module limit on a self-hosted licence, without refused or read-only wording", async () => {
 		renderPage({
 			...base,
 			state: "active",
 			source: "online",
 			licence: { ...licence, over_limit: "block" },
-			seats: { ...base.seats, active_hosts_30d: 30, max_hosts: 25, over: true },
+			limits: [
+				{
+					key: "macos",
+					label: "macOS agents",
+					module: "macos",
+					limit: 3,
+					used: 4,
+					over: true,
+					enforced: true,
+				},
+			],
 		});
 		expect(
-			await screen.findByText(/Hosts above the limit are read-only\./),
+			await screen.findByText(
+				"You are over a licence limit: macOS agents. Remove hosts that use it, or raise the limit.",
+			),
 		).toBeInTheDocument();
+		expect(screen.queryByText(/refused/)).toBeNull();
+		expect(screen.queryByText(/read-only\./)).toBeNull();
 	});
 
 	it("hides the over-limit line on a managed licence", async () => {

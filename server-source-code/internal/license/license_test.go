@@ -151,6 +151,12 @@ func TestMergeRules(t *testing.T) {
 	if merge(nil, active).OverLimit != licfmt.OverLimitBlock {
 		t.Fatal("over_limit not carried")
 	}
+	if sh := merge(nil, active); sh.Cloud || sh.MaxHosts != nil || sh.LicenceMaxHosts == nil || *sh.LicenceMaxHosts != 50 {
+		t.Fatalf("self-hosted merge: cloud %v max %v licence %v", sh.Cloud, sh.MaxHosts, sh.LicenceMaxHosts)
+	}
+	if c := merge(&hostctx.Entry{}, active); !c.Cloud || c.MaxHosts == nil || *c.MaxHosts != 50 {
+		t.Fatalf("Cloud merge: cloud %v max %v", c.Cloud, c.MaxHosts)
+	}
 }
 
 func TestRequireModuleMethods(t *testing.T) {

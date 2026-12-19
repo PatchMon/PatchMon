@@ -19,7 +19,7 @@ import (
 
 func TestPingRefusedByTheLicenceMarksTheHost(t *testing.T) {
 	d := pgtest.OpenEmpty(t)
-	ctx := hostctx.WithDB(context.Background(), d)
+	ctx := hostctx.WithEntry(hostctx.WithDB(context.Background(), d), &hostctx.Entry{Host: ""})
 	hosts := store.NewHostsStore(d)
 	lst := store.NewLicenseStore(d)
 	id, err := lst.InstallIdentity(ctx)
