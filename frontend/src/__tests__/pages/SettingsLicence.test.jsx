@@ -335,7 +335,7 @@ describe("SettingsLicence states", () => {
 		expect(screen.getByText("pro plan · Example Ltd")).toBeInTheDocument();
 		expect(screen.getByText(/364 days left/)).toBeInTheDocument();
 		expect(
-			screen.getByText("When over a limit: warn and keep enrolling"),
+			screen.getByText("Hosts over the limit: still enrolled, with a warning"),
 		).toBeInTheDocument();
 		expect(screen.getByText("Ending 7KQ2")).toBeInTheDocument();
 		expect(
@@ -383,8 +383,95 @@ describe("SettingsLicence states", () => {
 			licence: { ...licence, over_limit: "block" },
 		});
 		expect(
-			await screen.findByText("When over a limit: block new hosts"),
+			await screen.findByText("Hosts over the limit: refused"),
 		).toBeInTheDocument();
+	});
+
+	it("says new hosts are refused when a managed licence is over its limit", async () => {
+		renderPage({
+			...base,
+			state: "active",
+			source: "provisioned",
+			managed: true,
+			licence: { ...licence, over_limit: "warn" },
+			seats: { ...base.seats, active_hosts_30d: 30, max_hosts: 25, over: true },
+		});
+		expect(
+			await screen.findByText(
+				"You are over a licence limit. New hosts are refused until you remove hosts or raise the limit. Hosts above the limit are read-only.",
+			),
+		).toBeInTheDocument();
+		expect(screen.queryByText(/New hosts are still accepted/)).toBeNull();
+		expect(screen.queryByText(/Existing hosts keep working/)).toBeNull();
+	});
+
+	it("says hosts above the limit are read-only in block mode", async () => {
+		renderPage({
+			...base,
+			state: "active",
+			source: "online",
+			licence: { ...licence, over_limit: "block" },
+			seats: { ...base.seats, active_hosts_30d: 30, max_hosts: 25, over: true },
+		});
+		expect(
+			await screen.findByText(/Hosts above the limit are read-only\./),
+		).toBeInTheDocument();
+	});
+
+	it("hides the over-limit line on a managed licence", async () => {
+		renderPage({
+			...base,
+			state: "active",
+			source: "provisioned",
+			managed: true,
+			licence: { ...licence, over_limit: "block" },
+		});
+		await screen.findByText("Your licence is managed by PatchMon Cloud.");
+		expect(screen.queryByText(/Hosts over the limit/)).toBeNull();
+		expect(screen.queryByText(/When over a limit/)).toBeNull();
+	});
+
+	it("leaves out limit rows with no limit and no usage, and shows an uncounted limit as its allowance", async () => {
+		renderPage({
+			...base,
+			state: "active",
+			licence,
+			limits: [
+				{
+					key: "a",
+					label: "Counted label",
+					module: "m",
+					limit: null,
+					used: 3,
+					enforced: true,
+				},
+				{
+					key: "b",
+					label: "Empty label",
+					module: "m",
+					limit: null,
+					used: null,
+					enforced: false,
+				},
+				{
+					key: "c",
+					label: "Allowance label",
+					module: "m",
+					limit: 25,
+					used: null,
+					enforced: false,
+				},
+				{ key: "d", label: "", module: "m", limit: 5, used: 1, enforced: true },
+			],
+		});
+		await screen.findByText("Counted label");
+		expect(screen.queryByText(/Empty label/)).toBeNull();
+		const allowance = screen
+			.getByText("Allowance label (not enforced yet)")
+			.closest(".card");
+		expect(within(allowance).getByText("25")).toBeInTheDocument();
+		expect(allowance).not.toHaveTextContent("0 / 25");
+		expect(screen.queryByText("1 / 5")).toBeNull();
 	});
 
 	it("shows a trial with days left and a warning style near the end", async () => {

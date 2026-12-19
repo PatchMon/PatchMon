@@ -36,6 +36,7 @@ import {
 	flagText,
 	formatLicenceDate,
 	licenceLabelClass,
+	limitValueText,
 	moduleSourceText,
 	moduleStateBadge,
 	overLimitModeText,
@@ -45,6 +46,7 @@ import {
 	statusBadge,
 	statusSummary,
 	usageText,
+	visibleLimits,
 } from "../../utils/licenceDisplay";
 import { LICENSE_QUERY_KEY, licenseErrorMessage } from "../../utils/license";
 
@@ -242,8 +244,11 @@ const StatusCard = ({ status, onRelease, releasing }) => {
 	const mode = sourceLabel(status.source, licence?.mode);
 	const installId = status.install?.install_id;
 	const seats = status.seats ?? {};
-	const limits = status.limits ?? [];
-	const overLimitMode = overLimitModeText(licence?.over_limit);
+	const limits = visibleLimits(status.limits);
+	const overLimitMode = overLimitModeText(
+		licence?.over_limit,
+		status.managed === true,
+	);
 	const community = licence?.plan === "community";
 	const termEnd = community ? null : formatLicenceDate(licence?.term_end);
 	const documentEnd = formatLicenceDate(licence?.expires);
@@ -378,11 +383,14 @@ const StatusCard = ({ status, onRelease, releasing }) => {
 								? `${limit.label} (not enforced yet)`
 								: limit.label
 						}
+						short={
+							limit.enforced === false && !limit.flag ? limit.label : undefined
+						}
 						value={
 							limit.flag ? (
 								flagText(limit)
 							) : (
-								<CountUp value={usageText(limit.used, limit.limit)} />
+								<CountUp value={limitValueText(limit)} />
 							)
 						}
 						valueClass={
@@ -406,8 +414,8 @@ const StatusCard = ({ status, onRelease, releasing }) => {
 
 			{(seats.over || limits.some((l) => l.over)) && (
 				<Notice tone="danger">
-					{licence?.over_limit === "block"
-						? "You are over a licence limit. New hosts are refused until you remove hosts or raise the limit. Existing hosts keep working."
+					{licence?.over_limit === "block" || status.managed === true
+						? "You are over a licence limit. New hosts are refused until you remove hosts or raise the limit. Hosts above the limit are read-only."
 						: "You are over a licence limit. New hosts are still accepted. Remove hosts or raise the limit."}
 				</Notice>
 			)}

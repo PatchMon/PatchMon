@@ -49,6 +49,7 @@ import { useGlobalRefresh } from "../hooks/usePageRefresh";
 import { useSlidingIndicator } from "../hooks/useSlidingIndicator";
 import { alertsAPI, dashboardAPI, settingsAPI, versionAPI } from "../utils/api";
 import { isRenderableAvatarSrc } from "../utils/avatar";
+import { editionBadge } from "../utils/edition";
 import { GLASS_ONLY_VARS, glassShellVars } from "../utils/glassStyle";
 import {
 	clearShellEntrance,
@@ -237,7 +238,9 @@ const Layout = ({ children }) => {
 		canManageSettings,
 		canManageLicense,
 		hasModule,
+		entitlements,
 	} = useAuth();
+	const editionShown = Boolean(editionBadge(entitlements));
 	const { settings: publicSettings, isLoading: publicSettingsLoading } =
 		useSettings();
 	const canViewHostsAllowed = canViewHosts();
@@ -1599,8 +1602,14 @@ const Layout = ({ children }) => {
 								</button>
 							</div>
 							<div className="flex flex-shrink-0 items-center justify-center px-4">
-								<Link to="/" className="flex items-center gap-2">
-									<Logo className="h-10 w-auto" alt="PatchMon Logo" />
+								<Link
+									to="/"
+									className="flex min-w-0 max-w-full items-center gap-2"
+								>
+									<Logo
+										className="h-10 w-auto min-w-0 shrink object-contain"
+										alt="PatchMon Logo"
+									/>
 									<ProBadge />
 								</Link>
 							</div>
@@ -1716,12 +1725,12 @@ const Layout = ({ children }) => {
 							}}
 						>
 							<div
-								className={`flex h-14 shrink-0 items-center border-b border-secondary-200 dark:border-white/10 ${
-									sidebarCollapsed ? "justify-center" : "justify-center"
+								className={`flex h-14 shrink-0 items-center justify-center border-b border-secondary-200 dark:border-white/10 ${
+									sidebarCollapsed ? "" : "pr-2"
 								}`}
 							>
 								{sidebarCollapsed ? (
-									<Link to="/" className="flex items-center">
+									<Link to="/" className="flex flex-col items-center gap-0.5">
 										<img
 											src={`${resolveLogoPath(settings?.favicon, "favicon")}?v=${
 												settings?.updated_at
@@ -1729,15 +1738,22 @@ const Layout = ({ children }) => {
 													: Date.now()
 											}`}
 											alt="PatchMon"
-											className="h-12 w-12 object-contain"
+											className={`${editionShown ? "h-7 w-7" : "h-12 w-12"} object-contain`}
 											onError={(e) => {
 												e.target.src = `/assets/logo_square_default.svg?v=${Date.now()}`;
 											}}
 										/>
+										<ProBadge compact />
 									</Link>
 								) : (
-									<Link to="/" className="flex items-center gap-2">
-										<Logo className="h-10 w-auto" alt="PatchMon Logo" />
+									<Link
+										to="/"
+										className="flex min-w-0 max-w-full items-center gap-2"
+									>
+										<Logo
+											className="h-10 w-auto min-w-0 shrink object-contain"
+											alt="PatchMon Logo"
+										/>
 										<ProBadge />
 									</Link>
 								)}
