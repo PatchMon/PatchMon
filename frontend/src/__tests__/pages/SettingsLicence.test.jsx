@@ -1,15 +1,21 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
+	act,
 	fireEvent,
 	render,
 	screen,
 	waitFor,
 	within,
 } from "@testing-library/react";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, useLocation } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import SettingsLicence, {
+	claimConfirmOptions,
+	claimFromHash,
 	MAX_LICENCE_FILE_BYTES,
+	newSignupState,
+	SIGNUP_STATE_KEY,
+	signupURL,
 } from "../../pages/settings/SettingsLicence";
 import { billingAPI, licenseAPI } from "../../utils/api";
 
@@ -46,6 +52,9 @@ vi.mock("../../utils/api", async (importOriginal) => ({
 		release: vi.fn(),
 		startTrial: vi.fn(),
 		verifyTrial: vi.fn(),
+		cancelTrial: vi.fn(),
+		redeemClaim: vi.fn(),
+		inspectClaim: vi.fn(),
 		downloadRequestFile: vi.fn(),
 	},
 	billingAPI: { createPortalSession: vi.fn() },
@@ -123,15 +132,23 @@ const licence = {
 	over_limit: "warn",
 };
 
-const renderPage = (status) => {
+const LocationProbe = () => {
+	const location = useLocation();
+	return (
+		<span data-testid="location">{`${location.search}${location.hash}`}</span>
+	);
+};
+
+const renderPage = (status, url = "/settings/licence") => {
 	licenseAPI.getStatus.mockResolvedValue({ data: status });
 	const queryClient = new QueryClient({
 		defaultOptions: { queries: { retry: false } },
 	});
 	const utils = render(
 		<QueryClientProvider client={queryClient}>
-			<MemoryRouter>
+			<MemoryRouter initialEntries={[url]}>
 				<SettingsLicence />
+				<LocationProbe />
 			</MemoryRouter>
 		</QueryClientProvider>,
 	);
@@ -143,6 +160,9 @@ describe("SettingsLicence states", () => {
 		vi.clearAllMocks();
 		auth.hasPermission = (p) => p === "can_manage_license";
 		publicSettings.value = { admin_mode: false };
+		licenseAPI.getEntitlements.mockResolvedValue({
+			data: { state: "unlicensed", modules: {} },
+		});
 	});
 
 	it("renders unlicensed as Community with add, trial and modules", async () => {
@@ -154,13 +174,148 @@ describe("SettingsLicence states", () => {
 			),
 		).toBeInTheDocument();
 		expect(screen.getByText("Add or change licence")).toBeInTheDocument();
-		expect(screen.getByText("Free trial")).toBeInTheDocument();
+		expect(
+			screen.getByText("Or start a 14-day PRO trial here"),
+		).toBeInTheDocument();
 		expect(screen.getAllByText("Server label one").length).toBeGreaterThan(0);
 		expect(screen.getAllByText("Locked").length).toBeGreaterThan(0);
 		expect(screen.getAllByText("Needs a licence").length).toBeGreaterThan(0);
 		expect(
 			screen.queryByRole("button", { name: "Remove licence" }),
 		).not.toBeInTheDocument();
+	});
+
+	it("leads a Community install with Get a licence, then the trial and Buy PRO, above key entry", async () => {
+		publicSettings.value = {
+			admin_mode: false,
+			client_portal_url: "https://portal.example.invalid/",
+		};
+		renderPage(base);
+		const getLicence = await screen.findByRole("button", {
+			name: "Get a licence",
+		});
+		const trial = screen.getByText("Or start a 14-day PRO trial here");
+		const buy = screen.getByRole("link", { name: "Buy PRO" });
+		const add = screen.getByText("Add or change licence");
+		expect(buy).toHaveAttribute(
+			"href",
+			"https://portal.example.invalid/patchmon/pricing",
+		);
+		expect(
+			getLicence.compareDocumentPosition(trial) &
+				Node.DOCUMENT_POSITION_FOLLOWING,
+		).toBeTruthy();
+		expect(buy).toHaveAttribute("target", "_blank");
+		expect(buy).toHaveAttribute("rel", "noopener noreferrer");
+		expect(
+			trial.compareDocumentPosition(buy) & Node.DOCUMENT_POSITION_FOLLOWING,
+		).toBeTruthy();
+		expect(
+			buy.compareDocumentPosition(add) & Node.DOCUMENT_POSITION_FOLLOWING,
+		).toBeTruthy();
+	});
+
+	it("falls back to the default portal when the configured URL is not https", async () => {
+		publicSettings.value = {
+			admin_mode: false,
+			client_portal_url: "http://portal.example.invalid",
+		};
+		renderPage(base);
+		expect(
+			await screen.findByRole("link", { name: "Buy PRO" }),
+		).toHaveAttribute("href", "https://portal.patchmon.net/patchmon/pricing");
+	});
+
+	it("lists what a licence unlocks from the module catalogue", async () => {
+		licenseAPI.getEntitlements.mockResolvedValue({
+			data: {
+				state: "unlicensed",
+				modules: {},
+				catalogue: [
+					{
+						key: "core",
+						label: "Core",
+						description: "Core features",
+						ee: false,
+					},
+					{
+						key: "eeone",
+						label: "Server label one",
+						description: "Does one thing",
+						ee: true,
+					},
+					{ key: "eetwo", label: "Server label two", ee: true },
+				],
+			},
+		});
+		renderPage(base);
+		expect(
+			await screen.findByText("What a licence unlocks"),
+		).toBeInTheDocument();
+		expect(screen.getByText("Does one thing")).toBeInTheDocument();
+		expect(screen.queryByText("Core features")).toBeNull();
+		expect(screen.queryByText("Server label two")).toBeNull();
+	});
+
+	it("leaves out the unlocks list when the catalogue has no descriptions", async () => {
+		renderPage(base);
+		await screen.findByRole("link", { name: "Buy PRO" });
+		expect(screen.queryByText("What a licence unlocks")).toBeNull();
+	});
+
+	it("opens the portal signup in the same tab with the install, return URL and a stored state", async () => {
+		const assign = vi.fn();
+		const original = window.location;
+		Object.defineProperty(window, "location", {
+			configurable: true,
+			value: {
+				...original,
+				origin: "https://patchmon.example.invalid",
+				assign,
+			},
+		});
+		try {
+			publicSettings.value = {
+				admin_mode: false,
+				client_portal_url: "https://portal.example.invalid",
+			};
+			renderPage(base);
+			fireEvent.click(
+				await screen.findByRole("button", { name: "Get a licence" }),
+			);
+			expect(assign).toHaveBeenCalledTimes(1);
+			const url = new URL(assign.mock.calls[0][0]);
+			expect(url.origin + url.pathname).toBe(
+				"https://portal.example.invalid/customer-signup",
+			);
+			expect(url.searchParams.get("product")).toBe("patchmon");
+			expect(url.searchParams.get("intent")).toBe("selfhosted");
+			expect(url.searchParams.get("install")).toBe(base.install.install_id);
+			expect(url.searchParams.get("return")).toBe(
+				"https://patchmon.example.invalid",
+			);
+			const state = url.searchParams.get("state");
+			expect(state).toMatch(/^[A-Za-z0-9_-]{43}$/);
+			expect(sessionStorage.getItem(SIGNUP_STATE_KEY)).toBe(state);
+		} finally {
+			Object.defineProperty(window, "location", {
+				configurable: true,
+				value: original,
+			});
+			sessionStorage.removeItem(SIGNUP_STATE_KEY);
+		}
+	});
+
+	it("does not offer Get a licence on a managed install", async () => {
+		renderPage({ ...base, managed: true });
+		await screen.findByText("Modules");
+		expect(screen.queryByRole("button", { name: "Get a licence" })).toBeNull();
+	});
+
+	it("offers no Buy PRO link once a licence is installed or managed", async () => {
+		renderPage({ ...base, state: "active", source: "online", licence });
+		await screen.findByText("Active");
+		expect(screen.queryByRole("link", { name: "Buy PRO" })).toBeNull();
 	});
 
 	it("renders an active online licence with plan, term and over-limit mode", async () => {
@@ -183,7 +338,9 @@ describe("SettingsLicence states", () => {
 			screen.getByText("When over a limit: warn and keep enrolling"),
 		).toBeInTheDocument();
 		expect(screen.getByText("Ending 7KQ2")).toBeInTheDocument();
-		expect(screen.queryByText("Free trial")).not.toBeInTheDocument();
+		expect(
+			screen.queryByText("Or start a 14-day PRO trial here"),
+		).not.toBeInTheDocument();
 		expect(
 			screen.getByRole("button", { name: "Remove licence" }),
 		).toBeInTheDocument();
@@ -430,7 +587,9 @@ describe("SettingsLicence states", () => {
 		).toBeInTheDocument();
 		expect(screen.queryByRole("link", { name: /Billing/ })).toBeNull();
 		expect(screen.queryByText("Add or change licence")).not.toBeInTheDocument();
-		expect(screen.queryByText("Free trial")).not.toBeInTheDocument();
+		expect(
+			screen.queryByText("Or start a 14-day PRO trial here"),
+		).not.toBeInTheDocument();
 		expect(
 			screen.queryByRole("button", { name: "Remove licence" }),
 		).not.toBeInTheDocument();
@@ -521,7 +680,7 @@ describe("SettingsLicence states", () => {
 		).toBeInTheDocument();
 		expect(licenseAPI.getStatus).not.toHaveBeenCalled();
 		expect(screen.queryByText("Add or change licence")).toBeNull();
-		expect(screen.queryByText("Free trial")).toBeNull();
+		expect(screen.queryByText("Or start a 14-day PRO trial here")).toBeNull();
 		expect(screen.queryByText("Error loading licence")).toBeNull();
 	});
 
@@ -736,9 +895,8 @@ describe("SettingsLicence actions", () => {
 		});
 		fireEvent.click(screen.getByRole("button", { name: "Send code" }));
 		const codeInput = await screen.findByLabelText("Verification code");
-		expect(
-			screen.getByText(/Code sent to admin@example.com/),
-		).toBeInTheDocument();
+		expect(screen.getByText("Enter the code we emailed")).toBeInTheDocument();
+		expect(screen.getByText("admin@example.com")).toBeInTheDocument();
 		const start = screen.getByRole("button", { name: "Start trial" });
 		expect(start).toBeDisabled();
 		fireEvent.change(codeInput, { target: { value: "12a3456" } });
@@ -772,6 +930,85 @@ describe("SettingsLicence actions", () => {
 		);
 	});
 
+	const pendingStatus = {
+		...base,
+		actions: { ...base.actions, trial: false },
+		pending_trial: {
+			email: "admin@example.com",
+			expires_at: new Date(Date.now() + 600000).toISOString(),
+			code_length: 6,
+		},
+	};
+
+	it("shows the code step for a pending trial even though a new trial is not offered", async () => {
+		renderPage(pendingStatus);
+		expect(
+			await screen.findByText("Enter the code we emailed"),
+		).toBeInTheDocument();
+		expect(screen.getByText("admin@example.com")).toBeInTheDocument();
+		expect(screen.getByText(/It expires in \d+ min, at /)).toBeInTheDocument();
+		expect(screen.getByLabelText("Verification code")).toBeInTheDocument();
+	});
+
+	it("hides a pending trial when online activation is not available", async () => {
+		renderPage({ ...pendingStatus, actions: NO_ACTIONS });
+		await screen.findByText("Modules");
+		expect(screen.queryByText("Enter the code we emailed")).toBeNull();
+	});
+
+	it("resends the code to the same address", async () => {
+		licenseAPI.startTrial.mockResolvedValue({
+			data: {
+				trial_request_id: "t2",
+				verification_expires_at: new Date(Date.now() + 900000).toISOString(),
+				code_length: 6,
+			},
+		});
+		renderPage(pendingStatus);
+		fireEvent.click(await screen.findByRole("button", { name: "Resend code" }));
+		await waitFor(() =>
+			expect(licenseAPI.startTrial).toHaveBeenCalledWith("admin@example.com"),
+		);
+		await waitFor(() =>
+			expect(toast.success).toHaveBeenCalledWith(
+				"Code sent to admin@example.com",
+			),
+		);
+	});
+
+	it("cancels a pending trial and returns to the email step", async () => {
+		licenseAPI.cancelTrial.mockResolvedValue({ data: base });
+		renderPage(pendingStatus);
+		fireEvent.click(await screen.findByRole("button", { name: "Cancel" }));
+		await waitFor(() => expect(licenseAPI.cancelTrial).toHaveBeenCalled());
+		expect(await screen.findByLabelText("Email")).toHaveValue(
+			"admin@example.com",
+		);
+	});
+
+	it("follows a refetch that clears the pending trial", async () => {
+		const { queryClient } = renderPage(pendingStatus);
+		await screen.findByText("Enter the code we emailed");
+		act(() => {
+			queryClient.setQueryData(["license", "status"], base);
+		});
+		expect(await screen.findByLabelText("Email")).toBeInTheDocument();
+		expect(screen.queryByText("Enter the code we emailed")).toBeNull();
+	});
+
+	it("reports a failed cancel through a toast", async () => {
+		licenseAPI.cancelTrial.mockRejectedValue({
+			response: {
+				status: 403,
+				data: { code: "license_managed", error: "Managed elsewhere" },
+			},
+		});
+		renderPage(pendingStatus);
+		fireEvent.click(await screen.findByRole("button", { name: "Cancel" }));
+		await waitFor(() => expect(toast.error).toHaveBeenCalled());
+		expect(screen.getByLabelText("Verification code")).toBeInTheDocument();
+	});
+
 	it("renders module rows as a desktop table and mobile cards", async () => {
 		const { container } = renderPage(base);
 		await screen.findByText("Modules");
@@ -781,5 +1018,315 @@ describe("SettingsLicence actions", () => {
 			.map((th) => th.textContent);
 		expect(headers).toEqual(["Module", "Edition", "Status", "Source"]);
 		expect(container.querySelector(".md\\:hidden")).not.toBeNull();
+	});
+});
+
+describe("licence signup link", () => {
+	it("makes a 43-character base64url state with no padding", () => {
+		const a = newSignupState();
+		const b = newSignupState();
+		expect(a).toMatch(/^[A-Za-z0-9_-]{43}$/);
+		expect(a).not.toBe(b);
+	});
+
+	it("URL-encodes every value", () => {
+		const href = signupURL(
+			"https://portal.example.invalid",
+			"id with space&x=1",
+			"https://pm.example.invalid/a?b=c&d",
+			"s_t-ate",
+		);
+		expect(href).toBe(
+			"https://portal.example.invalid/customer-signup?product=patchmon&intent=selfhosted&install=id+with+space%26x%3D1&return=https%3A%2F%2Fpm.example.invalid%2Fa%3Fb%3Dc%26d&state=s_t-ate",
+		);
+	});
+});
+
+describe("licence claim links", () => {
+	const CODE = "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB";
+	const STATE = "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC";
+	const INFO = {
+		licence_id_hint: "0001",
+		licensee: "Example Ltd",
+		plan_key: "pro",
+		plan_label: "Pro",
+		term_end: "2027-12-19T00:00:00Z",
+		code_expires_at: "2026-12-19T18:00:00Z",
+	};
+
+	beforeEach(() => {
+		vi.clearAllMocks();
+		auth.hasPermission = (p) => p === "can_manage_license";
+		publicSettings.value = { admin_mode: false };
+		licenseAPI.getEntitlements.mockResolvedValue({
+			data: { state: "unlicensed", modules: {} },
+		});
+		licenseAPI.redeemClaim.mockResolvedValue({ data: base });
+		licenseAPI.inspectClaim.mockResolvedValue({ data: INFO });
+		confirm.mockReset();
+		sessionStorage.clear();
+	});
+
+	it("redeems a fragment claim with a matching state without asking, and clears the fragment", async () => {
+		sessionStorage.setItem(SIGNUP_STATE_KEY, STATE);
+		renderPage(base, `/settings/licence?tab=x#claim=${CODE}&state=${STATE}`);
+		await waitFor(() =>
+			expect(licenseAPI.redeemClaim).toHaveBeenCalledWith(CODE, false),
+		);
+		expect(licenseAPI.inspectClaim).not.toHaveBeenCalled();
+		expect(confirm).not.toHaveBeenCalled();
+		expect(screen.getByTestId("location").textContent).toBe("?tab=x");
+		await waitFor(() =>
+			expect(toast.success).toHaveBeenCalledWith("Licence installed"),
+		);
+		expect(sessionStorage.getItem(SIGNUP_STATE_KEY)).toBeNull();
+	});
+
+	it("inspects and asks with the plan and licensee when the state does not match", async () => {
+		sessionStorage.setItem(SIGNUP_STATE_KEY, STATE);
+		confirm.mockResolvedValue(true);
+		renderPage(base, `/settings/licence#claim=${CODE}&state=other`);
+		await waitFor(() => expect(confirm).toHaveBeenCalledTimes(1));
+		expect(licenseAPI.inspectClaim).toHaveBeenCalledWith(CODE, false);
+		const options = confirm.mock.calls[0][0];
+		expect(options).toMatchObject({
+			title: "Install the Pro licence for Example Ltd?",
+			confirmLabel: "Install",
+			cancelLabel: "Cancel",
+		});
+		expect(options.message).toMatch(
+			/^Licence ending 0001\. Term ends .*2027\. /,
+		);
+		expect(options.message).toMatch(
+			/Only continue if you started this from the PatchMon portal just now\.$/,
+		);
+		expect(options.warning).toBeUndefined();
+		await waitFor(() =>
+			expect(licenseAPI.redeemClaim).toHaveBeenCalledWith(CODE, false),
+		);
+		expect(screen.getByTestId("location")).toBeEmptyDOMElement();
+		expect(sessionStorage.getItem(SIGNUP_STATE_KEY)).toBeNull();
+	});
+
+	it("asks for a reconnect fragment with no state, and does nothing on Cancel", async () => {
+		sessionStorage.setItem(SIGNUP_STATE_KEY, STATE);
+		confirm.mockResolvedValue(false);
+		renderPage(base, `/settings/licence#claim=${CODE}`);
+		await waitFor(() => expect(confirm).toHaveBeenCalledTimes(1));
+		expect(sessionStorage.getItem(SIGNUP_STATE_KEY)).toBeNull();
+		expect(licenseAPI.redeemClaim).not.toHaveBeenCalled();
+	});
+
+	it("asks when nothing was stored", async () => {
+		confirm.mockResolvedValue(false);
+		renderPage(base, `/settings/licence#claim=${CODE}&state=${STATE}`);
+		await waitFor(() => expect(confirm).toHaveBeenCalledTimes(1));
+		expect(licenseAPI.redeemClaim).not.toHaveBeenCalled();
+	});
+
+	it("warns that a held licence will be replaced", async () => {
+		confirm.mockResolvedValue(false);
+		renderPage(
+			{
+				...base,
+				state: "active",
+				source: "online",
+				licence: { ...licence, label: "Cloud Pro" },
+			},
+			`/settings/licence#claim=${CODE}`,
+		);
+		await waitFor(() => expect(confirm).toHaveBeenCalledTimes(1));
+		expect(confirm.mock.calls[0][0].warning).toBe(
+			"This replaces your current licence (Cloud Pro, Example Ltd).",
+		);
+	});
+
+	it("shows the inspect error and no Install when the link is not usable", async () => {
+		licenseAPI.inspectClaim.mockRejectedValue({
+			response: {
+				status: 410,
+				data: {
+					code: "claim_used",
+					error: "This link has expired or was already used.",
+				},
+			},
+		});
+		renderPage(base, `/settings/licence#claim=${CODE}`);
+		await waitFor(() => expect(toast.error).toHaveBeenCalled());
+		expect(confirm).not.toHaveBeenCalled();
+		expect(licenseAPI.redeemClaim).not.toHaveBeenCalled();
+	});
+
+	it("ignores a claim in the query string", async () => {
+		sessionStorage.setItem(SIGNUP_STATE_KEY, STATE);
+		renderPage(base, `/settings/licence?claim=${CODE}&state=${STATE}`);
+		await screen.findByText("Modules");
+		expect(licenseAPI.inspectClaim).not.toHaveBeenCalled();
+		expect(licenseAPI.redeemClaim).not.toHaveBeenCalled();
+		expect(sessionStorage.getItem(SIGNUP_STATE_KEY)).toBe(STATE);
+	});
+
+	it("clears the stored state before the redeem answers", async () => {
+		sessionStorage.setItem(SIGNUP_STATE_KEY, STATE);
+		let resolve;
+		licenseAPI.redeemClaim.mockReturnValue(
+			new Promise((r) => {
+				resolve = r;
+			}),
+		);
+		renderPage(base, `/settings/licence#claim=${CODE}&state=${STATE}`);
+		await waitFor(() => expect(licenseAPI.redeemClaim).toHaveBeenCalled());
+		expect(sessionStorage.getItem(SIGNUP_STATE_KEY)).toBeNull();
+		await act(async () => resolve({ data: base }));
+	});
+
+	it("reports a used link through a toast", async () => {
+		sessionStorage.setItem(SIGNUP_STATE_KEY, STATE);
+		licenseAPI.redeemClaim.mockRejectedValue({
+			response: {
+				status: 410,
+				data: {
+					code: "claim_used",
+					error:
+						"This link has expired or was already used. Go back to the PatchMon portal and choose Connect my server again.",
+				},
+			},
+		});
+		renderPage(base, `/settings/licence#claim=${CODE}&state=${STATE}`);
+		await waitFor(() => expect(toast.error).toHaveBeenCalled());
+		expect(sessionStorage.getItem(SIGNUP_STATE_KEY)).toBeNull();
+	});
+
+	it("does not install on paste alone", async () => {
+		renderPage(base);
+		const input = await screen.findByLabelText("Enter claim code");
+		fireEvent.paste(input, { clipboardData: { getData: () => CODE } });
+		fireEvent.change(input, { target: { value: CODE } });
+		expect(licenseAPI.inspectClaim).not.toHaveBeenCalled();
+		expect(licenseAPI.redeemClaim).not.toHaveBeenCalled();
+	});
+
+	it("inspects and confirms an entered claim code before installing", async () => {
+		confirm.mockResolvedValue(true);
+		renderPage(base);
+		const input = await screen.findByLabelText("Enter claim code");
+		fireEvent.change(input, { target: { value: ` ${CODE} ` } });
+		fireEvent.click(screen.getByRole("button", { name: "Install" }));
+		await waitFor(() =>
+			expect(licenseAPI.redeemClaim).toHaveBeenCalledWith(CODE, true),
+		);
+		expect(licenseAPI.inspectClaim).toHaveBeenCalledWith(CODE, true);
+		expect(confirm.mock.calls[0][0].title).toBe(
+			"Install the Pro licence for Example Ltd?",
+		);
+		await waitFor(() => expect(input).toHaveValue(""));
+	});
+
+	it("labels the button Checking during inspect and Installing during the redeem", async () => {
+		let inspected;
+		licenseAPI.inspectClaim.mockReturnValue(
+			new Promise((r) => {
+				inspected = r;
+			}),
+		);
+		let redeemed;
+		licenseAPI.redeemClaim.mockReturnValue(
+			new Promise((r) => {
+				redeemed = r;
+			}),
+		);
+		confirm.mockResolvedValue(true);
+		renderPage(base);
+		const input = await screen.findByLabelText("Enter claim code");
+		fireEvent.change(input, { target: { value: CODE } });
+		fireEvent.click(screen.getByRole("button", { name: "Install" }));
+		expect(
+			await screen.findByRole("button", { name: "Checking..." }),
+		).toBeDisabled();
+		await act(async () => inspected({ data: INFO }));
+		expect(
+			await screen.findByRole("button", { name: "Installing..." }),
+		).toBeDisabled();
+		await act(async () => redeemed({ data: base }));
+		expect(
+			await screen.findByRole("button", { name: "Install" }),
+		).toBeDisabled();
+	});
+
+	it("keeps an entered code when the admin cancels", async () => {
+		confirm.mockResolvedValue(false);
+		renderPage(base);
+		const input = await screen.findByLabelText("Enter claim code");
+		fireEvent.change(input, { target: { value: CODE } });
+		fireEvent.click(screen.getByRole("button", { name: "Install" }));
+		await waitFor(() => expect(confirm).toHaveBeenCalledTimes(1));
+		expect(licenseAPI.redeemClaim).not.toHaveBeenCalled();
+		expect(input).toHaveValue(CODE);
+	});
+
+	it("hides the term countdown on a Community plan licence", async () => {
+		renderPage({
+			...base,
+			state: "active",
+			source: "online",
+			licence: {
+				...licence,
+				plan: "community",
+				term_end: "2126-12-19T00:00:00Z",
+			},
+			days_left: { term: 36524, document: 29, grace: null },
+		});
+		await screen.findByText("Active");
+		expect(screen.queryByText(/Licence term ends/)).toBeNull();
+		expect(screen.queryByText(/36524 days/)).toBeNull();
+	});
+});
+
+describe("claim helpers", () => {
+	it("reads the claim only from the fragment", () => {
+		expect(claimFromHash("#claim=h&state=hs")).toEqual({
+			code: "h",
+			state: "hs",
+		});
+		expect(claimFromHash("#claim=h")).toEqual({ code: "h", state: null });
+		expect(claimFromHash("#top")).toBeNull();
+		expect(claimFromHash("")).toBeNull();
+	});
+
+	it("leaves out the term on a Community plan", () => {
+		const { message } = claimConfirmOptions(
+			{
+				licence_id_hint: "7ZQ4",
+				licensee: "Example Ltd",
+				plan_key: "community",
+				plan_label: "Community",
+				term_end: "2126-12-19T00:00:00Z",
+			},
+			{ source: "none" },
+		);
+		expect(message).toBe(
+			"Licence ending 7ZQ4. Only continue if you started this from the PatchMon portal just now.",
+		);
+	});
+
+	it("falls back to the plan key when there is no plan label", () => {
+		expect(
+			claimConfirmOptions(
+				{ licensee: "Example Ltd", plan_key: "custom", plan_label: null },
+				{ source: "none" },
+			).title,
+		).toBe("Install the Custom licence for Example Ltd?");
+		expect(
+			claimConfirmOptions(
+				{ licensee: "Example Ltd", plan_key: "pro", plan_label: null },
+				{ source: "none" },
+			).title,
+		).toBe("Install the pro licence for Example Ltd?");
+	});
+
+	it("falls back to a generic title without plan or licensee", () => {
+		expect(claimConfirmOptions({}, { source: "none" }).title).toBe(
+			"Install the licence from the PatchMon portal?",
+		);
 	});
 });

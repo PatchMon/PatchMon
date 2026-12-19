@@ -11,7 +11,8 @@ import {
 	Trash2,
 	Upload,
 } from "lucide-react";
-import { useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { useLocation, useNavigate } from "react-router-dom";
 import CountUp from "../../components/glass/CountUp";
 import { useGlassSegmented } from "../../components/glass/useGlassSegmented";
 import PageHeader, {
@@ -28,6 +29,7 @@ import {
 	licenseStatusQuery,
 } from "../../queries/pageQueries";
 import { billingAPI, formatRelativeTime, licenseAPI } from "../../utils/api";
+import { clearLicenceClaim } from "../../utils/licenceClaimHandoff";
 import {
 	daysText,
 	FLAG_TEXT,
@@ -47,6 +49,112 @@ import {
 import { LICENSE_QUERY_KEY, licenseErrorMessage } from "../../utils/license";
 
 export const MAX_LICENCE_FILE_BYTES = 16 * 1024;
+export const SIGNUP_STATE_KEY = "patchmon.licence.signup_state";
+
+const clearSignupState = () => {
+	try {
+		sessionStorage.removeItem(SIGNUP_STATE_KEY);
+	} catch {}
+};
+
+export const claimFromHash = (hash) => {
+	const params = new URLSearchParams((hash ?? "").replace(/^#/, ""));
+	const code = params.get("claim");
+	return code ? { code, state: params.get("state") } : null;
+};
+
+export const claimConfirmOptions = (info, status) => {
+	const plan =
+		info?.plan_label ||
+		(info?.plan_key === "custom" ? "Custom" : info?.plan_key);
+	const licensee = info?.licensee;
+	const current = status?.licence;
+	const held = current && status?.source && status.source !== "none";
+	const currentText = held
+		? [current.label || current.plan, current.customer]
+				.filter(Boolean)
+				.join(", ")
+		: "";
+	return {
+		title:
+			plan && licensee
+				? `Install the ${plan} licence for ${licensee}?`
+				: "Install the licence from the PatchMon portal?",
+		subtitle: null,
+		message: [
+			info?.licence_id_hint && `Licence ending ${info.licence_id_hint}.`,
+			info?.plan_key !== "community" &&
+				formatLicenceDate(info?.term_end) &&
+				`Term ends ${formatLicenceDate(info.term_end)}.`,
+			"Only continue if you started this from the PatchMon portal just now.",
+		]
+			.filter(Boolean)
+			.join(" "),
+		warning: held
+			? currentText
+				? `This replaces your current licence (${currentText}).`
+				: "This replaces your current licence."
+			: undefined,
+		confirmLabel: "Install",
+		cancelLabel: "Cancel",
+		variant: "primary",
+	};
+};
+
+const useClaimInstall = (status, onChanged) => {
+	const toast = useToast();
+	const confirm = useConfirm();
+	const [inspecting, setInspecting] = useState(false);
+	const redeem = useMutation({
+		mutationFn: ({ code, entered }) => licenseAPI.redeemClaim(code, entered),
+		onSuccess: () => {
+			toast.success("Licence installed");
+			onChanged();
+		},
+		onError: (error) =>
+			toast.error(licenseErrorMessage(error, "Could not install the licence")),
+	});
+	const redeemAsync = redeem.mutateAsync;
+
+	const confirmAndInstall = useCallback(
+		async (code, entered) => {
+			setInspecting(true);
+			let info;
+			try {
+				info = (await licenseAPI.inspectClaim(code, entered)).data;
+			} catch (error) {
+				toast.error(licenseErrorMessage(error, "Could not check the licence"));
+				return false;
+			} finally {
+				setInspecting(false);
+			}
+			if (!(await confirm(claimConfirmOptions(info, status)))) return false;
+			try {
+				await redeemAsync({ code, entered });
+				return true;
+			} catch {
+				return false;
+			}
+		},
+		[toast, confirm, status, redeemAsync],
+	);
+
+	return {
+		redeem: redeem.mutate,
+		confirmAndInstall,
+		inspecting,
+		installing: redeem.isPending,
+		busy: inspecting || redeem.isPending,
+	};
+};
+
+const readSignupState = () => {
+	try {
+		return sessionStorage.getItem(SIGNUP_STATE_KEY);
+	} catch {
+		return null;
+	}
+};
 const REQUEST_FILE_NAME = "patchmon-licence-request.json";
 
 const copyToClipboard = async (text) => {
@@ -136,7 +244,8 @@ const StatusCard = ({ status, onRelease, releasing }) => {
 	const seats = status.seats ?? {};
 	const limits = status.limits ?? [];
 	const overLimitMode = overLimitModeText(licence?.over_limit);
-	const termEnd = formatLicenceDate(licence?.term_end);
+	const community = licence?.plan === "community";
+	const termEnd = community ? null : formatLicenceDate(licence?.term_end);
 	const documentEnd = formatLicenceDate(licence?.expires);
 	const lastChecked = status.online?.last_ok;
 
@@ -371,9 +480,13 @@ const AddLicenceCard = ({ status, onChanged }) => {
 	);
 	const seg = useGlassSegmented([tab]);
 	const [key, setKey] = useState("");
+	const [claimCode, setClaimCode] = useState("");
 	const [downloading, setDownloading] = useState(false);
 	const fileRef = useRef(null);
 	const keyId = useId();
+	const claimId = useId();
+
+	const claim = useClaimInstall(status, onChanged);
 
 	const activate = useMutation({
 		mutationFn: (licenceKey) => licenseAPI.activate(licenceKey),
@@ -512,6 +625,51 @@ const AddLicenceCard = ({ status, onChanged }) => {
 					</form>
 				))}
 
+			{tab === "online" && !onlineOff && actions.activate && (
+				<form
+					onSubmit={(e) => {
+						e.preventDefault();
+						const trimmed = claimCode.trim();
+						if (!trimmed || claim.busy) return;
+						claim.confirmAndInstall(trimmed, true).then((done) => {
+							if (done) setClaimCode("");
+						});
+					}}
+					className="flex flex-col gap-2"
+				>
+					<label htmlFor={claimId} className="label">
+						Enter claim code
+					</label>
+					<div className="flex flex-col gap-2 sm:flex-row">
+						<input
+							id={claimId}
+							type="text"
+							value={claimCode}
+							onChange={(e) => setClaimCode(e.target.value)}
+							autoComplete="off"
+							spellCheck={false}
+							className="input font-mono flex-1 min-w-0 min-h-[44px] md:min-h-0"
+						/>
+						<button
+							type="submit"
+							disabled={!claimCode.trim() || claim.busy}
+							className="btn-primary flex items-center justify-center gap-2 min-h-[44px] disabled:opacity-50 disabled:cursor-not-allowed"
+						>
+							<ButtonSpinner active={claim.busy} />
+							{claim.installing
+								? "Installing..."
+								: claim.inspecting
+									? "Checking..."
+									: "Install"}
+						</button>
+					</div>
+					<p className="text-xs text-secondary-500 dark:text-secondary-400">
+						The PatchMon portal shows this code when it cannot send you back to
+						this server.
+					</p>
+				</form>
+			)}
+
 			{tab === "offline" && (
 				<div className="flex flex-col gap-3">
 					<ol className="flex flex-col gap-3 text-sm text-secondary-700 dark:text-secondary-200 sm:flex-row sm:flex-wrap sm:items-center">
@@ -581,13 +739,24 @@ const AddLicenceCard = ({ status, onChanged }) => {
 	);
 };
 
+const expiryTime = (value) => {
+	const d = new Date(value);
+	return Number.isNaN(d.getTime())
+		? null
+		: d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+};
+
 const TrialCard = ({ status, onChanged }) => {
 	const toast = useToast();
 	const pending = status.pending_trial;
 	const [email, setEmail] = useState(pending?.email ?? "");
 	const [sent, setSent] = useState(
 		pending
-			? { email: pending.email, expires: pending.expires_at, length: 6 }
+			? {
+					email: pending.email,
+					expires: pending.expires_at,
+					length: pending.code_length || 6,
+				}
 			: null,
 	);
 	const [code, setCode] = useState("");
@@ -604,6 +773,7 @@ const TrialCard = ({ status, onChanged }) => {
 			});
 			setCode("");
 			toast.success(`Code sent to ${address}`);
+			onChanged();
 		},
 		onError: (error) =>
 			toast.error(licenseErrorMessage(error, "Could not start the trial")),
@@ -630,16 +800,29 @@ const TrialCard = ({ status, onChanged }) => {
 		},
 	});
 
+	const cancel = useMutation({
+		mutationFn: () => licenseAPI.cancelTrial(),
+		onSuccess: () => {
+			setSent(null);
+			setCode("");
+			onChanged();
+		},
+		onError: (error) =>
+			toast.error(licenseErrorMessage(error, "Could not cancel the trial")),
+	});
+
 	const length = sent?.length || 6;
 	const expiresIn = sent?.expires ? formatRelativeTime(sent.expires) : null;
+	const expiresAt = sent?.expires ? expiryTime(sent.expires) : null;
+	const busy = start.isPending || verify.isPending || cancel.isPending;
 
 	return (
 		<div className="card p-4 sm:p-6 flex flex-col gap-4">
-			<SectionTitle>Free trial</SectionTitle>
-			<p className="text-sm text-secondary-600 dark:text-secondary-300">
-				Try every PRO module free for 14 days. When it ends, PRO modules become
-				read-only and nothing is deleted.
-			</p>
+			<SectionTitle>
+				{sent
+					? "Enter the code we emailed"
+					: "Or start a 14-day PRO trial here"}
+			</SectionTitle>
 			{sent ? (
 				<form
 					onSubmit={(e) => {
@@ -648,10 +831,19 @@ const TrialCard = ({ status, onChanged }) => {
 					}}
 					className="flex flex-col gap-2"
 				>
+					<p className="text-sm text-secondary-600 dark:text-secondary-300">
+						We sent a {length}-digit code to{" "}
+						<span className="font-medium text-secondary-900 dark:text-white break-all">
+							{sent.email}
+						</span>
+						{expiresIn && expiresAt
+							? `. It expires ${expiresIn}, at ${expiresAt}.`
+							: "."}
+					</p>
 					<label htmlFor={codeId} className="label">
 						Verification code
 					</label>
-					<div className="flex flex-col gap-2 sm:flex-row">
+					<div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap">
 						<input
 							id={codeId}
 							type="text"
@@ -666,7 +858,7 @@ const TrialCard = ({ status, onChanged }) => {
 						/>
 						<button
 							type="submit"
-							disabled={code.length !== length || verify.isPending}
+							disabled={code.length !== length || busy}
 							className="btn-primary flex items-center justify-center gap-2 min-h-[44px] disabled:opacity-50 disabled:cursor-not-allowed"
 						>
 							<ButtonSpinner active={verify.isPending} />
@@ -674,52 +866,148 @@ const TrialCard = ({ status, onChanged }) => {
 						</button>
 						<button
 							type="button"
-							onClick={() => {
-								setSent(null);
-								setCode("");
-							}}
-							className="btn-outline min-h-[44px]"
-						>
-							Use a different email
-						</button>
-					</div>
-					<p className="text-xs text-secondary-500 dark:text-secondary-400">
-						Code sent to {sent.email}
-						{expiresIn ? `. It expires ${expiresIn}.` : "."}
-					</p>
-				</form>
-			) : (
-				<form
-					onSubmit={(e) => {
-						e.preventDefault();
-						const trimmed = email.trim();
-						if (trimmed) start.mutate(trimmed);
-					}}
-					className="flex flex-col gap-2"
-				>
-					<label htmlFor={emailId} className="label">
-						Email
-					</label>
-					<div className="flex flex-col gap-2 sm:flex-row">
-						<input
-							id={emailId}
-							type="email"
-							value={email}
-							onChange={(e) => setEmail(e.target.value)}
-							autoComplete="email"
-							className="input flex-1 min-w-0 min-h-[44px] md:min-h-0"
-						/>
-						<button
-							type="submit"
-							disabled={!email.trim() || start.isPending}
-							className="btn-primary flex items-center justify-center gap-2 min-h-[44px] disabled:opacity-50 disabled:cursor-not-allowed"
+							onClick={() => start.mutate(sent.email)}
+							disabled={busy}
+							className="btn-outline flex items-center justify-center gap-2 min-h-[44px] disabled:opacity-50 disabled:cursor-not-allowed"
 						>
 							<ButtonSpinner active={start.isPending} />
-							{start.isPending ? "Sending..." : "Send code"}
+							{start.isPending ? "Sending..." : "Resend code"}
+						</button>
+						<button
+							type="button"
+							onClick={() => cancel.mutate()}
+							disabled={busy}
+							className="btn-outline flex items-center justify-center gap-2 min-h-[44px] disabled:opacity-50 disabled:cursor-not-allowed"
+						>
+							<ButtonSpinner active={cancel.isPending} />
+							Cancel
 						</button>
 					</div>
 				</form>
+			) : (
+				<>
+					<p className="text-sm text-secondary-600 dark:text-secondary-300">
+						Try every PRO module free for 14 days. When it ends, PRO modules
+						become read-only and nothing is deleted.
+					</p>
+					<form
+						onSubmit={(e) => {
+							e.preventDefault();
+							const trimmed = email.trim();
+							if (trimmed) start.mutate(trimmed);
+						}}
+						className="flex flex-col gap-2"
+					>
+						<label htmlFor={emailId} className="label">
+							Email
+						</label>
+						<div className="flex flex-col gap-2 sm:flex-row">
+							<input
+								id={emailId}
+								type="email"
+								value={email}
+								onChange={(e) => setEmail(e.target.value)}
+								autoComplete="email"
+								className="input flex-1 min-w-0 min-h-[44px] md:min-h-0"
+							/>
+							<button
+								type="submit"
+								disabled={!email.trim() || start.isPending}
+								className="btn-primary flex items-center justify-center gap-2 min-h-[44px] disabled:opacity-50 disabled:cursor-not-allowed"
+							>
+								<ButtonSpinner active={start.isPending} />
+								{start.isPending ? "Sending..." : "Send code"}
+							</button>
+						</div>
+					</form>
+				</>
 			)}
+		</div>
+	);
+};
+
+export const newSignupState = () => {
+	const bytes = new Uint8Array(32);
+	crypto.getRandomValues(bytes);
+	return btoa(String.fromCharCode(...bytes))
+		.replace(/\+/g, "-")
+		.replace(/\//g, "_")
+		.replace(/=+$/, "");
+};
+
+export const signupURL = (portalBase, installId, returnURL, state) => {
+	const params = new URLSearchParams({
+		product: "patchmon",
+		intent: "selfhosted",
+		install: installId ?? "",
+		return: returnURL ?? "",
+		state,
+	});
+	return `${portalBase}/customer-signup?${params.toString()}`;
+};
+
+const GetLicenceCard = ({ portalBase, installId, returnURL }) => {
+	const handleClick = () => {
+		const state = newSignupState();
+		try {
+			sessionStorage.setItem(SIGNUP_STATE_KEY, state);
+		} catch {}
+		window.location.assign(signupURL(portalBase, installId, returnURL, state));
+	};
+	return (
+		<div className="card p-4 sm:p-6 flex flex-col gap-3">
+			<SectionTitle>Get a licence</SectionTitle>
+			<p className="text-sm text-secondary-600 dark:text-secondary-300">
+				Sign in or create an account in the PatchMon client portal to get a
+				licence for this server.
+			</p>
+			<button
+				type="button"
+				onClick={handleClick}
+				disabled={!installId || !returnURL}
+				className="btn-primary min-h-[44px] w-fit disabled:opacity-50 disabled:cursor-not-allowed"
+			>
+				Get a licence
+			</button>
+		</div>
+	);
+};
+
+const BuyProCard = ({ portalURL, catalogue }) => {
+	const unlocks = (catalogue ?? []).filter((m) => m.ee && m.description);
+	return (
+		<div className="card p-4 sm:p-6 flex flex-col gap-4">
+			{unlocks.length > 0 && (
+				<>
+					<SectionTitle>What a licence unlocks</SectionTitle>
+					<ul className="flex flex-col gap-2">
+						{unlocks.map((m) => (
+							<li
+								key={m.key}
+								className="flex flex-col gap-1 rounded-lg border border-secondary-200 dark:border-secondary-600 p-3"
+							>
+								<span className="text-sm font-medium text-secondary-900 dark:text-white">
+									{m.label}
+								</span>
+								<span className="text-sm text-secondary-600 dark:text-secondary-300">
+									{m.description}
+								</span>
+							</li>
+						))}
+					</ul>
+				</>
+			)}
+			<div className="flex flex-col gap-3 text-sm text-secondary-700 dark:text-secondary-200 sm:flex-row sm:items-center sm:justify-between">
+				<p>Buy a PRO licence in the PatchMon client portal.</p>
+				<a
+					href={portalURL}
+					target="_blank"
+					rel="noopener noreferrer"
+					className="btn-primary min-h-[44px] w-fit inline-flex items-center"
+				>
+					Buy PRO
+				</a>
+			</div>
 		</div>
 	);
 };
@@ -858,6 +1146,18 @@ const SettingsLicence = () => {
 		refetch,
 	} = useQuery({ ...licenseStatusQuery, enabled: canManageLicence });
 	const { data: entitlements } = useQuery(licenseEntitlementsQuery);
+	const location = useLocation();
+	const navigate = useNavigate();
+	const [urlClaim] = useState(() => claimFromHash(location.hash));
+	const claimHandled = useRef(false);
+
+	useEffect(() => {
+		if (!claimFromHash(location.hash)) return;
+		navigate(
+			{ pathname: location.pathname, search: location.search, hash: "" },
+			{ replace: true },
+		);
+	}, [location.search, location.pathname, location.hash, navigate]);
 
 	const invalidate = () =>
 		queryClient.invalidateQueries({ queryKey: LICENSE_QUERY_KEY });
@@ -901,6 +1201,36 @@ const SettingsLicence = () => {
 		mutationFn: (localOnly) => licenseAPI.release(localOnly),
 	});
 
+	const urlClaimInstall = useClaimInstall(status, invalidate);
+	const redeemClaimMutate = urlClaimInstall.redeem;
+	const confirmAndInstallClaim = urlClaimInstall.confirmAndInstall;
+
+	const statusLoaded = status !== undefined;
+	useEffect(() => {
+		if (!urlClaim || claimHandled.current) return;
+		clearLicenceClaim();
+		if (!canManageLicence) {
+			claimHandled.current = true;
+			clearSignupState();
+			return;
+		}
+		if (!statusLoaded) return;
+		claimHandled.current = true;
+		const stored = readSignupState();
+		clearSignupState();
+		if (urlClaim.state && stored && urlClaim.state === stored) {
+			redeemClaimMutate({ code: urlClaim.code, entered: false });
+			return;
+		}
+		confirmAndInstallClaim(urlClaim.code, false);
+	}, [
+		urlClaim,
+		canManageLicence,
+		statusLoaded,
+		confirmAndInstallClaim,
+		redeemClaimMutate,
+	]);
+
 	const handleRelease = async () => {
 		const ok = await confirm({
 			title: "Remove licence",
@@ -943,6 +1273,7 @@ const SettingsLicence = () => {
 		publicSettings.client_portal_url.startsWith("https://")
 			? publicSettings.client_portal_url
 			: "https://portal.patchmon.net";
+	const portalBase = clientPortalURL.replace(/\/+$/, "");
 
 	const billingCards = canManageBilling && (
 		<>
@@ -1025,6 +1356,10 @@ const SettingsLicence = () => {
 	const actions = managed ? {} : (status.actions ?? {});
 	const viewStatus = { ...status, actions };
 	const showAdd = actions.activate || actions.upload || actions.request_file;
+	const showTrial =
+		status.state === "unlicensed" &&
+		(actions.trial || (status.pending_trial && actions.activate));
+	const community = status.state === "unlicensed" && !managed;
 	return (
 		<div className="flex flex-col gap-6">
 			<PageHeader
@@ -1049,11 +1384,30 @@ const SettingsLicence = () => {
 
 			{billingCards}
 
-			{showAdd && <AddLicenceCard status={viewStatus} onChanged={invalidate} />}
-
-			{actions.trial && (
-				<TrialCard status={viewStatus} onChanged={invalidate} />
+			{community && (
+				<GetLicenceCard
+					portalBase={portalBase}
+					installId={status.install?.install_id}
+					returnURL={window.location.origin}
+				/>
 			)}
+
+			{showTrial && (
+				<TrialCard
+					key={status.pending_trial?.expires_at ?? "none"}
+					status={viewStatus}
+					onChanged={invalidate}
+				/>
+			)}
+
+			{community && (
+				<BuyProCard
+					portalURL={`${portalBase}/patchmon/pricing`}
+					catalogue={entitlements?.catalogue}
+				/>
+			)}
+
+			{showAdd && <AddLicenceCard status={viewStatus} onChanged={invalidate} />}
 
 			{status.pools?.length > 0 && <PoolsCard pools={status.pools} />}
 

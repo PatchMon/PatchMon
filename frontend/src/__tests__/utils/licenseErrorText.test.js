@@ -24,4 +24,16 @@ describe("licenseErrorMessage", () => {
 			"The PatchMon licence service is not available right now. Try again later.",
 		);
 	});
+
+	it("says another licence change is in progress", () => {
+		const error = {
+			response: {
+				status: 409,
+				data: { error: "x", code: "provision_in_progress" },
+			},
+		};
+		expect(licenseErrorMessage(error, "fallback")).toBe(
+			"Another licence change is in progress. Try again in a moment.",
+		);
+	});
 });

@@ -228,7 +228,8 @@ func (s *Service) Status(ctx context.Context) (*Status, error) {
 		online["notices"] = notices
 	}
 	out.Online = online
-	if st.TrialRequestID != "" && st.TrialRequestExpiresAt != nil && st.TrialRequestExpiresAt.After(now) {
+	pending := trialPending(st, now)
+	if pending {
 		out.PendingTrial = map[string]any{"email": st.TrialEmail, "expires_at": st.TrialRequestExpiresAt, "code_length": 6}
 	}
 	if s.cfg.File != "" {
@@ -240,13 +241,17 @@ func (s *Service) Status(ctx context.Context) (*Status, error) {
 	isOnline := st.Source == SourceOnline || st.Source == SourceProvisioned
 	out.Actions = map[string]any{
 		"activate":     onlineOK,
-		"trial":        onlineOK && v.State == StateUnlicensed && st.TrialRequestID == "",
+		"trial":        onlineOK && v.State == StateUnlicensed && !pending,
 		"upload":       mutable,
 		"refresh":      onlineOK && isOnline,
 		"release":      mutable && st.Source != SourceNone,
 		"request_file": true,
 	}
 	return out, nil
+}
+
+func trialPending(st *store.LicenseState, now time.Time) bool {
+	return st.TrialRequestID != "" && st.TrialRequestExpiresAt != nil && st.TrialRequestExpiresAt.After(now)
 }
 
 // EntitlementsView is the GET /license/entitlements body.

@@ -1,5 +1,12 @@
-import { Navigate } from "react-router-dom";
+import { useEffect } from "react";
+import { Navigate, useLocation, useNavigate } from "react-router-dom";
 import { useAuth } from "../contexts/AuthContext";
+import {
+	clearLicenceClaim,
+	LICENCE_PATH,
+	peekLicenceClaim,
+	stashLicenceClaim,
+} from "../utils/licenceClaimHandoff";
 
 const ProtectedRoute = ({
 	children,
@@ -7,6 +14,23 @@ const ProtectedRoute = ({
 	requireAnyPermissions = null,
 }) => {
 	const { isAuthenticated, isLoading, hasPermission } = useAuth();
+	const location = useLocation();
+	const navigate = useNavigate();
+	const signedIn = !isLoading && isAuthenticated();
+
+	useEffect(() => {
+		if (!signedIn) return;
+		const pending = peekLicenceClaim();
+		if (!pending) return;
+		clearLicenceClaim();
+		navigate(`${LICENCE_PATH}${pending}`, { replace: true });
+	}, [signedIn, navigate]);
+
+	useEffect(() => {
+		if (!isLoading && !signedIn) {
+			stashLicenceClaim(location.pathname, location.hash);
+		}
+	}, [isLoading, signedIn, location.pathname, location.hash]);
 
 	if (isLoading) {
 		return (

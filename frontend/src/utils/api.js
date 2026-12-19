@@ -445,6 +445,11 @@ export const licenseAPI = {
 		api.post("/license/trial", { email }, { timeout: 30000 }),
 	verifyTrial: (code) =>
 		api.post("/license/trial/verify", { code }, { timeout: 30000 }),
+	cancelTrial: () => api.post("/license/trial/cancel"),
+	redeemClaim: (code, entered = false) =>
+		api.post("/license/claim", { code, entered }, { timeout: 30000 }),
+	inspectClaim: (code, entered = false) =>
+		api.post("/license/claim/inspect", { code, entered }, { timeout: 30000 }),
 	downloadRequestFile: () =>
 		api.get("/license/request-file", { responseType: "blob" }),
 };

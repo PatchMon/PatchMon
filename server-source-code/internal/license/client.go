@@ -153,6 +153,11 @@ type activationResponse struct {
 	Notices         []Notice      `json:"notices"`
 }
 
+type claimRedeemResponse struct {
+	activationResponse
+	LicenceKey string `json:"licence_key"`
+}
+
 type trialAccepted struct {
 	TrialRequestID        string    `json:"trial_request_id"`
 	VerificationExpiresAt time.Time `json:"verification_expires_at"`
@@ -240,6 +245,21 @@ func (c *client) post(ctx context.Context, path, bearer string, in, out any) err
 func (c *client) activate(ctx context.Context, key string, d installDescriptor) (*activationResponse, error) {
 	var out activationResponse
 	err := c.post(ctx, "/v1/activate", "", map[string]any{"licence_key": key, "install": d}, &out)
+	return &out, err
+}
+
+func (c *client) redeemClaim(ctx context.Context, code string, d installDescriptor) (*claimRedeemResponse, error) {
+	var out claimRedeemResponse
+	err := c.post(ctx, "/v1/claims/redeem", "", struct {
+		Code string `json:"code"`
+		installDescriptor
+	}{code, d}, &out)
+	return &out, err
+}
+
+func (c *client) inspectClaim(ctx context.Context, code, installID string) (*ClaimInfo, error) {
+	var out ClaimInfo
+	err := c.post(ctx, "/v1/claims/inspect", "", map[string]string{"code": code, "install_id": installID}, &out)
 	return &out, err
 }
 

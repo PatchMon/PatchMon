@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/license/licfmt"
@@ -427,20 +428,29 @@ func (s *Service) activateWith(ctx context.Context, userID, key, source string, 
 	if err != nil {
 		return mapServerError(err)
 	}
-	v, err := s.verifyNew(ctx, resp.Licence.Token)
+	v, err := s.storeActivation(ctx, userID, key, source, resp, atRevision)
 	if err != nil {
 		return err
 	}
+	s.record(ctx, userID, "license.activated", true, mergeMeta(docMeta(v, source), map[string]any{"key_hint": keyHint(key)}))
+	return nil
+}
+
+func (s *Service) storeActivation(ctx context.Context, userID, key, source string, resp *activationResponse, atRevision *int64) (Verified, error) {
+	v, err := s.verifyNew(ctx, resp.Licence.Token)
+	if err != nil {
+		return Verified{}, err
+	}
 	if !v.Usable() {
-		return flowErr(http.StatusBadGateway, "activation_document_rejected", "The licence service returned a document this server cannot verify")
+		return Verified{}, flowErr(http.StatusBadGateway, "activation_document_rejected", "The licence service returned a document this server cannot verify")
 	}
 	keyEnc, err := s.encrypt(key)
 	if err != nil {
-		return err
+		return Verified{}, err
 	}
 	tokEnc, err := s.encrypt(resp.ActivationToken)
 	if err != nil {
-		return err
+		return Verified{}, err
 	}
 	next := clampRefresh(resp.RefreshAfter, s.now().UTC())
 	doc := storedFrom(v, resp.Licence.Token, source)
@@ -451,12 +461,167 @@ func (s *Service) activateWith(ctx context.Context, userID, key, source string, 
 	doc.UpdatedByUserID = userID
 	if err := s.saveDocumentAt(ctx, doc, atRevision); err != nil {
 		if errors.Is(err, store.ErrLicenseRevisionChanged) {
-			return &staleActivation{token: resp.ActivationToken, licenceID: v.Payload.LicenceID, key: key, doc: doc}
+			return Verified{}, &staleActivation{token: resp.ActivationToken, licenceID: v.Payload.LicenceID, key: key, doc: doc}
 		}
+		return Verified{}, err
+	}
+	return v, nil
+}
+
+var reClaimCode = regexp.MustCompile(`^[A-Za-z0-9_-]{43}$`)
+
+func checkClaimCode(code string, entered bool) error {
+	if reClaimCode.MatchString(code) {
+		return nil
+	}
+	if entered {
+		return flowErr(http.StatusBadRequest, "invalid_claim_code", "This claim code is not valid")
+	}
+	return claimErr("claim_invalid")
+}
+
+// ClaimInfo describes the licence behind a claim code without spending it.
+type ClaimInfo struct {
+	LicenceIDHint string     `json:"licence_id_hint"`
+	Licensee      string     `json:"licensee"`
+	PlanKey       string     `json:"plan_key"`
+	PlanLabel     *string    `json:"plan_label"`
+	TermEnd       *time.Time `json:"term_end"`
+	CodeExpiresAt *time.Time `json:"code_expires_at"`
+}
+
+// InspectClaim asks the licence service what a claim code would install on this server.
+func (s *Service) InspectClaim(ctx context.Context, code string, entered bool) (*ClaimInfo, error) {
+	if err := s.guardOnline(ctx); err != nil {
+		return nil, err
+	}
+	code = strings.TrimSpace(code)
+	if err := checkClaimCode(code, entered); err != nil {
+		return nil, err
+	}
+	id, err := s.installIdentity(ctx)
+	if err != nil {
+		return nil, err
+	}
+	info, err := s.client.inspectClaim(ctx, code, id.InstallID)
+	if err != nil {
+		return nil, mapClaimError(err)
+	}
+	info.LicenceIDHint = cleanClaimText(info.LicenceIDHint)
+	info.Licensee = cleanClaimText(info.Licensee)
+	info.PlanKey = cleanClaimText(info.PlanKey)
+	if info.PlanLabel != nil {
+		label := cleanClaimText(*info.PlanLabel)
+		info.PlanLabel = &label
+		if label == "" {
+			info.PlanLabel = nil
+		}
+	}
+	return info, nil
+}
+
+const claimTextMaxRunes = 80
+
+func cleanClaimText(v string) string {
+	v = strings.TrimSpace(strings.Map(func(r rune) rune {
+		if unicode.Is(unicode.Cc, r) || unicode.Is(unicode.Cf, r) {
+			return -1
+		}
+		return r
+	}, v))
+	if r := []rune(v); len(r) > claimTextMaxRunes {
+		return strings.TrimSpace(string(r[:claimTextMaxRunes-1])) + "…"
+	}
+	return v
+}
+
+// RedeemClaim installs the licence behind a single-use claim code from the client portal.
+func (s *Service) RedeemClaim(ctx context.Context, userID, code string, entered bool) error {
+	if err := s.guardOnline(ctx); err != nil {
 		return err
 	}
-	s.record(ctx, userID, "license.activated", true, mergeMeta(docMeta(v, source), map[string]any{"key_hint": keyHint(key)}))
+	code = strings.TrimSpace(code)
+	err := checkClaimCode(code, entered)
+	if err == nil {
+		err = provisionLockErr(s.store.WithProvisionLock(ctx, func(ctx context.Context) error {
+			return s.redeemClaim(ctx, userID, code)
+		}))
+	}
+	if err != nil {
+		s.record(ctx, userID, "license.claimed", false, map[string]any{"code": codeOf(err)})
+	}
+	return err
+}
+
+func (s *Service) redeemClaim(ctx context.Context, userID, code string) error {
+	st, err := s.store.State(ctx)
+	if err != nil {
+		return err
+	}
+	held := s.heldLicenceID(ctx, st)
+	d, _, err := s.descriptor(ctx)
+	if err != nil {
+		return err
+	}
+	resp, err := s.client.redeemClaim(ctx, code, d)
+	if err != nil {
+		return mapClaimError(err)
+	}
+	key := strings.TrimSpace(resp.LicenceKey)
+	if !reLicenceKey.MatchString(strings.ToUpper(key)) {
+		s.log.Warn("licence service returned no usable licence key with the claim")
+		key = ""
+	}
+	v, err := s.storeActivation(ctx, userID, key, SourceOnline, &resp.activationResponse, &st.Revision)
+	var stale *staleActivation
+	if errors.As(err, &stale) {
+		v, err = s.settleStaleClaim(ctx, stale)
+	}
+	if err != nil {
+		return err
+	}
+	s.record(ctx, userID, "license.claimed", true, mergeMeta(docMeta(v, SourceOnline), map[string]any{"key_hint": keyHint(key)}))
+	if !s.sameHeldLicence(ctx, held) {
+		s.releasePrevious(ctx, st)
+	}
 	return nil
+}
+
+func (s *Service) settleStaleClaim(ctx context.Context, stale *staleActivation) (Verified, error) {
+	changed := flowErr(http.StatusConflict, "license_state_changed", "The licence changed while this was being installed. Go back to the PatchMon portal and choose Connect my server again.")
+	cur, err := s.store.State(ctx)
+	if err != nil {
+		return Verified{}, err
+	}
+	if cur.Source != stale.doc.Source || !s.holdsLicence(ctx, cur, stale.key, stale.licenceID) {
+		s.releaseActivation(ctx, stale.token)
+		return Verified{}, changed
+	}
+	if err := s.saveDocumentAt(ctx, stale.doc, &cur.Revision); err != nil {
+		if errors.Is(err, store.ErrLicenseRevisionChanged) {
+			return Verified{}, changed
+		}
+		return Verified{}, err
+	}
+	return s.verifyNew(ctx, stale.doc.Token)
+}
+
+func claimErr(code string) *FlowError {
+	if code == "claim_invalid" {
+		return flowErr(http.StatusGone, code, "This licence link is not valid")
+	}
+	return flowErr(http.StatusGone, code, "This link has expired or was already used. Go back to the PatchMon portal and choose Connect my server again.")
+}
+
+func mapClaimError(err error) error {
+	var se *serverError
+	if errors.As(err, &se) {
+		switch se.Code {
+		case "claim_invalid", "claim_expired", "claim_used":
+			return claimErr(se.Code)
+		}
+	}
+	return mapServerError(err)
 }
 
 func mergeMeta(a, b map[string]any) map[string]any {
@@ -791,6 +956,26 @@ func (s *Service) StartTrial(ctx context.Context, userID, email string) (*TrialS
 	s.EvictHost(hostctx.TenantHostKey(ctx))
 	s.record(ctx, userID, "license.trial_requested", true, nil)
 	return &TrialStarted{TrialRequestID: resp.TrialRequestID, VerificationExpiresAt: exp, CodeLength: resp.CodeLength}, nil
+}
+
+// CancelTrial forgets the pending trial request so the trial can be started again.
+func (s *Service) CancelTrial(ctx context.Context, userID string) error {
+	if err := s.guardMutation(ctx); err != nil {
+		return err
+	}
+	st, err := s.store.State(ctx)
+	if err != nil {
+		return err
+	}
+	if st.TrialRequestID == "" {
+		return nil
+	}
+	if err := s.store.SetPendingTrial(ctx, "", nil, ""); err != nil {
+		return err
+	}
+	s.EvictHost(hostctx.TenantHostKey(ctx))
+	s.record(ctx, userID, "license.trial_cancelled", true, nil)
+	return nil
 }
 
 var reTrialCode = regexp.MustCompile(`^[0-9]{6}$`)
