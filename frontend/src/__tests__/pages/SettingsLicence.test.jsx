@@ -7,7 +7,7 @@ import {
 	waitFor,
 	within,
 } from "@testing-library/react";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, useLocation } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import SettingsLicence, {
 	MAX_LICENCE_FILE_BYTES,
@@ -51,6 +51,7 @@ vi.mock("../../utils/api", async (importOriginal) => ({
 		startTrial: vi.fn(),
 		verifyTrial: vi.fn(),
 		cancelTrial: vi.fn(),
+		redeemClaim: vi.fn(),
 		downloadRequestFile: vi.fn(),
 	},
 	billingAPI: { createPortalSession: vi.fn() },
@@ -128,15 +129,21 @@ const licence = {
 	over_limit: "warn",
 };
 
-const renderPage = (status) => {
+const LocationProbe = () => {
+	const location = useLocation();
+	return <span data-testid="location">{location.search}</span>;
+};
+
+const renderPage = (status, url = "/settings/licence") => {
 	licenseAPI.getStatus.mockResolvedValue({ data: status });
 	const queryClient = new QueryClient({
 		defaultOptions: { queries: { retry: false } },
 	});
 	const utils = render(
 		<QueryClientProvider client={queryClient}>
-			<MemoryRouter>
+			<MemoryRouter initialEntries={[url]}>
 				<SettingsLicence />
+				<LocationProbe />
 			</MemoryRouter>
 		</QueryClientProvider>,
 	);
@@ -1026,6 +1033,113 @@ describe("licence signup link", () => {
 		);
 		expect(href).toBe(
 			"https://portal.example.invalid/customer-signup?product=patchmon&intent=selfhosted&install=id+with+space%26x%3D1&return=https%3A%2F%2Fpm.example.invalid%2Fa%3Fb%3Dc%26d&state=s_t-ate",
+		);
+	});
+});
+
+describe("licence claim links", () => {
+	const CODE = "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB";
+	const STATE = "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC";
+
+	beforeEach(() => {
+		vi.clearAllMocks();
+		auth.hasPermission = (p) => p === "can_manage_license";
+		publicSettings.value = { admin_mode: false };
+		licenseAPI.getEntitlements.mockResolvedValue({
+			data: { state: "unlicensed", modules: {} },
+		});
+		licenseAPI.redeemClaim.mockResolvedValue({ data: base });
+		sessionStorage.clear();
+	});
+
+	it("redeems straight away when the state matches and cleans the address", async () => {
+		sessionStorage.setItem(SIGNUP_STATE_KEY, STATE);
+		renderPage(base, `/settings/licence?claim=${CODE}&state=${STATE}&tab=x`);
+		await waitFor(() =>
+			expect(licenseAPI.redeemClaim).toHaveBeenCalledWith(CODE),
+		);
+		expect(confirm).not.toHaveBeenCalled();
+		expect(screen.getByTestId("location")).toHaveTextContent("?tab=x");
+		await waitFor(() =>
+			expect(toast.success).toHaveBeenCalledWith("Licence installed"),
+		);
+		expect(sessionStorage.getItem(SIGNUP_STATE_KEY)).toBeNull();
+	});
+
+	it("asks first when the state does not match, and installs on Install", async () => {
+		sessionStorage.setItem(SIGNUP_STATE_KEY, STATE);
+		confirm.mockResolvedValue(true);
+		renderPage(base, `/settings/licence?claim=${CODE}&state=other`);
+		await waitFor(() => expect(confirm).toHaveBeenCalledTimes(1));
+		expect(confirm.mock.calls[0][0]).toMatchObject({
+			title: "Install the licence from the PatchMon portal?",
+			confirmLabel: "Install",
+			cancelLabel: "Cancel",
+		});
+		await waitFor(() =>
+			expect(licenseAPI.redeemClaim).toHaveBeenCalledWith(CODE),
+		);
+		expect(screen.getByTestId("location")).toBeEmptyDOMElement();
+		await waitFor(() =>
+			expect(sessionStorage.getItem(SIGNUP_STATE_KEY)).toBeNull(),
+		);
+	});
+
+	it("asks first when there is no state, and does nothing on Cancel", async () => {
+		sessionStorage.setItem(SIGNUP_STATE_KEY, STATE);
+		confirm.mockResolvedValue(false);
+		renderPage(base, `/settings/licence?claim=${CODE}`);
+		await waitFor(() => expect(confirm).toHaveBeenCalledTimes(1));
+		await waitFor(() =>
+			expect(sessionStorage.getItem(SIGNUP_STATE_KEY)).toBeNull(),
+		);
+		expect(licenseAPI.redeemClaim).not.toHaveBeenCalled();
+	});
+
+	it("asks first when nothing was stored", async () => {
+		confirm.mockResolvedValue(false);
+		renderPage(base, `/settings/licence?claim=${CODE}&state=${STATE}`);
+		await waitFor(() => expect(confirm).toHaveBeenCalledTimes(1));
+		expect(licenseAPI.redeemClaim).not.toHaveBeenCalled();
+	});
+
+	it("reports a used link through a toast", async () => {
+		sessionStorage.setItem(SIGNUP_STATE_KEY, STATE);
+		licenseAPI.redeemClaim.mockRejectedValue({
+			response: {
+				status: 410,
+				data: {
+					code: "claim_used",
+					error:
+						"This link has expired or was already used. Go back to the PatchMon portal and choose Connect my server again.",
+				},
+			},
+		});
+		renderPage(base, `/settings/licence?claim=${CODE}&state=${STATE}`);
+		await waitFor(() => expect(toast.error).toHaveBeenCalled());
+		expect(sessionStorage.getItem(SIGNUP_STATE_KEY)).toBeNull();
+	});
+
+	it("installs a pasted claim code straight away", async () => {
+		renderPage(base);
+		const input = await screen.findByLabelText("Enter claim code");
+		fireEvent.paste(input, {
+			clipboardData: { getData: () => ` ${CODE} ` },
+		});
+		await waitFor(() =>
+			expect(licenseAPI.redeemClaim).toHaveBeenCalledWith(CODE),
+		);
+		expect(confirm).not.toHaveBeenCalled();
+	});
+
+	it("installs a typed claim code with Install", async () => {
+		renderPage(base);
+		fireEvent.change(await screen.findByLabelText("Enter claim code"), {
+			target: { value: CODE },
+		});
+		fireEvent.click(screen.getByRole("button", { name: "Install" }));
+		await waitFor(() =>
+			expect(licenseAPI.redeemClaim).toHaveBeenCalledWith(CODE),
 		);
 	});
 });

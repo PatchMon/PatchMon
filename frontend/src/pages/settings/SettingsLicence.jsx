@@ -12,6 +12,7 @@ import {
 	Upload,
 } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
+import { useLocation, useNavigate } from "react-router-dom";
 import CountUp from "../../components/glass/CountUp";
 import { useGlassSegmented } from "../../components/glass/useGlassSegmented";
 import PageHeader, {
@@ -48,6 +49,21 @@ import { LICENSE_QUERY_KEY, licenseErrorMessage } from "../../utils/license";
 
 export const MAX_LICENCE_FILE_BYTES = 16 * 1024;
 export const SIGNUP_STATE_KEY = "patchmon.licence.signup_state";
+const CLAIM_CODE_RE = /^[A-Za-z0-9_-]{43}$/;
+
+const clearSignupState = () => {
+	try {
+		sessionStorage.removeItem(SIGNUP_STATE_KEY);
+	} catch {}
+};
+
+const readSignupState = () => {
+	try {
+		return sessionStorage.getItem(SIGNUP_STATE_KEY);
+	} catch {
+		return null;
+	}
+};
 const REQUEST_FILE_NAME = "patchmon-licence-request.json";
 
 const copyToClipboard = async (text) => {
@@ -372,9 +388,30 @@ const AddLicenceCard = ({ status, onChanged }) => {
 	);
 	const seg = useGlassSegmented([tab]);
 	const [key, setKey] = useState("");
+	const [claimCode, setClaimCode] = useState("");
 	const [downloading, setDownloading] = useState(false);
 	const fileRef = useRef(null);
 	const keyId = useId();
+	const claimId = useId();
+
+	const claim = useMutation({
+		mutationFn: (code) => licenseAPI.redeemClaim(code),
+		onSuccess: () => {
+			setClaimCode("");
+			toast.success("Licence installed");
+			onChanged();
+		},
+		onError: (error) =>
+			toast.error(licenseErrorMessage(error, "Could not install the licence")),
+	});
+
+	const handleClaimPaste = (event) => {
+		const pasted = event.clipboardData?.getData("text")?.trim() ?? "";
+		if (!CLAIM_CODE_RE.test(pasted) || claim.isPending) return;
+		event.preventDefault();
+		setClaimCode(pasted);
+		claim.mutate(pasted);
+	};
 
 	const activate = useMutation({
 		mutationFn: (licenceKey) => licenseAPI.activate(licenceKey),
@@ -512,6 +549,45 @@ const AddLicenceCard = ({ status, onChanged }) => {
 						</p>
 					</form>
 				))}
+
+			{tab === "online" && !onlineOff && actions.activate && (
+				<form
+					onSubmit={(e) => {
+						e.preventDefault();
+						const trimmed = claimCode.trim();
+						if (trimmed) claim.mutate(trimmed);
+					}}
+					className="flex flex-col gap-2"
+				>
+					<label htmlFor={claimId} className="label">
+						Enter claim code
+					</label>
+					<div className="flex flex-col gap-2 sm:flex-row">
+						<input
+							id={claimId}
+							type="text"
+							value={claimCode}
+							onChange={(e) => setClaimCode(e.target.value)}
+							onPaste={handleClaimPaste}
+							autoComplete="off"
+							spellCheck={false}
+							className="input font-mono flex-1 min-w-0 min-h-[44px] md:min-h-0"
+						/>
+						<button
+							type="submit"
+							disabled={!claimCode.trim() || claim.isPending}
+							className="btn-primary flex items-center justify-center gap-2 min-h-[44px] disabled:opacity-50 disabled:cursor-not-allowed"
+						>
+							<ButtonSpinner active={claim.isPending} />
+							{claim.isPending ? "Installing..." : "Install"}
+						</button>
+					</div>
+					<p className="text-xs text-secondary-500 dark:text-secondary-400">
+						The PatchMon portal shows this code when it cannot send you back to
+						this server.
+					</p>
+				</form>
+			)}
 
 			{tab === "offline" && (
 				<div className="flex flex-col gap-3">
@@ -989,6 +1065,30 @@ const SettingsLicence = () => {
 		refetch,
 	} = useQuery({ ...licenseStatusQuery, enabled: canManageLicence });
 	const { data: entitlements } = useQuery(licenseEntitlementsQuery);
+	const location = useLocation();
+	const navigate = useNavigate();
+	const [urlClaim] = useState(() => {
+		const params = new URLSearchParams(location.search);
+		const code = params.get("claim");
+		return code ? { code, state: params.get("state") } : null;
+	});
+	const claimHandled = useRef(false);
+
+	useEffect(() => {
+		const params = new URLSearchParams(location.search);
+		if (!params.has("claim")) return;
+		params.delete("claim");
+		params.delete("state");
+		const search = params.toString();
+		navigate(
+			{
+				pathname: location.pathname,
+				search: search ? `?${search}` : "",
+				hash: location.hash,
+			},
+			{ replace: true },
+		);
+	}, [location.search, location.pathname, location.hash, navigate]);
 
 	const invalidate = () =>
 		queryClient.invalidateQueries({ queryKey: LICENSE_QUERY_KEY });
@@ -1031,6 +1131,50 @@ const SettingsLicence = () => {
 	const release = useMutation({
 		mutationFn: (localOnly) => licenseAPI.release(localOnly),
 	});
+
+	const redeemClaim = useMutation({
+		mutationFn: (code) => licenseAPI.redeemClaim(code),
+		onSuccess: () => {
+			toast.success("Licence installed");
+			queryClient.invalidateQueries({ queryKey: LICENSE_QUERY_KEY });
+		},
+		onError: (err) =>
+			toast.error(licenseErrorMessage(err, "Could not install the licence")),
+		onSettled: clearSignupState,
+	});
+	const redeemClaimMutate = redeemClaim.mutate;
+
+	const statusLoaded = status !== undefined;
+	useEffect(() => {
+		if (!urlClaim || claimHandled.current) return;
+		if (!canManageLicence) {
+			claimHandled.current = true;
+			clearSignupState();
+			return;
+		}
+		if (!statusLoaded) return;
+		claimHandled.current = true;
+		const stored = readSignupState();
+		if (urlClaim.state && stored && urlClaim.state === stored) {
+			redeemClaimMutate(urlClaim.code);
+			return;
+		}
+		confirm({
+			title: "Install the licence from the PatchMon portal?",
+			subtitle: null,
+			message:
+				"This installs the licence from your PatchMon portal account on this server.",
+			confirmLabel: "Install",
+			cancelLabel: "Cancel",
+			variant: "primary",
+		}).then((ok) => {
+			if (ok) {
+				redeemClaimMutate(urlClaim.code);
+			} else {
+				clearSignupState();
+			}
+		});
+	}, [urlClaim, canManageLicence, statusLoaded, confirm, redeemClaimMutate]);
 
 	const handleRelease = async () => {
 		const ok = await confirm({
