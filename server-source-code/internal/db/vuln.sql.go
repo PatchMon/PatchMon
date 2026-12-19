@@ -74,7 +74,10 @@ WITH ins AS (
                   AND (h.package_manager = 'macos'
           OR lower(h.os_type) LIKE '%darwin%' OR lower(h.os_type) LIKE '%macos%' OR lower(h.os_type) LIKE '%mac os%'
           OR lower(COALESCE(h.expected_platform, '')) IN ('darwin', 'macos')))
-              OR EXISTS (SELECT 1 FROM vuln_host_state v WHERE v.host_id = h.id)) < $2::bigint
+              OR (NOT COALESCE(h.package_manager = 'macos'
+          OR lower(h.os_type) LIKE '%darwin%' OR lower(h.os_type) LIKE '%macos%' OR lower(h.os_type) LIKE '%mac os%'
+          OR lower(COALESCE(h.expected_platform, '')) IN ('darwin', 'macos'), FALSE)
+                  AND EXISTS (SELECT 1 FROM vuln_host_state v WHERE v.host_id = h.id))) < $2::bigint
     ON CONFLICT (host_id) DO NOTHING
     RETURNING host_id
 )

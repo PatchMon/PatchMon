@@ -216,7 +216,7 @@ func (a *api) scanLimits(r *http.Request, q *db.Queries) scanLimits {
 	l.host, l.hasHost = a.limit(r, "pmvas")
 	l.day, l.hasDay = a.limit(r, "pmvas_scans_day")
 	if l.hasHost {
-		l.scanned, _ = q.CountMacOrVulnHosts(r.Context())
+		l.scanned, _ = q.CountMacOrVulnHosts(r.Context(), "")
 	}
 	return l
 }

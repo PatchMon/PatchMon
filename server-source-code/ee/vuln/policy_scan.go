@@ -128,7 +128,7 @@ func startPolicyScans(agents scanAgents, dbp database.DBProvider, lic scanLicenc
 			hostLimit, hasHostLimit = limits["pmvas"]
 			dayLimit, hasDayLimit = limits["pmvas_scans_day"]
 		}
-		scanned, _ := q.CountMacOrVulnHosts(ctx)
+		scanned, _ := q.CountMacOrVulnHosts(ctx, "")
 		scope := hostctx.TenantHostKey(ctx)
 		var sent []string
 		for _, s := range states {

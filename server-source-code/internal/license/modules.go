@@ -39,7 +39,7 @@ const CombinedHostsLabel = "Hosts with CVE scanning or macOS"
 type CombinedLimit struct {
 	Key   string
 	Label string
-	Usage func(ctx context.Context, tx store.SeatTx) (int, error)
+	Usage func(ctx context.Context, tx store.SeatTx, exceptHostID string) (int, error)
 }
 
 var coreModules = []ModuleInfo{

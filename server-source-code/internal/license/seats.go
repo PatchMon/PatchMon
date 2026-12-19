@@ -29,7 +29,7 @@ func (s *Service) SeatCheck(ctx context.Context, h *models.Host) (func(context.C
 			return unavailable(err)
 		}
 		for _, l := range limits {
-			if err := s.admitLimit(ctx, tx, e, l); err != nil {
+			if err := s.admitLimit(ctx, tx, e, l, h); err != nil {
 				return unavailable(err)
 			}
 		}
@@ -97,15 +97,20 @@ func (s *Service) admitSeat(ctx context.Context, tx store.SeatTx, e Entitlements
 	return nil
 }
 
-func (s *Service) admitLimit(ctx context.Context, tx store.SeatTx, e Entitlements, l LimitInfo) error {
+func (s *Service) admitLimit(ctx context.Context, tx store.SeatTx, e Entitlements, l LimitInfo, h *models.Host) error {
 	if st := e.Module(l.Module); st != ModuleActive {
 		return s.moduleRefusal(l.Module, st)
 	}
 	key, label, usage := l.Key, l.Label, l.Usage
 	limit, capped := e.Limits[l.Key]
-	if c := l.Combined; c != nil {
+	if c := l.Combined; c != nil && c.Usage != nil {
 		if shared, ok := e.Limits[c.Key]; ok {
-			key, label, usage, limit, capped = c.Key, c.Label, c.Usage, shared, true
+			hostID := ""
+			if h != nil {
+				hostID = h.ID
+			}
+			key, label, limit, capped = c.Key, c.Label, shared, true
+			usage = func(ctx context.Context, tx store.SeatTx) (int, error) { return c.Usage(ctx, tx, hostID) }
 		}
 	}
 	if !capped || usage == nil {
@@ -175,7 +180,7 @@ func (s *Service) AdmitHostChange(ctx context.Context, before, after *models.Hos
 			}
 		}
 		for _, l := range pending {
-			if err := s.admitLimit(ctx, tx, e, l); err != nil {
+			if err := s.admitLimit(ctx, tx, e, l, before); err != nil {
 				return err
 			}
 			if l.Mark != nil && !l.Consumes(before) {

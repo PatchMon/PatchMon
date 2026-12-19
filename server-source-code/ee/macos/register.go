@@ -24,7 +24,9 @@ func Register(lic *license.Service) {
 		Usage:    darwinHosts,
 		Consumes: isMac,
 		Combined: &license.CombinedLimit{Key: "pmvas", Label: license.CombinedHostsLabel,
-			Usage: func(ctx context.Context, tx store.SeatTx) (int, error) { return tx.MacOrVulnHosts(ctx) }},
+			Usage: func(ctx context.Context, tx store.SeatTx, exceptHostID string) (int, error) {
+				return tx.MacOrVulnHostsExcept(ctx, exceptHostID)
+			}},
 		Mark: func(ctx context.Context, tx store.SeatTx, hostID string) error {
 			return tx.MarkExpectedPlatform(ctx, hostID, "darwin")
 		},

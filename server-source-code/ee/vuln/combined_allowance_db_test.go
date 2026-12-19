@@ -22,6 +22,9 @@ import (
 
 func registerCombinedLimits() {
 	combined := func(ctx context.Context, tx store.SeatTx) (int, error) { return tx.MacOrVulnHosts(ctx) }
+	combinedExcept := func(ctx context.Context, tx store.SeatTx, hostID string) (int, error) {
+		return tx.MacOrVulnHostsExcept(ctx, hostID)
+	}
 	license.RegisterModule(Module, "CVE scanning", "")
 	license.RegisterModule("macos", "macOS agent", "")
 	license.RegisterLimit(license.LimitInfo{Key: "pmvas", Label: license.CombinedHostsLabel, Module: Module, External: true, Usage: combined})
@@ -33,7 +36,7 @@ func registerCombinedLimits() {
 			return by["darwin"], err
 		},
 		Consumes: func(h *models.Host) bool { return h.ExpectedPlatform != nil && *h.ExpectedPlatform == "darwin" },
-		Combined: &license.CombinedLimit{Key: "pmvas", Label: license.CombinedHostsLabel, Usage: combined},
+		Combined: &license.CombinedLimit{Key: "pmvas", Label: license.CombinedHostsLabel, Usage: combinedExcept},
 	})
 }
 
@@ -107,7 +110,7 @@ func TestCombinedHostsIncludingMacs(t *testing.T) {
 	}
 	count := func() int64 {
 		t.Helper()
-		n, err := d.Queries.CountMacOrVulnHosts(ctx)
+		n, err := d.Queries.CountMacOrVulnHosts(ctx, "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -152,5 +155,116 @@ func TestMacLimitStandsAloneWithoutPmvas(t *testing.T) {
 	_, err := newHost(t, ctx, hosts, "mac-3", true)
 	if ref, ok := license.AsRefusal(err); !ok || ref.Body["limit_key"] != "macos" {
 		t.Fatalf("third Mac without pmvas: %v", err)
+	}
+}
+
+func TestScannedMacFreesItsPlaceOnceInactive(t *testing.T) {
+	d := pgtest.OpenEmpty(t)
+	ctx := hostctx.WithDB(context.Background(), d)
+	registerCombinedLimits()
+	svc := uploadLicence(t, ctx, store.NewLicenseStore(d), map[string]int{"pmvas": 25}, []string{"core", Module, "macos"})
+	hosts := store.NewHostsStore(d).WithSeatPolicy(svc)
+	mac, err := newHost(t, ctx, hosts, "mac-1", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(ctx, `INSERT INTO vuln_host_state (host_id, last_scan_at) VALUES ($1, NOW())`, mac.ID); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := d.Queries.CountMacOrVulnHosts(ctx, ""); err != nil || n != 1 {
+		t.Fatalf("active scanned Mac counted %d, %v", n, err)
+	}
+	if _, err := d.Exec(ctx, `UPDATE hosts SET last_update = NOW() - interval '40 days' WHERE id = $1`, mac.ID); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := d.Queries.CountMacOrVulnHosts(ctx, ""); err != nil || n != 0 {
+		t.Fatalf("a scanned Mac silent for 40 days still counted %d, %v", n, err)
+	}
+}
+
+func TestHostAlreadyCountedIsAdmittedAsAMacAtTheAllowance(t *testing.T) {
+	d := pgtest.OpenEmpty(t)
+	ctx := hostctx.WithDB(context.Background(), d)
+	registerCombinedLimits()
+	svc := uploadLicence(t, ctx, store.NewLicenseStore(d), map[string]int{"pmvas": 2}, []string{"core", Module, "macos"})
+	hosts := store.NewHostsStore(d).WithSeatPolicy(svc)
+	scanned, err := newHost(t, ctx, hosts, "linux-scanned", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(ctx, `INSERT INTO vuln_host_state (host_id, last_scan_at) VALUES ($1, NOW())`, scanned.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := newHost(t, ctx, hosts, "mac-1", true); err != nil {
+		t.Fatalf("Mac at 1 of 2 refused: %v", err)
+	}
+	before, err := store.NewHostsStore(d).GetByID(ctx, scanned.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	after := *before
+	darwin := "darwin"
+	after.ExpectedPlatform = &darwin
+	if err := svc.AdmitHostChange(ctx, before, &after); err != nil {
+		t.Fatalf("a slot holder already counted was refused as a Mac at 2 of 2: %v", err)
+	}
+
+	stale, err := newHost(t, ctx, store.NewHostsStore(d), "mac-stale", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(ctx, `UPDATE hosts SET last_update = NOW() - interval '40 days', status = 'active' WHERE id = $1`, stale.ID); err != nil {
+		t.Fatal(err)
+	}
+	old, err := store.NewHostsStore(d).GetByID(ctx, stale.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = svc.AdmitHostChange(ctx, old, old)
+	if ref, ok := license.AsRefusal(err); !ok || ref.Body["limit_key"] != "pmvas" {
+		t.Fatalf("a returning Mac that was not counted got in at 2 of 2: %v", err)
+	}
+}
+
+func TestMacClassifierCopiesAgree(t *testing.T) {
+	d := pgtest.OpenEmpty(t)
+	ctx := hostctx.WithDB(context.Background(), d)
+	for i, h := range []struct{ os, pm, expected string }{
+		{"macOS", "", ""}, {"Darwin", "", ""}, {"Mac OS X", "", ""}, {"linux", "macos", ""},
+		{"unknown", "", "darwin"}, {"unknown", "", "macos"}, {"ubuntu", "apt", ""}, {"windows", "", "windows"},
+		{"FreeBSD", "pkg", ""}, {"unknown", "", ""},
+	} {
+		if _, err := d.Exec(ctx, `INSERT INTO hosts (id, friendly_name, os_type, os_version, updated_at, last_update, status, api_id, api_key, package_manager, expected_platform)
+			VALUES ($1, $1, $2, '1', NOW(), NOW(), 'active', 'api-' || $1, $1, NULLIF($3, ''), NULLIF($4, ''))`,
+			fmt.Sprintf("h%d", i), h.os, h.pm, h.expected); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows, err := d.Queries.CountActiveHostsByPlatform(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var darwin int64
+	for _, r := range rows {
+		if r.Platform == "darwin" {
+			darwin = r.Hosts
+		}
+	}
+	combined, err := d.Queries.CountMacOrVulnHosts(ctx, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	states, err := d.Queries.ListVulnHostStates(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var counted int64
+	for _, s := range states {
+		if s.CountedMac {
+			counted++
+		}
+	}
+	if darwin != 6 || combined != darwin || counted != darwin {
+		t.Fatalf("darwin %d, combined %d, counted_mac %d; want all 6", darwin, combined, counted)
 	}
 }
