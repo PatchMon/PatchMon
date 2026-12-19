@@ -155,13 +155,50 @@ describe("SettingsLicence states", () => {
 			),
 		).toBeInTheDocument();
 		expect(screen.getByText("Add or change licence")).toBeInTheDocument();
-		expect(screen.getByText("Free trial")).toBeInTheDocument();
+		expect(screen.getByText("Start a 14-day PRO trial")).toBeInTheDocument();
 		expect(screen.getAllByText("Server label one").length).toBeGreaterThan(0);
 		expect(screen.getAllByText("Locked").length).toBeGreaterThan(0);
 		expect(screen.getAllByText("Needs a licence").length).toBeGreaterThan(0);
 		expect(
 			screen.queryByRole("button", { name: "Remove licence" }),
 		).not.toBeInTheDocument();
+	});
+
+	it("puts the trial and Buy PRO above Add or change licence on a Community install", async () => {
+		publicSettings.value = {
+			admin_mode: false,
+			client_portal_url: "https://portal.example.invalid",
+		};
+		renderPage(base);
+		const trial = await screen.findByText("Start a 14-day PRO trial");
+		const buy = screen.getByRole("link", { name: "Buy PRO" });
+		const add = screen.getByText("Add or change licence");
+		expect(buy).toHaveAttribute("href", "https://portal.example.invalid");
+		expect(buy).toHaveAttribute("target", "_blank");
+		expect(buy).toHaveAttribute("rel", "noopener noreferrer");
+		expect(
+			trial.compareDocumentPosition(buy) & Node.DOCUMENT_POSITION_FOLLOWING,
+		).toBeTruthy();
+		expect(
+			buy.compareDocumentPosition(add) & Node.DOCUMENT_POSITION_FOLLOWING,
+		).toBeTruthy();
+	});
+
+	it("falls back to the default portal when the configured URL is not https", async () => {
+		publicSettings.value = {
+			admin_mode: false,
+			client_portal_url: "http://portal.example.invalid",
+		};
+		renderPage(base);
+		expect(
+			await screen.findByRole("link", { name: "Buy PRO" }),
+		).toHaveAttribute("href", "https://portal.patchmon.net");
+	});
+
+	it("offers no Buy PRO link once a licence is installed or managed", async () => {
+		renderPage({ ...base, state: "active", source: "online", licence });
+		await screen.findByText("Active");
+		expect(screen.queryByRole("link", { name: "Buy PRO" })).toBeNull();
 	});
 
 	it("renders an active online licence with plan, term and over-limit mode", async () => {
@@ -184,7 +221,9 @@ describe("SettingsLicence states", () => {
 			screen.getByText("When over a limit: warn and keep enrolling"),
 		).toBeInTheDocument();
 		expect(screen.getByText("Ending 7KQ2")).toBeInTheDocument();
-		expect(screen.queryByText("Free trial")).not.toBeInTheDocument();
+		expect(
+			screen.queryByText("Start a 14-day PRO trial"),
+		).not.toBeInTheDocument();
 		expect(
 			screen.getByRole("button", { name: "Remove licence" }),
 		).toBeInTheDocument();
@@ -431,7 +470,9 @@ describe("SettingsLicence states", () => {
 		).toBeInTheDocument();
 		expect(screen.queryByRole("link", { name: /Billing/ })).toBeNull();
 		expect(screen.queryByText("Add or change licence")).not.toBeInTheDocument();
-		expect(screen.queryByText("Free trial")).not.toBeInTheDocument();
+		expect(
+			screen.queryByText("Start a 14-day PRO trial"),
+		).not.toBeInTheDocument();
 		expect(
 			screen.queryByRole("button", { name: "Remove licence" }),
 		).not.toBeInTheDocument();
@@ -522,7 +563,7 @@ describe("SettingsLicence states", () => {
 		).toBeInTheDocument();
 		expect(licenseAPI.getStatus).not.toHaveBeenCalled();
 		expect(screen.queryByText("Add or change licence")).toBeNull();
-		expect(screen.queryByText("Free trial")).toBeNull();
+		expect(screen.queryByText("Start a 14-day PRO trial")).toBeNull();
 		expect(screen.queryByText("Error loading licence")).toBeNull();
 	});
 

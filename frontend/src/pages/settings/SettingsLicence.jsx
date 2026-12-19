@@ -661,7 +661,7 @@ const TrialCard = ({ status, onChanged }) => {
 	return (
 		<div className="card p-4 sm:p-6 flex flex-col gap-4">
 			<SectionTitle>
-				{sent ? "Enter the code we emailed" : "Free trial"}
+				{sent ? "Enter the code we emailed" : "Start a 14-day PRO trial"}
 			</SectionTitle>
 			{sent ? (
 				<form
@@ -765,6 +765,20 @@ const TrialCard = ({ status, onChanged }) => {
 		</div>
 	);
 };
+
+const BuyProCard = ({ portalURL }) => (
+	<div className="card p-4 sm:p-6 flex flex-col gap-3 text-sm text-secondary-700 dark:text-secondary-200 sm:flex-row sm:items-center sm:justify-between">
+		<p>Buy a PRO licence in the PatchMon client portal.</p>
+		<a
+			href={portalURL}
+			target="_blank"
+			rel="noopener noreferrer"
+			className="btn-primary min-h-[44px] w-fit inline-flex items-center"
+		>
+			Buy PRO
+		</a>
+	</div>
+);
 
 const PoolsCard = ({ pools }) => (
 	<div className="card p-4 sm:p-6 flex flex-col gap-3">
@@ -1070,6 +1084,7 @@ const SettingsLicence = () => {
 	const showTrial =
 		status.state === "unlicensed" &&
 		(actions.trial || (status.pending_trial && actions.activate));
+	const community = status.state === "unlicensed" && !managed;
 	return (
 		<div className="flex flex-col gap-6">
 			<PageHeader
@@ -1094,9 +1109,11 @@ const SettingsLicence = () => {
 
 			{billingCards}
 
-			{showAdd && <AddLicenceCard status={viewStatus} onChanged={invalidate} />}
-
 			{showTrial && <TrialCard status={viewStatus} onChanged={invalidate} />}
+
+			{community && <BuyProCard portalURL={clientPortalURL} />}
+
+			{showAdd && <AddLicenceCard status={viewStatus} onChanged={invalidate} />}
 
 			{status.pools?.length > 0 && <PoolsCard pools={status.pools} />}
 
