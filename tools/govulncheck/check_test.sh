@@ -28,4 +28,6 @@ expect "an allowed finding fails after its expiry" fail 2027-02-01 finding GO-20
 expect "the expiry day itself still passes" pass 2027-01-31 finding GO-2026-6810 '"ParseSigned"'
 expect "an imported but not called finding passes" pass 2026-12-18 finding GO-2099-0002 null
 expect "no findings pass" pass 2026-12-18 true
+printf 'GO-2026-6810 2027-1-31 badly dated\n' >"$tmp/allow.txt"
+expect "an expiry not written YYYY-MM-DD fails" fail 2026-12-18 finding GO-2026-6810 '"ParseSigned"'
 exit $fail
