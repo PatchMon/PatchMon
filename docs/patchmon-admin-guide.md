@@ -459,7 +459,10 @@ To add a licence, use one of the two tabs:
 - **Online**: enter your licence key (`PMK1-...`) and click **Activate**. The server then renews the licence in the background. This needs outbound HTTPS from the server to the PatchMon licence service.
 - **Offline**: offline licence files are not available yet. This version ships no offline signing key, so **Upload licence file** refuses every offline licence file; use an online licence key. **Download licence request** already works.
 
-When the server can reach the licence service and has no licence, a **Free trial** card lets you start a trial of every PRO module: enter your email address, then the 6-digit code from the email. If trials are switched off on the licence service, requesting a code shows **Trials are not available right now**; try again later, or contact us.
+On a self-hosted install with no licence (Community), the page puts two cards above **Add or change licence**:
+
+- **Start a 14-day PRO trial**, shown when the server can reach the licence service: enter your email address and click **Send code**. The card then reads **Enter the code we emailed**, with the address and when the code expires. Enter the 6-digit code and click **Start trial**. **Resend code** sends a new code to the same address; **Cancel** drops the code so you can start again with another address. A code that expires unused is forgotten automatically and the card offers the trial again. If trials are switched off on the licence service, requesting a code shows **Trials are not available right now**; try again later, or contact us.
+- **Buy PRO**, which opens the PatchMon client portal in a new tab. Above it, **What a licence unlocks** lists each PRO module this server knows about with a short description.
 
 **Refresh licence now**, shown for an online licence, fetches the current licence from the licence service straight away instead of waiting for the daily renewal. Use it after your licence has been changed, for example when a trial becomes a paid licence: the server keeps its activation, so there is no key to enter.
 
