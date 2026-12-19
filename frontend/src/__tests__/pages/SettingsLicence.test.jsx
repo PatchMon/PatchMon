@@ -467,6 +467,102 @@ describe("SettingsLicence states", () => {
 		expect(screen.queryByText(/^Support:/)).toBeNull();
 	});
 
+	it("notes the free daily scan allowance when the licence gives one scan a day", async () => {
+		const scans = (limit) => ({
+			key: "pmvas_scans_day",
+			label: "CVE scans per host per day",
+			module: "pmvas",
+			limit,
+			used: null,
+			enforced: true,
+		});
+		const { unmount } = renderPage({
+			...base,
+			state: "active",
+			source: "online",
+			licence: { ...licence, plan: "community" },
+			limits: [scans(1)],
+		});
+		expect(
+			await screen.findByText("Free: one scan per host a day"),
+		).toBeInTheDocument();
+		unmount();
+		renderPage({
+			...base,
+			state: "active",
+			source: "online",
+			licence,
+			limits: [scans(4)],
+		});
+		await screen.findByText("Active");
+		expect(screen.queryByText("Free: one scan per host a day")).toBeNull();
+	});
+
+	it("does not call a paid licence with one scan a day free", async () => {
+		renderPage({
+			...base,
+			state: "active",
+			source: "online",
+			licence: { ...licence, plan: "pro" },
+			limits: [
+				{
+					key: "pmvas_scans_day",
+					label: "CVE scans per host per day",
+					module: "pmvas",
+					limit: 1,
+					used: null,
+					enforced: true,
+				},
+			],
+		});
+		await screen.findByText("Active");
+		expect(screen.queryByText("Free: one scan per host a day")).toBeNull();
+	});
+
+	it("words a CVE scanning overage on a managed licence without the seat sentence", async () => {
+		renderPage({
+			...base,
+			state: "active",
+			source: "provisioned",
+			managed: true,
+			licence,
+			limits: [
+				{
+					key: "pmvas",
+					label: "CVE scanning hosts",
+					module: "pmvas",
+					limit: 25,
+					used: 30,
+					over: true,
+					enforced: true,
+					external: true,
+				},
+			],
+		});
+		expect(
+			await screen.findByText(/CVE scanning is over its licence limit/),
+		).toBeInTheDocument();
+		expect(screen.queryByText(/New hosts are refused/)).toBeNull();
+		expect(
+			screen.getByRole("link", { name: "Open the PatchMon portal" }),
+		).toBeInTheDocument();
+	});
+
+	it("shows the register card above Get a licence on a Community install", async () => {
+		renderPage(base);
+		const card = await screen.findByText(
+			"Register for free to unlock CVE scanning and macOS on 25 hosts",
+		);
+		const getLicence = screen.getByRole("button", { name: "Get a licence" });
+		expect(
+			card.compareDocumentPosition(getLicence) &
+				Node.DOCUMENT_POSITION_FOLLOWING,
+		).toBeTruthy();
+		expect(
+			screen.getByRole("button", { name: "Register for free" }),
+		).toBeEnabled();
+	});
+
 	it("hides the over-limit line on a managed licence", async () => {
 		renderPage({
 			...base,

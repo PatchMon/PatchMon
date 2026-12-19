@@ -146,7 +146,7 @@ func (a *api) ingest(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if !claimed && a.overLimitBlocks(r, "pmvas", lim) {
-			handler.JSON(w, http.StatusPaymentRequired, map[string]any{"error": "Licence limit reached: CVE scanning hosts", "code": "module_limit_reached", "limit_key": "pmvas", "limit": lim})
+			handler.JSON(w, http.StatusAccepted, limitSkip(skipHostLimit, lim))
 			return
 		}
 	}
@@ -156,7 +156,7 @@ func (a *api) ingest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if lim, ok := a.limit(r, "pmvas_scans_day"); ok && int(count) > lim && a.overLimitBlocks(r, "pmvas_scans_day", lim) {
-		handler.JSON(w, http.StatusTooManyRequests, map[string]any{"error": "Licence limit reached: CVE scans per host per day", "code": "module_limit_reached", "limit_key": "pmvas_scans_day", "limit": lim})
+		handler.JSON(w, http.StatusAccepted, limitSkip(skipDailyLimit, lim))
 		return
 	}
 	collected, err := time.Parse(time.RFC3339, inv.CollectedAt)
@@ -187,6 +187,55 @@ func (a *api) ingest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	handler.JSON(w, http.StatusAccepted, map[string]any{"scan_id": scanID})
+}
+
+const (
+	skipHostLimit  = "host_limit"
+	skipDailyLimit = "daily_limit"
+)
+
+func optionalText(v string) any {
+	if v == "" {
+		return nil
+	}
+	return v
+}
+
+func limitSkip(reason string, lim int) map[string]any {
+	return map[string]any{"status": "skipped", "reason": reason, "limit": lim}
+}
+
+type scanLimits struct {
+	host, day       int
+	hasHost, hasDay bool
+	scanned         int64
+}
+
+func (a *api) scanLimits(r *http.Request, q *db.Queries) scanLimits {
+	var l scanLimits
+	l.host, l.hasHost = a.limit(r, "pmvas")
+	l.day, l.hasDay = a.limit(r, "pmvas_scans_day")
+	if l.hasHost {
+		l.scanned, _ = q.CountVulnScannedHosts(r.Context())
+	}
+	return l
+}
+
+func (l scanLimits) value(reason string) int {
+	if reason == skipDailyLimit {
+		return l.day
+	}
+	return l.host
+}
+
+func (l scanLimits) hostLimitReason(s db.ListVulnHostStatesRow, scansToday int) string {
+	if l.hasHost && !s.HasSlot && !s.Scanned && l.scanned >= int64(l.host) {
+		return skipHostLimit
+	}
+	if l.hasDay && scansToday >= l.day {
+		return skipDailyLimit
+	}
+	return ""
 }
 
 // claimHostSlot reports whether the host holds or has just taken one of the licence's pmvas host slots.
@@ -576,8 +625,13 @@ func (a *api) listPackages(w http.ResponseWriter, r *http.Request) {
 	handler.JSON(w, http.StatusOK, map[string]any{"items": aggregatePackages(rows)})
 }
 
-func hostRow(s db.ListVulnHostStatesRow) map[string]any {
+func hostRow(s db.ListVulnHostStatesRow, limitReason string, limitValue int) map[string]any {
+	var value any
+	if limitReason != "" {
+		value = limitValue
+	}
 	return map[string]any{
+		"limit_reason": optionalText(limitReason), "limit_value": value,
 		"host_id": s.HostID, "hostname": s.Hostname, "os": strings.TrimSpace(s.OsType + " " + s.OsVersion), "scanned": s.Scanned,
 		"risk": round1(s.Risk), "cves": s.Cves, "critical": s.Critical, "high": s.High, "medium": s.Medium, "low": s.Low,
 		"kev": s.Kev, "fixable": s.Fixable, "no_fix": s.NoFix, "reboot_pending": s.RebootRequired || s.Reboot > 0,
@@ -587,14 +641,17 @@ func hostRow(s db.ListVulnHostStatesRow) map[string]any {
 }
 
 func (a *api) listHosts(w http.ResponseWriter, r *http.Request) {
-	states, err := a.q(r).ListVulnHostStates(r.Context())
+	q := a.q(r)
+	states, err := q.ListVulnHostStates(r.Context())
 	if err != nil {
 		handler.Error(w, http.StatusInternalServerError, "Failed to load hosts")
 		return
 	}
+	limits := a.scanLimits(r, q)
 	out := make([]map[string]any, 0, len(states))
 	for _, s := range states {
-		out = append(out, hostRow(s))
+		reason := limits.hostLimitReason(s, 0)
+		out = append(out, hostRow(s, reason, limits.value(reason)))
 	}
 	handler.JSON(w, http.StatusOK, map[string]any{"items": out})
 }
@@ -611,7 +668,15 @@ func (a *api) getHost(w http.ResponseWriter, r *http.Request) {
 	var row map[string]any
 	for _, s := range states {
 		if s.HostID == hostID {
-			row = hostRow(s)
+			limits := a.scanLimits(r, q)
+			today := 0
+			if limits.hasDay {
+				if n, err := q.GetVulnScanRequestCount(ctx, hostID); err == nil {
+					today = int(n)
+				}
+			}
+			reason := limits.hostLimitReason(s, today)
+			row = hostRow(s, reason, limits.value(reason))
 			break
 		}
 	}
@@ -780,12 +845,18 @@ func (a *api) triggerScan(w http.ResponseWriter, r *http.Request) {
 	for _, id := range req.HostIDs {
 		want[id] = true
 	}
-	hostLimit, hasHostLimit := a.limit(r, "pmvas")
-	dayLimit, hasDayLimit := a.limit(r, "pmvas_scans_day")
-	scanned, _ := q.CountVulnScannedHosts(ctx)
+	limits := a.scanLimits(r, q)
+	hostLimit, hasHostLimit, dayLimit, hasDayLimit, scanned := limits.host, limits.hasHost, limits.day, limits.hasDay, limits.scanned
 	queued, skipped := []map[string]any{}, []map[string]any{}
 	skip := func(s db.ListVulnHostStatesRow, reason string) {
-		skipped = append(skipped, map[string]any{"host_id": s.HostID, "hostname": s.Hostname, "reason": reason})
+		entry := map[string]any{"host_id": s.HostID, "hostname": s.Hostname, "reason": reason}
+		switch reason {
+		case skipHostLimit:
+			entry["limit"] = hostLimit
+		case skipDailyLimit:
+			entry["limit"] = dayLimit
+		}
+		skipped = append(skipped, entry)
 	}
 	selected := make([]db.ListVulnHostStatesRow, 0, len(states))
 	for _, s := range states {
@@ -808,12 +879,12 @@ func (a *api) triggerScan(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		if hasHostLimit && !s.HasSlot && scanned >= int64(hostLimit) {
-			skip(s, "host_limit")
+			skip(s, skipHostLimit)
 			continue
 		}
 		if hasDayLimit {
 			if n, err := q.GetVulnScanRequestCount(ctx, s.HostID); err == nil && int(n) >= dayLimit {
-				skip(s, "daily_limit")
+				skip(s, skipDailyLimit)
 				continue
 			}
 		}

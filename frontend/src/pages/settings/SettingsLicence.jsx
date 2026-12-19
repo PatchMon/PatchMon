@@ -18,8 +18,10 @@ import { useGlassSegmented } from "../../components/glass/useGlassSegmented";
 import PageHeader, {
 	HeaderIconButton,
 } from "../../components/layout/PageHeader";
+import { RegisterCard } from "../../components/licence/RegisterPrompt";
 import StatPill, { statPillGridClass } from "../../components/ui/StatPill";
 import TableShell from "../../components/ui/TableShell";
+import LicenceLimitLink from "../../components/vulnerabilities/LicenceLimitLink";
 import { useAuth } from "../../contexts/AuthContext";
 import { useConfirm } from "../../contexts/ConfirmContext";
 import { useSettings } from "../../contexts/SettingsContext";
@@ -31,6 +33,20 @@ import {
 import { billingAPI, formatRelativeTime, licenseAPI } from "../../utils/api";
 import { clearLicenceClaim } from "../../utils/licenceClaimHandoff";
 import {
+	installUsage,
+	clientPortalURL as portalURLFrom,
+	SIGNUP_STATE_KEY,
+	startSignup,
+} from "../../utils/licenceSignup";
+
+export {
+	installUsage,
+	newSignupState,
+	SIGNUP_STATE_KEY,
+	signupURL,
+} from "../../utils/licenceSignup";
+
+import {
 	daysText,
 	FLAG_TEXT,
 	flagText,
@@ -39,7 +55,7 @@ import {
 	limitValueText,
 	moduleSourceText,
 	moduleStateBadge,
-	overLimitNoticeText,
+	overLimitNotice,
 	poolIncludedText,
 	poolUsageText,
 	sourceLabel,
@@ -52,7 +68,6 @@ import {
 import { LICENSE_QUERY_KEY, licenseErrorMessage } from "../../utils/license";
 
 export const MAX_LICENCE_FILE_BYTES = 16 * 1024;
-export const SIGNUP_STATE_KEY = "patchmon.licence.signup_state";
 
 const clearSignupState = () => {
 	try {
@@ -246,6 +261,7 @@ const StatusCard = ({ status, onRelease, releasing }) => {
 	const installId = status.install?.install_id;
 	const seats = status.seats ?? {};
 	const limits = visibleLimits(status.limits);
+	const notice = overLimitNotice(status, limits);
 	const community = licence?.plan === "community";
 	const termEnd = community ? null : formatLicenceDate(licence?.term_end);
 	const documentEnd = formatLicenceDate(licence?.expires);
@@ -410,8 +426,23 @@ const StatusCard = ({ status, onRelease, releasing }) => {
 				)}
 			</div>
 
+			{licence?.plan === "community" &&
+				limits.some((l) => l.key === "pmvas_scans_day" && l.limit === 1) && (
+					<p className="text-sm text-secondary-600 dark:text-secondary-300">
+						Free: one scan per host a day
+					</p>
+				)}
+
 			{(seats.over || limits.some((l) => l.over)) && (
-				<Notice tone="danger">{overLimitNoticeText(status, limits)}</Notice>
+				<Notice tone="danger">
+					{notice.text}
+					{notice.licenceLink && (
+						<>
+							{" "}
+							<LicenceLimitLink />
+						</>
+					)}
+				</Notice>
 			)}
 
 			<div className="flex flex-col gap-3 border-t border-secondary-200 dark:border-secondary-600 pt-4 sm:flex-row sm:items-end sm:justify-between">
@@ -928,49 +959,8 @@ const TrialCard = ({ status, onChanged }) => {
 	);
 };
 
-export const newSignupState = () => {
-	const bytes = new Uint8Array(32);
-	crypto.getRandomValues(bytes);
-	return btoa(String.fromCharCode(...bytes))
-		.replace(/\+/g, "-")
-		.replace(/\//g, "_")
-		.replace(/=+$/, "");
-};
-
-const MAX_USAGE_PARAM = 100000;
-
-export const installUsage = (status) => ({
-	hosts: status?.seats?.active_hosts_30d,
-	macs: status?.seats?.macos_agents,
-});
-
-export const signupURL = (portalBase, installId, returnURL, state, usage) => {
-	const params = new URLSearchParams({
-		product: "patchmon",
-		intent: "selfhosted",
-		install: installId ?? "",
-		return: returnURL ?? "",
-		state,
-	});
-	for (const key of ["hosts", "macs"]) {
-		const value = usage?.[key];
-		if (Number.isInteger(value)) {
-			params.set(key, String(Math.min(Math.max(value, 0), MAX_USAGE_PARAM)));
-		}
-	}
-	return `${portalBase}/customer-signup?${params.toString()}`;
-};
-
 const GetLicenceCard = ({ portalBase, installId, returnURL, usage }) => {
-	const handleClick = () => {
-		const state = newSignupState();
-		try {
-			sessionStorage.setItem(SIGNUP_STATE_KEY, state);
-		} catch {}
-		window.location.assign(
-			signupURL(portalBase, installId, returnURL, state, usage),
-		);
-	};
+	const handleClick = () => startSignup(portalBase, installId, usage);
 	return (
 		<div className="card p-4 sm:p-6 flex flex-col gap-3">
 			<SectionTitle>Get a licence</SectionTitle>
@@ -1285,11 +1275,7 @@ const SettingsLicence = () => {
 	};
 
 	const billingInPortal = publicSettings?.billing_portal === true;
-	const clientPortalURL =
-		typeof publicSettings?.client_portal_url === "string" &&
-		publicSettings.client_portal_url.startsWith("https://")
-			? publicSettings.client_portal_url
-			: "https://portal.patchmon.net";
+	const clientPortalURL = portalURLFrom(publicSettings);
 	const portalBase = clientPortalURL.replace(/\/+$/, "");
 
 	const billingCards = canManageBilling && (
@@ -1400,6 +1386,8 @@ const SettingsLicence = () => {
 			/>
 
 			{billingCards}
+
+			{community && <RegisterCard portalBase={portalBase} status={status} />}
 
 			{community && (
 				<GetLicenceCard

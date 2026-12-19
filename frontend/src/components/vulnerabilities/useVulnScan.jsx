@@ -7,6 +7,7 @@ import {
 	scanResultMessage,
 	vulnAPI,
 } from "../../utils/vulnApi";
+import LicenceLimitLink from "./LicenceLimitLink";
 
 const POLL_MS = 10000;
 const POLL_FOR_MS = 3 * 60 * 1000;
@@ -32,8 +33,15 @@ export const useVulnScan = () => {
 		mutationFn: ({ body }) => vulnAPI.scan(body),
 		onSuccess: (res, { body, done }) => {
 			const m = scanResultMessage(res, body);
-			if (m.level === "warning") toast.warning(m.text);
-			else toast.success(m.text);
+			const content = m.licenceLink ? (
+				<span>
+					{m.text} <LicenceLimitLink />
+				</span>
+			) : (
+				m.text
+			);
+			if (m.level === "warning") toast.warning(content);
+			else toast.success(content);
 			done?.();
 			invalidateVulnData(queryClient);
 			if (res?.queued?.length) setPollUntil(Date.now() + POLL_FOR_MS);

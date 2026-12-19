@@ -105,17 +105,34 @@ export const supportTierText = (tier) =>
 		? `Support: ${SUPPORT_TIER_TEXT[tier]}`
 		: null;
 
-export const overLimitNoticeText = (status, limits) => {
-	if (status?.managed === true || status?.seats?.over) {
-		return "You are over a licence limit. New hosts are refused until you remove hosts or raise the limit. Hosts above the limit are read-only.";
+const SEAT_OVER_TEXT =
+	"You are over a licence limit. New hosts are refused until you remove hosts or raise the limit. Hosts above the limit are read-only.";
+
+export const overLimitNotice = (status, limits) => {
+	if (status?.seats?.over) return { text: SEAT_OVER_TEXT, licenceLink: false };
+	const over = (limits ?? []).filter(
+		(l) => l?.over && l.enforced !== false && l.label,
+	);
+	const labels = over.filter((l) => !l.external).map((l) => l.label);
+	const external = over.some((l) => l.external);
+	const parts = [];
+	if (labels.length > 0) {
+		parts.push(
+			`You are over a licence limit: ${labels.join(", ")}. Remove hosts that use ${labels.length === 1 ? "it" : "them"}, or raise the limit.`,
+		);
 	}
-	const labels = (limits ?? [])
-		.filter((l) => l?.over && l.enforced !== false && l.label)
-		.map((l) => l.label);
-	if (labels.length === 0) {
-		return "You are over a licence limit. Remove hosts or raise the limit.";
+	if (external) {
+		parts.push(
+			"CVE scanning is over its licence limit: extra hosts aren't scanned. Raise the limit or remove hosts.",
+		);
 	}
-	return `You are over a licence limit: ${labels.join(", ")}. Remove hosts that use ${labels.length === 1 ? "it" : "them"}, or raise the limit.`;
+	if (parts.length === 0) {
+		return {
+			text: "You are over a licence limit. Remove hosts or raise the limit.",
+			licenceLink: false,
+		};
+	}
+	return { text: parts.join(" "), licenceLink: external };
 };
 
 export const visibleLimits = (limits) =>

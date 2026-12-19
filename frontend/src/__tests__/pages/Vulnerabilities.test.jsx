@@ -8,6 +8,7 @@ import {
 } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import HostVulnerabilitiesTab from "../../components/vulnerabilities/HostVulnerabilitiesTab";
 import VulnerabilitiesOverview from "../../components/vulnerabilities/VulnerabilitiesOverview";
 import Vulnerabilities from "../../pages/Vulnerabilities";
 import {
@@ -411,12 +412,32 @@ describe("scan messages", () => {
 		});
 		expect(
 			scanResultMessage(
-				{ queued: [], skipped: [{ host_id: "a", reason: "daily_limit" }] },
+				{
+					queued: [],
+					skipped: [{ host_id: "a", reason: "daily_limit", limit: 1 }],
+				},
 				{ all: true },
 			),
 		).toEqual({
 			level: "warning",
-			text: "No scans started: daily scan limit reached.",
+			text: "No scans started. Your licence allows 1 CVE scan per host a day. The next scan runs tomorrow.",
+			licenceLink: true,
+		});
+		expect(
+			scanResultMessage(
+				{
+					queued: [{ host_id: "a" }],
+					skipped: [
+						{ host_id: "b", reason: "offline" },
+						{ host_id: "c", reason: "host_limit", limit: 25 },
+					],
+				},
+				{ all: true },
+			),
+		).toEqual({
+			level: "warning",
+			text: "Scan requested for 1 host. 2 skipped. Your licence covers CVE scanning on 25 hosts. Add a pack to scan more.",
+			licenceLink: true,
 		});
 		expect(
 			scanResultMessage(
@@ -433,8 +454,32 @@ describe("scan messages", () => {
 	});
 
 	it("explains the daily scan limit", () => {
-		expect(scanErrorMessage({ response: { status: 429, data: {} } })).toMatch(
-			/daily scan limit/i,
+		expect(scanErrorMessage({ response: { status: 429, data: {} } })).toBe(
+			"Too many requests. Try again later.",
+		);
+		expect(
+			scanErrorMessage({
+				response: { status: 429, data: { message: "Slow down, please." } },
+			}),
+		).toBe("Slow down, please.");
+		expect(
+			scanErrorMessage({
+				response: { status: 429, data: { error: "Rate limited" } },
+			}),
+		).toBe("Rate limited");
+		expect(
+			scanErrorMessage({
+				response: { status: 429, data: { limit: 2 } },
+			}),
+		).toBe(
+			"Your licence allows 2 CVE scans per host a day. The next scan runs tomorrow.",
+		);
+		expect(
+			scanErrorMessage({
+				response: { status: 402, data: { limit_key: "pmvas", limit: 1 } },
+			}),
+		).toBe(
+			"Your licence covers CVE scanning on 1 host. Add a pack to scan more.",
 		);
 	});
 });
@@ -452,6 +497,59 @@ describe("Vulnerabilities coverage on all-clear states", () => {
 		vulnAPI.getCves.mockResolvedValue({ items: [], total: 0 });
 		vulnAPI.getPackages.mockResolvedValue([]);
 		vulnAPI.getFindings.mockResolvedValue([]);
+	});
+
+	it("says a host is not scanned because of the licence host limit", async () => {
+		vulnAPI.getHosts.mockResolvedValueOnce([
+			{
+				host_id: "h1",
+				hostname: "web1",
+				scanned: false,
+				limit_reason: "host_limit",
+				limit_value: 25,
+			},
+			{ host_id: "h2", hostname: "web2", scanned: false, limit_reason: null },
+		]);
+		renderPage("/vulnerabilities?tab=hosts");
+		expect(
+			(await screen.findAllByText("Not scanned: host limit")).length,
+		).toBeGreaterThan(0);
+		expect(
+			screen.getByText(
+				/Your licence covers CVE scanning on 25 hosts\. Add a pack to scan more\./,
+			),
+		).toBeInTheDocument();
+		expect(
+			screen.getByRole("link", { name: "Open the PatchMon portal" }),
+		).toHaveAttribute("href", "https://portal.patchmon.net");
+		expect(screen.getAllByText("Not scanned").length).toBeGreaterThan(0);
+	});
+
+	it("explains on the host page why it was not scanned", async () => {
+		vulnAPI.getHost.mockResolvedValueOnce({
+			host: {
+				host_id: "h1",
+				hostname: "web1",
+				scanned: false,
+				limit_reason: "host_limit",
+				limit_value: 3,
+			},
+		});
+		const client = new QueryClient({
+			defaultOptions: { queries: { retry: false } },
+		});
+		render(
+			<QueryClientProvider client={client}>
+				<MemoryRouter>
+					<HostVulnerabilitiesTab hostId="h1" hostName="web1" />
+				</MemoryRouter>
+			</QueryClientProvider>,
+		);
+		expect(
+			await screen.findByText(
+				/Your licence covers CVE scanning on 3 hosts\. Add a pack to scan more\./,
+			),
+		).toBeInTheDocument();
 	});
 
 	it("says how many hosts the empty action plan covers", async () => {

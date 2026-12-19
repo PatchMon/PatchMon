@@ -431,6 +431,12 @@ type SeatTx struct {
 	q *db.Queries
 }
 
+// VulnScannedHosts counts the hosts holding a CVE scanning slot inside the transaction.
+func (t SeatTx) VulnScannedHosts(ctx context.Context) (int, error) {
+	n, err := t.q.CountVulnScannedHosts(ctx)
+	return int(n), err
+}
+
 // Seats counts seats inside the transaction.
 func (t SeatTx) Seats(ctx context.Context) (int, error) {
 	n, err := t.q.CountLicenseSeats(ctx)
