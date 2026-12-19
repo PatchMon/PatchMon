@@ -1,0 +1,53 @@
+export const SIGNUP_STATE_KEY = "patchmon.licence.signup_state";
+const DEFAULT_PORTAL = "https://portal.patchmon.net";
+const MAX_USAGE_PARAM = 100000;
+
+export const clientPortalURL = (settings) =>
+	typeof settings?.client_portal_url === "string" &&
+	settings.client_portal_url.startsWith("https://")
+		? settings.client_portal_url
+		: DEFAULT_PORTAL;
+
+export const portalBaseURL = (settings) =>
+	clientPortalURL(settings).replace(/\/+$/, "");
+
+export const newSignupState = () => {
+	const bytes = new Uint8Array(32);
+	crypto.getRandomValues(bytes);
+	return btoa(String.fromCharCode(...bytes))
+		.replace(/\+/g, "-")
+		.replace(/\//g, "_")
+		.replace(/=+$/, "");
+};
+
+export const installUsage = (status) => ({
+	hosts: status?.seats?.active_hosts_30d,
+	macs: status?.seats?.macos_agents,
+});
+
+export const signupURL = (portalBase, installId, returnURL, state, usage) => {
+	const params = new URLSearchParams({
+		product: "patchmon",
+		intent: "selfhosted",
+		install: installId ?? "",
+		return: returnURL ?? "",
+		state,
+	});
+	for (const key of ["hosts", "macs"]) {
+		const value = usage?.[key];
+		if (Number.isInteger(value)) {
+			params.set(key, String(Math.min(Math.max(value, 0), MAX_USAGE_PARAM)));
+		}
+	}
+	return `${portalBase}/customer-signup?${params.toString()}`;
+};
+
+export const startSignup = (portalBase, installId, usage) => {
+	const state = newSignupState();
+	try {
+		sessionStorage.setItem(SIGNUP_STATE_KEY, state);
+	} catch {}
+	window.location.assign(
+		signupURL(portalBase, installId, window.location.origin, state, usage),
+	);
+};

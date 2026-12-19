@@ -5,6 +5,7 @@ import { pageLoaders } from "../../utils/routePrefetch";
 import AlertsOverview from "../alerting/AlertsOverview";
 import ComplianceOverview from "../compliance/ComplianceOverview";
 import PageHeader from "../layout/PageHeader";
+import { RegisterBanner } from "../licence/RegisterPrompt";
 import PatchingOverview from "../patching/PatchingOverview";
 import { LoadingBlock } from "../vulnerabilities/shared";
 import DashboardTabStrip, { tabPath } from "./DashboardTabStrip";
@@ -60,6 +61,7 @@ const DashboardTabs = () => {
 
 	return (
 		<>
+			<RegisterBanner />
 			{ready && !editingOverview && stripTabs.length > 1 && (
 				<PageHeader
 					toolbar={
