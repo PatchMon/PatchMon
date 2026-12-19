@@ -53,13 +53,6 @@ vi.mock("../../utils/api", async (importOriginal) => ({
 		downloadRequestFile: vi.fn(),
 	},
 	billingAPI: { createPortalSession: vi.fn() },
-	settingsAPI: {
-		getServerUrl: vi.fn(() =>
-			Promise.resolve({
-				data: { server_url: "https://patchmon.example.invalid" },
-			}),
-		),
-	},
 }));
 
 const ALL_ACTIONS = {
@@ -169,7 +162,7 @@ describe("SettingsLicence states", () => {
 		).toBeInTheDocument();
 		expect(screen.getByText("Add or change licence")).toBeInTheDocument();
 		expect(
-			screen.getByText("Or start a 14-day trial here"),
+			screen.getByText("Or start a 14-day PRO trial here"),
 		).toBeInTheDocument();
 		expect(screen.getAllByText("Server label one").length).toBeGreaterThan(0);
 		expect(screen.getAllByText("Locked").length).toBeGreaterThan(0);
@@ -188,7 +181,7 @@ describe("SettingsLicence states", () => {
 		const getLicence = await screen.findByRole("button", {
 			name: "Get a licence",
 		});
-		const trial = screen.getByText("Or start a 14-day trial here");
+		const trial = screen.getByText("Or start a 14-day PRO trial here");
 		const buy = screen.getByRole("link", { name: "Buy PRO" });
 		const add = screen.getByText("Add or change licence");
 		expect(buy).toHaveAttribute(
@@ -257,24 +250,28 @@ describe("SettingsLicence states", () => {
 		expect(screen.queryByText("What a licence unlocks")).toBeNull();
 	});
 
-	it("opens the portal signup with the install, return URL and a stored state", async () => {
-		const open = vi.spyOn(window, "open").mockImplementation(() => null);
+	it("opens the portal signup in the same tab with the install, return URL and a stored state", async () => {
+		const assign = vi.fn();
+		const original = window.location;
+		Object.defineProperty(window, "location", {
+			configurable: true,
+			value: {
+				...original,
+				origin: "https://patchmon.example.invalid",
+				assign,
+			},
+		});
 		try {
 			publicSettings.value = {
 				admin_mode: false,
 				client_portal_url: "https://portal.example.invalid",
 			};
 			renderPage(base);
-			const button = await screen.findByRole("button", {
-				name: "Get a licence",
-			});
-			await waitFor(() => expect(button).toBeEnabled());
-			fireEvent.click(button);
-			expect(open).toHaveBeenCalledTimes(1);
-			const [href, target, features] = open.mock.calls[0];
-			expect(target).toBe("_blank");
-			expect(features).toBe("noopener,noreferrer");
-			const url = new URL(href);
+			fireEvent.click(
+				await screen.findByRole("button", { name: "Get a licence" }),
+			);
+			expect(assign).toHaveBeenCalledTimes(1);
+			const url = new URL(assign.mock.calls[0][0]);
 			expect(url.origin + url.pathname).toBe(
 				"https://portal.example.invalid/customer-signup",
 			);
@@ -288,7 +285,10 @@ describe("SettingsLicence states", () => {
 			expect(state).toMatch(/^[A-Za-z0-9_-]{43}$/);
 			expect(sessionStorage.getItem(SIGNUP_STATE_KEY)).toBe(state);
 		} finally {
-			open.mockRestore();
+			Object.defineProperty(window, "location", {
+				configurable: true,
+				value: original,
+			});
 			sessionStorage.removeItem(SIGNUP_STATE_KEY);
 		}
 	});
@@ -326,7 +326,7 @@ describe("SettingsLicence states", () => {
 		).toBeInTheDocument();
 		expect(screen.getByText("Ending 7KQ2")).toBeInTheDocument();
 		expect(
-			screen.queryByText("Or start a 14-day trial here"),
+			screen.queryByText("Or start a 14-day PRO trial here"),
 		).not.toBeInTheDocument();
 		expect(
 			screen.getByRole("button", { name: "Remove licence" }),
@@ -575,7 +575,7 @@ describe("SettingsLicence states", () => {
 		expect(screen.queryByRole("link", { name: /Billing/ })).toBeNull();
 		expect(screen.queryByText("Add or change licence")).not.toBeInTheDocument();
 		expect(
-			screen.queryByText("Or start a 14-day trial here"),
+			screen.queryByText("Or start a 14-day PRO trial here"),
 		).not.toBeInTheDocument();
 		expect(
 			screen.queryByRole("button", { name: "Remove licence" }),
@@ -667,7 +667,7 @@ describe("SettingsLicence states", () => {
 		).toBeInTheDocument();
 		expect(licenseAPI.getStatus).not.toHaveBeenCalled();
 		expect(screen.queryByText("Add or change licence")).toBeNull();
-		expect(screen.queryByText("Or start a 14-day trial here")).toBeNull();
+		expect(screen.queryByText("Or start a 14-day PRO trial here")).toBeNull();
 		expect(screen.queryByText("Error loading licence")).toBeNull();
 	});
 

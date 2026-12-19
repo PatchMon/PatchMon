@@ -27,12 +27,7 @@ import {
 	licenseEntitlementsQuery,
 	licenseStatusQuery,
 } from "../../queries/pageQueries";
-import {
-	billingAPI,
-	formatRelativeTime,
-	licenseAPI,
-	settingsAPI,
-} from "../../utils/api";
+import { billingAPI, formatRelativeTime, licenseAPI } from "../../utils/api";
 import {
 	daysText,
 	FLAG_TEXT,
@@ -667,7 +662,9 @@ const TrialCard = ({ status, onChanged }) => {
 	return (
 		<div className="card p-4 sm:p-6 flex flex-col gap-4">
 			<SectionTitle>
-				{sent ? "Enter the code we emailed" : "Or start a 14-day trial here"}
+				{sent
+					? "Enter the code we emailed"
+					: "Or start a 14-day PRO trial here"}
 			</SectionTitle>
 			{sent ? (
 				<form
@@ -798,11 +795,7 @@ const GetLicenceCard = ({ portalBase, installId, returnURL }) => {
 		try {
 			sessionStorage.setItem(SIGNUP_STATE_KEY, state);
 		} catch {}
-		window.open(
-			signupURL(portalBase, installId, returnURL, state),
-			"_blank",
-			"noopener,noreferrer",
-		);
+		window.location.assign(signupURL(portalBase, installId, returnURL, state));
 	};
 	return (
 		<div className="card p-4 sm:p-6 flex flex-col gap-3">
@@ -996,11 +989,6 @@ const SettingsLicence = () => {
 		refetch,
 	} = useQuery({ ...licenseStatusQuery, enabled: canManageLicence });
 	const { data: entitlements } = useQuery(licenseEntitlementsQuery);
-	const { data: serverUrlData } = useQuery({
-		queryKey: ["serverUrl"],
-		queryFn: () => settingsAPI.getServerUrl().then((res) => res.data),
-		enabled: canManageLicence,
-	});
 
 	const invalidate = () =>
 		queryClient.invalidateQueries({ queryKey: LICENSE_QUERY_KEY });
@@ -1201,7 +1189,7 @@ const SettingsLicence = () => {
 				<GetLicenceCard
 					portalBase={portalBase}
 					installId={status.install?.install_id}
-					returnURL={serverUrlData?.server_url}
+					returnURL={window.location.origin}
 				/>
 			)}
 
