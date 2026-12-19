@@ -20,32 +20,39 @@ const (
 func BoundOAuthInput(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if len(r.URL.RawQuery) > maxAuthorizeQuery {
-			fail(w, http.StatusBadRequest, "invalid_request")
+			refuseInput(w, r, http.StatusBadRequest)
 			return
 		}
 		if r.ContentLength > maxOAuthBody {
-			fail(w, http.StatusRequestEntityTooLarge, "invalid_request")
+			refuseInput(w, r, http.StatusRequestEntityTooLarge)
 			return
 		}
 		form, err := inspectForm(w, r)
 		if err != nil {
 			if tooLarge := (*http.MaxBytesError)(nil); errors.As(err, &tooLarge) {
-				fail(w, http.StatusRequestEntityTooLarge, "invalid_request")
+				refuseInput(w, r, http.StatusRequestEntityTooLarge)
 				return
 			}
-			fail(w, http.StatusBadRequest, "invalid_request")
+			refuseInput(w, r, http.StatusBadRequest)
 			return
 		}
 		for _, values := range form {
 			for _, v := range values {
 				if !boundedValue(v) {
-					fail(w, http.StatusBadRequest, "invalid_request")
+					refuseInput(w, r, http.StatusBadRequest)
 					return
 				}
 			}
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+func refuseInput(w http.ResponseWriter, r *http.Request, status int) {
+	if r.URL.Path == "/oauth/authorize" {
+		securityHeaders(w)
+	}
+	fail(w, status, "invalid_request")
 }
 
 // Parses a copy so the handler and fosite still parse the request exactly as before.
@@ -107,6 +114,9 @@ type jsonFrame struct{ object, expectKey bool }
 func boundedDocument(b []byte, decodeStrings bool) bool {
 	if jsonDepth(b) > maxOAuthJSONDepth {
 		return false
+	}
+	if !decodeStrings && !bytes.Contains(b, []byte("jwk")) && !bytes.Contains(b, []byte("epk")) && bytes.IndexByte(b, '\\') < 0 {
+		return true
 	}
 	dec := json.NewDecoder(bytes.NewReader(b))
 	dec.UseNumber()

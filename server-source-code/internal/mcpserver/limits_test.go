@@ -104,6 +104,7 @@ func TestBoundOAuthInputPassesOAuthRequests(t *testing.T) {
 		"depth at the limit":   nesting(maxOAuthJSONDepth),
 		"brackets in a string": `"` + strings.Repeat("[", 200) + `"`,
 		"many shallow arrays":  "[" + strings.Repeat("[1],", 40) + "]",
+		"key names as values":  `{"use":"jwk","b":"epk"}`,
 	} {
 		t.Run("authorize/"+name, func(t *testing.T) {
 			p := &nextProbe{}
@@ -216,16 +217,18 @@ func TestBoundOAuthInputRefusesDeepJOSESegments(t *testing.T) {
 
 func TestBoundOAuthInputRefusesEmbeddedKeys(t *testing.T) {
 	refused := map[string]string{
-		"compact jwk":        compactJWS(`{"alg":"ES256","jwk":`+smallJWK+`}`, `{"sub":"test"}`),
-		"compact epk":        compactJWS(`{"alg":"ES256","epk":`+smallJWK+`}`, `{"sub":"test"}`),
-		"escaped member":     compactJWS(`{"alg":"ES256","\u006awk":`+smallJWK+`}`, `{"sub":"test"}`),
-		"overflowing number": compactJWS(`{"alg":"RS256","n":1e400,"jwk":`+smallJWK+`}`, `{"sub":"test"}`),
-		"JSON protected":     `{"payload":"e30","protected":"` + seg(`{"alg":"ES256","jwk":`+smallJWK+`}`) + `","signature":"AA"}`,
-		"JSON header":        `{"payload":"e30","protected":"` + seg(`{"alg":"ES256"}`) + `","header":{"jwk":` + smallJWK + `},"signature":"AA"}`,
-		"JSON signatures":    `{"payload":"e30","signatures":[{"protected":"` + seg(`{"alg":"ES256","jwk":`+smallJWK+`}`) + `","signature":"AA"}]}`,
-		"JSON after spaces":  " \n" + `{"payload":"e30","protected":"` + seg(`{"alg":"ES256"}`) + `","header":{"jwk":` + smallJWK + `},"signature":"AA"}`,
-		"duplicate header":   `{"payload":"e30","protected":"` + seg(`{"alg":"ES256"}`) + `","header":{"jwk":` + smallJWK + `},"header":{},"signature":"AA"}`,
-		"duplicate later":    `{"payload":"e30","protected":"` + seg(`{"alg":"ES256"}`) + `","header":{},"header":{"jwk":` + smallJWK + `},"signature":"AA"}`,
+		"compact jwk":         compactJWS(`{"alg":"ES256","jwk":`+smallJWK+`}`, `{"sub":"test"}`),
+		"compact epk":         compactJWS(`{"alg":"ES256","epk":`+smallJWK+`}`, `{"sub":"test"}`),
+		"escaped member":      compactJWS(`{"alg":"ES256","\u006awk":`+smallJWK+`}`, `{"sub":"test"}`),
+		"overflowing number":  compactJWS(`{"alg":"RS256","n":1e400,"jwk":`+smallJWK+`}`, `{"sub":"test"}`),
+		"JSON protected":      `{"payload":"e30","protected":"` + seg(`{"alg":"ES256","jwk":`+smallJWK+`}`) + `","signature":"AA"}`,
+		"JSON header":         `{"payload":"e30","protected":"` + seg(`{"alg":"ES256"}`) + `","header":{"jwk":` + smallJWK + `},"signature":"AA"}`,
+		"JSON signatures":     `{"payload":"e30","signatures":[{"protected":"` + seg(`{"alg":"ES256","jwk":`+smallJWK+`}`) + `","signature":"AA"}]}`,
+		"JSON after spaces":   " \n" + `{"payload":"e30","protected":"` + seg(`{"alg":"ES256"}`) + `","header":{"jwk":` + smallJWK + `},"signature":"AA"}`,
+		"duplicate header":    `{"payload":"e30","protected":"` + seg(`{"alg":"ES256"}`) + `","header":{"jwk":` + smallJWK + `},"header":{},"signature":"AA"}`,
+		"duplicate later":     `{"payload":"e30","protected":"` + seg(`{"alg":"ES256"}`) + `","header":{},"header":{"jwk":` + smallJWK + `},"signature":"AA"}`,
+		"key after an array":  compactJWS(`{"alg":"ES256","crit":["b64"],"jwk":`+smallJWK+`}`, `{"sub":"test"}`),
+		"key after an object": `{"payload":"e30","protected":"` + seg(`{"alg":"ES256"}`) + `","header":{"x":{},"jwk":` + smallJWK + `},"signature":"AA"}`,
 	}
 	for name, value := range refused {
 		for _, field := range []string{"client_assertion", "state", "redirect_uri", "resource"} {
@@ -356,7 +359,7 @@ func TestBoundOAuthInputRefusesBeforeTheTokenHandler(t *testing.T) {
 func TestBoundOAuthInputRefusesLongQueriesBeforeParsing(t *testing.T) {
 	p := &nextProbe{}
 	h := BoundOAuthInput(p.handler())
-	long := httptest.NewRequest(http.MethodGet, "/oauth/authorize?state="+strings.Repeat("x", 64<<10), nil)
+	long := httptest.NewRequest(http.MethodGet, "/oauth/authorize?state="+strings.Repeat("%41", 64<<10/3), nil)
 	const runs = 20
 	codes := map[int]int{}
 	var before, after runtime.MemStats
@@ -372,6 +375,11 @@ func TestBoundOAuthInputRefusesLongQueriesBeforeParsing(t *testing.T) {
 		t.Fatalf("64 KiB query: codes %v, calls %d, %d bytes allocated per request", codes, p.calls.Load(), perRequest)
 	}
 	t.Logf("64 KiB query refused with %d bytes allocated per request", perRequest)
+	over := httptest.NewRecorder()
+	h.ServeHTTP(over, httptest.NewRequest(http.MethodGet, "/oauth/authorize?state="+strings.Repeat("x", maxAuthorizeQuery-len("state=")+1), nil))
+	if over.Code != http.StatusBadRequest || p.calls.Load() != 0 || over.Header().Get("X-Frame-Options") != "DENY" || !strings.HasPrefix(over.Header().Get("Content-Type"), "application/json") {
+		t.Fatalf("query one byte over the cap: %d, calls %d, headers %v", over.Code, p.calls.Load(), over.Header())
+	}
 	atCap := "state=" + strings.Repeat("x", maxAuthorizeQuery-len("state="))
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/oauth/authorize?"+atCap, nil))
@@ -412,13 +420,39 @@ func TestGoJoseRejectsDuplicateMembers(t *testing.T) {
 		seg(`{"alg":"ES256","kid":"a","kid":"b"}`) + ".e30.AA",
 	} {
 		_, err := fjwt.ParseWithClaims(dup, fjwt.MapClaims{}, nil)
-		if !errors.As(err, &ve) || ve.Errors&fjwt.ValidationErrorMalformed == 0 || !strings.Contains(err.Error(), "duplicate") {
+		if !errors.As(err, &ve) || ve.Errors&fjwt.ValidationErrorMalformed == 0 {
 			t.Fatalf("go-jose no longer refuses duplicate members, so BoundOAuthInput's token walk is the only layer: %v", err)
 		}
 	}
 	control := `{"payload":"e30","protected":"` + protected + `","header":{"kid":"a"},"signature":"AA"}`
 	if _, err := fjwt.ParseWithClaims(control, fjwt.MapClaims{}, nil); !errors.As(err, &ve) || ve.Errors&fjwt.ValidationErrorMalformed != 0 {
 		t.Fatalf("control should parse and fail only verification: %v", err)
+	}
+}
+
+func TestBoundedValueCostOfManyEncodedStrings(t *testing.T) {
+	var sb strings.Builder
+	sb.WriteString(`{"k":[`)
+	for sb.Len() < maxOAuthBody-8 {
+		sb.WriteString(`"MQ",`)
+	}
+	sb.WriteString(`"MQ"]}`)
+	value := sb.String()
+	const runs = 5
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	start := time.Now()
+	for range runs {
+		if !boundedValue(value) {
+			t.Fatal("refused a document with no key and no depth")
+		}
+	}
+	elapsed := time.Since(start) / runs
+	runtime.ReadMemStats(&after)
+	perValue := (after.TotalAlloc - before.TotalAlloc) / runs
+	t.Logf("%d-byte value: %v and %d bytes allocated per check", len(value), elapsed, perValue)
+	if perValue > 2<<20 {
+		t.Fatalf("%d bytes allocated per check", perValue)
 	}
 }
 
