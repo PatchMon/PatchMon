@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+	licenceManageURL,
 	SIGNUP_STATE_KEY,
 	startSignup,
 	takeSignupFromWizard,
@@ -49,5 +50,18 @@ describe("startSignup", () => {
 		startSignup("https://portal.example.invalid", "inst-1", {});
 		expect(sessionStorage.getItem(WIZARD_SIGNUP_KEY)).toBeNull();
 		expect(takeSignupFromWizard()).toBe(false);
+	});
+});
+
+describe("licenceManageURL", () => {
+	it("uses the licence id, then the install id, then the pricing page", () => {
+		const base = "https://portal.example.invalid";
+		expect(
+			licenceManageURL(base, { licenceId: "lic_1 2", installId: "inst-1" }),
+		).toBe(`${base}/patchmon/self-hosted/setup?licence=lic_1%202`);
+		expect(licenceManageURL(base, { licenceId: "", installId: "a b&c" })).toBe(
+			`${base}/patchmon/self-hosted/setup?install=a%20b%26c`,
+		);
+		expect(licenceManageURL(base, {})).toBe(`${base}/patchmon/pricing`);
 	});
 });

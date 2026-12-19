@@ -81,6 +81,7 @@ const ActivateStep = ({ adminMode, onFinish }) => {
 			</div>
 			<PlanComparison
 				title="Choose a plan"
+				compact
 				current="community"
 				actions={{
 					community: {

@@ -12,6 +12,16 @@ export const clientPortalURL = (settings) =>
 export const portalBaseURL = (settings) =>
 	clientPortalURL(settings).replace(/\/+$/, "");
 
+export const licenceManageURL = (portalBase, { licenceId, installId } = {}) => {
+	if (licenceId) {
+		return `${portalBase}/patchmon/self-hosted/setup?licence=${encodeURIComponent(licenceId)}`;
+	}
+	if (installId) {
+		return `${portalBase}/patchmon/self-hosted/setup?install=${encodeURIComponent(installId)}`;
+	}
+	return `${portalBase}/patchmon/pricing`;
+};
+
 export const newSignupState = () => {
 	const bytes = new Uint8Array(32);
 	crypto.getRandomValues(bytes);

@@ -42,6 +42,7 @@ import { licenceLabel } from "../../utils/edition";
 import { clearLicenceClaim } from "../../utils/licenceClaimHandoff";
 import {
 	installUsage,
+	licenceManageURL,
 	clientPortalURL as portalURLFrom,
 	SIGNUP_STATE_KEY,
 	startSignup,
@@ -1451,7 +1452,15 @@ const SettingsLicence = () => {
 				}
 			: {}),
 		...(plan === "registered"
-			? { pro: { label: "See prices", href: `${portalBase}/patchmon/pricing` } }
+			? {
+					pro: {
+						label: "See prices",
+						href: licenceManageURL(portalBase, {
+							licenceId: status.licence?.licence_id,
+							installId: status.install?.install_id,
+						}),
+					},
+				}
 			: {}),
 	};
 

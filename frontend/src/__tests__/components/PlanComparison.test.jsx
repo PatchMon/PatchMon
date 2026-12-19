@@ -48,6 +48,19 @@ describe("PlanComparison", () => {
 		expect(cell).toHaveTextContent("Packs of 10 hosts, unlimited scans");
 	});
 
+	it("uses plan cards and no table in the compact layout", () => {
+		const { container } = render(
+			<PlanComparison compact current="community" />,
+		);
+		expect(container.querySelector("table")).toBeNull();
+		expect(container.querySelectorAll("[aria-current=true]")).toHaveLength(1);
+		expect(
+			within(container)
+				.getAllByRole("heading", { level: 3 })
+				.map((h) => h.textContent),
+		).toEqual(["Community (you)", "Community Registered", "PRO"]);
+	});
+
 	it("is driven by one config and holds no prices", () => {
 		expect(PLAN_COLUMNS.map((c) => c.key)).toEqual([
 			"community",

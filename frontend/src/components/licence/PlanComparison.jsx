@@ -172,95 +172,114 @@ const PlanComparison = ({
 	columns = PLAN_COLUMNS,
 	rows = PLAN_ROWS,
 	title = "Compare plans",
+	compact = false,
 }) => (
 	<div className="card p-4 sm:p-6 flex flex-col gap-4">
 		<h2 className="text-lg font-medium text-secondary-900 dark:text-white">
 			{title}
 		</h2>
-		<TableShell className="hidden md:block" unbounded>
-			<table className="min-w-full divide-y divide-secondary-200 dark:divide-secondary-600">
-				<thead className="bg-secondary-50 dark:bg-secondary-700">
-					<tr>
-						<th className="px-3 sm:px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white whitespace-nowrap">
-							<span className="sr-only">Feature</span>
-						</th>
-						{columns.map((column) => (
-							<th
-								key={column.key}
-								aria-current={column.key === current ? "true" : undefined}
-								className={`px-3 sm:px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white whitespace-nowrap ${
-									column.key === current ? CURRENT_CELL : ""
-								}`}
-							>
-								{columnTitle(column, current)}
-							</th>
-						))}
-					</tr>
-				</thead>
-				<tbody className="bg-white dark:bg-secondary-800 divide-y divide-secondary-200 dark:divide-secondary-600">
-					{rows.map((row) => (
-						<tr key={row.key}>
-							<th
-								scope="row"
-								className="px-3 sm:px-4 py-2 text-left text-sm font-medium text-secondary-900 dark:text-white whitespace-nowrap"
-							>
-								{row.label}
+		{!compact && (
+			<TableShell className="hidden md:block" unbounded>
+				<table className="min-w-full divide-y divide-secondary-200 dark:divide-secondary-600">
+					<thead className="bg-secondary-50 dark:bg-secondary-700">
+						<tr>
+							<th className="px-3 sm:px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white whitespace-nowrap">
+								<span className="sr-only">Feature</span>
 							</th>
 							{columns.map((column) => (
-								<td
+								<th
 									key={column.key}
-									className={`px-3 sm:px-4 py-2 text-sm text-secondary-700 dark:text-secondary-200 ${
+									aria-current={column.key === current ? "true" : undefined}
+									className={`px-3 sm:px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white whitespace-nowrap ${
 										column.key === current ? CURRENT_CELL : ""
 									}`}
 								>
-									<CellText
-										text={
-											(column.key === current && currentCells[row.key]) ||
-											row.cells[column.key]
-										}
-										notes={column.key === current ? notes[row.key] : undefined}
-									/>
+									{columnTitle(column, current)}
+								</th>
+							))}
+						</tr>
+					</thead>
+					<tbody className="bg-white dark:bg-secondary-800 divide-y divide-secondary-200 dark:divide-secondary-600">
+						{rows.map((row) => (
+							<tr key={row.key}>
+								<th
+									scope="row"
+									className="px-3 sm:px-4 py-2 text-left text-sm font-medium text-secondary-900 dark:text-white whitespace-nowrap"
+								>
+									{row.label}
+								</th>
+								{columns.map((column) => (
+									<td
+										key={column.key}
+										className={`px-3 sm:px-4 py-2 text-sm text-secondary-700 dark:text-secondary-200 ${
+											column.key === current ? CURRENT_CELL : ""
+										}`}
+									>
+										<CellText
+											text={
+												(column.key === current && currentCells[row.key]) ||
+												row.cells[column.key]
+											}
+											notes={
+												column.key === current ? notes[row.key] : undefined
+											}
+										/>
+									</td>
+								))}
+							</tr>
+						))}
+						<tr>
+							<td className="px-3 sm:px-4 py-3" />
+							{columns.map((column) => (
+								<td
+									key={column.key}
+									className={`px-3 sm:px-4 py-3 ${
+										column.key === current ? CURRENT_CELL : ""
+									}`}
+								>
+									<Action column={column} current={current} actions={actions} />
 								</td>
 							))}
 						</tr>
-					))}
-					<tr>
-						<td className="px-3 sm:px-4 py-3" />
-						{columns.map((column) => (
-							<td
-								key={column.key}
-								className={`px-3 sm:px-4 py-3 ${
-									column.key === current ? CURRENT_CELL : ""
-								}`}
-							>
-								<Action column={column} current={current} actions={actions} />
-							</td>
-						))}
-					</tr>
-				</tbody>
-			</table>
-		</TableShell>
-		<div className="md:hidden flex flex-col gap-3" data-glass-table>
+					</tbody>
+				</table>
+			</TableShell>
+		)}
+		<div
+			className={
+				compact ? "grid gap-3 sm:grid-cols-3" : "md:hidden flex flex-col gap-3"
+			}
+			data-glass-table
+		>
 			{columns.map((column) => (
 				<div
 					key={column.key}
 					aria-current={column.key === current ? "true" : undefined}
-					className={`rounded-lg border p-3 flex flex-col gap-2 ${
+					className={`min-w-0 rounded-lg border p-3 flex flex-col gap-2 ${
 						column.key === current
 							? "border-primary-300 ring-1 ring-primary-300 dark:border-primary-700 dark:ring-primary-700"
 							: "border-secondary-200 dark:border-secondary-600"
 					}`}
 				>
-					<p className="text-base font-semibold text-secondary-900 dark:text-white">
+					<h3 className="text-base font-semibold text-secondary-900 dark:text-white">
 						{columnTitle(column, current)}
-					</p>
-					<dl className="flex flex-col gap-1 text-sm">
+					</h3>
+					<dl
+						className={`flex flex-col text-sm ${compact ? "gap-2" : "gap-1"}`}
+					>
 						{rows.map((row) => (
-							<div key={row.key} className="flex justify-between gap-3">
-								<dt className="text-secondary-500 dark:text-secondary-400">
+							<div
+								key={row.key}
+								className={compact ? "min-w-0" : "flex justify-between gap-3"}
+							>
+								<dt
+									className={`text-secondary-500 dark:text-secondary-400 ${compact ? "text-xs" : ""}`}
+								>
 									{row.label}
 								</dt>
-								<dd className="text-right text-secondary-900 dark:text-white">
+								<dd
+									className={`text-secondary-900 dark:text-white break-words ${compact ? "" : "text-right"}`}
+								>
 									<CellText
 										text={
 											(column.key === current && currentCells[row.key]) ||
@@ -272,7 +291,9 @@ const PlanComparison = ({
 							</div>
 						))}
 					</dl>
-					<Action column={column} current={current} actions={actions} />
+					<div className="mt-auto pt-1">
+						<Action column={column} current={current} actions={actions} />
+					</div>
 				</div>
 			))}
 		</div>

@@ -1054,7 +1054,7 @@ describe("SettingsLicence actions", () => {
 		expect(licenseAPI.redeemClaim).not.toHaveBeenCalled();
 	});
 
-	it("sends a licensed install to the pricing page from See prices", async () => {
+	it("sends a licensed install to the portal's self-service for its licence from See prices", async () => {
 		publicSettings.value = {
 			admin_mode: false,
 			client_portal_url: "https://portal.example.invalid/",
@@ -1069,7 +1069,7 @@ describe("SettingsLicence actions", () => {
 		for (const link of links) {
 			expect(link).toHaveAttribute(
 				"href",
-				"https://portal.example.invalid/patchmon/pricing",
+				"https://portal.example.invalid/patchmon/self-hosted/setup?licence=lic_1",
 			);
 			expect(link).toHaveAttribute("target", "_blank");
 			expect(link).toHaveAttribute("rel", "noopener noreferrer");
