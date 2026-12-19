@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+	licenceManageURL,
 	SIGNUP_STATE_KEY,
 	startSignup,
 	takeSignupFromWizard,
@@ -49,5 +50,13 @@ describe("startSignup", () => {
 		startSignup("https://portal.example.invalid", "inst-1", {});
 		expect(sessionStorage.getItem(WIZARD_SIGNUP_KEY)).toBeNull();
 		expect(takeSignupFromWizard()).toBe(false);
+	});
+});
+
+describe("licenceManageURL", () => {
+	it("points at the portal's self-service for this install, encoded", () => {
+		expect(licenceManageURL("https://portal.example.invalid", "a b&c")).toBe(
+			"https://portal.example.invalid/patchmon/selfhosted/manage?install=a%20b%26c",
+		);
 	});
 });

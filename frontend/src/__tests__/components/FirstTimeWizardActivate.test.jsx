@@ -105,12 +105,14 @@ describe("first-time wizard Activate step", () => {
 		mockFetch(false);
 		await walkToFinish();
 		fireEvent.click(await screen.findByRole("button", { name: "Next" }));
-		fireEvent.click(
-			await screen.findByRole("button", { name: /Access Dashboard/ }),
-		);
+		fireEvent.click(await screen.findByRole("button", { name: "Continue" }));
 		expect(
 			await screen.findByRole("heading", { name: "Activate PatchMon" }),
 		).toBeInTheDocument();
+		expect(screen.getByText("Step 5 of 5: Activate")).toBeInTheDocument();
+		expect(
+			screen.queryByRole("button", { name: /Access Dashboard/ }),
+		).toBeNull();
 		expect(auth.setAuthState).toHaveBeenCalledWith("t", expect.anything(), {
 			keepWizardVisible: true,
 		});
@@ -124,7 +126,7 @@ describe("first-time wizard Activate step", () => {
 		mockFetch(true);
 		await walkToFinish();
 		fireEvent.click(
-			await screen.findByRole("button", { name: /Access Dashboard/ }),
+			await screen.findByRole("button", { name: "Access Dashboard" }),
 		);
 		await waitFor(() =>
 			expect(screen.getByTestId("where")).toHaveTextContent(/^\/$/),

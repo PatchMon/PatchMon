@@ -1100,7 +1100,7 @@ const FirstTimeWizard = () => {
 										className="btn-primary flex-1 flex items-center justify-center gap-2"
 									>
 										<UserPlus className="h-4 w-4" />
-										Access Dashboard
+										{adminMode ? "Access Dashboard" : "Continue"}
 									</button>
 								)}
 							</div>
