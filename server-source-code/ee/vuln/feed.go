@@ -226,6 +226,7 @@ type feedStore interface {
 	setResync(ctx context.Context, active bool, after, cursor string) error
 	heldIDsAfter(ctx context.Context, after string, n int) ([]string, error)
 	storeDocs(ctx context.Context, docs map[string]json.RawMessage) error
+	resetLists(ctx context.Context, ids []string) error
 	audit(ctx context.Context, event string, meta map[string]any)
 }
 
@@ -666,7 +667,7 @@ func (p *feedPoller) failed(ctx context.Context, st feedState, hash string, err 
 		return p.backoff(st, err, now)
 	}
 	switch {
-	case fe.Status == http.StatusBadRequest && fe.Code == "invalid_request" && (fe.Field == "cursor" || fe.Field == "limit"):
+	case fe.Status == http.StatusBadRequest && fe.Code == "invalid_request" && (fe.Field == "cursor" || fe.Field == "limit") && st.Cursor != "":
 		if cerr := p.store.setCursor(ctx, ""); cerr != nil {
 			return p.backoff(st, cerr, now)
 		}
@@ -688,6 +689,12 @@ func (p *feedPoller) failed(ctx context.Context, st feedState, hash string, err 
 		st.LastError = truncate(err.Error(), 500)
 		st.NextPollAt = now.Add(feedLicenceWait)
 		return st
+	case fe.Status == http.StatusGone:
+		if cerr := p.store.setCursor(ctx, ""); cerr != nil {
+			return p.backoff(st, cerr, now)
+		}
+		st.Cursor = ""
+		return p.backoff(st, err, now)
 	case fe.Status == http.StatusNotFound:
 		st.Status = feedStatusUnavailable
 		st.LastError = truncate(err.Error(), 500)
@@ -903,7 +910,15 @@ func (p *feedPoller) resyncBatch(ctx context.Context, cred credential, ids []str
 	for id := range skip {
 		delete(docs, id)
 	}
+	refreshed := make([]string, 0, len(docs))
+	for id := range docs {
+		refreshed = append(refreshed, id)
+	}
+	slices.Sort(refreshed)
 	return p.commitPlan(ctx, plan, nil, func() {
+		if err := p.store.resetLists(ctx, refreshed); err != nil && p.log != nil {
+			p.log.Warn("vuln: change feed resync could not reset list counts", "error", err)
+		}
 		if err := p.store.storeDocs(ctx, docs); err != nil && p.log != nil {
 			p.log.Warn("vuln: change feed resync could not store refreshed cves", "error", err)
 		}

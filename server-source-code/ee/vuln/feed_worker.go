@@ -145,6 +145,13 @@ func (s dbFeedStore) setResync(ctx context.Context, active bool, after, cursor s
 	return s.d.Queries.SetVulnFeedResync(ctx, db.SetVulnFeedResyncParams{ResyncActive: active, ResyncAfter: after, ResyncCursor: c})
 }
 
+func (s dbFeedStore) resetLists(ctx context.Context, ids []string) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	return s.d.Queries.ResetVulnCveFeedLists(ctx, ids)
+}
+
 func (s dbFeedStore) audit(ctx context.Context, event string, meta map[string]any) {
 	_ = store.NewAuditLogsStore(s.d).Record(ctx, store.AuditEntry{Event: event, Success: true, Metadata: meta})
 }
@@ -155,7 +162,7 @@ func (s dbFeedStore) heldIDsAfter(ctx context.Context, after string, n int) ([]s
 
 func (s dbFeedStore) storeDocs(ctx context.Context, docs map[string]json.RawMessage) error {
 	for id, doc := range docs {
-		if err := s.d.Queries.UpsertVulnCve(ctx, cveParams(id, doc)); err != nil {
+		if _, err := s.d.Queries.UpsertVulnCve(ctx, cveParams(id, doc)); err != nil {
 			return fmt.Errorf("store cve %s: %w", id, err)
 		}
 	}
@@ -304,7 +311,7 @@ func (s *feedSweeper) ProcessTask(ctx context.Context, _ *asynq.Task) error {
 			return nil
 		}
 		rev, revOK := s.lic.CachedRevision(host)
-		if e, ok := s.due[host]; ok && now.Before(e.next) && (!revOK || !e.known || rev == e.revision) {
+		if e, ok := s.due[host]; ok && now.Before(e.next) && (!revOK || (e.known && rev == e.revision)) {
 			continue
 		}
 		s.due[host] = s.check(ctx, host, now)

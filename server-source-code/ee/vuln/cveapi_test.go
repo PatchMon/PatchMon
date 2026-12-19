@@ -80,15 +80,16 @@ type fakeCVEStore struct {
 	writes int
 }
 
-func (f *fakeCVEStore) UpsertVulnCve(_ context.Context, p db.UpsertVulnCveParams) error {
+func (f *fakeCVEStore) UpsertVulnCve(_ context.Context, p db.UpsertVulnCveParams) (bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.docs == nil {
 		f.docs = map[string]db.UpsertVulnCveParams{}
 	}
+	was := f.docs[p.ID].Rejected != nil && *f.docs[p.ID].Rejected
 	f.docs[p.ID] = p
 	f.writes++
-	return nil
+	return p.Rejected != nil && *p.Rejected && !was, nil
 }
 
 func (f *fakeCVEStore) TouchVulnCveStubs(_ context.Context, ids []string) error {

@@ -77,7 +77,8 @@ DELETE FROM vuln_match_cache WHERE fetched_at < @before;
 -- name: ListFreshVulnCveIDs :many
 SELECT id FROM vuln_cves WHERE id = ANY(@ids::text[]) AND fetched_at > @fresh_after;
 
--- name: UpsertVulnCve :exec
+-- name: UpsertVulnCve :one
+WITH prev AS (SELECT rejected FROM vuln_cves WHERE id = @id)
 INSERT INTO vuln_cves (id, severity, cvss, cvss_vector, epss, epss_percentile, kev, kev_ransomware,
                        has_exploit, remote, published, summary, doc, fetched_at, rejected)
 VALUES (@id, @severity, sqlc.narg(cvss), sqlc.narg(cvss_vector), sqlc.narg(epss), sqlc.narg(epss_percentile),
@@ -97,7 +98,8 @@ ON CONFLICT (id) DO UPDATE SET
     summary = COALESCE(EXCLUDED.summary, vuln_cves.summary),
     doc = EXCLUDED.doc,
     fetched_at = NOW(),
-    rejected = COALESCE(sqlc.narg(rejected)::bool, vuln_cves.rejected);
+    rejected = COALESCE(sqlc.narg(rejected)::bool, vuln_cves.rejected)
+RETURNING (vuln_cves.rejected AND NOT COALESCE((SELECT rejected FROM prev), FALSE))::bool AS newly_rejected;
 
 -- name: GetVulnCve :one
 SELECT id, severity, cvss, cvss_vector, epss, epss_percentile, kev, kev_ransomware, has_exploit, remote,
@@ -410,3 +412,7 @@ SELECT vi.host_id FROM vuln_inventories vi
 WHERE vi.host_id = ANY(@host_ids::text[])
   AND NOT EXISTS (SELECT 1 FROM vuln_scans s WHERE s.host_id = vi.host_id AND s.status = 'matching')
 ORDER BY vi.host_id;
+
+-- name: ResetVulnCveFeedLists :exec
+UPDATE vuln_cves SET exploit_sources = NULL, fixed_in_count = NULL, windows_fixes_count = NULL
+WHERE id = ANY(@ids::text[]);

@@ -1002,6 +1002,7 @@ type Querier interface {
 	ReservePatchBatchSlots(ctx context.Context, arg ReservePatchBatchSlotsParams) (int32, error)
 	ResetFailedRolloutHosts(ctx context.Context, arg ResetFailedRolloutHostsParams) (int64, error)
 	ResetUserTfa(ctx context.Context, id string) (bool, error)
+	ResetVulnCveFeedLists(ctx context.Context, ids []string) error
 	ResolveDockerImageIDs(ctx context.Context, arg ResolveDockerImageIDsParams) ([]ResolveDockerImageIDsRow, error)
 	ResolvePatchRunPendingReboot(ctx context.Context, arg ResolvePatchRunPendingRebootParams) (int64, error)
 	ResolveWindowsPatchTargets(ctx context.Context, arg ResolveWindowsPatchTargetsParams) ([]ResolveWindowsPatchTargetsRow, error)
@@ -1253,7 +1254,7 @@ type Querier interface {
 	// committed after the statement began.
 	UpsertRepository(ctx context.Context, arg UpsertRepositoryParams) (string, error)
 	UpsertRolePermissions(ctx context.Context, arg UpsertRolePermissionsParams) (RolePermission, error)
-	UpsertVulnCve(ctx context.Context, arg UpsertVulnCveParams) error
+	UpsertVulnCve(ctx context.Context, arg UpsertVulnCveParams) (bool, error)
 	UpsertVulnHostState(ctx context.Context, arg UpsertVulnHostStateParams) error
 	UpsertVulnInventory(ctx context.Context, arg UpsertVulnInventoryParams) error
 	UpsertVulnMatchCache(ctx context.Context, arg UpsertVulnMatchCacheParams) error

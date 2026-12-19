@@ -1337,6 +1337,16 @@ func (q *Queries) PruneVulnScans(ctx context.Context) error {
 	return err
 }
 
+const resetVulnCveFeedLists = `-- name: ResetVulnCveFeedLists :exec
+UPDATE vuln_cves SET exploit_sources = NULL, fixed_in_count = NULL, windows_fixes_count = NULL
+WHERE id = ANY($1::text[])
+`
+
+func (q *Queries) ResetVulnCveFeedLists(ctx context.Context, ids []string) error {
+	_, err := q.db.Exec(ctx, resetVulnCveFeedLists, ids)
+	return err
+}
+
 const saveVulnFeedState = `-- name: SaveVulnFeedState :exec
 INSERT INTO vuln_feed_state (id, next_poll_at, status, stopped_licence, failures, last_error, last_polled_at, last_success_at, updated_at)
 VALUES (1, $1, $2, $3, $4, $5, $6, $7, NOW())
@@ -1570,7 +1580,8 @@ func (q *Queries) UpsertHostVulnerabilities(ctx context.Context, arg UpsertHostV
 	return err
 }
 
-const upsertVulnCve = `-- name: UpsertVulnCve :exec
+const upsertVulnCve = `-- name: UpsertVulnCve :one
+WITH prev AS (SELECT rejected FROM vuln_cves WHERE id = $1)
 INSERT INTO vuln_cves (id, severity, cvss, cvss_vector, epss, epss_percentile, kev, kev_ransomware,
                        has_exploit, remote, published, summary, doc, fetched_at, rejected)
 VALUES ($1, $2, $3, $4, $5, $6,
@@ -1591,6 +1602,7 @@ ON CONFLICT (id) DO UPDATE SET
     doc = EXCLUDED.doc,
     fetched_at = NOW(),
     rejected = COALESCE($14::bool, vuln_cves.rejected)
+RETURNING (vuln_cves.rejected AND NOT COALESCE((SELECT rejected FROM prev), FALSE))::bool AS newly_rejected
 `
 
 type UpsertVulnCveParams struct {
@@ -1610,8 +1622,8 @@ type UpsertVulnCveParams struct {
 	Rejected       *bool              `json:"rejected"`
 }
 
-func (q *Queries) UpsertVulnCve(ctx context.Context, arg UpsertVulnCveParams) error {
-	_, err := q.db.Exec(ctx, upsertVulnCve,
+func (q *Queries) UpsertVulnCve(ctx context.Context, arg UpsertVulnCveParams) (bool, error) {
+	row := q.db.QueryRow(ctx, upsertVulnCve,
 		arg.ID,
 		arg.Severity,
 		arg.Cvss,
@@ -1627,7 +1639,9 @@ func (q *Queries) UpsertVulnCve(ctx context.Context, arg UpsertVulnCveParams) er
 		arg.Doc,
 		arg.Rejected,
 	)
-	return err
+	var newly_rejected bool
+	err := row.Scan(&newly_rejected)
+	return newly_rejected, err
 }
 
 const upsertVulnHostState = `-- name: UpsertVulnHostState :exec

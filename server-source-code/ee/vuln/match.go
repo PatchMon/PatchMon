@@ -18,6 +18,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/license"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/queue"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 	"github.com/hibiken/asynq"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -76,6 +77,15 @@ func (m *matcher) ProcessTask(ctx context.Context, t *asynq.Task) error {
 		return err
 	}
 	ctx = hostctx.WithDB(ctx, d)
+	ctx, rejected := withRejectCounter(ctx)
+	defer func() {
+		if n := rejected.Load(); n > 0 {
+			_ = store.NewAuditLogsStore(d).Record(context.WithoutCancel(ctx), store.AuditEntry{
+				Event: auditCVEsRejected, Success: true,
+				Metadata: map[string]any{"source": "scan", "count": n, "host_id": p.HostID, "scan_id": p.ScanID},
+			})
+		}
+	}()
 	select {
 	case matchSlots <- struct{}{}:
 	default:
@@ -392,7 +402,7 @@ func (m *matcher) enrichLocked(ctx context.Context, d *database.DB, cred credent
 }
 
 type cveStore interface {
-	UpsertVulnCve(ctx context.Context, arg db.UpsertVulnCveParams) error
+	UpsertVulnCve(ctx context.Context, arg db.UpsertVulnCveParams) (bool, error)
 	TouchVulnCveStubs(ctx context.Context, ids []string) error
 }
 
@@ -456,7 +466,7 @@ func (m *matcher) storeEnriched(ctx context.Context, q cveStore, ids []string, d
 			missing = append(missing, id)
 			continue
 		}
-		if err := q.UpsertVulnCve(ctx, cveParams(id, doc)); err != nil {
+		if err := upsertCVE(ctx, q, cveParams(id, doc)); err != nil {
 			m.log.Warn("vuln: store enriched cve", "cve", id, "error", err)
 		}
 	}
@@ -522,7 +532,7 @@ func (m *matcher) enrichEach(ctx context.Context, q cveStore, cred credential, i
 			missing = append(missing, r.id)
 			continue
 		}
-		if err := q.UpsertVulnCve(ctx, cveParams(r.id, r.doc)); err != nil {
+		if err := upsertCVE(ctx, q, cveParams(r.id, r.doc)); err != nil {
 			m.log.Warn("vuln: store enriched cve", "cve", r.id, "error", err)
 		}
 	}
@@ -698,7 +708,7 @@ func (m *matcher) storeResults(ctx context.Context, q *db.Queries, path string, 
 		}
 	}
 	for id, raw := range docs {
-		if err := q.UpsertVulnCve(ctx, cveParams(id, raw)); err != nil {
+		if err := upsertCVE(ctx, q, cveParams(id, raw)); err != nil {
 			return fmt.Errorf("store cve %s: %w", id, err)
 		}
 	}
@@ -924,6 +934,23 @@ func loadCVEInfo(ctx context.Context, q *db.Queries, ids []string) (map[string]c
 		out[c.ID] = ci
 	}
 	return out, nil
+}
+
+type rejectCounterKey struct{}
+
+func withRejectCounter(ctx context.Context) (context.Context, *atomic.Int64) {
+	c := &atomic.Int64{}
+	return context.WithValue(ctx, rejectCounterKey{}, c), c
+}
+
+func upsertCVE(ctx context.Context, q cveStore, p db.UpsertVulnCveParams) error {
+	newly, err := q.UpsertVulnCve(ctx, p)
+	if err == nil && newly {
+		if c, ok := ctx.Value(rejectCounterKey{}).(*atomic.Int64); ok {
+			c.Add(1)
+		}
+	}
+	return err
 }
 
 func dropRejected(ctx context.Context, q *db.Queries, rows []vulnRow) ([]vulnRow, error) {

@@ -22,7 +22,7 @@ func TestFeedStoreAgainstPostgres(t *testing.T) {
 	exec(`INSERT INTO hosts (id, friendly_name, os_type, os_version, updated_at, api_id, api_key)
 	    VALUES ('h1', 'alpha', 'linux', '1', NOW(), 'a1', 'k1'), ('h2', 'beta', 'linux', '1', NOW(), 'a2', 'k2'), ('h3', 'gamma', 'linux', '1', NOW(), 'a3', 'k3')`)
 	for _, id := range []string{"CVE-2024-0001", "CVE-2024-0002", "CVE-2024-0003"} {
-		if err := d.Queries.UpsertVulnCve(ctx, cveParams(id, json.RawMessage(`{"cvss":{"score":5,"severity":"MEDIUM"}}`))); err != nil {
+		if _, err := d.Queries.UpsertVulnCve(ctx, cveParams(id, json.RawMessage(`{"cvss":{"score":5,"severity":"MEDIUM"}}`))); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -103,26 +103,35 @@ func TestFeedStoreAgainstPostgres(t *testing.T) {
 	if err != nil || len(rows) != 1 || rows[0].CVE != "CVE-2024-0001" {
 		t.Fatalf("dropRejected %+v %v", rows, err)
 	}
-	if err := d.Queries.UpsertVulnCve(ctx, cveParams("CVE-2024-0002", json.RawMessage(`{"cvss":{"score":5,"severity":"MEDIUM"}}`))); err != nil {
-		t.Fatal(err)
+	if newly, err := d.Queries.UpsertVulnCve(ctx, cveParams("CVE-2024-0002", json.RawMessage(`{"cvss":{"score":5,"severity":"MEDIUM"}}`))); err != nil || newly {
+		t.Fatalf("refresh without status: newly %v err %v", newly, err)
 	}
 	if again, _ := d.Queries.ListRejectedVulnCveIDs(ctx, []string{"CVE-2024-0002"}); len(again) != 1 {
 		t.Fatal("a refresh without a status cleared the rejected mark")
 	}
-	if err := d.Queries.UpsertVulnCve(ctx, cveParams("CVE-2024-0002", json.RawMessage(`{"flags":{"status":"published"}}`))); err != nil {
+	if _, err := d.Queries.UpsertVulnCve(ctx, cveParams("CVE-2024-0002", json.RawMessage(`{"flags":{"status":"published"}}`))); err != nil {
 		t.Fatal(err)
 	}
 	if again, _ := d.Queries.ListRejectedVulnCveIDs(ctx, []string{"CVE-2024-0002"}); len(again) != 0 {
 		t.Fatal("a refresh saying published left the CVE rejected")
 	}
-	if err := d.Queries.UpsertVulnCve(ctx, cveParams("CVE-2024-0003", json.RawMessage(`{"flags":{"status":"REJECTED"}}`))); err != nil {
-		t.Fatal(err)
+	if newly, err := d.Queries.UpsertVulnCve(ctx, cveParams("CVE-2024-0003", json.RawMessage(`{"flags":{"status":"REJECTED"}}`))); err != nil || !newly {
+		t.Fatalf("transition to rejected: newly %v err %v", newly, err)
+	}
+	if newly, err := d.Queries.UpsertVulnCve(ctx, cveParams("CVE-2024-0003", json.RawMessage(`{"flags":{"status":"rejected"}}`))); err != nil || newly {
+		t.Fatalf("already rejected: newly %v err %v", newly, err)
 	}
 	if again, _ := d.Queries.ListRejectedVulnCveIDs(ctx, []string{"CVE-2024-0003"}); len(again) != 1 {
 		t.Fatal("a refresh saying rejected did not mark the CVE")
 	}
-	if err := d.Queries.UpsertVulnCve(ctx, cveParams("CVE-2024-0004", json.RawMessage(`{"flags":{"status":"rejected"}}`))); err != nil {
+	if newly, err := d.Queries.UpsertVulnCve(ctx, cveParams("CVE-2024-0004", json.RawMessage(`{"flags":{"status":"rejected"}}`))); err != nil || !newly {
+		t.Fatalf("inserted as rejected: newly %v err %v", newly, err)
+	}
+	if err := s.resetLists(ctx, []string{"CVE-2024-0001"}); err != nil {
 		t.Fatal(err)
+	}
+	if h, _ := s.held(ctx, []string{"CVE-2024-0001"}); h["CVE-2024-0001"].FixedIn != nil || h["CVE-2024-0001"].ExploitSources != nil {
+		t.Fatalf("lists not reset: %+v", h["CVE-2024-0001"])
 	}
 	if again, _ := d.Queries.ListRejectedVulnCveIDs(ctx, []string{"CVE-2024-0004"}); len(again) != 1 {
 		t.Fatal("a new CVE inserted as rejected was not marked")

@@ -74,6 +74,15 @@ func (s *fakeFeedStore) setResync(_ context.Context, active bool, after, cursor 
 	return nil
 }
 
+func (s *fakeFeedStore) resetLists(_ context.Context, ids []string) error {
+	for _, id := range ids {
+		h := s.heldCVEs[id]
+		h.ExploitSources, h.FixedIn, h.WindowsFixes = nil, nil, nil
+		s.heldCVEs[id] = h
+	}
+	return nil
+}
+
 func (s *fakeFeedStore) audit(_ context.Context, event string, meta map[string]any) {
 	s.audits = append(s.audits, fmt.Sprintf("%s %v", event, meta["cves"]))
 }
@@ -385,7 +394,7 @@ func TestFeedGoneTwiceInOnePollBacksOff(t *testing.T) {
 	st := &fakeFeedStore{cursor: "e1.1"}
 	p, _ := newTestPoller(api, st)
 	got := p.poll(context.Background(), feedState{Cursor: "e1.1"}, "doc")
-	if len(api.cursors) != 2 || got.Status != feedStatusBackoff || st.cursor != "e2.1" {
+	if len(api.cursors) != 2 || got.Status != feedStatusBackoff || st.cursor != "" || got.Cursor != "" {
 		t.Fatalf("calls %d state %+v cursor %q", len(api.cursors), got, st.cursor)
 	}
 }
@@ -758,5 +767,35 @@ func TestErrorBodyIsParsedBeforeTruncation(t *testing.T) {
 	var fe *feedError
 	if !errors.As(err, &fe) || fe.Cursor != long {
 		t.Fatalf("cursor %q lost from a long body: %v", fe.Cursor, err)
+	}
+}
+
+func TestFeedBadRequestWithoutACursorBacksOff(t *testing.T) {
+	api := &fakeFeedAPI{replies: []feedReply{{err: &feedError{Status: 400, Code: "invalid_request", Field: "limit"}}}}
+	st := &fakeFeedStore{}
+	p, _ := newTestPoller(api, st)
+	got := p.poll(context.Background(), feedState{Failures: 2}, "doc")
+	if got.Status != feedStatusBackoff || got.Failures != 3 || !got.NextPollAt.Equal(feedNow.Add(4*time.Minute)) {
+		t.Fatalf("state %+v", got)
+	}
+}
+
+func TestFeedResyncForgetsHeldListCounts(t *testing.T) {
+	const id = "CVE-2024-0001"
+	st := &fakeFeedStore{cursor: "e1.1", heldCVEs: map[string]heldCVE{id: {Severity: "high", FixedIn: new(0), ExploitSources: []string{}}}, hosts: map[string][]feedHost{id: {{ID: "h1", Name: "web"}}}}
+	api := &fakeFeedAPI{
+		docs: map[string]json.RawMessage{id: raw(map[string]any{"cvss": map[string]any{"score": 7.5, "severity": "HIGH"}})},
+		replies: []feedReply{
+			{err: &feedError{Status: 410, Code: "cursor_expired", Cursor: "e2.1"}},
+			{page: &feedPage{Cursor: "e2.2", Changes: []feedChange{change(id, map[string][2]any{"fixed_in": {map[string]int{"count": 2}, map[string]int{"count": 3}}})}}},
+		},
+	}
+	p, fx := newTestPoller(api, st)
+	p.poll(context.Background(), feedState{Cursor: "e1.1"}, "doc")
+	if len(fx.alerts) != 0 {
+		t.Fatalf("a stale held 0 raised %+v", fx.alerts)
+	}
+	if h := st.heldCVEs[id]; h.FixedIn == nil || *h.FixedIn != 3 {
+		t.Fatalf("held after resync and change %+v", h)
 	}
 }
