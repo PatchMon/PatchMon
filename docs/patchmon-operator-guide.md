@@ -2712,7 +2712,7 @@ These variables are read from the environment only. They are not shown or editab
 
 #### Hosts over the limit
 
-When a blocking host limit (a licence in **Block new hosts** mode, or a PatchMon Cloud plan) is lower than the number of working hosts, the most recently enrolled hosts above the limit become read-only: they stay visible with their last data, but the server accepts nothing from their agents and runs nothing on them. They return to service when the limit is raised or working hosts are deleted. See the Admin Guide, *Licence*, *Read-only hosts*. An install with no licence, or with a licence in warn mode, is not affected.
+When a blocking host limit (a licence whose hosts over the limit are refused, or a PatchMon Cloud plan) is lower than the number of working hosts, the most recently enrolled hosts above the limit become read-only: they stay visible with their last data, but the server accepts nothing from their agents and runs nothing on them. They return to service when the limit is raised or working hosts are deleted. See the Admin Guide, *Licence*, *Read-only hosts*. An install with no licence, or with a licence that keeps enrolling hosts over the limit with a warning, is not affected.
 
 A refused agent is answered with HTTP 402, a `Retry-After` header and `retry_after_seconds` in the body (6 hours), and from this release the agent waits that long before it contacts the server again. Repeat calls inside an hour are answered from Redis without reading the database.
 

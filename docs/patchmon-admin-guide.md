@@ -482,7 +482,7 @@ If the operator has set `PATCHMON_LICENSE_FILE`, the page shows **Supplied by PA
 
 Remove hosts you no longer use, or contact us to raise the limit. On PatchMon Cloud, the host limit of your plan always refuses new hosts once reached, and always makes hosts above it read-only.
 
-**Read-only hosts.** When a blocking host limit is lower than the number of working hosts, for example when a PatchMon Cloud trial ends and the plan's allowance drops, PatchMon keeps the hosts that were enrolled first, up to the limit, and makes the rest read-only, starting with the most recently enrolled. Two hosts enrolled at the same moment are ordered by host ID. Licences that keep enrolling hosts over the limit, and Community installs never have read-only hosts.
+**Read-only hosts.** When a blocking host limit is lower than the number of working hosts, for example when a PatchMon Cloud trial ends and the plan's allowance drops, PatchMon keeps the hosts that were enrolled first, up to the limit, and makes the rest read-only, starting with the most recently enrolled. Two hosts enrolled at the same moment are ordered by host ID. Community installs, and licences that keep enrolling hosts over the limit, never have read-only hosts.
 
 - A read-only host stays in the Hosts list with the data from its last accepted report. It shows a **Read-only** badge in place of its connection and reporting status, and its Host Detail page says so in a banner.
 - PatchMon accepts no reports, check-ins, Docker, compliance or CVE scan data from it, closes its agent connection, and refuses patch runs, scans, reboots, SSH terminal sessions and other commands for it. It raises no **Host agent down** alert.
