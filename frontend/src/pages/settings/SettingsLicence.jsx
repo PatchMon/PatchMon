@@ -21,6 +21,7 @@ import PageHeader, {
 import { RegisterCard } from "../../components/licence/RegisterPrompt";
 import StatPill, { statPillGridClass } from "../../components/ui/StatPill";
 import TableShell from "../../components/ui/TableShell";
+import LicenceLimitLink from "../../components/vulnerabilities/LicenceLimitLink";
 import { useAuth } from "../../contexts/AuthContext";
 import { useConfirm } from "../../contexts/ConfirmContext";
 import { useSettings } from "../../contexts/SettingsContext";
@@ -54,7 +55,7 @@ import {
 	limitValueText,
 	moduleSourceText,
 	moduleStateBadge,
-	overLimitNoticeText,
+	overLimitNotice,
 	poolIncludedText,
 	poolUsageText,
 	sourceLabel,
@@ -260,6 +261,7 @@ const StatusCard = ({ status, onRelease, releasing }) => {
 	const installId = status.install?.install_id;
 	const seats = status.seats ?? {};
 	const limits = visibleLimits(status.limits);
+	const notice = overLimitNotice(status, limits);
 	const community = licence?.plan === "community";
 	const termEnd = community ? null : formatLicenceDate(licence?.term_end);
 	const documentEnd = formatLicenceDate(licence?.expires);
@@ -424,14 +426,23 @@ const StatusCard = ({ status, onRelease, releasing }) => {
 				)}
 			</div>
 
-			{limits.some((l) => l.key === "pmvas_scans_day" && l.limit === 1) && (
-				<p className="text-sm text-secondary-600 dark:text-secondary-300">
-					Free: one scan per host a day
-				</p>
-			)}
+			{licence?.plan === "community" &&
+				limits.some((l) => l.key === "pmvas_scans_day" && l.limit === 1) && (
+					<p className="text-sm text-secondary-600 dark:text-secondary-300">
+						Free: one scan per host a day
+					</p>
+				)}
 
 			{(seats.over || limits.some((l) => l.over)) && (
-				<Notice tone="danger">{overLimitNoticeText(status, limits)}</Notice>
+				<Notice tone="danger">
+					{notice.text}
+					{notice.licenceLink && (
+						<>
+							{" "}
+							<LicenceLimitLink />
+						</>
+					)}
+				</Notice>
 			)}
 
 			<div className="flex flex-col gap-3 border-t border-secondary-200 dark:border-secondary-600 pt-4 sm:flex-row sm:items-end sm:justify-between">

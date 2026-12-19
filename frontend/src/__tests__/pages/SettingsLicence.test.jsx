@@ -498,6 +498,56 @@ describe("SettingsLicence states", () => {
 		expect(screen.queryByText("Free: one scan per host a day")).toBeNull();
 	});
 
+	it("does not call a paid licence with one scan a day free", async () => {
+		renderPage({
+			...base,
+			state: "active",
+			source: "online",
+			licence: { ...licence, plan: "pro" },
+			limits: [
+				{
+					key: "pmvas_scans_day",
+					label: "CVE scans per host per day",
+					module: "pmvas",
+					limit: 1,
+					used: null,
+					enforced: true,
+				},
+			],
+		});
+		await screen.findByText("Active");
+		expect(screen.queryByText("Free: one scan per host a day")).toBeNull();
+	});
+
+	it("words a CVE scanning overage on a managed licence without the seat sentence", async () => {
+		renderPage({
+			...base,
+			state: "active",
+			source: "provisioned",
+			managed: true,
+			licence,
+			limits: [
+				{
+					key: "pmvas",
+					label: "CVE scanning hosts",
+					module: "pmvas",
+					limit: 25,
+					used: 30,
+					over: true,
+					enforced: true,
+					external: true,
+				},
+			],
+		});
+		expect(
+			await screen.findByText(/CVE scanning is over its licence limit/),
+		).toBeInTheDocument();
+		expect(screen.queryByText(/New hosts are refused/)).toBeNull();
+		expect(
+			screen.getByRole("link", { name: "Open the PatchMon portal" }),
+		).toBeInTheDocument();
+	});
+
 	it("shows the register card above Get a licence on a Community install", async () => {
 		renderPage(base);
 		const card = await screen.findByText(

@@ -213,6 +213,9 @@ type scanLimits struct {
 
 func (a *api) scanLimits(r *http.Request, q *db.Queries) scanLimits {
 	var l scanLimits
+	if a.d.License != nil && a.d.License.Entitlements(r.Context()).OverLimit != licfmt.OverLimitBlock {
+		return l
+	}
 	l.host, l.hasHost = a.limit(r, "pmvas")
 	l.day, l.hasDay = a.limit(r, "pmvas_scans_day")
 	if l.hasHost {
@@ -845,9 +848,8 @@ func (a *api) triggerScan(w http.ResponseWriter, r *http.Request) {
 	for _, id := range req.HostIDs {
 		want[id] = true
 	}
-	hostLimit, hasHostLimit := a.limit(r, "pmvas")
-	dayLimit, hasDayLimit := a.limit(r, "pmvas_scans_day")
-	scanned, _ := q.CountVulnScannedHosts(ctx)
+	limits := a.scanLimits(r, q)
+	hostLimit, hasHostLimit, dayLimit, hasDayLimit, scanned := limits.host, limits.hasHost, limits.day, limits.hasDay, limits.scanned
 	queued, skipped := []map[string]any{}, []map[string]any{}
 	skip := func(s db.ListVulnHostStatesRow, reason string) {
 		entry := map[string]any{"host_id": s.HostID, "hostname": s.Hostname, "reason": reason}

@@ -54,6 +54,7 @@ type StatusLimit struct {
 	Over     bool   `json:"over"`
 	Enforced bool   `json:"enforced"`
 	Flag     bool   `json:"flag"`
+	External bool   `json:"external"`
 }
 
 // StatusPool is a pooled allowance that another service enforces; PatchMon only shows it.
@@ -345,7 +346,7 @@ func limitRows(e Entitlements, used map[string]int) ([]StatusLimit, bool) {
 		if l.Pooled || e.Module(l.Module) == ModuleAbsent {
 			continue
 		}
-		sl := StatusLimit{Key: l.Key, Label: l.Label, Module: l.Module, Enforced: l.External || (l.Usage != nil && l.Consumes != nil), Flag: l.Flag}
+		sl := StatusLimit{Key: l.Key, Label: l.Label, Module: l.Module, Enforced: l.External || (l.Usage != nil && l.Consumes != nil), Flag: l.Flag, External: l.External}
 		if lim, ok := e.Limits[l.Key]; ok {
 			sl.Limit = &lim
 		}

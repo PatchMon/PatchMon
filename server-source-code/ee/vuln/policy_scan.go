@@ -11,6 +11,7 @@ import (
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/license"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/license/licfmt"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/policy"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/queue"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
@@ -124,9 +125,10 @@ func startPolicyScans(agents scanAgents, dbp database.DBProvider, lic scanLicenc
 		var hostLimit, dayLimit int
 		var hasHostLimit, hasDayLimit bool
 		if lic != nil {
-			limits := lic.Entitlements(ctx).Limits
-			hostLimit, hasHostLimit = limits["pmvas"]
-			dayLimit, hasDayLimit = limits["pmvas_scans_day"]
+			if e := lic.Entitlements(ctx); e.OverLimit == licfmt.OverLimitBlock {
+				hostLimit, hasHostLimit = e.Limits["pmvas"]
+				dayLimit, hasDayLimit = e.Limits["pmvas_scans_day"]
+			}
 		}
 		scanned, _ := q.CountVulnScannedHosts(ctx)
 		scope := hostctx.TenantHostKey(ctx)

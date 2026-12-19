@@ -10,6 +10,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/agentregistry"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/license"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/license/licfmt"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtest"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/queue"
 	"github.com/hibiken/asynq"
@@ -42,6 +43,7 @@ func (f *fakeAgents) SendJSONScoped(apiID, scope string, v any) error {
 
 type fakeLicence struct {
 	refuse bool
+	warn   bool
 	limits map[string]int
 }
 
@@ -53,7 +55,11 @@ func (f fakeLicence) Refuse(context.Context, string) *license.Refusal {
 }
 
 func (f fakeLicence) Entitlements(context.Context) license.Entitlements {
-	return license.Entitlements{Limits: f.limits}
+	mode := licfmt.OverLimitBlock
+	if f.warn {
+		mode = licfmt.OverLimitWarn
+	}
+	return license.Entitlements{Limits: f.limits, OverLimit: mode}
 }
 
 func TestPolicyScanStarter(t *testing.T) {
@@ -118,6 +124,15 @@ func TestPolicyScanStarter(t *testing.T) {
 	if len(agents.sends) != 0 {
 		t.Errorf("sent past the host limit: %v", agents.sends)
 	}
+
+	startPolicyScans(agents, d, fakeLicence{warn: true, limits: map[string]int{"pmvas": 0}})(ctx, []string{"ok"})
+	if !slices.Equal(agents.sends, []string{"api-ok"}) {
+		t.Errorf("warn mode skipped a host past the host limit: %v", agents.sends)
+	}
+	if _, err := d.Exec(ctx, `DELETE FROM vuln_manual_requests`); err != nil {
+		t.Fatal(err)
+	}
+	agents.sends = nil
 
 	startPolicyScans(agents, d, nil)(ctx, []string{"busy"})
 	if !slices.Equal(agents.sends, []string{"api-busy"}) {

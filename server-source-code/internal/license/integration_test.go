@@ -775,7 +775,7 @@ func TestExternalModuleLimitsNeverBlockEnrolment(t *testing.T) {
 	for _, l := range status.Limits {
 		rows[l.Key] = l
 	}
-	if r := rows["pmvas"]; !r.Enforced || r.Used == nil || *r.Used != 5 || r.Limit == nil || *r.Limit != 0 || !r.Over {
+	if r := rows["pmvas"]; !r.Enforced || !r.External || r.Used == nil || *r.Used != 5 || r.Limit == nil || *r.Limit != 0 || !r.Over {
 		t.Fatalf("pmvas row %+v", r)
 	}
 	if r := rows["pmvas_scans_day"]; !r.Enforced || r.Used != nil || r.Limit == nil || *r.Limit != 1 {
