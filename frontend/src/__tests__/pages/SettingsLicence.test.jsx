@@ -397,9 +397,25 @@ describe("SettingsLicence states", () => {
 			seats: { ...base.seats, active_hosts_30d: 30, max_hosts: 25, over: true },
 		});
 		expect(
-			await screen.findByText(/New hosts are refused until you remove hosts/),
+			await screen.findByText(
+				"You are over a licence limit. New hosts are refused until you remove hosts or raise the limit. Hosts above the limit are read-only.",
+			),
 		).toBeInTheDocument();
 		expect(screen.queryByText(/New hosts are still accepted/)).toBeNull();
+		expect(screen.queryByText(/Existing hosts keep working/)).toBeNull();
+	});
+
+	it("says hosts above the limit are read-only in block mode", async () => {
+		renderPage({
+			...base,
+			state: "active",
+			source: "online",
+			licence: { ...licence, over_limit: "block" },
+			seats: { ...base.seats, active_hosts_30d: 30, max_hosts: 25, over: true },
+		});
+		expect(
+			await screen.findByText(/Hosts above the limit are read-only\./),
+		).toBeInTheDocument();
 	});
 
 	it("hides the over-limit line on a managed licence", async () => {

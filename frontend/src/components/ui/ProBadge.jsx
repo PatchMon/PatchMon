@@ -5,7 +5,7 @@ const BASE =
 	"inline-flex shrink-0 select-none items-center rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase leading-none tracking-wide ring-1 ring-inset";
 
 const COMPACT =
-	"block max-w-10 select-none overflow-hidden rounded-md px-1 py-0.5 text-center text-[9px] font-semibold uppercase leading-none tracking-wide whitespace-normal break-normal line-clamp-2 ring-1 ring-inset";
+	"max-h-[22px] max-w-10 select-none overflow-hidden rounded-md px-1 py-0.5 text-center text-[9px] font-semibold uppercase leading-none tracking-wide whitespace-normal break-normal line-clamp-2 ring-1 ring-inset";
 
 const PRO_CLASSES =
 	"bg-gradient-to-br from-primary-600 to-primary-700 text-white ring-primary-800/40 dark:ring-white/25";

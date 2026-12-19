@@ -106,8 +106,12 @@ describe("ProBadge", () => {
 			"title",
 			"PatchMon Enterprise Cloud Unlimited",
 		);
-		expect(badge.className).toContain("line-clamp-2");
-		expect(badge.className).toContain("overflow-hidden");
-		expect(badge.className).toContain("max-w-10");
+		const classes = badge.className.split(/\s+/);
+		expect(classes).toContain("line-clamp-2");
+		expect(classes).not.toContain("block");
+		expect(classes).not.toContain("inline-flex");
+		expect(classes).toContain("max-h-[22px]");
+		expect(classes).toContain("overflow-hidden");
+		expect(classes).toContain("max-w-10");
 	});
 });
