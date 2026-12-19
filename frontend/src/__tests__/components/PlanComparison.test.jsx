@@ -4,6 +4,7 @@ import PlanComparison, {
 	currentPlan,
 	PLAN_COLUMNS,
 	PLAN_ROWS,
+	planCells,
 	planUsage,
 } from "../../components/licence/PlanComparison";
 
@@ -36,7 +37,10 @@ describe("PlanComparison", () => {
 
 	it("shows notes only in the current column", () => {
 		const { container } = render(
-			<PlanComparison current="pro" notes={{ cve: ["18 of 40 hosts used"] }} />,
+			<PlanComparison
+				current="pro"
+				notes={{ cve: [{ text: "18 of 40 hosts used" }] }}
+			/>,
 		);
 		const table = container.querySelector("table");
 		expect(within(table).getAllByText("18 of 40 hosts used")).toHaveLength(1);
@@ -70,22 +74,62 @@ describe("plan helpers", () => {
 		);
 	});
 
-	it("reads usage from the combined row and adds the free note on the Community plan", () => {
+	it("reads usage from the visible limits, with the daily scans and the free note", () => {
 		expect(
 			planUsage({
 				licence: { plan: "community" },
 				limits: [
-					{ key: "pmvas", used: 18, limit: 25 },
-					{ key: "pmvas_scans_day", limit: 1 },
+					{ key: "pmvas", label: "x", used: 18, limit: 25 },
+					{ key: "pmvas_scans_day", label: "y", limit: 1 },
 				],
 			}),
 		).toEqual({
-			cve: ["18 of 25 hosts used", "Free: one scan per host a day"],
+			cve: [
+				{ text: "18 of 25 hosts used", over: false },
+				{ text: "Free: one scan per host a day", over: false },
+			],
 		});
 		expect(
 			planUsage({
 				licence: { plan: "pro" },
-				limits: [{ key: "pmvas_scans_day", limit: 1 }],
+				limits: [
+					{ key: "pmvas", label: "x", used: 7, limit: null, over: false },
+					{ key: "pmvas_scans_day", label: "y", limit: 2 },
+				],
+			}),
+		).toEqual({
+			cve: [
+				{ text: "7 hosts used", over: false },
+				{ text: "2 scans per host a day", over: false },
+			],
+		});
+		expect(planUsage({ licence: { plan: "pro" }, limits: [] })).toEqual({});
+	});
+});
+
+describe("planCells", () => {
+	it("replaces the PRO CVE text with the licence's own numbers only when PRO is current", () => {
+		const pro = (limits) => ({
+			state: "active",
+			licence: { plan: "pro" },
+			limits,
+		});
+		expect(
+			planCells(
+				pro([
+					{ key: "pmvas", label: "x", limit: 40 },
+					{ key: "pmvas_scans_day", label: "y", limit: 1 },
+				]),
+			),
+		).toEqual({ cve: "40 hosts including Macs, 1 scan per host a day" });
+		expect(planCells(pro([]))).toEqual({
+			cve: "Unlimited hosts, unlimited scans",
+		});
+		expect(
+			planCells({
+				state: "active",
+				licence: { plan: "community" },
+				limits: [],
 			}),
 		).toEqual({});
 	});

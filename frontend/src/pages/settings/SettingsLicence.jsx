@@ -15,15 +15,16 @@ import {
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import CountUp from "../../components/glass/CountUp";
-import { useGlassSegmented } from "../../components/glass/useGlassSegmented";
 import PageHeader, {
 	HeaderIconButton,
 } from "../../components/layout/PageHeader";
 import PlanComparison, {
 	currentPlan,
+	planCells,
 	planUsage,
 } from "../../components/licence/PlanComparison";
 import ModalPortal from "../../components/ui/ModalPortal";
+import SegmentedControl from "../../components/ui/SegmentedControl";
 import StatPill, { statPillGridClass } from "../../components/ui/StatPill";
 import TableShell from "../../components/ui/TableShell";
 import { useDialogFocus } from "../../components/ui/useDialogFocus";
@@ -131,6 +132,13 @@ const useClaimInstall = (status, onChanged) => {
 	const toast = useToast();
 	const confirm = useConfirm();
 	const [inspecting, setInspecting] = useState(false);
+	const mounted = useRef(true);
+	useEffect(() => {
+		mounted.current = true;
+		return () => {
+			mounted.current = false;
+		};
+	}, []);
 	const redeem = useMutation({
 		mutationFn: ({ code, entered }) => licenseAPI.redeemClaim(code, entered),
 		onSuccess: () => {
@@ -149,11 +157,16 @@ const useClaimInstall = (status, onChanged) => {
 			try {
 				info = (await licenseAPI.inspectClaim(code, entered)).data;
 			} catch (error) {
-				toast.error(licenseErrorMessage(error, "Could not check the licence"));
+				if (mounted.current) {
+					toast.error(
+						licenseErrorMessage(error, "Could not check the licence"),
+					);
+				}
 				return false;
 			} finally {
-				setInspecting(false);
+				if (mounted.current) setInspecting(false);
 			}
+			if (!mounted.current) return false;
 			if (!(await confirm(claimConfirmOptions(info, status)))) return false;
 			try {
 				await redeemAsync({ code, entered });
@@ -258,24 +271,100 @@ const Notice = ({ tone = "warning", children }) => {
 	);
 };
 
-const StatusCard = ({ status, onRelease, releasing }) => {
-	const toast = useToast();
-	const [copied, setCopied] = useState(false);
-	const badge = statusBadge(status);
+const StatusDetails = ({ status, withLabel = false, withExtras = false }) => {
 	const licence = status.licence;
 	const summary = statusSummary(status);
-	const flags = status.flags ?? [];
-	const mode = sourceLabel(status.source, licence?.mode);
-	const installId = status.install?.install_id;
-	const seats = status.seats ?? {};
-	const limits = visibleLimits(status.limits);
-	const notice = overLimitNotice(status, limits);
 	const community = licence?.plan === "community";
 	const displayLabel = licence ? licenceLabel(licence.label, licence.plan) : "";
 	const termEnd = community ? null : formatLicenceDate(licence?.term_end);
 	const documentEnd = formatLicenceDate(licence?.expires);
 	const supportText = licence ? supportTierText(status.support_tier) : null;
 	const lastChecked = status.online?.last_ok;
+	const planLine = licence
+		? [licence.plan && `${licence.plan} plan`, licence.customer]
+				.filter(Boolean)
+				.join(" · ")
+		: "";
+
+	return (
+		<div className="flex flex-col gap-1 text-sm text-secondary-700 dark:text-secondary-200">
+			{withLabel && displayLabel ? (
+				<p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-base font-medium text-secondary-900 dark:text-white">
+					<span className={licenceLabelClass(licence.label_colour)}>
+						{displayLabel}
+					</span>
+					{licence.customer && <span>{licence.customer}</span>}
+				</p>
+			) : (
+				licence &&
+				(displayLabel ? licence.customer : planLine) && (
+					<p
+						className={
+							withLabel
+								? "text-base font-medium text-secondary-900 dark:text-white"
+								: "font-medium text-secondary-900 dark:text-white"
+						}
+					>
+						{displayLabel ? licence.customer : planLine}
+					</p>
+				)
+			)}
+			{summary && <p>{summary}</p>}
+			{termEnd && (
+				<p>
+					Licence term ends {termEnd}
+					{status.days_left?.term != null &&
+						` (${daysText(status.days_left.term)} left)`}
+				</p>
+			)}
+			{documentEnd && status.state !== "invalid" && (
+				<p>
+					{licence?.mode === "online"
+						? `This copy is valid until ${documentEnd} and renews daily.`
+						: `This copy is valid until ${documentEnd}.`}
+					{licence?.mode === "online" &&
+						lastChecked &&
+						` Last checked ${formatRelativeTime(lastChecked)}.`}
+				</p>
+			)}
+			{withExtras && status.days_left?.grace != null && (
+				<p>Grace left: {daysText(status.days_left.grace)}</p>
+			)}
+			{supportText && <p>{supportText}</p>}
+			{withExtras && licence?.key_hint && (
+				<p>Licence key ending {licence.key_hint}</p>
+			)}
+			{status.managed && <p>Your licence is managed by PatchMon Cloud.</p>}
+			{status.source === "env_file" && (
+				<p>
+					Supplied by PATCHMON_LICENSE_FILE
+					{status.env_file_path ? (
+						<>
+							{" "}
+							at{" "}
+							<span className="font-mono break-all">
+								{status.env_file_path}
+							</span>
+						</>
+					) : null}
+					. Change the file and restart, or wait up to 15 minutes.
+				</p>
+			)}
+		</div>
+	);
+};
+
+const StatusCard = ({ status, onRelease, releasing }) => {
+	const toast = useToast();
+	const [copied, setCopied] = useState(false);
+	const badge = statusBadge(status);
+	const licence = status.licence;
+	const flags = status.flags ?? [];
+	const mode = sourceLabel(status.source, licence?.mode);
+	const installId = status.install?.install_id;
+	const seats = status.seats ?? {};
+	const limits = visibleLimits(status.limits);
+	const notice = overLimitNotice(status, limits);
 
 	const pillCount =
 		1 + limits.length + (status.days_left?.grace != null ? 1 : 0);
@@ -297,60 +386,7 @@ const StatusCard = ({ status, onRelease, releasing }) => {
 				{mode && <span className="badge-primary">{mode}</span>}
 			</div>
 
-			<div className="flex flex-col gap-1 text-sm text-secondary-700 dark:text-secondary-200">
-				{displayLabel ? (
-					<p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-base font-medium text-secondary-900 dark:text-white">
-						<span className={licenceLabelClass(licence.label_colour)}>
-							{displayLabel}
-						</span>
-						{licence.customer && <span>{licence.customer}</span>}
-					</p>
-				) : (
-					licence &&
-					(licence.plan || licence.customer) && (
-						<p className="text-base font-medium text-secondary-900 dark:text-white">
-							{[licence.plan && `${licence.plan} plan`, licence.customer]
-								.filter(Boolean)
-								.join(" · ")}
-						</p>
-					)
-				)}
-				{summary && <p>{summary}</p>}
-				{termEnd && (
-					<p>
-						Licence term ends {termEnd}
-						{status.days_left?.term != null &&
-							` (${daysText(status.days_left.term)} left)`}
-					</p>
-				)}
-				{documentEnd && status.state !== "invalid" && (
-					<p>
-						{licence?.mode === "online"
-							? `This copy is valid until ${documentEnd} and renews daily.`
-							: `This copy is valid until ${documentEnd}.`}
-						{licence?.mode === "online" &&
-							lastChecked &&
-							` Last checked ${formatRelativeTime(lastChecked)}.`}
-					</p>
-				)}
-				{supportText && <p>{supportText}</p>}
-				{status.managed && <p>Your licence is managed by PatchMon Cloud.</p>}
-				{status.source === "env_file" && (
-					<p>
-						Supplied by PATCHMON_LICENSE_FILE
-						{status.env_file_path ? (
-							<>
-								{" "}
-								at{" "}
-								<span className="font-mono break-all">
-									{status.env_file_path}
-								</span>
-							</>
-						) : null}
-						. Change the file and restart, or wait up to 15 minutes.
-					</p>
-				)}
-			</div>
+			<StatusDetails status={status} withLabel />
 
 			{flags
 				.filter((flag) => FLAG_TEXT[flag])
@@ -527,7 +563,6 @@ const StatusBar = ({
 	const badge = statusBadge(status);
 	const licence = status.licence;
 	const licensed = status.state !== "unlicensed" && Boolean(licence);
-	const summary = statusSummary(status);
 	const flags = status.flags ?? [];
 	const mode = sourceLabel(status.source, licence?.mode);
 	const installId = status.install?.install_id;
@@ -535,12 +570,7 @@ const StatusBar = ({
 	const limits = visibleLimits(status.limits);
 	const pillLimits = limits.filter((l) => !TABLE_LIMITS.includes(l.key));
 	const notice = overLimitNotice(status, limits);
-	const community = licence?.plan === "community";
 	const displayLabel = licence ? licenceLabel(licence.label, licence.plan) : "";
-	const termEnd = community ? null : formatLicenceDate(licence?.term_end);
-	const documentEnd = formatLicenceDate(licence?.expires);
-	const supportText = licence ? supportTierText(status.support_tier) : null;
-	const lastChecked = status.online?.last_ok;
 
 	const handleCopy = async () => {
 		const ok = await copyToClipboard(installId);
@@ -629,55 +659,7 @@ const StatusBar = ({
 				</div>
 			</div>
 
-			<div className="flex flex-col gap-1 text-sm text-secondary-700 dark:text-secondary-200">
-				{licence?.customer && (
-					<p className="font-medium text-secondary-900 dark:text-white">
-						{displayLabel
-							? licence.customer
-							: [licence.plan && `${licence.plan} plan`, licence.customer]
-									.filter(Boolean)
-									.join(" · ")}
-					</p>
-				)}
-				{summary && <p>{summary}</p>}
-				{termEnd && (
-					<p>
-						Licence term ends {termEnd}
-						{status.days_left?.term != null &&
-							` (${daysText(status.days_left.term)} left)`}
-					</p>
-				)}
-				{documentEnd && status.state !== "invalid" && (
-					<p>
-						{licence?.mode === "online"
-							? `This copy is valid until ${documentEnd} and renews daily.`
-							: `This copy is valid until ${documentEnd}.`}
-						{licence?.mode === "online" &&
-							lastChecked &&
-							` Last checked ${formatRelativeTime(lastChecked)}.`}
-					</p>
-				)}
-				{status.days_left?.grace != null && (
-					<p>Grace left: {daysText(status.days_left.grace)}</p>
-				)}
-				{supportText && <p>{supportText}</p>}
-				{licence?.key_hint && <p>Licence key ending {licence.key_hint}</p>}
-				{status.source === "env_file" && (
-					<p>
-						Supplied by PATCHMON_LICENSE_FILE
-						{status.env_file_path ? (
-							<>
-								{" "}
-								at{" "}
-								<span className="font-mono break-all">
-									{status.env_file_path}
-								</span>
-							</>
-						) : null}
-						. Change the file and restart, or wait up to 15 minutes.
-					</p>
-				)}
-			</div>
+			<StatusDetails status={status} withExtras />
 
 			{pillLimits.length > 0 && (
 				<div className={statPillGridClass(pillLimits.length)}>
@@ -785,7 +767,6 @@ const ApplyLicenceDialog = ({ status, onChanged, onClose }) => {
 		onChanged();
 		onClose();
 	};
-	const seg = useGlassSegmented([tab]);
 	const [key, setKey] = useState("");
 	const [claimCode, setClaimCode] = useState("");
 	const [downloading, setDownloading] = useState(false);
@@ -909,28 +890,12 @@ const ApplyLicenceDialog = ({ status, onChanged, onClose }) => {
 						</button>
 					</div>
 					<div className="px-6 py-4 flex flex-col gap-4">
-						<div
-							ref={seg.ref}
-							className="glass-segmented inline-flex w-fit gap-1 rounded-lg bg-secondary-100 p-1 dark:bg-secondary-700"
-							data-track
-						>
-							{seg.indicator}
-							{tabs.map((t) => (
-								<button
-									key={t.id}
-									type="button"
-									aria-pressed={tab === t.id}
-									onClick={() => setTab(t.id)}
-									className={`min-h-[44px] md:min-h-0 rounded-md px-4 py-1.5 text-sm font-medium transition-colors ${
-										tab === t.id
-											? "bg-white text-secondary-900 shadow-sm dark:bg-secondary-800 dark:text-white"
-											: "text-secondary-600 hover:text-secondary-900 dark:text-secondary-300 dark:hover:text-white"
-									}`}
-								>
-									{t.label}
-								</button>
-							))}
-						</div>
+						<SegmentedControl
+							ariaLabel="How to apply the licence"
+							value={tab}
+							options={tabs.map((t) => ({ value: t.id, label: t.label }))}
+							onChange={setTab}
+						/>
 
 						{tab === "key" &&
 							(onlineOff || !actions.activate ? (
@@ -1480,9 +1445,14 @@ const SettingsLicence = () => {
 	});
 	const planActions = {
 		...(plan === "community"
-			? { registered: signupAction("Register free", true) }
+			? {
+					registered: signupAction("Register free", true),
+					pro: signupAction("See prices", false),
+				}
 			: {}),
-		...(plan !== "pro" ? { pro: signupAction("See prices", false) } : {}),
+		...(plan === "registered"
+			? { pro: { label: "See prices", href: `${portalBase}/patchmon/pricing` } }
+			: {}),
 	};
 
 	return (
@@ -1502,6 +1472,7 @@ const SettingsLicence = () => {
 			<PlanComparison
 				current={plan}
 				notes={planUsage(status)}
+				currentCells={planCells(status)}
 				actions={planActions}
 			/>
 

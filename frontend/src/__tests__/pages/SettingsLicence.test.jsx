@@ -161,7 +161,7 @@ const renderPage = (status, url = "/settings/licence") => {
 
 const openApply = async (tab) => {
 	fireEvent.click(await screen.findByRole("button", { name: "Apply licence" }));
-	if (tab) fireEvent.click(screen.getByRole("button", { name: tab }));
+	if (tab) fireEvent.click(screen.getByRole("radio", { name: tab }));
 };
 
 describe("SettingsLicence states", () => {
@@ -792,7 +792,7 @@ describe("SettingsLicence states", () => {
 		expect(
 			screen.getByText("Online activation is turned off on this server."),
 		).toBeInTheDocument();
-		fireEvent.click(screen.getByRole("button", { name: "Claim code" }));
+		fireEvent.click(screen.getByRole("radio", { name: "Claim code" }));
 		expect(
 			screen.getByText("Online activation is turned off on this server."),
 		).toBeInTheDocument();
@@ -1011,19 +1011,112 @@ describe("SettingsLicence actions", () => {
 		renderPage(base);
 		await openApply();
 		const dialog = screen.getByRole("dialog", { name: "Apply licence" });
-		for (const tab of ["Licence key", "Offline file", "Claim code"]) {
-			expect(
-				within(dialog).getByRole("button", { name: tab }),
-			).toBeInTheDocument();
-		}
-		fireEvent.click(
-			within(dialog).getByRole("button", { name: "Offline file" }),
-		);
+		const group = within(dialog).getByRole("radiogroup", {
+			name: "How to apply the licence",
+		});
+		expect(
+			within(group)
+				.getAllByRole("radio")
+				.map((r) => r.textContent),
+		).toEqual(["Licence key", "Offline file", "Claim code"]);
+		const keyTab = within(group).getByRole("radio", { name: "Licence key" });
+		expect(keyTab).toHaveAttribute("aria-checked", "true");
+		fireEvent.keyDown(keyTab, { key: "ArrowRight" });
+		expect(
+			within(group).getByRole("radio", { name: "Offline file" }),
+		).toHaveAttribute("aria-checked", "true");
 		expect(
 			within(dialog).getByRole("button", { name: /Download licence request/ }),
 		).toBeInTheDocument();
 		fireEvent.keyDown(document, { key: "Escape" });
 		await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+	});
+
+	it("ignores a claim check that finishes after the dialog closed", async () => {
+		let inspected;
+		licenseAPI.inspectClaim.mockReturnValue(
+			new Promise((r) => {
+				inspected = r;
+			}),
+		);
+		renderPage(base);
+		await openApply("Claim code");
+		fireEvent.change(screen.getByLabelText("Enter claim code"), {
+			target: { value: "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB" },
+		});
+		fireEvent.click(screen.getByRole("button", { name: "Install" }));
+		fireEvent.keyDown(document, { key: "Escape" });
+		await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+		await act(async () =>
+			inspected({ data: { licensee: "Example Ltd", plan_label: "Pro" } }),
+		);
+		expect(confirm).not.toHaveBeenCalled();
+		expect(licenseAPI.redeemClaim).not.toHaveBeenCalled();
+	});
+
+	it("sends a licensed install to the pricing page from See prices", async () => {
+		publicSettings.value = {
+			admin_mode: false,
+			client_portal_url: "https://portal.example.invalid/",
+		};
+		renderPage({
+			...base,
+			state: "active",
+			source: "online",
+			licence: { ...licence, plan: "community", label: undefined },
+		});
+		const links = await screen.findAllByRole("link", { name: "See prices" });
+		for (const link of links) {
+			expect(link).toHaveAttribute(
+				"href",
+				"https://portal.example.invalid/patchmon/pricing",
+			);
+			expect(link).toHaveAttribute("target", "_blank");
+			expect(link).toHaveAttribute("rel", "noopener noreferrer");
+		}
+		expect(screen.queryByRole("button", { name: "See prices" })).toBeNull();
+	});
+
+	it("shows the licence's real CVE numbers when PRO is current and marks an overage", async () => {
+		renderPage({
+			...base,
+			state: "active",
+			source: "online",
+			licence,
+			limits: [
+				{
+					key: "pmvas",
+					label: "Hosts with CVE scanning or macOS",
+					module: "pmvas",
+					limit: 40,
+					used: 44,
+					over: true,
+					enforced: true,
+					external: true,
+				},
+				{
+					key: "pmvas_scans_day",
+					label: "CVE scans per host per day",
+					module: "pmvas",
+					limit: 3,
+					used: null,
+					enforced: true,
+					external: true,
+				},
+			],
+		});
+		expect(
+			(
+				await screen.findAllByText(
+					"40 hosts including Macs, 3 scans per host a day",
+				)
+			).length,
+		).toBeGreaterThan(0);
+		const used = screen.getAllByText("44 of 40 hosts used");
+		expect(used[0]).toHaveClass("text-danger-600");
+		expect(
+			screen.getAllByText("3 scans per host a day").length,
+		).toBeGreaterThan(0);
 	});
 
 	it("offers no Apply licence when nothing can be applied", async () => {

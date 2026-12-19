@@ -1,3 +1,4 @@
+import { visibleLimits } from "../../utils/licenceDisplay";
 import TableShell from "../ui/TableShell";
 
 export const PLAN_COLUMNS = [
@@ -61,19 +62,47 @@ export const currentPlan = (status) => {
 	return status.licence.plan === "community" ? "registered" : "pro";
 };
 
+const plural = (n, one, many) => (n === 1 ? one : many);
+
+const scansText = (n) => `${n} ${plural(n, "scan", "scans")} per host a day`;
+
 export const planUsage = (status) => {
-	const row = (status?.limits ?? []).find((l) => l?.key === "pmvas");
-	const scans = (status?.limits ?? []).find(
-		(l) => l?.key === "pmvas_scans_day",
-	);
-	const notes = {};
-	if (Number.isInteger(row?.used) && Number.isInteger(row?.limit)) {
-		notes.cve = [`${row.used} of ${row.limit} hosts used`];
+	const limits = visibleLimits(status?.limits);
+	const host = limits.find((l) => l.key === "pmvas");
+	const scans = limits.find((l) => l.key === "pmvas_scans_day");
+	const cve = [];
+	if (Number.isInteger(host?.used)) {
+		cve.push({
+			text: Number.isInteger(host.limit)
+				? `${host.used} of ${host.limit} hosts used`
+				: `${host.used} hosts used`,
+			over: Boolean(host.over),
+		});
 	}
-	if (status?.licence?.plan === "community" && scans?.limit === 1) {
-		notes.cve = [...(notes.cve ?? []), "Free: one scan per host a day"];
+	if (Number.isInteger(scans?.limit)) {
+		cve.push({
+			text:
+				status?.licence?.plan === "community" && scans.limit === 1
+					? "Free: one scan per host a day"
+					: scansText(scans.limit),
+			over: Boolean(scans.over),
+		});
 	}
-	return notes;
+	return cve.length > 0 ? { cve } : {};
+};
+
+export const planCells = (status) => {
+	if (currentPlan(status) !== "pro") return {};
+	const limits = visibleLimits(status?.limits);
+	const host = limits.find((l) => l.key === "pmvas");
+	const scans = limits.find((l) => l.key === "pmvas_scans_day");
+	const hosts = Number.isInteger(host?.limit)
+		? `${host.limit} hosts including Macs`
+		: "Unlimited hosts";
+	const perDay = Number.isInteger(scans?.limit)
+		? scansText(scans.limit)
+		: "unlimited scans";
+	return { cve: `${hosts}, ${perDay}` };
 };
 
 const columnTitle = (column, current) =>
@@ -83,6 +112,18 @@ const CURRENT_CELL = "bg-primary-50 dark:bg-primary-900/20";
 
 const Action = ({ column, current, actions }) => {
 	const action = actions?.[column.key];
+	if (action?.href) {
+		return (
+			<a
+				href={action.href}
+				target="_blank"
+				rel="noopener noreferrer"
+				className={`${action.primary ? "btn-primary" : "btn-outline"} min-h-[44px] w-full inline-flex items-center justify-center`}
+			>
+				{action.label}
+			</a>
+		);
+	}
 	if (action) {
 		return (
 			<button
@@ -110,10 +151,14 @@ const CellText = ({ text, notes }) => (
 		<span>{text}</span>
 		{(notes ?? []).map((note) => (
 			<span
-				key={note}
-				className="block text-xs text-secondary-500 dark:text-secondary-400"
+				key={note.text}
+				className={`block text-xs ${
+					note.over
+						? "font-medium text-danger-600 dark:text-danger-400"
+						: "text-secondary-500 dark:text-secondary-400"
+				}`}
 			>
-				{note}
+				{note.text}
 			</span>
 		))}
 	</>
@@ -122,6 +167,7 @@ const CellText = ({ text, notes }) => (
 const PlanComparison = ({
 	current = "community",
 	notes = {},
+	currentCells = {},
 	actions = {},
 	columns = PLAN_COLUMNS,
 	rows = PLAN_ROWS,
@@ -168,7 +214,10 @@ const PlanComparison = ({
 									}`}
 								>
 									<CellText
-										text={row.cells[column.key]}
+										text={
+											(column.key === current && currentCells[row.key]) ||
+											row.cells[column.key]
+										}
 										notes={column.key === current ? notes[row.key] : undefined}
 									/>
 								</td>
@@ -195,6 +244,7 @@ const PlanComparison = ({
 			{columns.map((column) => (
 				<div
 					key={column.key}
+					aria-current={column.key === current ? "true" : undefined}
 					className={`rounded-lg border p-3 flex flex-col gap-2 ${
 						column.key === current
 							? "border-primary-300 ring-1 ring-primary-300 dark:border-primary-700 dark:ring-primary-700"
@@ -212,7 +262,10 @@ const PlanComparison = ({
 								</dt>
 								<dd className="text-right text-secondary-900 dark:text-white">
 									<CellText
-										text={row.cells[column.key]}
+										text={
+											(column.key === current && currentCells[row.key]) ||
+											row.cells[column.key]
+										}
 										notes={column.key === current ? notes[row.key] : undefined}
 									/>
 								</dd>
