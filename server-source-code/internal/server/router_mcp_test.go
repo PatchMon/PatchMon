@@ -203,6 +203,10 @@ func TestMCPGateMatrixThroughRouter(t *testing.T) {
 		if out := m.do("POST", "/oauth/token", "", "", https); out.Code == 404 || out.Header().Get("Strict-Transport-Security") == "" {
 			t.Fatalf("token endpoint: %d hsts %q", out.Code, out.Header().Get("Strict-Transport-Security"))
 		}
+		form := map[string]string{"Content-Type": "application/x-www-form-urlencoded"}
+		if out := m.do("POST", "/oauth/token", "", "a="+strings.Repeat("x", 16<<10-1), form); out.Code != http.StatusRequestEntityTooLarge {
+			t.Fatalf("oversized token body: %d %s", out.Code, out.Body.String())
+		}
 		if out := m.do("POST", "/mcp", "", `{}`, nil); out.Code != 401 || out.Header().Get("WWW-Authenticate") == "" {
 			t.Fatalf("mcp without token: %d", out.Code)
 		}

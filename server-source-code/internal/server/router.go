@@ -391,6 +391,7 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 			r.Group(func(r chi.Router) {
 				r.Use(middleware.RateLimitFixed(redisResolver, "oauth", cfg.MCPOAuthRateLimitMax, time.Duration(cfg.MCPOAuthRateLimitWindowMs)*time.Millisecond))
 				r.Use(mcp.Gate)
+				r.Use(mcpserver.BoundOAuthInput)
 				r.Method(http.MethodGet, "/oauth/authorize", mcp.AuthorizationEntry(browserAuth))
 				r.Method(http.MethodPost, "/oauth/authorize", mcp.AuthorizationEntry(browserAuth))
 				r.Post("/oauth/token", mcp.Token)
