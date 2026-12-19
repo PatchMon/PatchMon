@@ -25,12 +25,13 @@ func TestSelfHostedLapsedLicenceNeverCapsHosts(t *testing.T) {
 }
 
 func TestCloudLapsedLicenceFallsBackToTheRegistryCap(t *testing.T) {
-	ten := 10
+	ten, five := 10, 5
 	capped := payload([]string{"core", "macos"}, 30)
+	capped.MaxHosts = &five
 	for _, st := range []State{StateUnlicensed, StateReadOnly, StateInvalid} {
 		e := merge(&hostctx.Entry{MaxHosts: &ten}, Verified{State: st, Modules: capped.Modules, Payload: capped})
-		if got := e.BlockingMaxHosts(); got == nil || *got != 10 {
-			t.Fatalf("%s: a Cloud context must fall back to the registry cap of 10, got %v", st, got)
+		if got := e.BlockingMaxHosts(); got == nil || *got != 10 || e.LicenceMaxHosts != nil || e.MaxHosts == nil || *e.MaxHosts != 10 {
+			t.Fatalf("%s: a Cloud context must fall back to the registry cap of 10, got blocking %v max %v licence %v", st, got, e.MaxHosts, e.LicenceMaxHosts)
 		}
 	}
 }
