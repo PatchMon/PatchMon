@@ -370,6 +370,9 @@ func NewScheduler(opts asynq.RedisClientOpt, db *database.DB, log *slog.Logger) 
 	if _, err := scheduler.Register("0 6 * * *", metricsSendTask, asynq.Queue(QueueMetricsSend), asynq.Retention(AutomationRetention)); err != nil {
 		return nil, err
 	}
+	if err := registerModuleSchedules(scheduler); err != nil {
+		return nil, err
+	}
 
 	// Scheduled reports use event-driven enqueue (self-chaining after each run).
 	// This hourly fallback catches any reports missed during restarts or edge cases.
