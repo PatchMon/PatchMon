@@ -116,11 +116,30 @@ describe("ProBadge", () => {
 
 	it("shows Community Registered for the free licence without a label", () => {
 		state.entitlements = { edition: "pro", plan: "community", ui: {} };
-		const { container } = render(<ProBadge />);
-		expect(container.textContent).toBe("Community Registered");
-		expect(
-			screen.getByRole("img", { name: "PatchMon Community Registered" }),
-		).toBeInTheDocument();
+		const { container, unmount } = render(<ProBadge />);
+		expect(container.textContent).toBe("Registered");
+		const badge = screen.getByRole("img", {
+			name: "PatchMon Community Registered",
+		});
+		expect(badge).toHaveAttribute("title", "PatchMon Community Registered");
+		unmount();
+		expect(render(<ProBadge compact />).container.textContent).toBe("CR");
+	});
+
+	it("caps the expanded badge so a long label cannot squeeze the logo", () => {
+		state.entitlements = {
+			edition: "pro",
+			plan: "pro",
+			label: "Enterprise Cloud Unlimited",
+			ui: {},
+		};
+		render(<ProBadge />);
+		const badge = screen.getByRole("img", {
+			name: "PatchMon Enterprise Cloud Unlimited",
+		});
+		expect(badge.className.split(/\s+/)).toEqual(
+			expect.arrayContaining(["max-w-[4.75rem]", "truncate"]),
+		);
 	});
 
 	it("prefers the licence label on the free plan, and keeps paid labels", () => {
