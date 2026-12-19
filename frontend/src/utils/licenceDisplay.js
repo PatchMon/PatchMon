@@ -94,6 +94,19 @@ export const FLAG_TEXT = {
 	refresh_failing: "The last attempts to renew this licence online failed.",
 };
 
+export const overLimitNoticeText = (status, limits) => {
+	if (status?.managed === true || status?.seats?.over) {
+		return "You are over a licence limit. New hosts are refused until you remove hosts or raise the limit. Hosts above the limit are read-only.";
+	}
+	const labels = (limits ?? [])
+		.filter((l) => l?.over && l.enforced !== false && l.label)
+		.map((l) => l.label);
+	if (labels.length === 0) {
+		return "You are over a licence limit. Remove hosts or raise the limit.";
+	}
+	return `You are over a licence limit: ${labels.join(", ")}. Remove hosts that use ${labels.length === 1 ? "it" : "them"}, or raise the limit.`;
+};
+
 export const visibleLimits = (limits) =>
 	(limits ?? []).filter(
 		(l) => l?.label && (l.flag || l.limit != null || l.used != null),

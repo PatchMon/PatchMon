@@ -433,6 +433,18 @@ describe("SettingsLicence states", () => {
 		expect(screen.queryByText(/read-only\./)).toBeNull();
 	});
 
+	it("uses the refused wording for an unmanaged context over its host cap", async () => {
+		renderPage({
+			...base,
+			managed: false,
+			seats: { ...base.seats, active_hosts_30d: 30, max_hosts: 25, over: true },
+		});
+		expect(
+			await screen.findByText(/New hosts are refused until you remove hosts/),
+		).toBeInTheDocument();
+		expect(screen.queryByText(/limit: \./)).toBeNull();
+	});
+
 	it("hides the over-limit line on a managed licence", async () => {
 		renderPage({
 			...base,

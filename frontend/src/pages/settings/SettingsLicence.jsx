@@ -39,6 +39,7 @@ import {
 	limitValueText,
 	moduleSourceText,
 	moduleStateBadge,
+	overLimitNoticeText,
 	poolIncludedText,
 	poolUsageText,
 	sourceLabel,
@@ -407,14 +408,7 @@ const StatusCard = ({ status, onRelease, releasing }) => {
 			</div>
 
 			{(seats.over || limits.some((l) => l.over)) && (
-				<Notice tone="danger">
-					{status.managed === true
-						? "You are over a licence limit. New hosts are refused until you remove hosts or raise the limit. Hosts above the limit are read-only."
-						: `You are over a licence limit: ${limits
-								.filter((l) => l.over)
-								.map((l) => l.label)
-								.join(", ")}. Remove hosts that use it, or raise the limit.`}
-				</Notice>
+				<Notice tone="danger">{overLimitNoticeText(status, limits)}</Notice>
 			)}
 
 			<div className="flex flex-col gap-3 border-t border-secondary-200 dark:border-secondary-600 pt-4 sm:flex-row sm:items-end sm:justify-between">
