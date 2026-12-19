@@ -1911,7 +1911,7 @@ The wizard has up to six steps. Some are skipped depending on your deployment mo
 | 5 | Get in Touch (community links) | Yes |
 | 6 | Activate (licence choice, skippable) | Only shown on a self-hosted install without a licence |
 
-Self-hosted users see all six steps. PatchMon Cloud users skip steps 3 and 6 (the server URL is set for you) and may see fewer of the others depending on branding.
+Self-hosted installs without a licence see all six steps. PatchMon Cloud users skip steps 3 and 6 (the server URL is set for you) and may see fewer of the others depending on branding.
 
 ---
 

@@ -1,5 +1,5 @@
 import { Gift, RefreshCw, Rocket, ShieldCheck } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useSettings } from "../../contexts/SettingsContext";
 import { licenseAPI } from "../../utils/api";
 import {
@@ -8,23 +8,10 @@ import {
 	startSignup,
 } from "../../utils/licenceSignup";
 
-export const WIZARD_SIGNUP_KEY = "patchmon.licence.signup_from_wizard";
-
-export const markSignupFromWizard = () => {
-	try {
-		sessionStorage.setItem(WIZARD_SIGNUP_KEY, "1");
-	} catch {}
-};
-
-export const takeSignupFromWizard = () => {
-	try {
-		const from = sessionStorage.getItem(WIZARD_SIGNUP_KEY) === "1";
-		sessionStorage.removeItem(WIZARD_SIGNUP_KEY);
-		return from;
-	} catch {
-		return false;
-	}
-};
+export {
+	takeSignupFromWizard,
+	WIZARD_SIGNUP_KEY,
+} from "../../utils/licenceSignup";
 
 const loadLicence = async () => {
 	const [status, entitlements] = await Promise.all([
@@ -65,6 +52,8 @@ const Card = ({ icon: Icon, title, children, action, onClick, primary }) => (
 const ActivateStep = ({ adminMode, onFinish }) => {
 	const { settings } = useSettings();
 	const [licence, setLicence] = useState(null);
+	const onFinishRef = useRef(onFinish);
+	onFinishRef.current = onFinish;
 
 	useEffect(() => {
 		let cancelled = false;
@@ -72,15 +61,15 @@ const ActivateStep = ({ adminMode, onFinish }) => {
 			.then((data) => {
 				if (cancelled) return;
 				if (activateAllowed(data, adminMode)) setLicence(data);
-				else onFinish();
+				else onFinishRef.current();
 			})
 			.catch(() => {
-				if (!cancelled) onFinish();
+				if (!cancelled) onFinishRef.current();
 			});
 		return () => {
 			cancelled = true;
 		};
-	}, [adminMode, onFinish]);
+	}, [adminMode]);
 
 	if (!licence) {
 		return (
@@ -91,12 +80,12 @@ const ActivateStep = ({ adminMode, onFinish }) => {
 	}
 
 	const signup = () => {
-		markSignupFromWizard();
 		onFinish({ leaving: true });
 		startSignup(
 			portalBaseURL(settings),
 			licence.status.install.install_id,
 			installUsage(licence.status),
+			{ fromWizard: true },
 		);
 	};
 

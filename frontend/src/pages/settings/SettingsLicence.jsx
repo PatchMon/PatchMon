@@ -22,7 +22,6 @@ import { RegisterCard } from "../../components/licence/RegisterPrompt";
 import StatPill, { statPillGridClass } from "../../components/ui/StatPill";
 import TableShell from "../../components/ui/TableShell";
 import LicenceLimitLink from "../../components/vulnerabilities/LicenceLimitLink";
-import { takeSignupFromWizard } from "../../components/wizard/ActivateStep";
 import { useAuth } from "../../contexts/AuthContext";
 import { useConfirm } from "../../contexts/ConfirmContext";
 import { useSettings } from "../../contexts/SettingsContext";
@@ -39,6 +38,7 @@ import {
 	clientPortalURL as portalURLFrom,
 	SIGNUP_STATE_KEY,
 	startSignup,
+	takeSignupFromWizard,
 } from "../../utils/licenceSignup";
 
 export {

@@ -80,6 +80,29 @@ describe("ActivateStep", () => {
 		},
 	);
 
+	it("reads the licence once even when onFinish changes between renders", async () => {
+		const { rerender } = render(
+			<ActivateStep adminMode={false} onFinish={vi.fn()} />,
+		);
+		rerender(<ActivateStep adminMode={false} onFinish={vi.fn()} />);
+		rerender(<ActivateStep adminMode={false} onFinish={vi.fn()} />);
+		await screen.findByRole("heading", { name: "Continue as Community" });
+		expect(licenseAPI.getStatus).toHaveBeenCalledTimes(1);
+		expect(licenseAPI.getEntitlements).toHaveBeenCalledTimes(1);
+	});
+
+	it("finishes through the latest onFinish", async () => {
+		setLicence(STATUS, { cloud: true });
+		const first = vi.fn();
+		const latest = vi.fn();
+		const { rerender } = render(
+			<ActivateStep adminMode={false} onFinish={first} />,
+		);
+		rerender(<ActivateStep adminMode={false} onFinish={latest} />);
+		await waitFor(() => expect(latest).toHaveBeenCalledWith());
+		expect(first).not.toHaveBeenCalled();
+	});
+
 	it("never blocks setup when the licence cannot be read", async () => {
 		licenseAPI.getStatus.mockRejectedValue(new Error("down"));
 		const onFinish = vi.fn();

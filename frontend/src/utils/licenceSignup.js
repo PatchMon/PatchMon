@@ -1,4 +1,5 @@
 export const SIGNUP_STATE_KEY = "patchmon.licence.signup_state";
+export const WIZARD_SIGNUP_KEY = "patchmon.licence.signup_from_wizard";
 const DEFAULT_PORTAL = "https://portal.patchmon.net";
 const MAX_USAGE_PARAM = 100000;
 
@@ -42,10 +43,27 @@ export const signupURL = (portalBase, installId, returnURL, state, usage) => {
 	return `${portalBase}/customer-signup?${params.toString()}`;
 };
 
-export const startSignup = (portalBase, installId, usage) => {
+export const takeSignupFromWizard = () => {
+	try {
+		const from = sessionStorage.getItem(WIZARD_SIGNUP_KEY) === "1";
+		sessionStorage.removeItem(WIZARD_SIGNUP_KEY);
+		return from;
+	} catch {
+		return false;
+	}
+};
+
+export const startSignup = (
+	portalBase,
+	installId,
+	usage,
+	{ fromWizard = false } = {},
+) => {
 	const state = newSignupState();
 	try {
 		sessionStorage.setItem(SIGNUP_STATE_KEY, state);
+		if (fromWizard) sessionStorage.setItem(WIZARD_SIGNUP_KEY, "1");
+		else sessionStorage.removeItem(WIZARD_SIGNUP_KEY);
 	} catch {}
 	window.location.assign(
 		signupURL(portalBase, installId, window.location.origin, state, usage),
