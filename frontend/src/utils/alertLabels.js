@@ -35,6 +35,8 @@ export const EVENT_TYPE_OPTIONS = [
 		value: "host_pending_updates_exceeded",
 		label: "Pending updates threshold exceeded",
 	},
+	{ value: "vuln_cve_escalated", label: "CVE risk raised" },
+	{ value: "vuln_fix_available", label: "CVE fix available" },
 	{ value: "user_login", label: "User login" },
 	{ value: "user_login_failed", label: "Failed login attempt" },
 	{ value: "account_locked", label: "Account locked" },

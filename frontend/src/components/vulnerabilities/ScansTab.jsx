@@ -43,6 +43,7 @@ const TRIGGER_LABELS = {
 	scheduled: "Daily",
 	agent: "Agent",
 	report: "Agent report",
+	feed: "CVE update",
 };
 
 const triggerLabel = (t) => TRIGGER_LABELS[t] || t || "-";

@@ -325,3 +325,72 @@ SELECT id FROM vuln_cves WHERE id = ANY(@ids::text[]) AND doc <> '{}'::jsonb;
 -- name: ListRecentVulnManualRequests :many
 SELECT host_id FROM vuln_manual_requests
 WHERE host_id = ANY(@host_ids::text[]) AND requested_at > NOW() - INTERVAL '60 minutes';
+
+-- name: GetVulnFeedState :one
+SELECT cursor, next_poll_at, status, stopped_licence, failures, last_error, last_polled_at, last_success_at
+FROM vuln_feed_state WHERE id = 1;
+
+-- name: SaveVulnFeedState :exec
+INSERT INTO vuln_feed_state (id, next_poll_at, status, stopped_licence, failures, last_error, last_polled_at, last_success_at, updated_at)
+VALUES (1, @next_poll_at, @status, sqlc.narg(stopped_licence), @failures, sqlc.narg(last_error), sqlc.narg(last_polled_at), sqlc.narg(last_success_at), NOW())
+ON CONFLICT (id) DO UPDATE SET
+    next_poll_at = EXCLUDED.next_poll_at,
+    status = EXCLUDED.status,
+    stopped_licence = EXCLUDED.stopped_licence,
+    failures = EXCLUDED.failures,
+    last_error = EXCLUDED.last_error,
+    last_polled_at = EXCLUDED.last_polled_at,
+    last_success_at = EXCLUDED.last_success_at,
+    updated_at = NOW();
+
+-- name: SetVulnFeedCursor :exec
+INSERT INTO vuln_feed_state (id, cursor, updated_at) VALUES (1, sqlc.narg(cursor), NOW())
+ON CONFLICT (id) DO UPDATE SET cursor = EXCLUDED.cursor, updated_at = NOW();
+
+-- name: ListHeldVulnCves :many
+SELECT id, severity, cvss, kev, kev_ransomware, has_exploit, rejected
+FROM vuln_cves WHERE id = ANY(@ids::text[]);
+
+-- name: ApplyVulnCveChange :exec
+UPDATE vuln_cves SET
+    severity = @severity,
+    cvss = sqlc.narg(cvss),
+    kev = @kev,
+    kev_ransomware = @kev_ransomware,
+    has_exploit = @has_exploit,
+    rejected = @rejected
+WHERE id = @id;
+
+-- name: ListVulnCveHostSample :many
+SELECT s.cve_id, s.host_id, s.hostname, s.total::int AS total
+FROM (
+    SELECT hv.cve_id, hv.host_id, h.friendly_name AS hostname,
+           COUNT(*) OVER (PARTITION BY hv.cve_id) AS total,
+           ROW_NUMBER() OVER (PARTITION BY hv.cve_id ORDER BY h.friendly_name, hv.host_id) AS rn
+    FROM (SELECT DISTINCT cve_id, host_id FROM host_vulnerabilities WHERE cve_id = ANY(@ids::text[])) hv
+    JOIN hosts h ON h.id = hv.host_id
+) s
+WHERE s.rn <= @per_cve::bigint
+ORDER BY s.cve_id, s.rn;
+
+-- name: ListVulnHostsForCves :many
+SELECT DISTINCT host_id FROM host_vulnerabilities WHERE cve_id = ANY(@ids::text[]);
+
+-- name: DeleteHostVulnerabilitiesForCves :exec
+DELETE FROM host_vulnerabilities WHERE cve_id = ANY(@ids::text[]);
+
+-- name: InvalidateVulnMatchCacheForCves :exec
+DELETE FROM vuln_match_cache c
+WHERE EXISTS (SELECT 1 FROM jsonb_array_elements(c.hits) h WHERE h->>'id' = ANY(@ids::text[]));
+
+-- name: ListVulnCveIDsAfter :many
+SELECT id FROM vuln_cves WHERE id > @after ORDER BY id LIMIT @lim;
+
+-- name: ListRejectedVulnCveIDs :many
+SELECT id FROM vuln_cves WHERE id = ANY(@ids::text[]) AND rejected;
+
+-- name: ListVulnRescanHosts :many
+SELECT vi.host_id FROM vuln_inventories vi
+WHERE vi.host_id = ANY(@host_ids::text[])
+  AND NOT EXISTS (SELECT 1 FROM vuln_scans s WHERE s.host_id = vi.host_id AND s.status = 'matching')
+ORDER BY vi.host_id;

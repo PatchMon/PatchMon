@@ -4,6 +4,7 @@ package vuln
 import (
 	"context"
 	"net/http"
+	"time"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/license"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
@@ -30,6 +31,23 @@ func Register(lic *license.Service) {
 		Weight: 1,
 		Handler: func(o queue.MuxOpts) asynq.Handler {
 			return &matcher{defaultDB: o.DB, poolCache: o.PoolCache, lic: lic, api: client, queue: o.QueueClient, log: o.Log}
+		},
+	})
+	queue.RegisterModuleTask(queue.ModuleTask{
+		Type:   taskFeedSweep,
+		Queue:  queueVulnFeed,
+		Weight: 1,
+		Cron:   "* * * * *",
+		Unique: 55 * time.Second,
+		Handler: func(o queue.MuxOpts) asynq.Handler {
+			return &feedSweeper{defaultDB: o.DB, poolCache: o.PoolCache, lic: lic, api: client, queue: o.QueueClient, log: o.Log, now: func() time.Time { return time.Now().UTC() }}
+		},
+	})
+	queue.RegisterModuleTask(queue.ModuleTask{
+		Type:  taskFeedPoll,
+		Queue: queueVulnFeed,
+		Handler: func(o queue.MuxOpts) asynq.Handler {
+			return &feedWorker{defaultDB: o.DB, poolCache: o.PoolCache, lic: lic, api: client, queue: o.QueueClient, emit: o.Emit, log: o.Log}
 		},
 	})
 	queue.RegisterModuleTask(queue.ModuleTask{

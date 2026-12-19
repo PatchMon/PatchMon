@@ -1322,6 +1322,20 @@ type VulnCfe struct {
 	FullDoc        []byte             `json:"full_doc"`
 	FullFetchedAt  pgtype.Timestamptz `json:"full_fetched_at"`
 	FetchedAt      pgtype.Timestamptz `json:"fetched_at"`
+	Rejected       bool               `json:"rejected"`
+}
+
+type VulnFeedState struct {
+	ID             int16              `json:"id"`
+	Cursor         *string            `json:"cursor"`
+	NextPollAt     pgtype.Timestamptz `json:"next_poll_at"`
+	Status         string             `json:"status"`
+	StoppedLicence *string            `json:"stopped_licence"`
+	Failures       int32              `json:"failures"`
+	LastError      *string            `json:"last_error"`
+	LastPolledAt   pgtype.Timestamptz `json:"last_polled_at"`
+	LastSuccessAt  pgtype.Timestamptz `json:"last_success_at"`
+	UpdatedAt      pgtype.Timestamptz `json:"updated_at"`
 }
 
 type VulnHostState struct {

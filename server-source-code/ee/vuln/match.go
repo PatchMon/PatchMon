@@ -244,7 +244,10 @@ func (m *matcher) run(ctx context.Context, d *database.DB, p matchPayload) (matc
 			known[id] = true
 		}
 	}
-	rows := classify(items, hits, newestVersion, known)
+	rows, err := dropRejected(ctx, q, classify(items, hits, newestVersion, known))
+	if err != nil {
+		return st, err
+	}
 	st.cves = countDistinct(rows)
 	for _, r := range rows {
 		if r.Source == "kernel" && r.Status == statusFixable {
@@ -916,6 +919,24 @@ func loadCVEInfo(ctx context.Context, q *db.Queries, ids []string) (map[string]c
 		out[c.ID] = ci
 	}
 	return out, nil
+}
+
+func dropRejected(ctx context.Context, q *db.Queries, rows []vulnRow) ([]vulnRow, error) {
+	ids := make([]string, 0, len(rows))
+	for _, r := range rows {
+		ids = append(ids, r.CVE)
+	}
+	if len(ids) == 0 {
+		return rows, nil
+	}
+	rejected, err := q.ListRejectedVulnCveIDs(ctx, uniq(ids))
+	if err != nil {
+		return nil, fmt.Errorf("load rejected cves: %w", err)
+	}
+	if len(rejected) == 0 {
+		return rows, nil
+	}
+	return slices.DeleteFunc(rows, func(r vulnRow) bool { return slices.Contains(rejected, r.CVE) }), nil
 }
 
 func countDistinct(rows []vulnRow) int {

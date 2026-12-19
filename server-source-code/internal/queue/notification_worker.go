@@ -1275,6 +1275,20 @@ func (h *NotificationDeliverHandler) hasActiveMatchingAlert(ctx context.Context,
 				return true
 			}
 		}
+	case "vuln_cve_escalated", "vuln_fix_available":
+		key := nocMetaStr(p.Metadata, "dedupe_key")
+		if key == "" {
+			return false
+		}
+		for _, a := range active {
+			var m map[string]interface{}
+			if len(a.Metadata) > 0 {
+				_ = json.Unmarshal(a.Metadata, &m)
+			}
+			if k, _ := m["dedupe_key"].(string); k == key {
+				return true
+			}
+		}
 	case "container_stopped", "container_started":
 		containerID := nocMetaStr(p.Metadata, "container_id")
 		if containerID == "" {
