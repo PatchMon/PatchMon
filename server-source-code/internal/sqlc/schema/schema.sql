@@ -1251,7 +1251,11 @@ CREATE TABLE IF NOT EXISTS vuln_cves (
     doc JSONB NOT NULL,
     full_doc JSONB,
     full_fetched_at TIMESTAMPTZ,
-    fetched_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    fetched_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    rejected BOOLEAN NOT NULL DEFAULT FALSE,
+    exploit_sources TEXT[],
+    fixed_in_count INTEGER,
+    windows_fixes_count INTEGER
 );
 
 CREATE TABLE IF NOT EXISTS host_vulnerabilities (
@@ -1338,6 +1342,22 @@ CREATE TABLE IF NOT EXISTS vuln_lookup_log (
     fetched_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 CREATE INDEX IF NOT EXISTS vuln_lookup_log_fetched_idx ON vuln_lookup_log (fetched_at);
+
+CREATE TABLE IF NOT EXISTS vuln_feed_state (
+    id SMALLINT PRIMARY KEY DEFAULT 1 CHECK (id = 1),
+    cursor TEXT,
+    next_poll_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    status TEXT NOT NULL DEFAULT 'new',
+    stopped_licence TEXT,
+    failures INTEGER NOT NULL DEFAULT 0,
+    last_error TEXT,
+    last_polled_at TIMESTAMPTZ,
+    last_success_at TIMESTAMPTZ,
+    resync_active BOOLEAN NOT NULL DEFAULT FALSE,
+    resync_after TEXT NOT NULL DEFAULT '',
+    resync_cursor TEXT,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
 ALTER TABLE host_vulnerabilities DROP CONSTRAINT IF EXISTS host_vulnerabilities_pkey;
 ALTER TABLE host_vulnerabilities ADD CONSTRAINT host_vulnerabilities_pkey PRIMARY KEY (host_id, cve_id, package_name, source_package);
 

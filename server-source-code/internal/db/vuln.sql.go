@@ -11,6 +11,49 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const applyVulnCveChange = `-- name: ApplyVulnCveChange :exec
+UPDATE vuln_cves SET
+    severity = $1,
+    cvss = $2,
+    kev = $3,
+    kev_ransomware = $4,
+    has_exploit = $5,
+    rejected = $6,
+    exploit_sources = $7::text[],
+    fixed_in_count = $8::int,
+    windows_fixes_count = $9::int
+WHERE id = $10
+`
+
+type ApplyVulnCveChangeParams struct {
+	Severity          string   `json:"severity"`
+	Cvss              *float32 `json:"cvss"`
+	Kev               bool     `json:"kev"`
+	KevRansomware     bool     `json:"kev_ransomware"`
+	HasExploit        bool     `json:"has_exploit"`
+	Rejected          bool     `json:"rejected"`
+	ExploitSources    []string `json:"exploit_sources"`
+	FixedInCount      *int32   `json:"fixed_in_count"`
+	WindowsFixesCount *int32   `json:"windows_fixes_count"`
+	ID                string   `json:"id"`
+}
+
+func (q *Queries) ApplyVulnCveChange(ctx context.Context, arg ApplyVulnCveChangeParams) error {
+	_, err := q.db.Exec(ctx, applyVulnCveChange,
+		arg.Severity,
+		arg.Cvss,
+		arg.Kev,
+		arg.KevRansomware,
+		arg.HasExploit,
+		arg.Rejected,
+		arg.ExploitSources,
+		arg.FixedInCount,
+		arg.WindowsFixesCount,
+		arg.ID,
+	)
+	return err
+}
+
 const claimVulnHostSlot = `-- name: ClaimVulnHostSlot :one
 WITH ins AS (
     INSERT INTO vuln_host_state (host_id, last_scan_at)
@@ -66,6 +109,15 @@ func (q *Queries) CountVulnScans(ctx context.Context, hostID *string) (int64, er
 	var count int64
 	err := row.Scan(&count)
 	return count, err
+}
+
+const deleteHostVulnerabilitiesForCves = `-- name: DeleteHostVulnerabilitiesForCves :exec
+DELETE FROM host_vulnerabilities WHERE cve_id = ANY($1::text[])
+`
+
+func (q *Queries) DeleteHostVulnerabilitiesForCves(ctx context.Context, ids []string) error {
+	_, err := q.db.Exec(ctx, deleteHostVulnerabilitiesForCves, ids)
+	return err
 }
 
 const deleteStaleHostFindings = `-- name: DeleteStaleHostFindings :exec
@@ -170,9 +222,28 @@ SELECT id, severity, cvss, cvss_vector, epss, epss_percentile, kev, kev_ransomwa
 FROM vuln_cves WHERE id = $1
 `
 
-func (q *Queries) GetVulnCve(ctx context.Context, id string) (VulnCfe, error) {
+type GetVulnCveRow struct {
+	ID             string             `json:"id"`
+	Severity       string             `json:"severity"`
+	Cvss           *float32           `json:"cvss"`
+	CvssVector     *string            `json:"cvss_vector"`
+	Epss           *float32           `json:"epss"`
+	EpssPercentile *float32           `json:"epss_percentile"`
+	Kev            bool               `json:"kev"`
+	KevRansomware  bool               `json:"kev_ransomware"`
+	HasExploit     bool               `json:"has_exploit"`
+	Remote         bool               `json:"remote"`
+	Published      pgtype.Timestamptz `json:"published"`
+	Summary        *string            `json:"summary"`
+	Doc            []byte             `json:"doc"`
+	FullDoc        []byte             `json:"full_doc"`
+	FullFetchedAt  pgtype.Timestamptz `json:"full_fetched_at"`
+	FetchedAt      pgtype.Timestamptz `json:"fetched_at"`
+}
+
+func (q *Queries) GetVulnCve(ctx context.Context, id string) (GetVulnCveRow, error) {
 	row := q.db.QueryRow(ctx, getVulnCve, id)
-	var i VulnCfe
+	var i GetVulnCveRow
 	err := row.Scan(
 		&i.ID,
 		&i.Severity,
@@ -190,6 +261,45 @@ func (q *Queries) GetVulnCve(ctx context.Context, id string) (VulnCfe, error) {
 		&i.FullDoc,
 		&i.FullFetchedAt,
 		&i.FetchedAt,
+	)
+	return i, err
+}
+
+const getVulnFeedState = `-- name: GetVulnFeedState :one
+SELECT cursor, next_poll_at, status, stopped_licence, failures, last_error, last_polled_at, last_success_at,
+       resync_active, resync_after, resync_cursor
+FROM vuln_feed_state WHERE id = 1
+`
+
+type GetVulnFeedStateRow struct {
+	Cursor         *string            `json:"cursor"`
+	NextPollAt     pgtype.Timestamptz `json:"next_poll_at"`
+	Status         string             `json:"status"`
+	StoppedLicence *string            `json:"stopped_licence"`
+	Failures       int32              `json:"failures"`
+	LastError      *string            `json:"last_error"`
+	LastPolledAt   pgtype.Timestamptz `json:"last_polled_at"`
+	LastSuccessAt  pgtype.Timestamptz `json:"last_success_at"`
+	ResyncActive   bool               `json:"resync_active"`
+	ResyncAfter    string             `json:"resync_after"`
+	ResyncCursor   *string            `json:"resync_cursor"`
+}
+
+func (q *Queries) GetVulnFeedState(ctx context.Context) (GetVulnFeedStateRow, error) {
+	row := q.db.QueryRow(ctx, getVulnFeedState)
+	var i GetVulnFeedStateRow
+	err := row.Scan(
+		&i.Cursor,
+		&i.NextPollAt,
+		&i.Status,
+		&i.StoppedLicence,
+		&i.Failures,
+		&i.LastError,
+		&i.LastPolledAt,
+		&i.LastSuccessAt,
+		&i.ResyncActive,
+		&i.ResyncAfter,
+		&i.ResyncCursor,
 	)
 	return i, err
 }
@@ -311,6 +421,16 @@ func (q *Queries) InsertVulnScan(ctx context.Context, arg InsertVulnScanParams) 
 		arg.Trigger,
 		arg.Status,
 	)
+	return err
+}
+
+const invalidateVulnMatchCacheForCves = `-- name: InvalidateVulnMatchCacheForCves :exec
+DELETE FROM vuln_match_cache c
+WHERE EXISTS (SELECT 1 FROM jsonb_array_elements(c.hits) h WHERE h->>'id' = ANY($1::text[]))
+`
+
+func (q *Queries) InvalidateVulnMatchCacheForCves(ctx context.Context, ids []string) error {
+	_, err := q.db.Exec(ctx, invalidateVulnMatchCacheForCves, ids)
 	return err
 }
 
@@ -540,6 +660,58 @@ func (q *Queries) ListFreshVulnCveIDs(ctx context.Context, arg ListFreshVulnCveI
 	return items, nil
 }
 
+const listHeldVulnCves = `-- name: ListHeldVulnCves :many
+SELECT id, severity, cvss, kev, kev_ransomware, has_exploit, rejected, exploit_sources,
+       fixed_in_count, windows_fixes_count, doc
+FROM vuln_cves WHERE id = ANY($1::text[])
+`
+
+type ListHeldVulnCvesRow struct {
+	ID                string   `json:"id"`
+	Severity          string   `json:"severity"`
+	Cvss              *float32 `json:"cvss"`
+	Kev               bool     `json:"kev"`
+	KevRansomware     bool     `json:"kev_ransomware"`
+	HasExploit        bool     `json:"has_exploit"`
+	Rejected          bool     `json:"rejected"`
+	ExploitSources    []string `json:"exploit_sources"`
+	FixedInCount      *int32   `json:"fixed_in_count"`
+	WindowsFixesCount *int32   `json:"windows_fixes_count"`
+	Doc               []byte   `json:"doc"`
+}
+
+func (q *Queries) ListHeldVulnCves(ctx context.Context, ids []string) ([]ListHeldVulnCvesRow, error) {
+	rows, err := q.db.Query(ctx, listHeldVulnCves, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListHeldVulnCvesRow
+	for rows.Next() {
+		var i ListHeldVulnCvesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Severity,
+			&i.Cvss,
+			&i.Kev,
+			&i.KevRansomware,
+			&i.HasExploit,
+			&i.Rejected,
+			&i.ExploitSources,
+			&i.FixedInCount,
+			&i.WindowsFixesCount,
+			&i.Doc,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listHostVulnerabilities = `-- name: ListHostVulnerabilities :many
 SELECT hv.cve_id, hv.package_name, hv.source_package, hv.installed_version, hv.fixed_version, hv.candidate_version,
        hv.source, hv.status, hv.exposed, hv.first_seen,
@@ -646,6 +818,109 @@ func (q *Queries) ListRecentVulnManualRequests(ctx context.Context, hostIds []st
 			return nil, err
 		}
 		items = append(items, host_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listRejectedVulnCveIDs = `-- name: ListRejectedVulnCveIDs :many
+SELECT id FROM vuln_cves WHERE id = ANY($1::text[]) AND rejected
+`
+
+func (q *Queries) ListRejectedVulnCveIDs(ctx context.Context, ids []string) ([]string, error) {
+	rows, err := q.db.Query(ctx, listRejectedVulnCveIDs, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listVulnCveHostSample = `-- name: ListVulnCveHostSample :many
+SELECT s.cve_id, s.host_id, s.hostname, s.total::int AS total
+FROM (
+    SELECT hv.cve_id, hv.host_id, h.friendly_name AS hostname,
+           COUNT(*) OVER (PARTITION BY hv.cve_id) AS total,
+           ROW_NUMBER() OVER (PARTITION BY hv.cve_id ORDER BY h.friendly_name, hv.host_id) AS rn
+    FROM (SELECT DISTINCT cve_id, host_id FROM host_vulnerabilities WHERE cve_id = ANY($1::text[])) hv
+    JOIN hosts h ON h.id = hv.host_id
+) s
+WHERE s.rn <= $2::bigint
+ORDER BY s.cve_id, s.rn
+`
+
+type ListVulnCveHostSampleParams struct {
+	Ids    []string `json:"ids"`
+	PerCve int64    `json:"per_cve"`
+}
+
+type ListVulnCveHostSampleRow struct {
+	CveID    string `json:"cve_id"`
+	HostID   string `json:"host_id"`
+	Hostname string `json:"hostname"`
+	Total    int32  `json:"total"`
+}
+
+func (q *Queries) ListVulnCveHostSample(ctx context.Context, arg ListVulnCveHostSampleParams) ([]ListVulnCveHostSampleRow, error) {
+	rows, err := q.db.Query(ctx, listVulnCveHostSample, arg.Ids, arg.PerCve)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListVulnCveHostSampleRow
+	for rows.Next() {
+		var i ListVulnCveHostSampleRow
+		if err := rows.Scan(
+			&i.CveID,
+			&i.HostID,
+			&i.Hostname,
+			&i.Total,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listVulnCveIDsAfter = `-- name: ListVulnCveIDsAfter :many
+SELECT id FROM vuln_cves WHERE id > $1 ORDER BY id LIMIT $2
+`
+
+type ListVulnCveIDsAfterParams struct {
+	After string `json:"after"`
+	Lim   int32  `json:"lim"`
+}
+
+func (q *Queries) ListVulnCveIDsAfter(ctx context.Context, arg ListVulnCveIDsAfterParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, listVulnCveIDsAfter, arg.After, arg.Lim)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -789,6 +1064,30 @@ func (q *Queries) ListVulnHostStates(ctx context.Context) ([]ListVulnHostStatesR
 	return items, nil
 }
 
+const listVulnHostsForCves = `-- name: ListVulnHostsForCves :many
+SELECT DISTINCT host_id FROM host_vulnerabilities WHERE cve_id = ANY($1::text[])
+`
+
+func (q *Queries) ListVulnHostsForCves(ctx context.Context, ids []string) ([]string, error) {
+	rows, err := q.db.Query(ctx, listVulnHostsForCves, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var host_id string
+		if err := rows.Scan(&host_id); err != nil {
+			return nil, err
+		}
+		items = append(items, host_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listVulnPendingFixes = `-- name: ListVulnPendingFixes :many
 SELECT host_id, COALESCE(inventory->'pending_fix_cves', '[]'::jsonb)::jsonb AS pending
 FROM vuln_inventories WHERE host_id = ANY($1::text[])
@@ -812,6 +1111,33 @@ func (q *Queries) ListVulnPendingFixes(ctx context.Context, hostIds []string) ([
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listVulnRescanHosts = `-- name: ListVulnRescanHosts :many
+SELECT vi.host_id FROM vuln_inventories vi
+WHERE vi.host_id = ANY($1::text[])
+  AND NOT EXISTS (SELECT 1 FROM vuln_scans s WHERE s.host_id = vi.host_id AND s.status = 'matching')
+ORDER BY vi.host_id
+`
+
+func (q *Queries) ListVulnRescanHosts(ctx context.Context, hostIds []string) ([]string, error) {
+	rows, err := q.db.Query(ctx, listVulnRescanHosts, hostIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var host_id string
+		if err := rows.Scan(&host_id); err != nil {
+			return nil, err
+		}
+		items = append(items, host_id)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -1011,6 +1337,53 @@ func (q *Queries) PruneVulnScans(ctx context.Context) error {
 	return err
 }
 
+const resetVulnCveFeedLists = `-- name: ResetVulnCveFeedLists :exec
+UPDATE vuln_cves SET exploit_sources = NULL, fixed_in_count = NULL, windows_fixes_count = NULL
+WHERE id = ANY($1::text[])
+`
+
+func (q *Queries) ResetVulnCveFeedLists(ctx context.Context, ids []string) error {
+	_, err := q.db.Exec(ctx, resetVulnCveFeedLists, ids)
+	return err
+}
+
+const saveVulnFeedState = `-- name: SaveVulnFeedState :exec
+INSERT INTO vuln_feed_state (id, next_poll_at, status, stopped_licence, failures, last_error, last_polled_at, last_success_at, updated_at)
+VALUES (1, $1, $2, $3, $4, $5, $6, $7, NOW())
+ON CONFLICT (id) DO UPDATE SET
+    next_poll_at = EXCLUDED.next_poll_at,
+    status = EXCLUDED.status,
+    stopped_licence = EXCLUDED.stopped_licence,
+    failures = EXCLUDED.failures,
+    last_error = EXCLUDED.last_error,
+    last_polled_at = EXCLUDED.last_polled_at,
+    last_success_at = EXCLUDED.last_success_at,
+    updated_at = NOW()
+`
+
+type SaveVulnFeedStateParams struct {
+	NextPollAt     pgtype.Timestamptz `json:"next_poll_at"`
+	Status         string             `json:"status"`
+	StoppedLicence *string            `json:"stopped_licence"`
+	Failures       int32              `json:"failures"`
+	LastError      *string            `json:"last_error"`
+	LastPolledAt   pgtype.Timestamptz `json:"last_polled_at"`
+	LastSuccessAt  pgtype.Timestamptz `json:"last_success_at"`
+}
+
+func (q *Queries) SaveVulnFeedState(ctx context.Context, arg SaveVulnFeedStateParams) error {
+	_, err := q.db.Exec(ctx, saveVulnFeedState,
+		arg.NextPollAt,
+		arg.Status,
+		arg.StoppedLicence,
+		arg.Failures,
+		arg.LastError,
+		arg.LastPolledAt,
+		arg.LastSuccessAt,
+	)
+	return err
+}
+
 const setVulnCveFullDoc = `-- name: SetVulnCveFullDoc :exec
 UPDATE vuln_cves SET full_doc = $1, full_fetched_at = NOW() WHERE id = $2
 `
@@ -1022,6 +1395,37 @@ type SetVulnCveFullDocParams struct {
 
 func (q *Queries) SetVulnCveFullDoc(ctx context.Context, arg SetVulnCveFullDocParams) error {
 	_, err := q.db.Exec(ctx, setVulnCveFullDoc, arg.FullDoc, arg.ID)
+	return err
+}
+
+const setVulnFeedCursor = `-- name: SetVulnFeedCursor :exec
+INSERT INTO vuln_feed_state (id, cursor, updated_at) VALUES (1, $1, NOW())
+ON CONFLICT (id) DO UPDATE SET cursor = EXCLUDED.cursor, updated_at = NOW()
+`
+
+func (q *Queries) SetVulnFeedCursor(ctx context.Context, cursor *string) error {
+	_, err := q.db.Exec(ctx, setVulnFeedCursor, cursor)
+	return err
+}
+
+const setVulnFeedResync = `-- name: SetVulnFeedResync :exec
+INSERT INTO vuln_feed_state (id, resync_active, resync_after, resync_cursor, updated_at)
+VALUES (1, $1, $2, $3, NOW())
+ON CONFLICT (id) DO UPDATE SET
+    resync_active = EXCLUDED.resync_active,
+    resync_after = EXCLUDED.resync_after,
+    resync_cursor = EXCLUDED.resync_cursor,
+    updated_at = NOW()
+`
+
+type SetVulnFeedResyncParams struct {
+	ResyncActive bool    `json:"resync_active"`
+	ResyncAfter  string  `json:"resync_after"`
+	ResyncCursor *string `json:"resync_cursor"`
+}
+
+func (q *Queries) SetVulnFeedResync(ctx context.Context, arg SetVulnFeedResyncParams) error {
+	_, err := q.db.Exec(ctx, setVulnFeedResync, arg.ResyncActive, arg.ResyncAfter, arg.ResyncCursor)
 	return err
 }
 
@@ -1176,11 +1580,13 @@ func (q *Queries) UpsertHostVulnerabilities(ctx context.Context, arg UpsertHostV
 	return err
 }
 
-const upsertVulnCve = `-- name: UpsertVulnCve :exec
+const upsertVulnCve = `-- name: UpsertVulnCve :one
+WITH prev AS (SELECT rejected FROM vuln_cves WHERE id = $1)
 INSERT INTO vuln_cves (id, severity, cvss, cvss_vector, epss, epss_percentile, kev, kev_ransomware,
-                       has_exploit, remote, published, summary, doc, fetched_at)
+                       has_exploit, remote, published, summary, doc, fetched_at, rejected)
 VALUES ($1, $2, $3, $4, $5, $6,
-        $7, $8, $9, $10, $11, $12, $13, NOW())
+        $7, $8, $9, $10, $11, $12, $13, NOW(),
+        COALESCE($14::bool, FALSE))
 ON CONFLICT (id) DO UPDATE SET
     severity = EXCLUDED.severity,
     cvss = EXCLUDED.cvss,
@@ -1194,7 +1600,9 @@ ON CONFLICT (id) DO UPDATE SET
     published = EXCLUDED.published,
     summary = COALESCE(EXCLUDED.summary, vuln_cves.summary),
     doc = EXCLUDED.doc,
-    fetched_at = NOW()
+    fetched_at = NOW(),
+    rejected = COALESCE($14::bool, vuln_cves.rejected)
+RETURNING (vuln_cves.rejected AND NOT COALESCE((SELECT rejected FROM prev), FALSE))::bool AS newly_rejected
 `
 
 type UpsertVulnCveParams struct {
@@ -1211,10 +1619,11 @@ type UpsertVulnCveParams struct {
 	Published      pgtype.Timestamptz `json:"published"`
 	Summary        *string            `json:"summary"`
 	Doc            []byte             `json:"doc"`
+	Rejected       *bool              `json:"rejected"`
 }
 
-func (q *Queries) UpsertVulnCve(ctx context.Context, arg UpsertVulnCveParams) error {
-	_, err := q.db.Exec(ctx, upsertVulnCve,
+func (q *Queries) UpsertVulnCve(ctx context.Context, arg UpsertVulnCveParams) (bool, error) {
+	row := q.db.QueryRow(ctx, upsertVulnCve,
 		arg.ID,
 		arg.Severity,
 		arg.Cvss,
@@ -1228,8 +1637,11 @@ func (q *Queries) UpsertVulnCve(ctx context.Context, arg UpsertVulnCveParams) er
 		arg.Published,
 		arg.Summary,
 		arg.Doc,
+		arg.Rejected,
 	)
-	return err
+	var newly_rejected bool
+	err := row.Scan(&newly_rejected)
+	return newly_rejected, err
 }
 
 const upsertVulnHostState = `-- name: UpsertVulnHostState :exec

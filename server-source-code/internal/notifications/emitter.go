@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -332,6 +333,8 @@ func (e *Emitter) injectAppLink(ctx context.Context, d *database.DB, ev Event) m
 		} else {
 			link = baseURL + "/"
 		}
+	case "cve":
+		link = baseURL + "/vulnerabilities?cve=" + url.QueryEscape(ev.ReferenceID)
 	case "user":
 		link = baseURL + "/settings/users"
 	case "test":

@@ -8,6 +8,7 @@ import (
 var limitModules = map[string]string{
 	"macos":               "macos",
 	"pmvas":               "pmvas",
+	"pmvas_live":          "pmvas",
 	"pmvas_lookups_month": "pmvas",
 	"pmvas_scans_day":     "pmvas",
 }

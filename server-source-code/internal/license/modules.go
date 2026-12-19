@@ -26,6 +26,7 @@ type LimitInfo struct {
 	Consumes func(h *models.Host) bool
 	Mark     func(ctx context.Context, tx store.SeatTx, hostID string) error
 	Pooled   bool
+	Flag     bool
 }
 
 var coreModules = []ModuleInfo{

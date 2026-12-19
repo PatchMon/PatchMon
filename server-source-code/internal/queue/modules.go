@@ -1,6 +1,10 @@
 package queue
 
-import "github.com/hibiken/asynq"
+import (
+	"time"
+
+	"github.com/hibiken/asynq"
+)
 
 // ModuleTask is a task type an Enterprise module handles on its own queue.
 type ModuleTask struct {
@@ -8,6 +12,8 @@ type ModuleTask struct {
 	Queue   string
 	Weight  int
 	Handler func(MuxOpts) asynq.Handler
+	Cron    string
+	Unique  time.Duration
 }
 
 var moduleTasks []ModuleTask
@@ -19,3 +25,21 @@ func RegisterModuleTask(t ModuleTask) {
 
 // ResolveDBForHost returns the context-scoped ctx and database for a module task's host.
 var ResolveDBForHost = resolveDBForHost
+
+func registerModuleSchedules(scheduler interface {
+	Register(cronspec string, task *asynq.Task, opts ...asynq.Option) (string, error)
+}) error {
+	for _, t := range moduleTasks {
+		if t.Cron == "" {
+			continue
+		}
+		opts := []asynq.Option{asynq.Queue(t.Queue), asynq.MaxRetry(0), asynq.Retention(AutomationRetention)}
+		if t.Unique > 0 {
+			opts = append(opts, asynq.Unique(t.Unique))
+		}
+		if _, err := scheduler.Register(t.Cron, asynq.NewTask(t.Type, nil), opts...); err != nil {
+			return err
+		}
+	}
+	return nil
+}

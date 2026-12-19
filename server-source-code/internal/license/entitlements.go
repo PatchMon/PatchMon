@@ -181,6 +181,19 @@ func (s *Service) ForHost(ctx context.Context, host string) Entitlements {
 	return merge(entry, s.verified(ctx, host))
 }
 
+// CachedRevision returns the revision of a context's licence as last verified in this process, without reading the database.
+func (s *Service) CachedRevision(host string) (int64, bool) {
+	if host != "" && s.registry != nil {
+		host = s.registry.CanonicalHost(host)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if c := s.cache[host]; c != nil {
+		return c.revision, true
+	}
+	return 0, false
+}
+
 // Has returns the state of a module in the request's context.
 func (s *Service) Has(ctx context.Context, key string) ModuleState {
 	return s.Entitlements(ctx).Module(key)

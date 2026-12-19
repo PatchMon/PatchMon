@@ -31,11 +31,13 @@ import { billingAPI, formatRelativeTime, licenseAPI } from "../../utils/api";
 import {
 	daysText,
 	FLAG_TEXT,
+	flagText,
 	formatLicenceDate,
 	licenceLabelClass,
 	moduleSourceText,
 	moduleStateBadge,
 	overLimitModeText,
+	poolIncludedText,
 	poolUsageText,
 	sourceLabel,
 	statusBadge,
@@ -263,11 +265,17 @@ const StatusCard = ({ status, onRelease, releasing }) => {
 								: "text-primary-600 dark:text-primary-400"
 						}
 						label={
-							limit.enforced === false
+							limit.enforced === false && !limit.flag
 								? `${limit.label} (not enforced yet)`
 								: limit.label
 						}
-						value={<CountUp value={usageText(limit.used, limit.limit)} />}
+						value={
+							limit.flag ? (
+								flagText(limit)
+							) : (
+								<CountUp value={usageText(limit.used, limit.limit)} />
+							)
+						}
 						valueClass={
 							limit.over
 								? "text-danger-600 dark:text-danger-400"
@@ -732,9 +740,9 @@ const PoolsCard = ({ pools }) => (
 				>
 					<span className="text-sm font-medium text-secondary-900 dark:text-white">
 						{pool.label}
-						{pool.included != null && (
+						{poolIncludedText(pool) && (
 							<span className="ml-2 text-secondary-500 dark:text-secondary-300 font-normal">
-								{pool.included} included each month
+								{poolIncludedText(pool)}
 							</span>
 						)}
 					</span>
