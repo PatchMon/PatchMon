@@ -355,6 +355,7 @@ describe("SettingsLicence states", () => {
 			screen.getByRole("dialog", { name: "Apply licence" }),
 		).getByRole("button", { name: "Remove licence" });
 		expect(remove.className).toContain("text-danger-600");
+		expect(remove).toHaveClass("min-h-[44px]", "text-xs");
 		expect(remove.className).not.toContain("btn-danger");
 	});
 

@@ -186,8 +186,21 @@ describe("planCells", () => {
 				status("community", [], [{ ...lookups, used: 120000, over_by: 20000 }]),
 			),
 		).toEqual({
-			lookups: [{ text: "120,000 of 100,000 used", over: true }],
+			lookups: [
+				{ text: "120,000 of 100,000 used", over: true },
+				{ text: "Over by 20,000", over: true },
+			],
 		});
+		const reset = planUsage(
+			status(
+				"pro",
+				[],
+				[{ ...lookups, used: 42, reset_at: "2026-12-01T00:00:00Z" }],
+			),
+		).lookups;
+		expect(reset).toHaveLength(1);
+		expect(reset[0].over).toBe(false);
+		expect(reset[0].text).toMatch(/^42 of 100,000 used, resets \S/);
 		expect(planUsage(status("pro", [], [{ ...lookups, used: null }]))).toEqual({
 			lookups: [{ text: "No usage reported yet", over: false }],
 		});

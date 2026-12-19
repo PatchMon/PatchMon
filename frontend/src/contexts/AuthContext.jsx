@@ -803,7 +803,6 @@ export const AuthProvider = ({ children }) => {
 	}, [queryClient]);
 
 	// Check if any admin users exist (for first-time setup)
-	// Uses login-settings (includes hasAdminUsers) and caches result to avoid repeated public API calls
 	const checkAdminUsersExist = useCallback(async () => {
 		setSetupCheckError(null);
 

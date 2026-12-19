@@ -1,4 +1,4 @@
-import { visibleLimits } from "../../utils/licenceDisplay";
+import { formatLicenceDate, visibleLimits } from "../../utils/licenceDisplay";
 import TableShell from "../ui/TableShell";
 
 export const PLAN_COLUMNS = [
@@ -105,7 +105,7 @@ export const planUsage = (status) => {
 	const notes = cve.length > 0 ? { cve } : {};
 	const pool = lookupsPool(status);
 	if (pool && currentPlan(status) !== "community") {
-		notes.lookups = [lookupsNote(pool)];
+		notes.lookups = lookupsNote(pool);
 	}
 	return notes;
 };
@@ -143,12 +143,19 @@ export const planCells = (status) => {
 };
 
 const lookupsNote = (pool) => {
-	if (pool.used == null) return { text: "No usage reported yet", over: false };
+	if (pool.used == null)
+		return [{ text: "No usage reported yet", over: false }];
 	const text =
 		pool.included != null
 			? `${number(pool.used)} of ${number(pool.included)} used`
 			: `${number(pool.used)} used`;
-	return { text, over: (pool.over_by ?? 0) > 0 };
+	const reset = pool.reset_at
+		? `, resets ${formatLicenceDate(pool.reset_at)}`
+		: "";
+	const overBy = pool.over_by ?? 0;
+	const notes = [{ text: `${text}${reset}`, over: overBy > 0 }];
+	if (overBy > 0) notes.push({ text: `Over by ${number(overBy)}`, over: true });
+	return notes;
 };
 
 const columnTitle = (column, current) =>

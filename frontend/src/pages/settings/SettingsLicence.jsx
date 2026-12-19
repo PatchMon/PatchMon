@@ -1037,7 +1037,7 @@ const ApplyLicenceDialog = ({
 									type="button"
 									onClick={onRelease}
 									disabled={releasing}
-									className="text-xs font-medium text-danger-600 hover:text-danger-700 hover:underline disabled:cursor-not-allowed disabled:opacity-50 dark:text-danger-400 dark:hover:text-danger-300"
+									className="inline-flex min-h-[44px] items-center text-xs font-medium text-danger-600 hover:text-danger-700 hover:underline disabled:cursor-not-allowed disabled:opacity-50 dark:text-danger-400 dark:hover:text-danger-300"
 								>
 									{releasing ? "Removing..." : "Remove licence"}
 								</button>
