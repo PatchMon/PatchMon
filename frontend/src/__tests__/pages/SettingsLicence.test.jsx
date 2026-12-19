@@ -1069,7 +1069,7 @@ describe("SettingsLicence actions", () => {
 		for (const link of links) {
 			expect(link).toHaveAttribute(
 				"href",
-				`https://portal.example.invalid/patchmon/selfhosted/manage?install=${base.install.install_id}`,
+				"https://portal.example.invalid/patchmon/self-hosted/setup?licence=lic_1",
 			);
 			expect(link).toHaveAttribute("target", "_blank");
 			expect(link).toHaveAttribute("rel", "noopener noreferrer");

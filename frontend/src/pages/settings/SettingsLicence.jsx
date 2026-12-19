@@ -1455,7 +1455,11 @@ const SettingsLicence = () => {
 			? {
 					pro: {
 						label: "See prices",
-						href: licenceManageURL(portalBase, status.install?.install_id),
+						href: licenceManageURL(
+							portalBase,
+							status.licence?.licence_id,
+							status.install?.install_id,
+						),
 					},
 				}
 			: {}),

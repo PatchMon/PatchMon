@@ -54,9 +54,16 @@ describe("startSignup", () => {
 });
 
 describe("licenceManageURL", () => {
-	it("points at the portal's self-service for this install, encoded", () => {
-		expect(licenceManageURL("https://portal.example.invalid", "a b&c")).toBe(
-			"https://portal.example.invalid/patchmon/selfhosted/manage?install=a%20b%26c",
+	it("uses the licence id, then the install id, then the pricing page", () => {
+		const base = "https://portal.example.invalid";
+		expect(licenceManageURL(base, "lic_1 2", "inst-1")).toBe(
+			`${base}/patchmon/self-hosted/setup?licence=lic_1%202`,
+		);
+		expect(licenceManageURL(base, "", "a b&c")).toBe(
+			`${base}/patchmon/self-hosted/setup?install=a%20b%26c`,
+		);
+		expect(licenceManageURL(base, undefined, undefined)).toBe(
+			`${base}/patchmon/pricing`,
 		);
 	});
 });
