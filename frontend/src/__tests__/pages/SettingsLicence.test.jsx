@@ -144,6 +144,9 @@ describe("SettingsLicence states", () => {
 		vi.clearAllMocks();
 		auth.hasPermission = (p) => p === "can_manage_license";
 		publicSettings.value = { admin_mode: false };
+		licenseAPI.getEntitlements.mockResolvedValue({
+			data: { state: "unlicensed", modules: {} },
+		});
 	});
 
 	it("renders unlicensed as Community with add, trial and modules", async () => {
@@ -193,6 +196,43 @@ describe("SettingsLicence states", () => {
 		expect(
 			await screen.findByRole("link", { name: "Buy PRO" }),
 		).toHaveAttribute("href", "https://portal.patchmon.net");
+	});
+
+	it("lists what a licence unlocks from the module catalogue", async () => {
+		licenseAPI.getEntitlements.mockResolvedValue({
+			data: {
+				state: "unlicensed",
+				modules: {},
+				catalogue: [
+					{
+						key: "core",
+						label: "Core",
+						description: "Core features",
+						ee: false,
+					},
+					{
+						key: "eeone",
+						label: "Server label one",
+						description: "Does one thing",
+						ee: true,
+					},
+					{ key: "eetwo", label: "Server label two", ee: true },
+				],
+			},
+		});
+		renderPage(base);
+		expect(
+			await screen.findByText("What a licence unlocks"),
+		).toBeInTheDocument();
+		expect(screen.getByText("Does one thing")).toBeInTheDocument();
+		expect(screen.queryByText("Core features")).toBeNull();
+		expect(screen.queryByText("Server label two")).toBeNull();
+	});
+
+	it("leaves out the unlocks list when the catalogue has no descriptions", async () => {
+		renderPage(base);
+		await screen.findByRole("link", { name: "Buy PRO" });
+		expect(screen.queryByText("What a licence unlocks")).toBeNull();
 	});
 
 	it("offers no Buy PRO link once a licence is installed or managed", async () => {

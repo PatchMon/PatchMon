@@ -766,19 +766,44 @@ const TrialCard = ({ status, onChanged }) => {
 	);
 };
 
-const BuyProCard = ({ portalURL }) => (
-	<div className="card p-4 sm:p-6 flex flex-col gap-3 text-sm text-secondary-700 dark:text-secondary-200 sm:flex-row sm:items-center sm:justify-between">
-		<p>Buy a PRO licence in the PatchMon client portal.</p>
-		<a
-			href={portalURL}
-			target="_blank"
-			rel="noopener noreferrer"
-			className="btn-primary min-h-[44px] w-fit inline-flex items-center"
-		>
-			Buy PRO
-		</a>
-	</div>
-);
+const BuyProCard = ({ portalURL, catalogue }) => {
+	const unlocks = (catalogue ?? []).filter((m) => m.ee && m.description);
+	return (
+		<div className="card p-4 sm:p-6 flex flex-col gap-4">
+			{unlocks.length > 0 && (
+				<>
+					<SectionTitle>What a licence unlocks</SectionTitle>
+					<ul className="flex flex-col gap-2">
+						{unlocks.map((m) => (
+							<li
+								key={m.key}
+								className="flex flex-col gap-1 rounded-lg border border-secondary-200 dark:border-secondary-600 p-3"
+							>
+								<span className="text-sm font-medium text-secondary-900 dark:text-white">
+									{m.label}
+								</span>
+								<span className="text-sm text-secondary-600 dark:text-secondary-300">
+									{m.description}
+								</span>
+							</li>
+						))}
+					</ul>
+				</>
+			)}
+			<div className="flex flex-col gap-3 text-sm text-secondary-700 dark:text-secondary-200 sm:flex-row sm:items-center sm:justify-between">
+				<p>Buy a PRO licence in the PatchMon client portal.</p>
+				<a
+					href={portalURL}
+					target="_blank"
+					rel="noopener noreferrer"
+					className="btn-primary min-h-[44px] w-fit inline-flex items-center"
+				>
+					Buy PRO
+				</a>
+			</div>
+		</div>
+	);
+};
 
 const PoolsCard = ({ pools }) => (
 	<div className="card p-4 sm:p-6 flex flex-col gap-3">
@@ -1111,7 +1136,12 @@ const SettingsLicence = () => {
 
 			{showTrial && <TrialCard status={viewStatus} onChanged={invalidate} />}
 
-			{community && <BuyProCard portalURL={clientPortalURL} />}
+			{community && (
+				<BuyProCard
+					portalURL={clientPortalURL}
+					catalogue={entitlements?.catalogue}
+				/>
+			)}
 
 			{showAdd && <AddLicenceCard status={viewStatus} onChanged={invalidate} />}
 
