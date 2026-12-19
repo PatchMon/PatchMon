@@ -72,4 +72,19 @@ describe("ProBadge", () => {
 		const { container } = render(<ProBadge />);
 		expect(container).toBeEmptyDOMElement();
 	});
+
+	it("wraps a long label in the compact form used by the collapsed sidebar", () => {
+		state.entitlements = {
+			edition: "pro",
+			cloud: true,
+			label: "Cloud Pro",
+			ui: {},
+		};
+		render(<ProBadge compact />);
+		const badge = screen.getByRole("img", { name: "PatchMon Cloud Pro" });
+		expect(badge.className).toContain("whitespace-normal");
+		expect(badge.className).toContain("max-w-10");
+		expect(badge.className).not.toContain("rounded-full");
+		expect(badge.className).toContain("from-primary-600");
+	});
 });
