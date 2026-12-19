@@ -17,7 +17,7 @@ import OidcSettings from "../../pages/settings/OidcSettings";
 const mocks = vi.hoisted(() => ({
 	confirm: vi.fn(),
 	toast: { success: vi.fn(), error: vi.fn() },
-	auth: { canBill: false },
+	auth: { canLicence: false },
 	publicSettings: { admin_mode: true },
 	api: {
 		getSettings: vi.fn(),
@@ -38,7 +38,7 @@ vi.mock("../../contexts/SettingsContext", () => ({
 }));
 vi.mock("../../contexts/AuthContext", () => ({
 	useAuth: () => ({
-		hasPermission: (p) => p === "can_manage_billing" && mocks.auth.canBill,
+		hasPermission: (p) => p === "can_manage_license" && mocks.auth.canLicence,
 	}),
 }));
 vi.mock("../../utils/api", () => ({
@@ -79,7 +79,7 @@ const enableToggle = () =>
 
 beforeEach(() => {
 	vi.clearAllMocks();
-	mocks.auth.canBill = false;
+	mocks.auth.canLicence = false;
 	mocks.publicSettings = { admin_mode: true };
 	mocks.api.updateSettings.mockResolvedValue({ data: {} });
 	mocks.portal.getSettings.mockRejectedValue(
@@ -124,15 +124,17 @@ describe("OidcSettings plan lock", () => {
 		expect(
 			screen.getByText(/Ask the person who manages billing/),
 		).toBeInTheDocument();
-		expect(screen.queryByRole("link", { name: "Open Billing" })).toBeNull();
+		expect(
+			screen.queryByRole("link", { name: "Open Licence settings" }),
+		).toBeNull();
 	});
 
-	it("links to Billing for a user who manages billing", async () => {
-		mocks.auth.canBill = true;
+	it("links to Licence settings for a user who manages the licence", async () => {
+		mocks.auth.canLicence = true;
 		renderPage({ custom_sso_locked: true });
 		expect(
-			await screen.findByRole("link", { name: "Open Billing" }),
-		).toHaveAttribute("href", "/billing");
+			await screen.findByRole("link", { name: "Open Licence settings" }),
+		).toHaveAttribute("href", "/settings/licence");
 	});
 
 	it("links to the upgrade page only when it is an https address", async () => {

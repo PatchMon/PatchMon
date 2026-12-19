@@ -10,7 +10,6 @@ import {
 	ChevronLeft,
 	ChevronRight,
 	Clock,
-	CreditCard,
 	GitBranch,
 	GitMerge,
 	History,
@@ -237,13 +236,10 @@ const Layout = ({ children }) => {
 		canExportData,
 		canManageSettings,
 		canManageLicense,
-		hasPermission,
 		hasModule,
 	} = useAuth();
 	const { settings: publicSettings, isLoading: publicSettingsLoading } =
 		useSettings();
-	const canManageBilling =
-		publicSettings?.admin_mode === true && hasPermission("can_manage_billing");
 	const canViewHostsAllowed = canViewHosts();
 	useLicenseModuleRequired();
 	const { updateAvailable } = useUpdateNotification();
@@ -532,17 +528,6 @@ const Layout = ({ children }) => {
 					name: "Automation",
 					href: "/automation",
 					icon: RefreshCw,
-				});
-			}
-
-			// Billing — double-gated: only on cloud installs (admin_mode === true)
-			// AND only for users with can_manage_billing permission. On self-hosted
-			// installs (admin_mode === false) this item stays hidden entirely.
-			if (canManageBilling) {
-				systemItems.push({
-					name: "Billing",
-					href: "/billing",
-					icon: CreditCard,
 				});
 			}
 

@@ -5,6 +5,22 @@ export const PORTAL_BUTTON_TEXT = "Continue with your PatchMon account";
 export const PORTAL_REAUTH_RETURN = "/settings/profile?tab=password";
 
 const REAUTH_KEY = "portal_reauth_at";
+const AUTO_KEY = "portal_auto_started_at";
+const AUTO_GUARD_MS = 2 * 60 * 1000;
+
+// "Open PatchMon" in the client portal links to /login?portal=1.
+export const wantsPortalAutoStart = (search) =>
+	new URLSearchParams(search).get("portal") === "1";
+
+// Once per two minutes per tab, so a cancelled or failed hand-off lands on the normal page.
+export const claimPortalAutoStart = (now = Date.now()) => {
+	const last = Number(sessionStorage.getItem(AUTO_KEY));
+	if (Number.isFinite(last) && last > 0 && now - last < AUTO_GUARD_MS) {
+		return false;
+	}
+	sessionStorage.setItem(AUTO_KEY, String(now));
+	return true;
+};
 const REAUTH_TTL_MS = 10 * 60 * 1000;
 
 let captured = null;

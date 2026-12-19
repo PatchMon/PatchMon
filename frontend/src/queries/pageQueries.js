@@ -17,7 +17,7 @@ import { vulnAPI, vulnKeys } from "../utils/vulnApi";
 export const licenseEntitlementsQuery = {
 	queryKey: ["license", "entitlements"],
 	queryFn: () => licenseAPI.getEntitlements().then((res) => res.data),
-	staleTime: 5 * 60 * 1000,
+	staleTime: 30 * 1000,
 };
 
 export const readOnlyHostsQuery = {

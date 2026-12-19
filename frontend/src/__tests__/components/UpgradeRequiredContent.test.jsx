@@ -46,15 +46,15 @@ describe("UpgradeRequiredContent", () => {
 		expect(screen.queryByText(/tier|Plus|Max|Starter/)).toBeNull();
 	});
 
-	it("links billing managers to Billing in Cloud", () => {
+	it("links licence managers to Licence settings in Cloud, never to Billing", () => {
 		state.adminMode = true;
 		state.manageLicense = true;
 		state.perms = { can_manage_billing: true };
 		renderIt();
-		expect(screen.getByRole("link", { name: /Open Billing/ })).toHaveAttribute(
-			"href",
-			"/billing",
-		);
+		expect(
+			screen.getByRole("link", { name: /Open Licence settings/ }),
+		).toHaveAttribute("href", "/settings/licence");
+		expect(screen.queryByRole("link", { name: /Billing/ })).toBeNull();
 	});
 
 	it("tells everyone else to ask an administrator", () => {

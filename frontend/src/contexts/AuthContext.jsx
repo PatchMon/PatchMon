@@ -104,12 +104,6 @@ export const AuthProvider = ({ children }) => {
 		return updatedPermissions;
 	}, [token, fetchPermissions]);
 
-	// Fetch the multi-context info (user + tenant.modules) from /me/context.
-	// Called on session validation and after login so module feature flags are
-	// available before any navigation renders. Also exposed as
-	// `refetchTenantContext` so flows that change the tenant's plan (e.g. the
-	// Billing tier-change modal) can refresh module gating without requiring a
-	// full page reload.
 	const fetchTenantContext = useCallback(async (authToken) => {
 		try {
 			const fetchOptions = { credentials: "include" };

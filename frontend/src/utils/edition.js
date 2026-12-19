@@ -12,5 +12,14 @@ const CE_BADGE = {
 
 export const editionBadge = (entitlements) => {
 	if (!entitlements) return null;
+	if (entitlements.label) {
+		return {
+			label: entitlements.label,
+			title: `PatchMon ${entitlements.label}`,
+		};
+	}
+	if (entitlements.cloud) {
+		return { label: "Cloud", title: "PatchMon Cloud" };
+	}
 	return entitlements.edition === PRO_EDITION ? PRO_BADGE : CE_BADGE;
 };

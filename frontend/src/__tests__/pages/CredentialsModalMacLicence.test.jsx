@@ -83,17 +83,19 @@ describe("CredentialsModal macOS licence", () => {
 		state.info = vi.fn();
 	});
 
-	it("shows No licence instead of the installer and sends Cloud billing managers to Billing", () => {
+	it("shows No licence instead of the installer and sends Cloud licence managers to Licence settings", () => {
 		state.adminMode = true;
-		state.perms = { can_manage_billing: true };
+		state.perms = { can_manage_billing: true, can_manage_license: true };
 		const onClose = renderModal();
 		expect(screen.getAllByText("No licence")).toHaveLength(1);
 		expect(screen.queryByText("One-Line Installation")).toBeNull();
 		expect(screen.queryByTestId("mac-package-install")).toBeNull();
 		expect(screen.queryByTestId("mac-option-toggle")).toBeNull();
 		expect(installCommand()).toBeUndefined();
-		fireEvent.click(screen.getByRole("button", { name: /Open Billing/ }));
-		expect(state.navigate).toHaveBeenCalledWith("/billing");
+		fireEvent.click(
+			screen.getByRole("button", { name: /Open Licence settings/ }),
+		);
+		expect(state.navigate).toHaveBeenCalledWith("/settings/licence");
 		expect(onClose).toHaveBeenCalled();
 	});
 

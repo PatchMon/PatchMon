@@ -35,6 +35,19 @@ describe("buildSettingsNavigation", () => {
 		expect(nav.flatMap((s) => s.items)).toHaveLength(16);
 	});
 
+	it("lists Licence for a billing-only role on Cloud, not self-hosted", () => {
+		expect(
+			names(
+				buildSettingsNavigation(
+					flags({ canManageBilling: true, isAdminMode: true }),
+				),
+			).Server,
+		).toEqual(["Licence"]);
+		expect(
+			names(buildSettingsNavigation(flags({ canManageBilling: true }))).Server,
+		).toBeUndefined();
+	});
+
 	it("shows Host Groups to a host manager without settings rights", () => {
 		expect(
 			names(buildSettingsNavigation(flags({ canManageHosts: true }))),

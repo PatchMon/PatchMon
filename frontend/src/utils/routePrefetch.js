@@ -53,7 +53,6 @@ export const pageLoaders = {
 	McpSettings: () => import("../pages/settings/McpSettings"),
 	DiscordSettings: () => import("../pages/settings/DiscordSettings"),
 	OidcSettings: () => import("../pages/settings/OidcSettings"),
-	Billing: () => import("../pages/Billing"),
 	SettingsLicence: () => import("../pages/settings/SettingsLicence"),
 	Vulnerabilities: () => import("../pages/Vulnerabilities"),
 	VulnerabilitiesOverview: () =>

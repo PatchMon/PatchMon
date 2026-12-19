@@ -210,8 +210,8 @@ const OidcSettings = () => {
 
 	const locked = settings?.custom_sso_locked === true;
 	const formDisabled = updateMutation.isPending || locked;
-	const canOpenBilling =
-		publicSettings?.admin_mode === true && hasPermission("can_manage_billing");
+	const canOpenLicence =
+		publicSettings?.admin_mode === true && hasPermission("can_manage_license");
 	const upgradeUrl =
 		typeof settings?.upgrade_url === "string" &&
 		settings.upgrade_url.startsWith("https://")
@@ -313,12 +313,12 @@ const OidcSettings = () => {
 									? "Sign-in through the provider already set up here keeps working. You can switch it off, but you cannot change it or switch it back on."
 									: "Upgrade your plan to connect your own identity provider. The settings below cannot be changed until then."}
 							</p>
-							{canOpenBilling ? (
+							{canOpenLicence ? (
 								<Link
-									to="/billing"
+									to="/settings/licence"
 									className="btn-primary inline-flex items-center min-h-[44px] mt-3"
 								>
-									Open Billing
+									Open Licence settings
 								</Link>
 							) : upgradeUrl ? (
 								<a

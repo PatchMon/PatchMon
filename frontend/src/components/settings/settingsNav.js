@@ -39,6 +39,7 @@ export const buildSettingsNavigation = ({
 	canViewUsers,
 	canManageUsers,
 	canManageLicense,
+	canManageBilling = false,
 	isAdminMode,
 	mcpConfigured = false,
 }) => {
@@ -153,7 +154,7 @@ export const buildSettingsNavigation = ({
 			);
 		}
 	}
-	if (canManageLicense) {
+	if (canManageLicense || (isAdminMode && canManageBilling)) {
 		serverItems.push({
 			name: "Licence",
 			href: "/settings/licence",
@@ -181,6 +182,7 @@ export const useSettingsNavigation = () => {
 		canViewUsers,
 		canManageUsers,
 		canManageLicense,
+		hasPermission,
 	} = useAuth();
 	const { settings } = useSettings();
 	const mayManageSettings = canManageSettings();
@@ -194,6 +196,7 @@ export const useSettingsNavigation = () => {
 		canViewUsers: canViewUsers(),
 		canManageUsers: canManageUsers(),
 		canManageLicense: canManageLicense(),
+		canManageBilling: hasPermission("can_manage_billing"),
 		isAdminMode: Boolean(settings?.admin_mode),
 		mcpConfigured: mcpStatus?.configured === true,
 	});

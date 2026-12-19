@@ -43,31 +43,14 @@ describe("macLicenceDestination", () => {
 		).toBe("/settings/licence");
 	});
 
-	it("sends billing managers to Billing in Cloud", () => {
-		expect(
-			macLicenceDestination({
-				cloud: true,
-				canManageLicense: true,
-				canManageBilling: true,
-			}),
-		).toBe("/billing");
+	it("sends licence managers to Licence settings in Cloud too", () => {
+		expect(macLicenceDestination({ canManageLicense: true })).toBe(
+			"/settings/licence",
+		);
 	});
 
 	it("has nowhere to send everyone else", () => {
-		expect(
-			macLicenceDestination({
-				cloud: false,
-				canManageLicense: false,
-				canManageBilling: true,
-			}),
-		).toBeNull();
-		expect(
-			macLicenceDestination({
-				cloud: true,
-				canManageLicense: true,
-				canManageBilling: false,
-			}),
-		).toBeNull();
+		expect(macLicenceDestination({ canManageLicense: false })).toBeNull();
 	});
 });
 
@@ -104,14 +87,14 @@ describe("useMacLicenceGate", () => {
 		expect(state.info).not.toHaveBeenCalled();
 	});
 
-	it("navigates Cloud billing managers to Billing", () => {
+	it("navigates Cloud licence managers to Licence settings", () => {
 		state.adminMode = true;
 		state.perms = { can_manage_billing: true, can_manage_license: true };
 		const { result } = renderHook(() => useMacLicenceGate());
 		act(() => {
 			result.current.redirect();
 		});
-		expect(state.navigate).toHaveBeenCalledWith("/billing");
+		expect(state.navigate).toHaveBeenCalledWith("/settings/licence");
 	});
 
 	it("tells everyone else to ask an administrator", () => {

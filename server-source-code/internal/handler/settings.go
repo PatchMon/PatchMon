@@ -781,6 +781,32 @@ func orEmpty(s, fallback string) string {
 	return fallback
 }
 
+// billingInPortal reports a Cloud context whose billing is managed in the client portal: billed through the client portal, or no billing service here.
+func (h *SettingsHandler) billingInPortal(r *http.Request) bool {
+	if h.cfg == nil || !h.cfg.AdminMode {
+		return false
+	}
+	entry := hostctx.EntryFromContext(r.Context())
+	if entry == nil {
+		return false
+	}
+	return entry.BillingSource == "sirius" || strings.TrimSpace(h.cfg.BillingServiceURL) == ""
+}
+
+const defaultClientPortalURL = "https://portal.patchmon.net"
+
+// clientPortalURL is the origin of PORTAL_HANDOFF_URL, so a dev or test server links to its own portal.
+func (h *SettingsHandler) clientPortalURL() string {
+	if h.cfg == nil || strings.TrimSpace(h.cfg.PortalHandoffURL) == "" {
+		return defaultClientPortalURL
+	}
+	u, err := url.Parse(h.cfg.PortalHandoffURL)
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil {
+		return defaultClientPortalURL
+	}
+	return "https://" + u.Host
+}
+
 // GetPublic handles GET /settings/public (read-only settings for all authenticated users).
 func (h *SettingsHandler) GetPublic(w http.ResponseWriter, r *http.Request) {
 	s, err := h.settings.GetFirst(r.Context())
@@ -788,6 +814,8 @@ func (h *SettingsHandler) GetPublic(w http.ResponseWriter, r *http.Request) {
 		// No settings row — resolve timezone from env/config defaults (no DB value).
 		adminMode := h.cfg != nil && h.cfg.AdminMode
 		JSON(w, http.StatusOK, map[string]interface{}{
+			"billing_portal":           h.billingInPortal(r),
+			"client_portal_url":        h.clientPortalURL(),
 			"auto_update":              false,
 			"alerts_enabled":           true,
 			"timezone":                 config.ResolveTimezone(nil, h.cfg),
@@ -804,14 +832,16 @@ func (h *SettingsHandler) GetPublic(w http.ResponseWriter, r *http.Request) {
 
 	adminMode := h.cfg != nil && h.cfg.AdminMode
 	JSON(w, http.StatusOK, map[string]interface{}{
-		"auto_update":    s.AutoUpdate,
-		"alerts_enabled": s.AlertsEnabled,
-		"logo_dark":      s.LogoDark,
-		"logo_light":     s.LogoLight,
-		"favicon":        s.Favicon,
-		"updated_at":     s.UpdatedAt,
-		"timezone":       timezone,
-		"admin_mode":     adminMode,
+		"billing_portal":    h.billingInPortal(r),
+		"client_portal_url": h.clientPortalURL(),
+		"auto_update":       s.AutoUpdate,
+		"alerts_enabled":    s.AlertsEnabled,
+		"logo_dark":         s.LogoDark,
+		"logo_light":        s.LogoLight,
+		"favicon":           s.Favicon,
+		"updated_at":        s.UpdatedAt,
+		"timezone":          timezone,
+		"admin_mode":        adminMode,
 		// Exposed publicly so every authenticated user viewing hosts can render
 		// the Reporting pill correctly (green/amber/red boundary is computed as
 		// multiples of update_interval). Non-sensitive — just the agent

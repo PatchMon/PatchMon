@@ -149,6 +149,77 @@ describe("Login: Continue with your PatchMon account", () => {
 		expect(sessionStorage.getItem("explicit_logout")).toBeNull();
 	});
 
+	describe("Open PatchMon from the client portal (/login?portal=1)", () => {
+		const at = (search) => {
+			const location = {
+				...originalLocation,
+				pathname: "/login",
+				search,
+				href: `http://localhost/login${search}`,
+			};
+			Object.defineProperty(window, "location", {
+				configurable: true,
+				value: location,
+			});
+			return location;
+		};
+		let replace;
+		beforeEach(() => {
+			sessionStorage.clear();
+			replace = vi
+				.spyOn(window.history, "replaceState")
+				.mockImplementation(() => {});
+		});
+		afterEach(() => replace.mockRestore());
+
+		it("starts the hand-off once, and removes the marker from the address", async () => {
+			stubFetch({ portal: json({ enabled: true }) });
+			const location = at("?portal=1");
+			sessionStorage.setItem("explicit_logout", "true");
+			renderLogin();
+			await vi.waitFor(() =>
+				expect(location.href).toBe("/api/v1/auth/portal/login"),
+			);
+			expect(replace.mock.calls.map((c) => c[2])).toContain("/login");
+			expect(sessionStorage.getItem("explicit_logout")).toBeNull();
+		});
+
+		it("shows the normal page when the hand-off was already started moments ago", async () => {
+			stubFetch({ portal: json({ enabled: true }) });
+			sessionStorage.setItem("portal_auto_started_at", String(Date.now()));
+			const location = at("?portal=1");
+			renderLogin();
+			expect(
+				await screen.findByRole("button", { name: BUTTON }),
+			).toBeInTheDocument();
+			expect(location.href).toBe("http://localhost/login?portal=1");
+		});
+
+		it("does nothing automatic when the server does not offer the hand-off", async () => {
+			stubFetch({ portal: json({ enabled: false }) });
+			const location = at("?portal=1");
+			renderLogin();
+			expect(await screen.findByLabelText("Password")).toBeInTheDocument();
+			await act(async () => {});
+			expect(location.href).toBe("http://localhost/login?portal=1");
+			expect(replace.mock.calls.map((c) => c[2])).toContain("/login");
+		});
+
+		it.each(["?portal=true", "?portal=0", "?portal=1&error=boom"])(
+			"does nothing automatic for %s",
+			async (search) => {
+				stubFetch({ portal: json({ enabled: true }) });
+				const location = at(search);
+				renderLogin();
+				expect(
+					await screen.findByRole("button", { name: BUTTON }),
+				).toBeInTheDocument();
+				await act(async () => {});
+				expect(location.href).toBe(`http://localhost/login${search}`);
+			},
+		);
+	});
+
 	it("opens on the two-factor step when the hand-off asks for it", async () => {
 		stubFetch({ portal: json({ enabled: true }) });
 		mocks.verifyTfa.mockResolvedValue({

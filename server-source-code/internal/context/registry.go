@@ -33,6 +33,7 @@ type Entry struct {
 	MaxUsers       *int
 	MaxHosts       *int
 	Modules        *string // comma-separated allowed modules, nil = all
+	BillingSource  string
 	// Aliases are the context's other hostnames; Host stays its only identity.
 	Aliases   []string
 	CreatedAt time.Time
@@ -184,6 +185,16 @@ func (r *Registry) noteAliasLoad(err error) {
 }
 
 func (s pgSource) Entries(ctx stdctx.Context) ([]*Entry, error) {
+	// A registry migrated before billing_source existed has no such column; read it as empty there.
+	var hasBillingSource bool
+	if err := s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_attribute
+		WHERE attrelid = to_regclass('public.tenants') AND attname = 'billing_source' AND NOT attisdropped)`).Scan(&hasBillingSource); err != nil {
+		return nil, err
+	}
+	billingSource := "''"
+	if hasBillingSource {
+		billingSource = "billing_source"
+	}
 	rows, err := s.pool.Query(ctx, `
 		-- The registry table also carries redis_host/redis_port/redis_db per
 		-- context. They are deliberately not selected: every context shares one
@@ -193,8 +204,8 @@ func (s pgSource) Entries(ctx stdctx.Context) ([]*Entry, error) {
 		SELECT id, slug, host, COALESCE(database_url, ''),
 		       backend_url, status,
 		       max_db_connections, min_db_connections, max_users, max_hosts, modules,
-		       created_at, updated_at
-		FROM tenants WHERE status = $1`,
+		       created_at, updated_at, `+billingSource+`
+		FROM public.tenants WHERE status = $1`,
 		statusActive,
 	)
 	if err != nil {
@@ -210,7 +221,7 @@ func (s pgSource) Entries(ctx stdctx.Context) ([]*Entry, error) {
 			&t.ID, &t.Slug, &t.Host, &dbURL,
 			&t.BackendURL, &t.Status,
 			&t.MaxConnections, &t.MinConnections, &t.MaxUsers, &t.MaxHosts, &t.Modules,
-			&t.CreatedAt, &t.UpdatedAt,
+			&t.CreatedAt, &t.UpdatedAt, &t.BillingSource,
 		)
 		if err != nil {
 			return nil, err
