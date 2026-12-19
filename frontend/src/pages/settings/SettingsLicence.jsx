@@ -27,7 +27,12 @@ import {
 	licenseEntitlementsQuery,
 	licenseStatusQuery,
 } from "../../queries/pageQueries";
-import { billingAPI, formatRelativeTime, licenseAPI } from "../../utils/api";
+import {
+	billingAPI,
+	formatRelativeTime,
+	licenseAPI,
+	settingsAPI,
+} from "../../utils/api";
 import {
 	daysText,
 	FLAG_TEXT,
@@ -47,6 +52,7 @@ import {
 import { LICENSE_QUERY_KEY, licenseErrorMessage } from "../../utils/license";
 
 export const MAX_LICENCE_FILE_BYTES = 16 * 1024;
+export const SIGNUP_STATE_KEY = "patchmon.licence.signup_state";
 const REQUEST_FILE_NAME = "patchmon-licence-request.json";
 
 const copyToClipboard = async (text) => {
@@ -661,7 +667,7 @@ const TrialCard = ({ status, onChanged }) => {
 	return (
 		<div className="card p-4 sm:p-6 flex flex-col gap-4">
 			<SectionTitle>
-				{sent ? "Enter the code we emailed" : "Start a 14-day PRO trial"}
+				{sent ? "Enter the code we emailed" : "Or start a 14-day trial here"}
 			</SectionTitle>
 			{sent ? (
 				<form
@@ -762,6 +768,57 @@ const TrialCard = ({ status, onChanged }) => {
 					</form>
 				</>
 			)}
+		</div>
+	);
+};
+
+export const newSignupState = () => {
+	const bytes = new Uint8Array(32);
+	crypto.getRandomValues(bytes);
+	return btoa(String.fromCharCode(...bytes))
+		.replace(/\+/g, "-")
+		.replace(/\//g, "_")
+		.replace(/=+$/, "");
+};
+
+export const signupURL = (portalBase, installId, returnURL, state) => {
+	const params = new URLSearchParams({
+		product: "patchmon",
+		intent: "selfhosted",
+		install: installId ?? "",
+		return: returnURL ?? "",
+		state,
+	});
+	return `${portalBase}/customer-signup?${params.toString()}`;
+};
+
+const GetLicenceCard = ({ portalBase, installId, returnURL }) => {
+	const handleClick = () => {
+		const state = newSignupState();
+		try {
+			sessionStorage.setItem(SIGNUP_STATE_KEY, state);
+		} catch {}
+		window.open(
+			signupURL(portalBase, installId, returnURL, state),
+			"_blank",
+			"noopener,noreferrer",
+		);
+	};
+	return (
+		<div className="card p-4 sm:p-6 flex flex-col gap-3">
+			<SectionTitle>Get a licence</SectionTitle>
+			<p className="text-sm text-secondary-600 dark:text-secondary-300">
+				Sign in or create an account in the PatchMon client portal to get a
+				licence for this server.
+			</p>
+			<button
+				type="button"
+				onClick={handleClick}
+				disabled={!installId || !returnURL}
+				className="btn-primary min-h-[44px] w-fit disabled:opacity-50 disabled:cursor-not-allowed"
+			>
+				Get a licence
+			</button>
 		</div>
 	);
 };
@@ -939,6 +996,11 @@ const SettingsLicence = () => {
 		refetch,
 	} = useQuery({ ...licenseStatusQuery, enabled: canManageLicence });
 	const { data: entitlements } = useQuery(licenseEntitlementsQuery);
+	const { data: serverUrlData } = useQuery({
+		queryKey: ["serverUrl"],
+		queryFn: () => settingsAPI.getServerUrl().then((res) => res.data),
+		enabled: canManageLicence,
+	});
 
 	const invalidate = () =>
 		queryClient.invalidateQueries({ queryKey: LICENSE_QUERY_KEY });
@@ -1024,6 +1086,7 @@ const SettingsLicence = () => {
 		publicSettings.client_portal_url.startsWith("https://")
 			? publicSettings.client_portal_url
 			: "https://portal.patchmon.net";
+	const portalBase = clientPortalURL.replace(/\/+$/, "");
 
 	const billingCards = canManageBilling && (
 		<>
@@ -1134,11 +1197,19 @@ const SettingsLicence = () => {
 
 			{billingCards}
 
+			{community && (
+				<GetLicenceCard
+					portalBase={portalBase}
+					installId={status.install?.install_id}
+					returnURL={serverUrlData?.server_url}
+				/>
+			)}
+
 			{showTrial && <TrialCard status={viewStatus} onChanged={invalidate} />}
 
 			{community && (
 				<BuyProCard
-					portalURL={clientPortalURL}
+					portalURL={`${portalBase}/patchmon/pricing`}
 					catalogue={entitlements?.catalogue}
 				/>
 			)}

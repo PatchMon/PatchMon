@@ -10,6 +10,9 @@ import { MemoryRouter } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import SettingsLicence, {
 	MAX_LICENCE_FILE_BYTES,
+	newSignupState,
+	SIGNUP_STATE_KEY,
+	signupURL,
 } from "../../pages/settings/SettingsLicence";
 import { billingAPI, licenseAPI } from "../../utils/api";
 
@@ -50,6 +53,13 @@ vi.mock("../../utils/api", async (importOriginal) => ({
 		downloadRequestFile: vi.fn(),
 	},
 	billingAPI: { createPortalSession: vi.fn() },
+	settingsAPI: {
+		getServerUrl: vi.fn(() =>
+			Promise.resolve({
+				data: { server_url: "https://patchmon.example.invalid" },
+			}),
+		),
+	},
 }));
 
 const ALL_ACTIONS = {
@@ -158,7 +168,9 @@ describe("SettingsLicence states", () => {
 			),
 		).toBeInTheDocument();
 		expect(screen.getByText("Add or change licence")).toBeInTheDocument();
-		expect(screen.getByText("Start a 14-day PRO trial")).toBeInTheDocument();
+		expect(
+			screen.getByText("Or start a 14-day trial here"),
+		).toBeInTheDocument();
 		expect(screen.getAllByText("Server label one").length).toBeGreaterThan(0);
 		expect(screen.getAllByText("Locked").length).toBeGreaterThan(0);
 		expect(screen.getAllByText("Needs a licence").length).toBeGreaterThan(0);
@@ -167,16 +179,26 @@ describe("SettingsLicence states", () => {
 		).not.toBeInTheDocument();
 	});
 
-	it("puts the trial and Buy PRO above Add or change licence on a Community install", async () => {
+	it("leads a Community install with Get a licence, then the trial and Buy PRO, above key entry", async () => {
 		publicSettings.value = {
 			admin_mode: false,
-			client_portal_url: "https://portal.example.invalid",
+			client_portal_url: "https://portal.example.invalid/",
 		};
 		renderPage(base);
-		const trial = await screen.findByText("Start a 14-day PRO trial");
+		const getLicence = await screen.findByRole("button", {
+			name: "Get a licence",
+		});
+		const trial = screen.getByText("Or start a 14-day trial here");
 		const buy = screen.getByRole("link", { name: "Buy PRO" });
 		const add = screen.getByText("Add or change licence");
-		expect(buy).toHaveAttribute("href", "https://portal.example.invalid");
+		expect(buy).toHaveAttribute(
+			"href",
+			"https://portal.example.invalid/patchmon/pricing",
+		);
+		expect(
+			getLicence.compareDocumentPosition(trial) &
+				Node.DOCUMENT_POSITION_FOLLOWING,
+		).toBeTruthy();
 		expect(buy).toHaveAttribute("target", "_blank");
 		expect(buy).toHaveAttribute("rel", "noopener noreferrer");
 		expect(
@@ -195,7 +217,7 @@ describe("SettingsLicence states", () => {
 		renderPage(base);
 		expect(
 			await screen.findByRole("link", { name: "Buy PRO" }),
-		).toHaveAttribute("href", "https://portal.patchmon.net");
+		).toHaveAttribute("href", "https://portal.patchmon.net/patchmon/pricing");
 	});
 
 	it("lists what a licence unlocks from the module catalogue", async () => {
@@ -235,6 +257,48 @@ describe("SettingsLicence states", () => {
 		expect(screen.queryByText("What a licence unlocks")).toBeNull();
 	});
 
+	it("opens the portal signup with the install, return URL and a stored state", async () => {
+		const open = vi.spyOn(window, "open").mockImplementation(() => null);
+		try {
+			publicSettings.value = {
+				admin_mode: false,
+				client_portal_url: "https://portal.example.invalid",
+			};
+			renderPage(base);
+			const button = await screen.findByRole("button", {
+				name: "Get a licence",
+			});
+			await waitFor(() => expect(button).toBeEnabled());
+			fireEvent.click(button);
+			expect(open).toHaveBeenCalledTimes(1);
+			const [href, target, features] = open.mock.calls[0];
+			expect(target).toBe("_blank");
+			expect(features).toBe("noopener,noreferrer");
+			const url = new URL(href);
+			expect(url.origin + url.pathname).toBe(
+				"https://portal.example.invalid/customer-signup",
+			);
+			expect(url.searchParams.get("product")).toBe("patchmon");
+			expect(url.searchParams.get("intent")).toBe("selfhosted");
+			expect(url.searchParams.get("install")).toBe(base.install.install_id);
+			expect(url.searchParams.get("return")).toBe(
+				"https://patchmon.example.invalid",
+			);
+			const state = url.searchParams.get("state");
+			expect(state).toMatch(/^[A-Za-z0-9_-]{43}$/);
+			expect(sessionStorage.getItem(SIGNUP_STATE_KEY)).toBe(state);
+		} finally {
+			open.mockRestore();
+			sessionStorage.removeItem(SIGNUP_STATE_KEY);
+		}
+	});
+
+	it("does not offer Get a licence on a managed install", async () => {
+		renderPage({ ...base, managed: true });
+		await screen.findByText("Modules");
+		expect(screen.queryByRole("button", { name: "Get a licence" })).toBeNull();
+	});
+
 	it("offers no Buy PRO link once a licence is installed or managed", async () => {
 		renderPage({ ...base, state: "active", source: "online", licence });
 		await screen.findByText("Active");
@@ -262,7 +326,7 @@ describe("SettingsLicence states", () => {
 		).toBeInTheDocument();
 		expect(screen.getByText("Ending 7KQ2")).toBeInTheDocument();
 		expect(
-			screen.queryByText("Start a 14-day PRO trial"),
+			screen.queryByText("Or start a 14-day trial here"),
 		).not.toBeInTheDocument();
 		expect(
 			screen.getByRole("button", { name: "Remove licence" }),
@@ -511,7 +575,7 @@ describe("SettingsLicence states", () => {
 		expect(screen.queryByRole("link", { name: /Billing/ })).toBeNull();
 		expect(screen.queryByText("Add or change licence")).not.toBeInTheDocument();
 		expect(
-			screen.queryByText("Start a 14-day PRO trial"),
+			screen.queryByText("Or start a 14-day trial here"),
 		).not.toBeInTheDocument();
 		expect(
 			screen.queryByRole("button", { name: "Remove licence" }),
@@ -603,7 +667,7 @@ describe("SettingsLicence states", () => {
 		).toBeInTheDocument();
 		expect(licenseAPI.getStatus).not.toHaveBeenCalled();
 		expect(screen.queryByText("Add or change licence")).toBeNull();
-		expect(screen.queryByText("Start a 14-day PRO trial")).toBeNull();
+		expect(screen.queryByText("Or start a 14-day trial here")).toBeNull();
 		expect(screen.queryByText("Error loading licence")).toBeNull();
 	});
 
@@ -931,5 +995,26 @@ describe("SettingsLicence actions", () => {
 			.map((th) => th.textContent);
 		expect(headers).toEqual(["Module", "Edition", "Status", "Source"]);
 		expect(container.querySelector(".md\\:hidden")).not.toBeNull();
+	});
+});
+
+describe("licence signup link", () => {
+	it("makes a 43-character base64url state with no padding", () => {
+		const a = newSignupState();
+		const b = newSignupState();
+		expect(a).toMatch(/^[A-Za-z0-9_-]{43}$/);
+		expect(a).not.toBe(b);
+	});
+
+	it("URL-encodes every value", () => {
+		const href = signupURL(
+			"https://portal.example.invalid",
+			"id with space&x=1",
+			"https://pm.example.invalid/a?b=c&d",
+			"s_t-ate",
+		);
+		expect(href).toBe(
+			"https://portal.example.invalid/customer-signup?product=patchmon&intent=selfhosted&install=id+with+space%26x%3D1&return=https%3A%2F%2Fpm.example.invalid%2Fa%3Fb%3Dc%26d&state=s_t-ate",
+		);
 	});
 });
