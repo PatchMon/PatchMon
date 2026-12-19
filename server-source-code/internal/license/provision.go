@@ -91,10 +91,23 @@ func (s *Service) Provision(ctx context.Context, key, expectLicenceID string) er
 			return err
 		}
 		s.record(ctx, "", "license.provisioned", true, mergeMeta(map[string]any{"key_hint": keyHint(key)}, platformActor))
-		s.releasePrevious(ctx, st)
+		if !s.sameHeldLicence(ctx, held) {
+			s.releasePrevious(ctx, st)
+		}
 		return nil
 	})
 	return provisionLockErr(err)
+}
+
+func (s *Service) sameHeldLicence(ctx context.Context, prevLicenceID string) bool {
+	if prevLicenceID == "" {
+		return false
+	}
+	cur, err := s.store.State(ctx)
+	if err != nil {
+		return false
+	}
+	return s.heldLicenceID(ctx, cur) == prevLicenceID
 }
 
 func (s *Service) releasePrevious(ctx context.Context, prev *store.LicenseState) {

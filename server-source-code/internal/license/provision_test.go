@@ -241,6 +241,31 @@ func TestProvisioningANewKeyReleasesTheOldActivation(t *testing.T) {
 	}
 }
 
+func TestProvisioningAnotherKeyOfTheSameLicenceDoesNotRelease(t *testing.T) {
+	svc, f, ctx, st, _ := provisionFixture(t)
+	first := "PMK1-ZZZZ-EFGH-JKMN-PQRS-TVWX-YZ01-2345-1111"
+	if err := svc.Provision(ctx, first, ""); err != nil {
+		t.Fatal(err)
+	}
+	rotated := "PMK1-ZZZZ-EFGH-JKMN-PQRS-TVWX-YZ01-2345-2222"
+	if err := svc.Provision(ctx, rotated, otherLicenceID); err != nil {
+		t.Fatal(err)
+	}
+	if f.releases.Load() != 0 {
+		t.Fatalf("rotating a key of the same licence released %d activations, want 0", f.releases.Load())
+	}
+	if f.activations.Load() != 2 {
+		t.Fatalf("activations %d, want 2", f.activations.Load())
+	}
+	state, err := st.State(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state.LicenceKeyHint != "2222" || state.Source != SourceProvisioned {
+		t.Fatalf("state after rotating the key %+v", state)
+	}
+}
+
 func TestProvisionHonoursTheExpectedLicence(t *testing.T) {
 	svc, f, ctx, _, _ := provisionFixture(t)
 	wrong := "lic_00000000000000000000000099"
