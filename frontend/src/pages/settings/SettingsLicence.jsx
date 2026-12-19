@@ -57,6 +57,18 @@ const clearSignupState = () => {
 	} catch {}
 };
 
+export const claimFromLocation = (search, hash) => {
+	const fromHash = new URLSearchParams((hash ?? "").replace(/^#/, ""));
+	if (fromHash.get("claim")) {
+		return { code: fromHash.get("claim"), state: fromHash.get("state") };
+	}
+	const fromQuery = new URLSearchParams(search ?? "");
+	if (fromQuery.get("claim")) {
+		return { code: fromQuery.get("claim"), state: fromQuery.get("state") };
+	}
+	return null;
+};
+
 const readSignupState = () => {
 	try {
 		return sessionStorage.getItem(SIGNUP_STATE_KEY);
@@ -1068,24 +1080,27 @@ const SettingsLicence = () => {
 	const { data: entitlements } = useQuery(licenseEntitlementsQuery);
 	const location = useLocation();
 	const navigate = useNavigate();
-	const [urlClaim] = useState(() => {
-		const params = new URLSearchParams(location.search);
-		const code = params.get("claim");
-		return code ? { code, state: params.get("state") } : null;
-	});
+	const [urlClaim] = useState(() =>
+		claimFromLocation(location.search, location.hash),
+	);
 	const claimHandled = useRef(false);
 
 	useEffect(() => {
-		const params = new URLSearchParams(location.search);
-		if (!params.has("claim")) return;
-		params.delete("claim");
-		params.delete("state");
-		const search = params.toString();
+		const query = new URLSearchParams(location.search);
+		const hashHasClaim = new URLSearchParams(
+			location.hash.replace(/^#/, ""),
+		).has("claim");
+		if (!hashHasClaim && !query.has("claim")) return;
+		if (query.has("claim")) {
+			query.delete("claim");
+			query.delete("state");
+		}
+		const search = query.toString();
 		navigate(
 			{
 				pathname: location.pathname,
 				search: search ? `?${search}` : "",
-				hash: location.hash,
+				hash: hashHasClaim ? "" : location.hash,
 			},
 			{ replace: true },
 		);
@@ -1156,6 +1171,7 @@ const SettingsLicence = () => {
 		if (!statusLoaded) return;
 		claimHandled.current = true;
 		const stored = readSignupState();
+		clearSignupState();
 		if (urlClaim.state && stored && urlClaim.state === stored) {
 			redeemClaimMutate(urlClaim.code);
 			return;

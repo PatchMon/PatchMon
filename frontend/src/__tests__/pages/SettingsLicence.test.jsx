@@ -10,6 +10,7 @@ import {
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import SettingsLicence, {
+	claimFromLocation,
 	MAX_LICENCE_FILE_BYTES,
 	newSignupState,
 	SIGNUP_STATE_KEY,
@@ -131,7 +132,9 @@ const licence = {
 
 const LocationProbe = () => {
 	const location = useLocation();
-	return <span data-testid="location">{location.search}</span>;
+	return (
+		<span data-testid="location">{`${location.search}${location.hash}`}</span>
+	);
 };
 
 const renderPage = (status, url = "/settings/licence") => {
@@ -1052,6 +1055,41 @@ describe("licence claim links", () => {
 		sessionStorage.clear();
 	});
 
+	it("reads the claim from the fragment and clears it at once", async () => {
+		sessionStorage.setItem(SIGNUP_STATE_KEY, STATE);
+		renderPage(base, `/settings/licence?tab=x#claim=${CODE}&state=${STATE}`);
+		await waitFor(() =>
+			expect(licenseAPI.redeemClaim).toHaveBeenCalledWith(CODE),
+		);
+		expect(confirm).not.toHaveBeenCalled();
+		expect(screen.getByTestId("location").textContent).toBe("?tab=x");
+		expect(sessionStorage.getItem(SIGNUP_STATE_KEY)).toBeNull();
+	});
+
+	it("asks first for a reconnect fragment with no state", async () => {
+		sessionStorage.setItem(SIGNUP_STATE_KEY, STATE);
+		confirm.mockResolvedValue(false);
+		renderPage(base, `/settings/licence#claim=${CODE}`);
+		await waitFor(() => expect(confirm).toHaveBeenCalledTimes(1));
+		expect(screen.getByTestId("location")).toBeEmptyDOMElement();
+		expect(sessionStorage.getItem(SIGNUP_STATE_KEY)).toBeNull();
+		expect(licenseAPI.redeemClaim).not.toHaveBeenCalled();
+	});
+
+	it("clears the stored state before the redeem answers", async () => {
+		sessionStorage.setItem(SIGNUP_STATE_KEY, STATE);
+		let resolve;
+		licenseAPI.redeemClaim.mockReturnValue(
+			new Promise((r) => {
+				resolve = r;
+			}),
+		);
+		renderPage(base, `/settings/licence#claim=${CODE}&state=${STATE}`);
+		await waitFor(() => expect(licenseAPI.redeemClaim).toHaveBeenCalled());
+		expect(sessionStorage.getItem(SIGNUP_STATE_KEY)).toBeNull();
+		await act(async () => resolve({ data: base }));
+	});
+
 	it("redeems straight away when the state matches and cleans the address", async () => {
 		sessionStorage.setItem(SIGNUP_STATE_KEY, STATE);
 		renderPage(base, `/settings/licence?claim=${CODE}&state=${STATE}&tab=x`);
@@ -1158,5 +1196,25 @@ describe("licence claim links", () => {
 		await screen.findByText("Active");
 		expect(screen.queryByText(/Licence term ends/)).toBeNull();
 		expect(screen.queryByText(/36524 days/)).toBeNull();
+	});
+});
+
+describe("claimFromLocation", () => {
+	it("prefers the fragment and falls back to the query", () => {
+		expect(claimFromLocation("?claim=q&state=qs", "#claim=h&state=hs")).toEqual(
+			{
+				code: "h",
+				state: "hs",
+			},
+		);
+		expect(claimFromLocation("?claim=q&state=qs", "")).toEqual({
+			code: "q",
+			state: "qs",
+		});
+		expect(claimFromLocation("", "#claim=h")).toEqual({
+			code: "h",
+			state: null,
+		});
+		expect(claimFromLocation("?tab=x", "#top")).toBeNull();
 	});
 });
