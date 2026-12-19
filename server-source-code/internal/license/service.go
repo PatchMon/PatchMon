@@ -793,6 +793,19 @@ func (s *Service) StartTrial(ctx context.Context, userID, email string) (*TrialS
 	return &TrialStarted{TrialRequestID: resp.TrialRequestID, VerificationExpiresAt: exp, CodeLength: resp.CodeLength}, nil
 }
 
+// CancelTrial forgets the pending trial request so the trial can be started again.
+func (s *Service) CancelTrial(ctx context.Context, userID string) error {
+	if err := s.guardMutation(ctx); err != nil {
+		return err
+	}
+	if err := s.store.SetPendingTrial(ctx, "", nil, ""); err != nil {
+		return err
+	}
+	s.EvictHost(hostctx.TenantHostKey(ctx))
+	s.record(ctx, userID, "license.trial_cancelled", true, nil)
+	return nil
+}
+
 var reTrialCode = regexp.MustCompile(`^[0-9]{6}$`)
 
 // VerifyTrial exchanges the emailed code for a trial licence.

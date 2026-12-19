@@ -555,6 +555,7 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 				r.With(middleware.RateLimitPerContext(redisResolver, "license-release", 10, time.Hour)).Post("/release", licenseHandler.Release)
 				r.With(middleware.RateLimitPerContext(redisResolver, "license-trial", 5, time.Hour)).Post("/trial", licenseHandler.StartTrial)
 				r.With(middleware.RateLimitPerContext(redisResolver, "license-trial-verify", 10, time.Hour)).Post("/trial/verify", licenseHandler.VerifyTrial)
+				r.With(middleware.RateLimitPerContext(redisResolver, "license-trial-cancel", 10, time.Hour)).Post("/trial/cancel", licenseHandler.CancelTrial)
 			})
 			// Cloud only (AdminMode + can_manage_billing, else 404): opens the Stripe customer portal for payment details.
 			r.Post("/me/billing/portal", billingHandler.GetMyBillingPortal(permissionsStore))

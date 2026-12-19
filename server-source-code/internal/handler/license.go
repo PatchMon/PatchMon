@@ -196,6 +196,15 @@ func (h *LicenseHandler) VerifyTrial(w http.ResponseWriter, r *http.Request) {
 	h.writeStatus(w, r, http.StatusOK)
 }
 
+// CancelTrial handles POST /license/trial/cancel.
+func (h *LicenseHandler) CancelTrial(w http.ResponseWriter, r *http.Request) {
+	if err := h.svc.CancelTrial(r.Context(), userID(r)); err != nil {
+		h.writeErr(w, err)
+		return
+	}
+	h.writeStatus(w, r, http.StatusOK)
+}
+
 // RequestFile handles GET /license/request-file.
 func (h *LicenseHandler) RequestFile(w http.ResponseWriter, r *http.Request) {
 	hostname := hostctx.TenantHostKey(r.Context())
