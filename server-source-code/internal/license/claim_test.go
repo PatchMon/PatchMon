@@ -462,7 +462,20 @@ func TestClaimStoresTheSupportTierAndStatusShowsIt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if status.SupportTier != nil {
-		t.Fatalf("support tier kept after a response without one: %v", *status.SupportTier)
+	if status.SupportTier == nil || *status.SupportTier != "priority" {
+		t.Fatalf("last known support tier not kept after a response without one: %v", status.SupportTier)
+	}
+	f.tier.Store("standard")
+	if err := svc.RedeemClaim(ctx, "", testClaimCode, false); err != nil {
+		t.Fatal(err)
+	}
+	if state, err := st.State(ctx); err != nil || state.SupportTier != "standard" {
+		t.Fatalf("support tier after a new value %q, %v", state.SupportTier, err)
+	}
+	if err := st.Clear(ctx, ""); err != nil {
+		t.Fatal(err)
+	}
+	if state, err := st.State(ctx); err != nil || state.SupportTier != "" {
+		t.Fatalf("support tier after clearing %q, %v", state.SupportTier, err)
 	}
 }

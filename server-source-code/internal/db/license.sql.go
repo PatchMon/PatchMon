@@ -682,7 +682,7 @@ UPDATE license_state SET
     refresh_failures = 0,
     refresh_blocked_reason = NULL,
     server_notices = $10,
-    support_tier = $11,
+    support_tier = COALESCE($11, support_tier),
     env_file_mtime = $12,
     trial_request_id = NULL,
     trial_request_expires_at = NULL,
@@ -754,7 +754,7 @@ UPDATE license_state SET
     refresh_failures = 0,
     refresh_blocked_reason = NULL,
     server_notices = $6,
-    support_tier = $7,
+    support_tier = COALESCE($7, support_tier),
     updated_at = CURRENT_TIMESTAMP
 WHERE id = 1 AND revision = $8
 `
