@@ -46,6 +46,7 @@ vi.mock("../../utils/api", async (importOriginal) => ({
 		release: vi.fn(),
 		startTrial: vi.fn(),
 		verifyTrial: vi.fn(),
+		cancelTrial: vi.fn(),
 		downloadRequestFile: vi.fn(),
 	},
 	billingAPI: { createPortalSession: vi.fn() },
@@ -736,9 +737,8 @@ describe("SettingsLicence actions", () => {
 		});
 		fireEvent.click(screen.getByRole("button", { name: "Send code" }));
 		const codeInput = await screen.findByLabelText("Verification code");
-		expect(
-			screen.getByText(/Code sent to admin@example.com/),
-		).toBeInTheDocument();
+		expect(screen.getByText("Enter the code we emailed")).toBeInTheDocument();
+		expect(screen.getByText("admin@example.com")).toBeInTheDocument();
 		const start = screen.getByRole("button", { name: "Start trial" });
 		expect(start).toBeDisabled();
 		fireEvent.change(codeInput, { target: { value: "12a3456" } });
@@ -770,6 +770,75 @@ describe("SettingsLicence actions", () => {
 		expect(await screen.findByLabelText("Email")).toHaveValue(
 			"admin@example.com",
 		);
+	});
+
+	const pendingStatus = {
+		...base,
+		actions: { ...base.actions, trial: false },
+		pending_trial: {
+			email: "admin@example.com",
+			expires_at: new Date(Date.now() + 600000).toISOString(),
+			code_length: 6,
+		},
+	};
+
+	it("shows the code step for a pending trial even though a new trial is not offered", async () => {
+		renderPage(pendingStatus);
+		expect(
+			await screen.findByText("Enter the code we emailed"),
+		).toBeInTheDocument();
+		expect(screen.getByText("admin@example.com")).toBeInTheDocument();
+		expect(screen.getByText(/It expires in \d+ min, at /)).toBeInTheDocument();
+		expect(screen.getByLabelText("Verification code")).toBeInTheDocument();
+	});
+
+	it("hides a pending trial when online activation is not available", async () => {
+		renderPage({ ...pendingStatus, actions: NO_ACTIONS });
+		await screen.findByText("Modules");
+		expect(screen.queryByText("Enter the code we emailed")).toBeNull();
+	});
+
+	it("resends the code to the same address", async () => {
+		licenseAPI.startTrial.mockResolvedValue({
+			data: {
+				trial_request_id: "t2",
+				verification_expires_at: new Date(Date.now() + 900000).toISOString(),
+				code_length: 6,
+			},
+		});
+		renderPage(pendingStatus);
+		fireEvent.click(await screen.findByRole("button", { name: "Resend code" }));
+		await waitFor(() =>
+			expect(licenseAPI.startTrial).toHaveBeenCalledWith("admin@example.com"),
+		);
+		await waitFor(() =>
+			expect(toast.success).toHaveBeenCalledWith(
+				"Code sent to admin@example.com",
+			),
+		);
+	});
+
+	it("cancels a pending trial and returns to the email step", async () => {
+		licenseAPI.cancelTrial.mockResolvedValue({ data: base });
+		renderPage(pendingStatus);
+		fireEvent.click(await screen.findByRole("button", { name: "Cancel" }));
+		await waitFor(() => expect(licenseAPI.cancelTrial).toHaveBeenCalled());
+		expect(await screen.findByLabelText("Email")).toHaveValue(
+			"admin@example.com",
+		);
+	});
+
+	it("reports a failed cancel through a toast", async () => {
+		licenseAPI.cancelTrial.mockRejectedValue({
+			response: {
+				status: 403,
+				data: { code: "license_managed", error: "Managed elsewhere" },
+			},
+		});
+		renderPage(pendingStatus);
+		fireEvent.click(await screen.findByRole("button", { name: "Cancel" }));
+		await waitFor(() => expect(toast.error).toHaveBeenCalled());
+		expect(screen.getByLabelText("Verification code")).toBeInTheDocument();
 	});
 
 	it("renders module rows as a desktop table and mobile cards", async () => {

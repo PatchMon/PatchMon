@@ -445,6 +445,7 @@ export const licenseAPI = {
 		api.post("/license/trial", { email }, { timeout: 30000 }),
 	verifyTrial: (code) =>
 		api.post("/license/trial/verify", { code }, { timeout: 30000 }),
+	cancelTrial: () => api.post("/license/trial/cancel"),
 	downloadRequestFile: () =>
 		api.get("/license/request-file", { responseType: "blob" }),
 };

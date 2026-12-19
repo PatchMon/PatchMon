@@ -581,13 +581,24 @@ const AddLicenceCard = ({ status, onChanged }) => {
 	);
 };
 
+const expiryTime = (value) => {
+	const d = new Date(value);
+	return Number.isNaN(d.getTime())
+		? null
+		: d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+};
+
 const TrialCard = ({ status, onChanged }) => {
 	const toast = useToast();
 	const pending = status.pending_trial;
 	const [email, setEmail] = useState(pending?.email ?? "");
 	const [sent, setSent] = useState(
 		pending
-			? { email: pending.email, expires: pending.expires_at, length: 6 }
+			? {
+					email: pending.email,
+					expires: pending.expires_at,
+					length: pending.code_length || 6,
+				}
 			: null,
 	);
 	const [code, setCode] = useState("");
@@ -604,6 +615,7 @@ const TrialCard = ({ status, onChanged }) => {
 			});
 			setCode("");
 			toast.success(`Code sent to ${address}`);
+			onChanged();
 		},
 		onError: (error) =>
 			toast.error(licenseErrorMessage(error, "Could not start the trial")),
@@ -630,16 +642,27 @@ const TrialCard = ({ status, onChanged }) => {
 		},
 	});
 
+	const cancel = useMutation({
+		mutationFn: () => licenseAPI.cancelTrial(),
+		onSuccess: () => {
+			setSent(null);
+			setCode("");
+			onChanged();
+		},
+		onError: (error) =>
+			toast.error(licenseErrorMessage(error, "Could not cancel the trial")),
+	});
+
 	const length = sent?.length || 6;
 	const expiresIn = sent?.expires ? formatRelativeTime(sent.expires) : null;
+	const expiresAt = sent?.expires ? expiryTime(sent.expires) : null;
+	const busy = start.isPending || verify.isPending || cancel.isPending;
 
 	return (
 		<div className="card p-4 sm:p-6 flex flex-col gap-4">
-			<SectionTitle>Free trial</SectionTitle>
-			<p className="text-sm text-secondary-600 dark:text-secondary-300">
-				Try every PRO module free for 14 days. When it ends, PRO modules become
-				read-only and nothing is deleted.
-			</p>
+			<SectionTitle>
+				{sent ? "Enter the code we emailed" : "Free trial"}
+			</SectionTitle>
 			{sent ? (
 				<form
 					onSubmit={(e) => {
@@ -648,10 +671,19 @@ const TrialCard = ({ status, onChanged }) => {
 					}}
 					className="flex flex-col gap-2"
 				>
+					<p className="text-sm text-secondary-600 dark:text-secondary-300">
+						We sent a {length}-digit code to{" "}
+						<span className="font-medium text-secondary-900 dark:text-white break-all">
+							{sent.email}
+						</span>
+						{expiresIn && expiresAt
+							? `. It expires ${expiresIn}, at ${expiresAt}.`
+							: "."}
+					</p>
 					<label htmlFor={codeId} className="label">
 						Verification code
 					</label>
-					<div className="flex flex-col gap-2 sm:flex-row">
+					<div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap">
 						<input
 							id={codeId}
 							type="text"
@@ -666,7 +698,7 @@ const TrialCard = ({ status, onChanged }) => {
 						/>
 						<button
 							type="submit"
-							disabled={code.length !== length || verify.isPending}
+							disabled={code.length !== length || busy}
 							className="btn-primary flex items-center justify-center gap-2 min-h-[44px] disabled:opacity-50 disabled:cursor-not-allowed"
 						>
 							<ButtonSpinner active={verify.isPending} />
@@ -674,51 +706,61 @@ const TrialCard = ({ status, onChanged }) => {
 						</button>
 						<button
 							type="button"
-							onClick={() => {
-								setSent(null);
-								setCode("");
-							}}
-							className="btn-outline min-h-[44px]"
-						>
-							Use a different email
-						</button>
-					</div>
-					<p className="text-xs text-secondary-500 dark:text-secondary-400">
-						Code sent to {sent.email}
-						{expiresIn ? `. It expires ${expiresIn}.` : "."}
-					</p>
-				</form>
-			) : (
-				<form
-					onSubmit={(e) => {
-						e.preventDefault();
-						const trimmed = email.trim();
-						if (trimmed) start.mutate(trimmed);
-					}}
-					className="flex flex-col gap-2"
-				>
-					<label htmlFor={emailId} className="label">
-						Email
-					</label>
-					<div className="flex flex-col gap-2 sm:flex-row">
-						<input
-							id={emailId}
-							type="email"
-							value={email}
-							onChange={(e) => setEmail(e.target.value)}
-							autoComplete="email"
-							className="input flex-1 min-w-0 min-h-[44px] md:min-h-0"
-						/>
-						<button
-							type="submit"
-							disabled={!email.trim() || start.isPending}
-							className="btn-primary flex items-center justify-center gap-2 min-h-[44px] disabled:opacity-50 disabled:cursor-not-allowed"
+							onClick={() => start.mutate(sent.email)}
+							disabled={busy}
+							className="btn-outline flex items-center justify-center gap-2 min-h-[44px] disabled:opacity-50 disabled:cursor-not-allowed"
 						>
 							<ButtonSpinner active={start.isPending} />
-							{start.isPending ? "Sending..." : "Send code"}
+							{start.isPending ? "Sending..." : "Resend code"}
+						</button>
+						<button
+							type="button"
+							onClick={() => cancel.mutate()}
+							disabled={busy}
+							className="btn-outline flex items-center justify-center gap-2 min-h-[44px] disabled:opacity-50 disabled:cursor-not-allowed"
+						>
+							<ButtonSpinner active={cancel.isPending} />
+							Cancel
 						</button>
 					</div>
 				</form>
+			) : (
+				<>
+					<p className="text-sm text-secondary-600 dark:text-secondary-300">
+						Try every PRO module free for 14 days. When it ends, PRO modules
+						become read-only and nothing is deleted.
+					</p>
+					<form
+						onSubmit={(e) => {
+							e.preventDefault();
+							const trimmed = email.trim();
+							if (trimmed) start.mutate(trimmed);
+						}}
+						className="flex flex-col gap-2"
+					>
+						<label htmlFor={emailId} className="label">
+							Email
+						</label>
+						<div className="flex flex-col gap-2 sm:flex-row">
+							<input
+								id={emailId}
+								type="email"
+								value={email}
+								onChange={(e) => setEmail(e.target.value)}
+								autoComplete="email"
+								className="input flex-1 min-w-0 min-h-[44px] md:min-h-0"
+							/>
+							<button
+								type="submit"
+								disabled={!email.trim() || start.isPending}
+								className="btn-primary flex items-center justify-center gap-2 min-h-[44px] disabled:opacity-50 disabled:cursor-not-allowed"
+							>
+								<ButtonSpinner active={start.isPending} />
+								{start.isPending ? "Sending..." : "Send code"}
+							</button>
+						</div>
+					</form>
+				</>
 			)}
 		</div>
 	);
@@ -1025,6 +1067,9 @@ const SettingsLicence = () => {
 	const actions = managed ? {} : (status.actions ?? {});
 	const viewStatus = { ...status, actions };
 	const showAdd = actions.activate || actions.upload || actions.request_file;
+	const showTrial =
+		status.state === "unlicensed" &&
+		(actions.trial || (status.pending_trial && actions.activate));
 	return (
 		<div className="flex flex-col gap-6">
 			<PageHeader
@@ -1051,9 +1096,7 @@ const SettingsLicence = () => {
 
 			{showAdd && <AddLicenceCard status={viewStatus} onChanged={invalidate} />}
 
-			{actions.trial && (
-				<TrialCard status={viewStatus} onChanged={invalidate} />
-			)}
+			{showTrial && <TrialCard status={viewStatus} onChanged={invalidate} />}
 
 			{status.pools?.length > 0 && <PoolsCard pools={status.pools} />}
 
