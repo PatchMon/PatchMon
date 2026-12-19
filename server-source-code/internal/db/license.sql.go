@@ -682,19 +682,24 @@ UPDATE license_state SET
     refresh_failures = 0,
     refresh_blocked_reason = NULL,
     server_notices = $10,
-    support_tier = COALESCE($11, support_tier),
-    env_file_mtime = $12,
+    support_tier = CASE
+        WHEN $11::text IS NOT NULL THEN $11::text
+        WHEN EXISTS (SELECT 1 FROM license_documents d WHERE d.token = license_state.token AND d.licence_id = $12::text)
+            THEN support_tier
+        ELSE NULL
+    END,
+    env_file_mtime = $13,
     trial_request_id = NULL,
     trial_request_expires_at = NULL,
     trial_email = NULL,
     clock_high_water_at = CASE
         WHEN clock_high_water_at IS NOT NULL AND $3::timestamp >= clock_high_water_at - interval '48 hours'
-            THEN LEAST(clock_high_water_at, GREATEST($3::timestamp, $13::timestamp))
+            THEN LEAST(clock_high_water_at, GREATEST($3::timestamp, $14::timestamp))
         ELSE clock_high_water_at
     END,
     updated_at = CURRENT_TIMESTAMP,
-    updated_by_user_id = $14
-WHERE id = 1 AND ($15::bigint IS NULL OR revision = $15::bigint)
+    updated_by_user_id = $15
+WHERE id = 1 AND ($16::bigint IS NULL OR revision = $16::bigint)
 RETURNING revision
 `
 
@@ -710,6 +715,7 @@ type StoreLicenseDocumentParams struct {
 	LastRefreshOkAt    pgtype.Timestamp `json:"last_refresh_ok_at"`
 	ServerNotices      []byte           `json:"server_notices"`
 	SupportTier        *string          `json:"support_tier"`
+	LicenceID          string           `json:"licence_id"`
 	EnvFileMtime       pgtype.Timestamp `json:"env_file_mtime"`
 	VerifiedAt         pgtype.Timestamp `json:"verified_at"`
 	UpdatedByUserID    *string          `json:"updated_by_user_id"`
@@ -729,6 +735,7 @@ func (q *Queries) StoreLicenseDocument(ctx context.Context, arg StoreLicenseDocu
 		arg.LastRefreshOkAt,
 		arg.ServerNotices,
 		arg.SupportTier,
+		arg.LicenceID,
 		arg.EnvFileMtime,
 		arg.VerifiedAt,
 		arg.UpdatedByUserID,

@@ -479,3 +479,57 @@ func TestClaimStoresTheSupportTierAndStatusShowsIt(t *testing.T) {
 		t.Fatalf("support tier after clearing %q, %v", state.SupportTier, err)
 	}
 }
+
+func TestSupportTierFollowsTheLicence(t *testing.T) {
+	svc, ctx, st, _, f := claimFixture(t)
+	f.tier.Store("priority")
+	if err := svc.RedeemClaim(ctx, "", testClaimCode, false); err != nil {
+		t.Fatal(err)
+	}
+	tier := func() string {
+		t.Helper()
+		state, err := st.State(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return state.SupportTier
+	}
+	state, err := st.State(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	next := now.Add(24 * time.Hour)
+	if err := st.StoreRefreshed(ctx, state.Revision, store.StoredDocument{Token: state.Token, IssuedAt: now, NextRefreshAt: &next}); err != nil {
+		t.Fatal(err)
+	}
+	if got := tier(); got != "priority" {
+		t.Fatalf("after a refresh without a tier: %q", got)
+	}
+	if err := st.StoreDocument(ctx, store.StoredDocument{Source: SourceOnline, Token: state.Token, LicenceID: testLicenceID, IssuedAt: now, ExpiresAt: next, VerifiedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	if got := tier(); got != "priority" {
+		t.Fatalf("after the same licence was stored again without a tier: %q", got)
+	}
+	if err := st.StoreDocument(ctx, store.StoredDocument{Source: SourceFile, Token: "other-licence-token", DocID: "ldoc_00000000000000000000000009",
+		LicenceID: otherLicenceID, IssuedAt: now, ExpiresAt: next, VerifiedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	if got := tier(); got != "" {
+		t.Fatalf("a different licence inherited the tier: %q", got)
+	}
+
+	f.tier.Store("standard")
+	if err := svc.RedeemClaim(ctx, "", testClaimCode, false); err != nil {
+		t.Fatal(err)
+	}
+	f.licenceID.Store(otherLicenceID)
+	f.tier.Store("")
+	if err := svc.RedeemClaim(ctx, "", testClaimCode, false); err != nil {
+		t.Fatal(err)
+	}
+	if got := tier(); got != "" {
+		t.Fatalf("an activation of a different licence without a tier kept %q", got)
+	}
+}

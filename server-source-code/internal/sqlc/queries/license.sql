@@ -32,7 +32,12 @@ UPDATE license_state SET
     refresh_failures = 0,
     refresh_blocked_reason = NULL,
     server_notices = sqlc.narg(server_notices),
-    support_tier = COALESCE(sqlc.narg(support_tier), support_tier),
+    support_tier = CASE
+        WHEN sqlc.narg(support_tier)::text IS NOT NULL THEN sqlc.narg(support_tier)::text
+        WHEN EXISTS (SELECT 1 FROM license_documents d WHERE d.token = license_state.token AND d.licence_id = sqlc.arg(licence_id)::text)
+            THEN support_tier
+        ELSE NULL
+    END,
     env_file_mtime = sqlc.narg(env_file_mtime),
     trial_request_id = NULL,
     trial_request_expires_at = NULL,

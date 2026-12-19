@@ -111,6 +111,8 @@ func daysUntil(t, now time.Time) *int {
 	return &d
 }
 
+const macOSLimitKey = "macos"
+
 type usageView struct {
 	seats  int
 	macs   int
@@ -125,11 +127,6 @@ func (s *Service) usageView(ctx context.Context) (usageView, error) {
 			return err
 		}
 		out.seats = n
-		by, err := tx.PlatformCounts(ctx)
-		if err != nil {
-			return err
-		}
-		out.macs = by["darwin"]
 		for _, l := range registeredLimits() {
 			if l.Usage == nil {
 				continue
@@ -140,6 +137,15 @@ func (s *Service) usageView(ctx context.Context) (usageView, error) {
 			}
 			out.limits[l.Key] = u
 		}
+		if u, ok := out.limits[macOSLimitKey]; ok {
+			out.macs = u
+			return nil
+		}
+		by, err := tx.PlatformCounts(ctx)
+		if err != nil {
+			return err
+		}
+		out.macs = by["darwin"]
 		return nil
 	})
 	return out, err
