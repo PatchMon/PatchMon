@@ -1258,6 +1258,21 @@ describe("claim helpers", () => {
 		expect(claimFromHash("")).toBeNull();
 	});
 
+	it("falls back to the plan key when there is no plan label", () => {
+		expect(
+			claimConfirmOptions(
+				{ licensee: "Example Ltd", plan_key: "custom", plan_label: null },
+				{ source: "none" },
+			).title,
+		).toBe("Install the Custom licence for Example Ltd?");
+		expect(
+			claimConfirmOptions(
+				{ licensee: "Example Ltd", plan_key: "pro", plan_label: null },
+				{ source: "none" },
+			).title,
+		).toBe("Install the pro licence for Example Ltd?");
+	});
+
 	it("falls back to a generic title without plan or licensee", () => {
 		expect(claimConfirmOptions({}, { source: "none" }).title).toBe(
 			"Install the licence from the PatchMon portal?",

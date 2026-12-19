@@ -484,7 +484,7 @@ type ClaimInfo struct {
 	LicenceIDHint string     `json:"licence_id_hint"`
 	Licensee      string     `json:"licensee"`
 	PlanKey       string     `json:"plan_key"`
-	PlanLabel     string     `json:"plan_label"`
+	PlanLabel     *string    `json:"plan_label"`
 	TermEnd       *time.Time `json:"term_end"`
 	CodeExpiresAt *time.Time `json:"code_expires_at"`
 }

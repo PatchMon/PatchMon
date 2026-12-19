@@ -64,7 +64,9 @@ export const claimFromHash = (hash) => {
 };
 
 export const claimConfirmOptions = (info, status) => {
-	const plan = info?.plan_label || info?.plan_key;
+	const plan =
+		info?.plan_label ||
+		(info?.plan_key === "custom" ? "Custom" : info?.plan_key);
 	const licensee = info?.licensee;
 	const current = status?.licence;
 	const held = current && status?.source && status.source !== "none";

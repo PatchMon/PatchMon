@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -278,7 +279,7 @@ func TestClientInspectClaim(t *testing.T) {
 	if len(body) != 2 || body["code"] != testClaimCode || body["install_id"] != "inst_1" {
 		t.Fatalf("request body %v", body)
 	}
-	if info.Licensee != "Example Ltd" || info.PlanLabel != "Pro" || info.PlanKey != "pro" || info.LicenceIDHint != "0001" || info.TermEnd == nil || info.CodeExpiresAt == nil {
+	if info.Licensee != "Example Ltd" || info.PlanLabel == nil || *info.PlanLabel != "Pro" || info.PlanKey != "pro" || info.LicenceIDHint != "0001" || info.TermEnd == nil || info.CodeExpiresAt == nil {
 		t.Fatalf("info %+v", info)
 	}
 }
@@ -289,7 +290,7 @@ func TestInspectClaimDoesNotSpendOrStore(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info.Licensee != "Example Ltd" || info.PlanLabel != "Pro" {
+	if info.Licensee != "Example Ltd" || info.PlanLabel == nil || *info.PlanLabel != "Pro" {
 		t.Fatalf("info %+v", info)
 	}
 	if _, err := svc.InspectClaim(ctx, "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB", false); flowCode(err) != "claim_invalid" {
@@ -335,5 +336,26 @@ func TestRedeemClaimReleasesTheNewActivationWhenStateMovesOn(t *testing.T) {
 	}
 	if len(audit.events) != 1 || audit.oks[0] {
 		t.Fatalf("audit %v %v", audit.events, audit.oks)
+	}
+}
+
+func TestClientInspectClaimKeepsANullPlanLabel(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"licence_id_hint":"7ZQ4","licensee":"Example Ltd","plan_key":"custom","plan_label":null,"term_end":"2027-12-19T00:00:00Z","code_expires_at":"2026-12-19T18:00:00Z"}`))
+	}))
+	t.Cleanup(srv.Close)
+	info, err := newClient(Config{ServerURL: srv.URL, allowLocalHTTP: true}).inspectClaim(context.Background(), testClaimCode, "inst_1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.PlanKey != "custom" || info.PlanLabel != nil {
+		t.Fatalf("info %+v", info)
+	}
+	raw, err := json.Marshal(info)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `"plan_label":null`) {
+		t.Fatalf("plan_label not passed on as null: %s", raw)
 	}
 }
