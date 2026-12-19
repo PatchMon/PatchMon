@@ -45,16 +45,6 @@ const RegisterButton = ({ portalBase, status }) => (
 	</button>
 );
 
-export const RegisterCard = ({ portalBase, status }) => (
-	<div className="card p-4 sm:p-6 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-		<p className="flex items-center gap-2 text-sm font-medium text-secondary-900 dark:text-white">
-			<Gift className="h-5 w-5 flex-shrink-0 text-primary-600 dark:text-primary-400" />
-			{REGISTER_PROMPT_TEXT}
-		</p>
-		<RegisterButton portalBase={portalBase} status={status} />
-	</div>
-);
-
 export const RegisterBanner = () => {
 	const { canManageLicense, entitlements, user } = useAuth();
 	const { settings } = useSettings();

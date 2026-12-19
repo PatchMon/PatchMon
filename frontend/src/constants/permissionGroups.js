@@ -223,8 +223,7 @@ export const PERMISSION_GROUPS = [
 			{
 				key: "can_manage_license",
 				label: "Manage licence",
-				description:
-					"Activate, upload, refresh and remove the licence, and start a trial",
+				description: "Activate, upload, refresh and remove the licence",
 				icon: BadgeCheck,
 			},
 			{

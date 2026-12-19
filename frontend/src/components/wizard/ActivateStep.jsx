@@ -1,4 +1,4 @@
-import { Gift, RefreshCw, Rocket, ShieldCheck } from "lucide-react";
+import { RefreshCw } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useSettings } from "../../contexts/SettingsContext";
 import { licenseAPI } from "../../utils/api";
@@ -7,6 +7,7 @@ import {
 	portalBaseURL,
 	startSignup,
 } from "../../utils/licenceSignup";
+import PlanComparison from "../licence/PlanComparison";
 
 export {
 	takeSignupFromWizard,
@@ -27,27 +28,6 @@ export const activateAllowed = ({ status, entitlements }, adminMode) =>
 	status?.managed !== true &&
 	status?.state === "unlicensed" &&
 	Boolean(status?.install?.install_id);
-
-const Card = ({ icon: Icon, title, children, action, onClick, primary }) => (
-	<div className="rounded-lg border border-secondary-200 dark:border-secondary-600 p-4 flex flex-col gap-3">
-		<div className="flex items-center gap-2">
-			<Icon className="h-5 w-5 text-primary-600 dark:text-primary-400" />
-			<h2 className="text-base font-semibold text-secondary-900 dark:text-white">
-				{title}
-			</h2>
-		</div>
-		<div className="text-sm text-secondary-600 dark:text-secondary-300 flex-1">
-			{children}
-		</div>
-		<button
-			type="button"
-			onClick={onClick}
-			className={`${primary ? "btn-primary" : "btn-outline"} min-h-[44px] w-full`}
-		>
-			{action}
-		</button>
-	</div>
-);
 
 const ActivateStep = ({ adminMode, onFinish }) => {
 	const { settings } = useSettings();
@@ -96,37 +76,28 @@ const ActivateStep = ({ adminMode, onFinish }) => {
 					Activate PatchMon
 				</h1>
 				<p className="text-secondary-600 dark:text-secondary-300">
-					Choose how to start. You can change this later.
+					Choose how to start. The PatchMon portal shows prices and PRO trials.
 				</p>
 			</div>
-			<div className="grid gap-3 md:grid-cols-3">
-				<Card
-					icon={ShieldCheck}
-					title="Continue as Community"
-					action="Continue as Community"
-					onClick={() => onFinish()}
-				>
-					Unlimited hosts and every core feature. You can manage your licence at
-					any time in Settings › Licence.
-				</Card>
-				<Card
-					icon={Gift}
-					title="Register free (Community Registered)"
-					action="Register free"
-					onClick={signup}
-					primary
-				>
-					CVE scanning and macOS on 25 hosts in total.
-				</Card>
-				<Card
-					icon={Rocket}
-					title="PRO and support"
-					action="See PRO options"
-					onClick={signup}
-				>
-					See prices, buy, or try PRO free for 14 days.
-				</Card>
-			</div>
+			<PlanComparison
+				title="Choose a plan"
+				current="community"
+				actions={{
+					community: {
+						label: "Continue as Community",
+						onClick: () => onFinish(),
+					},
+					registered: {
+						label: "Register free",
+						onClick: signup,
+						primary: true,
+					},
+					pro: { label: "See prices", onClick: signup },
+				}}
+			/>
+			<p className="mt-4 text-center text-sm text-secondary-600 dark:text-secondary-300">
+				You can manage your licence at any time in Settings › Licence.
+			</p>
 			<div className="mt-6 text-center">
 				<button
 					type="button"

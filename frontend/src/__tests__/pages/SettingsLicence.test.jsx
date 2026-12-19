@@ -159,6 +159,11 @@ const renderPage = (status, url = "/settings/licence") => {
 	return { ...utils, queryClient };
 };
 
+const openApply = async (tab) => {
+	fireEvent.click(await screen.findByRole("button", { name: "Apply licence" }));
+	if (tab) fireEvent.click(screen.getByRole("radio", { name: tab }));
+};
+
 describe("SettingsLicence states", () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
@@ -169,105 +174,52 @@ describe("SettingsLicence states", () => {
 		});
 	});
 
-	it("renders unlicensed as Community with add, trial and modules", async () => {
+	it("renders unlicensed as a status bar and the plan comparison", async () => {
 		renderPage(base);
-		expect(await screen.findByText("Community")).toBeInTheDocument();
+		expect(await screen.findByText("Compare plans")).toBeInTheDocument();
 		expect(
 			screen.getByText(
 				"Every core feature is free. A licence adds PRO modules.",
 			),
 		).toBeInTheDocument();
-		expect(screen.getByText("Add or change licence")).toBeInTheDocument();
-		expect(
-			screen.getByText("Or start a 14-day PRO trial here"),
-		).toBeInTheDocument();
-		expect(screen.getAllByText("Server label one").length).toBeGreaterThan(0);
-		expect(screen.getAllByText("Locked").length).toBeGreaterThan(0);
-		expect(screen.getAllByText("Needs a licence").length).toBeGreaterThan(0);
+		expect(screen.getByRole("button", { name: "Apply licence" })).toBeEnabled();
+		expect(screen.getByRole("button", { name: "Buy licence" })).toBeEnabled();
+		expect(screen.getAllByText("Community (you)").length).toBeGreaterThan(0);
+		expect(screen.getByText("hosts, last 30 days")).toBeInTheDocument();
+		expect(screen.queryByText("Add or change licence")).toBeNull();
+		expect(screen.queryByText(/14-day/)).toBeNull();
+		expect(screen.queryByText("Modules")).toBeNull();
 		expect(
 			screen.queryByRole("button", { name: "Remove licence" }),
 		).not.toBeInTheDocument();
 	});
 
-	it("leads a Community install with Get a licence, then the trial and Buy PRO, above key entry", async () => {
-		publicSettings.value = {
-			admin_mode: false,
-			client_portal_url: "https://portal.example.invalid/",
-		};
+	it("puts the plan rows and actions in one table", async () => {
 		renderPage(base);
-		const getLicence = await screen.findByRole("button", {
-			name: "Get a licence",
-		});
-		const trial = screen.getByText("Or start a 14-day PRO trial here");
-		const buy = screen.getByRole("link", { name: "Buy PRO" });
-		const add = screen.getByText("Add or change licence");
-		expect(buy).toHaveAttribute(
-			"href",
-			"https://portal.example.invalid/patchmon/pricing",
-		);
+		await screen.findByText("Compare plans");
+		for (const text of [
+			"Patching and automation",
+			"CVE scanning",
+			"macOS agent",
+			"MSP mode",
+			"Support",
+			"25 hosts including Macs, 1 scan a day",
+			"Packs of 10 hosts, unlimited scans",
+			"With Priority Support",
+			"Standard or Priority",
+		]) {
+			expect(screen.getAllByText(text).length).toBeGreaterThan(0);
+		}
 		expect(
-			getLicence.compareDocumentPosition(trial) &
-				Node.DOCUMENT_POSITION_FOLLOWING,
-		).toBeTruthy();
-		expect(buy).toHaveAttribute("target", "_blank");
-		expect(buy).toHaveAttribute("rel", "noopener noreferrer");
+			screen.getAllByRole("button", { name: "Register free" }).length,
+		).toBeGreaterThan(0);
 		expect(
-			trial.compareDocumentPosition(buy) & Node.DOCUMENT_POSITION_FOLLOWING,
-		).toBeTruthy();
-		expect(
-			buy.compareDocumentPosition(add) & Node.DOCUMENT_POSITION_FOLLOWING,
-		).toBeTruthy();
+			screen.getAllByRole("button", { name: "See prices" }).length,
+		).toBeGreaterThan(0);
+		expect(screen.queryByText(/£|\$|€/)).toBeNull();
 	});
 
-	it("falls back to the default portal when the configured URL is not https", async () => {
-		publicSettings.value = {
-			admin_mode: false,
-			client_portal_url: "http://portal.example.invalid",
-		};
-		renderPage(base);
-		expect(
-			await screen.findByRole("link", { name: "Buy PRO" }),
-		).toHaveAttribute("href", "https://portal.patchmon.net/patchmon/pricing");
-	});
-
-	it("lists what a licence unlocks from the module catalogue", async () => {
-		licenseAPI.getEntitlements.mockResolvedValue({
-			data: {
-				state: "unlicensed",
-				modules: {},
-				catalogue: [
-					{
-						key: "core",
-						label: "Core",
-						description: "Core features",
-						ee: false,
-					},
-					{
-						key: "eeone",
-						label: "Server label one",
-						description: "Does one thing",
-						ee: true,
-					},
-					{ key: "eetwo", label: "Server label two", ee: true },
-				],
-			},
-		});
-		renderPage(base);
-		expect(
-			await screen.findByText("What a licence unlocks"),
-		).toBeInTheDocument();
-		expect(screen.getByText("Does one thing")).toBeInTheDocument();
-		expect(screen.queryByText("Core features")).toBeNull();
-		expect(screen.queryByText("Server label two")).toBeNull();
-	});
-
-	it("leaves out the unlocks list when the catalogue has no descriptions", async () => {
-		renderPage(base);
-		await screen.findByRole("link", { name: "Buy PRO" });
-		expect(screen.queryByText("What a licence unlocks")).toBeNull();
-	});
-
-	it("opens the portal signup in the same tab with the install, return URL and a stored state", async () => {
+	it("starts the portal signup from Buy licence, Register free and See prices", async () => {
 		const assign = vi.fn();
 		const original = window.location;
 		Object.defineProperty(window, "location", {
@@ -285,9 +237,13 @@ describe("SettingsLicence states", () => {
 			};
 			renderPage(base);
 			fireEvent.click(
-				await screen.findByRole("button", { name: "Get a licence" }),
+				await screen.findByRole("button", { name: "Buy licence" }),
 			);
-			expect(assign).toHaveBeenCalledTimes(1);
+			fireEvent.click(
+				screen.getAllByRole("button", { name: "Register free" })[0],
+			);
+			fireEvent.click(screen.getAllByRole("button", { name: "See prices" })[0]);
+			expect(assign).toHaveBeenCalledTimes(3);
 			const url = new URL(assign.mock.calls[0][0]);
 			expect(url.origin + url.pathname).toBe(
 				"https://portal.example.invalid/customer-signup",
@@ -300,7 +256,7 @@ describe("SettingsLicence states", () => {
 			expect(url.searchParams.get("return")).toBe(
 				"https://patchmon.example.invalid",
 			);
-			const state = url.searchParams.get("state");
+			const state = new URL(assign.mock.calls[2][0]).searchParams.get("state");
 			expect(state).toMatch(/^[A-Za-z0-9_-]{43}$/);
 			expect(sessionStorage.getItem(SIGNUP_STATE_KEY)).toBe(state);
 		} finally {
@@ -312,16 +268,65 @@ describe("SettingsLicence states", () => {
 		}
 	});
 
-	it("does not offer Get a licence on a managed install", async () => {
-		renderPage({ ...base, managed: true });
-		await screen.findByText("Modules");
-		expect(screen.queryByRole("button", { name: "Get a licence" })).toBeNull();
+	it("offers Manage in portal on a licensed install, falling back to the default portal", async () => {
+		publicSettings.value = {
+			admin_mode: false,
+			client_portal_url: "http://portal.example.invalid",
+		};
+		renderPage({ ...base, state: "active", source: "online", licence });
+		const link = await screen.findByRole("link", { name: "Manage in portal" });
+		expect(link).toHaveAttribute("href", "https://portal.patchmon.net");
+		expect(link).toHaveAttribute("target", "_blank");
+		expect(link).toHaveAttribute("rel", "noopener noreferrer");
+		expect(screen.queryByRole("button", { name: "Buy licence" })).toBeNull();
+		expect(screen.getAllByText("PRO (you)").length).toBeGreaterThan(0);
 	});
 
-	it("offers no Buy PRO link once a licence is installed or managed", async () => {
-		renderPage({ ...base, state: "active", source: "online", licence });
-		await screen.findByText("Active");
-		expect(screen.queryByRole("link", { name: "Buy PRO" })).toBeNull();
+	it("keeps the simpler view on a managed install", async () => {
+		renderPage({ ...base, managed: true });
+		await screen.findByText("Modules");
+		expect(screen.queryByText("Compare plans")).toBeNull();
+		expect(screen.queryByRole("button", { name: "Apply licence" })).toBeNull();
+		expect(screen.queryByRole("button", { name: "Buy licence" })).toBeNull();
+	});
+
+	it("shows usage and the free note in the current column", async () => {
+		renderPage({
+			...base,
+			state: "active",
+			source: "online",
+			licence: { ...licence, plan: "community", label: undefined },
+			limits: [
+				{
+					key: "pmvas",
+					label: "Hosts with CVE scanning or macOS",
+					module: "pmvas",
+					limit: 25,
+					used: 18,
+					enforced: true,
+					external: true,
+				},
+				{
+					key: "pmvas_scans_day",
+					label: "CVE scans per host per day",
+					module: "pmvas",
+					limit: 1,
+					used: null,
+					enforced: true,
+					external: true,
+				},
+			],
+		});
+		expect(
+			(await screen.findAllByText("18 of 25 hosts used")).length,
+		).toBeGreaterThan(0);
+		expect(
+			screen.getAllByText("Free: one scan per host a day").length,
+		).toBeGreaterThan(0);
+		expect(
+			screen.getAllByText("Community Registered (you)").length,
+		).toBeGreaterThan(0);
+		expect(screen.queryByRole("button", { name: "Register free" })).toBeNull();
 	});
 
 	it("renders an active online licence with plan and term", async () => {
@@ -341,10 +346,7 @@ describe("SettingsLicence states", () => {
 		expect(screen.getByText("pro plan · Example Ltd")).toBeInTheDocument();
 		expect(screen.getByText(/364 days left/)).toBeInTheDocument();
 		expect(screen.queryByText(/Hosts over the limit/)).toBeNull();
-		expect(screen.getByText("Ending 7KQ2")).toBeInTheDocument();
-		expect(
-			screen.queryByText("Or start a 14-day PRO trial here"),
-		).not.toBeInTheDocument();
+		expect(screen.getByText("Licence key ending 7KQ2")).toBeInTheDocument();
 		expect(
 			screen.getByRole("button", { name: "Remove licence" }),
 		).toBeInTheDocument();
@@ -475,8 +477,18 @@ describe("SettingsLicence states", () => {
 		expect(screen.queryByText(/community plan/)).toBeNull();
 		unmount();
 		renderPage(base);
-		expect(await screen.findByText("Community")).toBeInTheDocument();
-		expect(screen.queryByText("Community Registered")).toBeNull();
+		expect(
+			(
+				await screen.findAllByText("Community", {
+					selector: ".badge-secondary",
+				})
+			).length,
+		).toBeGreaterThan(0);
+		expect(
+			screen.queryByText("Community Registered", {
+				selector: "span[class*=badge]",
+			}),
+		).toBeNull();
 	});
 
 	it("keeps the licence's own label on the free plan", async () => {
@@ -491,39 +503,8 @@ describe("SettingsLicence states", () => {
 
 	it("shows no support tier on a Community install", async () => {
 		renderPage({ ...base, support_tier: "community" });
-		await screen.findByText("Modules");
+		await screen.findByText("Compare plans");
 		expect(screen.queryByText(/^Support:/)).toBeNull();
-	});
-
-	it("notes the free daily scan allowance when the licence gives one scan a day", async () => {
-		const scans = (limit) => ({
-			key: "pmvas_scans_day",
-			label: "CVE scans per host per day",
-			module: "pmvas",
-			limit,
-			used: null,
-			enforced: true,
-		});
-		const { unmount } = renderPage({
-			...base,
-			state: "active",
-			source: "online",
-			licence: { ...licence, plan: "community" },
-			limits: [scans(1)],
-		});
-		expect(
-			await screen.findByText("Free: one scan per host a day"),
-		).toBeInTheDocument();
-		unmount();
-		renderPage({
-			...base,
-			state: "active",
-			source: "online",
-			licence,
-			limits: [scans(4)],
-		});
-		await screen.findByText("Active");
-		expect(screen.queryByText("Free: one scan per host a day")).toBeNull();
 	});
 
 	it("does not call a paid licence with one scan a day free", async () => {
@@ -576,21 +557,6 @@ describe("SettingsLicence states", () => {
 		expect(
 			screen.getByRole("link", { name: "Open the PatchMon portal" }),
 		).toBeInTheDocument();
-	});
-
-	it("shows the register card above Get a licence on a Community install", async () => {
-		renderPage(base);
-		const card = await screen.findByText(
-			"Register for free to unlock CVE scanning and macOS on 25 hosts in total",
-		);
-		const getLicence = screen.getByRole("button", { name: "Get a licence" });
-		expect(
-			card.compareDocumentPosition(getLicence) &
-				Node.DOCUMENT_POSITION_FOLLOWING,
-		).toBeTruthy();
-		expect(
-			screen.getByRole("button", { name: "Register for free" }),
-		).toBeEnabled();
 	});
 
 	it("hides the over-limit line on a managed licence", async () => {
@@ -673,7 +639,7 @@ describe("SettingsLicence states", () => {
 		expect(await screen.findByText("Grace period")).toBeInTheDocument();
 		expect(screen.getByText(/Your licence expired on/)).toBeInTheDocument();
 		expect(screen.getByText("connection refused")).toBeInTheDocument();
-		expect(screen.getByText("20 days")).toBeInTheDocument();
+		expect(screen.getByText("Grace left: 20 days")).toBeInTheDocument();
 	});
 
 	it("renders read-only", async () => {
@@ -822,8 +788,11 @@ describe("SettingsLicence states", () => {
 			online: { ...base.online, enabled: false },
 			actions: { ...base.actions, activate: false },
 		});
-		await screen.findByText("Add or change licence");
-		fireEvent.click(screen.getByRole("button", { name: "Online" }));
+		await openApply("Licence key");
+		expect(
+			screen.getByText("Online activation is turned off on this server."),
+		).toBeInTheDocument();
+		fireEvent.click(screen.getByRole("radio", { name: "Claim code" }));
 		expect(
 			screen.getByText("Online activation is turned off on this server."),
 		).toBeInTheDocument();
@@ -950,7 +919,7 @@ describe("SettingsLicence states", () => {
 		auth.hasPermission = (p) => p === "can_manage_license";
 		publicSettings.value = { admin_mode: true };
 		renderPage({ ...base, state: "active", licence, actions: {} });
-		expect(await screen.findByText("Modules")).toBeInTheDocument();
+		expect(await screen.findByText("Compare plans")).toBeInTheDocument();
 		expect(
 			screen.queryByRole("button", { name: "Manage payment details" }),
 		).toBeNull();
@@ -965,7 +934,7 @@ describe("SettingsLicence states", () => {
 			.mockResolvedValueOnce(cached)
 			.mockResolvedValueOnce(cached);
 		renderPage({ ...base, state: "active", licence, actions: {} });
-		expect(await screen.findByText("Modules")).toBeInTheDocument();
+		expect(await screen.findByText("Compare plans")).toBeInTheDocument();
 		await waitFor(() =>
 			expect(licenseAPI.getEntitlements).toHaveBeenCalledTimes(1),
 		);
@@ -992,7 +961,7 @@ describe("SettingsLicence states", () => {
 			actions: {},
 		});
 		await waitFor(() => expect(licenseAPI.getStatus).toHaveBeenCalled());
-		expect(await screen.findByText("Modules")).toBeInTheDocument();
+		expect(await screen.findByText("Compare plans")).toBeInTheDocument();
 		expect(
 			screen.queryByRole("button", { name: "Manage payment details" }),
 		).toBeNull();
@@ -1020,7 +989,7 @@ describe("SettingsLicence states", () => {
 		).toBeInTheDocument();
 		licenseAPI.getStatus.mockResolvedValue({ data: base });
 		fireEvent.click(screen.getByRole("button", { name: "Try again" }));
-		expect(await screen.findByText("Community")).toBeInTheDocument();
+		expect(await screen.findByText("Compare plans")).toBeInTheDocument();
 	});
 
 	it("wraps the install ID instead of truncating it", async () => {
@@ -1038,10 +1007,129 @@ describe("SettingsLicence actions", () => {
 		publicSettings.value = { admin_mode: false };
 	});
 
+	it("opens Apply licence as a dialog with three tabs and closes on Escape", async () => {
+		renderPage(base);
+		await openApply();
+		const dialog = screen.getByRole("dialog", { name: "Apply licence" });
+		const group = within(dialog).getByRole("radiogroup", {
+			name: "How to apply the licence",
+		});
+		expect(
+			within(group)
+				.getAllByRole("radio")
+				.map((r) => r.textContent),
+		).toEqual(["Licence key", "Offline file", "Claim code"]);
+		const keyTab = within(group).getByRole("radio", { name: "Licence key" });
+		expect(keyTab).toHaveAttribute("aria-checked", "true");
+		fireEvent.keyDown(keyTab, { key: "ArrowRight" });
+		expect(
+			within(group).getByRole("radio", { name: "Offline file" }),
+		).toHaveAttribute("aria-checked", "true");
+		expect(
+			within(dialog).getByRole("button", { name: /Download licence request/ }),
+		).toBeInTheDocument();
+		fireEvent.keyDown(document, { key: "Escape" });
+		await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+	});
+
+	it("ignores a claim check that finishes after the dialog closed", async () => {
+		let inspected;
+		licenseAPI.inspectClaim.mockReturnValue(
+			new Promise((r) => {
+				inspected = r;
+			}),
+		);
+		renderPage(base);
+		await openApply("Claim code");
+		fireEvent.change(screen.getByLabelText("Enter claim code"), {
+			target: { value: "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB" },
+		});
+		fireEvent.click(screen.getByRole("button", { name: "Install" }));
+		fireEvent.keyDown(document, { key: "Escape" });
+		await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+		await act(async () =>
+			inspected({ data: { licensee: "Example Ltd", plan_label: "Pro" } }),
+		);
+		expect(confirm).not.toHaveBeenCalled();
+		expect(licenseAPI.redeemClaim).not.toHaveBeenCalled();
+	});
+
+	it("sends a licensed install to the pricing page from See prices", async () => {
+		publicSettings.value = {
+			admin_mode: false,
+			client_portal_url: "https://portal.example.invalid/",
+		};
+		renderPage({
+			...base,
+			state: "active",
+			source: "online",
+			licence: { ...licence, plan: "community", label: undefined },
+		});
+		const links = await screen.findAllByRole("link", { name: "See prices" });
+		for (const link of links) {
+			expect(link).toHaveAttribute(
+				"href",
+				"https://portal.example.invalid/patchmon/pricing",
+			);
+			expect(link).toHaveAttribute("target", "_blank");
+			expect(link).toHaveAttribute("rel", "noopener noreferrer");
+		}
+		expect(screen.queryByRole("button", { name: "See prices" })).toBeNull();
+	});
+
+	it("shows the licence's real CVE numbers when PRO is current and marks an overage", async () => {
+		renderPage({
+			...base,
+			state: "active",
+			source: "online",
+			licence,
+			limits: [
+				{
+					key: "pmvas",
+					label: "Hosts with CVE scanning or macOS",
+					module: "pmvas",
+					limit: 40,
+					used: 44,
+					over: true,
+					enforced: true,
+					external: true,
+				},
+				{
+					key: "pmvas_scans_day",
+					label: "CVE scans per host per day",
+					module: "pmvas",
+					limit: 3,
+					used: null,
+					enforced: true,
+					external: true,
+				},
+			],
+		});
+		expect(
+			(
+				await screen.findAllByText(
+					"40 hosts including Macs, 3 scans per host a day",
+				)
+			).length,
+		).toBeGreaterThan(0);
+		const used = screen.getAllByText("44 of 40 hosts used");
+		expect(used[0]).toHaveClass("text-danger-600");
+		expect(
+			screen.getAllByText("3 scans per host a day").length,
+		).toBeGreaterThan(0);
+	});
+
+	it("offers no Apply licence when nothing can be applied", async () => {
+		renderPage({ ...base, actions: NO_ACTIONS });
+		await screen.findByText("Compare plans");
+		expect(screen.queryByRole("button", { name: "Apply licence" })).toBeNull();
+	});
+
 	it("activates a key, toasts and invalidates the licence queries", async () => {
 		licenseAPI.activate.mockResolvedValue({ data: base });
 		const { queryClient } = renderPage(base);
 		const spy = vi.spyOn(queryClient, "invalidateQueries");
+		await openApply();
 		fireEvent.change(await screen.findByLabelText("Licence key"), {
 			target: { value: "  PMK1-AAAA  " },
 		});
@@ -1051,6 +1139,7 @@ describe("SettingsLicence actions", () => {
 		);
 		expect(licenseAPI.activate).toHaveBeenCalledWith("PMK1-AAAA");
 		expect(spy).toHaveBeenCalledWith({ queryKey: ["license"] });
+		await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 	});
 
 	it("maps an activation error code to friendly text", async () => {
@@ -1061,6 +1150,7 @@ describe("SettingsLicence actions", () => {
 			},
 		});
 		renderPage(base);
+		await openApply();
 		fireEvent.change(await screen.findByLabelText("Licence key"), {
 			target: { value: "PMK1-AAAA" },
 		});
@@ -1075,8 +1165,7 @@ describe("SettingsLicence actions", () => {
 	it("uploads a licence file read in the browser", async () => {
 		licenseAPI.upload.mockResolvedValue({ data: base });
 		renderPage(base);
-		await screen.findByText("Add or change licence");
-		fireEvent.click(screen.getByRole("button", { name: "Offline" }));
+		await openApply("Offline file");
 		const file = new File(['{"licence":"x"}'], "a.pmlic", {
 			type: "application/json",
 		});
@@ -1090,8 +1179,7 @@ describe("SettingsLicence actions", () => {
 
 	it("refuses a licence file over 16 KiB without uploading", async () => {
 		renderPage(base);
-		await screen.findByText("Add or change licence");
-		fireEvent.click(screen.getByRole("button", { name: "Offline" }));
+		await openApply("Offline file");
 		const file = new File(["x".repeat(MAX_LICENCE_FILE_BYTES + 1)], "a.pmlic");
 		fireEvent.change(screen.getByTestId("licence-file-input"), {
 			target: { files: [file] },
@@ -1142,137 +1230,8 @@ describe("SettingsLicence actions", () => {
 		expect(licenseAPI.release).toHaveBeenNthCalledWith(2, true);
 	});
 
-	it("runs the trial email then code flow", async () => {
-		licenseAPI.startTrial.mockResolvedValue({
-			data: {
-				trial_request_id: "t1",
-				verification_expires_at: new Date(Date.now() + 900000).toISOString(),
-				code_length: 6,
-			},
-		});
-		licenseAPI.verifyTrial.mockResolvedValue({ data: base });
-		renderPage(base);
-		fireEvent.change(await screen.findByLabelText("Email"), {
-			target: { value: "admin@example.com" },
-		});
-		fireEvent.click(screen.getByRole("button", { name: "Send code" }));
-		const codeInput = await screen.findByLabelText("Verification code");
-		expect(screen.getByText("Enter the code we emailed")).toBeInTheDocument();
-		expect(screen.getByText("admin@example.com")).toBeInTheDocument();
-		const start = screen.getByRole("button", { name: "Start trial" });
-		expect(start).toBeDisabled();
-		fireEvent.change(codeInput, { target: { value: "12a3456" } });
-		expect(codeInput).toHaveValue("123456");
-		fireEvent.click(start);
-		await waitFor(() =>
-			expect(licenseAPI.verifyTrial).toHaveBeenCalledWith("123456"),
-		);
-		await waitFor(() =>
-			expect(toast.success).toHaveBeenCalledWith("Trial started"),
-		);
-	});
-
-	it("goes back to the email step when the code has expired", async () => {
-		licenseAPI.verifyTrial.mockRejectedValue({
-			response: { status: 410, data: { code: "verification_expired" } },
-		});
-		renderPage({
-			...base,
-			pending_trial: {
-				email: "admin@example.com",
-				expires_at: new Date(Date.now() + 60000).toISOString(),
-			},
-		});
-		fireEvent.change(await screen.findByLabelText("Verification code"), {
-			target: { value: "123456" },
-		});
-		fireEvent.click(screen.getByRole("button", { name: "Start trial" }));
-		expect(await screen.findByLabelText("Email")).toHaveValue(
-			"admin@example.com",
-		);
-	});
-
-	const pendingStatus = {
-		...base,
-		actions: { ...base.actions, trial: false },
-		pending_trial: {
-			email: "admin@example.com",
-			expires_at: new Date(Date.now() + 600000).toISOString(),
-			code_length: 6,
-		},
-	};
-
-	it("shows the code step for a pending trial even though a new trial is not offered", async () => {
-		renderPage(pendingStatus);
-		expect(
-			await screen.findByText("Enter the code we emailed"),
-		).toBeInTheDocument();
-		expect(screen.getByText("admin@example.com")).toBeInTheDocument();
-		expect(screen.getByText(/It expires in \d+ min, at /)).toBeInTheDocument();
-		expect(screen.getByLabelText("Verification code")).toBeInTheDocument();
-	});
-
-	it("hides a pending trial when online activation is not available", async () => {
-		renderPage({ ...pendingStatus, actions: NO_ACTIONS });
-		await screen.findByText("Modules");
-		expect(screen.queryByText("Enter the code we emailed")).toBeNull();
-	});
-
-	it("resends the code to the same address", async () => {
-		licenseAPI.startTrial.mockResolvedValue({
-			data: {
-				trial_request_id: "t2",
-				verification_expires_at: new Date(Date.now() + 900000).toISOString(),
-				code_length: 6,
-			},
-		});
-		renderPage(pendingStatus);
-		fireEvent.click(await screen.findByRole("button", { name: "Resend code" }));
-		await waitFor(() =>
-			expect(licenseAPI.startTrial).toHaveBeenCalledWith("admin@example.com"),
-		);
-		await waitFor(() =>
-			expect(toast.success).toHaveBeenCalledWith(
-				"Code sent to admin@example.com",
-			),
-		);
-	});
-
-	it("cancels a pending trial and returns to the email step", async () => {
-		licenseAPI.cancelTrial.mockResolvedValue({ data: base });
-		renderPage(pendingStatus);
-		fireEvent.click(await screen.findByRole("button", { name: "Cancel" }));
-		await waitFor(() => expect(licenseAPI.cancelTrial).toHaveBeenCalled());
-		expect(await screen.findByLabelText("Email")).toHaveValue(
-			"admin@example.com",
-		);
-	});
-
-	it("follows a refetch that clears the pending trial", async () => {
-		const { queryClient } = renderPage(pendingStatus);
-		await screen.findByText("Enter the code we emailed");
-		act(() => {
-			queryClient.setQueryData(["license", "status"], base);
-		});
-		expect(await screen.findByLabelText("Email")).toBeInTheDocument();
-		expect(screen.queryByText("Enter the code we emailed")).toBeNull();
-	});
-
-	it("reports a failed cancel through a toast", async () => {
-		licenseAPI.cancelTrial.mockRejectedValue({
-			response: {
-				status: 403,
-				data: { code: "license_managed", error: "Managed elsewhere" },
-			},
-		});
-		renderPage(pendingStatus);
-		fireEvent.click(await screen.findByRole("button", { name: "Cancel" }));
-		await waitFor(() => expect(toast.error).toHaveBeenCalled());
-		expect(screen.getByLabelText("Verification code")).toBeInTheDocument();
-	});
-
-	it("renders module rows as a desktop table and mobile cards", async () => {
-		const { container } = renderPage(base);
+	it("renders module rows as a desktop table and mobile cards on a managed install", async () => {
+		const { container } = renderPage({ ...base, managed: true });
 		await screen.findByText("Modules");
 		const table = container.querySelector("table");
 		const headers = within(table)
@@ -1512,7 +1471,7 @@ describe("licence claim links", () => {
 	it("ignores a claim in the query string", async () => {
 		sessionStorage.setItem(SIGNUP_STATE_KEY, STATE);
 		renderPage(base, `/settings/licence?claim=${CODE}&state=${STATE}`);
-		await screen.findByText("Modules");
+		await screen.findByText("Compare plans");
 		expect(licenseAPI.inspectClaim).not.toHaveBeenCalled();
 		expect(licenseAPI.redeemClaim).not.toHaveBeenCalled();
 		expect(sessionStorage.getItem(SIGNUP_STATE_KEY)).toBe(STATE);
@@ -1551,6 +1510,7 @@ describe("licence claim links", () => {
 
 	it("does not install on paste alone", async () => {
 		renderPage(base);
+		await openApply("Claim code");
 		const input = await screen.findByLabelText("Enter claim code");
 		fireEvent.paste(input, { clipboardData: { getData: () => CODE } });
 		fireEvent.change(input, { target: { value: CODE } });
@@ -1561,6 +1521,7 @@ describe("licence claim links", () => {
 	it("inspects and confirms an entered claim code before installing", async () => {
 		confirm.mockResolvedValue(true);
 		renderPage(base);
+		await openApply("Claim code");
 		const input = await screen.findByLabelText("Enter claim code");
 		fireEvent.change(input, { target: { value: ` ${CODE} ` } });
 		fireEvent.click(screen.getByRole("button", { name: "Install" }));
@@ -1571,7 +1532,7 @@ describe("licence claim links", () => {
 		expect(confirm.mock.calls[0][0].title).toBe(
 			"Install the Pro licence for Example Ltd?",
 		);
-		await waitFor(() => expect(input).toHaveValue(""));
+		await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 	});
 
 	it("labels the button Checking during inspect and Installing during the redeem", async () => {
@@ -1589,6 +1550,7 @@ describe("licence claim links", () => {
 		);
 		confirm.mockResolvedValue(true);
 		renderPage(base);
+		await openApply("Claim code");
 		const input = await screen.findByLabelText("Enter claim code");
 		fireEvent.change(input, { target: { value: CODE } });
 		fireEvent.click(screen.getByRole("button", { name: "Install" }));
@@ -1600,14 +1562,13 @@ describe("licence claim links", () => {
 			await screen.findByRole("button", { name: "Installing..." }),
 		).toBeDisabled();
 		await act(async () => redeemed({ data: base }));
-		expect(
-			await screen.findByRole("button", { name: "Install" }),
-		).toBeDisabled();
+		await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 	});
 
 	it("keeps an entered code when the admin cancels", async () => {
 		confirm.mockResolvedValue(false);
 		renderPage(base);
+		await openApply("Claim code");
 		const input = await screen.findByLabelText("Enter claim code");
 		fireEvent.change(input, { target: { value: CODE } });
 		fireEvent.click(screen.getByRole("button", { name: "Install" }));
