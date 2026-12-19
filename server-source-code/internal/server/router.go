@@ -195,7 +195,7 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 	agentGate := handler.NewAgentGate(agentRefusals).Middleware
 	lic.SetReadOnlyHooks(agentRefusals, handler.DisconnectReadOnlyAgents(registry))
 	workingHost := handler.RefuseReadOnlyHost(hostsStore)
-	billingHandler := handler.NewBillingHandler(cfg, log, hostsStore)
+	billingHandler := handler.NewBillingHandler(cfg, log)
 	metricsHandler := handler.NewMetricsHandler(settingsStore, hostsStore, cfg)
 	hostGroupsStore := store.NewHostGroupsStore(dbProvider)
 	var integrationStatusStore *store.IntegrationStatusStore

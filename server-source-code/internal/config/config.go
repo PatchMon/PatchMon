@@ -186,22 +186,12 @@ type Config struct {
 	// BillingPortalURL is the Stripe customer portal URL shown to tenants when AdminMode is on.
 	BillingPortalURL string
 
-	// BillingServiceURL is the base URL of the internal billing service (e.g. http://billing:8082).
-	// Used by the PatchMon-native Billing page to proxy subscription and portal requests.
-	// Only meaningful when AdminMode is on.
+	// BillingServiceURL is the internal billing service (e.g. http://billing:8082), used for the Stripe portal link when AdminMode is on.
 	BillingServiceURL string
 
 	// BillingInternalSecret is the shared secret sent as X-Billing-Secret to authenticate
 	// the server to the internal billing service.
 	BillingInternalSecret string
-
-	// ProvisionerURL is the base URL of the regional provisioner service
-	// (e.g. http://provisioner:8083). Used by the tenant-facing Billing page
-	// to proxy the "Sync host count" action: the server forwards to the
-	// provisioner, which does a live count on the tenant DB and pushes the
-	// new usage through to the manager / Stripe. Only meaningful when
-	// AdminMode is on. Auth uses X-Registry-Reload-Secret.
-	ProvisionerURL string
 }
 
 // Load reads configuration from environment.
@@ -293,7 +283,6 @@ func Load() (*Config, error) {
 		BillingPortalURL:      getEnv("BILLING_PORTAL_URL", ""),
 		BillingServiceURL:     getEnv("BILLING_SERVICE_URL", ""),
 		BillingInternalSecret: getEnv("BILLING_INTERNAL_SECRET", ""),
-		ProvisionerURL:        getEnv("PROVISIONER_URL", ""),
 
 		MaxLoginAttempts:   getEnvInt("MAX_LOGIN_ATTEMPTS", 5),
 		LockoutDurationMin: getEnvInt("LOCKOUT_DURATION_MINUTES", 15),

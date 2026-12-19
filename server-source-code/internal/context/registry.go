@@ -205,7 +205,7 @@ func (s pgSource) Entries(ctx stdctx.Context) ([]*Entry, error) {
 		       backend_url, status,
 		       max_db_connections, min_db_connections, max_users, max_hosts, modules,
 		       created_at, updated_at, `+billingSource+`
-		FROM tenants WHERE status = $1`,
+		FROM public.tenants WHERE status = $1`,
 		statusActive,
 	)
 	if err != nil {

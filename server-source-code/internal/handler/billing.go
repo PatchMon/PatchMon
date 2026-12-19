@@ -1,19 +1,4 @@
-// Package handler - billing.go implements the two thin proxy endpoints that back
-// the PatchMon-native Billing page (/api/v1/me/billing and /api/v1/me/billing/portal).
-//
-// Both endpoints are double-gated:
-//  1. config.AdminMode must be true (ADMIN_MODE=on). Self-hosted installs always
-//     get a 404 so the Billing surface area is effectively invisible.
-//  2. The caller's role must have can_manage_billing = true.
-//
-// If either gate fails we return 404 (not 403) so the endpoint is indistinguishable
-// from "does not exist". Gating is done inside the handler rather than as middleware
-// so both failure modes collapse to the same status code.
-//
-// Task 12 landed the tier-change flow: /me/billing/tier-change (mutating) and
-// /me/billing/tier-change/preview (read-only upcoming-invoice preview). Both
-// inject the caller's context id server-side so a user cannot target another
-// workspace's subscription by passing a different tenant_id.
+// Package handler: billing.go serves POST /api/v1/me/billing/portal, the Stripe billing portal link on Cloud.
 package handler
 
 import (
@@ -22,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -31,21 +17,19 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 )
 
-// BillingHandler proxies the PatchMon-native Billing page to the internal billing service.
+// BillingHandler proxies billing portal requests to the internal billing service.
 type BillingHandler struct {
-	cfg   *config.Config
-	http  *http.Client
-	log   *slog.Logger
-	hosts *store.HostsStore // live active-host count for the Billing page
+	cfg  *config.Config
+	http *http.Client
+	log  *slog.Logger
 }
 
 // NewBillingHandler creates a new BillingHandler.
-func NewBillingHandler(cfg *config.Config, log *slog.Logger, hosts *store.HostsStore) *BillingHandler {
+func NewBillingHandler(cfg *config.Config, log *slog.Logger) *BillingHandler {
 	return &BillingHandler{
-		cfg:   cfg,
-		http:  &http.Client{Timeout: 10 * time.Second},
-		log:   log,
-		hosts: hosts,
+		cfg:  cfg,
+		http: &http.Client{Timeout: 10 * time.Second},
+		log:  log,
 	}
 }
 
@@ -60,7 +44,6 @@ func (h *BillingHandler) gateOrNotFound(w http.ResponseWriter, r *http.Request, 
 	}
 	role, _ := r.Context().Value(middleware.UserRoleKey).(string)
 	if role == "" {
-		// No authenticated role - surface as 404 (not 401) to stay consistent.
 		Error(w, http.StatusNotFound, "Not found")
 		return false
 	}
@@ -77,39 +60,41 @@ func (h *BillingHandler) gateOrNotFound(w http.ResponseWriter, r *http.Request, 
 	return true
 }
 
-// currentTenantID returns the context ("tenant") id from the multi-context registry.
-// In managed/cloud mode (AdminMode=on) this should always be populated because the
-// hostctx middleware resolves it from the request Host.
-func currentTenantID(r *http.Request) string {
+func stripeBilledEntry(r *http.Request) *hostctx.Entry {
 	entry := hostctx.EntryFromContext(r.Context())
-	if entry == nil {
+	if entry == nil || entry.ID == "" || entry.BillingSource == "sirius" {
+		return nil
+	}
+	return entry
+}
+
+func portalReturnURL(r *http.Request, entry *hostctx.Entry) string {
+	host := entry.Host
+	if req := strings.ToLower(strings.TrimSpace(hostctx.ForwardedHost(r))); entry.HasHostname(req) {
+		host = req
+	}
+	if host == "" {
 		return ""
 	}
-	return entry.ID
+	return (&url.URL{Scheme: "https", Host: host, Path: "/settings/licence"}).String()
 }
 
 // GetMyBillingPortal returns an http.HandlerFunc for POST /me/billing/portal.
-// Exchanges a {return_url} for a Stripe billing portal URL scoped to the current context.
+// Returns a Stripe billing portal URL scoped to the current context.
 func (h *BillingHandler) GetMyBillingPortal(permissions *store.PermissionsStore) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if !h.gateOrNotFound(w, r, permissions) {
 			return
 		}
-		tenantID := currentTenantID(r)
-		if tenantID == "" {
+		entry := stripeBilledEntry(r)
+		if entry == nil {
 			Error(w, http.StatusNotFound, "Billing not available for this context")
 			return
 		}
 
-		var in struct {
-			ReturnURL string `json:"return_url"`
-		}
-		// Missing/invalid body is acceptable; billing service fills in a default return URL.
-		_ = decodeJSON(r, &in)
-
 		payload, err := json.Marshal(map[string]string{
-			"tenant_id":  tenantID,
-			"return_url": strings.TrimSpace(in.ReturnURL),
+			"tenant_id":  entry.ID,
+			"return_url": portalReturnURL(r, entry),
 		})
 		if err != nil {
 			Error(w, http.StatusInternalServerError, "Failed to encode billing request")
