@@ -10,7 +10,8 @@ import {
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import SettingsLicence, {
-	claimFromLocation,
+	claimConfirmOptions,
+	claimFromHash,
 	MAX_LICENCE_FILE_BYTES,
 	newSignupState,
 	SIGNUP_STATE_KEY,
@@ -53,6 +54,7 @@ vi.mock("../../utils/api", async (importOriginal) => ({
 		verifyTrial: vi.fn(),
 		cancelTrial: vi.fn(),
 		redeemClaim: vi.fn(),
+		inspectClaim: vi.fn(),
 		downloadRequestFile: vi.fn(),
 	},
 	billingAPI: { createPortalSession: vi.fn() },
@@ -1043,6 +1045,14 @@ describe("licence signup link", () => {
 describe("licence claim links", () => {
 	const CODE = "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB";
 	const STATE = "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC";
+	const INFO = {
+		licence_id_hint: "0001",
+		licensee: "Example Ltd",
+		plan_key: "pro",
+		plan_label: "Pro",
+		term_end: "2027-12-19T00:00:00Z",
+		code_expires_at: "2026-12-19T18:00:00Z",
+	};
 
 	beforeEach(() => {
 		vi.clearAllMocks();
@@ -1052,28 +1062,104 @@ describe("licence claim links", () => {
 			data: { state: "unlicensed", modules: {} },
 		});
 		licenseAPI.redeemClaim.mockResolvedValue({ data: base });
+		licenseAPI.inspectClaim.mockResolvedValue({ data: INFO });
+		confirm.mockReset();
 		sessionStorage.clear();
 	});
 
-	it("reads the claim from the fragment and clears it at once", async () => {
+	it("redeems a fragment claim with a matching state without asking, and clears the fragment", async () => {
 		sessionStorage.setItem(SIGNUP_STATE_KEY, STATE);
 		renderPage(base, `/settings/licence?tab=x#claim=${CODE}&state=${STATE}`);
 		await waitFor(() =>
-			expect(licenseAPI.redeemClaim).toHaveBeenCalledWith(CODE),
+			expect(licenseAPI.redeemClaim).toHaveBeenCalledWith(CODE, false),
 		);
+		expect(licenseAPI.inspectClaim).not.toHaveBeenCalled();
 		expect(confirm).not.toHaveBeenCalled();
 		expect(screen.getByTestId("location").textContent).toBe("?tab=x");
+		await waitFor(() =>
+			expect(toast.success).toHaveBeenCalledWith("Licence installed"),
+		);
 		expect(sessionStorage.getItem(SIGNUP_STATE_KEY)).toBeNull();
 	});
 
-	it("asks first for a reconnect fragment with no state", async () => {
+	it("inspects and asks with the plan and licensee when the state does not match", async () => {
+		sessionStorage.setItem(SIGNUP_STATE_KEY, STATE);
+		confirm.mockResolvedValue(true);
+		renderPage(base, `/settings/licence#claim=${CODE}&state=other`);
+		await waitFor(() => expect(confirm).toHaveBeenCalledTimes(1));
+		expect(licenseAPI.inspectClaim).toHaveBeenCalledWith(CODE, false);
+		const options = confirm.mock.calls[0][0];
+		expect(options).toMatchObject({
+			title: "Install the Pro licence for Example Ltd?",
+			message:
+				"Only continue if you started this from the PatchMon portal just now.",
+			confirmLabel: "Install",
+			cancelLabel: "Cancel",
+		});
+		expect(options.warning).toBeUndefined();
+		await waitFor(() =>
+			expect(licenseAPI.redeemClaim).toHaveBeenCalledWith(CODE, false),
+		);
+		expect(screen.getByTestId("location")).toBeEmptyDOMElement();
+		expect(sessionStorage.getItem(SIGNUP_STATE_KEY)).toBeNull();
+	});
+
+	it("asks for a reconnect fragment with no state, and does nothing on Cancel", async () => {
 		sessionStorage.setItem(SIGNUP_STATE_KEY, STATE);
 		confirm.mockResolvedValue(false);
 		renderPage(base, `/settings/licence#claim=${CODE}`);
 		await waitFor(() => expect(confirm).toHaveBeenCalledTimes(1));
-		expect(screen.getByTestId("location")).toBeEmptyDOMElement();
 		expect(sessionStorage.getItem(SIGNUP_STATE_KEY)).toBeNull();
 		expect(licenseAPI.redeemClaim).not.toHaveBeenCalled();
+	});
+
+	it("asks when nothing was stored", async () => {
+		confirm.mockResolvedValue(false);
+		renderPage(base, `/settings/licence#claim=${CODE}&state=${STATE}`);
+		await waitFor(() => expect(confirm).toHaveBeenCalledTimes(1));
+		expect(licenseAPI.redeemClaim).not.toHaveBeenCalled();
+	});
+
+	it("warns that a held licence will be replaced", async () => {
+		confirm.mockResolvedValue(false);
+		renderPage(
+			{
+				...base,
+				state: "active",
+				source: "online",
+				licence: { ...licence, label: "Cloud Pro" },
+			},
+			`/settings/licence#claim=${CODE}`,
+		);
+		await waitFor(() => expect(confirm).toHaveBeenCalledTimes(1));
+		expect(confirm.mock.calls[0][0].warning).toBe(
+			"This replaces your current licence (Cloud Pro, Example Ltd).",
+		);
+	});
+
+	it("shows the inspect error and no Install when the link is not usable", async () => {
+		licenseAPI.inspectClaim.mockRejectedValue({
+			response: {
+				status: 410,
+				data: {
+					code: "claim_used",
+					error: "This link has expired or was already used.",
+				},
+			},
+		});
+		renderPage(base, `/settings/licence#claim=${CODE}`);
+		await waitFor(() => expect(toast.error).toHaveBeenCalled());
+		expect(confirm).not.toHaveBeenCalled();
+		expect(licenseAPI.redeemClaim).not.toHaveBeenCalled();
+	});
+
+	it("ignores a claim in the query string", async () => {
+		sessionStorage.setItem(SIGNUP_STATE_KEY, STATE);
+		renderPage(base, `/settings/licence?claim=${CODE}&state=${STATE}`);
+		await screen.findByText("Modules");
+		expect(licenseAPI.inspectClaim).not.toHaveBeenCalled();
+		expect(licenseAPI.redeemClaim).not.toHaveBeenCalled();
+		expect(sessionStorage.getItem(SIGNUP_STATE_KEY)).toBe(STATE);
 	});
 
 	it("clears the stored state before the redeem answers", async () => {
@@ -1090,57 +1176,6 @@ describe("licence claim links", () => {
 		await act(async () => resolve({ data: base }));
 	});
 
-	it("redeems straight away when the state matches and cleans the address", async () => {
-		sessionStorage.setItem(SIGNUP_STATE_KEY, STATE);
-		renderPage(base, `/settings/licence?claim=${CODE}&state=${STATE}&tab=x`);
-		await waitFor(() =>
-			expect(licenseAPI.redeemClaim).toHaveBeenCalledWith(CODE),
-		);
-		expect(confirm).not.toHaveBeenCalled();
-		expect(screen.getByTestId("location")).toHaveTextContent("?tab=x");
-		await waitFor(() =>
-			expect(toast.success).toHaveBeenCalledWith("Licence installed"),
-		);
-		expect(sessionStorage.getItem(SIGNUP_STATE_KEY)).toBeNull();
-	});
-
-	it("asks first when the state does not match, and installs on Install", async () => {
-		sessionStorage.setItem(SIGNUP_STATE_KEY, STATE);
-		confirm.mockResolvedValue(true);
-		renderPage(base, `/settings/licence?claim=${CODE}&state=other`);
-		await waitFor(() => expect(confirm).toHaveBeenCalledTimes(1));
-		expect(confirm.mock.calls[0][0]).toMatchObject({
-			title: "Install the licence from the PatchMon portal?",
-			confirmLabel: "Install",
-			cancelLabel: "Cancel",
-		});
-		await waitFor(() =>
-			expect(licenseAPI.redeemClaim).toHaveBeenCalledWith(CODE),
-		);
-		expect(screen.getByTestId("location")).toBeEmptyDOMElement();
-		await waitFor(() =>
-			expect(sessionStorage.getItem(SIGNUP_STATE_KEY)).toBeNull(),
-		);
-	});
-
-	it("asks first when there is no state, and does nothing on Cancel", async () => {
-		sessionStorage.setItem(SIGNUP_STATE_KEY, STATE);
-		confirm.mockResolvedValue(false);
-		renderPage(base, `/settings/licence?claim=${CODE}`);
-		await waitFor(() => expect(confirm).toHaveBeenCalledTimes(1));
-		await waitFor(() =>
-			expect(sessionStorage.getItem(SIGNUP_STATE_KEY)).toBeNull(),
-		);
-		expect(licenseAPI.redeemClaim).not.toHaveBeenCalled();
-	});
-
-	it("asks first when nothing was stored", async () => {
-		confirm.mockResolvedValue(false);
-		renderPage(base, `/settings/licence?claim=${CODE}&state=${STATE}`);
-		await waitFor(() => expect(confirm).toHaveBeenCalledTimes(1));
-		expect(licenseAPI.redeemClaim).not.toHaveBeenCalled();
-	});
-
 	it("reports a used link through a toast", async () => {
 		sessionStorage.setItem(SIGNUP_STATE_KEY, STATE);
 		licenseAPI.redeemClaim.mockRejectedValue({
@@ -1153,32 +1188,45 @@ describe("licence claim links", () => {
 				},
 			},
 		});
-		renderPage(base, `/settings/licence?claim=${CODE}&state=${STATE}`);
+		renderPage(base, `/settings/licence#claim=${CODE}&state=${STATE}`);
 		await waitFor(() => expect(toast.error).toHaveBeenCalled());
 		expect(sessionStorage.getItem(SIGNUP_STATE_KEY)).toBeNull();
 	});
 
-	it("installs a pasted claim code straight away", async () => {
+	it("does not install on paste alone", async () => {
 		renderPage(base);
 		const input = await screen.findByLabelText("Enter claim code");
-		fireEvent.paste(input, {
-			clipboardData: { getData: () => ` ${CODE} ` },
-		});
-		await waitFor(() =>
-			expect(licenseAPI.redeemClaim).toHaveBeenCalledWith(CODE),
-		);
-		expect(confirm).not.toHaveBeenCalled();
+		fireEvent.paste(input, { clipboardData: { getData: () => CODE } });
+		fireEvent.change(input, { target: { value: CODE } });
+		expect(licenseAPI.inspectClaim).not.toHaveBeenCalled();
+		expect(licenseAPI.redeemClaim).not.toHaveBeenCalled();
 	});
 
-	it("installs a typed claim code with Install", async () => {
+	it("inspects and confirms an entered claim code before installing", async () => {
+		confirm.mockResolvedValue(true);
 		renderPage(base);
-		fireEvent.change(await screen.findByLabelText("Enter claim code"), {
-			target: { value: CODE },
-		});
+		const input = await screen.findByLabelText("Enter claim code");
+		fireEvent.change(input, { target: { value: ` ${CODE} ` } });
 		fireEvent.click(screen.getByRole("button", { name: "Install" }));
 		await waitFor(() =>
-			expect(licenseAPI.redeemClaim).toHaveBeenCalledWith(CODE),
+			expect(licenseAPI.redeemClaim).toHaveBeenCalledWith(CODE, true),
 		);
+		expect(licenseAPI.inspectClaim).toHaveBeenCalledWith(CODE, true);
+		expect(confirm.mock.calls[0][0].title).toBe(
+			"Install the Pro licence for Example Ltd?",
+		);
+		await waitFor(() => expect(input).toHaveValue(""));
+	});
+
+	it("keeps an entered code when the admin cancels", async () => {
+		confirm.mockResolvedValue(false);
+		renderPage(base);
+		const input = await screen.findByLabelText("Enter claim code");
+		fireEvent.change(input, { target: { value: CODE } });
+		fireEvent.click(screen.getByRole("button", { name: "Install" }));
+		await waitFor(() => expect(confirm).toHaveBeenCalledTimes(1));
+		expect(licenseAPI.redeemClaim).not.toHaveBeenCalled();
+		expect(input).toHaveValue(CODE);
 	});
 
 	it("hides the term countdown on a Community plan licence", async () => {
@@ -1199,22 +1247,20 @@ describe("licence claim links", () => {
 	});
 });
 
-describe("claimFromLocation", () => {
-	it("prefers the fragment and falls back to the query", () => {
-		expect(claimFromLocation("?claim=q&state=qs", "#claim=h&state=hs")).toEqual(
-			{
-				code: "h",
-				state: "hs",
-			},
-		);
-		expect(claimFromLocation("?claim=q&state=qs", "")).toEqual({
-			code: "q",
-			state: "qs",
-		});
-		expect(claimFromLocation("", "#claim=h")).toEqual({
+describe("claim helpers", () => {
+	it("reads the claim only from the fragment", () => {
+		expect(claimFromHash("#claim=h&state=hs")).toEqual({
 			code: "h",
-			state: null,
+			state: "hs",
 		});
-		expect(claimFromLocation("?tab=x", "#top")).toBeNull();
+		expect(claimFromHash("#claim=h")).toEqual({ code: "h", state: null });
+		expect(claimFromHash("#top")).toBeNull();
+		expect(claimFromHash("")).toBeNull();
+	});
+
+	it("falls back to a generic title without plan or licensee", () => {
+		expect(claimConfirmOptions({}, { source: "none" }).title).toBe(
+			"Install the licence from the PatchMon portal?",
+		);
 	});
 });

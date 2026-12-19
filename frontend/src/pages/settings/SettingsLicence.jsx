@@ -11,7 +11,7 @@ import {
 	Trash2,
 	Upload,
 } from "lucide-react";
-import { useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import CountUp from "../../components/glass/CountUp";
 import { useGlassSegmented } from "../../components/glass/useGlassSegmented";
@@ -29,6 +29,7 @@ import {
 	licenseStatusQuery,
 } from "../../queries/pageQueries";
 import { billingAPI, formatRelativeTime, licenseAPI } from "../../utils/api";
+import { clearLicenceClaim } from "../../utils/licenceClaimHandoff";
 import {
 	daysText,
 	FLAG_TEXT,
@@ -49,7 +50,6 @@ import { LICENSE_QUERY_KEY, licenseErrorMessage } from "../../utils/license";
 
 export const MAX_LICENCE_FILE_BYTES = 16 * 1024;
 export const SIGNUP_STATE_KEY = "patchmon.licence.signup_state";
-const CLAIM_CODE_RE = /^[A-Za-z0-9_-]{43}$/;
 
 const clearSignupState = () => {
 	try {
@@ -57,16 +57,84 @@ const clearSignupState = () => {
 	} catch {}
 };
 
-export const claimFromLocation = (search, hash) => {
-	const fromHash = new URLSearchParams((hash ?? "").replace(/^#/, ""));
-	if (fromHash.get("claim")) {
-		return { code: fromHash.get("claim"), state: fromHash.get("state") };
-	}
-	const fromQuery = new URLSearchParams(search ?? "");
-	if (fromQuery.get("claim")) {
-		return { code: fromQuery.get("claim"), state: fromQuery.get("state") };
-	}
-	return null;
+export const claimFromHash = (hash) => {
+	const params = new URLSearchParams((hash ?? "").replace(/^#/, ""));
+	const code = params.get("claim");
+	return code ? { code, state: params.get("state") } : null;
+};
+
+export const claimConfirmOptions = (info, status) => {
+	const plan = info?.plan_label || info?.plan_key;
+	const licensee = info?.licensee;
+	const current = status?.licence;
+	const held = current && status?.source && status.source !== "none";
+	const currentText = held
+		? [current.label || current.plan, current.customer]
+				.filter(Boolean)
+				.join(", ")
+		: "";
+	return {
+		title:
+			plan && licensee
+				? `Install the ${plan} licence for ${licensee}?`
+				: "Install the licence from the PatchMon portal?",
+		subtitle: null,
+		message:
+			"Only continue if you started this from the PatchMon portal just now.",
+		warning: held
+			? currentText
+				? `This replaces your current licence (${currentText}).`
+				: "This replaces your current licence."
+			: undefined,
+		confirmLabel: "Install",
+		cancelLabel: "Cancel",
+		variant: "primary",
+	};
+};
+
+const useClaimInstall = (status, onChanged) => {
+	const toast = useToast();
+	const confirm = useConfirm();
+	const [inspecting, setInspecting] = useState(false);
+	const redeem = useMutation({
+		mutationFn: ({ code, entered }) => licenseAPI.redeemClaim(code, entered),
+		onSuccess: () => {
+			toast.success("Licence installed");
+			onChanged();
+		},
+		onError: (error) =>
+			toast.error(licenseErrorMessage(error, "Could not install the licence")),
+	});
+	const redeemAsync = redeem.mutateAsync;
+
+	const confirmAndInstall = useCallback(
+		async (code, entered) => {
+			setInspecting(true);
+			let info;
+			try {
+				info = (await licenseAPI.inspectClaim(code, entered)).data;
+			} catch (error) {
+				toast.error(licenseErrorMessage(error, "Could not check the licence"));
+				return false;
+			} finally {
+				setInspecting(false);
+			}
+			if (!(await confirm(claimConfirmOptions(info, status)))) return false;
+			try {
+				await redeemAsync({ code, entered });
+				return true;
+			} catch {
+				return false;
+			}
+		},
+		[toast, confirm, status, redeemAsync],
+	);
+
+	return {
+		redeem: redeem.mutate,
+		confirmAndInstall,
+		busy: inspecting || redeem.isPending,
+	};
 };
 
 const readSignupState = () => {
@@ -407,24 +475,7 @@ const AddLicenceCard = ({ status, onChanged }) => {
 	const keyId = useId();
 	const claimId = useId();
 
-	const claim = useMutation({
-		mutationFn: (code) => licenseAPI.redeemClaim(code),
-		onSuccess: () => {
-			setClaimCode("");
-			toast.success("Licence installed");
-			onChanged();
-		},
-		onError: (error) =>
-			toast.error(licenseErrorMessage(error, "Could not install the licence")),
-	});
-
-	const handleClaimPaste = (event) => {
-		const pasted = event.clipboardData?.getData("text")?.trim() ?? "";
-		if (!CLAIM_CODE_RE.test(pasted) || claim.isPending) return;
-		event.preventDefault();
-		setClaimCode(pasted);
-		claim.mutate(pasted);
-	};
+	const claim = useClaimInstall(status, onChanged);
 
 	const activate = useMutation({
 		mutationFn: (licenceKey) => licenseAPI.activate(licenceKey),
@@ -568,7 +619,10 @@ const AddLicenceCard = ({ status, onChanged }) => {
 					onSubmit={(e) => {
 						e.preventDefault();
 						const trimmed = claimCode.trim();
-						if (trimmed) claim.mutate(trimmed);
+						if (!trimmed || claim.busy) return;
+						claim.confirmAndInstall(trimmed, true).then((done) => {
+							if (done) setClaimCode("");
+						});
 					}}
 					className="flex flex-col gap-2"
 				>
@@ -581,18 +635,17 @@ const AddLicenceCard = ({ status, onChanged }) => {
 							type="text"
 							value={claimCode}
 							onChange={(e) => setClaimCode(e.target.value)}
-							onPaste={handleClaimPaste}
 							autoComplete="off"
 							spellCheck={false}
 							className="input font-mono flex-1 min-w-0 min-h-[44px] md:min-h-0"
 						/>
 						<button
 							type="submit"
-							disabled={!claimCode.trim() || claim.isPending}
+							disabled={!claimCode.trim() || claim.busy}
 							className="btn-primary flex items-center justify-center gap-2 min-h-[44px] disabled:opacity-50 disabled:cursor-not-allowed"
 						>
-							<ButtonSpinner active={claim.isPending} />
-							{claim.isPending ? "Installing..." : "Install"}
+							<ButtonSpinner active={claim.busy} />
+							{claim.busy ? "Checking..." : "Install"}
 						</button>
 					</div>
 					<p className="text-xs text-secondary-500 dark:text-secondary-400">
@@ -1080,28 +1133,13 @@ const SettingsLicence = () => {
 	const { data: entitlements } = useQuery(licenseEntitlementsQuery);
 	const location = useLocation();
 	const navigate = useNavigate();
-	const [urlClaim] = useState(() =>
-		claimFromLocation(location.search, location.hash),
-	);
+	const [urlClaim] = useState(() => claimFromHash(location.hash));
 	const claimHandled = useRef(false);
 
 	useEffect(() => {
-		const query = new URLSearchParams(location.search);
-		const hashHasClaim = new URLSearchParams(
-			location.hash.replace(/^#/, ""),
-		).has("claim");
-		if (!hashHasClaim && !query.has("claim")) return;
-		if (query.has("claim")) {
-			query.delete("claim");
-			query.delete("state");
-		}
-		const search = query.toString();
+		if (!claimFromHash(location.hash)) return;
 		navigate(
-			{
-				pathname: location.pathname,
-				search: search ? `?${search}` : "",
-				hash: hashHasClaim ? "" : location.hash,
-			},
+			{ pathname: location.pathname, search: location.search, hash: "" },
 			{ replace: true },
 		);
 	}, [location.search, location.pathname, location.hash, navigate]);
@@ -1148,21 +1186,14 @@ const SettingsLicence = () => {
 		mutationFn: (localOnly) => licenseAPI.release(localOnly),
 	});
 
-	const redeemClaim = useMutation({
-		mutationFn: (code) => licenseAPI.redeemClaim(code),
-		onSuccess: () => {
-			toast.success("Licence installed");
-			queryClient.invalidateQueries({ queryKey: LICENSE_QUERY_KEY });
-		},
-		onError: (err) =>
-			toast.error(licenseErrorMessage(err, "Could not install the licence")),
-		onSettled: clearSignupState,
-	});
-	const redeemClaimMutate = redeemClaim.mutate;
+	const urlClaimInstall = useClaimInstall(status, invalidate);
+	const redeemClaimMutate = urlClaimInstall.redeem;
+	const confirmAndInstallClaim = urlClaimInstall.confirmAndInstall;
 
 	const statusLoaded = status !== undefined;
 	useEffect(() => {
 		if (!urlClaim || claimHandled.current) return;
+		clearLicenceClaim();
 		if (!canManageLicence) {
 			claimHandled.current = true;
 			clearSignupState();
@@ -1173,25 +1204,17 @@ const SettingsLicence = () => {
 		const stored = readSignupState();
 		clearSignupState();
 		if (urlClaim.state && stored && urlClaim.state === stored) {
-			redeemClaimMutate(urlClaim.code);
+			redeemClaimMutate({ code: urlClaim.code, entered: false });
 			return;
 		}
-		confirm({
-			title: "Install the licence from the PatchMon portal?",
-			subtitle: null,
-			message:
-				"This installs the licence from your PatchMon portal account on this server.",
-			confirmLabel: "Install",
-			cancelLabel: "Cancel",
-			variant: "primary",
-		}).then((ok) => {
-			if (ok) {
-				redeemClaimMutate(urlClaim.code);
-			} else {
-				clearSignupState();
-			}
-		});
-	}, [urlClaim, canManageLicence, statusLoaded, confirm, redeemClaimMutate]);
+		confirmAndInstallClaim(urlClaim.code, false);
+	}, [
+		urlClaim,
+		canManageLicence,
+		statusLoaded,
+		confirmAndInstallClaim,
+		redeemClaimMutate,
+	]);
 
 	const handleRelease = async () => {
 		const ok = await confirm({
