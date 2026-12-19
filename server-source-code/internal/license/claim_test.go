@@ -359,3 +359,53 @@ func TestClientInspectClaimKeepsANullPlanLabel(t *testing.T) {
 		t.Fatalf("plan_label not passed on as null: %s", raw)
 	}
 }
+
+func TestRedeemClaimKeepsTheNewActivationWhenTheSameLicenceWasStoredMeanwhile(t *testing.T) {
+	svc, ctx, st, audit, f := claimFixture(t)
+	if err := svc.RedeemClaim(ctx, "", testClaimCode, false); err != nil {
+		t.Fatal(err)
+	}
+	f.onRedeem.Store(func() {
+		future := time.Now().UTC().Add(10 * time.Minute)
+		if err := st.SetPendingTrial(ctx, "tr_race", &future, "admin@example.invalid"); err != nil {
+			t.Error(err)
+		}
+	})
+	if err := svc.RedeemClaim(ctx, "", testClaimCode, false); err != nil {
+		t.Fatalf("same licence stored meanwhile: %v", err)
+	}
+	if f.releases.Load() != 0 {
+		t.Fatalf("released %d activations for the same licence", f.releases.Load())
+	}
+	state, err := st.State(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tok, err := svc.decrypt(state.ActivationTokenEnc)
+	if err != nil || tok != "tok_claim_2" {
+		t.Fatalf("stored activation token %q, %v; want the new one", tok, err)
+	}
+	if len(audit.events) != 2 || !audit.oks[1] {
+		t.Fatalf("audit %v %v", audit.events, audit.oks)
+	}
+}
+
+func TestCleanClaimText(t *testing.T) {
+	long := strings.Repeat("a", 100)
+	cases := map[string]string{
+		"  Example Ltd  ":               "Example Ltd",
+		"Exa\u202Emple\u2066 Ltd\u2069": "Example Ltd",
+		"Line\none\ttab\x00":            "Lineonetab",
+		"zero\u200Bwidth\uFEFF":         "zerowidth",
+		long:                            strings.Repeat("a", 79) + "…",
+		"Café Société":                  "Café Société",
+	}
+	for in, want := range cases {
+		if got := cleanClaimText(in); got != want {
+			t.Errorf("cleanClaimText(%q) = %q, want %q", in, got, want)
+		}
+	}
+	if n := len([]rune(cleanClaimText(long))); n != claimTextMaxRunes {
+		t.Errorf("capped length %d runes", n)
+	}
+}

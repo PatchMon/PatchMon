@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/license/licfmt"
@@ -506,7 +507,32 @@ func (s *Service) InspectClaim(ctx context.Context, code string, entered bool) (
 	if err != nil {
 		return nil, mapClaimError(err)
 	}
+	info.LicenceIDHint = cleanClaimText(info.LicenceIDHint)
+	info.Licensee = cleanClaimText(info.Licensee)
+	info.PlanKey = cleanClaimText(info.PlanKey)
+	if info.PlanLabel != nil {
+		label := cleanClaimText(*info.PlanLabel)
+		info.PlanLabel = &label
+		if label == "" {
+			info.PlanLabel = nil
+		}
+	}
 	return info, nil
+}
+
+const claimTextMaxRunes = 80
+
+func cleanClaimText(v string) string {
+	v = strings.TrimSpace(strings.Map(func(r rune) rune {
+		if unicode.Is(unicode.Cc, r) || unicode.Is(unicode.Cf, r) {
+			return -1
+		}
+		return r
+	}, v))
+	if r := []rune(v); len(r) > claimTextMaxRunes {
+		return strings.TrimSpace(string(r[:claimTextMaxRunes-1])) + "…"
+	}
+	return v
 }
 
 // RedeemClaim installs the licence behind a single-use claim code from the client portal.
@@ -549,8 +575,7 @@ func (s *Service) redeemClaim(ctx context.Context, userID, code string) error {
 	v, err := s.storeActivation(ctx, userID, key, SourceOnline, &resp.activationResponse, &st.Revision)
 	var stale *staleActivation
 	if errors.As(err, &stale) {
-		s.releaseActivation(ctx, stale.token)
-		return flowErr(http.StatusConflict, "license_state_changed", "The licence changed while this one was being installed. Reload the page and try again.")
+		v, err = s.settleStaleClaim(ctx, stale)
 	}
 	if err != nil {
 		return err
@@ -560,6 +585,25 @@ func (s *Service) redeemClaim(ctx context.Context, userID, code string) error {
 		s.releasePrevious(ctx, st)
 	}
 	return nil
+}
+
+func (s *Service) settleStaleClaim(ctx context.Context, stale *staleActivation) (Verified, error) {
+	changed := flowErr(http.StatusConflict, "license_state_changed", "The licence changed while this was being installed. Go back to the PatchMon portal and choose Connect my server again.")
+	cur, err := s.store.State(ctx)
+	if err != nil {
+		return Verified{}, err
+	}
+	if cur.Source != stale.doc.Source || !s.holdsLicence(ctx, cur, stale.key, stale.licenceID) {
+		s.releaseActivation(ctx, stale.token)
+		return Verified{}, changed
+	}
+	if err := s.saveDocumentAt(ctx, stale.doc, &cur.Revision); err != nil {
+		if errors.Is(err, store.ErrLicenseRevisionChanged) {
+			return Verified{}, changed
+		}
+		return Verified{}, err
+	}
+	return s.verifyNew(ctx, stale.doc.Token)
 }
 
 func claimErr(code string) *FlowError {
