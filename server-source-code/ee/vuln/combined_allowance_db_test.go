@@ -263,6 +263,9 @@ func TestMacClassifierCopiesAgree(t *testing.T) {
 		if s.CountedMac {
 			counted++
 		}
+		if (s.HostID == "h7" || s.HostID == "h9") && s.CountedMac {
+			t.Errorf("non-Mac host %s with no package manager counted as a Mac", s.HostID)
+		}
 	}
 	if darwin != 6 || combined != darwin || counted != darwin {
 		t.Fatalf("darwin %d, combined %d, counted_mac %d; want all 6", darwin, combined, counted)
