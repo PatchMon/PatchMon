@@ -1,5 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
+	act,
 	fireEvent,
 	render,
 	screen,
@@ -971,6 +972,16 @@ describe("SettingsLicence actions", () => {
 		expect(await screen.findByLabelText("Email")).toHaveValue(
 			"admin@example.com",
 		);
+	});
+
+	it("follows a refetch that clears the pending trial", async () => {
+		const { queryClient } = renderPage(pendingStatus);
+		await screen.findByText("Enter the code we emailed");
+		act(() => {
+			queryClient.setQueryData(["license", "status"], base);
+		});
+		expect(await screen.findByLabelText("Email")).toBeInTheDocument();
+		expect(screen.queryByText("Enter the code we emailed")).toBeNull();
 	});
 
 	it("reports a failed cancel through a toast", async () => {

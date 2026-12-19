@@ -798,6 +798,13 @@ func (s *Service) CancelTrial(ctx context.Context, userID string) error {
 	if err := s.guardMutation(ctx); err != nil {
 		return err
 	}
+	st, err := s.store.State(ctx)
+	if err != nil {
+		return err
+	}
+	if st.TrialRequestID == "" {
+		return nil
+	}
 	if err := s.store.SetPendingTrial(ctx, "", nil, ""); err != nil {
 		return err
 	}

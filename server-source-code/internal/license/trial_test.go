@@ -112,6 +112,24 @@ func TestCancelTrialClearsThePendingRequest(t *testing.T) {
 	}
 }
 
+func TestCancelTrialWithNothingPendingWritesNothing(t *testing.T) {
+	svc, ctx, st, audit := trialFixture(t)
+	before, err := st.State(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.CancelTrial(ctx, ""); err != nil {
+		t.Fatal(err)
+	}
+	after, err := st.State(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.Revision != before.Revision || len(audit.events) != 0 {
+		t.Fatalf("revision %d -> %d, audit %v", before.Revision, after.Revision, audit.events)
+	}
+}
+
 func TestCancelTrialRefusedWhenTheLicenceIsManaged(t *testing.T) {
 	svc := NewService(nil, nil, nil, Config{AdminMode: true}, nil)
 	if err := svc.CancelTrial(context.Background(), ""); flowCode(err) != "license_managed" {

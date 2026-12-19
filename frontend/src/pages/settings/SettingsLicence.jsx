@@ -1193,7 +1193,13 @@ const SettingsLicence = () => {
 				/>
 			)}
 
-			{showTrial && <TrialCard status={viewStatus} onChanged={invalidate} />}
+			{showTrial && (
+				<TrialCard
+					key={status.pending_trial?.expires_at ?? "none"}
+					status={viewStatus}
+					onChanged={invalidate}
+				/>
+			)}
 
 			{community && (
 				<BuyProCard
