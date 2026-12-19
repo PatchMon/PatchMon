@@ -250,7 +250,6 @@ func (s *LicenseStore) storeDocument(ctx context.Context, doc StoredDocument, ex
 		LastRefreshOkAt:    lastOK,
 		ServerNotices:      doc.ServerNotices,
 		SupportTier:        nilIfEmpty(doc.SupportTier),
-		LicenceID:          doc.LicenceID,
 		EnvFileMtime:       pgtime.FromPtr(doc.EnvFileMtime),
 		UpdatedByUserID:    nilIfEmpty(doc.UpdatedByUserID),
 		VerifiedAt:         pgtime.From(doc.VerifiedAt),

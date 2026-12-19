@@ -468,6 +468,11 @@ func (s *Service) storeActivation(ctx context.Context, userID, key, source strin
 	doc.NextRefreshAt = &next
 	doc.ServerNotices = noticesJSON(resp.Notices)
 	doc.SupportTier = supportTier(resp.SupportTier)
+	if doc.SupportTier == "" {
+		if st, err := s.store.State(ctx); err == nil && s.heldLicenceID(ctx, st) == v.Payload.LicenceID {
+			doc.SupportTier = supportTier(st.SupportTier)
+		}
+	}
 	doc.UpdatedByUserID = userID
 	if err := s.saveDocumentAt(ctx, doc, atRevision); err != nil {
 		if errors.Is(err, store.ErrLicenseRevisionChanged) {

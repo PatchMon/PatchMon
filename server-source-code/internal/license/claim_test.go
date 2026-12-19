@@ -13,6 +13,7 @@ import (
 	"time"
 
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/license/licfmt"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtest"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/util"
@@ -89,6 +90,8 @@ type fakeClaimServer struct {
 	inspects  atomic.Int32
 	onRedeem  atomic.Value
 	tier      atomic.Value
+	signDoc   func(*licfmt.Payload) string
+	installID string
 }
 
 func claimFixture(t *testing.T) (*Service, context.Context, *store.LicenseStore, *recordingAuditor, *fakeClaimServer) {
@@ -107,7 +110,7 @@ func claimFixture(t *testing.T) (*Service, context.Context, *store.LicenseStore,
 	if err != nil {
 		t.Fatal(err)
 	}
-	f := &fakeClaimServer{}
+	f := &fakeClaimServer{installID: id.InstallID, signDoc: func(p *licfmt.Payload) string { return sign(t, priv, p) }}
 	f.licenceID.Store(testLicenceID)
 	f.fail.Store("")
 	f.tier.Store("")
@@ -482,10 +485,6 @@ func TestClaimStoresTheSupportTierAndStatusShowsIt(t *testing.T) {
 
 func TestSupportTierFollowsTheLicence(t *testing.T) {
 	svc, ctx, st, _, f := claimFixture(t)
-	f.tier.Store("priority")
-	if err := svc.RedeemClaim(ctx, "", testClaimCode, false); err != nil {
-		t.Fatal(err)
-	}
 	tier := func() string {
 		t.Helper()
 		state, err := st.State(ctx)
@@ -493,6 +492,10 @@ func TestSupportTierFollowsTheLicence(t *testing.T) {
 			t.Fatal(err)
 		}
 		return state.SupportTier
+	}
+	f.tier.Store("priority")
+	if err := svc.RedeemClaim(ctx, "", testClaimCode, false); err != nil {
+		t.Fatal(err)
 	}
 	state, err := st.State(ctx)
 	if err != nil {
@@ -506,30 +509,44 @@ func TestSupportTierFollowsTheLicence(t *testing.T) {
 	if got := tier(); got != "priority" {
 		t.Fatalf("after a refresh without a tier: %q", got)
 	}
-	if err := st.StoreDocument(ctx, store.StoredDocument{Source: SourceOnline, Token: state.Token, LicenceID: testLicenceID, IssuedAt: now, ExpiresAt: next, VerifiedAt: now}); err != nil {
-		t.Fatal(err)
-	}
-	if got := tier(); got != "priority" {
-		t.Fatalf("after the same licence was stored again without a tier: %q", got)
-	}
-	if err := st.StoreDocument(ctx, store.StoredDocument{Source: SourceFile, Token: "other-licence-token", DocID: "ldoc_00000000000000000000000009",
-		LicenceID: otherLicenceID, IssuedAt: now, ExpiresAt: next, VerifiedAt: now}); err != nil {
-		t.Fatal(err)
-	}
-	if got := tier(); got != "" {
-		t.Fatalf("a different licence inherited the tier: %q", got)
-	}
-
-	f.tier.Store("standard")
+	f.tier.Store("")
 	if err := svc.RedeemClaim(ctx, "", testClaimCode, false); err != nil {
 		t.Fatal(err)
 	}
+	if got := tier(); got != "priority" {
+		t.Fatalf("after the same licence was activated again without a tier: %q", got)
+	}
 	f.licenceID.Store(otherLicenceID)
-	f.tier.Store("")
 	if err := svc.RedeemClaim(ctx, "", testClaimCode, false); err != nil {
 		t.Fatal(err)
 	}
 	if got := tier(); got != "" {
 		t.Fatalf("an activation of a different licence without a tier kept %q", got)
+	}
+}
+
+func TestUploadingADifferentLicenceDropsTheSupportTier(t *testing.T) {
+	svc, ctx, _, _, f := claimFixture(t)
+	f.tier.Store("priority")
+	if err := svc.RedeemClaim(ctx, "", testClaimCode, false); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Truncate(time.Second)
+	p := payload([]string{"core"}, 30)
+	p.LicenceID, p.DocID = otherLicenceID, "ldoc_00000000000000000000000009"
+	p.InstallID, p.Issued, p.NotBefore = f.installID, now.Add(-time.Minute), now.Add(-time.Minute)
+	p.Expires, p.TermEnd = now.Add(30*24*time.Hour), now.Add(30*24*time.Hour)
+	if err := svc.Upload(ctx, "", f.signDoc(p)); err != nil {
+		t.Fatal(err)
+	}
+	status, err := svc.Status(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status.Licence == nil || status.Licence.LicenceID != otherLicenceID {
+		t.Fatalf("uploaded licence not current: %+v", status.Licence)
+	}
+	if status.SupportTier != nil {
+		t.Fatalf("a different licence inherited the support tier %q", *status.SupportTier)
 	}
 }
