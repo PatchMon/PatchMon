@@ -27,8 +27,8 @@ const createSession = `-- name: CreateSession :exec
 INSERT INTO user_sessions (
     id, user_id, refresh_token, access_token_hash, ip_address, user_agent,
     device_fingerprint, device_id, last_activity, expires_at, created_at, is_revoked,
-    tfa_remember_me, tfa_bypass_until, login_count, last_login_ip
-) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, false, $12, $13, 1, $14)
+    tfa_remember_me, tfa_bypass_until, login_count, last_login_ip, authenticated_at
+) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, false, $12, $13, 1, $14, $11)
 `
 
 type CreateSessionParams struct {
@@ -95,7 +95,7 @@ func (q *Queries) DeleteOldestTfaRememberSession(ctx context.Context, userID str
 const findSessionByUserAndDevice = `-- name: FindSessionByUserAndDevice :one
 SELECT id, user_id, refresh_token, access_token_hash, ip_address, user_agent,
     device_fingerprint, device_id, last_activity, expires_at, created_at, is_revoked,
-    tfa_remember_me, tfa_bypass_until, login_count, last_login_ip
+    tfa_remember_me, tfa_bypass_until, login_count, last_login_ip, authenticated_at
 FROM user_sessions
 WHERE user_id = $1 AND device_fingerprint = $2 AND is_revoked = false AND expires_at > NOW()
 ORDER BY last_activity DESC
@@ -127,6 +127,7 @@ func (q *Queries) FindSessionByUserAndDevice(ctx context.Context, arg FindSessio
 		&i.TfaBypassUntil,
 		&i.LoginCount,
 		&i.LastLoginIp,
+		&i.AuthenticatedAt,
 	)
 	return i, err
 }
@@ -134,7 +135,7 @@ func (q *Queries) FindSessionByUserAndDevice(ctx context.Context, arg FindSessio
 const findSessionByUserAndDeviceID = `-- name: FindSessionByUserAndDeviceID :one
 SELECT id, user_id, refresh_token, access_token_hash, ip_address, user_agent,
     device_fingerprint, device_id, last_activity, expires_at, created_at, is_revoked,
-    tfa_remember_me, tfa_bypass_until, login_count, last_login_ip
+    tfa_remember_me, tfa_bypass_until, login_count, last_login_ip, authenticated_at
 FROM user_sessions
 WHERE user_id = $1 AND device_id = $2 AND device_id IS NOT NULL
   AND is_revoked = false AND expires_at > NOW()
@@ -167,6 +168,7 @@ func (q *Queries) FindSessionByUserAndDeviceID(ctx context.Context, arg FindSess
 		&i.TfaBypassUntil,
 		&i.LoginCount,
 		&i.LastLoginIp,
+		&i.AuthenticatedAt,
 	)
 	return i, err
 }
@@ -174,7 +176,7 @@ func (q *Queries) FindSessionByUserAndDeviceID(ctx context.Context, arg FindSess
 const findSessionWithTfaBypass = `-- name: FindSessionWithTfaBypass :one
 SELECT id, user_id, refresh_token, access_token_hash, ip_address, user_agent,
     device_fingerprint, last_activity, expires_at, created_at, is_revoked,
-    tfa_remember_me, tfa_bypass_until, login_count, last_login_ip
+    tfa_remember_me, tfa_bypass_until, login_count, last_login_ip, authenticated_at
 FROM user_sessions
 WHERE user_id = $1 AND device_fingerprint = $2 AND tfa_remember_me = true
   AND tfa_bypass_until > NOW() AND is_revoked = false AND expires_at > NOW()
@@ -203,6 +205,7 @@ type FindSessionWithTfaBypassRow struct {
 	TfaBypassUntil    pgtype.Timestamp `json:"tfa_bypass_until"`
 	LoginCount        int32            `json:"login_count"`
 	LastLoginIp       *string          `json:"last_login_ip"`
+	AuthenticatedAt   pgtype.Timestamp `json:"authenticated_at"`
 }
 
 func (q *Queries) FindSessionWithTfaBypass(ctx context.Context, arg FindSessionWithTfaBypassParams) (FindSessionWithTfaBypassRow, error) {
@@ -224,6 +227,7 @@ func (q *Queries) FindSessionWithTfaBypass(ctx context.Context, arg FindSessionW
 		&i.TfaBypassUntil,
 		&i.LoginCount,
 		&i.LastLoginIp,
+		&i.AuthenticatedAt,
 	)
 	return i, err
 }
@@ -257,7 +261,7 @@ func (q *Queries) GetSessionAuthState(ctx context.Context, arg GetSessionAuthSta
 const getSessionByID = `-- name: GetSessionByID :one
 SELECT id, user_id, refresh_token, access_token_hash, ip_address, user_agent,
     device_fingerprint, device_id, last_activity, expires_at, created_at, is_revoked,
-    tfa_remember_me, tfa_bypass_until, login_count, last_login_ip
+    tfa_remember_me, tfa_bypass_until, login_count, last_login_ip, authenticated_at
 FROM user_sessions WHERE id = $1 AND user_id = $2 AND is_revoked = false AND expires_at > NOW()
 `
 
@@ -286,6 +290,7 @@ func (q *Queries) GetSessionByID(ctx context.Context, arg GetSessionByIDParams) 
 		&i.TfaBypassUntil,
 		&i.LoginCount,
 		&i.LastLoginIp,
+		&i.AuthenticatedAt,
 	)
 	return i, err
 }
@@ -293,7 +298,7 @@ func (q *Queries) GetSessionByID(ctx context.Context, arg GetSessionByIDParams) 
 const getSessionByRefreshToken = `-- name: GetSessionByRefreshToken :one
 SELECT id, user_id, refresh_token, access_token_hash, ip_address, user_agent,
     device_fingerprint, device_id, last_activity, expires_at, created_at, is_revoked,
-    tfa_remember_me, tfa_bypass_until, login_count, last_login_ip
+    tfa_remember_me, tfa_bypass_until, login_count, last_login_ip, authenticated_at
 FROM user_sessions WHERE refresh_token = $1 AND is_revoked = false AND expires_at > NOW()
 `
 
@@ -317,14 +322,41 @@ func (q *Queries) GetSessionByRefreshToken(ctx context.Context, refreshToken str
 		&i.TfaBypassUntil,
 		&i.LoginCount,
 		&i.LastLoginIp,
+		&i.AuthenticatedAt,
 	)
+	return i, err
+}
+
+const getSessionReauthState = `-- name: GetSessionReauthState :one
+SELECT (authenticated_at IS NOT NULL AND authenticated_at > NOW() - make_interval(secs => $1::int))::BOOLEAN AS fresh,
+    authenticated_at
+FROM user_sessions
+WHERE id = $2 AND user_id = $3 AND NOT is_revoked AND expires_at > NOW()
+FOR SHARE
+`
+
+type GetSessionReauthStateParams struct {
+	MaxAgeSeconds int32  `json:"max_age_seconds"`
+	ID            string `json:"id"`
+	UserID        string `json:"user_id"`
+}
+
+type GetSessionReauthStateRow struct {
+	Fresh           bool             `json:"fresh"`
+	AuthenticatedAt pgtype.Timestamp `json:"authenticated_at"`
+}
+
+func (q *Queries) GetSessionReauthState(ctx context.Context, arg GetSessionReauthStateParams) (GetSessionReauthStateRow, error) {
+	row := q.db.QueryRow(ctx, getSessionReauthState, arg.MaxAgeSeconds, arg.ID, arg.UserID)
+	var i GetSessionReauthStateRow
+	err := row.Scan(&i.Fresh, &i.AuthenticatedAt)
 	return i, err
 }
 
 const listSessionsByUserID = `-- name: ListSessionsByUserID :many
 SELECT id, user_id, refresh_token, access_token_hash, ip_address, user_agent,
     device_fingerprint, device_id, last_activity, expires_at, created_at, is_revoked,
-    tfa_remember_me, tfa_bypass_until, login_count, last_login_ip
+    tfa_remember_me, tfa_bypass_until, login_count, last_login_ip, authenticated_at
 FROM user_sessions WHERE user_id = $1 AND is_revoked = false AND expires_at > NOW() ORDER BY last_activity DESC
 `
 
@@ -354,6 +386,7 @@ func (q *Queries) ListSessionsByUserID(ctx context.Context, userID string) ([]Us
 			&i.TfaBypassUntil,
 			&i.LoginCount,
 			&i.LastLoginIp,
+			&i.AuthenticatedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -422,7 +455,8 @@ UPDATE user_sessions SET
     tfa_remember_me = $8,
     tfa_bypass_until = $9,
     device_id = COALESCE($10, device_id),
-    login_count = login_count + 1
+    login_count = login_count + 1,
+    authenticated_at = $3
 WHERE id = $1 AND user_id = $11
 `
 

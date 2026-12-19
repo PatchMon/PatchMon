@@ -25,6 +25,7 @@ type OidcPendingLink struct {
 	FamilyName string   `json:"familyName,omitempty"`
 	IDToken    string   `json:"idToken,omitempty"`
 	ReturnTo   string   `json:"returnTo,omitempty"`
+	Method     string   `json:"method,omitempty"`
 	ExpiresAt  int64    `json:"expiresAt"`
 }
 

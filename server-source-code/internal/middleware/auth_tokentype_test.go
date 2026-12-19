@@ -161,3 +161,19 @@ func TestOptionalAuth_DoesNotEstablishIdentityFromRefreshToken(t *testing.T) {
 		t.Error("OptionalAuth must not establish identity from a refresh token")
 	}
 }
+
+func TestAuth_PassesTheTokenIssuedAt(t *testing.T) {
+	claims := baseClaims()
+	claims["typ"] = "access"
+	claims["iat"] = int64(1700000000)
+	var got any
+	h := Auth(&config.Config{JWTSecret: testJWTSecret}, nil)(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		got = r.Context().Value(TokenIssuedAtKey)
+	}))
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/hosts", nil)
+	req.Header.Set("Authorization", "Bearer "+signToken(t, claims))
+	h.ServeHTTP(httptest.NewRecorder(), req)
+	if got != int64(1700000000) {
+		t.Fatalf("iat in context: %v", got)
+	}
+}

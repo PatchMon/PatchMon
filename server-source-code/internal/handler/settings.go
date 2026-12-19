@@ -36,6 +36,7 @@ type SettingsHandler struct {
 	evictors    []hostctx.HostEvictor
 	permissions *store.PermissionsStore
 	audit       *store.AuditLogsStore
+	lookupTXT   func(string) (string, error)
 }
 
 // WithAudit records every environment setting change in the audit log.
@@ -192,7 +193,11 @@ func (h *SettingsHandler) VersionCheckUpdates(currentVersion string) http.Handle
 		}
 
 		// Fetch fresh version from DNS (same as Node and agent version detection)
-		latestVersion, err := util.LookupVersionFromDNS(serverVersionDNS)
+		lookup := h.lookupTXT
+		if lookup == nil {
+			lookup = util.LookupVersionFromDNS
+		}
+		latestVersion, err := lookup(serverVersionDNS)
 		if err != nil {
 			// Fall back to cached data from settings
 			if s.LatestVersion != nil && *s.LatestVersion != "" {
@@ -232,10 +237,8 @@ func (h *SettingsHandler) VersionCheckUpdates(currentVersion string) http.Handle
 
 			// Persist to settings so /version/current shows fresh data (like Node versionUpdateCheck job)
 			now := time.Now()
-			s.LatestVersion = &latestVersion
-			s.UpdateAvailable = isUpdateAvailable
 			s.LastUpdateCheck = &now
-			_ = h.settings.Update(ctx, s)
+			_ = h.settings.RecordVersionCheck(ctx, s.ID, now, &latestVersion, isUpdateAvailable)
 		}
 
 		var lastCheck interface{}
@@ -319,9 +322,11 @@ func (h *SettingsHandler) GetLoginSettings(w http.ResponseWriter, r *http.Reques
 		// Settings table may be empty (e.g. fresh Docker deploy without default row).
 		// Still check users table for admin existence - do not assume hasAdminUsers=false.
 		hasAdminUsers := false
+		portalBypass := false
 		if h.users != nil {
 			if done, doneErr := h.users.SetupCompleted(r.Context()); doneErr == nil {
 				hasAdminUsers = done
+				portalBypass = !done && portalHandoffEntry(r.Context(), h.cfg) != nil
 			}
 		}
 		// In admin/multi-context mode, always hide GitHub version info on login.
@@ -348,6 +353,7 @@ func (h *SettingsHandler) GetLoginSettings(w http.ResponseWriter, r *http.Reques
 				"autoCreateUsers":  false,
 				"canBypassWelcome": false,
 			},
+			"portal":          map[string]interface{}{"canBypassWelcome": portalBypass},
 			"password_policy": resolvePasswordPolicy(h.resolvedConfigFor(r.Context(), nil)),
 		})
 		return
@@ -359,11 +365,13 @@ func (h *SettingsHandler) GetLoginSettings(w http.ResponseWriter, r *http.Reques
 
 	hasAdminUsers := false
 	canBypassWelcome := false
+	portalBypass := false
 	if h.users != nil {
 		done, err := h.users.SetupCompleted(r.Context())
 		if err == nil {
 			hasAdminUsers = done
 			canBypassWelcome = s.OidcEnabled && s.OidcAutoCreateUsers && !done
+			portalBypass = !done && portalHandoffEntry(r.Context(), h.cfg) != nil
 		}
 	}
 
@@ -401,6 +409,7 @@ func (h *SettingsHandler) GetLoginSettings(w http.ResponseWriter, r *http.Reques
 			"autoCreateUsers":  s.OidcAutoCreateUsers,
 			"canBypassWelcome": canBypassWelcome,
 		},
+		"portal":          map[string]interface{}{"canBypassWelcome": portalBypass},
 		"password_policy": resolvePasswordPolicy(h.resolvedConfigFor(r.Context(), s)),
 	})
 }
@@ -840,6 +849,10 @@ func (h *SettingsHandler) Update(w http.ResponseWriter, r *http.Request) {
 	oldAptDisableRetries := s.AptDisableRetries
 	before := *s
 	if err := applySettingsUpdate(s, req, h.enc); err != nil {
+		if errors.Is(err, errSecretEncryption) {
+			Error(w, http.StatusInternalServerError, secretEncryptionFailedMsg)
+			return
+		}
 		Error(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -1160,15 +1173,12 @@ func applySettingsUpdate(s *models.Settings, req map[string]interface{}, enc *ut
 	if v, ok := getReqStringOrEmpty(req, "discord_client_secret", "discordClientSecret"); ok {
 		if v == "" {
 			s.DiscordClientSecret = nil
-		} else if util.IsEncrypted(v) {
-			s.DiscordClientSecret = &v
-		} else if enc != nil {
-			encrypted, err := enc.Encrypt(v)
-			if err == nil {
-				s.DiscordClientSecret = &encrypted
-			}
 		} else {
-			s.DiscordClientSecret = &v
+			encrypted, err := encryptSecret(enc, "discord_client_secret", v)
+			if err != nil {
+				return err
+			}
+			s.DiscordClientSecret = &encrypted
 		}
 	}
 	// AI settings
@@ -1187,16 +1197,11 @@ func applySettingsUpdate(s *models.Settings, req map[string]interface{}, enc *ut
 		}
 	}
 	if v, ok := getReqString(req, "ai_api_key", "aiApiKey"); ok && v != "" {
-		if util.IsEncrypted(v) {
-			s.AiAPIKey = &v
-		} else if enc != nil {
-			encrypted, err := enc.Encrypt(v)
-			if err == nil {
-				s.AiAPIKey = &encrypted
-			}
-		} else {
-			s.AiAPIKey = &v
+		encrypted, err := encryptSecret(enc, "ai_api_key", v)
+		if err != nil {
+			return err
 		}
+		s.AiAPIKey = &encrypted
 	}
 	return nil
 }

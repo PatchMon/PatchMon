@@ -1,3 +1,5 @@
+// Must stay the first import: it takes the sign-in assertion out of the URL before any other module runs.
+import "./portalAssertionCapture";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { StrictMode } from "react";
 import ReactDOM from "react-dom/client";

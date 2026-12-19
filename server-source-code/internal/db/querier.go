@@ -16,6 +16,7 @@ type Querier interface {
 	AcknowledgePolicyUpgradeNotes(ctx context.Context, ids []string) (int64, error)
 	AcknowledgePolicyUpgradeNotesOfKind(ctx context.Context, kind string) (int64, error)
 	ActivateScheduledPatchRun(ctx context.Context, id string) (int64, error)
+	AdoptUserDiscordByEmail(ctx context.Context, arg AdoptUserDiscordByEmailParams) (int64, error)
 	AdvanceClockHighWater(ctx context.Context, observed pgtype.Timestamp) error
 	AdvanceRollout(ctx context.Context, arg AdvanceRolloutParams) (int64, error)
 	AnyHostNeedsDelivery(ctx context.Context) (bool, error)
@@ -151,6 +152,7 @@ type Querier interface {
 	ClearScheduledAt(ctx context.Context, id string) error
 	ClearUserOidcLinkAllowRelink(ctx context.Context, arg ClearUserOidcLinkAllowRelinkParams) (pgtype.Timestamp, error)
 	ClearUserOidcRelinkAllowance(ctx context.Context, id string) error
+	ClearUserPortalLinkAllowRelink(ctx context.Context, arg ClearUserPortalLinkAllowRelinkParams) (pgtype.Timestamp, error)
 	// Ends a run whose dispatch deadline has passed before it started; a run that has started is never touched.
 	CloseWindowForPatchRun(ctx context.Context, arg CloseWindowForPatchRunParams) (CloseWindowForPatchRunRow, error)
 	CloseWindowForPatchRuns(ctx context.Context, errorMessage *string) ([]CloseWindowForPatchRunsRow, error)
@@ -612,6 +614,7 @@ type Querier interface {
 	GetSessionAuthState(ctx context.Context, arg GetSessionAuthStateParams) (GetSessionAuthStateRow, error)
 	GetSessionByID(ctx context.Context, arg GetSessionByIDParams) (UserSession, error)
 	GetSessionByRefreshToken(ctx context.Context, refreshToken string) (UserSession, error)
+	GetSessionReauthState(ctx context.Context, arg GetSessionReauthStateParams) (GetSessionReauthStateRow, error)
 	GetSourceReposByPackageIDs(ctx context.Context, arg GetSourceReposByPackageIDsParams) ([]GetSourceReposByPackageIDsRow, error)
 	GetStaleContainerCountsByImageIDs(ctx context.Context, dollar_1 []string) ([]GetStaleContainerCountsByImageIDsRow, error)
 	GetSystemStatisticsDaily(ctx context.Context, arg GetSystemStatisticsDailyParams) ([]GetSystemStatisticsDailyRow, error)
@@ -633,6 +636,7 @@ type Querier interface {
 	// input rather than a takeover (the oidc_sub cross-check blocks a second such
 	// login) but should not reach account matching at all.
 	GetUserByOidcSubOrEmail(ctx context.Context, arg GetUserByOidcSubOrEmailParams) (User, error)
+	GetUserByPortalSubject(ctx context.Context, portalSubject *string) (User, error)
 	GetUserByUsername(ctx context.Context, lower string) (User, error)
 	GetUserByUsernameOrEmail(ctx context.Context, lower string) (User, error)
 	GetUserRoleForShare(ctx context.Context, id string) (GetUserRoleForShareRow, error)
@@ -707,11 +711,15 @@ type Querier interface {
 	InvalidateMCPOAuthCode(ctx context.Context, signature string) (int64, error)
 	IsVulnHostScanned(ctx context.Context, hostID string) (bool, error)
 	LicenseSeatLock(ctx context.Context) error
+	LinkUserOidcByEmail(ctx context.Context, arg LinkUserOidcByEmailParams) (int64, error)
 	LinkUserOidcByRelinkAllowance(ctx context.Context, arg LinkUserOidcByRelinkAllowanceParams) (int64, error)
 	LinkUserOidcIfUnlinked(ctx context.Context, arg LinkUserOidcIfUnlinkedParams) (int64, error)
+	LinkUserPortalIfUnlinked(ctx context.Context, arg LinkUserPortalIfUnlinkedParams) (int64, error)
+	LinkUserPortalWithoutCredential(ctx context.Context, arg LinkUserPortalWithoutCredentialParams) (int64, error)
 	ListActiveAlertsByType(ctx context.Context, type_ string) ([]ListActiveAlertsByTypeRow, error)
 	ListActiveComplianceScans(ctx context.Context) ([]ListActiveComplianceScansRow, error)
 	ListActivePatchRuns(ctx context.Context) ([]ListActivePatchRunsRow, error)
+	ListActiveSuperadminSignIns(ctx context.Context) ([]ListActiveSuperadminSignInsRow, error)
 	ListActiveTokensCreatedByUser(ctx context.Context, createdByUserID *string) ([]ListActiveTokensCreatedByUserRow, error)
 	ListActiveUsers(ctx context.Context) ([]User, error)
 	ListAfterRuleHosts(ctx context.Context) ([]ListAfterRuleHostsRow, error)
@@ -959,6 +967,8 @@ type Querier interface {
 	RecentMCPOAuthAuditExists(ctx context.Context, arg RecentMCPOAuthAuditExistsParams) (bool, error)
 	RecordHostSeat(ctx context.Context, arg RecordHostSeatParams) error
 	RecordRefreshFailure(ctx context.Context, arg RecordRefreshFailureParams) (int64, error)
+	RecordSettingsMetricsSent(ctx context.Context, arg RecordSettingsMetricsSentParams) error
+	RecordSettingsVersionCheck(ctx context.Context, arg RecordSettingsVersionCheckParams) error
 	RefusePolicyFireHost(ctx context.Context, arg RefusePolicyFireHostParams) error
 	RefusePolicyHostTrigger(ctx context.Context, arg RefusePolicyHostTriggerParams) error
 	RegenerateCalendarFeedSecret(ctx context.Context, arg RegenerateCalendarFeedSecretParams) (int64, error)
@@ -969,6 +979,7 @@ type Querier interface {
 	ReleasePolicyFireHost(ctx context.Context, arg ReleasePolicyFireHostParams) error
 	ReleasePolicySchedulerLease(ctx context.Context, arg ReleasePolicySchedulerLeaseParams) error
 	ReleaseRolloutHost(ctx context.Context, arg ReleaseRolloutHostParams) error
+	ReopenUserPortalRelink(ctx context.Context, arg ReopenUserPortalRelinkParams) (pgtype.Timestamp, error)
 	// The snapshot is what Apply covers: the host's settings with what is pending now merged in.
 	RequestPendingApply(ctx context.Context, hostID string) (int64, error)
 	RequeuePatchRun(ctx context.Context, arg RequeuePatchRunParams) (int64, error)
@@ -1002,6 +1013,7 @@ type Querier interface {
 	SeatHeldByDeletedMachine(ctx context.Context, machineKey string) (bool, error)
 	SetAuditActor(ctx context.Context, actorID string) error
 	SetCoordinationLoopWarnings(ctx context.Context, arg SetCoordinationLoopWarningsParams) error
+	SetFirstPassword(ctx context.Context, arg SetFirstPasswordParams) (int64, error)
 	SetHostAgentPermissions(ctx context.Context, arg SetHostAgentPermissionsParams) error
 	SetHostAwaitingPostPatchReport(ctx context.Context, arg SetHostAwaitingPostPatchReportParams) error
 	SetHostExpectedPlatform(ctx context.Context, arg SetHostExpectedPlatformParams) error
@@ -1017,6 +1029,7 @@ type Querier interface {
 	SetPendingTrial(ctx context.Context, arg SetPendingTrialParams) error
 	SetPolicyFireRollout(ctx context.Context, arg SetPolicyFireRolloutParams) error
 	SetPolicyPriority(ctx context.Context, arg SetPolicyPriorityParams) (int64, error)
+	SetPortalSigninEnabled(ctx context.Context, arg SetPortalSigninEnabledParams) (int64, error)
 	SetRolloutHostRun(ctx context.Context, arg SetRolloutHostRunParams) (int64, error)
 	SetRolloutHostStatus(ctx context.Context, arg SetRolloutHostStatusParams) (int64, error)
 	SetRolloutHostWaitingReasons(ctx context.Context, arg SetRolloutHostWaitingReasonsParams) error
@@ -1094,6 +1107,7 @@ type Querier interface {
 	UpdateLastLogin(ctx context.Context, arg UpdateLastLoginParams) error
 	UpdateNotificationDestination(ctx context.Context, arg UpdateNotificationDestinationParams) (NotificationDestination, error)
 	UpdateNotificationRoute(ctx context.Context, arg UpdateNotificationRouteParams) (NotificationRoute, error)
+	UpdateOidcSettings(ctx context.Context, arg UpdateOidcSettingsParams) error
 	UpdatePassword(ctx context.Context, arg UpdatePasswordParams) error
 	UpdatePatchPolicy(ctx context.Context, arg UpdatePatchPolicyParams) error
 	// Terminal cancelled state set by the agent's late "cancelled" stage report.
@@ -1153,7 +1167,6 @@ type Querier interface {
 	UpdateUserDiscordLink(ctx context.Context, arg UpdateUserDiscordLinkParams) error
 	UpdateUserDiscordProfile(ctx context.Context, arg UpdateUserDiscordProfileParams) error
 	UpdateUserDiscordUnlink(ctx context.Context, id string) error
-	UpdateUserOidcLink(ctx context.Context, arg UpdateUserOidcLinkParams) error
 	UpdateUserOidcProfile(ctx context.Context, arg UpdateUserOidcProfileParams) error
 	UpdateUserOidcProfileKeepRole(ctx context.Context, arg UpdateUserOidcProfileKeepRoleParams) error
 	UpdateUserOidcProvider(ctx context.Context, arg UpdateUserOidcProviderParams) error

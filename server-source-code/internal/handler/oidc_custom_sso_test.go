@@ -121,7 +121,7 @@ func TestOidcGetSettingsReportsTheCustomSSOLock(t *testing.T) {
 func TestOidcSettingsWritesFollowTheCustomSSOPlan(t *testing.T) {
 	d := pgtest.OpenEmpty(t)
 	settings := store.NewSettingsStore(d)
-	oh := &OidcHandler{cfg: &config.Config{}, settings: settings}
+	oh := &OidcHandler{cfg: &config.Config{}, settings: settings, enc: testEncryption(t)}
 	core := "core"
 	gated := ssoPlanCtx(&core)
 

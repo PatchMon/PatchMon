@@ -1884,6 +1884,8 @@ The first time you open a fresh PatchMon install in a browser, you see the **fir
 
 The wizard only runs while no admin user exists in the database. Once the superadmin account is created, the wizard disappears forever and the login page takes over.
 
+> **PatchMon Cloud:** a new Cloud instance has no setup wizard. The person who signed up for it opens the instance and clicks **Continue with your PatchMon account**, which makes them its first superadmin. See [Signing in with your PatchMon account](#signing-in-with-your-patchmon-account).
+
 This page walks through every step so you know what to expect.
 
 #### Prerequisites
@@ -2543,6 +2545,16 @@ OIDC_DEFAULT_ROLE=user
 OIDC_BUTTON_TEXT=Login with Keycloak
 ```
 
+#### Client Portal Sign-in (PatchMon Cloud)
+
+These three variables let PatchMon Cloud instances accept **Continue with your PatchMon account** sign-ins from the PatchMon client portal. They have no effect on a self-hosted server: leave them unset. If any one of them is set, all three must be set and valid, or the server will not start. They are read from the environment only, at startup. See [Signing in with your PatchMon account](#signing-in-with-your-patchmon-account).
+
+| Variable | Default | Required | Description |
+|----------|---------|----------|-------------|
+| `PORTAL_HANDOFF_PUBLIC_KEYS` | _(none)_ | No | The client portal's public signing keys, as `keyid=key`, comma-separated. Each key is the base64 encoding of a 32-byte Ed25519 public key. List two while a key is being replaced. |
+| `PORTAL_HANDOFF_ISSUER` | _(none)_ | No | The issuer name the client portal puts in every sign-in it signs. Must match exactly. |
+| `PORTAL_HANDOFF_URL` | _(none)_ | No | The client portal address PatchMon sends the browser to. Must be an `https` URL with no user name, password or `#` fragment, and must not already contain `ctx` or `state` query parameters, which PatchMon adds. |
+
 ---
 
 ### 10. Compliance / SSG
@@ -2619,7 +2631,7 @@ TZ=Asia/Tokyo
 
 ### 14. Encryption Keys
 
-PatchMon encrypts sensitive values at rest: AI provider credentials, bootstrap enrolment tokens, OIDC client secrets, notification destination secrets. The encryption key is resolved from the first non-empty value in this list:
+PatchMon encrypts sensitive values at rest: AI provider credentials, bootstrap enrolment tokens, OIDC and Discord client secrets, notification destination secrets. The encryption key is resolved from the first non-empty value in this list:
 
 1. `AI_ENCRYPTION_KEY`
 2. `SESSION_SECRET`
@@ -2627,9 +2639,11 @@ PatchMon encrypts sensitive values at rest: AI provider credentials, bootstrap e
 
 If you rotate this value, every encrypted secret in the database becomes unreadable. Set it once at install time and treat it with the same care as `JWT_SECRET`.
 
+Secrets are only ever stored encrypted. The server does not start without a key, and if encryption fails, saving a secret setting fails and nothing is written.
+
 | Variable | Default | Required | Description |
 |----------|---------|----------|-------------|
-| `AI_ENCRYPTION_KEY` | _(none)_ | Recommended | 32+ byte random secret used to encrypt AI provider keys, bootstrap tokens, OIDC client secrets, and notification destination credentials. Configure via `.env` only (not editable from the Settings UI). |
+| `AI_ENCRYPTION_KEY` | _(none)_ | Recommended | 32+ byte random secret used to encrypt AI provider keys, bootstrap tokens, OIDC and Discord client secrets, and notification destination credentials. Configure via `.env` only (not editable from the Settings UI). |
 | `SESSION_SECRET` | _(none)_ | No | Fallback encryption key used if `AI_ENCRYPTION_KEY` is not set. Exists for backward compatibility with early 1.x installs; prefer `AI_ENCRYPTION_KEY` for new deployments. |
 
 **Generating a secure value:**
@@ -2639,6 +2653,10 @@ openssl rand -hex 32
 ```
 
 > If neither `AI_ENCRYPTION_KEY` nor `SESSION_SECRET` is set, the server derives an encryption key from `DATABASE_URL`. This works but means your encryption key is only as strong as your database connection string. Any change to the DB host, port, or password rotates the encryption key and invalidates every encrypted value. Always set `AI_ENCRYPTION_KEY` explicitly in production.
+
+> The server logs a `weak encryption key` warning at start-up, to standard error as well as the log, when `AI_ENCRYPTION_KEY` is set to only spaces or is shorter than 32 characters, when the key comes from a `SESSION_SECRET` shorter than 32 characters, or when it is derived from `DATABASE_URL`. An empty `AI_ENCRYPTION_KEY=` counts as unset. The server keeps using the key, so secrets already stored with it stay readable. Changing the key makes those secrets unreadable, so re-enter them after you replace it.
+
+> If the key changes, stored SSO client secrets can no longer be read, so PatchMon treats SSO as not configured and password sign-in works again, even with **Disable local auth** on. See [SSO stops working after the encryption key changes](#sso-after-encryption-key-change) to restore it.
 
 ---
 
@@ -3126,6 +3144,8 @@ How the link is made depends on whether the account can already sign in on its o
 
 - **The account has no password and no two-factor authentication** (for example one that was created by SSO and later unlinked): PatchMon links it straight away and signs the user in.
 - **The account has a PatchMon password or two-factor authentication**: the first SSO sign-in does not link it automatically. PatchMon shows a **Connect your SSO sign-in** page that names the account and its email address and asks for the account's PatchMon password once, plus the authenticator code if the account uses two-factor authentication. When they are correct, PatchMon links the SSO identity, applies role sync if it is on, and signs the user in. From then on SSO signs them straight in.
+- **The account signs in with Discord and has no password and no two-factor authentication**, or **is connected to a client portal sign-in** (see [Signing in with Your PatchMon Account](#signing-in-with-your-patchmon-account)): the SSO sign-in is refused with "Unable to sign in with this account". Such an account belongs to that sign-in and is never linked by email. To move a Discord-only user to SSO, set a PatchMon password for them first; they then confirm it once on the **Connect your SSO sign-in** page.
+- **A superadmin unlinked the account's client portal sign-in less than 24 hours ago**, and the account has no password and no two-factor authentication: the SSO sign-in is refused until those 24 hours have passed, because that window is kept for the user's next client portal sign-in.
 
 The confirmation page works when **Disable local auth** is on, because the password only proves the account is theirs alongside the SSO sign-in; it does not allow password sign-in. Wrong passwords count towards the normal sign-in lockout (`MAX_LOGIN_ATTEMPTS`, `LOCKOUT_DURATION_MINUTES`) and wrong codes towards the two-factor lockout. The page expires 10 minutes after the SSO sign-in; after that the user signs in with SSO again. Until the link is made, PatchMon does not change the account's role, name or avatar, and it does not create a second account with the same email. The audit log records each parked sign-in (`oidc_link_pending`), each wrong password or code (`oidc_link_refused`) and each confirmed link (`oidc_link_confirmed`), and wrong passwords and lockouts raise the same failed-login and account-locked notifications as the sign-in page. Repeated `oidc_link_pending` entries for an account whose owner never confirms can mean someone else has set that account's email to the SSO user's address: check the account before resetting its password.
 
@@ -3411,6 +3431,25 @@ docker compose exec database psql -U patchmon_user -d patchmon_db \
 
 Replace the address with the account's email, check that it reports `UPDATE 1`, then sign in with SSO again straight away. If `OIDC_TRUST_UNVERIFIED_EMAIL` is on, turn it off before running this, for the reason above.
 
+#### SSO stops working after the encryption key changes {#sso-after-encryption-key-change}
+
+PatchMon stores the OIDC client secret encrypted with the server's encryption key (see [Encryption Keys](#14-encryption-keys)). If that key changes, the stored secret can no longer be read. This happens, for example, when `AI_ENCRYPTION_KEY` is replaced, or when the key is derived from `DATABASE_URL` and the database password, host or port changes. PatchMon then treats SSO as not configured:
+
+- the SSO button disappears
+- the server logs `OIDC client secret could not be decrypted, so SSO is treated as unconfigured and password sign-in is allowed even if local auth is disabled`
+- **Settings → OIDC / SSO** shows the client secret as **Not set**
+- password sign-in is allowed again, even with **Disable local auth** on
+
+Restore SSO in one of these ways:
+
+1. **Put the previous key back.** If you still have the old value, set `AI_ENCRYPTION_KEY` back to it (or `SESSION_SECRET`, or `DATABASE_URL` if the key was derived from it) and restart the server with `docker compose restart server`. SSO works again straight away.
+2. **Re-enter the client secret.** Sign in with your password as a superadmin, or as a user whose role has both the **Manage Settings** and **Manage Superusers** permissions. In **Settings → OIDC / SSO**, enter the client secret from your identity provider in **Client Secret** and select **Save**. SSO is available again immediately. If **Disable local auth** is on, password sign-in stops at the same moment, so keep that browser session open and check SSO sign-in in a private window before you sign out. If SSO sign-in fails, correct the secret from the session that is still open, or follow [Re-enable Local Login When OIDC is Broken](#workaround-re-enable-local-login-when-oidc-is-broken).
+3. **If no such account has a password**, for example because your superadmins have only ever signed in with SSO, set a password for one of them from the database as described in step 3 of [Recovering administrator access](#recovering-administrator-access). Sign in with that password, then follow step 2. Once SSO works again with **Disable local auth** on, that password no longer signs in on its own.
+
+After a key change, also re-enter the AI provider key, the Discord client secret and any notification destination secrets, because they were encrypted with the old key too.
+
+If the licence was activated online with a licence key, re-enter that key as well: in **Settings → Licence**, under **Add or change licence**, open the **Online** tab, enter the key in **Licence key** and select **Activate**. Until you do, the licence keeps working until its current licence document expires, but it cannot renew online, and **Refresh licence now** reports that the stored licence key cannot be read. An uploaded licence file is not affected.
+
 #### "Failed to reach the OIDC provider" When Clicking the SSO Button
 
 You get this immediately on clicking the SSO button, before your IdP's login page ever appears. The browser shows it as a bare JSON response rather than a styled error page, and the logs show `oidc auth url failed`.
@@ -3473,6 +3512,12 @@ What still works on such a plan:
 - **Discord sign-in** is separate and is not affected.
 
 To change your plan, open **Billing** in PatchMon, or ask the person who manages billing for your account.
+
+#### Signing in with Your PatchMon Account (PatchMon Cloud) {#signing-in-with-your-patchmon-account}
+
+PatchMon Cloud instances also offer **Continue with your PatchMon account** on the sign-in page, which signs people in with their PatchMon client portal account. It is separate from your own identity provider: it does not use the OIDC settings, is available whatever your plan, and does not stop OIDC sign-in from working. It does follow **Disable local auth**: while that is on, the button is hidden and such sign-ins are refused, so OIDC stays the only way in.
+
+Only people who already have an active user in the instance can use it, matched by email address the first time; it never creates users, apart from making the person who signed up for the instance its first superadmin. Two-factor authentication is still asked for. A superadmin can turn it off for the instance with the **Continue with your PatchMon account** switch in the **PatchMon account sign-in** panel of **Settings → OIDC / SSO**. Full details, including what users see the first time, are in the admin guide under Users, Roles, and RBAC: Signing in with your PatchMon account.
 
 #### OIDC Banners / Restrictions Appearing When They Shouldn't
 
@@ -7275,7 +7320,7 @@ Look at the first 30 lines. The crash cause is almost always logged right there.
 | `migrations failed: ...` | Database migration error at boot | See **Database Migration Errors** below. |
 | `database: ...: connect: connection refused` | Postgres is not yet healthy or `DATABASE_URL` hostname is wrong | `docker compose ps database` and ensure it shows `healthy`. The hostname in `DATABASE_URL` must match the service name in `docker-compose.yml` (`database`, not `localhost`). |
 | `redis: ... NOAUTH Authentication required` | Server is connecting to Redis without a password but Redis has one set | Set `REDIS_PASSWORD` to the same value as the one passed to `redis-server --requirepass` in `docker-compose.yml`. Both are read from the same `.env`. |
-| `encryption init failed` | Bootstrap tokens / OIDC secrets will not work. Set at least one of `DATABASE_URL`, `SESSION_SECRET`, or `AI_ENCRYPTION_KEY`. | Set `SESSION_SECRET` in `.env` (32+ characters, random). |
+| `encryption key (set AI_ENCRYPTION_KEY, SESSION_SECRET or DATABASE_URL): ...` | No encryption key could be derived, so the server does not start. | Set `AI_ENCRYPTION_KEY` in `.env` (see **Encryption Keys**). |
 
 #### Escape Hatch: Start a Shell in the Server Image
 

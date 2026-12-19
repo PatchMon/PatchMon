@@ -95,7 +95,7 @@ If PatchMon is showing the wrong hostname (for example `http://localhost:3000` w
 2. Go to **Settings → Discord Auth**.
 3. Fill in the OAuth2 Configuration panel:
    - **Client ID**: the Application ID from Discord's app overview.
-   - **Client Secret**: paste the secret from Step 2 into the field and click **Save**. The **Not set** badge should flip to **Set** (green tick). PatchMon encrypts the secret at rest using its configured `SECRET_ENCRYPTION_KEY`.
+   - **Client Secret**: paste the secret from Step 2 into the field and click **Save**. The **Not set** badge should flip to **Set** (green tick). PatchMon encrypts the secret at rest using the server's encryption key (`AI_ENCRYPTION_KEY`; see the Operator Guide, *PatchMon Environment Variables Reference*, *14. Encryption Keys*).
    - **Redirect URI**: usually leave blank. PatchMon derives the callback from the server URL automatically. Only override if you're behind a proxy that presents a different public URL.
    - **Button Text**: customise the login button label, e.g. `Sign in with Discord`. Defaults to `Login with Discord`.
 4. Click **Apply** to save the text fields.
@@ -299,7 +299,7 @@ The webhook URL encodes the target channel. In Discord, go to server settings �
 
 #### OAuth login
 
-- The Discord **Client Secret** is stored encrypted in the PatchMon database using the server's `SECRET_ENCRYPTION_KEY`. Make sure that environment variable is set and is not the default value in production.
+- The Discord **Client Secret** is stored encrypted in the PatchMon database using the server's encryption key (`AI_ENCRYPTION_KEY`; see the Operator Guide, *PatchMon Environment Variables Reference*, *14. Encryption Keys*). Set `AI_ENCRYPTION_KEY` explicitly in production.
 - Account linking by email is only performed when Discord reports the user's email as **verified**, to prevent account takeover via an unverified email address.
 - PatchMon uses **PKCE (S256)** for Discord OAuth2 code exchange, so the authorisation code can't be replayed even if intercepted.
 - The Discord OAuth **state** is tied to a short-lived (10-minute) session stored in Redis; it's one-time-use and bound to an HttpOnly `discord_state` cookie.
@@ -307,7 +307,7 @@ The webhook URL encodes the target channel. In Discord, go to server settings �
 #### Webhooks
 
 - Discord webhook URLs are **bearer tokens**. Anyone with the URL can post to your channel. Treat the webhook URL like a password.
-- PatchMon stores webhook URLs encrypted at rest if a `SECRET_ENCRYPTION_KEY` is configured. Without one, URLs are stored in plaintext. Don't skip setting the encryption key.
+- PatchMon always stores webhook URLs encrypted at rest, using the server's encryption key (`AI_ENCRYPTION_KEY`; see the Operator Guide, *PatchMon Environment Variables Reference*, *14. Encryption Keys*). If encryption is unavailable, saving the destination fails and nothing is written.
 - Do not paste webhook URLs into public GitHub issues, screenshots, or chat channels.
 - Consider creating a dedicated Discord channel and webhook per PatchMon environment (prod / staging) so you can revoke them independently.
 
@@ -5659,7 +5659,7 @@ A connection only has the scopes approved at the time. If the assistant calls a 
 - **Access tokens last one hour.** Without `offline_access`, the user approves the assistant again after that.
 - **With `offline_access`**, the client gets a refresh token and can renew its access token for up to 30 days after approval. Renewing never extends the 30 days and cannot change the scopes, wider or narrower: a refresh that asks for different scopes is refused, so to change permissions the user approves the assistant again.
 - **Refresh tokens are single use.** Each refresh returns a new refresh token, which the client must save. If the same refresh token is used twice, PatchMon treats it as stolen and revokes the whole connection. That includes a client sending two refresh requests at the same time with one token, so a client must refresh one request at a time.
-- **Revocation is immediate.** Users revoke connections in **My Profile → Connected applications**; administrators in **Settings → Users** or by disabling the client. Clients can also call `POST /oauth/revoke`. PatchMon revokes connections automatically when a user is deactivated, changes role, changes or resets their password, changes two-factor authentication, or signs out of all other sessions; the Admin Guide lists every case.
+- **Revocation is immediate.** Users revoke connections in **My Profile → Connected applications**; administrators in **Settings → Users** or by disabling the client. Clients can also call `POST /oauth/revoke`. PatchMon revokes connections automatically when a user is deactivated, changes role, changes, resets or sets a first password, changes two-factor authentication, signs out of all other sessions, or has their client portal sign-in unlinked; the Admin Guide lists every case.
 
 When a token stops working, the MCP endpoint answers HTTP 401 with a `WWW-Authenticate` header pointing at `/.well-known/oauth-protected-resource/mcp`, and the client can start a new sign-in.
 

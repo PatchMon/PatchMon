@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+	AlertCircle,
 	AlertTriangle,
 	Check,
 	ChevronDown,
@@ -13,6 +14,9 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
+import PortalSignInSettings, {
+	portalSettingsQuery,
+} from "../../components/settings/PortalSignInSettings";
 import Toggle from "../../components/ui/Toggle";
 import { useAuth } from "../../contexts/AuthContext";
 import { useConfirm } from "../../contexts/ConfirmContext";
@@ -71,6 +75,7 @@ const OidcSettings = () => {
 	const [secretInput, setSecretInput] = useState("");
 	const [showRoleMapping, setShowRoleMapping] = useState(false);
 	const [showSetupGuide, setShowSetupGuide] = useState(false);
+	const [refusal, setRefusal] = useState("");
 
 	// Local form state - only saved when user clicks Apply
 	const [isDirty, setIsDirty] = useState(false);
@@ -101,6 +106,10 @@ const OidcSettings = () => {
 		queryKey: ["oidcSettings"],
 		queryFn: () => oidcAPI.getSettings().then((res) => res.data),
 	});
+
+	const portalSettings = useQuery(portalSettingsQuery);
+	const portalFirstLoad =
+		portalSettings.isLoading && portalSettings.errorUpdateCount === 0;
 
 	// Fetch roles for dynamic role mapping table
 	const { data: rolesData } = useQuery({
@@ -158,13 +167,24 @@ const OidcSettings = () => {
 	// Update settings mutation
 	const updateMutation = useMutation({
 		mutationFn: (data) => oidcAPI.updateSettings(data),
+		onMutate: () => setRefusal(""),
 		onSuccess: () => {
 			queryClient.invalidateQueries({ queryKey: ["oidcSettings"] });
 			setSecretInput("");
 			setIsDirty(false);
 			toast.success("OIDC settings saved");
 		},
-		onError: (err) => {
+		onError: (err, payload) => {
+			if (err.response?.status === 409) {
+				setRefusal(err.response.data?.error || "OIDC settings were refused");
+				if (payload && "oidc_disable_local_auth" in payload) {
+					setForm((prev) => ({
+						...prev,
+						oidc_disable_local_auth: baseline?.oidc_disable_local_auth ?? false,
+					}));
+				}
+				return;
+			}
 			toast.error(err.response?.data?.error || "Failed to save OIDC settings");
 		},
 	});
@@ -172,6 +192,7 @@ const OidcSettings = () => {
 	// Import from .env mutation
 	const importMutation = useMutation({
 		mutationFn: () => oidcAPI.importFromEnv(),
+		onMutate: () => setRefusal(""),
 		onSuccess: () => {
 			queryClient.invalidateQueries({ queryKey: ["oidcSettings"] });
 			// The imported values are meant to land in the form, so drop the guard.
@@ -179,6 +200,10 @@ const OidcSettings = () => {
 			toast.success("OIDC settings imported from .env");
 		},
 		onError: (err) => {
+			if (err.response?.status === 409) {
+				setRefusal(err.response.data?.error || "Import from .env was refused");
+				return;
+			}
 			toast.error(err.response?.data?.error || "Failed to import from .env");
 		},
 	});
@@ -260,7 +285,7 @@ const OidcSettings = () => {
 		updateMutation.mutate({ oidc_client_secret: "" });
 	};
 
-	if (settingsLoading) {
+	if (settingsLoading || portalFirstLoad) {
 		return (
 			<div className="flex items-center justify-center h-64">
 				<Loader2 className="h-8 w-8 animate-spin text-primary-500" />
@@ -270,6 +295,7 @@ const OidcSettings = () => {
 
 	return (
 		<div className="space-y-6">
+			<PortalSignInSettings />
 			{locked && (
 				<div
 					role="status"
@@ -368,6 +394,17 @@ const OidcSettings = () => {
 				<h3 className="font-medium text-secondary-900 dark:text-white mb-4">
 					Configuration
 				</h3>
+				{refusal && (
+					<div
+						role="alert"
+						className="mb-4 flex gap-2 bg-danger-50 dark:bg-danger-900/30 border border-danger-200 dark:border-danger-700 rounded-md p-3"
+					>
+						<AlertCircle className="h-5 w-5 flex-shrink-0 text-danger-600 dark:text-danger-400" />
+						<p className="text-sm text-danger-700 dark:text-danger-300">
+							{refusal}
+						</p>
+					</div>
+				)}
 				<div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-4">
 					{/* Enable OIDC */}
 					<ToggleCard

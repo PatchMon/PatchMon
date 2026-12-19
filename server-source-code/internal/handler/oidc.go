@@ -40,6 +40,7 @@ type OidcHandler struct {
 	log         *slog.Logger
 	permissions *store.PermissionsStore
 	lic         *license.Service
+	portal      *PortalHandoffHandler
 
 	// clientMu protects entries, keyed by context.
 	clientMu sync.RWMutex
@@ -183,17 +184,12 @@ func (h *OidcHandler) buildEntry(ctx context.Context) (*oidcContextEntry, error)
 	oidcResolved, _ := config.ResolveOidcConfig(ctx, h.cfg, func(context.Context) (*models.Settings, error) {
 		return s, nil
 	})
-	clientSecret := oidcResolved.ClientSecret
-	if !oidcResolved.ConfiguredViaEnv && clientSecret != "" && h.enc != nil {
-		dec, decErr := h.enc.Decrypt(clientSecret)
-		if decErr != nil {
-			// Fail closed: a non-empty ciphertext would read as configured.
-			if h.log != nil {
-				h.log.Warn("OIDC client secret could not be decrypted; treating OIDC as unconfigured")
-			}
-			return empty, nil
+	clientSecret, ok := OidcClientSecret(oidcResolved, h.enc)
+	if !ok {
+		if h.log != nil {
+			h.log.Warn(OidcSecretUnreadableWarning, "context", hostctx.TenantHostKey(ctx))
 		}
-		clientSecret = dec
+		return empty, nil
 	}
 	valid := oidcResolved.Enabled && oidcResolved.IssuerURL != "" && oidcResolved.ClientID != "" && clientSecret != "" && oidcResolved.RedirectURI != ""
 	if !valid {
@@ -570,7 +566,7 @@ func (h *OidcHandler) syncOidcRole(r *http.Request, user *models.User, userInfo 
 	role := res.Role
 	switch {
 	case err == nil:
-	case errors.Is(err, store.ErrLastSuperadmin), errors.Is(err, store.ErrLastAdmin):
+	case errors.Is(err, store.ErrLastSuperadmin), errors.Is(err, store.ErrLastAdmin), errors.Is(err, store.ErrLastWayIn):
 		if h.log != nil {
 			h.log.Warn("oidc role sync kept the stored role", "user_id", user.ID, "email", userInfo.Email,
 				"stored_role", role, "mapped_role", mapped, "reason", err.Error(),
@@ -604,11 +600,16 @@ func roleSyncRefusedEvent(r *http.Request, ip string, user *models.User, stored,
 	if errors.Is(reason, store.ErrLastSuperadmin) {
 		which = "superadmin"
 	}
+	advice := "Give another user that role before removing this user from the identity provider group."
+	if errors.Is(reason, store.ErrLastWayIn) {
+		which = "superadmin who can sign in"
+		advice = "Give another superadmin a PatchMon password before removing this user from the identity provider group."
+	}
 	return notifications.Event{
 		Type:          auditEventOidcRoleSyncRefused,
 		Severity:      "warning",
 		Title:         "SSO Role Change Refused",
-		Message:       "SSO sign-in for " + user.Username + " would have changed their role from " + stored + " to " + mapped + ", leaving no active " + which + ". They kept the " + stored + " role. Give another user that role before removing this user from the identity provider group.",
+		Message:       "SSO sign-in for " + user.Username + " would have changed their role from " + stored + " to " + mapped + ", leaving no active " + which + ". They kept the " + stored + " role. " + advice,
 		ReferenceType: "user",
 		ReferenceID:   user.ID,
 		Metadata: map[string]interface{}{
@@ -719,6 +720,20 @@ func (h *OidcHandler) resolveOidcUser(ctx context.Context, userInfo *oidc.UserIn
 			}
 			return nil, "/login?error=Unable+to+sign+in+with+this+account"
 		}
+		if user.PortalSubject != nil {
+			if h.log != nil {
+				h.log.Error("oidc login rejected: account is connected to the client portal",
+					"user_id", user.ID, "sub", userInfo.Sub, "issuer", userInfo.Issuer)
+			}
+			return nil, "/login?error=Unable+to+sign+in+with+this+account"
+		}
+		if user.DiscordID != nil && !hasOwnCredential(user) {
+			if h.log != nil {
+				h.log.Error("oidc login rejected: account signs in with Discord only",
+					"user_id", user.ID, "sub", userInfo.Sub, "issuer", userInfo.Issuer)
+			}
+			return nil, "/login?error=Unable+to+sign+in+with+this+account"
+		}
 		if hasOwnCredential(user) {
 			// Only a claim the IdP itself verified may skip the owner's confirmation, whatever trust_unverified_email says.
 			if userInfo.EmailVerified {
@@ -748,8 +763,20 @@ func (h *OidcHandler) resolveOidcUser(ctx context.Context, userInfo *oidc.UserIn
 			}
 			return nil, "/login?error=Unable+to+sign+in+with+this+account"
 		}
+		if portalRelinkPending(user) {
+			if h.log != nil {
+				h.log.Error("oidc login rejected: account is inside a client portal relink window", "user_id", user.ID, "sub", userInfo.Sub)
+			}
+			return nil, "/login?error=Unable+to+sign+in+with+this+account"
+		}
 		issuer := userInfo.Issuer
-		_ = h.users.UpdateOidcLink(ctx, user.ID, userInfo.Sub, issuer, strPtr(userInfo.Picture))
+		linked, err := h.users.LinkOidcByEmail(ctx, user.ID, userInfo.Sub, issuer, strPtr(userInfo.Picture))
+		if err != nil || !linked {
+			if h.log != nil {
+				h.log.Error("oidc email link not written: the account changed during sign-in", "user_id", user.ID, "error", err)
+			}
+			return nil, "/login?error=Unable+to+sign+in+with+this+account"
+		}
 		user.OidcSub = &userInfo.Sub
 		user.OidcProvider = &issuer
 		user.AvatarURL = strPtr(userInfo.Picture)
@@ -824,17 +851,18 @@ func (h *OidcHandler) ImportFromEnv(w http.ResponseWriter, r *http.Request) {
 	s.OidcUserGroup = strOrNil(strings.TrimSpace(h.cfg.OidcUserGroup))
 	s.OidcEnforceHTTPS = h.cfg.OidcEnforceHTTPS
 	s.OidcTrustUnverifiedEmail = h.cfg.OidcTrustUnverifiedEmail
-	if secret := strings.TrimSpace(h.cfg.OidcClientSecret); secret != "" && h.enc != nil {
-		encrypted, err := h.enc.Encrypt(secret)
-		if err == nil {
-			s.OidcClientSecret = &encrypted
+	if secret := strings.TrimSpace(h.cfg.OidcClientSecret); secret != "" {
+		encrypted, err := encryptSecret(h.enc, "oidc_client_secret", secret)
+		if err != nil {
+			Error(w, http.StatusInternalServerError, secretEncryptionFailedMsg)
+			return
 		}
+		s.OidcClientSecret = &encrypted
 	}
 	if h.rejectRestrictedOidcChange(w, r, &before, s) || h.rejectCustomSSOChange(w, r, &before, s) {
 		return
 	}
-	if err := h.settings.Update(r.Context(), s); err != nil {
-		Error(w, http.StatusInternalServerError, "Failed to import OIDC settings")
+	if !h.saveSettings(w, r, s, "Failed to import OIDC settings") {
 		return
 	}
 	h.evictOidcClient(r.Context())
@@ -961,12 +989,14 @@ func (h *OidcHandler) UpdateSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	before := *s
-	applyOidcSettingsUpdate(s, req, h.enc)
+	if err := applyOidcSettingsUpdate(s, req, h.enc); err != nil {
+		Error(w, http.StatusInternalServerError, secretEncryptionFailedMsg)
+		return
+	}
 	if h.rejectRestrictedOidcChange(w, r, &before, s) || h.rejectCustomSSOChange(w, r, &before, s) {
 		return
 	}
-	if err := h.settings.Update(r.Context(), s); err != nil {
-		Error(w, http.StatusInternalServerError, "Failed to update OIDC settings")
+	if !h.saveSettings(w, r, s, "Failed to update OIDC settings") {
 		return
 	}
 	secretSet := false
@@ -977,6 +1007,19 @@ func (h *OidcHandler) UpdateSettings(w http.ResponseWriter, r *http.Request) {
 	h.evictOidcClient(r.Context())
 	callbackURL := buildOidcCallbackURL(h.cfg, s)
 	JSON(w, http.StatusOK, h.withCustomSSOLock(r.Context(), oidcSettingsResponse(s, &secretSet, config.ConfiguredViaEnv(h.cfg), config.EnvPreview(h.cfg), callbackURL)))
+}
+
+func (h *OidcHandler) saveSettings(w http.ResponseWriter, r *http.Request, after *models.Settings, failMsg string) bool {
+	err := h.settings.UpdateOidcKeepingWayIn(r.Context(), after)
+	if errors.Is(err, store.ErrLastWayIn) {
+		Error(w, http.StatusConflict, msgKeepWayIn)
+		return false
+	}
+	if err != nil {
+		Error(w, http.StatusInternalServerError, failMsg)
+		return false
+	}
+	return true
 }
 
 func oidcSettingsResponse(s *models.Settings, secretSet *bool, configuredViaEnv bool, envPreview map[string]string, callbackURL ...string) map[string]interface{} {
@@ -1041,7 +1084,7 @@ func buildOidcCallbackURL(cfg *config.Config, s *models.Settings) string {
 	return base + "/api/v1/auth/oidc/callback"
 }
 
-func applyOidcSettingsUpdate(s *models.Settings, req map[string]interface{}, enc *util.Encryption) {
+func applyOidcSettingsUpdate(s *models.Settings, req map[string]interface{}, enc *util.Encryption) error {
 	if v, ok := getReqBool(req, "oidc_enabled", "oidcEnabled"); ok {
 		s.OidcEnabled = v
 	}
@@ -1060,15 +1103,12 @@ func applyOidcSettingsUpdate(s *models.Settings, req map[string]interface{}, enc
 	if v, ok := getReqStringOrEmpty(req, "oidc_client_secret", "oidcClientSecret"); ok {
 		if v == "" {
 			s.OidcClientSecret = nil
-		} else if util.IsEncrypted(v) {
-			s.OidcClientSecret = &v
-		} else if enc != nil {
-			encrypted, err := enc.Encrypt(v)
-			if err == nil {
-				s.OidcClientSecret = &encrypted
-			}
 		} else {
-			s.OidcClientSecret = &v
+			encrypted, err := encryptSecret(enc, "oidc_client_secret", v)
+			if err != nil {
+				return err
+			}
+			s.OidcClientSecret = &encrypted
 		}
 	}
 	if v, ok := getReqString(req, "oidc_redirect_uri", "oidcRedirectUri"); ok {
@@ -1131,6 +1171,7 @@ func applyOidcSettingsUpdate(s *models.Settings, req map[string]interface{}, enc
 	if v, ok := getReqBool(req, "oidc_local_auth_fallback", "oidcLocalAuthFallback"); ok {
 		s.OidcLocalAuthFallback = v
 	}
+	return nil
 }
 
 func strOrNil(s string) *string {

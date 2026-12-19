@@ -16,7 +16,8 @@
 			"!**/*.css",
 			"!**/swagger_output.json",
 			"!**/compliance/mscp/data",
-			"!**/internal/license/licfmt/testdata"
+			"!**/internal/license/licfmt/testdata",
+			"!**/internal/auth/portalhandoff/testdata"
 		]
 	},
 	"formatter": {

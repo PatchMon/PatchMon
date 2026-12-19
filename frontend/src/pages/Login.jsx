@@ -9,7 +9,7 @@ import {
 } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 
-import { useNavigate, useSearchParams } from "react-router-dom";
+import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { LoginCommunityLinks } from "../components/CommunityLinks";
 import DiscordIcon from "../components/DiscordIcon";
 import AmbientBackground from "../components/glass/AmbientBackground";
@@ -21,6 +21,13 @@ import { authAPI, getGlobalTimezone, isCorsError } from "../utils/api";
 import { emailError } from "../utils/email";
 import { LOGIN_EXIT_MS, markShellEntrance } from "../utils/loginTransition";
 import { resolveLogoPath } from "../utils/logoPaths";
+import {
+	PORTAL_BUTTON_TEXT,
+	PORTAL_CONFIG_URL,
+	PORTAL_LOGIN_URL,
+	PORTAL_REAUTH_RETURN,
+	takePortalReauth,
+} from "../utils/portalAssertion";
 import {
 	formatReleaseDate,
 	isIsoDate,
@@ -48,6 +55,9 @@ const Login = () => {
 	const exitTimer = useRef(null);
 
 	useEffect(() => () => window.clearTimeout(exitTimer.current), []);
+	const location = useLocation();
+	const portalTfa = location.state?.portalTfa;
+	const cameFromPortal = useRef(Boolean(portalTfa));
 	const [isSignupMode, setIsSignupMode] = useState(false);
 	const [formData, setFormData] = useState({
 		username: "",
@@ -63,10 +73,10 @@ const Login = () => {
 	const [showPassword, setShowPassword] = useState(false);
 	const [isLoading, setIsLoading] = useState(false);
 	const [error, setError] = useState("");
-	const [requiresTfa, setRequiresTfa] = useState(false);
+	const [requiresTfa, setRequiresTfa] = useState(Boolean(portalTfa?.tfaTicket));
 	// Single-use proof that the password step already succeeded.
-	const [tfaTicket, setTfaTicket] = useState("");
-	const [tfaUsername, setTfaUsername] = useState("");
+	const [tfaTicket, setTfaTicket] = useState(portalTfa?.tfaTicket || "");
+	const [tfaUsername, setTfaUsername] = useState(portalTfa?.username || "");
 	const [signupEnabled, setSignupEnabled] = useState(false);
 	// null = not yet loaded; don't fetch GitHub until we know the setting
 	const [showGithubVersionOnLogin, setShowGithubVersionOnLogin] =
@@ -84,11 +94,23 @@ const Login = () => {
 		enabled: false,
 		buttonText: "Login with Discord",
 	});
+	const [portalEnabled, setPortalEnabled] = useState(false);
+	const [portalSetupFlag, setPortalSetupFlag] = useState(false);
+	const [portalConfigLoaded, setPortalConfigLoaded] = useState(false);
 	const [oidcProcessed, setOidcProcessed] = useState(false); // Track if OIDC callback was processed
 
 	const navigate = useNavigate();
 	const [searchParams] = useSearchParams();
 	const returnTo = safeReturnTo(searchParams.get("return_to"));
+
+	useEffect(() => {
+		if (portalTfa) {
+			navigate(`${location.pathname}${location.search}`, {
+				replace: true,
+				state: null,
+			});
+		}
+	}, [portalTfa, location.pathname, location.search, navigate]);
 
 	// Logo/favicon settings from login-settings (public, no auth needed)
 	const [settings, setSettings] = useState(null);
@@ -170,6 +192,24 @@ const Login = () => {
 			}
 		};
 		fetchOidcConfig();
+	}, []);
+
+	useEffect(() => {
+		let cancelled = false;
+		fetch(PORTAL_CONFIG_URL)
+			.then((response) => (response.ok ? response.json() : null))
+			.then((config) => {
+				if (cancelled) return;
+				setPortalEnabled(config?.enabled === true);
+				setPortalSetupFlag(config?.setupViaPortal === true);
+			})
+			.catch(() => {})
+			.finally(() => {
+				if (!cancelled) setPortalConfigLoaded(true);
+			});
+		return () => {
+			cancelled = true;
+		};
 	}, []);
 
 	// NOTE: We intentionally do NOT auto-redirect to the IdP when disableLocalAuth
@@ -316,14 +356,19 @@ const Login = () => {
 			leaveForReturnTo(returnTo);
 			return;
 		}
-		prefetchRoute("/");
+		const destination =
+			cameFromPortal.current && takePortalReauth() ? PORTAL_REAUTH_RETURN : "/";
+		prefetchRoute(destination);
 		markShellEntrance();
 		if (!motionAllowed) {
-			navigate("/");
+			navigate(destination);
 			return;
 		}
 		setLeaving(true);
-		exitTimer.current = window.setTimeout(() => navigate("/"), LOGIN_EXIT_MS);
+		exitTimer.current = window.setTimeout(
+			() => navigate(destination),
+			LOGIN_EXIT_MS,
+		);
 	};
 
 	const handleSubmit = async (e) => {
@@ -514,6 +559,15 @@ const Login = () => {
 		setTfaData({ token: "", remember_me: false });
 		setError("");
 	};
+
+	const portalSetup =
+		portalSetupFlag || settings?.portal?.canBypassWelcome === true;
+	const localAuthShown =
+		oidcConfigLoaded &&
+		portalConfigLoaded &&
+		!oidcConfig.disableLocalAuth &&
+		!portalSetup;
+	const oidcShown = oidcConfig.enabled && !portalSetup;
 
 	const toggleMode = () => {
 		// Only allow signup mode if signup is enabled
@@ -762,8 +816,16 @@ const Login = () => {
 									</p>
 								</div>
 							)}
+							{portalSetup && (
+								<div className="p-3 rounded-md bg-primary-50 dark:bg-primary-900/20 border border-primary-200 dark:border-primary-800">
+									<p className="text-sm text-primary-800 dark:text-primary-200">
+										This PatchMon instance is new. The person who signed up for
+										it sets it up by signing in with their PatchMon account.
+									</p>
+								</div>
+							)}
 							{/* Only show form fields if local auth is not disabled */}
-							{oidcConfigLoaded && !oidcConfig.disableLocalAuth && (
+							{localAuthShown && (
 								<div className="space-y-4">
 									<div>
 										<label
@@ -922,7 +984,7 @@ const Login = () => {
 							)}
 
 							{/* Only show local auth form if not disabled by OIDC config */}
-							{oidcConfigLoaded && !oidcConfig.disableLocalAuth && (
+							{localAuthShown && (
 								<div>
 									<button
 										type="submit"
@@ -944,9 +1006,9 @@ const Login = () => {
 							)}
 
 							{/* SSO Login Button */}
-							{oidcConfig.enabled && (
-								<div className={oidcConfig.disableLocalAuth ? "" : "mt-4"}>
-									{!oidcConfig.disableLocalAuth &&
+							{(oidcShown || portalEnabled) && (
+								<div className={localAuthShown ? "mt-4" : ""}>
+									{localAuthShown &&
 										(isGlass ? (
 											<div className="flex items-center gap-3 text-sm text-secondary-500 dark:text-secondary-300">
 												<div className="flex-1 border-t border-secondary-300 dark:border-white/15" />
@@ -966,20 +1028,40 @@ const Login = () => {
 											</div>
 										))}
 
-									<button
-										onClick={() => {
-											sessionStorage.removeItem("explicit_logout");
-											window.location.href = `/api/v1/auth/oidc/login${returnTo ? `?return_to=${encodeURIComponent(returnTo)}` : ""}`;
-										}}
-										className={`btn-outline w-full ${oidcConfig.disableLocalAuth ? "" : "mt-4"}`}
-										type="button"
-									>
-										{oidcConfig.buttonText || "Login with SSO"}
-									</button>
+									{portalEnabled && (
+										<button
+											onClick={() => {
+												sessionStorage.removeItem("explicit_logout");
+												window.location.href = PORTAL_LOGIN_URL;
+											}}
+											className={`btn-outline w-full gap-2 ${localAuthShown ? "mt-4" : ""}`}
+											type="button"
+										>
+											<img
+												src="/assets/logo_square_default.svg"
+												alt=""
+												className="h-5 w-5"
+											/>
+											{PORTAL_BUTTON_TEXT}
+										</button>
+									)}
+
+									{oidcShown && (
+										<button
+											onClick={() => {
+												sessionStorage.removeItem("explicit_logout");
+												window.location.href = `/api/v1/auth/oidc/login${returnTo ? `?return_to=${encodeURIComponent(returnTo)}` : ""}`;
+											}}
+											className={`btn-outline w-full ${localAuthShown || portalEnabled ? "mt-4" : ""}`}
+											type="button"
+										>
+											{oidcConfig.buttonText || "Login with SSO"}
+										</button>
+									)}
 								</div>
 							)}
 
-							{discordConfig.enabled && (
+							{discordConfig.enabled && !portalSetup && (
 								<div className="mt-4">
 									<button
 										onClick={() => {
@@ -996,9 +1078,8 @@ const Login = () => {
 								</div>
 							)}
 
-							{oidcConfigLoaded &&
+							{localAuthShown &&
 								signupEnabled &&
-								!oidcConfig.disableLocalAuth &&
 								!oidcConfig.passwordFallback && (
 									<div className="text-center">
 										<p className="text-sm text-secondary-700 dark:text-white">

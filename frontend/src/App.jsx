@@ -30,9 +30,14 @@ import Hosts from "./pages/Hosts";
 import Login from "./pages/Login";
 import Packages from "./pages/Packages";
 import Patching from "./pages/Patching";
+import PortalSignIn from "./pages/PortalSignIn";
 import Reporting from "./pages/Reporting";
 import Repositories from "./pages/Repositories";
 import SettingsUsers from "./pages/settings/SettingsUsers";
+import {
+	isPortalSignInPath,
+	PORTAL_SIGNIN_PATH,
+} from "./utils/portalAssertion";
 import { pageLoaders } from "./utils/routePrefetch";
 
 // Lazy load detail/settings pages (less frequently navigated)
@@ -93,6 +98,7 @@ export function AppRoutes() {
 		firstTimeWizardActive,
 	} = useAuth();
 	const isAuth = isAuthenticated(); // Call the function to get boolean value
+	const { pathname } = useLocation();
 
 	// Mounted above the route tree so every authenticated screen beats, including
 	// the ones under SettingsLayout rather than Layout.
@@ -125,7 +131,11 @@ export function AppRoutes() {
 	}
 
 	// Show first-time setup when no admin users exist, or when wizard is in progress (e.g. MFA setup)
-	if ((needsFirstTimeSetup && !isAuth) || firstTimeWizardActive) {
+	// A hand-off from the client portal must reach its page even before setup is done.
+	if (
+		(needsFirstTimeSetup && !isAuth && !isPortalSignInPath(pathname)) ||
+		firstTimeWizardActive
+	) {
 		return <FirstTimeWizard />;
 	}
 
@@ -134,6 +144,7 @@ export function AppRoutes() {
 			<Routes>
 				<Route path="/login" element={<Login />} />
 				<Route path="/login/connect-sso" element={<ConnectSso />} />
+				<Route path={PORTAL_SIGNIN_PATH} element={<PortalSignIn />} />
 				<Route
 					element={
 						<ProtectedRoute>
