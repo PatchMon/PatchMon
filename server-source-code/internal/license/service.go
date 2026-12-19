@@ -469,12 +469,58 @@ func (s *Service) storeActivation(ctx context.Context, userID, key, source strin
 
 var reClaimCode = regexp.MustCompile(`^[A-Za-z0-9_-]{43}$`)
 
+func checkClaimCode(code string, entered bool) error {
+	if reClaimCode.MatchString(code) {
+		return nil
+	}
+	if entered {
+		return flowErr(http.StatusBadRequest, "invalid_claim_code", "This claim code is not valid")
+	}
+	return claimErr("claim_invalid")
+}
+
+// ClaimInfo describes the licence behind a claim code without spending it.
+type ClaimInfo struct {
+	LicenceIDHint string     `json:"licence_id_hint"`
+	Licensee      string     `json:"licensee"`
+	PlanKey       string     `json:"plan_key"`
+	PlanLabel     string     `json:"plan_label"`
+	TermEnd       *time.Time `json:"term_end"`
+	CodeExpiresAt *time.Time `json:"code_expires_at"`
+}
+
+// InspectClaim asks the licence service what a claim code would install on this server.
+func (s *Service) InspectClaim(ctx context.Context, code string, entered bool) (*ClaimInfo, error) {
+	if err := s.guardOnline(ctx); err != nil {
+		return nil, err
+	}
+	code = strings.TrimSpace(code)
+	if err := checkClaimCode(code, entered); err != nil {
+		return nil, err
+	}
+	id, err := s.installIdentity(ctx)
+	if err != nil {
+		return nil, err
+	}
+	info, err := s.client.inspectClaim(ctx, code, id.InstallID)
+	if err != nil {
+		return nil, mapClaimError(err)
+	}
+	return info, nil
+}
+
 // RedeemClaim installs the licence behind a single-use claim code from the client portal.
-func (s *Service) RedeemClaim(ctx context.Context, userID, code string) error {
+func (s *Service) RedeemClaim(ctx context.Context, userID, code string, entered bool) error {
 	if err := s.guardOnline(ctx); err != nil {
 		return err
 	}
-	err := s.redeemClaim(ctx, userID, strings.TrimSpace(code))
+	code = strings.TrimSpace(code)
+	err := checkClaimCode(code, entered)
+	if err == nil {
+		err = provisionLockErr(s.store.WithProvisionLock(ctx, func(ctx context.Context) error {
+			return s.redeemClaim(ctx, userID, code)
+		}))
+	}
 	if err != nil {
 		s.record(ctx, userID, "license.claimed", false, map[string]any{"code": codeOf(err)})
 	}
@@ -482,9 +528,6 @@ func (s *Service) RedeemClaim(ctx context.Context, userID, code string) error {
 }
 
 func (s *Service) redeemClaim(ctx context.Context, userID, code string) error {
-	if !reClaimCode.MatchString(code) {
-		return claimErr("claim_invalid")
-	}
 	st, err := s.store.State(ctx)
 	if err != nil {
 		return err
@@ -500,9 +543,15 @@ func (s *Service) redeemClaim(ctx context.Context, userID, code string) error {
 	}
 	key := strings.TrimSpace(resp.LicenceKey)
 	if !reLicenceKey.MatchString(strings.ToUpper(key)) {
+		s.log.Warn("licence service returned no usable licence key with the claim")
 		key = ""
 	}
-	v, err := s.storeActivation(ctx, userID, key, SourceOnline, &resp.activationResponse, nil)
+	v, err := s.storeActivation(ctx, userID, key, SourceOnline, &resp.activationResponse, &st.Revision)
+	var stale *staleActivation
+	if errors.As(err, &stale) {
+		s.releaseActivation(ctx, stale.token)
+		return flowErr(http.StatusConflict, "license_state_changed", "The licence changed while this one was being installed. Reload the page and try again.")
+	}
 	if err != nil {
 		return err
 	}

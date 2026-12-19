@@ -257,6 +257,12 @@ func (c *client) redeemClaim(ctx context.Context, code string, d installDescript
 	return &out, err
 }
 
+func (c *client) inspectClaim(ctx context.Context, code, installID string) (*ClaimInfo, error) {
+	var out ClaimInfo
+	err := c.post(ctx, "/v1/claims/inspect", "", map[string]string{"code": code, "install_id": installID}, &out)
+	return &out, err
+}
+
 func (c *client) refresh(ctx context.Context, token string, d installDescriptor) (*activationResponse, error) {
 	var out activationResponse
 	err := c.post(ctx, "/v1/refresh", token, map[string]any{"install": d}, &out)

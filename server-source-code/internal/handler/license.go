@@ -199,17 +199,36 @@ func (h *LicenseHandler) VerifyTrial(w http.ResponseWriter, r *http.Request) {
 // RedeemClaim handles POST /license/claim.
 func (h *LicenseHandler) RedeemClaim(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Code string `json:"code"`
+		Code    string `json:"code"`
+		Entered bool   `json:"entered"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		Error(w, http.StatusBadRequest, "Invalid request body")
 		return
 	}
-	if err := h.svc.RedeemClaim(r.Context(), userID(r), req.Code); err != nil {
+	if err := h.svc.RedeemClaim(r.Context(), userID(r), req.Code, req.Entered); err != nil {
 		h.writeErr(w, err)
 		return
 	}
 	h.writeStatus(w, r, http.StatusOK)
+}
+
+// InspectClaim handles POST /license/claim/inspect.
+func (h *LicenseHandler) InspectClaim(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Code    string `json:"code"`
+		Entered bool   `json:"entered"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		Error(w, http.StatusBadRequest, "Invalid request body")
+		return
+	}
+	info, err := h.svc.InspectClaim(r.Context(), req.Code, req.Entered)
+	if err != nil {
+		h.writeErr(w, err)
+		return
+	}
+	JSON(w, http.StatusOK, info)
 }
 
 // CancelTrial handles POST /license/trial/cancel.

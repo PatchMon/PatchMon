@@ -19,7 +19,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 )
 
-func TestLicenceTrialCancelAndClaimNeedManageLicence(t *testing.T) {
+func TestLicenceTrialCancelAndClaimRoutesNeedManageLicence(t *testing.T) {
 	t.Setenv("ENV_FILE", "/nonexistent")
 	t.Setenv("DATABASE_URL", pgtest.URL(t))
 	t.Setenv("JWT_SECRET", "router-test-secret-0123456789abcdef")
@@ -91,6 +91,7 @@ func TestLicenceTrialCancelAndClaimNeedManageLicence(t *testing.T) {
 	routes := []struct{ path, body string }{
 		{"/api/v1/license/trial/cancel", ""},
 		{"/api/v1/license/claim", `{"code":"not-a-claim"}`},
+		{"/api/v1/license/claim/inspect", `{"code":"not-a-claim"}`},
 	}
 	for _, r := range routes {
 		if got := call("", r.path, r.body); got != http.StatusUnauthorized {

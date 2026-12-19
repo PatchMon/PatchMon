@@ -42,3 +42,21 @@ func TestRedeemClaimHandlerRefusals(t *testing.T) {
 		}
 	}
 }
+
+func TestInspectClaimHandlerRefusals(t *testing.T) {
+	h := NewLicenseHandler(license.NewService(nil, nil, nil, license.Config{AdminMode: true}, nil), nil, nil, nil)
+	for _, c := range []struct {
+		name   string
+		body   string
+		status int
+	}{
+		{"bad body", "{", http.StatusBadRequest},
+		{"managed licence", `{"code":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}`, http.StatusForbidden},
+	} {
+		rec := httptest.NewRecorder()
+		h.InspectClaim(rec, httptest.NewRequest(http.MethodPost, "/license/claim/inspect", strings.NewReader(c.body)))
+		if rec.Code != c.status {
+			t.Errorf("%s: status %d, want %d: %s", c.name, rec.Code, c.status, rec.Body.String())
+		}
+	}
+}

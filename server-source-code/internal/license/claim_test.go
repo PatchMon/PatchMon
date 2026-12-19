@@ -85,6 +85,8 @@ type fakeClaimServer struct {
 	mu        sync.Mutex
 	released  []string
 	tokens    atomic.Int32
+	inspects  atomic.Int32
+	onRedeem  atomic.Value
 }
 
 func claimFixture(t *testing.T) (*Service, context.Context, *store.LicenseStore, *recordingAuditor, *fakeClaimServer) {
@@ -115,11 +117,30 @@ func claimFixture(t *testing.T) (*Service, context.Context, *store.LicenseStore,
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
+		if r.URL.Path == "/v1/claims/inspect" {
+			f.inspects.Add(1)
+			var in map[string]string
+			_ = json.NewDecoder(r.Body).Decode(&in)
+			if in["code"] != testClaimCode || in["install_id"] != id.InstallID {
+				w.Header().Set("Content-Type", "application/problem+json")
+				w.WriteHeader(http.StatusGone)
+				_ = json.NewEncoder(w).Encode(map[string]string{"code": "claim_invalid"})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"licence_id_hint": "0001", "licensee": "Example Ltd", "plan_key": "pro", "plan_label": "Pro",
+				"term_end": "2027-12-19T00:00:00Z", "code_expires_at": "2026-12-19T18:00:00Z",
+			})
+			return
+		}
 		if r.URL.Path != "/v1/claims/redeem" {
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}
 		f.redeems.Add(1)
+		if hook, _ := f.onRedeem.Load().(func()); hook != nil {
+			hook()
+		}
 		if code, _ := f.fail.Load().(string); code != "" {
 			w.Header().Set("Content-Type", "application/problem+json")
 			w.WriteHeader(http.StatusGone)
@@ -147,7 +168,7 @@ func claimFixture(t *testing.T) (*Service, context.Context, *store.LicenseStore,
 
 func TestRedeemClaimStoresTheLicenceAndKey(t *testing.T) {
 	svc, ctx, st, audit, f := claimFixture(t)
-	if err := svc.RedeemClaim(ctx, "", testClaimCode); err != nil {
+	if err := svc.RedeemClaim(ctx, "", testClaimCode, false); err != nil {
 		t.Fatal(err)
 	}
 	state, err := st.State(ctx)
@@ -170,17 +191,17 @@ func TestRedeemClaimStoresTheLicenceAndKey(t *testing.T) {
 
 func TestRedeemClaimReleasesOnlyWhenTheLicenceChanges(t *testing.T) {
 	svc, ctx, _, _, f := claimFixture(t)
-	if err := svc.RedeemClaim(ctx, "", testClaimCode); err != nil {
+	if err := svc.RedeemClaim(ctx, "", testClaimCode, false); err != nil {
 		t.Fatal(err)
 	}
-	if err := svc.RedeemClaim(ctx, "", testClaimCode); err != nil {
+	if err := svc.RedeemClaim(ctx, "", testClaimCode, false); err != nil {
 		t.Fatal(err)
 	}
 	if f.releases.Load() != 0 {
 		t.Fatalf("same licence released %d times", f.releases.Load())
 	}
 	f.licenceID.Store(otherLicenceID)
-	if err := svc.RedeemClaim(ctx, "", testClaimCode); err != nil {
+	if err := svc.RedeemClaim(ctx, "", testClaimCode, false); err != nil {
 		t.Fatal(err)
 	}
 	f.mu.Lock()
@@ -192,14 +213,14 @@ func TestRedeemClaimReleasesOnlyWhenTheLicenceChanges(t *testing.T) {
 
 func TestRedeemClaimRefusalsAreMappedAndAudited(t *testing.T) {
 	svc, ctx, st, audit, f := claimFixture(t)
-	if err := svc.RedeemClaim(ctx, "", "not-a-claim"); flowCode(err) != "claim_invalid" {
+	if err := svc.RedeemClaim(ctx, "", "not-a-claim", false); flowCode(err) != "claim_invalid" {
 		t.Fatalf("malformed code: %v", err)
 	}
 	if f.redeems.Load() != 0 {
 		t.Fatalf("malformed code reached the licence server")
 	}
 	f.fail.Store("claim_used")
-	err := svc.RedeemClaim(ctx, "", testClaimCode)
+	err := svc.RedeemClaim(ctx, "", testClaimCode, false)
 	var fe *FlowError
 	if !errors.As(err, &fe) || fe.Status != http.StatusGone || fe.Code != "claim_used" {
 		t.Fatalf("used code: %v", err)
@@ -218,7 +239,101 @@ func TestRedeemClaimRefusalsAreMappedAndAudited(t *testing.T) {
 
 func TestRedeemClaimRefusedWhenTheLicenceIsManaged(t *testing.T) {
 	svc := NewService(nil, nil, nil, Config{AdminMode: true}, nil)
-	if err := svc.RedeemClaim(context.Background(), "", testClaimCode); flowCode(err) != "license_managed" {
+	if err := svc.RedeemClaim(context.Background(), "", testClaimCode, false); flowCode(err) != "license_managed" {
 		t.Fatalf("admin mode: %v", err)
+	}
+}
+
+func TestCheckClaimCodeWording(t *testing.T) {
+	if err := checkClaimCode(testClaimCode, true); err != nil {
+		t.Fatalf("valid code: %v", err)
+	}
+	var fe *FlowError
+	if !errors.As(checkClaimCode("short", true), &fe) || fe.Status != http.StatusBadRequest || fe.Code != "invalid_claim_code" || fe.Message != "This claim code is not valid" {
+		t.Fatalf("entered: %+v", fe)
+	}
+	if !errors.As(checkClaimCode("short", false), &fe) || fe.Status != http.StatusGone || fe.Code != "claim_invalid" {
+		t.Fatalf("link: %+v", fe)
+	}
+}
+
+func TestClientInspectClaim(t *testing.T) {
+	var body map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/claims/inspect" {
+			http.Error(w, "unexpected", http.StatusBadRequest)
+			return
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"licence_id_hint": "0001", "licensee": "Example Ltd", "plan_key": "pro", "plan_label": "Pro",
+			"term_end": "2027-12-19T00:00:00Z", "code_expires_at": "2026-12-19T18:00:00Z",
+		})
+	}))
+	t.Cleanup(srv.Close)
+	info, err := newClient(Config{ServerURL: srv.URL, allowLocalHTTP: true}).inspectClaim(context.Background(), testClaimCode, "inst_1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(body) != 2 || body["code"] != testClaimCode || body["install_id"] != "inst_1" {
+		t.Fatalf("request body %v", body)
+	}
+	if info.Licensee != "Example Ltd" || info.PlanLabel != "Pro" || info.PlanKey != "pro" || info.LicenceIDHint != "0001" || info.TermEnd == nil || info.CodeExpiresAt == nil {
+		t.Fatalf("info %+v", info)
+	}
+}
+
+func TestInspectClaimDoesNotSpendOrStore(t *testing.T) {
+	svc, ctx, st, audit, f := claimFixture(t)
+	info, err := svc.InspectClaim(ctx, testClaimCode, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Licensee != "Example Ltd" || info.PlanLabel != "Pro" {
+		t.Fatalf("info %+v", info)
+	}
+	if _, err := svc.InspectClaim(ctx, "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB", false); flowCode(err) != "claim_invalid" {
+		t.Fatalf("unknown code: %v", err)
+	}
+	if _, err := svc.InspectClaim(ctx, "short", true); flowCode(err) != "invalid_claim_code" {
+		t.Fatalf("malformed entered code: %v", err)
+	}
+	state, err := st.State(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f.redeems.Load() != 0 || f.inspects.Load() != 2 || state.Token != "" || len(audit.events) != 0 {
+		t.Fatalf("redeems %d inspects %d token %q audit %v", f.redeems.Load(), f.inspects.Load(), state.Token, audit.events)
+	}
+}
+
+func TestRedeemClaimReleasesTheNewActivationWhenStateMovesOn(t *testing.T) {
+	svc, ctx, st, audit, f := claimFixture(t)
+	f.onRedeem.Store(func() {
+		future := time.Now().UTC().Add(10 * time.Minute)
+		if err := st.SetPendingTrial(ctx, "tr_race", &future, "admin@example.invalid"); err != nil {
+			t.Error(err)
+		}
+	})
+	err := svc.RedeemClaim(ctx, "", testClaimCode, false)
+	var fe *FlowError
+	if !errors.As(err, &fe) || fe.Status != http.StatusConflict || fe.Code != "license_state_changed" {
+		t.Fatalf("concurrent store: %v", err)
+	}
+	state, serr := st.State(ctx)
+	if serr != nil {
+		t.Fatal(serr)
+	}
+	if state.Token != "" || state.ActivationTokenEnc != "" || state.TrialRequestID != "tr_race" {
+		t.Fatalf("state after the race %+v", state)
+	}
+	f.mu.Lock()
+	released := append([]string{}, f.released...)
+	f.mu.Unlock()
+	if len(released) != 1 || released[0] != "Bearer tok_claim_1" {
+		t.Fatalf("released %v, want the new activation", released)
+	}
+	if len(audit.events) != 1 || audit.oks[0] {
+		t.Fatalf("audit %v %v", audit.events, audit.oks)
 	}
 }
