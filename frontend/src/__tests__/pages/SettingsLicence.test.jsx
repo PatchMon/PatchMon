@@ -557,7 +557,7 @@ describe("SettingsLicence states", () => {
 			limits: [
 				{
 					key: "pmvas",
-					label: "CVE scanning hosts",
+					label: "Hosts with CVE scanning or macOS",
 					module: "pmvas",
 					limit: 25,
 					used: 30,
@@ -568,7 +568,9 @@ describe("SettingsLicence states", () => {
 			],
 		});
 		expect(
-			await screen.findByText(/CVE scanning is over its licence limit/),
+			await screen.findByText(
+				/Hosts with CVE scanning or macOS are over your licence/,
+			),
 		).toBeInTheDocument();
 		expect(screen.queryByText(/New hosts are refused/)).toBeNull();
 		expect(
@@ -579,7 +581,7 @@ describe("SettingsLicence states", () => {
 	it("shows the register card above Get a licence on a Community install", async () => {
 		renderPage(base);
 		const card = await screen.findByText(
-			"Register for free to unlock CVE scanning and macOS on 25 hosts",
+			"Register for free to unlock CVE scanning and macOS on 25 hosts in total",
 		);
 		const getLicence = screen.getByRole("button", { name: "Get a licence" });
 		expect(

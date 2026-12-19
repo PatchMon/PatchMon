@@ -47,6 +47,10 @@ describe("ActivateStep", () => {
 		).toBeInTheDocument();
 		expect(screen.getByText("PRO and support")).toBeInTheDocument();
 		expect(
+			screen.getByText("CVE scanning and macOS on 25 hosts in total."),
+		).toBeInTheDocument();
+		expect(screen.queryByText(/25 Macs/)).toBeNull();
+		expect(
 			screen.getByText(/manage your licence at any time in Settings › Licence/),
 		).toBeInTheDocument();
 		expect(screen.queryByText(/£|\$|€/)).toBeNull();

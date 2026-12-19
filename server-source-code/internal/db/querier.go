@@ -219,6 +219,7 @@ type Querier interface {
 	CountHostsForPackage(ctx context.Context, arg CountHostsForPackageParams) (int32, error)
 	CountImages(ctx context.Context, arg CountImagesParams) (int32, error)
 	CountLicenseSeats(ctx context.Context) (int64, error)
+	CountMacOrVulnHosts(ctx context.Context) (int64, error)
 	CountNetworks(ctx context.Context, arg CountNetworksParams) (int32, error)
 	CountNetworksByHostID(ctx context.Context, hostID string) (int32, error)
 	CountOpenBatchRuns(ctx context.Context, batchID *string) (int32, error)

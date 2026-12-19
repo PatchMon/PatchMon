@@ -123,7 +123,7 @@ export const overLimitNotice = (status, limits) => {
 	}
 	if (external) {
 		parts.push(
-			"CVE scanning is over its licence limit: extra hosts aren't scanned. Raise the limit or remove hosts.",
+			"Hosts with CVE scanning or macOS are over your licence's allowance: extra hosts aren't scanned. Add a pack to cover more.",
 		);
 	}
 	if (parts.length === 0) {

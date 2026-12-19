@@ -216,7 +216,7 @@ func (a *api) scanLimits(r *http.Request, q *db.Queries) scanLimits {
 	l.host, l.hasHost = a.limit(r, "pmvas")
 	l.day, l.hasDay = a.limit(r, "pmvas_scans_day")
 	if l.hasHost {
-		l.scanned, _ = q.CountVulnScannedHosts(r.Context())
+		l.scanned, _ = q.CountMacOrVulnHosts(r.Context())
 	}
 	return l
 }
@@ -229,7 +229,7 @@ func (l scanLimits) value(reason string) int {
 }
 
 func (l scanLimits) hostLimitReason(s db.ListVulnHostStatesRow, scansToday int) string {
-	if l.hasHost && !s.HasSlot && !s.Scanned && l.scanned >= int64(l.host) {
+	if l.hasHost && !s.HasSlot && !s.Scanned && !s.CountedMac && l.scanned >= int64(l.host) {
 		return skipHostLimit
 	}
 	if l.hasDay && scansToday >= l.day {
@@ -878,7 +878,7 @@ func (a *api) triggerScan(w http.ResponseWriter, r *http.Request) {
 			skip(s, reason)
 			continue
 		}
-		if hasHostLimit && !s.HasSlot && scanned >= int64(hostLimit) {
+		if hasHostLimit && !s.HasSlot && !s.CountedMac && scanned >= int64(hostLimit) {
 			skip(s, skipHostLimit)
 			continue
 		}
@@ -901,7 +901,7 @@ func (a *api) triggerScan(w http.ResponseWriter, r *http.Request) {
 			skip(s, "offline")
 			continue
 		}
-		if !s.Scanned {
+		if !s.Scanned && !s.HasSlot && !s.CountedMac {
 			scanned++
 		}
 		queued = append(queued, map[string]any{"host_id": s.HostID, "hostname": s.Hostname})

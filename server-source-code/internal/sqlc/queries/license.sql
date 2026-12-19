@@ -205,6 +205,16 @@ WHERE (h.status = 'pending' AND h.created_at >= CURRENT_TIMESTAMP - interval '30
    OR h.read_only_released_at >= CURRENT_TIMESTAMP - interval '30 days'
 GROUP BY 1;
 
+-- name: CountMacOrVulnHosts :one
+SELECT count(*)::bigint FROM hosts h
+WHERE (((h.status = 'pending' AND h.created_at >= CURRENT_TIMESTAMP - interval '30 days')
+          OR (h.status <> 'pending' AND h.last_update >= CURRENT_TIMESTAMP - interval '30 days')
+          OR h.read_only_released_at >= CURRENT_TIMESTAMP - interval '30 days')
+       AND (h.package_manager = 'macos'
+          OR lower(h.os_type) LIKE '%darwin%' OR lower(h.os_type) LIKE '%macos%' OR lower(h.os_type) LIKE '%mac os%'
+          OR lower(COALESCE(h.expected_platform, '')) IN ('darwin', 'macos')))
+   OR EXISTS (SELECT 1 FROM vuln_host_state v WHERE v.host_id = h.id);
+
 -- name: CountAllHosts :one
 SELECT count(*)::bigint FROM hosts;
 

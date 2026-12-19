@@ -179,6 +179,24 @@ func (q *Queries) CountLicenseSeats(ctx context.Context) (int64, error) {
 	return seats, err
 }
 
+const countMacOrVulnHosts = `-- name: CountMacOrVulnHosts :one
+SELECT count(*)::bigint FROM hosts h
+WHERE (((h.status = 'pending' AND h.created_at >= CURRENT_TIMESTAMP - interval '30 days')
+          OR (h.status <> 'pending' AND h.last_update >= CURRENT_TIMESTAMP - interval '30 days')
+          OR h.read_only_released_at >= CURRENT_TIMESTAMP - interval '30 days')
+       AND (h.package_manager = 'macos'
+          OR lower(h.os_type) LIKE '%darwin%' OR lower(h.os_type) LIKE '%macos%' OR lower(h.os_type) LIKE '%mac os%'
+          OR lower(COALESCE(h.expected_platform, '')) IN ('darwin', 'macos')))
+   OR EXISTS (SELECT 1 FROM vuln_host_state v WHERE v.host_id = h.id)
+`
+
+func (q *Queries) CountMacOrVulnHosts(ctx context.Context) (int64, error) {
+	row := q.db.QueryRow(ctx, countMacOrVulnHosts)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const deleteHostReadOnlyFor = `-- name: DeleteHostReadOnlyFor :execrows
 DELETE FROM hosts
 WHERE id = $1

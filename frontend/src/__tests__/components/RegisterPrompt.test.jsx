@@ -34,7 +34,8 @@ const STATUS = {
 	install: { install_id: "inst-1" },
 	seats: { active_hosts_30d: 7, macos_agents: 1 },
 };
-const TEXT = "Register for free to unlock CVE scanning and macOS on 25 hosts";
+const TEXT =
+	"Register for free to unlock CVE scanning and macOS on 25 hosts in total";
 
 const renderBanner = () =>
 	render(

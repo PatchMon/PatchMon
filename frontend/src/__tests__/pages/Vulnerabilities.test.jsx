@@ -436,7 +436,7 @@ describe("scan messages", () => {
 			),
 		).toEqual({
 			level: "warning",
-			text: "Scan requested for 1 host. 2 skipped. Your licence covers CVE scanning on 25 hosts. Add a pack to scan more.",
+			text: "Scan requested for 1 host. 2 skipped. Your licence covers 25 hosts including Macs. Add a pack to cover more.",
 			licenceLink: true,
 		});
 		expect(
@@ -479,7 +479,7 @@ describe("scan messages", () => {
 				response: { status: 402, data: { limit_key: "pmvas", limit: 1 } },
 			}),
 		).toBe(
-			"Your licence covers CVE scanning on 1 host. Add a pack to scan more.",
+			"Your licence covers 1 host including Macs. Add a pack to cover more.",
 		);
 	});
 });
@@ -516,7 +516,7 @@ describe("Vulnerabilities coverage on all-clear states", () => {
 		).toBeGreaterThan(0);
 		expect(
 			screen.getByText(
-				/Your licence covers CVE scanning on 25 hosts\. Add a pack to scan more\./,
+				/Your licence covers 25 hosts including Macs\. Add a pack to cover more\./,
 			),
 		).toBeInTheDocument();
 		expect(
@@ -547,7 +547,7 @@ describe("Vulnerabilities coverage on all-clear states", () => {
 		);
 		expect(
 			await screen.findByText(
-				/Your licence covers CVE scanning on 3 hosts\. Add a pack to scan more\./,
+				/Your licence covers 3 hosts including Macs\. Add a pack to cover more\./,
 			),
 		).toBeInTheDocument();
 	});

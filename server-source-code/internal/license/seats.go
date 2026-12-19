@@ -101,11 +101,17 @@ func (s *Service) admitLimit(ctx context.Context, tx store.SeatTx, e Entitlement
 	if st := e.Module(l.Module); st != ModuleActive {
 		return s.moduleRefusal(l.Module, st)
 	}
+	key, label, usage := l.Key, l.Label, l.Usage
 	limit, capped := e.Limits[l.Key]
-	if !capped || l.Usage == nil {
+	if c := l.Combined; c != nil {
+		if shared, ok := e.Limits[c.Key]; ok {
+			key, label, usage, limit, capped = c.Key, c.Label, c.Usage, shared, true
+		}
+	}
+	if !capped || usage == nil {
 		return nil
 	}
-	used, err := l.Usage(ctx, tx)
+	used, err := usage(ctx, tx)
 	if err != nil {
 		return err
 	}
@@ -114,14 +120,14 @@ func (s *Service) admitLimit(ctx context.Context, tx store.SeatTx, e Entitlement
 	}
 	if e.OverLimit == licfmt.OverLimitBlock {
 		return s.refusedHost(ctx, &Refusal{Body: map[string]any{
-			"error":     fmt.Sprintf("Licence limit reached: %s", l.Label),
+			"error":     fmt.Sprintf("Licence limit reached: %s", label),
 			"code":      "module_limit_reached",
-			"limit_key": l.Key,
+			"limit_key": key,
 			"limit":     limit,
 			"used":      used,
 		}})
 	}
-	s.log.Warn("licence limit exceeded; allowing because the licence is in warn mode", "limit_key", l.Key, "limit", limit, "used", used)
+	s.log.Warn("licence limit exceeded; allowing because the licence is in warn mode", "limit_key", key, "limit", limit, "used", used)
 	return nil
 }
 

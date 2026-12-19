@@ -349,3 +349,28 @@ func TestUsageReportsReadOnlyHosts(t *testing.T) {
 		t.Fatalf("usage with one read-only host: %+v", u)
 	}
 }
+
+func TestCombinedAllowanceHidesTheSeparateMacRow(t *testing.T) {
+	resetRegistryForTest()
+	t.Cleanup(resetRegistryForTest)
+	RegisterModule("pmvas", "CVE scanning", "")
+	RegisterModule("macos", "macOS agent", "")
+	RegisterLimit(LimitInfo{Key: "pmvas", Label: CombinedHostsLabel, Module: "pmvas", External: true})
+	RegisterLimit(LimitInfo{Key: "macos", Label: "macOS agents", Module: "macos",
+		Combined: &CombinedLimit{Key: "pmvas", Label: CombinedHostsLabel}})
+	active := map[string]ModuleState{"pmvas": ModuleActive, "macos": ModuleActive, "core": ModuleActive}
+	keys := func(e Entitlements) []string {
+		rows, _ := limitRows(e, map[string]int{"pmvas": 7, "macos": 2})
+		var out []string
+		for _, r := range rows {
+			out = append(out, r.Key)
+		}
+		return out
+	}
+	if got := keys(Entitlements{Modules: active, Limits: map[string]int{"pmvas": 25, "macos": 25}}); len(got) != 1 || got[0] != "pmvas" {
+		t.Fatalf("rows with pmvas set: %v", got)
+	}
+	if got := keys(Entitlements{Modules: map[string]ModuleState{"macos": ModuleActive}, Limits: map[string]int{"macos": 3}}); len(got) != 1 || got[0] != "macos" {
+		t.Fatalf("rows without pmvas: %v", got)
+	}
+}

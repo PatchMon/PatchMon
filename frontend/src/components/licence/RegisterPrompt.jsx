@@ -11,7 +11,7 @@ import {
 } from "../../utils/licenceSignup";
 
 export const REGISTER_PROMPT_TEXT =
-	"Register for free to unlock CVE scanning and macOS on 25 hosts";
+	"Register for free to unlock CVE scanning and macOS on 25 hosts in total";
 export const REGISTER_DISMISS_MS = 30 * 24 * 60 * 60 * 1000;
 
 const dismissKey = (userId) =>

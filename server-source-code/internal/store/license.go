@@ -431,9 +431,9 @@ type SeatTx struct {
 	q *db.Queries
 }
 
-// VulnScannedHosts counts the hosts holding a CVE scanning slot inside the transaction.
-func (t SeatTx) VulnScannedHosts(ctx context.Context) (int, error) {
-	n, err := t.q.CountVulnScannedHosts(ctx)
+// MacOrVulnHosts counts, once each, the live macOS hosts and the hosts holding a CVE scanning slot inside the transaction.
+func (t SeatTx) MacOrVulnHosts(ctx context.Context) (int, error) {
+	n, err := t.q.CountMacOrVulnHosts(ctx)
 	return int(n), err
 }
 

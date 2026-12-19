@@ -2079,7 +2079,7 @@ Shown only on a self-hosted install that has no licence, after your admin accoun
 | Choice | What it does |
 |---|---|
 | **Continue as Community** | Unlimited hosts and every core feature. Takes you to the dashboard. You can manage your licence at any time in **Settings › Licence**. |
-| **Register free (Community Registered)** | CVE scanning on 25 hosts and macOS on 25 Macs. Opens the PatchMon client portal, the same as **Get a licence** on the Licence page. |
+| **Register free (Community Registered)** | CVE scanning and macOS on 25 hosts in total. Opens the PatchMon client portal, the same as **Get a licence** on the Licence page. |
 | **PRO and support** | See prices, buy, or try PRO free for 14 days, in the client portal. |
 
 When you come back from the portal and the licence installs, PatchMon takes you to the dashboard. If the licence can't be read when this step opens, the wizard goes straight to the dashboard.
@@ -2725,7 +2725,7 @@ These variables are read from the environment only. They are not shown or editab
 
 #### Hosts over the limit
 
-A self-hosted install has no host limit: a licence, trial or paid, never refuses hosts or makes them read-only, whatever host number it carries. Only PRO module limits, such as macOS agents, can refuse new hosts that would use that module. Read-only hosts apply to PatchMon Cloud only: when a Cloud plan's host limit is lower than the number of working hosts, the most recently enrolled hosts above the limit become read-only. They stay visible with their last data, but the server accepts nothing from their agents and runs nothing on them, and they return to service when the limit is raised or working hosts are deleted. See the Admin Guide, *Licence*, *Read-only hosts*. Hosts left read-only on a self-hosted install by an earlier version return to service at the next check.
+A self-hosted install has no host limit: a licence, trial or paid, never refuses hosts or makes them read-only, whatever host number it carries. Only PRO module limits can refuse anything: the shared allowance of hosts including Macs (a host counts once if it is a Mac, CVE-scanned, or both) refuses new Macs and skips CVE scanning for extra hosts once used, and never touches other hosts. Read-only hosts apply to PatchMon Cloud only: when a Cloud plan's host limit is lower than the number of working hosts, the most recently enrolled hosts above the limit become read-only. They stay visible with their last data, but the server accepts nothing from their agents and runs nothing on them, and they return to service when the limit is raised or working hosts are deleted. See the Admin Guide, *Licence*, *Read-only hosts*. Hosts left read-only on a self-hosted install by an earlier version return to service at the next check.
 
 A refused agent is answered with HTTP 402, a `Retry-After` header and `retry_after_seconds` in the body (6 hours), and from this release the agent waits that long before it contacts the server again. Repeat calls inside an hour are answered from Redis without reading the database.
 

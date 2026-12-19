@@ -127,7 +127,7 @@ const ActivateStep = ({ adminMode, onFinish }) => {
 					onClick={signup}
 					primary
 				>
-					CVE scanning on 25 hosts and macOS on 25 Macs.
+					CVE scanning and macOS on 25 hosts in total.
 				</Card>
 				<Card
 					icon={Rocket}
