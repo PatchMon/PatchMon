@@ -299,6 +299,8 @@ func (h *InstallHandler) ServeInstall(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	serverURL := EffectiveServerURL(r, storedURL)
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Vary", "X-Forwarded-Host, X-Forwarded-Proto")
 
 	forceInstall := r.URL.Query().Get("force") == "true" || r.URL.Query().Get("force") == "1"
 	architecture := r.URL.Query().Get("arch")
