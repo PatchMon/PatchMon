@@ -39,3 +39,20 @@ func TestViewCarriesTheCloudFlagAndTheLicenceLabel(t *testing.T) {
 		t.Fatalf("licence managers get the stored licence id: %q", v.LicenceID)
 	}
 }
+
+func TestViewCarriesThePlanOfAUsableLicence(t *testing.T) {
+	registerEE(t)
+	community := payload([]string{"core", "pmvas"}, 30)
+	community.Plan = "community"
+	v := ssoService("", Verified{State: StateActive, Payload: community}).View(context.Background(), false)
+	if v.Plan != "community" || v.Label != "" {
+		t.Fatalf("plan %q label %q", v.Plan, v.Label)
+	}
+	v = ssoService("", Verified{State: StateInvalid, Payload: community}).View(context.Background(), false)
+	if v.Plan != "" {
+		t.Fatalf("an unusable licence must not lend its plan: %q", v.Plan)
+	}
+	if v = ssoService("", Verified{State: StateUnlicensed}).View(context.Background(), false); v.Plan != "" {
+		t.Fatalf("unlicensed plan %q", v.Plan)
+	}
+}

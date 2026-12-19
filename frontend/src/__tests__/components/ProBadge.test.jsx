@@ -22,14 +22,14 @@ describe("ProBadge", () => {
 		expect(badge.className).toContain("from-primary-600");
 	});
 
-	it("shows an orange CE badge for the community edition", () => {
+	it("shows an orange Community badge for an unlicensed install", () => {
 		state.entitlements = { edition: "ce", ui: {} };
 		const { container } = render(<ProBadge />);
-		expect(container.textContent).toBe("CE");
+		expect(container.textContent).toBe("Community");
 		const badge = screen.getByRole("img", {
-			name: "PatchMon Community Edition",
+			name: "PatchMon Community",
 		});
-		expect(badge).toHaveAttribute("title", "PatchMon Community Edition");
+		expect(badge).toHaveAttribute("title", "PatchMon Community");
 		expect(badge.className).toContain("bg-warning-100");
 		expect(badge.className).toContain("dark:bg-warning-900");
 	});
@@ -113,5 +113,40 @@ describe("ProBadge", () => {
 		expect(classes).toContain("max-h-[22px]");
 		expect(classes).toContain("overflow-hidden");
 		expect(classes).toContain("max-w-10");
+	});
+
+	it("shows Community Registered for the free licence without a label", () => {
+		state.entitlements = { edition: "pro", plan: "community", ui: {} };
+		const { container } = render(<ProBadge />);
+		expect(container.textContent).toBe("Community Registered");
+		expect(
+			screen.getByRole("img", { name: "PatchMon Community Registered" }),
+		).toBeInTheDocument();
+	});
+
+	it("prefers the licence label on the free plan, and keeps paid labels", () => {
+		state.entitlements = {
+			edition: "pro",
+			plan: "community",
+			label: "Community Plus",
+			ui: {},
+		};
+		const { container, unmount } = render(<ProBadge />);
+		expect(container.textContent).toBe("Community Plus");
+		unmount();
+		state.entitlements = { edition: "pro", plan: "pro", label: "Pro", ui: {} };
+		expect(render(<ProBadge />).container.textContent).toBe("Pro");
+	});
+
+	it("fits Community Registered on two lines in the compact form", () => {
+		state.entitlements = { edition: "pro", plan: "community", ui: {} };
+		render(<ProBadge compact />);
+		const classes = screen
+			.getByRole("img", { name: "PatchMon Community Registered" })
+			.className.split(/\s+/);
+		expect(classes).toContain("line-clamp-2");
+		expect(classes).toContain("break-normal");
+		expect(classes).not.toContain("uppercase");
+		expect(classes).toContain("text-[8px]");
 	});
 });
