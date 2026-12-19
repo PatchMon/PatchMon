@@ -414,7 +414,7 @@ const StatusCard = ({ status, onRelease, releasing }) => {
 
 			{(seats.over || limits.some((l) => l.over)) && (
 				<Notice tone="danger">
-					{licence?.over_limit === "block"
+					{licence?.over_limit === "block" || status.managed === true
 						? "You are over a licence limit. New hosts are refused until you remove hosts or raise the limit. Existing hosts keep working."
 						: "You are over a licence limit. New hosts are still accepted. Remove hosts or raise the limit."}
 				</Notice>

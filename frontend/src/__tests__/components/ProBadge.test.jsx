@@ -83,8 +83,31 @@ describe("ProBadge", () => {
 		render(<ProBadge compact />);
 		const badge = screen.getByRole("img", { name: "PatchMon Cloud Pro" });
 		expect(badge.className).toContain("whitespace-normal");
+		expect(badge.className).toContain("break-normal");
+		expect(badge.className).not.toContain("break-words");
+		expect(badge.className).toContain("line-clamp-2");
 		expect(badge.className).toContain("max-w-10");
 		expect(badge.className).not.toContain("rounded-full");
 		expect(badge.className).toContain("from-primary-600");
+	});
+
+	it("keeps a long label to two clipped lines in the compact form", () => {
+		state.entitlements = {
+			edition: "pro",
+			cloud: true,
+			label: "Enterprise Cloud Unlimited",
+			ui: {},
+		};
+		render(<ProBadge compact />);
+		const badge = screen.getByRole("img", {
+			name: "PatchMon Enterprise Cloud Unlimited",
+		});
+		expect(badge).toHaveAttribute(
+			"title",
+			"PatchMon Enterprise Cloud Unlimited",
+		);
+		expect(badge.className).toContain("line-clamp-2");
+		expect(badge.className).toContain("overflow-hidden");
+		expect(badge.className).toContain("max-w-10");
 	});
 });

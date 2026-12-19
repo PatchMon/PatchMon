@@ -1725,7 +1725,7 @@ const Layout = ({ children }) => {
 							}}
 						>
 							<div
-								className={`flex ${editionShown ? "h-16" : "h-14"} shrink-0 items-center justify-center border-b border-secondary-200 dark:border-white/10 ${
+								className={`flex h-14 shrink-0 items-center justify-center border-b border-secondary-200 dark:border-white/10 ${
 									sidebarCollapsed ? "" : "pr-2"
 								}`}
 							>
@@ -1738,7 +1738,7 @@ const Layout = ({ children }) => {
 													: Date.now()
 											}`}
 											alt="PatchMon"
-											className={`${editionShown ? "h-8 w-8" : "h-12 w-12"} object-contain`}
+											className={`${editionShown ? "h-7 w-7" : "h-12 w-12"} object-contain`}
 											onError={(e) => {
 												e.target.src = `/assets/logo_square_default.svg?v=${Date.now()}`;
 											}}

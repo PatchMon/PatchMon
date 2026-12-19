@@ -387,6 +387,21 @@ describe("SettingsLicence states", () => {
 		).toBeInTheDocument();
 	});
 
+	it("says new hosts are refused when a managed licence is over its limit", async () => {
+		renderPage({
+			...base,
+			state: "active",
+			source: "provisioned",
+			managed: true,
+			licence: { ...licence, over_limit: "warn" },
+			seats: { ...base.seats, active_hosts_30d: 30, max_hosts: 25, over: true },
+		});
+		expect(
+			await screen.findByText(/New hosts are refused until you remove hosts/),
+		).toBeInTheDocument();
+		expect(screen.queryByText(/New hosts are still accepted/)).toBeNull();
+	});
+
 	it("hides the over-limit line on a managed licence", async () => {
 		renderPage({
 			...base,
