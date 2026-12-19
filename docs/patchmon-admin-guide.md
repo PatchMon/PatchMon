@@ -466,6 +466,8 @@ On a self-hosted install with no licence (Community), the page puts these cards 
 - **Or start a 14-day PRO trial here**, shown when the server can reach the licence service: enter your email address and click **Send code**. The card then reads **Enter the code we emailed**, with the address and when the code expires. Enter the 6-digit code and click **Start trial**. **Resend code** sends a new code to the same address; **Cancel** drops the code so you can start again with another address. A code that expires unused is forgotten automatically and the card offers the trial again. If trials are switched off on the licence service, requesting a code shows **Trials are not available right now**; try again later, or contact us.
 - **Buy PRO** opens the PatchMon pricing page in the client portal in a new tab. Above it, **What a licence unlocks** lists each PRO module this server knows about with a short description.
 
+On a self-hosted install, the first-time setup wizard offers the same choices in its last step, **Activate**; see the Operator Guide, *First-Time Admin Setup*.
+
 **Refresh licence now**, shown for an online licence, fetches the current licence from the licence service straight away instead of waiting for the daily renewal. Use it after your licence has been changed, for example when a trial becomes a paid licence: the server keeps its activation, so there is no key to enter.
 
 **Remove licence** turns the PRO modules off on this server; their data is kept and core features are unaffected. For an online licence it also releases the licence so you can activate it on another server. If the licence service cannot be reached, PatchMon offers **Remove from this server only**; you may need to contact us before using that licence elsewhere.

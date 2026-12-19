@@ -1880,7 +1880,7 @@ Open **Hosts → <a host> → SSH Terminal**. The terminal should connect and ec
 
 ### Overview
 
-The first time you open a fresh PatchMon install in a browser, you see the **first-time setup wizard** instead of the login page. The wizard creates your superadmin account, optionally sets up multi-factor authentication, confirms the URL agents will use to connect back to the server, and redirects you to the dashboard.
+The first time you open a fresh PatchMon install in a browser, you see the **first-time setup wizard** instead of the login page. The wizard creates your superadmin account, optionally sets up multi-factor authentication, confirms the URL agents will use to connect back to the server, offers a licence choice on self-hosted installs, and redirects you to the dashboard.
 
 The wizard only runs while no admin user exists in the database. Once the superadmin account is created, the wizard disappears forever and the login page takes over.
 
@@ -1900,7 +1900,7 @@ Before starting the wizard, PatchMon must already be running. You should be able
 
 ### Wizard Steps at a Glance
 
-The wizard has up to five steps. Some are skipped depending on your deployment mode:
+The wizard has up to six steps. Some are skipped depending on your deployment mode:
 
 | Step | Name | Always shown? |
 |---|---|---|
@@ -1909,8 +1909,9 @@ The wizard has up to five steps. Some are skipped depending on your deployment m
 | 3 | Confirm Server URL | Only shown on self-hosted |
 | 4 | Stay Updated (newsletter opt-in) | Hidden when newsletter is disabled |
 | 5 | Get in Touch (community links) | Yes |
+| 6 | Activate (licence choice, skippable) | Only shown on a self-hosted install without a licence |
 
-Self-hosted users see all five steps. PatchMon Cloud users skip step 3 (the server URL is set for you) and may see fewer of the others depending on branding.
+Self-hosted users see all six steps. PatchMon Cloud users skip steps 3 and 6 (the server URL is set for you) and may see fewer of the others depending on branding.
 
 ---
 
@@ -2069,7 +2070,19 @@ The final screen lists community and support links: Discord, GitHub, documentati
 1. If you didn't choose "Setup MFA now" earlier, the admin account is created now via `POST /api/v1/auth/setup-admin`.
 2. The server URL settings are saved via `PATCH /api/v1/settings` (self-hosted only).
 3. If you opted in to the newsletter, one subscribe call goes out.
-4. Cookies are set for your admin session and you're redirected to `/` (the dashboard).
+4. Cookies are set for your admin session. On PatchMon Cloud you're redirected to `/` (the dashboard); on a self-hosted install the wizard moves on to **Activate**.
+
+### Step 6: Activate
+
+Shown only on a self-hosted install that has no licence, after your admin account exists and you're signed in. Nothing here is required: every choice, and **Skip**, finishes setup.
+
+| Choice | What it does |
+|---|---|
+| **Continue as Community** | Unlimited hosts and every core feature. Takes you to the dashboard. You can manage your licence at any time in **Settings › Licence**. |
+| **Register free (Community Registered)** | CVE scanning on 25 hosts and macOS on 25 Macs. Opens the PatchMon client portal, the same as **Get a licence** on the Licence page. |
+| **PRO and support** | See prices, buy, or try PRO free for 14 days, in the client portal. |
+
+When you come back from the portal and the licence installs, PatchMon takes you to the dashboard. If the licence can't be read when this step opens, the wizard goes straight to the dashboard.
 
 The first-time wizard is complete. The next time you open PatchMon, you'll see the normal login page.
 

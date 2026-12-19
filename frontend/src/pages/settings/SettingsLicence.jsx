@@ -22,6 +22,7 @@ import { RegisterCard } from "../../components/licence/RegisterPrompt";
 import StatPill, { statPillGridClass } from "../../components/ui/StatPill";
 import TableShell from "../../components/ui/TableShell";
 import LicenceLimitLink from "../../components/vulnerabilities/LicenceLimitLink";
+import { takeSignupFromWizard } from "../../components/wizard/ActivateStep";
 import { useAuth } from "../../contexts/AuthContext";
 import { useConfirm } from "../../contexts/ConfirmContext";
 import { useSettings } from "../../contexts/SettingsContext";
@@ -1221,23 +1222,34 @@ const SettingsLicence = () => {
 		if (!canManageLicence) {
 			claimHandled.current = true;
 			clearSignupState();
+			takeSignupFromWizard();
 			return;
 		}
 		if (!statusLoaded) return;
 		claimHandled.current = true;
 		const stored = readSignupState();
 		clearSignupState();
+		const fromWizard = takeSignupFromWizard();
+		const afterInstall = () => {
+			if (fromWizard) navigate("/", { replace: true });
+		};
 		if (urlClaim.state && stored && urlClaim.state === stored) {
-			redeemClaimMutate({ code: urlClaim.code, entered: false });
+			redeemClaimMutate(
+				{ code: urlClaim.code, entered: false },
+				{ onSuccess: afterInstall },
+			);
 			return;
 		}
-		confirmAndInstallClaim(urlClaim.code, false);
+		confirmAndInstallClaim(urlClaim.code, false).then((done) => {
+			if (done) afterInstall();
+		});
 	}, [
 		urlClaim,
 		canManageLicence,
 		statusLoaded,
 		confirmAndInstallClaim,
 		redeemClaimMutate,
+		navigate,
 	]);
 
 	const handleRelease = async () => {

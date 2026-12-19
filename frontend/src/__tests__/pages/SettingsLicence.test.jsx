@@ -137,7 +137,9 @@ const licence = {
 const LocationProbe = () => {
 	const location = useLocation();
 	return (
-		<span data-testid="location">{`${location.search}${location.hash}`}</span>
+		<span data-testid="location" data-pathname={location.pathname}>
+			{`${location.search}${location.hash}`}
+		</span>
 	);
 };
 
@@ -1436,6 +1438,33 @@ describe("licence claim links", () => {
 		await waitFor(() => expect(confirm).toHaveBeenCalledTimes(1));
 		expect(sessionStorage.getItem(SIGNUP_STATE_KEY)).toBeNull();
 		expect(licenseAPI.redeemClaim).not.toHaveBeenCalled();
+	});
+
+	it("goes to the dashboard after a claim that started in the setup wizard", async () => {
+		sessionStorage.setItem(SIGNUP_STATE_KEY, STATE);
+		sessionStorage.setItem("patchmon.licence.signup_from_wizard", "1");
+		renderPage(base, `/settings/licence#claim=${CODE}&state=${STATE}`);
+		await waitFor(() =>
+			expect(screen.getByTestId("location")).toHaveAttribute(
+				"data-pathname",
+				"/",
+			),
+		);
+		expect(
+			sessionStorage.getItem("patchmon.licence.signup_from_wizard"),
+		).toBeNull();
+	});
+
+	it("stays on the Licence page after a claim without the wizard flag", async () => {
+		sessionStorage.setItem(SIGNUP_STATE_KEY, STATE);
+		renderPage(base, `/settings/licence#claim=${CODE}&state=${STATE}`);
+		await waitFor(() =>
+			expect(toast.success).toHaveBeenCalledWith("Licence installed"),
+		);
+		expect(screen.getByTestId("location")).toHaveAttribute(
+			"data-pathname",
+			"/settings/licence",
+		);
 	});
 
 	it("asks when nothing was stored", async () => {
