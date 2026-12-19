@@ -1160,6 +1160,24 @@ describe("licence signup link", () => {
 		);
 	});
 
+	it("clamps hosts and macs to 0..100000", () => {
+		const url = new URL(
+			signupURL("https://portal.example.invalid", "i", "r", "s", {
+				hosts: 250000,
+				macs: -2,
+			}),
+		);
+		expect(url.searchParams.get("hosts")).toBe("100000");
+		expect(url.searchParams.get("macs")).toBe("0");
+		expect(
+			new URL(
+				signupURL("https://portal.example.invalid", "i", "r", "s", {
+					hosts: 100000,
+				}),
+			).searchParams.get("hosts"),
+		).toBe("100000");
+	});
+
 	it("takes hosts from the 30-day seats and macs from the macOS usage", () => {
 		expect(
 			installUsage({

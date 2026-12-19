@@ -940,6 +940,8 @@ export const newSignupState = () => {
 		.replace(/=+$/, "");
 };
 
+const MAX_USAGE_PARAM = 100000;
+
 export const installUsage = (status) => ({
 	hosts: status?.seats?.active_hosts_30d,
 	macs: (status?.limits ?? []).find((l) => l?.key === "macos")?.used,
@@ -955,7 +957,9 @@ export const signupURL = (portalBase, installId, returnURL, state, usage) => {
 	});
 	for (const key of ["hosts", "macs"]) {
 		const value = usage?.[key];
-		if (Number.isInteger(value) && value >= 0) params.set(key, String(value));
+		if (Number.isInteger(value)) {
+			params.set(key, String(Math.min(Math.max(value, 0), MAX_USAGE_PARAM)));
+		}
 	}
 	return `${portalBase}/customer-signup?${params.toString()}`;
 };
