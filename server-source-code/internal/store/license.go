@@ -212,6 +212,15 @@ func (s *LicenseStore) Revision(ctx context.Context) (int64, error) {
 
 // StoreDocument replaces the current document and appends it to the history.
 func (s *LicenseStore) StoreDocument(ctx context.Context, doc StoredDocument) error {
+	return s.storeDocument(ctx, doc, nil)
+}
+
+// StoreDocumentAtRevision is StoreDocument only while license_state is still at expectedRevision; otherwise ErrLicenseRevisionChanged.
+func (s *LicenseStore) StoreDocumentAtRevision(ctx context.Context, expectedRevision int64, doc StoredDocument) error {
+	return s.storeDocument(ctx, doc, &expectedRevision)
+}
+
+func (s *LicenseStore) storeDocument(ctx context.Context, doc StoredDocument, expectedRevision *int64) error {
 	d := s.db.DB(ctx)
 	tx, err := d.Begin(ctx)
 	if err != nil {
@@ -240,7 +249,11 @@ func (s *LicenseStore) StoreDocument(ctx context.Context, doc StoredDocument) er
 		EnvFileMtime:       pgtime.FromPtr(doc.EnvFileMtime),
 		UpdatedByUserID:    nilIfEmpty(doc.UpdatedByUserID),
 		VerifiedAt:         pgtime.From(doc.VerifiedAt),
+		ExpectedRevision:   expectedRevision,
 	}); err != nil {
+		if expectedRevision != nil && errors.Is(err, pgx.ErrNoRows) {
+			return ErrLicenseRevisionChanged
+		}
 		return err
 	}
 	if err := insertDocument(ctx, q, doc); err != nil {
@@ -317,6 +330,18 @@ func (s *LicenseStore) RecordRefreshFailure(ctx context.Context, expectedRevisio
 func (s *LicenseStore) Clear(ctx context.Context, userID string) error {
 	d := s.db.DB(ctx)
 	return d.Queries.ClearLicenseState(ctx, nilIfEmpty(userID))
+}
+
+// ClearAtRevision removes the current licence only while license_state is still at expectedRevision.
+func (s *LicenseStore) ClearAtRevision(ctx context.Context, expectedRevision int64) error {
+	n, err := s.db.DB(ctx).Queries.ClearLicenseStateAtRevision(ctx, expectedRevision)
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return ErrLicenseRevisionChanged
+	}
+	return nil
 }
 
 // SetPendingTrial records or clears a pending online trial request.
@@ -578,6 +603,43 @@ func withSeatLock(ctx context.Context, d *database.DB, fn func(*db.Queries) erro
 		return err
 	}
 	return tx.Commit(ctx)
+}
+
+// ErrProvisionBusy means another provisioning call for this context holds the lock.
+var ErrProvisionBusy = errors.New("licence provisioning already in progress")
+
+// ErrProvisionPoolTooSmall means the context's pool cannot hold the lock and do the work at once.
+var ErrProvisionPoolTooSmall = errors.New("licence provisioning needs a database pool of at least 2 connections")
+
+// ProvisionLockTimeout bounds how long a provisioning call holds its lock and pool connection.
+const ProvisionLockTimeout = 45 * time.Second
+
+// WithProvisionLock runs fn under this context's non-waiting provisioning advisory lock (ErrProvisionBusy when held),
+// on a context detached from ctx's cancellation so a caller that goes away cannot cut a delivery short.
+func (s *LicenseStore) WithProvisionLock(ctx context.Context, fn func(context.Context) error) error {
+	lctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), ProvisionLockTimeout)
+	defer cancel()
+	d := s.db.DB(lctx)
+	if n := d.MaxConns(); n > 0 && n < 2 {
+		return ErrProvisionPoolTooSmall
+	}
+	tx, err := d.Begin(lctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(lctx)) }()
+	locked, err := d.Queries.WithTx(tx).TryLicenseProvisionLock(lctx)
+	if err != nil {
+		return err
+	}
+	if !locked {
+		return ErrProvisionBusy
+	}
+	if err := fn(lctx); err != nil {
+		return err
+	}
+	_ = tx.Commit(context.WithoutCancel(lctx))
+	return nil
 }
 
 // PoolUsage is the latest usage an external service reported for a pooled licence limit.

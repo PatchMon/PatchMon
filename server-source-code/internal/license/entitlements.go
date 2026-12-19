@@ -61,11 +61,12 @@ type Service struct {
 	refusals   *store.AgentRefusalStore
 	disconnect func(scope string, hosts []store.SeatHost)
 
-	mu      sync.Mutex
-	cache   map[string]*cacheEntry
-	refused map[string]time.Time
-	sf      singleflight.Group
-	log     *slog.Logger
+	mu         sync.Mutex
+	cache      map[string]*cacheEntry
+	refused    map[string]time.Time
+	poolWarned sync.Map
+	sf         singleflight.Group
+	log        *slog.Logger
 }
 
 // NewService builds the licence service; registry is nil in single-context mode.

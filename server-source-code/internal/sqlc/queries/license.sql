@@ -43,7 +43,7 @@ UPDATE license_state SET
     END,
     updated_at = CURRENT_TIMESTAMP,
     updated_by_user_id = sqlc.narg(updated_by_user_id)
-WHERE id = 1
+WHERE id = 1 AND (sqlc.narg(expected_revision)::bigint IS NULL OR revision = sqlc.narg(expected_revision)::bigint)
 RETURNING revision;
 
 -- name: StoreRefreshedDocument :execrows
@@ -99,6 +99,31 @@ UPDATE license_state SET
     updated_at = CURRENT_TIMESTAMP,
     updated_by_user_id = sqlc.narg(updated_by_user_id)
 WHERE id = 1;
+
+-- name: ClearLicenseStateAtRevision :execrows
+UPDATE license_state SET
+    revision = revision + 1,
+    source = 'none',
+    token = NULL,
+    doc_issued_at = NULL,
+    licence_key_enc = NULL,
+    licence_key_hint = NULL,
+    activation_id = NULL,
+    activation_token_enc = NULL,
+    next_refresh_at = NULL,
+    last_refresh_attempt_at = NULL,
+    last_refresh_ok_at = NULL,
+    last_refresh_error = NULL,
+    refresh_failures = 0,
+    refresh_blocked_reason = NULL,
+    server_notices = NULL,
+    env_file_mtime = NULL,
+    trial_request_id = NULL,
+    trial_request_expires_at = NULL,
+    trial_email = NULL,
+    updated_at = CURRENT_TIMESTAMP,
+    updated_by_user_id = NULL
+WHERE id = 1 AND revision = sqlc.arg(expected_revision);
 
 -- name: SetPendingTrial :exec
 UPDATE license_state SET
@@ -259,3 +284,6 @@ DELETE FROM hosts
 WHERE id = sqlc.arg(id)
   AND read_only_at IS NOT NULL
   AND read_only_at <= CURRENT_TIMESTAMP - make_interval(days => sqlc.arg(days)::int);
+
+-- name: TryLicenseProvisionLock :one
+SELECT pg_try_advisory_xact_lock(hashtextextended('patchmon.license-provision', 0))::bool AS locked;

@@ -42,6 +42,12 @@ import (
 // NewRouter creates the HTTP router with all routes and middleware.
 // frontendFS is the embedded frontend static files (static/frontend/dist); pass nil to disable SPA serving.
 func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *redisclient.Client, registry *agentregistry.Registry, queueClient *asynq.Client, queueInspector *asynq.Inspector, ctxRegistry *hostctx.Registry, poolCache *hostctx.PoolCache, redisCache *hostctx.RedisCache, notifyEmit *notifications.Emitter, log *slog.Logger, frontendFS fs.FS, lic *license.Service) http.Handler {
+	public, _ := NewRouters(ctx, cfg, db, rdb, registry, queueClient, queueInspector, ctxRegistry, poolCache, redisCache, notifyEmit, log, frontendFS, lic)
+	return public
+}
+
+// NewRouters builds the public router and, with a context registry and LICENSE_DELIVERY_SECRET, the platform-only internal router (nil otherwise).
+func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *redisclient.Client, registry *agentregistry.Registry, queueClient *asynq.Client, queueInspector *asynq.Inspector, ctxRegistry *hostctx.Registry, poolCache *hostctx.PoolCache, redisCache *hostctx.RedisCache, notifyEmit *notifications.Emitter, log *slog.Logger, frontendFS fs.FS, lic *license.Service) (http.Handler, http.Handler) {
 	r := chi.NewRouter()
 
 	var dbProvider database.DBProvider
@@ -397,6 +403,11 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 		r.Use(middleware.HSTS(resolved.EnableHSTS))
 		r.Use(middleware.Timeout(30 * time.Second))
 		r.Use(middleware.BodyLimitFor(cfgResolver, func(rc *config.ResolvedConfig) int64 { return rc.JSONBodyLimitBytes }))
+		notInternal := func(w http.ResponseWriter, _ *http.Request) {
+			handler.JSON(w, http.StatusNotFound, map[string]string{"error": "Not found", "code": "not_found"})
+		}
+		r.Post("/internal/license/key", notInternal)
+		r.Post("/internal/license/refresh", notInternal)
 		// Internal: registry reload (provisioner calls after creating context)
 		if ctxRegistry != nil && cfg.RegistryReloadSecret != "" {
 			r.Post("/internal/reload-registry-map", hostctx.RegistryReloadHandler(ctxRegistry, cfg.RegistryReloadSecret))
@@ -913,7 +924,9 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 		}
 	}
 
-	return r
+	internal := newInternalRouter(internalRouterDeps{cfg: cfg, db: db, rdb: rdb, registry: ctxRegistry, poolCache: poolCache, redisCache: redisCache,
+		cfgResolver: cfgResolver, licence: licenseHandler, log: log})
+	return r, internal
 }
 
 func healthHandler(db *database.DB, rdb *redisclient.Client) http.HandlerFunc {

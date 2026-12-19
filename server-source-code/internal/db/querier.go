@@ -148,6 +148,7 @@ type Querier interface {
 	ClearHostLicenseRefused(ctx context.Context, id string) error
 	ClearIntegrationsReapply(ctx context.Context, id string) error
 	ClearLicenseState(ctx context.Context, updatedByUserID *string) error
+	ClearLicenseStateAtRevision(ctx context.Context, expectedRevision int64) (int64, error)
 	ClearRunOptionsIgnored(ctx context.Context, id string) error
 	ClearScheduledAt(ctx context.Context, id string) error
 	ClearUserOidcLinkAllowRelink(ctx context.Context, arg ClearUserOidcLinkAllowRelinkParams) (pgtype.Timestamp, error)
@@ -1063,6 +1064,7 @@ type Querier interface {
 	TouchTrustedDeviceLastUsed(ctx context.Context, arg TouchTrustedDeviceLastUsedParams) error
 	TouchVulnCveStubs(ctx context.Context, ids []string) error
 	TouchVulnScan(ctx context.Context, id string) error
+	TryLicenseProvisionLock(ctx context.Context) (bool, error)
 	TryLockVulnEnrich(ctx context.Context) (bool, error)
 	TryLockVulnFetch(ctx context.Context) (bool, error)
 	UndoPatchRunDispatch(ctx context.Context, arg UndoPatchRunDispatchParams) (int64, error)

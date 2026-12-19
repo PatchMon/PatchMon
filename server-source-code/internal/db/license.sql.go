@@ -53,6 +53,40 @@ func (q *Queries) ClearLicenseState(ctx context.Context, updatedByUserID *string
 	return err
 }
 
+const clearLicenseStateAtRevision = `-- name: ClearLicenseStateAtRevision :execrows
+UPDATE license_state SET
+    revision = revision + 1,
+    source = 'none',
+    token = NULL,
+    doc_issued_at = NULL,
+    licence_key_enc = NULL,
+    licence_key_hint = NULL,
+    activation_id = NULL,
+    activation_token_enc = NULL,
+    next_refresh_at = NULL,
+    last_refresh_attempt_at = NULL,
+    last_refresh_ok_at = NULL,
+    last_refresh_error = NULL,
+    refresh_failures = 0,
+    refresh_blocked_reason = NULL,
+    server_notices = NULL,
+    env_file_mtime = NULL,
+    trial_request_id = NULL,
+    trial_request_expires_at = NULL,
+    trial_email = NULL,
+    updated_at = CURRENT_TIMESTAMP,
+    updated_by_user_id = NULL
+WHERE id = 1 AND revision = $1
+`
+
+func (q *Queries) ClearLicenseStateAtRevision(ctx context.Context, expectedRevision int64) (int64, error) {
+	result, err := q.db.Exec(ctx, clearLicenseStateAtRevision, expectedRevision)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const countActiveHostsByPlatform = `-- name: CountActiveHostsByPlatform :many
 SELECT
     CASE
@@ -656,7 +690,7 @@ UPDATE license_state SET
     END,
     updated_at = CURRENT_TIMESTAMP,
     updated_by_user_id = $13
-WHERE id = 1
+WHERE id = 1 AND ($14::bigint IS NULL OR revision = $14::bigint)
 RETURNING revision
 `
 
@@ -674,6 +708,7 @@ type StoreLicenseDocumentParams struct {
 	EnvFileMtime       pgtype.Timestamp `json:"env_file_mtime"`
 	VerifiedAt         pgtype.Timestamp `json:"verified_at"`
 	UpdatedByUserID    *string          `json:"updated_by_user_id"`
+	ExpectedRevision   *int64           `json:"expected_revision"`
 }
 
 func (q *Queries) StoreLicenseDocument(ctx context.Context, arg StoreLicenseDocumentParams) (int64, error) {
@@ -691,6 +726,7 @@ func (q *Queries) StoreLicenseDocument(ctx context.Context, arg StoreLicenseDocu
 		arg.EnvFileMtime,
 		arg.VerifiedAt,
 		arg.UpdatedByUserID,
+		arg.ExpectedRevision,
 	)
 	var revision int64
 	err := row.Scan(&revision)
@@ -758,6 +794,17 @@ type TouchSeatLedgerParams struct {
 func (q *Queries) TouchSeatLedger(ctx context.Context, arg TouchSeatLedgerParams) error {
 	_, err := q.db.Exec(ctx, touchSeatLedger, arg.MachineKey, arg.LastHostID)
 	return err
+}
+
+const tryLicenseProvisionLock = `-- name: TryLicenseProvisionLock :one
+SELECT pg_try_advisory_xact_lock(hashtextextended('patchmon.license-provision', 0))::bool AS locked
+`
+
+func (q *Queries) TryLicenseProvisionLock(ctx context.Context) (bool, error) {
+	row := q.db.QueryRow(ctx, tryLicenseProvisionLock)
+	var locked bool
+	err := row.Scan(&locked)
+	return locked, err
 }
 
 const upsertPoolUsage = `-- name: UpsertPoolUsage :exec

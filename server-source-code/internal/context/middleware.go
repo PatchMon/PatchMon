@@ -18,6 +18,34 @@ func secureCompare(a, b string) bool {
 	return subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1
 }
 
+// RequireSecretHeader admits only requests whose header carries the configured secret; an empty secret admits none.
+func RequireSecretHeader(header, secret string) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if secret == "" || !secureCompare(r.Header.Get(header), secret) {
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
+// RequireRegisteredHost answers 404 unknown_context unless X-Forwarded-Host names an active context in the registry.
+func RequireRegisteredHost(registry *Registry) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if registry.GetByHost(ForwardedHost(r)) == nil {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusNotFound)
+				_ = json.NewEncoder(w).Encode(map[string]string{"error": "No context matches this host", "code": "unknown_context"})
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
 // RegistryReloadHandler returns a handler for POST /api/v1/internal/reload-registry-map.
 // Triggers an immediate refresh of the registry cache. Used by the provisioner
 // after creating a host so new hosts are visible without waiting for the 5-min poll.
