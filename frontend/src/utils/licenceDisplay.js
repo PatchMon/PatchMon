@@ -94,11 +94,23 @@ export const FLAG_TEXT = {
 	refresh_failing: "The last attempts to renew this licence online failed.",
 };
 
-export const overLimitModeText = (mode) => {
-	if (mode === "block") return "When over a limit: block new hosts";
-	if (mode === "warn") return "When over a limit: warn and keep enrolling";
+export const overLimitModeText = (mode, managed = false) => {
+	if (managed) return null;
+	if (mode === "block") return "Hosts over the limit: refused";
+	if (mode === "warn")
+		return "Hosts over the limit: still enrolled, with a warning";
 	return null;
 };
+
+export const visibleLimits = (limits) =>
+	(limits ?? []).filter(
+		(l) => l?.label && (l.flag || l.limit != null || l.used != null),
+	);
+
+export const limitValueText = (limit) =>
+	limit.used == null && limit.limit != null
+		? `${limit.limit}`
+		: usageText(limit.used, limit.limit);
 
 export const usageText = (used, limit) =>
 	limit == null ? `${used ?? 0}` : `${used ?? 0} / ${limit}`;
