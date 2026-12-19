@@ -1,0 +1,92 @@
+import { fireEvent, render, within } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
+import PlanComparison, {
+	currentPlan,
+	PLAN_COLUMNS,
+	PLAN_ROWS,
+	planUsage,
+} from "../../components/licence/PlanComparison";
+
+describe("PlanComparison", () => {
+	it("marks the current column and runs its actions", () => {
+		const register = vi.fn();
+		const { container } = render(
+			<PlanComparison
+				current="community"
+				actions={{ registered: { label: "Register free", onClick: register } }}
+			/>,
+		);
+		const table = container.querySelector("table");
+		const headers = within(table)
+			.getAllByRole("columnheader")
+			.map((th) => th.textContent);
+		expect(headers).toEqual([
+			"Feature",
+			"Community (you)",
+			"Community Registered",
+			"PRO",
+		]);
+		expect(within(table).getByText("Current")).toBeInTheDocument();
+		fireEvent.click(
+			within(table).getByRole("button", { name: "Register free" }),
+		);
+		expect(register).toHaveBeenCalled();
+		expect(container.querySelector(".md\\:hidden")).not.toBeNull();
+	});
+
+	it("shows notes only in the current column", () => {
+		const { container } = render(
+			<PlanComparison current="pro" notes={{ cve: ["18 of 40 hosts used"] }} />,
+		);
+		const table = container.querySelector("table");
+		expect(within(table).getAllByText("18 of 40 hosts used")).toHaveLength(1);
+		const cell = within(table).getByText("18 of 40 hosts used").closest("td");
+		expect(cell).toHaveTextContent("Packs of 10 hosts, unlimited scans");
+	});
+
+	it("is driven by one config and holds no prices", () => {
+		expect(PLAN_COLUMNS.map((c) => c.key)).toEqual([
+			"community",
+			"registered",
+			"pro",
+		]);
+		for (const row of PLAN_ROWS) {
+			for (const column of PLAN_COLUMNS) {
+				expect(row.cells[column.key]).toBeTruthy();
+				expect(row.cells[column.key]).not.toMatch(/£|\$|€/);
+			}
+		}
+	});
+});
+
+describe("plan helpers", () => {
+	it("picks the current plan from the status", () => {
+		expect(currentPlan({ state: "unlicensed" })).toBe("community");
+		expect(
+			currentPlan({ state: "active", licence: { plan: "community" } }),
+		).toBe("registered");
+		expect(currentPlan({ state: "active", licence: { plan: "pro" } })).toBe(
+			"pro",
+		);
+	});
+
+	it("reads usage from the combined row and adds the free note on the Community plan", () => {
+		expect(
+			planUsage({
+				licence: { plan: "community" },
+				limits: [
+					{ key: "pmvas", used: 18, limit: 25 },
+					{ key: "pmvas_scans_day", limit: 1 },
+				],
+			}),
+		).toEqual({
+			cve: ["18 of 25 hosts used", "Free: one scan per host a day"],
+		});
+		expect(
+			planUsage({
+				licence: { plan: "pro" },
+				limits: [{ key: "pmvas_scans_day", limit: 1 }],
+			}),
+		).toEqual({});
+	});
+});

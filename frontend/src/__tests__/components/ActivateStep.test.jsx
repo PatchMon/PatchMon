@@ -40,15 +40,16 @@ describe("ActivateStep", () => {
 		const onFinish = vi.fn();
 		render(<ActivateStep adminMode={false} onFinish={onFinish} />);
 		expect(
-			await screen.findByRole("heading", { name: "Continue as Community" }),
+			await screen.findByRole("heading", { name: "Choose a plan" }),
 		).toBeInTheDocument();
+		expect(screen.getAllByText("Community Registered").length).toBeGreaterThan(
+			0,
+		);
+		expect(screen.getAllByText("PRO").length).toBeGreaterThan(0);
+		expect(screen.getAllByText("Community (you)").length).toBeGreaterThan(0);
 		expect(
-			screen.getByText("Register free (Community Registered)"),
-		).toBeInTheDocument();
-		expect(screen.getByText("PRO and support")).toBeInTheDocument();
-		expect(
-			screen.getByText("CVE scanning and macOS on 25 hosts in total."),
-		).toBeInTheDocument();
+			screen.getAllByText("25 hosts including Macs, 1 scan a day").length,
+		).toBeGreaterThan(0);
 		expect(screen.queryByText(/25 Macs/)).toBeNull();
 		expect(
 			screen.getByText(/manage your licence at any time in Settings › Licence/),
@@ -75,7 +76,7 @@ describe("ActivateStep", () => {
 			render(<ActivateStep adminMode={adminMode} onFinish={onFinish} />);
 			await waitFor(() => expect(onFinish).toHaveBeenCalledWith());
 			expect(
-				screen.queryByRole("heading", { name: "Continue as Community" }),
+				screen.queryByRole("heading", { name: "Choose a plan" }),
 			).toBeNull();
 		},
 	);
@@ -86,7 +87,7 @@ describe("ActivateStep", () => {
 		);
 		rerender(<ActivateStep adminMode={false} onFinish={vi.fn()} />);
 		rerender(<ActivateStep adminMode={false} onFinish={vi.fn()} />);
-		await screen.findByRole("heading", { name: "Continue as Community" });
+		await screen.findByRole("heading", { name: "Choose a plan" });
 		expect(licenseAPI.getStatus).toHaveBeenCalledTimes(1);
 		expect(licenseAPI.getEntitlements).toHaveBeenCalledTimes(1);
 	});
@@ -115,14 +116,14 @@ describe("ActivateStep", () => {
 		render(<ActivateStep adminMode={false} onFinish={onFinish} />);
 		fireEvent.click(await screen.findByRole("button", { name: "Skip" }));
 		fireEvent.click(
-			screen.getByRole("button", { name: "Continue as Community" }),
+			screen.getAllByRole("button", { name: "Continue as Community" })[0],
 		);
 		expect(onFinish).toHaveBeenCalledTimes(2);
 		expect(onFinish).toHaveBeenNthCalledWith(1);
 		expect(sessionStorage.getItem(WIZARD_SIGNUP_KEY)).toBeNull();
 	});
 
-	it.each([["Register free"], ["See PRO options"]])(
+	it.each([["Register free"], ["See prices"]])(
 		"%s starts the portal signup and marks it as from the wizard",
 		async (button) => {
 			const assign = vi.fn();
@@ -134,7 +135,9 @@ describe("ActivateStep", () => {
 			try {
 				const onFinish = vi.fn();
 				render(<ActivateStep adminMode={false} onFinish={onFinish} />);
-				fireEvent.click(await screen.findByRole("button", { name: button }));
+				fireEvent.click(
+					(await screen.findAllByRole("button", { name: button }))[0],
+				);
 				expect(onFinish).toHaveBeenCalledWith({ leaving: true });
 				const url = new URL(assign.mock.calls[0][0]);
 				expect(url.origin + url.pathname).toBe(

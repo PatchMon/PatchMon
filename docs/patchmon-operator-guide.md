@@ -2076,11 +2076,13 @@ The final screen lists community and support links: Discord, GitHub, documentati
 
 Shown only on a self-hosted install that has no licence, after your admin account exists and you're signed in. Nothing here is required: every choice, and **Skip**, finishes setup.
 
-| Choice | What it does |
+The step shows the same **Choose a plan** table as the Licence page (Community, Community Registered and PRO, with what each includes), with one action per column:
+
+| Action | What it does |
 |---|---|
 | **Continue as Community** | Unlimited hosts and every core feature. Takes you to the dashboard. You can manage your licence at any time in **Settings › Licence**. |
-| **Register free (Community Registered)** | CVE scanning and macOS on 25 hosts in total. Opens the PatchMon client portal, the same as **Get a licence** on the Licence page. |
-| **PRO and support** | See prices, buy, or try PRO free for 14 days, in the client portal. |
+| **Register free** | Community Registered: CVE scanning and macOS on 25 hosts in total. Opens the PatchMon client portal, the same as **Buy licence** on the Licence page. |
+| **See prices** | PRO: prices, buying and PRO trials, in the client portal. PatchMon itself shows no prices. |
 
 When you come back from the portal and the licence installs, PatchMon takes you to the dashboard. If the licence can't be read when this step opens, the wizard goes straight to the dashboard.
 
@@ -3463,7 +3465,7 @@ Restore SSO in one of these ways:
 
 After a key change, also re-enter the AI provider key, the Discord client secret and any notification destination secrets, because they were encrypted with the old key too.
 
-If the licence was activated online with a licence key, re-enter that key as well: in **Settings → Licence**, under **Add or change licence**, open the **Online** tab, enter the key in **Licence key** and select **Activate**. Until you do, the licence keeps working until its current licence document expires, but it cannot renew online, and **Refresh licence now** reports that the stored licence key cannot be read. An uploaded licence file is not affected.
+If the licence was activated online with a licence key, re-enter that key as well: in **Settings → Licence**, select **Apply licence**, open the **Licence key** tab, enter the key and select **Activate**. Until you do, the licence keeps working until its current licence document expires, but it cannot renew online, and **Refresh licence now** reports that the stored licence key cannot be read. An uploaded licence file is not affected.
 
 #### "Failed to reach the OIDC provider" When Clicking the SSO Button
 
