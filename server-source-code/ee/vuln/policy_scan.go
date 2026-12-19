@@ -128,14 +128,14 @@ func startPolicyScans(agents scanAgents, dbp database.DBProvider, lic scanLicenc
 			hostLimit, hasHostLimit = limits["pmvas"]
 			dayLimit, hasDayLimit = limits["pmvas_scans_day"]
 		}
-		scanned, _ := q.CountVulnScannedHosts(ctx)
+		scanned, _ := q.CountMacOrVulnHosts(ctx, "")
 		scope := hostctx.TenantHostKey(ctx)
 		var sent []string
 		for _, s := range states {
 			if !want[s.HostID] || unsupportedOS(s.OsType) {
 				continue
 			}
-			if hasHostLimit && !s.HasSlot && scanned >= int64(hostLimit) {
+			if hasHostLimit && !s.HasSlot && !s.CountedMac && scanned >= int64(hostLimit) {
 				continue
 			}
 			if hasDayLimit {
@@ -152,7 +152,7 @@ func startPolicyScans(agents scanAgents, dbp database.DBProvider, lic scanLicenc
 				continue
 			}
 			sent = append(sent, s.HostID)
-			if !s.Scanned {
+			if !s.Scanned && !s.HasSlot && !s.CountedMac {
 				scanned++
 			}
 		}

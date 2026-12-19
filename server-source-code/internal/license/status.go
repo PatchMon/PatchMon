@@ -348,6 +348,11 @@ func limitRows(e Entitlements, used map[string]int) ([]StatusLimit, bool) {
 		if l.Pooled || e.Module(l.Module) == ModuleAbsent {
 			continue
 		}
+		if c := l.Combined; c != nil {
+			if _, shared := e.Limits[c.Key]; shared {
+				continue
+			}
+		}
 		sl := StatusLimit{Key: l.Key, Label: l.Label, Module: l.Module, Enforced: l.External || (l.Usage != nil && l.Consumes != nil), Flag: l.Flag, External: l.External}
 		if lim, ok := e.Limits[l.Key]; ok {
 			sl.Limit = &lim

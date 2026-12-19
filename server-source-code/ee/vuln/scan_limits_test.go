@@ -67,3 +67,13 @@ func TestLimitValueFollowsTheReason(t *testing.T) {
 		t.Fatalf("row without a reason %v", row)
 	}
 }
+
+func TestCountedMacNeverNeedsAPlace(t *testing.T) {
+	full := scanLimits{host: 25, hasHost: true, scanned: 25}
+	if got := full.hostLimitReason(db.ListVulnHostStatesRow{CountedMac: true}, 0); got != "" {
+		t.Fatalf("a Mac already counted in the allowance was refused: %q", got)
+	}
+	if got := full.hostLimitReason(db.ListVulnHostStatesRow{}, 0); got != skipHostLimit {
+		t.Fatalf("a Linux host past the combined allowance: %q", got)
+	}
+}

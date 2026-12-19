@@ -754,7 +754,7 @@ func TestExternalModuleLimitsNeverBlockEnrolment(t *testing.T) {
 	}
 	resetRegistryForTest()
 	RegisterModule("pmvas", "CVE scanning", "")
-	RegisterLimit(LimitInfo{Key: "pmvas", Label: "CVE scanning hosts", Module: "pmvas", External: true,
+	RegisterLimit(LimitInfo{Key: "pmvas", Label: CombinedHostsLabel, Module: "pmvas", External: true,
 		Usage: func(context.Context, store.SeatTx) (int, error) { return 5, nil }})
 	RegisterLimit(LimitInfo{Key: "pmvas_scans_day", Label: "CVE scans per host per day", Module: "pmvas", External: true})
 	now := time.Now().UTC().Truncate(time.Second)

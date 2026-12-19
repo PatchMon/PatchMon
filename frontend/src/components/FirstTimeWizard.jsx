@@ -5,7 +5,7 @@ import {
 	Smartphone,
 	UserPlus,
 } from "lucide-react";
-import { useEffect, useId, useState } from "react";
+import { useCallback, useEffect, useId, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useAuth } from "../contexts/AuthContext";
 import { authAPI, settingsAPI } from "../utils/api";
@@ -16,6 +16,7 @@ import FormInput, { FORM_INPUT_CLASS } from "./FormInput";
 import AmbientBackground from "./glass/AmbientBackground";
 import Toggle from "./ui/Toggle";
 import WizardTfaSetup from "./WizardTfaSetup";
+import ActivateStep from "./wizard/ActivateStep";
 
 const USERNAME_MIN_LENGTH = 2;
 const DEFAULT_PASSWORD_POLICY = {
@@ -54,12 +55,14 @@ const ALL_STEP_LABELS = [
 	"Confirm URL",
 	"Stay Updated",
 	"Contact & Follow",
+	"Activate",
 ];
 
 const getStepLabels = (showNewsletter, adminMode) => {
 	let labels = ALL_STEP_LABELS;
 	if (!showNewsletter) labels = labels.filter((l) => l !== "Stay Updated");
-	if (adminMode) labels = labels.filter((l) => l !== "Confirm URL");
+	if (adminMode)
+		labels = labels.filter((l) => l !== "Confirm URL" && l !== "Activate");
 	return labels;
 };
 
@@ -436,7 +439,9 @@ const FirstTimeWizard = () => {
 						setupData.error || setupData.message || "Failed to create admin",
 					);
 				}
-				setAuthState(setupData.token, setupData.user);
+				setAuthState(setupData.token, setupData.user, {
+					keepWizardVisible: !adminMode,
+				});
 			} else {
 				setupData = { token: "existing", user: {} }; // Auth already set
 			}
@@ -468,7 +473,7 @@ const FirstTimeWizard = () => {
 					// managed control plane; do not block first-time setup on it.
 				} else if (skipOnError && setupData?.token && setupData?.user) {
 					// Admin created; skip URL save and continue
-					gotoDashboard(setupData);
+					finishSetup(setupData);
 					return;
 				} else {
 					throw err;
@@ -487,7 +492,7 @@ const FirstTimeWizard = () => {
 				}
 			}
 
-			gotoDashboard(setupData);
+			finishSetup(setupData);
 		} catch (err) {
 			setSetupError(err.message || "Something went wrong");
 		} finally {
@@ -505,6 +510,23 @@ const FirstTimeWizard = () => {
 		localStorage.setItem("patchmon_first_time_complete", "1");
 		navigate("/", { replace: true });
 	};
+
+	const finishSetup = (data) => {
+		if (adminMode) {
+			gotoDashboard(data);
+			return;
+		}
+		setStep(6);
+	};
+
+	const finishWizard = useCallback(
+		({ leaving = false } = {}) => {
+			completeFirstTimeWizard();
+			localStorage.setItem("patchmon_first_time_complete", "1");
+			if (!leaving) navigate("/", { replace: true });
+		},
+		[completeFirstTimeWizard, navigate],
+	);
 
 	const handleAccessDashboard = () => {
 		if (step === 5) {
@@ -1040,44 +1062,49 @@ const FirstTimeWizard = () => {
 						</>
 					)}
 
-					{/* Navigation */}
-					{!(
-						step === 2 &&
-						mfaChoice === "setup_now" &&
-						userCreatedEarly &&
-						!tfaSetupComplete
-					) && (
-						<div className="mt-8 flex gap-3">
-							{step > 1 && (
-								<button
-									type="button"
-									onClick={handleBack}
-									className="btn-secondary flex-1"
-								>
-									Back
-								</button>
-							)}
-							{step < 5 ? (
-								<button
-									type="button"
-									onClick={handleNext}
-									disabled={step === 2 && !loginSettingsReady}
-									className="btn-primary flex-1 flex items-center justify-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
-								>
-									Next
-								</button>
-							) : (
-								<button
-									type="button"
-									onClick={handleAccessDashboard}
-									className="btn-primary flex-1 flex items-center justify-center gap-2"
-								>
-									<UserPlus className="h-4 w-4" />
-									Access Dashboard
-								</button>
-							)}
-						</div>
+					{step === 6 && (
+						<ActivateStep adminMode={adminMode} onFinish={finishWizard} />
 					)}
+
+					{/* Navigation */}
+					{step !== 6 &&
+						!(
+							step === 2 &&
+							mfaChoice === "setup_now" &&
+							userCreatedEarly &&
+							!tfaSetupComplete
+						) && (
+							<div className="mt-8 flex gap-3">
+								{step > 1 && (
+									<button
+										type="button"
+										onClick={handleBack}
+										className="btn-secondary flex-1"
+									>
+										Back
+									</button>
+								)}
+								{step < 5 ? (
+									<button
+										type="button"
+										onClick={handleNext}
+										disabled={step === 2 && !loginSettingsReady}
+										className="btn-primary flex-1 flex items-center justify-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
+									>
+										Next
+									</button>
+								) : (
+									<button
+										type="button"
+										onClick={handleAccessDashboard}
+										className="btn-primary flex-1 flex items-center justify-center gap-2"
+									>
+										<UserPlus className="h-4 w-4" />
+										Access Dashboard
+									</button>
+								)}
+							</div>
+						)}
 				</div>
 			</div>
 		</div>

@@ -15,8 +15,8 @@ func Register(lic *license.Service) {
 	macos.Register(lic)
 	license.RegisterModule("pmvas", "CVE scanning", "Vulnerability assessment per host")
 	license.RegisterModule("msp", "MSP mode", "Manage many customers from one server")
-	license.RegisterLimit(license.LimitInfo{Key: "pmvas", Label: "CVE scanning hosts", Module: "pmvas", External: true,
-		Usage: func(ctx context.Context, tx store.SeatTx) (int, error) { return tx.VulnScannedHosts(ctx) }})
+	license.RegisterLimit(license.LimitInfo{Key: "pmvas", Label: license.CombinedHostsLabel, Module: "pmvas", External: true,
+		Usage: func(ctx context.Context, tx store.SeatTx) (int, error) { return tx.MacOrVulnHosts(ctx) }})
 	license.RegisterLimit(license.LimitInfo{Key: "pmvas_scans_day", Label: "CVE scans per host per day", Module: "pmvas", External: true})
 	license.RegisterLimit(license.LimitInfo{Key: "pmvas_lookups_month", Label: "CVE lookups per month", Module: "pmvas", Pooled: true})
 	license.RegisterLimit(license.LimitInfo{Key: "pmvas_live", Label: "CVE live updates", Module: "pmvas", Flag: true})

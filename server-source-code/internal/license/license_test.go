@@ -219,7 +219,7 @@ func TestRefuseCarriesStateAndUpgradeURL(t *testing.T) {
 
 func TestLimitRowsNeedTheirModule(t *testing.T) {
 	registerEE(t)
-	RegisterLimit(LimitInfo{Key: "pmvas", Label: "CVE scanning hosts", Module: "pmvas"})
+	RegisterLimit(LimitInfo{Key: "pmvas", Label: CombinedHostsLabel, Module: "pmvas"})
 	e := merge(nil, Verified{State: StateActive, Modules: []string{"core", "macos"}, Payload: payload(nil, 30), Limits: map[string]int{"macos": 0, "pmvas": 5}})
 	rows, over := limitRows(e, map[string]int{"macos": 1, "pmvas": 9})
 	if len(rows) != 1 || rows[0].Key != "macos" {

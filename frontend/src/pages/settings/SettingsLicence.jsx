@@ -38,6 +38,7 @@ import {
 	clientPortalURL as portalURLFrom,
 	SIGNUP_STATE_KEY,
 	startSignup,
+	takeSignupFromWizard,
 } from "../../utils/licenceSignup";
 
 export {
@@ -1221,23 +1222,34 @@ const SettingsLicence = () => {
 		if (!canManageLicence) {
 			claimHandled.current = true;
 			clearSignupState();
+			takeSignupFromWizard();
 			return;
 		}
 		if (!statusLoaded) return;
 		claimHandled.current = true;
 		const stored = readSignupState();
 		clearSignupState();
+		const fromWizard = takeSignupFromWizard();
+		const afterInstall = () => {
+			if (fromWizard) navigate("/", { replace: true });
+		};
 		if (urlClaim.state && stored && urlClaim.state === stored) {
-			redeemClaimMutate({ code: urlClaim.code, entered: false });
+			redeemClaimMutate(
+				{ code: urlClaim.code, entered: false },
+				{ onSuccess: afterInstall },
+			);
 			return;
 		}
-		confirmAndInstallClaim(urlClaim.code, false);
+		confirmAndInstallClaim(urlClaim.code, false).then((done) => {
+			if (done) afterInstall();
+		});
 	}, [
 		urlClaim,
 		canManageLicence,
 		statusLoaded,
 		confirmAndInstallClaim,
 		redeemClaimMutate,
+		navigate,
 	]);
 
 	const handleRelease = async () => {

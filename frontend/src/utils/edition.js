@@ -20,7 +20,7 @@ export const licenceLabel = (label, plan) =>
 
 export const editionBadge = (entitlements) => {
 	if (!entitlements) return null;
-	const community = entitlements.plan === COMMUNITY_PLAN;
+	const community = !entitlements.cloud && entitlements.plan === COMMUNITY_PLAN;
 	const label = entitlements.cloud
 		? entitlements.label
 		: licenceLabel(entitlements.label, entitlements.plan);
@@ -43,11 +43,11 @@ export const compactBadgeLabel = (label) => {
 		.split(/\s+/)
 		.filter(Boolean);
 	if (words.length === 0) return "";
-	if (words[0].length <= MAX_COMPACT_WORD) return words[0];
+	if (Array.from(words[0]).length <= MAX_COMPACT_WORD) return words[0];
 	return words.length > 1
 		? words
 				.slice(0, 3)
-				.map((w) => w[0])
+				.map((w) => Array.from(w)[0])
 				.join("")
-		: words[0].slice(0, 3);
+		: Array.from(words[0]).slice(0, 3).join("");
 };

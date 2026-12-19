@@ -147,8 +147,8 @@ export const limitReasonText = (reason, limit) => {
 	const n = Number.isInteger(limit) ? limit : null;
 	if (reason === "host_limit") {
 		return n === null
-			? "Your licence's CVE scanning host limit is reached. Add a pack to scan more."
-			: `Your licence covers CVE scanning on ${n} ${plural(n, "host", "hosts")}. Add a pack to scan more.`;
+			? "Your licence's hosts including Macs are all in use. Add a pack to cover more."
+			: `Your licence covers ${n} ${plural(n, "host", "hosts")} including Macs. Add a pack to cover more.`;
 	}
 	if (reason === "daily_limit") {
 		return n === null

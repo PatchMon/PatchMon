@@ -229,7 +229,13 @@ SELECT h.id AS host_id, h.friendly_name AS hostname, h.os_type, h.os_version, h.
        COALESCE(s.unconfirmed, 0)::int AS unconfirmed,
        COALESCE(s.kernel_running, '')::text AS kernel_running, COALESCE(s.kernel_candidate, '')::text AS kernel_candidate,
        COALESCE(s.kernel_cves_running, 0)::int AS kernel_cves_running, COALESCE(s.kernel_cves_candidate, 0)::int AS kernel_cves_candidate,
-       s.matched_at AS last_scan_at
+       s.matched_at AS last_scan_at,
+       (((h.status = 'pending' AND h.created_at >= CURRENT_TIMESTAMP - interval '30 days')
+          OR (h.status <> 'pending' AND h.last_update >= CURRENT_TIMESTAMP - interval '30 days')
+          OR h.read_only_released_at >= CURRENT_TIMESTAMP - interval '30 days')
+        AND (h.package_manager = 'macos'
+          OR lower(h.os_type) LIKE '%darwin%' OR lower(h.os_type) LIKE '%macos%' OR lower(h.os_type) LIKE '%mac os%'
+          OR lower(COALESCE(h.expected_platform, '')) IN ('darwin', 'macos')))::bool AS counted_mac
 FROM hosts h
 LEFT JOIN vuln_host_state s ON s.host_id = h.id
 ORDER BY CASE WHEN s.matched_at IS NULL THEN -1 ELSE s.risk END DESC, h.friendly_name;
@@ -274,7 +280,26 @@ SELECT pg_advisory_xact_lock(7243150917204552);
 WITH ins AS (
     INSERT INTO vuln_host_state (host_id, last_scan_at)
     SELECT @host_id::text, NOW()
-    WHERE (SELECT COUNT(*) FROM vuln_host_state) < @lim::bigint
+    WHERE EXISTS (
+        SELECT 1 FROM hosts h
+        WHERE h.id = @host_id::text
+          AND ((h.status = 'pending' AND h.created_at >= CURRENT_TIMESTAMP - interval '30 days')
+          OR (h.status <> 'pending' AND h.last_update >= CURRENT_TIMESTAMP - interval '30 days')
+          OR h.read_only_released_at >= CURRENT_TIMESTAMP - interval '30 days')
+          AND (h.package_manager = 'macos'
+          OR lower(h.os_type) LIKE '%darwin%' OR lower(h.os_type) LIKE '%macos%' OR lower(h.os_type) LIKE '%mac os%'
+          OR lower(COALESCE(h.expected_platform, '')) IN ('darwin', 'macos')))
+       OR (SELECT count(*) FROM hosts h
+           WHERE (((h.status = 'pending' AND h.created_at >= CURRENT_TIMESTAMP - interval '30 days')
+          OR (h.status <> 'pending' AND h.last_update >= CURRENT_TIMESTAMP - interval '30 days')
+          OR h.read_only_released_at >= CURRENT_TIMESTAMP - interval '30 days')
+                  AND (h.package_manager = 'macos'
+          OR lower(h.os_type) LIKE '%darwin%' OR lower(h.os_type) LIKE '%macos%' OR lower(h.os_type) LIKE '%mac os%'
+          OR lower(COALESCE(h.expected_platform, '')) IN ('darwin', 'macos')))
+              OR (NOT COALESCE(h.package_manager = 'macos'
+          OR lower(h.os_type) LIKE '%darwin%' OR lower(h.os_type) LIKE '%macos%' OR lower(h.os_type) LIKE '%mac os%'
+          OR lower(COALESCE(h.expected_platform, '')) IN ('darwin', 'macos'), FALSE)
+                  AND EXISTS (SELECT 1 FROM vuln_host_state v WHERE v.host_id = h.id))) < @lim::bigint
     ON CONFLICT (host_id) DO NOTHING
     RETURNING host_id
 )

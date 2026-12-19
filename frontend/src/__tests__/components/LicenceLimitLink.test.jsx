@@ -26,7 +26,7 @@ describe("licence limit messages", () => {
 
 	it("uses the licence's limit value and says what to do next", () => {
 		expect(limitReasonText("host_limit", 40)).toBe(
-			"Your licence covers CVE scanning on 40 hosts. Add a pack to scan more.",
+			"Your licence covers 40 hosts including Macs. Add a pack to cover more.",
 		);
 		expect(limitReasonText("daily_limit", 1)).toBe(
 			"Your licence allows 1 CVE scan per host a day. The next scan runs tomorrow.",

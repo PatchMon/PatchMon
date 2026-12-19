@@ -4,7 +4,7 @@ import { overLimitNotice } from "../../utils/licenceDisplay";
 const SEAT =
 	"You are over a licence limit. New hosts are refused until you remove hosts or raise the limit. Hosts above the limit are read-only.";
 const CVE =
-	"CVE scanning is over its licence limit: extra hosts aren't scanned. Raise the limit or remove hosts.";
+	"Hosts with CVE scanning or macOS are over your licence's allowance: extra hosts aren't scanned. Add a pack to cover more.";
 
 describe("overLimitNotice", () => {
 	it("uses the seat wording only when the hosts are over the seat limit", () => {
@@ -30,7 +30,7 @@ describe("overLimitNotice", () => {
 		expect(
 			overLimitNotice({ managed: true, seats: {} }, [
 				{
-					label: "CVE scanning hosts",
+					label: "Hosts with CVE scanning or macOS",
 					over: true,
 					enforced: true,
 					external: true,
@@ -46,7 +46,7 @@ describe("overLimitNotice", () => {
 				{ label: "Old limit", over: true, enforced: false },
 				{ label: "Other agents", over: true, enforced: true },
 				{
-					label: "CVE scanning hosts",
+					label: "Hosts with CVE scanning or macOS",
 					over: true,
 					enforced: true,
 					external: true,
