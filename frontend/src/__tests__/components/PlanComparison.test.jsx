@@ -146,4 +146,50 @@ describe("planCells", () => {
 			}),
 		).toEqual({});
 	});
+
+	it("shows the licence's live updates state and monthly lookups in the current column", () => {
+		const status = (plan, limits, pools) => ({
+			state: "active",
+			licence: { plan },
+			limits,
+			pools,
+		});
+		const live = (limit) => ({
+			key: "pmvas_live",
+			label: "CVE live updates",
+			limit,
+			flag: true,
+		});
+		const lookups = {
+			key: "pmvas_lookups_month",
+			label: "CVE lookups a month",
+			included: 100000,
+			used: 0,
+			over_by: 0,
+		};
+		expect(planCells(status("community", [live(0)], [lookups]))).toEqual({
+			live: "Off",
+			lookups: "100,000",
+		});
+		expect(
+			planCells(
+				status(
+					"pro",
+					[live(1)],
+					[{ ...lookups, included: null, unlimited: true }],
+				),
+			),
+		).toMatchObject({ live: "On", lookups: "No monthly limit" });
+		expect(planCells({ state: "unlicensed", limits: [live(0)] })).toEqual({});
+		expect(
+			planUsage(
+				status("community", [], [{ ...lookups, used: 120000, over_by: 20000 }]),
+			),
+		).toEqual({
+			lookups: [{ text: "120,000 of 100,000 used", over: true }],
+		});
+		expect(planUsage(status("pro", [], [{ ...lookups, used: null }]))).toEqual({
+			lookups: [{ text: "No usage reported yet", over: false }],
+		});
+	});
 });

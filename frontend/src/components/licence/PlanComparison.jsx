@@ -27,6 +27,20 @@ export const PLAN_ROWS = [
 		},
 	},
 	{
+		key: "live",
+		label: "CVE live updates",
+		cells: { community: "No", registered: "No", pro: "Yes" },
+	},
+	{
+		key: "lookups",
+		label: "CVE lookups a month",
+		cells: {
+			community: "None",
+			registered: "100,000",
+			pro: "Per your licence",
+		},
+	},
+	{
 		key: "macos",
 		label: "macOS agent",
 		cells: {
@@ -88,21 +102,53 @@ export const planUsage = (status) => {
 			over: Boolean(scans.over),
 		});
 	}
-	return cve.length > 0 ? { cve } : {};
+	const notes = cve.length > 0 ? { cve } : {};
+	const pool = lookupsPool(status);
+	if (pool && currentPlan(status) !== "community") {
+		notes.lookups = [lookupsNote(pool)];
+	}
+	return notes;
 };
 
+const number = (n) => Number(n).toLocaleString("en-GB");
+
+export const LOOKUPS_POOL = "pmvas_lookups_month";
+
+const lookupsPool = (status) =>
+	(status?.pools ?? []).find((p) => p?.key === LOOKUPS_POOL);
+
 export const planCells = (status) => {
-	if (currentPlan(status) !== "pro") return {};
+	if (currentPlan(status) === "community") return {};
 	const limits = visibleLimits(status?.limits);
-	const host = limits.find((l) => l.key === "pmvas");
-	const scans = limits.find((l) => l.key === "pmvas_scans_day");
-	const hosts = Number.isInteger(host?.limit)
-		? `${host.limit} hosts including Macs`
-		: "Unlimited hosts";
-	const perDay = Number.isInteger(scans?.limit)
-		? scansText(scans.limit)
-		: "unlimited scans";
-	return { cve: `${hosts}, ${perDay}` };
+	const cells = {};
+	const live = limits.find((l) => l.key === "pmvas_live" && l.flag);
+	if (live) cells.live = (live.limit ?? 0) > 0 ? "On" : "Off";
+	const pool = lookupsPool(status);
+	if (pool) {
+		if (pool.included != null) cells.lookups = number(pool.included);
+		else if (pool.unlimited) cells.lookups = "No monthly limit";
+	}
+	if (currentPlan(status) === "pro") {
+		const host = limits.find((l) => l.key === "pmvas");
+		const scans = limits.find((l) => l.key === "pmvas_scans_day");
+		const hosts = Number.isInteger(host?.limit)
+			? `${host.limit} hosts including Macs`
+			: "Unlimited hosts";
+		const perDay = Number.isInteger(scans?.limit)
+			? scansText(scans.limit)
+			: "unlimited scans";
+		cells.cve = `${hosts}, ${perDay}`;
+	}
+	return cells;
+};
+
+const lookupsNote = (pool) => {
+	if (pool.used == null) return { text: "No usage reported yet", over: false };
+	const text =
+		pool.included != null
+			? `${number(pool.used)} of ${number(pool.included)} used`
+			: `${number(pool.used)} used`;
+	return { text, over: (pool.over_by ?? 0) > 0 };
 };
 
 const columnTitle = (column, current) =>
