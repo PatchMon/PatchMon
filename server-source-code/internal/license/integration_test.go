@@ -6,6 +6,9 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"path/filepath"
+	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -227,6 +230,7 @@ func TestLicensingMigrationDownUpKeepsInstallID(t *testing.T) {
 		}
 		exec(t, d, string(b))
 	}
+	reapplyLaterLicensingMigrations(t, d, "000065")
 	after, err := st.InstallIdentity(context.Background())
 	if err != nil || after.InstallID != before.InstallID {
 		t.Fatalf("install id %v -> %v (%v)", before, after, err)
@@ -780,5 +784,27 @@ func TestExternalModuleLimitsNeverBlockEnrolment(t *testing.T) {
 	}
 	if r := rows["pmvas_scans_day"]; !r.Enforced || r.Used != nil || r.Limit == nil || *r.Limit != 1 {
 		t.Fatalf("pmvas_scans_day row %+v", r)
+	}
+}
+
+func reapplyLaterLicensingMigrations(t *testing.T, d *database.DB, after string) {
+	t.Helper()
+	files, err := filepath.Glob("../migrate/migrations/*.up.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sort.Strings(files)
+	for _, f := range files {
+		if filepath.Base(f)[:6] <= after {
+			continue
+		}
+		b, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sql := string(b)
+		if strings.Contains(sql, "license_state") || strings.Contains(sql, "license_documents") || strings.Contains(sql, "license_seat_ledger") {
+			exec(t, d, sql)
+		}
 	}
 }
