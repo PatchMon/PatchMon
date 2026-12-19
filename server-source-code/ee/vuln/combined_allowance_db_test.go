@@ -267,4 +267,10 @@ func TestMacClassifierCopiesAgree(t *testing.T) {
 	if darwin != 6 || combined != darwin || counted != darwin {
 		t.Fatalf("darwin %d, combined %d, counted_mac %d; want all 6", darwin, combined, counted)
 	}
+	if _, err := d.Exec(ctx, `INSERT INTO vuln_host_state (host_id, last_scan_at) SELECT id, NOW() FROM hosts`); err != nil {
+		t.Fatal(err)
+	}
+	if all, err := d.Queries.CountMacOrVulnHosts(ctx, ""); err != nil || all != 10 {
+		t.Fatalf("with a slot on every host counted %d, %v; want 10 (6 Macs, 4 others, none twice)", all, err)
+	}
 }
