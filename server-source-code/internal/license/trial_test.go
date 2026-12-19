@@ -32,10 +32,14 @@ func TestTrialPendingOnlyWhileTheCodeIsValid(t *testing.T) {
 	}
 }
 
-type recordingAuditor struct{ events []string }
+type recordingAuditor struct {
+	events []string
+	oks    []bool
+}
 
 func (a *recordingAuditor) Record(_ context.Context, e store.AuditEntry) error {
 	a.events = append(a.events, e.Event)
+	a.oks = append(a.oks, e.Success)
 	return nil
 }
 

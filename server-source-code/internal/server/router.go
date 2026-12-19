@@ -550,6 +550,7 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 				r.Get("/status", licenseHandler.Status)
 				r.Get("/request-file", licenseHandler.RequestFile)
 				r.With(middleware.RateLimitPerContext(redisResolver, "license-activate", 10, time.Hour)).Post("/activate", licenseHandler.Activate)
+				r.With(middleware.RateLimitPerContext(redisResolver, "license-claim", 10, time.Hour)).Post("/claim", licenseHandler.RedeemClaim)
 				r.With(middleware.RateLimitPerContext(redisResolver, "license-upload", 20, time.Hour)).Post("/upload", licenseHandler.Upload)
 				r.With(middleware.RateLimitPerContext(redisResolver, "license-refresh", 6, time.Hour)).Post("/refresh", licenseHandler.Refresh)
 				r.With(middleware.RateLimitPerContext(redisResolver, "license-release", 10, time.Hour)).Post("/release", licenseHandler.Release)

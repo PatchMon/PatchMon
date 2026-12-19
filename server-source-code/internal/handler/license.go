@@ -196,6 +196,22 @@ func (h *LicenseHandler) VerifyTrial(w http.ResponseWriter, r *http.Request) {
 	h.writeStatus(w, r, http.StatusOK)
 }
 
+// RedeemClaim handles POST /license/claim.
+func (h *LicenseHandler) RedeemClaim(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Code string `json:"code"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		Error(w, http.StatusBadRequest, "Invalid request body")
+		return
+	}
+	if err := h.svc.RedeemClaim(r.Context(), userID(r), req.Code); err != nil {
+		h.writeErr(w, err)
+		return
+	}
+	h.writeStatus(w, r, http.StatusOK)
+}
+
 // CancelTrial handles POST /license/trial/cancel.
 func (h *LicenseHandler) CancelTrial(w http.ResponseWriter, r *http.Request) {
 	if err := h.svc.CancelTrial(r.Context(), userID(r)); err != nil {

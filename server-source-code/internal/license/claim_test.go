@@ -1,0 +1,224 @@
+package license
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtest"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/util"
+)
+
+const testClaimCode = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+
+func TestClientRedeemClaimSendsAFlatBody(t *testing.T) {
+	var body map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/claims/redeem" || r.Header.Get("Authorization") != "" {
+			http.Error(w, "unexpected", http.StatusBadRequest)
+			return
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"activation_id": "act_1", "activation_token": "tok_1", "licence": map[string]string{"token": "doc"},
+			"refresh_after": time.Now().UTC(), "licence_key": "PMK1-ABCD-EFGH-JKMN-PQRS",
+		})
+	}))
+	t.Cleanup(srv.Close)
+	c := newClient(Config{ServerURL: srv.URL, allowLocalHTTP: true})
+	d := installDescriptor{InstallID: "inst_1", InstallFingerprint: "fp", ProductVersion: "2.2.0", AcceptedKids: []string{"on-1"}, AcceptedDocVersions: []int{2}}
+	resp, err := c.redeemClaim(context.Background(), testClaimCode, d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if body["code"] != testClaimCode || body["install_id"] != "inst_1" || body["install_fingerprint"] != "fp" || body["product_version"] != "2.2.0" {
+		t.Fatalf("request body %v", body)
+	}
+	if _, nested := body["install"]; nested {
+		t.Fatalf("descriptor must be flat, got %v", body)
+	}
+	if resp.LicenceKey != "PMK1-ABCD-EFGH-JKMN-PQRS" || resp.ActivationID != "act_1" || resp.ActivationToken != "tok_1" || resp.Licence.Token != "doc" {
+		t.Fatalf("response %+v", resp)
+	}
+}
+
+func TestMapClaimError(t *testing.T) {
+	cases := []struct {
+		in     error
+		status int
+		code   string
+	}{
+		{&serverError{Status: 410, Code: "claim_invalid"}, http.StatusGone, "claim_invalid"},
+		{&serverError{Status: 410, Code: "claim_expired"}, http.StatusGone, "claim_expired"},
+		{&serverError{Status: 410, Code: "claim_used"}, http.StatusGone, "claim_used"},
+		{&serverError{Status: 403, Code: "licence_inactive"}, http.StatusUnprocessableEntity, "licence_inactive"},
+		{&serverError{Status: 409, Code: "licence_bound_elsewhere"}, http.StatusConflict, "licence_bound_elsewhere"},
+		{&serverError{Status: 422, Code: "unsupported_doc_version"}, http.StatusUnprocessableEntity, "no_acceptable_key"},
+		{&serverError{Status: 429, Code: "rate_limited"}, http.StatusTooManyRequests, "rate_limited"},
+		{errUnreachable, http.StatusBadGateway, "license_server_unreachable"},
+	}
+	for _, c := range cases {
+		var fe *FlowError
+		if !errors.As(mapClaimError(c.in), &fe) || fe.Status != c.status || fe.Code != c.code {
+			t.Errorf("%v: got %+v, want %d %s", c.in, fe, c.status, c.code)
+		}
+	}
+	if claimErr("claim_invalid").Message != "This licence link is not valid" {
+		t.Errorf("invalid message %q", claimErr("claim_invalid").Message)
+	}
+}
+
+type fakeClaimServer struct {
+	*httptest.Server
+	licenceID atomic.Value
+	fail      atomic.Value
+	redeems   atomic.Int32
+	releases  atomic.Int32
+	mu        sync.Mutex
+	released  []string
+	tokens    atomic.Int32
+}
+
+func claimFixture(t *testing.T) (*Service, context.Context, *store.LicenseStore, *recordingAuditor, *fakeClaimServer) {
+	t.Helper()
+	d := pgtest.OpenEmpty(t)
+	registerEE(t)
+	t.Setenv("AI_ENCRYPTION_KEY", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
+	enc, err := util.NewEncryption()
+	if err != nil {
+		t.Fatal(err)
+	}
+	kr, priv := testKey(t)
+	st := store.NewLicenseStore(d)
+	ctx := hostctx.WithDB(context.Background(), d)
+	id, err := st.InstallIdentity(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := &fakeClaimServer{}
+	f.licenceID.Store(testLicenceID)
+	f.fail.Store("")
+	f.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/release" {
+			f.releases.Add(1)
+			f.mu.Lock()
+			f.released = append(f.released, r.Header.Get("Authorization"))
+			f.mu.Unlock()
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		if r.URL.Path != "/v1/claims/redeem" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		f.redeems.Add(1)
+		if code, _ := f.fail.Load().(string); code != "" {
+			w.Header().Set("Content-Type", "application/problem+json")
+			w.WriteHeader(http.StatusGone)
+			_ = json.NewEncoder(w).Encode(map[string]string{"code": code})
+			return
+		}
+		now := time.Now().UTC().Truncate(time.Second)
+		p := payload([]string{"core", "macos"}, 30)
+		p.LicenceID = f.licenceID.Load().(string)
+		p.InstallID, p.Issued, p.NotBefore = id.InstallID, now.Add(-time.Minute), now.Add(-time.Minute)
+		p.Expires, p.TermEnd = now.Add(30*24*time.Hour), now.Add(30*24*time.Hour)
+		n := f.tokens.Add(1)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"activation_id": "act_claim", "activation_token": "tok_claim_" + string(rune('0'+n)),
+			"licence": map[string]string{"token": sign(t, priv, p)}, "refresh_after": now.Add(24 * time.Hour),
+			"licence_key": testKeyText,
+		})
+	}))
+	t.Cleanup(f.Close)
+	svc := NewService(st, kr, nil, Config{ServerURL: f.URL, Online: true, allowLocalHTTP: true, ProductVersion: "2.2.0"}, nil)
+	a := &recordingAuditor{}
+	svc.SetDeps(Deps{Enc: enc, Audit: a})
+	return svc, ctx, st, a, f
+}
+
+func TestRedeemClaimStoresTheLicenceAndKey(t *testing.T) {
+	svc, ctx, st, audit, f := claimFixture(t)
+	if err := svc.RedeemClaim(ctx, "", testClaimCode); err != nil {
+		t.Fatal(err)
+	}
+	state, err := st.State(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state.Source != SourceOnline || state.ActivationID != "act_claim" || state.ActivationTokenEnc == "" || state.LicenceKeyHint != "6789" || state.NextRefreshAt == nil {
+		t.Fatalf("state after claim %+v", state)
+	}
+	if got := svc.verified(ctx, "").State; got != StateActive {
+		t.Fatalf("licence after claim: %s", got)
+	}
+	if f.releases.Load() != 0 {
+		t.Fatalf("released %d times with nothing held", f.releases.Load())
+	}
+	if len(audit.events) != 1 || audit.events[0] != "license.claimed" || !audit.oks[0] {
+		t.Fatalf("audit %v %v", audit.events, audit.oks)
+	}
+}
+
+func TestRedeemClaimReleasesOnlyWhenTheLicenceChanges(t *testing.T) {
+	svc, ctx, _, _, f := claimFixture(t)
+	if err := svc.RedeemClaim(ctx, "", testClaimCode); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.RedeemClaim(ctx, "", testClaimCode); err != nil {
+		t.Fatal(err)
+	}
+	if f.releases.Load() != 0 {
+		t.Fatalf("same licence released %d times", f.releases.Load())
+	}
+	f.licenceID.Store(otherLicenceID)
+	if err := svc.RedeemClaim(ctx, "", testClaimCode); err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.released) != 1 || f.released[0] != "Bearer tok_claim_2" {
+		t.Fatalf("released %v, want the previous activation once", f.released)
+	}
+}
+
+func TestRedeemClaimRefusalsAreMappedAndAudited(t *testing.T) {
+	svc, ctx, st, audit, f := claimFixture(t)
+	if err := svc.RedeemClaim(ctx, "", "not-a-claim"); flowCode(err) != "claim_invalid" {
+		t.Fatalf("malformed code: %v", err)
+	}
+	if f.redeems.Load() != 0 {
+		t.Fatalf("malformed code reached the licence server")
+	}
+	f.fail.Store("claim_used")
+	err := svc.RedeemClaim(ctx, "", testClaimCode)
+	var fe *FlowError
+	if !errors.As(err, &fe) || fe.Status != http.StatusGone || fe.Code != "claim_used" {
+		t.Fatalf("used code: %v", err)
+	}
+	state, serr := st.State(ctx)
+	if serr != nil {
+		t.Fatal(serr)
+	}
+	if state.Token != "" || state.ActivationTokenEnc != "" {
+		t.Fatalf("refused claim stored a licence: %+v", state)
+	}
+	if len(audit.events) != 2 || audit.events[0] != "license.claimed" || audit.events[1] != "license.claimed" || audit.oks[0] || audit.oks[1] {
+		t.Fatalf("audit %v %v", audit.events, audit.oks)
+	}
+}
+
+func TestRedeemClaimRefusedWhenTheLicenceIsManaged(t *testing.T) {
+	svc := NewService(nil, nil, nil, Config{AdminMode: true}, nil)
+	if err := svc.RedeemClaim(context.Background(), "", testClaimCode); flowCode(err) != "license_managed" {
+		t.Fatalf("admin mode: %v", err)
+	}
+}
