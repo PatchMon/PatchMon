@@ -2063,7 +2063,7 @@ This step is hidden if the server's login-settings response includes `show_newsl
 
 ### Step 5: Get in Touch
 
-This screen lists community and support links: Discord, GitHub, documentation, the feature roadmap, and bug reporting. Feature requests go to the feedback portal; bugs go to GitHub Issues. On a self-hosted install without a licence, click **Continue**: PatchMon creates your account and saves the settings, then shows the last step, **Activate**. On PatchMon Cloud this is the last step; click **Access Dashboard** to finish setup.
+This screen lists community and support links: Discord, GitHub, documentation, the feature roadmap, and bug reporting. Feature requests go to the feedback portal; bugs go to GitHub Issues. On a self-hosted install without a licence, click **Continue**: PatchMon creates your account and saves the settings, then shows the last step, **Activate**. A self-hosted install that already has a licence also shows **Continue**, and then goes straight to the dashboard. On PatchMon Cloud this is the last step; click **Access Dashboard** to finish setup.
 
 #### What happens when you finish
 
@@ -2076,7 +2076,7 @@ This screen lists community and support links: Discord, GitHub, documentation, t
 
 The last step on a self-hosted install that has no licence, shown after your admin account exists and you're signed in. Nothing here is required: every choice, and **Skip**, finishes setup. The plans show as three cards side by side, or one under another on a narrow screen.
 
-The step shows the same **Choose a plan** table as the Licence page (Community, Community Registered and PRO, with what each includes), with one action per column:
+The step shows the same plans as the Licence page under **Choose a plan**, as cards (Community, Community Registered and PRO, with what each includes), with one action per card:
 
 | Action | What it does |
 |---|---|

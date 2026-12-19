@@ -261,9 +261,9 @@ const PlanComparison = ({
 							: "border-secondary-200 dark:border-secondary-600"
 					}`}
 				>
-					<p className="text-base font-semibold text-secondary-900 dark:text-white">
+					<h3 className="text-base font-semibold text-secondary-900 dark:text-white">
 						{columnTitle(column, current)}
-					</p>
+					</h3>
 					<dl
 						className={`flex flex-col text-sm ${compact ? "gap-2" : "gap-1"}`}
 					>

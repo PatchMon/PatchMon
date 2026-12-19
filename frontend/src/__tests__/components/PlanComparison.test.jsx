@@ -54,7 +54,11 @@ describe("PlanComparison", () => {
 		);
 		expect(container.querySelector("table")).toBeNull();
 		expect(container.querySelectorAll("[aria-current=true]")).toHaveLength(1);
-		expect(container.querySelector(".sm\\:grid-cols-3")).not.toBeNull();
+		expect(
+			within(container)
+				.getAllByRole("heading", { level: 3 })
+				.map((h) => h.textContent),
+		).toEqual(["Community (you)", "Community Registered", "PRO"]);
 	});
 
 	it("is driven by one config and holds no prices", () => {
