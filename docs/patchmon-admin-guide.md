@@ -2055,7 +2055,7 @@ macOS hosts are patched from the same places as other hosts: Host Detail, the Pa
 | Homebrew casks | `brew upgrade --cask`, run as the prefix owner | Casks that install through a macOS installer package are report-only; pinned casks are skipped |
 | Apple updates that need no reboot (for example Safari or Command Line Tools) | `softwareupdate --install <label> --agree-to-license` | Installing accepts Apple's licence terms on your behalf |
 | macOS updates that need a reboot | Nothing | Report-only: install them from System Settings or your MDM |
-| Mac App Store apps | `mas update <app ID>`, using the `mas` included in the PatchMon Agent package, for the user logged in at the Mac's screen | Experimental. Only when the PatchMon Agent package is installed and the logged-in user is an administrator signed in to the App Store; otherwise report-only. Optionally, the agent installs downloads macOS will not let `mas` install (see *App Store apps*) |
+| Mac App Store apps | `mas update <app ID>`, using the `mas` included in the PatchMon Agent package, for the user logged in at the Mac's screen | Only when the PatchMon Agent package is installed and the logged-in user is an administrator signed in to the App Store; otherwise report-only. Optionally, the agent installs downloads macOS will not let `mas` install (see *App Store apps*) |
 
 Report-only items still appear in the package list with their available version, and you can still select them. The run then skips them and says why.
 
