@@ -166,6 +166,7 @@ export const buildSettingsNavigation = ({
 			);
 		}
 	}
+	// Automation shows asynq queue activity for every context in the process.
 	if (canViewAutomation && !isAdminMode) {
 		serverItems.push({
 			name: "Automation",

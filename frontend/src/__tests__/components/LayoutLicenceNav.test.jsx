@@ -203,10 +203,21 @@ describe("Licence in the main menu", { timeout: 30000 }, () => {
 		}
 	});
 
-	it("is not shown to roles without any settings permission", async () => {
+	it("shows the item as text to a host viewer who sees Settings for Automation", async () => {
 		auth.permissions = ["can_view_dashboard", "can_view_hosts"];
 		renderAt("/");
+		await screen.findAllByRole("link", { name: "Settings" }, FIND);
+		expect(screen.getAllByTestId("licence-nav-static").length).toBeGreaterThan(
+			0,
+		);
+		expect(screen.queryByRole("link", { name: /^Licence/ })).toBeNull();
+	});
+
+	it("is not shown when Settings is not shown", async () => {
+		auth.permissions = ["can_view_dashboard"];
+		renderAt("/");
 		await screen.findAllByRole("link", { name: "Dashboard" }, FIND);
+		expect(screen.queryByRole("link", { name: "Settings" })).toBeNull();
 		expect(screen.queryByTestId("licence-nav-static")).toBeNull();
 		expect(screen.queryByRole("link", { name: /^Licence/ })).toBeNull();
 	});

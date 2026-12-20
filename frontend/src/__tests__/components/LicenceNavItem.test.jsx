@@ -65,6 +65,26 @@ describe("licenceNavStatus", () => {
 		expect(licenceNavStatus({ ...ending, online: { notices: [] } })).toBeNull();
 	});
 
+	it("marks an ended trial and a read-only licence as danger", () => {
+		expect(
+			licenceNavStatus({
+				...base,
+				state: "read_only",
+				trial: true,
+				days_left: { term: 0 },
+			}),
+		).toEqual({ text: "Trial ended", severity: "danger" });
+		expect(
+			licenceNavStatus({ ...base, state: "invalid", trial: true }),
+		).toEqual({ text: "Trial ended", severity: "danger" });
+		expect(licenceNavStatus({ ...base, state: "read_only" })).toEqual({
+			text: "Read-only",
+			severity: "danger",
+		});
+		expect(licenceNavStatus({ ...base, state: "unlicensed" })).toBeNull();
+		expect(licenceNavStatus({ ...base, state: "invalid" })).toBeNull();
+	});
+
 	it("flags over limit from the seats or the status flag, above anything else", () => {
 		expect(licenceNavStatus({ ...base, seats: { over: true } })).toEqual({
 			text: "Over limit",

@@ -34,6 +34,12 @@ export const licenceNavStatus = (status) => {
 	const termEnding = (status.online?.notices ?? []).some(
 		(n) => n?.code === "term_ending",
 	);
+	const live = status.state === "active" || status.state === "grace";
+	if (status.trial && !live && status.state !== "unlicensed") {
+		found.push({ text: "Trial ended", severity: "danger" });
+	} else if (!status.trial && status.state === "read_only") {
+		found.push({ text: "Read-only", severity: "danger" });
+	}
 	const term = status.days_left?.term;
 	if (!status.trial && termEnding && Number.isInteger(term)) {
 		found.push({

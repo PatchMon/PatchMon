@@ -579,7 +579,7 @@ const Layout = ({ children }) => {
 				canViewReports() ||
 				canExportData();
 
-			if (settingsVisible) {
+			if (settingsVisible || automationVisible) {
 				systemItems.push({
 					name: "Licence",
 					href: LICENCE_NAV_HREF,
