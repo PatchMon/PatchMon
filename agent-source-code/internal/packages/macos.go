@@ -486,7 +486,7 @@ func (p *MacOSPatchPlan) addBrew(inv BrewInventory, item BrewItem) {
 
 func (p *MacOSPatchPlan) addSoftwareUpdate(u macos.SoftwareUpdate) {
 	if u.RequiresRestart() {
-		p.Skipped = append(p.Skipped, MacOSSkip{Name: u.Label, Reason: "requires a restart; install it from System Settings", Kind: MacOSCategoryUpdate})
+		p.Skipped = append(p.Skipped, MacOSSkip{Name: u.Label, Reason: "requires a restart; install it from System Settings or your MDM", Kind: MacOSCategoryUpdate})
 		return
 	}
 	p.SoftwareUpdates = append(p.SoftwareUpdates, MacOSPatchAction{Name: u.Label, ReportName: u.Label, Version: u.Version, Kind: MacOSCategoryUpdate, Title: u.Title})

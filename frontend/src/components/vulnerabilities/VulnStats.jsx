@@ -32,7 +32,6 @@ const VulnStats = ({ summary, goTo }) => {
 						? `+${totals.unconfirmed.toLocaleString("en-GB")} awaiting distro fix`
 						: undefined
 				}
-				keepSuffix
 				onClick={() => goTo("cves")}
 			/>
 			<StatPill

@@ -1076,7 +1076,7 @@ Each CVE on a host has one status:
 - **Fix available**: the update is in this host's repositories, confirmed by the update's changelog or by a fixed version at or below the available one.
 - **Reboot to apply**: the fix is installed (usually a newer kernel) but not running yet.
 - **No fix yet**: a fix exists upstream but not in this host's repositories, or no fixed release exists.
-- **Awaiting distro fix**: the distribution lists the package as affected but has not published a fix or a decision. These are shown separately and do not count towards the risk score or the CVE totals. The **Open CVEs** tile also shows their number, and the CVEs table lists them too, so its total is the sum of both.
+- **Awaiting distro fix**: the distribution lists the package as affected but has not published a fix or a decision. These are shown separately and do not count towards the risk score or the CVE totals. The **Open CVEs** tile shows their number beside the count when there is room, and always in its tooltip, and the CVEs table lists them too, so its total is the sum of both.
 
 An empty result never stands alone. Wherever a vulnerability page shows nothing to report (**No actions needed**, **No open CVEs**, **No vulnerable packages**, **Nothing to fix here**, and the **What to do next**, fixability and top packages panels on the Dashboard), it also says what was checked: how many of the enrolled hosts have been scanned (for example "Checked 38 of 40 hosts. 2 hosts have not been scanned yet, so nothing is known about them."), when the most recent scan finished, that only software matched against known CVE records is covered, and how many unconfirmed matches are left out of the count. A host's own **Vulnerabilities** tab says when that host was last scanned. Hosts that have not been scanned are listed on the **Hosts** tab of the Vulnerabilities page and can be scanned from there.
 
@@ -2055,7 +2055,7 @@ macOS hosts are patched from the same places as other hosts: Host Detail, the Pa
 | Homebrew casks | `brew upgrade --cask`, run as the prefix owner | Casks that install through a macOS installer package are report-only; pinned casks are skipped |
 | Apple updates that need no reboot (for example Safari or Command Line Tools) | `softwareupdate --install <label> --agree-to-license` | Installing accepts Apple's licence terms on your behalf |
 | macOS updates that need a reboot | Nothing | Report-only: install them from System Settings or your MDM |
-| Mac App Store apps | `mas update <app ID>`, using the `mas` included in the PatchMon Agent package, for the user logged in at the Mac's screen | Experimental. Only when the PatchMon Agent package is installed and the logged-in user is an administrator signed in to the App Store; otherwise report-only. Optionally, the agent installs downloads macOS will not let `mas` install (see *App Store apps*) |
+| Mac App Store apps | `mas update <app ID>`, using the `mas` included in the PatchMon Agent package, for the user logged in at the Mac's screen | Only when the PatchMon Agent package is installed and the logged-in user is an administrator; otherwise report-only. That administrator must also be signed in to the App Store for the update to install. Optionally, the agent installs downloads macOS will not let `mas` install (see *App Store apps*) |
 
 Report-only items still appear in the package list with their available version, and you can still select them. The run then skips them and says why.
 
@@ -2121,7 +2121,7 @@ Each package ends with a line the server uses to fill in the run's affected pack
 | `already up to date` | Nothing to upgrade |
 | `pinned in Homebrew` | Unpin it on the Mac (`brew unpin`) to patch it |
 | `cask installs through a macOS installer package and needs an administrator` | Update it on the Mac or through your MDM |
-| `requires a restart; install it from System Settings` | A macOS update that reboots the Mac |
+| `requires a restart; install it from System Settings or your MDM` | A macOS update that reboots the Mac |
 | `Homebrew is not usable: …` | No Homebrew at `/opt/homebrew` or `/usr/local`, or its prefix is owned by root |
 | `upgrade did not complete` | Homebrew ran but the package is still outdated |
 | `could not confirm upgrade` | The agent could not read the inventory after upgrading |
