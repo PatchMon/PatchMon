@@ -27,6 +27,17 @@ import { useSettings } from "../../contexts/SettingsContext";
 import { mcpStatusQuery } from "../../queries/pageQueries";
 import DiscordIcon from "../DiscordIcon";
 
+export const AUTOMATION_HREF = "/automation";
+
+export const canViewAutomationNav = ({
+	canViewHosts,
+	canViewPackages,
+	canViewReports,
+}) => canViewHosts || canViewPackages || canViewReports;
+
+export const isSettingsMenuPath = (pathname) =>
+	pathname.startsWith("/settings") || pathname === AUTOMATION_HREF;
+
 const ACTIVE_ALIASES = {
 	"/settings/server-config": "/settings/server-url",
 	"/settings/server-config/version": "/settings/server-version",
@@ -42,6 +53,7 @@ export const buildSettingsNavigation = ({
 	canManageBilling = false,
 	isAdminMode,
 	mcpConfigured = false,
+	canViewAutomation = false,
 }) => {
 	const nav = [];
 
@@ -154,6 +166,13 @@ export const buildSettingsNavigation = ({
 			);
 		}
 	}
+	if (canViewAutomation && !isAdminMode) {
+		serverItems.push({
+			name: "Automation",
+			href: AUTOMATION_HREF,
+			icon: RefreshCw,
+		});
+	}
 	if (canManageLicense || (isAdminMode && canManageBilling)) {
 		serverItems.push({
 			name: "Licence",
@@ -182,6 +201,9 @@ export const useSettingsNavigation = () => {
 		canViewUsers,
 		canManageUsers,
 		canManageLicense,
+		canViewHosts,
+		canViewPackages,
+		canViewReports,
 		hasPermission,
 	} = useAuth();
 	const { settings } = useSettings();
@@ -199,6 +221,11 @@ export const useSettingsNavigation = () => {
 		canManageBilling: hasPermission("can_manage_billing"),
 		isAdminMode: Boolean(settings?.admin_mode),
 		mcpConfigured: mcpStatus?.configured === true,
+		canViewAutomation: canViewAutomationNav({
+			canViewHosts: canViewHosts?.() ?? false,
+			canViewPackages: canViewPackages?.() ?? false,
+			canViewReports: canViewReports?.() ?? false,
+		}),
 	});
 	const items = sections.flatMap((s) =>
 		s.items.map((item) => ({ ...item, section: s.section })),

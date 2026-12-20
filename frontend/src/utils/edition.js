@@ -32,22 +32,3 @@ export const editionBadge = (entitlements) => {
 	}
 	return entitlements.edition === PRO_EDITION ? PRO_BADGE : COMMUNITY_BADGE;
 };
-
-const MAX_COMPACT_WORD = 5;
-
-export const compactBadgeLabel = (label) => {
-	if (label === COMMUNITY_LABEL) return "CE";
-	if (label === COMMUNITY_REGISTERED_LABEL) return "CR";
-	const words = String(label ?? "")
-		.trim()
-		.split(/\s+/)
-		.filter(Boolean);
-	if (words.length === 0) return "";
-	if (Array.from(words[0]).length <= MAX_COMPACT_WORD) return words[0];
-	return words.length > 1
-		? words
-				.slice(0, 3)
-				.map((w) => Array.from(w)[0])
-				.join("")
-		: Array.from(words[0]).slice(0, 3).join("");
-};

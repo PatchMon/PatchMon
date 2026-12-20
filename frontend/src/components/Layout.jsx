@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import {
 	AlertTriangle,
 	ArrowLeft,
+	BadgeCheck,
 	Bell,
 	BookOpen,
 	Bug,
@@ -49,7 +50,6 @@ import { useGlobalRefresh } from "../hooks/usePageRefresh";
 import { useSlidingIndicator } from "../hooks/useSlidingIndicator";
 import { alertsAPI, dashboardAPI, settingsAPI, versionAPI } from "../utils/api";
 import { isRenderableAvatarSrc } from "../utils/avatar";
-import { editionBadge } from "../utils/edition";
 import { GLASS_ONLY_VARS, glassShellVars } from "../utils/glassStyle";
 import {
 	clearShellEntrance,
@@ -71,6 +71,13 @@ import LinksModal from "./LinksModal";
 import Logo from "./Logo";
 import MenuSwap, { MENU_SWAP_MS } from "./layout/MenuSwap";
 import {
+	canOpenLicencePage,
+	LICENCE_NAV_HREF,
+	LicenceNavDot,
+	LicenceNavText,
+	useLicenceNav,
+} from "./licence/LicenceNavItem";
+import {
 	LicenceBanner,
 	useLicenseModuleRequired,
 } from "./licence/LicenceNotices";
@@ -78,9 +85,12 @@ import ReadOnlyHostsBanner from "./licence/ReadOnlyHostsBanner";
 import ReleaseNotesModal from "./ReleaseNotesModal";
 import SearchModal from "./search/SearchModal";
 import { isMacPlatform } from "./search/searchConfig";
-import { useSettingsNavigation } from "./settings/settingsNav";
+import {
+	canViewAutomationNav,
+	isSettingsMenuPath,
+	useSettingsNavigation,
+} from "./settings/settingsNav";
 import UpgradeNotificationIcon from "./UpgradeNotificationIcon";
-import ProBadge from "./ui/ProBadge";
 import Tooltip from "./ui/Tooltip";
 
 const SHORTCUT_PASSTHROUGH = '[data-shortcuts="off"], .xterm';
@@ -238,9 +248,9 @@ const Layout = ({ children }) => {
 		canManageSettings,
 		canManageLicense,
 		hasModule,
-		entitlements,
+		hasPermission,
 	} = useAuth();
-	const editionShown = Boolean(editionBadge(entitlements));
+	const licenceNav = useLicenceNav();
 	const { settings: publicSettings, isLoading: publicSettingsLoading } =
 		useSettings();
 	const canViewHostsAllowed = canViewHosts();
@@ -522,27 +532,38 @@ const Layout = ({ children }) => {
 		// System section
 		if (canViewHosts() || canViewPackages() || canViewReports()) {
 			const systemItems = [];
-
-			// Automation shows asynq queue activity for the whole process, which
-			// on a managed deployment spans every context. Hidden there, as
-			// Metrics and Server Version are.
-			if (publicSettings?.admin_mode !== true) {
-				systemItems.push({
-					name: "Automation",
-					href: "/automation",
-					icon: RefreshCw,
+			const automationVisible =
+				publicSettings?.admin_mode !== true &&
+				canViewAutomationNav({
+					canViewHosts: canViewHosts(),
+					canViewPackages: canViewPackages(),
+					canViewReports: canViewReports(),
 				});
-			}
-
-			if (
+			const settingsVisible =
 				canManageSettings() ||
 				canManageLicense() ||
 				canManageHosts() ||
 				canViewUsers() ||
 				canManageUsers() ||
 				canViewReports() ||
-				canExportData()
+				canExportData();
+
+			if (
+				settingsVisible &&
+				canOpenLicencePage({
+					adminMode: publicSettings?.admin_mode === true,
+					hasPermission,
+				})
 			) {
+				systemItems.push({
+					name: "Licence",
+					href: LICENCE_NAV_HREF,
+					icon: BadgeCheck,
+					licence: true,
+				});
+			}
+
+			if (settingsVisible || automationVisible) {
 				systemItems.push({
 					name: "Settings",
 					href: settingsHomeHref,
@@ -981,7 +1002,7 @@ const Layout = ({ children }) => {
 		return `${seconds}s ago`;
 	};
 
-	const isSettingsPage = location.pathname.startsWith("/settings");
+	const isSettingsPage = isSettingsMenuPath(location.pathname);
 	useScrollMore(
 		desktopNavRef,
 		`${isSettingsPage}-${sidebarCollapsed}-${expandedNav}`,
@@ -1183,7 +1204,16 @@ const Layout = ({ children }) => {
 															? "opacity-50 cursor-not-allowed"
 															: ""
 													}`}
-													title={sidebarCollapsed ? subItem.name : ""}
+													title={
+														sidebarCollapsed
+															? subItem.licence
+																? licenceNav.label
+																: subItem.name
+															: ""
+													}
+													aria-label={
+														subItem.licence ? licenceNav.label : undefined
+													}
 													onMouseEnter={() =>
 														!subItem.comingSoon && prefetchRoute(subItem.href)
 													}
@@ -1213,8 +1243,18 @@ const Layout = ({ children }) => {
 														{sidebarCollapsed && subItem.showUpgradeIcon && (
 															<UpgradeNotificationIcon className="h-3 w-3 absolute -top-1 -right-1" />
 														)}
+														{sidebarCollapsed && subItem.licence && (
+															<LicenceNavDot status={licenceNav.status} />
+														)}
 													</div>
-													{!sidebarCollapsed && (
+													{!sidebarCollapsed && subItem.licence && (
+														<LicenceNavText
+															edition={licenceNav.edition}
+															status={licenceNav.status}
+															active={isItemActive(subItem)}
+														/>
+													)}
+													{!sidebarCollapsed && !subItem.licence && (
 														<span className="truncate flex items-center gap-2 flex-1">
 															{subItem.name}
 															{subItem.hostsBadge &&
@@ -1394,6 +1434,9 @@ const Layout = ({ children }) => {
 											<div className="flex items-center gap-1">
 												<Link
 													to={subItem.href}
+													aria-label={
+														subItem.licence ? licenceNav.label : undefined
+													}
 													className={`group flex flex-1 min-w-0 items-center px-2 py-2 text-sm font-medium rounded-md ${
 														isItemActive(subItem)
 															? "bg-primary-100 dark:bg-primary-600 text-primary-900 dark:text-white"
@@ -1421,9 +1464,17 @@ const Layout = ({ children }) => {
 														}
 													}}
 												>
-													<subItem.icon className="mr-3 h-5 w-5" />
-													<span className="flex items-center gap-2 flex-1">
-														{subItem.name}
+													<subItem.icon className="mr-3 h-5 w-5 shrink-0" />
+													<span className="flex min-w-0 items-center gap-2 flex-1">
+														{subItem.licence ? (
+															<LicenceNavText
+																edition={licenceNav.edition}
+																status={licenceNav.status}
+																active={isItemActive(subItem)}
+															/>
+														) : (
+															subItem.name
+														)}
 														{subItem.hostsBadge &&
 															expandedNav !== subItem.name && (
 																<HostsNavBadge
@@ -1610,7 +1661,6 @@ const Layout = ({ children }) => {
 										className="h-10 w-auto min-w-0 shrink object-contain"
 										alt="PatchMon Logo"
 									/>
-									<ProBadge />
 								</Link>
 							</div>
 							<nav
@@ -1738,12 +1788,11 @@ const Layout = ({ children }) => {
 													: Date.now()
 											}`}
 											alt="PatchMon"
-											className={`${editionShown ? "h-7 w-7" : "h-12 w-12"} object-contain`}
+											className="h-12 w-12 object-contain"
 											onError={(e) => {
 												e.target.src = `/assets/logo_square_default.svg?v=${Date.now()}`;
 											}}
 										/>
-										<ProBadge compact />
 									</Link>
 								) : (
 									<Link
@@ -1754,7 +1803,6 @@ const Layout = ({ children }) => {
 											className="h-10 w-auto min-w-0 shrink object-contain"
 											alt="PatchMon Logo"
 										/>
-										<ProBadge />
 									</Link>
 								)}
 							</div>
