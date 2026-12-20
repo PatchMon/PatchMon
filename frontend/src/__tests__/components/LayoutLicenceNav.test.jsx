@@ -181,14 +181,33 @@ describe("Licence in the main menu", { timeout: 30000 }, () => {
 		).toHaveTextContent("Trial: 3 days left");
 	});
 
-	it("is hidden from users who cannot open the licence page", async () => {
+	it("shows the edition as plain text to users who cannot open the licence page", async () => {
 		auth.permissions = [
 			"can_view_dashboard",
 			"can_view_hosts",
 			"can_view_reports",
 		];
+		auth.entitlements = { edition: "pro", ui: {} };
 		renderAt("/");
 		await screen.findAllByRole("link", { name: "Settings" }, FIND);
+		expect(screen.queryByRole("link", { name: /^Licence/ })).toBeNull();
+		const items = screen.getAllByTestId("licence-nav-static");
+		expect(items.length).toBeGreaterThan(0);
+		for (const item of items) {
+			expect(item.closest("a, button")).toBeNull();
+			expect(item.querySelector("a, button")).toBeNull();
+			expect(within(item).getByTestId("licence-nav-edition")).toHaveTextContent(
+				"PRO",
+			);
+			expect(within(item).queryByTestId("licence-nav-status")).toBeNull();
+		}
+	});
+
+	it("is not shown to roles without any settings permission", async () => {
+		auth.permissions = ["can_view_dashboard", "can_view_hosts"];
+		renderAt("/");
+		await screen.findAllByRole("link", { name: "Dashboard" }, FIND);
+		expect(screen.queryByTestId("licence-nav-static")).toBeNull();
 		expect(screen.queryByRole("link", { name: /^Licence/ })).toBeNull();
 	});
 

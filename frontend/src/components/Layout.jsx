@@ -367,6 +367,37 @@ const Layout = ({ children }) => {
 			settingsNav.items[0]
 		)?.href ?? "/settings";
 
+	const renderLicenceStatic = (subItem, mobile) => {
+		const collapsed = !mobile && sidebarCollapsed;
+		return (
+			<div
+				data-testid="licence-nav-static"
+				title={collapsed ? licenceNav.label : undefined}
+				className={`relative flex min-w-0 items-center rounded-lg text-sm font-medium text-secondary-700 dark:text-secondary-200 ${
+					mobile
+						? "px-2 py-2"
+						: `gap-x-2.5 leading-6 min-h-[36px] ${collapsed ? "justify-center px-2 py-1.5" : "px-2 py-2"}`
+				}`}
+			>
+				<subItem.icon
+					className={`h-5 w-5 shrink-0 ${mobile ? "mr-3" : ""}`}
+					aria-hidden="true"
+				/>
+				{collapsed ? (
+					<>
+						<span className="sr-only">{licenceNav.label}</span>
+						<LicenceNavDot status={licenceNav.status} />
+					</>
+				) : (
+					<LicenceNavText
+						edition={licenceNav.edition}
+						status={licenceNav.status}
+					/>
+				)}
+			</div>
+		);
+	};
+
 	const buildNavigation = () => {
 		const nav = [];
 
@@ -548,18 +579,16 @@ const Layout = ({ children }) => {
 				canViewReports() ||
 				canExportData();
 
-			if (
-				settingsVisible &&
-				canOpenLicencePage({
-					adminMode: publicSettings?.admin_mode === true,
-					hasPermission,
-				})
-			) {
+			if (settingsVisible) {
 				systemItems.push({
 					name: "Licence",
 					href: LICENCE_NAV_HREF,
 					icon: BadgeCheck,
 					licence: true,
+					licenceLink: canOpenLicencePage({
+						adminMode: publicSettings?.admin_mode === true,
+						hasPermission,
+					}),
 				});
 			}
 
@@ -1189,6 +1218,13 @@ const Layout = ({ children }) => {
 							)}
 							<ul className="space-y-0.5">
 								{item.items.map((subItem) => {
+									if (subItem.licence && !subItem.licenceLink) {
+										return (
+											<li key={subItem.name}>
+												{renderLicenceStatic(subItem, false)}
+											</li>
+										);
+									}
 									return (
 										<li key={subItem.name}>
 											<div className="flex items-center gap-1">
@@ -1429,160 +1465,174 @@ const Layout = ({ children }) => {
 							<div className="space-y-1">
 								{item.items
 									.filter((subItem) => !subItem.comingSoon)
-									.map((subItem) => (
-										<div key={subItem.name}>
-											<div className="flex items-center gap-1">
-												<Link
-													to={subItem.href}
-													aria-label={
-														subItem.licence ? licenceNav.label : undefined
-													}
-													className={`group flex flex-1 min-w-0 items-center px-2 py-2 text-sm font-medium rounded-md ${
-														isItemActive(subItem)
-															? "bg-primary-100 dark:bg-primary-600 text-primary-900 dark:text-white"
-															: "text-secondary-600 dark:text-white hover:bg-secondary-50 dark:hover:bg-secondary-700 hover:text-secondary-900 dark:hover:text-white"
-													} ${subItem.comingSoon ? "opacity-50 cursor-not-allowed" : ""}`}
-													onMouseEnter={() =>
-														!subItem.comingSoon && prefetchRoute(subItem.href)
-													}
-													onClick={(e) => {
-														if (subItem.comingSoon) {
-															e.preventDefault();
-															return;
+									.map((subItem) =>
+										subItem.licence && !subItem.licenceLink ? (
+											<div key={subItem.name}>
+												{renderLicenceStatic(subItem, true)}
+											</div>
+										) : (
+											<div key={subItem.name}>
+												<div className="flex items-center gap-1">
+													<Link
+														to={subItem.href}
+														aria-label={
+															subItem.licence ? licenceNav.label : undefined
 														}
-														if (subItem.children) {
-															if (subItem.href.startsWith("#")) {
+														className={`group flex flex-1 min-w-0 items-center px-2 py-2 text-sm font-medium rounded-md ${
+															isItemActive(subItem)
+																? "bg-primary-100 dark:bg-primary-600 text-primary-900 dark:text-white"
+																: "text-secondary-600 dark:text-white hover:bg-secondary-50 dark:hover:bg-secondary-700 hover:text-secondary-900 dark:hover:text-white"
+														} ${subItem.comingSoon ? "opacity-50 cursor-not-allowed" : ""}`}
+														onMouseEnter={() =>
+															!subItem.comingSoon && prefetchRoute(subItem.href)
+														}
+														onClick={(e) => {
+															if (subItem.comingSoon) {
 																e.preventDefault();
+																return;
 															}
-															setExpandedNav(
-																expandedNav === subItem.name
-																	? null
-																	: subItem.name,
-															);
-														} else if (!subItem.href.startsWith("/settings")) {
-															setSidebarOpen(false);
-														}
-													}}
-												>
-													<subItem.icon className="mr-3 h-5 w-5 shrink-0" />
-													<span className="flex min-w-0 items-center gap-2 flex-1">
-														{subItem.licence ? (
-															<LicenceNavText
-																edition={licenceNav.edition}
-																status={licenceNav.status}
-																active={isItemActive(subItem)}
-															/>
-														) : (
-															subItem.name
-														)}
-														{subItem.hostsBadge &&
-															expandedNav !== subItem.name && (
-																<HostsNavBadge
-																	total={hostsBadgeTotal}
-																	connected={hostsConnected}
+															if (subItem.children) {
+																if (subItem.href.startsWith("#")) {
+																	e.preventDefault();
+																}
+																setExpandedNav(
+																	expandedNav === subItem.name
+																		? null
+																		: subItem.name,
+																);
+															} else if (
+																!subItem.href.startsWith("/settings")
+															) {
+																setSidebarOpen(false);
+															}
+														}}
+													>
+														<subItem.icon className="mr-3 h-5 w-5 shrink-0" />
+														<span className="flex min-w-0 items-center gap-2 flex-1">
+															{subItem.licence ? (
+																<LicenceNavText
+																	edition={licenceNav.edition}
+																	status={licenceNav.status}
+																	active={isItemActive(subItem)}
+																/>
+															) : (
+																subItem.name
+															)}
+															{subItem.hostsBadge &&
+																expandedNav !== subItem.name && (
+																	<HostsNavBadge
+																		total={hostsBadgeTotal}
+																		connected={hostsConnected}
+																	/>
+																)}
+															{subItem.name === "Reporting" && alertStats && (
+																<div className="ml-2 flex items-center gap-0.5">
+																	{(alertStats.informational || 0) > 0 && (
+																		<span className="inline-flex items-center justify-center px-1.5 py-0.5 text-xs rounded bg-blue-100 text-blue-700 dark:bg-blue-900 dark:text-blue-200">
+																			{alertStats.informational}
+																		</span>
+																	)}
+																	{(alertStats.warning || 0) > 0 && (
+																		<span className="inline-flex items-center justify-center px-1.5 py-0.5 text-xs rounded bg-yellow-100 text-yellow-700 dark:bg-yellow-900 dark:text-yellow-200">
+																			{alertStats.warning}
+																		</span>
+																	)}
+																	{(alertStats.error || 0) > 0 && (
+																		<span className="inline-flex items-center justify-center px-1.5 py-0.5 text-xs rounded bg-orange-100 text-orange-700 dark:bg-orange-900 dark:text-orange-200">
+																			{alertStats.error}
+																		</span>
+																	)}
+																	{(alertStats.critical || 0) > 0 && (
+																		<span className="inline-flex items-center justify-center px-1.5 py-0.5 text-xs rounded bg-red-100 text-red-700 dark:bg-red-900 dark:text-red-200">
+																			{alertStats.critical}
+																		</span>
+																	)}
+																</div>
+															)}
+															{subItem.comingSoon && (
+																<span className="text-xs bg-secondary-100 dark:bg-secondary-600 text-secondary-600 dark:text-secondary-200 px-1.5 py-0.5 rounded">
+																	Soon
+																</span>
+															)}
+															{subItem.alpha && (
+																<span className="text-[10px] bg-purple-50 dark:bg-purple-900/50 text-purple-600 dark:text-purple-300 px-1 py-px rounded font-medium leading-tight">
+																	Alpha
+																</span>
+															)}
+															{subItem.beta && (
+																<span className="text-[10px] bg-blue-50 dark:bg-blue-900/50 text-blue-600 dark:text-blue-300 px-1 py-px rounded font-medium leading-tight">
+																	Beta
+																</span>
+															)}
+															{subItem.module && !hasModule(subItem.module) && (
+																<Lock
+																	className="h-3 w-3 shrink-0"
+																	aria-label="Not licensed"
 																/>
 															)}
-														{subItem.name === "Reporting" && alertStats && (
-															<div className="ml-2 flex items-center gap-0.5">
-																{(alertStats.informational || 0) > 0 && (
-																	<span className="inline-flex items-center justify-center px-1.5 py-0.5 text-xs rounded bg-blue-100 text-blue-700 dark:bg-blue-900 dark:text-blue-200">
-																		{alertStats.informational}
-																	</span>
-																)}
-																{(alertStats.warning || 0) > 0 && (
-																	<span className="inline-flex items-center justify-center px-1.5 py-0.5 text-xs rounded bg-yellow-100 text-yellow-700 dark:bg-yellow-900 dark:text-yellow-200">
-																		{alertStats.warning}
-																	</span>
-																)}
-																{(alertStats.error || 0) > 0 && (
-																	<span className="inline-flex items-center justify-center px-1.5 py-0.5 text-xs rounded bg-orange-100 text-orange-700 dark:bg-orange-900 dark:text-orange-200">
-																		{alertStats.error}
-																	</span>
-																)}
-																{(alertStats.critical || 0) > 0 && (
-																	<span className="inline-flex items-center justify-center px-1.5 py-0.5 text-xs rounded bg-red-100 text-red-700 dark:bg-red-900 dark:text-red-200">
-																		{alertStats.critical}
-																	</span>
-																)}
-															</div>
-														)}
-														{subItem.comingSoon && (
-															<span className="text-xs bg-secondary-100 dark:bg-secondary-600 text-secondary-600 dark:text-secondary-200 px-1.5 py-0.5 rounded">
-																Soon
-															</span>
-														)}
-														{subItem.alpha && (
-															<span className="text-[10px] bg-purple-50 dark:bg-purple-900/50 text-purple-600 dark:text-purple-300 px-1 py-px rounded font-medium leading-tight">
-																Alpha
-															</span>
-														)}
-														{subItem.beta && (
-															<span className="text-[10px] bg-blue-50 dark:bg-blue-900/50 text-blue-600 dark:text-blue-300 px-1 py-px rounded font-medium leading-tight">
-																Beta
-															</span>
-														)}
-														{subItem.module && !hasModule(subItem.module) && (
-															<Lock
-																className="h-3 w-3 shrink-0"
-																aria-label="Not licensed"
-															/>
-														)}
-														{subItem.children && (
-															<ChevronDown
-																className={`ml-auto h-4 w-4 shrink-0 text-secondary-400 transition-transform duration-200 ${
-																	expandedNav === subItem.name
-																		? "rotate-180"
-																		: ""
-																}`}
-															/>
-														)}
-													</span>
-												</Link>
-											</div>
-											{/* Expandable children (mobile) */}
-											{subItem.children && expandedNav === subItem.name && (
-												<ul className="ml-5 mt-0.5 space-y-0.5 border-l border-secondary-200/70 dark:border-white/10 pl-1">
-													{subItem.children.map((child) => (
-														<li key={child.name}>
-															{child.external ? (
-																<a
-																	href={child.href}
-																	target={
-																		child.href.startsWith("mailto:")
-																			? undefined
-																			: "_blank"
-																	}
-																	rel="noopener noreferrer"
-																	className={navSubClass(false, true)}
-																	onClick={() => setSidebarOpen(false)}
-																>
-																	{child.name}
-																</a>
-															) : (
-																<Link
-																	to={child.href}
-																	onMouseEnter={() => prefetchRoute(child.href)}
-																	className={navSubClass(
-																		isNavChildActive(location, subItem, child),
-																		true,
-																	)}
-																	onClick={() => setSidebarOpen(false)}
-																>
-																	<span>{child.name}</span>
-																	{child.hostsBadge && (
-																		<HostsNavBadge
-																			total={hostsBadgeTotal}
-																			connected={hostsConnected}
-																		/>
-																	)}
-																</Link>
+															{subItem.children && (
+																<ChevronDown
+																	className={`ml-auto h-4 w-4 shrink-0 text-secondary-400 transition-transform duration-200 ${
+																		expandedNav === subItem.name
+																			? "rotate-180"
+																			: ""
+																	}`}
+																/>
 															)}
-														</li>
-													))}
-												</ul>
-											)}
-										</div>
-									))}
+														</span>
+													</Link>
+												</div>
+												{/* Expandable children (mobile) */}
+												{subItem.children && expandedNav === subItem.name && (
+													<ul className="ml-5 mt-0.5 space-y-0.5 border-l border-secondary-200/70 dark:border-white/10 pl-1">
+														{subItem.children.map((child) => (
+															<li key={child.name}>
+																{child.external ? (
+																	<a
+																		href={child.href}
+																		target={
+																			child.href.startsWith("mailto:")
+																				? undefined
+																				: "_blank"
+																		}
+																		rel="noopener noreferrer"
+																		className={navSubClass(false, true)}
+																		onClick={() => setSidebarOpen(false)}
+																	>
+																		{child.name}
+																	</a>
+																) : (
+																	<Link
+																		to={child.href}
+																		onMouseEnter={() =>
+																			prefetchRoute(child.href)
+																		}
+																		className={navSubClass(
+																			isNavChildActive(
+																				location,
+																				subItem,
+																				child,
+																			),
+																			true,
+																		)}
+																		onClick={() => setSidebarOpen(false)}
+																	>
+																		<span>{child.name}</span>
+																		{child.hostsBadge && (
+																			<HostsNavBadge
+																				total={hostsBadgeTotal}
+																				connected={hostsConnected}
+																			/>
+																		)}
+																	</Link>
+																)}
+															</li>
+														))}
+													</ul>
+												)}
+											</div>
+										),
+									)}
 							</div>
 						</div>
 					);

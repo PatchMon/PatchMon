@@ -103,6 +103,7 @@ describe("licence nav pieces", () => {
 		);
 		rerender(<LicenceNavText edition="Community" status={null} />);
 		expect(screen.queryByTestId("licence-nav-status")).toBeNull();
+		expect(document.querySelector("a, button")).toBeNull();
 	});
 
 	it("shows a dot in the collapsed sidebar only for warnings", () => {
