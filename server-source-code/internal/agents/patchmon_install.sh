@@ -323,7 +323,7 @@ install_darwin() {
     [ -n "$MACHINE_ID" ] || error "Could not read IOPlatformUUID from ioreg"
     export MACHINE_ID
 
-    info "Starting PatchMon Agent Installation (macOS alpha)..."
+    info "Starting PatchMon Agent Installation (macOS)..."
     info "Server: $PATCHMON_URL"
     info "API ID: $(echo "$API_ID" | cut -c1-16)..."
     info "Machine ID: $(echo "$MACHINE_ID" | cut -c1-16)..."

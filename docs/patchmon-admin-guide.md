@@ -331,7 +331,7 @@ Auto-enrolment tokens and per-integration API credentials:
 - **Auto-enrolment tokens**: one-shot or long-lived tokens that let enrolment scripts register new hosts without a human in the loop. Each token can be scoped to specific host groups and flagged for integrations like Proxmox LXC or getHomepage.
 - **Integration-type tokens**: the scoped token model used by the integration `/api/*` routes, including `gethomepage` for the dashboard widget.
 
-##### macOS configuration profiles (alpha) {#macos-configuration-profile}
+##### macOS configuration profiles {#macos-configuration-profile}
 
 On the **Auto-Enrollment (Direct)** tab you can download a macOS configuration profile (`.mobileconfig`) for a direct host token (other token types are refused), to deploy through your MDM (Jamf, Intune, Kandji and similar) together with `PatchMonAgent.pkg`. Macs with the profile enrol themselves with that token when the agent starts. The profile also pre-approves the agent's background service, so users do not get a prompt they could decline.
 
@@ -579,7 +579,7 @@ The wizard has four steps:
 
 | Step | What happens |
 |------|--------------|
-| **1. Choose OS** | Pick Linux, FreeBSD, Windows, or macOS (alpha) |
+| **1. Choose OS** | Pick Linux, FreeBSD, Windows, or macOS |
 | **2. Host details** | Name the host, pick groups, toggle integrations |
 | **3. Copy command** | Copy the install one-liner, run it on the host |
 | **4. Connection** | The wizard waits for the agent to connect and report |
@@ -593,7 +593,7 @@ You pick one of four tiles:
 - **Linux**: Ubuntu, Debian, CentOS, RHEL, Rocky, Alma, Fedora, Alpine, etc.
 - **FreeBSD**: FreeBSD 13 / 14, including pfSense.
 - **Windows**: Windows 10/11 (amd64 or ARM64) and Windows Server 2019 / 2022 / 2025.
-- **macOS** (marked **Alpha**): macOS 13 Ventura or later. Apple silicon is tested; Intel Macs are untested. See [macOS hosts (alpha)](#adding-a-macos-host).
+- **macOS**: macOS 13 Ventura or later. Apple silicon is tested; Intel Macs are untested. See [macOS hosts](#adding-a-macos-host).
 
 The choice controls which install command the wizard generates and which download URL the server uses. You do **not** pick an architecture (amd64 / arm64 / arm / 386) here. The install script detects it automatically on the target host and downloads the matching binary.
 
@@ -663,7 +663,7 @@ On Windows the command is a PowerShell snippet that downloads the installer via 
 
 The Windows command must be run in an **elevated PowerShell** (Run as Administrator).
 
-#### macOS hosts (alpha) {#adding-a-macos-host}
+#### macOS hosts {#adding-a-macos-host}
 
 Macs need a PatchMon PRO licence with the macOS module. Without it, PatchMon refuses to create the Mac's host record and shows a message that this needs the macOS agent module, with a link to **Licence** settings for users who can manage the licence. See [Licence](#licence).
 
@@ -759,7 +759,7 @@ sudo rc-service patchmon-agent status
 Get-Service -Name PatchMonAgent
 ```
 
-**macOS (alpha):**
+**macOS:**
 
 ```bash
 /usr/local/libexec/patchmon/patchmon-agent service status
@@ -1129,7 +1129,7 @@ A copy-ready install command for this host, pre-populated with its API ID and AP
 - **Self-signed certificate (SSL bypass)**: Windows only.
 - **Use curl instead of Invoke-WebRequest**: Windows only, workaround for hosts where PowerShell's downloader is blocked.
 
-On a Mac (alpha) the tab also has a **macOS installer package** section with the package download and the enrolment code. The code needs the plaintext API key, so regenerate credentials first if the key shows as hashed. See [macOS hosts (alpha)](#adding-a-macos-host).
+On a Mac the tab also has a **macOS installer package** section with the package download and the enrolment code. The code needs the plaintext API key, so regenerate credentials first if the key shows as hashed. See [macOS hosts](#adding-a-macos-host).
 
 Click **Copy**. You're automatically moved to the **Waiting for Connection** screen, which polls until the agent connects and sends its first report. This is identical to step 4 of the Add Host wizard.
 
@@ -2043,9 +2043,9 @@ Agent updates are held while a patch run is queued, validating or running on the
 
 The terminal pane on Run Detail shows Windows Update and winget progress instead of `apt-get` output.
 
-#### macOS patching (alpha) {#macos-patching}
+#### macOS patching {#macos-patching}
 
-macOS hosts are patched from the same places as other hosts: Host Detail, the Packages page and the Patch wizard. macOS support is in alpha and needs a PatchMon PRO licence with the macOS module; see [Licence](#licence).
+macOS hosts are patched from the same places as other hosts: Host Detail, the Packages page and the Patch wizard. macOS support needs a PatchMon PRO licence with the macOS module; see [Licence](#licence).
 
 ##### What can be patched
 

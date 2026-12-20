@@ -20,7 +20,6 @@ import PageHeader, { HeaderTabs } from "../../components/layout/PageHeader";
 import MacLicenceNotice from "../../components/licence/MacLicenceNotice";
 import NoLicenceBadge from "../../components/licence/NoLicenceBadge";
 import { MacOSProfileDownload } from "../../components/macos/lazy";
-import AlphaBadge from "../../components/ui/AlphaBadge";
 import ModalPortal from "../../components/ui/ModalPortal";
 import Toggle from "../../components/ui/Toggle";
 import { useDialogFocus } from "../../components/ui/useDialogFocus";
@@ -983,7 +982,6 @@ const Integrations = () => {
 																<h5 className="text-sm font-medium text-secondary-900 dark:text-white">
 																	macOS configuration profile
 																</h5>
-																<AlphaBadge />
 															</div>
 															<MacOSProfileDownload
 																tokenId={token.id}
@@ -2296,7 +2294,7 @@ const Integrations = () => {
 													<span className="block text-sm font-medium text-secondary-700 dark:text-white">
 														macOS configuration profile
 													</span>
-													{macGate.locked ? <NoLicenceBadge /> : <AlphaBadge />}
+													{macGate.locked && <NoLicenceBadge />}
 												</div>
 												{macGate.locked ? (
 													<MacLicenceNotice

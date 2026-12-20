@@ -3957,7 +3957,7 @@ Before you enrol a host, make sure:
 - The target host's clock is correct. The installer checks this and will warn (or abort interactively) if the system time looks wrong. TLS and signed tokens will both fail silently if the clock drifts more than a few minutes.
 - On Linux / FreeBSD you have `root` access (or `sudo`). On Windows you have an elevated PowerShell (Run as Administrator). On macOS you have an administrator account.
 
-macOS support is in **alpha** and has its own install methods. See [Installing on macOS (alpha)](#installing-on-macos).
+macOS has its own install methods. See [Installing on macOS](#installing-on-macos).
 
 ### Step-by-Step Walkthrough
 
@@ -3967,7 +3967,7 @@ Navigate to **Inventory → Hosts** in the web UI and click **Add Host**. A four
 
 | Step | Label | What you do |
 |------|-------|-------------|
-| 1 | Choose OS | Pick Linux, FreeBSD, Windows, or macOS (alpha) |
+| 1 | Choose OS | Pick Linux, FreeBSD, Windows, or macOS |
 | 2 | Host details | Friendly name, host groups, optional integrations |
 | 3 | Copy command | Copy the generated install one-liner (on macOS, choose one of three install methods) |
 | 4 | Connection | Wait for the agent to check in |
@@ -3981,7 +3981,7 @@ Pick the OS of the target host. This determines which installer the server serve
 | **Linux** | POSIX shell script (`patchmon_install.sh`) | `patchmon-agent-linux-<arch>` |
 | **FreeBSD** | POSIX shell script (same as Linux, with `os=freebsd` query parameter) | `patchmon-agent-freebsd-<arch>` |
 | **Windows** | PowerShell script (`patchmon_install_windows.ps1`) | `patchmon-agent-windows-<arch>.exe` |
-| **macOS** (alpha) | POSIX shell script (same as Linux, with `os=darwin`), or the `PatchMonAgent.pkg` installer package | `patchmon-agent-darwin-<arch>` (the package carries a universal binary) |
+| **macOS** | POSIX shell script (same as Linux, with `os=darwin`), or the `PatchMonAgent.pkg` installer package | `patchmon-agent-darwin-<arch>` (the package carries a universal binary) |
 
 The **architecture is auto-detected at install time**: you do not pick it in the UI. The installer maps `uname -m` (or `PROCESSOR_ARCHITECTURE` on Windows) onto one of `amd64`, `arm64`, `arm`, or `386` and downloads the matching binary.
 
@@ -4091,9 +4091,7 @@ The wizard now shows the connection progress. It polls `/api/v1/ws/status/{apiId
 
 If you close the wizard before reaching **Done**, the enrolment still completes in the background. The host appears in the **Hosts** list with status "Pending" until the first report lands, then flips to "Active".
 
-### Installing on macOS (alpha) {#installing-on-macos}
-
-macOS support is in **alpha**. Expect rough edges, and report problems through the usual channels.
+### Installing on macOS {#installing-on-macos}
 
 The macOS agent is a PatchMon PRO module. Without a licence that includes it, the server refuses macOS enrolment, the macOS agent and installer package downloads, and patch runs on Macs with HTTP 402. See [Licensing (PatchMon PRO)](#18-licensing-patchmon-pro).
 
@@ -4239,7 +4237,7 @@ The alert type is `host_reenrolled`. It is on by default and routed to Internal 
 | `/etc/patchmon/appstore_lookup.json` | 24-hour cache of App Store version lookups |
 | `/Applications/PatchMon Agent.app` | Menu bar app (installer package only) |
 
-#### macOS limitations (alpha) {#macos-limitations}
+#### macOS limitations {#macos-limitations}
 
 - **Homebrew formulae and casks** are reported and patchable. Homebrew must be at `/opt/homebrew` or `/usr/local`. The agent runs `brew` as the user who owns the Homebrew prefix, never as root, with Homebrew's auto-update turned off, and refuses a prefix owned by root. It runs `brew update` itself at most every 6 hours. Homebrew taps are reported as repositories.
 - **Casks that install through a macOS installer package** (a `pkg` or `installer` step) are report-only, because the prefix owner cannot give them the administrator rights they ask for. Pinned formulae and casks are skipped.
@@ -4571,7 +4569,7 @@ This guide covers everything you need to manage the agent after installation: CL
 > **Data directory permissions (Windows).** The installer locks `C:\ProgramData\PatchMon\` and everything in it to `SYSTEM` and the local `Administrators` group, with inheritance disabled, so `config.yml` and `credentials.yml` cannot be read by other local users. The service re-applies this lock on every start, so an older install that was left world-readable is repaired automatically the next time the service runs.
 >
 > **Upgrading from a version before this hardening.** Auto-update replaces the binary but cannot undo the fact that a credential on disk may already have been read while the directory was world-readable. After upgrading a Windows host, re-run the install command (it re-applies the directory and file permissions) rather than relying on auto-update, and regenerate that host's API credentials from Settings so any key that could have been read is rotated.
-#### Key Facts: macOS (alpha)
+#### Key Facts: macOS
 
 | Property | Value |
 |----------|-------|
@@ -4585,7 +4583,7 @@ This guide covers everything you need to manage the agent after installation: CL
 | **Primary mode** | `patchmon-agent serve` (long-lived service) |
 | **Architectures** | arm64 (Apple silicon, tested), amd64 (Intel, untested). macOS 13 or later |
 
-The binary is not on the `PATH` unless the Terminal installer created the `/usr/local/bin/patchmon-agent` symlink, so the macOS examples in this chapter use the full path. See [Installing on macOS (alpha)](#installing-on-macos).
+The binary is not on the `PATH` unless the Terminal installer created the `/usr/local/bin/patchmon-agent` symlink, so the macOS examples in this chapter use the full path. See [Installing on macOS](#installing-on-macos).
 
 ### Agent Privilege Separation (Linux) {#agent-privilege-separation}
 
@@ -5384,7 +5382,7 @@ sudo pkill -f 'patchmon-agent serve' && sudo /usr/local/bin/patchmon-agent serve
 
 ---
 
-#### macOS launchd (alpha) {#macos-launchd}
+#### macOS launchd {#macos-launchd}
 
 On macOS the agent runs as a system LaunchDaemon with the label `net.patchmon.agent`. The installer writes the plist with `patchmon-agent service install`; do not edit it by hand, because the next `service install` rewrites it.
 
@@ -5425,7 +5423,7 @@ An agent that is not enrolled yet does not exit and respawn. It waits for creden
 
 On self-update the agent checks the new binary's code signature before it replaces the old one, then asks launchd to restart it. When the running agent is signed with an Apple Developer ID, the new binary must be signed by the same Apple team or the update is refused. An ad-hoc signed development build only requires a valid signature.
 
-For the **Background Items Added** notification, see [Installing on macOS (alpha)](#installing-on-macos).
+For the **Background Items Added** notification, see [Installing on macOS](#installing-on-macos).
 
 ---
 
@@ -5530,7 +5528,7 @@ The agent writes logs to two locations depending on the service manager:
 | **OpenRC** | ❌ | ✅ `/etc/patchmon/logs/patchmon-agent.log` |
 | **Crontab** | ❌ | ✅ `/etc/patchmon/logs/patchmon-agent.log` |
 | **Windows SCM** | ✅ Event Viewer (Application log, source `PatchMonAgent`) for service lifecycle events | ✅ `C:\ProgramData\PatchMon\patchmon-agent.log` |
-| **macOS launchd** (alpha) | ✅ `/Library/Logs/PatchMon/launchd.log` (standard output and error) | ✅ `/Library/Logs/PatchMon/agent.log` |
+| **macOS launchd** | ✅ `/Library/Logs/PatchMon/launchd.log` (standard output and error) | ✅ `/Library/Logs/PatchMon/agent.log` |
 
 #### Log File Details: Linux / FreeBSD
 
@@ -5831,7 +5829,7 @@ powershell.exe -ExecutionPolicy Bypass -File "$env:TEMP\patchmon-remove.ps1"
 
 `-OutFile` writes the script to disk byte for byte. Piping the response through `iex` makes Windows PowerShell 5.1 decode it as text first, which is a common source of parser errors.
 
-**macOS (alpha):** run the Linux / FreeBSD command above in Terminal. The script detects macOS and removes the LaunchDaemon, the binary, the menu bar app, the installer package receipts, `/etc/patchmon`, `/Library/Logs/PatchMon` and `/Library/Application Support/PatchMon`. It refuses to run while [enrolment is locked](#macos-enrolment-lock) by a profile. See [Uninstalling the PatchMon Agent](#uninstalling-the-patchmon-agent).
+**macOS:** run the Linux / FreeBSD command above in Terminal. The script detects macOS and removes the LaunchDaemon, the binary, the menu bar app, the installer package receipts, `/etc/patchmon`, `/Library/Logs/PatchMon` and `/Library/Application Support/PatchMon`. It refuses to run while [enrolment is locked](#macos-enrolment-lock) by a profile. See [Uninstalling the PatchMon Agent](#uninstalling-the-patchmon-agent).
 
 The Linux/FreeBSD script handles everything:
 - Stops the service (systemd, OpenRC, or crontab)
@@ -6090,7 +6088,7 @@ sudo patchmon-agent update-agent
 
 The installer detects the OS architecture via `PROCESSOR_ARCHITECTURE` / `PROCESSOR_ARCHITEW6432` and downloads the matching binary automatically. ARM64 devices get a native ARM64 binary rather than the x64 emulation fallback.
 
-#### Supported Architectures: macOS (alpha)
+#### Supported Architectures: macOS
 
 | Architecture | Binary Name | Common Devices |
 |-------------|-------------|----------------|
@@ -6138,7 +6136,7 @@ The Windows agent reports installed applications (read from the Windows registry
 
 FreeBSD base-system updates are detected via `freebsd-update fetch`.
 
-#### Supported Operating Systems: macOS (alpha)
+#### Supported Operating Systems: macOS
 
 | Version | Service Manager | Package Manager | Notes |
 |---|---|---|---|
@@ -6199,7 +6197,7 @@ The server-provided removal scripts delete everything the installer wrote:
 | Backup files (`*.backup.*`), only when `REMOVE_BACKUPS=1` is set | Backup `.exe.backup.*` files |
 | | Install path removed from system `PATH` |
 
-On **macOS** (alpha) the same shell script removes the `net.patchmon.agent` LaunchDaemon and its plist, running `patchmon-agent` processes, `/usr/local/libexec/patchmon/`, the `/usr/local/bin/patchmon-agent` symlink if it points at the agent, `/Applications/PatchMon Agent.app`, the `net.patchmon.agent.pkg` and `net.patchmon.agent.app.pkg` installer receipts, `/etc/patchmon/`, `/Library/Logs/PatchMon/` and `/Library/Application Support/PatchMon/`. `REMOVE_BACKUPS` has no effect on macOS, because everything is removed. A configuration profile deployed through MDM is not touched; remove it from your MDM.
+On **macOS** the same shell script removes the `net.patchmon.agent` LaunchDaemon and its plist, running `patchmon-agent` processes, `/usr/local/libexec/patchmon/`, the `/usr/local/bin/patchmon-agent` symlink if it points at the agent, `/Applications/PatchMon Agent.app`, the `net.patchmon.agent.pkg` and `net.patchmon.agent.app.pkg` installer receipts, `/etc/patchmon/`, `/Library/Logs/PatchMon/` and `/Library/Application Support/PatchMon/`. `REMOVE_BACKUPS` has no effect on macOS, because everything is removed. A configuration profile deployed through MDM is not touched; remove it from your MDM.
 
 The host record on the server is **not** removed by these scripts. Use the **Delete Host** button in the web UI (covered below).
 
@@ -6376,7 +6374,7 @@ sudo rm -rf /etc/patchmon/
 pgrep -f patchmon-agent
 ```
 
-#### macOS (alpha)
+#### macOS
 
 If the Mac's [enrolment is locked](#macos-enrolment-lock), remove the PatchMon profile through your MDM first: `service uninstall` and the remove script refuse to run while the lock is in place.
 
@@ -6520,7 +6518,7 @@ On Linux, these files are set to `600` permissions (read/write by owner only) to
 |------|-------------|---------|
 | **Configuration** | Linux: `/etc/patchmon/config.yml`  Windows: `C:\ProgramData\PatchMon\config.yml` | Agent settings, server URL, integrations |
 | **Credentials** | Linux: `/etc/patchmon/credentials.yml`  Windows: `C:\ProgramData\PatchMon\credentials.yml` | API ID and API Key for host authentication |
-| **Log File** | Linux: `/etc/patchmon/logs/patchmon-agent.log`  Windows: `C:\ProgramData\PatchMon\patchmon-agent.log`  macOS (alpha): `/Library/Logs/PatchMon/agent.log` | Agent log output |
+| **Log File** | Linux: `/etc/patchmon/logs/patchmon-agent.log`  Windows: `C:\ProgramData\PatchMon\patchmon-agent.log`  macOS: `/Library/Logs/PatchMon/agent.log` | Agent log output |
 | **Cron File** | `/etc/cron.d/patchmon-agent` | Scheduled reporting (fallback for non-systemd systems) |
 | **Host policy** | Linux: `/etc/patchmon/policy.yaml` | Root-owned policy for the privileged helper. The agent never writes it |
 | **Machine ID** | Linux: `/etc/patchmon/machine-id` | Machine ID recorded when the host was converted |

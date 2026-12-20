@@ -33,7 +33,6 @@ import { invalidateHostScope } from "../utils/queryScopes";
 import NoLicenceBadge from "./licence/NoLicenceBadge";
 import { MacOSPackageInstall, OptionToggle } from "./macos/lazy";
 import ServerUrlCorsWarning from "./ServerUrlCorsWarning";
-import AlphaBadge from "./ui/AlphaBadge";
 import ModalPortal from "./ui/ModalPortal";
 import Toggle from "./ui/Toggle";
 import { useDialogFocus } from "./ui/useDialogFocus";
@@ -554,11 +553,7 @@ const AddHostWizard = ({ isOpen, onClose, onSuccess }) => {
 							>
 								<SiApple className="h-12 w-12 text-secondary-700 dark:text-secondary-200 mb-2" />
 								<span className="text-sm font-medium">macOS</span>
-								{macGate.locked ? (
-									<NoLicenceBadge className="mt-1" />
-								) : (
-									<AlphaBadge className="mt-1" />
-								)}
+								{macGate.locked && <NoLicenceBadge className="mt-1" />}
 							</button>
 						</div>
 						<div className="flex justify-end pt-2">
@@ -727,8 +722,8 @@ const AddHostWizard = ({ isOpen, onClose, onSuccess }) => {
 				{step === 3 && createdHost && platform === MACOS_PLATFORM && (
 					<div className="space-y-4">
 						<p className="text-sm text-secondary-600 dark:text-white">
-							Choose how to install the agent on this Mac. macOS support is in
-							alpha. The wizard moves on by itself once the agent connects.
+							Choose how to install the agent on this Mac. The wizard moves on
+							by itself once the agent connects.
 						</p>
 						<ServerUrlCorsWarning enabled={isOpen} />
 						<OptionToggle
