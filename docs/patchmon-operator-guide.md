@@ -6142,7 +6142,7 @@ FreeBSD base-system updates are detected via `freebsd-update fetch`.
 |---|---|---|---|
 | macOS 13 Ventura and later | launchd (LaunchDaemon) | Homebrew (formulae and casks), Apple `softwareupdate` | arm64 tested, amd64 untested |
 
-macOS updates that need a reboot and installer-package casks are report-only, Mac App Store apps are not collected, and compliance scanning is not supported. See [macOS limitations](#macos-limitations).
+macOS updates that need a reboot and installer-package casks are report-only, updating Mac App Store apps is experimental, and compliance scanning (NIST mSCP) is report-only. See [macOS limitations](#macos-limitations).
 
 #### Resource Usage
 
