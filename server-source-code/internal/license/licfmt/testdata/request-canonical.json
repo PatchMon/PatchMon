@@ -1,0 +1,22 @@
+{
+  "type": "patchmon-licence-request",
+  "v": 1,
+  "install_id": "6b1d2f0e-8c4a-4e57-9a1b-3c2d4e5f6a7b",
+  "install_fingerprint": "9f2c4e6a8b0d1f3e5a7c9b1d3f5e7a9c0b2d4f6e8a1c3e5b7d9f0a2c4e6b8d1f",
+  "product_version": "2.2.0",
+  "accepted_kids": ["on-2026a"],
+  "accepted_doc_versions": [1, 2],
+  "hostname": "patchmon.example.internal",
+  "usage": {
+    "active_hosts_30d": 42,
+    "total_hosts": 45,
+    "active_users": 3,
+    "active_hosts_by_platform": {"darwin": 2, "freebsd": 1, "linux": 38, "windows": 1},
+    "by_module": {"macos": 2, "pmvas": 40},
+    "read_only_hosts": 3,
+    "read_only_since": "2026-12-12T09:30:00Z",
+    "read_only_warning_at": "2026-12-26T09:30:00Z",
+    "read_only_removal_at": "2027-01-11T09:30:00Z"
+  },
+  "generated_at": "2026-12-20T09:30:00Z"
+}

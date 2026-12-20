@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
 	buildSettingsNavigation,
+	isSettingsMenuPath,
 	settingsActiveHref,
 } from "../../components/settings/settingsNav";
 
@@ -172,5 +173,41 @@ describe("settingsActiveHref", () => {
 			"/settings/server-url",
 		);
 		expect(settingsActiveHref("/settings/users")).toBe("/settings/users");
+	});
+});
+
+describe("Automation under Settings > Server", () => {
+	it("lists Automation after Metrics for roles that saw it in the main menu", () => {
+		const server = names(
+			buildSettingsNavigation(
+				flags({
+					canManageSettings: true,
+					canManageLicense: true,
+					canViewAutomation: true,
+				}),
+			),
+		).Server;
+		expect(server.slice(-3)).toEqual(["Metrics", "Automation", "Licence"]);
+		expect(
+			names(buildSettingsNavigation(flags({ canViewAutomation: true }))).Server,
+		).toEqual(["Automation"]);
+	});
+
+	it("keeps Automation out of admin mode and away from other roles", () => {
+		expect(
+			names(
+				buildSettingsNavigation(
+					flags({ canViewAutomation: true, isAdminMode: true }),
+				),
+			).Server,
+		).toBeUndefined();
+		expect(names(buildSettingsNavigation(flags({}))).Server).toBeUndefined();
+	});
+
+	it("shows the settings menu on the Automation page", () => {
+		expect(isSettingsMenuPath("/automation")).toBe(true);
+		expect(isSettingsMenuPath("/settings/licence")).toBe(true);
+		expect(isSettingsMenuPath("/automationx")).toBe(false);
+		expect(isSettingsMenuPath("/hosts")).toBe(false);
 	});
 });
