@@ -1052,16 +1052,19 @@ func (s *Service) VerifyTrial(ctx context.Context, userID, code string) error {
 
 // RequestFile is the offline licence request an admin sends to PatchMon.
 type RequestFile struct {
-	Format              string     `json:"format"`
+	Type                string     `json:"type"`
+	V                   int        `json:"v"`
 	InstallID           string     `json:"install_id"`
 	InstallFingerprint  string     `json:"install_fingerprint"`
 	ProductVersion      string     `json:"product_version"`
 	AcceptedKids        []string   `json:"accepted_kids"`
 	AcceptedDocVersions []int      `json:"accepted_doc_versions"`
 	Hostname            string     `json:"hostname,omitempty"`
-	CreatedAt           string     `json:"created_at"`
 	Usage               *usageBody `json:"usage"`
+	GeneratedAt         string     `json:"generated_at"`
 }
+
+const requestFileType = "patchmon-licence-request"
 
 // BuildRequestFile builds the offline licence request for this context.
 func (s *Service) BuildRequestFile(ctx context.Context, hostname string) (*RequestFile, error) {
@@ -1069,18 +1072,23 @@ func (s *Service) BuildRequestFile(ctx context.Context, hostname string) (*Reque
 	if err != nil {
 		return nil, err
 	}
-	created, _ := licfmt.FormatTime(s.now().UTC().Truncate(time.Second))
+	return newRequestFile(d, hostname, s.now()), nil
+}
+
+func newRequestFile(d installDescriptor, hostname string, now time.Time) *RequestFile {
+	generated, _ := licfmt.FormatTime(now.UTC().Truncate(time.Second))
 	return &RequestFile{
-		Format:              "pmlic-request-1",
+		Type:                requestFileType,
+		V:                   1,
 		InstallID:           d.InstallID,
 		InstallFingerprint:  d.InstallFingerprint,
 		ProductVersion:      d.ProductVersion,
 		AcceptedKids:        d.AcceptedKids,
 		AcceptedDocVersions: d.AcceptedDocVersions,
 		Hostname:            hostname,
-		CreatedAt:           created,
 		Usage:               d.Usage,
-	}, nil
+		GeneratedAt:         generated,
+	}
 }
 
 // LoadEnvFile stores the licence named by PATCHMON_LICENSE_FILE when it changed; single-context only.
