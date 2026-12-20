@@ -13,7 +13,6 @@ import { useGlassSegmented } from "../../components/glass/useGlassSegmented";
 import MacLicenceNotice from "../../components/licence/MacLicenceNotice";
 import NoLicenceBadge from "../../components/licence/NoLicenceBadge";
 import { MacOSPackageInstall, OptionToggle } from "../../components/macos/lazy";
-import AlphaBadge from "../../components/ui/AlphaBadge";
 import ModalPortal from "../../components/ui/ModalPortal";
 import Toggle from "../../components/ui/Toggle";
 import { useDialogFocus } from "../../components/ui/useDialogFocus";
@@ -311,7 +310,7 @@ const CredentialsModal = ({ host, isOpen, onClose, plaintextApiKey }) => {
 									<h4 className="text-xs md:text-sm font-medium text-secondary-900 dark:text-white">
 										macOS installer package
 									</h4>
-									{macGate.locked ? <NoLicenceBadge /> : <AlphaBadge />}
+									{macGate.locked && <NoLicenceBadge />}
 								</div>
 								{macGate.locked ? (
 									<MacLicenceNotice

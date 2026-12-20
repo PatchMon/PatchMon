@@ -27,6 +27,12 @@ const VulnStats = ({ summary, goTo }) => {
 				label="Open CVEs"
 				short="CVEs"
 				value={<CountUp value={totals.cves ?? 0} />}
+				suffix={
+					totals.unconfirmed
+						? `+${totals.unconfirmed.toLocaleString("en-GB")} awaiting distro fix`
+						: undefined
+				}
+				keepSuffix
 				onClick={() => goTo("cves")}
 			/>
 			<StatPill

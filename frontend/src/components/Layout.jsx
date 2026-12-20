@@ -1329,11 +1329,6 @@ const Layout = ({ children }) => {
 																	Soon
 																</span>
 															)}
-															{subItem.alpha && (
-																<span className="text-[10px] bg-purple-50 dark:bg-purple-900/50 text-purple-600 dark:text-purple-300 px-1 py-px rounded font-medium leading-tight">
-																	Alpha
-																</span>
-															)}
 															{subItem.beta && (
 																<span className="text-[10px] bg-blue-50 dark:bg-blue-900/50 text-blue-600 dark:text-blue-300 px-1 py-px rounded font-medium leading-tight">
 																	Beta
@@ -1552,11 +1547,6 @@ const Layout = ({ children }) => {
 															{subItem.comingSoon && (
 																<span className="text-xs bg-secondary-100 dark:bg-secondary-600 text-secondary-600 dark:text-secondary-200 px-1.5 py-0.5 rounded">
 																	Soon
-																</span>
-															)}
-															{subItem.alpha && (
-																<span className="text-[10px] bg-purple-50 dark:bg-purple-900/50 text-purple-600 dark:text-purple-300 px-1 py-px rounded font-medium leading-tight">
-																	Alpha
 																</span>
 															)}
 															{subItem.beta && (

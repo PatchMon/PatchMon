@@ -3167,7 +3167,7 @@ All fields are optional. Only include fields you want to change.
 
 **Error:** `404 Not Found` if `tokenId` does not exist.
 
-#### Download macOS Configuration Profile (alpha)
+#### Download macOS Configuration Profile
 
 **Endpoint:** `POST /api/v1/auto-enrollment/tokens/{tokenId}/macos-profile`
 
@@ -3376,7 +3376,7 @@ X-API-KEY: def456ghi789
 |-----------|----------|-------------|
 | `force` | No | Set to `true` to enable force install mode |
 | `arch` | No | Architecture override (e.g. `amd64`, `arm64`); auto-detected if omitted |
-| `os` | No | `linux`, `freebsd`, `windows` or `darwin` (macOS, alpha). Any other value, or none, is inferred from the host's expected platform or reported OS |
+| `os` | No | `linux`, `freebsd`, `windows` or `darwin` (macOS). Any other value, or none, is inferred from the host's expected platform or reported OS |
 
 **Response:** `200 OK`. Plain text shell script with bootstrap token injected.
 
@@ -3400,7 +3400,7 @@ X-API-KEY: def456ghi789
 |-----------|----------|-------------|
 | `arch` | No | Architecture (e.g. `amd64`, `arm64`) |
 | `force` | No | Set to `binary` to force binary download |
-| `os` | No | `linux`, `freebsd`, `windows` or `darwin` (macOS, alpha). Inferred from the host if omitted |
+| `os` | No | `linux`, `freebsd`, `windows` or `darwin` (macOS). Inferred from the host if omitted |
 | `format` | No | `pkg` returns the macOS installer package instead of a binary. Only valid with `os=darwin` |
 
 **Response:** `200 OK`. Binary file or shell script. With `os=darwin&format=pkg`, the response is `PatchMonAgent.pkg` (`application/octet-stream`, `Content-Disposition: attachment; filename="PatchMonAgent.pkg"`), and `arch` is ignored because the package is universal.
@@ -3850,7 +3850,7 @@ All enrollment activity is logged:
 - `last_used_at` timestamp updated on each enrollment
 - Credential re-issues and refused re-enrolments are written to the server log with the host ID, token name and client IP, and the time of the latest re-issue is shown on the host's page
 
-### macOS Agent Endpoints (alpha)
+### macOS Agent Endpoints
 
 These endpoints back the macOS install methods in the web UI. They use the same JWT authentication as the token management endpoints. Every macOS-specific endpoint returns `403 Forbidden` with `{"error": "macOS agents are not enabled on this server"}` when macOS agents are disabled.
 
@@ -3948,9 +3948,9 @@ The event has the title `Host Re-enrolled - <friendly name>`, the message `Re-en
 | `GET` | `/api/v1/auto-enrollment/tokens/{tokenId}` | Get single token |
 | `PATCH` | `/api/v1/auto-enrollment/tokens/{tokenId}` | Update token |
 | `DELETE` | `/api/v1/auto-enrollment/tokens/{tokenId}` | Delete token |
-| `POST` | `/api/v1/auto-enrollment/tokens/{tokenId}/macos-profile` | Download a macOS configuration profile (alpha) |
-| `POST` | `/api/v1/hosts/{hostId}/enrollment-code` | Generate a macOS enrolment code (alpha) |
-| `GET` | `/api/v1/agent/macos-pkg` | Download the macOS installer package (alpha) |
+| `POST` | `/api/v1/auto-enrollment/tokens/{tokenId}/macos-profile` | Download a macOS configuration profile |
+| `POST` | `/api/v1/hosts/{hostId}/enrollment-code` | Generate a macOS enrolment code |
+| `GET` | `/api/v1/agent/macos-pkg` | Download the macOS installer package |
 
 #### Enrollment Endpoints (Token Authentication)
 
@@ -3966,7 +3966,7 @@ The event has the title `Host Re-enrolled - <friendly name>`, the message `Re-en
 | `GET` | `/api/v1/hosts/install` | Download installation script |
 | `GET` | `/api/v1/hosts/agent/download` | Download agent binary/script (`?os=darwin&format=pkg` for the macOS installer package) |
 | `POST` | `/api/v1/hosts/update` | Report host data |
-| `POST` | `/api/v1/hosts/reenrolment-notice` | Tell the current server that this Mac is being re-enrolled (alpha) |
+| `POST` | `/api/v1/hosts/reenrolment-notice` | Tell the current server that this Mac is being re-enrolled |
 
 #### Quick Reference: curl Examples
 

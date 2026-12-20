@@ -16,7 +16,7 @@ PatchMon's monitoring agent collects and reports package, system, hardware, and 
 **Windows** (amd64, 386):
 - Windows 10 / 11 / Server 2016+ (WinGet, Windows Update API, registry)
 
-**macOS** (arm64, amd64), alpha:
+**macOS** (arm64, amd64):
 - macOS 13 Ventura or later (Homebrew formulae and casks, `softwareupdate`). Apple silicon is tested; Intel is untested
 
 ## Installation
@@ -33,7 +33,7 @@ sudo mv patchmon-agent-linux-amd64 /usr/local/bin/patchmon-agent
 
 On **Windows**, download the `.exe` binary and place it in a suitable location (e.g. `C:\Program Files\PatchMon\`).
 
-On **macOS** (alpha), install with `PatchMonAgent.pkg` or the install command from your PatchMon server. The binary lives at `/usr/local/libexec/patchmon/patchmon-agent` and runs as the LaunchDaemon `net.patchmon.agent`, managed with `patchmon-agent enroll` and `patchmon-agent service install|uninstall|status`. See `packaging/macos/README.md` for building the package.
+On **macOS**, install with `PatchMonAgent.pkg` or the install command from your PatchMon server. The binary lives at `/usr/local/libexec/patchmon/patchmon-agent` and runs as the LaunchDaemon `net.patchmon.agent`, managed with `patchmon-agent enroll` and `patchmon-agent service install|uninstall|status`. See `packaging/macos/README.md` for building the package.
 
 ### From Source
 
