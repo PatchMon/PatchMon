@@ -20,7 +20,7 @@ export const MACOS_SCOPE_OPTIONS = [
 	{
 		key: "system_updates",
 		label: "macOS system updates",
-		hint: "Updates that need a reboot are report-only",
+		hint: "Updates that need a reboot install from System Settings or your MDM",
 	},
 ];
 

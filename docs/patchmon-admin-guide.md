@@ -2121,7 +2121,7 @@ Each package ends with a line the server uses to fill in the run's affected pack
 | `already up to date` | Nothing to upgrade |
 | `pinned in Homebrew` | Unpin it on the Mac (`brew unpin`) to patch it |
 | `cask installs through a macOS installer package and needs an administrator` | Update it on the Mac or through your MDM |
-| `requires a restart; install it from System Settings` | A macOS update that reboots the Mac |
+| `requires a restart; install it from System Settings or your MDM` | A macOS update that reboots the Mac |
 | `Homebrew is not usable: …` | No Homebrew at `/opt/homebrew` or `/usr/local`, or its prefix is owned by root |
 | `upgrade did not complete` | Homebrew ran but the package is still outdated |
 | `could not confirm upgrade` | The agent could not read the inventory after upgrading |
