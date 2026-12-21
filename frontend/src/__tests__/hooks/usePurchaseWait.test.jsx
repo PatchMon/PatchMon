@@ -252,6 +252,44 @@ describe("usePurchaseWait", () => {
 		expect(licenseAPI.getStatus).toHaveBeenCalledTimes(1);
 	});
 
+	it("keeps a refused refresh showing until the next attempt works", async () => {
+		licenseAPI.refresh.mockRejectedValueOnce({ response: { status: 429 } });
+		const { result } = setup();
+		await checkNow(result);
+		await advance(WAIT_POLL_MS * 3);
+		expect(licenseAPI.getStatus.mock.calls.length).toBeGreaterThan(1);
+		expect(result.current.problem).toMatch(/refreshed too often/);
+		await checkNow(result);
+		expect(result.current.problem).toBe("");
+	});
+
+	it("clears a refused refresh on dismiss", async () => {
+		licenseAPI.refresh.mockRejectedValueOnce({ response: { status: 429 } });
+		const { result } = setup();
+		await checkNow(result);
+		act(() => result.current.dismiss());
+		expect(result.current.problem).toBe("");
+		act(() => result.current.start());
+		await advance(WAIT_POLL_MS);
+		expect(result.current.problem).toBe("");
+	});
+
+	it.each([
+		[429, "check"],
+		[502, "refresh"],
+	])(
+		"after a refresh refused with %i, stops with the advice to %s",
+		async (status, advice) => {
+			licenseAPI.refresh.mockRejectedValueOnce({ response: { status } });
+			const { result } = setup();
+			await checkNow(result);
+			await advance(WAIT_LIMIT_MS);
+			expect(result.current.phase).toBe("stopped");
+			expect(result.current.problem).not.toBe("");
+			expect(result.current.advice).toBe(advice);
+		},
+	);
+
 	it("explains a refused refresh and keeps waiting", async () => {
 		licenseAPI.refresh.mockRejectedValue({ response: { status: 429 } });
 		const { result } = setup();

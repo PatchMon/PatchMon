@@ -1,4 +1,8 @@
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import {
+	useIsMutating,
+	useMutation,
+	useQueryClient,
+} from "@tanstack/react-query";
 import {
 	AlertTriangle,
 	Check,
@@ -1326,6 +1330,8 @@ const SettingsLicence = () => {
 			toast.error(licenseErrorMessage(err, "Could not refresh the licence")),
 	});
 
+	const refreshing = useIsMutating({ mutationKey: LICENSE_REFRESH_KEY }) > 0;
+
 	const release = useMutation({
 		mutationFn: (localOnly) => licenseAPI.release(localOnly),
 	});
@@ -1438,7 +1444,7 @@ const SettingsLicence = () => {
 			icon={RefreshCw}
 			label="Refresh licence now"
 			onClick={() => refresh.mutate()}
-			disabled={refresh.isPending || wait.checking}
+			disabled={refreshing || wait.checking}
 			spinning={refresh.isPending}
 		/>
 	) : null;

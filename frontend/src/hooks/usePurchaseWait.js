@@ -1,4 +1,4 @@
-import { useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useAuth } from "../contexts/AuthContext";
 import {
@@ -64,8 +64,13 @@ export const usePurchaseWait = () => {
 	const [phase, setPhase] = useState("idle");
 	const [checking, setChecking] = useState(false);
 	const [problem, setProblem] = useState("");
+	const [rateLimited, setRateLimited] = useState(false);
+	const { mutateAsync: refreshLicence } = useMutation({
+		mutationKey: LICENSE_REFRESH_KEY,
+		mutationFn: () => licenseAPI.refresh(),
+		networkMode: "always",
+	});
 	const waitRef = useRef(null);
-	const refreshingRef = useRef(false);
 	const permissionRef = useRef(hasPermission);
 	permissionRef.current = hasPermission;
 
@@ -79,22 +84,20 @@ export const usePurchaseWait = () => {
 		if (
 			wait.refreshDue &&
 			wait.refreshes < WAIT_MAX_REFRESHES &&
-			!refreshingRef.current &&
 			queryClient.isMutating({ mutationKey: LICENSE_REFRESH_KEY }) === 0 &&
 			canRefreshLicence(queryClient, permissionRef.current)
 		) {
-			refreshingRef.current = true;
 			wait.refreshDue = false;
 			wait.refreshes += 1;
 			try {
-				await licenseAPI.refresh();
+				await refreshLicence();
+				wait.refreshFailure = "";
+				wait.rateLimited = false;
 			} catch (error) {
-				failure =
-					error?.response?.status === 429
-						? "The licence was refreshed too often. Wait a few minutes, then check again."
-						: "The licence could not be refreshed.";
-			} finally {
-				refreshingRef.current = false;
+				wait.rateLimited = error?.response?.status === 429;
+				wait.refreshFailure = wait.rateLimited
+					? "The licence was refreshed too often. Wait a few minutes, then check again."
+					: "The licence could not be refreshed.";
 			}
 		}
 
@@ -122,13 +125,14 @@ export const usePurchaseWait = () => {
 
 		wait.busy = false;
 		setChecking(false);
-		setProblem(changed ? "" : failure);
+		setProblem(changed ? "" : wait.refreshFailure || failure);
+		setRateLimited(wait.rateLimited);
 		if (changed) {
 			waitRef.current = null;
 			setPhase("changed");
 			queryClient.invalidateQueries({ queryKey: LICENSE_QUERY_KEY });
 		}
-	}, [queryClient]);
+	}, [queryClient, refreshLicence]);
 
 	const checkNow = useCallback(() => {
 		if (!waitRef.current || waitRef.current.busy) return undefined;
@@ -148,10 +152,13 @@ export const usePurchaseWait = () => {
 			deadline: Date.now() + WAIT_LIMIT_MS,
 			refreshes: 0,
 			refreshDue: false,
+			refreshFailure: "",
+			rateLimited: false,
 			busy: false,
 		};
 		setChecking(false);
 		setProblem("");
+		setRateLimited(false);
 		setPhase("waiting");
 	}, [queryClient]);
 
@@ -159,6 +166,7 @@ export const usePurchaseWait = () => {
 		waitRef.current = null;
 		setChecking(false);
 		setProblem("");
+		setRateLimited(false);
 		setPhase("idle");
 	}, []);
 
@@ -207,7 +215,7 @@ export const usePurchaseWait = () => {
 		phase,
 		checking,
 		problem,
-		advice: stoppedAdvice(queryClient, hasPermission),
+		advice: rateLimited ? "check" : stoppedAdvice(queryClient, hasPermission),
 		start,
 		checkNow,
 		dismiss,

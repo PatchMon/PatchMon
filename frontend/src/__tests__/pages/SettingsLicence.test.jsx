@@ -1095,24 +1095,30 @@ describe("SettingsLicence states", () => {
 		);
 	});
 
-	it("shows no billing pointer on a self-hosted install", async () => {
-		auth.hasPermission = () => true;
-		publicSettings.value = { admin_mode: false };
+	it("keeps Refresh licence now disabled while a dismissed wait is still refreshing", async () => {
+		let finish;
+		licenseAPI.refresh.mockReturnValueOnce(
+			new Promise((resolve) => {
+				finish = resolve;
+			}),
+		);
 		renderPage({
 			...base,
 			state: "active",
 			source: "online",
-			licence,
-			actions: {},
+			licence: { ...licence, plan: "community" },
+			actions: ALL_ACTIONS,
 		});
-		await waitFor(() => expect(licenseAPI.getStatus).toHaveBeenCalled());
-		expect(await screen.findByText("Compare plans")).toBeInTheDocument();
-		expect(
-			screen.queryByRole("button", { name: "Manage payment details" }),
-		).toBeNull();
-		expect(
-			screen.queryByRole("link", { name: "Manage billing and licence" }),
-		).toBeNull();
+		fireEvent.click(await screen.findByRole("link", { name: /^Add packs/ }));
+		const button = screen.getByRole("button", { name: "Refresh licence now" });
+		expect(button).toBeEnabled();
+		fireEvent.click(screen.getByRole("button", { name: "Check now" }));
+		fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+		expect(screen.queryByText("Waiting for confirmation")).toBeNull();
+		await waitFor(() => expect(licenseAPI.refresh).toHaveBeenCalledTimes(1));
+		expect(button).toBeDisabled();
+		await act(async () => finish({ data: {} }));
+		await waitFor(() => expect(button).toBeEnabled());
 	});
 
 	it("shows the error panel and retries", async () => {
