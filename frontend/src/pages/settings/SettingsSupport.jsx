@@ -8,15 +8,12 @@ import {
 } from "../../components/licence/LicencePageState";
 import PortalButton from "../../components/licence/PortalButton";
 import PurchaseWait from "../../components/licence/PurchaseWait";
+import RegisterAction from "../../components/licence/RegisterAction";
 import { useLicenceAccount } from "../../hooks/useLicenceAccount";
 import { usePurchaseWait } from "../../hooks/usePurchaseWait";
 import { licenseSupportQuery } from "../../queries/pageQueries";
 import { licenseErrorMessage } from "../../utils/license";
-import {
-	supportAccess,
-	supportAllowanceText,
-	supportPlanLabel,
-} from "../../utils/supportAccess";
+import { supportAccess, supportPlanLabel } from "../../utils/supportAccess";
 
 const HELP_LINKS = [
 	{
@@ -82,11 +79,11 @@ const OpenCard = ({ access, href }) => (
 				className="h-5 w-5 text-primary-600 dark:text-primary-400"
 				aria-hidden="true"
 			/>
-			Support requests
+			Support tickets
 		</h2>
 		<div className="text-sm text-secondary-700 dark:text-secondary-200">
-			<p>{supportAllowanceText(access)}</p>
-			<p>Requests are raised in the PatchMon portal.</p>
+			<p className="font-medium">{access.text}</p>
+			<p>Tickets are raised in the PatchMon portal.</p>
 		</div>
 		<PortalButton href={href} primary>
 			Raise a request
@@ -94,7 +91,7 @@ const OpenCard = ({ access, href }) => (
 	</div>
 );
 
-const LockedCard = ({ canBuy, label, href, onBuy }) => (
+const LockedCard = ({ canBuy, children }) => (
 	<div
 		data-testid="support-locked"
 		className="card border border-dashed border-secondary-300 p-4 sm:p-6 flex flex-col gap-4 dark:border-secondary-500"
@@ -102,19 +99,15 @@ const LockedCard = ({ canBuy, label, href, onBuy }) => (
 		<div className="flex flex-wrap items-center gap-2">
 			<h2 className="flex items-center gap-2 text-lg font-medium text-secondary-500 dark:text-secondary-300">
 				<Lock className="h-5 w-5" aria-hidden="true" />
-				Support requests
+				Support tickets
 			</h2>
 			<span className="badge-secondary">Locked</span>
 		</div>
 		<p className="text-sm text-secondary-700 dark:text-secondary-200">
-			Raising a request needs a support plan.
+			Raising a ticket needs a support plan.
 			{!canBuy && " Ask your admin to add support."}
 		</p>
-		{canBuy && (
-			<PortalButton href={href} onClick={onBuy} primary>
-				{label}
-			</PortalButton>
-		)}
+		{canBuy && children}
 	</div>
 );
 
@@ -153,12 +146,22 @@ const SettingsSupport = () => {
 		return access.open ? (
 			<OpenCard access={access} href={linkTo("raiseRequest")} />
 		) : (
-			<LockedCard
-				canBuy={account.canManageLicence || account.canManageBilling}
-				label={supportPlanLabel(entitlements)}
-				href={linkTo("supportPlans")}
-				onBuy={wait.start}
-			/>
+			<LockedCard canBuy={account.canManageLicence || account.canManageBilling}>
+				{account.unregistered ? (
+					<RegisterAction
+						account={account}
+						label={supportPlanLabel(entitlements)}
+					/>
+				) : (
+					<PortalButton
+						href={linkTo("supportPlans")}
+						onClick={wait.start}
+						primary
+					>
+						{supportPlanLabel(entitlements)}
+					</PortalButton>
+				)}
+			</LockedCard>
 		);
 	};
 

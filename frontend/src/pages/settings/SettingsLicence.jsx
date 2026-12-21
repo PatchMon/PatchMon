@@ -81,11 +81,11 @@ import {
 	sourceLabel,
 	statusBadge,
 	statusSummary,
-	supportTierText,
 	usageText,
 	visibleLimits,
 } from "../../utils/licenceDisplay";
 import { LICENSE_QUERY_KEY, licenseErrorMessage } from "../../utils/license";
+import { supportAccess } from "../../utils/supportAccess";
 
 export const MAX_LICENCE_FILE_BYTES = 16 * 1024;
 
@@ -282,14 +282,30 @@ const Notice = ({ tone = "warning", children }) => {
 	);
 };
 
-const StatusDetails = ({ status, withLabel = false, withExtras = false }) => {
+const USABLE_STATES = ["active", "grace"];
+
+const StatusDetails = ({
+	status,
+	cloud,
+	withLabel = false,
+	withExtras = false,
+}) => {
 	const licence = status.licence;
 	const summary = statusSummary(status);
 	const community = licence?.plan === "community";
 	const displayLabel = licence ? licenceLabel(licence.label, licence.plan) : "";
 	const termEnd = community ? null : formatLicenceDate(licence?.term_end);
 	const documentEnd = formatLicenceDate(licence?.expires);
-	const supportText = licence ? supportTierText(status.support_tier) : null;
+	const supportText = licence
+		? supportAccess(
+				{
+					cloud,
+					trial: status.trial,
+					plan: USABLE_STATES.includes(status.state) ? licence.plan : undefined,
+				},
+				status.support_tier,
+			).text
+		: null;
 	const lastChecked = status.online?.last_ok;
 	const planLine = licence
 		? [licence.plan && `${licence.plan} plan`, licence.customer]
@@ -365,7 +381,7 @@ const StatusDetails = ({ status, withLabel = false, withExtras = false }) => {
 	);
 };
 
-const StatusCard = ({ status, onRelease, releasing }) => {
+const StatusCard = ({ status, cloud, onRelease, releasing }) => {
 	const toast = useToast();
 	const [copied, setCopied] = useState(false);
 	const badge = statusBadge(status);
@@ -397,7 +413,7 @@ const StatusCard = ({ status, onRelease, releasing }) => {
 				{mode && <span className="badge-primary">{mode}</span>}
 			</div>
 
-			<StatusDetails status={status} withLabel />
+			<StatusDetails status={status} cloud={cloud} withLabel />
 
 			{flags
 				.filter((flag) => FLAG_TEXT[flag])
@@ -560,7 +576,7 @@ const StatusCard = ({ status, onRelease, releasing }) => {
 
 const TABLE_LIMITS = ["pmvas", "pmvas_scans_day", "pmvas_live"];
 
-const StatusBar = ({ status, onApply, canApply, onBuy, portalBase }) => {
+const StatusBar = ({ status, cloud, onApply, canApply, onBuy, portalBase }) => {
 	const toast = useToast();
 	const [copied, setCopied] = useState(false);
 	const badge = statusBadge(status);
@@ -662,7 +678,7 @@ const StatusBar = ({ status, onApply, canApply, onBuy, portalBase }) => {
 				</div>
 			</div>
 
-			<StatusDetails status={status} withExtras />
+			<StatusDetails status={status} cloud={cloud} withExtras />
 
 			{pillLimits.length > 0 && (
 				<div className={statPillGridClass(pillLimits.length)}>
@@ -1426,6 +1442,7 @@ const SettingsLicence = () => {
 				<PurchaseWait wait={wait} />
 				<StatusCard
 					status={viewStatus}
+					cloud={account.cloud}
 					onRelease={handleRelease}
 					releasing={release.isPending}
 				/>
@@ -1484,6 +1501,7 @@ const SettingsLicence = () => {
 
 			<StatusBar
 				status={viewStatus}
+				cloud={account.cloud}
 				onApply={() => setApplying(true)}
 				canApply={canApply}
 				onBuy={buy}

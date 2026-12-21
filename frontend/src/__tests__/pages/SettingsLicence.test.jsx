@@ -27,7 +27,10 @@ const toast = vi.hoisted(() => ({
 	info: vi.fn(),
 }));
 const confirm = vi.hoisted(() => vi.fn());
-const auth = vi.hoisted(() => ({ hasPermission: () => false }));
+const auth = vi.hoisted(() => ({
+	hasPermission: () => false,
+	tenant: { host: "acme.cloud.example.invalid" },
+}));
 const publicSettings = vi.hoisted(() => ({ value: { admin_mode: false } }));
 
 vi.mock("../../contexts/ToastContext", () => ({ useToast: () => toast }));
@@ -526,11 +529,31 @@ describe("SettingsLicence states", () => {
 			licence,
 			support_tier: "priority",
 		});
-		expect(await screen.findByText("Support: Priority")).toBeInTheDocument();
+		expect(
+			await screen.findByText(
+				"Priority Support, unlimited tickets, 4-hour response in business hours",
+			),
+		).toBeInTheDocument();
 		unmount();
 		renderPage({ ...base, state: "active", source: "online", licence });
 		await screen.findByText("Active");
-		expect(screen.queryByText(/^Support:/)).toBeNull();
+		expect(
+			screen.queryByText(
+				/support tickets|^Priority Support,|^Standard Support,|^Community support$/,
+			),
+		).toBeNull();
+	});
+
+	it("states no support allowance for an MSP licence that has ended", async () => {
+		renderPage({
+			...base,
+			state: "read_only",
+			source: "online",
+			licence: { ...licence, plan: "msp" },
+			support_tier: null,
+		});
+		await screen.findByText("Read-only");
+		expect(screen.queryByText(/support tickets/)).toBeNull();
 	});
 
 	it("labels the free licence Community Registered and an unlicensed install Community", async () => {
@@ -572,7 +595,11 @@ describe("SettingsLicence states", () => {
 	it("shows no support tier on a Community install", async () => {
 		renderPage({ ...base, support_tier: "community" });
 		await screen.findByText("Compare plans");
-		expect(screen.queryByText(/^Support:/)).toBeNull();
+		expect(
+			screen.queryByText(
+				/support tickets|^Priority Support,|^Standard Support,|^Community support$/,
+			),
+		).toBeNull();
 	});
 
 	it("does not call a paid licence with one scan a day free", async () => {
@@ -943,7 +970,11 @@ describe("SettingsLicence states", () => {
 			managed: true,
 			licence: { ...licence, plan: "cloud_free" },
 			seats: { ...base.seats, max_hosts: 10 },
+			support_tier: "community",
 		});
+		expect(
+			await screen.findByText("6 support tickets a year, best effort"),
+		).toBeInTheDocument();
 		expect(
 			await screen.findByText(
 				"Your plan includes 10 hosts. Add packs to cover more.",
@@ -951,7 +982,7 @@ describe("SettingsLicence states", () => {
 		).toBeInTheDocument();
 		expect(screen.getByRole("link", { name: /Add packs/ })).toHaveAttribute(
 			"href",
-			"https://portal.patchmon.net/patchmon/go/add-packs?workspace=localhost",
+			"https://portal.patchmon.net/patchmon/go/add-packs?workspace=acme.cloud.example.invalid",
 		);
 	});
 

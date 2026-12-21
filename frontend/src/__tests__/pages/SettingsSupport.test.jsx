@@ -1,12 +1,15 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const auth = vi.hoisted(() => ({ permissions: [] }));
+const auth = vi.hoisted(() => ({ permissions: [], host: "" }));
 const settings = vi.hoisted(() => ({ value: {} }));
 
 vi.mock("../../contexts/AuthContext", () => ({
-	useAuth: () => ({ hasPermission: (p) => auth.permissions.includes(p) }),
+	useAuth: () => ({
+		hasPermission: (p) => auth.permissions.includes(p),
+		tenant: { host: auth.host },
+	}),
 }));
 vi.mock("../../contexts/SettingsContext", () => ({
 	useSettings: () => ({ settings: settings.value }),
@@ -23,6 +26,7 @@ vi.mock("../../utils/api", async (orig) => ({
 
 import SettingsSupport from "../../pages/settings/SettingsSupport";
 import { licenseAPI } from "../../utils/api";
+import { SIGNUP_STATE_KEY } from "../../utils/licenceSignup";
 
 const GO = "https://portal.patchmon.net/patchmon/go";
 
@@ -57,6 +61,7 @@ const expectHelpLinks = () => {
 describe("SettingsSupport", () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
+		auth.host = "acme.cloud.example.invalid";
 		auth.permissions = ["can_use_support"];
 		settings.value = { admin_mode: false };
 		licenseAPI.getStatus.mockResolvedValue({ data: {} });
@@ -69,7 +74,7 @@ describe("SettingsSupport", () => {
 		expect(link).toHaveAttribute("target", "_blank");
 		expect(link).toHaveAttribute("rel", "noopener noreferrer");
 		expect(
-			screen.getByText("Your plan includes 6 support requests a year."),
+			screen.getByText("Standard Support, 6 tickets a year"),
 		).toBeInTheDocument();
 		expect(screen.queryByRole("textbox")).toBeNull();
 		expect(screen.queryByTestId("support-locked")).toBeNull();
@@ -87,11 +92,14 @@ describe("SettingsSupport", () => {
 		);
 		expect(
 			await screen.findByRole("link", { name: /^Raise a request/ }),
-		).toHaveAttribute("href", `${GO}/raise-request?workspace=localhost`);
+		).toHaveAttribute(
+			"href",
+			`${GO}/raise-request?workspace=acme.cloud.example.invalid`,
+		);
 	});
 
 	it.each([
-		["can_manage_license", { state: "unlicensed" }, "See support plans"],
+		["can_manage_license", { plan: "community" }, "See support plans"],
 		["can_manage_billing", { plan: "community" }, "See support plans"],
 		["can_manage_billing", { plan: "pro" }, "Add support"],
 	])("offers %s with %o: %s", async (permission, entitlements, label) => {
@@ -105,6 +113,50 @@ describe("SettingsSupport", () => {
 		expect(screen.queryByText(/Ask your admin/)).toBeNull();
 		fireEvent.click(link);
 		expect(screen.getByText("Waiting for confirmation")).toBeInTheDocument();
+	});
+
+	it("starts the signup from See support plans on an unregistered server", async () => {
+		auth.permissions = ["can_use_support", "can_manage_license"];
+		licenseAPI.getStatus.mockResolvedValue({
+			data: { install: { install_id: "inst-1" }, seats: {} },
+		});
+		const assign = vi.fn();
+		const original = window.location;
+		Object.defineProperty(window, "location", {
+			configurable: true,
+			value: { ...original, origin: "https://pm.example.invalid", assign },
+		});
+		try {
+			renderPage({ state: "unlicensed" }, null);
+			const button = await screen.findByRole("button", {
+				name: "See support plans",
+			});
+			await waitFor(() => expect(button).toBeEnabled());
+			fireEvent.click(button);
+			const url = new URL(assign.mock.calls[0][0]);
+			expect(url.pathname).toBe("/customer-signup");
+			expect(url.searchParams.get("install")).toBe("inst-1");
+			expect(document.querySelector('a[href*="/patchmon/go/"]')).toBeNull();
+		} finally {
+			Object.defineProperty(window, "location", {
+				configurable: true,
+				value: original,
+			});
+			sessionStorage.removeItem(SIGNUP_STATE_KEY);
+		}
+	});
+
+	it("gives an unregistered billing-only user a sentence and no button", async () => {
+		auth.permissions = ["can_use_support", "can_manage_billing"];
+		renderPage({ state: "unlicensed" }, null);
+		expect(
+			await screen.findByText(
+				"Someone who can manage the licence needs to register this server first.",
+			),
+		).toBeInTheDocument();
+		expect(screen.queryByRole("button")).toBeNull();
+		expect(document.querySelector('a[href*="/patchmon/go/"]')).toBeNull();
+		expect(licenseAPI.getStatus).not.toHaveBeenCalled();
 	});
 
 	it("tells everyone else to ask their admin, with no purchase link", async () => {

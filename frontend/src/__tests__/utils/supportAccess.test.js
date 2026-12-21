@@ -1,60 +1,65 @@
 import { describe, expect, it } from "vitest";
-import {
-	supportAccess,
-	supportAllowanceText,
-	supportPlanLabel,
-} from "../../utils/supportAccess";
+import { supportAccess, supportPlanLabel } from "../../utils/supportAccess";
 
-const YEARLY = "Your plan includes 6 support requests a year.";
-const UNLIMITED = "Your plan includes unlimited support requests.";
+const PRIORITY =
+	"Priority Support, unlimited tickets, 4-hour response in business hours";
+const INCLUDED = "Support tickets are included in your plan";
+const paid = { cloud: true, plan: "cloud_paid" };
 
 describe("supportAccess", () => {
 	it.each([
-		["Unregistered", { state: "unlicensed" }, null],
-		["Community Registered", { plan: "community" }, "community"],
-		["PRO with community support", { plan: "pro" }, "community"],
-		["PRO with no tier", { plan: "pro" }, null],
-		["PRO with an unknown tier", { plan: "pro" }, "gold"],
-		["Trial", { plan: "trial", trial: true }, "community"],
+		["Unregistered", { state: "unlicensed" }, null, null],
 		[
-			"Trial that reports a paid tier",
-			{ plan: "pro", trial: true },
-			"priority",
+			"Community Registered",
+			{ plan: "community" },
+			"community",
+			"Community support",
 		],
-		["Enterprise with no tier", { plan: "enterprise" }, null],
-		["nothing known", undefined, undefined],
-	])("locks %s", (_name, entitlements, tier) => {
-		expect(supportAccess(entitlements, tier).open).toBe(false);
+		["PRO, community tier", { plan: "pro" }, "community", "Community support"],
+		["PRO, no tier", { plan: "pro" }, null, null],
+		["PRO, unknown tier", { plan: "pro" }, "gold", null],
+		["Trial", { plan: "trial", trial: true }, "standard", null],
+		["Trial, paid tier", { plan: "pro", trial: true }, "priority", null],
+		["nothing known", undefined, undefined, null],
+	])("locks %s", (_name, plan, tier, text) => {
+		expect(supportAccess(plan, tier)).toEqual({ open: false, text });
 	});
 
 	it.each([
-		["Standard", { plan: "pro" }, "standard", YEARLY],
-		["Priority", { plan: "pro" }, "priority", UNLIMITED],
-		["MSP", { plan: "msp" }, "priority", UNLIMITED],
-		["MSP with no tier", { plan: "msp" }, null, UNLIMITED],
 		[
-			"Cloud Free, which reports tier community",
+			"Standard",
+			{ plan: "pro" },
+			"standard",
+			"Standard Support, 6 tickets a year",
+		],
+		["Priority", { plan: "pro" }, "priority", PRIORITY],
+		["MSP, priority", { plan: "msp" }, "priority", PRIORITY],
+		["MSP, standard", { plan: "msp" }, "standard", "Unlimited support tickets"],
+		["MSP, no tier", { plan: "msp" }, null, "Unlimited support tickets"],
+		[
+			"Cloud Free",
 			{ cloud: true, plan: "cloud_free" },
 			"community",
-			"Your plan includes 6 support requests a year, answered on a best-effort basis.",
+			"6 support tickets a year, best effort",
 		],
-		["Cloud paid", { cloud: true, plan: "cloud_paid" }, "standard", UNLIMITED],
 		[
-			"Cloud with an unknown plan",
+			"Cloud paid, standard",
+			paid,
+			"standard",
+			"Unlimited support tickets, 1 business day response",
+		],
+		["Cloud paid, priority", paid, "priority", PRIORITY],
+		["Cloud paid, community", paid, "community", "Unlimited support tickets"],
+		["Cloud paid, no tier", paid, null, "Unlimited support tickets"],
+		[
+			"Cloud, unknown plan",
 			{ cloud: true, plan: "other" },
-			"community",
-			"Your plan includes support requests.",
+			"priority",
+			INCLUDED,
 		],
-		[
-			"Cloud with no plan",
-			{ cloud: true },
-			null,
-			"Your plan includes support requests.",
-		],
-	])("opens %s", (_name, entitlements, tier, text) => {
-		const access = supportAccess(entitlements, tier);
-		expect(access.open).toBe(true);
-		expect(supportAllowanceText(access)).toBe(text);
+		["Cloud, no plan", { cloud: true }, "standard", INCLUDED],
+	])("opens %s", (_name, plan, tier, text) => {
+		expect(supportAccess(plan, tier)).toEqual({ open: true, text });
 	});
 });
 

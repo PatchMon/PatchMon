@@ -459,7 +459,7 @@ On a self-hosted install the page has these parts.
   - **Claim code**: paste or type a claim code from the PatchMon portal and click **Install**. PatchMon shows what the code installs and asks you to confirm, as described below.
 - **Buy PRO** takes you to the PatchMon client portal (see *Getting a licence from the portal* below). Once a licence is installed, this becomes **Manage in portal**, which opens the client portal in a new tab.
 
-Under the status bar: the customer, the term end (not on a Community plan licence, which does not end), how long the current copy is valid and when it was last checked, the grace period left, your support tier (**Support: Community**, **Support: Standard** or **Support: Priority**, when the licence service reports it) and the end of your licence key. Other licence limits, such as **macOS agents** on a licence without the shared allowance, show as tiles. Warnings about the licence appear here too, including the over-limit notice: when the shared allowance is exceeded, the page says "Hosts with CVE scanning or macOS are over your licence's allowance: extra hosts aren't scanned. Add a pack to cover more." with a link to the PatchMon client portal.
+Under the status bar: the customer, the term end (not on a Community plan licence, which does not end), how long the current copy is valid and when it was last checked, the grace period left, the support your plan includes, in the same words as the [Support](#support-page) page (**Community support** when it has no paid support) and the end of your licence key. Other licence limits, such as **macOS agents** on a licence without the shared allowance, show as tiles. Warnings about the licence appear here too, including the over-limit notice: when the shared allowance is exceeded, the page says "Hosts with CVE scanning or macOS are over your licence's allowance: extra hosts aren't scanned. Add a pack to cover more." with a link to the PatchMon client portal.
 
 **Unlock security on 25 hosts for free** (Community and Community Registered). Registering the server for free unlocks CVE scanning and the macOS agent on 25 hosts; patching stays free on unlimited hosts. On Community the button is **Register free**. On Community Registered it is **Add packs**, which opens the client portal in a new tab, where you can buy packs of 10 hosts.
 
@@ -511,11 +511,13 @@ Shows the name of your plan and the buttons for it. Prices, invoices and card de
 
 | Your plan | What the page offers |
 |---|---|
-| Community, not registered | **Register to connect**, which registers this server for free, as **Register free** does on the Licence page. It needs `can_manage_license` as well; without it, the page asks you to contact someone who can manage the licence |
+| Community, not registered | **Register to connect**, which registers this server for free, as **Register free** does on the Licence page. It needs `can_manage_license` as well; without it, the page says that someone who can manage the licence needs to register the server first |
 | Community Registered | **Buy packs** |
 | Any other self-hosted licence | **Open in portal**, **Payment methods** and **Invoices** |
 | Cloud Free | **Add packs** |
 | Any other Cloud plan | **Open in portal**, **Payment methods** and **Invoices** |
+
+The portal shows payment methods and invoices only to your company's Primary or Billing contact; anyone else is told to ask their main contact.
 
 PatchMon Cloud accounts still paid by card through our previous payment provider see **Manage payment details** instead, until they move to the client portal.
 
@@ -528,16 +530,19 @@ PatchMon Cloud accounts still paid by card through our previous payment provider
 
 Shows what support your plan includes. **Raise a request** opens the PatchMon client portal in a new tab; PatchMon itself sends no message.
 
-| Your plan | Support requests |
+| Your plan | What the page says |
 |---|---|
 | Community and Community Registered | Locked |
 | PRO without paid support, and trials | Locked |
-| Standard support | 6 a year |
-| Priority support, and MSP | Unlimited |
-| Cloud Free | 6 a year, on a best-effort basis |
-| Cloud paid | Unlimited |
+| Standard support (self-hosted) | **Standard Support, 6 tickets a year** |
+| Priority support | **Priority Support, unlimited tickets, 4-hour response in business hours** |
+| MSP without Priority support | **Unlimited support tickets** |
+| Cloud Free | **6 support tickets a year, best effort** |
+| Cloud paid | **Unlimited support tickets, 1 business day response** |
 
-When requests are locked, users with `can_manage_license` or `can_manage_billing` see **See support plans** or **Add support**, which open the client portal. Everyone else is told to ask their admin to add support.
+The Licence page shows the same words for the same plan.
+
+When support is locked, users with `can_manage_license` or `can_manage_billing` see **See support plans** or **Add support**, which open the client portal. On a server that is not registered, **See support plans** starts the free registration first; it needs `can_manage_license`, and without it the page says that someone who can manage the licence needs to register the server. Everyone else is told to ask their admin to add support.
 
 Links to the documentation and to Discord are always on the page, whatever your plan.
 

@@ -3,11 +3,14 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const auth = vi.hoisted(() => ({ permissions: [] }));
+const auth = vi.hoisted(() => ({ permissions: [], host: "" }));
 const settings = vi.hoisted(() => ({ value: {} }));
 
 vi.mock("../../contexts/AuthContext", () => ({
-	useAuth: () => ({ hasPermission: (p) => auth.permissions.includes(p) }),
+	useAuth: () => ({
+		hasPermission: (p) => auth.permissions.includes(p),
+		tenant: { host: auth.host },
+	}),
 }));
 vi.mock("../../contexts/SettingsContext", () => ({
 	useSettings: () => ({ settings: settings.value }),
@@ -70,6 +73,7 @@ const withAssign = async (run) => {
 describe("SettingsBilling", () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
+		auth.host = "acme.cloud.example.invalid";
 		auth.permissions = ["can_manage_billing"];
 		settings.value = { admin_mode: false, client_portal_url: PORTAL };
 		licenseAPI.getStatus.mockResolvedValue({
@@ -133,12 +137,38 @@ describe("SettingsBilling", () => {
 	it("tells a billing-only user who can register the server, with no dead button", async () => {
 		renderPage({ state: "unlicensed" });
 		expect(
-			await screen.findByText(/Ask someone who can manage the licence/),
+			await screen.findByText(
+				"Someone who can manage the licence needs to register this server first.",
+			),
 		).toBeInTheDocument();
 		expect(
 			screen.queryByRole("button", { name: "Register to connect" }),
 		).toBeNull();
+		expect(screen.queryByRole("link")).toBeNull();
 		expect(licenseAPI.getStatus).not.toHaveBeenCalled();
+	});
+
+	it("names the Cloud workspace, not the custom domain the page is opened on", async () => {
+		settings.value = {
+			admin_mode: true,
+			billing_portal: true,
+			client_portal_url: PORTAL,
+		};
+		const original = window.location;
+		Object.defineProperty(window, "location", {
+			configurable: true,
+			value: { ...original, hostname: "patching.customer.example" },
+		});
+		try {
+			renderPage({ state: "active", cloud: true, plan: "cloud_free" });
+			await screen.findByRole("link", { name: /^Add packs/ });
+			expectPortalLink(/^Add packs/, `${GO}/add-packs?workspace=${auth.host}`);
+		} finally {
+			Object.defineProperty(window, "location", {
+				configurable: true,
+				value: original,
+			});
+		}
 	});
 
 	it("offers Add packs on Cloud Free", async () => {
@@ -149,7 +179,10 @@ describe("SettingsBilling", () => {
 		};
 		renderPage({ state: "active", cloud: true, plan: "cloud_free" });
 		await screen.findByRole("link", { name: /^Add packs/ });
-		expectPortalLink(/^Add packs/, `${GO}/add-packs?workspace=localhost`);
+		expectPortalLink(
+			/^Add packs/,
+			`${GO}/add-packs?workspace=acme.cloud.example.invalid`,
+		);
 	});
 
 	it("opens the portal on paid Cloud, not the payment provider", async () => {
@@ -161,7 +194,10 @@ describe("SettingsBilling", () => {
 		renderPage({ state: "active", cloud: true, plan: "cloud_paid" });
 		await screen.findByRole("link", { name: /^Open in portal/ });
 		expectPortalLink(/^Open in portal/, PORTAL);
-		expectPortalLink(/^Invoices/, `${GO}/invoices?workspace=localhost`);
+		expectPortalLink(
+			/^Invoices/,
+			`${GO}/invoices?workspace=acme.cloud.example.invalid`,
+		);
 		expect(
 			screen.queryByRole("button", { name: "Manage payment details" }),
 		).toBeNull();

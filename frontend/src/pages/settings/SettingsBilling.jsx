@@ -6,16 +6,13 @@ import {
 } from "../../components/licence/LicencePageState";
 import PortalButton from "../../components/licence/PortalButton";
 import PurchaseWait from "../../components/licence/PurchaseWait";
+import RegisterAction from "../../components/licence/RegisterAction";
 import { useToast } from "../../contexts/ToastContext";
 import { useLicenceAccount } from "../../hooks/useLicenceAccount";
 import { usePurchaseWait } from "../../hooks/usePurchaseWait";
 import { billingAPI } from "../../utils/api";
 import { COMMUNITY_PLAN, editionBadge } from "../../utils/edition";
-import {
-	installUsage,
-	portalBaseURL,
-	startSignup,
-} from "../../utils/licenceSignup";
+import { portalBaseURL } from "../../utils/licenceSignup";
 import { licenseErrorMessage } from "../../utils/license";
 
 const Card = ({ plan, text, children }) => (
@@ -63,50 +60,6 @@ const PaymentProviderCard = ({ plan }) => {
 	);
 };
 
-const RegisterCard = ({ plan, account }) => {
-	const { canManageLicence, settings, status, statusQuery } = account;
-	const text =
-		"Register this server for free to connect it to the PatchMon portal, where billing is managed.";
-	if (!canManageLicence) {
-		return (
-			<Card
-				plan={plan}
-				text={`${text} Ask someone who can manage the licence to register it.`}
-			/>
-		);
-	}
-	if (statusQuery.error && !status) {
-		return (
-			<LicencePageError
-				title="Error loading licence"
-				message={licenseErrorMessage(
-					statusQuery.error,
-					"The licence status could not be loaded.",
-				)}
-				onRetry={() => statusQuery.refetch()}
-			/>
-		);
-	}
-	return (
-		<Card plan={plan} text={text}>
-			<button
-				type="button"
-				onClick={() =>
-					startSignup(
-						portalBaseURL(settings),
-						status.install.install_id,
-						installUsage(status),
-					)
-				}
-				disabled={!status?.install?.install_id}
-				className="btn-primary min-h-[44px] w-fit disabled:opacity-50 disabled:cursor-not-allowed"
-			>
-				Register to connect
-			</button>
-		</Card>
-	);
-};
-
 const SettingsBilling = () => {
 	const account = useLicenceAccount();
 	const wait = usePurchaseWait();
@@ -145,8 +98,15 @@ const SettingsBilling = () => {
 		if (cloud && entitlements.plan === "cloud_free") {
 			return packsCard("Add packs");
 		}
-		if (!cloud && entitlements.state === "unlicensed") {
-			return <RegisterCard plan={plan} account={account} />;
+		if (account.unregistered) {
+			return (
+				<Card
+					plan={plan}
+					text="Register this server for free to connect it to the PatchMon portal, where billing is managed."
+				>
+					<RegisterAction account={account} label="Register to connect" />
+				</Card>
+			);
 		}
 		if (!cloud && entitlements.plan === COMMUNITY_PLAN) {
 			return packsCard("Buy packs");
@@ -154,7 +114,7 @@ const SettingsBilling = () => {
 		return (
 			<Card
 				plan={plan}
-				text="Your plan, payment methods and invoices are managed in the PatchMon portal."
+				text="Your plan, payment methods and invoices are managed in the PatchMon portal. It shows payment methods and invoices only to your Primary or Billing contact."
 			>
 				<PortalButton href={portalBaseURL(settings)} primary>
 					Open in portal

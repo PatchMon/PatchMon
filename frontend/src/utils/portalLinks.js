@@ -8,8 +8,8 @@ const SCREEN_PATHS = {
 	raiseRequest: "/patchmon/go/raise-request",
 };
 
-const accountParam = ({ cloud, licenceId, installId }) => {
-	if (cloud) return ["workspace", window.location.hostname];
+const accountParam = ({ cloud, workspaceHost, licenceId, installId }) => {
+	if (cloud) return ["workspace", workspaceHost];
 	if (licenceId) return ["licence", licenceId];
 	return ["install", installId];
 };

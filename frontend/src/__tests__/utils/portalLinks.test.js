@@ -24,14 +24,25 @@ describe("portalLink", () => {
 		);
 	});
 
+	it("sends no identifier on Cloud when the workspace host is unknown", () => {
+		expect(
+			portalLink(settings, "invoices", {
+				cloud: true,
+				workspaceHost: "",
+				installId: "i1",
+			}),
+		).toBe(`${GO}/invoices`);
+	});
+
 	it("sends only the workspace hostname on Cloud", () => {
 		expect(
 			portalLink(settings, "invoices", {
 				cloud: true,
+				workspaceHost: "acme.cloud.example.invalid",
 				licenceId: "l1",
 				installId: "i1",
 			}),
-		).toBe(`${GO}/invoices?workspace=${window.location.hostname}`);
+		).toBe(`${GO}/invoices?workspace=acme.cloud.example.invalid`);
 	});
 
 	it("falls back to the default portal and refuses an unknown screen", () => {
