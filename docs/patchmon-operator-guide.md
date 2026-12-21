@@ -2081,7 +2081,7 @@ The step shows the same plans as the Licence page under **Choose a plan**, as ca
 | Action | What it does |
 |---|---|
 | **Continue as Community** | Unlimited hosts and every core feature. Takes you to the dashboard. You can manage your licence at any time in **Settings › Licence**. |
-| **Register free** | Community Registered: CVE scanning and macOS on 25 hosts in total. Opens the PatchMon client portal, the same as **Buy licence** on the Licence page. |
+| **Register free** | Community Registered: unlocks CVE scanning and the macOS agent on 25 hosts for free. Patching stays free on unlimited hosts. Opens the PatchMon client portal, the same as **Register free** on the Licence page. |
 | **See prices** | PRO: prices, buying and PRO trials, in the client portal. PatchMon itself shows no prices. |
 
 When you come back from the portal and the licence installs, PatchMon takes you to the dashboard. If the licence can't be read when this step opens, the wizard goes straight to the dashboard.
@@ -2568,7 +2568,7 @@ These three variables let PatchMon Cloud instances accept **Continue with your P
 |----------|---------|----------|-------------|
 | `PORTAL_HANDOFF_PUBLIC_KEYS` | _(none)_ | No | The client portal's public signing keys, as `keyid=key`, comma-separated. Each key is the base64 encoding of a 32-byte Ed25519 public key. List two while a key is being replaced. |
 | `PORTAL_HANDOFF_ISSUER` | _(none)_ | No | The issuer name the client portal puts in every sign-in it signs. Must match exactly. |
-| `PORTAL_HANDOFF_URL` | _(none)_ | No | The client portal address PatchMon sends the browser to. Must be an `https` URL with no user name, password or `#` fragment, and must not already contain `ctx` or `state` query parameters, which PatchMon adds. Its address also sets where **Manage billing and licence** on **Settings > Licence** points; without it, that link opens https://portal.patchmon.net. |
+| `PORTAL_HANDOFF_URL` | _(none)_ | No | The client portal address PatchMon sends the browser to. Must be an `https` URL with no user name, password or `#` fragment, and must not already contain `ctx` or `state` query parameters, which PatchMon adds. Its address also sets where the portal buttons on **Settings > Licence**, **Billing** and **Support** point; without it, they open https://portal.patchmon.net. |
 
 ---
 
@@ -3528,7 +3528,7 @@ What still works on such a plan:
 - **Switching SSO off.** You can switch it off at any time. You cannot switch it back on, or point it at a different provider, until your plan includes it.
 - **Discord sign-in** is separate and is not affected.
 
-To change your plan, open **Settings > Licence** and choose **Manage billing and licence**, or ask the person who manages billing for your account.
+To change your plan, open **Settings > Billing** and choose **Open in portal** (**Add packs** on Cloud Free), or ask the person who manages billing for your account.
 
 #### Signing in with Your PatchMon Account (PatchMon Cloud) {#signing-in-with-your-patchmon-account}
 

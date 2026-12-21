@@ -22,7 +22,7 @@ export const PLAN_ROWS = [
 		label: "CVE scanning",
 		cells: {
 			community: "Locked",
-			registered: "25 hosts including Macs, 1 scan a day",
+			registered: "Unlocked on 25 hosts, 1 scan a day",
 			pro: "Packs of 10 hosts, unlimited scans",
 		},
 	},
@@ -45,7 +45,7 @@ export const PLAN_ROWS = [
 		label: "macOS agent",
 		cells: {
 			community: "Locked",
-			registered: "Within the 25",
+			registered: "Unlocked on the same 25 hosts",
 			pro: "Within your packs",
 		},
 	},
@@ -171,6 +171,7 @@ const Action = ({ column, current, actions }) => {
 				href={action.href}
 				target="_blank"
 				rel="noopener noreferrer"
+				onClick={action.onClick}
 				className={`${action.primary ? "btn-primary" : "btn-outline"} min-h-[44px] w-full inline-flex items-center justify-center`}
 			>
 				{action.label}

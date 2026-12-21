@@ -1,0 +1,43 @@
+import { describe, expect, it } from "vitest";
+import { portalLink } from "../../utils/portalLinks";
+
+const settings = { client_portal_url: "https://portal.example.invalid/" };
+const GO = "https://portal.example.invalid/patchmon/go";
+
+describe("portalLink", () => {
+	it.each([
+		["addPacks", "add-packs"],
+		["paymentMethods", "payment-methods"],
+		["invoices", "invoices"],
+		["supportPlans", "support-plans"],
+		["raiseRequest", "raise-request"],
+	])("maps %s to %s", (screen, path) => {
+		expect(portalLink(settings, screen)).toBe(`${GO}/${path}`);
+	});
+
+	it("sends one identifier: the licence before the install", () => {
+		expect(
+			portalLink(settings, "addPacks", { licenceId: "l 1", installId: "i1" }),
+		).toBe(`${GO}/add-packs?licence=l+1`);
+		expect(portalLink(settings, "addPacks", { installId: "i1" })).toBe(
+			`${GO}/add-packs?install=i1`,
+		);
+	});
+
+	it("sends only the workspace hostname on Cloud", () => {
+		expect(
+			portalLink(settings, "invoices", {
+				cloud: true,
+				licenceId: "l1",
+				installId: "i1",
+			}),
+		).toBe(`${GO}/invoices?workspace=${window.location.hostname}`);
+	});
+
+	it("falls back to the default portal and refuses an unknown screen", () => {
+		expect(portalLink({ client_portal_url: "http://x" }, "invoices")).toBe(
+			"https://portal.patchmon.net/patchmon/go/invoices",
+		);
+		expect(() => portalLink(settings, "nope")).toThrow("nope");
+	});
+});

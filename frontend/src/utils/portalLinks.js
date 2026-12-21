@@ -1,0 +1,23 @@
+import { portalBaseURL } from "./licenceSignup";
+
+const SCREEN_PATHS = {
+	addPacks: "/patchmon/go/add-packs",
+	paymentMethods: "/patchmon/go/payment-methods",
+	invoices: "/patchmon/go/invoices",
+	supportPlans: "/patchmon/go/support-plans",
+	raiseRequest: "/patchmon/go/raise-request",
+};
+
+const accountParam = ({ cloud, licenceId, installId }) => {
+	if (cloud) return ["workspace", window.location.hostname];
+	if (licenceId) return ["licence", licenceId];
+	return ["install", installId];
+};
+
+export const portalLink = (settings, screen, account = {}) => {
+	const path = SCREEN_PATHS[screen];
+	if (!path) throw new Error(`Unknown portal screen: ${screen}`);
+	const url = `${portalBaseURL(settings)}${path}`;
+	const [key, value] = accountParam(account);
+	return value ? `${url}?${new URLSearchParams({ [key]: value })}` : url;
+};

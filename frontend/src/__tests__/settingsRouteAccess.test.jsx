@@ -96,6 +96,8 @@ const ADMIN_ONLY_SETTINGS = [
 	"/settings/ai-terminal",
 	"/settings/mcp",
 	"/settings/licence",
+	"/settings/billing",
+	"/settings/support",
 	"/settings/discord-auth",
 	"/settings/oidc-auth",
 ];
@@ -161,5 +163,46 @@ describe("the licence route", () => {
 		auth.permissions = [...READONLY, "can_manage_license"];
 		renderAt("/settings/licence");
 		expect(await screen.findByText("page:SettingsLicence")).toBeTruthy();
+	});
+});
+
+describe("the billing and support routes", () => {
+	beforeEach(() => {
+		auth.authenticated = true;
+		publicSettings.value = {};
+	});
+
+	it.each([{}, { admin_mode: true }])(
+		"opens Billing for can_manage_billing with settings %o",
+		async (settings) => {
+			publicSettings.value = settings;
+			auth.permissions = ["can_manage_billing"];
+			renderAt("/settings/billing");
+			expect(await screen.findByText("page:SettingsBilling")).toBeTruthy();
+		},
+	);
+
+	it("denies Billing to a licence manager without the billing permission", async () => {
+		auth.permissions = ["can_manage_license"];
+		renderAt("/settings/billing");
+		expect(await screen.findByText("Access Denied")).toBeTruthy();
+	});
+
+	it("sends /billing to the Billing page", async () => {
+		auth.permissions = ["can_manage_billing"];
+		renderAt("/billing");
+		expect(await screen.findByText("page:SettingsBilling")).toBeTruthy();
+	});
+
+	it("opens Support for can_use_support alone", async () => {
+		auth.permissions = ["can_use_support"];
+		renderAt("/settings/support");
+		expect(await screen.findByText("page:SettingsSupport")).toBeTruthy();
+	});
+
+	it("still sends /settings to My Profile for a support-only role", async () => {
+		auth.permissions = ["can_use_support"];
+		renderAt("/settings");
+		expect(await screen.findByText("page:Profile")).toBeTruthy();
 	});
 });

@@ -211,7 +211,9 @@ Some items only appear depending on your deployment. For example, **Server URL**
 | Branding | `/settings/branding` | Upload custom logo and favicon | `can_manage_settings` |
 | Server Version | `/settings/server-version` | Show the running version; check for updates | `can_manage_settings` |
 | Metrics | `/settings/metrics` | Anonymous telemetry, on by default; switch it off here | `can_manage_settings` |
-| Licence | `/settings/licence` | Edition, licence status, limits and usage; add, renew or remove a licence | `can_manage_license` |
+| Licence | `/settings/licence` | Edition, licence status, limits and usage; add, renew or remove a licence | `can_manage_license`; on PatchMon Cloud also `can_manage_billing` |
+| Billing | `/settings/billing` | Your plan, with buttons that open packs, payment methods and invoices in the PatchMon client portal | `can_manage_billing` |
+| Support | `/settings/support` | What support your plan includes, a button to raise a request in the client portal, documentation and Discord | `can_use_support` |
 
 Notifications, alert channels, alert settings, and patch management policies live outside the Settings area in 2.0, see [Where alerts and patch policies live](#where-alerts-and-patch-policies-live) below.
 
@@ -242,6 +244,7 @@ The Roles editor is where custom roles are authored. A role is a named bundle of
 - `can_view_dashboard`, `can_view_hosts`, `can_view_users`, `can_view_packages`, `can_view_reports`, `can_view_notification_logs`, `can_view_calendar`, `can_subscribe_calendar`
 - `can_manage_hosts`, `can_manage_users`, `can_manage_settings`, `can_manage_alerts`, `can_manage_notifications`, `can_manage_compliance`, `can_manage_patching`, `can_reboot_hosts`, `can_manage_policies`, `can_manage_approval_rules`, `can_manage_automation`, `can_manage_docker`, `can_manage_license`
 - `can_use_remote_access` (SSH terminal)
+- `can_use_support` (the Support page), on by default for a new role
 
 The `superadmin`, `admin` and `user` roles cannot be edited. The other two built-in roles, `host_manager` and `readonly`, can be edited like custom roles but cannot be deleted. The editor lets you create and edit additional roles alongside them and assign users to them, within the limits described under role escalation protection below.
 
@@ -434,7 +437,7 @@ Anonymous telemetry, on by default. PatchMon sends a small heartbeat (server ver
 #### Licence {#licence}
 
 **Path:** `/settings/licence`
-**Requires:** `can_manage_license` (**Manage licence**)
+**Requires:** `can_manage_license` (**Manage licence**), or on PatchMon Cloud `can_manage_billing`
 
 Shows which edition this server runs, the licence status, its limits and usage, and which modules are on. From here you add, renew or remove a PatchMon PRO licence.
 
@@ -446,7 +449,7 @@ Shows which edition this server runs, the licence status, its limits and usage, 
 
 **macOS options without a licence.** When macOS is not licensed, the macOS options in **Add Host**, the host credentials window and **Integrations** stay visible with a **No licence** badge. Pressing one opens **Settings > Licence** for licence managers. Anyone else sees a message asking them to contact an administrator.
 
-On a self-hosted install the page has three parts.
+On a self-hosted install the page has these parts.
 
 **Status bar** (top). The licence status (**Community**, **Active**, **Trial** with days left, **Grace period**, **Read-only** or **Not valid**), the name of your licence (for example **Community Registered** or **Pro**), how many hosts were active in the last 30 days, and the server's **Install ID** with a copy button. A licence is bound to this ID; the install fingerprint sent to the licence service also includes the Postgres cluster identifier, so restoring the database into a new Postgres cluster changes the fingerprint but not the install ID. On the right:
 
@@ -454,29 +457,31 @@ On a self-hosted install the page has three parts.
   - **Licence key**: enter your licence key (`PMK1-...`) and click **Activate**. The server then renews the licence in the background. This needs outbound HTTPS from the server to the PatchMon licence service.
   - **Offline file**: **Download licence request**, send it to us, then **Upload licence file**. Offline licence files are not available yet: this version ships no offline signing key, so every offline licence file is refused; use an online licence key.
   - **Claim code**: paste or type a claim code from the PatchMon portal and click **Install**. PatchMon shows what the code installs and asks you to confirm, as described below.
-- **Buy licence** takes you to the PatchMon client portal (see *Getting a licence from the portal* below). Once a licence is installed, this becomes **Manage in portal**, which opens the client portal in a new tab.
+- **Buy PRO** takes you to the PatchMon client portal (see *Getting a licence from the portal* below). Once a licence is installed, this becomes **Manage in portal**, which opens the client portal in a new tab.
 
 Under the status bar: the customer, the term end (not on a Community plan licence, which does not end), how long the current copy is valid and when it was last checked, the grace period left, your support tier (**Support: Community**, **Support: Standard** or **Support: Priority**, when the licence service reports it) and the end of your licence key. Other licence limits, such as **macOS agents** on a licence without the shared allowance, show as tiles. Warnings about the licence appear here too, including the over-limit notice: when the shared allowance is exceeded, the page says "Hosts with CVE scanning or macOS are over your licence's allowance: extra hosts aren't scanned. Add a pack to cover more." with a link to the PatchMon client portal.
 
-**Compare plans**. One table with three columns, **Community**, **Community Registered** and **PRO**; your current one is marked **(you)** and highlighted. The rows are patching and automation (unlimited on all three), CVE scanning (locked, 25 hosts including Macs with one scan a day, or packs of 10 hosts with unlimited scans), **CVE live updates** (No, No, Yes), **CVE lookups a month** (None, 100,000, or per your licence), the macOS agent (locked, within the 25, or within your packs), MSP mode (only with Priority Support) and support. Each column ends with its action: **Register free** and **See prices** open the PatchMon client portal, which shows prices and PRO trials; PatchMon itself shows no prices. On a licensed install the current column also shows your usage, for example "18 of 40 hosts used" (in red when the allowance is exceeded), and **CVE scans per host per day** from your licence, for example "3 scans per host a day"; on the free Community plan that reads "Free: one scan per host a day". When PRO is your plan, its CVE scanning cell shows your licence's own numbers instead of the general description. On a licensed install the current column also shows whether your licence has **CVE live updates** (**On** or **Off**) and your monthly CVE lookups with their usage, for example **100,000** and "0 of 100,000 used" with the reset date, plus **Over by** and the amount when over (in red), **No monthly limit** when the licence has no monthly number, or **No usage reported yet** until the CVE service reports usage. PatchMon never blocks on lookups: when they run out, scanning and assessment keep working and only new CVE details wait for the reset. Once a licence is installed, **See prices** opens the client portal's self-hosted setup page for this server's licence in a new tab, where you can change or add to it. On a phone the columns become stacked cards.
+**Unlock security on 25 hosts for free** (Community and Community Registered). Registering the server for free unlocks CVE scanning and the macOS agent on 25 hosts; patching stays free on unlimited hosts. On Community the button is **Register free**. On Community Registered it is **Add packs**, which opens the client portal in a new tab, where you can buy packs of 10 hosts.
+
+**Compare plans**. One table with three columns, **Community**, **Community Registered** and **PRO**; your current one is marked **(you)** and highlighted. The rows are patching and automation (unlimited on all three), CVE scanning (locked, unlocked on 25 hosts with one scan a day, or packs of 10 hosts with unlimited scans), **CVE live updates** (No, No, Yes), **CVE lookups a month** (None, 100,000, or per your licence), the macOS agent (locked, unlocked on the same 25 hosts, or within your packs), MSP mode (only with Priority Support) and support. Each column ends with its action: **Register free** and **See prices** open the PatchMon client portal, which shows prices and PRO trials; PatchMon itself shows no prices. On a licensed install the current column also shows your usage, for example "18 of 40 hosts used" (in red when the allowance is exceeded), and **CVE scans per host per day** from your licence, for example "3 scans per host a day"; on the free Community plan that reads "Free: one scan per host a day". When PRO is your plan, its CVE scanning cell shows your licence's own numbers instead of the general description. On a licensed install the current column also shows whether your licence has **CVE live updates** (**On** or **Off**) and your monthly CVE lookups with their usage, for example **100,000** and "0 of 100,000 used" with the reset date, plus **Over by** and the amount when over (in red), **No monthly limit** when the licence has no monthly number, or **No usage reported yet** until the CVE service reports usage. PatchMon never blocks on lookups: when they run out, scanning and assessment keep working and only new CVE details wait for the reset. Once a licence is installed, **See prices** opens the client portal's self-hosted setup page for this server's licence in a new tab, where you can change or add to it. On a phone the columns become stacked cards.
 
 **Included usage** (only when the licence has allowances other than CVE lookups, which are in the table): allowances counted by another service, with the amount included, how much has been used, when it resets and how far over it is. A licence without a monthly number shows **No monthly limit**: usage is still counted and shown, but never runs out. Until the service reports usage, the page says **No usage reported yet**. PatchMon never blocks on these.
 
 The shared allowance counts each host once, whether it is a Mac, has a CVE scanning place, or both; on a licence that has it there is no separate **macOS agents** tile.
 
-Users with **Manage licence** also see **Register for free to unlock CVE scanning and macOS on 25 hosts in total** as a banner on the dashboard of an unlicensed self-hosted install; **Dismiss** hides it for that user in that browser for 30 days.
+Users with **Manage licence** also see **Unlock security on 25 hosts for free**, with a **Register for free** button, as a banner on the dashboard of an unlicensed self-hosted install; **Dismiss** hides it for that user in that browser for 30 days.
 
-**Getting a licence from the portal.** **Buy licence**, **Register free** and **See prices** take you to the PatchMon client portal, where you sign in or create an account. The link carries this server's install ID, the address you opened PatchMon at, so the portal can send you back, and the number of hosts active in the last 30 days and of enrolled macOS agents, so the portal can size the licence. Trials of PRO start in the portal. When you choose **Connect my server** in the portal, it returns you to **Settings > Licence** and the licence installs automatically. If you started from another browser tab or window, or reconnect a server from the portal, PatchMon first asks you to confirm. The dialog names the plan and the licensee, for example **Install the Pro licence for Example Ltd?**. When the server already holds a licence, it also says **This replaces your current licence** with that licence's plan and licensee. Only click **Install** if you started this from the PatchMon portal just now; otherwise click **Cancel** and nothing changes. If the link cannot be used, PatchMon shows why and offers no **Install** button. If your session has expired, sign in again and PatchMon returns you to **Settings > Licence** to finish. A link works once and expires: if it has expired or was already used, go back to the portal and choose **Connect my server** again. If PatchMon is on an http address, the portal shows a code to paste into **Apply licence**, **Claim code** instead of sending you back.
+**Getting a licence from the portal.** **Buy PRO**, **Register free**, **See prices** and, on the Billing page, **Register to connect** take you to the PatchMon client portal, where you sign in or create an account. The link carries this server's install ID, the address you opened PatchMon at, so the portal can send you back, and the number of hosts active in the last 30 days and of enrolled macOS agents, so the portal can size the licence. Trials of PRO start in the portal. When you choose **Connect my server** in the portal, it returns you to **Settings > Licence** and the licence installs automatically. If you started from another browser tab or window, or reconnect a server from the portal, PatchMon first asks you to confirm. The dialog names the plan and the licensee, for example **Install the Pro licence for Example Ltd?**. When the server already holds a licence, it also says **This replaces your current licence** with that licence's plan and licensee. Only click **Install** if you started this from the PatchMon portal just now; otherwise click **Cancel** and nothing changes. If the link cannot be used, PatchMon shows why and offers no **Install** button. If your session has expired, sign in again and PatchMon returns you to **Settings > Licence** to finish. A link works once and expires: if it has expired or was already used, go back to the portal and choose **Connect my server** again. If PatchMon is on an http address, the portal shows a code to paste into **Apply licence**, **Claim code** instead of sending you back.
 
 On a self-hosted install, the first-time setup wizard offers the same plan table in its last step, **Activate**; see the Operator Guide, *First-Time Admin Setup*.
 
-On PatchMon Cloud the page keeps its simpler layout: the status card, billing, included usage and a **Modules** table listing each module with **On**, **Read-only** or **Locked** and where it comes from.
+On PatchMon Cloud the page keeps its simpler layout: the status card, included usage and a **Modules** table listing each module with **On**, **Read-only** or **Locked** and where it comes from. On **Cloud Free** it also shows how many hosts your plan includes and **Add packs**. A role with `can_manage_billing` but not `can_manage_license` sees only the name of the plan, **Add packs** on Cloud Free, and a link to **Billing**.
 
 **Refresh licence now**, shown for an online licence, fetches the current licence from the licence service straight away instead of waiting for the daily renewal. Use it after your licence has been changed, for example when a trial becomes a paid licence: the server keeps its activation, so there is no key to enter.
 
 **Remove licence**, a small link at the bottom of the **Apply licence** dialog (shown only when the licence can be removed here), asks you to confirm, then turns the PRO modules off on this server; their data is kept and core features are unaffected. For an online licence it also releases the licence so you can activate it on another server. If the licence service cannot be reached, PatchMon offers **Remove from this server only**; you may need to contact us before using that licence elsewhere.
 
-If the operator has set `PATCHMON_LICENSE_FILE`, the page shows **Supplied by PATCHMON_LICENSE_FILE** and the licence cannot be changed here. On PatchMon Cloud the page is read-only and says **Your licence is managed by PatchMon Cloud**. PatchMon has no billing page of its own. On PatchMon Cloud, for roles with `can_manage_billing`, **Manage billing and licence** opens the PatchMon client portal, where plans, invoices and payment details are managed. Accounts still paid by card through our previous payment provider see **Manage payment details** instead, until they move to the client portal. Self-hosted installs show the licence only. The badge next to the PatchMon name shows your licence's label, such as **Cloud Pro** or **Cloud Free**, or **Cloud** when the licence has no label. See the Operator Guide, *PatchMon Environment Variables Reference*, *18. Licensing*.
+If the operator has set `PATCHMON_LICENSE_FILE`, the page shows **Supplied by PATCHMON_LICENSE_FILE** and the licence cannot be changed here. On PatchMon Cloud the page is read-only and says **Your licence is managed by PatchMon Cloud**. Payment is on its own page, [Billing](#billing). The badge next to the PatchMon name shows your licence's label, such as **Cloud Pro** or **Cloud Free**, or **Cloud** when the licence has no label. See the Operator Guide, *PatchMon Environment Variables Reference*, *18. Licensing*.
 
 **When a licence ends.** After the expiry date the licence enters its grace period and everything keeps working. When grace ends, PRO modules turn **Read-only**: nothing is deleted and core features are unaffected, and the licence's limits no longer apply. Macs that are already enrolled keep reporting, but new Macs cannot enrol and Macs cannot be patched.
 
@@ -496,6 +501,45 @@ A read-only host returns to service by itself, earliest enrolled first, as soon 
 A host that had given up its seat by not reporting for 30 days, and reports again while the limit is full, also becomes read-only and waits its turn in the same way.
 
 **Removal of read-only hosts.** If the operator has switched it on (see the Operator Guide, *18. Licensing*; it is off by default), a host that has been read-only for 30 days is deleted with all its data, and the banner and the host's page show the date. Each removal is written to the audit log as `license.read_only_host_removed`. A host that returns to service before then is not removed, and the 30 days start again if it becomes read-only later.
+
+#### Billing {#billing}
+
+**Path:** `/settings/billing`
+**Requires:** `can_manage_billing`
+
+Shows the name of your plan and the buttons for it. Prices, invoices and card details are in the PatchMon client portal, never in PatchMon. Portal buttons open in a new tab.
+
+| Your plan | What the page offers |
+|---|---|
+| Community, not registered | **Register to connect**, which registers this server for free, as **Register free** does on the Licence page. It needs `can_manage_license` as well; without it, the page asks you to contact someone who can manage the licence |
+| Community Registered | **Buy packs** |
+| Any other self-hosted licence | **Open in portal**, **Payment methods** and **Invoices** |
+| Cloud Free | **Add packs** |
+| Any other Cloud plan | **Open in portal**, **Payment methods** and **Invoices** |
+
+PatchMon Cloud accounts still paid by card through our previous payment provider see **Manage payment details** instead, until they move to the client portal.
+
+**Waiting for confirmation.** After you press a button that buys packs or support, PatchMon stays open and shows **Waiting for confirmation**. It checks for the change every 15 seconds for up to 10 minutes while the page is visible, and once more when you come back to the tab. If you can manage an online licence, coming back also refreshes it, up to three times. Press **Check now** to check straight away, or **Dismiss** to stop. When your plan, licence, support level or limits change, the page says **Your plan has been updated**. Without `can_manage_license` PatchMon can only see a change of plan or support level, so extra packs on the same plan do not show as a change.
+
+#### Support {#support-page}
+
+**Path:** `/settings/support`
+**Requires:** `can_use_support` (**Use Support**), on for every role by default
+
+Shows what support your plan includes. **Raise a request** opens the PatchMon client portal in a new tab; PatchMon itself sends no message.
+
+| Your plan | Support requests |
+|---|---|
+| Community and Community Registered | Locked |
+| PRO without paid support, and trials | Locked |
+| Standard support | 6 a year |
+| Priority support, and MSP | Unlimited |
+| Cloud Free | 6 a year, on a best-effort basis |
+| Cloud paid | Unlimited |
+
+When requests are locked, users with `can_manage_license` or `can_manage_billing` see **See support plans** or **Add support**, which open the client portal. Everyone else is told to ask their admin to add support.
+
+Links to the documentation and to Discord are always on the page, whatever your plan.
 
 ---
 
@@ -1091,7 +1135,7 @@ On a Mac the scan covers macOS itself, applications in `/Applications`, and Home
 
 The agent collects its inventory once a day and when you click **Scan now**. Hosts whose agent is too old to collect an inventory are skipped with the message "Please update agent first"; update the agent and the host can be scanned once it reconnects. A host whose policy has CVE scanning turned off is skipped with "CVE scanning is turned off in the host's policy", and the server refuses its uploads, so the agent pauses its scheduled scans for a week. Turning CVE scanning back on asks each connected agent to scan straight away, which also resumes its scheduled scans; for a host that was offline at the time, click **Scan now** once it reconnects. A skipped host does not use any of the licence's host or daily scan allowance.
 
-**CVE scanning limits.** The licence sets one allowance of hosts including Macs, and how many scans each host gets per day. A host counts once if it is a Mac that has reported in the last 30 days, holds a CVE scanning place, or both, so the free Community Registered licence covers 25 hosts in total, not 25 plus 25. A Mac that is already counted can always be scanned. Once the allowance is used, other hosts are not scanned from **Scan now** or by a host policy, whatever the licence's over-limit mode, and new Macs cannot enrol on a licence that refuses hosts over its limits. These limits never affect other hosts: enrolment of Linux, Windows and FreeBSD hosts, patching and every other feature carry on as normal. Hosts take a scanning place the first time they are scanned and keep it, so the hosts scanned first stay scanned; a place is freed when its host is deleted, or when a Mac has not reported for 30 days. A limit the licence does not set is unlimited. Scans started from **Scan now** or by a host policy always respect CVE limits; the agent's daily uploads beyond a limit are refused only on a licence that refuses hosts over its limits, and otherwise accepted with a warning in the server log. Once every place is taken, other hosts are not scanned. The **Hosts** tab shows them as **Not scanned: host limit**, with a note such as "Your licence covers 25 hosts including Macs. Add a pack to cover more." (using your licence's number), and the host's vulnerability page says the same. When a host has used its scans for the day (counted per UTC day), further scans from **Scan now** are skipped, and so are the agent's daily uploads on a licence that refuses hosts over its limits, without an error, and PatchMon says, for example, "Your licence allows 1 CVE scan per host a day. The next scan runs tomorrow." Each message links to the Licence page (**Get a licence**) on an unlicensed self-hosted install, and to the PatchMon client portal otherwise. Viewing the page needs **View hosts**; starting a scan needs **Manage hosts**. Opening a CVE's full record uses one CVE lookup from the licence's monthly allowance, once per CVE.
+**CVE scanning limits.** The licence sets one allowance of hosts including Macs, and how many scans each host gets per day. A host counts once if it is a Mac that has reported in the last 30 days, holds a CVE scanning place, or both, so the 25 hosts that Community Registered unlocks include your Macs. A Mac that is already counted can always be scanned. Once the allowance is used, other hosts are not scanned from **Scan now** or by a host policy, whatever the licence's over-limit mode, and new Macs cannot enrol on a licence that refuses hosts over its limits. These limits never affect other hosts: enrolment of Linux, Windows and FreeBSD hosts, patching and every other feature carry on as normal. Hosts take a scanning place the first time they are scanned and keep it, so the hosts scanned first stay scanned; a place is freed when its host is deleted, or when a Mac has not reported for 30 days. A limit the licence does not set is unlimited. Scans started from **Scan now** or by a host policy always respect CVE limits; the agent's daily uploads beyond a limit are refused only on a licence that refuses hosts over its limits, and otherwise accepted with a warning in the server log. Once every place is taken, other hosts are not scanned. The **Hosts** tab shows them as **Not scanned: host limit**, with a note such as "Your licence covers 25 hosts including Macs. Add a pack to cover more." (using your licence's number), and the host's vulnerability page says the same. When a host has used its scans for the day (counted per UTC day), further scans from **Scan now** are skipped, and so are the agent's daily uploads on a licence that refuses hosts over its limits, without an error, and PatchMon says, for example, "Your licence allows 1 CVE scan per host a day. The next scan runs tomorrow." Each message links to the Licence page (**Get a licence**) on an unlicensed self-hosted install, and to the PatchMon client portal otherwise. Viewing the page needs **View hosts**; starting a scan needs **Manage hosts**. Opening a CVE's full record uses one CVE lookup from the licence's monthly allowance, once per CVE.
 
 **CVE live updates.** When the licence includes CVE live updates (shown as **On** in the **CVE live updates** row of **Compare plans** on **Settings → Licence**), the server asks the PatchMon CVE service every 15 to 20 minutes which of the CVEs it has seen have changed, and updates them without waiting for the next scan. Only CVEs open on at least one of your hosts can raise an alert, and only when the change makes them worse than what PatchMon already holds:
 
@@ -5580,7 +5624,7 @@ Permissions are grouped into four risk tiers. The colour you see in the **Roles*
 
 #### Monitoring & Visibility (Low risk)
 
-Read-only access to dashboards, hosts, packages, reports, and logs.
+Read-only access to dashboards, hosts, packages, reports, and logs, and the Support page.
 
 | Permission key | Label | What it lets the user do |
 |----------------|-------|--------------------------|
@@ -5590,6 +5634,7 @@ Read-only access to dashboards, hosts, packages, reports, and logs.
 | `can_view_reports` | View Reports | See compliance scan results and alert reports |
 | `can_view_calendar` | View Calendar | Open the calendar. Each type of event on it still needs its own view permission. On upgrade, granted to every role that had `can_view_hosts`, `can_view_reports` or `can_view_dashboard`. See [Calendar and Subscriptions](#calendar) |
 | `can_view_notification_logs` | View Notification Logs | See notification delivery history and status |
+| `can_use_support` | Use Support | Open **Settings > Support** and raise support requests. On for every role by default, including existing roles on upgrade and new roles. See [Support](#support-page) |
 
 #### Host & Infrastructure (Medium risk)
 
@@ -5631,7 +5676,7 @@ Organisation-wide control.
 | `can_manage_license` | Manage licence | Activate, upload, refresh and remove the licence. Granted to `superadmin` and `admin` by default. See [Licence](#licence) |
 | `can_export_data` | Export Data | Download and export data and reports |
 
-> **Billing:** On PatchMon Cloud the `can_manage_billing` permission opens **Settings > Licence** and shows its billing links: **Manage billing and licence** (the PatchMon client portal) or, for accounts still paid through our previous payment provider, **Manage payment details**. A role with `can_manage_billing` but not `can_manage_license` sees only those links, not the licence itself; a role with `can_manage_license` alone sees the licence without the billing links. `can_manage_billing` has no effect on self-hosted installs.
+> **Billing:** `can_manage_billing` opens **Settings > Billing**, on PatchMon Cloud and on self-hosted installs. On PatchMon Cloud it also opens **Settings > Licence**, where a role without `can_manage_license` sees the plan but not the licence details. A role with `can_manage_license` alone sees the licence without the Billing page. See [Billing](#billing).
 
 ---
 
@@ -5641,7 +5686,7 @@ Organisation-wide control.
 2. Go to **Settings → Roles**.
 3. You'll see a matrix: rows are permissions (grouped by tier), columns are roles. A green tick means the role has that permission.
 
-Each column header also shows an `n/N` counter showing the number of permissions that role currently holds out of the total 20.
+Each column header also shows an `n/N` counter showing the number of permissions that role currently holds out of the total 26.
 
 ---
 
@@ -5661,7 +5706,7 @@ To create one:
      - **Admin:** every permission. Only a `superadmin` can use this preset; for anyone else the role is refused because it includes `can_manage_superusers`.
      - **Clear All:** start from zero
    - **Permissions:** tick / untick individual permissions, or use the **Select all / Deselect all** shortcut on each group header.
-4. Watch the counter at the bottom (`n/20 permissions selected`) as a sanity check.
+4. Watch the counter at the bottom (`n/26 permissions selected`) as a sanity check.
 5. Click **Create Role**.
 
 > **You can only grant permissions you hold.** Unless you are a `superadmin`, a role you create or edit may only contain permissions your own role has. Saving a role with any other permission is refused with a message naming the permissions you lack. For example, an `admin` cannot create a role with `can_manage_superusers`, so the **Admin** preset only works for a `superadmin`.

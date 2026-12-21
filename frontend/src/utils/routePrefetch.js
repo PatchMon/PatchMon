@@ -17,6 +17,7 @@ import {
 	hostFilterOptionsQuery,
 	licenseEntitlementsQuery,
 	licenseStatusQuery,
+	licenseSupportQuery,
 	mcpSettingsQuery,
 	mcpStatusQuery,
 	patchingDashboardQuery,
@@ -54,6 +55,8 @@ export const pageLoaders = {
 	DiscordSettings: () => import("../pages/settings/DiscordSettings"),
 	OidcSettings: () => import("../pages/settings/OidcSettings"),
 	SettingsLicence: () => import("../pages/settings/SettingsLicence"),
+	SettingsBilling: () => import("../pages/settings/SettingsBilling"),
+	SettingsSupport: () => import("../pages/settings/SettingsSupport"),
 	Vulnerabilities: () => import("../pages/Vulnerabilities"),
 	VulnerabilitiesOverview: () =>
 		import("../components/vulnerabilities/VulnerabilitiesOverview"),
@@ -101,6 +104,13 @@ const dashboardTabPrefetchers = {
 	],
 };
 
+const licencePrefetch = (qc) => [
+	qc.prefetchQuery(licenseEntitlementsQuery),
+	...(permissions?.can_manage_license === true
+		? [qc.prefetchQuery(licenseStatusQuery)]
+		: []),
+];
+
 const pagePrefetchers = {
 	"/hosts": (qc) => [
 		qc.prefetchQuery(hostCountsQuery),
@@ -131,9 +141,11 @@ const pagePrefetchers = {
 			qc.prefetchQuery({ ...alertStatsQuery, staleTime: 30 * 1000 }),
 		];
 	},
-	"/settings/licence": (qc) => [
-		qc.prefetchQuery(licenseStatusQuery),
-		qc.prefetchQuery(licenseEntitlementsQuery),
+	"/settings/licence": licencePrefetch,
+	"/settings/billing": licencePrefetch,
+	"/settings/support": (qc) => [
+		...licencePrefetch(qc),
+		qc.prefetchQuery(licenseSupportQuery),
 	],
 };
 

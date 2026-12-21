@@ -1,0 +1,211 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const auth = vi.hoisted(() => ({ permissions: [] }));
+const settings = vi.hoisted(() => ({ value: {} }));
+
+vi.mock("../../contexts/AuthContext", () => ({
+	useAuth: () => ({ hasPermission: (p) => auth.permissions.includes(p) }),
+}));
+vi.mock("../../contexts/SettingsContext", () => ({
+	useSettings: () => ({ settings: settings.value }),
+}));
+vi.mock("../../contexts/ToastContext", () => ({
+	useToast: () => ({ success: vi.fn(), error: vi.fn() }),
+}));
+vi.mock("../../utils/api", async (orig) => ({
+	...(await orig()),
+	licenseAPI: { getEntitlements: vi.fn(), getStatus: vi.fn() },
+	billingAPI: { createPortalSession: vi.fn() },
+}));
+
+import SettingsBilling from "../../pages/settings/SettingsBilling";
+import { billingAPI, licenseAPI } from "../../utils/api";
+import { SIGNUP_STATE_KEY } from "../../utils/licenceSignup";
+
+const PORTAL = "https://portal.example.invalid";
+const GO = `${PORTAL}/patchmon/go`;
+
+const renderPage = (entitlements) => {
+	licenseAPI.getEntitlements.mockResolvedValue({ data: entitlements });
+	return render(
+		<QueryClientProvider
+			client={
+				new QueryClient({ defaultOptions: { queries: { retry: false } } })
+			}
+		>
+			<MemoryRouter>
+				<SettingsBilling />
+			</MemoryRouter>
+		</QueryClientProvider>,
+	);
+};
+
+const expectPortalLink = (name, href) => {
+	const link = screen.getByRole("link", { name });
+	expect(link).toHaveAttribute("href", href);
+	expect(link).toHaveAttribute("target", "_blank");
+	expect(link).toHaveAttribute("rel", "noopener noreferrer");
+};
+
+const withAssign = async (run) => {
+	const assign = vi.fn();
+	const original = window.location;
+	Object.defineProperty(window, "location", {
+		configurable: true,
+		value: { ...original, origin: "https://pm.example.invalid", assign },
+	});
+	try {
+		await run(assign);
+	} finally {
+		Object.defineProperty(window, "location", {
+			configurable: true,
+			value: original,
+		});
+	}
+};
+
+describe("SettingsBilling", () => {
+	beforeEach(() => {
+		vi.clearAllMocks();
+		auth.permissions = ["can_manage_billing"];
+		settings.value = { admin_mode: false, client_portal_url: PORTAL };
+		licenseAPI.getStatus.mockResolvedValue({
+			data: {
+				state: "active",
+				licence: { licence_id: "lic_1" },
+				install: { install_id: "inst-1" },
+				seats: {},
+			},
+		});
+	});
+
+	it("opens the portal for a paid self-hosted licence, without reading the status or naming a licence", async () => {
+		renderPage({ state: "active", plan: "pro", label: "Pro" });
+		expect(await screen.findByText("Pro")).toBeInTheDocument();
+		expectPortalLink(/^Open in portal/, PORTAL);
+		expectPortalLink(/^Payment methods/, `${GO}/payment-methods`);
+		expectPortalLink(/^Invoices/, `${GO}/invoices`);
+		expect(licenseAPI.getStatus).not.toHaveBeenCalled();
+		expect(screen.queryByText(/£|\$|€/)).toBeNull();
+	});
+
+	it("names the licence in the links for a licence manager", async () => {
+		auth.permissions = ["can_manage_billing", "can_manage_license"];
+		renderPage({ state: "active", plan: "msp" });
+		await screen.findByRole("link", { name: /^Invoices/ });
+		await waitFor(() =>
+			expectPortalLink(/^Invoices/, `${GO}/invoices?licence=lic_1`),
+		);
+	});
+
+	it("offers packs to Community Registered and waits for confirmation", async () => {
+		renderPage({ state: "active", plan: "community" });
+		const link = await screen.findByRole("link", { name: /^Buy packs/ });
+		expect(link).toHaveAttribute("href", `${GO}/add-packs`);
+		fireEvent.click(link);
+		expect(screen.getByText("Waiting for confirmation")).toBeInTheDocument();
+		expect(screen.getByRole("button", { name: "Check now" })).toBeEnabled();
+		fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+		expect(screen.queryByText("Waiting for confirmation")).toBeNull();
+		expect(screen.queryByRole("link", { name: /^Open in portal/ })).toBeNull();
+	});
+
+	it("starts the signup from Register to connect for a licence manager", async () => {
+		auth.permissions = ["can_manage_billing", "can_manage_license"];
+		await withAssign(async (assign) => {
+			renderPage({ state: "unlicensed" });
+			const button = await screen.findByRole("button", {
+				name: "Register to connect",
+			});
+			await waitFor(() => expect(button).toBeEnabled());
+			fireEvent.click(button);
+			const url = new URL(assign.mock.calls[0][0]);
+			expect(url.origin + url.pathname).toBe(`${PORTAL}/customer-signup`);
+			expect(url.searchParams.get("install")).toBe("inst-1");
+			expect(url.searchParams.get("state")).toBeTruthy();
+		});
+		sessionStorage.removeItem(SIGNUP_STATE_KEY);
+	});
+
+	it("tells a billing-only user who can register the server, with no dead button", async () => {
+		renderPage({ state: "unlicensed" });
+		expect(
+			await screen.findByText(/Ask someone who can manage the licence/),
+		).toBeInTheDocument();
+		expect(
+			screen.queryByRole("button", { name: "Register to connect" }),
+		).toBeNull();
+		expect(licenseAPI.getStatus).not.toHaveBeenCalled();
+	});
+
+	it("offers Add packs on Cloud Free", async () => {
+		settings.value = {
+			admin_mode: true,
+			billing_portal: true,
+			client_portal_url: PORTAL,
+		};
+		renderPage({ state: "active", cloud: true, plan: "cloud_free" });
+		await screen.findByRole("link", { name: /^Add packs/ });
+		expectPortalLink(/^Add packs/, `${GO}/add-packs?workspace=localhost`);
+	});
+
+	it("opens the portal on paid Cloud, not the payment provider", async () => {
+		settings.value = {
+			admin_mode: true,
+			billing_portal: true,
+			client_portal_url: PORTAL,
+		};
+		renderPage({ state: "active", cloud: true, plan: "cloud_paid" });
+		await screen.findByRole("link", { name: /^Open in portal/ });
+		expectPortalLink(/^Open in portal/, PORTAL);
+		expectPortalLink(/^Invoices/, `${GO}/invoices?workspace=localhost`);
+		expect(
+			screen.queryByRole("button", { name: "Manage payment details" }),
+		).toBeNull();
+	});
+
+	it("opens the payment provider's portal when billing is not in the client portal", async () => {
+		settings.value = { admin_mode: true, billing_portal: false };
+		billingAPI.createPortalSession.mockResolvedValueOnce({
+			data: { url: "https://billing.example.invalid/session" },
+		});
+		await withAssign(async (assign) => {
+			renderPage({ state: "active", cloud: true, plan: "cloud_paid" });
+			fireEvent.click(
+				await screen.findByRole("button", { name: "Manage payment details" }),
+			);
+			await waitFor(() =>
+				expect(assign).toHaveBeenCalledWith(
+					"https://billing.example.invalid/session",
+				),
+			);
+		});
+		expect(screen.queryByRole("link")).toBeNull();
+	});
+
+	it("shows an error with retry when the plan cannot be loaded", async () => {
+		licenseAPI.getEntitlements.mockRejectedValueOnce(new Error("500"));
+		render(
+			<QueryClientProvider
+				client={
+					new QueryClient({ defaultOptions: { queries: { retry: false } } })
+				}
+			>
+				<SettingsBilling />
+			</QueryClientProvider>,
+		);
+		expect(
+			await screen.findByText("Error loading billing"),
+		).toBeInTheDocument();
+		licenseAPI.getEntitlements.mockResolvedValue({
+			data: { state: "active", plan: "pro" },
+		});
+		fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+		expect(
+			await screen.findByRole("link", { name: /^Open in portal/ }),
+		).toBeInTheDocument();
+	});
+});

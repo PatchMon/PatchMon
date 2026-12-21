@@ -31,6 +31,11 @@ export const licenseStatusQuery = {
 	queryFn: () => licenseAPI.getStatus().then((res) => res.data),
 };
 
+export const licenseSupportQuery = {
+	queryKey: ["license", "support"],
+	queryFn: () => licenseAPI.getSupport().then((res) => res.data),
+};
+
 export const dashboardStatsQuery = {
 	queryKey: ["dashboardStats"],
 	queryFn: () => dashboardAPI.getStats().then((res) => res.data),

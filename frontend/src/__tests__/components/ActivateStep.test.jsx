@@ -48,7 +48,7 @@ describe("ActivateStep", () => {
 		expect(screen.getAllByText("PRO").length).toBeGreaterThan(0);
 		expect(screen.getAllByText("Community (you)").length).toBeGreaterThan(0);
 		expect(
-			screen.getAllByText("25 hosts including Macs, 1 scan a day").length,
+			screen.getAllByText("Unlocked on 25 hosts, 1 scan a day").length,
 		).toBeGreaterThan(0);
 		expect(screen.queryByText(/25 Macs/)).toBeNull();
 		expect(

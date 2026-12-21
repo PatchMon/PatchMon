@@ -11,6 +11,7 @@ import {
 	Eye,
 	FileBarChart,
 	LayoutDashboard,
+	LifeBuoy,
 	MailCheck,
 	Package,
 	PackageSearch,
@@ -40,7 +41,7 @@ export const PERMISSION_GROUPS = [
 		id: "monitoring",
 		name: "Monitoring & Visibility",
 		description:
-			"Read-only access to dashboards, hosts, packages, reports, and logs",
+			"Read-only access to dashboards, hosts, packages, reports, and logs, and the Support page",
 		riskLevel: RISK_LEVELS.LOW,
 		icon: Eye,
 		permissions: [
@@ -80,6 +81,13 @@ export const PERMISSION_GROUPS = [
 				label: "View Notification Logs",
 				description: "View notification delivery history and status",
 				icon: MailCheck,
+			},
+			{
+				key: "can_use_support",
+				label: "Use Support",
+				description: "Open the Support page and raise support requests",
+				icon: LifeBuoy,
+				defaultOn: true,
 			},
 		],
 	},
@@ -236,6 +244,18 @@ export const PERMISSION_GROUPS = [
 	},
 ];
 
+const DEFAULT_ON_PERMISSIONS = Object.fromEntries(
+	PERMISSION_GROUPS.flatMap((g) => g.permissions)
+		.filter((p) => p.defaultOn)
+		.map((p) => [p.key, true]),
+);
+
+export const withPermissionDefaults = (roleObj) => {
+	const role = { ...roleObj };
+	for (const key of Object.keys(DEFAULT_ON_PERMISSIONS)) role[key] ??= true;
+	return role;
+};
+
 export const countPermissions = (roleObj) => {
 	let enabled = 0;
 	let total = 0;
@@ -302,4 +322,9 @@ export const ROLE_PRESETS = {
 	),
 	admin: buildPreset(() => true),
 	clear: buildPreset(() => false),
+};
+
+export const NEW_ROLE_PERMISSIONS = {
+	...ROLE_PRESETS.clear,
+	...DEFAULT_ON_PERMISSIONS,
 };

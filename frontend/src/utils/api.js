@@ -431,6 +431,7 @@ export const readOnlyHostsAPI = {
 export const licenseAPI = {
 	getEntitlements: () => api.get("/license/entitlements"),
 	getStatus: () => api.get("/license/status"),
+	getSupport: () => api.get("/license/support"),
 	activate: (licenceKey) =>
 		api.post(
 			"/license/activate",

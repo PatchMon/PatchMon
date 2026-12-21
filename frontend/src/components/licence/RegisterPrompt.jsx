@@ -5,13 +5,15 @@ import { useAuth } from "../../contexts/AuthContext";
 import { useSettings } from "../../contexts/SettingsContext";
 import { licenseStatusQuery } from "../../queries/pageQueries";
 import {
+	COMMUNITY_OFFER_TEXT,
+	COMMUNITY_OFFER_TITLE,
+} from "../../utils/communityOffer";
+import {
 	installUsage,
 	portalBaseURL,
 	startSignup,
 } from "../../utils/licenceSignup";
 
-export const REGISTER_PROMPT_TEXT =
-	"Register for free to unlock CVE scanning and macOS on 25 hosts in total";
 export const REGISTER_DISMISS_MS = 30 * 24 * 60 * 60 * 1000;
 
 const dismissKey = (userId) =>
@@ -72,7 +74,10 @@ export const RegisterBanner = () => {
 		>
 			<p className="flex flex-1 min-w-0 items-center gap-2">
 				<Gift className="h-5 w-5 flex-shrink-0" />
-				{REGISTER_PROMPT_TEXT}
+				<span className="min-w-0">
+					<span className="block font-medium">{COMMUNITY_OFFER_TITLE}</span>
+					<span className="block">{COMMUNITY_OFFER_TEXT}</span>
+				</span>
 			</p>
 			<div className="flex items-center gap-2">
 				<RegisterButton portalBase={portalBaseURL(settings)} status={status} />
