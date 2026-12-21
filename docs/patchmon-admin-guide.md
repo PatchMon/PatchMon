@@ -5645,6 +5645,8 @@ Read-only access to dashboards, hosts, packages, reports, and logs, and the Supp
 | `can_view_notification_logs` | View Notification Logs | See notification delivery history and status |
 | `can_use_support` | Use Support | Open **Settings > Support** and raise support requests. On for every role by default, including existing roles on upgrade and new roles. See [Support](#support-page) |
 
+Turning **Use Support** off for a role does not change which existing users that role can manage. A role without it cannot give it to anyone, so it cannot assign users, or add new ones, to a role that has it. `superadmin`, `admin` and `user` always have it and cannot be edited.
+
 #### Host & Infrastructure (Medium risk)
 
 Create, modify and delete hosts, packages, and containers.
