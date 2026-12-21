@@ -10,7 +10,11 @@ import { isUnregistered, portalLink } from "../utils/portalLinks";
 
 export const useLicenceAccount = () => {
 	const { hasPermission, tenant } = useAuth();
-	const { settings, isLoading: settingsLoading } = useSettings();
+	const {
+		settings,
+		isLoading: settingsLoading,
+		refetch: refetchSettings,
+	} = useSettings();
 	const canManageLicence = hasPermission("can_manage_license");
 	const canManageBilling = hasPermission("can_manage_billing");
 	const entitlementsQuery = useQuery(licenseEntitlementsQuery);
@@ -27,6 +31,7 @@ export const useLicenceAccount = () => {
 	return {
 		settings,
 		settingsLoading: settingsLoading === true,
+		refetchSettings,
 		cloud,
 		unregistered: isUnregistered({ cloud, state }),
 		inactive: !cloud && isInactiveState(state),

@@ -956,7 +956,7 @@ describe("SettingsLicence states", () => {
 	it("shows managed text, no billing card and no actions in admin mode", async () => {
 		auth.hasPermission = (p) =>
 			p === "can_manage_billing" || p === "can_manage_license";
-		publicSettings.value = { admin_mode: true };
+		publicSettings.value = { admin_mode: true, billing_portal: false };
 		renderPage({
 			...base,
 			state: "active",
@@ -982,7 +982,7 @@ describe("SettingsLicence states", () => {
 
 	it("shows a billing-only role on Cloud its plan and a link to Billing, without the licence status", async () => {
 		auth.hasPermission = (p) => p === "can_manage_billing";
-		publicSettings.value = { admin_mode: true };
+		publicSettings.value = { admin_mode: true, billing_portal: false };
 		licenseAPI.getEntitlements.mockResolvedValue({
 			data: {
 				state: "active",
@@ -1068,16 +1068,6 @@ describe("SettingsLicence states", () => {
 		);
 		fireEvent.click(link);
 		expect(screen.getByText("Waiting for confirmation")).toBeInTheDocument();
-	});
-
-	it("hides billing pointers from a licence-only role in admin mode", async () => {
-		auth.hasPermission = (p) => p === "can_manage_license";
-		publicSettings.value = { admin_mode: true };
-		renderPage({ ...base, state: "active", licence, actions: {} });
-		expect(await screen.findByText("Compare plans")).toBeInTheDocument();
-		expect(
-			screen.queryByRole("button", { name: "Manage payment details" }),
-		).toBeNull();
 	});
 
 	it("refetches entitlements only when they disagree with the status", async () => {

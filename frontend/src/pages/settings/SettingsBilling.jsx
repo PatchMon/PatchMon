@@ -94,7 +94,16 @@ const SettingsBilling = () => {
 	);
 
 	const billingCard = () => {
-		if (cloud && settings?.billing_portal !== true) {
+		if (cloud && typeof settings?.billing_portal !== "boolean") {
+			return (
+				<LicencePageError
+					title="Error loading billing"
+					message="Your billing details could not be loaded."
+					onRetry={() => account.refetchSettings()}
+				/>
+			);
+		}
+		if (cloud && !settings.billing_portal) {
 			return <PaymentProviderCard plan={plan} />;
 		}
 		if (cloud && entitlements.plan === "cloud_free") {
