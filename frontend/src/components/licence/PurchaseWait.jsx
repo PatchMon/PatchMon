@@ -7,12 +7,19 @@ const CONTENT = {
 	},
 	stopped: {
 		title: "No change yet",
-		text: "PatchMon has stopped checking. If you have finished in the portal, check again.",
+		text: "PatchMon has stopped checking.",
 	},
 	changed: {
 		title: "Your plan has been updated",
 		text: "This page shows the new details.",
 	},
+};
+
+const STOPPED_ADVICE = {
+	refresh:
+		"If you have finished in the portal, use Refresh licence now on the Licence page.",
+	ask: "If you have finished in the portal, your admin can refresh the licence on the Licence page.",
+	check: "If you have finished in the portal, check again.",
 };
 
 const PurchaseWait = ({ wait }) => {
@@ -26,7 +33,10 @@ const PurchaseWait = ({ wait }) => {
 					<Icon className="hidden h-5 w-5 flex-shrink-0 sm:block" />
 					<div className="min-w-0 flex-1">
 						<p className="font-medium">{content.title}</p>
-						<p>{content.text}</p>
+						<p>
+							{content.text}
+							{wait.phase === "stopped" && ` ${STOPPED_ADVICE[wait.advice]}`}
+						</p>
 						{wait.problem && <p className="mt-1">{wait.problem}</p>}
 					</div>
 					<div className="flex flex-wrap gap-2">

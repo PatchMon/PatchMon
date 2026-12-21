@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, renderHook } from "@testing-library/react";
+import { act, render, renderHook, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const auth = vi.hoisted(() => ({ permissions: [] }));
@@ -17,12 +17,14 @@ vi.mock("../../utils/api", async (orig) => ({
 	},
 }));
 
+import PurchaseWait from "../../components/licence/PurchaseWait";
 import {
 	usePurchaseWait,
 	WAIT_LIMIT_MS,
 	WAIT_POLL_MS,
 } from "../../hooks/usePurchaseWait";
 import { licenseAPI } from "../../utils/api";
+import { LICENSE_REFRESH_KEY } from "../../utils/license";
 
 const ALL = ["can_manage_license", "can_use_support"];
 const STATUS = {
@@ -71,7 +73,7 @@ const setup = (status = STATUS) => {
 		),
 	});
 	act(() => hook.result.current.start());
-	return hook;
+	return { ...hook, client };
 };
 
 describe("usePurchaseWait", () => {
@@ -190,16 +192,116 @@ describe("usePurchaseWait", () => {
 		expect(result.current.problem).toBe("Your plan could not be checked.");
 	});
 
-	it("reads on Check now without a refresh, and stops on dismiss", async () => {
+	const checkNow = (result) =>
+		act(async () => {
+			await result.current.checkNow();
+		});
+
+	it("shares three refreshes between Check now and returns to the tab", async () => {
+		const { result } = setup();
+		await checkNow(result);
+		expect(licenseAPI.refresh).toHaveBeenCalledTimes(1);
+		await setVisible(false);
+		await setVisible(true);
+		await advance(0);
+		expect(licenseAPI.refresh).toHaveBeenCalledTimes(2);
+		await checkNow(result);
+		expect(licenseAPI.refresh).toHaveBeenCalledTimes(3);
+		const reads = licenseAPI.getStatus.mock.calls.length;
+		await checkNow(result);
+		await setVisible(false);
+		await setVisible(true);
+		await advance(0);
+		expect(licenseAPI.refresh).toHaveBeenCalledTimes(3);
+		expect(licenseAPI.getStatus).toHaveBeenCalledTimes(reads + 2);
+	});
+
+	it("never runs two refreshes at once, even across a restarted wait", async () => {
+		let finish;
+		licenseAPI.refresh.mockReturnValueOnce(
+			new Promise((resolve) => {
+				finish = resolve;
+			}),
+		);
+		const { result } = setup();
+		act(() => {
+			result.current.checkNow();
+			result.current.checkNow();
+		});
+		act(() => result.current.dismiss());
+		act(() => result.current.start());
+		await checkNow(result);
+		expect(licenseAPI.refresh).toHaveBeenCalledTimes(1);
+		expect(licenseAPI.getStatus).toHaveBeenCalledTimes(1);
+		await act(async () => finish({ data: {} }));
+		await checkNow(result);
+		expect(licenseAPI.refresh).toHaveBeenCalledTimes(2);
+	});
+
+	it("only re-reads while Refresh licence now is running", async () => {
+		const { result, client } = setup();
+		client
+			.getMutationCache()
+			.build(client, {
+				mutationKey: LICENSE_REFRESH_KEY,
+				mutationFn: () => new Promise(() => {}),
+			})
+			.execute();
+		await checkNow(result);
+		expect(licenseAPI.refresh).not.toHaveBeenCalled();
+		expect(licenseAPI.getStatus).toHaveBeenCalledTimes(1);
+	});
+
+	it("explains a refused refresh and keeps waiting", async () => {
+		licenseAPI.refresh.mockRejectedValue({ response: { status: 429 } });
+		const { result } = setup();
+		await checkNow(result);
+		expect(result.current.phase).toBe("waiting");
+		expect(result.current.problem).toBe(
+			"The licence was refreshed too often. Wait a few minutes, then check again.",
+		);
+		expect(licenseAPI.getStatus).toHaveBeenCalledTimes(1);
+	});
+
+	it.each([
+		["a user who can refresh", ALL, STATUS, false, /use Refresh licence now/],
+		["a user without the permission", [], STATUS, false, /your admin can/],
+		[
+			"an offline licence",
+			ALL,
+			{ ...STATUS, actions: {} },
+			false,
+			/check again/,
+		],
+		["Cloud", [], STATUS, true, /check again/],
+	])(
+		"when it stops, tells %s what to do",
+		async (_n, perms, status, cloud, text) => {
+			auth.permissions = perms;
+			const { result, client } = setup(status);
+			if (cloud) {
+				const data = { plan: "pro", licence_id: "l1", cloud: true };
+				client.setQueryData(["license", "entitlements"], data);
+				licenseAPI.getEntitlements.mockResolvedValue({ data });
+			}
+			await advance(WAIT_LIMIT_MS);
+			expect(result.current.phase).toBe("stopped");
+			render(<PurchaseWait wait={result.current} />);
+			expect(screen.getByText(text)).toBeInTheDocument();
+		},
+	);
+
+	it("reads on Check now without a refresh for a user who cannot refresh, and stops on dismiss", async () => {
+		auth.permissions = ["can_use_support"];
 		const { result } = setup();
 		await act(async () => {
 			await result.current.checkNow();
 		});
-		expect(licenseAPI.getStatus).toHaveBeenCalledTimes(1);
+		expect(licenseAPI.getEntitlements).toHaveBeenCalledTimes(1);
 		expect(licenseAPI.refresh).not.toHaveBeenCalled();
 		act(() => result.current.dismiss());
 		expect(result.current.phase).toBe("idle");
 		await advance(WAIT_POLL_MS * 2);
-		expect(licenseAPI.getStatus).toHaveBeenCalledTimes(1);
+		expect(licenseAPI.getEntitlements).toHaveBeenCalledTimes(1);
 	});
 });

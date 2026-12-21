@@ -1,4 +1,8 @@
-import { formatLicenceDate, visibleLimits } from "../../utils/licenceDisplay";
+import {
+	formatLicenceDate,
+	isInactiveState,
+	visibleLimits,
+} from "../../utils/licenceDisplay";
 import TableShell from "../ui/TableShell";
 
 export const PLAN_COLUMNS = [
@@ -70,6 +74,7 @@ export const PLAN_ROWS = [
 ];
 
 export const currentPlan = (status) => {
+	if (status?.state === "invalid") return null;
 	if (!status || status.state === "unlicensed" || !status.licence) {
 		return "community";
 	}
@@ -104,7 +109,8 @@ export const planUsage = (status) => {
 	}
 	const notes = cve.length > 0 ? { cve } : {};
 	const pool = lookupsPool(status);
-	if (pool && currentPlan(status) !== "community") {
+	const plan = currentPlan(status);
+	if (pool && plan && plan !== "community") {
 		notes.lookups = lookupsNote(pool);
 	}
 	return notes;
@@ -118,7 +124,8 @@ const lookupsPool = (status) =>
 	(status?.pools ?? []).find((p) => p?.key === LOOKUPS_POOL);
 
 export const planCells = (status) => {
-	if (currentPlan(status) === "community") return {};
+	const plan = currentPlan(status);
+	if (plan === "community" || isInactiveState(status?.state)) return {};
 	const limits = visibleLimits(status?.limits);
 	const cells = {};
 	const live = limits.find((l) => l.key === "pmvas_live" && l.flag);
@@ -128,7 +135,7 @@ export const planCells = (status) => {
 		if (pool.included != null) cells.lookups = number(pool.included);
 		else if (pool.unlimited) cells.lookups = "No monthly limit";
 	}
-	if (currentPlan(status) === "pro") {
+	if (plan === "pro") {
 		const host = limits.find((l) => l.key === "pmvas");
 		const scans = limits.find((l) => l.key === "pmvas_scans_day");
 		const hosts = Number.isInteger(host?.limit)

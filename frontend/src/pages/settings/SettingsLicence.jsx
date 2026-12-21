@@ -71,6 +71,7 @@ import {
 	FLAG_TEXT,
 	flagText,
 	formatLicenceDate,
+	isInactiveState,
 	licenceLabelClass,
 	limitValueText,
 	moduleSourceText,
@@ -84,7 +85,11 @@ import {
 	usageText,
 	visibleLimits,
 } from "../../utils/licenceDisplay";
-import { LICENSE_QUERY_KEY, licenseErrorMessage } from "../../utils/license";
+import {
+	LICENSE_QUERY_KEY,
+	LICENSE_REFRESH_KEY,
+	licenseErrorMessage,
+} from "../../utils/license";
 import { supportAccess } from "../../utils/supportAccess";
 
 export const MAX_LICENCE_FILE_BYTES = 16 * 1024;
@@ -581,7 +586,9 @@ const StatusBar = ({ status, cloud, onApply, canApply, onBuy, portalBase }) => {
 	const [copied, setCopied] = useState(false);
 	const badge = statusBadge(status);
 	const licence = status.licence;
-	const licensed = status.state !== "unlicensed" && Boolean(licence);
+	const licensed =
+		isInactiveState(status.state) ||
+		(status.state !== "unlicensed" && Boolean(licence));
 	const flags = status.flags ?? [];
 	const mode = sourceLabel(status.source, licence?.mode);
 	const installId = status.install?.install_id;
@@ -1309,6 +1316,7 @@ const SettingsLicence = () => {
 	}, [statusState, statusLicenceID, cachedState, cachedLicenceID, queryClient]);
 
 	const refresh = useMutation({
+		mutationKey: LICENSE_REFRESH_KEY,
 		mutationFn: () => licenseAPI.refresh(),
 		onSuccess: () => {
 			toast.success("Licence refreshed");
@@ -1430,7 +1438,7 @@ const SettingsLicence = () => {
 			icon={RefreshCw}
 			label="Refresh licence now"
 			onClick={() => refresh.mutate()}
-			disabled={refresh.isPending}
+			disabled={refresh.isPending || wait.checking}
 			spinning={refresh.isPending}
 		/>
 	) : null;
@@ -1463,6 +1471,7 @@ const SettingsLicence = () => {
 	const buy = () =>
 		startSignup(portalBase, status.install?.install_id, installUsage(status));
 	const plan = currentPlan(status);
+	const offers = !isInactiveState(status.state);
 	const signupAction = (label, primary) => ({
 		label,
 		primary,
@@ -1470,16 +1479,16 @@ const SettingsLicence = () => {
 		disabled: !status.install?.install_id,
 	});
 	const otherPools = (status.pools ?? []).filter(
-		(p) => p?.key !== LOOKUPS_POOL || plan === "community",
+		(p) => p?.key !== LOOKUPS_POOL || !plan || plan === "community",
 	);
 	const planActions = {
-		...(plan === "community"
+		...(offers && plan === "community"
 			? {
 					registered: signupAction("Register free", true),
 					pro: signupAction("See prices", false),
 				}
 			: {}),
-		...(plan === "registered"
+		...(offers && plan === "registered"
 			? {
 					pro: {
 						label: "See prices",
@@ -1508,7 +1517,7 @@ const SettingsLicence = () => {
 				portalBase={portalBase}
 			/>
 
-			{plan !== "pro" && (
+			{offers && plan !== "pro" && (
 				<CommunityOfferCard>
 					{plan === "community" ? (
 						<button

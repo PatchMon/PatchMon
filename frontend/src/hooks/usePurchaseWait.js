@@ -7,7 +7,7 @@ import {
 	licenseSupportQuery,
 } from "../queries/pageQueries";
 import { licenseAPI } from "../utils/api";
-import { LICENSE_QUERY_KEY } from "../utils/license";
+import { LICENSE_QUERY_KEY, LICENSE_REFRESH_KEY } from "../utils/license";
 
 export const WAIT_POLL_MS = 15 * 1000;
 export const WAIT_LIMIT_MS = 10 * 60 * 1000;
@@ -39,6 +39,23 @@ const SOURCES = [
 	},
 ];
 
+const canRefreshLicence = (queryClient, hasPermission) => {
+	const status = queryClient.getQueryData(licenseStatusQuery.queryKey);
+	return (
+		hasPermission("can_manage_license") &&
+		status?.managed !== true &&
+		status?.actions?.refresh === true
+	);
+};
+
+const stoppedAdvice = (queryClient, hasPermission) => {
+	if (canRefreshLicence(queryClient, hasPermission)) return "refresh";
+	const cloud = queryClient.getQueryData(
+		licenseEntitlementsQuery.queryKey,
+	)?.cloud;
+	return cloud || hasPermission("can_manage_license") ? "check" : "ask";
+};
+
 const isVisible = () => document.visibilityState !== "hidden";
 
 export const usePurchaseWait = () => {
@@ -48,6 +65,7 @@ export const usePurchaseWait = () => {
 	const [checking, setChecking] = useState(false);
 	const [problem, setProblem] = useState("");
 	const waitRef = useRef(null);
+	const refreshingRef = useRef(false);
 	const permissionRef = useRef(hasPermission);
 	permissionRef.current = hasPermission;
 
@@ -58,20 +76,25 @@ export const usePurchaseWait = () => {
 		setChecking(true);
 		let failure = "";
 
-		const status = queryClient.getQueryData(licenseStatusQuery.queryKey);
 		if (
 			wait.refreshDue &&
 			wait.refreshes < WAIT_MAX_REFRESHES &&
-			permissionRef.current("can_manage_license") &&
-			status?.managed !== true &&
-			status?.actions?.refresh === true
+			!refreshingRef.current &&
+			queryClient.isMutating({ mutationKey: LICENSE_REFRESH_KEY }) === 0 &&
+			canRefreshLicence(queryClient, permissionRef.current)
 		) {
+			refreshingRef.current = true;
 			wait.refreshDue = false;
 			wait.refreshes += 1;
 			try {
 				await licenseAPI.refresh();
-			} catch {
-				failure = "The licence could not be refreshed.";
+			} catch (error) {
+				failure =
+					error?.response?.status === 429
+						? "The licence was refreshed too often. Wait a few minutes, then check again."
+						: "The licence could not be refreshed.";
+			} finally {
+				refreshingRef.current = false;
 			}
 		}
 
@@ -106,6 +129,12 @@ export const usePurchaseWait = () => {
 			queryClient.invalidateQueries({ queryKey: LICENSE_QUERY_KEY });
 		}
 	}, [queryClient]);
+
+	const checkNow = useCallback(() => {
+		if (!waitRef.current || waitRef.current.busy) return undefined;
+		waitRef.current.refreshDue = true;
+		return check();
+	}, [check]);
 
 	const start = useCallback(() => {
 		if (waitRef.current && Date.now() < waitRef.current.deadline) return;
@@ -174,5 +203,13 @@ export const usePurchaseWait = () => {
 		[],
 	);
 
-	return { phase, checking, problem, start, checkNow: check, dismiss };
+	return {
+		phase,
+		checking,
+		problem,
+		advice: stoppedAdvice(queryClient, hasPermission),
+		start,
+		checkNow,
+		dismiss,
+	};
 };

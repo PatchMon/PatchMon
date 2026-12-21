@@ -747,6 +747,66 @@ describe("SettingsLicence states", () => {
 		).toBeInTheDocument();
 	});
 
+	const expectNoOffers = () => {
+		for (const name of [
+			/^Buy PRO/,
+			/^Register free/,
+			/^See prices/,
+			/^Add packs/,
+		]) {
+			expect(screen.queryByRole("button", { name })).toBeNull();
+			expect(screen.queryByRole("link", { name })).toBeNull();
+		}
+		expect(screen.queryByText(/Unlock security on 25 hosts/)).toBeNull();
+		expect(screen.queryByText("Waiting for confirmation")).toBeNull();
+		expect(
+			screen.getByRole("link", { name: "Manage in portal" }),
+		).toBeVisible();
+		expect(screen.getByRole("button", { name: "Apply licence" })).toBeEnabled();
+		expect(
+			screen.getByRole("button", { name: "Refresh licence now" }),
+		).toBeEnabled();
+	};
+
+	it("offers nothing to buy and marks no plan when the licence is not valid", async () => {
+		renderPage({
+			...base,
+			state: "invalid",
+			reason: "wrong_install",
+			licence: null,
+			actions: ALL_ACTIONS,
+		});
+		expect(await screen.findByText("Not valid")).toBeInTheDocument();
+		expectNoOffers();
+		expect(screen.queryByText(/\(you\)/)).toBeNull();
+		expect(screen.queryByText("Current")).toBeNull();
+		fireEvent.click(screen.getByRole("button", { name: "Apply licence" }));
+		expect(
+			screen.getByRole("button", { name: "Remove licence" }),
+		).toBeInTheDocument();
+	});
+
+	it.each([
+		["Community Registered", { plan: "community" }, {}, "Community Registered"],
+		["PRO", { plan: "pro" }, {}, "PRO"],
+		["an ended trial", { plan: "pro" }, { trial: true }, "PRO"],
+	])(
+		"offers nothing to buy when %s is read-only",
+		async (_n, plan, extra, column) => {
+			renderPage({
+				...base,
+				state: "read_only",
+				licence: { ...licence, ...plan },
+				actions: ALL_ACTIONS,
+				...extra,
+			});
+			expect(await screen.findByText("Read-only")).toBeInTheDocument();
+			expectNoOffers();
+			expect(screen.getAllByText(`${column} (you)`).length).toBeGreaterThan(0);
+			expect(screen.queryByText("Unlimited hosts, unlimited scans")).toBeNull();
+		},
+	);
+
 	it("renders invalid with the mapped reason", async () => {
 		renderPage({ ...base, state: "invalid", reason: "wrong_install" });
 		expect(await screen.findByText("Not valid")).toBeInTheDocument();

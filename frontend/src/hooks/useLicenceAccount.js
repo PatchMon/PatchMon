@@ -5,6 +5,7 @@ import {
 	licenseEntitlementsQuery,
 	licenseStatusQuery,
 } from "../queries/pageQueries";
+import { isInactiveState } from "../utils/licenceDisplay";
 import { isUnregistered, portalLink } from "../utils/portalLinks";
 
 export const useLicenceAccount = () => {
@@ -28,7 +29,7 @@ export const useLicenceAccount = () => {
 		settingsLoading: settingsLoading === true,
 		cloud,
 		unregistered: isUnregistered({ cloud, state }),
-		inactive: !cloud && (state === "read_only" || state === "invalid"),
+		inactive: !cloud && isInactiveState(state),
 		canManageLicence,
 		canManageBilling,
 		entitlementsQuery,

@@ -63,6 +63,9 @@ export const licenceLabelClass = (colour) =>
 export const invalidReasonText = (reason) =>
 	licenseErrorText(reason) ?? "The stored licence could not be verified.";
 
+export const isInactiveState = (state) =>
+	state === "read_only" || state === "invalid";
+
 export const statusSummary = (status) => {
 	const licence = status?.licence;
 	switch (status?.state) {
