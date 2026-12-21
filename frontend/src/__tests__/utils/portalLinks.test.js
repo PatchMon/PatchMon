@@ -36,6 +36,43 @@ describe("portalLink", () => {
 		).toBe(`${GO}/${path}`);
 	});
 
+	it.each([
+		["addPacks", "add-packs"],
+		["paymentMethods", "payment-methods"],
+		["invoices", "invoices"],
+		["supportPlans", "support-plans"],
+		["raiseRequest", "raise-request"],
+	])(
+		"sends no identifier to %s when the licence is not valid",
+		(screen, path) => {
+			const account = { state: "invalid", installId: "i1" };
+			expect(portalLink(settings, screen, account)).toBe(`${GO}/${path}`);
+			expect(
+				portalLink(settings, screen, { ...account, licenceId: "l1" }),
+			).toBe(`${GO}/${path}`);
+		},
+	);
+
+	it("keeps the identifier for a read-only licence", () => {
+		const account = { state: "read_only", installId: "i1" };
+		expect(portalLink(settings, "invoices", account)).toBe(
+			`${GO}/invoices?install=i1`,
+		);
+		expect(
+			portalLink(settings, "invoices", { ...account, licenceId: "l1" }),
+		).toBe(`${GO}/invoices?licence=l1`);
+	});
+
+	it("keeps the workspace on Cloud whatever the licence state", () => {
+		expect(
+			portalLink(settings, "invoices", {
+				cloud: true,
+				state: "invalid",
+				workspaceHost: "acme.cloud.example.invalid",
+			}),
+		).toBe(`${GO}/invoices?workspace=acme.cloud.example.invalid`);
+	});
+
 	it("opens support plans without an ID when an unregistered server's is not known", () => {
 		expect(portalLink(settings, "supportPlans", { state: "unlicensed" })).toBe(
 			`${GO}/support-plans`,

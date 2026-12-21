@@ -12,8 +12,9 @@ export const isUnregistered = ({ cloud, state }) =>
 	!cloud && state === "unlicensed";
 
 const accountParam = (screen, account) => {
-	const { cloud, workspaceHost, licenceId, installId } = account;
+	const { cloud, state, workspaceHost, licenceId, installId } = account;
 	if (cloud) return ["workspace", workspaceHost];
+	if (state === "invalid") return [];
 	if (licenceId) return ["licence", licenceId];
 	if (isUnregistered(account)) {
 		return ["install", screen === "supportPlans" ? installId : undefined];
