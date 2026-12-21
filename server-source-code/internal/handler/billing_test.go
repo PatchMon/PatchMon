@@ -52,12 +52,12 @@ func TestStripeBilledEntry(t *testing.T) {
 func TestPortalReturnURLIsBuiltFromTheContextHost(t *testing.T) {
 	entry := &hostctx.Entry{ID: "c1", Host: "ctx1.example.test", Aliases: []string{"patch.customer.test"}}
 	cases := map[string]string{
-		"":                                "https://ctx1.example.test/settings/licence",
-		"ctx1.example.test":               "https://ctx1.example.test/settings/licence",
-		"Patch.Customer.Test":             "https://patch.customer.test/settings/licence",
-		"evil.example":                    "https://ctx1.example.test/settings/licence",
-		"evil.example, ctx1.example.test": "https://ctx1.example.test/settings/licence",
-		"patch.customer.test:8443":        "https://ctx1.example.test/settings/licence",
+		"":                                "https://ctx1.example.test/settings/billing",
+		"ctx1.example.test":               "https://ctx1.example.test/settings/billing",
+		"Patch.Customer.Test":             "https://patch.customer.test/settings/billing",
+		"evil.example":                    "https://ctx1.example.test/settings/billing",
+		"evil.example, ctx1.example.test": "https://ctx1.example.test/settings/billing",
+		"patch.customer.test:8443":        "https://ctx1.example.test/settings/billing",
 	}
 	for fwd, want := range cases {
 		if got := portalReturnURL(portalRequest(entry, fwd, ""), entry); got != want {
@@ -99,7 +99,7 @@ func TestGetMyBillingPortal(t *testing.T) {
 	if rec.Code != http.StatusOK || calls != 1 {
 		t.Fatalf("Stripe-billed context: status %d, billing calls %d, body %s", rec.Code, calls, rec.Body.String())
 	}
-	if got["tenant_id"] != "c1" || got["return_url"] != "https://ctx1.example.test/settings/licence" {
+	if got["tenant_id"] != "c1" || got["return_url"] != "https://ctx1.example.test/settings/billing" {
 		t.Fatalf("forwarded %v", got)
 	}
 }

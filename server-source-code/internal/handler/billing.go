@@ -76,7 +76,7 @@ func portalReturnURL(r *http.Request, entry *hostctx.Entry) string {
 	if host == "" {
 		return ""
 	}
-	return (&url.URL{Scheme: "https", Host: host, Path: "/settings/licence"}).String()
+	return (&url.URL{Scheme: "https", Host: host, Path: "/settings/billing"}).String()
 }
 
 // GetMyBillingPortal returns an http.HandlerFunc for POST /me/billing/portal.
