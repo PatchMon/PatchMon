@@ -53,19 +53,36 @@ func TestSupportTierReturnsAnErrorWhenTheLicenceCannotBeVerified(t *testing.T) {
 
 func TestSupportTierMatchesTheStatus(t *testing.T) {
 	svc, ctx, st, _, f := claimFixture(t)
+	check := func(name, want string) {
+		t.Helper()
+		tier, err := svc.SupportTier(ctx)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		status, err := svc.Status(ctx)
+		if err != nil {
+			t.Fatalf("%s: status: %v", name, err)
+		}
+		if got, shown := strOrNone(tier), strOrNone(status.SupportTier); got != want || shown != want {
+			t.Fatalf("%s: SupportTier %q, Status %q, want %q", name, got, shown, want)
+		}
+	}
+	check("no licence", "none")
 	f.tier.Store("priority")
 	if err := svc.RedeemClaim(ctx, "", testClaimCode, false); err != nil {
 		t.Fatal(err)
 	}
-	tier, err := svc.SupportTier(ctx)
-	if err != nil || tier == nil || *tier != "priority" {
-		t.Fatalf("with a usable licence: %v, %v", tier, err)
-	}
+	check("usable licence", "priority")
 	if err := st.Clear(ctx, ""); err != nil {
 		t.Fatal(err)
 	}
 	svc.EvictHost("")
-	if tier, err := svc.SupportTier(ctx); err != nil || tier != nil {
-		t.Fatalf("after the licence was removed: %v, %v", tier, err)
+	check("licence removed", "none")
+}
+
+func strOrNone(p *string) string {
+	if p == nil {
+		return "none"
 	}
+	return *p
 }

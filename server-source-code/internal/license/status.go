@@ -274,7 +274,6 @@ func visibleSupportTier(st *store.LicenseState, v Verified) *string {
 	return &t
 }
 
-// SupportTier returns the support tier of the request's context, or nil without a usable licence or a known tier.
 func (s *Service) SupportTier(ctx context.Context) (*string, error) {
 	st, err := s.store.State(ctx)
 	if err != nil {
