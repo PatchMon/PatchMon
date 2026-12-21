@@ -24,6 +24,24 @@ describe("portalLink", () => {
 		);
 	});
 
+	it.each([
+		["addPacks", "add-packs"],
+		["paymentMethods", "payment-methods"],
+		["invoices", "invoices"],
+		["supportPlans", "support-plans?install=i1"],
+		["raiseRequest", "raise-request"],
+	])("on an unregistered server, links %s to %s", (screen, path) => {
+		expect(
+			portalLink(settings, screen, { state: "unlicensed", installId: "i1" }),
+		).toBe(`${GO}/${path}`);
+	});
+
+	it("opens support plans without an ID when an unregistered server's is not known", () => {
+		expect(portalLink(settings, "supportPlans", { state: "unlicensed" })).toBe(
+			`${GO}/support-plans`,
+		);
+	});
+
 	it("sends no identifier on Cloud when the workspace host is unknown", () => {
 		expect(
 			portalLink(settings, "invoices", {

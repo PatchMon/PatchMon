@@ -79,7 +79,9 @@ const SettingsBilling = () => {
 	}
 	if (!entitlements || account.settingsLoading) return <LicencePageLoading />;
 
-	const plan = editionBadge(entitlements)?.label;
+	const plan = account.inactive
+		? "Licence not active"
+		: editionBadge(entitlements)?.label;
 	const packsCard = (label) => (
 		<Card
 			plan={plan}

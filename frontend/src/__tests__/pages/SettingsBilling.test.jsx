@@ -148,6 +148,20 @@ describe("SettingsBilling", () => {
 		expect(licenseAPI.getStatus).not.toHaveBeenCalled();
 	});
 
+	it.each(["read_only", "invalid"])(
+		"never shows a %s licence as unregistered",
+		async (state) => {
+			auth.permissions = ["can_manage_billing", "can_manage_license"];
+			renderPage({ state, edition: "community" });
+			expect(await screen.findByText("Licence not active")).toBeInTheDocument();
+			expectPortalLink(/^Open in portal/, PORTAL);
+			expect(
+				screen.queryByRole("button", { name: "Register to connect" }),
+			).toBeNull();
+			expect(screen.queryByText(/Community|Register this server/)).toBeNull();
+		},
+	);
+
 	it("names the Cloud workspace, not the custom domain the page is opened on", async () => {
 		settings.value = {
 			admin_mode: true,

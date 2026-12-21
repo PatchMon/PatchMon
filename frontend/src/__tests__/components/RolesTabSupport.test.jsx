@@ -74,3 +74,24 @@ it("starts the new-role form with Use Support on and nothing else", async () => 
 		"false",
 	);
 });
+
+it.each([null, "Read Only"])(
+	"sends can_use_support explicitly when a role is created, preset %s",
+	async (preset) => {
+		await screen.findByTitle("Edit role permissions");
+		act(() => {
+			window.dispatchEvent(new CustomEvent("openAddRoleModal"));
+		});
+		if (preset) fireEvent.click(screen.getByRole("button", { name: preset }));
+		fireEvent.change(screen.getByLabelText("Role Name"), {
+			target: { value: "helpdesk" },
+		});
+		fireEvent.click(screen.getByRole("button", { name: "Create Role" }));
+		await waitFor(() =>
+			expect(api.updateRole).toHaveBeenCalledWith(
+				"helpdesk",
+				expect.objectContaining({ can_use_support: true }),
+			),
+		);
+	},
+);

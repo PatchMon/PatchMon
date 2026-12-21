@@ -514,6 +514,7 @@ Shows the name of your plan and the buttons for it. Prices, invoices and card de
 | Community, not registered | **Register to connect**, which registers this server for free, as **Register free** does on the Licence page. It needs `can_manage_license` as well; without it, the page says that someone who can manage the licence needs to register the server first |
 | Community Registered | **Buy packs** |
 | Any other self-hosted licence | **Open in portal**, **Payment methods** and **Invoices** |
+| A licence that is read-only or not valid | The heading **Licence not active**, with the same three buttons |
 | Cloud Free | **Add packs** |
 | Any other Cloud plan | **Open in portal**, **Payment methods** and **Invoices** |
 
@@ -539,10 +540,13 @@ Shows what support your plan includes. **Raise a request** opens the PatchMon cl
 | MSP without Priority support | **Unlimited support tickets** |
 | Cloud Free | **6 support tickets a year, best effort** |
 | Cloud paid | **Unlimited support tickets, 1 business day response** |
+| A licence that is read-only or not valid | Locked, because the licence is not active on this server |
 
 The Licence page shows the same words for the same plan.
 
-When support is locked, users with `can_manage_license` or `can_manage_billing` see **See support plans** or **Add support**, which open the client portal. On a server that is not registered, **See support plans** starts the free registration first; it needs `can_manage_license`, and without it the page says that someone who can manage the licence needs to register the server. Everyone else is told to ask their admin to add support.
+When support is locked, users with `can_manage_license` or `can_manage_billing` see **See support plans** or **Add support**, which open the client portal. This works before the server is registered too. Everyone else is told to ask their admin to add support.
+
+When the licence is read-only or not valid, the page offers no purchase, because your licence may already include support. Any support it includes comes back when the licence is active again. Users with `can_manage_license` see **Open Licence settings**; everyone else is told to ask their admin to check the licence. Support carries on as normal during the grace period.
 
 Links to the documentation and to Discord are always on the page, whatever your plan.
 

@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { BookOpen, ExternalLink, LifeBuoy, Lock } from "lucide-react";
+import { Link } from "react-router-dom";
 import { useCommunityLinks } from "../../components/CommunityLinks";
 import DiscordIcon from "../../components/DiscordIcon";
 import {
@@ -8,7 +9,6 @@ import {
 } from "../../components/licence/LicencePageState";
 import PortalButton from "../../components/licence/PortalButton";
 import PurchaseWait from "../../components/licence/PurchaseWait";
-import RegisterAction from "../../components/licence/RegisterAction";
 import { useLicenceAccount } from "../../hooks/useLicenceAccount";
 import { usePurchaseWait } from "../../hooks/usePurchaseWait";
 import { licenseSupportQuery } from "../../queries/pageQueries";
@@ -91,7 +91,7 @@ const OpenCard = ({ access, href }) => (
 	</div>
 );
 
-const LockedCard = ({ canBuy, children }) => (
+const LockedCard = ({ text, children }) => (
 	<div
 		data-testid="support-locked"
 		className="card border border-dashed border-secondary-300 p-4 sm:p-6 flex flex-col gap-4 dark:border-secondary-500"
@@ -103,11 +103,8 @@ const LockedCard = ({ canBuy, children }) => (
 			</h2>
 			<span className="badge-secondary">Locked</span>
 		</div>
-		<p className="text-sm text-secondary-700 dark:text-secondary-200">
-			Raising a ticket needs a support plan.
-			{!canBuy && " Ask your admin to add support."}
-		</p>
-		{canBuy && children}
+		<p className="text-sm text-secondary-700 dark:text-secondary-200">{text}</p>
+		{children}
 	</div>
 );
 
@@ -139,29 +136,42 @@ const SettingsSupport = () => {
 		if (!entitlements || !supportQuery.data || account.settingsLoading) {
 			return <LicencePageLoading />;
 		}
+		if (account.inactive) {
+			const text =
+				"Your licence isn't active on this server. Any support it includes comes back when it is.";
+			return account.canManageLicence ? (
+				<LockedCard text={text}>
+					<Link
+						to="/settings/licence"
+						className="btn-primary inline-flex min-h-[44px] w-fit items-center"
+					>
+						Open Licence settings
+					</Link>
+				</LockedCard>
+			) : (
+				<LockedCard text={`${text} Ask your admin to check the licence.`} />
+			);
+		}
 		const access = supportAccess(
 			{ ...entitlements, cloud: account.cloud },
 			supportQuery.data.support_tier,
 		);
-		return access.open ? (
-			<OpenCard access={access} href={linkTo("raiseRequest")} />
-		) : (
-			<LockedCard canBuy={account.canManageLicence || account.canManageBilling}>
-				{account.unregistered ? (
-					<RegisterAction
-						account={account}
-						label={supportPlanLabel(entitlements)}
-					/>
-				) : (
-					<PortalButton
-						href={linkTo("supportPlans")}
-						onClick={wait.start}
-						primary
-					>
-						{supportPlanLabel(entitlements)}
-					</PortalButton>
-				)}
+		if (access.open) {
+			return <OpenCard access={access} href={linkTo("raiseRequest")} />;
+		}
+		const text = "Raising a ticket needs a support plan.";
+		return account.canManageLicence || account.canManageBilling ? (
+			<LockedCard text={text}>
+				<PortalButton
+					href={linkTo("supportPlans")}
+					onClick={account.unregistered ? undefined : wait.start}
+					primary
+				>
+					{supportPlanLabel(entitlements)}
+				</PortalButton>
 			</LockedCard>
+		) : (
+			<LockedCard text={`${text} Ask your admin to add support.`} />
 		);
 	};
 

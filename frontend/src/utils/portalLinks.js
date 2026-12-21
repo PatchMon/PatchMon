@@ -8,9 +8,16 @@ const SCREEN_PATHS = {
 	raiseRequest: "/patchmon/go/raise-request",
 };
 
-const accountParam = ({ cloud, workspaceHost, licenceId, installId }) => {
+export const isUnregistered = ({ cloud, state }) =>
+	!cloud && state === "unlicensed";
+
+const accountParam = (screen, account) => {
+	const { cloud, workspaceHost, licenceId, installId } = account;
 	if (cloud) return ["workspace", workspaceHost];
 	if (licenceId) return ["licence", licenceId];
+	if (isUnregistered(account)) {
+		return ["install", screen === "supportPlans" ? installId : undefined];
+	}
 	return ["install", installId];
 };
 
@@ -18,6 +25,6 @@ export const portalLink = (settings, screen, account = {}) => {
 	const path = SCREEN_PATHS[screen];
 	if (!path) throw new Error(`Unknown portal screen: ${screen}`);
 	const url = `${portalBaseURL(settings)}${path}`;
-	const [key, value] = accountParam(account);
+	const [key, value] = accountParam(screen, account);
 	return value ? `${url}?${new URLSearchParams({ [key]: value })}` : url;
 };

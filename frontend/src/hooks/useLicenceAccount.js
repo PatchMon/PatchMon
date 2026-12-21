@@ -5,7 +5,7 @@ import {
 	licenseEntitlementsQuery,
 	licenseStatusQuery,
 } from "../queries/pageQueries";
-import { portalLink } from "../utils/portalLinks";
+import { isUnregistered, portalLink } from "../utils/portalLinks";
 
 export const useLicenceAccount = () => {
 	const { hasPermission, tenant } = useAuth();
@@ -21,13 +21,14 @@ export const useLicenceAccount = () => {
 	const status = canManageLicence ? statusQuery.data : undefined;
 	const cloud = settings?.admin_mode === true || entitlements?.cloud === true;
 
-	const unregistered = !cloud && entitlements?.state === "unlicensed";
+	const state = entitlements?.state;
 
 	return {
 		settings,
 		settingsLoading: settingsLoading === true,
 		cloud,
-		unregistered,
+		unregistered: isUnregistered({ cloud, state }),
+		inactive: !cloud && (state === "read_only" || state === "invalid"),
 		canManageLicence,
 		canManageBilling,
 		entitlementsQuery,
@@ -37,6 +38,7 @@ export const useLicenceAccount = () => {
 		linkTo: (screen) =>
 			portalLink(settings, screen, {
 				cloud,
+				state,
 				workspaceHost: tenant?.host,
 				licenceId: status?.licence?.licence_id || entitlements?.licence_id,
 				installId: status?.install?.install_id,
