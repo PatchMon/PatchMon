@@ -841,7 +841,7 @@ func feedOwnerCovered(ctx context.Context, perms *store.PermissionsStore, caller
 	}
 	c, o := *caller, *owner
 	c.CanViewCalendar, c.CanSubscribeCalendar, o.CanViewCalendar, o.CanSubscribeCalendar = false, false, false, false
-	return len(missingPermissions(&c, &o)) == 0
+	return len(missingToActOn(&c, &o)) == 0
 }
 
 func requestSessionID(r *http.Request) string {
