@@ -39,6 +39,18 @@ func TestSupportTierReturnsTheStoreError(t *testing.T) {
 	}
 }
 
+func TestSupportTierReturnsAnErrorWhenTheLicenceCannotBeVerified(t *testing.T) {
+	d := pgtest.OpenEmpty(t)
+	if _, err := store.NewLicenseStore(d).State(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	down := errors.New("database down")
+	svc := NewService(store.NewLicenseStore(pgtest.FailingAfter(d, 1, down)), licfmt.Keyring{}, nil, Config{}, nil)
+	if tier, err := svc.SupportTier(t.Context()); !errors.Is(err, down) || tier != nil {
+		t.Fatalf("got %v, %v", tier, err)
+	}
+}
+
 func TestSupportTierMatchesTheStatus(t *testing.T) {
 	svc, ctx, st, _, f := claimFixture(t)
 	f.tier.Store("priority")

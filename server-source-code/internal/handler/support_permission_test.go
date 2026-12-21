@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -117,5 +118,40 @@ func TestUpdateRoleSupportPermission(t *testing.T) {
 	}
 	if n != 1 {
 		t.Fatalf("audit rows revoking can_use_support = %d, want 1", n)
+	}
+}
+
+func TestRoleResponsesCarryCanUseSupport(t *testing.T) {
+	t.Parallel()
+	h := NewPermissionsHandler(rolesInMemory(
+		models.RolePermission{Role: "resp_on", CanUseSupport: true},
+		models.RolePermission{Role: "resp_off", CanViewHosts: true},
+	))
+	get := func(handler http.HandlerFunc, role string, out any) {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		handler(rec, roleRequest(http.MethodGet, role, role, ""))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s: %d %s", role, rec.Code, rec.Body.String())
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), out); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var list []map[string]any
+	get(h.GetRoles, "resp_on", &list)
+	listed := map[any]any{}
+	for _, r := range list {
+		listed[r["role"]] = r["can_use_support"]
+	}
+	for role, want := range map[string]bool{"resp_on": true, "resp_off": false} {
+		var single, own map[string]any
+		get(h.GetRole, role, &single)
+		get(h.UserPermissions, role, &own)
+		for name, got := range map[string]any{"role list": listed[role], "single role": single["can_use_support"], "user permissions": own["can_use_support"]} {
+			if got != want {
+				t.Errorf("%s, %s: can_use_support = %v, want %v", name, role, got, want)
+			}
+		}
 	}
 }
