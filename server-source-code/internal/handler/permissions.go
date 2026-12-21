@@ -76,6 +76,7 @@ func (h *PermissionsHandler) GetRoles(w http.ResponseWriter, r *http.Request) {
 			"can_manage_approval_rules":  p.CanManageApprovalRules,
 			"can_view_calendar":          p.CanViewCalendar,
 			"can_subscribe_calendar":     p.CanSubscribeCalendar,
+			"can_use_support":            p.CanUseSupport,
 			"created_at":                 p.CreatedAt,
 			"updated_at":                 p.UpdatedAt,
 		}
@@ -139,6 +140,7 @@ func (h *PermissionsHandler) UpdateRole(w http.ResponseWriter, r *http.Request) 
 		CanManageApprovalRules  *bool `json:"can_manage_approval_rules"`
 		CanViewCalendar         *bool `json:"can_view_calendar"`
 		CanSubscribeCalendar    *bool `json:"can_subscribe_calendar"`
+		CanUseSupport           *bool `json:"can_use_support"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		Error(w, http.StatusBadRequest, "Invalid request body")
@@ -196,6 +198,7 @@ func (h *PermissionsHandler) UpdateRole(w http.ResponseWriter, r *http.Request) 
 		} else if rc.Current != nil {
 			p.CanSubscribeCalendar = rc.Current.CanSubscribeCalendar
 		}
+		p.CanUseSupport = supportPermission(req.CanUseSupport, rc)
 		if rc.Caller == nil {
 			return nil
 		}
@@ -232,6 +235,19 @@ func (h *PermissionsHandler) UpdateRole(w http.ResponseWriter, r *http.Request) 
 		})
 	} else {
 		JSON(w, http.StatusOK, map[string]interface{}{"message": "Role permissions updated successfully"})
+	}
+}
+
+func supportPermission(requested *bool, rc store.RoleEditCheck) bool {
+	switch {
+	case requested != nil:
+		return *requested
+	case rc.Current != nil:
+		return rc.Current.CanUseSupport
+	case rc.Caller != nil:
+		return rc.Caller.CanUseSupport
+	default:
+		return true
 	}
 }
 
@@ -337,6 +353,7 @@ func roleToResponse(p *models.RolePermission) map[string]interface{} {
 		"can_manage_approval_rules":  p.CanManageApprovalRules,
 		"can_view_calendar":          p.CanViewCalendar,
 		"can_subscribe_calendar":     p.CanSubscribeCalendar,
+		"can_use_support":            p.CanUseSupport,
 		"created_at":                 p.CreatedAt, "updated_at": p.UpdatedAt,
 	}
 }
@@ -385,6 +402,7 @@ func (h *PermissionsHandler) UserPermissions(w http.ResponseWriter, r *http.Requ
 		"can_manage_approval_rules":  p.CanManageApprovalRules,
 		"can_view_calendar":          p.CanViewCalendar,
 		"can_subscribe_calendar":     p.CanSubscribeCalendar,
+		"can_use_support":            p.CanUseSupport,
 	})
 }
 
@@ -405,6 +423,7 @@ func fullPermissions() map[string]bool {
 		"can_manage_approval_rules": true,
 		"can_view_calendar":         false,
 		"can_subscribe_calendar":    false,
+		"can_use_support":           true,
 	}
 }
 

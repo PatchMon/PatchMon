@@ -19,10 +19,11 @@ INSERT INTO role_permissions (
     can_manage_approval_rules,
     can_view_calendar,
     can_subscribe_calendar,
+    can_use_support,
     created_at, updated_at
 ) VALUES (
     $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15,
-    $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28,
+    $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29,
     CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
 )
 ON CONFLICT (role) DO UPDATE SET
@@ -52,6 +53,7 @@ ON CONFLICT (role) DO UPDATE SET
     can_manage_approval_rules = EXCLUDED.can_manage_approval_rules,
     can_view_calendar = EXCLUDED.can_view_calendar,
     can_subscribe_calendar = EXCLUDED.can_subscribe_calendar,
+    can_use_support = EXCLUDED.can_use_support,
     updated_at = CURRENT_TIMESTAMP
 RETURNING *;
 

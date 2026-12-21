@@ -85,6 +85,7 @@ func upsertRoleParams(p, existing *models.RolePermission) db.UpsertRolePermissio
 		CanManageApprovalRules:  p.CanManageApprovalRules,
 		CanViewCalendar:         p.CanViewCalendar,
 		CanSubscribeCalendar:    p.CanSubscribeCalendar,
+		CanUseSupport:           p.CanUseSupport,
 	}
 }
 

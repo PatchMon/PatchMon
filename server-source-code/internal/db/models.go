@@ -1009,6 +1009,7 @@ type RolePermission struct {
 	CanManageApprovalRules  bool             `json:"can_manage_approval_rules"`
 	CanViewCalendar         bool             `json:"can_view_calendar"`
 	CanSubscribeCalendar    bool             `json:"can_subscribe_calendar"`
+	CanUseSupport           bool             `json:"can_use_support"`
 	CreatedAt               pgtype.Timestamp `json:"created_at"`
 	UpdatedAt               pgtype.Timestamp `json:"updated_at"`
 }
