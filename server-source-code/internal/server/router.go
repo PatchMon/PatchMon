@@ -545,6 +545,7 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 			// Multi-context info: returns user + tenant (modules) for frontend feature flagging.
 			r.Get("/me/context", authHandler.MeContext)
 			r.Get("/license/entitlements", licenseHandler.Entitlements)
+			r.With(middleware.RequirePermission("can_use_support", permissionsStore)).Get("/license/support", licenseHandler.Support)
 			r.Route("/license", func(r chi.Router) {
 				r.Use(middleware.RequirePermission("can_manage_license", permissionsStore))
 				r.Get("/status", licenseHandler.Status)

@@ -77,6 +77,16 @@ func (h *LicenseHandler) Entitlements(w http.ResponseWriter, r *http.Request) {
 	JSON(w, http.StatusOK, h.svc.View(r.Context(), h.canManage(r)))
 }
 
+// Support handles GET /license/support.
+func (h *LicenseHandler) Support(w http.ResponseWriter, r *http.Request) {
+	tier, err := h.svc.SupportTier(r.Context())
+	if err != nil {
+		h.writeErr(w, err)
+		return
+	}
+	JSON(w, http.StatusOK, map[string]*string{"support_tier": tier})
+}
+
 // Status handles GET /license/status.
 func (h *LicenseHandler) Status(w http.ResponseWriter, r *http.Request) {
 	h.writeStatus(w, r, http.StatusOK)
