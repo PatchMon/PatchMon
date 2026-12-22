@@ -25,8 +25,16 @@ func missingPermissions(holder, target *models.RolePermission) []string {
 	return missing
 }
 
-// roleCovers reports whether callerRole may assign targetRole, or edit or act on its users:
-// superadmin always may, anyone else must hold every permission targetRole grants.
+// missingToActOn is missingPermissions without can_use_support, for acting on a role's users rather than granting the role.
+func missingToActOn(holder, target *models.RolePermission) []string {
+	t := *target
+	t.CanUseSupport = false
+	return missingPermissions(holder, &t)
+}
+
+// roleCovers reports whether callerRole may edit or act on users in targetRole: superadmin always may,
+// anyone else must hold every permission targetRole grants except can_use_support.
+// Use canGrantRole to check whether callerRole may assign targetRole.
 func roleCovers(ctx context.Context, perms *store.PermissionsStore, callerRole, targetRole string) bool {
 	ok, _ := roleCoverage(ctx, perms, callerRole, targetRole)
 	return ok
@@ -34,6 +42,10 @@ func roleCovers(ctx context.Context, perms *store.PermissionsStore, callerRole, 
 
 // roleCoverage is roleCovers that also returns the error of a permission lookup that could not run.
 func roleCoverage(ctx context.Context, perms *store.PermissionsStore, callerRole, targetRole string) (bool, error) {
+	return compareRoles(ctx, perms, callerRole, targetRole, missingToActOn)
+}
+
+func compareRoles(ctx context.Context, perms *store.PermissionsStore, callerRole, targetRole string, missing func(holder, target *models.RolePermission) []string) (bool, error) {
 	if callerRole == "superadmin" {
 		return true, nil
 	}
@@ -55,7 +67,7 @@ func roleCoverage(ctx context.Context, perms *store.PermissionsStore, callerRole
 	if err != nil || target == nil {
 		return false, nil
 	}
-	return len(missingPermissions(caller, target)) == 0, nil
+	return len(missing(caller, target)) == 0, nil
 }
 
 // canGrantRole reports whether callerRole may give targetRole, which must exist, to someone.
@@ -74,7 +86,8 @@ func canGrantRole(ctx context.Context, perms *store.PermissionsStore, callerRole
 	if targetRole == "admin" {
 		return false
 	}
-	return roleCovers(ctx, perms, callerRole, targetRole)
+	ok, _ := compareRoles(ctx, perms, callerRole, targetRole, missingPermissions)
+	return ok
 }
 
 // ungrantableRoleChange returns the first role whose default-role or OIDC group mapping differs
@@ -107,7 +120,7 @@ func ungrantableRoleChange(ctx context.Context, perms *store.PermissionsStore, c
 }
 
 // roleOutranks reports whether callerRole is strictly above targetRole: superadmin, or covering
-// every permission of targetRole without targetRole covering every permission of callerRole.
+// targetRole without targetRole covering callerRole, both as roleCovers compares them.
 func roleOutranks(ctx context.Context, perms *store.PermissionsStore, callerRole, targetRole string) bool {
 	if callerRole == "superadmin" {
 		return true
@@ -124,7 +137,7 @@ func callerStillCovers(c store.RoleCheck) bool {
 		if c.TargetRole == "admin" || c.TargetRole == "superadmin" {
 			return false
 		}
-	} else if len(missingPermissions(c.Caller, c.Target)) > 0 {
+	} else if len(missingToActOn(c.Caller, c.Target)) > 0 {
 		return false
 	}
 	if c.TargetRole == "superadmin" && !c.Caller.CanManageSuperusers {
@@ -136,5 +149,5 @@ func callerStillCovers(c store.RoleCheck) bool {
 	if c.New == nil || c.NewRole == "admin" || c.TargetRole == "superadmin" || len(missingPermissions(c.Caller, c.New)) > 0 {
 		return false
 	}
-	return c.Target == nil || len(missingPermissions(c.Target, c.Caller)) > 0
+	return c.Target == nil || len(missingToActOn(c.Target, c.Caller)) > 0
 }

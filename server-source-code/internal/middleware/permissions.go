@@ -107,6 +107,8 @@ func hasPermission(p *models.RolePermission, perm string) bool {
 		return p.CanViewCalendar
 	case "can_subscribe_calendar":
 		return p.CanSubscribeCalendar
+	case "can_use_support":
+		return p.CanUseSupport
 	default:
 		return false
 	}

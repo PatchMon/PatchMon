@@ -251,9 +251,7 @@ func (s *Service) Status(ctx context.Context) (*Status, error) {
 		p := s.cfg.File
 		out.EnvFilePath = &p
 	}
-	if t := supportTier(st.SupportTier); t != "" && v.Usable() {
-		out.SupportTier = &t
-	}
+	out.SupportTier = visibleSupportTier(st, v)
 	mutable := s.guardMutation(ctx) == nil && st.Source != SourceProvisioned
 	onlineOK := mutable && s.cfg.OnlineAvailable()
 	isOnline := st.Source == SourceOnline || st.Source == SourceProvisioned
@@ -266,6 +264,26 @@ func (s *Service) Status(ctx context.Context) (*Status, error) {
 		"request_file": true,
 	}
 	return out, nil
+}
+
+func visibleSupportTier(st *store.LicenseState, v Verified) *string {
+	t := supportTier(st.SupportTier)
+	if t == "" || !v.Usable() {
+		return nil
+	}
+	return &t
+}
+
+func (s *Service) SupportTier(ctx context.Context) (*string, error) {
+	st, err := s.store.State(ctx)
+	if err != nil {
+		return nil, err
+	}
+	e, err := s.entitlementsStrict(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return visibleSupportTier(st, e.Licence), nil
 }
 
 func trialPending(st *store.LicenseState, now time.Time) bool {
