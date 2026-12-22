@@ -457,7 +457,7 @@ On a self-hosted install the page has these parts.
   - **Licence key**: enter your licence key (`PMK1-...`) and click **Activate**. The server then renews the licence in the background. This needs outbound HTTPS from the server to the PatchMon licence service.
   - **Offline file**: **Download licence request**, send it to us, then **Upload licence file**. Offline licence files are not available yet: this version ships no offline signing key, so every offline licence file is refused; use an online licence key.
   - **Claim code**: paste or type a claim code from the PatchMon portal and click **Install**. PatchMon shows what the code installs and asks you to confirm, as described below.
-- **Buy PRO** takes you to the PatchMon client portal (see *Getting a licence from the portal* below). Once a licence is installed, this becomes **Manage in portal**, which opens the client portal in a new tab.
+- **Buy PRO** takes you to the PatchMon client portal (see *Getting a licence from the portal* below). Once a licence is installed, this becomes **Manage in portal**, which opens the client portal in a new tab. During a trial, both show.
 
 When the licence is **Read-only** or **Not valid**, the page offers no registration, prices or packs. **Refresh licence now** fetches a renewed online licence, **Apply licence** installs another one, and **Manage in portal** opens the client portal. When the licence's term has ended, there is one more button:
 
@@ -478,7 +478,7 @@ Under the status bar: the customer, the term end (not on a Community plan licenc
 
 The shared allowance counts each host once, whether it is a Mac, has a CVE scanning place, or both; on a licence that has it there is no separate **macOS agents** tile.
 
-Users with **Manage licence** also see **Unlock security on 25 hosts for free**, with a **Register for free** button, as a banner on the dashboard of an unlicensed self-hosted install; **Dismiss** hides it for that user in that browser for 30 days.
+Users with **Manage licence** also see **Unlock security on 25 hosts for free**, with a **Register free** button, as a banner on the dashboard of an unlicensed self-hosted install; **Dismiss** hides it for that user in that browser for 30 days.
 
 **Getting a licence from the portal.** **Buy PRO**, **Register free**, **See prices** and, on the Billing page, **Register to connect** take you to the PatchMon client portal, where you sign in or create an account. The link carries this server's install ID, the address you opened PatchMon at, so the portal can send you back, and the number of hosts active in the last 30 days and of enrolled macOS agents, so the portal can size the licence. Trials of PRO start in the portal. When you choose **Connect my server** in the portal, it returns you to **Settings > Licence** and the licence installs automatically. If you started from another browser tab or window, or reconnect a server from the portal, PatchMon first asks you to confirm. The dialog names the plan and the licensee, for example **Install the Pro licence for Example Ltd?**. When the server already holds a licence, it also says **This replaces your current licence** with that licence's plan and licensee. Only click **Install** if you started this from the PatchMon portal just now; otherwise click **Cancel** and nothing changes. If the link cannot be used, PatchMon shows why and offers no **Install** button. If your session has expired, sign in again and PatchMon returns you to **Settings > Licence** to finish. A link works once and expires: if it has expired or was already used, go back to the portal and choose **Connect my server** again. If PatchMon is on an http address, the portal shows a code to paste into **Apply licence**, **Claim code** instead of sending you back.
 
@@ -522,7 +522,7 @@ Shows the name of your plan and the buttons for it. Prices, invoices and card de
 |---|---|
 | Community, not registered | **Register to connect**, which registers this server for free, as **Register free** does on the Licence page. It needs `can_manage_license` as well; without it, the page says that someone who can manage the licence needs to register the server first |
 | Community Registered | **Buy packs** |
-| Any other self-hosted licence | **Open in portal**, **Payment methods** and **Invoices** |
+| Any other self-hosted licence | **Open in portal**, **Payment methods** and **Invoices**. During a trial, users who also have `can_manage_license` see **Buy PRO** as well |
 | A licence that is read-only or not valid | The heading **Licence not active**, with the same three buttons. When a trial's term has ended, users who also have `can_manage_license` see **Buy PRO** as well |
 | Cloud Free | **Add packs** |
 | Any other Cloud plan | **Open in portal**, **Payment methods** and **Invoices** |

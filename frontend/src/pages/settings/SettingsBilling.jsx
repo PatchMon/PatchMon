@@ -11,7 +11,7 @@ import { useToast } from "../../contexts/ToastContext";
 import { useLicenceAccount } from "../../hooks/useLicenceAccount";
 import { usePurchaseWait } from "../../hooks/usePurchaseWait";
 import { billingAPI } from "../../utils/api";
-import { COMMUNITY_PLAN, editionBadge } from "../../utils/edition";
+import { COMMUNITY_PLAN, editionText } from "../../utils/edition";
 import {
 	installUsage,
 	portalBaseURL,
@@ -85,9 +85,9 @@ const SettingsBilling = () => {
 
 	const plan = account.inactive
 		? "Licence not active"
-		: editionBadge(entitlements)?.label;
+		: editionText(entitlements);
 	const installId = account.status?.install?.install_id;
-	const endedTrial = account.lapsed === "trial" && Boolean(installId);
+	const buyPro = account.trialCanBuy && Boolean(installId);
 	const packsCard = (label) => (
 		<Card
 			plan={plan}
@@ -133,7 +133,7 @@ const SettingsBilling = () => {
 				plan={plan}
 				text="Your plan, payment methods and invoices are managed in the PatchMon portal. It shows payment methods and invoices only to your Primary or Billing contact."
 			>
-				{endedTrial && (
+				{buyPro && (
 					<button
 						type="button"
 						onClick={() =>
@@ -148,7 +148,7 @@ const SettingsBilling = () => {
 						Buy PRO
 					</button>
 				)}
-				<PortalButton href={portalBaseURL(settings)} primary={!endedTrial}>
+				<PortalButton href={portalBaseURL(settings)} primary={!buyPro}>
 					Open in portal
 				</PortalButton>
 				<PortalButton href={linkTo("paymentMethods")}>

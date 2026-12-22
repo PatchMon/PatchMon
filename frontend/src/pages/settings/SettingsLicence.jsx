@@ -52,7 +52,7 @@ import {
 	COMMUNITY_OFFER_TEXT,
 	COMMUNITY_OFFER_TITLE,
 } from "../../utils/communityOffer";
-import { editionBadge, licenceLabel } from "../../utils/edition";
+import { editionBadge, licenceLabel, planName } from "../../utils/edition";
 import { clearLicenceClaim } from "../../utils/licenceClaimHandoff";
 import {
 	installUsage,
@@ -316,7 +316,7 @@ const StatusDetails = ({
 		: null;
 	const lastChecked = status.online?.last_ok;
 	const planLine = licence
-		? [licence.plan && `${licence.plan} plan`, licence.customer]
+		? [licence.plan && `${planName(licence.plan)} plan`, licence.customer]
 				.filter(Boolean)
 				.join(" · ")
 		: "";
@@ -592,6 +592,7 @@ const StatusBar = ({
 	onBuy,
 	portalBase,
 	lapsed,
+	trialCanBuy,
 	renewLink,
 	onRenew,
 }) => {
@@ -691,7 +692,7 @@ const StatusBar = ({
 							Manage in portal
 						</a>
 					)}
-					{(!licensed || lapsed === "trial") && (
+					{(!licensed || trialCanBuy) && (
 						<button
 							type="button"
 							onClick={onBuy}
@@ -1537,6 +1538,7 @@ const SettingsLicence = () => {
 				onBuy={buy}
 				portalBase={portalBase}
 				lapsed={account.lapsed}
+				trialCanBuy={account.trialCanBuy}
 				renewLink={account.renewLink}
 				onRenew={wait.start}
 			/>

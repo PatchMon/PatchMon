@@ -188,6 +188,32 @@ describe("SettingsBilling", () => {
 		sessionStorage.removeItem(SIGNUP_STATE_KEY);
 	});
 
+	it("names a running trial and offers Buy PRO to a licence manager", async () => {
+		auth.permissions = ["can_manage_billing", "can_manage_license"];
+		licenseAPI.getStatus.mockResolvedValue({
+			data: { ...endedTrial, state: "active" },
+		});
+		await withAssign(async (assign) => {
+			renderPage({ state: "active", trial: true, plan: "pro", edition: "pro" });
+			fireEvent.click(await screen.findByRole("button", { name: "Buy PRO" }));
+			const url = new URL(assign.mock.calls[0][0]);
+			expect(url.pathname).toBe("/customer-signup");
+		});
+		expect(screen.getByText("PRO trial")).toBeInTheDocument();
+		sessionStorage.removeItem(SIGNUP_STATE_KEY);
+	});
+
+	it("names a running trial without Buy PRO for a billing-only user", async () => {
+		renderPage({ state: "active", trial: true, plan: "pro", edition: "pro" });
+		expect(await screen.findByText("PRO trial")).toBeInTheDocument();
+		expect(screen.queryByRole("button", { name: "Buy PRO" })).toBeNull();
+	});
+
+	it("keeps the full name for Community Registered", async () => {
+		renderPage({ state: "active", plan: "community" });
+		expect(await screen.findByText("Community Registered")).toBeInTheDocument();
+	});
+
 	it("does not offer Buy PRO on an ended trial without the licence permission", async () => {
 		renderPage({ state: "read_only", trial: true });
 		expect(

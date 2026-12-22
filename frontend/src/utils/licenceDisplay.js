@@ -68,6 +68,11 @@ export const isInactiveState = (state) =>
 
 export const isUsableState = (state) => state === "active" || state === "grace";
 
+export const isRunningTrial = (status) =>
+	status?.trial === true &&
+	status.managed !== true &&
+	isUsableState(status.state);
+
 const termEnded = (licence) => {
 	const end = Date.parse(licence?.term_end);
 	// The server sends a missing term end as year 1.

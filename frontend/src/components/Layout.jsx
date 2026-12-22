@@ -46,6 +46,7 @@ import { useSettings } from "../contexts/SettingsContext";
 import SidebarContext from "../contexts/SidebarContext";
 import { useTheme } from "../contexts/ThemeContext";
 import { useUpdateNotification } from "../contexts/UpdateNotificationContext";
+import { useCurrentItemInView } from "../hooks/useCurrentItemInView";
 import { useGlobalRefresh } from "../hooks/usePageRefresh";
 import { useSlidingIndicator } from "../hooks/useSlidingIndicator";
 import { alertsAPI, dashboardAPI, settingsAPI, versionAPI } from "../utils/api";
@@ -1049,6 +1050,17 @@ const Layout = ({ children }) => {
 	useScrollMore(
 		mobileNavRef,
 		`${isSettingsPage}-${sidebarOpen}-${expandedNav}`,
+	);
+	const settingsMenuKey = `${location.pathname}-${settingsNav.activeHref}-${settingsNav.items.length}`;
+	useCurrentItemInView(
+		desktopNavRef,
+		isSettingsPage,
+		`${settingsMenuKey}-${sidebarCollapsed}`,
+	);
+	useCurrentItemInView(
+		mobileNavRef,
+		isSettingsPage && sidebarOpen,
+		settingsMenuKey,
 	);
 	const menuIntentRef = useRef(0);
 	const markMenuIntent = useCallback(() => {
