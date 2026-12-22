@@ -193,7 +193,7 @@ func portalAway(err error) bool {
 // ProveAtSignIn returns the cookie for a browser in which contact has just signed in as the user. Without a link it chooses newKey,
 // which must go into the LinkRequest: if that link is not saved with it, the cookie proves nothing.
 func (s *Service) ProveAtSignIn(ctx context.Context, userID, contact string) (cookie, newKey string, err error) {
-	if contact == "" {
+	if contact == "" || !s.ready(ctx) {
 		return "", "", ErrNotLinked
 	}
 	l, err := s.store.Link(ctx, userID)

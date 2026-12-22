@@ -293,3 +293,41 @@ func TestProveAtSignIn(t *testing.T) {
 	}
 	f.wantBrowser("another contact", f.a, "u1", other, false)
 }
+
+func TestSigningInTwiceBeforeTheFirstLinkIsSaved(t *testing.T) {
+	f := newTicketFixture(t)
+	first, firstKey, err := f.s.ProveAtSignIn(f.a, "u1", testContact)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, secondKey, err := f.s.ProveAtSignIn(f.a, "u1", testContact)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{firstKey, secondKey} {
+		if err := f.s.Link(f.a, LinkRequest{UserID: "u1", Contact: testContact, BrowserKey: key, Uses: bothUses, Assertion: "jwt"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := f.portal.Count("/oauth/token"); n != 1 {
+		t.Errorf("%d token calls", n)
+	}
+	f.wantBrowser("the sign-in whose link was saved", f.a, "u1", first, true)
+	f.wantBrowser("the other sign-in", f.a, "u1", second, false)
+	f.wantBrowser("the other sign-in after one Connect", f.a, "u1", f.connect(f.a, "u1", testContact, second), true)
+	f.wantBrowser("the first browser still", f.a, "u1", first, true)
+}
+
+func TestProveAtSignInNeedsALinkThatCanWork(t *testing.T) {
+	for name, edit := range map[string]func(*Service){
+		"switched off": func(s *Service) { s.cfg.Enabled = false }, "self-hosted": func(s *Service) { s.cfg.MultiContext = false },
+		"weak key": func(s *Service) { s.cfg.WeakKey = "weak" }, "no key": func(s *Service) { s.enc = nil }, "no hand-off": func(s *Service) { s.cfg.HandoffReady = false },
+	} {
+		f := newTicketFixture(t)
+		f.link(f.a, "u1")
+		edit(f.s)
+		if proof, key, err := f.s.ProveAtSignIn(f.a, "u1", testContact); proof != "" || key != "" || !errors.Is(err, ErrNotLinked) {
+			t.Errorf("%s: %q, %q, %v", name, proof, key, err)
+		}
+	}
+}

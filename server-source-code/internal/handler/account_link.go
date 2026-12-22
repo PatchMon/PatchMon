@@ -487,6 +487,9 @@ func (h *AccountLinkHandler) markAtSignIn(w http.ResponseWriter, r *http.Request
 		return ""
 	}
 	proof, key, err := h.links.ProveAtSignIn(ctx, user.ID, contact)
+	if errors.Is(err, accountlink.ErrNotLinked) {
+		return ""
+	}
 	if err != nil {
 		h.warn(ctx, "browser not remembered at sign-in", err)
 		return ""

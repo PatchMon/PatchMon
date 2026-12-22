@@ -560,6 +560,23 @@ func TestANewLinkGetsTheKeyOfItsFirstBrowser(t *testing.T) {
 	}
 }
 
+func TestSignInOnACustomDomainMarksNoBrowser(t *testing.T) {
+	for host, want := range map[string]bool{portalTestHost: true, "patch.customer.test": false} {
+		f := newLinkHandlerFixture(t)
+		h := hostctx.Middleware(aliasRegistry(t), aliasPools(t), nil, nil, nil, "")(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			f.h.AfterSignIn(w, r, f.people.users["ana"], "s1", "contact:1", "jwt")
+		}))
+		r := httptest.NewRequest(http.MethodPost, "/", nil)
+		r.Header.Set("X-Forwarded-Host", host)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, r)
+		if got := len(rec.Result().Cookies()) != 0; got != want {
+			t.Errorf("%s: cookies %v", host, rec.Result().Cookies())
+		}
+		eventually(t, "linked", func() bool { return len(f.links.calls()) == 1 })
+	}
+}
+
 func TestRefusedConnectProvesNoBrowser(t *testing.T) {
 	f := newLinkHandlerFixture(t)
 	f.links.linkErr = accountlink.ErrUnavailable
