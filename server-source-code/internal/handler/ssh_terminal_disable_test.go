@@ -178,6 +178,7 @@ func TestDisablingAUserClosesTheirTerminalsInThatContextOnly(t *testing.T) {
 		c := context.WithValue(hostctx.WithEntry(req.Context(), e), chi.RouteCtxKey, rctx)
 		c = context.WithValue(c, middleware.UserIDKey, caller.ID)
 		c = context.WithValue(c, middleware.UserRoleKey, caller.Role)
+		c = context.WithValue(c, middleware.SessionIDKey, liveSession(t, c, d, caller.ID))
 		rec := httptest.NewRecorder()
 		fn := uh.Update
 		switch method {
@@ -288,6 +289,15 @@ func seedSession(t *testing.T, d *database.DB, userID string) string {
 		t.Fatal(err)
 	}
 	return sess.ID
+}
+
+func liveSession(t *testing.T, ctx context.Context, d database.DBProvider, userID string) string {
+	t.Helper()
+	id, err := storetest.LiveSession(ctx, d, userID)
+	if err != nil {
+		t.Error(err)
+	}
+	return id
 }
 
 func countOpen(t *TerminalConns, e *hostctx.Entry, userID string) int {

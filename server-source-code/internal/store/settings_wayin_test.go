@@ -44,7 +44,7 @@ func TestStaleSettingsWriteKeepsTheWayInColumns(t *testing.T) {
 		t.Fatal(err)
 	}
 	role := "admin"
-	if _, _, err := users.ApplyAdminEdit(ctx, ssoAdmin.ID, AdminEditExpect{Role: "superadmin", IsActive: true}, CallerExpect{ID: owner.ID, Role: "superadmin"}, AdminUserChanges{Role: &role}); err != nil {
+	if _, _, err := users.ApplyAdminEdit(ctx, ssoAdmin.ID, AdminEditExpect{Role: "superadmin", IsActive: true}, signedIn(ctx, users, owner), AdminUserChanges{Role: &role}); err != nil {
 		t.Fatal(err)
 	}
 	if err := settings.SetPortalSigninEnabled(ctx, fresh.ID, false, AuditEntry{Event: "portal_signin_setting_changed", ActorUserID: owner.ID}); err != nil {

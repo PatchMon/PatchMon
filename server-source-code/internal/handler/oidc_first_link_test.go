@@ -442,6 +442,7 @@ func TestFirstSsoSignInNeedsTheAccountOwnerToConfirm(t *testing.T) {
 		rc := chi.NewRouteContext()
 		rc.URLParams.Add("userId", u.ID)
 		c := context.WithValue(context.WithValue(context.WithValue(req.Context(), chi.RouteCtxKey, rc), middleware.UserRoleKey, "superadmin"), middleware.UserIDKey, boss.ID)
+		c = context.WithValue(c, middleware.SessionIDKey, liveSession(t, c, f.d, boss.ID))
 		rec := httptest.NewRecorder()
 		uh.Update(rec, req.WithContext(c))
 		if rec.Code != http.StatusOK {

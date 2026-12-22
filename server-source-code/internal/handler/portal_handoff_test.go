@@ -992,3 +992,7 @@ func TestPortalHandoffLoginKeepsThePortalURLQuery(t *testing.T) {
 		t.Fatalf("redirect %s", loc)
 	}
 }
+
+func (f *portalFixture) signedInAs(u *models.User) store.CallerExpect {
+	return store.CallerExpect{ID: u.ID, SessionID: liveSession(f.t, f.ctx, f.d, u.ID), Role: f.reload(u.ID).Role}
+}

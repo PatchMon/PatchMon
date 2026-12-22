@@ -50,6 +50,7 @@ func TestAdminActionsNeedAnAdministratorWhoStillIsOne(t *testing.T) {
 		}{
 			"superadmin demoted":     {"superadmin", `UPDATE users SET role = 'user' WHERE id = $1`, false, false},
 			"superadmin deactivated": {"superadmin", `UPDATE users SET is_active = false WHERE id = $1`, false, false},
+			"superadmin signed out":  {"superadmin", `UPDATE user_sessions SET is_revoked = true WHERE user_id = $1`, false, false},
 			"admin's role loses it":  {"admin", `UPDATE role_permissions SET can_manage_users = ($1::text IS NULL) WHERE role = 'admin'`, false, false},
 			"target promoted":        {"admin", `UPDATE users SET role = 'superadmin' WHERE id = $1`, true, false},
 			"administrator renamed":  {"superadmin", `UPDATE users SET first_name = 'New' WHERE id = $1`, false, true},
@@ -95,6 +96,39 @@ func TestAdminActionsNeedAnAdministratorWhoStillIsOne(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// Whoever holds an administrator's session cannot use it to undo the reset that ended it.
+func TestAResetOfYourOwnAccountDoesNotUndoAnotherAdministratorsReset(t *testing.T) {
+	t.Setenv("PASSWORD_RATE_LIMIT_MAX", "1000")
+	r := newSignInRig(t, signInRigOptions{contexts: true, link: "off"})
+	r.account(account{name: "keeper", role: "superadmin"})
+	reset := bcryptHash(t, "Set-By-An-Admin-9!", 12)
+	for _, role := range []string{"superadmin", "admin"} {
+		t.Run(role, func(t *testing.T) {
+			a := account{name: "own" + role, role: role}
+			id, b := r.account(a), r.browser("d-"+role)
+			if rec := b.login(a.name, pathsPassword); !isSignedIn(rec) {
+				t.Fatalf("%d %s", rec.Code, rec.Body)
+			}
+			own := func() *httptest.ResponseRecorder {
+				return b.do(http.MethodPost, "/api/v1/auth/admin/users/"+id+"/reset-password", map[string]any{"newPassword": pathsNew})
+			}
+			rec := r.during(id, `UPDATE users SET password_hash = $2 WHERE id = $1;UPDATE user_sessions SET is_revoked = ($2::text IS NOT NULL) WHERE user_id = $1`, []any{reset}, own)
+			if rec.Code != http.StatusConflict || r.value(`SELECT password_hash FROM users WHERE id = $1`, id) != reset || r.live(id) != "0" {
+				t.Errorf("%d %s, %s live sessions", rec.Code, rec.Body, r.live(id))
+			}
+			if rec := own(); rec.Code != http.StatusUnauthorized {
+				t.Errorf("again with the ended session: %d %s", rec.Code, rec.Body)
+			}
+			if rec := b.login(a.name, "Set-By-An-Admin-9!"); !isSignedIn(rec) {
+				t.Fatalf("the new password: %d %s", rec.Code, rec.Body)
+			}
+			if rec := own(); rec.Code != http.StatusOK {
+				t.Errorf("signed in again: %d %s", rec.Code, rec.Body)
+			}
+		})
 	}
 }
 

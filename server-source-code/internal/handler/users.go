@@ -241,7 +241,7 @@ func (h *UsersHandler) Create(w http.ResponseWriter, r *http.Request) {
 		LastName:     req.LastName,
 	}
 	callerID, _ := r.Context().Value(middleware.UserIDKey).(string)
-	if err := h.users.CreateByAdmin(r.Context(), u, store.CallerExpect{ID: callerID, Role: callerRole, IP: requestClientIP(r), StillAuthorised: callerStillGrants}); err != nil {
+	if err := h.users.CreateByAdmin(r.Context(), u, callerExpect(r, callerRole, callerStillGrants)); err != nil {
 		if writeAdminActRefusal(w, err) != "" {
 			return
 		}
@@ -379,10 +379,9 @@ func (h *UsersHandler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	callerID, _ := r.Context().Value(middleware.UserIDKey).(string)
 	before, after, err := h.users.ApplyAdminEdit(r.Context(), userID,
 		store.AdminEditExpect{Role: existing.Role, IsActive: existing.IsActive},
-		store.CallerExpect{ID: callerID, Role: callerRole, IP: requestClientIP(r), StillAuthorised: callerStillCovers}, ch)
+		callerExpect(r, callerRole, callerStillCovers), ch)
 	if err != nil {
 		switch {
 		case errors.Is(err, store.ErrUserChanged):
@@ -479,7 +478,7 @@ func (h *UsersHandler) Delete(w http.ResponseWriter, r *http.Request) {
 
 	if err := h.users.DeleteKeepingAdmin(r.Context(), userID,
 		store.AdminEditExpect{Role: existing.Role, IsActive: existing.IsActive},
-		store.CallerExpect{ID: currentUserID, Role: callerRole, StillAuthorised: callerStillCovers}); err != nil {
+		callerExpect(r, callerRole, callerStillCovers)); err != nil {
 		switch {
 		case errors.Is(err, store.ErrUserChanged):
 			Error(w, http.StatusConflict, "User was changed by someone else; reload and try again")

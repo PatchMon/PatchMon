@@ -21,3 +21,11 @@ func seedSession(ctx context.Context, d *database.DB, userID string) (*models.Us
 	}
 	return out.Session, nil
 }
+
+func signedIn(ctx context.Context, s *UsersStore, u *models.User) CallerExpect {
+	id := uuid.NewString()
+	if _, err := s.db.DB(ctx).Exec(ctx, `INSERT INTO user_sessions (id, user_id, refresh_token, expires_at) VALUES ($1, $2, $1, $3)`, id, u.ID, time.Now().Add(time.Hour).UTC()); err != nil {
+		panic(err)
+	}
+	return CallerExpect{ID: u.ID, SessionID: id, Role: u.Role}
+}

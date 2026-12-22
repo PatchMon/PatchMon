@@ -52,6 +52,7 @@ func TestUnlinkOidcAgainstPostgres(t *testing.T) {
 		reqCtx := context.WithValue(ctx, chi.RouteCtxKey, rctx)
 		reqCtx = context.WithValue(reqCtx, middleware.UserRoleKey, callerRole)
 		reqCtx = context.WithValue(reqCtx, middleware.UserIDKey, callerID)
+		reqCtx = context.WithValue(reqCtx, middleware.SessionIDKey, liveSession(t, reqCtx, d, callerID))
 		rec := httptest.NewRecorder()
 		h.UnlinkOidc(rec, httptest.NewRequest(http.MethodPost, "/", nil).WithContext(reqCtx))
 		return rec.Code

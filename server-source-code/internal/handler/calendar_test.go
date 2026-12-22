@@ -1057,7 +1057,7 @@ func TestCalendarRevocationIsAudited(t *testing.T) {
 		return out
 	}
 	ctx := context.Background()
-	admin := store.CallerExpect{ID: "u-admin", Role: "cal_admin"}
+	admin := store.CallerExpect{ID: "u-admin", SessionID: "s-admin", Role: "cal_admin"}
 	for _, c := range []struct {
 		name, op, actor string
 		revoke          func(f *calendarFixture, p *store.PermissionsStore, u *store.UsersStore)
@@ -1091,6 +1091,7 @@ func TestCalendarRevocationIsAudited(t *testing.T) {
 			f := newCalendarFixture(t)
 			res := &hostctx.DBResolver{Default: f.d}
 			id, _ := f.create(`{"name":"Ops"}`)
+			f.exec(`INSERT INTO user_sessions (id, user_id, refresh_token, expires_at) VALUES ('s-admin', 'u-admin', 's-admin', NOW() + interval '1 hour')`)
 			c.revoke(f, store.NewPermissionsStore(res), store.NewUsersStore(res))
 			rows := read(f)
 			if len(rows) != 1 {

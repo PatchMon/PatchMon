@@ -320,6 +320,7 @@ func TestUserManagementRespectsRoleCoverage(t *testing.T) {
 		ctx := context.WithValue(req.Context(), chi.RouteCtxKey, rctx)
 		ctx = context.WithValue(ctx, middleware.UserRoleKey, callerRole)
 		ctx = context.WithValue(ctx, middleware.UserIDKey, callerFor(callerRole))
+		ctx = context.WithValue(ctx, middleware.SessionIDKey, liveSession(t, ctx, d, callerFor(callerRole)))
 		rec := httptest.NewRecorder()
 		h(rec, req.WithContext(ctx))
 		return rec.Code

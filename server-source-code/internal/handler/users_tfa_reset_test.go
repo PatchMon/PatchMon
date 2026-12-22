@@ -138,6 +138,9 @@ func (x *tfaResetHarness) post(ctx context.Context, actor *tfaTestUser, targetID
 	ctx = context.WithValue(ctx, chi.RouteCtxKey, rctx)
 	ctx = context.WithValue(ctx, middleware.UserIDKey, actor.ID)
 	ctx = context.WithValue(ctx, middleware.UserRoleKey, actor.Role)
+	if x.h.db.DB(ctx).MaxConns() > 0 {
+		ctx = context.WithValue(ctx, middleware.SessionIDKey, liveSession(x.t, ctx, x.h.db, actor.ID))
+	}
 	ctx = context.WithValue(ctx, middleware.RequestIDKey, "req-"+uuid.New().String()[:8])
 	rec := httptest.NewRecorder()
 	x.h.ResetTfa(rec, req.WithContext(ctx))
@@ -735,6 +738,7 @@ func TestResetPasswordDuringTfaResetWindow(t *testing.T) {
 		c := context.WithValue(req.Context(), chi.RouteCtxKey, rctx)
 		c = context.WithValue(c, middleware.UserIDKey, actor.ID)
 		c = context.WithValue(c, middleware.UserRoleKey, actor.Role)
+		c = context.WithValue(c, middleware.SessionIDKey, liveSession(t, c, d, actor.ID))
 		rec := httptest.NewRecorder()
 		x.h.ResetPassword(rec, req.WithContext(c))
 		return rec.Code

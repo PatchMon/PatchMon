@@ -78,6 +78,7 @@ func TestAdminSetPasswordsAreTrimmed(t *testing.T) {
 		c := context.WithValue(req.Context(), chi.RouteCtxKey, rctx)
 		c = context.WithValue(c, middleware.UserRoleKey, "superadmin")
 		c = context.WithValue(c, middleware.UserIDKey, boss.ID)
+		c = context.WithValue(c, middleware.SessionIDKey, liveSession(t, context.Background(), d, boss.ID))
 		rec := httptest.NewRecorder()
 		h(rec, req.WithContext(c))
 		return rec

@@ -13,12 +13,13 @@ import (
 const adminEditRounds = 50
 
 func adminEditFromRead(ctx context.Context, s *UsersStore, caller *models.User, id string, ch AdminUserChanges) (retries int, err error) {
+	as := signedIn(ctx, s, caller)
 	for {
 		cur, err := s.GetByID(ctx, id)
 		if err != nil {
 			return retries, err
 		}
-		_, _, err = s.ApplyAdminEdit(ctx, id, AdminEditExpect{Role: cur.Role, IsActive: cur.IsActive}, CallerExpect{ID: caller.ID, Role: caller.Role}, ch)
+		_, _, err = s.ApplyAdminEdit(ctx, id, AdminEditExpect{Role: cur.Role, IsActive: cur.IsActive}, as, ch)
 		if !errors.Is(err, ErrUserChanged) {
 			return retries, err
 		}
@@ -195,7 +196,7 @@ func TestApplyAdminEditWritesOnlyGivenColumns(t *testing.T) {
 	if _, err := d.Exec(ctx, `UPDATE users SET first_name = 'Keep', tfa_enabled = true, tfa_secret = 'sec', oidc_sub = $2 WHERE id = $1`, u.ID, "sub-"+u.ID); err != nil {
 		t.Fatal(err)
 	}
-	before, after, err := s.ApplyAdminEdit(ctx, u.ID, AdminEditExpect{Role: "user", IsActive: true}, CallerExpect{ID: u.ID, Role: "user"}, AdminUserChanges{Email: strp("changed-" + u.Email)})
+	before, after, err := s.ApplyAdminEdit(ctx, u.ID, AdminEditExpect{Role: "user", IsActive: true}, signedIn(ctx, s, u), AdminUserChanges{Email: strp("changed-" + u.Email)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -224,7 +225,7 @@ func TestApplyAdminEditRefusesStaleAuthorisation(t *testing.T) {
 		if _, err := d.Exec(ctx, `UPDATE users SET `+change+` WHERE id = $1`, u.ID); err != nil {
 			t.Fatal(err)
 		}
-		_, _, err := s.ApplyAdminEdit(ctx, u.ID, AdminEditExpect{Role: "user", IsActive: true}, CallerExpect{ID: actor.ID, Role: "admin"}, AdminUserChanges{Username: strp(u.Username + "x"), Role: strp("host_manager")})
+		_, _, err := s.ApplyAdminEdit(ctx, u.ID, AdminEditExpect{Role: "user", IsActive: true}, signedIn(ctx, s, actor), AdminUserChanges{Username: strp(u.Username + "x"), Role: strp("host_manager")})
 		if !errors.Is(err, ErrUserChanged) {
 			t.Fatalf("%s: err = %v, want ErrUserChanged", change, err)
 		}

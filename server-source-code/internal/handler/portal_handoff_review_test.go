@@ -150,6 +150,7 @@ func TestPortalRelinkWindowAfterAnUnlink(t *testing.T) {
 		rctx := chi.NewRouteContext()
 		rctx.URLParams.Add("userId", id)
 		ctx := context.WithValue(context.WithValue(f.ctx, chi.RouteCtxKey, rctx), middleware.UserIDKey, super.ID)
+		ctx = context.WithValue(ctx, middleware.SessionIDKey, liveSession(t, ctx, f.d, super.ID))
 		rec := httptest.NewRecorder()
 		h.UnlinkPortal(rec, httptest.NewRequest(http.MethodPost, "/", nil).WithContext(ctx))
 		return rec

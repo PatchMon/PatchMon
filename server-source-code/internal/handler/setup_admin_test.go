@@ -309,6 +309,7 @@ func TestUsersUpdateRefusesLosingTheLastAdministrator(t *testing.T) {
 		c := context.WithValue(req.Context(), chi.RouteCtxKey, rctx)
 		c = context.WithValue(c, middleware.UserIDKey, callerID)
 		c = context.WithValue(c, middleware.UserRoleKey, callerRole)
+		c = context.WithValue(c, middleware.SessionIDKey, liveSession(t, c, f.db, callerID))
 		rec := httptest.NewRecorder()
 		h.Update(rec, req.WithContext(c))
 		return rec

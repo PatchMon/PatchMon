@@ -101,7 +101,8 @@ func TestApplyAdminEditRevokesSessionsAndGrantsWithActor(t *testing.T) {
 	d := pgtest.Open(t)
 	s := NewUsersStore(d)
 	actor := seedUser(t, s, "superadmin", true)
-	caller := CallerExpect{ID: actor.ID, Role: actor.Role, IP: "192.0.2.9"}
+	caller := signedIn(ctx, s, actor)
+	caller.IP = "192.0.2.9"
 	a := newAccessFixture(t, d, s, "admin")
 	off := false
 	if _, _, err := s.ApplyAdminEdit(ctx, a.user, AdminEditExpect{Role: "admin", IsActive: true}, caller, AdminUserChanges{IsActive: &off}); err != nil {

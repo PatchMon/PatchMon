@@ -243,7 +243,7 @@ func TestUserManagerWithoutSupportStillManagesUsers(t *testing.T) {
 		{"change the role of a peer who differs only by Support", other, `{"role":"sg_plain"}`, http.StatusForbidden},
 		{"assign a role without Support", target, `{"role":"sg_plain"}`, http.StatusOK},
 	} {
-		if got := callAdmin(t, uh.Update, http.MethodPut, caller, c.target.ID, c.body); got.code != c.want {
+		if got := callAdmin(t, d, uh.Update, http.MethodPut, caller, c.target.ID, c.body); got.code != c.want {
 			t.Errorf("%s: %d %v, want %d", c.name, got.code, got.body, c.want)
 		}
 	}

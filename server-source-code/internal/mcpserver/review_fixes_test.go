@@ -59,6 +59,7 @@ func TestConsentCannotOutrunDeactivation(t *testing.T) {
 	if err := users.Create(ctx, &models.User{ID: spare, Username: spare, Email: spare + "@example.invalid", Role: "superadmin", IsActive: true}); err != nil {
 		t.Fatal(err)
 	}
+	spareSession := newSession(t, f.db, spare)
 	const consents = 40
 	for round := 0; round < 8; round++ {
 		if _, err := f.db.Exec(ctx, `UPDATE users SET is_active=true WHERE id=$1`, f.user); err != nil {
@@ -90,7 +91,7 @@ func TestConsentCannotOutrunDeactivation(t *testing.T) {
 			defer wg.Done()
 			<-start
 			time.Sleep(time.Duration(round) * time.Millisecond)
-			_, _, deactivateErr = users.ApplyAdminEdit(ctx, u.ID, store.AdminEditExpect{Role: u.Role, IsActive: u.IsActive}, store.CallerExpect{ID: spare, Role: "superadmin", IP: "192.0.2.1"}, store.AdminUserChanges{IsActive: &off})
+			_, _, deactivateErr = users.ApplyAdminEdit(ctx, u.ID, store.AdminEditExpect{Role: u.Role, IsActive: u.IsActive}, store.CallerExpect{ID: spare, SessionID: spareSession, Role: "superadmin", IP: "192.0.2.1"}, store.AdminUserChanges{IsActive: &off})
 		}()
 		close(start)
 		wg.Wait()

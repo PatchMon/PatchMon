@@ -43,7 +43,7 @@ type adminEditCall struct {
 	body map[string]any
 }
 
-func callAdmin(t *testing.T, fn http.HandlerFunc, method string, caller *models.User, targetID, body string) adminEditCall {
+func callAdmin(t *testing.T, d *database.DB, fn http.HandlerFunc, method string, caller *models.User, targetID, body string) adminEditCall {
 	t.Helper()
 	req := httptest.NewRequest(method, "/api/v1/users/"+targetID, strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
@@ -52,6 +52,7 @@ func callAdmin(t *testing.T, fn http.HandlerFunc, method string, caller *models.
 	ctx := context.WithValue(req.Context(), chi.RouteCtxKey, rctx)
 	ctx = context.WithValue(ctx, middleware.UserIDKey, caller.ID)
 	ctx = context.WithValue(ctx, middleware.UserRoleKey, caller.Role)
+	ctx = context.WithValue(ctx, middleware.SessionIDKey, liveSession(t, ctx, d, caller.ID))
 	rec := httptest.NewRecorder()
 	fn(rec, req.WithContext(ctx))
 	var out map[string]any
@@ -85,7 +86,7 @@ func TestAdminUserUpdateRefusesTargetChangedAfterAuthorisation(t *testing.T) {
 				t.Error(err)
 			}
 		}
-		got := callAdmin(t, h.Update, http.MethodPut, seedEditUser(t, users, "admin"), target.ID, `{"username":"`+target.Username+`x"}`)
+		got := callAdmin(t, d, h.Update, http.MethodPut, seedEditUser(t, users, "admin"), target.ID, `{"username":"`+target.Username+`x"}`)
 		if got.code != http.StatusConflict || got.body["error"] != "User was changed by someone else; reload and try again" {
 			t.Fatalf("%s: %d %v, want 409 user changed", change, got.code, got.body)
 		}
@@ -112,7 +113,7 @@ func TestAdminUserUpdateMapsUniqueViolationTo409(t *testing.T) {
 			t.Error(err)
 		}
 	}
-	got := callAdmin(t, h.Update, http.MethodPut, seedEditUser(t, users, "admin"), target.ID, `{"username":"`+wanted+`"}`)
+	got := callAdmin(t, d, h.Update, http.MethodPut, seedEditUser(t, users, "admin"), target.ID, `{"username":"`+wanted+`"}`)
 	if got.code != http.StatusConflict || got.body["error"] != "Username or email already exists" {
 		t.Fatalf("%d %v, want 409 username taken", got.code, got.body)
 	}
@@ -133,7 +134,7 @@ func TestAdminUserUpdateRespondsWithStoredRow(t *testing.T) {
 		}
 	}
 	name := target.Username + "x"
-	got := callAdmin(t, h.Update, http.MethodPut, seedEditUser(t, users, "admin"), target.ID, `{"username":"`+name+`"}`)
+	got := callAdmin(t, d, h.Update, http.MethodPut, seedEditUser(t, users, "admin"), target.ID, `{"username":"`+name+`"}`)
 	if got.code != http.StatusOK {
 		t.Fatalf("%d %v", got.code, got.body)
 	}
@@ -163,7 +164,7 @@ func TestAdminUserDeleteRefusesTargetChangedAfterAuthorisation(t *testing.T) {
 				t.Error(err)
 			}
 		}
-		got := callAdmin(t, h.Delete, http.MethodDelete, caller, target.ID, "")
+		got := callAdmin(t, d, h.Delete, http.MethodDelete, caller, target.ID, "")
 		if got.code != http.StatusConflict || got.body["error"] != "User was changed by someone else; reload and try again" {
 			t.Fatalf("%s: %d %v, want 409 user changed", change, got.code, got.body)
 		}
@@ -191,7 +192,7 @@ func TestAdminUserEditAndDeleteRefuseCallerChangedAfterAuthorisation(t *testing.
 			if method == http.MethodDelete {
 				fn, body = h.Delete, ""
 			}
-			got := callAdmin(t, fn, method, caller, target.ID, body)
+			got := callAdmin(t, d, fn, method, caller, target.ID, body)
 			if got.code != http.StatusConflict || got.body["error"] != "Your role or account status has changed since you signed in; sign in again and retry" {
 				t.Fatalf("%s %s: %d %v, want 409 caller changed", method, change, got.code, got.body)
 			}

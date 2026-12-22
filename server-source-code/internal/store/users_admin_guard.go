@@ -21,7 +21,7 @@ var (
 	ErrLastAdmin = errors.New("change would leave no active admin")
 	// ErrUserChanged means the target's role or activation changed after the request was authorised.
 	ErrUserChanged = errors.New("user was changed concurrently")
-	// ErrCallerChanged means the caller is no longer active with the role the request was authorised with.
+	// ErrCallerChanged means the caller is no longer signed in and active with the role the request was authorised with.
 	ErrCallerChanged = errors.New("caller's role or activation changed")
 	// ErrUsernameOrEmailTaken means another user already has the username or email.
 	ErrUsernameOrEmailTaken = errors.New("username or email already exists")
@@ -86,10 +86,11 @@ type AdminEditExpect struct {
 	IsActive bool
 }
 
-// CallerExpect is the acting user and the role their request was authorised with.
+// CallerExpect is the acting user, their session, and the role their request was authorised with.
 // StillAuthorised, when set and Role is not superadmin, re-checks permissions read under the lock.
 type CallerExpect struct {
 	ID              string
+	SessionID       string
 	Role            string
 	IP              string
 	StillAuthorised func(RoleCheck) bool
@@ -465,7 +466,7 @@ func lockExpected(ctx context.Context, q *db.Queries, id string, expect AdminEdi
 	return target, nil
 }
 
-// lockCaller returns ErrCallerChanged unless the caller is still active in their role and still authorised. An empty targetRole means nobody is acted on yet.
+// lockCaller returns ErrCallerChanged unless the caller is still signed in, active in their role and still authorised. An empty targetRole means nobody is acted on yet.
 func lockCaller(ctx context.Context, q *db.Queries, caller CallerExpect, targetRole, newRole string) error {
 	c, err := q.GetUserRoleForShare(ctx, caller.ID)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -476,6 +477,13 @@ func lockCaller(ctx context.Context, q *db.Queries, caller CallerExpect, targetR
 	}
 	if !c.IsActive || c.Role != caller.Role {
 		return ErrCallerChanged
+	}
+	_, err = q.LockAccountLinkSession(ctx, db.LockAccountLinkSessionParams{SessionID: caller.SessionID, UserID: caller.ID})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrCallerChanged
+	}
+	if err != nil {
+		return err
 	}
 	if caller.Role == "superadmin" || caller.StillAuthorised == nil {
 		return nil

@@ -101,12 +101,12 @@ func TestInstallStateMigrationBackfillsInstallsWithUsers(t *testing.T) {
 }
 
 func adminEdit(ctx context.Context, s *UsersStore, caller, u *models.User, ch AdminUserChanges) error {
-	_, _, err := s.ApplyAdminEdit(ctx, u.ID, AdminEditExpect{Role: u.Role, IsActive: u.IsActive}, CallerExpect{ID: caller.ID, Role: caller.Role}, ch)
+	_, _, err := s.ApplyAdminEdit(ctx, u.ID, AdminEditExpect{Role: u.Role, IsActive: u.IsActive}, signedIn(ctx, s, caller), ch)
 	return err
 }
 
 func deleteAs(ctx context.Context, s *UsersStore, caller, u *models.User) error {
-	return s.DeleteKeepingAdmin(ctx, u.ID, AdminEditExpect{Role: u.Role, IsActive: u.IsActive}, CallerExpect{ID: caller.ID, Role: caller.Role})
+	return s.DeleteKeepingAdmin(ctx, u.ID, AdminEditExpect{Role: u.Role, IsActive: u.IsActive}, signedIn(ctx, s, caller))
 }
 
 func boolp(v bool) *bool { return &v }

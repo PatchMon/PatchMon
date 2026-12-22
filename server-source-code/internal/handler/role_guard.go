@@ -154,9 +154,14 @@ func writeAdminActRefusal(w http.ResponseWriter, err error) string {
 }
 
 func adminAct(r *http.Request, callerRole string, target *models.User, still func(store.RoleCheck) bool, same func(*models.User) bool) *store.AdminAct {
-	callerID, _ := r.Context().Value(middleware.UserIDKey).(string)
 	return &store.AdminAct{Expect: store.AdminEditExpect{Role: target.Role, IsActive: target.IsActive},
-		Caller: store.CallerExpect{ID: callerID, Role: callerRole, IP: requestClientIP(r), StillAuthorised: still}, SameTarget: same}
+		Caller: callerExpect(r, callerRole, still), SameTarget: same}
+}
+
+func callerExpect(r *http.Request, callerRole string, still func(store.RoleCheck) bool) store.CallerExpect {
+	callerID, _ := r.Context().Value(middleware.UserIDKey).(string)
+	sessionID, _ := r.Context().Value(middleware.SessionIDKey).(string)
+	return store.CallerExpect{ID: callerID, SessionID: sessionID, Role: callerRole, IP: requestClientIP(r), StillAuthorised: still}
 }
 
 // callerStillCovers repeats the user edit and delete permission checks on permissions read under the user lock.

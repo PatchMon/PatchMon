@@ -211,7 +211,7 @@ func TestPortalSignInWithARestrictedSessionCallsNothing(t *testing.T) {
 				f.exec(tc.sql, u.ID)
 			}
 			if tc.breakSessions {
-				f.auth.sessions = store.NewSessionsStore(pgtest.Failing(errors.New("no sessions")))
+				f.auth.sessions = store.NewSessionsStore(closedDB(t, f.d))
 			}
 			rec, assertion := f.signInWith("contact:2", u.Email)
 			if rec.Code != tc.status || !strings.Contains(rec.Body.String(), tc.body) {
@@ -302,7 +302,7 @@ func (f *linkPGFixture) connect(u *models.User) <-chan *httptest.ResponseRecorde
 func accountChanges(f *linkPGFixture, u *models.User) map[string]func() error {
 	ctx, email, off := f.ctx, "moved@example.test", false
 	mcp := store.MCPAuditEntry{ActorID: f.boss.ID, Detail: "test"}
-	caller := store.CallerExpect{ID: f.boss.ID, Role: "superadmin"}
+	caller := f.signedInAs(f.boss)
 	expect := store.AdminEditExpect{Role: "user", IsActive: true}
 	return map[string]func() error{
 		"password reset by an admin": func() error {
@@ -427,6 +427,14 @@ func poolOf(t *testing.T, d *database.DB, size int) *database.DB {
 	}
 	t.Cleanup(small.Close)
 	return small
+}
+
+// closedDB answers every query and transaction with an error.
+func closedDB(t *testing.T, d *database.DB) *database.DB {
+	t.Helper()
+	closed := poolOf(t, d, 1)
+	closed.Close()
+	return closed
 }
 
 func TestAHangingPortalLeavesTheContextWorking(t *testing.T) {

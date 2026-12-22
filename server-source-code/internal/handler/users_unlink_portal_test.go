@@ -35,6 +35,7 @@ func TestUnlinkPortalIsSuperadminOnlyAndLetsTheEmailBindAgain(t *testing.T) {
 		ctx := context.WithValue(f.ctx, chi.RouteCtxKey, rctx)
 		ctx = context.WithValue(ctx, middleware.UserIDKey, caller.ID)
 		ctx = context.WithValue(ctx, middleware.UserRoleKey, tokenRole)
+		ctx = context.WithValue(ctx, middleware.SessionIDKey, liveSession(t, ctx, f.d, caller.ID))
 		rec := httptest.NewRecorder()
 		h.UnlinkPortal(rec, httptest.NewRequest(http.MethodPost, "/", nil).WithContext(ctx))
 		return rec

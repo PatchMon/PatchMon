@@ -281,7 +281,7 @@ func TestPortalOffKeepsASuperadminWayIn(t *testing.T) {
 	t.Run("demote, deactivate or delete the last superadmin with a password", func(t *testing.T) {
 		f, owner, b := setup(t)
 		f.portalOff()
-		caller := store.CallerExpect{ID: owner.ID, Role: "superadmin"}
+		caller := f.signedInAs(owner)
 		if _, _, err := f.users.ApplyAdminEdit(f.ctx, b.ID, expect, caller, store.AdminUserChanges{Role: &role}); !errors.Is(err, store.ErrLastWayIn) {
 			t.Fatalf("demote: %v", err)
 		}
@@ -298,7 +298,7 @@ func TestPortalOffKeepsASuperadminWayIn(t *testing.T) {
 
 	t.Run("allowed while portal sign-in is on", func(t *testing.T) {
 		f, owner, b := setup(t)
-		if _, _, err := f.users.ApplyAdminEdit(f.ctx, b.ID, expect, store.CallerExpect{ID: owner.ID, Role: "superadmin"}, store.AdminUserChanges{Role: &role}); err != nil {
+		if _, _, err := f.users.ApplyAdminEdit(f.ctx, b.ID, expect, f.signedInAs(owner), store.AdminUserChanges{Role: &role}); err != nil {
 			t.Fatalf("demote: %v", err)
 		}
 	})
@@ -308,7 +308,7 @@ func TestPortalOffKeepsASuperadminWayIn(t *testing.T) {
 		d := f.create("dsso", "dsso@example.test", false, false, true)
 		f.exec(`UPDATE users SET role = 'superadmin', oidc_sub = 'idp|d', oidc_provider = 'https://idp.example.test' WHERE id = $1`, d.ID)
 		f.portalOff()
-		caller := store.CallerExpect{ID: owner.ID, Role: "superadmin"}
+		caller := f.signedInAs(owner)
 		if _, _, err := f.users.ApplyAdminEdit(f.ctx, b.ID, expect, caller, store.AdminUserChanges{Role: &role}); !errors.Is(err, store.ErrLastWayIn) {
 			t.Fatalf("SSO not usable, so only the password counts: %v", err)
 		}
