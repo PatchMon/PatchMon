@@ -155,6 +155,15 @@ func TestMovedCommandOnRealDatabases(t *testing.T) {
 	if live.dump(t) != after {
 		t.Error("a second run changed something")
 	}
+	third := movedDatabase(t)
+	thirdBefore := third.dump(t)
+	broken := hostctxtest.Registry(t, &hostctx.Entry{ID: "3", Slug: "third", Host: "third.example.test", DatabaseURL: third.url},
+		&hostctx.Entry{ID: "4", Slug: "down", Host: "down.example.test", DatabaseURL: "postgresql://u:p@127.0.0.1:1/none"})
+	var out strings.Builder
+	failed, err := runMoved(ctx, &config.Config{DBConnectTimeout: 5}, broken, rdb, slog.New(slog.DiscardHandler), movedArgs{all: true, from: "old", apply: true}, &out)
+	if err != nil || failed == 0 || third.dump(t) != thirdBefore || !strings.Contains(out.String(), "could not read down.example.test") {
+		t.Errorf("an unreadable context did not stop --all: failed %d, %v\n%s", failed, err, out.String())
+	}
 	if _, err := runMoved(ctx, &config.Config{}, reg, rdb, slog.New(slog.DiscardHandler), movedArgs{context: "gone.example.test"}, &strings.Builder{}); err == nil {
 		t.Error("an unknown context was accepted")
 	}

@@ -116,24 +116,33 @@ func (m Move) hold(r moveRow, twins []string) string {
 }
 
 // Run lists the contexts and, with Apply, moves those that qualify. failed counts the contexts that could not be handled.
+// Every context is read first, because a copy shows only by an install id that two of them share.
 func (m Move) Run(ctx context.Context) (failed int, err error) {
 	if m.Apply && m.From == "" {
 		return 0, errors.New("--apply needs --from")
 	}
-	hosts := m.Hosts
-	if m.Only != "" {
-		hosts = []string{m.Only}
+	hosts := slices.Clone(m.Hosts)
+	if m.Only != "" && !slices.Contains(hosts, m.Only) {
+		hosts = append(hosts, m.Only)
 	}
-	hosts = slices.Sorted(slices.Values(hosts))
-	rows := make([]moveRow, len(hosts))
+	slices.Sort(hosts)
+	var rows []moveRow
+	var unread []string
 	installs := map[string][]string{}
-	for i, h := range hosts {
-		rows[i] = m.read(ctx, h)
-		if rows[i].install != "" {
-			installs[rows[i].install] = append(installs[rows[i].install], h)
+	for _, h := range hosts {
+		r := m.read(ctx, h)
+		if r.err != nil {
+			unread = append(unread, h)
+		} else {
+			installs[r.install] = append(installs[r.install], h)
+		}
+		if m.Only == "" || h == m.Only {
+			rows = append(rows, r)
 		}
 	}
-	unread, matched := 0, 0
+	stop := m.Apply && m.Only == "" && len(unread) > 0
+	matched, moved := 0, 0
+	var notes []string
 	w := tabwriter.NewWriter(m.Out, 0, 4, 2, ' ', 0)
 	line := func(r moveRow, result string) {
 		_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", r.host, orDash(r.status), orDash(r.stored), orDash(r.current), result)
@@ -141,44 +150,50 @@ func (m Move) Run(ctx context.Context) (failed int, err error) {
 	_, _ = fmt.Fprintln(w, "CONTEXT\tSTATUS\tSTORED CLUSTER\tCURRENT CLUSTER\tRESULT")
 	for _, r := range rows {
 		if r.err != nil {
-			unread++
+			failed++
 			line(r, "failed: "+r.err.Error())
 			continue
 		}
-		var twins []string
-		for _, h := range installs[r.install] {
-			if h != r.host {
-				twins = append(twins, h)
-			}
+		twins := slices.DeleteFunc(slices.Clone(installs[r.install]), func(h string) bool { return h == r.host })
+		if m.Only != "" && len(twins) > 0 {
+			notes = append(notes, "Warning: "+r.host+" has the same install id as "+strings.Join(twins, ", ")+", so one of them is a copy. Only go on if "+r.host+" is the live one.")
 		}
 		if why := m.hold(r, twins); why != "" {
 			line(r, why)
 			continue
 		}
 		matched++
-		if !m.Apply {
+		switch {
+		case stop:
+			line(r, "not moved: another context could not be read")
+		case !m.Apply:
 			line(r, "would be moved")
-			continue
+		default:
+			if err := m.within(ctx, r.host, func(ctx context.Context) error { return m.Links.moved(ctx, m.From) }); err != nil {
+				failed++
+				line(r, "failed: "+err.Error())
+				continue
+			}
+			moved++
+			line(r, "moved")
 		}
-		if err := m.within(ctx, r.host, func(ctx context.Context) error { return m.Links.moved(ctx, m.From) }); err != nil {
-			failed++
-			line(r, "failed: "+err.Error())
-			continue
-		}
-		line(r, "moved")
 	}
 	if err := w.Flush(); err != nil {
-		return failed + unread, err
+		return failed, err
 	}
-	if unread > 0 {
-		_, _ = fmt.Fprintf(m.Out, "\n%d context(s) could not be read. A test restore among them would not be noticed.\n", unread)
+	if len(unread) > 0 {
+		notes = append(notes, "Warning: could not read "+strings.Join(unread, ", ")+". A test restore there would not be noticed.")
 	}
-	if m.Apply {
-		_, _ = fmt.Fprintf(m.Out, "\n%d of %d context(s) moved.\n", matched-failed, len(rows))
-	} else {
-		_, _ = fmt.Fprintf(m.Out, "\nNothing was changed. %d of %d context(s) would be moved with --from <stored cluster> --apply.\n", matched, len(rows))
+	switch {
+	case stop:
+		notes = append(notes, "Nothing was changed. --all --apply needs every context to be readable. Fix the ones above, or name one context with --context.")
+	case m.Apply:
+		notes = append(notes, fmt.Sprintf("%d of %d context(s) moved.", moved, len(rows)))
+	default:
+		notes = append(notes, fmt.Sprintf("Nothing was changed. %d of %d context(s) would be moved with --from <stored cluster> --apply.", matched, len(rows)))
 	}
-	return failed + unread, nil
+	_, err = fmt.Fprintf(m.Out, "\n%s\n", strings.Join(notes, "\n"))
+	return failed, err
 }
 
 func orDash(v string) string {

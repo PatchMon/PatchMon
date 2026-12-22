@@ -198,7 +198,7 @@ func TestMoveBesideATestRestore(t *testing.T) {
 		t.Fatalf("--all touched one of them\n%s", out)
 	}
 	restore := f.state(f.b)
-	if out, failed := f.run(Move{Only: hostA, From: "111", Apply: true}); failed != 0 {
+	if out, failed := f.run(Move{Only: hostA, From: "111", Apply: true}); failed != 0 || !strings.Contains(out, "same install id as "+hostB) {
 		t.Fatal(out)
 	}
 	if f.state(f.a).ClusterID != "222" || f.state(f.b) != restore {
@@ -206,18 +206,36 @@ func TestMoveBesideATestRestore(t *testing.T) {
 	}
 }
 
-func TestOneFailingContextDoesNotStopTheMove(t *testing.T) {
+func TestAnUnreadableContextStopsAllFromMoving(t *testing.T) {
 	f := newMoveFixture(t)
 	f.broken[hostA] = true
+	before := f.snapshot()
 	out, failed := f.run(Move{From: "111", Apply: true})
-	if failed != 1 || !strings.Contains(lineOf(out, hostA), "failed") || !strings.Contains(out, "would not be noticed") || f.state(f.b).ClusterID != "222" {
-		t.Errorf("unreadable: failed %d\n%s", failed, out)
+	if failed == 0 || f.snapshot() != before {
+		t.Errorf("failed %d, or something was written\n%s", failed, out)
 	}
-	f = newMoveFixture(t)
+	if !strings.Contains(lineOf(out, hostA), "failed") || !strings.Contains(lineOf(out, hostB), "not moved") || !strings.Contains(out, "could not read "+hostA+".") || !strings.Contains(out, "Nothing was changed.") {
+		t.Errorf("output\n%s", out)
+	}
+	out, failed = f.run(Move{From: "111"})
+	if failed == 0 || !strings.Contains(lineOf(out, hostA), "failed") || !strings.Contains(lineOf(out, hostB), "would be moved") {
+		t.Errorf("listing: failed %d\n%s", failed, out)
+	}
+	out, failed = f.run(Move{Only: hostB, From: "111", Apply: true})
+	if failed != 0 || f.state(f.b).ClusterID != "222" || lineOf(out, hostA) != "" || !strings.Contains(out, "could not read "+hostA+".") {
+		t.Errorf("--context: failed %d\n%s", failed, out)
+	}
+	if out, failed = f.run(Move{Only: hostA, From: "111", Apply: true}); failed != 1 {
+		t.Errorf("the named context cannot be read: failed %d\n%s", failed, out)
+	}
+}
+
+func TestOneFailingMoveDoesNotStopTheOthers(t *testing.T) {
+	f := newMoveFixture(t)
 	f.edit(f.a, func(c *memContext) { c.saveErr = errors.New("disk full") })
-	out, failed = f.run(Move{From: "111", Apply: true})
-	if failed != 1 || !strings.Contains(lineOf(out, hostA), "disk full") || f.state(f.b).ClusterID != "222" {
-		t.Errorf("not saved: failed %d\n%s", failed, out)
+	out, failed := f.run(Move{From: "111", Apply: true})
+	if failed != 1 || !strings.Contains(lineOf(out, hostA), "disk full") || f.state(f.b).ClusterID != "222" || !strings.Contains(out, "1 of 2 context(s) moved.") {
+		t.Errorf("failed %d\n%s", failed, out)
 	}
 }
 
