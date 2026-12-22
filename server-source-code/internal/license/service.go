@@ -38,6 +38,8 @@ type FlowError struct {
 	Code    string
 	Message string
 	Extra   map[string]any
+
+	refused string
 }
 
 func (e *FlowError) Error() string { return e.Message }
@@ -660,6 +662,7 @@ func mapServerError(err error) error {
 	case "licence_inactive":
 		fe := flowErr(http.StatusUnprocessableEntity, se.Code, "That licence is not active")
 		fe.Extra = map[string]any{"reason": se.Reason}
+		fe.refused = refusalOf(err)
 		return fe
 	case "licence_bound_elsewhere":
 		return flowErr(http.StatusConflict, se.Code, "That licence is already in use on another PatchMon server")
@@ -715,11 +718,12 @@ func (s *Service) Refresh(ctx context.Context) error {
 
 func (s *Service) refresh(ctx context.Context, st *store.LicenseState) error {
 	now := s.now().UTC()
+	refused, _ := splitRefreshError(st.LastRefreshError)
 	fail := func(msg string, count bool, blocked string, next time.Time) {
 		if count && st.RefreshFailures == 0 {
 			s.record(ctx, "", "license.refresh_failing", false, map[string]any{"error": msg})
 		}
-		if err := s.store.RecordRefreshFailure(ctx, st.Revision, store.RefreshFailure{Error: msg, CountFailure: count, BlockedReason: blocked, NextRefreshAt: next}); err != nil && !errors.Is(err, store.ErrLicenseRevisionChanged) {
+		if err := s.store.RecordRefreshFailure(ctx, st.Revision, store.RefreshFailure{Error: joinRefreshError(refused, msg), CountFailure: count, BlockedReason: blocked, NextRefreshAt: next}); err != nil && !errors.Is(err, store.ErrLicenseRevisionChanged) {
 			s.log.Warn("could not record licence refresh failure", "error", err)
 		}
 		s.EvictHost(hostctx.TenantHostKey(ctx))
@@ -748,6 +752,9 @@ func (s *Service) refresh(ctx context.Context, st *store.LicenseState) error {
 		case errors.As(err, &se) && se.Code == "licence_inactive" && se.Reason == "revoked" && st.Source == SourceProvisioned:
 			s.clearRevoked(ctx, st)
 		case errors.As(err, &se) && se.Code == "licence_inactive":
+			if r := refusalOf(err); r != "" {
+				refused = r
+			}
 			fail("licence_inactive:"+se.Reason, false, "", now.Add(24*time.Hour))
 		case errors.As(err, &se) && (se.Code == "no_acceptable_key" || se.Code == "unsupported_doc_version"):
 			fail("upgrade_required", false, "", now.Add(24*time.Hour))
@@ -817,12 +824,26 @@ func (s *Service) reactivate(ctx context.Context, st *store.LicenseState) error 
 		s.clearRevoked(ctx, st)
 		return err
 	}
-	if errors.As(err, &fe) && fe.Code == "licence_bound_elsewhere" {
-		if ferr := s.store.RecordRefreshFailure(ctx, st.Revision, store.RefreshFailure{Error: fe.Code, BlockedReason: "bound_elsewhere", NextRefreshAt: s.now().UTC().Add(24 * time.Hour)}); ferr != nil && !errors.Is(ferr, store.ErrLicenseRevisionChanged) {
-			s.log.Warn("could not record licence refresh failure", "error", ferr)
-		}
-		s.EvictHost(hostctx.TenantHostKey(ctx))
+	if fe == nil {
+		return err
 	}
+	refused, _ := splitRefreshError(st.LastRefreshError)
+	var failure store.RefreshFailure
+	switch {
+	case fe.Code == "licence_bound_elsewhere":
+		failure = store.RefreshFailure{Error: joinRefreshError(refused, fe.Code), BlockedReason: "bound_elsewhere", NextRefreshAt: s.now().UTC().Add(24 * time.Hour)}
+	case fe.refused != "" && fe.refused != refused:
+		failure = store.RefreshFailure{Error: joinRefreshError(fe.refused, "licence_inactive:"+fe.refused), BlockedReason: st.RefreshBlockedReason}
+		if st.NextRefreshAt != nil {
+			failure.NextRefreshAt = *st.NextRefreshAt
+		}
+	default:
+		return err
+	}
+	if ferr := s.store.RecordRefreshFailure(ctx, st.Revision, failure); ferr != nil && !errors.Is(ferr, store.ErrLicenseRevisionChanged) {
+		s.log.Warn("could not record licence refresh failure", "error", ferr)
+	}
+	s.EvictHost(hostctx.TenantHostKey(ctx))
 	return err
 }
 

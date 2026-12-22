@@ -315,11 +315,15 @@ func (s *LicenseStore) StoreRefreshed(ctx context.Context, expectedRevision int6
 // RecordRefreshFailure records a failed refresh if the state is still at expectedRevision.
 func (s *LicenseStore) RecordRefreshFailure(ctx context.Context, expectedRevision int64, f RefreshFailure) error {
 	d := s.db.DB(ctx)
+	var next *time.Time
+	if !f.NextRefreshAt.IsZero() {
+		next = &f.NextRefreshAt
+	}
 	n, err := d.Queries.RecordRefreshFailure(ctx, db.RecordRefreshFailureParams{
 		LastRefreshError:     &f.Error,
 		CountFailure:         f.CountFailure,
 		RefreshBlockedReason: nilIfEmpty(f.BlockedReason),
-		NextRefreshAt:        pgtime.From(f.NextRefreshAt),
+		NextRefreshAt:        pgtime.FromPtr(next),
 		ExpectedRevision:     expectedRevision,
 	})
 	if err != nil {

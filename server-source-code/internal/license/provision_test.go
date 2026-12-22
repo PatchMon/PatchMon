@@ -147,6 +147,11 @@ func provisionFixture(t *testing.T) (*Service, *fakeLicenceServer, context.Conte
 	return svc, f, ctx, st, d
 }
 
+func lastError(st *store.LicenseState) string {
+	_, msg := splitRefreshError(st.LastRefreshError)
+	return msg
+}
+
 func flowCode(err error) string {
 	var fe *FlowError
 	if errors.As(err, &fe) {
@@ -444,7 +449,7 @@ func TestSuspendedOrEndedProvisionedLicenceKeepsItsDocument(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if state.Source != SourceProvisioned || state.Token == "" || state.LastRefreshError != "licence_inactive:"+reason {
+			if state.Source != SourceProvisioned || state.Token == "" || lastError(state) != "licence_inactive:"+reason {
 				t.Fatalf("state %+v", state)
 			}
 			if e := svc.Entitlements(ctx); e.LicenceMaxHosts == nil || e.Module("macos") != ModuleActive {
@@ -472,7 +477,7 @@ func TestRevokedSelfHostedLicenceKeepsItsDocument(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if state.Source != SourceOnline || state.Token == "" || state.LastRefreshError != "licence_inactive:revoked" {
+	if state.Source != SourceOnline || state.Token == "" || lastError(state) != "licence_inactive:revoked" {
 		t.Fatalf("self-hosted state after revocation %+v", state)
 	}
 }

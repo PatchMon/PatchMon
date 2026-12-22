@@ -81,24 +81,25 @@ type StatusModule struct {
 
 // Status is the GET /license/status body.
 type Status struct {
-	State        State          `json:"state"`
-	Reason       *string        `json:"reason"`
-	Trial        bool           `json:"trial"`
-	Source       string         `json:"source"`
-	Managed      bool           `json:"managed"`
-	Flags        []string       `json:"flags"`
-	Licence      *StatusLicence `json:"licence"`
-	DaysLeft     map[string]any `json:"days_left"`
-	Install      map[string]any `json:"install"`
-	Seats        map[string]any `json:"seats"`
-	Limits       []StatusLimit  `json:"limits"`
-	Pools        []StatusPool   `json:"pools"`
-	Modules      []StatusModule `json:"modules"`
-	Online       map[string]any `json:"online"`
-	PendingTrial map[string]any `json:"pending_trial"`
-	EnvFilePath  *string        `json:"env_file_path"`
-	SupportTier  *string        `json:"support_tier"`
-	Actions      map[string]any `json:"actions"`
+	State        State           `json:"state"`
+	Reason       *string         `json:"reason"`
+	Trial        bool            `json:"trial"`
+	Source       string          `json:"source"`
+	Managed      bool            `json:"managed"`
+	Flags        []string        `json:"flags"`
+	Licence      *StatusLicence  `json:"licence"`
+	DaysLeft     map[string]any  `json:"days_left"`
+	Install      map[string]any  `json:"install"`
+	Seats        map[string]any  `json:"seats"`
+	Limits       []StatusLimit   `json:"limits"`
+	Pools        []StatusPool    `json:"pools"`
+	Modules      []StatusModule  `json:"modules"`
+	Online       map[string]any  `json:"online"`
+	PendingTrial map[string]any  `json:"pending_trial"`
+	EnvFilePath  *string         `json:"env_file_path"`
+	SupportTier  *string         `json:"support_tier"`
+	Refused      *RefusedRenewal `json:"refused_renewal"`
+	Actions      map[string]any  `json:"actions"`
 }
 
 func daysUntil(t, now time.Time) *int {
@@ -226,8 +227,9 @@ func (s *Service) Status(ctx context.Context) (*Status, error) {
 		out.Modules = append(out.Modules, StatusModule{Key: m.Key, Label: m.Label, EE: m.EE, State: e.Module(m.Key), From: from})
 	}
 	online := map[string]any{"enabled": s.cfg.OnlineAvailable(), "last_ok": st.LastRefreshOkAt, "next": st.NextRefreshAt, "last_error": nil, "notices": []Notice{}}
-	if st.LastRefreshError != "" {
-		online["last_error"] = st.LastRefreshError
+	_, lastError := splitRefreshError(st.LastRefreshError)
+	if lastError != "" {
+		online["last_error"] = lastError
 		if st.LastRefreshOkAt == nil || now.Sub(*st.LastRefreshOkAt) > 7*24*time.Hour {
 			out.Flags = append(out.Flags, "refresh_failing")
 		}
@@ -235,7 +237,7 @@ func (s *Service) Status(ctx context.Context) (*Status, error) {
 	if st.RefreshBlockedReason == "bound_elsewhere" {
 		out.Flags = append(out.Flags, "bound_elsewhere")
 	}
-	if st.LastRefreshError == "upgrade_required" {
+	if lastError == "upgrade_required" {
 		out.Flags = append(out.Flags, "upgrade_required")
 	}
 	var notices []Notice
@@ -252,6 +254,7 @@ func (s *Service) Status(ctx context.Context) (*Status, error) {
 		out.EnvFilePath = &p
 	}
 	out.SupportTier = visibleSupportTier(st, v)
+	out.Refused = refusedRenewal(st, v)
 	mutable := s.guardMutation(ctx) == nil && st.Source != SourceProvisioned
 	onlineOK := mutable && s.cfg.OnlineAvailable()
 	isOnline := st.Source == SourceOnline || st.Source == SourceProvisioned
