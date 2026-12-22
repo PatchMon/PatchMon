@@ -1754,7 +1754,16 @@ func (h *AuthHandler) ChangePassword(w http.ResponseWriter, r *http.Request) {
 	}
 	currentSessionID, _ := r.Context().Value(middleware.SessionIDKey).(string)
 	revoke := store.AccessRevocation{Sessions: true, KeepSessionID: currentSessionID, TrustedDevices: true, MCP: mcpRevocation(r, "password_changed")}
-	if err := h.users.UpdatePasswordRevoking(r.Context(), userID, string(newHash), revoke); err != nil {
+	err = h.users.ChangeOwnPasswordRevoking(r.Context(), userID, currentSessionID, *user.PasswordHash, string(newHash), revoke)
+	if errors.Is(err, store.ErrSessionEnded) {
+		Error(w, http.StatusUnauthorized, "Session expired")
+		return
+	}
+	if errors.Is(err, store.ErrPasswordChanged) {
+		Error(w, http.StatusConflict, "Your password was changed in the meantime. Try again with the current one")
+		return
+	}
+	if err != nil {
 		if h.log != nil {
 			h.log.Error("change password failed", "user_id", userID, "error", err)
 		}

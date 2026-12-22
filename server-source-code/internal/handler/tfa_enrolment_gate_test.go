@@ -7,6 +7,9 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/google/uuid"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
@@ -211,9 +214,13 @@ func TestChangePasswordClearsForcedChange(t *testing.T) {
 		t.Fatalf("reset: %d %s", rec.Code, rec.Body.String())
 	}
 	h := &AuthHandler{cfg: &config.Config{}, users: x.users}
+	sess, err := store.NewSessionsStore(d).Create(ctx, u.ID, uuid.NewString(), "", "", "", "", "", time.Now().Add(time.Hour), false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 	change := func(cur, next string) int {
 		req := httptest.NewRequest(http.MethodPut, "/api/v1/auth/change-password", strings.NewReader(`{"currentPassword":"`+cur+`","newPassword":"`+next+`"}`))
-		req = req.WithContext(context.WithValue(req.Context(), middleware.UserIDKey, u.ID))
+		req = req.WithContext(context.WithValue(context.WithValue(req.Context(), middleware.UserIDKey, u.ID), middleware.SessionIDKey, sess.ID))
 		rec := httptest.NewRecorder()
 		h.ChangePassword(rec, req)
 		return rec.Code
