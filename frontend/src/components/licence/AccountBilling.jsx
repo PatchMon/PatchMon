@@ -1,5 +1,5 @@
 import { useAccountLink } from "../../hooks/useAccountLink";
-import { COPIED_TEXT } from "../../utils/accountLink";
+import { COPIED_TEXT, canAddBilling } from "../../utils/accountLink";
 import BillingFigures from "./BillingFigures";
 import ConnectAccount from "./ConnectAccount";
 import Panel from "./Panel";
@@ -10,7 +10,7 @@ const AccountBilling = ({ enabled, licenceTermEnd, portalShowsBilling }) => {
 	const openThere = portalShowsBilling
 		? " You can still open them in the portal."
 		: "";
-	const canConnect = status?.me?.can_connect === true;
+	const canConnect = canAddBilling(status?.me);
 
 	switch (view) {
 		case "connect":

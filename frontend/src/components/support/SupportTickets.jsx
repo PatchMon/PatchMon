@@ -25,6 +25,19 @@ import { TicketsCard } from "./TicketsCard";
 
 const PURPOSE = "you can raise and follow your support tickets here";
 
+const CONNECT_PANELS = {
+	connect: { title: "Raise tickets here" },
+	add_tickets: {
+		title: "Add your tickets",
+		connectText:
+			"Connect again to add your support tickets to this page: the PatchMon portal opens, then brings you back here.",
+	},
+	reconnect: {
+		title: "Connect again",
+		text: "The connection to your PatchMon account has ended.",
+	},
+};
+
 const pageFrom = (value) => {
 	const page = Number(value);
 	return Number.isInteger(page) && page > 0 && page <= MAX_TICKET_PAGE
@@ -90,19 +103,17 @@ const SupportTickets = ({
 	);
 
 	if (view === "locked") return lockedCard;
-	if (view === "connect" || view === "reconnect") {
+	if (Object.hasOwn(CONNECT_PANELS, view)) {
+		const { title, text, connectText } = CONNECT_PANELS[view];
 		return (
 			<>
 				{portalCard}
-				<Panel
-					title={view === "connect" ? "Raise tickets here" : "Connect again"}
-					text={
-						view === "reconnect"
-							? "The connection to your PatchMon account has ended."
-							: undefined
-					}
-				>
-					<ConnectAccount returnPath={SUPPORT_PATH} purpose={PURPOSE} />
+				<Panel title={title} text={text}>
+					<ConnectAccount
+						returnPath={SUPPORT_PATH}
+						purpose={PURPOSE}
+						text={connectText}
+					/>
 				</Panel>
 			</>
 		);

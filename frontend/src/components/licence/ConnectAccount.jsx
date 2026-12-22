@@ -7,14 +7,15 @@ import AccountLinkError from "./AccountLinkError";
 const ConnectAccount = ({
 	returnPath = BILLING_PATH,
 	purpose = "this page can show your plan, payment method and invoices",
+	text,
 }) => {
 	const connect = useAccountConnect(returnPath);
 	const mayLeave = useLeaveUnsent();
 	return (
 		<>
 			<p className="text-sm text-secondary-700 dark:text-secondary-200">
-				Connect takes you to the PatchMon portal to sign in, then brings you
-				back so {purpose}.
+				{text ??
+					`Connect takes you to the PatchMon portal to sign in, then brings you back so ${purpose}.`}
 			</p>
 			{connect.error && (
 				<AccountLinkError error={connect.error} returnPath={returnPath} />

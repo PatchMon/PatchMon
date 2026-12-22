@@ -95,6 +95,19 @@ describe("requests", () => {
 		},
 	);
 
+	it.each(["open", "all"])(
+		"always names the list's state: %s",
+		async (state) => {
+			let sent;
+			api.defaults.adapter = async (config) => {
+				sent = config;
+				return { data: {}, status: 200, headers: {}, config };
+			};
+			await supportTicketsAPI.list({ state, page: 1 });
+			expect(sent.params).toEqual({ state, page: 1 });
+		},
+	);
+
 	it("leaves the content type, and so the boundary, to the browser", async () => {
 		const set = [];
 		let body;

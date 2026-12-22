@@ -64,6 +64,11 @@ import {
 	supportTicketsAPI,
 } from "../../utils/api";
 import { clearTicketDrafts } from "../../utils/ticketDrafts";
+import replyAnswer from "../fixtures/account-link/reply.response.json";
+import unlimitedAnswer from "../fixtures/account-link/server-support-unlimited.response.json";
+import ticketAnswer from "../fixtures/account-link/ticket.response.json";
+import listAnswer from "../fixtures/account-link/tickets.response.json";
+import createAnswer from "../fixtures/account-link/tickets-create.response.json";
 
 const PORTAL = "https://portal.example.invalid";
 const NOW = "2026-12-22T14:05:00Z";
@@ -79,6 +84,7 @@ const status = ({ me, server, ...rest } = {}) => ({
 		as: "ana@example.com",
 		scopes: ["plan", "tickets"],
 		can_connect: false,
+		missing: [],
 		...me,
 	},
 	can_disconnect: false,
@@ -86,35 +92,19 @@ const status = ({ me, server, ...rest } = {}) => ({
 	...rest,
 });
 const cover = (over = {}) => ({
-	plan: "cloud_free",
-	included: true,
-	best_effort: true,
-	unlimited: false,
-	allowed: 6,
-	used: 2,
-	over: 0,
-	period_start: "2026-03-14",
-	period_end: "2027-03-13",
-	joins_open: true,
+	unknown: false,
+	...listAnswer.support,
 	as_of: NOW,
 	stale: false,
 	...over,
 });
 const ticket = (over = {}) => ({
-	reference: "T-2652-0007",
+	...ticketAnswer.ticket,
 	subject: "Agent stops",
-	status: "open",
-	created_at: "2026-12-20T10:00:00Z",
-	updated_at: "2026-12-21T10:00:00Z",
-	can_reply: true,
 	...over,
 });
 const message = (over = {}) => ({
-	id: "991",
-	from: "you",
-	author: "Ana Ruiz",
-	text: "It stops at night.",
-	sent_at: "2026-12-20T10:00:00Z",
+	...ticketAnswer.messages[0],
 	attachments: [],
 	...over,
 });
@@ -196,6 +186,64 @@ beforeEach(() => {
 });
 afterEach(() => clearTicketDrafts());
 
+describe("the portal's own example answers", () => {
+	const wrap = { as_of: NOW, stale: false };
+	const support = { unknown: false, ...listAnswer.support, stale: false };
+
+	it("shows the list, the ticket and a reply", async () => {
+		supportTicketsAPI.list.mockResolvedValue(
+			ok({ ...listAnswer, support, ...wrap }),
+		);
+		supportTicketsAPI.get.mockResolvedValue(ok(ticketAnswer));
+		supportTicketsAPI.reply.mockResolvedValue({ data: replyAnswer });
+		renderPage();
+		const rows = within(await screen.findByRole("table"));
+		fireEvent.click(rows.getByRole("link", { name: "Agent offline" }));
+		expect(
+			await screen.findByText("The agent on web01 is offline."),
+		).toBeInTheDocument();
+		expect(
+			screen.getByRole("button", { name: "Download log.txt" }),
+		).toHaveTextContent("log.txt (2 KB)");
+		fireEvent.change(screen.getByRole("textbox", { name: "Reply" }), {
+			target: { value: "It is back online." },
+		});
+		fireEvent.click(screen.getByRole("button", { name: "Send reply" }));
+		await waitFor(() =>
+			expect(mocks.toast.success).toHaveBeenCalledWith("Reply sent"),
+		);
+	});
+
+	it("accepts a new ticket", async () => {
+		supportTicketsAPI.create.mockResolvedValue({
+			data: { ...createAnswer, support },
+		});
+		renderPage("?new=1");
+		fireEvent.change(await screen.findByLabelText("Subject"), {
+			target: { value: "Agent offline" },
+		});
+		fireEvent.change(screen.getByLabelText("Description"), {
+			target: { value: "The agent on web01 is offline." },
+		});
+		fireEvent.click(screen.getByRole("button", { name: "Send ticket" }));
+		await waitFor(() =>
+			expect(mocks.toast.success).toHaveBeenCalledWith(
+				"Ticket T-2652-0007 sent",
+			),
+		);
+	});
+
+	it("shows an unlimited cover", async () => {
+		supportTicketsAPI.getCover.mockResolvedValue(
+			ok({ unknown: false, ...unlimitedAnswer.support, ...wrap }),
+		);
+		renderPage("", "cloud_paid");
+		expect(
+			await screen.findByText("2 raised this licence year."),
+		).toBeInTheDocument();
+	});
+});
+
 describe("today's page", () => {
 	it.each(["switched_off", "portal_off", "no_licence", "weak_key"])(
 		"is unchanged for %s, even for a linked user",
@@ -263,12 +311,12 @@ describe("not linked", () => {
 		[
 			"linked without tickets",
 			{ scopes: ["plan", "billing"] },
-			"Raise tickets here",
+			"Add your tickets",
 		],
 		["ended", { status: "reconnect", scopes: [] }, "Connect again"],
 	])("offers Connect when %s", async (_name, me, title) => {
 		accountLinkAPI.getStatus.mockResolvedValue({
-			data: status({ me: { ...me, can_connect: true } }),
+			data: status({ me: { ...me, can_connect: true, missing: ["tickets"] } }),
 		});
 		accountLinkAPI.cloudStart.mockRejectedValue(httpError(409, "copied"));
 		renderPage();
@@ -291,7 +339,12 @@ describe("not linked", () => {
 				.mockResolvedValueOnce({ data: status() })
 				.mockResolvedValue({
 					data: status({
-						me: { status: "reconnect", scopes: [], can_connect: true },
+						me: {
+							status: "reconnect",
+							scopes: [],
+							can_connect: true,
+							missing: ["tickets"],
+						},
 					}),
 				});
 			renderPage();
@@ -301,6 +354,51 @@ describe("not linked", () => {
 			await expectToday();
 		},
 	);
+
+	it("says in one sentence that connecting again adds tickets, and keeps the portal button", async () => {
+		accountLinkAPI.getStatus.mockResolvedValue({
+			data: status({
+				me: {
+					scopes: ["plan", "billing"],
+					can_connect: true,
+					missing: ["tickets"],
+				},
+			}),
+		});
+		renderPage();
+		expect(
+			await screen.findByText(
+				"Connect again to add your support tickets to this page: the PatchMon portal opens, then brings you back here.",
+			),
+		).toBeInTheDocument();
+		expect(screen.getByRole("button", { name: "Connect" })).toBeEnabled();
+		await expectToday();
+		expect(supportTicketsAPI.list).not.toHaveBeenCalled();
+	});
+
+	it.each([
+		[
+			"linked, only billing missing",
+			{ scopes: ["plan"], missing: ["billing"] },
+		],
+		["linked, no field yet", { scopes: ["plan"], missing: undefined }],
+		[
+			"not linked, only billing missing",
+			{ status: "none", as: null, scopes: [], missing: ["billing"] },
+		],
+		[
+			"ended, only billing missing",
+			{ status: "reconnect", scopes: [], missing: ["billing"] },
+		],
+	])("offers no Connect when it cannot add tickets: %s", async (_name, me) => {
+		accountLinkAPI.getStatus.mockResolvedValue({
+			data: status({ me: { can_connect: true, ...me } }),
+		});
+		renderPage();
+		await screen.findByText(/2 of 6 tickets used/);
+		await expectToday();
+		expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
+	});
 
 	it("explains a copied server", async () => {
 		accountLinkAPI.getStatus.mockResolvedValue({
@@ -1169,7 +1267,13 @@ describe("new ticket", () => {
 		await fill();
 		accountLinkAPI.getStatus.mockResolvedValue({
 			data: status({
-				me: { status: "none", as: null, scopes: [], can_connect: true },
+				me: {
+					status: "none",
+					as: null,
+					scopes: [],
+					can_connect: true,
+					missing: ["tickets"],
+				},
 			}),
 		});
 		await act(() => client.refetchQueries({ queryKey: ["license"] }));

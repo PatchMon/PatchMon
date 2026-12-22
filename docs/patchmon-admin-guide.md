@@ -589,7 +589,7 @@ Links to the documentation and to Discord are always on the page, whatever your 
 
 This applies only to PatchMon Cloud, and only where tickets in PatchMon are switched on. If the page shows neither **New ticket** nor **Connect**, it is not available to you at the moment: use **Raise a request**. Self-hosted servers do not have it.
 
-**Connecting.** Tickets use your own PatchMon account, the one you use for the client portal. If the page shows **Connect**, press it: the client portal opens, you sign in if you are not signed in already, and you come straight back. Signing in to PatchMon with **Continue with your PatchMon account** normally connects you as well.
+**Connecting.** Tickets use your own PatchMon account, the one you use for the client portal. If the page shows **Connect**, press it: the client portal opens, you sign in if you are not signed in already, and you come straight back. Signing in to PatchMon with **Continue with your PatchMon account** normally connects you as well. If you connected before tickets were available here, the page shows **Add your tickets**: press **Connect** once more.
 
 **Tickets used.** The page shows how many tickets this workspace has used in its licence year, and when that year starts and ends. Going over the number in your plan never blocks a ticket. Replies do not count. If the count cannot be read, the page says so.
 

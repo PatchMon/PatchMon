@@ -133,8 +133,8 @@ const Progress = ({ value }) => {
 			<progress
 				aria-label="Upload"
 				max={100}
-				value={waiting ? undefined : percent}
-				className="h-2 w-full accent-primary-600"
+				value={waiting ? 100 : percent}
+				className="h-2 w-full appearance-none overflow-hidden rounded-full border-0 bg-secondary-200 dark:bg-secondary-600 [&::-moz-progress-bar]:bg-primary-600 [&::-webkit-progress-bar]:bg-secondary-200 dark:[&::-webkit-progress-bar]:bg-secondary-600 [&::-webkit-progress-value]:bg-primary-600"
 			/>
 			{!waiting && (
 				<p className="text-xs text-secondary-600 dark:text-secondary-300">

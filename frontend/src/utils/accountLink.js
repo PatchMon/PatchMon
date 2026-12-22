@@ -233,15 +233,21 @@ export const billingRefusal = (error) => {
 	return !code && error?.response?.status === 403 ? "forbidden" : null;
 };
 
+// Servers without me.missing only say can_connect, which was about billing alone.
+export const canAddBilling = ({ can_connect, missing } = {}) =>
+	can_connect === true &&
+	(!Array.isArray(missing) || missing.includes("billing"));
+
 export const accountLinkView = (status, refusal = null) => {
 	if (status?.available !== true) return "hidden";
 	if (status.server?.status === "copied") return "copied";
-	const { status: person, scopes, can_connect } = status.me ?? {};
-	const offer = can_connect === true ? "connect" : "hidden";
+	const { status: person, scopes } = status.me ?? {};
+	const canConnect = canAddBilling(status.me);
+	const offer = canConnect ? "connect" : "hidden";
 	if (person === "reconnect") return "reconnect";
 	if (person !== "linked") return offer;
 	if (!scopes?.includes("billing") || refusal === "insufficient_scope") {
-		return can_connect === true ? "ask_contact" : "not_included";
+		return canConnect ? "ask_contact" : "not_included";
 	}
 	if (refusal === null) return "figures";
 	if (refusal === "billing_role_required") return "ask_contact";

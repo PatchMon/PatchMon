@@ -169,23 +169,27 @@ export const supportRefusal = (error) => {
 	return !code && error?.response?.status === 403 ? "forbidden" : null;
 };
 
+// can_connect alone can be about billing, so a Connect here has to name tickets.
+const canAddTickets = ({ can_connect, missing } = {}) =>
+	can_connect === true && Array.isArray(missing) && missing.includes("tickets");
+
 export const supportView = (status, refusal = null) => {
 	if (status?.available !== true) return "hidden";
 	if (status.server?.status === "copied") return "copied";
-	const { status: person, scopes, can_connect } = status.me ?? {};
-	const offer = can_connect === true ? "connect" : "hidden";
-	if (person === "reconnect") {
-		return can_connect === true ? "reconnect" : "hidden";
-	}
-	if (person !== "linked" || !scopes?.includes("tickets")) return offer;
+	const { status: person, scopes } = status.me ?? {};
+	const offer = (view) => (canAddTickets(status.me) ? view : "hidden");
+	if (person === "reconnect") return offer("reconnect");
+	if (person !== "linked") return offer("connect");
+	if (!scopes?.includes("tickets")) return offer("add_tickets");
 	switch (refusal) {
 		case null:
 			return "tickets";
 		case "not_linked":
+			return offer("connect");
 		case "insufficient_scope":
-			return offer;
+			return offer("add_tickets");
 		case "reconnect":
-			return can_connect === true ? "reconnect" : "hidden";
+			return offer("reconnect");
 		case "copied":
 			return "copied";
 		case "support_not_included":
