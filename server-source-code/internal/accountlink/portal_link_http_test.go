@@ -15,7 +15,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/accountlink/accountlinktest"
 )
 
-const withLinks = `{"enabled":true,"contract":1,"scopes":["plan","billing","tickets","portal_link"]}`
+const withLinks = `{"enabled":true,"contract":1,"scopes":["plan","billing","tickets","portal_link"],"screens":["payment_methods","invoices","invoice","add_packs","support_plans","raise_request","ticket"]}`
 
 func newLinkSite(t *testing.T) *site {
 	t.Helper()
@@ -84,6 +84,7 @@ func TestPortalLinkRequestsAreChecked(t *testing.T) {
 	for _, body := range []string{``, `[]`, `{}`, `{"screen":"home"}`, `{"screen":"https://evil.example"}`, `{"screen":"payment_methods","ref":"1"}`, `{"screen":"invoice"}`,
 		`{"screen":"invoice","ref":"0"}`, `{"screen":"invoice","ref":"1/../2"}`, `{"screen":"ticket"}`, `{"screen":"ticket","ref":"T-1"}`, `{"screen":"ticket","ref":"T-2652-0007\n"}`,
 		`{"screen":"payment_methods","user_id":"bob"}`, `{"screen":"payment_methods","user":"ana"}`, `{"screen":"payment_methods"}{"screen":"invoices"}`,
+		`{"screen":"payment_methods"}` + strings.Repeat(" ", 1100), strings.Repeat(" ", 1100) + `{"screen":"payment_methods"}`,
 		`{"screen":"payment_methods","ref":"` + strings.Repeat("x", 2000) + `"}`} {
 		wantRefusal(t, body, b.open(hostA, "ana", body), http.StatusBadRequest, "invalid_request")
 	}
@@ -173,7 +174,7 @@ func TestPortalLinkAddressMustBeThePortals(t *testing.T) {
 	b.connect(hostA, "ana", "contact:1")
 	token := "pmlo1_" + strings.Repeat("a", 43)
 	origin := s.Portal.URL()
-	for _, address := range []string{"https://evil.example/patchmon/link/open#" + token, origin + ".evil.example/patchmon/link/open#" + token, origin + "@evil.example/patchmon/link/open#" + token,
+	for _, address := range []string{token, "#" + token, "/patchmon/link/open#" + token, "https://evil.example/patchmon/link/open#" + token, origin + ".evil.example/patchmon/link/open#" + token, origin + "@evil.example/patchmon/link/open#" + token,
 		origin + "/patchmon/link/open?x=1#" + token, origin + "/patchmon/link/open/../../x#" + token, origin + "/patchmon/link/opens#" + token, origin + "//patchmon/link/open#" + token,
 		origin + "/patchmon/link/open#pmla1_" + token, origin + "/patchmon/link/open#pmlo1_", origin + "/patchmon/link/open#" + token + "a", origin + "/patchmon/link/open#" + token[:len(token)-1], origin + "/patchmon/link/open#" + token + "\n", origin + "/patchmon/link/open#" + token + " x",
 		" " + origin + "/patchmon/link/open#" + token, strings.ToUpper(origin) + "/patchmon/link/open#" + token, "javascript:alert(1)//" + token} {
@@ -262,7 +263,7 @@ func TestPortalSignInAddsThePortalLinkScope(t *testing.T) {
 	if got := s.Scopes(s.A, "ana"); got != "plan billing tickets portal_link" {
 		t.Errorf("scopes %q", got)
 	}
-	s.Portal.SetMeta(`{"enabled":true,"contract":1,"scopes":["portal_link"]}`)
+	s.Portal.SetMeta(`{"enabled":true,"contract":1,"scopes":["portal_link"],"screens":["invoices"]}`)
 	s.Refresh()
 	if got, err := s.Service.NeedsLink(s.A, "bob", uses); err != nil || got {
 		t.Errorf("a link for nothing but portal links: %v %v", got, err)
@@ -336,6 +337,19 @@ func TestPortalLinksAreNotAskedForWhileThePortalIsDown(t *testing.T) {
 	wantRefusal(t, "down", b.open(hostA, "ana", `{"screen":"payment_methods"}`), http.StatusServiceUnavailable, "temporarily_unavailable")
 	if n := s.Portal.Count("/portal-links"); n != 0 {
 		t.Errorf("asked %d times", n)
+	}
+}
+
+func TestALimitOnTheWholeGrantStopsPortalLinksToo(t *testing.T) {
+	s := newLinkSite(t)
+	b := s.browser()
+	b.connect(hostA, "ana", "contact:1")
+	s.Portal.AskToWait(60)
+	s.Portal.Refuse("/billing", http.StatusTooManyRequests, "rate_limited", 1)
+	b.billing("billing", hostA, "ana", http.StatusTooManyRequests, "rate_limited")
+	wantRefusal(t, "held back", b.open(hostA, "ana", `{"screen":"payment_methods"}`), http.StatusTooManyRequests, "rate_limited")
+	if n := s.Portal.Count("/portal-links"); n != 0 {
+		t.Errorf("%d calls to the portal", n)
 	}
 }
 

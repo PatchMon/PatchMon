@@ -247,6 +247,8 @@ type metaAnswer struct {
 	Enabled  bool     `json:"enabled"`
 	Contract int      `json:"contract"`
 	Scopes   []string `json:"scopes"`
+	// Screens is empty while signed-in portal links are switched off at the portal, also when their scope is still listed.
+	Screens []string `json:"screens"`
 }
 
 func (c *client) meta(ctx context.Context) (metaAnswer, error) {

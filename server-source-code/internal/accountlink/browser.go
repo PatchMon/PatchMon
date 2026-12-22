@@ -155,17 +155,22 @@ func (s *Service) recordBrowser(ctx context.Context, req LinkRequest, grantID st
 }
 
 // Connect handles an assertion that was verified for req.Contact and returns the cookie that proves this browser. The portal is not
-// asked when a live link of the same contact has every scope on offer.
+// asked when a live link of the same contact has everything it can get.
 func (s *Service) Connect(ctx context.Context, req LinkRequest, cookie string) (string, error) {
 	l, err := s.liveLink(ctx, req)
 	if err != nil {
 		return "", err
 	}
 	scopes := s.enabledScopes(ctx, req.Uses)
-	if l != nil && len(missingScopes(s.withPortalLinks(ctx, scopes), l.Scopes)) == 0 {
-		return s.markBrowser(ctx, req, l)
+	known := false
+	if l != nil {
+		_, uerr := s.browserUntil(ctx, l, cookie)
+		known = uerr == nil
+		if len(s.worthAsking(ctx, l, scopes, known)) == 0 {
+			return s.markBrowser(ctx, req, l)
+		}
 	}
-	key, err := s.link(ctx, req)
+	key, err := s.link(ctx, req, known)
 	if err == nil {
 		return s.proveBrowser(ctx, req.UserID, req.Contact, key)
 	}
@@ -173,10 +178,8 @@ func (s *Service) Connect(ctx context.Context, req LinkRequest, cookie string) (
 		return "", err
 	}
 	// Nobody pressed Connect for the portal link scope, so failing to get it is no reason to refuse a browser.
-	if len(missingScopes(scopes, l.Scopes)) > 0 {
-		if _, known := s.browserUntil(ctx, l, cookie); known == nil || !portalAway(err) {
-			return "", err
-		}
+	if len(missingScopes(scopes, l.Scopes)) > 0 && (known || !portalAway(err)) {
+		return "", err
 	}
 	// The assertion alone proves the person, so what the portal could not give costs them only the new scopes.
 	l, lerr := s.liveLink(ctx, req)

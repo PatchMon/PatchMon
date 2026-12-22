@@ -2,13 +2,15 @@ package accountlink
 
 import (
 	"errors"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/accountlink/accountlinktest"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 )
 
-const metaWithPortalLinks = `{"enabled":true,"contract":1,"scopes":["plan","billing","tickets","portal_link"]}`
+const metaWithPortalLinks = `{"enabled":true,"contract":1,"scopes":["plan","billing","tickets","portal_link"],"screens":["invoices"]}`
 
 // newScopeFixture has u1 linked before portal links were switched on, and the browser they linked in.
 func newScopeFixture(t *testing.T) (f *fixture, first string) {
@@ -16,9 +18,7 @@ func newScopeFixture(t *testing.T) (f *fixture, first string) {
 	f = newTicketFixture(t)
 	first = f.connect(f.a, "u1", testContact, "")
 	f.s.cfg.PortalLinks = true
-	f.portal.SetMeta(metaWithPortalLinks)
-	f.s.recheckMeta()
-	f.s.meta.known = false
+	f.offer(metaWithPortalLinks)
 	return f, first
 }
 
@@ -165,5 +165,116 @@ func TestSignInIsMarkedWhateverTheExchangeAnswers(t *testing.T) {
 		if l := f.row(f.a, "u1"); l.GrantID != before || l.Status != store.AccountLinkLinked {
 			t.Errorf("%s: the link changed: %+v", name, l)
 		}
+	}
+}
+
+func (f *fixture) offer(meta string) {
+	f.portal.SetMeta(meta)
+	f.s.recheckMeta()
+	f.s.meta.known = false
+}
+
+func (f *fixture) needs(what string, want bool) {
+	f.t.Helper()
+	if got, err := f.s.NeedsLink(f.a, "u1", bothUses); err != nil || got != want {
+		f.t.Errorf("%s: needs a link %v, want %v, %v", what, got, want, err)
+	}
+}
+
+func TestPortalLinksThatAreNotOfferedCauseNoExchange(t *testing.T) {
+	for name, meta := range map[string]string{
+		"scope not listed": `{"enabled":true,"contract":1,"scopes":["plan","billing","tickets"],"screens":["invoices"]}`,
+		"no screens":       `{"enabled":true,"contract":1,"scopes":["plan","billing","tickets","portal_link"],"screens":[]}`,
+		"screens missing":  `{"enabled":true,"contract":1,"scopes":["plan","billing","tickets","portal_link"]}`,
+	} {
+		f, first := newScopeFixture(t)
+		f.offer(meta)
+		calls := f.portal.Count("/oauth/token")
+		for range 2 {
+			f.connect(f.a, "u1", testContact, "")
+			f.connect(f.a, "u1", testContact, first)
+			f.needs(name, false)
+		}
+		if n := f.portal.Count("/oauth/token") - calls; n != 0 {
+			t.Errorf("%s: %d token calls", name, n)
+		}
+	}
+}
+
+func TestSignedInButtonsNeedScreensNotOnlyTheScope(t *testing.T) {
+	f, _ := newScopeFixture(t)
+	f.connect(f.a, "u1", testContact, "")
+	shown := func() string {
+		st, err := f.status(f.a, Viewer{UserID: "u1", Uses: bothUses})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.Join(st.Me.Scopes, " ")
+	}
+	if got := shown(); got != "plan billing tickets portal_link" {
+		t.Errorf("switched on: %q", got)
+	}
+	f.offer(`{"enabled":true,"contract":1,"scopes":["plan","billing","tickets","portal_link"],"screens":[]}`)
+	if got := shown(); got != "plan billing tickets" {
+		t.Errorf("switched off at the portal: %q", got)
+	}
+}
+
+func TestAScopeThePortalDoesNotGiveIsNotAskedForAgain(t *testing.T) {
+	for name, given := range map[string]string{"no billing role": "plan tickets portal_link", "joined by code": "plan tickets"} {
+		t.Run(name, func(t *testing.T) {
+			f := newTicketFixture(t)
+			f.s.cfg.PortalLinks = true
+			f.offer(metaWithPortalLinks)
+			f.portal.GrantScope(given)
+			first := f.connect(f.a, "u1", testContact, "")
+			grant, calls := f.row(f.a, "u1").GrantID, f.portal.Count("/oauth/token")
+			for range 3 {
+				f.needs("sign-in", false)
+				if err := f.s.Link(f.a, portalScopeRequest(testContact)); err != nil {
+					t.Fatal(err)
+				}
+				f.wantBrowser("another browser", f.a, "u1", f.connect(f.a, "u1", testContact, ""), true)
+			}
+			if n := f.portal.Count("/oauth/token") - calls; n != 0 || f.row(f.a, "u1").GrantID != grant {
+				t.Errorf("%d token calls, grant %s, was %s", n, f.row(f.a, "u1").GrantID, grant)
+			}
+
+			f.portal.GrantScope("")
+			f.connect(f.a, "u1", testContact, first)
+			if got := strings.Join(f.row(f.a, "u1").Scopes, " "); got != "plan billing tickets portal_link" {
+				t.Errorf("after pressing Connect for it: %q", got)
+			}
+			f.needs("everything held", false)
+		})
+	}
+}
+
+func TestADeclinedScopeIsTriedAgainAfterAMonthAndANewOneAtOnce(t *testing.T) {
+	f := newTicketFixture(t)
+	f.portal.GrantScope("plan tickets")
+	f.connect(f.a, "u1", testContact, "")
+	f.needs("just declined", false)
+	f.s.cfg.PortalLinks = true
+	f.offer(metaWithPortalLinks)
+	f.needs("a scope offered since", true)
+	if err := f.s.Link(f.a, portalScopeRequest(testContact)); err != nil {
+		t.Fatal(err)
+	}
+	f.needs("both declined", false)
+	f.advance(declinedFor + time.Hour)
+	f.needs("a month later", true)
+}
+
+func TestALinkSwitchedOffAtThePortalIsNotAskedAgain(t *testing.T) {
+	f, _ := newScopeFixture(t)
+	f.portal.Refuse("/oauth/token", 503, "link_disabled", -1)
+	f.needs("before", true)
+	if err := f.s.Link(f.a, portalScopeRequest(testContact)); !errors.Is(err, ErrDisabled) {
+		t.Fatal(err)
+	}
+	f.needs("switched off", false)
+	if reason, err := f.s.Unavailable(f.a); reason != ReasonPortalOff || err != nil {
+		t.Errorf("reason %q, %v", reason, err)
 	}
 }

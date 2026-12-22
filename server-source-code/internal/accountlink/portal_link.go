@@ -6,7 +6,9 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
+	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 )
 
@@ -63,7 +65,7 @@ func (s *Service) offersPortalLinks(ctx context.Context) bool {
 		return false
 	}
 	m, known := s.portalMeta(ctx)
-	return known && m.usable() && slices.Contains(m.Scopes, ScopePortalLink)
+	return known && m.usable() && slices.Contains(m.Scopes, ScopePortalLink) && len(m.Screens) > 0
 }
 
 // withPortalLinks adds the portal link scope to what an exchange asks for. It is never shown as missing: nobody is sent to the
@@ -73,6 +75,39 @@ func (s *Service) withPortalLinks(ctx context.Context, scopes []string) []string
 		return scopes
 	}
 	return append(slices.Clone(scopes), ScopePortalLink)
+}
+
+const (
+	keyDeclined = "acctlink:declined:"
+	// declinedFor is how long a scope the portal did not give this grant is left alone before a sign-in asks for it again.
+	declinedFor = 30 * 24 * time.Hour
+)
+
+// worthAsking lists what an exchange could add to a live link. A scope the portal listed but did not give this person, billing without
+// the billing role for one, is left out: every exchange replaces the grant. asked is true when somebody who sees that a feature is
+// missing has pressed Connect for it.
+func (s *Service) worthAsking(ctx context.Context, l *store.AccountLinkUser, scopes []string, asked bool) []string {
+	missing := missingScopes(s.withPortalLinks(ctx, scopes), l.Scopes)
+	if len(missing) == 0 || (asked && len(missingScopes(scopes, l.Scopes)) > 0) {
+		return missing
+	}
+	declined := s.declined(ctx, l.GrantID)
+	return slices.DeleteFunc(missing, func(v string) bool { return slices.Contains(declined, v) })
+}
+
+func (s *Service) declined(ctx context.Context, grantID string) []string {
+	rdb := s.rdb(ctx)
+	if rdb == nil {
+		return nil
+	}
+	return strings.Fields(rdb.Get(ctx, hostctx.TenantKey(ctx, keyDeclined+grantID)).Val())
+}
+
+func (s *Service) keepDeclined(ctx context.Context, grantID string, asked, given []string) {
+	declined := missingScopes(asked, given)
+	if rdb := s.rdb(ctx); rdb != nil && len(declined) > 0 {
+		rdb.Set(context.WithoutCancel(ctx), hostctx.TenantKey(ctx, keyDeclined+grantID), strings.Join(declined, " "), declinedFor)
+	}
 }
 
 func (s *Service) shownScopes(ctx context.Context, held []string) []string {

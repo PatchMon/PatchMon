@@ -301,12 +301,12 @@ type LinkRequest struct {
 
 // Link exchanges the assertion and saves the person link. Errors from the store say why nothing was saved; the new grant is then revoked.
 func (s *Service) Link(ctx context.Context, req LinkRequest) error {
-	_, err := s.link(ctx, req)
+	_, err := s.link(ctx, req, false)
 	return err
 }
 
-// link leaves a live link of the same contact alone unless it lacks a scope on offer: an exchange ends the grant before it.
-func (s *Service) link(ctx context.Context, req LinkRequest) (browserKey string, err error) {
+// link leaves a live link of the same contact alone unless there is something worth asking for: an exchange ends the grant before it.
+func (s *Service) link(ctx context.Context, req LinkRequest, asked bool) (browserKey string, err error) {
 	limit := LinkLimit
 	if d, ok := ctx.Deadline(); ok {
 		limit = min(limit, time.Until(d))
@@ -317,7 +317,6 @@ func (s *Service) link(ctx context.Context, req LinkRequest) (browserKey string,
 	if len(missingScopes(scopes, nil)) == 0 {
 		return "", ErrUnavailable
 	}
-	scopes = s.withPortalLinks(ctx, scopes)
 	if req.BrowserKey == "" {
 		req.BrowserKey = rand.Text()
 	}
@@ -330,10 +329,11 @@ func (s *Service) link(ctx context.Context, req LinkRequest) (browserKey string,
 	if err != nil {
 		return "", err
 	}
-	if l != nil && len(missingScopes(scopes, l.Scopes)) == 0 {
+	if l != nil && len(s.worthAsking(ctx, l, scopes, asked)) == 0 {
 		s.recordBrowser(ctx, req, l.GrantID)
 		return l.BrowserKey, nil
 	}
+	scopes = s.withPortalLinks(ctx, scopes)
 	a, srv, err := asServer(ctx, s, func(ctx context.Context, srv *serverLink) (tokenAnswer, error) {
 		return s.client.exchange(ctx, srv.credential, req.Assertion, req.UserID, scopes)
 	})
@@ -366,6 +366,7 @@ func (s *Service) link(ctx context.Context, req LinkRequest) (browserKey string,
 		s.recordRefusal(ctx, audit, reason)
 		return "", err
 	}
+	s.keepDeclined(ctx, a.GrantID, scopes, tokens.Scopes)
 	return browserKey, nil
 }
 
@@ -396,9 +397,9 @@ func (s *Service) NeedsLink(ctx context.Context, userID string, uses Uses) (bool
 	if err != nil {
 		return false, err
 	}
-	var held []string
-	if l != nil && s.live(srv, l) {
-		held = l.Scopes
+	scopes := s.enabledScopes(ctx, uses)
+	if l == nil || !s.live(srv, l) {
+		return len(missingScopes(scopes, nil)) > 0, nil
 	}
-	return len(missingScopes(s.withPortalLinks(ctx, s.enabledScopes(ctx, uses)), held)) > 0, nil
+	return len(s.worthAsking(ctx, l, scopes, false)) > 0, nil
 }
