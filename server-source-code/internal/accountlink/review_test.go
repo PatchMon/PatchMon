@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"math"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -344,6 +345,67 @@ func TestLicenceServiceBreakers(t *testing.T) {
 			f.lic.err = nil
 			if _, err := f.s.proof(at(2)); err != nil {
 				t.Errorf("one context stopped another: %v", err)
+			}
+		})
+	}
+}
+
+func TestInsufficientScopeTakesBillingOffTheLink(t *testing.T) {
+	for name, tc := range map[string]struct {
+		meta    string
+		connect bool
+	}{
+		"still offered":     {`{"enabled":true,"contract":1,"scopes":["plan","billing"]}`, true},
+		"no longer offered": {`{"enabled":true,"contract":1,"scopes":["plan"]}`, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			f.link(f.a, "u1")
+			if _, err := f.s.Billing(f.a, "u1", 1); err != nil {
+				t.Fatal(err)
+			}
+			f.advance(6 * time.Minute)
+			f.portal.SetMeta(tc.meta)
+			f.portal.Refuse("/billing", http.StatusForbidden, codeInsufficientScope, 1)
+			if _, err := f.s.Billing(f.a, "u1", 1); !errors.Is(err, ErrNeedsScope) {
+				t.Fatalf("err = %v", err)
+			}
+			l := f.row(f.a, "u1")
+			if l.Status != store.AccountLinkLinked || l.RefreshTokenEnc == "" || !slices.Equal(l.Scopes, []string{ScopePlan}) {
+				t.Errorf("row %+v", l)
+			}
+			if c := f.s.cachedBilling(f.a, "install-"+hostA, l.GrantID, 1); c != nil {
+				t.Error("old figures were kept")
+			}
+			status := func() PersonStatus {
+				st, err := f.s.Status(f.a, Viewer{UserID: "u1", Billing: true})
+				if err != nil || !st.Available {
+					t.Fatalf("status %+v, %v", st, err)
+				}
+				return st.Me
+			}
+			waitFor(t, func() bool { return status().CanConnect == tc.connect })
+			if me := status(); me.Status != store.AccountLinkLinked || !slices.Equal(me.Scopes, []string{ScopePlan}) {
+				t.Errorf("me %+v", me)
+			}
+			calls := f.portal.Count("/billing")
+			if _, err := f.s.Billing(f.a, "u1", 1); !errors.Is(err, ErrNeedsScope) || f.portal.Count("/billing") != calls {
+				t.Errorf("asked again without the scope: %v", err)
+			}
+
+			refreshed := func(scope string) []string {
+				f.portal.GrantScope(scope)
+				f.advance(time.Hour)
+				if _, err := f.s.token(f.a, "u1", ""); err != nil {
+					t.Fatal(err)
+				}
+				return f.row(f.a, "u1").Scopes
+			}
+			if got := refreshed("plan"); !slices.Equal(got, []string{ScopePlan}) {
+				t.Errorf("a refresh brought back %v", got)
+			}
+			if got := refreshed("plan billing"); !slices.Equal(got, []string{ScopePlan, ScopeBilling}) {
+				t.Errorf("a scope the portal returned was not stored: %v", got)
 			}
 		})
 	}

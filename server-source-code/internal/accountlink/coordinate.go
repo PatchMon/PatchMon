@@ -155,6 +155,12 @@ type metaCache struct {
 	next  time.Time
 }
 
+func (s *Service) recheckMeta() {
+	s.meta.mu.Lock()
+	defer s.meta.mu.Unlock()
+	s.meta.next = time.Time{}
+}
+
 func (s *Service) portalMeta(ctx context.Context) (metaAnswer, bool) {
 	s.meta.mu.Lock()
 	value, known, due := s.meta.value, s.meta.known, !s.now().Before(s.meta.next)

@@ -36,10 +36,11 @@ type Portal struct {
 	metaBody   string
 	slow       func(*http.Request) bool
 	retryAfter int
+	scope      string
 }
 
 func New(t testing.TB) *Portal {
-	p := &Portal{t: t, calls: map[string]int{}, secrets: map[string]string{}, grants: map[string]*grant{}, expiresIn: 600,
+	p := &Portal{t: t, calls: map[string]int{}, secrets: map[string]string{}, grants: map[string]*grant{}, expiresIn: 600, scope: "plan billing",
 		fail: map[string]string{}, failStatus: map[string]int{}, failTimes: map[string]int{}, hang: map[string]chan struct{}{},
 		metaBody: `{"enabled":true,"issuer":"x","contract":1,"scopes":["plan","billing"],"self_hosted":false,"screens":[]}`}
 	p.srv = httptest.NewServer(p)
@@ -134,6 +135,13 @@ func (p *Portal) AskToWait(seconds int) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.retryAfter = seconds
+}
+
+// GrantScope sets the scope of every token answer from now on.
+func (p *Portal) GrantScope(scope string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.scope = scope
 }
 
 // AccessToken is the token a grant holds now.
@@ -261,6 +269,6 @@ func (p *Portal) token(w http.ResponseWriter, r *http.Request, client string) {
 	}
 	p.n++
 	g.current, g.access = fmt.Sprintf("pmlr1_%d", p.n), fmt.Sprintf("pmla1_%d", p.n)
-	_, _ = fmt.Fprintf(w, `{"access_token":%q,"token_type":"Bearer","expires_in":%d,"refresh_token":%q,"refresh_expires_in":5184000,"scope":"plan billing","grant_id":%q,"account":{"contact":{"email":"ana@example.com"}}}`,
-		g.access, p.expiresIn, g.current, grantID)
+	_, _ = fmt.Fprintf(w, `{"access_token":%q,"token_type":"Bearer","expires_in":%d,"refresh_token":%q,"refresh_expires_in":5184000,"scope":%q,"grant_id":%q,"account":{"contact":{"email":"ana@example.com"}}}`,
+		g.access, p.expiresIn, g.current, p.scope, grantID)
 }

@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"reflect"
 	"testing"
 	"time"
 
@@ -424,5 +425,32 @@ func TestRegisteringWithAnotherPortalEndsEveryLink(t *testing.T) {
 	}
 	if n := f.count(`SELECT COUNT(*) FROM account_link_outbox`); n != 0 {
 		t.Errorf("%d revocations of the other portal are still queued", n)
+	}
+}
+
+func TestSetScopesOnlyReplacesWhatWasHeld(t *testing.T) {
+	ctx := context.Background()
+	f := newLinkFixture(t)
+	f.mustSave()
+	held, plan := []string{"plan", "billing"}, []string{"plan"}
+	scopes := func() []string {
+		t.Helper()
+		l, err := f.links.Link(ctx, f.user.ID)
+		if err != nil || l.Status != AccountLinkLinked || l.RefreshTokenEnc != "r1" {
+			t.Fatalf("link %+v, %v", l, err)
+		}
+		return l.Scopes
+	}
+	for _, c := range []struct {
+		grant string
+		held  []string
+		want  []string
+	}{{"gr_other", held, held}, {"gr_1", []string{"plan", "tickets"}, held}, {"gr_1", held, plan}} {
+		if err := f.links.SetScopes(ctx, f.user.ID, c.grant, c.held, plan); err != nil {
+			t.Fatal(err)
+		}
+		if got := scopes(); !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%s holding %v: %v, want %v", c.grant, c.held, got, c.want)
+		}
 	}
 }

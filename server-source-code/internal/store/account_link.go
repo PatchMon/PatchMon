@@ -294,6 +294,13 @@ func (s *AccountLinkStore) SaveRefresh(ctx context.Context, userID, grantID, sen
 	return n == 1, err
 }
 
+// SetScopes replaces the scopes of one grant while they are still held.
+func (s *AccountLinkStore) SetScopes(ctx context.Context, userID, grantID string, held, scopes []string) error {
+	return s.db.DB(ctx).Queries.SetAccountLinkUserScopes(ctx, db.SetAccountLinkUserScopesParams{
+		UserID: userID, GrantID: grantID, HeldScopes: strings.Join(held, " "), Scopes: strings.Join(scopes, " "), Now: pgtime.Now(),
+	})
+}
+
 // SetLinkReconnect drops the tokens of one grant and writes audit when it was still linked.
 func (s *AccountLinkStore) SetLinkReconnect(ctx context.Context, userID, grantID string, audit AuditEntry) error {
 	return s.tx(ctx, func(q *db.Queries) error {

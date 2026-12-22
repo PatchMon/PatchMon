@@ -1051,6 +1051,7 @@ type Querier interface {
 	SetAccountLinkServerCopied(ctx context.Context, arg SetAccountLinkServerCopiedParams) (int64, error)
 	SetAccountLinkServerReconnect(ctx context.Context, arg SetAccountLinkServerReconnectParams) (int64, error)
 	SetAccountLinkUserReconnect(ctx context.Context, arg SetAccountLinkUserReconnectParams) (int64, error)
+	SetAccountLinkUserScopes(ctx context.Context, arg SetAccountLinkUserScopesParams) error
 	SetAccountLinkUsersReconnectExcept(ctx context.Context, arg SetAccountLinkUsersReconnectExceptParams) error
 	SetAuditActor(ctx context.Context, actorID string) error
 	SetCoordinationLoopWarnings(ctx context.Context, arg SetCoordinationLoopWarningsParams) error

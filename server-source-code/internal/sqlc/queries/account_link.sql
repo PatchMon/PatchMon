@@ -83,6 +83,10 @@ UPDATE account_link_users SET scopes = sqlc.arg(scopes),
 WHERE user_id = sqlc.arg(user_id) AND grant_id = sqlc.arg(grant_id) AND status = 'linked'
   AND refresh_token_enc = sqlc.arg(sent_refresh_token_enc)::text;
 
+-- name: SetAccountLinkUserScopes :exec
+UPDATE account_link_users SET scopes = sqlc.arg(scopes), updated_at = sqlc.arg(now)::timestamp
+WHERE user_id = sqlc.arg(user_id) AND grant_id = sqlc.arg(grant_id) AND status = 'linked' AND scopes = sqlc.arg(held_scopes);
+
 -- name: SetAccountLinkUserReconnect :execrows
 UPDATE account_link_users SET status = 'reconnect', access_token_enc = NULL, access_expires_at = NULL,
     refresh_token_enc = NULL, refresh_expires_at = NULL, updated_at = sqlc.arg(now)::timestamp

@@ -2,6 +2,7 @@ package accountlink
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -166,6 +167,15 @@ func (m *memStore) SaveRefresh(ctx context.Context, userID, grantID, sent string
 		return nil
 	})
 	return
+}
+
+func (m *memStore) SetScopes(ctx context.Context, userID, grantID string, held, scopes []string) error {
+	return m.with(ctx, func(c *memContext) error {
+		if l := c.links[userID]; l != nil && l.GrantID == grantID && l.Status == store.AccountLinkLinked && slices.Equal(l.Scopes, held) {
+			l.Scopes = scopes
+		}
+		return nil
+	})
 }
 
 func (m *memStore) SetLinkReconnect(ctx context.Context, userID, grantID string, audit store.AuditEntry) error {

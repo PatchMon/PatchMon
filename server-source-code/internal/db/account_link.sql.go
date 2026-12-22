@@ -517,6 +517,30 @@ func (q *Queries) SetAccountLinkUserReconnect(ctx context.Context, arg SetAccoun
 	return result.RowsAffected(), nil
 }
 
+const setAccountLinkUserScopes = `-- name: SetAccountLinkUserScopes :exec
+UPDATE account_link_users SET scopes = $1, updated_at = $2::timestamp
+WHERE user_id = $3 AND grant_id = $4 AND status = 'linked' AND scopes = $5
+`
+
+type SetAccountLinkUserScopesParams struct {
+	Scopes     string           `json:"scopes"`
+	Now        pgtype.Timestamp `json:"now"`
+	UserID     string           `json:"user_id"`
+	GrantID    string           `json:"grant_id"`
+	HeldScopes string           `json:"held_scopes"`
+}
+
+func (q *Queries) SetAccountLinkUserScopes(ctx context.Context, arg SetAccountLinkUserScopesParams) error {
+	_, err := q.db.Exec(ctx, setAccountLinkUserScopes,
+		arg.Scopes,
+		arg.Now,
+		arg.UserID,
+		arg.GrantID,
+		arg.HeldScopes,
+	)
+	return err
+}
+
 const setAccountLinkUsersReconnectExcept = `-- name: SetAccountLinkUsersReconnectExcept :exec
 UPDATE account_link_users SET status = 'reconnect', access_token_enc = NULL, access_expires_at = NULL,
     refresh_token_enc = NULL, refresh_expires_at = NULL, updated_at = $1::timestamp
