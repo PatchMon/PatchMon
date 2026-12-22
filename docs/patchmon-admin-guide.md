@@ -656,7 +656,7 @@ Step indicators at the top highlight where you are. You can go **Back** at any p
 You pick one of four tiles:
 
 - **Linux**: Ubuntu, Debian, CentOS, RHEL, Rocky, Alma, Fedora, Alpine, etc.
-- **FreeBSD**: FreeBSD 13 / 14, including pfSense.
+- **FreeBSD**: FreeBSD 13 / 14. The agent also recognises pfSense and reports it as pfSense. Patching pfSense through PatchMon has not been tested, so update it with pfSense's own updater.
 - **Windows**: Windows 10/11 (amd64 or ARM64) and Windows Server 2019 / 2022 / 2025.
 - **macOS**: macOS 13 Ventura or later. Apple silicon is tested; Intel Macs are untested. See [macOS hosts](#adding-a-macos-host).
 
