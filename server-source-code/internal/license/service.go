@@ -39,7 +39,8 @@ type FlowError struct {
 	Message string
 	Extra   map[string]any
 
-	refused string
+	refused      string
+	provesActive bool
 }
 
 func (e *FlowError) Error() string { return e.Message }
@@ -665,9 +666,13 @@ func mapServerError(err error) error {
 		fe.refused = refusalOf(err)
 		return fe
 	case "licence_bound_elsewhere":
-		return flowErr(http.StatusConflict, se.Code, "That licence is already in use on another PatchMon server")
+		fe := flowErr(http.StatusConflict, se.Code, "That licence is already in use on another PatchMon server")
+		fe.provesActive = provesActive(err)
+		return fe
 	case "no_acceptable_key", "unsupported_doc_version":
-		return flowErr(http.StatusUnprocessableEntity, "no_acceptable_key", "Upgrade PatchMon to use this licence")
+		fe := flowErr(http.StatusUnprocessableEntity, "no_acceptable_key", "Upgrade PatchMon to use this licence")
+		fe.provesActive = provesActive(err)
+		return fe
 	case "rate_limited":
 		fe := flowErr(http.StatusTooManyRequests, se.Code, "Too many attempts. Try again later.")
 		if se.RetryAfter > 0 {
@@ -757,6 +762,9 @@ func (s *Service) refresh(ctx context.Context, st *store.LicenseState) error {
 			}
 			fail("licence_inactive:"+se.Reason, false, "", now.Add(24*time.Hour))
 		case errors.As(err, &se) && (se.Code == "no_acceptable_key" || se.Code == "unsupported_doc_version"):
+			if provesActive(err) {
+				refused = ""
+			}
 			fail("upgrade_required", false, "", now.Add(24*time.Hour))
 		case errors.As(err, &se) && (se.Status == http.StatusTooManyRequests || se.Status == http.StatusServiceUnavailable):
 			fail(se.Code, false, "", now.Add(clampDur(se.RetryAfter, time.Minute, 6*time.Hour)))
@@ -828,15 +836,19 @@ func (s *Service) reactivate(ctx context.Context, st *store.LicenseState) error 
 		return err
 	}
 	refused, _ := splitRefreshError(st.LastRefreshError)
-	var failure store.RefreshFailure
+	failure := store.RefreshFailure{BlockedReason: st.RefreshBlockedReason}
+	if st.NextRefreshAt != nil {
+		failure.NextRefreshAt = *st.NextRefreshAt
+	}
 	switch {
+	case fe.Code == "licence_bound_elsewhere" && fe.provesActive:
+		failure = store.RefreshFailure{Error: fe.Code, BlockedReason: "bound_elsewhere", NextRefreshAt: s.now().UTC().Add(24 * time.Hour)}
 	case fe.Code == "licence_bound_elsewhere":
 		failure = store.RefreshFailure{Error: joinRefreshError(refused, fe.Code), BlockedReason: "bound_elsewhere", NextRefreshAt: s.now().UTC().Add(24 * time.Hour)}
 	case fe.refused != "" && fe.refused != refused:
-		failure = store.RefreshFailure{Error: joinRefreshError(fe.refused, "licence_inactive:"+fe.refused), BlockedReason: st.RefreshBlockedReason}
-		if st.NextRefreshAt != nil {
-			failure.NextRefreshAt = *st.NextRefreshAt
-		}
+		failure.Error = joinRefreshError(fe.refused, "licence_inactive:"+fe.refused)
+	case fe.provesActive && refused != "":
+		failure.Error = "upgrade_required"
 	default:
 		return err
 	}

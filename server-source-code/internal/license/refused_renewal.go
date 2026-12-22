@@ -35,6 +35,21 @@ func refusalOf(err error) string {
 	return ""
 }
 
+// provesActive reports whether err is an answer the licence server gives only after checking that the licence is neither suspended nor revoked.
+func provesActive(err error) bool {
+	var se *serverError
+	if !errors.As(err, &se) {
+		return false
+	}
+	switch se.Code {
+	case "licence_bound_elsewhere":
+		return se.Status == http.StatusConflict
+	case "no_acceptable_key", "unsupported_doc_version":
+		return se.Status == http.StatusUnprocessableEntity
+	}
+	return false
+}
+
 func refusedPrefix(reason string) string { return "refused_renewal=" + reason + ";" }
 
 // joinRefreshError keeps the refusal in last_refresh_error, so later failures do not lose it and refresh_blocked_reason, which stops renewals, stays unset.

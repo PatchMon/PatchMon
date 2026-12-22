@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -344,6 +345,101 @@ func TestRevokedRenewal(t *testing.T) {
 				}
 			})
 		}
+	})
+}
+
+func TestOnlyAnswersGivenToAnActiveLicenceProveIt(t *testing.T) {
+	for _, c := range []struct {
+		status int
+		body   string
+		want   bool
+	}{
+		{409, `{"code":"licence_bound_elsewhere"}`, true},
+		{422, `{"code":"no_acceptable_key"}`, true},
+		{422, `{"code":"unsupported_doc_version"}`, true},
+		{401, `{"code":"activation_unknown"}`, false},
+		{422, `{"code":"activation_refused"}`, false},
+		{403, `{"code":"licence_inactive","reason":"suspended"}`, false},
+		{403, `{"code":"licence_inactive","reason":"term_ended"}`, false},
+		{403, `{"code":"licence_bound_elsewhere"}`, false},
+		{403, `{"code":"no_acceptable_key"}`, false},
+		{409, `<html>Conflict</html>`, false},
+		{502, ``, false},
+	} {
+		cl := proofClient(t, func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(c.status)
+			_, _ = w.Write([]byte(c.body))
+		})
+		_, err := cl.activate(context.Background(), testKeyText, installDescriptor{})
+		if got := provesActive(err); got != c.want {
+			t.Errorf("%d %s: %v, want %v", c.status, c.body, got, c.want)
+		}
+		var fe *FlowError
+		if errors.As(mapServerError(err), &fe) && fe.provesActive != c.want {
+			t.Errorf("%d %s: mapped to %v, want %v", c.status, c.body, fe.provesActive, c.want)
+		}
+	}
+}
+
+func TestAnAnswerThatProvesTheLicenceActiveClearsTheNotice(t *testing.T) {
+	const (
+		unknown = `{"code":"activation_unknown"}`
+		bound   = `{"code":"licence_bound_elsewhere"}`
+		kid     = `{"code":"no_acceptable_key"}`
+		version = `{"code":"unsupported_doc_version"}`
+	)
+	bothEditions(t, func(t *testing.T, cloud bool) {
+		for _, c := range []struct {
+			name            string
+			refresh, activ  int
+			refreshed, body string
+			code, flag      string
+			sameTiming      bool
+		}{
+			{"bound elsewhere", 401, 409, unknown, bound, "licence_bound_elsewhere", "bound_elsewhere", false},
+			{"no trusted key on refresh", 422, 0, kid, "", "no_acceptable_key", "upgrade_required", false},
+			{"no document version on refresh", 422, 0, version, "", "no_acceptable_key", "upgrade_required", false},
+			{"no trusted key on reactivation", 401, 422, unknown, kid, "no_acceptable_key", "upgrade_required", true},
+		} {
+			t.Run(c.name, func(t *testing.T) {
+				x := newRefusalFixture(t, cloud)
+				x.f.inactive.Store("suspended")
+				x.refresh("licence_inactive")
+				before := x.state()
+				x.answer(func(w http.ResponseWriter, r *http.Request) {
+					status, body := c.refresh, c.refreshed
+					if r.URL.Path == "/v1/activate" {
+						status, body = c.activ, c.body
+					}
+					w.WriteHeader(status)
+					_, _ = w.Write([]byte(body))
+				})
+				x.refresh(c.code)
+				if s := x.expect(c.name, ""); !slices.Contains(s.Flags, c.flag) || s.State != StateActive {
+					t.Fatalf("state %s, flags %v, want %s", s.State, s.Flags, c.flag)
+				}
+				after := x.state()
+				if blocked := after.RefreshBlockedReason == "bound_elsewhere"; blocked != (c.flag == "bound_elsewhere") {
+					t.Fatalf("refresh_blocked_reason %q", after.RefreshBlockedReason)
+				}
+				if c.sameTiming && !after.NextRefreshAt.Equal(*before.NextRefreshAt) {
+					t.Fatalf("next refresh moved from %s to %s", before.NextRefreshAt, after.NextRefreshAt)
+				}
+			})
+		}
+		t.Run("an unknown activation proves nothing", func(t *testing.T) {
+			x := newRefusalFixture(t, cloud)
+			x.f.inactive.Store("suspended")
+			x.refresh("licence_inactive")
+			x.answer(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusUnauthorized)
+				_, _ = w.Write([]byte(unknown))
+			})
+			if err := x.svc.refresh(x.ctx, x.state()); err == nil {
+				t.Fatal("refresh succeeded")
+			}
+			x.expect("activation unknown", "suspended")
+		})
 	})
 }
 
