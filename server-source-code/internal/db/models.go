@@ -8,6 +8,54 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+type AccountLinkOutbox struct {
+	ID            int64            `json:"id"`
+	Kind          string           `json:"kind"`
+	ClientID      string           `json:"client_id"`
+	UserID        *string          `json:"user_id"`
+	TokenEnc      *string          `json:"token_enc"`
+	EnrolmentID   *string          `json:"enrolment_id"`
+	Attempts      int32            `json:"attempts"`
+	NextAttemptAt pgtype.Timestamp `json:"next_attempt_at"`
+	CreatedAt     pgtype.Timestamp `json:"created_at"`
+}
+
+type AccountLinkServer struct {
+	ID                 int32            `json:"id"`
+	Revision           int64            `json:"revision"`
+	Status             string           `json:"status"`
+	ClientID           *string          `json:"client_id"`
+	ClientSecretEnc    *string          `json:"client_secret_enc"`
+	ProofSerialEnc     *string          `json:"proof_serial_enc"`
+	PortalOrigin       *string          `json:"portal_origin"`
+	ReturnOrigin       *string          `json:"return_origin"`
+	Company            *string          `json:"company"`
+	ClusterID          *string          `json:"cluster_id"`
+	ProofDueAt         pgtype.Timestamp `json:"proof_due_at"`
+	RegisteredByUserID *string          `json:"registered_by_user_id"`
+	LastOkAt           pgtype.Timestamp `json:"last_ok_at"`
+	LastError          *string          `json:"last_error"`
+	CreatedAt          pgtype.Timestamp `json:"created_at"`
+	UpdatedAt          pgtype.Timestamp `json:"updated_at"`
+}
+
+type AccountLinkUser struct {
+	UserID           string           `json:"user_id"`
+	ClientID         string           `json:"client_id"`
+	GrantID          string           `json:"grant_id"`
+	Status           string           `json:"status"`
+	Origin           string           `json:"origin"`
+	ContactEmail     string           `json:"contact_email"`
+	LinkedUserEmail  string           `json:"linked_user_email"`
+	Scopes           string           `json:"scopes"`
+	AccessTokenEnc   *string          `json:"access_token_enc"`
+	AccessExpiresAt  pgtype.Timestamp `json:"access_expires_at"`
+	RefreshTokenEnc  *string          `json:"refresh_token_enc"`
+	RefreshExpiresAt pgtype.Timestamp `json:"refresh_expires_at"`
+	CreatedAt        pgtype.Timestamp `json:"created_at"`
+	UpdatedAt        pgtype.Timestamp `json:"updated_at"`
+}
+
 type Alert struct {
 	ID               string           `json:"id"`
 	Type             string           `json:"type"`

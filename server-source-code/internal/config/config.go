@@ -178,6 +178,9 @@ type Config struct {
 	PortalHandoffIssuer     string
 	PortalHandoffURL        string
 
+	AccountLink    string
+	AccountLinkURL string
+
 	// SSG (SCAP Security Guide) content directory for compliance scanning
 	SSGContentDir string
 
@@ -279,6 +282,9 @@ func Load() (*Config, error) {
 		PortalHandoffPublicKeys: strings.TrimSpace(getEnv("PORTAL_HANDOFF_PUBLIC_KEYS", "")),
 		PortalHandoffIssuer:     strings.TrimSpace(getEnv("PORTAL_HANDOFF_ISSUER", "")),
 		PortalHandoffURL:        strings.TrimSpace(getEnv("PORTAL_HANDOFF_URL", "")),
+
+		AccountLink:    strings.ToLower(strings.TrimSpace(getEnv("ACCOUNT_LINK", ""))),
+		AccountLinkURL: strings.TrimSpace(getEnv("ACCOUNT_LINK_URL", "")),
 
 		SSGContentDir:         getEnv("SSG_CONTENT_DIR", "./ssg-content"),
 		AdminMode:             getEnv("ADMIN_MODE", "") == "on",
@@ -392,6 +398,9 @@ func (c *Config) Validate() error {
 		if c.OidcIssuerURL == "" || c.OidcClientID == "" || c.OidcClientSecret == "" || c.OidcRedirectURI == "" {
 			return fmt.Errorf("OIDC is enabled but missing required config: OIDC_ISSUER_URL, OIDC_CLIENT_ID, OIDC_CLIENT_SECRET, OIDC_REDIRECT_URI")
 		}
+	}
+	if err := c.validateAccountLink(); err != nil {
+		return err
 	}
 	return c.validatePortalHandoff()
 }

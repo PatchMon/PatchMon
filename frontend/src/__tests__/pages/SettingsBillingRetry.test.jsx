@@ -4,6 +4,7 @@ import { beforeEach, expect, it, vi } from "vitest";
 
 vi.mock("../../contexts/AuthContext", () => ({
 	useAuth: () => ({
+		user: { id: "u1" },
 		authPhase: "READY",
 		isAuthenticated: () => true,
 		hasPermission: (p) => p === "can_manage_billing",
@@ -15,6 +16,9 @@ vi.mock("../../contexts/ToastContext", () => ({
 }));
 vi.mock("../../utils/api", async (orig) => ({
 	...(await orig()),
+	accountLinkAPI: {
+		getStatus: vi.fn(() => Promise.resolve({ data: { available: false } })),
+	},
 	licenseAPI: { getEntitlements: vi.fn(), getStatus: vi.fn() },
 	settingsAPI: { getPublic: vi.fn(), get: vi.fn() },
 }));

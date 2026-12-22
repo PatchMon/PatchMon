@@ -13,4 +13,4 @@ log "PatchMon Backend Container Starting..."
 
 # Migrations run inside the Go binary at startup
 log "Starting application..."
-exec ./patchmon-server
+exec ./patchmon-server "$@"

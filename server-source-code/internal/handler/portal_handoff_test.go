@@ -87,6 +87,12 @@ func newPortalFixture(t *testing.T) *portalFixture {
 	return &portalFixture{t: t, ctx: ctx, d: d, mr: mr, users: users, auth: auth, ph: ph, oh: oh, priv: priv, secret: secret, enc: enc}
 }
 
+func (f *portalFixture) redis() *redis.Client {
+	rdb := redis.NewClient(&redis.Options{Addr: f.mr.Addr()})
+	f.t.Cleanup(func() { _ = rdb.Close() })
+	return rdb
+}
+
 func (f *portalFixture) encrypted(plaintext string) string {
 	f.t.Helper()
 	v, err := f.enc.Encrypt(plaintext)

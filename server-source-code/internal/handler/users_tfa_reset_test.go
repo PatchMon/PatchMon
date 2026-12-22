@@ -773,6 +773,30 @@ func TestResetPasswordDuringTfaResetWindow(t *testing.T) {
 		}
 	})
 
+	t.Run("the target's account link ends, the caller's own is kept", func(t *testing.T) {
+		peer := x.mkUser(ctx, "admin", false)
+		linked := func(id string) (n int) {
+			t.Helper()
+			if err := d.RawQueryRow(ctx, `SELECT count(*) FROM account_link_users WHERE user_id = $1`, id).Scan(&n); err != nil {
+				t.Fatal(err)
+			}
+			return n
+		}
+		for _, id := range []string{peer.ID, adminy.ID} {
+			if _, err := d.Exec(ctx, `INSERT INTO account_link_users (user_id, client_id, grant_id, status, origin, contact_email, linked_user_email, scopes) VALUES ($1,'c','g','linked','assertion','e','e','plan')`, id); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, target := range []string{peer.ID, adminy.ID} {
+			if got := resetPassword(adminy, target); got != http.StatusOK {
+				t.Fatalf("reset: %d", got)
+			}
+		}
+		if linked(peer.ID) != 0 || linked(adminy.ID) != 1 {
+			t.Errorf("linked: target %d, caller %d", linked(peer.ID), linked(adminy.ID))
+		}
+	})
+
 	t.Run("ordinary targets are unchanged", func(t *testing.T) {
 		peer := x.mkUser(ctx, "admin", true)
 		if got := resetPassword(adminy, peer.ID); got != http.StatusOK {

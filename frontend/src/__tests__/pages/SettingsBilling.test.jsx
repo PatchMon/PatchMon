@@ -8,6 +8,7 @@ const settings = vi.hoisted(() => ({ value: {} }));
 
 vi.mock("../../contexts/AuthContext", () => ({
 	useAuth: () => ({
+		user: { id: "u1" },
 		hasPermission: (p) => auth.permissions.includes(p),
 		tenant: { host: auth.host },
 	}),
@@ -20,6 +21,9 @@ vi.mock("../../contexts/ToastContext", () => ({
 }));
 vi.mock("../../utils/api", async (orig) => ({
 	...(await orig()),
+	accountLinkAPI: {
+		getStatus: vi.fn(() => Promise.resolve({ data: { available: false } })),
+	},
 	licenseAPI: { getEntitlements: vi.fn(), getStatus: vi.fn() },
 	billingAPI: { createPortalSession: vi.fn() },
 }));

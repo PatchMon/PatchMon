@@ -54,7 +54,7 @@ func TestInternalRouterDeliversAndReportsTheHeldLicence(t *testing.T) {
 	}
 	lic := license.NewService(store.NewLicenseStore(&hostctx.DBResolver{Default: d}), kr, reg, license.LocalTestConfig(fake.URL), nil)
 	lic.SetDeps(license.Deps{Enc: enc})
-	_, internal := server.NewRouters(context.Background(), cfg, d, rdb, nil, nil, nil, reg, hostctxtest.PoolCache(reg, map[string]*database.DB{host: d}), nil, nil, nil, nil, lic)
+	_, internal := server.NewRouters(context.Background(), cfg, d, rdb, nil, nil, nil, reg, hostctxtest.PoolCache(reg, map[string]*database.DB{host: d}), nil, nil, nil, nil, lic, nil)
 	if internal == nil {
 		t.Fatal("no internal router")
 	}

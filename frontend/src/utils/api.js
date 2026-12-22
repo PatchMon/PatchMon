@@ -10,6 +10,8 @@ const API_BASE_URL = import.meta.env.VITE_API_URL || "/api/v1";
 
 export const LARGE_DOWNLOAD_TIMEOUT_MS = 10 * 60 * 1000;
 
+const ACCOUNT_LINK_TIMEOUT_MS = 30 * 1000;
+
 // Create axios instance with default config
 // Uses httpOnly cookies for authentication (credentials: include)
 const api = axios.create({
@@ -105,7 +107,8 @@ api.interceptors.response.use(
 		if (
 			config &&
 			!config._sessionRefreshAttempted &&
-			!isSessionEndpoint(requestUrl)
+			!isSessionEndpoint(requestUrl) &&
+			error.response.data?.code !== "session_ended"
 		) {
 			config._sessionRefreshAttempted = true;
 			try {
@@ -825,6 +828,26 @@ export const oidcAPI = {
 	getSettings: () => api.get("/auth/oidc/settings"),
 	updateSettings: (data) => api.put("/auth/oidc/settings", data),
 	importFromEnv: () => api.post("/auth/oidc/settings/import-from-env"),
+};
+
+export const accountLinkAPI = {
+	getStatus: () => api.get("/account-link/status"),
+	getBilling: (page) =>
+		api.get("/account-link/billing", {
+			params: { page },
+			timeout: ACCOUNT_LINK_TIMEOUT_MS,
+		}),
+	cloudStart: (returnPath, confirmEmail = null) =>
+		api.post("/account-link/cloud/start", {
+			return_path: returnPath,
+			confirm_email: confirmEmail,
+		}),
+	cloudComplete: (assertion) =>
+		api.post(
+			"/account-link/cloud/complete",
+			{ assertion },
+			{ timeout: ACCOUNT_LINK_TIMEOUT_MS },
+		),
 };
 
 export const portalAPI = {

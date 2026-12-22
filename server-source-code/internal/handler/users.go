@@ -668,7 +668,8 @@ func (h *UsersHandler) ResetPassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	revoke := store.AccessRevocation{Sessions: true, TrustedDevices: true, MCP: mcpRevocation(r, "password_reset")}
+	actorID, _ := r.Context().Value(middleware.UserIDKey).(string)
+	revoke := store.AccessRevocation{Sessions: true, TrustedDevices: true, AccountLink: actorID != userID, MCP: mcpRevocation(r, "password_reset")}
 	if err := h.users.UpdatePasswordRevoking(r.Context(), userID, string(hash), revoke); err != nil {
 		if h.log != nil {
 			h.log.Error("password reset failed", "user_id", userID, "error", err)

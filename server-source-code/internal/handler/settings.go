@@ -785,19 +785,7 @@ func (h *SettingsHandler) billingInPortal(r *http.Request) bool {
 	return entry.BillingSource == "sirius" || strings.TrimSpace(h.cfg.BillingServiceURL) == ""
 }
 
-const defaultClientPortalURL = "https://portal.patchmon.net"
-
-// clientPortalURL is the origin of PORTAL_HANDOFF_URL, so a dev or test server links to its own portal.
-func (h *SettingsHandler) clientPortalURL() string {
-	if h.cfg == nil || strings.TrimSpace(h.cfg.PortalHandoffURL) == "" {
-		return defaultClientPortalURL
-	}
-	u, err := url.Parse(h.cfg.PortalHandoffURL)
-	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil {
-		return defaultClientPortalURL
-	}
-	return "https://" + u.Host
-}
+func (h *SettingsHandler) clientPortalURL() string { return h.cfg.ClientPortalURL() }
 
 // GetPublic handles GET /settings/public (read-only settings for all authenticated users).
 func (h *SettingsHandler) GetPublic(w http.ResponseWriter, r *http.Request) {

@@ -1,0 +1,264 @@
+package accountlink
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
+)
+
+const (
+	refreshMargin = time.Minute
+	accessMax     = time.Hour
+	refreshMax    = 365 * 24 * time.Hour
+
+	// LinkLimit is how long an assertion is held at most.
+	LinkLimit = 15 * time.Second
+)
+
+func unlinkedAudit(userID, grantID, reason string) store.AuditEntry {
+	return store.AuditEntry{Event: eventUserUnlinked, TargetUserID: userID, Success: true, Metadata: map[string]any{"grant_id": grantID, "reason": reason}}
+}
+
+func (s *Service) endLink(ctx context.Context, l *store.AccountLinkUser, reason string) error {
+	if err := s.store.SetLinkReconnect(ctx, l.UserID, l.GrantID, unlinkedAudit(l.UserID, l.GrantID, reason)); err != nil {
+		return err
+	}
+	s.dropBilling(ctx, l.GrantID)
+	return ErrReconnect
+}
+
+type personToken struct {
+	access string
+	link   store.AccountLinkUser
+}
+
+func (s *Service) usable(ctx context.Context, userID, rejected string) (*personToken, *store.AccountLinkUser, error) {
+	l, err := s.store.Link(ctx, userID)
+	switch {
+	case err != nil:
+		return nil, nil, err
+	case l == nil:
+		return nil, nil, ErrNotLinked
+	case l.Status != store.AccountLinkLinked:
+		return nil, nil, ErrReconnect
+	}
+	install, err := s.licence.InstallID(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	access, err := unseal(s.enc, install, userRow(userID), kindAccess, l.AccessTokenEnc)
+	if err == nil && access != rejected && s.now().Add(refreshMargin).Before(l.AccessExpiresAt) {
+		return &personToken{access: access, link: *l}, l, nil
+	}
+	return nil, l, nil
+}
+
+// token returns an access token for the user, refreshing it when it is about to end or is the rejected one.
+func (s *Service) token(ctx context.Context, userID, rejected string) (*personToken, error) {
+	t, _, err := s.usable(ctx, userID, rejected)
+	if err != nil || t != nil {
+		return t, err
+	}
+	work := "refresh|" + userID
+	if rejected != "" {
+		work = "replace|" + userID
+	}
+	return shared(ctx, s, work, waitLimit, func(ctx context.Context) (*personToken, error) {
+		unlock, err := s.lock(ctx, keyLockUser+userID)
+		if err != nil {
+			return nil, err
+		}
+		defer unlock()
+		t, l, err := s.usable(ctx, userID, rejected)
+		if err != nil || t != nil {
+			return t, err
+		}
+		return s.refresh(ctx, l)
+	})
+}
+
+func (s *Service) refresh(ctx context.Context, l *store.AccountLinkUser) (*personToken, error) {
+	install, err := s.licence.InstallID(ctx)
+	if err != nil {
+		return nil, err
+	}
+	sent, err := unseal(s.enc, install, userRow(l.UserID), kindRefresh, l.RefreshTokenEnc)
+	if err != nil {
+		return nil, s.endLink(ctx, l, "unreadable")
+	}
+	if err := s.heldBack(ctx, l.GrantID); err != nil {
+		return nil, err
+	}
+	denied := false
+	a, srv, err := asServer(ctx, s, func(ctx context.Context, srv *serverLink) (tokenAnswer, error) {
+		if srv.clientID != l.ClientID {
+			return tokenAnswer{}, ErrReconnect
+		}
+		a, err := s.client.refresh(ctx, srv.credential, sent)
+		denied = hasCode(err, codeAccessDenied)
+		if err != nil {
+			s.holdBack(ctx, l.GrantID, err)
+		}
+		return a, err
+	})
+	switch {
+	case denied:
+		return nil, s.endLink(ctx, l, codeAccessDenied)
+	case errors.Is(err, ErrReconnect):
+		return nil, s.endLink(ctx, l, "server_changed")
+	case hasCode(err, codeInvalidGrant):
+		return nil, s.endLink(ctx, l, codeInvalidGrant)
+	case err != nil:
+		return nil, err
+	}
+	next, err := s.sealTokens(install, l.UserID, a)
+	if err != nil {
+		return nil, err
+	}
+	saved, err := s.store.SaveRefresh(ctx, l.UserID, l.GrantID, l.RefreshTokenEnc, next)
+	if err != nil {
+		return nil, err
+	}
+	if saved {
+		link := *l
+		link.AccountLinkTokens = next
+		return &personToken{access: a.AccessToken, link: link}, nil
+	}
+	current, err := s.store.Link(ctx, l.UserID)
+	if err != nil {
+		return nil, err
+	}
+	if current == nil || current.GrantID != l.GrantID {
+		s.revokeGrant(ctx, srv, l.UserID, a.RefreshToken)
+	}
+	t, _, err := s.usable(ctx, l.UserID, "")
+	if err == nil && t == nil {
+		err = ErrUnavailable
+	}
+	return t, err
+}
+
+func (s *Service) sealTokens(install, userID string, a tokenAnswer) (store.AccountLinkTokens, error) {
+	access, err := seal(s.enc, install, userRow(userID), kindAccess, a.AccessToken)
+	if err != nil {
+		return store.AccountLinkTokens{}, err
+	}
+	refresh, err := seal(s.enc, install, userRow(userID), kindRefresh, a.RefreshToken)
+	if err != nil {
+		return store.AccountLinkTokens{}, err
+	}
+	now := s.now()
+	return store.AccountLinkTokens{
+		Scopes: strings.Fields(a.Scope), AccessTokenEnc: access, AccessExpiresAt: now.Add(lifetime(a.ExpiresIn, accessMax)),
+		RefreshTokenEnc: refresh, RefreshExpiresAt: now.Add(lifetime(a.RefreshExpiresIn, refreshMax)),
+	}, nil
+}
+
+func lifetime(secs int64, most time.Duration) time.Duration {
+	return time.Duration(min(max(secs, 0), int64(most/time.Second))) * time.Second
+}
+
+// revokeGrant ends a grant nobody will hold, through the outbox when the portal does not answer.
+func (s *Service) revokeGrant(ctx context.Context, srv *serverLink, userID, refreshToken string) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), callTimeout+waitLimit)
+	defer cancel()
+	err := s.client.revoke(ctx, srv.credential, refreshToken)
+	if err == nil || hasCode(err, codeInvalidClient) {
+		return
+	}
+	sealed, serr := seal(s.enc, srv.install, userRow(userID), kindRefresh, refreshToken)
+	if serr == nil {
+		serr = s.store.QueueRevocation(ctx, srv.clientID, userID, sealed)
+	}
+	if serr != nil {
+		s.logWarn(ctx, "account link grant not queued for revocation", serr)
+	}
+}
+
+// LinkRequest is a verified portal assertion for a user whose session has passed every check.
+type LinkRequest struct {
+	UserID        string
+	SessionID     string
+	Email         string
+	PortalSubject *string
+	Assertion     string
+	IPAddress     string
+	UserAgent     string
+}
+
+// Link exchanges the assertion and saves the person link. Errors from the store say why nothing was saved; the new grant is then revoked.
+func (s *Service) Link(ctx context.Context, req LinkRequest) error {
+	limit := LinkLimit
+	if d, ok := ctx.Deadline(); ok {
+		limit = min(limit, time.Until(d))
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), limit)
+	defer cancel()
+	unlock, err := s.lock(ctx, keyLockUser+req.UserID)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	a, srv, err := asServer(ctx, s, func(ctx context.Context, srv *serverLink) (tokenAnswer, error) {
+		return s.client.exchange(ctx, srv.credential, req.Assertion, req.UserID)
+	})
+	audit := store.AuditEntry{Event: eventUserLinked, ActorUserID: req.UserID, TargetUserID: req.UserID, IPAddress: req.IPAddress, UserAgent: req.UserAgent, Success: true}
+	if err != nil {
+		var ae *APIError
+		if errors.As(err, &ae) {
+			s.recordRefusal(ctx, audit, ae.Code)
+		}
+		return err
+	}
+	tokens, err := s.sealTokens(srv.install, req.UserID, a)
+	if err == nil {
+		audit.Metadata = map[string]any{"grant_id": a.GrantID, "scopes": tokens.Scopes}
+		err = s.store.SaveLink(ctx, store.AccountLinkUser{
+			UserID: req.UserID, ClientID: srv.clientID, GrantID: a.GrantID, ContactEmail: a.Account.Contact.Email, AccountLinkTokens: tokens,
+		}, store.AccountLinkExpect{SessionID: req.SessionID, Email: req.Email, PortalSubject: req.PortalSubject}, audit)
+	}
+	if err != nil {
+		s.revokeGrant(ctx, srv, req.UserID, a.RefreshToken)
+		reason := "not_saved"
+		if errors.Is(err, store.ErrAccountLinkSession) {
+			reason = "session_ended"
+		} else if errors.Is(err, store.ErrAccountLinkUserChanged) {
+			reason = "account_changed"
+		}
+		s.recordRefusal(ctx, audit, reason)
+	}
+	return err
+}
+
+func (s *Service) recordRefusal(ctx context.Context, e store.AuditEntry, reason string) {
+	e.Event, e.Success, e.Metadata = EventUserRefused, false, map[string]any{"reason": reason}
+	if s.audit == nil {
+		return
+	}
+	if err := s.audit.Record(context.WithoutCancel(ctx), e); err != nil {
+		s.logWarn(ctx, "account link audit not written", err)
+	}
+}
+
+func (s *Service) NeedsLink(ctx context.Context, userID string) (bool, error) {
+	reason, err := s.Unavailable(ctx)
+	if err != nil || reason != "" {
+		return false, err
+	}
+	srv, err := s.store.Server(ctx)
+	if err != nil {
+		return false, err
+	}
+	l, err := s.store.Link(ctx, userID)
+	if err != nil {
+		return false, err
+	}
+	if l == nil || !s.live(srv, l) {
+		return true, nil
+	}
+	return missesScope(s.enabledScopes(ctx), slices.Clone(l.Scopes)), nil
+}

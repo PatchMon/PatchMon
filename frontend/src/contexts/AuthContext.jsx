@@ -9,9 +9,17 @@ import {
 import { flushSync } from "react-dom";
 import { AUTH_PHASES, isAuthPhase } from "../constants/authPhases";
 import { licenseEntitlementsQuery } from "../queries/pageQueries";
+import { clearAccountLinkMarker } from "../utils/accountLink";
 import { isCorsError } from "../utils/api";
-import { LICENSE_QUERY_KEY, moduleStatePresent } from "../utils/license";
-import { registerPrefetchPermissions } from "../utils/routePrefetch";
+import {
+	ACCOUNT_LINK_QUERY_KEY,
+	LICENSE_QUERY_KEY,
+	moduleStatePresent,
+} from "../utils/license";
+import {
+	registerPrefetchPermissions,
+	registerPrefetchUser,
+} from "../utils/routePrefetch";
 import { fetchWithSessionRefresh } from "../utils/sessionRefresh";
 
 // Development-only logging to prevent error details exposure in production
@@ -23,6 +31,14 @@ export const AuthContext = createContext();
 
 const needsAccountSetup = (u) =>
 	!!(u?.tfa_enrolment_required || u?.password_change_required);
+
+const storedUserId = (json) => {
+	try {
+		return JSON.parse(json)?.id ?? null;
+	} catch {
+		return null;
+	}
+};
 
 export const useAuth = () => {
 	const context = useContext(AuthContext);
@@ -62,6 +78,32 @@ export const AuthProvider = ({ children }) => {
 	useEffect(() => {
 		registerPrefetchPermissions(permissions);
 	}, [permissions]);
+
+	const userId = user?.id;
+	useEffect(() => {
+		if (!userId) return undefined;
+		registerPrefetchUser(userId);
+		return () => {
+			registerPrefetchUser(null);
+			queryClient.removeQueries({
+				queryKey: [...ACCOUNT_LINK_QUERY_KEY, userId],
+			});
+		};
+	}, [userId, queryClient]);
+
+	// Another tab signing in as somebody else changes this tab's session cookie too.
+	useEffect(() => {
+		const onStorage = (event) => {
+			if (
+				event.key === "user" &&
+				storedUserId(event.newValue) !== storedUserId(event.oldValue)
+			) {
+				queryClient.resetQueries({ queryKey: ACCOUNT_LINK_QUERY_KEY });
+			}
+		};
+		window.addEventListener("storage", onStorage);
+		return () => window.removeEventListener("storage", onStorage);
+	}, [queryClient]);
 
 	// Define functions first
 	const fetchPermissions = useCallback(async (authToken) => {
@@ -144,6 +186,7 @@ export const AuthProvider = ({ children }) => {
 			setPermissions(null);
 			setTenant({ modules: "*", host: "", slug: "", multi_context: false });
 			queryClient.removeQueries({ queryKey: LICENSE_QUERY_KEY });
+			clearAccountLinkMarker();
 			localStorage.removeItem("token");
 			localStorage.removeItem("user");
 			setAuthPhase((phase) =>
@@ -467,6 +510,7 @@ export const AuthProvider = ({ children }) => {
 			setPermissions(null);
 			setTenant({ modules: "*", host: "", slug: "", multi_context: false });
 			queryClient.removeQueries({ queryKey: LICENSE_QUERY_KEY });
+			clearAccountLinkMarker();
 			localStorage.removeItem("token");
 			localStorage.removeItem("user");
 			setAuthPhase((phase) =>
