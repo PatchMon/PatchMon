@@ -2401,7 +2401,7 @@ func userToResponse(u *models.User, acceptedVersions []string) map[string]interf
 		"reduce_motion":            reduceMotionFrom(uiPrefs),
 		"updated_at":               u.UpdatedAt,
 		"has_password":             u.PasswordHash != nil && *u.PasswordHash != "",
-		"can_set_first_password":   u.PasswordHash == nil && !hasOtherSignIn(u),
+		"can_set_first_password":   canSetFirstPassword(u),
 		"tfa_enrolment_required":   u.TfaEnrolmentPending(),
 		"password_change_required": u.PasswordChangePending(),
 	}
@@ -2446,11 +2446,13 @@ func strVal(s *string, def string) string {
 	return def
 }
 
-// buildUserResponse returns the user map for API responses, including accepted_release_notes_versions.
+// buildUserResponse returns the signed-in user's own map for API responses, including accepted_release_notes_versions.
 func (h *AuthHandler) buildUserResponse(ctx context.Context, u *models.User) map[string]interface{} {
 	var accepted []string
 	if h.releaseNotesAcceptance != nil {
 		accepted, _ = h.releaseNotesAcceptance.GetAcceptedVersions(ctx, u.ID)
 	}
-	return userToResponse(u, accepted)
+	res := userToResponse(u, accepted)
+	res["show_backup_password_reminder"] = h.showBackupPasswordReminder(ctx, u)
+	return res
 }

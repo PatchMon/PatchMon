@@ -8,6 +8,7 @@ import PageHeader from "../layout/PageHeader";
 import { RegisterBanner } from "../licence/RegisterPrompt";
 import PatchingOverview from "../patching/PatchingOverview";
 import { LoadingBlock } from "../vulnerabilities/shared";
+import BackupPasswordReminder from "./BackupPasswordReminder";
 import DashboardTabStrip, { tabPath } from "./DashboardTabStrip";
 import {
 	CALENDAR_TAB_ID,
@@ -62,6 +63,7 @@ const DashboardTabs = () => {
 	return (
 		<>
 			<RegisterBanner />
+			{!editingOverview && <BackupPasswordReminder />}
 			{ready && !editingOverview && stripTabs.length > 1 && (
 				<PageHeader
 					toolbar={

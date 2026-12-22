@@ -18,10 +18,13 @@ const access = vi.hoisted(() => ({
 	pmvas: true,
 	alertsEnabled: true,
 	settingsLoaded: true,
+	reminder: false,
 }));
 
 vi.mock("../../contexts/AuthContext", () => ({
 	useAuth: () => ({
+		user: { id: "u1", show_backup_password_reminder: access.reminder },
+		setBackupPasswordReminder: vi.fn(),
 		canViewDashboard: () => access.dashboard,
 		canViewHosts: () => access.hosts,
 		canViewReports: () => access.reports,
@@ -29,6 +32,9 @@ vi.mock("../../contexts/AuthContext", () => ({
 		canSubscribeCalendar: () => true,
 		hasModule: () => access.pmvas,
 	}),
+}));
+vi.mock("../../contexts/ToastContext", () => ({
+	useToast: () => ({ error: vi.fn() }),
 }));
 vi.mock("../../contexts/SettingsContext", () => ({
 	useSettings: () => ({
@@ -143,6 +149,7 @@ describe("Dashboard tabs", () => {
 			pmvas: true,
 			alertsEnabled: true,
 			settingsLoaded: true,
+			reminder: false,
 		});
 	});
 
@@ -184,6 +191,15 @@ describe("Dashboard tabs", () => {
 		expect(tabStrip()).not.toBeInTheDocument();
 		fireEvent.click(screen.getByRole("button", { name: "Cancel edit" }));
 		expect(tabStrip()).toBeInTheDocument();
+	});
+
+	it("shows the backup password reminder except while editing", () => {
+		access.reminder = true;
+		renderAt("/");
+		const name = "Set a backup password, so you can always sign in.";
+		expect(screen.getByRole("region", { name })).toBeInTheDocument();
+		fireEvent.click(screen.getByRole("button", { name: "Edit dashboard" }));
+		expect(screen.queryByRole("region", { name })).not.toBeInTheDocument();
 	});
 
 	it("lists the five tabs in order, then the Calendar icon", () => {
@@ -293,6 +309,7 @@ describe("Module overview redirects", () => {
 			pmvas: true,
 			alertsEnabled: true,
 			settingsLoaded: true,
+			reminder: false,
 		});
 	});
 

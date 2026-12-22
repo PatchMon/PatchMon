@@ -607,6 +607,12 @@ export const AuthProvider = ({ children }) => {
 		}
 	};
 
+	const setBackupPasswordReminder = useCallback((shown) => {
+		setUser((prev) =>
+			prev ? { ...prev, show_backup_password_reminder: shown } : prev,
+		);
+	}, []);
+
 	const changePassword = async (currentPassword, newPassword, tfaToken) => {
 		try {
 			const fetchOptions = {
@@ -632,6 +638,7 @@ export const AuthProvider = ({ children }) => {
 			const data = await response.json();
 
 			if (response.ok) {
+				setBackupPasswordReminder(false);
 				return { success: true };
 			} else {
 				// Handle HTTP error responses (like 500 CORS errors)
@@ -987,6 +994,7 @@ export const AuthProvider = ({ children }) => {
 		logout,
 		updateProfile,
 		changePassword,
+		setBackupPasswordReminder,
 		refreshPermissions,
 		refetchUser,
 		setAuthState,

@@ -81,14 +81,14 @@ vi.mock("../../utils/api", () => ({
 	trustedDevicesAPI: {},
 }));
 
-const renderAt = (tab) =>
+const renderAt = (tab, hash = "") =>
 	render(
 		<QueryClientProvider
 			client={
 				new QueryClient({ defaultOptions: { queries: { retry: false } } })
 			}
 		>
-			<MemoryRouter initialEntries={[`/settings/profile?tab=${tab}`]}>
+			<MemoryRouter initialEntries={[`/settings/profile?tab=${tab}${hash}`]}>
 				<Profile />
 			</MemoryRouter>
 		</QueryClientProvider>,
@@ -151,6 +151,30 @@ describe("Profile password for an account without one", () => {
 		);
 		await waitFor(() => expect(mocks.refetchUser).toHaveBeenCalled());
 		expect(await screen.findByText(/Password set\./)).toBeInTheDocument();
+	});
+
+	it("moves focus to the section when the dashboard reminder opens it", async () => {
+		mocks.user = {
+			...baseUser,
+			has_password: false,
+			can_set_first_password: true,
+		};
+		renderAt("password", "#set-password");
+		expect(
+			await screen.findByRole("heading", { name: "Set a Password" }),
+		).toHaveFocus();
+	});
+
+	it("leaves focus alone when the tab is opened any other way", async () => {
+		mocks.user = {
+			...baseUser,
+			has_password: false,
+			can_set_first_password: true,
+		};
+		renderAt("password");
+		expect(
+			await screen.findByRole("heading", { name: "Set a Password" }),
+		).not.toHaveFocus();
 	});
 
 	it("keeps the usual form for an account that has a password", async () => {
