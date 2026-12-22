@@ -13,12 +13,9 @@ import notLinked from "../fixtures/browser-proof/status-not-linked.json";
 import otherAddress from "../fixtures/browser-proof/status-other-address.json";
 import otherNotLinked from "../fixtures/browser-proof/status-other-address-not-linked.json";
 import unknown from "../fixtures/browser-proof/status-unknown.json";
+import unknownBillingOnly from "../fixtures/browser-proof/status-unknown-billing-only.json";
 
 const withMe = (status, me) => ({ ...status, me: { ...status.me, ...me } });
-const both = (status) =>
-	withMe(status, {
-		available: status.me.available ?? ["billing", "tickets"],
-	});
 
 it.each([
 	["known", known, "figures", "tickets"],
@@ -49,7 +46,7 @@ it.each([
 	],
 	[
 		"unknown, only billing switched on",
-		withMe(unknown, { available: ["billing"] }),
+		unknownBillingOnly,
 		"browser_unknown",
 		"hidden",
 	],
@@ -65,6 +62,16 @@ it.each([
 		"hidden",
 		"hidden",
 	],
+	[
+		"known, tickets still to be added",
+		withMe(known, {
+			scopes: ["plan", "billing"],
+			missing: ["tickets"],
+			can_connect: true,
+		}),
+		"figures",
+		"add_tickets",
+	],
 	["not linked", notLinked, "connect", "connect"],
 	["switched off", linkOff, "hidden", "hidden"],
 	[
@@ -74,16 +81,16 @@ it.each([
 		"browser_unknown",
 	],
 ])("shows the right view when %s", (_name, status, billing, support) => {
-	expect(accountLinkView(both(status))).toBe(billing);
-	expect(supportView(both(status))).toBe(support);
+	expect(accountLinkView(status)).toBe(billing);
+	expect(supportView(status)).toBe(support);
 });
 
 it.each([errorUnknown, errorOther])("reads the refusal $code", (data) => {
 	const error = { response: { status: 403, data } };
 	expect(billingRefusal(error)).toBe(data.code);
 	expect(supportRefusal(error)).toBe(data.code);
-	expect(accountLinkView(both(known), data.code)).toBe(data.code);
-	expect(supportView(both(known), data.code)).toBe(data.code);
+	expect(accountLinkView(known, data.code)).toBe(data.code);
+	expect(supportView(known, data.code)).toBe(data.code);
 });
 
 it("accepts the server's main address", () => {
