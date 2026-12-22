@@ -65,6 +65,8 @@ type site struct {
 	priv ed25519.PrivateKey
 	// between runs once, right after a browser was accepted.
 	between func()
+	// after runs once, right after the service has answered.
+	after func()
 }
 
 type raced struct {
@@ -79,6 +81,37 @@ func (r raced) CheckBrowser(ctx context.Context, userID, cookie string) (account
 		fn()
 	}
 	return who, err
+}
+
+func (r raced) answered() {
+	if fn := r.s.after; fn != nil {
+		r.s.after = nil
+		fn()
+	}
+}
+
+func (r raced) Billing(ctx context.Context, who accountlink.Person, page int) (*accountlink.BillingView, error) {
+	v, err := r.Service.Billing(ctx, who, page)
+	r.answered()
+	return v, err
+}
+
+func (r raced) Tickets(ctx context.Context, who accountlink.Person, q accountlink.TicketQuery) (*accountlink.TicketList, error) {
+	v, err := r.Service.Tickets(ctx, who, q)
+	r.answered()
+	return v, err
+}
+
+func (r raced) Ticket(ctx context.Context, who accountlink.Person, reference string) (*accountlink.TicketDetail, error) {
+	v, err := r.Service.Ticket(ctx, who, reference)
+	r.answered()
+	return v, err
+}
+
+func (r raced) Attachment(t *accountlink.Transfer, who accountlink.Person, reference, id string) (*accountlink.Attachment, error) {
+	v, err := r.Service.Attachment(t, who, reference, id)
+	r.answered()
+	return v, err
 }
 
 func newSite(t *testing.T) *site {
@@ -444,6 +477,26 @@ func TestAnAnswerThatArrivesAfterAnotherPersonConnectedIsNotShown(t *testing.T) 
 			}
 			if rec := victim.do(hostA, "ana", http.MethodGet, path, nil); rec.Code != http.StatusOK || s.Portal.Count(path) != 2 {
 				t.Errorf("the victim: %d, %d calls", rec.Code, s.Portal.Count(path))
+			}
+		})
+	}
+}
+
+func TestAnAnswerIsNotWrittenOnceAnotherPersonHasConnected(t *testing.T) {
+	for _, path := range []string{"/billing", "/tickets", "/tickets/T-2652-0007", "/tickets/T-2652-0007/attachments/77"} {
+		t.Run(path, func(t *testing.T) {
+			s := newSite(t)
+			s.Portal.SetFile([]byte("secret"))
+			colleague, victim := s.browser(), s.browser()
+			colleague.connect(hostA, "ana", "contact:9")
+			if rec := colleague.do(hostA, "ana", http.MethodGet, path, nil); rec.Code != http.StatusOK {
+				t.Fatalf("before: %d %s", rec.Code, rec.Body)
+			}
+			ran := false
+			s.after = func() { ran = true; victim.connect(hostA, "ana", "contact:1") }
+			rec := colleague.do(hostA, "ana", http.MethodGet, path, nil)
+			if !ran || rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), `"code":"browser_unknown"`) {
+				t.Errorf("connected %v, %d %s", ran, rec.Code, rec.Body)
 			}
 		})
 	}

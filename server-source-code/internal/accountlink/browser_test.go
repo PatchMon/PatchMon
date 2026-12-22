@@ -368,3 +368,97 @@ func TestTheBrowserKeyNeverReachesALog(t *testing.T) {
 		})
 	}
 }
+
+func TestAnotherContactsWarmCacheStaysClosed(t *testing.T) {
+	f := newTicketFixture(t)
+	f.connect(f.a, "u1", testContact, "")
+	old := f.who(f.a, "u1")
+	f.connect(f.a, "u1", "contact:2", "")
+	now := f.who(f.a, "u1")
+	for name, call := range map[string]func(Person) error{
+		"billing": func(who Person) error { _, err := f.s.Billing(f.a, who, 1); return err },
+		"tickets": func(who Person) error { _, err := f.s.Tickets(f.a, who, TicketQuery{}); return err },
+	} {
+		if err := call(now); err != nil {
+			t.Fatal(err)
+		}
+		calls := f.portal.Total()
+		if err := call(now); err != nil || f.portal.Total() != calls {
+			t.Fatalf("%s: the cache is not warm: %v", name, err)
+		}
+		if err := call(old); !errors.Is(err, ErrBrowserUnknown) || f.portal.Total() != calls {
+			t.Errorf("%s: %v, %d calls", name, err, f.portal.Total()-calls)
+		}
+	}
+	if err := f.s.StillKnown(f.a, now); err != nil {
+		t.Errorf("the present key: %v", err)
+	}
+	if err := f.s.StillKnown(f.a, old); !errors.Is(err, ErrBrowserUnknown) {
+		t.Errorf("an old key: %v", err)
+	}
+	f.edit(f.a, func(c *memContext) { delete(c.links, "u1") })
+	if err := f.s.StillKnown(f.a, now); !errors.Is(err, ErrBrowserUnknown) {
+		t.Errorf("a deleted link: %v", err)
+	}
+}
+
+func TestAnEmptyKeyOwnsNothing(t *testing.T) {
+	if (Person{UserID: "u1"}).owns(&store.AccountLinkUser{UserID: "u1"}) {
+		t.Error("an empty key matched an empty key")
+	}
+}
+
+func TestTwoContactsNeverShareACall(t *testing.T) {
+	for path, call := range map[string]func(*fixture, Person) error{
+		"/tickets":             func(f *fixture, who Person) error { _, err := f.s.Tickets(f.a, who, TicketQuery{}); return err },
+		"/tickets/T-2652-0007": func(f *fixture, who Person) error { _, err := f.s.Ticket(f.a, who, "T-2652-0007"); return err },
+	} {
+		t.Run(path, func(t *testing.T) {
+			f := newTicketFixture(t)
+			f.connect(f.a, "u1", testContact, "")
+			release := f.portal.Hold(path)
+			defer release()
+			first, second := make(chan error, 1), make(chan error, 1)
+			old := f.who(f.a, "u1")
+			go func() { first <- call(f, old) }()
+			waitFor(t, func() bool { return f.portal.Count(path) == 1 })
+			f.connect(f.a, "u1", "contact:2", "")
+			now := f.who(f.a, "u1")
+			go func() { second <- call(f, now) }()
+			waitFor(t, func() bool { return f.portal.Count(path) == 2 })
+			release()
+			if err := accountlinktest.Receive(t, "the first contact", first); !errors.Is(err, ErrBrowserUnknown) {
+				t.Errorf("the first contact: %v", err)
+			}
+			if err := accountlinktest.Receive(t, "the second contact", second); err != nil {
+				t.Errorf("the second contact: %v", err)
+			}
+		})
+	}
+}
+
+func TestALinkThatEndsWhileThePortalIsAwayProvesNothing(t *testing.T) {
+	f := newTicketFixture(t)
+	if _, err := f.s.Connect(f.a, LinkRequest{UserID: "u1", Contact: testContact, Uses: Uses{Billing: true}, Assertion: "jwt"}, ""); err != nil {
+		t.Fatal(err)
+	}
+	calls := f.portal.Count("/oauth/token")
+	f.portal.Refuse("/oauth/token", 503, "temporarily_unavailable", -1)
+	release := f.portal.Hold("/oauth/token")
+	defer release()
+	type result struct {
+		proof string
+		err   error
+	}
+	done := make(chan result, 1)
+	go func() {
+		proof, err := f.s.Connect(f.a, LinkRequest{UserID: "u1", Contact: testContact, Uses: bothUses, Assertion: "jwt"}, "")
+		done <- result{proof, err}
+	}()
+	waitFor(t, func() bool { return f.portal.Count("/oauth/token") > calls })
+	f.edit(f.a, func(c *memContext) { delete(c.links, "u1") })
+	release()
+	if r := accountlinktest.Receive(t, "the connection", done); r.proof != "" || r.err == nil {
+		t.Errorf("proof %q, %v", r.proof, r.err)
+	}
+}
