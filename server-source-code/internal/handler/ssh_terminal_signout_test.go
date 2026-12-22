@@ -193,7 +193,7 @@ func TestEndingASessionClosesTheTerminalsItOpened(t *testing.T) {
 	}
 
 	u := newUser()
-	s1, s2 := seedSession(t, sessions, u), seedSession(t, sessions, u)
+	s1, s2 := seedSession(t, d, u), seedSession(t, d, u)
 	t1, t2 := dial(u, s1), dial(u, s2)
 	if code := call(auth.Logout, http.MethodPost, u, s1, "", ""); code != http.StatusOK {
 		t.Fatalf("logout: %d", code)
@@ -201,7 +201,7 @@ func TestEndingASessionClosesTheTerminalsItOpened(t *testing.T) {
 	expect("sign-out", []*websocket.Conn{t1}, []*websocket.Conn{t2})
 
 	u = newUser()
-	s1, s2 = seedSession(t, sessions, u), seedSession(t, sessions, u)
+	s1, s2 = seedSession(t, d, u), seedSession(t, d, u)
 	t1, t2 = dial(u, s1), dial(u, s2)
 	if code := call(auth.RevokeSession, http.MethodDelete, u, s1, s2, ""); code != http.StatusOK {
 		t.Fatalf("revoke session: %d", code)
@@ -209,7 +209,7 @@ func TestEndingASessionClosesTheTerminalsItOpened(t *testing.T) {
 	expect("revoke one session", []*websocket.Conn{t2}, []*websocket.Conn{t1})
 
 	u = newUser()
-	s1, s2, s3 := seedSession(t, sessions, u), seedSession(t, sessions, u), seedSession(t, sessions, u)
+	s1, s2, s3 := seedSession(t, d, u), seedSession(t, d, u), seedSession(t, d, u)
 	t1, t2, t3 := dial(u, s1), dial(u, s2), dial(u, s3)
 	if code := call(auth.RevokeAllSessions, http.MethodDelete, u, s1, "", ""); code != http.StatusOK {
 		t.Fatalf("revoke other sessions: %d", code)
@@ -217,7 +217,7 @@ func TestEndingASessionClosesTheTerminalsItOpened(t *testing.T) {
 	expect("revoke other sessions", []*websocket.Conn{t2, t3}, []*websocket.Conn{t1})
 
 	u = newUser()
-	s1, s2 = seedSession(t, sessions, u), seedSession(t, sessions, u)
+	s1, s2 = seedSession(t, d, u), seedSession(t, d, u)
 	t1, t2 = dial(u, s1), dial(u, s2)
 	if code := call(auth.ChangePassword, http.MethodPut, u, s1, "", `{"currentPassword":"`+password+`","newPassword":"Changed-Passw0rd-8y!R"}`); code != http.StatusOK {
 		t.Fatalf("change password: %d", code)

@@ -8,7 +8,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 )
 
-// LinkOidcConfirmed is LinkOidcIfUnlinked for an owner who has just confirmed the link as the user given.
+// LinkOidcConfirmed links an SSO subject to a user that has none yet, and reports whether it did. Its owner has just confirmed it as the user given.
 // It returns ErrSignInChanged when what they confirmed with, or the email the link was offered for, is no longer the same.
 func (s *UsersStore) LinkOidcConfirmed(ctx context.Context, checked *models.User, oidcSub, oidcProvider string, avatarURL *string) (bool, error) {
 	return s.portalLinkTx(ctx, nil, confirmedLink(ctx, checked, func(q *db.Queries) (int64, error) {
@@ -16,7 +16,7 @@ func (s *UsersStore) LinkOidcConfirmed(ctx context.Context, checked *models.User
 	}))
 }
 
-// LinkPortalConfirmed is LinkPortalIfUnlinked with the same check.
+// LinkPortalConfirmed does the same for a portal subject, and writes audit in the same transaction.
 func (s *UsersStore) LinkPortalConfirmed(ctx context.Context, checked *models.User, subject string, audit *AuditEntry) (bool, error) {
 	return s.portalLinkTx(ctx, audit, confirmedLink(ctx, checked, func(q *db.Queries) (int64, error) {
 		return q.LinkUserPortalIfUnlinked(ctx, db.LinkUserPortalIfUnlinkedParams{ID: checked.ID, PortalSubject: &subject})

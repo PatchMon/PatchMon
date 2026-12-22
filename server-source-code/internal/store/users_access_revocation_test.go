@@ -26,15 +26,15 @@ func newAccessFixture(t *testing.T, d *database.DB, s *UsersStore, role string) 
 	t.Helper()
 	ctx := context.Background()
 	u := seedUser(t, s, role, true)
-	sessions := NewSessionsStore(d)
 	mk := func() string {
-		sess, err := sessions.Create(ctx, u.ID, uuid.NewString(), uuid.NewString(), "127.0.0.1", "test", "", "", time.Now().Add(time.Hour), false, nil)
+		sess, err := seedSession(ctx, d, u.ID)
 		if err != nil {
 			t.Fatal(err)
 		}
 		return sess.ID
 	}
-	td, err := NewTrustedDevicesStore(d).Create(ctx, CreateTrustedDeviceParams{UserID: u.ID, TokenHash: uuid.NewString(), DeviceID: uuid.NewString(), ExpiresAt: time.Now().Add(time.Hour)})
+	td := uuid.NewString()
+	_, err := d.Exec(ctx, `INSERT INTO user_trusted_devices (id, user_id, token_hash, expires_at) VALUES ($1, $2, $1, NOW() + interval '1 hour')`, td, u.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -196,7 +196,7 @@ func TestEveryRevocationDeletesCalendarFeeds(t *testing.T) {
 		{"tfa_disabled", func(u string, a AccessRevocation) error { return s.DisableTfaRevoking(ctx, u, a) }},
 		{"oidc_unlinked", func(u string, a AccessRevocation) error { _, err := s.ClearOidcLinkRevoking(ctx, u, a); return err }},
 		{"password_set", func(u string, a AccessRevocation) error {
-			sess, err := NewSessionsStore(d).Create(ctx, u, uuid.NewString(), uuid.NewString(), "127.0.0.1", "t", "", "", time.Now().Add(time.Hour), false, nil)
+			sess, err := seedSession(ctx, d, u)
 			if err != nil {
 				return err
 			}

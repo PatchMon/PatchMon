@@ -24,6 +24,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtest"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/store/storetest"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/util"
 )
 
@@ -62,7 +63,7 @@ func TestRouterKeepsAPortalOwnerAbleToSignIn(t *testing.T) {
 	if _, err := d.Exec(ctx, `UPDATE users SET portal_subject = $1 WHERE id = $2`, subject, owner.ID); err != nil {
 		t.Fatal(err)
 	}
-	sess, err := store.NewSessionsStore(d).Create(ctx, owner.ID, uuid.NewString(), uuid.NewString(), "192.0.2.10", "test", "", "", time.Now().Add(time.Hour), false, nil)
+	sess, err := storetest.Session(ctx, d, owner.ID)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -126,8 +126,8 @@ func (f *portalFixture) create(username, email string, password, twoFactor, acti
 
 func (f *portalFixture) bind(u *models.User, sub string) {
 	f.t.Helper()
-	if ok, err := f.users.LinkPortalIfUnlinked(f.ctx, u.ID, sub, nil); err != nil || !ok {
-		f.t.Fatalf("bind: %v %v", ok, err)
+	if n, err := f.d.Exec(f.ctx, `UPDATE users SET portal_subject = $2 WHERE id = $1 AND portal_subject IS NULL`, u.ID, sub); err != nil || n != 1 {
+		f.t.Fatalf("bind: %d %v", n, err)
 	}
 }
 

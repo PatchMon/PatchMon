@@ -48,14 +48,7 @@ func (s *UsersStore) GetByPortalSubject(ctx context.Context, subject string) (*m
 	return &out, nil
 }
 
-// LinkPortalIfUnlinked writes audit in the same transaction when it binds.
-func (s *UsersStore) LinkPortalIfUnlinked(ctx context.Context, userID, subject string, audit *AuditEntry) (bool, error) {
-	return s.portalLinkTx(ctx, audit, func(q *db.Queries) (int64, error) {
-		return q.LinkUserPortalIfUnlinked(ctx, db.LinkUserPortalIfUnlinkedParams{ID: userID, PortalSubject: &subject})
-	})
-}
-
-// LinkPortalWithoutCredential is LinkPortalIfUnlinked for an active user that also has no password and no 2FA.
+// LinkPortalWithoutCredential binds an active user without a password or 2FA, and writes audit in the same transaction.
 func (s *UsersStore) LinkPortalWithoutCredential(ctx context.Context, userID, subject string, audit *AuditEntry) (bool, error) {
 	return s.portalLinkTx(ctx, audit, func(q *db.Queries) (int64, error) {
 		return q.LinkUserPortalWithoutCredential(ctx, db.LinkUserPortalWithoutCredentialParams{ID: userID, PortalSubject: &subject})

@@ -20,6 +20,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtest"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/store/storetest"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/util"
 	"github.com/alicebob/miniredis/v2"
 	"github.com/go-chi/chi/v5"
@@ -113,7 +114,7 @@ func (x *tfaResetHarness) mkUser(ctx context.Context, role string, withTfa bool)
 
 func (x *tfaResetHarness) mkSession(ctx context.Context, userID string) string {
 	x.t.Helper()
-	s, err := x.sessions.Create(ctx, userID, uuid.New().String(), uuid.New().String(), "198.51.100.1", "test", "", "", time.Now().Add(time.Hour), false, nil)
+	s, err := storetest.Session(ctx, x.d, userID)
 	if err != nil {
 		x.t.Fatal(err)
 	}
@@ -122,7 +123,7 @@ func (x *tfaResetHarness) mkSession(ctx context.Context, userID string) string {
 
 func (x *tfaResetHarness) mkTrustedDevice(ctx context.Context, userID string) {
 	x.t.Helper()
-	if _, err := x.trusted.Create(ctx, store.CreateTrustedDeviceParams{UserID: userID, TokenHash: uuid.New().String(), ExpiresAt: time.Now().Add(time.Hour)}); err != nil {
+	if _, err := storetest.TrustedDevice(ctx, x.d, userID, uuid.New().String()); err != nil {
 		x.t.Fatal(err)
 	}
 }

@@ -21,6 +21,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/store/storetest"
 )
 
 type fakeDiscordAPI struct{ email, id string }
@@ -121,7 +122,7 @@ func TestPortalRelinkWindowNeedsTheExactEmail(t *testing.T) {
 	if ok, err := f.users.LinkPortalWithoutCredential(f.ctx, u.ID, portalSub("991", "x"), nil); ok || err != nil {
 		t.Fatalf("relink after a case change of the email: %v %v", ok, err)
 	}
-	if ok, err := f.users.LinkPortalIfUnlinked(f.ctx, u.ID, portalSub("992", "x"), nil); ok || err != nil {
+	if ok, err := f.users.LinkPortalConfirmed(f.ctx, f.reload(u.ID), portalSub("992", "x"), nil); ok || err != nil {
 		t.Fatalf("confirmed relink after a case change of the email: %v %v", ok, err)
 	}
 }
@@ -195,7 +196,7 @@ func TestFirstPasswordNeedsARecentLiveSessionAndTheCode(t *testing.T) {
 	sessions := store.NewSessionsStore(f.d)
 	newSession := func(u *models.User) string {
 		t.Helper()
-		s, err := sessions.Create(f.ctx, u.ID, uuid.NewString(), uuid.NewString(), "127.0.0.1", "t", "", "", time.Now().Add(time.Hour), false, nil)
+		s, err := storetest.Session(f.ctx, f.d, u.ID)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -381,7 +382,7 @@ func TestFirstPasswordRejectsATokenIssuedBeforeTheLastSignIn(t *testing.T) {
 	f := newPortalFixture(t)
 	u := f.create("victim", "victim@example.test", false, false, true)
 	f.bind(u, portalSub("999", "victim@example.test"))
-	s, err := store.NewSessionsStore(f.d).Create(f.ctx, u.ID, uuid.NewString(), uuid.NewString(), "127.0.0.1", "t", "", "", time.Now().Add(time.Hour), false, nil)
+	s, err := storetest.Session(f.ctx, f.d, u.ID)
 	if err != nil {
 		t.Fatal(err)
 	}

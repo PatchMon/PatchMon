@@ -23,7 +23,7 @@ func TestFeedCreateQueuedBehindARevocationIsRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	u := seedUser(t, users, role, true)
-	sess, err := NewSessionsStore(d).Create(ctx, u.ID, uuid.NewString(), uuid.NewString(), "127.0.0.1", "test", "", "", time.Now().Add(time.Hour), false, nil)
+	sess, err := seedSession(ctx, d, u.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -53,7 +53,7 @@ func TestRevocationWaitsForAnAdminEditHoldingTheUserRow(t *testing.T) {
 	d := pgtest.Open(t)
 	s := NewUsersStore(d)
 	u := seedUser(t, s, "admin", true)
-	if _, err := NewSessionsStore(d).Create(ctx, u.ID, uuid.NewString(), uuid.NewString(), "127.0.0.1", "test", "", "", time.Now().Add(time.Hour), false, nil); err != nil {
+	if _, err := seedSession(ctx, d, u.ID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := d.Exec(ctx, `INSERT INTO calendar_feeds (id, user_id, name, secret_hash) VALUES ($1, $2, 'Ops', '\x00')`, uuid.NewString(), u.ID); err != nil {

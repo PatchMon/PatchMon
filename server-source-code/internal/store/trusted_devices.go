@@ -81,12 +81,6 @@ type CreateTrustedDeviceParams struct {
 	ExpiresAt time.Time
 }
 
-// Create inserts a new trusted-device row. The caller is responsible for
-// generating the raw token, setting the cookie, and passing in the hash.
-func (s *TrustedDevicesStore) Create(ctx context.Context, p CreateTrustedDeviceParams) (string, error) {
-	return createTrustedDevice(ctx, s.db.DB(ctx).Queries, p)
-}
-
 func createTrustedDevice(ctx context.Context, q *db.Queries, p CreateTrustedDeviceParams) (string, error) {
 	id := uuid.New().String()
 	now := time.Now()

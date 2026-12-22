@@ -23,6 +23,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/notifications"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/store/storetest"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/util"
 )
 
@@ -242,7 +243,7 @@ func TestSSOFallbackIgnoresDeviceTrust(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.h.trustedDevices.Create(ctx, store.CreateTrustedDeviceParams{UserID: u.ID, TokenHash: hash, DeviceID: "d1", ExpiresAt: time.Now().Add(time.Hour)}); err != nil {
+	if _, err := storetest.TrustedDevice(ctx, f.db, u.ID, hash); err != nil {
 		t.Fatal(err)
 	}
 

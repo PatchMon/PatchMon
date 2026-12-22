@@ -24,9 +24,9 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtest"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/queue"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/store/storetest"
 	"github.com/alicebob/miniredis/v2"
 	"github.com/go-chi/chi/v5"
-	"github.com/google/uuid"
 	"github.com/hibiken/asynq"
 	goredis "github.com/redis/go-redis/v9"
 )
@@ -112,7 +112,7 @@ func (f *calendarFixture) session(userID string) string {
 	if sid, ok := f.sessions[userID]; ok {
 		return sid
 	}
-	sess, err := store.NewSessionsStore(f.d).Create(context.Background(), userID, uuid.NewString(), "", "", "", "", "", time.Now().Add(time.Hour), false, nil)
+	sess, err := storetest.Session(context.Background(), f.d, userID)
 	sid := ""
 	if err == nil {
 		sid = sess.ID

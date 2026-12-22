@@ -47,13 +47,6 @@ func (s *SessionsStore) EnforceTfaRememberLimit(ctx context.Context, userID stri
 	}
 }
 
-// Create creates a new session.
-// tfaBypassUntil is set when tfaRememberMe is true (until when TFA can be bypassed on this device).
-// deviceID is the X-Device-ID from the client (stable across IP changes).
-func (s *SessionsStore) Create(ctx context.Context, userID, refreshToken, accessTokenHash, ip, userAgent, deviceFingerprint, deviceID string, expiresAt time.Time, tfaRememberMe bool, tfaBypassUntil *time.Time) (*models.UserSession, error) {
-	return createSession(ctx, s.db.DB(ctx).Queries, userID, refreshToken, accessTokenHash, ip, userAgent, deviceFingerprint, deviceID, expiresAt, tfaRememberMe, tfaBypassUntil)
-}
-
 func createSession(ctx context.Context, q *db.Queries, userID, refreshToken, accessTokenHash, ip, userAgent, deviceFingerprint, deviceID string, expiresAt time.Time, tfaRememberMe bool, tfaBypassUntil *time.Time) (*models.UserSession, error) {
 	id := uuid.New().String()
 	now := time.Now()

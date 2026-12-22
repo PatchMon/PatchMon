@@ -74,7 +74,7 @@ func TestSecurityChangesDeleteCalendarFeeds(t *testing.T) {
 		c := context.WithValue(req.Context(), chi.RouteCtxKey, rctx)
 		c = context.WithValue(c, middleware.UserIDKey, callerID)
 		c = context.WithValue(c, middleware.UserRoleKey, callerRole)
-		c = context.WithValue(c, middleware.SessionIDKey, seedSession(t, sessions, callerID))
+		c = context.WithValue(c, middleware.SessionIDKey, seedSession(t, d, callerID))
 		rec := httptest.NewRecorder()
 		fn(rec, req.WithContext(c))
 		return rec

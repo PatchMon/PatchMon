@@ -6,16 +6,15 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/go-chi/chi/v5"
-	"github.com/google/uuid"
 	"golang.org/x/crypto/bcrypt"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtest"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/store/storetest"
 )
 
 func storedPasswordIs(t *testing.T, users *store.UsersStore, userID, want string) bool {
@@ -34,7 +33,7 @@ func TestChangePasswordTrimsLikeLogin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sess, err := f.h.sessions.Create(ctx, u.ID, uuid.NewString(), "", "", "", "", "", time.Now().Add(time.Hour), false, nil)
+	sess, err := storetest.Session(ctx, f.db, u.ID)
 	if err != nil {
 		t.Fatal(err)
 	}

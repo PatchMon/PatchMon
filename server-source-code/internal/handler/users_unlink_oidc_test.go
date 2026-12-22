@@ -14,6 +14,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtest"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/store/storetest"
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 )
@@ -116,11 +117,11 @@ func TestUnlinkOidcAgainstPostgres(t *testing.T) {
 		closed := newCloseRecorder(t)
 		closed.open(tc, ctx, u.ID, "target")
 		closed.open(tc, ctx, bystander.ID, "bystander")
-		sess, err := store.NewSessionsStore(d).Create(ctx, u.ID, uuid.NewString(), uuid.NewString(), "127.0.0.1", "test", "", "", time.Now().Add(time.Hour), false, nil)
+		sess, err := storetest.Session(ctx, d, u.ID)
 		if err != nil {
 			t.Fatal(err)
 		}
-		td, err := store.NewTrustedDevicesStore(d).Create(ctx, store.CreateTrustedDeviceParams{UserID: u.ID, TokenHash: uuid.NewString(), DeviceID: uuid.NewString(), ExpiresAt: time.Now().Add(time.Hour)})
+		td, err := storetest.TrustedDevice(ctx, d, u.ID, uuid.NewString())
 		if err != nil {
 			t.Fatal(err)
 		}

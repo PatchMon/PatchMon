@@ -179,17 +179,6 @@ func (s *UsersStore) LinkOidcByEmail(ctx context.Context, userID, oidcSub, oidcP
 	return n == 1, err
 }
 
-// LinkOidcIfUnlinked links an OIDC subject to a user that has none yet, and reports whether it did.
-func (s *UsersStore) LinkOidcIfUnlinked(ctx context.Context, userID, oidcSub, oidcProvider string, avatarURL *string) (bool, error) {
-	n, err := s.db.DB(ctx).Queries.LinkUserOidcIfUnlinked(ctx, db.LinkUserOidcIfUnlinkedParams{
-		ID:           userID,
-		OidcSub:      &oidcSub,
-		OidcProvider: &oidcProvider,
-		AvatarUrl:    avatarURL,
-	})
-	return n == 1, err
-}
-
 // LinkOidcByRelinkAllowance links an OIDC subject using an unexpired relink allowance for the account's current email, and reports whether it did.
 func (s *UsersStore) LinkOidcByRelinkAllowance(ctx context.Context, userID, oidcSub, oidcProvider, claimEmail string, avatarURL *string) (bool, error) {
 	n, err := s.db.DB(ctx).Queries.LinkUserOidcByRelinkAllowance(ctx, db.LinkUserOidcByRelinkAllowanceParams{

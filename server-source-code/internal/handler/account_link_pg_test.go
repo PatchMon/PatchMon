@@ -13,7 +13,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/accountlink"
@@ -25,6 +24,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtest"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/store/storetest"
 )
 
 type proofStub struct {
@@ -247,7 +247,7 @@ func TestPortalSignInOnATrustedDeviceLinksTheUser(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.auth.trustedDevices.Create(f.ctx, store.CreateTrustedDeviceParams{UserID: u.ID, TokenHash: hash, DeviceID: "d1", ExpiresAt: time.Now().Add(time.Hour)}); err != nil {
+	if _, err := storetest.TrustedDevice(f.ctx, f.d, u.ID, hash); err != nil {
 		t.Fatal(err)
 	}
 	state := f.login(f.ctx)
@@ -271,7 +271,7 @@ func (f *linkPGFixture) linkable(change string) *models.User {
 	if change != ssoUnlinked {
 		f.bind(u, "contact:1")
 	} else {
-		if ok, err := f.users.LinkOidcIfUnlinked(f.ctx, u.ID, "sso-1", "oidc", nil); err != nil || !ok {
+		if ok, err := f.users.LinkOidcConfirmed(f.ctx, f.reload(u.ID), "sso-1", "oidc", nil); err != nil || !ok {
 			f.t.Fatalf("SSO bind: %v %v", ok, err)
 		}
 	}
@@ -403,7 +403,7 @@ func TestAccountChangeEndsAnExistingLink(t *testing.T) {
 
 func (f *linkPGFixture) session(userID string) string {
 	f.t.Helper()
-	s, err := f.auth.sessions.Create(f.ctx, userID, uuid.NewString(), uuid.NewString(), "127.0.0.1", "test", "", "", time.Now().Add(time.Hour), false, nil)
+	s, err := storetest.Session(f.ctx, f.d, userID)
 	if err != nil {
 		f.t.Fatal(err)
 	}

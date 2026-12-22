@@ -7,15 +7,13 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
-
-	"github.com/google/uuid"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtest"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/store/storetest"
 	"github.com/go-chi/chi/v5"
 )
 
@@ -214,7 +212,7 @@ func TestChangePasswordClearsForcedChange(t *testing.T) {
 		t.Fatalf("reset: %d %s", rec.Code, rec.Body.String())
 	}
 	h := &AuthHandler{cfg: &config.Config{}, users: x.users}
-	sess, err := store.NewSessionsStore(d).Create(ctx, u.ID, uuid.NewString(), "", "", "", "", "", time.Now().Add(time.Hour), false, nil)
+	sess, err := storetest.Session(ctx, d, u.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
