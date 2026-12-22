@@ -541,7 +541,7 @@ func TestStatusShowsOnlyWhatTheViewerMaySee(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, _ := json.Marshal(st)
-	want := fmt.Sprintf(`{"available":true,"reason":null,"deployment":"cloud","server":{"status":"active","company":"Company a.example.test"},"me":{"status":"linked","as":"ana@example.com","scopes":["plan","billing"],"can_connect":false},"can_disconnect":false,"portal_url":%q}`, f.portal.URL())
+	want := fmt.Sprintf(`{"available":true,"reason":null,"deployment":"cloud","server":{"status":"active","company":"Company a.example.test"},"me":{"status":"linked","as":"ana@example.com","scopes":["plan","billing"],"missing":[],"can_connect":false},"can_disconnect":false,"portal_url":%q}`, f.portal.URL())
 	if string(got) != want {
 		t.Errorf("status\n%s\nwant\n%s", got, want)
 	}

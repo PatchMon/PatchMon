@@ -1,0 +1,7 @@
+{
+	"error": "support_not_included",
+	"error_description": "This plan does not include support.",
+	"reason": null,
+	"fields": null,
+	"retry_after": null
+}

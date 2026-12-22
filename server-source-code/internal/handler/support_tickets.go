@@ -7,6 +7,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/accountlink"
@@ -76,7 +77,7 @@ func (h *AccountLinkHandler) Ticket(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	reference := chi.URLParam(r, "reference")
 	if !accountlink.ValidTicketReference(reference) {
-		linkError(w, http.StatusBadRequest, "invalid_request", "Invalid ticket reference")
+		refuseSupport(w, "not_found")
 		return
 	}
 	if !h.supportReady(w, r) {
@@ -119,7 +120,8 @@ func (h *AccountLinkHandler) CreateTicket(w http.ResponseWriter, r *http.Request
 func (h *AccountLinkHandler) ReplyToTicket(w http.ResponseWriter, r *http.Request) {
 	reference := chi.URLParam(r, "reference")
 	if !accountlink.ValidTicketReference(reference) {
-		linkError(w, http.StatusBadRequest, "invalid_request", "Invalid ticket reference")
+		limitDrain(http.NewResponseController(w))
+		refuseSupport(w, "not_found")
 		return
 	}
 	h.upload(w, r, func(t *accountlink.Transfer, key string, form *multipart.Reader) (any, error) {
@@ -127,7 +129,42 @@ func (h *AccountLinkHandler) ReplyToTicket(w http.ResponseWriter, r *http.Reques
 	})
 }
 
+const (
+	expectedUserHeader = "X-Expected-User"
+	expectedUserMax    = 64
+	drainLimit         = 2 * time.Second
+)
+
+// expectedUser refuses a form that was written for another user than the one now signed in. It never grants anything.
+func expectedUser(r *http.Request) (code string) {
+	given := r.Header.Values(expectedUserHeader)
+	if len(given) != 1 || given[0] == "" || len(given[0]) > expectedUserMax ||
+		strings.Trim(given[0], "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-") != "" {
+		return "invalid_request"
+	}
+	if userID, _ := r.Context().Value(middleware.UserIDKey).(string); userID == "" || given[0] != userID {
+		return "user_changed"
+	}
+	return ""
+}
+
+// limitDrain bounds how long the server reads on after a refusal: it takes in some of an unread body before it sends the answer.
+func limitDrain(rc *http.ResponseController) {
+	_ = rc.SetReadDeadline(time.Now().Add(drainLimit))
+}
+
 func (h *AccountLinkHandler) upload(w http.ResponseWriter, r *http.Request, send func(*accountlink.Transfer, string, *multipart.Reader) (any, error)) {
+	rc := http.NewResponseController(w)
+	sent := false
+	defer func() {
+		if !sent {
+			limitDrain(rc)
+		}
+	}()
+	if code := expectedUser(r); code != "" {
+		refuseSupport(w, code)
+		return
+	}
 	key := r.Header.Get("Idempotency-Key")
 	if _, err := uuid.Parse(key); err != nil || len(key) != 36 {
 		linkError(w, http.StatusBadRequest, "invalid_request", "Idempotency-Key must be a UUID")
@@ -136,7 +173,6 @@ func (h *AccountLinkHandler) upload(w http.ResponseWriter, r *http.Request, send
 	if !h.supportReady(w, r) {
 		return
 	}
-	rc := http.NewResponseController(w)
 	t, err := h.links.BeginTransfer(r.Context(), func() { _ = rc.SetReadDeadline(time.Unix(1, 0)) })
 	if err != nil {
 		h.supportFailed(w, r, err)
@@ -147,17 +183,15 @@ func (h *AccountLinkHandler) upload(w http.ResponseWriter, r *http.Request, send
 	r.Body = progressReader{ReadCloser: http.MaxBytesReader(w, r.Body, accountlink.MaxUploadBody), moved: t.Progress}
 	form, err := r.MultipartReader()
 	if err != nil {
-		linkError(w, http.StatusBadRequest, "invalid_request", "Invalid request")
+		refuseSupport(w, "invalid_request")
 		return
 	}
 	out, err := send(t, key, form)
 	if err != nil {
-		// Without this the server first waits for the rest of the upload, and a stalled browser gets its answer minutes late.
-		w.Header().Set("Connection", "close")
-		_ = rc.SetReadDeadline(time.Unix(1, 0))
 		h.supportFailed(w, r, err)
 		return
 	}
+	sent = true
 	w.Header().Set("Cache-Control", "no-store")
 	JSON(w, http.StatusCreated, out)
 }
@@ -166,7 +200,7 @@ func (h *AccountLinkHandler) upload(w http.ResponseWriter, r *http.Request, send
 func (h *AccountLinkHandler) TicketAttachment(w http.ResponseWriter, r *http.Request) {
 	reference, id := chi.URLParam(r, "reference"), chi.URLParam(r, "id")
 	if !accountlink.ValidTicketReference(reference) || !accountlink.ValidAttachmentID(id) {
-		linkError(w, http.StatusBadRequest, "invalid_request", "Invalid attachment")
+		refuseSupport(w, "not_found")
 		return
 	}
 	if !h.supportReady(w, r) {
@@ -234,10 +268,16 @@ var supportRefusals = map[string]supportRefusal{
 	"idempotency_conflict":    {http.StatusConflict, "idempotency_conflict", "The message changed since it was first sent. Send it again."},
 	"cover_unknown":           {http.StatusServiceUnavailable, "cover_unknown", "Your support plan cannot be checked at the moment. Try again shortly."},
 	"access_denied":           {http.StatusForbidden, "access_denied", "The client portal did not allow this."},
+	"user_changed":            {http.StatusConflict, "user_changed", "Another user has signed in since you wrote this. Reload the page."},
 	"invalid_request":         {http.StatusBadRequest, "invalid_request", "Invalid request"},
 	"validation_failed":       {http.StatusUnprocessableEntity, "validation_failed", "Check the marked fields."},
 	"too_large":               {http.StatusRequestEntityTooLarge, "too_large", "The files are too large. Send at most 10 files, 20 MB each and 25 MB together."},
 	"temporarily_unavailable": {http.StatusServiceUnavailable, "temporarily_unavailable", "Support cannot be reached at the moment. Try again shortly."},
+}
+
+func refuseSupport(w http.ResponseWriter, code string) {
+	known := supportRefusals[code]
+	linkError(w, known.status, known.code, known.message)
 }
 
 func (h *AccountLinkHandler) supportFailed(w http.ResponseWriter, r *http.Request, err error) {
@@ -249,6 +289,9 @@ func (h *AccountLinkHandler) supportFailed(w http.ResponseWriter, r *http.Reques
 		return
 	case errors.Is(err, accountlink.ErrTransferTimeout):
 		linkError(w, http.StatusRequestTimeout, "upload_timeout", "The transfer took too long. Check your connection and try again.")
+		return
+	case errors.Is(err, accountlink.ErrFileTooLarge):
+		linkError(w, http.StatusBadGateway, "too_large", "This file is too large to download here. Open the ticket in the client portal.")
 		return
 	case errors.Is(err, accountlink.ErrNeedsScope):
 		linkError(w, http.StatusConflict, "insufficient_scope", connect)

@@ -31,6 +31,7 @@ const (
 	codeInvalidRequest   = "invalid_request"
 	codeValidationFailed = "validation_failed"
 	codeTooLarge         = "too_large"
+	codeConflict         = "idempotency_conflict"
 
 	eventTicketCreated = "support_ticket_created"
 	eventTicketReplied = "support_ticket_replied"
@@ -110,7 +111,7 @@ func afterwards(ctx context.Context) (context.Context, context.CancelFunc) {
 }
 
 func (s *Service) recordTicket(ctx context.Context, event string, who Actor, tok *personToken, reference string) {
-	s.dropCache(ctx, keyTickets+tok.link.GrantID)
+	s.ticketsChanged(ctx, tok.link.GrantID)
 	if s.audit == nil {
 		return
 	}
@@ -176,6 +177,11 @@ func (s *Service) sendForm(t *Transfer, userID, path, key string, rules []textRu
 	if err == nil {
 		return tok, install, nil
 	}
+	if !hasAnswer(err) || hasCode(err, codeConflict) {
+		after, cancel := afterwards(t.ctx)
+		s.ticketsChanged(after, tok.link.GrantID)
+		cancel()
+	}
 	if copyErr != nil && !errors.Is(copyErr, errStopped) && !hasAnswer(err) {
 		return nil, "", s.transferError(t, copyErr)
 	}
@@ -225,6 +231,10 @@ func (s *Service) settleTransfer(t *Transfer, tok *personToken, err error) error
 			return terr
 		}
 		return ErrUnavailable
+	}
+	var ae *APIError
+	if errors.As(err, &ae) && ae.Code == codeTooLarge {
+		return refuse(codeTooLarge, "files")
 	}
 	return s.settle(ctx, tok, ScopeTickets, err)
 }
@@ -412,12 +422,13 @@ func (s *Service) Attachment(t *Transfer, userID, reference, id string) (*Attach
 	}
 	if resp.ContentLength > maxDownload {
 		_ = resp.Body.Close()
-		return nil, refuse(codeTooLarge, "files")
+		return nil, ErrFileTooLarge
 	}
 	return &Attachment{Name: name, Size: resp.ContentLength, Body: &limitedBody{body: resp.Body, left: maxDownload}}, nil
 }
 
-var errDownloadTooLarge = errors.New("account link: the file is larger than allowed")
+// ErrFileTooLarge means the portal offered a file above the download limit.
+var ErrFileTooLarge = errors.New("account link: the file is larger than allowed")
 
 type limitedBody struct {
 	body io.ReadCloser
@@ -427,7 +438,7 @@ type limitedBody struct {
 func (l *limitedBody) Read(p []byte) (int, error) {
 	n, err := l.body.Read(p)
 	if l.left -= int64(n); l.left < 0 {
-		return 0, errDownloadTooLarge
+		return 0, ErrFileTooLarge
 	}
 	return n, err
 }

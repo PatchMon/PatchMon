@@ -251,6 +251,7 @@ type PersonStatus struct {
 	Status     string   `json:"status"`
 	As         *string  `json:"as"`
 	Scopes     []string `json:"scopes"`
+	Missing    []string `json:"missing"`
 	CanConnect bool     `json:"can_connect"`
 }
 
@@ -265,7 +266,7 @@ type Viewer struct {
 func (s *Service) Status(ctx context.Context, v Viewer) (Status, error) {
 	out := Status{
 		Deployment: "self_hosted", PortalURL: s.cfg.PortalOrigin,
-		Server: ServerStatus{Status: store.AccountLinkNone}, Me: PersonStatus{Status: store.AccountLinkNone, Scopes: []string{}},
+		Server: ServerStatus{Status: store.AccountLinkNone}, Me: PersonStatus{Status: store.AccountLinkNone, Scopes: []string{}, Missing: []string{}},
 	}
 	if s.cfg.MultiContext {
 		out.Deployment = "cloud"
@@ -319,7 +320,10 @@ func (s *Service) Status(ctx context.Context, v Viewer) (Status, error) {
 	if out.Available && v.any() && (out.Server.Status == store.AccountLinkNone || out.Server.Status == store.AccountLinkReconnect) {
 		_, _ = s.register(ctx, false, 0)
 	}
-	out.Me.CanConnect = out.Available && v.any() && srv.Status != store.AccountLinkCopied && missesScope(s.enabledScopes(ctx, v.Uses), out.Me.Scopes)
+	if out.Available && v.any() {
+		out.Me.Missing = missingScopes(s.enabledScopes(ctx, v.Uses), out.Me.Scopes)
+	}
+	out.Me.CanConnect = len(out.Me.Missing) > 0 && srv.Status != store.AccountLinkCopied
 	return out, nil
 }
 
@@ -327,7 +331,13 @@ func (s *Service) live(srv *store.AccountLinkServer, l *store.AccountLinkUser) b
 	return l.Status == store.AccountLinkLinked && s.connected(srv) && l.ClientID == srv.ClientID && s.now().Before(l.RefreshExpiresAt)
 }
 
-// missesScope ignores the plan scope: a link with nothing else would show the user nothing new.
-func missesScope(enabled, held []string) bool {
-	return slices.ContainsFunc(enabled, func(v string) bool { return v != ScopePlan && !slices.Contains(held, v) })
+// missingScopes leaves out the plan scope: a link with nothing else would show the user nothing new.
+func missingScopes(enabled, held []string) []string {
+	out := []string{}
+	for _, v := range enabled {
+		if v != ScopePlan && !slices.Contains(held, v) {
+			out = append(out, v)
+		}
+	}
+	return out
 }

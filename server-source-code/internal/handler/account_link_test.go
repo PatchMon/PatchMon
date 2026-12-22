@@ -548,7 +548,7 @@ func TestTicketRequestsAreChecked(t *testing.T) {
 	}
 	for path, want := range map[string]int{
 		"": 200, "?state=all&page=100&per_page=50": 200, "?state=closed": 400, "?page=0": 400, "?page=101": 400, "?per_page=51": 400, "?per_page=x": 400,
-		"/T-2652-0007": 200, "/T-123456": 200, "/T-1": 400, "/..%2f..%2fbilling": 400, "/T-2652-0007%3fx=1": 400, "/T-2652-0007%2f..%2fbilling": 400, "/T%2D2652%2D0007x": 400,
+		"/T-2652-0007": 200, "/T-123456": 200, "/T-1": 404, "/..%2f..%2fbilling": 404, "/T-2652-0007%3fx=1": 404, "/T-2652-0007%2f..%2fbilling": 404, "/T%2D2652%2D0007x": 404,
 	} {
 		if got := get("/support/tickets" + path); got != want {
 			t.Errorf("%s: %d, want %d", path, got, want)

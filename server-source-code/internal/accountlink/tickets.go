@@ -2,17 +2,21 @@ package accountlink
 
 import (
 	"context"
+	"crypto/rand"
 	"fmt"
 	"net/url"
 	"regexp"
 	"strconv"
 	"time"
+
+	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 )
 
 const (
 	ticketsFresh = time.Minute
 	ticketsStale = time.Hour
 	keyTickets   = "acctlink:tickets:"
+	keySent      = "acctlink:sent:"
 
 	MaxTicketPage     = 100
 	MaxTicketsPerPage = 50
@@ -22,7 +26,7 @@ const (
 
 var (
 	ticketReference = regexp.MustCompile(`^T-(\d{4}-\d{4}|\d{6,18})$`)
-	attachmentID    = regexp.MustCompile(`^\d{1,19}$`)
+	attachmentID    = regexp.MustCompile(`^\d{1,18}$`)
 )
 
 // ValidTicketReference and ValidAttachmentID guard every address built from a request: the person's token must reach no other endpoint.
@@ -126,8 +130,12 @@ func (s *Service) Tickets(ctx context.Context, userID string, q TicketQuery) (*T
 		q.PerPage = TicketsPerPage
 	}
 	q.Page, q.PerPage = min(max(q.Page, 1), MaxTicketPage), min(max(q.PerPage, 1), MaxTicketsPerPage)
-	if q.State != "all" {
+	switch q.State {
+	case "":
 		q.State = "open"
+	case "open", "all":
+	default:
+		return nil, refuse(codeInvalidRequest)
 	}
 	l, install, err := s.linkFor(ctx, userID, ScopeTickets)
 	if err != nil {
@@ -143,7 +151,8 @@ func (s *Service) Tickets(ctx context.Context, userID string, q TicketQuery) (*T
 			return &known.Value, nil
 		}
 	}
-	fetched, err := shared(ctx, s, "tickets|"+userID+"|"+field, waitLimit, func(ctx context.Context) (*TicketList, error) {
+	sent := s.lastSent(ctx, l.GrantID)
+	fetched, err := shared(ctx, s, "tickets|"+userID+"|"+field+"|"+sent, waitLimit, func(ctx context.Context) (*TicketList, error) {
 		a, t, err := asPerson(ctx, s, userID, ScopeTickets, func(ctx context.Context, access string) (ticketsAnswer, error) {
 			return s.client.tickets(ctx, access, q)
 		})
@@ -155,7 +164,7 @@ func (s *Service) Tickets(ctx context.Context, userID string, q TicketQuery) (*T
 			out.Tickets = []Ticket{}
 		}
 		s.keepCover(ctx, install, t.link.ClientID, out.Support)
-		if keep && t.link.GrantID == l.GrantID {
+		if keep && t.link.GrantID == l.GrantID && s.lastSent(ctx, l.GrantID) == sent {
 			writeCache(ctx, s, install, slot, cached[TicketList]{AsOf: out.AsOf, Value: out})
 		}
 		return &out, nil
@@ -168,6 +177,22 @@ func (s *Service) Tickets(ctx context.Context, userID string, q TicketQuery) (*T
 		return &known.Value, nil
 	}
 	return nil, err
+}
+
+// lastSent changes whenever the user's tickets may have changed, so that a list read before that is neither kept nor handed on.
+func (s *Service) lastSent(ctx context.Context, grantID string) string {
+	rdb := s.rdb(ctx)
+	if rdb == nil {
+		return ""
+	}
+	return rdb.Get(ctx, hostctx.TenantKey(ctx, keySent+grantID)).Val()
+}
+
+func (s *Service) ticketsChanged(ctx context.Context, grantID string) {
+	if rdb := s.rdb(ctx); rdb != nil {
+		rdb.Set(context.WithoutCancel(ctx), hostctx.TenantKey(ctx, keySent+grantID), rand.Text(), ticketsStale)
+	}
+	s.dropCache(ctx, keyTickets+grantID)
 }
 
 // Ticket returns one ticket with its messages. It is never cached.

@@ -1,0 +1,9 @@
+{
+	"headers": {
+		"Idempotency-Key": "6f1d2c3b-0000-4000-8000-000000000004"
+	},
+	"fields": {
+		"body": "It is back online."
+	},
+	"files[]": ["log.txt"]
+}

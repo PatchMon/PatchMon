@@ -1,0 +1,7 @@
+{
+	"error": "server_pending",
+	"error_description": "This server is waiting for approval.",
+	"reason": null,
+	"fields": null,
+	"retry_after": null
+}

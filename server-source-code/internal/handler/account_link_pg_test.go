@@ -648,6 +648,7 @@ func TestStalledUploadsHoldNoDatabaseConnection(t *testing.T) {
 		}
 		req.Header.Set("Content-Type", mw.FormDataContentType())
 		req.Header.Set("Idempotency-Key", uuid.NewString())
+		req.Header.Set("X-Expected-User", u.ID)
 		wg.Go(func() {
 			if resp, err := srv.Client().Do(req); err == nil {
 				_ = resp.Body.Close()

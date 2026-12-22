@@ -289,7 +289,7 @@ func (s *Service) Link(ctx context.Context, req LinkRequest) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), limit)
 	defer cancel()
 	scopes := s.enabledScopes(ctx, req.Uses)
-	if !missesScope(scopes, nil) {
+	if len(missingScopes(scopes, nil)) == 0 {
 		return ErrUnavailable
 	}
 	unlock, err := s.lock(ctx, keyLockUser+req.UserID)
@@ -358,5 +358,5 @@ func (s *Service) NeedsLink(ctx context.Context, userID string, uses Uses) (bool
 	if l != nil && s.live(srv, l) {
 		held = l.Scopes
 	}
-	return missesScope(s.enabledScopes(ctx, uses), held), nil
+	return len(missingScopes(s.enabledScopes(ctx, uses), held)) > 0, nil
 }

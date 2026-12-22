@@ -1,0 +1,7 @@
+{
+	"error": "proof_required",
+	"error_description": "The server must prove its activation again.",
+	"reason": null,
+	"fields": null,
+	"retry_after": null
+}

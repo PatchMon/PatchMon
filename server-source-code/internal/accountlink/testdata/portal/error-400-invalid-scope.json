@@ -1,0 +1,7 @@
+{
+	"error": "invalid_scope",
+	"error_description": "A scope is not known.",
+	"reason": null,
+	"fields": null,
+	"retry_after": null
+}

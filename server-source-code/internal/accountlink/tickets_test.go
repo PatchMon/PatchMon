@@ -280,12 +280,12 @@ func TestHostileReferencesNeverBuildAnAddress(t *testing.T) {
 			t.Errorf("%q built %s", ref, p)
 		}
 	}
-	for _, id := range []string{"", "x", "1/2", "-1", "1 ", "１", "1\n", strings.Repeat("9", 30)} {
+	for _, id := range []string{"", "x", "1/2", "-1", "1 ", "１", "1\n", strings.Repeat("9", 19)} {
 		if ValidAttachmentID(id) {
 			t.Errorf("attachment %q is accepted", id)
 		}
 	}
-	if !ValidTicketReference("T-2652-0007") || !ValidTicketReference("T-123456") || !ValidAttachmentID("77") {
+	if !ValidTicketReference("T-2652-0007") || !ValidTicketReference("T-123456") || !ValidAttachmentID("77") || !ValidAttachmentID(strings.Repeat("9", 18)) {
 		t.Error("a real value is refused")
 	}
 	if f.portal.Total() != calls {
@@ -383,5 +383,133 @@ func TestTransferSlotsPerProcess(t *testing.T) {
 	}
 	if s.total != 0 || len(s.hosts) != 0 {
 		t.Errorf("left over: %d, %v", s.total, s.hosts)
+	}
+}
+
+func TestMissingScopesInStatus(t *testing.T) {
+	for name, tc := range map[string]struct {
+		uses    Uses
+		offered string
+		held    []string
+		want    string
+	}{
+		"not linked":                      {bothUses, "plan billing tickets", nil, `["billing","tickets"]`},
+		"linked before tickets":           {bothUses, "plan billing tickets", []string{"plan", "billing"}, `["tickets"]`},
+		"no billing role, tickets not on": {bothUses, "plan billing", []string{"plan"}, `["billing"]`},
+		"has everything":                  {bothUses, "plan billing tickets", []string{"plan", "billing", "tickets"}, `[]`},
+		"not permitted":                   {Uses{Support: true}, "plan billing tickets", []string{"plan", "tickets"}, `[]`},
+		"nothing offered":                 {bothUses, "plan", nil, `[]`},
+		"no permission":                   {Uses{}, "plan billing tickets", nil, `[]`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newTicketFixture(t)
+			f.portal.SetMeta(`{"enabled":true,"contract":1,"scopes":["` + strings.ReplaceAll(tc.offered, " ", `","`) + `"]}`)
+			if tc.held != nil {
+				f.portal.GrantScope(strings.Join(tc.held, " "))
+				f.link(f.a, "u1")
+			}
+			st, err := f.s.Status(f.a, Viewer{UserID: "u1", Uses: tc.uses})
+			if err != nil || asJSON(t, st.Me.Missing) != tc.want || st.Me.CanConnect != (tc.want != `[]`) {
+				t.Errorf("missing %s, can_connect %v, %v", asJSON(t, st.Me.Missing), st.Me.CanConnect, err)
+			}
+		})
+	}
+	f := newTicketFixture(t)
+	f.link(f.a, "u1")
+	f.portal.EndGrants()
+	f.advance(2 * time.Minute)
+	_, _ = f.s.Tickets(f.a, "u1", TicketQuery{})
+	if st, _ := f.s.Status(f.a, Viewer{UserID: "u1", Uses: bothUses}); st.Me.Status != store.AccountLinkReconnect || asJSON(t, st.Me.Missing) != `["billing","tickets"]` {
+		t.Errorf("ended link: %+v", st.Me)
+	}
+	f.s.cfg.WeakKey = "short"
+	if st, _ := f.s.Status(f.a, Viewer{UserID: "u1", Uses: bothUses}); asJSON(t, st.Me.Missing) != `[]` || st.Me.CanConnect {
+		t.Errorf("unavailable: %+v", st.Me)
+	}
+}
+
+func TestConnectingAgainReplacesTheGrant(t *testing.T) {
+	f := newFixture(t)
+	f.link(f.a, "u1")
+	old := f.row(f.a, "u1").GrantID
+	f.portal.SetMeta(metaWithTickets)
+	f.advance(metaFresh)
+	f.s.portalMeta(f.a)
+	var st Status
+	waitFor(t, func() bool {
+		st, _ = f.s.Status(f.a, Viewer{UserID: "u1", Uses: bothUses})
+		return st.Me.CanConnect
+	})
+	if st.Me.Status != store.AccountLinkLinked || asJSON(t, st.Me.Missing) != `["tickets"]` || f.portal.Ended(old) {
+		t.Errorf("before: %+v", st.Me)
+	}
+	f.link(f.a, "u1")
+	if !f.portal.Ended(old) || f.portal.LiveGrants() != 1 || f.row(f.a, "u1").GrantID == old {
+		t.Errorf("old grant ended %v, live grants %d", f.portal.Ended(old), f.portal.LiveGrants())
+	}
+	if st, _ = f.s.Status(f.a, Viewer{UserID: "u1", Uses: bothUses}); st.Me.CanConnect || len(st.Me.Missing) != 0 {
+		t.Errorf("after: %+v", st.Me)
+	}
+}
+
+func TestGainingBillingLater(t *testing.T) {
+	f := newTicketFixture(t)
+	if err := f.s.Link(f.a, LinkRequest{UserID: "u1", Uses: Uses{Support: true}, Assertion: "jwt"}); err != nil {
+		t.Fatal(err)
+	}
+	st, err := f.s.Status(f.a, Viewer{UserID: "u1", Uses: bothUses})
+	if err != nil || !st.Me.CanConnect || asJSON(t, st.Me.Missing) != `["billing"]` {
+		t.Errorf("%+v, %v", st.Me, err)
+	}
+	if _, err := f.s.Tickets(f.a, "u1", TicketQuery{}); err != nil {
+		t.Errorf("the old grant stopped working: %v", err)
+	}
+	if _, err := f.s.Billing(f.a, "u1", 1); !errors.Is(err, ErrNeedsScope) {
+		t.Errorf("billing before connecting again: %v", err)
+	}
+	f.link(f.a, "u1")
+	if _, err := f.s.Billing(f.a, "u1", 1); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestStateIsAlwaysSent(t *testing.T) {
+	f := newTicketFixture(t)
+	f.link(f.a, "u1")
+	for _, state := range []string{"", "open", "all"} {
+		if _, err := f.s.Tickets(f.a, "u1", TicketQuery{State: state, Page: 2}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := strings.Join(f.portal.Queries(), " "); got != "page=2&per_page=20&state=open page=2&per_page=20&state=all" {
+		t.Errorf("queries %s", got)
+	}
+	for _, state := range []string{"closed", "OPEN", "open&x=1"} {
+		if _, err := f.s.Tickets(f.a, "u1", TicketQuery{State: state}); !hasCode(err, codeInvalidRequest) {
+			t.Errorf("%q: %v", state, err)
+		}
+	}
+	if len(f.portal.Queries()) != 2 {
+		t.Error("another state was sent")
+	}
+}
+
+func TestAListReadDuringASendIsNotKept(t *testing.T) {
+	f := newTicketFixture(t)
+	f.link(f.a, "u1")
+	release := f.portal.Hold("/tickets")
+	defer release()
+	first := make(chan struct{})
+	go func() { defer close(first); _, _ = f.s.Tickets(f.a, "u1", TicketQuery{}) }()
+	waitFor(t, func() bool { return f.portal.Count("/tickets") == 1 })
+	f.s.ticketsChanged(f.a, f.row(f.a, "u1").GrantID)
+	second := make(chan struct{})
+	go func() { defer close(second); _, _ = f.s.Tickets(f.a, "u1", TicketQuery{}) }()
+	waitFor(t, func() bool { return f.portal.Count("/tickets") == 2 })
+	release()
+	<-first
+	<-second
+	if _, err := f.s.Tickets(f.a, "u1", TicketQuery{}); err != nil || f.portal.Count("/tickets") != 2 {
+		t.Errorf("the newer list was not kept: %d reads, %v", f.portal.Count("/tickets"), err)
 	}
 }

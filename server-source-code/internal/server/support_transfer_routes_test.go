@@ -85,3 +85,25 @@ func TestSupportReadsStayBehindTheMountedRoutes(t *testing.T) {
 		}
 	}
 }
+
+func TestExpectedUserHeaderOnACustomDomain(t *testing.T) {
+	reached := false
+	h := middleware.CORS("https://app.example.test", func(r *http.Request) (string, bool) {
+		if r.Header.Get("X-Forwarded-Host") == "patch.customer.test" {
+			return "https://patch.customer.test", true
+		}
+		return "", false
+	})(middleware.RequireSameOrigin(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { reached = true })))
+	for origin, want := range map[string]bool{"https://patch.customer.test": true, "https://evil.example": false, "https://app.example.test": false} {
+		reached = false
+		r := httptest.NewRequest(http.MethodPost, "/api/v1/support/tickets", nil)
+		r.Header.Set("X-Forwarded-Host", "patch.customer.test")
+		r.Header.Set("Origin", origin)
+		r.Header.Set("X-Expected-User", "u1")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, r)
+		if reached != want {
+			t.Errorf("%s: reached %v, %d %s", origin, reached, rec.Code, rec.Body)
+		}
+	}
+}

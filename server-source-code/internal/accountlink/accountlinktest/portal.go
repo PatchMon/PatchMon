@@ -26,8 +26,8 @@ const apiPath = "/api/patchmon/v1"
 const billingAnswer = `{"card":{"brand":"visa","last4":"4242","exp_month":4,"exp_year":2028,"status":"active"},"direct_debit":false,"plan":{"name":"PatchMon Cloud","renews_on":"2027-03-01","cycle":"annual"},"invoices":[{"id":"1042","number":"INV-1042","status":"issued","issue_date":"2026-12-01","due_date":"2026-12-31","currency":"GBP","amount":12000,"mixed":false,"balance":12000}],"page":1,"per_page":20,"total":3}`
 
 type grant struct {
-	client, current, previous, access, scope string
-	ended                                    bool
+	client, current, previous, access, scope, user string
+	ended                                          bool
 }
 
 type Portal struct {
@@ -53,6 +53,7 @@ type Portal struct {
 	file       []byte
 	uploads    []Upload
 	claim      int
+	queries    []string
 	early      bool
 }
 
@@ -309,6 +310,7 @@ func (p *Portal) person(w http.ResponseWriter, r *http.Request, path string, up 
 			_, _ = w.Write([]byte(`{"message":` + OneMessage + `}`))
 		}
 	case path == "/tickets":
+		p.queries = append(p.queries, r.URL.RawQuery)
 		_, _ = w.Write([]byte(p.tickets))
 	case strings.Contains(path, "/attachments/"):
 		w.Header().Set("Content-Type", "text/html")
@@ -396,6 +398,20 @@ func (p *Portal) ClaimLength(n int) {
 	p.claim = n
 }
 
+// SetTickets sets the answer of GET /tickets.
+func (p *Portal) SetTickets(body string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.tickets = body
+}
+
+// Queries lists the query strings GET /tickets received.
+func (p *Portal) Queries() []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return append([]string(nil), p.queries...)
+}
+
 // SetFile sets the bytes every attachment answers.
 func (p *Portal) SetFile(b []byte) {
 	p.mu.Lock()
@@ -409,7 +425,12 @@ func (p *Portal) token(w http.ResponseWriter, r *http.Request, client string) {
 	if r.Form.Get("grant_type") == "urn:patchmon:grant-type:portal-assertion" {
 		p.n++
 		grantID = fmt.Sprintf("gr_%d", p.n)
-		g = &grant{client: client, scope: r.Form.Get("scope")}
+		g = &grant{client: client, scope: r.Form.Get("scope"), user: r.Form.Get("user_ref")}
+		for _, old := range p.grants {
+			if old.client == client && old.user == g.user {
+				old.ended = true
+			}
+		}
 		p.grants[grantID] = g
 	} else {
 		sent := r.Form.Get("refresh_token")

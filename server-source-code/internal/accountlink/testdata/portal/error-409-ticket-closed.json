@@ -1,0 +1,7 @@
+{
+	"error": "ticket_closed",
+	"error_description": "This ticket is closed or was joined to another one.",
+	"reason": null,
+	"fields": null,
+	"retry_after": null
+}

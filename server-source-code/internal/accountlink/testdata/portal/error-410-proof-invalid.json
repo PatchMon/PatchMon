@@ -1,0 +1,7 @@
+{
+	"error": "proof_invalid",
+	"error_description": "The proof is unknown, used or expired.",
+	"reason": null,
+	"fields": null,
+	"retry_after": null
+}

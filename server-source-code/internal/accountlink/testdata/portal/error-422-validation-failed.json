@@ -1,0 +1,9 @@
+{
+	"error": "validation_failed",
+	"error_description": "Some fields are not valid.",
+	"reason": null,
+	"fields": {
+		"proof": ["The proof field is required."]
+	},
+	"retry_after": null
+}

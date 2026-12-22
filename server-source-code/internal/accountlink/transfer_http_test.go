@@ -101,6 +101,7 @@ func (w *web) send(host, path, contentType string, body io.Reader, key string) (
 	req.Header.Set("Content-Type", contentType)
 	req.Header.Set("X-Context", host)
 	req.Header.Set("Idempotency-Key", key)
+	req.Header.Set("X-Expected-User", "u1")
 	resp, err := w.srv.Client().Do(req)
 	if err != nil {
 		return answer{}, err
@@ -220,7 +221,7 @@ func TestReplyToTicket(t *testing.T) {
 	}
 	for _, ref := range []string{"T-1", "T-2652-0007%2f..", "x"} {
 		ct, b := form(t, field{name: "body", value: "x"})
-		if a, _ := w.send(accountlink.TestHostA, "/tickets/"+ref+"/replies", ct, b, idemKey); a.status != http.StatusBadRequest {
+		if a, _ := w.send(accountlink.TestHostA, "/tickets/"+ref+"/replies", ct, b, idemKey); a.status != http.StatusNotFound || a.body["code"] != "not_found" {
 			t.Errorf("%s: %d", ref, a.status)
 		}
 	}
@@ -361,6 +362,7 @@ func (w *web) stalled(host string) (cancel func(), done chan answer) {
 	req.Header.Set("Content-Type", mw.FormDataContentType())
 	req.Header.Set("X-Context", host)
 	req.Header.Set("Idempotency-Key", idemKey)
+	req.Header.Set("X-Expected-User", "u1")
 	done = make(chan answer, 1)
 	go func() {
 		a := answer{}
@@ -483,7 +485,7 @@ func TestDownload(t *testing.T) {
 			t.Errorf("%s = %q, want %q", k, got, want)
 		}
 	}
-	for path, want := range map[string]int{"/tickets/T-2652-0007/attachments/78": 404, "/tickets/T-2652-0007/attachments/7x": 400, "/tickets/T-1/attachments/77": 400} {
+	for path, want := range map[string]int{"/tickets/T-2652-0007/attachments/78": 404, "/tickets/T-2652-0007/attachments/7x": 404, "/tickets/T-1/attachments/77": 404} {
 		if resp, _, err := w.download(path); err != nil || resp.StatusCode != want {
 			t.Errorf("%s: %v, %v", path, resp, err)
 		}
@@ -504,7 +506,7 @@ func TestABrokenDownloadNeverLooksComplete(t *testing.T) {
 	}{
 		"larger than allowed, no length": {22 << 20, -1, 200},
 		"cut off by the portal":          {1 << 20, 2 << 20, 200},
-		"larger than allowed, announced": {22 << 20, 22 << 20, 413},
+		"larger than allowed, announced": {22 << 20, 22 << 20, 502},
 	} {
 		t.Run(name, func(t *testing.T) {
 			w := newWeb(t)
@@ -550,5 +552,118 @@ func TestCleanFileName(t *testing.T) {
 		if got := accountlink.CleanFileName(in); got != want {
 			t.Errorf("%q: %q, want %q", in, got, want)
 		}
+	}
+}
+
+func (w *web) list() *accountlink.TicketList {
+	w.t.Helper()
+	l, err := w.Service.Tickets(w.A, "u1", accountlink.TicketQuery{})
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	return l
+}
+
+func TestTheCachedListIsDroppedAfterASend(t *testing.T) {
+	for name, tc := range map[string]struct {
+		status int
+		code   string
+		drops  bool
+	}{
+		"sent":         {0, "", true},
+		"conflict":     {409, "idempotency_conflict", true},
+		"no answer":    {502, "", true},
+		"refused":      {403, "support_not_included", false},
+		"rate limited": {429, "rate_limited", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWeb(t)
+			w.list()
+			for _, path := range []string{"/tickets", "/tickets/T-2652-0007/replies"} {
+				w.list()
+				reads := len(w.Portal.Queries())
+				if tc.status != 0 {
+					w.Portal.Refuse(path, tc.status, tc.code, 1)
+				}
+				fields := ticketText
+				if path != "/tickets" {
+					fields = []field{{name: "body", value: "x"}}
+				}
+				ct, b := form(t, fields...)
+				if _, err := w.send(accountlink.TestHostA, path, ct, b, idemKey); err != nil {
+					t.Fatal(err)
+				}
+				w.list()
+				if dropped := len(w.Portal.Queries()) > reads; dropped != tc.drops {
+					t.Errorf("%s: dropped %v", path, dropped)
+				}
+			}
+		})
+	}
+}
+
+type untouched struct{ t *testing.T }
+
+func (u untouched) Read([]byte) (int, error) {
+	u.t.Error("the body was read")
+	return 0, io.EOF
+}
+
+func TestExpectedUser(t *testing.T) {
+	w := newWeb(t)
+	h := handler.NewAccountLinkHandler(w.Service, nil, nil, nil, nil, nil, w.Recorder(), true, slog.New(slog.NewTextHandler(w.logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	r := chi.NewRouter()
+	r.Post("/tickets", h.CreateTicket)
+	r.Post("/tickets/{reference}/replies", h.ReplyToTicket)
+	calls := w.Portal.Total()
+	for name, tc := range map[string]struct {
+		values []string
+		status int
+		code   string
+	}{
+		"another user": {[]string{"somebody-else"}, 409, "user_changed"},
+		"other case":   {[]string{"U1"}, 409, "user_changed"},
+		"missing":      {nil, 400, "invalid_request"},
+		"empty":        {[]string{""}, 400, "invalid_request"},
+		"twice":        {[]string{"u1", "u1"}, 400, "invalid_request"},
+		"list":         {[]string{"u1, u2"}, 400, "invalid_request"},
+		"too long":     {[]string{strings.Repeat("a", 65)}, 400, "invalid_request"},
+	} {
+		for _, path := range []string{"/tickets", "/tickets/T-2652-0007/replies"} {
+			req := httptest.NewRequest(http.MethodPost, path, untouched{t}).WithContext(context.WithValue(w.A, middleware.UserIDKey, "u1"))
+			req.Header.Set("Content-Type", "multipart/form-data; boundary=x")
+			req.Header.Set("Idempotency-Key", idemKey)
+			req.Header["X-Expected-User"] = tc.values
+			rec := httptest.NewRecorder()
+			r.ServeHTTP(rec, req)
+			var body map[string]any
+			_ = json.Unmarshal(rec.Body.Bytes(), &body)
+			if rec.Code != tc.status || body["code"] != tc.code || body["error"] == "" {
+				t.Errorf("%s, %s: %d %s", name, path, rec.Code, rec.Body)
+			}
+		}
+	}
+	if w.Portal.Total() != calls || w.SlotsInUse() != 0 || strings.Contains(w.logs.String()+w.Audits(w.A), "somebody-else") {
+		t.Error("a refused form left something behind")
+	}
+}
+
+func TestARefusedStalledUploadIsAnsweredSoon(t *testing.T) {
+	w := newWeb(t)
+	pr, pw := io.Pipe()
+	defer func() { _ = pw.Close() }()
+	req, err := http.NewRequest(http.MethodPost, w.srv.URL+"/tickets", pr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("X-Context", accountlink.TestHostA)
+	req.Header.Set("X-Expected-User", "somebody-else")
+	start := time.Now()
+	resp, err := w.srv.Client().Do(req)
+	if err == nil {
+		_ = resp.Body.Close()
+	}
+	if d := time.Since(start); d > 4*time.Second || (err == nil && resp.StatusCode != http.StatusConflict) {
+		t.Errorf("%v after %v", err, d)
 	}
 }
