@@ -270,6 +270,10 @@ Password policy rules are live: you cannot save a password that fails the server
 
 Configure a Discord application as a sign-in provider. Each user can link their Discord identity from their profile page; once linked, they can sign in via the Discord button on the login page instead of typing a password.
 
+To link Discord, a user opens **My Profile**, then **Connected Accounts**, and clicks **Link** next to Discord. PatchMon asks for the code from their authenticator app if two-factor authentication is on, or otherwise for their current password, and then sends them to Discord. An account with neither goes straight to Discord. The user must have signed in during the last 15 minutes; if not, PatchMon asks them to sign in again first and brings them back to the page.
+
+> Resetting a user's password does not remove a linked Discord account. After a suspected compromise, check it as described in [Resetting a User's Password](#resetting-a-users-password).
+
 Discord Auth is intentionally less feature-rich than OIDC SSO. There is no group-to-role mapping, no enforced-SSO mode, and no user auto-provisioning. Use it for communities and small teams; use OIDC SSO for everything else.
 
 When **Disable local auth** is on in **OIDC / SSO**, Discord sign-in is turned off as well, so SSO is the only way in. The Discord button is hidden, and Discord logins are refused before any account is created. Users can still link a Discord identity to their profile, but cannot sign in with it until local authentication is enabled again.
@@ -5828,13 +5832,15 @@ Important side effects:
 - **You can only change the role of a user whose current role is strictly below yours.** An admin cannot change another admin's role, so one admin cannot demote another and then take over the account. Only a superadmin can change an admin's role. A superadmin can change anyone's role except their own.
 - **You cannot promote a user above yourself.** You can only assign a role whose permissions are all held by your own role, so an `admin` cannot promote a user to `superadmin`. Only a `superadmin` can assign the `admin` role.
 
-#### Resetting a User's Password
+#### Resetting a User's Password {#resetting-a-users-password}
 
 1. In the users table, click the key icon (**Reset password**) in that user's **Actions** column. On a phone, tap **Password** on the user's card.
 2. Enter a new password.
 3. Click **Reset password**. The dialog lists the password requirements under the field and ticks them off as you type.
 
 After a reset, all of that user's sessions and trusted-device records are revoked, and any web SSH terminal they have open is closed. This is the standard post-compromise response. The user must sign in with the new password on every device.
+
+A reset does not remove a linked Discord account, which stays a way to sign in while Discord sign-in is on. After a suspected compromise, ask the user to open **My Profile**, then **Connected Accounts**, and check that the Discord account shown there is theirs. If it is not, they should click **Unlink**, then end any session they do not recognise under **Active Sessions**. If you cannot reach the user, deactivate the account until this is done: a deactivated user cannot sign in with Discord either. Each link made from a profile is recorded in the `audit_logs` table as `user_discord_linked`.
 
 > You cannot reset the password of an inactive user. Reactivate them first.
 

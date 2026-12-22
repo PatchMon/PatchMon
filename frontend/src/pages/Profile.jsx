@@ -33,6 +33,7 @@ import {
 import { useEffect, useId, useRef, useState } from "react";
 import { useLocation, useSearchParams } from "react-router-dom";
 import DiscordIcon from "../components/DiscordIcon";
+import DiscordLink from "../components/DiscordLink";
 import { FORM_INPUT_CLASS } from "../components/FormInput";
 import PageHeader, { HeaderTabs } from "../components/layout/PageHeader";
 import MyMcpConnections from "../components/mcp/MyMcpConnections";
@@ -54,6 +55,11 @@ import {
 } from "../utils/api";
 import { isRenderableAvatarSrc } from "../utils/avatar";
 import { SET_PASSWORD_HASH } from "../utils/backupPassword";
+import {
+	clearDiscordLinkStarted,
+	DISCORD_LINKED_TEXT,
+	discordResultText,
+} from "../utils/discordLink";
 import { emailError } from "../utils/email";
 import { ambientColours } from "../utils/glassStyle";
 import { humaniseIdentifier } from "../utils/humanise";
@@ -225,19 +231,21 @@ const Profile = () => {
 		}
 	}, [user]);
 
-	// Handle discord_linked query param on mount
+	useEffect(clearDiscordLinkStarted, []);
+
+	const discordResult = searchParams.get("discord_linked");
+	const discordResultCode = searchParams.get("error");
 	useEffect(() => {
-		const urlParams = new URLSearchParams(window.location.search);
-		if (urlParams.get("discord_linked") === "true") {
-			setMessage({
-				type: "success",
-				text: "Discord account linked successfully!",
-			});
-			setActiveTab("connections");
-			window.history.replaceState({}, document.title, "/settings/profile");
-			refetchUser?.();
-		}
-	}, [refetchUser]);
+		if (discordResult === null) return;
+		const linked = discordResult === "true";
+		setMessage({
+			type: linked ? "success" : "error",
+			text: linked ? DISCORD_LINKED_TEXT : discordResultText(discordResultCode),
+		});
+		setActiveTab("connections");
+		setSearchParams({ tab: "connections" }, { replace: true });
+		refetchUser?.();
+	}, [discordResult, discordResultCode, setSearchParams, refetchUser]);
 
 	const [passwordData, setPasswordData] = useState({
 		currentPassword: "",
@@ -245,7 +253,6 @@ const Profile = () => {
 		confirmPassword: "",
 	});
 
-	const [discordLinking, setDiscordLinking] = useState(false);
 	const [discordUnlinking, setDiscordUnlinking] = useState(false);
 
 	const [showPasswords, setShowPasswords] = useState({
@@ -536,6 +543,7 @@ const Profile = () => {
 					{/* Success/Error Message */}
 					{message.text && (
 						<div
+							role={message.type === "error" ? "alert" : "status"}
 							className={`mb-6 rounded-md p-4 ${
 								message.type === "success"
 									? "bg-green-50 dark:bg-green-900 border border-green-200 dark:border-green-700"
@@ -1259,34 +1267,7 @@ const Profile = () => {
 												Unlink
 											</button>
 										) : (
-											<button
-												type="button"
-												onClick={async () => {
-													setDiscordLinking(true);
-													try {
-														const res = await discordAPI.link();
-														window.location.href = res.data.url;
-													} catch (err) {
-														setMessage({
-															type: "error",
-															text:
-																err.response?.data?.error ||
-																"Failed to start Discord linking.",
-														});
-														setDiscordLinking(false);
-													}
-												}}
-												disabled={discordLinking}
-												className="inline-flex items-center gap-1.5 px-3 py-1.5 text-sm font-medium rounded-md text-white hover:opacity-90 disabled:opacity-50"
-												style={{ backgroundColor: "#5865F2" }}
-											>
-												{discordLinking ? (
-													<RefreshCw className="h-4 w-4 animate-spin" />
-												) : (
-													<Link2 className="h-4 w-4" />
-												)}
-												Link
-											</button>
+											<DiscordLink />
 										)}
 									</div>
 								</div>

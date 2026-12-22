@@ -2,6 +2,7 @@ import { render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import ProtectedRoute from "../../components/ProtectedRoute";
+import { markDiscordReauth } from "../../utils/discordLink";
 import {
 	clearLicenceClaim,
 	peekLicenceClaim,
@@ -20,7 +21,9 @@ vi.mock("../../contexts/AuthContext", () => ({
 const Where = () => {
 	const location = useLocation();
 	return (
-		<span data-testid="where">{`${location.pathname}${location.hash}`}</span>
+		<span data-testid="where">
+			{`${location.pathname}${location.search}${location.hash}`}
+		</span>
 	);
 };
 
@@ -31,6 +34,14 @@ const renderAt = (url) =>
 				<Route path="/login" element={<Where />} />
 				<Route
 					path="/settings/licence"
+					element={
+						<ProtectedRoute>
+							<Where />
+						</ProtectedRoute>
+					}
+				/>
+				<Route
+					path="/settings/profile"
 					element={
 						<ProtectedRoute>
 							<Where />
@@ -90,5 +101,29 @@ describe("licence claim through sign-in", () => {
 		);
 		expect(peekLicenceClaim()).toBeNull();
 		clearLicenceClaim();
+	});
+});
+
+describe("linking Discord through a new sign-in", () => {
+	beforeEach(() => {
+		sessionStorage.clear();
+		auth.signedIn = false;
+	});
+
+	it("returns to Connected Accounts once signed in, once", async () => {
+		markDiscordReauth();
+		const first = renderAt("/");
+		expect(screen.getByTestId("where")).toHaveTextContent("/login");
+		first.unmount();
+		auth.signedIn = true;
+		const second = renderAt("/");
+		await waitFor(() =>
+			expect(screen.getByTestId("where")).toHaveTextContent(
+				"/settings/profile?tab=connections",
+			),
+		);
+		second.unmount();
+		renderAt("/");
+		expect(screen.getByTestId("where")).toHaveTextContent(/^\/$/);
 	});
 });

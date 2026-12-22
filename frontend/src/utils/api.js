@@ -816,7 +816,7 @@ export const discordAPI = {
 	getConfig: () => api.get("/auth/discord/config"),
 	getSettings: () => api.get("/auth/discord/settings"),
 	updateSettings: (data) => api.put("/auth/discord/settings", data),
-	link: () => api.post("/auth/discord/link"),
+	link: (data) => api.post("/auth/discord/link", data),
 	unlink: () => api.post("/auth/discord/unlink"),
 };
 
