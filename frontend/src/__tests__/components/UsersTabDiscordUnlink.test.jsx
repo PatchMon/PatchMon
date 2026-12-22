@@ -1,5 +1,11 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+	fireEvent,
+	render,
+	screen,
+	waitFor,
+	within,
+} from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import UsersTab from "../../components/settings/UsersTab";
@@ -45,7 +51,6 @@ vi.mock("../../utils/api", () => ({
 }));
 
 const BUTTON = "Unlink Discord";
-const RELINKS = /linked again by the next Discord sign-in/;
 
 const user = (overrides) => ({
 	id: "alice",
@@ -99,8 +104,9 @@ describe("unlinking a user's Discord account", () => {
 		expect(opts.title).toBe(BUTTON);
 		expect(opts.confirmLabel).toBe(BUTTON);
 		expect(opts.message).toMatch(/This signs them out everywhere/);
-		expect(opts.warning).toMatch(/only way to sign in, use Reset password/);
-		expect(opts.warning).toMatch(RELINKS);
+		expect(opts.warning).toBe(
+			"If Discord is this user's only way to sign in, use Reset password on their row first.",
+		);
 		await waitFor(() =>
 			expect(mocks.toast.success).toHaveBeenCalledWith(
 				'Discord unlinked from "alice"',
@@ -112,21 +118,48 @@ describe("unlinking a user's Discord account", () => {
 		expect(screen.queryByRole("button", { name: BUTTON })).toBeNull();
 	});
 
-	it.each([
-		["SSO", { oidc_linked: true }],
-		["the client portal", { portal_linked: true }],
-	])(
-		"leaves out linking again by email for a user of %s",
-		async (_l, binding) => {
-			mocks.confirm.mockResolvedValue(false);
-			await openEditor(user(binding));
-			fireEvent.click(screen.getByRole("button", { name: BUTTON }));
-			await waitFor(() => expect(mocks.confirm).toHaveBeenCalledTimes(1));
-			const { warning } = mocks.confirm.mock.calls[0][0];
-			expect(warning).toMatch(/use Reset password/);
-			expect(warning).not.toMatch(RELINKS);
-		},
-	);
+	const REFUSAL = "Reset this user's password first, then unlink Discord.";
+	const refuseOnlyDiscord = () => {
+		mocks.confirm.mockResolvedValue(true);
+		adminUsersAPI.unlinkDiscord.mockRejectedValue(
+			Object.assign(new Error("409"), {
+				response: {
+					status: 409,
+					data: { error: REFUSAL, code: "no_other_sign_in" },
+				},
+			}),
+		);
+	};
+
+	it("leads to the password reset when Discord is the only sign-in, then back", async () => {
+		refuseOnlyDiscord();
+		await openEditor(user());
+		fireEvent.click(screen.getByRole("button", { name: BUTTON }));
+		const alert = await screen.findByRole("alert");
+		expect(alert).toHaveTextContent(REFUSAL);
+		expect(mocks.toast.error).not.toHaveBeenCalled();
+		fireEvent.click(
+			within(alert).getByRole("button", { name: "Reset password" }),
+		);
+		const reset = await screen.findByRole("dialog", {
+			name: "Reset password for alice",
+		});
+		fireEvent.click(within(reset).getByRole("button", { name: "Cancel" }));
+		expect(
+			screen.getByRole("dialog", { name: "Edit alice" }),
+		).toBeInTheDocument();
+		expect(screen.getByRole("button", { name: BUTTON })).toBeInTheDocument();
+		expect(screen.queryByText(REFUSAL)).toBeNull();
+	});
+
+	it("asks to reactivate an inactive user first", async () => {
+		refuseOnlyDiscord();
+		await openEditor(user({ is_active: false }));
+		fireEvent.click(screen.getByRole("button", { name: BUTTON }));
+		const alert = await screen.findByRole("alert");
+		expect(alert).toHaveTextContent(/turn on Account active and save first/);
+		expect(within(alert).queryByRole("button")).toBeNull();
+	});
 
 	it("does nothing when the admin cancels", async () => {
 		mocks.confirm.mockResolvedValue(false);

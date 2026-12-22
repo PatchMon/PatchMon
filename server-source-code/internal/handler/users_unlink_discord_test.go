@@ -25,14 +25,12 @@ type discordUnlinkRig struct {
 	d     *database.DB
 	h     *UsersHandler
 	users *store.UsersStore
-	trust bool
 }
 
 func newDiscordUnlinkRig(t *testing.T, d *database.DB, p database.DBProvider) *discordUnlinkRig {
 	t.Helper()
 	x := &discordUnlinkRig{t: t, d: d, users: store.NewUsersStore(p)}
-	x.h = &UsersHandler{users: x.users, permissions: store.NewPermissionsStore(p), audit: store.NewAuditLogsStore(p),
-		trustUnverifiedEmail: func(context.Context) bool { return x.trust }}
+	x.h = &UsersHandler{users: x.users, permissions: store.NewPermissionsStore(p), audit: store.NewAuditLogsStore(p)}
 	return x
 }
 
@@ -42,7 +40,7 @@ func (x *discordUnlinkRig) linked(ctx context.Context, id, role string) *models.
 	if err := x.users.Create(ctx, u); err != nil {
 		x.t.Fatal(err)
 	}
-	x.exec(ctx, `UPDATE users SET discord_id = $2, discord_username = 'someone', discord_avatar = 'https://cdn.example.com/a.png', discord_linked_at = NOW() WHERE id = $1`, id, "d-"+id)
+	x.exec(ctx, `UPDATE users SET password_hash = 'h', discord_id = $2, discord_username = 'someone', discord_avatar = 'https://cdn.example.com/a.png', discord_linked_at = NOW() WHERE id = $1`, id, "d-"+id)
 	return u
 }
 
@@ -95,6 +93,10 @@ func TestUnlinkDiscordAgainstPostgres(t *testing.T) {
 	ctx := context.Background()
 	d := pgtest.Open(t)
 	x := newDiscordUnlinkRig(t, d, d)
+	callers := map[string]string{}
+	for _, role := range []string{"superadmin", "admin", "host_manager"} {
+		callers[role] = seedEditUser(t, x.users, role).ID
+	}
 
 	for _, tc := range []struct {
 		target, caller string
@@ -111,12 +113,12 @@ func TestUnlinkDiscordAgainstPostgres(t *testing.T) {
 		t.Run(tc.caller+" unlinking "+tc.target, func(t *testing.T) {
 			u := x.linked(ctx, uuid.NewString(), tc.target)
 			before := x.discord(ctx, u.ID)
-			if code := x.unlink(ctx, u.ID, tc.caller, "caller"); code != tc.want {
+			if code := x.unlink(ctx, u.ID, tc.caller, callers[tc.caller]); code != tc.want {
 				t.Fatalf("status %d, want %d", code, tc.want)
 			}
-			wantDiscord, wantAudit := "", `true caller {"previous_discord_id":"d-`+u.ID+`"}`
+			wantDiscord, wantAudit := "", `true `+callers[tc.caller]+` {"previous_discord_id":"d-`+u.ID+`"}`
 			if tc.want != http.StatusOK {
-				wantDiscord, wantAudit = before, `false caller {"reason":"insufficient_role"}`
+				wantDiscord, wantAudit = before, `false `+callers[tc.caller]+` {"reason":"insufficient_role"}`
 			}
 			if got := x.discord(ctx, u.ID); got != wantDiscord {
 				t.Errorf("Discord columns %q, want %q", got, wantDiscord)
@@ -140,40 +142,46 @@ func TestUnlinkDiscordAgainstPostgres(t *testing.T) {
 	t.Run("not linked", func(t *testing.T) {
 		u := x.linked(ctx, uuid.NewString(), "user")
 		x.exec(ctx, `UPDATE users SET discord_id = NULL WHERE id = $1`, u.ID)
-		if code := x.unlink(ctx, u.ID, "admin", "caller"); code != http.StatusBadRequest {
+		if code := x.unlink(ctx, u.ID, "admin", callers["admin"]); code != http.StatusBadRequest {
 			t.Fatalf("status %d, want 400", code)
 		}
-		if got := x.audit(ctx, u.ID); got != `false caller {"reason":"not_linked"}` {
+		if got := x.audit(ctx, u.ID); got != `false `+callers["admin"]+` {"reason":"not_linked"}` {
 			t.Fatalf("audit %q", got)
 		}
 	})
 
 	t.Run("unknown user", func(t *testing.T) {
 		missing := uuid.NewString()
-		if code := x.unlink(ctx, missing, "admin", "caller"); code != http.StatusNotFound {
+		if code := x.unlink(ctx, missing, "admin", callers["admin"]); code != http.StatusNotFound {
 			t.Fatalf("status %d, want 404", code)
 		}
-		if got := x.audit(ctx, missing); got != `false caller {"reason":"target_not_found"}` {
+		if got := x.audit(ctx, missing); got != `false `+callers["admin"]+` {"reason":"target_not_found"}` {
 			t.Fatalf("audit %q", got)
 		}
 	})
 
-	t.Run("trusting unverified email blocks only a superadmin that SSO could claim", func(t *testing.T) {
-		x.trust = true
-		t.Cleanup(func() { x.trust = false })
-		super := x.linked(ctx, uuid.NewString(), "superadmin")
-		if code := x.unlink(ctx, super.ID, "superadmin", "caller"); code != http.StatusBadRequest || x.discord(ctx, super.ID) == "" {
-			t.Fatalf("no password: status %d, Discord %q", code, x.discord(ctx, super.ID))
-		}
-		if got := x.audit(ctx, super.ID); got != `false caller {"reason":"trust_unverified_email"}` {
-			t.Fatalf("audit %q", got)
-		}
-		x.exec(ctx, `UPDATE users SET password_hash = 'h' WHERE id = $1`, super.ID)
-		if code := x.unlink(ctx, super.ID, "superadmin", "caller"); code != http.StatusOK {
-			t.Fatalf("with a password: status %d", code)
-		}
-		if code := x.unlink(ctx, x.linked(ctx, uuid.NewString(), "user").ID, "superadmin", "caller"); code != http.StatusOK {
-			t.Fatalf("user: status %d", code)
+	t.Run("only a Discord sign-in", func(t *testing.T) {
+		for _, role := range []string{"user", "superadmin"} {
+			u := x.linked(ctx, uuid.NewString(), role)
+			x.exec(ctx, `UPDATE users SET password_hash = NULL WHERE id = $1`, u.ID)
+			before, sessionID := x.discord(ctx, u.ID), seedSession(t, store.NewSessionsStore(d), u.ID)
+			if code := x.unlink(ctx, u.ID, "superadmin", callers["superadmin"]); code != http.StatusConflict {
+				t.Fatalf("%s: status %d, want 409", role, code)
+			}
+			if got := x.audit(ctx, u.ID); got != `false `+callers["superadmin"]+` {"reason":"no_other_sign_in"}` {
+				t.Errorf("%s: audit %q", role, got)
+			}
+			if x.discord(ctx, u.ID) != before || x.text(ctx, `SELECT is_revoked::text FROM user_sessions WHERE id = $1`, sessionID) != "false" {
+				t.Errorf("%s: a refused unlink changed the user", role)
+			}
+			for _, way := range []string{`password_hash = 'h'`, `tfa_enabled = true`, `oidc_sub = id`, `oidc_provider = 'idp.example.com'`, `portal_subject = id`} {
+				other := x.linked(ctx, uuid.NewString(), role)
+				x.exec(ctx, `UPDATE users SET password_hash = NULL WHERE id = $1`, other.ID)
+				x.exec(ctx, `UPDATE users SET `+way+` WHERE id = $1`, other.ID)
+				if code := x.unlink(ctx, other.ID, "superadmin", callers["superadmin"]); code != http.StatusOK {
+					t.Errorf("%s with %s: status %d, want 200", role, way, code)
+				}
+			}
 		}
 	})
 
@@ -192,7 +200,7 @@ func TestUnlinkDiscordAgainstPostgres(t *testing.T) {
 			}
 			x.exec(ctx, `INSERT INTO mcp_oauth_grants (id,user_id,client_id,resource,scopes,expires_at) VALUES ($1,$2,'c','r','[]',now()+interval '1 hour')`, uuid.NewString(), id)
 		}
-		if code := x.unlink(ctx, u.ID, "admin", "caller"); code != http.StatusOK {
+		if code := x.unlink(ctx, u.ID, "admin", callers["admin"]); code != http.StatusOK {
 			t.Fatalf("status %d", code)
 		}
 		closed.expect("target:" + TerminalCloseAccountChanged)
@@ -218,7 +226,7 @@ func TestUnlinkDiscordAgainstPostgres(t *testing.T) {
 			}()
 			go func() {
 				defer wg.Done()
-				code = x.unlink(ctx, u.ID, "admin", "caller")
+				code = x.unlink(ctx, u.ID, "admin", callers["admin"])
 			}()
 			wg.Wait()
 			if code != http.StatusOK || (!errors.Is(linkErr, store.ErrDiscordLinked) && !errors.Is(linkErr, store.ErrSessionEnded)) {
@@ -246,8 +254,12 @@ func TestUnlinkDiscordStaysInItsContext(t *testing.T) {
 		seedSession(t, store.NewSessionsStore(x.db(c)), id)
 		closed.open(tc, c, id, name)
 	}
+	caller := &models.User{ID: uuid.NewString(), Username: "boss", Email: "boss@example.com", Role: "admin", IsActive: true}
+	if err := x.users.Create(a, caller); err != nil {
+		t.Fatal(err)
+	}
 	before := x.discord(b, id)
-	if code := x.unlink(a, id, "admin", "caller"); code != http.StatusOK {
+	if code := x.unlink(a, id, "admin", caller.ID); code != http.StatusOK {
 		t.Fatalf("status %d", code)
 	}
 	closed.expect("a:" + TerminalCloseAccountChanged)

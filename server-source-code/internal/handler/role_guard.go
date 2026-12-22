@@ -3,10 +3,12 @@ package handler
 import (
 	"context"
 	"errors"
+	"net/http"
 	"reflect"
 	"strings"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/authfail"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 	"github.com/jackc/pgx/v5"
@@ -126,6 +128,30 @@ func roleOutranks(ctx context.Context, perms *store.PermissionsStore, callerRole
 		return true
 	}
 	return roleCovers(ctx, perms, callerRole, targetRole) && !roleCovers(ctx, perms, targetRole, callerRole)
+}
+
+// callerStillOutranks repeats roleOutranks in the same way.
+func callerStillOutranks(c store.RoleCheck) bool {
+	return callerStillCovers(c) && (c.Target == nil || len(missingToActOn(c.Target, c.Caller)) > 0)
+}
+
+// writeAdminActRefusal answers for an action whose caller or target changed meanwhile, and returns the reason for the audit log, or "".
+func writeAdminActRefusal(w http.ResponseWriter, err error) string {
+	switch {
+	case errors.Is(err, store.ErrUserChanged):
+		Error(w, http.StatusConflict, "User was changed by someone else; reload and try again")
+		return "account_changed"
+	case errors.Is(err, store.ErrCallerChanged):
+		Error(w, http.StatusConflict, "Your role or account status has changed since you signed in; sign in again and retry")
+		return "caller_changed"
+	}
+	return ""
+}
+
+func adminAct(r *http.Request, callerRole string, target *models.User, still func(store.RoleCheck) bool, same func(*models.User) bool) *store.AdminAct {
+	callerID, _ := r.Context().Value(middleware.UserIDKey).(string)
+	return &store.AdminAct{Expect: store.AdminEditExpect{Role: target.Role, IsActive: target.IsActive},
+		Caller: store.CallerExpect{ID: callerID, Role: callerRole, IP: requestClientIP(r), StillAuthorised: still}, SameTarget: same}
 }
 
 // callerStillCovers repeats the user edit and delete permission checks on permissions read under the user lock.

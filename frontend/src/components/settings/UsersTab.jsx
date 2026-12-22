@@ -1028,6 +1028,7 @@ const UsersTab = () => {
 					canUnlinkDiscord={outranksUser(roles, currentUser, editingUser)}
 					onUnlinkDiscord={unlinkDiscordMutation.mutateAsync}
 					isUnlinkingDiscord={unlinkDiscordMutation.isPending}
+					onResetPassword={() => handleResetPassword(editingUser)}
 					canUnlinkPortal={
 						currentUser?.role === "superadmin" &&
 						currentUser?.id !== editingUser.id
@@ -1465,6 +1466,7 @@ const EditUserModal = ({
 	canUnlinkDiscord,
 	onUnlinkDiscord,
 	isUnlinkingDiscord,
+	onResetPassword,
 	canUnlinkPortal,
 	onUnlinkPortal,
 	isUnlinkingPortal,
@@ -1490,6 +1492,7 @@ const EditUserModal = ({
 	const [checkingTokens, setCheckingTokens] = useState(false);
 	const submittingRef = useRef(false);
 	const [error, setError] = useState("");
+	const [discordRefusal, setDiscordRefusal] = useState("");
 
 	useEffect(() => {
 		if (user && isOpen) {
@@ -1629,16 +1632,13 @@ const EditUserModal = ({
 	};
 
 	const handleUnlinkDiscord = async () => {
-		const mayRelinkByEmail = !user.oidc_linked && !user.portal_linked;
+		setDiscordRefusal("");
 		const confirmed = await confirm({
 			title: "Unlink Discord",
 			subtitle: null,
 			message: `Unlink "${user.username}" from their Discord account? This signs them out everywhere and removes their remembered devices, AI assistant connections and calendar feeds. They can link Discord again from My Profile.`,
-			warning: `If Discord is this user's only way to sign in, use Reset password on their row to give them another.${
-				mayRelinkByEmail
-					? " Do that before you unlink: an account with no PatchMon password and no two-factor authentication is linked again by the next Discord sign-in with its email address."
-					: ""
-			}`,
+			warning:
+				"If Discord is this user's only way to sign in, use Reset password on their row first.",
 			confirmLabel: "Unlink Discord",
 		});
 		if (!confirmed) return;
@@ -1646,7 +1646,12 @@ const EditUserModal = ({
 			await onUnlinkDiscord(user.id);
 			toast.success(`Discord unlinked from "${user.username}"`);
 		} catch (err) {
-			toast.error(err.response?.data?.error || "Failed to unlink Discord");
+			const message = err.response?.data?.error || "Failed to unlink Discord";
+			if (err.response?.data?.code === "no_other_sign_in") {
+				setDiscordRefusal(message);
+			} else {
+				toast.error(message);
+			}
 		}
 	};
 
@@ -1849,6 +1854,31 @@ const EditUserModal = ({
 						)}
 						{isUnlinkingDiscord ? "Unlinking..." : "Unlink Discord"}
 					</button>
+					{discordRefusal && (
+						<div
+							role="alert"
+							className="mt-3 bg-danger-50 dark:bg-danger-900/30 border border-danger-200 dark:border-danger-700 rounded-md p-3"
+						>
+							<p className="text-sm text-danger-700 dark:text-danger-300">
+								{discordRefusal}
+								{!user.is_active &&
+									" This user is inactive: turn on Account active and save first."}
+							</p>
+							{user.is_active && (
+								<button
+									type="button"
+									onClick={() => {
+										setDiscordRefusal("");
+										onResetPassword();
+									}}
+									className="btn-outline mt-3 inline-flex items-center gap-2 min-h-[44px] md:min-h-0"
+								>
+									<Key className="h-4 w-4" />
+									Reset password
+								</button>
+							)}
+						</div>
+					)}
 				</div>
 			)}
 

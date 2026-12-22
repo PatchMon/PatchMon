@@ -7,6 +7,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 )
 
@@ -40,14 +41,19 @@ func (h *UsersHandler) UnlinkDiscord(w http.ResponseWriter, r *http.Request) {
 		refuse(existing.ID, "not_linked", http.StatusBadRequest, notLinked)
 		return
 	}
-	// Without Discord, an account with nothing else to sign in with goes to the next SSO sign-in that claims its email.
-	if existing.Role == "superadmin" && !hasOwnCredential(existing) && existing.OidcSub == nil && existing.PortalSubject == nil && h.oidcTrustUnverifiedEmail(ctx) {
-		refuse(existing.ID, "trust_unverified_email", http.StatusBadRequest, "Cannot unlink Discord from a superadmin with no password while SSO trusts unverified email addresses. Reset their password first, or turn off Trust unverified email (OIDC_TRUST_UNVERIFIED_EMAIL)")
+
+	revoke := store.AccessRevocation{Sessions: true, TrustedDevices: true, MCP: mcpRevocation(r, "discord_unlinked"),
+		By: adminAct(r, callerRole, existing, callerStillOutranks, func(now *models.User) bool { return strVal(now.DiscordID, "") == strVal(existing.DiscordID, "") })}
+	previousID, err := h.users.ClearDiscordLinkRevoking(ctx, userID, revoke, newAuditEntry(r, auditEventUserDiscordUnlink, callerID, existing.ID, true, nil))
+	if reason := writeAdminActRefusal(w, err); reason != "" {
+		h.recordDiscordUnlinkRefused(r, callerID, existing.ID, reason)
 		return
 	}
-
-	revoke := store.AccessRevocation{Sessions: true, TrustedDevices: true, MCP: mcpRevocation(r, "discord_unlinked")}
-	previousID, err := h.users.ClearDiscordLinkRevoking(ctx, userID, revoke, newAuditEntry(r, auditEventUserDiscordUnlink, callerID, existing.ID, true, nil))
+	if errors.Is(err, store.ErrOnlyDiscord) {
+		h.recordDiscordUnlinkRefused(r, callerID, existing.ID, "no_other_sign_in")
+		linkRefused(w, http.StatusConflict, "no_other_sign_in", "Reset this user's password first, then unlink Discord.")
+		return
+	}
 	if errors.Is(err, store.ErrDiscordNotLinked) {
 		refuse(existing.ID, "not_linked", http.StatusBadRequest, notLinked)
 		return

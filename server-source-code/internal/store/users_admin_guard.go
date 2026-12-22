@@ -97,6 +97,25 @@ type CallerExpect struct {
 	StillAuthorised func(RoleCheck) bool
 }
 
+// AdminAct is an administrator's action on another user, checked again under the lock that writes it.
+type AdminAct struct {
+	Expect AdminEditExpect
+	Caller CallerExpect
+	// SameTarget, when set, reports whether the target is still as it was when the action was allowed.
+	SameTarget func(*models.User) bool
+}
+
+func (a *AdminAct) lock(ctx context.Context, q *db.Queries, id string) error {
+	target, err := lockExpected(ctx, q, id, a.Expect, a.Caller, "")
+	if err != nil {
+		return err
+	}
+	if u := dbUserToModel(target); a.SameTarget != nil && !a.SameTarget(&u) {
+		return ErrUserChanged
+	}
+	return nil
+}
+
 // RoleCheck is the role permissions read under the user lock; a nil pointer means the role has no row.
 type RoleCheck struct {
 	Caller     *models.RolePermission

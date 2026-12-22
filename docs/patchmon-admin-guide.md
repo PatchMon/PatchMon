@@ -5886,8 +5886,7 @@ The section only appears for users who have a linked Discord account and whom yo
 
 - The rule is the same as for unlinking an SSO identity: you need `can_manage_users`, the user's role must be strictly below yours, and you cannot use it on your own account. A superadmin can unlink anyone except themselves. To unlink your own Discord account, use **My Profile**, then **Connected Accounts**.
 - Unlinking signs the user out everywhere: their sessions and remembered devices end, their AI assistant (MCP) connections and calendar feeds are revoked and any open SSH terminals close. A Discord link the user had started but not finished does not complete.
-- If Discord is the user's only way to sign in, use **Reset password** on their row to give them another. Do that before you unlink: an account with no PatchMon password, two-factor authentication, SSO identity or client portal sign-in is linked again by the next Discord or SSO sign-in with its verified email address.
-- While **Trust unverified email** is on in **Settings > OIDC / SSO**, a superadmin with no PatchMon password, two-factor authentication, SSO identity or client portal sign-in cannot be unlinked. Reset their password first.
+- If the user has no PatchMon password, two-factor authentication, SSO identity or client portal sign-in, PatchMon refuses with "Reset this user's password first, then unlink Discord." and shows a **Reset password** button. An inactive user has to be reactivated before their password can be reset.
 - Every unlink, and every refused attempt, is written to the `audit_logs` table as `user_discord_unlink`; an unlink records the old Discord account as `previous_discord_id`. A link made from a profile is recorded as `user_discord_linked`.
 
 #### Signing In with Your PatchMon Account {#signing-in-with-your-patchmon-account}

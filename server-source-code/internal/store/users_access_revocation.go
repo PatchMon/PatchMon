@@ -15,6 +15,8 @@ type AccessRevocation struct {
 	TrustedDevices bool
 	AccountLink    bool
 	MCP            MCPAuditEntry
+	// By is set when an administrator does this to another user.
+	By *AdminAct
 }
 
 func (s *UsersStore) revoking(ctx context.Context, userID string, a AccessRevocation, change func(*db.Queries) error) error {
@@ -30,13 +32,18 @@ func (s *UsersStore) revokingTx(ctx context.Context, userID string, a AccessRevo
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	q := d.Queries.WithTx(tx)
-	if adminLock {
+	if adminLock || a.By != nil {
 		if err := q.LockAdminSet(ctx); err != nil {
 			return err
 		}
 	}
 	if err := q.LockCalendarFeedsForUser(ctx, userID); err != nil {
 		return err
+	}
+	if a.By != nil {
+		if err := a.By.lock(ctx, q, userID); err != nil {
+			return err
+		}
 	}
 	if err := q.LockUserForRevocation(ctx, userID); err != nil {
 		return err

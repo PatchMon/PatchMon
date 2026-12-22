@@ -19,6 +19,8 @@ var (
 	ErrDiscordTaken = errors.New("that Discord account belongs to another user")
 	// ErrDiscordNotLinked means the user has no Discord sign-in.
 	ErrDiscordNotLinked = errors.New("user has no Discord sign-in")
+	// ErrOnlyDiscord means Discord is all the user can sign in with, so the next Discord sign-in with their email would link it again.
+	ErrOnlyDiscord = errors.New("user has no other sign-in than Discord")
 )
 
 // LinkDiscord links Discord for the user of a session that is still live, and never replaces a linked one.
@@ -69,6 +71,9 @@ func (s *UsersStore) ClearDiscordLinkRevoking(ctx context.Context, userID string
 		}
 		if u.DiscordID == nil {
 			return ErrDiscordNotLinked
+		}
+		if u.PasswordHash == nil && !u.TfaEnabled && u.OidcSub == nil && u.OidcProvider == nil && u.PortalSubject == nil {
+			return ErrOnlyDiscord
 		}
 		previousID = *u.DiscordID
 		if err := q.UpdateUserDiscordUnlink(ctx, userID); err != nil {

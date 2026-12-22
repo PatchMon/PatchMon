@@ -256,3 +256,60 @@ func TestOvertakenDiscordSignInLeavesTheProfile(t *testing.T) {
 		t.Errorf("written back: %q", got)
 	}
 }
+
+func TestAdminUnlinkIsDecidedUnderTheLock(t *testing.T) {
+	t.Setenv("PASSWORD_RATE_LIMIT_MAX", "1000")
+	r := newSignInRig(t, signInRigOptions{contexts: true, link: "off"})
+	r.account(account{name: "owner", role: "superadmin"})
+	unlink := func(b *browser, id string) *httptest.ResponseRecorder {
+		return b.do(http.MethodPost, "/api/v1/auth/admin/users/"+id+"/unlink-discord", nil)
+	}
+	refused := func(t *testing.T, rec *httptest.ResponseRecorder, id, discord, reason string) {
+		t.Helper()
+		if rec.Code != http.StatusConflict || r.discordOf(id) != discord {
+			t.Errorf("%d %s, linked %q", rec.Code, rec.Body, r.discordOf(id))
+		}
+		if got := r.value(`SELECT string_agg(success::text||' '||details, '; ') FROM audit_logs WHERE event = 'user_discord_unlink' AND target_user_id = $1`, id); got != `false {"reason":"`+reason+`"}` {
+			t.Errorf("audit %q", got)
+		}
+	}
+
+	t.Run("Discord only, then a password reset", func(t *testing.T) {
+		_, admin := r.signedIn(account{name: "boss", role: "admin"})
+		id, b := r.account(account{name: "only", noPassword: true, discord: "90"}), r.browser("d2")
+		if rec := b.discord("90", "only@example.test"); !isSignedIn(rec) {
+			t.Fatalf("before: %d %s", rec.Code, rec.Header().Get("Location"))
+		}
+		rec := unlink(admin, id)
+		refused(t, rec, id, "90", "no_other_sign_in")
+		if !strings.Contains(rec.Body.String(), `"no_other_sign_in"`) || r.live(id) != "1" {
+			t.Errorf("%s, %s live sessions", rec.Body, r.live(id))
+		}
+		if rec := admin.do(http.MethodPost, "/api/v1/auth/admin/users/"+id+"/reset-password", map[string]any{"newPassword": pathsNew}); rec.Code != http.StatusOK {
+			t.Fatalf("reset: %d %s", rec.Code, rec.Body)
+		}
+		if rec := unlink(admin, id); rec.Code != http.StatusOK || r.discordOf(id) != "" {
+			t.Fatalf("unlink after the reset: %d %s", rec.Code, rec.Body)
+		}
+		if rec := r.browser("d2").discord("90", "only@example.test"); isSignedIn(rec) || r.discordOf(id) != "" || r.live(id) != "0" {
+			t.Errorf("Discord afterwards: signed in %v, linked %q, %s live sessions", isSignedIn(rec), r.discordOf(id), r.live(id))
+		}
+	})
+	t.Run("the password goes meanwhile", func(t *testing.T) {
+		_, admin := r.signedIn(account{name: "boss2", role: "admin"})
+		id := r.account(account{name: "lost", discord: "91"})
+		rec := r.midway(id, `UPDATE users SET password_hash = NULL WHERE id = $1`, nil, func() *httptest.ResponseRecorder { return unlink(admin, id) })
+		refused(t, rec, id, "91", "no_other_sign_in")
+	})
+	for name, change := range map[string]string{
+		"demoted":     `UPDATE users SET role = 'user' WHERE id = $1`,
+		"deactivated": `UPDATE users SET is_active = false WHERE id = $1`,
+	} {
+		t.Run("the caller is "+name+" meanwhile", func(t *testing.T) {
+			callerID, admin := r.signedIn(account{name: name, role: "admin"})
+			id := r.account(account{name: "of" + name, discord: "92" + name})
+			rec := r.midway(callerID, change, nil, func() *httptest.ResponseRecorder { return unlink(admin, id) })
+			refused(t, rec, id, "92"+name, "caller_changed")
+		})
+	}
+}
