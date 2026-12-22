@@ -413,7 +413,7 @@ describe("Coming back from Discord", () => {
 		[
 			"false",
 			"not_finished",
-			"Discord was not linked. Either you cancelled at Discord or Discord could not confirm your account.",
+			"Discord was not linked. It was cancelled, took too long or could not be confirmed. Try again.",
 		],
 		["false", "", "Discord was not linked. Try again shortly."],
 		["false", "constructor", "Discord was not linked. Try again shortly."],

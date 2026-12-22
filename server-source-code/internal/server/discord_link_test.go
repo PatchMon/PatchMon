@@ -216,6 +216,21 @@ func TestAdminUnlinksDiscord(t *testing.T) {
 					t.Errorf("after: signed in %v, linked %q", isSignedIn(rec), r.discordOf(id))
 				}
 			})
+			t.Run("an SSO user links with the password an admin reset", func(t *testing.T) {
+				id, b := r.signedIn(account{name: "ssopw", sso: "sub-pw"})
+				b.wantCode(http.StatusBadRequest, "password_required", nil)
+				if rec := admin.do(http.MethodPost, "/api/v1/auth/admin/users/"+id+"/reset-password", map[string]any{"newPassword": pathsNew}); rec.Code != http.StatusOK {
+					t.Fatalf("reset: %d %s", rec.Code, rec.Body)
+				}
+				if rec := b.sso("sub-pw", "ssopw@example.test"); !isSignedIn(rec) {
+					t.Fatalf("SSO after the reset: %d %s", rec.Code, rec.Header().Get("Location"))
+				}
+				b.wantCode(http.StatusBadRequest, "invalid_password", withPassword)
+				r.discord.as("84", "elsewhere@example.test")
+				if to := b.backFromDiscord(b.startLink(map[string]any{"currentPassword": pathsNew})); to != discordLinkedPage || r.discordOf(id) != "84" {
+					t.Errorf("%s, linked %q", to, r.discordOf(id))
+				}
+			})
 			t.Run("a link waiting on Discord does not complete", func(t *testing.T) {
 				id, b := r.signedIn(account{name: "waiting"})
 				state := b.startLink(withPassword)

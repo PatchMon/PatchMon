@@ -55,7 +55,7 @@ const RESULT_TEXT = {
 	session_ended:
 		"Discord was not linked, because the session that started it has ended. Link it again.",
 	not_finished:
-		"Discord was not linked. Either you cancelled at Discord or Discord could not confirm your account.",
+		"Discord was not linked. It was cancelled, took too long or could not be confirmed. Try again.",
 };
 
 export const discordResultText = (code) =>
