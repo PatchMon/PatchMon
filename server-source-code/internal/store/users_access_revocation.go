@@ -13,6 +13,7 @@ type AccessRevocation struct {
 	Sessions       bool
 	KeepSessionID  string
 	TrustedDevices bool
+	AccountLink    bool
 	MCP            MCPAuditEntry
 }
 
@@ -57,6 +58,11 @@ func (s *UsersStore) revokingTx(ctx context.Context, userID string, a AccessRevo
 			err = q.RevokeAllSessionsForUser(ctx, userID)
 		}
 		if err != nil {
+			return err
+		}
+	}
+	if a.AccountLink {
+		if err := q.DeleteAccountLinkUser(ctx, userID); err != nil {
 			return err
 		}
 	}

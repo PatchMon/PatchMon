@@ -16,6 +16,7 @@ type Querier interface {
 	AcknowledgePolicyUpgradeNotes(ctx context.Context, ids []string) (int64, error)
 	AcknowledgePolicyUpgradeNotesOfKind(ctx context.Context, kind string) (int64, error)
 	ActivateScheduledPatchRun(ctx context.Context, id string) (int64, error)
+	AddAccountLinkOutboxGrant(ctx context.Context, arg AddAccountLinkOutboxGrantParams) error
 	AdoptUserDiscordByEmail(ctx context.Context, arg AdoptUserDiscordByEmailParams) (int64, error)
 	AdvanceClockHighWater(ctx context.Context, observed pgtype.Timestamp) error
 	AdvanceRollout(ctx context.Context, arg AdvanceRolloutParams) (int64, error)
@@ -282,8 +283,15 @@ type Querier interface {
 	DeactivateMCPOAuthRefresh(ctx context.Context, signature string) error
 	// The status guard is the concurrency control: an approval or a second decline racing this one updates no row.
 	DeclinePatchRun(ctx context.Context, arg DeclinePatchRunParams) (DeclinePatchRunRow, error)
+	DeleteAccountLinkOutbox(ctx context.Context, id int64) error
+	DeleteAccountLinkOutboxBefore(ctx context.Context, before pgtype.Timestamp) error
+	DeleteAccountLinkOutboxExcept(ctx context.Context, clientID string) error
+	DeleteAccountLinkUser(ctx context.Context, userID string) error
+	DeleteAccountLinkUsersWithoutPermission(ctx context.Context) error
 	DeleteAlert(ctx context.Context, id string) error
 	DeleteAlertsByIDs(ctx context.Context, dollar_1 []string) error
+	DeleteAllAccountLinkOutbox(ctx context.Context) error
+	DeleteAllAccountLinkUsers(ctx context.Context) error
 	DeleteAutoEnrollmentToken(ctx context.Context, id string) error
 	DeleteCalendarChanges(ctx context.Context) error
 	DeleteCalendarFeedOwned(ctx context.Context, arg DeleteCalendarFeedOwnedParams) (int64, error)
@@ -372,6 +380,7 @@ type Querier interface {
 	EnsurePolicyPatchBatch(ctx context.Context, arg EnsurePolicyPatchBatchParams) error
 	ExistsByUsernameOrEmail(ctx context.Context, arg ExistsByUsernameOrEmailParams) (bool, error)
 	ExistsPatchPolicyExclusion(ctx context.Context, arg ExistsPatchPolicyExclusionParams) (bool, error)
+	ExpireAccountLinkUsers(ctx context.Context, now pgtype.Timestamp) error
 	ExpirePatchRunPendingReboots(ctx context.Context) ([]ExpirePatchRunPendingRebootsRow, error)
 	FailStaleVulnScans(ctx context.Context, before pgtype.Timestamptz) error
 	FindSessionByUserAndDevice(ctx context.Context, arg FindSessionByUserAndDeviceParams) (UserSession, error)
@@ -381,6 +390,8 @@ type Querier interface {
 	FinishMCPPatchRequest(ctx context.Context, arg FinishMCPPatchRequestParams) error
 	FinishVulnScan(ctx context.Context, arg FinishVulnScanParams) error
 	GetAcceptedVersionsByUserID(ctx context.Context, userID string) ([]string, error)
+	GetAccountLinkServer(ctx context.Context) (AccountLinkServer, error)
+	GetAccountLinkUser(ctx context.Context, userID string) (AccountLinkUser, error)
 	GetActivePatchRunForHost(ctx context.Context, hostID string) (GetActivePatchRunForHostRow, error)
 	GetActiveRolloutForPolicy(ctx context.Context, policyID *string) (Rollout, error)
 	GetAlertActionByName(ctx context.Context, name string) (AlertAction, error)
@@ -722,6 +733,7 @@ type Querier interface {
 	LinkUserOidcIfUnlinked(ctx context.Context, arg LinkUserOidcIfUnlinkedParams) (int64, error)
 	LinkUserPortalIfUnlinked(ctx context.Context, arg LinkUserPortalIfUnlinkedParams) (int64, error)
 	LinkUserPortalWithoutCredential(ctx context.Context, arg LinkUserPortalWithoutCredentialParams) (int64, error)
+	ListAccountLinkOutboxDue(ctx context.Context, arg ListAccountLinkOutboxDueParams) ([]AccountLinkOutbox, error)
 	ListActiveAlertsByType(ctx context.Context, type_ string) ([]ListActiveAlertsByTypeRow, error)
 	ListActiveComplianceScans(ctx context.Context) ([]ListActiveComplianceScansRow, error)
 	ListActivePatchRuns(ctx context.Context) ([]ListActivePatchRunsRow, error)
@@ -895,6 +907,8 @@ type Querier interface {
 	ListVulnRescanHosts(ctx context.Context, hostIds []string) ([]string, error)
 	ListVulnRiskTrend(ctx context.Context, since pgtype.Date) ([]ListVulnRiskTrendRow, error)
 	ListVulnScans(ctx context.Context, arg ListVulnScansParams) ([]ListVulnScansRow, error)
+	LockAccountLinkServerClient(ctx context.Context, clientID string) (*string, error)
+	LockAccountLinkSession(ctx context.Context, arg LockAccountLinkSessionParams) (LockAccountLinkSessionRow, error)
 	LockAdminSet(ctx context.Context) error
 	LockCalendarFeedAccess(ctx context.Context, userID string) (string, error)
 	LockCalendarFeedOwner(ctx context.Context, id string) (LockCalendarFeedOwnerRow, error)
@@ -977,6 +991,8 @@ type Querier interface {
 	PruneVulnScanRequests(ctx context.Context) error
 	PruneVulnScans(ctx context.Context) error
 	RecentMCPOAuthAuditExists(ctx context.Context, arg RecentMCPOAuthAuditExistsParams) (bool, error)
+	RecordAccountLinkServerError(ctx context.Context, arg RecordAccountLinkServerErrorParams) error
+	RecordAccountLinkServerOK(ctx context.Context, arg RecordAccountLinkServerOKParams) error
 	RecordHostSeat(ctx context.Context, arg RecordHostSeatParams) error
 	RecordRefreshFailure(ctx context.Context, arg RecordRefreshFailureParams) (int64, error)
 	RecordSettingsMetricsSent(ctx context.Context, arg RecordSettingsMetricsSentParams) error
@@ -1011,6 +1027,7 @@ type Querier interface {
 	RestoreHostAwaitingPostPatchReport(ctx context.Context, arg RestoreHostAwaitingPostPatchReportParams) (int64, error)
 	RestorePolicyHostTrigger(ctx context.Context, arg RestorePolicyHostTriggerParams) error
 	ResumeRollout(ctx context.Context, arg ResumeRolloutParams) (int64, error)
+	RetryAccountLinkOutbox(ctx context.Context, arg RetryAccountLinkOutboxParams) error
 	RevokeAllSessionsForUser(ctx context.Context, userID string) error
 	RevokeAllSessionsForUserExcept(ctx context.Context, arg RevokeAllSessionsForUserExceptParams) error
 	RevokeAllTrustedDevicesForUser(ctx context.Context, userID string) error
@@ -1022,9 +1039,17 @@ type Querier interface {
 	RevokeSessionByID(ctx context.Context, arg RevokeSessionByIDParams) error
 	RevokeTrustedDeviceByID(ctx context.Context, arg RevokeTrustedDeviceByIDParams) error
 	RotateMCPOAuthRefresh(ctx context.Context, arg RotateMCPOAuthRefreshParams) (int64, error)
+	SaveAccountLinkRefresh(ctx context.Context, arg SaveAccountLinkRefreshParams) (int64, error)
+	SaveAccountLinkRegistration(ctx context.Context, arg SaveAccountLinkRegistrationParams) (int64, error)
+	SaveAccountLinkUser(ctx context.Context, arg SaveAccountLinkUserParams) error
 	SaveCalendarBuildState(ctx context.Context, arg SaveCalendarBuildStateParams) error
 	SaveVulnFeedState(ctx context.Context, arg SaveVulnFeedStateParams) error
 	SeatHeldByDeletedMachine(ctx context.Context, machineKey string) (bool, error)
+	SetAccountLinkClusterIfUnset(ctx context.Context, clusterID string) error
+	SetAccountLinkServerCopied(ctx context.Context, arg SetAccountLinkServerCopiedParams) (int64, error)
+	SetAccountLinkServerReconnect(ctx context.Context, arg SetAccountLinkServerReconnectParams) (int64, error)
+	SetAccountLinkUserReconnect(ctx context.Context, arg SetAccountLinkUserReconnectParams) (int64, error)
+	SetAccountLinkUsersReconnectExcept(ctx context.Context, arg SetAccountLinkUsersReconnectExceptParams) error
 	SetAuditActor(ctx context.Context, actorID string) error
 	SetCoordinationLoopWarnings(ctx context.Context, arg SetCoordinationLoopWarningsParams) error
 	SetFirstPassword(ctx context.Context, arg SetFirstPasswordParams) (int64, error)

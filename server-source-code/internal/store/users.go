@@ -460,6 +460,9 @@ func (s *UsersStore) AdminResetTfa(ctx context.Context, userID string, tempPassw
 	if err := q.RevokeAllSessionsForUser(ctx, userID); err != nil {
 		return false, false, err
 	}
+	if err := q.DeleteAccountLinkUser(ctx, userID); err != nil {
+		return false, false, err
+	}
 	if _, err := revokeUserMCPGrantsTx(ctx, q, MCPAuditEntry{UserID: userID, ActorID: audit.ActorUserID, Detail: "tfa_reset", IP: audit.IPAddress}); err != nil {
 		return false, false, err
 	}
