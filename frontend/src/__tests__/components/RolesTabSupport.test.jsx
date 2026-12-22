@@ -26,6 +26,7 @@ vi.mock("../../contexts/ToastContext", () => ({
 }));
 
 import RolesTab from "../../components/settings/RolesTab";
+import { PERMISSION_GROUPS } from "../../constants/permissionGroups";
 
 beforeEach(() => {
 	vi.clearAllMocks();
@@ -44,6 +45,25 @@ beforeEach(() => {
 	);
 });
 afterEach(() => vi.unstubAllGlobals());
+
+it("puts every description in the matrix behind a labelled info button", async () => {
+	await screen.findByTitle("Edit role permissions");
+	const entries = PERMISSION_GROUPS.flatMap((group) => [
+		{ name: group.name, description: group.description },
+		...group.permissions.map((p) => ({
+			name: p.label,
+			description: p.description,
+		})),
+	]);
+	expect(screen.getAllByLabelText(/^About /)).toHaveLength(entries.length);
+	for (const { name, description } of entries) {
+		expect(screen.queryByText(description)).toBeNull();
+		const info = screen.getByLabelText(`About ${name}`);
+		fireEvent.focus(info);
+		expect(screen.getByRole("tooltip")).toHaveTextContent(description);
+		fireEvent.blur(info);
+	}
+});
 
 it("saves an omitted can_use_support as on, not as revoked", async () => {
 	fireEvent.click(await screen.findByTitle("Edit role permissions"));
