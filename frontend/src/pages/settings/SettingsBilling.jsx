@@ -165,6 +165,7 @@ const SettingsBilling = () => {
 			<PurchaseWait wait={wait} />
 			{billingCard()}
 			<AccountBilling
+				licenceTermEnd={account.status?.licence?.term_end}
 				enabled={
 					cloud && account.canManageBilling && settings?.billing_portal === true
 				}

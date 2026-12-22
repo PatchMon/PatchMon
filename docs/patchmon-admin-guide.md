@@ -544,6 +544,7 @@ If the email address of your PatchMon account is different from the one you use 
 
 | The page says | What to do |
 |---|---|
+| **Cancelled, will not renew** | The plan has been cancelled. If you can also manage the licence (`can_manage_license`), the end date is shown when the licence has one |
 | **As of** a date and time | The client portal did not answer, so these are the last known figures, up to 24 hours old. They update by themselves when it answers again |
 | **Your billing details could not be loaded** | There are no recent figures to show. Press **Try again**, or open the portal |
 | **Ask your company's main contact** | Only your company's Primary or Billing contact can see billing. When you have been given access, press **Connect** if it is shown |

@@ -6,10 +6,11 @@ import {
 } from "../../utils/accountLink";
 import { formatDate } from "../../utils/api";
 import { humaniseIdentifier } from "../../utils/humanise";
+import { formatLicenceDate } from "../../utils/licenceDisplay";
 import TableShell from "../ui/TableShell";
 import { LicencePageError } from "./LicencePageState";
 
-const MAX_PAGE = 500;
+const MAX_PAGE = 100;
 
 const CYCLE_TEXT = { annual: "Billed annually", monthly: "Billed monthly" };
 
@@ -42,6 +43,26 @@ const Figure = ({ label, value, notes = [] }) => (
 		</dd>
 	</div>
 );
+
+const Renewal = ({ renewsOn, termEnd }) => {
+	if (renewsOn !== null) {
+		return (
+			<Figure
+				label="Renews on"
+				value={formatBillingDate(renewsOn) ?? "Not available"}
+			/>
+		);
+	}
+	// The server sends a missing term end as year 1.
+	const ends = Date.parse(termEnd) > 0 ? formatLicenceDate(termEnd) : null;
+	return (
+		<Figure
+			label="Renewal"
+			value="Cancelled, will not renew"
+			notes={[ends && `End date: ${ends}`]}
+		/>
+	);
+};
 
 const cardText = (card) => {
 	const brand = humaniseIdentifier(card.brand) || "Card";
@@ -247,7 +268,7 @@ const oldestStale = (queries) =>
 		.map((q) => q.data.as_of)
 		.sort()[0];
 
-const BillingFigures = ({ link }) => {
+const BillingFigures = ({ link, licenceTermEnd }) => {
 	const { status, summaryQuery, invoicesQuery, page, setPage } = link;
 	const { data } = summaryQuery;
 
@@ -309,10 +330,7 @@ const BillingFigures = ({ link }) => {
 						]}
 					/>
 					{plan && (
-						<Figure
-							label="Renews on"
-							value={formatBillingDate(plan.renews_on) ?? "No date set"}
-						/>
+						<Renewal renewsOn={plan.renews_on} termEnd={licenceTermEnd} />
 					)}
 					<PaymentMethod card={card} directDebit={directDebit === true} />
 				</dl>

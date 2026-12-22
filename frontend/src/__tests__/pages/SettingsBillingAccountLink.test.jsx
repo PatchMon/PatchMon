@@ -201,6 +201,7 @@ describe("linked", () => {
 		renderPage();
 		expect(await screen.findByText("No paid plan")).toBeInTheDocument();
 		expect(screen.getByText("None on file")).toBeInTheDocument();
+		expect(screen.queryByText(/Renew|Cancelled|End date/)).toBeNull();
 		expect(screen.getByText("No invoices yet.")).toBeInTheDocument();
 		expect(
 			screen.queryByText(/Connected as|null|undefined|NaN|1970/),
@@ -222,11 +223,82 @@ describe("linked", () => {
 			}),
 		});
 		renderPage();
-		expect(await screen.findByText("No date set")).toBeInTheDocument();
+		expect(
+			await screen.findByText("Cancelled, will not renew"),
+		).toBeInTheDocument();
 		const rows = await table();
 		expect(rows.getAllByText("Not set")).toHaveLength(2);
 		expect(rows.getByText("Not available")).toBeInTheDocument();
 		expect(screen.queryByText(/null|undefined|NaN|1970/)).toBeNull();
+	});
+
+	const cancelled = () =>
+		accountLinkAPI.getBilling.mockResolvedValue({
+			data: billing({
+				plan: { name: "PatchMon Cloud", renews_on: null, cycle: "annual" },
+			}),
+		});
+	const licenceEnds = (term_end) =>
+		licenseAPI.getStatus.mockResolvedValue({
+			data: { state: "active", licence: { licence_id: "lic_1", term_end } },
+		});
+
+	it("shows the renewal date, not the licence's end, while the plan renews", async () => {
+		auth.permissions = ["can_manage_billing", "can_manage_license"];
+		licenceEnds("2027-06-15T12:00:00Z");
+		renderPage();
+		expect(await screen.findByText("Renews on")).toBeInTheDocument();
+		await waitFor(() => expect(licenseAPI.getStatus).toHaveBeenCalled());
+		expect(screen.getByText("1 Mar 2027")).toBeInTheDocument();
+		expect(screen.queryByText(/Cancelled|End date/)).toBeNull();
+	});
+
+	it("shows a cancelled plan with the licence's end date", async () => {
+		auth.permissions = ["can_manage_billing", "can_manage_license"];
+		licenceEnds("2027-06-15T12:00:00Z");
+		cancelled();
+		renderPage();
+		expect(
+			await screen.findByText("End date: 15 Jun 2027"),
+		).toBeInTheDocument();
+		expect(screen.getByText("Cancelled, will not renew")).toBeInTheDocument();
+		expect(screen.queryByText("Renews on")).toBeNull();
+	});
+
+	it.each([undefined, null, "", "soon", "0001-01-01T00:00:00Z"])(
+		"leaves the end date out when the licence's is %s",
+		async (term_end) => {
+			auth.permissions = ["can_manage_billing", "can_manage_license"];
+			licenceEnds(term_end);
+			cancelled();
+			renderPage();
+			expect(
+				await screen.findByText("Cancelled, will not renew"),
+			).toBeInTheDocument();
+			await screen.findByRole("link", { name: /^Invoices/ });
+			expect(screen.queryByText(/End date|Invalid|1970|Renews on/)).toBeNull();
+		},
+	);
+
+	it("leaves the end date out for a user who cannot read the licence", async () => {
+		cancelled();
+		renderPage();
+		expect(
+			await screen.findByText("Cancelled, will not renew"),
+		).toBeInTheDocument();
+		expect(screen.queryByText(/End date/)).toBeNull();
+		expect(licenseAPI.getStatus).not.toHaveBeenCalled();
+	});
+
+	it("does not call a plan cancelled over a date it cannot read", async () => {
+		accountLinkAPI.getBilling.mockResolvedValue({
+			data: billing({
+				plan: { name: "PatchMon Cloud", renews_on: "soon", cycle: null },
+			}),
+		});
+		renderPage();
+		expect(await screen.findByText("Not available")).toBeInTheDocument();
+		expect(screen.queryByText(/Cancelled|Invalid/)).toBeNull();
 	});
 
 	it("words each invoice status, a part payment, a mixed invoice and an unknown status", async () => {
@@ -327,6 +399,7 @@ describe("portal slow or down", () => {
 			httpError("rate_limited", 429, { retry_after: 240 }),
 			/Try again in 4 minutes/,
 		],
+		[httpError(null, 429, { error: "x" }), /in a few minutes/],
 		[
 			httpError(null, 429, { message: "x" }, { "retry-after": "20" }),
 			/in less than a minute/,

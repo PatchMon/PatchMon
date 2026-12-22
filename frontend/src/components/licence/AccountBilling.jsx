@@ -17,7 +17,7 @@ const Panel = ({ title, text, children }) => (
 	</section>
 );
 
-const AccountBilling = ({ enabled }) => {
+const AccountBilling = ({ enabled, licenceTermEnd }) => {
 	const link = useAccountLink(enabled);
 	const { view, status, checking } = link;
 	const canConnect = status?.me?.can_connect === true;
@@ -61,7 +61,7 @@ const AccountBilling = ({ enabled }) => {
 				/>
 			);
 		case "figures":
-			return <BillingFigures link={link} />;
+			return <BillingFigures link={link} licenceTermEnd={licenceTermEnd} />;
 		default:
 			return null;
 	}
