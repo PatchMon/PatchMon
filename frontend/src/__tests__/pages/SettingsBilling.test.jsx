@@ -20,6 +20,9 @@ vi.mock("../../contexts/ToastContext", () => ({
 }));
 vi.mock("../../utils/api", async (orig) => ({
 	...(await orig()),
+	accountLinkAPI: {
+		getStatus: vi.fn(() => Promise.resolve({ data: { available: false } })),
+	},
 	licenseAPI: { getEntitlements: vi.fn(), getStatus: vi.fn() },
 	billingAPI: { createPortalSession: vi.fn() },
 }));

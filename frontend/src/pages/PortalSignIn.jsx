@@ -1,9 +1,14 @@
 import { AlertCircle, RefreshCw } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import AmbientBackground from "../components/glass/AmbientBackground";
+import AccountLinkConnecting from "../components/licence/AccountLinkConnecting";
 import { useForcedDark, useTheme } from "../contexts/ThemeContext";
-import { portalAPI } from "../utils/api";
+import {
+	answersAccountLink,
+	takeAccountLinkMarker,
+} from "../utils/accountLink";
+import { accountLinkAPI, portalAPI } from "../utils/api";
 import {
 	isSameOriginPath,
 	PORTAL_REAUTH_RETURN,
@@ -32,22 +37,70 @@ const messageFor = (err) => {
 	);
 };
 
-const PortalSignIn = () => {
+const Shell = ({ title, children }) => {
 	const { isGlass } = useTheme();
+	return (
+		<div className="min-h-screen relative flex items-center justify-center bg-secondary-900 overflow-hidden py-12 px-4 sm:px-6 lg:px-8">
+			{isGlass ? (
+				<AmbientBackground />
+			) : (
+				<div
+					aria-hidden="true"
+					className="patchmon-mesh-bg absolute inset-0 w-full h-full"
+				/>
+			)}
+			<div
+				className={`relative z-10 max-w-md w-full space-y-6 rounded-2xl shadow-2xl p-8 lg:p-10 ${
+					isGlass
+						? "bg-white/85 dark:bg-secondary-900/65 backdrop-blur-xl backdrop-saturate-150 ring-1 ring-white/50 dark:ring-white/10"
+						: "bg-white dark:bg-secondary-900"
+				}`}
+			>
+				<div className="text-center">
+					<img
+						src="/assets/logo_square_default.svg"
+						alt=""
+						className="mx-auto h-12 w-12"
+					/>
+					<h1 className="mt-4 break-words text-xl sm:text-2xl font-bold text-secondary-900 dark:text-secondary-100">
+						{title}
+					</h1>
+				</div>
+				{children}
+			</div>
+		</div>
+	);
+};
+
+const begin = () => {
+	const assertion = takePortalAssertion();
+	const marker = takeAccountLinkMarker();
+	if (!assertion) return { request: Promise.reject(MISSING) };
+	const link = answersAccountLink(assertion, marker);
+	const post = link ? accountLinkAPI.cloudComplete : portalAPI.callback;
+	return {
+		request: post(assertion).then((res) => res.data ?? {}),
+		returnPath: link ? marker.returnPath : null,
+	};
+};
+
+const PortalSignIn = () => {
 	useForcedDark();
 	const navigate = useNavigate();
-	const request = useRef(null);
+	const started = useRef(null);
+	const [link, setLink] = useState(null);
 	const [error, setError] = useState("");
 
-	useEffect(() => {
-		if (!request.current) {
-			const assertion = takePortalAssertion();
-			request.current = assertion
-				? portalAPI.callback(assertion).then((res) => res.data ?? {})
-				: Promise.reject(MISSING);
-		}
+	useLayoutEffect(() => {
+		if (!started.current) started.current = begin();
+		const { request, returnPath } = started.current;
 		let cancelled = false;
-		request.current.then(
+		if (returnPath) {
+			request.catch(() => {});
+			setLink({ request, returnPath });
+			return undefined;
+		}
+		request.then(
 			(data) => {
 				if (cancelled) return;
 				if (data.requiresTfa && data.tfaTicket) {
@@ -79,68 +132,39 @@ const PortalSignIn = () => {
 		};
 	}, [navigate]);
 
-	return (
-		<div className="min-h-screen relative flex items-center justify-center bg-secondary-900 overflow-hidden py-12 px-4 sm:px-6 lg:px-8">
-			{isGlass ? (
-				<AmbientBackground />
-			) : (
-				<div
-					aria-hidden="true"
-					className="patchmon-mesh-bg absolute inset-0 w-full h-full"
-				/>
-			)}
-			<div
-				className={`relative z-10 max-w-md w-full space-y-6 rounded-2xl shadow-2xl p-8 lg:p-10 ${
-					isGlass
-						? "bg-white/85 dark:bg-secondary-900/65 backdrop-blur-xl backdrop-saturate-150 ring-1 ring-white/50 dark:ring-white/10"
-						: "bg-white dark:bg-secondary-900"
-				}`}
-			>
-				<div className="text-center">
-					<img
-						src="/assets/logo_square_default.svg"
-						alt=""
-						className="mx-auto h-12 w-12"
-					/>
-					<h1 className="mt-4 text-xl sm:text-2xl font-bold text-secondary-900 dark:text-secondary-100">
-						{error ? "Sign-in did not complete" : "Signing you in"}
-					</h1>
-				</div>
+	if (link) return <AccountLinkConnecting {...link} Shell={Shell} />;
 
-				{!error && (
+	return (
+		<Shell title={error ? "Sign-in did not complete" : "Signing you in"}>
+			{!error && (
+				<div
+					role="status"
+					className="page-fallback-delayed flex flex-col items-center gap-3 py-4"
+				>
+					<RefreshCw className="h-6 w-6 animate-spin text-secondary-400" />
+					<p className="text-sm text-secondary-600 dark:text-secondary-300">
+						Checking your PatchMon account
+					</p>
+				</div>
+			)}
+
+			{error && (
+				<div className="space-y-6">
 					<div
-						role="status"
-						className="page-fallback-delayed flex flex-col items-center gap-3 py-4"
+						role="alert"
+						className="flex gap-2 bg-danger-50 dark:bg-danger-900/30 border border-danger-200 dark:border-danger-700 rounded-md p-3"
 					>
-						<RefreshCw className="h-6 w-6 animate-spin text-secondary-400" />
-						<p className="text-sm text-secondary-600 dark:text-secondary-300">
-							Checking your PatchMon account
+						<AlertCircle className="h-5 w-5 flex-shrink-0 text-danger-600 dark:text-danger-400" />
+						<p className="text-sm text-danger-700 dark:text-danger-300">
+							{error}
 						</p>
 					</div>
-				)}
-
-				{error && (
-					<div className="space-y-6">
-						<div
-							role="alert"
-							className="flex gap-2 bg-danger-50 dark:bg-danger-900/30 border border-danger-200 dark:border-danger-700 rounded-md p-3"
-						>
-							<AlertCircle className="h-5 w-5 flex-shrink-0 text-danger-600 dark:text-danger-400" />
-							<p className="text-sm text-danger-700 dark:text-danger-300">
-								{error}
-							</p>
-						</div>
-						<Link
-							to="/login"
-							replace
-							className="btn-primary w-full min-h-[44px]"
-						>
-							Back to sign in
-						</Link>
-					</div>
-				)}
-			</div>
-		</div>
+					<Link to="/login" replace className="btn-primary w-full min-h-[44px]">
+						Back to sign in
+					</Link>
+				</div>
+			)}
+		</Shell>
 	);
 };
 

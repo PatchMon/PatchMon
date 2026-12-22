@@ -1,4 +1,5 @@
 import {
+	accountLinkAPI,
 	adminUsersAPI,
 	alertsAPI,
 	dashboardAPI,
@@ -35,6 +36,19 @@ export const licenseSupportQuery = {
 	queryKey: ["license", "support"],
 	queryFn: () => licenseAPI.getSupport().then((res) => res.data),
 };
+
+// Under "license" so signing out drops them: they belong to one person.
+export const accountLinkStatusQuery = {
+	queryKey: ["license", "account-link", "status"],
+	queryFn: () => accountLinkAPI.getStatus().then((res) => res.data),
+	retry: false,
+};
+
+export const accountLinkBillingQuery = (page) => ({
+	queryKey: ["license", "account-link", "billing", page],
+	queryFn: () => accountLinkAPI.getBilling(page).then((res) => res.data),
+	retry: false,
+});
 
 export const dashboardStatsQuery = {
 	queryKey: ["dashboardStats"],

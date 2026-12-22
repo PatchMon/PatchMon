@@ -1,5 +1,6 @@
 import { useMutation } from "@tanstack/react-query";
 import { RefreshCw } from "lucide-react";
+import AccountBilling from "../../components/licence/AccountBilling";
 import {
 	LicencePageError,
 	LicencePageLoading,
@@ -163,6 +164,11 @@ const SettingsBilling = () => {
 		<div className="flex flex-col gap-6">
 			<PurchaseWait wait={wait} />
 			{billingCard()}
+			<AccountBilling
+				enabled={
+					cloud && account.canManageBilling && settings?.billing_portal === true
+				}
+			/>
 		</div>
 	);
 };

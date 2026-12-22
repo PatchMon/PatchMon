@@ -1,0 +1,201 @@
+import { formatLicenceDate } from "./licenceDisplay";
+
+const MARKER_KEY = "account_link_started";
+
+export const BILLING_PATH = "/settings/billing";
+
+const RETURN_LABELS = {
+	[BILLING_PATH]: "Billing",
+	"/settings/support": "Support",
+	"/settings/licence": "Licence",
+};
+
+export const safeReturnPath = (value) =>
+	Object.hasOwn(RETURN_LABELS, value ?? "") ? value : BILLING_PATH;
+
+export const returnPathLabel = (value) => RETURN_LABELS[safeReturnPath(value)];
+
+export const takeAccountLinkMarker = () => {
+	try {
+		const raw = sessionStorage.getItem(MARKER_KEY);
+		sessionStorage.removeItem(MARKER_KEY);
+		const marker = JSON.parse(raw);
+		return typeof marker?.state === "string" && marker.state
+			? { state: marker.state, returnPath: safeReturnPath(marker.returnPath) }
+			: null;
+	} catch {
+		return null;
+	}
+};
+
+const assertionNonce = (assertion) => {
+	try {
+		const payload = assertion.split(".")[1];
+		const claims = JSON.parse(
+			atob(payload.replace(/-/g, "+").replace(/_/g, "/")),
+		);
+		return typeof claims.nonce === "string" ? claims.nonce : null;
+	} catch {
+		return null;
+	}
+};
+
+// Only routes the assertion: a marker left by an abandoned Connect must not catch a later sign-in. The server does the checking.
+export const answersAccountLink = (assertion, marker) =>
+	Boolean(marker) && assertionNonce(assertion) === marker.state;
+
+const httpsURL = (value) => {
+	try {
+		const url = new URL(value);
+		return url.protocol === "https:" && !url.username && !url.password
+			? url
+			: null;
+	} catch {
+		return null;
+	}
+};
+
+export const openAccountLink = (target, portalBase, returnPath) => {
+	const url = httpsURL(target);
+	const state = url?.searchParams.get("state");
+	if (!state || url.origin !== httpsURL(portalBase)?.origin) {
+		throw new Error("The portal address is not valid");
+	}
+	sessionStorage.setItem(
+		MARKER_KEY,
+		JSON.stringify({ state, returnPath: safeReturnPath(returnPath) }),
+	);
+	window.location.assign(url.href);
+};
+
+export const errorCode = (error) => error?.response?.data?.code ?? null;
+
+const waitText = (error) => {
+	const seconds = Number(
+		error?.response?.data?.retry_after ??
+			error?.response?.headers?.["retry-after"],
+	);
+	if (!Number.isFinite(seconds) || seconds <= 0) return "in a few minutes";
+	if (seconds < 60) return "in less than a minute";
+	const minutes = Math.ceil(seconds / 60);
+	return `in ${minutes} ${minutes === 1 ? "minute" : "minutes"}`;
+};
+
+const UNAVAILABLE =
+	"Your PatchMon account cannot be reached at the moment. Try again shortly.";
+const NOT_OFFERED =
+	"Connecting to your PatchMon account is not available here at the moment.";
+const START_AGAIN = "This connection attempt has expired. Start again.";
+const SESSION_ENDED =
+	"Your session has ended. Sign in again, then connect from the Billing page.";
+
+export const COPIED_TEXT =
+	"This looks like a copy of another PatchMon server, so it cannot connect to your PatchMon account.";
+
+const ERROR_TEXT = {
+	state_invalid: START_AGAIN,
+	assertion_invalid: START_AGAIN,
+	different_person:
+		"That PatchMon account belongs to a different person here. Sign out of the PatchMon portal and connect with your own account.",
+	session_ended: SESSION_ENDED,
+	access_denied:
+		"The PatchMon portal did not allow this account to be connected.",
+	copied: COPIED_TEXT,
+	weak_key:
+		"PatchMon cannot store the connection safely because its encryption key is too weak. Whoever runs this server needs to set AI_ENCRYPTION_KEY or SESSION_SECRET to a long random value.",
+	needs_https: "Open PatchMon over HTTPS to connect your PatchMon account.",
+	no_licence:
+		"This PatchMon instance has no licence yet, so it cannot connect to your PatchMon account.",
+	offline_licence:
+		"This PatchMon instance uses an offline licence, so it cannot connect to your PatchMon account.",
+	portal_off: NOT_OFFERED,
+	switched_off: NOT_OFFERED,
+	self_hosted_off: NOT_OFFERED,
+	not_found: NOT_OFFERED,
+	use_primary_host:
+		"Open PatchMon at its main address to connect your account.",
+};
+
+export const accountLinkErrorText = (error) => {
+	const response = error?.response;
+	if (!response) return UNAVAILABLE;
+	const code = errorCode(error);
+	if (response.status === 429) {
+		return `Too many attempts. Try again ${waitText(error)}.`;
+	}
+	// The server words this code two ways: another person's account, or a user changed while connecting.
+	if (code === "different_person" && typeof response.data.error === "string") {
+		return response.data.error;
+	}
+	if (Object.hasOwn(ERROR_TEXT, code ?? "")) return ERROR_TEXT[code];
+	if (response.status === 401) return SESSION_ENDED;
+	if (response.status === 403) {
+		return typeof response.data?.error === "string"
+			? response.data.error
+			: "You are not allowed to connect your PatchMon account here.";
+	}
+	return UNAVAILABLE;
+};
+
+export const primaryHostURL = (error) =>
+	errorCode(error) === "use_primary_host"
+		? (httpsURL(error.response.data.address)?.origin ?? null)
+		: null;
+
+const FALLBACK_CODES = [
+	"switched_off",
+	"no_licence",
+	"offline_licence",
+	"portal_off",
+	"weak_key",
+	"needs_https",
+	"self_hosted_off",
+	"not_found",
+];
+
+export const LINK_CHANGED_CODES = [
+	...FALLBACK_CODES,
+	"not_linked",
+	"insufficient_scope",
+	"reconnect",
+	"copied",
+];
+
+export const accountLinkView = (status, billingError) => {
+	if (status?.available !== true) return "hidden";
+	if (status.server?.status === "copied") return "copied";
+	const { status: person, scopes, can_connect } = status.me ?? {};
+	const offer = can_connect === true ? "connect" : "hidden";
+	if (person === "reconnect") return "reconnect";
+	if (person !== "linked") return offer;
+	if (!scopes?.includes("billing")) return "ask_contact";
+
+	const code = errorCode(billingError);
+	if (code === "billing_role_required") return "ask_contact";
+	if (code === "reconnect" || code === "copied") return code;
+	if (code === "access_denied") return "refused";
+	if (code === "not_linked" || code === "insufficient_scope") return offer;
+	if (FALLBACK_CODES.includes(code)) return "hidden";
+	if (!code && billingError?.response?.status === 403) return "hidden";
+	return "figures";
+};
+
+export const formatMinorUnits = (amount, currency) => {
+	if (!Number.isSafeInteger(amount) || !currency) return null;
+	try {
+		const format = new Intl.NumberFormat(undefined, {
+			style: "currency",
+			currency,
+		});
+		const { maximumFractionDigits } = format.resolvedOptions();
+		return format.format(amount / 10 ** maximumFractionDigits);
+	} catch {
+		return null;
+	}
+};
+
+// Calendar dates: parsed as local midnight, so no time zone can move them to the day before.
+export const formatBillingDate = (value) =>
+	/^\d{4}-\d{2}-\d{2}$/.test(value ?? "")
+		? formatLicenceDate(`${value}T00:00:00`)
+		: null;
