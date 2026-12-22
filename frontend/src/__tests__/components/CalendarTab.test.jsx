@@ -26,6 +26,9 @@ vi.mock("../../contexts/AuthContext", () => ({
 		hasModule: () => true,
 	}),
 }));
+vi.mock("../../contexts/ToastContext", () => ({
+	useToast: () => ({ error: vi.fn() }),
+}));
 vi.mock("../../contexts/SettingsContext", () => ({
 	useSettings: () => ({ settings: { alerts_enabled: true } }),
 }));

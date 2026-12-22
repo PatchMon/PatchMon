@@ -203,6 +203,10 @@ type fixedLocalAuthPolicy struct {
 	fallback string
 }
 
+func (p fixedLocalAuthPolicy) LocalAuthConfiguredOff(context.Context) bool {
+	return p.disabled || p.fallback != ""
+}
+
 func (p fixedLocalAuthPolicy) LocalAuthDecision(context.Context) (bool, string) {
 	return p.disabled, p.fallback
 }

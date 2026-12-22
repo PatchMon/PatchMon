@@ -1,4 +1,10 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import {
+	act,
+	fireEvent,
+	render,
+	screen,
+	waitFor,
+} from "@testing-library/react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import Login from "../../pages/Login";
@@ -6,10 +12,11 @@ import Login from "../../pages/Login";
 const mocks = vi.hoisted(() => ({
 	verifyTfa: vi.fn(),
 	setAuthState: vi.fn(),
+	login: vi.fn(),
 }));
 
 vi.mock("../../contexts/AuthContext", () => ({
-	useAuth: () => ({ login: vi.fn(), setAuthState: mocks.setAuthState }),
+	useAuth: () => ({ login: mocks.login, setAuthState: mocks.setAuthState }),
 }));
 vi.mock("../../contexts/ThemeContext", () => ({
 	useTheme: () => ({ isGlass: false, isDark: false }),
@@ -94,6 +101,28 @@ describe("Login: Continue with your PatchMon account", () => {
 		expect(
 			screen.queryByRole("button", { name: "Login with SSO" }),
 		).not.toBeInTheDocument();
+	});
+
+	it("signs in with an email address and password without opening the client portal", async () => {
+		stubFetch({ portal: json({ enabled: true }) });
+		mocks.login.mockResolvedValue({ success: true });
+		renderLogin();
+		fireEvent.change(await screen.findByLabelText("Username or Email"), {
+			target: { name: "username", value: "owner@corp.test" },
+		});
+		fireEvent.change(screen.getByLabelText("Password"), {
+			target: { name: "password", value: "Backup-Pass-9!" },
+		});
+		fireEvent.submit(screen.getByLabelText("Password").closest("form"));
+		await waitFor(() =>
+			expect(mocks.login).toHaveBeenCalledWith(
+				"owner@corp.test",
+				"Backup-Pass-9!",
+			),
+		);
+		expect(fetch.mock.calls.map(([url]) => url)).not.toContain(
+			"/api/v1/auth/portal/login",
+		);
 	});
 
 	it("shows it next to the SSO button when both are configured", async () => {

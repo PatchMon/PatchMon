@@ -39,6 +39,8 @@ type preferencesUpdate struct {
 	ReduceMotion      *bool           `json:"reduce_motion"`
 	CalendarFilters   json.RawMessage `json:"calendar_filters"`
 	CalendarHidden    json.RawMessage `json:"calendar_hidden"`
+
+	BackupPasswordReminderDismissed *bool `json:"backup_password_reminder_dismissed"`
 }
 
 type calendarFiltersPref struct {
@@ -198,7 +200,8 @@ func (h *UserPreferencesHandler) Update(w http.ResponseWriter, r *http.Request) 
 
 func validatePreferencesUpdate(req *preferencesUpdate) string {
 	if req.ThemePreference == nil && req.ColorTheme == nil && req.HostsColumnConfig == nil &&
-		req.UIStyle == nil && req.ReduceMotion == nil && req.CalendarFilters == nil && req.CalendarHidden == nil {
+		req.UIStyle == nil && req.ReduceMotion == nil && req.CalendarFilters == nil && req.CalendarHidden == nil &&
+		req.BackupPasswordReminderDismissed == nil {
 		return "No preferences provided to update"
 	}
 	if msg := validateCalendarFilters(req.CalendarFilters); msg != "" {
@@ -221,7 +224,8 @@ func validatePreferencesUpdate(req *preferencesUpdate) string {
 
 // uiPreferencesPatch returns nil when no ui_preferences key changes; the store merges a non-nil patch into the column.
 func uiPreferencesPatch(req *preferencesUpdate) ([]byte, error) {
-	if req.HostsColumnConfig == nil && req.UIStyle == nil && req.ReduceMotion == nil && req.CalendarFilters == nil && req.CalendarHidden == nil {
+	if req.HostsColumnConfig == nil && req.UIStyle == nil && req.ReduceMotion == nil && req.CalendarFilters == nil && req.CalendarHidden == nil &&
+		req.BackupPasswordReminderDismissed == nil {
 		return nil, nil
 	}
 	patch := map[string]interface{}{}
@@ -233,6 +237,9 @@ func uiPreferencesPatch(req *preferencesUpdate) ([]byte, error) {
 	}
 	if req.ReduceMotion != nil {
 		patch["reduce_motion"] = *req.ReduceMotion
+	}
+	if req.BackupPasswordReminderDismissed != nil {
+		patch[backupPasswordReminderDismissedPref] = *req.BackupPasswordReminderDismissed
 	}
 	if req.CalendarFilters != nil {
 		var f *calendarFiltersPref

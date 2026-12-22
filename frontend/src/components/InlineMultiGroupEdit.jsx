@@ -105,7 +105,7 @@ const InlineMultiGroupEdit = ({
 	}, [options.length]);
 
 	// Close dropdown when clicking outside
-	useEffect(() => {
+	useLayoutEffect(() => {
 		const handleClickOutside = (event) => {
 			if (dropdownRef.current && !dropdownRef.current.contains(event.target)) {
 				setIsOpen(false);

@@ -30,8 +30,8 @@ import {
 	Wind,
 } from "lucide-react";
 
-import { useEffect, useId, useState } from "react";
-import { useSearchParams } from "react-router-dom";
+import { useEffect, useId, useRef, useState } from "react";
+import { useLocation, useSearchParams } from "react-router-dom";
 import DiscordIcon from "../components/DiscordIcon";
 import { FORM_INPUT_CLASS } from "../components/FormInput";
 import PageHeader, { HeaderTabs } from "../components/layout/PageHeader";
@@ -53,6 +53,7 @@ import {
 	trustedDevicesAPI,
 } from "../utils/api";
 import { isRenderableAvatarSrc } from "../utils/avatar";
+import { SET_PASSWORD_HASH } from "../utils/backupPassword";
 import { emailError } from "../utils/email";
 import { ambientColours } from "../utils/glassStyle";
 import { humaniseIdentifier } from "../utils/humanise";
@@ -154,6 +155,13 @@ const Profile = () => {
 	const [activeTab, setActiveTab] = useState(
 		() => searchParams.get("tab") || "profile",
 	);
+	const { hash } = useLocation();
+	const passwordHeadingRef = useRef(null);
+	useEffect(() => {
+		if (hash === SET_PASSWORD_HASH && activeTab === "password") {
+			passwordHeadingRef.current?.focus();
+		}
+	}, [hash, activeTab]);
 	const [isLoading, setIsLoading] = useState(false);
 	const [message, setMessage] = useState({ type: "", text: "" });
 	const [newsletterLoading, setNewsletterLoading] = useState(false);
@@ -958,7 +966,11 @@ const Profile = () => {
 					{activeTab === "password" && (
 						<form onSubmit={handlePasswordSubmit} className="space-y-6">
 							<div>
-								<h3 className="text-lg font-medium text-secondary-900 dark:text-white mb-4">
+								<h3
+									ref={passwordHeadingRef}
+									tabIndex={-1}
+									className="scroll-mt-32 text-lg font-medium text-secondary-900 dark:text-white mb-4 focus:outline-none"
+								>
 									{settingFirstPassword ? "Set a Password" : "Change Password"}
 								</h3>
 								{settingFirstPassword && (

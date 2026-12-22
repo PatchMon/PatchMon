@@ -63,6 +63,8 @@ type AuthHandler struct {
 // sign-in; a non-empty fallback is the reason it is allowed through regardless.
 type LocalAuthPolicy interface {
 	LocalAuthDecision(ctx context.Context) (disabled bool, fallback string)
+	// LocalAuthConfiguredOff ignores the fallback and never contacts the provider.
+	LocalAuthConfiguredOff(ctx context.Context) bool
 }
 
 // WithLocalAuthPolicy wires the per-context "disable local authentication" setting.
@@ -77,7 +79,15 @@ func (h *AuthHandler) localAuthDecision(ctx context.Context) (disabled bool, fal
 			return disabled, fallback
 		}
 	}
-	return h.cfg != nil && h.cfg.OidcEnabled && h.cfg.OidcDisableLocalAuth, ""
+	return h.envDisablesLocalAuth(), ""
+}
+
+func (h *AuthHandler) envDisablesLocalAuth() bool {
+	return h.cfg != nil && h.cfg.OidcEnabled && h.cfg.OidcDisableLocalAuth
+}
+
+func (h *AuthHandler) localAuthConfiguredOff(ctx context.Context) bool {
+	return (h.localAuth != nil && h.localAuth.LocalAuthConfiguredOff(ctx)) || h.envDisablesLocalAuth()
 }
 
 // dummyPasswordHash must stay a valid hash at the cost used for real passwords,
@@ -2401,7 +2411,7 @@ func userToResponse(u *models.User, acceptedVersions []string) map[string]interf
 		"reduce_motion":            reduceMotionFrom(uiPrefs),
 		"updated_at":               u.UpdatedAt,
 		"has_password":             u.PasswordHash != nil && *u.PasswordHash != "",
-		"can_set_first_password":   u.PasswordHash == nil && !hasOtherSignIn(u),
+		"can_set_first_password":   canSetFirstPassword(u),
 		"tfa_enrolment_required":   u.TfaEnrolmentPending(),
 		"password_change_required": u.PasswordChangePending(),
 	}
@@ -2446,11 +2456,13 @@ func strVal(s *string, def string) string {
 	return def
 }
 
-// buildUserResponse returns the user map for API responses, including accepted_release_notes_versions.
+// buildUserResponse returns the signed-in user's own map for API responses, including accepted_release_notes_versions.
 func (h *AuthHandler) buildUserResponse(ctx context.Context, u *models.User) map[string]interface{} {
 	var accepted []string
 	if h.releaseNotesAcceptance != nil {
 		accepted, _ = h.releaseNotesAcceptance.GetAcceptedVersions(ctx, u.ID)
 	}
-	return userToResponse(u, accepted)
+	res := userToResponse(u, accepted)
+	res["show_backup_password_reminder"] = h.showBackupPasswordReminder(ctx, u)
+	return res
 }
