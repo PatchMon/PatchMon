@@ -424,6 +424,7 @@ func TestRoleChangeRequiresOutranking(t *testing.T) {
 		ctx := context.WithValue(req.Context(), chi.RouteCtxKey, rctx)
 		ctx = context.WithValue(ctx, middleware.UserRoleKey, callerRole)
 		ctx = context.WithValue(ctx, middleware.UserIDKey, callerID)
+		ctx = context.WithValue(ctx, middleware.SessionIDKey, liveSession(t, ctx, d, callerID))
 		rec := httptest.NewRecorder()
 		uh.Update(rec, req.WithContext(ctx))
 		return rec.Code

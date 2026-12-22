@@ -34,9 +34,9 @@ func TrustedDevice(ctx context.Context, db database.DBProvider, userID, tokenHas
 	return id, err
 }
 
-// LiveSession adds a session without signing in, so it works for any user and leaves the rest of the account alone.
+// LiveSession adds a session without signing in, so it leaves the rest of the account alone. For a user who is gone it adds nothing.
 func LiveSession(ctx context.Context, db database.DBProvider, userID string) (id string, err error) {
 	id = uuid.NewString()
-	_, err = db.DB(ctx).Exec(ctx, `INSERT INTO user_sessions (id, user_id, refresh_token, expires_at) SELECT $1::text, id, $1::text, $3::timestamp FROM users WHERE id = $2`, id, userID, time.Now().Add(time.Hour).UTC())
+	_, err = db.DB(ctx).Exec(ctx, `INSERT INTO user_sessions (id, user_id, refresh_token, expires_at) SELECT $1::text, id, $1::text, $3::timestamp FROM users WHERE id = $2 FOR KEY SHARE`, id, userID, time.Now().Add(time.Hour).UTC())
 	return id, err
 }
