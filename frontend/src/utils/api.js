@@ -919,19 +919,18 @@ export const supportTicketsAPI = {
 	},
 };
 
+const postEnrolment = (step, body, expectedUser) =>
+	api.post(`/support/enrolment${step}`, body, {
+		headers: { "X-Expected-User": expectedUser },
+		noSessionReplay: true,
+		timeout: ACCOUNT_LINK_TIMEOUT_MS,
+	});
+
 export const supportEnrolmentAPI = {
-	start: () =>
-		api.post("/support/enrolment", null, { timeout: ACCOUNT_LINK_TIMEOUT_MS }),
-	resend: () =>
-		api.post("/support/enrolment/resend", null, {
-			timeout: ACCOUNT_LINK_TIMEOUT_MS,
-		}),
-	confirm: (code) =>
-		api.post(
-			"/support/enrolment/confirm",
-			{ code },
-			{ timeout: ACCOUNT_LINK_TIMEOUT_MS },
-		),
+	start: (expectedUser) => postEnrolment("", undefined, expectedUser),
+	resend: (expectedUser) => postEnrolment("/resend", undefined, expectedUser),
+	confirm: (code, expectedUser) =>
+		postEnrolment("/confirm", { code }, expectedUser),
 };
 
 export const portalAPI = {

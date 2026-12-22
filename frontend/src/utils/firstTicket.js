@@ -44,6 +44,7 @@ const TEXT = {
 	other_address: "Open PatchMon at its main address to raise tickets.",
 	session_ended: "Your session has ended. Sign in again.",
 	support_not_included: "Your plan does not include support tickets.",
+	user_changed: "Somebody else is signed in to PatchMon in this browser now.",
 	not_found: "Codes are not available here at the moment.",
 	invalid_request: "Enter the 6 digits from the email.",
 };
@@ -112,6 +113,13 @@ export const joinFailure = (error, step, now = Date.now()) => {
 				step === "send"
 					? "PatchMon could not confirm that a code was sent. Look in your email before you ask for another."
 					: "PatchMon could not confirm your code. Try again.",
+			keepCode: true,
+			recheck: true,
+		};
+	}
+	if (response.status === 401 && code !== "session_ended") {
+		return {
+			text: "PatchMon could not confirm your session. Try again.",
 			keepCode: true,
 			recheck: true,
 		};

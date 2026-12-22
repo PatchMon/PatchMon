@@ -20,6 +20,7 @@ const mocks = vi.hoisted(() => ({
 	toast: { success: vi.fn(), error: vi.fn() },
 	confirm: vi.fn(),
 	copy: vi.fn(),
+	userChanged: vi.fn(),
 }));
 
 vi.mock("../../contexts/AuthContext", () => ({
@@ -27,7 +28,7 @@ vi.mock("../../contexts/AuthContext", () => ({
 		user: mocks.user,
 		hasPermission: (p) => p === "can_use_support",
 		tenant: { host: "acme.cloud.example.invalid" },
-		userChanged: vi.fn(),
+		userChanged: mocks.userChanged,
 	}),
 }));
 vi.mock("../../contexts/SettingsContext", () => ({
@@ -76,7 +77,12 @@ import {
 	supportEnrolmentAPI,
 	supportTicketsAPI,
 } from "../../utils/api";
-import { clearTicketDrafts } from "../../utils/ticketDrafts";
+import {
+	clearTicketDrafts,
+	readDraft,
+	stopSends,
+	writeDraft,
+} from "../../utils/ticketDrafts";
 import coverAnswer from "../fixtures/account-link/tickets.response.json";
 import createAnswer from "../fixtures/account-link/tickets-create.response.json";
 import linkedAnswer from "../fixtures/first-ticket/confirm-linked.json";
@@ -86,6 +92,7 @@ import emailUnusable from "../fixtures/first-ticket/error-email-unusable.json";
 import expired from "../fixtures/first-ticket/error-expired.json";
 import joinsClosed from "../fixtures/first-ticket/error-joins-closed.json";
 import rateLimited from "../fixtures/first-ticket/error-rate-limited.json";
+import userChanged from "../fixtures/first-ticket/error-user-changed.json";
 import wrongCode from "../fixtures/first-ticket/error-wrong-code.json";
 import startAnswer from "../fixtures/first-ticket/start.json";
 import awaitingOwner from "../fixtures/first-ticket/status-awaiting-owner.json";
@@ -266,6 +273,7 @@ describe("the offer", () => {
 		fireEvent.click(send);
 		expect(await heading("Enter your code")).toBeInTheDocument();
 		expect(supportEnrolmentAPI.start).toHaveBeenCalledTimes(1);
+		expect(supportEnrolmentAPI.start).toHaveBeenCalledWith("u1");
 		expect(
 			screen.getByText(/We sent a 6-digit code to s\*\*\*@example\.com/),
 		).toBeInTheDocument();
@@ -301,7 +309,7 @@ describe("the code", () => {
 		await typeCode("123 456");
 		await press("Confirm");
 		expect(await heading("Your tickets")).toBeInTheDocument();
-		expect(supportEnrolmentAPI.confirm).toHaveBeenCalledWith("123456");
+		expect(supportEnrolmentAPI.confirm).toHaveBeenCalledWith("123456", "u1");
 		const caches = JSON.stringify([
 			client
 				.getQueryCache()
@@ -602,6 +610,53 @@ describe("a ticket that is being written", () => {
 			await pause();
 			expect(supportTicketsAPI.create).not.toHaveBeenCalled();
 			expect(document.body.innerHTML).not.toContain("Agent stops");
+		});
+	});
+
+	it("can be confirmed again after the session was renewed, with the same code", async () => {
+		supportEnrolmentAPI.confirm.mockRejectedValueOnce(refusal(401, {}));
+		renderPage("?new=1");
+		await toCode();
+		await press("Confirm and send ticket");
+		expect(await screen.findByRole("alert")).toHaveTextContent(
+			"PatchMon could not confirm your session. Try again.",
+		);
+		expect(await field()).toHaveValue("123456");
+		expect(supportTicketsAPI.create).not.toHaveBeenCalled();
+		await press("Confirm and send ticket");
+		await waitFor(() =>
+			expect(supportTicketsAPI.create).toHaveBeenCalledTimes(1),
+		);
+	});
+
+	it.each([
+		["asking for a code", "start"],
+		["confirming one", "confirm"],
+	])("gives way when %s finds somebody else signed in", async (_n, step) => {
+		supportEnrolmentAPI[step].mockRejectedValue(refusal(409, userChanged));
+		mocks.userChanged.mockImplementation(() => clearTicketDrafts());
+		renderPage("?new=1");
+		if (step === "confirm") {
+			await toCode();
+			await press("Confirm and send ticket");
+		} else {
+			await write();
+			await press("Continue");
+			await press(SEND);
+		}
+		await waitFor(() => expect(mocks.userChanged).toHaveBeenCalledTimes(1));
+		await act(() => new Promise((r) => setTimeout(r, 50)));
+		expect(document.body.innerHTML).not.toContain("Agent stops");
+		expect(screen.queryByDisplayValue("123456")).toBeNull();
+		expect(supportTicketsAPI.create).not.toHaveBeenCalled();
+	});
+
+	it("loses the wish to go out by itself when the session ends, but not its text", () => {
+		writeDraft("d", { content: { subject: "Agent stops" }, sendNow: true });
+		stopSends();
+		expect(readDraft("d")).toMatchObject({
+			content: { subject: "Agent stops" },
+			sendNow: false,
 		});
 	});
 

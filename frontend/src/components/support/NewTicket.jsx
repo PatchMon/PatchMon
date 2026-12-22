@@ -60,8 +60,8 @@ const NewTicket = ({
 			<OverAllowance cover={cover} plansLink={plansLink} />
 			{onHold && (
 				<p className="text-sm text-secondary-700 dark:text-secondary-200">
-					Write your ticket first. When you press Continue, PatchMon checks that
-					it's you, and then sends it.
+					Write your ticket first and press Continue. PatchMon then checks that
+					it's you, and sends the ticket when you enter your code.
 				</p>
 			)}
 			{notSent && !onHold && !composer.sending && !composer.error && (

@@ -73,6 +73,7 @@ export const cancelSendNow = () => {
 
 // The drafts stay for the person who wrote them.
 export const stopSends = (reason) => {
+	cancelSendNow();
 	for (const { abort } of [...drafts.values()]) abort?.abort(reason);
 };
 

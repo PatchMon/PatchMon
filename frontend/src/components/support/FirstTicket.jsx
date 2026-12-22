@@ -140,7 +140,7 @@ const HeldTicket = ({ joining }) => (
 	<div className={`flex flex-col items-start gap-1 ${TEXT}`}>
 		<p>
 			Your ticket has not been sent yet. It is kept in this browser tab only,
-			and goes out as soon as PatchMon knows that it's you.
+			and is sent when you enter your code here.
 		</p>
 		<button
 			type="button"

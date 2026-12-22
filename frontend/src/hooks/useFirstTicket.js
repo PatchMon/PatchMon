@@ -1,7 +1,7 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { accountLinkStatusQuery } from "../queries/pageQueries";
-import { browserView } from "../utils/accountLink";
+import { browserView, errorCode } from "../utils/accountLink";
 import { supportEnrolmentAPI } from "../utils/api";
 import { joinFailure } from "../utils/firstTicket";
 import {
@@ -108,6 +108,11 @@ export const useFirstTicket = (link, { writing }) => {
 			update({ busy: null });
 			return false;
 		} catch (error) {
+			if (errorCode(error) === "user_changed") {
+				update({ busy: null });
+				link.userChanged();
+				return false;
+			}
 			const failure = joinFailure(error, step);
 			update({
 				busy: null,
@@ -141,12 +146,14 @@ export const useFirstTicket = (link, { writing }) => {
 		hold: () => writeDraft(draftId, { held: true }),
 		change: () => writeDraft(draftId, { held: false }),
 		sendCode: () =>
-			run(
-				"send",
-				me?.enrolment ? supportEnrolmentAPI.resend : supportEnrolmentAPI.start,
+			run("send", () =>
+				(me?.enrolment
+					? supportEnrolmentAPI.resend
+					: supportEnrolmentAPI.start)(userId),
 			),
 		// Not a mutation: its cache would keep the code.
-		confirm: (code) => run("confirm", () => supportEnrolmentAPI.confirm(code)),
+		confirm: (code) =>
+			run("confirm", () => supportEnrolmentAPI.confirm(code, userId)),
 		retryStatus: () =>
 			run("status", async () => ({ data: { status: "linked" } })),
 	};

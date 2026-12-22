@@ -1,4 +1,9 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+const refresh = vi.hoisted(() => vi.fn());
+vi.mock("../../utils/sessionRefresh", () => ({ requestTokenRefresh: refresh }));
+
+import api, { supportEnrolmentAPI } from "../../utils/api";
 import { clockText, codeDigits, joinFailure } from "../../utils/firstTicket";
 
 const files = import.meta.glob("../fixtures/first-ticket/error-*.json", {
@@ -25,7 +30,7 @@ const failure = (name, step = "confirm") =>
 	joinFailure(refused(example(name)), step, NOW);
 
 it("has its own words for every example the server can answer", () => {
-	expect(Object.keys(files)).toHaveLength(17);
+	expect(Object.keys(files)).toHaveLength(18);
 	for (const [name, data] of Object.entries(files)) {
 		const { text } = joinFailure(refused(data), "confirm", NOW);
 		expect(text, name).toMatch(/\.$/);
@@ -127,4 +132,42 @@ it("reads a pasted code", () => {
 	expect(codeDigits(" 123 456\n")).toBe("123456");
 	expect(codeDigits("12-34-56-78")).toBe("123456");
 	expect(codeDigits("abc")).toBe("");
+});
+
+describe("requests", () => {
+	const original = api.defaults.adapter;
+	afterEach(() => {
+		api.defaults.adapter = original;
+	});
+
+	it.each([
+		["start", ["u1"], "/support/enrolment", undefined],
+		["resend", ["u1"], "/support/enrolment/resend", undefined],
+		[
+			"confirm",
+			["123456", "u1"],
+			"/support/enrolment/confirm",
+			'{"code":"123456"}',
+		],
+	])(
+		"%s names its user and is never repeated as somebody else",
+		async (name, args, url, body) => {
+			const sent = [];
+			api.defaults.adapter = (config) => {
+				sent.push(config);
+				return Promise.reject(
+					Object.assign(new Error("401"), {
+						config,
+						response: { status: 401, data: {}, headers: {} },
+					}),
+				);
+			};
+			await expect(supportEnrolmentAPI[name](...args)).rejects.toThrow("401");
+			expect(sent).toHaveLength(1);
+			expect(refresh).not.toHaveBeenCalled();
+			expect(sent[0].url).toBe(url);
+			expect(sent[0].headers["X-Expected-User"]).toBe("u1");
+			expect(sent[0].data ?? undefined).toBe(body);
+		},
+	);
 });
