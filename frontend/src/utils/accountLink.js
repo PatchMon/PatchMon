@@ -76,16 +76,34 @@ export const openAccountLink = (target, portalBase, returnPath) => {
 
 export const errorCode = (error) => error?.response?.data?.code ?? null;
 
-const waitText = (error) => {
+const retryAfterSeconds = (error) => {
 	const seconds = Number(
 		error?.response?.data?.retry_after ??
 			error?.response?.headers?.["retry-after"],
 	);
-	if (!Number.isFinite(seconds) || seconds <= 0) return "in a few minutes";
+	return Number.isFinite(seconds) && seconds > 0 ? seconds : null;
+};
+
+const waitText = (seconds) => {
+	if (seconds === null) return "in a few minutes";
 	if (seconds < 60) return "in less than a minute";
 	const minutes = Math.ceil(seconds / 60);
 	return `in ${minutes} ${minutes === 1 ? "minute" : "minutes"}`;
 };
+
+const DEFAULT_WAIT_SECONDS = 60;
+const MAX_WAIT_SECONDS = 24 * 60 * 60;
+
+export const rateLimitMs = (error) =>
+	error?.response?.status === 429
+		? Math.min(
+				retryAfterSeconds(error) ?? DEFAULT_WAIT_SECONDS,
+				MAX_WAIT_SECONDS,
+			) * 1000
+		: 0;
+
+export const rateLimitText = (seconds) =>
+	`Too many attempts. Try again ${waitText(seconds)}.`;
 
 const UNAVAILABLE =
 	"Your PatchMon account cannot be reached at the moment. Try again shortly.";
@@ -129,7 +147,7 @@ export const accountLinkErrorText = (error) => {
 	if (!response) return UNAVAILABLE;
 	const code = errorCode(error);
 	if (response.status === 429) {
-		return `Too many attempts. Try again ${waitText(error)}.`;
+		return rateLimitText(retryAfterSeconds(error));
 	}
 	// The server words this code two ways: another person's account, or a user changed while connecting.
 	if (code === "different_person" && typeof response.data.error === "string") {
@@ -179,10 +197,18 @@ export const LINK_CHANGED_CODES = [
 	"copied",
 ];
 
-export const BILLING_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+const BILLING_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 
-export const billingExpired = (data, now) =>
-	Boolean(data) && !(now - Date.parse(data.as_of) <= BILLING_MAX_AGE_MS);
+// Measured by the server's clock alone, because the browser's can be wrong.
+export const ageOnArrival = (asOf, dateHeader) => {
+	const age = Date.parse(dateHeader) - Date.parse(asOf);
+	return Math.max(age || 0, 0);
+};
+
+export const billingExpired = (data, arrivedAt, now) =>
+	Boolean(data) &&
+	(data.age_on_arrival ?? 0) + Math.max(now - arrivedAt, 0) >
+		BILLING_MAX_AGE_MS;
 
 const REFUSAL_CODES = [
 	...LINK_CHANGED_CODES,

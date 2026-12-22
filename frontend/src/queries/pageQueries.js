@@ -1,4 +1,4 @@
-import { billingRefusal } from "../utils/accountLink";
+import { ageOnArrival, billingRefusal } from "../utils/accountLink";
 import {
 	accountLinkAPI,
 	adminUsersAPI,
@@ -51,7 +51,10 @@ export const accountLinkBillingQuery = (userId, connectedAs, page) => ({
 	queryKey: [...ACCOUNT_LINK_QUERY_KEY, userId, "billing", connectedAs, page],
 	queryFn: () =>
 		accountLinkAPI.getBilling(page).then(
-			(res) => res.data,
+			({ data, headers }) => ({
+				...data,
+				age_on_arrival: ageOnArrival(data.as_of, headers?.date),
+			}),
 			(error) => {
 				const refusal = billingRefusal(error);
 				if (refusal) return { refusal };

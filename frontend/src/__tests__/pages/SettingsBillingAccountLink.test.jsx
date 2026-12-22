@@ -431,10 +431,114 @@ describe("portal slow or down", () => {
 		expect(accountLinkAPI.getBilling).toHaveBeenCalledTimes(2);
 	});
 
-	it("hides figures more than 24 hours old when they arrive", async () => {
-		accountLinkAPI.getBilling.mockResolvedValue({
-			data: billing({ stale: true, as_of: hoursAgo(24.1) }),
+	// The server's clock, whatever the browser's says.
+	const answer = (hoursOld, over) => ({
+		data: billing({ as_of: "2026-12-22T00:00:00Z", ...over }),
+		headers: {
+			date: new Date(
+				Date.UTC(2026, 11, 22) + hoursOld * 60 * 60 * 1000,
+			).toUTCString(),
+		},
+	});
+	const withBrowserClock = async (hoursOff, run) => {
+		vi.useFakeTimers({
+			shouldAdvanceTime: true,
+			now: Date.UTC(2026, 11, 22) + hoursOff * 60 * 60 * 1000,
 		});
+		try {
+			await run();
+		} finally {
+			vi.useRealTimers();
+		}
+	};
+	const pass = (minutes) =>
+		act(() => vi.advanceTimersByTimeAsync(minutes * 60 * 1000));
+
+	it.each([25, -25])(
+		"shows fresh figures when the browser's clock is %i hours out, for 24 hours",
+		(hoursOff) =>
+			withBrowserClock(hoursOff, async () => {
+				accountLinkAPI.getBilling.mockResolvedValue(answer(0));
+				renderPage();
+				expect(await screen.findByText("Visa ending 4242")).toBeVisible();
+				await pass(23 * 60);
+				expect(screen.getByText("Visa ending 4242")).toBeVisible();
+				await pass(62);
+				expect(screen.queryByText("Visa ending 4242")).toBeNull();
+			}),
+	);
+
+	it.each([0, 25, -25])(
+		"gives figures 23 hours old on arrival one more hour, with the browser's clock %i hours out",
+		(hoursOff) =>
+			withBrowserClock(hoursOff, async () => {
+				accountLinkAPI.getBilling.mockResolvedValue(
+					answer(23, { stale: true }),
+				);
+				renderPage();
+				expect(await screen.findByText("Visa ending 4242")).toBeVisible();
+				await pass(55);
+				expect(screen.getByText("Visa ending 4242")).toBeVisible();
+				await pass(7);
+				expect(screen.queryByText("Visa ending 4242")).toBeNull();
+				expect(accountLinkAPI.getBilling).toHaveBeenCalledTimes(1);
+			}),
+	);
+
+	it("trusts the server when the answer has no Date header", async () => {
+		accountLinkAPI.getBilling.mockResolvedValue({
+			data: billing({ as_of: "2020-01-01T00:00:00Z" }),
+			headers: {},
+		});
+		renderPage();
+		expect(await screen.findByText("Visa ending 4242")).toBeInTheDocument();
+	});
+
+	it.each([
+		[
+			"the server's wait",
+			{ "retry-after": "150" },
+			/Too many attempts\. Try again in 3 minutes\./,
+			149,
+			2,
+		],
+		[
+			"a minute when it names none",
+			{},
+			/Too many attempts\. Try again in (1|less than a) minute\./,
+			59,
+			2,
+		],
+	])(
+		"holds Try again back for %s after a 429",
+		(_name, headers, text, before, after) =>
+			withBrowserClock(0, async () => {
+				accountLinkAPI.getBilling.mockResolvedValue(answer(3, { stale: true }));
+				renderPage();
+				const button = await screen.findByRole("button", { name: "Try again" });
+				accountLinkAPI.getBilling.mockRejectedValue(
+					httpError(null, 429, { error: "x" }, headers),
+				);
+				fireEvent.click(button);
+				expect(await screen.findByText(/^As of/)).toBeInTheDocument();
+				await waitFor(() =>
+					expect(screen.getByText(/^As of/)).toHaveTextContent(text),
+				);
+				expect(button).toBeDisabled();
+				expect(screen.getByText("Visa ending 4242")).toBeInTheDocument();
+				await act(() => vi.advanceTimersByTimeAsync((before - 5) * 1000));
+				expect(button).toBeDisabled();
+				await act(() => vi.advanceTimersByTimeAsync((after + 5) * 1000));
+				expect(button).toBeEnabled();
+				expect(screen.getByText(/^As of/)).not.toHaveTextContent("Too many");
+				accountLinkAPI.getBilling.mockResolvedValue(answer(0));
+				fireEvent.click(button);
+				await waitFor(() => expect(screen.queryByText(/^As of/)).toBeNull());
+			}),
+	);
+
+	it("hides figures more than 24 hours old when they arrive", async () => {
+		accountLinkAPI.getBilling.mockResolvedValue(answer(24.1, { stale: true }));
 		renderPage();
 		expect(
 			await screen.findByText("Your billing details could not be loaded"),
@@ -442,25 +546,6 @@ describe("portal slow or down", () => {
 		expect(screen.queryByText("Visa ending 4242")).toBeNull();
 		expect(screen.queryByText("INV-1042")).toBeNull();
 		expectPartA();
-	});
-
-	it("hides figures that pass 24 hours in an open tab, without asking again", async () => {
-		vi.useFakeTimers({ shouldAdvanceTime: true });
-		try {
-			accountLinkAPI.getBilling.mockResolvedValue({
-				data: billing({ stale: true, as_of: hoursAgo(23.9) }),
-			});
-			renderPage();
-			await screen.findByText("Visa ending 4242");
-			await act(() => vi.advanceTimersByTimeAsync(10 * 60 * 1000));
-			expect(screen.queryByText("Visa ending 4242")).toBeNull();
-			expect(
-				screen.getByText("Your billing details could not be loaded"),
-			).toBeInTheDocument();
-			expect(accountLinkAPI.getBilling).toHaveBeenCalledTimes(1);
-		} finally {
-			vi.useRealTimers();
-		}
 	});
 
 	it("keeps and dates the figures on screen when a refresh fails", async () => {

@@ -3,6 +3,7 @@ import {
 	accountLinkErrorText,
 	formatBillingDate,
 	formatMinorUnits,
+	rateLimitText,
 } from "../../utils/accountLink";
 import { formatDate } from "../../utils/api";
 import { humaniseIdentifier } from "../../utils/humanise";
@@ -269,7 +270,8 @@ const oldestStale = (queries) =>
 		.sort()[0];
 
 const BillingFigures = ({ link, licenceTermEnd }) => {
-	const { status, summary, invoices, refetchBilling, page, setPage } = link;
+	const { status, summary, invoices, waitMs, refetchBilling, page, setPage } =
+		link;
 	const { data } = summary;
 	const fetching = summary.isFetching || invoices.isFetching;
 
@@ -315,13 +317,15 @@ const BillingFigures = ({ link, licenceTermEnd }) => {
 				{staleSince && (
 					<div className="flex flex-col gap-3 rounded-md border border-warning-200 bg-warning-50 p-3 text-sm text-warning-800 sm:flex-row sm:items-center sm:justify-between dark:border-warning-700 dark:bg-warning-900/30 dark:text-warning-200">
 						<p role="status">
-							As of {formatDate(staleSince)}. The latest figures cannot be
-							loaded at the moment.
+							As of {formatDate(staleSince)}.{" "}
+							{waitMs > 0
+								? rateLimitText(Math.ceil(waitMs / 1000))
+								: "The latest figures cannot be loaded at the moment."}
 						</p>
 						<button
 							type="button"
 							onClick={refetchBilling}
-							disabled={fetching}
+							disabled={fetching || waitMs > 0}
 							className="btn-outline inline-flex min-h-[44px] w-fit flex-shrink-0 items-center gap-2"
 						>
 							{fetching && (
