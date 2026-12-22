@@ -314,7 +314,7 @@ func (q *Queries) GetAccountLinkUser(ctx context.Context, userID string) (Accoun
 const keepAccountLinkEnrolments = `-- name: KeepAccountLinkEnrolments :exec
 INSERT INTO account_link_enrolment_waits (enrolment_id, user_id, client_id, open_until, known)
 SELECT e.enrolment_id, e.user_id, e.client_id,
-    CASE WHEN e.status = 'awaiting_owner' THEN e.expires_at ELSE LEAST(e.expires_at, $1::timestamp) + INTERVAL '14 days' END, e.status = 'awaiting_owner'
+    CASE WHEN e.status = 'awaiting_owner' THEN e.expires_at ELSE $1::timestamp + INTERVAL '14 days' END, e.status = 'awaiting_owner'
 FROM account_link_enrolments e WHERE (e.user_id = $2::text OR ($2::text IS NULL AND e.status = 'enrolling' AND e.expires_at < $3::timestamp))
 ON CONFLICT (enrolment_id) DO NOTHING
 `

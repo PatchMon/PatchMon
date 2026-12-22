@@ -256,3 +256,29 @@ func TestADecisionEndsEveryEarlierWait(t *testing.T) {
 		t.Errorf("a withdrawn enrolment takes a code: %v %v", ok, err)
 	}
 }
+
+func TestASuspectedWaitIsKeptForTwoWeeksFromNow(t *testing.T) {
+	ctx := context.Background()
+	keep := map[string]func(*linkFixture) error{
+		"used":      func(f *linkFixture) error { return f.links.KeepEnrolment(ctx, f.user.ID, "enr_2") },
+		"new start": func(f *linkFixture) error { f.enrol("enr_3"); return nil },
+		"sweep":     func(f *linkFixture) error { return f.links.Purge(ctx, time.Now().Add(-time.Hour)) },
+	}
+	for name, end := range keep {
+		f := newLinkFixture(t)
+		f.enrol("enr_1")
+		f.await("enr_1")
+		f.exec(`UPDATE account_link_enrolments SET expires_at = expires_at - interval '4 days'`)
+		f.enrol("enr_2")
+		f.exec(`UPDATE account_link_enrolments SET expires_at = expires_at - interval '2 days'`)
+		if err := end(f); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		for id, days := range map[string]int{"enr_1": 10, "enr_2": 14} {
+			if n := f.count(`SELECT COUNT(*) FROM account_link_enrolment_waits WHERE enrolment_id = $1
+				AND abs(extract(epoch FROM open_until - (NOW() AT TIME ZONE 'UTC')) - $2::int * 86400) < 300`, id, days); n != 1 {
+				t.Errorf("%s: %s is not kept for %d days", name, id, days)
+			}
+		}
+	}
+}

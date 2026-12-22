@@ -175,7 +175,7 @@ WHERE e.user_id = w.user_id AND e.unresolved AND (e.user_id = sqlc.narg(user_id)
 -- name: KeepAccountLinkEnrolments :exec
 INSERT INTO account_link_enrolment_waits (enrolment_id, user_id, client_id, open_until, known)
 SELECT e.enrolment_id, e.user_id, e.client_id,
-    CASE WHEN e.status = 'awaiting_owner' THEN e.expires_at ELSE LEAST(e.expires_at, sqlc.arg(now)::timestamp) + INTERVAL '14 days' END, e.status = 'awaiting_owner'
+    CASE WHEN e.status = 'awaiting_owner' THEN e.expires_at ELSE sqlc.arg(now)::timestamp + INTERVAL '14 days' END, e.status = 'awaiting_owner'
 FROM account_link_enrolments e WHERE (e.user_id = sqlc.narg(user_id)::text OR (sqlc.narg(user_id)::text IS NULL AND e.status = 'enrolling' AND e.expires_at < sqlc.arg(codes_before)::timestamp))
 ON CONFLICT (enrolment_id) DO NOTHING;
 
