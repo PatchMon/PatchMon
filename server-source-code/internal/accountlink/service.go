@@ -131,7 +131,7 @@ func NewService(cfg Config, st Store, lic Licence, audit Auditor, enc *util.Encr
 	}
 	return &Service{
 		cfg: cfg, store: st, licence: lic, audit: audit, enc: enc, redis: rdb,
-		client: newClient(cfg.PortalOrigin, cfg.ProductVersion, cfg.HTTP, cfg.Contexts), proofs: newBreakers(nil), log: log, now: time.Now,
+		client: newClient(cfg.PortalOrigin, cfg.ProductVersion, cfg.HTTP, cfg.Contexts), proofs: newBreakers(cfg.Contexts), log: log, now: time.Now,
 	}
 }
 

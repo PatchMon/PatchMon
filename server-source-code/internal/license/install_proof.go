@@ -3,6 +3,7 @@ package license
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
@@ -18,7 +19,12 @@ const (
 	ProofOfflineLicence = "offline_licence"
 )
 
-var ErrProofUnavailable = errors.New("install proof: licence service unavailable")
+var (
+	ErrProofUnavailable = errors.New("install proof: licence service unavailable")
+
+	// ErrProofServerError is ErrProofUnavailable for a service that answered with a failure.
+	ErrProofServerError = fmt.Errorf("%w: server error", ErrProofUnavailable)
+)
 
 // ProofError is a refusal to issue an install proof.
 type ProofError struct {
@@ -43,6 +49,8 @@ func (c *client) installProof(ctx context.Context, token, installID string) (str
 		return "", &ProofError{Code: se.Code, Reason: se.Reason, RetryAfter: se.RetryAfter}
 	case errors.Is(err, context.Canceled):
 		return "", context.Canceled
+	case errors.Is(err, errServerFailed):
+		return "", ErrProofServerError
 	case err != nil:
 		return "", ErrProofUnavailable
 	case out.Proof == "":

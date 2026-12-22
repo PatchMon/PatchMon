@@ -392,6 +392,14 @@ func TestAccountLinkErrorCodes(t *testing.T) {
 		}
 	}
 	f.links.billErr = nil
+	for page, status := range map[string]int{"0": 400, "-1": 400, "x": 400, "101": 400, "100": 200} {
+		rec := httptest.NewRecorder()
+		f.h.Billing(rec, httptest.NewRequest(http.MethodGet, "/?page="+page, nil).WithContext(ctx))
+		if rec.Code != status {
+			t.Errorf("page %s: %d", page, rec.Code)
+		}
+	}
+	f.links.viewed = 0
 	rec := f.post(ctx, f.h.Billing, "")
 	want := `{"card":null,"direct_debit":false,"plan":null,"invoices":[],"page":1,"per_page":0,"total":0,"as_of":"1970-01-01T00:00:00Z","stale":false}`
 	if got := strings.TrimSpace(rec.Body.String()); rec.Code != 200 || got != want || f.links.viewed != 1 {

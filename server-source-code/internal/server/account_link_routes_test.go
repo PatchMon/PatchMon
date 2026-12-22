@@ -107,3 +107,22 @@ func TestAccountLinkRoutesWhileOff(t *testing.T) {
 		t.Errorf("status: %d %s", rec.Code, rec.Body)
 	}
 }
+
+func TestAccountLinkBillingRateLimitIsPerUser(t *testing.T) {
+	m, host := accountLinkRouter(t, "on")
+	_, first := m.user("superadmin")
+	_, second := m.user("superadmin")
+	in := map[string]string{"X-Forwarded-Host": host}
+	const path = "/api/v1/account-link/billing?page=0"
+	for i := range 60 {
+		if rec := m.do(http.MethodGet, path, first, "", in); rec.Code == http.StatusTooManyRequests {
+			t.Fatalf("limited after %d", i)
+		}
+	}
+	if rec := m.do(http.MethodGet, path, first, "", in); rec.Code != http.StatusTooManyRequests {
+		t.Errorf("request 61: %d", rec.Code)
+	}
+	if rec := m.do(http.MethodGet, path, second, "", in); rec.Code == http.StatusTooManyRequests {
+		t.Error("another user was limited")
+	}
+}

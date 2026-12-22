@@ -5,6 +5,7 @@ import (
 	"errors"
 	"time"
 
+	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 )
 
@@ -60,7 +61,11 @@ func (s *Service) unsureOfCluster(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return srv.ClusterID != "" && s.licence.ClusterIdentifier(ctx) == "", nil
+	unsure := srv.ClusterID != "" && s.licence.ClusterIdentifier(ctx) == ""
+	if unsure {
+		s.log.Warn("account link work skipped: the database cluster identifier cannot be read", "host", hostctx.TenantHostKey(ctx))
+	}
+	return unsure, nil
 }
 
 func (s *Service) sweepRegister(ctx context.Context) error {

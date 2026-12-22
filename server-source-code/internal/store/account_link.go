@@ -118,10 +118,19 @@ func (s *AccountLinkStore) Server(ctx context.Context) (*AccountLinkServer, erro
 	}, nil
 }
 
-// SaveRegistration stores a new credential while the link is still at expectedRevision. Links and queued revocations of any other client have already ended.
+// SaveRegistration stores a new credential while the link is still at expectedRevision. Links and queued revocations of any
+// other client have already ended, and so have all of them when the portal is another one.
 func (s *AccountLinkStore) SaveRegistration(ctx context.Context, expectedRevision int64, reg AccountLinkRegistration, audit AuditEntry) error {
 	now := pgtime.Now()
 	return s.tx(ctx, func(q *db.Queries) error {
+		keep := reg.ClientID
+		prev, err := q.GetAccountLinkServer(ctx)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		if err == nil && strOrEmpty(prev.PortalOrigin) != reg.PortalOrigin {
+			keep = ""
+		}
 		n, err := q.SaveAccountLinkRegistration(ctx, db.SaveAccountLinkRegistrationParams{
 			ClientID: reg.ClientID, ClientSecretEnc: reg.ClientSecretEnc, PortalOrigin: reg.PortalOrigin, ReturnOrigin: reg.ReturnOrigin,
 			Company: nilIfEmpty(reg.Company), ClusterID: nilIfEmpty(reg.ClusterID), ProofDueAt: pgtime.FromPtr(reg.ProofDueAt),
@@ -133,10 +142,10 @@ func (s *AccountLinkStore) SaveRegistration(ctx context.Context, expectedRevisio
 		if n != 1 {
 			return ErrAccountLinkChanged
 		}
-		if err := q.SetAccountLinkUsersReconnectExcept(ctx, db.SetAccountLinkUsersReconnectExceptParams{ClientID: reg.ClientID, Now: now}); err != nil {
+		if err := q.SetAccountLinkUsersReconnectExcept(ctx, db.SetAccountLinkUsersReconnectExceptParams{ClientID: keep, Now: now}); err != nil {
 			return err
 		}
-		if err := q.DeleteAccountLinkOutboxExcept(ctx, reg.ClientID); err != nil {
+		if err := q.DeleteAccountLinkOutboxExcept(ctx, keep); err != nil {
 			return err
 		}
 		return insertAuditLog(ctx, q, audit)

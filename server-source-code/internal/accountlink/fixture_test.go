@@ -63,10 +63,11 @@ func (m *memStore) SaveRegistration(ctx context.Context, rev int64, reg store.Ac
 		if c.server.Revision != rev || c.server.Status == store.AccountLinkCopied {
 			return store.ErrAccountLinkChanged
 		}
+		moved := c.server.PortalOrigin != reg.PortalOrigin
 		c.server = store.AccountLinkServer{Revision: rev + 1, Status: store.AccountLinkActive, ClientID: reg.ClientID, ClientSecretEnc: reg.ClientSecretEnc,
 			PortalOrigin: reg.PortalOrigin, Company: reg.Company, ClusterID: reg.ClusterID}
 		for _, l := range c.links {
-			if l.ClientID != reg.ClientID {
+			if moved || l.ClientID != reg.ClientID {
 				l.Status, l.AccountLinkTokens = store.AccountLinkReconnect, store.AccountLinkTokens{}
 			}
 		}

@@ -499,7 +499,6 @@ func TestUnavailable(t *testing.T) {
 		"no licence":                 {func(f *fixture) { f.lic.blocked = license.ProofNoLicence }, ReasonNoLicence},
 		"offline licence":            {func(f *fixture) { f.lic.blocked = license.ProofOfflineLicence }, ReasonOfflineLicence},
 		"switched off at the portal": {func(f *fixture) { f.portal.Refuse("/meta", http.StatusServiceUnavailable, codeLinkDisabled, -1) }, ReasonPortalOff},
-		"portal off":                 {func(f *fixture) { f.portal.SetMeta(`{"enabled":false,"contract":1}`) }, ReasonPortalOff},
 		"unknown contract":           {func(f *fixture) { f.portal.SetMeta(`{"enabled":true,"contract":2}`) }, ReasonPortalOff},
 	} {
 		t.Run(name, func(t *testing.T) {

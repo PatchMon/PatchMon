@@ -70,8 +70,14 @@ func TestInstallProofRefusals(t *testing.T) {
 		})
 	}
 	down := proofClient(t, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(502) })
-	if _, err := down.installProof(context.Background(), "t", "i"); !errors.Is(err, ErrProofUnavailable) {
-		t.Errorf("err = %v", err)
+	if _, err := down.installProof(context.Background(), "t", "i"); !errors.Is(err, ErrProofUnavailable) || !errors.Is(err, ErrProofServerError) {
+		t.Errorf("502: %v", err)
+	}
+	gone := httptest.NewServer(http.NotFoundHandler())
+	c := newClient(Config{ServerURL: gone.URL, Online: true, allowLocalHTTP: true})
+	gone.Close()
+	if _, err := c.installProof(context.Background(), "t", "i"); !errors.Is(err, ErrProofUnavailable) || errors.Is(err, ErrProofServerError) {
+		t.Errorf("no connection: %v", err)
 	}
 }
 
