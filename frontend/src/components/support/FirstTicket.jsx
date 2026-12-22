@@ -226,7 +226,6 @@ const Card = ({ joining, view, focus }) => {
 					for a new code: that one lets you in. A code from before they approve
 					does not. This page does not change by itself.
 				</p>
-				<Failure failure={failure} />
 				<SendCode joining={joining} waitMs={waitMs}>
 					Send me a new code
 				</SendCode>

@@ -92,6 +92,7 @@ import emailUnusable from "../fixtures/first-ticket/error-email-unusable.json";
 import expired from "../fixtures/first-ticket/error-expired.json";
 import joinsClosed from "../fixtures/first-ticket/error-joins-closed.json";
 import rateLimited from "../fixtures/first-ticket/error-rate-limited.json";
+import used from "../fixtures/first-ticket/error-used.json";
 import userChanged from "../fixtures/first-ticket/error-user-changed.json";
 import wrongCode from "../fixtures/first-ticket/error-wrong-code.json";
 import startAnswer from "../fixtures/first-ticket/start.json";
@@ -347,6 +348,46 @@ describe("the code", () => {
 		expect(screen.queryByLabelText("Code from the email")).toBeNull();
 		await press(AGAIN);
 		expect(await field()).toHaveValue("");
+	});
+
+	const after = (error, status) =>
+		supportEnrolmentAPI.confirm.mockImplementation(() => {
+			statusIs(status);
+			return Promise.reject(error);
+		});
+
+	it("starts afresh when a used code leaves nothing open", async () => {
+		statusIs(open(enrolling));
+		after(refusal(410, used), none);
+		renderPage();
+		await typeCode("123456");
+		await press("Confirm");
+		expect(await heading("Raise tickets here")).toBeInTheDocument();
+		expect(screen.getByRole("alert")).toHaveTextContent(
+			"This code can no longer be used. Ask for a new one below.",
+		);
+		expect(screen.queryByLabelText("Code from the email")).toBeNull();
+		await press(SEND);
+		expect(await field()).toHaveValue("");
+		expect(supportEnrolmentAPI.start).toHaveBeenCalledTimes(1);
+		expect(supportEnrolmentAPI.resend).not.toHaveBeenCalled();
+	});
+
+	it.each([
+		["a used code", refusal(410, used)],
+		["a lost answer", new Error("Network Error")],
+	])("shows the wait, and nothing against it, after %s", async (_n, error) => {
+		statusIs(open(enrolling));
+		after(error, awaitingOwner);
+		renderPage();
+		await typeCode("123456");
+		await press("Confirm");
+		expect(
+			await heading("Waiting for your company's main contact"),
+		).toHaveFocus();
+		expect(screen.queryByRole("alert")).toBeNull();
+		expect(screen.queryByLabelText("Code from the email")).toBeNull();
+		expect(await button(AGAIN)).toBeEnabled();
 	});
 
 	it("stays in the field through a short wait", async () => {
