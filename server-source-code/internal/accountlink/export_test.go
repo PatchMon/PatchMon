@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -39,6 +40,17 @@ func (f *TestFixture) Proof(ctx context.Context, userID string) *http.Cookie {
 }
 
 func (f *TestFixture) Who(ctx context.Context, userID string) Person { return f.who(ctx, userID) }
+
+func (f *TestFixture) SwitchPortalLinks(on bool) { f.s.cfg.PortalLinks = on }
+
+func (f *TestFixture) Scopes(ctx context.Context, userID string) string {
+	return strings.Join(f.row(ctx, userID).Scopes, " ")
+}
+
+// Refresh makes the next question to the portal ask what it offers.
+func (f *TestFixture) Refresh() { f.s.recheckMeta(); f.s.meta.known = false }
+
+func (f *TestFixture) RedisDump() string { return f.redis.Dump() }
 
 func (f *TestFixture) Advance(d time.Duration) { f.advance(d) }
 

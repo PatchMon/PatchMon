@@ -73,7 +73,7 @@ func TestAccountRoutesNeedASession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	links := accountlink.NewService(accountlink.Config{Enabled: true, MultiContext: true}, nil, nil, nil, nil, &hostctx.RedisResolver{}, nil)
+	links := accountlink.NewService(accountlink.Config{Enabled: true, MultiContext: true, PortalLinks: true}, nil, nil, nil, nil, &hostctx.RedisResolver{}, nil)
 	h := handler.NewAccountLinkHandler(links, nil, nil, nil, nil, nil, nil, true, nil)
 	entry := func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

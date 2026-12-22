@@ -30,6 +30,7 @@ func accountLinkRouter(t *testing.T, mode string) (*mcpRouter, string) {
 	t.Setenv("APP_ENV", "development")
 	t.Setenv("CORS_ORIGIN", "http://example.com")
 	t.Setenv("ACCOUNT_LINK", mode)
+	t.Setenv("ACCOUNT_LINK_PORTAL_LINKS", mode)
 	t.Setenv("ACCOUNT_LINK_URL", "https://portal.example.invalid")
 	cfg, err := config.Load()
 	if err != nil {
@@ -59,6 +60,7 @@ var accountLinkRoutes = []struct{ method, path string }{
 	{http.MethodPost, "/api/v1/account-link/cloud/start"},
 	{http.MethodPost, "/api/v1/account-link/cloud/complete"},
 	{http.MethodGet, "/api/v1/account-link/billing"},
+	{http.MethodPost, "/api/v1/account-link/portal-link"},
 }
 
 var supportRoutes = append([]struct{ method, path string }{
@@ -184,5 +186,24 @@ func TestSupportRoutesWhileOff(t *testing.T) {
 		if rec := m.do(rt.method, rt.path, admin, "", map[string]string{"X-Forwarded-Host": host}); rec.Code != http.StatusNotFound {
 			t.Errorf("%s %s: %d", rt.method, rt.path, rec.Code)
 		}
+	}
+}
+
+func TestPortalLinkRateLimit(t *testing.T) {
+	m, host := accountLinkRouter(t, "on")
+	_, first := m.user("superadmin")
+	_, second := m.user("superadmin")
+	in := map[string]string{"X-Forwarded-Host": host}
+	const path = "/api/v1/account-link/portal-link"
+	for i := range 10 {
+		if rec := m.do(http.MethodPost, path, first, `{}`, in); rec.Code == http.StatusTooManyRequests {
+			t.Fatalf("limited after %d", i)
+		}
+	}
+	if rec := m.do(http.MethodPost, path, first, `{}`, in); rec.Code != http.StatusTooManyRequests {
+		t.Errorf("request 11: %d", rec.Code)
+	}
+	if rec := m.do(http.MethodPost, path, second, `{}`, in); rec.Code == http.StatusTooManyRequests {
+		t.Error("another user was limited")
 	}
 }

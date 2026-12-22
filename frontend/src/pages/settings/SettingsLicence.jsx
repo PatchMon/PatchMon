@@ -43,6 +43,7 @@ import { useDialogFocus } from "../../components/ui/useDialogFocus";
 import LicenceLimitLink from "../../components/vulnerabilities/LicenceLimitLink";
 import { useAuth } from "../../contexts/AuthContext";
 import { useConfirm } from "../../contexts/ConfirmContext";
+import { PortalLinks } from "../../contexts/PortalLinksContext";
 import { useSettings } from "../../contexts/SettingsContext";
 import { useToast } from "../../contexts/ToastContext";
 import { useLicenceAccount } from "../../hooks/useLicenceAccount";
@@ -1249,7 +1250,7 @@ const PacksCard = ({ hosts, href, onBuy }) => (
 		<p className="text-sm text-secondary-700 dark:text-secondary-200">
 			Your plan includes {hosts} hosts. Add packs to cover more.
 		</p>
-		<PortalButton href={href} onClick={onBuy} primary>
+		<PortalButton href={href} screen="add_packs" onClick={onBuy} primary>
 			Add packs
 		</PortalButton>
 	</div>
@@ -1290,11 +1291,13 @@ const CloudPlan = ({ account, wait, canAddPacks }) => {
 				)}
 			</div>
 			{canAddPacks && (
-				<PacksCard
-					hosts={CLOUD_FREE_HOSTS}
-					href={account.linkTo("addPacks")}
-					onBuy={wait.start}
-				/>
+				<PortalLinks enabled={account.canManageBilling}>
+					<PacksCard
+						hosts={CLOUD_FREE_HOSTS}
+						href={account.linkTo("addPacks")}
+						onBuy={wait.start}
+					/>
+				</PortalLinks>
 			)}
 		</div>
 	);

@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"io"
+	"log/slog"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -53,8 +54,11 @@ func (people) EmailHeldByAnother(context.Context, string, string) (bool, error) 
 func (people) GetAuthState(context.Context, string, string) (*store.SessionAuthState, error) {
 	return &store.SessionAuthState{}, nil
 }
-func (people) GetByRole(context.Context, string) (*models.RolePermission, error) {
-	return &models.RolePermission{CanManageBilling: true, CanUseSupport: true}, nil
+
+type allowed struct{ noBilling, noSupport bool }
+
+func (a *allowed) GetByRole(context.Context, string) (*models.RolePermission, error) {
+	return &models.RolePermission{CanManageBilling: !a.noBilling, CanUseSupport: !a.noSupport}, nil
 }
 
 // site is the account link behind the real context middleware, with real assertions and no database.
@@ -63,6 +67,8 @@ type site struct {
 	t    *testing.T
 	h    http.Handler
 	priv ed25519.PrivateKey
+	may  allowed
+	logs syncBuffer
 	// between runs once, right after a browser was accepted.
 	between func()
 	// after runs once, right after the service has answered.
@@ -114,6 +120,12 @@ func (r raced) Attachment(t *accountlink.Transfer, who accountlink.Person, refer
 	return v, err
 }
 
+func (r raced) PortalLink(ctx context.Context, who accountlink.Person, screen, ref string) (string, error) {
+	v, err := r.Service.PortalLink(ctx, who, screen, ref)
+	r.answered()
+	return v, err
+}
+
 func newSite(t *testing.T) *site {
 	t.Helper()
 	pub, priv, err := ed25519.GenerateKey(nil)
@@ -132,7 +144,7 @@ func (s *site) serve(links *accountlink.Service, pub ed25519.PublicKey, rdb *red
 	states := store.NewPortalHandoffStore(&hostctx.RedisResolver{Default: rdb})
 	cfg := &config.Config{PortalHandoffPublicKeys: "k1=" + base64.RawURLEncoding.EncodeToString(pub), PortalHandoffIssuer: testIssuer, PortalHandoffURL: testIssuer + "/patchmon/handoff"}
 	portal := handler.NewPortalHandoffHandler(cfg, nil, states, nil, nil, nil, &handler.AuthHandler{}, nil)
-	h := handler.NewAccountLinkHandler(raced{links, s}, portal, states, people{}, people{}, people{}, s.Recorder(), true, nil)
+	h := handler.NewAccountLinkHandler(raced{links, s}, portal, states, people{}, people{}, &s.may, s.Recorder(), true, slog.New(slog.NewTextHandler(&s.logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
 	reg := hostctxtest.Registry(s.t, &hostctx.Entry{ID: "1", Slug: "a", Host: accountlink.TestHostA, DatabaseURL: "test", Aliases: []string{ownDomain}},
 		&hostctx.Entry{ID: "2", Slug: "b", Host: accountlink.TestHostB, DatabaseURL: "test"})
 	r := chi.NewRouter()
@@ -148,6 +160,7 @@ func (s *site) serve(links *accountlink.Service, pub ed25519.PublicKey, rdb *red
 	r.Post("/start", h.CloudStart)
 	r.Post("/complete", h.CloudComplete)
 	r.Get("/billing", h.Billing)
+	r.With(h.RequirePortalLinks).Post("/portal-link", h.PortalLink)
 	r.Get("/cover", h.SupportCover)
 	r.Get("/tickets", h.Tickets)
 	r.Get("/tickets/{reference}", h.Ticket)

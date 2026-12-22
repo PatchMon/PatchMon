@@ -842,6 +842,12 @@ export const accountLinkAPI = {
 			params: { page },
 			timeout: ACCOUNT_LINK_TIMEOUT_MS,
 		}),
+	portalLink: (screen, reference, signal) =>
+		api.post(
+			"/account-link/portal-link",
+			{ screen, ...(reference && { ref: reference }) },
+			{ timeout: ACCOUNT_LINK_TIMEOUT_MS, signal },
+		),
 	cloudStart: (returnPath, confirmEmail = null) =>
 		api.post("/account-link/cloud/start", {
 			return_path: returnPath,

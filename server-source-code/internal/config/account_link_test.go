@@ -66,3 +66,27 @@ func TestAccountLinkNeverFallsBackToTheProductionPortal(t *testing.T) {
 		}
 	}
 }
+
+func TestAccountLinkPortalLinksNeedBothSwitches(t *testing.T) {
+	for _, tc := range []struct {
+		link, portal string
+		want         bool
+	}{{"", "", false}, {"on", "", false}, {"on", "off", false}, {"", "on", false}, {"off", "on", false}, {"on", "on", true}} {
+		c := &Config{AccountLink: tc.link, AccountLinkPortalLinks: tc.portal}
+		if err := c.validateAccountLink(); err != nil || c.AccountLinkPortalLinksEnabled() != tc.want {
+			t.Errorf("%+v: %v, %v", tc, c.AccountLinkPortalLinksEnabled(), err)
+		}
+	}
+	if (&Config{AccountLink: "on", AccountLinkPortalLinks: "yes"}).validateAccountLink() == nil {
+		t.Error("an unknown value must be refused")
+	}
+	t.Setenv("ACCOUNT_LINK", "on")
+	t.Setenv("ACCOUNT_LINK_PORTAL_LINKS", " ON ")
+	t.Setenv("ENV_FILE", "/nonexistent")
+	t.Setenv("DATABASE_URL", "postgresql://u:p@127.0.0.1:1/x")
+	t.Setenv("JWT_SECRET", "config-test-secret-0123456789abcdef")
+	c, err := Load()
+	if err != nil || !c.AccountLinkPortalLinksEnabled() {
+		t.Errorf("from the environment: %v", err)
+	}
+}

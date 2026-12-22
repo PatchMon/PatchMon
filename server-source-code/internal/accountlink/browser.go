@@ -161,7 +161,8 @@ func (s *Service) Connect(ctx context.Context, req LinkRequest, cookie string) (
 	if err != nil {
 		return "", err
 	}
-	if l != nil && len(missingScopes(s.enabledScopes(ctx, req.Uses), l.Scopes)) == 0 {
+	scopes := s.enabledScopes(ctx, req.Uses)
+	if l != nil && len(missingScopes(s.withPortalLinks(ctx, scopes), l.Scopes)) == 0 {
 		return s.markBrowser(ctx, req, l)
 	}
 	key, err := s.link(ctx, req)
@@ -171,7 +172,7 @@ func (s *Service) Connect(ctx context.Context, req LinkRequest, cookie string) (
 	if l == nil || !portalAway(err) {
 		return "", err
 	}
-	if _, known := s.browserUntil(ctx, l, cookie); known == nil {
+	if _, known := s.browserUntil(ctx, l, cookie); known == nil && len(missingScopes(scopes, l.Scopes)) > 0 {
 		return "", err
 	}
 	// The assertion alone proves the person, so a portal that is away costs them only the new scopes.

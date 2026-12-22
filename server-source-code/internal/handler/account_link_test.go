@@ -99,6 +99,11 @@ func (f *fakeLinks) Link(ctx context.Context, req accountlink.LinkRequest) error
 	return f.linkErr
 }
 
+func (f *fakeLinks) PortalLinks(context.Context) bool { return false }
+func (f *fakeLinks) PortalLink(context.Context, accountlink.Person, string, string) (string, error) {
+	return "", accountlink.ErrUnavailable
+}
+func (f *fakeLinks) RecordPortalOpened(context.Context, accountlink.Actor, string) {}
 func (f *fakeLinks) CheckBrowser(_ context.Context, userID, _ string) (accountlink.Person, error) {
 	return accountlink.Person{UserID: userID, BrowserKey: "k"}, f.browserErr
 }

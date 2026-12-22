@@ -11,6 +11,7 @@ import PortalButton from "../../components/licence/PortalButton";
 import PurchaseWait from "../../components/licence/PurchaseWait";
 import RefusedRenewalNotice from "../../components/licence/RefusedRenewalNotice";
 import RegisterAction from "../../components/licence/RegisterAction";
+import { PortalLinks } from "../../contexts/PortalLinksContext";
 import { useToast } from "../../contexts/ToastContext";
 import { useLicenceAccount } from "../../hooks/useLicenceAccount";
 import { usePurchaseWait } from "../../hooks/usePurchaseWait";
@@ -69,7 +70,12 @@ const SettingsBilling = () => {
 	const buyPro = account.trialCanBuy && Boolean(installId);
 	const packsCard = (label) => (
 		<Card text="Packs are bought in the PatchMon portal, which opens in a new tab.">
-			<PortalButton href={linkTo("addPacks")} onClick={wait.start} primary>
+			<PortalButton
+				href={linkTo("addPacks")}
+				screen="add_packs"
+				onClick={wait.start}
+				primary
+			>
 				{label}
 			</PortalButton>
 		</Card>
@@ -134,34 +140,38 @@ const SettingsBilling = () => {
 				<PortalButton href={portalBaseURL(settings)} primary={!buyPro}>
 					Open in portal
 				</PortalButton>
-				<PortalButton href={linkTo("paymentMethods")}>
+				<PortalButton href={linkTo("paymentMethods")} screen="payment_methods">
 					Payment methods
 				</PortalButton>
-				<PortalButton href={linkTo("invoices")}>Invoices</PortalButton>
+				<PortalButton href={linkTo("invoices")} screen="invoices">
+					Invoices
+				</PortalButton>
 			</Card>
 		);
 	};
 
+	const linkable =
+		cloud && account.canManageBilling && settings?.billing_portal === true;
+
 	return (
-		<div className="flex flex-col gap-6">
-			<PlanPageTitle title="Billing" account={account} />
-			<RefusedRenewalNotice account={account} />
-			<PurchaseWait wait={wait} />
-			{billingCard()}
-			{entitlements && !account.settingsLoading && (
-				<HiddenWhileAway>
-					<AccountBilling
-						portalShowsBilling={entitlements.plan !== "cloud_free"}
-						licenceTermEnd={account.status?.licence?.term_end}
-						enabled={
-							cloud &&
-							account.canManageBilling &&
-							settings?.billing_portal === true
-						}
-					/>
-				</HiddenWhileAway>
-			)}
-		</div>
+		<PortalLinks enabled={linkable}>
+			<div className="flex flex-col gap-6">
+				<PlanPageTitle title="Billing" account={account} />
+				<RefusedRenewalNotice account={account} />
+				<PurchaseWait wait={wait} />
+				{billingCard()}
+				{entitlements && !account.settingsLoading && (
+					<HiddenWhileAway>
+						<AccountBilling
+							portalShowsBilling={entitlements.plan !== "cloud_free"}
+							licenceTermEnd={account.status?.licence?.term_end}
+							enabled={linkable}
+							invoicesHref={linkTo("invoices")}
+						/>
+					</HiddenWhileAway>
+				)}
+			</div>
+		</PortalLinks>
 	);
 };
 

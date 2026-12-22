@@ -145,7 +145,7 @@ const Progress = ({ value }) => {
 	);
 };
 
-const Failure = ({ composer, what, text, portalHref }) => {
+const Failure = ({ composer, what, text, portalHref, portalTicket }) => {
 	const toast = useToast();
 	const { error, unsure, lookFirst, submit } = composer;
 	const copy = async () => {
@@ -175,7 +175,13 @@ const Failure = ({ composer, what, text, portalHref }) => {
 					<Copy className="h-4 w-4" aria-hidden="true" />
 					Copy text
 				</button>
-				<PortalButton href={portalHref}>Open in portal</PortalButton>
+				<PortalButton
+					href={portalHref}
+					screen={portalTicket ? "ticket" : "raise_request"}
+					reference={portalTicket}
+				>
+					Open in portal
+				</PortalButton>
 			</div>
 		</div>
 	);
@@ -195,6 +201,7 @@ const ComposerForm = ({
 	submitLabel,
 	text,
 	portalHref,
+	portalTicket,
 	children,
 }) => {
 	const form = useRef(null);
@@ -231,6 +238,7 @@ const ComposerForm = ({
 			what={what}
 			text={text}
 			portalHref={portalHref}
+			portalTicket={portalTicket}
 		/>
 	);
 

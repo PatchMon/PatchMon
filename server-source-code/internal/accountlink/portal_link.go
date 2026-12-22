@@ -1,0 +1,124 @@
+package accountlink
+
+import (
+	"context"
+	"net/http"
+	"regexp"
+	"slices"
+	"strings"
+
+	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
+)
+
+const (
+	ScopePortalLink = "portal_link"
+
+	eventPortalOpened = "account_link_portal_opened"
+	limitPortalLinks  = "portal:"
+	portalLinkPath    = "/patchmon/link/open#"
+)
+
+var (
+	portalLinkToken = regexp.MustCompile(`^pmlo1_[A-Za-z0-9_-]{20,200}$`)
+	invoiceID       = regexp.MustCompile(`^[1-9]\d{0,17}$`)
+)
+
+// PortalScreen is one portal page that a signed-in link can open.
+type PortalScreen struct {
+	Uses Uses
+	ref  func(string) bool
+}
+
+var portalScreens = map[string]PortalScreen{
+	"payment_methods": {Uses: Uses{Billing: true}},
+	"invoices":        {Uses: Uses{Billing: true}},
+	"invoice":         {Uses: Uses{Billing: true}, ref: invoiceID.MatchString},
+	"add_packs":       {Uses: Uses{Billing: true}},
+	"support_plans":   {Uses: Uses{Billing: true}},
+	"raise_request":   {Uses: Uses{Support: true}},
+	"ticket":          {Uses: Uses{Support: true}, ref: ValidTicketReference},
+}
+
+// PortalScreenFor returns the screen when it exists and ref is one it can take.
+func PortalScreenFor(name, ref string) (PortalScreen, bool) {
+	screen, ok := portalScreens[name]
+	if !ok || (screen.ref == nil) != (ref == "") || (screen.ref != nil && !screen.ref(ref)) {
+		return PortalScreen{}, false
+	}
+	return screen, true
+}
+
+// Allows reports whether somebody with these uses may open the screen.
+func (p PortalScreen) Allows(u Uses) bool {
+	return (!p.Uses.Billing || u.Billing) && (!p.Uses.Support || u.Support)
+}
+
+func (s *Service) PortalLinks(ctx context.Context) bool { return s.Served(ctx) && s.cfg.PortalLinks }
+
+func (s *Service) offersPortalLinks(ctx context.Context) bool {
+	if !s.PortalLinks(ctx) {
+		return false
+	}
+	m, known := s.portalMeta(ctx)
+	return known && m.usable() && slices.Contains(m.Scopes, ScopePortalLink)
+}
+
+// withPortalLinks adds the portal link scope to what an exchange asks for. It is never shown as missing: nobody is sent to the
+// portal only to get it.
+func (s *Service) withPortalLinks(ctx context.Context, scopes []string) []string {
+	if len(missingScopes(scopes, nil)) == 0 || !s.offersPortalLinks(ctx) {
+		return scopes
+	}
+	return append(slices.Clone(scopes), ScopePortalLink)
+}
+
+func (s *Service) shownScopes(ctx context.Context, held []string) []string {
+	if !slices.Contains(held, ScopePortalLink) || s.offersPortalLinks(ctx) {
+		return held
+	}
+	return slices.DeleteFunc(slices.Clone(held), func(v string) bool { return v == ScopePortalLink })
+}
+
+type portalLinkAnswer struct {
+	URL string `json:"url"`
+}
+
+func (c *client) portalLink(ctx context.Context, access, screen, ref string) (portalLinkAnswer, error) {
+	in := map[string]string{"screen": screen}
+	if ref != "" {
+		in["ref"] = ref
+	}
+	var out portalLinkAnswer
+	err := c.postJSON(ctx, "/portal-links", bearer(access), in, &out)
+	return out, err
+}
+
+// PortalLink asks for an address that opens one portal screen with the person signed in. It works once and must never be logged,
+// stored or shared between requests, so this call goes past the cache and the shared work.
+func (s *Service) PortalLink(ctx context.Context, who Person, screen, ref string) (string, error) {
+	if _, ok := PortalScreenFor(screen, ref); !ok {
+		return "", refuse(codeInvalidRequest)
+	}
+	if _, _, err := s.linkFor(ctx, who, ScopePortalLink); err != nil {
+		return "", err
+	}
+	a, _, err := asPersonWith(ctx, s, who, ScopePortalLink, limitPortalLinks, func(ctx context.Context, access string) (portalLinkAnswer, error) {
+		return s.client.portalLink(ctx, access, screen, ref)
+	})
+	if hasCode(err, codeBillingRole) {
+		return "", ErrBillingRole
+	}
+	if err != nil {
+		return "", err
+	}
+	token, ok := strings.CutPrefix(a.URL, s.cfg.PortalOrigin+portalLinkPath)
+	if !ok || !portalLinkToken.MatchString(token) {
+		return "", &APIError{Status: http.StatusCreated, Code: codeInvalidAnswer}
+	}
+	return a.URL, nil
+}
+
+func (s *Service) RecordPortalOpened(ctx context.Context, who Actor, screen string) {
+	s.record(ctx, store.AuditEntry{Event: eventPortalOpened, ActorUserID: who.UserID, IPAddress: who.IPAddress, UserAgent: who.UserAgent, Success: true,
+		Metadata: map[string]any{"screen": screen}})
+}

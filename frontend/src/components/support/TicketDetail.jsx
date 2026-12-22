@@ -1,6 +1,7 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { Download, RefreshCw } from "lucide-react";
 import { useId, useState } from "react";
+import { useOpensSignedIn } from "../../contexts/PortalLinksContext";
 import { useToast } from "../../contexts/ToastContext";
 import { useDeadline } from "../../hooks/useDeadline";
 import { useTicketSend } from "../../hooks/useTicketSend";
@@ -166,6 +167,7 @@ const Reply = ({ draftId, meta, sender, reference, portalHref }) => {
 			text={content.body}
 			what="reply"
 			portalHref={portalHref}
+			portalTicket={reference}
 		>
 			<Field id={`${id}-body`} label="Reply" problem={problems.body}>
 				<textarea
@@ -185,7 +187,13 @@ const Reply = ({ draftId, meta, sender, reference, portalHref }) => {
 	);
 };
 
-const NoReply = ({ status, canRaise, portalHref }) => {
+const TicketButton = ({ reference, href }) => (
+	<PortalButton href={href} screen="ticket" reference={reference}>
+		Open in portal
+	</PortalButton>
+);
+
+const NoReply = ({ status, canRaise, reference, portalHref }) => {
 	const text = "text-sm text-secondary-700 dark:text-secondary-200";
 	// The other ticket may be one this person cannot see, so nothing here leads to it.
 	if (status === "merged") {
@@ -204,7 +212,7 @@ const NoReply = ({ status, canRaise, portalHref }) => {
 			<p className={text}>
 				You cannot reply to this ticket here. Open it in the portal.
 			</p>
-			<PortalButton href={portalHref}>Open in portal</PortalButton>
+			<TicketButton reference={reference} href={portalHref} />
 		</div>
 	);
 };
@@ -228,6 +236,8 @@ const Loaded = ({
 		link.connectedAs,
 		reference,
 	);
+	const replying = ticket.can_reply === true || drafting;
+	const signedIn = useOpensSignedIn("ticket");
 	const refresh = () => queryClient.invalidateQueries({ queryKey });
 	const meta = {
 		userId: link.userId,
@@ -271,6 +281,9 @@ const Loaded = ({
 						<span>Raised {formatDate(ticket.created_at)}</span>
 					)}
 				</div>
+				{signedIn && (replying || ticket.status === "closed") && (
+					<TicketButton reference={reference} href={portalHref} />
+				)}
 			</div>
 			{messages?.length > 0 && (
 				<ol className="flex flex-col gap-3" aria-label="Messages">
@@ -284,7 +297,7 @@ const Loaded = ({
 					))}
 				</ol>
 			)}
-			{ticket.can_reply === true || drafting ? (
+			{replying ? (
 				<Reply
 					draftId={draftId}
 					meta={meta}
@@ -296,6 +309,7 @@ const Loaded = ({
 				<NoReply
 					status={ticket.status}
 					canRaise={canRaise}
+					reference={reference}
 					portalHref={portalHref}
 				/>
 			)}

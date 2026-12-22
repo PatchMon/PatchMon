@@ -1,0 +1,378 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+	fireEvent,
+	render,
+	screen,
+	waitFor,
+	within,
+} from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const auth = vi.hoisted(() => ({ permissions: [], user: { id: "u1" } }));
+const settings = vi.hoisted(() => ({ value: {} }));
+
+vi.mock("../../contexts/AuthContext", () => ({
+	useAuth: () => ({
+		user: auth.user,
+		hasPermission: (p) => auth.permissions.includes(p),
+		userChanged: vi.fn(),
+		tenant: { host: "a.example.test" },
+	}),
+}));
+vi.mock("../../contexts/SettingsContext", () => ({
+	useSettings: () => ({ settings: settings.value }),
+}));
+vi.mock("../../contexts/ThemeContext", () => ({
+	useTheme: () => ({ isDark: false }),
+}));
+vi.mock("../../contexts/ToastContext", () => ({
+	useToast: () => ({ success: vi.fn(), error: vi.fn() }),
+}));
+vi.mock("../../components/CommunityLinks", () => ({
+	useCommunityLinks: () => ({ links: [] }),
+}));
+vi.mock("../../contexts/ConfirmContext", () => ({ useConfirm: () => vi.fn() }));
+vi.mock("../../utils/api", async (orig) => ({
+	...(await orig()),
+	licenseAPI: {
+		getEntitlements: vi.fn(),
+		getStatus: vi.fn(),
+		getSupport: vi.fn(),
+	},
+	accountLinkAPI: {
+		getStatus: vi.fn(),
+		getBilling: vi.fn(),
+		portalLink: vi.fn(),
+	},
+	supportTicketsAPI: { getCover: vi.fn(), list: vi.fn(), get: vi.fn() },
+}));
+
+import SettingsBilling from "../../pages/settings/SettingsBilling";
+import SettingsLicence from "../../pages/settings/SettingsLicence";
+import SettingsSupport from "../../pages/settings/SettingsSupport";
+import { accountLinkAPI, licenseAPI, supportTicketsAPI } from "../../utils/api";
+import ticketAnswer from "../fixtures/account-link/ticket.response.json";
+import listAnswer from "../fixtures/account-link/tickets.response.json";
+import known from "../fixtures/browser-proof/status-known.json";
+import linkOff from "../fixtures/browser-proof/status-link-off.json";
+import otherAddress from "../fixtures/browser-proof/status-other-address.json";
+import unknown from "../fixtures/browser-proof/status-unknown.json";
+import refusal from "../fixtures/portal-links/error-insufficient-scope.json";
+import answer from "../fixtures/portal-links/portal-link.json";
+import status from "../fixtures/portal-links/status.json";
+import { blankTab } from "../portalTab";
+
+const PORTAL = "https://portal.example.com";
+const go = (screen) =>
+	`${PORTAL}/patchmon/go/${screen}?workspace=a.example.test`;
+const REFERENCE = ticketAnswer.ticket.reference;
+const NOW = "2026-12-22T14:05:00Z";
+const ok = (data) => ({ data, headers: { date: NOW } });
+
+const invoice = {
+	id: "1042",
+	number: "INV-1042",
+	status: "issued",
+	issue_date: "2026-12-01",
+	due_date: "2026-12-31",
+	currency: "GBP",
+	amount: 12000,
+	mixed: false,
+	balance: 12000,
+};
+const billing = {
+	card: null,
+	direct_debit: false,
+	plan: { name: "PatchMon Cloud", renews_on: "2027-03-01", cycle: "annual" },
+	invoices: [invoice, { ...invoice, id: "x/1", number: "INV-ODD" }],
+	page: 1,
+	per_page: 20,
+	total: 2,
+	as_of: NOW,
+	stale: false,
+};
+
+let tabs;
+let client;
+const show = (
+	Page,
+	{ plan = "cloud_paid", cloud = true, search = "", state = "active" } = {},
+) => {
+	licenseAPI.getEntitlements.mockResolvedValue({
+		data: { state, cloud, plan },
+	});
+	client = new QueryClient();
+	return render(
+		<QueryClientProvider client={client}>
+			<MemoryRouter initialEntries={[`/${search}`]}>
+				<Page />
+			</MemoryRouter>
+		</QueryClientProvider>,
+	);
+};
+const link = (name) => screen.findByRole("link", { name });
+const settled = () => new Promise((resolve) => setTimeout(resolve, 30));
+
+// fireEvent.click returns false when the page took the click over from the link.
+const click = async (element, init) => {
+	await settled();
+	return fireEvent.click(element, init);
+};
+const wentTo = async (tab = 0) => {
+	await waitFor(() => expect(tabs[tab]?.went).toHaveLength(1));
+	return tabs[tab].went[0].href;
+};
+
+beforeEach(() => {
+	vi.resetAllMocks();
+	tabs = [];
+	auth.permissions = ["can_manage_billing", "can_use_support"];
+	settings.value = {
+		admin_mode: true,
+		billing_portal: true,
+		client_portal_url: PORTAL,
+	};
+	vi.spyOn(window, "open").mockImplementation(() => {
+		tabs.push(blankTab());
+		return tabs.at(-1);
+	});
+	licenseAPI.getStatus.mockResolvedValue({ data: {} });
+	licenseAPI.getSupport.mockResolvedValue({
+		data: { support_tier: "community" },
+	});
+	accountLinkAPI.getStatus.mockResolvedValue({ data: status });
+	accountLinkAPI.getBilling.mockResolvedValue(ok(billing));
+	accountLinkAPI.portalLink.mockResolvedValue({ data: answer });
+	supportTicketsAPI.getCover.mockResolvedValue(
+		ok({ ...listAnswer.support, unknown: false, as_of: NOW, stale: false }),
+	);
+	supportTicketsAPI.list.mockResolvedValue(
+		ok({ ...listAnswer, as_of: NOW, stale: false }),
+	);
+	supportTicketsAPI.get.mockResolvedValue(ok(ticketAnswer));
+});
+afterEach(() => vi.restoreAllMocks());
+
+const asked = () =>
+	accountLinkAPI.portalLink.mock.calls.map(([screen, reference]) => [
+		screen,
+		reference,
+	]);
+
+describe("signed-in links", () => {
+	it.each([
+		[
+			"Payment methods",
+			SettingsBilling,
+			{},
+			/^Payment methods/,
+			"payment_methods",
+		],
+		["Invoices", SettingsBilling, {}, /^Invoices/, "invoices"],
+		[
+			"Add packs on Billing",
+			SettingsBilling,
+			{ plan: "cloud_free" },
+			/^Add packs/,
+			"add_packs",
+		],
+		[
+			"Add packs on Licence",
+			SettingsLicence,
+			{ plan: "cloud_free" },
+			/^Add packs/,
+			"add_packs",
+		],
+	])("%s", async (_, Page, options, name, portalScreen) => {
+		show(Page, options);
+		const button = await link(name);
+		expect(await click(button)).toBe(false);
+		expect(await wentTo()).toBe(answer.url);
+		expect(asked()).toEqual([[portalScreen, undefined]]);
+	});
+
+	it("opens one invoice, and offers none without a usable number", async () => {
+		show(SettingsBilling);
+		const rows = within(await screen.findByRole("table"));
+		const links = await rows.findAllByRole("link");
+		expect(links).toHaveLength(1);
+		expect(links[0]).toHaveAccessibleName(
+			"Open in portal for invoice INV-1042 (opens in a new tab)",
+		);
+		expect(links[0]).toHaveAttribute("href", go("invoices"));
+		await click(links[0]);
+		await wentTo();
+		expect(asked()).toEqual([["invoice", "1042"]]);
+	});
+
+	it("opens one ticket", async () => {
+		show(SettingsSupport, {
+			plan: "cloud_free",
+			search: `?ticket=${REFERENCE}`,
+		});
+		await screen.findByRole("textbox", { name: "Reply" });
+		const buttons = await screen.findAllByRole("link", {
+			name: /^Open in portal/,
+		});
+		expect(buttons).toHaveLength(2);
+		await click(buttons[1]);
+		await wentTo();
+		expect(asked()).toEqual([["ticket", REFERENCE]]);
+	});
+
+	it("opens the request form when tickets are not shown here", async () => {
+		accountLinkAPI.getStatus.mockResolvedValue({
+			data: {
+				...status,
+				me: { ...status.me, scopes: ["plan", "billing", "portal_link"] },
+			},
+		});
+		show(SettingsSupport, { plan: "cloud_free" });
+		await click(await link(/^Raise a request/));
+		await wentTo();
+		expect(asked()).toEqual([["raise_request", undefined]]);
+	});
+
+	it("asks only on a click, and again for every click", async () => {
+		show(SettingsBilling);
+		const button = await link(/^Payment methods/);
+		fireEvent.mouseOver(button);
+		fireEvent.focus(button);
+		await settled();
+		expect(accountLinkAPI.portalLink).not.toHaveBeenCalled();
+		await click(button);
+		await click(button);
+		await wentTo(1);
+		expect(accountLinkAPI.portalLink).toHaveBeenCalledTimes(2);
+	});
+
+	it("keeps the address out of the page, the cache, storage and history", async () => {
+		const before = window.history.length;
+		const { container } = show(SettingsBilling);
+		await click(await link(/^Payment methods/));
+		await wentTo();
+		const cached = JSON.stringify([
+			client
+				.getQueryCache()
+				.getAll()
+				.map((q) => q.state),
+			client
+				.getMutationCache()
+				.getAll()
+				.map((m) => m.state),
+		]);
+		for (const text of [
+			container.innerHTML,
+			cached,
+			JSON.stringify(sessionStorage),
+			JSON.stringify(localStorage.setItem.mock?.calls ?? []),
+			window.location.href,
+		]) {
+			expect(text).not.toContain("pmlo1_");
+		}
+		expect(window.history.length).toBe(before);
+	});
+
+	it("leaves other kinds of click to the browser", async () => {
+		show(SettingsBilling);
+		const button = await link(/^Payment methods/);
+		for (const init of [
+			{ metaKey: true },
+			{ ctrlKey: true },
+			{ shiftKey: true },
+			{ altKey: true },
+			{ button: 1 },
+		]) {
+			expect(await click(button, init)).toBe(true);
+		}
+		expect(window.open).not.toHaveBeenCalled();
+	});
+});
+
+describe("when it cannot be used", () => {
+	it("follows the plain link when the browser blocks the tab", async () => {
+		window.open.mockReturnValue(null);
+		show(SettingsBilling);
+		const button = await link(/^Payment methods/);
+		expect(await click(button)).toBe(true);
+		expect(button).toHaveAttribute("href", go("payment-methods"));
+		expect(accountLinkAPI.portalLink).not.toHaveBeenCalled();
+	});
+
+	it("sends the tab to the plain page after a refusal, and looks at the link again", async () => {
+		accountLinkAPI.portalLink.mockRejectedValue(
+			Object.assign(new Error("409"), {
+				response: { status: 409, data: refusal, headers: {} },
+			}),
+		);
+		show(SettingsBilling);
+		const button = await link(/^Payment methods/);
+		await settled();
+		accountLinkAPI.getStatus.mockResolvedValue({ data: known });
+		await click(button);
+		expect(await wentTo()).toBe(go("payment-methods"));
+		await waitFor(() =>
+			expect(accountLinkAPI.getStatus).toHaveBeenCalledTimes(2),
+		);
+		await waitFor(() =>
+			expect(screen.queryByRole("link", { name: /invoice INV/ })).toBeNull(),
+		);
+		expect(await click(button)).toBe(true);
+	});
+
+	it.each([
+		["linked before portal links", known],
+		["an unknown browser", unknown],
+		["the customer's own domain", otherAddress],
+		["the link switched off", linkOff],
+	])("shows the plain links only: %s", async (_, data) => {
+		accountLinkAPI.getStatus.mockResolvedValue({ data });
+		show(SettingsBilling);
+		const button = await link(/^Payment methods/);
+		expect(await click(button)).toBe(true);
+		expect(button).toHaveAttribute("href", go("payment-methods"));
+		expect(screen.queryByRole("link", { name: /invoice INV/ })).toBeNull();
+		expect(window.open).not.toHaveBeenCalled();
+	});
+
+	it("shows no button of its own on a ticket", async () => {
+		accountLinkAPI.getStatus.mockResolvedValue({ data: known });
+		show(SettingsSupport, {
+			plan: "cloud_free",
+			search: `?ticket=${REFERENCE}`,
+		});
+		await screen.findByRole("textbox", { name: "Reply" });
+		await settled();
+		expect(
+			screen.getAllByRole("link", { name: /^Open in portal/ }),
+		).toHaveLength(1);
+	});
+
+	it("needs the permission behind the page it opens", async () => {
+		auth.permissions = ["can_manage_license", "can_use_support"];
+		supportTicketsAPI.getCover.mockResolvedValue(
+			ok({
+				...listAnswer.support,
+				unknown: false,
+				used: 9,
+				over: 3,
+				as_of: NOW,
+				stale: false,
+			}),
+		);
+		show(SettingsSupport, { plan: "cloud_free" });
+		const plans = await link(/^See support plans/);
+		expect(await click(plans)).toBe(true);
+		expect(plans).toHaveAttribute("href", go("support-plans"));
+		expect(window.open).not.toHaveBeenCalled();
+	});
+
+	it("asks nothing on a self-hosted server", async () => {
+		settings.value = { client_portal_url: PORTAL };
+		show(SettingsBilling, { cloud: false, plan: "pro" });
+		expect(await click(await link(/^Payment methods/))).toBe(true);
+		expect(accountLinkAPI.getStatus).not.toHaveBeenCalled();
+		expect(window.open).not.toHaveBeenCalled();
+	});
+});

@@ -22,6 +22,8 @@ func mountAccountLink(r chi.Router, h *handler.AccountLinkHandler, rdb *hostctx.
 	})
 	r.With(h.RequireServed, h.RequireSession, middleware.RequirePermission("can_manage_billing", permissions), middleware.RateLimitPerUser(rdb, "account-link-billing", 60, time.Minute)).
 		Get("/account-link/billing", h.Billing)
+	r.With(h.RequirePortalLinks, h.RequireSession, middleware.RequireAnyPermission(permissions, "can_manage_billing", "can_use_support"), middleware.RequireSameOrigin,
+		middleware.RateLimitPerUser(rdb, "account-link-portal", 10, 15*time.Minute)).Post("/account-link/portal-link", h.PortalLink)
 	support := middleware.RequirePermission("can_use_support", permissions)
 	reads := middleware.RateLimitPerUser(rdb, "support-read", 60, time.Minute)
 	r.With(h.RequireServed, support, reads).Get("/support/cover", h.SupportCover)

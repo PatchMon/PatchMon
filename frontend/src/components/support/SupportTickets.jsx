@@ -24,6 +24,7 @@ import BrowserProof from "../licence/BrowserProof";
 import ConnectAccount from "../licence/ConnectAccount";
 import Panel from "../licence/Panel";
 import PortalButton from "../licence/PortalButton";
+import PortalLink from "../licence/PortalLink";
 import NewTicket from "./NewTicket";
 import TicketDetail from "./TicketDetail";
 import TicketList from "./TicketList";
@@ -101,16 +102,14 @@ const SupportTickets = ({
 	}, [here]);
 
 	const plansLink = plansHref ? (
-		<a
+		<PortalLink
 			href={plansHref}
-			target="_blank"
-			rel="noopener noreferrer"
+			screen="support_plans"
 			onClick={onPlans}
 			className="underline hover:no-underline"
 		>
 			See support plans
-			<span className="sr-only"> (opens in a new tab)</span>
-		</a>
+		</PortalLink>
 	) : null;
 	const cover = link.status?.available === true ? link.cover : undefined;
 	const portalCard = (
@@ -120,7 +119,7 @@ const SupportTickets = ({
 			plansLink={plansLink}
 			note="Tickets are raised in the PatchMon portal."
 		>
-			<PortalButton href={raiseHref} primary>
+			<PortalButton href={raiseHref} screen="raise_request" primary>
 				Raise a request
 			</PortalButton>
 		</TicketsCard>

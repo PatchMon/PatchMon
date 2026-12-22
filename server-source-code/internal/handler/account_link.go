@@ -43,6 +43,7 @@ type accountLinkService interface {
 	Attachment(t *accountlink.Transfer, who accountlink.Person, reference, id string) (*accountlink.Attachment, error)
 	NeedsLink(ctx context.Context, userID string, uses accountlink.Uses) (bool, error)
 	Link(ctx context.Context, req accountlink.LinkRequest) error
+	portalLinkService
 	CheckBrowser(ctx context.Context, userID, cookie string) (accountlink.Person, error)
 	StillKnown(ctx context.Context, who accountlink.Person) error
 	Connect(ctx context.Context, req accountlink.LinkRequest, cookie string) (proof string, err error)

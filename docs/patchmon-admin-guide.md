@@ -582,7 +582,7 @@ Signing in to PatchMon with **Continue with your PatchMon account** normally cou
 
 - The 180 days start when you come back from the portal. Using PatchMon does not extend them.
 - Your password, two-factor authentication, SSO and the way you sign in to PatchMon stay as they are.
-- The buttons that open the client portal work in every browser.
+- The buttons that open the client portal work in every browser. Some sign you in there, but only in a browser that is remembered: see [Portal buttons that sign you in](#portal-buttons-that-sign-you-in).
 
 These end it in every browser before the 180 days are over:
 
@@ -595,6 +595,35 @@ These end it in every browser before the 180 days are over:
 **Shared computers.** Signing out of PatchMon does not end it. Anybody who can sign in to PatchMon as you in that browser then sees your billing and tickets without going through the portal. On a computer you share, use a private window and close it when you have finished.
 
 **Your own domain.** If your workspace also opens at a domain of your own, billing details and tickets are shown only at the workspace's main address. At your own domain, the Billing and Support pages have a button that opens the same page at the main address, where you may have to sign in.
+
+##### Portal buttons that sign you in {#portal-buttons-that-sign-you-in}
+
+This applies only to PatchMon Cloud, and only where it is switched on. Then these open their page of the client portal in a new tab with you already signed in there:
+
+| Page | What opens signed in |
+|---|---|
+| Billing | **Payment methods**, **Invoices**, **Add packs**, and **Open in portal** beside each invoice |
+| Support | **Raise a request**, **See support plans** or **Add support**, and **Open in portal** on a ticket |
+| Licence | **Add packs** |
+
+The other portal buttons, such as **Open in portal** on the Billing page itself, open the portal as usual.
+
+It works only when all of these are true. Otherwise the same button opens the portal as usual, where you sign in yourself, so it always leads somewhere:
+
+- Your PatchMon account is connected, and PatchMon knows this browser: see [Once in each browser](#once-in-each-browser). At your own domain the buttons open the portal as usual.
+- You connected after this was switched on. If you were connected before, nothing asks you to do it again: it starts the next time you press **Connect** or **Continue to the portal**, or sign in to PatchMon with **Continue with your PatchMon account**.
+- You have `can_manage_billing` for billing, packs and support plans, or `can_use_support` for requests and tickets.
+- The portal answers within a few seconds, and you have not pressed these buttons many times in a short while.
+
+**When the portal still asks you something**
+
+| The portal asks | Why |
+|---|---|
+| To sign in | The portal does not remember this browser. It has its own list of browsers, and forgets one sooner than PatchMon does, or when you sign out of the portal |
+| For a code sent to your email | You are changing something, such as a payment method, or opening a page that shows more than your PatchMon workspace, such as an invoice that also covers other services |
+| Whether to go on as somebody else | You are signed in to the portal with another account in this browser |
+
+Each press makes a new address that works once and only for a short time. To open the page again, press the button again. A middle click, or a click with a key held down to choose where the link opens, opens the portal as usual.
 
 ##### Waiting for confirmation {#waiting-for-confirmation}
 

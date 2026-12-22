@@ -14,6 +14,7 @@ import PurchaseWait from "../../components/licence/PurchaseWait";
 import RefusedRenewalNotice from "../../components/licence/RefusedRenewalNotice";
 import SupportTickets from "../../components/support/SupportTickets";
 import { LockedCard } from "../../components/support/TicketsCard";
+import { PortalLinks } from "../../contexts/PortalLinksContext";
 import { useLicenceAccount } from "../../hooks/useLicenceAccount";
 import { usePurchaseWait } from "../../hooks/usePurchaseWait";
 import { licenseSupportQuery } from "../../queries/pageQueries";
@@ -135,6 +136,7 @@ const SettingsSupport = () => {
 				<LockedCard text={text}>
 					<PortalButton
 						href={linkTo("supportPlans")}
+						screen="support_plans"
 						onClick={account.unregistered ? undefined : wait.start}
 						primary
 					>
@@ -163,13 +165,15 @@ const SettingsSupport = () => {
 	};
 
 	return (
-		<div className="flex flex-col gap-6">
-			<PlanPageTitle title="Support" account={account} />
-			<RefusedRenewalNotice account={account} />
-			<PurchaseWait wait={wait} />
-			{requests()}
-			<HelpLinks />
-		</div>
+		<PortalLinks enabled={account.cloud && account.canUseSupport}>
+			<div className="flex flex-col gap-6">
+				<PlanPageTitle title="Support" account={account} />
+				<RefusedRenewalNotice account={account} />
+				<PurchaseWait wait={wait} />
+				{requests()}
+				<HelpLinks />
+			</div>
+		</PortalLinks>
 	);
 };
 

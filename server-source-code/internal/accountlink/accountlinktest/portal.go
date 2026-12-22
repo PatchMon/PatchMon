@@ -58,6 +58,7 @@ type Portal struct {
 	cut        int
 	done       map[string]bool
 	early      bool
+	links      portalLinks
 }
 
 func New(t testing.TB) *Portal {
@@ -204,6 +205,7 @@ func (p *Portal) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	p.mu.Lock()
 	p.calls[path]++
+	p.links.note(path, body)
 	hang, slow, early := p.hang[path], p.slow, p.early
 	p.mu.Unlock()
 	if slow != nil && slow(r) {
@@ -245,7 +247,7 @@ func (p *Portal) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			id, p.secrets[id], strings.TrimPrefix(body["proof"], "pmip1_"))
 		return
 	}
-	if path == "/billing" || strings.HasPrefix(path, "/tickets") {
+	if path == "/billing" || strings.HasPrefix(path, "/tickets") || path == portalLinksPath {
 		p.person(w, r, path, up)
 		return
 	}
@@ -293,11 +295,16 @@ func (p *Portal) person(w http.ResponseWriter, r *http.Request, path string, up 
 	if path == "/billing" {
 		need = "billing"
 	}
+	if path == portalLinksPath {
+		need = "portal_link"
+	}
 	if !strings.Contains(" "+scope+" ", " "+need+" ") {
 		refuseWith(w, http.StatusForbidden, "insufficient_scope", "")
 		return
 	}
 	switch {
+	case path == portalLinksPath:
+		p.links.answer(w, p.srv.URL)
 	case path == "/billing":
 		_, _ = w.Write([]byte(billingAnswer))
 	case r.Method == http.MethodPost:

@@ -1,4 +1,5 @@
 import { RefreshCw } from "lucide-react";
+import { useOpensSignedIn } from "../../contexts/PortalLinksContext";
 import {
 	accountLinkErrorText,
 	formatBillingDate,
@@ -6,8 +7,10 @@ import {
 } from "../../utils/accountLink";
 import { humaniseIdentifier } from "../../utils/humanise";
 import { formatLicenceDate } from "../../utils/licenceDisplay";
+import { isInvoiceId } from "../../utils/portalOpen";
 import TableShell from "../ui/TableShell";
 import { LicencePageError } from "./LicencePageState";
+import PortalLink from "./PortalLink";
 import StaleNotice from "./StaleNotice";
 
 const MAX_PAGE = 100;
@@ -126,7 +129,20 @@ const TD =
 	"px-3 sm:px-4 py-2 whitespace-nowrap text-sm text-secondary-900 dark:text-white";
 const NOTE = "block text-xs text-secondary-600 dark:text-secondary-300";
 
-const InvoiceList = ({ invoices }) => {
+const InvoiceLink = ({ id, number, href, className = "" }) =>
+	isInvoiceId(id) && (
+		<PortalLink
+			href={href}
+			screen="invoice"
+			reference={id}
+			className={`text-sm font-medium text-primary-600 hover:underline dark:text-primary-400 ${className}`}
+		>
+			Open in portal<span className="sr-only"> for invoice {number}</span>
+		</PortalLink>
+	);
+
+const InvoiceList = ({ invoices, href }) => {
+	const signedIn = useOpensSignedIn("invoice");
 	const rows = invoices.map((invoice) => ({
 		id: invoice.id,
 		...invoiceView(invoice),
@@ -142,6 +158,11 @@ const InvoiceList = ({ invoices }) => {
 									{label}
 								</th>
 							))}
+							{signedIn && (
+								<th scope="col" className={TH}>
+									<span className="sr-only">Portal</span>
+								</th>
+							)}
 						</tr>
 					</thead>
 					<tbody className="bg-white dark:bg-secondary-800 divide-y divide-secondary-200 dark:divide-secondary-600">
@@ -159,6 +180,11 @@ const InvoiceList = ({ invoices }) => {
 										{row.status.label}
 									</span>
 								</td>
+								{signedIn && (
+									<td className={TD}>
+										<InvoiceLink id={row.id} number={row.number} href={href} />
+									</td>
+								)}
 							</tr>
 						))}
 					</tbody>
@@ -182,6 +208,14 @@ const InvoiceList = ({ invoices }) => {
 						<p className="text-sm text-secondary-600 dark:text-secondary-300">
 							Date: {row.issued}. Due: {row.due}.
 						</p>
+						{signedIn && (
+							<InvoiceLink
+								id={row.id}
+								number={row.number}
+								href={href}
+								className="inline-flex min-h-[44px] w-fit items-center"
+							/>
+						)}
 					</li>
 				))}
 			</ul>
@@ -194,7 +228,7 @@ const pageCount = (data) =>
 		? Math.min(Math.max(Math.ceil(data.total / data.per_page), 1), MAX_PAGE)
 		: 1;
 
-const Invoices = ({ query, summary, page, onPage }) => {
+const Invoices = ({ query, summary, page, onPage, href }) => {
 	const { data, error, isFetching } = query;
 	const pages = pageCount(data ?? summary);
 	const invoices = data?.invoices ?? [];
@@ -228,7 +262,7 @@ const Invoices = ({ query, summary, page, onPage }) => {
 					{page === 1 ? "No invoices yet." : "No invoices on this page."}
 				</p>
 			)}
-			{invoices.length > 0 && <InvoiceList invoices={invoices} />}
+			{invoices.length > 0 && <InvoiceList invoices={invoices} href={href} />}
 			{(pages > 1 || page > 1) && (
 				<nav
 					aria-label="Invoice pages"
@@ -268,7 +302,7 @@ const oldestStale = (queries) =>
 		.map((q) => q.data.as_of)
 		.sort()[0];
 
-const BillingFigures = ({ link, licenceTermEnd }) => {
+const BillingFigures = ({ link, licenceTermEnd, invoicesHref }) => {
 	const { status, summary, invoices, waitMs, refetchBilling, page, setPage } =
 		link;
 	const { data } = summary;
@@ -343,7 +377,13 @@ const BillingFigures = ({ link, licenceTermEnd }) => {
 					</p>
 				)}
 			</section>
-			<Invoices query={invoices} summary={data} page={page} onPage={setPage} />
+			<Invoices
+				query={invoices}
+				summary={data}
+				page={page}
+				onPage={setPage}
+				href={invoicesHref}
+			/>
 		</>
 	);
 };

@@ -56,6 +56,7 @@ const RefusedRenewalNotice = ({ account }) => {
 					href={
 						billedElsewhere ? linkTo("raiseRequest") : portalBaseURL(settings)
 					}
+					screen={billedElsewhere ? "raise_request" : undefined}
 				>
 					{billedElsewhere ? "Raise a request" : "Open the portal"}
 				</PortalButton>

@@ -62,8 +62,13 @@ func (s *Service) linkFor(ctx context.Context, who Person, scope string) (*store
 	return l, install, err
 }
 
-// asPerson runs a repeatable call with the user's token, proving again or refreshing once when the portal asks for it.
 func asPerson[T any](ctx context.Context, s *Service, who Person, scope string, call func(context.Context, string) (T, error)) (T, *personToken, error) {
+	return asPersonWith(ctx, s, who, scope, "", call)
+}
+
+// asPersonWith runs a repeatable call with the user's token, proving again or refreshing once when the portal asks for it.
+// A limit that belongs to one kind of call only is kept under its own name in limit, so that it does not stop the person's other calls.
+func asPersonWith[T any](ctx context.Context, s *Service, who Person, scope, limit string, call func(context.Context, string) (T, error)) (T, *personToken, error) {
 	var zero T
 	t, err := s.token(ctx, who, "")
 	if err != nil {
@@ -71,6 +76,11 @@ func asPerson[T any](ctx context.Context, s *Service, who Person, scope string, 
 	}
 	if err := s.heldBack(ctx, t.link.GrantID); err != nil {
 		return zero, t, err
+	}
+	if limit != "" {
+		if err := s.heldBack(ctx, limit+t.link.GrantID); err != nil {
+			return zero, t, err
+		}
 	}
 	v, err := call(ctx, t.access)
 	if hasCode(err, codeProofRequired) {
@@ -86,7 +96,7 @@ func asPerson[T any](ctx context.Context, s *Service, who Person, scope string, 
 		v, err = call(ctx, t.access)
 	}
 	if err != nil {
-		s.holdBack(ctx, t.link.GrantID, err)
+		s.holdBack(ctx, limit+t.link.GrantID, err)
 		return zero, t, s.settle(ctx, t, scope, err)
 	}
 	return v, t, nil
@@ -307,6 +317,7 @@ func (s *Service) link(ctx context.Context, req LinkRequest) (browserKey string,
 	if len(missingScopes(scopes, nil)) == 0 {
 		return "", ErrUnavailable
 	}
+	scopes = s.withPortalLinks(ctx, scopes)
 	if req.BrowserKey == "" {
 		req.BrowserKey = rand.Text()
 	}
@@ -389,5 +400,5 @@ func (s *Service) NeedsLink(ctx context.Context, userID string, uses Uses) (bool
 	if l != nil && s.live(srv, l) {
 		held = l.Scopes
 	}
-	return len(missingScopes(s.enabledScopes(ctx, uses), held)) > 0, nil
+	return len(missingScopes(s.withPortalLinks(ctx, s.enabledScopes(ctx, uses)), held)) > 0, nil
 }

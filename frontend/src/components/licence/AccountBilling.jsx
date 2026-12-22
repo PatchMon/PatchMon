@@ -6,7 +6,12 @@ import BrowserProof from "./BrowserProof";
 import ConnectAccount from "./ConnectAccount";
 import Panel from "./Panel";
 
-const AccountBilling = ({ enabled, licenceTermEnd, portalShowsBilling }) => {
+const AccountBilling = ({
+	enabled,
+	licenceTermEnd,
+	portalShowsBilling,
+	invoicesHref,
+}) => {
 	const link = useAccountLink(enabled);
 	const { view, status, checking } = link;
 	const hadFigures = useRef(false);
@@ -73,7 +78,13 @@ const AccountBilling = ({ enabled, licenceTermEnd, portalShowsBilling }) => {
 				/>
 			);
 		case "figures":
-			return <BillingFigures link={link} licenceTermEnd={licenceTermEnd} />;
+			return (
+				<BillingFigures
+					link={link}
+					licenceTermEnd={licenceTermEnd}
+					invoicesHref={invoicesHref}
+				/>
+			);
 		default:
 			return null;
 	}

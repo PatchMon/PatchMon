@@ -119,6 +119,7 @@ type Config struct {
 	PortalOrigin   string
 	ProductVersion string
 	WeakKey        string
+	PortalLinks    bool
 	HTTP           *http.Client
 	Contexts       func() int
 }
@@ -127,6 +128,7 @@ func ConfigFrom(cfg *config.Config, registry *hostctx.Registry) Config {
 	return Config{
 		Enabled: cfg.AccountLinkEnabled(), MultiContext: registry != nil, Contexts: func() int { return len(registry.ListHosts()) }, HandoffReady: cfg.PortalHandoffConfigured(),
 		PortalOrigin: cfg.AccountLinkBaseURL(), ProductVersion: cfg.Version, WeakKey: util.WeakKeyWarning(),
+		PortalLinks: cfg.AccountLinkPortalLinksEnabled(),
 	}
 }
 
@@ -365,7 +367,7 @@ func (s *Service) showPerson(ctx context.Context, me *PersonStatus, l *store.Acc
 	}
 	me.Browser, me.BrowserUntil, me.As = BrowserKnown, &until, &l.ContactEmail
 	if me.Status == store.AccountLinkLinked {
-		me.Scopes = l.Scopes
+		me.Scopes = s.shownScopes(ctx, l.Scopes)
 	}
 	return nil
 }

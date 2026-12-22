@@ -180,6 +180,8 @@ type Config struct {
 
 	AccountLink    string
 	AccountLinkURL string
+	// AccountLinkPortalLinks switches on signed-in portal links; it does nothing without AccountLink.
+	AccountLinkPortalLinks string
 
 	// SSG (SCAP Security Guide) content directory for compliance scanning
 	SSGContentDir string
@@ -283,8 +285,9 @@ func Load() (*Config, error) {
 		PortalHandoffIssuer:     strings.TrimSpace(getEnv("PORTAL_HANDOFF_ISSUER", "")),
 		PortalHandoffURL:        strings.TrimSpace(getEnv("PORTAL_HANDOFF_URL", "")),
 
-		AccountLink:    strings.ToLower(strings.TrimSpace(getEnv("ACCOUNT_LINK", ""))),
-		AccountLinkURL: strings.TrimSpace(getEnv("ACCOUNT_LINK_URL", "")),
+		AccountLink:            strings.ToLower(strings.TrimSpace(getEnv("ACCOUNT_LINK", ""))),
+		AccountLinkURL:         strings.TrimSpace(getEnv("ACCOUNT_LINK_URL", "")),
+		AccountLinkPortalLinks: strings.ToLower(strings.TrimSpace(getEnv("ACCOUNT_LINK_PORTAL_LINKS", ""))),
 
 		SSGContentDir:         getEnv("SSG_CONTENT_DIR", "./ssg-content"),
 		AdminMode:             getEnv("ADMIN_MODE", "") == "on",

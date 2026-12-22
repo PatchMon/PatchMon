@@ -25,6 +25,10 @@ func (c *Config) AccountLinkEnabled() bool {
 	return c != nil && c.AccountLink == "on"
 }
 
+func (c *Config) AccountLinkPortalLinksEnabled() bool {
+	return c.AccountLinkEnabled() && c.AccountLinkPortalLinks == "on"
+}
+
 // AccountLinkBaseURL is the portal origin the account link calls; ACCOUNT_LINK_URL is for test servers.
 func (c *Config) AccountLinkBaseURL() string {
 	if c != nil && c.AccountLinkURL != "" {
@@ -38,6 +42,11 @@ func (c *Config) validateAccountLink() error {
 	case "", "off", "on":
 	default:
 		return fmt.Errorf("ACCOUNT_LINK must be on or off")
+	}
+	switch c.AccountLinkPortalLinks {
+	case "", "off", "on":
+	default:
+		return fmt.Errorf("ACCOUNT_LINK_PORTAL_LINKS must be on or off")
 	}
 	if c.AccountLinkURL == "" {
 		if u, err := url.Parse(c.PortalHandoffURL); c.AccountLinkEnabled() && c.PortalHandoffURL != "" && (err != nil || u.Scheme != "https") {
