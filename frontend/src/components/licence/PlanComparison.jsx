@@ -1,4 +1,5 @@
 import {
+	countText,
 	formatLicenceDate,
 	isInactiveState,
 	visibleLimits,
@@ -60,7 +61,7 @@ export const PLAN_ROWS = [
 		cells: {
 			community: "Locked",
 			registered: "Locked",
-			pro: "With Priority Support",
+			pro: "Sold separately, needs Priority Support",
 		},
 	},
 	{
@@ -116,8 +117,6 @@ export const planUsage = (status) => {
 	}
 	return notes;
 };
-
-const number = (n) => Number(n).toLocaleString("en-GB");
 
 export const LOOKUPS_POOL = "pmvas_lookups_month";
 
@@ -187,7 +186,7 @@ export const planCells = (status) => {
 	if (live) cells.live = (live.limit ?? 0) > 0 ? "On" : "Off";
 	const pool = lookupsPool(status);
 	if (pool) {
-		if (pool.included != null) cells.lookups = number(pool.included);
+		if (pool.included != null) cells.lookups = countText(pool.included);
 		else if (pool.unlimited) cells.lookups = "No monthly limit";
 	}
 	cells.cve = cveCell(plan, limit("pmvas"), limit("pmvas_scans_day"));
@@ -206,14 +205,15 @@ const lookupsNote = (pool) => {
 		return [{ text: "No usage reported yet", over: false }];
 	const text =
 		pool.included != null
-			? `${number(pool.used)} of ${number(pool.included)} used`
-			: `${number(pool.used)} used`;
+			? `${countText(pool.used)} of ${countText(pool.included)} used`
+			: `${countText(pool.used)} used`;
 	const reset = pool.reset_at
 		? `, resets ${formatLicenceDate(pool.reset_at)}`
 		: "";
 	const overBy = pool.over_by ?? 0;
 	const notes = [{ text: `${text}${reset}`, over: overBy > 0 }];
-	if (overBy > 0) notes.push({ text: `Over by ${number(overBy)}`, over: true });
+	if (overBy > 0)
+		notes.push({ text: `Over by ${countText(overBy)}`, over: true });
 	return notes;
 };
 

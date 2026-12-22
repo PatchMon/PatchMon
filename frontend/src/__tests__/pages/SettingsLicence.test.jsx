@@ -8,7 +8,7 @@ import {
 	within,
 } from "@testing-library/react";
 import { MemoryRouter, useLocation } from "react-router-dom";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import SettingsLicence, {
 	claimConfirmOptions,
 	claimFromHash,
@@ -208,7 +208,7 @@ describe("SettingsLicence states", () => {
 			"Support",
 			"Unlocked on 25 hosts, 1 scan a day",
 			"Packs of 10 hosts, unlimited scans",
-			"With Priority Support",
+			"Sold separately, needs Priority Support",
 			"Standard or Priority",
 		]) {
 			expect(screen.getAllByText(text).length).toBeGreaterThan(0);
@@ -420,7 +420,7 @@ describe("SettingsLicence states", () => {
 		expect(screen.queryByText("CVE live updates: Off")).toBeNull();
 		expect(screen.getByText("Included usage")).toBeInTheDocument();
 		expect(screen.getByText("Second pool")).toBeInTheDocument();
-		expect(screen.queryByText("100000 included each month")).toBeNull();
+		expect(screen.queryByText("100,000 included each month")).toBeNull();
 	});
 
 	it("shows the licence label as a coloured badge in place of the plan key", async () => {
@@ -1114,6 +1114,106 @@ describe("SettingsLicence states", () => {
 		expect(
 			screen.queryByRole("button", { name: "Remove licence" }),
 		).not.toBeInTheDocument();
+	});
+
+	describe("on Cloud, with no room beside the values", () => {
+		const cloudStatus = (extra = {}) => ({
+			...base,
+			state: "active",
+			source: "provisioned",
+			managed: true,
+			licence: { ...licence, plan: "cloud_free" },
+			seats: { ...base.seats, active_hosts_30d: 0, max_hosts: 10 },
+			...extra,
+		});
+		const limit = (key, label, value, used, extra) => ({
+			key,
+			label,
+			module: "pmvas",
+			limit: value,
+			used,
+			over: false,
+			enforced: true,
+			...extra,
+		});
+
+		beforeEach(() => {
+			publicSettings.value = { admin_mode: true, billing_portal: true };
+			vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(5);
+			vi.spyOn(
+				HTMLElement.prototype,
+				"getBoundingClientRect",
+			).mockImplementation(function () {
+				const width = this.textContent.length * 7;
+				return { width, height: 20, top: 0, left: 0, right: width, bottom: 20 };
+			});
+		});
+		afterEach(() => vi.restoreAllMocks());
+
+		it.each([false, true])(
+			"keeps every tile's label, over the limit: %s",
+			async (over) => {
+				renderPage(
+					cloudStatus({
+						seats: {
+							...base.seats,
+							active_hosts_30d: over ? 12 : 0,
+							max_hosts: 10,
+							over,
+						},
+						limits: [
+							limit(
+								"pmvas",
+								"Hosts with CVE scanning or macOS",
+								10,
+								over ? 12 : 0,
+								{ over },
+							),
+							limit("pmvas_scans_day", "CVE scans per host per day", 1, null),
+							limit("pmvas_live", "CVE live updates", 0, null, { flag: true }),
+							limit("later", "Later limit", 5, 1, { enforced: false }),
+						],
+						days_left: { term: null, document: null, grace: 3 },
+					}),
+				);
+				await screen.findByText("Hosts, last 30 days");
+				for (const label of [
+					"Hosts, last 30 days",
+					"Hosts with CVE scanning or macOS",
+					"CVE scans per host per day",
+					"CVE live updates",
+					"Later limit (not enforced yet)",
+					"Grace left",
+				]) {
+					const shown = screen.getAllByText(label);
+					expect(shown).toHaveLength(1);
+					expect(shown[0]).not.toHaveClass("sr-only");
+					expect(shown[0].closest("[aria-hidden]")).toBeNull();
+				}
+			},
+		);
+
+		it("groups the thousands in included usage", async () => {
+			renderPage(
+				cloudStatus({
+					pools: [
+						{
+							key: "pmvas_lookups_month",
+							label: "CVE lookups per month",
+							included: 100000,
+							used: 123456,
+							over_by: 23456,
+							reset_at: null,
+						},
+					],
+				}),
+			);
+			expect(
+				await screen.findByText("100,000 included each month"),
+			).toBeInTheDocument();
+			expect(screen.getByText("123,456 used")).toBeInTheDocument();
+			expect(screen.getByText("Over by 23,456")).toBeInTheDocument();
+		});
 	});
 
 	it("shows a billing-only role on Cloud its plan and a link to Billing, without the licence status", async () => {

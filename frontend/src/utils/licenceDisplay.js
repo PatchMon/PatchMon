@@ -250,8 +250,11 @@ export const sourceLabel = (source, mode) => {
 
 export const flagText = (limit) => ((limit?.limit ?? 0) > 0 ? "On" : "Off");
 
+export const countText = (n) => Number(n).toLocaleString("en-GB");
+
 export const poolIncludedText = (pool) => {
-	if (pool.included != null) return `${pool.included} included each month`;
+	if (pool.included != null)
+		return `${countText(pool.included)} included each month`;
 	if (pool.unlimited) return "No monthly limit";
 	return null;
 };
@@ -261,5 +264,5 @@ export const poolUsageText = (pool) => {
 	const reset = pool.reset_at
 		? `, resets ${formatLicenceDate(pool.reset_at)}`
 		: "";
-	return `${pool.used} used${reset}`;
+	return `${countText(pool.used)} used${reset}`;
 };
