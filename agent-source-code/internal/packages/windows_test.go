@@ -193,3 +193,30 @@ func TestParseWingetTableReadsRawResourceHeaders(t *testing.T) {
 		})
 	}
 }
+
+func TestRawResourceHeadersKeepPinnedAndIgnoreFooter(t *testing.T) {
+	m := &WindowsManager{logger: logrus.New()}
+	m.logger.SetOutput(io.Discard)
+
+	upgrades := wingetUpgradeMap(m.parseWingetTable("SearchName        SearchId  SearchVersion AvailableHeader SearchSource\r\n" +
+		"----------------------------------------------------------------------\r\n" +
+		"7-Zip 23.01 (x64) 7zip.7zip 23.01         26.06           winget\r\n" +
+		"AvailableUpgrades\r\n"))
+	if upgrades["7zip.7zip"] != "26.06" {
+		t.Fatalf("upgrades = %v, want 7zip.7zip at 26.06", upgrades)
+	}
+
+	rows := wingetEntriesToRows(m.parseWingetTable("SearchName        SearchId    SearchVersion AvailableHeader SearchSource\r\n"+
+		"------------------------------------------------------------------------\r\n"+
+		"7-Zip 23.01 (x64) 7zip.7zip   23.01         26.06           winget\r\n"+
+		"Contoso           Contoso.App 1.0           2.0             winget\r\n"), upgrades)
+	if len(rows) != 2 {
+		t.Fatalf("expected 2 rows, got %d: %+v", len(rows), rows)
+	}
+	if p := rows[0].pkg; !p.NeedsUpdate || p.WingetPinned {
+		t.Errorf("7-Zip = %+v, want an unpinned update", p)
+	}
+	if p := rows[1].pkg; !p.NeedsUpdate || !p.WingetPinned {
+		t.Errorf("Contoso = %+v, want a pinned update", p)
+	}
+}

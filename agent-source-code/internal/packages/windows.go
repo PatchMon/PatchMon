@@ -1065,7 +1065,10 @@ func (m *WindowsManager) getWingetUpgradeAvailable(w wingetCommand) map[string]s
 	if !ok {
 		return nil
 	}
-	entries := m.parseWingetTable(output)
+	return wingetUpgradeMap(m.parseWingetTable(output))
+}
+
+func wingetUpgradeMap(entries []wingetEntry) map[string]string {
 	upgradeMap := make(map[string]string)
 	for _, e := range entries {
 		id := strings.TrimSpace(stripEllipsis(e.ID))

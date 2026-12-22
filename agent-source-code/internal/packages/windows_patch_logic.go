@@ -517,8 +517,9 @@ func classifyWingetUpgradeExit(code uint32, dryRun bool, output, id string) wing
 }
 
 // winget exits 0 when an installer reports "restart to finish" and only prints this warning;
-// the strings are its en-US and localised InstallFlowReturnCodeRebootRequiredToFinish.
+// the strings are its raw resource name (Windows Server 2019), en-US and localised texts.
 var wingetRestartToFinishLines = []string{
+	"InstallFlowReturnCodeRebootRequiredToFinish",
 	"Restart your PC to finish installation.",
 	"Starten Sie den PC neu, um die Installation abzuschließen.",
 	"Reinicie el equipo para finalizar la instalación.",

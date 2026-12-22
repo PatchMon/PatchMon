@@ -21,6 +21,8 @@ func TestWingetUpgradeExitZeroWithRestartToFinish(t *testing.T) {
 		{"de-DE", "Starten des Paketinstallationsvorgangs...\nStarten Sie den PC neu, um die Installation abzuschließen.\n", true},
 		{"it-IT doubled full stop", "Riavvia il PC per completare l'installazione..\n", true},
 		{"indented", "  Restart your PC to finish installation.\r\n", true},
+		{"raw resource name", "InstallFlowInstallSuccess\r\nInstallFlowReturnCodeRebootRequiredToFinish\r\n", true},
+		{"raw no restart", "InstallFlowStartingPackageInstall\r\nInstallFlowInstallSuccess\r\n", false},
 		{"no restart", "Starting package install...\nSuccessfully installed\n", false},
 		{"mentioned mid-line", "Note: Restart your PC to finish installation. is not printed here\n", false},
 	}
