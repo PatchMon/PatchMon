@@ -83,6 +83,7 @@ export const sendDraft = async (
 			abort: null,
 			failure: { error, until: wait ? Date.now() + wait : 0 },
 			problems: refusedFields(error),
+			gone: error?.response?.status === 404,
 		});
 		if (!viewers.has(id) && !abort.signal.aborted)
 			onAway(readDraft(id).attempt?.unknown === true);

@@ -887,8 +887,9 @@ describe("one ticket", () => {
 		expect(mocks.toast.success).not.toHaveBeenCalled();
 	});
 
+	let client;
 	const writeReply = async (text) => {
-		renderPage(OPEN);
+		client = renderPage(OPEN);
 		const box = await screen.findByRole("textbox", { name: "Reply" });
 		fireEvent.change(box, { target: { value: text } });
 		fireEvent.click(screen.getByRole("button", { name: "Send reply" }));
@@ -952,6 +953,66 @@ describe("one ticket", () => {
 		await act(async () => finish({ data: { message: message({ id: "5" }) } }));
 		expect(mocks.toast.success).toHaveBeenCalledWith("Reply sent");
 		expect(supportTicketsAPI.reply).toHaveBeenCalledTimes(1);
+	});
+
+	const failAway = async (error) => {
+		let reject;
+		supportTicketsAPI.reply.mockReturnValue(
+			new Promise((_resolve, fail) => {
+				reject = fail;
+			}),
+		);
+		await writeReply("Stranded text");
+		await waitFor(() => expect(supportTicketsAPI.reply).toHaveBeenCalled());
+		fireEvent.click(screen.getByRole("link", { name: "All tickets" }));
+		supportTicketsAPI.list.mockResolvedValue(ok(list({ tickets: [] })));
+		await act(async () => reject(error));
+	};
+	const replyNotice = () =>
+		screen.findByRole("region", { name: "Your reply to ticket T-2652-0007" });
+
+	it("leads from the list to a reply that failed elsewhere, although its ticket is not listed", async () => {
+		await failAway(new Error("Network Error"));
+		expect(mocks.toast.error).toHaveBeenCalledWith(
+			"PatchMon could not confirm that your reply to ticket T-2652-0007 was sent. The text is kept on the Support page.",
+		);
+		const box = await replyNotice();
+		expect(box).toHaveTextContent("It may have been sent already.");
+		expect(box).not.toHaveTextContent("Stranded");
+		fireEvent.click(
+			within(box).getByRole("link", { name: "Open ticket T-2652-0007" }),
+		);
+		expect(await screen.findByRole("textbox", { name: "Reply" })).toHaveValue(
+			"Stranded text",
+		);
+		await waitFor(() =>
+			expect(screen.queryByRole("region", { name: /^Your reply/ })).toBeNull(),
+		);
+	});
+
+	it("offers the text when that ticket is gone", async () => {
+		await failAway(httpError(404, "not_found"));
+		const box = await replyNotice();
+		expect(within(box).queryByRole("link")).toBeNull();
+		mocks.copy.mockResolvedValue(true);
+		fireEvent.click(within(box).getByRole("button", { name: "Copy text" }));
+		await waitFor(() =>
+			expect(mocks.copy).toHaveBeenCalledWith("Stranded text"),
+		);
+	});
+
+	it("offers the text on the ticket's own page when it turns out to be gone", async () => {
+		await failAway(new Error("Network Error"));
+		const box = await replyNotice();
+		supportTicketsAPI.get.mockRejectedValue(httpError(404, "not_found"));
+		client.removeQueries({ predicate: (q) => q.queryKey.includes("ticket") });
+		fireEvent.click(within(box).getByRole("link"));
+		expect(
+			await screen.findByText("This ticket is not available here any more."),
+		).toBeInTheDocument();
+		expect(
+			within(await replyNotice()).getByRole("button", { name: "Copy text" }),
+		).toBeInTheDocument();
 	});
 
 	describe("attachments", () => {
@@ -1325,7 +1386,7 @@ describe("new ticket", () => {
 		fireEvent.click(screen.getByRole("link", { name: "All tickets" }));
 		await act(async () => held.reject(new Error("Network Error")));
 		expect(mocks.toast.error).toHaveBeenCalledWith(
-			"PatchMon could not confirm that your ticket was sent. The text is kept on the Support page.",
+			"PatchMon could not confirm that your ticket was sent. The text is kept on the Support page, under New ticket.",
 		);
 		fireEvent.click(await screen.findByRole("link", { name: "New ticket" }));
 		expect(await screen.findByLabelText("Subject")).toHaveValue("Agent stops");
@@ -1437,6 +1498,35 @@ describe("new ticket", () => {
 		await settle();
 		expect(screen.queryByRole("region", { name: "Your ticket" })).toBeNull();
 		expect(document.body.textContent).not.toMatch(/Private/);
+	});
+
+	it("names New ticket on the list, only while the user is certain", async () => {
+		mocks.confirm.mockResolvedValue(true);
+		const client = renderPage("?new=1");
+		await fill("Private subject", "Private text");
+		fireEvent.click(screen.getByRole("link", { name: "All tickets" }));
+		const box = await notice();
+		expect(
+			within(box).getByRole("link", { name: "Open New ticket" }),
+		).toHaveAttribute("href", "/settings/support?new=1");
+		expect(box).not.toHaveTextContent("Private");
+
+		let answer;
+		fetchProfile.mockReturnValue(
+			new Promise((resolve) => {
+				answer = resolve;
+			}),
+		);
+		act(() => {
+			client.refetchQueries({
+				predicate: (q) => q.queryKey.includes("profile"),
+			});
+		});
+		await waitFor(() =>
+			expect(screen.queryByRole("region", { name: "Your ticket" })).toBeNull(),
+		);
+		await act(async () => answer({ id: "u1" }));
+		expect(await notice()).toBeInTheDocument();
 	});
 
 	it("never turns into a sendable draft for a different connected account", async () => {

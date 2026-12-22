@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { Copy, X } from "lucide-react";
 import { useSyncExternalStore } from "react";
+import { Link } from "react-router-dom";
 import { useToast } from "../../contexts/ToastContext";
 import { fetchProfile } from "../../utils/api";
 import { copyText } from "../../utils/clipboard";
@@ -20,7 +21,7 @@ const howItEnded = ({ attempt, failure }) => {
 		return "An earlier version was already sent. The changes made since then have not been sent.";
 	}
 	if (attempt?.unknown === true) {
-		return "It may have been sent already. Look in the portal before you send it again.";
+		return "It may have been sent already.";
 	}
 	return failure ? "It was not sent." : "It has not been sent.";
 };
@@ -28,27 +29,31 @@ const howItEnded = ({ attempt, failure }) => {
 const plainText = ({ subject, description, body }) =>
 	[subject, description, body].filter((part) => part?.trim()).join("\n\n");
 
-const Notice = ({ id, draft }) => {
+const Notice = ({ id, draft, to }) => {
 	const toast = useToast();
-	const { content, meta } = draft;
+	const { content, meta, attempt } = draft;
 	const text = plainText(content);
-	const title = meta.reference
-		? `Your reply to ticket ${meta.reference}`
-		: "Your ticket";
+	const what = meta.reference ? `reply to ticket ${meta.reference}` : "ticket";
 	const copy = async () => {
 		if (await copyText(text)) toast.success("Text copied");
 		else toast.error("The text could not be copied");
 	};
+	const hint =
+		attempt?.unknown === true
+			? "Look in the portal before you send it again."
+			: "Copy the text to use it in the portal.";
 	return (
 		<section
-			aria-label={title}
+			aria-label={`Your ${what}`}
 			className="flex flex-col gap-3 rounded-md border border-warning-200 bg-warning-50 p-4 text-sm text-warning-800 dark:border-warning-700 dark:bg-warning-900/30 dark:text-warning-200"
 		>
 			<div role="status">
-				<p className="font-medium">{`PatchMon kept the text of ${title.replace("Your", "your")}`}</p>
-				<p>{howItEnded(draft)} Copy the text to use it in the portal.</p>
+				<p className="font-medium">PatchMon kept the text of your {what}</p>
+				<p>
+					{howItEnded(draft)} {!to && hint}
+				</p>
 			</div>
-			{content.files.length > 0 && (
+			{!to && content.files.length > 0 && (
 				<p className="break-words">
 					Files:{" "}
 					{content.files.map((file, index) => (
@@ -61,7 +66,17 @@ const Notice = ({ id, draft }) => {
 				</p>
 			)}
 			<div className="flex flex-wrap gap-2">
-				{text && (
+				{to && (
+					<Link
+						to={to}
+						className="btn-outline inline-flex min-h-[44px] items-center"
+					>
+						{meta.reference
+							? `Open ticket ${meta.reference}`
+							: "Open New ticket"}
+					</Link>
+				)}
+				{!to && text && (
 					<button
 						type="button"
 						onClick={copy}
@@ -71,28 +86,30 @@ const Notice = ({ id, draft }) => {
 						Copy text
 					</button>
 				)}
-				<button
-					type="button"
-					onClick={() => dropDraft(id)}
-					className="btn-outline inline-flex min-h-[44px] items-center gap-2"
-				>
-					<X className="h-4 w-4" aria-hidden="true" />
-					Dismiss
-				</button>
+				{!to && (
+					<button
+						type="button"
+						onClick={() => dropDraft(id)}
+						className="btn-outline inline-flex min-h-[44px] items-center gap-2"
+					>
+						<X className="h-4 w-4" aria-hidden="true" />
+						Dismiss
+					</button>
+				)}
 			</div>
 		</section>
 	);
 };
 
-// Text the form can no longer hold. It is shown only to the person who wrote it, checked in three places, and never sent from here.
-const UnsentNotice = ({ userId, isReachable }) => {
+// Unsent text whose form is not open. It is shown only to the person who wrote it, checked in three places, and never sent from here.
+const UnsentNotice = ({ userId, isOpen, hasForm }) => {
 	useSyncExternalStore(subscribeDrafts, draftVersion);
 	const left = unsentDrafts().filter(
 		({ id, draft }) =>
 			!draft.sending &&
 			Boolean(userId) &&
 			draft.meta?.userId === userId &&
-			!isReachable(id, draft),
+			!isOpen(id),
 	);
 	const profile = useQuery({
 		queryKey: [...ACCOUNT_LINK_QUERY_KEY, userId, "profile"],
@@ -104,10 +121,22 @@ const UnsentNotice = ({ userId, isReachable }) => {
 	});
 	const certain =
 		profile.isSuccess &&
+		!profile.isFetching &&
 		profile.data?.id === userId &&
 		storedUserId() === userId;
 	if (left.length === 0 || !certain) return null;
-	return left.map(({ id, draft }) => <Notice key={id} id={id} draft={draft} />);
+	return left.map(({ id, draft }) => {
+		const { reference } = draft.meta;
+		const form = reference ? `?ticket=${reference}` : "?new=1";
+		return (
+			<Notice
+				key={id}
+				id={id}
+				draft={draft}
+				to={hasForm(id, draft) ? { search: form } : null}
+			/>
+		);
+	});
 };
 
 export default UnsentNotice;

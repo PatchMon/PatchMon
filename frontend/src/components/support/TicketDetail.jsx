@@ -227,7 +227,7 @@ const Loaded = ({
 		},
 		onAway: (unsure) =>
 			toast.error(
-				`${unsure ? "PatchMon could not confirm that your reply was sent" : "Your reply was not sent"}. The text is kept on the Support page.`,
+				`${unsure ? `PatchMon could not confirm that your reply to ticket ${reference} was sent` : `Your reply to ticket ${reference} was not sent`}. The text is kept on the Support page.`,
 			),
 	};
 	return (

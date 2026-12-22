@@ -13,7 +13,12 @@ import {
 	MAX_TICKET_PAGE,
 	SUPPORT_PATH,
 } from "../../utils/supportTickets";
-import { draftKey, isUnsent } from "../../utils/ticketDrafts";
+import {
+	draftKey,
+	isUnsent,
+	readDraft,
+	writeDraft,
+} from "../../utils/ticketDrafts";
 import { mustLookFirst } from "../../utils/ticketSends";
 import ConnectAccount from "../licence/ConnectAccount";
 import Panel from "../licence/Panel";
@@ -109,16 +114,28 @@ const SupportTickets = ({
 		</TicketsCard>
 	);
 
+	// A ticket that never loaded has no form to hold the text.
+	const formShown =
+		writing || Boolean(link.ticket.data?.ticket) || !link.ticket.error;
+	const ticketGone = link.ticket.error?.response?.status === 404;
+	useEffect(() => {
+		if (reference && isUnsent(readDraft(draftId))) {
+			writeDraft(draftId, { gone: ticketGone });
+		}
+	}, [reference, ticketGone, draftId]);
+
 	const withNotice = (page) => (
 		<>
 			{link.settled && (
 				<UnsentNotice
 					userId={link.userId}
-					isReachable={(id, { meta }) =>
-						(drafting && id === draftId) ||
-						(link.view === "tickets" &&
-							meta.connectedAs === link.connectedAs &&
-							(Boolean(meta.reference) || !locked))
+					isOpen={(id) => drafting && id === draftId && formShown}
+					hasForm={(id, { meta, gone }) =>
+						id !== draftId &&
+						gone !== true &&
+						link.view === "tickets" &&
+						meta.connectedAs === link.connectedAs &&
+						(Boolean(meta.reference) || !locked)
 					}
 				/>
 			)}
@@ -177,7 +194,7 @@ const SupportTickets = ({
 		},
 		onAway: (unsure) =>
 			toast.error(
-				`${unsure ? "PatchMon could not confirm that your ticket was sent" : "Your ticket was not sent"}. The text is kept on the Support page.`,
+				`${unsure ? "PatchMon could not confirm that your ticket was sent" : "Your ticket was not sent"}. The text is kept on the Support page, under New ticket.`,
 			),
 	};
 
