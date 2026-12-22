@@ -105,7 +105,7 @@ func TestACopiedContextStaysCopiedUntilItIsMoved(t *testing.T) {
 		if _, err := f.s.Sweep(f.a); err != nil {
 			t.Fatal(err)
 		}
-		if st, err := f.s.Status(f.a, Viewer{UserID: "u1", Uses: Uses{Billing: true}}); err != nil || st.Server.Status != store.AccountLinkCopied {
+		if st, err := f.status(f.a, Viewer{UserID: "u1", Uses: Uses{Billing: true}}); err != nil || st.Server.Status != store.AccountLinkCopied {
 			t.Fatalf("status %+v, %v", st, err)
 		}
 		f.s = f.process(f.s.redis.Default)
@@ -129,7 +129,7 @@ func TestMovedContextRegistersAndLinksAgain(t *testing.T) {
 	for name, visit := range map[string]func(*moveFixture) error{
 		"sweep": func(f *moveFixture) error { _, err := f.s.Sweep(f.a); return err },
 		"billing page": func(f *moveFixture) error {
-			_, err := f.s.Status(f.a, Viewer{UserID: "u1", Uses: Uses{Billing: true}})
+			_, err := f.status(f.a, Viewer{UserID: "u1", Uses: Uses{Billing: true}})
 			return err
 		},
 	} {
@@ -152,7 +152,7 @@ func TestMovedContextRegistersAndLinksAgain(t *testing.T) {
 				t.Error("no new registration")
 			}
 			f.link(f.a, "u1")
-			if _, err := f.s.Billing(f.a, "u1", 1); err != nil {
+			if _, err := f.s.Billing(f.a, f.who(f.a, "u1"), 1); err != nil {
 				t.Error(err)
 			}
 			if err := f.s.Outbox(f.a); err != nil || f.portal.Count("/oauth/revoke") != 0 {

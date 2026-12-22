@@ -85,6 +85,18 @@ func (f *linkPGFixture) exec(sql string, args ...any) {
 	}
 }
 
+// who is the user in a browser that is known for the link as it is now.
+func (f *linkPGFixture) who(ctx context.Context, id string) accountlink.Person {
+	l, err := f.store.Link(ctx, id)
+	if err != nil {
+		f.t.Error(err)
+	}
+	if l == nil {
+		return accountlink.Person{UserID: id, BrowserKey: "none"}
+	}
+	return accountlink.Person{UserID: id, BrowserKey: l.BrowserKey}
+}
+
 func (f *linkPGFixture) link(id string) *store.AccountLinkUser {
 	f.t.Helper()
 	l, err := f.store.Link(f.ctx, id)
@@ -117,7 +129,7 @@ func TestPortalSignInLinksTheUser(t *testing.T) {
 	f.bind(u, "contact:1")
 	f.signIn(u, "contact:1")
 	eventually(t, "linked", func() bool { return f.link(u.ID) != nil })
-	v, err := f.links.Billing(f.ctx, u.ID, 1)
+	v, err := f.links.Billing(f.ctx, f.who(f.ctx, u.ID), 1)
 	if err != nil || len(v.Invoices) != 1 {
 		t.Errorf("billing %+v, %v", v, err)
 	}
@@ -224,6 +236,9 @@ func TestPortalSignInWithARestrictedSessionCallsNothing(t *testing.T) {
 			if f.portal.Total() != 0 || f.link(u.ID) != nil {
 				t.Errorf("%d calls to the portal", f.portal.Total())
 			}
+			if browserCookieIn(rec, f.ctx, u.ID) != nil {
+				t.Error("the browser was marked")
+			}
 			signature := assertion[strings.LastIndex(assertion, ".")+1:]
 			for _, k := range f.mr.Keys() {
 				if strings.Contains(f.mr.Dump(), signature) {
@@ -264,6 +279,9 @@ func TestPortalSignInOnATrustedDeviceLinksTheUser(t *testing.T) {
 		t.Fatalf("sign-in: %d %s", rec.Code, rec.Body)
 	}
 	eventually(t, "linked", func() bool { return f.link(u.ID) != nil })
+	if err := f.browserCheck(u.ID, browserCookieIn(rec, f.ctx, u.ID)); err != nil {
+		t.Error(err)
+	}
 }
 
 const ssoUnlinked = "SSO unlinked"
@@ -370,7 +388,7 @@ func TestAccountChangeDuringTheExchangeSavesNothing(t *testing.T) {
 					t.Error("a link was saved")
 				}
 				if via == "connect" {
-					if rec := <-done; rec.Code != http.StatusUnauthorized && rec.Code != http.StatusConflict {
+					if rec := accountlinktest.Receive(t, "the call", done); rec.Code != http.StatusUnauthorized && rec.Code != http.StatusConflict {
 						t.Errorf("complete: %d %s", rec.Code, rec.Body)
 					}
 				}
@@ -386,7 +404,7 @@ func TestAccountChangeEndsAnExistingLink(t *testing.T) {
 			f := newLinkPGFixture(t)
 			u := f.linkable(name)
 			if name == ssoUnlinked {
-				<-f.connect(u)
+				accountlinktest.Receive(t, "the connection", f.connect(u))
 			} else {
 				f.signIn(u, "contact:1")
 			}
@@ -439,14 +457,14 @@ func TestAHangingPortalLeavesTheContextWorking(t *testing.T) {
 	}{
 		"billing": {
 			func(f *linkPGFixture) func() { return f.portal.Hold("/billing") },
-			func(f *linkPGFixture, ctx context.Context, id string) { _, _ = f.links.Billing(ctx, id, 1) },
+			func(f *linkPGFixture, ctx context.Context, id string) { _, _ = f.links.Billing(ctx, f.who(ctx, id), 1) },
 		},
 		"refresh": {
 			func(f *linkPGFixture) func() {
 				f.exec(`UPDATE account_link_users SET access_expires_at = now()`)
 				return f.portal.Hold("/oauth/token")
 			},
-			func(f *linkPGFixture, ctx context.Context, id string) { _, _ = f.links.Billing(ctx, id, 1) },
+			func(f *linkPGFixture, ctx context.Context, id string) { _, _ = f.links.Billing(ctx, f.who(ctx, id), 1) },
 		},
 		"tickets": {
 			func(f *linkPGFixture) func() {
@@ -454,7 +472,7 @@ func TestAHangingPortalLeavesTheContextWorking(t *testing.T) {
 				return f.portal.Hold("/tickets")
 			},
 			func(f *linkPGFixture, ctx context.Context, id string) {
-				_, _ = f.links.Tickets(ctx, id, accountlink.TicketQuery{})
+				_, _ = f.links.Tickets(ctx, f.who(ctx, id), accountlink.TicketQuery{})
 			},
 		},
 		"support cover": {
@@ -505,7 +523,7 @@ func TestAHangingPortalLeavesTheContextWorking(t *testing.T) {
 				t.Errorf("a password reset waited for the portal: %v", err)
 			}
 			release()
-			wg.Wait()
+			accountlinktest.Wait(t, "all calls", &wg)
 		})
 	}
 }
@@ -516,7 +534,7 @@ func TestTwoContextsWithTheirOwnDatabases(t *testing.T) {
 	f.bind(u, "contact:1")
 	f.signIn(u, "contact:1")
 	eventually(t, "linked", func() bool { return f.link(u.ID) != nil })
-	if _, err := f.links.Billing(f.ctx, u.ID, 1); err != nil {
+	if _, err := f.links.Billing(f.ctx, f.who(f.ctx, u.ID), 1); err != nil {
 		t.Fatal(err)
 	}
 
@@ -525,7 +543,7 @@ func TestTwoContextsWithTheirOwnDatabases(t *testing.T) {
 	if err := store.NewUsersStore(&hostctx.DBResolver{Default: f.d}).Create(b, &models.User{ID: u.ID, Username: "ana", Email: u.Email, Role: "user", IsActive: true}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.links.Billing(b, u.ID, 1); !errors.Is(err, accountlink.ErrNotLinked) {
+	if _, err := f.links.Billing(b, f.who(b, u.ID), 1); !errors.Is(err, accountlink.ErrNotLinked) {
 		t.Errorf("B without a link: %v", err)
 	}
 	l := f.link(u.ID)
@@ -541,7 +559,7 @@ func TestTwoContextsWithTheirOwnDatabases(t *testing.T) {
 		t.Fatal(err)
 	}
 	calls := f.portal.Count("/billing")
-	if _, err := f.links.Billing(b, u.ID, 1); !errors.Is(err, accountlink.ErrReconnect) {
+	if _, err := f.links.Billing(b, f.who(b, u.ID), 1); !errors.Is(err, accountlink.ErrReconnect) {
 		t.Errorf("A's rows in B: %v", err)
 	}
 	if f.portal.Count("/billing") != calls || f.link(u.ID) == nil {
@@ -599,14 +617,14 @@ func TestMovedDatabaseLinksAgain(t *testing.T) {
 			}
 			if via == "sign-in" {
 				f.signIn(u, "contact:1")
-			} else if rec := <-f.connect(u); rec.Code != http.StatusOK {
+			} else if rec := accountlinktest.Receive(t, "the connection", f.connect(u)); rec.Code != http.StatusOK {
 				t.Fatalf("connect: %d %s", rec.Code, rec.Body)
 			}
 			eventually(t, "linked again", func() bool { return f.link(u.ID) != nil })
 			if l := f.link(u.ID); l.ClientID == old.ClientID || l.GrantID == old.GrantID {
 				t.Errorf("the old link came back: %+v", l)
 			}
-			if _, err := f.links.Billing(f.ctx, u.ID, 1); err != nil {
+			if _, err := f.links.Billing(f.ctx, f.who(f.ctx, u.ID), 1); err != nil {
 				t.Error(err)
 			}
 			if f.audit("account_link_server_copy_detected") != 0 {
@@ -634,10 +652,21 @@ func TestStalledUploadsHoldNoDatabaseConnection(t *testing.T) {
 	}))
 	defer srv.Close()
 	stop, cancel := context.WithCancel(context.Background())
-	defer cancel()
 	var wg sync.WaitGroup
 	var bodies []*io.PipeReader
-	for _, userID := range []string{u.ID, second.ID} {
+	// Do returns only once its body is closed, also after a cancel.
+	stopUploads := func() {
+		cancel()
+		for _, body := range bodies {
+			_ = body.Close()
+		}
+	}
+	defer stopUploads()
+	for userID, contact := range map[string]string{u.ID: "contact:1", second.ID: "contact:2"} {
+		proof, _, err := f.links.ProveAtSignIn(f.ctx, userID, contact)
+		if err != nil {
+			t.Fatal(err)
+		}
 		pr, pw := io.Pipe()
 		bodies = append(bodies, pr)
 		mw := multipart.NewWriter(pw)
@@ -654,6 +683,7 @@ func TestStalledUploadsHoldNoDatabaseConnection(t *testing.T) {
 		req.Header.Set("Content-Type", mw.FormDataContentType())
 		req.Header.Set("Idempotency-Key", uuid.NewString())
 		req.Header.Set("X-Expected-User", userID)
+		req.AddCookie(&http.Cookie{Name: accountlink.BrowserCookieName(f.ctx, userID), Value: proof})
 		wg.Go(func() {
 			if resp, err := srv.Client().Do(req); err == nil {
 				_ = resp.Body.Close()
@@ -670,9 +700,6 @@ func TestStalledUploadsHoldNoDatabaseConnection(t *testing.T) {
 	if err := users.UpdatePasswordRevoking(quick, u.ID, "hash", store.AccessRevocation{Sessions: true, AccountLink: true, MCP: store.MCPAuditEntry{Detail: "password_reset"}}); err != nil {
 		t.Errorf("a password reset waited for the uploads: %v", err)
 	}
-	cancel()
-	for _, body := range bodies {
-		_ = body.Close()
-	}
-	wg.Wait()
+	stopUploads()
+	accountlinktest.Wait(t, "all calls", &wg)
 }

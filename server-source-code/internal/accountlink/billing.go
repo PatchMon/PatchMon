@@ -29,9 +29,9 @@ func billingSlot(grantID string, page int) cacheSlot {
 }
 
 // Billing returns one page of the user's billing figures, the last known ones when the portal does not answer.
-func (s *Service) Billing(ctx context.Context, userID string, page int) (*BillingView, error) {
+func (s *Service) Billing(ctx context.Context, who Person, page int) (*BillingView, error) {
 	page = min(max(page, 1), MaxBillingPage)
-	l, install, err := s.linkFor(ctx, userID, ScopeBilling)
+	l, install, err := s.linkFor(ctx, who, ScopeBilling)
 	if err != nil {
 		return nil, err
 	}
@@ -40,8 +40,8 @@ func (s *Service) Billing(ctx context.Context, userID string, page int) (*Billin
 	if known != nil && s.now().Sub(known.AsOf) < billingFresh {
 		return &BillingView{Billing: known.Value, AsOf: known.AsOf}, nil
 	}
-	fetched, err := shared(ctx, s, "billing|"+userID+"|"+strconv.Itoa(page), waitLimit, func(ctx context.Context) (*cached[Billing], error) {
-		unlock, err := s.lock(ctx, keyLockRead+userID)
+	fetched, err := shared(ctx, s, "billing|"+who.work()+"|"+strconv.Itoa(page), waitLimit, func(ctx context.Context) (*cached[Billing], error) {
+		unlock, err := s.lock(ctx, keyLockRead+who.UserID)
 		if err != nil {
 			return nil, err
 		}
@@ -49,7 +49,7 @@ func (s *Service) Billing(ctx context.Context, userID string, page int) (*Billin
 		if c := readCache[Billing](ctx, s, install, slot); c != nil && s.now().Sub(c.AsOf) < billingFresh {
 			return c, nil
 		}
-		return s.fetchBilling(ctx, install, userID, page)
+		return s.fetchBilling(ctx, install, who, page)
 	})
 	if err == nil {
 		return &BillingView{Billing: fetched.Value, AsOf: fetched.AsOf}, nil
@@ -66,11 +66,11 @@ func showsLastKnown(err error) bool {
 		return ae.Code == codeTemporarilyUnavail || ae.Code == codeRateLimited || ae.Code == codeProofRequired || ae.Code == codeInvalidAnswer || ae.Code == codeCoverUnknown
 	}
 	return !errors.Is(err, ErrReconnect) && !errors.Is(err, ErrNotLinked) && !errors.Is(err, ErrNeedsScope) && !errors.Is(err, ErrBillingRole) &&
-		!errors.Is(err, ErrDisabled) && !errors.Is(err, ErrCopied)
+		!errors.Is(err, ErrDisabled) && !errors.Is(err, ErrBrowserUnknown) && !errors.Is(err, ErrCopied)
 }
 
-func (s *Service) fetchBilling(ctx context.Context, install, userID string, page int) (*cached[Billing], error) {
-	b, t, err := asPerson(ctx, s, userID, ScopeBilling, func(ctx context.Context, access string) (*Billing, error) {
+func (s *Service) fetchBilling(ctx context.Context, install string, who Person, page int) (*cached[Billing], error) {
+	b, t, err := asPerson(ctx, s, who, ScopeBilling, func(ctx context.Context, access string) (*Billing, error) {
 		return s.client.billing(ctx, access, page)
 	})
 	if t != nil && hasCode(err, codeBillingRole) {

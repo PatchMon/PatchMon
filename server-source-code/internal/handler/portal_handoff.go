@@ -477,8 +477,8 @@ func (h *PortalHandoffHandler) finishSignIn(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	h.auth.recordAuditAsyncFor(r, auditEventPortalLogin, user.ID, true, portalAuditMeta(c, ""))
+	h.accountLink.AfterSignIn(w, r, user, sessionID, c.Subject, assertion)
 	JSON(w, http.StatusOK, map[string]any{"redirect": portalSuccessPath})
-	h.accountLink.AfterSignIn(r, user, sessionID, assertion)
 }
 
 func (h *PortalHandoffHandler) startSession(w http.ResponseWriter, r *http.Request, user *models.User) (sessionID string, status int, msg string) {
@@ -548,11 +548,13 @@ func (h *PortalHandoffHandler) confirmPendingLink(w http.ResponseWriter, r *http
 		sub := pending.Sub
 		user.PortalSubject = &sub
 	}
-	if _, status, msg := h.startSession(w, r, user); status != 0 {
+	sessionID, status, msg := h.startSession(w, r, user)
+	if status != 0 {
 		Error(w, status, msg)
 		return
 	}
 	h.auth.recordAuditAsyncFor(r, auditEventPortalLogin, user.ID, true, map[string]any{"sub": pending.Sub, "issuer": pending.Issuer, "method": method})
+	h.accountLink.AfterSignIn(w, r, user, sessionID, pending.Sub, "")
 	JSON(w, http.StatusOK, map[string]any{"redirect": portalSuccessPath})
 }
 

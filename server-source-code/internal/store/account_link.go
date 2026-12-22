@@ -64,6 +64,9 @@ type AccountLinkUser struct {
 	GrantID      string
 	Status       string
 	ContactEmail string
+	// ContactSubject is empty for links from before browsers were remembered.
+	ContactSubject string
+	BrowserKey     string
 	AccountLinkTokens
 }
 
@@ -233,6 +236,7 @@ func (s *AccountLinkStore) Link(ctx context.Context, userID string) (*AccountLin
 	}
 	return &AccountLinkUser{
 		UserID: r.UserID, ClientID: r.ClientID, GrantID: r.GrantID, Status: r.Status, ContactEmail: r.ContactEmail,
+		ContactSubject: strOrEmpty(r.ContactSubject), BrowserKey: r.BrowserKey,
 		AccountLinkTokens: AccountLinkTokens{
 			Scopes: strings.Fields(r.Scopes), AccessTokenEnc: strOrEmpty(r.AccessTokenEnc), AccessExpiresAt: r.AccessExpiresAt.Time,
 			RefreshTokenEnc: strOrEmpty(r.RefreshTokenEnc), RefreshExpiresAt: r.RefreshExpiresAt.Time,
@@ -241,9 +245,10 @@ func (s *AccountLinkStore) Link(ctx context.Context, userID string) (*AccountLin
 }
 
 // SaveLink stores a new person link if the session is still live and the account is still the one the exchange started
-// with, both read under the user lock that every reset, deactivation and edit takes.
-func (s *AccountLinkStore) SaveLink(ctx context.Context, l AccountLinkUser, expect AccountLinkExpect, audit AuditEntry) error {
-	return s.tx(ctx, func(q *db.Queries) error {
+// with, both read under the user lock that every reset, deactivation and edit takes. It returns the browser key now stored: the
+// one the link had when the same portal contact comes back, else l.BrowserKey.
+func (s *AccountLinkStore) SaveLink(ctx context.Context, l AccountLinkUser, expect AccountLinkExpect, audit AuditEntry) (browserKey string, err error) {
+	err = s.tx(ctx, func(q *db.Queries) error {
 		if err := q.LockUserForRevocation(ctx, l.UserID); err != nil {
 			return err
 		}
@@ -266,15 +271,20 @@ func (s *AccountLinkStore) SaveLink(ctx context.Context, l AccountLinkUser, expe
 			}
 			return err
 		}
-		if err := q.SaveAccountLinkUser(ctx, db.SaveAccountLinkUserParams{
+		if browserKey, err = q.SaveAccountLinkUser(ctx, db.SaveAccountLinkUserParams{
 			UserID: l.UserID, ClientID: l.ClientID, GrantID: l.GrantID, Origin: "assertion", ContactEmail: l.ContactEmail, LinkedUserEmail: u.Email,
 			Scopes: strings.Join(l.Scopes, " "), AccessTokenEnc: l.AccessTokenEnc, AccessExpiresAt: pgtime.From(l.AccessExpiresAt),
 			RefreshTokenEnc: l.RefreshTokenEnc, RefreshExpiresAt: pgtime.From(l.RefreshExpiresAt), Now: pgtime.Now(),
+			BrowserKey: l.BrowserKey, ContactSubject: l.ContactSubject,
 		}); err != nil {
 			return err
 		}
 		return insertAuditLog(ctx, q, audit)
 	})
+	if err != nil {
+		return "", err
+	}
+	return browserKey, nil
 }
 
 func sameStringPtr(a, b *string) bool {

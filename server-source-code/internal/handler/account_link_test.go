@@ -41,6 +41,12 @@ type fakeLinks struct {
 	linked   []accountlink.LinkRequest
 	viewed   int
 
+	browserErr error
+	proved     []string
+	panics     bool
+	stuck      bool
+	newKey     string
+
 	supportErr error
 	query      accountlink.TicketQuery
 	asked      []string
@@ -53,17 +59,17 @@ func (f *fakeLinks) Unavailable(context.Context) (string, error) { return f.reas
 func (f *fakeLinks) Status(context.Context, accountlink.Viewer) (accountlink.Status, error) {
 	return accountlink.Status{Server: accountlink.ServerStatus{Status: f.server}}, nil
 }
-func (f *fakeLinks) Billing(context.Context, string, int) (*accountlink.BillingView, error) {
+func (f *fakeLinks) Billing(context.Context, accountlink.Person, int) (*accountlink.BillingView, error) {
 	return &accountlink.BillingView{Billing: accountlink.Billing{Invoices: []accountlink.BillingInvoice{}, Page: 1}, AsOf: time.Unix(0, 0).UTC()}, f.billErr
 }
 func (f *fakeLinks) Cover(context.Context) (*accountlink.CoverView, error) {
 	return &accountlink.CoverView{Unknown: true}, f.supportErr
 }
-func (f *fakeLinks) Tickets(_ context.Context, _ string, q accountlink.TicketQuery) (*accountlink.TicketList, error) {
+func (f *fakeLinks) Tickets(_ context.Context, _ accountlink.Person, q accountlink.TicketQuery) (*accountlink.TicketList, error) {
 	f.query = q
 	return &accountlink.TicketList{Tickets: []accountlink.Ticket{}}, f.supportErr
 }
-func (f *fakeLinks) Ticket(_ context.Context, _, reference string) (*accountlink.TicketDetail, error) {
+func (f *fakeLinks) Ticket(_ context.Context, _ accountlink.Person, reference string) (*accountlink.TicketDetail, error) {
 	f.asked = append(f.asked, reference)
 	return &accountlink.TicketDetail{Messages: []accountlink.TicketMessage{}}, f.supportErr
 }
@@ -76,7 +82,7 @@ func (f *fakeLinks) CreateTicket(*accountlink.Transfer, accountlink.Actor, strin
 func (f *fakeLinks) ReplyToTicket(*accountlink.Transfer, accountlink.Actor, string, string, *accountlink.Form) (*accountlink.CreatedReply, error) {
 	return nil, accountlink.ErrUnavailable
 }
-func (f *fakeLinks) Attachment(*accountlink.Transfer, string, string, string) (*accountlink.Attachment, error) {
+func (f *fakeLinks) Attachment(*accountlink.Transfer, accountlink.Person, string, string) (*accountlink.Attachment, error) {
 	return nil, accountlink.ErrUnavailable
 }
 func (f *fakeLinks) RecordBillingViewed(context.Context, string, string, string) { f.viewed++ }
@@ -91,6 +97,27 @@ func (f *fakeLinks) Link(ctx context.Context, req accountlink.LinkRequest) error
 	defer f.mu.Unlock()
 	f.linked = append(f.linked, req)
 	return f.linkErr
+}
+
+func (f *fakeLinks) CheckBrowser(_ context.Context, userID, _ string) (accountlink.Person, error) {
+	return accountlink.Person{UserID: userID, BrowserKey: "k"}, f.browserErr
+}
+func (f *fakeLinks) StillKnown(context.Context, accountlink.Person) error { return nil }
+func (f *fakeLinks) Connect(ctx context.Context, req accountlink.LinkRequest, _ string) (string, error) {
+	return "proof", f.Link(ctx, req)
+}
+func (f *fakeLinks) ProveAtSignIn(ctx context.Context, _, contact string) (string, string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.stuck {
+		<-ctx.Done()
+		return "", "", ctx.Err()
+	}
+	if f.panics {
+		panic("broken")
+	}
+	f.proved = append(f.proved, contact)
+	return "proof", f.newKey, f.browserErr
 }
 
 func (f *fakeLinks) calls() []accountlink.LinkRequest {
@@ -230,6 +257,15 @@ func wantCode(t *testing.T, rec *httptest.ResponseRecorder, status int, code str
 	return out
 }
 
+func browserCookieIn(rec *httptest.ResponseRecorder, ctx context.Context, userID string) *http.Cookie {
+	for _, c := range rec.Result().Cookies() {
+		if c.Name == accountlink.BrowserCookieName(ctx, userID) {
+			return c
+		}
+	}
+	return nil
+}
+
 const startBilling = `{"return_path":"/settings/billing","confirm_email":null}`
 
 func TestCloudConnect(t *testing.T) {
@@ -245,10 +281,18 @@ func TestCloudConnect(t *testing.T) {
 	if len(got) != 1 || got[0].UserID != "ana" || got[0].SessionID != "s1" || got[0].Email != "ana@example.com" || got[0].Assertion != assertion || got[0].PortalSubject != nil {
 		t.Errorf("link %+v", got)
 	}
-	for _, sc := range rec.Result().Cookies() {
-		if sc.Name != accountLinkCookie || sc.MaxAge >= 0 {
-			t.Errorf("unexpected cookie %+v", sc)
-		}
+	if got[0].Contact != "contact:1" {
+		t.Errorf("contact %q", got[0].Contact)
+	}
+	proof := browserCookieIn(rec, f.ctx, "ana")
+	if proof == nil || len(rec.Result().Cookies()) != 2 {
+		t.Fatalf("cookies %+v", rec.Result().Cookies())
+	}
+	if !strings.HasPrefix(proof.Name, "__Host-") || !proof.HttpOnly || !proof.Secure || proof.SameSite != http.SameSiteLaxMode || proof.Path != "/" || proof.Domain != "" || proof.MaxAge != 180*24*3600 {
+		t.Errorf("cookie %+v", proof)
+	}
+	if other := accountlink.BrowserCookieName(f.ctx, "bob"); proof.Name == other {
+		t.Error("two users share a cookie name")
 	}
 	wantCode(t, f.complete(ana, c, assertion), http.StatusBadRequest, "state_invalid")
 	c2 := f.start(ana, startBilling)
@@ -443,7 +487,7 @@ func TestAfterSignInNeverWaitsForThePortal(t *testing.T) {
 	f.links.hold = make(chan struct{})
 	r := httptest.NewRequest(http.MethodPost, "/", nil).WithContext(f.ctx)
 	start := time.Now()
-	f.h.AfterSignIn(r, f.people.users["ana"], "s1", "jwt")
+	f.h.AfterSignIn(httptest.NewRecorder(), r, f.people.users["ana"], "s1", "contact:1", "jwt")
 	if d := time.Since(start); d > time.Second {
 		t.Errorf("waited %v", d)
 	}
@@ -453,40 +497,95 @@ func TestAfterSignInNeverWaitsForThePortal(t *testing.T) {
 			t.Fatal("never linked")
 		}
 	}
-	if got := f.links.calls()[0]; got.UserID != "ana" || got.SessionID != "s1" || got.Email != "ana@example.com" {
+	if got := f.links.calls()[0]; got.UserID != "ana" || got.SessionID != "s1" || got.Email != "ana@example.com" || got.Contact != "contact:1" {
 		t.Errorf("link %+v", got)
 	}
 }
 
 func TestSignInLinksOnlyAnUnrestrictedSession(t *testing.T) {
 	for name, tc := range map[string]struct {
-		edit func(*linkHandlerFixture)
-		want int
+		edit          func(*linkHandlerFixture)
+		known, linked bool
+		without       bool
 	}{
-		"allowed":               {func(*linkHandlerFixture) {}, 1},
-		"2FA set-up pending":    {func(f *linkHandlerFixture) { f.people.pending.TfaEnrolmentPending = true }, 0},
-		"password pending":      {func(f *linkHandlerFixture) { f.people.pending.PasswordChangePending = true }, 0},
-		"no session":            {func(f *linkHandlerFixture) { f.people.pending = nil }, 0},
-		"no billing permission": {func(f *linkHandlerFixture) { f.people.billing = false }, 0},
-		"already linked":        {func(f *linkHandlerFixture) { f.links.needless = true }, 0},
+		"allowed":               {edit: func(*linkHandlerFixture) {}, known: true, linked: true},
+		"2FA set-up pending":    {edit: func(f *linkHandlerFixture) { f.people.pending.TfaEnrolmentPending = true }},
+		"password pending":      {edit: func(f *linkHandlerFixture) { f.people.pending.PasswordChangePending = true }},
+		"no session":            {edit: func(f *linkHandlerFixture) { f.people.pending = nil }},
+		"no billing permission": {edit: func(f *linkHandlerFixture) { f.people.billing = false }},
+		"already linked":        {edit: func(f *linkHandlerFixture) { f.links.needless = true }, known: true},
+		"proof hangs":           {edit: func(f *linkHandlerFixture) { f.links.stuck = true }, linked: true},
+		"proof panics":          {edit: func(f *linkHandlerFixture) { f.links.panics = true }, linked: true},
+		"proof fails":           {edit: func(f *linkHandlerFixture) { f.links.browserErr = errors.New("no database") }, linked: true},
+		"confirmed, linked":     {edit: func(*linkHandlerFixture) {}, without: true, known: true},
+		"confirmed, not linked": {edit: func(f *linkHandlerFixture) { f.links.newKey = "k" }, without: true},
+		"switched off":          {edit: func(f *linkHandlerFixture) { f.links.off = true }},
 	} {
-		f := newLinkHandlerFixture(t)
-		tc.edit(f)
-		if err := f.h.linkAfterSignIn(f.ctx, "admin", accountlink.LinkRequest{UserID: "ana", SessionID: "s1"}); err != nil {
-			t.Error(err)
-		}
-		if n := len(f.links.calls()); n != tc.want {
-			t.Errorf("%s: linked %d times, want %d", name, n, tc.want)
-		}
+		t.Run(name, func(t *testing.T) {
+			f := newLinkHandlerFixture(t)
+			tc.edit(f)
+			assertion := "jwt"
+			if tc.without {
+				assertion = ""
+			}
+			rec, start := httptest.NewRecorder(), time.Now()
+			f.h.AfterSignIn(rec, httptest.NewRequest(http.MethodPost, "/", nil).WithContext(f.ctx), f.people.users["ana"], "s1", "contact:1", assertion)
+			if d := time.Since(start); d > time.Second {
+				t.Errorf("the sign-in waited %v", d)
+			}
+			if got := browserCookieIn(rec, f.ctx, "ana") != nil; got != tc.known || (!tc.known && len(rec.Header()) != 0) {
+				t.Errorf("known %v, headers %v", got, rec.Header())
+			}
+			if tc.linked {
+				eventually(t, "linked", func() bool { return len(f.links.calls()) == 1 })
+				return
+			}
+			time.Sleep(20 * time.Millisecond)
+			if len(f.links.calls()) != 0 {
+				t.Error("linked")
+			}
+		})
 	}
-	f := newLinkHandlerFixture(t)
-	f.links.off = true
-	f.h.AfterSignIn(httptest.NewRequest(http.MethodPost, "/", nil).WithContext(f.ctx), f.people.users["ana"], "s1", "jwt")
 	var none *AccountLinkHandler
-	none.AfterSignIn(httptest.NewRequest(http.MethodPost, "/", nil), f.people.users["ana"], "s1", "jwt")
-	time.Sleep(20 * time.Millisecond)
-	if len(f.links.calls()) != 0 {
-		t.Error("linked while off")
+	none.AfterSignIn(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/", nil), nil, "s1", "contact:1", "jwt")
+}
+
+func TestANewLinkGetsTheKeyOfItsFirstBrowser(t *testing.T) {
+	f := newLinkHandlerFixture(t)
+	f.links.newKey = "chosen"
+	f.h.AfterSignIn(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/", nil).WithContext(f.ctx), f.people.users["ana"], "s1", "contact:1", "jwt")
+	eventually(t, "linked", func() bool { return len(f.links.calls()) == 1 })
+	if got := f.links.calls()[0]; got.BrowserKey != "chosen" {
+		t.Errorf("link %+v", got)
+	}
+}
+
+func TestSignInOnACustomDomainMarksNoBrowser(t *testing.T) {
+	for host, want := range map[string]bool{portalTestHost: true, "patch.customer.test": false} {
+		f := newLinkHandlerFixture(t)
+		h := hostctx.Middleware(aliasRegistry(t), aliasPools(t), nil, nil, nil, "")(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			f.h.AfterSignIn(w, r, f.people.users["ana"], "s1", "contact:1", "jwt")
+		}))
+		r := httptest.NewRequest(http.MethodPost, "/", nil)
+		r.Header.Set("X-Forwarded-Host", host)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, r)
+		if got := len(rec.Result().Cookies()) != 0; got != want {
+			t.Errorf("%s: cookies %v", host, rec.Result().Cookies())
+		}
+		eventually(t, "linked", func() bool { return len(f.links.calls()) == 1 })
+	}
+}
+
+func TestRefusedConnectProvesNoBrowser(t *testing.T) {
+	f := newLinkHandlerFixture(t)
+	f.links.linkErr = accountlink.ErrUnavailable
+	ana := as(f.ctx, "ana", "s1")
+	c := f.start(ana, startBilling)
+	rec := f.complete(ana, c, f.sign(f.claims("contact:1", "ana@example.com", c.Value)))
+	wantCode(t, rec, http.StatusServiceUnavailable, "temporarily_unavailable")
+	if browserCookieIn(rec, f.ctx, "ana") != nil {
+		t.Error("the browser was marked")
 	}
 }
 
@@ -566,7 +665,7 @@ func TestSupportOnlyUserConnects(t *testing.T) {
 	if rec := f.complete(ana, c, f.sign(f.claims("contact:1", "ana@example.com", c.Value))); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "/settings/support") {
 		t.Fatalf("%d %s", rec.Code, rec.Body)
 	}
-	if err := f.h.linkAfterSignIn(f.ctx, "user", accountlink.LinkRequest{UserID: "ana", SessionID: "s1"}); err != nil {
+	if err := f.h.linkAfterSignIn(f.ctx, f.people.users["ana"], accountlink.LinkRequest{UserID: "ana", SessionID: "s1"}); err != nil {
 		t.Fatal(err)
 	}
 	for _, got := range f.links.calls() {

@@ -20,6 +20,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/accountlink"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/accountlink/accountlinktest"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/handler"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
@@ -66,6 +67,19 @@ func newWeb(t *testing.T) *web {
 	return w
 }
 
+// remember makes req come from a browser that is known for its user.
+func (w *web) remember(req *http.Request) {
+	user := req.Header.Get("X-User")
+	if user == "" {
+		user = "u1"
+	}
+	ctx := w.A
+	if req.Header.Get("X-Context") == accountlink.TestHostB {
+		ctx = w.B
+	}
+	req.AddCookie(w.Proof(ctx, user))
+}
+
 func (w *web) serve(h *handler.AccountLinkHandler) {
 	r := chi.NewRouter()
 	r.Use(middleware.Recovery(slog.New(slog.NewTextHandler(w.logs, nil))))
@@ -87,6 +101,7 @@ func (w *web) serve(h *handler.AccountLinkHandler) {
 	srv.Config.ReadTimeout = 400 * time.Millisecond
 	srv.Config.ErrorLog = slog.NewLogLogger(slog.DiscardHandler, slog.LevelError)
 	srv.Start()
+	srv.Client().Timeout = 30 * time.Second
 	w.t.Cleanup(srv.Close)
 	w.srv = srv
 }
@@ -106,6 +121,7 @@ func (w *web) send(host, path, contentType string, body io.Reader, key string) (
 	req.Header.Set("X-Context", host)
 	req.Header.Set("Idempotency-Key", key)
 	req.Header.Set("X-Expected-User", "u1")
+	w.remember(req)
 	resp, err := w.srv.Client().Do(req)
 	if err != nil {
 		return answer{}, err
@@ -373,6 +389,7 @@ func (w *web) stalledAs(host, user string) (cancel func(), done chan answer) {
 	done = make(chan answer, 1)
 	go func() {
 		a := answer{}
+		w.remember(req)
 		if resp, err := w.srv.Client().Do(req); err == nil {
 			b, _ := io.ReadAll(resp.Body)
 			_ = resp.Body.Close()
@@ -392,7 +409,7 @@ func TestAStalledUploadLosesItsSlot(t *testing.T) {
 	defer cancel()
 	eventually(t, "started", func() bool { return w.SlotsInUse() == 1 })
 	eventually(t, "slot returned", func() bool { return w.SlotsInUse() == 0 })
-	if a := <-done; a.status != http.StatusRequestTimeout || a.body["code"] != "upload_timeout" {
+	if a := accountlinktest.Receive(t, "the call", done); a.status != http.StatusRequestTimeout || a.body["code"] != "upload_timeout" {
 		t.Errorf("%d %s", a.status, a.raw)
 	}
 	if len(w.Portal.Uploads()) != 0 {
@@ -445,7 +462,7 @@ func TestSlotsPerContext(t *testing.T) {
 	if a, err := w.send(accountlink.TestHostB, "/tickets", ct, b, idemKey); err != nil || a.status != 201 {
 		t.Errorf("another context: %d %s, %v", a.status, a.raw, err)
 	}
-	if _, err := w.Service.Tickets(w.A, "u1", accountlink.TicketQuery{}); err != nil {
+	if _, err := w.Service.Tickets(w.A, w.Who(w.A, "u1"), accountlink.TicketQuery{}); err != nil {
 		t.Errorf("reading beside two stalled uploads: %v", err)
 	}
 }
@@ -459,7 +476,7 @@ func TestFailedUploadsNeverOpenTheBreaker(t *testing.T) {
 			t.Fatalf("%d %s, %v", a.status, a.raw, err)
 		}
 	}
-	if _, err := w.Service.Tickets(w.A, "u1", accountlink.TicketQuery{}); err != nil {
+	if _, err := w.Service.Tickets(w.A, w.Who(w.A, "u1"), accountlink.TicketQuery{}); err != nil {
 		t.Errorf("err = %v", err)
 	}
 }
@@ -470,6 +487,7 @@ func (w *web) download(path string) (*http.Response, []byte, error) {
 		w.t.Fatal(err)
 	}
 	req.Header.Set("X-Context", accountlink.TestHostA)
+	w.remember(req)
 	resp, err := w.srv.Client().Do(req)
 	if err != nil {
 		return nil, nil, err
@@ -565,7 +583,7 @@ func TestCleanFileName(t *testing.T) {
 
 func (w *web) list() *accountlink.TicketList {
 	w.t.Helper()
-	l, err := w.Service.Tickets(w.A, "u1", accountlink.TicketQuery{})
+	l, err := w.Service.Tickets(w.A, w.Who(w.A, "u1"), accountlink.TicketQuery{})
 	if err != nil {
 		w.t.Fatal(err)
 	}
@@ -667,6 +685,7 @@ func TestARefusedStalledUploadIsAnsweredSoon(t *testing.T) {
 	req.Header.Set("X-Context", accountlink.TestHostA)
 	req.Header.Set("X-Expected-User", "somebody-else")
 	start := time.Now()
+	w.remember(req)
 	resp, err := w.srv.Client().Do(req)
 	if err != nil {
 		t.Fatalf("%v after %v", err, time.Since(start))
@@ -744,6 +763,7 @@ func TestStalledDownloads(t *testing.T) {
 			t.Fatal(err)
 		}
 		req.Header.Set("X-Context", accountlink.TestHostA)
+		w.remember(req)
 		resp, err := w.srv.Client().Do(req)
 		if err != nil {
 			t.Fatal(err)
@@ -819,7 +839,7 @@ func TestUploadsWaitWhenThePortalAskedTo(t *testing.T) {
 	w := newWeb(t)
 	w.Portal.AskToWait(90)
 	w.Portal.Refuse("/tickets", http.StatusTooManyRequests, "rate_limited", 1)
-	_, _ = w.Service.Tickets(w.A, "u1", accountlink.TicketQuery{})
+	_, _ = w.Service.Tickets(w.A, w.Who(w.A, "u1"), accountlink.TicketQuery{})
 	calls := w.Portal.Count("/tickets")
 	ct, b := form(t, ticketText...)
 	if a, err := w.send(accountlink.TestHostA, "/tickets", ct, b, idemKey); err != nil || a.status != 429 || w.Portal.Count("/tickets") != calls {

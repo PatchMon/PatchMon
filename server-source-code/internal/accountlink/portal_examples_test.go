@@ -99,7 +99,7 @@ func TestPortalExamplesThroughTheClient(t *testing.T) {
 	}
 	f.link(f.a, "u1")
 	f.portal.SetTickets(readNow(f, string(example(t, "tickets.response"))))
-	l, err := f.s.Tickets(f.a, "u1", TicketQuery{})
+	l, err := f.s.Tickets(f.a, f.who(f.a, "u1"), TicketQuery{})
 	if err != nil || l.Total != 1 || l.Tickets[0].Subject != "Agent offline" || *l.Support.Allowed != 6 {
 		t.Errorf("%+v, %v", l, err)
 	}

@@ -54,6 +54,8 @@ type AccountLinkUser struct {
 	RefreshExpiresAt pgtype.Timestamp `json:"refresh_expires_at"`
 	CreatedAt        pgtype.Timestamp `json:"created_at"`
 	UpdatedAt        pgtype.Timestamp `json:"updated_at"`
+	BrowserKey       string           `json:"browser_key"`
+	ContactSubject   *string          `json:"contact_subject"`
 }
 
 type Alert struct {

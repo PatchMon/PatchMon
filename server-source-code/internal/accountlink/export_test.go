@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"log/slog"
+	"net/http"
 	"testing"
 	"time"
 
@@ -31,6 +32,15 @@ func NewTestFixture(t *testing.T) *TestFixture {
 }
 
 func (f *TestFixture) Connect(ctx context.Context, userID string) { f.link(ctx, userID) }
+
+// Proof is the cookie of a browser that is known for the user.
+func (f *TestFixture) Proof(ctx context.Context, userID string) *http.Cookie {
+	return &http.Cookie{Name: BrowserCookieName(ctx, userID), Value: f.proof(ctx, userID)}
+}
+
+func (f *TestFixture) Who(ctx context.Context, userID string) Person { return f.who(ctx, userID) }
+
+func (f *TestFixture) Advance(d time.Duration) { f.advance(d) }
 
 func (f *TestFixture) Audits(ctx context.Context) string {
 	f.st.mu.Lock()
