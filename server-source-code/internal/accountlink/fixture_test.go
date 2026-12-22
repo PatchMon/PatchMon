@@ -22,6 +22,8 @@ const (
 	hostB = "b.example.test"
 )
 
+var bothUses = Uses{Billing: true, Support: true}
+
 type memContext struct {
 	server  store.AccountLinkServer
 	links   map[string]*store.AccountLinkUser
@@ -324,7 +326,7 @@ func (f *fixture) process(rdb *redis.Client) *Service {
 
 func (f *fixture) link(ctx context.Context, userID string) {
 	f.t.Helper()
-	if err := f.s.Link(ctx, LinkRequest{UserID: userID, SessionID: "s", Email: "u@example.com", Assertion: "jwt"}); err != nil {
+	if err := f.s.Link(ctx, LinkRequest{UserID: userID, Uses: bothUses, SessionID: "s", Email: "u@example.com", Assertion: "jwt"}); err != nil {
 		f.t.Fatalf("link: %v", err)
 	}
 }

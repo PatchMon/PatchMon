@@ -27,8 +27,92 @@ func (s *Service) endLink(ctx context.Context, l *store.AccountLinkUser, reason 
 	if err := s.store.SetLinkReconnect(ctx, l.UserID, l.GrantID, unlinkedAudit(l.UserID, l.GrantID, reason)); err != nil {
 		return err
 	}
-	s.dropBilling(ctx, l.GrantID)
+	s.dropGrant(ctx, l.GrantID)
 	return ErrReconnect
+}
+
+// linkFor returns the user's live link when it covers scope, or says why it cannot be used.
+func (s *Service) linkFor(ctx context.Context, userID, scope string) (*store.AccountLinkUser, string, error) {
+	copied, err := s.checkCopied(ctx)
+	if err != nil {
+		return nil, "", err
+	}
+	if copied {
+		return nil, "", ErrCopied
+	}
+	srv, err := s.store.Server(ctx)
+	if err != nil {
+		return nil, "", err
+	}
+	l, err := s.store.Link(ctx, userID)
+	switch {
+	case err != nil:
+		return nil, "", err
+	case l == nil:
+		return nil, "", ErrNotLinked
+	case !s.live(srv, l):
+		return nil, "", ErrReconnect
+	case !slices.Contains(l.Scopes, scope):
+		return nil, "", ErrNeedsScope
+	}
+	install, err := s.licence.InstallID(ctx)
+	return l, install, err
+}
+
+// asPerson runs a repeatable call with the user's token, proving again or refreshing once when the portal asks for it.
+func asPerson[T any](ctx context.Context, s *Service, userID, scope string, call func(context.Context, string) (T, error)) (T, *personToken, error) {
+	var zero T
+	t, err := s.token(ctx, userID, "")
+	if err != nil {
+		return zero, nil, err
+	}
+	if err := s.heldBack(ctx, t.link.GrantID); err != nil {
+		return zero, t, err
+	}
+	v, err := call(ctx, t.access)
+	if hasCode(err, codeProofRequired) {
+		if perr := s.proveFor(ctx, t); perr != nil {
+			return zero, t, perr
+		}
+		v, err = call(ctx, t.access)
+	}
+	if hasCode(err, codeInvalidToken) {
+		if t, err = s.token(ctx, userID, t.access); err != nil {
+			return zero, nil, err
+		}
+		v, err = call(ctx, t.access)
+	}
+	if err != nil {
+		s.holdBack(ctx, t.link.GrantID, err)
+		return zero, t, s.settle(ctx, t, scope, err)
+	}
+	return v, t, nil
+}
+
+func (s *Service) proveFor(ctx context.Context, t *personToken) error {
+	err := s.prove(ctx, false, waitLimit)
+	if hasCode(err, codeInvalidClient) {
+		s.dropGrant(ctx, t.link.GrantID)
+		return ErrReconnect
+	}
+	return err
+}
+
+// settle applies what a final refusal means for the stored link and returns the error to show.
+func (s *Service) settle(ctx context.Context, t *personToken, scope string, err error) error {
+	switch {
+	case hasCode(err, codeInvalidToken), hasCode(err, codeInvalidGrant):
+		return s.endLink(ctx, &t.link, codeInvalidGrant)
+	case hasCode(err, codeInsufficientScope):
+		s.dropGrant(ctx, t.link.GrantID)
+		s.recheckMeta()
+		left := slices.DeleteFunc(slices.Clone(t.link.Scopes), func(v string) bool { return v == scope })
+		if err := s.store.SetScopes(ctx, t.link.UserID, t.link.GrantID, t.link.Scopes, left); err != nil {
+			return err
+		}
+		return ErrNeedsScope
+	}
+	return s.observe(ctx, err)
 }
 
 type personToken struct {
@@ -188,6 +272,7 @@ type LinkRequest struct {
 	Assertion     string
 	IPAddress     string
 	UserAgent     string
+	Uses          Uses
 }
 
 // Link exchanges the assertion and saves the person link. Errors from the store say why nothing was saved; the new grant is then revoked.
@@ -198,14 +283,21 @@ func (s *Service) Link(ctx context.Context, req LinkRequest) error {
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), limit)
 	defer cancel()
+	scopes := s.enabledScopes(ctx, req.Uses)
+	if !missesScope(scopes, nil) {
+		return ErrUnavailable
+	}
 	unlock, err := s.lock(ctx, keyLockUser+req.UserID)
 	if err != nil {
 		return err
 	}
 	defer unlock()
 	a, srv, err := asServer(ctx, s, func(ctx context.Context, srv *serverLink) (tokenAnswer, error) {
-		return s.client.exchange(ctx, srv.credential, req.Assertion, req.UserID)
+		return s.client.exchange(ctx, srv.credential, req.Assertion, req.UserID, scopes)
 	})
+	if hasCode(err, codeInvalidScope) {
+		s.recheckMeta()
+	}
 	audit := store.AuditEntry{Event: eventUserLinked, ActorUserID: req.UserID, TargetUserID: req.UserID, IPAddress: req.IPAddress, UserAgent: req.UserAgent, Success: true}
 	if err != nil {
 		var ae *APIError
@@ -244,7 +336,7 @@ func (s *Service) recordRefusal(ctx context.Context, e store.AuditEntry, reason 
 	}
 }
 
-func (s *Service) NeedsLink(ctx context.Context, userID string) (bool, error) {
+func (s *Service) NeedsLink(ctx context.Context, userID string, uses Uses) (bool, error) {
 	reason, err := s.Unavailable(ctx)
 	if err != nil || reason != "" {
 		return false, err
@@ -257,8 +349,9 @@ func (s *Service) NeedsLink(ctx context.Context, userID string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if l == nil || !s.live(srv, l) {
-		return true, nil
+	var held []string
+	if l != nil && s.live(srv, l) {
+		held = l.Scopes
 	}
-	return missesScope(s.enabledScopes(ctx), slices.Clone(l.Scopes)), nil
+	return missesScope(s.enabledScopes(ctx, uses), held), nil
 }

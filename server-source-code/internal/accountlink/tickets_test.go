@@ -1,0 +1,326 @@
+package accountlink
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/PatchMon/PatchMon/server-source-code/internal/accountlink/accountlinktest"
+	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
+)
+
+const metaWithTickets = `{"enabled":true,"contract":1,"scopes":["plan","billing","tickets"]}`
+
+func newTicketFixture(t *testing.T) *fixture {
+	f := newFixture(t)
+	f.portal.SetMeta(metaWithTickets)
+	f.portal.SetSupport(accountlinktest.FreeCover)
+	return f
+}
+
+func asJSON(t *testing.T, v any) string {
+	t.Helper()
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+func TestCoverForAnybodyInTheContext(t *testing.T) {
+	f := newTicketFixture(t)
+	v, err := f.s.Cover(f.a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `{"unknown":false,"plan":"cloud_free","included":true,"best_effort":true,"unlimited":false,"allowed":6,"used":8,"over":2,"period_start":"2026-03-14","period_end":"2027-03-13","joins_open":true,"as_of":"2026-12-21T23:30:00Z","stale":false}`
+	if got := asJSON(t, v); got != want {
+		t.Errorf("cover\n%s\nwant\n%s", got, want)
+	}
+	calls := f.portal.Count("/server")
+	if again, err := f.s.Cover(f.a); err != nil || asJSON(t, again) != want || f.portal.Count("/server") != calls {
+		t.Errorf("a fresh cover was read again: %v", err)
+	}
+	f.advance(6 * time.Minute)
+	f.portal.Refuse("/server", http.StatusBadGateway, "", -1)
+	if again, err := f.s.Cover(f.a); err != nil || !again.Stale || again.Used != 8 {
+		t.Errorf("last known: %+v, %v", again, err)
+	}
+	f.advance(24 * time.Hour)
+	if again, err := f.s.Cover(f.a); err == nil {
+		t.Errorf("a cover older than a day was shown: %+v", again)
+	}
+}
+
+func TestUnlimitedCoverHasNoAllowance(t *testing.T) {
+	f := newTicketFixture(t)
+	f.portal.SetSupport(accountlinktest.PaidCover)
+	v, err := f.s.Cover(f.a)
+	if err != nil || !strings.Contains(asJSON(t, v), `"unlimited":true,"allowed":null,"used":9,"over":null`) {
+		t.Errorf("%s, %v", asJSON(t, v), err)
+	}
+}
+
+func TestUnknownCoverStaysUnknown(t *testing.T) {
+	for _, body := range []string{`{"unknown":true}`, ``} {
+		f := newTicketFixture(t)
+		if _, err := f.s.Cover(f.a); err != nil {
+			t.Fatal(err)
+		}
+		f.advance(6 * time.Minute)
+		f.portal.SetSupport(body)
+		v, err := f.s.Cover(f.a)
+		if err != nil || !v.Unknown || v.Cover != nil || strings.Contains(asJSON(t, v), "included") {
+			t.Errorf("%q: %s, %v", body, asJSON(t, v), err)
+		}
+		f.portal.Refuse("/server", http.StatusBadGateway, "", -1)
+		if v, err := f.s.Cover(f.a); err != nil || v.Unknown || !v.Stale {
+			t.Errorf("the last known cover was lost: %+v, %v", v, err)
+		}
+	}
+}
+
+func TestScopesFollowPermissionsAndTheOfferedList(t *testing.T) {
+	for name, tc := range map[string]struct {
+		uses  Uses
+		meta  string
+		want  []string
+		offer bool
+	}{
+		"billing only":                    {Uses{Billing: true}, metaWithTickets, []string{"plan", "billing"}, true},
+		"support only":                    {Uses{Support: true}, metaWithTickets, []string{"plan", "tickets"}, true},
+		"both":                            {bothUses, metaWithTickets, []string{"plan", "billing", "tickets"}, true},
+		"both, tickets not offered":       {bothUses, `{"enabled":true,"contract":1,"scopes":["plan","billing"]}`, []string{"plan", "billing"}, true},
+		"support only, nothing to gain":   {Uses{Support: true}, `{"enabled":true,"contract":1,"scopes":["plan","billing"]}`, nil, false},
+		"portal has a scope nobody wants": {bothUses, `{"enabled":true,"contract":1,"scopes":["plan","billing","tickets","portal_link"]}`, []string{"plan", "billing", "tickets"}, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newTicketFixture(t)
+			f.portal.SetMeta(tc.meta)
+			if need, err := f.s.NeedsLink(f.a, "u1", tc.uses); err != nil || need != tc.offer {
+				t.Errorf("needs link %v, %v", need, err)
+			}
+			st, err := f.s.Status(f.a, Viewer{UserID: "u1", Uses: tc.uses})
+			if err != nil || st.Me.CanConnect != tc.offer {
+				t.Errorf("can_connect %v, %v", st.Me.CanConnect, err)
+			}
+			err = f.s.Link(f.a, LinkRequest{UserID: "u1", Uses: tc.uses, SessionID: "s", Assertion: "jwt"})
+			if !tc.offer {
+				if err == nil || f.portal.Count("/oauth/token") != 0 {
+					t.Errorf("exchanged for nothing: %v", err)
+				}
+				return
+			}
+			if err != nil || !slices.Equal(f.row(f.a, "u1").Scopes, tc.want) {
+				t.Errorf("scopes %v, %v", f.row(f.a, "u1").Scopes, err)
+			}
+			if need, _ := f.s.NeedsLink(f.a, "u1", tc.uses); need {
+				t.Error("still needs a link")
+			}
+		})
+	}
+}
+
+func TestAnOldLinkNeedsConnectForTickets(t *testing.T) {
+	f := newFixture(t)
+	f.link(f.a, "u1")
+	f.portal.SetMeta(metaWithTickets)
+	f.advance(metaFresh)
+	f.s.portalMeta(f.a)
+	waitFor(t, func() bool {
+		st, err := f.s.Status(f.a, Viewer{UserID: "u1", Uses: bothUses})
+		return err == nil && st.Me.CanConnect
+	})
+	if st, _ := f.s.Status(f.a, Viewer{UserID: "u1", Uses: Uses{Billing: true}}); st.Me.CanConnect {
+		t.Error("a billing user was asked to connect for tickets")
+	}
+	if _, err := f.s.Tickets(f.a, "u1", TicketQuery{}); !errors.Is(err, ErrNeedsScope) || f.portal.Count("/tickets") != 0 {
+		t.Errorf("err %v, %d calls", err, f.portal.Count("/tickets"))
+	}
+	if _, err := f.s.Billing(f.a, "u1", 1); err != nil {
+		t.Errorf("the old link lost billing: %v", err)
+	}
+	f.link(f.a, "u1")
+	if _, err := f.s.Tickets(f.a, "u1", TicketQuery{}); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestOnePermissionNeverReachesTheOther(t *testing.T) {
+	f := newTicketFixture(t)
+	if err := f.s.Link(f.a, LinkRequest{UserID: "sup", Uses: Uses{Support: true}, Assertion: "jwt"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.s.Link(f.a, LinkRequest{UserID: "bill", Uses: Uses{Billing: true}, Assertion: "jwt"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.s.Billing(f.a, "sup", 1); !errors.Is(err, ErrNeedsScope) {
+		t.Errorf("billing: %v", err)
+	}
+	if _, err := f.s.Tickets(f.a, "bill", TicketQuery{}); !errors.Is(err, ErrNeedsScope) {
+		t.Errorf("tickets: %v", err)
+	}
+	if f.portal.Count("/billing")+f.portal.Count("/tickets") != 0 {
+		t.Error("the portal was asked")
+	}
+}
+
+func TestTicketListAndDetail(t *testing.T) {
+	f := newTicketFixture(t)
+	f.link(f.a, "u1")
+	list, err := f.s.Tickets(f.a, "u1", TicketQuery{State: "open", Page: 1, PerPage: 20})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const ticket = `{"reference":"T-2652-0007","subject":"Host will not patch","status":"open","created_at":"2026-12-21T10:00:00Z","updated_at":"2026-12-21T11:00:00Z","can_reply":true}`
+	want := fmt.Sprintf(`{"tickets":[%s],"page":1,"per_page":20,"total":3,"support":{"unknown":false,"plan":"cloud_paid","included":true,"best_effort":false,"unlimited":true,"allowed":null,"used":9,"over":null,"period_start":"2026-03-14","period_end":"2027-03-13","joins_open":true,"as_of":"2026-12-21T23:30:00Z","stale":false},"as_of":%s,"stale":false}`, ticket, asJSON(t, list.AsOf))
+	if got := asJSON(t, list); got != want {
+		t.Errorf("list\n%s\nwant\n%s", got, want)
+	}
+	d, err := f.s.Ticket(f.a, "u1", "T-2652-0007")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want = `{"ticket":` + ticket + `,"messages":[{"id":"991","from":"you","author":"Ana Ruiz","text":"Hello","sent_at":"2026-12-21T10:00:00Z","attachments":[{"id":"77","name":"log.txt","size":5}]}]}`
+	if got := asJSON(t, d); got != want {
+		t.Errorf("detail\n%s\nwant\n%s", got, want)
+	}
+	if v, err := f.s.Cover(f.a); err != nil || v.Plan != "cloud_paid" {
+		t.Errorf("the list's cover was not kept: %+v, %v", v, err)
+	}
+}
+
+func TestTicketListCache(t *testing.T) {
+	f := newTicketFixture(t)
+	f.link(f.a, "u1")
+	q := TicketQuery{State: "open", Page: 1, PerPage: 20}
+	read := func() *TicketList {
+		t.Helper()
+		l, err := f.s.Tickets(f.a, "u1", q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return l
+	}
+	first := read()
+	read()
+	if n := f.portal.Count("/tickets"); n != 1 {
+		t.Errorf("reads = %d", n)
+	}
+	f.advance(2 * time.Minute)
+	f.portal.Refuse("/tickets", http.StatusServiceUnavailable, codeTemporarilyUnavail, -1)
+	if l := read(); !l.Stale || !l.AsOf.Equal(first.AsOf) || !l.Support.Stale {
+		t.Errorf("last known list %+v", l)
+	}
+	if _, err := f.s.Tickets(f.a, "u1", TicketQuery{State: "all", Page: 1, PerPage: 20}); err == nil {
+		t.Error("the open list was shown for all")
+	}
+	f.advance(time.Hour)
+	if _, err := f.s.Tickets(f.a, "u1", q); err == nil {
+		t.Error("a list older than an hour was shown")
+	}
+	for _, k := range f.redis.Keys() {
+		if strings.Contains(f.redis.Dump(), "Host will not patch") {
+			t.Fatalf("ticket text is readable in Redis, keys include %s", k)
+		}
+	}
+}
+
+func TestTicketsAfterTheLinkEnded(t *testing.T) {
+	f := newTicketFixture(t)
+	f.link(f.a, "u1")
+	if _, err := f.s.Tickets(f.a, "u1", TicketQuery{}); err != nil {
+		t.Fatal(err)
+	}
+	f.portal.EndGrants()
+	f.advance(2 * time.Minute)
+	for range 2 {
+		if l, err := f.s.Tickets(f.a, "u1", TicketQuery{}); !errors.Is(err, ErrReconnect) {
+			t.Fatalf("list %+v, %v", l, err)
+		}
+	}
+	if f.row(f.a, "u1").Status != store.AccountLinkReconnect {
+		t.Error("the link is still shown as live")
+	}
+}
+
+func TestInsufficientScopeTakesOnlyTicketsOff(t *testing.T) {
+	f := newTicketFixture(t)
+	f.link(f.a, "u1")
+	f.portal.Refuse("/tickets", http.StatusForbidden, codeInsufficientScope, 1)
+	if _, err := f.s.Tickets(f.a, "u1", TicketQuery{}); !errors.Is(err, ErrNeedsScope) {
+		t.Fatalf("err = %v", err)
+	}
+	if got := f.row(f.a, "u1").Scopes; !slices.Equal(got, []string{"plan", "billing"}) {
+		t.Errorf("scopes %v", got)
+	}
+	if _, err := f.s.Billing(f.a, "u1", 1); err != nil {
+		t.Errorf("billing: %v", err)
+	}
+}
+
+func TestHostileReferencesNeverBuildAnAddress(t *testing.T) {
+	f := newTicketFixture(t)
+	f.link(f.a, "u1")
+	calls := f.portal.Total()
+	for _, ref := range []string{"", "T-1", "T-12345", "../billing", "T-2652-0007/../../billing", "T-2652-0007?x=1", "T-2652-0007%2f..", "t-2652-0007", "T-2652-0007\n", " T-2652-0007", "T-٢٦٥٢-0007", "T-" + strings.Repeat("1", 40)} {
+		if ValidTicketReference(ref) {
+			t.Errorf("%q is accepted", ref)
+		}
+		if _, err := f.s.Ticket(f.a, "u1", ref); !hasCode(err, codeNotFound) {
+			t.Errorf("%q: %v", ref, err)
+		}
+		if p, err := ticketPath(ref, "/replies"); err == nil {
+			t.Errorf("%q built %s", ref, p)
+		}
+	}
+	for _, id := range []string{"", "x", "1/2", "-1", "1 ", "１", "1\n", strings.Repeat("9", 30)} {
+		if ValidAttachmentID(id) {
+			t.Errorf("attachment %q is accepted", id)
+		}
+	}
+	if !ValidTicketReference("T-2652-0007") || !ValidTicketReference("T-123456") || !ValidAttachmentID("77") {
+		t.Error("a real value is refused")
+	}
+	if f.portal.Total() != calls {
+		t.Error("the portal was called")
+	}
+}
+
+func TestTicketsOfOneContextAreUselessInAnother(t *testing.T) {
+	f := newTicketFixture(t)
+	f.link(f.a, "u1")
+	if _, err := f.s.Tickets(f.a, "u1", TicketQuery{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.s.Tickets(f.b, "u1", TicketQuery{}); !errors.Is(err, ErrNotLinked) {
+		t.Errorf("B: %v", err)
+	}
+	l := f.row(f.a, "u1")
+	srv, err := f.st.Server(f.a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	list := cacheSlot{key: keyTickets + l.GrantID, field: "open|20|1", row: grantRow(l.GrantID), kind: kindTickets, keep: ticketsStale}
+	if readCache[TicketList](f.a, f.s, "install-"+hostA, list) == nil || readCache[CoverView](f.a, f.s, "install-"+hostA, coverSlot(srv.ClientID)) == nil {
+		t.Fatal("nothing cached in A")
+	}
+	for _, s := range []cacheSlot{list, coverSlot(srv.ClientID)} {
+		f.redis.HSet(hostctx.TenantKey(f.b, s.key), s.field, f.redis.HGet(hostctx.TenantKey(f.a, s.key), s.field))
+	}
+	if readCache[TicketList](f.b, f.s, "install-"+hostB, list) != nil || readCache[CoverView](f.b, f.s, "install-"+hostB, coverSlot(srv.ClientID)) != nil {
+		t.Error("a value copied from A opened in B")
+	}
+	moved := list
+	moved.field = "all|20|1"
+	f.redis.HSet(hostctx.TenantKey(f.a, moved.key), moved.field, f.redis.HGet(hostctx.TenantKey(f.a, list.key), list.field))
+	if readCache[TicketList](f.a, f.s, "install-"+hostA, moved) != nil {
+		t.Error("one list opened as another")
+	}
+}

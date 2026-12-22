@@ -2,8 +2,11 @@
 package accountlinktest
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"io"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -11,13 +14,19 @@ import (
 	"testing"
 )
 
+// FreeCover and PaidCover are support blocks as GET /server sends them.
+const (
+	FreeCover = `{"plan":"cloud_free","included":true,"best_effort":true,"unlimited":false,"allowed":6,"used":8,"over":2,"period_start":"2026-03-14","period_end":"2027-03-13","joins_open":true,"as_of":"2026-12-21T23:30:00Z"}`
+	PaidCover = `{"plan":"cloud_paid","included":true,"best_effort":false,"unlimited":true,"allowed":null,"used":9,"over":null,"period_start":"2026-03-14","period_end":"2027-03-13","joins_open":true,"as_of":"2026-12-21T23:30:00Z"}`
+)
+
 const apiPath = "/api/patchmon/v1"
 
 const billingAnswer = `{"card":{"brand":"visa","last4":"4242","exp_month":4,"exp_year":2028,"status":"active"},"direct_debit":false,"plan":{"name":"PatchMon Cloud","renews_on":"2027-03-01","cycle":"annual"},"invoices":[{"id":"1042","number":"INV-1042","status":"issued","issue_date":"2026-12-01","due_date":"2026-12-31","currency":"GBP","amount":12000,"mixed":false,"balance":12000}],"page":1,"per_page":20,"total":3}`
 
 type grant struct {
-	client, current, previous, access string
-	ended                             bool
+	client, current, previous, access, scope string
+	ended                                    bool
 }
 
 type Portal struct {
@@ -37,12 +46,19 @@ type Portal struct {
 	slow       func(*http.Request) bool
 	retryAfter int
 	scope      string
+	support    string
+	tickets    string
+	detail     string
+	file       []byte
+	uploads    []Upload
 }
 
 func New(t testing.TB) *Portal {
-	p := &Portal{t: t, calls: map[string]int{}, secrets: map[string]string{}, grants: map[string]*grant{}, expiresIn: 600, scope: "plan billing",
+	p := &Portal{t: t, calls: map[string]int{}, secrets: map[string]string{}, grants: map[string]*grant{}, expiresIn: 600,
 		fail: map[string]string{}, failStatus: map[string]int{}, failTimes: map[string]int{}, hang: map[string]chan struct{}{},
 		metaBody: `{"enabled":true,"issuer":"x","contract":1,"scopes":["plan","billing"],"self_hosted":false,"screens":[]}`}
+	p.tickets = `{"tickets":[` + OneTicket + `],"page":1,"per_page":20,"total":3,"support":` + PaidCover + `}`
+	p.detail = `{"ticket":` + OneTicket + `,"messages":[` + OneMessage + `]}`
 	p.srv = httptest.NewServer(p)
 	t.Cleanup(p.srv.Close)
 	return p
@@ -114,7 +130,7 @@ func (p *Portal) ForgetServers() {
 func (p *Portal) AddGrant(id, sameClientAs, access, refresh string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.grants[id] = &grant{client: p.grants[sameClientAs].client, access: access, current: refresh}
+	p.grants[id] = &grant{client: p.grants[sameClientAs].client, scope: p.grants[sameClientAs].scope, access: access, current: refresh}
 }
 
 func (p *Portal) SetMeta(body string) {
@@ -194,6 +210,10 @@ func (p *Portal) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	var up Upload
+	if strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/") {
+		up = readUpload(path, r)
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.failTimes[path] != 0 {
@@ -214,15 +234,9 @@ func (p *Portal) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_, _ = fmt.Fprintf(w, `{"client_id":%q,"client_secret":%q,"status":"active","deployment":"cloud","company":"Company %s","proof_due_at":"2030-01-01T00:00:00Z"}`,
 			id, p.secrets[id], strings.TrimPrefix(body["proof"], "pmip1_"))
 		return
-	case "/billing":
-		access := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
-		for _, g := range p.grants {
-			if g.access == access && !g.ended {
-				_, _ = w.Write([]byte(billingAnswer))
-				return
-			}
-		}
-		refuseWith(w, http.StatusUnauthorized, "invalid_token", "")
+	}
+	if path == "/billing" || strings.HasPrefix(path, "/tickets") {
+		p.person(w, r, path, up)
 		return
 	}
 	id, secret, _ := r.BasicAuth()
@@ -232,7 +246,7 @@ func (p *Portal) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	switch path {
 	case "/server", "/server/prove":
-		_, _ = w.Write([]byte(`{"status":"active","deployment":"cloud","company":"Example Ltd","proof_due_at":"2030-01-01T00:00:00Z"}`))
+		_, _ = fmt.Fprintf(w, `{"status":"active","deployment":"cloud","company":"Example Ltd","proof_due_at":"2030-01-01T00:00:00Z","support":%s}`, orNull(p.support))
 	case "/oauth/revoke":
 		for _, g := range p.grants {
 			if g.client == id && (g.current == r.Form.Get("token") || g.previous == r.Form.Get("token")) {
@@ -246,13 +260,131 @@ func (p *Portal) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func orNull(v string) string {
+	if v == "" {
+		return "null"
+	}
+	return v
+}
+
+func (p *Portal) person(w http.ResponseWriter, r *http.Request, path string, up Upload) {
+	access := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+	scope, live := "", false
+	for _, g := range p.grants {
+		if g.access == access && !g.ended {
+			scope, live = g.scope, true
+		}
+	}
+	if !live {
+		refuseWith(w, http.StatusUnauthorized, "invalid_token", "")
+		return
+	}
+	need := "tickets"
+	if path == "/billing" {
+		need = "billing"
+	}
+	if !strings.Contains(" "+scope+" ", " "+need+" ") {
+		refuseWith(w, http.StatusForbidden, "insufficient_scope", "")
+		return
+	}
+	switch {
+	case path == "/billing":
+		_, _ = w.Write([]byte(billingAnswer))
+	case r.Method == http.MethodPost:
+		if up.Err != nil {
+			refuseWith(w, http.StatusBadRequest, "invalid_request", "")
+			return
+		}
+		p.uploads = append(p.uploads, up)
+		w.WriteHeader(http.StatusCreated)
+		if path == "/tickets" {
+			_, _ = fmt.Fprintf(w, `{"ticket":%s,"support":%s}`, OneTicket, orNull(p.support))
+		} else {
+			_, _ = w.Write([]byte(`{"message":` + OneMessage + `}`))
+		}
+	case path == "/tickets":
+		_, _ = w.Write([]byte(p.tickets))
+	case strings.Contains(path, "/attachments/"):
+		w.Header().Set("Content-Type", "text/html")
+		w.Header().Set("Content-Disposition", `inline; filename="upstream.html"`)
+		_, _ = w.Write(p.file)
+	default:
+		_, _ = w.Write([]byte(p.detail))
+	}
+}
+
+const (
+	OneTicket  = `{"reference":"T-2652-0007","subject":"Host will not patch","status":"open","created_at":"2026-12-21T10:00:00Z","updated_at":"2026-12-21T11:00:00Z","can_reply":true,"internal":"x"}`
+	OneMessage = `{"id":"991","from":"you","author":"Ana Ruiz","text":"Hello","sent_at":"2026-12-21T10:00:00Z","attachments":[{"id":"77","name":"log.txt","size":5}],"body_html":"<b>x</b>"}`
+)
+
+// Upload is one multipart request the stub received in full.
+type Upload struct {
+	Path, Key string
+	Fields    map[string]string
+	Files     []UploadedFile
+	Err       error
+}
+
+type UploadedFile struct {
+	Name string
+	Size int64
+	Sum  [sha256.Size]byte
+}
+
+func readUpload(path string, r *http.Request) Upload {
+	up := Upload{Path: path, Key: r.Header.Get("Idempotency-Key"), Fields: map[string]string{}}
+	mr, err := r.MultipartReader()
+	for err == nil {
+		var part *multipart.Part
+		if part, err = mr.NextPart(); err != nil {
+			break
+		}
+		h := sha256.New()
+		if part.FileName() == "" {
+			var b []byte
+			b, err = io.ReadAll(part)
+			up.Fields[part.FormName()] = string(b)
+			continue
+		}
+		var n int64
+		n, err = io.Copy(h, part)
+		up.Files = append(up.Files, UploadedFile{Name: part.FileName(), Size: n, Sum: [sha256.Size]byte(h.Sum(nil))})
+	}
+	if err != io.EOF {
+		up.Err = err
+	}
+	return up
+}
+
+// Uploads lists the uploads that arrived whole and were accepted.
+func (p *Portal) Uploads() []Upload {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return append([]Upload(nil), p.uploads...)
+}
+
+// SetSupport sets the support block, as JSON; empty leaves it null.
+func (p *Portal) SetSupport(body string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.support = body
+}
+
+// SetFile sets the bytes every attachment answers.
+func (p *Portal) SetFile(b []byte) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.file = b
+}
+
 func (p *Portal) token(w http.ResponseWriter, r *http.Request, client string) {
 	var g *grant
 	var grantID string
 	if r.Form.Get("grant_type") == "urn:patchmon:grant-type:portal-assertion" {
 		p.n++
 		grantID = fmt.Sprintf("gr_%d", p.n)
-		g = &grant{client: client}
+		g = &grant{client: client, scope: r.Form.Get("scope")}
 		p.grants[grantID] = g
 	} else {
 		sent := r.Form.Get("refresh_token")
@@ -267,8 +399,12 @@ func (p *Portal) token(w http.ResponseWriter, r *http.Request, client string) {
 		}
 		g.previous = sent
 	}
+	scope := g.scope
+	if p.scope != "" {
+		scope = p.scope
+	}
 	p.n++
 	g.current, g.access = fmt.Sprintf("pmlr1_%d", p.n), fmt.Sprintf("pmla1_%d", p.n)
 	_, _ = fmt.Fprintf(w, `{"access_token":%q,"token_type":"Bearer","expires_in":%d,"refresh_token":%q,"refresh_expires_in":5184000,"scope":%q,"grant_id":%q,"account":{"contact":{"email":"ana@example.com"}}}`,
-		g.access, p.expiresIn, g.current, p.scope, grantID)
+		g.access, p.expiresIn, g.current, scope, grantID)
 }

@@ -92,11 +92,11 @@ func TestClientRequestsFollowTheContract(t *testing.T) {
 	check("GET", "/server", basic, "")
 
 	answer = okToken
-	if tk, err := c.exchange(ctx, cred, "jwt", "user-1"); err != nil || tk.Account.Contact.Email != "ana@example.com" {
+	if tk, err := c.exchange(ctx, cred, "jwt", "user-1", []string{"plan", "tickets"}); err != nil || tk.Account.Contact.Email != "ana@example.com" {
 		t.Errorf("exchange %v", err)
 	}
 	check("POST", "/oauth/token", basic, "application/x-www-form-urlencoded")
-	form(url.Values{"grant_type": {"urn:patchmon:grant-type:portal-assertion"}, "assertion": {"jwt"}, "user_ref": {"user-1"}})
+	form(url.Values{"grant_type": {"urn:patchmon:grant-type:portal-assertion"}, "assertion": {"jwt"}, "user_ref": {"user-1"}, "scope": {"plan tickets"}})
 	if _, err := c.refresh(ctx, cred, "pmlr1_r"); err != nil {
 		t.Error(err)
 	}

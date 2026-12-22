@@ -14,6 +14,8 @@ const (
 	kindAccess       = "access"
 	kindRefresh      = "refresh"
 	kindBilling      = "billing"
+	kindCover        = "cover"
+	kindTickets      = "tickets"
 
 	rowServer = "server"
 )

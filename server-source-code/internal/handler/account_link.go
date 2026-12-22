@@ -34,7 +34,10 @@ type accountLinkService interface {
 	Status(ctx context.Context, v accountlink.Viewer) (accountlink.Status, error)
 	Billing(ctx context.Context, userID string, page int) (*accountlink.BillingView, error)
 	RecordBillingViewed(ctx context.Context, userID, ip, userAgent string)
-	NeedsLink(ctx context.Context, userID string) (bool, error)
+	Cover(ctx context.Context) (*accountlink.CoverView, error)
+	Tickets(ctx context.Context, userID string, q accountlink.TicketQuery) (*accountlink.TicketList, error)
+	Ticket(ctx context.Context, userID, reference string) (*accountlink.TicketDetail, error)
+	NeedsLink(ctx context.Context, userID string, uses accountlink.Uses) (bool, error)
 	Link(ctx context.Context, req accountlink.LinkRequest) error
 }
 
@@ -109,18 +112,14 @@ func (h *AccountLinkHandler) Status(w http.ResponseWriter, r *http.Request) {
 		linkNotFound(w)
 		return
 	}
-	role, _ := ctx.Value(middleware.UserRoleKey).(string)
-	p, err := h.permissions.GetByRole(ctx, role)
-	if errors.Is(err, pgx.ErrNoRows) {
-		p, err = &models.RolePermission{}, nil
-	}
+	p, err := h.callerPermissions(ctx)
 	if err != nil {
 		h.unavailable(w, r, err)
 		return
 	}
 	userID, _ := ctx.Value(middleware.UserIDKey).(string)
 	st, err := h.links.Status(ctx, accountlink.Viewer{
-		UserID: userID, Billing: p.CanManageBilling, Support: p.CanUseSupport, Licence: p.CanManageLicense, NeedsHTTPS: h.portal != nil && h.portal.insecure(r),
+		UserID: userID, Uses: usesOf(p), Licence: p.CanManageLicense, NeedsHTTPS: h.portal != nil && h.portal.insecure(r),
 	})
 	if err != nil {
 		h.unavailable(w, r, err)
@@ -128,6 +127,19 @@ func (h *AccountLinkHandler) Status(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	JSON(w, http.StatusOK, st)
+}
+
+func (h *AccountLinkHandler) callerPermissions(ctx context.Context) (*models.RolePermission, error) {
+	role, _ := ctx.Value(middleware.UserRoleKey).(string)
+	p, err := h.permissions.GetByRole(ctx, role)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return &models.RolePermission{}, nil
+	}
+	return p, err
+}
+
+func usesOf(p *models.RolePermission) accountlink.Uses {
+	return accountlink.Uses{Billing: p.CanManageBilling, Support: p.CanUseSupport}
 }
 
 var accountLinkReasons = map[string]string{
@@ -189,7 +201,12 @@ func (h *AccountLinkHandler) CloudStart(w http.ResponseWriter, r *http.Request) 
 		linkError(w, http.StatusUnauthorized, "session_ended", "Sign in again to connect your account.")
 		return
 	}
-	st, err := h.links.Status(ctx, accountlink.Viewer{UserID: userID, Billing: true})
+	p, err := h.callerPermissions(ctx)
+	if err != nil {
+		h.unavailable(w, r, err)
+		return
+	}
+	st, err := h.links.Status(ctx, accountlink.Viewer{UserID: userID, Uses: usesOf(p)})
 	if err != nil {
 		h.unavailable(w, r, err)
 		return
@@ -302,7 +319,12 @@ func (h *AccountLinkHandler) CloudComplete(w http.ResponseWriter, r *http.Reques
 		linkError(w, http.StatusConflict, code, differentPerson)
 		return
 	}
-	err = h.links.Link(ctx, accountlink.LinkRequest{UserID: user.ID, SessionID: sessionID, Email: user.Email, PortalSubject: user.PortalSubject,
+	p, err := h.callerPermissions(ctx)
+	if err != nil {
+		h.unavailable(w, r, err)
+		return
+	}
+	err = h.links.Link(ctx, accountlink.LinkRequest{UserID: user.ID, Uses: usesOf(p), SessionID: sessionID, Email: user.Email, PortalSubject: user.PortalSubject,
 		Assertion: req.Assertion, IPAddress: requestClientIP(r), UserAgent: truncateForLog(r.UserAgent(), 512)})
 	if err != nil {
 		h.linkFailed(w, r, err)
@@ -436,10 +458,11 @@ func (h *AccountLinkHandler) linkAfterSignIn(ctx context.Context, role string, r
 	if err != nil {
 		return err
 	}
-	if !p.CanManageBilling {
+	req.Uses = usesOf(p)
+	if !req.Uses.Billing && !req.Uses.Support {
 		return nil
 	}
-	needed, err := h.links.NeedsLink(ctx, req.UserID)
+	needed, err := h.links.NeedsLink(ctx, req.UserID, req.Uses)
 	if err != nil || !needed {
 		return err
 	}

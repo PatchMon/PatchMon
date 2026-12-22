@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/alicebob/miniredis/v2"
+	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5"
 	"github.com/redis/go-redis/v9"
 
@@ -39,6 +40,10 @@ type fakeLinks struct {
 	hold     chan struct{}
 	linked   []accountlink.LinkRequest
 	viewed   int
+
+	supportErr error
+	query      accountlink.TicketQuery
+	asked      []string
 }
 
 func (f *fakeLinks) Served(ctx context.Context) bool {
@@ -51,8 +56,21 @@ func (f *fakeLinks) Status(context.Context, accountlink.Viewer) (accountlink.Sta
 func (f *fakeLinks) Billing(context.Context, string, int) (*accountlink.BillingView, error) {
 	return &accountlink.BillingView{Billing: accountlink.Billing{Invoices: []accountlink.BillingInvoice{}, Page: 1}, AsOf: time.Unix(0, 0).UTC()}, f.billErr
 }
+func (f *fakeLinks) Cover(context.Context) (*accountlink.CoverView, error) {
+	return &accountlink.CoverView{Unknown: true}, f.supportErr
+}
+func (f *fakeLinks) Tickets(_ context.Context, _ string, q accountlink.TicketQuery) (*accountlink.TicketList, error) {
+	f.query = q
+	return &accountlink.TicketList{Tickets: []accountlink.Ticket{}}, f.supportErr
+}
+func (f *fakeLinks) Ticket(_ context.Context, _, reference string) (*accountlink.TicketDetail, error) {
+	f.asked = append(f.asked, reference)
+	return &accountlink.TicketDetail{Messages: []accountlink.TicketMessage{}}, f.supportErr
+}
 func (f *fakeLinks) RecordBillingViewed(context.Context, string, string, string) { f.viewed++ }
-func (f *fakeLinks) NeedsLink(context.Context, string) (bool, error)             { return !f.needless, nil }
+func (f *fakeLinks) NeedsLink(context.Context, string, accountlink.Uses) (bool, error) {
+	return !f.needless, nil
+}
 func (f *fakeLinks) Link(ctx context.Context, req accountlink.LinkRequest) error {
 	if f.hold != nil {
 		<-f.hold
@@ -73,6 +91,7 @@ type fakePeople struct {
 	users   map[string]*models.User
 	pending *store.SessionAuthState
 	billing bool
+	support bool
 	audits  []store.AuditEntry
 }
 
@@ -106,7 +125,7 @@ func (f *fakePeople) GetAuthState(context.Context, string, string) (*store.Sessi
 }
 
 func (f *fakePeople) GetByRole(context.Context, string) (*models.RolePermission, error) {
-	return &models.RolePermission{CanManageBilling: f.billing}, nil
+	return &models.RolePermission{CanManageBilling: f.billing, CanUseSupport: f.support}, nil
 }
 
 func (f *fakePeople) Record(_ context.Context, e store.AuditEntry) error {
@@ -465,4 +484,85 @@ func aliasRegistry(t *testing.T) *hostctx.Registry {
 
 func aliasPools(t *testing.T) *hostctx.PoolCache {
 	return hostctxtest.PoolCache(aliasRegistry(t), map[string]*database.DB{portalTestHost: {}})
+}
+
+func TestSupportErrorCodes(t *testing.T) {
+	f := newLinkHandlerFixture(t)
+	ctx := as(f.ctx, "ana", "s1")
+	for _, tc := range []struct {
+		err    error
+		status int
+		code   string
+	}{
+		{accountlink.ErrNotLinked, 409, "not_linked"},
+		{accountlink.ErrReconnect, 409, "reconnect"},
+		{accountlink.ErrNeedsScope, 409, "insufficient_scope"},
+		{accountlink.ErrCopied, 409, "copied"},
+		{accountlink.ErrDisabled, 409, "portal_off"},
+		{accountlink.ErrUnavailable, 503, "temporarily_unavailable"},
+		{&accountlink.APIError{Status: 404, Code: "not_found"}, 404, "not_found"},
+		{&accountlink.APIError{Status: 403, Code: "support_not_included"}, 403, "support_not_included"},
+		{&accountlink.APIError{Status: 403, Code: "access_denied"}, 403, "access_denied"},
+		{&accountlink.APIError{Status: 409, Code: "ticket_closed"}, 409, "ticket_closed"},
+		{&accountlink.APIError{Status: 503, Code: "cover_unknown"}, 503, "cover_unknown"},
+		{&accountlink.APIError{Status: 429, Code: "rate_limited", RetryAfter: time.Minute}, 429, "rate_limited"},
+		{&accountlink.APIError{Status: 503, Code: "temporarily_unavailable", RetryAfter: time.Minute}, 503, "temporarily_unavailable"},
+	} {
+		f.links.supportErr = tc.err
+		for _, h := range []http.HandlerFunc{f.h.SupportCover, f.h.Tickets} {
+			out := wantCode(t, f.post(ctx, h, ""), tc.status, tc.code)
+			var ae *accountlink.APIError
+			if errors.As(tc.err, &ae) && ae.RetryAfter > 0 && out["retry_after"] != float64(60) {
+				t.Errorf("%s: retry_after %v", tc.code, out["retry_after"])
+			}
+		}
+	}
+	f.links.supportErr, f.links.reason = nil, accountlink.ReasonPortalOff
+	for _, h := range []http.HandlerFunc{f.h.SupportCover, f.h.Tickets} {
+		wantCode(t, f.post(ctx, h, ""), http.StatusConflict, "portal_off")
+	}
+}
+
+func TestTicketRequestsAreChecked(t *testing.T) {
+	f := newLinkHandlerFixture(t)
+	router := chi.NewRouter()
+	router.Get("/support/tickets", f.h.Tickets)
+	router.Get("/support/tickets/{reference}", f.h.Ticket)
+	get := func(path string) int {
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil).WithContext(as(f.ctx, "ana", "s1")))
+		return rec.Code
+	}
+	for path, want := range map[string]int{
+		"": 200, "?state=all&page=100&per_page=50": 200, "?state=closed": 400, "?page=0": 400, "?page=101": 400, "?per_page=51": 400, "?per_page=x": 400,
+		"/T-2652-0007": 200, "/T-123456": 200, "/T-1": 400, "/..%2f..%2fbilling": 400, "/T-2652-0007%3fx=1": 400, "/T-2652-0007%2f..%2fbilling": 400, "/T%2D2652%2D0007x": 400,
+	} {
+		if got := get("/support/tickets" + path); got != want {
+			t.Errorf("%s: %d, want %d", path, got, want)
+		}
+	}
+	if len(f.links.asked) != 2 {
+		t.Errorf("asked for %q", f.links.asked)
+	}
+}
+
+func TestSupportOnlyUserConnects(t *testing.T) {
+	f := newLinkHandlerFixture(t)
+	f.people.billing, f.people.support = false, true
+	ana := as(f.ctx, "ana", "s1")
+	c := f.start(ana, `{"return_path":"/settings/support"}`)
+	if rec := f.complete(ana, c, f.sign(f.claims("contact:1", "ana@example.com", c.Value))); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "/settings/support") {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+	if err := f.h.linkAfterSignIn(f.ctx, "user", accountlink.LinkRequest{UserID: "ana", SessionID: "s1"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, got := range f.links.calls() {
+		if got.Uses != (accountlink.Uses{Support: true}) {
+			t.Errorf("asked for %+v", got.Uses)
+		}
+	}
+	if n := len(f.links.calls()); n != 2 {
+		t.Errorf("links = %d", n)
+	}
 }

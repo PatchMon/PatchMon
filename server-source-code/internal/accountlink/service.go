@@ -31,9 +31,27 @@ const (
 const (
 	ScopePlan    = "plan"
 	ScopeBilling = "billing"
+	ScopeTickets = "tickets"
 )
 
-var wantedScopes = []string{ScopePlan, ScopeBilling}
+// Uses is what one user may do here. A link is only ever asked for the scopes behind it.
+type Uses struct {
+	Billing bool
+	Support bool
+}
+
+func (u Uses) any() bool { return u.Billing || u.Support }
+
+func (u Uses) scopes() []string {
+	out := []string{ScopePlan}
+	if u.Billing {
+		out = append(out, ScopeBilling)
+	}
+	if u.Support {
+		out = append(out, ScopeTickets)
+	}
+	return out
+}
 
 const (
 	metaFresh      = 15 * time.Minute
@@ -198,12 +216,12 @@ func (s *Service) observe(ctx context.Context, err error) error {
 	return ErrDisabled
 }
 
-func (s *Service) enabledScopes(ctx context.Context) []string {
+func (s *Service) enabledScopes(ctx context.Context, uses Uses) []string {
 	m, known := s.portalMeta(ctx)
 	if !known || !m.usable() {
 		return nil
 	}
-	return slices.DeleteFunc(slices.Clone(wantedScopes), func(v string) bool { return !slices.Contains(m.Scopes, v) })
+	return slices.DeleteFunc(uses.scopes(), func(v string) bool { return !slices.Contains(m.Scopes, v) })
 }
 
 func (s *Service) logWarn(ctx context.Context, msg string, err error) {
@@ -233,9 +251,8 @@ type PersonStatus struct {
 }
 
 type Viewer struct {
-	UserID     string
-	Billing    bool
-	Support    bool
+	UserID string
+	Uses
 	Licence    bool
 	NeedsHTTPS bool
 }
@@ -281,7 +298,7 @@ func (s *Service) Status(ctx context.Context, v Viewer) (Status, error) {
 	if err != nil {
 		return out, err
 	}
-	if link != nil && !v.Billing && !v.Support {
+	if link != nil && !v.any() {
 		if err := s.store.DeleteLink(ctx, v.UserID); err != nil {
 			return out, err
 		}
@@ -295,10 +312,10 @@ func (s *Service) Status(ctx context.Context, v Viewer) (Status, error) {
 			out.Me.Scopes = link.Scopes
 		}
 	}
-	if out.Available && v.Billing && (out.Server.Status == store.AccountLinkNone || out.Server.Status == store.AccountLinkReconnect) {
+	if out.Available && v.any() && (out.Server.Status == store.AccountLinkNone || out.Server.Status == store.AccountLinkReconnect) {
 		_, _ = s.register(ctx, false, 0)
 	}
-	out.Me.CanConnect = out.Available && v.Billing && srv.Status != store.AccountLinkCopied && missesScope(s.enabledScopes(ctx), out.Me.Scopes)
+	out.Me.CanConnect = out.Available && v.any() && srv.Status != store.AccountLinkCopied && missesScope(s.enabledScopes(ctx, v.Uses), out.Me.Scopes)
 	return out, nil
 }
 
@@ -306,6 +323,7 @@ func (s *Service) live(srv *store.AccountLinkServer, l *store.AccountLinkUser) b
 	return l.Status == store.AccountLinkLinked && s.connected(srv) && l.ClientID == srv.ClientID && s.now().Before(l.RefreshExpiresAt)
 }
 
+// missesScope ignores the plan scope: a link with nothing else would show the user nothing new.
 func missesScope(enabled, held []string) bool {
-	return slices.ContainsFunc(enabled, func(v string) bool { return !slices.Contains(held, v) })
+	return slices.ContainsFunc(enabled, func(v string) bool { return v != ScopePlan && !slices.Contains(held, v) })
 }

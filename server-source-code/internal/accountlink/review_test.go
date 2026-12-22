@@ -55,7 +55,7 @@ func TestRefusedRefreshAfterARejectedTokenEndsTheLink(t *testing.T) {
 	if l.Status != store.AccountLinkReconnect || l.RefreshTokenEnc != "" {
 		t.Errorf("row %+v", l)
 	}
-	if c := f.s.cachedBilling(f.a, "install-"+hostA, l.GrantID, 1); c != nil {
+	if c := readCache[Billing](f.a, f.s, "install-"+hostA, billingSlot(l.GrantID, 1)); c != nil {
 		t.Error("old figures were kept")
 	}
 }
@@ -129,7 +129,7 @@ func TestOutboxHonoursRetryAfter(t *testing.T) {
 func TestAContextThatNeverRegisteredIsNotACopy(t *testing.T) {
 	f := newFixture(t)
 	f.edit(f.a, func(c *memContext) { c.server.ClusterID = "old" })
-	st, err := f.s.Status(f.a, Viewer{UserID: "u1", Billing: true})
+	st, err := f.s.Status(f.a, Viewer{UserID: "u1", Uses: Uses{Billing: true}})
 	if err != nil || st.Server.Status == store.AccountLinkCopied || !st.Me.CanConnect {
 		t.Errorf("status %+v, %v", st, err)
 	}
@@ -179,7 +179,7 @@ func TestAnotherPortalsCredentialIsNeverSent(t *testing.T) {
 		t.Errorf("err %v, %d calls", err, f.portal.Total()-calls)
 	}
 	f.lic.blocked = "no_licence"
-	st, err := f.s.Status(f.a, Viewer{UserID: "u1", Billing: true})
+	st, err := f.s.Status(f.a, Viewer{UserID: "u1", Uses: Uses{Billing: true}})
 	if err != nil || st.Server.Status != store.AccountLinkReconnect || st.Me.Status != store.AccountLinkReconnect || f.portal.Total() != calls {
 		t.Errorf("status %+v, %v, %d calls", st, err, f.portal.Total()-calls)
 	}
@@ -374,11 +374,11 @@ func TestInsufficientScopeTakesBillingOffTheLink(t *testing.T) {
 			if l.Status != store.AccountLinkLinked || l.RefreshTokenEnc == "" || !slices.Equal(l.Scopes, []string{ScopePlan}) {
 				t.Errorf("row %+v", l)
 			}
-			if c := f.s.cachedBilling(f.a, "install-"+hostA, l.GrantID, 1); c != nil {
+			if c := readCache[Billing](f.a, f.s, "install-"+hostA, billingSlot(l.GrantID, 1)); c != nil {
 				t.Error("old figures were kept")
 			}
 			status := func() PersonStatus {
-				st, err := f.s.Status(f.a, Viewer{UserID: "u1", Billing: true})
+				st, err := f.s.Status(f.a, Viewer{UserID: "u1", Uses: Uses{Billing: true}})
 				if err != nil || !st.Available {
 					t.Fatalf("status %+v, %v", st, err)
 				}

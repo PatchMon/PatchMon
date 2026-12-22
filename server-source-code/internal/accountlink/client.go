@@ -38,6 +38,7 @@ const (
 	codeProofRequired      = "proof_required"
 	codeBillingRole        = "billing_role_required"
 	codeInsufficientScope  = "insufficient_scope"
+	codeInvalidScope       = "invalid_scope"
 	codeRateLimited        = "rate_limited"
 	codeLinkDisabled       = "link_disabled"
 	codeCoverUnknown       = "cover_unknown"
@@ -227,9 +228,10 @@ func (c *client) register(ctx context.Context, proof, returnOrigin string) (regi
 }
 
 type serverAnswer struct {
-	Status     string     `json:"status"`
-	Company    string     `json:"company"`
-	ProofDueAt *time.Time `json:"proof_due_at"`
+	Status     string       `json:"status"`
+	Company    string       `json:"company"`
+	ProofDueAt *time.Time   `json:"proof_due_at"`
+	Support    *coverAnswer `json:"support"`
 }
 
 func (c *client) prove(ctx context.Context, cred credential, proof string) (serverAnswer, error) {
@@ -267,8 +269,8 @@ func (c *client) token(ctx context.Context, cred credential, form url.Values) (t
 	return out, err
 }
 
-func (c *client) exchange(ctx context.Context, cred credential, assertion, userRef string) (tokenAnswer, error) {
-	return c.token(ctx, cred, url.Values{"grant_type": {grantAssertion}, "assertion": {assertion}, "user_ref": {userRef}})
+func (c *client) exchange(ctx context.Context, cred credential, assertion, userRef string, scopes []string) (tokenAnswer, error) {
+	return c.token(ctx, cred, url.Values{"grant_type": {grantAssertion}, "assertion": {assertion}, "user_ref": {userRef}, "scope": {strings.Join(scopes, " ")}})
 }
 
 func (c *client) refresh(ctx context.Context, cred credential, refreshToken string) (tokenAnswer, error) {

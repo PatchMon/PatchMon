@@ -232,7 +232,7 @@ func TestEndedGrantAsksToReconnect(t *testing.T) {
 	if l := f.row(f.a, "u1"); l.Status != store.AccountLinkReconnect || l.RefreshTokenEnc != "" {
 		t.Errorf("row %+v", l)
 	}
-	st, err := f.s.Status(f.a, Viewer{UserID: "u1", Billing: true})
+	st, err := f.s.Status(f.a, Viewer{UserID: "u1", Uses: Uses{Billing: true}})
 	if err != nil || st.Me.Status != "reconnect" || !st.Me.CanConnect {
 		t.Errorf("status %+v, %v", st, err)
 	}
@@ -280,14 +280,14 @@ func TestInvalidClientRegistersAgainOnce(t *testing.T) {
 	}
 	f.portal.ForgetServers()
 	for range 3 {
-		if err := f.s.Link(f.a, LinkRequest{UserID: "u1", Assertion: "jwt"}); err == nil {
+		if err := f.s.Link(f.a, LinkRequest{UserID: "u1", Uses: bothUses, Assertion: "jwt"}); err == nil {
 			t.Fatal("linked without a server")
 		}
 	}
 	if n := f.portal.Count("/servers"); n != 2 {
 		t.Errorf("registrations = %d: it must stop until the sweep", n)
 	}
-	st, err := f.s.Status(f.a, Viewer{UserID: "u1", Billing: true})
+	st, err := f.s.Status(f.a, Viewer{UserID: "u1", Uses: Uses{Billing: true}})
 	if err != nil || st.Server.Status != "reconnect" {
 		t.Errorf("status %+v, %v", st, err)
 	}
@@ -355,10 +355,10 @@ func TestCopiedServerCallsNothing(t *testing.T) {
 	if _, err := f.s.Billing(f.a, "u1", 1); !errors.Is(err, ErrCopied) {
 		t.Errorf("billing: %v", err)
 	}
-	if err := f.s.Link(f.a, LinkRequest{UserID: "u1", Assertion: "jwt"}); !errors.Is(err, ErrCopied) {
+	if err := f.s.Link(f.a, LinkRequest{UserID: "u1", Uses: bothUses, Assertion: "jwt"}); !errors.Is(err, ErrCopied) {
 		t.Errorf("link: %v", err)
 	}
-	st, err := f.s.Status(f.a, Viewer{UserID: "u1", Billing: true})
+	st, err := f.s.Status(f.a, Viewer{UserID: "u1", Uses: Uses{Billing: true}})
 	if err != nil || st.Server.Status != "copied" || st.Me.CanConnect {
 		t.Errorf("status %+v, %v", st, err)
 	}
@@ -380,7 +380,7 @@ func TestContextsAreSeparate(t *testing.T) {
 		t.Errorf("B read A's link: %v", err)
 	}
 	grantA := f.row(f.a, "u1").GrantID
-	if c := f.s.cachedBilling(f.b, "install-"+hostB, grantA, 1); c != nil {
+	if c := readCache[Billing](f.b, f.s, "install-"+hostB, billingSlot(grantA, 1)); c != nil {
 		t.Error("B read A's cache")
 	}
 	for _, k := range f.redis.Keys() {
@@ -390,7 +390,7 @@ func TestContextsAreSeparate(t *testing.T) {
 	}
 	keyA := hostctx.TenantKey(f.a, keyBilling+grantA)
 	f.redis.HSet(hostctx.TenantKey(f.b, keyBilling+grantA), "1", f.redis.HGet(keyA, "1"))
-	if c := f.s.cachedBilling(f.b, "install-"+hostB, grantA, 1); c != nil {
+	if c := readCache[Billing](f.b, f.s, "install-"+hostB, billingSlot(grantA, 1)); c != nil {
 		t.Error("a cached value copied from A opened in B")
 	}
 	row, srv := *f.row(f.a, "u1"), store.AccountLinkServer{}
@@ -431,7 +431,7 @@ func TestSavingFailsRevokesTheGrant(t *testing.T) {
 	for _, cause := range []error{store.ErrAccountLinkSession, store.ErrAccountLinkUserChanged, errors.New("database down")} {
 		f := newFixture(t)
 		f.edit(f.a, func(c *memContext) { c.saveErr = cause })
-		if err := f.s.Link(f.a, LinkRequest{UserID: "u1", Assertion: "jwt"}); !errors.Is(err, cause) {
+		if err := f.s.Link(f.a, LinkRequest{UserID: "u1", Uses: bothUses, Assertion: "jwt"}); !errors.Is(err, cause) {
 			t.Errorf("err = %v", err)
 		}
 		if f.row(f.a, "u1") != nil || f.portal.LiveGrants() != 0 || f.auditCount(f.a, EventUserRefused) != 1 {
@@ -441,7 +441,7 @@ func TestSavingFailsRevokesTheGrant(t *testing.T) {
 	f := newFixture(t)
 	f.edit(f.a, func(c *memContext) { c.saveErr = store.ErrAccountLinkSession })
 	f.portal.Refuse("/oauth/revoke", http.StatusBadGateway, "", 1)
-	if err := f.s.Link(f.a, LinkRequest{UserID: "u1", Assertion: "jwt"}); err == nil {
+	if err := f.s.Link(f.a, LinkRequest{UserID: "u1", Uses: bothUses, Assertion: "jwt"}); err == nil {
 		t.Fatal("no error")
 	}
 	if !f.s.OutboxDue(f.a) {
@@ -458,7 +458,7 @@ func TestBrowserCancelDoesNotCutTheExchange(t *testing.T) {
 	defer release()
 	ctx, cancel := context.WithCancel(f.a)
 	done := make(chan error, 1)
-	go func() { done <- f.s.Link(ctx, LinkRequest{UserID: "u1", Assertion: "jwt"}) }()
+	go func() { done <- f.s.Link(ctx, LinkRequest{UserID: "u1", Uses: bothUses, Assertion: "jwt"}) }()
 	waitFor(t, func() bool { return f.portal.Count("/oauth/token") == 1 })
 	cancel()
 	release()
@@ -504,7 +504,7 @@ func TestUnavailable(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t)
 			c.edit(f)
-			st, err := f.s.Status(f.a, Viewer{UserID: "u1", Billing: true})
+			st, err := f.s.Status(f.a, Viewer{UserID: "u1", Uses: Uses{Billing: true}})
 			if err != nil || st.Available || st.Reason == nil || *st.Reason != c.want || st.Me.CanConnect {
 				t.Errorf("status %+v, %v", st, err)
 			}
@@ -536,7 +536,7 @@ func TestLicenceOnItsWayKeepsAnActiveLink(t *testing.T) {
 func TestStatusShowsOnlyWhatTheViewerMaySee(t *testing.T) {
 	f := newFixture(t)
 	f.link(f.a, "u1")
-	st, err := f.s.Status(f.a, Viewer{UserID: "u1", Billing: true})
+	st, err := f.s.Status(f.a, Viewer{UserID: "u1", Uses: Uses{Billing: true}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -545,7 +545,7 @@ func TestStatusShowsOnlyWhatTheViewerMaySee(t *testing.T) {
 	if string(got) != want {
 		t.Errorf("status\n%s\nwant\n%s", got, want)
 	}
-	other, err := f.s.Status(f.a, Viewer{UserID: "u2", Support: true})
+	other, err := f.s.Status(f.a, Viewer{UserID: "u2", Uses: Uses{Support: true}})
 	if err != nil || other.Server.Company != nil || other.Me.Status != "none" || other.Me.As != nil || other.Me.CanConnect {
 		t.Errorf("another user's status %+v, %v", other, err)
 	}
@@ -562,7 +562,7 @@ func TestStatusConnectsTheServerInTheBackground(t *testing.T) {
 	release := f.portal.Hold("/servers")
 	defer release()
 	start := time.Now()
-	st, err := f.s.Status(f.a, Viewer{UserID: "u1", Billing: true})
+	st, err := f.s.Status(f.a, Viewer{UserID: "u1", Uses: Uses{Billing: true}})
 	if err != nil || !st.Me.CanConnect || time.Since(start) > 2*time.Second {
 		t.Fatalf("status %+v, %v after %v", st, err, time.Since(start))
 	}
@@ -575,7 +575,7 @@ func TestFailedRegistrationWaitsBeforeTheNextTry(t *testing.T) {
 	f := newFixture(t)
 	f.portal.Refuse("/servers", http.StatusForbidden, codeAccessDenied, -1)
 	for range 5 {
-		if err := f.s.Link(f.a, LinkRequest{UserID: "u1", Assertion: "jwt"}); err == nil {
+		if err := f.s.Link(f.a, LinkRequest{UserID: "u1", Uses: bothUses, Assertion: "jwt"}); err == nil {
 			t.Fatal("linked")
 		}
 	}
@@ -586,7 +586,7 @@ func TestFailedRegistrationWaitsBeforeTheNextTry(t *testing.T) {
 		t.Errorf("last error %q", f.st.ctxs[hostA].errCode)
 	}
 	f.advance(refusalPause)
-	_ = f.s.Link(f.a, LinkRequest{UserID: "u1", Assertion: "jwt"})
+	_ = f.s.Link(f.a, LinkRequest{UserID: "u1", Uses: bothUses, Assertion: "jwt"})
 	if n := f.portal.Count("/servers"); n != 2 {
 		t.Errorf("registrations = %d after the pause", n)
 	}
@@ -636,7 +636,7 @@ func TestSecretsStayOutOfLogsAuditsAndErrors(t *testing.T) {
 			note(err)
 			_, err = f.s.Sweep(f.a)
 			note(err)
-			note(f.s.Link(f.a, LinkRequest{UserID: "u1", Assertion: "eyJassertion"}))
+			note(f.s.Link(f.a, LinkRequest{UserID: "u1", Uses: bothUses, Assertion: "eyJassertion"}))
 		}
 	}
 	audits, _ := json.Marshal(f.st.ctxs[hostA].audits)
