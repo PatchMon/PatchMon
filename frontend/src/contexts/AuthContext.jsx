@@ -21,6 +21,7 @@ import {
 	registerPrefetchUser,
 } from "../utils/routePrefetch";
 import { fetchWithSessionRefresh } from "../utils/sessionRefresh";
+import { clearTicketDrafts } from "../utils/ticketDrafts";
 
 // Development-only logging to prevent error details exposure in production
 const isDev = import.meta.env.DEV;
@@ -493,6 +494,7 @@ export const AuthProvider = ({ children }) => {
 	const logout = async () => {
 		try {
 			sessionStorage.setItem("explicit_logout", "true");
+			clearTicketDrafts();
 			// Logout via API - server will clear httpOnly cookies
 			await fetch("/api/v1/auth/logout", {
 				method: "POST",

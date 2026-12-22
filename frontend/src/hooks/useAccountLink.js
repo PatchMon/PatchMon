@@ -11,6 +11,7 @@ import {
 	LINK_CHANGED_CODES,
 	rateLimitMs,
 } from "../utils/accountLink";
+import { useDeadline } from "./useDeadline";
 import { useTick } from "./useTick";
 
 const current = (query, now) => ({
@@ -58,13 +59,7 @@ export const useAccountLink = (allowed) => {
 			return wait ? q.errorUpdatedAt + wait : 0;
 		}),
 	);
-	const [, wake] = useState(0);
-	useEffect(() => {
-		const left = waitUntil - Date.now();
-		if (left <= 0) return undefined;
-		const timer = setTimeout(() => wake((n) => n + 1), left + 100);
-		return () => clearTimeout(timer);
-	}, [waitUntil]);
+	const waitMs = useDeadline(waitUntil);
 
 	return {
 		view: accountLinkView(status, refusal),
@@ -72,7 +67,7 @@ export const useAccountLink = (allowed) => {
 		checking: statusQuery.isFetching,
 		summary: current(summaryQuery, now),
 		invoices: current(invoicesQuery, now),
-		waitMs: Math.max(waitUntil - now, 0),
+		waitMs,
 		refetchBilling: () => {
 			summaryQuery.refetch();
 			if (page !== 1) invoicesQuery.refetch();

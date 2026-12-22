@@ -1,0 +1,194 @@
+import { useQueryClient } from "@tanstack/react-query";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Link, useSearchParams } from "react-router-dom";
+import { useToast } from "../../contexts/ToastContext";
+import { useSupportTickets } from "../../hooks/useSupportTickets";
+import { supportCoverQuery } from "../../queries/pageQueries";
+import { COPIED_TEXT } from "../../utils/accountLink";
+import { ACCOUNT_LINK_QUERY_KEY } from "../../utils/license";
+import {
+	coverUsage,
+	isTicketReference,
+	MAX_TICKET_PAGE,
+	SUPPORT_PATH,
+} from "../../utils/supportTickets";
+import { draftKey } from "../../utils/ticketDrafts";
+import ConnectAccount from "../licence/ConnectAccount";
+import Panel from "../licence/Panel";
+import PortalButton from "../licence/PortalButton";
+import NewTicket from "./NewTicket";
+import TicketDetail from "./TicketDetail";
+import TicketList from "./TicketList";
+import { TicketsCard } from "./TicketsCard";
+
+const PURPOSE = "you can raise and follow your support tickets here";
+
+const pageFrom = (value) => {
+	const page = Number(value);
+	return Number.isInteger(page) && page > 0 && page <= MAX_TICKET_PAGE
+		? page
+		: 1;
+};
+
+const SupportTickets = ({
+	enabled,
+	access,
+	raiseHref,
+	portalHref,
+	plansHref,
+	onPlans,
+	lockedCard,
+}) => {
+	const [params, setParams] = useSearchParams();
+	const queryClient = useQueryClient();
+	const toast = useToast();
+	const asked = params.get("ticket");
+	const reference = isTicketReference(asked) ? asked : null;
+	const writing = !reference && params.get("new") === "1";
+	const state = params.get("state") === "all" ? "all" : "open";
+	const page = pageFrom(params.get("page"));
+	const link = useSupportTickets({ allowed: enabled, state, page, reference });
+
+	const here = reference ?? (writing ? "new" : null);
+	const draftId = draftKey(link.draftOwner, here);
+	const [draft, setDraft] = useState(null);
+	const onDraft = useCallback(
+		(active) => setDraft(active ? draftId : null),
+		[draftId],
+	);
+	const drafting = here !== null && draft === draftId;
+	const included = link.cover.data?.included !== false;
+	const view = drafting ? "tickets" : included ? link.view : "locked";
+
+	const first = useRef(here);
+	const [moved, setMoved] = useState(false);
+	useEffect(() => {
+		if (first.current !== here) setMoved(true);
+	}, [here]);
+
+	const plansLink = plansHref ? (
+		<a
+			href={plansHref}
+			target="_blank"
+			rel="noopener noreferrer"
+			onClick={onPlans}
+			className="underline hover:no-underline"
+		>
+			See support plans
+			<span className="sr-only"> (opens in a new tab)</span>
+		</a>
+	) : null;
+	const cover = link.status?.available === true ? link.cover : undefined;
+	const portalCard = (
+		<TicketsCard
+			access={access}
+			cover={cover}
+			plansLink={plansLink}
+			note="Tickets are raised in the PatchMon portal."
+		>
+			<PortalButton href={raiseHref} primary>
+				Raise a request
+			</PortalButton>
+		</TicketsCard>
+	);
+
+	if (view === "locked") return lockedCard;
+	if (view === "connect" || view === "reconnect") {
+		return (
+			<>
+				{portalCard}
+				<Panel
+					title={view === "connect" ? "Raise tickets here" : "Connect again"}
+					text={
+						view === "reconnect"
+							? "The connection to your PatchMon account has ended."
+							: undefined
+					}
+				>
+					<ConnectAccount returnPath={SUPPORT_PATH} purpose={PURPOSE} />
+				</Panel>
+			</>
+		);
+	}
+	if (view === "copied") {
+		return (
+			<>
+				{portalCard}
+				<Panel title="This server cannot connect" text={COPIED_TEXT} />
+			</>
+		);
+	}
+	if (view !== "tickets") return portalCard;
+
+	const go = (next, options) => setParams(next, options);
+	const onSent = ({ ticket, support }) => {
+		toast.success(`Ticket ${ticket.reference} sent`);
+		if (coverUsage(support).kind !== "unknown") {
+			queryClient.setQueryData(
+				supportCoverQuery(link.userId).queryKey,
+				support,
+			);
+		}
+		queryClient.invalidateQueries({
+			queryKey: [...ACCOUNT_LINK_QUERY_KEY, link.userId, "tickets"],
+		});
+		go({ ticket: ticket.reference }, { replace: true });
+	};
+
+	return (
+		<>
+			<TicketsCard access={access} cover={cover} plansLink={plansLink}>
+				{!writing && (
+					<Link
+						to={{ search: "?new=1" }}
+						className="btn-primary inline-flex min-h-[44px] w-fit items-center"
+					>
+						New ticket
+					</Link>
+				)}
+				<PortalButton href={portalHref}>Open in portal</PortalButton>
+			</TicketsCard>
+			{writing && (
+				<NewTicket
+					key={draftId}
+					draftId={draftId}
+					cover={cover?.data}
+					plansLink={plansLink}
+					portalHref={raiseHref}
+					onSent={onSent}
+					onDraft={onDraft}
+					focus={moved}
+				/>
+			)}
+			{reference && (
+				<TicketDetail
+					key={draftId}
+					draftId={draftId}
+					link={link}
+					reference={reference}
+					portalHref={portalHref}
+					onDraft={onDraft}
+					drafting={drafting}
+					focus={moved}
+				/>
+			)}
+			{!here && (
+				<TicketList
+					list={link.list}
+					state={state}
+					page={page}
+					focus={moved}
+					onState={(next) => go(next === "all" ? { state: "all" } : {})}
+					onPage={(next) =>
+						go({
+							...(state === "all" && { state }),
+							...(next > 1 && { page: String(next) }),
+						})
+					}
+				/>
+			)}
+		</>
+	);
+};
+
+export default SupportTickets;

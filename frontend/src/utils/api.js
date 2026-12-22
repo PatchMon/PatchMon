@@ -850,6 +850,42 @@ export const accountLinkAPI = {
 		),
 };
 
+const TICKET_SEND_TIMEOUT_MS = 130 * 1000;
+
+const ticketPath = (reference) =>
+	`/support/tickets/${encodeURIComponent(reference)}`;
+
+const sendTicketForm = (url, form, { idempotencyKey, onProgress }) =>
+	api.post(url, form, {
+		headers: {
+			"Content-Type": "multipart/form-data",
+			"Idempotency-Key": idempotencyKey,
+		},
+		timeout: TICKET_SEND_TIMEOUT_MS,
+		onUploadProgress: ({ loaded, total }) =>
+			onProgress?.(total > 0 ? Math.min(loaded / total, 1) : null),
+	});
+
+export const supportTicketsAPI = {
+	getCover: () =>
+		api.get("/support/cover", { timeout: ACCOUNT_LINK_TIMEOUT_MS }),
+	list: ({ state, page }) =>
+		api.get("/support/tickets", {
+			params: { state, page },
+			timeout: ACCOUNT_LINK_TIMEOUT_MS,
+		}),
+	get: (reference) =>
+		api.get(ticketPath(reference), { timeout: ACCOUNT_LINK_TIMEOUT_MS }),
+	create: (form, options) => sendTicketForm("/support/tickets", form, options),
+	reply: (reference, form, options) =>
+		sendTicketForm(`${ticketPath(reference)}/replies`, form, options),
+	download: (reference, id) =>
+		api.get(`${ticketPath(reference)}/attachments/${encodeURIComponent(id)}`, {
+			responseType: "blob",
+			timeout: TICKET_SEND_TIMEOUT_MS,
+		}),
+};
+
 export const portalAPI = {
 	callback: (assertion) => api.post("/auth/portal/callback", { assertion }),
 	getSettings: () => api.get("/auth/portal/settings"),

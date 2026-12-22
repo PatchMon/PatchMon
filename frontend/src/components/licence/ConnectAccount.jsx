@@ -3,15 +3,20 @@ import { useAccountConnect } from "../../hooks/useAccountConnect";
 import { BILLING_PATH } from "../../utils/accountLink";
 import AccountLinkError from "./AccountLinkError";
 
-const ConnectAccount = () => {
-	const connect = useAccountConnect(BILLING_PATH);
+const ConnectAccount = ({
+	returnPath = BILLING_PATH,
+	purpose = "this page can show your plan, payment method and invoices",
+}) => {
+	const connect = useAccountConnect(returnPath);
 	return (
 		<>
 			<p className="text-sm text-secondary-700 dark:text-secondary-200">
 				Connect takes you to the PatchMon portal to sign in, then brings you
-				back so this page can show your plan, payment method and invoices.
+				back so {purpose}.
 			</p>
-			{connect.error && <AccountLinkError error={connect.error} />}
+			{connect.error && (
+				<AccountLinkError error={connect.error} returnPath={returnPath} />
+			)}
 			<button
 				type="button"
 				onClick={() => connect.mutate()}

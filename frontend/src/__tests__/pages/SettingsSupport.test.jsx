@@ -15,6 +15,10 @@ vi.mock("../../contexts/AuthContext", () => ({
 vi.mock("../../contexts/SettingsContext", () => ({
 	useSettings: () => ({ settings: settings.value }),
 }));
+vi.mock("../../contexts/ToastContext", () => ({
+	useToast: () => ({ success: vi.fn(), error: vi.fn() }),
+}));
+vi.mock("../../contexts/ConfirmContext", () => ({ useConfirm: () => vi.fn() }));
 vi.mock("../../utils/api", async (orig) => ({
 	...(await orig()),
 	licenseAPI: {

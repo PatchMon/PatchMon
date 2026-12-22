@@ -214,7 +214,7 @@ Some items only appear depending on your deployment. For example, **Server URL**
 | Metrics | `/settings/metrics` | Anonymous telemetry, on by default; switch it off here | `can_manage_settings` |
 | Licence | `/settings/licence` | Edition, licence status, limits and usage; add, renew or remove a licence | `can_manage_license`; on PatchMon Cloud also `can_manage_billing` |
 | Billing | `/settings/billing` | Your plan, with buttons that open packs, payment methods and invoices in the PatchMon client portal; on PatchMon Cloud also a summary of them, where connecting your PatchMon account is available | `can_manage_billing` |
-| Support | `/settings/support` | What support your plan includes, a button to raise a request in the client portal, documentation and Discord | `can_use_support` |
+| Support | `/settings/support` | What support your plan includes, a button to raise a request in the client portal, or your tickets where that is available on PatchMon Cloud, documentation and Discord | `can_use_support` |
 
 Notifications, alert channels, alert settings, and patch management policies live outside the Settings area in 2.0, see [Where alerts and patch policies live](#where-alerts-and-patch-policies-live) below.
 
@@ -563,7 +563,7 @@ If the email address of your PatchMon account is different from the one you use 
 **Path:** `/settings/support`
 **Requires:** `can_use_support` (**Use Support**), on for every role by default
 
-Shows the name of your plan beside the page title, and what support it includes. **Raise a request** opens the PatchMon client portal in a new tab; PatchMon itself sends no message.
+Shows the name of your plan beside the page title, and what support it includes. **Raise a request** opens the PatchMon client portal in a new tab. On PatchMon Cloud you may be able to raise and follow tickets on this page instead: see [Tickets in PatchMon](#tickets-in-patchmon).
 
 | Your plan | What the page says |
 |---|---|
@@ -584,6 +584,29 @@ When support is locked, users with `can_manage_license` or `can_manage_billing` 
 When the licence is read-only or not valid, the page offers no purchase, because your licence may already include support. Any support it includes comes back when the licence is active again. Users with `can_manage_license` see **Open Licence settings**; everyone else is told to ask their admin to check the licence. Support carries on as normal during the grace period.
 
 Links to the documentation and to Discord are always on the page, whatever your plan.
+
+##### Tickets in PatchMon {#tickets-in-patchmon}
+
+This applies only to PatchMon Cloud, and only where tickets in PatchMon are switched on. If the page shows neither **New ticket** nor **Connect**, it is not available to you at the moment: use **Raise a request**. Self-hosted servers do not have it.
+
+**Connecting.** Tickets use your own PatchMon account, the one you use for the client portal. If the page shows **Connect**, press it: the client portal opens, you sign in if you are not signed in already, and you come straight back. Signing in to PatchMon with **Continue with your PatchMon account** normally connects you as well.
+
+**Tickets used.** The page shows how many tickets this workspace has used in its licence year, and when that year starts and ends. Going over the number in your plan never blocks a ticket. Replies do not count. If the count cannot be read, the page says so.
+
+**Your tickets.** The list shows the tickets you raised for this workspace, open ones or all of them. It does not show tickets raised by your colleagues or tickets about anything else: those are in the client portal. Open a ticket to read its messages, download its files and reply. Files are downloaded, never opened in PatchMon. A ticket that support has joined to another one is continued in the client portal, and a closed ticket cannot be answered: raise a new one.
+
+**Raising a ticket.** Press **New ticket** and fill in a subject (up to 250 characters) and a description (up to 20,000). You can say who is affected and attach up to 10 files, 20 MB each and 25 MB in total. Do not include passwords or keys. The ticket has been sent only when PatchMon shows its reference.
+
+| The page says | What to do |
+|---|---|
+| **This was not sent**, with a reason | Your text and files are still on the page. Correct what it names, press **Try again**, or use **Open in portal** |
+| **PatchMon could not confirm that this was sent** | Press **Try again** without changing anything: the same text and files cannot be sent twice. If you want to change the text, look in **Your tickets** first |
+| **As of** a date and time | The client portal did not answer, so this is the last known list or count. Press **Try again** if it is offered |
+| **Your tickets could not be loaded** | You can still raise a ticket here or in the portal |
+| **The download failed** | Nothing was saved. Try again, or open the ticket in the portal |
+| **Connect again** | The connection has ended. Press **Connect** |
+
+PatchMon asks before you leave the page with text you have not sent. The text stays in that browser tab until you send it, sign out or reload the page.
 
 ---
 

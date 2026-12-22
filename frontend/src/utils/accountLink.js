@@ -76,7 +76,7 @@ export const openAccountLink = (target, portalBase, returnPath) => {
 
 export const errorCode = (error) => error?.response?.data?.code ?? null;
 
-const retryAfterSeconds = (error) => {
+export const retryAfterSeconds = (error) => {
 	const seconds = Number(
 		error?.response?.data?.retry_after ??
 			error?.response?.headers?.["retry-after"],
@@ -84,7 +84,7 @@ const retryAfterSeconds = (error) => {
 	return Number.isFinite(seconds) && seconds > 0 ? seconds : null;
 };
 
-const waitText = (seconds) => {
+export const waitText = (seconds) => {
 	if (seconds === null) return "in a few minutes";
 	if (seconds < 60) return "in less than a minute";
 	const minutes = Math.ceil(seconds / 60);
@@ -102,6 +102,14 @@ export const rateLimitMs = (error) =>
 			) * 1000
 		: 0;
 
+// A busy answer may name its own wait too.
+export const retryWaitMs = (error) => {
+	const seconds = retryAfterSeconds(error);
+	return error?.response?.status === 503 && seconds !== null
+		? Math.min(seconds, MAX_WAIT_SECONDS) * 1000
+		: rateLimitMs(error);
+};
+
 export const rateLimitText = (seconds) =>
 	`Too many attempts. Try again ${waitText(seconds)}.`;
 
@@ -111,7 +119,7 @@ const NOT_OFFERED =
 	"Connecting to your PatchMon account is not available here at the moment.";
 const START_AGAIN = "This connection attempt has expired. Start again.";
 const SESSION_ENDED =
-	"Your session has ended. Sign in again, then connect from the Billing page.";
+	"Your session has ended. Sign in again, then press Connect.";
 
 export const COPIED_TEXT =
 	"This looks like a copy of another PatchMon server, so it cannot connect to your PatchMon account.";
@@ -205,10 +213,12 @@ export const ageOnArrival = (asOf, dateHeader) => {
 	return Math.max(age || 0, 0);
 };
 
-export const billingExpired = (data, arrivedAt, now) =>
+export const answerExpired = (data, arrivedAt, now, maxAgeMs) =>
 	Boolean(data) &&
-	(data.age_on_arrival ?? 0) + Math.max(now - arrivedAt, 0) >
-		BILLING_MAX_AGE_MS;
+	(data.age_on_arrival ?? 0) + Math.max(now - arrivedAt, 0) > maxAgeMs;
+
+export const billingExpired = (data, arrivedAt, now) =>
+	answerExpired(data, arrivedAt, now, BILLING_MAX_AGE_MS);
 
 const REFUSAL_CODES = [
 	...LINK_CHANGED_CODES,

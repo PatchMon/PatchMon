@@ -1,0 +1,89 @@
+import { useQuery } from "@tanstack/react-query";
+import { useEffect, useState } from "react";
+import { useAuth } from "../contexts/AuthContext";
+import {
+	accountLinkStatusQuery,
+	supportCoverQuery,
+	supportTicketQuery,
+	supportTicketsQuery,
+} from "../queries/pageQueries";
+import { answerExpired, retryWaitMs } from "../utils/accountLink";
+import {
+	COVER_MAX_AGE_MS,
+	supportView,
+	TICKET_LIST_MAX_AGE_MS,
+} from "../utils/supportTickets";
+import { useDeadline } from "./useDeadline";
+import { useTick } from "./useTick";
+
+const waitUntil = (query) => {
+	const wait = retryWaitMs(query.error);
+	return wait ? query.errorUpdatedAt + wait : 0;
+};
+
+export const useSupportTickets = ({ allowed, state, page, reference }) => {
+	const { user } = useAuth();
+	const userId = user?.id;
+	const enabled = allowed && Boolean(userId);
+	const statusQuery = useQuery({ ...accountLinkStatusQuery(userId), enabled });
+	const status = enabled ? statusQuery.data : undefined;
+	const connectedAs = status?.me?.as ?? null;
+	const [person, setPerson] = useState(connectedAs);
+	if (connectedAs && connectedAs !== person) setPerson(connectedAs);
+	const readable = supportView(status) === "tickets";
+
+	const coverQuery = useQuery({
+		...supportCoverQuery(userId),
+		enabled: enabled && status?.available === true,
+	});
+	const listQuery = useQuery({
+		...supportTicketsQuery(userId, connectedAs, state, page),
+		enabled: readable && !reference,
+	});
+	const ticketQuery = useQuery({
+		...supportTicketQuery(userId, connectedAs, reference),
+		enabled: readable && Boolean(reference),
+	});
+
+	const refused = [listQuery.data, ticketQuery.data].find((d) => d?.refusal);
+	const { refetch: refetchStatus } = statusQuery;
+	useEffect(() => {
+		if (refused) refetchStatus();
+	}, [refused, refetchStatus]);
+
+	const now = useTick();
+	const listWaitMs = useDeadline(waitUntil(listQuery));
+	const ticketWaitMs = useDeadline(waitUntil(ticketQuery));
+	const fresh = (query, maxAge) =>
+		query.data && !answerExpired(query.data, query.dataUpdatedAt, now, maxAge)
+			? query.data
+			: undefined;
+
+	return {
+		userId,
+		connectedAs,
+		// The last person seen: a link that ends must not take unsent text with it, but another person must not get it.
+		draftOwner: `${userId}|${person}`,
+		status,
+		view: supportView(status, refused?.refusal ?? null),
+		cover: {
+			data: fresh(coverQuery, COVER_MAX_AGE_MS),
+			loading: coverQuery.isPending,
+		},
+		list: {
+			data: fresh(listQuery, TICKET_LIST_MAX_AGE_MS),
+			error: listQuery.error,
+			isFetching: listQuery.isFetching,
+			isRefetchError: listQuery.isRefetchError,
+			waitMs: listWaitMs,
+			refetch: listQuery.refetch,
+		},
+		ticket: {
+			data: ticketQuery.data,
+			error: ticketQuery.error,
+			isFetching: ticketQuery.isFetching,
+			waitMs: ticketWaitMs,
+			refetch: ticketQuery.refetch,
+		},
+	};
+};

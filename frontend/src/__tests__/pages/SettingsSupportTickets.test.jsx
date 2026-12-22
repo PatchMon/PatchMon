@@ -1,0 +1,960 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+	act,
+	fireEvent,
+	render,
+	screen,
+	waitFor,
+	within,
+} from "@testing-library/react";
+import { MemoryRouter, useLocation } from "react-router-dom";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const auth = vi.hoisted(() => ({ permissions: [], user: null }));
+const settings = vi.hoisted(() => ({ value: {} }));
+const mocks = vi.hoisted(() => ({
+	toast: { success: vi.fn(), error: vi.fn() },
+	confirm: vi.fn(),
+	save: vi.fn(),
+}));
+
+vi.mock("../../contexts/AuthContext", () => ({
+	useAuth: () => ({
+		user: auth.user,
+		hasPermission: (p) => auth.permissions.includes(p),
+		tenant: { host: "acme.cloud.example.invalid" },
+	}),
+}));
+vi.mock("../../contexts/SettingsContext", () => ({
+	useSettings: () => ({ settings: settings.value }),
+}));
+vi.mock("../../contexts/ThemeContext", () => ({
+	useTheme: () => ({ isGlass: false, reduceMotion: true }),
+}));
+vi.mock("../../contexts/ToastContext", () => ({ useToast: () => mocks.toast }));
+vi.mock("../../contexts/ConfirmContext", () => ({
+	useConfirm: () => mocks.confirm,
+}));
+vi.mock("../../utils/saveBlob", () => ({ saveBlob: mocks.save }));
+vi.mock("../../utils/api", async (orig) => ({
+	...(await orig()),
+	licenseAPI: {
+		getEntitlements: vi.fn(),
+		getStatus: vi.fn(),
+		getSupport: vi.fn(),
+	},
+	communityAPI: { getLinks: vi.fn(() => Promise.reject(new Error("offline"))) },
+	accountLinkAPI: { getStatus: vi.fn(), cloudStart: vi.fn() },
+	supportTicketsAPI: {
+		getCover: vi.fn(),
+		list: vi.fn(),
+		get: vi.fn(),
+		create: vi.fn(),
+		reply: vi.fn(),
+		download: vi.fn(),
+	},
+}));
+
+import SettingsSupport from "../../pages/settings/SettingsSupport";
+import { formatBillingDate } from "../../utils/accountLink";
+import {
+	accountLinkAPI,
+	formatDate,
+	licenseAPI,
+	supportTicketsAPI,
+} from "../../utils/api";
+import { clearTicketDrafts } from "../../utils/ticketDrafts";
+
+const PORTAL = "https://portal.example.invalid";
+const NOW = "2026-12-22T14:05:00Z";
+const shown = (text) => text.replace(/\s+/g, " ");
+
+const status = ({ me, server, ...rest } = {}) => ({
+	available: true,
+	reason: null,
+	deployment: "cloud",
+	server: { status: "active", company: null, ...server },
+	me: {
+		status: "linked",
+		as: "ana@example.com",
+		scopes: ["plan", "tickets"],
+		can_connect: false,
+		...me,
+	},
+	can_disconnect: false,
+	portal_url: PORTAL,
+	...rest,
+});
+const cover = (over = {}) => ({
+	plan: "cloud_free",
+	included: true,
+	best_effort: true,
+	unlimited: false,
+	allowed: 6,
+	used: 2,
+	over: 0,
+	period_start: "2026-03-14",
+	period_end: "2027-03-13",
+	joins_open: true,
+	as_of: NOW,
+	stale: false,
+	...over,
+});
+const ticket = (over = {}) => ({
+	reference: "T-2652-0007",
+	subject: "Agent stops",
+	status: "open",
+	created_at: "2026-12-20T10:00:00Z",
+	updated_at: "2026-12-21T10:00:00Z",
+	can_reply: true,
+	...over,
+});
+const message = (over = {}) => ({
+	id: "991",
+	from: "you",
+	author: "Ana Ruiz",
+	text: "It stops at night.",
+	sent_at: "2026-12-20T10:00:00Z",
+	attachments: [],
+	...over,
+});
+const list = (over = {}) => ({
+	tickets: [ticket()],
+	page: 1,
+	per_page: 20,
+	total: 1,
+	as_of: NOW,
+	stale: false,
+	...over,
+});
+const ok = (data, date = NOW) => ({ data, headers: { date } });
+const httpError = (status, code, extra = {}, headers = {}) =>
+	Object.assign(new Error(String(status)), {
+		response: { status, data: code ? { code, ...extra } : extra, headers },
+	});
+
+const Place = () => {
+	const { pathname, search } = useLocation();
+	return <output data-testid="place">{pathname + search}</output>;
+};
+const place = () => screen.getByTestId("place").textContent;
+
+const renderPage = (search = "", plan = "cloud_free", cloud = true) => {
+	licenseAPI.getEntitlements.mockResolvedValue({
+		data: { state: "active", cloud, plan },
+	});
+	const client = new QueryClient();
+	render(
+		<QueryClientProvider client={client}>
+			<MemoryRouter initialEntries={[`/settings/support${search}`]}>
+				<SettingsSupport />
+				<Place />
+				<a href="/hosts">Hosts</a>
+			</MemoryRouter>
+		</QueryClientProvider>,
+	);
+	return client;
+};
+
+const expectToday = async () => {
+	expect(
+		await screen.findByRole("link", { name: /^Raise a request/ }),
+	).toHaveAttribute(
+		"href",
+		`${PORTAL}/patchmon/go/raise-request?workspace=acme.cloud.example.invalid`,
+	);
+	expect(
+		screen.getByText("Tickets are raised in the PatchMon portal."),
+	).toBeInTheDocument();
+	expect(screen.queryByRole("link", { name: "New ticket" })).toBeNull();
+	expect(screen.queryByText("Your tickets")).toBeNull();
+};
+const expectHelp = () => {
+	expect(
+		screen.getByRole("link", { name: /^Documentation/ }),
+	).toBeInTheDocument();
+	expect(screen.getByRole("link", { name: /^Discord/ })).toBeInTheDocument();
+};
+const settle = () => act(() => new Promise((r) => setTimeout(r, 30)));
+
+beforeEach(() => {
+	vi.clearAllMocks();
+	clearTicketDrafts();
+	auth.permissions = ["can_use_support"];
+	auth.user = { id: "u1" };
+	settings.value = { admin_mode: true, client_portal_url: PORTAL };
+	licenseAPI.getStatus.mockResolvedValue({ data: {} });
+	licenseAPI.getSupport.mockResolvedValue({
+		data: { support_tier: "community" },
+	});
+	accountLinkAPI.getStatus.mockResolvedValue({ data: status() });
+	supportTicketsAPI.getCover.mockResolvedValue(ok(cover()));
+	supportTicketsAPI.list.mockResolvedValue(ok(list()));
+	supportTicketsAPI.get.mockResolvedValue(
+		ok({ ticket: ticket(), messages: [message()] }),
+	);
+});
+afterEach(() => clearTicketDrafts());
+
+describe("today's page", () => {
+	it.each(["switched_off", "portal_off", "no_licence", "weak_key"])(
+		"is unchanged for %s, even for a linked user",
+		async (reason) => {
+			accountLinkAPI.getStatus.mockResolvedValue({
+				data: status({ available: false, reason, me: { can_connect: true } }),
+			});
+			renderPage();
+			await expectToday();
+			await settle();
+			await expectToday();
+			expect(
+				screen.getByText("6 support tickets a year, best effort"),
+			).toBeInTheDocument();
+			expect(screen.queryByText(/used|licence year/i)).toBeNull();
+			expect(supportTicketsAPI.getCover).not.toHaveBeenCalled();
+			expect(supportTicketsAPI.list).not.toHaveBeenCalled();
+			expectHelp();
+		},
+	);
+
+	it("stays when the status cannot be read", async () => {
+		accountLinkAPI.getStatus.mockRejectedValue(new Error("Network Error"));
+		renderPage("?new=1");
+		await settle();
+		await expectToday();
+		expect(screen.queryByRole("textbox")).toBeNull();
+		expectHelp();
+	});
+
+	it("asks nothing on self-hosted", async () => {
+		settings.value = { admin_mode: false, client_portal_url: PORTAL };
+		licenseAPI.getSupport.mockResolvedValue({
+			data: { support_tier: "standard" },
+		});
+		renderPage("?new=1", "pro", false);
+		expect(
+			await screen.findByRole("link", { name: /^Raise a request/ }),
+		).toBeInTheDocument();
+		await settle();
+		expect(accountLinkAPI.getStatus).not.toHaveBeenCalled();
+		expect(supportTicketsAPI.getCover).not.toHaveBeenCalled();
+		expect(screen.queryByRole("textbox")).toBeNull();
+	});
+});
+
+describe("not linked", () => {
+	it("shows the cover, the portal button and no Connect when it cannot connect", async () => {
+		accountLinkAPI.getStatus.mockResolvedValue({
+			data: status({ me: { status: "none", as: null, scopes: [] } }),
+		});
+		renderPage();
+		expect(await screen.findByText(/2 of 6 tickets used/)).toBeInTheDocument();
+		await expectToday();
+		expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
+		expect(supportTicketsAPI.list).not.toHaveBeenCalled();
+	});
+
+	it.each([
+		[
+			"not linked",
+			{ status: "none", as: null, scopes: [] },
+			"Raise tickets here",
+		],
+		[
+			"linked without tickets",
+			{ scopes: ["plan", "billing"] },
+			"Raise tickets here",
+		],
+		["ended", { status: "reconnect", scopes: [] }, "Connect again"],
+	])("offers Connect when %s", async (_name, me, title) => {
+		accountLinkAPI.getStatus.mockResolvedValue({
+			data: status({ me: { ...me, can_connect: true } }),
+		});
+		accountLinkAPI.cloudStart.mockRejectedValue(httpError(409, "copied"));
+		renderPage();
+		expect(await screen.findByText(title)).toBeInTheDocument();
+		await expectToday();
+		fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+		await waitFor(() =>
+			expect(accountLinkAPI.cloudStart).toHaveBeenCalledWith(
+				"/settings/support",
+				null,
+			),
+		);
+	});
+
+	it.each(["reconnect", "not_linked", "insufficient_scope"])(
+		"reads the status again when the list answers %s",
+		async (code) => {
+			supportTicketsAPI.list.mockRejectedValue(httpError(409, code));
+			accountLinkAPI.getStatus
+				.mockResolvedValueOnce({ data: status() })
+				.mockResolvedValue({
+					data: status({
+						me: { status: "reconnect", scopes: [], can_connect: true },
+					}),
+				});
+			renderPage();
+			expect(
+				await screen.findByRole("button", { name: "Connect" }),
+			).toBeInTheDocument();
+			await expectToday();
+		},
+	);
+
+	it("explains a copied server", async () => {
+		accountLinkAPI.getStatus.mockResolvedValue({
+			data: status({ server: { status: "copied" }, me: { status: "none" } }),
+		});
+		renderPage();
+		expect(
+			await screen.findByText(/copy of another PatchMon server/),
+		).toBeInTheDocument();
+		await expectToday();
+	});
+
+	it("locks the form when the plan has no support", async () => {
+		supportTicketsAPI.list.mockRejectedValue(
+			httpError(403, "support_not_included"),
+		);
+		renderPage();
+		expect(await screen.findByTestId("support-locked")).toBeInTheDocument();
+	});
+});
+
+describe("cover", () => {
+	it("locks the form when it includes no support", async () => {
+		supportTicketsAPI.getCover.mockResolvedValue(
+			ok(cover({ plan: "community", included: false })),
+		);
+		renderPage();
+		expect(await screen.findByTestId("support-locked")).toBeInTheDocument();
+		expect(screen.queryByRole("link", { name: "New ticket" })).toBeNull();
+		expectHelp();
+	});
+
+	it("shows the count and the licence year", async () => {
+		renderPage();
+		expect(
+			await screen.findByText("2 of 6 tickets used this licence year."),
+		).toBeInTheDocument();
+		expect(
+			screen.getByText(
+				shown(
+					`Licence year: ${formatBillingDate("2026-03-14")} to ${formatBillingDate("2027-03-13")}.`,
+				),
+			),
+		).toBeInTheDocument();
+	});
+
+	it("uses the portal's allowance, not a number of its own", async () => {
+		supportTicketsAPI.getCover.mockResolvedValue(
+			ok(cover({ allowed: 9, best_effort: false })),
+		);
+		renderPage();
+		expect(
+			await screen.findByText("9 support tickets a year"),
+		).toBeInTheDocument();
+		expect(screen.queryByText(/6 support tickets/)).toBeNull();
+	});
+
+	it("says unlimited with the real count", async () => {
+		supportTicketsAPI.getCover.mockResolvedValue(
+			ok(
+				cover({
+					plan: "cloud_paid",
+					unlimited: true,
+					allowed: null,
+					over: null,
+					used: 14,
+				}),
+			),
+		);
+		renderPage("", "cloud_paid");
+		expect(
+			await screen.findByText("14 raised this licence year."),
+		).toBeInTheDocument();
+		expect(screen.getByText("Unlimited support tickets")).toBeInTheDocument();
+		expect(screen.queryByText(/ of /)).toBeNull();
+	});
+
+	it.each([
+		["unknown", () => Promise.resolve(ok({ unknown: true }))],
+		["failing", () => Promise.reject(httpError(503, "cover_unknown"))],
+		["without a count", () => Promise.resolve(ok(cover({ used: null })))],
+		["without a limit", () => Promise.resolve(ok(cover({ allowed: null })))],
+		[
+			"more than a day old",
+			() => Promise.resolve(ok(cover({ as_of: "2026-12-21T13:00:00Z" }))),
+		],
+	])("never guesses when the cover is %s", async (_name, answer) => {
+		supportTicketsAPI.getCover.mockImplementation(answer);
+		renderPage();
+		expect(
+			await screen.findByText(
+				"The number of tickets used cannot be shown at the moment.",
+			),
+		).toBeInTheDocument();
+		expect(screen.queryByText(/unlimited|null|NaN|\d+ of/i)).toBeNull();
+		expect(screen.getByRole("link", { name: "New ticket" })).toBeVisible();
+	});
+
+	it("dates an old cover", async () => {
+		supportTicketsAPI.getCover.mockResolvedValue(
+			ok(cover({ stale: true, as_of: "2026-12-22T11:05:00Z" })),
+		);
+		renderPage();
+		expect(
+			await screen.findByText(
+				shown(`As of ${formatDate("2026-12-22T11:05:00Z")}.`),
+			),
+		).toBeInTheDocument();
+	});
+
+	it.each([
+		[6, 0],
+		[7, 1],
+	])("never blocks a ticket at %i of 6", async (used, over) => {
+		supportTicketsAPI.getCover.mockResolvedValue(ok(cover({ used, over })));
+		auth.permissions = ["can_use_support", "can_manage_billing"];
+		renderPage("?new=1");
+		expect(
+			await screen.findByText(
+				new RegExp(
+					`You've used ${used} of 6 tickets this year. You can still send this one.`,
+				),
+			),
+		).toBeInTheDocument();
+		expect(
+			screen.getAllByRole("link", { name: /See support plans/ })[0],
+		).toHaveAttribute(
+			"href",
+			`${PORTAL}/patchmon/go/support-plans?workspace=acme.cloud.example.invalid`,
+		);
+		expect(screen.getByRole("button", { name: "Send ticket" })).toBeEnabled();
+	});
+
+	it("offers no plans link to somebody who cannot buy", async () => {
+		supportTicketsAPI.getCover.mockResolvedValue(
+			ok(cover({ used: 7, over: 1 })),
+		);
+		renderPage("?new=1");
+		await screen.findByText(/You can still send this one/);
+		expect(screen.queryByRole("link", { name: /support plans/ })).toBeNull();
+	});
+});
+
+describe("list", () => {
+	const table = async () => within(await screen.findByRole("table"));
+
+	it("shows open tickets, then all, with paging", async () => {
+		supportTicketsAPI.list.mockResolvedValue(ok(list({ total: 45 })));
+		renderPage();
+		const rows = await table();
+		expect(rows.getByRole("link", { name: "Agent stops" })).toHaveAttribute(
+			"href",
+			"/settings/support?ticket=T-2652-0007",
+		);
+		expect(rows.getByText("Open")).toHaveClass("badge-primary");
+		expect(supportTicketsAPI.list).toHaveBeenLastCalledWith({
+			state: "open",
+			page: 1,
+		});
+		fireEvent.click(screen.getByRole("radio", { name: "All" }));
+		await waitFor(() =>
+			expect(supportTicketsAPI.list).toHaveBeenLastCalledWith({
+				state: "all",
+				page: 1,
+			}),
+		);
+		fireEvent.click(await screen.findByRole("button", { name: "Next" }));
+		await waitFor(() =>
+			expect(supportTicketsAPI.list).toHaveBeenLastCalledWith({
+				state: "all",
+				page: 2,
+			}),
+		);
+		expect(place()).toBe("/settings/support?state=all&page=2");
+		expect(await screen.findByText("Page 2 of 3")).toBeInTheDocument();
+	});
+
+	it("words every status", async () => {
+		const states = [
+			["open", "Open"],
+			["waiting_on_you", "Waiting on you"],
+			["resolved", "Resolved"],
+			["closed", "Closed"],
+			["merged", "Joined to another ticket"],
+			["surprise", "Unknown"],
+		];
+		supportTicketsAPI.list.mockResolvedValue(
+			ok(
+				list({
+					tickets: states.map(([s], i) =>
+						ticket({ status: s, reference: `T-2652-000${i}` }),
+					),
+				}),
+			),
+		);
+		renderPage();
+		const rows = await table();
+		for (const [, label] of states) {
+			expect(rows.getByText(label)).toBeInTheDocument();
+		}
+	});
+
+	it("makes no link from a reference it does not recognise", async () => {
+		supportTicketsAPI.list.mockResolvedValue(
+			ok(list({ tickets: [ticket({ reference: "../../auth/logout" })] })),
+		);
+		renderPage();
+		const rows = await table();
+		expect(rows.queryByRole("link")).toBeNull();
+	});
+
+	it("says when there are none", async () => {
+		supportTicketsAPI.list.mockResolvedValue(
+			ok(list({ tickets: null, total: 0 })),
+		);
+		renderPage();
+		expect(
+			await screen.findByText("You have no open tickets for this workspace."),
+		).toBeInTheDocument();
+	});
+
+	it("dates an old list and drops one more than an hour old", async () => {
+		supportTicketsAPI.list.mockResolvedValue(
+			ok(list({ stale: true, as_of: "2026-12-22T13:35:00Z" })),
+		);
+		const client = renderPage();
+		expect(await screen.findByText(/^As of/)).toHaveTextContent(
+			"The latest tickets cannot be loaded",
+		);
+		supportTicketsAPI.list.mockResolvedValue(
+			ok(list({ stale: true, as_of: "2026-12-22T13:00:00Z" })),
+		);
+		await act(() => client.refetchQueries({ queryKey: ["license"] }));
+		expect(
+			await screen.findByText("Your tickets could not be loaded"),
+		).toBeInTheDocument();
+		expect(screen.queryByText("Agent stops")).toBeNull();
+	});
+
+	it("keeps the form and the portal in reach when the portal is down", async () => {
+		supportTicketsAPI.list.mockRejectedValue(
+			httpError(503, "temporarily_unavailable", { retry_after: 120 }),
+		);
+		renderPage();
+		expect(await screen.findByText(/Try again in 2 minutes/)).toBeVisible();
+		expect(screen.getByRole("button", { name: "Try again" })).toBeDisabled();
+		expect(screen.getByRole("link", { name: "New ticket" })).toBeVisible();
+		expect(screen.getByRole("link", { name: /^Open in portal/ })).toBeVisible();
+		expectHelp();
+	});
+});
+
+describe("one ticket", () => {
+	const OPEN = "?ticket=T-2652-0007";
+
+	it("shows messages as plain text with their line breaks", async () => {
+		const text = "Line one\n<b>x</b> <img src=x> https://evil.example\n[a](b)";
+		supportTicketsAPI.get.mockResolvedValue(
+			ok({
+				ticket: ticket(),
+				messages: [
+					message(),
+					message({ id: "992", from: "support", author: "Sam", text }),
+					message({ id: "993", from: "colleague", author: "Lee" }),
+				],
+			}),
+		);
+		renderPage(OPEN);
+		const messages = await screen.findByRole("list", { name: "Messages" });
+		const items = within(messages).getAllByRole("listitem");
+		expect(items).toHaveLength(3);
+		expect(items[0]).toHaveTextContent("You");
+		expect(items[1]).toHaveTextContent("SamSupport");
+		expect(items[2]).toHaveTextContent("Lee");
+		const body = items[1].querySelector("p");
+		expect(body.textContent).toBe(text);
+		expect(body).toHaveClass("whitespace-pre-wrap");
+		expect(messages.querySelector("a, img, b")).toBeNull();
+		expect(supportTicketsAPI.list).not.toHaveBeenCalled();
+	});
+
+	it.each(["../auth/logout", "T-1", "T-2652-0007/../x", ""])(
+		"never asks for the reference %j",
+		async (bad) => {
+			renderPage(`?ticket=${encodeURIComponent(bad)}`);
+			expect(await screen.findByText("Your tickets")).toBeInTheDocument();
+			expect(supportTicketsAPI.get).not.toHaveBeenCalled();
+		},
+	);
+
+	it.each([
+		["merged", "Support joined this to another ticket. Open it in the portal."],
+		["closed", /This ticket is closed/],
+	])("offers no reply on a %s ticket", async (state, text) => {
+		supportTicketsAPI.get.mockResolvedValue(
+			ok({
+				ticket: ticket({ status: state, can_reply: false }),
+				messages: [],
+			}),
+		);
+		renderPage(OPEN);
+		expect(await screen.findByText(text)).toBeInTheDocument();
+		expect(screen.queryByRole("textbox")).toBeNull();
+	});
+
+	it("says when a ticket is not available any more, and leads back", async () => {
+		supportTicketsAPI.get.mockRejectedValue(httpError(404, "not_found"));
+		renderPage(OPEN);
+		expect(
+			await screen.findByText("This ticket is not available here any more."),
+		).toBeInTheDocument();
+		expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+		fireEvent.click(screen.getByRole("link", { name: "All tickets" }));
+		expect(await screen.findByText("Your tickets")).toBeInTheDocument();
+	});
+
+	it("sends a reply and shows it", async () => {
+		supportTicketsAPI.reply.mockResolvedValue({
+			data: { message: message({ id: "995", text: "It works now." }) },
+		});
+		renderPage(OPEN);
+		const box = await screen.findByRole("textbox", { name: "Reply" });
+		fireEvent.click(screen.getByRole("button", { name: "Send reply" }));
+		expect(await screen.findByText("Enter a reply.")).toBeInTheDocument();
+		fireEvent.change(box, { target: { value: "It works now." } });
+		fireEvent.click(screen.getByRole("button", { name: "Send reply" }));
+		await waitFor(() =>
+			expect(mocks.toast.success).toHaveBeenCalledWith("Reply sent"),
+		);
+		const [reference, form, options] = supportTicketsAPI.reply.mock.calls[0];
+		expect(reference).toBe("T-2652-0007");
+		expect(form.get("body")).toBe("It works now.");
+		expect(options.idempotencyKey).toMatch(/^[0-9a-f-]{36}$/);
+		await waitFor(() => expect(box).toHaveValue(""));
+	});
+
+	it("keeps the reply when the ticket was closed meanwhile", async () => {
+		supportTicketsAPI.reply.mockRejectedValue(httpError(409, "ticket_closed"));
+		const client = renderPage(OPEN);
+		const box = await screen.findByRole("textbox", { name: "Reply" });
+		fireEvent.change(box, { target: { value: "One more thing" } });
+		fireEvent.click(screen.getByRole("button", { name: "Send reply" }));
+		expect(
+			await screen.findByText(/was not sent, because this ticket/),
+		).toBeVisible();
+		supportTicketsAPI.get.mockResolvedValue(
+			ok({ ticket: ticket({ status: "closed", can_reply: false }) }),
+		);
+		await act(() => client.refetchQueries({ queryKey: ["license"] }));
+		expect(screen.getByRole("textbox", { name: "Reply" })).toHaveValue(
+			"One more thing",
+		);
+		expect(mocks.toast.success).not.toHaveBeenCalled();
+	});
+
+	describe("attachments", () => {
+		const file = { id: "77", name: "log\u202Etxt.exe", size: 4 };
+		const open = async () => {
+			supportTicketsAPI.get.mockResolvedValue(
+				ok({
+					ticket: ticket(),
+					messages: [message({ attachments: [file] })],
+				}),
+			);
+			renderPage(OPEN);
+			return screen.findByRole("button", { name: "Download logtxt.exe" });
+		};
+
+		it("saves a complete file under a clean name", async () => {
+			const data = new Blob(["abcd"]);
+			supportTicketsAPI.download.mockResolvedValue({ data });
+			fireEvent.click(await open());
+			await waitFor(() =>
+				expect(mocks.save).toHaveBeenCalledWith(data, "logtxt.exe"),
+			);
+			expect(supportTicketsAPI.download).toHaveBeenCalledWith(
+				"T-2652-0007",
+				"77",
+			);
+		});
+
+		it.each([
+			["cut short", () => Promise.resolve({ data: new Blob(["ab"]) })],
+			["broken", () => Promise.reject(new Error("Network Error"))],
+			["refused", () => Promise.reject(httpError(404))],
+		])(
+			"shows a %s download as failed and saves nothing",
+			async (_n, answer) => {
+				supportTicketsAPI.download.mockImplementation(answer);
+				fireEvent.click(await open());
+				expect(await screen.findByText(/The download failed/)).toBeVisible();
+				expect(mocks.save).not.toHaveBeenCalled();
+			},
+		);
+	});
+});
+
+describe("new ticket", () => {
+	const fill = async (subject = "Agent stops", description = "At night") => {
+		fireEvent.change(await screen.findByLabelText("Subject"), {
+			target: { value: subject },
+		});
+		fireEvent.change(screen.getByLabelText("Description"), {
+			target: { value: description },
+		});
+	};
+	const file = (name, size) => {
+		const f = new File(["x"], name);
+		Object.defineProperty(f, "size", { value: size });
+		return f;
+	};
+	const attach = (...files) =>
+		fireEvent.change(screen.getByTestId("ticket-files"), { target: { files } });
+	const press = (name) => fireEvent.click(screen.getByRole("button", { name }));
+	const keys = () =>
+		supportTicketsAPI.create.mock.calls.map(([, o]) => o.idempotencyKey);
+
+	it("sends everything once and opens the ticket", async () => {
+		supportTicketsAPI.create.mockResolvedValue({
+			data: { ticket: ticket(), support: cover({ used: 3 }) },
+		});
+		renderPage("?new=1");
+		await fill();
+		fireEvent.change(screen.getByLabelText(/Who is affected/), {
+			target: { value: "site" },
+		});
+		const log = new File(["log"], "a.log");
+		attach(log);
+		press("Send ticket");
+		press("Send ticket");
+		await waitFor(() =>
+			expect(place()).toBe("/settings/support?ticket=T-2652-0007"),
+		);
+		expect(supportTicketsAPI.create).toHaveBeenCalledTimes(1);
+		const form = supportTicketsAPI.create.mock.calls[0][0];
+		expect([...form.keys()]).toEqual([
+			"subject",
+			"description",
+			"impact",
+			"files[]",
+		]);
+		expect(form.get("impact")).toBe("site");
+		expect(form.get("files[]").name).toBe("a.log");
+		expect(mocks.toast.success).toHaveBeenCalledWith("Ticket T-2652-0007 sent");
+		expect(await screen.findByText(/3 of 6 tickets used/)).toBeInTheDocument();
+	});
+
+	it("leaves the impact out when it is not set", async () => {
+		supportTicketsAPI.create.mockResolvedValue({ data: { ticket: ticket() } });
+		renderPage("?new=1");
+		await fill();
+		press("Send ticket");
+		await waitFor(() => expect(supportTicketsAPI.create).toHaveBeenCalled());
+		expect(supportTicketsAPI.create.mock.calls[0][0].has("impact")).toBe(false);
+	});
+
+	it("checks the limits before sending", async () => {
+		renderPage("?new=1");
+		await fill("  ", `${"x".repeat(19999)}\n`);
+		attach(file("big.zip", 20 * 1024 * 1024 + 1));
+		press("Send ticket");
+		expect(await screen.findByText("Enter a subject.")).toBeInTheDocument();
+		expect(screen.getByText(/Shorten this by 1 character\./)).toBeVisible();
+		expect(screen.getByText("big.zip is larger than 20 MB.")).toBeVisible();
+		await waitFor(() => expect(screen.getByLabelText("Subject")).toHaveFocus());
+		press("Remove big.zip");
+		attach(file("a", 13 * 1024 * 1024), file("b", 13 * 1024 * 1024));
+		expect(screen.getByText(/larger than 25 MB in total/)).toBeVisible();
+		attach(...Array.from({ length: 9 }, (_, i) => file(`f${i}`, 1)));
+		expect(screen.getByText("Attach 10 files at most.")).toBeVisible();
+		press("Send ticket");
+		await settle();
+		expect(supportTicketsAPI.create).not.toHaveBeenCalled();
+	});
+
+	it("shows the upload, then waits for the portal", async () => {
+		let report;
+		supportTicketsAPI.create.mockImplementation((_form, { onProgress }) => {
+			report = onProgress;
+			return new Promise(() => {});
+		});
+		renderPage("?new=1");
+		await fill();
+		press("Send ticket");
+		await waitFor(() => expect(report).toBeTruthy());
+		act(() => report(0.456));
+		expect(screen.getByText("45%")).toBeInTheDocument();
+		expect(screen.getByText("Sending")).toBeInTheDocument();
+		act(() => report(1));
+		expect(
+			screen.getByText("Waiting for the portal to confirm"),
+		).toBeInTheDocument();
+		expect(screen.queryByText(/ sent$/)).toBeNull();
+		expect(screen.getByLabelText("Subject")).toBeDisabled();
+	});
+
+	it("keeps everything on failure, and reuses the key only for the same content", async () => {
+		supportTicketsAPI.create.mockRejectedValue(new Error("Network Error"));
+		renderPage("?new=1");
+		await fill();
+		const log = new File(["log"], "a.log");
+		attach(log);
+		press("Send ticket");
+		expect(
+			await screen.findByText(/could not confirm that this was sent/),
+		).toBeInTheDocument();
+		expect(screen.getByLabelText("Description")).toHaveValue("At night");
+		expect(screen.getByText("a.log")).toBeInTheDocument();
+		expect(mocks.toast.success).not.toHaveBeenCalled();
+		expect(
+			screen
+				.getAllByRole("link", { name: /^Open in portal/ })
+				.some((a) => a.href.includes("/patchmon/go/raise-request")),
+		).toBe(true);
+
+		press("Try again");
+		await waitFor(() => expect(keys()).toHaveLength(2));
+		await screen.findByRole("button", { name: "Try again" });
+		await fill("Agent stops", "At night, every night");
+		press("Try again");
+		await waitFor(() => expect(keys()).toHaveLength(3));
+		await screen.findByRole("button", { name: "Try again" });
+		press("Remove a.log");
+		press("Try again");
+		await waitFor(() => expect(keys()).toHaveLength(4));
+		const [a, b, c, d] = keys();
+		expect(b).toBe(a);
+		expect(new Set([a, c, d]).size).toBe(3);
+	});
+
+	it.each([null, {}, "<html>", { ticket: { reference: "nope" } }])(
+		"never says it was sent after the answer %j",
+		async (data) => {
+			supportTicketsAPI.create.mockResolvedValue({ data });
+			renderPage("?new=1");
+			await fill();
+			press("Send ticket");
+			expect(await screen.findByText(/could not confirm/)).toBeInTheDocument();
+			expect(mocks.toast.success).not.toHaveBeenCalled();
+		},
+	);
+
+	it.each([
+		[
+			429,
+			"rate_limited",
+			{ retry_after: 600 },
+			/Try again in 10 minutes/,
+			true,
+		],
+		[503, "cover_unknown", {}, /support plan cannot be checked/, false],
+		[
+			503,
+			"temporarily_unavailable",
+			{ retry_after: 30 },
+			/could not confirm.* Try again in less than a minute\./,
+			true,
+		],
+		[413, null, {}, /files are too large/, false],
+		[409, "idempotency_conflict", {}, /may have been sent already/, false],
+		[
+			409,
+			"reconnect",
+			{},
+			/connection to your PatchMon account has ended/,
+			false,
+		],
+		[
+			403,
+			"support_not_included",
+			{},
+			/does not include support tickets/,
+			false,
+		],
+		[403, "access_denied", {}, /did not allow it/, false],
+		[400, "invalid_request", {}, /This was not sent/, false],
+	])(
+		"explains a %i %s and keeps the text",
+		async (http, code, extra, text, waits) => {
+			supportTicketsAPI.create.mockRejectedValue(httpError(http, code, extra));
+			renderPage("?new=1");
+			await fill();
+			press("Send ticket");
+			expect(await screen.findByText(text)).toBeInTheDocument();
+			expect(screen.getByLabelText("Subject")).toHaveValue("Agent stops");
+			const again = screen.getByRole("button", { name: "Try again" });
+			expect(again.disabled).toBe(waits);
+		},
+	);
+
+	it("marks the refused fields in its own words", async () => {
+		supportTicketsAPI.create.mockRejectedValue(
+			httpError(422, "validation_failed", {
+				fields: { subject: ["Raw portal text"], "files.0": ["Raw"], other: [] },
+			}),
+		);
+		renderPage("?new=1");
+		await fill();
+		press("Send ticket");
+		expect(
+			await screen.findByText(/did not accept this subject/),
+		).toBeVisible();
+		expect(screen.getByText(/did not accept these files/)).toBeVisible();
+		expect(screen.queryByText(/Raw/)).toBeNull();
+		expect(screen.getByLabelText("Subject")).toHaveAttribute(
+			"aria-invalid",
+			"true",
+		);
+	});
+
+	it("keeps the form while the link ends, and does not give the text to another person", async () => {
+		const client = renderPage("?new=1");
+		await fill("Private", "Only mine");
+		accountLinkAPI.getStatus.mockResolvedValue({
+			data: status({
+				me: { status: "reconnect", scopes: [], can_connect: true },
+			}),
+		});
+		await act(() => client.refetchQueries({ queryKey: ["license"] }));
+		expect(screen.getByLabelText("Subject")).toHaveValue("Private");
+		accountLinkAPI.getStatus.mockResolvedValue({
+			data: status({ me: { as: "ben@example.com" } }),
+		});
+		await act(() => client.refetchQueries({ queryKey: ["license"] }));
+		await waitFor(() =>
+			expect(screen.getByLabelText("Subject")).toHaveValue(""),
+		);
+	});
+
+	it("warns before leaving with unsent text, and still has it on return", async () => {
+		mocks.confirm.mockResolvedValue(false);
+		renderPage("?new=1");
+		await screen.findByLabelText("Subject");
+		const quiet = new Event("beforeunload", { cancelable: true });
+		window.dispatchEvent(quiet);
+		expect(quiet.defaultPrevented).toBe(false);
+		await fill();
+		const loud = new Event("beforeunload", { cancelable: true });
+		window.dispatchEvent(loud);
+		expect(loud.defaultPrevented).toBe(true);
+
+		fireEvent.click(screen.getByRole("link", { name: "All tickets" }));
+		await waitFor(() =>
+			expect(mocks.confirm).toHaveBeenCalledWith(
+				expect.objectContaining({
+					title: "Leave without sending?",
+					message: "Your ticket has not been sent.",
+				}),
+			),
+		);
+		expect(place()).toBe("/settings/support?new=1");
+		mocks.confirm.mockResolvedValue(true);
+		fireEvent.click(screen.getByRole("link", { name: "All tickets" }));
+		fireEvent.click(await screen.findByRole("link", { name: "New ticket" }));
+		expect(await screen.findByLabelText("Description")).toHaveValue("At night");
+	});
+});

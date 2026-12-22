@@ -1,0 +1,242 @@
+import { Copy, Paperclip, RefreshCw, X } from "lucide-react";
+import { useEffect, useId, useRef } from "react";
+import { useToast } from "../../contexts/ToastContext";
+import { copyText } from "../../utils/clipboard";
+import {
+	fileSizeText,
+	filesProblem,
+	safeFileName,
+	sendErrorText,
+} from "../../utils/supportTickets";
+import PortalButton from "../licence/PortalButton";
+import { useUnsavedChangesGuard } from "../policies/useUnsavedChangesGuard";
+
+const GUARD_LABELS = {
+	title: "Leave without sending?",
+	confirmLabel: "Leave without sending",
+};
+
+export const Field = ({ id, label, hint, problem, children }) => (
+	<div className="flex flex-col gap-1">
+		<label htmlFor={id} className="label">
+			{label}
+		</label>
+		{children}
+		{hint && (
+			<p
+				id={`${id}-hint`}
+				className="text-xs text-secondary-600 dark:text-secondary-300"
+			>
+				{hint}
+			</p>
+		)}
+		{problem && (
+			<p
+				id={`${id}-problem`}
+				className="text-sm text-danger-700 dark:text-danger-300"
+			>
+				{problem}
+			</p>
+		)}
+	</div>
+);
+
+export const describedBy = (id, { hint, problem }) =>
+	[hint && `${id}-hint`, problem && `${id}-problem`]
+		.filter(Boolean)
+		.join(" ") || undefined;
+
+const Files = ({ files, problem, onChange }) => {
+	const id = useId();
+	const input = useRef(null);
+	const remove = (index) => onChange(files.filter((_, i) => i !== index));
+	const shown = problem ?? filesProblem(files);
+	return (
+		<div className="flex flex-col gap-2">
+			<button
+				type="button"
+				onClick={() => input.current?.click()}
+				aria-describedby={describedBy(id, { hint: true, problem: shown })}
+				data-problem={shown ? "true" : undefined}
+				className="btn-outline inline-flex min-h-[44px] w-fit items-center gap-2"
+			>
+				<Paperclip className="h-4 w-4" aria-hidden="true" />
+				Attach files
+			</button>
+			<input
+				ref={input}
+				type="file"
+				multiple
+				className="hidden"
+				data-testid="ticket-files"
+				onChange={(event) => {
+					onChange([...files, ...event.target.files]);
+					event.target.value = "";
+				}}
+			/>
+			<p
+				id={`${id}-hint`}
+				className="text-xs text-secondary-600 dark:text-secondary-300"
+			>
+				Up to 10 files, 20 MB each and 25 MB in total.
+			</p>
+			{files.length > 0 && (
+				<ul className="flex flex-col gap-1">
+					{files.map((file, index) => {
+						const name = safeFileName(file.name);
+						return (
+							<li
+								// biome-ignore lint/suspicious/noArrayIndexKey: the same file can be attached twice
+								key={`${index}-${file.name}`}
+								className="flex items-center gap-2 text-sm text-secondary-900 dark:text-white"
+							>
+								<span className="min-w-0 break-all">
+									<bdi>{name}</bdi>{" "}
+									<span className="text-secondary-600 dark:text-secondary-300">
+										({fileSizeText(file.size)})
+									</span>
+								</span>
+								<button
+									type="button"
+									onClick={() => remove(index)}
+									aria-label={`Remove ${name}`}
+									className="inline-flex min-h-[44px] min-w-[44px] flex-shrink-0 items-center justify-center rounded text-secondary-600 hover:text-danger-600 dark:text-secondary-300 dark:hover:text-danger-400"
+								>
+									<X className="h-4 w-4" aria-hidden="true" />
+								</button>
+							</li>
+						);
+					})}
+				</ul>
+			)}
+			{shown && (
+				<p
+					id={`${id}-problem`}
+					role="alert"
+					className="text-sm text-danger-700 dark:text-danger-300"
+				>
+					{shown}
+				</p>
+			)}
+		</div>
+	);
+};
+
+const Progress = ({ value }) => {
+	const waiting = value === 1 || value === null;
+	const percent = Math.floor((value ?? 0) * 100);
+	return (
+		<div className="flex flex-col gap-1">
+			<p
+				role="status"
+				className="text-sm text-secondary-700 dark:text-secondary-200"
+			>
+				{waiting ? "Waiting for the portal to confirm" : "Sending"}
+			</p>
+			<progress
+				aria-label="Upload"
+				max={100}
+				value={waiting ? undefined : percent}
+				className="h-2 w-full accent-primary-600"
+			/>
+			{!waiting && (
+				<p className="text-xs text-secondary-600 dark:text-secondary-300">
+					{percent}%
+				</p>
+			)}
+		</div>
+	);
+};
+
+const Failure = ({ error, text, portalHref }) => {
+	const toast = useToast();
+	const copy = async () => {
+		if (await copyText(text)) toast.success("Text copied");
+		else toast.error("The text could not be copied");
+	};
+	return (
+		<div className="flex flex-col gap-3 rounded-md border border-danger-200 bg-danger-50 p-3 dark:border-danger-700 dark:bg-danger-900/30">
+			<p role="alert" className="text-sm text-danger-700 dark:text-danger-300">
+				{sendErrorText(error)}
+			</p>
+			<div className="flex flex-wrap gap-2">
+				<button
+					type="button"
+					onClick={copy}
+					className="btn-outline inline-flex min-h-[44px] items-center gap-2"
+				>
+					<Copy className="h-4 w-4" aria-hidden="true" />
+					Copy text
+				</button>
+				<PortalButton href={portalHref}>Open in portal</PortalButton>
+			</div>
+		</div>
+	);
+};
+
+const ComposerForm = ({
+	composer,
+	label,
+	submitLabel,
+	text,
+	unsent,
+	portalHref,
+	onDraft,
+	children,
+}) => {
+	const form = useRef(null);
+	const { content, change, problems, sending, progress, error, waitMs, dirty } =
+		composer;
+	const active = dirty || sending;
+	useUnsavedChangesGuard(active, unsent, GUARD_LABELS);
+	useEffect(() => {
+		onDraft(active);
+		return () => onDraft(false);
+	}, [active, onDraft]);
+
+	const onSubmit = async (event) => {
+		event.preventDefault();
+		const found = await composer.submit();
+		if (!found) return;
+		requestAnimationFrame(() =>
+			form.current
+				?.querySelector('[aria-invalid="true"], [data-problem="true"]')
+				?.focus(),
+		);
+	};
+
+	return (
+		<form
+			ref={form}
+			onSubmit={onSubmit}
+			noValidate
+			aria-label={label}
+			className="flex flex-col gap-4"
+		>
+			<fieldset disabled={sending} className="flex min-w-0 flex-col gap-4">
+				{children}
+				<Files
+					files={content.files}
+					problem={problems.files}
+					onChange={(files) => change({ files })}
+				/>
+			</fieldset>
+			{sending && <Progress value={progress} />}
+			{error && !sending && (
+				<Failure error={error} text={text} portalHref={portalHref} />
+			)}
+			<button
+				type="submit"
+				disabled={sending || waitMs > 0}
+				className="btn-primary inline-flex min-h-[44px] w-fit items-center gap-2"
+			>
+				{sending && (
+					<RefreshCw className="h-4 w-4 animate-spin" aria-hidden="true" />
+				)}
+				{error && !sending ? "Try again" : submitLabel}
+			</button>
+		</form>
+	);
+};
+
+export default ComposerForm;
