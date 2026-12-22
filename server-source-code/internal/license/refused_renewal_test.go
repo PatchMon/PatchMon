@@ -348,7 +348,7 @@ func TestRevokedRenewal(t *testing.T) {
 	})
 }
 
-func TestOnlyAnswersGivenToAnActiveLicenceProveIt(t *testing.T) {
+func TestOnlyAnswersGivenAfterTheStatusCheckRuleOutARefusal(t *testing.T) {
 	for _, c := range []struct {
 		status int
 		body   string
@@ -360,7 +360,12 @@ func TestOnlyAnswersGivenToAnActiveLicenceProveIt(t *testing.T) {
 		{401, `{"code":"activation_unknown"}`, false},
 		{422, `{"code":"activation_refused"}`, false},
 		{403, `{"code":"licence_inactive","reason":"suspended"}`, false},
-		{403, `{"code":"licence_inactive","reason":"term_ended"}`, false},
+		{403, `{"code":"licence_inactive","reason":"term_ended"}`, true},
+		{403, `{"code":"licence_inactive","reason":"offline_licence"}`, true},
+		{422, `{"code":"licence_inactive","reason":"term_ended"}`, false},
+		{403, `{"code":"licence_inactive","reason":"revoked"}`, false},
+		{403, `{"code":"licence_inactive","reason":"term_ended "}`, false},
+		{403, `{"code":"licence_inactive"}`, false},
 		{403, `{"code":"licence_bound_elsewhere"}`, false},
 		{403, `{"code":"no_acceptable_key"}`, false},
 		{409, `<html>Conflict</html>`, false},
@@ -371,14 +376,88 @@ func TestOnlyAnswersGivenToAnActiveLicenceProveIt(t *testing.T) {
 			_, _ = w.Write([]byte(c.body))
 		})
 		_, err := cl.activate(context.Background(), testKeyText, installDescriptor{})
-		if got := provesActive(err); got != c.want {
+		if got := rulesOutRefusal(err); got != c.want {
 			t.Errorf("%d %s: %v, want %v", c.status, c.body, got, c.want)
 		}
 		var fe *FlowError
-		if errors.As(mapServerError(err), &fe) && fe.provesActive != c.want {
-			t.Errorf("%d %s: mapped to %v, want %v", c.status, c.body, fe.provesActive, c.want)
+		if errors.As(mapServerError(err), &fe) && fe.rulesOutRefusal != c.want {
+			t.Errorf("%d %s: mapped to %v, want %v", c.status, c.body, fe.rulesOutRefusal, c.want)
 		}
 	}
+}
+
+func TestRefreshErrorsHoldOnlyOurOwnWords(t *testing.T) {
+	for in, want := range map[string]string{
+		"suspended": "licence_inactive:suspended", "revoked": "licence_inactive:revoked", "term_ended": "licence_inactive:term_ended",
+		"offline_licence": "licence_inactive:offline_licence", "": "licence_inactive:unknown", "call 0800 000 000": "licence_inactive:unknown",
+	} {
+		if got := inactiveError(in); got != want {
+			t.Errorf("reason %q: %q, want %q", in, got, want)
+		}
+	}
+	for in, want := range map[string]string{"rate_limited": "rate_limited", "service_unavailable": "service_unavailable", "": "unknown", "visit evil.example": "unknown"} {
+		if got := busyError(in); got != want {
+			t.Errorf("code %q: %q, want %q", in, got, want)
+		}
+	}
+	for _, reason := range []string{"suspended", "revoked", "term_ended", "offline_licence", "added_later"} {
+		var fe *FlowError
+		if err := mapServerError(&serverError{Status: 403, Code: "licence_inactive", Reason: reason}); !errors.As(err, &fe) ||
+			fe.Status != http.StatusUnprocessableEntity || fe.Code != "licence_inactive" || fe.Extra["reason"] != reason {
+			t.Errorf("the caller is told %+v, want the reason %q", fe, reason)
+		}
+	}
+}
+
+func TestUnknownTextFromTheServerIsNotStored(t *testing.T) {
+	bothEditions(t, func(t *testing.T, cloud bool) {
+		x := newRefusalFixture(t, cloud)
+		for _, c := range []struct {
+			status           int
+			body, code, want string
+		}{
+			{403, `{"code":"licence_inactive","reason":"visit evil.example"}`, "licence_inactive", "licence_inactive:unknown"},
+			{429, `{"code":"visit evil.example"}`, "license_server_error", "unknown"},
+			{429, `<html>Slow down</html>`, "license_server_error", "unknown"},
+			{429, `{"code":"rate_limited"}`, "rate_limited", "rate_limited"},
+			{503, `{"code":"service_unavailable"}`, "license_service_unavailable", "service_unavailable"},
+		} {
+			restore := x.answer(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(c.status)
+				_, _ = w.Write([]byte(c.body))
+			})
+			x.refresh(c.code)
+			restore()
+			if got := x.state().LastRefreshError; got != c.want {
+				t.Errorf("%d %s stored %q, want %q", c.status, c.body, got, c.want)
+			}
+		}
+	})
+}
+
+func TestAnEndedOrOfflineLicenceClearsTheNotice(t *testing.T) {
+	bothEditions(t, func(t *testing.T, cloud bool) {
+		for _, reason := range []string{"term_ended", "offline_licence"} {
+			for name, reactivate := range map[string]bool{"refresh": false, "reactivation": true} {
+				t.Run(reason+" on "+name, func(t *testing.T) {
+					x := newRefusalFixture(t, cloud)
+					x.f.inactive.Store("suspended")
+					x.refresh("licence_inactive")
+					before := x.state()
+					x.f.refreshUnknown.Store(reactivate)
+					x.f.inactive.Store(reason)
+					x.refresh("licence_inactive")
+					if s := x.expect(reason, ""); s.State != StateActive || s.Online["last_error"] != "licence_inactive:"+reason {
+						t.Fatalf("state %s, last_error %v", s.State, s.Online["last_error"])
+					}
+					after := x.state()
+					if after.RefreshBlockedReason != "" || after.NextRefreshAt == nil || (reactivate && !after.NextRefreshAt.Equal(*before.NextRefreshAt)) {
+						t.Fatalf("before %+v, after %+v", before, after)
+					}
+				})
+			}
+		}
+	})
 }
 
 func TestAnAnswerThatProvesTheLicenceActiveClearsTheNotice(t *testing.T) {

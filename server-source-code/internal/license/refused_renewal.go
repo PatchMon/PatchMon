@@ -35,19 +35,39 @@ func refusalOf(err error) string {
 	return ""
 }
 
-// provesActive reports whether err is an answer the licence server gives only after checking that the licence is neither suspended nor revoked.
-func provesActive(err error) bool {
+// rulesOutRefusal reports whether err is an answer the licence server gives only after checking that the licence is neither suspended nor revoked.
+func rulesOutRefusal(err error) bool {
 	var se *serverError
 	if !errors.As(err, &se) {
 		return false
 	}
 	switch se.Code {
+	case "licence_inactive":
+		return se.Status == http.StatusForbidden && (se.Reason == "term_ended" || se.Reason == "offline_licence")
 	case "licence_bound_elsewhere":
 		return se.Status == http.StatusConflict
 	case "no_acceptable_key", "unsupported_doc_version":
 		return se.Status == http.StatusUnprocessableEntity
 	}
 	return false
+}
+
+const unknownCode = "unknown"
+
+func inactiveError(reason string) string {
+	switch reason {
+	case refusedSuspended, refusedRevoked, "term_ended", "offline_licence":
+		return "licence_inactive:" + reason
+	}
+	return "licence_inactive:" + unknownCode
+}
+
+func busyError(code string) string {
+	switch code {
+	case "rate_limited", "service_unavailable":
+		return code
+	}
+	return unknownCode
 }
 
 func refusedPrefix(reason string) string { return "refused_renewal=" + reason + ";" }

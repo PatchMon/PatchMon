@@ -39,8 +39,8 @@ type FlowError struct {
 	Message string
 	Extra   map[string]any
 
-	refused      string
-	provesActive bool
+	refused         string
+	rulesOutRefusal bool
 }
 
 func (e *FlowError) Error() string { return e.Message }
@@ -663,15 +663,15 @@ func mapServerError(err error) error {
 	case "licence_inactive":
 		fe := flowErr(http.StatusUnprocessableEntity, se.Code, "That licence is not active")
 		fe.Extra = map[string]any{"reason": se.Reason}
-		fe.refused = refusalOf(err)
+		fe.refused, fe.rulesOutRefusal = refusalOf(err), rulesOutRefusal(err)
 		return fe
 	case "licence_bound_elsewhere":
 		fe := flowErr(http.StatusConflict, se.Code, "That licence is already in use on another PatchMon server")
-		fe.provesActive = provesActive(err)
+		fe.rulesOutRefusal = rulesOutRefusal(err)
 		return fe
 	case "no_acceptable_key", "unsupported_doc_version":
 		fe := flowErr(http.StatusUnprocessableEntity, "no_acceptable_key", "Upgrade PatchMon to use this licence")
-		fe.provesActive = provesActive(err)
+		fe.rulesOutRefusal = rulesOutRefusal(err)
 		return fe
 	case "rate_limited":
 		fe := flowErr(http.StatusTooManyRequests, se.Code, "Too many attempts. Try again later.")
@@ -757,17 +757,17 @@ func (s *Service) refresh(ctx context.Context, st *store.LicenseState) error {
 		case errors.As(err, &se) && se.Code == "licence_inactive" && se.Reason == "revoked" && st.Source == SourceProvisioned:
 			s.clearRevoked(ctx, st)
 		case errors.As(err, &se) && se.Code == "licence_inactive":
-			if r := refusalOf(err); r != "" {
+			if r := refusalOf(err); r != "" || rulesOutRefusal(err) {
 				refused = r
 			}
-			fail("licence_inactive:"+se.Reason, false, "", now.Add(24*time.Hour))
+			fail(inactiveError(se.Reason), false, "", now.Add(24*time.Hour))
 		case errors.As(err, &se) && (se.Code == "no_acceptable_key" || se.Code == "unsupported_doc_version"):
-			if provesActive(err) {
+			if rulesOutRefusal(err) {
 				refused = ""
 			}
 			fail("upgrade_required", false, "", now.Add(24*time.Hour))
 		case errors.As(err, &se) && (se.Status == http.StatusTooManyRequests || se.Status == http.StatusServiceUnavailable):
-			fail(se.Code, false, "", now.Add(clampDur(se.RetryAfter, time.Minute, 6*time.Hour)))
+			fail(busyError(se.Code), false, "", now.Add(clampDur(se.RetryAfter, time.Minute, 6*time.Hour)))
 		default:
 			fail("unreachable", true, "", now.Add(backoff(st.RefreshFailures+1)))
 		}
@@ -841,13 +841,16 @@ func (s *Service) reactivate(ctx context.Context, st *store.LicenseState) error 
 		failure.NextRefreshAt = *st.NextRefreshAt
 	}
 	switch {
-	case fe.Code == "licence_bound_elsewhere" && fe.provesActive:
+	case fe.Code == "licence_bound_elsewhere" && fe.rulesOutRefusal:
 		failure = store.RefreshFailure{Error: fe.Code, BlockedReason: "bound_elsewhere", NextRefreshAt: s.now().UTC().Add(24 * time.Hour)}
 	case fe.Code == "licence_bound_elsewhere":
 		failure = store.RefreshFailure{Error: joinRefreshError(refused, fe.Code), BlockedReason: "bound_elsewhere", NextRefreshAt: s.now().UTC().Add(24 * time.Hour)}
 	case fe.refused != "" && fe.refused != refused:
-		failure.Error = joinRefreshError(fe.refused, "licence_inactive:"+fe.refused)
-	case fe.provesActive && refused != "":
+		failure.Error = joinRefreshError(fe.refused, inactiveError(fe.refused))
+	case fe.rulesOutRefusal && refused != "" && fe.Code == "licence_inactive":
+		reason, _ := fe.Extra["reason"].(string)
+		failure.Error = inactiveError(reason)
+	case fe.rulesOutRefusal && refused != "":
 		failure.Error = "upgrade_required"
 	default:
 		return err
