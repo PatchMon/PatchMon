@@ -1,0 +1,7 @@
+{
+	"error": "access_denied",
+	"error_description": "This person already has an account and must use Connect.",
+	"reason": "full_contact",
+	"fields": null,
+	"retry_after": null
+}
