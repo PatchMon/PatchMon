@@ -464,7 +464,7 @@ When the licence is **Read-only** or **Not valid**, the page offers no registrat
 - **A trial whose term has ended**: **Buy PRO** takes you to the client portal to buy a licence for this server.
 - **A paid licence whose term has ended**: **Pay or renew** opens this licence's invoices in the client portal in a new tab, and PatchMon waits for the change as described under [Billing](#billing). The portal shows invoices only to your company's Primary or Billing contact. If that is not you, or the subscription was cancelled, use **Manage in portal**.
 
-A licence can also turn **Read-only** before its term ends, for example when the server has not been able to reach the licence service. There is nothing to pay then, so neither button shows: use **Refresh licence now**.
+A licence can also turn **Read-only** before its term ends, for example when the server has not been able to reach the licence service. Neither button shows then: use **Refresh licence now**.
 
 When the licence is **Not valid**, no plan is marked as yours in **Compare plans**.
 
