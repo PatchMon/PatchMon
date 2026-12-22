@@ -2,6 +2,7 @@ package accountlink_test
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/ed25519"
 	"encoding/base64"
@@ -150,9 +151,9 @@ func (s *site) serve(links *accountlink.Service, pub ed25519.PublicKey, rdb *red
 	r.Post("/start", h.CloudStart)
 	r.Post("/complete", h.CloudComplete)
 	r.Get("/billing", h.Billing)
-	r.With(h.RequireJoining).Post("/enrolment", h.StartEnrolment)
-	r.With(h.RequireJoining).Post("/enrolment/resend", h.ResendCode)
-	r.With(h.RequireJoining).Post("/enrolment/confirm", h.ConfirmEnrolment)
+	r.With(h.RequireJoining, h.RequireExpectedUser).Post("/enrolment", h.StartEnrolment)
+	r.With(h.RequireJoining, h.RequireExpectedUser).Post("/enrolment/resend", h.ResendCode)
+	r.With(h.RequireJoining, h.RequireExpectedUser).Post("/enrolment/confirm", h.ConfirmEnrolment)
 	r.Get("/cover", h.SupportCover)
 	r.Get("/tickets", h.Tickets)
 	r.Get("/tickets/{reference}", h.Ticket)
@@ -164,6 +165,8 @@ func (s *site) serve(links *accountlink.Service, pub ed25519.PublicKey, rdb *red
 
 // browser keeps cookies per host, as a real one does with host-only cookies.
 type browser struct {
+	// pageOf is the user the open page belongs to, when somebody else is signed in by now.
+	pageOf  string
 	s       *site
 	cookies map[string]map[string]*http.Cookie
 }
@@ -176,7 +179,7 @@ func (b *browser) do(host, user, method, path string, body io.Reader) *httptest.
 	r := httptest.NewRequest(method, path, body)
 	r.Header.Set("X-Forwarded-Host", host)
 	r.Header.Set("X-User", user)
-	r.Header.Set("X-Expected-User", user)
+	r.Header.Set("X-Expected-User", cmp.Or(b.pageOf, user))
 	r.Header.Set("Idempotency-Key", idemKey)
 	r.Header.Set("Content-Type", "multipart/form-data; boundary=x")
 	for _, c := range b.cookies[host] {

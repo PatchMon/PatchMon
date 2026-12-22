@@ -32,7 +32,7 @@ func mountAccountLink(r chi.Router, h *handler.AccountLinkHandler, rdb *hostctx.
 
 func mountEnrolment(r chi.Router, h *handler.AccountLinkHandler, rdb *hostctx.RedisResolver, support func(http.Handler) http.Handler) {
 	r.Group(func(r chi.Router) {
-		r.Use(h.RequireJoining, h.RequireSession, support, middleware.RequireSameOrigin)
+		r.Use(h.RequireJoining, h.RequireSession, support, middleware.RequireSameOrigin, h.RequireExpectedUser)
 		// Start and resend share one count: each sends an email.
 		emails := chi.Middlewares{middleware.RateLimitPerUser(rdb, "support-enrolment", 5, time.Hour), middleware.RateLimitPerContext(rdb, "support-enrolment", 20, time.Hour)}
 		r.With(emails...).Post("/support/enrolment", h.StartEnrolment)

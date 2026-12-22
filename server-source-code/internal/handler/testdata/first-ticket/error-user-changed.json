@@ -1,0 +1,4 @@
+{
+	"code": "user_changed",
+	"error": "Another user has signed in since you wrote this. Reload the page."
+}

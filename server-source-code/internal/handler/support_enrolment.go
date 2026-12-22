@@ -36,6 +36,18 @@ func (h *AccountLinkHandler) RequireJoining(next http.Handler) http.Handler {
 	})
 }
 
+// RequireExpectedUser refuses a request that the page made for another user than the one now signed in, as after a renewed session.
+// It must come before the rate limits: such a request may not count against either of them.
+func (h *AccountLinkHandler) RequireExpectedUser(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if code := expectedUser(r); code != "" {
+			refuseSupport(w, code)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
 // joiner describes the signed-in user from their user record. Nothing about a person is ever taken from the request.
 func (h *AccountLinkHandler) joiner(w http.ResponseWriter, r *http.Request) (accountlink.JoinRequest, bool) {
 	ctx := r.Context()

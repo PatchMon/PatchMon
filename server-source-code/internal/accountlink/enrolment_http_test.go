@@ -608,6 +608,7 @@ func TestFirstTicketExamples(t *testing.T) {
 			b.s.FailSaves(b.s.A, store.ErrAccountLinkSession)
 			return b.enter(hostA, "sam", rightCode)
 		}, 401},
+		"error-user-changed":  {func(b *browser) *httptest.ResponseRecorder { b.pageOf = "kim"; return start(b) }, 409},
 		"error-other-address": {func(b *browser) *httptest.ResponseRecorder { return b.post(ownDomain, "sam", "/enrolment", "") }, 403},
 	} {
 		s := newJoinSite(t)
@@ -663,4 +664,27 @@ func fixTimes(v any) {
 			fixTimes(inner)
 		}
 	}
+}
+
+func TestARequestOfAnotherUsersPageDoesNothing(t *testing.T) {
+	s := newJoinSite(t)
+	b := s.browser()
+	b.ask(hostA, "sam")
+	calls, audits := s.Portal.Total(), s.Audits(s.A)
+	b.pageOf = "kim"
+	for _, path := range []string{"/enrolment", "/enrolment/resend", "/enrolment/confirm"} {
+		for range 6 {
+			b.expect(path, b.do(hostA, "sam", http.MethodPost, path, unread{t}), 409, `"code":"user_changed"`)
+		}
+	}
+	b.pageOf = "not a user id"
+	b.expect("malformed", b.do(hostA, "sam", http.MethodPost, "/enrolment/confirm", unread{t}), 400, "invalid_request")
+	if s.Portal.Total() != calls || s.Audits(s.A) != audits {
+		t.Errorf("%d calls to the portal, audits %s", s.Portal.Total()-calls, s.Audits(s.A))
+	}
+	b.pageOf = ""
+	for range 4 {
+		b.expect("tries left", b.enter(hostA, "sam", "000000"), 410, "wrong_code")
+	}
+	b.expect("the fifth try", b.enter(hostA, "sam", rightCode), 200, "linked")
 }

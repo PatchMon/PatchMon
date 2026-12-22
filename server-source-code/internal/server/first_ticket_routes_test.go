@@ -35,8 +35,16 @@ func TestJoiningRoutePermissions(t *testing.T) {
 			}
 		}
 	}
+	for _, path := range joiningRoutes {
+		for range 30 {
+			if rec := m.do(http.MethodPost, path, admin, `{}`, in); rec.Code != http.StatusBadRequest {
+				t.Fatalf("%s without the expected user: %d %s", path, rec.Code, rec.Body)
+			}
+		}
+	}
+	own := map[string]string{"X-Forwarded-Host": host, "X-Expected-User": id}
 	for i := range 6 {
-		rec := m.do(http.MethodPost, joiningRoutes[i%2], admin, `{}`, in)
+		rec := m.do(http.MethodPost, joiningRoutes[i%2], admin, `{}`, own)
 		if limited := rec.Code == http.StatusTooManyRequests; limited != (i == 5) {
 			t.Errorf("email %d: %d %s", i+1, rec.Code, rec.Body)
 		}
