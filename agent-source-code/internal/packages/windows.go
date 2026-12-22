@@ -1013,7 +1013,7 @@ func (m *WindowsManager) parseWingetTable(output string) []wingetEntry {
 			idCol = i
 		case word == "version" || strings.HasSuffix(word, "version"):
 			versionCol = i
-		case word == "available" || strings.HasSuffix(word, "available"):
+		case word == "available" || word == "availableheader" || strings.HasSuffix(word, "available"):
 			availCol = i
 		case word == "source" || strings.HasSuffix(word, "source"):
 			sourceCol = i

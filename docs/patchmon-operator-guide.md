@@ -6116,7 +6116,7 @@ The Terminal installer downloads the binary for the Mac's architecture. `PatchMo
 |---|---|---|---|
 | Windows 10 (64-bit) | Service Control Manager (SCM) | Windows Update / winget | amd64. Windows 10 32-bit reached EOL on 14 October 2025 and is not supported. |
 | Windows 11 | SCM | Windows Update / winget | amd64 and native ARM64 on Copilot+ PCs |
-| Windows Server 2019 | SCM | Windows Update / winget | amd64 |
+| Windows Server 2019 | SCM | Windows Update / winget | amd64. Application patching with winget needs agent 2.2.0 or later. |
 | Windows Server 2022 | SCM | Windows Update / winget | amd64 |
 | Windows Server 2025 | SCM | Windows Update / winget | amd64 and ARM64 |
 
