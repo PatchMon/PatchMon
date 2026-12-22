@@ -20,6 +20,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/accountlink"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/accountlink/accountlinktest"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/handler"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
@@ -100,6 +101,7 @@ func (w *web) serve(h *handler.AccountLinkHandler) {
 	srv.Config.ReadTimeout = 400 * time.Millisecond
 	srv.Config.ErrorLog = slog.NewLogLogger(slog.DiscardHandler, slog.LevelError)
 	srv.Start()
+	srv.Client().Timeout = 30 * time.Second
 	w.t.Cleanup(srv.Close)
 	w.srv = srv
 }
@@ -407,7 +409,7 @@ func TestAStalledUploadLosesItsSlot(t *testing.T) {
 	defer cancel()
 	eventually(t, "started", func() bool { return w.SlotsInUse() == 1 })
 	eventually(t, "slot returned", func() bool { return w.SlotsInUse() == 0 })
-	if a := <-done; a.status != http.StatusRequestTimeout || a.body["code"] != "upload_timeout" {
+	if a := accountlinktest.Receive(t, "the call", done); a.status != http.StatusRequestTimeout || a.body["code"] != "upload_timeout" {
 		t.Errorf("%d %s", a.status, a.raw)
 	}
 	if len(w.Portal.Uploads()) != 0 {

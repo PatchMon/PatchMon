@@ -14,6 +14,7 @@ import (
 
 	"github.com/redis/go-redis/v9"
 
+	"github.com/PatchMon/PatchMon/server-source-code/internal/accountlink/accountlinktest"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/license"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
@@ -50,7 +51,7 @@ func TestFiftyCallsMakeOneRefresh(t *testing.T) {
 			}
 		})
 	}
-	wg.Wait()
+	accountlinktest.Wait(t, "all calls", &wg)
 	if n := f.portal.Count("/oauth/token") - before; n != 1 {
 		t.Errorf("refreshes = %d", n)
 	}
@@ -82,7 +83,7 @@ func TestRowDeletedDuringRefreshRevokesTheNewGrant(t *testing.T) {
 	waitFor(t, func() bool { return f.portal.Count("/oauth/token") == 2 })
 	f.edit(f.a, func(c *memContext) { delete(c.links, "u1") })
 	release()
-	if err := <-done; !errors.Is(err, ErrNotLinked) {
+	if err := accountlinktest.Receive(t, "the call", done); !errors.Is(err, ErrNotLinked) {
 		t.Errorf("err = %v", err)
 	}
 	if !f.portal.Ended(id) {
@@ -107,7 +108,7 @@ func TestProcessThatLostTheRaceRevokesNothing(t *testing.T) {
 	f.edit(f.a, func(c *memContext) { c.links["u1"].AccountLinkTokens = other })
 	f.portal.AddGrant("gr_other", id, "pmla1_other", "pmlr1_other")
 	release()
-	if err := <-done; err != nil {
+	if err := accountlinktest.Receive(t, "the call", done); err != nil {
 		t.Errorf("err = %v", err)
 	}
 	if f.portal.Ended(id) || f.portal.Count("/oauth/revoke") != 0 {
@@ -136,7 +137,7 @@ func TestRefreshAnswerAfterTheRowChanged(t *testing.T) {
 			waitFor(t, func() bool { return f.portal.Count("/oauth/token") == 2 })
 			f.edit(f.a, func(c *memContext) { tc.change(c.links["u1"]) })
 			release()
-			<-done
+			accountlinktest.Receive(t, "the call", done)
 			if n := f.portal.Count("/oauth/revoke"); n != tc.revokes || f.portal.Ended(id) != (tc.revokes == 1) {
 				t.Errorf("revokes = %d, ended %v", n, f.portal.Ended(id))
 			}
@@ -160,7 +161,7 @@ func TestSecondProcessWaitsForTheRedisLock(t *testing.T) {
 			}
 		})
 	}
-	wg.Wait()
+	accountlinktest.Wait(t, "all calls", &wg)
 	if n := f.portal.Count("/oauth/token"); n != 2 {
 		t.Errorf("token calls = %d, want the exchange and one refresh", n)
 	}
@@ -424,7 +425,7 @@ func TestSameUserIDInTwoContextsDoesNotShareWork(t *testing.T) {
 	}
 	waitFor(t, func() bool { return f.portal.Count("/oauth/token") == 4 })
 	release()
-	wg.Wait()
+	accountlinktest.Wait(t, "all calls", &wg)
 }
 
 func TestSavingFailsRevokesTheGrant(t *testing.T) {
@@ -464,7 +465,7 @@ func TestBrowserCancelDoesNotCutTheExchange(t *testing.T) {
 	waitFor(t, func() bool { return f.portal.Count("/oauth/token") == 1 })
 	cancel()
 	release()
-	if err := <-done; err != nil || f.row(f.a, "u1") == nil {
+	if err := accountlinktest.Receive(t, "the call", done); err != nil || f.row(f.a, "u1") == nil {
 		t.Errorf("err = %v", err)
 	}
 }
@@ -610,7 +611,7 @@ func TestHangingLicenceServiceIsBounded(t *testing.T) {
 			}
 		})
 	}
-	wg.Wait()
+	accountlinktest.Wait(t, "all calls", &wg)
 	if d := time.Since(start); d > waitLimit+3*time.Second {
 		t.Errorf("waited %v", d)
 	}

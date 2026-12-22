@@ -522,8 +522,8 @@ func TestAListReadDuringASendIsNotKept(t *testing.T) {
 	go func() { defer close(second); _, _ = f.s.Tickets(f.a, "u1", TicketQuery{}) }()
 	waitFor(t, func() bool { return f.portal.Count("/tickets") == 2 })
 	release()
-	<-first
-	<-second
+	accountlinktest.Receive(t, "the call", first)
+	accountlinktest.Receive(t, "the call", second)
 	if _, err := f.s.Tickets(f.a, "u1", TicketQuery{}); err != nil || f.portal.Count("/tickets") != 2 {
 		t.Errorf("the newer list was not kept: %d reads, %v", f.portal.Count("/tickets"), err)
 	}

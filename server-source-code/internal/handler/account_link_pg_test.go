@@ -224,6 +224,9 @@ func TestPortalSignInWithARestrictedSessionCallsNothing(t *testing.T) {
 			if f.portal.Total() != 0 || f.link(u.ID) != nil {
 				t.Errorf("%d calls to the portal", f.portal.Total())
 			}
+			if browserCookieIn(rec, f.ctx, u.ID) != nil {
+				t.Error("the browser was marked")
+			}
 			signature := assertion[strings.LastIndex(assertion, ".")+1:]
 			for _, k := range f.mr.Keys() {
 				if strings.Contains(f.mr.Dump(), signature) {
@@ -264,6 +267,9 @@ func TestPortalSignInOnATrustedDeviceLinksTheUser(t *testing.T) {
 		t.Fatalf("sign-in: %d %s", rec.Code, rec.Body)
 	}
 	eventually(t, "linked", func() bool { return f.link(u.ID) != nil })
+	if err := f.browserCheck(u.ID, browserCookieIn(rec, f.ctx, u.ID)); err != nil {
+		t.Error(err)
+	}
 }
 
 const ssoUnlinked = "SSO unlinked"
@@ -370,7 +376,7 @@ func TestAccountChangeDuringTheExchangeSavesNothing(t *testing.T) {
 					t.Error("a link was saved")
 				}
 				if via == "connect" {
-					if rec := <-done; rec.Code != http.StatusUnauthorized && rec.Code != http.StatusConflict {
+					if rec := accountlinktest.Receive(t, "the call", done); rec.Code != http.StatusUnauthorized && rec.Code != http.StatusConflict {
 						t.Errorf("complete: %d %s", rec.Code, rec.Body)
 					}
 				}
@@ -386,7 +392,7 @@ func TestAccountChangeEndsAnExistingLink(t *testing.T) {
 			f := newLinkPGFixture(t)
 			u := f.linkable(name)
 			if name == ssoUnlinked {
-				<-f.connect(u)
+				accountlinktest.Receive(t, "the connection", f.connect(u))
 			} else {
 				f.signIn(u, "contact:1")
 			}
@@ -505,7 +511,7 @@ func TestAHangingPortalLeavesTheContextWorking(t *testing.T) {
 				t.Errorf("a password reset waited for the portal: %v", err)
 			}
 			release()
-			wg.Wait()
+			accountlinktest.Wait(t, "all calls", &wg)
 		})
 	}
 }
@@ -599,7 +605,7 @@ func TestMovedDatabaseLinksAgain(t *testing.T) {
 			}
 			if via == "sign-in" {
 				f.signIn(u, "contact:1")
-			} else if rec := <-f.connect(u); rec.Code != http.StatusOK {
+			} else if rec := accountlinktest.Receive(t, "the connection", f.connect(u)); rec.Code != http.StatusOK {
 				t.Fatalf("connect: %d %s", rec.Code, rec.Body)
 			}
 			eventually(t, "linked again", func() bool { return f.link(u.ID) != nil })
@@ -634,10 +640,21 @@ func TestStalledUploadsHoldNoDatabaseConnection(t *testing.T) {
 	}))
 	defer srv.Close()
 	stop, cancel := context.WithCancel(context.Background())
-	defer cancel()
 	var wg sync.WaitGroup
 	var bodies []*io.PipeReader
-	for _, userID := range []string{u.ID, second.ID} {
+	// Do returns only once its body is closed, also after a cancel.
+	stopUploads := func() {
+		cancel()
+		for _, body := range bodies {
+			_ = body.Close()
+		}
+	}
+	defer stopUploads()
+	for userID, contact := range map[string]string{u.ID: "contact:1", second.ID: "contact:2"} {
+		proof, _, err := f.links.ProveAtSignIn(f.ctx, userID, contact)
+		if err != nil {
+			t.Fatal(err)
+		}
 		pr, pw := io.Pipe()
 		bodies = append(bodies, pr)
 		mw := multipart.NewWriter(pw)
@@ -654,6 +671,7 @@ func TestStalledUploadsHoldNoDatabaseConnection(t *testing.T) {
 		req.Header.Set("Content-Type", mw.FormDataContentType())
 		req.Header.Set("Idempotency-Key", uuid.NewString())
 		req.Header.Set("X-Expected-User", userID)
+		req.AddCookie(&http.Cookie{Name: accountlink.BrowserCookieName(f.ctx, userID), Value: proof})
 		wg.Go(func() {
 			if resp, err := srv.Client().Do(req); err == nil {
 				_ = resp.Body.Close()
@@ -670,9 +688,6 @@ func TestStalledUploadsHoldNoDatabaseConnection(t *testing.T) {
 	if err := users.UpdatePasswordRevoking(quick, u.ID, "hash", store.AccessRevocation{Sessions: true, AccountLink: true, MCP: store.MCPAuditEntry{Detail: "password_reset"}}); err != nil {
 		t.Errorf("a password reset waited for the uploads: %v", err)
 	}
-	cancel()
-	for _, body := range bodies {
-		_ = body.Close()
-	}
-	wg.Wait()
+	stopUploads()
+	accountlinktest.Wait(t, "all calls", &wg)
 }

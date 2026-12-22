@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/PatchMon/PatchMon/server-source-code/internal/accountlink/accountlinktest"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/license"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
@@ -242,7 +243,7 @@ func TestOneBillingFetchAtATimePerUser(t *testing.T) {
 		t.Errorf("%d fetches at once", n)
 	}
 	release()
-	wg.Wait()
+	accountlinktest.Wait(t, "all calls", &wg)
 	if n := f.portal.Count("/billing"); n != 6 {
 		t.Errorf("fetches = %d", n)
 	}

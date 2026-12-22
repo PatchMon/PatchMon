@@ -1,0 +1,152 @@
+package handler
+
+import (
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/PatchMon/PatchMon/server-source-code/internal/accountlink"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/accountlink/accountlinktest"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
+)
+
+func (f *linkPGFixture) browserCheck(userID string, c *http.Cookie) error {
+	if c == nil {
+		return errors.New("no browser cookie")
+	}
+	return f.links.CheckBrowser(f.ctx, userID, c.Value)
+}
+
+// connectAgain links the user as contact:1 whatever happened to the account, and returns the new proof.
+func (f *linkPGFixture) connectAgain(userID string) string {
+	f.t.Helper()
+	f.exec(`UPDATE users SET is_active = true, tfa_enrolment_required = false WHERE id = $1`, userID)
+	u := f.reload(userID)
+	proof, err := f.links.Connect(f.ctx, accountlink.LinkRequest{UserID: u.ID, SessionID: f.session(u.ID), Email: u.Email, PortalSubject: u.PortalSubject,
+		Contact: "contact:1", Assertion: "jwt", Uses: accountlink.Uses{Billing: true}}, "")
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return proof
+}
+
+func TestAccountChangesForgetEveryBrowser(t *testing.T) {
+	changes := func(f *linkPGFixture, u *models.User) map[string]func() error {
+		m := accountChanges(f, u)
+		delete(m, "deleted")
+		m["SSO linked"] = func() error {
+			_, err := f.d.Exec(f.ctx, `UPDATE users SET oidc_sub = 'sso-2', oidc_provider = 'oidc' WHERE id = $1`, u.ID)
+			return err
+		}
+		m["Discord linked"] = func() error { return f.users.UpdateDiscordLink(f.ctx, u.ID, "d-1", "ana", nil) }
+		return m
+	}
+	probe := newLinkPGFixture(t)
+	for name := range changes(probe, probe.boss) {
+		t.Run(name, func(t *testing.T) {
+			f := newLinkPGFixture(t)
+			u := f.linkable(name)
+			first := accountlinktest.Receive(t, "the connection", f.connect(u))
+			cookie := browserCookieIn(first, f.ctx, u.ID)
+			if err := f.browserCheck(u.ID, cookie); err != nil {
+				t.Fatalf("connect: %v", err)
+			}
+			if err := changes(f, u)[name](); err != nil {
+				t.Fatal(err)
+			}
+			if err := f.browserCheck(u.ID, cookie); !errors.Is(err, accountlink.ErrNotLinked) {
+				t.Errorf("after the change: %v", err)
+			}
+			proof := f.connectAgain(u.ID)
+			if err := f.browserCheck(u.ID, cookie); !errors.Is(err, accountlink.ErrBrowserUnknown) {
+				t.Errorf("the old browser after connecting again: %v", err)
+			}
+			if err := f.links.CheckBrowser(f.ctx, u.ID, proof); err != nil {
+				t.Errorf("the new browser: %v", err)
+			}
+		})
+	}
+}
+
+func TestOwnPasswordChangeKeepsTheBrowserKnown(t *testing.T) {
+	f := newLinkPGFixture(t)
+	u := f.linkable("")
+	cookie := browserCookieIn(accountlinktest.Receive(t, "the connection", f.connect(u)), f.ctx, u.ID)
+	if err := f.users.UpdatePasswordRevoking(f.ctx, u.ID, "hash", store.AccessRevocation{Sessions: true, MCP: store.MCPAuditEntry{Detail: "password_changed"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.browserCheck(u.ID, cookie); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestPortalSignInMarksTheBrowser(t *testing.T) {
+	f := newLinkPGFixture(t)
+	u := f.linkable("")
+	first, _ := f.signInWith("contact:1", u.Email)
+	eventually(t, "linked", func() bool { return f.link(u.ID) != nil })
+	exchanges := f.portal.Count("/oauth/token")
+	second, _ := f.signInWith("contact:1", u.Email)
+	for name, rec := range map[string]*httptest.ResponseRecorder{"first": first, "second": second} {
+		if !signedIn(rec) {
+			t.Fatalf("%s sign-in: %d %s", name, rec.Code, rec.Body)
+		}
+		if err := f.browserCheck(u.ID, browserCookieIn(rec, f.ctx, u.ID)); err != nil {
+			t.Errorf("%s browser: %v", name, err)
+		}
+	}
+	if f.portal.Count("/oauth/token") != exchanges {
+		t.Error("the second sign-in exchanged again")
+	}
+	stranger := httptest.NewRecorder()
+	f.h.Billing(stranger, httptest.NewRequest(http.MethodGet, "/", nil).WithContext(as(f.ctx, u.ID, "s")))
+	wantCode(t, stranger, http.StatusForbidden, "browser_unknown")
+}
+
+func TestFailedFirstLinkLeavesTheBrowserUnknown(t *testing.T) {
+	f := newLinkPGFixture(t)
+	u := f.linkable("")
+	f.portal.Refuse("/oauth/token", http.StatusForbidden, "access_denied", 1)
+	rec, _ := f.signInWith("contact:1", u.Email)
+	if !signedIn(rec) {
+		t.Fatalf("sign-in: %d %s", rec.Code, rec.Body)
+	}
+	cookie := browserCookieIn(rec, f.ctx, u.ID)
+	eventually(t, "refused", func() bool { return f.portal.Count("/oauth/token") == 1 })
+	if err := f.browserCheck(u.ID, cookie); !errors.Is(err, accountlink.ErrNotLinked) {
+		t.Errorf("without a link: %v", err)
+	}
+	proof := f.connectAgain(u.ID)
+	if err := f.browserCheck(u.ID, cookie); !errors.Is(err, accountlink.ErrBrowserUnknown) {
+		t.Errorf("after another browser connected: %v", err)
+	}
+	if err := f.links.CheckBrowser(f.ctx, u.ID, proof); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestPortalSignInIsUnchangedWhileTheLinkIsOff(t *testing.T) {
+	f := newLinkPGFixture(t)
+	u := f.linkable("")
+	answer := func() (string, []string) {
+		rec, _ := f.signInWith("contact:1", u.Email)
+		var names []string
+		for _, c := range rec.Result().Cookies() {
+			names = append(names, c.Name)
+		}
+		return rec.Body.String(), names
+	}
+	f.h.links = accountlink.NewService(accountlink.Config{MultiContext: true, HandoffReady: true}, f.store, f.proofs, nil, f.enc, nil, nil)
+	offBody, offCookies := answer()
+	f.ph.WithAccountLink(nil)
+	body, cookies := answer()
+	if offBody != body || strings.Join(offCookies, " ") != strings.Join(cookies, " ") {
+		t.Errorf("off: %s %v\nwithout the handler: %s %v", offBody, offCookies, body, cookies)
+	}
+	if f.link(u.ID) != nil {
+		t.Error("linked while off")
+	}
+}
