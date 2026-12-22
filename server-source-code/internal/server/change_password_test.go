@@ -12,6 +12,11 @@ import (
 // during holds the user row, waits until request needs it, and only then makes the changes, so request has already done its checks.
 func (r *signInRig) during(id, changes string, args []any, request func() *httptest.ResponseRecorder) *httptest.ResponseRecorder {
 	r.t.Helper()
+	return r.holding(`SELECT 1 FROM users WHERE id = $1 FOR NO KEY UPDATE`, id, changes, args, request)
+}
+
+func (r *signInRig) holding(lock, id, changes string, args []any, request func() *httptest.ResponseRecorder) *httptest.ResponseRecorder {
+	r.t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	tx, err := r.d.Begin(ctx)
@@ -19,7 +24,7 @@ func (r *signInRig) during(id, changes string, args []any, request func() *httpt
 		r.t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := tx.Exec(ctx, `SELECT 1 FROM users WHERE id = $1 FOR NO KEY UPDATE`, id); err != nil {
+	if _, err := tx.Exec(ctx, lock, id); err != nil {
 		r.t.Fatal(err)
 	}
 	done := make(chan *httptest.ResponseRecorder, 1)

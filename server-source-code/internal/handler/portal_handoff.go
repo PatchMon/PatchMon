@@ -491,8 +491,11 @@ func (h *PortalHandoffHandler) startSession(w http.ResponseWriter, r *http.Reque
 		return "", http.StatusForbidden, "Account is disabled"
 	}
 	user.Role = res.Role
-	sessionID = h.auth.startSSOSession(w, r, user, pendingLinkMethodPortal)
-	if sessionID == "" {
+	sessionID, err = h.auth.startSSOSession(w, r, user, pendingLinkMethodPortal)
+	if errors.Is(err, store.ErrSignInChanged) {
+		return "", http.StatusUnauthorized, signInChangedMessage
+	}
+	if err != nil {
 		return "", http.StatusInternalServerError, portalMsgFailed
 	}
 	return sessionID, 0, ""

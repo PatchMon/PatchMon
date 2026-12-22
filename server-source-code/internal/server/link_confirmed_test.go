@@ -3,6 +3,7 @@ package server
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -56,5 +57,38 @@ func TestAConfirmedLinkNeedsWhatWasConfirmed(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// Signing in takes the lock on the administrators between linking and making the session, so holding it leaves room for a change there.
+func TestASessionRefusedAfterLinkingAsksToSignInAgain(t *testing.T) {
+	r := newSignInRig(t, signInRigOptions{contexts: true, link: "off", portal: true})
+	const adminSet = `SELECT pg_advisory_xact_lock(7262616101) WHERE $1::text <> ''`
+	confirm := func(b *browser) *httptest.ResponseRecorder {
+		return b.do(http.MethodPost, "/api/v1/auth/oidc/link", map[string]any{"password": pathsPassword})
+	}
+	for name, tc := range map[string]struct {
+		a     account
+		start func(b *browser, a account) func() *httptest.ResponseRecorder
+	}{
+		"SSO link confirmed": {account{name: "aone"}, func(b *browser, a account) func() *httptest.ResponseRecorder {
+			b.sso("sub-one", a.mail())
+			return func() *httptest.ResponseRecorder { return confirm(b) }
+		}},
+		"portal link confirmed": {account{name: "atwo"}, func(b *browser, a account) func() *httptest.ResponseRecorder {
+			b.portal("contact:two", a.mail(), false)
+			return func() *httptest.ResponseRecorder { return confirm(b) }
+		}},
+		"portal": {account{name: "athree", portal: "contact:three"}, func(b *browser, a account) func() *httptest.ResponseRecorder {
+			return func() *httptest.ResponseRecorder { return b.portal(a.portal, a.mail(), false) }
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			id, b := r.account(tc.a), r.browser("d1")
+			rec := r.holding(adminSet, id, `UPDATE users SET password_hash = 'reset' WHERE id = $1`, nil, tc.start(b, tc.a))
+			if rec.Code != http.StatusUnauthorized || !strings.Contains(rec.Body.String(), "Your sign-in details changed. Please sign in again") || isSignedIn(rec) || r.live(id) != "0" {
+				t.Errorf("%d %s, %s live sessions", rec.Code, rec.Body, r.live(id))
+			}
+		})
 	}
 }

@@ -254,7 +254,12 @@ func (h *OidcHandler) ConfirmPendingLink(w http.ResponseWriter, r *http.Request)
 		Error(w, http.StatusForbidden, "Your SSO sign-in is connected, but signing in failed. Sign in with SSO again.")
 		return
 	}
-	if !a.startOidcSession(w, r, user) {
+	err := a.startOidcSession(w, r, user)
+	if errors.Is(err, store.ErrSignInChanged) {
+		Error(w, http.StatusUnauthorized, signInChangedMessage)
+		return
+	}
+	if err != nil {
 		Error(w, http.StatusInternalServerError, "Your SSO sign-in is connected, but signing in failed. Sign in with SSO again.")
 		return
 	}

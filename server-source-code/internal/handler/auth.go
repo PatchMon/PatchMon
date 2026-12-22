@@ -863,15 +863,14 @@ func (h *AuthHandler) completeLogin(w http.ResponseWriter, r *http.Request, user
 	}
 
 	signedIn, sessErr := h.sessions.SignIn(r.Context(), user, in)
+	if sessErr != nil {
+		h.logSessionRefused(r, "password", user, sessErr)
+	}
 	if errors.Is(sessErr, store.ErrSignInChanged) {
-		h.logLoginFailure(r, "sign_in_changed", user.Username, user.ID)
-		Error(w, http.StatusUnauthorized, "Your sign-in details changed. Please sign in again")
+		Error(w, http.StatusUnauthorized, signInChangedMessage)
 		return
 	}
 	if sessErr != nil {
-		if h.log != nil {
-			h.log.Error("session creation failed", "user_id", user.ID, "error", sessErr)
-		}
 		Error(w, http.StatusInternalServerError, "Failed to create session")
 		return
 	}
@@ -1193,7 +1192,7 @@ func parseTfaRememberDuration(s string) time.Duration {
 // CompleteOidcLogin creates tokens, sets cookies (SameSite=Lax for IdP redirects), and redirects to success.
 // Used by OIDC callback after successful authentication.
 func (h *AuthHandler) CompleteOidcLogin(w http.ResponseWriter, r *http.Request, user *models.User, returnTo string) {
-	if !h.startOidcSession(w, r, user) {
+	if h.startOidcSession(w, r, user) != nil {
 		http.Redirect(w, r, "/login?error=Authentication+failed", http.StatusFound)
 		return
 	}
@@ -1205,14 +1204,15 @@ func (h *AuthHandler) CompleteOidcLogin(w http.ResponseWriter, r *http.Request, 
 }
 
 // startOidcSession creates the session and sets the auth cookies for an SSO sign-in.
-func (h *AuthHandler) startOidcSession(w http.ResponseWriter, r *http.Request, user *models.User) bool {
-	return h.startSSOSession(w, r, user, "oidc") != ""
+func (h *AuthHandler) startOidcSession(w http.ResponseWriter, r *http.Request, user *models.User) error {
+	_, err := h.startSSOSession(w, r, user, "oidc")
+	return err
 }
 
 var ssoMethodLabels = map[string]string{"oidc": "OIDC", "portal": "the client portal"}
 
-// startSSOSession creates the session, sets the auth cookies and returns the session id, or "" on failure.
-func (h *AuthHandler) startSSOSession(w http.ResponseWriter, r *http.Request, user *models.User, method string) string {
+// startSSOSession creates the session, sets the auth cookies and returns the session id. It has logged the error it returns.
+func (h *AuthHandler) startSSOSession(w http.ResponseWriter, r *http.Request, user *models.User, method string) (string, error) {
 	expiresIn := h.getJwtExpiresInSeconds(r.Context())
 	refreshExpSec := int64(7 * 24 * 3600)
 	refreshToken, err := h.createRefreshToken(user.ID, user.Role, refreshExpSec)
@@ -1220,14 +1220,12 @@ func (h *AuthHandler) startSSOSession(w http.ResponseWriter, r *http.Request, us
 		if h.log != nil {
 			h.log.Error("sso token creation failed", "method", method, "user_id", user.ID, "error", err)
 		}
-		return ""
+		return "", err
 	}
 	signedIn, err := h.sessions.SignIn(r.Context(), user, h.newSession(r, refreshToken, refreshExpSec))
 	if err != nil {
-		if h.log != nil {
-			h.log.Error("sso session creation failed", "method", method, "user_id", user.ID, "error", err)
-		}
-		return ""
+		h.logSessionRefused(r, method, user, err)
+		return "", err
 	}
 	h.recordLastLogin(r, user)
 	sessionID := signedIn.Session.ID
@@ -1236,7 +1234,7 @@ func (h *AuthHandler) startSSOSession(w http.ResponseWriter, r *http.Request, us
 		if h.log != nil {
 			h.log.Error("sso token creation failed", "method", method, "user_id", user.ID, "error", err)
 		}
-		return ""
+		return "", err
 	}
 	setAuthCookiesWithRemember(w, r, accessToken, refreshToken, expiresIn, false, h.cfg.Env, true, h.authBrowserSessionCookies(r.Context()))
 
@@ -1261,7 +1259,7 @@ func (h *AuthHandler) startSSOSession(w http.ResponseWriter, r *http.Request, us
 		}
 	}
 
-	return sessionID
+	return sessionID, nil
 }
 
 // CompleteDiscordLogin creates tokens, sets cookies, and redirects to /?discord=success.
@@ -1279,9 +1277,7 @@ func (h *AuthHandler) CompleteDiscordLogin(w http.ResponseWriter, r *http.Reques
 	}
 	signedIn, err := h.sessions.SignIn(r.Context(), user, h.newSession(r, refreshToken, refreshExpSec))
 	if err != nil {
-		if h.log != nil {
-			h.log.Error("discord session creation failed", "user_id", user.ID, "error", err)
-		}
+		h.logSessionRefused(r, "discord", user, err)
 		http.Redirect(w, r, "/login?error=Authentication+failed", http.StatusFound)
 		return
 	}
@@ -1360,6 +1356,17 @@ func (h *AuthHandler) createRefreshToken(userID, role string, expSec int64) (str
 func (h *AuthHandler) recordLastLogin(r *http.Request, user *models.User) {
 	if err := h.users.UpdateLastLogin(r.Context(), user.ID, time.Now()); err != nil && h.log != nil {
 		h.log.Error("failed to record last login", "user_id", user.ID, "error", err)
+	}
+}
+
+const signInChangedMessage = "Your sign-in details changed. Please sign in again"
+
+// logSessionRefused logs why no session was made. A sign-in that was overtaken by a change is an ordinary refusal, not an error.
+func (h *AuthHandler) logSessionRefused(r *http.Request, method string, user *models.User, err error) {
+	if errors.Is(err, store.ErrSignInChanged) {
+		h.logLoginFailure(r, "sign_in_changed", user.Username, user.ID, "method", method)
+	} else if h.log != nil {
+		h.log.Error("session creation failed", "method", method, "user_id", user.ID, "error", err)
 	}
 }
 
