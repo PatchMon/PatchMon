@@ -27,7 +27,9 @@ const ConfirmUserEmail = ({ user, onStale }) => {
 				return;
 			}
 			toast.error(
-				error.response?.data?.error || "The email could not be confirmed",
+				error.response?.status === 401
+					? "PatchMon could not confirm your session. Try again."
+					: error.response?.data?.error || "The email could not be confirmed",
 			);
 		},
 	});

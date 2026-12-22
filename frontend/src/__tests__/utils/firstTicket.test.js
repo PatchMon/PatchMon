@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 const refresh = vi.hoisted(() => vi.fn());
 vi.mock("../../utils/sessionRefresh", () => ({ requestTokenRefresh: refresh }));
 
-import api, { supportEnrolmentAPI } from "../../utils/api";
+import api, { adminUsersAPI, supportEnrolmentAPI } from "../../utils/api";
 import { clockText, codeDigits, joinFailure } from "../../utils/firstTicket";
 
 const files = import.meta.glob("../fixtures/first-ticket/error-*.json", {
@@ -138,6 +138,23 @@ describe("requests", () => {
 	const original = api.defaults.adapter;
 	afterEach(() => {
 		api.defaults.adapter = original;
+	});
+
+	it("never repeats the confirmation of an email as another administrator", async () => {
+		const adapter = vi.fn((config) =>
+			Promise.reject(
+				Object.assign(new Error("401"), {
+					config,
+					response: { status: 401, data: {}, headers: {} },
+				}),
+			),
+		);
+		api.defaults.adapter = adapter;
+		await expect(
+			adminUsersAPI.confirmEmail("alice", "a@x.test"),
+		).rejects.toThrow("401");
+		expect(adapter).toHaveBeenCalledTimes(1);
+		expect(refresh).not.toHaveBeenCalled();
 	});
 
 	it.each([

@@ -123,3 +123,29 @@ it("closes and reads the users again when somebody changed the user", async () =
 		expect(adminUsersAPI.list.mock.calls.length).toBeGreaterThan(reads),
 	);
 });
+
+it("can be pressed again after the session was renewed", async () => {
+	mocks.confirm.mockResolvedValue(true);
+	adminUsersAPI.confirmEmail
+		.mockRejectedValueOnce({
+			response: { status: 401, data: { error: "Unauthorized" } },
+		})
+		.mockResolvedValue({ data: {} });
+	await openEditor({ email_confirmable: true });
+	const reads = adminUsersAPI.list.mock.calls.length;
+	fireEvent.click(screen.getByRole("button", BUTTON));
+	await waitFor(() =>
+		expect(mocks.toast.error).toHaveBeenCalledWith(
+			"PatchMon could not confirm your session. Try again.",
+		),
+	);
+	await waitFor(() =>
+		expect(adminUsersAPI.list.mock.calls.length).toBeGreaterThan(reads),
+	);
+	fireEvent.click(screen.getByRole("button", BUTTON));
+	await waitFor(() =>
+		expect(mocks.toast.success).toHaveBeenCalledWith(
+			'Email confirmed for "alice"',
+		),
+	);
+});

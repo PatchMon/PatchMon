@@ -319,7 +319,11 @@ export const adminUsersAPI = {
 		api.post(`/auth/admin/users/${userId}/unlink-portal`),
 	createdTokens: (userId) => api.get(`/auth/admin/users/${userId}/api-tokens`),
 	confirmEmail: (userId, email) =>
-		api.post(`/auth/admin/users/${userId}/confirm-email`, { email }),
+		api.post(
+			`/auth/admin/users/${userId}/confirm-email`,
+			{ email },
+			{ noSessionReplay: true },
+		),
 	resetTfa: (userId, { password, tfaToken, newPassword }) =>
 		api.post(`/auth/admin/users/${userId}/reset-tfa`, {
 			password,
