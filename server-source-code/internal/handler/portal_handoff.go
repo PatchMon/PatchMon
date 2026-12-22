@@ -79,6 +79,8 @@ type PortalHandoffHandler struct {
 	settings  *store.SettingsStore
 	auth      *AuthHandler
 	log       *slog.Logger
+
+	accountLink *AccountLinkHandler
 }
 
 // NewPortalHandoffHandler builds the handler; without PORTAL_HANDOFF_* it answers 404 everywhere.
@@ -148,8 +150,7 @@ func (h *PortalHandoffHandler) insecure(r *http.Request) bool {
 
 func (h *PortalHandoffHandler) Login(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	aud := h.audience(ctx)
-	if aud == "" {
+	if h.audience(ctx) == "" {
 		Error(w, http.StatusNotFound, "Not found")
 		return
 	}
@@ -168,23 +169,19 @@ func (h *PortalHandoffHandler) Login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	state := generateState()
+	target, err := h.handoffURL(ctx, state)
+	if err != nil {
+		Error(w, http.StatusServiceUnavailable, portalMsgUnavailable)
+		return
+	}
 	if err := h.handoff.CreateState(ctx, state, portalStateTTL); err != nil {
 		h.logError("portal state store failed", err)
 		Error(w, http.StatusServiceUnavailable, portalMsgUnavailable)
 		return
 	}
-	target, err := url.Parse(h.portalURL)
-	if err != nil {
-		Error(w, http.StatusServiceUnavailable, portalMsgUnavailable)
-		return
-	}
-	q := target.Query()
-	q.Set("ctx", aud)
-	q.Set("state", state)
-	target.RawQuery = q.Encode()
 	http.SetCookie(w, &http.Cookie{Name: portalStateCookie, Value: state, Path: portalCookiePath, MaxAge: int(portalStateTTL.Seconds()),
 		HttpOnly: true, Secure: isSecureRequest(r), SameSite: http.SameSiteLaxMode})
-	http.Redirect(w, r, target.String(), http.StatusFound)
+	http.Redirect(w, r, target, http.StatusFound)
 }
 
 func clearPortalStateCookie(w http.ResponseWriter, r *http.Request) {
@@ -286,7 +283,7 @@ func (h *PortalHandoffHandler) Callback(w http.ResponseWriter, r *http.Request) 
 		h.startPendingLink(w, r, user, claims)
 		return
 	}
-	h.finishSignIn(w, r, user, claims)
+	h.finishSignIn(w, r, user, claims, req.Assertion)
 }
 
 type portalOutcome int
@@ -451,7 +448,7 @@ func portalUsername(email string) string {
 	return base
 }
 
-func (h *PortalHandoffHandler) finishSignIn(w http.ResponseWriter, r *http.Request, user *models.User, c *portalhandoff.Claims) {
+func (h *PortalHandoffHandler) finishSignIn(w http.ResponseWriter, r *http.Request, user *models.User, c *portalhandoff.Claims, assertion string) {
 	ctx := r.Context()
 	if user.TfaEnabled {
 		if td := h.auth.hasValidDeviceTrust(r, user.ID); td != nil {
@@ -474,28 +471,31 @@ func (h *PortalHandoffHandler) finishSignIn(w http.ResponseWriter, r *http.Reque
 			return
 		}
 	}
-	if status, msg := h.startSession(w, r, user); status != 0 {
+	sessionID, status, msg := h.startSession(w, r, user)
+	if status != 0 {
 		Error(w, status, msg)
 		return
 	}
 	h.auth.recordAuditAsyncFor(r, auditEventPortalLogin, user.ID, true, portalAuditMeta(c, ""))
 	JSON(w, http.StatusOK, map[string]any{"redirect": portalSuccessPath})
+	h.accountLink.AfterSignIn(r, user, sessionID, assertion)
 }
 
-func (h *PortalHandoffHandler) startSession(w http.ResponseWriter, r *http.Request, user *models.User) (int, string) {
+func (h *PortalHandoffHandler) startSession(w http.ResponseWriter, r *http.Request, user *models.User) (sessionID string, status int, msg string) {
 	res, err := h.users.RecordOidcLoginKeepRole(r.Context(), user.ID, store.OidcLoginProfile{LastLogin: time.Now()})
 	if err != nil {
 		h.logError("portal login record failed", err)
-		return http.StatusInternalServerError, portalMsgFailed
+		return "", http.StatusInternalServerError, portalMsgFailed
 	}
 	if !res.IsActive {
-		return http.StatusForbidden, "Account is disabled"
+		return "", http.StatusForbidden, "Account is disabled"
 	}
 	user.Role = res.Role
-	if !h.auth.startSSOSession(w, r, user, pendingLinkMethodPortal) {
-		return http.StatusInternalServerError, portalMsgFailed
+	sessionID = h.auth.startSSOSession(w, r, user, pendingLinkMethodPortal)
+	if sessionID == "" {
+		return "", http.StatusInternalServerError, portalMsgFailed
 	}
-	return 0, ""
+	return sessionID, 0, ""
 }
 
 func (h *PortalHandoffHandler) startPendingLink(w http.ResponseWriter, r *http.Request, user *models.User, c *portalhandoff.Claims) {
@@ -548,7 +548,7 @@ func (h *PortalHandoffHandler) confirmPendingLink(w http.ResponseWriter, r *http
 		sub := pending.Sub
 		user.PortalSubject = &sub
 	}
-	if status, msg := h.startSession(w, r, user); status != 0 {
+	if _, status, msg := h.startSession(w, r, user); status != 0 {
 		Error(w, status, msg)
 		return
 	}

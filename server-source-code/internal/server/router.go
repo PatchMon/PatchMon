@@ -13,6 +13,7 @@ import (
 
 	"log/slog"
 
+	"github.com/PatchMon/PatchMon/server-source-code/internal/accountlink"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/agentregistry"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/ai"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/auth/oidc"
@@ -42,12 +43,12 @@ import (
 // NewRouter creates the HTTP router with all routes and middleware.
 // frontendFS is the embedded frontend static files (static/frontend/dist); pass nil to disable SPA serving.
 func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *redisclient.Client, registry *agentregistry.Registry, queueClient *asynq.Client, queueInspector *asynq.Inspector, ctxRegistry *hostctx.Registry, poolCache *hostctx.PoolCache, redisCache *hostctx.RedisCache, notifyEmit *notifications.Emitter, log *slog.Logger, frontendFS fs.FS, lic *license.Service) http.Handler {
-	public, _ := NewRouters(ctx, cfg, db, rdb, registry, queueClient, queueInspector, ctxRegistry, poolCache, redisCache, notifyEmit, log, frontendFS, lic)
+	public, _ := NewRouters(ctx, cfg, db, rdb, registry, queueClient, queueInspector, ctxRegistry, poolCache, redisCache, notifyEmit, log, frontendFS, lic, nil)
 	return public
 }
 
 // NewRouters builds the public router and, with a context registry and LICENSE_DELIVERY_SECRET, the platform-only internal router (nil otherwise).
-func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *redisclient.Client, registry *agentregistry.Registry, queueClient *asynq.Client, queueInspector *asynq.Inspector, ctxRegistry *hostctx.Registry, poolCache *hostctx.PoolCache, redisCache *hostctx.RedisCache, notifyEmit *notifications.Emitter, log *slog.Logger, frontendFS fs.FS, lic *license.Service) (http.Handler, http.Handler) {
+func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *redisclient.Client, registry *agentregistry.Registry, queueClient *asynq.Client, queueInspector *asynq.Inspector, ctxRegistry *hostctx.Registry, poolCache *hostctx.PoolCache, redisCache *hostctx.RedisCache, notifyEmit *notifications.Emitter, log *slog.Logger, frontendFS fs.FS, lic *license.Service, links *accountlink.Service) (http.Handler, http.Handler) {
 	r := chi.NewRouter()
 
 	var dbProvider database.DBProvider
@@ -177,6 +178,12 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 	if rdb != nil {
 		portalHandler = handler.NewPortalHandoffHandler(cfg, resolved, store.NewPortalHandoffStore(redisResolver), store.NewOidcSessionStore(redisResolver), usersStore, settingsStore, authHandler, log)
 		oidcHandler.WithPortalHandoff(portalHandler)
+	}
+	var accountLinkHandler *handler.AccountLinkHandler
+	if portalHandler != nil && links != nil {
+		accountLinkHandler = handler.NewAccountLinkHandler(links, portalHandler, store.NewPortalHandoffStore(redisResolver), usersStore,
+			store.NewSessionsStore(dbProvider), permissionsStore, auditLogsStore, ctxRegistry != nil, log)
+		portalHandler.WithAccountLink(accountLinkHandler)
 	}
 	logPortalHandoffConfig(cfg, ctxRegistry != nil, log)
 	var discordHandler *handler.DiscordHandler
@@ -560,6 +567,9 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 				r.With(middleware.RateLimitPerContext(redisResolver, "license-trial-verify", 10, time.Hour)).Post("/trial/verify", licenseHandler.VerifyTrial)
 				r.With(middleware.RateLimitPerContext(redisResolver, "license-trial-cancel", 10, time.Hour)).Post("/trial/cancel", licenseHandler.CancelTrial)
 			})
+			if accountLinkHandler != nil {
+				mountAccountLink(r, accountLinkHandler, redisResolver, permissionsStore)
+			}
 			// Cloud only (AdminMode + can_manage_billing, else 404): opens the Stripe customer portal for payment details.
 			r.Post("/me/billing/portal", billingHandler.GetMyBillingPortal(permissionsStore))
 			r.With(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitPassword)).Put("/auth/change-password", authHandler.ChangePassword)

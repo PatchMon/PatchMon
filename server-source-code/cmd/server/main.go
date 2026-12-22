@@ -13,6 +13,7 @@ import (
 	_ "time/tzdata"
 
 	"github.com/PatchMon/PatchMon/server-source-code/ee"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/accountlink"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/agentregistry"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/calendar"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
@@ -155,6 +156,16 @@ func main() {
 		go licSvc.LoadEnvFile(hostctx.WithDB(ctx, db))
 	}
 
+	linkSvc := accountlink.NewService(accountlink.ConfigFrom(cfg, ctxRegistry != nil), store.NewAccountLinkStore(licDB), licSvc, store.NewAuditLogsStore(licDB), enc,
+		&hostctx.RedisResolver{Default: rdb}, slog)
+	var linkWorker queue.AccountLinkWorker
+	if linkSvc.Enabled() && ctxRegistry != nil {
+		linkWorker = linkSvc
+	}
+	if cfg.AccountLinkURL != "" {
+		slog.Warn("ACCOUNT_LINK_URL is set: the account link uses a portal meant for test servers", "url", cfg.AccountLinkURL)
+	}
+
 	registry := agentregistry.New()
 	// Enable distributed registry if Redis is available. Use POD_ID env var or hostname.
 	podID := os.Getenv("POD_ID")
@@ -269,6 +280,7 @@ func main() {
 		GetAgentReportsRetentionDays: getAgentReportsRetentionDays,
 		LicenseSweep:                 licSvc.Sweep,
 		LicenseRefresh:               licSvc.RefreshIfDue,
+		AccountLink:                  linkWorker,
 		PolicySweep:                  policySweep,
 		PendingApply:                 applyHosts.RunPendingApply,
 		CalendarRebuild:              calendarRebuild,
@@ -292,6 +304,11 @@ func main() {
 	if err != nil {
 		slog.Error("scheduler init", "error", err)
 	} else {
+		if linkWorker != nil {
+			if err := queue.ScheduleAccountLink(scheduler); err != nil {
+				slog.Error("account link schedule", "error", err)
+			}
+		}
 		go func() {
 			if err := scheduler.Run(); err != nil {
 				slog.Error("scheduler", "error", err)
@@ -334,7 +351,7 @@ func main() {
 		}
 	}()
 
-	httpHandler, internalHandler := server.NewRouters(ctx, cfg, db, rdb, registry, queueClient, queueInspector, ctxRegistry, poolCache, redisCache, notifyEmit, slog, frontendFS, licSvc)
+	httpHandler, internalHandler := server.NewRouters(ctx, cfg, db, rdb, registry, queueClient, queueInspector, ctxRegistry, poolCache, redisCache, notifyEmit, slog, frontendFS, licSvc, linkSvc)
 
 	var memstatsCancel context.CancelFunc
 	if cfg.EnablePprof {

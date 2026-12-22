@@ -13,6 +13,9 @@ SELECT * FROM users WHERE LOWER(username) = LOWER($1);
 -- name: GetUserByEmail :one
 SELECT * FROM users WHERE LOWER(email) = LOWER($1);
 
+-- name: ListOtherUserEmails :many
+SELECT email FROM users WHERE LOWER(email) = LOWER(sqlc.arg(email)) AND id <> sqlc.arg(user_id);
+
 -- name: GetUserByOidcSub :one
 SELECT * FROM users WHERE oidc_sub = $1;
 

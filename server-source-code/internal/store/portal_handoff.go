@@ -4,7 +4,9 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -13,6 +15,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/redis/go-redis/v9"
 )
 
 var (
@@ -30,6 +33,8 @@ const portalSubjectConstraint = "users_portal_subject_key"
 const (
 	portalStatePrefix = "portal:state:"
 	portalJTIPrefix   = "portal:jti:"
+
+	accountLinkStatePrefix = "acctlink:cloud:"
 )
 
 var errPortalNoRedis = errors.New("portal hand-off: redis not available")
@@ -214,6 +219,56 @@ func (s *PortalHandoffStore) ConsumeJTI(ctx context.Context, jti string, ttl tim
 		return false, errors.New("portal hand-off: empty jti")
 	}
 	return rdb.SetNX(ctx, portalKey(ctx, portalJTIPrefix, jti), "1", ttl).Result()
+}
+
+// AccountLinkState is an account link in progress, tied to the user and session that started it.
+type AccountLinkState struct {
+	UserID       string `json:"user_id"`
+	SessionID    string `json:"session_id"`
+	ReturnPath   string `json:"return_path"`
+	ConfirmEmail string `json:"confirm_email,omitempty"`
+}
+
+// CreateAccountLinkState stores v under a state value of its own kind: a sign-in never accepts it, and the reverse.
+func (s *PortalHandoffStore) CreateAccountLinkState(ctx context.Context, state string, v AccountLinkState, ttl time.Duration) error {
+	rdb := s.rdb.RDB(ctx)
+	if rdb == nil {
+		return errPortalNoRedis
+	}
+	if state == "" {
+		return errors.New("account link: empty state")
+	}
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	return rdb.Set(ctx, portalKey(ctx, accountLinkStatePrefix, state), b, ttl).Err()
+}
+
+// ConsumeAccountLinkState takes a state value, which works once, or returns nil when it is unknown.
+func (s *PortalHandoffStore) ConsumeAccountLinkState(ctx context.Context, state string) (*AccountLinkState, error) {
+	rdb := s.rdb.RDB(ctx)
+	if rdb == nil {
+		return nil, errPortalNoRedis
+	}
+	b, err := rdb.GetDel(ctx, portalKey(ctx, accountLinkStatePrefix, state)).Bytes()
+	if errors.Is(err, redis.Nil) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var v AccountLinkState
+	if err := json.Unmarshal(b, &v); err != nil {
+		return nil, err
+	}
+	return &v, nil
+}
+
+// EmailHeldByAnother reports whether any other user, active or not, has the email.
+func (s *UsersStore) EmailHeldByAnother(ctx context.Context, userID, email string) (bool, error) {
+	emails, err := s.db.DB(ctx).Queries.ListOtherUserEmails(ctx, db.ListOtherUserEmailsParams{Email: email, UserID: userID})
+	return slices.ContainsFunc(emails, func(v string) bool { return PortalEmailsMatch(v, email) }), err
 }
 
 // PortalEmailsMatch is the client portal's email rule: ASCII case is ignored, any other address must match exactly.

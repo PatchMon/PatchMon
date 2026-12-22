@@ -1059,6 +1059,35 @@ func (q *Queries) ListActiveUsers(ctx context.Context) ([]User, error) {
 	return items, nil
 }
 
+const listOtherUserEmails = `-- name: ListOtherUserEmails :many
+SELECT email FROM users WHERE LOWER(email) = LOWER($1) AND id <> $2
+`
+
+type ListOtherUserEmailsParams struct {
+	Email  string `json:"email"`
+	UserID string `json:"user_id"`
+}
+
+func (q *Queries) ListOtherUserEmails(ctx context.Context, arg ListOtherUserEmailsParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, listOtherUserEmails, arg.Email, arg.UserID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var email string
+		if err := rows.Scan(&email); err != nil {
+			return nil, err
+		}
+		items = append(items, email)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listUsers = `-- name: ListUsers :many
 SELECT id, username, email, password_hash, role, is_active, last_login, created_at, updated_at, tfa_backup_codes, tfa_enabled, tfa_secret, first_name, last_name, theme_preference, color_theme, ui_preferences, oidc_sub, oidc_provider, oidc_relink_allowed_until, oidc_relink_email, portal_subject, portal_relink_allowed_until, portal_relink_email, avatar_url, discord_id, discord_username, discord_avatar, discord_linked_at, newsletter_subscribed, newsletter_subscribed_at, tfa_enrolment_required, password_change_required, previous_password_hash FROM users ORDER BY username LIMIT $1 OFFSET $2
 `

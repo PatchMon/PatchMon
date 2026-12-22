@@ -39,7 +39,7 @@ func TestLicenceDeliveryRoutesAreOnlyOnTheInternalRouter(t *testing.T) {
 	rdb := goredis.NewClient(&goredis.Options{Addr: mr.Addr()})
 	t.Cleanup(func() { _ = rdb.Close() })
 	reg := hostctxtest.Registry(t, &hostctx.Entry{ID: "c1", Slug: "acme", Host: host, DatabaseURL: "postgresql://u:p@127.0.0.1:1/acme"})
-	public, internal := NewRouters(ctx, cfg, d, rdb, nil, nil, nil, reg, hostctxtest.PoolCache(reg, map[string]*database.DB{host: d}), nil, nil, nil, nil, nil)
+	public, internal := NewRouters(ctx, cfg, d, rdb, nil, nil, nil, reg, hostctxtest.PoolCache(reg, map[string]*database.DB{host: d}), nil, nil, nil, nil, nil, nil)
 	if internal == nil {
 		t.Fatal("no internal router with a registry and LICENSE_DELIVERY_SECRET")
 	}
@@ -89,10 +89,10 @@ func TestLicenceDeliveryRoutesAreOnlyOnTheInternalRouter(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, internal := NewRouters(ctx, cfg, d, rdb, nil, nil, nil, reg, hostctxtest.PoolCache(reg, map[string]*database.DB{host: d}), nil, nil, nil, nil, nil); internal != nil {
+	if _, internal := NewRouters(ctx, cfg, d, rdb, nil, nil, nil, reg, hostctxtest.PoolCache(reg, map[string]*database.DB{host: d}), nil, nil, nil, nil, nil, nil); internal != nil {
 		t.Fatal("internal router built without LICENSE_DELIVERY_SECRET")
 	}
-	if _, internal := NewRouters(ctx, cfg, d, rdb, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil); internal != nil {
+	if _, internal := NewRouters(ctx, cfg, d, rdb, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil); internal != nil {
 		t.Fatal("internal router built without a context registry")
 	}
 }

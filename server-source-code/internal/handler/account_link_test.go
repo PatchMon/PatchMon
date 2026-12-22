@@ -1,0 +1,460 @@
+package handler
+
+import (
+	"context"
+	"crypto/ed25519"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/alicebob/miniredis/v2"
+	"github.com/jackc/pgx/v5"
+	"github.com/redis/go-redis/v9"
+
+	"github.com/PatchMon/PatchMon/server-source-code/internal/accountlink"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
+	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/context/hostctxtest"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
+)
+
+type fakeLinks struct {
+	mu       sync.Mutex
+	off      bool
+	reason   string
+	server   string
+	linkErr  error
+	billErr  error
+	needless bool
+	hold     chan struct{}
+	linked   []accountlink.LinkRequest
+	viewed   int
+}
+
+func (f *fakeLinks) Served(ctx context.Context) bool {
+	return !f.off && hostctx.TenantHostKey(ctx) != ""
+}
+func (f *fakeLinks) Unavailable(context.Context) (string, error) { return f.reason, nil }
+func (f *fakeLinks) Status(context.Context, accountlink.Viewer) (accountlink.Status, error) {
+	return accountlink.Status{Server: accountlink.ServerStatus{Status: f.server}}, nil
+}
+func (f *fakeLinks) Billing(context.Context, string, int) (*accountlink.BillingView, error) {
+	return &accountlink.BillingView{Billing: accountlink.Billing{Invoices: []accountlink.BillingInvoice{}, Page: 1}, AsOf: time.Unix(0, 0).UTC()}, f.billErr
+}
+func (f *fakeLinks) RecordBillingViewed(context.Context, string, string, string) { f.viewed++ }
+func (f *fakeLinks) NeedsLink(context.Context, string) (bool, error)             { return !f.needless, nil }
+func (f *fakeLinks) Link(ctx context.Context, req accountlink.LinkRequest) error {
+	if f.hold != nil {
+		<-f.hold
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.linked = append(f.linked, req)
+	return f.linkErr
+}
+
+func (f *fakeLinks) calls() []accountlink.LinkRequest {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]accountlink.LinkRequest(nil), f.linked...)
+}
+
+type fakePeople struct {
+	users   map[string]*models.User
+	pending *store.SessionAuthState
+	billing bool
+	audits  []store.AuditEntry
+}
+
+func (f *fakePeople) GetByID(_ context.Context, id string) (*models.User, error) {
+	if u := f.users[id]; u != nil {
+		return u, nil
+	}
+	return nil, pgx.ErrNoRows
+}
+
+func (f *fakePeople) GetByPortalSubject(_ context.Context, sub string) (*models.User, error) {
+	for _, u := range f.users {
+		if u.PortalSubject != nil && *u.PortalSubject == sub {
+			return u, nil
+		}
+	}
+	return nil, pgx.ErrNoRows
+}
+
+func (f *fakePeople) EmailHeldByAnother(_ context.Context, id, email string) (bool, error) {
+	for _, u := range f.users {
+		if u.ID != id && store.PortalEmailsMatch(u.Email, email) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func (f *fakePeople) GetAuthState(context.Context, string, string) (*store.SessionAuthState, error) {
+	return f.pending, nil
+}
+
+func (f *fakePeople) GetByRole(context.Context, string) (*models.RolePermission, error) {
+	return &models.RolePermission{CanManageBilling: f.billing}, nil
+}
+
+func (f *fakePeople) Record(_ context.Context, e store.AuditEntry) error {
+	f.audits = append(f.audits, e)
+	return nil
+}
+
+type linkHandlerFixture struct {
+	*portalFixture
+	h      *AccountLinkHandler
+	links  *fakeLinks
+	people *fakePeople
+}
+
+func newLinkHandlerFixture(t *testing.T) *linkHandlerFixture {
+	t.Helper()
+	pub, priv, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mr := miniredis.RunT(t)
+	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() { _ = rdb.Close() })
+	states := store.NewPortalHandoffStore(&hostctx.RedisResolver{Default: rdb})
+	cfg := &config.Config{PortalHandoffPublicKeys: "k1=" + base64.RawURLEncoding.EncodeToString(pub), PortalHandoffIssuer: portalTestIssuer, PortalHandoffURL: portalTestURL}
+	ph := NewPortalHandoffHandler(cfg, nil, states, nil, nil, nil, &AuthHandler{}, nil)
+	sub := "contact:7"
+	people := &fakePeople{billing: true, pending: &store.SessionAuthState{}, users: map[string]*models.User{
+		"ana":   {ID: "ana", Email: "ana@example.com", IsActive: true},
+		"bob":   {ID: "bob", Email: "bob@example.com", IsActive: false},
+		"bound": {ID: "bound", Email: "bound@example.com", IsActive: true, PortalSubject: &sub},
+	}}
+	links := &fakeLinks{server: store.AccountLinkActive}
+	f := &linkHandlerFixture{links: links, people: people, h: NewAccountLinkHandler(links, ph, states, people, people, people, people, true, nil)}
+	f.portalFixture = &portalFixture{t: t, mr: mr, ph: ph, priv: priv, ctx: hostctx.WithEntry(context.Background(), &hostctx.Entry{Slug: portalTestSlug, Host: portalTestHost})}
+	return f
+}
+
+func as(ctx context.Context, userID, sessionID string) context.Context {
+	ctx = context.WithValue(ctx, middleware.UserIDKey, userID)
+	ctx = context.WithValue(ctx, middleware.UserRoleKey, "admin")
+	return context.WithValue(ctx, middleware.SessionIDKey, sessionID)
+}
+
+func (f *linkHandlerFixture) post(ctx context.Context, h http.HandlerFunc, body string, cookies ...*http.Cookie) *httptest.ResponseRecorder {
+	r := httptest.NewRequest(http.MethodPost, "/api/v1/account-link/cloud", strings.NewReader(body)).WithContext(ctx)
+	for _, c := range cookies {
+		r.AddCookie(c)
+	}
+	rec := httptest.NewRecorder()
+	h(rec, r)
+	return rec
+}
+
+func (f *linkHandlerFixture) start(ctx context.Context, body string) *http.Cookie {
+	f.t.Helper()
+	rec := f.post(ctx, f.h.CloudStart, body)
+	if rec.Code != http.StatusOK {
+		f.t.Fatalf("start: %d %s", rec.Code, rec.Body)
+	}
+	var out map[string]string
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil || len(out) != 1 {
+		f.t.Fatalf("start body %s", rec.Body)
+	}
+	u, err := url.Parse(out["url"])
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	c := rec.Result().Cookies()[0]
+	if c.Name != accountLinkCookie || !c.HttpOnly || !c.Secure || c.SameSite != http.SameSiteLaxMode || c.Path != "/api/v1/account-link/cloud" || c.MaxAge != 1200 {
+		f.t.Errorf("cookie %+v", c)
+	}
+	if u.Scheme+"://"+u.Host+u.Path != portalTestURL || u.Query().Get("ctx") != portalTestSlug || u.Query().Get("state") != c.Value {
+		f.t.Errorf("url %s", u)
+	}
+	return c
+}
+
+func (f *linkHandlerFixture) complete(ctx context.Context, c *http.Cookie, assertion string) *httptest.ResponseRecorder {
+	return f.post(ctx, f.h.CloudComplete, `{"assertion":"`+assertion+`"}`, c)
+}
+
+func wantCode(t *testing.T, rec *httptest.ResponseRecorder, status int, code string) map[string]any {
+	t.Helper()
+	var out map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &out)
+	if rec.Code != status || out["code"] != code || out["error"] == "" || out["error"] == nil {
+		t.Errorf("got %d %s, want %d %s", rec.Code, rec.Body, status, code)
+	}
+	return out
+}
+
+const startBilling = `{"return_path":"/settings/billing","confirm_email":null}`
+
+func TestCloudConnect(t *testing.T) {
+	f := newLinkHandlerFixture(t)
+	ana := as(f.ctx, "ana", "s1")
+	c := f.start(ana, startBilling)
+	assertion := f.sign(f.claims("contact:1", "ANA@example.com", c.Value))
+	rec := f.complete(ana, c, assertion)
+	if rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != `{"return_path":"/settings/billing"}` {
+		t.Fatalf("complete: %d %s", rec.Code, rec.Body)
+	}
+	got := f.links.calls()
+	if len(got) != 1 || got[0].UserID != "ana" || got[0].SessionID != "s1" || got[0].Email != "ana@example.com" || got[0].Assertion != assertion || got[0].PortalSubject != nil {
+		t.Errorf("link %+v", got)
+	}
+	for _, sc := range rec.Result().Cookies() {
+		if sc.Name != accountLinkCookie || sc.MaxAge >= 0 {
+			t.Errorf("unexpected cookie %+v", sc)
+		}
+	}
+	wantCode(t, f.complete(ana, c, assertion), http.StatusBadRequest, "state_invalid")
+	c2 := f.start(ana, startBilling)
+	replay := f.claims("contact:1", "ana@example.com", c2.Value)
+	f.complete(ana, c2, f.sign(replay))
+	c3 := f.start(ana, startBilling)
+	replay.Nonce = c3.Value
+	wantCode(t, f.complete(ana, c3, f.sign(replay)), http.StatusBadRequest, "assertion_invalid")
+}
+
+func TestCloudCompleteIsTiedToUserAndSession(t *testing.T) {
+	f := newLinkHandlerFixture(t)
+	for name, other := range map[string]context.Context{"another user": as(f.ctx, "bound", "s1"), "another session": as(f.ctx, "ana", "s2")} {
+		c := f.start(as(f.ctx, "ana", "s1"), startBilling)
+		a := f.sign(f.claims("contact:1", "ana@example.com", c.Value))
+		wantCode(t, f.complete(other, c, a), http.StatusBadRequest, "state_invalid")
+		if rec := f.complete(as(f.ctx, "ana", "s1"), c, a); rec.Code != http.StatusBadRequest {
+			t.Errorf("%s: the state was still usable", name)
+		}
+	}
+	if len(f.links.calls()) != 0 {
+		t.Error("something was linked")
+	}
+	if len(f.people.audits) == 0 || f.people.audits[0].Event != auditEventAccountLinkRefused {
+		t.Errorf("audits %+v", f.people.audits)
+	}
+}
+
+func TestSignInAndConnectAssertionsAreNotInterchangeable(t *testing.T) {
+	f := newLinkHandlerFixture(t)
+	ana := as(f.ctx, "ana", "s1")
+	state := generateState()
+	if err := f.h.states.CreateState(f.ctx, state, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	signIn := f.sign(f.claims("contact:1", "ana@example.com", state))
+	wantCode(t, f.complete(ana, &http.Cookie{Name: accountLinkCookie, Value: state}, signIn), http.StatusBadRequest, "state_invalid")
+	c := f.start(ana, startBilling)
+	wantCode(t, f.complete(ana, c, signIn), http.StatusBadRequest, "assertion_invalid")
+	c = f.start(ana, startBilling)
+	if ok, err := f.h.states.ConsumeState(f.ctx, c.Value); ok || err != nil {
+		t.Errorf("a connect state passed as a sign-in state: %v %v", ok, err)
+	}
+}
+
+func TestCloudCompletePersonTable(t *testing.T) {
+	for name, tc := range map[string]struct {
+		user, sub, email, confirm string
+		code                      string
+	}{
+		"own subject, email changed":      {"bound", "contact:7", "new@example.com", "", ""},
+		"user bound to another subject":   {"bound", "contact:2", "bound@example.com", "", "different_person"},
+		"subject of another user":         {"ana", "contact:7", "ana@example.com", "", "different_person"},
+		"email of another user":           {"ana", "contact:2", "bound@example.com", "", "different_person"},
+		"email of an inactive user":       {"ana", "contact:2", "BOB@example.com", "", "different_person"},
+		"another user's email, confirmed": {"ana", "contact:2", "bob@example.com", "bob@example.com", "different_person"},
+		"same email":                      {"ana", "contact:2", "Ana@example.com", "", ""},
+		"unknown email":                   {"ana", "contact:2", "ana@work.example.com", "", "confirm_person"},
+		"unknown email, confirmed":        {"ana", "contact:2", "ana@work.example.com", "Ana@work.example.com", ""},
+		"other email confirmed":           {"ana", "contact:2", "ana@work.example.com", "x@example.com", "confirm_person"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newLinkHandlerFixture(t)
+			ctx := as(f.ctx, tc.user, "s1")
+			body := startBilling
+			if tc.confirm != "" {
+				body = `{"return_path":"/settings/billing","confirm_email":"` + tc.confirm + `"}`
+			}
+			c := f.start(ctx, body)
+			rec := f.complete(ctx, c, f.sign(f.claims(tc.sub, tc.email, c.Value)))
+			if tc.code == "" {
+				if rec.Code != http.StatusOK || len(f.links.calls()) != 1 {
+					t.Errorf("%d %s", rec.Code, rec.Body)
+				}
+				return
+			}
+			out := wantCode(t, rec, http.StatusConflict, tc.code)
+			if tc.code == "confirm_person" && out["email"] != tc.email {
+				t.Errorf("email = %v", out["email"])
+			}
+			if len(f.links.calls()) != 0 {
+				t.Error("linked")
+			}
+		})
+	}
+}
+
+func TestCloudStartRefusals(t *testing.T) {
+	f := newLinkHandlerFixture(t)
+	ana := as(f.ctx, "ana", "s1")
+	for _, body := range []string{``, `{}`, `{"return_path":"https://evil.example"}`, `{"return_path":"/settings/billing/"}`, `{"return_path":"//evil"}`,
+		`{"return_path":"/settings/billing","confirm_email":"x"}`, `{"return_path":"/settings/billing","confirm_email":"A <a@example.com>"}`} {
+		wantCode(t, f.post(ana, f.h.CloudStart, body), http.StatusBadRequest, "invalid_request")
+	}
+	wantCode(t, f.post(as(f.ctx, "ana", ""), f.h.CloudStart, startBilling), http.StatusUnauthorized, "session_ended")
+	for _, reason := range []string{accountlink.ReasonWeakKey, accountlink.ReasonPortalOff, accountlink.ReasonNoLicence, accountlink.ReasonOfflineLicence} {
+		f.links.reason = reason
+		wantCode(t, f.post(ana, f.h.CloudStart, startBilling), http.StatusConflict, reason)
+		wantCode(t, f.post(ana, f.h.CloudComplete, `{"assertion":"x"}`), http.StatusConflict, reason)
+	}
+	f.links.reason, f.links.server = "", store.AccountLinkCopied
+	wantCode(t, f.post(ana, f.h.CloudStart, startBilling), http.StatusConflict, "copied")
+	f.links.server = store.AccountLinkActive
+	f.ph.cfg.Env = "production"
+	wantCode(t, f.post(ana, f.h.CloudStart, startBilling), http.StatusConflict, accountlink.ReasonNeedsHTTPS)
+}
+
+func TestCloudStartOnACustomDomain(t *testing.T) {
+	f := newLinkHandlerFixture(t)
+	h := hostctx.Middleware(aliasRegistry(t), aliasPools(t), nil, nil, nil, "")(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		f.h.CloudStart(w, r.WithContext(as(r.Context(), "ana", "s1")))
+	}))
+	r := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(startBilling))
+	r.Header.Set("X-Forwarded-Host", "patch.customer.test")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, r)
+	if out := wantCode(t, rec, http.StatusConflict, "use_primary_host"); out["address"] != "https://"+portalTestHost {
+		t.Errorf("address = %v", out["address"])
+	}
+}
+
+func TestStateOfOneContextIsUselessInAnother(t *testing.T) {
+	f := newLinkHandlerFixture(t)
+	c := f.start(as(f.ctx, "ana", "s1"), startBilling)
+	other := hostctx.WithEntry(context.Background(), &hostctx.Entry{Slug: "other", Host: "other.example.test"})
+	a := f.sign(f.claims("contact:1", "ana@example.com", c.Value))
+	wantCode(t, f.complete(as(other, "ana", "s1"), c, a), http.StatusBadRequest, "state_invalid")
+	co := f.post(as(other, "ana", "s1"), f.h.CloudStart, startBilling).Result().Cookies()[0]
+	wantCode(t, f.complete(as(other, "ana", "s1"), co, f.sign(f.claims("contact:1", "ana@example.com", co.Value))), http.StatusBadRequest, "assertion_invalid")
+}
+
+func TestAccountLinkRoutesOutsideAContext(t *testing.T) {
+	f := newLinkHandlerFixture(t)
+	next := http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("reached the handler") })
+	wantCode(t, f.post(as(context.Background(), "ana", "s1"), f.h.RequireServed(next).ServeHTTP, ""), http.StatusNotFound, "not_found")
+	wantCode(t, f.post(as(context.Background(), "ana", "s1"), f.h.Status, ""), http.StatusNotFound, "not_found")
+	f.links.off = true
+	wantCode(t, f.post(as(f.ctx, "ana", "s1"), f.h.RequireServed(next).ServeHTTP, ""), http.StatusNotFound, "not_found")
+	if rec := f.post(as(f.ctx, "ana", "s1"), f.h.Status, ""); rec.Code != http.StatusOK {
+		t.Errorf("status while off: %d", rec.Code)
+	}
+}
+
+func TestAccountLinkErrorCodes(t *testing.T) {
+	f := newLinkHandlerFixture(t)
+	ctx := as(f.ctx, "ana", "s1")
+	for _, tc := range []struct {
+		err    error
+		status int
+		code   string
+	}{
+		{accountlink.ErrNotLinked, 409, "not_linked"},
+		{accountlink.ErrReconnect, 409, "reconnect"},
+		{accountlink.ErrNeedsScope, 409, "insufficient_scope"},
+		{accountlink.ErrBillingRole, 403, "billing_role_required"},
+		{accountlink.ErrDisabled, 409, "portal_off"},
+		{accountlink.ErrCopied, 409, "copied"},
+		{accountlink.ErrUnavailable, 503, "temporarily_unavailable"},
+		{accountlink.ErrServerLink, 503, "temporarily_unavailable"},
+		{&accountlink.APIError{Status: 429, Code: "rate_limited", RetryAfter: 30 * time.Second}, 429, "rate_limited"},
+		{&accountlink.APIError{Status: 400, Code: "invalid_grant"}, 400, "assertion_invalid"},
+		{&accountlink.APIError{Status: 403, Code: "access_denied"}, 403, "access_denied"},
+		{store.ErrAccountLinkSession, 401, "session_ended"},
+		{store.ErrAccountLinkUserChanged, 409, "different_person"},
+		{errors.New("pgx: secret detail"), 503, "temporarily_unavailable"},
+	} {
+		f.links.billErr = tc.err
+		rec := f.post(ctx, f.h.Billing, "")
+		wantCode(t, rec, tc.status, tc.code)
+		if strings.Contains(rec.Body.String(), "secret detail") {
+			t.Error("internal error shown")
+		}
+	}
+	f.links.billErr = nil
+	rec := f.post(ctx, f.h.Billing, "")
+	want := `{"card":null,"direct_debit":false,"plan":null,"invoices":[],"page":1,"per_page":0,"total":0,"as_of":"1970-01-01T00:00:00Z","stale":false}`
+	if got := strings.TrimSpace(rec.Body.String()); rec.Code != 200 || got != want || f.links.viewed != 1 {
+		t.Errorf("%d %s, viewed %d", rec.Code, got, f.links.viewed)
+	}
+}
+
+func TestAfterSignInNeverWaitsForThePortal(t *testing.T) {
+	f := newLinkHandlerFixture(t)
+	f.links.hold = make(chan struct{})
+	r := httptest.NewRequest(http.MethodPost, "/", nil).WithContext(f.ctx)
+	start := time.Now()
+	f.h.AfterSignIn(r, f.people.users["ana"], "s1", "jwt")
+	if d := time.Since(start); d > time.Second {
+		t.Errorf("waited %v", d)
+	}
+	close(f.links.hold)
+	for deadline := time.Now().Add(5 * time.Second); len(f.links.calls()) == 0; time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("never linked")
+		}
+	}
+	if got := f.links.calls()[0]; got.UserID != "ana" || got.SessionID != "s1" || got.Email != "ana@example.com" {
+		t.Errorf("link %+v", got)
+	}
+}
+
+func TestSignInLinksOnlyAnUnrestrictedSession(t *testing.T) {
+	for name, tc := range map[string]struct {
+		edit func(*linkHandlerFixture)
+		want int
+	}{
+		"allowed":               {func(*linkHandlerFixture) {}, 1},
+		"2FA set-up pending":    {func(f *linkHandlerFixture) { f.people.pending.TfaEnrolmentPending = true }, 0},
+		"password pending":      {func(f *linkHandlerFixture) { f.people.pending.PasswordChangePending = true }, 0},
+		"no session":            {func(f *linkHandlerFixture) { f.people.pending = nil }, 0},
+		"no billing permission": {func(f *linkHandlerFixture) { f.people.billing = false }, 0},
+		"already linked":        {func(f *linkHandlerFixture) { f.links.needless = true }, 0},
+	} {
+		f := newLinkHandlerFixture(t)
+		tc.edit(f)
+		if err := f.h.linkAfterSignIn(f.ctx, "admin", accountlink.LinkRequest{UserID: "ana", SessionID: "s1"}); err != nil {
+			t.Error(err)
+		}
+		if n := len(f.links.calls()); n != tc.want {
+			t.Errorf("%s: linked %d times, want %d", name, n, tc.want)
+		}
+	}
+	f := newLinkHandlerFixture(t)
+	f.links.off = true
+	f.h.AfterSignIn(httptest.NewRequest(http.MethodPost, "/", nil).WithContext(f.ctx), f.people.users["ana"], "s1", "jwt")
+	var none *AccountLinkHandler
+	none.AfterSignIn(httptest.NewRequest(http.MethodPost, "/", nil), f.people.users["ana"], "s1", "jwt")
+	time.Sleep(20 * time.Millisecond)
+	if len(f.links.calls()) != 0 {
+		t.Error("linked while off")
+	}
+}
+
+func aliasRegistry(t *testing.T) *hostctx.Registry {
+	return hostctxtest.Registry(t, &hostctx.Entry{ID: "1", Slug: portalTestSlug, Host: portalTestHost, DatabaseURL: "test", Aliases: []string{"patch.customer.test"}})
+}
+
+func aliasPools(t *testing.T) *hostctx.PoolCache {
+	return hostctxtest.PoolCache(aliasRegistry(t), map[string]*database.DB{portalTestHost: {}})
+}
