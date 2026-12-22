@@ -1,6 +1,7 @@
 import {
 	errorCode,
 	FALLBACK_CODES,
+	isBrowserCode,
 	isTransferBusy,
 	retryWaitMs,
 } from "./accountLink";
@@ -68,6 +69,7 @@ export const sendDraft = async (
 		accepted,
 		refresh,
 		recheck,
+		browserLost,
 		onSent,
 		onAway,
 	},
@@ -117,7 +119,12 @@ export const sendDraft = async (
 	let same = false;
 	try {
 		same = await confirmOwner();
-	} catch {
+	} catch (error) {
+		if (isBrowserCode(errorCode(error))) {
+			fail(error);
+			browserLost(errorCode(error));
+			return;
+		}
 		fail(
 			localError(abort.signal.aborted ? "session_expired" : "owner_unchecked"),
 		);
@@ -183,6 +190,7 @@ export const sendDraft = async (
 				busy: error?.response?.status === 503 || isTransferBusy(error),
 			},
 		});
-		if (needsRecheck(error)) recheck();
+		if (isBrowserCode(errorCode(error))) browserLost(errorCode(error));
+		else if (needsRecheck(error)) recheck();
 	}
 };

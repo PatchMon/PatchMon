@@ -1,4 +1,8 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+	focusManager,
+	QueryClient,
+	QueryClientProvider,
+} from "@tanstack/react-query";
 import {
 	act,
 	fireEvent,
@@ -79,6 +83,7 @@ const status = ({ me, server, ...rest } = {}) => ({
 	server: { status: "active", company: "Example Ltd", ...server },
 	me: {
 		status: "linked",
+		browser: "known",
 		as: "ana@example.com",
 		scopes: ["plan", "billing"],
 		can_connect: false,
@@ -1031,4 +1036,177 @@ describe("Connect", () => {
 			expect(within(alert).queryByRole("link")).toBeNull();
 		},
 	);
+});
+
+describe("this browser", () => {
+	const MAIN = "https://acme.cloud.example.invalid";
+	const PROVE = { name: "Continue to the portal" };
+	const unproven = (me) =>
+		status({
+			me: { browser: "unknown", as: null, scopes: [], ...me },
+		});
+	const refuse = (code) =>
+		accountLinkAPI.getBilling.mockRejectedValue(httpError(code, 403));
+	const personal = /ana@example|Visa|4242|INV-1042|Example Ltd/;
+	const stored = (client) =>
+		client
+			.getQueryCache()
+			.getAll()
+			.filter(({ queryKey }) => queryKey[3] === "billing")
+			.map(({ state }) => state.data)
+			.filter(Boolean);
+
+	it.each([
+		["unknown", { browser: "unknown" }],
+		["not named", { browser: undefined }],
+		["not one PatchMon knows", { browser: "soon" }],
+	])(
+		"asks for the portal when it is %s, and reads no billing",
+		async (_n, me) => {
+			accountLinkAPI.getStatus.mockResolvedValue({ data: unproven(me) });
+			renderPage();
+			expect(
+				await screen.findByRole("heading", { name: "Show that it's you" }),
+			).toBeInTheDocument();
+			expect(
+				screen.getByText(
+					"To see your billing here, sign in to the PatchMon portal from this browser. You come straight back to this page, and PatchMon remembers this browser for 180 days.",
+				),
+			).toBeInTheDocument();
+			expect(screen.getAllByRole("button")).toEqual([
+				screen.getByRole("button", PROVE),
+			]);
+			expect(accountLinkAPI.getBilling).not.toHaveBeenCalled();
+			expectPartA();
+		},
+	);
+
+	it("starts Connect and comes back to Billing", async () => {
+		const url = `${PORTAL}/patchmon/sign-in?ctx=acme&state=state-1`;
+		accountLinkAPI.getStatus.mockResolvedValue({ data: unproven() });
+		accountLinkAPI.cloudStart.mockResolvedValue({ data: { url } });
+		renderPage();
+		fireEvent.click(await screen.findByRole("button", PROVE));
+		await waitFor(() => expect(assign).toHaveBeenCalledWith(url));
+		expect(accountLinkAPI.cloudStart).toHaveBeenCalledWith(
+			"/settings/billing",
+			null,
+		);
+	});
+
+	it("shows nothing personal while the status is not known", async () => {
+		accountLinkAPI.getStatus.mockReturnValue(new Promise(() => {}));
+		renderPage();
+		await settle(accountLinkAPI.getStatus);
+		expectOnlyPartA();
+		expect(accountLinkAPI.getBilling).not.toHaveBeenCalled();
+	});
+
+	it("leads to the same page at the main address", async () => {
+		accountLinkAPI.getStatus.mockResolvedValue({
+			data: unproven({ browser: "other_address", main_url: MAIN }),
+		});
+		renderPage();
+		expect(
+			await screen.findByText(
+				"Your billing opens only at this workspace's main address, acme.cloud.example.invalid. You may have to sign in there.",
+			),
+		).toBeInTheDocument();
+		expect(
+			screen.getByRole("link", { name: /^Open Billing there/ }),
+		).toHaveAttribute("href", `${MAIN}/settings/billing`);
+		expect(screen.queryByRole("button")).toBeNull();
+		expectPartA();
+	});
+
+	it.each([
+		"http://acme.cloud.example.invalid",
+		"javascript:alert(1)",
+		"https://user:pass@acme.cloud.example.invalid",
+		"https://acme.cloud.example.invalid/elsewhere",
+		"https://acme.cloud.example.invalid?next=1",
+		undefined,
+	])("never links to the main address %s", async (main_url) => {
+		accountLinkAPI.getStatus.mockResolvedValue({
+			data: unproven({ browser: "other_address", main_url }),
+		});
+		renderPage();
+		expect(
+			await screen.findByText(
+				"Your billing opens only at this workspace's main address. You may have to sign in there.",
+			),
+		).toBeInTheDocument();
+		expect(screen.queryByRole("link", { name: /there/ })).toBeNull();
+	});
+
+	it.each([
+		["browser_unknown", { browser: "unknown" }, "Show that it's you"],
+		[
+			"other_address",
+			{ browser: "other_address", main_url: MAIN },
+			"See your billing at the main address",
+		],
+	])("drops the figures after a 403 %s", async (code, me, title) => {
+		const client = renderPage();
+		await screen.findByText("Visa ending 4242");
+		refuse(code);
+		accountLinkAPI.getStatus.mockResolvedValue({ data: unproven(me) });
+		await act(() =>
+			client.refetchQueries({
+				queryKey: ["license", "account-link", "u1", "billing"],
+			}),
+		);
+		expect(await screen.findByRole("heading", { name: title })).toBeVisible();
+		expect(document.body.textContent).not.toMatch(personal);
+		await waitFor(() => expect(stored(client)).toEqual([]));
+		if (me.main_url) {
+			expect(
+				await screen.findByRole("link", { name: /^Open Billing there/ }),
+			).toBeInTheDocument();
+		}
+	});
+
+	it("drops the figures when only the status says so", async () => {
+		const client = renderPage();
+		await screen.findByText("Visa ending 4242");
+		accountLinkAPI.getStatus.mockResolvedValue({ data: unproven() });
+		await act(() =>
+			client.refetchQueries({
+				queryKey: ["license", "account-link", "u1", "status"],
+			}),
+		);
+		expect(await screen.findByRole("button", PROVE)).toBeInTheDocument();
+		expect(document.body.textContent).not.toMatch(personal);
+		expect(stored(client)).toEqual([]);
+	});
+
+	it("does not ask in a loop when the status contradicts the refusal", async () => {
+		refuse("browser_unknown");
+		renderPage();
+		expect(await screen.findByRole("button", PROVE)).toBeInTheDocument();
+		await act(() => new Promise((r) => setTimeout(r, 200)));
+		expect(accountLinkAPI.getBilling).toHaveBeenCalledTimes(1);
+		expect(accountLinkAPI.getStatus).toHaveBeenCalledTimes(2);
+		expect(screen.getByRole("button", PROVE)).toBeInTheDocument();
+	});
+
+	it("shows the billing once another tab has settled it", async () => {
+		accountLinkAPI.getStatus.mockResolvedValue({ data: unproven() });
+		renderPage();
+		await screen.findByRole("button", PROVE);
+		accountLinkAPI.getStatus.mockResolvedValue({ data: status() });
+		act(() => {
+			focusManager.setFocused(false);
+			focusManager.setFocused(true);
+		});
+		expect(await screen.findByText("Visa ending 4242")).toBeInTheDocument();
+		focusManager.setFocused(undefined);
+	});
+
+	it("keeps the usual Connect for somebody who never connected", async () => {
+		accountLinkAPI.getStatus.mockResolvedValue({ data: unlinked });
+		renderPage();
+		expect(await screen.findByRole("button", CONNECT)).toBeInTheDocument();
+		expect(screen.queryByText("Show that it's you")).toBeNull();
+	});
 });

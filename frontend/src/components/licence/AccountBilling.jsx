@@ -1,6 +1,7 @@
 import { useAccountLink } from "../../hooks/useAccountLink";
 import { COPIED_TEXT, canAddBilling } from "../../utils/accountLink";
 import BillingFigures from "./BillingFigures";
+import BrowserProof from "./BrowserProof";
 import ConnectAccount from "./ConnectAccount";
 import Panel from "./Panel";
 
@@ -19,6 +20,9 @@ const AccountBilling = ({ enabled, licenceTermEnd, portalShowsBilling }) => {
 					<ConnectAccount />
 				</Panel>
 			);
+		case "browser_unknown":
+		case "other_address":
+			return <BrowserProof view={view} mainUrl={status.me.main_url} />;
 		case "reconnect":
 			return (
 				<Panel

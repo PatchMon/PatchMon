@@ -57,6 +57,7 @@ const linkedAs = (as) => ({
 		server: { status: "active" },
 		me: {
 			status: as ? "linked" : "none",
+			browser: "known",
 			as,
 			scopes: as ? ["plan", "tickets"] : [],
 			can_connect: false,

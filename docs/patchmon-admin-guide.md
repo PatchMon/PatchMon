@@ -536,9 +536,9 @@ PatchMon Cloud accounts still paid by card through our previous payment provider
 
 ##### Billing details in PatchMon {#billing-details-in-patchmon}
 
-This applies only to PatchMon Cloud, and only where connecting your PatchMon account is switched on. If you see neither **Connect** nor your billing details on the page, it is not available to you at the moment: use the portal buttons. Self-hosted servers do not have it.
+This applies only to PatchMon Cloud, and only where connecting your PatchMon account is switched on. If you see none of **Connect**, **Show that it's you** and your billing details on the page, it is not available to you at the moment: use the portal buttons. Self-hosted servers do not have it.
 
-**Connecting.** Press **Connect**. The client portal opens, you sign in if you are not signed in already, and you come straight back to the Billing page. Signing in to PatchMon with **Continue with your PatchMon account** normally connects you as well, unless you had to enter a two-factor code or confirm your account on the way in; then press **Connect** once. Connecting does not change how you sign in to PatchMon. Each user connects their own account.
+**Connecting.** Press **Connect**. The client portal opens, you sign in if you are not signed in already, and you come straight back to the Billing page. Signing in to PatchMon with **Continue with your PatchMon account** normally connects you as well, unless you had to enter a two-factor code or confirm your account on the way in; then press **Connect** once. Connecting does not change how you sign in to PatchMon. Each user connects their own account, and does so once in each browser: see [Once in each browser](#once-in-each-browser).
 
 If the email address of your PatchMon account is different from the one you use in PatchMon, the page asks **Connect as** that address before it goes on. Choose **Connect** only if that account is yours. If it belongs to another user of this PatchMon, it is refused: sign out of the client portal, then connect with your own account.
 
@@ -553,10 +553,34 @@ If the email address of your PatchMon account is different from the one you use 
 | **Billing is not part of your connection** | Your account is connected, but the client portal does not give PatchMon billing details for it at the moment. Use the portal buttons |
 | **Your billing details are not available here** | The client portal refused to show them in PatchMon. Use the portal buttons |
 | **Connect again** | The connection has ended, for example because your email address changed or somebody else reset your password. Press **Connect** |
+| **Show that it's you** | You have not gone through the client portal in this browser in the last 180 days. Press **Continue to the portal**: see [Once in each browser](#once-in-each-browser) |
+| **See your billing at the main address** | You opened PatchMon at your own domain. Press **Open Billing there** |
 | **Open PatchMon at its main address** | You opened PatchMon at another address, such as a custom domain. Follow the link and connect from there |
 | **This server cannot connect** | PatchMon found that its database is a copy of another server's. Use the portal buttons |
 
-**Waiting for confirmation.** After you press a button that buys packs or support, or **Pay or renew** on the Licence page, PatchMon stays open and shows **Waiting for confirmation**. It checks for the change every 15 seconds for up to 10 minutes while the page is visible, and once more when you come back to the tab. Press **Check now** to check straight away, or **Dismiss** to stop. If you can manage an online licence, coming back to the tab and **Check now** also fetch it from the licence service, up to three times in all; after that they only look for a change already on this server. If nothing has changed when PatchMon stops checking and you have an online licence on a self-hosted server, use **Refresh licence now** on the Licence page, or ask your admin to. **See support plans** on a server that is not registered does not start this wait. When your plan, licence, its end date, support level or limits change, or a licence that was not active becomes active, the page says **Your plan has been updated**. Without `can_manage_license` PatchMon can only see a change of plan or support level, so extra packs on the same plan do not show as a change.
+##### Once in each browser {#once-in-each-browser}
+
+On PatchMon Cloud, your billing details and tickets are shown only in a browser where you have gone through the client portal in the last 180 days. In any other browser the page says **Show that it's you**. Press **Continue to the portal**, sign in there if you are not signed in already, and you come straight back to the same page. Knowing your PatchMon password is not enough to see your billing or tickets in another browser.
+
+- The 180 days start when you come back from the portal. Using PatchMon does not extend them.
+- Your password, two-factor authentication, SSO and the way you sign in to PatchMon stay as they are.
+- The buttons that open the client portal work in every browser.
+
+These end it in every browser before the 180 days are over:
+
+- the email address of your PatchMon user changes
+- an administrator resets your password or your two-factor authentication
+- your client portal sign-in or your SSO identity is unlinked
+- a new SSO or Discord sign-in is linked to your user
+- you connect as a different client portal person
+
+**Shared computers.** Signing out of PatchMon does not end it. Anybody who can sign in to PatchMon as you in that browser then sees your billing and tickets without going through the portal. On a computer you share, use a private window and close it when you have finished.
+
+**Your own domain.** If your workspace also opens at a domain of your own, billing details and tickets are shown only at the workspace's main address. At your own domain, the Billing and Support pages have a button that opens the same page at the main address, where you may have to sign in.
+
+##### Waiting for confirmation {#waiting-for-confirmation}
+
+After you press a button that buys packs or support, or **Pay or renew** on the Licence page, PatchMon stays open and shows **Waiting for confirmation**. It checks for the change every 15 seconds for up to 10 minutes while the page is visible, and once more when you come back to the tab. Press **Check now** to check straight away, or **Dismiss** to stop. If you can manage an online licence, coming back to the tab and **Check now** also fetch it from the licence service, up to three times in all; after that they only look for a change already on this server. If nothing has changed when PatchMon stops checking and you have an online licence on a self-hosted server, use **Refresh licence now** on the Licence page, or ask your admin to. **See support plans** on a server that is not registered does not start this wait. When your plan, licence, its end date, support level or limits change, or a licence that was not active becomes active, the page says **Your plan has been updated**. Without `can_manage_license` PatchMon can only see a change of plan or support level, so extra packs on the same plan do not show as a change.
 
 #### Support {#support-page}
 
@@ -587,9 +611,9 @@ Links to the documentation and to Discord are always on the page, whatever your 
 
 ##### Tickets in PatchMon {#tickets-in-patchmon}
 
-This applies only to PatchMon Cloud, and only where tickets in PatchMon are switched on. If the page shows neither **New ticket** nor **Connect**, it is not available to you at the moment: use **Raise a request**. Self-hosted servers do not have it.
+This applies only to PatchMon Cloud, and only where tickets in PatchMon are switched on. If the page shows none of **New ticket**, **Connect** and **Show that it's you**, it is not available to you at the moment: use **Raise a request**. Self-hosted servers do not have it.
 
-**Connecting.** Tickets use your own PatchMon account, the one you use for the client portal. If the page shows **Connect**, press it: the client portal opens, you sign in if you are not signed in already, and you come straight back. Signing in to PatchMon with **Continue with your PatchMon account** normally connects you as well. If you connected before tickets were available here, the page shows **Add your tickets**: press **Connect** once more.
+**Connecting.** Tickets use your own PatchMon account, the one you use for the client portal. If the page shows **Connect**, press it: the client portal opens, you sign in if you are not signed in already, and you come straight back. Signing in to PatchMon with **Continue with your PatchMon account** normally connects you as well. If you connected before tickets were available here, the page shows **Add your tickets**: press **Connect** once more. You do this once in each browser: see [Once in each browser](#once-in-each-browser).
 
 **Tickets used.** The page shows how many tickets this workspace has used in its licence year, and when that year starts and ends. Going over the number in your plan never blocks a ticket. Replies do not count. If the count cannot be read, the page says so.
 
@@ -606,8 +630,10 @@ This applies only to PatchMon Cloud, and only where tickets in PatchMon are swit
 | **Your tickets could not be loaded** | You can still raise a ticket here or in the portal |
 | **The download failed** | Nothing was saved. Try again, or open the ticket in the portal |
 | **Connect again** | The connection has ended. Press **Connect** |
+| **Show that it's you** | You have not gone through the client portal in this browser in the last 180 days. Copy any text you have not sent, then press **Continue to the portal** |
+| **See your tickets at the main address** | You opened PatchMon at your own domain. Press **Open Support there** |
 
-PatchMon asks before you follow a link, press **Connect**, sign out or close the tab with text you have not sent. The browser's **Back** button does not ask, but the text is still there when you return to the form. It stays in that browser tab until you send it, sign out, press **Connect** or reload the page. Sending continues while you use other pages in PatchMon, and a message tells you how it ended. If tickets stop being available while you are writing, the Support page keeps a notice with **Copy text** and the names of your files, so you can finish in the client portal.
+PatchMon asks before you follow a link, press **Connect** or **Continue to the portal**, sign out or close the tab with text you have not sent. The browser's **Back** button does not ask, but the text is still there when you return to the form. It stays in that browser tab until you send it, sign out, go to the portal with **Connect** or **Continue to the portal**, or reload the page. Sending continues while you use other pages in PatchMon, and a message tells you how it ended. If tickets stop being available while you are writing, the Support page keeps a notice with **Copy text** and the names of your files, so you can finish in the client portal.
 
 ---
 

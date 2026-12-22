@@ -30,7 +30,7 @@ const plainText = ({ subject, description, body }) =>
 	[subject, description, body].filter((part) => part?.trim()).join("\n\n");
 
 // While the user is checked again everything stays mounted, so focus is kept, but nothing private is in the page.
-const Notice = ({ id, draft, to, checking, isCertain }) => {
+const Notice = ({ id, draft, to, checking, isCertain, beforePortal }) => {
 	const toast = useToast();
 	const { search } = useLocation();
 	const { content, meta, attempt } = draft;
@@ -49,7 +49,9 @@ const Notice = ({ id, draft, to, checking, isCertain }) => {
 	const hint =
 		attempt?.unknown === true
 			? "Look in the portal before you send it again."
-			: "Copy the text to use it in the portal.";
+			: beforePortal
+				? "Copy the text before you continue to the portal, so that you can paste it when you come back."
+				: "Copy the text to use it in the portal.";
 	const button =
 		"btn-outline inline-flex min-h-[44px] items-center gap-2 aria-disabled:cursor-not-allowed aria-disabled:opacity-50";
 	return (
@@ -119,7 +121,7 @@ const Notice = ({ id, draft, to, checking, isCertain }) => {
 };
 
 // Unsent text whose form is not open. It is shown only to the person who wrote it, checked in three places, and never sent from here.
-const UnsentNotice = ({ userId, isOpen, hasForm }) => {
+const UnsentNotice = ({ userId, isOpen, hasForm, beforePortal }) => {
 	useSyncExternalStore(subscribeDrafts, draftVersion);
 	const left = unsentDrafts().filter(
 		({ id, draft }) =>
@@ -155,6 +157,7 @@ const UnsentNotice = ({ userId, isOpen, hasForm }) => {
 				draft={draft}
 				checking={profile.isFetching}
 				isCertain={isCertain}
+				beforePortal={beforePortal}
 				to={hasForm(id, draft) ? { search: form } : null}
 			/>
 		);

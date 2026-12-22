@@ -126,8 +126,7 @@ const UNAVAILABLE =
 const NOT_OFFERED =
 	"Connecting to your PatchMon account is not available here at the moment.";
 const START_AGAIN = "This connection attempt has expired. Start again.";
-const SESSION_ENDED =
-	"Your session has ended. Sign in again, then press Connect.";
+const SESSION_ENDED = "Your session has ended. Sign in again, then try again.";
 
 export const COPIED_TEXT =
 	"This looks like a copy of another PatchMon server, so it cannot connect to your PatchMon account.";
@@ -194,6 +193,27 @@ export const primaryHostURL = (error) =>
 		? (httpsURL(error.response.data.address)?.origin ?? null)
 		: null;
 
+export const mainAddress = (value) => {
+	const url = httpsURL(value);
+	return url && url.href === `${url.origin}/` ? url.origin : null;
+};
+
+const BROWSER_CODES = ["browser_unknown", "other_address"];
+
+export const isBrowserCode = (code) => BROWSER_CODES.includes(code);
+
+// Anything but a clear "known" counts as unknown, so nothing personal is shown on a doubt.
+export const browserView = (me, refusal = null) => {
+	if (isBrowserCode(refusal)) return refusal;
+	if (me?.browser === "other_address") return "other_address";
+	return me?.browser === "unknown" ||
+		(me?.status === "linked" && me.browser !== "known")
+		? "browser_unknown"
+		: null;
+};
+
+export const hasLink = (me) => ["linked", "reconnect"].includes(me?.status);
+
 export const FALLBACK_CODES = [
 	"switched_off",
 	"no_licence",
@@ -230,6 +250,7 @@ export const billingExpired = (data, arrivedAt, now) =>
 
 const REFUSAL_CODES = [
 	...LINK_CHANGED_CODES,
+	...BROWSER_CODES,
 	"billing_role_required",
 	"access_denied",
 ];
@@ -252,6 +273,8 @@ export const accountLinkView = (status, refusal = null) => {
 	const { status: person, scopes } = status.me ?? {};
 	const canConnect = canAddBilling(status.me);
 	const offer = canConnect ? "connect" : "hidden";
+	const browser = browserView(status.me, refusal);
+	if (browser && (hasLink(status.me) || canConnect)) return browser;
 	if (person === "reconnect") return "reconnect";
 	if (person !== "linked") return offer;
 	if (!scopes?.includes("billing") || refusal === "insufficient_scope") {

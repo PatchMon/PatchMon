@@ -5,7 +5,7 @@ import { useToast } from "../../contexts/ToastContext";
 import { useSupportTickets } from "../../hooks/useSupportTickets";
 import { useDraft } from "../../hooks/useTicketSend";
 import { supportCoverQuery } from "../../queries/pageQueries";
-import { COPIED_TEXT } from "../../utils/accountLink";
+import { COPIED_TEXT, isBrowserCode } from "../../utils/accountLink";
 import { ACCOUNT_LINK_QUERY_KEY } from "../../utils/license";
 import {
 	coverUsage,
@@ -20,6 +20,7 @@ import {
 	writeDraft,
 } from "../../utils/ticketDrafts";
 import { mustLookFirst } from "../../utils/ticketSends";
+import BrowserProof from "../licence/BrowserProof";
 import ConnectAccount from "../licence/ConnectAccount";
 import Panel from "../licence/Panel";
 import PortalButton from "../licence/PortalButton";
@@ -73,12 +74,18 @@ const SupportTickets = ({
 	const here = reference ?? (writing ? "new" : null);
 	const draftId = draftKey(link.draftOwner, here);
 	const draft = useDraft(draftId);
-	const drafting = here !== null && isUnsent(draft);
 	const { locked } = link;
+	const unproven = isBrowserCode(link.view);
+	// A ticket that never loaded has no form to hold the text.
+	const formShown =
+		writing ||
+		Boolean(link.ticket.data?.ticket) ||
+		(link.view === "tickets" && !link.ticket.error);
+	const drafting = !unproven && here !== null && isUnsent(draft);
 	const view =
-		drafting || link.view === "tickets"
+		(drafting && formShown) || link.view === "tickets"
 			? "tickets"
-			: locked
+			: locked && !unproven
 				? "locked"
 				: link.view;
 
@@ -114,9 +121,6 @@ const SupportTickets = ({
 		</TicketsCard>
 	);
 
-	// A ticket that never loaded has no form to hold the text.
-	const formShown =
-		writing || Boolean(link.ticket.data?.ticket) || !link.ticket.error;
 	const ticketGone = link.ticket.error?.response?.status === 404;
 	useEffect(() => {
 		if (reference && isUnsent(readDraft(draftId))) {
@@ -129,6 +133,7 @@ const SupportTickets = ({
 			{link.settled && (
 				<UnsentNotice
 					userId={link.userId}
+					beforePortal={link.view === "browser_unknown"}
 					isOpen={(id) => drafting && id === draftId && formShown}
 					hasForm={(id, { meta, gone }) =>
 						id !== draftId &&
@@ -159,6 +164,19 @@ const SupportTickets = ({
 			</>,
 		);
 	}
+	if (unproven) {
+		return withNotice(
+			<>
+				{locked ? lockedCard : portalCard}
+				<BrowserProof
+					view={view}
+					mainUrl={link.status?.me?.main_url}
+					what="tickets"
+					returnPath={SUPPORT_PATH}
+				/>
+			</>,
+		);
+	}
 	if (view === "copied") {
 		return withNotice(
 			<>
@@ -181,6 +199,7 @@ const SupportTickets = ({
 		userChanged: () => link.userChanged(),
 		confirmOwner: link.confirmOwner,
 		recheck: link.recheck,
+		browserLost: link.browserLost,
 		refresh,
 		onSent: ({ ticket, support }) => {
 			toast.success(`Ticket ${ticket.reference} sent`);

@@ -176,3 +176,25 @@ it("does so too when that sign-in happens in another tab", () => {
 	storage(null, { id: "u2" });
 	expect(readDraft("d")).toEqual({});
 });
+
+it("checks a page brought back by the back button", async () => {
+	const back = (persisted) =>
+		act(() => {
+			window.dispatchEvent(Object.assign(new Event("pageshow"), { persisted }));
+		});
+	writeDraft("d", { content: "mine" });
+	localStorage.getItem.mockReturnValue(JSON.stringify({ id: "u1" }));
+	back(false);
+	expect(cached("u1")).toBe("u1 figures");
+	back(true);
+	expect(cached("u1")).toBeUndefined();
+	expect(readDraft("d").content).toBe("mine");
+	profile = { ...profile, id: "u2" };
+	localStorage.getItem.mockReturnValue(JSON.stringify({ id: "u2" }));
+	back(true);
+	expect(readDraft("d")).toEqual({});
+	await waitFor(() =>
+		expect(screen.getByTestId("user")).toHaveTextContent("u2"),
+	);
+	localStorage.getItem.mockReset();
+});
