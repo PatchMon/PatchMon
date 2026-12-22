@@ -5840,7 +5840,15 @@ Important side effects:
 
 After a reset, all of that user's sessions and trusted-device records are revoked, and any web SSH terminal they have open is closed. This is the standard post-compromise response. The user must sign in with the new password on every device.
 
-A reset does not remove a linked Discord account, which stays a way to sign in while Discord sign-in is on. After a suspected compromise, reset the password first and then use **Unlink Discord**, as described in [Unlinking a User's Discord Account](#unlinking-a-users-discord-account). Both sign the user out everywhere. Afterwards, give the user the new password; they can link their own Discord account again from **My Profile**.
+A reset does not remove a linked Discord account, which stays a way to sign in while Discord sign-in is on. After a suspected compromise, work in this order:
+
+1. Reset the password.
+2. Use **Unlink Discord**, as described in [Unlinking a User's Discord Account](#unlinking-a-users-discord-account).
+3. Open the user with the **Edit** (pencil) icon and check that the email address is theirs. Correct it if not.
+4. If the user has two-factor authentication on and did not set it up themselves, use **Reset 2FA** (see [An administrator resets the user's 2FA](#admin-resets-2fa)). Whoever was signed in as the user could have turned it on, so it may belong to somebody else.
+5. Give the user the new password. If you reset their 2FA, they sign in with that password and set up two-factor authentication again before they can do anything else. They can then link their own Discord account from **My Profile**.
+
+Steps 1, 2 and 4 sign the user out everywhere.
 
 > You cannot reset the password of an inactive user. Reactivate them first.
 
@@ -6217,7 +6225,7 @@ Ask them to sign in with a backup code (see [Using a backup code](#using-a-backu
 1. **Profile → Multi-Factor Authentication → Disable TFA** to remove the old authenticator secret entirely, and then re-enable with the new phone.
 2. Or **Regenerate Codes** to get a fresh set of backup codes without touching the authenticator.
 
-#### Option B: An administrator resets the user's 2FA
+#### Option B: An administrator resets the user's 2FA {#admin-resets-2fa}
 
 1. Sign in as a user with `can_manage_users` (admin, superadmin, or any custom role with that permission).
 2. Go to **Settings → Users**.

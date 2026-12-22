@@ -7,6 +7,9 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/pquerna/otp/totp"
 )
 
 const discordLinkPath = "/api/v1/auth/discord/link"
@@ -293,6 +296,59 @@ func TestAdminUnlinkIsDecidedUnderTheLock(t *testing.T) {
 		}
 		if rec := r.browser("d2").discord("90", "only@example.test"); isSignedIn(rec) || r.discordOf(id) != "" || r.live(id) != "0" {
 			t.Errorf("Discord afterwards: signed in %v, linked %q, %s live sessions", isSignedIn(rec), r.discordOf(id), r.live(id))
+		}
+	})
+	t.Run("the user gets back in after somebody else used their Discord", func(t *testing.T) {
+		_, admin := r.signedIn(account{name: "boss3", role: "admin"})
+		id, other := r.account(account{name: "victim", noPassword: true, discord: "94"}), r.browser("d2")
+		if rec := other.discord("94", "victim@example.test"); !isSignedIn(rec) {
+			t.Fatalf("Discord: %d %s", rec.Code, rec.Header().Get("Location"))
+		}
+		must := func(b *browser, method, path string, body any) *httptest.ResponseRecorder {
+			t.Helper()
+			rec := b.do(method, "/api/v1"+path, body)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("%s %s: %d %s", method, path, rec.Code, rec.Body)
+			}
+			return rec
+		}
+		setUp2FA := func(b *browser) {
+			t.Helper()
+			code, err := totp.GenerateCode(jsonField(t, must(b, http.MethodGet, "/tfa/setup", nil), "secret"), time.Now().UTC())
+			if err != nil {
+				t.Fatal(err)
+			}
+			must(b, http.MethodPost, "/tfa/verify-setup", map[string]any{"token": code})
+		}
+		must(other, http.MethodPut, "/auth/profile", map[string]any{"email": "intruder@example.test"})
+		setUp2FA(other)
+
+		user := "/auth/admin/users/" + id
+		must(admin, http.MethodPost, user+"/reset-password", map[string]any{"newPassword": pathsNew})
+		must(admin, http.MethodPost, user+"/unlink-discord", nil)
+		must(admin, http.MethodPut, user, map[string]any{"email": "victim@example.test"})
+		must(admin, http.MethodPost, user+"/reset-tfa", map[string]any{"password": pathsPassword})
+		if rec := other.do(http.MethodGet, "/api/v1/auth/profile", nil); rec.Code != http.StatusUnauthorized {
+			t.Errorf("the other person's session: %d", rec.Code)
+		}
+		for _, mail := range []string{"victim@example.test", "intruder@example.test"} {
+			r.browser("d2").discord("94", mail)
+			if r.live(id) != "0" || r.discordOf(id) != "" {
+				t.Errorf("Discord as %s: %s live sessions, linked %q", mail, r.live(id), r.discordOf(id))
+			}
+		}
+
+		b := r.browser("d3")
+		if rec := b.login("victim@example.test", pathsNew); !isSignedIn(rec) {
+			t.Fatalf("new password: %d %s", rec.Code, rec.Body)
+		}
+		const pending = "TFA_ENROLMENT_REQUIRED"
+		if rec := b.do(http.MethodGet, "/api/v1/hosts", nil); !strings.Contains(rec.Body.String(), pending) {
+			t.Errorf("before setting up 2FA: %d %s", rec.Code, rec.Body)
+		}
+		setUp2FA(b)
+		if rec := b.do(http.MethodGet, "/api/v1/hosts", nil); rec.Code == http.StatusUnauthorized || strings.Contains(rec.Body.String(), pending) {
+			t.Errorf("after setting up 2FA: %d %s", rec.Code, rec.Body)
 		}
 	})
 	t.Run("the password goes meanwhile", func(t *testing.T) {
