@@ -90,6 +90,8 @@ const requestAddress = async (request, portalUrl) => {
 		) {
 			throw new Error("The portal address is not valid");
 		}
+		// The sign-in can change between the answer and this line.
+		if (stop.signal.aborted) throw new Error("The sign-in has changed");
 		return address;
 	} finally {
 		clearTimeout(timer);

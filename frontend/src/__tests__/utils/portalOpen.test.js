@@ -118,6 +118,20 @@ describe("openInPortal", () => {
 		expect(tab.went.map((w) => w.href)).toEqual([answer.url]);
 	});
 
+	it("goes to the plain page when the sign-in changes just after the answer", async () => {
+		let arrive;
+		const done = open(
+			() =>
+				new Promise((resolve) => {
+					arrive = resolve;
+				}),
+		);
+		arrive(answer.url);
+		stopOpening();
+		await done;
+		expect(tab.went.map((w) => w.href)).toEqual([PLAIN]);
+	});
+
 	it("goes to the plain page after a failure", async () => {
 		const onFailed = vi.fn();
 		const error = new Error("no");

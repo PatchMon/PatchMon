@@ -315,8 +315,8 @@ func newFixture(t *testing.T) *fixture {
 	}
 	f.s = f.process(rdb)
 	var mu sync.Mutex
-	offset := time.Duration(0)
-	f.s.now = func() time.Time { mu.Lock(); defer mu.Unlock(); return time.Now().Add(offset) }
+	start, offset := time.Now(), time.Duration(0)
+	f.s.now = func() time.Time { mu.Lock(); defer mu.Unlock(); return start.Add(offset) }
 	f.advance = func(d time.Duration) { mu.Lock(); offset += d; mu.Unlock(); mr.FastForward(d) }
 	f.a = hostctx.WithEntry(context.Background(), &hostctx.Entry{Host: hostA, Slug: "a"})
 	f.b = hostctx.WithEntry(context.Background(), &hostctx.Entry{Host: hostB, Slug: "b"})

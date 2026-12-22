@@ -169,13 +169,16 @@ func (s *Service) Connect(ctx context.Context, req LinkRequest, cookie string) (
 	if err == nil {
 		return s.proveBrowser(ctx, req.UserID, req.Contact, key)
 	}
-	if l == nil || !portalAway(err) {
+	if l == nil || personRefused(err) {
 		return "", err
 	}
-	if _, known := s.browserUntil(ctx, l, cookie); known == nil && len(missingScopes(scopes, l.Scopes)) > 0 {
-		return "", err
+	// Nobody pressed Connect for the portal link scope, so failing to get it is no reason to refuse a browser.
+	if len(missingScopes(scopes, l.Scopes)) > 0 {
+		if _, known := s.browserUntil(ctx, l, cookie); known == nil || !portalAway(err) {
+			return "", err
+		}
 	}
-	// The assertion alone proves the person, so a portal that is away costs them only the new scopes.
+	// The assertion alone proves the person, so what the portal could not give costs them only the new scopes.
 	l, lerr := s.liveLink(ctx, req)
 	if lerr != nil || l == nil {
 		return "", errors.Join(err, lerr)
@@ -189,6 +192,11 @@ func (s *Service) markBrowser(ctx context.Context, req LinkRequest, l *store.Acc
 		s.recordBrowser(ctx, req, l.GrantID)
 	}
 	return proof, err
+}
+
+// personRefused is true when the failure may mean that this person, or this session, has lost access.
+func personRefused(err error) bool {
+	return hasCode(err, codeAccessDenied) || hasCode(err, codeInvalidGrant) || errors.Is(err, store.ErrAccountLinkSession) || errors.Is(err, store.ErrAccountLinkUserChanged)
 }
 
 func portalAway(err error) bool {
