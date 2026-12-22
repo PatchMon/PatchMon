@@ -173,7 +173,6 @@ func (h *PermissionsHandler) UpdateRole(w http.ResponseWriter, r *http.Request) 
 		CanManageAlerts:         boolVal(req.CanManageAlerts),
 		CanManageAutomation:     boolVal(req.CanManageAutomation),
 		CanUseRemoteAccess:      boolVal(req.CanUseRemoteAccess),
-		CanManageBilling:        boolVal(req.CanManageBilling),
 		CanManageLicense:        boolVal(req.CanManageLicense),
 		CanRebootHosts:          boolVal(req.CanRebootHosts),
 		CanManagePolicies:       boolVal(req.CanManagePolicies),
@@ -198,6 +197,7 @@ func (h *PermissionsHandler) UpdateRole(w http.ResponseWriter, r *http.Request) 
 		} else if rc.Current != nil {
 			p.CanSubscribeCalendar = rc.Current.CanSubscribeCalendar
 		}
+		p.CanManageBilling = billingPermission(req.CanManageBilling, rc)
 		p.CanUseSupport = supportPermission(req.CanUseSupport, rc)
 		if rc.Caller == nil {
 			return nil
@@ -236,6 +236,13 @@ func (h *PermissionsHandler) UpdateRole(w http.ResponseWriter, r *http.Request) 
 	} else {
 		JSON(w, http.StatusOK, map[string]interface{}{"message": "Role permissions updated successfully"})
 	}
+}
+
+func billingPermission(requested *bool, rc store.RoleEditCheck) bool {
+	if requested != nil {
+		return *requested
+	}
+	return rc.Current != nil && rc.Current.CanManageBilling
 }
 
 func supportPermission(requested *bool, rc store.RoleEditCheck) bool {

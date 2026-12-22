@@ -243,7 +243,7 @@ Users also get a one-click button to create an auto-enrolment-style API token sc
 The Roles editor is where custom roles are authored. A role is a named bundle of permission flags:
 
 - `can_view_dashboard`, `can_view_hosts`, `can_view_users`, `can_view_packages`, `can_view_reports`, `can_view_notification_logs`, `can_view_calendar`, `can_subscribe_calendar`
-- `can_manage_hosts`, `can_manage_users`, `can_manage_settings`, `can_manage_alerts`, `can_manage_notifications`, `can_manage_compliance`, `can_manage_patching`, `can_reboot_hosts`, `can_manage_policies`, `can_manage_approval_rules`, `can_manage_automation`, `can_manage_docker`, `can_manage_license`
+- `can_manage_hosts`, `can_manage_users`, `can_manage_settings`, `can_manage_alerts`, `can_manage_notifications`, `can_manage_compliance`, `can_manage_patching`, `can_reboot_hosts`, `can_manage_policies`, `can_manage_approval_rules`, `can_manage_automation`, `can_manage_docker`, `can_manage_license`, `can_manage_billing`
 - `can_use_remote_access` (SSH terminal)
 - `can_use_support` (the Support page), on by default for a new role
 
@@ -460,7 +460,7 @@ On a self-hosted install the page has these parts.
   - **Claim code**: paste or type a claim code from the PatchMon portal and click **Install**. PatchMon shows what the code installs and asks you to confirm, as described below.
 - **Buy PRO** takes you to the PatchMon client portal (see *Getting a licence from the portal* below). Once a licence is installed, this becomes **Manage in portal**, which opens the client portal in a new tab. During a trial, both show.
 
-In the last 30 days of its term, an online licence that does not renew automatically shows a notice with the end date under the status bar. A trial always shows it; Community Registered never does. For a trial the notice also says what stops and when: CVE scanning, patching Macs and adding Macs. Results you already have stay readable and nothing is deleted. The server does not move to the free 25 hosts by itself: after the trial, register it for free in the client portal, or buy PRO.
+In the last 30 days of its term, an online licence that does not renew automatically shows a notice with the end date under the status bar. A trial always shows it; Community Registered never does. For a trial the notice also says when PRO features stop: CVE scanning, patching Macs and adding Macs. That is when the trial ends, or the later date in the notice if the trial has a grace period. Patching your other hosts carries on with no limit on hosts, CVE results you already have stay readable, and nothing is deleted. The server does not move to the free 25 hosts by itself: after the trial, register it for free in the client portal, or buy PRO.
 
 When the licence is **Read-only** or **Not valid**, the page offers no registration, prices or packs. **Refresh licence now** fetches a renewed online licence, **Apply licence** installs another one, and **Manage in portal** opens the client portal. When the licence's term has ended, there is one more button:
 
@@ -495,7 +495,7 @@ On PatchMon Cloud the page keeps its simpler layout: the status card, included u
 
 If the operator has set `PATCHMON_LICENSE_FILE`, the page shows **Supplied by PATCHMON_LICENSE_FILE** and the licence cannot be changed here. On PatchMon Cloud the page is read-only and says **Your licence is managed by PatchMon Cloud**. Payment is on its own page, [Billing](#billing). The badge next to the PatchMon name shows your licence's label, such as **Cloud Pro** or **Cloud Free**, or **Cloud** when the licence has no label. See the Operator Guide, *PatchMon Environment Variables Reference*, *18. Licensing*.
 
-**When a licence ends.** After the expiry date the licence enters its grace period and everything keeps working. When grace ends, PRO modules turn **Read-only**: nothing is deleted and core features are unaffected, and the licence's limits no longer apply. Macs that are already enrolled keep reporting, but new Macs cannot enrol and Macs cannot be patched.
+**When a licence ends.** After the expiry date a licence with a grace period keeps working until that period ends. A trial may have no grace period: its PRO features then stop as soon as it ends. After that, PRO modules turn **Read-only**: nothing is deleted and core features are unaffected, including patching on any number of hosts, and the licence's limits no longer apply. Macs that are already enrolled keep reporting, but new Macs cannot enrol and Macs cannot be patched.
 
 **Over a limit.** A licence never limits the core hosts of a self-hosted install, whatever the licence says: a trial or paid licence only adds PRO modules and their limits. Only PRO module limits, such as **macOS agents**, apply. When a module limit is reached, new hosts that would use that module are, depending on the licence, either refused with HTTP 402 (`module_limit_reached`) or accepted with a warning in the server log. Hosts already enrolled keep working either way, and the Licence page names the module limit you are over.
 
@@ -517,7 +517,7 @@ A host that had given up its seat by not reporting for 30 days, and reports agai
 #### Billing {#billing}
 
 **Path:** `/settings/billing`
-**Requires:** `can_manage_billing`
+**Requires:** `can_manage_billing` (**Manage billing**)
 
 Shows the name of your plan beside the page title, and the buttons for it. Prices, invoices and card details are in the PatchMon client portal. On PatchMon Cloud, a summary can also appear on this page if connecting your PatchMon account is available: see [Billing details in PatchMon](#billing-details-in-patchmon). Portal buttons open in a new tab.
 
@@ -581,7 +581,7 @@ The Licence page shows the same words for the same plan.
 
 When support is locked, users with `can_manage_license` or `can_manage_billing` see **See support plans** or **Add support**, which open the client portal. This works before the server is registered too. Everyone else is told to ask their admin to add support.
 
-When the licence is read-only or not valid, the page offers no purchase, because your licence may already include support. Any support it includes comes back when the licence is active again. Users with `can_manage_license` see **Open Licence settings**; everyone else is told to ask their admin to check the licence. Support carries on as normal during the grace period.
+When the licence is read-only or not valid, the page offers no purchase, because your licence may already include support. Any support it includes comes back when the licence is active again. Users with `can_manage_license` see **Open Licence settings**; everyone else is told to ask their admin to check the licence. Support carries on as normal during a grace period.
 
 Links to the documentation and to Discord are always on the page, whatever your plan.
 
@@ -5744,6 +5744,7 @@ Organisation-wide control.
 | `can_manage_settings` | Manage Settings | System configuration, OIDC / SSO (the provider and role mapping also need `can_manage_superusers`), AI, alert config, enrollment tokens |
 | `can_manage_notifications` | Manage Notifications | Configure notification destinations and routing rules |
 | `can_manage_license` | Manage licence | Activate, upload, refresh and remove the licence. Granted to `superadmin` and `admin` by default. See [Licence](#licence) |
+| `can_manage_billing` | Manage billing | Open **Settings > Billing**. On PatchMon Cloud, also see the billing summary and payment details. Granted to `superadmin` and `admin` by default. You can give it to another role only if you hold it yourself. See [Billing](#billing) |
 | `can_export_data` | Export Data | Download and export data and reports |
 
 > **Billing:** `can_manage_billing` opens **Settings > Billing**, on PatchMon Cloud and on self-hosted installs. On PatchMon Cloud it also opens **Settings > Licence**, where a role without `can_manage_license` sees the plan but not the licence details. A role with `can_manage_license` alone sees the licence without the Billing page. See [Billing](#billing).
@@ -5756,7 +5757,7 @@ Organisation-wide control.
 2. Go to **Settings → Roles**.
 3. You'll see a matrix: rows are permissions (grouped by tier), columns are roles. A green tick means the role has that permission. Hover over, focus or tap the **(i)** next to a permission or tier to see what it covers.
 
-Each column header also shows an `n/N` counter showing the number of permissions that role currently holds out of the total 26.
+Each column header also shows an `n/N` counter showing the number of permissions that role currently holds out of the total 27.
 
 ---
 
@@ -5776,7 +5777,7 @@ To create one:
      - **Admin:** every permission. Only a `superadmin` can use this preset; for anyone else the role is refused because it includes `can_manage_superusers`.
      - **Clear All:** start from zero
    - **Permissions:** tick / untick individual permissions, or use the **Select all / Deselect all** shortcut on each group header.
-4. Watch the counter at the bottom (`n/26 permissions selected`) as a sanity check.
+4. Watch the counter at the bottom (`n/27 permissions selected`) as a sanity check.
 5. Click **Create Role**.
 
 > **You can only grant permissions you hold.** Unless you are a `superadmin`, a role you create or edit may only contain permissions your own role has. Saving a role with any other permission is refused with a message naming the permissions you lack. For example, an `admin` cannot create a role with `can_manage_superusers`, so the **Admin** preset only works for a `superadmin`.

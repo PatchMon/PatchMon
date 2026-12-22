@@ -116,3 +116,28 @@ it.each([null, "Read Only"])(
 		);
 	},
 );
+
+it("shows Manage billing in the table and sends it from the role editor", async () => {
+	fireEvent.click(await screen.findByTitle("Edit role permissions"));
+	expect(screen.getAllByText("Manage billing").length).toBeGreaterThan(1);
+	const toggle = document.getElementById("ops-can_manage_billing");
+	expect(toggle).toHaveAttribute("aria-pressed", "false");
+	fireEvent.click(toggle);
+	fireEvent.click(screen.getByText("Save", { selector: "button" }));
+	await waitFor(() =>
+		expect(api.updateRole).toHaveBeenCalledWith(
+			"ops",
+			expect.objectContaining({ can_manage_billing: true }),
+		),
+	);
+});
+
+it("offers Manage billing, off, in the Add Role dialog", async () => {
+	await screen.findByTitle("Edit role permissions");
+	act(() => {
+		window.dispatchEvent(new CustomEvent("openAddRoleModal"));
+	});
+	expect(
+		document.getElementById("add-role-can_manage_billing"),
+	).toHaveAttribute("aria-pressed", "false");
+});
