@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/accountlink/accountlinktest"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
@@ -108,5 +109,51 @@ func TestCleaningUpAStartOutlivesItsTime(t *testing.T) {
 	}
 	if rows, err := f.st.DueRevocations(f.a, 5); err != nil || len(rows) != 1 || rows[0].EnrolmentID == "" {
 		t.Errorf("%+v, %v", rows, err)
+	}
+}
+
+func TestAnUnreadableAnswerLeavesTheCodeInDoubt(t *testing.T) {
+	setBy := store.EmailSetByAdmin
+	r := JoinRequest{UserID: "u1", SessionID: "s", Email: "ana@example.com", EmailSetBy: &setBy}
+	for name, tc := range map[string]struct {
+		status  int
+		body    string
+		inDoubt bool
+	}{
+		"no JSON":          {200, `<html>`, true},
+		"nothing in it":    {200, `{}`, true},
+		"unreadable error": {400, `<html>`, true},
+		"wrong code":       {410, `{"error":"code_invalid","reason":"wrong_code"}`, false},
+	} {
+		f := newTicketFixture(t)
+		f.s.cfg.Joining = true
+		if _, err := f.s.StartEnrolment(f.a, r); err != nil {
+			t.Fatal(err)
+		}
+		f.portal.RefuseWith("/enrolments/confirm", tc.status, tc.body, 1)
+		if _, err := f.s.ConfirmEnrolment(f.a, r, accountlinktest.RightCode); err == nil {
+			t.Fatalf("%s: joined", name)
+		}
+		if e, err := f.st.Enrolment(f.a, "u1"); err != nil || e == nil || e.Unresolved != tc.inDoubt {
+			t.Errorf("%s: %+v, %v, want in doubt %v", name, e, err, tc.inDoubt)
+		}
+	}
+}
+
+func TestACodeInDoubtHidesTheEarlierWait(t *testing.T) {
+	for _, inDoubt := range []bool{true, false} {
+		f := newTicketFixture(t)
+		f.s.cfg.Joining = true
+		f.edit(f.a, func(c *memContext) {
+			j := c.join("u1")
+			j.gone = false
+			j.AccountLinkEnrolment = store.AccountLinkEnrolment{UserID: "u1", EnrolmentID: "enr_new", Status: store.AccountLinkEnrolling,
+				ExpiresAt: f.s.now().Add(-store.EnrolmentOpenFor - time.Minute), Unresolved: inDoubt}
+			j.waits["enr_old"] = memWait{until: f.s.now().Add(24 * time.Hour), known: true}
+		})
+		st, err := f.s.Status(f.a, Viewer{UserID: "u1", Uses: Uses{Support: true}})
+		if err != nil || (st.Me.Enrolment == nil) != inDoubt || (st.Me.Status == store.AccountLinkAwaitingOwner) == inDoubt {
+			t.Errorf("in doubt %v: %+v, %v", inDoubt, st.Me, err)
+		}
 	}
 }

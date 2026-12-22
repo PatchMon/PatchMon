@@ -79,8 +79,10 @@ func (s *Service) withPortalLinks(ctx context.Context, scopes []string) []string
 
 const (
 	keyDeclined = "acctlink:declined:"
-	// declinedFor is how long a scope the portal did not give this grant is left alone before a sign-in asks for it again.
-	declinedFor = 30 * 24 * time.Hour
+	// declinedFor is how long a scope the portal did not give this grant is left alone before a sign-in asks for it again. Nobody can
+	// ask for portal links themselves, and the portal's switch may have changed since its last /meta, so those are tried again sooner.
+	declinedFor           = 30 * 24 * time.Hour
+	declinedPortalLinkFor = 24 * time.Hour
 )
 
 // worthAsking lists what an exchange could add to a live link. A scope the portal listed but did not give this person, billing without
@@ -91,22 +93,33 @@ func (s *Service) worthAsking(ctx context.Context, l *store.AccountLinkUser, sco
 	if len(missing) == 0 || (asked && len(missingScopes(scopes, l.Scopes)) > 0) {
 		return missing
 	}
-	declined := s.declined(ctx, l.GrantID)
-	return slices.DeleteFunc(missing, func(v string) bool { return slices.Contains(declined, v) })
+	return slices.DeleteFunc(missing, func(v string) bool { return s.declined(ctx, l.GrantID, v) })
 }
 
-func (s *Service) declined(ctx context.Context, grantID string) []string {
+func declinedKey(ctx context.Context, grantID, scope string) string {
+	return hostctx.TenantKey(ctx, keyDeclined+grantID+":"+scope)
+}
+
+func (s *Service) declined(ctx context.Context, grantID, scope string) bool {
 	rdb := s.rdb(ctx)
 	if rdb == nil {
-		return nil
+		return false
 	}
-	return strings.Fields(rdb.Get(ctx, hostctx.TenantKey(ctx, keyDeclined+grantID)).Val())
+	n, err := rdb.Exists(ctx, declinedKey(ctx, grantID, scope)).Result()
+	return err == nil && n > 0
 }
 
 func (s *Service) keepDeclined(ctx context.Context, grantID string, asked, given []string) {
-	declined := missingScopes(asked, given)
-	if rdb := s.rdb(ctx); rdb != nil && len(declined) > 0 {
-		rdb.Set(context.WithoutCancel(ctx), hostctx.TenantKey(ctx, keyDeclined+grantID), strings.Join(declined, " "), declinedFor)
+	rdb := s.rdb(ctx)
+	if rdb == nil {
+		return
+	}
+	for _, scope := range missingScopes(asked, given) {
+		keep := declinedFor
+		if scope == ScopePortalLink {
+			keep = declinedPortalLinkFor
+		}
+		rdb.Set(context.WithoutCancel(ctx), declinedKey(ctx, grantID, scope), "1", keep)
 	}
 }
 

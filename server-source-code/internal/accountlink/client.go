@@ -248,7 +248,18 @@ type metaAnswer struct {
 	Contract int      `json:"contract"`
 	Scopes   []string `json:"scopes"`
 	// Screens is empty while signed-in portal links are switched off at the portal, also when their scope is still listed.
-	Screens []string `json:"screens"`
+	Screens screenList `json:"screens"`
+}
+
+// screenList reads anything but a list of names as an empty one: it is only about portal links, and must not cost the rest of /meta.
+type screenList []string
+
+func (l *screenList) UnmarshalJSON(b []byte) error {
+	var names []string
+	if json.Unmarshal(b, &names) == nil {
+		*l = names
+	}
+	return nil
 }
 
 func (c *client) meta(ctx context.Context) (metaAnswer, error) {

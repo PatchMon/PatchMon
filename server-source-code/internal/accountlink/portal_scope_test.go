@@ -1,6 +1,7 @@
 package accountlink
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"testing"
@@ -262,20 +263,82 @@ func TestADeclinedScopeIsTriedAgainAfterAMonthAndANewOneAtOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.needs("both declined", false)
-	f.advance(declinedFor + time.Hour)
-	f.needs("a month later", true)
+	f.advance(declinedPortalLinkFor - time.Hour)
+	f.needs("23 hours later", false)
+	f.advance(2 * time.Hour)
+	f.needs("portal links, a day later", true)
+	f.s.cfg.PortalLinks = false
+	f.needs("billing, a day later", false)
+	f.advance(declinedFor - declinedPortalLinkFor - 2*time.Hour)
+	f.needs("billing, just before a month", false)
+	f.advance(2 * time.Hour)
+	f.needs("billing, a month later", true)
 }
 
-func TestALinkSwitchedOffAtThePortalIsNotAskedAgain(t *testing.T) {
-	f, _ := newScopeFixture(t)
-	f.portal.Refuse("/oauth/token", 503, "link_disabled", -1)
-	f.needs("before", true)
-	if err := f.s.Link(f.a, portalScopeRequest(testContact)); !errors.Is(err, ErrDisabled) {
-		t.Fatal(err)
+func TestOnlyWhatWasDeclinedIsRemembered(t *testing.T) {
+	f := newTicketFixture(t)
+	f.portal.GrantScope("plan tickets")
+	f.connect(f.a, "u1", testContact, "")
+	f.needs("billing was declined", false)
+	f.edit(f.a, func(c *memContext) { c.links["u1"].Scopes = []string{ScopePlan} })
+	f.needs("tickets were given, and withdrawn since", true)
+}
+
+func TestADeclinedScopeBelongsToOneGrantInOneContext(t *testing.T) {
+	f := newTicketFixture(t)
+	f.portal.GrantScope("plan tickets")
+	f.connect(f.a, "u1", testContact, "")
+	declined := *f.row(f.a, "u1")
+	needs := func(ctx context.Context, user string) bool {
+		t.Helper()
+		got, err := f.s.NeedsLink(ctx, user, bothUses)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
 	}
-	f.needs("switched off", false)
-	if reason, err := f.s.Unavailable(f.a); reason != ReasonPortalOff || err != nil {
-		t.Errorf("reason %q, %v", reason, err)
+	f.portal.GrantScope("")
+	f.connect(f.a, "u2", "contact:2", "")
+	f.connect(f.b, "u1", testContact, "")
+	for _, c := range []struct {
+		ctx  context.Context
+		user string
+	}{{f.a, "u2"}, {f.b, "u1"}} {
+		f.edit(c.ctx, func(m *memContext) { m.links[c.user].Scopes = []string{ScopePlan, ScopeTickets} })
+	}
+	f.edit(f.b, func(m *memContext) { m.links["u1"].GrantID = declined.GrantID })
+	if needs(f.a, "u1") || !needs(f.a, "u2") || !needs(f.b, "u1") {
+		t.Errorf("declined %v, another user %v, another context %v", needs(f.a, "u1"), needs(f.a, "u2"), needs(f.b, "u1"))
+	}
+}
+
+func TestAKnownBrowserDoesNotAskForADeclinedPortalLink(t *testing.T) {
+	f, first := newScopeFixture(t)
+	f.portal.GrantScope("plan billing tickets")
+	f.connect(f.a, "u1", testContact, "")
+	calls := f.portal.Count("/oauth/token")
+	f.connect(f.a, "u1", testContact, first)
+	if n := f.portal.Count("/oauth/token") - calls; n != 0 {
+		t.Errorf("%d token calls", n)
+	}
+}
+
+func TestMalformedScreensMeanNoPortalLinksAndNothingElse(t *testing.T) {
+	for _, screens := range []string{`"invoices"`, `{"invoices":true}`, `7`, `null`, `[1,2]`, `[["invoices"]]`, `true`} {
+		f := newTicketFixture(t)
+		f.s.cfg.PortalLinks = true
+		f.offer(`{"enabled":true,"contract":1,"scopes":["plan","billing","tickets","portal_link"],"screens":` + screens + `}`)
+		f.connect(f.a, "u1", testContact, "")
+		if got := strings.Join(f.row(f.a, "u1").Scopes, " "); got != "plan billing tickets" {
+			t.Errorf("%s: scopes %q", screens, got)
+		}
+		st, err := f.status(f.a, Viewer{UserID: "u1", Uses: bothUses})
+		if err != nil || !st.Available || strings.Join(st.Me.Available, " ") != "billing tickets" {
+			t.Errorf("%s: %+v, %v", screens, st, err)
+		}
+		if _, err := f.s.Billing(f.a, f.who(f.a, "u1"), 1); err != nil {
+			t.Errorf("%s: %v", screens, err)
+		}
 	}
 }
 
@@ -296,4 +359,17 @@ func TestASignInWhoseNewLinkIsNotSaved(t *testing.T) {
 	f.connect(f.a, "u1", testContact, "")
 	f.wantBrowser("this sign-in", f.a, "u1", cookie, true)
 	f.wantBrowser("the first browser", f.a, "u1", first, true)
+}
+
+func TestALinkSwitchedOffAtThePortalIsNotAskedAgain(t *testing.T) {
+	f, _ := newScopeFixture(t)
+	f.portal.Refuse("/oauth/token", 503, "link_disabled", -1)
+	f.needs("before", true)
+	if err := f.s.Link(f.a, portalScopeRequest(testContact)); !errors.Is(err, ErrDisabled) {
+		t.Fatal(err)
+	}
+	f.needs("switched off", false)
+	if reason, err := f.s.Unavailable(f.a); reason != ReasonPortalOff || err != nil {
+		t.Errorf("reason %q, %v", reason, err)
+	}
 }

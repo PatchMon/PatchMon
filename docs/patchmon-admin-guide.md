@@ -565,7 +565,7 @@ If the email address of your PatchMon account is different from the one you use 
 | **Cancelled, will not renew** | The plan has been cancelled. If you can also manage the licence (`can_manage_license`), the end date is shown when the licence has one |
 | **As of** a date and time | The client portal did not answer, so these are the last known figures. Press **Try again** to look for newer ones; after too many attempts the page says how long to wait. Figures more than 24 hours old are not shown |
 | **Your billing details could not be loaded** | There are no recent figures to show. Press **Try again**, or open the portal |
-| **Ask your company's main contact** | Only your company's Primary or Billing contact can see billing. When you have been given access, press **Connect** if it is shown |
+| **Ask your company's main contact** | Only your company's Primary or Billing contact can see billing. When you have been given access, press **Connect** if it is shown. In a browser PatchMon does not know yet, this takes two presses: the first shows that it is you, the second adds billing |
 | **Billing is not part of your connection** | Your account is connected, but the client portal does not give PatchMon billing details for it at the moment. Use the portal buttons |
 | **Your billing details are not available here** | The client portal refused to show them in PatchMon. Use the portal buttons |
 | **Connect again** | The connection has ended, for example because your email address changed or somebody else reset your password. Press **Connect** |
