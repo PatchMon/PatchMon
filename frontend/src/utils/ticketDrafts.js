@@ -35,6 +35,14 @@ export const dropDraft = (key) => {
 	changed();
 };
 
+export const moveDraft = (from, to, change) => {
+	if (!drafts.has(from) || isUnsent(readDraft(to))) return false;
+	drafts.set(to, { ...readDraft(from), ...change });
+	drafts.delete(from);
+	changed();
+	return true;
+};
+
 export const hasContent = (content) =>
 	Object.values(content ?? {}).some((value) =>
 		Array.isArray(value) ? value.length > 0 : value.trim() !== "",

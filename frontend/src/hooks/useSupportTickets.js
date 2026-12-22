@@ -97,9 +97,11 @@ export const useSupportTickets = ({ allowed, state, page, reference }) => {
 		userId,
 		connectedAs,
 		// Without a connected account the owner is unknown, never the last person seen.
+		newcomer: `${generation}|${userId}|`,
 		draftOwner: `${generation}|${userId}|${connectedAs ?? ""}`,
 		confirmOwner,
 		browserLost,
+		refetchStatus,
 		recheck: () => {
 			refetchStatus();
 			coverQuery.refetch();

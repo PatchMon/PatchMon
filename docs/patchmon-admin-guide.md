@@ -580,7 +580,9 @@ On PatchMon Cloud, your billing details and tickets are shown only in a browser 
 
 Signing in to PatchMon with **Continue with your PatchMon account** normally counts as going through the portal. If you had to enter a two-factor code on the way in, you are signed in as usual, but the page still asks for this step once.
 
-- The 180 days start when you come back from the portal. Using PatchMon does not extend them.
+Where the Support page offers **Email me a code**, a code does the same for tickets: see [Joining with a code](#joining-with-a-code). It never opens billing.
+
+- The 180 days start when you come back from the portal, or when your code is accepted. Using PatchMon does not extend them.
 - Your password, two-factor authentication, SSO and the way you sign in to PatchMon stay as they are.
 - The buttons that open the client portal work in every browser.
 
@@ -628,9 +630,37 @@ Links to the documentation and to Discord are always on the page, whatever your 
 
 ##### Tickets in PatchMon {#tickets-in-patchmon}
 
-This applies only to PatchMon Cloud, and only where tickets in PatchMon are switched on. If the page shows none of **New ticket**, **Connect** and **Show that it's you**, it is not available to you at the moment: use **Raise a request**. Self-hosted servers do not have it.
+This applies only to PatchMon Cloud, and only where tickets in PatchMon are switched on. If the page shows none of **New ticket**, **Connect**, **Email me a code** and **Show that it's you**, it is not available to you at the moment: use **Raise a request**. Self-hosted servers do not have it.
 
 **Connecting.** Tickets use your own PatchMon account, the one you use for the client portal. If the page shows **Connect**, press it: the client portal opens, you sign in if you are not signed in already, and you come straight back. Signing in to PatchMon with **Continue with your PatchMon account** normally connects you as well. If you connected before tickets were available here, the page shows **Add your tickets**: press **Connect** once more. You do this once in each browser: see [Once in each browser](#once-in-each-browser).
+
+###### Joining with a code {#joining-with-a-code}
+
+If you have no account in the client portal, you can join for support tickets with a code sent by email. This is there only where it is switched on, where your plan includes support tickets and where your company lets people join; otherwise the page shows **Connect** as described above.
+
+1. Press **New ticket**, write your ticket and press **Continue**. You can also skip this and write it afterwards.
+2. Press **Email me a code**. The code goes to the email address of your PatchMon account. You cannot type another address here.
+3. Enter the 6 digits and press **Confirm and send ticket**, or **Confirm** if you have not written one. A code normally works for 15 minutes and five tries. **Send me a new code** replaces it.
+
+PatchMon then remembers the browser for 180 days, for tickets only. In another browser you need a new code, or the client portal if you have an account there.
+
+**When your company's main contact has to agree.** If an administrator set your email address, you normally join straight away and your main contact is told by email. Otherwise the page says **Waiting for your company's main contact** after a right code: they have been asked by email and have 14 days to answer in the client portal. If they approve, you get an email. Come back to the Support page then, press **Send me a new code** and enter that code. The page does not change by itself.
+
+**Your ticket meanwhile.** Its text and files are kept in that browser tab only. They are lost when you reload or close the tab, sign out or continue to the portal, so copy the text while you wait for an answer.
+
+| The page says | What to do |
+|---|---|
+| **Your company doesn't let people join from PatchMon** | Ask your main contact to add you in the client portal |
+| **Your main contact declined this request** | Ask them, if you think that is a mistake |
+| **You already have a full account in the PatchMon portal** | Press **Continue to the portal** |
+| **We can't send a code to the email address of your PatchMon account** | Change the address in your profile, or ask an administrator to |
+| **Nobody else can join for your company at the moment** | Try again after the time shown, or ask your main contact to add you. The page says whether your code still works by then |
+
+**For administrators.** PatchMon records who set each email address. For an account from before this was recorded, open **Settings > Users**, click the **Edit** (pencil) icon and use **Confirm this email** if you know that the address belongs to that person. They can then normally join without waiting for the main contact. It does nothing else: it does not show them billing and does not change how they sign in. The button needs `can_manage_users`, appears only for users whose role is below yours, and never for yourself. If somebody changed the user in the meantime, nothing is confirmed: open the user again.
+
+**For the main contact.** You are told by email about everybody who joins, or asked first as described above. You approve or decline in the client portal. Somebody who joins can raise and follow their own tickets for this workspace, and can sign in to the client portal for support. Deleting their PatchMon user does not remove that access: remove it in the client portal.
+
+###### Using tickets {#using-tickets}
 
 **Tickets used.** The page shows how many tickets this workspace has used in its licence year, and when that year starts and ends. Going over the number in your plan never blocks a ticket. Replies do not count. If the count cannot be read, the page says so.
 

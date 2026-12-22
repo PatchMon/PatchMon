@@ -7,6 +7,7 @@ import {
 	isTicketReference,
 	ticketProblems,
 } from "../../utils/supportTickets";
+import { writeDraft } from "../../utils/ticketDrafts";
 import ComposerForm, { describedBy, Field } from "./ComposerForm";
 import { BackToTickets, ViewHeading } from "./TicketViewParts";
 
@@ -31,6 +32,7 @@ const NewTicket = ({
 	plansLink,
 	portalHref,
 	onViewed,
+	onHold,
 	focus,
 }) => {
 	const id = useId();
@@ -45,15 +47,26 @@ const NewTicket = ({
 		onViewed,
 	});
 	const { content, change, problems } = composer;
+	const hold = () => {
+		const found = ticketProblems(content);
+		writeDraft(draftId, { problems: found });
+		if (Object.keys(found).length === 0) onHold();
+	};
 	return (
 		<section className="card p-4 sm:p-6 flex flex-col gap-4">
 			<BackToTickets />
 			<ViewHeading focus={focus}>New ticket</ViewHeading>
 			<OverAllowance cover={cover} plansLink={plansLink} />
+			{onHold && (
+				<p className="text-sm text-secondary-700 dark:text-secondary-200">
+					Write your ticket first. When you press Continue, PatchMon checks that
+					it's you, and then sends it.
+				</p>
+			)}
 			<ComposerForm
-				composer={composer}
+				composer={onHold ? { ...composer, submit: hold } : composer}
 				label="New ticket"
-				submitLabel="Send ticket"
+				submitLabel={onHold ? "Continue" : "Send ticket"}
 				text={`${content.subject}\n\n${content.description}`}
 				what="ticket"
 				portalHref={portalHref}

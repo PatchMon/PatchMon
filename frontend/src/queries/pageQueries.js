@@ -50,7 +50,8 @@ export const accountLinkStatusQuery = (userId) => ({
 	queryKey: [...ACCOUNT_LINK_QUERY_KEY, userId, "status"],
 	queryFn: () => accountLinkAPI.getStatus().then((res) => res.data),
 	// Read again on every return to the tab, because another tab may have settled it.
-	staleTime: (query) => (browserView(query.state.data?.me) ? 0 : 60 * 1000),
+	staleTime: ({ state: { data } }) =>
+		browserView(data?.me) || data?.me?.can_enrol === true ? 0 : 60 * 1000,
 	retry: false,
 });
 

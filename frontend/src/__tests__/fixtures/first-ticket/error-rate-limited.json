@@ -1,0 +1,7 @@
+{
+	"code": "rate_limited",
+	"code_expires_at": "2026-12-22T10:15:00Z",
+	"error": "Too many attempts. Try again later.",
+	"reason": null,
+	"retry_after": 3600
+}
