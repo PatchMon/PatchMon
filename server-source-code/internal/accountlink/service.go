@@ -18,7 +18,6 @@ import (
 	"golang.org/x/sync/singleflight"
 )
 
-// Reasons the account link is unavailable in a context.
 const (
 	ReasonSwitchedOff    = "switched_off"
 	ReasonNoLicence      = "no_licence"
@@ -29,7 +28,6 @@ const (
 	ReasonSelfHostedOff  = "self_hosted_off"
 )
 
-// Scopes this version of PatchMon uses.
 const (
 	ScopePlan    = "plan"
 	ScopeBilling = "billing"
@@ -52,21 +50,17 @@ const (
 var (
 	// ErrReconnect means the person link has ended and the user has to connect again.
 	ErrReconnect = errors.New("account link: connect again")
-	// ErrNotLinked means the user has no person link.
 	ErrNotLinked = errors.New("account link: not linked")
 	// ErrNeedsScope means the link does not cover billing.
 	ErrNeedsScope = errors.New("account link: the link does not cover this")
 	// ErrBillingRole means the linked contact has neither the Primary nor the Billing role.
 	ErrBillingRole = errors.New("account link: the contact has no billing role")
-	// ErrDisabled means the portal has the account link switched off.
-	ErrDisabled = errors.New("account link: switched off at the portal")
+	ErrDisabled    = errors.New("account link: switched off at the portal")
 	// ErrCopied means this database is a copy of another server's.
-	ErrCopied = errors.New("account link: this database is a copy")
-	// ErrServerLink means this server has no working link to the portal.
+	ErrCopied     = errors.New("account link: this database is a copy")
 	ErrServerLink = errors.New("account link: this server is not connected")
 )
 
-// Store is one context's account link tables.
 type Store interface {
 	Server(ctx context.Context) (*store.AccountLinkServer, error)
 	SaveRegistration(ctx context.Context, expectedRevision int64, reg store.AccountLinkRegistration, audit store.AuditEntry) error
@@ -94,12 +88,10 @@ type Licence interface {
 	InstallProof(ctx context.Context) (string, error)
 }
 
-// Auditor records audit events.
 type Auditor interface {
 	Record(ctx context.Context, e store.AuditEntry) error
 }
 
-// Config is the process-wide configuration.
 type Config struct {
 	Enabled        bool
 	MultiContext   bool
@@ -110,7 +102,6 @@ type Config struct {
 	HTTP           *http.Client
 }
 
-// ConfigFrom reads the account link settings of the process.
 func ConfigFrom(cfg *config.Config, multiContext bool) Config {
 	return Config{
 		Enabled: cfg.AccountLinkEnabled(), MultiContext: multiContext, HandoffReady: cfg.PortalHandoffConfigured(),
@@ -118,7 +109,6 @@ func ConfigFrom(cfg *config.Config, multiContext bool) Config {
 	}
 }
 
-// Service runs the account link for every context of the process.
 type Service struct {
 	cfg     Config
 	store   Store
@@ -134,7 +124,6 @@ type Service struct {
 	now     func() time.Time
 }
 
-// NewService builds the service.
 func NewService(cfg Config, st Store, lic Licence, audit Auditor, enc *util.Encryption, rdb *hostctx.RedisResolver, log *slog.Logger) *Service {
 	if log == nil {
 		log = slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -145,7 +134,6 @@ func NewService(cfg Config, st Store, lic Licence, audit Auditor, enc *util.Encr
 	}
 }
 
-// Enabled reports the process-wide switch.
 func (s *Service) Enabled() bool { return s != nil && s.cfg.Enabled }
 
 // Served reports whether ctx is a context the account link runs in.
@@ -153,10 +141,6 @@ func (s *Service) Served(ctx context.Context) bool {
 	return s.Enabled() && s.cfg.MultiContext && hostctx.TenantHostKey(ctx) != ""
 }
 
-// WeakKey is why the encryption key may not protect tokens, or "".
-func (s *Service) WeakKey() string { return s.cfg.WeakKey }
-
-// Unavailable says why the account link cannot be used in this context, or "".
 func (s *Service) Unavailable(ctx context.Context) (string, error) {
 	switch {
 	case !s.Enabled():
@@ -211,7 +195,6 @@ func (s *Service) observe(ctx context.Context, err error) error {
 	return ErrDisabled
 }
 
-// enabledScopes lists the wanted scopes the portal grants at the moment.
 func (s *Service) enabledScopes(ctx context.Context) []string {
 	m, known := s.portalMeta(ctx)
 	if !known || !m.usable() {
@@ -224,7 +207,6 @@ func (s *Service) logWarn(ctx context.Context, msg string, err error) {
 	s.log.Warn(msg, "host", hostctx.TenantHostKey(ctx), "error", err)
 }
 
-// Status is the answer of GET /account-link/status.
 type Status struct {
 	Available     bool         `json:"available"`
 	Reason        *string      `json:"reason"`
@@ -235,13 +217,11 @@ type Status struct {
 	PortalURL     string       `json:"portal_url"`
 }
 
-// ServerStatus describes the server link.
 type ServerStatus struct {
 	Status  string  `json:"status"`
 	Company *string `json:"company"`
 }
 
-// PersonStatus describes the signed-in user's own link.
 type PersonStatus struct {
 	Status     string   `json:"status"`
 	As         *string  `json:"as"`
@@ -249,7 +229,6 @@ type PersonStatus struct {
 	CanConnect bool     `json:"can_connect"`
 }
 
-// Viewer is the signed-in user asking for the status.
 type Viewer struct {
 	UserID     string
 	Billing    bool

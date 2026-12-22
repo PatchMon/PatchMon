@@ -20,7 +20,6 @@ type grant struct {
 	ended                             bool
 }
 
-// Portal answers the account link routes the way the contract says.
 type Portal struct {
 	t          testing.TB
 	srv        *httptest.Server
@@ -37,7 +36,6 @@ type Portal struct {
 	metaBody   string
 }
 
-// New starts a stub that ends with the test.
 func New(t testing.TB) *Portal {
 	p := &Portal{t: t, calls: map[string]int{}, secrets: map[string]string{}, grants: map[string]*grant{}, expiresIn: 600,
 		fail: map[string]string{}, failStatus: map[string]int{}, failTimes: map[string]int{}, hang: map[string]chan struct{}{},
@@ -54,7 +52,6 @@ func (p *Portal) Refuse(path string, status int, code string, times int) {
 	p.fail[path], p.failStatus[path], p.failTimes[path] = code, status, times
 }
 
-// Hold makes calls to path wait until release.
 func (p *Portal) Hold(path string) (release func()) {
 	ch := make(chan struct{})
 	p.mu.Lock()
@@ -71,14 +68,12 @@ func (p *Portal) Hold(path string) (release func()) {
 	}
 }
 
-// Count is how many calls path received.
 func (p *Portal) Count(path string) int {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.calls[path]
 }
 
-// Total is how many calls arrived, /meta aside.
 func (p *Portal) Total() int {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -91,7 +86,6 @@ func (p *Portal) Total() int {
 	return n
 }
 
-// Ended reports whether a grant has been revoked or replaced.
 func (p *Portal) Ended(grantID string) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -99,7 +93,6 @@ func (p *Portal) Ended(grantID string) bool {
 	return g != nil && g.ended
 }
 
-// EndGrants ends every grant.
 func (p *Portal) EndGrants() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -108,7 +101,6 @@ func (p *Portal) EndGrants() {
 	}
 }
 
-// ForgetServers makes every server credential unknown.
 func (p *Portal) ForgetServers() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -122,20 +114,16 @@ func (p *Portal) AddGrant(id, sameClientAs, access, refresh string) {
 	p.grants[id] = &grant{client: p.grants[sameClientAs].client, access: access, current: refresh}
 }
 
-// SetMeta replaces the /meta answer.
 func (p *Portal) SetMeta(body string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.metaBody = body
 }
 
-// URL is the stub's origin.
 func (p *Portal) URL() string { return p.srv.URL }
 
-// Client reaches the stub.
 func (p *Portal) Client() *http.Client { return p.srv.Client() }
 
-// LiveGrants is how many grants have not ended.
 func (p *Portal) LiveGrants() int {
 	p.mu.Lock()
 	defer p.mu.Unlock()

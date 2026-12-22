@@ -13,13 +13,11 @@ const (
 	installProofTimeout  = 10 * time.Second
 )
 
-// Reasons this context cannot get an install proof.
 const (
 	ProofNoLicence      = "no_licence"
 	ProofOfflineLicence = "offline_licence"
 )
 
-// ErrProofUnavailable means the licence service did not answer.
 var ErrProofUnavailable = errors.New("install proof: licence service unavailable")
 
 // ProofError is a refusal to issue an install proof.
@@ -72,7 +70,6 @@ func (s *Service) ProofBlocked(ctx context.Context) (string, error) {
 	return s.proofBlocked(st), nil
 }
 
-// InstallID returns this context's install identifier.
 func (s *Service) InstallID(ctx context.Context) (string, error) {
 	id, err := s.installIdentity(ctx)
 	if err != nil {

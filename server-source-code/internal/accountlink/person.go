@@ -173,7 +173,11 @@ type LinkRequest struct {
 
 // Link exchanges the assertion and saves the person link. Errors from the store say why nothing was saved; the new grant is then revoked.
 func (s *Service) Link(ctx context.Context, req LinkRequest) error {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), linkLimit)
+	limit := linkLimit
+	if d, ok := ctx.Deadline(); ok {
+		limit = min(limit, time.Until(d))
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), limit)
 	defer cancel()
 	unlock, err := s.lock(ctx, keyLockUser+req.UserID)
 	if err != nil {
@@ -221,7 +225,6 @@ func (s *Service) recordRefusal(ctx context.Context, e store.AuditEntry, reason 
 	}
 }
 
-// NeedsLink reports whether an exchange would give the user something they do not hold.
 func (s *Service) NeedsLink(ctx context.Context, userID string) (bool, error) {
 	reason, err := s.Unavailable(ctx)
 	if err != nil || reason != "" {

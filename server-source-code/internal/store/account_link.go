@@ -12,7 +12,6 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// Account link server states.
 const (
 	AccountLinkNone      = "none"
 	AccountLinkPending   = "pending"
@@ -43,7 +42,6 @@ type AccountLinkServer struct {
 	ProofDueAt      *time.Time
 }
 
-// AccountLinkRegistration is a new server credential to store.
 type AccountLinkRegistration struct {
 	ClientID        string
 	ClientSecretEnc string
@@ -54,7 +52,6 @@ type AccountLinkRegistration struct {
 	ProofDueAt      *time.Time
 }
 
-// AccountLinkTokens is one encrypted token pair.
 type AccountLinkTokens struct {
 	Scopes           []string
 	AccessTokenEnc   string
@@ -63,7 +60,6 @@ type AccountLinkTokens struct {
 	RefreshExpiresAt time.Time
 }
 
-// AccountLinkUser is one user's person link.
 type AccountLinkUser struct {
 	UserID       string
 	ClientID     string
@@ -80,7 +76,6 @@ type AccountLinkExpect struct {
 	PortalSubject *string
 }
 
-// AccountLinkRevocation is a grant waiting to be revoked.
 type AccountLinkRevocation struct {
 	ID        int64
 	ClientID  string
@@ -90,12 +85,10 @@ type AccountLinkRevocation struct {
 	CreatedAt time.Time
 }
 
-// AccountLinkStore reads and writes one context's account link tables.
 type AccountLinkStore struct {
 	db database.DBProvider
 }
 
-// NewAccountLinkStore creates an account link store.
 func NewAccountLinkStore(db database.DBProvider) *AccountLinkStore {
 	return &AccountLinkStore{db: db}
 }
@@ -113,7 +106,6 @@ func (s *AccountLinkStore) tx(ctx context.Context, fn func(*db.Queries) error) e
 	return tx.Commit(ctx)
 }
 
-// Server returns the server link, or a "none" link when there is no row.
 func (s *AccountLinkStore) Server(ctx context.Context) (*AccountLinkServer, error) {
 	r, err := s.db.DB(ctx).Queries.GetAccountLinkServer(ctx)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -153,14 +145,12 @@ func (s *AccountLinkStore) SaveRegistration(ctx context.Context, expectedRevisio
 	})
 }
 
-// RecordServerOK notes a successful proof or read for clientID.
 func (s *AccountLinkStore) RecordServerOK(ctx context.Context, clientID, company string, proofDueAt *time.Time) error {
 	return s.db.DB(ctx).Queries.RecordAccountLinkServerOK(ctx, db.RecordAccountLinkServerOKParams{
 		ProofDueAt: pgtime.FromPtr(proofDueAt), Company: nilIfEmpty(company), Now: pgtime.Now(), ClientID: clientID,
 	})
 }
 
-// RecordServerError stores a short error code.
 func (s *AccountLinkStore) RecordServerError(ctx context.Context, code string) error {
 	return s.db.DB(ctx).Queries.RecordAccountLinkServerError(ctx, db.RecordAccountLinkServerErrorParams{LastError: code, Now: pgtime.Now()})
 }
@@ -207,7 +197,6 @@ func (s *AccountLinkStore) CheckCluster(ctx context.Context, current string, aud
 	return err == nil, err
 }
 
-// Link returns the user's person link, or nil.
 func (s *AccountLinkStore) Link(ctx context.Context, userID string) (*AccountLinkUser, error) {
 	r, err := s.db.DB(ctx).Queries.GetAccountLinkUser(ctx, userID)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -300,7 +289,6 @@ func (s *AccountLinkStore) QueueRevocation(ctx context.Context, clientID, userID
 	return s.db.DB(ctx).Queries.AddAccountLinkOutboxGrant(ctx, db.AddAccountLinkOutboxGrantParams{ClientID: clientID, UserID: userID, TokenEnc: tokenEnc})
 }
 
-// DueRevocations lists the outbox rows to send now.
 func (s *AccountLinkStore) DueRevocations(ctx context.Context, limit int32) ([]AccountLinkRevocation, error) {
 	rows, err := s.db.DB(ctx).Queries.ListAccountLinkOutboxDue(ctx, db.ListAccountLinkOutboxDueParams{Now: pgtime.Now(), MaxRows: limit})
 	if err != nil {
@@ -313,12 +301,10 @@ func (s *AccountLinkStore) DueRevocations(ctx context.Context, limit int32) ([]A
 	return out, nil
 }
 
-// RetryRevocation counts an attempt and sets the next one.
 func (s *AccountLinkStore) RetryRevocation(ctx context.Context, id int64, next time.Time) error {
 	return s.db.DB(ctx).Queries.RetryAccountLinkOutbox(ctx, db.RetryAccountLinkOutboxParams{NextAttemptAt: pgtime.From(next), ID: id})
 }
 
-// DropRevocation removes one outbox row.
 func (s *AccountLinkStore) DropRevocation(ctx context.Context, id int64) error {
 	return s.db.DB(ctx).Queries.DeleteAccountLinkOutbox(ctx, id)
 }

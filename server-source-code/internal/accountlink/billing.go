@@ -18,11 +18,9 @@ const (
 	keyBilling   = "acctlink:billing:"
 	keyViewed    = "acctlink:viewed:"
 
-	// MaxBillingPage is the last page that can be asked for.
 	MaxBillingPage = 500
 )
 
-// BillingView is the answer of GET /account-link/billing.
 type BillingView struct {
 	Billing
 	AsOf  time.Time `json:"as_of"`
@@ -169,7 +167,6 @@ func (s *Service) fetchBilling(ctx context.Context, install, userID string, page
 	return nil, s.observe(ctx, err)
 }
 
-// RecordBillingViewed audits a billing read once per user per day.
 func (s *Service) RecordBillingViewed(ctx context.Context, userID, ip, userAgent string) {
 	day := s.now().UTC().Format("2006-01-02")
 	if s.audit == nil || !s.claim(ctx, keyViewed+day+":"+userID, 25*time.Hour) {

@@ -43,7 +43,6 @@ const (
 	codeInvalidAnswer      = "invalid_answer"
 )
 
-// ErrUnavailable means the portal did not give a usable answer.
 var ErrUnavailable = errors.New("account link: the portal is not answering")
 
 // APIError is a refusal by the portal. The portal's own description is dropped on purpose.
@@ -277,7 +276,6 @@ func (c *client) revoke(ctx context.Context, cred credential, token string) erro
 	return c.postForm(ctx, "/oauth/revoke", cred, url.Values{"token": {token}}, nil)
 }
 
-// Billing is one page of the portal's billing answer.
 type Billing struct {
 	Card        *BillingCard     `json:"card"`
 	DirectDebit bool             `json:"direct_debit"`
@@ -288,7 +286,6 @@ type Billing struct {
 	Total       int              `json:"total"`
 }
 
-// BillingCard is the card on file.
 type BillingCard struct {
 	Brand    string `json:"brand"`
 	Last4    string `json:"last4"`
@@ -297,7 +294,6 @@ type BillingCard struct {
 	Status   string `json:"status"`
 }
 
-// BillingPlan is the paid service, absent on Cloud Free.
 type BillingPlan struct {
 	Name     string  `json:"name"`
 	RenewsOn *string `json:"renews_on"`

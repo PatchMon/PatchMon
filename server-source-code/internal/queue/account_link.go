@@ -21,8 +21,7 @@ const (
 	TypeAccountLinkOutbox = "account-link-outbox"
 	// TypeAccountLinkContext runs one of the two for one context.
 	TypeAccountLinkContext = "account-link-context"
-	// QueueAccountLink is the queue for account link tasks.
-	QueueAccountLink = "account-link"
+	QueueAccountLink       = "account-link"
 
 	accountLinkSpread        = time.Hour
 	accountLinkOutboxMinutes = 5
@@ -55,7 +54,6 @@ type AccountLinkHandler struct {
 	now       func() time.Time
 }
 
-// NewAccountLinkHandler creates the account link handler.
 func NewAccountLinkHandler(defaultDB *database.DB, poolCache *hostctx.PoolCache, worker AccountLinkWorker, queue TaskEnqueuer, log *slog.Logger) *AccountLinkHandler {
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
@@ -63,7 +61,6 @@ func NewAccountLinkHandler(defaultDB *database.DB, poolCache *hostctx.PoolCache,
 	return &AccountLinkHandler{defaultDB: defaultDB, poolCache: poolCache, worker: worker, queue: queue, log: log, now: time.Now}
 }
 
-// ProcessTask implements asynq.Handler.
 func (h *AccountLinkHandler) ProcessTask(ctx context.Context, t *asynq.Task) error {
 	if h.worker == nil || h.poolCache == nil {
 		return nil

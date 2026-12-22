@@ -58,7 +58,6 @@ type accountLinkAudit interface {
 	Record(ctx context.Context, e store.AuditEntry) error
 }
 
-// AccountLinkHandler serves /account-link and links a user after a portal sign-in.
 type AccountLinkHandler struct {
 	links       accountLinkService
 	portal      *PortalHandoffHandler
@@ -106,7 +105,6 @@ func (h *AccountLinkHandler) RequireServed(next http.Handler) http.Handler {
 	})
 }
 
-// Status handles GET /account-link/status.
 func (h *AccountLinkHandler) Status(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	if h.multi && hostctx.TenantHostKey(ctx) == "" {
@@ -168,7 +166,6 @@ func validConfirmEmail(v string) bool {
 	return err == nil && a.Address == v && len(v) <= accountLinkEmailMax
 }
 
-// CloudStart handles POST /account-link/cloud/start.
 func (h *AccountLinkHandler) CloudStart(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	entry := hostctx.EntryFromContext(ctx)
@@ -344,7 +341,6 @@ func (h *AccountLinkHandler) checkPerson(ctx context.Context, user *models.User,
 	return "confirm_person", nil
 }
 
-// Billing handles GET /account-link/billing.
 func (h *AccountLinkHandler) Billing(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	reason, err := h.links.Unavailable(ctx)
@@ -468,7 +464,6 @@ func (h *PortalHandoffHandler) handoffURL(ctx context.Context, state string) (st
 	return target.String(), nil
 }
 
-// WithAccountLink links users to the client portal after they sign in through it.
 func (h *PortalHandoffHandler) WithAccountLink(l *AccountLinkHandler) *PortalHandoffHandler {
 	h.accountLink = l
 	return h
