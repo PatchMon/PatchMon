@@ -8,6 +8,7 @@ import {
 import PlanPageTitle from "../../components/licence/PlanPageTitle";
 import PortalButton from "../../components/licence/PortalButton";
 import PurchaseWait from "../../components/licence/PurchaseWait";
+import RefusedRenewalNotice from "../../components/licence/RefusedRenewalNotice";
 import RegisterAction from "../../components/licence/RegisterAction";
 import { useToast } from "../../contexts/ToastContext";
 import { useLicenceAccount } from "../../hooks/useLicenceAccount";
@@ -99,7 +100,7 @@ const SettingsBilling = () => {
 		if (cloud && !settings.billing_portal) {
 			return <PaymentProviderCard />;
 		}
-		if (cloud && entitlements.plan === "cloud_free") {
+		if (!account.refused && cloud && entitlements.plan === "cloud_free") {
 			return packsCard("Add packs");
 		}
 		if (account.unregistered) {
@@ -109,7 +110,7 @@ const SettingsBilling = () => {
 				</Card>
 			);
 		}
-		if (!cloud && entitlements.plan === COMMUNITY_PLAN) {
+		if (!account.refused && !cloud && entitlements.plan === COMMUNITY_PLAN) {
 			return packsCard("Buy packs");
 		}
 		return (
@@ -143,6 +144,7 @@ const SettingsBilling = () => {
 	return (
 		<div className="flex flex-col gap-6">
 			<PlanPageTitle title="Billing" account={account} />
+			<RefusedRenewalNotice account={account} />
 			<PurchaseWait wait={wait} />
 			{billingCard()}
 			{entitlements && !account.settingsLoading && (

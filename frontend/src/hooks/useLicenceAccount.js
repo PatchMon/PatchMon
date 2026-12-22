@@ -9,6 +9,7 @@ import {
 	isInactiveState,
 	isRunningTrial,
 	lapsedLicence,
+	refusedRenewal,
 } from "../utils/licenceDisplay";
 import { isUnregistered, portalLink } from "../utils/portalLinks";
 
@@ -42,7 +43,8 @@ export const useLicenceAccount = () => {
 			installId: status?.install?.install_id,
 		});
 
-	const lapsed = cloud ? null : lapsedLicence(status);
+	const refused = refusedRenewal(status);
+	const lapsed = cloud || refused ? null : lapsedLicence(status);
 
 	return {
 		settings,
@@ -51,8 +53,10 @@ export const useLicenceAccount = () => {
 		cloud,
 		unregistered: isUnregistered({ cloud, state }),
 		inactive: !cloud && isInactiveState(state),
+		refused,
 		lapsed,
-		trialCanBuy: !cloud && (lapsed === "trial" || isRunningTrial(status)),
+		trialCanBuy:
+			!cloud && !refused && (lapsed === "trial" || isRunningTrial(status)),
 		canManageLicence,
 		canManageBilling,
 		canUseSupport,

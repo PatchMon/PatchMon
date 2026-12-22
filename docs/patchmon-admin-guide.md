@@ -471,7 +471,17 @@ A licence can also turn **Read-only** before its term ends, for example when the
 
 When the licence is **Not valid**, no plan is marked as yours in **Compare plans**.
 
-Under the status bar: the customer, the term end (not on a Community plan licence, which does not end), how long the current copy is valid and when it was last checked, the grace period left, the support your plan includes, in the same words as the [Support](#support-page) page (**Community support** when it has no paid support) and the end of your licence key. Other licence limits, such as **macOS agents** on a licence without the shared allowance, show as tiles. Warnings about the licence appear here too, including the over-limit notice: when the shared allowance is exceeded, the page says "Hosts with CVE scanning or macOS are over your licence's allowance: extra hosts aren't scanned. Add a pack to cover more." with a link to the PatchMon client portal.
+**Suspended or revoked licences.** When the licence service refuses to renew a licence because it is suspended or revoked, the **Licence**, **Billing** and **Support** pages say so at the top, and **Suspended** or **Revoked** replaces the status or the name of your plan. Only users with `can_manage_license` see this. The notice gives the date PRO features stay on until, or says that they have stopped. Core features carry on, and nothing is deleted.
+
+| Notice | Button |
+|---|---|
+| **Your licence is suspended** | **Open the portal**, where you can check your account |
+| **Your licence has been revoked**, on your own server | **Get a new licence**, which opens the client portal in the same tab |
+| **Your licence has been revoked**, on PatchMon Cloud | **Open the portal** |
+
+PatchMon Cloud accounts still paid by card through our previous payment provider see **Raise a request** instead. While the notice shows, the Licence page offers no other purchase. PatchMon asks the licence service again about once a day, and the notice goes when a renewal succeeds. On your own server, **Refresh licence now** asks straight away.
+
+Under the status bar: the customer, the term end (not on a Community plan licence, which does not end), how long the current copy is or was valid and when it was last checked, the grace period left, the support your plan includes, in the same words as the [Support](#support-page) page (**Community support** when it has no paid support) and the end of your licence key. Other licence limits, such as **macOS agents** on a licence without the shared allowance, show as tiles. Warnings about the licence appear here too, including the over-limit notice: when the shared allowance is exceeded, the page says "Hosts with CVE scanning or macOS are over your licence's allowance: extra hosts aren't scanned. Add a pack to cover more." with a link to the PatchMon client portal.
 
 **Unlock security on 25 hosts for free** (Community and Community Registered). Registering the server for free unlocks CVE scanning and the macOS agent on 25 hosts; patching stays free on unlimited hosts. On Community the button is **Register free**. On Community Registered it is **Add packs**, which opens the client portal in a new tab, where you can buy packs of 10 hosts.
 
@@ -527,6 +537,7 @@ Shows the name of your plan beside the page title, and the buttons for it. Price
 | Community Registered | **Buy packs** |
 | Any other self-hosted licence | **Open in portal**, **Payment methods** and **Invoices**. During a trial, users who also have `can_manage_license` see **Buy PRO** as well |
 | A licence that is read-only or not valid | The label **Licence not active**, with the same three buttons. When a trial's term has ended, users who also have `can_manage_license` see **Buy PRO** as well |
+| A suspended or revoked licence, for users with `can_manage_license` | A notice (see [Licence](#licence)), with **Open in portal**, **Payment methods** and **Invoices** |
 | Cloud Free | **Add packs** |
 | Any other Cloud plan | **Open in portal**, **Payment methods** and **Invoices** |
 
@@ -571,7 +582,6 @@ Shows the name of your plan beside the page title, and what support it includes.
 | PRO without paid support, and trials on your own server | Locked |
 | Standard support (self-hosted) | **Standard Support, 6 tickets a year** |
 | Priority support | **Priority Support, unlimited tickets, 4-hour response in business hours** |
-| MSP without Priority support | **Unlimited support tickets** |
 | Cloud trial | **Unlimited support tickets**. If the workspace moves to Cloud Free when the trial ends, it has 6 a year |
 | Cloud Free | **6 support tickets a year, best effort** |
 | Cloud paid | **Unlimited support tickets, 1 business day response** |

@@ -1,3 +1,4 @@
+import { formatRelativeTime } from "./api";
 import { licenseErrorText } from "./license";
 
 export const TRIAL_WARNING_DAYS = 7;
@@ -18,8 +19,29 @@ export const formatLicenceDate = (value) => {
 export const trialDaysLeft = (status) =>
 	status?.days_left?.term ?? status?.days_left?.document ?? null;
 
+const REFUSED_LABELS = { suspended: "Suspended", revoked: "Revoked" };
+
+export const refusedRenewal = (status) => {
+	const refused = status?.refused_renewal;
+	return Object.hasOwn(REFUSED_LABELS, refused?.reason ?? "")
+		? { ...refused, label: REFUSED_LABELS[refused.reason] }
+		: null;
+};
+
+export const refusedRenewalText = ({ features_active, features_end }) => {
+	const end = formatLicenceDate(features_end);
+	if (features_active) {
+		return end
+			? `PRO features stay on until ${end}. Core features carry on after that, and nothing is deleted.`
+			: "PRO features are still on. Core features carry on, and nothing is deleted.";
+	}
+	return `PRO features ${end ? `stopped on ${end}` : "have stopped"}. Core features carry on, and nothing has been deleted.`;
+};
+
 export const statusBadge = (status) => {
 	if (!status) return null;
+	const refused = refusedRenewal(status);
+	if (refused) return { label: refused.label, className: "badge-danger" };
 	if (status.trial && (status.state === "active" || status.state === "grace")) {
 		const left = trialDaysLeft(status);
 		return {
@@ -79,6 +101,36 @@ const termEndTime = (licence) => {
 	return end > 0 ? end : null;
 };
 
+export const licenceDates = (status) => {
+	const licence = status?.licence;
+	const lines = [];
+	const end = termEndTime(licence);
+	if (end !== null && licence.plan !== "community") {
+		const date = formatLicenceDate(end);
+		const left = status.days_left?.term;
+		lines.push(
+			end <= Date.now()
+				? `Licence term ended ${date}`
+				: `Licence term ends ${date}${left == null ? "" : ` (${daysText(left)} left)`}`,
+		);
+	}
+	const copyEnd = Date.parse(licence?.expires);
+	if (copyEnd > 0 && status.state !== "invalid") {
+		const online = licence.mode === "online";
+		const date = formatLicenceDate(copyEnd);
+		const checked =
+			online && status.online?.last_ok
+				? ` Last checked ${formatRelativeTime(status.online.last_ok)}.`
+				: "";
+		const text =
+			copyEnd <= Date.now()
+				? `This copy was valid until ${date}.`
+				: `This copy is valid until ${date}${online && !refusedRenewal(status) ? " and renews daily" : ""}.`;
+		lines.push(`${text}${checked}`);
+	}
+	return lines;
+};
+
 const termEnded = (licence) => {
 	const end = termEndTime(licence);
 	return end !== null && end <= Date.now();
@@ -114,6 +166,7 @@ const trialEndText = (status, end) => {
 
 export const noticeText = (status, notice) => {
 	if (notice?.code !== "term_ending") return notice?.message;
+	if (refusedRenewal(status)) return null;
 	if (!isUsableState(status.state) || status.licence?.plan === "community") {
 		return null;
 	}
@@ -143,6 +196,7 @@ export const lapsedLicence = (status) => {
 
 export const statusSummary = (status) => {
 	const licence = status?.licence;
+	if (refusedRenewal(status) && status.state !== "invalid") return null;
 	switch (status?.state) {
 		case "unlicensed":
 			return "Every core feature is free. A licence adds PRO modules.";
@@ -208,6 +262,8 @@ export const overLimitNotice = (status, limits) => {
 	return { text: parts.join(" "), licenceLink: external };
 };
 
+export const countText = (n) => Number(n).toLocaleString("en-GB");
+
 export const visibleLimits = (limits) =>
 	(limits ?? []).filter(
 		(l) => l?.label && (l.flag || l.limit != null || l.used != null),
@@ -215,11 +271,13 @@ export const visibleLimits = (limits) =>
 
 export const limitValueText = (limit) =>
 	limit.used == null && limit.limit != null
-		? `${limit.limit}`
+		? countText(limit.limit)
 		: usageText(limit.used, limit.limit);
 
 export const usageText = (used, limit) =>
-	limit == null ? `${used ?? 0}` : `${used ?? 0} / ${limit}`;
+	limit == null
+		? countText(used ?? 0)
+		: `${countText(used ?? 0)} / ${countText(limit)}`;
 
 export const moduleStateBadge = (state) => {
 	if (state === "active") return { label: "On", className: "badge-success" };
@@ -249,8 +307,6 @@ export const sourceLabel = (source, mode) => {
 };
 
 export const flagText = (limit) => ((limit?.limit ?? 0) > 0 ? "On" : "Off");
-
-export const countText = (n) => Number(n).toLocaleString("en-GB");
 
 export const poolIncludedText = (pool) => {
 	if (pool.included != null)

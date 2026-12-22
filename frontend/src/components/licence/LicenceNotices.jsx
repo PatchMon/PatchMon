@@ -1,9 +1,11 @@
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useLocation } from "react-router-dom";
 import { useAuth } from "../../contexts/AuthContext";
 import { useToast } from "../../contexts/ToastContext";
+import { licenseStatusQuery } from "../../queries/pageQueries";
+import { refusedRenewal } from "../../utils/licenceDisplay";
 import {
 	LICENCE_SETTINGS_PATH,
 	LICENSE_MODULE_REQUIRED_EVENT,
@@ -85,12 +87,38 @@ export const useLicenseModuleRequired = () => {
 	}, [queryClient, toast]);
 };
 
+const REFUSED_NOTICE_PATHS = [
+	LICENCE_SETTINGS_PATH,
+	"/settings/billing",
+	"/settings/support",
+];
+
+const useRefusedNoticeShown = (enabled) => {
+	const { data: status, isPending } = useQuery({
+		...licenseStatusQuery,
+		enabled,
+	});
+	if (!enabled) return false;
+	return (
+		isPending ||
+		(Boolean(refusedRenewal(status)) &&
+			!status.flags?.includes("clock_rollback"))
+	);
+};
+
 export const LicenceBanner = () => {
 	const { canManageLicense, entitlements } = useAuth();
 	const [dismissed, setDismissed] = useState(readDismissed);
+	const { pathname } = useLocation();
 	const banner = entitlements?.banner;
+	const covered = useRefusedNoticeShown(
+		canManageLicense() &&
+			Boolean(banner?.message) &&
+			["grace", "read_only"].includes(entitlements?.state) &&
+			REFUSED_NOTICE_PATHS.includes(pathname),
+	);
 
-	if (!canManageLicense() || !banner?.message) return null;
+	if (!canManageLicense() || !banner?.message || covered) return null;
 	if (dismissed === banner.message) return null;
 
 	const danger = banner.level === "danger";

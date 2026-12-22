@@ -10,6 +10,7 @@ import {
 import PlanPageTitle from "../../components/licence/PlanPageTitle";
 import PortalButton from "../../components/licence/PortalButton";
 import PurchaseWait from "../../components/licence/PurchaseWait";
+import RefusedRenewalNotice from "../../components/licence/RefusedRenewalNotice";
 import SupportTickets from "../../components/support/SupportTickets";
 import { LockedCard } from "../../components/support/TicketsCard";
 import { useLicenceAccount } from "../../hooks/useLicenceAccount";
@@ -104,6 +105,9 @@ const SettingsSupport = () => {
 		if (!entitlements || !supportQuery.data || account.settingsLoading) {
 			return <LicencePageLoading />;
 		}
+		if (account.inactive && account.refused) {
+			return <LockedCard text="Support tickets need an active licence." />;
+		}
 		if (account.inactive) {
 			const text =
 				"Your licence isn't active on this server. Any support it includes comes back when it is.";
@@ -158,6 +162,7 @@ const SettingsSupport = () => {
 	return (
 		<div className="flex flex-col gap-6">
 			<PlanPageTitle title="Support" account={account} />
+			<RefusedRenewalNotice account={account} />
 			<PurchaseWait wait={wait} />
 			{requests()}
 			<HelpLinks />

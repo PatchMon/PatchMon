@@ -34,6 +34,7 @@ import PlanComparison, {
 } from "../../components/licence/PlanComparison";
 import PortalButton from "../../components/licence/PortalButton";
 import PurchaseWait from "../../components/licence/PurchaseWait";
+import RefusedRenewalNotice from "../../components/licence/RefusedRenewalNotice";
 import ModalPortal from "../../components/ui/ModalPortal";
 import SegmentedControl from "../../components/ui/SegmentedControl";
 import StatPill, { statPillGridClass } from "../../components/ui/StatPill";
@@ -47,7 +48,7 @@ import { useToast } from "../../contexts/ToastContext";
 import { useLicenceAccount } from "../../hooks/useLicenceAccount";
 import { usePurchaseWait } from "../../hooks/usePurchaseWait";
 import { licenseEntitlementsQuery } from "../../queries/pageQueries";
-import { formatRelativeTime, licenseAPI } from "../../utils/api";
+import { licenseAPI } from "../../utils/api";
 import {
 	COMMUNITY_OFFER_TEXT,
 	COMMUNITY_OFFER_TITLE,
@@ -78,6 +79,7 @@ import {
 	formatLicenceDate,
 	isInactiveState,
 	isUsableState,
+	licenceDates,
 	licenceLabelClass,
 	limitValueText,
 	moduleSourceText,
@@ -86,6 +88,7 @@ import {
 	overLimitNotice,
 	poolIncludedText,
 	poolUsageText,
+	refusedRenewal,
 	sourceLabel,
 	statusBadge,
 	statusSummary,
@@ -302,10 +305,7 @@ const StatusDetails = ({
 }) => {
 	const licence = status.licence;
 	const summary = statusSummary(status);
-	const community = licence?.plan === "community";
 	const displayLabel = licence ? licenceLabel(licence.label, licence.plan) : "";
-	const termEnd = community ? null : formatLicenceDate(licence?.term_end);
-	const documentEnd = formatLicenceDate(licence?.expires);
 	const supportText = licence
 		? supportAccess(
 				{
@@ -316,7 +316,6 @@ const StatusDetails = ({
 				status.support_tier,
 			).text
 		: null;
-	const lastChecked = status.online?.last_ok;
 	const planLine = licence
 		? [licence.plan && `${planName(licence.plan)} plan`, licence.customer]
 				.filter(Boolean)
@@ -347,23 +346,9 @@ const StatusDetails = ({
 				)
 			)}
 			{summary && <p>{summary}</p>}
-			{termEnd && (
-				<p>
-					Licence term ends {termEnd}
-					{status.days_left?.term != null &&
-						` (${daysText(status.days_left.term)} left)`}
-				</p>
-			)}
-			{documentEnd && status.state !== "invalid" && (
-				<p>
-					{licence?.mode === "online"
-						? `This copy is valid until ${documentEnd} and renews daily.`
-						: `This copy is valid until ${documentEnd}.`}
-					{licence?.mode === "online" &&
-						lastChecked &&
-						` Last checked ${formatRelativeTime(lastChecked)}.`}
-				</p>
-			)}
+			{licenceDates(status).map((line) => (
+				<p key={line}>{line}</p>
+			))}
 			{withExtras && status.days_left?.grace != null && (
 				<p>Grace left: {daysText(status.days_left.grace)}</p>
 			)}
@@ -417,7 +402,7 @@ const StatusCard = ({ status, cloud, onRelease, releasing }) => {
 	const [copied, setCopied] = useState(false);
 	const badge = statusBadge(status);
 	const licence = status.licence;
-	const flags = status.flags ?? [];
+	const flags = refusedRenewal(status) ? [] : (status.flags ?? []);
 	const mode = sourceLabel(status.source, licence?.mode);
 	const installId = status.install?.install_id;
 	const seats = status.seats ?? {};
@@ -460,9 +445,11 @@ const StatusCard = ({ status, cloud, onRelease, releasing }) => {
 					</Notice>
 				))}
 
-			{(status.online?.notices ?? []).map((notice) => (
-				<Notice key={notice.code}>{notice.message}</Notice>
-			))}
+			{(status.online?.notices ?? [])
+				.filter((n) => !refusedRenewal(status) || n.code !== "term_ending")
+				.map((n) => (
+					<Notice key={n.code}>{n.message}</Notice>
+				))}
 
 			<div className={statPillGridClass(pillCount)}>
 				<LicenceTile
@@ -621,7 +608,7 @@ const StatusBar = ({
 	const licensed =
 		isInactiveState(status.state) ||
 		(status.state !== "unlicensed" && Boolean(licence));
-	const flags = status.flags ?? [];
+	const flags = refusedRenewal(status) ? [] : (status.flags ?? []);
 	const mode = sourceLabel(status.source, licence?.mode);
 	const installId = status.install?.install_id;
 	const seats = status.seats ?? {};
@@ -1364,8 +1351,10 @@ const SettingsLicence = () => {
 			toast.success("Licence refreshed");
 			invalidate();
 		},
-		onError: (err) =>
-			toast.error(licenseErrorMessage(err, "Could not refresh the licence")),
+		onError: (err) => {
+			toast.error(licenseErrorMessage(err, "Could not refresh the licence"));
+			invalidate();
+		},
 	});
 
 	const refreshing = useIsMutating({ mutationKey: LICENSE_REFRESH_KEY }) > 0;
@@ -1491,6 +1480,7 @@ const SettingsLicence = () => {
 		return (
 			<div className="flex flex-col gap-6">
 				<PageHeader actions={refreshButton} />
+				<RefusedRenewalNotice account={account} />
 				<PurchaseWait wait={wait} />
 				<StatusCard
 					status={viewStatus}
@@ -1498,7 +1488,7 @@ const SettingsLicence = () => {
 					onRelease={handleRelease}
 					releasing={release.isPending}
 				/>
-				{canAddCloudPacks && (
+				{canAddCloudPacks && !account.refused && (
 					<PacksCard
 						hosts={status.seats?.max_hosts ?? CLOUD_FREE_HOSTS}
 						href={account.linkTo("addPacks")}
@@ -1515,7 +1505,7 @@ const SettingsLicence = () => {
 	const buy = () =>
 		startSignup(portalBase, status.install?.install_id, installUsage(status));
 	const plan = currentPlan(status);
-	const offers = !isInactiveState(status.state);
+	const offers = !isInactiveState(status.state) && !account.refused;
 	const signupAction = (label, primary) => ({
 		label,
 		primary,
@@ -1549,6 +1539,8 @@ const SettingsLicence = () => {
 	return (
 		<div className="flex flex-col gap-6">
 			<PageHeader actions={refreshButton} />
+
+			<RefusedRenewalNotice account={account} />
 
 			<PurchaseWait wait={wait} />
 
