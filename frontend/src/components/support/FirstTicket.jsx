@@ -45,17 +45,23 @@ const Failure = ({ failure }) =>
 		</div>
 	);
 
-const SendCode = ({ joining, waitMs, primary, children }) => (
-	<button
-		type="button"
-		onClick={joining.sendCode}
-		disabled={joining.busy !== null || waitMs > 0}
-		className={`${primary ? "btn-primary" : "btn-outline"} inline-flex min-h-[44px] w-fit items-center gap-2`}
-	>
-		{joining.busy === "send" && <Spinner />}
-		{children}
-	</button>
-);
+const SendCode = ({ joining, waitMs, primary, children }) => {
+	const pausedMs = useDeadline(joining.sendFailure?.until ?? 0);
+	return (
+		<>
+			<Failure failure={joining.sendFailure} />
+			<button
+				type="button"
+				onClick={joining.sendCode}
+				disabled={joining.busy !== null || waitMs > 0 || pausedMs > 0}
+				className={`${primary ? "btn-primary" : "btn-outline"} inline-flex min-h-[44px] w-fit items-center gap-2`}
+			>
+				{joining.busy === "send" && <Spinner />}
+				{children}
+			</button>
+		</>
+	);
+};
 
 const CodeForm = ({ joining, waitMs }) => {
 	const id = useId();
@@ -75,7 +81,9 @@ const CodeForm = ({ joining, waitMs }) => {
 			input.current?.focus();
 			return;
 		}
-		if (!(await joining.confirm(code))) setCode("");
+		if (await joining.confirm(code)) return;
+		setCode("");
+		input.current?.focus();
 	};
 	return (
 		<form

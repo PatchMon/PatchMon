@@ -1036,13 +1036,6 @@ const UsersTab = () => {
 					}
 					onUnlinkPortal={unlinkPortalMutation.mutateAsync}
 					isUnlinkingPortal={unlinkPortalMutation.isPending}
-					onEmailConfirmed={(userId) =>
-						setEditingUser((current) =>
-							current?.id === userId
-								? { ...current, email_confirmable: false }
-								: current,
-						)
-					}
 					roles={roles}
 				/>
 			)}
@@ -1478,7 +1471,6 @@ const EditUserModal = ({
 	canUnlinkPortal,
 	onUnlinkPortal,
 	isUnlinkingPortal,
-	onEmailConfirmed,
 	roles,
 }) => {
 	const confirm = useConfirm();
@@ -1895,11 +1887,7 @@ const EditUserModal = ({
 			)}
 
 			{user.email_confirmable === true && (
-				<ConfirmUserEmail
-					user={user}
-					onConfirmed={onEmailConfirmed}
-					onStale={onClose}
-				/>
+				<ConfirmUserEmail user={user} onStale={onClose} />
 			)}
 
 			{canUnlinkPortal && (user.portal_linked || portalRelinkUntil) && (

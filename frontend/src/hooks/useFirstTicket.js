@@ -5,10 +5,10 @@ import { browserView } from "../utils/accountLink";
 import { supportEnrolmentAPI } from "../utils/api";
 import { joinFailure } from "../utils/firstTicket";
 import {
+	cancelSendNow,
 	draftKey,
 	isUnsent,
 	moveDraft,
-	readDraft,
 	writeDraft,
 } from "../utils/ticketDrafts";
 import { useDraft } from "./useTicketSend";
@@ -20,7 +20,7 @@ const stageOf = ({ failure, linked }, enrolment) => {
 	return enrolment?.status === "enrolling" ? "code" : "offer";
 };
 
-export const useFirstTicket = (link, { writing, open }) => {
+export const useFirstTicket = (link, { writing }) => {
 	const queryClient = useQueryClient();
 	const { userId, status, view, connectedAs, newcomer, refetchStatus } = link;
 	const me = status?.me;
@@ -28,14 +28,16 @@ export const useFirstTicket = (link, { writing, open }) => {
 	const state = saved.owner === newcomer ? saved : {};
 	const running = useRef(false);
 
+	const denied = state.failure?.denied === true;
+	// A refusal stays on screen, although the answers read after it no longer offer a code.
 	const offered =
 		status?.available === true &&
-		me?.can_enrol === true &&
+		(denied || me?.can_enrol === true) &&
 		status.server?.status !== "copied" &&
 		browserView(me) !== "other_address" &&
 		view !== "tickets" &&
 		!link.locked &&
-		link.cover.data?.joins_open !== false;
+		(denied || link.cover.data?.joins_open !== false);
 	const stage = stageOf(state, me?.enrolment);
 
 	const draftId = draftKey(newcomer, "new");
@@ -43,24 +45,33 @@ export const useFirstTicket = (link, { writing, open }) => {
 	const writable = offered && !["waiting", "denied"].includes(stage);
 	const held = writing && draft.held === true && isUnsent(draft);
 
-	const settled = view === "tickets" && saved.linked === true;
+	const settled = view === "tickets" && Boolean(saved.linked || saved.failure);
 	useEffect(() => {
 		if (settled) setSaved({});
 	}, [settled]);
 
-	const openForm = useRef(open);
-	openForm.current = open;
 	const ownDraftId = draftKey(link.draftOwner, "new");
+	// Which ticket may go out by itself: only the one that waits on the page at that moment.
+	const heldNow = useRef(null);
+	useEffect(() => {
+		heldNow.current = held ? draftId : null;
+		return () => {
+			heldNow.current = null;
+		};
+	}, [held, draftId]);
+	useEffect(() => {
+		return writing ? cancelSendNow : undefined;
+	}, [writing]);
+
 	const waitingToMove = draft.meta?.first === true && isUnsent(draft);
 	useEffect(() => {
 		if (view !== "tickets" || !connectedAs || !waitingToMove) return;
-		const { sendNow } = readDraft(draftId);
 		const moved = moveDraft(draftId, ownDraftId, {
 			meta: { userId, connectedAs },
 			held: false,
+			notSent: true,
 		});
 		if (!moved) writeDraft(draftId, { sendNow: false, meta: { userId } });
-		else if (sendNow) openForm.current();
 	}, [view, connectedAs, waitingToMove, draftId, ownDraftId, userId]);
 
 	const update = (change) =>
@@ -82,22 +93,26 @@ export const useFirstTicket = (link, { writing, open }) => {
 	const run = async (step, call) => {
 		if (running.current) return false;
 		running.current = true;
-		update({ busy: step, failure: null, acted: true });
+		const failed = step === "send" ? "sendFailure" : "failure";
+		update({ busy: step, [failed]: null, acted: true });
 		try {
 			const { data } = await call();
 			if (data?.status === "linked") {
-				if (held) writeDraft(draftId, { sendNow: true });
+				if (heldNow.current === draftId) writeDraft(draftId, { sendNow: true });
 				update({ linked: true });
 			} else {
 				remember(data);
-				update({ sentTo: data.sent_to ?? null });
+				update({ sentTo: data.sent_to ?? null, failure: null });
 			}
 			await refetchStatus();
 			update({ busy: null });
 			return false;
 		} catch (error) {
 			const failure = joinFailure(error, step);
-			update({ busy: null, failure });
+			update({
+				busy: null,
+				[failure.denied ? "failure" : failed]: failure,
+			});
 			if (failure.recheck) link.recheck();
 			return failure.keepCode === true;
 		} finally {
@@ -107,12 +122,13 @@ export const useFirstTicket = (link, { writing, open }) => {
 
 	return {
 		offered,
-		loading: offered && link.cover.loading,
+		loading: offered && !denied && link.cover.loading,
 		stage,
 		enrolment: me?.enrolment,
 		canConnect: me?.can_connect === true,
 		busy: state.busy ?? null,
 		failure: state.failure ?? null,
+		sendFailure: state.sendFailure ?? null,
 		sentTo: state.sentTo ?? null,
 		acted: state.acted === true,
 		draftId,

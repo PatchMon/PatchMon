@@ -107,7 +107,9 @@ describe("waits", () => {
 				"send",
 				NOW,
 			),
-		).toMatchObject({ text: "Too many attempts. Try again in 2 minutes." });
+		).toMatchObject({
+			text: "No new code can be sent at the moment. Try again in 2 minutes.",
+		});
 	});
 });
 

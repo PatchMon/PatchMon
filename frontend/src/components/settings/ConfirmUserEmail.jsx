@@ -7,7 +7,7 @@ import { adminUsersAPI } from "../../utils/api";
 const EFFECT =
 	"This only lets them join for support tickets with an emailed code, normally without waiting for your company's main contact. It does not show them billing, and does not change how they sign in.";
 
-const ConfirmUserEmail = ({ user, onConfirmed, onStale }) => {
+const ConfirmUserEmail = ({ user, onStale }) => {
 	const confirm = useConfirm();
 	const toast = useToast();
 	const queryClient = useQueryClient();
@@ -17,7 +17,6 @@ const ConfirmUserEmail = ({ user, onConfirmed, onStale }) => {
 		onSettled: () => queryClient.invalidateQueries({ queryKey: ["users"] }),
 		onSuccess: () => {
 			toast.success(`Email confirmed for "${username}"`);
-			onConfirmed(user.id);
 		},
 		onError: (error) => {
 			if (error.response?.status === 409) {
@@ -43,6 +42,7 @@ const ConfirmUserEmail = ({ user, onConfirmed, onStale }) => {
 		});
 		if (agreed) save.mutate();
 	};
+	if (save.isSuccess) return null;
 	return (
 		<div className="border-t border-secondary-200 pt-4 dark:border-secondary-600">
 			<p className="text-sm font-medium text-secondary-700 dark:text-secondary-200">

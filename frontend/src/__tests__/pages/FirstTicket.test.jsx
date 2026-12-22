@@ -12,7 +12,7 @@ import {
 	within,
 } from "@testing-library/react";
 import { StrictMode } from "react";
-import { MemoryRouter, useLocation } from "react-router-dom";
+import { Link, MemoryRouter, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
@@ -84,6 +84,7 @@ import waitingAnswer from "../fixtures/first-ticket/confirm-waiting.json";
 import declined from "../fixtures/first-ticket/error-declined.json";
 import emailUnusable from "../fixtures/first-ticket/error-email-unusable.json";
 import expired from "../fixtures/first-ticket/error-expired.json";
+import joinsClosed from "../fixtures/first-ticket/error-joins-closed.json";
 import rateLimited from "../fixtures/first-ticket/error-rate-limited.json";
 import wrongCode from "../fixtures/first-ticket/error-wrong-code.json";
 import startAnswer from "../fixtures/first-ticket/start.json";
@@ -124,7 +125,19 @@ const cover = (over) =>
 		headers: {},
 	});
 
+const NOT_SENT = "Your ticket has not been sent yet. Press Send ticket.";
 const Place = () => <output data-testid="place">{useLocation().search}</output>;
+const Support = () => {
+	const { pathname } = useLocation();
+	return (
+		<>
+			{pathname === "/settings/support" && mocks.user && <SettingsSupport />}
+			<Link to="/elsewhere">Elsewhere</Link>
+			<Link to="/settings/support?new=1">Back</Link>
+			<Link to="/settings/support">Leave the form</Link>
+		</>
+	);
+};
 let client;
 const renderPage = (search = "") => {
 	client = new QueryClient();
@@ -132,7 +145,7 @@ const renderPage = (search = "") => {
 		<StrictMode>
 			<QueryClientProvider client={client}>
 				<MemoryRouter initialEntries={[`/settings/support${search}`]}>
-					<SettingsSupport />
+					<Support />
 					<Place />
 				</MemoryRouter>
 			</QueryClientProvider>
@@ -313,6 +326,7 @@ describe("the code", () => {
 		await press("Confirm");
 		expect(await screen.findByRole("alert")).toHaveTextContent("not right");
 		await waitFor(async () => expect(await field()).toHaveValue(""));
+		expect(await field()).toHaveFocus();
 	});
 
 	it("makes way for a new one when it is over", async () => {
@@ -345,6 +359,33 @@ describe("the code", () => {
 		expect(await field()).toHaveValue("123456");
 		expect(await button("Confirm")).toBeDisabled();
 	});
+
+	it.each([
+		["a wait that ends before the code", 120, /in 2 minutes/],
+		["a wait that outlasts the code", 7200, /after /],
+	])(
+		"still works after a new one is refused, with %s",
+		async (_n, retry_after, when) => {
+			statusIs(open(enrolling));
+			supportEnrolmentAPI.resend.mockRejectedValue(
+				refusal(429, { ...rateLimited, retry_after, code_expires_at: LATER }),
+			);
+			renderPage();
+			await typeCode("123456");
+			await press(AGAIN);
+			const alert = await screen.findByRole("alert");
+			expect(alert).toHaveTextContent(
+				/^No new code can be sent at the moment\./,
+			);
+			expect(alert).toHaveTextContent(when);
+			expect(alert).toHaveTextContent("The code you have still works");
+			expect(alert).not.toHaveTextContent("join");
+			expect(await button(AGAIN)).toBeDisabled();
+			expect(await field()).toHaveValue("123456");
+			await press("Confirm");
+			expect(await heading("Your tickets")).toBeInTheDocument();
+		},
+	);
 
 	it("offers no other code after a refusal by the main contact", async () => {
 		statusIs(open(enrolling));
@@ -472,8 +513,152 @@ describe("a ticket that is being written", () => {
 			focusManager.setFocused(true);
 		});
 		expect(await button("Send ticket")).toBeInTheDocument();
+		expect(screen.getByText(NOT_SENT)).toBeInTheDocument();
 		expect(screen.getByLabelText("Subject")).toHaveValue("Agent stops");
 		expect(supportTicketsAPI.create).not.toHaveBeenCalled();
+	});
+
+	describe("when the page is left during a slow confirm", () => {
+		let answer;
+		const start = async () => {
+			supportEnrolmentAPI.confirm.mockImplementation(
+				() =>
+					new Promise((resolve) => {
+						answer = () => {
+							statusIs(linked);
+							resolve({ data: linkedAnswer });
+						};
+					}),
+			);
+			mocks.confirm.mockResolvedValue(true);
+			const rerender = renderPage("?new=1");
+			await toCode();
+			await press("Confirm and send ticket");
+			await waitFor(() => expect(answer).toBeTruthy());
+			return rerender;
+		};
+		const pause = () => act(() => new Promise((r) => setTimeout(r, 80)));
+		beforeEach(() => {
+			answer = null;
+		});
+
+		it.each(["before", "after"])(
+			"sends nothing by itself when the answer comes %s the return",
+			async (when) => {
+				await start();
+				fireEvent.click(screen.getByRole("link", { name: "Elsewhere" }));
+				await waitFor(() =>
+					expect(screen.queryByText("Support tickets")).toBeNull(),
+				);
+				if (when === "before") await act(async () => answer());
+				fireEvent.click(screen.getByRole("link", { name: "Back" }));
+				if (when === "after") {
+					await field();
+					await act(async () => answer());
+					await act(() =>
+						client.refetchQueries({ queryKey: ["license", "account-link"] }),
+					);
+				}
+				expect(await screen.findByText(NOT_SENT)).toBeInTheDocument();
+				await pause();
+				expect(supportTicketsAPI.create).not.toHaveBeenCalled();
+				expect(screen.getByLabelText("Subject")).toHaveValue("Agent stops");
+			},
+		);
+
+		it("sends nothing when the list was opened meanwhile", async () => {
+			await start();
+			fireEvent.click(screen.getByRole("link", { name: "Leave the form" }));
+			await act(async () => answer());
+			expect(await heading("Your tickets")).toBeInTheDocument();
+			await pause();
+			expect(supportTicketsAPI.create).not.toHaveBeenCalled();
+			fireEvent.click(await screen.findByRole("link", { name: "New ticket" }));
+			expect(await screen.findByText(NOT_SENT)).toBeInTheDocument();
+			await pause();
+			expect(supportTicketsAPI.create).not.toHaveBeenCalled();
+		});
+
+		it("sends nothing after sign-out, not even for the same user", async () => {
+			const rerender = await start();
+			mocks.user = null;
+			act(() => clearTicketDrafts());
+			rerender();
+			await act(async () => answer());
+			mocks.user = { id: "u1", email: "sam@example.com" };
+			rerender();
+			await screen.findByLabelText("Subject");
+			await pause();
+			expect(supportTicketsAPI.create).not.toHaveBeenCalled();
+			expect(document.body.innerHTML).not.toContain("Agent stops");
+		});
+
+		it("sends nothing when another user signs in", async () => {
+			const rerender = await start();
+			mocks.user = { id: "u2", email: "ben@example.com" };
+			act(() => clearTicketDrafts());
+			rerender();
+			await act(async () => answer());
+			await pause();
+			expect(supportTicketsAPI.create).not.toHaveBeenCalled();
+			expect(document.body.innerHTML).not.toContain("Agent stops");
+		});
+	});
+
+	it("says that it is not sent when the answer to the code was lost", async () => {
+		supportEnrolmentAPI.confirm.mockImplementation(() => {
+			statusIs(linked);
+			return Promise.reject(new Error("Network Error"));
+		});
+		renderPage("?new=1");
+		await toCode();
+		await press("Confirm and send ticket");
+		expect(await screen.findByText(NOT_SENT)).toBeInTheDocument();
+		expect(supportTicketsAPI.create).not.toHaveBeenCalled();
+		await press("Send ticket");
+		await waitFor(() =>
+			expect(supportTicketsAPI.create).toHaveBeenCalledTimes(1),
+		);
+	});
+
+	it.each([
+		["start", SEND],
+		["confirm", "Confirm and send ticket"],
+	])(
+		"stays out of a form that cannot send it when joining closes at %s",
+		async (step, name) => {
+			supportEnrolmentAPI[step].mockImplementation(() => {
+				cover({ joins_open: false });
+				return Promise.reject(refusal(403, joinsClosed));
+			});
+			renderPage("?new=1");
+			if (step === "confirm") {
+				await toCode();
+			} else {
+				await write();
+				await press("Continue");
+			}
+			await press(name);
+			await act(() => new Promise((r) => setTimeout(r, 80)));
+			expect(supportTicketsAPI.getCover.mock.calls.length).toBeGreaterThan(1);
+			expect(
+				screen.getByText(/Your company doesn't let people join from PatchMon/),
+			).toBeInTheDocument();
+			expect(screen.queryByLabelText("Subject")).toBeNull();
+			expect(
+				screen.getByRole("region", { name: "Your ticket" }),
+			).toBeInTheDocument();
+		},
+	);
+
+	it("is only offered for copying once codes are switched off", async () => {
+		renderPage("?new=1");
+		await write();
+		statusIs({ ...none, me: { ...none.me, can_enrol: false } });
+		await act(() => client.refetchQueries({ queryKey: ["license"] }));
+		expect(await button("Connect")).toBeInTheDocument();
+		expect(screen.queryByLabelText("Subject")).toBeNull();
+		expect(await button("Copy text")).toBeInTheDocument();
 	});
 
 	it("is not sent for, or shown to, another user", async () => {

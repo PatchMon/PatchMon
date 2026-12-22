@@ -78,10 +78,7 @@ const SupportTickets = ({
 	const page = pageFrom(params.get("page"));
 	const link = useSupportTickets({ allowed: enabled, state, page, reference });
 
-	const joining = useFirstTicket(link, {
-		writing,
-		open: () => setParams({ new: "1" }, { replace: true }),
-	});
+	const joining = useFirstTicket(link, { writing });
 
 	const here = reference ?? (writing ? "new" : null);
 	const draftId = draftKey(link.draftOwner, here);
@@ -94,7 +91,11 @@ const SupportTickets = ({
 		Boolean(link.ticket.data?.ticket) ||
 		(link.view === "tickets" && !link.ticket.error);
 	const drafting =
-		!joining.offered && !link.unproven && here !== null && isUnsent(draft);
+		(link.connectedAs !== null || link.view === "tickets") &&
+		!joining.offered &&
+		!link.unproven &&
+		here !== null &&
+		isUnsent(draft);
 	const view =
 		(drafting && formShown) || link.view === "tickets"
 			? "tickets"

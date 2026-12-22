@@ -651,14 +651,15 @@ PatchMon then remembers the browser for 180 days, for tickets only. In another b
 | The page says | What to do |
 |---|---|
 | **Your company doesn't let people join from PatchMon** | Ask your main contact to add you in the client portal |
-| **Your main contact declined this request** | Ask them, if you think that is a mistake |
+| **Your main contact declined this request** | Ask them, if you think that is a mistake. You cannot ask for another code until a main contact chooses **Let them ask again** on the PatchMon page in the client portal |
 | **You already have a full account in the PatchMon portal** | Press **Continue to the portal** |
 | **We can't send a code to the email address of your PatchMon account** | Change the address in your profile, or ask an administrator to |
+| **No new code can be sent at the moment** | Try again after the time shown. A code you already have still works until it ends |
 | **Nobody else can join for your company at the moment** | Try again after the time shown, or ask your main contact to add you. The page says whether your code still works by then |
 
 **For administrators.** PatchMon records who set each email address. For an account from before this was recorded, open **Settings > Users**, click the **Edit** (pencil) icon and use **Confirm this email** if you know that the address belongs to that person. They can then normally join without waiting for the main contact. It does nothing else: it does not show them billing and does not change how they sign in. The button needs `can_manage_users`, appears only for users whose role is below yours, and never for yourself. If somebody changed the user in the meantime, nothing is confirmed: open the user again.
 
-**For the main contact.** You are told by email about everybody who joins, or asked first as described above. You approve or decline in the client portal. Somebody who joins can raise and follow their own tickets for this workspace, and can sign in to the client portal for support. Deleting their PatchMon user does not remove that access: remove it in the client portal.
+**For the main contact.** You are told by email about everybody who joins, or asked first as described above. You approve or decline in the client portal. Somebody who joins can raise and follow their own tickets for this workspace, and can sign in to the client portal for support. If somebody joins with an address that raised tickets for your company before, they can read those earlier tickets too. Deleting their PatchMon user does not remove that access: remove it in the client portal.
 
 ###### Using tickets {#using-tickets}
 

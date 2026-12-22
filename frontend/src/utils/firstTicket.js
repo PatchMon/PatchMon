@@ -59,6 +59,30 @@ const pauseReason = (error, code, codeEnds) => {
 		: "Support cannot be reached at the moment.";
 };
 
+const LONG_WAIT_SECONDS = 60 * 60;
+
+// A refused new code leaves the one before it as it was.
+const sendPaused = (error, code, now) => {
+	const seconds = retryAfterSeconds(error);
+	const until = seconds === null ? 0 : now + seconds * 1000;
+	const reason =
+		error.response.status === 429
+			? "No new code can be sent at the moment."
+			: pauseReason(error, code, 0);
+	const again =
+		seconds !== null && seconds > LONG_WAIT_SECONDS
+			? `after ${clockText(until, now)}`
+			: seconds === null
+				? "shortly"
+				: waitText(seconds);
+	const codeEnds = Date.parse(error.response.data?.code_expires_at) || 0;
+	const kept =
+		codeEnds > now
+			? ` The code you have still works until ${clockText(codeEnds, now)}.`
+			: "";
+	return { text: `${reason} Try again ${again}.${kept}`, until };
+};
+
 const paused = (error, code, now) => {
 	const seconds = retryAfterSeconds(error);
 	const until = seconds === null ? 0 : now + seconds * 1000;
@@ -114,7 +138,9 @@ export const joinFailure = (error, step, now = Date.now()) => {
 		response.status === 429 ||
 		["temporarily_unavailable", "cover_unknown"].includes(code)
 	) {
-		return paused(error, code, now);
+		return step === "send"
+			? sendPaused(error, code, now)
+			: paused(error, code, now);
 	}
 	if (Object.hasOwn(TEXT, code ?? "")) {
 		return {

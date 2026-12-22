@@ -65,6 +65,12 @@ export const subscribeDrafts = (listener) => {
 	return () => listeners.delete(listener);
 };
 
+export const cancelSendNow = () => {
+	for (const [key, draft] of [...drafts]) {
+		if (draft.sendNow) writeDraft(key, { sendNow: false });
+	}
+};
+
 // The drafts stay for the person who wrote them.
 export const stopSends = (reason) => {
 	for (const { abort } of [...drafts.values()]) abort?.abort(reason);

@@ -1,5 +1,5 @@
 import { useId } from "react";
-import { useTicketSend } from "../../hooks/useTicketSend";
+import { useDraft, useTicketSend } from "../../hooks/useTicketSend";
 import { supportTicketsAPI } from "../../utils/api";
 import {
 	coverUsage,
@@ -47,6 +47,7 @@ const NewTicket = ({
 		onViewed,
 	});
 	const { content, change, problems } = composer;
+	const { notSent } = useDraft(draftId);
 	const hold = () => {
 		const found = ticketProblems(content);
 		writeDraft(draftId, { problems: found });
@@ -61,6 +62,14 @@ const NewTicket = ({
 				<p className="text-sm text-secondary-700 dark:text-secondary-200">
 					Write your ticket first. When you press Continue, PatchMon checks that
 					it's you, and then sends it.
+				</p>
+			)}
+			{notSent && !onHold && !composer.sending && !composer.error && (
+				<p
+					role="status"
+					className="text-sm font-medium text-secondary-900 dark:text-white"
+				>
+					Your ticket has not been sent yet. Press Send ticket.
 				</p>
 			)}
 			<ComposerForm

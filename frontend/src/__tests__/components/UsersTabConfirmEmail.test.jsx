@@ -93,6 +93,7 @@ it("says what it does, asks, and sends the address that was shown", async () => 
 		/Does a@x\.test belong to "alice"\? This only lets them join for support tickets/,
 	);
 	await waitFor(() => expect(screen.queryByRole("button", BUTTON)).toBeNull());
+	expect(screen.getByDisplayValue("typed@x.test")).toBeInTheDocument();
 	expect(mocks.toast.success).toHaveBeenCalledWith(
 		'Email confirmed for "alice"',
 	);
