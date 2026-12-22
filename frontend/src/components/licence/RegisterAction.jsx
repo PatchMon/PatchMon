@@ -27,22 +27,26 @@ const RegisterAction = ({ account, label }) => {
 			/>
 		);
 	}
-	return (
+	const signup = () =>
+		startSignup(
+			portalBaseURL(settings),
+			status.install.install_id,
+			installUsage(status),
+		);
+	return [
+		{ label, className: "btn-primary" },
+		{ label: "See prices", className: "btn-outline" },
+	].map((button) => (
 		<button
+			key={button.label}
 			type="button"
-			onClick={() =>
-				startSignup(
-					portalBaseURL(settings),
-					status.install.install_id,
-					installUsage(status),
-				)
-			}
+			onClick={signup}
 			disabled={!status?.install?.install_id}
-			className="btn-primary min-h-[44px] w-fit disabled:opacity-50 disabled:cursor-not-allowed"
+			className={`${button.className} min-h-[44px] w-fit disabled:opacity-50 disabled:cursor-not-allowed`}
 		>
-			{label}
+			{button.label}
 		</button>
-	);
+	));
 };
 
 export default RegisterAction;

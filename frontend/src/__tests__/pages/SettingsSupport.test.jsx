@@ -86,6 +86,18 @@ describe("SettingsSupport", () => {
 		expectHelpLinks();
 	});
 
+	it("titles the page once, with the plan beside it", async () => {
+		renderPage(
+			{ state: "active", plan: "pro", edition: "pro", trial: true },
+			"community",
+		);
+		const title = await screen.findByRole("heading", { level: 1 });
+		expect(title).toHaveTextContent("Support");
+		expect(title.parentElement).toContainElement(
+			await screen.findByText("PRO trial"),
+		);
+	});
+
 	it("opens Cloud Free although it reports tier community", async () => {
 		settings.value = { admin_mode: true };
 		renderPage(

@@ -3,6 +3,7 @@ import {
 	isInactiveState,
 	visibleLimits,
 } from "../../utils/licenceDisplay";
+import { supportAccess } from "../../utils/supportAccess";
 import TableShell from "../ui/TableShell";
 
 export const PLAN_COLUMNS = [
@@ -123,11 +124,56 @@ export const LOOKUPS_POOL = "pmvas_lookups_month";
 const lookupsPool = (status) =>
 	(status?.pools ?? []).find((p) => p?.key === LOOKUPS_POOL);
 
+const moduleState = (status, key) =>
+	status.modules?.find((m) => m.key === key)?.state;
+
+const supportCell = (status) =>
+	supportAccess(
+		{ plan: status.licence?.plan, trial: status.trial },
+		status.support_tier,
+	).text ?? "Community support";
+
+const inactiveCells = (status) => ({
+	cve: "Read-only, no new scans",
+	live: "Off",
+	lookups: "No new lookups",
+	macos: "Read-only, no patching or new Macs",
+	msp:
+		moduleState(status, "msp") === "read_only" ? "Read-only" : "Not included",
+	support: "Not active",
+});
+
+const cveCell = (plan, hosts, scans) => {
+	if (plan === "registered") {
+		return Number.isInteger(hosts) && Number.isInteger(scans)
+			? `Unlocked on ${hosts} hosts, ${scans} ${plural(scans, "scan", "scans")} a day`
+			: undefined;
+	}
+	const covered = Number.isInteger(hosts)
+		? `${hosts} hosts including Macs`
+		: "Unlimited hosts";
+	return `${covered}, ${Number.isInteger(scans) ? scansText(scans) : "unlimited scans"}`;
+};
+
+const macosCell = (plan, hosts, macs) => {
+	if (Number.isInteger(hosts)) {
+		return plan === "registered"
+			? `Unlocked on the same ${hosts} hosts`
+			: `Counted in the same ${hosts} hosts`;
+	}
+	return Number.isInteger(macs)
+		? `Up to ${macs} ${plural(macs, "Mac", "Macs")}`
+		: "Unlimited Macs";
+};
+
 export const planCells = (status) => {
 	const plan = currentPlan(status);
-	if (plan === "community" || isInactiveState(status?.state)) return {};
+	if (!plan || plan === "community") return {};
+	if (isInactiveState(status.state)) return inactiveCells(status);
 	const limits = visibleLimits(status?.limits);
-	const cells = {};
+	const limit = (key) => limits.find((l) => l.key === key)?.limit;
+	const absent = (key) => moduleState(status, key) === "absent";
+	const cells = { support: supportCell(status) };
 	const live = limits.find((l) => l.key === "pmvas_live" && l.flag);
 	if (live) cells.live = (live.limit ?? 0) > 0 ? "On" : "Off";
 	const pool = lookupsPool(status);
@@ -135,17 +181,18 @@ export const planCells = (status) => {
 		if (pool.included != null) cells.lookups = number(pool.included);
 		else if (pool.unlimited) cells.lookups = "No monthly limit";
 	}
-	if (plan === "pro") {
-		const host = limits.find((l) => l.key === "pmvas");
-		const scans = limits.find((l) => l.key === "pmvas_scans_day");
-		const hosts = Number.isInteger(host?.limit)
-			? `${host.limit} hosts including Macs`
-			: "Unlimited hosts";
-		const perDay = Number.isInteger(scans?.limit)
-			? scansText(scans.limit)
-			: "unlimited scans";
-		cells.cve = `${hosts}, ${perDay}`;
+	cells.cve = cveCell(plan, limit("pmvas"), limit("pmvas_scans_day"));
+	if (absent("pmvas")) {
+		cells.cve = "Not included";
+		cells.live = "No";
+		cells.lookups = "None";
 	}
+	if (absent("macos")) cells.macos = "Not included";
+	else if (moduleState(status, "macos") === "active") {
+		cells.macos = macosCell(plan, limit("pmvas"), limit("macos"));
+	}
+	if (absent("msp")) cells.msp = "Not included";
+	else if (moduleState(status, "msp") === "active") cells.msp = "Included";
 	return cells;
 };
 

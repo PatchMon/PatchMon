@@ -73,10 +73,50 @@ export const isRunningTrial = (status) =>
 	status.managed !== true &&
 	isUsableState(status.state);
 
-const termEnded = (licence) => {
+// The server sends a missing term end as year 1.
+const termEndTime = (licence) => {
 	const end = Date.parse(licence?.term_end);
-	// The server sends a missing term end as year 1.
-	return end > 0 && end <= Date.now();
+	return end > 0 ? end : null;
+};
+
+const termEnded = (licence) => {
+	const end = termEndTime(licence);
+	return end !== null && end <= Date.now();
+};
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+const trialEndText = (status, end) => {
+	const { expires, grace_ends } = status.licence;
+	const grace = Math.max(
+		0,
+		Math.round((Date.parse(grace_ends) - Date.parse(expires)) / DAY_MS) || 0,
+	);
+	const active = (key) =>
+		status.modules?.some((m) => m.key === key && m.state === "active");
+	const lost = [
+		...(active("pmvas") ? ["CVE scanning"] : []),
+		...(active("macos") ? ["patching Macs", "adding Macs"] : []),
+	];
+	const stops = lost.length
+		? new Intl.ListFormat("en-GB").format(lost)
+		: "PRO features";
+	const ends = `Your PRO trial ends on ${formatLicenceDate(end)}`;
+	const effect = grace
+		? `${ends}. After a grace period, ${stops} will stop on ${formatLicenceDate(end + grace * DAY_MS)}.`
+		: `${ends}, and ${stops} will stop then.`;
+	return `${effect} Nothing is deleted. Buy PRO to carry on, or register this server for free in the portal after the trial to cover 25 hosts.`;
+};
+
+export const noticeText = (status, notice) => {
+	if (notice?.code !== "term_ending") return notice?.message;
+	if (!isUsableState(status.state)) return null;
+	const end = termEndTime(status.licence);
+	if (end === null) return notice.message;
+	if (end <= Date.now()) return null;
+	return status.trial
+		? trialEndText(status, end)
+		: `Your licence term ends on ${formatLicenceDate(end)}. Paying the renewal in the portal extends it.`;
 };
 
 export const lapsedLicence = (status) => {

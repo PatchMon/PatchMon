@@ -134,6 +134,29 @@ describe("SettingsBilling", () => {
 		sessionStorage.removeItem(SIGNUP_STATE_KEY);
 	});
 
+	it("opens the same signup from See prices", async () => {
+		auth.permissions = ["can_manage_billing", "can_manage_license"];
+		await withAssign(async (assign) => {
+			renderPage({ state: "unlicensed" });
+			const button = await screen.findByRole("button", { name: "See prices" });
+			await waitFor(() => expect(button).toBeEnabled());
+			fireEvent.click(button);
+			const url = new URL(assign.mock.calls[0][0]);
+			expect(url.origin + url.pathname).toBe(`${PORTAL}/customer-signup`);
+			expect(url.searchParams.get("install")).toBe("inst-1");
+		});
+		sessionStorage.removeItem(SIGNUP_STATE_KEY);
+	});
+
+	it("titles the page once, with the plan beside it", async () => {
+		renderPage({ state: "active", plan: "pro", label: "Pro" });
+		const title = await screen.findByRole("heading", { level: 1 });
+		expect(title).toHaveTextContent("Billing");
+		expect(title).toHaveClass("sr-only", "lg:not-sr-only");
+		expect(await screen.findAllByText("Pro")).toHaveLength(1);
+		expect(title.parentElement).toContainElement(screen.getByText("Pro"));
+	});
+
 	it("tells a billing-only user who can register the server, with no dead button", async () => {
 		renderPage({ state: "unlicensed" });
 		expect(

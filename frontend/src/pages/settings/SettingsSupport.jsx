@@ -7,6 +7,7 @@ import {
 	LicencePageError,
 	LicencePageLoading,
 } from "../../components/licence/LicencePageState";
+import PlanPageTitle from "../../components/licence/PlanPageTitle";
 import PortalButton from "../../components/licence/PortalButton";
 import PurchaseWait from "../../components/licence/PurchaseWait";
 import { useLicenceAccount } from "../../hooks/useLicenceAccount";
@@ -177,6 +178,7 @@ const SettingsSupport = () => {
 
 	return (
 		<div className="flex flex-col gap-6">
+			<PlanPageTitle title="Support" account={account} />
 			<PurchaseWait wait={wait} />
 			{requests()}
 			<HelpLinks />

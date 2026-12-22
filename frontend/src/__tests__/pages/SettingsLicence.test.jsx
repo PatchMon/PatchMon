@@ -532,6 +532,7 @@ describe("SettingsLicence states", () => {
 		expect(
 			await screen.findByText(
 				"Priority Support, unlimited tickets, 4-hour response in business hours",
+				{ selector: "p" },
 			),
 		).toBeInTheDocument();
 		unmount();
@@ -540,6 +541,7 @@ describe("SettingsLicence states", () => {
 		expect(
 			screen.queryByText(
 				/support tickets|^Priority Support,|^Standard Support,|^Community support$/,
+				{ selector: "p" },
 			),
 		).toBeNull();
 	});
@@ -580,6 +582,25 @@ describe("SettingsLicence states", () => {
 				selector: "span[class*=badge]",
 			}),
 		).toBeNull();
+	});
+
+	it("replaces the licence service's trial warning with the date and what stops", async () => {
+		renderPage({
+			...base,
+			state: "active",
+			trial: true,
+			licence: { ...licence, term_end: "2999-01-01T00:00:00Z" },
+			online: {
+				...base.online,
+				notices: [
+					{ code: "term_ending", message: "The licence term ends soon." },
+				],
+			},
+		});
+		expect(
+			await screen.findByText(/^Your PRO trial ends on/),
+		).toBeInTheDocument();
+		expect(screen.queryByText("The licence term ends soon.")).toBeNull();
 	});
 
 	it("keeps the licence's own label on the free plan", async () => {

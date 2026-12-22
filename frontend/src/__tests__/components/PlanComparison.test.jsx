@@ -134,8 +134,8 @@ describe("planCells", () => {
 					{ key: "pmvas_scans_day", label: "y", limit: 1 },
 				]),
 			),
-		).toEqual({ cve: "40 hosts including Macs, 1 scan per host a day" });
-		expect(planCells(pro([]))).toEqual({
+		).toMatchObject({ cve: "40 hosts including Macs, 1 scan per host a day" });
+		expect(planCells(pro([]))).toMatchObject({
 			cve: "Unlimited hosts, unlimited scans",
 		});
 		expect(
@@ -143,8 +143,8 @@ describe("planCells", () => {
 				state: "active",
 				licence: { plan: "community" },
 				limits: [],
-			}),
-		).toEqual({});
+			}).cve,
+		).toBeUndefined();
 	});
 
 	it("shows the licence's live updates state and monthly lookups in the current column", () => {
@@ -167,7 +167,7 @@ describe("planCells", () => {
 			used: 0,
 			over_by: 0,
 		};
-		expect(planCells(status("community", [live(0)], [lookups]))).toEqual({
+		expect(planCells(status("community", [live(0)], [lookups]))).toMatchObject({
 			live: "Off",
 			lookups: "100,000",
 		});
@@ -204,5 +204,116 @@ describe("planCells", () => {
 		expect(planUsage(status("pro", [], [{ ...lookups, used: null }]))).toEqual({
 			lookups: [{ text: "No usage reported yet", over: false }],
 		});
+	});
+});
+
+describe("planCells for what the server has now", () => {
+	const limit = (key, value) => ({ key, label: key, limit: value });
+	const licensed = (plan, extra = {}) => ({
+		state: "active",
+		licence: { plan },
+		limits: [limit("pmvas", 40)],
+		modules: [
+			{ key: "pmvas", state: "active" },
+			{ key: "macos", state: "active" },
+			{ key: "msp", state: "absent" },
+		],
+		support_tier: "community",
+		...extra,
+	});
+	const MSP = [
+		{ key: "pmvas", state: "active" },
+		{ key: "macos", state: "active" },
+		{ key: "msp", state: "active" },
+	];
+
+	it.each([
+		[
+			"trial",
+			licensed("pro", { trial: true }),
+			"Community support",
+			"Not included",
+		],
+		[
+			"PRO without support",
+			licensed("pro"),
+			"Community support",
+			"Not included",
+		],
+		[
+			"PRO with no tier",
+			licensed("pro", { support_tier: null }),
+			"Community support",
+			"Not included",
+		],
+		[
+			"PRO, Standard",
+			licensed("pro", { support_tier: "standard" }),
+			"Standard Support, 6 tickets a year",
+			"Not included",
+		],
+		[
+			"PRO, Priority",
+			licensed("pro", { support_tier: "priority", modules: MSP }),
+			"Priority Support, unlimited tickets, 4-hour response in business hours",
+			"Included",
+		],
+		[
+			"MSP",
+			licensed("msp", { modules: MSP }),
+			"Unlimited support tickets",
+			"Included",
+		],
+	])("%s", (_name, status, support, msp) => {
+		expect(planCells(status)).toMatchObject({
+			cve: "40 hosts including Macs, unlimited scans",
+			macos: "Counted in the same 40 hosts",
+			support,
+			msp,
+		});
+	});
+
+	it("shows a Community Registered licence's own allowance", () => {
+		expect(
+			planCells(
+				licensed("community", {
+					limits: [limit("pmvas", 30), limit("pmvas_scans_day", 2)],
+				}),
+			),
+		).toMatchObject({
+			cve: "Unlocked on 30 hosts, 2 scans a day",
+			macos: "Unlocked on the same 30 hosts",
+			support: "Community support",
+			msp: "Not included",
+		});
+	});
+
+	it.each([
+		[[limit("macos", 3)], "Up to 3 Macs"],
+		[[], "Unlimited Macs"],
+	])("counts Macs apart when there is no shared allowance", (limits, text) => {
+		expect(planCells(licensed("pro", { limits })).macos).toBe(text);
+	});
+
+	it("does not list modules the licence leaves out", () => {
+		const modules = ["pmvas", "macos", "msp"].map((key) => ({
+			key,
+			state: "absent",
+		}));
+		expect(planCells(licensed("pro", { modules, limits: [] }))).toMatchObject({
+			cve: "Not included",
+			live: "No",
+			lookups: "None",
+			macos: "Not included",
+			msp: "Not included",
+		});
+	});
+
+	it("shows what is left once the licence is read-only, and nothing when it is not valid", () => {
+		expect(planCells(licensed("pro", { state: "read_only" }))).toMatchObject({
+			cve: "Read-only, no new scans",
+			support: "Not active",
+		});
+		expect(planCells({ state: "invalid", licence: null })).toEqual({});
 	});
 });

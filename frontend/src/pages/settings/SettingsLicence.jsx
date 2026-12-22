@@ -81,6 +81,7 @@ import {
 	limitValueText,
 	moduleSourceText,
 	moduleStateBadge,
+	noticeText,
 	overLimitNotice,
 	poolIncludedText,
 	poolUsageText,
@@ -760,9 +761,11 @@ const StatusBar = ({
 					</Notice>
 				))}
 
-			{(status.online?.notices ?? []).map((n) => (
-				<Notice key={n.code}>{n.message}</Notice>
-			))}
+			{(status.online?.notices ?? [])
+				.filter((n) => noticeText(status, n))
+				.map((n) => (
+					<Notice key={n.code}>{noticeText(status, n)}</Notice>
+				))}
 
 			{(seats.over || limits.some((l) => l.over)) && (
 				<Notice tone="danger">
