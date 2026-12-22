@@ -93,6 +93,24 @@ func (q *Queries) ClearUserPortalLinkAllowRelink(ctx context.Context, arg ClearU
 	return portal_relink_allowed_until, err
 }
 
+const confirmUserEmail = `-- name: ConfirmUserEmail :execrows
+UPDATE users SET email_set_by = 'admin', updated_at = NOW()
+WHERE id = $1 AND email = $2 AND is_active AND email_set_by IS NULL
+`
+
+type ConfirmUserEmailParams struct {
+	ID    string `json:"id"`
+	Email string `json:"email"`
+}
+
+func (q *Queries) ConfirmUserEmail(ctx context.Context, arg ConfirmUserEmailParams) (int64, error) {
+	result, err := q.db.Exec(ctx, confirmUserEmail, arg.ID, arg.Email)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const consumeTfaBackupCode = `-- name: ConsumeTfaBackupCode :execrows
 UPDATE users SET tfa_backup_codes = $1, updated_at = NOW()
 WHERE id = $2 AND tfa_backup_codes = $3::TEXT
@@ -160,11 +178,11 @@ const createDiscordUser = `-- name: CreateDiscordUser :exec
 INSERT INTO users (
     id, username, email, password_hash, role, is_active, created_at, updated_at,
     tfa_enabled, first_name, last_name, theme_preference, color_theme,
-    discord_id, discord_username, discord_avatar, discord_linked_at
+    discord_id, discord_username, discord_avatar, discord_linked_at, email_set_by
 ) VALUES (
     $1, $2, $3, NULL, $4, true, $5, $6,
     false, $7, $8, 'dark', 'cyber_blue',
-    $9, $10, $11, $12
+    $9, $10, $11, $12, 'self'
 )
 `
 
@@ -205,11 +223,11 @@ const createOidcUser = `-- name: CreateOidcUser :exec
 INSERT INTO users (
     id, username, email, password_hash, role, is_active, created_at, updated_at,
     tfa_enabled, first_name, last_name, theme_preference, color_theme,
-    oidc_sub, oidc_provider, avatar_url
+    oidc_sub, oidc_provider, avatar_url, email_set_by
 ) VALUES (
     $1, $2, $3, NULL, $4, true, $5, $6,
     false, $7, $8, 'dark', 'cyber_blue',
-    $9, $10, $11
+    $9, $10, $11, $12
 )
 `
 
@@ -225,6 +243,7 @@ type CreateOidcUserParams struct {
 	OidcSub      *string          `json:"oidc_sub"`
 	OidcProvider *string          `json:"oidc_provider"`
 	AvatarUrl    *string          `json:"avatar_url"`
+	EmailSetBy   *string          `json:"email_set_by"`
 }
 
 func (q *Queries) CreateOidcUser(ctx context.Context, arg CreateOidcUserParams) error {
@@ -240,6 +259,7 @@ func (q *Queries) CreateOidcUser(ctx context.Context, arg CreateOidcUserParams) 
 		arg.OidcSub,
 		arg.OidcProvider,
 		arg.AvatarUrl,
+		arg.EmailSetBy,
 	)
 	return err
 }
@@ -247,10 +267,10 @@ func (q *Queries) CreateOidcUser(ctx context.Context, arg CreateOidcUserParams) 
 const createUser = `-- name: CreateUser :exec
 INSERT INTO users (
     id, username, email, password_hash, role, is_active, created_at, updated_at,
-    tfa_enabled, first_name, last_name, theme_preference, color_theme
+    tfa_enabled, first_name, last_name, theme_preference, color_theme, email_set_by
 ) VALUES (
     $1, $2, $3, $4, $5, $6, $7, $8,
-    $9, $10, $11, $12, $13
+    $9, $10, $11, $12, $13, $14
 )
 `
 
@@ -268,6 +288,7 @@ type CreateUserParams struct {
 	LastName        *string          `json:"last_name"`
 	ThemePreference *string          `json:"theme_preference"`
 	ColorTheme      *string          `json:"color_theme"`
+	EmailSetBy      *string          `json:"email_set_by"`
 }
 
 func (q *Queries) CreateUser(ctx context.Context, arg CreateUserParams) error {
@@ -285,6 +306,7 @@ func (q *Queries) CreateUser(ctx context.Context, arg CreateUserParams) error {
 		arg.LastName,
 		arg.ThemePreference,
 		arg.ColorTheme,
+		arg.EmailSetBy,
 	)
 	return err
 }
@@ -328,7 +350,7 @@ func (q *Queries) ExistsByUsernameOrEmail(ctx context.Context, arg ExistsByUsern
 }
 
 const getUserByDiscordID = `-- name: GetUserByDiscordID :one
-SELECT id, username, email, password_hash, role, is_active, last_login, created_at, updated_at, tfa_backup_codes, tfa_enabled, tfa_secret, first_name, last_name, theme_preference, color_theme, ui_preferences, oidc_sub, oidc_provider, oidc_relink_allowed_until, oidc_relink_email, portal_subject, portal_relink_allowed_until, portal_relink_email, avatar_url, discord_id, discord_username, discord_avatar, discord_linked_at, newsletter_subscribed, newsletter_subscribed_at, tfa_enrolment_required, password_change_required, previous_password_hash FROM users WHERE discord_id = $1
+SELECT id, username, email, password_hash, role, is_active, last_login, created_at, updated_at, tfa_backup_codes, tfa_enabled, tfa_secret, first_name, last_name, theme_preference, color_theme, ui_preferences, oidc_sub, oidc_provider, oidc_relink_allowed_until, oidc_relink_email, portal_subject, portal_relink_allowed_until, portal_relink_email, avatar_url, discord_id, discord_username, discord_avatar, discord_linked_at, newsletter_subscribed, newsletter_subscribed_at, tfa_enrolment_required, password_change_required, previous_password_hash, email_set_by FROM users WHERE discord_id = $1
 `
 
 func (q *Queries) GetUserByDiscordID(ctx context.Context, discordID *string) (User, error) {
@@ -369,12 +391,13 @@ func (q *Queries) GetUserByDiscordID(ctx context.Context, discordID *string) (Us
 		&i.TfaEnrolmentRequired,
 		&i.PasswordChangeRequired,
 		&i.PreviousPasswordHash,
+		&i.EmailSetBy,
 	)
 	return i, err
 }
 
 const getUserByDiscordIDOrEmail = `-- name: GetUserByDiscordIDOrEmail :one
-SELECT id, username, email, password_hash, role, is_active, last_login, created_at, updated_at, tfa_backup_codes, tfa_enabled, tfa_secret, first_name, last_name, theme_preference, color_theme, ui_preferences, oidc_sub, oidc_provider, oidc_relink_allowed_until, oidc_relink_email, portal_subject, portal_relink_allowed_until, portal_relink_email, avatar_url, discord_id, discord_username, discord_avatar, discord_linked_at, newsletter_subscribed, newsletter_subscribed_at, tfa_enrolment_required, password_change_required, previous_password_hash FROM users
+SELECT id, username, email, password_hash, role, is_active, last_login, created_at, updated_at, tfa_backup_codes, tfa_enabled, tfa_secret, first_name, last_name, theme_preference, color_theme, ui_preferences, oidc_sub, oidc_provider, oidc_relink_allowed_until, oidc_relink_email, portal_subject, portal_relink_allowed_until, portal_relink_email, avatar_url, discord_id, discord_username, discord_avatar, discord_linked_at, newsletter_subscribed, newsletter_subscribed_at, tfa_enrolment_required, password_change_required, previous_password_hash, email_set_by FROM users
 WHERE discord_id = $1 OR (LOWER(email) = LOWER($2) AND $2 != '')
 ORDER BY CASE WHEN discord_id = $1 THEN 0 ELSE 1 END
 LIMIT 1
@@ -423,12 +446,13 @@ func (q *Queries) GetUserByDiscordIDOrEmail(ctx context.Context, arg GetUserByDi
 		&i.TfaEnrolmentRequired,
 		&i.PasswordChangeRequired,
 		&i.PreviousPasswordHash,
+		&i.EmailSetBy,
 	)
 	return i, err
 }
 
 const getUserByEmail = `-- name: GetUserByEmail :one
-SELECT id, username, email, password_hash, role, is_active, last_login, created_at, updated_at, tfa_backup_codes, tfa_enabled, tfa_secret, first_name, last_name, theme_preference, color_theme, ui_preferences, oidc_sub, oidc_provider, oidc_relink_allowed_until, oidc_relink_email, portal_subject, portal_relink_allowed_until, portal_relink_email, avatar_url, discord_id, discord_username, discord_avatar, discord_linked_at, newsletter_subscribed, newsletter_subscribed_at, tfa_enrolment_required, password_change_required, previous_password_hash FROM users WHERE LOWER(email) = LOWER($1)
+SELECT id, username, email, password_hash, role, is_active, last_login, created_at, updated_at, tfa_backup_codes, tfa_enabled, tfa_secret, first_name, last_name, theme_preference, color_theme, ui_preferences, oidc_sub, oidc_provider, oidc_relink_allowed_until, oidc_relink_email, portal_subject, portal_relink_allowed_until, portal_relink_email, avatar_url, discord_id, discord_username, discord_avatar, discord_linked_at, newsletter_subscribed, newsletter_subscribed_at, tfa_enrolment_required, password_change_required, previous_password_hash, email_set_by FROM users WHERE LOWER(email) = LOWER($1)
 `
 
 func (q *Queries) GetUserByEmail(ctx context.Context, lower string) (User, error) {
@@ -469,12 +493,13 @@ func (q *Queries) GetUserByEmail(ctx context.Context, lower string) (User, error
 		&i.TfaEnrolmentRequired,
 		&i.PasswordChangeRequired,
 		&i.PreviousPasswordHash,
+		&i.EmailSetBy,
 	)
 	return i, err
 }
 
 const getUserByID = `-- name: GetUserByID :one
-SELECT id, username, email, password_hash, role, is_active, last_login, created_at, updated_at, tfa_backup_codes, tfa_enabled, tfa_secret, first_name, last_name, theme_preference, color_theme, ui_preferences, oidc_sub, oidc_provider, oidc_relink_allowed_until, oidc_relink_email, portal_subject, portal_relink_allowed_until, portal_relink_email, avatar_url, discord_id, discord_username, discord_avatar, discord_linked_at, newsletter_subscribed, newsletter_subscribed_at, tfa_enrolment_required, password_change_required, previous_password_hash FROM users WHERE id = $1
+SELECT id, username, email, password_hash, role, is_active, last_login, created_at, updated_at, tfa_backup_codes, tfa_enabled, tfa_secret, first_name, last_name, theme_preference, color_theme, ui_preferences, oidc_sub, oidc_provider, oidc_relink_allowed_until, oidc_relink_email, portal_subject, portal_relink_allowed_until, portal_relink_email, avatar_url, discord_id, discord_username, discord_avatar, discord_linked_at, newsletter_subscribed, newsletter_subscribed_at, tfa_enrolment_required, password_change_required, previous_password_hash, email_set_by FROM users WHERE id = $1
 `
 
 func (q *Queries) GetUserByID(ctx context.Context, id string) (User, error) {
@@ -515,12 +540,13 @@ func (q *Queries) GetUserByID(ctx context.Context, id string) (User, error) {
 		&i.TfaEnrolmentRequired,
 		&i.PasswordChangeRequired,
 		&i.PreviousPasswordHash,
+		&i.EmailSetBy,
 	)
 	return i, err
 }
 
 const getUserByIDForUpdate = `-- name: GetUserByIDForUpdate :one
-SELECT id, username, email, password_hash, role, is_active, last_login, created_at, updated_at, tfa_backup_codes, tfa_enabled, tfa_secret, first_name, last_name, theme_preference, color_theme, ui_preferences, oidc_sub, oidc_provider, oidc_relink_allowed_until, oidc_relink_email, portal_subject, portal_relink_allowed_until, portal_relink_email, avatar_url, discord_id, discord_username, discord_avatar, discord_linked_at, newsletter_subscribed, newsletter_subscribed_at, tfa_enrolment_required, password_change_required, previous_password_hash FROM users WHERE id = $1 FOR UPDATE
+SELECT id, username, email, password_hash, role, is_active, last_login, created_at, updated_at, tfa_backup_codes, tfa_enabled, tfa_secret, first_name, last_name, theme_preference, color_theme, ui_preferences, oidc_sub, oidc_provider, oidc_relink_allowed_until, oidc_relink_email, portal_subject, portal_relink_allowed_until, portal_relink_email, avatar_url, discord_id, discord_username, discord_avatar, discord_linked_at, newsletter_subscribed, newsletter_subscribed_at, tfa_enrolment_required, password_change_required, previous_password_hash, email_set_by FROM users WHERE id = $1 FOR UPDATE
 `
 
 func (q *Queries) GetUserByIDForUpdate(ctx context.Context, id string) (User, error) {
@@ -561,12 +587,13 @@ func (q *Queries) GetUserByIDForUpdate(ctx context.Context, id string) (User, er
 		&i.TfaEnrolmentRequired,
 		&i.PasswordChangeRequired,
 		&i.PreviousPasswordHash,
+		&i.EmailSetBy,
 	)
 	return i, err
 }
 
 const getUserByOidcSub = `-- name: GetUserByOidcSub :one
-SELECT id, username, email, password_hash, role, is_active, last_login, created_at, updated_at, tfa_backup_codes, tfa_enabled, tfa_secret, first_name, last_name, theme_preference, color_theme, ui_preferences, oidc_sub, oidc_provider, oidc_relink_allowed_until, oidc_relink_email, portal_subject, portal_relink_allowed_until, portal_relink_email, avatar_url, discord_id, discord_username, discord_avatar, discord_linked_at, newsletter_subscribed, newsletter_subscribed_at, tfa_enrolment_required, password_change_required, previous_password_hash FROM users WHERE oidc_sub = $1
+SELECT id, username, email, password_hash, role, is_active, last_login, created_at, updated_at, tfa_backup_codes, tfa_enabled, tfa_secret, first_name, last_name, theme_preference, color_theme, ui_preferences, oidc_sub, oidc_provider, oidc_relink_allowed_until, oidc_relink_email, portal_subject, portal_relink_allowed_until, portal_relink_email, avatar_url, discord_id, discord_username, discord_avatar, discord_linked_at, newsletter_subscribed, newsletter_subscribed_at, tfa_enrolment_required, password_change_required, previous_password_hash, email_set_by FROM users WHERE oidc_sub = $1
 `
 
 func (q *Queries) GetUserByOidcSub(ctx context.Context, oidcSub *string) (User, error) {
@@ -607,12 +634,13 @@ func (q *Queries) GetUserByOidcSub(ctx context.Context, oidcSub *string) (User, 
 		&i.TfaEnrolmentRequired,
 		&i.PasswordChangeRequired,
 		&i.PreviousPasswordHash,
+		&i.EmailSetBy,
 	)
 	return i, err
 }
 
 const getUserByOidcSubOrEmail = `-- name: GetUserByOidcSubOrEmail :one
-SELECT id, username, email, password_hash, role, is_active, last_login, created_at, updated_at, tfa_backup_codes, tfa_enabled, tfa_secret, first_name, last_name, theme_preference, color_theme, ui_preferences, oidc_sub, oidc_provider, oidc_relink_allowed_until, oidc_relink_email, portal_subject, portal_relink_allowed_until, portal_relink_email, avatar_url, discord_id, discord_username, discord_avatar, discord_linked_at, newsletter_subscribed, newsletter_subscribed_at, tfa_enrolment_required, password_change_required, previous_password_hash FROM users
+SELECT id, username, email, password_hash, role, is_active, last_login, created_at, updated_at, tfa_backup_codes, tfa_enabled, tfa_secret, first_name, last_name, theme_preference, color_theme, ui_preferences, oidc_sub, oidc_provider, oidc_relink_allowed_until, oidc_relink_email, portal_subject, portal_relink_allowed_until, portal_relink_email, avatar_url, discord_id, discord_username, discord_avatar, discord_linked_at, newsletter_subscribed, newsletter_subscribed_at, tfa_enrolment_required, password_change_required, previous_password_hash, email_set_by FROM users
 WHERE oidc_sub = $1 OR (LOWER(email) = LOWER($2) AND $2 != '')
 ORDER BY CASE WHEN oidc_sub = $1 THEN 0 ELSE 1 END
 LIMIT 1
@@ -665,12 +693,13 @@ func (q *Queries) GetUserByOidcSubOrEmail(ctx context.Context, arg GetUserByOidc
 		&i.TfaEnrolmentRequired,
 		&i.PasswordChangeRequired,
 		&i.PreviousPasswordHash,
+		&i.EmailSetBy,
 	)
 	return i, err
 }
 
 const getUserByPortalSubject = `-- name: GetUserByPortalSubject :one
-SELECT id, username, email, password_hash, role, is_active, last_login, created_at, updated_at, tfa_backup_codes, tfa_enabled, tfa_secret, first_name, last_name, theme_preference, color_theme, ui_preferences, oidc_sub, oidc_provider, oidc_relink_allowed_until, oidc_relink_email, portal_subject, portal_relink_allowed_until, portal_relink_email, avatar_url, discord_id, discord_username, discord_avatar, discord_linked_at, newsletter_subscribed, newsletter_subscribed_at, tfa_enrolment_required, password_change_required, previous_password_hash FROM users WHERE portal_subject = $1
+SELECT id, username, email, password_hash, role, is_active, last_login, created_at, updated_at, tfa_backup_codes, tfa_enabled, tfa_secret, first_name, last_name, theme_preference, color_theme, ui_preferences, oidc_sub, oidc_provider, oidc_relink_allowed_until, oidc_relink_email, portal_subject, portal_relink_allowed_until, portal_relink_email, avatar_url, discord_id, discord_username, discord_avatar, discord_linked_at, newsletter_subscribed, newsletter_subscribed_at, tfa_enrolment_required, password_change_required, previous_password_hash, email_set_by FROM users WHERE portal_subject = $1
 `
 
 func (q *Queries) GetUserByPortalSubject(ctx context.Context, portalSubject *string) (User, error) {
@@ -711,12 +740,13 @@ func (q *Queries) GetUserByPortalSubject(ctx context.Context, portalSubject *str
 		&i.TfaEnrolmentRequired,
 		&i.PasswordChangeRequired,
 		&i.PreviousPasswordHash,
+		&i.EmailSetBy,
 	)
 	return i, err
 }
 
 const getUserByUsername = `-- name: GetUserByUsername :one
-SELECT id, username, email, password_hash, role, is_active, last_login, created_at, updated_at, tfa_backup_codes, tfa_enabled, tfa_secret, first_name, last_name, theme_preference, color_theme, ui_preferences, oidc_sub, oidc_provider, oidc_relink_allowed_until, oidc_relink_email, portal_subject, portal_relink_allowed_until, portal_relink_email, avatar_url, discord_id, discord_username, discord_avatar, discord_linked_at, newsletter_subscribed, newsletter_subscribed_at, tfa_enrolment_required, password_change_required, previous_password_hash FROM users WHERE LOWER(username) = LOWER($1)
+SELECT id, username, email, password_hash, role, is_active, last_login, created_at, updated_at, tfa_backup_codes, tfa_enabled, tfa_secret, first_name, last_name, theme_preference, color_theme, ui_preferences, oidc_sub, oidc_provider, oidc_relink_allowed_until, oidc_relink_email, portal_subject, portal_relink_allowed_until, portal_relink_email, avatar_url, discord_id, discord_username, discord_avatar, discord_linked_at, newsletter_subscribed, newsletter_subscribed_at, tfa_enrolment_required, password_change_required, previous_password_hash, email_set_by FROM users WHERE LOWER(username) = LOWER($1)
 `
 
 func (q *Queries) GetUserByUsername(ctx context.Context, lower string) (User, error) {
@@ -757,12 +787,13 @@ func (q *Queries) GetUserByUsername(ctx context.Context, lower string) (User, er
 		&i.TfaEnrolmentRequired,
 		&i.PasswordChangeRequired,
 		&i.PreviousPasswordHash,
+		&i.EmailSetBy,
 	)
 	return i, err
 }
 
 const getUserByUsernameOrEmail = `-- name: GetUserByUsernameOrEmail :one
-SELECT id, username, email, password_hash, role, is_active, last_login, created_at, updated_at, tfa_backup_codes, tfa_enabled, tfa_secret, first_name, last_name, theme_preference, color_theme, ui_preferences, oidc_sub, oidc_provider, oidc_relink_allowed_until, oidc_relink_email, portal_subject, portal_relink_allowed_until, portal_relink_email, avatar_url, discord_id, discord_username, discord_avatar, discord_linked_at, newsletter_subscribed, newsletter_subscribed_at, tfa_enrolment_required, password_change_required, previous_password_hash FROM users
+SELECT id, username, email, password_hash, role, is_active, last_login, created_at, updated_at, tfa_backup_codes, tfa_enabled, tfa_secret, first_name, last_name, theme_preference, color_theme, ui_preferences, oidc_sub, oidc_provider, oidc_relink_allowed_until, oidc_relink_email, portal_subject, portal_relink_allowed_until, portal_relink_email, avatar_url, discord_id, discord_username, discord_avatar, discord_linked_at, newsletter_subscribed, newsletter_subscribed_at, tfa_enrolment_required, password_change_required, previous_password_hash, email_set_by FROM users
 WHERE LOWER(username) = LOWER($1) OR LOWER(email) = LOWER($1)
 ORDER BY CASE WHEN LOWER(username) = LOWER($1) THEN 0 ELSE 1 END
 LIMIT 1
@@ -806,6 +837,7 @@ func (q *Queries) GetUserByUsernameOrEmail(ctx context.Context, lower string) (U
 		&i.TfaEnrolmentRequired,
 		&i.PasswordChangeRequired,
 		&i.PreviousPasswordHash,
+		&i.EmailSetBy,
 	)
 	return i, err
 }
@@ -1030,7 +1062,7 @@ func (q *Queries) ListActiveSuperadminSignIns(ctx context.Context) ([]ListActive
 }
 
 const listActiveUsers = `-- name: ListActiveUsers :many
-SELECT id, username, email, password_hash, role, is_active, last_login, created_at, updated_at, tfa_backup_codes, tfa_enabled, tfa_secret, first_name, last_name, theme_preference, color_theme, ui_preferences, oidc_sub, oidc_provider, oidc_relink_allowed_until, oidc_relink_email, portal_subject, portal_relink_allowed_until, portal_relink_email, avatar_url, discord_id, discord_username, discord_avatar, discord_linked_at, newsletter_subscribed, newsletter_subscribed_at, tfa_enrolment_required, password_change_required, previous_password_hash FROM users WHERE is_active = true ORDER BY username
+SELECT id, username, email, password_hash, role, is_active, last_login, created_at, updated_at, tfa_backup_codes, tfa_enabled, tfa_secret, first_name, last_name, theme_preference, color_theme, ui_preferences, oidc_sub, oidc_provider, oidc_relink_allowed_until, oidc_relink_email, portal_subject, portal_relink_allowed_until, portal_relink_email, avatar_url, discord_id, discord_username, discord_avatar, discord_linked_at, newsletter_subscribed, newsletter_subscribed_at, tfa_enrolment_required, password_change_required, previous_password_hash, email_set_by FROM users WHERE is_active = true ORDER BY username
 `
 
 func (q *Queries) ListActiveUsers(ctx context.Context) ([]User, error) {
@@ -1077,6 +1109,7 @@ func (q *Queries) ListActiveUsers(ctx context.Context) ([]User, error) {
 			&i.TfaEnrolmentRequired,
 			&i.PasswordChangeRequired,
 			&i.PreviousPasswordHash,
+			&i.EmailSetBy,
 		); err != nil {
 			return nil, err
 		}
@@ -1118,7 +1151,7 @@ func (q *Queries) ListOtherUserEmails(ctx context.Context, arg ListOtherUserEmai
 }
 
 const listUsers = `-- name: ListUsers :many
-SELECT id, username, email, password_hash, role, is_active, last_login, created_at, updated_at, tfa_backup_codes, tfa_enabled, tfa_secret, first_name, last_name, theme_preference, color_theme, ui_preferences, oidc_sub, oidc_provider, oidc_relink_allowed_until, oidc_relink_email, portal_subject, portal_relink_allowed_until, portal_relink_email, avatar_url, discord_id, discord_username, discord_avatar, discord_linked_at, newsletter_subscribed, newsletter_subscribed_at, tfa_enrolment_required, password_change_required, previous_password_hash FROM users ORDER BY username LIMIT $1 OFFSET $2
+SELECT id, username, email, password_hash, role, is_active, last_login, created_at, updated_at, tfa_backup_codes, tfa_enabled, tfa_secret, first_name, last_name, theme_preference, color_theme, ui_preferences, oidc_sub, oidc_provider, oidc_relink_allowed_until, oidc_relink_email, portal_subject, portal_relink_allowed_until, portal_relink_email, avatar_url, discord_id, discord_username, discord_avatar, discord_linked_at, newsletter_subscribed, newsletter_subscribed_at, tfa_enrolment_required, password_change_required, previous_password_hash, email_set_by FROM users ORDER BY username LIMIT $1 OFFSET $2
 `
 
 type ListUsersParams struct {
@@ -1170,6 +1203,7 @@ func (q *Queries) ListUsers(ctx context.Context, arg ListUsersParams) ([]User, e
 			&i.TfaEnrolmentRequired,
 			&i.PasswordChangeRequired,
 			&i.PreviousPasswordHash,
+			&i.EmailSetBy,
 		); err != nil {
 			return nil, err
 		}
@@ -1332,29 +1366,32 @@ const updateUserAdminFields = `-- name: UpdateUserAdminFields :one
 UPDATE users SET
     username = COALESCE($1::text, username),
     email = COALESCE($2::text, email),
-    first_name = COALESCE($3::text, first_name),
-    last_name = COALESCE($4::text, last_name),
-    role = COALESCE($5::text, role),
-    is_active = COALESCE($6::boolean, is_active),
+    email_set_by = CASE WHEN LOWER($2::text) <> LOWER(email) THEN $3::text ELSE email_set_by END,
+    first_name = COALESCE($4::text, first_name),
+    last_name = COALESCE($5::text, last_name),
+    role = COALESCE($6::text, role),
+    is_active = COALESCE($7::boolean, is_active),
     updated_at = NOW()
-WHERE id = $7
-RETURNING id, username, email, password_hash, role, is_active, last_login, created_at, updated_at, tfa_backup_codes, tfa_enabled, tfa_secret, first_name, last_name, theme_preference, color_theme, ui_preferences, oidc_sub, oidc_provider, oidc_relink_allowed_until, oidc_relink_email, portal_subject, portal_relink_allowed_until, portal_relink_email, avatar_url, discord_id, discord_username, discord_avatar, discord_linked_at, newsletter_subscribed, newsletter_subscribed_at, tfa_enrolment_required, password_change_required, previous_password_hash
+WHERE id = $8
+RETURNING id, username, email, password_hash, role, is_active, last_login, created_at, updated_at, tfa_backup_codes, tfa_enabled, tfa_secret, first_name, last_name, theme_preference, color_theme, ui_preferences, oidc_sub, oidc_provider, oidc_relink_allowed_until, oidc_relink_email, portal_subject, portal_relink_allowed_until, portal_relink_email, avatar_url, discord_id, discord_username, discord_avatar, discord_linked_at, newsletter_subscribed, newsletter_subscribed_at, tfa_enrolment_required, password_change_required, previous_password_hash, email_set_by
 `
 
 type UpdateUserAdminFieldsParams struct {
-	Username  *string `json:"username"`
-	Email     *string `json:"email"`
-	FirstName *string `json:"first_name"`
-	LastName  *string `json:"last_name"`
-	Role      *string `json:"role"`
-	IsActive  *bool   `json:"is_active"`
-	ID        string  `json:"id"`
+	Username   *string `json:"username"`
+	Email      *string `json:"email"`
+	EmailSetBy string  `json:"email_set_by"`
+	FirstName  *string `json:"first_name"`
+	LastName   *string `json:"last_name"`
+	Role       *string `json:"role"`
+	IsActive   *bool   `json:"is_active"`
+	ID         string  `json:"id"`
 }
 
 func (q *Queries) UpdateUserAdminFields(ctx context.Context, arg UpdateUserAdminFieldsParams) (User, error) {
 	row := q.db.QueryRow(ctx, updateUserAdminFields,
 		arg.Username,
 		arg.Email,
+		arg.EmailSetBy,
 		arg.FirstName,
 		arg.LastName,
 		arg.Role,
@@ -1397,6 +1434,7 @@ func (q *Queries) UpdateUserAdminFields(ctx context.Context, arg UpdateUserAdmin
 		&i.TfaEnrolmentRequired,
 		&i.PasswordChangeRequired,
 		&i.PreviousPasswordHash,
+		&i.EmailSetBy,
 	)
 	return i, err
 }
@@ -1440,16 +1478,18 @@ const updateUserOidcProfile = `-- name: UpdateUserOidcProfile :exec
 UPDATE users SET
     avatar_url = COALESCE($1, avatar_url),
     first_name = COALESCE($2, first_name), last_name = COALESCE($3, last_name),
-    role = $4, updated_at = NOW()
+    role = $4, updated_at = NOW(),
+    email_set_by = CASE WHEN LOWER(email) = LOWER($6::text) THEN 'sso_verified' ELSE email_set_by END
 WHERE id = $5
 `
 
 type UpdateUserOidcProfileParams struct {
-	AvatarUrl *string `json:"avatar_url"`
-	FirstName *string `json:"first_name"`
-	LastName  *string `json:"last_name"`
-	Role      string  `json:"role"`
-	ID        string  `json:"id"`
+	AvatarUrl     *string `json:"avatar_url"`
+	FirstName     *string `json:"first_name"`
+	LastName      *string `json:"last_name"`
+	Role          string  `json:"role"`
+	ID            string  `json:"id"`
+	VerifiedEmail string  `json:"verified_email"`
 }
 
 func (q *Queries) UpdateUserOidcProfile(ctx context.Context, arg UpdateUserOidcProfileParams) error {
@@ -1459,6 +1499,7 @@ func (q *Queries) UpdateUserOidcProfile(ctx context.Context, arg UpdateUserOidcP
 		arg.LastName,
 		arg.Role,
 		arg.ID,
+		arg.VerifiedEmail,
 	)
 	return err
 }
@@ -1467,15 +1508,17 @@ const updateUserOidcProfileKeepRole = `-- name: UpdateUserOidcProfileKeepRole :e
 UPDATE users SET
     avatar_url = COALESCE($1, avatar_url),
     first_name = COALESCE($2, first_name), last_name = COALESCE($3, last_name),
+    email_set_by = CASE WHEN LOWER(email) = LOWER($4::text) THEN 'sso_verified' ELSE email_set_by END,
     updated_at = NOW()
-WHERE id = $4
+WHERE id = $5
 `
 
 type UpdateUserOidcProfileKeepRoleParams struct {
-	AvatarUrl *string `json:"avatar_url"`
-	FirstName *string `json:"first_name"`
-	LastName  *string `json:"last_name"`
-	ID        string  `json:"id"`
+	AvatarUrl     *string `json:"avatar_url"`
+	FirstName     *string `json:"first_name"`
+	LastName      *string `json:"last_name"`
+	VerifiedEmail string  `json:"verified_email"`
+	ID            string  `json:"id"`
 }
 
 func (q *Queries) UpdateUserOidcProfileKeepRole(ctx context.Context, arg UpdateUserOidcProfileKeepRoleParams) error {
@@ -1483,6 +1526,7 @@ func (q *Queries) UpdateUserOidcProfileKeepRole(ctx context.Context, arg UpdateU
 		arg.AvatarUrl,
 		arg.FirstName,
 		arg.LastName,
+		arg.VerifiedEmail,
 		arg.ID,
 	)
 	return err
@@ -1537,6 +1581,7 @@ const updateUserProfile = `-- name: UpdateUserProfile :execrows
 UPDATE users SET
     username = COALESCE($1::text, username),
     email = COALESCE($2::text, email),
+    email_set_by = CASE WHEN LOWER($2::text) <> LOWER(email) THEN 'self' ELSE email_set_by END,
     first_name = CASE WHEN $3::boolean THEN $4::text ELSE first_name END,
     last_name = CASE WHEN $5::boolean THEN $6::text ELSE last_name END,
     updated_at = NOW()

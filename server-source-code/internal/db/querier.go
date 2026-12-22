@@ -16,6 +16,7 @@ type Querier interface {
 	AcknowledgePolicyUpgradeNotes(ctx context.Context, ids []string) (int64, error)
 	AcknowledgePolicyUpgradeNotesOfKind(ctx context.Context, kind string) (int64, error)
 	ActivateScheduledPatchRun(ctx context.Context, id string) (int64, error)
+	AddAccountLinkOutboxEnrolment(ctx context.Context, arg AddAccountLinkOutboxEnrolmentParams) error
 	AddAccountLinkOutboxGrant(ctx context.Context, arg AddAccountLinkOutboxGrantParams) error
 	AdoptUserDiscordByEmail(ctx context.Context, arg AdoptUserDiscordByEmailParams) (int64, error)
 	AdvanceClockHighWater(ctx context.Context, observed pgtype.Timestamp) error
@@ -162,6 +163,7 @@ type Querier interface {
 	// Never cancelled rows: the agent reports cancelled only once the helper confirms the restart was stopped.
 	CompleteHostRebootsAfterBoot(ctx context.Context, arg CompleteHostRebootsAfterBootParams) ([]CompleteHostRebootsAfterBootRow, error)
 	CompleteRollout(ctx context.Context, arg CompleteRolloutParams) (int64, error)
+	ConfirmUserEmail(ctx context.Context, arg ConfirmUserEmailParams) (int64, error)
 	ConsumeMCPOAuthConsent(ctx context.Context, arg ConsumeMCPOAuthConsentParams) (string, error)
 	ConsumeTfaBackupCode(ctx context.Context, arg ConsumeTfaBackupCodeParams) (int64, error)
 	CountActiveAdmins(ctx context.Context) (int64, error)
@@ -283,6 +285,7 @@ type Querier interface {
 	DeactivateMCPOAuthRefresh(ctx context.Context, signature string) error
 	// The status guard is the concurrency control: an approval or a second decline racing this one updates no row.
 	DeclinePatchRun(ctx context.Context, arg DeclinePatchRunParams) (DeclinePatchRunRow, error)
+	DeleteAccountLinkEnrolment(ctx context.Context, arg DeleteAccountLinkEnrolmentParams) (int64, error)
 	DeleteAccountLinkOutbox(ctx context.Context, id int64) error
 	DeleteAccountLinkOutboxBefore(ctx context.Context, before pgtype.Timestamp) error
 	DeleteAccountLinkOutboxExcept(ctx context.Context, clientID string) error
@@ -290,6 +293,7 @@ type Querier interface {
 	DeleteAccountLinkUsersWithoutPermission(ctx context.Context) error
 	DeleteAlert(ctx context.Context, id string) error
 	DeleteAlertsByIDs(ctx context.Context, dollar_1 []string) error
+	DeleteAllAccountLinkEnrolments(ctx context.Context) error
 	DeleteAllAccountLinkOutbox(ctx context.Context) error
 	DeleteAllAccountLinkUsers(ctx context.Context) error
 	DeleteAutoEnrollmentToken(ctx context.Context, id string) error
@@ -312,6 +316,7 @@ type Querier interface {
 	DeleteCoordinationRuleTargets(ctx context.Context, ruleID string) error
 	DeleteDashboardPreferencesByUserID(ctx context.Context, userID string) error
 	DeleteEmptyPendingConfig(ctx context.Context, hostID string) error
+	DeleteEndedAccountLinkEnrolments(ctx context.Context, arg DeleteEndedAccountLinkEnrolmentsParams) error
 	DeleteExpiredMCPOAuthConsents(ctx context.Context) error
 	DeleteExpiredMCPOAuthGrants(ctx context.Context) error
 	DeleteExpiredSessions(ctx context.Context) error
@@ -390,6 +395,7 @@ type Querier interface {
 	FinishMCPPatchRequest(ctx context.Context, arg FinishMCPPatchRequestParams) error
 	FinishVulnScan(ctx context.Context, arg FinishVulnScanParams) error
 	GetAcceptedVersionsByUserID(ctx context.Context, userID string) ([]string, error)
+	GetAccountLinkEnrolment(ctx context.Context, userID string) (AccountLinkEnrolment, error)
 	GetAccountLinkServer(ctx context.Context) (AccountLinkServer, error)
 	GetAccountLinkUser(ctx context.Context, userID string) (AccountLinkUser, error)
 	GetActivePatchRunForHost(ctx context.Context, hostID string) (GetActivePatchRunForHostRow, error)
@@ -909,6 +915,7 @@ type Querier interface {
 	ListVulnRescanHosts(ctx context.Context, hostIds []string) ([]string, error)
 	ListVulnRiskTrend(ctx context.Context, since pgtype.Date) ([]ListVulnRiskTrendRow, error)
 	ListVulnScans(ctx context.Context, arg ListVulnScansParams) ([]ListVulnScansRow, error)
+	LockAccountLinkEnrolment(ctx context.Context, userID string) (AccountLinkEnrolment, error)
 	LockAccountLinkServerClient(ctx context.Context, clientID string) (*string, error)
 	LockAccountLinkSession(ctx context.Context, arg LockAccountLinkSessionParams) (LockAccountLinkSessionRow, error)
 	LockAdminSet(ctx context.Context) error
@@ -1027,6 +1034,7 @@ type Querier interface {
 	ResolveDockerImageIDs(ctx context.Context, arg ResolveDockerImageIDsParams) ([]ResolveDockerImageIDsRow, error)
 	ResolvePatchRunPendingReboot(ctx context.Context, arg ResolvePatchRunPendingRebootParams) (int64, error)
 	ResolveWindowsPatchTargets(ctx context.Context, arg ResolveWindowsPatchTargetsParams) ([]ResolveWindowsPatchTargetsRow, error)
+	RestoreAccountLinkEarlierWaits(ctx context.Context, arg RestoreAccountLinkEarlierWaitsParams) error
 	RestoreHostAwaitingPostPatchReport(ctx context.Context, arg RestoreHostAwaitingPostPatchReportParams) (int64, error)
 	RestorePolicyHostTrigger(ctx context.Context, arg RestorePolicyHostTriggerParams) error
 	ResumeRollout(ctx context.Context, arg ResumeRolloutParams) (int64, error)
@@ -1042,6 +1050,7 @@ type Querier interface {
 	RevokeSessionByID(ctx context.Context, arg RevokeSessionByIDParams) error
 	RevokeTrustedDeviceByID(ctx context.Context, arg RevokeTrustedDeviceByIDParams) error
 	RotateMCPOAuthRefresh(ctx context.Context, arg RotateMCPOAuthRefreshParams) (int64, error)
+	SaveAccountLinkEnrolment(ctx context.Context, arg SaveAccountLinkEnrolmentParams) error
 	SaveAccountLinkRefresh(ctx context.Context, arg SaveAccountLinkRefreshParams) (int64, error)
 	SaveAccountLinkRegistration(ctx context.Context, arg SaveAccountLinkRegistrationParams) (int64, error)
 	SaveAccountLinkUser(ctx context.Context, arg SaveAccountLinkUserParams) (string, error)
@@ -1049,6 +1058,8 @@ type Querier interface {
 	SaveVulnFeedState(ctx context.Context, arg SaveVulnFeedStateParams) error
 	SeatHeldByDeletedMachine(ctx context.Context, machineKey string) (bool, error)
 	SetAccountLinkCluster(ctx context.Context, clusterID string) error
+	SetAccountLinkEnrolmentExpiry(ctx context.Context, arg SetAccountLinkEnrolmentExpiryParams) (int64, error)
+	SetAccountLinkEnrolmentWaiting(ctx context.Context, arg SetAccountLinkEnrolmentWaitingParams) (int64, error)
 	SetAccountLinkServerCopied(ctx context.Context, arg SetAccountLinkServerCopiedParams) (int64, error)
 	SetAccountLinkServerReconnect(ctx context.Context, arg SetAccountLinkServerReconnectParams) (int64, error)
 	SetAccountLinkUserReconnect(ctx context.Context, arg SetAccountLinkUserReconnectParams) (int64, error)

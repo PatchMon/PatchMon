@@ -58,6 +58,9 @@ type Portal struct {
 	cut        int
 	done       map[string]bool
 	early      bool
+	enrolments []*Enrolment
+	approved   map[string]bool
+	answers    map[string]*answer
 }
 
 func New(t testing.TB) *Portal {
@@ -196,7 +199,7 @@ func refuseWith(w http.ResponseWriter, status int, code, reason string) {
 }
 
 func (p *Portal) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	path := strings.TrimPrefix(r.URL.Path, apiPath)
+	enrolmentID, path := enrolmentCall(r.Method, strings.TrimPrefix(r.URL.Path, apiPath))
 	_ = r.ParseForm()
 	var body map[string]string
 	if r.Header.Get("Content-Type") == "application/json" {
@@ -226,6 +229,12 @@ func (p *Portal) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if a := p.answers[path]; a != nil && a.times != 0 {
+		a.times--
+		w.WriteHeader(a.status)
+		_, _ = w.Write([]byte(a.body))
+		return
+	}
 	if p.failTimes[path] != 0 {
 		p.failTimes[path]--
 		w.WriteHeader(p.failStatus[path])
@@ -265,6 +274,8 @@ func (p *Portal) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	case "/oauth/token":
 		p.token(w, r, id)
+	case "/enrolments", "/enrolments/confirm", "/enrolments/resend", "/enrolments/cancel":
+		p.enrol(w, id, enrolmentID, path, body)
 	default:
 		p.t.Errorf("unexpected call %s", path)
 	}

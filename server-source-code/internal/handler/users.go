@@ -44,6 +44,7 @@ type UsersHandler struct {
 	audit                *store.AuditLogsStore
 	tfaReplay            *store.TfaReplayStore
 	terminals            *TerminalConns
+	joining              func(context.Context) bool
 }
 
 // WithTerminalConns lets disabling or deleting a user close the SSH terminals they opened.
@@ -110,12 +111,20 @@ func (h *UsersHandler) List(w http.ResponseWriter, r *http.Request) {
 	perm, _ := h.permissions.GetByRole(r.Context(), callerRole)
 	canManage := perm != nil && perm.CanManageUsers
 
+	var confirmable func(*models.User) bool
+	if canManage && h.joining != nil && h.joining(r.Context()) {
+		confirmable = h.emailConfirmable(r, callerRole)
+	}
+
 	// Build response without password_hash
 	data := make([]map[string]interface{}, len(users))
 	for i, u := range users {
 		data[i] = userToAdminResponse(&u)
 		if !canManage {
 			delete(data[i], "tfa_enabled")
+		}
+		if confirmable != nil && confirmable(&u) {
+			data[i]["email_confirmable"] = true
 		}
 	}
 

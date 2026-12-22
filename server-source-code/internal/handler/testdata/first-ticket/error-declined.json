@@ -1,0 +1,5 @@
+{
+	"code": "access_denied",
+	"error": "Your main contact declined this request. Ask them if you think that is a mistake.",
+	"reason": "declined"
+}

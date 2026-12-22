@@ -129,10 +129,60 @@ UPDATE account_link_outbox SET attempts = attempts + 1, next_attempt_at = sqlc.a
 DELETE FROM account_link_outbox WHERE id = $1;
 
 -- name: DeleteAccountLinkOutboxExcept :exec
-DELETE FROM account_link_outbox WHERE client_id <> sqlc.arg(client_id)::text;
+DELETE FROM account_link_outbox WHERE client_id <> sqlc.arg(client_id)::text AND (kind = 'grant' OR sqlc.arg(client_id)::text = '');
 
 -- name: DeleteAllAccountLinkOutbox :exec
 DELETE FROM account_link_outbox;
 
 -- name: DeleteAccountLinkOutboxBefore :exec
 DELETE FROM account_link_outbox WHERE created_at < sqlc.arg(before)::timestamp;
+
+-- name: AddAccountLinkOutboxEnrolment :exec
+INSERT INTO account_link_outbox (kind, client_id, user_id, enrolment_id) VALUES ('enrolment', sqlc.arg(client_id), sqlc.arg(user_id)::text, sqlc.arg(enrolment_id)::text);
+
+-- name: GetAccountLinkEnrolment :one
+SELECT * FROM account_link_enrolments WHERE user_id = $1;
+
+-- name: LockAccountLinkEnrolment :one
+SELECT * FROM account_link_enrolments WHERE user_id = $1 FOR UPDATE;
+
+-- name: SaveAccountLinkEnrolment :exec
+INSERT INTO account_link_enrolments AS e (user_id, client_id, enrolment_id, status, expires_at)
+VALUES (sqlc.arg(user_id), sqlc.arg(client_id), sqlc.arg(enrolment_id), 'enrolling', sqlc.arg(expires_at)::timestamp)
+ON CONFLICT (user_id) DO UPDATE SET
+    client_id = EXCLUDED.client_id, enrolment_id = EXCLUDED.enrolment_id, status = EXCLUDED.status, expires_at = EXCLUDED.expires_at,
+    earlier_wait_id = CASE WHEN e.status = 'awaiting_owner' THEN e.enrolment_id ELSE e.earlier_wait_id END,
+    earlier_wait_until = CASE WHEN e.status = 'awaiting_owner' THEN e.expires_at ELSE e.earlier_wait_until END;
+
+-- name: SetAccountLinkEnrolmentExpiry :execrows
+UPDATE account_link_enrolments SET expires_at = sqlc.arg(expires_at)::timestamp
+WHERE user_id = sqlc.arg(user_id) AND enrolment_id = sqlc.arg(enrolment_id) AND status = 'enrolling';
+
+-- name: SetAccountLinkEnrolmentWaiting :execrows
+UPDATE account_link_enrolments SET status = 'awaiting_owner', expires_at = sqlc.arg(expires_at)::timestamp, earlier_wait_id = NULL, earlier_wait_until = NULL
+WHERE user_id = sqlc.arg(user_id) AND enrolment_id = sqlc.arg(enrolment_id) AND status = 'enrolling';
+
+-- name: DeleteAccountLinkEnrolment :execrows
+DELETE FROM account_link_enrolments WHERE user_id = sqlc.arg(user_id) AND enrolment_id = sqlc.arg(enrolment_id);
+
+-- name: DeleteAllAccountLinkEnrolments :exec
+DELETE FROM account_link_enrolments;
+
+-- name: RestoreAccountLinkEarlierWaits :exec
+WITH abandoned AS (
+    SELECT * FROM account_link_enrolments
+    WHERE status = 'enrolling' AND expires_at < sqlc.arg(codes_before)::timestamp AND earlier_wait_until > sqlc.arg(now)::timestamp
+    FOR UPDATE
+), cancelled AS (
+    INSERT INTO account_link_outbox (kind, client_id, user_id, enrolment_id)
+    SELECT 'enrolment', client_id, user_id, enrolment_id FROM abandoned
+)
+UPDATE account_link_enrolments e SET status = 'awaiting_owner', enrolment_id = a.earlier_wait_id, expires_at = a.earlier_wait_until,
+    earlier_wait_id = NULL, earlier_wait_until = NULL
+FROM abandoned a WHERE e.user_id = a.user_id;
+
+-- name: DeleteEndedAccountLinkEnrolments :exec
+DELETE FROM account_link_enrolments e
+WHERE (e.status = 'enrolling' AND e.expires_at < sqlc.arg(codes_before)::timestamp)
+   OR (e.status = 'awaiting_owner' AND e.expires_at < sqlc.arg(now)::timestamp)
+   OR NOT EXISTS (SELECT 1 FROM users u JOIN role_permissions p ON p.role = u.role WHERE u.id = e.user_id AND p.can_use_support);

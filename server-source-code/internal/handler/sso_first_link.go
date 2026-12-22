@@ -94,7 +94,8 @@ func (h *OidcHandler) startPendingLink(w http.ResponseWriter, r *http.Request, u
 	}
 	token := base64.RawURLEncoding.EncodeToString(raw[:])
 	pending := &store.OidcPendingLink{UserID: user.ID, Email: user.Email, Sub: info.Sub, Issuer: info.Issuer, Groups: info.Groups,
-		Picture: info.Picture, GivenName: info.GivenName, FamilyName: info.FamilyName, IDToken: info.IDToken, ReturnTo: returnTo}
+		Picture: info.Picture, GivenName: info.GivenName, FamilyName: info.FamilyName, IDToken: info.IDToken, ReturnTo: returnTo,
+		EmailVerified: info.EmailVerified && strings.EqualFold(info.Email, user.Email)}
 	if err := h.oidcStore.StorePendingLink(r.Context(), token, pending, oidcPendingLinkTTL); err != nil {
 		if h.log != nil {
 			h.log.Error("oidc pending link store failed", "user_id", user.ID, "error", err)
@@ -245,7 +246,7 @@ func (h *OidcHandler) ConfirmPendingLink(w http.ResponseWriter, r *http.Request)
 	if !h.linkPending(w, r, token, pending, user) {
 		return
 	}
-	info := &oidc.UserInfo{Sub: pending.Sub, Issuer: pending.Issuer, Email: pending.Email, EmailVerified: true, Groups: pending.Groups,
+	info := &oidc.UserInfo{Sub: pending.Sub, Issuer: pending.Issuer, Email: pending.Email, EmailVerified: pending.EmailVerified, Groups: pending.Groups,
 		Picture: pending.Picture, GivenName: pending.GivenName, FamilyName: pending.FamilyName, IDToken: pending.IDToken}
 	if failURL := h.finishOidcSignIn(r, user, info); failURL != "" {
 		if a.log != nil {

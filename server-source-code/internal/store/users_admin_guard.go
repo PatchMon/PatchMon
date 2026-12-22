@@ -44,7 +44,7 @@ func (s *UsersStore) SetupCompleted(ctx context.Context) (bool, error) {
 // in one transaction, returning ErrSetupCompleted if setup has already run.
 func (s *UsersStore) CreateFirstAdmin(ctx context.Context, u *models.User, audit AuditEntry) error {
 	return s.createFirst(ctx, u, audit, func(q *db.Queries) error {
-		return q.CreateUser(ctx, userParams(u))
+		return q.CreateUser(ctx, userParams(u, EmailSetBySelf))
 	})
 }
 
@@ -133,7 +133,7 @@ func (s *UsersStore) CreateByAdmin(ctx context.Context, u *models.User, caller C
 		if err := lockCaller(ctx, q, caller, "", u.Role); err != nil {
 			return err
 		}
-		return q.CreateUser(ctx, userParams(u))
+		return q.CreateUser(ctx, userParams(u, EmailSetByAdmin))
 	})
 }
 
@@ -174,13 +174,14 @@ func (s *UsersStore) ApplyAdminEdit(ctx context.Context, id string, expect Admin
 			return err
 		}
 		a, err = q.UpdateUserAdminFields(ctx, db.UpdateUserAdminFieldsParams{
-			Username:  ch.Username,
-			Email:     ch.Email,
-			FirstName: ch.FirstName,
-			LastName:  ch.LastName,
-			Role:      ch.Role,
-			IsActive:  ch.IsActive,
-			ID:        id,
+			Username:   ch.Username,
+			Email:      ch.Email,
+			EmailSetBy: emailEditor(caller.ID, id),
+			FirstName:  ch.FirstName,
+			LastName:   ch.LastName,
+			Role:       ch.Role,
+			IsActive:   ch.IsActive,
+			ID:         id,
 		})
 		if err != nil {
 			if isUniqueViolation(err) {
@@ -288,6 +289,8 @@ type OidcLoginProfile struct {
 	AvatarURL *string
 	FirstName *string
 	LastName  *string
+	// VerifiedEmail is the email the identity provider verified in this sign-in, else empty.
+	VerifiedEmail string
 }
 
 // OidcRoleSyncResult is the user's role and activation as stored under the lock.
@@ -319,11 +322,12 @@ func (s *UsersStore) ApplyOidcRoleSync(ctx context.Context, id string, p OidcLog
 		}
 		if guard == nil {
 			if err := q.UpdateUserOidcProfile(ctx, db.UpdateUserOidcProfileParams{
-				AvatarUrl: p.AvatarURL,
-				FirstName: p.FirstName,
-				LastName:  p.LastName,
-				Role:      role,
-				ID:        id,
+				AvatarUrl:     p.AvatarURL,
+				FirstName:     p.FirstName,
+				LastName:      p.LastName,
+				VerifiedEmail: p.VerifiedEmail,
+				Role:          role,
+				ID:            id,
 			}); err != nil || b.Role == role {
 				return err
 			}
@@ -334,10 +338,11 @@ func (s *UsersStore) ApplyOidcRoleSync(ctx context.Context, id string, p OidcLog
 			return err
 		}
 		if err := q.UpdateUserOidcProfileKeepRole(ctx, db.UpdateUserOidcProfileKeepRoleParams{
-			AvatarUrl: p.AvatarURL,
-			FirstName: p.FirstName,
-			LastName:  p.LastName,
-			ID:        id,
+			AvatarUrl:     p.AvatarURL,
+			FirstName:     p.FirstName,
+			LastName:      p.LastName,
+			VerifiedEmail: p.VerifiedEmail,
+			ID:            id,
 		}); err != nil {
 			return err
 		}
@@ -375,10 +380,11 @@ func (s *UsersStore) RecordOidcLoginKeepRole(ctx context.Context, id string, p O
 			return nil
 		}
 		return q.UpdateUserOidcProfileKeepRole(ctx, db.UpdateUserOidcProfileKeepRoleParams{
-			AvatarUrl: p.AvatarURL,
-			FirstName: p.FirstName,
-			LastName:  p.LastName,
-			ID:        id,
+			AvatarUrl:     p.AvatarURL,
+			FirstName:     p.FirstName,
+			LastName:      p.LastName,
+			VerifiedEmail: p.VerifiedEmail,
+			ID:            id,
 		})
 	})
 	if err != nil {

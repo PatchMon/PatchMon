@@ -1,0 +1,5 @@
+{
+	"code": "code_invalid",
+	"error": "That was the last try with this code. Ask for a new one.",
+	"reason": "too_many_tries"
+}

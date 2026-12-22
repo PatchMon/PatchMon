@@ -1,0 +1,5 @@
+{
+	"code": "access_denied",
+	"error": "Your company doesn't let people join from PatchMon. Ask your main contact to add you in the portal.",
+	"reason": "joins_closed"
+}

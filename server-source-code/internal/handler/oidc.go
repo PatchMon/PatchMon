@@ -564,7 +564,7 @@ func (h *OidcHandler) finishOidcSignIn(r *http.Request, user *models.User, userI
 const auditEventOidcRoleSyncRefused = "oidc_role_sync_refused"
 
 func (h *OidcHandler) syncOidcRole(r *http.Request, user *models.User, userInfo *oidc.UserInfo, mapped string) (string, string) {
-	p := store.OidcLoginProfile{AvatarURL: strPtr(userInfo.Picture), FirstName: strPtr(userInfo.GivenName), LastName: strPtr(userInfo.FamilyName)}
+	p := store.OidcLoginProfile{AvatarURL: strPtr(userInfo.Picture), FirstName: strPtr(userInfo.GivenName), LastName: strPtr(userInfo.FamilyName), VerifiedEmail: verifiedEmail(userInfo)}
 	refused := newAuditEntry(r, auditEventOidcRoleSyncRefused, user.ID, user.ID, false, nil)
 	res, err := h.users.ApplyOidcRoleSync(r.Context(), user.ID, p, mapped, refused)
 	role := res.Role
@@ -628,8 +628,15 @@ func roleSyncRefusedEvent(r *http.Request, ip string, user *models.User, stored,
 	}
 }
 
+func verifiedEmail(info *oidc.UserInfo) string {
+	if !info.EmailVerified {
+		return ""
+	}
+	return info.Email
+}
+
 func (h *OidcHandler) recordOidcLoginKeepRole(r *http.Request, user *models.User, userInfo *oidc.UserInfo) (string, string) {
-	p := store.OidcLoginProfile{AvatarURL: strPtr(userInfo.Picture), FirstName: strPtr(userInfo.GivenName), LastName: strPtr(userInfo.FamilyName)}
+	p := store.OidcLoginProfile{AvatarURL: strPtr(userInfo.Picture), FirstName: strPtr(userInfo.GivenName), LastName: strPtr(userInfo.FamilyName), VerifiedEmail: verifiedEmail(userInfo)}
 	res, err := h.users.RecordOidcLoginKeepRole(r.Context(), user.ID, p)
 	if err != nil {
 		if h.log != nil {
@@ -1476,6 +1483,10 @@ func (h *OidcHandler) createOidcUser(ctx context.Context, info *oidc.UserInfo) *
 		return nil
 	}
 	issuer := info.Issuer
+	emailSetBy := store.EmailSetBySelf
+	if verifiedEmail(info) != "" {
+		emailSetBy = store.EmailSetBySSOVerified
+	}
 	newUser := func(role string) *models.User {
 		return &models.User{
 			ID:           uuid.New().String(),
@@ -1488,6 +1499,7 @@ func (h *OidcHandler) createOidcUser(ctx context.Context, info *oidc.UserInfo) *
 			OidcSub:      &info.Sub,
 			OidcProvider: &issuer,
 			AvatarURL:    strPtr(info.Picture),
+			EmailSetBy:   &emailSetBy,
 		}
 	}
 	if !setupDone {

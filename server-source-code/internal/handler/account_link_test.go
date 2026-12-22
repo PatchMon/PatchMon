@@ -30,6 +30,7 @@ import (
 )
 
 type fakeLinks struct {
+	enrolmentService
 	mu       sync.Mutex
 	off      bool
 	reason   string

@@ -211,7 +211,7 @@ func parseError(resp *http.Response, raw []byte) *APIError {
 	// PHP writes an empty object as [].
 	var fields map[string]json.RawMessage
 	_ = json.Unmarshal(p.Fields, &fields)
-	for _, name := range []string{"subject", "description", "impact", "body", "files"} {
+	for _, name := range []string{"subject", "description", "impact", "body", "files", "email", "first_name", "last_name"} {
 		for given := range fields {
 			if (given == name || strings.HasPrefix(given, name+".")) && !slices.Contains(ae.Fields, name) {
 				ae.Fields = append(ae.Fields, name)
@@ -297,10 +297,14 @@ type tokenAnswer struct {
 	} `json:"account"`
 }
 
+func (a tokenAnswer) complete() bool {
+	return a.AccessToken != "" && a.RefreshToken != "" && a.GrantID != "" && a.ExpiresIn > 0 && a.RefreshExpiresIn > 0
+}
+
 func (c *client) token(ctx context.Context, cred credential, form url.Values) (tokenAnswer, error) {
 	var out tokenAnswer
 	err := c.postForm(ctx, "/oauth/token", cred, form, &out)
-	if err == nil && (out.AccessToken == "" || out.RefreshToken == "" || out.GrantID == "" || out.ExpiresIn <= 0 || out.RefreshExpiresIn <= 0) {
+	if err == nil && !out.complete() {
 		err = &APIError{Status: http.StatusOK, Code: codeInvalidAnswer}
 	}
 	return out, err

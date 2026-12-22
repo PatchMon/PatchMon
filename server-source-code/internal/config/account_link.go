@@ -25,6 +25,11 @@ func (c *Config) AccountLinkEnabled() bool {
 	return c != nil && c.AccountLink == "on"
 }
 
+// AccountLinkJoiningEnabled reports whether people may join for support with an emailed code. On its own it does nothing.
+func (c *Config) AccountLinkJoiningEnabled() bool {
+	return c.AccountLinkEnabled() && c.AccountLinkJoining == "on"
+}
+
 // AccountLinkBaseURL is the portal origin the account link calls; ACCOUNT_LINK_URL is for test servers.
 func (c *Config) AccountLinkBaseURL() string {
 	if c != nil && c.AccountLinkURL != "" {
@@ -38,6 +43,11 @@ func (c *Config) validateAccountLink() error {
 	case "", "off", "on":
 	default:
 		return fmt.Errorf("ACCOUNT_LINK must be on or off")
+	}
+	switch c.AccountLinkJoining {
+	case "", "off", "on":
+	default:
+		return fmt.Errorf("ACCOUNT_LINK_JOINING must be on or off")
 	}
 	if c.AccountLinkURL == "" {
 		if u, err := url.Parse(c.PortalHandoffURL); c.AccountLinkEnabled() && c.PortalHandoffURL != "" && (err != nil || u.Scheme != "https") {

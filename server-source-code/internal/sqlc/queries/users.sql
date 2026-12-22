@@ -131,27 +131,28 @@ UPDATE users SET last_login = $1 WHERE id = $2;
 -- name: CreateUser :exec
 INSERT INTO users (
     id, username, email, password_hash, role, is_active, created_at, updated_at,
-    tfa_enabled, first_name, last_name, theme_preference, color_theme
+    tfa_enabled, first_name, last_name, theme_preference, color_theme, email_set_by
 ) VALUES (
     $1, $2, $3, $4, $5, $6, $7, $8,
-    $9, $10, $11, $12, $13
+    $9, $10, $11, $12, $13, $14
 );
 
 -- name: CreateOidcUser :exec
 INSERT INTO users (
     id, username, email, password_hash, role, is_active, created_at, updated_at,
     tfa_enabled, first_name, last_name, theme_preference, color_theme,
-    oidc_sub, oidc_provider, avatar_url
+    oidc_sub, oidc_provider, avatar_url, email_set_by
 ) VALUES (
     $1, $2, $3, NULL, $4, true, $5, $6,
     false, $7, $8, 'dark', 'cyber_blue',
-    $9, $10, $11
+    $9, $10, $11, $12
 );
 
 -- name: UpdateUserAdminFields :one
 UPDATE users SET
     username = COALESCE(sqlc.narg('username')::text, username),
     email = COALESCE(sqlc.narg('email')::text, email),
+    email_set_by = CASE WHEN LOWER(sqlc.narg('email')::text) <> LOWER(email) THEN sqlc.arg('email_set_by')::text ELSE email_set_by END,
     first_name = COALESCE(sqlc.narg('first_name')::text, first_name),
     last_name = COALESCE(sqlc.narg('last_name')::text, last_name),
     role = COALESCE(sqlc.narg('role')::text, role),
@@ -183,13 +184,15 @@ RETURNING oidc_relink_allowed_until;
 UPDATE users SET
     avatar_url = COALESCE($1, avatar_url),
     first_name = COALESCE($2, first_name), last_name = COALESCE($3, last_name),
-    role = $4, updated_at = NOW()
+    role = $4, updated_at = NOW(),
+    email_set_by = CASE WHEN LOWER(email) = LOWER(sqlc.arg(verified_email)::text) THEN 'sso_verified' ELSE email_set_by END
 WHERE id = $5;
 
 -- name: UpdateUserOidcProfileKeepRole :exec
 UPDATE users SET
     avatar_url = COALESCE(sqlc.narg('avatar_url'), avatar_url),
     first_name = COALESCE(sqlc.narg('first_name'), first_name), last_name = COALESCE(sqlc.narg('last_name'), last_name),
+    email_set_by = CASE WHEN LOWER(email) = LOWER(sqlc.arg('verified_email')::text) THEN 'sso_verified' ELSE email_set_by END,
     updated_at = NOW()
 WHERE id = sqlc.arg('id');
 
@@ -197,6 +200,7 @@ WHERE id = sqlc.arg('id');
 UPDATE users SET
     username = COALESCE(sqlc.narg('username')::text, username),
     email = COALESCE(sqlc.narg('email')::text, email),
+    email_set_by = CASE WHEN LOWER(sqlc.narg('email')::text) <> LOWER(email) THEN 'self' ELSE email_set_by END,
     first_name = CASE WHEN sqlc.arg('set_first_name')::boolean THEN sqlc.narg('first_name')::text ELSE first_name END,
     last_name = CASE WHEN sqlc.arg('set_last_name')::boolean THEN sqlc.narg('last_name')::text ELSE last_name END,
     updated_at = NOW()
@@ -230,11 +234,11 @@ UPDATE users SET tfa_enabled = false, tfa_secret = NULL, tfa_backup_codes = NULL
 INSERT INTO users (
     id, username, email, password_hash, role, is_active, created_at, updated_at,
     tfa_enabled, first_name, last_name, theme_preference, color_theme,
-    discord_id, discord_username, discord_avatar, discord_linked_at
+    discord_id, discord_username, discord_avatar, discord_linked_at, email_set_by
 ) VALUES (
     $1, $2, $3, NULL, $4, true, $5, $6,
     false, $7, $8, 'dark', 'cyber_blue',
-    $9, $10, $11, $12
+    $9, $10, $11, $12, 'self'
 );
 
 -- name: LinkUserDiscordIfUnlinked :execrows
@@ -294,3 +298,7 @@ WHERE id = $4 AND oidc_sub IS NULL AND portal_subject IS NULL AND is_active
 -- name: ClearUserOidcRelinkAllowance :exec
 UPDATE users SET oidc_relink_allowed_until = NULL, oidc_relink_email = NULL
 WHERE id = $1 AND oidc_relink_allowed_until IS NOT NULL;
+
+-- name: ConfirmUserEmail :execrows
+UPDATE users SET email_set_by = 'admin', updated_at = NOW()
+WHERE id = sqlc.arg(id) AND email = sqlc.arg(email) AND is_active AND email_set_by IS NULL;

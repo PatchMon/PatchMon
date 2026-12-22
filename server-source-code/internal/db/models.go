@@ -8,6 +8,16 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+type AccountLinkEnrolment struct {
+	UserID           string           `json:"user_id"`
+	ClientID         string           `json:"client_id"`
+	EnrolmentID      string           `json:"enrolment_id"`
+	Status           string           `json:"status"`
+	ExpiresAt        pgtype.Timestamp `json:"expires_at"`
+	EarlierWaitID    *string          `json:"earlier_wait_id"`
+	EarlierWaitUntil pgtype.Timestamp `json:"earlier_wait_until"`
+}
+
 type AccountLinkOutbox struct {
 	ID            int64            `json:"id"`
 	Kind          string           `json:"kind"`
@@ -1316,6 +1326,7 @@ type User struct {
 	TfaEnrolmentRequired     bool             `json:"tfa_enrolment_required"`
 	PasswordChangeRequired   bool             `json:"password_change_required"`
 	PreviousPasswordHash     *string          `json:"previous_password_hash"`
+	EmailSetBy               *string          `json:"email_set_by"`
 }
 
 type UserIdentifier struct {

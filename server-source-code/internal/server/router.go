@@ -575,6 +575,7 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 			})
 			if accountLinkHandler != nil {
 				mountAccountLink(r, accountLinkHandler, redisResolver, permissionsStore)
+				mountEmailConfirmation(r, accountLinkHandler, usersHandler, permissionsStore)
 			}
 			// Cloud only (AdminMode + can_manage_billing, else 404): opens the Stripe customer portal for payment details.
 			r.Post("/me/billing/portal", billingHandler.GetMyBillingPortal(permissionsStore))

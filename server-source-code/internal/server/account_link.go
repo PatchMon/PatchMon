@@ -27,6 +27,25 @@ func mountAccountLink(r chi.Router, h *handler.AccountLinkHandler, rdb *hostctx.
 	r.With(h.RequireServed, support, reads).Get("/support/cover", h.SupportCover)
 	r.With(h.RequireServed, h.RequireSession, support, reads).Get("/support/tickets", h.Tickets)
 	r.With(h.RequireServed, h.RequireSession, support, reads).Get("/support/tickets/{reference}", h.Ticket)
+	mountEnrolment(r, h, rdb, support)
+}
+
+func mountEnrolment(r chi.Router, h *handler.AccountLinkHandler, rdb *hostctx.RedisResolver, support func(http.Handler) http.Handler) {
+	r.Group(func(r chi.Router) {
+		r.Use(h.RequireJoining, h.RequireSession, support, middleware.RequireSameOrigin)
+		// Start and resend share one count: each sends an email.
+		emails := chi.Middlewares{middleware.RateLimitPerUser(rdb, "support-enrolment", 5, time.Hour), middleware.RateLimitPerContext(rdb, "support-enrolment", 20, time.Hour)}
+		r.With(emails...).Post("/support/enrolment", h.StartEnrolment)
+		r.With(emails...).Post("/support/enrolment/resend", h.ResendCode)
+		// Five codes an hour with five tries each.
+		r.With(middleware.RateLimitPerUser(rdb, "support-enrolment-confirm", 25, time.Hour)).Post("/support/enrolment/confirm", h.ConfirmEnrolment)
+	})
+}
+
+func mountEmailConfirmation(r chi.Router, h *handler.AccountLinkHandler, users *handler.UsersHandler, permissions *store.PermissionsStore) {
+	users.WithJoining(h.JoiningServed)
+	r.With(h.RequireJoining, h.RequireSession, middleware.RequirePermission("can_manage_users", permissions), middleware.RequireSameOrigin).
+		Post("/auth/admin/users/{userId}/confirm-email", users.ConfirmEmail)
 }
 
 // mountSupportTransfers mounts the streaming routes at the router root, outside the 30-second timeout and the JSON body limit of

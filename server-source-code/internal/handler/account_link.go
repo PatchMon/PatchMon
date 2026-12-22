@@ -47,6 +47,7 @@ type accountLinkService interface {
 	StillKnown(ctx context.Context, who accountlink.Person) error
 	Connect(ctx context.Context, req accountlink.LinkRequest, cookie string) (proof string, err error)
 	ProveAtSignIn(ctx context.Context, userID, contact string) (proof, newKey string, err error)
+	enrolmentService
 }
 
 type accountLinkUsers interface {

@@ -63,6 +63,8 @@ type site struct {
 	t    *testing.T
 	h    http.Handler
 	priv ed25519.PrivateKey
+	// joiners are the users whose email says who set it; everybody else is one of people.
+	joiners map[string]*models.User
 	// between runs once, right after a browser was accepted.
 	between func()
 	// after runs once, right after the service has answered.
@@ -132,7 +134,7 @@ func (s *site) serve(links *accountlink.Service, pub ed25519.PublicKey, rdb *red
 	states := store.NewPortalHandoffStore(&hostctx.RedisResolver{Default: rdb})
 	cfg := &config.Config{PortalHandoffPublicKeys: "k1=" + base64.RawURLEncoding.EncodeToString(pub), PortalHandoffIssuer: testIssuer, PortalHandoffURL: testIssuer + "/patchmon/handoff"}
 	portal := handler.NewPortalHandoffHandler(cfg, nil, states, nil, nil, nil, &handler.AuthHandler{}, nil)
-	h := handler.NewAccountLinkHandler(raced{links, s}, portal, states, people{}, people{}, people{}, s.Recorder(), true, nil)
+	h := handler.NewAccountLinkHandler(raced{links, s}, portal, states, joiners{s: s}, people{}, people{}, s.Recorder(), true, nil)
 	reg := hostctxtest.Registry(s.t, &hostctx.Entry{ID: "1", Slug: "a", Host: accountlink.TestHostA, DatabaseURL: "test", Aliases: []string{ownDomain}},
 		&hostctx.Entry{ID: "2", Slug: "b", Host: accountlink.TestHostB, DatabaseURL: "test"})
 	r := chi.NewRouter()
@@ -148,6 +150,9 @@ func (s *site) serve(links *accountlink.Service, pub ed25519.PublicKey, rdb *red
 	r.Post("/start", h.CloudStart)
 	r.Post("/complete", h.CloudComplete)
 	r.Get("/billing", h.Billing)
+	r.With(h.RequireJoining).Post("/enrolment", h.StartEnrolment)
+	r.With(h.RequireJoining).Post("/enrolment/resend", h.ResendCode)
+	r.With(h.RequireJoining).Post("/enrolment/confirm", h.ConfirmEnrolment)
 	r.Get("/cover", h.SupportCover)
 	r.Get("/tickets", h.Tickets)
 	r.Get("/tickets/{reference}", h.Ticket)
