@@ -4,8 +4,6 @@ import (
 	"context"
 	"errors"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 )
@@ -49,17 +47,11 @@ func (s *PermissionsStore) roleTx(ctx context.Context, caller CallerExpect, role
 		if err := q.SetAuditActor(ctx, caller.ID); err != nil {
 			return err
 		}
-		c, err := q.GetUserRoleForShare(ctx, caller.ID)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return ErrCallerChanged
-		}
-		if err != nil {
+		if err := lockSignedIn(ctx, q, caller); err != nil {
 			return err
 		}
-		if !c.IsActive || c.Role != caller.Role {
-			return ErrCallerChanged
-		}
 		var rc RoleEditCheck
+		var err error
 		if caller.Role != "superadmin" {
 			if rc.Caller, err = rolePermissionsForShare(ctx, q, caller.Role); err != nil {
 				return err

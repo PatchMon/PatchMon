@@ -468,27 +468,14 @@ func lockExpected(ctx context.Context, q *db.Queries, id string, expect AdminEdi
 
 // lockCaller returns ErrCallerChanged unless the caller is still signed in, active in their role and still authorised. An empty targetRole means nobody is acted on yet.
 func lockCaller(ctx context.Context, q *db.Queries, caller CallerExpect, targetRole, newRole string) error {
-	c, err := q.GetUserRoleForShare(ctx, caller.ID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return ErrCallerChanged
-	}
-	if err != nil {
-		return err
-	}
-	if !c.IsActive || c.Role != caller.Role {
-		return ErrCallerChanged
-	}
-	_, err = q.LockAccountLinkSession(ctx, db.LockAccountLinkSessionParams{SessionID: caller.SessionID, UserID: caller.ID})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return ErrCallerChanged
-	}
-	if err != nil {
+	if err := lockSignedIn(ctx, q, caller); err != nil {
 		return err
 	}
 	if caller.Role == "superadmin" || caller.StillAuthorised == nil {
 		return nil
 	}
 	check := RoleCheck{TargetRole: targetRole, NewRole: newRole}
+	var err error
 	if check.Caller, err = rolePermissionsForShare(ctx, q, caller.Role); err != nil {
 		return err
 	}
@@ -507,6 +494,27 @@ func lockCaller(ctx context.Context, q *db.Queries, caller CallerExpect, targetR
 	}
 	if !caller.StillAuthorised(check) {
 		return ErrCallerChanged
+	}
+	return nil
+}
+
+func lockSignedIn(ctx context.Context, q *db.Queries, caller CallerExpect) error {
+	c, err := q.GetUserRoleForShare(ctx, caller.ID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrCallerChanged
+	}
+	if err != nil {
+		return err
+	}
+	if !c.IsActive || c.Role != caller.Role {
+		return ErrCallerChanged
+	}
+	_, err = q.LockAccountLinkSession(ctx, db.LockAccountLinkSessionParams{SessionID: caller.SessionID, UserID: caller.ID})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrCallerChanged
+	}
+	if err != nil {
+		return err
 	}
 	return nil
 }

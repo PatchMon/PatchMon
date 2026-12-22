@@ -1,6 +1,7 @@
 package server
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -129,6 +130,56 @@ func TestAResetOfYourOwnAccountDoesNotUndoAnotherAdministratorsReset(t *testing.
 				t.Errorf("signed in again: %d %s", rec.Code, rec.Body)
 			}
 		})
+	}
+}
+
+func TestRoleChangesNeedACallerWhoIsStillSignedIn(t *testing.T) {
+	r := newSignInRig(t, signInRigOptions{contexts: true, link: "off"})
+	r.account(account{name: "keeper", role: "superadmin"})
+	const row = `SELECT COALESCE((SELECT 'hosts '||can_view_hosts::text FROM role_permissions WHERE role = $1), 'none')`
+	n := 0
+	for action, tc := range map[string]struct {
+		method, body, before, after string
+	}{
+		"created": {http.MethodPut, `{"can_view_hosts":true}`, "none", "hosts true"},
+		"edited":  {http.MethodPut, `{"can_view_hosts":true}`, "hosts false", "hosts true"},
+		"deleted": {http.MethodDelete, ``, "hosts false", "none"},
+	} {
+		for when, ch := range map[string]struct {
+			sql     string
+			allowed bool
+		}{
+			"signed out": {`UPDATE user_sessions SET is_revoked = true WHERE user_id = $1`, false},
+			"demoted":    {`UPDATE users SET role = 'user' WHERE id = $1`, false},
+			"renamed":    {`UPDATE users SET first_name = 'New' WHERE id = $1`, true},
+		} {
+			n++
+			tag := string(rune('a' + n))
+			t.Run(action+", caller "+when, func(t *testing.T) {
+				role := "team_" + tag
+				if tc.before != "none" {
+					r.exec(`INSERT INTO role_permissions (id, role, can_view_hosts, created_at, updated_at) VALUES ($1, $1, false, NOW(), NOW())`, role)
+				}
+				caller, b := r.account(account{name: "caller" + tag, role: "superadmin"}), r.browser("d"+tag)
+				if rec := b.login("caller"+tag, pathsPassword); !isSignedIn(rec) {
+					t.Fatalf("%d %s", rec.Code, rec.Body)
+				}
+				var body any
+				if tc.body != "" {
+					body = json.RawMessage(tc.body)
+				}
+				rec := r.during(caller, ch.sql, nil, func() *httptest.ResponseRecorder {
+					return b.do(tc.method, "/api/v1/permissions/roles/"+role, body)
+				})
+				status, want := http.StatusConflict, tc.before
+				if ch.allowed {
+					status, want = http.StatusOK, tc.after
+				}
+				if got := r.value(row, role); rec.Code != status || got != want {
+					t.Errorf("%d %s, want %d; role is %q, want %q", rec.Code, rec.Body, status, got, want)
+				}
+			})
+		}
 	}
 }
 

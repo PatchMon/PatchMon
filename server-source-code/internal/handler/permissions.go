@@ -180,7 +180,7 @@ func (h *PermissionsHandler) UpdateRole(w http.ResponseWriter, r *http.Request) 
 	callerRole, _ := r.Context().Value(middleware.UserRoleKey).(string)
 	callerID, _ := r.Context().Value(middleware.UserIDKey).(string)
 	var before *models.RolePermission
-	err := h.permissions.UpsertRoleChecked(r.Context(), store.CallerExpect{ID: callerID, Role: callerRole}, p, func(rc store.RoleEditCheck) error {
+	err := h.permissions.UpsertRoleChecked(r.Context(), callerExpect(r, callerRole, nil), p, func(rc store.RoleEditCheck) error {
 		before = rc.Current
 		if req.CanManageApprovalRules != nil {
 			p.CanManageApprovalRules = *req.CanManageApprovalRules
@@ -293,8 +293,7 @@ func (h *PermissionsHandler) DeleteRole(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	callerRole, _ := r.Context().Value(middleware.UserRoleKey).(string)
-	callerID, _ := r.Context().Value(middleware.UserIDKey).(string)
-	err := h.permissions.DeleteRoleChecked(r.Context(), store.CallerExpect{ID: callerID, Role: callerRole}, role, func(rc store.RoleEditCheck) error {
+	err := h.permissions.DeleteRoleChecked(r.Context(), callerExpect(r, callerRole, nil), role, func(rc store.RoleEditCheck) error {
 		if rc.Caller == nil {
 			return nil
 		}

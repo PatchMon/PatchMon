@@ -53,14 +53,16 @@ func roleRequest(method, role, callerRole, body string) *http.Request {
 	return req.WithContext(ctx)
 }
 
-func withCaller(req *http.Request, userID string) *http.Request {
-	return req.WithContext(context.WithValue(req.Context(), middleware.UserIDKey, userID))
+func withCaller(t *testing.T, d database.DBProvider, req *http.Request, userID string) *http.Request {
+	t.Helper()
+	ctx := context.WithValue(req.Context(), middleware.UserIDKey, userID)
+	return req.WithContext(context.WithValue(ctx, middleware.SessionIDKey, liveSession(t, ctx, d, userID)))
 }
 
 // roleCallerRequest is roleRequest from a newly seeded active user holding callerRole.
 func roleCallerRequest(t *testing.T, d database.DBProvider, method, role, callerRole, body string) *http.Request {
 	t.Helper()
-	return withCaller(roleRequest(method, role, callerRole, body), seedEditUser(t, store.NewUsersStore(d), callerRole).ID)
+	return withCaller(t, d, roleRequest(method, role, callerRole, body), seedEditUser(t, store.NewUsersStore(d), callerRole).ID)
 }
 
 func TestRoleEscalationGuards(t *testing.T) {

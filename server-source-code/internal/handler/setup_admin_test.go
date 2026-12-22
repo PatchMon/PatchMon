@@ -327,7 +327,7 @@ func TestUsersUpdateRefusesLosingTheLastAdministrator(t *testing.T) {
 		t.Fatalf("deactivated caller: %d, want 409", rec.Code)
 	}
 	rec := httptest.NewRecorder()
-	NewPermissionsHandler(store.NewPermissionsStore(f.db)).UpdateRole(rec, withCaller(roleRequest(http.MethodPut, "la_ops", "superadmin", allPermsJSON), a.ID))
+	NewPermissionsHandler(store.NewPermissionsStore(f.db)).UpdateRole(rec, withCaller(t, f.db, roleRequest(http.MethodPut, "la_ops", "superadmin", allPermsJSON), a.ID))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("create role: %d", rec.Code)
 	}
