@@ -245,6 +245,10 @@ func (h *UsersHandler) Create(w http.ResponseWriter, r *http.Request) {
 		if writeAdminActRefusal(w, err) != "" {
 			return
 		}
+		if errors.Is(err, store.ErrRoleGone) {
+			Error(w, http.StatusConflict, "The role "+role+" no longer exists; choose another role and try again")
+			return
+		}
 		if store.IsUserIdentityConflict(err) {
 			Error(w, http.StatusConflict, "Username or email already exists")
 			return

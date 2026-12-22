@@ -41,8 +41,8 @@ func TestRoleEditsRecheckTheCallerUnderTheAdminLock(t *testing.T) {
 	if err := perms.UpsertRole(ctx, &models.RolePermission{ID: uuid.New().String(), Role: mgr, CanManageSettings: true, CanViewHosts: true, CanManageHosts: true}); err != nil {
 		t.Fatal(err)
 	}
-	victim := "rv_" + uuid.New().String()[:8]
-	if err := perms.UpsertRole(ctx, &models.RolePermission{ID: uuid.New().String(), Role: victim, CanViewHosts: true}); err != nil {
+	target := "rv_" + uuid.New().String()[:8]
+	if err := perms.UpsertRole(ctx, &models.RolePermission{ID: uuid.New().String(), Role: target, CanViewHosts: true}); err != nil {
 		t.Fatal(err)
 	}
 	caller := seedEditUser(t, store.NewUsersStore(d), mgr).ID
@@ -89,13 +89,13 @@ func TestRoleEditsRecheckTheCallerUnderTheAdminLock(t *testing.T) {
 
 	code = racing(`UPDATE role_permissions SET can_manage_settings = false WHERE role = $1`, func() int {
 		rec := httptest.NewRecorder()
-		ph.DeleteRole(rec, withCaller(t, d, roleRequest(http.MethodDelete, victim, mgr, ""), caller))
+		ph.DeleteRole(rec, withCaller(t, d, roleRequest(http.MethodDelete, target, mgr, ""), caller))
 		return rec.Code
 	})
 	if code != http.StatusForbidden {
 		t.Fatalf("role deleted by a caller who lost can_manage_settings meanwhile: %d, want 403", code)
 	}
-	if p, err := perms.GetByRole(ctx, victim); err != nil || p == nil {
-		t.Fatalf("role %s was deleted: %v", victim, err)
+	if p, err := perms.GetByRole(ctx, target); err != nil || p == nil {
+		t.Fatalf("role %s was deleted: %v", target, err)
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -106,7 +107,7 @@ func TestAdminActionsNeedAnAdministratorWhoStillIsOne(t *testing.T) {
 	}
 }
 
-// Whoever holds an administrator's session cannot use it to undo the reset that ended it.
+// A request that was already waiting when a reset ended its session does not change the password again.
 func TestAResetOfYourOwnAccountDoesNotUndoAnotherAdministratorsReset(t *testing.T) {
 	t.Setenv("PASSWORD_RATE_LIMIT_MAX", "1000")
 	r := newSignInRig(t, signInRigOptions{contexts: true, link: "off"})
@@ -134,6 +135,33 @@ func TestAResetOfYourOwnAccountDoesNotUndoAnotherAdministratorsReset(t *testing.
 			}
 			if rec := own(); rec.Code != http.StatusOK {
 				t.Errorf("signed in again: %d %s", rec.Code, rec.Body)
+			}
+		})
+	}
+}
+
+func TestCreatingAUserInARoleDeletedMeanwhileNamesTheRole(t *testing.T) {
+	r := newSignInRig(t, signInRigOptions{contexts: true, link: "off"})
+	const gone = `DELETE FROM role_permissions WHERE role = $1`
+	for name, tc := range map[string]struct{ caller, sql, want string }{
+		"superadmin": {"superadmin", gone, "no longer exists"},
+		"admin":      {"admin", gone, "no longer exists"},
+		"signed out": {"superadmin", gone + `;UPDATE user_sessions SET is_revoked = true WHERE $1::text <> ''`, "sign in again"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tag := strings.ReplaceAll(name, " ", "")
+			role, made := "team_"+tag, "made"+tag
+			r.exec(`INSERT INTO role_permissions (id, role, created_at, updated_at) VALUES ($1, $1, NOW(), NOW())`, role)
+			r.account(account{name: "by" + tag, role: tc.caller})
+			b := r.browser("d-" + tag)
+			if rec := b.login("by"+tag, pathsPassword); !isSignedIn(rec) {
+				t.Fatalf("%d %s", rec.Code, rec.Body)
+			}
+			rec := r.holding(`SELECT pg_advisory_xact_lock(7262616101) WHERE $1::text <> ''`, role, tc.sql, nil, func() *httptest.ResponseRecorder {
+				return b.do(http.MethodPost, "/api/v1/auth/admin/users", map[string]any{"username": made, "email": made + "@example.test", "password": pathsPassword, "role": role})
+			})
+			if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), tc.want) || r.value(`SELECT COUNT(*)::text FROM users WHERE username = $1`, made) != "0" {
+				t.Errorf("%d %s, want 409 with %q", rec.Code, rec.Body, tc.want)
 			}
 		})
 	}

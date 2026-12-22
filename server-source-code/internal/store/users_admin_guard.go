@@ -23,6 +23,8 @@ var (
 	ErrUserChanged = errors.New("user was changed concurrently")
 	// ErrCallerChanged means the caller is no longer signed in and active with the role the request was authorised with.
 	ErrCallerChanged = errors.New("caller's role or activation changed")
+	// ErrRoleGone means the role to be given to a user no longer exists.
+	ErrRoleGone = errors.New("role no longer exists")
 	// ErrUsernameOrEmailTaken means another user already has the username or email.
 	ErrUsernameOrEmailTaken = errors.New("username or email already exists")
 	ErrLastWayIn            = errors.New("change would leave no superadmin able to sign in")
@@ -118,15 +120,18 @@ func (a *AdminAct) lock(ctx context.Context, q *db.Queries, id string) error {
 // CreateByAdmin creates a user while the caller may still give them that role.
 func (s *UsersStore) CreateByAdmin(ctx context.Context, u *models.User, caller CallerExpect) error {
 	return s.inAdminTx(ctx, func(q *db.Queries) error {
-		if err := lockCaller(ctx, q, caller, "", u.Role); err != nil {
-			return err
-		}
 		granted, err := rolePermissionsForShare(ctx, q, u.Role)
 		if err != nil {
 			return err
 		}
 		if granted == nil {
-			return ErrCallerChanged
+			if err := lockSignedIn(ctx, q, caller); err != nil {
+				return err
+			}
+			return ErrRoleGone
+		}
+		if err := lockCaller(ctx, q, caller, "", u.Role); err != nil {
+			return err
 		}
 		return q.CreateUser(ctx, userParams(u))
 	})
