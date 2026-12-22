@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+	flagNotices,
 	formatLicenceDate,
 	licenceDates,
 	limitValueText,
@@ -160,5 +161,54 @@ describe("tile numbers", () => {
 		expect(usageText(1234, null)).toBe("1,234");
 		expect(usageText(null, 10)).toBe("0 / 10");
 		expect(limitValueText({ limit: 25000 })).toBe("25,000");
+	});
+});
+
+describe("why renewals fail", () => {
+	const detailOf = (last_error, extra) =>
+		flagNotices({
+			flags: ["refresh_failing"],
+			online: { last_error },
+			...extra,
+		});
+
+	it.each([
+		["unreachable", /could not be reached/],
+		["rate_limited", /limiting how often/],
+		["service_unavailable", /not available at the moment/],
+		["licence_inactive:term_ended", /term has ended/],
+		["licence_inactive:offline_licence", /offline files/],
+		["licence_inactive:suspended", /is suspended/],
+		["licence_inactive:revoked", /has been revoked/],
+		["licence_inactive:unknown", /is not active/],
+		["activation_unknown", /does not recognise this server's activation/],
+		["activation token unavailable", /could not be read/],
+		["refresh_document_rejected", /could not verify/],
+	])("explains %s in plain words", (code, text) => {
+		const [notice, ...rest] = detailOf(code);
+		expect(rest).toEqual([]);
+		expect(notice.text).toBe(
+			"The last attempts to renew this licence online failed.",
+		);
+		expect(notice.detail).toMatch(text);
+		expect(notice.detail).not.toContain(code);
+	});
+
+	it.each([
+		"unknown",
+		"upgrade_required",
+		"licence_bound_elsewhere",
+		"licence_inactive:https://example.invalid",
+		"constructor",
+		"",
+		null,
+	])("adds nothing for %s", (code) => {
+		expect(detailOf(code)).toEqual([
+			{
+				flag: "refresh_failing",
+				text: "The last attempts to renew this licence online failed.",
+				detail: null,
+			},
+		]);
 	});
 });
