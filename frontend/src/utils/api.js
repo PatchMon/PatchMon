@@ -842,11 +842,16 @@ export const accountLinkAPI = {
 			params: { page },
 			timeout: ACCOUNT_LINK_TIMEOUT_MS,
 		}),
-	portalLink: (screen, reference, signal) =>
+	portalLink: (screen, reference, { expectedUser, signal }) =>
 		api.post(
 			"/account-link/portal-link",
 			{ screen, ...(reference && { ref: reference }) },
-			{ timeout: ACCOUNT_LINK_TIMEOUT_MS, signal },
+			{
+				headers: { "X-Expected-User": expectedUser },
+				noSessionReplay: true,
+				timeout: ACCOUNT_LINK_TIMEOUT_MS,
+				signal,
+			},
 		),
 	cloudStart: (returnPath, confirmEmail = null) =>
 		api.post("/account-link/cloud/start", {

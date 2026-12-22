@@ -15,6 +15,13 @@ export const opensSignedIn = (status) =>
 	Array.isArray(status.me.scopes) &&
 	status.me.scopes.includes(SCOPE);
 
+const waiting = new Set();
+
+// For when the person who clicked is no longer the one signed in: every waiting tab goes to its plain page.
+export const stopOpening = () => {
+	for (const stop of [...waiting]) stop.abort();
+};
+
 export const isInvoiceId = (value) => /^[1-9]\d{0,17}$/.test(value ?? "");
 
 const element = (doc, name, props, ...children) => {
@@ -30,6 +37,10 @@ const fillTab = (tab, href) => {
 	doc.title = "Opening the PatchMon portal";
 	doc.head.append(
 		element(doc, "meta", { name: "referrer", content: "no-referrer" }),
+		element(doc, "meta", {
+			name: "viewport",
+			content: "width=device-width, initial-scale=1",
+		}),
 		element(doc, "meta", { name: "color-scheme", content: "light dark" }),
 		element(doc, "meta", {
 			httpEquiv: "refresh",
@@ -58,6 +69,7 @@ const sendTab = (tab, address) => {
 const requestAddress = async (request, portalUrl) => {
 	const stop = new AbortController();
 	let timer;
+	waiting.add(stop);
 	try {
 		const address = await Promise.race([
 			request(stop.signal),
@@ -65,6 +77,9 @@ const requestAddress = async (request, portalUrl) => {
 				timer = setTimeout(
 					() => reject(new Error("The portal took too long")),
 					PORTAL_OPEN_LIMIT_MS,
+				);
+				stop.signal.addEventListener("abort", () =>
+					reject(new Error("The sign-in has changed")),
 				);
 			}),
 		]);
@@ -78,6 +93,7 @@ const requestAddress = async (request, portalUrl) => {
 		return address;
 	} finally {
 		clearTimeout(timer);
+		waiting.delete(stop);
 		stop.abort();
 	}
 };
@@ -85,7 +101,7 @@ const requestAddress = async (request, portalUrl) => {
 // Opens the tab at once, inside the click, and returns null when the browser refused it. The address is given to the tab and nowhere else.
 export const openInPortal = ({ href, portalUrl, request, onFailed }) => {
 	const tab = window.open("", "_blank");
-	if (!tab) return null;
+	if (!tab || tab.closed) return null;
 	try {
 		fillTab(tab, href);
 	} catch {

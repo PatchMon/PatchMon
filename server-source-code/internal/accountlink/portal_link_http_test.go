@@ -124,6 +124,38 @@ func TestPortalLinkNeedsTheKnownBrowser(t *testing.T) {
 	}
 }
 
+func TestPortalLinkNeedsTheUserWhoClicked(t *testing.T) {
+	s := newLinkSite(t)
+	b := s.browser()
+	b.connect(hostA, "ana", "contact:1")
+	b.connect(hostA, "bob", "contact:2")
+	for name, tc := range map[string]struct {
+		expected []string
+		status   int
+		code     string
+	}{
+		"somebody else": {[]string{"bob"}, http.StatusConflict, "user_changed"},
+		"nobody":        {nil, http.StatusBadRequest, "invalid_request"},
+		"two":           {[]string{"ana", "bob"}, http.StatusBadRequest, "invalid_request"},
+	} {
+		r := httptest.NewRequest(http.MethodPost, "/portal-link", unread{t})
+		r.Header.Set("X-Forwarded-Host", hostA)
+		r.Header.Set("X-User", "ana")
+		for _, v := range tc.expected {
+			r.Header.Add("X-Expected-User", v)
+		}
+		for _, c := range b.cookies[hostA] {
+			r.AddCookie(c)
+		}
+		rec := httptest.NewRecorder()
+		s.h.ServeHTTP(rec, r)
+		wantRefusal(t, name, rec, tc.status, tc.code)
+	}
+	if n := s.Portal.Count("/portal-links"); n != 0 {
+		t.Errorf("%d calls to the portal", n)
+	}
+}
+
 func TestPortalLinkThatArrivesAfterAnotherPersonConnected(t *testing.T) {
 	s := newLinkSite(t)
 	first, second := s.browser(), s.browser()

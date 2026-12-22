@@ -4,6 +4,7 @@ import {
 	openInPortal,
 	opensSignedIn,
 	PORTAL_OPEN_LIMIT_MS,
+	stopOpening,
 } from "../../utils/portalOpen";
 import known from "../fixtures/browser-proof/status-known.json";
 import otherAddress from "../fixtures/browser-proof/status-other-address.json";
@@ -72,6 +73,9 @@ describe("openInPortal", () => {
 		expect(head.querySelector("meta[http-equiv]").getAttribute("content")).toBe(
 			`15;url=${PLAIN}`,
 		);
+		expect(head.querySelector('meta[name="viewport"]').content).toContain(
+			"width=device-width",
+		);
 		expect(body.querySelector("a").href).toBe(PLAIN);
 		await done;
 		expect(tab.went).toEqual([
@@ -81,11 +85,37 @@ describe("openInPortal", () => {
 		expect(document.documentElement.outerHTML).not.toContain("pmlo1_");
 	});
 
-	it("leaves the click alone when the browser refuses the tab", () => {
-		window.open.mockReturnValue(null);
+	it.each([
+		["refuses the tab", null],
+		["gives a tab that is already closed", { closed: true }],
+	])("leaves the click alone when the browser %s", (_, refused) => {
+		window.open.mockReturnValue(refused);
 		const request = vi.fn();
 		expect(open(request)).toBeNull();
 		expect(request).not.toHaveBeenCalled();
+	});
+
+	it("goes to the plain page when the sign-in changes meanwhile", async () => {
+		let arrive;
+		let signal;
+		const onFailed = vi.fn();
+		const done = open(
+			(s) => {
+				signal = s;
+				return new Promise((resolve) => {
+					arrive = resolve;
+				});
+			},
+			{ onFailed },
+		);
+		stopOpening();
+		expect(signal.aborted).toBe(true);
+		arrive(answer.url);
+		await done;
+		expect(tab.went.map((w) => w.href)).toEqual([PLAIN]);
+		tab.went.length = 0;
+		await open(() => Promise.resolve(answer.url));
+		expect(tab.went.map((w) => w.href)).toEqual([answer.url]);
 	});
 
 	it("goes to the plain page after a failure", async () => {

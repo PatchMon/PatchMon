@@ -1,5 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
+	cleanup,
 	fireEvent,
 	render,
 	screen,
@@ -12,11 +13,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const auth = vi.hoisted(() => ({ permissions: [], user: { id: "u1" } }));
 const settings = vi.hoisted(() => ({ value: {} }));
 
+const userChanged = vi.hoisted(() => vi.fn());
+
 vi.mock("../../contexts/AuthContext", () => ({
 	useAuth: () => ({
 		user: auth.user,
 		hasPermission: (p) => auth.permissions.includes(p),
-		userChanged: vi.fn(),
+		userChanged,
 		tenant: { host: "a.example.test" },
 	}),
 }));
@@ -24,7 +27,8 @@ vi.mock("../../contexts/SettingsContext", () => ({
 	useSettings: () => ({ settings: settings.value }),
 }));
 vi.mock("../../contexts/ThemeContext", () => ({
-	useTheme: () => ({ isDark: false }),
+	useTheme: () => ({ isGlass: false }),
+	useThemeOptional: () => null,
 }));
 vi.mock("../../contexts/ToastContext", () => ({
 	useToast: () => ({ success: vi.fn(), error: vi.fn() }),
@@ -125,13 +129,14 @@ const wentTo = async (tab = 0) => {
 };
 
 beforeEach(() => {
-	vi.resetAllMocks();
+	vi.clearAllMocks();
 	tabs = [];
 	auth.permissions = ["can_manage_billing", "can_use_support"];
 	settings.value = {
 		admin_mode: true,
 		billing_portal: true,
 		client_portal_url: PORTAL,
+		portal_links: true,
 	};
 	vi.spyOn(window, "open").mockImplementation(() => {
 		tabs.push(blankTab());
@@ -368,11 +373,223 @@ describe("when it cannot be used", () => {
 		expect(window.open).not.toHaveBeenCalled();
 	});
 
+	it("looks for nobody when it is switched off", async () => {
+		delete settings.value.portal_links;
+		auth.permissions = ["can_manage_billing"];
+		show(SettingsLicence, { plan: "cloud_free" });
+		expect(await click(await link(/^Add packs/))).toBe(true);
+		expect(accountLinkAPI.getStatus).not.toHaveBeenCalled();
+		cleanup();
+		show(SettingsBilling);
+		const button = await link(/^Payment methods/);
+		expect(await click(button)).toBe(true);
+		expect(screen.queryByRole("link", { name: /invoice INV/ })).toBeNull();
+		expect(window.open).not.toHaveBeenCalled();
+	});
+
+	it("follows the plain link when the blocked tab comes back closed", async () => {
+		window.open.mockReturnValue({ ...blankTab(), closed: true });
+		show(SettingsBilling);
+		expect(await click(await link(/^Payment methods/))).toBe(true);
+		expect(accountLinkAPI.portalLink).not.toHaveBeenCalled();
+	});
+
+	it("goes to the plain page and reads the user again when somebody else has signed in", async () => {
+		accountLinkAPI.portalLink.mockRejectedValue(
+			Object.assign(new Error("409"), {
+				response: { status: 409, data: { code: "user_changed" }, headers: {} },
+			}),
+		);
+		show(SettingsBilling);
+		await click(await link(/^Payment methods/));
+		expect(await wentTo()).toBe(go("payment-methods"));
+		expect(accountLinkAPI.portalLink.mock.calls[0][2]).toMatchObject({
+			expectedUser: "u1",
+		});
+		expect(userChanged).toHaveBeenCalled();
+	});
+
 	it("asks nothing on a self-hosted server", async () => {
-		settings.value = { client_portal_url: PORTAL };
+		settings.value = { client_portal_url: PORTAL, portal_links: true };
 		show(SettingsBilling, { cloud: false, plan: "pro" });
 		expect(await click(await link(/^Payment methods/))).toBe(true);
 		expect(accountLinkAPI.getStatus).not.toHaveBeenCalled();
 		expect(window.open).not.toHaveBeenCalled();
+	});
+});
+
+// Every link to the portal on the page, with the screen it opens signed in, or "plain".
+const portalLinks = async () => {
+	await settled();
+	const found = {};
+	for (const anchor of screen.queryAllByRole("link")) {
+		if (!anchor.href.startsWith(PORTAL)) continue;
+		accountLinkAPI.portalLink.mockClear();
+		const name = anchor.textContent.replace(/\s*\(opens in a new tab\)$/, "");
+		found[name] = fireEvent.click(anchor)
+			? "plain"
+			: accountLinkAPI.portalLink.mock.calls[0]
+					.slice(0, 2)
+					.filter(Boolean)
+					.join(" ");
+	}
+	return found;
+};
+
+const BILL = "can_manage_billing";
+const HELP = "can_use_support";
+const LICENCE = "can_manage_license";
+const TICKET = `?ticket=${REFERENCE}`;
+const managed = {
+	state: "active",
+	managed: true,
+	actions: {},
+	modules: [],
+	seats: { max_hosts: 10 },
+	licence: { plan: "cloud_free", licence_id: "l1" },
+};
+const suspended = {
+	...managed,
+	refused_renewal: { reason: "suspended", features_active: true },
+};
+const noBillingRole = { scopes: ["plan", "tickets", "portal_link"] };
+const noTickets = { scopes: ["plan", "billing", "portal_link"] };
+
+describe("every portal button, by plan and permission", () => {
+	const paidBilling = {
+		"Open in portal": "plain",
+		"Payment methods": "payment_methods",
+		Invoices: "invoices",
+		"Open in portal for invoice INV-1042": "invoice 1042",
+	};
+	it.each([
+		["Billing, paid", SettingsBilling, { may: [BILL] }, paidBilling],
+		[
+			"Billing, paid, every permission",
+			SettingsBilling,
+			{ may: [BILL, HELP, LICENCE] },
+			paidBilling,
+		],
+		[
+			"Billing, paid, no billing role at the portal",
+			SettingsBilling,
+			{ may: [BILL], me: noBillingRole },
+			{
+				"Open in portal": "plain",
+				"Payment methods": "plain",
+				Invoices: "plain",
+			},
+		],
+		[
+			"Billing, Cloud Free",
+			SettingsBilling,
+			{ may: [BILL], plan: "cloud_free" },
+			{
+				"Add packs": "add_packs",
+				"Open in portal for invoice INV-1042": "invoice 1042",
+			},
+		],
+		[
+			"Billing, Cloud Free, no billing role at the portal",
+			SettingsBilling,
+			{ may: [BILL], plan: "cloud_free", me: noBillingRole },
+			{ "Add packs": "plain" },
+		],
+		[
+			"Licence, Cloud Free, billing only",
+			SettingsLicence,
+			{ may: [BILL], plan: "cloud_free" },
+			{ "Add packs": "add_packs" },
+		],
+		[
+			"Licence, Cloud Free, administrator",
+			SettingsLicence,
+			{ may: [BILL, HELP, LICENCE], plan: "cloud_free", licence: managed },
+			{ "Add packs": "add_packs" },
+		],
+		[
+			"Licence, Cloud Free, licence only",
+			SettingsLicence,
+			{ may: [LICENCE], plan: "cloud_free", licence: managed },
+			{ "Add packs": "plain" },
+		],
+		[
+			"Support, tickets here",
+			SettingsSupport,
+			{ may: [HELP], plan: "cloud_free" },
+			{ "Open in portal": "plain" },
+		],
+		[
+			"Support, one ticket",
+			SettingsSupport,
+			{ may: [HELP], plan: "cloud_free", search: TICKET, last: true },
+			{ "Open in portal": `ticket ${REFERENCE}` },
+		],
+		[
+			"Support, no tickets here",
+			SettingsSupport,
+			{ may: [HELP], plan: "cloud_free", me: noTickets },
+			{ "Raise a request": "raise_request" },
+		],
+		[
+			"Support, over the allowance",
+			SettingsSupport,
+			{ may: [HELP, BILL], plan: "cloud_free", over: true },
+			{ "See support plans": "support_plans", "Open in portal": "plain" },
+		],
+		[
+			"Support, over the allowance, no billing role at the portal",
+			SettingsSupport,
+			{ may: [HELP, BILL], plan: "cloud_free", over: true, me: noBillingRole },
+			{ "See support plans": "plain", "Open in portal": "plain" },
+		],
+	])(
+		"%s",
+		async (_, Page, { may, me, licence, over, last, ...options }, expected) => {
+			auth.permissions = may;
+			if (me) {
+				accountLinkAPI.getStatus.mockResolvedValue({
+					data: { ...status, me: { ...status.me, ...me } },
+				});
+			}
+			if (licence) licenseAPI.getStatus.mockResolvedValue({ data: licence });
+			if (over) {
+				supportTicketsAPI.getCover.mockResolvedValue(
+					ok({
+						...listAnswer.support,
+						unknown: false,
+						used: 9,
+						over: 3,
+						as_of: NOW,
+						stale: false,
+					}),
+				);
+			}
+			show(Page, options);
+			await screen.findAllByRole("link");
+			if (last) await screen.findByRole("textbox", { name: "Reply" });
+			if (may.some((p) => p !== LICENCE)) {
+				await waitFor(() =>
+					expect(accountLinkAPI.getStatus).toHaveBeenCalled(),
+				);
+			}
+			await settled();
+			// TicketsCard and the ticket both say "Open in portal": the later one counts here.
+			expect(await portalLinks()).toEqual(expected);
+		},
+	);
+
+	it.each([
+		["Billing", SettingsBilling],
+		["Licence", SettingsLicence],
+		["Support", SettingsSupport],
+	])("the notice of a suspended licence on %s", async (_, Page) => {
+		auth.permissions = [BILL, HELP, LICENCE];
+		settings.value.billing_portal = false;
+		licenseAPI.getStatus.mockResolvedValue({ data: suspended });
+		show(Page, { plan: "cloud_paid" });
+		await screen.findByText("Your licence is suspended");
+		const found = await portalLinks();
+		expect(found["Raise a request"]).toBe("raise_request");
 	});
 });

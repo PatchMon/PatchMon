@@ -1,8 +1,10 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AuthProvider, useAuth } from "../../contexts/AuthContext";
+import { openInPortal } from "../../utils/portalOpen";
 import { readDraft, writeDraft } from "../../utils/ticketDrafts";
+import { blankTab } from "../portalTab";
 
 const json = (status, body) =>
 	Promise.resolve({
@@ -197,4 +199,77 @@ it("checks a page brought back by the back button", async () => {
 		expect(screen.getByTestId("user")).toHaveTextContent("u2"),
 	);
 	localStorage.getItem.mockReset();
+});
+
+describe("a tab that waits for the portal", () => {
+	const PLAIN = "https://portal.example.com/patchmon/go/invoices";
+	let tab;
+	const wait = () => {
+		tab = blankTab();
+		vi.spyOn(window, "open").mockReturnValue(tab);
+		let signal;
+		const done = openInPortal({
+			href: PLAIN,
+			portalUrl: "https://portal.example.com",
+			request: (s) => {
+				signal = s;
+				return new Promise(() => {});
+			},
+		});
+		return { done, stopped: () => signal.aborted };
+	};
+	const goesPlain = async ({ done, stopped }) => {
+		expect(stopped()).toBe(true);
+		await done;
+		expect(tab.went.map((w) => w.href)).toEqual([PLAIN]);
+	};
+
+	it("is sent to the plain page as soon as sign-out starts", async () => {
+		const waiting = wait();
+		let finish;
+		global.fetch = vi.fn(
+			() =>
+				new Promise((resolve) => {
+					finish = resolve;
+				}),
+		);
+		let out;
+		act(() => {
+			out = auth.logout();
+		});
+		await goesPlain(waiting);
+		finish({ ok: true });
+		await act(() => out);
+	});
+
+	it("is sent to the plain page when the session expires", async () => {
+		const waiting = wait();
+		act(() => {
+			window.dispatchEvent(new CustomEvent("auth:session-expired"));
+		});
+		await goesPlain(waiting);
+	});
+
+	it("is sent to the plain page when the user changes", async () => {
+		const waiting = wait();
+		profile = { ...profile, id: "u2" };
+		await act(() => auth.refetchUser());
+		await goesPlain(waiting);
+	});
+
+	it.each([
+		["signs out", null],
+		["signs in as somebody else", { id: "u2" }],
+	])("is sent to the plain page when another tab %s", async (_, next) => {
+		const waiting = wait();
+		storage({ id: "u1" }, next);
+		await goesPlain(waiting);
+	});
+
+	it("goes on when nothing about the sign-in has changed", async () => {
+		const waiting = wait();
+		await act(() => auth.refetchUser());
+		storage({ id: "u1" }, { id: "u1", first_name: "Ana" });
+		expect(waiting.stopped()).toBe(false);
+	});
 });

@@ -165,7 +165,7 @@ const SettingsSupport = () => {
 	};
 
 	return (
-		<PortalLinks enabled={account.cloud && account.canUseSupport}>
+		<PortalLinks enabled={account.usesPortal}>
 			<div className="flex flex-col gap-6">
 				<PlanPageTitle title="Support" account={account} />
 				<RefusedRenewalNotice account={account} />

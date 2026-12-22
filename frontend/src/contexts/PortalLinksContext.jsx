@@ -1,13 +1,21 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { createContext, useContext, useMemo } from "react";
 import { accountLinkStatusQuery } from "../queries/pageQueries";
+import { errorCode } from "../utils/accountLink";
 import { accountLinkAPI } from "../utils/api";
 import { openInPortal, opensSignedIn } from "../utils/portalOpen";
 import { useAuth } from "./AuthContext";
+import { useSettings } from "./SettingsContext";
 
 const PortalLinksContext = createContext(null);
 
-const SUPPORT_SCREENS = ["raise_request", "ticket"];
+// The portal shows the billing screens only to its Primary and Billing contacts, who are the ones it gives this scope.
+const mayOpen = (screen, { billing, support, scopes }) => {
+	if (screen === "raise_request") return support;
+	return screen === "ticket"
+		? support && scopes.includes("tickets")
+		: billing && scopes.includes("billing");
+};
 
 const plainClick = (event) =>
 	!event.defaultPrevented &&
@@ -19,37 +27,52 @@ const plainClick = (event) =>
 
 // Without this around them, and until the person is linked with the right to it, portal buttons are ordinary links.
 export const PortalLinks = ({ enabled, children }) => {
-	const { user, hasPermission } = useAuth();
+	const { user, hasPermission, userChanged } = useAuth();
+	const { settings } = useSettings();
 	const queryClient = useQueryClient();
 	const userId = user?.id;
+	const on = enabled && settings?.portal_links === true;
 	const query = useQuery({
 		...accountLinkStatusQuery(userId),
-		enabled: enabled && Boolean(userId),
+		enabled: on && Boolean(userId),
 	});
-	const status = enabled ? query.data : undefined;
+	const status = on ? query.data : undefined;
 	const signedIn = opensSignedIn(status);
 	const portalUrl = status?.portal_url;
+	const scopes = status?.me?.scopes;
 	const billing = hasPermission("can_manage_billing");
 	const support = hasPermission("can_use_support");
 	const value = useMemo(() => {
 		if (!signedIn) return null;
 		const { queryKey } = accountLinkStatusQuery(userId);
 		return {
-			opens: (screen) => (SUPPORT_SCREENS.includes(screen) ? support : billing),
+			opens: (screen) => mayOpen(screen, { billing, support, scopes }),
 			open: (screen, reference, href) =>
 				openInPortal({
 					href,
 					portalUrl,
 					request: (signal) =>
 						accountLinkAPI
-							.portalLink(screen, reference, signal)
+							.portalLink(screen, reference, { expectedUser: userId, signal })
 							.then((res) => res.data?.url),
 					onFailed: (error) => {
-						if (error?.response) queryClient.invalidateQueries({ queryKey });
+						if (errorCode(error) === "user_changed") userChanged();
+						else if (error?.response) {
+							queryClient.invalidateQueries({ queryKey });
+						}
 					},
 				}),
 		};
-	}, [signedIn, portalUrl, billing, support, userId, queryClient]);
+	}, [
+		signedIn,
+		portalUrl,
+		scopes,
+		billing,
+		support,
+		userId,
+		userChanged,
+		queryClient,
+	]);
 	return (
 		<PortalLinksContext.Provider value={value}>
 			{children}

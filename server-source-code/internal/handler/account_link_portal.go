@@ -8,6 +8,8 @@ import (
 	"net/http"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/accountlink"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
+	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 )
 
 type portalLinkService interface {
@@ -27,6 +29,14 @@ func (h *AccountLinkHandler) RequirePortalLinks(next http.Handler) http.Handler 
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// addPortalLinks tells the pages that they may ask for signed-in links here. Nothing is added where they are switched off.
+func addPortalLinks(cfg *config.Config, r *http.Request, settings map[string]interface{}) map[string]interface{} {
+	if cfg.AccountLinkPortalLinksEnabled() && hostctx.TenantHostKey(r.Context()) != "" {
+		settings["portal_links"] = true
+	}
+	return settings
 }
 
 type portalLinkRequest struct {
@@ -49,6 +59,15 @@ func readPortalLink(w http.ResponseWriter, r *http.Request) (portalLinkRequest, 
 func (h *AccountLinkHandler) PortalLink(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	w.Header().Set("Cache-Control", "no-store")
+	switch expectedUser(r) {
+	case "":
+	case "user_changed":
+		linkError(w, http.StatusConflict, "user_changed", "Another user has signed in. Reload the page.")
+		return
+	default:
+		linkError(w, http.StatusBadRequest, "invalid_request", "Invalid request")
+		return
+	}
 	who, ok := h.knownBrowser(w, r, h.linkFailed)
 	if !ok {
 		return

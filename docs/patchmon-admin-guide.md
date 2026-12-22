@@ -592,7 +592,7 @@ These end it in every browser before the 180 days are over:
 - a new SSO or Discord sign-in is linked to your user
 - you connect as a different client portal person
 
-**Shared computers.** Signing out of PatchMon does not end it. Anybody who can sign in to PatchMon as you in that browser then sees your billing and tickets without going through the portal. On a computer you share, use a private window and close it when you have finished.
+**Shared computers.** Signing out of PatchMon does not end it, and does not sign you out of the client portal either. Anybody who can sign in to PatchMon as you in that browser then sees your billing and tickets without going through the portal. On a computer you share, use a private window and close it when you have finished.
 
 **Your own domain.** If your workspace also opens at a domain of your own, billing details and tickets are shown only at the workspace's main address. At your own domain, the Billing and Support pages have a button that opens the same page at the main address, where you may have to sign in.
 
@@ -612,7 +612,7 @@ It works only when all of these are true. Otherwise the same button opens the po
 
 - Your PatchMon account is connected, and PatchMon knows this browser: see [Once in each browser](#once-in-each-browser). At your own domain the buttons open the portal as usual.
 - You connected after this was switched on. If you were connected before, nothing asks you to do it again: it starts the next time you press **Connect** or **Continue to the portal**, or sign in to PatchMon with **Continue with your PatchMon account**.
-- You have `can_manage_billing` for billing, packs and support plans, or `can_use_support` for requests and tickets.
+- You have `can_manage_billing` for billing, packs and support plans, or `can_use_support` for requests and tickets. Billing, packs and support plans also need the Primary or Billing role in the portal.
 - The portal answers within a few seconds, and you have not pressed these buttons many times in a short while.
 
 **When the portal still asks you something**
@@ -622,6 +622,8 @@ It works only when all of these are true. Otherwise the same button opens the po
 | To sign in | You may be asked to sign in again after 30 days, because the portal remembers a browser for a shorter time than PatchMon does. It also asks after you have signed out of the portal. Once you have signed in, the page you chose opens |
 | For a code sent to your email | You are changing something, such as a payment method, or opening a page that shows more than your PatchMon workspace, such as an invoice that also covers other services |
 | Whether to go on as somebody else | You are signed in to the portal with another account in this browser |
+
+Signing out of PatchMon does not sign you out of the client portal. On a shared computer, sign out of both.
 
 Each press makes a new address that works once and only for a short time. To open the page again, press the button again. A middle click, or a click with a key held down to choose where the link opens, opens the portal as usual.
 

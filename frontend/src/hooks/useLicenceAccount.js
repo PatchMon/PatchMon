@@ -60,6 +60,7 @@ export const useLicenceAccount = () => {
 		canManageLicence,
 		canManageBilling,
 		canUseSupport,
+		usesPortal: cloud && (canManageBilling || canUseSupport),
 		entitlementsQuery,
 		entitlements,
 		statusQuery,

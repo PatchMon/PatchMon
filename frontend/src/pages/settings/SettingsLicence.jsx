@@ -1291,13 +1291,11 @@ const CloudPlan = ({ account, wait, canAddPacks }) => {
 				)}
 			</div>
 			{canAddPacks && (
-				<PortalLinks enabled={account.canManageBilling}>
-					<PacksCard
-						hosts={CLOUD_FREE_HOSTS}
-						href={account.linkTo("addPacks")}
-						onBuy={wait.start}
-					/>
-				</PortalLinks>
+				<PacksCard
+					hosts={CLOUD_FREE_HOSTS}
+					href={account.linkTo("addPacks")}
+					onBuy={wait.start}
+				/>
 			)}
 		</div>
 	);
@@ -1448,7 +1446,13 @@ const SettingsLicence = () => {
 
 	if (!canManageLicence) {
 		return (
-			<CloudPlan account={account} wait={wait} canAddPacks={canAddCloudPacks} />
+			<PortalLinks enabled={account.usesPortal}>
+				<CloudPlan
+					account={account}
+					wait={wait}
+					canAddPacks={canAddCloudPacks}
+				/>
+			</PortalLinks>
 		);
 	}
 
@@ -1482,26 +1486,28 @@ const SettingsLicence = () => {
 
 	if (managed) {
 		return (
-			<div className="flex flex-col gap-6">
-				<PageHeader actions={refreshButton} />
-				<RefusedRenewalNotice account={account} />
-				<PurchaseWait wait={wait} />
-				<StatusCard
-					status={viewStatus}
-					cloud={account.cloud}
-					onRelease={handleRelease}
-					releasing={release.isPending}
-				/>
-				{canAddCloudPacks && !account.refused && (
-					<PacksCard
-						hosts={status.seats?.max_hosts ?? CLOUD_FREE_HOSTS}
-						href={account.linkTo("addPacks")}
-						onBuy={wait.start}
+			<PortalLinks enabled={account.usesPortal}>
+				<div className="flex flex-col gap-6">
+					<PageHeader actions={refreshButton} />
+					<RefusedRenewalNotice account={account} />
+					<PurchaseWait wait={wait} />
+					<StatusCard
+						status={viewStatus}
+						cloud={account.cloud}
+						onRelease={handleRelease}
+						releasing={release.isPending}
 					/>
-				)}
-				{status.pools?.length > 0 && <PoolsCard pools={status.pools} />}
-				<ModulesCard modules={status.modules ?? []} />
-			</div>
+					{canAddCloudPacks && !account.refused && (
+						<PacksCard
+							hosts={status.seats?.max_hosts ?? CLOUD_FREE_HOSTS}
+							href={account.linkTo("addPacks")}
+							onBuy={wait.start}
+						/>
+					)}
+					{status.pools?.length > 0 && <PoolsCard pools={status.pools} />}
+					<ModulesCard modules={status.modules ?? []} />
+				</div>
+			</PortalLinks>
 		);
 	}
 

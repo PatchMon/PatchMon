@@ -793,7 +793,7 @@ func (h *SettingsHandler) GetPublic(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		// No settings row — resolve timezone from env/config defaults (no DB value).
 		adminMode := h.cfg != nil && h.cfg.AdminMode
-		JSON(w, http.StatusOK, map[string]interface{}{
+		JSON(w, http.StatusOK, addPortalLinks(h.cfg, r, map[string]interface{}{
 			"billing_portal":           h.billingInPortal(r),
 			"client_portal_url":        h.clientPortalURL(),
 			"auto_update":              false,
@@ -802,7 +802,7 @@ func (h *SettingsHandler) GetPublic(w http.ResponseWriter, r *http.Request) {
 			"admin_mode":               adminMode,
 			"calendar_feeds_enabled":   true,
 			"calendar_feed_max_detail": store.CalendarDetailMinimal,
-		})
+		}))
 		return
 	}
 
@@ -811,7 +811,7 @@ func (h *SettingsHandler) GetPublic(w http.ResponseWriter, r *http.Request) {
 	timezone := config.ResolveTimezone(s.Timezone, h.cfg)
 
 	adminMode := h.cfg != nil && h.cfg.AdminMode
-	JSON(w, http.StatusOK, map[string]interface{}{
+	JSON(w, http.StatusOK, addPortalLinks(h.cfg, r, map[string]interface{}{
 		"billing_portal":    h.billingInPortal(r),
 		"client_portal_url": h.clientPortalURL(),
 		"auto_update":       s.AutoUpdate,
@@ -829,7 +829,7 @@ func (h *SettingsHandler) GetPublic(w http.ResponseWriter, r *http.Request) {
 		"update_interval":          s.UpdateInterval,
 		"calendar_feeds_enabled":   s.CalendarFeedsEnabled,
 		"calendar_feed_max_detail": s.CalendarFeedMaxDetail,
-	})
+	}))
 }
 
 // Update handles PATCH or PUT /settings.

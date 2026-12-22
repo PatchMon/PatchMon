@@ -18,6 +18,7 @@ import {
 	LICENSE_QUERY_KEY,
 	moduleStatePresent,
 } from "../utils/license";
+import { stopOpening } from "../utils/portalOpen";
 import {
 	registerPrefetchPermissions,
 	registerPrefetchUser,
@@ -88,6 +89,7 @@ export const AuthProvider = ({ children }) => {
 		if (!userId) return undefined;
 		registerPrefetchUser(userId);
 		return () => {
+			stopOpening();
 			registerPrefetchUser(null);
 			queryClient.removeQueries({
 				queryKey: [...ACCOUNT_LINK_QUERY_KEY, userId],
@@ -178,6 +180,7 @@ export const AuthProvider = ({ children }) => {
 			queryClient.removeQueries({ queryKey: LICENSE_QUERY_KEY });
 			clearAccountLinkMarker();
 			stopSends();
+			stopOpening();
 			localStorage.removeItem("token");
 			localStorage.removeItem("user");
 			setAuthPhase((phase) =>
@@ -348,6 +351,7 @@ export const AuthProvider = ({ children }) => {
 	}, [fetchPermissions, fetchTenantContext]);
 
 	const userChanged = useCallback(() => {
+		stopOpening();
 		clearTicketDrafts();
 		queryClient.resetQueries({ queryKey: ACCOUNT_LINK_QUERY_KEY });
 		return refetchUser();
@@ -355,8 +359,10 @@ export const AuthProvider = ({ children }) => {
 
 	// Another tab signing in as somebody else changes this tab's session cookie too.
 	useEffect(() => {
-		const reset = () =>
+		const reset = () => {
+			stopOpening();
 			queryClient.resetQueries({ queryKey: ACCOUNT_LINK_QUERY_KEY });
+		};
 		const belongsTo = (next) => {
 			// After an expiry nobody is signed in here, but the drafts still belong to the last user.
 			const known = userId ?? lastUserId.current;
@@ -520,6 +526,7 @@ export const AuthProvider = ({ children }) => {
 
 	const logout = async () => {
 		try {
+			stopOpening();
 			clearTicketDrafts();
 			sessionStorage.setItem("explicit_logout", "true");
 			// Logout via API - server will clear httpOnly cookies

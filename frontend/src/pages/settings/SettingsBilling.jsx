@@ -150,11 +150,8 @@ const SettingsBilling = () => {
 		);
 	};
 
-	const linkable =
-		cloud && account.canManageBilling && settings?.billing_portal === true;
-
 	return (
-		<PortalLinks enabled={linkable}>
+		<PortalLinks enabled={account.usesPortal}>
 			<div className="flex flex-col gap-6">
 				<PlanPageTitle title="Billing" account={account} />
 				<RefusedRenewalNotice account={account} />
@@ -165,7 +162,11 @@ const SettingsBilling = () => {
 						<AccountBilling
 							portalShowsBilling={entitlements.plan !== "cloud_free"}
 							licenceTermEnd={account.status?.licence?.term_end}
-							enabled={linkable}
+							enabled={
+								cloud &&
+								account.canManageBilling &&
+								settings?.billing_portal === true
+							}
 							invoicesHref={linkTo("invoices")}
 						/>
 					</HiddenWhileAway>
