@@ -444,7 +444,19 @@ func TestAdminResetTfa(t *testing.T) {
 		auditor, other := *readonly, *readonly
 		auditor.Role, auditor.CanViewUsers = "custom_auditor", true
 		other.Role, other.CanManageAlerts = "custom_other", true
-		for _, p := range []*models.RolePermission{&auditor, &other} {
+		// The route needs can_manage_users, which is checked again under the lock, so each acting role also has a copy that holds it.
+		managing := func(role string) *models.RolePermission {
+			p, err := x.perms.GetByRole(ctx, role)
+			if err != nil {
+				t.Fatal(err)
+			}
+			m := *p
+			m.Role, m.CanManageUsers = "managing_"+role, true
+			return &m
+		}
+		managingAuditor := auditor
+		managingAuditor.Role, managingAuditor.CanManageUsers = "managing_auditor", true
+		for _, p := range []*models.RolePermission{&auditor, &other, &managingAuditor, managing("host_manager"), managing("user")} {
 			if err := x.perms.UpsertRole(ctx, p); err != nil {
 				t.Fatal(err)
 			}
@@ -458,8 +470,17 @@ func TestAdminResetTfa(t *testing.T) {
 			{"admin", "host_manager", http.StatusOK},
 			{"admin", "user", http.StatusOK},
 			{"admin", "custom_auditor", http.StatusOK},
-			{"host_manager", "user", http.StatusOK},
-			{"custom_auditor", "readonly", http.StatusOK},
+			{"managing_host_manager", "user", http.StatusOK},
+			{"managing_auditor", "readonly", http.StatusOK},
+			{"managing_user", "readonly", http.StatusOK},
+			{"managing_host_manager", "managing_host_manager", http.StatusForbidden},
+			{"managing_host_manager", "admin", http.StatusForbidden},
+			{"managing_auditor", "custom_other", http.StatusForbidden},
+			{"managing_auditor", "user", http.StatusForbidden},
+			{"managing_user", "managing_user", http.StatusForbidden},
+			{"host_manager", "user", http.StatusConflict},
+			{"custom_auditor", "readonly", http.StatusConflict},
+			{"user", "readonly", http.StatusConflict},
 			{"admin", "admin", http.StatusForbidden},
 			{"admin", "superadmin", http.StatusForbidden},
 			{"host_manager", "host_manager", http.StatusForbidden},
@@ -467,7 +488,6 @@ func TestAdminResetTfa(t *testing.T) {
 			{"custom_auditor", "custom_other", http.StatusForbidden},
 			{"custom_auditor", "user", http.StatusForbidden},
 			{"user", "user", http.StatusForbidden},
-			{"user", "readonly", http.StatusOK},
 		}
 		for _, tc := range cases {
 			t.Run(tc.actor+"->"+tc.target, func(t *testing.T) {
@@ -758,9 +778,9 @@ func TestResetPasswordDuringTfaResetWindow(t *testing.T) {
 		if got := resetPassword(adminy, adminx.ID); got != http.StatusForbidden {
 			t.Fatalf("temp=%v: equal-rank admin reset the password mid-window: got %d", temp, got)
 		}
-		forged := *adminy
-		forged.Role = "superadmin"
-		if got := resetPassword(&forged, adminx.ID); got != http.StatusForbidden {
+		withClaim := *adminy.User
+		withClaim.Role = "superadmin"
+		if got := resetPassword(&tfaTestUser{User: &withClaim}, adminx.ID); got != http.StatusForbidden {
 			t.Fatalf("temp=%v: token role trusted over the database: got %d", temp, got)
 		}
 		if got := resetPassword(super, adminx.ID); got != http.StatusOK {

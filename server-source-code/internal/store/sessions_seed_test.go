@@ -24,7 +24,7 @@ func seedSession(ctx context.Context, d *database.DB, userID string) (*models.Us
 
 func signedIn(ctx context.Context, s *UsersStore, u *models.User) CallerExpect {
 	id := uuid.NewString()
-	if _, err := s.db.DB(ctx).Exec(ctx, `INSERT INTO user_sessions (id, user_id, refresh_token, expires_at) VALUES ($1, $2, $1, $3)`, id, u.ID, time.Now().Add(time.Hour).UTC()); err != nil {
+	if _, err := s.db.DB(ctx).Exec(ctx, `INSERT INTO user_sessions (id, user_id, refresh_token, expires_at) SELECT $1::text, id, $1::text, $3::timestamp FROM users WHERE id = $2 FOR KEY SHARE`, id, u.ID, time.Now().Add(time.Hour).UTC()); err != nil {
 		panic(err)
 	}
 	return CallerExpect{ID: u.ID, SessionID: id, Role: u.Role}
