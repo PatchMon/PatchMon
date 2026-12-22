@@ -102,17 +102,26 @@ func signInCheck(u *models.User) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// SignIn creates a session for a sign-in that checked the user as given, or reuses (updates) the one of the same user and device.
-// It runs under the lock that every reset takes, and makes no session when what was checked is no longer true.
-// deviceID (X-Device-ID) is preferred for lookup because it is stable across IP changes; deviceFingerprint is the fallback.
-func (s *SessionsStore) SignIn(ctx context.Context, checked *models.User, refreshToken, ip, userAgent, deviceFingerprint, deviceID string, expiresAt time.Time) (*models.UserSession, error) {
-	d := s.db.DB(ctx)
-	tx, err := d.Begin(ctx)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	q := d.Queries.WithTx(tx)
+// NewSession is what a sign-in asks for.
+type NewSession struct {
+	RefreshToken      string
+	IP                string
+	UserAgent         string
+	DeviceFingerprint string
+	DeviceID          string // X-Device-ID, preferred over the fingerprint because it is stable across IP changes
+	ExpiresAt         time.Time
+	OnlyRole          string // when set, the user must still have this role
+	TrustDevice       *CreateTrustedDeviceParams
+}
+
+type SignedIn struct {
+	Session *models.UserSession
+	// TrustErr is why the device was not saved as trusted. It does not stop the sign-in.
+	TrustErr error
+}
+
+// lockChecked takes the lock that every reset takes and returns the user, or ErrSignInChanged when what was checked is no longer true.
+func lockChecked(ctx context.Context, q *db.Queries, checked *models.User) (*models.User, error) {
 	if err := q.LockUserForRevocation(ctx, checked.ID); err != nil {
 		return nil, err
 	}
@@ -123,14 +132,46 @@ func (s *SessionsStore) SignIn(ctx context.Context, checked *models.User, refres
 	if err != nil {
 		return nil, err
 	}
-	if now := dbUserToModel(row); !now.IsActive || signInCheck(&now) != signInCheck(checked) {
+	now := dbUserToModel(row)
+	if !now.IsActive || signInCheck(&now) != signInCheck(checked) {
 		return nil, ErrSignInChanged
 	}
-	sess, err := createOrReuseSession(ctx, q, checked.ID, refreshToken, "", ip, userAgent, deviceFingerprint, deviceID, expiresAt, false, nil)
+	return &now, nil
+}
+
+// SignIn creates a session for a sign-in that checked the user as given, or reuses (updates) the one of the same user and device.
+// It gives checked the role and the pending set-up steps as they are now, because the access token is made from it.
+func (s *SessionsStore) SignIn(ctx context.Context, checked *models.User, in NewSession) (*SignedIn, error) {
+	d := s.db.DB(ctx)
+	tx, err := d.Begin(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return sess, tx.Commit(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
+	q := d.Queries.WithTx(tx)
+	now, err := lockChecked(ctx, q, checked)
+	if err != nil {
+		return nil, err
+	}
+	if in.OnlyRole != "" && now.Role != in.OnlyRole {
+		return nil, ErrSignInChanged
+	}
+	out := &SignedIn{}
+	out.Session, err = createOrReuseSession(ctx, q, checked.ID, in.RefreshToken, "", in.IP, in.UserAgent, in.DeviceFingerprint, in.DeviceID, in.ExpiresAt, false, nil)
+	if err != nil {
+		return nil, err
+	}
+	if in.TrustDevice != nil {
+		out.TrustErr = pgx.BeginFunc(ctx, tx, func(sp pgx.Tx) error {
+			_, err := createTrustedDevice(ctx, d.Queries.WithTx(sp), *in.TrustDevice)
+			return err
+		})
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	checked.Role, checked.TfaEnrolmentRequired, checked.PasswordChangeRequired = now.Role, now.TfaEnrolmentRequired, now.PasswordChangeRequired
+	return out, nil
 }
 
 func createOrReuseSession(ctx context.Context, q *db.Queries, userID, refreshToken, accessTokenHash, ip, userAgent, deviceFingerprint, deviceID string, expiresAt time.Time, tfaRememberMe bool, tfaBypassUntil *time.Time) (*models.UserSession, error) {

@@ -166,6 +166,9 @@ func TestSSOFallbackSuperadminSignsInThroughTFA(t *testing.T) {
 		t.Fatalf("password step: got %d %s, want a two-factor challenge and no session", rec.Code, rec.Body.String())
 	}
 
+	if strings.Contains(f.logs.String(), "login succeeded") || strings.Contains(f.logs.String(), fallbackUsedLog) {
+		t.Fatalf("a sign-in was recorded before the second factor:\n%s", f.logs)
+	}
 	rec = f.verifyTfa(t, step1.Ticket, true)
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"token"`) {
 		t.Fatalf("two-factor step: got %d %s, want a session", rec.Code, rec.Body.String())
@@ -178,6 +181,37 @@ func TestSSOFallbackSuperadminSignsInThroughTFA(t *testing.T) {
 	logs := f.logs.String()
 	if !strings.Contains(logs, fallbackUsedLog) || !strings.Contains(logs, "audit_action=sso_fallback_login") || !strings.Contains(logs, "HTTP 503") {
 		t.Fatalf("the fallback session was not recorded with its reason:\n%s", logs)
+	}
+}
+
+func TestARefusedSessionIsNotRecordedAsASignIn(t *testing.T) {
+	for name, sql := range map[string]string{
+		"password reset":       `UPDATE users SET password_hash = 'x' WHERE id = $1`,
+		"no longer superadmin": `UPDATE users SET role = 'admin' WHERE id = $1`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			f := newSSOFallbackFixture(t, 1000)
+			u, err := f.h.users.GetByUsernameOrEmail(ctx, f.superTFA)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.db.Exec(ctx, sql, u.ID); err != nil {
+				t.Fatal(err)
+			}
+			rec := httptest.NewRecorder()
+			f.h.completeLogin(rec, httptest.NewRequest(http.MethodPost, "/api/v1/auth/verify-tfa", nil), u, false, "discovery returned HTTP 503")
+			if rec.Code != http.StatusUnauthorized || len(rec.Result().Cookies()) != 0 {
+				t.Errorf("%d %s", rec.Code, rec.Body)
+			}
+			logs := f.logs.String()
+			if strings.Contains(logs, "login succeeded") || strings.Contains(logs, fallbackUsedLog) || !strings.Contains(logs, "sign_in_changed") {
+				t.Errorf("logs:\n%s", logs)
+			}
+			if rows := f.auditRows(t, f.superTFA); len(rows) != 0 {
+				t.Errorf("audited: %v", rows)
+			}
+		})
 	}
 }
 

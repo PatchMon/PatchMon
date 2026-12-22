@@ -28,11 +28,11 @@ func TestSignInNeedsWhatWasChecked(t *testing.T) {
 			t.Fatal(err)
 		}
 		sessions := NewSessionsStore(f.d)
-		if _, err := sessions.SignIn(ctx, u, uuid.NewString(), "", "", "", "", time.Now().Add(time.Hour)); err != nil {
+		if _, err := sessions.SignIn(ctx, u, NewSession{RefreshToken: uuid.NewString(), ExpiresAt: time.Now().Add(time.Hour)}); err != nil {
 			t.Fatalf("unchanged: %v", err)
 		}
 		f.exec(sql, f.user.ID)
-		if s, err := sessions.SignIn(ctx, u, uuid.NewString(), "", "", "", "", time.Now().Add(time.Hour)); !errors.Is(err, ErrSignInChanged) || s != nil {
+		if s, err := sessions.SignIn(ctx, u, NewSession{RefreshToken: uuid.NewString(), ExpiresAt: time.Now().Add(time.Hour)}); !errors.Is(err, ErrSignInChanged) || s != nil {
 			t.Errorf("%s: %+v, %v", name, s, err)
 		}
 	}
@@ -45,7 +45,47 @@ func TestStartingTwoFactorSetUpDoesNotStopASignIn(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.exec(`UPDATE users SET tfa_secret = 's' WHERE id = $1`, f.user.ID)
-	if _, err := NewSessionsStore(f.d).SignIn(ctx, u, uuid.NewString(), "", "", "", "", time.Now().Add(time.Hour)); err != nil {
+	if _, err := NewSessionsStore(f.d).SignIn(ctx, u, NewSession{RefreshToken: uuid.NewString(), ExpiresAt: time.Now().Add(time.Hour)}); err != nil {
 		t.Error(err)
+	}
+}
+
+func TestSignInReturnsTheRoleUnderTheLock(t *testing.T) {
+	ctx := context.Background()
+	f := newLinkFixture(t)
+	u, err := f.users.GetByID(ctx, f.user.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.exec(`UPDATE users SET role = 'user', tfa_enrolment_required = true, password_change_required = true WHERE id = $1`, f.user.ID)
+	sessions := NewSessionsStore(f.d)
+	if _, err := sessions.SignIn(ctx, u, NewSession{RefreshToken: uuid.NewString(), ExpiresAt: time.Now().Add(time.Hour), OnlyRole: "admin"}); !errors.Is(err, ErrSignInChanged) || u.Role != "admin" {
+		t.Errorf("a sign-in only for the old role: %v, role %s", err, u.Role)
+	}
+	if _, err := sessions.SignIn(ctx, u, NewSession{RefreshToken: uuid.NewString(), ExpiresAt: time.Now().Add(time.Hour)}); err != nil || u.Role != "user" || !u.TfaEnrolmentRequired || !u.PasswordChangeRequired {
+		t.Errorf("%v, user %+v", err, u)
+	}
+}
+
+func TestATrustedDeviceThatCannotBeSavedDoesNotStopTheSignIn(t *testing.T) {
+	ctx := context.Background()
+	f := newLinkFixture(t)
+	u, err := f.users.GetByID(ctx, f.user.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sessions := NewSessionsStore(f.d)
+	for i, fails := range []bool{false, true} {
+		out, err := sessions.SignIn(ctx, u, NewSession{RefreshToken: uuid.NewString(), ExpiresAt: time.Now().Add(time.Hour),
+			TrustDevice: &CreateTrustedDeviceParams{UserID: u.ID, TokenHash: "same", ExpiresAt: time.Now().Add(time.Hour)}})
+		if err != nil || (out.TrustErr != nil) != fails {
+			t.Fatalf("sign-in %d: %+v, %v", i, out, err)
+		}
+		if n := f.count(`SELECT COUNT(*) FROM user_sessions WHERE id = $1 AND NOT is_revoked`, out.Session.ID); n != 1 {
+			t.Errorf("sign-in %d left %d sessions", i, n)
+		}
+	}
+	if n := f.count(`SELECT COUNT(*) FROM user_trusted_devices WHERE user_id = $1`, u.ID); n != 1 {
+		t.Errorf("%d devices", n)
 	}
 }
