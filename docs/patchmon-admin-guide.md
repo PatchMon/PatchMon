@@ -607,7 +607,7 @@ This applies only to PatchMon Cloud, and only where tickets in PatchMon are swit
 | **The download failed** | Nothing was saved. Try again, or open the ticket in the portal |
 | **Connect again** | The connection has ended. Press **Connect** |
 
-PatchMon asks before you follow a link, press **Connect**, sign out or close the tab with text you have not sent. The browser's **Back** button does not ask, but the text is still there when you return to the form. It stays in that browser tab until you send it, sign out, press **Connect** or reload the page. Sending continues while you use other pages in PatchMon, and a message tells you how it ended.
+PatchMon asks before you follow a link, press **Connect**, sign out or close the tab with text you have not sent. The browser's **Back** button does not ask, but the text is still there when you return to the form. It stays in that browser tab until you send it, sign out, press **Connect** or reload the page. Sending continues while you use other pages in PatchMon, and a message tells you how it ended. If tickets stop being available while you are writing, the Support page keeps a notice with **Copy text** and the names of your files, so you can finish in the client portal.
 
 ---
 

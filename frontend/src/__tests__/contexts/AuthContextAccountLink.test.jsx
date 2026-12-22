@@ -144,3 +144,35 @@ it("clears drafts on sign-out when session storage is blocked", async () => {
 	blocked.mockRestore();
 	expect(readDraft("d")).toEqual({});
 });
+
+const expire = () =>
+	act(() => {
+		window.dispatchEvent(new CustomEvent("auth:session-expired"));
+	});
+
+it("stops a running send on expiry and keeps its draft for the same user", async () => {
+	const abort = new AbortController();
+	writeDraft("d", { content: "mine", sending: true, abort });
+	expire();
+	expect(abort.signal.aborted).toBe(true);
+	expect(readDraft("d").content).toBe("mine");
+	await act(() => auth.refetchUser());
+	expect(readDraft("d").content).toBe("mine");
+});
+
+it("clears the last user's drafts when somebody else signs in after an expiry", async () => {
+	writeDraft("d", { content: "mine" });
+	expire();
+	profile = { ...profile, id: "u2" };
+	await act(() => auth.refetchUser());
+	expect(readDraft("d")).toEqual({});
+});
+
+it("does so too when that sign-in happens in another tab", () => {
+	writeDraft("d", { content: "mine" });
+	expire();
+	storage(null, { id: "u1" });
+	expect(readDraft("d").content).toBe("mine");
+	storage(null, { id: "u2" });
+	expect(readDraft("d")).toEqual({});
+});

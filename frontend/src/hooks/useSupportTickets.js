@@ -24,7 +24,7 @@ const waitUntil = (query) => {
 };
 
 export const useSupportTickets = ({ allowed, state, page, reference }) => {
-	const { user } = useAuth();
+	const { user, userChanged } = useAuth();
 	const userId = user?.id;
 	const enabled = allowed && Boolean(userId);
 	const statusQuery = useQuery({ ...accountLinkStatusQuery(userId), enabled });
@@ -88,6 +88,8 @@ export const useSupportTickets = ({ allowed, state, page, reference }) => {
 		draftOwner: `${generation}|${userId}|${connectedAs ?? ""}`,
 		confirmOwner,
 		recheck: refetchStatus,
+		userChanged,
+		settled: !statusQuery.isPending,
 		status,
 		view: supportView(status, refused?.refusal ?? null),
 		locked: saysLocked,

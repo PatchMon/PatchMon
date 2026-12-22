@@ -12,7 +12,8 @@ import {
 	writeDraft,
 } from "./ticketDrafts";
 
-const KEY_LIFE_MS = 24 * 60 * 60 * 1000;
+// The portal keeps a key for 24 hours. Stop earlier, so that a slow upload cannot outlast it.
+const KEY_LIFE_MS = (24 * 60 - 10) * 60 * 1000;
 
 const viewers = new Map();
 
@@ -41,11 +42,12 @@ const isKnownRefusal = (error) => {
 	const status = error?.response?.status;
 	const code = errorCode(error);
 	if (code === "cover_unknown") return true;
-	return status >= 400 && status < 500 && status !== 401 && status !== 408;
+	return status >= 400 && status < 500 && status !== 408;
 };
 
-const isUnavailable = (error) =>
-	error?.response?.status === 404 || FALLBACK_CODES.includes(errorCode(error));
+const needsRecheck = (error) =>
+	[401, 404].includes(error?.response?.status) ||
+	FALLBACK_CODES.includes(errorCode(error));
 
 // Runs outside the page's components: it goes on when the user opens another view, and one draft never has two at once.
 export const sendDraft = async (
@@ -53,7 +55,9 @@ export const sendDraft = async (
 	{
 		content,
 		asNew = false,
+		userId,
 		confirmOwner,
+		userChanged,
 		send,
 		accepted,
 		refresh,
@@ -79,7 +83,8 @@ export const sendDraft = async (
 			failure: { error, until: wait ? Date.now() + wait : 0 },
 			problems: refusedFields(error),
 		});
-		if (!viewers.has(id)) onAway(readDraft(id).attempt?.unknown === true);
+		if (!viewers.has(id) && !abort.signal.aborted)
+			onAway(readDraft(id).attempt?.unknown === true);
 	};
 	const look = async () => {
 		try {
@@ -106,10 +111,16 @@ export const sendDraft = async (
 	try {
 		same = await confirmOwner();
 	} catch {
-		fail(localError("owner_unchecked"));
+		fail(
+			localError(abort.signal.aborted ? "session_expired" : "owner_unchecked"),
+		);
 		return;
 	}
 	if (!live()) return;
+	if (abort.signal.aborted) {
+		fail(localError("session_expired"));
+		return;
+	}
 	if (!same) {
 		fail(localError("owner_changed"));
 		return;
@@ -131,6 +142,7 @@ export const sendDraft = async (
 	try {
 		const { data } = await send(toFormData(content), {
 			idempotencyKey: attempt.key,
+			expectedUser: userId,
 			signal: abort.signal,
 			onProgress: (part) => {
 				if (live() && readDraft(id).abort === abort) {
@@ -146,6 +158,10 @@ export const sendDraft = async (
 		seenBy?.(data);
 	} catch (error) {
 		if (!live()) return;
+		if (errorCode(error) === "user_changed") {
+			userChanged();
+			return;
+		}
 		if (errorCode(error) === "idempotency_conflict") {
 			await look();
 			fail(error, { attempt: { ...attempt, unknown: true, conflict: true } });
@@ -157,6 +173,6 @@ export const sendDraft = async (
 				unknown: wasUnknown || !isKnownRefusal(error),
 			},
 		});
-		if (isUnavailable(error)) recheck();
+		if (needsRecheck(error)) recheck();
 	}
 };

@@ -1,4 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+
+const refresh = vi.hoisted(() => vi.fn());
+vi.mock("../../utils/sessionRefresh", () => ({ requestTokenRefresh: refresh }));
+
 import api, { supportTicketsAPI } from "../../utils/api";
 import {
 	isTicketReference,
@@ -107,6 +111,41 @@ describe("requests", () => {
 			expect(sent.params).toEqual({ state, page: 1 });
 		},
 	);
+
+	it("replays every request once after a 401, except the two ticket sends", async () => {
+		const calls = [];
+		const count = (url) => calls.filter((c) => c === url).length;
+		api.defaults.adapter = async (config) => {
+			calls.push(config.url);
+			throw Object.assign(new Error("401"), {
+				config,
+				response: { status: 401, data: {}, headers: {} },
+			});
+		};
+		refresh.mockResolvedValue({});
+		const form = () => toFormData({ body: "Hello", files: [] });
+		const options = { idempotencyKey: "k-1", expectedUser: "u1" };
+		await supportTicketsAPI.create(form(), options).catch(() => {});
+		await supportTicketsAPI
+			.reply("T-2652-0007", form(), options)
+			.catch(() => {});
+		expect(refresh).not.toHaveBeenCalled();
+		expect(count("/support/tickets")).toBe(1);
+		expect(count("/support/tickets/T-2652-0007/replies")).toBe(1);
+
+		calls.length = 0;
+		await supportTicketsAPI.get("T-2652-0007").catch(() => {});
+		await supportTicketsAPI.list({ state: "open", page: 1 }).catch(() => {});
+		await api.post("/anything", {}).catch(() => {});
+		for (const url of [
+			"/support/tickets/T-2652-0007",
+			"/support/tickets",
+			"/anything",
+		]) {
+			expect(count(url)).toBe(2);
+		}
+		expect(refresh).toHaveBeenCalledTimes(3);
+	});
 
 	it("leaves the content type, and so the boundary, to the browser", async () => {
 		const set = [];

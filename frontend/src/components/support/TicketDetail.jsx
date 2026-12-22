@@ -119,11 +119,12 @@ const Message = ({ reference, message }) => (
 	</li>
 );
 
-const Reply = ({ draftId, sender, reference, portalHref }) => {
+const Reply = ({ draftId, meta, sender, reference, portalHref }) => {
 	const id = useId();
 	const composer = useTicketSend({
 		draftId,
 		empty: EMPTY,
+		meta,
 		validate: replyProblems,
 		...sender,
 		send: (form, options) => supportTicketsAPI.reply(reference, form, options),
@@ -181,7 +182,14 @@ const Loaded = ({
 		reference,
 	);
 	const refresh = () => queryClient.invalidateQueries({ queryKey });
+	const meta = {
+		userId: link.userId,
+		connectedAs: link.connectedAs,
+		reference,
+	};
 	const sender = {
+		userId: link.userId,
+		userChanged: () => link.userChanged(),
 		confirmOwner: link.confirmOwner,
 		recheck: link.recheck,
 		refresh,
@@ -199,7 +207,7 @@ const Loaded = ({
 		},
 		onAway: (unsure) =>
 			toast.error(
-				`${unsure ? "PatchMon could not confirm your reply" : "Your reply was not sent"}. Open ticket ${reference} to continue.`,
+				`${unsure ? "PatchMon could not confirm that your reply was sent" : "Your reply was not sent"}. The text is kept on the Support page.`,
 			),
 	};
 	return (
@@ -226,6 +234,7 @@ const Loaded = ({
 			{ticket.can_reply === true || drafting ? (
 				<Reply
 					draftId={draftId}
+					meta={meta}
 					sender={sender}
 					reference={reference}
 					portalHref={portalHref}

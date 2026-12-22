@@ -12,7 +12,7 @@ export const useLeaveUnsent = () => {
 	return async () => {
 		const unsent = unsentDrafts();
 		if (unsent.length === 0) return true;
-		const sending = unsent.some((draft) => draft.sending);
+		const sending = unsent.some(({ draft }) => draft.sending);
 		return confirm({
 			...LEAVE_LABELS,
 			...(sending && { title: "Leave now?", confirmLabel: "Leave" }),

@@ -3,6 +3,7 @@ const drafts = new Map();
 const listeners = new Set();
 const NONE = Object.freeze({});
 let generation = 0;
+let version = 0;
 
 const warn = (event) => {
 	event.preventDefault();
@@ -10,6 +11,7 @@ const warn = (event) => {
 };
 
 const changed = () => {
+	version += 1;
 	const sending = [...drafts.values()].some((draft) => draft.sending);
 	window[sending ? "addEventListener" : "removeEventListener"](
 		"beforeunload",
@@ -40,7 +42,12 @@ export const hasContent = (content) =>
 export const isUnsent = (draft) =>
 	draft.sending === true || hasContent(draft.content);
 
-export const unsentDrafts = () => [...drafts.values()].filter(isUnsent);
+export const unsentDrafts = () =>
+	[...drafts]
+		.map(([id, draft]) => ({ id, draft }))
+		.filter(({ draft }) => isUnsent(draft));
+
+export const draftVersion = () => version;
 
 export const draftGeneration = () => generation;
 
@@ -49,11 +56,15 @@ export const subscribeDrafts = (listener) => {
 	return () => listeners.delete(listener);
 };
 
-// Stops what is being sent too: a retry inside the request could otherwise run in the next person's session.
+// The drafts stay for the person who wrote them.
+export const stopSends = () => {
+	for (const { abort } of [...drafts.values()]) abort?.abort();
+};
+
 export const clearTicketDrafts = () => {
-	const running = [...drafts.values()].map((draft) => draft.abort);
+	const running = [...drafts.values()];
 	drafts.clear();
 	generation += 1;
-	for (const abort of running) abort?.abort();
+	for (const { abort } of running) abort?.abort();
 	changed();
 };

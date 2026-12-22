@@ -16,6 +16,7 @@ const mocks = vi.hoisted(() => ({
 	toast: { success: vi.fn(), error: vi.fn() },
 	confirm: vi.fn(),
 	save: vi.fn(),
+	copy: vi.fn(),
 }));
 
 vi.mock("../../contexts/AuthContext", () => ({
@@ -35,6 +36,7 @@ vi.mock("../../contexts/ToastContext", () => ({ useToast: () => mocks.toast }));
 vi.mock("../../contexts/ConfirmContext", () => ({
 	useConfirm: () => mocks.confirm,
 }));
+vi.mock("../../utils/clipboard", () => ({ copyText: mocks.copy }));
 vi.mock("../../utils/saveBlob", () => ({ saveBlob: mocks.save }));
 vi.mock("../../utils/api", async (orig) => ({
 	...(await orig()),
@@ -45,6 +47,7 @@ vi.mock("../../utils/api", async (orig) => ({
 	},
 	communityAPI: { getLinks: vi.fn(() => Promise.reject(new Error("offline"))) },
 	accountLinkAPI: { getStatus: vi.fn(), cloudStart: vi.fn() },
+	fetchProfile: vi.fn(),
 	supportTicketsAPI: {
 		getCover: vi.fn(),
 		list: vi.fn(),
@@ -59,6 +62,7 @@ import SettingsSupport from "../../pages/settings/SettingsSupport";
 import { formatBillingDate } from "../../utils/accountLink";
 import {
 	accountLinkAPI,
+	fetchProfile,
 	formatDate,
 	licenseAPI,
 	supportTicketsAPI,
@@ -172,6 +176,8 @@ beforeEach(() => {
 	clearTicketDrafts();
 	auth.permissions = ["can_use_support"];
 	auth.user = { id: "u1" };
+	fetchProfile.mockResolvedValue({ id: "u1" });
+	localStorage.getItem.mockReturnValue(JSON.stringify({ id: "u1" }));
 	settings.value = { admin_mode: true, client_portal_url: PORTAL };
 	licenseAPI.getStatus.mockResolvedValue({ data: {} });
 	licenseAPI.getSupport.mockResolvedValue({
@@ -184,7 +190,10 @@ beforeEach(() => {
 		ok({ ticket: ticket(), messages: [message()] }),
 	);
 });
-afterEach(() => clearTicketDrafts());
+afterEach(() => {
+	clearTicketDrafts();
+	localStorage.getItem.mockReset();
+});
 
 describe("the portal's own example answers", () => {
 	const wrap = { as_of: NOW, stale: false };
@@ -782,6 +791,7 @@ describe("one ticket", () => {
 		expect(reference).toBe("T-2652-0007");
 		expect(form.get("body")).toBe("It works now.");
 		expect(options.idempotencyKey).toMatch(/^[0-9a-f-]{36}$/);
+		expect(options.expectedUser).toBe("u1");
 		await waitFor(() => expect(box).toHaveValue(""));
 	});
 
@@ -1137,7 +1147,9 @@ describe("new ticket", () => {
 		try {
 			await lostThen();
 			expect(screen.getByText(/It cannot be sent twice/)).toBeInTheDocument();
-			await act(() => vi.advanceTimersByTimeAsync(24 * 60 * 60 * 1000 + 200));
+			await act(() =>
+				vi.advanceTimersByTimeAsync((24 * 60 - 10) * 60 * 1000 + 200),
+			);
 			expect(
 				screen.getByText(/trying again could send it twice/),
 			).toBeInTheDocument();
@@ -1223,7 +1235,7 @@ describe("new ticket", () => {
 		fireEvent.click(screen.getByRole("link", { name: "All tickets" }));
 		await act(async () => held.reject(new Error("Network Error")));
 		expect(mocks.toast.error).toHaveBeenCalledWith(
-			"PatchMon could not confirm your ticket. Open New ticket to continue.",
+			"PatchMon could not confirm that your ticket was sent. The text is kept on the Support page.",
 		);
 		fireEvent.click(await screen.findByRole("link", { name: "New ticket" }));
 		expect(await screen.findByLabelText("Subject")).toHaveValue("Agent stops");
@@ -1244,22 +1256,111 @@ describe("new ticket", () => {
 		expect(screen.getByLabelText("Subject")).toHaveValue("");
 	});
 
-	it("falls back to today's page when the feature is switched off mid-use", async () => {
+	const switchedOff = {
+		data: status({
+			available: false,
+			reason: "switched_off",
+			me: { status: "none", as: null, scopes: [] },
+		}),
+	};
+	const loseTheForm = async (error, next = switchedOff) => {
 		renderPage("?new=1");
-		await fill();
+		await fill("Private subject", "Private text");
+		attach(new File(["log"], "a.log"));
 		supportTicketsAPI.create.mockImplementation(() => {
-			accountLinkAPI.getStatus.mockResolvedValue({
-				data: status({
-					available: false,
-					reason: "switched_off",
-					me: { status: "none", as: null, scopes: [] },
-				}),
-			});
-			return Promise.reject(httpError(404, "not_found"));
+			accountLinkAPI.getStatus.mockResolvedValue(next);
+			return Promise.reject(error);
 		});
 		press("Send ticket");
+	};
+	const notice = () => screen.findByRole("region", { name: "Your ticket" });
+
+	it("keeps the text in reach on today's page when the feature is switched off mid-send", async () => {
+		await loseTheForm(httpError(404, "not_found"));
+		const box = await notice();
 		await expectToday();
+		expect(box).toHaveTextContent("It was not sent.");
+		expect(box).toHaveTextContent("Files: a.log");
 		expect(screen.queryByRole("textbox")).toBeNull();
+		expect(within(box).queryByRole("button", { name: /send|try/i })).toBeNull();
+		mocks.copy.mockResolvedValue(true);
+		fireEvent.click(within(box).getByRole("button", { name: "Copy text" }));
+		await waitFor(() =>
+			expect(mocks.copy).toHaveBeenCalledWith(
+				"Private subject\n\nPrivate text",
+			),
+		);
+		fireEvent.click(within(box).getByRole("button", { name: "Dismiss" }));
+		expect(screen.queryByRole("region", { name: "Your ticket" })).toBeNull();
+	});
+
+	it("says when it may have been sent already", async () => {
+		renderPage("?new=1");
+		await fill();
+		supportTicketsAPI.create.mockRejectedValue(new Error("Network Error"));
+		press("Send ticket");
+		await screen.findByText(/could not confirm/);
+		supportTicketsAPI.create.mockImplementation(() => {
+			accountLinkAPI.getStatus.mockResolvedValue(switchedOff);
+			return Promise.reject(httpError(404, "not_found"));
+		});
+		press("Try again");
+		expect(await notice()).toHaveTextContent("It may have been sent already.");
+	});
+
+	it("shows it when the link is removed while typing", async () => {
+		const client = renderPage("?new=1");
+		await fill();
+		accountLinkAPI.getStatus.mockResolvedValue(switchedOff);
+		await act(() => client.refetchQueries({ queryKey: ["license"] }));
+		expect(await notice()).toHaveTextContent("It has not been sent.");
+	});
+
+	it.each([
+		[
+			"the profile is somebody else's",
+			() => fetchProfile.mockResolvedValue({ id: "u2" }),
+		],
+		[
+			"the profile cannot be read",
+			() => fetchProfile.mockRejectedValue(httpError(503)),
+		],
+		[
+			"the profile is still loading",
+			() => fetchProfile.mockReturnValue(new Promise(() => {})),
+		],
+		[
+			"the browser holds nobody",
+			() => localStorage.getItem.mockReturnValue(null),
+		],
+		[
+			"the browser holds somebody else",
+			() => localStorage.getItem.mockReturnValue(JSON.stringify({ id: "u2" })),
+		],
+	])("shows nothing of the text when %s", async (_name, doubt) => {
+		const client = renderPage("?new=1");
+		await fill("Private subject", "Private text");
+		doubt();
+		accountLinkAPI.getStatus.mockResolvedValue(switchedOff);
+		await act(() => client.refetchQueries({ queryKey: ["license"] }));
+		await expectToday();
+		await settle();
+		expect(screen.queryByRole("region", { name: "Your ticket" })).toBeNull();
+		expect(document.body.textContent).not.toMatch(/Private/);
+	});
+
+	it("never turns into a sendable draft for a different connected account", async () => {
+		const client = renderPage("?new=1");
+		await fill("Private subject", "Private text");
+		accountLinkAPI.getStatus.mockResolvedValue({
+			data: status({ me: { as: "ben@example.com" } }),
+		});
+		await act(() => client.refetchQueries({ queryKey: ["license"] }));
+		expect(await notice()).toBeInTheDocument();
+		expect(await screen.findByLabelText("Subject")).toHaveValue("");
+		press("Send ticket");
+		expect(await screen.findByText("Enter a subject.")).toBeInTheDocument();
+		expect(supportTicketsAPI.create).not.toHaveBeenCalled();
 	});
 
 	it("asks before Connect drops unsent text", async () => {

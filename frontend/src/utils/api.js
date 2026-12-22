@@ -101,6 +101,9 @@ api.interceptors.response.use(
 			return Promise.reject(error);
 		}
 
+		// A replay would run with whatever cookie the browser holds by then, so a ticket could go out as somebody else.
+		if (config?.noSessionReplay) return Promise.reject(error);
+
 		// Access tokens expire on a fixed schedule regardless of use, so most 401s
 		// here are an aged-out token rather than a dead session. Trade it for a
 		// fresh one and replay once; the session itself is only gone if that fails.
@@ -855,17 +858,26 @@ const TICKET_SEND_TIMEOUT_MS = 130 * 1000;
 const ticketPath = (reference) =>
 	`/support/tickets/${encodeURIComponent(reference)}`;
 
-const sendTicketForm = (url, form, { idempotencyKey, onProgress, signal }) =>
+const sendTicketForm = (
+	url,
+	form,
+	{ idempotencyKey, expectedUser, onProgress, signal },
+) =>
 	api.post(url, form, {
 		headers: {
 			"Content-Type": "multipart/form-data",
 			"Idempotency-Key": idempotencyKey,
+			"X-Expected-User": expectedUser,
 		},
+		noSessionReplay: true,
 		timeout: TICKET_SEND_TIMEOUT_MS,
 		signal,
 		onUploadProgress: ({ loaded, total }) =>
 			onProgress?.(total > 0 ? Math.min(loaded / total, 1) : null),
 	});
+
+export const fetchProfile = () =>
+	api.get("/auth/profile").then((res) => res.data?.user ?? null);
 
 export const supportTicketsAPI = {
 	getCover: () =>

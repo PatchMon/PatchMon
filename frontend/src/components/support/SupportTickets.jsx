@@ -22,6 +22,7 @@ import NewTicket from "./NewTicket";
 import TicketDetail from "./TicketDetail";
 import TicketList from "./TicketList";
 import { TicketsCard } from "./TicketsCard";
+import UnsentNotice from "./UnsentNotice";
 
 const PURPOSE = "you can raise and follow your support tickets here";
 
@@ -102,10 +103,26 @@ const SupportTickets = ({
 		</TicketsCard>
 	);
 
-	if (view === "locked") return lockedCard;
+	const usable = !link.locked && link.view === "tickets";
+	const withNotice = (page) => (
+		<>
+			{link.settled && (
+				<UnsentNotice
+					userId={link.userId}
+					isReachable={(id, { meta }) =>
+						(drafting && id === draftId) ||
+						(usable && meta.connectedAs === link.connectedAs)
+					}
+				/>
+			)}
+			{page}
+		</>
+	);
+
+	if (view === "locked") return withNotice(lockedCard);
 	if (Object.hasOwn(CONNECT_PANELS, view)) {
 		const { title, text, connectText } = CONNECT_PANELS[view];
-		return (
+		return withNotice(
 			<>
 				{portalCard}
 				<Panel title={title} text={text}>
@@ -115,25 +132,28 @@ const SupportTickets = ({
 						text={connectText}
 					/>
 				</Panel>
-			</>
+			</>,
 		);
 	}
 	if (view === "copied") {
-		return (
+		return withNotice(
 			<>
 				{portalCard}
 				<Panel title="This server cannot connect" text={COPIED_TEXT} />
-			</>
+			</>,
 		);
 	}
-	if (view !== "tickets") return portalCard;
+	if (view !== "tickets") return withNotice(portalCard);
 
 	const go = (next, options) => setParams(next, options);
 	const refresh = () =>
 		queryClient.invalidateQueries({
 			queryKey: [...ACCOUNT_LINK_QUERY_KEY, link.userId, "tickets"],
 		});
+	const meta = { userId: link.userId, connectedAs: link.connectedAs };
 	const sender = {
+		userId: link.userId,
+		userChanged: () => link.userChanged(),
 		confirmOwner: link.confirmOwner,
 		recheck: link.recheck,
 		refresh,
@@ -149,11 +169,11 @@ const SupportTickets = ({
 		},
 		onAway: (unsure) =>
 			toast.error(
-				`${unsure ? "PatchMon could not confirm your ticket" : "Your ticket was not sent"}. Open New ticket to continue.`,
+				`${unsure ? "PatchMon could not confirm that your ticket was sent" : "Your ticket was not sent"}. The text is kept on the Support page.`,
 			),
 	};
 
-	return (
+	return withNotice(
 		<>
 			<TicketsCard access={access} cover={cover} plansLink={plansLink}>
 				{!writing && (
@@ -170,6 +190,7 @@ const SupportTickets = ({
 				<NewTicket
 					key={draftId}
 					draftId={draftId}
+					meta={meta}
 					sender={sender}
 					cover={cover?.data}
 					plansLink={plansLink}
@@ -213,7 +234,7 @@ const SupportTickets = ({
 					}
 				/>
 			)}
-		</>
+		</>,
 	);
 };
 

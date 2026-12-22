@@ -238,6 +238,8 @@ const NOT_SENT = {
 	access_denied: "the PatchMon portal did not allow it.",
 	owner_changed:
 		"the account signed in here has changed. Copy your text, then reload the page.",
+	session_expired:
+		"your session has ended. Try again now that you have signed in.",
 	owner_unchecked:
 		"PatchMon could not check who is signed in. Try again shortly.",
 };
@@ -262,6 +264,9 @@ const refusalReason = (error, what) => {
 	if (status === 429) {
 		return `you have sent too many in a short time. Try again ${waitText(retryAfterSeconds(error))}.`;
 	}
+	if (status === 401) {
+		return "PatchMon could not confirm your session. Try again. If you have to sign in first, your text is kept.";
+	}
 	if (status === 404) return NOT_FOUND[what];
 	if (Object.hasOwn(NOT_SENT, code ?? "")) return NOT_SENT[code];
 	return status === 413 ? NOT_SENT.too_large : null;
@@ -277,13 +282,10 @@ export const sendErrorText = (error, what = "ticket", unsure = false) => {
 		return `An earlier version of this ${what} was already sent. ${LOOK[what]} to see it. Your changes since then have not been sent.`;
 	}
 	if (code === "key_expired") {
-		return `${unconfirmed} That was more than a day ago, so trying again could send it twice. ${LOOK[what]} first.`;
+		return `${unconfirmed} That was about a day ago, so trying again could send it twice. ${LOOK[what]} first.`;
 	}
 	if (code === "upload_timeout") {
 		return `The upload took too long. ${unconfirmed} Try again on a faster connection. ${safe}`;
-	}
-	if (status === 401) {
-		return `Your session has ended. ${unconfirmed} Sign in again to continue.`;
 	}
 	const reason = refusalReason(error, what);
 	if (reason || (status >= 400 && status < 500)) {

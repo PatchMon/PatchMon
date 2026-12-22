@@ -19,6 +19,7 @@ export const useDraft = (id) =>
 export const useTicketSend = ({
 	draftId,
 	empty,
+	meta,
 	validate,
 	onViewed,
 	...sender
@@ -52,6 +53,7 @@ export const useTicketSend = ({
 
 	const change = (part) =>
 		writeDraft(draftId, {
+			meta,
 			content: { ...content, ...part },
 			problems: Object.fromEntries(
 				Object.entries(problems).filter(([name]) => !Object.hasOwn(part, name)),

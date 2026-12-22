@@ -25,6 +25,7 @@ const OverAllowance = ({ cover, plansLink }) => {
 
 const NewTicket = ({
 	draftId,
+	meta,
 	sender,
 	cover,
 	plansLink,
@@ -36,6 +37,7 @@ const NewTicket = ({
 	const composer = useTicketSend({
 		draftId,
 		empty: EMPTY,
+		meta,
 		validate: ticketProblems,
 		...sender,
 		send: supportTicketsAPI.create,

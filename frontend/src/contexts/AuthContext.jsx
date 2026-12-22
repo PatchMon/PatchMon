@@ -23,7 +23,7 @@ import {
 } from "../utils/routePrefetch";
 import { fetchWithSessionRefresh } from "../utils/sessionRefresh";
 import { userIdIn } from "../utils/storedUser";
-import { clearTicketDrafts } from "../utils/ticketDrafts";
+import { clearTicketDrafts, stopSends } from "../utils/ticketDrafts";
 
 // Development-only logging to prevent error details exposure in production
 const isDev = import.meta.env.DEV;
@@ -176,6 +176,7 @@ export const AuthProvider = ({ children }) => {
 			setTenant({ modules: "*", host: "", slug: "", multi_context: false });
 			queryClient.removeQueries({ queryKey: LICENSE_QUERY_KEY });
 			clearAccountLinkMarker();
+			stopSends();
 			localStorage.removeItem("token");
 			localStorage.removeItem("user");
 			setAuthPhase((phase) =>
@@ -345,6 +346,12 @@ export const AuthProvider = ({ children }) => {
 		return null;
 	}, [fetchPermissions, fetchTenantContext]);
 
+	const userChanged = useCallback(() => {
+		clearTicketDrafts();
+		queryClient.resetQueries({ queryKey: ACCOUNT_LINK_QUERY_KEY });
+		return refetchUser();
+	}, [queryClient, refetchUser]);
+
 	// Another tab signing in as somebody else changes this tab's session cookie too.
 	useEffect(() => {
 		const onStorage = (event) => {
@@ -353,14 +360,15 @@ export const AuthProvider = ({ children }) => {
 			if (next !== userIdIn(event.oldValue)) {
 				queryClient.resetQueries({ queryKey: ACCOUNT_LINK_QUERY_KEY });
 			}
-			if (next && userId && next !== userId) {
-				clearTicketDrafts();
-				refetchUser();
-			}
+			// After an expiry nobody is signed in here, but the drafts still belong to the last user.
+			const known = userId ?? lastUserId.current;
+			if (!next || !known || next === known) return;
+			if (userId) userChanged();
+			else clearTicketDrafts();
 		};
 		window.addEventListener("storage", onStorage);
 		return () => window.removeEventListener("storage", onStorage);
-	}, [queryClient, refetchUser, userId]);
+	}, [queryClient, userChanged, userId]);
 
 	const login = async (username, password) => {
 		try {
@@ -1049,6 +1057,7 @@ export const AuthProvider = ({ children }) => {
 		setBackupPasswordReminder,
 		refreshPermissions,
 		refetchUser,
+		userChanged,
 		setAuthState,
 		completeFirstTimeWizard,
 		refreshAccountSetup,
