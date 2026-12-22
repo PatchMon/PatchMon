@@ -112,10 +112,8 @@ const FIELD_REFUSED = {
 
 export const refusedFields = (error) => {
 	const fields = error?.response?.data?.fields;
-	if (!fields || typeof fields !== "object") return {};
-	const names = Object.keys(fields).map((name) => name.split(".")[0]);
 	return Object.fromEntries(
-		names
+		(Array.isArray(fields) ? fields : [])
 			.filter((name) => Object.hasOwn(FIELD_REFUSED, name))
 			.map((name) => [name, FIELD_REFUSED[name]]),
 	);
@@ -241,6 +239,8 @@ const NOT_SENT = {
 		"This was not sent, because the connection to your PatchMon account has ended. Copy your text, then connect again or use the portal.",
 	access_denied:
 		"This was not sent, because the PatchMon portal did not allow it.",
+	upload_timeout:
+		"The upload took too long. Try again on a faster connection. The same text and files cannot be sent twice.",
 };
 NOT_SENT.not_linked = NOT_SENT.reconnect;
 NOT_SENT.insufficient_scope = NOT_SENT.reconnect;

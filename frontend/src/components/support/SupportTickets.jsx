@@ -57,8 +57,7 @@ const SupportTickets = ({
 		[draftId],
 	);
 	const drafting = here !== null && draft === draftId;
-	const included = link.cover.data?.included !== false;
-	const view = drafting ? "tickets" : included ? link.view : "locked";
+	const view = drafting ? "tickets" : link.locked ? "locked" : link.view;
 
 	const first = useRef(here);
 	const [moved, setMoved] = useState(false);

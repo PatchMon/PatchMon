@@ -323,14 +323,26 @@ describe("not linked", () => {
 });
 
 describe("cover", () => {
-	it("locks the form when it includes no support", async () => {
+	it("locks the form when it includes no support, and an unknown cover does not open it", async () => {
 		supportTicketsAPI.getCover.mockResolvedValue(
 			ok(cover({ plan: "community", included: false })),
 		);
-		renderPage();
+		const client = renderPage();
 		expect(await screen.findByTestId("support-locked")).toBeInTheDocument();
 		expect(screen.queryByRole("link", { name: "New ticket" })).toBeNull();
 		expectHelp();
+
+		supportTicketsAPI.getCover.mockResolvedValue(
+			ok({ unknown: true, as_of: NOW, stale: false }),
+		);
+		await act(() => client.refetchQueries({ queryKey: ["license"] }));
+		expect(screen.getByTestId("support-locked")).toBeInTheDocument();
+
+		supportTicketsAPI.getCover.mockResolvedValue(ok(cover()));
+		await act(() => client.refetchQueries({ queryKey: ["license"] }));
+		expect(
+			await screen.findByRole("link", { name: "New ticket" }),
+		).toBeInTheDocument();
 	});
 
 	it("shows the count and the licence year", async () => {
@@ -379,7 +391,10 @@ describe("cover", () => {
 	});
 
 	it.each([
-		["unknown", () => Promise.resolve(ok({ unknown: true }))],
+		[
+			"unknown",
+			() => Promise.resolve(ok({ unknown: true, as_of: NOW, stale: false })),
+		],
 		["failing", () => Promise.reject(httpError(503, "cover_unknown"))],
 		["without a count", () => Promise.resolve(ok(cover({ used: null })))],
 		["without a limit", () => Promise.resolve(ok(cover({ allowed: null })))],
@@ -580,6 +595,22 @@ describe("one ticket", () => {
 		expect(body).toHaveClass("whitespace-pre-wrap");
 		expect(messages.querySelector("a, img, b")).toBeNull();
 		expect(supportTicketsAPI.list).not.toHaveBeenCalled();
+	});
+
+	it("does not treat messages left out after a merge as an error", async () => {
+		supportTicketsAPI.get.mockResolvedValue(
+			ok({
+				ticket: ticket(),
+				messages: [message({ id: "1" }), message({ id: "9", from: "support" })],
+			}),
+		);
+		renderPage(OPEN);
+		const messages = await screen.findByRole("list", { name: "Messages" });
+		expect(within(messages).getAllByRole("listitem")).toHaveLength(2);
+		expect(
+			screen.queryByText(/could not|missing|not be up to date/),
+		).toBeNull();
+		expect(screen.getByRole("textbox", { name: "Reply" })).toBeEnabled();
 	});
 
 	it.each(["../auth/logout", "T-1", "T-2652-0007/../x", ""])(
@@ -859,6 +890,8 @@ describe("new ticket", () => {
 			/could not confirm.* Try again in less than a minute\./,
 			true,
 		],
+		[408, "upload_timeout", {}, /upload took too long/, false],
+		[413, "too_large", { fields: ["files"] }, /files are too large/, false],
 		[413, null, {}, /files are too large/, false],
 		[409, "idempotency_conflict", {}, /may have been sent already/, false],
 		[
@@ -894,7 +927,7 @@ describe("new ticket", () => {
 	it("marks the refused fields in its own words", async () => {
 		supportTicketsAPI.create.mockRejectedValue(
 			httpError(422, "validation_failed", {
-				fields: { subject: ["Raw portal text"], "files.0": ["Raw"], other: [] },
+				fields: ["subject", "files", "other"],
 			}),
 		);
 		renderPage("?new=1");
@@ -904,7 +937,6 @@ describe("new ticket", () => {
 			await screen.findByText(/did not accept this subject/),
 		).toBeVisible();
 		expect(screen.getByText(/did not accept these files/)).toBeVisible();
-		expect(screen.queryByText(/Raw/)).toBeNull();
 		expect(screen.getByLabelText("Subject")).toHaveAttribute(
 			"aria-invalid",
 			"true",

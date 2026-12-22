@@ -59,6 +59,13 @@ export const useSupportTickets = ({ allowed, state, page, reference }) => {
 			? query.data
 			: undefined;
 
+	const cover = fresh(coverQuery, COVER_MAX_AGE_MS);
+	// An unknown cover must not open a form that a known one has locked.
+	const [locked, setLocked] = useState(false);
+	const saysLocked =
+		typeof cover?.included === "boolean" ? !cover.included : locked;
+	if (saysLocked !== locked) setLocked(saysLocked);
+
 	return {
 		userId,
 		connectedAs,
@@ -66,8 +73,9 @@ export const useSupportTickets = ({ allowed, state, page, reference }) => {
 		draftOwner: `${userId}|${person}`,
 		status,
 		view: supportView(status, refused?.refusal ?? null),
+		locked: saysLocked,
 		cover: {
-			data: fresh(coverQuery, COVER_MAX_AGE_MS),
+			data: cover,
 			loading: coverQuery.isPending,
 		},
 		list: {
