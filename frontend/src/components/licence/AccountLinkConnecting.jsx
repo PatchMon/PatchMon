@@ -45,7 +45,7 @@ const AccountLinkConnecting = ({ request, returnPath, Shell }) => {
 
 	if (!error) {
 		return (
-			<Shell title="Connecting your account">
+			<Shell title="Checking your PatchMon account">
 				<div
 					role="status"
 					className="page-fallback-delayed flex flex-col items-center gap-3 py-4"
@@ -109,7 +109,7 @@ const AccountLinkConnecting = ({ request, returnPath, Shell }) => {
 	}
 
 	return (
-		<Shell title="Your account was not connected">
+		<Shell title="Your PatchMon account could not be confirmed">
 			<div className="space-y-6">
 				<AccountLinkError error={error} returnPath={returnPath} />
 				{signedOut ? (

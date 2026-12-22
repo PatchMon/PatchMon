@@ -1,0 +1,16 @@
+{
+	"available": true,
+	"reason": null,
+	"deployment": "cloud",
+	"server": { "status": "active", "company": "Company a.example.test" },
+	"me": {
+		"status": "none",
+		"as": null,
+		"scopes": [],
+		"missing": ["billing", "tickets"],
+		"can_connect": true,
+		"available": ["billing", "tickets"]
+	},
+	"can_disconnect": false,
+	"portal_url": "https://portal.example.com"
+}

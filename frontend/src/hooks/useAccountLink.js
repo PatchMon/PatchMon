@@ -8,9 +8,11 @@ import {
 import {
 	accountLinkView,
 	billingExpired,
+	browserView,
 	LINK_CHANGED_CODES,
 	rateLimitMs,
 } from "../utils/accountLink";
+import { useBrowserProof } from "./useBrowserProof";
 import { useDeadline } from "./useDeadline";
 import { useTick } from "./useTick";
 
@@ -34,7 +36,7 @@ export const useAccountLink = (allowed) => {
 		enabled,
 	});
 	const status = enabled ? statusQuery.data : undefined;
-	const connectedAs = status?.me?.as ?? null;
+	const connectedAs = browserView(status?.me) ? null : (status?.me?.as ?? null);
 	const readable = accountLinkView(status) === "figures";
 	const summaryQuery = useQuery({
 		...accountLinkBillingQuery(userId, connectedAs, 1),
@@ -48,6 +50,10 @@ export const useAccountLink = (allowed) => {
 	const answers = [summaryQuery.data, invoicesQuery.data];
 	const refused = answers.find((answer) => answer?.refusal);
 	const refusal = refused?.refusal ?? null;
+	const answered = [summaryQuery, invoicesQuery].find(
+		(q) => q.data?.refusal && !q.isFetching,
+	);
+	useBrowserProof(userId, status, answered?.data.refusal);
 	const { refetch: refetchStatus } = statusQuery;
 	useEffect(() => {
 		if (LINK_CHANGED_CODES.includes(refused?.refusal)) refetchStatus();

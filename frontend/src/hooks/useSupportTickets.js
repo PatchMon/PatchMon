@@ -7,7 +7,12 @@ import {
 	supportTicketQuery,
 	supportTicketsQuery,
 } from "../queries/pageQueries";
-import { answerExpired, retryWaitMs } from "../utils/accountLink";
+import {
+	answerExpired,
+	browserView,
+	isBrowserCode,
+	retryWaitMs,
+} from "../utils/accountLink";
 import { storedUserId } from "../utils/storedUser";
 import {
 	COVER_MAX_AGE_MS,
@@ -15,6 +20,7 @@ import {
 	TICKET_LIST_MAX_AGE_MS,
 } from "../utils/supportTickets";
 import { draftGeneration, subscribeDrafts } from "../utils/ticketDrafts";
+import { useBrowserProof } from "./useBrowserProof";
 import { useDeadline } from "./useDeadline";
 import { useTick } from "./useTick";
 
@@ -29,7 +35,7 @@ export const useSupportTickets = ({ allowed, state, page, reference }) => {
 	const enabled = allowed && Boolean(userId);
 	const statusQuery = useQuery({ ...accountLinkStatusQuery(userId), enabled });
 	const status = enabled ? statusQuery.data : undefined;
-	const connectedAs = status?.me?.as ?? null;
+	const connectedAs = browserView(status?.me) ? null : (status?.me?.as ?? null);
 	const generation = useSyncExternalStore(subscribeDrafts, draftGeneration);
 	const queryClient = useQueryClient();
 	const confirmOwner = async () => {
@@ -39,6 +45,8 @@ export const useSupportTickets = ({ allowed, state, page, reference }) => {
 			...accountLinkStatusQuery(userId),
 			staleTime: 0,
 		});
+		const code = browserView(now?.me);
+		if (code) throw { response: { data: { code } } };
 		return now?.me?.as === connectedAs;
 	};
 	const readable = supportView(status) === "tickets";
@@ -57,9 +65,13 @@ export const useSupportTickets = ({ allowed, state, page, reference }) => {
 	});
 
 	const refused = [listQuery.data, ticketQuery.data].find((d) => d?.refusal);
+	const answered = [listQuery, ticketQuery].find(
+		(q) => q.data?.refusal && !q.isFetching,
+	);
+	const browserLost = useBrowserProof(userId, status, answered?.data.refusal);
 	const { refetch: refetchStatus } = statusQuery;
 	useEffect(() => {
-		if (refused) refetchStatus();
+		if (refused && !isBrowserCode(refused.refusal)) refetchStatus();
 	}, [refused, refetchStatus]);
 	const listGone = listQuery.error?.response?.status === 404;
 	useEffect(() => {
@@ -87,6 +99,7 @@ export const useSupportTickets = ({ allowed, state, page, reference }) => {
 		// Without a connected account the owner is unknown, never the last person seen.
 		draftOwner: `${generation}|${userId}|${connectedAs ?? ""}`,
 		confirmOwner,
+		browserLost,
 		recheck: () => {
 			refetchStatus();
 			coverQuery.refetch();
@@ -95,6 +108,7 @@ export const useSupportTickets = ({ allowed, state, page, reference }) => {
 		settled: !statusQuery.isPending,
 		status,
 		view: supportView(status, refused?.refusal ?? null),
+		unproven: browserView(status?.me, refused?.refusal) !== null,
 		locked: saysLocked,
 		cover: {
 			data: cover,

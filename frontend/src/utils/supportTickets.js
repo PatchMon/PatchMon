@@ -1,8 +1,11 @@
 import {
 	ageOnArrival,
+	browserView,
 	errorCode,
+	isBrowserCode,
 	LINK_CHANGED_CODES,
 	retryAfterSeconds,
+	switchedOn,
 	waitText,
 } from "./accountLink";
 
@@ -165,7 +168,7 @@ const SUPPORT_REFUSAL_CODES = [
 
 export const supportRefusal = (error) => {
 	const code = errorCode(error);
-	if (SUPPORT_REFUSAL_CODES.includes(code)) return code;
+	if (SUPPORT_REFUSAL_CODES.includes(code) || isBrowserCode(code)) return code;
 	return !code && error?.response?.status === 403 ? "forbidden" : null;
 };
 
@@ -178,6 +181,8 @@ export const supportView = (status, refusal = null) => {
 	if (status.server?.status === "copied") return "copied";
 	const { status: person, scopes } = status.me ?? {};
 	const offer = (view) => (canAddTickets(status.me) ? view : "hidden");
+	const browser = browserView(status.me, refusal);
+	if (browser) return switchedOn(status.me, "tickets") ? browser : "hidden";
 	if (person === "reconnect") return offer("reconnect");
 	if (person !== "linked") return offer("connect");
 	if (!scopes?.includes("tickets")) return offer("add_tickets");
@@ -243,6 +248,10 @@ const NOT_SENT = {
 		"the account signed in here has changed. Copy your text, then reload the page.",
 	session_expired:
 		"your session has ended. Try again now that you have signed in.",
+	browser_unknown:
+		"PatchMon has to check that it's you in this browser. Copy your text before you go to the portal.",
+	other_address:
+		"tickets open only at this workspace's main address. Copy your text to use it there.",
 	owner_unchecked:
 		"PatchMon could not check who is signed in. Try again shortly.",
 };

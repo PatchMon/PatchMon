@@ -22,7 +22,7 @@ import {
 	registerPrefetchUser,
 } from "../utils/routePrefetch";
 import { fetchWithSessionRefresh } from "../utils/sessionRefresh";
-import { userIdIn } from "../utils/storedUser";
+import { storedUserId, userIdIn } from "../utils/storedUser";
 import { clearTicketDrafts, stopSends } from "../utils/ticketDrafts";
 
 // Development-only logging to prevent error details exposure in production
@@ -354,20 +354,33 @@ export const AuthProvider = ({ children }) => {
 
 	// Another tab signing in as somebody else changes this tab's session cookie too.
 	useEffect(() => {
-		const onStorage = (event) => {
-			if (event.key !== "user") return;
-			const next = userIdIn(event.newValue);
-			if (next !== userIdIn(event.oldValue)) {
-				queryClient.resetQueries({ queryKey: ACCOUNT_LINK_QUERY_KEY });
-			}
+		const reset = () =>
+			queryClient.resetQueries({ queryKey: ACCOUNT_LINK_QUERY_KEY });
+		const belongsTo = (next) => {
 			// After an expiry nobody is signed in here, but the drafts still belong to the last user.
 			const known = userId ?? lastUserId.current;
 			if (!next || !known || next === known) return;
 			if (userId) userChanged();
 			else clearTicketDrafts();
 		};
+		// A page kept for the back button misses the storage events sent meanwhile.
+		const onPageShow = (event) => {
+			if (!event.persisted) return;
+			reset();
+			belongsTo(storedUserId());
+		};
+		const onStorage = (event) => {
+			if (event.key !== "user") return;
+			const next = userIdIn(event.newValue);
+			if (next !== userIdIn(event.oldValue)) reset();
+			belongsTo(next);
+		};
 		window.addEventListener("storage", onStorage);
-		return () => window.removeEventListener("storage", onStorage);
+		window.addEventListener("pageshow", onPageShow);
+		return () => {
+			window.removeEventListener("storage", onStorage);
+			window.removeEventListener("pageshow", onPageShow);
+		};
 	}, [queryClient, userChanged, userId]);
 
 	const login = async (username, password) => {
