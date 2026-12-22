@@ -1904,6 +1904,14 @@ describe("this browser", () => {
 						["tickets", "ticket"].includes(queryKey[3]) && state.data,
 				),
 		).toEqual([]);
+		expect(
+			JSON.stringify(
+				client
+					.getQueryCache()
+					.getAll()
+					.map(({ queryKey }) => queryKey),
+			),
+		).not.toMatch(/ana@example/);
 	};
 	const type = async (name, value) =>
 		fireEvent.change(await screen.findByRole("textbox", { name }), {
@@ -1918,7 +1926,7 @@ describe("this browser", () => {
 			renderPage(search);
 			expect(
 				await screen.findByText(
-					"You're signed in to PatchMon. Your tickets need one more step in this browser: continue to the PatchMon portal, and you come straight back to this page. PatchMon then remembers this browser for 180 days.",
+					"You're signed in to PatchMon. Your tickets need one more step in this browser: continue to the PatchMon portal, and you come straight back to this page. PatchMon then remembers this browser for 180 days. On a shared computer, use a private window.",
 				),
 			).toBeInTheDocument();
 			await expectToday();

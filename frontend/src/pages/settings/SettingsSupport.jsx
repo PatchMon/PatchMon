@@ -3,6 +3,7 @@ import { BookOpen, ExternalLink } from "lucide-react";
 import { Link } from "react-router-dom";
 import { useCommunityLinks } from "../../components/CommunityLinks";
 import DiscordIcon from "../../components/DiscordIcon";
+import HiddenWhileAway from "../../components/licence/HiddenWhileAway";
 import {
 	LicencePageError,
 	LicencePageLoading,
@@ -143,15 +144,17 @@ const SettingsSupport = () => {
 			return lockedCard("Raising a ticket needs a support plan.");
 		}
 		return (
-			<SupportTickets
-				enabled={account.cloud && account.canUseSupport}
-				access={access}
-				raiseHref={linkTo("raiseRequest")}
-				portalHref={portalBaseURL(account.settings)}
-				plansHref={canBuy ? linkTo("supportPlans") : null}
-				onPlans={wait.start}
-				lockedCard={lockedCard("Your plan does not include support tickets.")}
-			/>
+			<HiddenWhileAway>
+				<SupportTickets
+					enabled={account.cloud && account.canUseSupport}
+					access={access}
+					raiseHref={linkTo("raiseRequest")}
+					portalHref={portalBaseURL(account.settings)}
+					plansHref={canBuy ? linkTo("supportPlans") : null}
+					onPlans={wait.start}
+					lockedCard={lockedCard("Your plan does not include support tickets.")}
+				/>
+			</HiddenWhileAway>
 		);
 	};
 

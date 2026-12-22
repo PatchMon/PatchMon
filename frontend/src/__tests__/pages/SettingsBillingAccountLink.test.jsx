@@ -1070,7 +1070,7 @@ describe("this browser", () => {
 			).toBeInTheDocument();
 			expect(
 				screen.getByText(
-					"You're signed in to PatchMon. Your billing needs one more step in this browser: continue to the PatchMon portal, and you come straight back to this page. PatchMon then remembers this browser for 180 days.",
+					"You're signed in to PatchMon. Your billing needs one more step in this browser: continue to the PatchMon portal, and you come straight back to this page. PatchMon then remembers this browser for 180 days. On a shared computer, use a private window.",
 				),
 			).toBeInTheDocument();
 			expect(screen.getAllByRole("button")).toEqual([
@@ -1178,6 +1178,18 @@ describe("this browser", () => {
 		expect(await screen.findByRole("button", PROVE)).toBeInTheDocument();
 		expect(document.body.textContent).not.toMatch(personal);
 		expect(stored(client)).toEqual([]);
+	});
+
+	it("takes the figures out of the page the moment it is left", async () => {
+		renderPage();
+		await screen.findByText("Visa ending 4242");
+		window.dispatchEvent(new Event("pagehide"));
+		expect(document.body.textContent).not.toMatch(personal);
+		expectPartA();
+		act(() => {
+			window.dispatchEvent(new Event("pageshow"));
+		});
+		expect(await screen.findByText("Visa ending 4242")).toBeInTheDocument();
 	});
 
 	it("does not ask in a loop when the status contradicts the refusal", async () => {

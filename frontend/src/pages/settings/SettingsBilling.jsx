@@ -1,6 +1,7 @@
 import { useMutation } from "@tanstack/react-query";
 import { RefreshCw } from "lucide-react";
 import AccountBilling from "../../components/licence/AccountBilling";
+import HiddenWhileAway from "../../components/licence/HiddenWhileAway";
 import {
 	LicencePageError,
 	LicencePageLoading,
@@ -146,15 +147,17 @@ const SettingsBilling = () => {
 			<PurchaseWait wait={wait} />
 			{billingCard()}
 			{entitlements && !account.settingsLoading && (
-				<AccountBilling
-					portalShowsBilling={entitlements.plan !== "cloud_free"}
-					licenceTermEnd={account.status?.licence?.term_end}
-					enabled={
-						cloud &&
-						account.canManageBilling &&
-						settings?.billing_portal === true
-					}
-				/>
+				<HiddenWhileAway>
+					<AccountBilling
+						portalShowsBilling={entitlements.plan !== "cloud_free"}
+						licenceTermEnd={account.status?.licence?.term_end}
+						enabled={
+							cloud &&
+							account.canManageBilling &&
+							settings?.billing_portal === true
+						}
+					/>
+				</HiddenWhileAway>
 			)}
 		</div>
 	);

@@ -19,7 +19,7 @@ const BrowserProof = ({
 			<Panel title="Show that it's you">
 				<ConnectAccount
 					returnPath={returnPath}
-					text={`You're signed in to PatchMon. Your ${what} ${isBilling ? "needs" : "need"} one more step in this browser: continue to the PatchMon portal, and you come straight back to this page. PatchMon then remembers this browser for 180 days.`}
+					text={`You're signed in to PatchMon. Your ${what} ${isBilling ? "needs" : "need"} one more step in this browser: continue to the PatchMon portal, and you come straight back to this page. PatchMon then remembers this browser for 180 days. On a shared computer, use a private window.`}
 					label="Continue to the portal"
 				/>
 			</Panel>

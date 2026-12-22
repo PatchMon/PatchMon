@@ -5,14 +5,18 @@ import { ACCOUNT_LINK_QUERY_KEY } from "./license";
 import { stopSends } from "./ticketDrafts";
 
 const PERSONAL = ["billing", "tickets", "ticket"];
+const KIND = ACCOUNT_LINK_QUERY_KEY.length + 1;
+const CONNECTED_AS = KIND + 1;
 
 export const forgetPerson = (queryClient, userId) => {
 	stopSends();
 	queryClient.removeQueries({
 		queryKey: [...ACCOUNT_LINK_QUERY_KEY, userId],
 		predicate: ({ queryKey, state }) =>
-			PERSONAL.includes(queryKey[ACCOUNT_LINK_QUERY_KEY.length + 1]) &&
-			(state.data !== undefined || state.fetchStatus !== "idle"),
+			PERSONAL.includes(queryKey[KIND]) &&
+			(queryKey[CONNECTED_AS] !== null ||
+				state.data !== undefined ||
+				state.fetchStatus !== "idle"),
 	});
 };
 

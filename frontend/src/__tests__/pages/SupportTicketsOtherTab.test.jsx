@@ -7,7 +7,7 @@ import {
 	waitFor,
 } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const settings = vi.hoisted(() => ({
 	value: {
@@ -167,4 +167,36 @@ it("sends for the person who wrote it", async () => {
 	supportTicketsAPI.reply.mockResolvedValue({ data: { message: { id: "2" } } });
 	fireEvent.click(screen.getByRole("button", { name: "Send reply" }));
 	await waitFor(() => expect(supportTicketsAPI.reply).toHaveBeenCalledTimes(1));
+});
+
+describe("the back button", () => {
+	const leave = () => window.dispatchEvent(new Event("pagehide"));
+	const comeBackAs = (id) => {
+		localStorage.getItem.mockReturnValue(JSON.stringify({ id }));
+		act(() => {
+			window.dispatchEvent(
+				Object.assign(new Event("pageshow"), { persisted: true }),
+			);
+		});
+	};
+	afterEach(() => localStorage.getItem.mockReset());
+
+	it("finds the text again for the same user", async () => {
+		leave();
+		expectNothingOfAna();
+		comeBackAs("u1");
+		expect(await screen.findByDisplayValue("Ana unsent")).toBeInTheDocument();
+	});
+
+	it("shows nothing of the last user to the next one", async () => {
+		leave();
+		expectNothingOfAna();
+		user = { id: "u2", username: "ben" };
+		accountLinkAPI.getStatus.mockResolvedValue(linkedAs("ben@example.com"));
+		supportTicketsAPI.get.mockReturnValue(new Promise(() => {}));
+		comeBackAs("u2");
+		expectNothingOfAna();
+		await act(() => new Promise((r) => setTimeout(r, 50)));
+		expectNothingOfAna();
+	});
 });
