@@ -6,8 +6,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
-
 	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtest"
 )
 
@@ -26,7 +24,7 @@ func TestSetFirstPasswordRechecksTheSessionInTheTransaction(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			u := seedUser(t, s, "user", true)
-			sess, err := sessions.Create(ctx, u.ID, uuid.NewString(), uuid.NewString(), "127.0.0.1", "t", "", "", time.Now().Add(time.Hour), false, nil)
+			sess, err := seedSession(ctx, d, u.ID)
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
-	"github.com/google/uuid"
 	"golang.org/x/crypto/bcrypt"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/auth/oidc"
@@ -20,6 +19,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/store/storetest"
 )
 
 func (f *portalFixture) auditWithReason(event, reason string) int {
@@ -82,7 +82,7 @@ func TestPortalHandoffNeverTakesOverAnOIDCOrDiscordAccount(t *testing.T) {
 			if ok, err := f.users.LinkPortalWithoutCredential(f.ctx, u.ID, sub, nil); ok || err != nil {
 				t.Fatalf("store bound without credential: %v %v", ok, err)
 			}
-			if ok, err := f.users.LinkPortalIfUnlinked(f.ctx, u.ID, sub, nil); ok || err != nil {
+			if ok, err := f.users.LinkPortalConfirmed(f.ctx, f.reload(u.ID), sub, nil); ok || err != nil {
 				t.Fatalf("store bound: %v %v", ok, err)
 			}
 		})
@@ -150,6 +150,7 @@ func TestPortalRelinkWindowAfterAnUnlink(t *testing.T) {
 		rctx := chi.NewRouteContext()
 		rctx.URLParams.Add("userId", id)
 		ctx := context.WithValue(context.WithValue(f.ctx, chi.RouteCtxKey, rctx), middleware.UserIDKey, super.ID)
+		ctx = context.WithValue(ctx, middleware.SessionIDKey, liveSession(t, ctx, f.d, super.ID))
 		rec := httptest.NewRecorder()
 		h.UnlinkPortal(rec, httptest.NewRequest(http.MethodPost, "/", nil).WithContext(ctx))
 		return rec
@@ -183,7 +184,7 @@ func TestPortalRelinkWindowAfterAnUnlink(t *testing.T) {
 		t.Fatal("store bound after the window")
 	}
 
-	kept, err := store.NewSessionsStore(f.d).Create(f.ctx, u.ID, uuid.NewString(), uuid.NewString(), "127.0.0.1", "test", "", "", time.Now().Add(time.Hour), false, nil)
+	kept, err := storetest.Session(f.ctx, f.d, u.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -254,11 +255,11 @@ func TestFirstPasswordForAPortalOnlyAccount(t *testing.T) {
 		t.Fatalf("policy: %d %s", rec.Code, rec.Body.String())
 	}
 	sessions := store.NewSessionsStore(f.d)
-	keep, err := sessions.Create(f.ctx, owner.ID, uuid.NewString(), uuid.NewString(), "127.0.0.1", "test", "", "", time.Now().Add(time.Hour), false, nil)
+	keep, err := storetest.Session(f.ctx, f.d, owner.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	other, err := sessions.Create(f.ctx, owner.ID, uuid.NewString(), uuid.NewString(), "127.0.0.1", "test", "", "", time.Now().Add(time.Hour), false, nil)
+	other, err := storetest.Session(f.ctx, f.d, owner.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -390,7 +391,7 @@ func TestSSOEmailLinksRecheckThePortalBindingInSQL(t *testing.T) {
 	if ok, err := f.users.LinkOidcByEmail(f.ctx, bound.ID, "idp|b", testIssuer, nil); ok || err != nil {
 		t.Fatalf("OIDC email link on a portal account: %v %v", ok, err)
 	}
-	if ok, err := f.users.LinkOidcIfUnlinked(f.ctx, bound.ID, "idp|b", testIssuer, nil); ok || err != nil {
+	if ok, err := f.users.LinkOidcConfirmed(f.ctx, f.reload(bound.ID), "idp|b", testIssuer, nil); ok || err != nil {
 		t.Fatalf("OIDC confirmed link on a portal account: %v %v", ok, err)
 	}
 	f.exec(`UPDATE users SET oidc_relink_allowed_until = (NOW() AT TIME ZONE 'UTC') + interval '1 hour', oidc_relink_email = email WHERE id = $1`, bound.ID)

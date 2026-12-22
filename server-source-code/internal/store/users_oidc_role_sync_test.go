@@ -6,7 +6,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
@@ -15,7 +14,7 @@ import (
 
 func oidcLogin(ctx context.Context, s *UsersStore, u *models.User, role string) (string, error) {
 	given := "Given"
-	res, err := s.ApplyOidcRoleSync(ctx, u.ID, OidcLoginProfile{LastLogin: time.Now(), FirstName: &given}, role,
+	res, err := s.ApplyOidcRoleSync(ctx, u.ID, OidcLoginProfile{FirstName: &given}, role,
 		AuditEntry{Event: "oidc_role_sync_refused", ActorUserID: u.ID})
 	return res.Role, err
 }
@@ -45,8 +44,8 @@ func TestOidcRoleSyncKeepsLastSuperadminAndRecordsLogin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Role != "superadmin" || got.LastLogin == nil || got.FirstName == nil || *got.FirstName != "Given" {
-		t.Fatalf("stored row = role %q last_login %v first_name %v; want role kept and login recorded", got.Role, got.LastLogin, got.FirstName)
+	if got.Role != "superadmin" || got.LastLogin != nil || got.FirstName == nil || *got.FirstName != "Given" {
+		t.Fatalf("stored row = role %q last_login %v first_name %v; want role and last login kept, and the name taken over", got.Role, got.LastLogin, got.FirstName)
 	}
 	if n := refusedAudits(t, d, super.ID); n != 1 {
 		t.Fatalf("refusal audit rows = %d, want 1", n)
@@ -130,7 +129,7 @@ func TestOidcRoleSyncLeavesInactiveUserUnchanged(t *testing.T) {
 	seedUser(t, s, "superadmin", true)
 	inactive := seedUser(t, s, "superadmin", false)
 
-	res, err := s.ApplyOidcRoleSync(ctx, inactive.ID, OidcLoginProfile{LastLogin: time.Now()}, "user", AuditEntry{Event: "oidc_role_sync_refused"})
+	res, err := s.ApplyOidcRoleSync(ctx, inactive.ID, OidcLoginProfile{}, "user", AuditEntry{Event: "oidc_role_sync_refused"})
 	if err != nil || res.IsActive || res.Role != "superadmin" {
 		t.Fatalf("inactive user: %+v %v, want stored superadmin, inactive, nil", res, err)
 	}
@@ -149,7 +148,7 @@ func TestOidcRoleSyncAuditMetadataCannotBeOverridden(t *testing.T) {
 	s := NewUsersStore(d)
 	super := seedUser(t, s, "superadmin", true)
 	refused := AuditEntry{Event: "oidc_role_sync_refused", Metadata: map[string]any{"stored_role": "forged", "mapped_role": "forged", "reason": "forged", "extra": "kept"}}
-	if _, err := s.ApplyOidcRoleSync(ctx, super.ID, OidcLoginProfile{LastLogin: time.Now()}, "user", refused); !errors.Is(err, ErrLastSuperadmin) {
+	if _, err := s.ApplyOidcRoleSync(ctx, super.ID, OidcLoginProfile{}, "user", refused); !errors.Is(err, ErrLastSuperadmin) {
 		t.Fatalf("err = %v, want ErrLastSuperadmin", err)
 	}
 	var details string

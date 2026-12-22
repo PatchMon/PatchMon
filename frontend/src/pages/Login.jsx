@@ -18,6 +18,12 @@ import Toggle from "../components/ui/Toggle";
 import { useAuth } from "../contexts/AuthContext";
 import { useForcedDark, useTheme } from "../contexts/ThemeContext";
 import { authAPI, getGlobalTimezone, isCorsError } from "../utils/api";
+import {
+	clearDiscordLinkStarted,
+	DISCORD_NOT_FINISHED_PATH,
+	DISCORD_SIGNED_OUT_TEXT,
+	discordLinkStarted,
+} from "../utils/discordLink";
 import { emailError } from "../utils/email";
 import { LOGIN_EXIT_MS, markShellEntrance } from "../utils/loginTransition";
 import { resolveLogoPath } from "../utils/logoPaths";
@@ -49,7 +55,8 @@ const Login = () => {
 	const passwordId = useId();
 	const tokenId = useId();
 	const rememberMeId = useId();
-	const { login, setAuthState } = useAuth();
+	const { login, setAuthState, isAuthenticated } = useAuth();
+	const signedIn = isAuthenticated?.() === true;
 	const { isGlass } = useTheme();
 	useForcedDark();
 	const motionAllowed = useMotionAllowed();
@@ -259,6 +266,21 @@ const Login = () => {
 		const oidcError = urlParams.get("error");
 		const discordSuccess = urlParams.get("discord");
 
+		if (discordLinkStarted()) {
+			if (oidcError || !signedIn) clearDiscordLinkStarted();
+			if (!signedIn) {
+				setError(DISCORD_SIGNED_OUT_TEXT);
+				window.history.replaceState({}, document.title, "/login");
+				setOidcProcessed(true);
+				return;
+			}
+			if (oidcError) {
+				setOidcProcessed(true);
+				navigate(DISCORD_NOT_FINISHED_PATH, { replace: true });
+				return;
+			}
+		}
+
 		if (oidcError) {
 			setError(decodeURIComponent(oidcError));
 			window.history.replaceState({}, document.title, "/login");
@@ -274,7 +296,7 @@ const Login = () => {
 			// on the next render and complete the flow.
 			navigate("/", { replace: true });
 		}
-	}, [oidcProcessed, navigate]);
+	}, [oidcProcessed, navigate, signedIn]);
 
 	// Fetch latest release and social media stats
 	useEffect(() => {

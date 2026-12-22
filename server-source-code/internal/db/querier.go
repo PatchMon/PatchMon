@@ -728,6 +728,7 @@ type Querier interface {
 	InvalidateVulnMatchCacheForCves(ctx context.Context, ids []string) error
 	IsVulnHostScanned(ctx context.Context, hostID string) (bool, error)
 	LicenseSeatLock(ctx context.Context) error
+	LinkUserDiscordIfUnlinked(ctx context.Context, arg LinkUserDiscordIfUnlinkedParams) (int64, error)
 	LinkUserOidcByEmail(ctx context.Context, arg LinkUserOidcByEmailParams) (int64, error)
 	LinkUserOidcByRelinkAllowance(ctx context.Context, arg LinkUserOidcByRelinkAllowanceParams) (int64, error)
 	LinkUserOidcIfUnlinked(ctx context.Context, arg LinkUserOidcIfUnlinkedParams) (int64, error)
@@ -1209,7 +1210,6 @@ type Querier interface {
 	UpdateTfaEnabled(ctx context.Context, arg UpdateTfaEnabledParams) error
 	UpdateTfaSecret(ctx context.Context, arg UpdateTfaSecretParams) error
 	UpdateUserAdminFields(ctx context.Context, arg UpdateUserAdminFieldsParams) (User, error)
-	UpdateUserDiscordLink(ctx context.Context, arg UpdateUserDiscordLinkParams) error
 	UpdateUserDiscordProfile(ctx context.Context, arg UpdateUserDiscordProfileParams) error
 	UpdateUserDiscordUnlink(ctx context.Context, id string) error
 	UpdateUserOidcProfile(ctx context.Context, arg UpdateUserOidcProfileParams) error

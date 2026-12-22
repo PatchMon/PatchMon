@@ -69,6 +69,7 @@ func TestAdminAndProfileRefuseANewUsernameWithAt(t *testing.T) {
 		rc := chi.NewRouteContext()
 		rc.URLParams.Add("userId", userID)
 		c := context.WithValue(context.WithValue(context.WithValue(req.Context(), chi.RouteCtxKey, rc), middleware.UserRoleKey, "superadmin"), middleware.UserIDKey, admin.ID)
+		c = context.WithValue(c, middleware.SessionIDKey, liveSession(t, c, f.db, admin.ID))
 		rec := httptest.NewRecorder()
 		h(rec, req.WithContext(c))
 		return rec

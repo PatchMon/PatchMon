@@ -16,7 +16,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
@@ -26,6 +25,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtest"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/store/storetest"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 )
@@ -56,7 +56,7 @@ func newFixture(t *testing.T) *fixture {
 }
 func newSession(t *testing.T, d *database.DB, userID string) string {
 	t.Helper()
-	sess, err := store.NewSessionsStore(d).Create(context.Background(), userID, uuid.NewString(), uuid.NewString(), "127.0.0.1", "test", "", "", time.Now().Add(time.Hour), false, nil)
+	sess, err := storetest.Session(context.Background(), d, userID)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -179,17 +179,6 @@ func (s *UsersStore) LinkOidcByEmail(ctx context.Context, userID, oidcSub, oidcP
 	return n == 1, err
 }
 
-// LinkOidcIfUnlinked links an OIDC subject to a user that has none yet, and reports whether it did.
-func (s *UsersStore) LinkOidcIfUnlinked(ctx context.Context, userID, oidcSub, oidcProvider string, avatarURL *string) (bool, error) {
-	n, err := s.db.DB(ctx).Queries.LinkUserOidcIfUnlinked(ctx, db.LinkUserOidcIfUnlinkedParams{
-		ID:           userID,
-		OidcSub:      &oidcSub,
-		OidcProvider: &oidcProvider,
-		AvatarUrl:    avatarURL,
-	})
-	return n == 1, err
-}
-
 // LinkOidcByRelinkAllowance links an OIDC subject using an unexpired relink allowance for the account's current email, and reports whether it did.
 func (s *UsersStore) LinkOidcByRelinkAllowance(ctx context.Context, userID, oidcSub, oidcProvider, claimEmail string, avatarURL *string) (bool, error) {
 	n, err := s.db.DB(ctx).Queries.LinkUserOidcByRelinkAllowance(ctx, db.LinkUserOidcByRelinkAllowanceParams{
@@ -388,32 +377,18 @@ func (s *UsersStore) AdoptDiscordByEmail(ctx context.Context, userID, discordID,
 	return n == 1, err
 }
 
-// UpdateDiscordLink links Discord to an existing user.
-func (s *UsersStore) UpdateDiscordLink(ctx context.Context, userID, discordID, username string, avatar *string) error {
-	d := s.db.DB(ctx)
-	now := time.Now()
-	ts := pgtime.From(now)
-	return d.Queries.UpdateUserDiscordLink(ctx, db.UpdateUserDiscordLinkParams{
-		ID:              userID,
-		DiscordID:       &discordID,
-		DiscordUsername: &username,
-		DiscordAvatar:   avatar,
-		DiscordLinkedAt: ts,
-	})
-}
-
 // UpdateDiscordUnlink removes Discord from a user.
 func (s *UsersStore) UpdateDiscordUnlink(ctx context.Context, userID string) error {
 	d := s.db.DB(ctx)
 	return d.Queries.UpdateUserDiscordUnlink(ctx, userID)
 }
 
-// UpdateDiscordProfile updates last_login and Discord profile fields for a user.
-func (s *UsersStore) UpdateDiscordProfile(ctx context.Context, userID string, lastLogin time.Time, username string, avatar *string) error {
+// UpdateDiscordProfile updates the Discord profile fields for a user who still has that Discord account linked.
+func (s *UsersStore) UpdateDiscordProfile(ctx context.Context, userID, discordID, username string, avatar *string) error {
 	d := s.db.DB(ctx)
 	return d.Queries.UpdateUserDiscordProfile(ctx, db.UpdateUserDiscordProfileParams{
 		ID:              userID,
-		LastLogin:       pgtime.From(lastLogin),
+		DiscordID:       &discordID,
 		DiscordUsername: &username,
 		DiscordAvatar:   avatar,
 	})
@@ -427,7 +402,7 @@ func (s *UsersStore) SetNewsletterSubscribed(ctx context.Context, userID string)
 // AdminResetTfa clears TFA, flags local accounts for re-enrolment, revokes sessions and trusted
 // devices, optionally sets a temporary password, and writes the audit row in one transaction.
 // reset is false, changing nothing, when TFA was off.
-func (s *UsersStore) AdminResetTfa(ctx context.Context, userID string, tempPasswordHash *string, audit AuditEntry) (reset, enrolmentRequired bool, err error) {
+func (s *UsersStore) AdminResetTfa(ctx context.Context, userID string, by *AdminAct, tempPasswordHash *string, audit AuditEntry) (reset, enrolmentRequired bool, err error) {
 	d := s.db.DB(ctx)
 	tx, err := d.Begin(ctx)
 	if err != nil {
@@ -436,8 +411,18 @@ func (s *UsersStore) AdminResetTfa(ctx context.Context, userID string, tempPassw
 	defer func() { _ = tx.Rollback(ctx) }()
 
 	q := d.Queries.WithTx(tx)
+	if by != nil {
+		if err := q.LockAdminSet(ctx); err != nil {
+			return false, false, err
+		}
+	}
 	if err := q.LockCalendarFeedsForUser(ctx, userID); err != nil {
 		return false, false, err
+	}
+	if by != nil {
+		if err := by.lock(ctx, q, userID); err != nil {
+			return false, false, err
+		}
 	}
 	if err := q.LockUserForRevocation(ctx, userID); err != nil {
 		return false, false, err
@@ -559,17 +544,6 @@ func (s *UsersStore) updateProfile(ctx context.Context, q *db.Queries, userID st
 		return ErrProfileManagedByOidc
 	}
 	return nil
-}
-
-// UpdateOidcProfileKeepRole records an SSO login without touching the stored role.
-func (s *UsersStore) UpdateOidcProfileKeepRole(ctx context.Context, userID string, lastLogin time.Time, avatarURL, firstName, lastName *string) error {
-	return s.db.DB(ctx).Queries.UpdateUserOidcProfileKeepRole(ctx, db.UpdateUserOidcProfileKeepRoleParams{
-		ID:        userID,
-		LastLogin: pgtime.From(lastLogin),
-		AvatarUrl: avatarURL,
-		FirstName: firstName,
-		LastName:  lastName,
-	})
 }
 
 // CreatedToken is an active, unexpired API or enrolment token that a user created.

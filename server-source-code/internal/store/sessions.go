@@ -2,6 +2,9 @@ package store
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"time"
 
@@ -44,11 +47,7 @@ func (s *SessionsStore) EnforceTfaRememberLimit(ctx context.Context, userID stri
 	}
 }
 
-// Create creates a new session.
-// tfaBypassUntil is set when tfaRememberMe is true (until when TFA can be bypassed on this device).
-// deviceID is the X-Device-ID from the client (stable across IP changes).
-func (s *SessionsStore) Create(ctx context.Context, userID, refreshToken, accessTokenHash, ip, userAgent, deviceFingerprint, deviceID string, expiresAt time.Time, tfaRememberMe bool, tfaBypassUntil *time.Time) (*models.UserSession, error) {
-	d := s.db.DB(ctx)
+func createSession(ctx context.Context, q *db.Queries, userID, refreshToken, accessTokenHash, ip, userAgent, deviceFingerprint, deviceID string, expiresAt time.Time, tfaRememberMe bool, tfaBypassUntil *time.Time) (*models.UserSession, error) {
 	id := uuid.New().String()
 	now := time.Now()
 	arg := db.CreateSessionParams{
@@ -67,7 +66,7 @@ func (s *SessionsStore) Create(ctx context.Context, userID, refreshToken, access
 		TfaBypassUntil:    pgtime.FromPtr(tfaBypassUntil),
 		LastLoginIp:       strPtr(ip),
 	}
-	if err := d.Queries.CreateSession(ctx, arg); err != nil {
+	if err := q.CreateSession(ctx, arg); err != nil {
 		return nil, err
 	}
 	var bypass *time.Time
@@ -82,41 +81,122 @@ func (s *SessionsStore) Create(ctx context.Context, userID, refreshToken, access
 	}, nil
 }
 
-// CreateOrReuseSession creates a new session or reuses (updates) an existing one for the same user+device.
-// deviceID (X-Device-ID) is preferred for lookup -stable across IP changes. deviceFingerprint is fallback.
-// When the same device logs in again, the existing session is updated (refresh token, login_count incremented).
-func (s *SessionsStore) CreateOrReuseSession(ctx context.Context, userID, refreshToken, accessTokenHash, ip, userAgent, deviceFingerprint, deviceID string, expiresAt time.Time, tfaRememberMe bool, tfaBypassUntil *time.Time) (*models.UserSession, error) {
+// ErrSignInChanged means the password, 2FA, another sign-in or activation changed after this sign-in was checked.
+var ErrSignInChanged = errors.New("sign-in changed while signing in")
+
+// signInCheck stands for everything a sign-in relies on, without holding it. A 2FA set-up that is not finished does not count.
+func signInCheck(u *models.User) string {
+	secret := ""
+	if u.TfaEnabled {
+		secret = strOrEmpty(u.TfaSecret)
+	}
+	b, _ := json.Marshal([]any{u.ID, strOrEmpty(u.PasswordHash), u.TfaEnabled, secret, strOrEmpty(u.OidcSub), strOrEmpty(u.DiscordID), strOrEmpty(u.PortalSubject)})
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}
+
+// NewSession is what a sign-in asks for.
+type NewSession struct {
+	RefreshToken      string
+	IP                string
+	UserAgent         string
+	DeviceFingerprint string
+	DeviceID          string // X-Device-ID, preferred over the fingerprint because it is stable across IP changes
+	ExpiresAt         time.Time
+	OnlyRole          string // when set, the user must still have this role
+	TrustDevice       *CreateTrustedDeviceParams
+}
+
+type SignedIn struct {
+	Session *models.UserSession
+	// TrustErr is why the device was not saved as trusted. It does not stop the sign-in.
+	TrustErr error
+}
+
+// lockChecked takes the lock that every reset takes and returns the user, or ErrSignInChanged when what was checked is no longer true.
+func lockChecked(ctx context.Context, q *db.Queries, checked *models.User) (*models.User, error) {
+	if err := q.LockUserForRevocation(ctx, checked.ID); err != nil {
+		return nil, err
+	}
+	row, err := q.GetUserByID(ctx, checked.ID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrSignInChanged
+	}
+	if err != nil {
+		return nil, err
+	}
+	now := dbUserToModel(row)
+	if !now.IsActive || signInCheck(&now) != signInCheck(checked) {
+		return nil, ErrSignInChanged
+	}
+	return &now, nil
+}
+
+// SignIn creates a session for a sign-in that checked the user as given, or reuses (updates) the one of the same user and device.
+// It gives checked the role and the pending set-up steps as they are now, because the access token is made from it.
+func (s *SessionsStore) SignIn(ctx context.Context, checked *models.User, in NewSession) (*SignedIn, error) {
 	d := s.db.DB(ctx)
+	tx, err := d.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	q := d.Queries.WithTx(tx)
+	now, err := lockChecked(ctx, q, checked)
+	if err != nil {
+		return nil, err
+	}
+	if in.OnlyRole != "" && now.Role != in.OnlyRole {
+		return nil, ErrSignInChanged
+	}
+	out := &SignedIn{}
+	out.Session, err = createOrReuseSession(ctx, q, checked.ID, in.RefreshToken, "", in.IP, in.UserAgent, in.DeviceFingerprint, in.DeviceID, in.ExpiresAt, false, nil)
+	if err != nil {
+		return nil, err
+	}
+	if in.TrustDevice != nil {
+		out.TrustErr = pgx.BeginFunc(ctx, tx, func(sp pgx.Tx) error {
+			_, err := createTrustedDevice(ctx, d.Queries.WithTx(sp), *in.TrustDevice)
+			return err
+		})
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	checked.Role, checked.TfaEnrolmentRequired, checked.PasswordChangeRequired = now.Role, now.TfaEnrolmentRequired, now.PasswordChangeRequired
+	return out, nil
+}
+
+func createOrReuseSession(ctx context.Context, q *db.Queries, userID, refreshToken, accessTokenHash, ip, userAgent, deviceFingerprint, deviceID string, expiresAt time.Time, tfaRememberMe bool, tfaBypassUntil *time.Time) (*models.UserSession, error) {
 	// Prefer device_id lookup (stable when IP changes); fallback to fingerprint
 	if deviceID != "" {
-		existing, err := d.Queries.FindSessionByUserAndDeviceID(ctx, db.FindSessionByUserAndDeviceIDParams{
+		existing, err := q.FindSessionByUserAndDeviceID(ctx, db.FindSessionByUserAndDeviceIDParams{
 			UserID:   userID,
 			DeviceID: &deviceID,
 		})
 		if err == nil {
-			return s.updateExistingSession(ctx, existing, refreshToken, ip, userAgent, deviceID, expiresAt, tfaRememberMe, tfaBypassUntil)
+			return updateExistingSession(ctx, q, existing, refreshToken, ip, userAgent, deviceID, expiresAt, tfaRememberMe, tfaBypassUntil)
 		}
 		if !errors.Is(err, pgx.ErrNoRows) {
 			return nil, err
 		}
 	}
 	if deviceFingerprint != "" {
-		existing, err := d.Queries.FindSessionByUserAndDevice(ctx, db.FindSessionByUserAndDeviceParams{
+		existing, err := q.FindSessionByUserAndDevice(ctx, db.FindSessionByUserAndDeviceParams{
 			UserID:            userID,
 			DeviceFingerprint: &deviceFingerprint,
 		})
 		if err == nil {
-			return s.updateExistingSession(ctx, existing, refreshToken, ip, userAgent, deviceID, expiresAt, tfaRememberMe, tfaBypassUntil)
+			return updateExistingSession(ctx, q, existing, refreshToken, ip, userAgent, deviceID, expiresAt, tfaRememberMe, tfaBypassUntil)
 		}
 		if !errors.Is(err, pgx.ErrNoRows) {
 			return nil, err
 		}
 	}
-	return s.Create(ctx, userID, refreshToken, accessTokenHash, ip, userAgent, deviceFingerprint, deviceID, expiresAt, tfaRememberMe, tfaBypassUntil)
+	return createSession(ctx, q, userID, refreshToken, accessTokenHash, ip, userAgent, deviceFingerprint, deviceID, expiresAt, tfaRememberMe, tfaBypassUntil)
 }
 
-func (s *SessionsStore) updateExistingSession(ctx context.Context, existing db.UserSession, refreshToken, ip, userAgent, deviceID string, expiresAt time.Time, tfaRememberMe bool, tfaBypassUntil *time.Time) (*models.UserSession, error) {
-	d := s.db.DB(ctx)
+func updateExistingSession(ctx context.Context, q *db.Queries, existing db.UserSession, refreshToken, ip, userAgent, deviceID string, expiresAt time.Time, tfaRememberMe bool, tfaBypassUntil *time.Time) (*models.UserSession, error) {
 	now := time.Now()
 	var devID *string
 	if deviceID != "" {
@@ -135,7 +215,7 @@ func (s *SessionsStore) updateExistingSession(ctx context.Context, existing db.U
 		DeviceID:       devID,
 		UserID:         existing.UserID,
 	}
-	if err := d.Queries.UpdateSessionOnLogin(ctx, updateArg); err != nil {
+	if err := q.UpdateSessionOnLogin(ctx, updateArg); err != nil {
 		return nil, err
 	}
 	out := dbUserSessionToModel(existing)

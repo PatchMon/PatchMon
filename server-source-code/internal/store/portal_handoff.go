@@ -21,6 +21,8 @@ import (
 var (
 	// ErrPortalSubjectTaken means another user already holds the portal subject.
 	ErrPortalSubjectTaken = errors.New("portal subject is linked to another user")
+	// ErrOidcSubjectTaken means another user already holds the SSO subject.
+	ErrOidcSubjectTaken = errors.New("SSO subject is linked to another user")
 	// ErrPortalNotLinked means the user has no portal subject and no relink window to reset.
 	ErrPortalNotLinked = errors.New("user has no portal subject")
 )
@@ -48,14 +50,7 @@ func (s *UsersStore) GetByPortalSubject(ctx context.Context, subject string) (*m
 	return &out, nil
 }
 
-// LinkPortalIfUnlinked writes audit in the same transaction when it binds.
-func (s *UsersStore) LinkPortalIfUnlinked(ctx context.Context, userID, subject string, audit *AuditEntry) (bool, error) {
-	return s.portalLinkTx(ctx, audit, func(q *db.Queries) (int64, error) {
-		return q.LinkUserPortalIfUnlinked(ctx, db.LinkUserPortalIfUnlinkedParams{ID: userID, PortalSubject: &subject})
-	})
-}
-
-// LinkPortalWithoutCredential is LinkPortalIfUnlinked for an active user that also has no password and no 2FA.
+// LinkPortalWithoutCredential binds an active user without a password or 2FA, and writes audit in the same transaction.
 func (s *UsersStore) LinkPortalWithoutCredential(ctx context.Context, userID, subject string, audit *AuditEntry) (bool, error) {
 	return s.portalLinkTx(ctx, audit, func(q *db.Queries) (int64, error) {
 		return q.LinkUserPortalWithoutCredential(ctx, db.LinkUserPortalWithoutCredentialParams{ID: userID, PortalSubject: &subject})
@@ -136,12 +131,20 @@ func (s *SettingsStore) UpdateOidcKeepingWayIn(ctx context.Context, settings *mo
 }
 
 // ReopenPortalRelink restarts an unlinked user's relink window; it matches nothing once the user is bound again.
-func (s *UsersStore) ReopenPortalRelink(ctx context.Context, userID string) (time.Time, error) {
-	ts, err := s.db.DB(ctx).Queries.ReopenUserPortalRelink(ctx, db.ReopenUserPortalRelinkParams{ID: userID, AllowSeconds: int32(PortalRelinkAllowance / time.Second)})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return time.Time{}, ErrPortalNotLinked
-	}
-	return ts.Time, err
+func (s *UsersStore) ReopenPortalRelink(ctx context.Context, userID string, by AdminAct) (time.Time, error) {
+	var until time.Time
+	err := s.inAdminTx(ctx, func(q *db.Queries) error {
+		if err := by.lock(ctx, q, userID); err != nil {
+			return err
+		}
+		ts, err := q.ReopenUserPortalRelink(ctx, db.ReopenUserPortalRelinkParams{ID: userID, AllowSeconds: int32(PortalRelinkAllowance / time.Second)})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrPortalNotLinked
+		}
+		until = ts.Time
+		return err
+	})
+	return until, err
 }
 
 func portalLinkError(err error) error {

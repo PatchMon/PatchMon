@@ -19,6 +19,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtest"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/store/storetest"
 )
 
 type closeRecorder struct {
@@ -112,7 +113,7 @@ func TestLogoutWithAnExpiredAccessTokenEndsTheSession(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		sess, err := sessions.Create(ctx, userID, refresh, "", "", "", "", "", time.Now().Add(time.Hour), false, nil)
+		sess, err := storetest.SessionWithToken(ctx, d, userID, refresh)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -212,7 +213,7 @@ func TestSsoRoleSyncChangingTheRoleClosesTerminals(t *testing.T) {
 	sync := func(u *models.User, mapped string) {
 		t.Helper()
 		r := httptest.NewRequest(http.MethodGet, "/api/v1/auth/oidc/callback", nil).WithContext(a)
-		if _, fail := h.syncOidcRole(r, u, info, time.Now(), mapped); fail != "" {
+		if _, fail := h.syncOidcRole(r, u, info, mapped); fail != "" {
 			t.Fatalf("sync: %s", fail)
 		}
 	}

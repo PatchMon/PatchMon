@@ -254,7 +254,12 @@ func (h *OidcHandler) ConfirmPendingLink(w http.ResponseWriter, r *http.Request)
 		Error(w, http.StatusForbidden, "Your SSO sign-in is connected, but signing in failed. Sign in with SSO again.")
 		return
 	}
-	if !a.startOidcSession(w, r, user) {
+	err := a.startOidcSession(w, r, user)
+	if errors.Is(err, store.ErrSignInChanged) {
+		Error(w, http.StatusUnauthorized, signInChangedMessage)
+		return
+	}
+	if err != nil {
 		Error(w, http.StatusInternalServerError, "Your SSO sign-in is connected, but signing in failed. Sign in with SSO again.")
 		return
 	}
@@ -270,15 +275,27 @@ func (h *OidcHandler) linkPending(w http.ResponseWriter, r *http.Request, token 
 		Error(w, http.StatusGone, pendingLinkGoneMessage)
 		return false
 	}
-	if existing, _ := h.users.GetByOidcSub(ctx, pending.Sub); existing != nil && existing.ID != user.ID {
+	linked, err := h.users.LinkOidcConfirmed(ctx, user, pending.Sub, pending.Issuer, strPtr(pending.Picture))
+	if errors.Is(err, store.ErrOidcSubjectTaken) {
 		h.auth.logLoginFailure(r, "sso_link_sub_taken", user.Username, user.ID)
 		Error(w, http.StatusConflict, "This SSO identity is already connected to another PatchMon account.")
 		return false
 	}
-	linked, err := h.users.LinkOidcIfUnlinked(ctx, user.ID, pending.Sub, pending.Issuer, strPtr(pending.Picture))
-	if err != nil || !linked {
+	if errors.Is(err, store.ErrSignInChanged) {
+		h.auth.recordAuditAsync(r, auditEventOidcLinkFail, user, false, map[string]any{"reason": "account_changed", "issuer": pending.Issuer, "sub": pending.Sub})
+		Error(w, http.StatusConflict, "This account changed while you were confirming. Start again from the sign-in page.")
+		return false
+	}
+	if err != nil {
 		if h.log != nil {
-			h.log.Warn("oidc confirmed link not written", "user_id", user.ID, "error", err)
+			h.log.Error("oidc confirmed link failed", "user_id", user.ID, "error", err)
+		}
+		Error(w, http.StatusInternalServerError, "Your SSO sign-in could not be connected. Sign in with SSO again.")
+		return false
+	}
+	if !linked {
+		if h.log != nil {
+			h.log.Warn("oidc confirmed link not written", "user_id", user.ID)
 		}
 		Error(w, http.StatusConflict, "This account is already connected to an SSO identity. Sign in with SSO again.")
 		return false

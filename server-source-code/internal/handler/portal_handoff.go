@@ -460,7 +460,7 @@ func (h *PortalHandoffHandler) finishSignIn(w http.ResponseWriter, r *http.Reque
 				Error(w, http.StatusInternalServerError, "Unable to start two-factor verification")
 				return
 			}
-			ticket, err := h.auth.pendingLogin.Create(ctx, user.ID)
+			ticket, err := h.auth.pendingLogin.Create(ctx, user)
 			if err != nil {
 				h.logError("portal pending-login ticket failed", err)
 				Error(w, http.StatusInternalServerError, "Unable to start two-factor verification")
@@ -482,7 +482,7 @@ func (h *PortalHandoffHandler) finishSignIn(w http.ResponseWriter, r *http.Reque
 }
 
 func (h *PortalHandoffHandler) startSession(w http.ResponseWriter, r *http.Request, user *models.User) (sessionID string, status int, msg string) {
-	res, err := h.users.RecordOidcLoginKeepRole(r.Context(), user.ID, store.OidcLoginProfile{LastLogin: time.Now()})
+	res, err := h.users.RecordOidcLoginKeepRole(r.Context(), user.ID, store.OidcLoginProfile{})
 	if err != nil {
 		h.logError("portal login record failed", err)
 		return "", http.StatusInternalServerError, portalMsgFailed
@@ -491,8 +491,11 @@ func (h *PortalHandoffHandler) startSession(w http.ResponseWriter, r *http.Reque
 		return "", http.StatusForbidden, "Account is disabled"
 	}
 	user.Role = res.Role
-	sessionID = h.auth.startSSOSession(w, r, user, pendingLinkMethodPortal)
-	if sessionID == "" {
+	sessionID, err = h.auth.startSSOSession(w, r, user, pendingLinkMethodPortal)
+	if errors.Is(err, store.ErrSignInChanged) {
+		return "", http.StatusUnauthorized, signInChangedMessage
+	}
+	if err != nil {
 		return "", http.StatusInternalServerError, portalMsgFailed
 	}
 	return sessionID, 0, ""
@@ -530,10 +533,15 @@ func (h *PortalHandoffHandler) confirmPendingLink(w http.ResponseWriter, r *http
 		method = "owner_reconfirmed"
 	} else {
 		audit := newAuditEntry(r, auditEventPortalLinkConfirmed, user.ID, user.ID, true, map[string]any{"sub": pending.Sub, "issuer": pending.Issuer})
-		linked, err := h.users.LinkPortalIfUnlinked(ctx, user.ID, pending.Sub, &audit)
+		linked, err := h.users.LinkPortalConfirmed(ctx, user, pending.Sub, &audit)
 		if errors.Is(err, store.ErrPortalSubjectTaken) {
 			h.auth.recordAuditAsyncFor(r, auditEventPortalLinkRefused, user.ID, false, map[string]any{"reason": "subject_taken", "sub": pending.Sub})
 			Error(w, http.StatusConflict, "This client portal account is already connected to another PatchMon account.")
+			return
+		}
+		if err != nil && !errors.Is(err, store.ErrSignInChanged) {
+			h.logError("portal confirmed link failed", err)
+			Error(w, http.StatusInternalServerError, portalMsgFailed)
 			return
 		}
 		if err != nil || !linked {

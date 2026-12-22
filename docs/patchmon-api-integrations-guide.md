@@ -123,9 +123,16 @@ This is the safer alternative to "Sign in with Discord" for users who already ha
 
 1. User signs in to PatchMon as normal.
 2. Clicks their avatar → **Profile**.
-3. Scrolls to the **Linked Accounts** section and clicks **Link Discord**.
-4. PatchMon redirects them to Discord to authorise, then back to the profile page.
-5. On success, the profile shows the Discord username and avatar, and a small "discord_linked=true" success banner.
+3. Opens **Connected Accounts** and clicks **Link** next to Discord.
+4. Confirms it is them: with a code from their authenticator app if two-factor authentication is on, or otherwise with their current password. An account with neither a password nor two-factor authentication goes straight to Discord. An account that signs in with SSO and has two-factor authentication on in PatchMon still needs the code.
+5. PatchMon redirects them to Discord to authorise, then back to the profile page.
+6. On success, the profile shows the Discord username and "Discord account linked successfully!". Otherwise it says why Discord was not linked.
+
+The sign-in must be less than 15 minutes old. If it is older, PatchMon shows **Sign in again**, which signs the user out and brings them back to **Connected Accounts** after they sign in. Signing out before Discord sends the browser back also stops the link.
+
+A linked Discord account is never replaced. To use another one, unlink the current one first.
+
+On Cloud with your own domain, linking works on the address in the **Redirect URI** setting. PatchMon shows that address when a link is started elsewhere.
 
 #### Unlinking
 
@@ -151,7 +158,7 @@ The URL Discord is being asked to redirect to doesn't match anything in the Disc
 
 One of **Client ID** or **Client Secret** is missing. Fill them both in, then click **Apply** and **Save** respectively.
 
-#### Error: "Already linked" when linking
+#### "That Discord account is linked to another PatchMon user"
 
 Someone else in PatchMon is already linked to that Discord account. Only one PatchMon user can hold a given Discord identity at a time.
 
@@ -320,7 +327,7 @@ The webhook URL encodes the target channel. In Discord, go to server settings �
 | Create / edit Discord OAuth app | [Discord Developer Portal](https://discord.com/developers/applications) |
 | Enable Discord login in PatchMon | **Settings → Discord Auth** |
 | Sign in via Discord | Login page → **Login with Discord** button |
-| Link existing account to Discord | **Profile → Linked Accounts → Link Discord** |
+| Link existing account to Discord | **Profile → Connected Accounts → Discord → Link** |
 | Create Discord webhook | Server → Settings → Integrations → Webhooks |
 | Add webhook to PatchMon | **Settings → Alert Channels → Add Destination → Webhook** |
 | Route events to Discord | **Settings → Alert Channels → Routing Rules** |

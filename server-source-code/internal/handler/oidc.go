@@ -538,21 +538,19 @@ func (h *OidcHandler) finishOidcSignIn(r *http.Request, user *models.User, userI
 			syncRole = true
 		}
 	}
-	now := time.Now()
 	if syncRole {
-		role, failURL := h.syncOidcRole(r, user, userInfo, now, effectiveRole)
+		role, failURL := h.syncOidcRole(r, user, userInfo, effectiveRole)
 		if failURL != "" {
 			return failURL
 		}
 		effectiveRole = role
 	} else {
-		role, failURL := h.recordOidcLoginKeepRole(r, user, userInfo, now)
+		role, failURL := h.recordOidcLoginKeepRole(r, user, userInfo)
 		if failURL != "" {
 			return failURL
 		}
 		effectiveRole = role
 	}
-	user.LastLogin = &now
 	user.AvatarURL = strPtr(userInfo.Picture)
 	user.FirstName = strPtr(userInfo.GivenName)
 	user.LastName = strPtr(userInfo.FamilyName)
@@ -565,8 +563,8 @@ func (h *OidcHandler) finishOidcSignIn(r *http.Request, user *models.User, userI
 
 const auditEventOidcRoleSyncRefused = "oidc_role_sync_refused"
 
-func (h *OidcHandler) syncOidcRole(r *http.Request, user *models.User, userInfo *oidc.UserInfo, now time.Time, mapped string) (string, string) {
-	p := store.OidcLoginProfile{LastLogin: now, AvatarURL: strPtr(userInfo.Picture), FirstName: strPtr(userInfo.GivenName), LastName: strPtr(userInfo.FamilyName)}
+func (h *OidcHandler) syncOidcRole(r *http.Request, user *models.User, userInfo *oidc.UserInfo, mapped string) (string, string) {
+	p := store.OidcLoginProfile{AvatarURL: strPtr(userInfo.Picture), FirstName: strPtr(userInfo.GivenName), LastName: strPtr(userInfo.FamilyName)}
 	refused := newAuditEntry(r, auditEventOidcRoleSyncRefused, user.ID, user.ID, false, nil)
 	res, err := h.users.ApplyOidcRoleSync(r.Context(), user.ID, p, mapped, refused)
 	role := res.Role
@@ -630,8 +628,8 @@ func roleSyncRefusedEvent(r *http.Request, ip string, user *models.User, stored,
 	}
 }
 
-func (h *OidcHandler) recordOidcLoginKeepRole(r *http.Request, user *models.User, userInfo *oidc.UserInfo, now time.Time) (string, string) {
-	p := store.OidcLoginProfile{LastLogin: now, AvatarURL: strPtr(userInfo.Picture), FirstName: strPtr(userInfo.GivenName), LastName: strPtr(userInfo.FamilyName)}
+func (h *OidcHandler) recordOidcLoginKeepRole(r *http.Request, user *models.User, userInfo *oidc.UserInfo) (string, string) {
+	p := store.OidcLoginProfile{AvatarURL: strPtr(userInfo.Picture), FirstName: strPtr(userInfo.GivenName), LastName: strPtr(userInfo.FamilyName)}
 	res, err := h.users.RecordOidcLoginKeepRole(r.Context(), user.ID, p)
 	if err != nil {
 		if h.log != nil {

@@ -7,8 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
-
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtest"
@@ -30,13 +28,22 @@ func newLinkFixture(t *testing.T) *linkFixture {
 	f := &linkFixture{t: t, d: d, users: NewUsersStore(d), links: NewAccountLinkStore(d)}
 	seedUser(t, f.users, "superadmin", true)
 	f.user = seedUser(t, f.users, "admin", true)
-	sess, err := NewSessionsStore(d).Create(ctx, f.user.ID, uuid.NewString(), uuid.NewString(), "127.0.0.1", "test", "", "", time.Now().Add(time.Hour), false, nil)
+	sess, err := seedSession(ctx, d, f.user.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
 	f.session = sess.ID
 	f.register("pml_one")
 	return f
+}
+
+func (f *linkFixture) current() *models.User {
+	f.t.Helper()
+	u, err := f.users.GetByID(context.Background(), f.user.ID)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return u
 }
 
 func (f *linkFixture) exec(sql string, args ...any) {
@@ -132,13 +139,13 @@ func TestAccountLinkUsersTriggerEndsTheLink(t *testing.T) {
 			return nil
 		}, true},
 		"portal bound": {func(f *linkFixture) error {
-			return done(f.users.LinkPortalIfUnlinked(ctx, f.user.ID, "contact:1", nil))
+			return done(f.users.LinkPortalConfirmed(ctx, f.current(), "contact:1", nil))
 		}, true},
 		"portal bound without a credential": {func(f *linkFixture) error {
 			return done(f.users.LinkPortalWithoutCredential(ctx, f.user.ID, "contact:1", nil))
 		}, true},
 		"portal unlinked": {func(f *linkFixture) error {
-			if err := done(f.users.LinkPortalIfUnlinked(ctx, f.user.ID, "contact:1", nil)); err != nil {
+			if err := done(f.users.LinkPortalConfirmed(ctx, f.current(), "contact:1", nil)); err != nil {
 				return err
 			}
 			f.user.PortalSubject = str("contact:1")
@@ -150,10 +157,10 @@ func TestAccountLinkUsersTriggerEndsTheLink(t *testing.T) {
 			return done(f.users.LinkOidcByEmail(ctx, f.user.ID, "sso-1", "oidc", nil))
 		}, true},
 		"SSO bound": {func(f *linkFixture) error {
-			return done(f.users.LinkOidcIfUnlinked(ctx, f.user.ID, "sso-1", "oidc", nil))
+			return done(f.users.LinkOidcConfirmed(ctx, f.current(), "sso-1", "oidc", nil))
 		}, true},
 		"SSO bound again after an unlink": {func(f *linkFixture) error {
-			if err := done(f.users.LinkOidcIfUnlinked(ctx, f.user.ID, "sso-1", "oidc", nil)); err != nil {
+			if err := done(f.users.LinkOidcConfirmed(ctx, f.current(), "sso-1", "oidc", nil)); err != nil {
 				return err
 			}
 			if _, err := f.users.ClearOidcLinkRevoking(ctx, f.user.ID, AccessRevocation{MCP: MCPAuditEntry{Detail: "oidc_unlinked"}}); err != nil {
@@ -192,14 +199,14 @@ func TestAccountLinkUsersTriggerEndsTheLink(t *testing.T) {
 		}, false},
 		"2FA reset by admin": {func(f *linkFixture) error {
 			f.exec(`UPDATE users SET tfa_enabled=true WHERE id=$1`, f.user.ID)
-			reset, _, err := f.users.AdminResetTfa(ctx, f.user.ID, nil, AuditEntry{Event: "tfa_reset", Success: true})
+			reset, _, err := f.users.AdminResetTfa(ctx, f.user.ID, nil, nil, AuditEntry{Event: "tfa_reset", Success: true})
 			if err == nil && !reset {
 				return errors.New("2FA was not reset")
 			}
 			return err
 		}, true},
 		"SSO unlinked by admin": {func(f *linkFixture) error {
-			if err := done(f.users.LinkOidcIfUnlinked(ctx, f.user.ID, "sso-1", "oidc", nil)); err != nil {
+			if err := done(f.users.LinkOidcConfirmed(ctx, f.current(), "sso-1", "oidc", nil)); err != nil {
 				return err
 			}
 			f.linkAgain()

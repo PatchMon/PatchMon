@@ -28,6 +28,7 @@ func TestAdminEditRechecksCallerPermissionsUnderTheLock(t *testing.T) {
 	setRole(managers, models.RolePermission{CanViewUsers: true, CanManageUsers: true, CanViewHosts: true})
 	setRole(viewers, models.RolePermission{CanViewHosts: true})
 	caller := seedUser(t, s, managers, true)
+	as := signedIn(ctx, s, caller)
 	holds := func(c, p *models.RolePermission) bool {
 		return p != nil && (c.CanViewHosts || !p.CanViewHosts) && (c.CanManageHosts || !p.CanManageHosts)
 	}
@@ -35,16 +36,18 @@ func TestAdminEditRechecksCallerPermissionsUnderTheLock(t *testing.T) {
 		return rc.Caller.CanManageUsers && holds(rc.Caller, rc.Target) && (rc.NewRole == "" || holds(rc.Caller, rc.New))
 	}
 	editAs := func(target *models.User, check func(RoleCheck) bool, ch AdminUserChanges) error {
+		as.StillAuthorised = check
 		_, _, err := s.ApplyAdminEdit(ctx, target.ID, AdminEditExpect{Role: target.Role, IsActive: target.IsActive},
-			CallerExpect{ID: caller.ID, Role: caller.Role, StillAuthorised: check}, ch)
+			as, ch)
 		return err
 	}
 	edit := func(target *models.User, check func(RoleCheck) bool) error {
 		return editAs(target, check, AdminUserChanges{FirstName: strp("x")})
 	}
 	del := func(target *models.User) error {
+		as.StillAuthorised = covers
 		return s.DeleteKeepingAdmin(ctx, target.ID, AdminEditExpect{Role: target.Role, IsActive: target.IsActive},
-			CallerExpect{ID: caller.ID, Role: caller.Role, StillAuthorised: covers})
+			as)
 	}
 
 	target := seedUser(t, s, viewers, true)
@@ -73,6 +76,14 @@ func TestAdminEditRechecksCallerPermissionsUnderTheLock(t *testing.T) {
 	if err := edit(target, nil); err != nil {
 		t.Fatalf("no permission check requested: %v", err)
 	}
+
+	if _, err := d.Exec(ctx, `UPDATE user_sessions SET is_revoked = true WHERE id = $1`, as.SessionID); err != nil {
+		t.Fatal(err)
+	}
+	if err := edit(target, nil); !errors.Is(err, ErrCallerChanged) {
+		t.Fatalf("caller signed out: %v, want ErrCallerChanged", err)
+	}
+	as = signedIn(ctx, s, caller)
 
 	setRole(managers, models.RolePermission{CanViewUsers: true, CanViewHosts: true, CanManageHosts: true})
 	if err := edit(target, covers); !errors.Is(err, ErrCallerChanged) {

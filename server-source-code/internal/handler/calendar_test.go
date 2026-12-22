@@ -24,9 +24,9 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtest"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/queue"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/store/storetest"
 	"github.com/alicebob/miniredis/v2"
 	"github.com/go-chi/chi/v5"
-	"github.com/google/uuid"
 	"github.com/hibiken/asynq"
 	goredis "github.com/redis/go-redis/v9"
 )
@@ -112,7 +112,7 @@ func (f *calendarFixture) session(userID string) string {
 	if sid, ok := f.sessions[userID]; ok {
 		return sid
 	}
-	sess, err := store.NewSessionsStore(f.d).Create(context.Background(), userID, uuid.NewString(), "", "", "", "", "", time.Now().Add(time.Hour), false, nil)
+	sess, err := storetest.Session(context.Background(), f.d, userID)
 	sid := ""
 	if err == nil {
 		sid = sess.ID
@@ -1057,7 +1057,7 @@ func TestCalendarRevocationIsAudited(t *testing.T) {
 		return out
 	}
 	ctx := context.Background()
-	admin := store.CallerExpect{ID: "u-admin", Role: "cal_admin"}
+	admin := store.CallerExpect{ID: "u-admin", SessionID: "s-admin", Role: "cal_admin"}
 	for _, c := range []struct {
 		name, op, actor string
 		revoke          func(f *calendarFixture, p *store.PermissionsStore, u *store.UsersStore)
@@ -1091,6 +1091,7 @@ func TestCalendarRevocationIsAudited(t *testing.T) {
 			f := newCalendarFixture(t)
 			res := &hostctx.DBResolver{Default: f.d}
 			id, _ := f.create(`{"name":"Ops"}`)
+			f.exec(`INSERT INTO user_sessions (id, user_id, refresh_token, expires_at) VALUES ('s-admin', 'u-admin', 's-admin', NOW() + interval '1 hour')`)
 			c.revoke(f, store.NewPermissionsStore(res), store.NewUsersStore(res))
 			rows := read(f)
 			if len(rows) != 1 {

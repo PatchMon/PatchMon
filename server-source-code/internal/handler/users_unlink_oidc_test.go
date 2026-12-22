@@ -14,6 +14,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtest"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/store/storetest"
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 )
@@ -51,13 +52,22 @@ func TestUnlinkOidcAgainstPostgres(t *testing.T) {
 		reqCtx := context.WithValue(ctx, chi.RouteCtxKey, rctx)
 		reqCtx = context.WithValue(reqCtx, middleware.UserRoleKey, callerRole)
 		reqCtx = context.WithValue(reqCtx, middleware.UserIDKey, callerID)
+		reqCtx = context.WithValue(reqCtx, middleware.SessionIDKey, liveSession(t, reqCtx, d, callerID))
 		rec := httptest.NewRecorder()
 		h.UnlinkOidc(rec, httptest.NewRequest(http.MethodPost, "/", nil).WithContext(reqCtx))
 		return rec.Code
 	}
+	callers := map[string]string{}
 	unlink := func(userID, callerRole string) int {
 		t.Helper()
-		return unlinkAs(userID, callerRole, "caller")
+		if callers[callerRole] == "" {
+			c := &models.User{ID: uuid.NewString(), Username: "caller" + uuid.NewString()[:12], Email: "caller-" + uuid.NewString()[:8] + "@example.com", Role: callerRole, IsActive: true}
+			if err := users.Create(ctx, c); err != nil {
+				t.Fatal(err)
+			}
+			callers[callerRole] = c.ID
+		}
+		return unlinkAs(userID, callerRole, callers[callerRole])
 	}
 	auditRows := func(targetID string) string {
 		t.Helper()
@@ -108,11 +118,11 @@ func TestUnlinkOidcAgainstPostgres(t *testing.T) {
 		closed := newCloseRecorder(t)
 		closed.open(tc, ctx, u.ID, "target")
 		closed.open(tc, ctx, bystander.ID, "bystander")
-		sess, err := store.NewSessionsStore(d).Create(ctx, u.ID, uuid.NewString(), uuid.NewString(), "127.0.0.1", "test", "", "", time.Now().Add(time.Hour), false, nil)
+		sess, err := storetest.Session(ctx, d, u.ID)
 		if err != nil {
 			t.Fatal(err)
 		}
-		td, err := store.NewTrustedDevicesStore(d).Create(ctx, store.CreateTrustedDeviceParams{UserID: u.ID, TokenHash: uuid.NewString(), DeviceID: uuid.NewString(), ExpiresAt: time.Now().Add(time.Hour)})
+		td, err := storetest.TrustedDevice(ctx, d, u.ID, uuid.NewString())
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -25,6 +25,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtest"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/store/storetest"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/util"
 )
 
@@ -101,7 +102,7 @@ func (r *backupPasswordRig) portalUser(host, name, tfaSecret string) *models.Use
 
 func (r *backupPasswordRig) session(host string, u *models.User) string {
 	r.t.Helper()
-	sess, err := store.NewSessionsStore(r.dbs[host]).Create(context.Background(), u.ID, uuid.NewString(), uuid.NewString(), "192.0.2.10", "test", "", "", time.Now().Add(time.Hour), false, nil)
+	sess, err := storetest.Session(context.Background(), r.dbs[host], u.ID)
 	if err != nil {
 		r.t.Fatal(err)
 	}

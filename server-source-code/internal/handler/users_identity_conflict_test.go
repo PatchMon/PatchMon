@@ -33,6 +33,7 @@ func TestUserIdentityConflictsAre409(t *testing.T) {
 		c := context.WithValue(req.Context(), chi.RouteCtxKey, rctx)
 		c = context.WithValue(c, middleware.UserRoleKey, "superadmin")
 		c = context.WithValue(c, middleware.UserIDKey, caller.ID)
+		c = context.WithValue(c, middleware.SessionIDKey, liveSession(t, c, d, caller.ID))
 		rec := httptest.NewRecorder()
 		h(rec, req.WithContext(c))
 		return rec

@@ -208,13 +208,14 @@ func TestUpdateProfileRacingAdminEditOverlappingColumns(t *testing.T) {
 	users := store.NewUsersStore(d)
 	h := &AuthHandler{users: users}
 	admin := mkProfileUser(t, users, "admin")
+	as := store.CallerExpect{ID: admin.ID, SessionID: liveSession(t, ctx, d, admin.ID), Role: admin.Role}
 	adminEdit := func(id string, ch store.AdminUserChanges) error {
 		for {
 			cur, err := users.GetByID(ctx, id)
 			if err != nil {
 				return err
 			}
-			_, _, err = users.ApplyAdminEdit(ctx, id, store.AdminEditExpect{Role: cur.Role, IsActive: cur.IsActive}, store.CallerExpect{ID: admin.ID, Role: admin.Role}, ch)
+			_, _, err = users.ApplyAdminEdit(ctx, id, store.AdminEditExpect{Role: cur.Role, IsActive: cur.IsActive}, as, ch)
 			if !errors.Is(err, store.ErrUserChanged) {
 				return err
 			}

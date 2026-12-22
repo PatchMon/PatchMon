@@ -13,6 +13,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtest"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/store/storetest"
 	"github.com/go-chi/chi/v5"
 )
 
@@ -211,9 +212,13 @@ func TestChangePasswordClearsForcedChange(t *testing.T) {
 		t.Fatalf("reset: %d %s", rec.Code, rec.Body.String())
 	}
 	h := &AuthHandler{cfg: &config.Config{}, users: x.users}
+	sess, err := storetest.Session(ctx, d, u.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
 	change := func(cur, next string) int {
 		req := httptest.NewRequest(http.MethodPut, "/api/v1/auth/change-password", strings.NewReader(`{"currentPassword":"`+cur+`","newPassword":"`+next+`"}`))
-		req = req.WithContext(context.WithValue(req.Context(), middleware.UserIDKey, u.ID))
+		req = req.WithContext(context.WithValue(context.WithValue(req.Context(), middleware.UserIDKey, u.ID), middleware.SessionIDKey, sess.ID))
 		rec := httptest.NewRecorder()
 		h.ChangePassword(rec, req)
 		return rec.Code

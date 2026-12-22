@@ -21,6 +21,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/store/storetest"
 )
 
 type fakeDiscordAPI struct{ email, id string }
@@ -121,7 +122,7 @@ func TestPortalRelinkWindowNeedsTheExactEmail(t *testing.T) {
 	if ok, err := f.users.LinkPortalWithoutCredential(f.ctx, u.ID, portalSub("991", "x"), nil); ok || err != nil {
 		t.Fatalf("relink after a case change of the email: %v %v", ok, err)
 	}
-	if ok, err := f.users.LinkPortalIfUnlinked(f.ctx, u.ID, portalSub("992", "x"), nil); ok || err != nil {
+	if ok, err := f.users.LinkPortalConfirmed(f.ctx, f.reload(u.ID), portalSub("992", "x"), nil); ok || err != nil {
 		t.Fatalf("confirmed relink after a case change of the email: %v %v", ok, err)
 	}
 }
@@ -195,7 +196,7 @@ func TestFirstPasswordNeedsARecentLiveSessionAndTheCode(t *testing.T) {
 	sessions := store.NewSessionsStore(f.d)
 	newSession := func(u *models.User) string {
 		t.Helper()
-		s, err := sessions.Create(f.ctx, u.ID, uuid.NewString(), uuid.NewString(), "127.0.0.1", "t", "", "", time.Now().Add(time.Hour), false, nil)
+		s, err := storetest.Session(f.ctx, f.d, u.ID)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -280,7 +281,7 @@ func TestPortalOffKeepsASuperadminWayIn(t *testing.T) {
 	t.Run("demote, deactivate or delete the last superadmin with a password", func(t *testing.T) {
 		f, owner, b := setup(t)
 		f.portalOff()
-		caller := store.CallerExpect{ID: owner.ID, Role: "superadmin"}
+		caller := f.signedInAs(owner)
 		if _, _, err := f.users.ApplyAdminEdit(f.ctx, b.ID, expect, caller, store.AdminUserChanges{Role: &role}); !errors.Is(err, store.ErrLastWayIn) {
 			t.Fatalf("demote: %v", err)
 		}
@@ -297,7 +298,7 @@ func TestPortalOffKeepsASuperadminWayIn(t *testing.T) {
 
 	t.Run("allowed while portal sign-in is on", func(t *testing.T) {
 		f, owner, b := setup(t)
-		if _, _, err := f.users.ApplyAdminEdit(f.ctx, b.ID, expect, store.CallerExpect{ID: owner.ID, Role: "superadmin"}, store.AdminUserChanges{Role: &role}); err != nil {
+		if _, _, err := f.users.ApplyAdminEdit(f.ctx, b.ID, expect, f.signedInAs(owner), store.AdminUserChanges{Role: &role}); err != nil {
 			t.Fatalf("demote: %v", err)
 		}
 	})
@@ -307,7 +308,7 @@ func TestPortalOffKeepsASuperadminWayIn(t *testing.T) {
 		d := f.create("dsso", "dsso@example.test", false, false, true)
 		f.exec(`UPDATE users SET role = 'superadmin', oidc_sub = 'idp|d', oidc_provider = 'https://idp.example.test' WHERE id = $1`, d.ID)
 		f.portalOff()
-		caller := store.CallerExpect{ID: owner.ID, Role: "superadmin"}
+		caller := f.signedInAs(owner)
 		if _, _, err := f.users.ApplyAdminEdit(f.ctx, b.ID, expect, caller, store.AdminUserChanges{Role: &role}); !errors.Is(err, store.ErrLastWayIn) {
 			t.Fatalf("SSO not usable, so only the password counts: %v", err)
 		}
@@ -318,7 +319,7 @@ func TestPortalOffKeepsASuperadminWayIn(t *testing.T) {
 		if _, err := f.users.ClearOidcLinkRevoking(f.ctx, d.ID, store.AccessRevocation{}); !errors.Is(err, store.ErrLastWayIn) {
 			t.Fatalf("OIDC unlink of the last superadmin with a way in: %v", err)
 		}
-		if _, err := f.users.ApplyOidcRoleSync(f.ctx, d.ID, store.OidcLoginProfile{LastLogin: time.Now()}, "user", store.AuditEntry{Event: "oidc_role_sync_refused"}); !errors.Is(err, store.ErrLastWayIn) {
+		if _, err := f.users.ApplyOidcRoleSync(f.ctx, d.ID, store.OidcLoginProfile{}, "user", store.AuditEntry{Event: "oidc_role_sync_refused"}); !errors.Is(err, store.ErrLastWayIn) {
 			t.Fatalf("role sync demotion: %v", err)
 		}
 		if after := f.reload(d.ID); after.Role != "superadmin" || after.OidcSub == nil {
@@ -381,7 +382,7 @@ func TestFirstPasswordRejectsATokenIssuedBeforeTheLastSignIn(t *testing.T) {
 	f := newPortalFixture(t)
 	u := f.create("victim", "victim@example.test", false, false, true)
 	f.bind(u, portalSub("999", "victim@example.test"))
-	s, err := store.NewSessionsStore(f.d).Create(f.ctx, u.ID, uuid.NewString(), uuid.NewString(), "127.0.0.1", "t", "", "", time.Now().Add(time.Hour), false, nil)
+	s, err := storetest.Session(f.ctx, f.d, u.ID)
 	if err != nil {
 		t.Fatal(err)
 	}

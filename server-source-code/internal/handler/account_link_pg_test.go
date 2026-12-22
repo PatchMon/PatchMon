@@ -15,7 +15,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/accountlink"
@@ -28,6 +27,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtest"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/store/storetest"
 )
 
 type proofStub struct {
@@ -226,7 +226,7 @@ func TestPortalSignInWithARestrictedSessionCallsNothing(t *testing.T) {
 				f.exec(tc.sql, u.ID)
 			}
 			if tc.breakSessions {
-				f.auth.sessions = store.NewSessionsStore(pgtest.Failing(errors.New("no sessions")))
+				f.auth.sessions = store.NewSessionsStore(closedDB(t, f.d))
 			}
 			rec, assertion := f.signInWith("contact:2", u.Email)
 			if rec.Code != tc.status || !strings.Contains(rec.Body.String(), tc.body) {
@@ -265,7 +265,7 @@ func TestPortalSignInOnATrustedDeviceLinksTheUser(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.auth.trustedDevices.Create(f.ctx, store.CreateTrustedDeviceParams{UserID: u.ID, TokenHash: hash, DeviceID: "d1", ExpiresAt: time.Now().Add(time.Hour)}); err != nil {
+	if _, err := storetest.TrustedDevice(f.ctx, f.d, u.ID, hash); err != nil {
 		t.Fatal(err)
 	}
 	state := f.login(f.ctx)
@@ -292,7 +292,7 @@ func (f *linkPGFixture) linkable(change string) *models.User {
 	if change != ssoUnlinked {
 		f.bind(u, "contact:1")
 	} else {
-		if ok, err := f.users.LinkOidcIfUnlinked(f.ctx, u.ID, "sso-1", "oidc", nil); err != nil || !ok {
+		if ok, err := f.users.LinkOidcConfirmed(f.ctx, f.reload(u.ID), "sso-1", "oidc", nil); err != nil || !ok {
 			f.t.Fatalf("SSO bind: %v %v", ok, err)
 		}
 	}
@@ -323,7 +323,7 @@ func (f *linkPGFixture) connect(u *models.User) <-chan *httptest.ResponseRecorde
 func accountChanges(f *linkPGFixture, u *models.User) map[string]func() error {
 	ctx, email, off := f.ctx, "moved@example.test", false
 	mcp := store.MCPAuditEntry{ActorID: f.boss.ID, Detail: "test"}
-	caller := store.CallerExpect{ID: f.boss.ID, Role: "superadmin"}
+	caller := f.signedInAs(f.boss)
 	expect := store.AdminEditExpect{Role: "user", IsActive: true}
 	return map[string]func() error{
 		"password reset by an admin": func() error {
@@ -333,7 +333,7 @@ func accountChanges(f *linkPGFixture, u *models.User) map[string]func() error {
 			if _, err := f.d.Exec(ctx, `UPDATE users SET tfa_enabled = true WHERE id = $1`, u.ID); err != nil {
 				return err
 			}
-			reset, _, err := f.users.AdminResetTfa(ctx, u.ID, nil, store.AuditEntry{Event: "tfa_reset", ActorUserID: f.boss.ID, Success: true})
+			reset, _, err := f.users.AdminResetTfa(ctx, u.ID, nil, nil, store.AuditEntry{Event: "tfa_reset", ActorUserID: f.boss.ID, Success: true})
 			if err == nil && !reset {
 				err = errors.New("nothing was reset")
 			}
@@ -424,7 +424,7 @@ func TestAccountChangeEndsAnExistingLink(t *testing.T) {
 
 func (f *linkPGFixture) session(userID string) string {
 	f.t.Helper()
-	s, err := f.auth.sessions.Create(f.ctx, userID, uuid.NewString(), uuid.NewString(), "127.0.0.1", "test", "", "", time.Now().Add(time.Hour), false, nil)
+	s, err := storetest.Session(f.ctx, f.d, userID)
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -448,6 +448,14 @@ func poolOf(t *testing.T, d *database.DB, size int) *database.DB {
 	}
 	t.Cleanup(small.Close)
 	return small
+}
+
+// closedDB answers every query and transaction with an error.
+func closedDB(t *testing.T, d *database.DB) *database.DB {
+	t.Helper()
+	closed := poolOf(t, d, 1)
+	closed.Close()
+	return closed
 }
 
 func TestAHangingPortalLeavesTheContextWorking(t *testing.T) {

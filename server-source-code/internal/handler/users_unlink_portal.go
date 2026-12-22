@@ -49,8 +49,13 @@ func (h *UsersHandler) UnlinkPortal(w http.ResponseWriter, r *http.Request) {
 		h.reopenPortalRelink(w, r, callerID, existing)
 		return
 	}
-	revoke := store.AccessRevocation{Sessions: true, TrustedDevices: true, MCP: mcpRevocation(r, "portal_unlinked")}
+	revoke := store.AccessRevocation{Sessions: true, TrustedDevices: true, MCP: mcpRevocation(r, "portal_unlinked"),
+		By: adminAct(r, "superadmin", existing, nil, func(now *models.User) bool { return strVal(now.PortalSubject, "") == *existing.PortalSubject })}
 	relinkUntil, err := h.users.ClearPortalLinkRevoking(ctx, userID, revoke)
+	if reason := writeAdminActRefusal(w, err); reason != "" {
+		h.recordPortalAudit(r, auditEventUserPortalUnlink, callerID, existing.ID, false, map[string]any{"reason": reason})
+		return
+	}
 	if errors.Is(err, store.ErrPortalNotLinked) {
 		h.recordPortalAudit(r, auditEventUserPortalUnlink, callerID, existing.ID, false, map[string]any{"reason": "account_changed"})
 		Error(w, http.StatusConflict, "This user changed while you were unlinking. Reload and try again.")
@@ -80,7 +85,11 @@ func (h *UsersHandler) UnlinkPortal(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *UsersHandler) reopenPortalRelink(w http.ResponseWriter, r *http.Request, callerID string, u *models.User) {
-	relinkUntil, err := h.users.ReopenPortalRelink(r.Context(), u.ID)
+	relinkUntil, err := h.users.ReopenPortalRelink(r.Context(), u.ID, *adminAct(r, "superadmin", u, nil, nil))
+	if reason := writeAdminActRefusal(w, err); reason != "" {
+		h.recordPortalAudit(r, auditEventUserPortalReopened, callerID, u.ID, false, map[string]any{"reason": reason})
+		return
+	}
 	if errors.Is(err, store.ErrPortalNotLinked) {
 		h.recordPortalAudit(r, auditEventUserPortalReopened, callerID, u.ID, false, map[string]any{"reason": "account_changed"})
 		Error(w, http.StatusConflict, "This user changed while you were reopening. Reload and try again.")

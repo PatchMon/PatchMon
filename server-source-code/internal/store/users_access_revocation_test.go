@@ -26,15 +26,15 @@ func newAccessFixture(t *testing.T, d *database.DB, s *UsersStore, role string) 
 	t.Helper()
 	ctx := context.Background()
 	u := seedUser(t, s, role, true)
-	sessions := NewSessionsStore(d)
 	mk := func() string {
-		sess, err := sessions.Create(ctx, u.ID, uuid.NewString(), uuid.NewString(), "127.0.0.1", "test", "", "", time.Now().Add(time.Hour), false, nil)
+		sess, err := seedSession(ctx, d, u.ID)
 		if err != nil {
 			t.Fatal(err)
 		}
 		return sess.ID
 	}
-	td, err := NewTrustedDevicesStore(d).Create(ctx, CreateTrustedDeviceParams{UserID: u.ID, TokenHash: uuid.NewString(), DeviceID: uuid.NewString(), ExpiresAt: time.Now().Add(time.Hour)})
+	td := uuid.NewString()
+	_, err := d.Exec(ctx, `INSERT INTO user_trusted_devices (id, user_id, token_hash, expires_at) VALUES ($1, $2, $1, NOW() + interval '1 hour')`, td, u.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -101,7 +101,8 @@ func TestApplyAdminEditRevokesSessionsAndGrantsWithActor(t *testing.T) {
 	d := pgtest.Open(t)
 	s := NewUsersStore(d)
 	actor := seedUser(t, s, "superadmin", true)
-	caller := CallerExpect{ID: actor.ID, Role: actor.Role, IP: "192.0.2.9"}
+	caller := signedIn(ctx, s, actor)
+	caller.IP = "192.0.2.9"
 	a := newAccessFixture(t, d, s, "admin")
 	off := false
 	if _, _, err := s.ApplyAdminEdit(ctx, a.user, AdminEditExpect{Role: "admin", IsActive: true}, caller, AdminUserChanges{IsActive: &off}); err != nil {
@@ -146,7 +147,7 @@ func TestApplyOidcRoleSyncSignsOutEverywhereOnRoleChange(t *testing.T) {
 	s := NewUsersStore(d)
 	seedUser(t, s, "superadmin", true)
 	same := newAccessFixture(t, d, s, "user")
-	if _, err := s.ApplyOidcRoleSync(ctx, same.user, OidcLoginProfile{LastLogin: time.Now()}, "user", AuditEntry{}); err != nil {
+	if _, err := s.ApplyOidcRoleSync(ctx, same.user, OidcLoginProfile{}, "user", AuditEntry{}); err != nil {
 		t.Fatal(err)
 	}
 	keep, other, trust, grant := same.state()
@@ -154,7 +155,7 @@ func TestApplyOidcRoleSyncSignsOutEverywhereOnRoleChange(t *testing.T) {
 		t.Fatalf("unchanged SSO role revoked access keep=%v other=%v trust=%v grant=%v", keep, other, trust, grant)
 	}
 	a := newAccessFixture(t, d, s, "user")
-	if _, err := s.ApplyOidcRoleSync(ctx, a.user, OidcLoginProfile{LastLogin: time.Now()}, "admin", AuditEntry{IPAddress: "192.0.2.11"}); err != nil {
+	if _, err := s.ApplyOidcRoleSync(ctx, a.user, OidcLoginProfile{}, "admin", AuditEntry{IPAddress: "192.0.2.11"}); err != nil {
 		t.Fatal(err)
 	}
 	keep, other, trust, grant = a.state()
@@ -195,8 +196,15 @@ func TestEveryRevocationDeletesCalendarFeeds(t *testing.T) {
 		{"backup_codes_regenerated", func(u string, a AccessRevocation) error { return s.UpdateTfaBackupCodesRevoking(ctx, u, &codes, a) }},
 		{"tfa_disabled", func(u string, a AccessRevocation) error { return s.DisableTfaRevoking(ctx, u, a) }},
 		{"oidc_unlinked", func(u string, a AccessRevocation) error { _, err := s.ClearOidcLinkRevoking(ctx, u, a); return err }},
+		{"discord_unlinked", func(u string, a AccessRevocation) error {
+			if _, err := d.Exec(ctx, `UPDATE users SET discord_id = $1, password_hash = 'h' WHERE id = $1`, u); err != nil {
+				return err
+			}
+			_, err := s.ClearDiscordLinkRevoking(ctx, u, a, AuditEntry{Event: "user_discord_unlink", ActorUserID: u, TargetUserID: u})
+			return err
+		}},
 		{"password_set", func(u string, a AccessRevocation) error {
-			sess, err := NewSessionsStore(d).Create(ctx, u, uuid.NewString(), uuid.NewString(), "127.0.0.1", "t", "", "", time.Now().Add(time.Hour), false, nil)
+			sess, err := seedSession(ctx, d, u)
 			if err != nil {
 				return err
 			}

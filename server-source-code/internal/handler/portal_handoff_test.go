@@ -126,8 +126,8 @@ func (f *portalFixture) create(username, email string, password, twoFactor, acti
 
 func (f *portalFixture) bind(u *models.User, sub string) {
 	f.t.Helper()
-	if ok, err := f.users.LinkPortalIfUnlinked(f.ctx, u.ID, sub, nil); err != nil || !ok {
-		f.t.Fatalf("bind: %v %v", ok, err)
+	if n, err := f.d.Exec(f.ctx, `UPDATE users SET portal_subject = $2 WHERE id = $1 AND portal_subject IS NULL`, u.ID, sub); err != nil || n != 1 {
+		f.t.Fatalf("bind: %d %v", n, err)
 	}
 }
 
@@ -528,8 +528,8 @@ func TestPortalHandoffSignIn(t *testing.T) {
 		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil || rec.Code != http.StatusOK || !body.RequiresTfa || body.Ticket == "" || hasCookie(rec, "token") {
 			t.Fatalf("%d %s", rec.Code, rec.Body.String())
 		}
-		if id, err := f.auth.pendingLogin.Consume(f.ctx, body.Ticket); err != nil || id != u.ID {
-			t.Fatalf("ticket for %q: %v", id, err)
+		if got, err := f.auth.pendingLogin.Consume(f.ctx, body.Ticket); err != nil || got.UserID != u.ID {
+			t.Fatalf("ticket for %q: %v", got.UserID, err)
 		}
 	})
 
@@ -991,4 +991,8 @@ func TestPortalHandoffLoginKeepsThePortalURLQuery(t *testing.T) {
 	if loc.Scheme+"://"+loc.Host+loc.Path != portalTestURL || q.Get("region") != "uk-1" || q.Get("ctx") != portalTestSlug || state == "" || q.Get("state") != state || len(q) != 3 {
 		t.Fatalf("redirect %s", loc)
 	}
+}
+
+func (f *portalFixture) signedInAs(u *models.User) store.CallerExpect {
+	return store.CallerExpect{ID: u.ID, SessionID: liveSession(f.t, f.ctx, f.d, u.ID), Role: f.reload(u.ID).Role}
 }

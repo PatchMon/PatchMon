@@ -18,10 +18,12 @@ import (
 	"github.com/redis/go-redis/v9"
 
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtest"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/sshproxy"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/store/storetest"
 )
 
 func TestTerminalConnsClosesOnlyThatContextAndUser(t *testing.T) {
@@ -109,7 +111,7 @@ func TestDisablingAUserClosesTheirTerminalsInThatContextOnly(t *testing.T) {
 
 	mint := func(e *hostctx.Entry) string {
 		t.Helper()
-		ticket, err := tickets.CreateTicket(hostctx.WithEntry(ctx, e), target.ID, seedSession(t, sessions, target.ID), hostID)
+		ticket, err := tickets.CreateTicket(hostctx.WithEntry(ctx, e), target.ID, seedSession(t, d, target.ID), hostID)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -176,6 +178,7 @@ func TestDisablingAUserClosesTheirTerminalsInThatContextOnly(t *testing.T) {
 		c := context.WithValue(hostctx.WithEntry(req.Context(), e), chi.RouteCtxKey, rctx)
 		c = context.WithValue(c, middleware.UserIDKey, caller.ID)
 		c = context.WithValue(c, middleware.UserRoleKey, caller.Role)
+		c = context.WithValue(c, middleware.SessionIDKey, liveSession(t, c, d, caller.ID))
 		rec := httptest.NewRecorder()
 		fn := uh.Update
 		switch method {
@@ -265,7 +268,7 @@ func TestDisablingAUserClosesTheirTerminalsInThatContextOnly(t *testing.T) {
 	}
 
 	target = seedEditUser(t, users, "admin")
-	sid := seedSession(t, sessions, target.ID)
+	sid := seedSession(t, d, target.ID)
 	early, err := tickets.CreateTicket(hostctx.WithEntry(ctx, entryA), target.ID, sid, hostID)
 	if err != nil {
 		t.Fatal(err)
@@ -279,13 +282,22 @@ func TestDisablingAUserClosesTheirTerminalsInThatContextOnly(t *testing.T) {
 	waitOpen(entryA, 0)
 }
 
-func seedSession(t *testing.T, sessions *store.SessionsStore, userID string) string {
+func seedSession(t *testing.T, d *database.DB, userID string) string {
 	t.Helper()
-	sess, err := sessions.Create(context.Background(), userID, uuid.New().String(), "", "", "", "", "", time.Now().Add(time.Hour), false, nil)
+	sess, err := storetest.Session(context.Background(), d, userID)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return sess.ID
+}
+
+func liveSession(t *testing.T, ctx context.Context, d database.DBProvider, userID string) string {
+	t.Helper()
+	id, err := storetest.LiveSession(ctx, d, userID)
+	if err != nil {
+		t.Error(err)
+	}
+	return id
 }
 
 func countOpen(t *TerminalConns, e *hostctx.Entry, userID string) int {
@@ -327,7 +339,7 @@ func TestTerminalOpenedDuringAnAccountChangeIsClosed(t *testing.T) {
 		mux := http.NewServeMux()
 		mux.HandleFunc("/ssh/{hostId}", ws.ServeWS)
 		srv := httptest.NewServer(mux)
-		ticket, err := tickets.CreateTicket(ctx, u.ID, seedSession(t, sessions, u.ID), hostID)
+		ticket, err := tickets.CreateTicket(ctx, u.ID, seedSession(t, d, u.ID), hostID)
 		if err != nil {
 			t.Fatal(err)
 		}

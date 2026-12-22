@@ -29,6 +29,7 @@ func TestResetPasswordLookupFailureIsUnavailable(t *testing.T) {
 		c := context.WithValue(req.Context(), chi.RouteCtxKey, rctx)
 		c = context.WithValue(c, middleware.UserIDKey, actor.ID)
 		c = context.WithValue(c, middleware.UserRoleKey, actor.Role)
+		c = context.WithValue(c, middleware.SessionIDKey, liveSession(t, c, d, actor.ID))
 		rec := httptest.NewRecorder()
 		x.h.ResetPassword(rec, req.WithContext(c))
 		return rec

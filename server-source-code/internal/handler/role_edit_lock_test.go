@@ -77,7 +77,7 @@ func TestRoleEditsRecheckTheCallerUnderTheAdminLock(t *testing.T) {
 	created := "rn_" + uuid.New().String()[:8]
 	code := racing(`UPDATE role_permissions SET can_manage_hosts = false WHERE role = $1`, func() int {
 		rec := httptest.NewRecorder()
-		ph.UpdateRole(rec, withCaller(roleRequest(http.MethodPut, created, mgr, `{"can_view_hosts":true,"can_manage_hosts":true}`), caller))
+		ph.UpdateRole(rec, withCaller(t, d, roleRequest(http.MethodPut, created, mgr, `{"can_view_hosts":true,"can_manage_hosts":true}`), caller))
 		return rec.Code
 	})
 	if code != http.StatusForbidden {
@@ -89,7 +89,7 @@ func TestRoleEditsRecheckTheCallerUnderTheAdminLock(t *testing.T) {
 
 	code = racing(`UPDATE role_permissions SET can_manage_settings = false WHERE role = $1`, func() int {
 		rec := httptest.NewRecorder()
-		ph.DeleteRole(rec, withCaller(roleRequest(http.MethodDelete, victim, mgr, ""), caller))
+		ph.DeleteRole(rec, withCaller(t, d, roleRequest(http.MethodDelete, victim, mgr, ""), caller))
 		return rec.Code
 	})
 	if code != http.StatusForbidden {

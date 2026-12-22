@@ -3,10 +3,12 @@ package handler
 import (
 	"context"
 	"errors"
+	"net/http"
 	"reflect"
 	"strings"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/authfail"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 	"github.com/jackc/pgx/v5"
@@ -126,6 +128,40 @@ func roleOutranks(ctx context.Context, perms *store.PermissionsStore, callerRole
 		return true
 	}
 	return roleCovers(ctx, perms, callerRole, targetRole) && !roleCovers(ctx, perms, targetRole, callerRole)
+}
+
+// callerStillOutranks repeats roleOutranks in the same way.
+func callerStillOutranks(c store.RoleCheck) bool {
+	return callerStillCovers(c) && (c.Target == nil || len(missingToActOn(c.Target, c.Caller)) > 0)
+}
+
+// callerStillGrants repeats canGrantRole for a caller who creates a user.
+func callerStillGrants(c store.RoleCheck) bool {
+	return c.Caller != nil && c.Caller.CanManageUsers && c.New != nil && c.NewRole != "admin" && len(missingPermissions(c.Caller, c.New)) == 0
+}
+
+// writeAdminActRefusal answers for an action whose caller or target changed meanwhile, and returns the reason for the audit log, or "".
+func writeAdminActRefusal(w http.ResponseWriter, err error) string {
+	switch {
+	case errors.Is(err, store.ErrUserChanged):
+		Error(w, http.StatusConflict, "User was changed by someone else; reload and try again")
+		return "account_changed"
+	case errors.Is(err, store.ErrCallerChanged):
+		Error(w, http.StatusConflict, "Your role or account status has changed since you signed in; sign in again and retry")
+		return "caller_changed"
+	}
+	return ""
+}
+
+func adminAct(r *http.Request, callerRole string, target *models.User, still func(store.RoleCheck) bool, same func(*models.User) bool) *store.AdminAct {
+	return &store.AdminAct{Expect: store.AdminEditExpect{Role: target.Role, IsActive: target.IsActive},
+		Caller: callerExpect(r, callerRole, still), SameTarget: same}
+}
+
+func callerExpect(r *http.Request, callerRole string, still func(store.RoleCheck) bool) store.CallerExpect {
+	callerID, _ := r.Context().Value(middleware.UserIDKey).(string)
+	sessionID, _ := r.Context().Value(middleware.SessionIDKey).(string)
+	return store.CallerExpect{ID: callerID, SessionID: sessionID, Role: callerRole, IP: requestClientIP(r), StillAuthorised: still}
 }
 
 // callerStillCovers repeats the user edit and delete permission checks on permissions read under the user lock.

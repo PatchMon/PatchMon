@@ -6,7 +6,6 @@ import (
 	"log/slog"
 	"net/http/httptest"
 	"testing"
-	"time"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/auth/oidc"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
@@ -28,7 +27,7 @@ func TestOidcLoginWithoutRoleSyncUsesTheStoredRole(t *testing.T) {
 	if _, err := d.Exec(ctx, `UPDATE users SET role = 'readonly' WHERE id = $1`, u.ID); err != nil {
 		t.Fatal(err)
 	}
-	role, fail := h.recordOidcLoginKeepRole(r, u, info, time.Now())
+	role, fail := h.recordOidcLoginKeepRole(r, u, info)
 	if role != "readonly" || fail != "" {
 		t.Fatalf("role %q fail %q, want the stored role readonly", role, fail)
 	}
@@ -36,15 +35,15 @@ func TestOidcLoginWithoutRoleSyncUsesTheStoredRole(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Role != "readonly" || got.FirstName == nil || *got.FirstName != given || got.LastLogin == nil {
-		t.Fatalf("login not recorded or role changed: role %q first %v last %v", got.Role, got.FirstName, got.LastLogin)
+	if got.Role != "readonly" || got.FirstName == nil || *got.FirstName != given || got.LastLogin != nil {
+		t.Fatalf("name not taken over, role changed or a login recorded without a session: role %q first %v last %v", got.Role, got.FirstName, got.LastLogin)
 	}
 
 	off := seedEditUser(t, users, "admin")
 	if _, err := d.Exec(ctx, `UPDATE users SET is_active = false WHERE id = $1`, off.ID); err != nil {
 		t.Fatal(err)
 	}
-	if role, fail := h.recordOidcLoginKeepRole(r, off, info, time.Now()); role != "" || fail != "/login?error=Account+disabled" {
+	if role, fail := h.recordOidcLoginKeepRole(r, off, info); role != "" || fail != "/login?error=Account+disabled" {
 		t.Fatalf("deactivated mid-login: role %q fail %q", role, fail)
 	}
 	if got, _ := users.GetByID(ctx, off.ID); got.LastLogin != nil {
@@ -52,7 +51,7 @@ func TestOidcLoginWithoutRoleSyncUsesTheStoredRole(t *testing.T) {
 	}
 
 	gone := &models.User{ID: uuid.New().String(), Role: "superadmin"}
-	if role, fail := h.recordOidcLoginKeepRole(r, gone, info, time.Now()); role != "" || fail != "/login?error=Authentication+failed" {
+	if role, fail := h.recordOidcLoginKeepRole(r, gone, info); role != "" || fail != "/login?error=Authentication+failed" {
 		t.Fatalf("deleted mid-login: role %q fail %q", role, fail)
 	}
 }

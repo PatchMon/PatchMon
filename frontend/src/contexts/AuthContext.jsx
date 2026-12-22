@@ -12,6 +12,7 @@ import { AUTH_PHASES, isAuthPhase } from "../constants/authPhases";
 import { licenseEntitlementsQuery } from "../queries/pageQueries";
 import { clearAccountLinkMarker } from "../utils/accountLink";
 import { isCorsError } from "../utils/api";
+import { clearDiscordLinkStarted } from "../utils/discordLink";
 import {
 	ACCOUNT_LINK_QUERY_KEY,
 	LICENSE_QUERY_KEY,
@@ -540,6 +541,7 @@ export const AuthProvider = ({ children }) => {
 			setTenant({ modules: "*", host: "", slug: "", multi_context: false });
 			queryClient.removeQueries({ queryKey: LICENSE_QUERY_KEY });
 			clearAccountLinkMarker();
+			clearDiscordLinkStarted();
 			localStorage.removeItem("token");
 			localStorage.removeItem("user");
 			setAuthPhase((phase) =>

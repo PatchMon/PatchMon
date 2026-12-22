@@ -2,7 +2,10 @@ package store
 
 import (
 	"context"
+	"errors"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
 )
@@ -15,6 +18,8 @@ type AccessRevocation struct {
 	TrustedDevices bool
 	AccountLink    bool
 	MCP            MCPAuditEntry
+	// By is set when an administrator does this to another user.
+	By *AdminAct
 }
 
 func (s *UsersStore) revoking(ctx context.Context, userID string, a AccessRevocation, change func(*db.Queries) error) error {
@@ -30,13 +35,18 @@ func (s *UsersStore) revokingTx(ctx context.Context, userID string, a AccessRevo
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	q := d.Queries.WithTx(tx)
-	if adminLock {
+	if adminLock || a.By != nil {
 		if err := q.LockAdminSet(ctx); err != nil {
 			return err
 		}
 	}
 	if err := q.LockCalendarFeedsForUser(ctx, userID); err != nil {
 		return err
+	}
+	if a.By != nil {
+		if err := a.By.lock(ctx, q, userID); err != nil {
+			return err
+		}
 	}
 	if err := q.LockUserForRevocation(ctx, userID); err != nil {
 		return err
@@ -84,6 +94,30 @@ func (s *UsersStore) RevokeAccess(ctx context.Context, userID string, a AccessRe
 // UpdatePasswordRevoking is UpdatePassword plus a revocation in one transaction.
 func (s *UsersStore) UpdatePasswordRevoking(ctx context.Context, userID, hash string, a AccessRevocation) error {
 	return s.revoking(ctx, userID, a, func(q *db.Queries) error {
+		return q.UpdatePassword(ctx, db.UpdatePasswordParams{PasswordHash: &hash, ID: userID})
+	})
+}
+
+// ErrPasswordChanged means the password is no longer the one that was checked.
+var ErrPasswordChanged = errors.New("password changed since it was checked")
+
+// ChangeOwnPasswordRevoking replaces the password that was checked, for a user whose session is still live.
+func (s *UsersStore) ChangeOwnPasswordRevoking(ctx context.Context, userID, sessionID, checkedHash, hash string, a AccessRevocation) error {
+	return s.revoking(ctx, userID, a, func(q *db.Queries) error {
+		_, err := q.LockAccountLinkSession(ctx, db.LockAccountLinkSessionParams{SessionID: sessionID, UserID: userID})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrSessionEnded
+		}
+		if err != nil {
+			return err
+		}
+		now, err := q.GetUserByID(ctx, userID)
+		if err != nil {
+			return err
+		}
+		if strOrEmpty(now.PasswordHash) != checkedHash {
+			return ErrPasswordChanged
+		}
 		return q.UpdatePassword(ctx, db.UpdatePasswordParams{PasswordHash: &hash, ID: userID})
 	})
 }

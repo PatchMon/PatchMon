@@ -240,7 +240,11 @@ func (h *UsersHandler) Create(w http.ResponseWriter, r *http.Request) {
 		FirstName:    req.FirstName,
 		LastName:     req.LastName,
 	}
-	if err := h.users.Create(r.Context(), u); err != nil {
+	callerID, _ := r.Context().Value(middleware.UserIDKey).(string)
+	if err := h.users.CreateByAdmin(r.Context(), u, callerExpect(r, callerRole, callerStillGrants)); err != nil {
+		if writeAdminActRefusal(w, err) != "" {
+			return
+		}
 		if store.IsUserIdentityConflict(err) {
 			Error(w, http.StatusConflict, "Username or email already exists")
 			return
@@ -253,7 +257,6 @@ func (h *UsersHandler) Create(w http.ResponseWriter, r *http.Request) {
 	// Emit user_created event
 	if h.notify != nil {
 		if d := h.db.DB(r.Context()); d != nil {
-			callerID, _ := r.Context().Value(middleware.UserIDKey).(string)
 			h.notify.EmitEvent(r.Context(), d, hostctx.TenantHostKey(r.Context()), notifications.Event{
 				Type:          "user_created",
 				Severity:      "informational",
@@ -376,10 +379,9 @@ func (h *UsersHandler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	callerID, _ := r.Context().Value(middleware.UserIDKey).(string)
 	before, after, err := h.users.ApplyAdminEdit(r.Context(), userID,
 		store.AdminEditExpect{Role: existing.Role, IsActive: existing.IsActive},
-		store.CallerExpect{ID: callerID, Role: callerRole, IP: requestClientIP(r), StillAuthorised: callerStillCovers}, ch)
+		callerExpect(r, callerRole, callerStillCovers), ch)
 	if err != nil {
 		switch {
 		case errors.Is(err, store.ErrUserChanged):
@@ -476,7 +478,7 @@ func (h *UsersHandler) Delete(w http.ResponseWriter, r *http.Request) {
 
 	if err := h.users.DeleteKeepingAdmin(r.Context(), userID,
 		store.AdminEditExpect{Role: existing.Role, IsActive: existing.IsActive},
-		store.CallerExpect{ID: currentUserID, Role: callerRole, StillAuthorised: callerStillCovers}); err != nil {
+		callerExpect(r, callerRole, callerStillCovers)); err != nil {
 		switch {
 		case errors.Is(err, store.ErrUserChanged):
 			Error(w, http.StatusConflict, "User was changed by someone else; reload and try again")
@@ -541,8 +543,13 @@ func (h *UsersHandler) UnlinkOidc(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusBadRequest, "Cannot unlink a superadmin while SSO trusts unverified email addresses. Turn off Trust unverified email (OIDC_TRUST_UNVERIFIED_EMAIL) first")
 		return
 	}
-	revoke := store.AccessRevocation{Sessions: true, TrustedDevices: true, MCP: mcpRevocation(r, "oidc_unlinked")}
+	revoke := store.AccessRevocation{Sessions: true, TrustedDevices: true, MCP: mcpRevocation(r, "oidc_unlinked"),
+		By: adminAct(r, callerRole, existing, callerStillOutranks, func(now *models.User) bool { return strVal(now.OidcSub, "") == strVal(existing.OidcSub, "") })}
 	relinkUntil, err := h.users.ClearOidcLinkRevoking(r.Context(), userID, revoke)
+	if reason := writeAdminActRefusal(w, err); reason != "" {
+		h.recordUnlinkAudit(r, callerID, existing.ID, false, map[string]any{"reason": reason})
+		return
+	}
 	if errors.Is(err, store.ErrLastWayIn) {
 		h.recordUnlinkAudit(r, callerID, existing.ID, false, map[string]any{"reason": "last_way_in"})
 		Error(w, http.StatusConflict, msgKeepWayIn)
@@ -644,7 +651,9 @@ func (h *UsersHandler) ResetPassword(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	stillAllowed := callerStillCovers
 	if existing.TfaEnrolmentRequired || existing.PasswordChangeRequired {
+		stillAllowed = callerStillOutranks
 		callerID, _ := r.Context().Value(middleware.UserIDKey).(string)
 		caller, err := h.users.GetByID(r.Context(), callerID)
 		if authfail.Outage(err) {
@@ -669,8 +678,14 @@ func (h *UsersHandler) ResetPassword(w http.ResponseWriter, r *http.Request) {
 	}
 
 	actorID, _ := r.Context().Value(middleware.UserIDKey).(string)
-	revoke := store.AccessRevocation{Sessions: true, TrustedDevices: true, AccountLink: actorID != userID, MCP: mcpRevocation(r, "password_reset")}
+	revoke := store.AccessRevocation{Sessions: true, TrustedDevices: true, AccountLink: actorID != userID, MCP: mcpRevocation(r, "password_reset"),
+		By: adminAct(r, callerRole, existing, stillAllowed, func(now *models.User) bool {
+			return now.TfaEnrolmentRequired == existing.TfaEnrolmentRequired && now.PasswordChangeRequired == existing.PasswordChangeRequired
+		})}
 	if err := h.users.UpdatePasswordRevoking(r.Context(), userID, string(hash), revoke); err != nil {
+		if writeAdminActRefusal(w, err) != "" {
+			return
+		}
 		if h.log != nil {
 			h.log.Error("password reset failed", "user_id", userID, "error", err)
 		}

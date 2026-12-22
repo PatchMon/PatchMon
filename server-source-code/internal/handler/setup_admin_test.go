@@ -309,6 +309,7 @@ func TestUsersUpdateRefusesLosingTheLastAdministrator(t *testing.T) {
 		c := context.WithValue(req.Context(), chi.RouteCtxKey, rctx)
 		c = context.WithValue(c, middleware.UserIDKey, callerID)
 		c = context.WithValue(c, middleware.UserRoleKey, callerRole)
+		c = context.WithValue(c, middleware.SessionIDKey, liveSession(t, c, f.db, callerID))
 		rec := httptest.NewRecorder()
 		h.Update(rec, req.WithContext(c))
 		return rec
@@ -326,7 +327,7 @@ func TestUsersUpdateRefusesLosingTheLastAdministrator(t *testing.T) {
 		t.Fatalf("deactivated caller: %d, want 409", rec.Code)
 	}
 	rec := httptest.NewRecorder()
-	NewPermissionsHandler(store.NewPermissionsStore(f.db)).UpdateRole(rec, withCaller(roleRequest(http.MethodPut, "la_ops", "superadmin", allPermsJSON), a.ID))
+	NewPermissionsHandler(store.NewPermissionsStore(f.db)).UpdateRole(rec, withCaller(t, f.db, roleRequest(http.MethodPut, "la_ops", "superadmin", allPermsJSON), a.ID))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("create role: %d", rec.Code)
 	}

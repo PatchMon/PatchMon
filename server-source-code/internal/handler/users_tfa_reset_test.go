@@ -20,6 +20,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtest"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/store/storetest"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/util"
 	"github.com/alicebob/miniredis/v2"
 	"github.com/go-chi/chi/v5"
@@ -113,7 +114,7 @@ func (x *tfaResetHarness) mkUser(ctx context.Context, role string, withTfa bool)
 
 func (x *tfaResetHarness) mkSession(ctx context.Context, userID string) string {
 	x.t.Helper()
-	s, err := x.sessions.Create(ctx, userID, uuid.New().String(), uuid.New().String(), "198.51.100.1", "test", "", "", time.Now().Add(time.Hour), false, nil)
+	s, err := storetest.Session(ctx, x.d, userID)
 	if err != nil {
 		x.t.Fatal(err)
 	}
@@ -122,7 +123,7 @@ func (x *tfaResetHarness) mkSession(ctx context.Context, userID string) string {
 
 func (x *tfaResetHarness) mkTrustedDevice(ctx context.Context, userID string) {
 	x.t.Helper()
-	if _, err := x.trusted.Create(ctx, store.CreateTrustedDeviceParams{UserID: userID, TokenHash: uuid.New().String(), ExpiresAt: time.Now().Add(time.Hour)}); err != nil {
+	if _, err := storetest.TrustedDevice(ctx, x.d, userID, uuid.New().String()); err != nil {
 		x.t.Fatal(err)
 	}
 }
@@ -137,6 +138,9 @@ func (x *tfaResetHarness) post(ctx context.Context, actor *tfaTestUser, targetID
 	ctx = context.WithValue(ctx, chi.RouteCtxKey, rctx)
 	ctx = context.WithValue(ctx, middleware.UserIDKey, actor.ID)
 	ctx = context.WithValue(ctx, middleware.UserRoleKey, actor.Role)
+	if x.h.db.DB(ctx).MaxConns() > 0 {
+		ctx = context.WithValue(ctx, middleware.SessionIDKey, liveSession(x.t, ctx, x.h.db, actor.ID))
+	}
 	ctx = context.WithValue(ctx, middleware.RequestIDKey, "req-"+uuid.New().String()[:8])
 	rec := httptest.NewRecorder()
 	x.h.ResetTfa(rec, req.WithContext(ctx))
@@ -734,6 +738,7 @@ func TestResetPasswordDuringTfaResetWindow(t *testing.T) {
 		c := context.WithValue(req.Context(), chi.RouteCtxKey, rctx)
 		c = context.WithValue(c, middleware.UserIDKey, actor.ID)
 		c = context.WithValue(c, middleware.UserRoleKey, actor.Role)
+		c = context.WithValue(c, middleware.SessionIDKey, liveSession(t, c, d, actor.ID))
 		rec := httptest.NewRecorder()
 		x.h.ResetPassword(rec, req.WithContext(c))
 		return rec.Code

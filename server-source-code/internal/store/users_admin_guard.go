@@ -3,7 +3,6 @@ package store
 import (
 	"context"
 	"errors"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -11,7 +10,6 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
-	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtime"
 )
 
 var (
@@ -23,7 +21,7 @@ var (
 	ErrLastAdmin = errors.New("change would leave no active admin")
 	// ErrUserChanged means the target's role or activation changed after the request was authorised.
 	ErrUserChanged = errors.New("user was changed concurrently")
-	// ErrCallerChanged means the caller is no longer active with the role the request was authorised with.
+	// ErrCallerChanged means the caller is no longer signed in and active with the role the request was authorised with.
 	ErrCallerChanged = errors.New("caller's role or activation changed")
 	// ErrUsernameOrEmailTaken means another user already has the username or email.
 	ErrUsernameOrEmailTaken = errors.New("username or email already exists")
@@ -88,13 +86,50 @@ type AdminEditExpect struct {
 	IsActive bool
 }
 
-// CallerExpect is the acting user and the role their request was authorised with.
+// CallerExpect is the acting user, their session, and the role their request was authorised with.
 // StillAuthorised, when set and Role is not superadmin, re-checks permissions read under the lock.
 type CallerExpect struct {
 	ID              string
+	SessionID       string
 	Role            string
 	IP              string
 	StillAuthorised func(RoleCheck) bool
+}
+
+// AdminAct is an administrator's action on another user, checked again under the lock that writes it.
+type AdminAct struct {
+	Expect AdminEditExpect
+	Caller CallerExpect
+	// SameTarget, when set, reports whether the target is still as it was when the action was allowed.
+	SameTarget func(*models.User) bool
+}
+
+func (a *AdminAct) lock(ctx context.Context, q *db.Queries, id string) error {
+	target, err := lockExpected(ctx, q, id, a.Expect, a.Caller, "")
+	if err != nil {
+		return err
+	}
+	if u := dbUserToModel(target); a.SameTarget != nil && !a.SameTarget(&u) {
+		return ErrUserChanged
+	}
+	return nil
+}
+
+// CreateByAdmin creates a user while the caller may still give them that role.
+func (s *UsersStore) CreateByAdmin(ctx context.Context, u *models.User, caller CallerExpect) error {
+	return s.inAdminTx(ctx, func(q *db.Queries) error {
+		if err := lockCaller(ctx, q, caller, "", u.Role); err != nil {
+			return err
+		}
+		granted, err := rolePermissionsForShare(ctx, q, u.Role)
+		if err != nil {
+			return err
+		}
+		if granted == nil {
+			return ErrCallerChanged
+		}
+		return q.CreateUser(ctx, userParams(u))
+	})
 }
 
 // RoleCheck is the role permissions read under the user lock; a nil pointer means the role has no row.
@@ -245,7 +280,6 @@ func (s *UsersStore) DeleteKeepingAdmin(ctx context.Context, id string, expect A
 
 // OidcLoginProfile is what an SSO login records on the user's row.
 type OidcLoginProfile struct {
-	LastLogin time.Time
 	AvatarURL *string
 	FirstName *string
 	LastName  *string
@@ -280,7 +314,6 @@ func (s *UsersStore) ApplyOidcRoleSync(ctx context.Context, id string, p OidcLog
 		}
 		if guard == nil {
 			if err := q.UpdateUserOidcProfile(ctx, db.UpdateUserOidcProfileParams{
-				LastLogin: pgtime.From(p.LastLogin),
 				AvatarUrl: p.AvatarURL,
 				FirstName: p.FirstName,
 				LastName:  p.LastName,
@@ -296,7 +329,6 @@ func (s *UsersStore) ApplyOidcRoleSync(ctx context.Context, id string, p OidcLog
 			return err
 		}
 		if err := q.UpdateUserOidcProfileKeepRole(ctx, db.UpdateUserOidcProfileKeepRoleParams{
-			LastLogin: pgtime.From(p.LastLogin),
 			AvatarUrl: p.AvatarURL,
 			FirstName: p.FirstName,
 			LastName:  p.LastName,
@@ -338,7 +370,6 @@ func (s *UsersStore) RecordOidcLoginKeepRole(ctx context.Context, id string, p O
 			return nil
 		}
 		return q.UpdateUserOidcProfileKeepRole(ctx, db.UpdateUserOidcProfileKeepRoleParams{
-			LastLogin: pgtime.From(p.LastLogin),
 			AvatarUrl: p.AvatarURL,
 			FirstName: p.FirstName,
 			LastName:  p.LastName,
@@ -429,38 +460,63 @@ func lockExpected(ctx context.Context, q *db.Queries, id string, expect AdminEdi
 	if target.Role != expect.Role || target.IsActive != expect.IsActive {
 		return db.User{}, ErrUserChanged
 	}
-	c, err := q.GetUserRoleForShare(ctx, caller.ID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return db.User{}, ErrCallerChanged
-	}
-	if err != nil {
+	if err := lockCaller(ctx, q, caller, target.Role, newRole); err != nil {
 		return db.User{}, err
 	}
-	if !c.IsActive || c.Role != caller.Role {
-		return db.User{}, ErrCallerChanged
+	return target, nil
+}
+
+// lockCaller returns ErrCallerChanged unless the caller is still signed in, active in their role and still authorised. An empty targetRole means nobody is acted on yet.
+func lockCaller(ctx context.Context, q *db.Queries, caller CallerExpect, targetRole, newRole string) error {
+	if err := lockSignedIn(ctx, q, caller); err != nil {
+		return err
 	}
 	if caller.Role == "superadmin" || caller.StillAuthorised == nil {
-		return target, nil
+		return nil
 	}
-	check := RoleCheck{TargetRole: target.Role, NewRole: newRole}
+	check := RoleCheck{TargetRole: targetRole, NewRole: newRole}
+	var err error
 	if check.Caller, err = rolePermissionsForShare(ctx, q, caller.Role); err != nil {
-		return db.User{}, err
+		return err
 	}
 	if check.Caller == nil {
-		return db.User{}, ErrCallerChanged
+		return ErrCallerChanged
 	}
-	if check.Target, err = rolePermissionsForShare(ctx, q, target.Role); err != nil {
-		return db.User{}, err
+	if targetRole != "" {
+		if check.Target, err = rolePermissionsForShare(ctx, q, targetRole); err != nil {
+			return err
+		}
 	}
 	if newRole != "" {
 		if check.New, err = rolePermissionsForShare(ctx, q, newRole); err != nil {
-			return db.User{}, err
+			return err
 		}
 	}
 	if !caller.StillAuthorised(check) {
-		return db.User{}, ErrCallerChanged
+		return ErrCallerChanged
 	}
-	return target, nil
+	return nil
+}
+
+func lockSignedIn(ctx context.Context, q *db.Queries, caller CallerExpect) error {
+	c, err := q.GetUserRoleForShare(ctx, caller.ID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrCallerChanged
+	}
+	if err != nil {
+		return err
+	}
+	if !c.IsActive || c.Role != caller.Role {
+		return ErrCallerChanged
+	}
+	_, err = q.LockAccountLinkSession(ctx, db.LockAccountLinkSessionParams{SessionID: caller.SessionID, UserID: caller.ID})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrCallerChanged
+	}
+	if err != nil {
+		return err
+	}
+	return nil
 }
 
 func rolePermissionsForShare(ctx context.Context, q *db.Queries, role string) (*models.RolePermission, error) {

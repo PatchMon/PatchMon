@@ -34,7 +34,7 @@ func TestVerifyTfaLookupFailureIsUnavailable(t *testing.T) {
 	t.Cleanup(func() { _ = rdb.Close() })
 	pending := store.NewPendingLoginStore(&hostctx.RedisResolver{Default: rdb})
 	verify := func(err error) *httptest.ResponseRecorder {
-		ticket, cerr := pending.Create(context.Background(), uuid.NewString())
+		ticket, cerr := pending.Create(context.Background(), &models.User{ID: uuid.NewString()})
 		if cerr != nil {
 			t.Fatal(cerr)
 		}

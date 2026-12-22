@@ -154,7 +154,11 @@ func (h *UsersHandler) ResetTfa(w http.ResponseWriter, r *http.Request) {
 		tempHash = &hs
 	}
 
-	reset, enrolmentRequired, err := h.users.AdminResetTfa(ctx, target.ID, tempHash, newAuditEntry(r, auditEventUserTfaReset, actorID, target.ID, true, nil))
+	reset, enrolmentRequired, err := h.users.AdminResetTfa(ctx, target.ID, adminAct(r, actor.Role, target, callerStillOutranks, nil), tempHash, newAuditEntry(r, auditEventUserTfaReset, actorID, target.ID, true, nil))
+	if reason := writeAdminActRefusal(w, err); reason != "" {
+		h.denyTfaReset(r, reason, actorID, target.ID)
+		return
+	}
 	if err != nil {
 		if h.log != nil {
 			h.log.Error("admin tfa reset failed", "actor_id", actorID, "target_user_id", target.ID, "error", err)

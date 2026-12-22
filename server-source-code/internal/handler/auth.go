@@ -158,10 +158,24 @@ func (h *AuthHandler) upgradePasswordHash(ctx context.Context, user *models.User
 		return genErr
 	})
 	if err == nil {
-		_, err = h.users.UpgradePasswordHash(ctx, user.ID, *user.PasswordHash, string(newHash))
+		var upgraded bool
+		if upgraded, err = h.users.UpgradePasswordHash(ctx, user.ID, *user.PasswordHash, string(newHash)); upgraded {
+			v := string(newHash)
+			user.PasswordHash = &v
+		} else if err == nil {
+			h.readUpgradedHash(ctx, user, password)
+		}
 	}
 	if err != nil && h.log != nil {
 		h.log.Warn("password hash upgrade failed", "user_id", user.ID, "error", err)
+	}
+}
+
+// readUpgradedHash takes over the hash that another sign-in with the same password has just stored.
+func (h *AuthHandler) readUpgradedHash(ctx context.Context, user *models.User, password string) {
+	fresh, err := h.users.GetByID(ctx, user.ID)
+	if err == nil && fresh.PasswordHash != nil && loginBcrypt.compare(ctx, strings.TrimSpace(*fresh.PasswordHash), password) == nil {
+		user.PasswordHash = fresh.PasswordHash
 	}
 }
 
@@ -491,17 +505,6 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 		h.loginLockout.ClearFailedAttempts(r.Context(), identifier)
 	}
 
-	if h.log != nil {
-		attrs := []any{"user_id", user.ID, "username", user.Username, "ip", h.clientIP(r)}
-		if host := hostctx.TenantHostKey(r.Context()); host != "" {
-			attrs = append(attrs, "host", host)
-		}
-		h.log.Info("login succeeded", attrs...)
-		if localAuthFallback != "" {
-			h.log.Warn("sso fallback: superadmin password accepted, two-factor pending", append(attrs, "reason", localAuthFallback)...)
-		}
-	}
-
 	// TFA check: if enabled, require TFA verification unless a valid device-trust
 	// cookie is present. Trust is keyed on (user_id, sha256(cookie_value)) only;
 	// it is independent from the user_sessions table, network, and user-agent.
@@ -519,13 +522,20 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 				Error(w, http.StatusInternalServerError, "Unable to start two-factor verification")
 				return
 			}
-			ticket, err := h.pendingLogin.Create(r.Context(), user.ID)
+			ticket, err := h.pendingLogin.Create(r.Context(), user)
 			if err != nil {
 				if h.log != nil {
 					h.log.Error("auth: failed to issue pending-login ticket", "user_id", user.ID, "error", err)
 				}
 				Error(w, http.StatusInternalServerError, "Unable to start two-factor verification")
 				return
+			}
+			if h.log != nil {
+				if localAuthFallback != "" {
+					h.log.Warn("sso fallback: superadmin password accepted, two-factor pending", append(h.loginAttrs(r, user), "reason", localAuthFallback)...)
+				} else {
+					h.log.Info("password accepted, two-factor pending", h.loginAttrs(r, user)...)
+				}
 			}
 			JSON(w, http.StatusOK, map[string]interface{}{
 				"message":     "TFA verification required",
@@ -541,7 +551,15 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	h.completeLogin(w, r, user, false)
+	h.completeLogin(w, r, user, false, "")
+}
+
+func (h *AuthHandler) loginAttrs(r *http.Request, user *models.User) []any {
+	attrs := []any{"user_id", user.ID, "username", user.Username, "ip", h.clientIP(r)}
+	if host := hostctx.TenantHostKey(r.Context()); host != "" {
+		attrs = append(attrs, "host", host)
+	}
+	return attrs
 }
 
 // VerifyTfaRequest is the request body for verify-tfa.
@@ -586,7 +604,7 @@ func (h *AuthHandler) VerifyTfa(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusInternalServerError, "Two-factor verification unavailable")
 		return
 	}
-	userID, err := h.pendingLogin.Consume(r.Context(), req.TfaTicket)
+	pending, err := h.pendingLogin.Consume(r.Context(), req.TfaTicket)
 	if err != nil {
 		// The username is whatever the client typed; the trusted identity comes
 		// from the ticket, which is exactly what failed here.
@@ -595,14 +613,19 @@ func (h *AuthHandler) VerifyTfa(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	user, err := h.users.GetByID(r.Context(), userID)
+	user, err := h.users.GetByID(r.Context(), pending.UserID)
 	if authfail.Outage(err) {
-		authfail.WriteUnavailable(w, "auth verify-tfa", err, "user_id", userID)
+		authfail.WriteUnavailable(w, "auth verify-tfa", err, "user_id", pending.UserID)
 		return
 	}
 	if err != nil || user == nil || !user.IsActive || !user.TfaEnabled || user.TfaSecret == nil || (ssoFallback != "" && user.Role != "superadmin") {
-		h.logLoginFailure(r, "tfa_user_ineligible", "", userID)
+		h.logLoginFailure(r, "tfa_user_ineligible", "", pending.UserID)
 		Error(w, http.StatusUnauthorized, "Invalid credentials or TFA not enabled")
+		return
+	}
+	if !pending.StillHolds(user) {
+		h.logLoginFailure(r, "tfa_ticket_outdated", user.Username, user.ID)
+		Error(w, http.StatusUnauthorized, "Login session expired, please sign in again")
 		return
 	}
 
@@ -652,11 +675,7 @@ func (h *AuthHandler) VerifyTfa(w http.ResponseWriter, r *http.Request) {
 		h.tfaLockout.ClearFailedAttempts(r.Context(), user.ID)
 	}
 
-	if ssoFallback != "" {
-		h.recordSSOFallbackLogin(r, user, ssoFallback)
-		req.RememberMe = false
-	}
-	h.completeLogin(w, r, user, req.RememberMe)
+	h.completeLogin(w, r, user, req.RememberMe && ssoFallback == "", ssoFallback)
 }
 
 const (
@@ -794,14 +813,9 @@ func setAuthCookiesWithRemember(w http.ResponseWriter, r *http.Request, accessTo
 	})
 }
 
-// completeLogin creates tokens, optionally creates session for remember-me, sets cookies, returns JSON.
-func (h *AuthHandler) completeLogin(w http.ResponseWriter, r *http.Request, user *models.User, rememberMe bool) {
+// completeLogin creates tokens (ssoFallback is why a password was allowed although SSO is required), optionally creates session for remember-me, sets cookies, returns JSON.
+func (h *AuthHandler) completeLogin(w http.ResponseWriter, r *http.Request, user *models.User, rememberMe bool, ssoFallback string) {
 	expiresIn := h.getJwtExpiresInSeconds(r.Context())
-
-	// Losing a timestamp is not a reason to fail an otherwise valid sign-in.
-	if err := h.users.UpdateLastLogin(r.Context(), user.ID, time.Now()); err != nil && h.log != nil {
-		h.log.Error("failed to record last login", "user_id", user.ID, "error", err)
-	}
 
 	refreshExpSec := int64(7 * 24 * 3600)
 	if rememberMe {
@@ -818,24 +832,14 @@ func (h *AuthHandler) completeLogin(w http.ResponseWriter, r *http.Request, user
 
 	// Always create/reuse a session so it shows in the active sessions list.
 	// Session reuse is keyed on X-Device-ID (stable across IP/UA changes).
-	fingerprint := util.GenerateDeviceFingerprint(r)
-	deviceID := r.Header.Get("X-Device-ID")
-	expiresAtSession := time.Now().Add(time.Duration(refreshExpSec) * time.Second)
-	// Session rows no longer drive the TFA bypass decision — pass false/nil so the
-	// legacy tfa_remember_me / tfa_bypass_until columns stay at their defaults.
-	// Device trust lives in user_trusted_devices instead.
-	sess, sessErr := h.sessions.CreateOrReuseSession(r.Context(), user.ID, refreshToken, "", h.clientIP(r), r.UserAgent(), fingerprint, deviceID, expiresAtSession, false, nil)
-	if sessErr != nil || sess == nil || sess.ID == "" {
-		if h.log != nil {
-			h.log.Error("session creation failed", "user_id", user.ID, "error", sessErr)
-		}
-		Error(w, http.StatusInternalServerError, "Failed to create session")
-		return
+	in := h.newSession(r, refreshToken, refreshExpSec)
+	if ssoFallback != "" {
+		in.OnlyRole = "superadmin"
 	}
-	sessionID := sess.ID
 
 	// Mint a device-trust token when the user asked to skip MFA on this device.
 	var trustExpiresAt time.Time
+	var trustToken string
 	if rememberMe && user.TfaEnabled && h.trustedDevices != nil {
 		trustDuration := parseTfaRememberDuration(h.getTfaRememberMeExpiresIn(r.Context()))
 		trustExpiresAt = time.Now().Add(trustDuration)
@@ -845,26 +849,47 @@ func (h *AuthHandler) completeLogin(w http.ResponseWriter, r *http.Request, user
 				h.log.Error("trust token generation failed", "user_id", user.ID, "error", genErr)
 			}
 		} else {
-			label := buildDeviceLabel(r.UserAgent())
-			if _, err := h.trustedDevices.Create(r.Context(), store.CreateTrustedDeviceParams{
+			trustToken = rawToken
+			in.TrustDevice = &store.CreateTrustedDeviceParams{
 				UserID:    user.ID,
 				TokenHash: tokenHash,
-				DeviceID:  deviceID,
-				UserAgent: r.UserAgent(),
-				IPAddress: h.clientIP(r),
-				Label:     label,
+				DeviceID:  in.DeviceID,
+				UserAgent: in.UserAgent,
+				IPAddress: in.IP,
+				Label:     buildDeviceLabel(in.UserAgent),
 				ExpiresAt: trustExpiresAt,
-			}); err != nil {
-				if h.log != nil {
-					h.log.Error("trusted device create failed", "user_id", user.ID, "error", err)
-				}
-			} else {
-				h.setDeviceTrustCookie(w, r, rawToken, trustExpiresAt)
 			}
 		}
 	}
 
-	accessToken, err := h.createAccessToken(user.ID, user.Role, sessionID, expiresIn)
+	signedIn, sessErr := h.sessions.SignIn(r.Context(), user, in)
+	if sessErr != nil {
+		h.logSessionRefused(r, "password", user, sessErr)
+	}
+	if errors.Is(sessErr, store.ErrSignInChanged) {
+		Error(w, http.StatusUnauthorized, signInChangedMessage)
+		return
+	}
+	if sessErr != nil {
+		Error(w, http.StatusInternalServerError, "Failed to create session")
+		return
+	}
+	if signedIn.TrustErr != nil {
+		if h.log != nil {
+			h.log.Error("trusted device create failed", "user_id", user.ID, "error", signedIn.TrustErr)
+		}
+	} else if in.TrustDevice != nil {
+		h.setDeviceTrustCookie(w, r, trustToken, trustExpiresAt)
+	}
+	h.recordLastLogin(r, user)
+	if h.log != nil {
+		h.log.Info("login succeeded", h.loginAttrs(r, user)...)
+	}
+	if ssoFallback != "" {
+		h.recordSSOFallbackLogin(r, user, ssoFallback)
+	}
+
+	accessToken, err := h.createAccessToken(user.ID, user.Role, signedIn.Session.ID, expiresIn)
 	if err != nil {
 		if h.log != nil {
 			h.log.Error("auth token creation failed", "user_id", user.ID, "error", err)
@@ -1167,7 +1192,7 @@ func parseTfaRememberDuration(s string) time.Duration {
 // CompleteOidcLogin creates tokens, sets cookies (SameSite=Lax for IdP redirects), and redirects to success.
 // Used by OIDC callback after successful authentication.
 func (h *AuthHandler) CompleteOidcLogin(w http.ResponseWriter, r *http.Request, user *models.User, returnTo string) {
-	if !h.startOidcSession(w, r, user) {
+	if h.startOidcSession(w, r, user) != nil {
 		http.Redirect(w, r, "/login?error=Authentication+failed", http.StatusFound)
 		return
 	}
@@ -1179,14 +1204,15 @@ func (h *AuthHandler) CompleteOidcLogin(w http.ResponseWriter, r *http.Request, 
 }
 
 // startOidcSession creates the session and sets the auth cookies for an SSO sign-in.
-func (h *AuthHandler) startOidcSession(w http.ResponseWriter, r *http.Request, user *models.User) bool {
-	return h.startSSOSession(w, r, user, "oidc") != ""
+func (h *AuthHandler) startOidcSession(w http.ResponseWriter, r *http.Request, user *models.User) error {
+	_, err := h.startSSOSession(w, r, user, "oidc")
+	return err
 }
 
 var ssoMethodLabels = map[string]string{"oidc": "OIDC", "portal": "the client portal"}
 
-// startSSOSession creates the session, sets the auth cookies and returns the session id, or "" on failure.
-func (h *AuthHandler) startSSOSession(w http.ResponseWriter, r *http.Request, user *models.User, method string) string {
+// startSSOSession creates the session, sets the auth cookies and returns the session id. It has logged the error it returns.
+func (h *AuthHandler) startSSOSession(w http.ResponseWriter, r *http.Request, user *models.User, method string) (string, error) {
 	expiresIn := h.getJwtExpiresInSeconds(r.Context())
 	refreshExpSec := int64(7 * 24 * 3600)
 	refreshToken, err := h.createRefreshToken(user.ID, user.Role, refreshExpSec)
@@ -1194,25 +1220,21 @@ func (h *AuthHandler) startSSOSession(w http.ResponseWriter, r *http.Request, us
 		if h.log != nil {
 			h.log.Error("sso token creation failed", "method", method, "user_id", user.ID, "error", err)
 		}
-		return ""
+		return "", err
 	}
-	fingerprint := util.GenerateDeviceFingerprint(r)
-	deviceID := r.Header.Get("X-Device-ID")
-	expiresAtSession := time.Now().Add(time.Duration(refreshExpSec) * time.Second)
-	sess, err := h.sessions.CreateOrReuseSession(r.Context(), user.ID, refreshToken, "", h.clientIP(r), r.UserAgent(), fingerprint, deviceID, expiresAtSession, false, nil)
-	if err != nil || sess == nil || sess.ID == "" {
-		if h.log != nil {
-			h.log.Error("sso session creation failed", "method", method, "user_id", user.ID, "error", err)
-		}
-		return ""
+	signedIn, err := h.sessions.SignIn(r.Context(), user, h.newSession(r, refreshToken, refreshExpSec))
+	if err != nil {
+		h.logSessionRefused(r, method, user, err)
+		return "", err
 	}
-	sessionID := sess.ID
+	h.recordLastLogin(r, user)
+	sessionID := signedIn.Session.ID
 	accessToken, err := h.createAccessToken(user.ID, user.Role, sessionID, expiresIn)
 	if err != nil {
 		if h.log != nil {
 			h.log.Error("sso token creation failed", "method", method, "user_id", user.ID, "error", err)
 		}
-		return ""
+		return "", err
 	}
 	setAuthCookiesWithRemember(w, r, accessToken, refreshToken, expiresIn, false, h.cfg.Env, true, h.authBrowserSessionCookies(r.Context()))
 
@@ -1237,7 +1259,7 @@ func (h *AuthHandler) startSSOSession(w http.ResponseWriter, r *http.Request, us
 		}
 	}
 
-	return sessionID
+	return sessionID, nil
 }
 
 // CompleteDiscordLogin creates tokens, sets cookies, and redirects to /?discord=success.
@@ -1253,18 +1275,14 @@ func (h *AuthHandler) CompleteDiscordLogin(w http.ResponseWriter, r *http.Reques
 		http.Redirect(w, r, "/login?error=Authentication+failed", http.StatusFound)
 		return
 	}
-	fingerprint := util.GenerateDeviceFingerprint(r)
-	deviceID := r.Header.Get("X-Device-ID")
-	expiresAtSession := time.Now().Add(time.Duration(refreshExpSec) * time.Second)
-	sess, err := h.sessions.CreateOrReuseSession(r.Context(), user.ID, refreshToken, "", h.clientIP(r), r.UserAgent(), fingerprint, deviceID, expiresAtSession, false, nil)
-	if err != nil || sess == nil || sess.ID == "" {
-		if h.log != nil {
-			h.log.Error("discord session creation failed", "user_id", user.ID, "error", err)
-		}
+	signedIn, err := h.sessions.SignIn(r.Context(), user, h.newSession(r, refreshToken, refreshExpSec))
+	if err != nil {
+		h.logSessionRefused(r, "discord", user, err)
 		http.Redirect(w, r, "/login?error=Authentication+failed", http.StatusFound)
 		return
 	}
-	accessToken, err := h.createAccessToken(user.ID, user.Role, sess.ID, expiresIn)
+	h.recordLastLogin(r, user)
+	accessToken, err := h.createAccessToken(user.ID, user.Role, signedIn.Session.ID, expiresIn)
 	if err != nil {
 		if h.log != nil {
 			h.log.Error("discord token creation failed", "user_id", user.ID, "error", err)
@@ -1334,25 +1352,40 @@ func (h *AuthHandler) createRefreshToken(userID, role string, expSec int64) (str
 	return h.createToken(userID, role, expSec, "", tokenTypeRefresh)
 }
 
+// recordLastLogin must follow the session: a refused sign-in is not a login. Losing a timestamp is not a reason to fail a valid one.
+func (h *AuthHandler) recordLastLogin(r *http.Request, user *models.User) {
+	if err := h.users.UpdateLastLogin(r.Context(), user.ID, time.Now()); err != nil && h.log != nil {
+		h.log.Error("failed to record last login", "user_id", user.ID, "error", err)
+	}
+}
+
+const signInChangedMessage = "Your sign-in details changed. Please sign in again"
+
+// logSessionRefused logs why no session was made. A sign-in that was overtaken by a change is an ordinary refusal, not an error.
+func (h *AuthHandler) logSessionRefused(r *http.Request, method string, user *models.User, err error) {
+	if errors.Is(err, store.ErrSignInChanged) {
+		h.logLoginFailure(r, "sign_in_changed", user.Username, user.ID, "method", method)
+	} else if h.log != nil {
+		h.log.Error("session creation failed", "method", method, "user_id", user.ID, "error", err)
+	}
+}
+
+func (h *AuthHandler) newSession(r *http.Request, refreshToken string, seconds int64) store.NewSession {
+	return store.NewSession{RefreshToken: refreshToken, IP: h.clientIP(r), UserAgent: r.UserAgent(), DeviceFingerprint: util.GenerateDeviceFingerprint(r),
+		DeviceID: r.Header.Get("X-Device-ID"), ExpiresAt: time.Now().Add(time.Duration(seconds) * time.Second)}
+}
+
 // Used by first-run admin setup and signup, which log the new user straight in.
 func (h *AuthHandler) issueSessionTokens(r *http.Request, u *models.User, expiresIn, refreshExpSec int64) (accessToken, refreshToken string, err error) {
 	refreshToken, err = h.createRefreshToken(u.ID, u.Role, refreshExpSec)
 	if err != nil {
 		return "", "", err
 	}
-	sess, err := h.sessions.CreateOrReuseSession(
-		r.Context(), u.ID, refreshToken, "",
-		h.clientIP(r), r.UserAgent(),
-		util.GenerateDeviceFingerprint(r), r.Header.Get("X-Device-ID"),
-		time.Now().Add(time.Duration(refreshExpSec)*time.Second), false, nil,
-	)
+	signedIn, err := h.sessions.SignIn(r.Context(), u, h.newSession(r, refreshToken, refreshExpSec))
 	if err != nil {
 		return "", "", err
 	}
-	if sess == nil {
-		return "", "", errors.New("session creation returned no session")
-	}
-	accessToken, err = h.createAccessToken(u.ID, u.Role, sess.ID, expiresIn)
+	accessToken, err = h.createAccessToken(u.ID, u.Role, signedIn.Session.ID, expiresIn)
 	if err != nil {
 		return "", "", err
 	}
@@ -1730,7 +1763,16 @@ func (h *AuthHandler) ChangePassword(w http.ResponseWriter, r *http.Request) {
 	}
 	currentSessionID, _ := r.Context().Value(middleware.SessionIDKey).(string)
 	revoke := store.AccessRevocation{Sessions: true, KeepSessionID: currentSessionID, TrustedDevices: true, MCP: mcpRevocation(r, "password_changed")}
-	if err := h.users.UpdatePasswordRevoking(r.Context(), userID, string(newHash), revoke); err != nil {
+	err = h.users.ChangeOwnPasswordRevoking(r.Context(), userID, currentSessionID, *user.PasswordHash, string(newHash), revoke)
+	if errors.Is(err, store.ErrSessionEnded) {
+		Error(w, http.StatusUnauthorized, "Session expired")
+		return
+	}
+	if errors.Is(err, store.ErrPasswordChanged) {
+		Error(w, http.StatusConflict, "Your password was changed in the meantime. Try again with the current one")
+		return
+	}
+	if err != nil {
 		if h.log != nil {
 			h.log.Error("change password failed", "user_id", userID, "error", err)
 		}

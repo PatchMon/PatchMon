@@ -6,7 +6,6 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -14,6 +13,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/store/storetest"
 )
 
 func TestUnlinkPortalIsSuperadminOnlyAndLetsTheEmailBindAgain(t *testing.T) {
@@ -35,6 +35,7 @@ func TestUnlinkPortalIsSuperadminOnlyAndLetsTheEmailBindAgain(t *testing.T) {
 		ctx := context.WithValue(f.ctx, chi.RouteCtxKey, rctx)
 		ctx = context.WithValue(ctx, middleware.UserIDKey, caller.ID)
 		ctx = context.WithValue(ctx, middleware.UserRoleKey, tokenRole)
+		ctx = context.WithValue(ctx, middleware.SessionIDKey, liveSession(t, ctx, f.d, caller.ID))
 		rec := httptest.NewRecorder()
 		h.UnlinkPortal(rec, httptest.NewRequest(http.MethodPost, "/", nil).WithContext(ctx))
 		return rec
@@ -69,7 +70,7 @@ func TestUnlinkPortalIsSuperadminOnlyAndLetsTheEmailBindAgain(t *testing.T) {
 		t.Fatalf("refusals not audited: %s", rows)
 	}
 
-	sess, err := store.NewSessionsStore(f.d).Create(f.ctx, target.ID, uuid.NewString(), uuid.NewString(), "127.0.0.1", "test", "", "", time.Now().Add(time.Hour), false, nil)
+	sess, err := storetest.Session(f.ctx, f.d, target.ID)
 	if err != nil {
 		t.Fatal(err)
 	}

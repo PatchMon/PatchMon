@@ -7,7 +7,6 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/go-chi/chi/v5"
 
@@ -72,7 +71,7 @@ func TestSuperadminWayInGuard(t *testing.T) {
 		owner := f.owner(t, "b1")
 		d := f.superadmin("dsso", false, "idp|d")
 		f.ssoOn(true)
-		caller := store.CallerExpect{ID: owner.ID, Role: "superadmin"}
+		caller := f.signedInAs(owner)
 		if _, _, err := f.users.ApplyAdminEdit(f.ctx, d.ID, expect, caller, store.AdminUserChanges{Role: &role}); !errors.Is(err, store.ErrLastWayIn) {
 			t.Fatalf("demote: %v", err)
 		}
@@ -85,7 +84,7 @@ func TestSuperadminWayInGuard(t *testing.T) {
 		if _, err := f.users.ClearOidcLinkRevoking(f.ctx, d.ID, store.AccessRevocation{}); !errors.Is(err, store.ErrLastWayIn) {
 			t.Fatalf("OIDC unlink: %v", err)
 		}
-		if _, err := f.users.ApplyOidcRoleSync(f.ctx, d.ID, store.OidcLoginProfile{LastLogin: time.Now()}, "user", store.AuditEntry{Event: "oidc_role_sync_refused"}); !errors.Is(err, store.ErrLastWayIn) {
+		if _, err := f.users.ApplyOidcRoleSync(f.ctx, d.ID, store.OidcLoginProfile{}, "user", store.AuditEntry{Event: "oidc_role_sync_refused"}); !errors.Is(err, store.ErrLastWayIn) {
 			t.Fatalf("role sync: %v", err)
 		}
 		if after := f.reload(d.ID); after.Role != "superadmin" || !after.IsActive || after.OidcSub == nil {
@@ -100,7 +99,7 @@ func TestSuperadminWayInGuard(t *testing.T) {
 		d := f.superadmin("dsso", false, "idp|d")
 		f.ssoOn(true)
 		f.portalOff()
-		if _, _, err := f.users.ApplyAdminEdit(f.ctx, d.ID, expect, store.CallerExpect{ID: owner.ID, Role: "superadmin"}, store.AdminUserChanges{Role: &role}); !errors.Is(err, store.ErrLastWayIn) {
+		if _, _, err := f.users.ApplyAdminEdit(f.ctx, d.ID, expect, f.signedInAs(owner), store.AdminUserChanges{Role: &role}); !errors.Is(err, store.ErrLastWayIn) {
 			t.Fatalf("demote: %v", err)
 		}
 	})
@@ -112,7 +111,7 @@ func TestSuperadminWayInGuard(t *testing.T) {
 		other := f.superadmin("other", false, "idp|o")
 		f.exec(`UPDATE users SET oidc_provider = 'https://old-idp.example.test' WHERE id = $1`, other.ID)
 		f.ssoOn(true)
-		if _, _, err := f.users.ApplyAdminEdit(f.ctx, d.ID, expect, store.CallerExpect{ID: owner.ID, Role: "superadmin"}, store.AdminUserChanges{Role: &role}); !errors.Is(err, store.ErrLastWayIn) {
+		if _, _, err := f.users.ApplyAdminEdit(f.ctx, d.ID, expect, f.signedInAs(owner), store.AdminUserChanges{Role: &role}); !errors.Is(err, store.ErrLastWayIn) {
 			t.Fatalf("demote: %v", err)
 		}
 	})
@@ -133,7 +132,7 @@ func TestSuperadminWayInGuard(t *testing.T) {
 		owner := f.owner(t, "f1")
 		d := f.superadmin("dsso", false, "idp|d")
 		f.ssoOn(false)
-		if _, _, err := f.users.ApplyAdminEdit(f.ctx, d.ID, expect, store.CallerExpect{ID: owner.ID, Role: "superadmin"}, store.AdminUserChanges{Role: &role}); err != nil {
+		if _, _, err := f.users.ApplyAdminEdit(f.ctx, d.ID, expect, f.signedInAs(owner), store.AdminUserChanges{Role: &role}); err != nil {
 			t.Fatalf("portal still works for the owner: %v", err)
 		}
 	})
@@ -145,7 +144,7 @@ func TestSuperadminWayInGuard(t *testing.T) {
 		f.ssoOn(true)
 		f.portalOff()
 		ctx := context.Background()
-		if _, _, err := f.users.ApplyAdminEdit(ctx, d.ID, expect, store.CallerExpect{ID: owner.ID, Role: "superadmin"}, store.AdminUserChanges{Role: &role}); err != nil {
+		if _, _, err := f.users.ApplyAdminEdit(ctx, d.ID, expect, f.signedInAs(owner), store.AdminUserChanges{Role: &role}); err != nil {
 			t.Fatalf("no registry entry: %v", err)
 		}
 	})
@@ -167,7 +166,7 @@ func TestEmailEditKeepsTheOwnerAbleToSignIn(t *testing.T) {
 		f := newPortalFixture(t)
 		owner := f.owner(t, "m2")
 		email := "typo2@example.test"
-		_, _, err := f.users.ApplyAdminEdit(f.ctx, owner.ID, store.AdminEditExpect{Role: "superadmin", IsActive: true}, store.CallerExpect{ID: owner.ID, Role: "superadmin"}, store.AdminUserChanges{Email: &email})
+		_, _, err := f.users.ApplyAdminEdit(f.ctx, owner.ID, store.AdminEditExpect{Role: "superadmin", IsActive: true}, f.signedInAs(owner), store.AdminUserChanges{Email: &email})
 		if !errors.Is(err, store.ErrLastWayIn) || f.reload(owner.ID).Email != owner.Email {
 			t.Fatalf("%v", err)
 		}
@@ -203,6 +202,7 @@ func TestPortalUnlinkAnswers409WhenNoSuperadminCouldSignIn(t *testing.T) {
 	rctx.URLParams.Add("userId", target.ID)
 	ctx := context.WithValue(context.WithValue(f.ctx, chi.RouteCtxKey, rctx), middleware.UserIDKey, caller.ID)
 	ctx = context.WithValue(ctx, middleware.UserRoleKey, "superadmin")
+	ctx = context.WithValue(ctx, middleware.SessionIDKey, liveSession(t, ctx, f.d, caller.ID))
 	rec := httptest.NewRecorder()
 	h.UnlinkPortal(rec, httptest.NewRequest(http.MethodPost, "/", nil).WithContext(ctx))
 	if rec.Code != http.StatusConflict || f.reload(target.ID).PortalSubject == nil {
@@ -239,11 +239,11 @@ func TestCaseOnlyEmailEditKeepsThePortalWayIn(t *testing.T) {
 	if rec.Code != http.StatusOK || f.reload(owner.ID).Email != lower {
 		t.Fatalf("own profile: %d %s", rec.Code, rec.Body.String())
 	}
-	if _, _, err := f.users.ApplyAdminEdit(f.ctx, owner.ID, store.AdminEditExpect{Role: "superadmin", IsActive: true}, store.CallerExpect{ID: owner.ID, Role: "superadmin"}, store.AdminUserChanges{Email: &upper}); err != nil {
+	if _, _, err := f.users.ApplyAdminEdit(f.ctx, owner.ID, store.AdminEditExpect{Role: "superadmin", IsActive: true}, f.signedInAs(owner), store.AdminUserChanges{Email: &upper}); err != nil {
 		t.Fatalf("admin edit: %v", err)
 	}
 	nonASCII := "ówner" + owner.Email[5:]
-	if _, _, err := f.users.ApplyAdminEdit(f.ctx, owner.ID, store.AdminEditExpect{Role: "superadmin", IsActive: true}, store.CallerExpect{ID: owner.ID, Role: "superadmin"}, store.AdminUserChanges{Email: &nonASCII}); !errors.Is(err, store.ErrLastWayIn) {
+	if _, _, err := f.users.ApplyAdminEdit(f.ctx, owner.ID, store.AdminEditExpect{Role: "superadmin", IsActive: true}, f.signedInAs(owner), store.AdminUserChanges{Email: &nonASCII}); !errors.Is(err, store.ErrLastWayIn) {
 		t.Fatalf("non-ASCII change: %v", err)
 	}
 }

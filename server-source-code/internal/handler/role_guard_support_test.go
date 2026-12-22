@@ -157,6 +157,44 @@ func TestPreLockChecksAgreeWithCallerStillCovers(t *testing.T) {
 	}
 }
 
+func TestPreLockChecksAgreeWithTheOtherLockedOnes(t *testing.T) {
+	t.Parallel()
+	roles := supportGuardRoles()
+	perms := rolesInMemory(roles...)
+	ctx := context.Background()
+	outranked, granted := 0, 0
+	for _, caller := range roles {
+		if !caller.CanManageUsers {
+			continue
+		}
+		for _, other := range roles {
+			before := roleOutranks(ctx, perms, caller.Role, other.Role)
+			locked := callerStillOutranks(store.RoleCheck{Caller: &caller, TargetRole: other.Role, Target: &other})
+			if before != locked {
+				t.Errorf("%s outranks %s: before the lock %v, under it %v", caller.Role, other.Role, before, locked)
+			}
+			grants := canGrantRole(ctx, perms, caller.Role, other.Role)
+			lockedGrant := callerStillGrants(store.RoleCheck{Caller: &caller, NewRole: other.Role, New: &other})
+			if grants != lockedGrant {
+				t.Errorf("%s grants %s: before the lock %v, under it %v", caller.Role, other.Role, grants, lockedGrant)
+			}
+			if locked {
+				outranked++
+			}
+			if lockedGrant {
+				granted++
+			}
+		}
+	}
+	if outranked == 0 || granted == 0 {
+		t.Errorf("%d outranked, %d granted: the comparison proves nothing", outranked, granted)
+	}
+	none := store.RoleCheck{Caller: &models.RolePermission{Role: "user"}, NewRole: "user", New: &models.RolePermission{Role: "user"}, TargetRole: "user", Target: &models.RolePermission{Role: "user"}}
+	if callerStillOutranks(none) || callerStillGrants(none) || callerStillGrants(store.RoleCheck{Caller: &models.RolePermission{CanManageUsers: true}, NewRole: "gone"}) {
+		t.Error("a caller without Manage Users, or a role that is gone, was accepted")
+	}
+}
+
 func TestCreateUserInARoleWithSupportNeedsSupport(t *testing.T) {
 	t.Parallel()
 	perms := rolesInMemory(supportGuardRoles()...)
@@ -205,7 +243,7 @@ func TestUserManagerWithoutSupportStillManagesUsers(t *testing.T) {
 		{"change the role of a peer who differs only by Support", other, `{"role":"sg_plain"}`, http.StatusForbidden},
 		{"assign a role without Support", target, `{"role":"sg_plain"}`, http.StatusOK},
 	} {
-		if got := callAdmin(t, uh.Update, http.MethodPut, caller, c.target.ID, c.body); got.code != c.want {
+		if got := callAdmin(t, d, uh.Update, http.MethodPut, caller, c.target.ID, c.body); got.code != c.want {
 			t.Errorf("%s: %d %v, want %d", c.name, got.code, got.body, c.want)
 		}
 	}

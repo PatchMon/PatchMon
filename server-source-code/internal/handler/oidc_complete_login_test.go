@@ -55,9 +55,9 @@ func TestPasswordAndDiscordLoginsRefuseWithoutSession(t *testing.T) {
 	gone := &models.User{ID: uuid.New().String(), Username: "gone", Role: "superadmin", IsActive: true}
 
 	w := httptest.NewRecorder()
-	h.completeLogin(w, httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", nil), gone, false)
-	if w.Code != http.StatusInternalServerError {
-		t.Fatalf("password login without a session: %d, want 500", w.Code)
+	h.completeLogin(w, httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", nil), gone, false, "")
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("password login of a user who is gone: %d, want 401", w.Code)
 	}
 	if c := w.Header().Values("Set-Cookie"); len(c) != 0 {
 		t.Fatalf("password login without a session got cookies: %v", c)
@@ -77,7 +77,7 @@ func TestPasswordAndDiscordLoginsRefuseWithoutSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	w = httptest.NewRecorder()
-	h.completeLogin(w, httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", nil), u, false)
+	h.completeLogin(w, httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", nil), u, false, "")
 	if w.Code != http.StatusOK || !strings.Contains(strings.Join(w.Header().Values("Set-Cookie"), "\n"), "token=") {
 		t.Fatalf("password login: %d %v", w.Code, w.Header().Values("Set-Cookie"))
 	}
