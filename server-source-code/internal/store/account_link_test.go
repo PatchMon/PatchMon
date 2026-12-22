@@ -187,6 +187,13 @@ func TestAccountLinkUsersTriggerEndsTheLink(t *testing.T) {
 			f.linkAgain()
 			return f.unlinkDiscord()
 		}, true},
+		"own Discord unlinked": {func(f *linkFixture) error {
+			if err := f.linkDiscord("d-1"); err != nil {
+				return err
+			}
+			f.linkAgain()
+			return f.users.UpdateDiscordUnlink(ctx, f.user.ID)
+		}, false},
 		"another Discord linked after an unlink": {func(f *linkFixture) error {
 			if err := errors.Join(f.linkDiscord("d-1"), f.unlinkDiscord()); err != nil {
 				return err

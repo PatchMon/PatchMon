@@ -190,7 +190,7 @@ func TestUnlinkDiscordAgainstPostgres(t *testing.T) {
 		}
 	})
 
-	t.Run("ends sessions, trusted devices, MCP connections and terminals", func(t *testing.T) {
+	t.Run("ends sessions, trusted devices, MCP connections, the account link and terminals", func(t *testing.T) {
 		u, bystander := x.linked(ctx, uuid.NewString(), "user"), x.linked(ctx, uuid.NewString(), "user")
 		tc := NewTerminalConns()
 		x.h.terminals = tc
@@ -204,15 +204,17 @@ func TestUnlinkDiscordAgainstPostgres(t *testing.T) {
 				t.Fatal(err)
 			}
 			x.exec(ctx, `INSERT INTO mcp_oauth_grants (id,user_id,client_id,resource,scopes,expires_at) VALUES ($1,$2,'c','r','[]',now()+interval '1 hour')`, uuid.NewString(), id)
+			x.exec(ctx, `INSERT INTO account_link_users (user_id, client_id, grant_id, status, origin, contact_email, linked_user_email, scopes) VALUES ($1,'c','g','linked','assertion','e','e','plan')`, id)
 		}
 		if code := x.unlink(ctx, u.ID, "admin", callers["admin"]); code != http.StatusOK {
 			t.Fatalf("status %d", code)
 		}
 		closed.expect("target:" + TerminalCloseAccountChanged)
-		for id, want := range map[string]string{u.ID: "0 0 0", bystander.ID: "1 1 1"} {
+		for id, want := range map[string]string{u.ID: "0 0 0 0", bystander.ID: "1 1 1 1"} {
 			if got := x.text(ctx, `SELECT concat_ws(' ', (SELECT COUNT(*) FROM user_sessions WHERE user_id = $1 AND NOT is_revoked),
-				(SELECT COUNT(*) FROM user_trusted_devices WHERE user_id = $1 AND NOT is_revoked), (SELECT COUNT(*) FROM mcp_oauth_grants WHERE user_id = $1 AND revoked_at IS NULL))`, id); got != want {
-				t.Errorf("live sessions, devices, grants of %s: %s, want %s", id, got, want)
+				(SELECT COUNT(*) FROM user_trusted_devices WHERE user_id = $1 AND NOT is_revoked), (SELECT COUNT(*) FROM mcp_oauth_grants WHERE user_id = $1 AND revoked_at IS NULL),
+				(SELECT COUNT(*) FROM account_link_users WHERE user_id = $1))`, id); got != want {
+				t.Errorf("live sessions, devices, grants, account links of %s: %s, want %s", id, got, want)
 			}
 		}
 	})
