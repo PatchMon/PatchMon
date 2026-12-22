@@ -12,7 +12,11 @@ import (
 // It returns ErrSignInChanged when what they confirmed with, or the email the link was offered for, is no longer the same.
 func (s *UsersStore) LinkOidcConfirmed(ctx context.Context, checked *models.User, oidcSub, oidcProvider string, avatarURL *string) (bool, error) {
 	return s.portalLinkTx(ctx, nil, confirmedLink(ctx, checked, func(q *db.Queries) (int64, error) {
-		return q.LinkUserOidcIfUnlinked(ctx, db.LinkUserOidcIfUnlinkedParams{ID: checked.ID, OidcSub: &oidcSub, OidcProvider: &oidcProvider, AvatarUrl: avatarURL})
+		n, err := q.LinkUserOidcIfUnlinked(ctx, db.LinkUserOidcIfUnlinkedParams{ID: checked.ID, OidcSub: &oidcSub, OidcProvider: &oidcProvider, AvatarUrl: avatarURL})
+		if isUniqueViolation(err) {
+			return 0, ErrOidcSubjectTaken
+		}
+		return n, err
 	}))
 }
 

@@ -539,6 +539,11 @@ func (h *PortalHandoffHandler) confirmPendingLink(w http.ResponseWriter, r *http
 			Error(w, http.StatusConflict, "This client portal account is already connected to another PatchMon account.")
 			return
 		}
+		if err != nil && !errors.Is(err, store.ErrSignInChanged) {
+			h.logError("portal confirmed link failed", err)
+			Error(w, http.StatusInternalServerError, portalMsgFailed)
+			return
+		}
 		if err != nil || !linked {
 			reason, msg := "account_changed", "This account changed while you were confirming. Start again from the sign-in page."
 			if fresh, ferr := h.users.GetByID(ctx, user.ID); ferr == nil && fresh.PortalSubject != nil {

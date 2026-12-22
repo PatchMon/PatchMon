@@ -21,6 +21,8 @@ import (
 var (
 	// ErrPortalSubjectTaken means another user already holds the portal subject.
 	ErrPortalSubjectTaken = errors.New("portal subject is linked to another user")
+	// ErrOidcSubjectTaken means another user already holds the SSO subject.
+	ErrOidcSubjectTaken = errors.New("SSO subject is linked to another user")
 	// ErrPortalNotLinked means the user has no portal subject and no relink window to reset.
 	ErrPortalNotLinked = errors.New("user has no portal subject")
 )
