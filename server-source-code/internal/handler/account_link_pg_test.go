@@ -243,8 +243,11 @@ func TestPortalSignInOnATrustedDeviceLinksTheUser(t *testing.T) {
 	u := f.create("ana", "ana@example.test", true, true, true)
 	f.bind(u, "contact:1")
 	f.auth.trustedDevices = store.NewTrustedDevicesStore(f.d)
-	const raw = "trusted-device-token-0123456789abcdef"
-	if _, err := f.auth.trustedDevices.Create(f.ctx, store.CreateTrustedDeviceParams{UserID: u.ID, TokenHash: store.HashTrustToken(raw), DeviceID: "d1", ExpiresAt: time.Now().Add(time.Hour)}); err != nil {
+	raw, hash, err := store.GenerateTrustToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.auth.trustedDevices.Create(f.ctx, store.CreateTrustedDeviceParams{UserID: u.ID, TokenHash: hash, DeviceID: "d1", ExpiresAt: time.Now().Add(time.Hour)}); err != nil {
 		t.Fatal(err)
 	}
 	state := f.login(f.ctx)
