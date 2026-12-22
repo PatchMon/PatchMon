@@ -240,6 +240,33 @@ const REFUSED_FLAG_TEXT = {
 		"The latest check with the licence service failed, so what this page says may be out of date.",
 };
 
+const REFRESH_ERROR_TEXT = {
+	unreachable:
+		"The licence service could not be reached, or did not give a usable answer.",
+	rate_limited:
+		"The licence service is limiting how often this server can ask. PatchMon tries again by itself.",
+	service_unavailable:
+		"The licence service is not available at the moment. PatchMon tries again by itself.",
+	"licence_inactive:term_ended": "The licence term has ended.",
+	"licence_inactive:offline_licence":
+		"This licence uses offline files, so it does not renew online.",
+	"licence_inactive:suspended": "The licence is suspended.",
+	"licence_inactive:revoked": "The licence has been revoked.",
+	"licence_inactive:unknown":
+		"The licence service says this licence is not active.",
+	activation_unknown:
+		"The licence service does not recognise this server's activation, so the licence needs to be applied again.",
+	"activation token unavailable":
+		"This server's stored activation could not be read, so the licence needs to be applied again.",
+	refresh_document_rejected:
+		"The licence service sent a licence this server could not verify.",
+};
+
+const refreshErrorText = (code) =>
+	Object.hasOwn(REFRESH_ERROR_TEXT, code ?? "")
+		? REFRESH_ERROR_TEXT[code]
+		: null;
+
 export const flagNotices = (status) => {
 	const flags = status?.flags ?? [];
 	const lastError = status?.online?.last_error;
@@ -258,7 +285,10 @@ export const flagNotices = (status) => {
 		.map((flag) => ({
 			flag,
 			text: text[flag],
-			detail: !refused && flag === "refresh_failing" ? lastError : null,
+			detail:
+				!refused && flag === "refresh_failing"
+					? refreshErrorText(lastError)
+					: null,
 		}));
 };
 

@@ -451,7 +451,8 @@ describe.each([
 				screen.getByText(/read-only until the clock is correct/),
 			).toBeInTheDocument();
 			expect(screen.getByText(/last attempts to renew/)).toBeInTheDocument();
-			expect(screen.getByText("unreachable")).toBeInTheDocument();
+			expect(screen.getByText(/could not be reached/)).toBeInTheDocument();
+			expect(screen.queryByText("unreachable")).toBeNull();
 			expect(screen.getByText(/newer version of PatchMon/)).toBeInTheDocument();
 		});
 	},

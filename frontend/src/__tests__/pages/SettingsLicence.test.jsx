@@ -749,12 +749,15 @@ describe("SettingsLicence states", () => {
 			state: "grace",
 			licence,
 			flags: ["refresh_failing"],
-			online: { ...base.online, last_error: "connection refused" },
+			online: { ...base.online, last_error: "unreachable" },
 			days_left: { term: null, document: null, grace: 20 },
 		});
 		expect(await screen.findByText("Grace period")).toBeInTheDocument();
 		expect(screen.getByText(/Your licence expired on/)).toBeInTheDocument();
-		expect(screen.getByText("connection refused")).toBeInTheDocument();
+		expect(
+			screen.getByText(/The licence service could not be reached/),
+		).toBeInTheDocument();
+		expect(screen.queryByText("unreachable")).toBeNull();
 		expect(screen.getByText("Grace left: 20 days")).toBeInTheDocument();
 	});
 
