@@ -975,6 +975,7 @@ type Querier interface {
 	MarkValidationApproved(ctx context.Context, arg MarkValidationApprovedParams) (int64, error)
 	MarkVulnScanningTurnedOn(ctx context.Context, hostIds []string) error
 	MaxRolloutRing(ctx context.Context, rolloutID string) (int32, error)
+	MoveAccountLinkCluster(ctx context.Context, arg MoveAccountLinkClusterParams) (int64, error)
 	NextPolicyPriority(ctx context.Context) (int32, error)
 	// Who else could approve a run: an active user whose role can view hosts and manage patching, and for a run
 	// that may reboot its host also reboot hosts, as ApproveRun requires.

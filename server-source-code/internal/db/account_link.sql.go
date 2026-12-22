@@ -240,6 +240,26 @@ func (q *Queries) LockAccountLinkSession(ctx context.Context, arg LockAccountLin
 	return i, err
 }
 
+const moveAccountLinkCluster = `-- name: MoveAccountLinkCluster :execrows
+UPDATE account_link_server SET revision = revision + 1, status = 'none', client_id = NULL, client_secret_enc = NULL, proof_serial_enc = NULL,
+    company = NULL, proof_due_at = NULL, last_error = NULL, cluster_id = $1::text, updated_at = $2::timestamp
+WHERE id = 1 AND cluster_id = $3::text AND cluster_id <> $1::text
+`
+
+type MoveAccountLinkClusterParams struct {
+	ClusterID     string           `json:"cluster_id"`
+	Now           pgtype.Timestamp `json:"now"`
+	FromClusterID string           `json:"from_cluster_id"`
+}
+
+func (q *Queries) MoveAccountLinkCluster(ctx context.Context, arg MoveAccountLinkClusterParams) (int64, error) {
+	result, err := q.db.Exec(ctx, moveAccountLinkCluster, arg.ClusterID, arg.Now, arg.FromClusterID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const recordAccountLinkServerError = `-- name: RecordAccountLinkServerError :exec
 INSERT INTO account_link_server AS s (id, last_error, updated_at) VALUES (1, $1::text, $2::timestamp)
 ON CONFLICT (id) DO UPDATE SET last_error = EXCLUDED.last_error, updated_at = EXCLUDED.updated_at

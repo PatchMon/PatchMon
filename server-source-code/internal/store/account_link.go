@@ -204,6 +204,25 @@ func (s *AccountLinkStore) CheckCluster(ctx context.Context, current string, aud
 	return err == nil, err
 }
 
+// MoveCluster accepts current as the cluster of a database that was on from. The old credential, links and queued revocations are deleted unsent.
+func (s *AccountLinkStore) MoveCluster(ctx context.Context, from, current string, audit AuditEntry) (moved bool, err error) {
+	err = s.tx(ctx, func(q *db.Queries) error {
+		n, err := q.MoveAccountLinkCluster(ctx, db.MoveAccountLinkClusterParams{ClusterID: current, FromClusterID: from, Now: pgtime.Now()})
+		if err != nil || n == 0 {
+			return err
+		}
+		if err := q.DeleteAllAccountLinkUsers(ctx); err != nil {
+			return err
+		}
+		if err := q.DeleteAllAccountLinkOutbox(ctx); err != nil {
+			return err
+		}
+		moved = true
+		return insertAuditLog(ctx, q, audit)
+	})
+	return moved && err == nil, err
+}
+
 func (s *AccountLinkStore) Link(ctx context.Context, userID string) (*AccountLinkUser, error) {
 	r, err := s.db.DB(ctx).Queries.GetAccountLinkUser(ctx, userID)
 	if errors.Is(err, pgx.ErrNoRows) {
