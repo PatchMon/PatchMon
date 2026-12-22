@@ -585,7 +585,17 @@ const StatusCard = ({ status, cloud, onRelease, releasing }) => {
 
 const TABLE_LIMITS = ["pmvas", "pmvas_scans_day", "pmvas_live"];
 
-const StatusBar = ({ status, cloud, onApply, canApply, onBuy, portalBase }) => {
+const StatusBar = ({
+	status,
+	cloud,
+	onApply,
+	canApply,
+	onBuy,
+	portalBase,
+	lapsed,
+	renewLink,
+	onRenew,
+}) => {
 	const toast = useToast();
 	const [copied, setCopied] = useState(false);
 	const badge = statusBadge(status);
@@ -667,7 +677,12 @@ const StatusBar = ({ status, cloud, onApply, canApply, onBuy, portalBase }) => {
 							Apply licence
 						</button>
 					)}
-					{licensed ? (
+					{lapsed === "paid" && (
+						<PortalButton href={renewLink} onClick={onRenew} primary>
+							Pay or renew
+						</PortalButton>
+					)}
+					{licensed && (
 						<a
 							href={portalBase}
 							target="_blank"
@@ -676,7 +691,8 @@ const StatusBar = ({ status, cloud, onApply, canApply, onBuy, portalBase }) => {
 						>
 							Manage in portal
 						</a>
-					) : (
+					)}
+					{(!licensed || lapsed === "trial") && (
 						<button
 							type="button"
 							onClick={onBuy}
@@ -1521,6 +1537,9 @@ const SettingsLicence = () => {
 				canApply={canApply}
 				onBuy={buy}
 				portalBase={portalBase}
+				lapsed={account.lapsed}
+				renewLink={account.renewLink}
+				onRenew={wait.start}
 			/>
 
 			{offers && plan !== "pro" && (

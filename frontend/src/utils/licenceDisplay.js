@@ -66,6 +66,21 @@ export const invalidReasonText = (reason) =>
 export const isInactiveState = (state) =>
 	state === "read_only" || state === "invalid";
 
+export const lapsedLicence = (status) => {
+	const plan = status?.licence?.plan;
+	if (
+		status?.state !== "read_only" ||
+		status.managed === true ||
+		status.flags?.includes("clock_rollback")
+	) {
+		return null;
+	}
+	if (status.trial === true) return "trial";
+	return plan && plan !== "community" && status.licence.licence_id
+		? "paid"
+		: null;
+};
+
 export const statusSummary = (status) => {
 	const licence = status?.licence;
 	switch (status?.state) {

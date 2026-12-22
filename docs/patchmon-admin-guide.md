@@ -459,7 +459,12 @@ On a self-hosted install the page has these parts.
   - **Claim code**: paste or type a claim code from the PatchMon portal and click **Install**. PatchMon shows what the code installs and asks you to confirm, as described below.
 - **Buy PRO** takes you to the PatchMon client portal (see *Getting a licence from the portal* below). Once a licence is installed, this becomes **Manage in portal**, which opens the client portal in a new tab.
 
-When the licence is **Read-only** or **Not valid**, the page offers no registration, prices or packs. Use **Manage in portal** to renew, **Refresh licence now** to fetch a renewed online licence, or **Apply licence** to install another one. When the licence is **Not valid**, no plan is marked as yours in **Compare plans**.
+When the licence is **Read-only** or **Not valid**, the page offers no registration, prices or packs. **Refresh licence now** fetches a renewed online licence, **Apply licence** installs another one, and **Manage in portal** opens the client portal. Two cases have their own button:
+
+- **A trial that has ended**: **Buy PRO** takes you to the client portal to buy a licence for this server.
+- **A paid licence that has expired**: **Pay or renew** opens this licence's invoices in the client portal in a new tab, and PatchMon waits for the change as described under [Billing](#billing). The portal shows invoices only to your company's Primary or Billing contact. If that is not you, or the subscription was cancelled, use **Manage in portal**.
+
+When the licence is **Not valid**, no plan is marked as yours in **Compare plans**.
 
 Under the status bar: the customer, the term end (not on a Community plan licence, which does not end), how long the current copy is valid and when it was last checked, the grace period left, the support your plan includes, in the same words as the [Support](#support-page) page (**Community support** when it has no paid support) and the end of your licence key. Other licence limits, such as **macOS agents** on a licence without the shared allowance, show as tiles. Warnings about the licence appear here too, including the over-limit notice: when the shared allowance is exceeded, the page says "Hosts with CVE scanning or macOS are over your licence's allowance: extra hosts aren't scanned. Add a pack to cover more." with a link to the PatchMon client portal.
 
@@ -516,7 +521,7 @@ Shows the name of your plan and the buttons for it. Prices, invoices and card de
 | Community, not registered | **Register to connect**, which registers this server for free, as **Register free** does on the Licence page. It needs `can_manage_license` as well; without it, the page says that someone who can manage the licence needs to register the server first |
 | Community Registered | **Buy packs** |
 | Any other self-hosted licence | **Open in portal**, **Payment methods** and **Invoices** |
-| A licence that is read-only or not valid | The heading **Licence not active**, with the same three buttons |
+| A licence that is read-only or not valid | The heading **Licence not active**, with the same three buttons. When a trial has ended, users who also have `can_manage_license` see **Buy PRO** as well |
 | Cloud Free | **Add packs** |
 | Any other Cloud plan | **Open in portal**, **Payment methods** and **Invoices** |
 
@@ -524,7 +529,7 @@ The portal shows payment methods and invoices only to your company's Primary or 
 
 PatchMon Cloud accounts still paid by card through our previous payment provider see **Manage payment details** instead, until they move to the client portal.
 
-**Waiting for confirmation.** After you press a button that buys packs or support, PatchMon stays open and shows **Waiting for confirmation**. It checks for the change every 15 seconds for up to 10 minutes while the page is visible, and once more when you come back to the tab. Press **Check now** to check straight away, or **Dismiss** to stop. If you can manage an online licence, coming back to the tab and **Check now** also fetch it from the licence service, up to three times in all; after that they only look for a change already on this server. If nothing has changed when PatchMon stops checking and you have an online licence on a self-hosted server, use **Refresh licence now** on the Licence page, or ask your admin to. **See support plans** on a server that is not registered does not start this wait. When your plan, licence, support level or limits change, the page says **Your plan has been updated**. Without `can_manage_license` PatchMon can only see a change of plan or support level, so extra packs on the same plan do not show as a change.
+**Waiting for confirmation.** After you press a button that buys packs or support, or **Pay or renew** on the Licence page, PatchMon stays open and shows **Waiting for confirmation**. It checks for the change every 15 seconds for up to 10 minutes while the page is visible, and once more when you come back to the tab. Press **Check now** to check straight away, or **Dismiss** to stop. If you can manage an online licence, coming back to the tab and **Check now** also fetch it from the licence service, up to three times in all; after that they only look for a change already on this server. If nothing has changed when PatchMon stops checking and you have an online licence on a self-hosted server, use **Refresh licence now** on the Licence page, or ask your admin to. **See support plans** on a server that is not registered does not start this wait. When your plan, licence, its end date, support level or limits change, or an expired licence becomes active again, the page says **Your plan has been updated**. Without `can_manage_license` PatchMon can only see a change of plan or support level, so extra packs on the same plan do not show as a change.
 
 #### Support {#support-page}
 

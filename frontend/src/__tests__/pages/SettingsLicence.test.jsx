@@ -747,13 +747,15 @@ describe("SettingsLicence states", () => {
 		).toBeInTheDocument();
 	});
 
-	const expectNoOffers = () => {
+	const expectNoOffers = ({ except } = {}) => {
 		for (const name of [
 			/^Buy PRO/,
+			/^Pay or renew/,
 			/^Register free/,
 			/^See prices/,
 			/^Add packs/,
 		]) {
+			if (except?.source === name.source) continue;
 			expect(screen.queryByRole("button", { name })).toBeNull();
 			expect(screen.queryByRole("link", { name })).toBeNull();
 		}
@@ -788,8 +790,18 @@ describe("SettingsLicence states", () => {
 
 	it.each([
 		["Community Registered", { plan: "community" }, {}, "Community Registered"],
-		["PRO", { plan: "pro" }, {}, "PRO"],
-		["an ended trial", { plan: "pro" }, { trial: true }, "PRO"],
+		[
+			"PRO with no licence ID",
+			{ plan: "pro", licence_id: undefined },
+			{},
+			"PRO",
+		],
+		[
+			"PRO on a server whose clock went back",
+			{ plan: "pro" },
+			{ flags: ["clock_rollback"] },
+			"PRO",
+		],
 	])(
 		"offers nothing to buy when %s is read-only",
 		async (_n, plan, extra, column) => {
@@ -806,6 +818,60 @@ describe("SettingsLicence states", () => {
 			expect(screen.queryByText("Unlimited hosts, unlimited scans")).toBeNull();
 		},
 	);
+
+	it.each(["pro", "msp"])(
+		"offers Pay or renew for this licence when %s has expired, and waits",
+		async (plan) => {
+			renderPage({
+				...base,
+				state: "read_only",
+				licence: { ...licence, plan },
+				actions: ALL_ACTIONS,
+			});
+			const link = await screen.findByRole("link", { name: /^Pay or renew/ });
+			expect(link).toHaveAttribute(
+				"href",
+				"https://portal.patchmon.net/patchmon/go/invoices?licence=lic_1",
+			);
+			expect(link).toHaveAttribute("target", "_blank");
+			expectNoOffers({ except: /^Pay or renew/ });
+			expect(screen.getAllByText("PRO (you)").length).toBeGreaterThan(0);
+			expect(screen.queryByText("Unlimited hosts, unlimited scans")).toBeNull();
+			fireEvent.click(link);
+			expect(screen.getByText("Waiting for confirmation")).toBeInTheDocument();
+		},
+	);
+
+	it("offers only Buy PRO, through the signup, when a trial has ended", async () => {
+		const assign = vi.fn();
+		const original = window.location;
+		Object.defineProperty(window, "location", {
+			configurable: true,
+			value: { ...original, origin: "https://pm.example.invalid", assign },
+		});
+		try {
+			renderPage({
+				...base,
+				state: "read_only",
+				trial: true,
+				licence,
+				actions: ALL_ACTIONS,
+			});
+			const button = await screen.findByRole("button", { name: "Buy PRO" });
+			expectNoOffers({ except: /^Buy PRO/ });
+			fireEvent.click(button);
+			const url = new URL(assign.mock.calls[0][0]);
+			expect(url.pathname).toBe("/customer-signup");
+			expect(url.searchParams.get("install")).toBe(base.install.install_id);
+			expect(screen.queryByText("Waiting for confirmation")).toBeNull();
+		} finally {
+			Object.defineProperty(window, "location", {
+				configurable: true,
+				value: original,
+			});
+			sessionStorage.clear();
+		}
+	});
 
 	it("renders invalid with the mapped reason", async () => {
 		renderPage({ ...base, state: "invalid", reason: "wrong_install" });

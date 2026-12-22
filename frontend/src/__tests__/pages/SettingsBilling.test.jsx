@@ -162,6 +162,49 @@ describe("SettingsBilling", () => {
 		},
 	);
 
+	const endedTrial = {
+		state: "read_only",
+		trial: true,
+		licence: { licence_id: "lic_1", plan: "pro" },
+		install: { install_id: "inst-1" },
+		seats: {},
+	};
+
+	it("offers Buy PRO to a licence manager when a trial has ended", async () => {
+		auth.permissions = ["can_manage_billing", "can_manage_license"];
+		licenseAPI.getStatus.mockResolvedValue({ data: endedTrial });
+		await withAssign(async (assign) => {
+			renderPage({ state: "read_only", trial: true });
+			fireEvent.click(await screen.findByRole("button", { name: "Buy PRO" }));
+			const url = new URL(assign.mock.calls[0][0]);
+			expect(url.origin + url.pathname).toBe(`${PORTAL}/customer-signup`);
+			expect(url.searchParams.get("install")).toBe("inst-1");
+		});
+		expectPortalLink(/^Open in portal/, PORTAL);
+		sessionStorage.removeItem(SIGNUP_STATE_KEY);
+	});
+
+	it("does not offer Buy PRO on an ended trial without the licence permission", async () => {
+		renderPage({ state: "read_only", trial: true });
+		expect(
+			await screen.findByRole("link", { name: /^Open in portal/ }),
+		).toBeInTheDocument();
+		expect(screen.queryByRole("button", { name: "Buy PRO" })).toBeNull();
+		expect(licenseAPI.getStatus).not.toHaveBeenCalled();
+	});
+
+	it("does not offer Buy PRO on an expired paid licence", async () => {
+		auth.permissions = ["can_manage_billing", "can_manage_license"];
+		licenseAPI.getStatus.mockResolvedValue({
+			data: { ...endedTrial, trial: false },
+		});
+		renderPage({ state: "read_only" });
+		await waitFor(() =>
+			expectPortalLink(/^Invoices/, `${GO}/invoices?licence=lic_1`),
+		);
+		expect(screen.queryByRole("button", { name: "Buy PRO" })).toBeNull();
+	});
+
 	it("names the Cloud workspace, not the custom domain the page is opened on", async () => {
 		settings.value = {
 			admin_mode: true,

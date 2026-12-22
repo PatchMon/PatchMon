@@ -161,6 +161,7 @@ describe("usePurchaseWait", () => {
 		["licence id", { licence: { plan: "pro", licence_id: "l2" } }],
 		["tier", { support_tier: "standard" }],
 		["limits", { limits: [{ key: "pmvas", limit: 20, used: 2 }] }],
+		["term end", { licence: { ...STATUS.licence, term_end: "2028-01-01" } }],
 	])("stops and says so when the %s changes", async (_name, change) => {
 		const { result } = setup();
 		licenseAPI.getStatus.mockResolvedValue({ data: { ...STATUS, ...change } });
@@ -169,6 +170,30 @@ describe("usePurchaseWait", () => {
 		const reads = licenseAPI.getStatus.mock.calls.length;
 		await advance(WAIT_POLL_MS * 4);
 		expect(licenseAPI.getStatus).toHaveBeenCalledTimes(reads);
+	});
+
+	it("takes the same licence becoming active again for a renewal", async () => {
+		const { result } = setup({ ...STATUS, state: "read_only" });
+		await advance(WAIT_POLL_MS);
+		expect(result.current.phase).toBe("waiting");
+		licenseAPI.getStatus.mockResolvedValue({
+			data: { ...STATUS, state: "active" },
+		});
+		await advance(WAIT_POLL_MS);
+		expect(result.current.phase).toBe("changed");
+	});
+
+	it("does not take the daily renewal or the grace period for a purchase", async () => {
+		const { result } = setup({ ...STATUS, state: "active" });
+		licenseAPI.getStatus.mockResolvedValue({
+			data: {
+				...STATUS,
+				state: "grace",
+				licence: { ...STATUS.licence, expires: "2027-02-01" },
+			},
+		});
+		await advance(WAIT_POLL_MS);
+		expect(result.current.phase).toBe("waiting");
 	});
 
 	it("does not take a change in usage for a purchase", async () => {

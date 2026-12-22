@@ -26,6 +26,8 @@ const SOURCES = [
 		mark: (s) => [
 			s?.licence?.plan ?? null,
 			s?.licence?.licence_id ?? null,
+			s?.licence?.term_end ?? null,
+			s?.state === "active" || s?.state === "grace",
 			s?.support_tier ?? null,
 			s?.seats?.max_hosts ?? null,
 			(s?.limits ?? []).map((l) => [l.key, l.limit ?? null]),

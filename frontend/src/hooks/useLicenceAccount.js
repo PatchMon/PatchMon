@@ -5,7 +5,7 @@ import {
 	licenseEntitlementsQuery,
 	licenseStatusQuery,
 } from "../queries/pageQueries";
-import { isInactiveState } from "../utils/licenceDisplay";
+import { isInactiveState, lapsedLicence } from "../utils/licenceDisplay";
 import { isUnregistered, portalLink } from "../utils/portalLinks";
 
 export const useLicenceAccount = () => {
@@ -28,6 +28,15 @@ export const useLicenceAccount = () => {
 
 	const state = entitlements?.state;
 
+	const linkTo = (screen) =>
+		portalLink(settings, screen, {
+			cloud,
+			state,
+			workspaceHost: tenant?.host,
+			licenceId: status?.licence?.licence_id || entitlements?.licence_id,
+			installId: status?.install?.install_id,
+		});
+
 	return {
 		settings,
 		settingsLoading: settingsLoading === true,
@@ -35,19 +44,14 @@ export const useLicenceAccount = () => {
 		cloud,
 		unregistered: isUnregistered({ cloud, state }),
 		inactive: !cloud && isInactiveState(state),
+		lapsed: cloud ? null : lapsedLicence(status),
 		canManageLicence,
 		canManageBilling,
 		entitlementsQuery,
 		entitlements,
 		statusQuery,
 		status,
-		linkTo: (screen) =>
-			portalLink(settings, screen, {
-				cloud,
-				state,
-				workspaceHost: tenant?.host,
-				licenceId: status?.licence?.licence_id || entitlements?.licence_id,
-				installId: status?.install?.install_id,
-			}),
+		linkTo,
+		renewLink: linkTo("invoices"),
 	};
 };

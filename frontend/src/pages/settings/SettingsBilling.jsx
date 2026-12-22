@@ -12,7 +12,11 @@ import { useLicenceAccount } from "../../hooks/useLicenceAccount";
 import { usePurchaseWait } from "../../hooks/usePurchaseWait";
 import { billingAPI } from "../../utils/api";
 import { COMMUNITY_PLAN, editionBadge } from "../../utils/edition";
-import { portalBaseURL } from "../../utils/licenceSignup";
+import {
+	installUsage,
+	portalBaseURL,
+	startSignup,
+} from "../../utils/licenceSignup";
 import { licenseErrorMessage } from "../../utils/license";
 
 const Card = ({ plan, text, children }) => (
@@ -82,6 +86,8 @@ const SettingsBilling = () => {
 	const plan = account.inactive
 		? "Licence not active"
 		: editionBadge(entitlements)?.label;
+	const installId = account.status?.install?.install_id;
+	const endedTrial = account.lapsed === "trial" && Boolean(installId);
 	const packsCard = (label) => (
 		<Card
 			plan={plan}
@@ -127,7 +133,22 @@ const SettingsBilling = () => {
 				plan={plan}
 				text="Your plan, payment methods and invoices are managed in the PatchMon portal. It shows payment methods and invoices only to your Primary or Billing contact."
 			>
-				<PortalButton href={portalBaseURL(settings)} primary>
+				{endedTrial && (
+					<button
+						type="button"
+						onClick={() =>
+							startSignup(
+								portalBaseURL(settings),
+								installId,
+								installUsage(account.status),
+							)
+						}
+						className="btn-primary min-h-[44px]"
+					>
+						Buy PRO
+					</button>
+				)}
+				<PortalButton href={portalBaseURL(settings)} primary={!endedTrial}>
 					Open in portal
 				</PortalButton>
 				<PortalButton href={linkTo("paymentMethods")}>
