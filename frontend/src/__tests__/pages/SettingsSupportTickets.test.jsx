@@ -1,4 +1,8 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+	focusManager,
+	QueryClient,
+	QueryClientProvider,
+} from "@tanstack/react-query";
 import {
 	act,
 	fireEvent,
@@ -964,8 +968,8 @@ describe("one ticket", () => {
 		);
 		await writeReply("Stranded text");
 		await waitFor(() => expect(supportTicketsAPI.reply).toHaveBeenCalled());
-		fireEvent.click(screen.getByRole("link", { name: "All tickets" }));
 		supportTicketsAPI.list.mockResolvedValue(ok(list({ tickets: [] })));
+		fireEvent.click(screen.getByRole("link", { name: "All tickets" }));
 		await act(async () => reject(error));
 	};
 	const replyNotice = () =>
@@ -988,6 +992,37 @@ describe("one ticket", () => {
 		await waitFor(() =>
 			expect(screen.queryByRole("region", { name: /^Your reply/ })).toBeNull(),
 		);
+	});
+
+	it("takes the reference out of the page while the user is checked again", async () => {
+		await failAway(new Error("Network Error"));
+		const box = await replyNotice();
+		const link = within(box).getByRole("link");
+		link.focus();
+		let answer;
+		fetchProfile.mockReturnValue(
+			new Promise((resolve) => {
+				answer = resolve;
+			}),
+		);
+		act(() => {
+			client.refetchQueries({
+				predicate: (q) => q.queryKey.includes("profile"),
+			});
+		});
+		await waitFor(() => expect(link).toHaveAttribute("aria-disabled", "true"));
+		expect(link).toHaveFocus();
+		expect(document.body.innerHTML).not.toMatch(/T-2652-0007|Stranded/);
+		fireEvent.click(link);
+		expect(place()).toBe("/settings/support");
+		await act(async () => answer({ id: "u1" }));
+		await waitFor(() =>
+			expect(link).toHaveAttribute(
+				"href",
+				"/settings/support?ticket=T-2652-0007",
+			),
+		);
+		expect(link).toHaveFocus();
 	});
 
 	it("offers the text when that ticket is gone", async () => {
@@ -1500,9 +1535,9 @@ describe("new ticket", () => {
 		expect(document.body.textContent).not.toMatch(/Private/);
 	});
 
-	it("names New ticket on the list, only while the user is certain", async () => {
+	it("names New ticket on the list", async () => {
 		mocks.confirm.mockResolvedValue(true);
-		const client = renderPage("?new=1");
+		renderPage("?new=1");
 		await fill("Private subject", "Private text");
 		fireEvent.click(screen.getByRole("link", { name: "All tickets" }));
 		const box = await notice();
@@ -1510,23 +1545,70 @@ describe("new ticket", () => {
 			within(box).getByRole("link", { name: "Open New ticket" }),
 		).toHaveAttribute("href", "/settings/support?new=1");
 		expect(box).not.toHaveTextContent("Private");
+	});
 
-		let answer;
+	const refocus = () => {
+		let settleProfile;
 		fetchProfile.mockReturnValue(
-			new Promise((resolve) => {
-				answer = resolve;
+			new Promise((resolve, reject) => {
+				settleProfile = { resolve, reject };
 			}),
 		);
 		act(() => {
-			client.refetchQueries({
-				predicate: (q) => q.queryKey.includes("profile"),
-			});
+			focusManager.setFocused(false);
+			focusManager.setFocused(true);
 		});
+		return () => settleProfile;
+	};
+	afterEach(() => focusManager.setFocused(undefined));
+
+	it("keeps the notice and the focus while the user is checked again, without anything private", async () => {
+		await loseTheForm(httpError(404, "not_found"));
+		const box = await notice();
+		const copy = within(box).getByRole("button", { name: "Copy text" });
+		const dismiss = within(box).getByRole("button", { name: "Dismiss" });
+		copy.focus();
+		const profile = refocus();
+		await waitFor(() => expect(copy).toHaveAttribute("aria-disabled", "true"));
+		expect(copy).toBeEnabled();
+		expect(copy).toHaveFocus();
+		expect(box).toBeInTheDocument();
+		expect(document.body.innerHTML).not.toMatch(/a\.log|Private/);
+		fireEvent.click(copy);
+		fireEvent.click(dismiss);
+		expect(mocks.copy).not.toHaveBeenCalled();
+		expect(box).toBeInTheDocument();
+
+		await act(async () => profile().resolve({ id: "u1" }));
+		await waitFor(() => expect(copy).toHaveAttribute("aria-disabled", "false"));
+		expect(copy).toHaveFocus();
+		expect(box).toHaveTextContent("a.log");
+		mocks.copy.mockResolvedValue(true);
+		fireEvent.click(copy);
+		await waitFor(() => expect(mocks.copy).toHaveBeenCalledTimes(1));
+	});
+
+	it("checks the browser's user again at the click", async () => {
+		await loseTheForm(httpError(404, "not_found"));
+		const box = await notice();
+		localStorage.getItem.mockReturnValue(JSON.stringify({ id: "u2" }));
+		fireEvent.click(within(box).getByRole("button", { name: "Copy text" }));
+		await settle();
+		expect(mocks.copy).not.toHaveBeenCalled();
+	});
+
+	it.each([
+		["finds somebody else", (p) => p.resolve({ id: "u2" })],
+		["fails", (p) => p.reject(httpError(503))],
+	])("removes the notice when the check %s", async (_name, end) => {
+		await loseTheForm(httpError(404, "not_found"));
+		await notice();
+		const profile = refocus();
+		await waitFor(() => expect(profile()).toBeTruthy());
+		await act(async () => end(profile()));
 		await waitFor(() =>
 			expect(screen.queryByRole("region", { name: "Your ticket" })).toBeNull(),
 		);
-		await act(async () => answer({ id: "u1" }));
-		expect(await notice()).toBeInTheDocument();
 	});
 
 	it("never turns into a sendable draft for a different connected account", async () => {
