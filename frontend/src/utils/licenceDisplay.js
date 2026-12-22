@@ -28,6 +28,11 @@ export const refusedRenewal = (status) => {
 		: null;
 };
 
+export const shownFlags = (status) =>
+	(status?.flags ?? []).filter(
+		(flag) => flag === "bound_elsewhere" || !refusedRenewal(status),
+	);
+
 export const refusedRenewalText = ({ features_active, features_end }) => {
 	const end = formatLicenceDate(features_end);
 	if (features_active) {

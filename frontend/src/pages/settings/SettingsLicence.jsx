@@ -90,6 +90,7 @@ import {
 	poolIncludedText,
 	poolUsageText,
 	refusedRenewal,
+	shownFlags,
 	sourceLabel,
 	statusBadge,
 	statusSummary,
@@ -403,7 +404,7 @@ const StatusCard = ({ status, cloud, onRelease, releasing }) => {
 	const [copied, setCopied] = useState(false);
 	const badge = statusBadge(status);
 	const licence = status.licence;
-	const flags = refusedRenewal(status) ? [] : (status.flags ?? []);
+	const flags = shownFlags(status);
 	const mode = sourceLabel(status.source, licence?.mode);
 	const installId = status.install?.install_id;
 	const seats = status.seats ?? {};
@@ -609,7 +610,7 @@ const StatusBar = ({
 	const licensed =
 		isInactiveState(status.state) ||
 		(status.state !== "unlicensed" && Boolean(licence));
-	const flags = refusedRenewal(status) ? [] : (status.flags ?? []);
+	const flags = shownFlags(status);
 	const mode = sourceLabel(status.source, licence?.mode);
 	const installId = status.install?.install_id;
 	const seats = status.seats ?? {};

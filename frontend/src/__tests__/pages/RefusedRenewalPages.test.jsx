@@ -336,3 +336,39 @@ it("reads the status again after a refused Refresh licence now", async () => {
 		expect(screen.getByText("Your licence is suspended")).toBeInTheDocument(),
 	);
 });
+
+describe.each([
+	["self-hosted", {}, {}],
+	[
+		"Cloud",
+		{ managed: true, source: "provisioned" },
+		{ cloud: true, plan: "cloud_paid" },
+	],
+])("a licence in use on another server, %s", (_name, extra, entitlements) => {
+	const ELSEWHERE = "This licence is now in use on another server.";
+	const FLAGS = ["refresh_failing", "upgrade_required", "bound_elsewhere"];
+
+	it.each([
+		["with a refusal", { flags: FLAGS }, true, true],
+		[
+			"without a refusal",
+			{ flags: ["bound_elsewhere"], refused_renewal: null },
+			false,
+			true,
+		],
+		["not flagged, with a refusal", { flags: FLAGS.slice(0, 2) }, true, false],
+	])("%s", async (_case, status, refused, elsewhere) => {
+		show("licence", SettingsLicence, {
+			status: statusOf({ ...extra, ...status }),
+			entitlements,
+		});
+		await screen.findByText(refused ? "Suspended" : "Active");
+		expect(screen.queryAllByText("Your licence is suspended")).toHaveLength(
+			refused ? 1 : 0,
+		);
+		expect(screen.queryAllByText(ELSEWHERE)).toHaveLength(elsewhere ? 1 : 0);
+		expect(
+			screen.queryByText(/licence_inactive|last attempts|newer version/),
+		).toBeNull();
+	});
+});
