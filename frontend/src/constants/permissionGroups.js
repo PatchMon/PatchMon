@@ -6,6 +6,7 @@ import {
 	CalendarDays,
 	CalendarPlus,
 	Container,
+	CreditCard,
 	Crown,
 	Download,
 	Eye,
@@ -193,7 +194,7 @@ export const PERMISSION_GROUPS = [
 		id: "administration",
 		name: "Administration",
 		description:
-			"Organization-level control: users, settings, notifications, data export",
+			"Organisation-level control: users, settings, licence, billing, notifications, data export",
 		riskLevel: RISK_LEVELS.HIGH,
 		icon: Crown,
 		permissions: [
@@ -233,6 +234,13 @@ export const PERMISSION_GROUPS = [
 				label: "Manage licence",
 				description: "Activate, upload, refresh and remove the licence",
 				icon: BadgeCheck,
+			},
+			{
+				key: "can_manage_billing",
+				label: "Manage billing",
+				description:
+					"Open Settings > Billing. On PatchMon Cloud, also see the billing summary and payment details",
+				icon: CreditCard,
 			},
 			{
 				key: "can_export_data",
