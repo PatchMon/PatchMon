@@ -5,6 +5,7 @@ import {
 	LicencePageError,
 	LicencePageLoading,
 } from "../../components/licence/LicencePageState";
+import PlanPageTitle from "../../components/licence/PlanPageTitle";
 import PortalButton from "../../components/licence/PortalButton";
 import PurchaseWait from "../../components/licence/PurchaseWait";
 import RegisterAction from "../../components/licence/RegisterAction";
@@ -12,7 +13,7 @@ import { useToast } from "../../contexts/ToastContext";
 import { useLicenceAccount } from "../../hooks/useLicenceAccount";
 import { usePurchaseWait } from "../../hooks/usePurchaseWait";
 import { billingAPI } from "../../utils/api";
-import { COMMUNITY_PLAN, editionBadge } from "../../utils/edition";
+import { COMMUNITY_PLAN } from "../../utils/edition";
 import {
 	installUsage,
 	portalBaseURL,
@@ -20,19 +21,14 @@ import {
 } from "../../utils/licenceSignup";
 import { licenseErrorMessage } from "../../utils/license";
 
-const Card = ({ plan, text, children }) => (
+const Card = ({ text, children }) => (
 	<div className="card p-4 sm:p-6 flex flex-col gap-4">
-		{plan && (
-			<p className="text-lg font-medium text-secondary-900 dark:text-white">
-				{plan}
-			</p>
-		)}
 		<p className="text-sm text-secondary-700 dark:text-secondary-200">{text}</p>
 		{children && <div className="flex flex-wrap gap-2">{children}</div>}
 	</div>
 );
 
-const PaymentProviderCard = ({ plan }) => {
+const PaymentProviderCard = () => {
 	const toast = useToast();
 	const paymentPortal = useMutation({
 		mutationFn: () => billingAPI.createPortalSession().then((res) => res.data),
@@ -46,10 +42,7 @@ const PaymentProviderCard = ({ plan }) => {
 		onError: () => toast.error("The payment portal could not be opened."),
 	});
 	return (
-		<Card
-			plan={plan}
-			text="Your payment details are held by our payment provider."
-		>
+		<Card text="Your payment details are held by our payment provider.">
 			<button
 				type="button"
 				onClick={() => paymentPortal.mutate()}
@@ -70,30 +63,10 @@ const SettingsBilling = () => {
 	const wait = usePurchaseWait();
 	const { cloud, entitlements, entitlementsQuery, settings, linkTo } = account;
 
-	if (!entitlements && entitlementsQuery.error) {
-		return (
-			<LicencePageError
-				title="Error loading billing"
-				message={licenseErrorMessage(
-					entitlementsQuery.error,
-					"Your plan could not be loaded.",
-				)}
-				onRetry={() => entitlementsQuery.refetch()}
-			/>
-		);
-	}
-	if (!entitlements || account.settingsLoading) return <LicencePageLoading />;
-
-	const plan = account.inactive
-		? "Licence not active"
-		: editionBadge(entitlements)?.label;
 	const installId = account.status?.install?.install_id;
-	const endedTrial = account.lapsed === "trial" && Boolean(installId);
+	const buyPro = account.trialCanBuy && Boolean(installId);
 	const packsCard = (label) => (
-		<Card
-			plan={plan}
-			text="Packs are bought in the PatchMon portal, which opens in a new tab."
-		>
+		<Card text="Packs are bought in the PatchMon portal, which opens in a new tab.">
 			<PortalButton href={linkTo("addPacks")} onClick={wait.start} primary>
 				{label}
 			</PortalButton>
@@ -101,6 +74,19 @@ const SettingsBilling = () => {
 	);
 
 	const billingCard = () => {
+		if (!entitlements && entitlementsQuery.error) {
+			return (
+				<LicencePageError
+					title="Error loading billing"
+					message={licenseErrorMessage(
+						entitlementsQuery.error,
+						"Your plan could not be loaded.",
+					)}
+					onRetry={() => entitlementsQuery.refetch()}
+				/>
+			);
+		}
+		if (!entitlements || account.settingsLoading) return <LicencePageLoading />;
 		if (cloud && typeof settings?.billing_portal !== "boolean") {
 			return (
 				<LicencePageError
@@ -111,17 +97,14 @@ const SettingsBilling = () => {
 			);
 		}
 		if (cloud && !settings.billing_portal) {
-			return <PaymentProviderCard plan={plan} />;
+			return <PaymentProviderCard />;
 		}
 		if (cloud && entitlements.plan === "cloud_free") {
 			return packsCard("Add packs");
 		}
 		if (account.unregistered) {
 			return (
-				<Card
-					plan={plan}
-					text="Register this server for free to connect it to the PatchMon portal, where billing is managed."
-				>
+				<Card text="Register this server for free to connect it to the PatchMon portal, where billing is managed.">
 					<RegisterAction account={account} label="Register to connect" />
 				</Card>
 			);
@@ -130,11 +113,8 @@ const SettingsBilling = () => {
 			return packsCard("Buy packs");
 		}
 		return (
-			<Card
-				plan={plan}
-				text="Your plan, payment methods and invoices are managed in the PatchMon portal. It shows payment methods and invoices only to your Primary or Billing contact."
-			>
-				{endedTrial && (
+			<Card text="Your plan, payment methods and invoices are managed in the PatchMon portal. It shows payment methods and invoices only to your Primary or Billing contact.">
+				{buyPro && (
 					<button
 						type="button"
 						onClick={() =>
@@ -149,7 +129,7 @@ const SettingsBilling = () => {
 						Buy PRO
 					</button>
 				)}
-				<PortalButton href={portalBaseURL(settings)} primary={!endedTrial}>
+				<PortalButton href={portalBaseURL(settings)} primary={!buyPro}>
 					Open in portal
 				</PortalButton>
 				<PortalButton href={linkTo("paymentMethods")}>
@@ -162,15 +142,20 @@ const SettingsBilling = () => {
 
 	return (
 		<div className="flex flex-col gap-6">
+			<PlanPageTitle title="Billing" account={account} />
 			<PurchaseWait wait={wait} />
 			{billingCard()}
-			<AccountBilling
-				portalShowsBilling={entitlements.plan !== "cloud_free"}
-				licenceTermEnd={account.status?.licence?.term_end}
-				enabled={
-					cloud && account.canManageBilling && settings?.billing_portal === true
-				}
-			/>
+			{entitlements && !account.settingsLoading && (
+				<AccountBilling
+					portalShowsBilling={entitlements.plan !== "cloud_free"}
+					licenceTermEnd={account.status?.licence?.term_end}
+					enabled={
+						cloud &&
+						account.canManageBilling &&
+						settings?.billing_portal === true
+					}
+				/>
+			)}
 		</div>
 	);
 };

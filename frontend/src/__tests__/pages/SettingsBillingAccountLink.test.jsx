@@ -156,7 +156,9 @@ const expectPartA = () => {
 const expectOnlyPartA = () => {
 	expectPartA();
 	expect(screen.queryByRole("button")).toBeNull();
-	expect(screen.queryByRole("heading")).toBeNull();
+	expect(
+		screen.queryAllByRole("heading").map((heading) => heading.textContent),
+	).toEqual(["Billing"]);
 	expect(screen.queryByRole("alert")).toBeNull();
 };
 

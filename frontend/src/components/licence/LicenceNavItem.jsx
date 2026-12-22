@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { useAuth } from "../../contexts/AuthContext";
 import { licenseStatusQuery } from "../../queries/pageQueries";
-import { COMMUNITY_REGISTERED_LABEL, editionBadge } from "../../utils/edition";
+import { COMMUNITY_REGISTERED_LABEL, editionText } from "../../utils/edition";
 import {
 	daysText,
 	TRIAL_WARNING_DAYS,
@@ -12,14 +12,8 @@ export const LICENCE_NAV_HREF = "/settings/licence";
 
 export { canOpenLicencePage } from "../../utils/serverPageAccess";
 
-export const licenceEditionText = (entitlements) => {
-	const badge = editionBadge(entitlements);
-	if (!badge) return "";
-	const label =
-		badge.label === COMMUNITY_REGISTERED_LABEL ? "Registered" : badge.label;
-	if (entitlements.trial && !/trial/i.test(label)) return `${label} trial`;
-	return label;
-};
+export const licenceEditionText = (entitlements) =>
+	editionText(entitlements).replace(COMMUNITY_REGISTERED_LABEL, "Registered");
 
 const SEVERITY_RANK = { info: 0, warning: 1, danger: 2 };
 

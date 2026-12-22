@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { editionBadge } from "../../utils/edition";
+import { editionBadge, planName } from "../../utils/edition";
 
 describe("editionBadge", () => {
 	it("never gives a Cloud licence the Community tone", () => {
@@ -24,5 +24,17 @@ describe("editionBadge", () => {
 		);
 		expect(editionBadge({ cloud: true }).label).toBe("Cloud");
 		expect(editionBadge(undefined)).toBeNull();
+	});
+});
+
+describe("planName", () => {
+	it.each([
+		["pro", "PRO"],
+		["msp", "MSP"],
+		["enterprise", "Enterprise"],
+		["custom", "custom"],
+		[undefined, undefined],
+	])("names %s", (plan, name) => {
+		expect(planName(plan)).toBe(name);
 	});
 });

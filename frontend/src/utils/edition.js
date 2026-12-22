@@ -15,6 +15,19 @@ const COMMUNITY_BADGE = {
 	community: true,
 };
 
+const PLAN_NAMES = {
+	community: COMMUNITY_REGISTERED_LABEL,
+	pro: "PRO",
+	msp: "MSP",
+	trial: "Trial",
+	enterprise: "Enterprise",
+	cloud_free: "Cloud Free",
+	cloud_paid: "Cloud",
+};
+
+export const planName = (plan) =>
+	Object.hasOwn(PLAN_NAMES, plan ?? "") ? PLAN_NAMES[plan] : plan;
+
 export const licenceLabel = (label, plan) =>
 	label || (plan === COMMUNITY_PLAN ? COMMUNITY_REGISTERED_LABEL : "");
 
@@ -31,4 +44,11 @@ export const editionBadge = (entitlements) => {
 		return { label: "Cloud", title: "PatchMon Cloud", community: false };
 	}
 	return entitlements.edition === PRO_EDITION ? PRO_BADGE : COMMUNITY_BADGE;
+};
+
+export const editionText = (entitlements) => {
+	const label = editionBadge(entitlements)?.label ?? "";
+	return label && entitlements.trial && !/trial/i.test(label)
+		? `${label} trial`
+		: label;
 };

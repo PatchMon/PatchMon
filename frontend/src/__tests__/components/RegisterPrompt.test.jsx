@@ -78,9 +78,7 @@ describe("RegisterBanner", () => {
 			renderBanner();
 			expect(await screen.findByText(TEXT)).toBeInTheDocument();
 			expect(screen.getByText(DETAIL)).toBeInTheDocument();
-			fireEvent.click(
-				screen.getByRole("button", { name: "Register for free" }),
-			);
+			fireEvent.click(screen.getByRole("button", { name: "Register free" }));
 			const url = new URL(assign.mock.calls[0][0]);
 			expect(url.pathname).toBe("/customer-signup");
 			expect(url.searchParams.get("install")).toBe("inst-1");

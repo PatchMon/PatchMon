@@ -5,7 +5,11 @@ import {
 	licenseEntitlementsQuery,
 	licenseStatusQuery,
 } from "../queries/pageQueries";
-import { isInactiveState, lapsedLicence } from "../utils/licenceDisplay";
+import {
+	isInactiveState,
+	isRunningTrial,
+	lapsedLicence,
+} from "../utils/licenceDisplay";
 import { isUnregistered, portalLink } from "../utils/portalLinks";
 
 export const useLicenceAccount = () => {
@@ -37,6 +41,8 @@ export const useLicenceAccount = () => {
 			installId: status?.install?.install_id,
 		});
 
+	const lapsed = cloud ? null : lapsedLicence(status);
+
 	return {
 		settings,
 		settingsLoading: settingsLoading === true,
@@ -44,7 +50,8 @@ export const useLicenceAccount = () => {
 		cloud,
 		unregistered: isUnregistered({ cloud, state }),
 		inactive: !cloud && isInactiveState(state),
-		lapsed: cloud ? null : lapsedLicence(status),
+		lapsed,
+		trialCanBuy: !cloud && (lapsed === "trial" || isRunningTrial(status)),
 		canManageLicence,
 		canManageBilling,
 		entitlementsQuery,

@@ -138,6 +138,29 @@ describe("SettingsBilling", () => {
 		sessionStorage.removeItem(SIGNUP_STATE_KEY);
 	});
 
+	it("opens the same signup from See prices", async () => {
+		auth.permissions = ["can_manage_billing", "can_manage_license"];
+		await withAssign(async (assign) => {
+			renderPage({ state: "unlicensed" });
+			const button = await screen.findByRole("button", { name: "See prices" });
+			await waitFor(() => expect(button).toBeEnabled());
+			fireEvent.click(button);
+			const url = new URL(assign.mock.calls[0][0]);
+			expect(url.origin + url.pathname).toBe(`${PORTAL}/customer-signup`);
+			expect(url.searchParams.get("install")).toBe("inst-1");
+		});
+		sessionStorage.removeItem(SIGNUP_STATE_KEY);
+	});
+
+	it("titles the page once, with the plan beside it", async () => {
+		renderPage({ state: "active", plan: "pro", label: "Pro" });
+		const title = await screen.findByRole("heading", { level: 1 });
+		expect(title).toHaveTextContent("Billing");
+		expect(title).toHaveClass("sr-only", "lg:not-sr-only");
+		expect(await screen.findAllByText("Pro")).toHaveLength(1);
+		expect(title.parentElement).toContainElement(screen.getByText("Pro"));
+	});
+
 	it("tells a billing-only user who can register the server, with no dead button", async () => {
 		renderPage({ state: "unlicensed" });
 		expect(
@@ -190,6 +213,32 @@ describe("SettingsBilling", () => {
 		});
 		expectPortalLink(/^Open in portal/, PORTAL);
 		sessionStorage.removeItem(SIGNUP_STATE_KEY);
+	});
+
+	it("names a running trial and offers Buy PRO to a licence manager", async () => {
+		auth.permissions = ["can_manage_billing", "can_manage_license"];
+		licenseAPI.getStatus.mockResolvedValue({
+			data: { ...endedTrial, state: "active" },
+		});
+		await withAssign(async (assign) => {
+			renderPage({ state: "active", trial: true, plan: "pro", edition: "pro" });
+			fireEvent.click(await screen.findByRole("button", { name: "Buy PRO" }));
+			const url = new URL(assign.mock.calls[0][0]);
+			expect(url.pathname).toBe("/customer-signup");
+		});
+		expect(screen.getByText("PRO trial")).toBeInTheDocument();
+		sessionStorage.removeItem(SIGNUP_STATE_KEY);
+	});
+
+	it("names a running trial without Buy PRO for a billing-only user", async () => {
+		renderPage({ state: "active", trial: true, plan: "pro", edition: "pro" });
+		expect(await screen.findByText("PRO trial")).toBeInTheDocument();
+		expect(screen.queryByRole("button", { name: "Buy PRO" })).toBeNull();
+	});
+
+	it("keeps the full name for Community Registered", async () => {
+		renderPage({ state: "active", plan: "community" });
+		expect(await screen.findByText("Community Registered")).toBeInTheDocument();
 	});
 
 	it("does not offer Buy PRO on an ended trial without the licence permission", async () => {

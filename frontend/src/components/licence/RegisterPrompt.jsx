@@ -43,7 +43,7 @@ const RegisterButton = ({ portalBase, status }) => (
 		disabled={!status.install?.install_id}
 		className="btn-primary min-h-[44px] w-fit whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed"
 	>
-		Register for free
+		Register free
 	</button>
 );
 

@@ -344,7 +344,7 @@ describe("SettingsLicence states", () => {
 		expect(
 			screen.getByText("Online", { selector: ".badge-primary" }),
 		).toBeInTheDocument();
-		expect(screen.getByText("pro plan · Example Ltd")).toBeInTheDocument();
+		expect(screen.getByText("PRO plan · Example Ltd")).toBeInTheDocument();
 		expect(screen.getByText(/364 days left/)).toBeInTheDocument();
 		expect(screen.queryByText(/Hosts over the limit/)).toBeNull();
 		expect(screen.getByText("Licence key ending 7KQ2")).toBeInTheDocument();
@@ -433,7 +433,7 @@ describe("SettingsLicence states", () => {
 		const badge = await screen.findByText("Cloud Pro");
 		expect(badge).toHaveClass("badge", "bg-teal-100", "dark:bg-teal-900");
 		expect(screen.getByText("Example Ltd")).toBeInTheDocument();
-		expect(screen.queryByText(/pro plan/)).not.toBeInTheDocument();
+		expect(screen.queryByText(/pro plan/i)).not.toBeInTheDocument();
 	});
 
 	it("shows a label without a known colour as a neutral badge", async () => {
@@ -532,6 +532,7 @@ describe("SettingsLicence states", () => {
 		expect(
 			await screen.findByText(
 				"Priority Support, unlimited tickets, 4-hour response in business hours",
+				{ selector: "p" },
 			),
 		).toBeInTheDocument();
 		unmount();
@@ -540,6 +541,7 @@ describe("SettingsLicence states", () => {
 		expect(
 			screen.queryByText(
 				/support tickets|^Priority Support,|^Standard Support,|^Community support$/,
+				{ selector: "p" },
 			),
 		).toBeNull();
 	});
@@ -580,6 +582,25 @@ describe("SettingsLicence states", () => {
 				selector: "span[class*=badge]",
 			}),
 		).toBeNull();
+	});
+
+	it("replaces the licence service's trial warning with the date and what stops", async () => {
+		renderPage({
+			...base,
+			state: "active",
+			trial: true,
+			licence: { ...licence, term_end: "2999-01-01T00:00:00Z" },
+			online: {
+				...base.online,
+				notices: [
+					{ code: "term_ending", message: "The licence term ends soon." },
+				],
+			},
+		});
+		expect(
+			await screen.findByText(/^Your PRO trial ends on/),
+		).toBeInTheDocument();
+		expect(screen.queryByText("The licence term ends soon.")).toBeNull();
 	});
 
 	it("keeps the licence's own label on the free plan", async () => {
@@ -862,36 +883,65 @@ describe("SettingsLicence states", () => {
 		},
 	);
 
-	it("offers only Buy PRO, through the signup, when a trial has ended", async () => {
-		const assign = vi.fn();
-		const original = window.location;
-		Object.defineProperty(window, "location", {
-			configurable: true,
-			value: { ...original, origin: "https://pm.example.invalid", assign },
+	it("offers no Buy PRO on a running trial managed by Cloud", async () => {
+		publicSettings.value = { admin_mode: true, billing_portal: true };
+		renderPage({
+			...base,
+			state: "active",
+			trial: true,
+			managed: true,
+			licence,
+			actions: {},
 		});
-		try {
-			renderPage({
-				...base,
-				state: "read_only",
-				trial: true,
-				licence: { ...licence, term_end: PAST },
-				actions: ALL_ACTIONS,
-			});
-			const button = await screen.findByRole("button", { name: "Buy PRO" });
-			expectNoOffers({ except: /^Buy PRO/ });
-			fireEvent.click(button);
-			const url = new URL(assign.mock.calls[0][0]);
-			expect(url.pathname).toBe("/customer-signup");
-			expect(url.searchParams.get("install")).toBe(base.install.install_id);
-			expect(screen.queryByText("Waiting for confirmation")).toBeNull();
-		} finally {
+		expect(
+			await screen.findByText("Your licence is managed by PatchMon Cloud."),
+		).toBeInTheDocument();
+		expect(screen.queryByRole("button", { name: "Buy PRO" })).toBeNull();
+	});
+
+	it("offers no Buy PRO on an active paid licence", async () => {
+		renderPage({ ...base, state: "active", licence });
+		await screen.findByRole("link", { name: "Manage in portal" });
+		expect(screen.queryByRole("button", { name: "Buy PRO" })).toBeNull();
+	});
+
+	it.each([
+		["ended", "read_only", PAST],
+		["is running", "active", FUTURE],
+		["is in its grace period", "grace", PAST],
+	])(
+		"offers only Buy PRO, through the signup, when a trial %s",
+		async (_n, state, term_end) => {
+			const assign = vi.fn();
+			const original = window.location;
 			Object.defineProperty(window, "location", {
 				configurable: true,
-				value: original,
+				value: { ...original, origin: "https://pm.example.invalid", assign },
 			});
-			sessionStorage.clear();
-		}
-	});
+			try {
+				renderPage({
+					...base,
+					state,
+					trial: true,
+					licence: { ...licence, term_end },
+					actions: ALL_ACTIONS,
+				});
+				const button = await screen.findByRole("button", { name: "Buy PRO" });
+				expectNoOffers({ except: /^Buy PRO/ });
+				fireEvent.click(button);
+				const url = new URL(assign.mock.calls[0][0]);
+				expect(url.pathname).toBe("/customer-signup");
+				expect(url.searchParams.get("install")).toBe(base.install.install_id);
+				expect(screen.queryByText("Waiting for confirmation")).toBeNull();
+			} finally {
+				Object.defineProperty(window, "location", {
+					configurable: true,
+					value: original,
+				});
+				sessionStorage.clear();
+			}
+		},
+	);
 
 	it("renders invalid with the mapped reason", async () => {
 		renderPage({ ...base, state: "invalid", reason: "wrong_install" });

@@ -458,7 +458,9 @@ On a self-hosted install the page has these parts.
   - **Licence key**: enter your licence key (`PMK1-...`) and click **Activate**. The server then renews the licence in the background. This needs outbound HTTPS from the server to the PatchMon licence service.
   - **Offline file**: **Download licence request**, send it to us, then **Upload licence file**. Offline licence files are not available yet: this version ships no offline signing key, so every offline licence file is refused; use an online licence key.
   - **Claim code**: paste or type a claim code from the PatchMon portal and click **Install**. PatchMon shows what the code installs and asks you to confirm, as described below.
-- **Buy PRO** takes you to the PatchMon client portal (see *Getting a licence from the portal* below). Once a licence is installed, this becomes **Manage in portal**, which opens the client portal in a new tab.
+- **Buy PRO** takes you to the PatchMon client portal (see *Getting a licence from the portal* below). Once a licence is installed, this becomes **Manage in portal**, which opens the client portal in a new tab. During a trial, both show.
+
+In the last 30 days of its term, an online licence that does not renew automatically shows a notice with the end date under the status bar. A trial always shows it; Community Registered never does. For a trial the notice also says what stops and when: CVE scanning, patching Macs and adding Macs. Results you already have stay readable and nothing is deleted. The server does not move to the free 25 hosts by itself: after the trial, register it for free in the client portal, or buy PRO.
 
 When the licence is **Read-only** or **Not valid**, the page offers no registration, prices or packs. **Refresh licence now** fetches a renewed online licence, **Apply licence** installs another one, and **Manage in portal** opens the client portal. When the licence's term has ended, there is one more button:
 
@@ -473,13 +475,13 @@ Under the status bar: the customer, the term end (not on a Community plan licenc
 
 **Unlock security on 25 hosts for free** (Community and Community Registered). Registering the server for free unlocks CVE scanning and the macOS agent on 25 hosts; patching stays free on unlimited hosts. On Community the button is **Register free**. On Community Registered it is **Add packs**, which opens the client portal in a new tab, where you can buy packs of 10 hosts.
 
-**Compare plans**. One table with three columns, **Community**, **Community Registered** and **PRO**; your current one is marked **(you)** and highlighted. The rows are patching and automation (unlimited on all three), CVE scanning (locked, unlocked on 25 hosts with one scan a day, or packs of 10 hosts with unlimited scans), **CVE live updates** (No, No, Yes), **CVE lookups a month** (None, 100,000, or per your licence), the macOS agent (locked, unlocked on the same 25 hosts, or within your packs), MSP mode (only with Priority Support) and support. Each column ends with its action: **Register free** and **See prices** open the PatchMon client portal, which shows prices and PRO trials; PatchMon itself shows no prices. On a licensed install the current column also shows your usage, for example "18 of 40 hosts used" (in red when the allowance is exceeded), and **CVE scans per host per day** from your licence, for example "3 scans per host a day"; on the free Community plan that reads "Free: one scan per host a day". When PRO is your plan, its CVE scanning cell shows your licence's own numbers instead of the general description. On a licensed install the current column also shows whether your licence has **CVE live updates** (**On** or **Off**) and your monthly CVE lookups with their usage, for example **100,000** and "0 of 100,000 used" with the reset date, plus **Over by** and the amount when over (in red), **No monthly limit** when the licence has no monthly number, or **No usage reported yet** until the CVE service reports usage. PatchMon never blocks on lookups: when they run out, scanning and assessment keep working and only new CVE details wait for the reset. Once a licence is installed, **See prices** opens the client portal's self-hosted setup page for this server's licence in a new tab, where you can change or add to it. On a phone the columns become stacked cards.
+**Compare plans**. One table with three columns, **Community**, **Community Registered** and **PRO**; your current one is marked **(you)** and highlighted. The rows are patching and automation (unlimited on all three), CVE scanning (locked, unlocked on 25 hosts with one scan a day, or packs of 10 hosts with unlimited scans), **CVE live updates** (No, No, Yes), **CVE lookups a month** (None, 100,000, or per your licence), the macOS agent (locked, unlocked on the same 25 hosts, or within your packs), MSP mode (only with Priority Support) and support. Each column ends with its action: **Register free** and **See prices** open the PatchMon client portal, which shows prices and PRO trials; PatchMon itself shows no prices. On a licensed install the current column also shows your usage, for example "18 of 40 hosts used" (in red when the allowance is exceeded), and **CVE scans per host per day** from your licence, for example "3 scans per host a day"; on the free Community plan that reads "Free: one scan per host a day". On a licensed install the current column shows what this server has now instead of the general description: your licence's own numbers for CVE scanning and Macs, whether MSP mode is included, and your support. When the licence is **Read-only**, it shows what is left. On a licensed install the current column also shows whether your licence has **CVE live updates** (**On** or **Off**) and your monthly CVE lookups with their usage, for example **100,000** and "0 of 100,000 used" with the reset date, plus **Over by** and the amount when over (in red), **No monthly limit** when the licence has no monthly number, or **No usage reported yet** until the CVE service reports usage. PatchMon never blocks on lookups: when they run out, scanning and assessment keep working and only new CVE details wait for the reset. Once a licence is installed, **See prices** opens the client portal's self-hosted setup page for this server's licence in a new tab, where you can change or add to it. On a phone the columns become stacked cards.
 
 **Included usage** (only when the licence has allowances other than CVE lookups, which are in the table): allowances counted by another service, with the amount included, how much has been used, when it resets and how far over it is. A licence without a monthly number shows **No monthly limit**: usage is still counted and shown, but never runs out. Until the service reports usage, the page says **No usage reported yet**. PatchMon never blocks on these.
 
 The shared allowance counts each host once, whether it is a Mac, has a CVE scanning place, or both; on a licence that has it there is no separate **macOS agents** tile.
 
-Users with **Manage licence** also see **Unlock security on 25 hosts for free**, with a **Register for free** button, as a banner on the dashboard of an unlicensed self-hosted install; **Dismiss** hides it for that user in that browser for 30 days.
+Users with **Manage licence** also see **Unlock security on 25 hosts for free**, with a **Register free** button, as a banner on the dashboard of an unlicensed self-hosted install; **Dismiss** hides it for that user in that browser for 30 days.
 
 **Getting a licence from the portal.** **Buy PRO**, **Register free**, **See prices** and, on the Billing page, **Register to connect** take you to the PatchMon client portal, where you sign in or create an account. The link carries this server's install ID, the address you opened PatchMon at, so the portal can send you back, and the number of hosts active in the last 30 days and of enrolled macOS agents, so the portal can size the licence. Trials of PRO start in the portal. When you choose **Connect my server** in the portal, it returns you to **Settings > Licence** and the licence installs automatically. If you started from another browser tab or window, or reconnect a server from the portal, PatchMon first asks you to confirm. The dialog names the plan and the licensee, for example **Install the Pro licence for Example Ltd?**. When the server already holds a licence, it also says **This replaces your current licence** with that licence's plan and licensee. Only click **Install** if you started this from the PatchMon portal just now; otherwise click **Cancel** and nothing changes. If the link cannot be used, PatchMon shows why and offers no **Install** button. If your session has expired, sign in again and PatchMon returns you to **Settings > Licence** to finish. A link works once and expires: if it has expired or was already used, go back to the portal and choose **Connect my server** again. If PatchMon is on an http address, the portal shows a code to paste into **Apply licence**, **Claim code** instead of sending you back.
 
@@ -517,14 +519,14 @@ A host that had given up its seat by not reporting for 30 days, and reports agai
 **Path:** `/settings/billing`
 **Requires:** `can_manage_billing`
 
-Shows the name of your plan and the buttons for it. Prices, invoices and card details are in the PatchMon client portal. On PatchMon Cloud, a summary can also appear on this page if connecting your PatchMon account is available: see [Billing details in PatchMon](#billing-details-in-patchmon). Portal buttons open in a new tab.
+Shows the name of your plan beside the page title, and the buttons for it. Prices, invoices and card details are in the PatchMon client portal. On PatchMon Cloud, a summary can also appear on this page if connecting your PatchMon account is available: see [Billing details in PatchMon](#billing-details-in-patchmon). Portal buttons open in a new tab.
 
 | Your plan | What the page offers |
 |---|---|
-| Community, not registered | **Register to connect**, which registers this server for free, as **Register free** does on the Licence page. It needs `can_manage_license` as well; without it, the page says that someone who can manage the licence needs to register the server first |
+| Community, not registered | **Register to connect**, which registers this server for free, as **Register free** does on the Licence page, and **See prices**. Both need `can_manage_license` as well; without it, the page says that someone who can manage the licence needs to register the server first |
 | Community Registered | **Buy packs** |
-| Any other self-hosted licence | **Open in portal**, **Payment methods** and **Invoices** |
-| A licence that is read-only or not valid | The heading **Licence not active**, with the same three buttons. When a trial's term has ended, users who also have `can_manage_license` see **Buy PRO** as well |
+| Any other self-hosted licence | **Open in portal**, **Payment methods** and **Invoices**. During a trial, users who also have `can_manage_license` see **Buy PRO** as well |
+| A licence that is read-only or not valid | The label **Licence not active**, with the same three buttons. When a trial's term has ended, users who also have `can_manage_license` see **Buy PRO** as well |
 | Cloud Free | **Add packs** |
 | Any other Cloud plan | **Open in portal**, **Payment methods** and **Invoices** |
 
@@ -561,7 +563,7 @@ If the email address of your PatchMon account is different from the one you use 
 **Path:** `/settings/support`
 **Requires:** `can_use_support` (**Use Support**), on for every role by default
 
-Shows what support your plan includes. **Raise a request** opens the PatchMon client portal in a new tab; PatchMon itself sends no message.
+Shows the name of your plan beside the page title, and what support it includes. **Raise a request** opens the PatchMon client portal in a new tab; PatchMon itself sends no message.
 
 | Your plan | What the page says |
 |---|---|
@@ -677,7 +679,7 @@ Step indicators at the top highlight where you are. You can go **Back** at any p
 You pick one of four tiles:
 
 - **Linux**: Ubuntu, Debian, CentOS, RHEL, Rocky, Alma, Fedora, Alpine, etc.
-- **FreeBSD**: FreeBSD 13 / 14, including pfSense.
+- **FreeBSD**: FreeBSD 13 / 14. The agent also recognises pfSense and reports it as pfSense. Patching pfSense through PatchMon has not been tested, so update it with pfSense's own updater.
 - **Windows**: Windows 10/11 (amd64 or ARM64) and Windows Server 2019 / 2022 / 2025.
 - **macOS**: macOS 13 Ventura or later. Apple silicon is tested; Intel Macs are untested. See [macOS hosts](#adding-a-macos-host).
 
