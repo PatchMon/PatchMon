@@ -195,6 +195,13 @@ func TestEveryRevocationDeletesCalendarFeeds(t *testing.T) {
 		{"backup_codes_regenerated", func(u string, a AccessRevocation) error { return s.UpdateTfaBackupCodesRevoking(ctx, u, &codes, a) }},
 		{"tfa_disabled", func(u string, a AccessRevocation) error { return s.DisableTfaRevoking(ctx, u, a) }},
 		{"oidc_unlinked", func(u string, a AccessRevocation) error { _, err := s.ClearOidcLinkRevoking(ctx, u, a); return err }},
+		{"discord_unlinked", func(u string, a AccessRevocation) error {
+			if _, err := d.Exec(ctx, `UPDATE users SET discord_id = $1 WHERE id = $1`, u); err != nil {
+				return err
+			}
+			_, err := s.ClearDiscordLinkRevoking(ctx, u, a, AuditEntry{Event: "user_discord_unlink", ActorUserID: u, TargetUserID: u})
+			return err
+		}},
 		{"password_set", func(u string, a AccessRevocation) error {
 			sess, err := NewSessionsStore(d).Create(ctx, u, uuid.NewString(), uuid.NewString(), "127.0.0.1", "t", "", "", time.Now().Add(time.Hour), false, nil)
 			if err != nil {

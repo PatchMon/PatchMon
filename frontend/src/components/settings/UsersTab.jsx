@@ -70,7 +70,7 @@ const roleOutranks = (roles, callerRole, targetRole) =>
 	(roleCovers(roles, callerRole, targetRole) &&
 		!roleCovers(roles, targetRole, callerRole));
 
-const canResetTfaOf = (roles, actor, target) =>
+const outranksUser = (roles, actor, target) =>
 	!!actor &&
 	actor.id !== target.id &&
 	roleOutranks(roles, actor.role, target.role);
@@ -540,6 +540,18 @@ const UsersTab = () => {
 		},
 	});
 
+	const unlinkDiscordMutation = useMutation({
+		mutationFn: (userId) => adminUsersAPI.unlinkDiscord(userId),
+		onSuccess: (_data, userId) => {
+			queryClient.invalidateQueries({ queryKey: ["users"] });
+			setEditingUser((current) =>
+				current?.id === userId
+					? { ...current, discord_linked: false }
+					: current,
+			);
+		},
+	});
+
 	const unlinkPortalMutation = useMutation({
 		mutationFn: (userId) =>
 			adminUsersAPI.unlinkPortal(userId).then((res) => res.data),
@@ -787,7 +799,7 @@ const UsersTab = () => {
 												Password
 											</button>
 											{user.tfa_enabled &&
-												canResetTfaOf(roles, currentUser, user) && (
+												outranksUser(roles, currentUser, user) && (
 													<button
 														type="button"
 														onClick={() => setResetTfaUser(user)}
@@ -931,7 +943,7 @@ const UsersTab = () => {
 															tone="primary"
 														/>
 														{user.tfa_enabled &&
-															canResetTfaOf(roles, currentUser, user) && (
+															outranksUser(roles, currentUser, user) && (
 																<RowAction
 																	icon={ShieldOff}
 																	label={`Reset two-factor authentication for ${user.username}`}
@@ -1013,6 +1025,9 @@ const UsersTab = () => {
 					isLoading={updateUserMutation.isPending}
 					onUnlinkOidc={unlinkOidcMutation.mutateAsync}
 					isUnlinkingOidc={unlinkOidcMutation.isPending}
+					canUnlinkDiscord={outranksUser(roles, currentUser, editingUser)}
+					onUnlinkDiscord={unlinkDiscordMutation.mutateAsync}
+					isUnlinkingDiscord={unlinkDiscordMutation.isPending}
 					canUnlinkPortal={
 						currentUser?.role === "superadmin" &&
 						currentUser?.id !== editingUser.id
@@ -1447,6 +1462,9 @@ const EditUserModal = ({
 	isLoading,
 	onUnlinkOidc,
 	isUnlinkingOidc,
+	canUnlinkDiscord,
+	onUnlinkDiscord,
+	isUnlinkingDiscord,
 	canUnlinkPortal,
 	onUnlinkPortal,
 	isUnlinkingPortal,
@@ -1607,6 +1625,28 @@ const EditUserModal = ({
 			toast.success(`SSO identity unlinked from "${user.username}"`);
 		} catch (err) {
 			toast.error(err.response?.data?.error || "Failed to unlink SSO identity");
+		}
+	};
+
+	const handleUnlinkDiscord = async () => {
+		const mayRelinkByEmail = !user.oidc_linked && !user.portal_linked;
+		const confirmed = await confirm({
+			title: "Unlink Discord",
+			subtitle: null,
+			message: `Unlink "${user.username}" from their Discord account? This signs them out everywhere and removes their remembered devices, AI assistant connections and calendar feeds. They can link Discord again from My Profile.`,
+			warning: `If Discord is this user's only way to sign in, use Reset password on their row to give them another.${
+				mayRelinkByEmail
+					? " Do that before you unlink: an account with no PatchMon password and no two-factor authentication is linked again by the next Discord sign-in with its email address."
+					: ""
+			}`,
+			confirmLabel: "Unlink Discord",
+		});
+		if (!confirmed) return;
+		try {
+			await onUnlinkDiscord(user.id);
+			toast.success(`Discord unlinked from "${user.username}"`);
+		} catch (err) {
+			toast.error(err.response?.data?.error || "Failed to unlink Discord");
 		}
 	};
 
@@ -1784,6 +1824,30 @@ const EditUserModal = ({
 					>
 						{isUnlinkingOidc && <RefreshCw className="h-4 w-4 animate-spin" />}
 						{isUnlinkingOidc ? "Unlinking..." : "Unlink SSO identity"}
+					</button>
+				</div>
+			)}
+
+			{canUnlinkDiscord && user.discord_linked && (
+				<div className="border-t border-secondary-200 dark:border-secondary-600 pt-4">
+					<p className="text-sm font-medium text-secondary-700 dark:text-secondary-200">
+						Discord sign-in
+					</p>
+					<p className="mt-1 text-sm text-secondary-500 dark:text-secondary-400">
+						Linked to a Discord account. Resetting the user's password does not
+						remove it. Unlink it if the Discord account is not theirs or may be
+						compromised.
+					</p>
+					<button
+						type="button"
+						onClick={handleUnlinkDiscord}
+						disabled={isUnlinkingDiscord}
+						className="btn-danger mt-3 inline-flex items-center gap-2 min-h-[44px] md:min-h-0"
+					>
+						{isUnlinkingDiscord && (
+							<RefreshCw className="h-4 w-4 animate-spin" />
+						)}
+						{isUnlinkingDiscord ? "Unlinking..." : "Unlink Discord"}
 					</button>
 				</div>
 			)}

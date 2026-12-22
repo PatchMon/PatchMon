@@ -179,3 +179,55 @@ func TestLinkingDiscordStartsWhereDiscordComesBack(t *testing.T) {
 		t.Error(to)
 	}
 }
+
+func TestAdminUnlinksDiscord(t *testing.T) {
+	t.Setenv("PASSWORD_RATE_LIMIT_MAX", "1000")
+	for name, o := range map[string]signInRigOptions{"contexts": {contexts: true, link: "off"}, "self-hosted": {link: "off"}} {
+		t.Run(name, func(t *testing.T) {
+			r := newSignInRig(t, o)
+			_, admin := r.signedIn(account{name: "boss", role: "admin"})
+			unlink := func(b *browser, id string) int {
+				t.Helper()
+				return b.do(http.MethodPost, "/api/v1/auth/admin/users/"+id+"/unlink-discord", nil).Code
+			}
+			t.Run("needs can_manage_users", func(t *testing.T) {
+				id := r.account(account{name: "target", discord: "80"})
+				_, b := r.signedIn(account{name: "member"})
+				if code := unlink(b, id); code != http.StatusForbidden || r.discordOf(id) != "80" {
+					t.Errorf("member: %d, linked %q", code, r.discordOf(id))
+				}
+				if code := unlink(r.browser("d9"), id); code != http.StatusUnauthorized || r.discordOf(id) != "80" {
+					t.Errorf("signed out: %d, linked %q", code, r.discordOf(id))
+				}
+			})
+			t.Run("the Discord account no longer signs in", func(t *testing.T) {
+				id := r.account(account{name: "taken", discord: "81"})
+				b := r.browser("d2")
+				if rec := b.discord("81", "elsewhere@example.test"); !isSignedIn(rec) {
+					t.Fatalf("before: %d %s", rec.Code, rec.Header().Get("Location"))
+				}
+				if code := unlink(admin, id); code != http.StatusOK || r.discordOf(id) != "" || r.live(id) != "0" {
+					t.Fatalf("unlink: %d, linked %q, %s live sessions", code, r.discordOf(id), r.live(id))
+				}
+				if rec := b.do(http.MethodGet, "/api/v1/auth/profile", nil); rec.Code != http.StatusUnauthorized {
+					t.Errorf("open session: %d", rec.Code)
+				}
+				if rec := r.browser("d2").discord("81", "taken@example.test"); isSignedIn(rec) || r.discordOf(id) != "" {
+					t.Errorf("after: signed in %v, linked %q", isSignedIn(rec), r.discordOf(id))
+				}
+			})
+			t.Run("a link waiting on Discord does not complete", func(t *testing.T) {
+				id, b := r.signedIn(account{name: "waiting"})
+				state := b.startLink(withPassword)
+				r.exec(`UPDATE users SET discord_id = '82' WHERE id = $1`, id)
+				if code := unlink(admin, id); code != http.StatusOK {
+					t.Fatalf("unlink: %d", code)
+				}
+				r.discord.as("83", "elsewhere@example.test")
+				if to := b.backFromDiscord(state); to != discordFailedPage+"&error=session_ended" || r.discordOf(id) != "" {
+					t.Errorf("%s, linked %q", to, r.discordOf(id))
+				}
+			})
+		})
+	}
+}

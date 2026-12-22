@@ -17,6 +17,8 @@ var (
 	ErrDiscordLinked = errors.New("user already has a Discord sign-in")
 	// ErrDiscordTaken means another user has this Discord account.
 	ErrDiscordTaken = errors.New("that Discord account belongs to another user")
+	// ErrDiscordNotLinked means the user has no Discord sign-in.
+	ErrDiscordNotLinked = errors.New("user has no Discord sign-in")
 )
 
 // LinkDiscord links Discord for the user of a session that is still live, and never replaces a linked one.
@@ -55,4 +57,25 @@ func (s *UsersStore) LinkDiscord(ctx context.Context, userID, sessionID, discord
 		return err
 	}
 	return tx.Commit(ctx)
+}
+
+// ClearDiscordLinkRevoking removes a user's Discord sign-in, applies a revocation and writes audit with the previous Discord ID, in one transaction.
+func (s *UsersStore) ClearDiscordLinkRevoking(ctx context.Context, userID string, a AccessRevocation, audit AuditEntry) (string, error) {
+	var previousID string
+	err := s.revoking(ctx, userID, a, func(q *db.Queries) error {
+		u, err := q.GetUserByID(ctx, userID)
+		if err != nil {
+			return err
+		}
+		if u.DiscordID == nil {
+			return ErrDiscordNotLinked
+		}
+		previousID = *u.DiscordID
+		if err := q.UpdateUserDiscordUnlink(ctx, userID); err != nil {
+			return err
+		}
+		audit.Metadata = map[string]any{"previous_discord_id": previousID}
+		return insertAuditLog(ctx, q, audit)
+	})
+	return previousID, err
 }
