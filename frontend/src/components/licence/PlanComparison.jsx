@@ -61,7 +61,7 @@ export const PLAN_ROWS = [
 		cells: {
 			community: "Locked",
 			registered: "Locked",
-			pro: "With Priority Support",
+			pro: "Sold separately, needs Priority Support",
 		},
 	},
 	{

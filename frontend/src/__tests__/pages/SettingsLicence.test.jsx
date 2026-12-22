@@ -208,7 +208,7 @@ describe("SettingsLicence states", () => {
 			"Support",
 			"Unlocked on 25 hosts, 1 scan a day",
 			"Packs of 10 hosts, unlimited scans",
-			"With Priority Support",
+			"Sold separately, needs Priority Support",
 			"Standard or Priority",
 		]) {
 			expect(screen.getAllByText(text).length).toBeGreaterThan(0);
