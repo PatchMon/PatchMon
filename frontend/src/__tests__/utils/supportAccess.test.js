@@ -58,6 +58,12 @@ describe("supportAccess", () => {
 			INCLUDED,
 		],
 		["Cloud, no plan", { cloud: true }, "standard", INCLUDED],
+		[
+			"Cloud trial",
+			{ ...paid, trial: true },
+			"community",
+			"Unlimited support tickets",
+		],
 	])("opens %s", (_name, plan, tier, text) => {
 		expect(supportAccess(plan, tier)).toEqual({ open: true, text });
 	});
