@@ -246,3 +246,13 @@ func TestAdminUnlinksDiscord(t *testing.T) {
 		})
 	}
 }
+
+func TestOvertakenDiscordSignInLeavesTheProfile(t *testing.T) {
+	r := newSignInRig(t, signInRigOptions{contexts: true, link: "off"})
+	id := r.account(account{name: "overtaken", discord: "93"})
+	r.midway(id, `UPDATE users SET discord_id = NULL, discord_username = NULL, discord_avatar = NULL, discord_linked_at = NULL WHERE id = $1`, nil,
+		func() *httptest.ResponseRecorder { return r.browser("d3").discord("93", "elsewhere@example.test") })
+	if got := r.value(`SELECT concat_ws(' ', discord_id, discord_username, discord_avatar, last_login) FROM users WHERE id = $1`, id); got != "" {
+		t.Errorf("written back: %q", got)
+	}
+}

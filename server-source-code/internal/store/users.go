@@ -394,11 +394,12 @@ func (s *UsersStore) UpdateDiscordUnlink(ctx context.Context, userID string) err
 	return d.Queries.UpdateUserDiscordUnlink(ctx, userID)
 }
 
-// UpdateDiscordProfile updates last_login and Discord profile fields for a user.
-func (s *UsersStore) UpdateDiscordProfile(ctx context.Context, userID string, lastLogin time.Time, username string, avatar *string) error {
+// UpdateDiscordProfile updates last_login and Discord profile fields for a user who still has that Discord account linked.
+func (s *UsersStore) UpdateDiscordProfile(ctx context.Context, userID, discordID string, lastLogin time.Time, username string, avatar *string) error {
 	d := s.db.DB(ctx)
 	return d.Queries.UpdateUserDiscordProfile(ctx, db.UpdateUserDiscordProfileParams{
 		ID:              userID,
+		DiscordID:       &discordID,
 		LastLogin:       pgtime.From(lastLogin),
 		DiscordUsername: &username,
 		DiscordAvatar:   avatar,

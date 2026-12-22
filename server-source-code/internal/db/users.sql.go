@@ -1404,7 +1404,7 @@ func (q *Queries) UpdateUserAdminFields(ctx context.Context, arg UpdateUserAdmin
 const updateUserDiscordProfile = `-- name: UpdateUserDiscordProfile :exec
 UPDATE users SET
     last_login = $1, discord_username = $2, discord_avatar = $3, updated_at = NOW()
-WHERE id = $4
+WHERE id = $4 AND discord_id = $5
 `
 
 type UpdateUserDiscordProfileParams struct {
@@ -1412,6 +1412,7 @@ type UpdateUserDiscordProfileParams struct {
 	DiscordUsername *string          `json:"discord_username"`
 	DiscordAvatar   *string          `json:"discord_avatar"`
 	ID              string           `json:"id"`
+	DiscordID       *string          `json:"discord_id"`
 }
 
 func (q *Queries) UpdateUserDiscordProfile(ctx context.Context, arg UpdateUserDiscordProfileParams) error {
@@ -1420,6 +1421,7 @@ func (q *Queries) UpdateUserDiscordProfile(ctx context.Context, arg UpdateUserDi
 		arg.DiscordUsername,
 		arg.DiscordAvatar,
 		arg.ID,
+		arg.DiscordID,
 	)
 	return err
 }
