@@ -4,6 +4,7 @@ import {
 	useCallback,
 	useContext,
 	useEffect,
+	useRef,
 	useState,
 } from "react";
 import { flushSync } from "react-dom";
@@ -21,6 +22,8 @@ import {
 	registerPrefetchUser,
 } from "../utils/routePrefetch";
 import { fetchWithSessionRefresh } from "../utils/sessionRefresh";
+import { userIdIn } from "../utils/storedUser";
+import { clearTicketDrafts, stopSends } from "../utils/ticketDrafts";
 
 // Development-only logging to prevent error details exposure in production
 const isDev = import.meta.env.DEV;
@@ -31,14 +34,6 @@ export const AuthContext = createContext();
 
 const needsAccountSetup = (u) =>
 	!!(u?.tfa_enrolment_required || u?.password_change_required);
-
-const storedUserId = (json) => {
-	try {
-		return JSON.parse(json)?.id ?? null;
-	} catch {
-		return null;
-	}
-};
 
 export const useAuth = () => {
 	const context = useContext(AuthContext);
@@ -80,6 +75,14 @@ export const AuthProvider = ({ children }) => {
 	}, [permissions]);
 
 	const userId = user?.id;
+	const lastUserId = useRef(null);
+	useEffect(() => {
+		if (!userId) return;
+		if (lastUserId.current && lastUserId.current !== userId) {
+			clearTicketDrafts();
+		}
+		lastUserId.current = userId;
+	}, [userId]);
 	useEffect(() => {
 		if (!userId) return undefined;
 		registerPrefetchUser(userId);
@@ -90,20 +93,6 @@ export const AuthProvider = ({ children }) => {
 			});
 		};
 	}, [userId, queryClient]);
-
-	// Another tab signing in as somebody else changes this tab's session cookie too.
-	useEffect(() => {
-		const onStorage = (event) => {
-			if (
-				event.key === "user" &&
-				storedUserId(event.newValue) !== storedUserId(event.oldValue)
-			) {
-				queryClient.resetQueries({ queryKey: ACCOUNT_LINK_QUERY_KEY });
-			}
-		};
-		window.addEventListener("storage", onStorage);
-		return () => window.removeEventListener("storage", onStorage);
-	}, [queryClient]);
 
 	// Define functions first
 	const fetchPermissions = useCallback(async (authToken) => {
@@ -187,6 +176,7 @@ export const AuthProvider = ({ children }) => {
 			setTenant({ modules: "*", host: "", slug: "", multi_context: false });
 			queryClient.removeQueries({ queryKey: LICENSE_QUERY_KEY });
 			clearAccountLinkMarker();
+			stopSends();
 			localStorage.removeItem("token");
 			localStorage.removeItem("user");
 			setAuthPhase((phase) =>
@@ -356,6 +346,30 @@ export const AuthProvider = ({ children }) => {
 		return null;
 	}, [fetchPermissions, fetchTenantContext]);
 
+	const userChanged = useCallback(() => {
+		clearTicketDrafts();
+		queryClient.resetQueries({ queryKey: ACCOUNT_LINK_QUERY_KEY });
+		return refetchUser();
+	}, [queryClient, refetchUser]);
+
+	// Another tab signing in as somebody else changes this tab's session cookie too.
+	useEffect(() => {
+		const onStorage = (event) => {
+			if (event.key !== "user") return;
+			const next = userIdIn(event.newValue);
+			if (next !== userIdIn(event.oldValue)) {
+				queryClient.resetQueries({ queryKey: ACCOUNT_LINK_QUERY_KEY });
+			}
+			// After an expiry nobody is signed in here, but the drafts still belong to the last user.
+			const known = userId ?? lastUserId.current;
+			if (!next || !known || next === known) return;
+			if (userId) userChanged();
+			else clearTicketDrafts();
+		};
+		window.addEventListener("storage", onStorage);
+		return () => window.removeEventListener("storage", onStorage);
+	}, [queryClient, userChanged, userId]);
+
 	const login = async (username, password) => {
 		try {
 			// Get or generate device ID for TFA remember-me
@@ -492,6 +506,7 @@ export const AuthProvider = ({ children }) => {
 
 	const logout = async () => {
 		try {
+			clearTicketDrafts();
 			sessionStorage.setItem("explicit_logout", "true");
 			// Logout via API - server will clear httpOnly cookies
 			await fetch("/api/v1/auth/logout", {
@@ -505,6 +520,7 @@ export const AuthProvider = ({ children }) => {
 		} catch (error) {
 			console.error("Logout error:", error);
 		} finally {
+			clearTicketDrafts();
 			setToken(null);
 			setUser(null);
 			setPermissions(null);
@@ -1041,6 +1057,7 @@ export const AuthProvider = ({ children }) => {
 		setBackupPasswordReminder,
 		refreshPermissions,
 		refetchUser,
+		userChanged,
 		setAuthState,
 		completeFirstTimeWizard,
 		refreshAccountSetup,

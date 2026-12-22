@@ -28,10 +28,14 @@ export const internalLinkTarget = (event, location = window.location) => {
 export const useUnsavedChangesGuard = (
 	active,
 	message = "This policy has changes that are not saved.",
+	{
+		title = "Leave without saving?",
+		confirmLabel = "Leave without saving",
+	} = {},
 ) => {
 	const confirm = useConfirm();
-	const latest = useRef({ confirm, message });
-	latest.current = { confirm, message };
+	const latest = useRef({ confirm, message, title, confirmLabel });
+	latest.current = { confirm, message, title, confirmLabel };
 
 	useEffect(() => {
 		if (!active) return undefined;
@@ -43,10 +47,10 @@ export const useUnsavedChangesGuard = (
 			event.preventDefault();
 			event.stopPropagation();
 			const leave = await latest.current.confirm({
-				title: "Leave without saving?",
+				title: latest.current.title,
 				subtitle: null,
 				message: latest.current.message,
-				confirmLabel: "Leave without saving",
+				confirmLabel: latest.current.confirmLabel,
 				cancelLabel: "Keep editing",
 			});
 			if (leave && anchor.isConnected) {

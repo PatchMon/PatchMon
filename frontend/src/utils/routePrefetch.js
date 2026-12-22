@@ -112,13 +112,14 @@ const licencePrefetch = (qc) => [
 		: []),
 ];
 
+const accountLinkPrefetch = (qc) =>
+	userId && qc.getQueryData(licenseEntitlementsQuery.queryKey)?.cloud === true
+		? [qc.prefetchQuery(accountLinkStatusQuery(userId))]
+		: [];
+
 const billingPrefetch = (qc) => [
 	...licencePrefetch(qc),
-	...(userId &&
-	permissions?.can_manage_billing === true &&
-	qc.getQueryData(licenseEntitlementsQuery.queryKey)?.cloud === true
-		? [qc.prefetchQuery(accountLinkStatusQuery(userId))]
-		: []),
+	...(permissions?.can_manage_billing === true ? accountLinkPrefetch(qc) : []),
 ];
 
 const pagePrefetchers = {
@@ -156,6 +157,7 @@ const pagePrefetchers = {
 	"/settings/support": (qc) => [
 		...licencePrefetch(qc),
 		qc.prefetchQuery(licenseSupportQuery),
+		...(permissions?.can_use_support === true ? accountLinkPrefetch(qc) : []),
 	],
 };
 

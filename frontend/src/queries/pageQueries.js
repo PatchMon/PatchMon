@@ -7,6 +7,7 @@ import {
 	hostGroupsAPI,
 	licenseAPI,
 	readOnlyHostsAPI,
+	supportTicketsAPI,
 	userPreferencesAPI,
 } from "../utils/api";
 import { calendarAPI, calendarKeys } from "../utils/calendarApi";
@@ -15,6 +16,7 @@ import { ACCOUNT_LINK_QUERY_KEY } from "../utils/license";
 import { fetchMcpStatus, mcpAPI, mcpKeys } from "../utils/mcpApi";
 import { patchingAPI } from "../utils/patchingApi";
 import { coordinationAPI, policiesAPI, policyKeys } from "../utils/policiesApi";
+import { supportRefusal, withArrival } from "../utils/supportTickets";
 import { vulnAPI, vulnKeys } from "../utils/vulnApi";
 
 export const licenseEntitlementsQuery = {
@@ -62,6 +64,50 @@ export const accountLinkBillingQuery = (userId, connectedAs, page) => ({
 			},
 		),
 	staleTime: (query) => (query.state.data?.refusal ? 0 : 60 * 1000),
+	retry: false,
+});
+
+const orSupportRefusal = (error) => {
+	const refusal = supportRefusal(error);
+	if (refusal) return { refusal };
+	throw error;
+};
+
+const staleUnlessRefused = (query) =>
+	query.state.data?.refusal ? 0 : 60 * 1000;
+
+export const supportCoverQuery = (userId) => ({
+	queryKey: [...ACCOUNT_LINK_QUERY_KEY, userId, "cover"],
+	queryFn: () => supportTicketsAPI.getCover().then(withArrival),
+	retry: false,
+});
+
+export const supportTicketsQuery = (userId, connectedAs, state, page) => ({
+	queryKey: [
+		...ACCOUNT_LINK_QUERY_KEY,
+		userId,
+		"tickets",
+		connectedAs,
+		state,
+		page,
+	],
+	queryFn: () =>
+		supportTicketsAPI.list({ state, page }).then(withArrival, orSupportRefusal),
+	staleTime: staleUnlessRefused,
+	retry: false,
+});
+
+export const supportTicketQuery = (userId, connectedAs, reference) => ({
+	queryKey: [
+		...ACCOUNT_LINK_QUERY_KEY,
+		userId,
+		"ticket",
+		connectedAs,
+		reference,
+	],
+	queryFn: () =>
+		supportTicketsAPI.get(reference).then((res) => res.data, orSupportRefusal),
+	staleTime: 0,
 	retry: false,
 });
 

@@ -22,6 +22,7 @@ import {
 const auth = vi.hoisted(() => ({ permissions: [], user: null }));
 const settings = vi.hoisted(() => ({ value: {} }));
 
+vi.mock("../../contexts/ConfirmContext", () => ({ useConfirm: () => vi.fn() }));
 vi.mock("../../contexts/AuthContext", () => ({
 	useAuth: () => ({
 		user: auth.user,
@@ -667,6 +668,26 @@ describe("link states", () => {
 		renderPage();
 		await settle(accountLinkAPI.getStatus);
 		expectOnlyPartA();
+	});
+
+	it.each([
+		["not linked", { status: "none", as: null, scopes: [] }],
+		["linked without billing", { scopes: ["plan"] }],
+		["ended", { status: "reconnect", scopes: [] }],
+	])("offers Connect only when it can add billing: %s", async (_name, me) => {
+		const answer = (missing) => ({
+			data: status({ me: { ...me, can_connect: true, missing } }),
+		});
+		accountLinkAPI.getStatus.mockResolvedValue(answer(["tickets"]));
+		const client = renderPage();
+		await settle(accountLinkAPI.getStatus);
+		expect(screen.queryByRole("button", CONNECT)).toBeNull();
+		expectPartA();
+		for (const missing of [["billing"], undefined]) {
+			accountLinkAPI.getStatus.mockResolvedValue(answer(missing));
+			await client.refetchQueries({ queryKey: LICENSE_QUERY_KEY });
+			expect(await screen.findByRole("button", CONNECT)).toBeEnabled();
+		}
 	});
 
 	it("offers Connect next to Add packs on Cloud Free", async () => {

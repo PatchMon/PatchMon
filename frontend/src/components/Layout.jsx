@@ -47,6 +47,7 @@ import SidebarContext from "../contexts/SidebarContext";
 import { useTheme } from "../contexts/ThemeContext";
 import { useUpdateNotification } from "../contexts/UpdateNotificationContext";
 import { useCurrentItemInView } from "../hooks/useCurrentItemInView";
+import { useLeaveUnsent } from "../hooks/useLeaveUnsent";
 import { useGlobalRefresh } from "../hooks/usePageRefresh";
 import { useSlidingIndicator } from "../hooks/useSlidingIndicator";
 import { alertsAPI, dashboardAPI, settingsAPI, versionAPI } from "../utils/api";
@@ -240,6 +241,7 @@ const Layout = ({ children }) => {
 	const [expandedNav, setExpandedNav] = useState(null);
 	const location = useLocation();
 	const navigate = useNavigate();
+	const mayLeave = useLeaveUnsent();
 	const {
 		user,
 		logout,
@@ -1017,7 +1019,7 @@ const Layout = ({ children }) => {
 	};
 
 	const handleLogout = async () => {
-		await logout();
+		if (await mayLeave()) await logout();
 	};
 
 	// Short format for navigation area

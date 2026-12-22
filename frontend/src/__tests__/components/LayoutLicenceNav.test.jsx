@@ -1,18 +1,29 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, within } from "@testing-library/react";
+import {
+	fireEvent,
+	render,
+	screen,
+	waitFor,
+	within,
+} from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { clearTicketDrafts, writeDraft } from "../../utils/ticketDrafts";
 
 const auth = vi.hoisted(() => ({ permissions: [], entitlements: undefined }));
 const publicSettings = vi.hoisted(() => ({ value: {} }));
+const mocks = vi.hoisted(() => ({ confirm: vi.fn(), logout: vi.fn() }));
 const status = vi.hoisted(() => ({ value: null }));
 
+vi.mock("../../contexts/ConfirmContext", () => ({
+	useConfirm: () => mocks.confirm,
+}));
 vi.mock("../../contexts/AuthContext", () => {
 	const has = (p) => auth.permissions.includes(p);
 	return {
 		useAuth: () => ({
 			user: { id: "u1", username: "admin", role: "admin" },
-			logout: vi.fn(),
+			logout: mocks.logout,
 			entitlements: auth.entitlements,
 			hasPermission: has,
 			hasModule: () => true,
@@ -233,6 +244,32 @@ describe("Licence in the main menu", { timeout: 30000 }, () => {
 			"href",
 			"/settings/support",
 		);
+	});
+
+	it("asks before signing out drops an unsent ticket", async () => {
+		auth.permissions = ["can_view_dashboard"];
+		writeDraft("d", { content: { subject: "Unsent", files: [] } });
+		try {
+			renderAt("/");
+			const [signOut] = await screen.findAllByTitle("Sign out", {}, FIND);
+			mocks.confirm.mockResolvedValue(false);
+			fireEvent.click(signOut);
+			await waitFor(() =>
+				expect(mocks.confirm).toHaveBeenCalledWith(
+					expect.objectContaining({ title: "Leave without sending?" }),
+				),
+			);
+			expect(mocks.logout).not.toHaveBeenCalled();
+			mocks.confirm.mockResolvedValue(true);
+			fireEvent.click(signOut);
+			await waitFor(() => expect(mocks.logout).toHaveBeenCalledTimes(1));
+		} finally {
+			clearTicketDrafts();
+		}
+		mocks.confirm.mockClear();
+		fireEvent.click(screen.getAllByTitle("Sign out")[0]);
+		await waitFor(() => expect(mocks.logout).toHaveBeenCalledTimes(2));
+		expect(mocks.confirm).not.toHaveBeenCalled();
 	});
 
 	it("is not shown when Settings is not shown", async () => {

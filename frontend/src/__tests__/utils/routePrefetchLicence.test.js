@@ -57,6 +57,15 @@ describe("licence, billing and support prefetch", () => {
 		).toEqual(["license/entitlements"]);
 	});
 
+	it("asks for the account link on Support only on Cloud", () => {
+		getQueryData.mockReturnValue({ cloud: true });
+		expect(prefetched("/settings/support", { can_use_support: true })).toEqual([
+			"license/account-link/u1/status",
+			"license/entitlements",
+			"license/support",
+		]);
+	});
+
 	it("loads the support tier for Support", () => {
 		expect(prefetched("/settings/support", { can_use_support: true })).toEqual([
 			"license/entitlements",

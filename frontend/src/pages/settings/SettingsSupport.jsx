@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { BookOpen, ExternalLink, LifeBuoy, Lock } from "lucide-react";
+import { BookOpen, ExternalLink } from "lucide-react";
 import { Link } from "react-router-dom";
 import { useCommunityLinks } from "../../components/CommunityLinks";
 import DiscordIcon from "../../components/DiscordIcon";
@@ -10,9 +10,12 @@ import {
 import PlanPageTitle from "../../components/licence/PlanPageTitle";
 import PortalButton from "../../components/licence/PortalButton";
 import PurchaseWait from "../../components/licence/PurchaseWait";
+import SupportTickets from "../../components/support/SupportTickets";
+import { LockedCard } from "../../components/support/TicketsCard";
 import { useLicenceAccount } from "../../hooks/useLicenceAccount";
 import { usePurchaseWait } from "../../hooks/usePurchaseWait";
 import { licenseSupportQuery } from "../../queries/pageQueries";
+import { portalBaseURL } from "../../utils/licenceSignup";
 import { licenseErrorMessage } from "../../utils/license";
 import { supportAccess, supportPlanLabel } from "../../utils/supportAccess";
 
@@ -73,42 +76,6 @@ const HelpLinks = () => {
 	);
 };
 
-const OpenCard = ({ access, href }) => (
-	<div className="card p-4 sm:p-6 flex flex-col gap-4">
-		<h2 className="flex items-center gap-2 text-lg font-medium text-secondary-900 dark:text-white">
-			<LifeBuoy
-				className="h-5 w-5 text-primary-600 dark:text-primary-400"
-				aria-hidden="true"
-			/>
-			Support tickets
-		</h2>
-		<div className="text-sm text-secondary-700 dark:text-secondary-200">
-			<p className="font-medium">{access.text}</p>
-			<p>Tickets are raised in the PatchMon portal.</p>
-		</div>
-		<PortalButton href={href} primary>
-			Raise a request
-		</PortalButton>
-	</div>
-);
-
-const LockedCard = ({ text, children }) => (
-	<div
-		data-testid="support-locked"
-		className="card border border-dashed border-secondary-300 p-4 sm:p-6 flex flex-col gap-4 dark:border-secondary-500"
-	>
-		<div className="flex flex-wrap items-center gap-2">
-			<h2 className="flex items-center gap-2 text-lg font-medium text-secondary-500 dark:text-secondary-300">
-				<Lock className="h-5 w-5" aria-hidden="true" />
-				Support tickets
-			</h2>
-			<span className="badge-secondary">Locked</span>
-		</div>
-		<p className="text-sm text-secondary-700 dark:text-secondary-200">{text}</p>
-		{children}
-	</div>
-);
-
 const SettingsSupport = () => {
 	const account = useLicenceAccount();
 	const wait = usePurchaseWait();
@@ -157,22 +124,34 @@ const SettingsSupport = () => {
 			{ ...entitlements, cloud: account.cloud },
 			supportQuery.data.support_tier,
 		);
-		if (access.open) {
-			return <OpenCard access={access} href={linkTo("raiseRequest")} />;
+		const canBuy = account.canManageLicence || account.canManageBilling;
+		const lockedCard = (text) =>
+			canBuy ? (
+				<LockedCard text={text}>
+					<PortalButton
+						href={linkTo("supportPlans")}
+						onClick={account.unregistered ? undefined : wait.start}
+						primary
+					>
+						{supportPlanLabel(entitlements)}
+					</PortalButton>
+				</LockedCard>
+			) : (
+				<LockedCard text={`${text} Ask your admin to add support.`} />
+			);
+		if (!access.open) {
+			return lockedCard("Raising a ticket needs a support plan.");
 		}
-		const text = "Raising a ticket needs a support plan.";
-		return account.canManageLicence || account.canManageBilling ? (
-			<LockedCard text={text}>
-				<PortalButton
-					href={linkTo("supportPlans")}
-					onClick={account.unregistered ? undefined : wait.start}
-					primary
-				>
-					{supportPlanLabel(entitlements)}
-				</PortalButton>
-			</LockedCard>
-		) : (
-			<LockedCard text={`${text} Ask your admin to add support.`} />
+		return (
+			<SupportTickets
+				enabled={account.cloud && account.canUseSupport}
+				access={access}
+				raiseHref={linkTo("raiseRequest")}
+				portalHref={portalBaseURL(account.settings)}
+				plansHref={canBuy ? linkTo("supportPlans") : null}
+				onPlans={wait.start}
+				lockedCard={lockedCard("Your plan does not include support tickets.")}
+			/>
 		);
 	};
 

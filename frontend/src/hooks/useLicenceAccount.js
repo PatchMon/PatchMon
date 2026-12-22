@@ -21,6 +21,7 @@ export const useLicenceAccount = () => {
 	} = useSettings();
 	const canManageLicence = hasPermission("can_manage_license");
 	const canManageBilling = hasPermission("can_manage_billing");
+	const canUseSupport = hasPermission("can_use_support");
 	const entitlementsQuery = useQuery(licenseEntitlementsQuery);
 	const statusQuery = useQuery({
 		...licenseStatusQuery,
@@ -54,6 +55,7 @@ export const useLicenceAccount = () => {
 		trialCanBuy: !cloud && (lapsed === "trial" || isRunningTrial(status)),
 		canManageLicence,
 		canManageBilling,
+		canUseSupport,
 		entitlementsQuery,
 		entitlements,
 		statusQuery,
