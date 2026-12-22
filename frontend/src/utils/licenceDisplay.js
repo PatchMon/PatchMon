@@ -110,7 +110,9 @@ const trialEndText = (status, end) => {
 
 export const noticeText = (status, notice) => {
 	if (notice?.code !== "term_ending") return notice?.message;
-	if (!isUsableState(status.state)) return null;
+	if (!isUsableState(status.state) || status.licence?.plan === "community") {
+		return null;
+	}
 	const end = termEndTime(status.licence);
 	if (end === null) return notice.message;
 	if (end <= Date.now()) return null;

@@ -309,6 +309,30 @@ describe("planCells for what the server has now", () => {
 		});
 	});
 
+	it.each([
+		[
+			"pmvas",
+			{
+				cve: "Not included",
+				live: "No",
+				lookups: "None",
+				macos: "Read-only, no patching or new Macs",
+			},
+		],
+		["macos", { cve: "Read-only, no new scans", macos: "Not included" }],
+	])(
+		"does not call %s read-only when the ended licence never had it",
+		(key, cells) => {
+			const modules = ["pmvas", "macos", "msp"].map((k) => ({
+				key: k,
+				state: k === key ? "absent" : "read_only",
+			}));
+			expect(
+				planCells(licensed("pro", { state: "read_only", modules })),
+			).toMatchObject(cells);
+		},
+	);
+
 	it("shows what is left once the licence is read-only, and nothing when it is not valid", () => {
 		expect(planCells(licensed("pro", { state: "read_only" }))).toMatchObject({
 			cve: "Read-only, no new scans",

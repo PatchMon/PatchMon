@@ -459,7 +459,7 @@ On a self-hosted install the page has these parts.
   - **Claim code**: paste or type a claim code from the PatchMon portal and click **Install**. PatchMon shows what the code installs and asks you to confirm, as described below.
 - **Buy PRO** takes you to the PatchMon client portal (see *Getting a licence from the portal* below). Once a licence is installed, this becomes **Manage in portal**, which opens the client portal in a new tab. During a trial, both show.
 
-In the last 30 days of a licence's term, a notice under the status bar gives the end date. For a trial it also says what stops and when: CVE scanning, patching Macs and adding Macs. Results you already have stay readable and nothing is deleted. The server does not move to the free 25 hosts by itself: after the trial, register it for free in the client portal, or buy PRO.
+In the last 30 days of its term, an online licence that does not renew automatically shows a notice with the end date under the status bar. A trial always shows it; Community Registered never does. For a trial the notice also says what stops and when: CVE scanning, patching Macs and adding Macs. Results you already have stay readable and nothing is deleted. The server does not move to the free 25 hosts by itself: after the trial, register it for free in the client portal, or buy PRO.
 
 When the licence is **Read-only** or **Not valid**, the page offers no registration, prices or packs. **Refresh licence now** fetches a renewed online licence, **Apply licence** installs another one, and **Manage in portal** opens the client portal. When the licence's term has ended, there is one more button:
 

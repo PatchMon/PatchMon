@@ -133,11 +133,20 @@ const supportCell = (status) =>
 		status.support_tier,
 	).text ?? "Community support";
 
+const NO_CVE = { cve: "Not included", live: "No", lookups: "None" };
+
 const inactiveCells = (status) => ({
-	cve: "Read-only, no new scans",
-	live: "Off",
-	lookups: "No new lookups",
-	macos: "Read-only, no patching or new Macs",
+	...(moduleState(status, "pmvas") === "absent"
+		? NO_CVE
+		: {
+				cve: "Read-only, no new scans",
+				live: "Off",
+				lookups: "No new lookups",
+			}),
+	macos:
+		moduleState(status, "macos") === "absent"
+			? "Not included"
+			: "Read-only, no patching or new Macs",
 	msp:
 		moduleState(status, "msp") === "read_only" ? "Read-only" : "Not included",
 	support: "Not active",
@@ -182,11 +191,7 @@ export const planCells = (status) => {
 		else if (pool.unlimited) cells.lookups = "No monthly limit";
 	}
 	cells.cve = cveCell(plan, limit("pmvas"), limit("pmvas_scans_day"));
-	if (absent("pmvas")) {
-		cells.cve = "Not included";
-		cells.live = "No";
-		cells.lookups = "None";
-	}
+	if (absent("pmvas")) Object.assign(cells, NO_CVE);
 	if (absent("macos")) cells.macos = "Not included";
 	else if (moduleState(status, "macos") === "active") {
 		cells.macos = macosCell(plan, limit("pmvas"), limit("macos"));

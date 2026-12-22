@@ -54,6 +54,12 @@ describe("noticeText", () => {
 		);
 	});
 
+	it("says nothing about the term of a free licence", () => {
+		expect(
+			noticeText(status({ trial: false }, { plan: "community" }), NOTICE),
+		).toBeNull();
+	});
+
 	it("says nothing once the term has ended or the licence is not active", () => {
 		expect(noticeText(status({ state: "read_only" }), NOTICE)).toBeNull();
 		vi.setSystemTime(new Date("2027-01-04T12:00:00Z"));
