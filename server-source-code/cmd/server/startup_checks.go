@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"io"
 	"log/slog"
 	"strings"
 
@@ -123,4 +124,11 @@ func warnDBPoolUndersized(
 			recommended, cfg.DBConnectionLimit, hosts,
 		),
 	)
+}
+
+// Refusing an unknown argument would stop installs that pass one today from starting.
+func warnIgnoredArgument(args []string, stderr io.Writer) {
+	if len(args) > 0 {
+		_, _ = fmt.Fprintf(stderr, "[warn] ignoring the unknown argument %q and starting the server; the only command is account-link\n", args[0])
+	}
 }
