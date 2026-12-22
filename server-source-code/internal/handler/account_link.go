@@ -32,17 +32,21 @@ type accountLinkService interface {
 	Served(ctx context.Context) bool
 	Unavailable(ctx context.Context) (string, error)
 	Status(ctx context.Context, v accountlink.Viewer) (accountlink.Status, error)
-	Billing(ctx context.Context, userID string, page int) (*accountlink.BillingView, error)
+	Billing(ctx context.Context, who accountlink.Person, page int) (*accountlink.BillingView, error)
 	RecordBillingViewed(ctx context.Context, userID, ip, userAgent string)
 	Cover(ctx context.Context) (*accountlink.CoverView, error)
-	Tickets(ctx context.Context, userID string, q accountlink.TicketQuery) (*accountlink.TicketList, error)
-	Ticket(ctx context.Context, userID, reference string) (*accountlink.TicketDetail, error)
+	Tickets(ctx context.Context, who accountlink.Person, q accountlink.TicketQuery) (*accountlink.TicketList, error)
+	Ticket(ctx context.Context, who accountlink.Person, reference string) (*accountlink.TicketDetail, error)
 	BeginTransfer(ctx context.Context, userID string, interrupt func()) (*accountlink.Transfer, error)
 	CreateTicket(t *accountlink.Transfer, who accountlink.Actor, key string, form *accountlink.Form) (*accountlink.CreatedTicket, error)
 	ReplyToTicket(t *accountlink.Transfer, who accountlink.Actor, reference, key string, form *accountlink.Form) (*accountlink.CreatedReply, error)
-	Attachment(t *accountlink.Transfer, userID, reference, id string) (*accountlink.Attachment, error)
+	Attachment(t *accountlink.Transfer, who accountlink.Person, reference, id string) (*accountlink.Attachment, error)
 	NeedsLink(ctx context.Context, userID string, uses accountlink.Uses) (bool, error)
 	Link(ctx context.Context, req accountlink.LinkRequest) error
+	CheckBrowser(ctx context.Context, userID, cookie string) (accountlink.Person, error)
+	StillKnown(ctx context.Context, who accountlink.Person) error
+	Connect(ctx context.Context, req accountlink.LinkRequest, cookie string) (proof string, err error)
+	ProveAtSignIn(ctx context.Context, userID, contact string) (proof, newKey string, err error)
 }
 
 type accountLinkUsers interface {
@@ -110,6 +114,17 @@ func (h *AccountLinkHandler) RequireServed(next http.Handler) http.Handler {
 	})
 }
 
+// RequireSession refuses a sign-in token without a session: it outlives every reset.
+func (h *AccountLinkHandler) RequireSession(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if sessionID, _ := r.Context().Value(middleware.SessionIDKey).(string); sessionID == "" {
+			linkError(w, http.StatusUnauthorized, "session_ended", "Your session has ended. Sign in again.")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
 func (h *AccountLinkHandler) Status(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	if h.multi && hostctx.TenantHostKey(ctx) == "" {
@@ -122,9 +137,11 @@ func (h *AccountLinkHandler) Status(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	userID, _ := ctx.Value(middleware.UserIDKey).(string)
-	st, err := h.links.Status(ctx, accountlink.Viewer{
-		UserID: userID, Uses: usesOf(p), Licence: p.CanManageLicense, NeedsHTTPS: h.portal != nil && h.portal.insecure(r),
-	})
+	v := accountlink.Viewer{UserID: userID, Uses: usesOf(p), Licence: p.CanManageLicense, NeedsHTTPS: h.portal != nil && h.portal.insecure(r)}
+	if h.links.Served(ctx) {
+		v.Browser, v.MainURL = browserCookie(r, userID), mainURL(ctx)
+	}
+	st, err := h.links.Status(ctx, v)
 	if err != nil {
 		h.unavailable(w, r, err)
 		return
@@ -182,9 +199,8 @@ func validConfirmEmail(v string) bool {
 
 func (h *AccountLinkHandler) CloudStart(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	entry := hostctx.EntryFromContext(ctx)
-	if host := hostctx.RequestHost(ctx); host != "" && !hostctx.SameContextHost(host, entry.Host) {
-		JSON(w, http.StatusConflict, map[string]string{"error": "Open PatchMon at its main address to connect your account.", "code": "use_primary_host", "address": "https://" + entry.Host})
+	if address := mainURL(ctx); address != "" {
+		JSON(w, http.StatusConflict, map[string]string{"error": "Open PatchMon at its main address to connect your account.", "code": "use_primary_host", "address": address})
 		return
 	}
 	if !h.ready(w, r) {
@@ -328,12 +344,13 @@ func (h *AccountLinkHandler) CloudComplete(w http.ResponseWriter, r *http.Reques
 		h.unavailable(w, r, err)
 		return
 	}
-	err = h.links.Link(ctx, accountlink.LinkRequest{UserID: user.ID, Uses: usesOf(p), SessionID: sessionID, Email: user.Email, PortalSubject: user.PortalSubject,
-		Assertion: req.Assertion, IPAddress: requestClientIP(r), UserAgent: truncateForLog(r.UserAgent(), 512)})
+	proof, err := h.links.Connect(ctx, accountlink.LinkRequest{UserID: user.ID, Uses: usesOf(p), SessionID: sessionID, Email: user.Email, PortalSubject: user.PortalSubject,
+		Contact: claims.Subject, Assertion: req.Assertion, IPAddress: requestClientIP(r), UserAgent: truncateForLog(r.UserAgent(), 512)}, browserCookie(r, user.ID))
 	if err != nil {
 		h.linkFailed(w, r, err)
 		return
 	}
+	setBrowserCookie(w, r, user.ID, proof)
 	JSON(w, http.StatusOK, map[string]string{"return_path": pending.ReturnPath})
 }
 
@@ -367,29 +384,24 @@ func (h *AccountLinkHandler) checkPerson(ctx context.Context, user *models.User,
 
 func (h *AccountLinkHandler) Billing(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	reason, err := h.links.Unavailable(ctx)
-	if err != nil {
-		h.unavailable(w, r, err)
+	who, ok := h.knownBrowser(w, r, h.linkFailed)
+	if !ok {
 		return
 	}
-	if reason != "" {
-		linkError(w, http.StatusConflict, reason, accountLinkReasons[reason])
+	page, ok := pageQuery(r, "page", 1, accountlink.MaxBillingPage)
+	if !ok {
+		linkError(w, http.StatusBadRequest, "invalid_request", "Invalid page")
 		return
 	}
-	page := 1
-	if v := r.URL.Query().Get("page"); v != "" {
-		if page, err = strconv.Atoi(v); err != nil || page < 1 || page > accountlink.MaxBillingPage {
-			linkError(w, http.StatusBadRequest, "invalid_request", "Invalid page")
-			return
-		}
-	}
-	userID, _ := ctx.Value(middleware.UserIDKey).(string)
-	v, err := h.links.Billing(ctx, userID, page)
+	v, err := h.links.Billing(ctx, who, page)
 	if err != nil {
 		h.linkFailed(w, r, err)
 		return
 	}
-	h.links.RecordBillingViewed(ctx, userID, requestClientIP(r), truncateForLog(r.UserAgent(), 512))
+	if !h.stillKnown(w, r, who, h.linkFailed) {
+		return
+	}
+	h.links.RecordBillingViewed(ctx, who.UserID, requestClientIP(r), truncateForLog(r.UserAgent(), 512))
 	w.Header().Set("Cache-Control", "no-store")
 	JSON(w, http.StatusOK, v)
 }
@@ -402,6 +414,8 @@ func (h *AccountLinkHandler) linkFailed(w http.ResponseWriter, r *http.Request, 
 		linkError(w, http.StatusUnauthorized, "session_ended", "Your session has ended. Sign in again.")
 	case errors.Is(err, store.ErrAccountLinkUserChanged):
 		linkError(w, http.StatusConflict, "different_person", "Your PatchMon user changed while connecting. Start again.")
+	case errors.Is(err, accountlink.ErrBrowserUnknown):
+		linkError(w, http.StatusForbidden, "browser_unknown", "Show that it is you to see this in this browser.")
 	case errors.Is(err, accountlink.ErrNotLinked):
 		linkError(w, http.StatusConflict, "not_linked", connect)
 	case errors.Is(err, accountlink.ErrReconnect):
@@ -427,45 +441,84 @@ func (h *AccountLinkHandler) linkFailed(w http.ResponseWriter, r *http.Request, 
 	}
 }
 
-// AfterSignIn links the user in the background once a portal sign-in has given them an unrestricted session. It never affects the sign-in.
-func (h *AccountLinkHandler) AfterSignIn(r *http.Request, user *models.User, sessionID, assertion string) {
-	ctx := r.Context()
-	if h == nil || sessionID == "" || assertion == "" || !h.links.Served(ctx) {
+const markLimit = 500 * time.Millisecond
+
+// AfterSignIn runs once a portal sign-in has given the user a session: it marks the browser, so it must come before the answer is
+// written, and links the user in the background when there is an assertion to do it with. It never affects the sign-in.
+func (h *AccountLinkHandler) AfterSignIn(w http.ResponseWriter, r *http.Request, user *models.User, sessionID, contact, assertion string) {
+	if h == nil || sessionID == "" || !h.links.Served(r.Context()) {
 		return
 	}
+	newKey := h.markAtSignIn(w, r, user, sessionID, contact, assertion != "")
+	if assertion == "" {
+		return
+	}
+	ctx := r.Context()
 	req := accountlink.LinkRequest{UserID: user.ID, SessionID: sessionID, Email: user.Email, PortalSubject: user.PortalSubject,
-		Assertion: assertion, IPAddress: requestClientIP(r), UserAgent: truncateForLog(r.UserAgent(), 512)}
-	role := user.Role
+		Contact: contact, BrowserKey: newKey, Assertion: assertion, IPAddress: requestClientIP(r), UserAgent: truncateForLog(r.UserAgent(), 512)}
+	who := *user
 	go func() {
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), accountlink.LinkLimit)
 		defer cancel()
-		defer func() {
-			if p := recover(); p != nil {
-				h.log.Error("account link after sign-in panicked", "host", hostctx.TenantHostKey(ctx), "panic", p)
-			}
-		}()
-		if err := h.linkAfterSignIn(ctx, role, req); err != nil {
+		defer h.recovered(ctx)
+		if err := h.linkAfterSignIn(ctx, &who, req); err != nil {
 			h.warn(ctx, "account link after sign-in failed", err)
 		}
 	}()
 }
 
-func (h *AccountLinkHandler) linkAfterSignIn(ctx context.Context, role string, req accountlink.LinkRequest) error {
-	st, err := h.sessions.GetAuthState(ctx, req.SessionID, req.UserID)
+func (h *AccountLinkHandler) recovered(ctx context.Context) {
+	if p := recover(); p != nil {
+		h.log.Error("account link after sign-in panicked", "host", hostctx.TenantHostKey(ctx), "panic", p)
+	}
+}
+
+// markAtSignIn sets the browser cookie, or leaves the browser unknown when anything goes wrong. newKey is for a link still to be made.
+func (h *AccountLinkHandler) markAtSignIn(w http.ResponseWriter, r *http.Request, user *models.User, sessionID, contact string, linking bool) (newKey string) {
+	ctx, cancel := context.WithTimeout(r.Context(), markLimit)
+	defer cancel()
+	defer h.recovered(ctx)
+	uses, err := h.usesAfterSignIn(ctx, user, sessionID)
 	if err != nil {
+		h.warn(ctx, "browser not remembered at sign-in", err)
+		return ""
+	}
+	if !uses.Billing && !uses.Support {
+		return ""
+	}
+	proof, key, err := h.links.ProveAtSignIn(ctx, user.ID, contact)
+	if errors.Is(err, accountlink.ErrNotLinked) {
+		return ""
+	}
+	if err != nil {
+		h.warn(ctx, "browser not remembered at sign-in", err)
+		return ""
+	}
+	if mainURL(ctx) == "" && (key == "" || linking) {
+		setBrowserCookie(w, r, user.ID, proof)
+	}
+	return key
+}
+
+// usesAfterSignIn returns nothing for a session that still has to set up 2FA or a password.
+func (h *AccountLinkHandler) usesAfterSignIn(ctx context.Context, user *models.User, sessionID string) (accountlink.Uses, error) {
+	st, err := h.sessions.GetAuthState(ctx, sessionID, user.ID)
+	if err != nil || st == nil || st.TfaEnrolmentPending || st.PasswordChangePending {
+		return accountlink.Uses{}, err
+	}
+	p, err := h.permissions.GetByRole(ctx, user.Role)
+	if err != nil {
+		return accountlink.Uses{}, err
+	}
+	return usesOf(p), nil
+}
+
+func (h *AccountLinkHandler) linkAfterSignIn(ctx context.Context, user *models.User, req accountlink.LinkRequest) error {
+	uses, err := h.usesAfterSignIn(ctx, user, req.SessionID)
+	if err != nil || (!uses.Billing && !uses.Support) {
 		return err
 	}
-	if st == nil || st.TfaEnrolmentPending || st.PasswordChangePending {
-		return nil
-	}
-	p, err := h.permissions.GetByRole(ctx, role)
-	if err != nil {
-		return err
-	}
-	req.Uses = usesOf(p)
-	if !req.Uses.Billing && !req.Uses.Support {
-		return nil
-	}
+	req.Uses = uses
 	needed, err := h.links.NeedsLink(ctx, req.UserID, req.Uses)
 	if err != nil || !needed {
 		return err

@@ -70,8 +70,13 @@ func (f *linkFixture) register(clientID string) {
 }
 
 func (f *linkFixture) save(refresh string) error {
+	_, err := f.saveAs("contact:1", "k-"+refresh, refresh)
+	return err
+}
+
+func (f *linkFixture) saveAs(contact, key, refresh string) (string, error) {
 	return f.links.SaveLink(context.Background(), AccountLinkUser{
-		UserID: f.user.ID, ClientID: "pml_one", GrantID: "gr_1", ContactEmail: "ana@example.com",
+		UserID: f.user.ID, ClientID: "pml_one", GrantID: "gr_1", ContactEmail: "ana@example.com", ContactSubject: contact, BrowserKey: key,
 		AccountLinkTokens: AccountLinkTokens{Scopes: []string{"plan", "billing"}, AccessTokenEnc: "a", AccessExpiresAt: time.Now().Add(10 * time.Minute), RefreshTokenEnc: refresh, RefreshExpiresAt: time.Now().Add(time.Hour)},
 	}, AccountLinkExpect{SessionID: f.session, Email: f.user.Email, PortalSubject: f.user.PortalSubject}, AuditEntry{Event: "account_link_user_linked", TargetUserID: f.user.ID, Success: true})
 }
@@ -157,6 +162,23 @@ func TestAccountLinkUsersTriggerEndsTheLink(t *testing.T) {
 			f.linkAgain()
 			return done(f.users.LinkOidcByRelinkAllowance(ctx, f.user.ID, "sso-2", "oidc", f.user.Email, nil))
 		}, true},
+		"Discord bound": {func(f *linkFixture) error {
+			return f.users.UpdateDiscordLink(ctx, f.user.ID, "d-1", "ana", nil)
+		}, true},
+		"Discord bound to another account": {func(f *linkFixture) error {
+			if err := f.users.UpdateDiscordLink(ctx, f.user.ID, "d-1", "ana", nil); err != nil {
+				return err
+			}
+			f.linkAgain()
+			return f.users.UpdateDiscordLink(ctx, f.user.ID, "d-2", "ana", nil)
+		}, true},
+		"Discord name change": {func(f *linkFixture) error {
+			if err := f.users.UpdateDiscordLink(ctx, f.user.ID, "d-1", "ana", nil); err != nil {
+				return err
+			}
+			f.linkAgain()
+			return f.users.UpdateDiscordLink(ctx, f.user.ID, "d-1", "ana2", nil)
+		}, false},
 		"email case only": {func(f *linkFixture) error {
 			f.exec(`UPDATE users SET email=UPPER(email) WHERE id=$1`, f.user.ID)
 			return nil
@@ -301,6 +323,36 @@ func TestReplacingALinkQueuesNothing(t *testing.T) {
 	if n := f.count(`SELECT COUNT(*) FROM account_link_outbox`); n != 0 {
 		t.Errorf("queued %d", n)
 	}
+}
+
+func TestSaveLinkKeepsTheBrowserKeyOfTheSameContact(t *testing.T) {
+	ctx := context.Background()
+	f := newLinkFixture(t)
+	step := func(what, contact, key, want string) {
+		t.Helper()
+		got, err := f.saveAs(contact, key, "r1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		l, err := f.links.Link(ctx, f.user.ID)
+		if err != nil || got != want || l.BrowserKey != want || l.ContactSubject != contact {
+			t.Errorf("%s: returned %q, stored %+v, want %q, %v", what, got, l, want, err)
+		}
+	}
+	step("a new link", "contact:1", "k1", "k1")
+	step("the same contact", "contact:1", "k2", "k1")
+	if err := f.links.SetLinkReconnect(ctx, f.user.ID, "gr_1", AuditEntry{Event: "account_link_user_unlinked", Success: true}); err != nil {
+		t.Fatal(err)
+	}
+	step("the same contact after the link ended", "contact:1", "k3", "k1")
+	step("another contact", "contact:2", "k4", "k4")
+	step("the first contact again", "contact:1", "k5", "k5")
+	f.exec(`UPDATE account_link_users SET contact_subject = NULL`)
+	step("a contact nobody wrote down", "contact:1", "k6", "k6")
+	if err := f.links.DeleteLink(ctx, f.user.ID); err != nil {
+		t.Fatal(err)
+	}
+	step("after the link was deleted", "contact:1", "k7", "k7")
 }
 
 func TestNewRegistrationEndsLinksOfTheOldClient(t *testing.T) {

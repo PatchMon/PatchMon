@@ -1043,7 +1043,7 @@ type Querier interface {
 	RotateMCPOAuthRefresh(ctx context.Context, arg RotateMCPOAuthRefreshParams) (int64, error)
 	SaveAccountLinkRefresh(ctx context.Context, arg SaveAccountLinkRefreshParams) (int64, error)
 	SaveAccountLinkRegistration(ctx context.Context, arg SaveAccountLinkRegistrationParams) (int64, error)
-	SaveAccountLinkUser(ctx context.Context, arg SaveAccountLinkUserParams) error
+	SaveAccountLinkUser(ctx context.Context, arg SaveAccountLinkUserParams) (string, error)
 	SaveCalendarBuildState(ctx context.Context, arg SaveCalendarBuildStateParams) error
 	SaveVulnFeedState(ctx context.Context, arg SaveVulnFeedStateParams) error
 	SeatHeldByDeletedMachine(ctx context.Context, machineKey string) (bool, error)

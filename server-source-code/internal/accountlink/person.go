@@ -2,6 +2,7 @@ package accountlink
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"slices"
 	"strings"
@@ -32,7 +33,7 @@ func (s *Service) endLink(ctx context.Context, l *store.AccountLinkUser, reason 
 }
 
 // linkFor returns the user's live link when it covers scope, or says why it cannot be used.
-func (s *Service) linkFor(ctx context.Context, userID, scope string) (*store.AccountLinkUser, string, error) {
+func (s *Service) linkFor(ctx context.Context, who Person, scope string) (*store.AccountLinkUser, string, error) {
 	copied, err := s.checkCopied(ctx)
 	if err != nil {
 		return nil, "", err
@@ -44,12 +45,14 @@ func (s *Service) linkFor(ctx context.Context, userID, scope string) (*store.Acc
 	if err != nil {
 		return nil, "", err
 	}
-	l, err := s.store.Link(ctx, userID)
+	l, err := s.store.Link(ctx, who.UserID)
 	switch {
 	case err != nil:
 		return nil, "", err
 	case l == nil:
 		return nil, "", ErrNotLinked
+	case !who.owns(l):
+		return nil, "", ErrBrowserUnknown
 	case !s.live(srv, l):
 		return nil, "", ErrReconnect
 	case !slices.Contains(l.Scopes, scope):
@@ -60,9 +63,9 @@ func (s *Service) linkFor(ctx context.Context, userID, scope string) (*store.Acc
 }
 
 // asPerson runs a repeatable call with the user's token, proving again or refreshing once when the portal asks for it.
-func asPerson[T any](ctx context.Context, s *Service, userID, scope string, call func(context.Context, string) (T, error)) (T, *personToken, error) {
+func asPerson[T any](ctx context.Context, s *Service, who Person, scope string, call func(context.Context, string) (T, error)) (T, *personToken, error) {
 	var zero T
-	t, err := s.token(ctx, userID, "")
+	t, err := s.token(ctx, who, "")
 	if err != nil {
 		return zero, nil, err
 	}
@@ -77,7 +80,7 @@ func asPerson[T any](ctx context.Context, s *Service, userID, scope string, call
 		v, err = call(ctx, t.access)
 	}
 	if hasCode(err, codeInvalidToken) {
-		if t, err = s.token(ctx, userID, t.access); err != nil {
+		if t, err = s.token(ctx, who, t.access); err != nil {
 			return zero, nil, err
 		}
 		v, err = call(ctx, t.access)
@@ -120,13 +123,15 @@ type personToken struct {
 	link   store.AccountLinkUser
 }
 
-func (s *Service) usable(ctx context.Context, userID, rejected string, margin time.Duration) (*personToken, *store.AccountLinkUser, error) {
-	l, err := s.store.Link(ctx, userID)
+func (s *Service) usable(ctx context.Context, who Person, rejected string, margin time.Duration) (*personToken, *store.AccountLinkUser, error) {
+	l, err := s.store.Link(ctx, who.UserID)
 	switch {
 	case err != nil:
 		return nil, nil, err
 	case l == nil:
 		return nil, nil, ErrNotLinked
+	case !who.owns(l):
+		return nil, nil, ErrBrowserUnknown
 	case l.Status != store.AccountLinkLinked:
 		return nil, nil, ErrReconnect
 	}
@@ -134,7 +139,7 @@ func (s *Service) usable(ctx context.Context, userID, rejected string, margin ti
 	if err != nil {
 		return nil, nil, err
 	}
-	access, err := unseal(s.enc, install, userRow(userID), kindAccess, l.AccessTokenEnc)
+	access, err := unseal(s.enc, install, userRow(who.UserID), kindAccess, l.AccessTokenEnc)
 	if err == nil && access != rejected && s.now().Add(margin).Before(l.AccessExpiresAt) {
 		return &personToken{access: access, link: *l}, l, nil
 	}
@@ -142,27 +147,27 @@ func (s *Service) usable(ctx context.Context, userID, rejected string, margin ti
 }
 
 // token returns an access token for the user, refreshing it when it is about to end or is the rejected one.
-func (s *Service) token(ctx context.Context, userID, rejected string) (*personToken, error) {
-	return s.tokenFor(ctx, userID, rejected, refreshMargin)
+func (s *Service) token(ctx context.Context, who Person, rejected string) (*personToken, error) {
+	return s.tokenFor(ctx, who, rejected, refreshMargin)
 }
 
 // tokenFor is token for a call that needs it to stay valid for margin.
-func (s *Service) tokenFor(ctx context.Context, userID, rejected string, margin time.Duration) (*personToken, error) {
-	t, _, err := s.usable(ctx, userID, rejected, margin)
+func (s *Service) tokenFor(ctx context.Context, who Person, rejected string, margin time.Duration) (*personToken, error) {
+	t, _, err := s.usable(ctx, who, rejected, margin)
 	if err != nil || t != nil {
 		return t, err
 	}
-	work := "refresh|" + margin.String() + "|" + userID
+	work := "refresh|" + margin.String() + "|" + who.work()
 	if rejected != "" {
-		work = "replace|" + userID
+		work = "replace|" + who.work()
 	}
 	return shared(ctx, s, work, waitLimit, func(ctx context.Context) (*personToken, error) {
-		unlock, err := s.lock(ctx, keyLockUser+userID)
+		unlock, err := s.lock(ctx, keyLockUser+who.UserID)
 		if err != nil {
 			return nil, err
 		}
 		defer unlock()
-		t, l, err := s.usable(ctx, userID, rejected, margin)
+		t, l, err := s.usable(ctx, who, rejected, margin)
 		if err != nil || t != nil {
 			return t, err
 		}
@@ -224,7 +229,7 @@ func (s *Service) refresh(ctx context.Context, l *store.AccountLinkUser) (*perso
 	if current == nil || current.GrantID != l.GrantID {
 		s.revokeGrant(ctx, srv, l.UserID, a.RefreshToken)
 	}
-	t, _, err := s.usable(ctx, l.UserID, "", 0)
+	t, _, err := s.usable(ctx, personOf(*l), "", 0)
 	if err == nil && t == nil {
 		err = ErrUnavailable
 	}
@@ -274,14 +279,24 @@ type LinkRequest struct {
 	SessionID     string
 	Email         string
 	PortalSubject *string
-	Assertion     string
-	IPAddress     string
-	UserAgent     string
-	Uses          Uses
+	// Contact is the assertion's subject.
+	Contact   string
+	Assertion string
+	// BrowserKey is the key for a new link; empty means a random one.
+	BrowserKey string
+	IPAddress  string
+	UserAgent  string
+	Uses       Uses
 }
 
 // Link exchanges the assertion and saves the person link. Errors from the store say why nothing was saved; the new grant is then revoked.
 func (s *Service) Link(ctx context.Context, req LinkRequest) error {
+	_, err := s.link(ctx, req)
+	return err
+}
+
+// link leaves a live link of the same contact alone unless it lacks a scope on offer: an exchange ends the grant before it.
+func (s *Service) link(ctx context.Context, req LinkRequest) (browserKey string, err error) {
 	limit := LinkLimit
 	if d, ok := ctx.Deadline(); ok {
 		limit = min(limit, time.Until(d))
@@ -290,13 +305,24 @@ func (s *Service) Link(ctx context.Context, req LinkRequest) error {
 	defer cancel()
 	scopes := s.enabledScopes(ctx, req.Uses)
 	if len(missingScopes(scopes, nil)) == 0 {
-		return ErrUnavailable
+		return "", ErrUnavailable
+	}
+	if req.BrowserKey == "" {
+		req.BrowserKey = rand.Text()
 	}
 	unlock, err := s.lock(ctx, keyLockUser+req.UserID)
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer unlock()
+	l, err := s.liveLink(ctx, req)
+	if err != nil {
+		return "", err
+	}
+	if l != nil && len(missingScopes(scopes, l.Scopes)) == 0 {
+		s.recordBrowser(ctx, req, l.GrantID)
+		return l.BrowserKey, nil
+	}
 	a, srv, err := asServer(ctx, s, func(ctx context.Context, srv *serverLink) (tokenAnswer, error) {
 		return s.client.exchange(ctx, srv.credential, req.Assertion, req.UserID, scopes)
 	})
@@ -309,13 +335,13 @@ func (s *Service) Link(ctx context.Context, req LinkRequest) error {
 		if errors.As(err, &ae) {
 			s.recordRefusal(ctx, audit, ae.Code)
 		}
-		return err
+		return "", err
 	}
 	tokens, err := s.sealTokens(srv.install, req.UserID, a)
 	if err == nil {
 		audit.Metadata = map[string]any{"grant_id": a.GrantID, "scopes": tokens.Scopes}
-		err = s.store.SaveLink(ctx, store.AccountLinkUser{
-			UserID: req.UserID, ClientID: srv.clientID, GrantID: a.GrantID, ContactEmail: a.Account.Contact.Email, AccountLinkTokens: tokens,
+		browserKey, err = s.store.SaveLink(ctx, store.AccountLinkUser{
+			UserID: req.UserID, ClientID: srv.clientID, GrantID: a.GrantID, ContactEmail: a.Account.Contact.Email, ContactSubject: req.Contact, BrowserKey: req.BrowserKey, AccountLinkTokens: tokens,
 		}, store.AccountLinkExpect{SessionID: req.SessionID, Email: req.Email, PortalSubject: req.PortalSubject}, audit)
 	}
 	if err != nil {
@@ -327,12 +353,17 @@ func (s *Service) Link(ctx context.Context, req LinkRequest) error {
 			reason = "account_changed"
 		}
 		s.recordRefusal(ctx, audit, reason)
+		return "", err
 	}
-	return err
+	return browserKey, nil
 }
 
 func (s *Service) recordRefusal(ctx context.Context, e store.AuditEntry, reason string) {
 	e.Event, e.Success, e.Metadata = EventUserRefused, false, map[string]any{"reason": reason}
+	s.record(ctx, e)
+}
+
+func (s *Service) record(ctx context.Context, e store.AuditEntry) {
 	if s.audit == nil {
 		return
 	}

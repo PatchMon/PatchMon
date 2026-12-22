@@ -88,7 +88,7 @@ type Store interface {
 	CheckCluster(ctx context.Context, current string, audit store.AuditEntry) (bool, error)
 	MoveCluster(ctx context.Context, from, current string, audit store.AuditEntry) (bool, error)
 	Link(ctx context.Context, userID string) (*store.AccountLinkUser, error)
-	SaveLink(ctx context.Context, l store.AccountLinkUser, expect store.AccountLinkExpect, audit store.AuditEntry) error
+	SaveLink(ctx context.Context, l store.AccountLinkUser, expect store.AccountLinkExpect, audit store.AuditEntry) (browserKey string, err error)
 	SaveRefresh(ctx context.Context, userID, grantID, sentRefreshEnc string, t store.AccountLinkTokens) (bool, error)
 	SetScopes(ctx context.Context, userID, grantID string, held, scopes []string) error
 	SetLinkReconnect(ctx context.Context, userID, grantID string, audit store.AuditEntry) error
@@ -257,6 +257,12 @@ type PersonStatus struct {
 	Scopes     []string `json:"scopes"`
 	Missing    []string `json:"missing"`
 	CanConnect bool     `json:"can_connect"`
+	// Browser is empty on the main address without a link. Unless it is BrowserKnown, As, Scopes and Missing say nothing about the person.
+	Browser      string     `json:"browser,omitempty"`
+	BrowserUntil *time.Time `json:"browser_until,omitempty"`
+	// Available lists what the portal offers to anybody at the moment. It says nothing about the person.
+	Available []string `json:"available,omitzero"`
+	MainURL   string   `json:"main_url,omitempty"`
 }
 
 type Viewer struct {
@@ -264,6 +270,10 @@ type Viewer struct {
 	Uses
 	Licence    bool
 	NeedsHTTPS bool
+	// Browser is the browser proof cookie.
+	Browser string
+	// MainURL is the context's main address when the request came in on another one, else empty.
+	MainURL string
 }
 
 // Status reads the state of the link for one user. It never waits for the portal longer than the cached /meta lookup does.
@@ -315,20 +325,49 @@ func (s *Service) Status(ctx context.Context, v Viewer) (Status, error) {
 	}
 	if link != nil {
 		out.Me.Status = store.AccountLinkReconnect
-		out.Me.As = &link.ContactEmail
 		if s.live(srv, link) {
 			out.Me.Status = store.AccountLinkLinked
-			out.Me.Scopes = link.Scopes
+		}
+		if err := s.showPerson(ctx, &out.Me, link, v); err != nil {
+			return out, err
 		}
 	}
+	out.Me.Available = []string{}
+	if out.Available && srv.Status != store.AccountLinkCopied {
+		out.Me.Available = missingScopes(s.enabledScopes(ctx, Uses{Billing: true, Support: true}), nil)
+	}
+	if v.MainURL != "" {
+		out.Me.Browser, out.Me.MainURL = BrowserOtherAddress, v.MainURL
+	}
+	hidden := link != nil && out.Me.Browser != BrowserKnown
 	if out.Available && v.any() && (out.Server.Status == store.AccountLinkNone || out.Server.Status == store.AccountLinkReconnect) {
 		_, _ = s.register(ctx, false, 0)
 	}
-	if out.Available && v.any() {
+	if out.Available && v.any() && !hidden {
 		out.Me.Missing = missingScopes(s.enabledScopes(ctx, v.Uses), out.Me.Scopes)
 	}
-	out.Me.CanConnect = len(out.Me.Missing) > 0 && srv.Status != store.AccountLinkCopied
+	offer := len(out.Me.Missing) > 0 || (out.Available && v.any() && out.Me.Browser == BrowserUnknown)
+	out.Me.CanConnect = offer && srv.Status != store.AccountLinkCopied
 	return out, nil
+}
+
+func (s *Service) showPerson(ctx context.Context, me *PersonStatus, l *store.AccountLinkUser, v Viewer) error {
+	me.Browser = BrowserUnknown
+	if v.MainURL != "" {
+		return nil
+	}
+	until, err := s.browserUntil(ctx, l, v.Browser)
+	if errors.Is(err, ErrBrowserUnknown) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	me.Browser, me.BrowserUntil, me.As = BrowserKnown, &until, &l.ContactEmail
+	if me.Status == store.AccountLinkLinked {
+		me.Scopes = l.Scopes
+	}
+	return nil
 }
 
 func (s *Service) live(srv *store.AccountLinkServer, l *store.AccountLinkUser) bool {

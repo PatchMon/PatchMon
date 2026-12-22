@@ -109,7 +109,7 @@ func refuse(code string, fields ...string) error { return &APIError{Code: code, 
 
 // Actor is the signed-in user a change is made for.
 type Actor struct {
-	UserID    string
+	Person
 	IPAddress string
 	UserAgent string
 }
@@ -129,7 +129,7 @@ func (s *Service) CreateTicket(t *Transfer, who Actor, key string, form *Form) (
 		Ticket  Ticket       `json:"ticket"`
 		Support *coverAnswer `json:"support"`
 	}
-	tok, install, err := s.sendForm(t, who.UserID, "/tickets", key, ticketLimit, ticketFields, form, &a)
+	tok, install, err := s.sendForm(t, who.Person, "/tickets", key, ticketLimit, ticketFields, form, &a)
 	if err != nil {
 		return nil, err
 	}
@@ -147,7 +147,7 @@ func (s *Service) ReplyToTicket(t *Transfer, who Actor, reference, key string, f
 		return nil, err
 	}
 	var out CreatedReply
-	tok, _, err := s.sendForm(t, who.UserID, path, key, replyLimit, replyFields, form, &out)
+	tok, _, err := s.sendForm(t, who.Person, path, key, replyLimit, replyFields, form, &out)
 	if err != nil {
 		return nil, err
 	}
@@ -176,8 +176,8 @@ func (s *Service) recordTicket(ctx context.Context, event string, who Actor, tok
 	}
 }
 
-func (s *Service) sendForm(t *Transfer, userID, path, key string, most sendLimit, rules []textRule, form *Form, out any) (*personToken, string, error) {
-	_, install, err := s.linkFor(t.ctx, userID, ScopeTickets)
+func (s *Service) sendForm(t *Transfer, who Person, path, key string, most sendLimit, rules []textRule, form *Form, out any) (*personToken, string, error) {
+	_, install, err := s.linkFor(t.ctx, who, ScopeTickets)
 	if err != nil {
 		return nil, "", err
 	}
@@ -188,7 +188,7 @@ func (s *Service) sendForm(t *Transfer, userID, path, key string, most sendLimit
 	if err != nil {
 		return nil, "", s.transferError(t, err)
 	}
-	tok, err := s.tokenFor(t.ctx, userID, "", transferMargin)
+	tok, err := s.tokenFor(t.ctx, who, "", transferMargin)
 	if err != nil {
 		return nil, "", err
 	}
@@ -196,7 +196,7 @@ func (s *Service) sendForm(t *Transfer, userID, path, key string, most sendLimit
 	if err := s.heldBack(t.ctx, tok.link.GrantID); err != nil {
 		return nil, "", err
 	}
-	if err := s.countSend(t.ctx, userID, key, most); err != nil {
+	if err := s.countSend(t.ctx, who.UserID, key, most); err != nil {
 		return nil, "", err
 	}
 
@@ -327,7 +327,7 @@ func (s *Service) settleTransfer(t *Transfer, tok *personToken, err error) error
 		}
 		return ErrUnavailable
 	case hasCode(err, codeInvalidToken):
-		if _, terr := s.token(ctx, tok.link.UserID, tok.access); terr != nil {
+		if _, terr := s.token(ctx, personOf(tok.link), tok.access); terr != nil {
 			return terr
 		}
 		return ErrUnavailable
@@ -484,12 +484,12 @@ type Attachment struct {
 }
 
 // Attachment opens a file of the user's own ticket. The name comes from the ticket, never from the answer's headers.
-func (s *Service) Attachment(t *Transfer, userID, reference, id string) (*Attachment, error) {
+func (s *Service) Attachment(t *Transfer, who Person, reference, id string) (*Attachment, error) {
 	path, err := ticketPath(reference, "/attachments/"+id)
 	if err != nil || !ValidAttachmentID(id) {
 		return nil, refuse(codeNotFound)
 	}
-	d, err := s.Ticket(t.ctx, userID, reference)
+	d, err := s.Ticket(t.ctx, who, reference)
 	if err != nil {
 		return nil, err
 	}
@@ -507,7 +507,7 @@ func (s *Service) Attachment(t *Transfer, userID, reference, id string) (*Attach
 	if s.client.stopped(t.ctx) {
 		return nil, ErrUnavailable
 	}
-	tok, err := s.tokenFor(t.ctx, userID, "", transferMargin)
+	tok, err := s.tokenFor(t.ctx, who, "", transferMargin)
 	if err != nil {
 		return nil, err
 	}

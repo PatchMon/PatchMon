@@ -132,7 +132,7 @@ func (q *Queries) GetAccountLinkServer(ctx context.Context) (AccountLinkServer, 
 }
 
 const getAccountLinkUser = `-- name: GetAccountLinkUser :one
-SELECT user_id, client_id, grant_id, status, origin, contact_email, linked_user_email, scopes, access_token_enc, access_expires_at, refresh_token_enc, refresh_expires_at, created_at, updated_at FROM account_link_users WHERE user_id = $1
+SELECT user_id, client_id, grant_id, status, origin, contact_email, linked_user_email, scopes, access_token_enc, access_expires_at, refresh_token_enc, refresh_expires_at, created_at, updated_at, browser_key, contact_subject FROM account_link_users WHERE user_id = $1
 `
 
 func (q *Queries) GetAccountLinkUser(ctx context.Context, userID string) (AccountLinkUser, error) {
@@ -153,6 +153,8 @@ func (q *Queries) GetAccountLinkUser(ctx context.Context, userID string) (Accoun
 		&i.RefreshExpiresAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.BrowserKey,
+		&i.ContactSubject,
 	)
 	return i, err
 }
@@ -398,21 +400,23 @@ func (q *Queries) SaveAccountLinkRegistration(ctx context.Context, arg SaveAccou
 	return result.RowsAffected(), nil
 }
 
-const saveAccountLinkUser = `-- name: SaveAccountLinkUser :exec
-INSERT INTO account_link_users (
+const saveAccountLinkUser = `-- name: SaveAccountLinkUser :one
+INSERT INTO account_link_users AS l (
     user_id, client_id, grant_id, status, origin, contact_email, linked_user_email, scopes,
-    access_token_enc, access_expires_at, refresh_token_enc, refresh_expires_at, created_at, updated_at
+    access_token_enc, access_expires_at, refresh_token_enc, refresh_expires_at, created_at, updated_at, browser_key, contact_subject
 ) VALUES (
     $1, $2, $3, 'linked', $4, $5, $6, $7,
     $8::text, $9::timestamp, $10::text, $11::timestamp,
-    $12::timestamp, $12::timestamp
+    $12::timestamp, $12::timestamp, $13, $14::text
 )
 ON CONFLICT (user_id) DO UPDATE SET
     client_id = EXCLUDED.client_id, grant_id = EXCLUDED.grant_id, status = EXCLUDED.status, origin = EXCLUDED.origin,
     contact_email = EXCLUDED.contact_email, linked_user_email = EXCLUDED.linked_user_email, scopes = EXCLUDED.scopes,
     access_token_enc = EXCLUDED.access_token_enc, access_expires_at = EXCLUDED.access_expires_at,
     refresh_token_enc = EXCLUDED.refresh_token_enc, refresh_expires_at = EXCLUDED.refresh_expires_at,
-    created_at = EXCLUDED.created_at, updated_at = EXCLUDED.updated_at
+    created_at = EXCLUDED.created_at, updated_at = EXCLUDED.updated_at, contact_subject = EXCLUDED.contact_subject,
+    browser_key = CASE WHEN l.contact_subject = EXCLUDED.contact_subject THEN l.browser_key ELSE EXCLUDED.browser_key END
+RETURNING l.browser_key
 `
 
 type SaveAccountLinkUserParams struct {
@@ -428,10 +432,12 @@ type SaveAccountLinkUserParams struct {
 	RefreshTokenEnc  string           `json:"refresh_token_enc"`
 	RefreshExpiresAt pgtype.Timestamp `json:"refresh_expires_at"`
 	Now              pgtype.Timestamp `json:"now"`
+	BrowserKey       string           `json:"browser_key"`
+	ContactSubject   string           `json:"contact_subject"`
 }
 
-func (q *Queries) SaveAccountLinkUser(ctx context.Context, arg SaveAccountLinkUserParams) error {
-	_, err := q.db.Exec(ctx, saveAccountLinkUser,
+func (q *Queries) SaveAccountLinkUser(ctx context.Context, arg SaveAccountLinkUserParams) (string, error) {
+	row := q.db.QueryRow(ctx, saveAccountLinkUser,
 		arg.UserID,
 		arg.ClientID,
 		arg.GrantID,
@@ -444,8 +450,12 @@ func (q *Queries) SaveAccountLinkUser(ctx context.Context, arg SaveAccountLinkUs
 		arg.RefreshTokenEnc,
 		arg.RefreshExpiresAt,
 		arg.Now,
+		arg.BrowserKey,
+		arg.ContactSubject,
 	)
-	return err
+	var browser_key string
+	err := row.Scan(&browser_key)
+	return browser_key, err
 }
 
 const setAccountLinkCluster = `-- name: SetAccountLinkCluster :exec
