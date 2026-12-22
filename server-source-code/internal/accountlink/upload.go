@@ -2,15 +2,21 @@ package accountlink
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"mime/multipart"
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/redis/go-redis/v9"
 
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
@@ -36,6 +42,52 @@ const (
 	eventTicketCreated = "support_ticket_created"
 	eventTicketReplied = "support_ticket_replied"
 )
+
+// partHeaderMax bounds the headers of one part. The standard reader alone would hold megabytes of them.
+const (
+	partHeaderMax = 16 << 10
+	readAhead     = 8 << 10
+)
+
+// Form is a multipart upload that is read part by part and never stored.
+type Form struct {
+	parts *multipart.Reader
+	src   *meteredReader
+}
+
+type meteredReader struct {
+	src    io.Reader
+	budget int
+	metred bool
+}
+
+func (m *meteredReader) Read(p []byte) (int, error) {
+	if m.metred {
+		if m.budget <= 0 {
+			return 0, errMalformed
+		}
+		p = p[:min(len(p), m.budget)]
+	}
+	n, err := m.src.Read(p)
+	m.budget -= n
+	return n, err
+}
+
+func NewForm(contentType string, body io.Reader) (*Form, error) {
+	kind, params, err := mime.ParseMediaType(contentType)
+	if err != nil || kind != "multipart/form-data" || params["boundary"] == "" {
+		return nil, refuse(codeInvalidRequest)
+	}
+	src := &meteredReader{src: body}
+	return &Form{parts: multipart.NewReader(src, params["boundary"]), src: src}, nil
+}
+
+// next returns the next part. The one before it must have been read to its end.
+func (f *Form) next() (*multipart.Part, error) {
+	f.src.metred, f.src.budget = true, partHeaderMax+readAhead
+	defer func() { f.src.metred = false }()
+	return f.parts.NextPart()
+}
 
 type textRule struct {
 	name     string
@@ -72,12 +124,12 @@ type CreatedReply struct {
 }
 
 // CreateTicket streams the form to the portal. It is sent now or not at all: nothing is kept to send later.
-func (s *Service) CreateTicket(t *Transfer, who Actor, key string, form *multipart.Reader) (*CreatedTicket, error) {
+func (s *Service) CreateTicket(t *Transfer, who Actor, key string, form *Form) (*CreatedTicket, error) {
 	var a struct {
 		Ticket  Ticket       `json:"ticket"`
 		Support *coverAnswer `json:"support"`
 	}
-	tok, install, err := s.sendForm(t, who.UserID, "/tickets", key, ticketFields, form, &a)
+	tok, install, err := s.sendForm(t, who.UserID, "/tickets", key, ticketLimit, ticketFields, form, &a)
 	if err != nil {
 		return nil, err
 	}
@@ -89,13 +141,13 @@ func (s *Service) CreateTicket(t *Transfer, who Actor, key string, form *multipa
 	return out, nil
 }
 
-func (s *Service) ReplyToTicket(t *Transfer, who Actor, reference, key string, form *multipart.Reader) (*CreatedReply, error) {
+func (s *Service) ReplyToTicket(t *Transfer, who Actor, reference, key string, form *Form) (*CreatedReply, error) {
 	path, err := ticketPath(reference, "/replies")
 	if err != nil {
 		return nil, err
 	}
 	var out CreatedReply
-	tok, _, err := s.sendForm(t, who.UserID, path, key, replyFields, form, &out)
+	tok, _, err := s.sendForm(t, who.UserID, path, key, replyLimit, replyFields, form, &out)
 	if err != nil {
 		return nil, err
 	}
@@ -124,7 +176,7 @@ func (s *Service) recordTicket(ctx context.Context, event string, who Actor, tok
 	}
 }
 
-func (s *Service) sendForm(t *Transfer, userID, path, key string, rules []textRule, form *multipart.Reader, out any) (*personToken, string, error) {
+func (s *Service) sendForm(t *Transfer, userID, path, key string, most sendLimit, rules []textRule, form *Form, out any) (*personToken, string, error) {
 	_, install, err := s.linkFor(t.ctx, userID, ScopeTickets)
 	if err != nil {
 		return nil, "", err
@@ -138,6 +190,13 @@ func (s *Service) sendForm(t *Transfer, userID, path, key string, rules []textRu
 	}
 	tok, err := s.tokenFor(t.ctx, userID, "", transferMargin)
 	if err != nil {
+		return nil, "", err
+	}
+
+	if err := s.heldBack(t.ctx, tok.link.GrantID); err != nil {
+		return nil, "", err
+	}
+	if err := s.countSend(t.ctx, userID, key, most); err != nil {
 		return nil, "", err
 	}
 
@@ -163,6 +222,7 @@ func (s *Service) sendForm(t *Transfer, userID, path, key string, rules []textRu
 		// Closing the pipe before the answer is read would tear down the connection that carries it.
 		_, err = decodeAnswer(resp, out)
 		_ = resp.Body.Close()
+		s.client.report(t.ctx, path, err)
 	}
 	_ = pr.CloseWithError(errStopped)
 	var copyErr error
@@ -194,6 +254,46 @@ func (s *Service) sendForm(t *Transfer, userID, path, key string, rules []textRu
 func hasAnswer(err error) bool {
 	var ae *APIError
 	return errors.As(err, &ae) && ae.Code != codeInvalidAnswer
+}
+
+type sendLimit struct {
+	name string
+	max  int
+}
+
+var (
+	ticketLimit = sendLimit{name: "ticket", max: 10}
+	replyLimit  = sendLimit{name: "reply", max: 30}
+)
+
+const sendWindow = time.Hour
+
+// A key that was counted is not counted again, so a retry after a lost answer always goes through.
+var countSendScript = redis.NewScript(`
+if redis.call("EXISTS", KEYS[1]) == 1 then return 0 end
+local n = tonumber(redis.call("GET", KEYS[2]) or "0")
+if n >= tonumber(ARGV[1]) then return math.max(redis.call("PTTL", KEYS[2]), 1) end
+redis.call("INCR", KEYS[2])
+if n == 0 then redis.call("PEXPIRE", KEYS[2], ARGV[2]) end
+redis.call("SET", KEYS[1], "1", "PX", ARGV[3])
+return 0`)
+
+func (s *Service) countSend(ctx context.Context, userID, key string, most sendLimit) error {
+	rdb := s.rdb(ctx)
+	if rdb == nil {
+		return ErrUnavailable
+	}
+	sum := sha256.Sum256([]byte(key))
+	base := "acctlink:sends:" + most.name + ":" + userID
+	wait, err := countSendScript.Run(ctx, rdb, []string{hostctx.TenantKey(ctx, base+":"+hex.EncodeToString(sum[:])), hostctx.TenantKey(ctx, base)},
+		most.max, sendWindow.Milliseconds(), (24 * time.Hour).Milliseconds()).Int64()
+	if err != nil {
+		return ErrUnavailable
+	}
+	if wait > 0 {
+		return &APIError{Code: codeRateLimited, RetryAfter: time.Duration(wait) * time.Millisecond}
+	}
+	return nil
 }
 
 var errStopped = errors.New("account link: the portal answered before the upload ended")
@@ -250,11 +350,11 @@ func malformed(err error) error {
 }
 
 // readTexts reads the text fields, which come first, and stops at the first file.
-func readTexts(form *multipart.Reader, rules []textRule) (map[string]string, *multipart.Part, error) {
+func readTexts(form *Form, rules []textRule) (map[string]string, *multipart.Part, error) {
 	texts := map[string]string{}
 	var file *multipart.Part
 	for {
-		part, err := form.NextPart()
+		part, err := form.next()
 		if errors.Is(err, io.EOF) {
 			break
 		}
@@ -275,6 +375,9 @@ func readTexts(form *multipart.Reader, rules []textRule) (map[string]string, *mu
 		limit := int64(rules[i].max*utf8.UTFMax*2 + 1)
 		b, err := io.ReadAll(io.LimitReader(part, limit))
 		if err != nil {
+			return nil, nil, malformed(err)
+		}
+		if _, err := io.Copy(io.Discard, part); err != nil {
 			return nil, nil, malformed(err)
 		}
 		texts[rules[i].name] = strings.ReplaceAll(string(b), "\r\n", "\n")
@@ -298,7 +401,7 @@ func readTexts(form *multipart.Reader, rules []textRule) (map[string]string, *mu
 	return texts, file, nil
 }
 
-func writeForm(mw *multipart.Writer, rules []textRule, texts map[string]string, form *multipart.Reader, file *multipart.Part) error {
+func writeForm(mw *multipart.Writer, rules []textRule, texts map[string]string, form *Form, file *multipart.Part) error {
 	for _, r := range rules {
 		if v, ok := texts[r.name]; ok {
 			if err := mw.WriteField(r.name, v); err != nil {
@@ -325,7 +428,7 @@ func writeForm(mw *multipart.Writer, rules []textRule, texts map[string]string, 
 		if total += n; n > maxFileBytes || total > maxAllBytes {
 			return refuse(codeTooLarge, "files")
 		}
-		if file, err = form.NextPart(); err != nil && !errors.Is(err, io.EOF) {
+		if file, err = form.next(); err != nil && !errors.Is(err, io.EOF) {
 			return malformed(err)
 		}
 	}

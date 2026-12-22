@@ -53,7 +53,7 @@ func (s *syncBuffer) String() string {
 
 type panicky struct{ *accountlink.Service }
 
-func (panicky) CreateTicket(*accountlink.Transfer, accountlink.Actor, string, *multipart.Reader) (*accountlink.CreatedTicket, error) {
+func (panicky) CreateTicket(*accountlink.Transfer, accountlink.Actor, string, *accountlink.Form) (*accountlink.CreatedTicket, error) {
 	panic("broken")
 }
 
@@ -73,7 +73,11 @@ func (w *web) serve(h *handler.AccountLinkHandler) {
 		return http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
 			host := r.Header.Get("X-Context")
 			ctx := hostctx.WithEntry(r.Context(), &hostctx.Entry{Host: host, Slug: "x"})
-			next.ServeHTTP(rw, r.WithContext(context.WithValue(ctx, middleware.UserIDKey, "u1")))
+			user := r.Header.Get("X-User")
+			if user == "" {
+				user = "u1"
+			}
+			next.ServeHTTP(rw, r.WithContext(context.WithValue(ctx, middleware.UserIDKey, user)))
 		})
 	})
 	r.Post("/tickets", h.CreateTicket)
@@ -188,7 +192,7 @@ func TestCreateTicketStreamsTheForm(t *testing.T) {
 	if used := after.TotalAlloc - before.TotalAlloc; used > 8<<20 {
 		t.Errorf("%d MB allocated for a 24 MB upload", used>>20)
 	}
-	want := `{"ticket":{"reference":"T-2652-0007","subject":"Host will not patch","status":"open","created_at":"2026-12-21T10:00:00Z","updated_at":"2026-12-21T11:00:00Z","can_reply":true},"support":{"unknown":false,"plan":"cloud_free","included":true,"best_effort":true,"unlimited":false,"allowed":6,"used":8,"over":2,"period_start":"2026-03-14","period_end":"2027-03-13","joins_open":true,"as_of":"2026-12-21T23:30:00Z","stale":false}}`
+	want := `{"ticket":{"reference":"T-2652-0007","subject":"Host will not patch","status":"open","created_at":"2026-12-21T10:00:00Z","updated_at":"2026-12-21T11:00:00Z","can_reply":true},"support":{"unknown":false,"plan":"cloud_free","included":true,"best_effort":true,"unlimited":false,"allowed":6,"used":8,"over":2,"period_start":"2026-03-14","period_end":"2027-03-13","joins_open":true,"as_of":"` + accountlink.CoverTime(w.TestFixture) + `","stale":false}}`
 	if a.raw != want {
 		t.Errorf("answer\n%s\nwant\n%s", a.raw, want)
 	}
@@ -334,8 +338,8 @@ func TestEarlyRefusalDoesNotWaitForTheUpload(t *testing.T) {
 	}()
 	start := time.Now()
 	a, err := w.send(accountlink.TestHostA, "/tickets", mw.FormDataContentType(), pr, idemKey)
-	if err == nil && a.status != http.StatusConflict {
-		t.Errorf("%d %s", a.status, a.raw)
+	if err != nil || a.status != http.StatusConflict || a.body["code"] != "idempotency_conflict" {
+		t.Errorf("%d %s, %v", a.status, a.raw, err)
 	}
 	close(stop)
 	if d := time.Since(start); d > 4*time.Second {
@@ -344,7 +348,9 @@ func TestEarlyRefusalDoesNotWaitForTheUpload(t *testing.T) {
 	eventually(t, "slot returned", func() bool { return w.SlotsInUse() == 0 })
 }
 
-func (w *web) stalled(host string) (cancel func(), done chan answer) {
+func (w *web) stalled(host string) (cancel func(), done chan answer) { return w.stalledAs(host, "u1") }
+
+func (w *web) stalledAs(host, user string) (cancel func(), done chan answer) {
 	ctx, stop := context.WithCancel(context.Background())
 	pr, pw := io.Pipe()
 	mw := multipart.NewWriter(pw)
@@ -362,7 +368,8 @@ func (w *web) stalled(host string) (cancel func(), done chan answer) {
 	req.Header.Set("Content-Type", mw.FormDataContentType())
 	req.Header.Set("X-Context", host)
 	req.Header.Set("Idempotency-Key", idemKey)
-	req.Header.Set("X-Expected-User", "u1")
+	req.Header.Set("X-Expected-User", user)
+	req.Header.Set("X-User", user)
 	done = make(chan answer, 1)
 	go func() {
 		a := answer{}
@@ -385,7 +392,7 @@ func TestAStalledUploadLosesItsSlot(t *testing.T) {
 	defer cancel()
 	eventually(t, "started", func() bool { return w.SlotsInUse() == 1 })
 	eventually(t, "slot returned", func() bool { return w.SlotsInUse() == 0 })
-	if a := <-done; a.status != 0 && (a.status != http.StatusRequestTimeout || a.body["code"] != "upload_timeout") {
+	if a := <-done; a.status != http.StatusRequestTimeout || a.body["code"] != "upload_timeout" {
 		t.Errorf("%d %s", a.status, a.raw)
 	}
 	if len(w.Portal.Uploads()) != 0 {
@@ -422,8 +429,9 @@ func TestCancelAndPanicGiveTheSlotBack(t *testing.T) {
 func TestSlotsPerContext(t *testing.T) {
 	w := newWeb(t)
 	w.Connect(w.B, "u1")
-	for range 2 {
-		cancel, _ := w.stalled(accountlink.TestHostA)
+	for _, user := range []string{"u2", "u3"} {
+		w.Connect(w.A, user)
+		cancel, _ := w.stalledAs(accountlink.TestHostA, user)
 		defer cancel()
 	}
 	eventually(t, "two running", func() bool { return w.SlotsInUse() == 2 })
@@ -665,5 +673,182 @@ func TestARefusedStalledUploadIsAnsweredSoon(t *testing.T) {
 	}
 	if d := time.Since(start); d > 4*time.Second || (err == nil && resp.StatusCode != http.StatusConflict) {
 		t.Errorf("%v after %v", err, d)
+	}
+}
+
+func TestOneTransferAtATimePerUser(t *testing.T) {
+	w := newWeb(t)
+	cancel, _ := w.stalled(accountlink.TestHostA)
+	defer cancel()
+	eventually(t, "started", func() bool { return w.SlotsInUse() == 1 })
+	ct, b := form(t, ticketText...)
+	if a, err := w.send(accountlink.TestHostA, "/tickets", ct, b, idemKey); err != nil || a.status != 503 || a.body["retry_after"] != float64(10) {
+		t.Errorf("a second upload by the same user: %d %s, %v", a.status, a.raw, err)
+	}
+	if resp, _, err := w.download("/tickets/T-2652-0007/attachments/77"); err != nil || resp.StatusCode != 503 {
+		t.Errorf("a download beside it: %v, %v", resp, err)
+	}
+	cancel()
+	eventually(t, "slot returned", func() bool { return w.SlotsInUse() == 0 })
+}
+
+func TestATrickleLosesItsSlot(t *testing.T) {
+	w := newWeb(t)
+	w.TransferTimes(600*time.Millisecond, time.Minute)
+	pr, pw := io.Pipe()
+	defer func() { _ = pw.Close() }()
+	mw := multipart.NewWriter(pw)
+	go func() {
+		for _, f := range ticketText {
+			_ = mw.WriteField(f.name, f.value)
+		}
+		dst, _ := mw.CreateFormFile("files[]", "a")
+		for {
+			if _, err := dst.Write([]byte("x")); err != nil {
+				return
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+	}()
+	start := time.Now()
+	a, err := w.send(accountlink.TestHostA, "/tickets", mw.FormDataContentType(), pr, idemKey)
+	if err != nil || a.status != http.StatusRequestTimeout || time.Since(start) > 5*time.Second {
+		t.Errorf("%d %s, %v after %v", a.status, a.raw, err, time.Since(start))
+	}
+	if w.SlotsInUse() != 0 {
+		t.Error("the slot was kept")
+	}
+}
+
+func TestStalledDownloads(t *testing.T) {
+	file := bytes.Repeat([]byte("0123456789abcdef"), 20<<16)
+	t.Run("the portal stops sending", func(t *testing.T) {
+		w := newWeb(t)
+		w.TransferTimes(500*time.Millisecond, time.Minute)
+		w.Portal.SetFile(file)
+		w.Portal.StallFileAfter(1 << 20)
+		start := time.Now()
+		resp, b, err := w.download("/tickets/T-2652-0007/attachments/77")
+		if resp == nil || resp.StatusCode != 200 || err == nil || len(b) != 1<<20 || time.Since(start) > 5*time.Second {
+			t.Errorf("%d bytes, %v after %v", len(b), err, time.Since(start))
+		}
+		eventually(t, "slot returned", func() bool { return w.SlotsInUse() == 0 })
+	})
+	t.Run("the browser stops reading", func(t *testing.T) {
+		w := newWeb(t)
+		w.TransferTimes(500*time.Millisecond, time.Minute)
+		w.Portal.SetFile(file)
+		req, err := http.NewRequest(http.MethodGet, w.srv.URL+"/tickets/T-2652-0007/attachments/77", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("X-Context", accountlink.TestHostA)
+		resp, err := w.srv.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		eventually(t, "slot returned", func() bool { return w.SlotsInUse() == 0 })
+		if b, err := io.ReadAll(resp.Body); err == nil {
+			t.Errorf("the file looks complete: %d of %d bytes", len(b), len(file))
+		}
+	})
+}
+
+func TestALostAnswerIsRecoveredWithTheSameKey(t *testing.T) {
+	w := newWeb(t)
+	w.Portal.LoseAnswers(3)
+	for i := range 4 {
+		ct, b := form(t, ticketText...)
+		a, err := w.send(accountlink.TestHostA, "/tickets", ct, b, idemKey)
+		want := http.StatusServiceUnavailable
+		if i == 3 {
+			want = http.StatusCreated
+		}
+		if err != nil || a.status != want {
+			t.Fatalf("try %d: %d %s, %v", i, a.status, a.raw, err)
+		}
+	}
+	if n := len(w.Portal.Uploads()); n != 1 {
+		t.Errorf("%d tickets were made", n)
+	}
+}
+
+func TestHourlyLimitCountsTicketsNotTries(t *testing.T) {
+	w := newWeb(t)
+	try := func(key string, fields ...field) answer {
+		t.Helper()
+		ct, b := form(t, fields...)
+		a, err := w.send(accountlink.TestHostA, "/tickets", ct, b, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return a
+	}
+	key := func(n int) string { return fmt.Sprintf("3f1c2d7e-5b1a-4c55-9d1e-%012d", n) }
+	for range 15 {
+		if a := try(key(0), ticketText[0]); a.status != 422 {
+			t.Fatalf("refused form: %d %s", a.status, a.raw)
+		}
+	}
+	for n := range 10 {
+		for range 2 {
+			if a := try(key(n), ticketText...); a.status != 201 {
+				t.Fatalf("ticket %d: %d %s", n, a.status, a.raw)
+			}
+		}
+	}
+	a := try(key(10), ticketText...)
+	if wait, _ := a.body["retry_after"].(float64); a.status != 429 || a.body["code"] != "rate_limited" || wait < 3500 || wait > 3600 {
+		t.Errorf("the 11th ticket: %d %s", a.status, a.raw)
+	}
+	if a := try(key(3), ticketText...); a.status != 201 {
+		t.Errorf("a key that was counted before: %d %s", a.status, a.raw)
+	}
+	ct, b := form(t, field{name: "body", value: "x"})
+	if a, err := w.send(accountlink.TestHostA, "/tickets/T-2652-0007/replies", ct, b, key(10)); err != nil || a.status != 201 {
+		t.Errorf("a reply: %d %s, %v", a.status, a.raw, err)
+	}
+	if n := len(w.Portal.Uploads()); n != 11 {
+		t.Errorf("uploads = %d", n)
+	}
+}
+
+func TestUploadsWaitWhenThePortalAskedTo(t *testing.T) {
+	w := newWeb(t)
+	w.Portal.AskToWait(90)
+	w.Portal.Refuse("/tickets", http.StatusTooManyRequests, "rate_limited", 1)
+	_, _ = w.Service.Tickets(w.A, "u1", accountlink.TicketQuery{})
+	calls := w.Portal.Count("/tickets")
+	ct, b := form(t, ticketText...)
+	if a, err := w.send(accountlink.TestHostA, "/tickets", ct, b, idemKey); err != nil || a.status != 429 || w.Portal.Count("/tickets") != calls {
+		t.Errorf("%d %s, %v", a.status, a.raw, err)
+	}
+}
+
+func TestHugePartHeadersAreRefused(t *testing.T) {
+	for name, tc := range map[string]struct {
+		size, status int
+	}{"ordinary": {1 << 10, 201}, "huge": {200 << 10, 400}} {
+		w := newWeb(t)
+		long := "--b\r\nX-Pad: " + strings.Repeat("a", tc.size) + "\r\n"
+		body := "--b\r\nContent-Disposition: form-data; name=\"subject\"\r\n\r\ns\r\n" +
+			"--b\r\nContent-Disposition: form-data; name=\"description\"\r\n\r\nd\r\n" +
+			long + "Content-Disposition: form-data; name=\"files[]\"; filename=\"a\"\r\n\r\nx\r\n" +
+			long + "Content-Disposition: form-data; name=\"files[]\"; filename=\"b\"\r\n\r\ny\r\n--b--\r\n"
+		a, err := w.send(accountlink.TestHostA, "/tickets", "multipart/form-data; boundary=b", strings.NewReader(body), idemKey)
+		if err != nil || a.status != tc.status {
+			t.Errorf("%s: %d %s, %v", name, a.status, a.raw, err)
+		}
+	}
+}
+
+func TestARequestThePortalCannotReadIsLoggedWithoutContent(t *testing.T) {
+	w := newWeb(t)
+	w.Portal.Refuse("/tickets", http.StatusBadRequest, "invalid_request", 1)
+	ct, b := form(t, field{name: "subject", value: "my-subject"}, field{name: "description", value: "my-text"})
+	_, _ = w.send(accountlink.TestHostA, "/tickets", ct, b, idemKey)
+	if l := w.logs.String(); strings.Count(l, "could not read a request") != 1 || !strings.Contains(l, "route=tickets code=invalid_request") || strings.Contains(l, "my-") {
+		t.Errorf("logs: %s", l)
 	}
 }

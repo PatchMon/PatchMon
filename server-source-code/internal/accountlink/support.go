@@ -10,6 +10,7 @@ import (
 const (
 	coverFresh = 5 * time.Minute
 	coverStale = 24 * time.Hour
+	coverRetry = time.Minute
 	keyCover   = "acctlink:cover:"
 )
 
@@ -41,7 +42,7 @@ type coverAnswer struct {
 }
 
 func (s *Service) coverView(a *coverAnswer) CoverView {
-	if a == nil || a.Unknown || a.Plan == "" {
+	if a == nil || a.Unknown || a.Plan == "" || (a.AsOf != nil && s.coverTooOld(*a.AsOf)) {
 		return CoverView{Unknown: true, AsOf: s.stamp()}
 	}
 	v := CoverView{Cover: &a.Cover, AsOf: s.stamp()}
@@ -51,15 +52,26 @@ func (s *Service) coverView(a *coverAnswer) CoverView {
 	return v
 }
 
+// coverTooOld counts from when the portal read the licence, not from when we asked.
+func (s *Service) coverTooOld(asOf time.Time) bool { return s.now().Sub(asOf) > coverStale }
+
 func coverSlot(clientID string) cacheSlot {
 	return cacheSlot{key: keyCover + clientID, field: "cover", row: rowServer, kind: kindCover, keep: coverStale}
 }
 
-// keepCover stores a known cover. An unknown one never replaces what was known, and is never shown as known either.
+func unknownCoverSlot(clientID string) cacheSlot {
+	at := coverSlot(clientID)
+	at.key, at.field, at.keep = keyCover+"unknown:"+clientID, "unknown", coverRetry
+	return at
+}
+
+// keepCover stores a cover. An unknown one is kept beside the known one, only so that the portal is not asked again at once.
 func (s *Service) keepCover(ctx context.Context, install, clientID string, v CoverView) {
-	if !v.Unknown {
-		writeCache(ctx, s, install, coverSlot(clientID), cached[CoverView]{AsOf: s.stamp(), Value: v})
+	at := coverSlot(clientID)
+	if v.Unknown {
+		at = unknownCoverSlot(clientID)
 	}
+	writeCache(ctx, s, install, at, cached[CoverView]{AsOf: s.stamp(), Value: v})
 }
 
 // Cover returns the support cover, linked or not: it belongs to the server, not to a person.
@@ -82,6 +94,12 @@ func (s *Service) Cover(ctx context.Context) (*CoverView, error) {
 			return nil, err
 		}
 		known = readCache[CoverView](ctx, s, install, coverSlot(srv.ClientID))
+		if known != nil && s.coverTooOld(known.Value.AsOf) {
+			known = nil
+		}
+		if unknown := readCache[CoverView](ctx, s, install, unknownCoverSlot(srv.ClientID)); unknown != nil && (known == nil || known.AsOf.Before(unknown.AsOf)) {
+			return &unknown.Value, nil
+		}
 		if known != nil && s.now().Sub(known.AsOf) < coverFresh {
 			return &known.Value, nil
 		}

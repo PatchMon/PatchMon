@@ -40,8 +40,9 @@ func mountSupportTransfers(r chi.Router, h *handler.AccountLinkHandler, rdb *hos
 		r.Use(h.RequireServed)
 		r.Use(middleware.RequirePermission("can_use_support", permissions))
 		r.Use(middleware.RequireSameOrigin)
-		r.With(middleware.RateLimitPerUser(rdb, "support-ticket", 10, time.Hour)).Post("/api/v1/support/tickets", h.CreateTicket)
-		r.With(middleware.RateLimitPerUser(rdb, "support-reply", 30, time.Hour)).Post("/api/v1/support/tickets/{reference}/replies", h.ReplyToTicket)
+		sends := middleware.RateLimitPerUser(rdb, "support-send", 60, 10*time.Minute)
+		r.With(sends).Post("/api/v1/support/tickets", h.CreateTicket)
+		r.With(sends).Post("/api/v1/support/tickets/{reference}/replies", h.ReplyToTicket)
 		r.With(middleware.RateLimitPerUser(rdb, "support-attachment", 60, time.Minute)).Get("/api/v1/support/tickets/{reference}/attachments/{id}", h.TicketAttachment)
 	})
 }

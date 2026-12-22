@@ -174,6 +174,9 @@ func (s *Service) Tickets(ctx context.Context, userID string, q TicketQuery) (*T
 	}
 	if known != nil && showsLastKnown(err) {
 		known.Value.Stale, known.Value.Support.Stale = true, true
+		if known.Value.Support.Cover != nil && s.coverTooOld(known.Value.Support.AsOf) {
+			known.Value.Support = CoverView{Unknown: true, AsOf: s.stamp()}
+		}
 		return &known.Value, nil
 	}
 	return nil, err

@@ -6,7 +6,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -68,13 +67,13 @@ func (f *fakeLinks) Ticket(_ context.Context, _, reference string) (*accountlink
 	f.asked = append(f.asked, reference)
 	return &accountlink.TicketDetail{Messages: []accountlink.TicketMessage{}}, f.supportErr
 }
-func (f *fakeLinks) BeginTransfer(context.Context, func()) (*accountlink.Transfer, error) {
+func (f *fakeLinks) BeginTransfer(context.Context, string, func()) (*accountlink.Transfer, error) {
 	return nil, accountlink.ErrUnavailable
 }
-func (f *fakeLinks) CreateTicket(*accountlink.Transfer, accountlink.Actor, string, *multipart.Reader) (*accountlink.CreatedTicket, error) {
+func (f *fakeLinks) CreateTicket(*accountlink.Transfer, accountlink.Actor, string, *accountlink.Form) (*accountlink.CreatedTicket, error) {
 	return nil, accountlink.ErrUnavailable
 }
-func (f *fakeLinks) ReplyToTicket(*accountlink.Transfer, accountlink.Actor, string, string, *multipart.Reader) (*accountlink.CreatedReply, error) {
+func (f *fakeLinks) ReplyToTicket(*accountlink.Transfer, accountlink.Actor, string, string, *accountlink.Form) (*accountlink.CreatedReply, error) {
 	return nil, accountlink.ErrUnavailable
 }
 func (f *fakeLinks) Attachment(*accountlink.Transfer, string, string, string) (*accountlink.Attachment, error) {

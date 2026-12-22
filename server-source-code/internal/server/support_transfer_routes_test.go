@@ -8,13 +8,17 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/golang-jwt/jwt/v5"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/accountlink"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/handler"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtest"
@@ -104,6 +108,48 @@ func TestExpectedUserHeaderOnACustomDomain(t *testing.T) {
 		h.ServeHTTP(rec, r)
 		if reached != want {
 			t.Errorf("%s: reached %v, %d %s", origin, reached, rec.Code, rec.Body)
+		}
+	}
+}
+
+type pendingSession struct {
+	db.DBTX
+	tfa, password bool
+}
+
+func (p pendingSession) QueryRow(context.Context, string, ...any) pgx.Row { return p }
+
+func (p pendingSession) Scan(dest ...any) error {
+	*dest[1].(*bool), *dest[2].(*bool) = p.tfa, p.password
+	return nil
+}
+
+func TestTransferRoutesRefuseAnUnfinishedSignIn(t *testing.T) {
+	cfg := &config.Config{JWTSecret: "transfer-test-secret-0123456789abcdef"}
+	token, err := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{"sub": "u1", "role": "r", "sessionId": "s1", "typ": "access", "exp": time.Now().Add(time.Hour).Unix()}).SignedString([]byte(cfg.JWTSecret))
+	if err != nil {
+		t.Fatal(err)
+	}
+	links := accountlink.NewService(accountlink.Config{Enabled: true, MultiContext: true}, nil, nil, nil, nil, &hostctx.RedisResolver{}, nil)
+	for name, tc := range map[string]struct {
+		session pendingSession
+		want    string
+	}{
+		"2FA set-up":      {pendingSession{tfa: true}, middleware.TfaEnrolmentRequiredCode},
+		"password set-up": {pendingSession{password: true}, middleware.PasswordChangeRequiredCode},
+	} {
+		sessions := store.NewSessionsStore(&database.DB{Queries: db.New(tc.session)})
+		r := chi.NewRouter()
+		mountSupportTransfers(r, handler.NewAccountLinkHandler(links, nil, nil, nil, nil, nil, nil, true, nil), nil, nil,
+			middleware.AuthWithSessionCheck(cfg, sessions, hostctx.NewConfigResolver(cfg, nil, nil), slog.New(slog.DiscardHandler)))
+		for _, rt := range transferRoutes {
+			req := httptest.NewRequest(rt.method, rt.path, nil)
+			req.Header.Set("Authorization", "Bearer "+token)
+			rec := httptest.NewRecorder()
+			r.ServeHTTP(rec, req)
+			if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), tc.want) {
+				t.Errorf("%s, %s %s: %d %s", name, rt.method, rt.path, rec.Code, rec.Body)
+			}
 		}
 	}
 }

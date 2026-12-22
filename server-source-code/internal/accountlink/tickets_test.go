@@ -20,9 +20,19 @@ const metaWithTickets = `{"enabled":true,"contract":1,"scopes":["plan","billing"
 func newTicketFixture(t *testing.T) *fixture {
 	f := newFixture(t)
 	f.portal.SetMeta(metaWithTickets)
-	f.portal.SetSupport(accountlinktest.FreeCover)
+	f.portal.SetSupport(readNow(f, accountlinktest.FreeCover))
+	f.portal.SetTickets(readNow(f, `{"tickets":[`+accountlinktest.OneTicket+`],"page":1,"per_page":20,"total":3,"support":`+accountlinktest.PaidCover+`}`))
 	return f
 }
+
+const coverRead = "2026-12-21T23:30:00Z"
+
+// readNow makes a cover from the examples one the portal has just read.
+func readNow(f *fixture, body string) string {
+	return strings.ReplaceAll(body, coverRead, f.now().Format(time.RFC3339))
+}
+
+func (f *fixture) now() time.Time { return f.s.now().UTC().Truncate(time.Second) }
 
 func asJSON(t *testing.T, v any) string {
 	t.Helper()
@@ -39,7 +49,7 @@ func TestCoverForAnybodyInTheContext(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := `{"unknown":false,"plan":"cloud_free","included":true,"best_effort":true,"unlimited":false,"allowed":6,"used":8,"over":2,"period_start":"2026-03-14","period_end":"2027-03-13","joins_open":true,"as_of":"2026-12-21T23:30:00Z","stale":false}`
+	want := `{"unknown":false,"plan":"cloud_free","included":true,"best_effort":true,"unlimited":false,"allowed":6,"used":8,"over":2,"period_start":"2026-03-14","period_end":"2027-03-13","joins_open":true,"as_of":"` + f.now().Format(time.RFC3339) + `","stale":false}`
 	if got := asJSON(t, v); got != want {
 		t.Errorf("cover\n%s\nwant\n%s", got, want)
 	}
@@ -52,7 +62,8 @@ func TestCoverForAnybodyInTheContext(t *testing.T) {
 	if again, err := f.s.Cover(f.a); err != nil || !again.Stale || again.Used != 8 {
 		t.Errorf("last known: %+v, %v", again, err)
 	}
-	f.advance(24 * time.Hour)
+	f.s.client.guard = newBreakers(nil)
+	f.advance(23*time.Hour + 58*time.Minute)
 	if again, err := f.s.Cover(f.a); err == nil {
 		t.Errorf("a cover older than a day was shown: %+v", again)
 	}
@@ -60,7 +71,7 @@ func TestCoverForAnybodyInTheContext(t *testing.T) {
 
 func TestUnlimitedCoverHasNoAllowance(t *testing.T) {
 	f := newTicketFixture(t)
-	f.portal.SetSupport(accountlinktest.PaidCover)
+	f.portal.SetSupport(readNow(f, accountlinktest.PaidCover))
 	v, err := f.s.Cover(f.a)
 	if err != nil || !strings.Contains(asJSON(t, v), `"unlimited":true,"allowed":null,"used":9,"over":null`) {
 		t.Errorf("%s, %v", asJSON(t, v), err)
@@ -79,6 +90,7 @@ func TestUnknownCoverStaysUnknown(t *testing.T) {
 		if err != nil || !v.Unknown || v.Cover != nil || strings.Contains(asJSON(t, v), "included") {
 			t.Errorf("%q: %s, %v", body, asJSON(t, v), err)
 		}
+		f.advance(coverRetry + time.Second)
 		f.portal.Refuse("/server", http.StatusBadGateway, "", -1)
 		if v, err := f.s.Cover(f.a); err != nil || v.Unknown || !v.Stale {
 			t.Errorf("the last known cover was lost: %+v, %v", v, err)
@@ -179,7 +191,7 @@ func TestTicketListAndDetail(t *testing.T) {
 		t.Fatal(err)
 	}
 	const ticket = `{"reference":"T-2652-0007","subject":"Host will not patch","status":"open","created_at":"2026-12-21T10:00:00Z","updated_at":"2026-12-21T11:00:00Z","can_reply":true}`
-	want := fmt.Sprintf(`{"tickets":[%s],"page":1,"per_page":20,"total":3,"support":{"unknown":false,"plan":"cloud_paid","included":true,"best_effort":false,"unlimited":true,"allowed":null,"used":9,"over":null,"period_start":"2026-03-14","period_end":"2027-03-13","joins_open":true,"as_of":"2026-12-21T23:30:00Z","stale":false},"as_of":%s,"stale":false}`, ticket, asJSON(t, list.AsOf))
+	want := fmt.Sprintf(`{"tickets":[%[1]s],"page":1,"per_page":20,"total":3,"support":{"unknown":false,"plan":"cloud_paid","included":true,"best_effort":false,"unlimited":true,"allowed":null,"used":9,"over":null,"period_start":"2026-03-14","period_end":"2027-03-13","joins_open":true,"as_of":%[2]s,"stale":false},"as_of":%[2]s,"stale":false}`, ticket, asJSON(t, list.AsOf))
 	if got := asJSON(t, list); got != want {
 		t.Errorf("list\n%s\nwant\n%s", got, want)
 	}
@@ -363,25 +375,25 @@ func TestCompanySuspendedEndsTheLinkFromTickets(t *testing.T) {
 func TestTransferSlotsPerProcess(t *testing.T) {
 	var s transferSlots
 	for i := range transfersPerPod {
-		if !s.take(fmt.Sprint("h", i/transfersPerHost)) {
+		if !s.take(fmt.Sprint("h", i/transfersPerHost), fmt.Sprint(i)) {
 			t.Fatalf("slot %d refused", i)
 		}
 	}
-	if s.take("another") {
+	if s.take("another", "x") {
 		t.Error("more than the process limit")
 	}
-	s.give("h0")
-	if !s.take("another") || s.take("h1") {
+	s.give("h0", "0")
+	if !s.take("another", "x") || s.take("h1", "x") {
 		t.Error("wrong slots after one came back")
 	}
 	for i := range transfersPerPod {
-		h := fmt.Sprint("h", i/transfersPerHost)
+		h, u := fmt.Sprint("h", i/transfersPerHost), fmt.Sprint(i)
 		if i == 0 {
-			h = "another"
+			h, u = "another", "x"
 		}
-		s.give(h)
+		s.give(h, u)
 	}
-	if s.total != 0 || len(s.hosts) != 0 {
+	if s.total != 0 || len(s.hosts)+len(s.users) != 0 {
 		t.Errorf("left over: %d, %v", s.total, s.hosts)
 	}
 }
@@ -511,5 +523,58 @@ func TestAListReadDuringASendIsNotKept(t *testing.T) {
 	<-second
 	if _, err := f.s.Tickets(f.a, "u1", TicketQuery{}); err != nil || f.portal.Count("/tickets") != 2 {
 		t.Errorf("the newer list was not kept: %d reads, %v", f.portal.Count("/tickets"), err)
+	}
+}
+
+func TestACoverIsNeverShownBeyondADayAfterThePortalReadIt(t *testing.T) {
+	f := newTicketFixture(t)
+	old := f.now().Add(-23 * time.Hour)
+	f.portal.SetSupport(strings.ReplaceAll(accountlinktest.FreeCover, coverRead, old.Format(time.RFC3339)))
+	if v, err := f.s.Cover(f.a); err != nil || v.Unknown || !v.AsOf.Equal(old) {
+		t.Fatalf("%+v, %v", v, err)
+	}
+	f.advance(50 * time.Minute)
+	f.portal.Refuse("/server", http.StatusServiceUnavailable, codeTemporarilyUnavail, -1)
+	if v, err := f.s.Cover(f.a); err != nil || !v.Stale {
+		t.Errorf("%+v, %v", v, err)
+	}
+	f.advance(15 * time.Minute)
+	if v, err := f.s.Cover(f.a); err == nil {
+		t.Errorf("shown 24 hours after it was read: %+v", v)
+	}
+}
+
+func TestAnUnknownCoverIsKeptForAMinute(t *testing.T) {
+	f := newTicketFixture(t)
+	f.portal.SetSupport(`{"unknown":true}`)
+	for range 5 {
+		if v, err := f.s.Cover(f.a); err != nil || !v.Unknown {
+			t.Fatalf("%+v, %v", v, err)
+		}
+	}
+	if n := f.portal.Count("/server"); n != 1 {
+		t.Errorf("asked %d times", n)
+	}
+	f.advance(coverRetry + time.Second)
+	f.portal.SetSupport(readNow(f, accountlinktest.FreeCover))
+	if v, err := f.s.Cover(f.a); err != nil || v.Unknown {
+		t.Errorf("%+v, %v", v, err)
+	}
+}
+
+func TestAPlanWithoutSupport(t *testing.T) {
+	f := newTicketFixture(t)
+	f.portal.SetSupport(readNow(f, `{"plan":"community","included":false,"best_effort":false,"unlimited":false,"allowed":0,"used":2,"over":2,"period_start":null,"period_end":null,"joins_open":false,"as_of":"`+coverRead+`"}`))
+	v, err := f.s.Cover(f.a)
+	if err != nil || !strings.Contains(asJSON(t, v), `"unknown":false,"plan":"community","included":false,"best_effort":false,"unlimited":false,"allowed":0,"used":2,"over":2,"period_start":null,"period_end":null`) {
+		t.Errorf("%s, %v", asJSON(t, v), err)
+	}
+	f.link(f.a, "u1")
+	f.advance(time.Hour)
+	if _, err := f.s.Ticket(f.a, "u1", "T-2652-0007"); err != nil {
+		t.Errorf("reading after the plan ended: %v", err)
+	}
+	if again := readCache[CoverView](f.a, f.s, "install-"+hostA, coverSlot(f.row(f.a, "u1").ClientID)); again == nil || again.Value.Unknown {
+		t.Error("a token refresh, which has no support block, dropped the cover")
 	}
 }

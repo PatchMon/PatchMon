@@ -18,6 +18,7 @@ const (
 
 // TestFixture opens the in-memory fixture to tests that go through the HTTP handlers.
 type TestFixture struct {
+	read string
 	*fixture
 	Service *Service
 	Portal  *accountlinktest.Portal
@@ -26,7 +27,7 @@ type TestFixture struct {
 
 func NewTestFixture(t *testing.T) *TestFixture {
 	f := newTicketFixture(t)
-	return &TestFixture{fixture: f, Service: f.s, Portal: f.portal, A: f.a, B: f.b}
+	return &TestFixture{read: f.now().Format(time.RFC3339), fixture: f, Service: f.s, Portal: f.portal, A: f.a, B: f.b}
 }
 
 func (f *TestFixture) Connect(ctx context.Context, userID string) { f.link(ctx, userID) }
@@ -57,3 +58,5 @@ func (f *TestFixture) Recorder() interface {
 } {
 	return f.st
 }
+
+func CoverTime(f *TestFixture) string { return f.read }

@@ -4,7 +4,6 @@ import (
 	"errors"
 	"io"
 	"mime"
-	"mime/multipart"
 	"net/http"
 	"strconv"
 	"strings"
@@ -100,19 +99,19 @@ func (h *AccountLinkHandler) actor(r *http.Request) accountlink.Actor {
 
 type progressReader struct {
 	io.ReadCloser
-	moved func()
+	moved func(int)
 }
 
 func (p progressReader) Read(b []byte) (int, error) {
 	n, err := p.ReadCloser.Read(b)
 	if n > 0 {
-		p.moved()
+		p.moved(n)
 	}
 	return n, err
 }
 
 func (h *AccountLinkHandler) CreateTicket(w http.ResponseWriter, r *http.Request) {
-	h.upload(w, r, func(t *accountlink.Transfer, key string, form *multipart.Reader) (any, error) {
+	h.upload(w, r, func(t *accountlink.Transfer, key string, form *accountlink.Form) (any, error) {
 		return h.links.CreateTicket(t, h.actor(r), key, form)
 	})
 }
@@ -124,7 +123,7 @@ func (h *AccountLinkHandler) ReplyToTicket(w http.ResponseWriter, r *http.Reques
 		refuseSupport(w, "not_found")
 		return
 	}
-	h.upload(w, r, func(t *accountlink.Transfer, key string, form *multipart.Reader) (any, error) {
+	h.upload(w, r, func(t *accountlink.Transfer, key string, form *accountlink.Form) (any, error) {
 		return h.links.ReplyToTicket(t, h.actor(r), reference, key, form)
 	})
 }
@@ -153,7 +152,7 @@ func limitDrain(rc *http.ResponseController) {
 	_ = rc.SetReadDeadline(time.Now().Add(drainLimit))
 }
 
-func (h *AccountLinkHandler) upload(w http.ResponseWriter, r *http.Request, send func(*accountlink.Transfer, string, *multipart.Reader) (any, error)) {
+func (h *AccountLinkHandler) upload(w http.ResponseWriter, r *http.Request, send func(*accountlink.Transfer, string, *accountlink.Form) (any, error)) {
 	rc := http.NewResponseController(w)
 	sent := false
 	defer func() {
@@ -173,7 +172,7 @@ func (h *AccountLinkHandler) upload(w http.ResponseWriter, r *http.Request, send
 	if !h.supportReady(w, r) {
 		return
 	}
-	t, err := h.links.BeginTransfer(r.Context(), func() { _ = rc.SetReadDeadline(time.Unix(1, 0)) })
+	t, err := h.links.BeginTransfer(r.Context(), h.actor(r).UserID, func() { _ = rc.SetReadDeadline(time.Unix(1, 0)) })
 	if err != nil {
 		h.supportFailed(w, r, err)
 		return
@@ -181,7 +180,7 @@ func (h *AccountLinkHandler) upload(w http.ResponseWriter, r *http.Request, send
 	defer t.End()
 	_ = rc.SetReadDeadline(time.Now().Add(accountlink.TransferLimit))
 	r.Body = progressReader{ReadCloser: http.MaxBytesReader(w, r.Body, accountlink.MaxUploadBody), moved: t.Progress}
-	form, err := r.MultipartReader()
+	form, err := accountlink.NewForm(r.Header.Get("Content-Type"), r.Body)
 	if err != nil {
 		refuseSupport(w, "invalid_request")
 		return
@@ -207,7 +206,7 @@ func (h *AccountLinkHandler) TicketAttachment(w http.ResponseWriter, r *http.Req
 		return
 	}
 	rc := http.NewResponseController(w)
-	t, err := h.links.BeginTransfer(r.Context(), func() { _ = rc.SetWriteDeadline(time.Unix(1, 0)) })
+	t, err := h.links.BeginTransfer(r.Context(), h.actor(r).UserID, func() { _ = rc.SetWriteDeadline(time.Unix(1, 0)) })
 	if err != nil {
 		h.supportFailed(w, r, err)
 		return
@@ -244,7 +243,7 @@ func (h *AccountLinkHandler) TicketAttachment(w http.ResponseWriter, r *http.Req
 			if _, werr := w.Write(buf[:n]); werr != nil {
 				panic(http.ErrAbortHandler)
 			}
-			t.Progress()
+			t.Progress(n)
 		}
 		if errors.Is(err, io.EOF) {
 			return

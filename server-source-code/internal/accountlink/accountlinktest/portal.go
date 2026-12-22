@@ -54,6 +54,9 @@ type Portal struct {
 	uploads    []Upload
 	claim      int
 	queries    []string
+	lose       int
+	cut        int
+	done       map[string]bool
 	early      bool
 }
 
@@ -302,7 +305,17 @@ func (p *Portal) person(w http.ResponseWriter, r *http.Request, path string, up 
 			refuseWith(w, http.StatusBadRequest, "invalid_request", "")
 			return
 		}
-		p.uploads = append(p.uploads, up)
+		if id := path + up.Key; !p.done[id] {
+			if p.done == nil {
+				p.done = map[string]bool{}
+			}
+			p.done[id] = true
+			p.uploads = append(p.uploads, up)
+		}
+		if p.lose > 0 {
+			p.lose--
+			panic(http.ErrAbortHandler)
+		}
 		w.WriteHeader(http.StatusCreated)
 		if path == "/tickets" {
 			_, _ = fmt.Fprintf(w, `{"ticket":%s,"support":%s}`, OneTicket, orNull(p.support))
@@ -319,6 +332,14 @@ func (p *Portal) person(w http.ResponseWriter, r *http.Request, path string, up 
 			w.Header().Set("Content-Length", strconv.Itoa(p.claim))
 		} else if p.claim < 0 {
 			w.(http.Flusher).Flush()
+		}
+		if p.cut > 0 {
+			_, _ = w.Write(p.file[:p.cut])
+			w.(http.Flusher).Flush()
+			p.mu.Unlock()
+			<-r.Context().Done()
+			p.mu.Lock()
+			return
 		}
 		_, _ = w.Write(p.file)
 	default:
@@ -396,6 +417,20 @@ func (p *Portal) ClaimLength(n int) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.claim = n
+}
+
+// LoseAnswers saves the next n uploads and then drops the connection. The same key again gets the first answer.
+func (p *Portal) LoseAnswers(n int) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.lose = n
+}
+
+// StallFileAfter sends only the first n bytes of an attachment and then nothing.
+func (p *Portal) StallFileAfter(n int) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.cut = n
 }
 
 // SetTickets sets the answer of GET /tickets.

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"log/slog"
-	"mime/multipart"
 	"net/http"
 	"net/mail"
 	"net/url"
@@ -38,9 +37,9 @@ type accountLinkService interface {
 	Cover(ctx context.Context) (*accountlink.CoverView, error)
 	Tickets(ctx context.Context, userID string, q accountlink.TicketQuery) (*accountlink.TicketList, error)
 	Ticket(ctx context.Context, userID, reference string) (*accountlink.TicketDetail, error)
-	BeginTransfer(ctx context.Context, interrupt func()) (*accountlink.Transfer, error)
-	CreateTicket(t *accountlink.Transfer, who accountlink.Actor, key string, form *multipart.Reader) (*accountlink.CreatedTicket, error)
-	ReplyToTicket(t *accountlink.Transfer, who accountlink.Actor, reference, key string, form *multipart.Reader) (*accountlink.CreatedReply, error)
+	BeginTransfer(ctx context.Context, userID string, interrupt func()) (*accountlink.Transfer, error)
+	CreateTicket(t *accountlink.Transfer, who accountlink.Actor, key string, form *accountlink.Form) (*accountlink.CreatedTicket, error)
+	ReplyToTicket(t *accountlink.Transfer, who accountlink.Actor, reference, key string, form *accountlink.Form) (*accountlink.CreatedReply, error)
 	Attachment(t *accountlink.Transfer, userID, reference, id string) (*accountlink.Attachment, error)
 	NeedsLink(ctx context.Context, userID string, uses accountlink.Uses) (bool, error)
 	Link(ctx context.Context, req accountlink.LinkRequest) error

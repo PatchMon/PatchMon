@@ -14,6 +14,7 @@ const (
 	TransferLimit = 120 * time.Second
 
 	transferIdle      = 20 * time.Second
+	transferLeast     = 64 << 10
 	transfersPerHost  = 2
 	transfersPerPod   = 20
 	transferBusyPause = 10 * time.Second
@@ -27,33 +28,37 @@ type transferSlots struct {
 	mu    sync.Mutex
 	total int
 	hosts map[string]int
+	users map[string]bool
 }
 
-func (s *transferSlots) take(host string) bool {
+func (s *transferSlots) take(host, userID string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.total >= transfersPerPod || s.hosts[host] >= transfersPerHost {
+	user := host + "|" + userID
+	if s.total >= transfersPerPod || s.hosts[host] >= transfersPerHost || s.users[user] {
 		return false
 	}
 	if s.hosts == nil {
-		s.hosts = map[string]int{}
+		s.hosts, s.users = map[string]int{}, map[string]bool{}
 	}
 	s.total++
 	s.hosts[host]++
+	s.users[user] = true
 	return true
 }
 
-func (s *transferSlots) give(host string) {
+func (s *transferSlots) give(host, userID string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.total--
+	delete(s.users, host+"|"+userID)
 	if s.hosts[host]--; s.hosts[host] <= 0 {
 		delete(s.hosts, host)
 	}
 }
 
-// Transfer is one upload or download holding a slot. Its slot comes back at the latest when it has been silent for transferIdle or
-// has run for TransferLimit, even if the goroutine using it is stuck.
+// Transfer is one upload or download holding a slot. Its slot comes back at the latest when fewer than transferLeast bytes moved in
+// transferIdle or it has run for TransferLimit, even if the goroutine using it is stuck.
 type Transfer struct {
 	ctx       context.Context
 	cancel    context.CancelFunc
@@ -64,18 +69,19 @@ type Transfer struct {
 	mu       sync.Mutex
 	idle     *time.Timer
 	whole    *time.Timer
+	moved    int
 	sent     bool
 	ended    bool
 	timedOut bool
 }
 
 // BeginTransfer takes a slot or refuses at once. interrupt must unblock the browser's side of the connection.
-func (s *Service) BeginTransfer(ctx context.Context, interrupt func()) (*Transfer, error) {
+func (s *Service) BeginTransfer(ctx context.Context, userID string, interrupt func()) (*Transfer, error) {
 	host := hostctx.TenantHostKey(ctx)
-	if !s.slots.take(host) {
+	if !s.slots.take(host, userID) {
 		return nil, &APIError{Code: codeTemporarilyUnavail, RetryAfter: transferBusyPause}
 	}
-	t := &Transfer{interrupt: interrupt, idleFor: s.transferIdle, give: sync.OnceFunc(func() { s.slots.give(host) })}
+	t := &Transfer{interrupt: interrupt, idleFor: s.transferIdle, give: sync.OnceFunc(func() { s.slots.give(host, userID) })}
 	t.ctx, t.cancel = context.WithTimeout(ctx, s.transferLimit)
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -99,11 +105,12 @@ func (t *Transfer) expire(whole bool) {
 	t.interrupt()
 }
 
-// Progress notes that bytes moved.
-func (t *Transfer) Progress() {
+// Progress notes that n bytes moved.
+func (t *Transfer) Progress(n int) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if !t.ended && !t.timedOut {
+	if t.moved += n; t.moved >= transferLeast && !t.ended && !t.timedOut {
+		t.moved = 0
 		t.idle.Reset(t.idleFor)
 	}
 }

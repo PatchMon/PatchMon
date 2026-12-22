@@ -40,6 +40,7 @@ const (
 	codeBillingRole        = "billing_role_required"
 	codeInsufficientScope  = "insufficient_scope"
 	codeInvalidScope       = "invalid_scope"
+	codeUnsupportedGrant   = "unsupported_grant_type"
 	codeRateLimited        = "rate_limited"
 	codeLinkDisabled       = "link_disabled"
 	codeCoverUnknown       = "cover_unknown"
@@ -73,6 +74,7 @@ type client struct {
 	http    *http.Client
 	files   *http.Client
 	guard   *breakers
+	onBug   func(ctx context.Context, route, code string)
 }
 
 func newClient(origin, version string, hc *http.Client, contexts func() int) *client {
@@ -135,7 +137,22 @@ func (c *client) do(ctx context.Context, method, path string, auth authoriser, c
 	}
 	result, err := c.send(req, out)
 	c.guard.done(host, own, result)
+	c.report(ctx, path, err)
 	return err
+}
+
+// report notes a refusal that means this version of PatchMon asked for something wrong. It names the kind of route and nothing else.
+func (c *client) report(ctx context.Context, path string, err error) {
+	var ae *APIError
+	if c.onBug == nil || !errors.As(err, &ae) || ae.Status < 400 {
+		return
+	}
+	switch ae.Code {
+	case codeInvalidRequest, codeInvalidScope, codeUnsupportedGrant:
+		route, _, _ := strings.Cut(strings.TrimPrefix(path, "/"), "/")
+		route, _, _ = strings.Cut(route, "?")
+		c.onBug(ctx, route, ae.Code)
+	}
 }
 
 func (c *client) send(req *http.Request, out any) (outcome, error) {

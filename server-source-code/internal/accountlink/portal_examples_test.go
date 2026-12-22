@@ -91,14 +91,14 @@ func TestPortalExamplesThroughTheClient(t *testing.T) {
 		"server-support-unknown.response":   `"unknown":true`,
 	} {
 		f.advance(6 * time.Minute)
-		f.portal.SetSupport(block(name))
+		f.portal.SetSupport(readNow(f, block(name)))
 		v, err := f.s.Cover(f.a)
 		if err != nil || !strings.Contains(asJSON(t, v), want) {
 			t.Errorf("%s: %s, %v", name, asJSON(t, v), err)
 		}
 	}
 	f.link(f.a, "u1")
-	f.portal.SetTickets(string(example(t, "tickets.response")))
+	f.portal.SetTickets(readNow(f, string(example(t, "tickets.response"))))
 	l, err := f.s.Tickets(f.a, "u1", TicketQuery{})
 	if err != nil || l.Total != 1 || l.Tickets[0].Subject != "Agent offline" || *l.Support.Allowed != 6 {
 		t.Errorf("%+v, %v", l, err)

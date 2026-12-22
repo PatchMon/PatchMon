@@ -152,11 +152,15 @@ func NewService(cfg Config, st Store, lic Licence, audit Auditor, enc *util.Encr
 	if log == nil {
 		log = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
-	return &Service{
+	s := &Service{
 		cfg: cfg, store: st, licence: lic, audit: audit, enc: enc, redis: rdb,
 		client: newClient(cfg.PortalOrigin, cfg.ProductVersion, cfg.HTTP, cfg.Contexts), proofs: newBreakers(cfg.Contexts), log: log, now: time.Now,
 		transferIdle: transferIdle, transferLimit: TransferLimit,
 	}
+	s.client.onBug = func(ctx context.Context, route, code string) {
+		s.log.Error("the portal could not read a request", "host", hostctx.TenantHostKey(ctx), "route", route, "code", code)
+	}
+	return s
 }
 
 func (s *Service) Enabled() bool { return s != nil && s.cfg.Enabled }
