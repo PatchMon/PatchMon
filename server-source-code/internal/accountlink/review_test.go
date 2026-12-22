@@ -1,7 +1,10 @@
 package accountlink
 
 import (
+	"context"
 	"errors"
+	"fmt"
+	"log/slog"
 	"math"
 	"net/http"
 	"strings"
@@ -9,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/license"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 )
 
@@ -193,6 +198,8 @@ func TestSweepAndOutboxWaitWhileTheClusterCannotBeRead(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.lic.cluster = ""
+	logs := &strings.Builder{}
+	f.s.log = slog.New(slog.NewTextHandler(logs, nil))
 	calls := f.portal.Total()
 	if _, err := f.s.Sweep(f.a); err != nil {
 		t.Error(err)
@@ -202,6 +209,9 @@ func TestSweepAndOutboxWaitWhileTheClusterCannotBeRead(t *testing.T) {
 	}
 	if f.portal.Total() != calls || f.st.ctxs[hostA].purged != 0 || !f.s.OutboxDue(f.a) {
 		t.Error("work ran although a copy could not be ruled out")
+	}
+	if n := strings.Count(logs.String(), "level=WARN"); n != 2 || !strings.Contains(logs.String(), hostA) {
+		t.Errorf("logs: %s", logs)
 	}
 	f.lic.cluster = "111"
 	if err := f.s.Outbox(f.a); err != nil || f.s.OutboxDue(f.a) {
@@ -303,5 +313,38 @@ func TestServerErrorsForOneContextLeaveTheOthersWorking(t *testing.T) {
 	}
 	if _, err := f.s.Billing(f.a, "u1", 1); !errors.Is(err, ErrUnavailable) {
 		t.Errorf("A's own breaker is not open: %v", err)
+	}
+}
+
+func TestLicenceServiceBreakers(t *testing.T) {
+	for name, tc := range map[string]struct {
+		err    error
+		shared bool
+	}{"hanging": {license.ErrProofUnavailable, true}, "server errors": {license.ErrProofServerError, false}} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			f.s.proofs.count = func() int { return 50 }
+			f.lic.err = tc.err
+			at := func(i int) context.Context {
+				return hostctx.WithEntry(context.Background(), &hostctx.Entry{Host: fmt.Sprintf("c%d.example.test", i)})
+			}
+			for i := range 5 {
+				_, _ = f.s.proof(at(i))
+			}
+			f.lic.err = nil
+			_, err := f.s.proof(at(9))
+			if stopped := err != nil; stopped != tc.shared || f.lic.asked() == 6 == tc.shared {
+				t.Errorf("err %v after %d calls", err, f.lic.asked())
+			}
+			f.lic.err = tc.err
+			f.s.proofs = newBreakers(func() int { return 50 })
+			for range 10 {
+				_, _ = f.s.proof(at(1))
+			}
+			f.lic.err = nil
+			if _, err := f.s.proof(at(2)); err != nil {
+				t.Errorf("one context stopped another: %v", err)
+			}
+		})
 	}
 }

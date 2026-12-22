@@ -399,3 +399,30 @@ func TestPurgeEndsExpiredLinks(t *testing.T) {
 		t.Errorf("link %+v, %v, queued %d", l, err, f.queued())
 	}
 }
+
+func TestRegisteringWithAnotherPortalEndsEveryLink(t *testing.T) {
+	ctx := context.Background()
+	f := newLinkFixture(t)
+	f.mustSave()
+	f.register("pml_one")
+	if l, err := f.links.Link(ctx, f.user.ID); err != nil || l.Status != AccountLinkLinked {
+		t.Fatalf("same portal, same client: %+v, %v", l, err)
+	}
+	if err := f.links.QueueRevocation(ctx, "pml_one", f.user.ID, "old"); err != nil {
+		t.Fatal(err)
+	}
+	srv, err := f.links.Server(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.links.SaveRegistration(ctx, srv.Revision, AccountLinkRegistration{ClientID: "pml_one", ClientSecretEnc: "enc", PortalOrigin: "https://other.example.test", ClusterID: "111"}, AuditEntry{Event: "account_link_server_connected", Success: true}); err != nil {
+		t.Fatal(err)
+	}
+	l, err := f.links.Link(ctx, f.user.ID)
+	if err != nil || l.Status != AccountLinkReconnect || l.AccessTokenEnc != "" || l.RefreshTokenEnc != "" {
+		t.Errorf("link %+v, %v", l, err)
+	}
+	if n := f.count(`SELECT COUNT(*) FROM account_link_outbox`); n != 0 {
+		t.Errorf("%d revocations of the other portal are still queued", n)
+	}
+}

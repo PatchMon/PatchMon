@@ -44,25 +44,38 @@ func TestThreeContextsOpenTheSharedBreaker(t *testing.T) {
 	if b.allow("d", true) || b.allow("", false) {
 		t.Fatal("the shared breaker did not open")
 	}
-	pass(breakerPause)
-	if !b.allow("d", true) || b.allow("e", true) {
-		t.Fatal("want exactly one probe after the pause")
+	pass(breakerPause - time.Second)
+	b.done("z", true, outcomeFailed)
+	if b.allow("d", true) {
+		t.Fatal("closed too early")
 	}
-	b.done("d", true, outcomeFailed)
-	if b.allow("e", true) {
-		t.Fatal("a failed probe must close the door again")
+	pass(time.Second)
+	for _, h := range []string{"d", "e", "f"} {
+		if !b.allow(h, true) {
+			t.Fatalf("%s is still stopped after the pause", h)
+		}
 	}
-	pass(breakerPause)
-	if !b.allow("d", true) {
-		t.Fatal("no second probe")
+	for _, h := range []string{"d", "e", "f", "d", "e"} {
+		b.done(h, true, outcomeFailed)
 	}
-	b.done("d", true, outcomeIgnored)
-	if !b.allow("e", true) {
-		t.Fatal("a cancelled probe kept its place")
+	if b.allow("g", true) {
+		t.Error("the full rule did not open it again")
 	}
-	b.done("e", true, outcomeAnswered)
-	if !b.allow("d", true) || !b.allow("f", true) {
-		t.Error("an answer did not reset the shared breaker")
+}
+
+func TestOneHangingContextCannotKeepTheSharedBreakerOpen(t *testing.T) {
+	b, pass := testBreakers(50)
+	for _, h := range []string{"a", "b", "c", "a", "b"} {
+		b.done(h, true, outcomeFailed)
+	}
+	for range 20 {
+		pass(breakerPause)
+		if b.allow("a", true) {
+			b.done("a", true, outcomeFailed)
+		}
+		if !b.allow("d", true) {
+			t.Fatal("one hanging context stopped the region again")
+		}
 	}
 }
 

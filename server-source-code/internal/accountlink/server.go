@@ -147,8 +147,10 @@ func (s *Service) proof(ctx context.Context) (string, error) {
 	}
 	p, err := s.licence.InstallProof(ctx)
 	switch {
-	case errors.Is(err, license.ErrProofUnavailable):
+	case errors.Is(err, license.ErrProofServerError):
 		s.proofs.done(host, true, outcomeServerError)
+	case errors.Is(err, license.ErrProofUnavailable):
+		s.proofs.done(host, true, outcomeFailed)
 	case errors.Is(err, context.Canceled):
 		s.proofs.done(host, true, outcomeIgnored)
 	default:

@@ -60,21 +60,27 @@ func (b *breakers) allow(host string, ownBreaker bool) bool {
 	if ownBreaker {
 		own = b.contexts[host]
 	}
-	if b.shared.blocked(now) || (own != nil && own.blocked(now)) {
+	if b.shared.open && !now.Before(b.shared.until) {
+		b.resetShared()
+	}
+	if b.shared.open || (own != nil && own.blocked(now)) {
 		return false
 	}
-	b.shared.probing = b.shared.open
 	if own != nil {
 		own.probing = own.open
 	}
 	return true
 }
 
+func (b *breakers) resetShared() {
+	b.shared = breaker{}
+	clear(b.failing)
+}
+
 func (b *breakers) done(host string, ownBreaker bool, o outcome) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	now := b.now()
-	b.shared.probing = false
 	own := b.contexts[host]
 	if own != nil && ownBreaker {
 		own.probing = false
@@ -87,12 +93,11 @@ func (b *breakers) done(host string, ownBreaker bool, o outcome) {
 		if len(b.failing) < breakerContexts {
 			b.failing[host] = struct{}{}
 		}
-		if b.shared.failures >= breakerFailures && (len(b.failing) >= breakerContexts || (b.count != nil && b.count() == 1)) {
+		if !b.shared.open && b.shared.failures >= breakerFailures && (len(b.failing) >= breakerContexts || (b.count != nil && b.count() == 1)) {
 			b.shared.trip(now)
 		}
 	default:
-		b.shared = breaker{}
-		clear(b.failing)
+		b.resetShared()
 	}
 	if !ownBreaker {
 		return

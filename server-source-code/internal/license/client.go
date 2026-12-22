@@ -185,7 +185,10 @@ func (e *serverError) Error() string {
 	return fmt.Sprintf("licence server returned %d %s", e.Status, e.Code)
 }
 
-var errUnreachable = errors.New("licence server unreachable")
+var (
+	errUnreachable  = errors.New("licence server unreachable")
+	errServerFailed = fmt.Errorf("%w: server error", errUnreachable)
+)
 
 func (c *client) post(ctx context.Context, path, bearer string, in, out any) error {
 	body, err := json.Marshal(in)
@@ -212,7 +215,7 @@ func (c *client) post(ctx context.Context, path, bearer string, in, out any) err
 		return fmt.Errorf("%w: %v", errUnreachable, err)
 	}
 	if len(raw) > maxResponseBytes {
-		return fmt.Errorf("%w: response too large", errUnreachable)
+		return fmt.Errorf("%w: response too large", errServerFailed)
 	}
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 		if out == nil || len(raw) == 0 {
@@ -221,7 +224,7 @@ func (c *client) post(ctx context.Context, path, bearer string, in, out any) err
 		return json.Unmarshal(raw, out)
 	}
 	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
-		return fmt.Errorf("%w: unexpected redirect", errUnreachable)
+		return fmt.Errorf("%w: unexpected redirect", errServerFailed)
 	}
 	se := &serverError{Status: resp.StatusCode}
 	var p struct {
@@ -238,7 +241,7 @@ func (c *client) post(ctx context.Context, path, bearer string, in, out any) err
 		}
 	}
 	if se.Code == "" && resp.StatusCode >= 500 {
-		return fmt.Errorf("%w: status %d", errUnreachable, resp.StatusCode)
+		return fmt.Errorf("%w: status %d", errServerFailed, resp.StatusCode)
 	}
 	return se
 }
