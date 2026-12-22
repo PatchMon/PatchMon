@@ -344,6 +344,15 @@ func (f *fixture) proof(ctx context.Context, userID string) string {
 	return v
 }
 
+// who is the user in a browser that is known for the link as it is now.
+func (f *fixture) who(ctx context.Context, userID string) Person {
+	f.t.Helper()
+	if l := f.row(ctx, userID); l != nil {
+		return personOf(*l)
+	}
+	return Person{UserID: userID, BrowserKey: "none"}
+}
+
 func (f *fixture) status(ctx context.Context, v Viewer) (Status, error) {
 	v.Browser = f.proof(ctx, v.UserID)
 	return f.s.Status(ctx, v)

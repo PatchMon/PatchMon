@@ -38,6 +38,8 @@ func (f *TestFixture) Proof(ctx context.Context, userID string) *http.Cookie {
 	return &http.Cookie{Name: BrowserCookieName(ctx, userID), Value: f.proof(ctx, userID)}
 }
 
+func (f *TestFixture) Who(ctx context.Context, userID string) Person { return f.who(ctx, userID) }
+
 func (f *TestFixture) Advance(d time.Duration) { f.advance(d) }
 
 func (f *TestFixture) Audits(ctx context.Context) string {

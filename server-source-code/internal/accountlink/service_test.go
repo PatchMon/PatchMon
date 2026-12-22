@@ -23,7 +23,7 @@ import (
 func TestFirstLinkRegistersThenShowsBilling(t *testing.T) {
 	f := newFixture(t)
 	f.link(f.a, "u1")
-	v, err := f.s.Billing(f.a, "u1", 1)
+	v, err := f.s.Billing(f.a, f.who(f.a, "u1"), 1)
 	if err != nil || v.Stale || len(v.Invoices) != 1 || v.AsOf.IsZero() {
 		t.Fatalf("billing %+v, %v", v, err)
 	}
@@ -33,7 +33,7 @@ func TestFirstLinkRegistersThenShowsBilling(t *testing.T) {
 	if f.auditCount(f.a, eventServerConnected) != 1 || f.auditCount(f.a, eventUserLinked) != 1 {
 		t.Error("audits missing")
 	}
-	if _, err := f.s.Billing(f.a, "u1", 1); err != nil || f.portal.Count("/billing") != 1 {
+	if _, err := f.s.Billing(f.a, f.who(f.a, "u1"), 1); err != nil || f.portal.Count("/billing") != 1 {
 		t.Errorf("a fresh page was read again: %d calls, %v", f.portal.Count("/billing"), err)
 	}
 }
@@ -46,7 +46,7 @@ func TestFiftyCallsMakeOneRefresh(t *testing.T) {
 	var wg sync.WaitGroup
 	for i := range 50 {
 		wg.Go(func() {
-			if _, err := f.s.Billing(f.a, "u1", i%5+1); err != nil {
+			if _, err := f.s.Billing(f.a, f.who(f.a, "u1"), i%5+1); err != nil {
 				t.Error(err)
 			}
 		})
@@ -62,11 +62,11 @@ func TestRefreshRecoversWhenTheAnswerWasNotSaved(t *testing.T) {
 	f.link(f.a, "u1")
 	f.advance(time.Hour)
 	f.edit(f.a, func(c *memContext) { c.saveErr = errors.New("database restarted") })
-	if _, err := f.s.Billing(f.a, "u1", 1); err == nil {
+	if _, err := f.s.Billing(f.a, f.who(f.a, "u1"), 1); err == nil {
 		t.Fatal("no error")
 	}
 	f.edit(f.a, func(c *memContext) { c.saveErr = nil })
-	if _, err := f.s.Billing(f.a, "u1", 1); err != nil {
+	if _, err := f.s.Billing(f.a, f.who(f.a, "u1"), 1); err != nil {
 		t.Fatalf("the old refresh token did not recover the link: %v", err)
 	}
 }
@@ -79,7 +79,7 @@ func TestRowDeletedDuringRefreshRevokesTheNewGrant(t *testing.T) {
 	release := f.portal.Hold("/oauth/token")
 	defer release()
 	done := make(chan error, 1)
-	go func() { _, err := f.s.Billing(f.a, "u1", 1); done <- err }()
+	go func() { _, err := f.s.Billing(f.a, f.who(f.a, "u1"), 1); done <- err }()
 	waitFor(t, func() bool { return f.portal.Count("/oauth/token") == 2 })
 	f.edit(f.a, func(c *memContext) { delete(c.links, "u1") })
 	release()
@@ -99,7 +99,7 @@ func TestProcessThatLostTheRaceRevokesNothing(t *testing.T) {
 	release := f.portal.Hold("/oauth/token")
 	defer release()
 	done := make(chan error, 1)
-	go func() { _, err := f.s.Billing(f.a, "u1", 1); done <- err }()
+	go func() { _, err := f.s.Billing(f.a, f.who(f.a, "u1"), 1); done <- err }()
 	waitFor(t, func() bool { return f.portal.Count("/oauth/token") == 2 })
 	other, err := f.s.sealTokens("install-"+hostA, "u1", tokenAnswer{AccessToken: "pmla1_other", RefreshToken: "pmlr1_other", ExpiresIn: 600, RefreshExpiresIn: 5184000, Scope: "plan billing"})
 	if err != nil {
@@ -133,7 +133,7 @@ func TestRefreshAnswerAfterTheRowChanged(t *testing.T) {
 			release := f.portal.Hold("/oauth/token")
 			defer release()
 			done := make(chan struct{})
-			go func() { defer close(done); _, _ = f.s.Billing(f.a, "u1", 1) }()
+			go func() { defer close(done); _, _ = f.s.Billing(f.a, f.who(f.a, "u1"), 1) }()
 			waitFor(t, func() bool { return f.portal.Count("/oauth/token") == 2 })
 			f.edit(f.a, func(c *memContext) { tc.change(c.links["u1"]) })
 			release()
@@ -156,7 +156,7 @@ func TestSecondProcessWaitsForTheRedisLock(t *testing.T) {
 	var wg sync.WaitGroup
 	for _, s := range []*Service{f.s, second} {
 		wg.Go(func() {
-			if _, err := s.Billing(f.a, "u1", 1); err != nil {
+			if _, err := s.Billing(f.a, f.who(f.a, "u1"), 1); err != nil {
 				t.Error(err)
 			}
 		})
@@ -173,7 +173,7 @@ func TestRedisDownMeansNoRefresh(t *testing.T) {
 	f.advance(time.Hour)
 	before := f.portal.Count("/oauth/token")
 	f.redis.Close()
-	if _, err := f.s.Billing(f.a, "u1", 1); !errors.Is(err, ErrUnavailable) {
+	if _, err := f.s.Billing(f.a, f.who(f.a, "u1"), 1); !errors.Is(err, ErrUnavailable) {
 		t.Errorf("err = %v", err)
 	}
 	if f.portal.Count("/oauth/token") != before {
@@ -184,18 +184,18 @@ func TestRedisDownMeansNoRefresh(t *testing.T) {
 func TestLastKnownFiguresWhenThePortalIsDown(t *testing.T) {
 	f := newFixture(t)
 	f.link(f.a, "u1")
-	first, err := f.s.Billing(f.a, "u1", 1)
+	first, err := f.s.Billing(f.a, f.who(f.a, "u1"), 1)
 	if err != nil {
 		t.Fatal(err)
 	}
 	f.advance(6 * time.Minute)
 	f.portal.Refuse("/billing", http.StatusServiceUnavailable, codeTemporarilyUnavail, -1)
-	v, err := f.s.Billing(f.a, "u1", 1)
+	v, err := f.s.Billing(f.a, f.who(f.a, "u1"), 1)
 	if err != nil || !v.Stale || !v.AsOf.Equal(first.AsOf) {
 		t.Fatalf("view %+v, err %v", v, err)
 	}
 	f.advance(24 * time.Hour)
-	if _, err := f.s.Billing(f.a, "u1", 1); err == nil {
+	if _, err := f.s.Billing(f.a, f.who(f.a, "u1"), 1); err == nil {
 		t.Error("figures older than a day were shown")
 	}
 }
@@ -203,16 +203,16 @@ func TestLastKnownFiguresWhenThePortalIsDown(t *testing.T) {
 func TestBillingRoleLostDropsTheCache(t *testing.T) {
 	f := newFixture(t)
 	f.link(f.a, "u1")
-	if _, err := f.s.Billing(f.a, "u1", 1); err != nil {
+	if _, err := f.s.Billing(f.a, f.who(f.a, "u1"), 1); err != nil {
 		t.Fatal(err)
 	}
 	f.advance(6 * time.Minute)
 	f.portal.Refuse("/billing", http.StatusForbidden, codeBillingRole, 1)
-	if _, err := f.s.Billing(f.a, "u1", 1); !errors.Is(err, ErrBillingRole) {
+	if _, err := f.s.Billing(f.a, f.who(f.a, "u1"), 1); !errors.Is(err, ErrBillingRole) {
 		t.Fatalf("err = %v", err)
 	}
 	f.portal.Refuse("/billing", http.StatusBadGateway, "", -1)
-	if v, err := f.s.Billing(f.a, "u1", 1); err == nil {
+	if v, err := f.s.Billing(f.a, f.who(f.a, "u1"), 1); err == nil {
 		t.Errorf("old figures shown after the role was lost: %+v", v)
 	}
 }
@@ -220,13 +220,13 @@ func TestBillingRoleLostDropsTheCache(t *testing.T) {
 func TestEndedGrantAsksToReconnect(t *testing.T) {
 	f := newFixture(t)
 	f.link(f.a, "u1")
-	if _, err := f.s.Billing(f.a, "u1", 1); err != nil {
+	if _, err := f.s.Billing(f.a, f.who(f.a, "u1"), 1); err != nil {
 		t.Fatal(err)
 	}
 	f.portal.EndGrants()
 	f.advance(6 * time.Minute)
 	for range 2 {
-		if _, err := f.s.Billing(f.a, "u1", 1); !errors.Is(err, ErrReconnect) {
+		if _, err := f.s.Billing(f.a, f.who(f.a, "u1"), 1); !errors.Is(err, ErrReconnect) {
 			t.Fatalf("err = %v", err)
 		}
 	}
@@ -243,7 +243,7 @@ func TestProofRequiredProvesOnceAndRepeats(t *testing.T) {
 	f := newFixture(t)
 	f.link(f.a, "u1")
 	f.portal.Refuse("/billing", http.StatusForbidden, codeProofRequired, 1)
-	if _, err := f.s.Billing(f.a, "u1", 1); err != nil {
+	if _, err := f.s.Billing(f.a, f.who(f.a, "u1"), 1); err != nil {
 		t.Fatal(err)
 	}
 	if f.portal.Count("/server/prove") != 1 || f.portal.Count("/billing") != 2 {
@@ -273,7 +273,7 @@ func TestInvalidClientRegistersAgainOnce(t *testing.T) {
 	f.link(f.a, "u1")
 	f.portal.ForgetServers()
 	f.advance(time.Hour)
-	if _, err := f.s.Billing(f.a, "u1", 1); !errors.Is(err, ErrReconnect) {
+	if _, err := f.s.Billing(f.a, f.who(f.a, "u1"), 1); !errors.Is(err, ErrReconnect) {
 		t.Fatalf("err = %v", err)
 	}
 	if n := f.portal.Count("/servers"); n != 2 {
@@ -342,7 +342,7 @@ func TestCopiedServerCallsNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.lic.cluster = ""
-	if _, err := f.s.Billing(f.a, "u1", 1); err != nil {
+	if _, err := f.s.Billing(f.a, f.who(f.a, "u1"), 1); err != nil {
 		t.Fatalf("an unreadable identifier was taken for a copy: %v", err)
 	}
 	f.lic.cluster = "222"
@@ -353,7 +353,7 @@ func TestCopiedServerCallsNothing(t *testing.T) {
 	if _, err := f.s.Sweep(f.a); err != nil {
 		t.Error(err)
 	}
-	if _, err := f.s.Billing(f.a, "u1", 1); !errors.Is(err, ErrCopied) {
+	if _, err := f.s.Billing(f.a, f.who(f.a, "u1"), 1); !errors.Is(err, ErrCopied) {
 		t.Errorf("billing: %v", err)
 	}
 	if err := f.s.Link(f.a, LinkRequest{UserID: "u1", Contact: testContact, Uses: bothUses, Assertion: "jwt"}); !errors.Is(err, ErrCopied) {
@@ -374,10 +374,10 @@ func TestCopiedServerCallsNothing(t *testing.T) {
 func TestContextsAreSeparate(t *testing.T) {
 	f := newFixture(t)
 	f.link(f.a, "u1")
-	if _, err := f.s.Billing(f.a, "u1", 1); err != nil {
+	if _, err := f.s.Billing(f.a, f.who(f.a, "u1"), 1); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.s.Billing(f.b, "u1", 1); !errors.Is(err, ErrNotLinked) {
+	if _, err := f.s.Billing(f.b, f.who(f.b, "u1"), 1); !errors.Is(err, ErrNotLinked) {
 		t.Errorf("B read A's link: %v", err)
 	}
 	grantA := f.row(f.a, "u1").GrantID
@@ -398,7 +398,7 @@ func TestContextsAreSeparate(t *testing.T) {
 	f.edit(f.a, func(c *memContext) { srv = c.server })
 	f.edit(f.b, func(c *memContext) { c.links["u1"], c.server = &row, srv })
 	calls := f.portal.Count("/billing")
-	if _, err := f.s.Billing(f.b, "u1", 1); err == nil {
+	if _, err := f.s.Billing(f.b, f.who(f.b, "u1"), 1); err == nil {
 		t.Error("A's rows worked in B")
 	}
 	if f.portal.Count("/billing") != calls || f.portal.Count("/oauth/token") != 1 {
@@ -421,7 +421,7 @@ func TestSameUserIDInTwoContextsDoesNotShareWork(t *testing.T) {
 	defer release()
 	var wg sync.WaitGroup
 	for _, ctx := range []context.Context{f.a, f.b} {
-		wg.Go(func() { _, _ = f.s.Billing(ctx, "u1", 1) })
+		wg.Go(func() { _, _ = f.s.Billing(ctx, f.who(ctx, "u1"), 1) })
 	}
 	waitFor(t, func() bool { return f.portal.Count("/oauth/token") == 4 })
 	release()
@@ -475,7 +475,7 @@ func TestLinkDisabledPausesOneContext(t *testing.T) {
 	f.link(f.a, "u1")
 	f.link(f.b, "u1")
 	f.portal.Refuse("/billing", http.StatusServiceUnavailable, codeLinkDisabled, 1)
-	if _, err := f.s.Billing(f.a, "u1", 1); !errors.Is(err, ErrDisabled) {
+	if _, err := f.s.Billing(f.a, f.who(f.a, "u1"), 1); !errors.Is(err, ErrDisabled) {
 		t.Fatalf("err = %v", err)
 	}
 	if r, _ := f.s.Unavailable(f.a); r != ReasonPortalOff {
@@ -531,7 +531,7 @@ func TestLicenceOnItsWayKeepsAnActiveLink(t *testing.T) {
 	if r, err := f.s.Unavailable(f.a); r != "" || err != nil {
 		t.Errorf("reason %q, %v", r, err)
 	}
-	if _, err := f.s.Billing(f.a, "u1", 1); err != nil {
+	if _, err := f.s.Billing(f.a, f.who(f.a, "u1"), 1); err != nil {
 		t.Error(err)
 	}
 }
@@ -544,7 +544,7 @@ func TestStatusShowsOnlyWhatTheViewerMaySee(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, _ := json.Marshal(st)
-	want := fmt.Sprintf(`{"available":true,"reason":null,"deployment":"cloud","server":{"status":"active","company":"Company a.example.test"},"me":{"status":"linked","as":"ana@example.com","scopes":["plan","billing"],"missing":[],"can_connect":false,"browser":"known","browser_until":%q},"can_disconnect":false,"portal_url":%q}`, f.now().Add(BrowserProofFor).Format(time.RFC3339), f.portal.URL())
+	want := fmt.Sprintf(`{"available":true,"reason":null,"deployment":"cloud","server":{"status":"active","company":"Company a.example.test"},"me":{"status":"linked","as":"ana@example.com","scopes":["plan","billing"],"missing":[],"can_connect":false,"browser":"known","browser_until":%q,"available":["billing"]},"can_disconnect":false,"portal_url":%q}`, f.now().Add(BrowserProofFor).Format(time.RFC3339), f.portal.URL())
 	if string(got) != want {
 		t.Errorf("status\n%s\nwant\n%s", got, want)
 	}
@@ -635,7 +635,7 @@ func TestSecretsStayOutOfLogsAuditsAndErrors(t *testing.T) {
 		for _, status := range []int{400, 401, 403, 404, 500, 503} {
 			f.portal.Refuse(path, status, "pmla1_leak", 1)
 			f.advance(11 * time.Minute)
-			_, err := f.s.Billing(f.a, "u1", 1)
+			_, err := f.s.Billing(f.a, f.who(f.a, "u1"), 1)
 			note(err)
 			_, err = f.s.Sweep(f.a)
 			note(err)

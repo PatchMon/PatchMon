@@ -43,6 +43,8 @@ type fakeLinks struct {
 
 	browserErr error
 	proved     []string
+	panics     bool
+	stuck      bool
 	newKey     string
 
 	supportErr error
@@ -57,17 +59,17 @@ func (f *fakeLinks) Unavailable(context.Context) (string, error) { return f.reas
 func (f *fakeLinks) Status(context.Context, accountlink.Viewer) (accountlink.Status, error) {
 	return accountlink.Status{Server: accountlink.ServerStatus{Status: f.server}}, nil
 }
-func (f *fakeLinks) Billing(context.Context, string, int) (*accountlink.BillingView, error) {
+func (f *fakeLinks) Billing(context.Context, accountlink.Person, int) (*accountlink.BillingView, error) {
 	return &accountlink.BillingView{Billing: accountlink.Billing{Invoices: []accountlink.BillingInvoice{}, Page: 1}, AsOf: time.Unix(0, 0).UTC()}, f.billErr
 }
 func (f *fakeLinks) Cover(context.Context) (*accountlink.CoverView, error) {
 	return &accountlink.CoverView{Unknown: true}, f.supportErr
 }
-func (f *fakeLinks) Tickets(_ context.Context, _ string, q accountlink.TicketQuery) (*accountlink.TicketList, error) {
+func (f *fakeLinks) Tickets(_ context.Context, _ accountlink.Person, q accountlink.TicketQuery) (*accountlink.TicketList, error) {
 	f.query = q
 	return &accountlink.TicketList{Tickets: []accountlink.Ticket{}}, f.supportErr
 }
-func (f *fakeLinks) Ticket(_ context.Context, _, reference string) (*accountlink.TicketDetail, error) {
+func (f *fakeLinks) Ticket(_ context.Context, _ accountlink.Person, reference string) (*accountlink.TicketDetail, error) {
 	f.asked = append(f.asked, reference)
 	return &accountlink.TicketDetail{Messages: []accountlink.TicketMessage{}}, f.supportErr
 }
@@ -80,7 +82,7 @@ func (f *fakeLinks) CreateTicket(*accountlink.Transfer, accountlink.Actor, strin
 func (f *fakeLinks) ReplyToTicket(*accountlink.Transfer, accountlink.Actor, string, string, *accountlink.Form) (*accountlink.CreatedReply, error) {
 	return nil, accountlink.ErrUnavailable
 }
-func (f *fakeLinks) Attachment(*accountlink.Transfer, string, string, string) (*accountlink.Attachment, error) {
+func (f *fakeLinks) Attachment(*accountlink.Transfer, accountlink.Person, string, string) (*accountlink.Attachment, error) {
 	return nil, accountlink.ErrUnavailable
 }
 func (f *fakeLinks) RecordBillingViewed(context.Context, string, string, string) { f.viewed++ }
@@ -97,13 +99,23 @@ func (f *fakeLinks) Link(ctx context.Context, req accountlink.LinkRequest) error
 	return f.linkErr
 }
 
-func (f *fakeLinks) CheckBrowser(context.Context, string, string) error { return f.browserErr }
+func (f *fakeLinks) CheckBrowser(_ context.Context, userID, _ string) (accountlink.Person, error) {
+	return accountlink.Person{UserID: userID, BrowserKey: "k"}, f.browserErr
+}
+func (f *fakeLinks) StillKnown(context.Context, accountlink.Person) error { return nil }
 func (f *fakeLinks) Connect(ctx context.Context, req accountlink.LinkRequest, _ string) (string, error) {
 	return "proof", f.Link(ctx, req)
 }
-func (f *fakeLinks) ProveAtSignIn(_ context.Context, _, contact string) (string, string, error) {
+func (f *fakeLinks) ProveAtSignIn(ctx context.Context, _, contact string) (string, string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.stuck {
+		<-ctx.Done()
+		return "", "", ctx.Err()
+	}
+	if f.panics {
+		panic("broken")
+	}
 	f.proved = append(f.proved, contact)
 	return "proof", f.newKey, f.browserErr
 }
@@ -502,6 +514,8 @@ func TestSignInLinksOnlyAnUnrestrictedSession(t *testing.T) {
 		"no session":            {edit: func(f *linkHandlerFixture) { f.people.pending = nil }},
 		"no billing permission": {edit: func(f *linkHandlerFixture) { f.people.billing = false }},
 		"already linked":        {edit: func(f *linkHandlerFixture) { f.links.needless = true }, known: true},
+		"proof hangs":           {edit: func(f *linkHandlerFixture) { f.links.stuck = true }, linked: true},
+		"proof panics":          {edit: func(f *linkHandlerFixture) { f.links.panics = true }, linked: true},
 		"proof fails":           {edit: func(f *linkHandlerFixture) { f.links.browserErr = errors.New("no database") }, linked: true},
 		"confirmed, linked":     {edit: func(*linkHandlerFixture) {}, without: true, known: true},
 		"confirmed, not linked": {edit: func(f *linkHandlerFixture) { f.links.newKey = "k" }, without: true},
@@ -514,8 +528,11 @@ func TestSignInLinksOnlyAnUnrestrictedSession(t *testing.T) {
 			if tc.without {
 				assertion = ""
 			}
-			rec := httptest.NewRecorder()
+			rec, start := httptest.NewRecorder(), time.Now()
 			f.h.AfterSignIn(rec, httptest.NewRequest(http.MethodPost, "/", nil).WithContext(f.ctx), f.people.users["ana"], "s1", "contact:1", assertion)
+			if d := time.Since(start); d > time.Second {
+				t.Errorf("the sign-in waited %v", d)
+			}
 			if got := browserCookieIn(rec, f.ctx, "ana") != nil; got != tc.known || (!tc.known && len(rec.Header()) != 0) {
 				t.Errorf("known %v, headers %v", got, rec.Header())
 			}
@@ -631,7 +648,7 @@ func TestSupportOnlyUserConnects(t *testing.T) {
 	if rec := f.complete(ana, c, f.sign(f.claims("contact:1", "ana@example.com", c.Value))); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "/settings/support") {
 		t.Fatalf("%d %s", rec.Code, rec.Body)
 	}
-	if err := f.h.linkAfterSignIn(f.ctx, accountlink.LinkRequest{UserID: "ana", SessionID: "s1", Uses: accountlink.Uses{Support: true}}); err != nil {
+	if err := f.h.linkAfterSignIn(f.ctx, f.people.users["ana"], accountlink.LinkRequest{UserID: "ana", SessionID: "s1"}); err != nil {
 		t.Fatal(err)
 	}
 	for _, got := range f.links.calls() {

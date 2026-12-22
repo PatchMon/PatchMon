@@ -41,14 +41,14 @@ func TestSwitchedOffAtThePortalReplacesAnOlderAnswer(t *testing.T) {
 func TestRefusedRefreshAfterARejectedTokenEndsTheLink(t *testing.T) {
 	f := newFixture(t)
 	f.link(f.a, "u1")
-	if _, err := f.s.Billing(f.a, "u1", 1); err != nil {
+	if _, err := f.s.Billing(f.a, f.who(f.a, "u1"), 1); err != nil {
 		t.Fatal(err)
 	}
 	f.advance(6 * time.Minute)
 	f.portal.Refuse("/billing", http.StatusUnauthorized, codeInvalidToken, -1)
 	f.portal.Refuse("/oauth/token", http.StatusForbidden, codeAccessDenied, -1)
 	for range 2 {
-		if v, err := f.s.Billing(f.a, "u1", 1); !errors.Is(err, ErrReconnect) {
+		if v, err := f.s.Billing(f.a, f.who(f.a, "u1"), 1); !errors.Is(err, ErrReconnect) {
 			t.Fatalf("view %+v, err %v", v, err)
 		}
 	}
@@ -67,7 +67,7 @@ func TestRefusedProofDuringARefreshKeepsTheLink(t *testing.T) {
 	f.advance(time.Hour)
 	f.portal.Refuse("/oauth/token", http.StatusForbidden, codeProofRequired, 1)
 	f.portal.Refuse("/server/prove", http.StatusForbidden, codeAccessDenied, 1)
-	if _, err := f.s.Billing(f.a, "u1", 1); err == nil || errors.Is(err, ErrReconnect) {
+	if _, err := f.s.Billing(f.a, f.who(f.a, "u1"), 1); err == nil || errors.Is(err, ErrReconnect) {
 		t.Errorf("err = %v", err)
 	}
 	if f.row(f.a, "u1").Status != store.AccountLinkLinked {
@@ -89,20 +89,20 @@ func TestRetryAfterIsHonouredPerGrant(t *testing.T) {
 			}
 			var ae *APIError
 			for range 3 {
-				if _, err := f.s.Billing(f.a, "u1", 1); !errors.As(err, &ae) || ae.Code != tc.code || ae.RetryAfter < 100*time.Second {
+				if _, err := f.s.Billing(f.a, f.who(f.a, "u1"), 1); !errors.As(err, &ae) || ae.Code != tc.code || ae.RetryAfter < 100*time.Second {
 					t.Fatalf("err = %#v", err)
 				}
 			}
 			tokens, reads := f.portal.Count("/oauth/token"), f.portal.Count("/billing")
-			_, _ = f.s.Billing(f.a, "u1", 2)
+			_, _ = f.s.Billing(f.a, f.who(f.a, "u1"), 2)
 			if f.portal.Count("/oauth/token") != tokens || f.portal.Count("/billing") != reads {
 				t.Error("asked again too early")
 			}
-			if _, err := f.s.Billing(f.a, "u2", 1); err != nil {
+			if _, err := f.s.Billing(f.a, f.who(f.a, "u2"), 1); err != nil {
 				t.Errorf("another person had to wait: %v", err)
 			}
 			f.advance(2 * time.Minute)
-			if _, err := f.s.Billing(f.a, "u1", 1); err != nil {
+			if _, err := f.s.Billing(f.a, f.who(f.a, "u1"), 1); err != nil {
 				t.Errorf("after the wait: %v", err)
 			}
 		})
@@ -146,7 +146,7 @@ func TestOneContextTimingOutLeavesTheOthersWorking(t *testing.T) {
 	slow := f.portal.AccessToken(f.row(f.a, "u1").GrantID)
 	f.portal.Stall(func(r *http.Request) bool { return strings.HasSuffix(r.Header.Get("Authorization"), slow) })
 	for range breakerFailures + 3 {
-		if _, err := f.s.Billing(f.a, "u1", 1); err == nil {
+		if _, err := f.s.Billing(f.a, f.who(f.a, "u1"), 1); err == nil {
 			t.Fatal("A got an answer")
 		}
 	}
@@ -155,7 +155,7 @@ func TestOneContextTimingOutLeavesTheOthersWorking(t *testing.T) {
 	}
 	f.s.client.http.Timeout = callTimeout
 	for page := range 3 {
-		if _, err := f.s.Billing(f.b, "u1", page+1); err != nil {
+		if _, err := f.s.Billing(f.b, f.who(f.b, "u1"), page+1); err != nil {
 			t.Errorf("B: %v", err)
 		}
 	}
@@ -165,7 +165,7 @@ func TestAnotherPortalsCredentialIsNeverSent(t *testing.T) {
 	f := newFixture(t)
 	f.link(f.a, "u1")
 	f.link(f.a, "u2")
-	if _, err := f.s.Billing(f.a, "u1", 1); err != nil {
+	if _, err := f.s.Billing(f.a, f.who(f.a, "u1"), 1); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.st.DeleteLink(f.a, "u2"); err != nil {
@@ -173,7 +173,7 @@ func TestAnotherPortalsCredentialIsNeverSent(t *testing.T) {
 	}
 	f.edit(f.a, func(c *memContext) { c.server.PortalOrigin = "https://old-portal.example.test" })
 	calls := f.portal.Total()
-	if _, err := f.s.Billing(f.a, "u1", 1); !errors.Is(err, ErrReconnect) {
+	if _, err := f.s.Billing(f.a, f.who(f.a, "u1"), 1); !errors.Is(err, ErrReconnect) {
 		t.Errorf("billing: %v", err)
 	}
 	if err := f.s.Outbox(f.a); err != nil || f.portal.Total() != calls {
@@ -230,13 +230,13 @@ func TestOneBillingFetchAtATimePerUser(t *testing.T) {
 	var wg sync.WaitGroup
 	for page := range 5 {
 		wg.Go(func() {
-			if _, err := f.s.Billing(f.a, "u1", page+1); err != nil {
+			if _, err := f.s.Billing(f.a, f.who(f.a, "u1"), page+1); err != nil {
 				t.Error(err)
 			}
 		})
 	}
 	waitFor(t, func() bool { return f.portal.Count("/billing") == 1 })
-	wg.Go(func() { _, _ = f.s.Billing(f.a, "u2", 1) })
+	wg.Go(func() { _, _ = f.s.Billing(f.a, f.who(f.a, "u2"), 1) })
 	waitFor(t, func() bool { return f.portal.Count("/billing") == 2 })
 	time.Sleep(3 * lockPoll)
 	if n := f.portal.Count("/billing"); n != 2 {
@@ -272,7 +272,7 @@ func TestProvingFromBillingWithADeadCredentialAsksToReconnect(t *testing.T) {
 	f.link(f.a, "u1")
 	f.portal.Refuse("/billing", http.StatusForbidden, codeProofRequired, 1)
 	f.portal.ForgetServers()
-	if _, err := f.s.Billing(f.a, "u1", 1); !errors.Is(err, ErrReconnect) {
+	if _, err := f.s.Billing(f.a, f.who(f.a, "u1"), 1); !errors.Is(err, ErrReconnect) {
 		t.Errorf("err = %v", err)
 	}
 }
@@ -302,7 +302,7 @@ func TestServerErrorsForOneContextLeaveTheOthersWorking(t *testing.T) {
 	f.link(f.b, "u1")
 	f.portal.Refuse("/billing", http.StatusInternalServerError, "server_error", -1)
 	for range breakerFailures + 3 {
-		if _, err := f.s.Billing(f.a, "u1", 1); !errors.Is(err, ErrUnavailable) {
+		if _, err := f.s.Billing(f.a, f.who(f.a, "u1"), 1); !errors.Is(err, ErrUnavailable) {
 			t.Fatalf("err = %v", err)
 		}
 	}
@@ -310,10 +310,10 @@ func TestServerErrorsForOneContextLeaveTheOthersWorking(t *testing.T) {
 		t.Errorf("A made %d calls", n)
 	}
 	f.portal.Refuse("/billing", 0, "", 0)
-	if _, err := f.s.Billing(f.b, "u1", 1); err != nil {
+	if _, err := f.s.Billing(f.b, f.who(f.b, "u1"), 1); err != nil {
 		t.Errorf("B: %v", err)
 	}
-	if _, err := f.s.Billing(f.a, "u1", 1); !errors.Is(err, ErrUnavailable) {
+	if _, err := f.s.Billing(f.a, f.who(f.a, "u1"), 1); !errors.Is(err, ErrUnavailable) {
 		t.Errorf("A's own breaker is not open: %v", err)
 	}
 }
@@ -362,13 +362,13 @@ func TestInsufficientScopeTakesBillingOffTheLink(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t)
 			f.link(f.a, "u1")
-			if _, err := f.s.Billing(f.a, "u1", 1); err != nil {
+			if _, err := f.s.Billing(f.a, f.who(f.a, "u1"), 1); err != nil {
 				t.Fatal(err)
 			}
 			f.advance(6 * time.Minute)
 			f.portal.SetMeta(tc.meta)
 			f.portal.Refuse("/billing", http.StatusForbidden, codeInsufficientScope, 1)
-			if _, err := f.s.Billing(f.a, "u1", 1); !errors.Is(err, ErrNeedsScope) {
+			if _, err := f.s.Billing(f.a, f.who(f.a, "u1"), 1); !errors.Is(err, ErrNeedsScope) {
 				t.Fatalf("err = %v", err)
 			}
 			l := f.row(f.a, "u1")
@@ -390,14 +390,14 @@ func TestInsufficientScopeTakesBillingOffTheLink(t *testing.T) {
 				t.Errorf("me %+v", me)
 			}
 			calls := f.portal.Count("/billing")
-			if _, err := f.s.Billing(f.a, "u1", 1); !errors.Is(err, ErrNeedsScope) || f.portal.Count("/billing") != calls {
+			if _, err := f.s.Billing(f.a, f.who(f.a, "u1"), 1); !errors.Is(err, ErrNeedsScope) || f.portal.Count("/billing") != calls {
 				t.Errorf("asked again without the scope: %v", err)
 			}
 
 			refreshed := func(scope string) []string {
 				f.portal.GrantScope(scope)
 				f.advance(time.Hour)
-				if _, err := f.s.token(f.a, "u1", ""); err != nil {
+				if _, err := f.s.token(f.a, f.who(f.a, "u1"), ""); err != nil {
 					t.Fatal(err)
 				}
 				return f.row(f.a, "u1").Scopes

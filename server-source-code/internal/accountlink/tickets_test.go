@@ -152,14 +152,14 @@ func TestAnOldLinkNeedsConnectForTickets(t *testing.T) {
 	if st, _ := f.status(f.a, Viewer{UserID: "u1", Uses: Uses{Billing: true}}); st.Me.CanConnect {
 		t.Error("a billing user was asked to connect for tickets")
 	}
-	if _, err := f.s.Tickets(f.a, "u1", TicketQuery{}); !errors.Is(err, ErrNeedsScope) || f.portal.Count("/tickets") != 0 {
+	if _, err := f.s.Tickets(f.a, f.who(f.a, "u1"), TicketQuery{}); !errors.Is(err, ErrNeedsScope) || f.portal.Count("/tickets") != 0 {
 		t.Errorf("err %v, %d calls", err, f.portal.Count("/tickets"))
 	}
-	if _, err := f.s.Billing(f.a, "u1", 1); err != nil {
+	if _, err := f.s.Billing(f.a, f.who(f.a, "u1"), 1); err != nil {
 		t.Errorf("the old link lost billing: %v", err)
 	}
 	f.link(f.a, "u1")
-	if _, err := f.s.Tickets(f.a, "u1", TicketQuery{}); err != nil {
+	if _, err := f.s.Tickets(f.a, f.who(f.a, "u1"), TicketQuery{}); err != nil {
 		t.Error(err)
 	}
 }
@@ -172,10 +172,10 @@ func TestOnePermissionNeverReachesTheOther(t *testing.T) {
 	if err := f.s.Link(f.a, LinkRequest{UserID: "bill", Contact: testContact, Uses: Uses{Billing: true}, Assertion: "jwt"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.s.Billing(f.a, "sup", 1); !errors.Is(err, ErrNeedsScope) {
+	if _, err := f.s.Billing(f.a, f.who(f.a, "sup"), 1); !errors.Is(err, ErrNeedsScope) {
 		t.Errorf("billing: %v", err)
 	}
-	if _, err := f.s.Tickets(f.a, "bill", TicketQuery{}); !errors.Is(err, ErrNeedsScope) {
+	if _, err := f.s.Tickets(f.a, f.who(f.a, "bill"), TicketQuery{}); !errors.Is(err, ErrNeedsScope) {
 		t.Errorf("tickets: %v", err)
 	}
 	if f.portal.Count("/billing")+f.portal.Count("/tickets") != 0 {
@@ -186,7 +186,7 @@ func TestOnePermissionNeverReachesTheOther(t *testing.T) {
 func TestTicketListAndDetail(t *testing.T) {
 	f := newTicketFixture(t)
 	f.link(f.a, "u1")
-	list, err := f.s.Tickets(f.a, "u1", TicketQuery{State: "open", Page: 1, PerPage: 20})
+	list, err := f.s.Tickets(f.a, f.who(f.a, "u1"), TicketQuery{State: "open", Page: 1, PerPage: 20})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -195,7 +195,7 @@ func TestTicketListAndDetail(t *testing.T) {
 	if got := asJSON(t, list); got != want {
 		t.Errorf("list\n%s\nwant\n%s", got, want)
 	}
-	d, err := f.s.Ticket(f.a, "u1", "T-2652-0007")
+	d, err := f.s.Ticket(f.a, f.who(f.a, "u1"), "T-2652-0007")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -214,7 +214,7 @@ func TestTicketListCache(t *testing.T) {
 	q := TicketQuery{State: "open", Page: 1, PerPage: 20}
 	read := func() *TicketList {
 		t.Helper()
-		l, err := f.s.Tickets(f.a, "u1", q)
+		l, err := f.s.Tickets(f.a, f.who(f.a, "u1"), q)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -230,11 +230,11 @@ func TestTicketListCache(t *testing.T) {
 	if l := read(); !l.Stale || !l.AsOf.Equal(first.AsOf) || !l.Support.Stale {
 		t.Errorf("last known list %+v", l)
 	}
-	if _, err := f.s.Tickets(f.a, "u1", TicketQuery{State: "all", Page: 1, PerPage: 20}); err == nil {
+	if _, err := f.s.Tickets(f.a, f.who(f.a, "u1"), TicketQuery{State: "all", Page: 1, PerPage: 20}); err == nil {
 		t.Error("the open list was shown for all")
 	}
 	f.advance(time.Hour)
-	if _, err := f.s.Tickets(f.a, "u1", q); err == nil {
+	if _, err := f.s.Tickets(f.a, f.who(f.a, "u1"), q); err == nil {
 		t.Error("a list older than an hour was shown")
 	}
 	for _, k := range f.redis.Keys() {
@@ -247,13 +247,13 @@ func TestTicketListCache(t *testing.T) {
 func TestTicketsAfterTheLinkEnded(t *testing.T) {
 	f := newTicketFixture(t)
 	f.link(f.a, "u1")
-	if _, err := f.s.Tickets(f.a, "u1", TicketQuery{}); err != nil {
+	if _, err := f.s.Tickets(f.a, f.who(f.a, "u1"), TicketQuery{}); err != nil {
 		t.Fatal(err)
 	}
 	f.portal.EndGrants()
 	f.advance(2 * time.Minute)
 	for range 2 {
-		if l, err := f.s.Tickets(f.a, "u1", TicketQuery{}); !errors.Is(err, ErrReconnect) {
+		if l, err := f.s.Tickets(f.a, f.who(f.a, "u1"), TicketQuery{}); !errors.Is(err, ErrReconnect) {
 			t.Fatalf("list %+v, %v", l, err)
 		}
 	}
@@ -266,13 +266,13 @@ func TestInsufficientScopeTakesOnlyTicketsOff(t *testing.T) {
 	f := newTicketFixture(t)
 	f.link(f.a, "u1")
 	f.portal.Refuse("/tickets", http.StatusForbidden, codeInsufficientScope, 1)
-	if _, err := f.s.Tickets(f.a, "u1", TicketQuery{}); !errors.Is(err, ErrNeedsScope) {
+	if _, err := f.s.Tickets(f.a, f.who(f.a, "u1"), TicketQuery{}); !errors.Is(err, ErrNeedsScope) {
 		t.Fatalf("err = %v", err)
 	}
 	if got := f.row(f.a, "u1").Scopes; !slices.Equal(got, []string{"plan", "billing"}) {
 		t.Errorf("scopes %v", got)
 	}
-	if _, err := f.s.Billing(f.a, "u1", 1); err != nil {
+	if _, err := f.s.Billing(f.a, f.who(f.a, "u1"), 1); err != nil {
 		t.Errorf("billing: %v", err)
 	}
 }
@@ -285,7 +285,7 @@ func TestHostileReferencesNeverBuildAnAddress(t *testing.T) {
 		if ValidTicketReference(ref) {
 			t.Errorf("%q is accepted", ref)
 		}
-		if _, err := f.s.Ticket(f.a, "u1", ref); !hasCode(err, codeNotFound) {
+		if _, err := f.s.Ticket(f.a, f.who(f.a, "u1"), ref); !hasCode(err, codeNotFound) {
 			t.Errorf("%q: %v", ref, err)
 		}
 		if p, err := ticketPath(ref, "/replies"); err == nil {
@@ -308,10 +308,10 @@ func TestHostileReferencesNeverBuildAnAddress(t *testing.T) {
 func TestTicketsOfOneContextAreUselessInAnother(t *testing.T) {
 	f := newTicketFixture(t)
 	f.link(f.a, "u1")
-	if _, err := f.s.Tickets(f.a, "u1", TicketQuery{}); err != nil {
+	if _, err := f.s.Tickets(f.a, f.who(f.a, "u1"), TicketQuery{}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.s.Tickets(f.b, "u1", TicketQuery{}); !errors.Is(err, ErrNotLinked) {
+	if _, err := f.s.Tickets(f.b, f.who(f.b, "u1"), TicketQuery{}); !errors.Is(err, ErrNotLinked) {
 		t.Errorf("B: %v", err)
 	}
 	l := f.row(f.a, "u1")
@@ -341,7 +341,7 @@ func TestLosingPermissions(t *testing.T) {
 	f := newTicketFixture(t)
 	f.link(f.a, "u1")
 	id := f.row(f.a, "u1").GrantID
-	if _, err := f.s.Tickets(f.a, "u1", TicketQuery{}); err != nil {
+	if _, err := f.s.Tickets(f.a, f.who(f.a, "u1"), TicketQuery{}); err != nil {
 		t.Fatal(err)
 	}
 	for name, uses := range map[string]Uses{"support gone": {Billing: true}, "billing gone": {Support: true}} {
@@ -354,7 +354,7 @@ func TestLosingPermissions(t *testing.T) {
 	if err != nil || st.Me.Status != store.AccountLinkNone || st.Me.CanConnect || f.row(f.a, "u1") != nil {
 		t.Errorf("both gone: %+v, %v", st.Me, err)
 	}
-	if _, err := f.s.Tickets(f.a, "u1", TicketQuery{}); !errors.Is(err, ErrNotLinked) {
+	if _, err := f.s.Tickets(f.a, f.who(f.a, "u1"), TicketQuery{}); !errors.Is(err, ErrNotLinked) {
 		t.Errorf("cached tickets were shown after the link ended: %v", err)
 	}
 	if err := f.s.Outbox(f.a); err != nil || !f.portal.Ended(id) {
@@ -367,7 +367,7 @@ func TestCompanySuspendedEndsTheLinkFromTickets(t *testing.T) {
 	f.link(f.a, "u1")
 	f.portal.Refuse("/tickets", http.StatusUnauthorized, codeInvalidToken, -1)
 	f.portal.Refuse("/oauth/token", http.StatusForbidden, codeAccessDenied, -1)
-	if _, err := f.s.Tickets(f.a, "u1", TicketQuery{}); !errors.Is(err, ErrReconnect) || f.row(f.a, "u1").Status != store.AccountLinkReconnect {
+	if _, err := f.s.Tickets(f.a, f.who(f.a, "u1"), TicketQuery{}); !errors.Is(err, ErrReconnect) || f.row(f.a, "u1").Status != store.AccountLinkReconnect {
 		t.Errorf("err = %v", err)
 	}
 }
@@ -433,7 +433,7 @@ func TestMissingScopesInStatus(t *testing.T) {
 	f.link(f.a, "u1")
 	f.portal.EndGrants()
 	f.advance(2 * time.Minute)
-	_, _ = f.s.Tickets(f.a, "u1", TicketQuery{})
+	_, _ = f.s.Tickets(f.a, f.who(f.a, "u1"), TicketQuery{})
 	if st, _ := f.status(f.a, Viewer{UserID: "u1", Uses: bothUses}); st.Me.Status != store.AccountLinkReconnect || asJSON(t, st.Me.Missing) != `["billing","tickets"]` {
 		t.Errorf("ended link: %+v", st.Me)
 	}
@@ -476,14 +476,14 @@ func TestGainingBillingLater(t *testing.T) {
 	if err != nil || !st.Me.CanConnect || asJSON(t, st.Me.Missing) != `["billing"]` {
 		t.Errorf("%+v, %v", st.Me, err)
 	}
-	if _, err := f.s.Tickets(f.a, "u1", TicketQuery{}); err != nil {
+	if _, err := f.s.Tickets(f.a, f.who(f.a, "u1"), TicketQuery{}); err != nil {
 		t.Errorf("the old grant stopped working: %v", err)
 	}
-	if _, err := f.s.Billing(f.a, "u1", 1); !errors.Is(err, ErrNeedsScope) {
+	if _, err := f.s.Billing(f.a, f.who(f.a, "u1"), 1); !errors.Is(err, ErrNeedsScope) {
 		t.Errorf("billing before connecting again: %v", err)
 	}
 	f.link(f.a, "u1")
-	if _, err := f.s.Billing(f.a, "u1", 1); err != nil {
+	if _, err := f.s.Billing(f.a, f.who(f.a, "u1"), 1); err != nil {
 		t.Error(err)
 	}
 }
@@ -492,7 +492,7 @@ func TestStateIsAlwaysSent(t *testing.T) {
 	f := newTicketFixture(t)
 	f.link(f.a, "u1")
 	for _, state := range []string{"", "open", "all"} {
-		if _, err := f.s.Tickets(f.a, "u1", TicketQuery{State: state, Page: 2}); err != nil {
+		if _, err := f.s.Tickets(f.a, f.who(f.a, "u1"), TicketQuery{State: state, Page: 2}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -500,7 +500,7 @@ func TestStateIsAlwaysSent(t *testing.T) {
 		t.Errorf("queries %s", got)
 	}
 	for _, state := range []string{"closed", "OPEN", "open&x=1"} {
-		if _, err := f.s.Tickets(f.a, "u1", TicketQuery{State: state}); !hasCode(err, codeInvalidRequest) {
+		if _, err := f.s.Tickets(f.a, f.who(f.a, "u1"), TicketQuery{State: state}); !hasCode(err, codeInvalidRequest) {
 			t.Errorf("%q: %v", state, err)
 		}
 	}
@@ -515,16 +515,16 @@ func TestAListReadDuringASendIsNotKept(t *testing.T) {
 	release := f.portal.Hold("/tickets")
 	defer release()
 	first := make(chan struct{})
-	go func() { defer close(first); _, _ = f.s.Tickets(f.a, "u1", TicketQuery{}) }()
+	go func() { defer close(first); _, _ = f.s.Tickets(f.a, f.who(f.a, "u1"), TicketQuery{}) }()
 	waitFor(t, func() bool { return f.portal.Count("/tickets") == 1 })
 	f.s.ticketsChanged(f.a, f.row(f.a, "u1").GrantID)
 	second := make(chan struct{})
-	go func() { defer close(second); _, _ = f.s.Tickets(f.a, "u1", TicketQuery{}) }()
+	go func() { defer close(second); _, _ = f.s.Tickets(f.a, f.who(f.a, "u1"), TicketQuery{}) }()
 	waitFor(t, func() bool { return f.portal.Count("/tickets") == 2 })
 	release()
 	accountlinktest.Receive(t, "the call", first)
 	accountlinktest.Receive(t, "the call", second)
-	if _, err := f.s.Tickets(f.a, "u1", TicketQuery{}); err != nil || f.portal.Count("/tickets") != 2 {
+	if _, err := f.s.Tickets(f.a, f.who(f.a, "u1"), TicketQuery{}); err != nil || f.portal.Count("/tickets") != 2 {
 		t.Errorf("the newer list was not kept: %d reads, %v", f.portal.Count("/tickets"), err)
 	}
 }
@@ -574,7 +574,7 @@ func TestAPlanWithoutSupport(t *testing.T) {
 	}
 	f.link(f.a, "u1")
 	f.advance(time.Hour)
-	if _, err := f.s.Ticket(f.a, "u1", "T-2652-0007"); err != nil {
+	if _, err := f.s.Ticket(f.a, f.who(f.a, "u1"), "T-2652-0007"); err != nil {
 		t.Errorf("reading after the plan ended: %v", err)
 	}
 	if again := readCache[CoverView](f.a, f.s, "install-"+hostA, coverSlot(f.row(f.a, "u1").ClientID)); again == nil || again.Value.Unknown {

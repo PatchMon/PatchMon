@@ -22,7 +22,7 @@ func (f *fixture) connect(ctx context.Context, userID, contact, cookie string) s
 
 func (f *fixture) wantBrowser(what string, ctx context.Context, userID, cookie string, known bool) {
 	f.t.Helper()
-	if err := f.s.CheckBrowser(ctx, userID, cookie); (err == nil) != known || (!known && !errors.Is(err, ErrBrowserUnknown)) {
+	if _, err := f.s.CheckBrowser(ctx, userID, cookie); (err == nil) != known || (!known && !errors.Is(err, ErrBrowserUnknown)) {
 		f.t.Errorf("%s: %v, want known %v", what, err, known)
 	}
 }
@@ -98,37 +98,91 @@ func TestConnectingAgainOnlyMarksTheBrowser(t *testing.T) {
 	if f.auditCount(f.a, eventBrowserProved) != 1 {
 		t.Error("not in the audit log")
 	}
-	if _, err := f.s.Billing(f.a, "u1", 1); err != nil {
+	if _, err := f.s.Billing(f.a, f.who(f.a, "u1"), 1); err != nil {
 		t.Error(err)
 	}
 }
 
-func TestConnectAsksThePortalOnlyWhenItMust(t *testing.T) {
-	billing := LinkRequest{UserID: "u1", Contact: testContact, Uses: Uses{Billing: true}, Assertion: "jwt"}
+func TestOneConnectFromAnUnknownBrowserAddsTheMissingScopes(t *testing.T) {
 	f := newTicketFixture(t)
-	first, err := f.s.Connect(f.a, billing, "")
+	first, err := f.s.Connect(f.a, LinkRequest{UserID: "u1", Contact: testContact, Uses: Uses{Billing: true}, Assertion: "jwt"}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	exchanges := func() int { return f.portal.Count("/oauth/token") }
-	f.connect(f.a, "u1", testContact, "")
-	if exchanges() != 1 {
-		t.Error("an unknown browser changed the scopes")
+	key := f.row(f.a, "u1").BrowserKey
+	second := f.connect(f.a, "u1", testContact, "")
+	if l := f.row(f.a, "u1"); f.portal.Count("/oauth/token") != 2 || strings.Join(l.Scopes, " ") != "plan billing tickets" || l.BrowserKey != key {
+		t.Errorf("link %+v", l)
 	}
-	f.connect(f.a, "u1", testContact, first)
-	if l := f.row(f.a, "u1"); exchanges() != 2 || strings.Join(l.Scopes, " ") != "plan billing tickets" {
-		t.Errorf("a known browser got no more scopes: %d, %+v", exchanges(), l.Scopes)
-	}
-	f.wantBrowser("after more scopes", f.a, "u1", first, true)
+	f.wantBrowser("the browser from before", f.a, "u1", first, true)
+	f.wantBrowser("the new browser", f.a, "u1", second, true)
+}
 
+func TestAPortalThatIsAwayDoesNotKeepABrowserUnknown(t *testing.T) {
+	for name, tc := range map[string]struct {
+		status int
+		code   string
+		known  bool
+		marks  bool
+	}{
+		"away, unknown browser":    {503, "temporarily_unavailable", false, true},
+		"away, known browser":      {503, "temporarily_unavailable", true, false},
+		"refused, unknown browser": {403, "access_denied", false, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newTicketFixture(t)
+			first, err := f.s.Connect(f.a, LinkRequest{UserID: "u1", Contact: testContact, Uses: Uses{Billing: true}, Assertion: "jwt"}, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !tc.known {
+				first = ""
+			}
+			f.portal.Refuse("/oauth/token", tc.status, tc.code, -1)
+			proof, err := f.s.Connect(f.a, LinkRequest{UserID: "u1", Contact: testContact, Uses: bothUses, Assertion: "jwt"}, first)
+			if (err == nil) != tc.marks || (proof != "") != tc.marks {
+				t.Fatalf("proof %q, %v", proof, err)
+			}
+			if tc.marks {
+				f.wantBrowser(name, f.a, "u1", proof, true)
+			}
+		})
+	}
+}
+
+func TestAnEndedLinkIsRenewed(t *testing.T) {
+	f := newTicketFixture(t)
+	first := f.connect(f.a, "u1", testContact, "")
 	f.edit(f.a, func(c *memContext) {
 		c.links["u1"].Status, c.links["u1"].AccountLinkTokens = store.AccountLinkReconnect, store.AccountLinkTokens{}
 	})
 	f.connect(f.a, "u1", testContact, "")
-	if exchanges() != 3 || f.row(f.a, "u1").Status != store.AccountLinkLinked {
+	if f.portal.Count("/oauth/token") != 2 || f.row(f.a, "u1").Status != store.AccountLinkLinked {
 		t.Error("an ended link was not renewed")
 	}
 	f.wantBrowser("after the same contact came back", f.a, "u1", first, true)
+}
+
+func TestAvailableIsWhatThePortalOffers(t *testing.T) {
+	f := newFixture(t)
+	want := func(what, list string) {
+		t.Helper()
+		st, err := f.s.Status(f.a, Viewer{UserID: "u1", Uses: Uses{Support: true}})
+		if err != nil || asJSON(t, st.Me.Available) != list {
+			t.Errorf("%s: %s, want %s, %v", what, asJSON(t, st.Me.Available), list, err)
+		}
+	}
+	f.portal.Refuse("/meta", 500, "server_error", 1)
+	want("the portal has not answered yet", `[]`)
+	f.advance(metaRetry)
+	want("tickets are switched off", `["billing"]`)
+	f.portal.SetMeta(metaWithTickets)
+	want("before the next look", `["billing"]`)
+	f.advance(metaFresh)
+	waitFor(t, func() bool {
+		st, err := f.s.Status(f.a, Viewer{UserID: "u1", Uses: Uses{Support: true}})
+		return err == nil && asJSON(t, st.Me.Available) == `["billing","tickets"]`
+	})
 }
 
 func TestTwoBrowsersConnectingAtTheSameMoment(t *testing.T) {
@@ -204,7 +258,7 @@ func TestProveAtSignIn(t *testing.T) {
 	if err != nil || key == "" {
 		t.Fatalf("key %q, %v", key, err)
 	}
-	if err := f.s.CheckBrowser(f.a, "u1", lost); !errors.Is(err, ErrNotLinked) {
+	if _, err := f.s.CheckBrowser(f.a, "u1", lost); !errors.Is(err, ErrNotLinked) {
 		t.Errorf("before the link is saved: %v", err)
 	}
 	f.edit(f.a, func(c *memContext) { c.saveErr = store.ErrAccountLinkSession })

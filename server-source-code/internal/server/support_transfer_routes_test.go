@@ -43,6 +43,7 @@ func TestSupportTransferRoutesAuthenticateThemselves(t *testing.T) {
 	user := func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			ctx := context.WithValue(r.Context(), middleware.UserIDKey, "u1")
+			ctx = context.WithValue(ctx, middleware.SessionIDKey, "s1")
 			next.ServeHTTP(w, r.WithContext(context.WithValue(ctx, middleware.UserRoleKey, "r")))
 		})
 	}
@@ -62,6 +63,40 @@ func TestSupportTransferRoutesAuthenticateThemselves(t *testing.T) {
 			if rec.Code != tc.want {
 				t.Errorf("%s, %s %s: %d, want %d", name, rt.method, rt.path, rec.Code, tc.want)
 			}
+		}
+	}
+}
+
+func TestAccountRoutesNeedASession(t *testing.T) {
+	cfg := &config.Config{JWTSecret: "session-test-secret-0123456789abcdef"}
+	token, err := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{"sub": "u1", "role": "r", "typ": "access", "exp": time.Now().Add(time.Hour).Unix()}).SignedString([]byte(cfg.JWTSecret))
+	if err != nil {
+		t.Fatal(err)
+	}
+	links := accountlink.NewService(accountlink.Config{Enabled: true, MultiContext: true}, nil, nil, nil, nil, &hostctx.RedisResolver{}, nil)
+	h := handler.NewAccountLinkHandler(links, nil, nil, nil, nil, nil, nil, true, nil)
+	entry := func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			next.ServeHTTP(w, r.WithContext(hostctx.WithEntry(r.Context(), &hostctx.Entry{Host: "a.example.test"})))
+		})
+	}
+	signedIn := middleware.AuthWithSessionCheck(cfg, nil, hostctx.NewConfigResolver(cfg, nil, nil), slog.New(slog.DiscardHandler))
+	noRole := store.NewPermissionsStore(pgtest.Failing(pgx.ErrNoRows))
+	r := chi.NewRouter()
+	mountSupportTransfers(r, h, nil, noRole, entry, signedIn)
+	r.Route("/api/v1", func(r chi.Router) {
+		r.Use(entry, signedIn)
+		mountAccountLink(r, h, nil, noRole)
+	})
+	routes := append(append([]struct{ method, path string }{}, accountLinkRoutes...), supportRoutes...)
+	for _, rt := range routes {
+		req := httptest.NewRequest(rt.method, rt.path, nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		refused := rec.Code == http.StatusUnauthorized && strings.Contains(rec.Body.String(), "session_ended")
+		if want := rt.path != "/api/v1/support/cover"; refused != want {
+			t.Errorf("%s %s: %d %s", rt.method, rt.path, rec.Code, rec.Body)
 		}
 	}
 }

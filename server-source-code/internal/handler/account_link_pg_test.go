@@ -85,6 +85,18 @@ func (f *linkPGFixture) exec(sql string, args ...any) {
 	}
 }
 
+// who is the user in a browser that is known for the link as it is now.
+func (f *linkPGFixture) who(ctx context.Context, id string) accountlink.Person {
+	l, err := f.store.Link(ctx, id)
+	if err != nil {
+		f.t.Error(err)
+	}
+	if l == nil {
+		return accountlink.Person{UserID: id, BrowserKey: "none"}
+	}
+	return accountlink.Person{UserID: id, BrowserKey: l.BrowserKey}
+}
+
 func (f *linkPGFixture) link(id string) *store.AccountLinkUser {
 	f.t.Helper()
 	l, err := f.store.Link(f.ctx, id)
@@ -117,7 +129,7 @@ func TestPortalSignInLinksTheUser(t *testing.T) {
 	f.bind(u, "contact:1")
 	f.signIn(u, "contact:1")
 	eventually(t, "linked", func() bool { return f.link(u.ID) != nil })
-	v, err := f.links.Billing(f.ctx, u.ID, 1)
+	v, err := f.links.Billing(f.ctx, f.who(f.ctx, u.ID), 1)
 	if err != nil || len(v.Invoices) != 1 {
 		t.Errorf("billing %+v, %v", v, err)
 	}
@@ -445,14 +457,14 @@ func TestAHangingPortalLeavesTheContextWorking(t *testing.T) {
 	}{
 		"billing": {
 			func(f *linkPGFixture) func() { return f.portal.Hold("/billing") },
-			func(f *linkPGFixture, ctx context.Context, id string) { _, _ = f.links.Billing(ctx, id, 1) },
+			func(f *linkPGFixture, ctx context.Context, id string) { _, _ = f.links.Billing(ctx, f.who(ctx, id), 1) },
 		},
 		"refresh": {
 			func(f *linkPGFixture) func() {
 				f.exec(`UPDATE account_link_users SET access_expires_at = now()`)
 				return f.portal.Hold("/oauth/token")
 			},
-			func(f *linkPGFixture, ctx context.Context, id string) { _, _ = f.links.Billing(ctx, id, 1) },
+			func(f *linkPGFixture, ctx context.Context, id string) { _, _ = f.links.Billing(ctx, f.who(ctx, id), 1) },
 		},
 		"tickets": {
 			func(f *linkPGFixture) func() {
@@ -460,7 +472,7 @@ func TestAHangingPortalLeavesTheContextWorking(t *testing.T) {
 				return f.portal.Hold("/tickets")
 			},
 			func(f *linkPGFixture, ctx context.Context, id string) {
-				_, _ = f.links.Tickets(ctx, id, accountlink.TicketQuery{})
+				_, _ = f.links.Tickets(ctx, f.who(ctx, id), accountlink.TicketQuery{})
 			},
 		},
 		"support cover": {
@@ -522,7 +534,7 @@ func TestTwoContextsWithTheirOwnDatabases(t *testing.T) {
 	f.bind(u, "contact:1")
 	f.signIn(u, "contact:1")
 	eventually(t, "linked", func() bool { return f.link(u.ID) != nil })
-	if _, err := f.links.Billing(f.ctx, u.ID, 1); err != nil {
+	if _, err := f.links.Billing(f.ctx, f.who(f.ctx, u.ID), 1); err != nil {
 		t.Fatal(err)
 	}
 
@@ -531,7 +543,7 @@ func TestTwoContextsWithTheirOwnDatabases(t *testing.T) {
 	if err := store.NewUsersStore(&hostctx.DBResolver{Default: f.d}).Create(b, &models.User{ID: u.ID, Username: "ana", Email: u.Email, Role: "user", IsActive: true}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.links.Billing(b, u.ID, 1); !errors.Is(err, accountlink.ErrNotLinked) {
+	if _, err := f.links.Billing(b, f.who(b, u.ID), 1); !errors.Is(err, accountlink.ErrNotLinked) {
 		t.Errorf("B without a link: %v", err)
 	}
 	l := f.link(u.ID)
@@ -547,7 +559,7 @@ func TestTwoContextsWithTheirOwnDatabases(t *testing.T) {
 		t.Fatal(err)
 	}
 	calls := f.portal.Count("/billing")
-	if _, err := f.links.Billing(b, u.ID, 1); !errors.Is(err, accountlink.ErrReconnect) {
+	if _, err := f.links.Billing(b, f.who(b, u.ID), 1); !errors.Is(err, accountlink.ErrReconnect) {
 		t.Errorf("A's rows in B: %v", err)
 	}
 	if f.portal.Count("/billing") != calls || f.link(u.ID) == nil {
@@ -612,7 +624,7 @@ func TestMovedDatabaseLinksAgain(t *testing.T) {
 			if l := f.link(u.ID); l.ClientID == old.ClientID || l.GrantID == old.GrantID {
 				t.Errorf("the old link came back: %+v", l)
 			}
-			if _, err := f.links.Billing(f.ctx, u.ID, 1); err != nil {
+			if _, err := f.links.Billing(f.ctx, f.who(f.ctx, u.ID), 1); err != nil {
 				t.Error(err)
 			}
 			if f.audit("account_link_server_copy_detected") != 0 {

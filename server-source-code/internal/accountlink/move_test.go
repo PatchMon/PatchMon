@@ -152,7 +152,7 @@ func TestMovedContextRegistersAndLinksAgain(t *testing.T) {
 				t.Error("no new registration")
 			}
 			f.link(f.a, "u1")
-			if _, err := f.s.Billing(f.a, "u1", 1); err != nil {
+			if _, err := f.s.Billing(f.a, f.who(f.a, "u1"), 1); err != nil {
 				t.Error(err)
 			}
 			if err := f.s.Outbox(f.a); err != nil || f.portal.Count("/oauth/revoke") != 0 {

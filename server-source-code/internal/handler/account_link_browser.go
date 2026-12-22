@@ -32,24 +32,31 @@ func setBrowserCookie(w http.ResponseWriter, r *http.Request, userID, proof stri
 		MaxAge: int(accountlink.BrowserProofFor.Seconds()), HttpOnly: true, Secure: true, SameSite: http.SameSiteLaxMode})
 }
 
-// knownBrowser must run before anything of the person's is read, from the request body, the cache or the portal.
-func (h *AccountLinkHandler) knownBrowser(w http.ResponseWriter, r *http.Request, failed func(http.ResponseWriter, *http.Request, error)) bool {
+// knownBrowser must run before anything of the person's is read, from the request body, the cache or the portal. Every later step takes
+// the person it returns, never just the user.
+func (h *AccountLinkHandler) knownBrowser(w http.ResponseWriter, r *http.Request, failed func(http.ResponseWriter, *http.Request, error)) (accountlink.Person, bool) {
 	ctx := r.Context()
 	if mainURL(ctx) != "" {
 		linkError(w, http.StatusForbidden, "other_address", "Open PatchMon at its main address to see this.")
-		return false
+		return accountlink.Person{}, false
 	}
 	userID, _ := ctx.Value(middleware.UserIDKey).(string)
-	err := h.links.CheckBrowser(ctx, userID, browserCookie(r, userID))
-	switch {
-	case err == nil:
-		return true
-	case errors.Is(err, accountlink.ErrBrowserUnknown):
-		linkError(w, http.StatusForbidden, "browser_unknown", "Show that it is you to see this in this browser.")
-		return false
-	case errors.Is(err, accountlink.ErrNotLinked) && !h.supportReady(w, r):
+	who, err := h.links.CheckBrowser(ctx, userID, browserCookie(r, userID))
+	if (err == nil || errors.Is(err, accountlink.ErrNotLinked)) && !h.supportReady(w, r) {
+		return accountlink.Person{}, false
+	}
+	if err != nil {
+		failed(w, r, err)
+		return accountlink.Person{}, false
+	}
+	return who, true
+}
+
+// stillKnown must run right before an answer about the person is written.
+func (h *AccountLinkHandler) stillKnown(w http.ResponseWriter, r *http.Request, who accountlink.Person, failed func(http.ResponseWriter, *http.Request, error)) bool {
+	if err := h.links.StillKnown(r.Context(), who); err != nil {
+		failed(w, r, err)
 		return false
 	}
-	failed(w, r, err)
-	return false
+	return true
 }

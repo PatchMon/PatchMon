@@ -462,7 +462,7 @@ func TestSlotsPerContext(t *testing.T) {
 	if a, err := w.send(accountlink.TestHostB, "/tickets", ct, b, idemKey); err != nil || a.status != 201 {
 		t.Errorf("another context: %d %s, %v", a.status, a.raw, err)
 	}
-	if _, err := w.Service.Tickets(w.A, "u1", accountlink.TicketQuery{}); err != nil {
+	if _, err := w.Service.Tickets(w.A, w.Who(w.A, "u1"), accountlink.TicketQuery{}); err != nil {
 		t.Errorf("reading beside two stalled uploads: %v", err)
 	}
 }
@@ -476,7 +476,7 @@ func TestFailedUploadsNeverOpenTheBreaker(t *testing.T) {
 			t.Fatalf("%d %s, %v", a.status, a.raw, err)
 		}
 	}
-	if _, err := w.Service.Tickets(w.A, "u1", accountlink.TicketQuery{}); err != nil {
+	if _, err := w.Service.Tickets(w.A, w.Who(w.A, "u1"), accountlink.TicketQuery{}); err != nil {
 		t.Errorf("err = %v", err)
 	}
 }
@@ -583,7 +583,7 @@ func TestCleanFileName(t *testing.T) {
 
 func (w *web) list() *accountlink.TicketList {
 	w.t.Helper()
-	l, err := w.Service.Tickets(w.A, "u1", accountlink.TicketQuery{})
+	l, err := w.Service.Tickets(w.A, w.Who(w.A, "u1"), accountlink.TicketQuery{})
 	if err != nil {
 		w.t.Fatal(err)
 	}
@@ -839,7 +839,7 @@ func TestUploadsWaitWhenThePortalAskedTo(t *testing.T) {
 	w := newWeb(t)
 	w.Portal.AskToWait(90)
 	w.Portal.Refuse("/tickets", http.StatusTooManyRequests, "rate_limited", 1)
-	_, _ = w.Service.Tickets(w.A, "u1", accountlink.TicketQuery{})
+	_, _ = w.Service.Tickets(w.A, w.Who(w.A, "u1"), accountlink.TicketQuery{})
 	calls := w.Portal.Count("/tickets")
 	ct, b := form(t, ticketText...)
 	if a, err := w.send(accountlink.TestHostA, "/tickets", ct, b, idemKey); err != nil || a.status != 429 || w.Portal.Count("/tickets") != calls {

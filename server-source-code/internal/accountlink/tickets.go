@@ -125,7 +125,7 @@ func cleanMessages(in []TicketMessage) []TicketMessage {
 }
 
 // Tickets returns the user's own tickets for this context, the last known ones when the portal does not answer.
-func (s *Service) Tickets(ctx context.Context, userID string, q TicketQuery) (*TicketList, error) {
+func (s *Service) Tickets(ctx context.Context, who Person, q TicketQuery) (*TicketList, error) {
 	if q.PerPage == 0 {
 		q.PerPage = TicketsPerPage
 	}
@@ -137,7 +137,7 @@ func (s *Service) Tickets(ctx context.Context, userID string, q TicketQuery) (*T
 	default:
 		return nil, refuse(codeInvalidRequest)
 	}
-	l, install, err := s.linkFor(ctx, userID, ScopeTickets)
+	l, install, err := s.linkFor(ctx, who, ScopeTickets)
 	if err != nil {
 		return nil, err
 	}
@@ -152,8 +152,8 @@ func (s *Service) Tickets(ctx context.Context, userID string, q TicketQuery) (*T
 		}
 	}
 	sent := s.lastSent(ctx, l.GrantID)
-	fetched, err := shared(ctx, s, "tickets|"+userID+"|"+field+"|"+sent, waitLimit, func(ctx context.Context) (*TicketList, error) {
-		a, t, err := asPerson(ctx, s, userID, ScopeTickets, func(ctx context.Context, access string) (ticketsAnswer, error) {
+	fetched, err := shared(ctx, s, "tickets|"+who.work()+"|"+field+"|"+sent, waitLimit, func(ctx context.Context) (*TicketList, error) {
+		a, t, err := asPerson(ctx, s, who, ScopeTickets, func(ctx context.Context, access string) (ticketsAnswer, error) {
 			return s.client.tickets(ctx, access, q)
 		})
 		if err != nil {
@@ -199,15 +199,15 @@ func (s *Service) ticketsChanged(ctx context.Context, grantID string) {
 }
 
 // Ticket returns one ticket with its messages. It is never cached.
-func (s *Service) Ticket(ctx context.Context, userID, reference string) (*TicketDetail, error) {
+func (s *Service) Ticket(ctx context.Context, who Person, reference string) (*TicketDetail, error) {
 	if !ValidTicketReference(reference) {
 		return nil, &APIError{Code: codeNotFound}
 	}
-	if _, _, err := s.linkFor(ctx, userID, ScopeTickets); err != nil {
+	if _, _, err := s.linkFor(ctx, who, ScopeTickets); err != nil {
 		return nil, err
 	}
-	return shared(ctx, s, "ticket|"+userID+"|"+reference, callTimeout+waitLimit, func(ctx context.Context) (*TicketDetail, error) {
-		d, _, err := asPerson(ctx, s, userID, ScopeTickets, func(ctx context.Context, access string) (*TicketDetail, error) {
+	return shared(ctx, s, "ticket|"+who.work()+"|"+reference, callTimeout+waitLimit, func(ctx context.Context) (*TicketDetail, error) {
+		d, _, err := asPerson(ctx, s, who, ScopeTickets, func(ctx context.Context, access string) (*TicketDetail, error) {
 			return s.client.ticket(ctx, access, reference)
 		})
 		return d, err

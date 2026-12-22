@@ -59,13 +59,16 @@ func (h *AccountLinkHandler) Tickets(w http.ResponseWriter, r *http.Request) {
 		linkError(w, http.StatusBadRequest, "invalid_request", "Invalid request")
 		return
 	}
-	if !h.knownBrowser(w, r, h.supportFailed) || !h.supportReady(w, r) {
+	who, ok := h.knownBrowser(w, r, h.supportFailed)
+	if !ok {
 		return
 	}
-	userID, _ := ctx.Value(middleware.UserIDKey).(string)
-	v, err := h.links.Tickets(ctx, userID, accountlink.TicketQuery{State: state, Page: page, PerPage: perPage})
+	v, err := h.links.Tickets(ctx, who, accountlink.TicketQuery{State: state, Page: page, PerPage: perPage})
 	if err != nil {
 		h.supportFailed(w, r, err)
+		return
+	}
+	if !h.stillKnown(w, r, who, h.supportFailed) {
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
@@ -79,22 +82,24 @@ func (h *AccountLinkHandler) Ticket(w http.ResponseWriter, r *http.Request) {
 		refuseSupport(w, "not_found")
 		return
 	}
-	if !h.knownBrowser(w, r, h.supportFailed) || !h.supportReady(w, r) {
+	who, ok := h.knownBrowser(w, r, h.supportFailed)
+	if !ok {
 		return
 	}
-	userID, _ := ctx.Value(middleware.UserIDKey).(string)
-	v, err := h.links.Ticket(ctx, userID, reference)
+	v, err := h.links.Ticket(ctx, who, reference)
 	if err != nil {
 		h.supportFailed(w, r, err)
+		return
+	}
+	if !h.stillKnown(w, r, who, h.supportFailed) {
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	JSON(w, http.StatusOK, v)
 }
 
-func (h *AccountLinkHandler) actor(r *http.Request) accountlink.Actor {
-	userID, _ := r.Context().Value(middleware.UserIDKey).(string)
-	return accountlink.Actor{UserID: userID, IPAddress: requestClientIP(r), UserAgent: truncateForLog(r.UserAgent(), 512)}
+func actor(r *http.Request, who accountlink.Person) accountlink.Actor {
+	return accountlink.Actor{Person: who, IPAddress: requestClientIP(r), UserAgent: truncateForLog(r.UserAgent(), 512)}
 }
 
 type progressReader struct {
@@ -111,8 +116,8 @@ func (p progressReader) Read(b []byte) (int, error) {
 }
 
 func (h *AccountLinkHandler) CreateTicket(w http.ResponseWriter, r *http.Request) {
-	h.upload(w, r, func(t *accountlink.Transfer, key string, form *accountlink.Form) (any, error) {
-		return h.links.CreateTicket(t, h.actor(r), key, form)
+	h.upload(w, r, func(t *accountlink.Transfer, who accountlink.Person, key string, form *accountlink.Form) (any, error) {
+		return h.links.CreateTicket(t, actor(r, who), key, form)
 	})
 }
 
@@ -123,8 +128,8 @@ func (h *AccountLinkHandler) ReplyToTicket(w http.ResponseWriter, r *http.Reques
 		refuseSupport(w, "not_found")
 		return
 	}
-	h.upload(w, r, func(t *accountlink.Transfer, key string, form *accountlink.Form) (any, error) {
-		return h.links.ReplyToTicket(t, h.actor(r), reference, key, form)
+	h.upload(w, r, func(t *accountlink.Transfer, who accountlink.Person, key string, form *accountlink.Form) (any, error) {
+		return h.links.ReplyToTicket(t, actor(r, who), reference, key, form)
 	})
 }
 
@@ -152,7 +157,7 @@ func limitDrain(rc *http.ResponseController) {
 	_ = rc.SetReadDeadline(time.Now().Add(drainLimit))
 }
 
-func (h *AccountLinkHandler) upload(w http.ResponseWriter, r *http.Request, send func(*accountlink.Transfer, string, *accountlink.Form) (any, error)) {
+func (h *AccountLinkHandler) upload(w http.ResponseWriter, r *http.Request, send func(*accountlink.Transfer, accountlink.Person, string, *accountlink.Form) (any, error)) {
 	rc := http.NewResponseController(w)
 	sent := false
 	defer func() {
@@ -169,10 +174,11 @@ func (h *AccountLinkHandler) upload(w http.ResponseWriter, r *http.Request, send
 		linkError(w, http.StatusBadRequest, "invalid_request", "Idempotency-Key must be a UUID")
 		return
 	}
-	if !h.knownBrowser(w, r, h.supportFailed) || !h.supportReady(w, r) {
+	who, ok := h.knownBrowser(w, r, h.supportFailed)
+	if !ok {
 		return
 	}
-	t, err := h.links.BeginTransfer(r.Context(), h.actor(r).UserID, func() { _ = rc.SetReadDeadline(time.Unix(1, 0)) })
+	t, err := h.links.BeginTransfer(r.Context(), who.UserID, func() { _ = rc.SetReadDeadline(time.Unix(1, 0)) })
 	if err != nil {
 		h.supportFailed(w, r, err)
 		return
@@ -185,7 +191,7 @@ func (h *AccountLinkHandler) upload(w http.ResponseWriter, r *http.Request, send
 		refuseSupport(w, "invalid_request")
 		return
 	}
-	out, err := send(t, key, form)
+	out, err := send(t, who, key, form)
 	if err != nil {
 		h.supportFailed(w, r, err)
 		return
@@ -202,11 +208,12 @@ func (h *AccountLinkHandler) TicketAttachment(w http.ResponseWriter, r *http.Req
 		refuseSupport(w, "not_found")
 		return
 	}
-	if !h.knownBrowser(w, r, h.supportFailed) || !h.supportReady(w, r) {
+	who, ok := h.knownBrowser(w, r, h.supportFailed)
+	if !ok {
 		return
 	}
 	rc := http.NewResponseController(w)
-	t, err := h.links.BeginTransfer(r.Context(), h.actor(r).UserID, func() { _ = rc.SetWriteDeadline(time.Unix(1, 0)) })
+	t, err := h.links.BeginTransfer(r.Context(), who.UserID, func() { _ = rc.SetWriteDeadline(time.Unix(1, 0)) })
 	if err != nil {
 		h.supportFailed(w, r, err)
 		return
@@ -216,7 +223,7 @@ func (h *AccountLinkHandler) TicketAttachment(w http.ResponseWriter, r *http.Req
 		_ = rc.SetWriteDeadline(time.Time{})
 	}()
 	_ = rc.SetReadDeadline(time.Now().Add(accountlink.TransferLimit))
-	a, err := h.links.Attachment(t, h.actor(r).UserID, reference, id)
+	a, err := h.links.Attachment(t, who, reference, id)
 	if err != nil {
 		h.supportFailed(w, r, err)
 		return
@@ -226,6 +233,9 @@ func (h *AccountLinkHandler) TicketAttachment(w http.ResponseWriter, r *http.Req
 	n, err := io.ReadAtLeast(a.Body, buf, 1)
 	if err != nil && !errors.Is(err, io.EOF) {
 		h.supportFailed(w, r, accountlink.ErrUnavailable)
+		return
+	}
+	if !h.stillKnown(w, r, who, h.supportFailed) {
 		return
 	}
 	head := w.Header()

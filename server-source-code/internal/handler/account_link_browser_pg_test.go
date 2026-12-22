@@ -21,7 +21,8 @@ func (f *linkPGFixture) browserCheck(userID string, c *http.Cookie) error {
 	if c == nil {
 		return errors.New("no browser cookie")
 	}
-	return f.links.CheckBrowser(f.ctx, userID, c.Value)
+	_, err := f.links.CheckBrowser(f.ctx, userID, c.Value)
+	return err
 }
 
 // connectAgain links the user as contact:1 whatever happened to the account, and returns the new proof.
@@ -68,7 +69,7 @@ func TestAccountChangesForgetEveryBrowser(t *testing.T) {
 			if err := f.browserCheck(u.ID, cookie); !errors.Is(err, accountlink.ErrBrowserUnknown) {
 				t.Errorf("the old browser after connecting again: %v", err)
 			}
-			if err := f.links.CheckBrowser(f.ctx, u.ID, proof); err != nil {
+			if _, err := f.links.CheckBrowser(f.ctx, u.ID, proof); err != nil {
 				t.Errorf("the new browser: %v", err)
 			}
 		})
@@ -127,7 +128,7 @@ func TestFailedFirstLinkLeavesTheBrowserUnknown(t *testing.T) {
 	if err := f.browserCheck(u.ID, cookie); !errors.Is(err, accountlink.ErrBrowserUnknown) {
 		t.Errorf("after another browser connected: %v", err)
 	}
-	if err := f.links.CheckBrowser(f.ctx, u.ID, proof); err != nil {
+	if _, err := f.links.CheckBrowser(f.ctx, u.ID, proof); err != nil {
 		t.Error(err)
 	}
 }
@@ -215,10 +216,10 @@ func TestConnectingAsAnotherContactForgetsEveryBrowser(t *testing.T) {
 	}
 	first := connect("contact:1")
 	second := connect("contact:2")
-	if err := f.links.CheckBrowser(f.ctx, u.ID, first); !errors.Is(err, accountlink.ErrBrowserUnknown) {
+	if _, err := f.links.CheckBrowser(f.ctx, u.ID, first); !errors.Is(err, accountlink.ErrBrowserUnknown) {
 		t.Errorf("the first contact's browser: %v", err)
 	}
-	if err := f.links.CheckBrowser(f.ctx, u.ID, second); err != nil {
+	if _, err := f.links.CheckBrowser(f.ctx, u.ID, second); err != nil {
 		t.Errorf("the second contact's browser: %v", err)
 	}
 }

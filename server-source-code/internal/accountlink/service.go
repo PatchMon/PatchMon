@@ -260,7 +260,9 @@ type PersonStatus struct {
 	// Browser is empty on the main address without a link. Unless it is BrowserKnown, As, Scopes and Missing say nothing about the person.
 	Browser      string     `json:"browser,omitempty"`
 	BrowserUntil *time.Time `json:"browser_until,omitempty"`
-	MainURL      string     `json:"main_url,omitempty"`
+	// Available lists what the portal offers to anybody at the moment. It says nothing about the person.
+	Available []string `json:"available,omitzero"`
+	MainURL   string   `json:"main_url,omitempty"`
 }
 
 type Viewer struct {
@@ -329,6 +331,10 @@ func (s *Service) Status(ctx context.Context, v Viewer) (Status, error) {
 		if err := s.showPerson(ctx, &out.Me, link, v); err != nil {
 			return out, err
 		}
+	}
+	out.Me.Available = []string{}
+	if out.Available && srv.Status != store.AccountLinkCopied {
+		out.Me.Available = missingScopes(s.enabledScopes(ctx, Uses{Billing: true, Support: true}), nil)
 	}
 	if v.MainURL != "" {
 		out.Me.Browser, out.Me.MainURL = BrowserOtherAddress, v.MainURL

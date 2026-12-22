@@ -39,6 +39,23 @@ type browserProof struct {
 	IssuedAt int64  `json:"issued_at"`
 }
 
+// Person is a signed-in user in a browser that CheckBrowser accepted. BrowserKey ties every later step to the link that was checked:
+// the user may be linked as somebody else by then.
+type Person struct {
+	UserID     string
+	BrowserKey string
+}
+
+func (p Person) owns(l *store.AccountLinkUser) bool {
+	return p.BrowserKey != "" && subtle.ConstantTimeCompare([]byte(p.BrowserKey), []byte(l.BrowserKey)) == 1
+}
+
+func personOf(l store.AccountLinkUser) Person {
+	return Person{UserID: l.UserID, BrowserKey: l.BrowserKey}
+}
+
+func (p Person) work() string { return p.UserID + "|" + p.BrowserKey }
+
 // BrowserCookieName is the user's own cookie name, so that two users of one browser do not replace each other's proof.
 func BrowserCookieName(ctx context.Context, userID string) string {
 	sum := sha256.Sum256([]byte(hostctx.TenantHostKey(ctx) + "|" + userID))
@@ -85,20 +102,34 @@ func (s *Service) browserUntil(ctx context.Context, l *store.AccountLinkUser, co
 	return until.UTC(), nil
 }
 
-// CheckBrowser returns nil only when cookie proves the person behind the user's link. It never calls the portal.
-func (s *Service) CheckBrowser(ctx context.Context, userID, cookie string) error {
+// CheckBrowser returns the person only when cookie proves the one behind the user's link. It never calls the portal.
+func (s *Service) CheckBrowser(ctx context.Context, userID, cookie string) (Person, error) {
 	if !s.ready(ctx) {
-		return ErrNotLinked
+		return Person{}, ErrNotLinked
 	}
 	l, err := s.store.Link(ctx, userID)
 	if err != nil {
-		return err
+		return Person{}, err
 	}
 	if l == nil {
-		return ErrNotLinked
+		return Person{}, ErrNotLinked
 	}
-	_, err = s.browserUntil(ctx, l, cookie)
-	return err
+	if _, err := s.browserUntil(ctx, l, cookie); err != nil {
+		return Person{}, err
+	}
+	return personOf(*l), nil
+}
+
+// StillKnown is the last check before an answer about the person is written.
+func (s *Service) StillKnown(ctx context.Context, who Person) error {
+	l, err := s.store.Link(ctx, who.UserID)
+	switch {
+	case err != nil:
+		return err
+	case l == nil || !who.owns(l):
+		return ErrBrowserUnknown
+	}
+	return nil
 }
 
 // liveLink returns the user's link when it is live and belongs to req.Contact, else nil.
@@ -119,33 +150,44 @@ func (s *Service) recordBrowser(ctx context.Context, req LinkRequest, grantID st
 		IPAddress: req.IPAddress, UserAgent: req.UserAgent, Success: true, Metadata: map[string]any{"grant_id": grantID}})
 }
 
-// Connect handles an assertion that was verified for req.Contact and returns the cookie that proves this browser. A live link of the
-// same contact stays as it is, and the portal is only asked when a browser that is already known wants more scopes.
+// Connect handles an assertion that was verified for req.Contact and returns the cookie that proves this browser. The portal is not
+// asked when a live link of the same contact has every scope on offer.
 func (s *Service) Connect(ctx context.Context, req LinkRequest, cookie string) (string, error) {
 	l, err := s.liveLink(ctx, req)
 	if err != nil {
 		return "", err
 	}
-	known := false
-	if l != nil {
-		_, err := s.browserUntil(ctx, l, cookie)
-		if err != nil && !errors.Is(err, ErrBrowserUnknown) {
-			return "", err
-		}
-		known = err == nil
-		if !known || len(missingScopes(s.enabledScopes(ctx, req.Uses), l.Scopes)) == 0 {
-			proof, err := s.proveBrowser(ctx, req.UserID, req.Contact, l.BrowserKey)
-			if err == nil {
-				s.recordBrowser(ctx, req, l.GrantID)
-			}
-			return proof, err
-		}
+	if l != nil && len(missingScopes(s.enabledScopes(ctx, req.Uses), l.Scopes)) == 0 {
+		return s.markBrowser(ctx, req, l)
 	}
-	key, err := s.link(ctx, req, known)
-	if err != nil {
+	key, err := s.link(ctx, req)
+	if err == nil {
+		return s.proveBrowser(ctx, req.UserID, req.Contact, key)
+	}
+	if l == nil || !portalAway(err) {
 		return "", err
 	}
-	return s.proveBrowser(ctx, req.UserID, req.Contact, key)
+	if _, known := s.browserUntil(ctx, l, cookie); known == nil {
+		return "", err
+	}
+	// The assertion alone proves the person, so a portal that is away costs them only the new scopes.
+	l, lerr := s.liveLink(ctx, req)
+	if lerr != nil || l == nil {
+		return "", errors.Join(err, lerr)
+	}
+	return s.markBrowser(ctx, req, l)
+}
+
+func (s *Service) markBrowser(ctx context.Context, req LinkRequest, l *store.AccountLinkUser) (string, error) {
+	proof, err := s.proveBrowser(ctx, req.UserID, req.Contact, l.BrowserKey)
+	if err == nil {
+		s.recordBrowser(ctx, req, l.GrantID)
+	}
+	return proof, err
+}
+
+func portalAway(err error) bool {
+	return errors.Is(err, ErrUnavailable) || hasCode(err, codeTemporarilyUnavail) || hasCode(err, codeRateLimited) || hasCode(err, codeInvalidAnswer)
 }
 
 // ProveAtSignIn returns the cookie for a browser in which contact has just signed in as the user. Without a link it chooses newKey,

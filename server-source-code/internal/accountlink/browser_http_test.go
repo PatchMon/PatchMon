@@ -24,6 +24,7 @@ import (
 	"github.com/redis/go-redis/v9"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/accountlink"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/accountlink/accountlinktest"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/auth/portalhandoff"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
@@ -62,6 +63,22 @@ type site struct {
 	t    *testing.T
 	h    http.Handler
 	priv ed25519.PrivateKey
+	// between runs once, right after a browser was accepted.
+	between func()
+}
+
+type raced struct {
+	*accountlink.Service
+	s *site
+}
+
+func (r raced) CheckBrowser(ctx context.Context, userID, cookie string) (accountlink.Person, error) {
+	who, err := r.Service.CheckBrowser(ctx, userID, cookie)
+	if fn := r.s.between; fn != nil && err == nil {
+		r.s.between = nil
+		fn()
+	}
+	return who, err
 }
 
 func newSite(t *testing.T) *site {
@@ -82,7 +99,7 @@ func (s *site) serve(links *accountlink.Service, pub ed25519.PublicKey, rdb *red
 	states := store.NewPortalHandoffStore(&hostctx.RedisResolver{Default: rdb})
 	cfg := &config.Config{PortalHandoffPublicKeys: "k1=" + base64.RawURLEncoding.EncodeToString(pub), PortalHandoffIssuer: testIssuer, PortalHandoffURL: testIssuer + "/patchmon/handoff"}
 	portal := handler.NewPortalHandoffHandler(cfg, nil, states, nil, nil, nil, &handler.AuthHandler{}, nil)
-	h := handler.NewAccountLinkHandler(links, portal, states, people{}, people{}, people{}, s.Recorder(), true, nil)
+	h := handler.NewAccountLinkHandler(raced{links, s}, portal, states, people{}, people{}, people{}, s.Recorder(), true, nil)
 	reg := hostctxtest.Registry(s.t, &hostctx.Entry{ID: "1", Slug: "a", Host: accountlink.TestHostA, DatabaseURL: "test", Aliases: []string{ownDomain}},
 		&hostctx.Entry{ID: "2", Slug: "b", Host: accountlink.TestHostB, DatabaseURL: "test"})
 	r := chi.NewRouter()
@@ -221,7 +238,7 @@ func TestAnotherBrowserSeesNothing(t *testing.T) {
 		t.Errorf("%d calls to the portal", n)
 	}
 	for _, host := range []string{hostA, ownDomain} {
-		body := stranger.do(host, "ana", http.MethodGet, "/status", nil).Body.String()
+		body := strings.Replace(stranger.do(host, "ana", http.MethodGet, "/status", nil).Body.String(), `"available":["billing","tickets"]`, "", 1)
 		for _, personal := range []string{"ana@", "Ruiz", "contact:1", `"plan"`, `"billing"`, `"tickets"`} {
 			if strings.Contains(body, personal) {
 				t.Errorf("status on %s shows %s: %s", host, personal, body)
@@ -331,6 +348,107 @@ func TestCoverNeedsNoProofAndNamesNobody(t *testing.T) {
 	}
 }
 
+const reply = "--x\r\nContent-Disposition: form-data; name=\"body\"\r\n\r\nHello\r\n"
+
+const ticket = "--x\r\nContent-Disposition: form-data; name=\"subject\"\r\n\r\ns\r\n--x\r\nContent-Disposition: form-data; name=\"description\"\r\n\r\nd\r\n"
+
+// hooked is a body that runs fn once first has been read.
+type hooked struct {
+	first, rest io.Reader
+	fn          func()
+}
+
+func (h *hooked) Read(p []byte) (int, error) {
+	if n, err := h.first.Read(p); n > 0 || err == nil {
+		return n, nil
+	}
+	if h.fn != nil {
+		h.fn()
+		h.fn = nil
+	}
+	return h.rest.Read(p)
+}
+
+func TestARequestNeverGoesOnWithAnotherPersonsLink(t *testing.T) {
+	whole := func(form string) func(func()) io.Reader {
+		return func(func()) io.Reader { return strings.NewReader(form + "--x--\r\n") }
+	}
+	slow := func(form string) func(func()) io.Reader {
+		return func(swap func()) io.Reader {
+			return &hooked{first: strings.NewReader(form), rest: strings.NewReader("--x--\r\n"), fn: swap}
+		}
+	}
+	for name, tc := range map[string]struct {
+		method, path string
+		body         func(swap func()) io.Reader
+		whileReading bool
+	}{
+		"billing":                 {method: http.MethodGet, path: "/billing"},
+		"ticket list":             {method: http.MethodGet, path: "/tickets"},
+		"ticket":                  {method: http.MethodGet, path: "/tickets/T-2652-0007"},
+		"download":                {method: http.MethodGet, path: "/tickets/T-2652-0007/attachments/77"},
+		"new ticket":              {method: http.MethodPost, path: "/tickets", body: whole(ticket)},
+		"reply":                   {method: http.MethodPost, path: "/tickets/T-2652-0007/replies", body: whole(reply)},
+		"new ticket, still read":  {method: http.MethodPost, path: "/tickets", body: slow(ticket), whileReading: true},
+		"reply, still being read": {method: http.MethodPost, path: "/tickets/T-2652-0007/replies", body: slow(reply), whileReading: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newSite(t)
+			colleague, victim := s.browser(), s.browser()
+			colleague.connect(hostA, "ana", "contact:9")
+			calls := -1
+			swap := func() {
+				victim.connect(hostA, "ana", "contact:1")
+				for _, path := range []string{"/billing", "/tickets"} {
+					if rec := victim.do(hostA, "ana", http.MethodGet, path, nil); rec.Code != http.StatusOK {
+						t.Errorf("%s: %d %s", path, rec.Code, rec.Body)
+					}
+				}
+				calls = s.Portal.Total()
+			}
+			var body io.Reader
+			if tc.body != nil {
+				body = tc.body(swap)
+			}
+			if !tc.whileReading {
+				s.between = swap
+			}
+			rec := colleague.do(hostA, "ana", tc.method, tc.path, body)
+			if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), `"code":"browser_unknown"`) {
+				t.Errorf("%d %s", rec.Code, rec.Body)
+			}
+			if calls < 0 || s.Portal.Total() != calls || len(s.Portal.Uploads()) != 0 {
+				t.Errorf("%d calls to the portal after the change, %d uploads", s.Portal.Total()-calls, len(s.Portal.Uploads()))
+			}
+			victim.billing("the victim", hostA, "ana", 200, "INV-1042")
+		})
+	}
+}
+
+func TestAnAnswerThatArrivesAfterAnotherPersonConnectedIsNotShown(t *testing.T) {
+	for _, path := range []string{"/billing", "/tickets", "/tickets/T-2652-0007", "/tickets/T-2652-0007/attachments/77"} {
+		t.Run(path, func(t *testing.T) {
+			s := newSite(t)
+			s.Portal.SetFile([]byte("secret"))
+			colleague, victim := s.browser(), s.browser()
+			colleague.connect(hostA, "ana", "contact:9")
+			release := s.Portal.Hold(path)
+			defer release()
+			done := make(chan *httptest.ResponseRecorder, 1)
+			go func() { done <- colleague.do(hostA, "ana", http.MethodGet, path, nil) }()
+			eventually(t, "waiting", func() bool { return s.Portal.Count(path) == 1 })
+			victim.connect(hostA, "ana", "contact:1")
+			release()
+			if rec := accountlinktest.Receive(t, "the colleague", done); rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "browser_unknown") {
+				t.Errorf("%d %s", rec.Code, rec.Body)
+			}
+			if rec := victim.do(hostA, "ana", http.MethodGet, path, nil); rec.Code != http.StatusOK || s.Portal.Count(path) != 2 {
+				t.Errorf("the victim: %d, %d calls", rec.Code, s.Portal.Count(path))
+			}
+		})
+	}
+}
+
 func TestNothingIsSetOrReadWhileOff(t *testing.T) {
 	for name, cfg := range map[string]accountlink.Config{"switched off": {MultiContext: true, HandoffReady: true}, "self-hosted": {Enabled: true, HandoffReady: true}} {
 		s := newSite(t)
@@ -346,9 +464,11 @@ func TestNothingIsSetOrReadWhileOff(t *testing.T) {
 
 func TestBrowserProofExamples(t *testing.T) {
 	s := newSite(t)
-	known, stranger, off := s.browser(), s.browser(), newSite(t)
+	known, stranger, off, noTickets := s.browser(), s.browser(), newSite(t), newSite(t)
+	noTickets.Portal.SetMeta(`{"enabled":true,"contract":1,"scopes":["plan","billing"]}`)
+	noTickets.browser().connect(hostA, "ana", "contact:1")
 	known.connect(hostA, "ana", "contact:1")
-	off.serve(accountlink.NewService(accountlink.Config{MultiContext: true, HandoffReady: true, PortalOrigin: s.Portal.URL()}, nil, nil, nil, nil, &hostctx.RedisResolver{}, nil), off.priv.Public().(ed25519.PublicKey), nil)
+	off.serve(accountlink.NewService(accountlink.Config{MultiContext: true, HandoffReady: true, PortalOrigin: off.Portal.URL()}, nil, nil, nil, nil, &hostctx.RedisResolver{}, nil), off.priv.Public().(ed25519.PublicKey), nil)
 	for name, tc := range map[string]struct {
 		b                *browser
 		host, user, path string
@@ -356,6 +476,7 @@ func TestBrowserProofExamples(t *testing.T) {
 	}{
 		"status-known":                    {known, hostA, "ana", "/status", 200},
 		"status-unknown":                  {stranger, hostA, "ana", "/status", 200},
+		"status-unknown-billing-only":     {noTickets.browser(), hostA, "ana", "/status", 200},
 		"status-other-address":            {stranger, ownDomain, "ana", "/status", 200},
 		"status-other-address-not-linked": {stranger, ownDomain, "bob", "/status", 200},
 		"status-not-linked":               {stranger, hostA, "bob", "/status", 200},
@@ -364,7 +485,7 @@ func TestBrowserProofExamples(t *testing.T) {
 		"error-other-address":             {stranger, ownDomain, "ana", "/billing", 403},
 	} {
 		rec := tc.b.do(tc.host, tc.user, http.MethodGet, tc.path, nil)
-		raw := strings.ReplaceAll(rec.Body.String(), s.Portal.URL(), "https://portal.example.com")
+		raw := strings.ReplaceAll(rec.Body.String(), tc.b.s.Portal.URL(), "https://portal.example.com")
 		var v struct {
 			Me struct {
 				Until *time.Time `json:"browser_until"`
