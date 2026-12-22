@@ -1,0 +1,5 @@
+{
+	"code": "code_invalid",
+	"error": "That code is not right. Check the email and type it again.",
+	"reason": "wrong_code"
+}

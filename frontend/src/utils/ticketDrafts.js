@@ -35,6 +35,14 @@ export const dropDraft = (key) => {
 	changed();
 };
 
+export const moveDraft = (from, to, change) => {
+	if (!drafts.has(from) || isUnsent(readDraft(to))) return false;
+	drafts.set(to, { ...readDraft(from), ...change });
+	drafts.delete(from);
+	changed();
+	return true;
+};
+
 export const hasContent = (content) =>
 	Object.values(content ?? {}).some((value) =>
 		Array.isArray(value) ? value.length > 0 : value.trim() !== "",
@@ -57,8 +65,15 @@ export const subscribeDrafts = (listener) => {
 	return () => listeners.delete(listener);
 };
 
+export const cancelSendNow = () => {
+	for (const [key, draft] of [...drafts]) {
+		if (draft.sendNow) writeDraft(key, { sendNow: false });
+	}
+};
+
 // The drafts stay for the person who wrote them.
 export const stopSends = (reason) => {
+	cancelSendNow();
 	for (const { abort } of [...drafts.values()]) abort?.abort(reason);
 };
 

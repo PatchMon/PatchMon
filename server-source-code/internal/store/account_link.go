@@ -78,12 +78,14 @@ type AccountLinkExpect struct {
 }
 
 type AccountLinkRevocation struct {
-	ID        int64
-	ClientID  string
-	UserID    string
-	TokenEnc  string
-	Attempts  int
-	CreatedAt time.Time
+	ID       int64
+	ClientID string
+	UserID   string
+	TokenEnc string
+	// EnrolmentID is set for an enrolment to withdraw, instead of TokenEnc.
+	EnrolmentID string
+	Attempts    int
+	CreatedAt   time.Time
 }
 
 type AccountLinkStore struct {
@@ -122,7 +124,7 @@ func (s *AccountLinkStore) Server(ctx context.Context) (*AccountLinkServer, erro
 }
 
 // SaveRegistration stores a new credential while the link is still at expectedRevision. Links and queued revocations of any
-// other client have already ended, and so have all of them when the portal is another one.
+// other client have already ended, and so have all of them when the portal is another one. Enrolments outlive the client that made them.
 func (s *AccountLinkStore) SaveRegistration(ctx context.Context, expectedRevision int64, reg AccountLinkRegistration, audit AuditEntry) error {
 	now := pgtime.Now()
 	return s.tx(ctx, func(q *db.Queries) error {
@@ -147,6 +149,11 @@ func (s *AccountLinkStore) SaveRegistration(ctx context.Context, expectedRevisio
 		}
 		if err := q.SetAccountLinkUsersReconnectExcept(ctx, db.SetAccountLinkUsersReconnectExceptParams{ClientID: keep, Now: now}); err != nil {
 			return err
+		}
+		if keep == "" {
+			if err := dropEnrolments(ctx, q); err != nil {
+				return err
+			}
 		}
 		if err := q.DeleteAccountLinkOutboxExcept(ctx, keep); err != nil {
 			return err
@@ -199,6 +206,9 @@ func (s *AccountLinkStore) CheckCluster(ctx context.Context, current string, aud
 		if err := q.DeleteAllAccountLinkUsers(ctx); err != nil {
 			return err
 		}
+		if err := dropEnrolments(ctx, q); err != nil {
+			return err
+		}
 		if err := q.DeleteAllAccountLinkOutbox(ctx); err != nil {
 			return err
 		}
@@ -215,6 +225,9 @@ func (s *AccountLinkStore) MoveCluster(ctx context.Context, from, current string
 			return err
 		}
 		if err := q.DeleteAllAccountLinkUsers(ctx); err != nil {
+			return err
+		}
+		if err := dropEnrolments(ctx, q); err != nil {
 			return err
 		}
 		if err := q.DeleteAllAccountLinkOutbox(ctx); err != nil {
@@ -249,34 +262,7 @@ func (s *AccountLinkStore) Link(ctx context.Context, userID string) (*AccountLin
 // one the link had when the same portal contact comes back, else l.BrowserKey.
 func (s *AccountLinkStore) SaveLink(ctx context.Context, l AccountLinkUser, expect AccountLinkExpect, audit AuditEntry) (browserKey string, err error) {
 	err = s.tx(ctx, func(q *db.Queries) error {
-		if err := q.LockUserForRevocation(ctx, l.UserID); err != nil {
-			return err
-		}
-		u, err := q.LockAccountLinkSession(ctx, db.LockAccountLinkSessionParams{SessionID: expect.SessionID, UserID: l.UserID})
-		if errors.Is(err, pgx.ErrNoRows) {
-			return ErrAccountLinkSession
-		}
-		if err != nil {
-			return err
-		}
-		if u.TfaEnrolmentPending || u.PasswordChangePending {
-			return ErrAccountLinkSession
-		}
-		if u.Email != expect.Email || !sameStringPtr(u.PortalSubject, expect.PortalSubject) {
-			return ErrAccountLinkUserChanged
-		}
-		if _, err := q.LockAccountLinkServerClient(ctx, l.ClientID); err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
-				return ErrAccountLinkChanged
-			}
-			return err
-		}
-		if browserKey, err = q.SaveAccountLinkUser(ctx, db.SaveAccountLinkUserParams{
-			UserID: l.UserID, ClientID: l.ClientID, GrantID: l.GrantID, Origin: "assertion", ContactEmail: l.ContactEmail, LinkedUserEmail: u.Email,
-			Scopes: strings.Join(l.Scopes, " "), AccessTokenEnc: l.AccessTokenEnc, AccessExpiresAt: pgtime.From(l.AccessExpiresAt),
-			RefreshTokenEnc: l.RefreshTokenEnc, RefreshExpiresAt: pgtime.From(l.RefreshExpiresAt), Now: pgtime.Now(),
-			BrowserKey: l.BrowserKey, ContactSubject: l.ContactSubject,
-		}); err != nil {
+		if browserKey, err = saveLinkTx(ctx, q, l, expect, "assertion"); err != nil {
 			return err
 		}
 		return insertAuditLog(ctx, q, audit)
@@ -285,6 +271,45 @@ func (s *AccountLinkStore) SaveLink(ctx context.Context, l AccountLinkUser, expe
 		return "", err
 	}
 	return browserKey, nil
+}
+
+func lockLinking(ctx context.Context, q *db.Queries, userID string, expect AccountLinkExpect) (email string, err error) {
+	if err := q.LockUserForRevocation(ctx, userID); err != nil {
+		return "", err
+	}
+	u, err := q.LockAccountLinkSession(ctx, db.LockAccountLinkSessionParams{SessionID: expect.SessionID, UserID: userID})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", ErrAccountLinkSession
+	}
+	if err != nil {
+		return "", err
+	}
+	if u.TfaEnrolmentPending || u.PasswordChangePending {
+		return "", ErrAccountLinkSession
+	}
+	if u.Email != expect.Email || !sameStringPtr(u.PortalSubject, expect.PortalSubject) {
+		return "", ErrAccountLinkUserChanged
+	}
+	return u.Email, nil
+}
+
+func saveLinkTx(ctx context.Context, q *db.Queries, l AccountLinkUser, expect AccountLinkExpect, origin string) (string, error) {
+	email, err := lockLinking(ctx, q, l.UserID, expect)
+	if err != nil {
+		return "", err
+	}
+	if _, err := q.LockAccountLinkServerClient(ctx, l.ClientID); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return "", ErrAccountLinkChanged
+		}
+		return "", err
+	}
+	return q.SaveAccountLinkUser(ctx, db.SaveAccountLinkUserParams{
+		UserID: l.UserID, ClientID: l.ClientID, GrantID: l.GrantID, Origin: origin, ContactEmail: l.ContactEmail, LinkedUserEmail: email,
+		Scopes: strings.Join(l.Scopes, " "), AccessTokenEnc: l.AccessTokenEnc, AccessExpiresAt: pgtime.From(l.AccessExpiresAt),
+		RefreshTokenEnc: l.RefreshTokenEnc, RefreshExpiresAt: pgtime.From(l.RefreshExpiresAt), Now: pgtime.Now(),
+		BrowserKey: l.BrowserKey, ContactSubject: l.ContactSubject,
+	})
 }
 
 func sameStringPtr(a, b *string) bool {
@@ -339,7 +364,7 @@ func (s *AccountLinkStore) DueRevocations(ctx context.Context, limit int32) ([]A
 	}
 	out := make([]AccountLinkRevocation, len(rows))
 	for i, r := range rows {
-		out[i] = AccountLinkRevocation{ID: r.ID, ClientID: r.ClientID, UserID: strOrEmpty(r.UserID), TokenEnc: strOrEmpty(r.TokenEnc), Attempts: int(r.Attempts), CreatedAt: r.CreatedAt.Time}
+		out[i] = AccountLinkRevocation{ID: r.ID, ClientID: r.ClientID, UserID: strOrEmpty(r.UserID), TokenEnc: strOrEmpty(r.TokenEnc), EnrolmentID: strOrEmpty(r.EnrolmentID), Attempts: int(r.Attempts), CreatedAt: r.CreatedAt.Time}
 	}
 	return out, nil
 }
@@ -352,13 +377,17 @@ func (s *AccountLinkStore) DropRevocation(ctx context.Context, id int64) error {
 	return s.db.DB(ctx).Queries.DeleteAccountLinkOutbox(ctx, id)
 }
 
-// Purge ends links whose refresh token has expired or whose role lost every permission that uses one, and drops outbox rows created before outboxBefore.
+// Purge ends links whose refresh token has expired or whose role lost every permission that uses one, ends enrolments that are over,
+// and drops outbox rows created before outboxBefore.
 func (s *AccountLinkStore) Purge(ctx context.Context, outboxBefore time.Time) error {
 	q := s.db.DB(ctx).Queries
 	if err := q.ExpireAccountLinkUsers(ctx, pgtime.Now()); err != nil {
 		return err
 	}
 	if err := q.DeleteAccountLinkUsersWithoutPermission(ctx); err != nil {
+		return err
+	}
+	if err := s.purgeEnrolments(ctx); err != nil {
 		return err
 	}
 	return q.DeleteAccountLinkOutboxBefore(ctx, pgtime.From(outboxBefore))

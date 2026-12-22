@@ -2,6 +2,7 @@ package accountlink_test
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/ed25519"
 	"encoding/base64"
@@ -69,6 +70,8 @@ type site struct {
 	priv ed25519.PrivateKey
 	may  allowed
 	logs syncBuffer
+	// joiners are the users whose email says who set it; everybody else is one of people.
+	joiners map[string]*models.User
 	// between runs once, right after a browser was accepted.
 	between func()
 	// after runs once, right after the service has answered.
@@ -144,7 +147,7 @@ func (s *site) serve(links *accountlink.Service, pub ed25519.PublicKey, rdb *red
 	states := store.NewPortalHandoffStore(&hostctx.RedisResolver{Default: rdb})
 	cfg := &config.Config{PortalHandoffPublicKeys: "k1=" + base64.RawURLEncoding.EncodeToString(pub), PortalHandoffIssuer: testIssuer, PortalHandoffURL: testIssuer + "/patchmon/handoff"}
 	portal := handler.NewPortalHandoffHandler(cfg, nil, states, nil, nil, nil, &handler.AuthHandler{}, nil)
-	h := handler.NewAccountLinkHandler(raced{links, s}, portal, states, people{}, people{}, &s.may, s.Recorder(), true, slog.New(slog.NewTextHandler(&s.logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	h := handler.NewAccountLinkHandler(raced{links, s}, portal, states, joiners{s: s}, people{}, &s.may, s.Recorder(), true, slog.New(slog.NewTextHandler(&s.logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
 	reg := hostctxtest.Registry(s.t, &hostctx.Entry{ID: "1", Slug: "a", Host: accountlink.TestHostA, DatabaseURL: "test", Aliases: []string{ownDomain}},
 		&hostctx.Entry{ID: "2", Slug: "b", Host: accountlink.TestHostB, DatabaseURL: "test"})
 	r := chi.NewRouter()
@@ -161,6 +164,9 @@ func (s *site) serve(links *accountlink.Service, pub ed25519.PublicKey, rdb *red
 	r.Post("/complete", h.CloudComplete)
 	r.Get("/billing", h.Billing)
 	r.With(h.RequirePortalLinks).Post("/portal-link", h.PortalLink)
+	r.With(h.RequireJoining, h.RequireExpectedUser).Post("/enrolment", h.StartEnrolment)
+	r.With(h.RequireJoining, h.RequireExpectedUser).Post("/enrolment/resend", h.ResendCode)
+	r.With(h.RequireJoining, h.RequireExpectedUser).Post("/enrolment/confirm", h.ConfirmEnrolment)
 	r.Get("/cover", h.SupportCover)
 	r.Get("/tickets", h.Tickets)
 	r.Get("/tickets/{reference}", h.Ticket)
@@ -172,6 +178,8 @@ func (s *site) serve(links *accountlink.Service, pub ed25519.PublicKey, rdb *red
 
 // browser keeps cookies per host, as a real one does with host-only cookies.
 type browser struct {
+	// pageOf is the user the open page belongs to, when somebody else is signed in by now.
+	pageOf  string
 	s       *site
 	cookies map[string]map[string]*http.Cookie
 }
@@ -184,7 +192,7 @@ func (b *browser) do(host, user, method, path string, body io.Reader) *httptest.
 	r := httptest.NewRequest(method, path, body)
 	r.Header.Set("X-Forwarded-Host", host)
 	r.Header.Set("X-User", user)
-	r.Header.Set("X-Expected-User", user)
+	r.Header.Set("X-Expected-User", cmp.Or(b.pageOf, user))
 	r.Header.Set("Idempotency-Key", idemKey)
 	r.Header.Set("Content-Type", "multipart/form-data; boundary=x")
 	for _, c := range b.cookies[host] {

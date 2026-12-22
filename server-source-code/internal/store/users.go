@@ -141,7 +141,7 @@ func (s *UsersStore) GetByOidcSubOrEmail(ctx context.Context, oidcSub, email str
 	return &out, nil
 }
 
-// CreateOidcUser creates a new user from OIDC claims.
+// CreateOidcUser creates a new user from OIDC claims. Without EmailSetBy the email counts as the user's own word.
 func (s *UsersStore) CreateOidcUser(ctx context.Context, u *models.User, oidcSub, oidcProvider string, avatarURL *string) error {
 	return s.db.DB(ctx).Queries.CreateOidcUser(ctx, oidcUserParams(u, oidcSub, oidcProvider, avatarURL))
 }
@@ -149,6 +149,10 @@ func (s *UsersStore) CreateOidcUser(ctx context.Context, u *models.User, oidcSub
 func oidcUserParams(u *models.User, oidcSub, oidcProvider string, avatarURL *string) db.CreateOidcUserParams {
 	if u.ID == "" {
 		u.ID = uuid.New().String()
+	}
+	if u.EmailSetBy == nil {
+		self := EmailSetBySelf
+		u.EmailSetBy = &self
 	}
 	now := time.Now()
 	u.CreatedAt = now
@@ -165,6 +169,7 @@ func oidcUserParams(u *models.User, oidcSub, oidcProvider string, avatarURL *str
 		OidcSub:      &oidcSub,
 		OidcProvider: &oidcProvider,
 		AvatarUrl:    avatarURL,
+		EmailSetBy:   u.EmailSetBy,
 	}
 }
 
@@ -236,12 +241,13 @@ func (s *UsersStore) CountAdmins(ctx context.Context) (int, error) {
 	return int(n), nil
 }
 
-// Create creates a new user.
+// Create creates a user who signed up with an email of their own.
 func (s *UsersStore) Create(ctx context.Context, u *models.User) error {
-	return s.db.DB(ctx).Queries.CreateUser(ctx, userParams(u))
+	return s.db.DB(ctx).Queries.CreateUser(ctx, userParams(u, EmailSetBySelf))
 }
 
-func userParams(u *models.User) db.CreateUserParams {
+func userParams(u *models.User, emailSetBy string) db.CreateUserParams {
+	u.EmailSetBy = &emailSetBy
 	if u.ID == "" {
 		u.ID = uuid.New().String()
 	}
@@ -262,6 +268,7 @@ func userParams(u *models.User) db.CreateUserParams {
 		LastName:        u.LastName,
 		ThemePreference: u.ThemePreference,
 		ColorTheme:      u.ColorTheme,
+		EmailSetBy:      u.EmailSetBy,
 	}
 }
 

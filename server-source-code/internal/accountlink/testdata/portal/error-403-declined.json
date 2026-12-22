@@ -1,0 +1,7 @@
+{
+	"error": "access_denied",
+	"error_description": "This is not allowed for this server or person.",
+	"reason": "declined",
+	"fields": null,
+	"retry_after": null
+}

@@ -128,6 +128,9 @@ func (s *Service) Outbox(ctx context.Context) error {
 }
 
 func (s *Service) sendRevocation(ctx context.Context, l *serverLink, r store.AccountLinkRevocation) error {
+	if r.EnrolmentID != "" {
+		return s.sendCancel(ctx, l, r)
+	}
 	if r.ClientID != l.clientID {
 		return s.store.DropRevocation(ctx, r.ID)
 	}

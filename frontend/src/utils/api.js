@@ -318,6 +318,12 @@ export const adminUsersAPI = {
 	unlinkPortal: (userId) =>
 		api.post(`/auth/admin/users/${userId}/unlink-portal`),
 	createdTokens: (userId) => api.get(`/auth/admin/users/${userId}/api-tokens`),
+	confirmEmail: (userId, email) =>
+		api.post(
+			`/auth/admin/users/${userId}/confirm-email`,
+			{ email },
+			{ noSessionReplay: true },
+		),
 	resetTfa: (userId, { password, tfaToken, newPassword }) =>
 		api.post(`/auth/admin/users/${userId}/reset-tfa`, {
 			password,
@@ -926,6 +932,20 @@ export const supportTicketsAPI = {
 			throw await withReadableAnswer(error);
 		}
 	},
+};
+
+const postEnrolment = (step, body, expectedUser) =>
+	api.post(`/support/enrolment${step}`, body, {
+		headers: { "X-Expected-User": expectedUser },
+		noSessionReplay: true,
+		timeout: ACCOUNT_LINK_TIMEOUT_MS,
+	});
+
+export const supportEnrolmentAPI = {
+	start: (expectedUser) => postEnrolment("", undefined, expectedUser),
+	resend: (expectedUser) => postEnrolment("/resend", undefined, expectedUser),
+	confirm: (code, expectedUser) =>
+		postEnrolment("/confirm", { code }, expectedUser),
 };
 
 export const portalAPI = {

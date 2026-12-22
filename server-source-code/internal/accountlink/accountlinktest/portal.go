@@ -31,34 +31,38 @@ type grant struct {
 }
 
 type Portal struct {
-	t          testing.TB
-	srv        *httptest.Server
-	mu         sync.Mutex
-	calls      map[string]int
-	secrets    map[string]string
-	grants     map[string]*grant
-	n          int
-	expiresIn  int
-	fail       map[string]string
-	failStatus map[string]int
-	failTimes  map[string]int
-	hang       map[string]chan struct{}
-	metaBody   string
-	slow       func(*http.Request) bool
-	retryAfter int
-	scope      string
-	support    string
-	tickets    string
-	detail     string
-	file       []byte
-	uploads    []Upload
-	claim      int
-	queries    []string
-	lose       int
-	cut        int
-	done       map[string]bool
-	early      bool
-	links      portalLinks
+	t            testing.TB
+	srv          *httptest.Server
+	mu           sync.Mutex
+	calls        map[string]int
+	secrets      map[string]string
+	grants       map[string]*grant
+	n            int
+	expiresIn    int
+	fail         map[string]string
+	failStatus   map[string]int
+	failTimes    map[string]int
+	hang         map[string]chan struct{}
+	metaBody     string
+	slow         func(*http.Request) bool
+	retryAfter   int
+	scope        string
+	support      string
+	tickets      string
+	detail       string
+	file         []byte
+	uploads      []Upload
+	claim        int
+	queries      []string
+	lose         int
+	cut          int
+	done         map[string]bool
+	early        bool
+	enrolments   []*Enrolment
+	loseConfirms int
+	approved     map[string]bool
+	answers      map[string]*answer
+	links        portalLinks
 }
 
 func New(t testing.TB) *Portal {
@@ -197,7 +201,7 @@ func refuseWith(w http.ResponseWriter, status int, code, reason string) {
 }
 
 func (p *Portal) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	path := strings.TrimPrefix(r.URL.Path, apiPath)
+	enrolmentID, path := enrolmentCall(r.Method, strings.TrimPrefix(r.URL.Path, apiPath))
 	_ = r.ParseForm()
 	var body map[string]string
 	if r.Header.Get("Content-Type") == "application/json" {
@@ -228,6 +232,12 @@ func (p *Portal) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if a := p.answers[path]; a != nil && a.times != 0 {
+		a.times--
+		w.WriteHeader(a.status)
+		_, _ = w.Write([]byte(a.body))
+		return
+	}
 	if p.failTimes[path] != 0 {
 		p.failTimes[path]--
 		w.WriteHeader(p.failStatus[path])
@@ -267,6 +277,8 @@ func (p *Portal) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	case "/oauth/token":
 		p.token(w, r, id)
+	case "/enrolments", "/enrolments/confirm", "/enrolments/resend", "/enrolments/cancel":
+		p.enrol(w, id, enrolmentID, path, body)
 	default:
 		p.t.Errorf("unexpected call %s", path)
 	}

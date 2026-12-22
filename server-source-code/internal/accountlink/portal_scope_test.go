@@ -149,7 +149,7 @@ func TestSignInIsMarkedWhateverTheExchangeAnswers(t *testing.T) {
 		}
 		f, first := newScopeFixture(t)
 		f.portal.Refuse("/oauth/token", tc.status, tc.code, -1)
-		cookie, key, err := f.s.ProveAtSignIn(f.a, "u1", testContact)
+		cookie, key, err := f.s.ProveAtSignIn(f.a, "u1", testContact, "")
 		if err != nil || key != "" {
 			t.Fatalf("%s: key %q, %v", name, key, err)
 		}

@@ -1,0 +1,7 @@
+{
+	"code": "temporarily_unavailable",
+	"code_expires_at": "2026-12-22T10:15:00Z",
+	"error": "Support cannot be reached at the moment. Try again shortly.",
+	"reason": null,
+	"retry_after": 900
+}

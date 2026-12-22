@@ -672,7 +672,7 @@ func TestStalledUploadsHoldNoDatabaseConnection(t *testing.T) {
 	}
 	defer stopUploads()
 	for userID, contact := range map[string]string{u.ID: "contact:1", second.ID: "contact:2"} {
-		proof, _, err := f.links.ProveAtSignIn(f.ctx, userID, contact)
+		proof, _, err := f.links.ProveAtSignIn(f.ctx, userID, contact, "")
 		if err != nil {
 			t.Fatal(err)
 		}

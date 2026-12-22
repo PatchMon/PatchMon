@@ -114,6 +114,12 @@ func TestPortalErrorExamples(t *testing.T) {
 		name := strings.TrimSuffix(strings.TrimPrefix(filepath.Base(file), "error-"), ".json")
 		status, code, _ := strings.Cut(name, "-")
 		code = strings.ReplaceAll(code, "-", "_")
+		reason := ""
+		if v, ok := strings.CutPrefix(code, "code_invalid_"); ok {
+			code, reason = "code_invalid", v
+		} else if code == "declined" || code == "full_contact" || code == "joins_closed" {
+			code, reason = "access_denied", code
+		}
 		raw := example(t, "error-"+name)
 		var shape struct {
 			Error       string              `json:"error"`
@@ -139,6 +145,9 @@ func TestPortalErrorExamples(t *testing.T) {
 		if !errors.As(err, &ae) || ae.Code != code || shape.Error != code {
 			t.Errorf("%s: %#v", name, err)
 			continue
+		}
+		if (reason != "" || code == "access_denied") && ae.Reason != reason {
+			t.Errorf("%s: reason %q, want %q", name, ae.Reason, reason)
 		}
 		if shape.RetryAfter != nil && ae.RetryAfter != time.Duration(*shape.RetryAfter)*time.Second {
 			t.Errorf("%s: retry after %v", name, ae.RetryAfter)

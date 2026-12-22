@@ -98,6 +98,16 @@ type Store interface {
 	RetryRevocation(ctx context.Context, id int64, next time.Time) error
 	DropRevocation(ctx context.Context, id int64) error
 	Purge(ctx context.Context, outboxBefore time.Time) error
+	Enrolment(ctx context.Context, userID string) (*store.AccountLinkEnrolment, error)
+	SaveEnrolment(ctx context.Context, e store.AccountLinkEnrolment, expect store.AccountLinkExpect, audit store.AuditEntry) error
+	SetEnrolmentExpiry(ctx context.Context, userID, enrolmentID string, until time.Time) (bool, error)
+	SetEnrolmentWaiting(ctx context.Context, userID, enrolmentID string, until time.Time) (bool, error)
+	SetEnrolmentUnresolved(ctx context.Context, userID, enrolmentID string, unresolved bool) (bool, error)
+	EarlierWait(ctx context.Context, userID string) (*store.AccountLinkEnrolment, error)
+	KeepEnrolment(ctx context.Context, userID, enrolmentID string) error
+	WithdrawEnrolments(ctx context.Context, userID string) error
+	QueueEnrolmentCancel(ctx context.Context, clientID, userID, enrolmentID string) error
+	SaveEnrolledLink(ctx context.Context, l store.AccountLinkUser, expect store.AccountLinkExpect, enrolmentID string, audits ...store.AuditEntry) (browserKey string, err error)
 }
 
 // Licence is what the account link needs from the licence service. InstallProof must not hold a database connection while it waits.
@@ -113,7 +123,9 @@ type Auditor interface {
 }
 
 type Config struct {
-	Enabled        bool
+	Enabled bool
+	// Joining allows joining for support with an emailed code. It needs Enabled.
+	Joining        bool
 	MultiContext   bool
 	HandoffReady   bool
 	PortalOrigin   string
@@ -126,7 +138,7 @@ type Config struct {
 
 func ConfigFrom(cfg *config.Config, registry *hostctx.Registry) Config {
 	return Config{
-		Enabled: cfg.AccountLinkEnabled(), MultiContext: registry != nil, Contexts: func() int { return len(registry.ListHosts()) }, HandoffReady: cfg.PortalHandoffConfigured(),
+		Enabled: cfg.AccountLinkEnabled(), Joining: cfg.AccountLinkJoiningEnabled(), MultiContext: registry != nil, Contexts: func() int { return len(registry.ListHosts()) }, HandoffReady: cfg.PortalHandoffConfigured(),
 		PortalOrigin: cfg.AccountLinkBaseURL(), ProductVersion: cfg.Version, WeakKey: util.WeakKeyWarning(),
 		PortalLinks: cfg.AccountLinkPortalLinksEnabled(),
 	}
@@ -265,6 +277,9 @@ type PersonStatus struct {
 	// Available lists what the portal offers to anybody at the moment. It says nothing about the person.
 	Available []string `json:"available,omitzero"`
 	MainURL   string   `json:"main_url,omitempty"`
+	// CanEnrol and Enrolment are only there where people may join with an emailed code.
+	CanEnrol  *bool            `json:"can_enrol,omitempty"`
+	Enrolment *EnrolmentStatus `json:"enrolment,omitempty"`
 }
 
 type Viewer struct {
@@ -350,7 +365,7 @@ func (s *Service) Status(ctx context.Context, v Viewer) (Status, error) {
 	}
 	offer := len(out.Me.Missing) > 0 || (out.Available && v.any() && out.Me.Browser == BrowserUnknown)
 	out.Me.CanConnect = offer && srv.Status != store.AccountLinkCopied
-	return out, nil
+	return out, s.showEnrolment(ctx, &out, v, link)
 }
 
 func (s *Service) showPerson(ctx context.Context, me *PersonStatus, l *store.AccountLinkUser, v Viewer) error {

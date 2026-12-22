@@ -90,3 +90,17 @@ func TestAccountLinkPortalLinksNeedBothSwitches(t *testing.T) {
 		t.Errorf("from the environment: %v", err)
 	}
 }
+
+func TestJoiningNeedsTheAccountLink(t *testing.T) {
+	for _, tc := range []struct {
+		link, joining string
+		on, ok        bool
+	}{
+		{"on", "on", true, true}, {"on", "", false, true}, {"on", "off", false, true}, {"off", "on", false, true}, {"", "on", false, true}, {"on", "yes", false, false},
+	} {
+		c := &Config{AccountLink: tc.link, AccountLinkJoining: tc.joining}
+		if err := c.validateAccountLink(); (err == nil) != tc.ok || c.AccountLinkJoiningEnabled() != tc.on {
+			t.Errorf("%+v: enabled %v, err %v", tc, c.AccountLinkJoiningEnabled(), err)
+		}
+	}
+}

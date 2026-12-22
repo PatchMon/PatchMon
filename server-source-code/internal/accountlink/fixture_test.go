@@ -27,6 +27,7 @@ var bothUses = Uses{Billing: true, Support: true}
 type memContext struct {
 	server  store.AccountLinkServer
 	links   map[string]*store.AccountLinkUser
+	joins   map[string]*memJoin
 	outbox  []store.AccountLinkRevocation
 	audits  []store.AuditEntry
 	nextID  int64
@@ -37,8 +38,10 @@ type memContext struct {
 }
 
 type memStore struct {
-	mu   sync.Mutex
-	ctxs map[string]*memContext
+	mu         sync.Mutex
+	ctxs       map[string]*memContext
+	beforeCode func(context.Context)
+	duringSave func()
 }
 
 func (m *memStore) at(ctx context.Context) *memContext {
@@ -74,7 +77,7 @@ func (m *memStore) SaveRegistration(ctx context.Context, rev int64, reg store.Ac
 				l.Status, l.AccountLinkTokens = store.AccountLinkReconnect, store.AccountLinkTokens{}
 			}
 		}
-		c.outbox = nil
+		c.outbox = slices.DeleteFunc(c.outbox, func(r store.AccountLinkRevocation) bool { return moved || r.EnrolmentID == "" })
 		c.audits = append(c.audits, audit)
 		return nil
 	})
@@ -311,7 +314,7 @@ func newFixture(t *testing.T) *fixture {
 	t.Cleanup(func() { _ = rdb.Close() })
 	f := &fixture{t: t, portal: accountlinktest.New(t), redis: mr, lic: &fakeLicence{cluster: "111"}, st: &memStore{ctxs: map[string]*memContext{}}}
 	for _, h := range []string{hostA, hostB} {
-		f.st.ctxs[h] = &memContext{server: store.AccountLinkServer{Status: store.AccountLinkNone}, links: map[string]*store.AccountLinkUser{}}
+		f.st.ctxs[h] = &memContext{server: store.AccountLinkServer{Status: store.AccountLinkNone}, links: map[string]*store.AccountLinkUser{}, joins: map[string]*memJoin{}}
 	}
 	f.s = f.process(rdb)
 	var mu sync.Mutex

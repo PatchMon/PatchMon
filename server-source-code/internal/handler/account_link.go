@@ -47,7 +47,8 @@ type accountLinkService interface {
 	CheckBrowser(ctx context.Context, userID, cookie string) (accountlink.Person, error)
 	StillKnown(ctx context.Context, who accountlink.Person) error
 	Connect(ctx context.Context, req accountlink.LinkRequest, cookie string) (proof string, err error)
-	ProveAtSignIn(ctx context.Context, userID, contact string) (proof, newKey string, err error)
+	ProveAtSignIn(ctx context.Context, userID, contact, current string) (proof, newKey string, err error)
+	enrolmentService
 }
 
 type accountLinkUsers interface {
@@ -487,7 +488,7 @@ func (h *AccountLinkHandler) markAtSignIn(w http.ResponseWriter, r *http.Request
 	if !uses.Billing && !uses.Support {
 		return ""
 	}
-	proof, key, err := h.links.ProveAtSignIn(ctx, user.ID, contact)
+	proof, key, err := h.links.ProveAtSignIn(ctx, user.ID, contact, browserCookie(r, user.ID))
 	if errors.Is(err, accountlink.ErrNotLinked) {
 		return ""
 	}

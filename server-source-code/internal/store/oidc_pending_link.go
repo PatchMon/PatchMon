@@ -27,6 +27,8 @@ type OidcPendingLink struct {
 	ReturnTo   string   `json:"returnTo,omitempty"`
 	Method     string   `json:"method,omitempty"`
 	ExpiresAt  int64    `json:"expiresAt"`
+	// EmailVerified is false for a claim that was only trusted because of trust_unverified_email.
+	EmailVerified bool `json:"emailVerified,omitempty"`
 }
 
 func pendingLinkKey(ctx context.Context, token string) string {

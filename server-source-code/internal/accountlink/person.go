@@ -223,6 +223,9 @@ func (s *Service) refresh(ctx context.Context, l *store.AccountLinkUser) (*perso
 	if err != nil {
 		return nil, err
 	}
+	if byCode(l) {
+		next.Scopes = onlyEnrolledScopes(next.Scopes)
+	}
 	saved, err := s.store.SaveRefresh(ctx, l.UserID, l.GrantID, l.RefreshTokenEnc, next)
 	if err != nil {
 		return nil, err
@@ -357,17 +360,21 @@ func (s *Service) link(ctx context.Context, req LinkRequest, asked bool) (browse
 	}
 	if err != nil {
 		s.revokeGrant(ctx, srv, req.UserID, a.RefreshToken)
-		reason := "not_saved"
-		if errors.Is(err, store.ErrAccountLinkSession) {
-			reason = "session_ended"
-		} else if errors.Is(err, store.ErrAccountLinkUserChanged) {
-			reason = "account_changed"
-		}
-		s.recordRefusal(ctx, audit, reason)
+		s.recordRefusal(ctx, audit, notSavedReason(err))
 		return "", err
 	}
 	s.keepDeclined(ctx, a.GrantID, scopes, tokens.Scopes)
 	return browserKey, nil
+}
+
+func notSavedReason(err error) string {
+	switch {
+	case errors.Is(err, store.ErrAccountLinkSession):
+		return "session_ended"
+	case errors.Is(err, store.ErrAccountLinkUserChanged):
+		return "account_changed"
+	}
+	return "not_saved"
 }
 
 func (s *Service) recordRefusal(ctx context.Context, e store.AuditEntry, reason string) {
@@ -398,7 +405,7 @@ func (s *Service) NeedsLink(ctx context.Context, userID string, uses Uses) (bool
 		return false, err
 	}
 	scopes := s.enabledScopes(ctx, uses)
-	if l == nil || !s.live(srv, l) {
+	if l == nil || !s.live(srv, l) || byCode(l) {
 		return len(missingScopes(scopes, nil)) > 0, nil
 	}
 	return len(s.worthAsking(ctx, l, scopes, false)) > 0, nil

@@ -11,6 +11,21 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const addAccountLinkOutboxEnrolment = `-- name: AddAccountLinkOutboxEnrolment :exec
+INSERT INTO account_link_outbox (kind, client_id, user_id, enrolment_id) VALUES ('enrolment', $1, $2::text, $3::text)
+`
+
+type AddAccountLinkOutboxEnrolmentParams struct {
+	ClientID    string `json:"client_id"`
+	UserID      string `json:"user_id"`
+	EnrolmentID string `json:"enrolment_id"`
+}
+
+func (q *Queries) AddAccountLinkOutboxEnrolment(ctx context.Context, arg AddAccountLinkOutboxEnrolmentParams) error {
+	_, err := q.db.Exec(ctx, addAccountLinkOutboxEnrolment, arg.ClientID, arg.UserID, arg.EnrolmentID)
+	return err
+}
+
 const addAccountLinkOutboxGrant = `-- name: AddAccountLinkOutboxGrant :exec
 INSERT INTO account_link_outbox (kind, client_id, user_id, token_enc) VALUES ('grant', $1, $2::text, $3::text)
 `
@@ -23,6 +38,41 @@ type AddAccountLinkOutboxGrantParams struct {
 
 func (q *Queries) AddAccountLinkOutboxGrant(ctx context.Context, arg AddAccountLinkOutboxGrantParams) error {
 	_, err := q.db.Exec(ctx, addAccountLinkOutboxGrant, arg.ClientID, arg.UserID, arg.TokenEnc)
+	return err
+}
+
+const deleteAccountLinkEnrolment = `-- name: DeleteAccountLinkEnrolment :execrows
+DELETE FROM account_link_enrolments WHERE user_id = $1 AND enrolment_id = $2
+`
+
+type DeleteAccountLinkEnrolmentParams struct {
+	UserID      string `json:"user_id"`
+	EnrolmentID string `json:"enrolment_id"`
+}
+
+func (q *Queries) DeleteAccountLinkEnrolment(ctx context.Context, arg DeleteAccountLinkEnrolmentParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteAccountLinkEnrolment, arg.UserID, arg.EnrolmentID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const deleteAccountLinkEnrolmentWaitsOfUser = `-- name: DeleteAccountLinkEnrolmentWaitsOfUser :exec
+DELETE FROM account_link_enrolment_waits WHERE user_id = $1
+`
+
+func (q *Queries) DeleteAccountLinkEnrolmentWaitsOfUser(ctx context.Context, userID string) error {
+	_, err := q.db.Exec(ctx, deleteAccountLinkEnrolmentWaitsOfUser, userID)
+	return err
+}
+
+const deleteAccountLinkEnrolmentsOfUser = `-- name: DeleteAccountLinkEnrolmentsOfUser :exec
+DELETE FROM account_link_enrolments WHERE user_id = $1
+`
+
+func (q *Queries) DeleteAccountLinkEnrolmentsOfUser(ctx context.Context, userID string) error {
+	_, err := q.db.Exec(ctx, deleteAccountLinkEnrolmentsOfUser, userID)
 	return err
 }
 
@@ -45,7 +95,7 @@ func (q *Queries) DeleteAccountLinkOutboxBefore(ctx context.Context, before pgty
 }
 
 const deleteAccountLinkOutboxExcept = `-- name: DeleteAccountLinkOutboxExcept :exec
-DELETE FROM account_link_outbox WHERE client_id <> $1::text
+DELETE FROM account_link_outbox WHERE client_id <> $1::text AND (kind = 'grant' OR $1::text = '')
 `
 
 func (q *Queries) DeleteAccountLinkOutboxExcept(ctx context.Context, clientID string) error {
@@ -74,6 +124,24 @@ func (q *Queries) DeleteAccountLinkUsersWithoutPermission(ctx context.Context) e
 	return err
 }
 
+const deleteAllAccountLinkEnrolmentWaits = `-- name: DeleteAllAccountLinkEnrolmentWaits :exec
+DELETE FROM account_link_enrolment_waits
+`
+
+func (q *Queries) DeleteAllAccountLinkEnrolmentWaits(ctx context.Context) error {
+	_, err := q.db.Exec(ctx, deleteAllAccountLinkEnrolmentWaits)
+	return err
+}
+
+const deleteAllAccountLinkEnrolments = `-- name: DeleteAllAccountLinkEnrolments :exec
+DELETE FROM account_link_enrolments
+`
+
+func (q *Queries) DeleteAllAccountLinkEnrolments(ctx context.Context) error {
+	_, err := q.db.Exec(ctx, deleteAllAccountLinkEnrolments)
+	return err
+}
+
 const deleteAllAccountLinkOutbox = `-- name: DeleteAllAccountLinkOutbox :exec
 DELETE FROM account_link_outbox
 `
@@ -92,6 +160,49 @@ func (q *Queries) DeleteAllAccountLinkUsers(ctx context.Context) error {
 	return err
 }
 
+const deleteEndedAccountLinkEnrolmentWaits = `-- name: DeleteEndedAccountLinkEnrolmentWaits :exec
+DELETE FROM account_link_enrolment_waits w
+WHERE w.open_until < $1::timestamp
+   OR NOT EXISTS (SELECT 1 FROM users u JOIN role_permissions p ON p.role = u.role WHERE u.id = w.user_id AND p.can_use_support)
+`
+
+func (q *Queries) DeleteEndedAccountLinkEnrolmentWaits(ctx context.Context, now pgtype.Timestamp) error {
+	_, err := q.db.Exec(ctx, deleteEndedAccountLinkEnrolmentWaits, now)
+	return err
+}
+
+const deleteEndedAccountLinkEnrolments = `-- name: DeleteEndedAccountLinkEnrolments :exec
+DELETE FROM account_link_enrolments e
+WHERE (e.status = 'enrolling' AND e.expires_at < $1::timestamp)
+   OR (e.status = 'awaiting_owner' AND e.expires_at < $2::timestamp)
+   OR NOT EXISTS (SELECT 1 FROM users u JOIN role_permissions p ON p.role = u.role WHERE u.id = e.user_id AND p.can_use_support)
+`
+
+type DeleteEndedAccountLinkEnrolmentsParams struct {
+	CodesBefore pgtype.Timestamp `json:"codes_before"`
+	Now         pgtype.Timestamp `json:"now"`
+}
+
+func (q *Queries) DeleteEndedAccountLinkEnrolments(ctx context.Context, arg DeleteEndedAccountLinkEnrolmentsParams) error {
+	_, err := q.db.Exec(ctx, deleteEndedAccountLinkEnrolments, arg.CodesBefore, arg.Now)
+	return err
+}
+
+const doubtAccountLinkEnrolmentWaits = `-- name: DoubtAccountLinkEnrolmentWaits :exec
+UPDATE account_link_enrolment_waits w SET known = false FROM account_link_enrolments e
+WHERE e.user_id = w.user_id AND e.unresolved AND (e.user_id = $1::text OR ($1::text IS NULL AND e.status = 'enrolling' AND e.expires_at < $2::timestamp))
+`
+
+type DoubtAccountLinkEnrolmentWaitsParams struct {
+	UserID      *string          `json:"user_id"`
+	CodesBefore pgtype.Timestamp `json:"codes_before"`
+}
+
+func (q *Queries) DoubtAccountLinkEnrolmentWaits(ctx context.Context, arg DoubtAccountLinkEnrolmentWaitsParams) error {
+	_, err := q.db.Exec(ctx, doubtAccountLinkEnrolmentWaits, arg.UserID, arg.CodesBefore)
+	return err
+}
+
 const expireAccountLinkUsers = `-- name: ExpireAccountLinkUsers :exec
 UPDATE account_link_users SET status = 'reconnect', access_token_enc = NULL, access_expires_at = NULL,
     refresh_token_enc = NULL, refresh_expires_at = NULL, updated_at = $1::timestamp
@@ -101,6 +212,47 @@ WHERE status = 'linked' AND refresh_expires_at <= $1::timestamp
 func (q *Queries) ExpireAccountLinkUsers(ctx context.Context, now pgtype.Timestamp) error {
 	_, err := q.db.Exec(ctx, expireAccountLinkUsers, now)
 	return err
+}
+
+const getAccountLinkEnrolment = `-- name: GetAccountLinkEnrolment :one
+SELECT user_id, client_id, enrolment_id, status, expires_at, unresolved FROM account_link_enrolments WHERE user_id = $1
+`
+
+func (q *Queries) GetAccountLinkEnrolment(ctx context.Context, userID string) (AccountLinkEnrolment, error) {
+	row := q.db.QueryRow(ctx, getAccountLinkEnrolment, userID)
+	var i AccountLinkEnrolment
+	err := row.Scan(
+		&i.UserID,
+		&i.ClientID,
+		&i.EnrolmentID,
+		&i.Status,
+		&i.ExpiresAt,
+		&i.Unresolved,
+	)
+	return i, err
+}
+
+const getAccountLinkEnrolmentWait = `-- name: GetAccountLinkEnrolmentWait :one
+SELECT enrolment_id, user_id, client_id, open_until, known FROM account_link_enrolment_waits
+WHERE user_id = $1 AND known AND open_until > $2::timestamp ORDER BY open_until DESC LIMIT 1
+`
+
+type GetAccountLinkEnrolmentWaitParams struct {
+	UserID string           `json:"user_id"`
+	Now    pgtype.Timestamp `json:"now"`
+}
+
+func (q *Queries) GetAccountLinkEnrolmentWait(ctx context.Context, arg GetAccountLinkEnrolmentWaitParams) (AccountLinkEnrolmentWait, error) {
+	row := q.db.QueryRow(ctx, getAccountLinkEnrolmentWait, arg.UserID, arg.Now)
+	var i AccountLinkEnrolmentWait
+	err := row.Scan(
+		&i.EnrolmentID,
+		&i.UserID,
+		&i.ClientID,
+		&i.OpenUntil,
+		&i.Known,
+	)
+	return i, err
 }
 
 const getAccountLinkServer = `-- name: GetAccountLinkServer :one
@@ -159,6 +311,25 @@ func (q *Queries) GetAccountLinkUser(ctx context.Context, userID string) (Accoun
 	return i, err
 }
 
+const keepAccountLinkEnrolments = `-- name: KeepAccountLinkEnrolments :exec
+INSERT INTO account_link_enrolment_waits (enrolment_id, user_id, client_id, open_until, known)
+SELECT e.enrolment_id, e.user_id, e.client_id,
+    CASE WHEN e.status = 'awaiting_owner' THEN e.expires_at ELSE $1::timestamp + INTERVAL '14 days' END, e.status = 'awaiting_owner'
+FROM account_link_enrolments e WHERE (e.user_id = $2::text OR ($2::text IS NULL AND e.status = 'enrolling' AND e.expires_at < $3::timestamp))
+ON CONFLICT (enrolment_id) DO NOTHING
+`
+
+type KeepAccountLinkEnrolmentsParams struct {
+	Now         pgtype.Timestamp `json:"now"`
+	UserID      *string          `json:"user_id"`
+	CodesBefore pgtype.Timestamp `json:"codes_before"`
+}
+
+func (q *Queries) KeepAccountLinkEnrolments(ctx context.Context, arg KeepAccountLinkEnrolmentsParams) error {
+	_, err := q.db.Exec(ctx, keepAccountLinkEnrolments, arg.Now, arg.UserID, arg.CodesBefore)
+	return err
+}
+
 const listAccountLinkOutboxDue = `-- name: ListAccountLinkOutboxDue :many
 SELECT id, kind, client_id, user_id, token_enc, enrolment_id, attempts, next_attempt_at, created_at FROM account_link_outbox WHERE next_attempt_at <= $1::timestamp ORDER BY next_attempt_at, id LIMIT $2
 `
@@ -196,6 +367,24 @@ func (q *Queries) ListAccountLinkOutboxDue(ctx context.Context, arg ListAccountL
 		return nil, err
 	}
 	return items, nil
+}
+
+const lockAccountLinkEnrolment = `-- name: LockAccountLinkEnrolment :one
+SELECT user_id, client_id, enrolment_id, status, expires_at, unresolved FROM account_link_enrolments WHERE user_id = $1 FOR UPDATE
+`
+
+func (q *Queries) LockAccountLinkEnrolment(ctx context.Context, userID string) (AccountLinkEnrolment, error) {
+	row := q.db.QueryRow(ctx, lockAccountLinkEnrolment, userID)
+	var i AccountLinkEnrolment
+	err := row.Scan(
+		&i.UserID,
+		&i.ClientID,
+		&i.EnrolmentID,
+		&i.Status,
+		&i.ExpiresAt,
+		&i.Unresolved,
+	)
+	return i, err
 }
 
 const lockAccountLinkServerClient = `-- name: LockAccountLinkServerClient :one
@@ -312,6 +501,30 @@ type RetryAccountLinkOutboxParams struct {
 
 func (q *Queries) RetryAccountLinkOutbox(ctx context.Context, arg RetryAccountLinkOutboxParams) error {
 	_, err := q.db.Exec(ctx, retryAccountLinkOutbox, arg.NextAttemptAt, arg.ID)
+	return err
+}
+
+const saveAccountLinkEnrolment = `-- name: SaveAccountLinkEnrolment :exec
+INSERT INTO account_link_enrolments (user_id, client_id, enrolment_id, status, expires_at)
+VALUES ($1, $2, $3, 'enrolling', $4::timestamp)
+ON CONFLICT (user_id) DO UPDATE SET
+    client_id = EXCLUDED.client_id, enrolment_id = EXCLUDED.enrolment_id, status = EXCLUDED.status, expires_at = EXCLUDED.expires_at, unresolved = false
+`
+
+type SaveAccountLinkEnrolmentParams struct {
+	UserID      string           `json:"user_id"`
+	ClientID    string           `json:"client_id"`
+	EnrolmentID string           `json:"enrolment_id"`
+	ExpiresAt   pgtype.Timestamp `json:"expires_at"`
+}
+
+func (q *Queries) SaveAccountLinkEnrolment(ctx context.Context, arg SaveAccountLinkEnrolmentParams) error {
+	_, err := q.db.Exec(ctx, saveAccountLinkEnrolment,
+		arg.UserID,
+		arg.ClientID,
+		arg.EnrolmentID,
+		arg.ExpiresAt,
+	)
 	return err
 }
 
@@ -466,6 +679,63 @@ WHERE id = 1 AND status <> 'copied' AND (cluster_id IS NULL OR client_id IS NULL
 func (q *Queries) SetAccountLinkCluster(ctx context.Context, clusterID string) error {
 	_, err := q.db.Exec(ctx, setAccountLinkCluster, clusterID)
 	return err
+}
+
+const setAccountLinkEnrolmentExpiry = `-- name: SetAccountLinkEnrolmentExpiry :execrows
+UPDATE account_link_enrolments SET expires_at = $1::timestamp
+WHERE user_id = $2 AND enrolment_id = $3 AND status = 'enrolling'
+`
+
+type SetAccountLinkEnrolmentExpiryParams struct {
+	ExpiresAt   pgtype.Timestamp `json:"expires_at"`
+	UserID      string           `json:"user_id"`
+	EnrolmentID string           `json:"enrolment_id"`
+}
+
+func (q *Queries) SetAccountLinkEnrolmentExpiry(ctx context.Context, arg SetAccountLinkEnrolmentExpiryParams) (int64, error) {
+	result, err := q.db.Exec(ctx, setAccountLinkEnrolmentExpiry, arg.ExpiresAt, arg.UserID, arg.EnrolmentID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const setAccountLinkEnrolmentUnresolved = `-- name: SetAccountLinkEnrolmentUnresolved :execrows
+UPDATE account_link_enrolments SET unresolved = $1
+WHERE user_id = $2 AND enrolment_id = $3 AND status = 'enrolling'
+`
+
+type SetAccountLinkEnrolmentUnresolvedParams struct {
+	Unresolved  bool   `json:"unresolved"`
+	UserID      string `json:"user_id"`
+	EnrolmentID string `json:"enrolment_id"`
+}
+
+func (q *Queries) SetAccountLinkEnrolmentUnresolved(ctx context.Context, arg SetAccountLinkEnrolmentUnresolvedParams) (int64, error) {
+	result, err := q.db.Exec(ctx, setAccountLinkEnrolmentUnresolved, arg.Unresolved, arg.UserID, arg.EnrolmentID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const setAccountLinkEnrolmentWaiting = `-- name: SetAccountLinkEnrolmentWaiting :execrows
+UPDATE account_link_enrolments SET status = 'awaiting_owner', expires_at = $1::timestamp, unresolved = false
+WHERE user_id = $2 AND enrolment_id = $3 AND status = 'enrolling'
+`
+
+type SetAccountLinkEnrolmentWaitingParams struct {
+	ExpiresAt   pgtype.Timestamp `json:"expires_at"`
+	UserID      string           `json:"user_id"`
+	EnrolmentID string           `json:"enrolment_id"`
+}
+
+func (q *Queries) SetAccountLinkEnrolmentWaiting(ctx context.Context, arg SetAccountLinkEnrolmentWaitingParams) (int64, error) {
+	result, err := q.db.Exec(ctx, setAccountLinkEnrolmentWaiting, arg.ExpiresAt, arg.UserID, arg.EnrolmentID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const setAccountLinkServerCopied = `-- name: SetAccountLinkServerCopied :execrows

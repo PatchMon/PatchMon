@@ -467,6 +467,7 @@ func dbUserToModel(u db.User) models.User {
 		TfaEnrolmentRequired:   u.TfaEnrolmentRequired,
 		PasswordChangeRequired: u.PasswordChangeRequired,
 		PreviousPasswordHash:   u.PreviousPasswordHash,
+		EmailSetBy:             u.EmailSetBy,
 	}
 }
 

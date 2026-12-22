@@ -1,0 +1,5 @@
+{
+	"code": "access_denied",
+	"error": "You already have an account in the client portal. Use Connect instead.",
+	"reason": "full_contact"
+}
