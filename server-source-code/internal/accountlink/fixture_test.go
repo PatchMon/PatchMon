@@ -2,10 +2,6 @@ package accountlink
 
 import (
 	"context"
-	"encoding/json"
-	"fmt"
-	"net/http"
-	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
@@ -14,6 +10,7 @@ import (
 	"github.com/alicebob/miniredis/v2"
 	"github.com/redis/go-redis/v9"
 
+	"github.com/PatchMon/PatchMon/server-source-code/internal/accountlink/accountlinktest"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/license"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
@@ -256,205 +253,12 @@ func (f *fakeLicence) InstallProof(ctx context.Context) (string, error) {
 	return "pmip1_" + hostctx.TenantHostKey(ctx), err
 }
 
-type portalGrant struct {
-	client, current, previous, access string
-	ended                             bool
-}
-
-type portalStub struct {
-	t          *testing.T
-	srv        *httptest.Server
-	mu         sync.Mutex
-	calls      map[string]int
-	secrets    map[string]string
-	grants     map[string]*portalGrant
-	n          int
-	expiresIn  int
-	fail       map[string]string
-	failStatus map[string]int
-	failTimes  map[string]int
-	hang       map[string]chan struct{}
-	metaBody   string
-}
-
-func newPortalStub(t *testing.T) *portalStub {
-	p := &portalStub{t: t, calls: map[string]int{}, secrets: map[string]string{}, grants: map[string]*portalGrant{}, expiresIn: 600,
-		fail: map[string]string{}, failStatus: map[string]int{}, failTimes: map[string]int{}, hang: map[string]chan struct{}{},
-		metaBody: `{"enabled":true,"issuer":"x","contract":1,"scopes":["plan","billing"],"self_hosted":false,"screens":[]}`}
-	p.srv = httptest.NewServer(p)
-	t.Cleanup(p.srv.Close)
-	return p
-}
-
-// refuse makes the next times calls to path answer with status and an error code; times < 0 means always.
-func (p *portalStub) refuse(path string, status int, code string, times int) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.fail[path], p.failStatus[path], p.failTimes[path] = code, status, times
-}
-
-func (p *portalStub) hold(path string) (release func()) {
-	ch := make(chan struct{})
-	p.mu.Lock()
-	p.hang[path] = ch
-	p.mu.Unlock()
-	var once sync.Once
-	return func() {
-		once.Do(func() {
-			p.mu.Lock()
-			delete(p.hang, path)
-			p.mu.Unlock()
-			close(ch)
-		})
-	}
-}
-
-func (p *portalStub) count(path string) int {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return p.calls[path]
-}
-
-func (p *portalStub) total() int {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	n := 0
-	for k, v := range p.calls {
-		if k != "/meta" {
-			n += v
-		}
-	}
-	return n
-}
-
-func (p *portalStub) grant(id string) portalGrant {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if g := p.grants[id]; g != nil {
-		return *g
-	}
-	return portalGrant{}
-}
-
-func (p *portalStub) liveGrants() int {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	n := 0
-	for _, g := range p.grants {
-		if !g.ended {
-			n++
-		}
-	}
-	return n
-}
-
-func refuseWith(w http.ResponseWriter, status int, code, reason string) {
-	w.WriteHeader(status)
-	_, _ = fmt.Fprintf(w, `{"error":%q,"error_description":"for engineers","reason":%q}`, code, reason)
-}
-
-func (p *portalStub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	path := strings.TrimPrefix(r.URL.Path, apiPath)
-	_ = r.ParseForm()
-	var body map[string]string
-	if r.Header.Get("Content-Type") == "application/json" {
-		_ = json.NewDecoder(r.Body).Decode(&body)
-	}
-	p.mu.Lock()
-	p.calls[path]++
-	hang := p.hang[path]
-	p.mu.Unlock()
-	if hang != nil {
-		select {
-		case <-hang:
-		case <-r.Context().Done():
-			return
-		}
-	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.failTimes[path] != 0 {
-		p.failTimes[path]--
-		refuseWith(w, p.failStatus[path], p.fail[path], "")
-		return
-	}
-	switch path {
-	case "/meta":
-		_, _ = w.Write([]byte(p.metaBody))
-		return
-	case "/servers":
-		p.n++
-		id := fmt.Sprintf("pml_%d", p.n)
-		p.secrets[id] = fmt.Sprintf("pmls1_%d", p.n)
-		w.WriteHeader(http.StatusCreated)
-		_, _ = fmt.Fprintf(w, `{"client_id":%q,"client_secret":%q,"status":"active","deployment":"cloud","company":"Company %s","proof_due_at":"2030-01-01T00:00:00Z"}`,
-			id, p.secrets[id], strings.TrimPrefix(body["proof"], "pmip1_"))
-		return
-	case "/billing":
-		access := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
-		for _, g := range p.grants {
-			if g.access == access && !g.ended {
-				_, _ = w.Write([]byte(okBilling))
-				return
-			}
-		}
-		refuseWith(w, http.StatusUnauthorized, codeInvalidToken, "")
-		return
-	}
-	id, secret, _ := r.BasicAuth()
-	if id == "" || p.secrets[id] != secret {
-		refuseWith(w, http.StatusUnauthorized, codeInvalidClient, "")
-		return
-	}
-	switch path {
-	case "/server", "/server/prove":
-		_, _ = w.Write([]byte(`{"status":"active","deployment":"cloud","company":"Example Ltd","proof_due_at":"2030-01-01T00:00:00Z"}`))
-	case "/oauth/revoke":
-		for _, g := range p.grants {
-			if g.client == id && (g.current == r.Form.Get("token") || g.previous == r.Form.Get("token")) {
-				g.ended = true
-			}
-		}
-	case "/oauth/token":
-		p.token(w, r, id)
-	default:
-		p.t.Errorf("unexpected call %s", path)
-	}
-}
-
-func (p *portalStub) token(w http.ResponseWriter, r *http.Request, client string) {
-	var g *portalGrant
-	var grantID string
-	if r.Form.Get("grant_type") == grantAssertion {
-		p.n++
-		grantID = fmt.Sprintf("gr_%d", p.n)
-		g = &portalGrant{client: client}
-		p.grants[grantID] = g
-	} else {
-		sent := r.Form.Get("refresh_token")
-		for k, v := range p.grants {
-			if v.client == client && !v.ended && (v.current == sent || v.previous == sent) {
-				g, grantID = v, k
-			}
-		}
-		if g == nil {
-			refuseWith(w, http.StatusBadRequest, codeInvalidGrant, "revoked")
-			return
-		}
-		g.previous = sent
-	}
-	p.n++
-	g.current, g.access = fmt.Sprintf("pmlr1_%d", p.n), fmt.Sprintf("pmla1_%d", p.n)
-	_, _ = fmt.Fprintf(w, `{"access_token":%q,"token_type":"Bearer","expires_in":%d,"refresh_token":%q,"refresh_expires_in":5184000,"scope":"plan billing","grant_id":%q,"account":{"contact":{"email":"ana@example.com"}}}`,
-		g.access, p.expiresIn, g.current, grantID)
-}
-
 type fixture struct {
 	t       *testing.T
 	s       *Service
 	st      *memStore
 	lic     *fakeLicence
-	portal  *portalStub
+	portal  *accountlinktest.Portal
 	redis   *miniredis.Miniredis
 	a, b    context.Context
 	advance func(time.Duration)
@@ -465,7 +269,7 @@ func newFixture(t *testing.T) *fixture {
 	mr := miniredis.RunT(t)
 	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr(), MaxRetries: -1})
 	t.Cleanup(func() { _ = rdb.Close() })
-	f := &fixture{t: t, portal: newPortalStub(t), redis: mr, lic: &fakeLicence{cluster: "111"}, st: &memStore{ctxs: map[string]*memContext{}}}
+	f := &fixture{t: t, portal: accountlinktest.New(t), redis: mr, lic: &fakeLicence{cluster: "111"}, st: &memStore{ctxs: map[string]*memContext{}}}
 	for _, h := range []string{hostA, hostB} {
 		f.st.ctxs[h] = &memContext{server: store.AccountLinkServer{Status: store.AccountLinkNone}, links: map[string]*store.AccountLinkUser{}}
 	}
@@ -480,7 +284,7 @@ func newFixture(t *testing.T) *fixture {
 }
 
 func (f *fixture) process(rdb *redis.Client) *Service {
-	return NewService(Config{Enabled: true, MultiContext: true, HandoffReady: true, PortalOrigin: f.portal.srv.URL, ProductVersion: "2.2.0", HTTP: f.portal.srv.Client()},
+	return NewService(Config{Enabled: true, MultiContext: true, HandoffReady: true, PortalOrigin: f.portal.URL(), ProductVersion: "2.2.0", HTTP: f.portal.Client()},
 		f.st, f.lic, f.st, testEnc(f.t, strings.Repeat("k", 40)), &hostctx.RedisResolver{Default: rdb}, nil)
 }
 

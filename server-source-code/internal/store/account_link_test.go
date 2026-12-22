@@ -137,7 +137,10 @@ func TestAccountLinkUsersTriggerEndsTheLink(t *testing.T) {
 			return err
 		}, true},
 		"SSO unlinked by admin": {func(f *linkFixture) error {
-			_, err := f.users.ClearOidcLinkRevoking(ctx, f.user.ID, AccessRevocation{Sessions: true, AccountLink: true, MCP: MCPAuditEntry{Detail: "oidc_unlinked"}})
+			f.exec(`UPDATE users SET oidc_sub='s' WHERE id=$1`, f.user.ID)
+			f.exec(`DELETE FROM account_link_outbox`)
+			f.mustSave()
+			_, err := f.users.ClearOidcLinkRevoking(ctx, f.user.ID, AccessRevocation{MCP: MCPAuditEntry{Detail: "oidc_unlinked"}})
 			return err
 		}, true},
 	}

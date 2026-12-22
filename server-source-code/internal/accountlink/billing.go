@@ -13,11 +13,13 @@ import (
 )
 
 const (
-	billingFresh   = 5 * time.Minute
-	billingStale   = 24 * time.Hour
-	keyBilling     = "acctlink:billing:"
-	keyViewed      = "acctlink:viewed:"
-	maxBillingPage = 500
+	billingFresh = 5 * time.Minute
+	billingStale = 24 * time.Hour
+	keyBilling   = "acctlink:billing:"
+	keyViewed    = "acctlink:viewed:"
+
+	// MaxBillingPage is the last page that can be asked for.
+	MaxBillingPage = 500
 )
 
 // BillingView is the answer of GET /account-link/billing.
@@ -79,7 +81,7 @@ func (s *Service) cacheBilling(ctx context.Context, install, grantID string, pag
 
 // Billing returns one page of the user's billing figures, the last known ones when the portal does not answer.
 func (s *Service) Billing(ctx context.Context, userID string, page int) (*BillingView, error) {
-	page = min(max(page, 1), maxBillingPage)
+	page = min(max(page, 1), MaxBillingPage)
 	copied, err := s.checkCopied(ctx)
 	if err != nil {
 		return nil, err

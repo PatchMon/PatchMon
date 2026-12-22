@@ -351,7 +351,7 @@ func main() {
 		}
 	}()
 
-	httpHandler, internalHandler := server.NewRouters(ctx, cfg, db, rdb, registry, queueClient, queueInspector, ctxRegistry, poolCache, redisCache, notifyEmit, slog, frontendFS, licSvc)
+	httpHandler, internalHandler := server.NewRouters(ctx, cfg, db, rdb, registry, queueClient, queueInspector, ctxRegistry, poolCache, redisCache, notifyEmit, slog, frontendFS, licSvc, linkSvc)
 
 	var memstatsCancel context.CancelFunc
 	if cfg.EnablePprof {

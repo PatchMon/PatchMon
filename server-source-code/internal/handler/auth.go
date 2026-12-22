@@ -1170,12 +1170,13 @@ func (h *AuthHandler) CompleteOidcLogin(w http.ResponseWriter, r *http.Request, 
 
 // startOidcSession creates the session and sets the auth cookies for an SSO sign-in.
 func (h *AuthHandler) startOidcSession(w http.ResponseWriter, r *http.Request, user *models.User) bool {
-	return h.startSSOSession(w, r, user, "oidc")
+	return h.startSSOSession(w, r, user, "oidc") != ""
 }
 
 var ssoMethodLabels = map[string]string{"oidc": "OIDC", "portal": "the client portal"}
 
-func (h *AuthHandler) startSSOSession(w http.ResponseWriter, r *http.Request, user *models.User, method string) bool {
+// startSSOSession creates the session, sets the auth cookies and returns the session id, or "" on failure.
+func (h *AuthHandler) startSSOSession(w http.ResponseWriter, r *http.Request, user *models.User, method string) string {
 	expiresIn := h.getJwtExpiresInSeconds(r.Context())
 	refreshExpSec := int64(7 * 24 * 3600)
 	refreshToken, err := h.createRefreshToken(user.ID, user.Role, refreshExpSec)
@@ -1183,7 +1184,7 @@ func (h *AuthHandler) startSSOSession(w http.ResponseWriter, r *http.Request, us
 		if h.log != nil {
 			h.log.Error("sso token creation failed", "method", method, "user_id", user.ID, "error", err)
 		}
-		return false
+		return ""
 	}
 	fingerprint := util.GenerateDeviceFingerprint(r)
 	deviceID := r.Header.Get("X-Device-ID")
@@ -1193,7 +1194,7 @@ func (h *AuthHandler) startSSOSession(w http.ResponseWriter, r *http.Request, us
 		if h.log != nil {
 			h.log.Error("sso session creation failed", "method", method, "user_id", user.ID, "error", err)
 		}
-		return false
+		return ""
 	}
 	sessionID := sess.ID
 	accessToken, err := h.createAccessToken(user.ID, user.Role, sessionID, expiresIn)
@@ -1201,7 +1202,7 @@ func (h *AuthHandler) startSSOSession(w http.ResponseWriter, r *http.Request, us
 		if h.log != nil {
 			h.log.Error("sso token creation failed", "method", method, "user_id", user.ID, "error", err)
 		}
-		return false
+		return ""
 	}
 	setAuthCookiesWithRemember(w, r, accessToken, refreshToken, expiresIn, false, h.cfg.Env, true, h.authBrowserSessionCookies(r.Context()))
 
@@ -1226,7 +1227,7 @@ func (h *AuthHandler) startSSOSession(w http.ResponseWriter, r *http.Request, us
 		}
 	}
 
-	return true
+	return sessionID
 }
 
 // CompleteDiscordLogin creates tokens, sets cookies, and redirects to /?discord=success.

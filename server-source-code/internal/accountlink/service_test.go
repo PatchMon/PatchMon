@@ -26,14 +26,14 @@ func TestFirstLinkRegistersThenShowsBilling(t *testing.T) {
 	if err != nil || v.Stale || len(v.Invoices) != 1 || v.AsOf.IsZero() {
 		t.Fatalf("billing %+v, %v", v, err)
 	}
-	if n := f.portal.count("/servers"); n != 1 {
+	if n := f.portal.Count("/servers"); n != 1 {
 		t.Errorf("registrations = %d", n)
 	}
 	if f.auditCount(f.a, eventServerConnected) != 1 || f.auditCount(f.a, eventUserLinked) != 1 {
 		t.Error("audits missing")
 	}
-	if _, err := f.s.Billing(f.a, "u1", 1); err != nil || f.portal.count("/billing") != 1 {
-		t.Errorf("a fresh page was read again: %d calls, %v", f.portal.count("/billing"), err)
+	if _, err := f.s.Billing(f.a, "u1", 1); err != nil || f.portal.Count("/billing") != 1 {
+		t.Errorf("a fresh page was read again: %d calls, %v", f.portal.Count("/billing"), err)
 	}
 }
 
@@ -41,7 +41,7 @@ func TestFiftyCallsMakeOneRefresh(t *testing.T) {
 	f := newFixture(t)
 	f.link(f.a, "u1")
 	f.advance(9*time.Minute + 30*time.Second)
-	before := f.portal.count("/oauth/token")
+	before := f.portal.Count("/oauth/token")
 	var wg sync.WaitGroup
 	for i := range 50 {
 		wg.Go(func() {
@@ -51,7 +51,7 @@ func TestFiftyCallsMakeOneRefresh(t *testing.T) {
 		})
 	}
 	wg.Wait()
-	if n := f.portal.count("/oauth/token") - before; n != 1 {
+	if n := f.portal.Count("/oauth/token") - before; n != 1 {
 		t.Errorf("refreshes = %d", n)
 	}
 }
@@ -75,17 +75,17 @@ func TestRowDeletedDuringRefreshRevokesTheNewGrant(t *testing.T) {
 	f.link(f.a, "u1")
 	id := f.row(f.a, "u1").GrantID
 	f.advance(time.Hour)
-	release := f.portal.hold("/oauth/token")
+	release := f.portal.Hold("/oauth/token")
 	defer release()
 	done := make(chan error, 1)
 	go func() { _, err := f.s.Billing(f.a, "u1", 1); done <- err }()
-	waitFor(t, func() bool { return f.portal.count("/oauth/token") == 2 })
+	waitFor(t, func() bool { return f.portal.Count("/oauth/token") == 2 })
 	f.edit(f.a, func(c *memContext) { delete(c.links, "u1") })
 	release()
 	if err := <-done; !errors.Is(err, ErrNotLinked) {
 		t.Errorf("err = %v", err)
 	}
-	if !f.portal.grant(id).ended {
+	if !f.portal.Ended(id) {
 		t.Error("the new grant is still live")
 	}
 }
@@ -95,24 +95,22 @@ func TestProcessThatLostTheRaceRevokesNothing(t *testing.T) {
 	f.link(f.a, "u1")
 	id := f.row(f.a, "u1").GrantID
 	f.advance(time.Hour)
-	release := f.portal.hold("/oauth/token")
+	release := f.portal.Hold("/oauth/token")
 	defer release()
 	done := make(chan error, 1)
 	go func() { _, err := f.s.Billing(f.a, "u1", 1); done <- err }()
-	waitFor(t, func() bool { return f.portal.count("/oauth/token") == 2 })
+	waitFor(t, func() bool { return f.portal.Count("/oauth/token") == 2 })
 	other, err := f.s.sealTokens("install-"+hostA, "u1", tokenAnswer{AccessToken: "pmla1_other", RefreshToken: "pmlr1_other", ExpiresIn: 600, RefreshExpiresIn: 5184000, Scope: "plan billing"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	f.edit(f.a, func(c *memContext) { c.links["u1"].AccountLinkTokens = other })
-	f.portal.mu.Lock()
-	f.portal.grants["gr_other"] = &portalGrant{client: f.portal.grants[id].client, access: "pmla1_other", current: "pmlr1_other"}
-	f.portal.mu.Unlock()
+	f.portal.AddGrant("gr_other", id, "pmla1_other", "pmlr1_other")
 	release()
 	if err := <-done; err != nil {
 		t.Errorf("err = %v", err)
 	}
-	if f.portal.grant(id).ended || f.portal.count("/oauth/revoke") != 0 {
+	if f.portal.Ended(id) || f.portal.Count("/oauth/revoke") != 0 {
 		t.Error("the live grant was revoked")
 	}
 }
@@ -134,7 +132,7 @@ func TestSecondProcessWaitsForTheRedisLock(t *testing.T) {
 		})
 	}
 	wg.Wait()
-	if n := f.portal.count("/oauth/token"); n != 2 {
+	if n := f.portal.Count("/oauth/token"); n != 2 {
 		t.Errorf("token calls = %d, want the exchange and one refresh", n)
 	}
 }
@@ -143,12 +141,12 @@ func TestRedisDownMeansNoRefresh(t *testing.T) {
 	f := newFixture(t)
 	f.link(f.a, "u1")
 	f.advance(time.Hour)
-	before := f.portal.count("/oauth/token")
+	before := f.portal.Count("/oauth/token")
 	f.redis.Close()
 	if _, err := f.s.Billing(f.a, "u1", 1); !errors.Is(err, ErrUnavailable) {
 		t.Errorf("err = %v", err)
 	}
-	if f.portal.count("/oauth/token") != before {
+	if f.portal.Count("/oauth/token") != before {
 		t.Error("refreshed without the lock")
 	}
 }
@@ -161,7 +159,7 @@ func TestLastKnownFiguresWhenThePortalIsDown(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.advance(6 * time.Minute)
-	f.portal.refuse("/billing", http.StatusServiceUnavailable, codeTemporarilyUnavail, -1)
+	f.portal.Refuse("/billing", http.StatusServiceUnavailable, codeTemporarilyUnavail, -1)
 	v, err := f.s.Billing(f.a, "u1", 1)
 	if err != nil || !v.Stale || !v.AsOf.Equal(first.AsOf) {
 		t.Fatalf("view %+v, err %v", v, err)
@@ -179,11 +177,11 @@ func TestBillingRoleLostDropsTheCache(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.advance(6 * time.Minute)
-	f.portal.refuse("/billing", http.StatusForbidden, codeBillingRole, 1)
+	f.portal.Refuse("/billing", http.StatusForbidden, codeBillingRole, 1)
 	if _, err := f.s.Billing(f.a, "u1", 1); !errors.Is(err, ErrBillingRole) {
 		t.Fatalf("err = %v", err)
 	}
-	f.portal.refuse("/billing", http.StatusBadGateway, "", -1)
+	f.portal.Refuse("/billing", http.StatusBadGateway, "", -1)
 	if v, err := f.s.Billing(f.a, "u1", 1); err == nil {
 		t.Errorf("old figures shown after the role was lost: %+v", v)
 	}
@@ -195,11 +193,7 @@ func TestEndedGrantAsksToReconnect(t *testing.T) {
 	if _, err := f.s.Billing(f.a, "u1", 1); err != nil {
 		t.Fatal(err)
 	}
-	f.portal.mu.Lock()
-	for _, g := range f.portal.grants {
-		g.ended = true
-	}
-	f.portal.mu.Unlock()
+	f.portal.EndGrants()
 	f.advance(6 * time.Minute)
 	for range 2 {
 		if _, err := f.s.Billing(f.a, "u1", 1); !errors.Is(err, ErrReconnect) {
@@ -218,24 +212,24 @@ func TestEndedGrantAsksToReconnect(t *testing.T) {
 func TestProofRequiredProvesOnceAndRepeats(t *testing.T) {
 	f := newFixture(t)
 	f.link(f.a, "u1")
-	f.portal.refuse("/billing", http.StatusForbidden, codeProofRequired, 1)
+	f.portal.Refuse("/billing", http.StatusForbidden, codeProofRequired, 1)
 	if _, err := f.s.Billing(f.a, "u1", 1); err != nil {
 		t.Fatal(err)
 	}
-	if f.portal.count("/server/prove") != 1 || f.portal.count("/billing") != 2 {
-		t.Errorf("prove %d, billing %d", f.portal.count("/server/prove"), f.portal.count("/billing"))
+	if f.portal.Count("/server/prove") != 1 || f.portal.Count("/billing") != 2 {
+		t.Errorf("prove %d, billing %d", f.portal.Count("/server/prove"), f.portal.Count("/billing"))
 	}
 }
 
 func TestProveNotFoundKeepsTheLink(t *testing.T) {
 	f := newFixture(t)
 	f.link(f.a, "u1")
-	f.portal.refuse("/server/prove", http.StatusNotFound, codeNotFound, 1)
+	f.portal.Refuse("/server/prove", http.StatusNotFound, codeNotFound, 1)
 	again, err := f.s.Sweep(f.a)
 	if err != nil || again != time.Hour {
 		t.Errorf("again %v, err %v", again, err)
 	}
-	if f.portal.count("/servers") != 1 || f.row(f.a, "u1").Status != store.AccountLinkLinked {
+	if f.portal.Count("/servers") != 1 || f.row(f.a, "u1").Status != store.AccountLinkLinked {
 		t.Error("the link did not survive a licence on its way")
 	}
 	f.advance(time.Hour)
@@ -247,26 +241,21 @@ func TestProveNotFoundKeepsTheLink(t *testing.T) {
 func TestInvalidClientRegistersAgainOnce(t *testing.T) {
 	f := newFixture(t)
 	f.link(f.a, "u1")
-	kill := func() {
-		f.portal.mu.Lock()
-		clear(f.portal.secrets)
-		f.portal.mu.Unlock()
-	}
-	kill()
+	f.portal.ForgetServers()
 	f.advance(time.Hour)
 	if _, err := f.s.Billing(f.a, "u1", 1); !errors.Is(err, ErrReconnect) {
 		t.Fatalf("err = %v", err)
 	}
-	if n := f.portal.count("/servers"); n != 2 {
+	if n := f.portal.Count("/servers"); n != 2 {
 		t.Fatalf("registrations = %d", n)
 	}
-	kill()
+	f.portal.ForgetServers()
 	for range 3 {
 		if err := f.s.Link(f.a, LinkRequest{UserID: "u1", Assertion: "jwt"}); err == nil {
 			t.Fatal("linked without a server")
 		}
 	}
-	if n := f.portal.count("/servers"); n != 2 {
+	if n := f.portal.Count("/servers"); n != 2 {
 		t.Errorf("registrations = %d: it must stop until the sweep", n)
 	}
 	st, err := f.s.Status(f.a, Viewer{UserID: "u1", Billing: true})
@@ -276,7 +265,7 @@ func TestInvalidClientRegistersAgainOnce(t *testing.T) {
 	if _, err := f.s.Sweep(f.a); err != nil {
 		t.Fatal(err)
 	}
-	if n := f.portal.count("/servers"); n != 3 {
+	if n := f.portal.Count("/servers"); n != 3 {
 		t.Errorf("registrations = %d after the sweep", n)
 	}
 }
@@ -291,19 +280,19 @@ func TestOutbox(t *testing.T) {
 	if err := f.st.DeleteLink(f.a, "u1"); err != nil {
 		t.Fatal(err)
 	}
-	f.portal.refuse("/server", http.StatusBadGateway, "", 1)
+	f.portal.Refuse("/server", http.StatusBadGateway, "", 1)
 	if err := f.s.Outbox(f.a); err != nil {
 		t.Fatal(err)
 	}
-	if f.portal.count("/oauth/revoke") != 0 || !f.s.OutboxDue(f.a) {
+	if f.portal.Count("/oauth/revoke") != 0 || !f.s.OutboxDue(f.a) {
 		t.Error("something was sent or lost without a live server link")
 	}
 	f.edit(f.a, func(c *memContext) { f.st.queue(c, "pml_old", "u2", "x") })
 	if err := f.s.Outbox(f.a); err != nil {
 		t.Fatal(err)
 	}
-	if !f.portal.grant(id).ended || f.portal.count("/oauth/revoke") != 1 || f.s.OutboxDue(f.a) {
-		t.Errorf("ended %v, revokes %d, due %v", f.portal.grant(id).ended, f.portal.count("/oauth/revoke"), f.s.OutboxDue(f.a))
+	if !f.portal.Ended(id) || f.portal.Count("/oauth/revoke") != 1 || f.s.OutboxDue(f.a) {
+		t.Errorf("ended %v, revokes %d, due %v", f.portal.Ended(id), f.portal.Count("/oauth/revoke"), f.s.OutboxDue(f.a))
 	}
 }
 
@@ -327,7 +316,7 @@ func TestCopiedServerCallsNothing(t *testing.T) {
 		t.Fatalf("an unreadable identifier was taken for a copy: %v", err)
 	}
 	f.lic.cluster = "222"
-	calls, proofs := f.portal.total(), f.lic.asked()
+	calls, proofs := f.portal.Total(), f.lic.asked()
 	if err := f.s.Outbox(f.a); err != nil {
 		t.Error(err)
 	}
@@ -344,8 +333,8 @@ func TestCopiedServerCallsNothing(t *testing.T) {
 	if err != nil || st.Server.Status != "copied" || st.Me.CanConnect {
 		t.Errorf("status %+v, %v", st, err)
 	}
-	if f.portal.total() != calls || f.lic.asked() != proofs {
-		t.Errorf("a copy made %d calls", f.portal.total()-calls)
+	if f.portal.Total() != calls || f.lic.asked() != proofs {
+		t.Errorf("a copy made %d calls", f.portal.Total()-calls)
 	}
 	if f.row(f.a, "u1") != nil || f.s.OutboxDue(f.a) || f.auditCount(f.a, eventServerCopied) != 1 {
 		t.Error("copied tokens were kept")
@@ -378,11 +367,11 @@ func TestContextsAreSeparate(t *testing.T) {
 	row, srv := *f.row(f.a, "u1"), store.AccountLinkServer{}
 	f.edit(f.a, func(c *memContext) { srv = c.server })
 	f.edit(f.b, func(c *memContext) { c.links["u1"], c.server = &row, srv })
-	calls := f.portal.count("/billing")
+	calls := f.portal.Count("/billing")
 	if _, err := f.s.Billing(f.b, "u1", 1); err == nil {
 		t.Error("A's rows worked in B")
 	}
-	if f.portal.count("/billing") != calls || f.portal.count("/oauth/token") != 1 {
+	if f.portal.Count("/billing") != calls || f.portal.Count("/oauth/token") != 1 {
 		t.Error("A's tokens were sent from B")
 	}
 	if err := f.redis.Set(hostctx.TenantKey(f.a, keyDisabled), "1"); err != nil {
@@ -398,13 +387,13 @@ func TestSameUserIDInTwoContextsDoesNotShareWork(t *testing.T) {
 	f.link(f.a, "u1")
 	f.link(f.b, "u1")
 	f.advance(time.Hour)
-	release := f.portal.hold("/oauth/token")
+	release := f.portal.Hold("/oauth/token")
 	defer release()
 	var wg sync.WaitGroup
 	for _, ctx := range []context.Context{f.a, f.b} {
 		wg.Go(func() { _, _ = f.s.Billing(ctx, "u1", 1) })
 	}
-	waitFor(t, func() bool { return f.portal.count("/oauth/token") == 4 })
+	waitFor(t, func() bool { return f.portal.Count("/oauth/token") == 4 })
 	release()
 	wg.Wait()
 }
@@ -416,32 +405,32 @@ func TestSavingFailsRevokesTheGrant(t *testing.T) {
 		if err := f.s.Link(f.a, LinkRequest{UserID: "u1", Assertion: "jwt"}); !errors.Is(err, cause) {
 			t.Errorf("err = %v", err)
 		}
-		if f.row(f.a, "u1") != nil || f.portal.liveGrants() != 0 || f.auditCount(f.a, eventUserRefused) != 1 {
-			t.Errorf("%v: live grants %d", cause, f.portal.liveGrants())
+		if f.row(f.a, "u1") != nil || f.portal.LiveGrants() != 0 || f.auditCount(f.a, eventUserRefused) != 1 {
+			t.Errorf("%v: live grants %d", cause, f.portal.LiveGrants())
 		}
 	}
 	f := newFixture(t)
 	f.edit(f.a, func(c *memContext) { c.saveErr = store.ErrAccountLinkSession })
-	f.portal.refuse("/oauth/revoke", http.StatusBadGateway, "", 1)
+	f.portal.Refuse("/oauth/revoke", http.StatusBadGateway, "", 1)
 	if err := f.s.Link(f.a, LinkRequest{UserID: "u1", Assertion: "jwt"}); err == nil {
 		t.Fatal("no error")
 	}
 	if !f.s.OutboxDue(f.a) {
 		t.Fatal("the grant was not queued")
 	}
-	if err := f.s.Outbox(f.a); err != nil || f.portal.liveGrants() != 0 {
-		t.Errorf("err %v, live grants %d", err, f.portal.liveGrants())
+	if err := f.s.Outbox(f.a); err != nil || f.portal.LiveGrants() != 0 {
+		t.Errorf("err %v, live grants %d", err, f.portal.LiveGrants())
 	}
 }
 
 func TestBrowserCancelDoesNotCutTheExchange(t *testing.T) {
 	f := newFixture(t)
-	release := f.portal.hold("/oauth/token")
+	release := f.portal.Hold("/oauth/token")
 	defer release()
 	ctx, cancel := context.WithCancel(f.a)
 	done := make(chan error, 1)
 	go func() { done <- f.s.Link(ctx, LinkRequest{UserID: "u1", Assertion: "jwt"}) }()
-	waitFor(t, func() bool { return f.portal.count("/oauth/token") == 1 })
+	waitFor(t, func() bool { return f.portal.Count("/oauth/token") == 1 })
 	cancel()
 	release()
 	if err := <-done; err != nil || f.row(f.a, "u1") == nil {
@@ -453,7 +442,7 @@ func TestLinkDisabledPausesOneContext(t *testing.T) {
 	f := newFixture(t)
 	f.link(f.a, "u1")
 	f.link(f.b, "u1")
-	f.portal.refuse("/billing", http.StatusServiceUnavailable, codeLinkDisabled, 1)
+	f.portal.Refuse("/billing", http.StatusServiceUnavailable, codeLinkDisabled, 1)
 	if _, err := f.s.Billing(f.a, "u1", 1); !errors.Is(err, ErrDisabled) {
 		t.Fatalf("err = %v", err)
 	}
@@ -480,8 +469,8 @@ func TestUnavailable(t *testing.T) {
 		"no hand-off":      {func(f *fixture) { f.s.cfg.HandoffReady = false }, ReasonPortalOff},
 		"no licence":       {func(f *fixture) { f.lic.blocked = license.ProofNoLicence }, ReasonNoLicence},
 		"offline licence":  {func(f *fixture) { f.lic.blocked = license.ProofOfflineLicence }, ReasonOfflineLicence},
-		"portal off":       {func(f *fixture) { f.portal.metaBody = `{"enabled":false,"contract":1}` }, ReasonPortalOff},
-		"unknown contract": {func(f *fixture) { f.portal.metaBody = `{"enabled":true,"contract":2}` }, ReasonPortalOff},
+		"portal off":       {func(f *fixture) { f.portal.SetMeta(`{"enabled":false,"contract":1}`) }, ReasonPortalOff},
+		"unknown contract": {func(f *fixture) { f.portal.SetMeta(`{"enabled":true,"contract":2}`) }, ReasonPortalOff},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t)
@@ -496,7 +485,7 @@ func TestUnavailable(t *testing.T) {
 			if err := f.s.Outbox(f.a); err != nil {
 				t.Error(err)
 			}
-			if f.portal.total() != 0 || f.lic.asked() != 0 {
+			if f.portal.Total() != 0 || f.lic.asked() != 0 {
 				t.Error("an outgoing call was made")
 			}
 		})
@@ -523,7 +512,7 @@ func TestStatusShowsOnlyWhatTheViewerMaySee(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, _ := json.Marshal(st)
-	want := fmt.Sprintf(`{"available":true,"reason":null,"deployment":"cloud","server":{"status":"active","company":"Company a.example.test"},"me":{"status":"linked","as":"ana@example.com","scopes":["plan","billing"],"can_connect":false},"can_disconnect":false,"portal_url":%q}`, f.portal.srv.URL)
+	want := fmt.Sprintf(`{"available":true,"reason":null,"deployment":"cloud","server":{"status":"active","company":"Company a.example.test"},"me":{"status":"linked","as":"ana@example.com","scopes":["plan","billing"],"can_connect":false},"can_disconnect":false,"portal_url":%q}`, f.portal.URL())
 	if string(got) != want {
 		t.Errorf("status\n%s\nwant\n%s", got, want)
 	}
@@ -541,27 +530,27 @@ func TestStatusShowsOnlyWhatTheViewerMaySee(t *testing.T) {
 
 func TestStatusConnectsTheServerInTheBackground(t *testing.T) {
 	f := newFixture(t)
-	release := f.portal.hold("/servers")
+	release := f.portal.Hold("/servers")
 	defer release()
 	start := time.Now()
 	st, err := f.s.Status(f.a, Viewer{UserID: "u1", Billing: true})
 	if err != nil || !st.Me.CanConnect || time.Since(start) > 2*time.Second {
 		t.Fatalf("status %+v, %v after %v", st, err, time.Since(start))
 	}
-	waitFor(t, func() bool { return f.portal.count("/servers") == 1 })
+	waitFor(t, func() bool { return f.portal.Count("/servers") == 1 })
 	release()
 	waitFor(t, func() bool { srv, _ := f.st.Server(f.a); return srv.Status == store.AccountLinkActive })
 }
 
 func TestFailedRegistrationWaitsBeforeTheNextTry(t *testing.T) {
 	f := newFixture(t)
-	f.portal.refuse("/servers", http.StatusForbidden, codeAccessDenied, -1)
+	f.portal.Refuse("/servers", http.StatusForbidden, codeAccessDenied, -1)
 	for range 5 {
 		if err := f.s.Link(f.a, LinkRequest{UserID: "u1", Assertion: "jwt"}); err == nil {
 			t.Fatal("linked")
 		}
 	}
-	if n := f.portal.count("/servers"); n != 1 {
+	if n := f.portal.Count("/servers"); n != 1 {
 		t.Errorf("registrations = %d", n)
 	}
 	if f.st.ctxs[hostA].errCode != codeAccessDenied {
@@ -569,7 +558,7 @@ func TestFailedRegistrationWaitsBeforeTheNextTry(t *testing.T) {
 	}
 	f.advance(refusalPause)
 	_ = f.s.Link(f.a, LinkRequest{UserID: "u1", Assertion: "jwt"})
-	if n := f.portal.count("/servers"); n != 2 {
+	if n := f.portal.Count("/servers"); n != 2 {
 		t.Errorf("registrations = %d after the pause", n)
 	}
 }
@@ -612,7 +601,7 @@ func TestSecretsStayOutOfLogsAuditsAndErrors(t *testing.T) {
 	}
 	for _, path := range []string{"/billing", "/oauth/token", "/server/prove", "/server"} {
 		for _, status := range []int{400, 401, 403, 404, 500, 503} {
-			f.portal.refuse(path, status, "pmla1_leak", 1)
+			f.portal.Refuse(path, status, "pmla1_leak", 1)
 			f.advance(11 * time.Minute)
 			_, err := f.s.Billing(f.a, "u1", 1)
 			note(err)

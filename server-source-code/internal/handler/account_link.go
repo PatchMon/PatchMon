@@ -1,0 +1,475 @@
+package handler
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"net/http"
+	"net/mail"
+	"net/url"
+	"strconv"
+	"time"
+
+	"github.com/PatchMon/PatchMon/server-source-code/internal/accountlink"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/auth/portalhandoff"
+	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
+	"github.com/jackc/pgx/v5"
+)
+
+const (
+	accountLinkCookie     = "pm_account_link_state"
+	accountLinkCookiePath = "/api/v1/account-link/cloud"
+	accountLinkStateTTL   = 20 * time.Minute
+	accountLinkEmailMax   = 254
+
+	auditEventAccountLinkRefused = "account_link_user_refused"
+)
+
+var accountLinkReturnPaths = map[string]bool{"/settings/billing": true, "/settings/support": true, "/settings/licence": true}
+
+type accountLinkService interface {
+	Served(ctx context.Context) bool
+	Unavailable(ctx context.Context) (string, error)
+	Status(ctx context.Context, v accountlink.Viewer) (accountlink.Status, error)
+	Billing(ctx context.Context, userID string, page int) (*accountlink.BillingView, error)
+	RecordBillingViewed(ctx context.Context, userID, ip, userAgent string)
+	NeedsLink(ctx context.Context, userID string) (bool, error)
+	Link(ctx context.Context, req accountlink.LinkRequest) error
+}
+
+type accountLinkUsers interface {
+	GetByID(ctx context.Context, id string) (*models.User, error)
+	GetByPortalSubject(ctx context.Context, subject string) (*models.User, error)
+	EmailHeldByAnother(ctx context.Context, userID, email string) (bool, error)
+}
+
+type accountLinkSessions interface {
+	GetAuthState(ctx context.Context, id, userID string) (*store.SessionAuthState, error)
+}
+
+type accountLinkPermissions interface {
+	GetByRole(ctx context.Context, role string) (*models.RolePermission, error)
+}
+
+type accountLinkAudit interface {
+	Record(ctx context.Context, e store.AuditEntry) error
+}
+
+// AccountLinkHandler serves /account-link and links a user after a portal sign-in.
+type AccountLinkHandler struct {
+	links       accountLinkService
+	portal      *PortalHandoffHandler
+	states      *store.PortalHandoffStore
+	users       accountLinkUsers
+	sessions    accountLinkSessions
+	permissions accountLinkPermissions
+	audit       accountLinkAudit
+	multi       bool
+	log         *slog.Logger
+}
+
+// NewAccountLinkHandler creates the handler. multi is whether the process serves registry contexts.
+func NewAccountLinkHandler(links accountLinkService, portal *PortalHandoffHandler, states *store.PortalHandoffStore, users accountLinkUsers,
+	sessions accountLinkSessions, permissions accountLinkPermissions, audit accountLinkAudit, multi bool, log *slog.Logger) *AccountLinkHandler {
+	if log == nil {
+		log = slog.New(slog.DiscardHandler)
+	}
+	return &AccountLinkHandler{links: links, portal: portal, states: states, users: users, sessions: sessions, permissions: permissions, audit: audit, multi: multi, log: log}
+}
+
+func linkError(w http.ResponseWriter, status int, code, message string) {
+	JSON(w, status, map[string]string{"error": message, "code": code})
+}
+
+func linkNotFound(w http.ResponseWriter) { linkError(w, http.StatusNotFound, "not_found", "Not found") }
+
+func (h *AccountLinkHandler) warn(ctx context.Context, msg string, err error) {
+	h.log.Warn(msg, "host", hostctx.TenantHostKey(ctx), "error", err)
+}
+
+func (h *AccountLinkHandler) unavailable(w http.ResponseWriter, r *http.Request, err error) {
+	h.warn(r.Context(), "account link request failed", err)
+	linkError(w, http.StatusServiceUnavailable, "temporarily_unavailable", "Your PatchMon account cannot be reached at the moment. Try again shortly.")
+}
+
+// RequireServed answers 404 wherever the account link does not run.
+func (h *AccountLinkHandler) RequireServed(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !h.links.Served(r.Context()) {
+			linkNotFound(w)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// Status handles GET /account-link/status.
+func (h *AccountLinkHandler) Status(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	if h.multi && hostctx.TenantHostKey(ctx) == "" {
+		linkNotFound(w)
+		return
+	}
+	role, _ := ctx.Value(middleware.UserRoleKey).(string)
+	p, err := h.permissions.GetByRole(ctx, role)
+	if errors.Is(err, pgx.ErrNoRows) {
+		p, err = &models.RolePermission{}, nil
+	}
+	if err != nil {
+		h.unavailable(w, r, err)
+		return
+	}
+	userID, _ := ctx.Value(middleware.UserIDKey).(string)
+	st, err := h.links.Status(ctx, accountlink.Viewer{
+		UserID: userID, Billing: p.CanManageBilling, Support: p.CanUseSupport, Licence: p.CanManageLicense, NeedsHTTPS: h.portal != nil && h.portal.insecure(r),
+	})
+	if err != nil {
+		h.unavailable(w, r, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	JSON(w, http.StatusOK, st)
+}
+
+var accountLinkReasons = map[string]string{
+	accountlink.ReasonNoLicence:      "This PatchMon instance has no licence yet.",
+	accountlink.ReasonOfflineLicence: "This PatchMon instance uses an offline licence, so it cannot connect to your PatchMon account.",
+	accountlink.ReasonPortalOff:      "Connecting to your PatchMon account is not available at the moment.",
+	accountlink.ReasonWeakKey:        "Set AI_ENCRYPTION_KEY or SESSION_SECRET to a long random value first.",
+	accountlink.ReasonNeedsHTTPS:     "HTTPS is required to connect your PatchMon account.",
+}
+
+func (h *AccountLinkHandler) ready(w http.ResponseWriter, r *http.Request) bool {
+	reason, err := h.links.Unavailable(r.Context())
+	if err != nil {
+		h.unavailable(w, r, err)
+		return false
+	}
+	if reason == "" && h.portal.insecure(r) {
+		reason = accountlink.ReasonNeedsHTTPS
+	}
+	if reason != "" {
+		linkError(w, http.StatusConflict, reason, accountLinkReasons[reason])
+		return false
+	}
+	return true
+}
+
+func setAccountLinkCookie(w http.ResponseWriter, value string, maxAge int) {
+	http.SetCookie(w, &http.Cookie{Name: accountLinkCookie, Value: value, Path: accountLinkCookiePath, MaxAge: maxAge,
+		HttpOnly: true, Secure: true, SameSite: http.SameSiteLaxMode})
+}
+
+func validConfirmEmail(v string) bool {
+	a, err := mail.ParseAddress(v)
+	return err == nil && a.Address == v && len(v) <= accountLinkEmailMax
+}
+
+// CloudStart handles POST /account-link/cloud/start.
+func (h *AccountLinkHandler) CloudStart(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	entry := hostctx.EntryFromContext(ctx)
+	if host := hostctx.RequestHost(ctx); host != "" && !hostctx.SameContextHost(host, entry.Host) {
+		JSON(w, http.StatusConflict, map[string]string{"error": "Open PatchMon at its main address to connect your account.", "code": "use_primary_host", "address": "https://" + entry.Host})
+		return
+	}
+	if !h.ready(w, r) {
+		return
+	}
+	var req struct {
+		ReturnPath   string  `json:"return_path"`
+		ConfirmEmail *string `json:"confirm_email"`
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, portalBodyLimit)
+	if err := decodeJSON(r, &req); err != nil || !accountLinkReturnPaths[req.ReturnPath] || (req.ConfirmEmail != nil && !validConfirmEmail(*req.ConfirmEmail)) {
+		linkError(w, http.StatusBadRequest, "invalid_request", "Invalid request")
+		return
+	}
+	userID, _ := ctx.Value(middleware.UserIDKey).(string)
+	sessionID, _ := ctx.Value(middleware.SessionIDKey).(string)
+	if userID == "" || sessionID == "" {
+		linkError(w, http.StatusUnauthorized, "session_ended", "Sign in again to connect your account.")
+		return
+	}
+	st, err := h.links.Status(ctx, accountlink.Viewer{UserID: userID, Billing: true})
+	if err != nil {
+		h.unavailable(w, r, err)
+		return
+	}
+	if st.Server.Status == store.AccountLinkCopied {
+		h.linkFailed(w, r, accountlink.ErrCopied)
+		return
+	}
+	state := generateState()
+	target, err := h.portal.handoffURL(ctx, state)
+	if err != nil {
+		h.unavailable(w, r, err)
+		return
+	}
+	pending := store.AccountLinkState{UserID: userID, SessionID: sessionID, ReturnPath: req.ReturnPath}
+	if req.ConfirmEmail != nil {
+		pending.ConfirmEmail = *req.ConfirmEmail
+	}
+	if err := h.states.CreateAccountLinkState(ctx, state, pending, accountLinkStateTTL); err != nil {
+		h.unavailable(w, r, err)
+		return
+	}
+	setAccountLinkCookie(w, state, int(accountLinkStateTTL.Seconds()))
+	JSON(w, http.StatusOK, map[string]string{"url": target})
+}
+
+func (h *AccountLinkHandler) refuse(r *http.Request, userID, reason string) {
+	if err := h.audit.Record(r.Context(), newAuditEntry(r, auditEventAccountLinkRefused, userID, userID, false, map[string]any{"reason": reason})); err != nil {
+		h.warn(r.Context(), "account link audit not written", err)
+	}
+}
+
+const accountLinkStartAgain = "This connection attempt has expired. Start again."
+
+// CloudComplete handles POST /account-link/cloud/complete. It never touches the session, the user or their portal sign-in.
+func (h *AccountLinkHandler) CloudComplete(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	if !h.ready(w, r) {
+		return
+	}
+	var req struct {
+		Assertion string `json:"assertion"`
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, portalBodyLimit)
+	if err := decodeJSON(r, &req); err != nil || req.Assertion == "" {
+		linkError(w, http.StatusBadRequest, "invalid_request", "Invalid request")
+		return
+	}
+	userID, _ := ctx.Value(middleware.UserIDKey).(string)
+	sessionID, _ := ctx.Value(middleware.SessionIDKey).(string)
+	cookie, err := r.Cookie(accountLinkCookie)
+	setAccountLinkCookie(w, "", -1)
+	if err != nil || cookie.Value == "" {
+		h.refuse(r, userID, "missing_state_cookie")
+		linkError(w, http.StatusBadRequest, "state_invalid", accountLinkStartAgain)
+		return
+	}
+	pending, err := h.states.ConsumeAccountLinkState(ctx, cookie.Value)
+	if err != nil {
+		h.unavailable(w, r, err)
+		return
+	}
+	if pending == nil || userID == "" || sessionID == "" || pending.UserID != userID || pending.SessionID != sessionID {
+		reason := "unknown_state"
+		if pending != nil {
+			reason = "another_session"
+		}
+		h.refuse(r, userID, reason)
+		linkError(w, http.StatusBadRequest, "state_invalid", accountLinkStartAgain)
+		return
+	}
+	claims, err := h.portal.verifier.Verify(req.Assertion, portalhandoff.Expect{Audience: h.portal.audience(ctx), Nonce: cookie.Value})
+	if err != nil {
+		reason := "invalid_assertion"
+		var e *portalhandoff.Error
+		if errors.As(err, &e) {
+			reason = e.Code
+		}
+		h.refuse(r, userID, reason)
+		linkError(w, http.StatusBadRequest, "assertion_invalid", accountLinkStartAgain)
+		return
+	}
+	first, err := h.states.ConsumeJTI(ctx, claims.ID, claims.ReplayWindow(time.Now()))
+	if err != nil {
+		h.unavailable(w, r, err)
+		return
+	}
+	if !first {
+		h.refuse(r, userID, "replayed")
+		linkError(w, http.StatusBadRequest, "assertion_invalid", accountLinkStartAgain)
+		return
+	}
+	user, err := h.users.GetByID(ctx, userID)
+	if err != nil {
+		h.unavailable(w, r, err)
+		return
+	}
+	code, err := h.checkPerson(ctx, user, claims, pending.ConfirmEmail)
+	if err != nil {
+		h.unavailable(w, r, err)
+		return
+	}
+	switch code {
+	case "":
+	case "confirm_person":
+		JSON(w, http.StatusConflict, map[string]string{"error": "Confirm which PatchMon account to connect.", "code": code, "email": claims.Email})
+		return
+	default:
+		h.refuse(r, userID, code)
+		linkError(w, http.StatusConflict, code, differentPerson)
+		return
+	}
+	err = h.links.Link(ctx, accountlink.LinkRequest{UserID: user.ID, SessionID: sessionID, Email: user.Email, PortalSubject: user.PortalSubject,
+		Assertion: req.Assertion, IPAddress: requestClientIP(r), UserAgent: truncateForLog(r.UserAgent(), 512)})
+	if err != nil {
+		h.linkFailed(w, r, err)
+		return
+	}
+	JSON(w, http.StatusOK, map[string]string{"return_path": pending.ReturnPath})
+}
+
+const differentPerson = "That PatchMon account belongs to a different person here. Sign out of the client portal and connect with your own account."
+
+// checkPerson decides whether the portal person may be connected to user; the first rule that fits wins.
+func (h *AccountLinkHandler) checkPerson(ctx context.Context, user *models.User, c *portalhandoff.Claims, confirmed string) (string, error) {
+	if user.PortalSubject != nil {
+		if *user.PortalSubject == c.Subject {
+			return "", nil
+		}
+		return "different_person", nil
+	}
+	if _, err := h.users.GetByPortalSubject(ctx, c.Subject); err == nil {
+		return "different_person", nil
+	} else if !errors.Is(err, pgx.ErrNoRows) {
+		return "", err
+	}
+	held, err := h.users.EmailHeldByAnother(ctx, user.ID, c.Email)
+	if err != nil {
+		return "", err
+	}
+	if held {
+		return "different_person", nil
+	}
+	if portalEmailsMatch(user.Email, c.Email) || (confirmed != "" && portalEmailsMatch(confirmed, c.Email)) {
+		return "", nil
+	}
+	return "confirm_person", nil
+}
+
+// Billing handles GET /account-link/billing.
+func (h *AccountLinkHandler) Billing(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	reason, err := h.links.Unavailable(ctx)
+	if err != nil {
+		h.unavailable(w, r, err)
+		return
+	}
+	if reason != "" {
+		linkError(w, http.StatusConflict, reason, accountLinkReasons[reason])
+		return
+	}
+	page := 1
+	if v := r.URL.Query().Get("page"); v != "" {
+		if page, err = strconv.Atoi(v); err != nil || page < 1 || page > accountlink.MaxBillingPage {
+			linkError(w, http.StatusBadRequest, "invalid_request", "Invalid page")
+			return
+		}
+	}
+	userID, _ := ctx.Value(middleware.UserIDKey).(string)
+	v, err := h.links.Billing(ctx, userID, page)
+	if err != nil {
+		h.linkFailed(w, r, err)
+		return
+	}
+	h.links.RecordBillingViewed(ctx, userID, requestClientIP(r), truncateForLog(r.UserAgent(), 512))
+	w.Header().Set("Cache-Control", "no-store")
+	JSON(w, http.StatusOK, v)
+}
+
+func (h *AccountLinkHandler) linkFailed(w http.ResponseWriter, r *http.Request, err error) {
+	const connect = "Connect your PatchMon account to see this."
+	var ae *accountlink.APIError
+	switch {
+	case errors.Is(err, store.ErrAccountLinkSession):
+		linkError(w, http.StatusUnauthorized, "session_ended", "Your session has ended. Sign in again.")
+	case errors.Is(err, store.ErrAccountLinkUserChanged):
+		linkError(w, http.StatusConflict, "different_person", "Your PatchMon user changed while connecting. Start again.")
+	case errors.Is(err, accountlink.ErrNotLinked):
+		linkError(w, http.StatusConflict, "not_linked", connect)
+	case errors.Is(err, accountlink.ErrReconnect):
+		linkError(w, http.StatusConflict, "reconnect", "The connection to your PatchMon account has ended. Connect again.")
+	case errors.Is(err, accountlink.ErrNeedsScope):
+		linkError(w, http.StatusConflict, "insufficient_scope", connect)
+	case errors.Is(err, accountlink.ErrBillingRole):
+		linkError(w, http.StatusForbidden, "billing_role_required", "Ask your company's main contact for access to billing.")
+	case errors.Is(err, accountlink.ErrDisabled):
+		linkError(w, http.StatusConflict, accountlink.ReasonPortalOff, accountLinkReasons[accountlink.ReasonPortalOff])
+	case errors.Is(err, accountlink.ErrCopied):
+		linkError(w, http.StatusConflict, "copied", "This looks like a copy of another PatchMon server, so it cannot connect.")
+	case errors.As(err, &ae) && ae.Code == "invalid_grant":
+		linkError(w, http.StatusBadRequest, "assertion_invalid", accountLinkStartAgain)
+	case errors.As(err, &ae) && ae.Code == "access_denied":
+		linkError(w, http.StatusForbidden, "access_denied", "The client portal did not allow this account to be connected.")
+	case errors.As(err, &ae) && ae.Code == "rate_limited":
+		secs := max(int(ae.RetryAfter.Seconds()), 1)
+		w.Header().Set("Retry-After", strconv.Itoa(secs))
+		JSON(w, http.StatusTooManyRequests, map[string]any{"error": "Too many attempts. Try again later.", "code": "rate_limited", "retry_after": secs})
+	default:
+		h.unavailable(w, r, err)
+	}
+}
+
+// AfterSignIn links the user in the background once a portal sign-in has given them an unrestricted session. It never affects the sign-in.
+func (h *AccountLinkHandler) AfterSignIn(r *http.Request, user *models.User, sessionID, assertion string) {
+	ctx := r.Context()
+	if h == nil || sessionID == "" || assertion == "" || !h.links.Served(ctx) {
+		return
+	}
+	req := accountlink.LinkRequest{UserID: user.ID, SessionID: sessionID, Email: user.Email, PortalSubject: user.PortalSubject,
+		Assertion: assertion, IPAddress: requestClientIP(r), UserAgent: truncateForLog(r.UserAgent(), 512)}
+	role := user.Role
+	go func() {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+		defer cancel()
+		defer func() {
+			if p := recover(); p != nil {
+				h.log.Error("account link after sign-in panicked", "host", hostctx.TenantHostKey(ctx), "panic", p)
+			}
+		}()
+		if err := h.linkAfterSignIn(ctx, role, req); err != nil {
+			h.warn(ctx, "account link after sign-in failed", err)
+		}
+	}()
+}
+
+func (h *AccountLinkHandler) linkAfterSignIn(ctx context.Context, role string, req accountlink.LinkRequest) error {
+	st, err := h.sessions.GetAuthState(ctx, req.SessionID, req.UserID)
+	if err != nil {
+		return err
+	}
+	if st == nil || st.TfaEnrolmentPending || st.PasswordChangePending {
+		return nil
+	}
+	p, err := h.permissions.GetByRole(ctx, role)
+	if err != nil {
+		return err
+	}
+	if !p.CanManageBilling {
+		return nil
+	}
+	needed, err := h.links.NeedsLink(ctx, req.UserID)
+	if err != nil || !needed {
+		return err
+	}
+	return h.links.Link(ctx, req)
+}
+
+func (h *PortalHandoffHandler) handoffURL(ctx context.Context, state string) (string, error) {
+	aud := h.audience(ctx)
+	if aud == "" {
+		return "", errors.New("portal hand-off is not available in this context")
+	}
+	target, err := url.Parse(h.portalURL)
+	if err != nil {
+		return "", err
+	}
+	q := target.Query()
+	q.Set("ctx", aud)
+	q.Set("state", state)
+	target.RawQuery = q.Encode()
+	return target.String(), nil
+}
+
+// WithAccountLink links users to the client portal after they sign in through it.
+func (h *PortalHandoffHandler) WithAccountLink(l *AccountLinkHandler) *PortalHandoffHandler {
+	h.accountLink = l
+	return h
+}
