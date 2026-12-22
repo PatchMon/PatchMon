@@ -237,6 +237,21 @@ describe("SettingsBilling", () => {
 		expect(screen.queryByRole("button", { name: "Buy PRO" })).toBeNull();
 	});
 
+	it.each([
+		["Community Registered", { state: "active", plan: "community" }],
+		["active PRO", { state: "active", plan: "pro" }],
+		["an active trial", { state: "active", trial: true, plan: "pro" }],
+		["an ended licence", { state: "read_only" }],
+	])("offers no free registration with %s", async (_name, entitlements) => {
+		auth.permissions = ["can_manage_billing", "can_manage_license"];
+		renderPage(entitlements);
+		await waitFor(() =>
+			expect(screen.getAllByRole("link").length).toBeGreaterThan(0),
+		);
+		expect(screen.queryByRole("button", { name: /^Register/ })).toBeNull();
+		expect(screen.queryByText(/for free/)).toBeNull();
+	});
+
 	it("keeps the full name for Community Registered", async () => {
 		renderPage({ state: "active", plan: "community" });
 		expect(await screen.findByText("Community Registered")).toBeInTheDocument();

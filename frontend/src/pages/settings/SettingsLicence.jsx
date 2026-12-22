@@ -50,6 +50,7 @@ import { usePurchaseWait } from "../../hooks/usePurchaseWait";
 import { licenseEntitlementsQuery } from "../../queries/pageQueries";
 import { licenseAPI } from "../../utils/api";
 import {
+	COMMUNITY_HOSTS,
 	COMMUNITY_OFFER_TEXT,
 	COMMUNITY_OFFER_TITLE,
 } from "../../utils/communityOffer";
@@ -697,6 +698,16 @@ const StatusBar = ({
 							Manage in portal
 						</a>
 					)}
+					{lapsed === "trial" && (
+						<button
+							type="button"
+							onClick={onBuy}
+							disabled={!installId}
+							className="btn-outline min-h-[44px] disabled:opacity-50 disabled:cursor-not-allowed"
+						>
+							Register free
+						</button>
+					)}
 					{(!licensed || trialCanBuy) && (
 						<button
 							type="button"
@@ -1229,12 +1240,12 @@ const ModulesCard = ({ modules }) => (
 	</div>
 );
 
-const CommunityOfferCard = ({ children }) => (
+const SecurityCard = ({ title, text, children }) => (
 	<div className="card p-4 sm:p-6 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
 		<div className="min-w-0">
-			<SectionTitle>{COMMUNITY_OFFER_TITLE}</SectionTitle>
+			<SectionTitle>{title}</SectionTitle>
 			<p className="text-sm text-secondary-700 dark:text-secondary-200">
-				{COMMUNITY_OFFER_TEXT}
+				{text}
 			</p>
 		</div>
 		<div className="flex-shrink-0">{children}</div>
@@ -1506,6 +1517,8 @@ const SettingsLicence = () => {
 		startSignup(portalBase, status.install?.install_id, installUsage(status));
 	const plan = currentPlan(status);
 	const offers = !isInactiveState(status.state) && !account.refused;
+	const securityHosts =
+		status.limits?.find((l) => l?.key === "pmvas")?.limit ?? COMMUNITY_HOSTS;
 	const signupAction = (label, primary) => ({
 		label,
 		primary,
@@ -1557,27 +1570,32 @@ const SettingsLicence = () => {
 				onRenew={wait.start}
 			/>
 
-			{offers && plan !== "pro" && (
-				<CommunityOfferCard>
-					{plan === "community" ? (
-						<button
-							type="button"
-							onClick={buy}
-							disabled={!status.install?.install_id}
-							className="btn-primary min-h-[44px] w-fit disabled:opacity-50 disabled:cursor-not-allowed"
-						>
-							Register free
-						</button>
-					) : (
-						<PortalButton
-							href={account.linkTo("addPacks")}
-							onClick={wait.start}
-							primary
-						>
-							Add packs
-						</PortalButton>
-					)}
-				</CommunityOfferCard>
+			{offers && plan === "community" && (
+				<SecurityCard title={COMMUNITY_OFFER_TITLE} text={COMMUNITY_OFFER_TEXT}>
+					<button
+						type="button"
+						onClick={buy}
+						disabled={!status.install?.install_id}
+						className="btn-primary min-h-[44px] w-fit disabled:opacity-50 disabled:cursor-not-allowed"
+					>
+						Register free
+					</button>
+				</SecurityCard>
+			)}
+
+			{offers && plan === "registered" && (
+				<SecurityCard
+					title={`Security is unlocked on ${countText(securityHosts)} hosts`}
+					text="Add packs to cover more."
+				>
+					<PortalButton
+						href={account.linkTo("addPacks")}
+						onClick={wait.start}
+						primary
+					>
+						Add packs
+					</PortalButton>
+				</SecurityCard>
 			)}
 
 			<PlanComparison

@@ -62,12 +62,12 @@ describe("ActivateStep", () => {
 		["Cloud", STATUS, { cloud: true }, false],
 		["managed", { ...STATUS, managed: true }, { cloud: false }, false],
 		["admin mode", STATUS, { cloud: false }, true],
-		[
-			"already licensed",
-			{ ...STATUS, state: "active" },
+		...["active", "grace", "read_only", "invalid"].map((state) => [
+			`a licence that is ${state}`,
+			{ ...STATUS, state },
 			{ cloud: false },
 			false,
-		],
+		]),
 	])(
 		"finishes straight away on %s",
 		async (_name, status, entitlements, adminMode) => {

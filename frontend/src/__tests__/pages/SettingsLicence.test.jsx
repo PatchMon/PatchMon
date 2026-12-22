@@ -910,7 +910,7 @@ describe("SettingsLicence states", () => {
 		["is running", "active", FUTURE],
 		["is in its grace period", "grace", PAST],
 	])(
-		"offers only Buy PRO, through the signup, when a trial %s",
+		"offers Buy PRO, through the signup, when a trial %s",
 		async (_n, state, term_end) => {
 			const assign = vi.fn();
 			const original = window.location;
@@ -927,8 +927,19 @@ describe("SettingsLicence states", () => {
 					actions: ALL_ACTIONS,
 				});
 				const button = await screen.findByRole("button", { name: "Buy PRO" });
-				expectNoOffers({ except: /^Buy PRO/ });
 				fireEvent.click(button);
+				if (state === "read_only") {
+					fireEvent.click(
+						screen.getByRole("button", { name: "Register free" }),
+					);
+					const [buy, register] = assign.mock.calls.map(([u]) => new URL(u));
+					expect(register.pathname).toBe(buy.pathname);
+					expect(register.searchParams.get("install")).toBe(
+						buy.searchParams.get("install"),
+					);
+				} else {
+					expectNoOffers({ except: /^Buy PRO/ });
+				}
 				const url = new URL(assign.mock.calls[0][0]);
 				expect(url.pathname).toBe("/customer-signup");
 				expect(url.searchParams.get("install")).toBe(base.install.install_id);
@@ -1282,29 +1293,118 @@ describe("SettingsLicence states", () => {
 		);
 	});
 
-	it("words Community Registered as an unlock and opens Add packs for this licence", async () => {
-		renderPage({
-			...base,
-			state: "active",
-			source: "online",
-			licence: { ...licence, plan: "community" },
-		});
-		expect(
-			await screen.findByText("Unlock security on 25 hosts for free"),
-		).toBeInTheDocument();
-		expect(
-			screen.getByText(
-				"CVE scanning and the macOS agent. Patching stays free on unlimited hosts.",
-			),
-		).toBeInTheDocument();
-		const link = screen.getByRole("link", { name: /Add packs/ });
-		expect(link).toHaveAttribute(
-			"href",
-			"https://portal.patchmon.net/patchmon/go/add-packs?licence=lic_1",
-		);
-		fireEvent.click(link);
-		expect(screen.getByText("Waiting for confirmation")).toBeInTheDocument();
-	});
+	it.each([
+		[
+			"the licence's own number",
+			[{ key: "pmvas", label: "Hosts", limit: 40, used: 3 }],
+			40,
+		],
+		["25 when the licence gives none", [], 25],
+	])(
+		"tells Community Registered what is unlocked, with %s, and opens Add packs",
+		async (_name, limits, hosts) => {
+			renderPage({
+				...base,
+				state: "active",
+				source: "online",
+				licence: { ...licence, plan: "community" },
+				limits,
+			});
+			expect(
+				await screen.findByText(`Security is unlocked on ${hosts} hosts`),
+			).toBeInTheDocument();
+			expect(screen.getByText("Add packs to cover more.")).toBeInTheDocument();
+			const link = screen.getByRole("link", { name: /Add packs/ });
+			expect(link).toHaveAttribute(
+				"href",
+				"https://portal.patchmon.net/patchmon/go/add-packs?licence=lic_1",
+			);
+			fireEvent.click(link);
+			expect(screen.getByText("Waiting for confirmation")).toBeInTheDocument();
+		},
+	);
+
+	it.each([
+		["no licence", { state: "unlicensed" }, true],
+		["an active trial", { state: "active", trial: true }, false],
+		[
+			"an ended trial",
+			{
+				state: "read_only",
+				trial: true,
+				licence: { ...licence, term_end: "2020-01-01T00:00:00Z" },
+			},
+			true,
+		],
+		[
+			"a trial that is read-only before its term ends",
+			{
+				state: "read_only",
+				trial: true,
+				licence: { ...licence, term_end: "2999-01-01T00:00:00Z" },
+			},
+			false,
+		],
+		[
+			"Community Registered",
+			{ state: "active", licence: { ...licence, plan: "community" } },
+			false,
+		],
+		["active PRO", { state: "active" }, false],
+		[
+			"an ended PRO licence",
+			{
+				state: "read_only",
+				licence: { ...licence, term_end: "2020-01-01T00:00:00Z" },
+			},
+			false,
+		],
+		["a licence that is not valid", { state: "invalid", licence: null }, false],
+		[
+			"a suspended licence",
+			{
+				state: "active",
+				refused_renewal: {
+					reason: "suspended",
+					features_active: true,
+					features_end: null,
+				},
+			},
+			false,
+		],
+		[
+			"a suspended trial past its term",
+			{
+				state: "read_only",
+				trial: true,
+				licence: { ...licence, term_end: "2020-01-01T00:00:00Z" },
+				refused_renewal: {
+					reason: "suspended",
+					features_active: false,
+					features_end: null,
+				},
+			},
+			false,
+		],
+	])(
+		"offers free registration with %s only when due",
+		async (_name, extra, offered) => {
+			renderPage({
+				...base,
+				...(extra.state === "unlicensed"
+					? {}
+					: { licence, actions: ALL_ACTIONS }),
+				...extra,
+			});
+			await screen.findByText("Compare plans");
+			const buttons = screen.queryAllByRole("button", {
+				name: "Register free",
+			});
+			expect(buttons.length > 0).toBe(offered);
+			for (const button of buttons) expect(button).toBeEnabled();
+			if (!offered) expect(screen.queryByText(/for free/)).toBeNull();
+		},
+	);
 
 	it("refetches entitlements only when they disagree with the status", async () => {
 		const cached = {

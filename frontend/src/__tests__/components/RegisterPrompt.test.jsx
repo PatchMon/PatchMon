@@ -1,5 +1,11 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen } from "@testing-library/react";
+import {
+	act,
+	fireEvent,
+	render,
+	screen,
+	waitFor,
+} from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	dismissRegisterPrompt,
@@ -128,4 +134,39 @@ describe("RegisterBanner", () => {
 		}
 		expect(licenseAPI.getStatus).not.toHaveBeenCalled();
 	});
+});
+
+describe("RegisterBanner on a server with a licence", () => {
+	it.each(["active", "grace", "read_only", "invalid"])(
+		"stays away when the licence is %s, whichever answer says so",
+		async (state) => {
+			localStorage.getItem.mockImplementation(() => null);
+			settings.value = { admin_mode: false };
+			for (const [cached, current] of [
+				[state, state],
+				["unlicensed", state],
+				[state, "unlicensed"],
+			]) {
+				auth.value = {
+					canManageLicense: () => true,
+					entitlements: { state: cached, cloud: false },
+					user: { id: "u1" },
+				};
+				licenseAPI.getStatus.mockClear();
+				licenseAPI.getStatus.mockResolvedValue({
+					data: { ...STATUS, state: current },
+				});
+				const { unmount } = renderBanner();
+				if (cached === "unlicensed") {
+					await waitFor(() => expect(licenseAPI.getStatus).toHaveBeenCalled());
+				}
+				await act(async () => {});
+				expect(screen.queryByText(TEXT)).toBeNull();
+				expect(
+					screen.queryByRole("button", { name: "Register free" }),
+				).toBeNull();
+				unmount();
+			}
+		},
+	);
 });
