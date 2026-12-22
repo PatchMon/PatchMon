@@ -13,19 +13,20 @@ const BrowserProof = ({
 	what = "billing",
 	returnPath = BILLING_PATH,
 }) => {
+	const isBilling = what === "billing";
 	if (view === "browser_unknown") {
 		return (
 			<Panel title="Show that it's you">
 				<ConnectAccount
 					returnPath={returnPath}
-					text={`To see your ${what} here, sign in to the PatchMon portal from this browser. You come straight back to this page, and PatchMon remembers this browser for 180 days.`}
+					text={`You're signed in to PatchMon. Your ${what} ${isBilling ? "needs" : "need"} one more step in this browser: continue to the PatchMon portal, and you come straight back to this page. PatchMon then remembers this browser for 180 days.`}
 					label="Continue to the portal"
 				/>
 			</Panel>
 		);
 	}
 	const address = mainAddress(mainUrl);
-	const opens = what === "billing" ? "Your billing opens" : "Your tickets open";
+	const opens = isBilling ? "Your billing opens" : "Your tickets open";
 	return (
 		<Panel
 			title={`See your ${what} at the main address`}

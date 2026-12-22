@@ -562,6 +562,8 @@ If the email address of your PatchMon account is different from the one you use 
 
 On PatchMon Cloud, your billing details and tickets are shown only in a browser where you have gone through the client portal in the last 180 days. In any other browser the page says **Show that it's you**. Press **Continue to the portal**, sign in there if you are not signed in already, and you come straight back to the same page. Knowing your PatchMon password is not enough to see your billing or tickets in another browser.
 
+Signing in to PatchMon with **Continue with your PatchMon account** normally counts as going through the portal. If you had to enter a two-factor code on the way in, you are signed in as usual, but the page still asks for this step once.
+
 - The 180 days start when you come back from the portal. Using PatchMon does not extend them.
 - Your password, two-factor authentication, SSO and the way you sign in to PatchMon stay as they are.
 - The buttons that open the client portal work in every browser.

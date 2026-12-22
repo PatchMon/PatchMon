@@ -1070,7 +1070,7 @@ describe("this browser", () => {
 			).toBeInTheDocument();
 			expect(
 				screen.getByText(
-					"To see your billing here, sign in to the PatchMon portal from this browser. You come straight back to this page, and PatchMon remembers this browser for 180 days.",
+					"You're signed in to PatchMon. Your billing needs one more step in this browser: continue to the PatchMon portal, and you come straight back to this page. PatchMon then remembers this browser for 180 days.",
 				),
 			).toBeInTheDocument();
 			expect(screen.getAllByRole("button")).toEqual([
