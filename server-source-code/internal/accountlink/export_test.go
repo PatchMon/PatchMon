@@ -1,0 +1,59 @@
+package accountlink
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"testing"
+	"time"
+
+	"github.com/PatchMon/PatchMon/server-source-code/internal/accountlink/accountlinktest"
+)
+
+const (
+	TestHostA = hostA
+	TestHostB = hostB
+)
+
+// TestFixture opens the in-memory fixture to tests that go through the HTTP handlers.
+type TestFixture struct {
+	*fixture
+	Service *Service
+	Portal  *accountlinktest.Portal
+	A, B    context.Context
+}
+
+func NewTestFixture(t *testing.T) *TestFixture {
+	f := newTicketFixture(t)
+	return &TestFixture{fixture: f, Service: f.s, Portal: f.portal, A: f.a, B: f.b}
+}
+
+func (f *TestFixture) Connect(ctx context.Context, userID string) { f.link(ctx, userID) }
+
+func (f *TestFixture) Audits(ctx context.Context) string {
+	f.st.mu.Lock()
+	defer f.st.mu.Unlock()
+	b, _ := json.Marshal(f.st.at(ctx).audits)
+	return string(b)
+}
+
+func (f *TestFixture) LogTo(w io.Writer) {
+	f.s.log = slog.New(slog.NewTextHandler(w, &slog.HandlerOptions{Level: slog.LevelDebug}))
+}
+
+func (f *TestFixture) TransferTimes(idle, whole time.Duration) {
+	f.s.transferIdle, f.s.transferLimit = idle, whole
+}
+
+func (f *TestFixture) SlotsInUse() int {
+	f.s.slots.mu.Lock()
+	defer f.s.slots.mu.Unlock()
+	return f.s.slots.total
+}
+
+func (f *TestFixture) Recorder() interface {
+	Auditor
+} {
+	return f.st
+}

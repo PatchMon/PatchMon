@@ -9,6 +9,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -51,6 +52,8 @@ type Portal struct {
 	detail     string
 	file       []byte
 	uploads    []Upload
+	claim      int
+	early      bool
 }
 
 func New(t testing.TB) *Portal {
@@ -197,7 +200,7 @@ func (p *Portal) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	p.mu.Lock()
 	p.calls[path]++
-	hang, slow := p.hang[path], p.slow
+	hang, slow, early := p.hang[path], p.slow, p.early
 	p.mu.Unlock()
 	if slow != nil && slow(r) {
 		<-r.Context().Done()
@@ -210,8 +213,11 @@ func (p *Portal) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if early {
+		w.Header().Set("Connection", "close")
+	}
 	var up Upload
-	if strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/") {
+	if !early && strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/") {
 		up = readUpload(path, r)
 	}
 	p.mu.Lock()
@@ -307,6 +313,11 @@ func (p *Portal) person(w http.ResponseWriter, r *http.Request, path string, up 
 	case strings.Contains(path, "/attachments/"):
 		w.Header().Set("Content-Type", "text/html")
 		w.Header().Set("Content-Disposition", `inline; filename="upstream.html"`)
+		if p.claim > 0 {
+			w.Header().Set("Content-Length", strconv.Itoa(p.claim))
+		} else if p.claim < 0 {
+			w.(http.Flusher).Flush()
+		}
 		_, _ = w.Write(p.file)
 	default:
 		_, _ = w.Write([]byte(p.detail))
@@ -369,6 +380,20 @@ func (p *Portal) SetSupport(body string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.support = body
+}
+
+// AnswerEarly answers uploads without reading them.
+func (p *Portal) AnswerEarly() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.early = true
+}
+
+// ClaimLength sets the Content-Length of attachments: 0 the real one, negative none.
+func (p *Portal) ClaimLength(n int) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.claim = n
 }
 
 // SetFile sets the bytes every attachment answers.

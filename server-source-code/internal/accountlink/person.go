@@ -120,7 +120,7 @@ type personToken struct {
 	link   store.AccountLinkUser
 }
 
-func (s *Service) usable(ctx context.Context, userID, rejected string) (*personToken, *store.AccountLinkUser, error) {
+func (s *Service) usable(ctx context.Context, userID, rejected string, margin time.Duration) (*personToken, *store.AccountLinkUser, error) {
 	l, err := s.store.Link(ctx, userID)
 	switch {
 	case err != nil:
@@ -135,7 +135,7 @@ func (s *Service) usable(ctx context.Context, userID, rejected string) (*personT
 		return nil, nil, err
 	}
 	access, err := unseal(s.enc, install, userRow(userID), kindAccess, l.AccessTokenEnc)
-	if err == nil && access != rejected && s.now().Add(refreshMargin).Before(l.AccessExpiresAt) {
+	if err == nil && access != rejected && s.now().Add(margin).Before(l.AccessExpiresAt) {
 		return &personToken{access: access, link: *l}, l, nil
 	}
 	return nil, l, nil
@@ -143,11 +143,16 @@ func (s *Service) usable(ctx context.Context, userID, rejected string) (*personT
 
 // token returns an access token for the user, refreshing it when it is about to end or is the rejected one.
 func (s *Service) token(ctx context.Context, userID, rejected string) (*personToken, error) {
-	t, _, err := s.usable(ctx, userID, rejected)
+	return s.tokenFor(ctx, userID, rejected, refreshMargin)
+}
+
+// tokenFor is token for a call that needs it to stay valid for margin.
+func (s *Service) tokenFor(ctx context.Context, userID, rejected string, margin time.Duration) (*personToken, error) {
+	t, _, err := s.usable(ctx, userID, rejected, margin)
 	if err != nil || t != nil {
 		return t, err
 	}
-	work := "refresh|" + userID
+	work := "refresh|" + margin.String() + "|" + userID
 	if rejected != "" {
 		work = "replace|" + userID
 	}
@@ -157,7 +162,7 @@ func (s *Service) token(ctx context.Context, userID, rejected string) (*personTo
 			return nil, err
 		}
 		defer unlock()
-		t, l, err := s.usable(ctx, userID, rejected)
+		t, l, err := s.usable(ctx, userID, rejected, margin)
 		if err != nil || t != nil {
 			return t, err
 		}
@@ -219,7 +224,7 @@ func (s *Service) refresh(ctx context.Context, l *store.AccountLinkUser) (*perso
 	if current == nil || current.GrantID != l.GrantID {
 		s.revokeGrant(ctx, srv, l.UserID, a.RefreshToken)
 	}
-	t, _, err := s.usable(ctx, l.UserID, "")
+	t, _, err := s.usable(ctx, l.UserID, "", 0)
 	if err == nil && t == nil {
 		err = ErrUnavailable
 	}

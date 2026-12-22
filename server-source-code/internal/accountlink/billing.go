@@ -73,7 +73,7 @@ func (s *Service) fetchBilling(ctx context.Context, install, userID string, page
 	b, t, err := asPerson(ctx, s, userID, ScopeBilling, func(ctx context.Context, access string) (*Billing, error) {
 		return s.client.billing(ctx, access, page)
 	})
-	if hasCode(err, codeBillingRole) {
+	if t != nil && hasCode(err, codeBillingRole) {
 		s.dropCache(ctx, keyBilling+t.link.GrantID)
 		return nil, ErrBillingRole
 	}

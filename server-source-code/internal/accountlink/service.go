@@ -140,9 +140,12 @@ type Service struct {
 	client  *client
 	proofs  *breakers
 	flight  singleflight.Group
+	slots   transferSlots
 	meta    metaCache
 	log     *slog.Logger
 	now     func() time.Time
+
+	transferIdle, transferLimit time.Duration
 }
 
 func NewService(cfg Config, st Store, lic Licence, audit Auditor, enc *util.Encryption, rdb *hostctx.RedisResolver, log *slog.Logger) *Service {
@@ -152,6 +155,7 @@ func NewService(cfg Config, st Store, lic Licence, audit Auditor, enc *util.Encr
 	return &Service{
 		cfg: cfg, store: st, licence: lic, audit: audit, enc: enc, redis: rdb,
 		client: newClient(cfg.PortalOrigin, cfg.ProductVersion, cfg.HTTP, cfg.Contexts), proofs: newBreakers(cfg.Contexts), log: log, now: time.Now,
+		transferIdle: transferIdle, transferLimit: TransferLimit,
 	}
 }
 

@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -54,6 +55,7 @@ type APIError struct {
 	Code       string
 	Reason     string
 	RetryAfter time.Duration
+	Fields     []string
 }
 
 func (e *APIError) Error() string {
@@ -69,6 +71,7 @@ type client struct {
 	base    string
 	version string
 	http    *http.Client
+	files   *http.Client
 	guard   *breakers
 }
 
@@ -79,7 +82,9 @@ func newClient(origin, version string, hc *http.Client, contexts func() int) *cl
 	c := *hc
 	c.Timeout = callTimeout
 	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	return &client{base: origin + apiPath, version: version, http: &c, guard: newBreakers(contexts)}
+	files := c
+	files.Timeout = 0
+	return &client{base: origin + apiPath, version: version, http: &c, files: &files, guard: newBreakers(contexts)}
 }
 
 type credential struct {
@@ -139,6 +144,10 @@ func (c *client) send(req *http.Request, out any) (outcome, error) {
 		return failed(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
+	return decodeAnswer(resp, out)
+}
+
+func decodeAnswer(resp *http.Response, out any) (outcome, error) {
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
 	if err != nil {
 		return failed(err)
@@ -173,13 +182,21 @@ func failed(err error) (outcome, error) {
 
 func parseError(resp *http.Response, raw []byte) *APIError {
 	var p struct {
-		Error      string `json:"error"`
-		Reason     string `json:"reason"`
-		RetryAfter *int   `json:"retry_after"`
+		Error      string                     `json:"error"`
+		Reason     string                     `json:"reason"`
+		RetryAfter *int                       `json:"retry_after"`
+		Fields     map[string]json.RawMessage `json:"fields"`
 	}
 	ae := &APIError{Status: resp.StatusCode, Code: codeInvalidAnswer}
 	if json.Unmarshal(raw, &p) == nil && p.Error != "" {
 		ae.Code, ae.Reason = cleanCode(p.Error), cleanCode(p.Reason)
+	}
+	for _, name := range []string{"subject", "description", "impact", "body", "files"} {
+		for given := range p.Fields {
+			if (given == name || strings.HasPrefix(given, name+".")) && !slices.Contains(ae.Fields, name) {
+				ae.Fields = append(ae.Fields, name)
+			}
+		}
 	}
 	secs := 0
 	if p.RetryAfter != nil {

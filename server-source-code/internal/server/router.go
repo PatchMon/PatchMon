@@ -407,6 +407,12 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 			r.With(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitGeneral), mcp.Gate).Handle("/mcp", http.HandlerFunc(mcp.MCP))
 		})
 	}
+	if accountLinkHandler != nil {
+		mountSupportTransfers(r, accountLinkHandler, redisResolver, permissionsStore,
+			middleware.HSTS(resolved.EnableHSTS),
+			middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitGeneral),
+			middleware.AuthWithSessionCheck(cfg, store.NewSessionsStore(dbProvider), cfgResolver, log))
+	}
 	r.Route("/api/v1", func(r chi.Router) {
 		r.Use(middleware.HSTS(resolved.EnableHSTS))
 		r.Use(middleware.Timeout(30 * time.Second))

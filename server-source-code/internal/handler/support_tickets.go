@@ -2,12 +2,17 @@ package handler
 
 import (
 	"errors"
+	"io"
+	"mime"
+	"mime/multipart"
 	"net/http"
 	"strconv"
+	"time"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/accountlink"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
 	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
 )
 
 func (h *AccountLinkHandler) supportReady(w http.ResponseWriter, r *http.Request) bool {
@@ -87,6 +92,136 @@ func (h *AccountLinkHandler) Ticket(w http.ResponseWriter, r *http.Request) {
 	JSON(w, http.StatusOK, v)
 }
 
+func (h *AccountLinkHandler) actor(r *http.Request) accountlink.Actor {
+	userID, _ := r.Context().Value(middleware.UserIDKey).(string)
+	return accountlink.Actor{UserID: userID, IPAddress: requestClientIP(r), UserAgent: truncateForLog(r.UserAgent(), 512)}
+}
+
+type progressReader struct {
+	io.ReadCloser
+	moved func()
+}
+
+func (p progressReader) Read(b []byte) (int, error) {
+	n, err := p.ReadCloser.Read(b)
+	if n > 0 {
+		p.moved()
+	}
+	return n, err
+}
+
+func (h *AccountLinkHandler) CreateTicket(w http.ResponseWriter, r *http.Request) {
+	h.upload(w, r, func(t *accountlink.Transfer, key string, form *multipart.Reader) (any, error) {
+		return h.links.CreateTicket(t, h.actor(r), key, form)
+	})
+}
+
+func (h *AccountLinkHandler) ReplyToTicket(w http.ResponseWriter, r *http.Request) {
+	reference := chi.URLParam(r, "reference")
+	if !accountlink.ValidTicketReference(reference) {
+		linkError(w, http.StatusBadRequest, "invalid_request", "Invalid ticket reference")
+		return
+	}
+	h.upload(w, r, func(t *accountlink.Transfer, key string, form *multipart.Reader) (any, error) {
+		return h.links.ReplyToTicket(t, h.actor(r), reference, key, form)
+	})
+}
+
+func (h *AccountLinkHandler) upload(w http.ResponseWriter, r *http.Request, send func(*accountlink.Transfer, string, *multipart.Reader) (any, error)) {
+	key := r.Header.Get("Idempotency-Key")
+	if _, err := uuid.Parse(key); err != nil || len(key) != 36 {
+		linkError(w, http.StatusBadRequest, "invalid_request", "Idempotency-Key must be a UUID")
+		return
+	}
+	if !h.supportReady(w, r) {
+		return
+	}
+	rc := http.NewResponseController(w)
+	t, err := h.links.BeginTransfer(r.Context(), func() { _ = rc.SetReadDeadline(time.Unix(1, 0)) })
+	if err != nil {
+		h.supportFailed(w, r, err)
+		return
+	}
+	defer t.End()
+	_ = rc.SetReadDeadline(time.Now().Add(accountlink.TransferLimit))
+	r.Body = progressReader{ReadCloser: http.MaxBytesReader(w, r.Body, accountlink.MaxUploadBody), moved: t.Progress}
+	form, err := r.MultipartReader()
+	if err != nil {
+		linkError(w, http.StatusBadRequest, "invalid_request", "Invalid request")
+		return
+	}
+	out, err := send(t, key, form)
+	if err != nil {
+		// Without this the server first waits for the rest of the upload, and a stalled browser gets its answer minutes late.
+		w.Header().Set("Connection", "close")
+		_ = rc.SetReadDeadline(time.Unix(1, 0))
+		h.supportFailed(w, r, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	JSON(w, http.StatusCreated, out)
+}
+
+// TicketAttachment streams one file. Once bytes have left, every failure breaks the connection, so the browser never keeps a cut-off file as whole.
+func (h *AccountLinkHandler) TicketAttachment(w http.ResponseWriter, r *http.Request) {
+	reference, id := chi.URLParam(r, "reference"), chi.URLParam(r, "id")
+	if !accountlink.ValidTicketReference(reference) || !accountlink.ValidAttachmentID(id) {
+		linkError(w, http.StatusBadRequest, "invalid_request", "Invalid attachment")
+		return
+	}
+	if !h.supportReady(w, r) {
+		return
+	}
+	rc := http.NewResponseController(w)
+	t, err := h.links.BeginTransfer(r.Context(), func() { _ = rc.SetWriteDeadline(time.Unix(1, 0)) })
+	if err != nil {
+		h.supportFailed(w, r, err)
+		return
+	}
+	defer func() {
+		t.End()
+		_ = rc.SetWriteDeadline(time.Time{})
+	}()
+	_ = rc.SetReadDeadline(time.Now().Add(accountlink.TransferLimit))
+	a, err := h.links.Attachment(t, h.actor(r).UserID, reference, id)
+	if err != nil {
+		h.supportFailed(w, r, err)
+		return
+	}
+	defer func() { _ = a.Body.Close() }()
+	buf := make([]byte, 32<<10)
+	n, err := io.ReadAtLeast(a.Body, buf, 1)
+	if err != nil && !errors.Is(err, io.EOF) {
+		h.supportFailed(w, r, accountlink.ErrUnavailable)
+		return
+	}
+	head := w.Header()
+	head.Set("Content-Type", "application/octet-stream")
+	head.Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": a.Name}))
+	head.Set("X-Content-Type-Options", "nosniff")
+	head.Set("Content-Security-Policy", "default-src 'none'; sandbox")
+	head.Set("Cache-Control", "no-store")
+	if a.Size >= 0 {
+		head.Set("Content-Length", strconv.FormatInt(a.Size, 10))
+	}
+	w.WriteHeader(http.StatusOK)
+	for {
+		if n > 0 {
+			if _, werr := w.Write(buf[:n]); werr != nil {
+				panic(http.ErrAbortHandler)
+			}
+			t.Progress()
+		}
+		if errors.Is(err, io.EOF) {
+			return
+		}
+		if err != nil {
+			panic(http.ErrAbortHandler)
+		}
+		n, err = a.Body.Read(buf)
+	}
+}
+
 type supportRefusal struct {
 	status        int
 	code, message string
@@ -99,6 +234,9 @@ var supportRefusals = map[string]supportRefusal{
 	"idempotency_conflict":    {http.StatusConflict, "idempotency_conflict", "The message changed since it was first sent. Send it again."},
 	"cover_unknown":           {http.StatusServiceUnavailable, "cover_unknown", "Your support plan cannot be checked at the moment. Try again shortly."},
 	"access_denied":           {http.StatusForbidden, "access_denied", "The client portal did not allow this."},
+	"invalid_request":         {http.StatusBadRequest, "invalid_request", "Invalid request"},
+	"validation_failed":       {http.StatusUnprocessableEntity, "validation_failed", "Check the marked fields."},
+	"too_large":               {http.StatusRequestEntityTooLarge, "too_large", "The files are too large. Send at most 10 files, 20 MB each and 25 MB together."},
 	"temporarily_unavailable": {http.StatusServiceUnavailable, "temporarily_unavailable", "Support cannot be reached at the moment. Try again shortly."},
 }
 
@@ -109,6 +247,9 @@ func (h *AccountLinkHandler) supportFailed(w http.ResponseWriter, r *http.Reques
 	case errors.Is(err, accountlink.ErrNotLinked):
 		linkError(w, http.StatusConflict, "not_linked", connect)
 		return
+	case errors.Is(err, accountlink.ErrTransferTimeout):
+		linkError(w, http.StatusRequestTimeout, "upload_timeout", "The transfer took too long. Check your connection and try again.")
+		return
 	case errors.Is(err, accountlink.ErrNeedsScope):
 		linkError(w, http.StatusConflict, "insufficient_scope", connect)
 		return
@@ -118,6 +259,9 @@ func (h *AccountLinkHandler) supportFailed(w http.ResponseWriter, r *http.Reques
 			if secs := int(ae.RetryAfter.Seconds()); secs > 0 {
 				w.Header().Set("Retry-After", strconv.Itoa(secs))
 				body["retry_after"] = secs
+			}
+			if len(ae.Fields) > 0 {
+				body["fields"] = ae.Fields
 			}
 			JSON(w, known.status, body)
 			return

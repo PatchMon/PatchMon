@@ -1,6 +1,7 @@
 package server
 
 import (
+	"net/http"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -28,5 +29,19 @@ func mountAccountLink(r chi.Router, h *handler.AccountLinkHandler, rdb *hostctx.
 		r.Get("/support/cover", h.SupportCover)
 		r.Get("/support/tickets", h.Tickets)
 		r.Get("/support/tickets/{reference}", h.Ticket)
+	})
+}
+
+// mountSupportTransfers mounts the streaming routes at the router root, outside the 30-second timeout and the JSON body limit of
+// /api/v1. Nothing is inherited there: signedIn must authenticate.
+func mountSupportTransfers(r chi.Router, h *handler.AccountLinkHandler, rdb *hostctx.RedisResolver, permissions *store.PermissionsStore, signedIn ...func(http.Handler) http.Handler) {
+	r.Group(func(r chi.Router) {
+		r.Use(signedIn...)
+		r.Use(h.RequireServed)
+		r.Use(middleware.RequirePermission("can_use_support", permissions))
+		r.Use(middleware.RequireSameOrigin)
+		r.With(middleware.RateLimitPerUser(rdb, "support-ticket", 10, time.Hour)).Post("/api/v1/support/tickets", h.CreateTicket)
+		r.With(middleware.RateLimitPerUser(rdb, "support-reply", 30, time.Hour)).Post("/api/v1/support/tickets/{reference}/replies", h.ReplyToTicket)
+		r.With(middleware.RateLimitPerUser(rdb, "support-attachment", 60, time.Minute)).Get("/api/v1/support/tickets/{reference}/attachments/{id}", h.TicketAttachment)
 	})
 }

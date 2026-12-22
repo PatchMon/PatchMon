@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -22,6 +24,7 @@ import (
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/license"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtest"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
@@ -598,4 +601,57 @@ func TestMovedDatabaseLinksAgain(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestStalledUploadsHoldNoDatabaseConnection(t *testing.T) {
+	f := newLinkPGFixture(t)
+	f.portal.SetMeta(`{"enabled":true,"contract":1,"scopes":["plan","billing","tickets"]}`)
+	f.exec(`UPDATE role_permissions SET can_use_support = true WHERE role = 'user'`)
+	u := f.linkable("")
+	f.signIn(u, "contact:1")
+	eventually(t, "linked", func() bool { return f.link(u.ID) != nil })
+	small := poolOf(t, f.d, 1)
+	ctx := hostctx.WithDB(f.ctx, small)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		inner := context.WithValue(hostctx.WithDB(hostctx.WithEntry(r.Context(), hostctx.EntryFromContext(f.ctx)), small), middleware.UserIDKey, u.ID)
+		f.h.CreateTicket(w, r.WithContext(inner))
+	}))
+	defer srv.Close()
+	stop, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var wg sync.WaitGroup
+	for range 2 {
+		pr, pw := io.Pipe()
+		mw := multipart.NewWriter(pw)
+		go func() {
+			_ = mw.WriteField("subject", "s")
+			_ = mw.WriteField("description", "d")
+			dst, _ := mw.CreateFormFile("files[]", "a")
+			_, _ = dst.Write(make([]byte, 1<<16))
+		}()
+		req, err := http.NewRequestWithContext(stop, http.MethodPost, srv.URL, pr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", mw.FormDataContentType())
+		req.Header.Set("Idempotency-Key", uuid.NewString())
+		wg.Go(func() {
+			if resp, err := srv.Client().Do(req); err == nil {
+				_ = resp.Body.Close()
+			}
+			_ = pr.Close()
+		})
+	}
+	eventually(t, "both uploading", func() bool { return f.portal.Count("/tickets") == 2 })
+	quick, done := context.WithTimeout(ctx, 2*time.Second)
+	defer done()
+	users := store.NewUsersStore(&hostctx.DBResolver{Default: f.d})
+	if _, err := users.GetByID(quick, f.boss.ID); err != nil {
+		t.Errorf("another page waited for the uploads: %v", err)
+	}
+	if err := users.UpdatePasswordRevoking(quick, u.ID, "hash", store.AccessRevocation{Sessions: true, AccountLink: true, MCP: store.MCPAuditEntry{Detail: "password_reset"}}); err != nil {
+		t.Errorf("a password reset waited for the uploads: %v", err)
+	}
+	cancel()
+	wg.Wait()
 }
