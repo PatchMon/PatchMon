@@ -72,7 +72,7 @@ func (f *linkFixture) save(refresh string) error {
 	return f.links.SaveLink(context.Background(), AccountLinkUser{
 		UserID: f.user.ID, ClientID: "pml_one", GrantID: "gr_1", ContactEmail: "ana@example.com",
 		AccountLinkTokens: AccountLinkTokens{Scopes: []string{"plan", "billing"}, AccessTokenEnc: "a", AccessExpiresAt: time.Now().Add(10 * time.Minute), RefreshTokenEnc: refresh, RefreshExpiresAt: time.Now().Add(time.Hour)},
-	}, AccountLinkExpect{SessionID: f.session, Email: f.user.Email}, AuditEntry{Event: "account_link_user_linked", TargetUserID: f.user.ID, Success: true})
+	}, AccountLinkExpect{SessionID: f.session, Email: f.user.Email, PortalSubject: f.user.PortalSubject}, AuditEntry{Event: "account_link_user_linked", TargetUserID: f.user.ID, Success: true})
 }
 
 func (f *linkFixture) mustSave() {
@@ -80,6 +80,19 @@ func (f *linkFixture) mustSave() {
 	if err := f.save("r1"); err != nil {
 		f.t.Fatal(err)
 	}
+}
+
+func (f *linkFixture) linkAgain() {
+	f.t.Helper()
+	f.exec(`DELETE FROM account_link_outbox`)
+	f.mustSave()
+}
+
+func done(ok bool, err error) error {
+	if err == nil && !ok {
+		return errors.New("nothing was changed")
+	}
+	return err
 }
 
 func (f *linkFixture) linked() bool {
@@ -112,11 +125,37 @@ func TestAccountLinkUsersTriggerEndsTheLink(t *testing.T) {
 			f.exec(`UPDATE users SET is_active=false WHERE id=$1`, f.user.ID)
 			return nil
 		}, true},
-		"portal subject set": {func(f *linkFixture) error {
-			f.exec(`UPDATE users SET portal_subject='s' WHERE id=$1`, f.user.ID)
-			return nil
+		"portal bound": {func(f *linkFixture) error {
+			return done(f.users.LinkPortalIfUnlinked(ctx, f.user.ID, "contact:1", nil))
 		}, true},
-		"sso subject set": {func(f *linkFixture) error { f.exec(`UPDATE users SET oidc_sub='s' WHERE id=$1`, f.user.ID); return nil }, true},
+		"portal bound without a credential": {func(f *linkFixture) error {
+			return done(f.users.LinkPortalWithoutCredential(ctx, f.user.ID, "contact:1", nil))
+		}, true},
+		"portal unlinked": {func(f *linkFixture) error {
+			if err := done(f.users.LinkPortalIfUnlinked(ctx, f.user.ID, "contact:1", nil)); err != nil {
+				return err
+			}
+			f.user.PortalSubject = str("contact:1")
+			f.linkAgain()
+			_, err := f.users.ClearPortalLinkRevoking(ctx, f.user.ID, AccessRevocation{MCP: MCPAuditEntry{Detail: "portal_unlinked"}})
+			return err
+		}, true},
+		"SSO bound by email": {func(f *linkFixture) error {
+			return done(f.users.LinkOidcByEmail(ctx, f.user.ID, "sso-1", "oidc", nil))
+		}, true},
+		"SSO bound": {func(f *linkFixture) error {
+			return done(f.users.LinkOidcIfUnlinked(ctx, f.user.ID, "sso-1", "oidc", nil))
+		}, true},
+		"SSO bound again after an unlink": {func(f *linkFixture) error {
+			if err := done(f.users.LinkOidcIfUnlinked(ctx, f.user.ID, "sso-1", "oidc", nil)); err != nil {
+				return err
+			}
+			if _, err := f.users.ClearOidcLinkRevoking(ctx, f.user.ID, AccessRevocation{MCP: MCPAuditEntry{Detail: "oidc_unlinked"}}); err != nil {
+				return err
+			}
+			f.linkAgain()
+			return done(f.users.LinkOidcByRelinkAllowance(ctx, f.user.ID, "sso-2", "oidc", f.user.Email, nil))
+		}, true},
 		"email case only": {func(f *linkFixture) error {
 			f.exec(`UPDATE users SET email=UPPER(email) WHERE id=$1`, f.user.ID)
 			return nil
@@ -137,9 +176,10 @@ func TestAccountLinkUsersTriggerEndsTheLink(t *testing.T) {
 			return err
 		}, true},
 		"SSO unlinked by admin": {func(f *linkFixture) error {
-			f.exec(`UPDATE users SET oidc_sub='s' WHERE id=$1`, f.user.ID)
-			f.exec(`DELETE FROM account_link_outbox`)
-			f.mustSave()
+			if err := done(f.users.LinkOidcIfUnlinked(ctx, f.user.ID, "sso-1", "oidc", nil)); err != nil {
+				return err
+			}
+			f.linkAgain()
 			_, err := f.users.ClearOidcLinkRevoking(ctx, f.user.ID, AccessRevocation{MCP: MCPAuditEntry{Detail: "oidc_unlinked"}})
 			return err
 		}, true},
@@ -337,5 +377,25 @@ func TestPurge(t *testing.T) {
 	}
 	if err := f.links.Purge(ctx, time.Now().Add(time.Hour)); err != nil || f.queued() != 0 {
 		t.Fatalf("err %v, queued %d", err, f.queued())
+	}
+}
+
+func TestPurgeEndsExpiredLinks(t *testing.T) {
+	ctx := context.Background()
+	f := newLinkFixture(t)
+	f.mustSave()
+	if err := f.links.Purge(ctx, time.Now().Add(-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if l, err := f.links.Link(ctx, f.user.ID); err != nil || l.Status != AccountLinkLinked {
+		t.Fatalf("a live link ended: %+v, %v", l, err)
+	}
+	f.exec(`UPDATE account_link_users SET refresh_expires_at = NOW() - interval '1 minute'`)
+	if err := f.links.Purge(ctx, time.Now().Add(-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	l, err := f.links.Link(ctx, f.user.ID)
+	if err != nil || l.Status != AccountLinkReconnect || l.AccessTokenEnc != "" || l.RefreshTokenEnc != "" || f.queued() != 0 {
+		t.Errorf("link %+v, %v, queued %d", l, err, f.queued())
 	}
 }

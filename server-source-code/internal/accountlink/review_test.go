@@ -264,3 +264,44 @@ func TestProvingFromBillingWithADeadCredentialAsksToReconnect(t *testing.T) {
 		t.Errorf("err = %v", err)
 	}
 }
+
+func TestOutboxGivesUpAfterFourteenDays(t *testing.T) {
+	for _, path := range []string{"/server", "/oauth/revoke"} {
+		f := newFixture(t)
+		f.link(f.a, "u1")
+		if err := f.st.DeleteLink(f.a, "u1"); err != nil {
+			t.Fatal(err)
+		}
+		f.portal.Refuse(path, http.StatusTooManyRequests, codeRateLimited, -1)
+		f.advance(outboxGiveUp - time.Hour)
+		if err := f.s.Outbox(f.a); err != nil || !f.s.OutboxDue(f.a) {
+			t.Fatalf("%s: dropped before 14 days, err %v", path, err)
+		}
+		f.advance(2 * time.Hour)
+		if err := f.s.Outbox(f.a); err != nil || f.s.OutboxDue(f.a) {
+			t.Errorf("%s: kept after 14 days, err %v", path, err)
+		}
+	}
+}
+
+func TestServerErrorsForOneContextLeaveTheOthersWorking(t *testing.T) {
+	f := newFixture(t)
+	f.link(f.a, "u1")
+	f.link(f.b, "u1")
+	f.portal.Refuse("/billing", http.StatusInternalServerError, "server_error", -1)
+	for range breakerFailures + 3 {
+		if _, err := f.s.Billing(f.a, "u1", 1); !errors.Is(err, ErrUnavailable) {
+			t.Fatalf("err = %v", err)
+		}
+	}
+	if n := f.portal.Count("/billing"); n != breakerFailures {
+		t.Errorf("A made %d calls", n)
+	}
+	f.portal.Refuse("/billing", 0, "", 0)
+	if _, err := f.s.Billing(f.b, "u1", 1); err != nil {
+		t.Errorf("B: %v", err)
+	}
+	if _, err := f.s.Billing(f.a, "u1", 1); !errors.Is(err, ErrUnavailable) {
+		t.Errorf("A's own breaker is not open: %v", err)
+	}
+}

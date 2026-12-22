@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/accountlink"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/accountlink/accountlinktest"
@@ -121,51 +123,176 @@ func TestPortalSignInLinksTheUser(t *testing.T) {
 	}
 }
 
+func (f *linkPGFixture) signInWith(sub, email string) (*httptest.ResponseRecorder, string) {
+	f.t.Helper()
+	cookie := f.login(f.ctx)
+	assertion := f.sign(f.claims(sub, email, cookie.Value))
+	return f.callback(f.ctx, cookie, assertion), assertion
+}
+
+func (f *linkPGFixture) storedAnywhere(needle string) []string {
+	f.t.Helper()
+	rows, err := f.d.Raw(f.ctx, `SELECT table_name, column_name FROM information_schema.columns
+		WHERE table_schema = 'public' AND data_type IN ('text', 'character varying', 'json', 'jsonb')
+		AND table_name IN (SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' AND table_type = 'BASE TABLE')`)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	var columns [][2]string
+	for rows.Next() {
+		var c [2]string
+		if err := rows.Scan(&c[0], &c[1]); err != nil {
+			f.t.Fatal(err)
+		}
+		columns = append(columns, c)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil || len(columns) == 0 {
+		f.t.Fatalf("columns %d, %v", len(columns), err)
+	}
+	var found []string
+	for _, c := range columns {
+		var n int
+		sql := "SELECT count(*) FROM " + pgx.Identifier{c[0]}.Sanitize() + " WHERE position($1 in " + pgx.Identifier{c[1]}.Sanitize() + "::text) > 0"
+		if err := f.d.RawQueryRow(f.ctx, sql, needle).Scan(&n); err != nil {
+			f.t.Fatal(err)
+		}
+		if n > 0 {
+			found = append(found, c[0]+"."+c[1])
+		}
+	}
+	return found
+}
+
+type logBuffer struct {
+	mu sync.Mutex
+	b  strings.Builder
+}
+
+func (l *logBuffer) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *logBuffer) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
+}
+
 func TestPortalSignInWithARestrictedSessionCallsNothing(t *testing.T) {
+	const signedInBody = `{"redirect":"/?portal=success"}`
 	for name, tc := range map[string]struct {
-		prepare func(*linkPGFixture) (*models.User, *httptest.ResponseRecorder)
+		twoFactor, inactive, unbound bool
+		sql                          string
+		breakSessions                bool
+		status                       int
+		body                         string
 	}{
-		"2FA on an untrusted device": {func(f *linkPGFixture) (*models.User, *httptest.ResponseRecorder) {
-			u := f.create("tfa", "tfa@example.test", true, true, true)
-			f.bind(u, "contact:2")
-			return u, f.handoff(f.claims("contact:2", u.Email, ""))
-		}},
-		"account confirmation": {func(f *linkPGFixture) (*models.User, *httptest.ResponseRecorder) {
-			u := f.create("conf", "conf@example.test", true, false, true)
-			return u, f.handoff(f.claims("contact:3", u.Email, ""))
-		}},
-		"2FA set-up pending": {func(f *linkPGFixture) (*models.User, *httptest.ResponseRecorder) {
-			u := f.create("setup", "setup@example.test", true, false, true)
-			f.bind(u, "contact:4")
-			f.exec(`UPDATE users SET tfa_enrolment_required = true WHERE id = $1`, u.ID)
-			return u, f.handoff(f.claims("contact:4", u.Email, ""))
-		}},
-		"password change pending": {func(f *linkPGFixture) (*models.User, *httptest.ResponseRecorder) {
-			u := f.create("pw", "pw@example.test", true, false, true)
-			f.bind(u, "contact:5")
-			f.exec(`UPDATE users SET password_change_required = true WHERE id = $1`, u.ID)
-			return u, f.handoff(f.claims("contact:5", u.Email, ""))
-		}},
-		"disabled account": {func(f *linkPGFixture) (*models.User, *httptest.ResponseRecorder) {
-			u := f.create("dis", "dis@example.test", true, false, false)
-			f.bind(u, "contact:6")
-			return u, f.handoff(f.claims("contact:6", u.Email, ""))
-		}},
+		"2FA on an untrusted device": {twoFactor: true, status: 200, body: `"requiresTfa":true`},
+		"account confirmation":       {unbound: true, status: 200, body: `"confirmLink":true`},
+		"2FA set-up pending":         {sql: `UPDATE users SET tfa_enrolment_required = true WHERE id = $1`, status: 200, body: signedInBody},
+		"password change pending":    {sql: `UPDATE users SET password_change_required = true WHERE id = $1`, status: 200, body: signedInBody},
+		"disabled account":           {inactive: true, status: 403, body: `"Account is disabled"`},
+		"session not created":        {breakSessions: true, status: 500, body: portalMsgFailed},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newLinkPGFixture(t)
-			u, _ := tc.prepare(f)
+			logs := &logBuffer{}
+			log := slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+			f.ph.log, f.auth.log, f.h.log = log, log, log
+			u := f.create("ana", "ana@example.test", true, tc.twoFactor, !tc.inactive)
+			if !tc.unbound {
+				f.bind(u, "contact:2")
+			}
+			if tc.sql != "" {
+				f.exec(tc.sql, u.ID)
+			}
+			if tc.breakSessions {
+				f.auth.sessions = store.NewSessionsStore(pgtest.Failing(errors.New("no sessions")))
+			}
+			rec, assertion := f.signInWith("contact:2", u.Email)
+			if rec.Code != tc.status || !strings.Contains(rec.Body.String(), tc.body) {
+				t.Fatalf("sign-in: %d %s, want %d with %s", rec.Code, rec.Body, tc.status, tc.body)
+			}
 			time.Sleep(300 * time.Millisecond)
 			if f.portal.Total() != 0 || f.link(u.ID) != nil {
 				t.Errorf("%d calls to the portal", f.portal.Total())
 			}
+			signature := assertion[strings.LastIndex(assertion, ".")+1:]
 			for _, k := range f.mr.Keys() {
-				if v, _ := f.mr.Get(k); strings.Contains(v, "eyJ") {
-					t.Errorf("an assertion was stored in %s", k)
+				if strings.Contains(f.mr.Dump(), signature) {
+					t.Errorf("the assertion is in Redis, keys include %s", k)
+					break
 				}
+			}
+			if found := f.storedAnywhere(signature); len(found) != 0 {
+				t.Errorf("the assertion is in the database: %v", found)
+			}
+			if strings.Contains(logs.String(), signature) {
+				t.Error("the assertion is in the logs")
 			}
 		})
 	}
+}
+
+func TestPortalSignInOnATrustedDeviceLinksTheUser(t *testing.T) {
+	f := newLinkPGFixture(t)
+	u := f.create("ana", "ana@example.test", true, true, true)
+	f.bind(u, "contact:1")
+	f.auth.trustedDevices = store.NewTrustedDevicesStore(f.d)
+	const raw = "trusted-device-token-0123456789abcdef"
+	if _, err := f.auth.trustedDevices.Create(f.ctx, store.CreateTrustedDeviceParams{UserID: u.ID, TokenHash: store.HashTrustToken(raw), DeviceID: "d1", ExpiresAt: time.Now().Add(time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	state := f.login(f.ctx)
+	body, _ := json.Marshal(map[string]string{"assertion": f.sign(f.claims("contact:1", u.Email, state.Value))})
+	r := httptest.NewRequest(http.MethodPost, "/api/v1/auth/portal/callback", strings.NewReader(string(body))).WithContext(f.ctx)
+	r.AddCookie(state)
+	r.AddCookie(&http.Cookie{Name: DeviceTrustCookieName, Value: raw})
+	rec := httptest.NewRecorder()
+	f.ph.Callback(rec, r)
+	if !signedIn(rec) {
+		t.Fatalf("sign-in: %d %s", rec.Code, rec.Body)
+	}
+	eventually(t, "linked", func() bool { return f.link(u.ID) != nil })
+}
+
+const ssoUnlinked = "SSO unlinked"
+
+func (f *linkPGFixture) linkable(change string) *models.User {
+	f.t.Helper()
+	u := f.create("ana", "ana@example.test", true, false, true)
+	if change != ssoUnlinked {
+		f.bind(u, "contact:1")
+	} else {
+		if ok, err := f.users.LinkOidcIfUnlinked(f.ctx, u.ID, "sso-1", "oidc", nil); err != nil || !ok {
+			f.t.Fatalf("SSO bind: %v %v", ok, err)
+		}
+	}
+	return u
+}
+
+func (f *linkPGFixture) connect(u *models.User) <-chan *httptest.ResponseRecorder {
+	f.t.Helper()
+	ctx := as(f.ctx, u.ID, f.session(u.ID))
+	rec := httptest.NewRecorder()
+	f.h.CloudStart(rec, httptest.NewRequest(http.MethodPost, "/", strings.NewReader(startBilling)).WithContext(ctx))
+	if rec.Code != http.StatusOK {
+		f.t.Fatalf("start: %d %s", rec.Code, rec.Body)
+	}
+	c := rec.Result().Cookies()[0]
+	body, _ := json.Marshal(map[string]string{"assertion": f.sign(f.claims("contact:1", u.Email, c.Value))})
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		r := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(string(body))).WithContext(ctx)
+		r.AddCookie(c)
+		out := httptest.NewRecorder()
+		f.h.CloudComplete(out, r)
+		done <- out
+	}()
+	return done
 }
 
 func accountChanges(f *linkPGFixture, u *models.User) map[string]func() error {
@@ -200,6 +327,10 @@ func accountChanges(f *linkPGFixture, u *models.User) map[string]func() error {
 			_, err := f.users.ClearPortalLinkRevoking(ctx, u.ID, store.AccessRevocation{Sessions: true, MCP: mcp})
 			return err
 		},
+		ssoUnlinked: func() error {
+			_, err := f.users.ClearOidcLinkRevoking(ctx, u.ID, store.AccessRevocation{Sessions: true, TrustedDevices: true, MCP: mcp})
+			return err
+		},
 		"deleted": func() error { _, err := f.d.Exec(ctx, `DELETE FROM users WHERE id = $1`, u.ID); return err },
 	}
 }
@@ -208,28 +339,19 @@ func TestAccountChangeDuringTheExchangeSavesNothing(t *testing.T) {
 	probe := newLinkPGFixture(t)
 	for name := range accountChanges(probe, probe.boss) {
 		for _, via := range []string{"sign-in", "connect"} {
+			if name == ssoUnlinked && via == "sign-in" {
+				continue
+			}
 			t.Run(name+" during "+via, func(t *testing.T) {
 				f := newLinkPGFixture(t)
-				u := f.create("ana", "ana@example.test", true, false, true)
-				f.bind(u, "contact:1")
+				u := f.linkable(name)
 				release := f.portal.Hold("/oauth/token")
 				defer release()
-				done := make(chan *httptest.ResponseRecorder, 1)
+				var done <-chan *httptest.ResponseRecorder
 				if via == "sign-in" {
 					f.signIn(u, "contact:1")
 				} else {
-					ctx := as(f.ctx, u.ID, f.session(u.ID))
-					rec := httptest.NewRecorder()
-					f.h.CloudStart(rec, httptest.NewRequest(http.MethodPost, "/", strings.NewReader(startBilling)).WithContext(ctx))
-					c := rec.Result().Cookies()[0]
-					body, _ := json.Marshal(map[string]string{"assertion": f.sign(f.claims("contact:1", u.Email, c.Value))})
-					go func() {
-						r := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(string(body))).WithContext(ctx)
-						r.AddCookie(c)
-						out := httptest.NewRecorder()
-						f.h.CloudComplete(out, r)
-						done <- out
-					}()
+					done = f.connect(u)
 				}
 				eventually(t, "exchange started", func() bool { return f.portal.Count("/oauth/token") == 1 })
 				if err := accountChanges(f, u)[name](); err != nil {
@@ -255,9 +377,12 @@ func TestAccountChangeEndsAnExistingLink(t *testing.T) {
 	for name := range accountChanges(probe, probe.boss) {
 		t.Run(name, func(t *testing.T) {
 			f := newLinkPGFixture(t)
-			u := f.create("ana", "ana@example.test", true, false, true)
-			f.bind(u, "contact:1")
-			f.signIn(u, "contact:1")
+			u := f.linkable(name)
+			if name == ssoUnlinked {
+				<-f.connect(u)
+			} else {
+				f.signIn(u, "contact:1")
+			}
 			eventually(t, "linked", func() bool { return f.link(u.ID) != nil })
 			if err := accountChanges(f, u)[name](); err != nil {
 				t.Fatal(err)
