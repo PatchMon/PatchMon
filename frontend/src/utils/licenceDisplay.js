@@ -237,7 +237,7 @@ const REFUSED_FLAG_TEXT = {
 		"This server's clock has gone backwards. Correct it: PRO features may be off because of that too.",
 	bound_elsewhere: FLAG_TEXT.bound_elsewhere,
 	refresh_failing:
-		"The latest check with the licence service failed, so what this page says may be out of date.",
+		"Checks with the licence service are failing and this licence has not renewed for more than 7 days, so what this page says may be out of date.",
 };
 
 const REFRESH_ERROR_TEXT = {

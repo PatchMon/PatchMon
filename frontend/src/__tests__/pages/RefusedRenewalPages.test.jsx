@@ -354,7 +354,7 @@ describe.each([
 	(_name, extra, entitlements) => {
 		const CLOCK_FLAG = /This server's clock has gone backwards/;
 		const ELSEWHERE = "This licence is now in use on another server.";
-		const FAILED = /The latest check with the licence service failed/;
+		const FAILED = /Checks with the licence service are failing/;
 		const ALL = [
 			"refresh_failing",
 			"upgrade_required",
