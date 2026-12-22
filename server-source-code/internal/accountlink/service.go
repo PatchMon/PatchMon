@@ -100,11 +100,12 @@ type Config struct {
 	ProductVersion string
 	WeakKey        string
 	HTTP           *http.Client
+	Contexts       func() int
 }
 
-func ConfigFrom(cfg *config.Config, multiContext bool) Config {
+func ConfigFrom(cfg *config.Config, registry *hostctx.Registry) Config {
 	return Config{
-		Enabled: cfg.AccountLinkEnabled(), MultiContext: multiContext, HandoffReady: cfg.PortalHandoffConfigured(),
+		Enabled: cfg.AccountLinkEnabled(), MultiContext: registry != nil, Contexts: func() int { return len(registry.ListHosts()) }, HandoffReady: cfg.PortalHandoffConfigured(),
 		PortalOrigin: cfg.AccountLinkBaseURL(), ProductVersion: cfg.Version, WeakKey: util.WeakKeyWarning(),
 	}
 }
@@ -117,7 +118,7 @@ type Service struct {
 	enc     *util.Encryption
 	redis   *hostctx.RedisResolver
 	client  *client
-	proofs  *breaker
+	proofs  *breakers
 	flight  singleflight.Group
 	meta    metaCache
 	log     *slog.Logger
@@ -130,7 +131,7 @@ func NewService(cfg Config, st Store, lic Licence, audit Auditor, enc *util.Encr
 	}
 	return &Service{
 		cfg: cfg, store: st, licence: lic, audit: audit, enc: enc, redis: rdb,
-		client: newClient(cfg.PortalOrigin, cfg.ProductVersion, cfg.HTTP), proofs: newBreaker(), log: log, now: time.Now,
+		client: newClient(cfg.PortalOrigin, cfg.ProductVersion, cfg.HTTP, cfg.Contexts), proofs: newBreakers(nil), log: log, now: time.Now,
 	}
 }
 
@@ -156,7 +157,7 @@ func (s *Service) Unavailable(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if srv.Status != store.AccountLinkActive {
+	if !s.connected(srv) {
 		blocked, err := s.licence.ProofBlocked(ctx)
 		if err != nil || blocked != "" {
 			return blocked, err
@@ -268,6 +269,9 @@ func (s *Service) Status(ctx context.Context, v Viewer) (Status, error) {
 		return out, err
 	}
 	out.Server.Status = srv.Status
+	if srv.Status == store.AccountLinkActive && !s.connected(srv) {
+		out.Server.Status = store.AccountLinkReconnect
+	}
 	if srv.Company != "" && (v.Billing || v.Licence) {
 		out.Server.Company = &srv.Company
 	}
@@ -284,20 +288,20 @@ func (s *Service) Status(ctx context.Context, v Viewer) (Status, error) {
 	if link != nil {
 		out.Me.Status = store.AccountLinkReconnect
 		out.Me.As = &link.ContactEmail
-		if live(srv, link, s.now()) {
+		if s.live(srv, link) {
 			out.Me.Status = store.AccountLinkLinked
 			out.Me.Scopes = link.Scopes
 		}
 	}
-	if out.Available && v.Billing && (srv.Status == store.AccountLinkNone || srv.Status == store.AccountLinkReconnect) {
+	if out.Available && v.Billing && (out.Server.Status == store.AccountLinkNone || out.Server.Status == store.AccountLinkReconnect) {
 		_, _ = s.register(ctx, false, 0)
 	}
 	out.Me.CanConnect = out.Available && v.Billing && srv.Status != store.AccountLinkCopied && missesScope(s.enabledScopes(ctx), out.Me.Scopes)
 	return out, nil
 }
 
-func live(srv *store.AccountLinkServer, l *store.AccountLinkUser, now time.Time) bool {
-	return l.Status == store.AccountLinkLinked && srv.Status == store.AccountLinkActive && l.ClientID == srv.ClientID && now.Before(l.RefreshExpiresAt)
+func (s *Service) live(srv *store.AccountLinkServer, l *store.AccountLinkUser) bool {
+	return l.Status == store.AccountLinkLinked && s.connected(srv) && l.ClientID == srv.ClientID && s.now().Before(l.RefreshExpiresAt)
 }
 
 func missesScope(enabled, held []string) bool {

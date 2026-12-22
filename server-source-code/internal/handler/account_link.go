@@ -24,8 +24,6 @@ const (
 	accountLinkCookiePath = "/api/v1/account-link/cloud"
 	accountLinkStateTTL   = 20 * time.Minute
 	accountLinkEmailMax   = 254
-
-	auditEventAccountLinkRefused = "account_link_user_refused"
 )
 
 var accountLinkReturnPaths = map[string]bool{"/settings/billing": true, "/settings/support": true, "/settings/licence": true}
@@ -219,7 +217,7 @@ func (h *AccountLinkHandler) CloudStart(w http.ResponseWriter, r *http.Request) 
 }
 
 func (h *AccountLinkHandler) refuse(r *http.Request, userID, reason string) {
-	if err := h.audit.Record(r.Context(), newAuditEntry(r, auditEventAccountLinkRefused, userID, userID, false, map[string]any{"reason": reason})); err != nil {
+	if err := h.audit.Record(r.Context(), newAuditEntry(r, accountlink.EventUserRefused, userID, userID, false, map[string]any{"reason": reason})); err != nil {
 		h.warn(r.Context(), "account link audit not written", err)
 	}
 }
@@ -413,7 +411,7 @@ func (h *AccountLinkHandler) AfterSignIn(r *http.Request, user *models.User, ses
 		Assertion: assertion, IPAddress: requestClientIP(r), UserAgent: truncateForLog(r.UserAgent(), 512)}
 	role := user.Role
 	go func() {
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), accountlink.LinkLimit)
 		defer cancel()
 		defer func() {
 			if p := recover(); p != nil {

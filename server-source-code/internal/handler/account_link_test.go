@@ -241,7 +241,7 @@ func TestCloudCompleteIsTiedToUserAndSession(t *testing.T) {
 	if len(f.links.calls()) != 0 {
 		t.Error("something was linked")
 	}
-	if len(f.people.audits) == 0 || f.people.audits[0].Event != auditEventAccountLinkRefused {
+	if len(f.people.audits) == 0 || f.people.audits[0].Event != accountlink.EventUserRefused {
 		t.Errorf("audits %+v", f.people.audits)
 	}
 }

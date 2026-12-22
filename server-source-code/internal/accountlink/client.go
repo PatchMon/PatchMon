@@ -13,10 +13,12 @@ import (
 	"strings"
 	"time"
 
+	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/netguard"
 )
 
 const (
+	metaPath         = "/meta"
 	apiPath          = "/api/patchmon/v1"
 	contractVersion  = 1
 	callTimeout      = 10 * time.Second
@@ -66,17 +68,17 @@ type client struct {
 	base    string
 	version string
 	http    *http.Client
-	breaker *breaker
+	guard   *breakers
 }
 
-func newClient(origin, version string, hc *http.Client) *client {
+func newClient(origin, version string, hc *http.Client, contexts func() int) *client {
 	if hc == nil {
 		hc = netguard.GuardedClient(callTimeout)
 	}
 	c := *hc
 	c.Timeout = callTimeout
 	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	return &client{base: origin + apiPath, version: version, http: &c, breaker: newBreaker()}
+	return &client{base: origin + apiPath, version: version, http: &c, guard: newBreakers(contexts)}
 }
 
 type credential struct {
@@ -121,11 +123,12 @@ func (c *client) do(ctx context.Context, method, path string, auth authoriser, c
 	if auth != nil {
 		auth.apply(req)
 	}
-	if !c.breaker.allow() {
+	host, own := hostctx.TenantHostKey(ctx), path != metaPath
+	if !c.guard.allow(host, own) {
 		return ErrUnavailable
 	}
 	result, err := c.send(req, out)
-	c.breaker.done(result)
+	c.guard.done(host, own, result)
 	return err
 }
 
@@ -155,7 +158,7 @@ func (c *client) send(req *http.Request, out any) (outcome, error) {
 		if known && resp.StatusCode == http.StatusServiceUnavailable {
 			return outcomeAnswered, ae
 		}
-		return outcomeFailed, ErrUnavailable
+		return outcomeServerError, ErrUnavailable
 	}
 	return outcomeAnswered, ae
 }
@@ -202,7 +205,7 @@ type metaAnswer struct {
 
 func (c *client) meta(ctx context.Context) (metaAnswer, error) {
 	var out metaAnswer
-	err := c.get(ctx, "/meta", nil, &out)
+	err := c.get(ctx, metaPath, nil, &out)
 	return out, err
 }
 

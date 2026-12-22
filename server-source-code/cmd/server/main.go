@@ -156,7 +156,7 @@ func main() {
 		go licSvc.LoadEnvFile(hostctx.WithDB(ctx, db))
 	}
 
-	linkSvc := accountlink.NewService(accountlink.ConfigFrom(cfg, ctxRegistry != nil), store.NewAccountLinkStore(licDB), licSvc, store.NewAuditLogsStore(licDB), enc,
+	linkSvc := accountlink.NewService(accountlink.ConfigFrom(cfg, ctxRegistry), store.NewAccountLinkStore(licDB), licSvc, store.NewAuditLogsStore(licDB), enc,
 		&hostctx.RedisResolver{Default: rdb}, slog)
 	var linkWorker queue.AccountLinkWorker
 	if linkSvc.Enabled() && ctxRegistry != nil {

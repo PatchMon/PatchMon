@@ -12,7 +12,11 @@ import (
 
 const (
 	refreshMargin = time.Minute
-	linkLimit     = 15 * time.Second
+	accessMax     = time.Hour
+	refreshMax    = 365 * 24 * time.Hour
+
+	// LinkLimit is how long an assertion is held at most.
+	LinkLimit = 15 * time.Second
 )
 
 func unlinkedAudit(userID, grantID, reason string) store.AuditEntry {
@@ -86,13 +90,24 @@ func (s *Service) refresh(ctx context.Context, l *store.AccountLinkUser) (*perso
 	if err != nil {
 		return nil, s.endLink(ctx, l, "unreadable")
 	}
+	if err := s.heldBack(ctx, l.GrantID); err != nil {
+		return nil, err
+	}
+	denied := false
 	a, srv, err := asServer(ctx, s, func(ctx context.Context, srv *serverLink) (tokenAnswer, error) {
 		if srv.clientID != l.ClientID {
 			return tokenAnswer{}, ErrReconnect
 		}
-		return s.client.refresh(ctx, srv.credential, sent)
+		a, err := s.client.refresh(ctx, srv.credential, sent)
+		denied = hasCode(err, codeAccessDenied)
+		if err != nil {
+			s.holdBack(ctx, l.GrantID, err)
+		}
+		return a, err
 	})
 	switch {
+	case denied:
+		return nil, s.endLink(ctx, l, codeAccessDenied)
 	case errors.Is(err, ErrReconnect):
 		return nil, s.endLink(ctx, l, "server_changed")
 	case hasCode(err, codeInvalidGrant):
@@ -138,9 +153,13 @@ func (s *Service) sealTokens(install, userID string, a tokenAnswer) (store.Accou
 	}
 	now := s.now()
 	return store.AccountLinkTokens{
-		Scopes: strings.Fields(a.Scope), AccessTokenEnc: access, AccessExpiresAt: now.Add(time.Duration(a.ExpiresIn) * time.Second),
-		RefreshTokenEnc: refresh, RefreshExpiresAt: now.Add(time.Duration(a.RefreshExpiresIn) * time.Second),
+		Scopes: strings.Fields(a.Scope), AccessTokenEnc: access, AccessExpiresAt: now.Add(lifetime(a.ExpiresIn, accessMax)),
+		RefreshTokenEnc: refresh, RefreshExpiresAt: now.Add(lifetime(a.RefreshExpiresIn, refreshMax)),
 	}, nil
+}
+
+func lifetime(secs int64, most time.Duration) time.Duration {
+	return time.Duration(min(max(secs, 0), int64(most/time.Second))) * time.Second
 }
 
 // revokeGrant ends a grant nobody will hold, through the outbox when the portal does not answer.
@@ -173,7 +192,7 @@ type LinkRequest struct {
 
 // Link exchanges the assertion and saves the person link. Errors from the store say why nothing was saved; the new grant is then revoked.
 func (s *Service) Link(ctx context.Context, req LinkRequest) error {
-	limit := linkLimit
+	limit := LinkLimit
 	if d, ok := ctx.Deadline(); ok {
 		limit = min(limit, time.Until(d))
 	}
@@ -216,7 +235,7 @@ func (s *Service) Link(ctx context.Context, req LinkRequest) error {
 }
 
 func (s *Service) recordRefusal(ctx context.Context, e store.AuditEntry, reason string) {
-	e.Event, e.Success, e.Metadata = eventUserRefused, false, map[string]any{"reason": reason}
+	e.Event, e.Success, e.Metadata = EventUserRefused, false, map[string]any{"reason": reason}
 	if s.audit == nil {
 		return
 	}
@@ -238,7 +257,7 @@ func (s *Service) NeedsLink(ctx context.Context, userID string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if l == nil || !live(srv, l, s.now()) {
+	if l == nil || !s.live(srv, l) {
 		return true, nil
 	}
 	return missesScope(s.enabledScopes(ctx), slices.Clone(l.Scopes)), nil

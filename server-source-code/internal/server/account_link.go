@@ -18,6 +18,6 @@ func mountAccountLink(r chi.Router, h *handler.AccountLinkHandler, rdb *hostctx.
 		r.Use(middleware.RequirePermission("can_manage_billing", permissions))
 		r.With(middleware.RequireSameOrigin, middleware.RateLimitPerUser(rdb, "account-link-start", 10, 15*time.Minute)).Post("/account-link/cloud/start", h.CloudStart)
 		r.With(middleware.RequireSameOrigin, middleware.RateLimitPerUser(rdb, "account-link-complete", 20, 15*time.Minute)).Post("/account-link/cloud/complete", h.CloudComplete)
-		r.Get("/account-link/billing", h.Billing)
+		r.With(middleware.RateLimitPerUser(rdb, "account-link-billing", 60, time.Minute)).Get("/account-link/billing", h.Billing)
 	})
 }

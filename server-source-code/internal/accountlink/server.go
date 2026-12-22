@@ -16,12 +16,18 @@ const (
 	eventServerCopied    = "account_link_server_copy_detected"
 	eventUserLinked      = "account_link_user_linked"
 	eventUserUnlinked    = "account_link_user_unlinked"
-	eventUserRefused     = "account_link_user_refused"
 	eventBillingViewed   = "account_link_billing_viewed"
+
+	EventUserRefused = "account_link_user_refused"
 )
 
 func (s *Service) checkCopied(ctx context.Context) (bool, error) {
 	return s.store.CheckCluster(ctx, s.licence.ClusterIdentifier(ctx), store.AuditEntry{Event: eventServerCopied, Success: true})
+}
+
+// connected reports whether the stored credential belongs to the configured portal; another portal's is never sent anywhere.
+func (s *Service) connected(srv *store.AccountLinkServer) bool {
+	return srv.Status == store.AccountLinkActive && srv.PortalOrigin == s.cfg.PortalOrigin
 }
 
 type serverLink struct {
@@ -39,7 +45,7 @@ func (s *Service) stored(ctx context.Context) (*serverLink, *store.AccountLinkSe
 		return nil, nil, ErrCopied
 	}
 	srv, err := s.store.Server(ctx)
-	if err != nil || srv.Status != store.AccountLinkActive {
+	if err != nil || !s.connected(srv) {
 		return nil, srv, err
 	}
 	install, err := s.licence.InstallID(ctx)
@@ -135,17 +141,18 @@ func (s *Service) registerNow(ctx context.Context, revision int64) (*serverLink,
 }
 
 func (s *Service) proof(ctx context.Context) (string, error) {
-	if !s.proofs.allow() {
+	host := hostctx.TenantHostKey(ctx)
+	if !s.proofs.allow(host, true) {
 		return "", license.ErrProofUnavailable
 	}
 	p, err := s.licence.InstallProof(ctx)
 	switch {
 	case errors.Is(err, license.ErrProofUnavailable):
-		s.proofs.done(outcomeFailed)
+		s.proofs.done(host, true, outcomeServerError)
 	case errors.Is(err, context.Canceled):
-		s.proofs.done(outcomeIgnored)
+		s.proofs.done(host, true, outcomeIgnored)
 	default:
-		s.proofs.done(outcomeAnswered)
+		s.proofs.done(host, true, outcomeAnswered)
 	}
 	return p, err
 }

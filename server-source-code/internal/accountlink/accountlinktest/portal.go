@@ -34,6 +34,8 @@ type Portal struct {
 	failTimes  map[string]int
 	hang       map[string]chan struct{}
 	metaBody   string
+	slow       func(*http.Request) bool
+	retryAfter int
 }
 
 func New(t testing.TB) *Portal {
@@ -120,6 +122,27 @@ func (p *Portal) SetMeta(body string) {
 	p.metaBody = body
 }
 
+// Stall makes the calls that match wait until the caller gives up.
+func (p *Portal) Stall(match func(*http.Request) bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.slow = match
+}
+
+// AskToWait puts retry_after in every refusal.
+func (p *Portal) AskToWait(seconds int) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.retryAfter = seconds
+}
+
+// AccessToken is the token a grant holds now.
+func (p *Portal) AccessToken(grantID string) string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.grants[grantID].access
+}
+
 func (p *Portal) URL() string { return p.srv.URL }
 
 func (p *Portal) Client() *http.Client { return p.srv.Client() }
@@ -150,8 +173,12 @@ func (p *Portal) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	p.mu.Lock()
 	p.calls[path]++
-	hang := p.hang[path]
+	hang, slow := p.hang[path], p.slow
 	p.mu.Unlock()
+	if slow != nil && slow(r) {
+		<-r.Context().Done()
+		return
+	}
 	if hang != nil {
 		select {
 		case <-hang:
@@ -163,7 +190,8 @@ func (p *Portal) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer p.mu.Unlock()
 	if p.failTimes[path] != 0 {
 		p.failTimes[path]--
-		refuseWith(w, p.failStatus[path], p.fail[path], "")
+		w.WriteHeader(p.failStatus[path])
+		_, _ = fmt.Fprintf(w, `{"error":%q,"error_description":"for engineers","retry_after":%d}`, p.fail[path], p.retryAfter)
 		return
 	}
 	switch path {

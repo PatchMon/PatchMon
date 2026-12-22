@@ -1046,7 +1046,7 @@ type Querier interface {
 	SaveCalendarBuildState(ctx context.Context, arg SaveCalendarBuildStateParams) error
 	SaveVulnFeedState(ctx context.Context, arg SaveVulnFeedStateParams) error
 	SeatHeldByDeletedMachine(ctx context.Context, machineKey string) (bool, error)
-	SetAccountLinkClusterIfUnset(ctx context.Context, clusterID string) error
+	SetAccountLinkCluster(ctx context.Context, clusterID string) error
 	SetAccountLinkServerCopied(ctx context.Context, arg SetAccountLinkServerCopiedParams) (int64, error)
 	SetAccountLinkServerReconnect(ctx context.Context, arg SetAccountLinkServerReconnectParams) (int64, error)
 	SetAccountLinkUserReconnect(ctx context.Context, arg SetAccountLinkUserReconnectParams) (int64, error)

@@ -30,6 +30,7 @@ type memContext struct {
 	errCode string
 	saveErr error
 	purged  int
+	retryAt time.Time
 }
 
 type memStore struct {
@@ -63,7 +64,7 @@ func (m *memStore) SaveRegistration(ctx context.Context, rev int64, reg store.Ac
 			return store.ErrAccountLinkChanged
 		}
 		c.server = store.AccountLinkServer{Revision: rev + 1, Status: store.AccountLinkActive, ClientID: reg.ClientID, ClientSecretEnc: reg.ClientSecretEnc,
-			Company: reg.Company, ClusterID: reg.ClusterID, ProofDueAt: reg.ProofDueAt}
+			PortalOrigin: reg.PortalOrigin, Company: reg.Company, ClusterID: reg.ClusterID}
 		for _, l := range c.links {
 			if l.ClientID != reg.ClientID {
 				l.Status, l.AccountLinkTokens = store.AccountLinkReconnect, store.AccountLinkTokens{}
@@ -97,8 +98,11 @@ func (m *memStore) SetServerReconnect(ctx context.Context, id, code string, audi
 func (m *memStore) CheckCluster(ctx context.Context, current string, audit store.AuditEntry) (copied bool, err error) {
 	err = m.with(ctx, func(c *memContext) error {
 		s := &c.server
+		if s.Status != store.AccountLinkCopied && s.ClientID == "" && current != "" {
+			s.ClusterID = current
+		}
 		if s.Status != store.AccountLinkCopied && current != "" && s.ClusterID != "" && s.ClusterID != current {
-			s.Status, s.ClientSecretEnc = store.AccountLinkCopied, ""
+			s.Status, s.ClientID, s.ClientSecretEnc = store.AccountLinkCopied, "", ""
 			clear(c.links)
 			c.outbox = nil
 			c.audits = append(c.audits, audit)
@@ -182,8 +186,9 @@ func (m *memStore) DueRevocations(ctx context.Context, limit int32) (out []store
 	return
 }
 
-func (m *memStore) RetryRevocation(ctx context.Context, id int64, _ time.Time) error {
+func (m *memStore) RetryRevocation(ctx context.Context, id int64, next time.Time) error {
 	return m.with(ctx, func(c *memContext) error {
+		c.retryAt = next
 		for i := range c.outbox {
 			if c.outbox[i].ID == id {
 				c.outbox[i].Attempts++
@@ -284,7 +289,7 @@ func newFixture(t *testing.T) *fixture {
 }
 
 func (f *fixture) process(rdb *redis.Client) *Service {
-	return NewService(Config{Enabled: true, MultiContext: true, HandoffReady: true, PortalOrigin: f.portal.URL(), ProductVersion: "2.2.0", HTTP: f.portal.Client()},
+	return NewService(Config{Enabled: true, MultiContext: true, HandoffReady: true, PortalOrigin: f.portal.URL(), ProductVersion: "2.2.0", HTTP: f.portal.Client(), Contexts: func() int { return 2 }},
 		f.st, f.lic, f.st, testEnc(f.t, strings.Repeat("k", 40)), &hostctx.RedisResolver{Default: rdb}, nil)
 }
 
