@@ -98,7 +98,7 @@ func TestAdminTfaResetDeletesCalendarFeeds(t *testing.T) {
 	if _, err := d.Exec(ctx, `INSERT INTO calendar_feeds (id, user_id, name, secret_hash) VALUES ($1, $2, 'Ops', '\x00')`, uuid.NewString(), u.ID); err != nil {
 		t.Fatal(err)
 	}
-	reset, _, err := s.AdminResetTfa(ctx, u.ID, nil, AuditEntry{ActorUserID: admin.ID, IPAddress: "192.0.2.7", Event: "tfa_reset_by_admin", TargetUserID: u.ID})
+	reset, _, err := s.AdminResetTfa(ctx, u.ID, nil, nil, AuditEntry{ActorUserID: admin.ID, IPAddress: "192.0.2.7", Event: "tfa_reset_by_admin", TargetUserID: u.ID})
 	if err != nil || !reset {
 		t.Fatalf("reset = %v %v", reset, err)
 	}

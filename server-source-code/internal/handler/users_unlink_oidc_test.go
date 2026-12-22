@@ -55,9 +55,17 @@ func TestUnlinkOidcAgainstPostgres(t *testing.T) {
 		h.UnlinkOidc(rec, httptest.NewRequest(http.MethodPost, "/", nil).WithContext(reqCtx))
 		return rec.Code
 	}
+	callers := map[string]string{}
 	unlink := func(userID, callerRole string) int {
 		t.Helper()
-		return unlinkAs(userID, callerRole, "caller")
+		if callers[callerRole] == "" {
+			c := &models.User{ID: uuid.NewString(), Username: "caller" + uuid.NewString()[:12], Email: "caller-" + uuid.NewString()[:8] + "@example.com", Role: callerRole, IsActive: true}
+			if err := users.Create(ctx, c); err != nil {
+				t.Fatal(err)
+			}
+			callers[callerRole] = c.ID
+		}
+		return unlinkAs(userID, callerRole, callers[callerRole])
 	}
 	auditRows := func(targetID string) string {
 		t.Helper()

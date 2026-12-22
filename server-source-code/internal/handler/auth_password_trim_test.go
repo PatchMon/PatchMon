@@ -13,6 +13,7 @@ import (
 	"golang.org/x/crypto/bcrypt"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtest"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 )
@@ -67,13 +68,17 @@ func TestAdminSetPasswordsAreTrimmed(t *testing.T) {
 	d := pgtest.OpenEmpty(t)
 	users := store.NewUsersStore(d)
 	uh := &UsersHandler{users: users, sessions: store.NewSessionsStore(d), permissions: store.NewPermissionsStore(d)}
+	boss := &models.User{Username: "trim_boss", Email: "trim_boss@ex.test", Role: "superadmin", IsActive: true}
+	if err := users.Create(context.Background(), boss); err != nil {
+		t.Fatal(err)
+	}
 	call := func(h http.HandlerFunc, path, userID, body string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
 		rctx := chi.NewRouteContext()
 		rctx.URLParams.Add("userId", userID)
 		c := context.WithValue(req.Context(), chi.RouteCtxKey, rctx)
 		c = context.WithValue(c, middleware.UserRoleKey, "superadmin")
-		c = context.WithValue(c, middleware.UserIDKey, "someone-else")
+		c = context.WithValue(c, middleware.UserIDKey, boss.ID)
 		rec := httptest.NewRecorder()
 		h(rec, req.WithContext(c))
 		return rec

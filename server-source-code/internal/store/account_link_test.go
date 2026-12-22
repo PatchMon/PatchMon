@@ -170,7 +170,7 @@ func TestAccountLinkUsersTriggerEndsTheLink(t *testing.T) {
 		}, false},
 		"2FA reset by admin": {func(f *linkFixture) error {
 			f.exec(`UPDATE users SET tfa_enabled=true WHERE id=$1`, f.user.ID)
-			reset, _, err := f.users.AdminResetTfa(ctx, f.user.ID, nil, AuditEntry{Event: "tfa_reset", Success: true})
+			reset, _, err := f.users.AdminResetTfa(ctx, f.user.ID, nil, nil, AuditEntry{Event: "tfa_reset", Success: true})
 			if err == nil && !reset {
 				return errors.New("2FA was not reset")
 			}

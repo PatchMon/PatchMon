@@ -97,6 +97,42 @@ type CallerExpect struct {
 	StillAuthorised func(RoleCheck) bool
 }
 
+// AdminAct is an administrator's action on another user, checked again under the lock that writes it.
+type AdminAct struct {
+	Expect AdminEditExpect
+	Caller CallerExpect
+	// SameTarget, when set, reports whether the target is still as it was when the action was allowed.
+	SameTarget func(*models.User) bool
+}
+
+func (a *AdminAct) lock(ctx context.Context, q *db.Queries, id string) error {
+	target, err := lockExpected(ctx, q, id, a.Expect, a.Caller, "")
+	if err != nil {
+		return err
+	}
+	if u := dbUserToModel(target); a.SameTarget != nil && !a.SameTarget(&u) {
+		return ErrUserChanged
+	}
+	return nil
+}
+
+// CreateByAdmin creates a user while the caller may still give them that role.
+func (s *UsersStore) CreateByAdmin(ctx context.Context, u *models.User, caller CallerExpect) error {
+	return s.inAdminTx(ctx, func(q *db.Queries) error {
+		if err := lockCaller(ctx, q, caller, "", u.Role); err != nil {
+			return err
+		}
+		granted, err := rolePermissionsForShare(ctx, q, u.Role)
+		if err != nil {
+			return err
+		}
+		if granted == nil {
+			return ErrCallerChanged
+		}
+		return q.CreateUser(ctx, userParams(u))
+	})
+}
+
 // RoleCheck is the role permissions read under the user lock; a nil pointer means the role has no row.
 type RoleCheck struct {
 	Caller     *models.RolePermission
@@ -429,38 +465,48 @@ func lockExpected(ctx context.Context, q *db.Queries, id string, expect AdminEdi
 	if target.Role != expect.Role || target.IsActive != expect.IsActive {
 		return db.User{}, ErrUserChanged
 	}
+	if err := lockCaller(ctx, q, caller, target.Role, newRole); err != nil {
+		return db.User{}, err
+	}
+	return target, nil
+}
+
+// lockCaller returns ErrCallerChanged unless the caller is still active in their role and still authorised. An empty targetRole means nobody is acted on yet.
+func lockCaller(ctx context.Context, q *db.Queries, caller CallerExpect, targetRole, newRole string) error {
 	c, err := q.GetUserRoleForShare(ctx, caller.ID)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return db.User{}, ErrCallerChanged
+		return ErrCallerChanged
 	}
 	if err != nil {
-		return db.User{}, err
+		return err
 	}
 	if !c.IsActive || c.Role != caller.Role {
-		return db.User{}, ErrCallerChanged
+		return ErrCallerChanged
 	}
 	if caller.Role == "superadmin" || caller.StillAuthorised == nil {
-		return target, nil
+		return nil
 	}
-	check := RoleCheck{TargetRole: target.Role, NewRole: newRole}
+	check := RoleCheck{TargetRole: targetRole, NewRole: newRole}
 	if check.Caller, err = rolePermissionsForShare(ctx, q, caller.Role); err != nil {
-		return db.User{}, err
+		return err
 	}
 	if check.Caller == nil {
-		return db.User{}, ErrCallerChanged
+		return ErrCallerChanged
 	}
-	if check.Target, err = rolePermissionsForShare(ctx, q, target.Role); err != nil {
-		return db.User{}, err
+	if targetRole != "" {
+		if check.Target, err = rolePermissionsForShare(ctx, q, targetRole); err != nil {
+			return err
+		}
 	}
 	if newRole != "" {
 		if check.New, err = rolePermissionsForShare(ctx, q, newRole); err != nil {
-			return db.User{}, err
+			return err
 		}
 	}
 	if !caller.StillAuthorised(check) {
-		return db.User{}, ErrCallerChanged
+		return ErrCallerChanged
 	}
-	return target, nil
+	return nil
 }
 
 func rolePermissionsForShare(ctx context.Context, q *db.Queries, role string) (*models.RolePermission, error) {

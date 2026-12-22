@@ -312,7 +312,7 @@ func accountChanges(f *linkPGFixture, u *models.User) map[string]func() error {
 			if _, err := f.d.Exec(ctx, `UPDATE users SET tfa_enabled = true WHERE id = $1`, u.ID); err != nil {
 				return err
 			}
-			reset, _, err := f.users.AdminResetTfa(ctx, u.ID, nil, store.AuditEntry{Event: "tfa_reset", ActorUserID: f.boss.ID, Success: true})
+			reset, _, err := f.users.AdminResetTfa(ctx, u.ID, nil, nil, store.AuditEntry{Event: "tfa_reset", ActorUserID: f.boss.ID, Success: true})
 			if err == nil && !reset {
 				err = errors.New("nothing was reset")
 			}

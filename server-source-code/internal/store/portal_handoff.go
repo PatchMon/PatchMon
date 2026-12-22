@@ -136,12 +136,20 @@ func (s *SettingsStore) UpdateOidcKeepingWayIn(ctx context.Context, settings *mo
 }
 
 // ReopenPortalRelink restarts an unlinked user's relink window; it matches nothing once the user is bound again.
-func (s *UsersStore) ReopenPortalRelink(ctx context.Context, userID string) (time.Time, error) {
-	ts, err := s.db.DB(ctx).Queries.ReopenUserPortalRelink(ctx, db.ReopenUserPortalRelinkParams{ID: userID, AllowSeconds: int32(PortalRelinkAllowance / time.Second)})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return time.Time{}, ErrPortalNotLinked
-	}
-	return ts.Time, err
+func (s *UsersStore) ReopenPortalRelink(ctx context.Context, userID string, by AdminAct) (time.Time, error) {
+	var until time.Time
+	err := s.inAdminTx(ctx, func(q *db.Queries) error {
+		if err := by.lock(ctx, q, userID); err != nil {
+			return err
+		}
+		ts, err := q.ReopenUserPortalRelink(ctx, db.ReopenUserPortalRelinkParams{ID: userID, AllowSeconds: int32(PortalRelinkAllowance / time.Second)})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrPortalNotLinked
+		}
+		until = ts.Time
+		return err
+	})
+	return until, err
 }
 
 func portalLinkError(err error) error {

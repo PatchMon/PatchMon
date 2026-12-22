@@ -427,7 +427,7 @@ func (s *UsersStore) SetNewsletterSubscribed(ctx context.Context, userID string)
 // AdminResetTfa clears TFA, flags local accounts for re-enrolment, revokes sessions and trusted
 // devices, optionally sets a temporary password, and writes the audit row in one transaction.
 // reset is false, changing nothing, when TFA was off.
-func (s *UsersStore) AdminResetTfa(ctx context.Context, userID string, tempPasswordHash *string, audit AuditEntry) (reset, enrolmentRequired bool, err error) {
+func (s *UsersStore) AdminResetTfa(ctx context.Context, userID string, by *AdminAct, tempPasswordHash *string, audit AuditEntry) (reset, enrolmentRequired bool, err error) {
 	d := s.db.DB(ctx)
 	tx, err := d.Begin(ctx)
 	if err != nil {
@@ -436,8 +436,18 @@ func (s *UsersStore) AdminResetTfa(ctx context.Context, userID string, tempPassw
 	defer func() { _ = tx.Rollback(ctx) }()
 
 	q := d.Queries.WithTx(tx)
+	if by != nil {
+		if err := q.LockAdminSet(ctx); err != nil {
+			return false, false, err
+		}
+	}
 	if err := q.LockCalendarFeedsForUser(ctx, userID); err != nil {
 		return false, false, err
+	}
+	if by != nil {
+		if err := by.lock(ctx, q, userID); err != nil {
+			return false, false, err
+		}
 	}
 	if err := q.LockUserForRevocation(ctx, userID); err != nil {
 		return false, false, err
