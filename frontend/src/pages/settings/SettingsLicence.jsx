@@ -1,4 +1,8 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+	useIsMutating,
+	useMutation,
+	useQueryClient,
+} from "@tanstack/react-query";
 import {
 	AlertTriangle,
 	Check,
@@ -13,17 +17,23 @@ import {
 	X,
 } from "lucide-react";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
-import { useLocation, useNavigate } from "react-router-dom";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 import CountUp from "../../components/glass/CountUp";
 import PageHeader, {
 	HeaderIconButton,
 } from "../../components/layout/PageHeader";
+import {
+	LicencePageError,
+	LicencePageLoading,
+} from "../../components/licence/LicencePageState";
 import PlanComparison, {
 	currentPlan,
 	LOOKUPS_POOL,
 	planCells,
 	planUsage,
 } from "../../components/licence/PlanComparison";
+import PortalButton from "../../components/licence/PortalButton";
+import PurchaseWait from "../../components/licence/PurchaseWait";
 import ModalPortal from "../../components/ui/ModalPortal";
 import SegmentedControl from "../../components/ui/SegmentedControl";
 import StatPill, { statPillGridClass } from "../../components/ui/StatPill";
@@ -34,17 +44,20 @@ import { useAuth } from "../../contexts/AuthContext";
 import { useConfirm } from "../../contexts/ConfirmContext";
 import { useSettings } from "../../contexts/SettingsContext";
 import { useToast } from "../../contexts/ToastContext";
+import { useLicenceAccount } from "../../hooks/useLicenceAccount";
+import { usePurchaseWait } from "../../hooks/usePurchaseWait";
+import { licenseEntitlementsQuery } from "../../queries/pageQueries";
+import { formatRelativeTime, licenseAPI } from "../../utils/api";
 import {
-	licenseEntitlementsQuery,
-	licenseStatusQuery,
-} from "../../queries/pageQueries";
-import { billingAPI, formatRelativeTime, licenseAPI } from "../../utils/api";
-import { licenceLabel } from "../../utils/edition";
+	COMMUNITY_OFFER_TEXT,
+	COMMUNITY_OFFER_TITLE,
+} from "../../utils/communityOffer";
+import { editionBadge, licenceLabel } from "../../utils/edition";
 import { clearLicenceClaim } from "../../utils/licenceClaimHandoff";
 import {
 	installUsage,
 	licenceManageURL,
-	clientPortalURL as portalURLFrom,
+	portalBaseURL,
 	SIGNUP_STATE_KEY,
 	startSignup,
 	takeSignupFromWizard,
@@ -62,6 +75,8 @@ import {
 	FLAG_TEXT,
 	flagText,
 	formatLicenceDate,
+	isInactiveState,
+	isUsableState,
 	licenceLabelClass,
 	limitValueText,
 	moduleSourceText,
@@ -72,11 +87,15 @@ import {
 	sourceLabel,
 	statusBadge,
 	statusSummary,
-	supportTierText,
 	usageText,
 	visibleLimits,
 } from "../../utils/licenceDisplay";
-import { LICENSE_QUERY_KEY, licenseErrorMessage } from "../../utils/license";
+import {
+	LICENSE_QUERY_KEY,
+	LICENSE_REFRESH_KEY,
+	licenseErrorMessage,
+} from "../../utils/license";
+import { supportAccess } from "../../utils/supportAccess";
 
 export const MAX_LICENCE_FILE_BYTES = 16 * 1024;
 
@@ -273,14 +292,28 @@ const Notice = ({ tone = "warning", children }) => {
 	);
 };
 
-const StatusDetails = ({ status, withLabel = false, withExtras = false }) => {
+const StatusDetails = ({
+	status,
+	cloud,
+	withLabel = false,
+	withExtras = false,
+}) => {
 	const licence = status.licence;
 	const summary = statusSummary(status);
 	const community = licence?.plan === "community";
 	const displayLabel = licence ? licenceLabel(licence.label, licence.plan) : "";
 	const termEnd = community ? null : formatLicenceDate(licence?.term_end);
 	const documentEnd = formatLicenceDate(licence?.expires);
-	const supportText = licence ? supportTierText(status.support_tier) : null;
+	const supportText = licence
+		? supportAccess(
+				{
+					cloud,
+					trial: status.trial,
+					plan: isUsableState(status.state) ? licence.plan : undefined,
+				},
+				status.support_tier,
+			).text
+		: null;
 	const lastChecked = status.online?.last_ok;
 	const planLine = licence
 		? [licence.plan && `${licence.plan} plan`, licence.customer]
@@ -356,7 +389,7 @@ const StatusDetails = ({ status, withLabel = false, withExtras = false }) => {
 	);
 };
 
-const StatusCard = ({ status, onRelease, releasing }) => {
+const StatusCard = ({ status, cloud, onRelease, releasing }) => {
 	const toast = useToast();
 	const [copied, setCopied] = useState(false);
 	const badge = statusBadge(status);
@@ -388,7 +421,7 @@ const StatusCard = ({ status, onRelease, releasing }) => {
 				{mode && <span className="badge-primary">{mode}</span>}
 			</div>
 
-			<StatusDetails status={status} withLabel />
+			<StatusDetails status={status} cloud={cloud} withLabel />
 
 			{flags
 				.filter((flag) => FLAG_TEXT[flag])
@@ -551,12 +584,24 @@ const StatusCard = ({ status, onRelease, releasing }) => {
 
 const TABLE_LIMITS = ["pmvas", "pmvas_scans_day", "pmvas_live"];
 
-const StatusBar = ({ status, onApply, canApply, onBuy, portalBase }) => {
+const StatusBar = ({
+	status,
+	cloud,
+	onApply,
+	canApply,
+	onBuy,
+	portalBase,
+	lapsed,
+	renewLink,
+	onRenew,
+}) => {
 	const toast = useToast();
 	const [copied, setCopied] = useState(false);
 	const badge = statusBadge(status);
 	const licence = status.licence;
-	const licensed = status.state !== "unlicensed" && Boolean(licence);
+	const licensed =
+		isInactiveState(status.state) ||
+		(status.state !== "unlicensed" && Boolean(licence));
 	const flags = status.flags ?? [];
 	const mode = sourceLabel(status.source, licence?.mode);
 	const installId = status.install?.install_id;
@@ -631,7 +676,12 @@ const StatusBar = ({ status, onApply, canApply, onBuy, portalBase }) => {
 							Apply licence
 						</button>
 					)}
-					{licensed ? (
+					{lapsed === "paid" && (
+						<PortalButton href={renewLink} onClick={onRenew} primary>
+							Pay or renew
+						</PortalButton>
+					)}
+					{licensed && (
 						<a
 							href={portalBase}
 							target="_blank"
@@ -640,20 +690,21 @@ const StatusBar = ({ status, onApply, canApply, onBuy, portalBase }) => {
 						>
 							Manage in portal
 						</a>
-					) : (
+					)}
+					{(!licensed || lapsed === "trial") && (
 						<button
 							type="button"
 							onClick={onBuy}
 							disabled={!installId}
 							className="btn-primary min-h-[44px] disabled:opacity-50 disabled:cursor-not-allowed"
 						>
-							Buy licence
+							Buy PRO
 						</button>
 					)}
 				</div>
 			</div>
 
-			<StatusDetails status={status} withExtras />
+			<StatusDetails status={status} cloud={cloud} withExtras />
 
 			{pillLimits.length > 0 && (
 				<div className={statPillGridClass(pillLimits.length)}>
@@ -1168,6 +1219,76 @@ const ModulesCard = ({ modules }) => (
 	</div>
 );
 
+const CommunityOfferCard = ({ children }) => (
+	<div className="card p-4 sm:p-6 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+		<div className="min-w-0">
+			<SectionTitle>{COMMUNITY_OFFER_TITLE}</SectionTitle>
+			<p className="text-sm text-secondary-700 dark:text-secondary-200">
+				{COMMUNITY_OFFER_TEXT}
+			</p>
+		</div>
+		<div className="flex-shrink-0">{children}</div>
+	</div>
+);
+
+const CLOUD_FREE_HOSTS = 10;
+
+const PacksCard = ({ hosts, href, onBuy }) => (
+	<div className="card p-4 sm:p-6 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+		<p className="text-sm text-secondary-700 dark:text-secondary-200">
+			Your plan includes {hosts} hosts. Add packs to cover more.
+		</p>
+		<PortalButton href={href} onClick={onBuy} primary>
+			Add packs
+		</PortalButton>
+	</div>
+);
+
+const CloudPlan = ({ account, wait, canAddPacks }) => {
+	const { entitlements, entitlementsQuery } = account;
+	if (!entitlements && entitlementsQuery.error) {
+		return (
+			<LicencePageError
+				title="Error loading licence"
+				message={licenseErrorMessage(
+					entitlementsQuery.error,
+					"Your plan could not be loaded.",
+				)}
+				onRetry={() => entitlementsQuery.refetch()}
+			/>
+		);
+	}
+	if (!entitlements) return <LicencePageLoading />;
+	return (
+		<div className="flex flex-col gap-6">
+			<PurchaseWait wait={wait} />
+			<div className="card p-4 sm:p-6 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+				<div className="min-w-0">
+					<SectionTitle>{editionBadge(entitlements).label}</SectionTitle>
+					<p className="text-sm text-secondary-700 dark:text-secondary-200">
+						Your licence is managed by PatchMon Cloud.
+					</p>
+				</div>
+				{account.canManageBilling && (
+					<Link
+						to="/settings/billing"
+						className="btn-outline min-h-[44px] w-fit"
+					>
+						Open Billing
+					</Link>
+				)}
+			</div>
+			{canAddPacks && (
+				<PacksCard
+					hosts={CLOUD_FREE_HOSTS}
+					href={account.linkTo("addPacks")}
+					onBuy={wait.start}
+				/>
+			)}
+		</div>
+	);
+};
+
 const SettingsLicence = () => {
 	const queryClient = useQueryClient();
 	const toast = useToast();
@@ -1175,15 +1296,14 @@ const SettingsLicence = () => {
 	const { hasPermission } = useAuth();
 	const { settings: publicSettings } = useSettings();
 	const canManageLicence = hasPermission("can_manage_license");
-	const canManageBilling =
-		publicSettings?.admin_mode === true && hasPermission("can_manage_billing");
-	const {
-		data: status,
-		isLoading,
-		error,
-		refetch,
-	} = useQuery({ ...licenseStatusQuery, enabled: canManageLicence });
-	const { data: entitlements } = useQuery(licenseEntitlementsQuery);
+	const account = useLicenceAccount();
+	const wait = usePurchaseWait();
+	const { status, entitlements } = account;
+	const { isLoading, error, refetch } = account.statusQuery;
+	const canAddCloudPacks =
+		account.cloud &&
+		entitlements?.plan === "cloud_free" &&
+		publicSettings?.billing_portal === true;
 	const location = useLocation();
 	const navigate = useNavigate();
 	const [urlClaim] = useState(() => claimFromHash(location.hash));
@@ -1214,19 +1334,8 @@ const SettingsLicence = () => {
 		}
 	}, [statusState, statusLicenceID, cachedState, cachedLicenceID, queryClient]);
 
-	const paymentPortal = useMutation({
-		mutationFn: () => billingAPI.createPortalSession().then((res) => res.data),
-		onSuccess: (data) => {
-			if (typeof data?.url === "string" && data.url.startsWith("https://")) {
-				window.location.assign(data.url);
-				return;
-			}
-			toast.error("The payment portal could not be opened.");
-		},
-		onError: () => toast.error("The payment portal could not be opened."),
-	});
-
 	const refresh = useMutation({
+		mutationKey: LICENSE_REFRESH_KEY,
 		mutationFn: () => licenseAPI.refresh(),
 		onSuccess: () => {
 			toast.success("Licence refreshed");
@@ -1235,6 +1344,8 @@ const SettingsLicence = () => {
 		onError: (err) =>
 			toast.error(licenseErrorMessage(err, "Could not refresh the licence")),
 	});
+
+	const refreshing = useIsMutating({ mutationKey: LICENSE_REFRESH_KEY }) > 0;
 
 	const release = useMutation({
 		mutationFn: (localOnly) => licenseAPI.release(localOnly),
@@ -1317,84 +1428,26 @@ const SettingsLicence = () => {
 		}
 	};
 
-	const billingInPortal = publicSettings?.billing_portal === true;
-	const clientPortalURL = portalURLFrom(publicSettings);
-	const portalBase = clientPortalURL.replace(/\/+$/, "");
-
-	const billingCards = canManageBilling && (
-		<>
-			{!billingInPortal && (
-				<div className="card p-4 sm:p-6 flex flex-col gap-2 text-sm text-secondary-700 dark:text-secondary-200 sm:flex-row sm:items-center sm:justify-between">
-					<p>Your payment details are held by our payment provider.</p>
-					<button
-						type="button"
-						onClick={() => paymentPortal.mutate()}
-						disabled={paymentPortal.isPending}
-						className="btn-outline min-h-[44px] w-fit inline-flex items-center gap-2"
-					>
-						{paymentPortal.isPending && (
-							<RefreshCw className="h-4 w-4 animate-spin" />
-						)}
-						Manage payment details
-					</button>
-				</div>
-			)}
-
-			{billingInPortal && (
-				<div className="card p-4 sm:p-6 flex flex-col gap-2 text-sm text-secondary-700 dark:text-secondary-200 sm:flex-row sm:items-center sm:justify-between">
-					<p>
-						Your billing and licence are managed in the PatchMon client portal.
-					</p>
-					<a
-						href={clientPortalURL}
-						target="_blank"
-						rel="noopener noreferrer"
-						className="btn-outline min-h-[44px] w-fit"
-					>
-						Manage billing and licence
-					</a>
-				</div>
-			)}
-		</>
-	);
+	const portalBase = portalBaseURL(publicSettings);
 
 	if (!canManageLicence) {
-		return <div className="flex flex-col gap-6">{billingCards}</div>;
-	}
-
-	if (isLoading) {
 		return (
-			<div className="page-fallback-delayed flex items-center justify-center h-64">
-				<RefreshCw className="h-8 w-8 animate-spin text-primary-600" />
-			</div>
+			<CloudPlan account={account} wait={wait} canAddPacks={canAddCloudPacks} />
 		);
 	}
 
+	if (isLoading) return <LicencePageLoading />;
+
 	if (error || !status) {
 		return (
-			<div className="bg-danger-50 border border-danger-200 rounded-md p-4 dark:bg-danger-900/30 dark:border-danger-700">
-				<div className="flex">
-					<AlertTriangle className="h-5 w-5 text-danger-400" />
-					<div className="ml-3">
-						<h3 className="text-sm font-medium text-danger-800 dark:text-danger-200">
-							Error loading licence
-						</h3>
-						<p className="text-sm text-danger-700 dark:text-danger-300 mt-1">
-							{licenseErrorMessage(
-								error,
-								"The licence status could not be loaded.",
-							)}
-						</p>
-						<button
-							type="button"
-							onClick={() => refetch()}
-							className="mt-2 btn-danger text-xs min-h-[44px] md:min-h-0"
-						>
-							Try again
-						</button>
-					</div>
-				</div>
-			</div>
+			<LicencePageError
+				title="Error loading licence"
+				message={licenseErrorMessage(
+					error,
+					"The licence status could not be loaded.",
+				)}
+				onRetry={() => refetch()}
+			/>
 		);
 	}
 
@@ -1406,7 +1459,7 @@ const SettingsLicence = () => {
 			icon={RefreshCw}
 			label="Refresh licence now"
 			onClick={() => refresh.mutate()}
-			disabled={refresh.isPending}
+			disabled={refreshing || wait.checking}
 			spinning={refresh.isPending}
 		/>
 	) : null;
@@ -1415,12 +1468,20 @@ const SettingsLicence = () => {
 		return (
 			<div className="flex flex-col gap-6">
 				<PageHeader actions={refreshButton} />
+				<PurchaseWait wait={wait} />
 				<StatusCard
 					status={viewStatus}
+					cloud={account.cloud}
 					onRelease={handleRelease}
 					releasing={release.isPending}
 				/>
-				{billingCards}
+				{canAddCloudPacks && (
+					<PacksCard
+						hosts={status.seats?.max_hosts ?? CLOUD_FREE_HOSTS}
+						href={account.linkTo("addPacks")}
+						onBuy={wait.start}
+					/>
+				)}
 				{status.pools?.length > 0 && <PoolsCard pools={status.pools} />}
 				<ModulesCard modules={status.modules ?? []} />
 			</div>
@@ -1431,6 +1492,7 @@ const SettingsLicence = () => {
 	const buy = () =>
 		startSignup(portalBase, status.install?.install_id, installUsage(status));
 	const plan = currentPlan(status);
+	const offers = !isInactiveState(status.state);
 	const signupAction = (label, primary) => ({
 		label,
 		primary,
@@ -1438,16 +1500,16 @@ const SettingsLicence = () => {
 		disabled: !status.install?.install_id,
 	});
 	const otherPools = (status.pools ?? []).filter(
-		(p) => p?.key !== LOOKUPS_POOL || plan === "community",
+		(p) => p?.key !== LOOKUPS_POOL || !plan || plan === "community",
 	);
 	const planActions = {
-		...(plan === "community"
+		...(offers && plan === "community"
 			? {
 					registered: signupAction("Register free", true),
 					pro: signupAction("See prices", false),
 				}
 			: {}),
-		...(plan === "registered"
+		...(offers && plan === "registered"
 			? {
 					pro: {
 						label: "See prices",
@@ -1455,6 +1517,7 @@ const SettingsLicence = () => {
 							licenceId: status.licence?.licence_id,
 							installId: status.install?.install_id,
 						}),
+						onClick: wait.start,
 					},
 				}
 			: {}),
@@ -1464,13 +1527,42 @@ const SettingsLicence = () => {
 		<div className="flex flex-col gap-6">
 			<PageHeader actions={refreshButton} />
 
+			<PurchaseWait wait={wait} />
+
 			<StatusBar
 				status={viewStatus}
+				cloud={account.cloud}
 				onApply={() => setApplying(true)}
 				canApply={canApply}
 				onBuy={buy}
 				portalBase={portalBase}
+				lapsed={account.lapsed}
+				renewLink={account.renewLink}
+				onRenew={wait.start}
 			/>
+
+			{offers && plan !== "pro" && (
+				<CommunityOfferCard>
+					{plan === "community" ? (
+						<button
+							type="button"
+							onClick={buy}
+							disabled={!status.install?.install_id}
+							className="btn-primary min-h-[44px] w-fit disabled:opacity-50 disabled:cursor-not-allowed"
+						>
+							Register free
+						</button>
+					) : (
+						<PortalButton
+							href={account.linkTo("addPacks")}
+							onClick={wait.start}
+							primary
+						>
+							Add packs
+						</PortalButton>
+					)}
+				</CommunityOfferCard>
+			)}
 
 			<PlanComparison
 				current={plan}

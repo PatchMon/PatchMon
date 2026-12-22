@@ -63,6 +63,10 @@ import {
 } from "../utils/navActive";
 import { buildAssetNavItems } from "../utils/navAssets";
 import { prefetchRoute, warmPages } from "../utils/routePrefetch";
+import {
+	canOpenBillingPage,
+	canOpenSupportPage,
+} from "../utils/serverPageAccess";
 import DonateModal from "./DonateModal";
 import AmbientBackground from "./glass/AmbientBackground";
 import { useMotionAllowed } from "./glass/useMotionAllowed";
@@ -88,6 +92,7 @@ import { isMacPlatform } from "./search/searchConfig";
 import {
 	canViewAutomationNav,
 	isSettingsMenuPath,
+	settingsHomeHref,
 	useSettingsNavigation,
 } from "./settings/settingsNav";
 import UpgradeNotificationIcon from "./UpgradeNotificationIcon";
@@ -361,11 +366,7 @@ const Layout = ({ children }) => {
 
 	// Build navigation based on permissions
 	const settingsNav = useSettingsNavigation();
-	const settingsHomeHref =
-		(
-			settingsNav.items.find((item) => item.href !== "/settings/profile") ??
-			settingsNav.items[0]
-		)?.href ?? "/settings";
+	const settingsHref = settingsHomeHref(settingsNav.items);
 
 	const renderLicenceStatic = (subItem, mobile) => {
 		const collapsed = !mobile && sidebarCollapsed;
@@ -561,7 +562,15 @@ const Layout = ({ children }) => {
 		}
 
 		// System section
-		if (canViewHosts() || canViewPackages() || canViewReports()) {
+		const accountPages =
+			canOpenBillingPage({ hasPermission }) ||
+			canOpenSupportPage({ hasPermission });
+		if (
+			canViewHosts() ||
+			canViewPackages() ||
+			canViewReports() ||
+			accountPages
+		) {
 			const systemItems = [];
 			const automationVisible =
 				publicSettings?.admin_mode !== true &&
@@ -577,7 +586,8 @@ const Layout = ({ children }) => {
 				canViewUsers() ||
 				canManageUsers() ||
 				canViewReports() ||
-				canExportData();
+				canExportData() ||
+				accountPages;
 
 			if (settingsVisible || automationVisible) {
 				systemItems.push({
@@ -595,7 +605,7 @@ const Layout = ({ children }) => {
 			if (settingsVisible || automationVisible) {
 				systemItems.push({
 					name: "Settings",
-					href: settingsHomeHref,
+					href: settingsHref,
 					icon: Settings,
 					showUpgradeIcon: updateAvailable,
 				});

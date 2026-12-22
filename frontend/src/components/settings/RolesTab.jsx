@@ -15,12 +15,14 @@ import {
 import { useEffect, useId, useRef, useState } from "react";
 import {
 	countPermissions,
+	NEW_ROLE_PERMISSIONS,
 	PERMISSION_GROUPS,
 	ROLE_PRESETS,
 	riskBadgeClasses,
 	riskBorderColor,
 	riskGroupBg,
 	riskLabel,
+	withPermissionDefaults,
 } from "../../constants/permissionGroups";
 import { useAuth } from "../../contexts/AuthContext";
 import { useConfirm } from "../../contexts/ConfirmContext";
@@ -119,7 +121,7 @@ const RolesTab = () => {
 	// Sort roles by permission level: superadmin > admin > host_manager > user > readonly
 	// Custom roles come after built-in roles, sorted alphabetically
 	const roles = rolesData
-		? [...rolesData].sort((a, b) => {
+		? rolesData.map(withPermissionDefaults).sort((a, b) => {
 				const order = {
 					superadmin: 0,
 					admin: 1,
@@ -601,7 +603,7 @@ const AddRoleModal = ({ isOpen, onClose, onSuccess }) => {
 	const roleNameInputId = useId();
 	const [formData, setFormData] = useState({
 		role: "",
-		...ROLE_PRESETS.clear,
+		...NEW_ROLE_PERMISSIONS,
 	});
 	const [isLoading, setIsLoading] = useState(false);
 	const [error, setError] = useState("");

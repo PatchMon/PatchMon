@@ -10,9 +10,7 @@ import {
 
 export const LICENCE_NAV_HREF = "/settings/licence";
 
-export const canOpenLicencePage = ({ adminMode, hasPermission }) =>
-	hasPermission("can_manage_license") ||
-	(adminMode === true && hasPermission("can_manage_billing"));
+export { canOpenLicencePage } from "../../utils/serverPageAccess";
 
 export const licenceEditionText = (entitlements) => {
 	const badge = editionBadge(entitlements);

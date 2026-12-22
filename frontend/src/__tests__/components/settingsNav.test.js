@@ -3,6 +3,7 @@ import {
 	buildSettingsNavigation,
 	isSettingsMenuPath,
 	settingsActiveHref,
+	settingsHomeHref,
 } from "../../components/settings/settingsNav";
 
 const names = (nav) =>
@@ -43,11 +44,36 @@ describe("buildSettingsNavigation", () => {
 					flags({ canManageBilling: true, isAdminMode: true }),
 				),
 			).Server,
-		).toEqual(["Licence"]);
+		).toEqual(["Licence", "Billing"]);
 		expect(
 			names(buildSettingsNavigation(flags({ canManageBilling: true }))).Server,
-		).toBeUndefined();
+		).toEqual(["Billing"]);
 	});
+
+	it("lists Licence, Billing and Support in that order", () => {
+		expect(
+			names(
+				buildSettingsNavigation(
+					flags({
+						canManageLicense: true,
+						canManageBilling: true,
+						canUseSupport: true,
+					}),
+				),
+			).Server,
+		).toEqual(["Licence", "Billing", "Support"]);
+	});
+
+	it.each([true, false])(
+		"gives a support-only user a Server section with just Support (Cloud: %s)",
+		(isAdminMode) => {
+			expect(
+				names(
+					buildSettingsNavigation(flags({ canUseSupport: true, isAdminMode })),
+				).Server,
+			).toEqual(["Support"]);
+		},
+	);
 
 	it("shows Host Groups to a host manager without settings rights", () => {
 		expect(
@@ -164,6 +190,20 @@ describe("buildSettingsNavigation", () => {
 			"Calendar feeds",
 			"AI assistants (MCP)",
 		]);
+	});
+});
+
+describe("settingsHomeHref", () => {
+	const home = (overrides) =>
+		settingsHomeHref(
+			buildSettingsNavigation(flags(overrides)).flatMap((s) => s.items),
+		);
+
+	it("opens My Profile, not Support, for a role with nothing else", () => {
+		expect(home({ canUseSupport: true })).toBe("/settings/profile");
+		expect(home({ canManageHosts: true, canUseSupport: true })).toBe(
+			"/settings/host-groups",
+		);
 	});
 });
 

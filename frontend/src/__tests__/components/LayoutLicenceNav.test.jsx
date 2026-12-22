@@ -213,6 +213,28 @@ describe("Licence in the main menu", { timeout: 30000 }, () => {
 		expect(screen.queryByRole("link", { name: /^Licence/ })).toBeNull();
 	});
 
+	it("shows Settings to a role that only has Support", async () => {
+		auth.permissions = ["can_use_support"];
+		renderAt("/");
+		const links = await screen.findAllByRole(
+			"link",
+			{ name: "Settings" },
+			FIND,
+		);
+		expect(links[0]).toHaveAttribute("href", "/settings/profile");
+	});
+
+	it("titles the Billing page in the settings menu", async () => {
+		auth.permissions = ["can_use_support", "can_manage_billing"];
+		renderAt("/settings/billing");
+		const links = await screen.findAllByRole("link", { name: "Billing" }, FIND);
+		expect(links[0]).toHaveAttribute("href", "/settings/billing");
+		expect(screen.getAllByRole("link", { name: "Support" })[0]).toHaveAttribute(
+			"href",
+			"/settings/support",
+		);
+	});
+
 	it("is not shown when Settings is not shown", async () => {
 		auth.permissions = ["can_view_dashboard"];
 		renderAt("/");

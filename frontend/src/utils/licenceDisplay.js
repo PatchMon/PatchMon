@@ -63,6 +63,33 @@ export const licenceLabelClass = (colour) =>
 export const invalidReasonText = (reason) =>
 	licenseErrorText(reason) ?? "The stored licence could not be verified.";
 
+export const isInactiveState = (state) =>
+	state === "read_only" || state === "invalid";
+
+export const isUsableState = (state) => state === "active" || state === "grace";
+
+const termEnded = (licence) => {
+	const end = Date.parse(licence?.term_end);
+	// The server sends a missing term end as year 1.
+	return end > 0 && end <= Date.now();
+};
+
+export const lapsedLicence = (status) => {
+	const plan = status?.licence?.plan;
+	if (
+		status?.state !== "read_only" ||
+		status.managed === true ||
+		status.flags?.includes("clock_rollback") ||
+		!termEnded(status.licence)
+	) {
+		return null;
+	}
+	if (status.trial === true) return "trial";
+	return plan && plan !== "community" && status.licence.licence_id
+		? "paid"
+		: null;
+};
+
 export const statusSummary = (status) => {
 	const licence = status?.licence;
 	switch (status?.state) {
@@ -93,17 +120,6 @@ export const FLAG_TEXT = {
 		"This licence needs a newer version of PatchMon. Update PatchMon to use it.",
 	refresh_failing: "The last attempts to renew this licence online failed.",
 };
-
-const SUPPORT_TIER_TEXT = {
-	community: "Community",
-	standard: "Standard",
-	priority: "Priority",
-};
-
-export const supportTierText = (tier) =>
-	Object.hasOwn(SUPPORT_TIER_TEXT, tier ?? "")
-		? `Support: ${SUPPORT_TIER_TEXT[tier]}`
-		: null;
 
 const SEAT_OVER_TEXT =
 	"You are over a licence limit. New hosts are refused until you remove hosts or raise the limit. Hosts above the limit are read-only.";

@@ -2,6 +2,8 @@ export const LICENSE_MODULE_REQUIRED_EVENT = "license:module-required";
 
 export const LICENSE_QUERY_KEY = ["license"];
 
+export const LICENSE_REFRESH_KEY = ["license", "refresh"];
+
 export const LICENSE_LIMIT_CODES = [
 	"host_limit_reached",
 	"module_limit_reached",

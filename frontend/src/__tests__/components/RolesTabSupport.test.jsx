@@ -1,0 +1,98 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+	act,
+	fireEvent,
+	render,
+	screen,
+	waitFor,
+} from "@testing-library/react";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+
+const api = vi.hoisted(() => ({ getRoles: vi.fn(), updateRole: vi.fn() }));
+
+vi.mock("../../utils/api", () => ({ default: {}, permissionsAPI: api }));
+vi.mock("../../utils/calendarApi", async (orig) => ({
+	...(await orig()),
+	calendarAPI: {
+		roleFeedCount: () => Promise.resolve({ feeds: 0, users: 0 }),
+	},
+}));
+vi.mock("../../contexts/AuthContext", () => ({
+	useAuth: () => ({ refreshPermissions: vi.fn() }),
+}));
+vi.mock("../../contexts/ConfirmContext", () => ({ useConfirm: () => vi.fn() }));
+vi.mock("../../contexts/ToastContext", () => ({
+	useToast: () => ({ success: vi.fn(), error: vi.fn() }),
+}));
+
+import RolesTab from "../../components/settings/RolesTab";
+
+beforeEach(() => {
+	vi.clearAllMocks();
+	vi.stubGlobal(
+		"fetch",
+		vi.fn(() => Promise.resolve({ ok: false })),
+	);
+	api.updateRole.mockResolvedValue({ data: {} });
+	api.getRoles.mockResolvedValue({
+		data: [{ role: "ops", can_view_hosts: true }],
+	});
+	render(
+		<QueryClientProvider client={new QueryClient()}>
+			<RolesTab />
+		</QueryClientProvider>,
+	);
+});
+afterEach(() => vi.unstubAllGlobals());
+
+it("saves an omitted can_use_support as on, not as revoked", async () => {
+	fireEvent.click(await screen.findByTitle("Edit role permissions"));
+	expect(document.getElementById("ops-can_use_support")).toHaveAttribute(
+		"aria-pressed",
+		"true",
+	);
+	fireEvent.click(screen.getByText("Save", { selector: "button" }));
+	await waitFor(() =>
+		expect(api.updateRole).toHaveBeenCalledWith(
+			"ops",
+			expect.objectContaining({ can_use_support: true, can_view_hosts: true }),
+		),
+	);
+});
+
+it("starts the new-role form with Use Support on and nothing else", async () => {
+	await screen.findByTitle("Edit role permissions");
+	act(() => {
+		window.dispatchEvent(new CustomEvent("openAddRoleModal"));
+	});
+	expect(document.getElementById("add-role-can_use_support")).toHaveAttribute(
+		"aria-pressed",
+		"true",
+	);
+	expect(document.getElementById("add-role-can_view_hosts")).toHaveAttribute(
+		"aria-pressed",
+		"false",
+	);
+});
+
+it.each([null, "Read Only"])(
+	"sends can_use_support explicitly when a role is created, preset %s",
+	async (preset) => {
+		await screen.findByTitle("Edit role permissions");
+		act(() => {
+			window.dispatchEvent(new CustomEvent("openAddRoleModal"));
+		});
+		if (preset)
+			fireEvent.click(screen.getByText(preset, { selector: "button" }));
+		fireEvent.change(screen.getByLabelText("Role Name"), {
+			target: { value: "helpdesk" },
+		});
+		fireEvent.click(screen.getByText("Create Role", { selector: "button" }));
+		await waitFor(() =>
+			expect(api.updateRole).toHaveBeenCalledWith(
+				"helpdesk",
+				expect.objectContaining({ can_use_support: true }),
+			),
+		);
+	},
+);

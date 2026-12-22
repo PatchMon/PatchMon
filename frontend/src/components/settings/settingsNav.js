@@ -5,9 +5,11 @@ import {
 	Bot,
 	CalendarDays,
 	Code,
+	CreditCard,
 	Folder,
 	Image,
 	KeyRound,
+	LifeBuoy,
 	Link2,
 	Plug,
 	RefreshCw,
@@ -25,9 +27,16 @@ import { useLocation } from "react-router-dom";
 import { useAuth } from "../../contexts/AuthContext";
 import { useSettings } from "../../contexts/SettingsContext";
 import { mcpStatusQuery } from "../../queries/pageQueries";
+import {
+	canOpenBillingPage,
+	canOpenLicencePage,
+	canOpenSupportPage,
+} from "../../utils/serverPageAccess";
 import DiscordIcon from "../DiscordIcon";
 
 export const AUTOMATION_HREF = "/automation";
+const SUPPORT_HREF = "/settings/support";
+const PROFILE_HREF = "/settings/profile";
 
 export const canViewAutomationNav = ({
 	canViewHosts,
@@ -51,6 +60,7 @@ export const buildSettingsNavigation = ({
 	canManageUsers,
 	canManageLicense,
 	canManageBilling = false,
+	canUseSupport = false,
 	isAdminMode,
 	mcpConfigured = false,
 	canViewAutomation = false,
@@ -66,7 +76,7 @@ export const buildSettingsNavigation = ({
 	}
 	userItems.push({
 		name: "My Profile",
-		href: "/settings/profile",
+		href: PROFILE_HREF,
 		icon: UserCircle,
 	});
 	if (canManageSettings) {
@@ -174,11 +184,34 @@ export const buildSettingsNavigation = ({
 			icon: RefreshCw,
 		});
 	}
-	if (canManageLicense || (isAdminMode && canManageBilling)) {
+	const held = {
+		can_manage_license: canManageLicense,
+		can_manage_billing: canManageBilling,
+		can_use_support: canUseSupport,
+	};
+	const access = {
+		adminMode: isAdminMode,
+		hasPermission: (permission) => held[permission] === true,
+	};
+	if (canOpenLicencePage(access)) {
 		serverItems.push({
 			name: "Licence",
 			href: "/settings/licence",
 			icon: BadgeCheck,
+		});
+	}
+	if (canOpenBillingPage(access)) {
+		serverItems.push({
+			name: "Billing",
+			href: "/settings/billing",
+			icon: CreditCard,
+		});
+	}
+	if (canOpenSupportPage(access)) {
+		serverItems.push({
+			name: "Support",
+			href: SUPPORT_HREF,
+			icon: LifeBuoy,
 		});
 	}
 	if (serverItems.length > 0) {
@@ -187,6 +220,12 @@ export const buildSettingsNavigation = ({
 
 	return nav;
 };
+
+export const settingsHomeHref = (items) =>
+	(
+		items.find((i) => i.href !== PROFILE_HREF && i.href !== SUPPORT_HREF) ??
+		items[0]
+	)?.href ?? "/settings";
 
 export const settingsActiveHref = (pathname) =>
 	ACTIVE_ALIASES[pathname] ?? pathname;
@@ -220,6 +259,7 @@ export const useSettingsNavigation = () => {
 		canManageUsers: canManageUsers(),
 		canManageLicense: canManageLicense(),
 		canManageBilling: hasPermission("can_manage_billing"),
+		canUseSupport: hasPermission("can_use_support"),
 		isAdminMode: Boolean(settings?.admin_mode),
 		mcpConfigured: mcpStatus?.configured === true,
 		canViewAutomation: canViewAutomationNav({

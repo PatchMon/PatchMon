@@ -39,6 +39,11 @@ import {
 	PORTAL_SIGNIN_PATH,
 } from "./utils/portalAssertion";
 import { pageLoaders } from "./utils/routePrefetch";
+import {
+	BILLING_PAGE_PERMISSIONS,
+	licencePagePermissions,
+	SUPPORT_PAGE_PERMISSIONS,
+} from "./utils/serverPageAccess";
 
 // Lazy load detail/settings pages (less frequently navigated)
 const HostDetail = lazy(pageLoaders.HostDetail);
@@ -65,6 +70,8 @@ const McpSettings = lazy(pageLoaders.McpSettings);
 const DiscordSettings = lazy(pageLoaders.DiscordSettings);
 const OidcSettings = lazy(pageLoaders.OidcSettings);
 const SettingsLicence = lazy(pageLoaders.SettingsLicence);
+const SettingsBilling = lazy(pageLoaders.SettingsBilling);
+const SettingsSupport = lazy(pageLoaders.SettingsSupport);
 const Vulnerabilities = lazy(pageLoaders.Vulnerabilities);
 const Policies = lazy(pageLoaders.Policies);
 const PolicyEditor = lazy(pageLoaders.PolicyEditor);
@@ -73,14 +80,10 @@ const SettingsCalendar = lazy(pageLoaders.SettingsCalendar);
 
 const LicenceRoute = ({ children }) => {
 	const { settings } = useSettings();
-	return settings?.admin_mode === true ? (
+	return (
 		<ProtectedRoute
-			requireAnyPermissions={["can_manage_license", "can_manage_billing"]}
+			requireAnyPermissions={licencePagePermissions(settings?.admin_mode)}
 		>
-			{children}
-		</ProtectedRoute>
-	) : (
-		<ProtectedRoute requirePermission="can_manage_license">
 			{children}
 		</ProtectedRoute>
 	);
@@ -374,7 +377,7 @@ export function AppRoutes() {
 					/>
 					<Route
 						path="/billing"
-						element={<Navigate to="/settings/licence" replace />}
+						element={<Navigate to="/settings/billing" replace />}
 					/>
 					<Route
 						path="/permissions"
@@ -560,6 +563,26 @@ export function AppRoutes() {
 								<LicenceRoute>
 									<SettingsLicence />
 								</LicenceRoute>
+							}
+						/>
+						<Route
+							path="billing"
+							element={
+								<ProtectedRoute
+									requireAnyPermissions={BILLING_PAGE_PERMISSIONS}
+								>
+									<SettingsBilling />
+								</ProtectedRoute>
+							}
+						/>
+						<Route
+							path="support"
+							element={
+								<ProtectedRoute
+									requireAnyPermissions={SUPPORT_PAGE_PERMISSIONS}
+								>
+									<SettingsSupport />
+								</ProtectedRoute>
 							}
 						/>
 						<Route
