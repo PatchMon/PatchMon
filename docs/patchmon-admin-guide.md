@@ -619,7 +619,7 @@ It works only when all of these are true. Otherwise the same button opens the po
 
 | The portal asks | Why |
 |---|---|
-| To sign in | The portal does not remember this browser. It has its own list of browsers, and forgets one sooner than PatchMon does, or when you sign out of the portal |
+| To sign in | You may be asked to sign in again after 30 days, because the portal remembers a browser for a shorter time than PatchMon does. It also asks after you have signed out of the portal. Once you have signed in, the page you chose opens |
 | For a code sent to your email | You are changing something, such as a payment method, or opening a page that shows more than your PatchMon workspace, such as an invoice that also covers other services |
 | Whether to go on as somebody else | You are signed in to the portal with another account in this browser |
 
