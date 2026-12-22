@@ -32,6 +32,7 @@ export const useTicketSend = ({
 		progress = null,
 		failure,
 		attempt,
+		sendNow = false,
 	} = draft;
 	const waitMs = useDeadline(failure?.until ?? 0);
 	useDeadline(keyExpiresAt(attempt));
@@ -69,6 +70,14 @@ export const useTicketSend = ({
 		}
 		sendDraft(draftId, { ...sender, content, asNew });
 	};
+
+	const submitNow = useRef(submit);
+	submitNow.current = submit;
+	useEffect(() => {
+		if (!sendNow) return;
+		writeDraft(draftId, { sendNow: false });
+		submitNow.current();
+	}, [sendNow, draftId]);
 
 	return {
 		content,

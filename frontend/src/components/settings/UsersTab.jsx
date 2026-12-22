@@ -51,6 +51,7 @@ import TableShell from "../ui/TableShell";
 import Toggle from "../ui/Toggle";
 import Tooltip from "../ui/Tooltip";
 import { useDialogFocus } from "../ui/useDialogFocus";
+import ConfirmUserEmail from "./ConfirmUserEmail";
 
 // Mirrors roleCovers and roleOutranks in role_guard.go on the server.
 const roleCovers = (roles, callerRole, targetRole) => {
@@ -1883,6 +1884,10 @@ const EditUserModal = ({
 						</div>
 					)}
 				</div>
+			)}
+
+			{user.email_confirmable === true && (
+				<ConfirmUserEmail user={user} onStale={onClose} />
 			)}
 
 			{canUnlinkPortal && (user.portal_linked || portalRelinkUntil) && (

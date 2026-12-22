@@ -2,6 +2,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { useToast } from "../../contexts/ToastContext";
+import { useFirstTicket } from "../../hooks/useFirstTicket";
 import { useSupportTickets } from "../../hooks/useSupportTickets";
 import { useDraft } from "../../hooks/useTicketSend";
 import { supportCoverQuery } from "../../queries/pageQueries";
@@ -24,6 +25,7 @@ import BrowserProof from "../licence/BrowserProof";
 import ConnectAccount from "../licence/ConnectAccount";
 import Panel from "../licence/Panel";
 import PortalButton from "../licence/PortalButton";
+import FirstTicket from "./FirstTicket";
 import NewTicket from "./NewTicket";
 import TicketDetail from "./TicketDetail";
 import TicketList from "./TicketList";
@@ -31,6 +33,11 @@ import { TicketsCard } from "./TicketsCard";
 import UnsentNotice from "./UnsentNotice";
 
 const PURPOSE = "you can raise and follow your support tickets here";
+
+const COPY_FIRST =
+	"Copy the text before you continue to the portal, so that you can paste it when you come back.";
+const KEPT_HERE =
+	"PatchMon keeps the text in this browser tab only. Copy it before you close the tab.";
 
 const CONNECT_PANELS = {
 	connect: { title: "Raise tickets here" },
@@ -71,6 +78,8 @@ const SupportTickets = ({
 	const page = pageFrom(params.get("page"));
 	const link = useSupportTickets({ allowed: enabled, state, page, reference });
 
+	const joining = useFirstTicket(link, { writing });
+
 	const here = reference ?? (writing ? "new" : null);
 	const draftId = draftKey(link.draftOwner, here);
 	const draft = useDraft(draftId);
@@ -81,7 +90,12 @@ const SupportTickets = ({
 		writing ||
 		Boolean(link.ticket.data?.ticket) ||
 		(link.view === "tickets" && !link.ticket.error);
-	const drafting = !link.unproven && here !== null && isUnsent(draft);
+	const drafting =
+		(link.connectedAs !== null || link.view === "tickets") &&
+		!joining.offered &&
+		!link.unproven &&
+		here !== null &&
+		isUnsent(draft);
 	const view =
 		(drafting && formShown) || link.view === "tickets"
 			? "tickets"
@@ -138,14 +152,24 @@ const SupportTickets = ({
 			{link.settled && (
 				<UnsentNotice
 					userId={link.userId}
-					beforePortal={link.view === "browser_unknown"}
-					isOpen={(id) => drafting && id === draftId && formShown}
+					hint={
+						joining.offered
+							? KEPT_HERE
+							: link.view === "browser_unknown"
+								? COPY_FIRST
+								: undefined
+					}
+					isOpen={(id) =>
+						(drafting && id === draftId && formShown) ||
+						(joining.draftShown && id === joining.draftId)
+					}
 					hasForm={(id, { meta, gone }) =>
-						id !== draftId &&
-						gone !== true &&
-						link.view === "tickets" &&
-						meta.connectedAs === link.connectedAs &&
-						(Boolean(meta.reference) || !locked)
+						joining.canOpen(id) ||
+						(id !== draftId &&
+							gone !== true &&
+							link.view === "tickets" &&
+							meta.connectedAs === link.connectedAs &&
+							(Boolean(meta.reference) || !locked))
 					}
 				/>
 			)}
@@ -153,6 +177,21 @@ const SupportTickets = ({
 		</>
 	);
 
+	if (joining.offered) {
+		return withNotice(
+			<FirstTicket
+				joining={joining}
+				view={link.view}
+				focus={hadTickets.current}
+				moved={moved}
+				access={access}
+				cover={cover}
+				plansLink={plansLink}
+				raiseHref={raiseHref}
+				writing={writing}
+			/>,
+		);
+	}
 	if (view === "locked") return withNotice(lockedCard);
 	if (Object.hasOwn(CONNECT_PANELS, view)) {
 		const { title, text, connectText } = CONNECT_PANELS[view];
