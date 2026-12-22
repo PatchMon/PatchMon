@@ -86,6 +86,11 @@ const termEnded = (licence) => {
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
+const carriesOn = (macs) =>
+	macs
+		? "Patching your other hosts carries on, with no limit on hosts"
+		: "Patching carries on, with no limit on hosts";
+
 const trialEndText = (status, end) => {
 	const { expires, grace_ends } = status.licence;
 	const grace = Math.max(
@@ -98,14 +103,13 @@ const trialEndText = (status, end) => {
 		...(active("pmvas") ? ["CVE scanning"] : []),
 		...(active("macos") ? ["patching Macs", "adding Macs"] : []),
 	];
-	const stops = lost.length
-		? new Intl.ListFormat("en-GB").format(lost)
-		: "PRO features";
-	const ends = `Your PRO trial ends on ${formatLicenceDate(end)}`;
-	const effect = grace
-		? `${ends}. After a grace period, ${stops} will stop on ${formatLicenceDate(end + grace * DAY_MS)}.`
-		: `${ends}, and ${stops} will stop then.`;
-	return `${effect} Nothing is deleted. Buy PRO to carry on, or register this server for free in the portal after the trial to cover 25 hosts.`;
+	const named = lost.length
+		? `: ${new Intl.ListFormat("en-GB").format(lost)}`
+		: "";
+	const stops = grace
+		? `PRO features stop on ${formatLicenceDate(end + grace * DAY_MS)}, after a grace period`
+		: "PRO features stop then";
+	return `Your PRO trial ends on ${formatLicenceDate(end)}. ${stops}${named}. ${carriesOn(active("macos"))}, and nothing is deleted. Buy PRO to keep them, or register this server for free in the portal after the trial to cover 25 hosts.`;
 };
 
 export const noticeText = (status, notice) => {
@@ -151,6 +155,12 @@ export const statusSummary = (status) => {
 			return "Your licence has expired. PRO modules keep working during the grace period.";
 		}
 		case "read_only":
+			if (lapsedLicence(status) === "trial") {
+				const macs = status.modules?.some(
+					(m) => m.key === "macos" && m.state === "read_only",
+				);
+				return `Your PRO trial has ended and PRO features have stopped. ${carriesOn(macs)}, and nothing has been deleted.`;
+			}
 			return "PRO modules are read-only. Nothing has been deleted. Core features are unaffected.";
 		case "invalid":
 			return invalidReasonText(status.reason);
