@@ -636,8 +636,10 @@ func TestStalledUploadsHoldNoDatabaseConnection(t *testing.T) {
 	stop, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	var wg sync.WaitGroup
+	var bodies []*io.PipeReader
 	for _, userID := range []string{u.ID, second.ID} {
 		pr, pw := io.Pipe()
+		bodies = append(bodies, pr)
 		mw := multipart.NewWriter(pw)
 		go func() {
 			_ = mw.WriteField("subject", "s")
@@ -656,7 +658,6 @@ func TestStalledUploadsHoldNoDatabaseConnection(t *testing.T) {
 			if resp, err := srv.Client().Do(req); err == nil {
 				_ = resp.Body.Close()
 			}
-			_ = pr.Close()
 		})
 	}
 	eventually(t, "both uploading", func() bool { return f.portal.Count("/tickets") == 2 })
@@ -670,5 +671,8 @@ func TestStalledUploadsHoldNoDatabaseConnection(t *testing.T) {
 		t.Errorf("a password reset waited for the uploads: %v", err)
 	}
 	cancel()
+	for _, body := range bodies {
+		_ = body.Close()
+	}
 	wg.Wait()
 }
