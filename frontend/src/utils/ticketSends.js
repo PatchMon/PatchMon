@@ -1,4 +1,9 @@
-import { errorCode, FALLBACK_CODES, retryWaitMs } from "./accountLink";
+import {
+	errorCode,
+	FALLBACK_CODES,
+	isTransferBusy,
+	retryWaitMs,
+} from "./accountLink";
 import {
 	newIdempotencyKey,
 	refusedFields,
@@ -175,7 +180,7 @@ export const sendDraft = async (
 			attempt: {
 				...attempt,
 				unknown: wasUnknown || !isKnownRefusal(error),
-				busy: error?.response?.status === 503,
+				busy: error?.response?.status === 503 || isTransferBusy(error),
 			},
 		});
 		if (needsRecheck(error)) recheck();

@@ -224,6 +224,9 @@ export const readErrorText = (error, what = "ticket") => {
 	return `${reason} ${tryAgain(error)}`;
 };
 
+export const TRANSFER_BUSY_TEXT =
+	"Another file is still being sent or downloaded. Try again in a moment.";
+
 const NOT_SENT = {
 	ticket_closed:
 		"this ticket has been closed or joined to another one. Your text is still here.",
@@ -278,6 +281,11 @@ export const sendErrorText = (error, what = "ticket", unsure = false) => {
 	const unconfirmed = `PatchMon could not confirm that your ${what} was sent.`;
 	const safe = "It cannot be sent twice, even if you change it first.";
 
+	if (code === "transfer_in_progress") {
+		return unsure
+			? `${TRANSFER_BUSY_TEXT} An earlier try may have been sent.`
+			: TRANSFER_BUSY_TEXT;
+	}
 	if (code === "idempotency_conflict") {
 		return `An earlier version of this ${what} was already sent. ${LOOK[what]} to see it. Your changes since then have not been sent.`;
 	}

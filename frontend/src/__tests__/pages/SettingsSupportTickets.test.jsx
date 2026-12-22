@@ -1063,6 +1063,29 @@ describe("one ticket", () => {
 			return screen.findByRole("button", { name: "Download logtxt.exe" });
 		};
 
+		it("waits for another transfer before a download can be tried again", async () => {
+			const button = await open();
+			vi.useFakeTimers({ shouldAdvanceTime: true });
+			try {
+				supportTicketsAPI.download.mockRejectedValue(
+					httpError(409, "transfer_in_progress", { retry_after: 5 }),
+				);
+				fireEvent.click(button);
+				expect(
+					await screen.findByText(
+						/Another file is still being sent or downloaded/,
+					),
+				).toBeInTheDocument();
+				expect(screen.queryByText(/The download failed/)).toBeNull();
+				expect(button).toBeDisabled();
+				await act(() => vi.advanceTimersByTimeAsync(5200));
+				expect(button).toBeEnabled();
+				expect(mocks.save).not.toHaveBeenCalled();
+			} finally {
+				vi.useRealTimers();
+			}
+		});
+
 		it("saves a complete file under a clean name", async () => {
 			const data = new Blob(["abcd"]);
 			supportTicketsAPI.download.mockResolvedValue({ data });
@@ -1316,6 +1339,34 @@ describe("new ticket", () => {
 			expect(keys()[1]).toBe(keys()[0]);
 		},
 	);
+
+	it("waits for another file transfer, then sends the same ticket under the same key", async () => {
+		vi.useFakeTimers({ shouldAdvanceTime: true });
+		try {
+			supportTicketsAPI.create.mockRejectedValue(
+				httpError(409, "transfer_in_progress", { retry_after: 5 }),
+			);
+			renderPage("?new=1");
+			await fill();
+			attach(new File(["log"], "a.log"));
+			press("Send ticket");
+			expect(
+				await screen.findByText(
+					"Another file is still being sent or downloaded. Try again in a moment.",
+				),
+			).toBeInTheDocument();
+			expect(screen.getByRole("button", { name: "Try again" })).toBeDisabled();
+			expect(screen.getByText("a.log")).toBeInTheDocument();
+			await act(() => vi.advanceTimersByTimeAsync(5200));
+			expect(screen.getByRole("button", { name: "Try again" })).toBeEnabled();
+			await fill("Agent stops", "Changed text");
+			press("Try again");
+			await waitFor(() => expect(keys()).toHaveLength(2));
+			expect(keys()[1]).toBe(keys()[0]);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
 
 	it("keeps the key when a retry of a lost send is refused", async () => {
 		await lostThen(httpError(403, "access_denied"));

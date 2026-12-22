@@ -2,8 +2,10 @@ import { useQueryClient } from "@tanstack/react-query";
 import { Download, RefreshCw } from "lucide-react";
 import { useId, useState } from "react";
 import { useToast } from "../../contexts/ToastContext";
+import { useDeadline } from "../../hooks/useDeadline";
 import { useTicketSend } from "../../hooks/useTicketSend";
 import { supportTicketQuery } from "../../queries/pageQueries";
+import { isTransferBusy, retryWaitMs } from "../../utils/accountLink";
 import { formatDate, supportTicketsAPI } from "../../utils/api";
 import { ACCOUNT_LINK_QUERY_KEY } from "../../utils/license";
 import { saveBlob } from "../../utils/saveBlob";
@@ -12,6 +14,7 @@ import {
 	readErrorText,
 	replyProblems,
 	safeFileName,
+	TRANSFER_BUSY_TEXT,
 	ticketStatus,
 } from "../../utils/supportTickets";
 import { LicencePageError } from "../licence/LicencePageState";
@@ -23,6 +26,8 @@ const EMPTY = { body: "", files: [] };
 
 const Attachment = ({ reference, attachment }) => {
 	const [state, setState] = useState("idle");
+	const [waitUntil, setWaitUntil] = useState(0);
+	const waitMs = useDeadline(waitUntil);
 	const name = safeFileName(attachment.name);
 	const download = async () => {
 		setState("loading");
@@ -36,8 +41,13 @@ const Attachment = ({ reference, attachment }) => {
 			}
 			saveBlob(data, name);
 			setState("idle");
-		} catch {
-			setState("failed");
+		} catch (error) {
+			if (isTransferBusy(error)) {
+				setWaitUntil(Date.now() + retryWaitMs(error));
+				setState("busy");
+			} else {
+				setState("failed");
+			}
 		}
 	};
 	return (
@@ -45,7 +55,7 @@ const Attachment = ({ reference, attachment }) => {
 			<button
 				type="button"
 				onClick={download}
-				disabled={state === "loading"}
+				disabled={state === "loading" || waitMs > 0}
 				aria-label={`Download ${name}`}
 				className="btn-outline inline-flex min-h-[44px] max-w-full items-center gap-2 text-left"
 			>
@@ -63,6 +73,14 @@ const Attachment = ({ reference, attachment }) => {
 						` (${fileSizeText(attachment.size)})`}
 				</span>
 			</button>
+			{state === "busy" && (
+				<p
+					role="alert"
+					className="text-sm text-secondary-700 dark:text-secondary-200"
+				>
+					{TRANSFER_BUSY_TEXT}
+				</p>
+			)}
 			{state === "failed" && (
 				<p
 					role="alert"

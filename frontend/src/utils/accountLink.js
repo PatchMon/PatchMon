@@ -102,9 +102,17 @@ export const rateLimitMs = (error) =>
 			) * 1000
 		: 0;
 
+export const isTransferBusy = (error) =>
+	errorCode(error) === "transfer_in_progress";
+
+const TRANSFER_WAIT_SECONDS = 5;
+
 // A busy answer may name its own wait too.
 export const retryWaitMs = (error) => {
 	const seconds = retryAfterSeconds(error);
+	if (isTransferBusy(error)) {
+		return Math.min(seconds ?? TRANSFER_WAIT_SECONDS, MAX_WAIT_SECONDS) * 1000;
+	}
 	return error?.response?.status === 503 && seconds !== null
 		? Math.min(seconds, MAX_WAIT_SECONDS) * 1000
 		: rateLimitMs(error);

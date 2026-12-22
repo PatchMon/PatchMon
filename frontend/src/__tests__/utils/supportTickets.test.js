@@ -147,6 +147,26 @@ describe("requests", () => {
 		expect(refresh).toHaveBeenCalledTimes(3);
 	});
 
+	it("reads the code of a refused download out of its blob", async () => {
+		const answer = { code: "transfer_in_progress", retry_after: 5 };
+		api.defaults.adapter = async (config) => {
+			throw Object.assign(new Error("409"), {
+				config,
+				response: {
+					status: 409,
+					headers: {},
+					// jsdom's Blob has no text().
+					data: Object.assign(new Blob([JSON.stringify(answer)]), {
+						text: async () => JSON.stringify(answer),
+					}),
+				},
+			});
+		};
+		await expect(
+			supportTicketsAPI.download("T-2652-0007", "78"),
+		).rejects.toMatchObject({ response: { status: 409, data: answer } });
+	});
+
 	it("leaves the content type, and so the boundary, to the browser", async () => {
 		const set = [];
 		let body;

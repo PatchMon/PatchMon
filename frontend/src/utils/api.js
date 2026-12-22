@@ -876,6 +876,16 @@ const sendTicketForm = (
 			onProgress?.(total > 0 ? Math.min(loaded / total, 1) : null),
 	});
 
+// A refused download carries its JSON answer as a blob.
+const withReadableAnswer = async (error) => {
+	const answer = error?.response?.data;
+	if (!(answer instanceof Blob) || answer.size > 10000) return error;
+	try {
+		error.response.data = JSON.parse(await answer.text());
+	} catch {}
+	return error;
+};
+
 export const fetchProfile = () =>
 	api.get("/auth/profile").then((res) => res.data?.user ?? null);
 
@@ -894,10 +904,14 @@ export const supportTicketsAPI = {
 		sendTicketForm(`${ticketPath(reference)}/replies`, form, options),
 	download: async (reference, id) => {
 		if (!/^\d{1,18}$/.test(id)) throw new Error("Invalid attachment");
-		return api.get(`${ticketPath(reference)}/attachments/${id}`, {
-			responseType: "blob",
-			timeout: TICKET_SEND_TIMEOUT_MS,
-		});
+		try {
+			return await api.get(`${ticketPath(reference)}/attachments/${id}`, {
+				responseType: "blob",
+				timeout: TICKET_SEND_TIMEOUT_MS,
+			});
+		} catch (error) {
+			throw await withReadableAnswer(error);
+		}
 	},
 };
 
