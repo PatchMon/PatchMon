@@ -1,10 +1,11 @@
 import { RefreshCw } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
+import { useAuth } from "../../contexts/AuthContext";
 import { useSettings } from "../../contexts/SettingsContext";
 import { useAccountConnect } from "../../hooks/useAccountConnect";
 import {
-	errorCode,
+	emailToConfirm,
 	returnPathLabel,
 	safeReturnPath,
 } from "../../utils/accountLink";
@@ -12,6 +13,7 @@ import AccountLinkError from "./AccountLinkError";
 
 const AccountLinkConnecting = ({ request, returnPath, Shell }) => {
 	const navigate = useNavigate();
+	const { user } = useAuth();
 	const { isLoading: settingsLoading } = useSettings();
 	const connect = useAccountConnect(returnPath);
 	const [failure, setFailure] = useState(null);
@@ -33,10 +35,7 @@ const AccountLinkConnecting = ({ request, returnPath, Shell }) => {
 	}, [request, navigate]);
 
 	const error = connect.error ?? failure;
-	const email =
-		!connect.error && errorCode(failure) === "confirm_person"
-			? failure.response.data.email
-			: null;
+	const email = connect.error ? null : emailToConfirm(failure);
 	const signedOut = error?.response?.status === 401;
 	const back = (
 		<Link to={returnPath} replace className="btn-outline w-full min-h-[44px]">
@@ -65,16 +64,28 @@ const AccountLinkConnecting = ({ request, returnPath, Shell }) => {
 
 	if (email) {
 		return (
-			<Shell title={`Connect as ${email}?`}>
+			<Shell
+				title={
+					<>
+						Connect as <bdi>{email}</bdi>?
+					</>
+				}
+			>
 				<div className="space-y-6">
-					<p
+					<div
 						role="alert"
-						className="text-sm text-secondary-700 dark:text-secondary-200"
+						className="space-y-2 break-words text-sm text-secondary-700 dark:text-secondary-200"
 					>
-						You are signed in to the PatchMon portal with a different email
-						address from the one you use here. Connect only if that account is
-						yours.
-					</p>
+						{user?.email && (
+							<p>
+								You are signed in to PatchMon as <bdi>{user.email}</bdi>.
+							</p>
+						)}
+						<p>
+							The PatchMon portal is signed in with a different email address.
+							Connect only if that account is yours.
+						</p>
+					</div>
 					<div className="flex flex-col gap-3">
 						<button
 							type="button"

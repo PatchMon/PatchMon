@@ -4,6 +4,7 @@ import { beforeEach, expect, it, vi } from "vitest";
 
 vi.mock("../../contexts/AuthContext", () => ({
 	useAuth: () => ({
+		user: { id: "u1" },
 		authPhase: "READY",
 		isAuthenticated: () => true,
 		hasPermission: (p) => p === "can_manage_billing",

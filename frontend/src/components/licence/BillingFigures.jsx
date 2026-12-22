@@ -210,14 +210,14 @@ const Invoices = ({ query, summary, page, onPage }) => {
 			>
 				Invoices
 			</h2>
-			{!data && error && (
+			{!data && !isFetching && (
 				<LicencePageError
 					title="Invoices could not be loaded"
 					message={accountLinkErrorText(error)}
 					onRetry={() => query.refetch()}
 				/>
 			)}
-			{!data && !error && (
+			{!data && isFetching && (
 				<RefreshCw
 					className="h-6 w-6 animate-spin text-primary-600"
 					aria-label="Loading invoices"
@@ -269,15 +269,16 @@ const oldestStale = (queries) =>
 		.sort()[0];
 
 const BillingFigures = ({ link, licenceTermEnd }) => {
-	const { status, summaryQuery, invoicesQuery, page, setPage } = link;
-	const { data } = summaryQuery;
+	const { status, summary, invoices, refetchBilling, page, setPage } = link;
+	const { data } = summary;
+	const fetching = summary.isFetching || invoices.isFetching;
 
 	if (!data) {
-		return summaryQuery.error ? (
+		return !summary.isFetching ? (
 			<LicencePageError
 				title="Your billing details could not be loaded"
-				message={accountLinkErrorText(summaryQuery.error)}
-				onRetry={() => summaryQuery.refetch()}
+				message={accountLinkErrorText(summary.error)}
+				onRetry={refetchBilling}
 			/>
 		) : (
 			<div
@@ -296,7 +297,7 @@ const BillingFigures = ({ link, licenceTermEnd }) => {
 	}
 
 	const { plan, card, direct_debit: directDebit } = data;
-	const staleSince = oldestStale([summaryQuery, invoicesQuery]);
+	const staleSince = oldestStale([summary, invoices]);
 	const { company } = status.server ?? {};
 	const { as } = status.me;
 	return (
@@ -312,13 +313,26 @@ const BillingFigures = ({ link, licenceTermEnd }) => {
 					Plan and payment
 				</h2>
 				{staleSince && (
-					<p
-						role="status"
-						className="rounded-md border border-warning-200 bg-warning-50 p-3 text-sm text-warning-800 dark:border-warning-700 dark:bg-warning-900/30 dark:text-warning-200"
-					>
-						As of {formatDate(staleSince)}. The latest figures cannot be loaded
-						at the moment.
-					</p>
+					<div className="flex flex-col gap-3 rounded-md border border-warning-200 bg-warning-50 p-3 text-sm text-warning-800 sm:flex-row sm:items-center sm:justify-between dark:border-warning-700 dark:bg-warning-900/30 dark:text-warning-200">
+						<p role="status">
+							As of {formatDate(staleSince)}. The latest figures cannot be
+							loaded at the moment.
+						</p>
+						<button
+							type="button"
+							onClick={refetchBilling}
+							disabled={fetching}
+							className="btn-outline inline-flex min-h-[44px] w-fit flex-shrink-0 items-center gap-2"
+						>
+							{fetching && (
+								<RefreshCw
+									className="h-4 w-4 animate-spin"
+									aria-hidden="true"
+								/>
+							)}
+							Try again
+						</button>
+					</div>
 				)}
 				<dl className="grid gap-4 sm:grid-cols-3">
 					<Figure
@@ -341,12 +355,7 @@ const BillingFigures = ({ link, licenceTermEnd }) => {
 					</p>
 				)}
 			</section>
-			<Invoices
-				query={invoicesQuery}
-				summary={data}
-				page={page}
-				onPage={setPage}
-			/>
+			<Invoices query={invoices} summary={data} page={page} onPage={setPage} />
 		</>
 	);
 };

@@ -17,11 +17,16 @@ it("reads the nonce of the hand-off's golden assertion", () => {
 	expect(answersAccountLink(golden.token, null)).toBe(false);
 });
 
+const money = (value, currency) =>
+	new Intl.NumberFormat(undefined, { style: "currency", currency }).format(
+		value,
+	);
+
 describe("formatMinorUnits", () => {
 	it.each([
-		[12000, "GBP", "£120.00"],
-		[-500, "GBP", "-£5.00"],
-		[0, "GBP", "£0.00"],
+		[12000, "GBP", money(120, "GBP")],
+		[-500, "GBP", money(-5, "GBP")],
+		[0, "GBP", money(0, "GBP")],
 		[null, "GBP", null],
 		[100, "", null],
 		[100, "not a currency", null],
@@ -30,13 +35,35 @@ describe("formatMinorUnits", () => {
 	});
 
 	it("does not divide a currency without minor units", () => {
-		expect(formatMinorUnits(1200, "JPY")).toMatch(/1,200$/);
+		expect(formatMinorUnits(1200, "JPY")).toBe(money(1200, "JPY"));
 	});
 });
 
-it("keeps calendar dates on their day", () => {
-	expect(formatBillingDate("2027-03-01")).toMatch(/\b1\b/);
-	expect(formatBillingDate("2027-03-01")).toMatch(/Mar/);
+describe("calendar dates", () => {
+	const zone = process.env.TZ;
+	afterEach(() => {
+		if (zone === undefined) delete process.env.TZ;
+		else process.env.TZ = zone;
+	});
+
+	it.each([
+		["America/New_York", 300],
+		["UTC", 0],
+		["Pacific/Auckland", -780],
+	])("keeps calendar dates on their day in %s", (name, offset) => {
+		process.env.TZ = name;
+		expect(new Date(2027, 0, 1).getTimezoneOffset()).toBe(offset);
+		const firstOfMarch = new Intl.DateTimeFormat(undefined, {
+			day: "numeric",
+			month: "short",
+			year: "numeric",
+			timeZone: "UTC",
+		}).format(Date.UTC(2027, 2, 1));
+		expect(formatBillingDate("2027-03-01")).toBe(firstOfMarch);
+	});
+});
+
+it("rejects what is not a calendar date", () => {
 	for (const bad of [null, undefined, "", "soon", "2027-13-45"]) {
 		expect(formatBillingDate(bad)).toBeNull();
 	}

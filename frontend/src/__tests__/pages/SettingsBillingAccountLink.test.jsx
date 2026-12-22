@@ -1,5 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
+	act,
 	fireEvent,
 	render,
 	screen,
@@ -7,13 +8,23 @@ import {
 	within,
 } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+	afterAll,
+	afterEach,
+	beforeAll,
+	beforeEach,
+	describe,
+	expect,
+	it,
+	vi,
+} from "vitest";
 
-const auth = vi.hoisted(() => ({ permissions: [] }));
+const auth = vi.hoisted(() => ({ permissions: [], user: null }));
 const settings = vi.hoisted(() => ({ value: {} }));
 
 vi.mock("../../contexts/AuthContext", () => ({
 	useAuth: () => ({
+		user: auth.user,
 		hasPermission: (p) => auth.permissions.includes(p),
 		tenant: { host: "acme.cloud.example.invalid" },
 	}),
@@ -36,8 +47,25 @@ vi.mock("../../utils/api", async (orig) => ({
 }));
 
 import SettingsBilling from "../../pages/settings/SettingsBilling";
+import { formatBillingDate, formatMinorUnits } from "../../utils/accountLink";
 import { accountLinkAPI, formatDate, licenseAPI } from "../../utils/api";
+import { formatLicenceDate } from "../../utils/licenceDisplay";
 import { LICENSE_QUERY_KEY } from "../../utils/license";
+
+const zone = process.env.TZ;
+beforeAll(() => {
+	process.env.TZ = "Europe/London";
+});
+afterAll(() => {
+	if (zone === undefined) delete process.env.TZ;
+	else process.env.TZ = zone;
+});
+
+// Queries collapse the page's white space, and some locales format with narrow spaces.
+const shown = (text) => text.replace(/\s+/g, " ");
+const gbp = (amount) => shown(formatMinorUnits(amount, "GBP"));
+const hoursAgo = (hours) =>
+	new Date(Date.now() - hours * 60 * 60 * 1000).toISOString();
 
 const PORTAL = "https://portal.example.invalid";
 const MARKER = "account_link_started";
@@ -89,7 +117,7 @@ const billing = (over = {}) => ({
 	page: 1,
 	per_page: 20,
 	total: 1,
-	as_of: "2026-12-22T14:05:00Z",
+	as_of: hoursAgo(0),
 	stale: false,
 	...over,
 });
@@ -104,13 +132,15 @@ const renderPage = (
 ) => {
 	licenseAPI.getEntitlements.mockResolvedValue({ data: entitlements });
 	const client = new QueryClient();
-	render(
+	const page = () => (
 		<QueryClientProvider client={client}>
 			<MemoryRouter>
 				<SettingsBilling />
 			</MemoryRouter>
-		</QueryClientProvider>,
+		</QueryClientProvider>
 	);
+	const view = render(page());
+	client.rerenderPage = () => view.rerender(page());
 	return client;
 };
 
@@ -143,6 +173,7 @@ beforeEach(() => {
 	vi.resetAllMocks();
 	sessionStorage.clear();
 	auth.permissions = ["can_manage_billing"];
+	auth.user = { id: "u1" };
 	settings.value = {
 		admin_mode: true,
 		billing_portal: true,
@@ -176,19 +207,28 @@ describe("linked", () => {
 		).toBeInTheDocument();
 		const rows = await table();
 		expect(rows.getByText("INV-1042")).toBeInTheDocument();
-		expect(rows.getByText("£120.00")).toBeInTheDocument();
+		expect(rows.getByText(gbp(12000))).toBeInTheDocument();
 		expect(rows.getByText("Issued")).toHaveClass("badge-primary");
 		expect(screen.queryByText(/As of/)).toBeNull();
 		expect(screen.queryByRole("button", CONNECT)).toBeNull();
 		expectPartA();
 	});
 
-	it("shows Direct Debit, with and without a card", async () => {
+	it("shows Direct Debit without a card", async () => {
 		accountLinkAPI.getBilling.mockResolvedValue({
 			data: billing({ card: null, direct_debit: true }),
 		});
 		renderPage();
 		expect(await screen.findByText("Direct Debit")).toBeInTheDocument();
+	});
+
+	it("shows the card first when both are set up", async () => {
+		accountLinkAPI.getBilling.mockResolvedValue({
+			data: billing({ direct_debit: true }),
+		});
+		renderPage();
+		expect(await screen.findByText("Visa ending 4242")).toBeInTheDocument();
+		expect(screen.getByText("Direct Debit is also set up")).toBeVisible();
 	});
 
 	it("handles every null", async () => {
@@ -249,7 +289,9 @@ describe("linked", () => {
 		renderPage();
 		expect(await screen.findByText("Renews on")).toBeInTheDocument();
 		await waitFor(() => expect(licenseAPI.getStatus).toHaveBeenCalled());
-		expect(screen.getByText("1 Mar 2027")).toBeInTheDocument();
+		expect(
+			screen.getByText(shown(formatBillingDate("2027-03-01"))),
+		).toBeInTheDocument();
 		expect(screen.queryByText(/Cancelled|End date/)).toBeNull();
 	});
 
@@ -259,7 +301,9 @@ describe("linked", () => {
 		cancelled();
 		renderPage();
 		expect(
-			await screen.findByText("End date: 15 Jun 2027"),
+			await screen.findByText(
+				shown(`End date: ${formatLicenceDate("2027-06-15T12:00:00Z")}`),
+			),
 		).toBeInTheDocument();
 		expect(screen.getByText("Cancelled, will not renew")).toBeInTheDocument();
 		expect(screen.queryByText("Renews on")).toBeNull();
@@ -319,7 +363,7 @@ describe("linked", () => {
 		for (const label of ["Part paid", "Paid", "Overdue", "Void", "On hold"]) {
 			expect(rows.getByText(label)).toBeInTheDocument();
 		}
-		expect(rows.getByText("£40.00 left to pay")).toBeInTheDocument();
+		expect(rows.getByText(`${gbp(4000)} left to pay`)).toBeInTheDocument();
 		expect(rows.getAllByText(/left to pay/)).toHaveLength(1);
 		expect(rows.getByText("Part of a larger invoice")).toBeInTheDocument();
 	});
@@ -370,15 +414,53 @@ describe("linked", () => {
 });
 
 describe("portal slow or down", () => {
-	it("dates old figures", async () => {
+	it("dates old figures and looks again only when asked", async () => {
+		const as_of = hoursAgo(3);
 		accountLinkAPI.getBilling.mockResolvedValue({
-			data: billing({ stale: true }),
+			data: billing({ stale: true, as_of }),
 		});
 		renderPage();
 		expect(await screen.findByText(/^As of/)).toHaveTextContent(
-			`As of ${formatDate("2026-12-22T14:05:00Z")}.`,
+			shown(`As of ${formatDate(as_of)}.`),
 		);
 		expect(screen.getByText("Visa ending 4242")).toBeInTheDocument();
+		expect(accountLinkAPI.getBilling).toHaveBeenCalledTimes(1);
+		accountLinkAPI.getBilling.mockResolvedValue({ data: billing() });
+		fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+		await waitFor(() => expect(screen.queryByText(/^As of/)).toBeNull());
+		expect(accountLinkAPI.getBilling).toHaveBeenCalledTimes(2);
+	});
+
+	it("hides figures more than 24 hours old when they arrive", async () => {
+		accountLinkAPI.getBilling.mockResolvedValue({
+			data: billing({ stale: true, as_of: hoursAgo(24.1) }),
+		});
+		renderPage();
+		expect(
+			await screen.findByText("Your billing details could not be loaded"),
+		).toBeInTheDocument();
+		expect(screen.queryByText("Visa ending 4242")).toBeNull();
+		expect(screen.queryByText("INV-1042")).toBeNull();
+		expectPartA();
+	});
+
+	it("hides figures that pass 24 hours in an open tab, without asking again", async () => {
+		vi.useFakeTimers({ shouldAdvanceTime: true });
+		try {
+			accountLinkAPI.getBilling.mockResolvedValue({
+				data: billing({ stale: true, as_of: hoursAgo(23.9) }),
+			});
+			renderPage();
+			await screen.findByText("Visa ending 4242");
+			await act(() => vi.advanceTimersByTimeAsync(10 * 60 * 1000));
+			expect(screen.queryByText("Visa ending 4242")).toBeNull();
+			expect(
+				screen.getByText("Your billing details could not be loaded"),
+			).toBeInTheDocument();
+			expect(accountLinkAPI.getBilling).toHaveBeenCalledTimes(1);
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 
 	it("keeps and dates the figures on screen when a refresh fails", async () => {
@@ -386,7 +468,7 @@ describe("portal slow or down", () => {
 		await screen.findByText("PatchMon Cloud");
 		accountLinkAPI.getBilling.mockRejectedValue(new Error("Network Error"));
 		await client.refetchQueries({
-			queryKey: ["license", "account-link", "billing"],
+			queryKey: ["license", "account-link", "u1", "billing"],
 		});
 		expect(await screen.findByText(/^As of/)).toBeInTheDocument();
 		expect(screen.getByText("Visa ending 4242")).toBeInTheDocument();
@@ -527,7 +609,7 @@ describe("link states", () => {
 			httpError("billing_role_required", 403),
 		);
 		await client.refetchQueries({
-			queryKey: ["license", "account-link", "billing"],
+			queryKey: ["license", "account-link", "u1", "billing"],
 		});
 		expect(
 			await screen.findByText("Ask your company's main contact"),
@@ -545,6 +627,20 @@ describe("link states", () => {
 		renderPage();
 		expect(await screen.findByText("Connect again")).toBeInTheDocument();
 		expect(screen.getByRole("button", CONNECT)).toBeEnabled();
+	});
+
+	it("offers to connect again while the server itself is reconnecting", async () => {
+		accountLinkAPI.getStatus.mockResolvedValue({
+			data: status({
+				server: { status: "reconnect" },
+				me: { status: "reconnect", scopes: [], can_connect: true },
+			}),
+		});
+		renderPage();
+		expect(await screen.findByText("Connect again")).toBeInTheDocument();
+		expect(screen.getByRole("button", CONNECT)).toBeEnabled();
+		expect(accountLinkAPI.getBilling).not.toHaveBeenCalled();
+		expectPartA();
 	});
 
 	it("says so when it cannot be connected again yet", async () => {
@@ -573,15 +669,94 @@ describe("link states", () => {
 		expect(accountLinkAPI.getBilling).toHaveBeenCalledTimes(1);
 	});
 
-	it.each(["not_linked", "insufficient_scope"])(
-		"offers Connect after billing answers %s",
-		async (code) => {
-			accountLinkAPI.getBilling.mockRejectedValue(httpError(code, 409));
-			accountLinkAPI.getStatus
-				.mockResolvedValueOnce({ data: status() })
-				.mockResolvedValue({ data: unlinked });
-			renderPage();
-			expect(await screen.findByRole("button", CONNECT)).toBeEnabled();
+	it("offers Connect after billing answers not_linked", async () => {
+		accountLinkAPI.getBilling.mockRejectedValue(httpError("not_linked", 409));
+		accountLinkAPI.getStatus
+			.mockResolvedValueOnce({ data: status() })
+			.mockResolvedValue({ data: unlinked });
+		renderPage();
+		expect(await screen.findByRole("button", CONNECT)).toBeEnabled();
+	});
+
+	it("explains insufficient_scope while the status still lists billing", async () => {
+		accountLinkAPI.getBilling.mockRejectedValue(
+			httpError("insufficient_scope", 409),
+		);
+		renderPage();
+		expect(
+			await screen.findByText("Billing is not part of your connection"),
+		).toBeInTheDocument();
+		expect(screen.queryByRole("button", CONNECT)).toBeNull();
+		expectPartA();
+	});
+
+	it("offers Connect after insufficient_scope once the status allows it", async () => {
+		accountLinkAPI.getBilling.mockRejectedValue(
+			httpError("insufficient_scope", 409),
+		);
+		accountLinkAPI.getStatus
+			.mockResolvedValueOnce({ data: status() })
+			.mockResolvedValue({
+				data: status({ me: { scopes: ["plan"], can_connect: true } }),
+			});
+		renderPage();
+		expect(await screen.findByRole("button", CONNECT)).toBeEnabled();
+		expect(accountLinkAPI.getBilling).toHaveBeenCalledTimes(1);
+	});
+
+	it("explains a link without billing that cannot be widened", async () => {
+		accountLinkAPI.getStatus.mockResolvedValue({
+			data: status({ me: { scopes: ["plan"], can_connect: false } }),
+		});
+		renderPage();
+		expect(
+			await screen.findByText("Billing is not part of your connection"),
+		).toBeInTheDocument();
+		expect(accountLinkAPI.getBilling).not.toHaveBeenCalled();
+	});
+
+	it("keeps the main contact message on screen while it asks again", async () => {
+		accountLinkAPI.getBilling.mockRejectedValue(
+			httpError("billing_role_required", 403),
+		);
+		const client = renderPage();
+		await screen.findByText("Ask your company's main contact");
+		let answer;
+		accountLinkAPI.getBilling.mockReturnValue(
+			new Promise((resolve) => {
+				answer = resolve;
+			}),
+		);
+		act(() => {
+			client.refetchQueries({ queryKey: ["license", "account-link"] });
+		});
+		await waitFor(() =>
+			expect(accountLinkAPI.getBilling).toHaveBeenCalledTimes(2),
+		);
+		expect(
+			screen.getByText("Ask your company's main contact"),
+		).toBeInTheDocument();
+		expect(screen.queryByText("Loading your billing details")).toBeNull();
+		await act(async () => answer({ data: billing() }));
+		expect(await screen.findByText("Visa ending 4242")).toBeInTheDocument();
+	});
+
+	it.each([
+		["cloud_paid", true],
+		["cloud_free", false],
+	])(
+		"mentions the portal for %s only if it is offered: %s",
+		async (plan, offered) => {
+			accountLinkAPI.getBilling.mockRejectedValue(
+				httpError("access_denied", 403),
+			);
+			renderPage({ state: "active", cloud: true, plan });
+			const text = await screen.findByText(
+				/did not allow PatchMon to show them/,
+			);
+			expect(text.textContent.includes("open them in the portal")).toBe(
+				offered,
+			);
 		},
 	);
 
@@ -604,6 +779,39 @@ describe("link states", () => {
 			await screen.findByText(/did not allow PatchMon to show them/),
 		).toBeInTheDocument();
 		expectPartA();
+	});
+
+	const asBen = () => {
+		accountLinkAPI.getStatus.mockResolvedValue({
+			data: status({ me: { as: "ben@example.com" } }),
+		});
+		accountLinkAPI.getBilling.mockReturnValue(new Promise(() => {}));
+	};
+
+	it("never shows one person's figures under another who signed in from another tab", async () => {
+		const client = renderPage();
+		await screen.findByText("Visa ending 4242");
+		asBen();
+		await client.refetchQueries({
+			queryKey: ["license", "account-link", "u1", "status"],
+		});
+		await waitFor(() =>
+			expect(screen.queryByText("Visa ending 4242")).toBeNull(),
+		);
+		expect(screen.getByText("Loading your billing details")).toBeVisible();
+		expect(screen.queryByText("INV-1042")).toBeNull();
+	});
+
+	it("starts afresh when this tab's user changes", async () => {
+		const client = renderPage();
+		await screen.findByText("Visa ending 4242");
+		asBen();
+		auth.user = { id: "u2" };
+		client.rerenderPage();
+		expect(screen.queryByText("Visa ending 4242")).toBeNull();
+		await waitFor(() =>
+			expect(accountLinkAPI.getStatus).toHaveBeenCalledTimes(2),
+		);
 	});
 
 	it("drops everything about the person when they sign out", async () => {
@@ -658,7 +866,7 @@ describe("Connect", () => {
 	});
 
 	it.each([
-		["weak_key", 409, /encryption key is too weak/],
+		["weak_key", 409, /cannot store the connection safely/],
 		["needs_https", 409, /over HTTPS/],
 		["no_licence", 409, /no licence yet/],
 		["offline_licence", 409, /offline licence/],

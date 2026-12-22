@@ -15,6 +15,12 @@ export const safeReturnPath = (value) =>
 
 export const returnPathLabel = (value) => RETURN_LABELS[safeReturnPath(value)];
 
+export const clearAccountLinkMarker = () => {
+	try {
+		sessionStorage.removeItem(MARKER_KEY);
+	} catch {}
+};
+
 export const takeAccountLinkMarker = () => {
 	try {
 		const raw = sessionStorage.getItem(MARKER_KEY);
@@ -98,11 +104,13 @@ const ERROR_TEXT = {
 	different_person:
 		"That PatchMon account belongs to a different person here. Sign out of the PatchMon portal and connect with your own account.",
 	session_ended: SESSION_ENDED,
+	confirm_person:
+		"That PatchMon account has an email address that cannot be shown safely, so it was not connected.",
 	access_denied:
 		"The PatchMon portal did not allow this account to be connected.",
 	copied: COPIED_TEXT,
 	weak_key:
-		"PatchMon cannot store the connection safely because its encryption key is too weak. Whoever runs this server needs to set AI_ENCRYPTION_KEY or SESSION_SECRET to a long random value.",
+		"PatchMon cannot store the connection safely on this server, so your account cannot be connected. Contact support.",
 	needs_https: "Open PatchMon over HTTPS to connect your PatchMon account.",
 	no_licence:
 		"This PatchMon instance has no licence yet, so it cannot connect to your PatchMon account.",
@@ -137,6 +145,16 @@ export const accountLinkErrorText = (error) => {
 	return UNAVAILABLE;
 };
 
+export const emailToConfirm = (error) => {
+	const email = error?.response?.data?.email;
+	return errorCode(error) === "confirm_person" &&
+		typeof email === "string" &&
+		email !== "" &&
+		!/[\p{C}\p{Zl}\p{Zp}]/u.test(email)
+		? email
+		: null;
+};
+
 export const primaryHostURL = (error) =>
 	errorCode(error) === "use_primary_host"
 		? (httpsURL(error.response.data.address)?.origin ?? null)
@@ -161,23 +179,39 @@ export const LINK_CHANGED_CODES = [
 	"copied",
 ];
 
-export const accountLinkView = (status, billingError) => {
+export const BILLING_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+
+export const billingExpired = (data, now) =>
+	Boolean(data) && !(now - Date.parse(data.as_of) <= BILLING_MAX_AGE_MS);
+
+const REFUSAL_CODES = [
+	...LINK_CHANGED_CODES,
+	"billing_role_required",
+	"access_denied",
+];
+
+// An answer about access, not a failure to answer: it replaces the figures and stays on screen during a refetch.
+export const billingRefusal = (error) => {
+	const code = errorCode(error);
+	if (REFUSAL_CODES.includes(code)) return code;
+	return !code && error?.response?.status === 403 ? "forbidden" : null;
+};
+
+export const accountLinkView = (status, refusal = null) => {
 	if (status?.available !== true) return "hidden";
 	if (status.server?.status === "copied") return "copied";
 	const { status: person, scopes, can_connect } = status.me ?? {};
 	const offer = can_connect === true ? "connect" : "hidden";
 	if (person === "reconnect") return "reconnect";
 	if (person !== "linked") return offer;
-	if (!scopes?.includes("billing")) return "ask_contact";
-
-	const code = errorCode(billingError);
-	if (code === "billing_role_required") return "ask_contact";
-	if (code === "reconnect" || code === "copied") return code;
-	if (code === "access_denied") return "refused";
-	if (code === "not_linked" || code === "insufficient_scope") return offer;
-	if (FALLBACK_CODES.includes(code)) return "hidden";
-	if (!code && billingError?.response?.status === 403) return "hidden";
-	return "figures";
+	if (!scopes?.includes("billing") || refusal === "insufficient_scope") {
+		return can_connect === true ? "ask_contact" : "not_included";
+	}
+	if (refusal === null) return "figures";
+	if (refusal === "billing_role_required") return "ask_contact";
+	if (refusal === "reconnect" || refusal === "copied") return refusal;
+	if (refusal === "access_denied") return "refused";
+	return refusal === "not_linked" ? offer : "hidden";
 };
 
 export const formatMinorUnits = (amount, currency) => {

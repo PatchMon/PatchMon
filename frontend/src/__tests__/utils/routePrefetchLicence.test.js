@@ -3,6 +3,7 @@ import {
 	prefetchRoute,
 	registerPrefetchClient,
 	registerPrefetchPermissions,
+	registerPrefetchUser,
 } from "../../utils/routePrefetch";
 
 const prefetchQuery = vi.fn(() => Promise.resolve());
@@ -19,6 +20,7 @@ describe("licence, billing and support prefetch", () => {
 		vi.clearAllMocks();
 		getQueryData.mockReturnValue({ cloud: false });
 		registerPrefetchClient({ prefetchQuery, getQueryData });
+		registerPrefetchUser("u1");
 	});
 
 	it.each(["/settings/licence", "/settings/billing"])(
@@ -39,7 +41,7 @@ describe("licence, billing and support prefetch", () => {
 		getQueryData.mockReturnValue({ cloud: true });
 		expect(
 			prefetched("/settings/billing", { can_manage_billing: true }),
-		).toEqual(["license/account-link/status", "license/entitlements"]);
+		).toEqual(["license/account-link/u1/status", "license/entitlements"]);
 		prefetchQuery.mockClear();
 		expect(
 			prefetched("/settings/licence", { can_manage_billing: true }),
@@ -48,6 +50,11 @@ describe("licence, billing and support prefetch", () => {
 		expect(prefetched("/settings/billing", {})).toEqual([
 			"license/entitlements",
 		]);
+		prefetchQuery.mockClear();
+		registerPrefetchUser(null);
+		expect(
+			prefetched("/settings/billing", { can_manage_billing: true }),
+		).toEqual(["license/entitlements"]);
 	});
 
 	it("loads the support tier for Support", () => {

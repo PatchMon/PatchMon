@@ -1,3 +1,4 @@
+import { billingRefusal } from "../utils/accountLink";
 import {
 	accountLinkAPI,
 	adminUsersAPI,
@@ -10,6 +11,7 @@ import {
 } from "../utils/api";
 import { calendarAPI, calendarKeys } from "../utils/calendarApi";
 import { complianceAPI } from "../utils/complianceApi";
+import { ACCOUNT_LINK_QUERY_KEY } from "../utils/license";
 import { fetchMcpStatus, mcpAPI, mcpKeys } from "../utils/mcpApi";
 import { patchingAPI } from "../utils/patchingApi";
 import { coordinationAPI, policiesAPI, policyKeys } from "../utils/policiesApi";
@@ -38,15 +40,25 @@ export const licenseSupportQuery = {
 };
 
 // Under "license" so signing out drops them: they belong to one person.
-export const accountLinkStatusQuery = {
-	queryKey: ["license", "account-link", "status"],
+export const accountLinkStatusQuery = (userId) => ({
+	queryKey: [...ACCOUNT_LINK_QUERY_KEY, userId, "status"],
 	queryFn: () => accountLinkAPI.getStatus().then((res) => res.data),
 	retry: false,
-};
+});
 
-export const accountLinkBillingQuery = (page) => ({
-	queryKey: ["license", "account-link", "billing", page],
-	queryFn: () => accountLinkAPI.getBilling(page).then((res) => res.data),
+// Keyed by the connected account too: the session cookie can change hands in another tab while userId here stays the same.
+export const accountLinkBillingQuery = (userId, connectedAs, page) => ({
+	queryKey: [...ACCOUNT_LINK_QUERY_KEY, userId, "billing", connectedAs, page],
+	queryFn: () =>
+		accountLinkAPI.getBilling(page).then(
+			(res) => res.data,
+			(error) => {
+				const refusal = billingRefusal(error);
+				if (refusal) return { refusal };
+				throw error;
+			},
+		),
+	staleTime: (query) => (query.state.data?.refusal ? 0 : 60 * 1000),
 	retry: false,
 });
 

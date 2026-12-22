@@ -17,9 +17,12 @@ const Panel = ({ title, text, children }) => (
 	</section>
 );
 
-const AccountBilling = ({ enabled, licenceTermEnd }) => {
+const AccountBilling = ({ enabled, licenceTermEnd, portalShowsBilling }) => {
 	const link = useAccountLink(enabled);
 	const { view, status, checking } = link;
+	const openThere = portalShowsBilling
+		? " You can still open them in the portal."
+		: "";
 	const canConnect = status?.me?.can_connect === true;
 
 	switch (view) {
@@ -51,13 +54,20 @@ const AccountBilling = ({ enabled, licenceTermEnd }) => {
 					{canConnect && <ConnectAccount />}
 				</Panel>
 			);
+		case "not_included":
+			return (
+				<Panel
+					title="Billing is not part of your connection"
+					text={`Your PatchMon account is connected, but PatchMon cannot show your billing details at the moment.${openThere}`}
+				/>
+			);
 		case "copied":
 			return <Panel title="This server cannot connect" text={COPIED_TEXT} />;
 		case "refused":
 			return (
 				<Panel
 					title="Your billing details are not available here"
-					text="The PatchMon portal did not allow PatchMon to show them. You can still open them in the portal."
+					text={`The PatchMon portal did not allow PatchMon to show them.${openThere}`}
 				/>
 			);
 		case "figures":

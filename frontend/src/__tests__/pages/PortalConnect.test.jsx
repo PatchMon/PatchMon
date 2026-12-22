@@ -17,6 +17,9 @@ vi.mock("../../contexts/ThemeContext", () => ({
 	useTheme: () => ({ isGlass: false }),
 	useForcedDark: () => {},
 }));
+vi.mock("../../contexts/AuthContext", () => ({
+	useAuth: () => ({ user: { id: "u1", email: "me@acme.example" } }),
+}));
 vi.mock("../../contexts/SettingsContext", () => ({
 	useSettings: () => ({
 		settings: { client_portal_url: "https://portal.example.invalid" },
@@ -120,11 +123,15 @@ describe("coming back from Connect", () => {
 			"https://portal.example.invalid/patchmon/sign-in?ctx=a&state=state-2";
 		mocks.start.mockResolvedValue({ data: { url } });
 		arrive(CONNECT_ASSERTION);
-		expect(
-			await screen.findByRole("heading", {
-				name: "Connect as ana@example.com?",
-			}),
-		).toBeInTheDocument();
+		await screen.findByRole("button", { name: "Connect" });
+		expect(screen.getByRole("heading").textContent).toBe(
+			"Connect as ana@example.com?",
+		);
+		expect(screen.getByText("ana@example.com").tagName).toBe("BDI");
+		expect(screen.getByText("me@acme.example").tagName).toBe("BDI");
+		expect(screen.getByRole("alert")).toHaveTextContent(
+			"You are signed in to PatchMon as me@acme.example.",
+		);
 		expect(mocks.start).not.toHaveBeenCalled();
 		fireEvent.click(screen.getByRole("button", { name: "Connect" }));
 		await waitFor(() => expect(mocks.assign).toHaveBeenCalledWith(url));
@@ -133,6 +140,29 @@ describe("coming back from Connect", () => {
 			"ana@example.com",
 		);
 		expect(JSON.parse(sessionStorage.getItem(MARKER)).state).toBe("state-2");
+	});
+
+	it.each([
+		["a right-to-left override", "ana\u202e@example.com"],
+		["an isolate", "ana\u2067@example.com"],
+		["a zero-width space", "ana\u200b@example.com"],
+		["a control character", "ana\n@example.com"],
+		["a line separator", "ana\u2028@example.com"],
+		["nothing", ""],
+		["no string", { a: 1 }],
+		["no value", undefined],
+	])("refuses an email with %s", async (_name, email) => {
+		mark();
+		mocks.complete.mockRejectedValue(
+			httpError(409, { code: "confirm_person", email }),
+		);
+		arrive(CONNECT_ASSERTION);
+		expect(await screen.findByRole("alert")).toHaveTextContent(
+			"cannot be shown safely",
+		);
+		expect(screen.queryByRole("button")).toBeNull();
+		expect(document.body.textContent).not.toContain("example.com");
+		expect(mocks.start).not.toHaveBeenCalled();
 	});
 
 	it("can be cancelled at the question", async () => {
@@ -170,7 +200,7 @@ describe("coming back from Connect", () => {
 		[400, { code: "state_invalid" }, /expired/],
 		[400, { code: "assertion_invalid" }, /expired/],
 		[403, { code: "access_denied" }, /did not allow/],
-		[409, { code: "weak_key" }, /encryption key/],
+		[409, { code: "weak_key" }, /cannot store the connection safely/],
 		[409, { code: "copied" }, /copy of another/],
 		[409, { code: "portal_off" }, /not available/],
 		[429, { code: "rate_limited", retry_after: 90 }, /in 2 minutes/],

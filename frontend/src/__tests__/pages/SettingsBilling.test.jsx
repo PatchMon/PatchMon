@@ -8,6 +8,7 @@ const settings = vi.hoisted(() => ({ value: {} }));
 
 vi.mock("../../contexts/AuthContext", () => ({
 	useAuth: () => ({
+		user: { id: "u1" },
 		hasPermission: (p) => auth.permissions.includes(p),
 		tenant: { host: auth.host },
 	}),

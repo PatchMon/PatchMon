@@ -114,9 +114,10 @@ const licencePrefetch = (qc) => [
 
 const billingPrefetch = (qc) => [
 	...licencePrefetch(qc),
-	...(permissions?.can_manage_billing === true &&
+	...(userId &&
+	permissions?.can_manage_billing === true &&
 	qc.getQueryData(licenseEntitlementsQuery.queryKey)?.cloud === true
-		? [qc.prefetchQuery(accountLinkStatusQuery)]
+		? [qc.prefetchQuery(accountLinkStatusQuery(userId))]
 		: []),
 ];
 
@@ -168,6 +169,7 @@ const DASHBOARD_TAB_PERMISSIONS = [
 
 let queryClient = null;
 let permissions = null;
+let userId = null;
 
 export const registerPrefetchClient = (client) => {
 	queryClient = client;
@@ -175,6 +177,10 @@ export const registerPrefetchClient = (client) => {
 
 export const registerPrefetchPermissions = (next) => {
 	permissions = next ?? null;
+};
+
+export const registerPrefetchUser = (id) => {
+	userId = id ?? null;
 };
 
 const canOpenTab = (id) =>
