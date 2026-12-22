@@ -275,7 +275,12 @@ func (h *OidcHandler) linkPending(w http.ResponseWriter, r *http.Request, token 
 		Error(w, http.StatusConflict, "This SSO identity is already connected to another PatchMon account.")
 		return false
 	}
-	linked, err := h.users.LinkOidcIfUnlinked(ctx, user.ID, pending.Sub, pending.Issuer, strPtr(pending.Picture))
+	linked, err := h.users.LinkOidcConfirmed(ctx, user, pending.Sub, pending.Issuer, strPtr(pending.Picture))
+	if errors.Is(err, store.ErrSignInChanged) {
+		h.auth.recordAuditAsync(r, auditEventOidcLinkFail, user, false, map[string]any{"reason": "account_changed", "issuer": pending.Issuer, "sub": pending.Sub})
+		Error(w, http.StatusConflict, "This account changed while you were confirming. Start again from the sign-in page.")
+		return false
+	}
 	if err != nil || !linked {
 		if h.log != nil {
 			h.log.Warn("oidc confirmed link not written", "user_id", user.ID, "error", err)

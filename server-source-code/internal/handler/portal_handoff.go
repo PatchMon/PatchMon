@@ -530,7 +530,7 @@ func (h *PortalHandoffHandler) confirmPendingLink(w http.ResponseWriter, r *http
 		method = "owner_reconfirmed"
 	} else {
 		audit := newAuditEntry(r, auditEventPortalLinkConfirmed, user.ID, user.ID, true, map[string]any{"sub": pending.Sub, "issuer": pending.Issuer})
-		linked, err := h.users.LinkPortalIfUnlinked(ctx, user.ID, pending.Sub, &audit)
+		linked, err := h.users.LinkPortalConfirmed(ctx, user, pending.Sub, &audit)
 		if errors.Is(err, store.ErrPortalSubjectTaken) {
 			h.auth.recordAuditAsyncFor(r, auditEventPortalLinkRefused, user.ID, false, map[string]any{"reason": "subject_taken", "sub": pending.Sub})
 			Error(w, http.StatusConflict, "This client portal account is already connected to another PatchMon account.")
