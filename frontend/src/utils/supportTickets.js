@@ -33,7 +33,7 @@ const STATUS = {
 	waiting_on_you: { label: "Waiting on you", className: "badge-warning" },
 	resolved: { label: "Resolved", className: "badge-success" },
 	closed: { label: "Closed", className: "badge-secondary" },
-	merged: { label: "Joined to another ticket", className: "badge-secondary" },
+	merged: { label: "Closed", className: "badge-secondary" },
 };
 
 export const ticketStatus = (status) =>
@@ -226,7 +226,7 @@ export const readErrorText = (error, what = "ticket") => {
 
 const NOT_SENT = {
 	ticket_closed:
-		"this ticket has been closed or joined to another one. Open it in the portal, or raise a new ticket.",
+		"this ticket has been closed or joined to another one. Your text is still here.",
 	support_not_included: "your plan does not include support tickets.",
 	too_large: "the files are too large. Remove one or more and try again.",
 	validation_failed:
@@ -305,6 +305,7 @@ export const withArrival = ({ data, headers }) => ({
 const count = (value) => Number.isInteger(value) && value >= 0;
 
 export const coverUsage = (cover) => {
+	if (cover?.included === false) return { kind: "none" };
 	if (!cover || cover.unknown === true || !count(cover.used)) {
 		return { kind: "unknown" };
 	}

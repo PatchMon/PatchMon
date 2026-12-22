@@ -556,6 +556,73 @@ describe("cover", () => {
 		expect(screen.getByRole("button", { name: "Send ticket" })).toBeEnabled();
 	});
 
+	const noSupport = () =>
+		supportTicketsAPI.getCover.mockResolvedValue(
+			ok(
+				cover({
+					included: false,
+					best_effort: false,
+					allowed: 0,
+					used: 3,
+					over: 3,
+					period_start: null,
+					period_end: null,
+				}),
+			),
+		);
+
+	it("locks only new tickets on a plan without support, and keeps the earlier ones", async () => {
+		noSupport();
+		auth.permissions = ["can_use_support", "can_manage_billing"];
+		renderPage("?new=1");
+		const locked = await screen.findByTestId("support-locked");
+		expect(locked).toHaveTextContent(
+			"Your plan does not include support tickets.",
+		);
+		expect(
+			within(locked).getByRole("link", { name: /support/i }),
+		).toHaveAttribute(
+			"href",
+			`${PORTAL}/patchmon/go/support-plans?workspace=acme.cloud.example.invalid`,
+		);
+		expect(screen.queryByLabelText("Subject")).toBeNull();
+		expect(document.body.textContent).not.toMatch(
+			/of 0|used|null|Licence year/,
+		);
+		const rows = within(await screen.findByRole("table"));
+		fireEvent.click(rows.getByRole("link", { name: "Agent stops" }));
+		expect(await screen.findByRole("textbox", { name: "Reply" })).toBeEnabled();
+		expect(screen.getByRole("button", { name: "Send reply" })).toBeEnabled();
+	});
+
+	it("does not suggest a new ticket on a closed one when the plan has no support", async () => {
+		noSupport();
+		supportTicketsAPI.get.mockResolvedValue(
+			ok({ ticket: ticket({ status: "closed", can_reply: false }) }),
+		);
+		renderPage("?ticket=T-2652-0007");
+		expect(
+			await screen.findByText("This ticket is closed."),
+		).toBeInTheDocument();
+	});
+
+	it("keeps what is being written when the plan loses support", async () => {
+		renderPage("?new=1");
+		fireEvent.change(await screen.findByLabelText("Subject"), {
+			target: { value: "Help" },
+		});
+		fireEvent.change(screen.getByLabelText("Description"), {
+			target: { value: "Please" },
+		});
+		noSupport();
+		supportTicketsAPI.create.mockRejectedValue(
+			httpError(403, "support_not_included"),
+		);
+		fireEvent.click(screen.getByRole("button", { name: "Send ticket" }));
+		expect(await screen.findByTestId("support-locked")).toBeInTheDocument();
+		expect(screen.getByLabelText("Subject")).toHaveValue("Help");
+	});
+
 	it("offers no plans link to somebody who cannot buy", async () => {
 		supportTicketsAPI.getCover.mockResolvedValue(
 			ok(cover({ used: 7, over: 1 })),
@@ -606,7 +673,7 @@ describe("list", () => {
 			["waiting_on_you", "Waiting on you"],
 			["resolved", "Resolved"],
 			["closed", "Closed"],
-			["merged", "Joined to another ticket"],
+			["merged", "Closed"],
 			["surprise", "Unknown"],
 		];
 		supportTicketsAPI.list.mockResolvedValue(
@@ -621,7 +688,7 @@ describe("list", () => {
 		renderPage();
 		const rows = await table();
 		for (const [, label] of states) {
-			expect(rows.getByText(label)).toBeInTheDocument();
+			expect(rows.getAllByText(label).length).toBeGreaterThan(0);
 		}
 	});
 
@@ -749,7 +816,7 @@ describe("one ticket", () => {
 	);
 
 	it.each([
-		["merged", "Support joined this to another ticket. Open it in the portal."],
+		["merged", "Support joined this to another ticket."],
 		["closed", /This ticket is closed/],
 	])("offers no reply on a %s ticket", async (state, text) => {
 		supportTicketsAPI.get.mockResolvedValue(
@@ -760,6 +827,12 @@ describe("one ticket", () => {
 		);
 		renderPage(OPEN);
 		expect(await screen.findByText(text)).toBeInTheDocument();
+		if (state === "merged") {
+			expect(screen.getByText("Closed")).toHaveClass("badge-secondary");
+			expect(
+				screen.getAllByRole("link", { name: /^Open in portal/ }),
+			).toHaveLength(1);
+		}
 		expect(screen.queryByRole("textbox")).toBeNull();
 	});
 
@@ -1130,6 +1203,23 @@ describe("new ticket", () => {
 		await waitFor(() => expect(keys()).toHaveLength(2));
 		expect(keys()[1]).not.toBe(keys()[0]);
 	});
+
+	it.each(["cover_unknown", "temporarily_unavailable"])(
+		"keeps the text, the files and the key after a 503 %s, also for changed text",
+		async (code) => {
+			supportTicketsAPI.create.mockRejectedValue(httpError(503, code));
+			renderPage("?new=1");
+			await fill();
+			attach(new File(["log"], "a.log"));
+			press("Send ticket");
+			expect(await screen.findByText(/Try again shortly/)).toBeInTheDocument();
+			expect(screen.getByText("a.log")).toBeInTheDocument();
+			await fill("Agent stops", "Changed text");
+			press("Try again");
+			await waitFor(() => expect(keys()).toHaveLength(2));
+			expect(keys()[1]).toBe(keys()[0]);
+		},
+	);
 
 	it("keeps the key when a retry of a lost send is refused", async () => {
 		await lostThen(httpError(403, "access_denied"));

@@ -125,21 +125,23 @@ const SettingsSupport = () => {
 			supportQuery.data.support_tier,
 		);
 		const canBuy = account.canManageLicence || account.canManageBilling;
-		const text = "Raising a ticket needs a support plan.";
-		const lockedCard = canBuy ? (
-			<LockedCard text={text}>
-				<PortalButton
-					href={linkTo("supportPlans")}
-					onClick={account.unregistered ? undefined : wait.start}
-					primary
-				>
-					{supportPlanLabel(entitlements)}
-				</PortalButton>
-			</LockedCard>
-		) : (
-			<LockedCard text={`${text} Ask your admin to add support.`} />
-		);
-		if (!access.open) return lockedCard;
+		const lockedCard = (text) =>
+			canBuy ? (
+				<LockedCard text={text}>
+					<PortalButton
+						href={linkTo("supportPlans")}
+						onClick={account.unregistered ? undefined : wait.start}
+						primary
+					>
+						{supportPlanLabel(entitlements)}
+					</PortalButton>
+				</LockedCard>
+			) : (
+				<LockedCard text={`${text} Ask your admin to add support.`} />
+			);
+		if (!access.open) {
+			return lockedCard("Raising a ticket needs a support plan.");
+		}
 		return (
 			<SupportTickets
 				enabled={account.cloud && account.canUseSupport}
@@ -148,7 +150,7 @@ const SettingsSupport = () => {
 				portalHref={portalBaseURL(account.settings)}
 				plansHref={canBuy ? linkTo("supportPlans") : null}
 				onPlans={wait.start}
-				lockedCard={lockedCard}
+				lockedCard={lockedCard("Your plan does not include support tickets.")}
 			/>
 		);
 	};

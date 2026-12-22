@@ -46,6 +46,7 @@ const isKnownRefusal = (error) => {
 };
 
 const needsRecheck = (error) =>
+	errorCode(error) === "support_not_included" ||
 	[401, 404].includes(error?.response?.status) ||
 	FALLBACK_CODES.includes(errorCode(error));
 
@@ -130,7 +131,9 @@ export const sendDraft = async (
 	const reuse =
 		!asNew &&
 		Boolean(previous) &&
-		(previous.unknown || sameContent(previous.content, content));
+		(previous.unknown ||
+			previous.busy ||
+			sameContent(previous.content, content));
 	const attempt = {
 		key: reuse ? previous.key : newIdempotencyKey(),
 		startedAt: reuse ? previous.startedAt : Date.now(),
@@ -171,6 +174,7 @@ export const sendDraft = async (
 			attempt: {
 				...attempt,
 				unknown: wasUnknown || !isKnownRefusal(error),
+				busy: error?.response?.status === 503,
 			},
 		});
 		if (needsRecheck(error)) recheck();

@@ -45,7 +45,7 @@ const Notice = ({ id, draft }) => {
 			className="flex flex-col gap-3 rounded-md border border-warning-200 bg-warning-50 p-4 text-sm text-warning-800 dark:border-warning-700 dark:bg-warning-900/30 dark:text-warning-200"
 		>
 			<div role="status">
-				<p className="font-medium">{title} is not on this page any more</p>
+				<p className="font-medium">{`PatchMon kept the text of ${title.replace("Your", "your")}`}</p>
 				<p>{howItEnded(draft)} Copy the text to use it in the portal.</p>
 			</div>
 			{content.files.length > 0 && (

@@ -87,7 +87,10 @@ export const useSupportTickets = ({ allowed, state, page, reference }) => {
 		// Without a connected account the owner is unknown, never the last person seen.
 		draftOwner: `${generation}|${userId}|${connectedAs ?? ""}`,
 		confirmOwner,
-		recheck: refetchStatus,
+		recheck: () => {
+			refetchStatus();
+			coverQuery.refetch();
+		},
 		userChanged,
 		settled: !statusQuery.isPending,
 		status,

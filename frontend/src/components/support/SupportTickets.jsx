@@ -69,7 +69,13 @@ const SupportTickets = ({
 	const draftId = draftKey(link.draftOwner, here);
 	const draft = useDraft(draftId);
 	const drafting = here !== null && isUnsent(draft);
-	const view = drafting ? "tickets" : link.locked ? "locked" : link.view;
+	const { locked } = link;
+	const view =
+		drafting || link.view === "tickets"
+			? "tickets"
+			: locked
+				? "locked"
+				: link.view;
 
 	const first = useRef(here);
 	const [moved, setMoved] = useState(false);
@@ -103,7 +109,6 @@ const SupportTickets = ({
 		</TicketsCard>
 	);
 
-	const usable = !link.locked && link.view === "tickets";
 	const withNotice = (page) => (
 		<>
 			{link.settled && (
@@ -111,7 +116,9 @@ const SupportTickets = ({
 					userId={link.userId}
 					isReachable={(id, { meta }) =>
 						(drafting && id === draftId) ||
-						(usable && meta.connectedAs === link.connectedAs)
+						(link.view === "tickets" &&
+							meta.connectedAs === link.connectedAs &&
+							(Boolean(meta.reference) || !locked))
 					}
 				/>
 			)}
@@ -145,6 +152,7 @@ const SupportTickets = ({
 	}
 	if (view !== "tickets") return withNotice(portalCard);
 
+	const composing = writing && (!locked || drafting);
 	const go = (next, options) => setParams(next, options);
 	const refresh = () =>
 		queryClient.invalidateQueries({
@@ -175,18 +183,22 @@ const SupportTickets = ({
 
 	return withNotice(
 		<>
-			<TicketsCard access={access} cover={cover} plansLink={plansLink}>
-				{!writing && (
-					<Link
-						to={{ search: "?new=1" }}
-						className="btn-primary inline-flex min-h-[44px] w-fit items-center"
-					>
-						New ticket
-					</Link>
-				)}
-				<PortalButton href={portalHref}>Open in portal</PortalButton>
-			</TicketsCard>
-			{writing && (
+			{locked ? (
+				lockedCard
+			) : (
+				<TicketsCard access={access} cover={cover} plansLink={plansLink}>
+					{!writing && (
+						<Link
+							to={{ search: "?new=1" }}
+							className="btn-primary inline-flex min-h-[44px] w-fit items-center"
+						>
+							New ticket
+						</Link>
+					)}
+					<PortalButton href={portalHref}>Open in portal</PortalButton>
+				</TicketsCard>
+			)}
+			{composing && (
 				<NewTicket
 					key={draftId}
 					draftId={draftId}
@@ -206,6 +218,7 @@ const SupportTickets = ({
 					key={draftId}
 					draftId={draftId}
 					link={link}
+					canRaise={!locked}
 					reference={reference}
 					portalHref={portalHref}
 					drafting={drafting}
@@ -213,6 +226,7 @@ const SupportTickets = ({
 				/>
 			)}
 			{(!here ||
+				(writing && !composing) ||
 				(writing && !draft.sending && mustLookFirst(draft.attempt))) && (
 				<TicketList
 					list={link.list}
@@ -221,13 +235,13 @@ const SupportTickets = ({
 					focus={moved && !here}
 					onState={(next) =>
 						go({
-							...(writing && { new: "1" }),
+							...(composing && { new: "1" }),
 							...(next === "all" && { state: "all" }),
 						})
 					}
 					onPage={(next) =>
 						go({
-							...(writing && { new: "1" }),
+							...(composing && { new: "1" }),
 							...(state === "all" && { state }),
 							...(next > 1 && { page: String(next) }),
 						})

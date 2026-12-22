@@ -158,9 +158,28 @@ const Reply = ({ draftId, meta, sender, reference, portalHref }) => {
 	);
 };
 
-const CLOSED_TEXT = {
-	merged: "Support joined this to another ticket. Open it in the portal.",
-	closed: "This ticket is closed. If you still need help, raise a new ticket.",
+const NoReply = ({ status, canRaise, portalHref }) => {
+	const text = "text-sm text-secondary-700 dark:text-secondary-200";
+	// The other ticket may be one this person cannot see, so nothing here leads to it.
+	if (status === "merged") {
+		return <p className={text}>Support joined this to another ticket.</p>;
+	}
+	if (status === "closed") {
+		return (
+			<p className={text}>
+				This ticket is closed.
+				{canRaise && " If you still need help, raise a new ticket."}
+			</p>
+		);
+	}
+	return (
+		<div className="flex flex-col gap-3">
+			<p className={text}>
+				You cannot reply to this ticket here. Open it in the portal.
+			</p>
+			<PortalButton href={portalHref}>Open in portal</PortalButton>
+		</div>
+	);
 };
 
 const Loaded = ({
@@ -171,6 +190,7 @@ const Loaded = ({
 	portalHref,
 	focus,
 	drafting,
+	canRaise,
 }) => {
 	const queryClient = useQueryClient();
 	const toast = useToast();
@@ -240,13 +260,11 @@ const Loaded = ({
 					portalHref={portalHref}
 				/>
 			) : (
-				<div className="flex flex-col gap-3">
-					<p className="text-sm text-secondary-700 dark:text-secondary-200">
-						{CLOSED_TEXT[ticket.status] ??
-							"You cannot reply to this ticket here. Open it in the portal."}
-					</p>
-					<PortalButton href={portalHref}>Open in portal</PortalButton>
-				</div>
+				<NoReply
+					status={ticket.status}
+					canRaise={canRaise}
+					portalHref={portalHref}
+				/>
 			)}
 		</>
 	);
@@ -259,6 +277,7 @@ const TicketDetail = ({
 	portalHref,
 	focus,
 	drafting,
+	canRaise,
 }) => {
 	const { error, isFetching, waitMs, refetch } = link.ticket;
 	const gone = error?.response?.status === 404;
@@ -293,6 +312,7 @@ const TicketDetail = ({
 					portalHref={portalHref}
 					focus={focus}
 					drafting={drafting}
+					canRaise={canRaise}
 				/>
 			)}
 			{!data && isFetching && (
