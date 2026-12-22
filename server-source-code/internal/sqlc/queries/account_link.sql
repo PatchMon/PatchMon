@@ -31,13 +31,14 @@ UPDATE account_link_server SET revision = revision + 1, status = 'reconnect', cl
     last_error = sqlc.arg(last_error)::text, updated_at = sqlc.arg(now)::timestamp
 WHERE id = 1 AND status = 'active' AND client_id = sqlc.arg(client_id)::text;
 
--- name: SetAccountLinkClusterIfUnset :exec
-UPDATE account_link_server SET cluster_id = sqlc.arg(cluster_id)::text WHERE id = 1 AND cluster_id IS NULL;
+-- name: SetAccountLinkCluster :exec
+UPDATE account_link_server SET cluster_id = sqlc.arg(cluster_id)::text
+WHERE id = 1 AND status <> 'copied' AND (cluster_id IS NULL OR client_id IS NULL);
 
 -- name: SetAccountLinkServerCopied :execrows
 UPDATE account_link_server SET revision = revision + 1, status = 'copied', client_id = NULL, client_secret_enc = NULL, proof_serial_enc = NULL,
     company = NULL, proof_due_at = NULL, updated_at = sqlc.arg(now)::timestamp
-WHERE id = 1 AND status <> 'copied' AND cluster_id IS NOT NULL AND cluster_id <> sqlc.arg(cluster_id)::text;
+WHERE id = 1 AND status <> 'copied' AND client_id IS NOT NULL AND cluster_id IS NOT NULL AND cluster_id <> sqlc.arg(cluster_id)::text;
 
 -- name: LockAccountLinkServerClient :one
 SELECT client_id FROM account_link_server WHERE id = 1 AND status = 'active' AND client_id = sqlc.arg(client_id)::text FOR SHARE;

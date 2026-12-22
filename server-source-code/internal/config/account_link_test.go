@@ -37,3 +37,32 @@ func TestAccountLinkURL(t *testing.T) {
 		t.Errorf("override = %q", got)
 	}
 }
+
+func TestAccountLinkURLIsRefusedInProduction(t *testing.T) {
+	for env, ok := range map[string]bool{"production": false, "development": true, "test": true} {
+		for _, mode := range []string{"", "on"} {
+			if err := (&Config{Env: env, AccountLink: mode, AccountLinkURL: "https://stub.example.test"}).validateAccountLink(); (err == nil) != ok {
+				t.Errorf("%s, ACCOUNT_LINK=%q: %v", env, mode, err)
+			}
+		}
+	}
+}
+
+func TestAccountLinkNeverFallsBackToTheProductionPortal(t *testing.T) {
+	const plain = "http://portal.lab.test/patchmon/handoff"
+	for name, c := range map[string]struct {
+		cfg Config
+		ok  bool
+	}{
+		"on":              {Config{AccountLink: "on", PortalHandoffURL: plain}, false},
+		"off":             {Config{PortalHandoffURL: plain}, true},
+		"on, own portal":  {Config{AccountLink: "on", PortalHandoffURL: plain, AccountLinkURL: "https://portal.lab.test"}, true},
+		"on, https":       {Config{AccountLink: "on", PortalHandoffURL: "https://portal.lab.test/patchmon/handoff"}, true},
+		"on, no hand-off": {Config{AccountLink: "on"}, true},
+	} {
+		c.cfg.Env = "development"
+		if err := c.cfg.validateAccountLink(); (err == nil) != c.ok {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}

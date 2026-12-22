@@ -40,7 +40,13 @@ func (c *Config) validateAccountLink() error {
 		return fmt.Errorf("ACCOUNT_LINK must be on or off")
 	}
 	if c.AccountLinkURL == "" {
+		if u, err := url.Parse(c.PortalHandoffURL); c.AccountLinkEnabled() && c.PortalHandoffURL != "" && (err != nil || u.Scheme != "https") {
+			return fmt.Errorf("ACCOUNT_LINK=on needs an https PORTAL_HANDOFF_URL, or ACCOUNT_LINK_URL set to your test portal")
+		}
 		return nil
+	}
+	if c.Env == "production" {
+		return fmt.Errorf("ACCOUNT_LINK_URL is for test servers only: remove it when APP_ENV is production")
 	}
 	u, err := url.Parse(c.AccountLinkURL)
 	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || strings.Trim(u.Path, "/") != "" || u.RawQuery != "" || u.Fragment != "" {

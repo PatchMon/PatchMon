@@ -25,6 +25,9 @@ func (s *Service) Sweep(ctx context.Context) (again time.Duration, err error) {
 	if !s.ready(ctx) {
 		return 0, nil
 	}
+	if unsure, err := s.unsureOfCluster(ctx); err != nil || unsure {
+		return 0, err
+	}
 	l, _, err := s.stored(ctx)
 	if errors.Is(err, ErrCopied) {
 		return 0, nil
@@ -51,6 +54,15 @@ func (s *Service) Sweep(ctx context.Context) (again time.Duration, err error) {
 	return 0, err
 }
 
+// unsureOfCluster is true when a stored cluster identifier cannot be compared, so nothing rules out a copy.
+func (s *Service) unsureOfCluster(ctx context.Context) (bool, error) {
+	srv, err := s.store.Server(ctx)
+	if err != nil {
+		return false, err
+	}
+	return srv.ClusterID != "" && s.licence.ClusterIdentifier(ctx) == "", nil
+}
+
 func (s *Service) sweepRegister(ctx context.Context) error {
 	blocked, err := s.licence.ProofBlocked(ctx)
 	if err != nil || blocked != "" {
@@ -74,6 +86,9 @@ func (s *Service) Outbox(ctx context.Context) error {
 	if !s.ready(ctx) || s.disabledHere(ctx) {
 		return nil
 	}
+	if unsure, err := s.unsureOfCluster(ctx); err != nil || unsure {
+		return err
+	}
 	l, _, err := s.stored(ctx)
 	if errors.Is(err, ErrCopied) || (err == nil && l == nil) {
 		return nil
@@ -90,7 +105,7 @@ func (s *Service) Outbox(ctx context.Context) error {
 	})
 	if err != nil {
 		for _, r := range rows {
-			if rerr := s.retryLater(ctx, r); rerr != nil {
+			if rerr := s.retryLater(ctx, r, err); rerr != nil {
 				return rerr
 			}
 		}
@@ -116,16 +131,21 @@ func (s *Service) sendRevocation(ctx context.Context, l *serverLink, r store.Acc
 		return s.store.DropRevocation(ctx, r.ID)
 	}
 	if err := s.client.revoke(ctx, l.credential, token); err != nil {
-		return s.retryLater(ctx, r)
+		return s.retryLater(ctx, r, err)
 	}
 	return s.store.DropRevocation(ctx, r.ID)
 }
 
-func (s *Service) retryLater(ctx context.Context, r store.AccountLinkRevocation) error {
+func (s *Service) retryLater(ctx context.Context, r store.AccountLinkRevocation, cause error) error {
 	if s.now().Sub(r.CreatedAt) > outboxGiveUp {
 		return s.store.DropRevocation(ctx, r.ID)
 	}
-	return s.store.RetryRevocation(ctx, r.ID, s.now().Add(outboxDelay(r.Attempts)))
+	delay := outboxDelay(r.Attempts)
+	var ae *APIError
+	if errors.As(cause, &ae) {
+		delay = max(delay, ae.RetryAfter)
+	}
+	return s.store.RetryRevocation(ctx, r.ID, s.now().Add(delay))
 }
 
 func outboxDelay(attempts int) time.Duration {

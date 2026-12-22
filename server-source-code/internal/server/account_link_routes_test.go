@@ -50,7 +50,7 @@ func accountLinkRouter(t *testing.T, mode string) (*mcpRouter, string) {
 		t.Fatal(err)
 	}
 	lic := license.NewService(store.NewLicenseStore(resolver), keyring, reg, license.ConfigFromEnv(true, true, "2.2.0"), nil)
-	links := accountlink.NewService(accountlink.ConfigFrom(cfg, true), store.NewAccountLinkStore(resolver), lic, store.NewAuditLogsStore(resolver), enc, &hostctx.RedisResolver{Default: rdb}, nil)
+	links := accountlink.NewService(accountlink.ConfigFrom(cfg, reg), store.NewAccountLinkStore(resolver), lic, store.NewAuditLogsStore(resolver), enc, &hostctx.RedisResolver{Default: rdb}, nil)
 	h, _ := NewRouters(context.Background(), cfg, d, rdb, nil, nil, nil, reg, hostctxtest.PoolCache(reg, map[string]*database.DB{host: d}), nil, nil, nil, nil, lic, links)
 	return &mcpRouter{t: t, h: h, d: d, rdb: rdb}, host
 }

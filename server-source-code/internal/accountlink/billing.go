@@ -18,7 +18,7 @@ const (
 	keyBilling   = "acctlink:billing:"
 	keyViewed    = "acctlink:viewed:"
 
-	MaxBillingPage = 500
+	MaxBillingPage = 100
 )
 
 type BillingView struct {
@@ -97,7 +97,7 @@ func (s *Service) Billing(ctx context.Context, userID string, page int) (*Billin
 		return nil, err
 	case l == nil:
 		return nil, ErrNotLinked
-	case !live(srv, l, s.now()):
+	case !s.live(srv, l):
 		return nil, ErrReconnect
 	case !slices.Contains(l.Scopes, ScopeBilling):
 		return nil, ErrNeedsScope
@@ -111,6 +111,14 @@ func (s *Service) Billing(ctx context.Context, userID string, page int) (*Billin
 		return &BillingView{Billing: known.Billing, AsOf: known.AsOf}, nil
 	}
 	fetched, err := shared(ctx, s, "billing|"+userID+"|"+strconv.Itoa(page), waitLimit, func(ctx context.Context) (*cachedBilling, error) {
+		unlock, err := s.lock(ctx, keyLockRead+userID)
+		if err != nil {
+			return nil, err
+		}
+		defer unlock()
+		if c := s.cachedBilling(ctx, install, l.GrantID, page); c != nil && s.now().Sub(c.AsOf) < billingFresh {
+			return c, nil
+		}
 		return s.fetchBilling(ctx, install, userID, page)
 	})
 	if err == nil {
@@ -136,9 +144,15 @@ func (s *Service) fetchBilling(ctx context.Context, install, userID string, page
 	if err != nil {
 		return nil, err
 	}
+	if err := s.heldBack(ctx, t.link.GrantID); err != nil {
+		return nil, err
+	}
 	b, err := s.client.billing(ctx, t.access, page)
 	if hasCode(err, codeProofRequired) {
-		if perr := s.prove(ctx, false, waitLimit); perr != nil {
+		if perr := s.prove(ctx, false, waitLimit); hasCode(perr, codeInvalidClient) {
+			s.dropBilling(ctx, t.link.GrantID)
+			return nil, ErrReconnect
+		} else if perr != nil {
 			return nil, perr
 		}
 		b, err = s.client.billing(ctx, t.access, page)
@@ -164,6 +178,7 @@ func (s *Service) fetchBilling(ctx context.Context, install, userID string, page
 		s.dropBilling(ctx, t.link.GrantID)
 		return nil, ErrNeedsScope
 	}
+	s.holdBack(ctx, t.link.GrantID, err)
 	return nil, s.observe(ctx, err)
 }
 

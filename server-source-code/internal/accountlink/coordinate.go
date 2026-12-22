@@ -3,7 +3,9 @@ package accountlink
 import (
 	"context"
 	"crypto/rand"
+	"errors"
 	"fmt"
+	"net/http"
 	"sync"
 	"time"
 
@@ -18,9 +20,13 @@ const (
 	keyProve      = "acctlink:wait:prove"
 	keyLockServer = "acctlink:lock:server"
 	keyLockUser   = "acctlink:lock:user:"
+	keyLockRead   = "acctlink:lock:billing:"
+	keyGrant      = "acctlink:wait:grant:"
 
 	lockTTL  = 30 * time.Second
 	lockPoll = 100 * time.Millisecond
+
+	defaultHoldBack = 30 * time.Second
 )
 
 // shared runs fn once per context and key, detached from the caller so a closed browser does not end it for the others.
@@ -109,6 +115,38 @@ func (s *Service) pause(ctx context.Context, key string, d time.Duration) {
 	}
 }
 
+// heldBack returns the portal's earlier refusal while the time it asked this grant to wait has not passed.
+func (s *Service) heldBack(ctx context.Context, grantID string) error {
+	rdb := s.rdb(ctx)
+	if rdb == nil {
+		return nil
+	}
+	key := hostctx.TenantKey(ctx, keyGrant+grantID)
+	code, err := rdb.Get(ctx, key).Result()
+	if err != nil {
+		return nil
+	}
+	left, err := rdb.PTTL(ctx, key).Result()
+	if err != nil || left <= 0 {
+		return nil
+	}
+	return &APIError{Status: http.StatusTooManyRequests, Code: code, RetryAfter: left}
+}
+
+func (s *Service) holdBack(ctx context.Context, grantID string, err error) {
+	var ae *APIError
+	if !errors.As(err, &ae) || (ae.Code != codeRateLimited && ae.Code != codeTemporarilyUnavail) {
+		return
+	}
+	d := ae.RetryAfter
+	if d <= 0 {
+		d = defaultHoldBack
+	}
+	if rdb := s.rdb(ctx); rdb != nil {
+		rdb.Set(context.WithoutCancel(ctx), hostctx.TenantKey(ctx, keyGrant+grantID), ae.Code, d)
+	}
+}
+
 // metaCache holds the portal's /meta answer for the whole process; it says nothing about a customer.
 type metaCache struct {
 	mu    sync.Mutex
@@ -128,6 +166,9 @@ func (s *Service) portalMeta(ctx context.Context) (metaAnswer, bool) {
 		mctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), callTimeout)
 		defer cancel()
 		m, err := s.client.meta(mctx)
+		if hasCode(err, codeLinkDisabled) {
+			m, err = metaAnswer{}, nil
+		}
 		s.meta.mu.Lock()
 		defer s.meta.mu.Unlock()
 		if err != nil {

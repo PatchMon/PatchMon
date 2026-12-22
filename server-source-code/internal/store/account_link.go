@@ -14,7 +14,6 @@ import (
 
 const (
 	AccountLinkNone      = "none"
-	AccountLinkPending   = "pending"
 	AccountLinkActive    = "active"
 	AccountLinkReconnect = "reconnect"
 	AccountLinkCopied    = "copied"
@@ -39,7 +38,6 @@ type AccountLinkServer struct {
 	PortalOrigin    string
 	Company         string
 	ClusterID       string
-	ProofDueAt      *time.Time
 }
 
 type AccountLinkRegistration struct {
@@ -116,7 +114,7 @@ func (s *AccountLinkStore) Server(ctx context.Context) (*AccountLinkServer, erro
 	}
 	return &AccountLinkServer{
 		Revision: r.Revision, Status: r.Status, ClientID: strOrEmpty(r.ClientID), ClientSecretEnc: strOrEmpty(r.ClientSecretEnc),
-		PortalOrigin: strOrEmpty(r.PortalOrigin), Company: strOrEmpty(r.Company), ClusterID: strOrEmpty(r.ClusterID), ProofDueAt: tsPtr(r.ProofDueAt),
+		PortalOrigin: strOrEmpty(r.PortalOrigin), Company: strOrEmpty(r.Company), ClusterID: strOrEmpty(r.ClusterID),
 	}, nil
 }
 
@@ -166,8 +164,8 @@ func (s *AccountLinkStore) SetServerReconnect(ctx context.Context, clientID, cod
 	})
 }
 
-// CheckCluster compares the stored cluster identifier with current, which must not be empty. A difference proves a copy:
-// the copied credential, links and queued revocations are deleted unsent.
+// CheckCluster compares the stored cluster identifier with current, which must not be empty. A difference proves a copy, unless this
+// context never registered: the copied credential, links and queued revocations are deleted unsent.
 func (s *AccountLinkStore) CheckCluster(ctx context.Context, current string, audit AuditEntry) (copied bool, err error) {
 	srv, err := s.Server(ctx)
 	if err != nil {
@@ -178,8 +176,8 @@ func (s *AccountLinkStore) CheckCluster(ctx context.Context, current string, aud
 		return true, nil
 	case current == "" || srv.ClusterID == current:
 		return false, nil
-	case srv.ClusterID == "":
-		return false, s.db.DB(ctx).Queries.SetAccountLinkClusterIfUnset(ctx, current)
+	case srv.ClusterID == "" || srv.ClientID == "":
+		return false, s.db.DB(ctx).Queries.SetAccountLinkCluster(ctx, current)
 	}
 	err = s.tx(ctx, func(q *db.Queries) error {
 		n, err := q.SetAccountLinkServerCopied(ctx, db.SetAccountLinkServerCopiedParams{Now: pgtime.Now(), ClusterID: current})

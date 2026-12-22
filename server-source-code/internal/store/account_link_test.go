@@ -286,7 +286,7 @@ func TestCheckCluster(t *testing.T) {
 	ctx := context.Background()
 	f := newLinkFixture(t)
 	f.mustSave()
-	audit := AuditEntry{Event: "account_link_copy_detected", Success: true}
+	audit := AuditEntry{Event: "account_link_server_copy_detected", Success: true}
 	for _, same := range []string{"", "111"} {
 		if copied, err := f.links.CheckCluster(ctx, same, audit); copied || err != nil {
 			t.Fatalf("%q: copied %v, err %v", same, copied, err)
@@ -304,8 +304,22 @@ func TestCheckCluster(t *testing.T) {
 	if n := f.count(`SELECT COUNT(*) FROM account_link_outbox`); n != 0 {
 		t.Errorf("a copy kept %d queued revocations", n)
 	}
-	if n := f.count(`SELECT COUNT(*) FROM audit_logs WHERE event='account_link_copy_detected'`); n != 1 {
+	if n := f.count(`SELECT COUNT(*) FROM audit_logs WHERE event='account_link_server_copy_detected'`); n != 1 {
 		t.Errorf("audits = %d", n)
+	}
+}
+
+func TestCheckClusterWithoutARegistration(t *testing.T) {
+	ctx := context.Background()
+	f := newLinkFixture(t)
+	f.exec(`UPDATE account_link_server SET status='none', client_id=NULL, client_secret_enc=NULL`)
+	for range 2 {
+		if copied, err := f.links.CheckCluster(ctx, "222", AuditEntry{Event: "account_link_server_copy_detected"}); copied || err != nil {
+			t.Fatalf("copied %v, err %v", copied, err)
+		}
+	}
+	if srv, err := f.links.Server(ctx); err != nil || srv.ClusterID != "222" || srv.Status != AccountLinkNone {
+		t.Errorf("server %+v, %v", srv, err)
 	}
 }
 

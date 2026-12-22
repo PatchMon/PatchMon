@@ -428,19 +428,20 @@ func (q *Queries) SaveAccountLinkUser(ctx context.Context, arg SaveAccountLinkUs
 	return err
 }
 
-const setAccountLinkClusterIfUnset = `-- name: SetAccountLinkClusterIfUnset :exec
-UPDATE account_link_server SET cluster_id = $1::text WHERE id = 1 AND cluster_id IS NULL
+const setAccountLinkCluster = `-- name: SetAccountLinkCluster :exec
+UPDATE account_link_server SET cluster_id = $1::text
+WHERE id = 1 AND status <> 'copied' AND (cluster_id IS NULL OR client_id IS NULL)
 `
 
-func (q *Queries) SetAccountLinkClusterIfUnset(ctx context.Context, clusterID string) error {
-	_, err := q.db.Exec(ctx, setAccountLinkClusterIfUnset, clusterID)
+func (q *Queries) SetAccountLinkCluster(ctx context.Context, clusterID string) error {
+	_, err := q.db.Exec(ctx, setAccountLinkCluster, clusterID)
 	return err
 }
 
 const setAccountLinkServerCopied = `-- name: SetAccountLinkServerCopied :execrows
 UPDATE account_link_server SET revision = revision + 1, status = 'copied', client_id = NULL, client_secret_enc = NULL, proof_serial_enc = NULL,
     company = NULL, proof_due_at = NULL, updated_at = $1::timestamp
-WHERE id = 1 AND status <> 'copied' AND cluster_id IS NOT NULL AND cluster_id <> $2::text
+WHERE id = 1 AND status <> 'copied' AND client_id IS NOT NULL AND cluster_id IS NOT NULL AND cluster_id <> $2::text
 `
 
 type SetAccountLinkServerCopiedParams struct {

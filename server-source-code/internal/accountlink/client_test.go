@@ -9,7 +9,6 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -18,7 +17,7 @@ func stubClient(t *testing.T, h http.HandlerFunc) *client {
 	t.Helper()
 	srv := httptest.NewServer(h)
 	t.Cleanup(srv.Close)
-	return newClient(srv.URL, "2.2.0", srv.Client())
+	return newClient(srv.URL, "2.2.0", srv.Client(), func() int { return 1 })
 }
 
 const (
@@ -169,55 +168,6 @@ func TestClientErrors(t *testing.T) {
 	}
 }
 
-func TestBreaker(t *testing.T) {
-	var calls atomic.Int32
-	status, body := 502, ``
-	c := stubClient(t, func(w http.ResponseWriter, _ *http.Request) {
-		calls.Add(1)
-		w.WriteHeader(status)
-		_, _ = w.Write([]byte(body))
-	})
-	now := time.Now()
-	c.breaker.now = func() time.Time { return now }
-	call := func() error { _, err := c.meta(context.Background()); return err }
-
-	for range 4 {
-		_ = call()
-	}
-	status, body = 503, `{"error":"temporarily_unavailable"}`
-	_ = call()
-	status = 502
-	for range 5 {
-		_ = call()
-	}
-	if calls.Load() != 10 {
-		t.Fatalf("calls = %d, want 10: an answered 503 must reset the count", calls.Load())
-	}
-	if err := call(); !errors.Is(err, ErrUnavailable) || calls.Load() != 10 {
-		t.Fatalf("open breaker let a call through: %v", err)
-	}
-	now = now.Add(breakerPause)
-	_ = call()
-	_ = call()
-	if calls.Load() != 11 {
-		t.Fatalf("calls = %d, want one probe after the pause", calls.Load())
-	}
-	now = now.Add(breakerPause)
-	status, body = 200, `{"enabled":true}`
-	for range 3 {
-		if err := call(); err != nil {
-			t.Fatal(err)
-		}
-	}
-	status, body = 400, `{"error":"invalid_grant"}`
-	for range 20 {
-		_ = call()
-	}
-	if calls.Load() != 34 {
-		t.Errorf("calls = %d: refusals opened the breaker", calls.Load())
-	}
-}
-
 func TestBreakerIgnoresCancelledCalls(t *testing.T) {
 	release := make(chan struct{})
 	c := stubClient(t, func(w http.ResponseWriter, _ *http.Request) { <-release })
@@ -229,12 +179,40 @@ func TestBreakerIgnoresCancelledCalls(t *testing.T) {
 			t.Fatalf("err = %v", err)
 		}
 	}
-	if !c.breaker.allow() {
+	if !c.guard.allow("", true) {
 		t.Error("cancelled calls opened the breaker")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Millisecond)
 	defer cancel()
-	if _, err := c.meta(ctx); !errors.Is(err, ErrUnavailable) || c.breaker.failures != 1 {
-		t.Errorf("a timeout must count: %v, failures %d", err, c.breaker.failures)
+	if _, err := c.meta(ctx); !errors.Is(err, ErrUnavailable) || c.guard.shared.failures != 1 {
+		t.Errorf("a timeout must count: %v, failures %d", err, c.guard.shared.failures)
+	}
+}
+
+func TestAnsweredCallsNeverOpenTheBreaker(t *testing.T) {
+	status, body := 0, ""
+	c := stubClient(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(body))
+	})
+	call := func() error { _, err := c.server(context.Background(), credential{"i", "s"}); return err }
+	for _, a := range []struct {
+		status int
+		body   string
+	}{{400, `{"error":"invalid_grant"}`}, {403, `{"error":"proof_required"}`}, {429, `{"error":"rate_limited"}`}, {503, `{"error":"temporarily_unavailable"}`}, {503, `{"error":"link_disabled"}`}} {
+		status, body = a.status, a.body
+		for range 10 {
+			if err := call(); errors.Is(err, ErrUnavailable) {
+				t.Fatalf("%d %s opened the breaker", a.status, a.body)
+			}
+		}
+	}
+	status, body = 502, `{"error":"temporarily_unavailable"}`
+	for range 5 {
+		_ = call()
+	}
+	status, body = 200, `{"status":"active"}`
+	if err := call(); !errors.Is(err, ErrUnavailable) {
+		t.Errorf("five 502 answers did not open the context's breaker: %v", err)
 	}
 }

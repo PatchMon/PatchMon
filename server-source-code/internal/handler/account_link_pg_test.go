@@ -388,7 +388,7 @@ func TestTwoContextsWithTheirOwnDatabases(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.store.SaveRegistration(b, 0, store.AccountLinkRegistration{ClientID: srv.ClientID, ClientSecretEnc: srv.ClientSecretEnc, ClusterID: "111"}, store.AuditEntry{Event: "test"}); err != nil {
+	if err := f.store.SaveRegistration(b, 0, store.AccountLinkRegistration{ClientID: srv.ClientID, ClientSecretEnc: srv.ClientSecretEnc, PortalOrigin: f.portal.URL(), ClusterID: "111"}, store.AuditEntry{Event: "test"}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := other.Exec(b, `INSERT INTO account_link_users (user_id, client_id, grant_id, status, origin, contact_email, linked_user_email, scopes, access_token_enc, access_expires_at, refresh_token_enc, refresh_expires_at)

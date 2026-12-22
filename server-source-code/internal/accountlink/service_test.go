@@ -115,6 +115,35 @@ func TestProcessThatLostTheRaceRevokesNothing(t *testing.T) {
 	}
 }
 
+func TestRefreshAnswerAfterTheRowChanged(t *testing.T) {
+	for name, tc := range map[string]struct {
+		change  func(*store.AccountLinkUser)
+		revokes int
+	}{
+		"another grant":                {func(l *store.AccountLinkUser) { l.GrantID = "gr_new" }, 1},
+		"same grant, another token":    {func(l *store.AccountLinkUser) { l.RefreshTokenEnc = "x" }, 0},
+		"same grant, marked reconnect": {func(l *store.AccountLinkUser) { l.Status, l.RefreshTokenEnc = store.AccountLinkReconnect, "" }, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			f.link(f.a, "u1")
+			id := f.row(f.a, "u1").GrantID
+			f.advance(time.Hour)
+			release := f.portal.Hold("/oauth/token")
+			defer release()
+			done := make(chan struct{})
+			go func() { defer close(done); _, _ = f.s.Billing(f.a, "u1", 1) }()
+			waitFor(t, func() bool { return f.portal.Count("/oauth/token") == 2 })
+			f.edit(f.a, func(c *memContext) { tc.change(c.links["u1"]) })
+			release()
+			<-done
+			if n := f.portal.Count("/oauth/revoke"); n != tc.revokes || f.portal.Ended(id) != (tc.revokes == 1) {
+				t.Errorf("revokes = %d, ended %v", n, f.portal.Ended(id))
+			}
+		})
+	}
+}
+
 func TestSecondProcessWaitsForTheRedisLock(t *testing.T) {
 	f := newFixture(t)
 	f.link(f.a, "u1")
@@ -405,7 +434,7 @@ func TestSavingFailsRevokesTheGrant(t *testing.T) {
 		if err := f.s.Link(f.a, LinkRequest{UserID: "u1", Assertion: "jwt"}); !errors.Is(err, cause) {
 			t.Errorf("err = %v", err)
 		}
-		if f.row(f.a, "u1") != nil || f.portal.LiveGrants() != 0 || f.auditCount(f.a, eventUserRefused) != 1 {
+		if f.row(f.a, "u1") != nil || f.portal.LiveGrants() != 0 || f.auditCount(f.a, EventUserRefused) != 1 {
 			t.Errorf("%v: live grants %d", cause, f.portal.LiveGrants())
 		}
 	}
@@ -463,14 +492,15 @@ func TestUnavailable(t *testing.T) {
 		edit func(*fixture)
 		want string
 	}{
-		"off":              {func(f *fixture) { f.s.cfg.Enabled = false }, ReasonSwitchedOff},
-		"self-hosted":      {func(f *fixture) { f.s.cfg.MultiContext = false }, ReasonSelfHostedOff},
-		"weak key":         {func(f *fixture) { f.s.cfg.WeakKey = "short" }, ReasonWeakKey},
-		"no hand-off":      {func(f *fixture) { f.s.cfg.HandoffReady = false }, ReasonPortalOff},
-		"no licence":       {func(f *fixture) { f.lic.blocked = license.ProofNoLicence }, ReasonNoLicence},
-		"offline licence":  {func(f *fixture) { f.lic.blocked = license.ProofOfflineLicence }, ReasonOfflineLicence},
-		"portal off":       {func(f *fixture) { f.portal.SetMeta(`{"enabled":false,"contract":1}`) }, ReasonPortalOff},
-		"unknown contract": {func(f *fixture) { f.portal.SetMeta(`{"enabled":true,"contract":2}`) }, ReasonPortalOff},
+		"off":                        {func(f *fixture) { f.s.cfg.Enabled = false }, ReasonSwitchedOff},
+		"self-hosted":                {func(f *fixture) { f.s.cfg.MultiContext = false }, ReasonSelfHostedOff},
+		"weak key":                   {func(f *fixture) { f.s.cfg.WeakKey = "short" }, ReasonWeakKey},
+		"no hand-off":                {func(f *fixture) { f.s.cfg.HandoffReady = false }, ReasonPortalOff},
+		"no licence":                 {func(f *fixture) { f.lic.blocked = license.ProofNoLicence }, ReasonNoLicence},
+		"offline licence":            {func(f *fixture) { f.lic.blocked = license.ProofOfflineLicence }, ReasonOfflineLicence},
+		"switched off at the portal": {func(f *fixture) { f.portal.Refuse("/meta", http.StatusServiceUnavailable, codeLinkDisabled, -1) }, ReasonPortalOff},
+		"portal off":                 {func(f *fixture) { f.portal.SetMeta(`{"enabled":false,"contract":1}`) }, ReasonPortalOff},
+		"unknown contract":           {func(f *fixture) { f.portal.SetMeta(`{"enabled":true,"contract":2}`) }, ReasonPortalOff},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t)
