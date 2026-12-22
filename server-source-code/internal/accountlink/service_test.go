@@ -115,6 +115,35 @@ func TestProcessThatLostTheRaceRevokesNothing(t *testing.T) {
 	}
 }
 
+func TestRefreshAnswerAfterTheRowChanged(t *testing.T) {
+	for name, tc := range map[string]struct {
+		change  func(*store.AccountLinkUser)
+		revokes int
+	}{
+		"another grant":                {func(l *store.AccountLinkUser) { l.GrantID = "gr_new" }, 1},
+		"same grant, another token":    {func(l *store.AccountLinkUser) { l.RefreshTokenEnc = "x" }, 0},
+		"same grant, marked reconnect": {func(l *store.AccountLinkUser) { l.Status, l.RefreshTokenEnc = store.AccountLinkReconnect, "" }, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			f.link(f.a, "u1")
+			id := f.row(f.a, "u1").GrantID
+			f.advance(time.Hour)
+			release := f.portal.Hold("/oauth/token")
+			defer release()
+			done := make(chan struct{})
+			go func() { defer close(done); _, _ = f.s.Billing(f.a, "u1", 1) }()
+			waitFor(t, func() bool { return f.portal.Count("/oauth/token") == 2 })
+			f.edit(f.a, func(c *memContext) { tc.change(c.links["u1"]) })
+			release()
+			<-done
+			if n := f.portal.Count("/oauth/revoke"); n != tc.revokes || f.portal.Ended(id) != (tc.revokes == 1) {
+				t.Errorf("revokes = %d, ended %v", n, f.portal.Ended(id))
+			}
+		})
+	}
+}
+
 func TestSecondProcessWaitsForTheRedisLock(t *testing.T) {
 	f := newFixture(t)
 	f.link(f.a, "u1")

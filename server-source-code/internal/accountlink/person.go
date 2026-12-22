@@ -117,7 +117,7 @@ func (s *Service) refresh(ctx context.Context, l *store.AccountLinkUser) (*perso
 	if err != nil {
 		return nil, err
 	}
-	if current == nil || current.GrantID != l.GrantID || current.Status != store.AccountLinkLinked {
+	if current == nil || current.GrantID != l.GrantID {
 		s.revokeGrant(ctx, srv, l.UserID, a.RefreshToken)
 	}
 	t, _, err := s.usable(ctx, l.UserID, "")
