@@ -566,10 +566,11 @@ Shows what support your plan includes. **Raise a request** opens the PatchMon cl
 | Your plan | What the page says |
 |---|---|
 | Community and Community Registered | Locked |
-| PRO without paid support, and trials | Locked |
+| PRO without paid support, and trials on your own server | Locked |
 | Standard support (self-hosted) | **Standard Support, 6 tickets a year** |
 | Priority support | **Priority Support, unlimited tickets, 4-hour response in business hours** |
 | MSP without Priority support | **Unlimited support tickets** |
+| Cloud trial | **Unlimited support tickets**. If the workspace moves to Cloud Free when the trial ends, it has 6 a year |
 | Cloud Free | **6 support tickets a year, best effort** |
 | Cloud paid | **Unlimited support tickets, 1 business day response** |
 | A licence that is read-only or not valid | Locked, because the licence is not active on this server |

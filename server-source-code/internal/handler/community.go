@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
+	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/social"
 )
 
@@ -93,7 +94,7 @@ func (h *CommunityHandler) GetLinks(w http.ResponseWriter, r *http.Request) {
 		applyInjectedStat(&l)
 		links = append(links, l)
 	}
-	if h.cfg != nil && h.cfg.AdminMode && h.cfg.BillingPortalURL != "" {
+	if h.cfg != nil && h.cfg.AdminMode && h.cfg.BillingPortalURL != "" && !billedThroughPortal(r) {
 		links = append(links, CommunityLink{
 			ID:    "billing",
 			URL:   h.cfg.BillingPortalURL,
@@ -101,4 +102,9 @@ func (h *CommunityHandler) GetLinks(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	JSON(w, http.StatusOK, CommunityLinksResponse{Links: links})
+}
+
+func billedThroughPortal(r *http.Request) bool {
+	entry := hostctx.EntryFromContext(r.Context())
+	return entry != nil && entry.BillingSource == "sirius"
 }
