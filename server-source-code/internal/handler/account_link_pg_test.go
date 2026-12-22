@@ -28,11 +28,12 @@ import (
 )
 
 type proofStub struct {
-	hang chan struct{}
+	cluster string
+	hang    chan struct{}
 }
 
 func (*proofStub) ProofBlocked(context.Context) (string, error) { return "", nil }
-func (*proofStub) ClusterIdentifier(context.Context) string     { return "111" }
+func (p *proofStub) ClusterIdentifier(context.Context) string   { return p.cluster }
 func (*proofStub) InstallID(ctx context.Context) (string, error) {
 	return "install-" + hostctx.TenantHostKey(ctx), nil
 }
@@ -61,7 +62,7 @@ func newLinkPGFixture(t *testing.T) *linkPGFixture {
 	t.Helper()
 	pf := newPortalFixture(t)
 	resolver := &hostctx.DBResolver{Default: pf.d}
-	f := &linkPGFixture{portalFixture: pf, portal: accountlinktest.New(t), proofs: &proofStub{}, store: store.NewAccountLinkStore(resolver)}
+	f := &linkPGFixture{portalFixture: pf, portal: accountlinktest.New(t), proofs: &proofStub{cluster: "111"}, store: store.NewAccountLinkStore(resolver)}
 	audit := store.NewAuditLogsStore(resolver)
 	rr := &hostctx.RedisResolver{Default: f.redis()}
 	f.links = accountlink.NewService(accountlink.Config{Enabled: true, MultiContext: true, HandoffReady: true, PortalOrigin: f.portal.URL(), ProductVersion: "2.2.0", HTTP: f.portal.Client()},
@@ -242,8 +243,11 @@ func TestPortalSignInOnATrustedDeviceLinksTheUser(t *testing.T) {
 	u := f.create("ana", "ana@example.test", true, true, true)
 	f.bind(u, "contact:1")
 	f.auth.trustedDevices = store.NewTrustedDevicesStore(f.d)
-	const raw = "trusted-device-token-0123456789abcdef"
-	if _, err := f.auth.trustedDevices.Create(f.ctx, store.CreateTrustedDeviceParams{UserID: u.ID, TokenHash: store.HashTrustToken(raw), DeviceID: "d1", ExpiresAt: time.Now().Add(time.Hour)}); err != nil {
+	raw, hash, err := store.GenerateTrustToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.auth.trustedDevices.Create(f.ctx, store.CreateTrustedDeviceParams{UserID: u.ID, TokenHash: hash, DeviceID: "d1", ExpiresAt: time.Now().Add(time.Hour)}); err != nil {
 		t.Fatal(err)
 	}
 	state := f.login(f.ctx)
@@ -559,5 +563,39 @@ func TestConnectWritesNoSessionOrPortalSubject(t *testing.T) {
 	}
 	if held, err := f.users.EmailHeldByAnother(f.ctx, u.ID, u.Email); err != nil || held {
 		t.Errorf("own email reported as another's: %v, %v", held, err)
+	}
+}
+
+func TestMovedDatabaseLinksAgain(t *testing.T) {
+	for _, via := range []string{"sign-in", "connect"} {
+		t.Run(via, func(t *testing.T) {
+			f := newLinkPGFixture(t)
+			u := f.linkable("")
+			f.signIn(u, "contact:1")
+			eventually(t, "linked", func() bool { return f.link(u.ID) != nil })
+			old := f.link(u.ID)
+			f.proofs.cluster = "222"
+			if moved, err := f.store.MoveCluster(f.ctx, "111", "222", store.AuditEntry{Event: "account_link_server_moved", Success: true}); err != nil || !moved {
+				t.Fatalf("moved %v, %v", moved, err)
+			}
+			if f.link(u.ID) != nil || f.links.OutboxDue(f.ctx) {
+				t.Fatal("the old link or its revocation was kept")
+			}
+			if via == "sign-in" {
+				f.signIn(u, "contact:1")
+			} else if rec := <-f.connect(u); rec.Code != http.StatusOK {
+				t.Fatalf("connect: %d %s", rec.Code, rec.Body)
+			}
+			eventually(t, "linked again", func() bool { return f.link(u.ID) != nil })
+			if l := f.link(u.ID); l.ClientID == old.ClientID || l.GrantID == old.GrantID {
+				t.Errorf("the old link came back: %+v", l)
+			}
+			if _, err := f.links.Billing(f.ctx, u.ID, 1); err != nil {
+				t.Error(err)
+			}
+			if f.audit("account_link_server_copy_detected") != 0 {
+				t.Error("a copy was reported")
+			}
+		})
 	}
 }

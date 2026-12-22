@@ -40,6 +40,11 @@ UPDATE account_link_server SET revision = revision + 1, status = 'copied', clien
     company = NULL, proof_due_at = NULL, updated_at = sqlc.arg(now)::timestamp
 WHERE id = 1 AND status <> 'copied' AND client_id IS NOT NULL AND cluster_id IS NOT NULL AND cluster_id <> sqlc.arg(cluster_id)::text;
 
+-- name: MoveAccountLinkCluster :execrows
+UPDATE account_link_server SET revision = revision + 1, status = 'none', client_id = NULL, client_secret_enc = NULL, proof_serial_enc = NULL,
+    company = NULL, proof_due_at = NULL, last_error = NULL, cluster_id = sqlc.arg(cluster_id)::text, updated_at = sqlc.arg(now)::timestamp
+WHERE id = 1 AND cluster_id = sqlc.arg(from_cluster_id)::text AND cluster_id <> sqlc.arg(cluster_id)::text;
+
 -- name: LockAccountLinkServerClient :one
 SELECT client_id FROM account_link_server WHERE id = 1 AND status = 'active' AND client_id = sqlc.arg(client_id)::text FOR SHARE;
 
@@ -77,6 +82,10 @@ UPDATE account_link_users SET scopes = sqlc.arg(scopes),
     updated_at = sqlc.arg(now)::timestamp
 WHERE user_id = sqlc.arg(user_id) AND grant_id = sqlc.arg(grant_id) AND status = 'linked'
   AND refresh_token_enc = sqlc.arg(sent_refresh_token_enc)::text;
+
+-- name: SetAccountLinkUserScopes :exec
+UPDATE account_link_users SET scopes = sqlc.arg(scopes), updated_at = sqlc.arg(now)::timestamp
+WHERE user_id = sqlc.arg(user_id) AND grant_id = sqlc.arg(grant_id) AND status = 'linked' AND scopes = sqlc.arg(held_scopes);
 
 -- name: SetAccountLinkUserReconnect :execrows
 UPDATE account_link_users SET status = 'reconnect', access_token_enc = NULL, access_expires_at = NULL,

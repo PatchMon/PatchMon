@@ -68,9 +68,11 @@ type Store interface {
 	RecordServerError(ctx context.Context, code string) error
 	SetServerReconnect(ctx context.Context, clientID, code string, audit store.AuditEntry) error
 	CheckCluster(ctx context.Context, current string, audit store.AuditEntry) (bool, error)
+	MoveCluster(ctx context.Context, from, current string, audit store.AuditEntry) (bool, error)
 	Link(ctx context.Context, userID string) (*store.AccountLinkUser, error)
 	SaveLink(ctx context.Context, l store.AccountLinkUser, expect store.AccountLinkExpect, audit store.AuditEntry) error
 	SaveRefresh(ctx context.Context, userID, grantID, sentRefreshEnc string, t store.AccountLinkTokens) (bool, error)
+	SetScopes(ctx context.Context, userID, grantID string, held, scopes []string) error
 	SetLinkReconnect(ctx context.Context, userID, grantID string, audit store.AuditEntry) error
 	DeleteLink(ctx context.Context, userID string) error
 	QueueRevocation(ctx context.Context, clientID, userID, tokenEnc string) error

@@ -176,6 +176,11 @@ func (s *Service) fetchBilling(ctx context.Context, install, userID string, page
 		return nil, ErrBillingRole
 	case hasCode(err, codeInsufficientScope):
 		s.dropBilling(ctx, t.link.GrantID)
+		s.recheckMeta()
+		left := slices.DeleteFunc(slices.Clone(t.link.Scopes), func(v string) bool { return v == ScopeBilling })
+		if err := s.store.SetScopes(ctx, userID, t.link.GrantID, t.link.Scopes, left); err != nil {
+			return nil, err
+		}
 		return nil, ErrNeedsScope
 	}
 	s.holdBack(ctx, t.link.GrantID, err)

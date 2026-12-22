@@ -2,6 +2,7 @@ package accountlink
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -114,6 +115,24 @@ func (m *memStore) CheckCluster(ctx context.Context, current string, audit store
 	return
 }
 
+func (m *memStore) MoveCluster(ctx context.Context, from, current string, audit store.AuditEntry) (moved bool, err error) {
+	err = m.with(ctx, func(c *memContext) error {
+		if c.saveErr != nil {
+			return c.saveErr
+		}
+		if c.server.ClusterID != from || from == current {
+			return nil
+		}
+		c.server = store.AccountLinkServer{Revision: c.server.Revision + 1, Status: store.AccountLinkNone, PortalOrigin: c.server.PortalOrigin, ClusterID: current}
+		clear(c.links)
+		c.outbox = nil
+		c.audits = append(c.audits, audit)
+		moved = true
+		return nil
+	})
+	return
+}
+
 func (m *memStore) Link(ctx context.Context, userID string) (out *store.AccountLinkUser, err error) {
 	err = m.with(ctx, func(c *memContext) error {
 		if l := c.links[userID]; l != nil {
@@ -148,6 +167,15 @@ func (m *memStore) SaveRefresh(ctx context.Context, userID, grantID, sent string
 		return nil
 	})
 	return
+}
+
+func (m *memStore) SetScopes(ctx context.Context, userID, grantID string, held, scopes []string) error {
+	return m.with(ctx, func(c *memContext) error {
+		if l := c.links[userID]; l != nil && l.GrantID == grantID && l.Status == store.AccountLinkLinked && slices.Equal(l.Scopes, held) {
+			l.Scopes = scopes
+		}
+		return nil
+	})
 }
 
 func (m *memStore) SetLinkReconnect(ctx context.Context, userID, grantID string, audit store.AuditEntry) error {
