@@ -5846,11 +5846,14 @@ A reset does not remove a linked Discord account, which stays a way to sign in w
 2. Use **Unlink Discord**, as described in [Unlinking a User's Discord Account](#unlinking-a-users-discord-account).
 3. Open the user with the **Edit** (pencil) icon and check that the email address is theirs. Correct it if not.
 4. If the user has two-factor authentication on and did not set it up themselves, use **Reset 2FA** (see [An administrator resets the user's 2FA](#admin-resets-2fa)). Leave **Also set a new temporary password** unticked, because step 1 already set a new password. Whoever was signed in as the user could have turned it on, so it may belong to somebody else.
-5. Give the user the new password. If you reset their 2FA, they sign in with that password and set up two-factor authentication again before they can do anything else. They can then link their own Discord account from **My Profile**.
+5. Check the API tokens the user created, because they keep working after a password reset. **Settings > API integrations** lists every token but not who created it. To see this user's, turn off **Account active** in the edit dialog and click **Save changes**: PatchMon names their active tokens before it saves, and you can cancel there. Disable or delete any you do not trust in **Settings > API integrations**.
+6. Give the user the new password. If you reset their 2FA, they sign in with that password and set up two-factor authentication again before they can do anything else. They can then link their own Discord account from **My Profile**.
 
 Steps 1, 2 and 4 sign the user out everywhere.
 
 > You cannot reset the password of an inactive user. Reactivate them first.
+
+**Reactivating a user whose only sign-in is Discord.** Until you reset the password, the linked Discord account can sign in. If you suspect a compromise, turn off Discord sign-in in **Settings > Discord Auth** first (**Enable Discord OAuth**), and turn it back on when you have finished. This affects everybody who signs in with Discord: nobody can use it until you turn it back on, so make sure you have another way to sign in yourself.
 
 #### Deactivating a User
 
