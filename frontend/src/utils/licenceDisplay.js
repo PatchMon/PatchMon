@@ -66,12 +66,21 @@ export const invalidReasonText = (reason) =>
 export const isInactiveState = (state) =>
 	state === "read_only" || state === "invalid";
 
+export const isUsableState = (state) => state === "active" || state === "grace";
+
+const termEnded = (licence) => {
+	const end = Date.parse(licence?.term_end);
+	// The server sends a missing term end as year 1.
+	return end > 0 && end <= Date.now();
+};
+
 export const lapsedLicence = (status) => {
 	const plan = status?.licence?.plan;
 	if (
 		status?.state !== "read_only" ||
 		status.managed === true ||
-		status.flags?.includes("clock_rollback")
+		status.flags?.includes("clock_rollback") ||
+		!termEnded(status.licence)
 	) {
 		return null;
 	}

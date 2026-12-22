@@ -76,6 +76,7 @@ import {
 	flagText,
 	formatLicenceDate,
 	isInactiveState,
+	isUsableState,
 	licenceLabelClass,
 	limitValueText,
 	moduleSourceText,
@@ -291,8 +292,6 @@ const Notice = ({ tone = "warning", children }) => {
 	);
 };
 
-const USABLE_STATES = ["active", "grace"];
-
 const StatusDetails = ({
 	status,
 	cloud,
@@ -310,7 +309,7 @@ const StatusDetails = ({
 				{
 					cloud,
 					trial: status.trial,
-					plan: USABLE_STATES.includes(status.state) ? licence.plan : undefined,
+					plan: isUsableState(status.state) ? licence.plan : undefined,
 				},
 				status.support_tier,
 			).text

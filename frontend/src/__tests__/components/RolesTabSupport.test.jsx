@@ -51,7 +51,7 @@ it("saves an omitted can_use_support as on, not as revoked", async () => {
 		"aria-pressed",
 		"true",
 	);
-	fireEvent.click(screen.getByRole("button", { name: "Save" }));
+	fireEvent.click(screen.getByText("Save", { selector: "button" }));
 	await waitFor(() =>
 		expect(api.updateRole).toHaveBeenCalledWith(
 			"ops",
@@ -82,11 +82,12 @@ it.each([null, "Read Only"])(
 		act(() => {
 			window.dispatchEvent(new CustomEvent("openAddRoleModal"));
 		});
-		if (preset) fireEvent.click(screen.getByRole("button", { name: preset }));
+		if (preset)
+			fireEvent.click(screen.getByText(preset, { selector: "button" }));
 		fireEvent.change(screen.getByLabelText("Role Name"), {
 			target: { value: "helpdesk" },
 		});
-		fireEvent.click(screen.getByRole("button", { name: "Create Role" }));
+		fireEvent.click(screen.getByText("Create Role", { selector: "button" }));
 		await waitFor(() =>
 			expect(api.updateRole).toHaveBeenCalledWith(
 				"helpdesk",

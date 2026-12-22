@@ -7,6 +7,7 @@ import {
 	licenseSupportQuery,
 } from "../queries/pageQueries";
 import { licenseAPI } from "../utils/api";
+import { isUsableState } from "../utils/licenceDisplay";
 import { LICENSE_QUERY_KEY, LICENSE_REFRESH_KEY } from "../utils/license";
 
 export const WAIT_POLL_MS = 15 * 1000;
@@ -17,29 +18,58 @@ const SOURCES = [
 	{
 		name: "entitlements",
 		query: licenseEntitlementsQuery,
-		mark: (e) => [e?.plan || null, e?.licence_id || null],
+		mark: (e) => ({
+			usable: isUsableState(e?.state),
+			identity: [e?.plan || null, e?.licence_id || null],
+			allowance: [],
+		}),
 	},
 	{
 		name: "status",
 		query: licenseStatusQuery,
 		permission: "can_manage_license",
-		mark: (s) => [
-			s?.licence?.plan ?? null,
-			s?.licence?.licence_id ?? null,
-			s?.licence?.term_end ?? null,
-			s?.state === "active" || s?.state === "grace",
-			s?.support_tier ?? null,
-			s?.seats?.max_hosts ?? null,
-			(s?.limits ?? []).map((l) => [l.key, l.limit ?? null]),
-		],
+		mark: (s) => ({
+			usable: isUsableState(s?.state),
+			identity: [
+				s?.licence?.plan ?? null,
+				s?.licence?.licence_id ?? null,
+				s?.licence?.term_end ?? null,
+			],
+			allowance: [
+				s?.support_tier ?? null,
+				s?.seats?.max_hosts ?? null,
+				(s?.limits ?? []).map((l) => [l.key, l.limit ?? null]),
+			],
+		}),
 	},
 	{
 		name: "support",
 		query: licenseSupportQuery,
 		permission: "can_use_support",
-		mark: (s) => [s?.support_tier ?? null],
+		mark: (s) => ({
+			usable: Boolean(s?.support_tier),
+			identity: [],
+			allowance: [s?.support_tier ?? null],
+		}),
 	},
 ];
+
+const differs = (a, b) => JSON.stringify(a) !== JSON.stringify(b);
+
+// The server drops the plan and allowances of a licence that stops being usable.
+const compareMarks = (before, after) => {
+	const identity = after.usable
+		? after.identity
+		: after.identity.map((value, i) => value ?? before.identity[i]);
+	return {
+		mark: { ...after, identity },
+		changed:
+			(after.usable && !before.usable) ||
+			differs(before.identity, identity) ||
+			(after.usable === before.usable &&
+				differs(before.allowance, after.allowance)),
+	};
+};
 
 const canRefreshLicence = (queryClient, hasPermission) => {
 	const status = queryClient.getQueryData(licenseStatusQuery.queryKey);
@@ -120,9 +150,12 @@ export const usePurchaseWait = () => {
 				return;
 			}
 			const { name, mark } = sources[i];
-			const next = JSON.stringify(mark(result.value));
-			if (wait.marks[name] === undefined) wait.marks[name] = next;
-			else if (wait.marks[name] !== next) changed = true;
+			const next = mark(result.value);
+			const compared = wait.marks[name]
+				? compareMarks(wait.marks[name], next)
+				: { mark: next, changed: false };
+			wait.marks[name] = compared.mark;
+			if (compared.changed) changed = true;
 		});
 
 		wait.busy = false;
@@ -147,7 +180,7 @@ export const usePurchaseWait = () => {
 		const marks = {};
 		for (const { name, query, mark } of SOURCES) {
 			const data = queryClient.getQueryData(query.queryKey);
-			if (data !== undefined) marks[name] = JSON.stringify(mark(data));
+			if (data !== undefined) marks[name] = mark(data);
 		}
 		waitRef.current = {
 			marks,

@@ -747,6 +747,10 @@ describe("SettingsLicence states", () => {
 		).toBeInTheDocument();
 	});
 
+	const PAST = "2020-01-01T00:00:00Z";
+	const ZERO = "0001-01-01T00:00:00Z";
+	const FUTURE = "2999-01-01T00:00:00Z";
+
 	const expectNoOffers = ({ except } = {}) => {
 		for (const name of [
 			/^Buy PRO/,
@@ -790,15 +794,31 @@ describe("SettingsLicence states", () => {
 
 	it.each([
 		["Community Registered", { plan: "community" }, {}, "Community Registered"],
+		["PRO with paid term left", { term_end: FUTURE }, {}, "PRO"],
+		["PRO with no term end", { term_end: undefined }, {}, "PRO"],
+		["PRO with a zero term end", { term_end: ZERO }, {}, "PRO"],
+		[
+			"a trial with a zero term end",
+			{ term_end: ZERO },
+			{ trial: true },
+			"PRO",
+		],
+		["a trial with term left", { term_end: FUTURE }, { trial: true }, "PRO"],
+		[
+			"a trial with no term end",
+			{ term_end: undefined },
+			{ trial: true },
+			"PRO",
+		],
 		[
 			"PRO with no licence ID",
-			{ plan: "pro", licence_id: undefined },
+			{ plan: "pro", licence_id: undefined, term_end: PAST },
 			{},
 			"PRO",
 		],
 		[
 			"PRO on a server whose clock went back",
-			{ plan: "pro" },
+			{ plan: "pro", term_end: PAST },
 			{ flags: ["clock_rollback"] },
 			"PRO",
 		],
@@ -825,7 +845,7 @@ describe("SettingsLicence states", () => {
 			renderPage({
 				...base,
 				state: "read_only",
-				licence: { ...licence, plan },
+				licence: { ...licence, plan, term_end: PAST },
 				actions: ALL_ACTIONS,
 			});
 			const link = await screen.findByRole("link", { name: /^Pay or renew/ });
@@ -854,7 +874,7 @@ describe("SettingsLicence states", () => {
 				...base,
 				state: "read_only",
 				trial: true,
-				licence,
+				licence: { ...licence, term_end: PAST },
 				actions: ALL_ACTIONS,
 			});
 			const button = await screen.findByRole("button", { name: "Buy PRO" });

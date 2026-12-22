@@ -160,6 +160,7 @@ describe("usePurchaseWait", () => {
 		["plan", { licence: { plan: "msp", licence_id: "l1" } }],
 		["licence id", { licence: { plan: "pro", licence_id: "l2" } }],
 		["tier", { support_tier: "standard" }],
+		["host limit", { seats: { max_hosts: 50, active_hosts_30d: 3 } }],
 		["limits", { limits: [{ key: "pmvas", limit: 20, used: 2 }] }],
 		["term end", { licence: { ...STATUS.licence, term_end: "2028-01-01" } }],
 	])("stops and says so when the %s changes", async (_name, change) => {
@@ -178,6 +179,70 @@ describe("usePurchaseWait", () => {
 		expect(result.current.phase).toBe("waiting");
 		licenseAPI.getStatus.mockResolvedValue({
 			data: { ...STATUS, state: "active" },
+		});
+		await advance(WAIT_POLL_MS);
+		expect(result.current.phase).toBe("changed");
+	});
+
+	const ENTITLED = { state: "active", plan: "pro", licence_id: "l1" };
+	const LAPSED = {
+		...STATUS,
+		state: "read_only",
+		support_tier: null,
+		limits: [{ key: "pmvas", limit: null, used: 2 }],
+	};
+	const serve = (entitlements, status, tier) => {
+		licenseAPI.getEntitlements.mockResolvedValue({ data: entitlements });
+		licenseAPI.getStatus.mockResolvedValue({ data: status });
+		licenseAPI.getSupport.mockResolvedValue({ data: { support_tier: tier } });
+	};
+
+	it.each([
+		["read_only", LAPSED, { state: "read_only", licence_id: "l1" }],
+		[
+			"invalid",
+			{ ...LAPSED, state: "invalid", licence: null },
+			{ state: "invalid" },
+		],
+	])(
+		"does not take a licence turning %s for a purchase, but does take its return",
+		async (_n, status, entitlements) => {
+			const active = { ...STATUS, state: "active" };
+			const { result } = setup(active);
+			serve(ENTITLED, active, "standard");
+			await advance(WAIT_POLL_MS);
+			expect(result.current.phase).toBe("changed");
+			act(() => result.current.start());
+			serve(entitlements, status, null);
+			await advance(WAIT_POLL_MS * 2);
+			expect(result.current.phase).toBe("waiting");
+			serve(ENTITLED, active, "standard");
+			await advance(WAIT_POLL_MS);
+			expect(result.current.phase).toBe("changed");
+		},
+	);
+
+	it("follows entitlements in both directions for a billing-only user", async () => {
+		auth.permissions = [];
+		const { result } = setup();
+		const plan = { state: "active", plan: "pro" };
+		licenseAPI.getEntitlements.mockResolvedValue({ data: plan });
+		await advance(WAIT_POLL_MS);
+		act(() => result.current.start());
+		licenseAPI.getEntitlements.mockResolvedValue({
+			data: { state: "read_only" },
+		});
+		await advance(WAIT_POLL_MS * 2);
+		expect(result.current.phase).toBe("waiting");
+		licenseAPI.getEntitlements.mockResolvedValue({ data: plan });
+		await advance(WAIT_POLL_MS);
+		expect(result.current.phase).toBe("changed");
+	});
+
+	it("takes another licence for a change even when neither is active", async () => {
+		const { result } = setup(LAPSED);
+		licenseAPI.getStatus.mockResolvedValue({
+			data: { ...LAPSED, licence: { plan: "pro", licence_id: "l2" } },
 		});
 		await advance(WAIT_POLL_MS);
 		expect(result.current.phase).toBe("changed");

@@ -165,7 +165,11 @@ describe("SettingsBilling", () => {
 	const endedTrial = {
 		state: "read_only",
 		trial: true,
-		licence: { licence_id: "lic_1", plan: "pro" },
+		licence: {
+			licence_id: "lic_1",
+			plan: "pro",
+			term_end: "2020-01-01T00:00:00Z",
+		},
 		install: { install_id: "inst-1" },
 		seats: {},
 	};
@@ -192,6 +196,21 @@ describe("SettingsBilling", () => {
 		expect(screen.queryByRole("button", { name: "Buy PRO" })).toBeNull();
 		expect(licenseAPI.getStatus).not.toHaveBeenCalled();
 	});
+
+	it.each(["2999-01-01T00:00:00Z", "0001-01-01T00:00:00Z", undefined])(
+		"does not offer Buy PRO on a read-only trial with term end %s",
+		async (term_end) => {
+			auth.permissions = ["can_manage_billing", "can_manage_license"];
+			licenseAPI.getStatus.mockResolvedValue({
+				data: { ...endedTrial, licence: { ...endedTrial.licence, term_end } },
+			});
+			renderPage({ state: "read_only", trial: true });
+			await waitFor(() =>
+				expectPortalLink(/^Invoices/, `${GO}/invoices?licence=lic_1`),
+			);
+			expect(screen.queryByRole("button", { name: "Buy PRO" })).toBeNull();
+		},
+	);
 
 	it("does not offer Buy PRO on an expired paid licence", async () => {
 		auth.permissions = ["can_manage_billing", "can_manage_license"];
