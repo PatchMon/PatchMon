@@ -237,11 +237,11 @@ INSERT INTO users (
     $9, $10, $11, $12
 );
 
--- name: UpdateUserDiscordLink :exec
+-- name: LinkUserDiscordIfUnlinked :execrows
 UPDATE users SET
     discord_id = $1, discord_username = $2, discord_avatar = $3,
     discord_linked_at = $4, updated_at = NOW()
-WHERE id = $5;
+WHERE id = $5 AND COALESCE(discord_id, '') = '';
 
 -- name: AdoptUserDiscordByEmail :execrows
 UPDATE users SET

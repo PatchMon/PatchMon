@@ -581,7 +581,7 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 			r.Delete("/auth/trusted-devices", trustedDevicesHandler.RevokeAll)
 			r.Delete("/auth/trusted-devices/{id}", trustedDevicesHandler.Revoke)
 			if discordHandler != nil {
-				r.Post("/auth/discord/link", discordHandler.Link)
+				r.With(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitPassword)).Post("/auth/discord/link", discordHandler.Link)
 				r.Post("/auth/discord/unlink", discordHandler.Unlink)
 				r.With(middleware.RequirePermission("can_manage_settings", permissionsStore)).Get("/auth/discord/settings", discordHandler.GetSettings)
 				r.With(middleware.RequirePermission("can_manage_settings", permissionsStore)).Put("/auth/discord/settings", discordHandler.UpdateSettings)

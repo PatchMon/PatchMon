@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -175,17 +176,21 @@ func (h *DiscordHandler) Login(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusInternalServerError, "Failed to initiate Discord login")
 		return
 	}
-	secure := h.cfg.Env == "production" && (r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https")
+	h.setStateCookie(w, r, state)
+	http.Redirect(w, r, authURL, http.StatusFound)
+}
+
+// setStateCookie binds the flow to this browser: the callback refuses a state without it.
+func (h *DiscordHandler) setStateCookie(w http.ResponseWriter, r *http.Request, state string) {
 	http.SetCookie(w, &http.Cookie{
 		Name:     "discord_state",
 		Value:    state,
 		Path:     "/",
 		MaxAge:   600,
 		HttpOnly: true,
-		Secure:   secure,
+		Secure:   h.cfg.Env == "production" && isSecureRequest(r),
 		SameSite: http.SameSiteLaxMode,
 	})
-	http.Redirect(w, r, authURL, http.StatusFound)
 }
 
 // Callback handles GET /api/v1/auth/discord/callback.
@@ -269,19 +274,8 @@ func (h *DiscordHandler) Callback(w http.ResponseWriter, r *http.Request) {
 			redirectTo("/settings/profile?discord_linked=false")
 			return
 		}
-		existing, _ := h.users.GetByDiscordID(r.Context(), discordUser.ID)
-		if existing != nil && existing.ID != userID {
-			redirectTo("/settings/profile?discord_linked=false&error=already_linked")
-			return
-		}
-		if err := h.users.UpdateDiscordLink(r.Context(), userID, discordUser.ID, discordUser.Username, avatarPtr); err != nil {
-			if h.log != nil {
-				h.log.Error("discord link update failed", "error", err)
-			}
-			redirectTo("/settings/profile?discord_linked=false")
-			return
-		}
-		redirectTo("/settings/profile?discord_linked=true")
+		audit := newAuditEntry(r, auditEventDiscordLinked, userID, userID, true, map[string]any{"discord_id": discordUser.ID})
+		redirectTo(h.linkResult(h.users.LinkDiscord(r.Context(), userID, sessionData.SessionID, discordUser.ID, discordUser.Username, avatarPtr, audit)))
 		return
 	}
 
@@ -429,6 +423,15 @@ func (h *DiscordHandler) Link(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusBadRequest, "Discord authentication is not enabled")
 		return
 	}
+	if to, err := url.Parse(ssoStartRedirect(r, cfg.RedirectURI)); err == nil && to.Host != "" {
+		address := to.Scheme + "://" + to.Host
+		JSON(w, http.StatusConflict, map[string]string{"error": "Open PatchMon at " + address + " to link Discord.", "code": "use_other_address", "address": address})
+		return
+	}
+	if !h.mayLink(w, r, userID) {
+		return
+	}
+	sessionID, _ := r.Context().Value(middleware.SessionIDKey).(string)
 	state, err := discord.GenerateState()
 	if err != nil {
 		Error(w, http.StatusInternalServerError, "Failed to generate Discord link URL")
@@ -449,12 +452,14 @@ func (h *DiscordHandler) Link(w http.ResponseWriter, r *http.Request) {
 		State:        state,
 		Mode:         "link",
 		UserID:       userID,
+		SessionID:    sessionID,
 		CreatedAt:    time.Now().UnixMilli(),
 	}
 	if err := h.discordStore.Store(r.Context(), state, sessionData, 10*time.Minute); err != nil {
 		Error(w, http.StatusInternalServerError, "Failed to generate Discord link URL")
 		return
 	}
+	h.setStateCookie(w, r, state)
 	JSON(w, http.StatusOK, map[string]interface{}{"url": authURL})
 }
 

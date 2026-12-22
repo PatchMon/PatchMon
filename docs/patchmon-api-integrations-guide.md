@@ -124,8 +124,15 @@ This is the safer alternative to "Sign in with Discord" for users who already ha
 1. User signs in to PatchMon as normal.
 2. Clicks their avatar → **Profile**.
 3. Scrolls to the **Linked Accounts** section and clicks **Link Discord**.
-4. PatchMon redirects them to Discord to authorise, then back to the profile page.
-5. On success, the profile shows the Discord username and avatar, and a small "discord_linked=true" success banner.
+4. Confirms it is them: with a code from their authenticator app if two-factor authentication is on, or otherwise with their current password. An account without a password needs neither.
+5. PatchMon redirects them to Discord to authorise, then back to the profile page.
+6. On success, the profile shows the Discord username and avatar, and a small "discord_linked=true" success banner.
+
+The sign-in must be less than 15 minutes old. PatchMon asks the user to sign in again if it is older. Signing out before Discord sends the browser back also stops the link.
+
+A linked Discord account is never replaced. To use another one, unlink the current one first.
+
+On Cloud with your own domain, linking works on the address in the **Redirect URI** setting. PatchMon shows that address when a link is started elsewhere.
 
 #### Unlinking
 

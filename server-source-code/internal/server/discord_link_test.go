@@ -1,0 +1,181 @@
+package server
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"testing"
+)
+
+const discordLinkPath = "/api/v1/auth/discord/link"
+
+func (b *browser) wantCode(status int, code string, body any) {
+	b.r.t.Helper()
+	rec := b.do(http.MethodPost, discordLinkPath, body)
+	var out map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &out)
+	if rec.Code != status || (code != "" && out["code"] != code) || b.cookies["discord_state"] != nil {
+		b.r.t.Errorf("link: %d %s, want %d %s", rec.Code, rec.Body, status, code)
+	}
+}
+
+func (b *browser) startLink(body any) string {
+	b.r.t.Helper()
+	rec := b.do(http.MethodPost, discordLinkPath, body)
+	to, err := url.Parse(jsonField(b.r.t, rec, "url"))
+	if err != nil || to.Host != "discord.com" || to.Query().Get("state") == "" {
+		b.r.t.Fatalf("link: %d %s", rec.Code, rec.Body)
+	}
+	return to.Query().Get("state")
+}
+
+func (b *browser) backFromDiscord(state string) string {
+	b.r.t.Helper()
+	return b.do(http.MethodGet, "/api/v1/auth/discord/callback?code=c&state="+state, nil).Header().Get("Location")
+}
+
+func (r *signInRig) discordOf(id string) string {
+	return r.value(`SELECT discord_id FROM users WHERE id = $1`, id)
+}
+
+func (r *signInRig) signedIn(a account) (string, *browser) {
+	r.t.Helper()
+	id, b := r.account(a), r.browser("d1")
+	var rec *httptest.ResponseRecorder
+	switch {
+	case a.sso != "":
+		rec = b.sso(a.sso, a.mail())
+	case a.twoFactor:
+		rec = b.verify(b.login(a.name, pathsPassword), pathsBackup, false)
+	default:
+		rec = b.login(a.name, pathsPassword)
+	}
+	if !isSignedIn(rec) {
+		r.t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+	return id, b
+}
+
+const (
+	discordLinkedPage = "/settings/profile?discord_linked=true"
+	discordFailedPage = "/settings/profile?discord_linked=false"
+)
+
+var withPassword = map[string]any{"currentPassword": pathsPassword}
+
+func TestLinkingDiscordAsksWhoIsThere(t *testing.T) {
+	for name, o := range map[string]signInRigOptions{"contexts": {contexts: true, link: "off"}, "self-hosted": {link: "off"}} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("PASSWORD_RATE_LIMIT_MAX", "1000")
+			r := newSignInRig(t, o)
+			r.discord.as("55", "elsewhere@example.test")
+			t.Run("password", func(t *testing.T) {
+				id, b := r.signedIn(account{name: "plain"})
+				b.wantCode(http.StatusBadRequest, "password_required", nil)
+				b.wantCode(http.StatusBadRequest, "invalid_password", map[string]any{"currentPassword": "guess"})
+				if to := b.backFromDiscord(b.startLink(withPassword)); to != discordLinkedPage || r.discordOf(id) != "55" {
+					t.Fatalf("%s, linked %q", to, r.discordOf(id))
+				}
+				if n := r.value(`SELECT COUNT(*)::text FROM audit_logs WHERE event = 'user_discord_linked' AND user_id = $1 AND success`, id); n != "1" {
+					t.Errorf("%s audit rows", n)
+				}
+				if rec := r.browser("d2").discord("55", "elsewhere@example.test"); !isSignedIn(rec) {
+					t.Errorf("signing in with it: %d %s", rec.Code, rec.Header().Get("Location"))
+				}
+				b.wantCode(http.StatusConflict, "discord_linked", withPassword)
+				if rec := b.do(http.MethodPost, "/api/v1/auth/discord/unlink", nil); rec.Code != http.StatusOK {
+					t.Fatalf("unlink: %d %s", rec.Code, rec.Body)
+				}
+				r.discord.as("56", "elsewhere@example.test")
+				if to := b.backFromDiscord(b.startLink(withPassword)); to != discordLinkedPage || r.discordOf(id) != "56" {
+					t.Errorf("another one after the unlink: %s, linked %q", to, r.discordOf(id))
+				}
+			})
+			t.Run("password failures lock", func(t *testing.T) {
+				_, b := r.signedIn(account{name: "guess"})
+				for range 4 {
+					b.wantCode(http.StatusBadRequest, "invalid_password", map[string]any{"currentPassword": "guess"})
+				}
+				b.wantCode(http.StatusTooManyRequests, "", map[string]any{"currentPassword": "guess"})
+				b.wantCode(http.StatusTooManyRequests, "", withPassword)
+			})
+			t.Run("2FA", func(t *testing.T) {
+				r.discord.as("57", "elsewhere@example.test")
+				id, b := r.signedIn(account{name: "tfa", twoFactor: true})
+				b.wantCode(http.StatusBadRequest, "tfa_required", withPassword)
+				b.wantCode(http.StatusBadRequest, "invalid_tfa_code", map[string]any{"token": "000000"})
+				if to := b.backFromDiscord(b.startLink(map[string]any{"token": r.code()})); to != discordLinkedPage || r.discordOf(id) != "57" {
+					t.Errorf("%s, linked %q", to, r.discordOf(id))
+				}
+			})
+			t.Run("neither", func(t *testing.T) {
+				r.discord.as("58", "elsewhere@example.test")
+				id, b := r.signedIn(account{name: "sso", noPassword: true, sso: "sub-1"})
+				r.exec(`UPDATE user_sessions SET authenticated_at = NOW() - interval '16 minutes' WHERE user_id = $1`, id)
+				b.wantCode(http.StatusForbidden, "reauth_required", nil)
+				b.sso("sub-1", "sso@example.test")
+				if to := b.backFromDiscord(b.startLink(nil)); to != discordLinkedPage || r.discordOf(id) != "58" {
+					t.Errorf("%s, linked %q", to, r.discordOf(id))
+				}
+			})
+			t.Run("old sign-in with the password", func(t *testing.T) {
+				id, b := r.signedIn(account{name: "old"})
+				r.exec(`UPDATE user_sessions SET authenticated_at = NOW() - interval '16 minutes' WHERE user_id = $1`, id)
+				b.wantCode(http.StatusForbidden, "reauth_required", withPassword)
+			})
+		})
+	}
+}
+
+func TestDiscordIsLinkedOnlyToTheSessionThatAsked(t *testing.T) {
+	t.Setenv("PASSWORD_RATE_LIMIT_MAX", "1000")
+	r := newSignInRig(t, signInRigOptions{contexts: true, link: "off"})
+	r.account(account{name: "holder", discord: "61"})
+	for name, tc := range map[string]struct {
+		change string
+		as     string
+		want   string
+		linked string
+	}{
+		"session ended":          {`UPDATE user_sessions SET is_revoked = true WHERE user_id = $1`, "60", discordFailedPage + "&error=session_ended", ""},
+		"deactivated":            {`UPDATE users SET is_active = false WHERE id = $1`, "60", discordFailedPage + "&error=session_ended", ""},
+		"another linked by then": {`UPDATE users SET discord_id = '62' WHERE id = $1`, "60", discordFailedPage + "&error=unlink_first", "62"},
+		"somebody else's":        {`UPDATE users SET updated_at = NOW() WHERE id = $1`, "61", discordFailedPage + "&error=already_linked", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			id, b := r.signedIn(account{name: strings.ReplaceAll(strings.ReplaceAll(name, " ", ""), "'", "")})
+			state := b.startLink(withPassword)
+			r.exec(tc.change, id)
+			r.discord.as(tc.as, "elsewhere@example.test")
+			if to := b.backFromDiscord(state); to != tc.want || r.discordOf(id) != tc.linked {
+				t.Errorf("%s, linked %q", to, r.discordOf(id))
+			}
+			r.exec(`UPDATE users SET discord_id = NULL WHERE id = $1`, id)
+		})
+	}
+	t.Run("another browser", func(t *testing.T) {
+		id, b := r.signedIn(account{name: "here"})
+		r.discord.as("63", "elsewhere@example.test")
+		if to := r.browser("d9").backFromDiscord(b.startLink(withPassword)); !strings.HasPrefix(to, "/login?error=") || r.discordOf(id) != "" {
+			t.Errorf("%s, linked %q", to, r.discordOf(id))
+		}
+	})
+	t.Run("signed out", func(t *testing.T) {
+		if rec := r.browser("d9").do(http.MethodPost, discordLinkPath, nil); rec.Code != http.StatusUnauthorized {
+			t.Errorf("%d", rec.Code)
+		}
+	})
+}
+
+func TestLinkingDiscordStartsWhereDiscordComesBack(t *testing.T) {
+	t.Setenv("PASSWORD_RATE_LIMIT_MAX", "1000")
+	r := newSignInRig(t, signInRigOptions{contexts: true, link: "off", ssoHost: pathsAlias})
+	_, b := r.signedIn(account{name: "plain"})
+	b.wantCode(http.StatusConflict, "use_other_address", withPassword)
+	b.host = pathsAlias
+	if to := b.backFromDiscord(b.startLink(withPassword)); to != discordLinkedPage {
+		t.Error(to)
+	}
+}
