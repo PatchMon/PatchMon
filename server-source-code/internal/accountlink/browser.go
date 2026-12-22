@@ -54,7 +54,11 @@ func personOf(l store.AccountLinkUser) Person {
 	return Person{UserID: l.UserID, BrowserKey: l.BrowserKey}
 }
 
-func (p Person) work() string { return p.UserID + "|" + p.BrowserKey }
+// work names shared work. Those names are logged, so the key goes in as a hash.
+func (p Person) work() string {
+	sum := sha256.Sum256([]byte(p.BrowserKey))
+	return p.UserID + "|" + hex.EncodeToString(sum[:16])
+}
 
 // BrowserCookieName is the user's own cookie name, so that two users of one browser do not replace each other's proof.
 func BrowserCookieName(ctx context.Context, userID string) string {
