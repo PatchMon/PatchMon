@@ -1400,24 +1400,18 @@ func (q *Queries) UpdateUserDiscordLink(ctx context.Context, arg UpdateUserDisco
 
 const updateUserDiscordProfile = `-- name: UpdateUserDiscordProfile :exec
 UPDATE users SET
-    last_login = $1, discord_username = $2, discord_avatar = $3, updated_at = NOW()
-WHERE id = $4
+    discord_username = $1, discord_avatar = $2, updated_at = NOW()
+WHERE id = $3
 `
 
 type UpdateUserDiscordProfileParams struct {
-	LastLogin       pgtype.Timestamp `json:"last_login"`
-	DiscordUsername *string          `json:"discord_username"`
-	DiscordAvatar   *string          `json:"discord_avatar"`
-	ID              string           `json:"id"`
+	DiscordUsername *string `json:"discord_username"`
+	DiscordAvatar   *string `json:"discord_avatar"`
+	ID              string  `json:"id"`
 }
 
 func (q *Queries) UpdateUserDiscordProfile(ctx context.Context, arg UpdateUserDiscordProfileParams) error {
-	_, err := q.db.Exec(ctx, updateUserDiscordProfile,
-		arg.LastLogin,
-		arg.DiscordUsername,
-		arg.DiscordAvatar,
-		arg.ID,
-	)
+	_, err := q.db.Exec(ctx, updateUserDiscordProfile, arg.DiscordUsername, arg.DiscordAvatar, arg.ID)
 	return err
 }
 
@@ -1435,24 +1429,22 @@ func (q *Queries) UpdateUserDiscordUnlink(ctx context.Context, id string) error 
 
 const updateUserOidcProfile = `-- name: UpdateUserOidcProfile :exec
 UPDATE users SET
-    last_login = $1, avatar_url = COALESCE($2, avatar_url),
-    first_name = COALESCE($3, first_name), last_name = COALESCE($4, last_name),
-    role = $5, updated_at = NOW()
-WHERE id = $6
+    avatar_url = COALESCE($1, avatar_url),
+    first_name = COALESCE($2, first_name), last_name = COALESCE($3, last_name),
+    role = $4, updated_at = NOW()
+WHERE id = $5
 `
 
 type UpdateUserOidcProfileParams struct {
-	LastLogin pgtype.Timestamp `json:"last_login"`
-	AvatarUrl *string          `json:"avatar_url"`
-	FirstName *string          `json:"first_name"`
-	LastName  *string          `json:"last_name"`
-	Role      string           `json:"role"`
-	ID        string           `json:"id"`
+	AvatarUrl *string `json:"avatar_url"`
+	FirstName *string `json:"first_name"`
+	LastName  *string `json:"last_name"`
+	Role      string  `json:"role"`
+	ID        string  `json:"id"`
 }
 
 func (q *Queries) UpdateUserOidcProfile(ctx context.Context, arg UpdateUserOidcProfileParams) error {
 	_, err := q.db.Exec(ctx, updateUserOidcProfile,
-		arg.LastLogin,
 		arg.AvatarUrl,
 		arg.FirstName,
 		arg.LastName,
@@ -1464,23 +1456,21 @@ func (q *Queries) UpdateUserOidcProfile(ctx context.Context, arg UpdateUserOidcP
 
 const updateUserOidcProfileKeepRole = `-- name: UpdateUserOidcProfileKeepRole :exec
 UPDATE users SET
-    last_login = $1, avatar_url = COALESCE($2, avatar_url),
-    first_name = COALESCE($3, first_name), last_name = COALESCE($4, last_name),
+    avatar_url = COALESCE($1, avatar_url),
+    first_name = COALESCE($2, first_name), last_name = COALESCE($3, last_name),
     updated_at = NOW()
-WHERE id = $5
+WHERE id = $4
 `
 
 type UpdateUserOidcProfileKeepRoleParams struct {
-	LastLogin pgtype.Timestamp `json:"last_login"`
-	AvatarUrl *string          `json:"avatar_url"`
-	FirstName *string          `json:"first_name"`
-	LastName  *string          `json:"last_name"`
-	ID        string           `json:"id"`
+	AvatarUrl *string `json:"avatar_url"`
+	FirstName *string `json:"first_name"`
+	LastName  *string `json:"last_name"`
+	ID        string  `json:"id"`
 }
 
 func (q *Queries) UpdateUserOidcProfileKeepRole(ctx context.Context, arg UpdateUserOidcProfileKeepRoleParams) error {
 	_, err := q.db.Exec(ctx, updateUserOidcProfileKeepRole,
-		arg.LastLogin,
 		arg.AvatarUrl,
 		arg.FirstName,
 		arg.LastName,

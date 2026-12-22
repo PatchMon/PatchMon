@@ -408,12 +408,11 @@ func (s *UsersStore) UpdateDiscordUnlink(ctx context.Context, userID string) err
 	return d.Queries.UpdateUserDiscordUnlink(ctx, userID)
 }
 
-// UpdateDiscordProfile updates last_login and Discord profile fields for a user.
-func (s *UsersStore) UpdateDiscordProfile(ctx context.Context, userID string, lastLogin time.Time, username string, avatar *string) error {
+// UpdateDiscordProfile updates the Discord profile fields for a user.
+func (s *UsersStore) UpdateDiscordProfile(ctx context.Context, userID, username string, avatar *string) error {
 	d := s.db.DB(ctx)
 	return d.Queries.UpdateUserDiscordProfile(ctx, db.UpdateUserDiscordProfileParams{
 		ID:              userID,
-		LastLogin:       pgtime.From(lastLogin),
 		DiscordUsername: &username,
 		DiscordAvatar:   avatar,
 	})
@@ -569,17 +568,6 @@ func (s *UsersStore) updateProfile(ctx context.Context, q *db.Queries, userID st
 		return ErrProfileManagedByOidc
 	}
 	return nil
-}
-
-// UpdateOidcProfileKeepRole records an SSO login without touching the stored role.
-func (s *UsersStore) UpdateOidcProfileKeepRole(ctx context.Context, userID string, lastLogin time.Time, avatarURL, firstName, lastName *string) error {
-	return s.db.DB(ctx).Queries.UpdateUserOidcProfileKeepRole(ctx, db.UpdateUserOidcProfileKeepRoleParams{
-		ID:        userID,
-		LastLogin: pgtime.From(lastLogin),
-		AvatarUrl: avatarURL,
-		FirstName: firstName,
-		LastName:  lastName,
-	})
 }
 
 // CreatedToken is an active, unexpired API or enrolment token that a user created.

@@ -6,7 +6,6 @@ import (
 	"log/slog"
 	"net/http/httptest"
 	"testing"
-	"time"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/auth/oidc"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
@@ -41,7 +40,7 @@ func TestSyncOidcRoleSessionRoleMatchesStoredRole(t *testing.T) {
 
 	check := func(name string, u *models.User, mapped, wantRole, wantFail string) {
 		t.Helper()
-		role, fail := h.syncOidcRole(r, u, info, time.Now(), mapped)
+		role, fail := h.syncOidcRole(r, u, info, mapped)
 		if role != wantRole || fail != wantFail {
 			t.Fatalf("%s: role %q fail %q, want %q %q", name, role, fail, wantRole, wantFail)
 		}

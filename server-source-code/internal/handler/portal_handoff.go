@@ -482,7 +482,7 @@ func (h *PortalHandoffHandler) finishSignIn(w http.ResponseWriter, r *http.Reque
 }
 
 func (h *PortalHandoffHandler) startSession(w http.ResponseWriter, r *http.Request, user *models.User) (sessionID string, status int, msg string) {
-	res, err := h.users.RecordOidcLoginKeepRole(r.Context(), user.ID, store.OidcLoginProfile{LastLogin: time.Now()})
+	res, err := h.users.RecordOidcLoginKeepRole(r.Context(), user.ID, store.OidcLoginProfile{})
 	if err != nil {
 		h.logError("portal login record failed", err)
 		return "", http.StatusInternalServerError, portalMsgFailed

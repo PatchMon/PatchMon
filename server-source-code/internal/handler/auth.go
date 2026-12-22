@@ -882,10 +882,7 @@ func (h *AuthHandler) completeLogin(w http.ResponseWriter, r *http.Request, user
 	} else if in.TrustDevice != nil {
 		h.setDeviceTrustCookie(w, r, trustToken, trustExpiresAt)
 	}
-	// Losing a timestamp is not a reason to fail an otherwise valid sign-in.
-	if err := h.users.UpdateLastLogin(r.Context(), user.ID, time.Now()); err != nil && h.log != nil {
-		h.log.Error("failed to record last login", "user_id", user.ID, "error", err)
-	}
+	h.recordLastLogin(r, user)
 	if h.log != nil {
 		h.log.Info("login succeeded", h.loginAttrs(r, user)...)
 	}
@@ -1232,6 +1229,7 @@ func (h *AuthHandler) startSSOSession(w http.ResponseWriter, r *http.Request, us
 		}
 		return ""
 	}
+	h.recordLastLogin(r, user)
 	sessionID := signedIn.Session.ID
 	accessToken, err := h.createAccessToken(user.ID, user.Role, sessionID, expiresIn)
 	if err != nil {
@@ -1287,6 +1285,7 @@ func (h *AuthHandler) CompleteDiscordLogin(w http.ResponseWriter, r *http.Reques
 		http.Redirect(w, r, "/login?error=Authentication+failed", http.StatusFound)
 		return
 	}
+	h.recordLastLogin(r, user)
 	accessToken, err := h.createAccessToken(user.ID, user.Role, signedIn.Session.ID, expiresIn)
 	if err != nil {
 		if h.log != nil {
@@ -1355,6 +1354,13 @@ func (h *AuthHandler) createAccessToken(userID, role, sessionID string, expSec i
 
 func (h *AuthHandler) createRefreshToken(userID, role string, expSec int64) (string, error) {
 	return h.createToken(userID, role, expSec, "", tokenTypeRefresh)
+}
+
+// recordLastLogin must follow the session: a refused sign-in is not a login. Losing a timestamp is not a reason to fail a valid one.
+func (h *AuthHandler) recordLastLogin(r *http.Request, user *models.User) {
+	if err := h.users.UpdateLastLogin(r.Context(), user.ID, time.Now()); err != nil && h.log != nil {
+		h.log.Error("failed to record last login", "user_id", user.ID, "error", err)
+	}
 }
 
 func (h *AuthHandler) newSession(r *http.Request, refreshToken string, seconds int64) store.NewSession {

@@ -405,7 +405,7 @@ func (h *DiscordHandler) Callback(w http.ResponseWriter, r *http.Request) {
 		redirectTo("/login?error=Account+disabled")
 		return
 	}
-	if err := h.users.UpdateDiscordProfile(r.Context(), user.ID, time.Now(), discordUser.Username, avatarPtr); err != nil {
+	if err := h.users.UpdateDiscordProfile(r.Context(), user.ID, discordUser.Username, avatarPtr); err != nil {
 		if h.log != nil {
 			h.log.Warn("discord update profile failed", "error", err)
 		}

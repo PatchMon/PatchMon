@@ -146,7 +146,7 @@ func TestApplyOidcRoleSyncSignsOutEverywhereOnRoleChange(t *testing.T) {
 	s := NewUsersStore(d)
 	seedUser(t, s, "superadmin", true)
 	same := newAccessFixture(t, d, s, "user")
-	if _, err := s.ApplyOidcRoleSync(ctx, same.user, OidcLoginProfile{LastLogin: time.Now()}, "user", AuditEntry{}); err != nil {
+	if _, err := s.ApplyOidcRoleSync(ctx, same.user, OidcLoginProfile{}, "user", AuditEntry{}); err != nil {
 		t.Fatal(err)
 	}
 	keep, other, trust, grant := same.state()
@@ -154,7 +154,7 @@ func TestApplyOidcRoleSyncSignsOutEverywhereOnRoleChange(t *testing.T) {
 		t.Fatalf("unchanged SSO role revoked access keep=%v other=%v trust=%v grant=%v", keep, other, trust, grant)
 	}
 	a := newAccessFixture(t, d, s, "user")
-	if _, err := s.ApplyOidcRoleSync(ctx, a.user, OidcLoginProfile{LastLogin: time.Now()}, "admin", AuditEntry{IPAddress: "192.0.2.11"}); err != nil {
+	if _, err := s.ApplyOidcRoleSync(ctx, a.user, OidcLoginProfile{}, "admin", AuditEntry{IPAddress: "192.0.2.11"}); err != nil {
 		t.Fatal(err)
 	}
 	keep, other, trust, grant = a.state()

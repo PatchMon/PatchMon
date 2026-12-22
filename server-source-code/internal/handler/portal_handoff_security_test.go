@@ -318,7 +318,7 @@ func TestPortalOffKeepsASuperadminWayIn(t *testing.T) {
 		if _, err := f.users.ClearOidcLinkRevoking(f.ctx, d.ID, store.AccessRevocation{}); !errors.Is(err, store.ErrLastWayIn) {
 			t.Fatalf("OIDC unlink of the last superadmin with a way in: %v", err)
 		}
-		if _, err := f.users.ApplyOidcRoleSync(f.ctx, d.ID, store.OidcLoginProfile{LastLogin: time.Now()}, "user", store.AuditEntry{Event: "oidc_role_sync_refused"}); !errors.Is(err, store.ErrLastWayIn) {
+		if _, err := f.users.ApplyOidcRoleSync(f.ctx, d.ID, store.OidcLoginProfile{}, "user", store.AuditEntry{Event: "oidc_role_sync_refused"}); !errors.Is(err, store.ErrLastWayIn) {
 			t.Fatalf("role sync demotion: %v", err)
 		}
 		if after := f.reload(d.ID); after.Role != "superadmin" || after.OidcSub == nil {

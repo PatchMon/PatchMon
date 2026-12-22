@@ -181,14 +181,14 @@ RETURNING oidc_relink_allowed_until;
 
 -- name: UpdateUserOidcProfile :exec
 UPDATE users SET
-    last_login = $1, avatar_url = COALESCE($2, avatar_url),
-    first_name = COALESCE($3, first_name), last_name = COALESCE($4, last_name),
-    role = $5, updated_at = NOW()
-WHERE id = $6;
+    avatar_url = COALESCE($1, avatar_url),
+    first_name = COALESCE($2, first_name), last_name = COALESCE($3, last_name),
+    role = $4, updated_at = NOW()
+WHERE id = $5;
 
 -- name: UpdateUserOidcProfileKeepRole :exec
 UPDATE users SET
-    last_login = sqlc.arg('last_login'), avatar_url = COALESCE(sqlc.narg('avatar_url'), avatar_url),
+    avatar_url = COALESCE(sqlc.narg('avatar_url'), avatar_url),
     first_name = COALESCE(sqlc.narg('first_name'), first_name), last_name = COALESCE(sqlc.narg('last_name'), last_name),
     updated_at = NOW()
 WHERE id = sqlc.arg('id');
@@ -260,8 +260,8 @@ WHERE id = $1;
 
 -- name: UpdateUserDiscordProfile :exec
 UPDATE users SET
-    last_login = $1, discord_username = $2, discord_avatar = $3, updated_at = NOW()
-WHERE id = $4;
+    discord_username = $1, discord_avatar = $2, updated_at = NOW()
+WHERE id = $3;
 
 -- name: SetNewsletterSubscribed :exec
 UPDATE users SET newsletter_subscribed = true, newsletter_subscribed_at = NOW(), updated_at = NOW() WHERE id = $1;

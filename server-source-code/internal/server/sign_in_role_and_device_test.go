@@ -55,7 +55,7 @@ func TestASignInGetsTheRoleAsItIsNow(t *testing.T) {
 	}
 }
 
-// The reset arrives while the sign-in is saving its trusted device. Either it has to wait for the sign-in, or it must end the device.
+// The reset must wait for a sign-in that is saving its trusted device, or end the device.
 func TestAResetAlsoEndsTheDeviceBeingTrusted(t *testing.T) {
 	r := newSignInRig(t, signInRigOptions{contexts: true, link: "off"})
 	a := account{name: "device", twoFactor: true}
@@ -115,15 +115,29 @@ func TestAResetAlsoEndsTheDeviceBeingTrusted(t *testing.T) {
 }
 
 func TestARefusedSignInLeavesNothingBehind(t *testing.T) {
-	r := newSignInRig(t, signInRigOptions{contexts: true, link: "off"})
-	a := account{name: "refused", twoFactor: true}
-	id, b := r.account(a), r.browser("d1")
-	first := b.login(a.name, pathsPassword)
-	rec := r.midway(id, `UPDATE users SET password_hash = 'reset' WHERE id = $1`, nil, func() *httptest.ResponseRecorder { return b.verify(first, r.code(), true) })
-	if rec.Code != http.StatusUnauthorized || len(rec.Result().Cookies()) != 0 {
-		t.Errorf("%d %s", rec.Code, rec.Body)
-	}
-	if left := r.value(`SELECT concat((SELECT COUNT(*) FROM user_trusted_devices WHERE user_id = $1), ' ', (SELECT COUNT(*) FROM user_sessions WHERE user_id = $1), ' ', (SELECT last_login IS NULL FROM users WHERE id = $1))`, id); left != "0 0 t" {
-		t.Errorf("devices, sessions, never signed in: %s", left)
+	r := newSignInRig(t, signInRigOptions{contexts: true, link: "off", portal: true})
+	n := 0
+	for path, start := range overtakenPaths {
+		if path == "trusted device" {
+			continue
+		}
+		n++
+		tag := string(rune('a' + n))
+		t.Run(path, func(t *testing.T) {
+			a := account{name: "refused" + tag, sso: "sub-" + tag, discord: "7" + tag, portal: "contact:" + tag, twoFactor: path == "2FA code"}
+			id := r.account(a)
+			rec := r.midway(id, `UPDATE users SET password_hash = 'reset' WHERE id = $1`, nil, start(r, a))
+			if isSignedIn(rec) {
+				t.Errorf("%d %s", rec.Code, rec.Body)
+			}
+			if left := r.value(`SELECT concat((SELECT COUNT(*) FROM user_trusted_devices WHERE user_id = $1), ' ', (SELECT COUNT(*) FROM user_sessions WHERE user_id = $1), ' ', (SELECT last_login IS NULL FROM users WHERE id = $1))`, id); left != "0 0 t" {
+				t.Errorf("devices, sessions, never signed in: %s", left)
+			}
+			if rec := start(r, account{name: a.name, sso: a.sso, discord: a.discord, portal: a.portal}); path != "password" && path != "2FA code" {
+				if !isSignedIn(rec()) || r.value(`SELECT (last_login IS NOT NULL)::text FROM users WHERE id = $1`, id) != "true" {
+					t.Error("signing in again failed, or was not recorded")
+				}
+			}
+		})
 	}
 }

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"testing"
-	"time"
 
 	"github.com/google/uuid"
 
@@ -71,26 +70,5 @@ func TestUpdateProfileMissingUser(t *testing.T) {
 	s := NewUsersStore(pgtest.Open(t))
 	if err := s.UpdateProfile(context.Background(), uuid.New().String(), ProfileChanges{Username: strp("nobody")}); !errors.Is(err, ErrUserNotFound) {
 		t.Fatalf("err = %v, want ErrUserNotFound", err)
-	}
-}
-
-func TestUpdateOidcProfileKeepRoleLeavesRole(t *testing.T) {
-	ctx := context.Background()
-	d := pgtest.Open(t)
-	s := NewUsersStore(d)
-	u := seedUser(t, s, "admin", true)
-	if _, err := d.Exec(ctx, `UPDATE users SET role = 'user' WHERE id = $1`, u.ID); err != nil {
-		t.Fatal(err)
-	}
-	given := "Given"
-	if err := s.UpdateOidcProfileKeepRole(ctx, u.ID, time.Now(), nil, &given, nil); err != nil {
-		t.Fatal(err)
-	}
-	got, err := s.GetByID(ctx, u.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.Role != "user" || got.FirstName == nil || *got.FirstName != given || got.LastLogin == nil {
-		t.Fatalf("role=%q first_name=%v last_login=%v", got.Role, got.FirstName, got.LastLogin)
 	}
 }

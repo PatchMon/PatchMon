@@ -3,7 +3,6 @@ package store
 import (
 	"context"
 	"errors"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -11,7 +10,6 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
-	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtime"
 )
 
 var (
@@ -281,7 +279,6 @@ func (s *UsersStore) DeleteKeepingAdmin(ctx context.Context, id string, expect A
 
 // OidcLoginProfile is what an SSO login records on the user's row.
 type OidcLoginProfile struct {
-	LastLogin time.Time
 	AvatarURL *string
 	FirstName *string
 	LastName  *string
@@ -316,7 +313,6 @@ func (s *UsersStore) ApplyOidcRoleSync(ctx context.Context, id string, p OidcLog
 		}
 		if guard == nil {
 			if err := q.UpdateUserOidcProfile(ctx, db.UpdateUserOidcProfileParams{
-				LastLogin: pgtime.From(p.LastLogin),
 				AvatarUrl: p.AvatarURL,
 				FirstName: p.FirstName,
 				LastName:  p.LastName,
@@ -332,7 +328,6 @@ func (s *UsersStore) ApplyOidcRoleSync(ctx context.Context, id string, p OidcLog
 			return err
 		}
 		if err := q.UpdateUserOidcProfileKeepRole(ctx, db.UpdateUserOidcProfileKeepRoleParams{
-			LastLogin: pgtime.From(p.LastLogin),
 			AvatarUrl: p.AvatarURL,
 			FirstName: p.FirstName,
 			LastName:  p.LastName,
@@ -374,7 +369,6 @@ func (s *UsersStore) RecordOidcLoginKeepRole(ctx context.Context, id string, p O
 			return nil
 		}
 		return q.UpdateUserOidcProfileKeepRole(ctx, db.UpdateUserOidcProfileKeepRoleParams{
-			LastLogin: pgtime.From(p.LastLogin),
 			AvatarUrl: p.AvatarURL,
 			FirstName: p.FirstName,
 			LastName:  p.LastName,
