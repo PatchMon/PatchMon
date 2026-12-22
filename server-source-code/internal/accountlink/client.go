@@ -74,6 +74,7 @@ type client struct {
 	http    *http.Client
 	files   *http.Client
 	guard   *breakers
+	links   *breakers
 	onBug   func(ctx context.Context, route, code string)
 }
 
@@ -86,7 +87,7 @@ func newClient(origin, version string, hc *http.Client, contexts func() int) *cl
 	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	files := c
 	files.Timeout = 0
-	return &client{base: origin + apiPath, version: version, http: &c, files: &files, guard: newBreakers(contexts)}
+	return &client{base: origin + apiPath, version: version, http: &c, files: &files, guard: newBreakers(contexts), links: newBreakers(contexts)}
 }
 
 type credential struct {
@@ -132,11 +133,18 @@ func (c *client) do(ctx context.Context, method, path string, auth authoriser, c
 		auth.apply(req)
 	}
 	host, own := hostctx.TenantHostKey(ctx), path != metaPath
-	if !c.guard.allow(host, own) {
+	guard := c.guard
+	if path == portalLinksPath {
+		if c.stopped(ctx) {
+			return ErrUnavailable
+		}
+		guard = c.links
+	}
+	if !guard.allow(host, own) {
 		return ErrUnavailable
 	}
 	result, err := c.send(req, out)
-	c.guard.done(host, own, result)
+	guard.done(host, own, result)
 	c.report(ctx, path, err)
 	return err
 }

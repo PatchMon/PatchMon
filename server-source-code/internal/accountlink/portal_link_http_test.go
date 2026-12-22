@@ -143,7 +143,7 @@ func TestPortalLinkAddressMustBeThePortals(t *testing.T) {
 	origin := s.Portal.URL()
 	for _, address := range []string{"https://evil.example/patchmon/link/open#" + token, origin + ".evil.example/patchmon/link/open#" + token, origin + "@evil.example/patchmon/link/open#" + token,
 		origin + "/patchmon/link/open?x=1#" + token, origin + "/patchmon/link/open/../../x#" + token, origin + "/patchmon/link/opens#" + token, origin + "//patchmon/link/open#" + token,
-		origin + "/patchmon/link/open#pmla1_" + token, origin + "/patchmon/link/open#pmlo1_", origin + "/patchmon/link/open#" + token + "\n", origin + "/patchmon/link/open#" + token + " x",
+		origin + "/patchmon/link/open#pmla1_" + token, origin + "/patchmon/link/open#pmlo1_", origin + "/patchmon/link/open#" + token + "a", origin + "/patchmon/link/open#" + token[:len(token)-1], origin + "/patchmon/link/open#" + token + "\n", origin + "/patchmon/link/open#" + token + " x",
 		" " + origin + "/patchmon/link/open#" + token, strings.ToUpper(origin) + "/patchmon/link/open#" + token, "javascript:alert(1)//" + token} {
 		s.Portal.SetLinkAddress(address)
 		wantRefusal(t, address, b.open(hostA, "ana", `{"screen":"payment_methods"}`), http.StatusServiceUnavailable, "temporarily_unavailable")
@@ -265,6 +265,46 @@ func TestPortalLinkLimitLeavesBillingAlone(t *testing.T) {
 		t.Errorf("asked %d times", n)
 	}
 	b.billing("billing", hostA, "ana", http.StatusOK, "INV-1042")
+}
+
+func TestFailingPortalLinksLeaveBillingAndTicketsAlone(t *testing.T) {
+	const body = `{"screen":"payment_methods"}`
+	s := newLinkSite(t)
+	b, other := s.browser(), s.browser()
+	b.connect(hostA, "ana", "contact:1")
+	other.connect(hostB, "ana", "contact:1")
+	s.Portal.Refuse("/portal-links", http.StatusInternalServerError, "server_error", -1)
+	for range 8 {
+		wantRefusal(t, "broken", b.open(hostA, "ana", body), http.StatusServiceUnavailable, "temporarily_unavailable")
+	}
+	if n := s.Portal.Count("/portal-links"); n != 5 {
+		t.Errorf("asked %d times, want 5 and then a pause", n)
+	}
+	b.billing("billing", hostA, "ana", http.StatusOK, "INV-1042")
+	if rec := b.do(hostA, "ana", http.MethodGet, "/tickets", nil); rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), `"stale":true`) {
+		t.Errorf("tickets: %d %s", rec.Code, rec.Body)
+	}
+	if s.Portal.Count("/billing") != 1 || s.Portal.Count("/tickets") != 1 {
+		t.Errorf("billing asked %d times, tickets %d", s.Portal.Count("/billing"), s.Portal.Count("/tickets"))
+	}
+	s.Portal.Refuse("/portal-links", http.StatusInternalServerError, "server_error", 0)
+	if rec := other.open(hostB, "ana", body); rec.Code != http.StatusOK {
+		t.Errorf("another context: %d %s", rec.Code, rec.Body)
+	}
+}
+
+func TestPortalLinksAreNotAskedForWhileThePortalIsDown(t *testing.T) {
+	s := newLinkSite(t)
+	b := s.browser()
+	b.connect(hostA, "ana", "contact:1")
+	s.Portal.Refuse("/billing", http.StatusInternalServerError, "server_error", -1)
+	for range 6 {
+		b.billing("broken", hostA, "ana", http.StatusServiceUnavailable, "temporarily_unavailable")
+	}
+	wantRefusal(t, "down", b.open(hostA, "ana", `{"screen":"payment_methods"}`), http.StatusServiceUnavailable, "temporarily_unavailable")
+	if n := s.Portal.Count("/portal-links"); n != 0 {
+		t.Errorf("asked %d times", n)
+	}
 }
 
 func TestPortalLinkRefusals(t *testing.T) {

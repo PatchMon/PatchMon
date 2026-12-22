@@ -16,10 +16,13 @@ const (
 	eventPortalOpened = "account_link_portal_opened"
 	limitPortalLinks  = "portal:"
 	portalLinkPath    = "/patchmon/link/open#"
+
+	// Calls to it have their own breaker: these buttons have a plain link to fall back on, billing and tickets do not.
+	portalLinksPath = "/portal-links"
 )
 
 var (
-	portalLinkToken = regexp.MustCompile(`^pmlo1_[A-Za-z0-9_-]{20,200}$`)
+	portalLinkToken = regexp.MustCompile(`^pmlo1_[A-Za-z0-9_-]{43}$`)
 	invoiceID       = regexp.MustCompile(`^[1-9]\d{0,17}$`)
 )
 
@@ -89,7 +92,7 @@ func (c *client) portalLink(ctx context.Context, access, screen, ref string) (po
 		in["ref"] = ref
 	}
 	var out portalLinkAnswer
-	err := c.postJSON(ctx, "/portal-links", bearer(access), in, &out)
+	err := c.postJSON(ctx, portalLinksPath, bearer(access), in, &out)
 	return out, err
 }
 
