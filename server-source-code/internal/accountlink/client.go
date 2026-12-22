@@ -18,6 +18,7 @@ import (
 
 const (
 	apiPath          = "/api/patchmon/v1"
+	contractVersion  = 1
 	callTimeout      = 10 * time.Second
 	maxResponseBytes = 1 << 20
 
@@ -27,6 +28,15 @@ const (
 
 // Error codes of the portal API that change what happens next.
 const (
+	codeInvalidGrant       = "invalid_grant"
+	codeInvalidClient      = "invalid_client"
+	codeInvalidToken       = "invalid_token"
+	codeNotFound           = "not_found"
+	codeAccessDenied       = "access_denied"
+	codeProofRequired      = "proof_required"
+	codeBillingRole        = "billing_role_required"
+	codeInsufficientScope  = "insufficient_scope"
+	codeRateLimited        = "rate_limited"
 	codeLinkDisabled       = "link_disabled"
 	codeCoverUnknown       = "cover_unknown"
 	codeTemporarilyUnavail = "temporarily_unavailable"

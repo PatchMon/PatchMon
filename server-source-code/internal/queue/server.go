@@ -84,6 +84,7 @@ func NewServer(opts asynq.RedisClientOpt, registry *agentregistry.Registry, db *
 		QueueScheduledReports:            1,
 		QueueMetricsSend:                 1,
 		QueueLicense:                     1,
+		QueueAccountLink:                 1,
 		QueuePolicyScheduler:             1,
 		QueuePolicyHostCheck:             1,
 		QueueCalendar:                    1,
@@ -127,6 +128,8 @@ type MuxOpts struct {
 	LicenseSweep                 LicenseSweepFunc
 	LicenseRefresh               LicenseRefreshFunc
 	PatchGuard                   PatchGuardFunc
+	// AccountLink does the account link's background work; nil drops the tasks.
+	AccountLink AccountLinkWorker
 	// PolicySweep runs the host policy scheduler for one context; nil disables it.
 	PolicySweep PolicySweepFunc
 	// RebootsEnabled reads REBOOTS_ENABLED for the context in ctx; nil allows reboots.
@@ -195,6 +198,10 @@ func Mux(opts MuxOpts) *asynq.ServeMux {
 	mux.Handle(TypeRebootHost, wrap(TypeRebootHost, rebootHost))
 	mux.Handle(TypeLicenseSweep, wrap(TypeLicenseSweep, NewLicenseSweepHandler(db, opts.PoolCache, opts.LicenseSweep, opts.QueueClient, log)))
 	mux.Handle(TypeLicenseRefresh, wrap(TypeLicenseRefresh, NewLicenseRefreshHandler(db, opts.PoolCache, opts.LicenseRefresh)))
+	accountLink := NewAccountLinkHandler(db, opts.PoolCache, opts.AccountLink, schedQueue, log)
+	for _, typ := range []string{TypeAccountLinkSweep, TypeAccountLinkOutbox, TypeAccountLinkContext} {
+		mux.Handle(typ, wrap(typ, accountLink))
+	}
 	mux.Handle(TypeMetricsSend, wrap(TypeMetricsSend, NewMetricsSendHandler(db, opts.PoolCache, opts.ServerVersion, log)))
 	for _, t := range moduleTasks {
 		mux.Handle(t.Type, wrap(t.Type, t.Handler(opts)))

@@ -13,6 +13,9 @@ const (
 	kindClientSecret = "client_secret"
 	kindAccess       = "access"
 	kindRefresh      = "refresh"
+	kindBilling      = "billing"
+
+	rowServer = "server"
 )
 
 var errEnvelope = errors.New("account link: stored value cannot be read")
@@ -26,7 +29,8 @@ type envelope struct {
 	Secret  string `json:"secret"`
 }
 
-func userRow(userID string) string { return "user:" + userID }
+func userRow(userID string) string   { return "user:" + userID }
+func grantRow(grantID string) string { return "grant:" + grantID }
 
 func seal(enc *util.Encryption, install, row, kind, secret string) (string, error) {
 	if enc == nil || install == "" || secret == "" {
