@@ -155,4 +155,13 @@ func TestFieldNamesFromThePortal(t *testing.T) {
 	if !errors.As(err, &ae) || !reflect.DeepEqual(ae.Fields, []string{"subject", "files"}) {
 		t.Errorf("%#v", err)
 	}
+	for _, none := range []string{`[]`, `null`, `{}`, `["subject"]`, `"subject"`} {
+		rec := httptest.NewRecorder()
+		rec.WriteHeader(422)
+		_, _ = rec.WriteString(`{"error":"validation_failed","fields":` + none + `}`)
+		_, err := decodeAnswer(rec.Result(), nil)
+		if !errors.As(err, &ae) || ae.Code != "validation_failed" || len(ae.Fields) != 0 {
+			t.Errorf("fields %s: %#v", none, err)
+		}
+	}
 }

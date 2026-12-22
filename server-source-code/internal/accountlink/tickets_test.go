@@ -375,15 +375,18 @@ func TestCompanySuspendedEndsTheLinkFromTickets(t *testing.T) {
 func TestTransferSlotsPerProcess(t *testing.T) {
 	var s transferSlots
 	for i := range transfersPerPod {
-		if !s.take(fmt.Sprint("h", i/transfersPerHost), fmt.Sprint(i)) {
-			t.Fatalf("slot %d refused", i)
+		if err := s.take(fmt.Sprint("h", i/transfersPerHost), fmt.Sprint(i)); err != nil {
+			t.Fatalf("slot %d refused: %v", i, err)
 		}
 	}
-	if s.take("another", "x") {
-		t.Error("more than the process limit")
+	if err := s.take("another", "x"); !errors.Is(err, errNoTransferSlot) {
+		t.Errorf("more than the process limit: %v", err)
+	}
+	if err := s.take("h0", "0"); !errors.Is(err, ErrTransferInProgress) {
+		t.Errorf("the same user when all slots are taken: %v", err)
 	}
 	s.give("h0", "0")
-	if !s.take("another", "x") || s.take("h1", "x") {
+	if s.take("another", "x") != nil || s.take("h1", "x") == nil {
 		t.Error("wrong slots after one came back")
 	}
 	for i := range transfersPerPod {

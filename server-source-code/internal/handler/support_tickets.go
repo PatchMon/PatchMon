@@ -286,6 +286,10 @@ func (h *AccountLinkHandler) supportFailed(w http.ResponseWriter, r *http.Reques
 	case errors.Is(err, accountlink.ErrNotLinked):
 		linkError(w, http.StatusConflict, "not_linked", connect)
 		return
+	case errors.Is(err, accountlink.ErrTransferInProgress):
+		w.Header().Set("Retry-After", "5")
+		JSON(w, http.StatusConflict, map[string]any{"error": "Another file is still being sent or downloaded.", "code": "transfer_in_progress", "retry_after": 5})
+		return
 	case errors.Is(err, accountlink.ErrTransferTimeout):
 		linkError(w, http.StatusRequestTimeout, "upload_timeout", "The transfer took too long. Check your connection and try again.")
 		return

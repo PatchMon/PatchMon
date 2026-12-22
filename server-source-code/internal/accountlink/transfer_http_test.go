@@ -668,11 +668,12 @@ func TestARefusedStalledUploadIsAnsweredSoon(t *testing.T) {
 	req.Header.Set("X-Expected-User", "somebody-else")
 	start := time.Now()
 	resp, err := w.srv.Client().Do(req)
-	if err == nil {
-		_ = resp.Body.Close()
+	if err != nil {
+		t.Fatalf("%v after %v", err, time.Since(start))
 	}
-	if d := time.Since(start); d > 4*time.Second || (err == nil && resp.StatusCode != http.StatusConflict) {
-		t.Errorf("%v after %v", err, d)
+	_ = resp.Body.Close()
+	if d := time.Since(start); d > 4*time.Second || resp.StatusCode != http.StatusConflict {
+		t.Errorf("%d after %v", resp.StatusCode, d)
 	}
 }
 
@@ -682,10 +683,10 @@ func TestOneTransferAtATimePerUser(t *testing.T) {
 	defer cancel()
 	eventually(t, "started", func() bool { return w.SlotsInUse() == 1 })
 	ct, b := form(t, ticketText...)
-	if a, err := w.send(accountlink.TestHostA, "/tickets", ct, b, idemKey); err != nil || a.status != 503 || a.body["retry_after"] != float64(10) {
+	if a, err := w.send(accountlink.TestHostA, "/tickets", ct, b, idemKey); err != nil || a.status != 409 || a.body["code"] != "transfer_in_progress" || a.body["retry_after"] != float64(5) {
 		t.Errorf("a second upload by the same user: %d %s, %v", a.status, a.raw, err)
 	}
-	if resp, _, err := w.download("/tickets/T-2652-0007/attachments/77"); err != nil || resp.StatusCode != 503 {
+	if resp, _, err := w.download("/tickets/T-2652-0007/attachments/77"); err != nil || resp.StatusCode != 409 || resp.Header.Get("Retry-After") != "5" {
 		t.Errorf("a download beside it: %v, %v", resp, err)
 	}
 	cancel()

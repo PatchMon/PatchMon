@@ -2,6 +2,7 @@ package middleware
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -287,7 +288,8 @@ func RateLimitPerUser(rdb *hostctx.RedisResolver, name string, max int, window t
 				w.Header().Set("Retry-After", strconv.Itoa(remainingSec))
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(http.StatusTooManyRequests)
-				_, _ = w.Write([]byte(`{"message":"Too many requests. Try again later."}`))
+				_ = json.NewEncoder(w).Encode(map[string]any{"message": "Too many requests. Try again later.", "error": "Too many requests. Try again later.",
+					"code": "rate_limited", "retry_after": remainingSec})
 				return
 			}
 			next.ServeHTTP(w, r)

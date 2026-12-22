@@ -2,8 +2,10 @@ package middleware
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"testing"
 	"time"
 
@@ -31,6 +33,15 @@ func TestRateLimitPerUser(t *testing.T) {
 		if got[i] != want[i] {
 			t.Fatalf("codes = %v, want %v", got, want)
 		}
+	}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/", nil).WithContext(context.WithValue(t.Context(), UserIDKey, "alice")))
+	var body struct {
+		Message, Error, Code string
+		RetryAfter           int `json:"retry_after"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil || body.Code != "rate_limited" || body.Error == "" || body.Message == "" || strconv.Itoa(body.RetryAfter) != rec.Header().Get("Retry-After") {
+		t.Errorf("429 body %s, %v", rec.Body, err)
 	}
 	if c := code(h, "", "203.0.113.1"); c != http.StatusUnauthorized {
 		t.Fatalf("no user = %d, want 401", c)

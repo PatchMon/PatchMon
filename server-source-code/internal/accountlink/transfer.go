@@ -24,6 +24,11 @@ const (
 // ErrTransferTimeout means the browser or the portal stopped sending, or the transfer took too long.
 var ErrTransferTimeout = errors.New("account link: the transfer took too long")
 
+// ErrTransferInProgress means this user already has a file going up or down.
+var ErrTransferInProgress = errors.New("account link: this user already has a transfer")
+
+var errNoTransferSlot = errors.New("account link: no transfer slot is free")
+
 type transferSlots struct {
 	mu    sync.Mutex
 	total int
@@ -31,12 +36,15 @@ type transferSlots struct {
 	users map[string]bool
 }
 
-func (s *transferSlots) take(host, userID string) bool {
+func (s *transferSlots) take(host, userID string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	user := host + "|" + userID
-	if s.total >= transfersPerPod || s.hosts[host] >= transfersPerHost || s.users[user] {
-		return false
+	if s.users[user] {
+		return ErrTransferInProgress
+	}
+	if s.total >= transfersPerPod || s.hosts[host] >= transfersPerHost {
+		return errNoTransferSlot
 	}
 	if s.hosts == nil {
 		s.hosts, s.users = map[string]int{}, map[string]bool{}
@@ -44,7 +52,7 @@ func (s *transferSlots) take(host, userID string) bool {
 	s.total++
 	s.hosts[host]++
 	s.users[user] = true
-	return true
+	return nil
 }
 
 func (s *transferSlots) give(host, userID string) {
@@ -78,7 +86,10 @@ type Transfer struct {
 // BeginTransfer takes a slot or refuses at once. interrupt must unblock the browser's side of the connection.
 func (s *Service) BeginTransfer(ctx context.Context, userID string, interrupt func()) (*Transfer, error) {
 	host := hostctx.TenantHostKey(ctx)
-	if !s.slots.take(host, userID) {
+	switch err := s.slots.take(host, userID); {
+	case errors.Is(err, ErrTransferInProgress):
+		return nil, err
+	case err != nil:
 		return nil, &APIError{Code: codeTemporarilyUnavail, RetryAfter: transferBusyPause}
 	}
 	t := &Transfer{interrupt: interrupt, idleFor: s.transferIdle, give: sync.OnceFunc(func() { s.slots.give(host, userID) })}

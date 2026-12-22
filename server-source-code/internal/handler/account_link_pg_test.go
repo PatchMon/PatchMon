@@ -622,18 +622,21 @@ func TestStalledUploadsHoldNoDatabaseConnection(t *testing.T) {
 	f.exec(`UPDATE role_permissions SET can_use_support = true WHERE role = 'user'`)
 	u := f.linkable("")
 	f.signIn(u, "contact:1")
-	eventually(t, "linked", func() bool { return f.link(u.ID) != nil })
+	second := f.create("bob", "bob@example.test", true, false, true)
+	f.bind(second, "contact:2")
+	f.signIn(second, "contact:2")
+	eventually(t, "both linked", func() bool { return f.link(u.ID) != nil && f.link(second.ID) != nil })
 	small := poolOf(t, f.d, 1)
 	ctx := hostctx.WithDB(f.ctx, small)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		inner := context.WithValue(hostctx.WithDB(hostctx.WithEntry(r.Context(), hostctx.EntryFromContext(f.ctx)), small), middleware.UserIDKey, u.ID)
+		inner := context.WithValue(hostctx.WithDB(hostctx.WithEntry(r.Context(), hostctx.EntryFromContext(f.ctx)), small), middleware.UserIDKey, r.Header.Get("X-Expected-User"))
 		f.h.CreateTicket(w, r.WithContext(inner))
 	}))
 	defer srv.Close()
 	stop, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	var wg sync.WaitGroup
-	for range 2 {
+	for _, userID := range []string{u.ID, second.ID} {
 		pr, pw := io.Pipe()
 		mw := multipart.NewWriter(pw)
 		go func() {
@@ -648,7 +651,7 @@ func TestStalledUploadsHoldNoDatabaseConnection(t *testing.T) {
 		}
 		req.Header.Set("Content-Type", mw.FormDataContentType())
 		req.Header.Set("Idempotency-Key", uuid.NewString())
-		req.Header.Set("X-Expected-User", u.ID)
+		req.Header.Set("X-Expected-User", userID)
 		wg.Go(func() {
 			if resp, err := srv.Client().Do(req); err == nil {
 				_ = resp.Body.Close()

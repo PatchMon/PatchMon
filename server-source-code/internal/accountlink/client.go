@@ -199,17 +199,20 @@ func failed(err error) (outcome, error) {
 
 func parseError(resp *http.Response, raw []byte) *APIError {
 	var p struct {
-		Error      string                     `json:"error"`
-		Reason     string                     `json:"reason"`
-		RetryAfter *int                       `json:"retry_after"`
-		Fields     map[string]json.RawMessage `json:"fields"`
+		Error      string          `json:"error"`
+		Reason     string          `json:"reason"`
+		RetryAfter *int            `json:"retry_after"`
+		Fields     json.RawMessage `json:"fields"`
 	}
 	ae := &APIError{Status: resp.StatusCode, Code: codeInvalidAnswer}
 	if json.Unmarshal(raw, &p) == nil && p.Error != "" {
 		ae.Code, ae.Reason = cleanCode(p.Error), cleanCode(p.Reason)
 	}
+	// PHP writes an empty object as [].
+	var fields map[string]json.RawMessage
+	_ = json.Unmarshal(p.Fields, &fields)
 	for _, name := range []string{"subject", "description", "impact", "body", "files"} {
-		for given := range p.Fields {
+		for given := range fields {
 			if (given == name || strings.HasPrefix(given, name+".")) && !slices.Contains(ae.Fields, name) {
 				ae.Fields = append(ae.Fields, name)
 			}
