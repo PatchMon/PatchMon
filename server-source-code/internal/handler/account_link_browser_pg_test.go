@@ -1,8 +1,10 @@
 package handler
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -38,6 +40,12 @@ func (f *linkPGFixture) connectAgain(userID string) string {
 	return proof
 }
 
+const discordUnlinked = "Discord unlinked by an admin"
+
+func (f *linkPGFixture) linkDiscord(userID string) error {
+	return f.users.LinkDiscord(f.ctx, userID, f.session(userID), "d-1", "ana", nil, store.AuditEntry{Event: auditEventDiscordLinked, ActorUserID: userID, TargetUserID: userID, Success: true})
+}
+
 func TestAccountChangesForgetEveryBrowser(t *testing.T) {
 	changes := func(f *linkPGFixture, u *models.User) map[string]func() error {
 		m := accountChanges(f, u)
@@ -46,7 +54,12 @@ func TestAccountChangesForgetEveryBrowser(t *testing.T) {
 			_, err := f.d.Exec(f.ctx, `UPDATE users SET oidc_sub = 'sso-2', oidc_provider = 'oidc' WHERE id = $1`, u.ID)
 			return err
 		}
-		m["Discord linked"] = func() error { return f.users.UpdateDiscordLink(f.ctx, u.ID, "d-1", "ana", nil) }
+		m["Discord linked"] = func() error { return f.linkDiscord(u.ID) }
+		m[discordUnlinked] = func() error {
+			_, err := f.users.ClearDiscordLinkRevoking(f.ctx, u.ID, store.AccessRevocation{Sessions: true, TrustedDevices: true, MCP: store.MCPAuditEntry{Detail: "discord_unlinked"}},
+				store.AuditEntry{Event: auditEventUserDiscordUnlink, ActorUserID: f.boss.ID, TargetUserID: u.ID, Success: true})
+			return err
+		}
 		return m
 	}
 	probe := newLinkPGFixture(t)
@@ -54,6 +67,11 @@ func TestAccountChangesForgetEveryBrowser(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			f := newLinkPGFixture(t)
 			u := f.linkable(name)
+			if name == discordUnlinked {
+				if err := f.linkDiscord(u.ID); err != nil {
+					t.Fatal(err)
+				}
+			}
 			first := accountlinktest.Receive(t, "the connection", f.connect(u))
 			cookie := browserCookieIn(first, f.ctx, u.ID)
 			if err := f.browserCheck(u.ID, cookie); err != nil {
@@ -221,5 +239,90 @@ func TestConnectingAsAnotherContactForgetsEveryBrowser(t *testing.T) {
 	}
 	if _, err := f.links.CheckBrowser(f.ctx, u.ID, second); err != nil {
 		t.Errorf("the second contact's browser: %v", err)
+	}
+}
+
+// overtaken changes the user after signIn has read them and before it can write anything about them.
+func (f *linkPGFixture) overtaken(userID string, signIn func() *httptest.ResponseRecorder) *httptest.ResponseRecorder {
+	f.t.Helper()
+	ctx, cancel := context.WithTimeout(f.ctx, 20*time.Second)
+	defer cancel()
+	tx, err := f.d.Begin(ctx)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `UPDATE users SET password_hash = 'x' WHERE id = $1`, userID); err != nil {
+		f.t.Fatal(err)
+	}
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() { done <- signIn() }()
+	eventually(f.t, "the sign-in waits for the user row", func() bool {
+		var n int
+		err := f.d.RawQueryRow(ctx, `SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`).Scan(&n)
+		return err == nil && n > 0
+	})
+	if err := tx.Commit(ctx); err != nil {
+		f.t.Fatal(err)
+	}
+	return accountlinktest.Receive(f.t, "the sign-in", done)
+}
+
+func TestAnOvertakenPortalSignInMarksAndLinksNothing(t *testing.T) {
+	for _, linked := range []bool{false, true} {
+		for _, confirmed := range []bool{false, true} {
+			for _, change := range []bool{false, true} {
+				t.Run(fmt.Sprintf("linked %v, confirmed %v, overtaken %v", linked, confirmed, change), func(t *testing.T) {
+					f := newLinkPGFixture(t)
+					u := f.linkable("")
+					if linked {
+						accountlinktest.Receive(t, "the connection", f.connect(u))
+					}
+					before, calls := f.link(u.ID), f.portal.Total()
+					state := f.login(f.ctx)
+					mail := u.Email
+					if confirmed {
+						mail = "moved@example.test"
+					}
+					assertion := f.sign(f.claims("contact:1", mail, state.Value))
+					signIn := func() *httptest.ResponseRecorder { return f.callback(f.ctx, state, assertion) }
+					if confirmed {
+						asked := signIn()
+						pending := pendingCookie(asked)
+						if pending == nil || browserCookieIn(asked, f.ctx, u.ID) != nil {
+							t.Fatalf("confirmation: %d %s", asked.Code, asked.Body)
+						}
+						signIn = func() *httptest.ResponseRecorder {
+							r := httptest.NewRequest(http.MethodPost, oidcPendingLinkPath, strings.NewReader(`{"password":"`+hardeningPassword+`"}`)).WithContext(f.ctx)
+							r.AddCookie(pending)
+							rec := httptest.NewRecorder()
+							f.oh.ConfirmPendingLink(rec, r)
+							return rec
+						}
+					}
+					if !change {
+						rec := signIn()
+						if !signedIn(rec) {
+							t.Fatalf("sign-in: %d %s", rec.Code, rec.Body)
+						}
+						if got, want := browserCookieIn(rec, f.ctx, u.ID) != nil, linked || !confirmed; got != want {
+							t.Errorf("marked %v, want %v", got, want)
+						}
+						return
+					}
+					rec := f.overtaken(u.ID, signIn)
+					if rec.Code != http.StatusUnauthorized || hasCookie(rec, "token") || browserCookieIn(rec, f.ctx, u.ID) != nil {
+						t.Errorf("%d %s, cookies %v", rec.Code, rec.Body, rec.Result().Cookies())
+					}
+					time.Sleep(300 * time.Millisecond)
+					if n := f.portal.Total() - calls; n != 0 {
+						t.Errorf("%d calls to the portal", n)
+					}
+					if after := f.link(u.ID); (after == nil) != (before == nil) || (after != nil && after.GrantID != before.GrantID) {
+						t.Errorf("the link changed: %+v, was %+v", after, before)
+					}
+				})
+			}
+		}
 	}
 }

@@ -101,6 +101,16 @@ func (f *linkFixture) linkAgain() {
 	f.mustSave()
 }
 
+func (f *linkFixture) linkDiscord(id string) error {
+	return f.users.LinkDiscord(context.Background(), f.user.ID, f.session, id, "ana", nil, AuditEntry{Event: "discord_linked", Success: true})
+}
+
+func (f *linkFixture) unlinkDiscord() error {
+	f.exec(`UPDATE users SET password_hash = 'h' WHERE id = $1`, f.user.ID)
+	_, err := f.users.ClearDiscordLinkRevoking(context.Background(), f.user.ID, AccessRevocation{MCP: MCPAuditEntry{Detail: "discord_unlinked"}}, AuditEntry{Event: "user_discord_unlink", Success: true})
+	return err
+}
+
 func done(ok bool, err error) error {
 	if err == nil && !ok {
 		return errors.New("nothing was changed")
@@ -169,22 +179,30 @@ func TestAccountLinkUsersTriggerEndsTheLink(t *testing.T) {
 			f.linkAgain()
 			return done(f.users.LinkOidcByRelinkAllowance(ctx, f.user.ID, "sso-2", "oidc", f.user.Email, nil))
 		}, true},
-		"Discord bound": {func(f *linkFixture) error {
-			return f.users.UpdateDiscordLink(ctx, f.user.ID, "d-1", "ana", nil)
-		}, true},
-		"Discord bound to another account": {func(f *linkFixture) error {
-			if err := f.users.UpdateDiscordLink(ctx, f.user.ID, "d-1", "ana", nil); err != nil {
+		"Discord linked": {func(f *linkFixture) error { return f.linkDiscord("d-1") }, true},
+		"Discord unlinked by an admin": {func(f *linkFixture) error {
+			if err := f.linkDiscord("d-1"); err != nil {
 				return err
 			}
 			f.linkAgain()
-			return f.users.UpdateDiscordLink(ctx, f.user.ID, "d-2", "ana", nil)
+			return f.unlinkDiscord()
+		}, true},
+		"another Discord linked after an unlink": {func(f *linkFixture) error {
+			if err := errors.Join(f.linkDiscord("d-1"), f.unlinkDiscord()); err != nil {
+				return err
+			}
+			f.linkAgain()
+			return f.linkDiscord("d-2")
+		}, true},
+		"Discord linked by email": {func(f *linkFixture) error {
+			return done(f.users.AdoptDiscordByEmail(ctx, f.user.ID, "d-1", "ana", nil))
 		}, true},
 		"Discord name change": {func(f *linkFixture) error {
-			if err := f.users.UpdateDiscordLink(ctx, f.user.ID, "d-1", "ana", nil); err != nil {
+			if err := f.linkDiscord("d-1"); err != nil {
 				return err
 			}
 			f.linkAgain()
-			return f.users.UpdateDiscordLink(ctx, f.user.ID, "d-1", "ana2", nil)
+			return f.users.UpdateDiscordProfile(ctx, f.user.ID, "d-1", "ana2", nil)
 		}, false},
 		"email case only": {func(f *linkFixture) error {
 			f.exec(`UPDATE users SET email=UPPER(email) WHERE id=$1`, f.user.ID)

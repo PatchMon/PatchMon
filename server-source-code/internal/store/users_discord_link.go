@@ -61,9 +61,10 @@ func (s *UsersStore) LinkDiscord(ctx context.Context, userID, sessionID, discord
 	return tx.Commit(ctx)
 }
 
-// ClearDiscordLinkRevoking removes a user's Discord sign-in, applies a revocation and writes audit with the previous Discord ID, in one transaction.
+// ClearDiscordLinkRevoking removes a user's Discord sign-in, applies a revocation, always ends the account link and writes audit with the previous Discord ID, in one transaction.
 func (s *UsersStore) ClearDiscordLinkRevoking(ctx context.Context, userID string, a AccessRevocation, audit AuditEntry) (string, error) {
 	var previousID string
+	a.AccountLink = true
 	err := s.revoking(ctx, userID, a, func(q *db.Queries) error {
 		u, err := q.GetUserByID(ctx, userID)
 		if err != nil {
