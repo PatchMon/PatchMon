@@ -71,6 +71,7 @@ export {
 } from "../../utils/licenceSignup";
 
 import {
+	countText,
 	daysText,
 	FLAG_TEXT,
 	flagText,
@@ -390,6 +391,27 @@ const StatusDetails = ({
 	);
 };
 
+const LicenceTile = ({
+	icon: Icon,
+	iconClass,
+	label,
+	value,
+	valueClass = "text-secondary-900 dark:text-white",
+	className = "",
+}) => (
+	<div className={`card flex min-w-0 flex-col gap-1 p-3 ${className}`}>
+		<div className="flex flex-wrap items-center gap-x-2">
+			<Icon className={`h-5 w-5 flex-shrink-0 ${iconClass}`} />
+			<span className={`text-base font-semibold tabular-nums ${valueClass}`}>
+				{value}
+			</span>
+		</div>
+		<span className="break-words text-sm text-secondary-600 dark:text-secondary-200">
+			{label}
+		</span>
+	</div>
+);
+
 const StatusCard = ({ status, cloud, onRelease, releasing }) => {
 	const toast = useToast();
 	const [copied, setCopied] = useState(false);
@@ -443,7 +465,7 @@ const StatusCard = ({ status, cloud, onRelease, releasing }) => {
 			))}
 
 			<div className={statPillGridClass(pillCount)}>
-				<StatPill
+				<LicenceTile
 					icon={Server}
 					iconClass={
 						seats.over
@@ -451,7 +473,6 @@ const StatusCard = ({ status, cloud, onRelease, releasing }) => {
 							: "text-primary-600 dark:text-primary-400"
 					}
 					label="Hosts, last 30 days"
-					short="Hosts"
 					value={
 						<CountUp
 							value={usageText(seats.active_hosts_30d, seats.max_hosts)}
@@ -465,7 +486,7 @@ const StatusCard = ({ status, cloud, onRelease, releasing }) => {
 					className={seats.over ? "ring-2 ring-danger-500" : ""}
 				/>
 				{limits.map((limit) => (
-					<StatPill
+					<LicenceTile
 						key={limit.key}
 						icon={Layers}
 						iconClass={
@@ -477,9 +498,6 @@ const StatusCard = ({ status, cloud, onRelease, releasing }) => {
 							limit.enforced === false && !limit.flag
 								? `${limit.label} (not enforced yet)`
 								: limit.label
-						}
-						short={
-							limit.enforced === false && !limit.flag ? limit.label : undefined
 						}
 						value={
 							limit.flag ? (
@@ -497,11 +515,10 @@ const StatusCard = ({ status, cloud, onRelease, releasing }) => {
 					/>
 				))}
 				{status.days_left?.grace != null && (
-					<StatPill
+					<LicenceTile
 						icon={Clock}
 						iconClass="text-warning-600 dark:text-warning-400"
 						label="Grace left"
-						short="Grace"
 						value={daysText(status.days_left.grace)}
 					/>
 				)}
@@ -1130,7 +1147,9 @@ const PoolsCard = ({ pools }) => (
 					<span className="flex items-center gap-2 text-sm text-secondary-700 dark:text-secondary-200">
 						{poolUsageText(pool)}
 						{pool.over_by > 0 && (
-							<span className="badge-warning">Over by {pool.over_by}</span>
+							<span className="badge-warning">
+								Over by {countText(pool.over_by)}
+							</span>
 						)}
 					</span>
 				</li>
