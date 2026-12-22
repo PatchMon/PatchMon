@@ -34,6 +34,7 @@ import {
 	feedDeletionMessage,
 	keepsCalendarFeeds,
 } from "../../utils/calendarApi";
+import InfoTooltip from "../ui/InfoTooltip";
 import ModalPortal from "../ui/ModalPortal";
 import TableShell from "../ui/TableShell";
 import { useDialogFocus } from "../ui/useDialogFocus";
@@ -270,7 +271,7 @@ const RolesTab = () => {
 					<table className="min-w-full divide-y divide-secondary-200 dark:divide-secondary-600">
 						<thead className="bg-secondary-50 dark:bg-secondary-700">
 							<tr>
-								<th className="px-6 py-3 text-left text-xs font-medium text-secondary-500 dark:text-white sticky left-0 z-10 bg-secondary-50 dark:bg-secondary-700 border-r border-secondary-200 dark:border-secondary-700">
+								<th className="px-3 md:px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white sticky left-0 z-10 bg-secondary-50 dark:bg-secondary-700 border-r border-secondary-200 dark:border-secondary-700">
 									Permission
 								</th>
 								{roles &&
@@ -280,7 +281,7 @@ const RolesTab = () => {
 										return (
 											<th
 												key={r.role}
-												className="px-6 py-3 text-left text-xs font-medium text-secondary-500 dark:text-white"
+												className="px-3 md:px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white"
 											>
 												<div className="flex items-center gap-2">
 													<div>
@@ -317,15 +318,19 @@ const RolesTab = () => {
 											key={`group-${group.id}`}
 											className={`border-l-4 ${riskBorderColor(group.riskLevel)} ${riskGroupBg(group.riskLevel)}`}
 										>
-											<td colSpan={1 + roles.length} className="px-6 py-2.5">
+											<td
+												colSpan={1 + roles.length}
+												className="h-11 md:h-10 px-3 md:px-4"
+											>
 												<div className="flex items-center gap-2">
 													<GroupIcon className="h-4 w-4 text-secondary-500 dark:text-secondary-300" />
 													<span className="text-sm font-semibold text-secondary-800 dark:text-secondary-100">
 														{group.name}
 													</span>
-													<span className="text-xs text-secondary-500 dark:text-secondary-400 hidden sm:inline">
-														{group.description}
-													</span>
+													<InfoTooltip
+														content={group.description}
+														label={`About ${group.name}`}
+													/>
 												</div>
 											</td>
 										</tr>,
@@ -337,21 +342,20 @@ const RolesTab = () => {
 													key={perm.key}
 													className={`hover:bg-secondary-50 dark:hover:bg-secondary-700 ${permIdx % 2 === 0 ? "bg-secondary-50/50 dark:bg-secondary-800/50" : ""}`}
 												>
-													<td className="px-6 py-3 text-sm text-secondary-700 dark:text-secondary-200 whitespace-nowrap sticky left-0 z-10 bg-white dark:bg-secondary-800 border-r border-secondary-200 dark:border-secondary-700">
+													<td className="h-11 md:h-10 px-3 md:px-4 text-sm text-secondary-700 dark:text-secondary-200 whitespace-nowrap sticky left-0 z-10 bg-white dark:bg-secondary-800 border-r border-secondary-200 dark:border-secondary-700">
 														<div className="flex items-center gap-2">
 															<PermIcon className="h-4 w-4 text-secondary-400 flex-shrink-0" />
-															<div>
-																<div className="font-medium">{perm.label}</div>
-																<div className="text-xs text-secondary-400 dark:text-secondary-500 hidden lg:block">
-																	{perm.description}
-																</div>
-															</div>
+															<span className="font-medium">{perm.label}</span>
+															<InfoTooltip
+																content={perm.description}
+																label={`About ${perm.label}`}
+															/>
 														</div>
 													</td>
 													{roles.map((r) => (
 														<td
 															key={`${r.role}-${perm.key}`}
-															className="px-6 py-3 whitespace-nowrap"
+															className="px-3 md:px-4 whitespace-nowrap"
 														>
 															{r[perm.key] ? (
 																<div className="inline-flex items-center justify-center h-6 w-6 rounded-full bg-green-100 dark:bg-green-900/30">

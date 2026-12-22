@@ -5728,7 +5728,7 @@ Organisation-wide control.
 
 1. Sign in as a user with `can_manage_settings`.
 2. Go to **Settings → Roles**.
-3. You'll see a matrix: rows are permissions (grouped by tier), columns are roles. A green tick means the role has that permission.
+3. You'll see a matrix: rows are permissions (grouped by tier), columns are roles. A green tick means the role has that permission. Hover over, focus or tap the **(i)** next to a permission or tier to see what it covers.
 
 Each column header also shows an `n/N` counter showing the number of permissions that role currently holds out of the total 26.
 
