@@ -28,6 +28,9 @@ func TestAdminActionsNeedAnAdministratorWhoStillIsOne(t *testing.T) {
 		"SSO unlink": {account{sso: "sub-"}, func(b *browser, id, _ string) *httptest.ResponseRecorder {
 			return b.do(http.MethodPost, "/api/v1/auth/admin/users/"+id+"/unlink-oidc", nil)
 		}, http.StatusOK, false},
+		"Discord unlink": {account{discord: "7"}, func(b *browser, id, _ string) *httptest.ResponseRecorder {
+			return b.do(http.MethodPost, "/api/v1/auth/admin/users/"+id+"/unlink-discord", nil)
+		}, http.StatusOK, false},
 		"portal unlink": {account{portal: "contact:"}, func(b *browser, id, _ string) *httptest.ResponseRecorder {
 			return b.do(http.MethodPost, "/api/v1/auth/admin/users/"+id+"/unlink-portal", nil)
 		}, http.StatusOK, true},
@@ -67,6 +70,9 @@ func TestAdminActionsNeedAnAdministratorWhoStillIsOne(t *testing.T) {
 				if a.sso != "" {
 					a.sso += tag
 				}
+				if a.discord != "" {
+					a.discord += tag
+				}
 				if a.portal != "" {
 					a.portal += tag
 				}
@@ -75,7 +81,7 @@ func TestAdminActionsNeedAnAdministratorWhoStillIsOne(t *testing.T) {
 				if rec := b.login("caller"+tag, pathsPassword); !isSignedIn(rec) {
 					t.Fatalf("%d %s", rec.Code, rec.Body)
 				}
-				held, look := caller, `SELECT concat_ws(' ', password_hash, tfa_enabled, tfa_enrolment_required, password_change_required, oidc_sub, portal_subject, portal_relink_allowed_until, is_active,
+				held, look := caller, `SELECT concat_ws(' ', password_hash, tfa_enabled, tfa_enrolment_required, password_change_required, oidc_sub, discord_id, portal_subject, portal_relink_allowed_until, is_active,
 					(SELECT COUNT(*) FROM users WHERE username = 'made`+tag+`')) FROM users WHERE id = $1`
 				if ch.onTarget {
 					held = id
