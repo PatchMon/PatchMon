@@ -460,7 +460,7 @@ func (h *PortalHandoffHandler) finishSignIn(w http.ResponseWriter, r *http.Reque
 				Error(w, http.StatusInternalServerError, "Unable to start two-factor verification")
 				return
 			}
-			ticket, err := h.auth.pendingLogin.Create(ctx, user.ID)
+			ticket, err := h.auth.pendingLogin.Create(ctx, user)
 			if err != nil {
 				h.logError("portal pending-login ticket failed", err)
 				Error(w, http.StatusInternalServerError, "Unable to start two-factor verification")

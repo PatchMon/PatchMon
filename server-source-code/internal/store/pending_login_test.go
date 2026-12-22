@@ -9,6 +9,7 @@ import (
 	"time"
 
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/alicebob/miniredis/v2"
 	"github.com/redis/go-redis/v9"
 )
@@ -28,17 +29,17 @@ func TestPendingLogin_TicketIsSingleUse(t *testing.T) {
 	s, _ := newPendingLoginStore(t)
 	ctx := context.Background()
 
-	ticket, err := s.Create(ctx, "user-1")
+	ticket, err := s.Create(ctx, &models.User{ID: "user-1"})
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
 
-	userID, err := s.Consume(ctx, ticket)
+	got, err := s.Consume(ctx, ticket)
 	if err != nil {
 		t.Fatalf("first Consume must succeed: %v", err)
 	}
-	if userID != "user-1" {
-		t.Fatalf("expected user-1, got %q", userID)
+	if got.UserID != "user-1" {
+		t.Fatalf("expected user-1, got %q", got.UserID)
 	}
 
 	// Second use must fail. This is the regression that matters.
@@ -58,11 +59,11 @@ func TestPendingLogin_ResolvesTheIssuedUser(t *testing.T) {
 	s, _ := newPendingLoginStore(t)
 	ctx := context.Background()
 
-	ticketA, err := s.Create(ctx, "user-a")
+	ticketA, err := s.Create(ctx, &models.User{ID: "user-a"})
 	if err != nil {
 		t.Fatalf("Create A: %v", err)
 	}
-	ticketB, err := s.Create(ctx, "user-b")
+	ticketB, err := s.Create(ctx, &models.User{ID: "user-b"})
 	if err != nil {
 		t.Fatalf("Create B: %v", err)
 	}
@@ -71,12 +72,12 @@ func TestPendingLogin_ResolvesTheIssuedUser(t *testing.T) {
 	}
 
 	gotA, err := s.Consume(ctx, ticketA)
-	if err != nil || gotA != "user-a" {
-		t.Fatalf("ticket A must resolve to user-a, got %q %v", gotA, err)
+	if err != nil || gotA.UserID != "user-a" {
+		t.Fatalf("ticket A must resolve to user-a, got %q %v", gotA.UserID, err)
 	}
 	gotB, err := s.Consume(ctx, ticketB)
-	if err != nil || gotB != "user-b" {
-		t.Fatalf("ticket B must resolve to user-b, got %q %v", gotB, err)
+	if err != nil || gotB.UserID != "user-b" {
+		t.Fatalf("ticket B must resolve to user-b, got %q %v", gotB.UserID, err)
 	}
 }
 
@@ -87,7 +88,7 @@ func TestPendingLogin_TicketExpires(t *testing.T) {
 	s, mr := newPendingLoginStore(t)
 	ctx := context.Background()
 
-	ticket, err := s.Create(ctx, "user-1")
+	ticket, err := s.Create(ctx, &models.User{ID: "user-1"})
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
@@ -99,7 +100,7 @@ func TestPendingLogin_TicketExpires(t *testing.T) {
 	}
 
 	// A fresh one, then past the TTL.
-	ticket2, err := s.Create(ctx, "user-1")
+	ticket2, err := s.Create(ctx, &models.User{ID: "user-1"})
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
@@ -135,7 +136,7 @@ func TestPendingLogin_ConcurrentConsumeYieldsExactlyOneWinner(t *testing.T) {
 	s, _ := newPendingLoginStore(t)
 	ctx := context.Background()
 
-	ticket, err := s.Create(ctx, "user-1")
+	ticket, err := s.Create(ctx, &models.User{ID: "user-1"})
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
@@ -171,7 +172,7 @@ func TestPendingLogin_TicketsAreHighEntropy(t *testing.T) {
 
 	seen := make(map[string]struct{}, 100)
 	for i := 0; i < 100; i++ {
-		ticket, err := s.Create(ctx, "user-1")
+		ticket, err := s.Create(ctx, &models.User{ID: "user-1"})
 		if err != nil {
 			t.Fatalf("Create: %v", err)
 		}
@@ -211,5 +212,52 @@ func TestPendingLogin_ConsumeUsesASingleAtomicCommand(t *testing.T) {
 	}
 	if strings.Contains(consume, "rdb.Get(") && strings.Contains(consume, "rdb.Del(") {
 		t.Error("Consume must not read-then-delete; that is not atomic across clients")
+	}
+}
+
+func TestPendingLogin_EndsWhenTheSignInChanges(t *testing.T) {
+	t.Parallel()
+	s, mr := newPendingLoginStore(t)
+	ctx := context.Background()
+	text := func(v string) *string { return &v }
+	user := func() *models.User {
+		return &models.User{ID: "user-1", PasswordHash: text("hash"), TfaEnabled: true, TfaSecret: text("secret"), OidcSub: text("sso"), DiscordID: text("discord"), PortalSubject: text("portal")}
+	}
+	for name, tc := range map[string]struct {
+		change func(*models.User)
+		holds  bool
+	}{
+		"nothing":        {func(*models.User) {}, true},
+		"name and email": {func(u *models.User) { u.Username, u.Email = "new", "new@example.com" }, true},
+		"backup codes":   {func(u *models.User) { u.TfaBackupCodes = text("[]") }, true},
+		"password":       {func(u *models.User) { u.PasswordHash = text("other") }, false},
+		"no password":    {func(u *models.User) { u.PasswordHash = nil }, false},
+		"2FA off":        {func(u *models.User) { u.TfaEnabled = false }, false},
+		"2FA replaced":   {func(u *models.User) { u.TfaSecret = text("other") }, false},
+		"SSO":            {func(u *models.User) { u.OidcSub = nil }, false},
+		"Discord":        {func(u *models.User) { u.DiscordID = text("other") }, false},
+		"portal":         {func(u *models.User) { u.PortalSubject = nil }, false},
+	} {
+		ticket, err := s.Create(ctx, user())
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, k := range mr.Keys() {
+			if v, _ := mr.Get(k); strings.Contains(v, "hash") || strings.Contains(v, "secret") {
+				t.Errorf("the ticket holds credentials: %s", v)
+			}
+		}
+		got, err := s.Consume(ctx, ticket)
+		if err != nil {
+			t.Fatal(err)
+		}
+		now := user()
+		tc.change(now)
+		if got.StillHolds(now) != tc.holds {
+			t.Errorf("%s changed: holds %v", name, !tc.holds)
+		}
+	}
+	if (PendingLogin{UserID: "user-1"}).StillHolds(user()) {
+		t.Error("a ticket without a check holds")
 	}
 }

@@ -187,7 +187,7 @@ func TestSSOFallbackTFAStepRefusesTicketsForOtherRoles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ticket, err := f.h.pendingLogin.Create(context.Background(), u.ID)
+	ticket, err := f.h.pendingLogin.Create(context.Background(), u)
 	if err != nil {
 		t.Fatal(err)
 	}

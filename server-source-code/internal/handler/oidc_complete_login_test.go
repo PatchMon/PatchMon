@@ -56,8 +56,8 @@ func TestPasswordAndDiscordLoginsRefuseWithoutSession(t *testing.T) {
 
 	w := httptest.NewRecorder()
 	h.completeLogin(w, httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", nil), gone, false)
-	if w.Code != http.StatusInternalServerError {
-		t.Fatalf("password login without a session: %d, want 500", w.Code)
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("password login of a user who is gone: %d, want 401", w.Code)
 	}
 	if c := w.Header().Values("Set-Cookie"); len(c) != 0 {
 		t.Fatalf("password login without a session got cookies: %v", c)

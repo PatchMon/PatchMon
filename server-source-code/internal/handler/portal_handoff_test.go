@@ -528,8 +528,8 @@ func TestPortalHandoffSignIn(t *testing.T) {
 		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil || rec.Code != http.StatusOK || !body.RequiresTfa || body.Ticket == "" || hasCookie(rec, "token") {
 			t.Fatalf("%d %s", rec.Code, rec.Body.String())
 		}
-		if id, err := f.auth.pendingLogin.Consume(f.ctx, body.Ticket); err != nil || id != u.ID {
-			t.Fatalf("ticket for %q: %v", id, err)
+		if got, err := f.auth.pendingLogin.Consume(f.ctx, body.Ticket); err != nil || got.UserID != u.ID {
+			t.Fatalf("ticket for %q: %v", got.UserID, err)
 		}
 	})
 
