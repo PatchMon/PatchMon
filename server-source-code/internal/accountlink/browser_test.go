@@ -1,8 +1,10 @@
 package accountlink
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"strings"
 	"testing"
 	"time"
@@ -329,5 +331,40 @@ func TestProveAtSignInNeedsALinkThatCanWork(t *testing.T) {
 		if proof, key, err := f.s.ProveAtSignIn(f.a, "u1", testContact); proof != "" || key != "" || !errors.Is(err, ErrNotLinked) {
 			t.Errorf("%s: %q, %q, %v", name, proof, key, err)
 		}
+	}
+}
+
+func TestTheBrowserKeyNeverReachesALog(t *testing.T) {
+	calls := map[string]func(*fixture, Person) error{
+		"billing": func(f *fixture, who Person) error { _, err := f.s.Billing(f.a, who, 1); return err },
+		"tickets": func(f *fixture, who Person) error { _, err := f.s.Tickets(f.a, who, TicketQuery{}); return err },
+		"ticket":  func(f *fixture, who Person) error { _, err := f.s.Ticket(f.a, who, "T-2652-0007"); return err },
+		"refresh": func(f *fixture, who Person) error { _, err := f.s.token(f.a, who, ""); return err },
+		"replace": func(f *fixture, who Person) error {
+			_, err := f.s.token(f.a, who, f.portal.AccessToken(f.row(f.a, "u1").GrantID))
+			return err
+		},
+	}
+	for name, call := range calls {
+		t.Run(name, func(t *testing.T) {
+			f := newTicketFixture(t)
+			var logs bytes.Buffer
+			f.s.log = slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+			f.link(f.a, "u1")
+			who := f.who(f.a, "u1")
+			if name == "refresh" {
+				f.edit(f.a, func(c *memContext) { c.links["u1"].AccessExpiresAt = time.Time{} })
+			}
+			f.s.client = nil
+			if err := call(f, who); err == nil {
+				t.Fatal("nothing panicked")
+			}
+			if !strings.Contains(logs.String(), "panicked") || !strings.Contains(logs.String(), "u1") {
+				t.Errorf("the panic is not in the log: %s", logs.String())
+			}
+			if strings.Contains(logs.String(), who.BrowserKey) {
+				t.Errorf("the key is in the log: %s", logs.String())
+			}
+		})
 	}
 }
