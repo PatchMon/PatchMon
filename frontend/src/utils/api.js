@@ -310,6 +310,8 @@ export const adminUsersAPI = {
 	resetPassword: (userId, newPassword) =>
 		api.post(`/auth/admin/users/${userId}/reset-password`, { newPassword }),
 	unlinkOidc: (userId) => api.post(`/auth/admin/users/${userId}/unlink-oidc`),
+	unlinkDiscord: (userId) =>
+		api.post(`/auth/admin/users/${userId}/unlink-discord`),
 	unlinkPortal: (userId) =>
 		api.post(`/auth/admin/users/${userId}/unlink-portal`),
 	createdTokens: (userId) => api.get(`/auth/admin/users/${userId}/api-tokens`),
@@ -816,7 +818,7 @@ export const discordAPI = {
 	getConfig: () => api.get("/auth/discord/config"),
 	getSettings: () => api.get("/auth/discord/settings"),
 	updateSettings: (data) => api.put("/auth/discord/settings", data),
-	link: () => api.post("/auth/discord/link"),
+	link: (data) => api.post("/auth/discord/link", data),
 	unlink: () => api.post("/auth/discord/unlink"),
 };
 

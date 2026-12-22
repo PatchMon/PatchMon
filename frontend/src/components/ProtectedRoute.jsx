@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 import { Navigate, useLocation, useNavigate } from "react-router-dom";
 import { useAuth } from "../contexts/AuthContext";
+import { CONNECTIONS_PATH, takeDiscordReauth } from "../utils/discordLink";
 import {
 	clearLicenceClaim,
 	LICENCE_PATH,
@@ -20,8 +21,12 @@ const ProtectedRoute = ({
 
 	useEffect(() => {
 		if (!signedIn) return;
+		const linkDiscord = takeDiscordReauth();
 		const pending = peekLicenceClaim();
-		if (!pending) return;
+		if (!pending) {
+			if (linkDiscord) navigate(CONNECTIONS_PATH, { replace: true });
+			return;
+		}
 		clearLicenceClaim();
 		navigate(`${LICENCE_PATH}${pending}`, { replace: true });
 	}, [signedIn, navigate]);

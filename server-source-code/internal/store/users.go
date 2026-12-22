@@ -377,31 +377,18 @@ func (s *UsersStore) AdoptDiscordByEmail(ctx context.Context, userID, discordID,
 	return n == 1, err
 }
 
-// UpdateDiscordLink links Discord to an existing user.
-func (s *UsersStore) UpdateDiscordLink(ctx context.Context, userID, discordID, username string, avatar *string) error {
-	d := s.db.DB(ctx)
-	now := time.Now()
-	ts := pgtime.From(now)
-	return d.Queries.UpdateUserDiscordLink(ctx, db.UpdateUserDiscordLinkParams{
-		ID:              userID,
-		DiscordID:       &discordID,
-		DiscordUsername: &username,
-		DiscordAvatar:   avatar,
-		DiscordLinkedAt: ts,
-	})
-}
-
 // UpdateDiscordUnlink removes Discord from a user.
 func (s *UsersStore) UpdateDiscordUnlink(ctx context.Context, userID string) error {
 	d := s.db.DB(ctx)
 	return d.Queries.UpdateUserDiscordUnlink(ctx, userID)
 }
 
-// UpdateDiscordProfile updates the Discord profile fields for a user.
-func (s *UsersStore) UpdateDiscordProfile(ctx context.Context, userID, username string, avatar *string) error {
+// UpdateDiscordProfile updates the Discord profile fields for a user who still has that Discord account linked.
+func (s *UsersStore) UpdateDiscordProfile(ctx context.Context, userID, discordID, username string, avatar *string) error {
 	d := s.db.DB(ctx)
 	return d.Queries.UpdateUserDiscordProfile(ctx, db.UpdateUserDiscordProfileParams{
 		ID:              userID,
+		DiscordID:       &discordID,
 		DiscordUsername: &username,
 		DiscordAvatar:   avatar,
 	})

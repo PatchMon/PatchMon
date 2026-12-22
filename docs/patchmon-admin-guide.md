@@ -270,6 +270,10 @@ Password policy rules are live: you cannot save a password that fails the server
 
 Configure a Discord application as a sign-in provider. Each user can link their Discord identity from their profile page; once linked, they can sign in via the Discord button on the login page instead of typing a password.
 
+To link Discord, a user opens **My Profile**, then **Connected Accounts**, and clicks **Link** next to Discord. PatchMon asks for the code from their authenticator app if two-factor authentication is on, or otherwise for their current password, and then sends them to Discord. An account with neither goes straight to Discord. A user who signs in with SSO but also has a PatchMon password is asked for that password when two-factor authentication is off; if they do not know it, an administrator can [reset it](#resetting-a-users-password), which signs them out, and they then sign in with SSO again and use the new password to link Discord. The user must have signed in during the last 15 minutes; if not, PatchMon asks them to sign in again first and brings them back to the page.
+
+> Resetting a user's password does not remove a linked Discord account. After a suspected compromise, reset the password and then unlink Discord, as described in [Resetting a User's Password](#resetting-a-users-password).
+
 Discord Auth is intentionally less feature-rich than OIDC SSO. There is no group-to-role mapping, no enforced-SSO mode, and no user auto-provisioning. Use it for communities and small teams; use OIDC SSO for everything else.
 
 When **Disable local auth** is on in **OIDC / SSO**, Discord sign-in is turned off as well, so SSO is the only way in. The Discord button is hidden, and Discord logins are refused before any account is created. Users can still link a Discord identity to their profile, but cannot sign in with it until local authentication is enabled again.
@@ -5828,7 +5832,7 @@ Important side effects:
 - **You can only change the role of a user whose current role is strictly below yours.** An admin cannot change another admin's role, so one admin cannot demote another and then take over the account. Only a superadmin can change an admin's role. A superadmin can change anyone's role except their own.
 - **You cannot promote a user above yourself.** You can only assign a role whose permissions are all held by your own role, so an `admin` cannot promote a user to `superadmin`. Only a `superadmin` can assign the `admin` role.
 
-#### Resetting a User's Password
+#### Resetting a User's Password {#resetting-a-users-password}
 
 1. In the users table, click the key icon (**Reset password**) in that user's **Actions** column. On a phone, tap **Password** on the user's card.
 2. Enter a new password.
@@ -5836,7 +5840,20 @@ Important side effects:
 
 After a reset, all of that user's sessions and trusted-device records are revoked, and any web SSH terminal they have open is closed. This is the standard post-compromise response. The user must sign in with the new password on every device.
 
+A reset does not remove a linked Discord account, which stays a way to sign in while Discord sign-in is on. After a suspected compromise, work in this order:
+
+1. Reset the password.
+2. Use **Unlink Discord**, as described in [Unlinking a User's Discord Account](#unlinking-a-users-discord-account).
+3. Open the user with the **Edit** (pencil) icon and check that the email address is theirs. Correct it if not.
+4. If the user has two-factor authentication on and did not set it up themselves, use **Reset 2FA** (see [An administrator resets the user's 2FA](#admin-resets-2fa)). Leave **Also set a new temporary password** unticked, because step 1 already set a new password. Whoever was signed in as the user could have turned it on, so it may belong to somebody else.
+5. Check the API tokens the user created, because they keep working after a password reset. Go through the tokens in **Settings > API integrations** and disable or delete any you do not recognise. The page does not show who created a token, so ask the user which ones are theirs.
+6. Give the user the new password. If you reset their 2FA, they sign in with that password and set up two-factor authentication again before they can do anything else. They can then link their own Discord account from **My Profile**.
+
+Steps 1, 2 and 4 sign the user out everywhere.
+
 > You cannot reset the password of an inactive user. Reactivate them first.
+
+**Reactivating a user whose only sign-in is Discord.** Until you reset the password, the linked Discord account can sign in. If you suspect a compromise, turn off Discord sign-in in **Settings > Discord Auth** first (**Enable Discord OAuth**), and turn it back on when you have finished. This affects everybody who signs in with Discord: nobody can use it until you turn it back on, so make sure you have another way to sign in yourself.
 
 #### Deactivating a User
 
@@ -5868,6 +5885,20 @@ Unlinking also opens a 24-hour window: the user's next SSO sign-in in that time,
 - During the window, whoever signs in with SSO using the account's email address gets the account, so unlink only when you are ready for the user to sign in, and ask them to do it straight away.
 - Unlinking does not lock out the SSO identity that was linked: within the window it can sign in again and relink. To keep a suspected compromised identity out, deactivate the account instead (deactivation also removes the window).
 - If **Trust unverified email** is on in **Settings > OIDC / SSO**, the verified-email check is skipped for accounts with no PatchMon password and no two-factor authentication, so whoever next signs in with that address claims such an account. Ask the user to sign in straight after you unlink. While the setting is on, superadmins cannot be unlinked.
+
+#### Unlinking a User's Discord Account {#unlinking-a-users-discord-account}
+
+An administrator can remove the Discord account linked to another user, for example when that Discord account is not theirs or may be compromised.
+
+1. Click the **Edit** (pencil) icon on the user's row.
+2. Under **Discord sign-in**, click **Unlink Discord** and confirm.
+
+The section only appears for users who have a linked Discord account and whom you are allowed to unlink.
+
+- The rule is the same as for unlinking an SSO identity: you need `can_manage_users`, the user's role must be strictly below yours, and you cannot use it on your own account. A superadmin can unlink anyone except themselves. To unlink your own Discord account, use **My Profile**, then **Connected Accounts**.
+- Unlinking signs the user out everywhere: their sessions and remembered devices end, their AI assistant (MCP) connections and calendar feeds are revoked and any open SSH terminals close. A Discord link the user had started but not finished does not complete.
+- If the user has no PatchMon password, SSO identity or client portal sign-in, PatchMon refuses, whether or not they have two-factor authentication on, with "Reset this user's password first, then unlink Discord." and shows a **Reset password** button. An inactive user has to be reactivated before their password can be reset.
+- Every unlink, and every refused attempt, is written to the `audit_logs` table as `user_discord_unlink`; an unlink records the old Discord account as `previous_discord_id`. A link made from a profile is recorded as `user_discord_linked`.
 
 #### Signing In with Your PatchMon Account {#signing-in-with-your-patchmon-account}
 
@@ -6197,7 +6228,7 @@ Ask them to sign in with a backup code (see [Using a backup code](#using-a-backu
 1. **Profile → Multi-Factor Authentication → Disable TFA** to remove the old authenticator secret entirely, and then re-enable with the new phone.
 2. Or **Regenerate Codes** to get a fresh set of backup codes without touching the authenticator.
 
-#### Option B: An administrator resets the user's 2FA
+#### Option B: An administrator resets the user's 2FA {#admin-resets-2fa}
 
 1. Sign in as a user with `can_manage_users` (admin, superadmin, or any custom role with that permission).
 2. Go to **Settings → Users**.

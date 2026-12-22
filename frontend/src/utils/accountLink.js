@@ -76,7 +76,7 @@ export const openAccountLink = (target, portalBase, returnPath) => {
 
 export const errorCode = (error) => error?.response?.data?.code ?? null;
 
-const retryAfterSeconds = (error) => {
+export const retryAfterSeconds = (error) => {
 	const seconds = Number(
 		error?.response?.data?.retry_after ??
 			error?.response?.headers?.["retry-after"],

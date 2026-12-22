@@ -20,6 +20,7 @@ type DiscordSessionData struct {
 	State        string `json:"state"`
 	Mode         string `json:"mode"` // "login" or "link"
 	UserID       string `json:"userId,omitempty"`
+	SessionID    string `json:"sessionId,omitempty"` // the session that asked for a link
 	CreatedAt    int64  `json:"createdAt"`
 	ReturnTo     string `json:"returnTo,omitempty"`
 }
