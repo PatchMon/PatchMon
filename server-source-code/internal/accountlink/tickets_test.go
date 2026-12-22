@@ -324,3 +324,64 @@ func TestTicketsOfOneContextAreUselessInAnother(t *testing.T) {
 		t.Error("one list opened as another")
 	}
 }
+
+func TestLosingPermissions(t *testing.T) {
+	f := newTicketFixture(t)
+	f.link(f.a, "u1")
+	id := f.row(f.a, "u1").GrantID
+	if _, err := f.s.Tickets(f.a, "u1", TicketQuery{}); err != nil {
+		t.Fatal(err)
+	}
+	for name, uses := range map[string]Uses{"support gone": {Billing: true}, "billing gone": {Support: true}} {
+		st, err := f.s.Status(f.a, Viewer{UserID: "u1", Uses: uses})
+		if err != nil || st.Me.Status != store.AccountLinkLinked || st.Me.CanConnect || f.row(f.a, "u1") == nil {
+			t.Errorf("%s: %+v, %v", name, st.Me, err)
+		}
+	}
+	st, err := f.s.Status(f.a, Viewer{UserID: "u1"})
+	if err != nil || st.Me.Status != store.AccountLinkNone || st.Me.CanConnect || f.row(f.a, "u1") != nil {
+		t.Errorf("both gone: %+v, %v", st.Me, err)
+	}
+	if _, err := f.s.Tickets(f.a, "u1", TicketQuery{}); !errors.Is(err, ErrNotLinked) {
+		t.Errorf("cached tickets were shown after the link ended: %v", err)
+	}
+	if err := f.s.Outbox(f.a); err != nil || !f.portal.Ended(id) {
+		t.Errorf("the grant was not revoked: %v", err)
+	}
+}
+
+func TestCompanySuspendedEndsTheLinkFromTickets(t *testing.T) {
+	f := newTicketFixture(t)
+	f.link(f.a, "u1")
+	f.portal.Refuse("/tickets", http.StatusUnauthorized, codeInvalidToken, -1)
+	f.portal.Refuse("/oauth/token", http.StatusForbidden, codeAccessDenied, -1)
+	if _, err := f.s.Tickets(f.a, "u1", TicketQuery{}); !errors.Is(err, ErrReconnect) || f.row(f.a, "u1").Status != store.AccountLinkReconnect {
+		t.Errorf("err = %v", err)
+	}
+}
+
+func TestTransferSlotsPerProcess(t *testing.T) {
+	var s transferSlots
+	for i := range transfersPerPod {
+		if !s.take(fmt.Sprint("h", i/transfersPerHost)) {
+			t.Fatalf("slot %d refused", i)
+		}
+	}
+	if s.take("another") {
+		t.Error("more than the process limit")
+	}
+	s.give("h0")
+	if !s.take("another") || s.take("h1") {
+		t.Error("wrong slots after one came back")
+	}
+	for i := range transfersPerPod {
+		h := fmt.Sprint("h", i/transfersPerHost)
+		if i == 0 {
+			h = "another"
+		}
+		s.give(h)
+	}
+	if s.total != 0 || len(s.hosts) != 0 {
+		t.Errorf("left over: %d, %v", s.total, s.hosts)
+	}
+}

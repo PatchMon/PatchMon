@@ -448,6 +448,19 @@ func TestAHangingPortalLeavesTheContextWorking(t *testing.T) {
 			},
 			func(f *linkPGFixture, ctx context.Context, id string) { _, _ = f.links.Billing(ctx, id, 1) },
 		},
+		"tickets": {
+			func(f *linkPGFixture) func() {
+				f.exec(`UPDATE account_link_users SET scopes = 'plan billing tickets'`)
+				return f.portal.Hold("/tickets")
+			},
+			func(f *linkPGFixture, ctx context.Context, id string) {
+				_, _ = f.links.Tickets(ctx, id, accountlink.TicketQuery{})
+			},
+		},
+		"support cover": {
+			func(f *linkPGFixture) func() { return f.portal.Hold("/server") },
+			func(f *linkPGFixture, ctx context.Context, _ string) { _, _ = f.links.Cover(ctx) },
+		},
 		"proving": {
 			func(f *linkPGFixture) func() { return f.portal.Hold("/server/prove") },
 			func(f *linkPGFixture, ctx context.Context, _ string) { _, _ = f.links.Sweep(ctx) },
