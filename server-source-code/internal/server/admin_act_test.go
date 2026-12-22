@@ -106,7 +106,7 @@ func TestAdminActionsNeedAnAdministratorWhoStillIsOne(t *testing.T) {
 	}
 }
 
-// Whoever holds an administrator's session cannot use it to undo the reset that ended it.
+// A request that was already waiting when a reset ended its session does not change the password again.
 func TestAResetOfYourOwnAccountDoesNotUndoAnotherAdministratorsReset(t *testing.T) {
 	t.Setenv("PASSWORD_RATE_LIMIT_MAX", "1000")
 	r := newSignInRig(t, signInRigOptions{contexts: true, link: "off"})

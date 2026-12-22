@@ -350,10 +350,10 @@ func TestAdminUnlinkIsDecidedUnderTheLock(t *testing.T) {
 			t.Errorf("Discord afterwards: signed in %v, linked %q, %s live sessions", isSignedIn(rec), r.discordOf(id), r.live(id))
 		}
 	})
-	t.Run("the user gets back in after somebody else used their Discord", func(t *testing.T) {
+	t.Run("the user gets back in after their email and 2FA were changed", func(t *testing.T) {
 		_, admin := r.signedIn(account{name: "boss3", role: "admin"})
-		id, other := r.account(account{name: "victim", noPassword: true, discord: "94"}), r.browser("d2")
-		if rec := other.discord("94", "victim@example.test"); !isSignedIn(rec) {
+		id, other := r.account(account{name: "casey", noPassword: true, discord: "94"}), r.browser("d2")
+		if rec := other.discord("94", "casey@example.test"); !isSignedIn(rec) {
 			t.Fatalf("Discord: %d %s", rec.Code, rec.Header().Get("Location"))
 		}
 		must := func(b *browser, method, path string, body any) *httptest.ResponseRecorder {
@@ -372,19 +372,19 @@ func TestAdminUnlinkIsDecidedUnderTheLock(t *testing.T) {
 			}
 			must(b, http.MethodPost, "/tfa/verify-setup", map[string]any{"token": code})
 		}
-		must(other, http.MethodPut, "/auth/profile", map[string]any{"email": "intruder@example.test"})
+		must(other, http.MethodPut, "/auth/profile", map[string]any{"email": "changed@example.test"})
 		setUp2FA(other)
 
 		user := "/auth/admin/users/" + id
 		refused(t, unlink(admin, id), id, "94", "no_other_sign_in")
 		must(admin, http.MethodPost, user+"/reset-password", map[string]any{"newPassword": pathsNew})
 		must(admin, http.MethodPost, user+"/unlink-discord", nil)
-		must(admin, http.MethodPut, user, map[string]any{"email": "victim@example.test"})
+		must(admin, http.MethodPut, user, map[string]any{"email": "casey@example.test"})
 		must(admin, http.MethodPost, user+"/reset-tfa", map[string]any{"password": pathsPassword})
 		if rec := other.do(http.MethodGet, "/api/v1/auth/profile", nil); rec.Code != http.StatusUnauthorized {
-			t.Errorf("the other person's session: %d", rec.Code)
+			t.Errorf("the earlier session: %d", rec.Code)
 		}
-		for _, mail := range []string{"victim@example.test", "intruder@example.test"} {
+		for _, mail := range []string{"casey@example.test", "changed@example.test"} {
 			r.browser("d2").discord("94", mail)
 			if r.live(id) != "0" || r.discordOf(id) != "" {
 				t.Errorf("Discord as %s: %s live sessions, linked %q", mail, r.live(id), r.discordOf(id))
@@ -392,7 +392,7 @@ func TestAdminUnlinkIsDecidedUnderTheLock(t *testing.T) {
 		}
 
 		b := r.browser("d3")
-		if rec := b.login("victim@example.test", pathsNew); !isSignedIn(rec) {
+		if rec := b.login("casey@example.test", pathsNew); !isSignedIn(rec) {
 			t.Fatalf("new password: %d %s", rec.Code, rec.Body)
 		}
 		const pending = "TFA_ENROLMENT_REQUIRED"
