@@ -5,7 +5,10 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -55,6 +58,11 @@ type localAuthByHost map[string]struct {
 func (l localAuthByHost) LocalAuthDecision(ctx context.Context) (bool, string) {
 	v := l[hostctx.TenantHostKey(ctx)]
 	return v.off, v.fallback
+}
+
+func (l localAuthByHost) LocalAuthConfiguredOff(ctx context.Context) bool {
+	off, fallback := l.LocalAuthDecision(ctx)
+	return off || fallback != ""
 }
 
 func reminderContext(slug, host string) context.Context {
@@ -136,6 +144,37 @@ func TestBackupPasswordReminderFollowsTheCallingContext(t *testing.T) {
 		if got := h.showBackupPasswordReminder(reminderContext(host[:1], host), u); got != want {
 			t.Errorf("%s: got %v, want %v", host, got, want)
 		}
+	}
+}
+
+func TestBackupPasswordReminderNeverProbesTheProvider(t *testing.T) {
+	const host = "acme.example.test"
+	var hits atomic.Int32
+	release := make(chan struct{})
+	idp := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		hits.Add(1)
+		<-release
+	}))
+	t.Cleanup(idp.Close)
+	t.Cleanup(func() { close(release) })
+	sub := "contact:1"
+	u := &models.User{ID: "u1", PortalSubject: &sub}
+	for _, fallback := range []bool{false, true} {
+		oh := newProbeHandler(t, idp.URL, fallback, host)
+		h := (&AuthHandler{
+			cfg:      &config.Config{PortalHandoffPublicKeys: "k1=x", PortalHandoffIssuer: "https://portal.example.test", PortalHandoffURL: "https://portal.example.test/sign-in"},
+			settings: store.NewSettingsStore(&database.DB{Queries: db.New(settingsTX{on: true})}),
+		}).WithLocalAuthPolicy(oh)
+		if h.showBackupPasswordReminder(reminderContext("acme", host), u) {
+			t.Errorf("fallback %v: shown while password sign-in is off", fallback)
+		}
+		oh.entries[host].resolved.DisableLocalAuth = false
+		if !h.showBackupPasswordReminder(reminderContext("acme", host), u) {
+			t.Errorf("fallback %v: hidden while password sign-in is on", fallback)
+		}
+	}
+	if n := hits.Load(); n != 0 {
+		t.Fatalf("provider contacted %d times", n)
 	}
 }
 

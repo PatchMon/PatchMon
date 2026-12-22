@@ -63,6 +63,8 @@ type AuthHandler struct {
 // sign-in; a non-empty fallback is the reason it is allowed through regardless.
 type LocalAuthPolicy interface {
 	LocalAuthDecision(ctx context.Context) (disabled bool, fallback string)
+	// LocalAuthConfiguredOff ignores the fallback and never contacts the provider.
+	LocalAuthConfiguredOff(ctx context.Context) bool
 }
 
 // WithLocalAuthPolicy wires the per-context "disable local authentication" setting.
@@ -77,7 +79,15 @@ func (h *AuthHandler) localAuthDecision(ctx context.Context) (disabled bool, fal
 			return disabled, fallback
 		}
 	}
-	return h.cfg != nil && h.cfg.OidcEnabled && h.cfg.OidcDisableLocalAuth, ""
+	return h.envDisablesLocalAuth(), ""
+}
+
+func (h *AuthHandler) envDisablesLocalAuth() bool {
+	return h.cfg != nil && h.cfg.OidcEnabled && h.cfg.OidcDisableLocalAuth
+}
+
+func (h *AuthHandler) localAuthConfiguredOff(ctx context.Context) bool {
+	return (h.localAuth != nil && h.localAuth.LocalAuthConfiguredOff(ctx)) || h.envDisablesLocalAuth()
 }
 
 // dummyPasswordHash must stay a valid hash at the cost used for real passwords,

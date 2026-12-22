@@ -27,9 +27,5 @@ func (h *AuthHandler) showBackupPasswordReminder(ctx context.Context, u *models.
 		}
 		return false
 	}
-	if !s.PortalSigninEnabled {
-		return false
-	}
-	off, fallback := h.localAuthDecision(ctx)
-	return !off && fallback == ""
+	return s.PortalSigninEnabled && !h.localAuthConfiguredOff(ctx)
 }

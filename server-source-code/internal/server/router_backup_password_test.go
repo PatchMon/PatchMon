@@ -270,6 +270,10 @@ func TestRouterBackupPasswordReminderPerContext(t *testing.T) {
 	if r.reminder(acme, ownerSession) || r.reminder(acme, r.session(acme, owner)) {
 		t.Fatal("shown again after it was dismissed")
 	}
+	prefs := r.call(acme, http.MethodGet, "/api/v1/user/preferences", ownerSession, nil, http.StatusOK)
+	if prefs["ui_style"] != "classic" || prefs["reduce_motion"] != true {
+		t.Fatalf("dismissal lost other preferences: %v", prefs)
+	}
 	if !r.reminder(acme, otherSession) {
 		t.Fatal("one user's dismissal hid it for another")
 	}

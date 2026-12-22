@@ -1,5 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { useState } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import { AuthProvider, useAuth } from "../../contexts/AuthContext";
 
@@ -19,12 +20,20 @@ const json = (status, body) =>
 
 const Probe = () => {
 	const { user, changePassword } = useAuth();
+	const [result, setResult] = useState("pending");
 	return (
 		<>
 			<span data-testid="flag">
 				{String(user?.show_backup_password_reminder)}
 			</span>
-			<button type="button" onClick={() => changePassword("", "New-Pass-9!")}>
+			<span data-testid="result">{result}</span>
+			<button
+				type="button"
+				onClick={async () => {
+					const { success } = await changePassword("", "New-Pass-9!");
+					setResult(success ? "changed" : "refused");
+				}}
+			>
 				Set
 			</button>
 		</>
@@ -37,11 +46,11 @@ afterEach(() => {
 });
 
 it.each([
-	[200, "false"],
-	[403, "true"],
+	[200, "changed", "false"],
+	[403, "refused", "true"],
 ])(
-	"change-password answering %i leaves the reminder flag %s",
-	async (status, flag) => {
+	"change-password answering %i is %s and leaves the reminder flag %s",
+	async (status, result, flag) => {
 		const fetchMock = vi.fn((url) => {
 			if (url === "/api/v1/auth/profile") {
 				return json(200, {
@@ -64,12 +73,8 @@ it.each([
 		);
 		fireEvent.click(screen.getByRole("button", { name: "Set" }));
 		await waitFor(() =>
-			expect(fetchMock.mock.calls.map(([url]) => url)).toContain(
-				"/api/v1/auth/change-password",
-			),
+			expect(screen.getByTestId("result")).toHaveTextContent(result),
 		);
-		await waitFor(() =>
-			expect(screen.getByTestId("flag")).toHaveTextContent(flag),
-		);
+		expect(screen.getByTestId("flag")).toHaveTextContent(flag);
 	},
 );

@@ -85,5 +85,27 @@ describe("BackupPasswordReminder", () => {
 			),
 		).toBeInTheDocument();
 		expect(screen.getByText(TITLE)).toBeInTheDocument();
+		expect(dismissButton()).toHaveFocus();
+	});
+
+	it("leaves focus where the user has moved it when the dismissal fails", async () => {
+		let fail;
+		api.update.mockReturnValue(
+			new Promise((_resolve, reject) => {
+				fail = reject;
+			}),
+		);
+		renderFor({ id: "u1", show_backup_password_reminder: true });
+		const elsewhere = document.createElement("button");
+		document.body.append(elsewhere);
+		fireEvent.click(dismissButton());
+		await waitFor(() =>
+			expect(screen.getByText(/^Reminder dismissed\./)).toHaveFocus(),
+		);
+		elsewhere.focus();
+		fail(new Error("offline"));
+		expect(await screen.findByText(TITLE)).toBeInTheDocument();
+		expect(elsewhere).toHaveFocus();
+		elsewhere.remove();
 	});
 });

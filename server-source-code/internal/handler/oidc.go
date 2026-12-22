@@ -304,6 +304,12 @@ func (h *OidcHandler) entryDisablesLocalAuth(e *oidcContextEntry) bool {
 	return h.cfg.OidcDisableLocalAuth
 }
 
+// LocalAuthConfiguredOff reports whether ctx's context has password sign-in
+// turned off, whatever the fallback, without probing the provider.
+func (h *OidcHandler) LocalAuthConfiguredOff(ctx context.Context) bool {
+	return h != nil && h.entryDisablesLocalAuth(h.entryFor(ctx))
+}
+
 // LocalAuthDecision reports whether ctx's context refuses password sign-in. A
 // non-empty fallback means it would, but the provider is unreachable and the
 // context allows passwords in that case; it carries the reason.

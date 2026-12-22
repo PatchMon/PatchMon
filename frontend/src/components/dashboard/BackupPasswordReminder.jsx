@@ -12,6 +12,8 @@ const BackupPasswordReminder = () => {
 	const toast = useToast();
 	const titleId = useId();
 	const dismissedRef = useRef(null);
+	const dismissButtonRef = useRef(null);
+	const restoreFocus = useRef(false);
 	const [dismissedHere, setDismissedHere] = useState(false);
 	const shown = user?.show_backup_password_reminder === true;
 
@@ -24,6 +26,11 @@ const BackupPasswordReminder = () => {
 		},
 		onSuccess: () => setBackupPasswordReminder(false),
 		onError: () => {
+			const focused = document.activeElement;
+			restoreFocus.current =
+				!focused ||
+				focused === document.body ||
+				focused === dismissedRef.current;
 			setDismissedHere(false);
 			setBackupPasswordReminder(true);
 			toast.error("Could not dismiss the reminder. Please try again.");
@@ -31,7 +38,12 @@ const BackupPasswordReminder = () => {
 	});
 
 	useEffect(() => {
-		if (dismissedHere) dismissedRef.current?.focus();
+		if (dismissedHere) {
+			dismissedRef.current?.focus();
+		} else if (restoreFocus.current) {
+			restoreFocus.current = false;
+			dismissButtonRef.current?.focus();
+		}
 	}, [dismissedHere]);
 
 	if (!shown) {
@@ -67,6 +79,7 @@ const BackupPasswordReminder = () => {
 					Set a password
 				</Link>
 				<button
+					ref={dismissButtonRef}
 					type="button"
 					onClick={() => dismiss.mutate()}
 					aria-label="Dismiss the backup password reminder"
