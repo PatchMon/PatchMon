@@ -5,6 +5,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -14,7 +15,9 @@ func TestSignInsAndResetsOfTheSameUsersDoNotDeadlock(t *testing.T) {
 	const atLeast, atMost, stuck = 20 * time.Second, 2 * time.Minute, 4 * time.Minute
 	t.Setenv("PASSWORD_RATE_LIMIT_MAX", "1000000")
 	r := newSignInRig(t, signInRigOptions{contexts: true, link: "off"})
-	r.account(account{name: "keeper", role: "superadmin"})
+	for _, name := range []string{"keeper", "three", "four"} {
+		r.account(account{name: name, role: "superadmin"})
+	}
 	target := r.account(account{name: "target", discord: "41"})
 	one, two := r.account(account{name: "one", role: "superadmin", discord: "42"}), r.account(account{name: "two", role: "superadmin", discord: "43"})
 	r.discord.as("41", "target@example.test")
@@ -25,8 +28,12 @@ func TestSignInsAndResetsOfTheSameUsersDoNotDeadlock(t *testing.T) {
 		}
 		return n
 	}
-	before := deadlocks()
+	before, started := deadlocks(), time.Now()
 
+	// Password checks are capped for the whole process, and one that waits too long is turned away.
+	busy := func(rec *httptest.ResponseRecorder) bool {
+		return rec.Code == http.StatusServiceUnavailable && strings.Contains(rec.Body.String(), "Too many sign-in attempts")
+	}
 	var mu sync.Mutex
 	codes := map[string]map[int]int{}
 	note := func(name string, rec *httptest.ResponseRecorder) *httptest.ResponseRecorder {
@@ -36,12 +43,12 @@ func TestSignInsAndResetsOfTheSameUsersDoNotDeadlock(t *testing.T) {
 			codes[name] = map[int]int{}
 		}
 		codes[name][rec.Code]++
-		if rec.Code >= http.StatusInternalServerError && rec.Code != http.StatusServiceUnavailable {
+		if rec.Code >= http.StatusInternalServerError && !busy(rec) {
 			t.Errorf("%s: %d %s", name, rec.Code, rec.Body)
 		}
 		return rec
 	}
-	needed := []string{"Discord sign-in", "password sign-in", "reset by one", "reset by two", "one resets two", "two resets one", "own password change", "edited by keeper"}
+	needed := []string{"Discord sign-in", "password sign-in", "reset by three", "reset by four", "one resets two", "two resets one", "own password change", "edited by keeper"}
 	missing := func() []string {
 		mu.Lock()
 		defer mu.Unlock()
@@ -53,10 +60,15 @@ func TestSignInsAndResetsOfTheSameUsersDoNotDeadlock(t *testing.T) {
 	reset := func(b *browser, id string) *httptest.ResponseRecorder {
 		return b.do(http.MethodPost, "/api/v1/auth/admin/users/"+id+"/reset-password", map[string]any{"newPassword": pathsPassword})
 	}
+	signIn := func(b *browser, name string) {
+		for !isSignedIn(note("signing in to act", b.login(name, pathsPassword))) && !t.Failed() && time.Since(started) < atMost {
+			time.Sleep(100 * time.Millisecond)
+		}
+	}
 	signedInAs := func(b *browser, name string, act func() *httptest.ResponseRecorder) *httptest.ResponseRecorder {
 		rec := act()
 		if rec.Code == http.StatusUnauthorized {
-			b.login(name, pathsPassword)
+			signIn(b, name)
 		}
 		return rec
 	}
@@ -71,17 +83,18 @@ func TestSignInsAndResetsOfTheSameUsersDoNotDeadlock(t *testing.T) {
 	}
 	discordSignIn := func(b *browser) {
 		note("Discord sign-in", b.discord("41", "target@example.test"))
+		time.Sleep(50 * time.Millisecond)
 	}
 	turn := 0
 	work := map[string]func(b *browser){
 		"Discord":               discordSignIn,
 		"Discord, other device": discordSignIn,
 		"password":              calmly("password sign-in", func(b *browser) *httptest.ResponseRecorder { return b.login("target", pathsPassword) }),
-		"one": calmly("reset by one", func(b *browser) *httptest.ResponseRecorder {
-			return signedInAs(b, "one", func() *httptest.ResponseRecorder { return reset(b, target) })
+		"three": calmly("reset by three", func(b *browser) *httptest.ResponseRecorder {
+			return signedInAs(b, "three", func() *httptest.ResponseRecorder { return reset(b, target) })
 		}),
-		"two": calmly("reset by two", func(b *browser) *httptest.ResponseRecorder {
-			return signedInAs(b, "two", func() *httptest.ResponseRecorder { return reset(b, target) })
+		"four": calmly("reset by four", func(b *browser) *httptest.ResponseRecorder {
+			return signedInAs(b, "four", func() *httptest.ResponseRecorder { return reset(b, target) })
 		}),
 		"signs out everywhere": calmly("signs out everywhere", func(b *browser) *httptest.ResponseRecorder {
 			b.discord("41", "target@example.test")
@@ -106,9 +119,9 @@ func TestSignInsAndResetsOfTheSameUsersDoNotDeadlock(t *testing.T) {
 			}
 			defer release()
 			admin := r.browser("device restores")
-			admin.login("keeper", pathsPassword)
+			signIn(admin, "keeper")
 			note("password restored", reset(admin, target))
-			b.login("target", pathsPassword)
+			signIn(b, "target")
 			if turn%2 == 0 {
 				release()
 			}
@@ -117,6 +130,7 @@ func TestSignInsAndResetsOfTheSameUsersDoNotDeadlock(t *testing.T) {
 			release()
 			time.Sleep(500 * time.Millisecond)
 		},
+		// These two only reset each other: they are signed out too often to do anything else as well.
 		// Both start signed in and at once. The one who is overtaken signs in again and goes second.
 		"one and two": func(*browser) {
 			type side struct {
@@ -125,7 +139,7 @@ func TestSignInsAndResetsOfTheSameUsersDoNotDeadlock(t *testing.T) {
 			}
 			sides := []side{{r.browser("device side one"), "one", "one resets two", two}, {r.browser("device side two"), "two", "two resets one", one}}
 			for _, s := range sides {
-				s.b.login(s.name, pathsPassword)
+				signIn(s.b, s.name)
 			}
 			recs := make([]*httptest.ResponseRecorder, len(sides))
 			start := make(chan struct{})
@@ -143,14 +157,13 @@ func TestSignInsAndResetsOfTheSameUsersDoNotDeadlock(t *testing.T) {
 			}
 			for i, s := range sides {
 				if recs[i].Code != http.StatusOK {
-					s.b.login(s.name, pathsPassword)
+					signIn(s.b, s.name)
 					note(s.action, reset(s.b, s.over))
 				}
 			}
 		},
 	}
 	var wg sync.WaitGroup
-	started := time.Now()
 	for name, do := range work {
 		wg.Go(func() {
 			b := r.browser("device " + name)
