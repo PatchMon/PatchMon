@@ -168,3 +168,38 @@ func withCookies(rec *httptest.ResponseRecorder) *http.Request {
 	}
 	return r
 }
+
+func TestAPortalSignInKeepsABrowserKnownByCode(t *testing.T) {
+	for _, saved := range []bool{true, false} {
+		f := newJoinPGFixture(t)
+		u := f.linkable("")
+		f.setBy(u, store.EmailSetByAdmin)
+		session := f.session(u.ID)
+		if rec := f.joinCall(f.h.StartEnrolment, u, session, ""); rec.Code != http.StatusAccepted {
+			t.Fatalf("start: %d %s", rec.Code, rec.Body)
+		}
+		before := browserCookieIn(f.joinCall(f.h.ConfirmEnrolment, u, session, typedCode), f.ctx, u.ID)
+		if err := f.browserCheck(u.ID, before); err != nil {
+			t.Fatal(err)
+		}
+		grant := f.link(u.ID).GrantID
+		if !saved {
+			f.portal.Refuse("/oauth/token", http.StatusForbidden, "access_denied", 1)
+		}
+		signIn := httptest.NewRequest(http.MethodPost, "/", nil).WithContext(f.ctx)
+		signIn.AddCookie(before)
+		rec := httptest.NewRecorder()
+		f.h.AfterSignIn(rec, signIn, f.reload(u.ID), session, "contact:1", "jwt")
+		after := browserCookieIn(rec, f.ctx, u.ID)
+		eventually(t, "the background link", func() bool { return f.portal.Count("/oauth/token") == 1 })
+		if saved {
+			eventually(t, "saved", func() bool { return f.link(u.ID).GrantID != grant })
+		}
+		if err := f.browserCheck(u.ID, after); err != nil {
+			t.Errorf("link saved %v: %v", saved, err)
+		}
+		if err := f.browserCheck(u.ID, before); (err == nil) == saved {
+			t.Errorf("link saved %v, the cookie from before: %v", saved, err)
+		}
+	}
+}

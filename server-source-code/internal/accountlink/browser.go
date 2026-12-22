@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
@@ -27,6 +28,9 @@ const (
 
 	browserClockSkew  = 5 * time.Minute
 	browserCookieName = "__Host-pm_browser_"
+	// proofSeparator is in no encrypted value. It joins the proof of a link made by code to one for a link that is still to be saved.
+	proofSeparator = "."
+	maxProofs      = 2
 )
 
 // ErrBrowserUnknown means the person has not gone through the portal in this browser, or too long ago, or a later event cancelled it.
@@ -82,6 +86,25 @@ func (s *Service) proveBrowser(ctx context.Context, userID, contact, key string)
 
 // browserUntil returns when the proof in cookie ends, or ErrBrowserUnknown when it does not prove l's person.
 func (s *Service) browserUntil(ctx context.Context, l *store.AccountLinkUser, cookie string) (time.Time, error) {
+	_, until, err := s.browserProof(ctx, l, cookie)
+	return until, err
+}
+
+// browserProof returns the proof in cookie that proves l's person. Each proof is checked on its own against the link as it is now.
+func (s *Service) browserProof(ctx context.Context, l *store.AccountLinkUser, cookie string) (proof string, until time.Time, err error) {
+	parts := strings.Split(cookie, proofSeparator)
+	if len(parts) > maxProofs {
+		return "", time.Time{}, ErrBrowserUnknown
+	}
+	for _, proof = range parts {
+		if until, err = s.proofUntil(ctx, l, proof); !errors.Is(err, ErrBrowserUnknown) {
+			return proof, until, err
+		}
+	}
+	return "", time.Time{}, ErrBrowserUnknown
+}
+
+func (s *Service) proofUntil(ctx context.Context, l *store.AccountLinkUser, cookie string) (time.Time, error) {
 	if cookie == "" || l.BrowserKey == "" || l.ContactSubject == "" {
 		return time.Time{}, ErrBrowserUnknown
 	}
@@ -195,8 +218,9 @@ func portalAway(err error) bool {
 }
 
 // ProveAtSignIn returns the cookie for a browser in which contact has just signed in as the user. Without a link it chooses newKey,
-// which must go into the LinkRequest: if that link is not saved with it, the cookie proves nothing.
-func (s *Service) ProveAtSignIn(ctx context.Context, userID, contact string) (cookie, newKey string, err error) {
+// which must go into the LinkRequest: if that link is not saved with it, the cookie proves nothing. A link made by code is about to be
+// replaced, so while current proves it that proof stays in the cookie: whichever link is there in the end, this browser is known.
+func (s *Service) ProveAtSignIn(ctx context.Context, userID, contact, current string) (cookie, newKey string, err error) {
 	if contact == "" || !s.ready(ctx) {
 		return "", "", ErrNotLinked
 	}
@@ -209,6 +233,17 @@ func (s *Service) ProveAtSignIn(ctx context.Context, userID, contact string) (co
 		return cookie, "", err
 	}
 	newKey = rand.Text()
-	cookie, err = s.proveBrowser(ctx, userID, contact, newKey)
-	return cookie, newKey, err
+	if cookie, err = s.proveBrowser(ctx, userID, contact, newKey); err != nil {
+		return "", "", err
+	}
+	if l != nil && byCode(l) {
+		kept, _, err := s.browserProof(ctx, l, current)
+		if err != nil && !errors.Is(err, ErrBrowserUnknown) {
+			return "", "", err
+		}
+		if err == nil {
+			cookie = kept + proofSeparator + cookie
+		}
+	}
+	return cookie, newKey, nil
 }

@@ -75,7 +75,7 @@ func (p *Portal) enrol(w http.ResponseWriter, client, id, kind string, body map[
 			}
 		}
 		p.n++
-		e := &Enrolment{ID: fmt.Sprintf("enr_%d", p.n), Client: client, User: body["user_ref"], Email: body["email"], First: body["first_name"],
+		e := &Enrolment{ID: fmt.Sprintf("enr_%026d", p.n), Client: client, User: body["user_ref"], Email: body["email"], First: body["first_name"],
 			Last: body["last_name"], Origin: body["email_origin"], Status: "code_sent"}
 		p.enrolments = append(p.enrolments, e)
 		p.sent(w, e)

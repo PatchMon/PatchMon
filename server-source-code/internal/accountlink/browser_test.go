@@ -256,7 +256,7 @@ func TestLinksFromBeforeTheMigrationKnowNoBrowser(t *testing.T) {
 func TestProveAtSignIn(t *testing.T) {
 	f := newTicketFixture(t)
 	req := LinkRequest{UserID: "u1", Contact: testContact, Uses: bothUses, Assertion: "jwt"}
-	lost, key, err := f.s.ProveAtSignIn(f.a, "u1", testContact)
+	lost, key, err := f.s.ProveAtSignIn(f.a, "u1", testContact, "")
 	if err != nil || key == "" {
 		t.Fatalf("key %q, %v", key, err)
 	}
@@ -273,7 +273,7 @@ func TestProveAtSignIn(t *testing.T) {
 	f.wantBrowser("a proof whose link was never saved", f.a, "u1", lost, false)
 
 	f.edit(f.a, func(c *memContext) { clear(c.links) })
-	cookie, key, err := f.s.ProveAtSignIn(f.a, "u1", testContact)
+	cookie, key, err := f.s.ProveAtSignIn(f.a, "u1", testContact, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -283,13 +283,13 @@ func TestProveAtSignIn(t *testing.T) {
 	}
 	f.wantBrowser("the first sign-in", f.a, "u1", cookie, true)
 	calls := f.portal.Total()
-	again, key, err := f.s.ProveAtSignIn(f.a, "u1", testContact)
+	again, key, err := f.s.ProveAtSignIn(f.a, "u1", testContact, "")
 	if err != nil || key != "" || f.portal.Total() != calls {
 		t.Errorf("key %q, %v, %d calls", key, err, f.portal.Total()-calls)
 	}
 	f.wantBrowser("the next sign-in", f.a, "u1", again, true)
 	f.wantBrowser("the first browser", f.a, "u1", cookie, true)
-	other, _, err := f.s.ProveAtSignIn(f.a, "u1", "contact:2")
+	other, _, err := f.s.ProveAtSignIn(f.a, "u1", "contact:2", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -298,11 +298,11 @@ func TestProveAtSignIn(t *testing.T) {
 
 func TestSigningInTwiceBeforeTheFirstLinkIsSaved(t *testing.T) {
 	f := newTicketFixture(t)
-	first, firstKey, err := f.s.ProveAtSignIn(f.a, "u1", testContact)
+	first, firstKey, err := f.s.ProveAtSignIn(f.a, "u1", testContact, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, secondKey, err := f.s.ProveAtSignIn(f.a, "u1", testContact)
+	second, secondKey, err := f.s.ProveAtSignIn(f.a, "u1", testContact, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -328,7 +328,7 @@ func TestProveAtSignInNeedsALinkThatCanWork(t *testing.T) {
 		f := newTicketFixture(t)
 		f.link(f.a, "u1")
 		edit(f.s)
-		if proof, key, err := f.s.ProveAtSignIn(f.a, "u1", testContact); proof != "" || key != "" || !errors.Is(err, ErrNotLinked) {
+		if proof, key, err := f.s.ProveAtSignIn(f.a, "u1", testContact, ""); proof != "" || key != "" || !errors.Is(err, ErrNotLinked) {
 			t.Errorf("%s: %q, %q, %v", name, proof, key, err)
 		}
 	}

@@ -46,7 +46,7 @@ const (
 var enrolledScopes = []string{ScopePlan, ScopeTickets}
 
 var (
-	enrolmentID = regexp.MustCompile(`^enr_[0-9a-z]{1,60}$`)
+	enrolmentID = regexp.MustCompile(`^enr_[0-9A-Za-z]{26}$`)
 	joinCode    = regexp.MustCompile(`^[0-9]{6}$`)
 )
 

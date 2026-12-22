@@ -107,7 +107,7 @@ func (f *fakeLinks) StillKnown(context.Context, accountlink.Person) error { retu
 func (f *fakeLinks) Connect(ctx context.Context, req accountlink.LinkRequest, _ string) (string, error) {
 	return "proof", f.Link(ctx, req)
 }
-func (f *fakeLinks) ProveAtSignIn(ctx context.Context, _, contact string) (string, string, error) {
+func (f *fakeLinks) ProveAtSignIn(ctx context.Context, _, contact, _ string) (string, string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.stuck {
