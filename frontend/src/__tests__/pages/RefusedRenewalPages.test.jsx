@@ -189,7 +189,7 @@ describe.each(PAGES)("a refused renewal on the %s page", (path, Page) => {
 		expect(screen.queryByText(/comes back when it is/)).toBeNull();
 	});
 
-	it("keeps a banner about the clock and gives no date", async () => {
+	it("says once that the clock is wrong, and gives no date", async () => {
 		show(path, Page, {
 			status: statusOf({ active: false, end: null, flags: ["clock_rollback"] }),
 			banner: CLOCK,
@@ -197,7 +197,12 @@ describe.each(PAGES)("a refused renewal on the %s page", (path, Page) => {
 		expect(
 			await screen.findByText(/PRO features have stopped/),
 		).toBeInTheDocument();
-		expect(screen.getByText(new RegExp(CLOCK))).toBeInTheDocument();
+		expect(screen.queryAllByText(new RegExp(CLOCK))).toHaveLength(
+			path === "licence" ? 0 : 1,
+		);
+		expect(
+			screen.queryAllByText(/This server's clock has gone backwards/),
+		).toHaveLength(path === "licence" ? 1 : 0);
 	});
 
 	it("keeps the ended banner, and shows no notice, when nothing was refused", async () => {
@@ -336,3 +341,118 @@ it("reads the status again after a refused Refresh licence now", async () => {
 		expect(screen.getByText("Your licence is suspended")).toBeInTheDocument(),
 	);
 });
+
+describe.each([
+	["self-hosted", {}, {}],
+	[
+		"Cloud",
+		{ managed: true, source: "provisioned" },
+		{ cloud: true, plan: "cloud_paid" },
+	],
+])(
+	"what the licence page says beside a refusal, %s",
+	(_name, extra, entitlements) => {
+		const CLOCK_FLAG = /This server's clock has gone backwards/;
+		const ELSEWHERE = "This licence is now in use on another server.";
+		const FAILED = /The latest check with the licence service failed/;
+		const ALL = [
+			"refresh_failing",
+			"upgrade_required",
+			"bound_elsewhere",
+			"clock_rollback",
+		];
+		const online = (last_error) => ({ enabled: true, last_error, notices: [] });
+
+		const open = async (status) => {
+			show("licence", SettingsLicence, {
+				status: statusOf({ ...extra, ...status }),
+				entitlements,
+			});
+			await screen.findByText(
+				status.refused_renewal === null
+					? /^(Active|Read-only)$/
+					: /^(Suspended|Revoked)$/,
+			);
+		};
+		const shown = () =>
+			[CLOCK_FLAG, ELSEWHERE, FAILED].map(
+				(text) => screen.queryAllByText(text).length,
+			);
+
+		it.each([
+			[
+				"suspended, wrong clock",
+				{
+					active: false,
+					end: null,
+					flags: ["refresh_failing", "clock_rollback"],
+				},
+				[1, 0, 0],
+			],
+			[
+				"revoked, in use elsewhere",
+				{ reason: "revoked", flags: ["bound_elsewhere"] },
+				[0, 1, 0],
+			],
+			[
+				"in use elsewhere, with the failure that says so",
+				{
+					flags: ["refresh_failing", "bound_elsewhere"],
+					online: online("licence_bound_elsewhere"),
+				},
+				[0, 1, 0],
+			],
+			[
+				"suspended, checks not getting through",
+				{ flags: ["refresh_failing"], online: online("unreachable") },
+				[0, 0, 1],
+			],
+			[
+				"suspended, unknown error",
+				{ flags: ["refresh_failing"], online: online("unknown") },
+				[0, 0, 1],
+			],
+			[
+				"suspended, last answer was the refusal",
+				{ flags: ["refresh_failing"] },
+				[0, 0, 0],
+			],
+			[
+				"suspended, needing an update",
+				{ flags: ["upgrade_required"], online: online("upgrade_required") },
+				[0, 0, 0],
+			],
+			[
+				"everything at once",
+				{ flags: ALL, online: online("unreachable") },
+				[1, 1, 0],
+			],
+		])("%s", async (_case, status, expected) => {
+			await open(status);
+			expect(
+				screen.getAllByText(/^Your licence (is suspended|has been revoked)$/),
+			).toHaveLength(1);
+			expect(shown()).toEqual(expected);
+			expect(
+				screen.queryByText(
+					/licence_|^unreachable$|^unknown$|last attempts|newer version|read-only until/,
+				),
+			).toBeNull();
+		});
+
+		it("keeps the usual flag text and error when nothing was refused", async () => {
+			await open({
+				refused_renewal: null,
+				flags: ALL,
+				online: online("unreachable"),
+			});
+			expect(shown()).toEqual([1, 1, 0]);
+			expect(
+				screen.getByText(/read-only until the clock is correct/),
+			).toBeInTheDocument();
+			expect(screen.getByText(/last attempts to renew/)).toBeInTheDocument();
+			expect(screen.getByText("unreachable")).toBeInTheDocument();
+			expect(screen.getByText(/newer version of PatchMon/)).toBeInTheDocument();
+		});
+	},
+);

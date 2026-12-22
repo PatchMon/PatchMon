@@ -93,7 +93,7 @@ const REFUSED_NOTICE_PATHS = [
 	"/settings/support",
 ];
 
-const useRefusedNoticeShown = (enabled) => {
+const useRefusedNoticeShown = (enabled, pathname) => {
 	const { data: status, isPending } = useQuery({
 		...licenseStatusQuery,
 		enabled,
@@ -102,7 +102,8 @@ const useRefusedNoticeShown = (enabled) => {
 	return (
 		isPending ||
 		(Boolean(refusedRenewal(status)) &&
-			!status.flags?.includes("clock_rollback"))
+			(pathname === LICENCE_SETTINGS_PATH ||
+				!status.flags?.includes("clock_rollback")))
 	);
 };
 
@@ -116,6 +117,7 @@ export const LicenceBanner = () => {
 			Boolean(banner?.message) &&
 			["grace", "read_only"].includes(entitlements?.state) &&
 			REFUSED_NOTICE_PATHS.includes(pathname),
+		pathname,
 	);
 
 	if (!canManageLicense() || !banner?.message || covered) return null;

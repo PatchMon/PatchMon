@@ -75,7 +75,7 @@ export {
 import {
 	countText,
 	daysText,
-	FLAG_TEXT,
+	flagNotices,
 	flagText,
 	formatLicenceDate,
 	isInactiveState,
@@ -403,7 +403,6 @@ const StatusCard = ({ status, cloud, onRelease, releasing }) => {
 	const [copied, setCopied] = useState(false);
 	const badge = statusBadge(status);
 	const licence = status.licence;
-	const flags = refusedRenewal(status) ? [] : (status.flags ?? []);
 	const mode = sourceLabel(status.source, licence?.mode);
 	const installId = status.install?.install_id;
 	const seats = status.seats ?? {};
@@ -432,19 +431,15 @@ const StatusCard = ({ status, cloud, onRelease, releasing }) => {
 
 			<StatusDetails status={status} cloud={cloud} withLabel />
 
-			{flags
-				.filter((flag) => FLAG_TEXT[flag])
-				.map((flag) => (
-					<Notice
-						key={flag}
-						tone={flag === "clock_rollback" ? "danger" : "warning"}
-					>
-						<p>{FLAG_TEXT[flag]}</p>
-						{flag === "refresh_failing" && status.online?.last_error && (
-							<p className="mt-1 break-words">{status.online.last_error}</p>
-						)}
-					</Notice>
-				))}
+			{flagNotices(status).map(({ flag, text, detail }) => (
+				<Notice
+					key={flag}
+					tone={flag === "clock_rollback" ? "danger" : "warning"}
+				>
+					<p>{text}</p>
+					{detail && <p className="mt-1 break-words">{detail}</p>}
+				</Notice>
+			))}
 
 			{(status.online?.notices ?? [])
 				.filter((n) => !refusedRenewal(status) || n.code !== "term_ending")
@@ -609,7 +604,6 @@ const StatusBar = ({
 	const licensed =
 		isInactiveState(status.state) ||
 		(status.state !== "unlicensed" && Boolean(licence));
-	const flags = refusedRenewal(status) ? [] : (status.flags ?? []);
 	const mode = sourceLabel(status.source, licence?.mode);
 	const installId = status.install?.install_id;
 	const seats = status.seats ?? {};
@@ -762,19 +756,15 @@ const StatusBar = ({
 				</div>
 			)}
 
-			{flags
-				.filter((flag) => FLAG_TEXT[flag])
-				.map((flag) => (
-					<Notice
-						key={flag}
-						tone={flag === "clock_rollback" ? "danger" : "warning"}
-					>
-						<p>{FLAG_TEXT[flag]}</p>
-						{flag === "refresh_failing" && status.online?.last_error && (
-							<p className="mt-1 break-words">{status.online.last_error}</p>
-						)}
-					</Notice>
-				))}
+			{flagNotices(status).map(({ flag, text, detail }) => (
+				<Notice
+					key={flag}
+					tone={flag === "clock_rollback" ? "danger" : "warning"}
+				>
+					<p>{text}</p>
+					{detail && <p className="mt-1 break-words">{detail}</p>}
+				</Notice>
+			))}
 
 			{(status.online?.notices ?? [])
 				.filter((n) => noticeText(status, n))

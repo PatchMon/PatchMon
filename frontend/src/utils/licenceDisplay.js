@@ -223,13 +223,43 @@ export const statusSummary = (status) => {
 	}
 };
 
-export const FLAG_TEXT = {
+const FLAG_TEXT = {
 	clock_rollback:
 		"This server's clock has gone backwards. PRO modules are read-only until the clock is correct.",
 	bound_elsewhere: "This licence is now in use on another server.",
 	upgrade_required:
 		"This licence needs a newer version of PatchMon. Update PatchMon to use it.",
 	refresh_failing: "The last attempts to renew this licence online failed.",
+};
+
+const REFUSED_FLAG_TEXT = {
+	clock_rollback:
+		"This server's clock has gone backwards. Correct it: PRO features may be off because of that too.",
+	bound_elsewhere: FLAG_TEXT.bound_elsewhere,
+	refresh_failing:
+		"The latest check with the licence service failed, so what this page says may be out of date.",
+};
+
+export const flagNotices = (status) => {
+	const flags = status?.flags ?? [];
+	const lastError = status?.online?.last_error;
+	const refused = Boolean(refusedRenewal(status));
+	const text = refused ? REFUSED_FLAG_TEXT : FLAG_TEXT;
+	const repeatsRefusal =
+		!lastError ||
+		lastError.startsWith("licence_inactive:") ||
+		flags.includes("bound_elsewhere");
+	return flags
+		.filter(
+			(flag) =>
+				text[flag] &&
+				!(refused && flag === "refresh_failing" && repeatsRefusal),
+		)
+		.map((flag) => ({
+			flag,
+			text: text[flag],
+			detail: !refused && flag === "refresh_failing" ? lastError : null,
+		}));
 };
 
 const SEAT_OVER_TEXT =
