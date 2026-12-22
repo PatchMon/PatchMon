@@ -1,8 +1,9 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { useToast } from "../../contexts/ToastContext";
 import { useSupportTickets } from "../../hooks/useSupportTickets";
+import { useDraft } from "../../hooks/useTicketSend";
 import { supportCoverQuery } from "../../queries/pageQueries";
 import { COPIED_TEXT } from "../../utils/accountLink";
 import { ACCOUNT_LINK_QUERY_KEY } from "../../utils/license";
@@ -12,7 +13,8 @@ import {
 	MAX_TICKET_PAGE,
 	SUPPORT_PATH,
 } from "../../utils/supportTickets";
-import { draftKey } from "../../utils/ticketDrafts";
+import { draftKey, isUnsent } from "../../utils/ticketDrafts";
+import { mustLookFirst } from "../../utils/ticketSends";
 import ConnectAccount from "../licence/ConnectAccount";
 import Panel from "../licence/Panel";
 import PortalButton from "../licence/PortalButton";
@@ -51,12 +53,8 @@ const SupportTickets = ({
 
 	const here = reference ?? (writing ? "new" : null);
 	const draftId = draftKey(link.draftOwner, here);
-	const [draft, setDraft] = useState(null);
-	const onDraft = useCallback(
-		(active) => setDraft(active ? draftId : null),
-		[draftId],
-	);
-	const drafting = here !== null && draft === draftId;
+	const draft = useDraft(draftId);
+	const drafting = here !== null && isUnsent(draft);
 	const view = drafting ? "tickets" : link.locked ? "locked" : link.view;
 
 	const first = useRef(here);
@@ -120,18 +118,28 @@ const SupportTickets = ({
 	if (view !== "tickets") return portalCard;
 
 	const go = (next, options) => setParams(next, options);
-	const onSent = ({ ticket, support }) => {
-		toast.success(`Ticket ${ticket.reference} sent`);
-		if (coverUsage(support).kind !== "unknown") {
-			queryClient.setQueryData(
-				supportCoverQuery(link.userId).queryKey,
-				support,
-			);
-		}
+	const refresh = () =>
 		queryClient.invalidateQueries({
 			queryKey: [...ACCOUNT_LINK_QUERY_KEY, link.userId, "tickets"],
 		});
-		go({ ticket: ticket.reference }, { replace: true });
+	const sender = {
+		confirmOwner: link.confirmOwner,
+		recheck: link.recheck,
+		refresh,
+		onSent: ({ ticket, support }) => {
+			toast.success(`Ticket ${ticket.reference} sent`);
+			if (coverUsage(support).kind !== "unknown") {
+				queryClient.setQueryData(
+					supportCoverQuery(link.userId).queryKey,
+					support,
+				);
+			}
+			refresh();
+		},
+		onAway: (unsure) =>
+			toast.error(
+				`${unsure ? "PatchMon could not confirm your ticket" : "Your ticket was not sent"}. Open New ticket to continue.`,
+			),
 	};
 
 	return (
@@ -151,11 +159,13 @@ const SupportTickets = ({
 				<NewTicket
 					key={draftId}
 					draftId={draftId}
+					sender={sender}
 					cover={cover?.data}
 					plansLink={plansLink}
 					portalHref={raiseHref}
-					onSent={onSent}
-					onDraft={onDraft}
+					onViewed={({ ticket }) =>
+						go({ ticket: ticket.reference }, { replace: true })
+					}
 					focus={moved}
 				/>
 			)}
@@ -166,20 +176,26 @@ const SupportTickets = ({
 					link={link}
 					reference={reference}
 					portalHref={portalHref}
-					onDraft={onDraft}
 					drafting={drafting}
 					focus={moved}
 				/>
 			)}
-			{!here && (
+			{(!here ||
+				(writing && !draft.sending && mustLookFirst(draft.attempt))) && (
 				<TicketList
 					list={link.list}
 					state={state}
 					page={page}
-					focus={moved}
-					onState={(next) => go(next === "all" ? { state: "all" } : {})}
+					focus={moved && !here}
+					onState={(next) =>
+						go({
+							...(writing && { new: "1" }),
+							...(next === "all" && { state: "all" }),
+						})
+					}
 					onPage={(next) =>
 						go({
+							...(writing && { new: "1" }),
 							...(state === "all" && { state }),
 							...(next > 1 && { page: String(next) }),
 						})

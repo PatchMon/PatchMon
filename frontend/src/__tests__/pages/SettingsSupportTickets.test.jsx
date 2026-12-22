@@ -555,6 +555,25 @@ describe("list", () => {
 		expect(screen.queryByText("Agent stops")).toBeNull();
 	});
 
+	it("reads the status again when the list is not there any more", async () => {
+		supportTicketsAPI.list.mockRejectedValue(httpError(404, "not_found"));
+		accountLinkAPI.getStatus
+			.mockResolvedValueOnce({ data: status() })
+			.mockResolvedValue({
+				data: status({ available: false, reason: "switched_off" }),
+			});
+		renderPage();
+		await expectToday();
+	});
+
+	it("says tickets, not this ticket, when the list answers 404", async () => {
+		supportTicketsAPI.list.mockRejectedValue(httpError(404, "not_found"));
+		renderPage();
+		expect(
+			await screen.findByText(/Tickets are not available in PatchMon/),
+		).toBeInTheDocument();
+	});
+
 	it("keeps the form and the portal in reach when the portal is down", async () => {
 		supportTicketsAPI.list.mockRejectedValue(
 			httpError(503, "temporarily_unavailable", { retry_after: 120 }),
@@ -685,6 +704,73 @@ describe("one ticket", () => {
 			"One more thing",
 		);
 		expect(mocks.toast.success).not.toHaveBeenCalled();
+	});
+
+	const writeReply = async (text) => {
+		renderPage(OPEN);
+		const box = await screen.findByRole("textbox", { name: "Reply" });
+		fireEvent.change(box, { target: { value: text } });
+		fireEvent.click(screen.getByRole("button", { name: "Send reply" }));
+	};
+
+	it("talks about the reply when support is not included", async () => {
+		supportTicketsAPI.reply.mockRejectedValue(
+			httpError(403, "support_not_included"),
+		);
+		await writeReply("Hello");
+		expect(
+			await screen.findByText(
+				"Your reply was not sent, because your plan does not include support tickets.",
+			),
+		).toBeInTheDocument();
+	});
+
+	it("after a conflict on a reply reads the messages again and offers a new reply", async () => {
+		supportTicketsAPI.reply
+			.mockRejectedValueOnce(new Error("Network Error"))
+			.mockRejectedValueOnce(httpError(409, "idempotency_conflict"));
+		await writeReply("First");
+		await screen.findByText(/could not confirm that your reply was sent/);
+		supportTicketsAPI.get.mockResolvedValue(
+			ok({
+				ticket: ticket(),
+				messages: [message(), message({ id: "992", text: "First" })],
+			}),
+		);
+		fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+		expect(
+			await screen.findByRole("button", { name: "Send as a new reply" }),
+		).toBeInTheDocument();
+		expect(screen.getByRole("list", { name: "Messages" })).toHaveTextContent(
+			"First",
+		);
+		const used = supportTicketsAPI.reply.mock.calls.map(
+			([, , o]) => o.idempotencyKey,
+		);
+		expect(used[1]).toBe(used[0]);
+	});
+
+	it("goes on sending a reply when the user opens the list", async () => {
+		let finish;
+		supportTicketsAPI.reply.mockReturnValue(
+			new Promise((resolve) => {
+				finish = resolve;
+			}),
+		);
+		await writeReply("Later");
+		await waitFor(() => expect(finish).toBeTruthy());
+		await waitFor(() => expect(supportTicketsAPI.reply).toHaveBeenCalled());
+		fireEvent.click(screen.getByRole("link", { name: "All tickets" }));
+		fireEvent.click(
+			await screen.findAllByText("Agent stops").then((l) => l[0]),
+		);
+		expect(
+			await screen.findByRole("button", { name: "Send reply" }),
+		).toBeDisabled();
+		fireEvent.click(screen.getByRole("link", { name: "All tickets" }));
+		await act(async () => finish({ data: { message: message({ id: "5" }) } }));
+		expect(mocks.toast.success).toHaveBeenCalledWith("Reply sent");
+		expect(supportTicketsAPI.reply).toHaveBeenCalledTimes(1);
 	});
 
 	describe("attachments", () => {
@@ -828,7 +914,7 @@ describe("new ticket", () => {
 		expect(screen.getByLabelText("Subject")).toBeDisabled();
 	});
 
-	it("keeps everything on failure, and reuses the key only for the same content", async () => {
+	it("keeps everything after a lost answer, and keeps the key even when the content changes", async () => {
 		supportTicketsAPI.create.mockRejectedValue(new Error("Network Error"));
 		renderPage("?new=1");
 		await fill();
@@ -836,7 +922,7 @@ describe("new ticket", () => {
 		attach(log);
 		press("Send ticket");
 		expect(
-			await screen.findByText(/could not confirm that this was sent/),
+			await screen.findByText(/could not confirm that your ticket was sent/),
 		).toBeInTheDocument();
 		expect(screen.getByLabelText("Description")).toHaveValue("At night");
 		expect(screen.getByText("a.log")).toBeInTheDocument();
@@ -857,9 +943,249 @@ describe("new ticket", () => {
 		press("Remove a.log");
 		press("Try again");
 		await waitFor(() => expect(keys()).toHaveLength(4));
-		const [a, b, c, d] = keys();
-		expect(b).toBe(a);
-		expect(new Set([a, c, d]).size).toBe(3);
+		expect(new Set(keys()).size).toBe(1);
+	});
+
+	const lostThen = async (error) => {
+		supportTicketsAPI.create.mockRejectedValueOnce(new Error("Network Error"));
+		renderPage("?new=1");
+		await fill();
+		press("Send ticket");
+		await screen.findByText(/could not confirm/);
+		await fill("Agent stops", "Changed text");
+		if (error) supportTicketsAPI.create.mockRejectedValueOnce(error);
+	};
+
+	it("accepts changed content under the first key when the first send never arrived", async () => {
+		await lostThen();
+		supportTicketsAPI.create.mockResolvedValue({ data: { ticket: ticket() } });
+		press("Try again");
+		await waitFor(() =>
+			expect(place()).toBe("/settings/support?ticket=T-2652-0007"),
+		);
+		expect(new Set(keys()).size).toBe(1);
+		expect(supportTicketsAPI.create.mock.calls[1][0].get("description")).toBe(
+			"Changed text",
+		);
+	});
+
+	it("after a conflict refreshes the list, keeps the text, and only then offers a new ticket", async () => {
+		await lostThen(httpError(409, "idempotency_conflict"));
+		let listed;
+		supportTicketsAPI.list.mockReturnValue(
+			new Promise((resolve) => {
+				listed = resolve;
+			}),
+		);
+		press("Try again");
+		await waitFor(() => expect(keys()).toHaveLength(2));
+		await settle();
+		const offer = { name: "Send as a new ticket" };
+		expect(screen.queryByRole("button", offer)).toBeNull();
+		await act(async () => listed(ok(list())));
+		expect(
+			await screen.findByText(
+				/An earlier version of this ticket was already sent/,
+			),
+		).toBeInTheDocument();
+		expect(screen.getByRole("table")).toHaveTextContent("Agent stops");
+		expect(screen.getByLabelText("Description")).toHaveValue("Changed text");
+		expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+
+		fireEvent.submit(screen.getByRole("form", { name: "New ticket" }));
+		await settle();
+		expect(keys()).toHaveLength(2);
+
+		fireEvent.click(screen.getByRole("radio", { name: "All" }));
+		expect(place()).toBe("/settings/support?new=1&state=all");
+		expect(screen.getByLabelText("Description")).toHaveValue("Changed text");
+
+		supportTicketsAPI.create.mockResolvedValue({ data: { ticket: ticket() } });
+		fireEvent.click(screen.getByRole("button", offer));
+		await waitFor(() => expect(keys()).toHaveLength(3));
+		expect(keys()[1]).toBe(keys()[0]);
+		expect(keys()[2]).not.toBe(keys()[0]);
+	});
+
+	it("takes a new key for changed content after a real refusal", async () => {
+		supportTicketsAPI.create.mockRejectedValue(
+			httpError(400, "invalid_request"),
+		);
+		renderPage("?new=1");
+		await fill();
+		press("Send ticket");
+		await screen.findByText(
+			"Your ticket was not sent. Try again, or use the portal.",
+		);
+		await fill("Agent stops", "Changed text");
+		press("Try again");
+		await waitFor(() => expect(keys()).toHaveLength(2));
+		expect(keys()[1]).not.toBe(keys()[0]);
+	});
+
+	it("keeps the key when a retry of a lost send is refused", async () => {
+		await lostThen(httpError(403, "access_denied"));
+		press("Try again");
+		expect(
+			await screen.findByText(/An earlier try may have been sent\./),
+		).toBeInTheDocument();
+		press("Try again");
+		await waitFor(() => expect(keys()).toHaveLength(3));
+		expect(new Set(keys()).size).toBe(1);
+	});
+
+	it("stops promising after 24 hours, and asks to look first", async () => {
+		vi.useFakeTimers({ shouldAdvanceTime: true });
+		try {
+			await lostThen();
+			expect(screen.getByText(/It cannot be sent twice/)).toBeInTheDocument();
+			await act(() => vi.advanceTimersByTimeAsync(24 * 60 * 60 * 1000 + 200));
+			expect(
+				screen.getByText(/trying again could send it twice/),
+			).toBeInTheDocument();
+			expect(screen.queryByText(/cannot be sent twice/)).toBeNull();
+			expect(await screen.findByRole("table")).toBeInTheDocument();
+			expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+			expect(screen.getByText("Your tickets")).toBeInTheDocument();
+			press("Send as a new ticket");
+			await waitFor(() => expect(keys()).toHaveLength(2));
+			expect(keys()[1]).not.toBe(keys()[0]);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	const holdSend = () => {
+		const held = {};
+		supportTicketsAPI.create.mockImplementation(
+			() =>
+				new Promise((resolve, reject) => {
+					Object.assign(held, { resolve, reject });
+				}),
+		);
+		return held;
+	};
+
+	it("goes on sending when the user leaves and comes back, and sends once", async () => {
+		const held = holdSend();
+		renderPage("?new=1");
+		await fill();
+		press("Send ticket");
+		await waitFor(() => expect(held.resolve).toBeTruthy());
+		fireEvent.click(screen.getByRole("link", { name: "All tickets" }));
+		expect(mocks.confirm).not.toHaveBeenCalled();
+		const closing = new Event("beforeunload", { cancelable: true });
+		window.dispatchEvent(closing);
+		expect(closing.defaultPrevented).toBe(true);
+
+		fireEvent.click(await screen.findByRole("link", { name: "New ticket" }));
+		expect(
+			await screen.findByRole("button", { name: "Send ticket" }),
+		).toBeDisabled();
+		expect(screen.getByText("Sending")).toBeInTheDocument();
+		expect(screen.getByLabelText("Subject")).toHaveValue("Agent stops");
+		fireEvent.submit(screen.getByRole("form", { name: "New ticket" }));
+		await settle();
+		expect(keys()).toHaveLength(1);
+
+		await act(async () => held.resolve({ data: { ticket: ticket() } }));
+		await waitFor(() =>
+			expect(place()).toBe("/settings/support?ticket=T-2652-0007"),
+		);
+	});
+
+	it("confirms and refreshes the list when it ends while the user is elsewhere", async () => {
+		const held = holdSend();
+		renderPage("?new=1");
+		await fill();
+		press("Send ticket");
+		await waitFor(() => expect(held.resolve).toBeTruthy());
+		fireEvent.click(screen.getByRole("link", { name: "All tickets" }));
+		await screen.findByRole("table");
+		const reads = supportTicketsAPI.list.mock.calls.length;
+		await act(async () => held.resolve({ data: { ticket: ticket() } }));
+		await waitFor(() =>
+			expect(mocks.toast.success).toHaveBeenCalledWith(
+				"Ticket T-2652-0007 sent",
+			),
+		);
+		expect(supportTicketsAPI.list.mock.calls.length).toBeGreaterThan(reads);
+		expect(place()).toBe("/settings/support");
+		const closing = new Event("beforeunload", { cancelable: true });
+		window.dispatchEvent(closing);
+		expect(closing.defaultPrevented).toBe(false);
+	});
+
+	it("says so when it fails while the user is elsewhere, and keeps the text", async () => {
+		const held = holdSend();
+		renderPage("?new=1");
+		await fill();
+		press("Send ticket");
+		await waitFor(() => expect(held.reject).toBeTruthy());
+		fireEvent.click(screen.getByRole("link", { name: "All tickets" }));
+		await act(async () => held.reject(new Error("Network Error")));
+		expect(mocks.toast.error).toHaveBeenCalledWith(
+			"PatchMon could not confirm your ticket. Open New ticket to continue.",
+		);
+		fireEvent.click(await screen.findByRole("link", { name: "New ticket" }));
+		expect(await screen.findByLabelText("Subject")).toHaveValue("Agent stops");
+		expect(screen.getByText(/could not confirm/)).toBeInTheDocument();
+	});
+
+	it("stops the request and shows nothing once the drafts are cleared", async () => {
+		const held = holdSend();
+		renderPage("?new=1");
+		await fill();
+		press("Send ticket");
+		await waitFor(() => expect(held.resolve).toBeTruthy());
+		const { signal } = supportTicketsAPI.create.mock.calls[0][1];
+		act(() => clearTicketDrafts());
+		expect(signal.aborted).toBe(true);
+		await act(async () => held.resolve({ data: { ticket: ticket() } }));
+		expect(mocks.toast.success).not.toHaveBeenCalled();
+		expect(screen.getByLabelText("Subject")).toHaveValue("");
+	});
+
+	it("falls back to today's page when the feature is switched off mid-use", async () => {
+		renderPage("?new=1");
+		await fill();
+		supportTicketsAPI.create.mockImplementation(() => {
+			accountLinkAPI.getStatus.mockResolvedValue({
+				data: status({
+					available: false,
+					reason: "switched_off",
+					me: { status: "none", as: null, scopes: [] },
+				}),
+			});
+			return Promise.reject(httpError(404, "not_found"));
+		});
+		press("Send ticket");
+		await expectToday();
+		expect(screen.queryByRole("textbox")).toBeNull();
+	});
+
+	it("asks before Connect drops unsent text", async () => {
+		const client = renderPage("?new=1");
+		await fill();
+		accountLinkAPI.getStatus.mockResolvedValue({
+			data: status({
+				me: { status: "none", as: null, scopes: [], can_connect: true },
+			}),
+		});
+		await act(() => client.refetchQueries({ queryKey: ["license"] }));
+		mocks.confirm.mockResolvedValue(false);
+		fireEvent.click(await screen.findByRole("button", { name: "Connect" }));
+		await waitFor(() =>
+			expect(mocks.confirm).toHaveBeenCalledWith(
+				expect.objectContaining({ title: "Leave without sending?" }),
+			),
+		);
+		await settle();
+		expect(accountLinkAPI.cloudStart).not.toHaveBeenCalled();
+		mocks.confirm.mockResolvedValue(true);
+		accountLinkAPI.cloudStart.mockRejectedValue(httpError(409, "copied"));
+		fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+		await waitFor(() => expect(accountLinkAPI.cloudStart).toHaveBeenCalled());
 	});
 
 	it.each([null, {}, "<html>", { ticket: { reference: "nope" } }])(
@@ -893,7 +1219,7 @@ describe("new ticket", () => {
 		[408, "upload_timeout", {}, /upload took too long/, false],
 		[413, "too_large", { fields: ["files"] }, /files are too large/, false],
 		[413, null, {}, /files are too large/, false],
-		[409, "idempotency_conflict", {}, /may have been sent already/, false],
+		[404, "not_found", {}, /tickets are not available in PatchMon/, false],
 		[
 			409,
 			"reconnect",
@@ -909,7 +1235,7 @@ describe("new ticket", () => {
 			false,
 		],
 		[403, "access_denied", {}, /did not allow it/, false],
-		[400, "invalid_request", {}, /This was not sent/, false],
+		[400, "invalid_request", {}, /Your ticket was not sent\. Try again/, false],
 	])(
 		"explains a %i %s and keeps the text",
 		async (http, code, extra, text, waits) => {
@@ -937,10 +1263,14 @@ describe("new ticket", () => {
 			await screen.findByText(/did not accept this subject/),
 		).toBeVisible();
 		expect(screen.getByText(/did not accept these files/)).toBeVisible();
-		expect(screen.getByLabelText("Subject")).toHaveAttribute(
-			"aria-invalid",
-			"true",
-		);
+		const subject = screen.getByLabelText("Subject");
+		expect(subject).toHaveAttribute("aria-invalid", "true");
+		const summary = screen.getByText(/Check the fields marked below/);
+		expect(
+			summary.compareDocumentPosition(subject) &
+				Node.DOCUMENT_POSITION_FOLLOWING,
+		).toBeTruthy();
+		await waitFor(() => expect(subject).toHaveFocus());
 	});
 
 	it("keeps the form while the link ends, and does not give the text to another person", async () => {
@@ -960,6 +1290,48 @@ describe("new ticket", () => {
 		await waitFor(() =>
 			expect(screen.getByLabelText("Subject")).toHaveValue(""),
 		);
+	});
+
+	it.each([
+		["another person", status({ me: { as: "ben@example.com" } })],
+		["nobody", status({ me: { status: "none", as: null, scopes: [] } })],
+	])("sends nothing when the connected account is now %s", async (_n, next) => {
+		renderPage("?new=1");
+		await fill("Private", "Only mine");
+		accountLinkAPI.getStatus.mockResolvedValue({ data: next });
+		press("Send ticket");
+		await waitFor(() =>
+			expect(screen.queryByDisplayValue("Private")).toBeNull(),
+		);
+		await settle();
+		expect(supportTicketsAPI.create).not.toHaveBeenCalled();
+	});
+
+	it("sends nothing when it cannot check who is signed in", async () => {
+		renderPage("?new=1");
+		await fill();
+		accountLinkAPI.getStatus.mockRejectedValue(httpError(503));
+		press("Send ticket");
+		expect(
+			await screen.findByText(/could not check who is signed in/),
+		).toBeInTheDocument();
+		expect(screen.getByLabelText("Subject")).toHaveValue("Agent stops");
+		expect(supportTicketsAPI.create).not.toHaveBeenCalled();
+	});
+
+	it("sends nothing when this browser now holds another user", async () => {
+		renderPage("?new=1");
+		await fill();
+		localStorage.getItem.mockReturnValue(JSON.stringify({ id: "u2" }));
+		try {
+			press("Send ticket");
+			expect(
+				await screen.findByText(/account signed in here has changed/),
+			).toBeInTheDocument();
+			expect(supportTicketsAPI.create).not.toHaveBeenCalled();
+		} finally {
+			localStorage.getItem.mockReset();
+		}
 	});
 
 	it("warns before leaving with unsent text, and still has it on return", async () => {

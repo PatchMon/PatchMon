@@ -186,7 +186,7 @@ export const primaryHostURL = (error) =>
 		? (httpsURL(error.response.data.address)?.origin ?? null)
 		: null;
 
-const FALLBACK_CODES = [
+export const FALLBACK_CODES = [
 	"switched_off",
 	"no_licence",
 	"offline_licence",

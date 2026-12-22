@@ -197,11 +197,6 @@ export const supportView = (status, refusal = null) => {
 
 const UNREACHABLE = "The PatchMon portal cannot be reached at the moment.";
 
-const READ_ERROR = {
-	not_found: "This ticket is not available here any more.",
-	cover_unknown: "Your support plan cannot be checked at the moment.",
-};
-
 const tryAgain = (error) => {
 	const seconds = retryAfterSeconds(error);
 	return seconds === null
@@ -209,61 +204,91 @@ const tryAgain = (error) => {
 		: `Try again ${waitText(seconds)}.`;
 };
 
-export const readErrorText = (error) => {
-	const code = errorCode(error);
+export const readErrorText = (error, what = "ticket") => {
 	if (error?.response?.status === 429) {
 		return `Too many attempts. Try again ${waitText(retryAfterSeconds(error))}.`;
 	}
-	if (code === "not_found" || error?.response?.status === 404) {
-		return READ_ERROR.not_found;
+	if (errorCode(error) === "not_found" || error?.response?.status === 404) {
+		return what === "list"
+			? "Tickets are not available in PatchMon at the moment. Use the portal."
+			: "This ticket is not available here any more.";
 	}
-	return `${READ_ERROR[code] ?? UNREACHABLE} ${tryAgain(error)}`;
+	const reason =
+		errorCode(error) === "cover_unknown"
+			? "Your support plan cannot be checked at the moment."
+			: UNREACHABLE;
+	return `${reason} ${tryAgain(error)}`;
 };
 
 const NOT_SENT = {
 	ticket_closed:
-		"Your reply was not sent, because this ticket has been closed or joined to another one. Open it in the portal, or raise a new ticket.",
-	not_found:
-		"Your reply was not sent, because this ticket is not available here any more. Open the portal to continue.",
-	support_not_included:
-		"Your ticket was not sent, because your plan does not include support tickets.",
-	too_large:
-		"This was not sent, because the files are too large. Remove one or more and try again.",
+		"this ticket has been closed or joined to another one. Open it in the portal, or raise a new ticket.",
+	support_not_included: "your plan does not include support tickets.",
+	too_large: "the files are too large. Remove one or more and try again.",
 	validation_failed:
-		"This was not sent. Check the fields marked below and try again.",
+		"some fields need changing. Check the fields marked below and try again.",
 	cover_unknown:
-		"This was not sent, because your support plan cannot be checked at the moment. Your text is still here.",
-	idempotency_conflict:
-		"This may have been sent already. Check your tickets before you try again.",
+		"your support plan cannot be checked at the moment. Your text is still here. Try again shortly.",
 	reconnect:
-		"This was not sent, because the connection to your PatchMon account has ended. Copy your text, then connect again or use the portal.",
-	access_denied:
-		"This was not sent, because the PatchMon portal did not allow it.",
-	upload_timeout:
-		"The upload took too long. Try again on a faster connection. The same text and files cannot be sent twice.",
+		"the connection to your PatchMon account has ended. Copy your text, then connect again or use the portal.",
+	access_denied: "the PatchMon portal did not allow it.",
+	owner_changed:
+		"the account signed in here has changed. Copy your text, then reload the page.",
+	owner_unchecked:
+		"PatchMon could not check who is signed in. Try again shortly.",
 };
 NOT_SENT.not_linked = NOT_SENT.reconnect;
 NOT_SENT.insufficient_scope = NOT_SENT.reconnect;
 
-const UNSURE =
-	"PatchMon could not confirm that this was sent. Trying again with the same text and files cannot send it twice.";
+const NOT_FOUND = {
+	ticket:
+		"tickets are not available in PatchMon at the moment. Use the portal.",
+	reply:
+		"this ticket is not available here any more. Open the portal to continue.",
+};
 
-export const sendErrorText = (error) => {
+const LOOK = {
+	ticket: "Look in your tickets below",
+	reply: "Look in the messages above",
+};
+
+const refusalReason = (error, what) => {
 	const status = error?.response?.status;
 	const code = errorCode(error);
 	if (status === 429) {
-		return `This was not sent, because you have sent too many in a short time. Try again ${waitText(retryAfterSeconds(error))}.`;
+		return `you have sent too many in a short time. Try again ${waitText(retryAfterSeconds(error))}.`;
 	}
+	if (status === 404) return NOT_FOUND[what];
 	if (Object.hasOwn(NOT_SENT, code ?? "")) return NOT_SENT[code];
-	if (status === 413) return NOT_SENT.too_large;
+	return status === 413 ? NOT_SENT.too_large : null;
+};
+
+export const sendErrorText = (error, what = "ticket", unsure = false) => {
+	const status = error?.response?.status;
+	const code = errorCode(error);
+	const unconfirmed = `PatchMon could not confirm that your ${what} was sent.`;
+	const safe = "It cannot be sent twice, even if you change it first.";
+
+	if (code === "idempotency_conflict") {
+		return `An earlier version of this ${what} was already sent. ${LOOK[what]} to see it. Your changes since then have not been sent.`;
+	}
+	if (code === "key_expired") {
+		return `${unconfirmed} That was more than a day ago, so trying again could send it twice. ${LOOK[what]} first.`;
+	}
+	if (code === "upload_timeout") {
+		return `The upload took too long. ${unconfirmed} Try again on a faster connection. ${safe}`;
+	}
 	if (status === 401) {
-		return "This was not sent, because your session has ended. Sign in again to continue.";
+		return `Your session has ended. ${unconfirmed} Sign in again to continue.`;
 	}
-	if (status >= 400 && status < 500) {
-		return "This was not sent. Try again, or use the portal.";
+	const reason = refusalReason(error, what);
+	if (reason || (status >= 400 && status < 500)) {
+		const text = reason
+			? `Your ${what} was not sent, because ${reason}`
+			: `Your ${what} was not sent. Try again, or use the portal.`;
+		return unsure ? `${text} An earlier try may have been sent.` : text;
 	}
-	const wait = retryAfterSeconds(error);
-	return wait === null ? UNSURE : `${UNSURE} Try again ${waitText(wait)}.`;
+	return `${unconfirmed} ${tryAgain(error)} ${safe}`;
 };
 
 export const withArrival = ({ data, headers }) => ({

@@ -599,14 +599,15 @@ This applies only to PatchMon Cloud, and only where tickets in PatchMon are swit
 
 | The page says | What to do |
 |---|---|
-| **This was not sent**, with a reason | Your text and files are still on the page. Correct what it names, press **Try again**, or use **Open in portal** |
-| **PatchMon could not confirm that this was sent** | Press **Try again** without changing anything: the same text and files cannot be sent twice. If you want to change the text, look in **Your tickets** first |
+| **Your ticket was not sent**, or **Your reply was not sent**, with a reason | Your text and files are still on the page. Correct what it names, press **Try again**, or use **Open in portal** |
+| **PatchMon could not confirm that your ticket was sent** (or your reply) | Press **Try again**. It cannot be sent twice, even if you change it first. After a day PatchMon can no longer tell, so it asks you to look in your tickets, or in the messages for a reply, before it offers **Send as a new ticket** |
+| **An earlier version of this ticket was already sent** (or this reply) | Find it in your tickets, or in the messages for a reply. If you still need to send your changed text, press **Send as a new ticket** or **Send as a new reply** |
 | **As of** a date and time | The client portal did not answer, so this is the last known list or count. Press **Try again** if it is offered |
 | **Your tickets could not be loaded** | You can still raise a ticket here or in the portal |
 | **The download failed** | Nothing was saved. Try again, or open the ticket in the portal |
 | **Connect again** | The connection has ended. Press **Connect** |
 
-PatchMon asks before you leave the page with text you have not sent. The text stays in that browser tab until you send it, sign out or reload the page.
+PatchMon asks before you follow a link, press **Connect**, sign out or close the tab with text you have not sent. The browser's **Back** button does not ask, but the text is still there when you return to the form. It stays in that browser tab until you send it, sign out, press **Connect** or reload the page. Sending continues while you use other pages in PatchMon, and a message tells you how it ended.
 
 ---
 

@@ -22,6 +22,7 @@ import {
 const auth = vi.hoisted(() => ({ permissions: [], user: null }));
 const settings = vi.hoisted(() => ({ value: {} }));
 
+vi.mock("../../contexts/ConfirmContext", () => ({ useConfirm: () => vi.fn() }));
 vi.mock("../../contexts/AuthContext", () => ({
 	useAuth: () => ({
 		user: auth.user,

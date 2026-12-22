@@ -1,5 +1,5 @@
-import { useQuery } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { useAuth } from "../contexts/AuthContext";
 import {
 	accountLinkStatusQuery,
@@ -8,11 +8,13 @@ import {
 	supportTicketsQuery,
 } from "../queries/pageQueries";
 import { answerExpired, retryWaitMs } from "../utils/accountLink";
+import { storedUserId } from "../utils/storedUser";
 import {
 	COVER_MAX_AGE_MS,
 	supportView,
 	TICKET_LIST_MAX_AGE_MS,
 } from "../utils/supportTickets";
+import { draftGeneration, subscribeDrafts } from "../utils/ticketDrafts";
 import { useDeadline } from "./useDeadline";
 import { useTick } from "./useTick";
 
@@ -28,8 +30,17 @@ export const useSupportTickets = ({ allowed, state, page, reference }) => {
 	const statusQuery = useQuery({ ...accountLinkStatusQuery(userId), enabled });
 	const status = enabled ? statusQuery.data : undefined;
 	const connectedAs = status?.me?.as ?? null;
-	const [person, setPerson] = useState(connectedAs);
-	if (connectedAs && connectedAs !== person) setPerson(connectedAs);
+	const generation = useSyncExternalStore(subscribeDrafts, draftGeneration);
+	const queryClient = useQueryClient();
+	const confirmOwner = async () => {
+		const stored = storedUserId();
+		if (!connectedAs || (stored && stored !== userId)) return false;
+		const now = await queryClient.fetchQuery({
+			...accountLinkStatusQuery(userId),
+			staleTime: 0,
+		});
+		return now?.me?.as === connectedAs;
+	};
 	const readable = supportView(status) === "tickets";
 
 	const coverQuery = useQuery({
@@ -50,6 +61,10 @@ export const useSupportTickets = ({ allowed, state, page, reference }) => {
 	useEffect(() => {
 		if (refused) refetchStatus();
 	}, [refused, refetchStatus]);
+	const listGone = listQuery.error?.response?.status === 404;
+	useEffect(() => {
+		if (listGone) refetchStatus();
+	}, [listGone, refetchStatus]);
 
 	const now = useTick();
 	const listWaitMs = useDeadline(waitUntil(listQuery));
@@ -69,8 +84,10 @@ export const useSupportTickets = ({ allowed, state, page, reference }) => {
 	return {
 		userId,
 		connectedAs,
-		// The last person seen: a link that ends must not take unsent text with it, but another person must not get it.
-		draftOwner: `${userId}|${person}`,
+		// Without a connected account the owner is unknown, never the last person seen.
+		draftOwner: `${generation}|${userId}|${connectedAs ?? ""}`,
+		confirmOwner,
+		recheck: refetchStatus,
 		status,
 		view: supportView(status, refused?.refusal ?? null),
 		locked: saysLocked,

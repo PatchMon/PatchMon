@@ -1,96 +1,72 @@
-import { useEffect, useRef, useState } from "react";
-import { errorCode, retryWaitMs } from "../utils/accountLink";
+import { useEffect, useRef, useSyncExternalStore } from "react";
 import {
-	newIdempotencyKey,
-	refusedFields,
-	sameContent,
-	toFormData,
-} from "../utils/supportTickets";
-import { dropDraft, readDraft, writeDraft } from "../utils/ticketDrafts";
+	hasContent,
+	readDraft,
+	subscribeDrafts,
+	writeDraft,
+} from "../utils/ticketDrafts";
+import {
+	keyExpiresAt,
+	mustLookFirst,
+	sendDraft,
+	watchDraft,
+} from "../utils/ticketSends";
 import { useDeadline } from "./useDeadline";
+
+export const useDraft = (id) =>
+	useSyncExternalStore(subscribeDrafts, () => readDraft(id));
 
 export const useTicketSend = ({
 	draftId,
 	empty,
 	validate,
-	send,
-	accepted,
-	onSent,
+	onViewed,
+	...sender
 }) => {
-	const [content, setContent] = useState(
-		() => readDraft(draftId).content ?? empty,
-	);
-	const [problems, setProblems] = useState({});
-	const [sending, setSending] = useState(false);
-	const [progress, setProgress] = useState(null);
-	const [failure, setFailure] = useState(null);
+	const draft = useDraft(draftId);
+	const {
+		content = empty,
+		problems = {},
+		sending = false,
+		progress = null,
+		failure,
+		attempt,
+	} = draft;
 	const waitMs = useDeadline(failure?.until ?? 0);
-	const mounted = useRef(false);
-	const busy = useRef(false);
+	useDeadline(keyExpiresAt(attempt));
+	const lookFirst = sending ? null : mustLookFirst(attempt);
 
+	const refresh = useRef(sender.refresh);
+	refresh.current = sender.refresh;
+	const expired = lookFirst === "key_expired";
 	useEffect(() => {
-		mounted.current = true;
-		return () => {
-			mounted.current = false;
-		};
-	}, []);
+		if (expired) refresh.current();
+	}, [expired]);
 
-	const change = (part) => {
-		const next = { ...content, ...part };
-		setContent(next);
-		writeDraft(draftId, { content: next });
-		setProblems((old) =>
-			Object.fromEntries(
-				Object.entries(old).filter(([name]) => !Object.hasOwn(part, name)),
-			),
-		);
-	};
-
-	const submit = async () => {
-		if (busy.current || waitMs > 0) return null;
-		const found = validate(content);
-		setProblems(found);
-		if (Object.keys(found).length > 0) return found;
-
-		busy.current = true;
-		const { attempt } = readDraft(draftId);
-		const key = sameContent(attempt?.content, content)
-			? attempt.key
-			: newIdempotencyKey();
-		writeDraft(draftId, { content, attempt: { key, content } });
-		setSending(true);
-		setProgress(0);
-		setFailure(null);
-		try {
-			const { data } = await send(toFormData(content), {
-				idempotencyKey: key,
-				onProgress: (part) => mounted.current && setProgress(part),
-			});
-			if (!accepted(data)) throw new Error("The answer is not complete");
-			dropDraft(draftId);
-			if (mounted.current) {
-				setContent(empty);
-				onSent(data);
-			}
-		} catch (error) {
-			if (errorCode(error) === "idempotency_conflict") {
-				writeDraft(draftId, { attempt: null });
-			}
-			if (mounted.current) {
-				const wait = retryWaitMs(error);
-				setFailure({ error, until: wait ? Date.now() + wait : 0 });
-				setProblems(refusedFields(error));
-			}
-		} finally {
-			busy.current = false;
-			if (mounted.current) setSending(false);
-		}
-		return null;
-	};
-
-	const dirty = Object.entries(content).some(([, value]) =>
-		Array.isArray(value) ? value.length > 0 : value.trim() !== "",
+	const viewed = useRef(onViewed);
+	viewed.current = onViewed;
+	useEffect(
+		() => watchDraft(draftId, (data) => viewed.current?.(data)),
+		[draftId],
 	);
+
+	const change = (part) =>
+		writeDraft(draftId, {
+			content: { ...content, ...part },
+			problems: Object.fromEntries(
+				Object.entries(problems).filter(([name]) => !Object.hasOwn(part, name)),
+			),
+		});
+
+	const submit = ({ asNew = false } = {}) => {
+		if (sending || waitMs > 0 || (lookFirst && !asNew)) return;
+		const found = validate(content);
+		if (Object.keys(found).length > 0) {
+			writeDraft(draftId, { problems: found });
+			return;
+		}
+		sendDraft(draftId, { ...sender, content, asNew });
+	};
 
 	return {
 		content,
@@ -98,9 +74,13 @@ export const useTicketSend = ({
 		problems,
 		sending,
 		progress,
-		error: failure?.error ?? null,
+		error: lookFirst
+			? { response: { data: { code: lookFirst } } }
+			: (failure?.error ?? null),
+		lookFirst: Boolean(lookFirst),
+		unsure: attempt?.unknown === true,
 		waitMs,
-		dirty,
+		dirty: hasContent(content),
 		submit,
 	};
 };

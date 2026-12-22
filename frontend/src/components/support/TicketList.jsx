@@ -133,7 +133,7 @@ const TicketList = ({ list, state, page, onState, onPage, focus }) => {
 			{!data && !isFetching && (
 				<LicencePageError
 					title="Your tickets could not be loaded"
-					message={readErrorText(error)}
+					message={readErrorText(error, "list")}
 					onRetry={() => refetch()}
 					retryDisabled={waitMs > 0}
 				/>

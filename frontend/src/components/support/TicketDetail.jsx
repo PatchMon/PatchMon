@@ -119,25 +119,24 @@ const Message = ({ reference, message }) => (
 	</li>
 );
 
-const Reply = ({ draftId, reference, portalHref, onSent, onDraft }) => {
+const Reply = ({ draftId, sender, reference, portalHref }) => {
 	const id = useId();
 	const composer = useTicketSend({
 		draftId,
 		empty: EMPTY,
 		validate: replyProblems,
+		...sender,
 		send: (form, options) => supportTicketsAPI.reply(reference, form, options),
 		accepted: (data) => Boolean(data?.message?.id),
-		onSent,
 	});
 	const { content, change, problems } = composer;
 	return (
 		<ComposerForm
 			composer={composer}
-			onDraft={onDraft}
 			label="Reply"
 			submitLabel="Send reply"
 			text={content.body}
-			unsent="Your reply has not been sent."
+			what="reply"
 			portalHref={portalHref}
 		>
 			<Field id={`${id}-body`} label="Reply" problem={problems.body}>
@@ -170,29 +169,38 @@ const Loaded = ({
 	reference,
 	portalHref,
 	focus,
-	onDraft,
 	drafting,
 }) => {
 	const queryClient = useQueryClient();
 	const toast = useToast();
 	const { ticket, messages } = data;
 	const status = ticketStatus(ticket.status);
-	const onSent = ({ message }) => {
-		toast.success("Reply sent");
-		const { queryKey } = supportTicketQuery(
-			link.userId,
-			link.connectedAs,
-			reference,
-		);
-		queryClient.setQueryData(queryKey, (old) =>
-			!old?.messages || old.messages.some((m) => m.id === message.id)
-				? old
-				: { ...old, messages: [...old.messages, message] },
-		);
-		link.ticket.refetch();
-		queryClient.invalidateQueries({
-			queryKey: [...ACCOUNT_LINK_QUERY_KEY, link.userId, "tickets"],
-		});
+	const { queryKey } = supportTicketQuery(
+		link.userId,
+		link.connectedAs,
+		reference,
+	);
+	const refresh = () => queryClient.invalidateQueries({ queryKey });
+	const sender = {
+		confirmOwner: link.confirmOwner,
+		recheck: link.recheck,
+		refresh,
+		onSent: ({ message }) => {
+			toast.success("Reply sent");
+			queryClient.setQueryData(queryKey, (old) =>
+				!old?.messages || old.messages.some((m) => m.id === message.id)
+					? old
+					: { ...old, messages: [...old.messages, message] },
+			);
+			refresh();
+			queryClient.invalidateQueries({
+				queryKey: [...ACCOUNT_LINK_QUERY_KEY, link.userId, "tickets"],
+			});
+		},
+		onAway: (unsure) =>
+			toast.error(
+				`${unsure ? "PatchMon could not confirm your reply" : "Your reply was not sent"}. Open ticket ${reference} to continue.`,
+			),
 	};
 	return (
 		<>
@@ -218,10 +226,9 @@ const Loaded = ({
 			{ticket.can_reply === true || drafting ? (
 				<Reply
 					draftId={draftId}
+					sender={sender}
 					reference={reference}
 					portalHref={portalHref}
-					onSent={onSent}
-					onDraft={onDraft}
 				/>
 			) : (
 				<div className="flex flex-col gap-3">
@@ -242,7 +249,6 @@ const TicketDetail = ({
 	reference,
 	portalHref,
 	focus,
-	onDraft,
 	drafting,
 }) => {
 	const { error, isFetching, waitMs, refetch } = link.ticket;
@@ -277,7 +283,6 @@ const TicketDetail = ({
 					reference={reference}
 					portalHref={portalHref}
 					focus={focus}
-					onDraft={onDraft}
 					drafting={drafting}
 				/>
 			)}

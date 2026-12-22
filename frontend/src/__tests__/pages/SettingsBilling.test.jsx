@@ -6,6 +6,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const auth = vi.hoisted(() => ({ permissions: [], host: "" }));
 const settings = vi.hoisted(() => ({ value: {} }));
 
+vi.mock("../../contexts/ConfirmContext", () => ({ useConfirm: () => vi.fn() }));
 vi.mock("../../contexts/AuthContext", () => ({
 	useAuth: () => ({
 		user: { id: "u1" },

@@ -855,13 +855,14 @@ const TICKET_SEND_TIMEOUT_MS = 130 * 1000;
 const ticketPath = (reference) =>
 	`/support/tickets/${encodeURIComponent(reference)}`;
 
-const sendTicketForm = (url, form, { idempotencyKey, onProgress }) =>
+const sendTicketForm = (url, form, { idempotencyKey, onProgress, signal }) =>
 	api.post(url, form, {
 		headers: {
 			"Content-Type": "multipart/form-data",
 			"Idempotency-Key": idempotencyKey,
 		},
 		timeout: TICKET_SEND_TIMEOUT_MS,
+		signal,
 		onUploadProgress: ({ loaded, total }) =>
 			onProgress?.(total > 0 ? Math.min(loaded / total, 1) : null),
 	});
@@ -879,11 +880,13 @@ export const supportTicketsAPI = {
 	create: (form, options) => sendTicketForm("/support/tickets", form, options),
 	reply: (reference, form, options) =>
 		sendTicketForm(`${ticketPath(reference)}/replies`, form, options),
-	download: (reference, id) =>
-		api.get(`${ticketPath(reference)}/attachments/${encodeURIComponent(id)}`, {
+	download: async (reference, id) => {
+		if (!/^\d{1,18}$/.test(id)) throw new Error("Invalid attachment");
+		return api.get(`${ticketPath(reference)}/attachments/${id}`, {
 			responseType: "blob",
 			timeout: TICKET_SEND_TIMEOUT_MS,
-		}),
+		});
+	},
 };
 
 export const portalAPI = {

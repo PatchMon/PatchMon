@@ -25,11 +25,11 @@ const OverAllowance = ({ cover, plansLink }) => {
 
 const NewTicket = ({
 	draftId,
+	sender,
 	cover,
 	plansLink,
 	portalHref,
-	onSent,
-	onDraft,
+	onViewed,
 	focus,
 }) => {
 	const id = useId();
@@ -37,9 +37,10 @@ const NewTicket = ({
 		draftId,
 		empty: EMPTY,
 		validate: ticketProblems,
+		...sender,
 		send: supportTicketsAPI.create,
 		accepted: (data) => isTicketReference(data?.ticket?.reference),
-		onSent,
+		onViewed,
 	});
 	const { content, change, problems } = composer;
 	return (
@@ -52,9 +53,8 @@ const NewTicket = ({
 				label="New ticket"
 				submitLabel="Send ticket"
 				text={`${content.subject}\n\n${content.description}`}
-				unsent="Your ticket has not been sent."
+				what="ticket"
 				portalHref={portalHref}
-				onDraft={onDraft}
 			>
 				<Field id={`${id}-subject`} label="Subject" problem={problems.subject}>
 					<input

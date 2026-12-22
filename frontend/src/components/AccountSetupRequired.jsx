@@ -1,6 +1,7 @@
 import { KeyRound, LogOut, RefreshCw, ShieldCheck } from "lucide-react";
 import { useId, useState } from "react";
 import { useAuth } from "../contexts/AuthContext";
+import { useLeaveUnsent } from "../hooks/useLeaveUnsent";
 import WizardTfaSetup from "./WizardTfaSetup";
 
 const INPUT_CLASS =
@@ -100,6 +101,7 @@ const PasswordStep = ({ onChanged }) => {
 
 const AccountSetupRequired = () => {
 	const { user, logout, refreshAccountSetup } = useAuth();
+	const mayLeave = useLeaveUnsent();
 	const [error, setError] = useState("");
 	const needsPassword = !!user?.password_change_required;
 
@@ -151,7 +153,9 @@ const AccountSetupRequired = () => {
 				<div className="pt-4 border-t border-secondary-200 dark:border-secondary-600 flex justify-center">
 					<button
 						type="button"
-						onClick={logout}
+						onClick={async () => {
+							if (await mayLeave()) await logout();
+						}}
 						className="inline-flex items-center gap-2 text-sm text-secondary-500 hover:text-secondary-700 dark:text-secondary-300 dark:hover:text-white min-h-[44px]"
 					>
 						<LogOut className="h-4 w-4" />

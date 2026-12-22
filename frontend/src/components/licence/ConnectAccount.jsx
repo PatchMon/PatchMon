@@ -1,5 +1,6 @@
 import { RefreshCw } from "lucide-react";
 import { useAccountConnect } from "../../hooks/useAccountConnect";
+import { useLeaveUnsent } from "../../hooks/useLeaveUnsent";
 import { BILLING_PATH } from "../../utils/accountLink";
 import AccountLinkError from "./AccountLinkError";
 
@@ -8,6 +9,7 @@ const ConnectAccount = ({
 	purpose = "this page can show your plan, payment method and invoices",
 }) => {
 	const connect = useAccountConnect(returnPath);
+	const mayLeave = useLeaveUnsent();
 	return (
 		<>
 			<p className="text-sm text-secondary-700 dark:text-secondary-200">
@@ -19,7 +21,9 @@ const ConnectAccount = ({
 			)}
 			<button
 				type="button"
-				onClick={() => connect.mutate()}
+				onClick={async () => {
+					if (await mayLeave()) connect.mutate();
+				}}
 				disabled={connect.isPending}
 				className="btn-outline min-h-[44px] w-fit inline-flex items-center gap-2"
 			>

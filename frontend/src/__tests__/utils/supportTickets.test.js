@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import api, { supportTicketsAPI } from "../../utils/api";
 import {
 	isTicketReference,
@@ -62,7 +62,7 @@ describe("requests", () => {
 		api.defaults.adapter = original;
 	});
 
-	it("sends the key, the form and no fixed boundary, and encodes the path", async () => {
+	it("sends the key and the form to the ticket's own path", async () => {
 		const sent = [];
 		api.defaults.adapter = async (config) => {
 			sent.push(config);
@@ -72,14 +72,66 @@ describe("requests", () => {
 		await supportTicketsAPI.reply("T-2652-0007", form, {
 			idempotencyKey: "k-1",
 		});
-		await supportTicketsAPI.download("T-2652-0007", "7/../8");
+		await supportTicketsAPI.download("T-2652-0007", "78");
 		expect(sent[0].url).toBe("/support/tickets/T-2652-0007/replies");
 		expect(sent[0].headers["Idempotency-Key"]).toBe("k-1");
 		expect(sent[0].data).toBe(form);
 		expect(sent[0].timeout).toBeGreaterThan(120000);
-		expect(sent[1].url).toBe(
-			"/support/tickets/T-2652-0007/attachments/7%2F..%2F8",
-		);
+		expect(sent[1].url).toBe("/support/tickets/T-2652-0007/attachments/78");
 		expect(sent[1].responseType).toBe("blob");
+	});
+
+	it.each(["7/../8", "7?x=1", "%2e%2e", "", "1234567890123456789", undefined])(
+		"makes no call for the attachment id %j",
+		async (id) => {
+			let calls = 0;
+			api.defaults.adapter = async () => {
+				calls += 1;
+			};
+			await expect(
+				supportTicketsAPI.download("T-2652-0007", id),
+			).rejects.toThrow("Invalid attachment");
+			expect(calls).toBe(0);
+		},
+	);
+
+	it("leaves the content type, and so the boundary, to the browser", async () => {
+		const set = [];
+		let body;
+		class FakeXHR {
+			upload = { addEventListener() {} };
+			onloadend = null;
+			open() {}
+			setRequestHeader(name, value) {
+				set.push([name.toLowerCase(), value]);
+			}
+			addEventListener() {}
+			getAllResponseHeaders() {
+				return "";
+			}
+			send(data) {
+				body = data;
+				Object.assign(this, {
+					status: 201,
+					readyState: 4,
+					responseText: "{}",
+					response: "{}",
+					responseURL: "http://localhost/",
+				});
+				this.onloadend();
+			}
+		}
+		vi.stubGlobal("XMLHttpRequest", FakeXHR);
+		try {
+			const form = toFormData({ body: "Hello", files: [] });
+			await supportTicketsAPI.reply("T-2652-0007", form, {
+				idempotencyKey: "k-1",
+			});
+			expect(body).toBe(form);
+			expect(set).toContainEqual(["idempotency-key", "k-1"]);
+			expect(set.map(([name]) => name)).not.toContain("content-type");
+		} finally {
+			vi.unstubAllGlobals();
+		}
 	});
 });

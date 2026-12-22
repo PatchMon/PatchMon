@@ -2,6 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { AuthProvider, useAuth } from "../../contexts/AuthContext";
+import { readDraft, writeDraft } from "../../utils/ticketDrafts";
 
 const json = (status, body) =>
 	Promise.resolve({
@@ -89,4 +90,57 @@ it("drops the figures when another tab signs in as somebody else", () => {
 	expect(cached("u1")).toBe("u1 figures");
 	storage({ id: "u1" }, { id: "u2" });
 	expect(cached("u1")).toBeUndefined();
+});
+
+it("clears drafts and reads the user again only for a different user", async () => {
+	writeDraft("d", { content: "mine" });
+	const reads = () =>
+		global.fetch.mock.calls.filter(([url]) => url === "/api/v1/auth/profile")
+			.length;
+	const before = reads();
+	storage({ id: "u1" }, null);
+	storage(null, { id: "u1" });
+	expect(readDraft("d")).toEqual({ content: "mine" });
+	expect(reads()).toBe(before);
+	profile = { ...profile, id: "u2" };
+	storage(null, { id: "u2" });
+	expect(readDraft("d")).toEqual({});
+	await waitFor(() =>
+		expect(screen.getByTestId("user")).toHaveTextContent("u2"),
+	);
+});
+
+it("clears text typed while the sign-out call runs", async () => {
+	const answer = global.fetch;
+	let finish;
+	global.fetch = vi.fn((url) =>
+		url === "/api/v1/auth/logout"
+			? new Promise((resolve) => {
+					finish = resolve;
+				})
+			: answer(url),
+	);
+	let done;
+	act(() => {
+		done = auth.logout();
+	});
+	writeDraft("d", { content: "typed late" });
+	await act(async () => {
+		finish({ ok: true });
+		await done;
+	});
+	expect(readDraft("d")).toEqual({});
+});
+
+it("clears drafts on sign-out when session storage is blocked", async () => {
+	writeDraft("d", { content: "mine" });
+	const blocked = vi
+		.spyOn(Storage.prototype, "setItem")
+		.mockImplementation(() => {
+			throw new Error("blocked");
+		});
+	vi.spyOn(console, "error").mockImplementation(() => {});
+	await act(() => auth.logout());
+	blocked.mockRestore();
+	expect(readDraft("d")).toEqual({});
 });

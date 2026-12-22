@@ -1,6 +1,8 @@
 import { Copy, Paperclip, RefreshCw, X } from "lucide-react";
 import { useEffect, useId, useRef } from "react";
 import { useToast } from "../../contexts/ToastContext";
+import { LEAVE_LABELS } from "../../hooks/useLeaveUnsent";
+import { errorCode } from "../../utils/accountLink";
 import { copyText } from "../../utils/clipboard";
 import {
 	fileSizeText,
@@ -10,11 +12,6 @@ import {
 } from "../../utils/supportTickets";
 import PortalButton from "../licence/PortalButton";
 import { useUnsavedChangesGuard } from "../policies/useUnsavedChangesGuard";
-
-const GUARD_LABELS = {
-	title: "Leave without sending?",
-	confirmLabel: "Leave without sending",
-};
 
 export const Field = ({ id, label, hint, problem, children }) => (
 	<div className="flex flex-col gap-1">
@@ -148,8 +145,9 @@ const Progress = ({ value }) => {
 	);
 };
 
-const Failure = ({ error, text, portalHref }) => {
+const Failure = ({ composer, what, text, portalHref }) => {
 	const toast = useToast();
+	const { error, unsure, lookFirst, submit } = composer;
 	const copy = async () => {
 		if (await copyText(text)) toast.success("Text copied");
 		else toast.error("The text could not be copied");
@@ -157,9 +155,18 @@ const Failure = ({ error, text, portalHref }) => {
 	return (
 		<div className="flex flex-col gap-3 rounded-md border border-danger-200 bg-danger-50 p-3 dark:border-danger-700 dark:bg-danger-900/30">
 			<p role="alert" className="text-sm text-danger-700 dark:text-danger-300">
-				{sendErrorText(error)}
+				{sendErrorText(error, what, unsure)}
 			</p>
 			<div className="flex flex-wrap gap-2">
+				{lookFirst && (
+					<button
+						type="button"
+						onClick={() => submit({ asNew: true })}
+						className="btn-outline min-h-[44px]"
+					>
+						Send as a new {what}
+					</button>
+				)}
 				<button
 					type="button"
 					onClick={copy}
@@ -174,45 +181,72 @@ const Failure = ({ error, text, portalHref }) => {
 	);
 };
 
+const toFirstProblem = (form) =>
+	requestAnimationFrame(() =>
+		form.current
+			?.querySelector('[aria-invalid="true"], [data-problem="true"]')
+			?.focus(),
+	);
+
 const ComposerForm = ({
 	composer,
+	what,
 	label,
 	submitLabel,
 	text,
-	unsent,
 	portalHref,
-	onDraft,
 	children,
 }) => {
 	const form = useRef(null);
-	const { content, change, problems, sending, progress, error, waitMs, dirty } =
-		composer;
-	const active = dirty || sending;
-	useUnsavedChangesGuard(active, unsent, GUARD_LABELS);
-	useEffect(() => {
-		onDraft(active);
-		return () => onDraft(false);
-	}, [active, onDraft]);
+	const {
+		content,
+		change,
+		problems,
+		sending,
+		progress,
+		error,
+		lookFirst,
+		unsure,
+		waitMs,
+		dirty,
+	} = composer;
+	useUnsavedChangesGuard(
+		dirty && !sending,
+		unsure
+			? `PatchMon could not confirm that your ${what} was sent.`
+			: `Your ${what} has not been sent.`,
+		LEAVE_LABELS,
+	);
 
-	const onSubmit = async (event) => {
-		event.preventDefault();
-		const found = await composer.submit();
-		if (!found) return;
-		requestAnimationFrame(() =>
-			form.current
-				?.querySelector('[aria-invalid="true"], [data-problem="true"]')
-				?.focus(),
-		);
-	};
+	const fieldsRefused = errorCode(error) === "validation_failed";
+	useEffect(() => {
+		if (!fieldsRefused || sending) return undefined;
+		const frame = toFirstProblem(form);
+		return () => cancelAnimationFrame(frame);
+	}, [fieldsRefused, sending]);
+
+	const failure = error && !sending && (
+		<Failure
+			composer={composer}
+			what={what}
+			text={text}
+			portalHref={portalHref}
+		/>
+	);
 
 	return (
 		<form
 			ref={form}
-			onSubmit={onSubmit}
+			onSubmit={(event) => {
+				event.preventDefault();
+				composer.submit();
+				toFirstProblem(form);
+			}}
 			noValidate
 			aria-label={label}
 			className="flex flex-col gap-4"
 		>
+			{fieldsRefused && failure}
 			<fieldset disabled={sending} className="flex min-w-0 flex-col gap-4">
 				{children}
 				<Files
@@ -222,19 +256,19 @@ const ComposerForm = ({
 				/>
 			</fieldset>
 			{sending && <Progress value={progress} />}
-			{error && !sending && (
-				<Failure error={error} text={text} portalHref={portalHref} />
+			{!fieldsRefused && failure}
+			{!lookFirst && (
+				<button
+					type="submit"
+					disabled={sending || waitMs > 0}
+					className="btn-primary inline-flex min-h-[44px] w-fit items-center gap-2"
+				>
+					{sending && (
+						<RefreshCw className="h-4 w-4 animate-spin" aria-hidden="true" />
+					)}
+					{error && !sending ? "Try again" : submitLabel}
+				</button>
 			)}
-			<button
-				type="submit"
-				disabled={sending || waitMs > 0}
-				className="btn-primary inline-flex min-h-[44px] w-fit items-center gap-2"
-			>
-				{sending && (
-					<RefreshCw className="h-4 w-4 animate-spin" aria-hidden="true" />
-				)}
-				{error && !sending ? "Try again" : submitLabel}
-			</button>
 		</form>
 	);
 };

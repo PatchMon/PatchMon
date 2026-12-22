@@ -4,6 +4,7 @@ import {
 	useCallback,
 	useContext,
 	useEffect,
+	useRef,
 	useState,
 } from "react";
 import { flushSync } from "react-dom";
@@ -21,6 +22,7 @@ import {
 	registerPrefetchUser,
 } from "../utils/routePrefetch";
 import { fetchWithSessionRefresh } from "../utils/sessionRefresh";
+import { userIdIn } from "../utils/storedUser";
 import { clearTicketDrafts } from "../utils/ticketDrafts";
 
 // Development-only logging to prevent error details exposure in production
@@ -32,14 +34,6 @@ export const AuthContext = createContext();
 
 const needsAccountSetup = (u) =>
 	!!(u?.tfa_enrolment_required || u?.password_change_required);
-
-const storedUserId = (json) => {
-	try {
-		return JSON.parse(json)?.id ?? null;
-	} catch {
-		return null;
-	}
-};
 
 export const useAuth = () => {
 	const context = useContext(AuthContext);
@@ -81,6 +75,14 @@ export const AuthProvider = ({ children }) => {
 	}, [permissions]);
 
 	const userId = user?.id;
+	const lastUserId = useRef(null);
+	useEffect(() => {
+		if (!userId) return;
+		if (lastUserId.current && lastUserId.current !== userId) {
+			clearTicketDrafts();
+		}
+		lastUserId.current = userId;
+	}, [userId]);
 	useEffect(() => {
 		if (!userId) return undefined;
 		registerPrefetchUser(userId);
@@ -91,20 +93,6 @@ export const AuthProvider = ({ children }) => {
 			});
 		};
 	}, [userId, queryClient]);
-
-	// Another tab signing in as somebody else changes this tab's session cookie too.
-	useEffect(() => {
-		const onStorage = (event) => {
-			if (
-				event.key === "user" &&
-				storedUserId(event.newValue) !== storedUserId(event.oldValue)
-			) {
-				queryClient.resetQueries({ queryKey: ACCOUNT_LINK_QUERY_KEY });
-			}
-		};
-		window.addEventListener("storage", onStorage);
-		return () => window.removeEventListener("storage", onStorage);
-	}, [queryClient]);
 
 	// Define functions first
 	const fetchPermissions = useCallback(async (authToken) => {
@@ -357,6 +345,23 @@ export const AuthProvider = ({ children }) => {
 		return null;
 	}, [fetchPermissions, fetchTenantContext]);
 
+	// Another tab signing in as somebody else changes this tab's session cookie too.
+	useEffect(() => {
+		const onStorage = (event) => {
+			if (event.key !== "user") return;
+			const next = userIdIn(event.newValue);
+			if (next !== userIdIn(event.oldValue)) {
+				queryClient.resetQueries({ queryKey: ACCOUNT_LINK_QUERY_KEY });
+			}
+			if (next && userId && next !== userId) {
+				clearTicketDrafts();
+				refetchUser();
+			}
+		};
+		window.addEventListener("storage", onStorage);
+		return () => window.removeEventListener("storage", onStorage);
+	}, [queryClient, refetchUser, userId]);
+
 	const login = async (username, password) => {
 		try {
 			// Get or generate device ID for TFA remember-me
@@ -493,8 +498,8 @@ export const AuthProvider = ({ children }) => {
 
 	const logout = async () => {
 		try {
-			sessionStorage.setItem("explicit_logout", "true");
 			clearTicketDrafts();
+			sessionStorage.setItem("explicit_logout", "true");
 			// Logout via API - server will clear httpOnly cookies
 			await fetch("/api/v1/auth/logout", {
 				method: "POST",
@@ -507,6 +512,7 @@ export const AuthProvider = ({ children }) => {
 		} catch (error) {
 			console.error("Logout error:", error);
 		} finally {
+			clearTicketDrafts();
 			setToken(null);
 			setUser(null);
 			setPermissions(null);
