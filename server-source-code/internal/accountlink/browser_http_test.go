@@ -7,10 +7,12 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -275,6 +277,58 @@ func TestABrowserIsKnownInOneContextOnly(t *testing.T) {
 	b.cookies[hostB] = b.cookies[hostA]
 	b.billing("A's cookie in B", hostB, "ana", 403, "browser_unknown")
 	b.billing("A's cookie in A", hostA, "ana", 200, "INV-1042")
+}
+
+type meAnswer struct {
+	Me struct {
+		Status     string   `json:"status"`
+		As         *string  `json:"as"`
+		Missing    []string `json:"missing"`
+		CanConnect bool     `json:"can_connect"`
+		Browser    string   `json:"browser"`
+	} `json:"me"`
+}
+
+func (b *browser) me(host, user string) (v meAnswer) {
+	b.s.t.Helper()
+	if err := json.Unmarshal(b.do(host, user, http.MethodGet, "/status", nil).Body.Bytes(), &v); err != nil {
+		b.s.t.Fatal(err)
+	}
+	return v
+}
+
+func TestConnectRenewsAnEndedLinkFromAnUnknownBrowser(t *testing.T) {
+	s := newSite(t)
+	laptop, phone := s.browser(), s.browser()
+	laptop.connect(hostA, "ana", "contact:1")
+	s.Portal.EndGrants()
+	laptop.billing("the grant ended", hostA, "ana", 409, "reconnect")
+	if v := phone.me(hostA, "ana").Me; v.Status != "reconnect" || v.Browser != "unknown" || v.Missing == nil || len(v.Missing) != 0 || !v.CanConnect || v.As != nil {
+		t.Errorf("before: %+v", v)
+	}
+	phone.billing("before", hostA, "ana", 403, "browser_unknown")
+	phone.connect(hostA, "ana", "contact:1")
+	if v := phone.me(hostA, "ana").Me; v.Status != "linked" || v.Browser != "known" {
+		t.Errorf("after: %+v", v)
+	}
+	phone.billing("phone", hostA, "ana", 200, "INV-1042")
+	laptop.billing("laptop", hostA, "ana", 200, "INV-1042")
+}
+
+func TestCoverNeedsNoProofAndNamesNobody(t *testing.T) {
+	s := newSite(t)
+	s.browser().connect(hostA, "ana", "contact:1")
+	for _, host := range []string{hostA, ownDomain} {
+		rec := s.browser().do(host, "ana", http.MethodGet, "/cover", nil)
+		var got map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil || rec.Code != http.StatusOK {
+			t.Fatalf("%s: %d %s", host, rec.Code, rec.Body)
+		}
+		want := []string{"allowed", "as_of", "best_effort", "included", "joins_open", "over", "period_end", "period_start", "plan", "stale", "unknown", "unlimited", "used"}
+		if keys := slices.Sorted(maps.Keys(got)); !slices.Equal(keys, want) {
+			t.Errorf("%s: %v", host, keys)
+		}
+	}
 }
 
 func TestNothingIsSetOrReadWhileOff(t *testing.T) {

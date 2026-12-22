@@ -1,11 +1,15 @@
 package handler
 
 import (
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/pquerna/otp/totp"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/accountlink"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/accountlink/accountlinktest"
@@ -148,5 +152,73 @@ func TestPortalSignInIsUnchangedWhileTheLinkIsOff(t *testing.T) {
 	}
 	if f.link(u.ID) != nil {
 		t.Error("linked while off")
+	}
+}
+
+func TestTwoFactorAfterThePortalLeavesTheBrowserUnknown(t *testing.T) {
+	f := newLinkPGFixture(t)
+	u := f.create("ana", "ana@example.test", true, true, true)
+	f.bind(u, "contact:1")
+	if rec := accountlinktest.Receive(t, "the connection", f.connect(u)); rec.Code != http.StatusOK {
+		t.Fatalf("connect: %d %s", rec.Code, rec.Body)
+	}
+	billing := func(proof *http.Cookie) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodGet, "/", nil).WithContext(as(f.ctx, u.ID, "s"))
+		if proof != nil {
+			r.AddCookie(proof)
+		}
+		rec := httptest.NewRecorder()
+		f.h.Billing(rec, r)
+		return rec
+	}
+
+	first, _ := f.signInWith("contact:1", u.Email)
+	var asked struct {
+		RequiresTfa bool   `json:"requiresTfa"`
+		Ticket      string `json:"tfaTicket"`
+	}
+	if err := json.Unmarshal(first.Body.Bytes(), &asked); err != nil || !asked.RequiresTfa || asked.Ticket == "" {
+		t.Fatalf("sign-in: %d %s", first.Code, first.Body)
+	}
+	if browserCookieIn(first, f.ctx, u.ID) != nil {
+		t.Error("marked before 2FA")
+	}
+	code, err := totp.GenerateCode(f.secret, time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := json.Marshal(VerifyTfaRequest{Token: code, TfaTicket: asked.Ticket})
+	second := httptest.NewRecorder()
+	f.auth.VerifyTfa(second, httptest.NewRequest(http.MethodPost, "/", strings.NewReader(string(body))).WithContext(f.ctx))
+	if second.Code != http.StatusOK || !hasCookie(second, "token") {
+		t.Fatalf("2FA: %d %s", second.Code, second.Body)
+	}
+	wantCode(t, billing(browserCookieIn(second, f.ctx, u.ID)), http.StatusForbidden, "browser_unknown")
+
+	third := accountlinktest.Receive(t, "the connection", f.connect(u))
+	if rec := billing(browserCookieIn(third, f.ctx, u.ID)); rec.Code != http.StatusOK {
+		t.Errorf("after Connect: %d %s", rec.Code, rec.Body)
+	}
+}
+
+func TestConnectingAsAnotherContactForgetsEveryBrowser(t *testing.T) {
+	f := newLinkPGFixture(t)
+	u := f.create("ana", "ana@example.test", true, false, true)
+	connect := func(contact string) string {
+		t.Helper()
+		proof, err := f.links.Connect(f.ctx, accountlink.LinkRequest{UserID: u.ID, SessionID: f.session(u.ID), Email: u.Email,
+			Contact: contact, Assertion: "jwt", Uses: accountlink.Uses{Billing: true}}, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return proof
+	}
+	first := connect("contact:1")
+	second := connect("contact:2")
+	if err := f.links.CheckBrowser(f.ctx, u.ID, first); !errors.Is(err, accountlink.ErrBrowserUnknown) {
+		t.Errorf("the first contact's browser: %v", err)
+	}
+	if err := f.links.CheckBrowser(f.ctx, u.ID, second); err != nil {
+		t.Errorf("the second contact's browser: %v", err)
 	}
 }

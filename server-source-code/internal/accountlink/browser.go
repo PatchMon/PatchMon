@@ -101,32 +101,47 @@ func (s *Service) CheckBrowser(ctx context.Context, userID, cookie string) error
 	return err
 }
 
+// liveLink returns the user's link when it is live and belongs to req.Contact, else nil.
+func (s *Service) liveLink(ctx context.Context, req LinkRequest) (*store.AccountLinkUser, error) {
+	srv, err := s.store.Server(ctx)
+	if err != nil {
+		return nil, err
+	}
+	l, err := s.store.Link(ctx, req.UserID)
+	if err != nil || l == nil || l.ContactSubject == "" || l.ContactSubject != req.Contact || !s.live(srv, l) {
+		return nil, err
+	}
+	return l, nil
+}
+
+func (s *Service) recordBrowser(ctx context.Context, req LinkRequest, grantID string) {
+	s.record(ctx, store.AuditEntry{Event: eventBrowserProved, ActorUserID: req.UserID, TargetUserID: req.UserID,
+		IPAddress: req.IPAddress, UserAgent: req.UserAgent, Success: true, Metadata: map[string]any{"grant_id": grantID}})
+}
+
 // Connect handles an assertion that was verified for req.Contact and returns the cookie that proves this browser. A live link of the
 // same contact stays as it is, and the portal is only asked when a browser that is already known wants more scopes.
 func (s *Service) Connect(ctx context.Context, req LinkRequest, cookie string) (string, error) {
-	srv, err := s.store.Server(ctx)
+	l, err := s.liveLink(ctx, req)
 	if err != nil {
 		return "", err
 	}
-	l, err := s.store.Link(ctx, req.UserID)
-	if err != nil {
-		return "", err
-	}
-	if l != nil && l.ContactSubject == req.Contact && s.live(srv, l) {
+	known := false
+	if l != nil {
 		_, err := s.browserUntil(ctx, l, cookie)
 		if err != nil && !errors.Is(err, ErrBrowserUnknown) {
 			return "", err
 		}
-		if err != nil || len(missingScopes(s.enabledScopes(ctx, req.Uses), l.Scopes)) == 0 {
+		known = err == nil
+		if !known || len(missingScopes(s.enabledScopes(ctx, req.Uses), l.Scopes)) == 0 {
 			proof, err := s.proveBrowser(ctx, req.UserID, req.Contact, l.BrowserKey)
 			if err == nil {
-				s.record(ctx, store.AuditEntry{Event: eventBrowserProved, ActorUserID: req.UserID, TargetUserID: req.UserID,
-					IPAddress: req.IPAddress, UserAgent: req.UserAgent, Success: true, Metadata: map[string]any{"grant_id": l.GrantID}})
+				s.recordBrowser(ctx, req, l.GrantID)
 			}
 			return proof, err
 		}
 	}
-	key, err := s.link(ctx, req)
+	key, err := s.link(ctx, req, known)
 	if err != nil {
 		return "", err
 	}

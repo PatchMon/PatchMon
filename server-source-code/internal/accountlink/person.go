@@ -287,11 +287,12 @@ type LinkRequest struct {
 
 // Link exchanges the assertion and saves the person link. Errors from the store say why nothing was saved; the new grant is then revoked.
 func (s *Service) Link(ctx context.Context, req LinkRequest) error {
-	_, err := s.link(ctx, req)
+	_, err := s.link(ctx, req, true)
 	return err
 }
 
-func (s *Service) link(ctx context.Context, req LinkRequest) (browserKey string, err error) {
+// link leaves a live link of the same contact alone unless more is set and it lacks a scope: an exchange ends the grant before it.
+func (s *Service) link(ctx context.Context, req LinkRequest, more bool) (browserKey string, err error) {
 	limit := LinkLimit
 	if d, ok := ctx.Deadline(); ok {
 		limit = min(limit, time.Until(d))
@@ -310,6 +311,14 @@ func (s *Service) link(ctx context.Context, req LinkRequest) (browserKey string,
 		return "", err
 	}
 	defer unlock()
+	l, err := s.liveLink(ctx, req)
+	if err != nil {
+		return "", err
+	}
+	if l != nil && (!more || len(missingScopes(scopes, l.Scopes)) == 0) {
+		s.recordBrowser(ctx, req, l.GrantID)
+		return l.BrowserKey, nil
+	}
 	a, srv, err := asServer(ctx, s, func(ctx context.Context, srv *serverLink) (tokenAnswer, error) {
 		return s.client.exchange(ctx, srv.credential, req.Assertion, req.UserID, scopes)
 	})

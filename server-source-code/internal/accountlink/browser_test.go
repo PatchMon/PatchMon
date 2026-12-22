@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/PatchMon/PatchMon/server-source-code/internal/accountlink/accountlinktest"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 )
 
@@ -128,6 +129,44 @@ func TestConnectAsksThePortalOnlyWhenItMust(t *testing.T) {
 		t.Error("an ended link was not renewed")
 	}
 	f.wantBrowser("after the same contact came back", f.a, "u1", first, true)
+}
+
+func TestTwoBrowsersConnectingAtTheSameMoment(t *testing.T) {
+	for name, linked := range map[string]bool{"first link": false, "already linked": true} {
+		t.Run(name, func(t *testing.T) {
+			f := newTicketFixture(t)
+			want := 1
+			if linked {
+				f.connect(f.a, "u1", testContact, "")
+			}
+			release := f.portal.Hold("/oauth/token")
+			defer release()
+			type result struct {
+				proof string
+				err   error
+			}
+			done := make(chan result, 2)
+			for range 2 {
+				go func() {
+					v, err := f.s.Connect(f.a, LinkRequest{UserID: "u1", Contact: testContact, Uses: bothUses, SessionID: "s", Assertion: "jwt"}, "")
+					done <- result{v, err}
+				}()
+			}
+			waitFor(t, func() bool { return f.portal.Count("/oauth/token") == want })
+			time.Sleep(200 * time.Millisecond)
+			release()
+			for range 2 {
+				r := accountlinktest.Receive(t, "the connection", done)
+				if r.err != nil {
+					t.Fatal(r.err)
+				}
+				f.wantBrowser(name, f.a, "u1", r.proof, true)
+			}
+			if n := f.portal.Count("/oauth/token"); n != want || f.portal.LiveGrants() != 1 {
+				t.Errorf("%d token calls, %d live grants", n, f.portal.LiveGrants())
+			}
+		})
+	}
 }
 
 func TestAnotherContactForgetsEveryBrowser(t *testing.T) {
