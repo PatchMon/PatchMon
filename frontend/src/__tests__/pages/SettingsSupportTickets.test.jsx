@@ -90,6 +90,7 @@ const status = ({ me, server, ...rest } = {}) => ({
 	me: {
 		status: "linked",
 		browser: "known",
+		available: ["billing", "tickets"],
 		as: "ana@example.com",
 		scopes: ["plan", "tickets"],
 		can_connect: false,
@@ -1967,6 +1968,22 @@ describe("this browser", () => {
 		expect(screen.getByRole("button", PROVE)).toBeInTheDocument();
 	});
 
+	it("looks as it does without tickets while they are switched off, and keeps the text", async () => {
+		const client = renderPage("?ticket=T-2652-0007");
+		await type("Reply", "Still broken");
+		accountLinkAPI.getStatus.mockResolvedValue(
+			unproven({ available: ["billing"] }),
+		);
+		await act(() => client.refetchQueries({ queryKey: ["license"] }));
+		await expectToday();
+		expect(
+			await screen.findByRole("region", { name: /^Your reply/ }),
+		).toBeInTheDocument();
+		expect(screen.queryByRole("textbox")).toBeNull();
+		expect(screen.queryByText(/Show that it's you|main address/)).toBeNull();
+		expect(document.body.textContent).not.toMatch(/Agent stops|ana@example/);
+	});
+
 	it("drops the list after a 403, and asks once", async () => {
 		const client = renderPage();
 		await screen.findByRole("table");
@@ -1978,6 +1995,9 @@ describe("this browser", () => {
 			}),
 		);
 		expect(await screen.findByRole("button", PROVE)).toBeInTheDocument();
+		expect(
+			screen.getByRole("heading", { name: "Show that it's you" }),
+		).toHaveFocus();
 		await act(() => new Promise((r) => setTimeout(r, 200)));
 		expect(supportTicketsAPI.list).toHaveBeenCalledTimes(1);
 		expect(accountLinkAPI.getStatus).toHaveBeenCalledTimes(2);

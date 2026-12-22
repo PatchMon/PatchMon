@@ -12,6 +12,7 @@ import {
 	toFormData,
 } from "./supportTickets";
 import {
+	BROWSER_LOST,
 	draftGeneration,
 	dropDraft,
 	readDraft,
@@ -80,6 +81,9 @@ export const sendDraft = async (
 	const abort = new AbortController();
 	const started = draftGeneration();
 	const live = () => draftGeneration() === started;
+	const browserStopped = () => abort.signal.reason === BROWSER_LOST;
+	const stoppedError = () =>
+		localError(browserStopped() ? "browser_unknown" : "session_expired");
 	const fail = (error, change = {}) => {
 		if (!live()) return;
 		const wait = retryWaitMs(error);
@@ -92,7 +96,7 @@ export const sendDraft = async (
 			problems: refusedFields(error),
 			gone: error?.response?.status === 404,
 		});
-		if (!viewers.has(id) && !abort.signal.aborted)
+		if (!viewers.has(id) && (!abort.signal.aborted || browserStopped()))
 			onAway(readDraft(id).attempt?.unknown === true);
 	};
 	const look = async () => {
@@ -125,14 +129,12 @@ export const sendDraft = async (
 			browserLost(errorCode(error));
 			return;
 		}
-		fail(
-			localError(abort.signal.aborted ? "session_expired" : "owner_unchecked"),
-		);
+		fail(abort.signal.aborted ? stoppedError() : localError("owner_unchecked"));
 		return;
 	}
 	if (!live()) return;
 	if (abort.signal.aborted) {
-		fail(localError("session_expired"));
+		fail(stoppedError());
 		return;
 	}
 	if (!same) {

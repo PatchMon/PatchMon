@@ -2,10 +2,10 @@ import {
 	ageOnArrival,
 	browserView,
 	errorCode,
-	hasLink,
 	isBrowserCode,
 	LINK_CHANGED_CODES,
 	retryAfterSeconds,
+	switchedOn,
 	waitText,
 } from "./accountLink";
 
@@ -182,7 +182,7 @@ export const supportView = (status, refusal = null) => {
 	const { status: person, scopes } = status.me ?? {};
 	const offer = (view) => (canAddTickets(status.me) ? view : "hidden");
 	const browser = browserView(status.me, refusal);
-	if (browser) return hasLink(status.me) ? browser : offer(browser);
+	if (browser) return switchedOn(status.me, "tickets") ? browser : "hidden";
 	if (person === "reconnect") return offer("reconnect");
 	if (person !== "linked") return offer("connect");
 	if (!scopes?.includes("tickets")) return offer("add_tickets");

@@ -538,7 +538,7 @@ PatchMon Cloud accounts still paid by card through our previous payment provider
 
 This applies only to PatchMon Cloud, and only where connecting your PatchMon account is switched on. If you see none of **Connect**, **Show that it's you** and your billing details on the page, it is not available to you at the moment: use the portal buttons. Self-hosted servers do not have it.
 
-**Connecting.** Press **Connect**. The client portal opens, you sign in if you are not signed in already, and you come straight back to the Billing page. Signing in to PatchMon with **Continue with your PatchMon account** normally connects you as well, unless you had to enter a two-factor code or confirm your account on the way in; then press **Connect** once. Connecting does not change how you sign in to PatchMon. Each user connects their own account, and does so once in each browser: see [Once in each browser](#once-in-each-browser).
+**Connecting.** Press **Connect**. The client portal opens, you sign in if you are not signed in already, and you come straight back to the Billing page. Signing in to PatchMon with **Continue with your PatchMon account** normally connects you as well, unless you had to enter a two-factor code or confirm your account on the way in; then press **Connect** or **Continue to the portal**, whichever the page shows. Connecting does not change how you sign in to PatchMon. Each user connects their own account, and does so once in each browser: see [Once in each browser](#once-in-each-browser).
 
 If the email address of your PatchMon account is different from the one you use in PatchMon, the page asks **Connect as** that address before it goes on. Choose **Connect** only if that account is yours. If it belongs to another user of this PatchMon, it is refused: sign out of the client portal, then connect with your own account.
 
@@ -553,7 +553,7 @@ If the email address of your PatchMon account is different from the one you use 
 | **Billing is not part of your connection** | Your account is connected, but the client portal does not give PatchMon billing details for it at the moment. Use the portal buttons |
 | **Your billing details are not available here** | The client portal refused to show them in PatchMon. Use the portal buttons |
 | **Connect again** | The connection has ended, for example because your email address changed or somebody else reset your password. Press **Connect** |
-| **Show that it's you** | You have not gone through the client portal in this browser in the last 180 days. Press **Continue to the portal**: see [Once in each browser](#once-in-each-browser) |
+| **Show that it's you** | This browser is not remembered yet, or its 180 days are over. Press **Continue to the portal**: see [Once in each browser](#once-in-each-browser) |
 | **See your billing at the main address** | You opened PatchMon at your own domain. Press **Open Billing there** |
 | **Open PatchMon at its main address** | You opened PatchMon at another address, such as a custom domain. Follow the link and connect from there |
 | **This server cannot connect** | PatchMon found that its database is a copy of another server's. Use the portal buttons |
@@ -632,7 +632,7 @@ This applies only to PatchMon Cloud, and only where tickets in PatchMon are swit
 | **Your tickets could not be loaded** | You can still raise a ticket here or in the portal |
 | **The download failed** | Nothing was saved. Try again, or open the ticket in the portal |
 | **Connect again** | The connection has ended. Press **Connect** |
-| **Show that it's you** | You have not gone through the client portal in this browser in the last 180 days. Copy any text you have not sent, then press **Continue to the portal** |
+| **Show that it's you** | This browser is not remembered yet, or its 180 days are over. Copy any text you have not sent, then press **Continue to the portal** |
 | **See your tickets at the main address** | You opened PatchMon at your own domain. Press **Open Support there** |
 
 PatchMon asks before you follow a link, press **Connect** or **Continue to the portal**, sign out or close the tab with text you have not sent. The browser's **Back** button does not ask, but the text is still there when you return to the form. It stays in that browser tab until you send it, sign out, go to the portal with **Connect** or **Continue to the portal**, or reload the page. Sending continues while you use other pages in PatchMon, and a message tells you how it ended. If tickets stop being available while you are writing, the Support page keeps a notice with **Copy text** and the names of your files, so you can finish in the client portal.

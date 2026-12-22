@@ -125,7 +125,7 @@ const UNAVAILABLE =
 	"Your PatchMon account cannot be reached at the moment. Try again shortly.";
 const NOT_OFFERED =
 	"Connecting to your PatchMon account is not available here at the moment.";
-const START_AGAIN = "This connection attempt has expired. Start again.";
+const START_AGAIN = "This attempt has expired. Start again.";
 const SESSION_ENDED = "Your session has ended. Sign in again, then try again.";
 
 export const COPIED_TEXT =
@@ -212,7 +212,8 @@ export const browserView = (me, refusal = null) => {
 		: null;
 };
 
-export const hasLink = (me) => ["linked", "reconnect"].includes(me?.status);
+export const switchedOn = (me, feature) =>
+	Array.isArray(me?.available) && me.available.includes(feature);
 
 export const FALLBACK_CODES = [
 	"switched_off",
@@ -274,7 +275,7 @@ export const accountLinkView = (status, refusal = null) => {
 	const canConnect = canAddBilling(status.me);
 	const offer = canConnect ? "connect" : "hidden";
 	const browser = browserView(status.me, refusal);
-	if (browser && (hasLink(status.me) || canConnect)) return browser;
+	if (browser) return switchedOn(status.me, "billing") ? browser : "hidden";
 	if (person === "reconnect") return "reconnect";
 	if (person !== "linked") return offer;
 	if (!scopes?.includes("billing") || refusal === "insufficient_scope") {

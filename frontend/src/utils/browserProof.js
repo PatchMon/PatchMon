@@ -2,14 +2,14 @@ import { accountLinkStatusQuery } from "../queries/pageQueries";
 import { browserView } from "./accountLink";
 import { accountLinkAPI } from "./api";
 import { ACCOUNT_LINK_QUERY_KEY } from "./license";
-import { stopSends } from "./ticketDrafts";
+import { BROWSER_LOST, stopSends } from "./ticketDrafts";
 
 const PERSONAL = ["billing", "tickets", "ticket"];
 const KIND = ACCOUNT_LINK_QUERY_KEY.length + 1;
 const CONNECTED_AS = KIND + 1;
 
 export const forgetPerson = (queryClient, userId) => {
-	stopSends();
+	stopSends(BROWSER_LOST);
 	queryClient.removeQueries({
 		queryKey: [...ACCOUNT_LINK_QUERY_KEY, userId],
 		predicate: ({ queryKey, state }) =>
@@ -32,6 +32,7 @@ export const browserLost = async (queryClient, userId, code) => {
 					status: "linked",
 					browser: code === "other_address" ? code : "unknown",
 					main_url: old.me?.main_url,
+					available: old.me?.available,
 					as: null,
 					scopes: [],
 				},

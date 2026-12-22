@@ -75,19 +75,24 @@ const SupportTickets = ({
 	const draftId = draftKey(link.draftOwner, here);
 	const draft = useDraft(draftId);
 	const { locked } = link;
-	const unproven = isBrowserCode(link.view);
+	const carded = isBrowserCode(link.view);
 	// A ticket that never loaded has no form to hold the text.
 	const formShown =
 		writing ||
 		Boolean(link.ticket.data?.ticket) ||
 		(link.view === "tickets" && !link.ticket.error);
-	const drafting = !unproven && here !== null && isUnsent(draft);
+	const drafting = !link.unproven && here !== null && isUnsent(draft);
 	const view =
 		(drafting && formShown) || link.view === "tickets"
 			? "tickets"
-			: locked && !unproven
+			: locked && !carded
 				? "locked"
 				: link.view;
+
+	const hadTickets = useRef(false);
+	useEffect(() => {
+		if (view === "tickets") hadTickets.current = true;
+	}, [view]);
 
 	const first = useRef(here);
 	const [moved, setMoved] = useState(false);
@@ -164,7 +169,7 @@ const SupportTickets = ({
 			</>,
 		);
 	}
-	if (unproven) {
+	if (carded) {
 		return withNotice(
 			<>
 				{locked ? lockedCard : portalCard}
@@ -172,6 +177,7 @@ const SupportTickets = ({
 					view={view}
 					mainUrl={link.status?.me?.main_url}
 					what="tickets"
+					focus={hadTickets.current}
 					returnPath={SUPPORT_PATH}
 				/>
 			</>,

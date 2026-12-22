@@ -1,3 +1,4 @@
+import { useEffect, useRef } from "react";
 import { useAccountLink } from "../../hooks/useAccountLink";
 import { COPIED_TEXT, canAddBilling } from "../../utils/accountLink";
 import BillingFigures from "./BillingFigures";
@@ -8,6 +9,10 @@ import Panel from "./Panel";
 const AccountBilling = ({ enabled, licenceTermEnd, portalShowsBilling }) => {
 	const link = useAccountLink(enabled);
 	const { view, status, checking } = link;
+	const hadFigures = useRef(false);
+	useEffect(() => {
+		if (view === "figures") hadFigures.current = true;
+	}, [view]);
 	const openThere = portalShowsBilling
 		? " You can still open them in the portal."
 		: "";
@@ -22,7 +27,13 @@ const AccountBilling = ({ enabled, licenceTermEnd, portalShowsBilling }) => {
 			);
 		case "browser_unknown":
 		case "other_address":
-			return <BrowserProof view={view} mainUrl={status.me.main_url} />;
+			return (
+				<BrowserProof
+					view={view}
+					mainUrl={status.me.main_url}
+					focus={hadFigures.current}
+				/>
+			);
 		case "reconnect":
 			return (
 				<Panel

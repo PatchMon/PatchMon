@@ -108,6 +108,7 @@ export const useSupportTickets = ({ allowed, state, page, reference }) => {
 		settled: !statusQuery.isPending,
 		status,
 		view: supportView(status, refused?.refusal ?? null),
+		unproven: browserView(status?.me, refused?.refusal) !== null,
 		locked: saysLocked,
 		cover: {
 			data: cover,

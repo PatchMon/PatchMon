@@ -56,6 +56,8 @@ import { formatBillingDate, formatMinorUnits } from "../../utils/accountLink";
 import { accountLinkAPI, formatDate, licenseAPI } from "../../utils/api";
 import { formatLicenceDate } from "../../utils/licenceDisplay";
 import { LICENSE_QUERY_KEY } from "../../utils/license";
+import { clearTicketDrafts, readDraft } from "../../utils/ticketDrafts";
+import { sendDraft } from "../../utils/ticketSends";
 
 const zone = process.env.TZ;
 beforeAll(() => {
@@ -84,6 +86,7 @@ const status = ({ me, server, ...rest } = {}) => ({
 	me: {
 		status: "linked",
 		browser: "known",
+		available: ["billing", "tickets"],
 		as: "ana@example.com",
 		scopes: ["plan", "billing"],
 		can_connect: false,
@@ -1073,6 +1076,9 @@ describe("this browser", () => {
 					"You're signed in to PatchMon. Your billing needs one more step in this browser: continue to the PatchMon portal, and you come straight back to this page. PatchMon then remembers this browser for 180 days. On a shared computer, use a private window.",
 				),
 			).toBeInTheDocument();
+			expect(
+				screen.getByRole("heading", { name: "Show that it's you" }),
+			).not.toHaveFocus();
 			expect(screen.getAllByRole("button")).toEqual([
 				screen.getByRole("button", PROVE),
 			]);
@@ -1080,6 +1086,47 @@ describe("this browser", () => {
 			expectPartA();
 		},
 	);
+
+	it.each([
+		["unknown", "https://acme.cloud.example.invalid"],
+		["other_address", MAIN],
+	])(
+		"offers nothing for %s while billing is switched off",
+		async (browser, main_url) => {
+			accountLinkAPI.getStatus.mockResolvedValue({
+				data: unproven({ browser, main_url, available: ["tickets"] }),
+			});
+			renderPage();
+			await settle(accountLinkAPI.getStatus);
+			expectOnlyPartA();
+		},
+	);
+
+	it("says so when a refusal here stops a ticket on its way", async () => {
+		const client = renderPage();
+		await screen.findByText("Visa ending 4242");
+		const onAway = vi.fn();
+		sendDraft("d", {
+			content: { subject: "Agent stops", files: [] },
+			userId: "u1",
+			confirmOwner: async () => true,
+			send: (_form, { signal }) =>
+				new Promise((_resolve, reject) => {
+					signal.addEventListener("abort", () => reject(new Error("canceled")));
+				}),
+			onAway,
+		});
+		await waitFor(() => expect(readDraft("d").attempt).toBeTruthy());
+		refuse("browser_unknown");
+		await act(() =>
+			client.refetchQueries({
+				queryKey: ["license", "account-link", "u1", "billing"],
+			}),
+		);
+		await waitFor(() => expect(onAway).toHaveBeenCalledWith(true));
+		expect(readDraft("d").content.subject).toBe("Agent stops");
+		clearTicketDrafts();
+	});
 
 	it("starts Connect and comes back to Billing", async () => {
 		const url = `${PORTAL}/patchmon/sign-in?ctx=acme&state=state-1`;
@@ -1156,7 +1203,8 @@ describe("this browser", () => {
 				queryKey: ["license", "account-link", "u1", "billing"],
 			}),
 		);
-		expect(await screen.findByRole("heading", { name: title })).toBeVisible();
+		const heading = await screen.findByRole("heading", { name: title });
+		await waitFor(() => expect(heading).toHaveFocus());
 		expect(document.body.textContent).not.toMatch(personal);
 		await waitFor(() => expect(stored(client)).toEqual([]));
 		if (me.main_url) {
