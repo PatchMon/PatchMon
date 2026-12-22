@@ -62,6 +62,8 @@ import known from "../fixtures/browser-proof/status-known.json";
 import linkOff from "../fixtures/browser-proof/status-link-off.json";
 import otherAddress from "../fixtures/browser-proof/status-other-address.json";
 import unknown from "../fixtures/browser-proof/status-unknown.json";
+import joinedByCode from "../fixtures/first-ticket/status-linked.json";
+import notJoined from "../fixtures/first-ticket/status-none.json";
 import refusal from "../fixtures/portal-links/error-insufficient-scope.json";
 import answer from "../fixtures/portal-links/portal-link.json";
 import status from "../fixtures/portal-links/status.json";
@@ -331,6 +333,7 @@ describe("when it cannot be used", () => {
 		["an unknown browser", unknown],
 		["the customer's own domain", otherAddress],
 		["the link switched off", linkOff],
+		["joined with an emailed code", joinedByCode],
 	])("shows the plain links only: %s", async (_, data) => {
 		accountLinkAPI.getStatus.mockResolvedValue({ data });
 		show(SettingsBilling);
@@ -352,6 +355,31 @@ describe("when it cannot be used", () => {
 		expect(
 			screen.getAllByRole("link", { name: /^Open in portal/ }),
 		).toHaveLength(1);
+	});
+
+	it.each([
+		["the list", ""],
+		["a ticket", `?ticket=${REFERENCE}`],
+	])(
+		"keeps %s plain for somebody who joined with a code",
+		async (_, search) => {
+			accountLinkAPI.getStatus.mockResolvedValue({ data: joinedByCode });
+			show(SettingsSupport, { plan: "cloud_free", search });
+			await screen.findByText(
+				search ? "The agent on web01 is offline." : "Your tickets",
+			);
+			const links = await portalLinks();
+			expect(Object.keys(links).length).toBeGreaterThan(0);
+			expect(new Set(Object.values(links))).toEqual(new Set(["plain"]));
+			expect(window.open).not.toHaveBeenCalled();
+		},
+	);
+
+	it("keeps the buttons plain while somebody is joining with a code", async () => {
+		accountLinkAPI.getStatus.mockResolvedValue({ data: notJoined });
+		show(SettingsSupport, { plan: "cloud_free" });
+		expect(await click(await link(/^Raise a request/))).toBe(true);
+		expect(window.open).not.toHaveBeenCalled();
 	});
 
 	it("needs the permission behind the page it opens", async () => {

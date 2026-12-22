@@ -614,6 +614,7 @@ It works only when all of these are true. Otherwise the same button opens the po
 
 - Your PatchMon account is connected, and PatchMon knows this browser: see [Once in each browser](#once-in-each-browser). At your own domain the buttons open the portal as usual.
 - You connected after this was switched on. If you were connected before, nothing asks you to do it again: it starts the next time you press **Connect** or **Continue to the portal**, or sign in to PatchMon with **Continue with your PatchMon account**.
+- You connected through the portal. If you [joined with a code](#joining-with-a-code), the buttons open the portal as usual until you connect or sign in through it.
 - You have `can_manage_billing` for billing, packs and support plans, or `can_use_support` for requests and tickets. Billing, packs and support plans also need the Primary or Billing role in the portal.
 - The portal answers within a few seconds, and you have not pressed these buttons many times in a short while.
 
