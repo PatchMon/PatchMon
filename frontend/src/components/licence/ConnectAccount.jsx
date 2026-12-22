@@ -8,6 +8,7 @@ const ConnectAccount = ({
 	returnPath = BILLING_PATH,
 	purpose = "this page can show your plan, payment method and invoices",
 	text,
+	label = "Connect",
 }) => {
 	const connect = useAccountConnect(returnPath);
 	const mayLeave = useLeaveUnsent();
@@ -31,7 +32,7 @@ const ConnectAccount = ({
 				{connect.isPending && (
 					<RefreshCw className="h-4 w-4 animate-spin" aria-hidden="true" />
 				)}
-				Connect
+				{label}
 			</button>
 		</>
 	);

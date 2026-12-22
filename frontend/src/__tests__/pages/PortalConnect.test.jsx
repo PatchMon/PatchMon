@@ -94,7 +94,7 @@ describe("coming back from Connect", () => {
 		);
 		arrive(CONNECT_ASSERTION);
 		expect(screen.getByRole("heading")).toHaveTextContent(
-			"Connecting your account",
+			"Checking your PatchMon account",
 		);
 		expect(mocks.complete).toHaveBeenCalledTimes(1);
 		expect(mocks.complete).toHaveBeenCalledWith(CONNECT_ASSERTION);
@@ -211,7 +211,7 @@ describe("coming back from Connect", () => {
 		arrive(CONNECT_ASSERTION);
 		expect(await screen.findByRole("alert")).toHaveTextContent(text);
 		expect(screen.getByRole("heading")).toHaveTextContent(
-			"Your account was not connected",
+			"Your PatchMon account could not be confirmed",
 		);
 		fireEvent.click(screen.getByRole("link", { name: "Back to Billing" }));
 		expect(await screen.findByText("page:billing")).toBeInTheDocument();

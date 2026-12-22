@@ -5,7 +5,12 @@ import { useToast } from "../../contexts/ToastContext";
 import { useDeadline } from "../../hooks/useDeadline";
 import { useTicketSend } from "../../hooks/useTicketSend";
 import { supportTicketQuery } from "../../queries/pageQueries";
-import { isTransferBusy, retryWaitMs } from "../../utils/accountLink";
+import {
+	errorCode,
+	isBrowserCode,
+	isTransferBusy,
+	retryWaitMs,
+} from "../../utils/accountLink";
 import { formatDate, supportTicketsAPI } from "../../utils/api";
 import { ACCOUNT_LINK_QUERY_KEY } from "../../utils/license";
 import { saveBlob } from "../../utils/saveBlob";
@@ -24,7 +29,7 @@ import { BackToTickets, ViewHeading } from "./TicketViewParts";
 
 const EMPTY = { body: "", files: [] };
 
-const Attachment = ({ reference, attachment }) => {
+const Attachment = ({ reference, attachment, browserLost }) => {
 	const [state, setState] = useState("idle");
 	const [waitUntil, setWaitUntil] = useState(0);
 	const waitMs = useDeadline(waitUntil);
@@ -42,7 +47,10 @@ const Attachment = ({ reference, attachment }) => {
 			saveBlob(data, name);
 			setState("idle");
 		} catch (error) {
-			if (isTransferBusy(error)) {
+			if (isBrowserCode(errorCode(error))) {
+				setState("idle");
+				browserLost(errorCode(error));
+			} else if (isTransferBusy(error)) {
 				setWaitUntil(Date.now() + retryWaitMs(error));
 				setState("busy");
 			} else {
@@ -99,7 +107,7 @@ const senderName = ({ from, author }) => {
 	return author || (from === "support" ? "PatchMon support" : "Unknown");
 };
 
-const Message = ({ reference, message }) => (
+const Message = ({ reference, message, browserLost }) => (
 	<li className="rounded-lg border border-secondary-200 p-3 sm:p-4 dark:border-secondary-600">
 		<div className="flex flex-wrap items-center gap-2 text-sm">
 			<span className="font-medium text-secondary-900 dark:text-white">
@@ -130,6 +138,7 @@ const Message = ({ reference, message }) => (
 						key={attachment.id}
 						reference={reference}
 						attachment={attachment}
+						browserLost={browserLost}
 					/>
 				))}
 			</ul>
@@ -230,6 +239,7 @@ const Loaded = ({
 		userChanged: () => link.userChanged(),
 		confirmOwner: link.confirmOwner,
 		recheck: link.recheck,
+		browserLost: link.browserLost,
 		refresh,
 		onSent: ({ message }) => {
 			toast.success("Reply sent");
@@ -265,7 +275,12 @@ const Loaded = ({
 			{messages?.length > 0 && (
 				<ol className="flex flex-col gap-3" aria-label="Messages">
 					{messages.map((message) => (
-						<Message key={message.id} reference={reference} message={message} />
+						<Message
+							key={message.id}
+							reference={reference}
+							message={message}
+							browserLost={link.browserLost}
+						/>
 					))}
 				</ol>
 			)}

@@ -89,6 +89,8 @@ const status = ({ me, server, ...rest } = {}) => ({
 	server: { status: "active", company: null, ...server },
 	me: {
 		status: "linked",
+		browser: "known",
+		available: ["billing", "tickets"],
 		as: "ana@example.com",
 		scopes: ["plan", "tickets"],
 		can_connect: false,
@@ -1878,5 +1880,219 @@ describe("new ticket", () => {
 		fireEvent.click(screen.getByRole("link", { name: "All tickets" }));
 		fireEvent.click(await screen.findByRole("link", { name: "New ticket" }));
 		expect(await screen.findByLabelText("Description")).toHaveValue("At night");
+	});
+});
+
+describe("this browser", () => {
+	const MAIN = "https://acme.cloud.example.invalid";
+	const PROVE = { name: "Continue to the portal" };
+	const unproven = (me) => ({
+		data: status({ me: { browser: "unknown", as: null, scopes: [], ...me } }),
+	});
+	const elsewhere = unproven({ browser: "other_address", main_url: MAIN });
+	const refusal = (code = "browser_unknown") => httpError(403, code);
+	const press = (name) => fireEvent.click(screen.getByRole("button", { name }));
+	const expectNothingPersonal = (client) => {
+		expect(document.body.textContent.replace(place(), "")).not.toMatch(
+			/Agent stops|T-2652|ana@example/,
+		);
+		expect(
+			client
+				.getQueryCache()
+				.getAll()
+				.filter(
+					({ queryKey, state }) =>
+						["tickets", "ticket"].includes(queryKey[3]) && state.data,
+				),
+		).toEqual([]);
+		expect(
+			JSON.stringify(
+				client
+					.getQueryCache()
+					.getAll()
+					.map(({ queryKey }) => queryKey),
+			),
+		).not.toMatch(/ana@example/);
+	};
+	const type = async (name, value) =>
+		fireEvent.change(await screen.findByRole("textbox", { name }), {
+			target: { value },
+		});
+
+	it.each(["", "?new=1", "?ticket=T-2652-0007"])(
+		"asks for the portal at %j and reads no tickets",
+		async (search) => {
+			accountLinkAPI.getStatus.mockResolvedValue(unproven());
+			accountLinkAPI.cloudStart.mockRejectedValue(httpError(409, "copied"));
+			renderPage(search);
+			expect(
+				await screen.findByText(
+					"You're signed in to PatchMon. Your tickets need one more step in this browser: continue to the PatchMon portal, and you come straight back to this page. PatchMon then remembers this browser for 180 days. On a shared computer, use a private window.",
+				),
+			).toBeInTheDocument();
+			await expectToday();
+			expect(screen.queryByRole("textbox")).toBeNull();
+			expect(supportTicketsAPI.list).not.toHaveBeenCalled();
+			expect(supportTicketsAPI.get).not.toHaveBeenCalled();
+			press(PROVE.name);
+			await waitFor(() =>
+				expect(accountLinkAPI.cloudStart).toHaveBeenCalledWith(
+					"/settings/support",
+					null,
+				),
+			);
+		},
+	);
+
+	it("leads to Support at the main address", async () => {
+		accountLinkAPI.getStatus.mockResolvedValue(elsewhere);
+		renderPage();
+		expect(
+			await screen.findByRole("link", { name: /^Open Support there/ }),
+		).toHaveAttribute("href", `${MAIN}/settings/support`);
+		expect(
+			screen.getByText(
+				"Your tickets open only at this workspace's main address, acme.cloud.example.invalid. You may have to sign in there.",
+			),
+		).toBeInTheDocument();
+		await expectToday();
+	});
+
+	it("still offers the portal buttons for a plan without support", async () => {
+		accountLinkAPI.getStatus.mockResolvedValue(unproven());
+		supportTicketsAPI.getCover.mockResolvedValue(
+			ok(cover({ included: false })),
+		);
+		renderPage();
+		expect(await screen.findByTestId("support-locked")).toBeInTheDocument();
+		expect(screen.getByRole("button", PROVE)).toBeInTheDocument();
+	});
+
+	it("looks as it does without tickets while they are switched off, and keeps the text", async () => {
+		const client = renderPage("?ticket=T-2652-0007");
+		await type("Reply", "Still broken");
+		accountLinkAPI.getStatus.mockResolvedValue(
+			unproven({ available: ["billing"] }),
+		);
+		await act(() => client.refetchQueries({ queryKey: ["license"] }));
+		await expectToday();
+		expect(
+			await screen.findByRole("region", { name: /^Your reply/ }),
+		).toBeInTheDocument();
+		expect(screen.queryByRole("textbox")).toBeNull();
+		expect(screen.queryByText(/Show that it's you|main address/)).toBeNull();
+		expect(document.body.textContent).not.toMatch(/Agent stops|ana@example/);
+	});
+
+	it("drops the list after a 403, and asks once", async () => {
+		const client = renderPage();
+		await screen.findByRole("table");
+		supportTicketsAPI.list.mockClear();
+		supportTicketsAPI.list.mockRejectedValue(refusal());
+		await act(() =>
+			client.refetchQueries({
+				queryKey: ["license", "account-link", "u1", "tickets"],
+			}),
+		);
+		expect(await screen.findByRole("button", PROVE)).toBeInTheDocument();
+		expect(
+			screen.getByRole("heading", { name: "Show that it's you" }),
+		).toHaveFocus();
+		await act(() => new Promise((r) => setTimeout(r, 200)));
+		expect(supportTicketsAPI.list).toHaveBeenCalledTimes(1);
+		expect(accountLinkAPI.getStatus).toHaveBeenCalledTimes(2);
+		expectNothingPersonal(client);
+	});
+
+	it("drops an open ticket when a download is refused", async () => {
+		supportTicketsAPI.get.mockResolvedValue(ok(ticketAnswer));
+		supportTicketsAPI.download.mockRejectedValue(refusal("other_address"));
+		const client = renderPage("?ticket=T-2652-0007");
+		await screen.findByRole("button", { name: "Download log.txt" });
+		accountLinkAPI.getStatus.mockResolvedValue(elsewhere);
+		press("Download log.txt");
+		expect(
+			await screen.findByRole("link", { name: /^Open Support there/ }),
+		).toBeInTheDocument();
+		expect(document.body.textContent).not.toMatch(/web01|log\.txt/);
+		expectNothingPersonal(client);
+		expect(mocks.save).not.toHaveBeenCalled();
+	});
+
+	it.each([
+		["the reply is refused", () => {}],
+		[
+			"the check before it finds the browser unknown",
+			() => accountLinkAPI.getStatus.mockResolvedValue(unproven()),
+		],
+	])("keeps the text of a reply when %s", async (_name, prepare) => {
+		supportTicketsAPI.reply.mockImplementation(() => {
+			accountLinkAPI.getStatus.mockResolvedValue(unproven());
+			return Promise.reject(refusal());
+		});
+		const client = renderPage("?ticket=T-2652-0007");
+		await type("Reply", "Still broken");
+		prepare();
+		press("Send reply");
+		const box = await screen.findByRole("region", { name: /^Your reply/ });
+		expect(screen.getByRole("button", PROVE)).toBeInTheDocument();
+		expect(screen.queryByRole("textbox")).toBeNull();
+		expect(document.body.textContent).not.toMatch(/Agent stops|ana@example/);
+		expect(box).toHaveTextContent(
+			"It was not sent. Copy the text before you continue to the portal, so that you can paste it when you come back.",
+		);
+		mocks.copy.mockResolvedValue(true);
+		fireEvent.click(within(box).getByRole("button", { name: "Copy text" }));
+		await waitFor(() =>
+			expect(mocks.copy).toHaveBeenCalledWith("Still broken"),
+		);
+		mocks.confirm.mockResolvedValue(false);
+		press(PROVE.name);
+		await waitFor(() => expect(mocks.confirm).toHaveBeenCalled());
+		expect(accountLinkAPI.cloudStart).not.toHaveBeenCalled();
+
+		accountLinkAPI.getStatus.mockResolvedValue({ data: status() });
+		await act(() => client.refetchQueries({ queryKey: ["license"] }));
+		expect(await screen.findByRole("textbox", { name: "Reply" })).toHaveValue(
+			"Still broken",
+		);
+	});
+
+	it("shows the text to nobody else", async () => {
+		const client = renderPage("?new=1");
+		await type("Subject", "Private subject");
+		fetchProfile.mockResolvedValue({ id: "u2" });
+		accountLinkAPI.getStatus.mockResolvedValue(unproven());
+		await act(() => client.refetchQueries({ queryKey: ["license"] }));
+		expect(await screen.findByRole("button", PROVE)).toBeInTheDocument();
+		await settle();
+		expect(screen.queryByRole("region", { name: "Your ticket" })).toBeNull();
+		expect(document.body.innerHTML).not.toMatch(/Private/);
+	});
+
+	it("stops an upload, and says it may have been sent", async () => {
+		supportTicketsAPI.create.mockImplementation(
+			(_form, { signal }) =>
+				new Promise((_resolve, reject) => {
+					signal.addEventListener("abort", () => reject(new Error("canceled")));
+				}),
+		);
+		const client = renderPage("?new=1");
+		await type("Subject", "Agent stops");
+		await type("Description", "At night");
+		press("Send ticket");
+		await waitFor(() => expect(supportTicketsAPI.create).toHaveBeenCalled());
+		accountLinkAPI.getStatus.mockResolvedValue(unproven());
+		await act(() =>
+			client.refetchQueries({
+				queryKey: ["license", "account-link", "u1", "status"],
+			}),
+		);
+		const { signal } = supportTicketsAPI.create.mock.calls[0][1];
+		await waitFor(() => expect(signal.aborted).toBe(true));
+		expect(
+			await screen.findByRole("region", { name: "Your ticket" }),
+		).toHaveTextContent("It may have been sent already.");
+		expect(supportTicketsAPI.create).toHaveBeenCalledTimes(1);
 	});
 });

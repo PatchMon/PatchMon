@@ -1,4 +1,8 @@
-import { ageOnArrival, billingRefusal } from "../utils/accountLink";
+import {
+	ageOnArrival,
+	billingRefusal,
+	browserView,
+} from "../utils/accountLink";
 import {
 	accountLinkAPI,
 	adminUsersAPI,
@@ -45,6 +49,8 @@ export const licenseSupportQuery = {
 export const accountLinkStatusQuery = (userId) => ({
 	queryKey: [...ACCOUNT_LINK_QUERY_KEY, userId, "status"],
 	queryFn: () => accountLinkAPI.getStatus().then((res) => res.data),
+	// Read again on every return to the tab, because another tab may have settled it.
+	staleTime: (query) => (browserView(query.state.data?.me) ? 0 : 60 * 1000),
 	retry: false,
 });
 

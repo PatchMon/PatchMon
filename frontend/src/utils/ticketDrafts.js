@@ -2,6 +2,7 @@
 const drafts = new Map();
 const listeners = new Set();
 const NONE = Object.freeze({});
+export const BROWSER_LOST = "browser_lost";
 let generation = 0;
 let version = 0;
 
@@ -57,8 +58,8 @@ export const subscribeDrafts = (listener) => {
 };
 
 // The drafts stay for the person who wrote them.
-export const stopSends = () => {
-	for (const { abort } of [...drafts.values()]) abort?.abort();
+export const stopSends = (reason) => {
+	for (const { abort } of [...drafts.values()]) abort?.abort(reason);
 };
 
 export const clearTicketDrafts = () => {

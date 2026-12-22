@@ -77,6 +77,7 @@ const server = (config) => {
 			server: { status: "active" },
 			me: {
 				status: "linked",
+				browser: "known",
 				as: person.as,
 				scopes: ["plan", "tickets"],
 				can_connect: false,
