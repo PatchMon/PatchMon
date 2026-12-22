@@ -132,8 +132,8 @@ func TestAnotherContactIsNeverMarkedAfterAFailedExchange(t *testing.T) {
 	}
 }
 
-func TestAnEndedSessionIsNeverMarked(t *testing.T) {
-	for _, cause := range []error{store.ErrAccountLinkSession, store.ErrAccountLinkUserChanged} {
+func TestConnectMarksNothingWhenTheNewLinkIsNotSaved(t *testing.T) {
+	for _, cause := range []error{store.ErrAccountLinkSession, store.ErrAccountLinkUserChanged, store.ErrAccountLinkChanged, errors.New("no database")} {
 		f, _ := newScopeFixture(t)
 		f.edit(f.a, func(c *memContext) { c.saveErr = cause })
 		if proof, err := f.s.Connect(f.a, portalScopeRequest(testContact), ""); proof != "" || !errors.Is(err, cause) {
@@ -277,4 +277,23 @@ func TestALinkSwitchedOffAtThePortalIsNotAskedAgain(t *testing.T) {
 	if reason, err := f.s.Unavailable(f.a); reason != ReasonPortalOff || err != nil {
 		t.Errorf("reason %q, %v", reason, err)
 	}
+}
+
+func TestASignInWhoseNewLinkIsNotSaved(t *testing.T) {
+	f, first := newScopeFixture(t)
+	cookie, _, err := f.s.ProveAtSignIn(f.a, "u1", testContact, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.edit(f.a, func(c *memContext) { c.saveErr = errors.New("no database") })
+	if err := f.s.Link(f.a, portalScopeRequest(testContact)); !errors.Is(err, errNotSaved) {
+		t.Fatal(err)
+	}
+	f.edit(f.a, func(c *memContext) { c.saveErr = nil; c.links["u1"].AccessExpiresAt = time.Time{} })
+	if _, err := f.s.Billing(f.a, f.who(f.a, "u1"), 1); !errors.Is(err, ErrReconnect) {
+		t.Errorf("the ended grant: %v", err)
+	}
+	f.connect(f.a, "u1", testContact, "")
+	f.wantBrowser("this sign-in", f.a, "u1", cookie, true)
+	f.wantBrowser("the first browser", f.a, "u1", first, true)
 }

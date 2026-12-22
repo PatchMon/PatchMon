@@ -197,7 +197,7 @@ func (s *Service) Connect(ctx context.Context, req LinkRequest, cookie string) (
 	if err == nil {
 		return s.proveBrowser(ctx, req.UserID, req.Contact, key)
 	}
-	if l == nil || personRefused(err) {
+	if l == nil || linkLost(err) {
 		return "", err
 	}
 	// Nobody pressed Connect for the portal link scope, so failing to get it is no reason to refuse a browser.
@@ -220,9 +220,9 @@ func (s *Service) markBrowser(ctx context.Context, req LinkRequest, l *store.Acc
 	return proof, err
 }
 
-// personRefused is true when the failure may mean that this person, or this session, has lost access.
-func personRefused(err error) bool {
-	return hasCode(err, codeAccessDenied) || hasCode(err, codeInvalidGrant) || errors.Is(err, store.ErrAccountLinkSession) || errors.Is(err, store.ErrAccountLinkUserChanged)
+// linkLost is true when the failure may mean that this person or session has lost access, or that the exchange has ended the link.
+func linkLost(err error) bool {
+	return hasCode(err, codeAccessDenied) || hasCode(err, codeInvalidGrant) || errors.Is(err, errNotSaved)
 }
 
 func portalAway(err error) bool {

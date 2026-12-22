@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -361,11 +362,14 @@ func (s *Service) link(ctx context.Context, req LinkRequest, asked bool) (browse
 	if err != nil {
 		s.revokeGrant(ctx, srv, req.UserID, a.RefreshToken)
 		s.recordRefusal(ctx, audit, notSavedReason(err))
-		return "", err
+		return "", fmt.Errorf("%w: %w", errNotSaved, err)
 	}
 	s.keepDeclined(ctx, a.GrantID, scopes, tokens.Scopes)
 	return browserKey, nil
 }
+
+// errNotSaved means the portal made a new grant, which ended the one before it, and PatchMon could not keep it.
+var errNotSaved = errors.New("account link: the new link was not saved")
 
 func notSavedReason(err error) string {
 	switch {
