@@ -66,6 +66,19 @@ func newWeb(t *testing.T) *web {
 	return w
 }
 
+// remember makes req come from a browser that is known for its user.
+func (w *web) remember(req *http.Request) {
+	user := req.Header.Get("X-User")
+	if user == "" {
+		user = "u1"
+	}
+	ctx := w.A
+	if req.Header.Get("X-Context") == accountlink.TestHostB {
+		ctx = w.B
+	}
+	req.AddCookie(w.Proof(ctx, user))
+}
+
 func (w *web) serve(h *handler.AccountLinkHandler) {
 	r := chi.NewRouter()
 	r.Use(middleware.Recovery(slog.New(slog.NewTextHandler(w.logs, nil))))
@@ -106,6 +119,7 @@ func (w *web) send(host, path, contentType string, body io.Reader, key string) (
 	req.Header.Set("X-Context", host)
 	req.Header.Set("Idempotency-Key", key)
 	req.Header.Set("X-Expected-User", "u1")
+	w.remember(req)
 	resp, err := w.srv.Client().Do(req)
 	if err != nil {
 		return answer{}, err
@@ -373,6 +387,7 @@ func (w *web) stalledAs(host, user string) (cancel func(), done chan answer) {
 	done = make(chan answer, 1)
 	go func() {
 		a := answer{}
+		w.remember(req)
 		if resp, err := w.srv.Client().Do(req); err == nil {
 			b, _ := io.ReadAll(resp.Body)
 			_ = resp.Body.Close()
@@ -470,6 +485,7 @@ func (w *web) download(path string) (*http.Response, []byte, error) {
 		w.t.Fatal(err)
 	}
 	req.Header.Set("X-Context", accountlink.TestHostA)
+	w.remember(req)
 	resp, err := w.srv.Client().Do(req)
 	if err != nil {
 		return nil, nil, err
@@ -667,6 +683,7 @@ func TestARefusedStalledUploadIsAnsweredSoon(t *testing.T) {
 	req.Header.Set("X-Context", accountlink.TestHostA)
 	req.Header.Set("X-Expected-User", "somebody-else")
 	start := time.Now()
+	w.remember(req)
 	resp, err := w.srv.Client().Do(req)
 	if err != nil {
 		t.Fatalf("%v after %v", err, time.Since(start))
@@ -744,6 +761,7 @@ func TestStalledDownloads(t *testing.T) {
 			t.Fatal(err)
 		}
 		req.Header.Set("X-Context", accountlink.TestHostA)
+		w.remember(req)
 		resp, err := w.srv.Client().Do(req)
 		if err != nil {
 			t.Fatal(err)

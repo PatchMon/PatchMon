@@ -17,6 +17,7 @@ const (
 	eventUserLinked      = "account_link_user_linked"
 	eventUserUnlinked    = "account_link_user_unlinked"
 	eventBillingViewed   = "account_link_billing_viewed"
+	eventBrowserProved   = "account_link_browser_proved"
 
 	EventUserRefused = "account_link_user_refused"
 )

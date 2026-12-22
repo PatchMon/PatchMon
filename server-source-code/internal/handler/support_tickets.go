@@ -59,7 +59,7 @@ func (h *AccountLinkHandler) Tickets(w http.ResponseWriter, r *http.Request) {
 		linkError(w, http.StatusBadRequest, "invalid_request", "Invalid request")
 		return
 	}
-	if !h.supportReady(w, r) {
+	if !h.knownBrowser(w, r, h.supportFailed) || !h.supportReady(w, r) {
 		return
 	}
 	userID, _ := ctx.Value(middleware.UserIDKey).(string)
@@ -79,7 +79,7 @@ func (h *AccountLinkHandler) Ticket(w http.ResponseWriter, r *http.Request) {
 		refuseSupport(w, "not_found")
 		return
 	}
-	if !h.supportReady(w, r) {
+	if !h.knownBrowser(w, r, h.supportFailed) || !h.supportReady(w, r) {
 		return
 	}
 	userID, _ := ctx.Value(middleware.UserIDKey).(string)
@@ -169,7 +169,7 @@ func (h *AccountLinkHandler) upload(w http.ResponseWriter, r *http.Request, send
 		linkError(w, http.StatusBadRequest, "invalid_request", "Idempotency-Key must be a UUID")
 		return
 	}
-	if !h.supportReady(w, r) {
+	if !h.knownBrowser(w, r, h.supportFailed) || !h.supportReady(w, r) {
 		return
 	}
 	t, err := h.links.BeginTransfer(r.Context(), h.actor(r).UserID, func() { _ = rc.SetReadDeadline(time.Unix(1, 0)) })
@@ -202,7 +202,7 @@ func (h *AccountLinkHandler) TicketAttachment(w http.ResponseWriter, r *http.Req
 		refuseSupport(w, "not_found")
 		return
 	}
-	if !h.supportReady(w, r) {
+	if !h.knownBrowser(w, r, h.supportFailed) || !h.supportReady(w, r) {
 		return
 	}
 	rc := http.NewResponseController(w)

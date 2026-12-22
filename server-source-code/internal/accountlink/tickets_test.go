@@ -118,11 +118,11 @@ func TestScopesFollowPermissionsAndTheOfferedList(t *testing.T) {
 			if need, err := f.s.NeedsLink(f.a, "u1", tc.uses); err != nil || need != tc.offer {
 				t.Errorf("needs link %v, %v", need, err)
 			}
-			st, err := f.s.Status(f.a, Viewer{UserID: "u1", Uses: tc.uses})
+			st, err := f.status(f.a, Viewer{UserID: "u1", Uses: tc.uses})
 			if err != nil || st.Me.CanConnect != tc.offer {
 				t.Errorf("can_connect %v, %v", st.Me.CanConnect, err)
 			}
-			err = f.s.Link(f.a, LinkRequest{UserID: "u1", Uses: tc.uses, SessionID: "s", Assertion: "jwt"})
+			err = f.s.Link(f.a, LinkRequest{UserID: "u1", Contact: testContact, Uses: tc.uses, SessionID: "s", Assertion: "jwt"})
 			if !tc.offer {
 				if err == nil || f.portal.Count("/oauth/token") != 0 {
 					t.Errorf("exchanged for nothing: %v", err)
@@ -146,10 +146,10 @@ func TestAnOldLinkNeedsConnectForTickets(t *testing.T) {
 	f.advance(metaFresh)
 	f.s.portalMeta(f.a)
 	waitFor(t, func() bool {
-		st, err := f.s.Status(f.a, Viewer{UserID: "u1", Uses: bothUses})
+		st, err := f.status(f.a, Viewer{UserID: "u1", Uses: bothUses})
 		return err == nil && st.Me.CanConnect
 	})
-	if st, _ := f.s.Status(f.a, Viewer{UserID: "u1", Uses: Uses{Billing: true}}); st.Me.CanConnect {
+	if st, _ := f.status(f.a, Viewer{UserID: "u1", Uses: Uses{Billing: true}}); st.Me.CanConnect {
 		t.Error("a billing user was asked to connect for tickets")
 	}
 	if _, err := f.s.Tickets(f.a, "u1", TicketQuery{}); !errors.Is(err, ErrNeedsScope) || f.portal.Count("/tickets") != 0 {
@@ -166,10 +166,10 @@ func TestAnOldLinkNeedsConnectForTickets(t *testing.T) {
 
 func TestOnePermissionNeverReachesTheOther(t *testing.T) {
 	f := newTicketFixture(t)
-	if err := f.s.Link(f.a, LinkRequest{UserID: "sup", Uses: Uses{Support: true}, Assertion: "jwt"}); err != nil {
+	if err := f.s.Link(f.a, LinkRequest{UserID: "sup", Contact: testContact, Uses: Uses{Support: true}, Assertion: "jwt"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.s.Link(f.a, LinkRequest{UserID: "bill", Uses: Uses{Billing: true}, Assertion: "jwt"}); err != nil {
+	if err := f.s.Link(f.a, LinkRequest{UserID: "bill", Contact: testContact, Uses: Uses{Billing: true}, Assertion: "jwt"}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.s.Billing(f.a, "sup", 1); !errors.Is(err, ErrNeedsScope) {
@@ -345,12 +345,12 @@ func TestLosingPermissions(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, uses := range map[string]Uses{"support gone": {Billing: true}, "billing gone": {Support: true}} {
-		st, err := f.s.Status(f.a, Viewer{UserID: "u1", Uses: uses})
+		st, err := f.status(f.a, Viewer{UserID: "u1", Uses: uses})
 		if err != nil || st.Me.Status != store.AccountLinkLinked || st.Me.CanConnect || f.row(f.a, "u1") == nil {
 			t.Errorf("%s: %+v, %v", name, st.Me, err)
 		}
 	}
-	st, err := f.s.Status(f.a, Viewer{UserID: "u1"})
+	st, err := f.status(f.a, Viewer{UserID: "u1"})
 	if err != nil || st.Me.Status != store.AccountLinkNone || st.Me.CanConnect || f.row(f.a, "u1") != nil {
 		t.Errorf("both gone: %+v, %v", st.Me, err)
 	}
@@ -423,7 +423,7 @@ func TestMissingScopesInStatus(t *testing.T) {
 				f.portal.GrantScope(strings.Join(tc.held, " "))
 				f.link(f.a, "u1")
 			}
-			st, err := f.s.Status(f.a, Viewer{UserID: "u1", Uses: tc.uses})
+			st, err := f.status(f.a, Viewer{UserID: "u1", Uses: tc.uses})
 			if err != nil || asJSON(t, st.Me.Missing) != tc.want || st.Me.CanConnect != (tc.want != `[]`) {
 				t.Errorf("missing %s, can_connect %v, %v", asJSON(t, st.Me.Missing), st.Me.CanConnect, err)
 			}
@@ -434,11 +434,11 @@ func TestMissingScopesInStatus(t *testing.T) {
 	f.portal.EndGrants()
 	f.advance(2 * time.Minute)
 	_, _ = f.s.Tickets(f.a, "u1", TicketQuery{})
-	if st, _ := f.s.Status(f.a, Viewer{UserID: "u1", Uses: bothUses}); st.Me.Status != store.AccountLinkReconnect || asJSON(t, st.Me.Missing) != `["billing","tickets"]` {
+	if st, _ := f.status(f.a, Viewer{UserID: "u1", Uses: bothUses}); st.Me.Status != store.AccountLinkReconnect || asJSON(t, st.Me.Missing) != `["billing","tickets"]` {
 		t.Errorf("ended link: %+v", st.Me)
 	}
 	f.s.cfg.WeakKey = "short"
-	if st, _ := f.s.Status(f.a, Viewer{UserID: "u1", Uses: bothUses}); asJSON(t, st.Me.Missing) != `[]` || st.Me.CanConnect {
+	if st, _ := f.status(f.a, Viewer{UserID: "u1", Uses: bothUses}); asJSON(t, st.Me.Missing) != `[]` || st.Me.CanConnect {
 		t.Errorf("unavailable: %+v", st.Me)
 	}
 }
@@ -452,7 +452,7 @@ func TestConnectingAgainReplacesTheGrant(t *testing.T) {
 	f.s.portalMeta(f.a)
 	var st Status
 	waitFor(t, func() bool {
-		st, _ = f.s.Status(f.a, Viewer{UserID: "u1", Uses: bothUses})
+		st, _ = f.status(f.a, Viewer{UserID: "u1", Uses: bothUses})
 		return st.Me.CanConnect
 	})
 	if st.Me.Status != store.AccountLinkLinked || asJSON(t, st.Me.Missing) != `["tickets"]` || f.portal.Ended(old) {
@@ -462,17 +462,17 @@ func TestConnectingAgainReplacesTheGrant(t *testing.T) {
 	if !f.portal.Ended(old) || f.portal.LiveGrants() != 1 || f.row(f.a, "u1").GrantID == old {
 		t.Errorf("old grant ended %v, live grants %d", f.portal.Ended(old), f.portal.LiveGrants())
 	}
-	if st, _ = f.s.Status(f.a, Viewer{UserID: "u1", Uses: bothUses}); st.Me.CanConnect || len(st.Me.Missing) != 0 {
+	if st, _ = f.status(f.a, Viewer{UserID: "u1", Uses: bothUses}); st.Me.CanConnect || len(st.Me.Missing) != 0 {
 		t.Errorf("after: %+v", st.Me)
 	}
 }
 
 func TestGainingBillingLater(t *testing.T) {
 	f := newTicketFixture(t)
-	if err := f.s.Link(f.a, LinkRequest{UserID: "u1", Uses: Uses{Support: true}, Assertion: "jwt"}); err != nil {
+	if err := f.s.Link(f.a, LinkRequest{UserID: "u1", Contact: testContact, Uses: Uses{Support: true}, Assertion: "jwt"}); err != nil {
 		t.Fatal(err)
 	}
-	st, err := f.s.Status(f.a, Viewer{UserID: "u1", Uses: bothUses})
+	st, err := f.status(f.a, Viewer{UserID: "u1", Uses: bothUses})
 	if err != nil || !st.Me.CanConnect || asJSON(t, st.Me.Missing) != `["billing"]` {
 		t.Errorf("%+v, %v", st.Me, err)
 	}

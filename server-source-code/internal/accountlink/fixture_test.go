@@ -146,16 +146,20 @@ func (m *memStore) Link(ctx context.Context, userID string) (out *store.AccountL
 	return
 }
 
-func (m *memStore) SaveLink(ctx context.Context, l store.AccountLinkUser, _ store.AccountLinkExpect, audit store.AuditEntry) error {
-	return m.with(ctx, func(c *memContext) error {
+func (m *memStore) SaveLink(ctx context.Context, l store.AccountLinkUser, _ store.AccountLinkExpect, audit store.AuditEntry) (key string, err error) {
+	err = m.with(ctx, func(c *memContext) error {
 		if c.saveErr != nil {
 			return c.saveErr
 		}
-		l.Status = store.AccountLinkLinked
+		if old := c.links[l.UserID]; old != nil && old.ContactSubject != "" && old.ContactSubject == l.ContactSubject {
+			l.BrowserKey = old.BrowserKey
+		}
+		l.Status, key = store.AccountLinkLinked, l.BrowserKey
 		c.links[l.UserID] = &l
 		c.audits = append(c.audits, audit)
 		return nil
 	})
+	return
 }
 
 func (m *memStore) SaveRefresh(ctx context.Context, userID, grantID, sent string, t store.AccountLinkTokens) (ok bool, err error) {
@@ -324,9 +328,30 @@ func (f *fixture) process(rdb *redis.Client) *Service {
 		f.st, f.lic, f.st, testEnc(f.t, strings.Repeat("k", 40)), &hostctx.RedisResolver{Default: rdb}, nil)
 }
 
+const testContact = "contact:1"
+
+// proof is the cookie of a browser that is known for the user's link, or "" without one.
+func (f *fixture) proof(ctx context.Context, userID string) string {
+	f.t.Helper()
+	l := f.row(ctx, userID)
+	if l == nil {
+		return ""
+	}
+	v, err := f.s.proveBrowser(ctx, userID, l.ContactSubject, l.BrowserKey)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return v
+}
+
+func (f *fixture) status(ctx context.Context, v Viewer) (Status, error) {
+	v.Browser = f.proof(ctx, v.UserID)
+	return f.s.Status(ctx, v)
+}
+
 func (f *fixture) link(ctx context.Context, userID string) {
 	f.t.Helper()
-	if err := f.s.Link(ctx, LinkRequest{UserID: userID, Uses: bothUses, SessionID: "s", Email: "u@example.com", Assertion: "jwt"}); err != nil {
+	if err := f.s.Link(ctx, LinkRequest{UserID: userID, Uses: bothUses, SessionID: "s", Email: "u@example.com", Contact: testContact, Assertion: "jwt"}); err != nil {
 		f.t.Fatalf("link: %v", err)
 	}
 }

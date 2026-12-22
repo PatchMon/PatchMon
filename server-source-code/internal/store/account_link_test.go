@@ -70,8 +70,13 @@ func (f *linkFixture) register(clientID string) {
 }
 
 func (f *linkFixture) save(refresh string) error {
+	_, err := f.saveAs("contact:1", "k-"+refresh, refresh)
+	return err
+}
+
+func (f *linkFixture) saveAs(contact, key, refresh string) (string, error) {
 	return f.links.SaveLink(context.Background(), AccountLinkUser{
-		UserID: f.user.ID, ClientID: "pml_one", GrantID: "gr_1", ContactEmail: "ana@example.com",
+		UserID: f.user.ID, ClientID: "pml_one", GrantID: "gr_1", ContactEmail: "ana@example.com", ContactSubject: contact, BrowserKey: key,
 		AccountLinkTokens: AccountLinkTokens{Scopes: []string{"plan", "billing"}, AccessTokenEnc: "a", AccessExpiresAt: time.Now().Add(10 * time.Minute), RefreshTokenEnc: refresh, RefreshExpiresAt: time.Now().Add(time.Hour)},
 	}, AccountLinkExpect{SessionID: f.session, Email: f.user.Email, PortalSubject: f.user.PortalSubject}, AuditEntry{Event: "account_link_user_linked", TargetUserID: f.user.ID, Success: true})
 }

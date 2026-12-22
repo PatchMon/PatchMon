@@ -2,6 +2,7 @@ package accountlink
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"slices"
 	"strings"
@@ -274,14 +275,23 @@ type LinkRequest struct {
 	SessionID     string
 	Email         string
 	PortalSubject *string
-	Assertion     string
-	IPAddress     string
-	UserAgent     string
-	Uses          Uses
+	// Contact is the assertion's subject.
+	Contact   string
+	Assertion string
+	// BrowserKey is the key for a new link; empty means a random one.
+	BrowserKey string
+	IPAddress  string
+	UserAgent  string
+	Uses       Uses
 }
 
 // Link exchanges the assertion and saves the person link. Errors from the store say why nothing was saved; the new grant is then revoked.
 func (s *Service) Link(ctx context.Context, req LinkRequest) error {
+	_, err := s.link(ctx, req)
+	return err
+}
+
+func (s *Service) link(ctx context.Context, req LinkRequest) (browserKey string, err error) {
 	limit := LinkLimit
 	if d, ok := ctx.Deadline(); ok {
 		limit = min(limit, time.Until(d))
@@ -290,11 +300,14 @@ func (s *Service) Link(ctx context.Context, req LinkRequest) error {
 	defer cancel()
 	scopes := s.enabledScopes(ctx, req.Uses)
 	if len(missingScopes(scopes, nil)) == 0 {
-		return ErrUnavailable
+		return "", ErrUnavailable
+	}
+	if req.BrowserKey == "" {
+		req.BrowserKey = rand.Text()
 	}
 	unlock, err := s.lock(ctx, keyLockUser+req.UserID)
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer unlock()
 	a, srv, err := asServer(ctx, s, func(ctx context.Context, srv *serverLink) (tokenAnswer, error) {
@@ -309,13 +322,13 @@ func (s *Service) Link(ctx context.Context, req LinkRequest) error {
 		if errors.As(err, &ae) {
 			s.recordRefusal(ctx, audit, ae.Code)
 		}
-		return err
+		return "", err
 	}
 	tokens, err := s.sealTokens(srv.install, req.UserID, a)
 	if err == nil {
 		audit.Metadata = map[string]any{"grant_id": a.GrantID, "scopes": tokens.Scopes}
-		err = s.store.SaveLink(ctx, store.AccountLinkUser{
-			UserID: req.UserID, ClientID: srv.clientID, GrantID: a.GrantID, ContactEmail: a.Account.Contact.Email, AccountLinkTokens: tokens,
+		browserKey, err = s.store.SaveLink(ctx, store.AccountLinkUser{
+			UserID: req.UserID, ClientID: srv.clientID, GrantID: a.GrantID, ContactEmail: a.Account.Contact.Email, ContactSubject: req.Contact, BrowserKey: req.BrowserKey, AccountLinkTokens: tokens,
 		}, store.AccountLinkExpect{SessionID: req.SessionID, Email: req.Email, PortalSubject: req.PortalSubject}, audit)
 	}
 	if err != nil {
@@ -327,12 +340,17 @@ func (s *Service) Link(ctx context.Context, req LinkRequest) error {
 			reason = "account_changed"
 		}
 		s.recordRefusal(ctx, audit, reason)
+		return "", err
 	}
-	return err
+	return browserKey, nil
 }
 
 func (s *Service) recordRefusal(ctx context.Context, e store.AuditEntry, reason string) {
 	e.Event, e.Success, e.Metadata = EventUserRefused, false, map[string]any{"reason": reason}
+	s.record(ctx, e)
+}
+
+func (s *Service) record(ctx context.Context, e store.AuditEntry) {
 	if s.audit == nil {
 		return
 	}

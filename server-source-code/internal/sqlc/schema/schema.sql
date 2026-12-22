@@ -1766,7 +1766,9 @@ CREATE TABLE IF NOT EXISTS account_link_users (
     refresh_token_enc TEXT,
     refresh_expires_at TIMESTAMP(3),
     created_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    updated_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
+    updated_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    browser_key TEXT NOT NULL DEFAULT gen_random_uuid()::TEXT,
+    contact_subject TEXT
 );
 
 CREATE TABLE IF NOT EXISTS account_link_outbox (
@@ -1807,5 +1809,6 @@ CREATE TRIGGER account_link_users_queue_revoke AFTER DELETE ON account_link_user
 
 CREATE TRIGGER account_link_users_end AFTER UPDATE ON users
     FOR EACH ROW WHEN (LOWER(OLD.email) IS DISTINCT FROM LOWER(NEW.email) OR (OLD.is_active AND NOT NEW.is_active)
-        OR OLD.portal_subject IS DISTINCT FROM NEW.portal_subject OR OLD.oidc_sub IS DISTINCT FROM NEW.oidc_sub)
+        OR OLD.portal_subject IS DISTINCT FROM NEW.portal_subject OR OLD.oidc_sub IS DISTINCT FROM NEW.oidc_sub
+        OR (COALESCE(NEW.discord_id, '') <> '' AND OLD.discord_id IS DISTINCT FROM NEW.discord_id))
     EXECUTE FUNCTION public.account_link_users_end();

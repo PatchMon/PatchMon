@@ -59,21 +59,23 @@ FROM user_sessions s JOIN users u ON u.id = s.user_id
 WHERE s.id = sqlc.arg(session_id) AND s.user_id = sqlc.arg(user_id) AND s.is_revoked = false AND s.expires_at > NOW() AND u.is_active = true
 FOR SHARE OF s;
 
--- name: SaveAccountLinkUser :exec
-INSERT INTO account_link_users (
+-- name: SaveAccountLinkUser :one
+INSERT INTO account_link_users AS l (
     user_id, client_id, grant_id, status, origin, contact_email, linked_user_email, scopes,
-    access_token_enc, access_expires_at, refresh_token_enc, refresh_expires_at, created_at, updated_at
+    access_token_enc, access_expires_at, refresh_token_enc, refresh_expires_at, created_at, updated_at, browser_key, contact_subject
 ) VALUES (
     sqlc.arg(user_id), sqlc.arg(client_id), sqlc.arg(grant_id), 'linked', sqlc.arg(origin), sqlc.arg(contact_email), sqlc.arg(linked_user_email), sqlc.arg(scopes),
     sqlc.arg(access_token_enc)::text, sqlc.arg(access_expires_at)::timestamp, sqlc.arg(refresh_token_enc)::text, sqlc.arg(refresh_expires_at)::timestamp,
-    sqlc.arg(now)::timestamp, sqlc.arg(now)::timestamp
+    sqlc.arg(now)::timestamp, sqlc.arg(now)::timestamp, sqlc.arg(browser_key), sqlc.arg(contact_subject)::text
 )
 ON CONFLICT (user_id) DO UPDATE SET
     client_id = EXCLUDED.client_id, grant_id = EXCLUDED.grant_id, status = EXCLUDED.status, origin = EXCLUDED.origin,
     contact_email = EXCLUDED.contact_email, linked_user_email = EXCLUDED.linked_user_email, scopes = EXCLUDED.scopes,
     access_token_enc = EXCLUDED.access_token_enc, access_expires_at = EXCLUDED.access_expires_at,
     refresh_token_enc = EXCLUDED.refresh_token_enc, refresh_expires_at = EXCLUDED.refresh_expires_at,
-    created_at = EXCLUDED.created_at, updated_at = EXCLUDED.updated_at;
+    created_at = EXCLUDED.created_at, updated_at = EXCLUDED.updated_at, contact_subject = EXCLUDED.contact_subject,
+    browser_key = CASE WHEN l.contact_subject = EXCLUDED.contact_subject THEN l.browser_key ELSE EXCLUDED.browser_key END
+RETURNING l.browser_key;
 
 -- name: SaveAccountLinkRefresh :execrows
 UPDATE account_link_users SET scopes = sqlc.arg(scopes),

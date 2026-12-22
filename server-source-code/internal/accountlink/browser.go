@@ -1,0 +1,153 @@
+package accountlink
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"time"
+
+	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
+)
+
+// What the browser that asks may see of a person link.
+const (
+	BrowserKnown        = "known"
+	BrowserUnknown      = "unknown"
+	BrowserOtherAddress = "other_address"
+)
+
+const (
+	// BrowserProofFor is how long a browser stays known after its proof. Use does not extend it.
+	BrowserProofFor = 180 * 24 * time.Hour
+
+	browserClockSkew  = 5 * time.Minute
+	browserCookieName = "__Host-pm_browser_"
+)
+
+// ErrBrowserUnknown means the person has not gone through the portal in this browser, or too long ago, or a later event cancelled it.
+var ErrBrowserUnknown = errors.New("account link: this browser is not known")
+
+type browserProof struct {
+	User     string `json:"user"`
+	Contact  string `json:"contact"`
+	Key      string `json:"key"`
+	IssuedAt int64  `json:"issued_at"`
+}
+
+// BrowserCookieName is the user's own cookie name, so that two users of one browser do not replace each other's proof.
+func BrowserCookieName(ctx context.Context, userID string) string {
+	sum := sha256.Sum256([]byte(hostctx.TenantHostKey(ctx) + "|" + userID))
+	return browserCookieName + hex.EncodeToString(sum[:16])
+}
+
+func browserRow(ctx context.Context) string { return "browser:" + hostctx.TenantHostKey(ctx) }
+
+func (s *Service) proveBrowser(ctx context.Context, userID, contact, key string) (string, error) {
+	install, err := s.licence.InstallID(ctx)
+	if err != nil {
+		return "", err
+	}
+	b, err := json.Marshal(browserProof{User: userID, Contact: contact, Key: key, IssuedAt: s.now().Unix()})
+	if err != nil {
+		return "", err
+	}
+	return seal(s.enc, install, browserRow(ctx), kindBrowser, string(b))
+}
+
+// browserUntil returns when the proof in cookie ends, or ErrBrowserUnknown when it does not prove l's person.
+func (s *Service) browserUntil(ctx context.Context, l *store.AccountLinkUser, cookie string) (time.Time, error) {
+	if cookie == "" || l.BrowserKey == "" || l.ContactSubject == "" {
+		return time.Time{}, ErrBrowserUnknown
+	}
+	install, err := s.licence.InstallID(ctx)
+	if err != nil {
+		return time.Time{}, err
+	}
+	plain, err := unseal(s.enc, install, browserRow(ctx), kindBrowser, cookie)
+	if err != nil {
+		return time.Time{}, ErrBrowserUnknown
+	}
+	var p browserProof
+	if json.Unmarshal([]byte(plain), &p) != nil || p.User != l.UserID || p.Contact != l.ContactSubject ||
+		subtle.ConstantTimeCompare([]byte(p.Key), []byte(l.BrowserKey)) != 1 {
+		return time.Time{}, ErrBrowserUnknown
+	}
+	issued, now := time.Unix(p.IssuedAt, 0), s.now()
+	until := issued.Add(BrowserProofFor)
+	if issued.After(now.Add(browserClockSkew)) || !now.Before(until) {
+		return time.Time{}, ErrBrowserUnknown
+	}
+	return until.UTC(), nil
+}
+
+// CheckBrowser returns nil only when cookie proves the person behind the user's link. It never calls the portal.
+func (s *Service) CheckBrowser(ctx context.Context, userID, cookie string) error {
+	if !s.ready(ctx) {
+		return ErrNotLinked
+	}
+	l, err := s.store.Link(ctx, userID)
+	if err != nil {
+		return err
+	}
+	if l == nil {
+		return ErrNotLinked
+	}
+	_, err = s.browserUntil(ctx, l, cookie)
+	return err
+}
+
+// Connect handles an assertion that was verified for req.Contact and returns the cookie that proves this browser. A live link of the
+// same contact stays as it is, and the portal is only asked when a browser that is already known wants more scopes.
+func (s *Service) Connect(ctx context.Context, req LinkRequest, cookie string) (string, error) {
+	srv, err := s.store.Server(ctx)
+	if err != nil {
+		return "", err
+	}
+	l, err := s.store.Link(ctx, req.UserID)
+	if err != nil {
+		return "", err
+	}
+	if l != nil && l.ContactSubject == req.Contact && s.live(srv, l) {
+		_, err := s.browserUntil(ctx, l, cookie)
+		if err != nil && !errors.Is(err, ErrBrowserUnknown) {
+			return "", err
+		}
+		if err != nil || len(missingScopes(s.enabledScopes(ctx, req.Uses), l.Scopes)) == 0 {
+			proof, err := s.proveBrowser(ctx, req.UserID, req.Contact, l.BrowserKey)
+			if err == nil {
+				s.record(ctx, store.AuditEntry{Event: eventBrowserProved, ActorUserID: req.UserID, TargetUserID: req.UserID,
+					IPAddress: req.IPAddress, UserAgent: req.UserAgent, Success: true, Metadata: map[string]any{"grant_id": l.GrantID}})
+			}
+			return proof, err
+		}
+	}
+	key, err := s.link(ctx, req)
+	if err != nil {
+		return "", err
+	}
+	return s.proveBrowser(ctx, req.UserID, req.Contact, key)
+}
+
+// ProveAtSignIn returns the cookie for a browser in which contact has just signed in as the user. Without a link it chooses newKey,
+// which must go into the LinkRequest: if that link is not saved with it, the cookie proves nothing.
+func (s *Service) ProveAtSignIn(ctx context.Context, userID, contact string) (cookie, newKey string, err error) {
+	if contact == "" {
+		return "", "", ErrNotLinked
+	}
+	l, err := s.store.Link(ctx, userID)
+	if err != nil {
+		return "", "", err
+	}
+	if l != nil && l.ContactSubject == contact {
+		cookie, err = s.proveBrowser(ctx, userID, contact, l.BrowserKey)
+		return cookie, "", err
+	}
+	newKey = rand.Text()
+	cookie, err = s.proveBrowser(ctx, userID, contact, newKey)
+	return cookie, newKey, err
+}
