@@ -1493,6 +1493,7 @@ const EditUserModal = ({
 	const submittingRef = useRef(false);
 	const [error, setError] = useState("");
 	const [discordRefusal, setDiscordRefusal] = useState("");
+	const unlinkDiscordRef = useRef(null);
 
 	useEffect(() => {
 		if (user && isOpen) {
@@ -1844,6 +1845,7 @@ const EditUserModal = ({
 						compromised.
 					</p>
 					<button
+						ref={unlinkDiscordRef}
 						type="button"
 						onClick={handleUnlinkDiscord}
 						disabled={isUnlinkingDiscord}
@@ -1868,6 +1870,7 @@ const EditUserModal = ({
 								<button
 									type="button"
 									onClick={() => {
+										unlinkDiscordRef.current?.focus();
 										setDiscordRefusal("");
 										onResetPassword();
 									}}

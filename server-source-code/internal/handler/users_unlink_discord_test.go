@@ -174,7 +174,11 @@ func TestUnlinkDiscordAgainstPostgres(t *testing.T) {
 			if x.discord(ctx, u.ID) != before || x.text(ctx, `SELECT is_revoked::text FROM user_sessions WHERE id = $1`, sessionID) != "false" {
 				t.Errorf("%s: a refused unlink changed the user", role)
 			}
-			for _, way := range []string{`password_hash = 'h'`, `tfa_enabled = true`, `oidc_sub = id`, `oidc_provider = 'idp.example.com'`, `portal_subject = id`} {
+			x.exec(ctx, `UPDATE users SET tfa_enabled = true WHERE id = $1`, u.ID)
+			if code := x.unlink(ctx, u.ID, "superadmin", callers["superadmin"]); code != http.StatusConflict || x.discord(ctx, u.ID) != before {
+				t.Errorf("%s with only two-factor authentication: status %d, want 409", role, code)
+			}
+			for _, way := range []string{`password_hash = 'h'`, `oidc_sub = id`, `oidc_provider = 'idp.example.com'`, `portal_subject = id`} {
 				other := x.linked(ctx, uuid.NewString(), role)
 				x.exec(ctx, `UPDATE users SET password_hash = NULL WHERE id = $1`, other.ID)
 				x.exec(ctx, `UPDATE users SET `+way+` WHERE id = $1`, other.ID)

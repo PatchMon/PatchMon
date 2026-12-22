@@ -324,6 +324,7 @@ func TestAdminUnlinkIsDecidedUnderTheLock(t *testing.T) {
 		setUp2FA(other)
 
 		user := "/auth/admin/users/" + id
+		refused(t, unlink(admin, id), id, "94", "no_other_sign_in")
 		must(admin, http.MethodPost, user+"/reset-password", map[string]any{"newPassword": pathsNew})
 		must(admin, http.MethodPost, user+"/unlink-discord", nil)
 		must(admin, http.MethodPut, user, map[string]any{"email": "victim@example.test"})

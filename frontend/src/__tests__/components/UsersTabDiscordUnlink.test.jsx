@@ -138,9 +138,11 @@ describe("unlinking a user's Discord account", () => {
 		const alert = await screen.findByRole("alert");
 		expect(alert).toHaveTextContent(REFUSAL);
 		expect(mocks.toast.error).not.toHaveBeenCalled();
-		fireEvent.click(
-			within(alert).getByRole("button", { name: "Reset password" }),
-		);
+		const toReset = within(alert).getByRole("button", {
+			name: "Reset password",
+		});
+		toReset.focus();
+		fireEvent.click(toReset);
 		const reset = await screen.findByRole("dialog", {
 			name: "Reset password for alice",
 		});
@@ -148,7 +150,7 @@ describe("unlinking a user's Discord account", () => {
 		expect(
 			screen.getByRole("dialog", { name: "Edit alice" }),
 		).toBeInTheDocument();
-		expect(screen.getByRole("button", { name: BUTTON })).toBeInTheDocument();
+		expect(screen.getByRole("button", { name: BUTTON })).toHaveFocus();
 		expect(screen.queryByText(REFUSAL)).toBeNull();
 	});
 

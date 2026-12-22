@@ -19,7 +19,7 @@ var (
 	ErrDiscordTaken = errors.New("that Discord account belongs to another user")
 	// ErrDiscordNotLinked means the user has no Discord sign-in.
 	ErrDiscordNotLinked = errors.New("user has no Discord sign-in")
-	// ErrOnlyDiscord means Discord is all the user can sign in with, so the next Discord sign-in with their email would link it again.
+	// ErrOnlyDiscord means Discord is all the user can sign in with; two-factor authentication alone is not a way in.
 	ErrOnlyDiscord = errors.New("user has no other sign-in than Discord")
 )
 
@@ -72,7 +72,7 @@ func (s *UsersStore) ClearDiscordLinkRevoking(ctx context.Context, userID string
 		if u.DiscordID == nil {
 			return ErrDiscordNotLinked
 		}
-		if u.PasswordHash == nil && !u.TfaEnabled && u.OidcSub == nil && u.OidcProvider == nil && u.PortalSubject == nil {
+		if u.PasswordHash == nil && u.OidcSub == nil && u.OidcProvider == nil && u.PortalSubject == nil {
 			return ErrOnlyDiscord
 		}
 		previousID = *u.DiscordID
