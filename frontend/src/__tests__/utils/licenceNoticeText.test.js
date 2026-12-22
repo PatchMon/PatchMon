@@ -28,7 +28,7 @@ describe("noticeText", () => {
 
 	it("says what stops when a trial ends, and what to do", () => {
 		expect(noticeText(status(), NOTICE)).toBe(
-			`Your PRO trial ends on ${day(END)}. PRO features stop then: CVE scanning, patching Macs and adding Macs. Patching your other hosts carries on, with no limit on hosts, and nothing is deleted. Buy PRO to keep them, or register this server for free in the portal after the trial to cover 25 hosts.`,
+			`Your PRO trial ends on ${day(END)}. PRO features stop then: CVE scanning, patching Macs and adding Macs. Patching your other hosts carries on, with no limit on hosts, and nothing is deleted. Buy PRO to keep PRO features, or register this server for free in the portal after the trial to cover 25 hosts.`,
 		);
 	});
 

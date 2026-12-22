@@ -109,7 +109,7 @@ const trialEndText = (status, end) => {
 	const stops = grace
 		? `PRO features stop on ${formatLicenceDate(end + grace * DAY_MS)}, after a grace period`
 		: "PRO features stop then";
-	return `Your PRO trial ends on ${formatLicenceDate(end)}. ${stops}${named}. ${carriesOn(active("macos"))}, and nothing is deleted. Buy PRO to keep them, or register this server for free in the portal after the trial to cover 25 hosts.`;
+	return `Your PRO trial ends on ${formatLicenceDate(end)}. ${stops}${named}. ${carriesOn(active("macos"))}, and nothing is deleted. Buy PRO to keep PRO features, or register this server for free in the portal after the trial to cover 25 hosts.`;
 };
 
 export const noticeText = (status, notice) => {

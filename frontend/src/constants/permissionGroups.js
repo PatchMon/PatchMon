@@ -194,7 +194,7 @@ export const PERMISSION_GROUPS = [
 		id: "administration",
 		name: "Administration",
 		description:
-			"Organization-level control: users, settings, licence, billing, notifications, data export",
+			"Organisation-level control: users, settings, licence, billing, notifications, data export",
 		riskLevel: RISK_LEVELS.HIGH,
 		icon: Crown,
 		permissions: [
