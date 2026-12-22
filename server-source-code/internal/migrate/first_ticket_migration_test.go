@@ -36,8 +36,8 @@ func TestFirstTicketMigrationUpDownUp(t *testing.T) {
 			t.Errorf("%d withdrawals queued", n)
 		}
 		migrateTo(t, pmmigrate.Open, dbURL, 123)
-		if n := count(`SELECT (SELECT count(*) FROM account_link_outbox) + (SELECT count(*) FROM pg_class WHERE relname = 'account_link_enrolments')
-			+ (SELECT count(*) FROM pg_proc WHERE proname LIKE 'account_link_enrolments%')`); n != 0 {
+		if n := count(`SELECT (SELECT count(*) FROM account_link_outbox) + (SELECT count(*) FROM pg_class WHERE relname LIKE 'account_link_enrolment%')
+			+ (SELECT count(*) FROM pg_proc WHERE proname LIKE 'account_link_enrolment%')`); n != 0 {
 			t.Errorf("%d things left after going down", n)
 		}
 		exec(`INSERT INTO account_link_users (user_id, client_id, grant_id, status, origin, contact_email, linked_user_email, scopes, refresh_token_enc) VALUES ('m1', 'c', 'g', 'linked', 'assertion', 'e', 'e', 'plan', 'r')`)

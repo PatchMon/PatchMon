@@ -31,36 +31,37 @@ type grant struct {
 }
 
 type Portal struct {
-	t          testing.TB
-	srv        *httptest.Server
-	mu         sync.Mutex
-	calls      map[string]int
-	secrets    map[string]string
-	grants     map[string]*grant
-	n          int
-	expiresIn  int
-	fail       map[string]string
-	failStatus map[string]int
-	failTimes  map[string]int
-	hang       map[string]chan struct{}
-	metaBody   string
-	slow       func(*http.Request) bool
-	retryAfter int
-	scope      string
-	support    string
-	tickets    string
-	detail     string
-	file       []byte
-	uploads    []Upload
-	claim      int
-	queries    []string
-	lose       int
-	cut        int
-	done       map[string]bool
-	early      bool
-	enrolments []*Enrolment
-	approved   map[string]bool
-	answers    map[string]*answer
+	t            testing.TB
+	srv          *httptest.Server
+	mu           sync.Mutex
+	calls        map[string]int
+	secrets      map[string]string
+	grants       map[string]*grant
+	n            int
+	expiresIn    int
+	fail         map[string]string
+	failStatus   map[string]int
+	failTimes    map[string]int
+	hang         map[string]chan struct{}
+	metaBody     string
+	slow         func(*http.Request) bool
+	retryAfter   int
+	scope        string
+	support      string
+	tickets      string
+	detail       string
+	file         []byte
+	uploads      []Upload
+	claim        int
+	queries      []string
+	lose         int
+	cut          int
+	done         map[string]bool
+	early        bool
+	enrolments   []*Enrolment
+	loseConfirms int
+	approved     map[string]bool
+	answers      map[string]*answer
 }
 
 func New(t testing.TB) *Portal {

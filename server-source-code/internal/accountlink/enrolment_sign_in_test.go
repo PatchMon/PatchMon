@@ -1,6 +1,7 @@
 package accountlink
 
 import (
+	"context"
 	"net/http"
 	"strings"
 	"testing"
@@ -93,5 +94,19 @@ func TestAPortalSignInAfterACode(t *testing.T) {
 	f.link(f.a, "u1")
 	if cookie, _, err := f.s.ProveAtSignIn(f.a, "u1", "contact:2", f.proof(f.a, "u1")); err != nil || strings.Contains(cookie, proofSeparator) {
 		t.Errorf("a link made by the portal keeps its old proof: %v", err)
+	}
+}
+
+func TestCleaningUpAStartOutlivesItsTime(t *testing.T) {
+	f := newTicketFixture(t)
+	f.s.cfg.Joining = true
+	ctx, cancel := context.WithCancel(f.a)
+	f.edit(f.a, func(c *memContext) { c.saveErr = context.DeadlineExceeded })
+	f.st.duringSave = cancel
+	if _, err := f.s.startEnrolment(ctx, JoinRequest{UserID: "u1", SessionID: "s", Email: "ana@example.com"}); err == nil {
+		t.Fatal("saved")
+	}
+	if rows, err := f.st.DueRevocations(f.a, 5); err != nil || len(rows) != 1 || rows[0].EnrolmentID == "" {
+		t.Errorf("%+v, %v", rows, err)
 	}
 }

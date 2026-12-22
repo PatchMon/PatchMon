@@ -102,7 +102,10 @@ type Store interface {
 	SaveEnrolment(ctx context.Context, e store.AccountLinkEnrolment, expect store.AccountLinkExpect, audit store.AuditEntry) error
 	SetEnrolmentExpiry(ctx context.Context, userID, enrolmentID string, until time.Time) (bool, error)
 	SetEnrolmentWaiting(ctx context.Context, userID, enrolmentID string, until time.Time) (bool, error)
-	EndEnrolment(ctx context.Context, userID, enrolmentID string) error
+	SetEnrolmentUnresolved(ctx context.Context, userID, enrolmentID string, unresolved bool) (bool, error)
+	EarlierWait(ctx context.Context, userID string) (*store.AccountLinkEnrolment, error)
+	KeepEnrolment(ctx context.Context, userID, enrolmentID string) error
+	WithdrawEnrolments(ctx context.Context, userID string) error
 	QueueEnrolmentCancel(ctx context.Context, clientID, userID, enrolmentID string) error
 	SaveEnrolledLink(ctx context.Context, l store.AccountLinkUser, expect store.AccountLinkExpect, enrolmentID string, audits ...store.AuditEntry) (browserKey string, err error)
 }

@@ -151,7 +151,7 @@ func (s *AccountLinkStore) SaveRegistration(ctx context.Context, expectedRevisio
 			return err
 		}
 		if keep == "" {
-			if err := q.DeleteAllAccountLinkEnrolments(ctx); err != nil {
+			if err := dropEnrolments(ctx, q); err != nil {
 				return err
 			}
 		}
@@ -206,7 +206,7 @@ func (s *AccountLinkStore) CheckCluster(ctx context.Context, current string, aud
 		if err := q.DeleteAllAccountLinkUsers(ctx); err != nil {
 			return err
 		}
-		if err := q.DeleteAllAccountLinkEnrolments(ctx); err != nil {
+		if err := dropEnrolments(ctx, q); err != nil {
 			return err
 		}
 		if err := q.DeleteAllAccountLinkOutbox(ctx); err != nil {
@@ -227,7 +227,7 @@ func (s *AccountLinkStore) MoveCluster(ctx context.Context, from, current string
 		if err := q.DeleteAllAccountLinkUsers(ctx); err != nil {
 			return err
 		}
-		if err := q.DeleteAllAccountLinkEnrolments(ctx); err != nil {
+		if err := dropEnrolments(ctx, q); err != nil {
 			return err
 		}
 		if err := q.DeleteAllAccountLinkOutbox(ctx); err != nil {
@@ -387,12 +387,7 @@ func (s *AccountLinkStore) Purge(ctx context.Context, outboxBefore time.Time) er
 	if err := q.DeleteAccountLinkUsersWithoutPermission(ctx); err != nil {
 		return err
 	}
-	now := time.Now()
-	codesBefore := pgtime.From(now.Add(-EnrolmentOpenFor))
-	if err := q.RestoreAccountLinkEarlierWaits(ctx, db.RestoreAccountLinkEarlierWaitsParams{CodesBefore: codesBefore, Now: pgtime.From(now)}); err != nil {
-		return err
-	}
-	if err := q.DeleteEndedAccountLinkEnrolments(ctx, db.DeleteEndedAccountLinkEnrolmentsParams{CodesBefore: codesBefore, Now: pgtime.From(now)}); err != nil {
+	if err := s.purgeEnrolments(ctx); err != nil {
 		return err
 	}
 	return q.DeleteAccountLinkOutboxBefore(ctx, pgtime.From(outboxBefore))

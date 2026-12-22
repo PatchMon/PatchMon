@@ -38,8 +38,10 @@ type memContext struct {
 }
 
 type memStore struct {
-	mu   sync.Mutex
-	ctxs map[string]*memContext
+	mu         sync.Mutex
+	ctxs       map[string]*memContext
+	beforeCode func(context.Context)
+	duringSave func()
 }
 
 func (m *memStore) at(ctx context.Context) *memContext {

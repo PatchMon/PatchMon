@@ -33,6 +33,11 @@ func (f *linkFixture) enrolment() string {
 		f.t.Fatal(err)
 	}
 	if e == nil {
+		if e, err = f.links.EarlierWait(context.Background(), f.user.ID); err != nil {
+			f.t.Fatal(err)
+		}
+	}
+	if e == nil {
 		return ""
 	}
 	return e.EnrolmentID + " " + e.Status
@@ -141,6 +146,8 @@ func TestEnrolmentsOutliveTheServerLink(t *testing.T) {
 func TestACopiedDatabaseForgetsEnrolmentsUnsent(t *testing.T) {
 	f := newLinkFixture(t)
 	f.enrol("enr_1")
+	f.await("enr_1")
+	f.enrol("enr_2")
 	if copied, err := f.links.CheckCluster(context.Background(), "222", AuditEntry{Event: "x"}); err != nil || !copied {
 		t.Fatalf("%v %v", copied, err)
 	}
@@ -162,7 +169,7 @@ func TestPurgeEndsEnrolmentsThatAreOver(t *testing.T) {
 		"code never typed": {func(f *linkFixture) {
 			f.enrol("enr_1")
 			f.exec(`UPDATE account_link_enrolments SET expires_at = expires_at - interval '2 days'`)
-		}, "", "enr_1"},
+		}, "", ""},
 		"waiting": {func(f *linkFixture) { f.enrol("enr_1"); f.await("enr_1") }, "enr_1 awaiting_owner", ""},
 		"owner never answered": {func(f *linkFixture) {
 			f.enrol("enr_1")
@@ -175,11 +182,18 @@ func TestPurgeEndsEnrolmentsThatAreOver(t *testing.T) {
 			f.enrol("enr_2")
 			f.enrol("enr_3")
 			f.exec(`UPDATE account_link_enrolments SET expires_at = expires_at - interval '2 days'`)
-		}, "enr_1 awaiting_owner", "enr_3"},
+		}, "enr_1 awaiting_owner", ""},
 		"support taken away": {func(f *linkFixture) {
 			f.enrol("enr_1")
+			f.await("enr_1")
+			f.enrol("enr_2")
 			f.exec(`UPDATE role_permissions SET can_use_support = false`)
-		}, "", "enr_1"},
+		}, "", "enr_1 enr_2"},
+		"a wait nobody heard about, two weeks later": {func(f *linkFixture) {
+			f.enrol("enr_1")
+			f.enrol("enr_2")
+			f.exec(`UPDATE account_link_enrolment_waits SET open_until = open_until - interval '15 days'`)
+		}, "enr_2 enrolling", ""},
 	} {
 		f := newLinkFixture(t)
 		tc.prepare(f)
@@ -189,5 +203,56 @@ func TestPurgeEndsEnrolmentsThatAreOver(t *testing.T) {
 		if f.enrolment() != tc.kept || f.withdrawn() != tc.withdrawn {
 			t.Errorf("%s: %q, withdrawn %q", name, f.enrolment(), f.withdrawn())
 		}
+	}
+}
+
+func TestKeepEnrolmentWithdrawsNothingUntilTheAccountChanges(t *testing.T) {
+	ctx := context.Background()
+	for _, unresolved := range []bool{false, true} {
+		f := newLinkFixture(t)
+		f.enrol("enr_1")
+		f.await("enr_1")
+		for _, id := range []string{"enr_2", "enr_3"} {
+			f.enrol(id)
+			if ok, err := f.links.SetEnrolmentUnresolved(ctx, f.user.ID, id, unresolved); err != nil || !ok {
+				t.Fatalf("%v %v", ok, err)
+			}
+			if err := f.links.KeepEnrolment(ctx, f.user.ID, id); err != nil {
+				t.Fatal(err)
+			}
+		}
+		want := "enr_1 awaiting_owner"
+		if unresolved {
+			want = ""
+		}
+		if f.enrolment() != want || f.withdrawn() != "" {
+			t.Errorf("unresolved %v: %q, withdrawn %q", unresolved, f.enrolment(), f.withdrawn())
+		}
+		if err := f.links.Purge(ctx, time.Now().Add(-time.Hour)); err != nil || f.withdrawn() != "" {
+			t.Errorf("the sweep withdrew %q, %v", f.withdrawn(), err)
+		}
+		f.exec(`DELETE FROM users WHERE id = $1`, f.user.ID)
+		if got := f.withdrawn(); got != "enr_1 enr_2 enr_3" {
+			t.Errorf("deleted: withdrawn %q", got)
+		}
+	}
+}
+
+func TestADecisionEndsEveryEarlierWait(t *testing.T) {
+	ctx := context.Background()
+	f := newLinkFixture(t)
+	f.enrol("enr_1")
+	f.await("enr_1")
+	f.enrol("enr_2")
+	f.await("enr_2")
+	if n := f.count(`SELECT COUNT(*) FROM account_link_enrolment_waits`); n != 0 || f.enrolment() != "enr_2 awaiting_owner" || f.withdrawn() != "enr_1" {
+		t.Errorf("%d waits, %q, withdrawn %q", n, f.enrolment(), f.withdrawn())
+	}
+	f.enrol("enr_3")
+	if err := f.links.WithdrawEnrolments(ctx, f.user.ID); err != nil || f.enrolment() != "" || f.withdrawn() != "enr_1 enr_2 enr_3" {
+		t.Errorf("%v, %q, withdrawn %q", err, f.enrolment(), f.withdrawn())
+	}
+	if ok, err := f.links.SetEnrolmentUnresolved(ctx, f.user.ID, "enr_3", true); err != nil || ok {
+		t.Errorf("a withdrawn enrolment takes a code: %v %v", ok, err)
 	}
 }

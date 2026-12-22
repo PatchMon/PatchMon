@@ -29,6 +29,7 @@ const (
 	reasonUsed        = "used"
 	reasonJoinsClosed = "joins_closed"
 	reasonDeclined    = "declined"
+	reasonFullContact = "full_contact"
 
 	// madeUpEmailHost ends the addresses that Discord sign-up makes up.
 	madeUpEmailHost = "@discord.local"
@@ -38,6 +39,9 @@ const (
 
 	// enrolLimit keeps one step below the 30 seconds that the person lock and the request last.
 	enrolLimit = 25 * time.Second
+
+	// cleanupLimit is for what must still be written when a step has used up its time.
+	cleanupLimit = 3 * time.Second
 
 	enrolledPrefix = "enrolled:"
 )
@@ -251,12 +255,20 @@ func (s *Service) startEnrolment(ctx context.Context, r JoinRequest) (*CodeSent,
 	until := s.stamp().Add(lifetime(a.ExpiresIn, codeMax))
 	e := store.AccountLinkEnrolment{UserID: r.UserID, ClientID: srv.clientID, EnrolmentID: a.EnrolmentID, Status: store.AccountLinkEnrolling, ExpiresAt: until}
 	if err := s.store.SaveEnrolment(ctx, e, r.expect(), r.audit(eventEnrolmentStarted, true, map[string]any{"enrolment_id": a.EnrolmentID, "email_origin": r.emailOrigin()})); err != nil {
-		if qerr := s.store.QueueEnrolmentCancel(ctx, srv.clientID, r.UserID, a.EnrolmentID); qerr != nil {
-			s.logWarn(ctx, "enrolment not queued for withdrawal", qerr)
-		}
+		s.cleanUp(ctx, "enrolment not queued for withdrawal", func(ctx context.Context) error {
+			return s.store.QueueEnrolmentCancel(ctx, srv.clientID, r.UserID, a.EnrolmentID)
+		})
 		return nil, err
 	}
 	return &CodeSent{Status: store.AccountLinkEnrolling, SentTo: a.SentTo, ExpiresAt: until}, nil
+}
+
+func (s *Service) cleanUp(ctx context.Context, failed string, write func(context.Context) error) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupLimit)
+	defer cancel()
+	if err := write(ctx); err != nil {
+		s.logWarn(ctx, failed, err)
+	}
 }
 
 func onlyIf(ok bool, err error) error {
@@ -336,18 +348,24 @@ func (s *Service) confirmEnrolment(ctx context.Context, r JoinRequest, code stri
 		return nil, err
 	}
 	if linked {
-		if e != nil {
-			s.endEnrolment(ctx, e)
-		}
+		s.withdraw(ctx, r.UserID)
 		return &Joined{Status: store.AccountLinkLinked}, nil
 	}
 	if e == nil || e.Status != store.AccountLinkEnrolling {
 		return nil, codeInvalid(reasonUsed)
 	}
+	ok, err := s.store.SetEnrolmentUnresolved(ctx, r.UserID, e.EnrolmentID, true)
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return nil, store.ErrAccountLinkUserChanged
+	}
 	a, srv, err := asServer(ctx, s, func(ctx context.Context, srv *serverLink) (confirmAnswer, error) {
 		return s.client.confirmEnrolment(ctx, srv.credential, e.EnrolmentID, r.UserID, code)
 	})
 	if err != nil {
+		s.settleCode(ctx, e, err)
 		return nil, s.enrolmentRefused(ctx, r, e, err)
 	}
 	if a.Status == store.AccountLinkAwaitingOwner {
@@ -396,10 +414,29 @@ func (s *Service) saveEnrolled(ctx context.Context, r JoinRequest, e *store.Acco
 	return &Joined{Status: store.AccountLinkLinked, Browser: proof}, nil
 }
 
-func (s *Service) endEnrolment(ctx context.Context, e *store.AccountLinkEnrolment) {
-	if err := s.store.EndEnrolment(ctx, e.UserID, e.EnrolmentID); err != nil {
-		s.logWarn(ctx, "enrolment not ended", err)
+// settleCode takes back the doubt that confirmEnrolment noted before the call, when err shows that the portal did not accept the code.
+// Only an answer about the code itself also settles an earlier attempt that got none.
+func (s *Service) settleCode(ctx context.Context, e *store.AccountLinkEnrolment, err error) {
+	var ae *APIError
+	if !errors.As(err, &ae) || ae.Code == codeInvalidAnswer {
+		return
 	}
+	if e.Unresolved && (ae.Code != codeCodeInvalid || !openCode(ae.Reason)) {
+		return
+	}
+	s.cleanUp(ctx, "enrolment not updated", func(ctx context.Context) error {
+		_, err := s.store.SetEnrolmentUnresolved(ctx, e.UserID, e.EnrolmentID, false)
+		return err
+	})
+}
+
+// openCode reports whether a refusal of a code leaves the enrolment where it was.
+func openCode(reason string) bool {
+	return reason == reasonWrongCode || reason == reasonTooManyTry || reason == reasonExpired
+}
+
+func (s *Service) withdraw(ctx context.Context, userID string) {
+	s.cleanUp(ctx, "enrolment not withdrawn", func(ctx context.Context) error { return s.store.WithdrawEnrolments(ctx, userID) })
 }
 
 // enrolmentRefused applies a refusal by the portal to the stored enrolment e, if any, and returns the error to show.
@@ -415,14 +452,12 @@ func (s *Service) enrolmentRefused(ctx context.Context, r JoinRequest, e *store.
 			err, reason, over = codeInvalid(reasonUsed), reasonUsed, true
 		}
 	case codeCodeInvalid:
-		switch ae.Reason {
-		case reasonWrongCode, reasonTooManyTry, reasonExpired:
-		default:
+		if !openCode(ae.Reason) {
 			ae.Reason, over = reasonUsed, true
 		}
 		reason = ae.Reason
 	case codeAccessDenied:
-		over = ae.Reason != reasonJoinsClosed && (e != nil || ae.Reason == reasonDeclined)
+		over = ae.Reason != reasonJoinsClosed
 		if ae.Reason != "" {
 			reason = ae.Reason
 		}
@@ -431,16 +466,11 @@ func (s *Service) enrolmentRefused(ctx context.Context, r JoinRequest, e *store.
 			err = &CodeKept{APIError: ae, CodeEnds: e.ExpiresAt.UTC()}
 		}
 	}
-	if over {
-		if e == nil {
-			var lerr error
-			if e, lerr = s.store.Enrolment(ctx, r.UserID); lerr != nil {
-				s.logWarn(ctx, "enrolment not read", lerr)
-			}
-		}
-		if e != nil {
-			s.endEnrolment(ctx, e)
-		}
+	switch {
+	case reason == reasonDeclined, reason == reasonFullContact:
+		s.withdraw(ctx, r.UserID)
+	case over && e != nil:
+		s.cleanUp(ctx, "enrolment not kept", func(ctx context.Context) error { return s.store.KeepEnrolment(ctx, e.UserID, e.EnrolmentID) })
 	}
 	s.record(ctx, r.audit(eventEnrolmentFailed, false, map[string]any{"reason": reason}))
 	return err
@@ -457,22 +487,40 @@ func (s *Service) showEnrolment(ctx context.Context, out *Status, v Viewer, link
 	if shown {
 		return nil
 	}
-	e, err := s.store.Enrolment(ctx, v.UserID)
+	e, err := s.shownEnrolment(ctx, v.UserID)
 	if err != nil || e == nil {
 		return err
-	}
-	over := e.ExpiresAt
-	if e.Status == store.AccountLinkEnrolling {
-		over = over.Add(store.EnrolmentOpenFor)
-	}
-	if !s.now().Before(over) {
-		return nil
 	}
 	out.Me.Enrolment = &EnrolmentStatus{Status: e.Status, ExpiresAt: e.ExpiresAt.UTC()}
 	if link == nil {
 		out.Me.Status = e.Status
 	}
 	return nil
+}
+
+// shownEnrolment returns the code step or the wait the user is in, or nil. A wait that a later code may have ended is never shown.
+func (s *Service) shownEnrolment(ctx context.Context, userID string) (*store.AccountLinkEnrolment, error) {
+	e, err := s.store.Enrolment(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	if e != nil {
+		over := e.ExpiresAt
+		if e.Status == store.AccountLinkEnrolling {
+			over = over.Add(store.EnrolmentOpenFor)
+		}
+		if s.now().Before(over) {
+			return e, nil
+		}
+		if e.Unresolved {
+			return nil, nil
+		}
+	}
+	w, err := s.store.EarlierWait(ctx, userID)
+	if err != nil || w == nil || !s.now().Before(w.ExpiresAt) {
+		return nil, err
+	}
+	return w, nil
 }
 
 // sendCancel withdraws an enrolment with the current credential, also when an earlier one made it: a wait outlives the server link.

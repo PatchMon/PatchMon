@@ -3,6 +3,7 @@ package accountlinktest
 import (
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 )
 
@@ -42,6 +43,13 @@ func (p *Portal) Approve(user, email string) {
 		p.approved = map[string]bool{}
 	}
 	p.approved[user+"|"+email] = true
+}
+
+// LoseConfirms makes the next n confirms take effect and then drops the connection.
+func (p *Portal) LoseConfirms(n int) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.loseConfirms = n
 }
 
 // Enrolments lists every request to join, oldest first.
@@ -111,6 +119,10 @@ func (p *Portal) enrol(w http.ResponseWriter, client, id, kind string, body map[
 			reason = "too_many_tries"
 		}
 		refuseWith(w, http.StatusGone, "code_invalid", reason)
+	case p.loseConfirms > 0:
+		p.loseConfirms--
+		p.decide(httptest.NewRecorder(), client, e)
+		panic(http.ErrAbortHandler)
 	default:
 		p.decide(w, client, e)
 	}

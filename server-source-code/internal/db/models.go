@@ -9,13 +9,20 @@ import (
 )
 
 type AccountLinkEnrolment struct {
-	UserID           string           `json:"user_id"`
-	ClientID         string           `json:"client_id"`
-	EnrolmentID      string           `json:"enrolment_id"`
-	Status           string           `json:"status"`
-	ExpiresAt        pgtype.Timestamp `json:"expires_at"`
-	EarlierWaitID    *string          `json:"earlier_wait_id"`
-	EarlierWaitUntil pgtype.Timestamp `json:"earlier_wait_until"`
+	UserID      string           `json:"user_id"`
+	ClientID    string           `json:"client_id"`
+	EnrolmentID string           `json:"enrolment_id"`
+	Status      string           `json:"status"`
+	ExpiresAt   pgtype.Timestamp `json:"expires_at"`
+	Unresolved  bool             `json:"unresolved"`
+}
+
+type AccountLinkEnrolmentWait struct {
+	EnrolmentID string           `json:"enrolment_id"`
+	UserID      string           `json:"user_id"`
+	ClientID    string           `json:"client_id"`
+	OpenUntil   pgtype.Timestamp `json:"open_until"`
+	Known       bool             `json:"known"`
 }
 
 type AccountLinkOutbox struct {
