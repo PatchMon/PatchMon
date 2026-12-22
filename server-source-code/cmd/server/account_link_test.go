@@ -108,9 +108,16 @@ func TestMovedCommandOnRealDatabases(t *testing.T) {
 		t.Skip("the test role cannot read the cluster identifier")
 	}
 	for _, m := range []movedContext{live, restore} {
-		if _, err := m.d.Exec(ctx, `INSERT INTO install_identity (id, install_id, first_seen_at) VALUES (1, '0b1c0000-0000-4000-8000-000000000001', now()) ON CONFLICT (id) DO UPDATE SET install_id = EXCLUDED.install_id`); err != nil {
-			t.Fatal(err)
+		for _, q := range []string{
+			`ALTER TABLE install_identity DISABLE TRIGGER install_identity_no_update`,
+			`UPDATE install_identity SET install_id = '0b1c0000-0000-4000-8000-000000000001' WHERE id = 1`,
+			`ALTER TABLE install_identity ENABLE TRIGGER install_identity_no_update`,
+		} {
+			if _, err := m.d.Exec(ctx, q); err != nil {
+				t.Fatal(err)
+			}
 		}
+
 	}
 	mr := miniredis.RunT(t)
 	rdb := goredis.NewClient(&goredis.Options{Addr: mr.Addr()})
