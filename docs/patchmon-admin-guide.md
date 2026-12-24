@@ -4338,7 +4338,7 @@ Some supported PatchMon hosts cannot run compliance scanning at all, because the
 | Alpine Linux | No SCAP datastream is published for Alpine, so a scanner would have nothing to scan against |
 | Arch Linux | OpenSCAP is available only from the AUR, and no datastream is published |
 | FreeBSD | No OpenSCAP port and no datastream |
-| Windows | No SCAP content is published for Windows. The Compliance tab says so and does not offer **Install Scanner**, and the server refuses an install request with `400` |
+| Windows | No SCAP content is published for Windows. The Compliance tab says so, and so does the host's policy page unless Docker Bench has failed. **Install Scanner** is not offered, and the server refuses an install request with `400` |
 
 macOS is not in this table because it needs no install: its NIST mSCP scanner is built into the agent, and **Install Scanner** is refused for Macs with "macOS hosts need no scanner install: mSCP checks are built into the agent".
 

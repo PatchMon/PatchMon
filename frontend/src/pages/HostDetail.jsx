@@ -183,6 +183,9 @@ const DEFAULT_COMPLIANCE_PROFILES = [
 	},
 ];
 
+const WINDOWS_OPENSCAP_NOTICE =
+	"OpenSCAP compliance scanning is not available on Windows.";
+
 const INSTALL_CHECKLIST_STEPS = [
 	{ id: "detect_os", label: "Detect operating system" },
 	{ id: "install_openscap", label: "Install OpenSCAP packages" },
@@ -1213,6 +1216,11 @@ const HostDetail = () => {
 		}
 	};
 
+	const openscapErrorOnWindows =
+		isWindowsHost &&
+		complianceSetupStatus?.status?.status === "error" &&
+		complianceSetupStatus.status.components?.["docker-bench"] !== "failed";
+
 	const renderPolicyPanel = () => (
 		<HostPolicyTab
 			hostId={hostId}
@@ -1380,21 +1388,28 @@ const HostDetail = () => {
 									</div>
 								)}
 
-								{/* Error State */}
-								{complianceSetupStatus?.status?.status === "error" && (
-									<div className="space-y-2">
-										<div className="flex items-center gap-2">
-											<AlertCircle className="h-4 w-4 text-danger-600 dark:text-danger-400" />
-											<span className="text-sm font-medium text-danger-700 dark:text-danger-300">
-												Installation Failed
-											</span>
-										</div>
-										<p className="text-xs text-danger-600 dark:text-danger-400">
-											{complianceSetupStatus?.status?.message ||
-												"Setup failed - check agent logs"}
-										</p>
-									</div>
+								{openscapErrorOnWindows && (
+									<p className="text-sm text-secondary-700 dark:text-white">
+										{WINDOWS_OPENSCAP_NOTICE}
+									</p>
 								)}
+
+								{/* Error State */}
+								{complianceSetupStatus?.status?.status === "error" &&
+									!openscapErrorOnWindows && (
+										<div className="space-y-2">
+											<div className="flex items-center gap-2">
+												<AlertCircle className="h-4 w-4 text-danger-600 dark:text-danger-400" />
+												<span className="text-sm font-medium text-danger-700 dark:text-danger-300">
+													Installation Failed
+												</span>
+											</div>
+											<p className="text-xs text-danger-600 dark:text-danger-400">
+												{complianceSetupStatus?.status?.message ||
+													"Setup failed - check agent logs"}
+											</p>
+										</div>
+									)}
 
 								{/* Not ready / missing components: show actionable message */}
 								{complianceSetupStatus?.status?.status &&
@@ -4616,7 +4631,7 @@ const HostDetail = () => {
 
 								{isWindowsHost && (
 									<p className="text-sm text-secondary-700 dark:text-secondary-200">
-										OpenSCAP compliance scanning is not available on Windows.
+										{WINDOWS_OPENSCAP_NOTICE}
 									</p>
 								)}
 

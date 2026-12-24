@@ -87,10 +87,15 @@ vi.mock("../../utils/hostPolicy", async (importOriginal) => {
 });
 
 const NOTICE = "OpenSCAP compliance scanning is not available on Windows.";
+const FAILED = "All compliance tools failed to install";
 
-const renderCompliance = (osType, status) => {
+const renderCompliance = (
+	osType,
+	status,
+	{ tab = "compliance", components } = {},
+) => {
 	adminHostsAPI.getIntegrationSetupStatus.mockResolvedValue({
-		data: { status: { status } },
+		data: { status: { status, components, message: FAILED } },
 	});
 	dashboardAPI.getHostDetail.mockResolvedValue({
 		data: {
@@ -116,7 +121,7 @@ const renderCompliance = (osType, status) => {
 			}
 		>
 			<ToastProvider>
-				<MemoryRouter initialEntries={["/hosts/h1?tab=compliance"]}>
+				<MemoryRouter initialEntries={[`/hosts/h1?tab=${tab}`]}>
 					<Routes>
 						<Route path="/hosts/:hostId" element={<HostDetail />} />
 					</Routes>
@@ -149,7 +154,7 @@ describe("Compliance tab scanner install", () => {
 		"is not offered on Windows (status %s)",
 		async (status) => {
 			renderCompliance("Windows Server 2022", status);
-			expect(await screen.findByText(NOTICE)).toBeInTheDocument();
+			expect(await screen.findAllByText(NOTICE)).not.toHaveLength(0);
 			await screen.findByText(status === "partial" ? "Ready" : "Not available");
 			expect(
 				screen.queryByRole("button", {
@@ -168,4 +173,37 @@ describe("Compliance tab scanner install", () => {
 		).toBeInTheDocument();
 		expect(screen.queryByText(NOTICE)).toBeNull();
 	});
+});
+
+describe("Policy tab compliance status", () => {
+	it.each([
+		[{ openscap: "failed", "docker-bench": "unavailable" }],
+		[undefined],
+	])(
+		"says OpenSCAP is not available on Windows (components %j)",
+		async (components) => {
+			renderCompliance("Windows Server 2022", "error", {
+				tab: "policy",
+				components,
+			});
+			expect(await screen.findAllByText(NOTICE)).not.toHaveLength(0);
+			expect(screen.queryByText("Installation Failed")).toBeNull();
+			expect(screen.queryByText(FAILED)).toBeNull();
+		},
+	);
+
+	it.each([
+		["Windows Server 2022", { openscap: "failed", "docker-bench": "failed" }],
+		["Ubuntu", { openscap: "failed", "docker-bench": "unavailable" }],
+	])(
+		"keeps the failure on %s with components %j",
+		async (osType, components) => {
+			renderCompliance(osType, "error", { tab: "policy", components });
+			expect(
+				await screen.findAllByText("Installation Failed"),
+			).not.toHaveLength(0);
+			expect(screen.getAllByText(FAILED)).not.toHaveLength(0);
+			expect(screen.queryByText(NOTICE)).toBeNull();
+		},
+	);
 });
