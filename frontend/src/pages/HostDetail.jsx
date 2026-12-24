@@ -4614,6 +4614,12 @@ const HostDetail = () => {
 									</div>
 								)}
 
+								{isWindowsHost && (
+									<p className="text-sm text-secondary-700 dark:text-secondary-200">
+										OpenSCAP compliance scanning is not available on Windows.
+									</p>
+								)}
+
 								{/* Compliance scanner card - consistent layout: details left, actions right */}
 								{integrationsData?.data?.integrations?.compliance && (
 									<div className="card p-4">
@@ -4644,6 +4650,10 @@ const HostDetail = () => {
 														label = "Installing…";
 														colorClass =
 															"bg-blue-100 text-blue-800 dark:bg-blue-900/30 dark:text-blue-300";
+													} else if (isWindowsHost) {
+														label = "Not available";
+														colorClass =
+															"bg-secondary-100 text-secondary-700 dark:bg-secondary-600 dark:text-secondary-200";
 													} else if (scannerStatus === "error") {
 														label = "Error";
 														colorClass =
@@ -4700,6 +4710,9 @@ const HostDetail = () => {
 												{canManageCompliance() &&
 													complianceSetupStatus?.status?.status !== "ready" &&
 													wsStatus?.connected &&
+													(!isWindowsHost ||
+														complianceInstallJob?.status === "active" ||
+														complianceInstallJob?.status === "waiting") &&
 													(complianceInstallJob?.status !== "active" &&
 													complianceInstallJob?.status !== "waiting" ? (
 														<button
@@ -4819,7 +4832,9 @@ const HostDetail = () => {
 																	"ready" &&
 																complianceSetupStatus?.status?.status !==
 																	"partial"
-																	? "Install scanner first"
+																	? isWindowsHost
+																		? "No compliance scanner is available on this host"
+																		: "Install scanner first"
 																	: wsStatus?.connected
 																		? "Start compliance scan on this host"
 																		: "Queue scan to run when agent is back online (max 1 per host)"
@@ -4902,10 +4917,12 @@ const HostDetail = () => {
 															))}
 														</dl>
 													) : (
-														<p className="text-xs text-secondary-500 dark:text-white mt-3">
-															No version or path data yet. Use Refresh status or
-															Install scanner.
-														</p>
+														!isWindowsHost && (
+															<p className="text-xs text-secondary-500 dark:text-white mt-3">
+																No version or path data yet. Use Refresh status
+																or Install scanner.
+															</p>
+														)
 													)}
 													{warnings.length > 0 && (
 														<div className="mt-4 flex items-start gap-2 rounded-lg border border-warning-300 dark:border-warning-600 bg-warning-50 dark:bg-warning-900/20 p-3">

@@ -1333,6 +1333,10 @@ func (h *ComplianceHandler) InstallScanner(w http.ResponseWriter, r *http.Reques
 		Error(w, http.StatusBadRequest, msg)
 		return
 	}
+	if store.IsWindowsOSType(host.OSType) {
+		Error(w, http.StatusBadRequest, "OpenSCAP compliance scanning is not available on Windows")
+		return
+	}
 	if h.installInProgress(r.Context(), hostID, host.ApiID) {
 		Error(w, http.StatusConflict, "An install is already running on this host. Cancel it first to start another.")
 		return
