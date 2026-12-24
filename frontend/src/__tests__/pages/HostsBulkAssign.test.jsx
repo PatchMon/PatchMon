@@ -117,6 +117,7 @@ describe("bulk Assign to Group", () => {
 			screen.getByText(/keep the groups they are already in/i),
 		).toBeInTheDocument();
 		expect(submit).toBeDisabled();
+		expect(submit).toHaveAccessibleDescription(/select at least one group/i);
 		expect(submit).toHaveClass(
 			"disabled:opacity-50",
 			"disabled:cursor-not-allowed",

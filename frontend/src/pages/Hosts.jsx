@@ -2672,7 +2672,10 @@ const BulkAssignModal = ({
 								</label>
 							))}
 						</div>
-						<p className="mt-2 text-sm text-secondary-500 dark:text-white">
+						<p
+							id="bulk-assign-groups-hint"
+							className="mt-2 text-sm text-secondary-500 dark:text-white"
+						>
 							Select at least one group. The hosts are added to the groups you
 							tick and keep the groups they are already in.
 						</p>
@@ -2691,6 +2694,7 @@ const BulkAssignModal = ({
 							type="submit"
 							className="btn-primary disabled:opacity-50 disabled:cursor-not-allowed"
 							disabled={isLoading || selectedGroupIds.length === 0}
+							aria-describedby="bulk-assign-groups-hint"
 						>
 							{isLoading ? "Adding..." : "Add to Groups"}
 						</button>
