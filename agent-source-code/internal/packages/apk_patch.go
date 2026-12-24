@@ -35,7 +35,8 @@ type APKPlan struct {
 
 var apkPlanLineRe = regexp.MustCompile(`^\(\s*\d+/\d+\)\s+(Updating pinning|\S+)\s+(\S+)\s*(.*)$`)
 
-// ParseAPKPlan reads apk upgrade output. v3 pads the step counter, as in "( 1/14)".
+// ParseAPKPlan reads apk upgrade output. v3 pads the step counter, as in "( 1/14)", and with
+// cache-predownload on lists "(1/14) Downloading name-version" lines before the plan itself.
 func ParseAPKPlan(output string) APKPlan {
 	var plan APKPlan
 	for line := range strings.Lines(output) {
@@ -52,6 +53,11 @@ func ParseAPKPlan(output string) APKPlan {
 		m := apkPlanLineRe.FindStringSubmatch(line)
 		if m == nil {
 			continue
+		}
+		if m[1] == "Downloading" && m[3] == "" {
+			if name, _ := splitAPKNameVersion(m[2]); name != "" {
+				continue
+			}
 		}
 		plan.Steps = append(plan.Steps, APKPlanStep{Action: m[1], Name: apkBaseName(m[2]), Detail: m[3]})
 	}
