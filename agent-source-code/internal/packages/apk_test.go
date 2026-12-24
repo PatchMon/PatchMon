@@ -236,7 +236,7 @@ func TestAPKWorldHolds(t *testing.T) {
 		t.Fatalf("conflicts = %+v", conflicts)
 	}
 	msg := APKConflictMessage(conflicts[0])
-	for _, want := range []string{"zlib<1.0", "zlib 1.3.1-r2 is installed", "zlib=1.3.1-r2", "Nothing was changed"} {
+	for _, want := range []string{"zlib<1.0", "zlib 1.3.1-r2 is installed", "zlib=1.3.1-r2", "This attempt changed nothing."} {
 		if !strings.Contains(msg, want) {
 			t.Errorf("conflict message lacks %q: %s", want, msg)
 		}

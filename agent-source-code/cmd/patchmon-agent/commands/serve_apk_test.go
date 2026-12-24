@@ -23,6 +23,7 @@ type fakeAPK struct {
 	notes       []string
 	inv         packages.APKInventory
 	invAfterPre *packages.APKInventory
+	ctxErr      error
 }
 
 func (f *fakeAPK) io() apkPatchIO {
@@ -39,7 +40,8 @@ func (f *fakeAPK) io() apkPatchIO {
 			}
 			return "OK: 8 MiB in 16 packages\n", nil
 		},
-		note: func(msg string) { f.notes = append(f.notes, msg) },
+		note:   func(msg string) { f.notes = append(f.notes, msg) },
+		ctxErr: func() error { return f.ctxErr },
 		inventory: func() (packages.APKInventory, error) {
 			if f.invAfterPre != nil && slices.ContainsFunc(f.calls, func(c string) bool { return strings.HasSuffix(c, "-only") }) {
 				return *f.invAfterPre, nil
@@ -314,7 +316,7 @@ func TestRunAPKPatchConflictAfterPreupgrade(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "/etc/apk/world requires busybox<1.0") {
 		t.Fatalf("err = %v", err)
 	}
-	if !strings.Contains(err.Error(), "Only apk-tools was upgraded") || strings.Contains(err.Error(), "Nothing was changed") {
+	if !strings.Contains(err.Error(), "This attempt upgraded only apk-tools.") || strings.Contains(err.Error(), "changed nothing") {
 		t.Errorf("message must say apk-tools was upgraded: %v", err)
 	}
 	if f.ran(apkSimulateAll) != 1 || f.ran(apkUpgradeAll) != 1 {
@@ -453,6 +455,47 @@ func TestRunAPKPatchReplansOnceWhenIndexIsStale(t *testing.T) {
 				t.Errorf("replan noted = %v, want %v: %q", replanned, want, f.notes)
 			}
 		})
+	}
+}
+
+func TestRunAPKPatchDoesNotReplanOnceStopped(t *testing.T) {
+	for _, ctxErr := range []error{context.Canceled, context.DeadlineExceeded} {
+		f := &fakeAPK{
+			inv:       apkTestInventory(""),
+			ctxErr:    ctxErr,
+			responses: map[string][]fakeAPKResponse{apkUpgradeAll: {{out: apkStaleIndexOutput, err: errors.New("signal: interrupt")}}},
+		}
+		err := runAPKPatch(f.io(), "patch_all", nil, false)
+		if err == nil || strings.Contains(err.Error(), "second attempt") {
+			t.Errorf("%v: err = %v", ctxErr, err)
+		}
+		if f.ran("update") != 1 || slices.ContainsFunc(f.notes, func(n string) bool { return strings.Contains(n, "planning again") }) {
+			t.Errorf("%v: calls = %q, notes = %q", ctxErr, f.calls, f.notes)
+		}
+	}
+}
+
+func TestRunAPKPatchSecondAttemptErrorScopesWhatChanged(t *testing.T) {
+	stale := fakeAPKResponse{out: apkStaleIndexOutput, err: errors.New("exit status 1")}
+	unknownMajor := apkTestInventory("")
+	unknownMajor.Major = 0
+	cases := map[string]struct {
+		inv    packages.APKInventory
+		second fakeAPKResponse
+	}{
+		"world conflict":  {apkTestInventory(""), fakeAPKResponse{out: "ERROR: unable to select packages:\n  busybox-1.37.0-r29:\n    breaks: world[busybox<1.0]\n", err: errors.New("exit status 3")}},
+		"unknown version": {unknownMajor, fakeAPKResponse{out: apkUnreliableV3Plan}},
+	}
+	for name, tc := range cases {
+		f := &fakeAPK{inv: tc.inv, responses: map[string][]fakeAPKResponse{
+			apkSimulateAll: {{out: apkStaleIndexPlan}, tc.second},
+			apkUpgradeAll:  {stale},
+		}}
+		err := runAPKPatch(f.io(), "patch_all", nil, false)
+		if err == nil || !strings.Contains(err.Error(), "the first may already have upgraded some packages") ||
+			!strings.Contains(err.Error(), "This attempt changed nothing.") || strings.Contains(err.Error(), "Nothing was changed") {
+			t.Errorf("%s: err = %v", name, err)
+		}
 	}
 }
 

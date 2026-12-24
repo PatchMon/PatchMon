@@ -148,8 +148,7 @@ func APKUpgradeArgs(simulate bool, packageNames []string) []string {
 	return append(args, packageNames...)
 }
 
-// APKUpdateArgs refreshes the indexes past any caching proxy, which a plain apk update does not
-// on 2.14.9 and later, and waits for a concurrent apk like a real upgrade does.
+// APKUpdateArgs refreshes the indexes past any caching proxy, waiting for a concurrent apk.
 func APKUpdateArgs() []string {
 	return []string{"update", "--force-refresh", "--wait", APKLockWaitSeconds}
 }
@@ -282,13 +281,13 @@ func (inv APKInventory) NotUpgraded(plan APKPlan, holds []APKHold, targets []str
 // APKConflictMessage explains a world entry the installed package already breaks.
 // apk refuses every transaction until it is fixed, and apk fix fails the same way.
 func APKConflictMessage(c APKHold) string {
-	return apkConflictText(c) + " Nothing was changed."
+	return apkConflictText(c) + " This attempt changed nothing."
 }
 
 // APKConflictMessageAfterPreupgrade is APKConflictMessage for a run that had already
 // brought apk-tools up to date.
 func APKConflictMessageAfterPreupgrade(c APKHold) string {
-	return apkConflictText(c) + " Only apk-tools was upgraded; nothing else was changed."
+	return apkConflictText(c) + " This attempt upgraded only apk-tools."
 }
 
 func apkConflictText(c APKHold) string {

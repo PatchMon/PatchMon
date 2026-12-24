@@ -2809,7 +2809,7 @@ The agent rejected the run because the host's detected package manager is not in
 
 #### Alpine: "/etc/apk/world requires ... but ... is installed"
 
-A version constraint in `/etc/apk/world` no longer matches the installed package, so apk refuses every transaction. Nothing was changed. Edit that line in `/etc/apk/world` as the message suggests (pin it to the installed version, or remove the version), then run the patch again. `apk fix` fails the same way, so it does not help here.
+A version constraint in `/etc/apk/world` no longer matches the installed package, so apk refuses every transaction. The message says what that attempt changed, if anything. Edit that line in `/etc/apk/world` as the message suggests (pin it to the installed version, or remove the version), then run the patch again. `apk fix` fails the same way, so it does not help here.
 
 #### Alpine: "apk plans changes PatchMon does not apply automatically"
 

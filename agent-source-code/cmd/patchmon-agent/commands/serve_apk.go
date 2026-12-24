@@ -18,6 +18,7 @@ type apkPatchIO struct {
 	run       func(args ...string) (string, error)
 	note      func(msg string)
 	inventory func() (packages.APKInventory, error)
+	ctxErr    func() error
 }
 
 // runPatchAPK holds the in-process apk slot for the whole run, so a report collected
@@ -47,6 +48,7 @@ func runPatchAPK(ctx context.Context, sink patchSink, env []string, patchType st
 		inventory: func() (packages.APKInventory, error) {
 			return packages.LoadAPKInventory(ctx)
 		},
+		ctxErr: ctx.Err,
 	}, patchType, packageNames, dryRun)
 	if err != nil {
 		logger.WithField("error", logutil.Sanitize(err.Error())).Warn("apk patch run failed")
@@ -65,7 +67,7 @@ var errAPKIndexStale = errors.New("the repository index lists a package the mirr
 
 func runAPKPatch(io apkPatchIO, patchType string, packageNames []string, dryRun bool) error {
 	err := planAndApplyAPK(io, patchType, packageNames, dryRun)
-	if !errors.Is(err, errAPKIndexStale) {
+	if !errors.Is(err, errAPKIndexStale) || io.ctxErr() != nil {
 		return err
 	}
 	io.note("The mirror no longer serves a package its index lists. Refreshing the indexes and planning again, once.")
@@ -110,7 +112,7 @@ func planAndApplyAPK(io apkPatchIO, patchType string, packageNames []string, dry
 		case dryRun:
 			io.note("apk-tools has an update of its own. A real run installs it first and plans again, so the result can differ slightly from this plan.")
 		case preArgs == nil:
-			return errors.New("could not determine apk-tools version, and apk-tools has an update of its own, so the plan cannot be trusted. Nothing was changed. Check that apk --version works on the host, then retry")
+			return errors.New("could not determine apk-tools version, and apk-tools has an update of its own, so the plan cannot be trusted. This attempt changed nothing. Check that apk --version works on the host, then retry")
 		default:
 			io.note("apk-tools has an update of its own. Installing it first, then planning again.")
 			if out, err := io.run(preArgs...); err != nil {
