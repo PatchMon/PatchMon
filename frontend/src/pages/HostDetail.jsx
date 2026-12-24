@@ -183,6 +183,9 @@ const DEFAULT_COMPLIANCE_PROFILES = [
 	},
 ];
 
+const WINDOWS_OPENSCAP_NOTICE =
+	"OpenSCAP compliance scanning is not available on Windows.";
+
 const INSTALL_CHECKLIST_STEPS = [
 	{ id: "detect_os", label: "Detect operating system" },
 	{ id: "install_openscap", label: "Install OpenSCAP packages" },
@@ -1213,6 +1216,21 @@ const HostDetail = () => {
 		}
 	};
 
+	const openscapErrorOnWindows =
+		isWindowsHost &&
+		complianceSetupStatus?.status?.status === "error" &&
+		complianceSetupStatus.status.components?.["docker-bench"] !== "failed";
+
+	const complianceComponents = complianceSetupStatus?.status?.components;
+	const openscapPartialOnWindows =
+		isWindowsHost &&
+		complianceSetupStatus?.status?.status === "partial" &&
+		complianceComponents?.["docker-bench"] === "ready" &&
+		Object.entries(complianceComponents).every(
+			([name, status]) =>
+				status !== "failed" || name === "openscap" || name === "oscap-docker",
+		);
+
 	const renderPolicyPanel = () => (
 		<HostPolicyTab
 			hostId={hostId}
@@ -1342,59 +1360,78 @@ const HostDetail = () => {
 								)}
 
 								{/* Partial State */}
-								{complianceSetupStatus?.status?.status === "partial" && (
-									<div className="space-y-2">
-										<div className="flex items-center gap-2">
-											<AlertTriangle className="h-4 w-4 text-warning-600 dark:text-warning-400" />
-											<span className="text-sm font-medium text-warning-700 dark:text-warning-300">
-												Partial Installation
-											</span>
-										</div>
-										<p className="text-xs text-secondary-600 dark:text-white">
-											{complianceSetupStatus.status.message ||
-												"Some components failed to install. Install OpenSCAP (and optionally Docker) on this host. See the Compliance Installation guide in the documentation."}
-										</p>
-										{complianceSetupStatus.status.components && (
-											<div className="flex flex-wrap gap-2">
-												{Object.entries(complianceSetupStatus.status.components)
-													.filter(([, status]) => status !== "unavailable")
-													.map(([name, status]) => (
-														<span
-															key={name}
-															className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs ${
-																status === "ready"
-																	? "bg-green-100 text-green-700 dark:bg-green-900 dark:text-green-300"
-																	: "bg-red-100 text-red-700 dark:bg-red-900 dark:text-red-300"
-															}`}
-														>
-															{status === "ready" ? (
-																<CheckCircle2 className="h-3 w-3" />
-															) : (
-																<AlertCircle className="h-3 w-3" />
-															)}
-															{name}
-														</span>
-													))}
+								{complianceSetupStatus?.status?.status === "partial" &&
+									!openscapPartialOnWindows && (
+										<div className="space-y-2">
+											<div className="flex items-center gap-2">
+												<AlertTriangle className="h-4 w-4 text-warning-600 dark:text-warning-400" />
+												<span className="text-sm font-medium text-warning-700 dark:text-warning-300">
+													Partial Installation
+												</span>
 											</div>
-										)}
+											<p className="text-xs text-secondary-600 dark:text-white">
+												{complianceSetupStatus.status.message ||
+													"Some components failed to install. Install OpenSCAP (and optionally Docker) on this host. See the Compliance Installation guide in the documentation."}
+											</p>
+											{complianceSetupStatus.status.components && (
+												<div className="flex flex-wrap gap-2">
+													{Object.entries(
+														complianceSetupStatus.status.components,
+													)
+														.filter(([, status]) => status !== "unavailable")
+														.map(([name, status]) => (
+															<span
+																key={name}
+																className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs ${
+																	status === "ready"
+																		? "bg-green-100 text-green-700 dark:bg-green-900 dark:text-green-300"
+																		: "bg-red-100 text-red-700 dark:bg-red-900 dark:text-red-300"
+																}`}
+															>
+																{status === "ready" ? (
+																	<CheckCircle2 className="h-3 w-3" />
+																) : (
+																	<AlertCircle className="h-3 w-3" />
+																)}
+																{name}
+															</span>
+														))}
+												</div>
+											)}
+										</div>
+									)}
+
+								{openscapPartialOnWindows && (
+									<div className="flex items-center gap-2 mb-2">
+										<CheckCircle2 className="h-4 w-4 text-green-600 dark:text-green-400" />
+										<span className="text-sm font-medium text-green-700 dark:text-green-300">
+											Docker Bench ready
+										</span>
 									</div>
 								)}
 
-								{/* Error State */}
-								{complianceSetupStatus?.status?.status === "error" && (
-									<div className="space-y-2">
-										<div className="flex items-center gap-2">
-											<AlertCircle className="h-4 w-4 text-danger-600 dark:text-danger-400" />
-											<span className="text-sm font-medium text-danger-700 dark:text-danger-300">
-												Installation Failed
-											</span>
-										</div>
-										<p className="text-xs text-danger-600 dark:text-danger-400">
-											{complianceSetupStatus?.status?.message ||
-												"Setup failed - check agent logs"}
-										</p>
-									</div>
+								{(openscapErrorOnWindows || openscapPartialOnWindows) && (
+									<p className="text-sm text-secondary-700 dark:text-white">
+										{WINDOWS_OPENSCAP_NOTICE}
+									</p>
 								)}
+
+								{/* Error State */}
+								{complianceSetupStatus?.status?.status === "error" &&
+									!openscapErrorOnWindows && (
+										<div className="space-y-2">
+											<div className="flex items-center gap-2">
+												<AlertCircle className="h-4 w-4 text-danger-600 dark:text-danger-400" />
+												<span className="text-sm font-medium text-danger-700 dark:text-danger-300">
+													Installation Failed
+												</span>
+											</div>
+											<p className="text-xs text-danger-600 dark:text-danger-400">
+												{complianceSetupStatus?.status?.message ||
+													"Setup failed - check agent logs"}
+											</p>
+										</div>
+									)}
 
 								{/* Not ready / missing components: show actionable message */}
 								{complianceSetupStatus?.status?.status &&
@@ -4614,6 +4651,12 @@ const HostDetail = () => {
 									</div>
 								)}
 
+								{isWindowsHost && (
+									<p className="text-sm text-secondary-700 dark:text-secondary-200">
+										{WINDOWS_OPENSCAP_NOTICE}
+									</p>
+								)}
+
 								{/* Compliance scanner card - consistent layout: details left, actions right */}
 								{integrationsData?.data?.integrations?.compliance && (
 									<div className="card p-4">
@@ -4644,6 +4687,10 @@ const HostDetail = () => {
 														label = "Installing…";
 														colorClass =
 															"bg-blue-100 text-blue-800 dark:bg-blue-900/30 dark:text-blue-300";
+													} else if (isWindowsHost) {
+														label = "Not available";
+														colorClass =
+															"bg-secondary-100 text-secondary-700 dark:bg-secondary-600 dark:text-secondary-200";
 													} else if (scannerStatus === "error") {
 														label = "Error";
 														colorClass =
@@ -4700,6 +4747,9 @@ const HostDetail = () => {
 												{canManageCompliance() &&
 													complianceSetupStatus?.status?.status !== "ready" &&
 													wsStatus?.connected &&
+													(!isWindowsHost ||
+														complianceInstallJob?.status === "active" ||
+														complianceInstallJob?.status === "waiting") &&
 													(complianceInstallJob?.status !== "active" &&
 													complianceInstallJob?.status !== "waiting" ? (
 														<button
@@ -4819,7 +4869,9 @@ const HostDetail = () => {
 																	"ready" &&
 																complianceSetupStatus?.status?.status !==
 																	"partial"
-																	? "Install scanner first"
+																	? isWindowsHost
+																		? "No compliance scanner is available on this host"
+																		: "Install scanner first"
 																	: wsStatus?.connected
 																		? "Start compliance scan on this host"
 																		: "Queue scan to run when agent is back online (max 1 per host)"
@@ -4902,10 +4954,12 @@ const HostDetail = () => {
 															))}
 														</dl>
 													) : (
-														<p className="text-xs text-secondary-500 dark:text-white mt-3">
-															No version or path data yet. Use Refresh status or
-															Install scanner.
-														</p>
+														!isWindowsHost && (
+															<p className="text-xs text-secondary-500 dark:text-white mt-3">
+																No version or path data yet. Use Refresh status
+																or Install scanner.
+															</p>
+														)
 													)}
 													{warnings.length > 0 && (
 														<div className="mt-4 flex items-start gap-2 rounded-lg border border-warning-300 dark:border-warning-600 bg-warning-50 dark:bg-warning-900/20 p-3">

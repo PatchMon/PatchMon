@@ -787,6 +787,21 @@ func (s *HostsStore) SetHostGroupsChecked(ctx context.Context, hostIDs, groupIDs
 	})
 }
 
+// AddHostGroupsChecked adds every host to the groups in one transaction and keeps its other
+// memberships, with the policy write check run before and after.
+func (s *HostsStore) AddHostGroupsChecked(ctx context.Context, hostIDs, groupIDs []string, check PolicyWriteCheck) error {
+	return policyWrite(ctx, s.db.DB(ctx), check, func(_ pgx.Tx, q *db.Queries) error {
+		for _, hid := range hostIDs {
+			for _, gid := range groupIDs {
+				if err := q.InsertHostGroupMembership(ctx, db.InsertHostGroupMembershipParams{ID: uuid.New().String(), HostID: hid, HostGroupID: gid}); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	})
+}
+
 // HostPackageStats holds package counts for a host (for scoped API include=stats).
 type HostPackageStats struct {
 	Total    int

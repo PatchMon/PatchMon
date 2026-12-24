@@ -430,7 +430,7 @@ Logos can be PNG, JPEG or SVG, up to 5 MB. SVG files are cleaned on upload: scri
 
 Shows the running PatchMon server version, the latest upstream version (checked daily by the `version-update-check` automation job, see Background jobs and automation), and a manual "Check for updates" button. It does not perform the upgrade. To upgrade, PatchMon is a container-image swap (see Installing PatchMon Server on Docker).
 
-The **Show GitHub Version / Release Notes on Login Screen** toggle controls the release panel on the login page. Turning it off also stops the login page from revealing the installed server version to anyone who is not signed in.
+The **Show GitHub Version / Release Notes on Login Screen** toggle controls the release panel on the login page. When the installed version is older than the latest release, the panel shows both, labelled **Installed version** and **Latest version**. Turning it off also stops the login page from revealing the installed server version to anyone who is not signed in.
 
 #### Metrics
 
@@ -1445,9 +1445,11 @@ On step 2 of the **Add Host** wizard (**Host details**) tick each group the host
 2. Select multiple rows using the checkboxes in the **Select** column.
 3. A bar floats at the bottom of the screen showing how many hosts are selected, with **Fetch Reports**, **Assign to Group** and **Delete** (with `can_manage_hosts`), **Patch selected** (with `can_manage_patching`), **Reboot selected** (with `can_reboot_hosts`) and **Clear**. Users with none of these permissions do not get the **Select** column. On a phone the buttons show icons only. Press **Esc** (or click **Clear**) to clear the selection. **Patch selected** and **Reboot selected** are described in [Patch several hosts at once](#patch-several-hosts) and [Rebooting hosts](#rebooting-hosts).
 4. Click **Assign to Group**. A modal lists every group with a checkbox.
-5. Tick one or more groups and click **Assign to Groups**. All selected hosts are updated in a single call.
+5. Tick one or more groups and click **Add to Groups**. The button stays disabled until a group is ticked. All selected hosts are updated in a single call.
 
-> **Note on bulk behaviour:** the bulk assign modal **sets** the selected groups on each host. It does not add to existing memberships. If you want to add a group without removing others, use the inline edit on the Hosts table or the Host Groups selector on the Host Detail page.
+> **Note on bulk behaviour:** the bulk assign modal **adds** the ticked groups to each host. The host keeps the groups it is already in. To take a host out of a group, use the inline edit on the Hosts table or the Host Groups selector on the Host Detail page.
+>
+> The modal calls `POST /api/v1/hosts/bulk/groups/add` with `hostIds` and `groupIds`. It refuses a request that is missing either list, or where either is empty, with `400`. `PUT /api/v1/hosts/bulk/groups` takes the same two lists and replaces the whole group list of each host.
 
 #### From the Host Detail page
 
@@ -1477,7 +1479,6 @@ Deletion is restricted to prevent you from orphaning hosts by accident.
 You cannot delete a group that still contains hosts. The UI prevents it and the server returns an error. To delete a populated group, first move or remove the hosts:
 
 - Move each host out of the group: open the host, untick the group in the **Host Groups** field, and save. The host stays in PatchMon and keeps any other group memberships.
-- Or use bulk-assign from the Hosts page to reassign many hosts at once.
 
 Once the group is empty, return to **Settings → Host Groups** and delete it.
 
@@ -4337,7 +4338,7 @@ Some supported PatchMon hosts cannot run compliance scanning at all, because the
 | Alpine Linux | No SCAP datastream is published for Alpine, so a scanner would have nothing to scan against |
 | Arch Linux | OpenSCAP is available only from the AUR, and no datastream is published |
 | FreeBSD | No OpenSCAP port and no datastream |
-| Windows | The agent has no compliance integration on Windows |
+| Windows | No SCAP content is published for Windows. The Compliance tab says so, and so does the host's policy page unless Docker Bench has failed. If Docker Bench works, the policy page shows it as ready. **Install Scanner** is not offered, and the server refuses an install request with `400` |
 
 macOS is not in this table because it needs no install: its NIST mSCP scanner is built into the agent, and **Install Scanner** is refused for Macs with "macOS hosts need no scanner install: mSCP checks are built into the agent".
 

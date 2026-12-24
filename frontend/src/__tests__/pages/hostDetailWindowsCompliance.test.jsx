@@ -1,0 +1,243 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { render, screen } from "@testing-library/react";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ToastProvider } from "../../contexts/ToastContext";
+import HostDetail from "../../pages/HostDetail";
+import { adminHostsAPI, dashboardAPI } from "../../utils/api";
+import { DESKTOP_WIDTH, setViewport } from "../viewport";
+
+vi.setConfig({ testTimeout: 15000 });
+
+vi.mock("../../contexts/ThemeContext", () => ({
+	useTheme: () => ({ isGlass: false }),
+	useThemeOptional: () => ({ isGlass: false }),
+}));
+
+vi.mock("../../hooks/useMacLicenceGate", () => ({
+	useMacLicenceGate: () => ({
+		locked: false,
+		destination: null,
+		redirect: vi.fn(),
+	}),
+}));
+
+vi.mock("../../contexts/AuthContext", () => ({
+	useAuth: () => ({
+		hasPermission: () => true,
+		hasModule: () => false,
+		entitlements: {},
+		canViewHosts: () => true,
+		canViewPackages: () => true,
+		canManageHosts: () => false,
+		canManagePatching: () => false,
+		canManagePolicies: () => false,
+		canManageCompliance: () => true,
+		canRebootHosts: () => false,
+		canUseRemoteAccess: () => false,
+	}),
+}));
+
+vi.mock("../../utils/api", async (importOriginal) => {
+	const actual = await importOriginal();
+	const ok = (data) => vi.fn(() => Promise.resolve({ data }));
+	return {
+		...actual,
+		default: {
+			get: vi.fn(() => Promise.resolve({ data: { runs: [], reboots: [] } })),
+			post: vi.fn(),
+		},
+		dashboardAPI: { getHostDetail: vi.fn() },
+		hostGroupsAPI: { list: ok([]) },
+		repositoryAPI: { getByHost: ok([]) },
+		settingsAPI: { getPublic: ok({}), get: ok({}), update: ok({}) },
+		userPreferencesAPI: { get: ok({}), update: ok({}) },
+		alertsAPI: { getAlertConfigByType: ok({ data: {} }) },
+		adminHostsAPI: {
+			getIntegrations: ok({ data: { integrations: { compliance: true } } }),
+			getIntegrationSetupStatus: vi.fn(),
+			requestComplianceStatus: ok({}),
+		},
+	};
+});
+
+vi.mock("../../utils/complianceApi", async (importOriginal) => {
+	const actual = await importOriginal();
+	return {
+		...actual,
+		complianceAPI: {
+			...actual.complianceAPI,
+			getSSGInfo: () => Promise.resolve({ data: {} }),
+			getLatestScan: () => Promise.resolve({ data: null }),
+			getHostScans: () => Promise.resolve({ data: { scans: [] } }),
+			getInstallJobStatus: () => Promise.resolve({ data: { status: "none" } }),
+		},
+	};
+});
+
+vi.mock("../../utils/hostPolicy", async (importOriginal) => {
+	const actual = await importOriginal();
+	return {
+		...actual,
+		hostPolicyAPI: {
+			getEffective: () => Promise.resolve({}),
+			getDockerStatus: () => Promise.resolve({}),
+		},
+	};
+});
+
+const NOTICE = "OpenSCAP compliance scanning is not available on Windows.";
+const FAILED = "All compliance tools failed to install";
+
+const renderCompliance = (
+	osType,
+	status,
+	{ tab = "compliance", components } = {},
+) => {
+	adminHostsAPI.getIntegrationSetupStatus.mockResolvedValue({
+		data: { status: { status, components, message: FAILED } },
+	});
+	dashboardAPI.getHostDetail.mockResolvedValue({
+		data: {
+			id: "h1",
+			api_id: "api-h1",
+			hostname: "alpha",
+			friendly_name: "alpha",
+			os_type: osType,
+			os_version: "1",
+			status: "active",
+			host_group_memberships: [],
+			last_update: new Date().toISOString(),
+			stats: {},
+			host_packages: [],
+			update_history: [],
+			ws_status: { connected: true, secure: true },
+		},
+	});
+	render(
+		<QueryClientProvider
+			client={
+				new QueryClient({ defaultOptions: { queries: { retry: false } } })
+			}
+		>
+			<ToastProvider>
+				<MemoryRouter initialEntries={[`/hosts/h1?tab=${tab}`]}>
+					<Routes>
+						<Route path="/hosts/:hostId" element={<HostDetail />} />
+					</Routes>
+				</MemoryRouter>
+			</ToastProvider>
+		</QueryClientProvider>,
+	);
+};
+
+beforeEach(() => {
+	setViewport(DESKTOP_WIDTH);
+	localStorage.clear();
+	vi.stubGlobal(
+		"fetch",
+		vi.fn(() =>
+			Promise.resolve({
+				ok: true,
+				json: () => Promise.resolve({ data: { connected: true } }),
+			}),
+		),
+	);
+});
+
+afterEach(() => {
+	vi.unstubAllGlobals();
+});
+
+describe("Compliance tab scanner install", () => {
+	it.each(["error", "partial"])(
+		"is not offered on Windows (status %s)",
+		async (status) => {
+			renderCompliance("Windows Server 2022", status);
+			expect(await screen.findAllByText(NOTICE)).not.toHaveLength(0);
+			await screen.findByText(status === "partial" ? "Ready" : "Not available");
+			expect(
+				screen.queryByRole("button", {
+					name: /install scanner|retry install/i,
+				}),
+			).toBeNull();
+			expect(document.body.textContent).not.toMatch(/install scanner/i);
+			expect(screen.queryByTitle("Install scanner first")).toBeNull();
+		},
+	);
+
+	it.each(["Ubuntu", "FreeBSD"])("is still offered on %s", async (osType) => {
+		renderCompliance(osType, "error");
+		expect(
+			await screen.findByRole("button", { name: "Install scanner" }),
+		).toBeInTheDocument();
+		expect(screen.queryByText(NOTICE)).toBeNull();
+	});
+});
+
+describe("Policy tab compliance status", () => {
+	it.each([
+		[{ openscap: "failed", "docker-bench": "unavailable" }],
+		[undefined],
+	])(
+		"says OpenSCAP is not available on Windows (components %j)",
+		async (components) => {
+			renderCompliance("Windows Server 2022", "error", {
+				tab: "policy",
+				components,
+			});
+			expect(await screen.findAllByText(NOTICE)).not.toHaveLength(0);
+			expect(screen.queryByText("Installation Failed")).toBeNull();
+			expect(screen.queryByText(FAILED)).toBeNull();
+		},
+	);
+
+	it.each([
+		["Windows Server 2022", { openscap: "failed", "docker-bench": "failed" }],
+		["Ubuntu", { openscap: "failed", "docker-bench": "unavailable" }],
+	])(
+		"keeps the failure on %s with components %j",
+		async (osType, components) => {
+			renderCompliance(osType, "error", { tab: "policy", components });
+			expect(
+				await screen.findAllByText("Installation Failed"),
+			).not.toHaveLength(0);
+			expect(screen.getAllByText(FAILED)).not.toHaveLength(0);
+			expect(screen.queryByText(NOTICE)).toBeNull();
+		},
+	);
+
+	it("shows Docker Bench as ready when only OpenSCAP is missing on Windows", async () => {
+		renderCompliance("Windows Server 2022", "partial", {
+			tab: "policy",
+			components: {
+				openscap: "failed",
+				"docker-bench": "ready",
+				"oscap-docker": "failed",
+			},
+		});
+		expect(await screen.findAllByText("Docker Bench ready")).not.toHaveLength(
+			0,
+		);
+		expect(screen.getAllByText(NOTICE)).not.toHaveLength(0);
+		expect(screen.queryByText("Partial Installation")).toBeNull();
+		expect(screen.queryByText(FAILED)).toBeNull();
+	});
+
+	it.each([
+		["Windows Server 2022", { openscap: "ready", "docker-bench": "failed" }],
+		["Windows Server 2022", { "docker-bench": "ready", other: "failed" }],
+		["Windows Server 2022", undefined],
+		["Ubuntu", { openscap: "failed", "docker-bench": "ready" }],
+	])(
+		"keeps the partial warning on %s with components %j",
+		async (osType, components) => {
+			renderCompliance(osType, "partial", { tab: "policy", components });
+			expect(
+				await screen.findAllByText("Partial Installation"),
+			).not.toHaveLength(0);
+			expect(screen.queryByText("Docker Bench ready")).toBeNull();
+			expect(screen.queryByText(NOTICE)).toBeNull();
+		},
+	);
+});

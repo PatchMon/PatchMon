@@ -1080,6 +1080,49 @@ func (h *HostsHandler) BulkUpdateGroups(w http.ResponseWriter, r *http.Request) 
 	})
 }
 
+// BulkAddGroups handles POST /hosts/bulk/groups/add.
+func (h *HostsHandler) BulkAddGroups(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		HostIds  []string `json:"hostIds"`
+		GroupIds []string `json:"groupIds"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		Error(w, http.StatusBadRequest, "Invalid request body")
+		return
+	}
+	if len(req.HostIds) == 0 {
+		Error(w, http.StatusBadRequest, "Select at least one host")
+		return
+	}
+	if len(req.GroupIds) == 0 {
+		Error(w, http.StatusBadRequest, "Select at least one host group")
+		return
+	}
+	for _, gid := range req.GroupIds {
+		if _, err := h.hostGroups.GetByID(r.Context(), gid); err != nil {
+			Error(w, http.StatusBadRequest, "One or more host groups not found")
+			return
+		}
+	}
+
+	before := h.vulnFlips.Before(r.Context(), req.HostIds)
+	oldGroups := h.groupsOf(r, req.HostIds)
+	if err := h.hosts.AddHostGroupsChecked(r.Context(), req.HostIds, req.GroupIds, h.policyGuard.For(r, hostsOf(req.HostIds...))); err != nil {
+		if writePolicyPermissionError(w, err) {
+			return
+		}
+		Error(w, http.StatusInternalServerError, "Failed to update host groups")
+		return
+	}
+	h.vulnFlips.After(r, before)
+	h.noteLoops(r, append(oldGroups, req.GroupIds...))
+
+	JSON(w, http.StatusOK, map[string]interface{}{
+		"message":      fmt.Sprintf("Successfully updated %d host(s)", len(req.HostIds)),
+		"updatedCount": len(req.HostIds),
+	})
+}
+
 // GetIntegrations handles GET /hosts/:hostId/integrations.
 func (h *HostsHandler) GetIntegrations(w http.ResponseWriter, r *http.Request) {
 	hostID := chi.URLParam(r, "hostId")
@@ -2208,7 +2251,7 @@ func openscapReported(raw []byte) bool {
 // openscapInstallSupported skips platforms the agent cannot install OpenSCAP on.
 // Agents older than zypper support report "unknown" on SUSE, so this must stay a deny-list.
 func openscapInstallSupported(host *models.Host) bool {
-	if isMacOSHost(host) {
+	if isMacOSHost(host) || store.IsWindowsOSType(host.OSType) {
 		return false
 	}
 	if host.PackageManager == nil {

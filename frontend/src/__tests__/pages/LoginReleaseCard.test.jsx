@@ -86,6 +86,35 @@ describe("Login release card", () => {
 		expect(document.body.textContent).not.toMatch(/##|\*\*/);
 	});
 
+	const loginSettings = (settings) =>
+		fetch.mockImplementation((url) => {
+			if (url.includes("login-settings")) return ok(settings);
+			if (url.includes("api.github.com")) return ok(RELEASE);
+			return ok({});
+		});
+	const labelled = (label) =>
+		screen.getByText(label).parentElement.querySelector("dd").textContent;
+
+	it("labels the installed and latest versions when an update is available", async () => {
+		loginSettings({
+			show_github_version_on_login: true,
+			current_version: "2.1.3",
+		});
+		renderLogin();
+		expect(await screen.findByText("Update Available")).toBeInTheDocument();
+		expect(labelled("Installed version")).toBe("v2.1.3");
+		expect(labelled("Latest version")).toBe("v2.1.8");
+		expect(screen.getAllByText(/2\.1\.8/)).toHaveLength(1);
+	});
+
+	it("shows no installed version when the server does not send one", async () => {
+		loginSettings({ show_github_version_on_login: true, current_version: "" });
+		renderLogin();
+		expect(await screen.findByText("Latest Release")).toBeInTheDocument();
+		expect(screen.getByText("v2.1.8")).toBeInTheDocument();
+		expect(screen.queryByText("Installed version")).toBeNull();
+	});
+
 	it("refetches a release cached with the old US date format", async () => {
 		const stored = {
 			githubLatestRelease: JSON.stringify({
