@@ -372,7 +372,7 @@ func TestAPKArgs(t *testing.T) {
 		got  []string
 		want []string
 	}{
-		{"update", APKUpdateArgs(), []string{"update", "--wait", "30"}},
+		{"update", APKUpdateArgs(), []string{"update", "--force-refresh", "--wait", "30"}},
 		{"simulate all", APKUpgradeArgs(true, nil), []string{"upgrade", "--no-progress", "--simulate"}},
 		{"simulate selected", APKUpgradeArgs(true, []string{"libssl3", "libcrypto3"}), []string{"upgrade", "--no-progress", "--simulate", "libssl3", "libcrypto3"}},
 		{"upgrade all", APKUpgradeArgs(false, nil), []string{"upgrade", "--no-progress", "--wait", "30"}},

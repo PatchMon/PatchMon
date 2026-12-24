@@ -2060,12 +2060,12 @@ PatchMon therefore offers only **Patch all** on hosts that use `pacman`. It runs
 
 Alpine hosts are patched with `apk` on Alpine 3.21 and later, with agent 2.1.4 or later: apk-tools 2 on 3.21 and 3.22, apk-tools 3 from 3.23. Every run, real or dry, plans before it changes anything:
 
-1. `apk update` refreshes the package indexes.
+1. `apk update --force-refresh` refreshes the package indexes, bypassing any caching proxy between the host and the mirror.
 2. `apk upgrade --simulate` works out the transaction. On a real run, if apk says the plan is unreliable because apk-tools itself has an update, the agent installs that update first (`--self-upgrade-only` on apk-tools 2, `--preupgrade-only` on apk-tools 3), says so in the run output, and plans again. If it cannot tell which apk-tools version is installed, it stops instead.
 3. The agent refuses the run, before changing anything, if the plan would **downgrade** or **replace** a package, **remove** a package listed in `/etc/apk/world`, or contains a step it does not recognise. The error names each step and its likely cause. Review the plan with `apk upgrade --simulate` on the host.
 
    apk also removes packages that nothing needs any more, for example a library a newer package no longer depends on. That is normal clean-up, so the agent lets it happen when the package is not in `/etc/apk/world`, and names each one in the run output: `Removing gdbm 1.26-r0: no longer required by any package and not in /etc/apk/world.` A dry run says `Would remove` instead. Removed packages are listed under the run's affected packages.
-4. A real run then applies the plan with `apk upgrade`.
+4. A real run then applies the plan with `apk upgrade`. If apk reports `package mentioned in index not found` (apk-tools 2) or `HTTP 404: Not Found` (apk-tools 3) for a package, the mirror changed after the indexes were refreshed. The agent then repeats every step above once, including the checks in step 3, and says so in the run output. If the second attempt fails too, the run fails; retry later, or use another mirror in `/etc/apk/repositories`. Packages upgraded before the failure stay upgraded.
 
 **Patch selected** runs `apk upgrade <packages>`, never `apk add`, so `/etc/apk/world` is not changed. Packages built from the same source as a selected package are upgraded with it: selecting `libssl3` also upgrades `libcrypto3`, because apk will not upgrade one without the other. If apk still leaves a selected package alone, the run output says so; select the packages it needs as well, or use **Patch all**.
 

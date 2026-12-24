@@ -58,7 +58,24 @@ func runPatchAPK(ctx context.Context, sink patchSink, env []string, patchType st
 
 var apkUnavailableRe = regexp.MustCompile(`(^|\D)[1-9]\d* unavailable,`)
 
+// apk 2 prints the first message for a package the mirror answers 404 for, apk 3 the second.
+var apkMissingPackageRe = regexp.MustCompile(`(?m)^ERROR: [^\s/]+: (?:package mentioned in index not found|HTTP 404: Not Found)`)
+
+var errAPKIndexStale = errors.New("the repository index lists a package the mirror no longer serves, usually because the mirror was syncing. Retry later or use another mirror in /etc/apk/repositories")
+
 func runAPKPatch(io apkPatchIO, patchType string, packageNames []string, dryRun bool) error {
+	err := planAndApplyAPK(io, patchType, packageNames, dryRun)
+	if !errors.Is(err, errAPKIndexStale) {
+		return err
+	}
+	io.note("The mirror no longer serves a package its index lists. Refreshing the indexes and planning again, once.")
+	if err := planAndApplyAPK(io, patchType, packageNames, dryRun); err != nil {
+		return fmt.Errorf("second attempt failed, and the first may already have upgraded some packages: %w", err)
+	}
+	return nil
+}
+
+func planAndApplyAPK(io apkPatchIO, patchType string, packageNames []string, dryRun bool) error {
 	var targets []string
 	if patchType != "patch_all" {
 		targets = packageNames
@@ -194,6 +211,8 @@ func apkStepError(step, output string, err error) error {
 	switch {
 	case strings.Contains(lower, "unable to lock database"):
 		return fmt.Errorf("%s failed: another apk process held the package database for more than %s seconds, retry when it has finished: %w", step, packages.APKLockWaitSeconds, err)
+	case apkMissingPackageRe.MatchString(output):
+		return fmt.Errorf("%s failed: %w: %w", step, errAPKIndexStale, err)
 	case strings.Contains(lower, "stale/unavailable repositories"), apkUnavailableRe.MatchString(lower):
 		return fmt.Errorf("%s failed: a repository in /etc/apk/repositories could not be reached: %w", step, err)
 	case errors.As(err, &exitErr) && exitErr.ExitCode() == 99:

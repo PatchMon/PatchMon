@@ -142,9 +142,10 @@ func APKUpgradeArgs(simulate bool, packageNames []string) []string {
 	return append(args, packageNames...)
 }
 
-// APKUpdateArgs refreshes the indexes, waiting for a concurrent apk like a real upgrade does.
+// APKUpdateArgs refreshes the indexes past any caching proxy, which a plain apk update does not
+// on 2.14.9 and later, and waits for a concurrent apk like a real upgrade does.
 func APKUpdateArgs() []string {
-	return []string{"update", "--wait", APKLockWaitSeconds}
+	return []string{"update", "--force-refresh", "--wait", APKLockWaitSeconds}
 }
 
 // APKPreupgradeArgs builds the step that brings apk-tools up to date first.
