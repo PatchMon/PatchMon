@@ -1449,7 +1449,7 @@ On step 2 of the **Add Host** wizard (**Host details**) tick each group the host
 
 > **Note on bulk behaviour:** the bulk assign modal **adds** the ticked groups to each host. The host keeps the groups it is already in. To take a host out of a group, use the inline edit on the Hosts table or the Host Groups selector on the Host Detail page.
 >
-> The modal calls `PUT /api/v1/hosts/bulk/groups` with `hostIds` and `addGroupIds`. The same route still accepts `groupIds` instead, which replaces the whole group list of each host. Sending both is refused with `400`.
+> The modal calls `POST /api/v1/hosts/bulk/groups/add` with `hostIds` and `groupIds`. It refuses a request that is missing either list, or where either is empty, with `400`. `PUT /api/v1/hosts/bulk/groups` takes the same two lists and replaces the whole group list of each host.
 
 #### From the Host Detail page
 

@@ -1016,12 +1016,11 @@ func (h *HostsHandler) BulkDelete(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// BulkUpdateGroups handles PUT /hosts/bulk/groups: groupIds replaces each host's groups, addGroupIds adds to them.
+// BulkUpdateGroups handles PUT /hosts/bulk/groups.
 func (h *HostsHandler) BulkUpdateGroups(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		HostIds     []string `json:"hostIds"`
-		GroupIds    []string `json:"groupIds"`
-		AddGroupIds []string `json:"addGroupIds"`
+		HostIds  []string `json:"hostIds"`
+		GroupIds []string `json:"groupIds"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		Error(w, http.StatusBadRequest, "Invalid request body")
@@ -1031,18 +1030,7 @@ func (h *HostsHandler) BulkUpdateGroups(w http.ResponseWriter, r *http.Request) 
 		Error(w, http.StatusBadRequest, "Host IDs must be an array")
 		return
 	}
-	groupIds, write := req.GroupIds, h.hosts.SetHostGroupsChecked
-	if req.AddGroupIds != nil {
-		if req.GroupIds != nil {
-			Error(w, http.StatusBadRequest, "Send groupIds or addGroupIds, not both")
-			return
-		}
-		if len(req.AddGroupIds) == 0 {
-			Error(w, http.StatusBadRequest, "Select at least one host group")
-			return
-		}
-		groupIds, write = req.AddGroupIds, h.hosts.AddHostGroupsChecked
-	}
+	groupIds := req.GroupIds
 	if groupIds == nil {
 		groupIds = []string{}
 	}
@@ -1057,7 +1045,7 @@ func (h *HostsHandler) BulkUpdateGroups(w http.ResponseWriter, r *http.Request) 
 
 	before := h.vulnFlips.Before(r.Context(), req.HostIds)
 	oldGroups := h.groupsOf(r, req.HostIds)
-	if err := write(r.Context(), req.HostIds, groupIds, h.policyGuard.For(r, hostsOf(req.HostIds...))); err != nil {
+	if err := h.hosts.SetHostGroupsChecked(r.Context(), req.HostIds, groupIds, h.policyGuard.For(r, hostsOf(req.HostIds...))); err != nil {
 		if writePolicyPermissionError(w, err) {
 			return
 		}
@@ -1089,6 +1077,49 @@ func (h *HostsHandler) BulkUpdateGroups(w http.ResponseWriter, r *http.Request) 
 		"message":      fmt.Sprintf("Successfully updated %d host(s)", len(req.HostIds)),
 		"updatedCount": len(req.HostIds),
 		"hosts":        hosts,
+	})
+}
+
+// BulkAddGroups handles POST /hosts/bulk/groups/add.
+func (h *HostsHandler) BulkAddGroups(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		HostIds  []string `json:"hostIds"`
+		GroupIds []string `json:"groupIds"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		Error(w, http.StatusBadRequest, "Invalid request body")
+		return
+	}
+	if len(req.HostIds) == 0 {
+		Error(w, http.StatusBadRequest, "Select at least one host")
+		return
+	}
+	if len(req.GroupIds) == 0 {
+		Error(w, http.StatusBadRequest, "Select at least one host group")
+		return
+	}
+	for _, gid := range req.GroupIds {
+		if _, err := h.hostGroups.GetByID(r.Context(), gid); err != nil {
+			Error(w, http.StatusBadRequest, "One or more host groups not found")
+			return
+		}
+	}
+
+	before := h.vulnFlips.Before(r.Context(), req.HostIds)
+	oldGroups := h.groupsOf(r, req.HostIds)
+	if err := h.hosts.AddHostGroupsChecked(r.Context(), req.HostIds, req.GroupIds, h.policyGuard.For(r, hostsOf(req.HostIds...))); err != nil {
+		if writePolicyPermissionError(w, err) {
+			return
+		}
+		Error(w, http.StatusInternalServerError, "Failed to update host groups")
+		return
+	}
+	h.vulnFlips.After(r, before)
+	h.noteLoops(r, append(oldGroups, req.GroupIds...))
+
+	JSON(w, http.StatusOK, map[string]interface{}{
+		"message":      fmt.Sprintf("Successfully updated %d host(s)", len(req.HostIds)),
+		"updatedCount": len(req.HostIds),
 	})
 }
 

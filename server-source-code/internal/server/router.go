@@ -681,6 +681,7 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 			r.With(middleware.RequirePermission("can_manage_hosts", permissionsStore)).Post("/hosts/create", hostsHandler.Create)
 			r.With(middleware.RequirePermission("can_manage_hosts", permissionsStore)).Put("/hosts/{hostId}/groups", hostsHandler.UpdateGroups)
 			r.With(middleware.RequirePermission("can_manage_hosts", permissionsStore)).Put("/hosts/bulk/groups", hostsHandler.BulkUpdateGroups)
+			r.With(middleware.RequirePermission("can_manage_hosts", permissionsStore)).Post("/hosts/bulk/groups/add", hostsHandler.BulkAddGroups)
 			r.With(middleware.RequirePermission("can_manage_hosts", permissionsStore)).Patch("/hosts/{hostId}/friendly-name", hostsHandler.UpdateFriendlyName)
 			r.With(middleware.RequirePermission("can_manage_hosts", permissionsStore)).Patch("/hosts/{hostId}/notes", hostsHandler.UpdateNotes)
 			r.With(middleware.RequirePermission("can_manage_hosts", permissionsStore)).Patch("/hosts/{hostId}/connection", hostsHandler.UpdateConnection)

@@ -47,10 +47,10 @@ func TestBulkAddGroupsKeepsMemberships(t *testing.T) {
 	hh := NewHostsHandler(store.NewHostsStore(f.d), store.NewHostGroupsStore(f.d), nil, nil, nil, nil, nil, f.d, nil).WithVulnScanFlips(f.h.flips)
 	hh.loopNotes = notifier
 
-	put := func(body string, status int) {
+	call := func(fn http.HandlerFunc, method, body string, status int) {
 		t.Helper()
-		if rec := f.do(hh.BulkUpdateGroups, http.MethodPut, "/", body); rec.Code != status {
-			t.Fatalf("%s: %d %s, want %d", body, rec.Code, rec.Body.String(), status)
+		if rec := f.do(fn, method, "/", body); rec.Code != status {
+			t.Fatalf("%s %s: %d %s, want %d", method, body, rec.Code, rec.Body.String(), status)
 		}
 	}
 	want := func(h1, h2 string) {
@@ -60,7 +60,7 @@ func TestBulkAddGroupsKeepsMemberships(t *testing.T) {
 		}
 	}
 
-	put(`{"hostIds":["h1","h2"],"addGroupIds":["linux"]}`, http.StatusOK)
+	call(hh.BulkAddGroups, http.MethodPost, `{"hostIds":["h1","h2"],"groupIds":["linux"]}`, http.StatusOK)
 	want("linux,prod", "linux,web")
 	if got := f.takeStarted(); len(got) != 1 || strings.Join(got[0], ",") != "h1" {
 		t.Errorf("scans started for %v, want h1", got)
@@ -69,14 +69,24 @@ func TestBulkAddGroupsKeepsMemberships(t *testing.T) {
 		t.Errorf("%d loop checks queued, want 1", len(loops.tasks))
 	}
 
-	put(`{"hostIds":["h1"],"addGroupIds":[]}`, http.StatusBadRequest)
-	put(`{"hostIds":["h1"],"addGroupIds":["web"],"groupIds":["web"]}`, http.StatusBadRequest)
-	put(`{"hostIds":["h1"],"addGroupIds":["missing"]}`, http.StatusBadRequest)
-	want("linux,prod", "linux,web")
+	for _, body := range []string{
+		`{"hostIds":["h1"]}`,
+		`{"hostIds":["h1"],"groupIds":null}`,
+		`{"hostIds":["h1"],"groupIds":[]}`,
+		`{"hostIds":["h1"],"addGroupIds":["web"]}`,
+		`{"groupIds":["web"]}`,
+		`{"hostIds":null,"groupIds":["web"]}`,
+		`{"hostIds":[],"groupIds":["web"]}`,
+		`{"hostIds":["h1"],"groupIds":["web","missing"]}`,
+		`not json`,
+	} {
+		call(hh.BulkAddGroups, http.MethodPost, body, http.StatusBadRequest)
+		want("linux,prod", "linux,web")
+	}
 
-	put(`{"hostIds":["h1","h2"],"groupIds":["web"]}`, http.StatusOK)
+	call(hh.BulkUpdateGroups, http.MethodPut, `{"hostIds":["h1","h2"],"groupIds":["web"]}`, http.StatusOK)
 	want("web", "web")
-	put(`{"hostIds":["h1","h2"]}`, http.StatusOK)
+	call(hh.BulkUpdateGroups, http.MethodPut, `{"hostIds":["h1","h2"]}`, http.StatusOK)
 	want("", "")
 }
 
@@ -94,7 +104,7 @@ func TestBulkAddGroupsRollsBackWhenThePolicyGuardRefuses(t *testing.T) {
 		WithPolicyGuard(NewPolicyGuard(store.NewPermissionsStore(f.d)))
 	f.ctx = context.WithValue(f.ctx, middleware.UserRoleKey, "hosts_only")
 
-	rec := f.do(hh.BulkUpdateGroups, http.MethodPut, "/", `{"hostIds":["h1","h2"],"addGroupIds":["auto"]}`)
+	rec := f.do(hh.BulkAddGroups, http.MethodPost, "/", `{"hostIds":["h1","h2"],"groupIds":["auto"]}`)
 	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "patching_permission_required") {
 		t.Fatalf("%d %s", rec.Code, rec.Body.String())
 	}
@@ -117,7 +127,7 @@ func TestConcurrentBulkAddGroupsLoseNothing(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if rec := f.do(hh.BulkUpdateGroups, http.MethodPut, "/", `{"hostIds":["h1","h2"],"addGroupIds":["`+g+`"]}`); rec.Code != http.StatusOK {
+			if rec := f.do(hh.BulkAddGroups, http.MethodPost, "/", `{"hostIds":["h1","h2"],"groupIds":["`+g+`"]}`); rec.Code != http.StatusOK {
 				t.Errorf("%s: %d %s", g, rec.Code, rec.Body.String())
 			}
 		}()

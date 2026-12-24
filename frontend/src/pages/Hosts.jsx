@@ -2689,7 +2689,7 @@ const BulkAssignModal = ({
 						</button>
 						<button
 							type="submit"
-							className="btn-primary"
+							className="btn-primary disabled:opacity-50 disabled:cursor-not-allowed"
 							disabled={isLoading || selectedGroupIds.length === 0}
 						>
 							{isLoading ? "Adding..." : "Add to Groups"}

@@ -4,7 +4,7 @@ import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ToastProvider } from "../../contexts/ToastContext";
 import Hosts from "../../pages/Hosts";
-import { adminHostsAPI } from "../../utils/api";
+import api, { adminHostsAPI } from "../../utils/api";
 import { DESKTOP_WIDTH, setViewport } from "../viewport";
 
 vi.setConfig({ testTimeout: 15000 });
@@ -67,13 +67,16 @@ vi.mock("../../utils/api", async (importOriginal) => {
 		settingsAPI: { getPublic: ok({}), get: ok({}), update: ok({}) },
 		userPreferencesAPI: { get: ok({}), update: ok({}) },
 		alertsAPI: { getAlertConfigByType: ok({ data: {} }) },
-		adminHostsAPI: { bulkAddGroups: ok({}) },
+		adminHostsAPI: {
+			bulkAddGroups: vi.fn(actual.adminHostsAPI.bulkAddGroups),
+		},
 	};
 });
 
 beforeEach(() => {
 	setViewport(DESKTOP_WIDTH);
 	localStorage.clear();
+	vi.spyOn(api, "post").mockResolvedValue({ data: {} });
 	vi.stubGlobal(
 		"fetch",
 		vi.fn(() => new Promise(() => {})),
@@ -114,6 +117,10 @@ describe("bulk Assign to Group", () => {
 			screen.getByText(/keep the groups they are already in/i),
 		).toBeInTheDocument();
 		expect(submit).toBeDisabled();
+		expect(submit).toHaveClass(
+			"disabled:opacity-50",
+			"disabled:cursor-not-allowed",
+		);
 		fireEvent.submit(submit.closest("form"));
 		expect(adminHostsAPI.bulkAddGroups).not.toHaveBeenCalled();
 
@@ -121,10 +128,10 @@ describe("bulk Assign to Group", () => {
 		expect(submit).toBeEnabled();
 		fireEvent.click(submit);
 		await waitFor(() =>
-			expect(adminHostsAPI.bulkAddGroups).toHaveBeenCalledWith(
-				["alpha", "bravo"],
-				["linux"],
-			),
+			expect(api.post).toHaveBeenCalledWith("/hosts/bulk/groups/add", {
+				hostIds: ["alpha", "bravo"],
+				groupIds: ["linux"],
+			}),
 		);
 	});
 });

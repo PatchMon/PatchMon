@@ -234,8 +234,8 @@ export const adminHostsAPI = {
 		api.put(`/hosts/${hostId}/groups`, { groupIds }),
 	bulkUpdateGroup: (hostIds, hostGroupId) =>
 		api.put("/hosts/bulk/group", { hostIds, hostGroupId }),
-	bulkAddGroups: (hostIds, addGroupIds) =>
-		api.put("/hosts/bulk/groups", { hostIds, addGroupIds }),
+	bulkAddGroups: (hostIds, groupIds) =>
+		api.post("/hosts/bulk/groups/add", { hostIds, groupIds }),
 	toggleAutoUpdate: (hostId, autoUpdate) =>
 		api.patch(`/hosts/${hostId}/auto-update`, { auto_update: autoUpdate }),
 	toggleHostDownAlerts: (hostId, enabled) =>
