@@ -794,7 +794,7 @@ const Hosts = () => {
 
 	const bulkUpdateGroupMutation = useMutation({
 		mutationFn: ({ hostIds, groupIds }) =>
-			adminHostsAPI.bulkUpdateGroups(hostIds, groupIds),
+			adminHostsAPI.bulkAddGroups(hostIds, groupIds),
 		onSuccess: () => {
 			queryClient.invalidateQueries({ queryKey: ["hosts"] });
 			setSelectedHosts([]);
@@ -2572,6 +2572,7 @@ const BulkAssignModal = ({
 
 	const handleSubmit = (e) => {
 		e.preventDefault();
+		if (selectedGroupIds.length === 0) return;
 		onAssign(selectedGroupIds);
 	};
 
@@ -2620,8 +2621,8 @@ const BulkAssignModal = ({
 
 				<div className="mb-4">
 					<p className="text-sm text-secondary-600 dark:text-white mb-2">
-						Assigning {selectedHosts.length} host
-						{selectedHosts.length !== 1 ? "s" : ""}:
+						Adding {selectedHosts.length} host
+						{selectedHosts.length !== 1 ? "s" : ""} to groups:
 					</p>
 					<div className="max-h-32 overflow-y-auto bg-secondary-50 dark:bg-secondary-700 rounded-md p-3">
 						{selectedHostNames.map((friendlyName) => (
@@ -2672,8 +2673,8 @@ const BulkAssignModal = ({
 							))}
 						</div>
 						<p className="mt-2 text-sm text-secondary-500 dark:text-white">
-							Select one or more groups to assign these hosts to, or leave
-							ungrouped.
+							Select at least one group. The hosts are added to the groups you
+							tick and keep the groups they are already in.
 						</p>
 					</div>
 
@@ -2686,8 +2687,12 @@ const BulkAssignModal = ({
 						>
 							Cancel
 						</button>
-						<button type="submit" className="btn-primary" disabled={isLoading}>
-							{isLoading ? "Assigning..." : "Assign to Groups"}
+						<button
+							type="submit"
+							className="btn-primary"
+							disabled={isLoading || selectedGroupIds.length === 0}
+						>
+							{isLoading ? "Adding..." : "Add to Groups"}
 						</button>
 					</div>
 				</form>
