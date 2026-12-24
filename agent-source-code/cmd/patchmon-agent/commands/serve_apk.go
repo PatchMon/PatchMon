@@ -18,6 +18,7 @@ type apkPatchIO struct {
 	run       func(args ...string) (string, error)
 	note      func(msg string)
 	inventory func() (packages.APKInventory, error)
+	ctxErr    func() error
 }
 
 // runPatchAPK holds the in-process apk slot for the whole run, so a report collected
@@ -47,6 +48,7 @@ func runPatchAPK(ctx context.Context, sink patchSink, env []string, patchType st
 		inventory: func() (packages.APKInventory, error) {
 			return packages.LoadAPKInventory(ctx)
 		},
+		ctxErr: ctx.Err,
 	}, patchType, packageNames, dryRun)
 	if err != nil {
 		logger.WithField("error", logutil.Sanitize(err.Error())).Warn("apk patch run failed")
@@ -58,7 +60,24 @@ func runPatchAPK(ctx context.Context, sink patchSink, env []string, patchType st
 
 var apkUnavailableRe = regexp.MustCompile(`(^|\D)[1-9]\d* unavailable,`)
 
+// apk 2 prints the first message for a package the mirror answers 404 for, apk 3 the second.
+var apkMissingPackageRe = regexp.MustCompile(`(?m)^ERROR: [^\s/]+: (?:package mentioned in index not found|HTTP 404: Not Found)`)
+
+var errAPKIndexStale = errors.New("the repository index lists a package the mirror no longer serves, usually because the mirror was syncing. Retry later or use another mirror in /etc/apk/repositories")
+
 func runAPKPatch(io apkPatchIO, patchType string, packageNames []string, dryRun bool) error {
+	err := planAndApplyAPK(io, patchType, packageNames, dryRun)
+	if !errors.Is(err, errAPKIndexStale) || io.ctxErr() != nil {
+		return err
+	}
+	io.note("The mirror no longer serves a package its index lists. Refreshing the indexes and planning again, once.")
+	if err := planAndApplyAPK(io, patchType, packageNames, dryRun); err != nil {
+		return fmt.Errorf("second attempt failed, and the first may already have upgraded some packages: %w", err)
+	}
+	return nil
+}
+
+func planAndApplyAPK(io apkPatchIO, patchType string, packageNames []string, dryRun bool) error {
 	var targets []string
 	if patchType != "patch_all" {
 		targets = packageNames
@@ -93,7 +112,7 @@ func runAPKPatch(io apkPatchIO, patchType string, packageNames []string, dryRun 
 		case dryRun:
 			io.note("apk-tools has an update of its own. A real run installs it first and plans again, so the result can differ slightly from this plan.")
 		case preArgs == nil:
-			return errors.New("could not determine apk-tools version, and apk-tools has an update of its own, so the plan cannot be trusted. Nothing was changed. Check that apk --version works on the host, then retry")
+			return errors.New("could not determine apk-tools version, and apk-tools has an update of its own, so the plan cannot be trusted. This attempt changed nothing. Check that apk --version works on the host, then retry")
 		default:
 			io.note("apk-tools has an update of its own. Installing it first, then planning again.")
 			if out, err := io.run(preArgs...); err != nil {
@@ -194,6 +213,8 @@ func apkStepError(step, output string, err error) error {
 	switch {
 	case strings.Contains(lower, "unable to lock database"):
 		return fmt.Errorf("%s failed: another apk process held the package database for more than %s seconds, retry when it has finished: %w", step, packages.APKLockWaitSeconds, err)
+	case apkMissingPackageRe.MatchString(output):
+		return fmt.Errorf("%s failed: %w: %w", step, errAPKIndexStale, err)
 	case strings.Contains(lower, "stale/unavailable repositories"), apkUnavailableRe.MatchString(lower):
 		return fmt.Errorf("%s failed: a repository in /etc/apk/repositories could not be reached: %w", step, err)
 	case errors.As(err, &exitErr) && exitErr.ExitCode() == 99:

@@ -236,7 +236,7 @@ func TestAPKWorldHolds(t *testing.T) {
 		t.Fatalf("conflicts = %+v", conflicts)
 	}
 	msg := APKConflictMessage(conflicts[0])
-	for _, want := range []string{"zlib<1.0", "zlib 1.3.1-r2 is installed", "zlib=1.3.1-r2", "Nothing was changed"} {
+	for _, want := range []string{"zlib<1.0", "zlib 1.3.1-r2 is installed", "zlib=1.3.1-r2", "This attempt changed nothing."} {
 		if !strings.Contains(msg, want) {
 			t.Errorf("conflict message lacks %q: %s", want, msg)
 		}
@@ -352,6 +352,51 @@ func TestAPKPlanEdgeOrphanPurge(t *testing.T) {
 	}
 }
 
+// From issue #1279: apk-tools 3 with cache-predownload on, middle lines cut.
+const apkPredownloadPlan = `Downloading 292 packages...
+(  1/292) Downloading alpine-baselayout-data-3.8.0-r0
+( 22/292) Downloading merge-usr-1.0.3_git20260616-r0
+(292/292) Downloading postmarketos-base-ui-networkmanager-68-r1
+Proceeding with upgrade...
+(  2/322) Purging py3-ruamel.yaml-pyc (0.19.1-r0)
+(  9/322) Upgrading alpine-baselayout-data (3.7.2-r1 -> 3.8.0-r0)
+( 70/322) Installing libselinux (3.11-r3)
+(322/322) Purging mpdecimal (4.0.1-r0)
+OK: 1202.6 MiB in 436 packages
+`
+
+func TestParseAPKPlanSkipsPredownload(t *testing.T) {
+	plan := ParseAPKPlan(apkPredownloadPlan)
+	want := []APKPlanStep{
+		{Action: "Purging", Name: "py3-ruamel.yaml-pyc", Detail: "(0.19.1-r0)"},
+		{Action: "Upgrading", Name: "alpine-baselayout-data", Detail: "(3.7.2-r1 -> 3.8.0-r0)"},
+		{Action: "Installing", Name: "libselinux", Detail: "(3.11-r3)"},
+		{Action: "Purging", Name: "mpdecimal", Detail: "(4.0.1-r0)"},
+	}
+	if !slices.Equal(plan.Steps, want) || !plan.Complete {
+		t.Errorf("plan = %+v", plan)
+	}
+	if refused := plan.Refused(nil); len(refused) != 0 {
+		t.Errorf("refused = %v", refused)
+	}
+	if refused := plan.Refused(map[string]bool{"mpdecimal": true}); len(refused) != 1 {
+		t.Errorf("a world purge after the downloads must be refused, got %v", refused)
+	}
+	for _, line := range []string{
+		"(1/2) Downloading musl (1.2.6-r3 -> 1.2.6-r7)",
+		"(1/2) Downloading musl",
+		"(1/2) Downgrading musl (1.2.6-r7 -> 1.2.6-r3)",
+		"(1/2) Fetching musl-1.2.6-r7",
+	} {
+		if refused := ParseAPKPlan(line + "\nOK: 8 MiB in 16 packages\n").Refused(nil); len(refused) != 1 {
+			t.Errorf("%q: refused = %v, want one step", line, refused)
+		}
+	}
+	if plan := ParseAPKPlan("(1/1) Downloading musl-1.2.6-r7\n"); len(plan.Steps) != 0 || plan.Complete {
+		t.Errorf("downloads alone are not a plan: %+v", plan)
+	}
+}
+
 func TestAPKToolsMajor(t *testing.T) {
 	cases := map[string]int{
 		"apk-tools 2.14.6, compiled for aarch64.\n":  2,
@@ -372,7 +417,7 @@ func TestAPKArgs(t *testing.T) {
 		got  []string
 		want []string
 	}{
-		{"update", APKUpdateArgs(), []string{"update", "--wait", "30"}},
+		{"update", APKUpdateArgs(), []string{"update", "--force-refresh", "--wait", "30"}},
 		{"simulate all", APKUpgradeArgs(true, nil), []string{"upgrade", "--no-progress", "--simulate"}},
 		{"simulate selected", APKUpgradeArgs(true, []string{"libssl3", "libcrypto3"}), []string{"upgrade", "--no-progress", "--simulate", "libssl3", "libcrypto3"}},
 		{"upgrade all", APKUpgradeArgs(false, nil), []string{"upgrade", "--no-progress", "--wait", "30"}},
