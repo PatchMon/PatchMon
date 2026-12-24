@@ -99,7 +99,13 @@ func TestOpenscapInstallUnsupportedOnMacOSBeforeFirstReport(t *testing.T) {
 }
 
 func TestOpenscapInstallUnsupportedOnWindowsWithoutPackageManager(t *testing.T) {
-	if openscapInstallSupported(&models.Host{OSType: "Windows Server 2022"}) {
-		t.Error("Windows host with no package manager yet would be sent an OpenSCAP install")
+	unknown := "unknown"
+	for _, pm := range []*string{nil, &unknown} {
+		if openscapInstallSupported(&models.Host{OSType: "Windows Server 2022", PackageManager: pm}) {
+			t.Errorf("Windows host with package manager %v would be sent an OpenSCAP install", pm)
+		}
+		if !openscapInstallSupported(&models.Host{OSType: "SUSE Linux Enterprise Server", PackageManager: pm}) {
+			t.Errorf("Linux host with package manager %v would be refused an OpenSCAP install", pm)
+		}
 	}
 }

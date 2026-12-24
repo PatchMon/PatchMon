@@ -1221,6 +1221,16 @@ const HostDetail = () => {
 		complianceSetupStatus?.status?.status === "error" &&
 		complianceSetupStatus.status.components?.["docker-bench"] !== "failed";
 
+	const complianceComponents = complianceSetupStatus?.status?.components;
+	const openscapPartialOnWindows =
+		isWindowsHost &&
+		complianceSetupStatus?.status?.status === "partial" &&
+		complianceComponents?.["docker-bench"] === "ready" &&
+		Object.entries(complianceComponents).every(
+			([name, status]) =>
+				status !== "failed" || name === "openscap" || name === "oscap-docker",
+		);
+
 	const renderPolicyPanel = () => (
 		<HostPolicyTab
 			hostId={hostId}
@@ -1350,45 +1360,57 @@ const HostDetail = () => {
 								)}
 
 								{/* Partial State */}
-								{complianceSetupStatus?.status?.status === "partial" && (
-									<div className="space-y-2">
-										<div className="flex items-center gap-2">
-											<AlertTriangle className="h-4 w-4 text-warning-600 dark:text-warning-400" />
-											<span className="text-sm font-medium text-warning-700 dark:text-warning-300">
-												Partial Installation
-											</span>
-										</div>
-										<p className="text-xs text-secondary-600 dark:text-white">
-											{complianceSetupStatus.status.message ||
-												"Some components failed to install. Install OpenSCAP (and optionally Docker) on this host. See the Compliance Installation guide in the documentation."}
-										</p>
-										{complianceSetupStatus.status.components && (
-											<div className="flex flex-wrap gap-2">
-												{Object.entries(complianceSetupStatus.status.components)
-													.filter(([, status]) => status !== "unavailable")
-													.map(([name, status]) => (
-														<span
-															key={name}
-															className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs ${
-																status === "ready"
-																	? "bg-green-100 text-green-700 dark:bg-green-900 dark:text-green-300"
-																	: "bg-red-100 text-red-700 dark:bg-red-900 dark:text-red-300"
-															}`}
-														>
-															{status === "ready" ? (
-																<CheckCircle2 className="h-3 w-3" />
-															) : (
-																<AlertCircle className="h-3 w-3" />
-															)}
-															{name}
-														</span>
-													))}
+								{complianceSetupStatus?.status?.status === "partial" &&
+									!openscapPartialOnWindows && (
+										<div className="space-y-2">
+											<div className="flex items-center gap-2">
+												<AlertTriangle className="h-4 w-4 text-warning-600 dark:text-warning-400" />
+												<span className="text-sm font-medium text-warning-700 dark:text-warning-300">
+													Partial Installation
+												</span>
 											</div>
-										)}
+											<p className="text-xs text-secondary-600 dark:text-white">
+												{complianceSetupStatus.status.message ||
+													"Some components failed to install. Install OpenSCAP (and optionally Docker) on this host. See the Compliance Installation guide in the documentation."}
+											</p>
+											{complianceSetupStatus.status.components && (
+												<div className="flex flex-wrap gap-2">
+													{Object.entries(
+														complianceSetupStatus.status.components,
+													)
+														.filter(([, status]) => status !== "unavailable")
+														.map(([name, status]) => (
+															<span
+																key={name}
+																className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs ${
+																	status === "ready"
+																		? "bg-green-100 text-green-700 dark:bg-green-900 dark:text-green-300"
+																		: "bg-red-100 text-red-700 dark:bg-red-900 dark:text-red-300"
+																}`}
+															>
+																{status === "ready" ? (
+																	<CheckCircle2 className="h-3 w-3" />
+																) : (
+																	<AlertCircle className="h-3 w-3" />
+																)}
+																{name}
+															</span>
+														))}
+												</div>
+											)}
+										</div>
+									)}
+
+								{openscapPartialOnWindows && (
+									<div className="flex items-center gap-2 mb-2">
+										<CheckCircle2 className="h-4 w-4 text-green-600 dark:text-green-400" />
+										<span className="text-sm font-medium text-green-700 dark:text-green-300">
+											Docker Bench ready
+										</span>
 									</div>
 								)}
 
-								{openscapErrorOnWindows && (
+								{(openscapErrorOnWindows || openscapPartialOnWindows) && (
 									<p className="text-sm text-secondary-700 dark:text-white">
 										{WINDOWS_OPENSCAP_NOTICE}
 									</p>

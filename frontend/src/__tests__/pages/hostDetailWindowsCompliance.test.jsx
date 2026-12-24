@@ -206,4 +206,38 @@ describe("Policy tab compliance status", () => {
 			expect(screen.queryByText(NOTICE)).toBeNull();
 		},
 	);
+
+	it("shows Docker Bench as ready when only OpenSCAP is missing on Windows", async () => {
+		renderCompliance("Windows Server 2022", "partial", {
+			tab: "policy",
+			components: {
+				openscap: "failed",
+				"docker-bench": "ready",
+				"oscap-docker": "failed",
+			},
+		});
+		expect(await screen.findAllByText("Docker Bench ready")).not.toHaveLength(
+			0,
+		);
+		expect(screen.getAllByText(NOTICE)).not.toHaveLength(0);
+		expect(screen.queryByText("Partial Installation")).toBeNull();
+		expect(screen.queryByText(FAILED)).toBeNull();
+	});
+
+	it.each([
+		["Windows Server 2022", { openscap: "ready", "docker-bench": "failed" }],
+		["Windows Server 2022", { "docker-bench": "ready", other: "failed" }],
+		["Windows Server 2022", undefined],
+		["Ubuntu", { openscap: "failed", "docker-bench": "ready" }],
+	])(
+		"keeps the partial warning on %s with components %j",
+		async (osType, components) => {
+			renderCompliance(osType, "partial", { tab: "policy", components });
+			expect(
+				await screen.findAllByText("Partial Installation"),
+			).not.toHaveLength(0);
+			expect(screen.queryByText("Docker Bench ready")).toBeNull();
+			expect(screen.queryByText(NOTICE)).toBeNull();
+		},
+	);
 });
