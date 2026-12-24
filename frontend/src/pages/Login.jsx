@@ -47,6 +47,8 @@ import { prefetchRoute } from "../utils/routePrefetch";
 import { usernameAtError } from "../utils/username";
 import { compareVersions, isUpdateAvailable } from "../utils/version";
 
+const withVersionPrefix = (version) => `v${String(version).replace(/^v/i, "")}`;
+
 const Login = () => {
 	const usernameId = useId();
 	const firstNameId = useId();
@@ -632,6 +634,11 @@ const Login = () => {
 		setError("");
 	};
 
+	const showBothVersions = isUpdateAvailable(
+		currentVersion,
+		latestRelease?.version,
+	);
+
 	return (
 		<div
 			className="min-h-screen relative flex bg-secondary-900 overflow-hidden"
@@ -722,10 +729,33 @@ const Login = () => {
 													);
 												})()}
 											</div>
-											<span className="text-2xl font-bold text-white">
-												{latestRelease.version}
-											</span>
+											{!showBothVersions && (
+												<span className="text-2xl font-bold text-white">
+													{latestRelease.version}
+												</span>
+											)}
 										</div>
+
+										{showBothVersions && (
+											<dl className="grid grid-cols-2 gap-4">
+												<div>
+													<dt className="text-sm text-gray-300">
+														Installed version
+													</dt>
+													<dd className="text-2xl font-bold text-white break-words">
+														{withVersionPrefix(currentVersion)}
+													</dd>
+												</div>
+												<div>
+													<dt className="text-sm text-gray-300">
+														Latest version
+													</dt>
+													<dd className="text-2xl font-bold text-white break-words">
+														{withVersionPrefix(latestRelease.version)}
+													</dd>
+												</div>
+											</dl>
+										)}
 
 										{latestRelease.name &&
 											!nameRepeatsVersion(
