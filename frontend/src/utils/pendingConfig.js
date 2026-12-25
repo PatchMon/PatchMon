@@ -11,10 +11,17 @@ export const APPLY_DELIVERY = {
 export const MAX_BULK_APPLY_HOSTS = 1000;
 
 export const CONNECTED_AGENTS_NOTE =
-	"Connected agents get the changes now. Offline agents get them the next time they check in.";
+	"Connected agents get the changes now. Offline agents get them the next time they check in, and hosts that are being patched when the run has finished.";
 
 export const applyDeliveryToast = (data) => {
 	if (data?.delivery === APPLY_DELIVERY.QUEUED) {
+		if (data.queued_reason === "patch_run") {
+			return {
+				type: "info",
+				message:
+					"A patch run is active on this host. The changes are queued and will be applied when it has finished.",
+			};
+		}
 		return {
 			type: "info",
 			message:
@@ -57,7 +64,7 @@ export const bulkApplySummary = (res = {}) => {
 	if (sent) parts.push(`sent to ${plural(sent, "host", "hosts")}`);
 	if (queued) {
 		parts.push(
-			`queued for ${plural(queued, "offline host", "offline hosts")} until they check in`,
+			`queued for ${plural(queued, "host that is", "hosts that are")} offline or being patched`,
 		);
 	}
 	if (nothing) {

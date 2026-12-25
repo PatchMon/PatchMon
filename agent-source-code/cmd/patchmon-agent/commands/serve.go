@@ -762,7 +762,7 @@ func runServiceLoop(stopCh <-chan struct{}) error {
 				if err := applyConfig(m.applyConfig); err != nil {
 					logger.WithError(err).Warn("apply_config failed")
 				} else {
-					logger.Info("apply_config completed, service will restart")
+					logger.Info("apply_config completed")
 				}
 			case "ssh_proxy":
 				logger.WithField("session_id", logutil.Sanitize(m.sshProxySessionID)).Info("Handling SSH proxy connection request")
@@ -3275,7 +3275,7 @@ func runPatchWindows(patchRunID string, req packages.WindowsPatchRequest, parseE
 	return finalErr
 }
 
-// applyConfig applies a full config update from the server and restarts the service.
+// applyConfig applies a full config update from the server and restarts the service once no patch run needs it.
 func applyConfig(cfg map[string]interface{}) error {
 	if cfg == nil {
 		return fmt.Errorf("config is nil")
@@ -3360,7 +3360,8 @@ func applyConfig(cfg map[string]interface{}) error {
 	logger.WithFields(logutil.SanitizeMap(map[string]interface{}{"openscap": openscap, "docker_bench": dockerBench})).Info("Compliance scanner toggles updated")
 
 	logger.Info("Config updated, restarting patchmon-agent service...")
-	return restartService("", "")
+	restartWhenIdle()
+	return nil
 }
 
 // sendComplianceProgress sends a progress update via the global channel

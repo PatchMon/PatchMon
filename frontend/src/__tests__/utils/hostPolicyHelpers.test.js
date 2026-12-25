@@ -157,6 +157,16 @@ describe("pending config", () => {
 			applyDeliveryToast({ delivery: "queued_for_next_check_in" }),
 		).toMatchObject({
 			type: "info",
+			message: expect.stringMatching(/offline/),
+		});
+		expect(
+			applyDeliveryToast({
+				delivery: "queued_for_next_check_in",
+				queued_reason: "patch_run",
+			}),
+		).toMatchObject({
+			type: "info",
+			message: expect.stringMatching(/^A patch run is active on this host/),
 		});
 		expect(applyDeliveryToast({ delivery: "sent" }).message).toMatch(/sent/);
 	});
@@ -181,7 +191,7 @@ describe("pending config", () => {
 		});
 		expect(s.type).toBe("warning");
 		expect(s.message).toBe(
-			"Sent to 2 hosts, queued for 1 offline host until they check in, 3 hosts had nothing pending, 1 host failed.",
+			"Sent to 2 hosts, queued for 1 host that is offline or being patched, 3 hosts had nothing pending, 1 host failed.",
 		);
 		expect(bulkApplySummary({ failed: 2 }).type).toBe("error");
 		expect(bulkApplySummary({ sent: 1, deferred: 3 }).message).toBe(

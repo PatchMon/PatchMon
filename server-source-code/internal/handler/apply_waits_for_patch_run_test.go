@@ -1,0 +1,103 @@
+package handler
+
+import (
+	"context"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtest"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
+	"github.com/google/uuid"
+)
+
+func TestSettingsWaitUntilThePatchRunEnds(t *testing.T) {
+	d := pgtest.OpenEmpty(t)
+	f := newApplyFixture(t, d, d)
+	runs := store.NewPatchRunsStore(d)
+	on := true
+	start := func(t *testing.T, hostID string) string {
+		t.Helper()
+		id := uuid.NewString()
+		if _, err := runs.CreateRun(f.ctx, id, hostID, id, "patch_all", nil, nil, nil, false, nil, nil, nil, nil, &store.CreateRunOpts{InitialStatus: "running"}); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	end := func(t *testing.T, id string) {
+		t.Helper()
+		if _, err := runs.UpdateOutput(f.ctx, id, "linux", "completed", "done", ""); err != nil {
+			t.Fatal(err)
+		}
+		if err := runs.MarkEndedByAgent(f.ctx, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	for name, leave := range map[string]func(t *testing.T, hostID, runID string){
+		"running": func(*testing.T, string, string) {},
+		"cancelled": func(t *testing.T, _, runID string) {
+			if n, err := runs.Cancel(f.ctx, runID, "Cancelled by user"); err != nil || n != 1 {
+				t.Fatalf("cancel: %d %v", n, err)
+			}
+		},
+		"agent_disconnected": func(t *testing.T, hostID, _ string) {
+			if n, err := runs.MarkRunsAgentDisconnected(f.ctx, hostID, "gone"); err != nil || n != 1 {
+				t.Fatalf("disconnect: %d %v", n, err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f.t = t
+			hostID := "wait-" + name
+			f.host(hostID)
+			f.pend(hostID, store.PendingConfigFields{DockerEnabled: &on})
+			got := connectRecordingAgent(t, f.reg, "api-"+hostID, "")
+			runID := start(t, hostID)
+			leave(t, hostID, runID)
+
+			rec := f.post(f.h.ApplyPendingConfig, "", "hostId", hostID)
+			if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"delivery":"queued_for_next_check_in"`) || !strings.Contains(rec.Body.String(), `"queued_reason":"patch_run"`) {
+				t.Fatalf("apply during the run: %d %s", rec.Code, rec.Body.String())
+			}
+			f.h.DeliverOnReconnect(f.ctx, "api-"+hostID)
+			f.h.DeliverOnCheckin(f.ctx, hostID, "api-"+hostID)
+			if msgs := received(got); len(msgs) != 0 {
+				t.Fatalf("sent %v during the run, and the agent restarts to apply it", msgs)
+			}
+
+			end(t, runID)
+			f.h.DeliverOnCheckin(f.ctx, hostID, "api-"+hostID)
+			select {
+			case m := <-got:
+				if m["type"] != "apply_config" {
+					t.Fatalf("sent %v", m)
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatal("the settings were not sent once the run had ended")
+			}
+		})
+	}
+}
+
+func TestTheEndOfARunCallsTheHook(t *testing.T) {
+	f := newPostPatchFixture(t)
+	var ended []string
+	f.h.WithRunEndHook(func(_ context.Context, hostID, apiID string) { ended = append(ended, hostID+" "+apiID) })
+	hostID := newAgentHost(t, f.d)
+	runID := f.runningRun(hostID, store.RebootPolicyNever)
+	f.complete(hostID, runID, `{"stage":"progress","output":"Setting up"}`)
+	if len(ended) != 0 {
+		t.Fatalf("progress ended the run: %v", ended)
+	}
+	f.complete(hostID, runID, `{"stage":"failed","error_message":"dpkg error"}`)
+	if len(ended) != 1 || ended[0] != hostID+" "+hostID {
+		t.Fatalf("hook calls = %v", ended)
+	}
+	runID = f.runningRun(hostID, store.RebootPolicyAlways)
+	f.complete(hostID, runID, `{"stage":"completed","output":"done"}`)
+	if len(ended) != 1 {
+		t.Fatal("the hook restarts the agent, so it must not run while a reboot is on its way")
+	}
+}

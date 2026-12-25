@@ -71,6 +71,13 @@ type PatchingHandler struct {
 	permissions *store.PermissionsStore
 	audit       *store.AuditLogsStore
 	policies    effectivePolicies
+	onRunEnd    func(ctx context.Context, hostID, apiID string)
+}
+
+// WithRunEndHook runs fn after an agent reported the end of a run that no reboot follows; it must not block.
+func (h *PatchingHandler) WithRunEndHook(fn func(ctx context.Context, hostID, apiID string)) *PatchingHandler {
+	h.onRunEnd = fn
+	return h
 }
 
 type effectivePolicies interface {
@@ -444,6 +451,9 @@ func (h *PatchingHandler) ServePatchOutput(w http.ResponseWriter, r *http.Reques
 		if err := h.patchRuns.MarkEndedByAgent(r.Context(), patchRunID); err != nil {
 			h.log.Error("patching: failed to record that the agent ended the run", "patch_run_id", patchRunID, "error", err)
 		}
+		if h.onRunEnd != nil && !mayRebootAfter(run, body.Stage) {
+			h.onRunEnd(r.Context(), host.ID, host.ApiID)
+		}
 	}
 
 	// Fan-out to any live subscribers on the in-process hub. Agent-facing
@@ -643,6 +653,11 @@ func (h *PatchingHandler) ServePatchOutput(w http.ResponseWriter, r *http.Reques
 		}
 	}
 	JSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+// mayRebootAfter reports whether a reboot may follow the run; an agent restart then would lose the request.
+func mayRebootAfter(run *db.GetPatchRunByIDRow, stage string) bool {
+	return stage == "completed" && !run.DryRun && run.RebootPolicy != store.RebootPolicyNever
 }
 
 func isAgentFinalStage(stage string) bool {

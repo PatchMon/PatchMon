@@ -1531,6 +1531,8 @@ const (
 	applyQueued        = "queued_for_next_check_in"
 	applyNothing       = "nothing_pending"
 	applyFailed        = "failed"
+	queuedOffline      = "offline"
+	queuedPatching     = "patch_run"
 	maxBulkApplyHosts  = 1000
 	bulkApplyListLimit = 50
 )
@@ -1645,11 +1647,15 @@ type applyOpts struct {
 	backoff  bool
 }
 
-// applyPending sends the host's pending config now when its agent is connected here, and otherwise marks
-// it for delivery when the agent next connects.
+// applyPending sends the host's pending config now when its agent is connected here and not patching, since the
+// agent restarts to apply it. Otherwise it marks the config for the run's end or the agent's next check-in.
 func (h *HostsHandler) applyPending(ctx context.Context, host *models.Host, o applyOpts) (string, bool, error) {
-	backedOff := o.backoff && h.sendBackedOff(ctx, host.ID)
-	if !backedOff && h.agentHere(ctx, host) {
+	patching, err := h.hosts.MayBePatching(ctx, host.ID)
+	if err != nil {
+		return applyFailed, false, err
+	}
+	wait := patching || o.backoff && h.sendBackedOff(ctx, host.ID)
+	if !wait && h.agentHere(ctx, host) {
 		if !o.slotHeld {
 			release, ok := h.acquireSendSlot(ctx, time.Time{})
 			if !ok {
@@ -1668,12 +1674,12 @@ func (h *HostsHandler) applyPending(ctx context.Context, host *models.Host, o ap
 	switch {
 	case err != nil:
 		return applyFailed, false, err
-	case !queued && backedOff:
+	case !queued && wait:
 		return h.awaitingCheckIn(ctx, host.ID)
 	case !queued:
 		return applyNothing, false, nil
 	}
-	if !backedOff && h.agentHere(ctx, host) {
+	if !wait && h.agentHere(ctx, host) {
 		release, ok := func() {}, true
 		if !o.slotHeld {
 			release, ok = h.acquireSendSlot(ctx, time.Time{})
@@ -1764,6 +1770,10 @@ func (h *HostsHandler) deliverRequested(ctx context.Context, apiID, trigger stri
 		}
 		return
 	}
+	if patching, err := h.hosts.MayBePatching(ctx, host.ID); err != nil || patching {
+		slog.Info("pending config: held until the host's patch run ends", "host_id", host.ID, "trigger", trigger, "error", err)
+		return
+	}
 	outcome, d, _, err := h.deliverPending(ctx, host, true)
 	if err != nil {
 		slog.Warn("agent connect: could not deliver the requested pending config", "host_id", host.ID, "error", err)
@@ -1803,15 +1813,19 @@ func (h *HostsHandler) ApplyPendingConfig(w http.ResponseWriter, r *http.Request
 		Error(w, http.StatusServiceUnavailable, "Failed to send config to agent")
 		return
 	}
-	message := "Configuration applied successfully"
+	message, queuedReason := "Configuration applied successfully", ""
 	if outcome == applyQueued {
-		message = "The agent is offline; the configuration will be applied when it next connects"
+		message, queuedReason = "The agent is offline; the configuration will be applied when it next connects", queuedOffline
+		if h.agentHere(r.Context(), host) {
+			message, queuedReason = "A patch run is active on this host; the configuration will be applied when it has finished", queuedPatching
+		}
 	}
 	JSON(w, http.StatusOK, map[string]interface{}{
 		"success":              true,
 		"message":              message,
 		"scannerInstallQueued": installQueued,
 		"delivery":             outcome,
+		"queued_reason":        queuedReason,
 	})
 }
 

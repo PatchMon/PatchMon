@@ -20,10 +20,11 @@ var (
 	agentUpdater        = updateAgent
 
 	agentRestartDeferred bool
+	serviceRestarter     = restartService
 	agentRestarter       = func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		restartViaHelper(ctx)
+		if err := serviceRestarter("", ""); err != nil {
+			logger.WithError(err).Error("The agent could not restart itself; restart its service to apply the settings")
+		}
 	}
 )
 
@@ -192,6 +193,9 @@ func runAgentUpdate() error {
 	patchUpdateMu.Lock()
 	agentUpdating = false
 	patchUpdateMu.Unlock()
+	if err != nil {
+		retryDeferredRestart()
+	}
 	return err
 }
 
