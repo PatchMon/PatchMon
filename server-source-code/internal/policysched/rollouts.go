@@ -240,9 +240,8 @@ func (s *sweep) startRollout(ctx context.Context, rp *ringPolicy, updates map[st
 		}
 		placed[m.HostID] = true
 		status, detail := RingHostPending, (*string)(nil)
-		if t.row.HostStatus == "pending" {
-			d := "the host has never reported, so it cannot be patched"
-			status, detail = RingHostSkipped, &d
+		if why := leftOut(t); why != "" {
+			status, detail = RingHostSkipped, &why
 		}
 		ringID := m.RingID
 		if err := q.InsertRolloutHost(ctx, db.InsertRolloutHostParams{ID: uuid.NewString(), RolloutID: id, RingOrdinal: m.Ordinal, RingID: &ringID,
@@ -268,6 +267,17 @@ func (s *sweep) startRollout(ctx context.Context, rp *ringPolicy, updates map[st
 	}
 	s.audit(ctx, map[string]any{"policy_id": rp.id, "trigger": auditTrigger, "rollout_id": id, "host_count": len(placed), "fire_at": ref})
 	return nil
+}
+
+// leftOut is why a rollout does not patch the host, or empty.
+func leftOut(t target) string {
+	switch {
+	case t.eff.Schedule.Trigger == "manual":
+		return "its trigger is set to Manual, so a rollout does not patch it"
+	case t.row.HostStatus == "pending":
+		return "the host has never reported, so it cannot be patched"
+	}
+	return ""
 }
 
 func ringFingerprint(t target, u db.ListHostUpdateFingerprintsRow) string {
@@ -311,6 +321,8 @@ func (s *sweep) advanceRollouts(ctx context.Context, ringed map[string]*ringPoli
 
 // ringTiming is when the current ring may dispatch runs and when it halts for not passing its gate.
 type ringTiming struct {
+	// reached is set once the ring's turn has come, dispatch while the policy's schedule lets it create runs.
+	reached     bool
 	dispatch    bool
 	runDeadline *time.Time
 	halts       bool
@@ -327,7 +339,7 @@ func (s *sweep) timing(ctx context.Context, r db.Rollout, rp *ringPolicy) (ringT
 		started = r.RingStartedAt.Time
 	}
 	if rp == nil || rp.sched.Trigger != "recurring" {
-		tm.dispatch, tm.halts, tm.haltAt = true, true, started.Add(tm.wait)
+		tm.reached, tm.dispatch, tm.halts, tm.haltAt = true, true, true, started.Add(tm.wait)
 		return tm, nil
 	}
 	window := r.RingWindowAt
@@ -347,12 +359,34 @@ func (s *sweep) timing(ctx context.Context, r db.Rollout, rp *ringPolicy) (ringT
 		tm.dispatch, tm.runDeadline = true, &end
 	}
 	if window.Valid {
-		tm.halts, tm.haltAt = true, window.Time.Add(tm.wait)
+		tm.reached, tm.halts, tm.haltAt = true, true, window.Time.Add(tm.wait)
 		if started.After(window.Time) {
 			tm.haltAt = started.Add(tm.wait)
 		}
 	}
 	return tm, nil
+}
+
+// forHost is when a run for t may start: in the host's own window when it has one, else as the ring does.
+func (tm ringTiming) forHost(t target, now time.Time) (bool, *time.Time) {
+	if t.ownWindow == nil {
+		return tm.dispatch, tm.runDeadline
+	}
+	at, open := policy.OpenWindow(t.eff.Schedule, now, t.ownWindow)
+	end := at.Add(policy.WindowLength(t.eff.Schedule))
+	return open && tm.reached, &end
+}
+
+// ownWindowOpenedSince reports whether t has a window of its own that opened after since.
+func ownWindowOpenedSince(t target, since, now time.Time) bool {
+	opened := false
+	if t.ownWindow != nil {
+		policy.EachWindowOccurrence(t.eff.Schedule, since, now.Add(time.Nanosecond), t.ownWindow, func(at time.Time) bool {
+			opened = at.After(since)
+			return !opened
+		})
+	}
+	return opened
 }
 
 func (s *sweep) advance(ctx context.Context, r db.Rollout, rp *ringPolicy) error {
@@ -397,19 +431,21 @@ func (s *sweep) advance(ctx context.Context, r db.Rollout, rp *ringPolicy) error
 	made := 0
 	var failed, waiting []string
 	done, forWindow := 0, 0
+	ownWait := false
 	reasons := make(map[string]string, len(rows))
 	for _, h := range rows {
 		hostID := h.HostID
+		t, inPolicy := hosts[hostID]
 		wait := func(text string) {
 			waiting = append(waiting, hostID+": "+text)
 			reasons[h.ID] = text
+			ownWait = ownWait || ownWindowOpenedSince(t, s.now.Add(-tm.wait), s.now)
 		}
 		if h.RunID != "" && h.PatchRunID != nil && h.RunID != *h.PatchRunID {
 			if _, err := s.q.SetRolloutHostRun(ctx, db.SetRolloutHostRunParams{RunID: &h.RunID, ID: h.ID, FromRunID: h.PatchRunID}); err != nil {
 				return err
 			}
 		}
-		t, inPolicy := hosts[hostID]
 		rebootPolicy := ""
 		if inPolicy {
 			rebootPolicy = t.run.RebootPolicy
@@ -455,7 +491,7 @@ func (s *sweep) advance(ctx context.Context, r db.Rollout, rp *ringPolicy) error
 					wait(why.text)
 				}
 			case "timed_out":
-				if h.RunError != store.WindowClosedMessage || rp == nil || rp.sched.Trigger != "recurring" {
+				if h.RunError != store.WindowClosedMessage || rp == nil || (rp.sched.Trigger != "recurring" && t.ownWindow == nil) {
 					d := "patch run timed_out"
 					if _, err := s.q.SetRolloutHostStatus(ctx, db.SetRolloutHostStatusParams{ID: h.ID, Status: RingHostFailed, FromStatus: RingHostRunning, Detail: &d}); err != nil {
 						return err
@@ -489,8 +525,11 @@ func (s *sweep) advance(ctx context.Context, r db.Rollout, rp *ringPolicy) error
 			}
 			continue
 		}
-		if !inPolicy {
-			d := "the host is no longer under this policy"
+		d := "the host is no longer under this policy"
+		if inPolicy {
+			d = leftOut(t)
+		}
+		if d != "" {
 			if _, err := s.q.SetRolloutHostStatus(ctx, db.SetRolloutHostStatusParams{ID: h.ID, Status: RingHostSkipped, FromStatus: h.Status, Detail: &d}); err != nil {
 				return err
 			}
@@ -498,13 +537,18 @@ func (s *sweep) advance(ctx context.Context, r db.Rollout, rp *ringPolicy) error
 			done++
 			continue
 		}
-		if !tm.dispatch {
+		dispatch, deadline := tm.forHost(t, s.now)
+		if !dispatch {
 			forWindow++
-			wait("waiting for the policy's next window")
+			if t.ownWindow != nil && tm.reached {
+				wait("waiting for the host's own window")
+			} else {
+				wait("waiting for the policy's next window")
+			}
 			continue
 		}
 		if room < 0 {
-			if room, err = s.budget(ctx, batch, t.eff.Schedule); err != nil {
+			if room, err = s.budget(ctx, batch, rp.sched); err != nil {
 				return err
 			}
 		}
@@ -512,7 +556,7 @@ func (s *sweep) advance(ctx context.Context, r db.Rollout, rp *ringPolicy) error
 			wait("waiting for a slot in the ring's batch")
 			continue
 		}
-		outcome, err := s.ringRun(ctx, r, h, t, set, batch, made, tm.runDeadline)
+		outcome, err := s.ringRun(ctx, r, h, t, set, batch, made, deadline)
 		if err != nil {
 			return err
 		}
@@ -534,7 +578,7 @@ func (s *sweep) advance(ctx context.Context, r db.Rollout, rp *ringPolicy) error
 		return s.halt(ctx, r, "a host in ring "+fmt.Sprint(ring)+" failed: "+strings.Join(failed, "; "))
 	case done == len(rows):
 		return s.ringPassed(ctx, r)
-	case tm.halts && !s.now.Before(tm.haltAt) && forWindow == 0:
+	case tm.halts && !s.now.Before(tm.haltAt) && forWindow == 0 && !ownWait:
 		sort.Strings(waiting)
 		return s.halt(ctx, r, store.RingTimeoutHaltReason(ring, tm.wait.String(), restartSummary(waiting)+strings.Join(waiting, "; ")))
 	}
