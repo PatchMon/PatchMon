@@ -352,6 +352,22 @@ public static class PatchMonAcl
 }
 '@
 
+# Windows PowerShell compiles this through TEMP and then loads the result, so only administrators may write there.
+function Import-AclHelper {
+    param([Parameter(Mandatory = $true)] [string]$BuildDir)
+    if ("PatchMonAcl" -as [type]) { return }
+    $savedTemp = $env:TEMP
+    $savedTmp = $env:TMP
+    $env:TEMP = $BuildDir
+    $env:TMP = $BuildDir
+    try {
+        Add-Type -TypeDefinition $PatchMonAclSource -Language CSharp
+    } finally {
+        $env:TEMP = $savedTemp
+        $env:TMP = $savedTmp
+    }
+}
+
 function Get-PathState {
     param([Parameter(Mandatory = $true)] [string]$Path)
     return [PatchMonAcl]::Inspect($Path)
@@ -672,9 +688,7 @@ if (Test-Path $InstallPath) {
 # Nothing under the config directory is deleted through a path that could be a link, or out of a tree another account can change.
 $helperLoaded = $false
 try {
-    if (-not ("PatchMonAcl" -as [type])) {
-        Add-Type -TypeDefinition $PatchMonAclSource -Language CSharp
-    }
+    Import-AclHelper -BuildDir ([Environment]::GetFolderPath("ProgramFiles"))
     $helperLoaded = $true
 } catch {
     Write-Warn "Could not load the helper that deletes without following links: $($_.Exception.Message)"

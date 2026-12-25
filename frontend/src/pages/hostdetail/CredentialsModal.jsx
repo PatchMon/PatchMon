@@ -23,6 +23,7 @@ import {
 	MAC_TOOLS_HINT,
 	MAC_TOOLS_LABEL,
 } from "../../utils/macosAgent";
+import { windowsInstallCommand } from "../../utils/windowsScript";
 import WaitingForConnection from "./WaitingForConnection";
 
 const CredentialsModal = ({ host, isOpen, onClose, plaintextApiKey }) => {
@@ -129,21 +130,14 @@ const CredentialsModal = ({ host, isOpen, onClose, plaintextApiKey }) => {
 		}
 	}, [settings?.ignore_ssl_self_signed]);
 
-	const getWindowsInstallCommand = () => {
-		const installUrl = getInstallUrl();
-		const sslBlock = windowsIgnoreSsl
-			? "[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; [Net.ServicePointManager]::ServerCertificateValidationCallback = { $true }; "
-			: "";
-		if (windowsUseCurl) {
-			const curlInsecure = windowsIgnoreSsl ? " -k" : "";
-			return `${sslBlock}curl.exe${curlInsecure} -s -H "X-API-ID: ${effectiveApiId}" -H "X-API-KEY: ${effectiveApiKey}" -o "$env:TEMP\\patchmon-install.ps1" "${installUrl}"; if ($LASTEXITCODE -eq 0) { Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force; & "$env:TEMP\\patchmon-install.ps1" } else { Write-Error "curl failed with exit code $LASTEXITCODE" }`;
-		}
-		// -OutFile writes the response bytes straight to disk. Reading
-		// $r.Content instead makes Windows PowerShell 5.1 decode the body
-		// through the Windows ANSI code page, which corrupts every non-ASCII
-		// character in the script.
-		return `${sslBlock}Invoke-WebRequest -Uri "${installUrl}" -Headers @{"X-API-ID"="${effectiveApiId}"; "X-API-KEY"="${effectiveApiKey}"} -UseBasicParsing -OutFile "$env:TEMP\\patchmon-install.ps1"; Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force; & "$env:TEMP\\patchmon-install.ps1"`;
-	};
+	const getWindowsInstallCommand = () =>
+		windowsInstallCommand({
+			installUrl: getInstallUrl(),
+			apiId: effectiveApiId,
+			apiKey: effectiveApiKey,
+			ignoreSsl: windowsIgnoreSsl,
+			useCurl: windowsUseCurl,
+		});
 
 	const getLinuxInstallCommand = () =>
 		`curl ${getCurlFlags()} "${getInstallUrl()}" -H "X-API-ID: ${effectiveApiId}" -H "X-API-KEY: ${effectiveApiKey}" | ${getShellCommand()}`;

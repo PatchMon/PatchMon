@@ -96,6 +96,7 @@ import {
 	statusSummary,
 	usageText,
 	visibleLimits,
+	visibleModules,
 } from "../../utils/licenceDisplay";
 import {
 	LICENSE_QUERY_KEY,
@@ -1505,7 +1506,7 @@ const SettingsLicence = () => {
 						/>
 					)}
 					{status.pools?.length > 0 && <PoolsCard pools={status.pools} />}
-					<ModulesCard modules={status.modules ?? []} />
+					<ModulesCard modules={visibleModules(status.modules)} />
 				</div>
 			</PortalLinks>
 		);

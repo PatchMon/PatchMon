@@ -227,23 +227,18 @@ func (h *UsersHandler) verifyActorTfa(r *http.Request, actor *models.User, raw s
 	if strings.TrimSpace(raw) == "" {
 		return http.StatusForbidden, "Your two-factor code is required to confirm this action"
 	}
-	verified, err := verifyTfaCode(ctx, h.users, h.tfaReplay, actor, raw)
+	check, err := checkTfaCode(ctx, h.users, h.tfaReplay, h.tfaLockout, actor, raw)
 	if err != nil {
 		if h.log != nil {
 			h.log.Error("admin tfa reset: verify actor code failed", "actor_id", actor.ID, "error", err)
 		}
 		return http.StatusInternalServerError, "Failed to verify two-factor code"
 	}
-	if !verified {
-		if h.tfaLockout != nil {
-			if _, locked := h.tfaLockout.RecordFailedAttempt(ctx, actor.ID); locked {
-				return http.StatusTooManyRequests, "Too many failed two-factor attempts. Please try again later."
-			}
-		}
-		return http.StatusForbidden, "Your two-factor code is incorrect"
+	if check.refused || check.locked {
+		return http.StatusTooManyRequests, "Too many failed two-factor attempts. Please try again later."
 	}
-	if h.tfaLockout != nil {
-		h.tfaLockout.ClearFailedAttempts(ctx, actor.ID)
+	if !check.ok {
+		return http.StatusForbidden, "Your two-factor code is incorrect"
 	}
 	return 0, ""
 }
