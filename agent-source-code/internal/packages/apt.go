@@ -11,6 +11,8 @@ import (
 	"sync"
 	"time"
 
+	"patchmon-agent/internal/logutil"
+	"patchmon-agent/internal/privileged"
 	"patchmon-agent/pkg/models"
 
 	"github.com/sirupsen/logrus"
@@ -153,6 +155,7 @@ func (m *APTManager) enrichWithRepoAttribution(packages []models.Package) {
 	for i := range packages {
 		names[i] = packages[i].Name
 	}
+	names = privileged.ValidPackageNames("apt", names)
 
 	// Build lookup: name -> index in packages slice (multiple entries possible for same name)
 	pkgIdx := make(map[string][]int, len(packages))
@@ -207,7 +210,7 @@ func (m *APTManager) enrichWithRepoAttribution(packages []models.Package) {
 						}
 					}()
 					batch := names[br.start:br.end]
-					args := append([]string{"policy"}, batch...)
+					args := append([]string{"policy", "--"}, batch...)
 					cmd, cancel := boundedCommand(collectorTimeout, "apt-cache", args...)
 					defer cancel()
 					cmd.Env = env
@@ -406,9 +409,9 @@ func (m *APTManager) parseAPTUpgrade(output string) []models.Package {
 
 	scanner := bufio.NewScanner(strings.NewReader(output))
 	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
+		// Untrimmed: Release fields can span lines, and apt prints their continuation lines indented.
+		line := scanner.Text()
 
-		// Look for lines starting with "Inst"
 		if !strings.HasPrefix(line, "Inst ") {
 			continue
 		}
@@ -420,6 +423,10 @@ func (m *APTManager) parseAPTUpgrade(output string) []models.Package {
 		}
 		packageName, currentVersion, availableVersion := match[1], match[2], match[3]
 		origins := match[4]
+		if !privileged.ValidPackageName("apt", packageName) {
+			m.logger.WithField("package", logutil.Sanitize(packageName)).Debug("Skipping an invalid package name")
+			continue
+		}
 
 		// No current version means apt is installing this package rather than
 		// upgrading it, so there is nothing on the host to be out of date.

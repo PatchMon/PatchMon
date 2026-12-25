@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 
+	"patchmon-agent/internal/privileged"
 	"patchmon-agent/pkg/models"
 
 	"github.com/sirupsen/logrus"
@@ -394,7 +395,15 @@ func (m *DNFManager) parseUpgradablePackages(output string, packageManager strin
 
 	scanner := bufio.NewScanner(strings.NewReader(output))
 	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
+		raw := scanner.Text()
+		// yum and dnf4 print "Obsoleting Packages", dnf5 "Obsoleting packages"; nothing after it is an update.
+		if strings.EqualFold(strings.TrimRight(raw, " \r"), "Obsoleting Packages") {
+			break
+		}
+		if strings.HasPrefix(raw, " ") || strings.HasPrefix(raw, "\t") {
+			continue
+		}
+		line := strings.TrimSpace(raw)
 
 		// Skip header lines and empty lines
 		if line == "" || strings.Contains(line, "Loaded plugins") ||
@@ -434,8 +443,9 @@ func (m *DNFManager) parseUpgradablePackages(output string, packageManager strin
 			}
 		}
 
-		// If still not found in installed packages, try to get it with a command as fallback
-		if currentVersion == "" {
+		// If still not found in installed packages, try to get it with a command as fallback.
+		// The name check is the only guard: dnf5 refuses "--" for list.
+		if currentVersion == "" && privileged.ValidPackageName(packageManager, packageName) {
 			// yum (CentOS 7 / legacy) requires positional argument; dnf accepts --installed flag
 			var getCurrentCmd *exec.Cmd
 			var cancelCurrent context.CancelFunc

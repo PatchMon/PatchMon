@@ -9,6 +9,7 @@ import (
 	"sync"
 
 	"patchmon-agent/internal/logutil"
+	"patchmon-agent/internal/privileged"
 	"patchmon-agent/internal/repositories"
 	"patchmon-agent/pkg/models"
 
@@ -199,6 +200,7 @@ func (m *APKManager) enrichWithRepoAttribution(packages []models.Package) {
 	for i := range packages {
 		names[i] = packages[i].Name
 	}
+	names = privileged.ValidPackageNames("apk", names)
 
 	pkgIdx := make(map[string][]int, len(packages))
 	for i, p := range packages {
@@ -210,7 +212,7 @@ func (m *APKManager) enrichWithRepoAttribution(packages []models.Package) {
 
 	for start := 0; start < len(names); start += batchSize {
 		end := min(start+batchSize, len(names))
-		args := append([]string{"policy"}, names[start:end]...)
+		args := append([]string{"policy", "--"}, names[start:end]...)
 		// Scoped so each batch releases its context.
 		output, err := func() ([]byte, error) {
 			cmd, cancel := boundedCommand(collectorTimeout, "apk", args...)
