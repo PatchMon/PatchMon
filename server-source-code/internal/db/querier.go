@@ -391,6 +391,8 @@ type Querier interface {
 	ExistsByUsernameOrEmail(ctx context.Context, arg ExistsByUsernameOrEmailParams) (bool, error)
 	ExistsPatchPolicyExclusion(ctx context.Context, arg ExistsPatchPolicyExclusionParams) (bool, error)
 	ExpireAccountLinkUsers(ctx context.Context, now pgtype.Timestamp) error
+	// Keep the limit in step with HostMayBePatching.
+	ExpirePatchRunAgentEnds(ctx context.Context) (int64, error)
 	ExpirePatchRunPendingReboots(ctx context.Context) ([]ExpirePatchRunPendingRebootsRow, error)
 	FailStaleVulnScans(ctx context.Context, before pgtype.Timestamptz) error
 	FindSessionByUserAndDevice(ctx context.Context, arg FindSessionByUserAndDeviceParams) (UserSession, error)

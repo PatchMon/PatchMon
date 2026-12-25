@@ -328,6 +328,11 @@ SELECT (EXISTS (SELECT 1 FROM patch_runs a WHERE a.host_id = sqlc.arg('host_id')
 -- name: MarkPatchRunEndedByAgent :exec
 UPDATE patch_runs SET agent_end_pending = false WHERE id = $1 AND agent_end_pending;
 
+-- name: ExpirePatchRunAgentEnds :execrows
+-- Keep the limit in step with HostMayBePatching.
+UPDATE patch_runs SET agent_end_pending = false
+WHERE agent_end_pending AND COALESCE(started_at, completed_at, created_at) <= NOW() - INTERVAL '6 hours';
+
 -- name: ListActivePatchRuns :many
 SELECT pr.*, h.friendly_name AS host_friendly_name, h.hostname AS host_hostname, h.os_type AS host_os_type, u.username AS triggered_by_username
 FROM patch_runs pr

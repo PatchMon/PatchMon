@@ -73,6 +73,19 @@ func TestHostMayBePatchingUntilTheAgentReportsTheEnd(t *testing.T) {
 			disconnect(t, h)
 			exec(t, `UPDATE patch_runs SET started_at = NOW() - INTERVAL '6 hours 1 minute' WHERE id = $1`, id)
 		}, false},
+		{"cancelled without a reported start, older than 6 hours", func(t *testing.T, h string) {
+			id := newRun(t, h, "running")
+			exec(t, `UPDATE patch_runs SET started_at = NULL WHERE id = $1`, id)
+			cancel(t, id)
+			exec(t, `UPDATE patch_runs SET completed_at = NOW() - INTERVAL '6 hours 1 minute' WHERE id = $1`, id)
+		}, false},
+		{"host deleted and enrolled again", func(t *testing.T, h string) {
+			newRun(t, h, "running")
+			disconnect(t, h)
+			exec(t, `DELETE FROM hosts WHERE id = $1`, h)
+			exec(t, `INSERT INTO hosts (id, friendly_name, os_type, os_version, status, api_id, api_key, created_at, updated_at)
+				VALUES ($1, $1, 'Ubuntu', '24.04', 'active', $1, $1, NOW(), NOW())`, h)
+		}, false},
 		{"disconnected before it reported a start", func(t *testing.T, h string) {
 			id := newRun(t, h, "running")
 			exec(t, `UPDATE patch_runs SET started_at = NULL WHERE id = $1`, id)

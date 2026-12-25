@@ -501,6 +501,20 @@ func (q *Queries) ExistsPatchPolicyExclusion(ctx context.Context, arg ExistsPatc
 	return exists, err
 }
 
+const expirePatchRunAgentEnds = `-- name: ExpirePatchRunAgentEnds :execrows
+UPDATE patch_runs SET agent_end_pending = false
+WHERE agent_end_pending AND COALESCE(started_at, completed_at, created_at) <= NOW() - INTERVAL '6 hours'
+`
+
+// Keep the limit in step with HostMayBePatching.
+func (q *Queries) ExpirePatchRunAgentEnds(ctx context.Context) (int64, error) {
+	result, err := q.db.Exec(ctx, expirePatchRunAgentEnds)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const expirePatchRunPendingReboots = `-- name: ExpirePatchRunPendingReboots :many
 UPDATE patch_runs SET reboot_required = false, updated_at = NOW()
 WHERE status = 'completed' AND NOT dry_run AND reboot_policy = 'if_required' AND reboot_required IS NULL
