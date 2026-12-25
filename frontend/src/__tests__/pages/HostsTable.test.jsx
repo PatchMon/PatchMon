@@ -1,5 +1,11 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import {
+	fireEvent,
+	render,
+	screen,
+	waitFor,
+	within,
+} from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ToastProvider } from "../../contexts/ToastContext";
@@ -94,6 +100,13 @@ const headerLabel = (th) => {
 	return clone.textContent.trim();
 };
 
+const headerTexts = (container) =>
+	Array.from(container.querySelectorAll("thead th")).map(headerLabel);
+
+// Saved columns load apart from the hosts, so rows can show under the default columns first.
+const savedColumns = (container) =>
+	waitFor(() => expect(headerTexts(container)).toContain("Hostname"));
+
 const wsPayload = {
 	"api-h1": { connected: true, secure: true },
 	"api-h2": { connected: false, secure: false, disconnected_seconds_ago: 900 },
@@ -177,6 +190,7 @@ describe("Hosts table row selection", () => {
 		showDetailColumns();
 		const { container } = renderHosts();
 		await screen.findAllByText("alpha");
+		await savedColumns(container);
 		const [first, second] = rows(container);
 		fireEvent.click(
 			within(first).getByRole("button", { name: "Select alpha" }),
@@ -254,6 +268,7 @@ describe("Hosts table presentation", () => {
 		showDetailColumns();
 		const { container } = renderHosts();
 		await screen.findAllByText("alpha");
+		await savedColumns(container);
 		const [first, second] = rows(container);
 		const cellText = (row) =>
 			within(row).getByRole("switch").closest("td").textContent.trim();
@@ -275,6 +290,7 @@ describe("Hosts table presentation", () => {
 		showDetailColumns();
 		const { container } = renderHosts();
 		await screen.findAllByText("alpha");
+		await savedColumns(container);
 		const headers = Array.from(container.querySelectorAll("thead th"));
 		const byText = (text) => headers.find((th) => headerLabel(th) === text);
 		for (const text of ["Name", "Hostname", "Group", "OS", "Agent"]) {
@@ -309,6 +325,7 @@ describe("Hosts table presentation", () => {
 		showDetailColumns();
 		const { container } = renderHosts();
 		await screen.findAllByText("alpha");
+		await savedColumns(container);
 		const sr = container.querySelector('th[title="Agent version"] .sr-only');
 		expect(sr).toHaveTextContent("Agent version");
 		expect(
@@ -320,6 +337,7 @@ describe("Hosts table presentation", () => {
 		showDetailColumns();
 		const { container } = renderHosts();
 		await screen.findAllByText("alpha");
+		await savedColumns(container);
 		expect(
 			container.querySelector('th[title="System hostname"]'),
 		).toHaveTextContent("Hostname");
@@ -351,6 +369,7 @@ describe("Hosts table presentation", () => {
 		);
 		const { container } = renderHosts();
 		await screen.findAllByText("alpha");
+		await savedColumns(container);
 		const texts = Array.from(container.querySelectorAll("thead th")).map(
 			headerLabel,
 		);
@@ -362,9 +381,6 @@ describe("Hosts table presentation", () => {
 });
 
 describe("Hosts table default layout", () => {
-	const headerTexts = (container) =>
-		Array.from(container.querySelectorAll("thead th")).map(headerLabel);
-
 	it("puts status, updates, security and reboot before group and OS", async () => {
 		const { container } = renderHosts();
 		await screen.findAllByText("alpha");
@@ -420,6 +436,7 @@ describe("Hosts table default layout", () => {
 		);
 		const { container } = renderHosts();
 		await screen.findAllByText("alpha");
+		await savedColumns(container);
 		expect(headerTexts(container).slice(1, 6)).toEqual([
 			"Name",
 			"Hostname",
@@ -455,6 +472,7 @@ describe("Hosts table default layout", () => {
 		]);
 		const { container } = renderHosts();
 		await screen.findAllByText("alpha");
+		await waitFor(() => expect(headerTexts(container)[2]).toBe("Name"));
 		const [selectTh, osTh, nameTh] = container.querySelectorAll("thead th");
 		expect(headerLabel(nameTh)).toBe("Name");
 		expect(selectTh).toHaveClass("sticky-col", "sticky-col-edge");
@@ -514,6 +532,7 @@ describe("Hosts table WebSocket column and links", () => {
 		showDetailColumns();
 		const { container } = renderHosts();
 		await screen.findAllByText("alpha");
+		await savedColumns(container);
 		const [first] = rows(container);
 		const name = within(first).getByRole("link", { name: "alpha" });
 		const hostname = within(first).getByRole("link", {
@@ -528,6 +547,7 @@ describe("Hosts table WebSocket column and links", () => {
 		showDetailColumns();
 		const { container } = renderHosts();
 		await screen.findAllByText("alpha");
+		await savedColumns(container);
 		const [first, second] = rows(container);
 		fireEvent.click(
 			within(first).getByRole("button", { name: "Select alpha" }),

@@ -101,6 +101,8 @@ type cleanupStep struct {
 	noneExit1 bool
 	// needsDir skips the step with a note when this directory does not exist.
 	needsDir, missingDir string
+	// onSuccess gets the output of a step without list once it has succeeded.
+	onSuccess func(output string)
 }
 
 func runOptionsNote(msg string) string {
@@ -337,6 +339,8 @@ func runCleanup(ctx context.Context, sink patchSink, env []string, manager strin
 			out, err := runStreamingPatchStep(ctx, sink, env, st.bin, st.args...)
 			if err != nil && (!st.simulate || !isDryRunExit1Success(err, out)) {
 				failed(st.label, err)
+			} else if st.onSuccess != nil {
+				st.onSuccess(out)
 			}
 			continue
 		}

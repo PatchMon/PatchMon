@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"patchmon-agent/internal/config"
+	"patchmon-agent/internal/packages"
 	"patchmon-agent/internal/pkgversion"
 
 	"github.com/spf13/cobra"
@@ -141,6 +142,12 @@ func showConfig() error {
 
 	fmt.Printf("\nAlpine secdb:\n")
 	fmt.Printf("  Enabled: %t (Alpine hosts only)\n", cfgManager.GetAPKSecDBEnabled())
+
+	if packages.New(logger, packages.CacheRefreshConfig{}).DetectPackageManager() == "apt" && !packages.IsUCS() {
+		fmt.Printf("\nPackage Upgrades:\n")
+		fmt.Printf("  Method: %s\n", aptUpgradeMethod())
+		fmt.Printf("  Detected on this host, not a setting\n")
+	}
 
 	fmt.Printf("\nCredentials:\n")
 	if creds != nil {

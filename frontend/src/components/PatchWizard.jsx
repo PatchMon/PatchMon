@@ -58,6 +58,11 @@ import {
 import { singleHostReviewApplies } from "../utils/patchReview";
 import { extraDependencies } from "../utils/patchRun";
 import { scheduleSummary } from "../utils/policySettings";
+import {
+	isProxmox,
+	PROXMOX_PARTIAL_UPGRADE,
+	proxmoxRebootWarning,
+} from "../utils/proxmox";
 import { REBOOT_POLICY_OPTIONS } from "../utils/rebootApi";
 import {
 	DEFAULT_WINDOWS_SCOPE,
@@ -74,6 +79,7 @@ import {
 	windowsPatchInfo,
 } from "../utils/windowsPatching";
 import OfflineHostsNotice from "./patching/OfflineHostsNotice";
+import RemovedPackagesNotice from "./patching/RemovedPackagesNotice";
 import SingleHostPatchReview from "./patching/SingleHostPatchReview";
 import ModalPortal from "./ui/ModalPortal";
 import TableShell from "./ui/TableShell";
@@ -958,6 +964,10 @@ function PatchWizardSteps({
 						packages_affected: affected,
 					}),
 		[isPatchAll],
+	);
+
+	const guestWarning = proxmoxRebootWarning(
+		selectedTargets.map((t) => t.osType),
 	);
 
 	const dryRunLimit = Math.min(
@@ -2131,7 +2141,9 @@ function PatchWizardSteps({
 														</span>
 													)}
 													{v.status === "validated" &&
-														extraDeps.length === 0 && (
+														extraDeps.length === 0 &&
+														!v.packages_removed?.length &&
+														!v.packages_removed_truncated && (
 															<span className="inline-flex items-center gap-1 text-xs px-2 py-0.5 rounded bg-green-100 text-green-700 dark:bg-green-800 dark:text-green-200">
 																<Check className="h-3 w-3" />
 																Clean
@@ -2169,6 +2181,7 @@ function PatchWizardSteps({
 																</p>
 															</div>
 														)}
+														<RemovedPackagesNotice run={v} compact />
 														{v.error ? (
 															<p className="text-amber-600 dark:text-amber-400 text-xs">
 																{v.error}
@@ -2667,6 +2680,7 @@ function PatchWizardSteps({
 										{rebootPolicy === "always"
 											? "Each host reboots after a successful patch run."
 											: "Each host reboots after a successful patch run if it reports that a reboot is required."}
+										{guestWarning && <> {guestWarning}</>}
 									</p>
 								</div>
 							)}
@@ -2812,6 +2826,16 @@ function PatchWizardSteps({
 									</p>
 								</div>
 							)}
+
+							{!isPatchAll &&
+								selectedTargets.some((t) => isProxmox(t.osType)) && (
+									<div className="flex items-start gap-2 p-3 rounded-lg bg-warning-50 dark:bg-warning-900/30 border border-warning-200 dark:border-warning-700">
+										<AlertTriangle className="h-4 w-4 text-warning-600 dark:text-warning-400 mt-0.5 shrink-0" />
+										<p className="text-sm text-warning-800 dark:text-warning-200">
+											{PROXMOX_PARTIAL_UPGRADE}
+										</p>
+									</div>
+								)}
 
 							{lockPackages && selectedPkgs.length > 0 && !isPatchAll && (
 								<p className="text-xs text-secondary-500 dark:text-secondary-400 italic">

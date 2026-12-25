@@ -1,5 +1,6 @@
 import { isMacOSHost } from "./hostPlatform";
 import { FOUR_EYES_APPROVAL_REQUIRED } from "./patchingApi";
+import { isProxmox, PROXMOX_PARTIAL_UPGRADE } from "./proxmox";
 import { hostOsType, isWindowsOs } from "./windowsPatching";
 
 const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
@@ -113,6 +114,7 @@ export const reviewSentences = ({
 		}
 	} else {
 		lines.push(`${plural(n, "update")} will be installed on ${hostName}.`);
+		if (isProxmox(preflight?.os_type)) lines.push(PROXMOX_PARTIAL_UPGRADE);
 	}
 	if (waitsForApproval({ preflight, askApproval, restart })) {
 		lines.push(

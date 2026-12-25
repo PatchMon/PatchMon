@@ -1,0 +1,120 @@
+{
+	"agent_permissions": null,
+	"agent_permissions_updated_at": null,
+	"agent_version": "2.1.59",
+	"api_id": "patchmon_0000000000000000",
+	"architecture": "x86_64",
+	"auto_update": true,
+	"boot_time": null,
+	"compliance_enabled": false,
+	"compliance_on_demand_only": true,
+	"config_version": null,
+	"cpu_cores": null,
+	"cpu_model": null,
+	"created_at": "2026-12-25T18:16:49.789Z",
+	"credentials_reissued_at": null,
+	"disk_details": null,
+	"dns_servers": null,
+	"docker_enabled": false,
+	"effective_status": "active",
+	"expected_platform": "linux",
+	"friendly_name": "old-agent-pve",
+	"gateway_ip": null,
+	"host_allows_reboot": null,
+	"host_down_alerts_enabled": null,
+	"host_group_memberships": [],
+	"host_id_mismatch": false,
+	"host_packages": [
+		{
+			"available_version": "1.1",
+			"current_version": "1.0",
+			"host_id": "d83f7d44-f6ff-40b4-b635-ff300ff9c357",
+			"id": "69dc6f65-4da4-455c-b887-95c9bd35120c",
+			"is_security_update": true,
+			"last_checked": "2026-12-25T18:16:49Z",
+			"needs_update": true,
+			"package_id": "e9b763b0-0506-4ea0-af4c-01cc75e3fc05",
+			"packages": {
+				"name": "openssl"
+			}
+		},
+		{
+			"available_version": null,
+			"current_version": "1.0",
+			"host_id": "d83f7d44-f6ff-40b4-b635-ff300ff9c357",
+			"id": "0c03f5c1-e82d-4515-8e3a-dbdd44fa8393",
+			"is_security_update": false,
+			"last_checked": "2026-12-25T18:16:49Z",
+			"needs_update": false,
+			"package_id": "89fb20f6-c48d-410c-b765-7395533a0189",
+			"packages": {
+				"name": "pve-manager"
+			}
+		}
+	],
+	"hostname": "old-agent-pve",
+	"id": "d83f7d44-f6ff-40b4-b635-ff300ff9c357",
+	"identity_conflict_at": null,
+	"install_warning": null,
+	"installed_kernel_version": null,
+	"ip": "10.0.0.9",
+	"kernel_version": "6.12.0",
+	"last_full_report_at": "2026-12-25T18:16:49.888Z",
+	"last_update": "2026-12-25T18:16:49.888Z",
+	"load_average": null,
+	"machine_id": "m-old-agent-pve",
+	"needs_reboot": false,
+	"network_interfaces": null,
+	"notes": null,
+	"os_type": "Debian GNU/Linux",
+	"os_version": "13 (trixie)",
+	"package_manager": "apt",
+	"pagination": {
+		"hasMore": false,
+		"limit": 10,
+		"offset": 0,
+		"total": 1
+	},
+	"primary_interface": null,
+	"ram_installed": null,
+	"read_only_at": null,
+	"reboot_available": false,
+	"reboot_reason": null,
+	"reboot_schedulable": false,
+	"reboot_unavailable_fix": "Update the agent on the host.",
+	"reboot_unavailable_message": "This host's agent is too old to be rebooted from PatchMon.",
+	"reboot_unavailable_reason": "agent_update_required",
+	"report_rejected_at": null,
+	"report_rejected_message": null,
+	"report_rejected_reason": null,
+	"reported_host_id": null,
+	"selinux_status": null,
+	"stats": {
+		"outdated_packages": 1,
+		"security_updates": 1,
+		"total_packages": 2
+	},
+	"status": "active",
+	"swap_size": 0,
+	"system_uptime": null,
+	"update_history": [
+		{
+			"error_message": null,
+			"execution_time": 0,
+			"host_id": "d83f7d44-f6ff-40b4-b635-ff300ff9c357",
+			"id": "57cd74f5-195a-4baf-97f6-987701d13da9",
+			"packages_count": 1,
+			"payload_size_kb": 0.80859375,
+			"security_count": 1,
+			"status": "success",
+			"timestamp": "2026-12-25T18:16:49Z",
+			"total_packages": 2
+		}
+	],
+	"updated_at": "2026-12-25T18:16:49.888Z",
+	"ws_status": {
+		"connected": true,
+		"secure": false,
+		"disconnected_seconds_ago": null
+	}
+}

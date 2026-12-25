@@ -12,7 +12,7 @@ import {
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { DiWindows } from "react-icons/di";
-import { SiApple, SiFreebsd, SiLinux } from "react-icons/si";
+import { SiApple, SiFreebsd, SiLinux, SiProxmox } from "react-icons/si";
 import { Link, useNavigate } from "react-router-dom";
 import { useAuth } from "../contexts/AuthContext";
 import { MacOSPackageInstall, OptionToggle } from "../ee/macos/lazy";
@@ -78,7 +78,8 @@ export const installShellCommand = ({
 }) => {
 	const env = installPolicyEnv({ platform, allowReboot, allowDocker });
 	const sh = env.length > 0 ? `env ${env.join(" ")} sh` : "sh";
-	const base = platform === "freebsd" ? sh : `sudo ${sh}`;
+	const base =
+		platform === "freebsd" || platform === "proxmox" ? sh : `sudo ${sh}`;
 	return force ? `${base} -s -- --force` : base;
 };
 
@@ -132,7 +133,7 @@ const InstallPolicyToggles = ({
 
 const AddHostWizard = ({ isOpen, onClose, onSuccess }) => {
 	const [step, setStep] = useState(1);
-	const [platform, setPlatform] = useState("linux"); // linux | freebsd | windows | macos
+	const [platform, setPlatform] = useState("linux"); // linux | proxmox | freebsd | windows | macos
 	const [formData, setFormData] = useState({
 		friendly_name: "",
 		hostGroupIds: [],
@@ -351,7 +352,7 @@ const AddHostWizard = ({ isOpen, onClose, onSuccess }) => {
 		try {
 			const response = await adminHostsAPI.create({
 				...formData,
-				expected_platform: platform,
+				expected_platform: platform === "proxmox" ? "linux" : platform,
 			});
 			const data = response.data;
 			setCreatedHost({
@@ -500,7 +501,7 @@ const AddHostWizard = ({ isOpen, onClose, onSuccess }) => {
 							Select the operating system of the host you want to add. The
 							install command will match this choice.
 						</p>
-						<div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+						<div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
 							<button
 								type="button"
 								onClick={() => setPlatform("linux")}
@@ -512,6 +513,18 @@ const AddHostWizard = ({ isOpen, onClose, onSuccess }) => {
 							>
 								<SiLinux className="h-12 w-12 text-secondary-700 dark:text-secondary-200 mb-2" />
 								<span className="text-sm font-medium">Linux</span>
+							</button>
+							<button
+								type="button"
+								onClick={() => setPlatform("proxmox")}
+								className={`flex flex-col items-center justify-center p-6 rounded-lg border-2 transition-all ${
+									platform === "proxmox"
+										? "border-primary-500 bg-primary-50 dark:bg-primary-900/30"
+										: "border-secondary-300 dark:border-secondary-600 hover:border-primary-400"
+								}`}
+							>
+								<SiProxmox className="h-12 w-12 text-secondary-700 dark:text-secondary-200 mb-2" />
+								<span className="text-sm font-medium">Proxmox</span>
 							</button>
 							<button
 								type="button"
@@ -828,11 +841,15 @@ const AddHostWizard = ({ isOpen, onClose, onSuccess }) => {
 								? "Windows"
 								: platform === "freebsd"
 									? "FreeBSD"
-									: "Linux"}{" "}
+									: platform === "proxmox"
+										? "Proxmox"
+										: "Linux"}{" "}
 							host to install the agent
 							{platform === "windows"
 								? " (run PowerShell as Administrator)"
-								: ""}
+								: platform === "proxmox"
+									? ", as root"
+									: ""}
 							. After copying, the wizard will wait for the connection.
 						</p>
 						<ServerUrlCorsWarning enabled={isOpen} />

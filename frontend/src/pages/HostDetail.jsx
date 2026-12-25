@@ -64,6 +64,7 @@ import HostStatusSentence from "../components/host/HostStatusSentence";
 import InstallWarningBanner from "../components/host/InstallWarningBanner";
 import ReadOnlyHostBanner from "../components/host/ReadOnlyHostBanner";
 import ReportRejectedBanner from "../components/host/ReportRejectedBanner";
+import UpgradeMethodField from "../components/host/UpgradeMethodField";
 import InlineEdit from "../components/InlineEdit";
 import InlineMultiGroupEdit from "../components/InlineMultiGroupEdit";
 import PageHeader, {
@@ -2011,6 +2012,8 @@ const HostDetail = () => {
 									</div>
 								</div>
 
+								<UpgradeMethodField host={host} />
+
 								<div>
 									<p className="text-xs text-secondary-500 dark:text-white mb-1.5">
 										Agent Version
@@ -2936,6 +2939,8 @@ const HostDetail = () => {
 											</p>
 										</div>
 									</div>
+
+									<UpgradeMethodField host={host} />
 
 									<div>
 										<p className="text-xs text-secondary-500 dark:text-white mb-1.5">

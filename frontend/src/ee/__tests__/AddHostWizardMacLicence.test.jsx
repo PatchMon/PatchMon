@@ -2,7 +2,10 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import AddHostWizard from "../../components/AddHostWizard";
+import AddHostWizard, {
+	installShellCommand,
+} from "../../components/AddHostWizard";
+import { adminHostsAPI } from "../../utils/api";
 
 const state = vi.hoisted(() => ({
 	macAgents: "unlicensed",
@@ -123,5 +126,28 @@ describe("AddHostWizard macOS licence", () => {
 		expect(
 			await screen.findByTestId("mac-package-install"),
 		).toBeInTheDocument();
+	});
+});
+
+describe("AddHostWizard Proxmox", () => {
+	it("creates a Linux host and gives a command without sudo", async () => {
+		renderWizard();
+		fireEvent.click(screen.getByRole("button", { name: "Proxmox" }));
+		fireEvent.click(screen.getByRole("button", { name: "Next" }));
+		fireEvent.change(screen.getByPlaceholderText("server.example.com"), {
+			target: { value: "pve-01" },
+		});
+		fireEvent.click(screen.getByRole("button", { name: "Next" }));
+		expect(
+			await screen.findByText(/Run this command on your/),
+		).toHaveTextContent(
+			"Run this command on your Proxmox host to install the agent, as root.",
+		);
+		expect(adminHostsAPI.create).toHaveBeenLastCalledWith(
+			expect.objectContaining({ expected_platform: "linux" }),
+		);
+		expect(
+			installShellCommand({ platform: "proxmox", allowReboot: true }),
+		).toBe("env PATCHMON_ALLOW_REBOOT=1 sh");
 	});
 });

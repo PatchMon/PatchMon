@@ -23,6 +23,7 @@ import {
 	scheduleDelayed,
 	submitLabel,
 } from "../../utils/patchReview";
+import { isProxmoxVE, PROXMOX_VE_REBOOT_WARNING } from "../../utils/proxmox";
 import ModalPortal from "../ui/ModalPortal";
 import { useDialogFocus } from "../ui/useDialogFocus";
 
@@ -305,6 +306,11 @@ const SingleHostPatchReview = ({
 									{locked && (
 										<p className="text-xs text-secondary-500 dark:text-secondary-400">
 											{locked}
+										</p>
+									)}
+									{restart !== "never" && isProxmoxVE(preflightOs) && (
+										<p className="text-xs text-warning-700 dark:text-warning-300">
+											{PROXMOX_VE_REBOOT_WARNING}
 										</p>
 									)}
 								</Section>

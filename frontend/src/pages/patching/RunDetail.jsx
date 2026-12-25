@@ -27,6 +27,7 @@ import { PatchRunStatusBadge } from "../../components/PatchRunStatusBadge";
 import ApprovalReviewCard from "../../components/patching/ApprovalReviewCard";
 import DeclineRunModal from "../../components/patching/DeclineRunModal";
 import FailureCausePanel from "../../components/patching/FailureCausePanel";
+import RemovedPackagesNotice from "../../components/patching/RemovedPackagesNotice";
 import RunItemsCard from "../../components/patching/RunItemsCard";
 import RunOutcomeCard from "../../components/patching/RunOutcomeCard";
 import ModalPortal from "../../components/ui/ModalPortal";
@@ -925,6 +926,8 @@ const RunDetail = () => {
 					)}
 
 					{!notice && <MacSkippedNotice run={run} />}
+
+					<RemovedPackagesNotice run={run} />
 
 					<RunItemsCard items={run.items} />
 

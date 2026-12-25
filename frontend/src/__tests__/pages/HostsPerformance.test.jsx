@@ -125,6 +125,12 @@ const renderHosts = (entry = "/hosts") => {
 const tableRows = (c) => c.querySelectorAll("tr[data-host-row]");
 const cards = (c) => c.querySelectorAll("div[data-host-row]");
 
+// Saved columns load apart from the hosts, so rows can show under the default columns first.
+const savedColumns = (c) =>
+	waitFor(() =>
+		expect(c.querySelector('th[title="System hostname"]')).not.toBeNull(),
+	);
+
 const memoryStorage = () => {
 	const data = new Map();
 	return {
@@ -226,6 +232,7 @@ describe("Hosts row memoisation", () => {
 		await waitFor(() => expect(tableRows(container)).toHaveLength(200), {
 			timeout: 8000,
 		});
+		await savedColumns(container);
 		expect(tableRows(container)).toHaveLength(200);
 
 		counters.inlineEdit = 0;
@@ -302,6 +309,7 @@ describe("Hosts scroll position and table semantics", () => {
 		serveFleet(5);
 		const { container } = renderHosts();
 		await waitFor(() => expect(tableRows(container)).toHaveLength(5));
+		await savedColumns(container);
 		const scroller = container.querySelector(".overflow-auto");
 		scroller.scrollTop = 400;
 		fireEvent.click(

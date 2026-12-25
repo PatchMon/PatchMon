@@ -22,6 +22,7 @@ const (
 	helperCmdName      = "helper"
 	releaseKeysCmdName = "release-keys"
 	killUserCmdName    = "kill-user-processes"
+	aptGuardCmdName    = "apt-guard"
 )
 
 var (
@@ -40,7 +41,7 @@ var rootCmd = &cobra.Command{
 
 A monitoring agent that sends package information to PatchMon.`,
 	PersistentPreRun: func(cmd *cobra.Command, _ []string) {
-		if cmd.Name() == helperCmdName || cmd.Name() == releaseKeysCmdName || cmd.Name() == killUserCmdName || cmd.Name() == macos.MasAsUserCommand || cmd.Name() == macos.MasStepAsUserCommand {
+		if cmd.Name() == helperCmdName || cmd.Name() == releaseKeysCmdName || cmd.Name() == killUserCmdName || cmd.Name() == aptGuardCmdName || cmd.Name() == macos.MasAsUserCommand || cmd.Name() == macos.MasStepAsUserCommand {
 			initialiseHelperLogger()
 			return
 		}
