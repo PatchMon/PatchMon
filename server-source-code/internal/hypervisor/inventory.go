@@ -1,0 +1,234 @@
+// Package hypervisor holds the rules for guest lists and for links between hosts and guests.
+// It never names a platform: behaviour comes from the capabilities a node reports.
+package hypervisor
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"regexp"
+	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
+)
+
+const (
+	MaxInventoryBytes = 1 << 20
+	MaxGuests         = 2000
+
+	// StaleAfter is how old a node's guest list may be before it is no longer relied on.
+	StaleAfter = time.Hour
+	// KeepGoneFor is how long a guest its node no longer reports is kept.
+	KeepGoneFor = 7 * 24 * time.Hour
+
+	maxText       = 100
+	maxKey        = 128
+	maxGuestName  = 255
+	maxMACs       = 32
+	maxStorage    = 256
+	maxReasonCode = 64
+)
+
+// Guest kinds.
+const (
+	KindVM        = "vm"
+	KindContainer = "container"
+)
+
+// CodeInvalidInventory is the error code for a guest list that breaks the message limits.
+const CodeInvalidInventory = "invalid_inventory"
+
+// ErrTooManyGuests is returned for a guest list with more than MaxGuests entries.
+var ErrTooManyGuests = errors.New("too many guests")
+
+var (
+	platformPattern = regexp.MustCompile(`^[a-z][a-z0-9_-]{1,31}$`)
+	keyPattern      = regexp.MustCompile(`^[A-Za-z0-9:._{}-]+$`)
+	uuidPattern     = regexp.MustCompile(`^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$`)
+	macPattern      = regexp.MustCompile(`^[0-9a-f]{2}(:[0-9a-f]{2}){5}$`)
+	reasonPattern   = regexp.MustCompile(`^[a-z][a-z_]*$`)
+)
+
+// Inventory is the guest list a node reports.
+type Inventory struct {
+	Platform         string           `json:"platform"`
+	PlatformName     string           `json:"platform_name"`
+	Version          string           `json:"version"`
+	IDLabel          string           `json:"id_label"`
+	ClusterKey       string           `json:"cluster_key"`
+	ClusterName      *string          `json:"cluster_name"`
+	NodeName         string           `json:"node_name"`
+	Clustered        bool             `json:"clustered"`
+	InventoryAllowed bool             `json:"inventory_allowed"`
+	Capabilities     Capabilities     `json:"capabilities"`
+	Snapshots        SnapshotSettings `json:"snapshots"`
+	Guests           []ReportedGuest  `json:"guests"`
+}
+
+// Capabilities is what a node's agent can do for its guests.
+type Capabilities struct {
+	List     bool `json:"list"`
+	Identify bool `json:"identify"`
+	Snapshot bool `json:"snapshot"`
+	Delete   bool `json:"delete"`
+}
+
+// SnapshotSettings is what root on the node allows.
+type SnapshotSettings struct {
+	Allowed        bool   `json:"allowed"`
+	MaxUsedPercent *int32 `json:"max_used_percent"`
+}
+
+// ReportedGuest is one guest in an inventory.
+type ReportedGuest struct {
+	ExternalID   string         `json:"external_id"`
+	Kind         string         `json:"kind"`
+	Name         string         `json:"name"`
+	State        string         `json:"state"`
+	HardwareUUID *string        `json:"hardware_uuid"`
+	PlatformUID  *string        `json:"platform_uid"`
+	MACs         []string       `json:"macs"`
+	Snapshot     *GuestSnapshot `json:"snapshot"`
+}
+
+// GuestSnapshot says whether a guest's disks can be snapshotted.
+type GuestSnapshot struct {
+	Supported       bool      `json:"supported"`
+	Reason          *string   `json:"reason"`
+	UncoveredMounts int       `json:"uncovered_mounts"`
+	Storage         []Storage `json:"storage"`
+}
+
+// Storage is the fill level of one storage a guest uses.
+type Storage struct {
+	Name            string   `json:"name"`
+	Type            string   `json:"type"`
+	UsedPercent     *float64 `json:"used_percent"`
+	MetadataPercent *float64 `json:"metadata_percent"`
+}
+
+// ParseInventory decodes and checks a guest list.
+func ParseInventory(raw []byte) (*Inventory, error) {
+	var inv Inventory
+	if err := json.Unmarshal(raw, &inv); err != nil {
+		return nil, fmt.Errorf("decode: %w", err)
+	}
+	if err := inv.normalise(); err != nil {
+		return nil, err
+	}
+	return &inv, nil
+}
+
+func (inv *Inventory) normalise() error {
+	if len(inv.Guests) > MaxGuests {
+		return ErrTooManyGuests
+	}
+	if !platformPattern.MatchString(inv.Platform) {
+		return errors.New("platform is not valid")
+	}
+	if !validKey(inv.ClusterKey) {
+		return errors.New("cluster_key is not valid")
+	}
+	if inv.ClusterName != nil && *inv.ClusterName == "" {
+		inv.ClusterName = nil
+	}
+	for name, v := range map[string]string{"platform_name": inv.PlatformName, "version": inv.Version, "id_label": inv.IDLabel, "node_name": inv.NodeName} {
+		if v == "" || !validText(v) {
+			return fmt.Errorf("%s is not valid", name)
+		}
+	}
+	if inv.ClusterName != nil && !validText(*inv.ClusterName) {
+		return errors.New("cluster_name is not valid")
+	}
+	if p := inv.Snapshots.MaxUsedPercent; p != nil && (*p < 1 || *p > 100) {
+		return errors.New("max_used_percent is not valid")
+	}
+	if !inv.InventoryAllowed && len(inv.Guests) > 0 {
+		return errors.New("guests sent while the guest list is not allowed")
+	}
+	seen := make(map[string]struct{}, len(inv.Guests))
+	for i := range inv.Guests {
+		g := &inv.Guests[i]
+		if err := g.normalise(inv.Snapshots.Allowed); err != nil {
+			return fmt.Errorf("guest %d: %w", i, err)
+		}
+		if _, dup := seen[g.ExternalID]; dup {
+			return fmt.Errorf("guest %d: external_id is listed twice", i)
+		}
+		seen[g.ExternalID] = struct{}{}
+	}
+	return nil
+}
+
+func (g *ReportedGuest) normalise(snapshotsAllowed bool) error {
+	if !validKey(g.ExternalID) {
+		return errors.New("external_id is not valid")
+	}
+	if g.Kind != KindVM && g.Kind != KindContainer {
+		return errors.New("kind is not valid")
+	}
+	switch g.State {
+	case "running", "stopped", "paused", "unknown":
+	default:
+		return errors.New("state is not valid")
+	}
+	g.Name = cleanName(g.Name)
+	if g.HardwareUUID != nil && (g.Kind == KindContainer || !uuidPattern.MatchString(*g.HardwareUUID)) {
+		return errors.New("hardware_uuid is not valid")
+	}
+	if g.PlatformUID != nil && !validKey(*g.PlatformUID) {
+		return errors.New("platform_uid is not valid")
+	}
+	if len(g.MACs) > maxMACs {
+		return errors.New("too many macs")
+	}
+	for _, m := range g.MACs {
+		if !macPattern.MatchString(m) {
+			return errors.New("mac is not valid")
+		}
+	}
+	if !snapshotsAllowed {
+		g.Snapshot = nil
+	}
+	if g.Snapshot != nil {
+		return g.Snapshot.check()
+	}
+	return nil
+}
+
+func (s *GuestSnapshot) check() error {
+	if s.Reason != nil && (len(*s.Reason) > maxReasonCode || !reasonPattern.MatchString(*s.Reason)) {
+		return errors.New("snapshot reason is not valid")
+	}
+	if s.UncoveredMounts < 0 || len(s.Storage) > maxStorage {
+		return errors.New("snapshot is not valid")
+	}
+	for _, st := range s.Storage {
+		if !validText(st.Name) || !validText(st.Type) || !validPercent(st.UsedPercent) || !validPercent(st.MetadataPercent) {
+			return errors.New("snapshot storage is not valid")
+		}
+	}
+	return nil
+}
+
+func validPercent(p *float64) bool { return p == nil || (*p >= 0 && *p <= 100) }
+
+func validKey(s string) bool { return len(s) <= maxKey && keyPattern.MatchString(s) }
+
+func validText(s string) bool {
+	return utf8.RuneCountInString(s) <= maxText && !strings.ContainsFunc(s, unicode.IsControl)
+}
+
+func cleanName(s string) string {
+	s = strings.TrimSpace(strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return -1
+		}
+		return r
+	}, s))
+	if r := []rune(s); len(r) > maxGuestName {
+		s = string(r[:maxGuestName])
+	}
+	return s
+}

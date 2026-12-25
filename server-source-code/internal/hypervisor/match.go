@@ -1,0 +1,382 @@
+package hypervisor
+
+import (
+	"slices"
+	"time"
+)
+
+// Link methods, trust levels and problems.
+const (
+	MethodUUID   = "uuid"
+	MethodMAC    = "mac"
+	MethodManual = "manual"
+
+	TrustLinked   = "linked"
+	TrustVerified = "verified"
+
+	VerifiedByProof  = "proof"
+	VerifiedByPerson = "person"
+
+	ProblemAmbiguous = "ambiguous"
+	ProblemChanged   = "changed"
+	ProblemGone      = "gone"
+)
+
+// Guest is what matching needs to know about a stored guest.
+type Guest struct {
+	ID             string
+	ExternalID     string
+	HardwareUUID   *string
+	PlatformUID    *string
+	MACs           []string
+	Gone           bool
+	ClusterKey     string
+	NodeReportedAt time.Time
+}
+
+// Edge says which identifiers one host shares with one guest.
+type Edge struct {
+	HostID  string
+	GuestID string
+	ByUUID  bool
+	ByMAC   bool
+}
+
+// Link is the link of one host.
+type Link struct {
+	HostID           string
+	GuestID          *string
+	Method           *string
+	Trust            string
+	VerifiedBy       *string
+	VerifiedByUserID *string
+	VerifiedAt       *time.Time
+	PinnedClusterKey *string
+	PinnedExternalID *string
+	PinnedUUID       *string
+	PinnedUID        *string
+	Unlinked         bool
+	Problem          *string
+}
+
+// Change is a link before and after matching. After is nil when the link is removed.
+type Change struct {
+	HostID string
+	Before *Link
+	After  *Link
+}
+
+// Pin records the identity of the guest a link points to.
+func (l *Link) Pin(g Guest) {
+	id, key, ext := g.ID, g.ClusterKey, g.ExternalID
+	l.GuestID, l.PinnedClusterKey, l.PinnedExternalID = &id, &key, &ext
+	l.PinnedUUID, l.PinnedUID = g.HardwareUUID, g.PlatformUID
+}
+
+// DropTrust makes a link display-only.
+func (l *Link) DropTrust() {
+	l.Trust, l.VerifiedBy, l.VerifiedByUserID, l.VerifiedAt = TrustLinked, nil, nil, nil
+}
+
+func newLink(hostID string) *Link { return &Link{HostID: hostID, Trust: TrustLinked} }
+
+type hostEdges struct{ uuid, mac []string }
+
+type matcher struct {
+	guests map[string]Guest
+	hosts  map[string]*hostEdges
+	byUUID map[string][]string
+	byMAC  map[string][]string
+	held   map[string]string
+}
+
+// Match works out what every link should be and returns only the differences. Running it again on its own
+// result returns nothing. A guest that a link already holds is never given to another host.
+func Match(now time.Time, guests []Guest, edges []Edge, links []Link) []Change {
+	m := &matcher{
+		guests: usableGuests(now, guests),
+		hosts:  map[string]*hostEdges{},
+		byUUID: map[string][]string{},
+		byMAC:  map[string][]string{},
+		held:   map[string]string{},
+	}
+	unlinked := map[string]bool{}
+	for _, l := range links {
+		if l.Unlinked {
+			unlinked[l.HostID] = true
+		}
+		if l.GuestID != nil {
+			m.held[*l.GuestID] = l.HostID
+		}
+	}
+	for _, e := range edges {
+		if g, ok := m.guests[e.GuestID]; !ok || g.Gone || unlinked[e.HostID] {
+			continue
+		}
+		h := m.hosts[e.HostID]
+		if h == nil {
+			h = &hostEdges{}
+			m.hosts[e.HostID] = h
+		}
+		if e.ByUUID {
+			h.uuid = append(h.uuid, e.GuestID)
+			m.byUUID[e.GuestID] = append(m.byUUID[e.GuestID], e.HostID)
+		}
+		if e.ByMAC {
+			h.mac = append(h.mac, e.GuestID)
+			m.byMAC[e.GuestID] = append(m.byMAC[e.GuestID], e.HostID)
+		}
+	}
+
+	var changes []Change
+	record := func(before, after *Link, hostID string) {
+		if before != nil && before.GuestID != nil && m.held[*before.GuestID] == hostID {
+			delete(m.held, *before.GuestID)
+		}
+		if after != nil && after.GuestID != nil {
+			m.held[*after.GuestID] = hostID
+		}
+		if !sameLink(before, after) {
+			changes = append(changes, Change{HostID: hostID, Before: before, After: after})
+		}
+	}
+
+	existing := slices.Clone(links)
+	slices.SortFunc(existing, func(a, b Link) int {
+		if (a.GuestID == nil) != (b.GuestID == nil) {
+			if a.GuestID != nil {
+				return -1
+			}
+			return 1
+		}
+		if a.HostID < b.HostID {
+			return -1
+		}
+		return 1
+	})
+	done := map[string]bool{}
+	for i := range existing {
+		before := existing[i]
+		done[before.HostID] = true
+		if before.Unlinked {
+			continue
+		}
+		record(&before, m.next(before), before.HostID)
+	}
+	rest := make([]string, 0, len(m.hosts))
+	for id := range m.hosts {
+		if !done[id] {
+			rest = append(rest, id)
+		}
+	}
+	slices.Sort(rest)
+	for _, id := range rest {
+		record(nil, m.fresh(id), id)
+	}
+	return changes
+}
+
+func (m *matcher) next(l Link) *Link {
+	manual := l.Method != nil && *l.Method == MethodManual
+	if l.GuestID != nil {
+		if g, ok := m.guests[*l.GuestID]; ok && !g.Gone {
+			return m.recheck(l, g, manual)
+		}
+	}
+	if l.PinnedExternalID == nil {
+		return m.fresh(l.HostID)
+	}
+	if g, ok := m.follow(l); ok {
+		moved := l
+		// A person compared the guest on one node. Proof is asked for again before every action, so it survives the move.
+		if l.VerifiedBy == nil || *l.VerifiedBy != VerifiedByProof {
+			moved.DropTrust()
+		}
+		moved.Problem = nil
+		moved.Pin(g)
+		return &moved
+	}
+	if !manual {
+		if f := m.fresh(l.HostID); f != nil && f.GuestID != nil {
+			return f
+		}
+		if l.GuestID == nil {
+			return m.fresh(l.HostID)
+		}
+	}
+	gone := l
+	gone.Problem = ptr(ProblemGone)
+	return &gone
+}
+
+// recheck keeps a link whose guest is still reported, and flags it when guest or host no longer agree.
+func (m *matcher) recheck(l Link, g Guest, manual bool) *Link {
+	byUUID, byMAC := m.evidence(l.HostID, g.ID)
+	evidence := byUUID || byMAC
+	differs := !equal(l.PinnedUUID, g.HardwareUUID) || (l.PinnedUID != nil && !equal(l.PinnedUID, g.PlatformUID))
+	flagged := l.Problem != nil && *l.Problem == ProblemChanged
+	changed := func() *Link {
+		l.DropTrust()
+		l.Problem = ptr(ProblemChanged)
+		return &l
+	}
+
+	if manual {
+		if differs {
+			return changed()
+		}
+		if !evidence {
+			if other, _, ok := m.unique(l.HostID); ok && other != g.ID {
+				return changed()
+			}
+		}
+		l.Problem = nil
+		return &l
+	}
+
+	switch {
+	case evidence && differs && (l.Trust == TrustVerified || flagged):
+		return changed()
+	case evidence:
+		if l.Trust == TrustLinked {
+			l.Pin(g)
+		}
+		l.Method = ptr(MethodMAC)
+		if byUUID {
+			l.Method = ptr(MethodUUID)
+		}
+		l.Problem = nil
+		return &l
+	case !differs:
+		return changed()
+	}
+	if f := m.fresh(l.HostID); f != nil && f.GuestID != nil {
+		return f
+	}
+	if l.Trust == TrustVerified || flagged {
+		return changed()
+	}
+	return m.fresh(l.HostID)
+}
+
+// follow finds the pinned guest on the node that reports it now.
+func (m *matcher) follow(l Link) (Guest, bool) {
+	var found []Guest
+	for _, g := range m.guests {
+		if g.Gone || !equal(l.PinnedClusterKey, &g.ClusterKey) || !equal(l.PinnedExternalID, &g.ExternalID) || !equal(l.PinnedUUID, g.HardwareUUID) {
+			continue
+		}
+		if holder, ok := m.held[g.ID]; ok && holder != l.HostID {
+			continue
+		}
+		switch {
+		case l.PinnedUID != nil:
+			if !equal(l.PinnedUID, g.PlatformUID) {
+				continue
+			}
+		case l.PinnedUUID == nil:
+			if _, byMAC := m.evidence(l.HostID, g.ID); !byMAC {
+				continue
+			}
+		}
+		found = append(found, g)
+	}
+	if len(found) != 1 {
+		return Guest{}, false
+	}
+	return found[0], true
+}
+
+func (m *matcher) evidence(hostID, guestID string) (byUUID, byMAC bool) {
+	h := m.hosts[hostID]
+	if h == nil {
+		return false, false
+	}
+	return slices.Contains(h.uuid, guestID), slices.Contains(h.mac, guestID)
+}
+
+// unique returns the guest when exactly one host and one guest match. A UUID match beats a MAC match.
+func (m *matcher) unique(hostID string) (guestID, method string, ok bool) {
+	h := m.hosts[hostID]
+	if h == nil {
+		return "", "", false
+	}
+	switch {
+	case len(h.uuid) == 1:
+		g := h.uuid[0]
+		if len(m.byUUID[g]) == 1 && (len(h.mac) == 0 || slices.Contains(h.mac, g)) {
+			return g, MethodUUID, true
+		}
+	case len(h.uuid) == 0 && len(h.mac) == 1:
+		g := h.mac[0]
+		if len(m.byUUID[g]) == 0 && len(m.byMAC[g]) == 1 {
+			return g, MethodMAC, true
+		}
+	}
+	return "", "", false
+}
+
+func (m *matcher) fresh(hostID string) *Link {
+	if m.hosts[hostID] == nil {
+		return nil
+	}
+	l := newLink(hostID)
+	g, method, ok := m.unique(hostID)
+	if holder, held := m.held[g]; !ok || (held && holder != hostID) {
+		l.Problem = ptr(ProblemAmbiguous)
+		return l
+	}
+	l.Pin(m.guests[g])
+	l.Method = &method
+	return l
+}
+
+// usableGuests drops a guest from a node that stopped reporting when another node now reports the same guest.
+func usableGuests(now time.Time, guests []Guest) map[string]Guest {
+	type key struct{ cluster, external string }
+	current := map[key][]Guest{}
+	isCurrent := func(g Guest) bool { return !g.Gone && now.Sub(g.NodeReportedAt) <= StaleAfter }
+	for _, g := range guests {
+		if isCurrent(g) {
+			k := key{g.ClusterKey, g.ExternalID}
+			current[k] = append(current[k], g)
+		}
+	}
+	out := make(map[string]Guest, len(guests))
+	for _, g := range guests {
+		if !isCurrent(g) && slices.ContainsFunc(current[key{g.ClusterKey, g.ExternalID}], func(c Guest) bool { return sameGuest(g, c) }) {
+			g.Gone = true
+		}
+		out[g.ID] = g
+	}
+	return out
+}
+
+func sameGuest(a, b Guest) bool {
+	if a.PlatformUID != nil && b.PlatformUID != nil {
+		return *a.PlatformUID == *b.PlatformUID
+	}
+	if a.HardwareUUID != nil || b.HardwareUUID != nil {
+		return equal(a.HardwareUUID, b.HardwareUUID)
+	}
+	return slices.ContainsFunc(a.MACs, func(mac string) bool { return slices.Contains(b.MACs, mac) })
+}
+
+func sameLink(a, b *Link) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.HostID == b.HostID && equal(a.GuestID, b.GuestID) && equal(a.Method, b.Method) && a.Trust == b.Trust &&
+		equal(a.VerifiedBy, b.VerifiedBy) && equal(a.VerifiedByUserID, b.VerifiedByUserID) && equal(a.VerifiedAt, b.VerifiedAt) &&
+		equal(a.PinnedClusterKey, b.PinnedClusterKey) && equal(a.PinnedExternalID, b.PinnedExternalID) &&
+		equal(a.PinnedUUID, b.PinnedUUID) && equal(a.PinnedUID, b.PinnedUID) && a.Unlinked == b.Unlinked && equal(a.Problem, b.Problem)
+}
+
+func equal[T comparable](a, b *T) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
+}
+
+func ptr[T any](v T) *T { return &v }

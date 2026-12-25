@@ -49,6 +49,7 @@ type InstallHandler struct {
 	onCheckin  func(ctx context.Context, hostID, apiID string)
 	notify     *notifications.Emitter
 	db         database.DBProvider
+	hvLinks    *store.HypervisorsStore
 }
 
 // WithNotifier lets a refused report raise a host_report_rejected event.
@@ -1156,6 +1157,8 @@ func (h *InstallHandler) ServeUpdate(w http.ResponseWriter, r *http.Request) {
 		JSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to update host"})
 		return
 	}
+
+	h.matchHypervisorGuest(r.Context(), host, &payload, sections)
 
 	if perms := payload.HostPermissions.Normalised(); perms != nil {
 		if err := h.hosts.SetAgentPermissions(r.Context(), host.ID, perms); err != nil {
