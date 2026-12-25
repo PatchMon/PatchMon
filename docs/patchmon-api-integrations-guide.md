@@ -3016,7 +3016,7 @@ All admin endpoints require JWT authentication and "Manage Settings" permission.
 | `default_host_group_id` | string | No | `null` | UUID of host group to auto-assign |
 | `allowed_ip_ranges` | string[] | No | `[]` | IP whitelist (exact IPs or CIDR notation) |
 | `expires_at` | string | No | `null` | ISO 8601 expiration date |
-| `metadata` | object | No | `{}` | Custom metadata (e.g. `integration_type`, `environment`) |
+| `metadata` | object | No | `{}` | Custom metadata (e.g. `integration_type`, `environment`). `integration_type` defaults to `proxmox-lxc`. Tokens of type `api` and `gethomepage` authenticate those integrations only and cannot enrol hosts |
 | `scopes` | object | No | `null` | Permission scopes (only for API integration type tokens) |
 
 **Example Request:**
@@ -3244,7 +3244,7 @@ curl -s "https://patchmon.example.com/api/v1/auto-enrollment/script?type=direct-
 
 **Errors:**
 - `400 Bad Request`: Missing or invalid `type` parameter
-- `401 Unauthorized`: Missing credentials, invalid/inactive token, invalid secret, or expired token
+- `401 Unauthorized`: Missing credentials, invalid/inactive token, a token of type `api` or `gethomepage`, invalid secret, or expired token
 - `404 Not Found`: Script file not found on server
 
 #### Enroll Single Host
@@ -3350,7 +3350,7 @@ Responses from this path carry `code` and `host_id` alongside `error`, plus `fri
 | `400` | Validation errors | Missing or invalid `friendly_name` |
 | `400` | `Invalid host_id` | `host_id` is not 1 to 64 letters, digits or hyphens |
 | `401` | `Auto-enrollment credentials required` | Missing `X-Auto-Enrollment-Key` or `X-Auto-Enrollment-Secret` headers |
-| `401` | `Invalid or inactive token` | Token key not found or token is disabled |
+| `401` | `Invalid or inactive token` | Token key not found, token is disabled, or the token belongs to an integration (`metadata.integration_type` `api` or `gethomepage`). For the last case the server log says `auto-enrollment refused: the token belongs to an integration` |
 | `401` | `Invalid token secret` | Secret does not match |
 | `401` | `Token expired` | Token has passed its expiration date |
 | `403` | `IP address not authorized for this token` | Client IP not in `allowed_ip_ranges` |
@@ -5535,7 +5535,7 @@ See the [Claude Code MCP documentation](https://code.claude.com/docs/en/mcp) for
 
 Any MCP client that supports the Streamable HTTP transport and OAuth sign-in with PKCE can connect. If the client identifies itself with a client metadata document at a URL the operator trusts (`MCP_CIMD_TRUSTED_PREFIXES`), point it at the MCP URL and approve it. Otherwise, register it manually first (next section) and give the client the same client ID and callback.
 
-PatchMon accepts only public clients. It does not support dynamic client registration, client secrets or any other client authentication: register a public client and leave the secret empty. A token or revocation request with a client assertion in the request body (`client_assertion` or `client_assertion_type`) is refused with `invalid_client`. Clients send requests to `/oauth/token` and `/oauth/revoke` as `application/x-www-form-urlencoded` forms, as OAuth specifies; other content types are refused with `invalid_request`. Sign-in requests to `/oauth/authorize` carry their parameters in the URL: request objects are not supported, so a `request` parameter is refused with `request_not_supported` and a `request_uri` parameter with `request_uri_not_supported`.
+PatchMon accepts only public clients. It does not support dynamic client registration, client secrets or any other client authentication: register a public client and leave the secret empty. A token or revocation request with a client assertion in the request body (`client_assertion` or `client_assertion_type`) is refused with `invalid_client`. Clients send requests to `/oauth/token` and `/oauth/revoke` as `application/x-www-form-urlencoded` forms, as OAuth specifies; other content types are refused with `invalid_request`. Sign-in requests to `/oauth/authorize` carry their parameters in the URL: request objects are not supported, so a `request` parameter is refused with `request_not_supported` and a `request_uri` parameter with `request_uri_not_supported`. The three endpoints accept a query string of up to 4079 bytes (`400 invalid_request` when it is longer) and a request body of up to 16 KiB (`413 invalid_request`).
 
 The configurations below were tested with the client versions shown. Client configuration formats change between versions; check each client's own documentation.
 

@@ -7293,6 +7293,22 @@ curl -H 'Accept: application/json' http://localhost:3000/health
 docker stats --no-stream
 ```
 
+#### Following One Agent in the Server Log
+
+Log lines about an agent name its host with `host_id`, the ID in the address of the host's page (`/hosts/<host_id>`):
+
+```bash
+docker compose logs server | grep '<host_id>'
+```
+
+Where the server knows only the API ID an agent presented, for example while the database is unreachable, the line carries `agent_ref` instead. It is the first 12 characters of the SHA-256 hash of the API ID, so it does not reveal the API ID. The `agent ws connected` line, logged each time an agent connects, carries both `host_id` and `agent_ref`. You can also work it out from the API ID on the host's page:
+
+```bash
+printf '%s' 'patchmon_a1b2c3d4e5f60718' | sha256sum | cut -c1-12
+```
+
+#### Health Endpoint
+
 The health endpoint at `/health` is **public and unauthenticated** and reports the status of both the Postgres connection and the Redis connection. A `503 Service Unavailable` from `/health` means at least one dependency is down.
 
 Point uptime monitors and load balancer checks at `/health` on the server's root, not under `/api/v1`. `/api/v1/health` is not a health endpoint: the server answers it with the web interface and status `200` whatever state the database and Redis are in.
@@ -8441,6 +8457,8 @@ uname -a >> /tmp/patchmon-config.txt
 ```
 
 Redact the `api_id` before sharing the bundle publicly. The full `api_id` is sensitive even though the key hash is not shown by `config show`.
+
+The server log uses a short reference instead of an agent's full `api_id`. Just after an upgrade, a refresh task queued by the previous version can still log the full ID once, so check for it before you share a log from that time. To find the lines about this host there, see [Following One Agent in the Server Log](#following-one-agent-in-the-server-log).
 
 ### See Also
 

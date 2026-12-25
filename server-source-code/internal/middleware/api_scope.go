@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"strings"
+
+	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 )
 
 // RequireApiScope returns a middleware that checks the API token has the required scope
@@ -18,13 +20,7 @@ func RequireApiScope(resource, action string) func(http.Handler) http.Handler {
 			}
 
 			// Only validate scopes for API type tokens (metadata already checked in ApiAuth)
-			var metadata struct {
-				IntegrationType string `json:"integration_type"`
-			}
-			if len(token.Metadata) > 0 {
-				_ = json.Unmarshal(token.Metadata, &metadata)
-			}
-			if metadata.IntegrationType != "api" {
+			if store.TokenIntegrationType(token.Metadata) != store.IntegrationTypeAPI {
 				next.ServeHTTP(w, r)
 				return
 			}

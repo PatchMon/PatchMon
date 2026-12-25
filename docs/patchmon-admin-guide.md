@@ -336,8 +336,8 @@ See Managing the PatchMon Agent for how agents consume this information.
 
 Auto-enrolment tokens and per-integration API credentials:
 
-- **Auto-enrolment tokens**: one-shot or long-lived tokens that let enrolment scripts register new hosts without a human in the loop. Each token can be scoped to specific host groups and flagged for integrations like Proxmox LXC or getHomepage.
-- **Integration-type tokens**: the scoped token model used by the integration `/api/*` routes, including `gethomepage` for the dashboard widget.
+- **Auto-enrolment tokens**: one-shot or long-lived tokens that let enrolment scripts register new hosts without a human in the loop. Each token can be scoped to specific host groups and created for Proxmox LXC containers or for direct hosts.
+- **Integration-type tokens**: the scoped token model used by the integration `/api/*` routes, including `gethomepage` for the dashboard widget. These tokens cannot enrol hosts; create an auto-enrolment token for that.
 
 ##### macOS configuration profiles {#macos-configuration-profile}
 

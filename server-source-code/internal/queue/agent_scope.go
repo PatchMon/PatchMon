@@ -8,6 +8,7 @@ import (
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/agentregistry"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/logref"
 )
 
 type taskAgents interface {
@@ -55,7 +56,7 @@ func warnScopeMismatch(apiID, contextHost, scope string) {
 	scopeMismatchLogged.at[key] = now
 	scopeMismatchLogged.Unlock()
 	slog.Warn("agent command not sent: the agent is not connected in the task's context",
-		"api_id", logValue.Replace(apiID), "task_context", logValue.Replace(contextHost), "connection_context", logValue.Replace(scope))
+		logref.AgentKey, logref.Agent(apiID), "task_context", logValue.Replace(contextHost), "connection_context", logValue.Replace(scope))
 }
 
 // taskAgentScope reports whether apiID's agent is connected for a task of contextHost. With enforce, sends

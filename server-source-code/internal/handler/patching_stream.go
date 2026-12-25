@@ -198,14 +198,14 @@ func (h *PatchingHandler) StopRun(w http.ResponseWriter, r *http.Request) {
 			// Serialised write with a bounded deadline that is reset automatically
 			// so we don't poison subsequent writers on this shared agent connection.
 			if sendErr := h.registry.SendMessageScopedWithTimeout(host.ApiID, hostctx.TenantHostKey(r.Context()), websocket.TextMessage, msg, patchStreamWriteTimeout); sendErr != nil {
-				h.log.Warn("patching: failed to send patch_run_stop to agent (cancel still applied DB-side)", "api_id", host.ApiID, "patch_run_id", patchRunID, "error", sendErr)
+				h.log.Warn("patching: failed to send patch_run_stop to agent (cancel still applied DB-side)", "host_id", host.ID, "patch_run_id", patchRunID, "error", sendErr)
 			} else {
 				cancelledVia = "agent_signal"
-				h.log.Info("patching: patch_run_stop sent", "patch_run_id", patchRunID, "api_id", host.ApiID)
+				h.log.Info("patching: patch_run_stop sent", "patch_run_id", patchRunID, "host_id", host.ID)
 			}
 		}
 	} else {
-		h.log.Info("patching: cancel applied DB-only, agent not connected", "patch_run_id", patchRunID, "api_id", host.ApiID)
+		h.log.Info("patching: cancel applied DB-only, agent not connected", "patch_run_id", patchRunID, "host_id", host.ID)
 	}
 
 	JSON(w, http.StatusOK, map[string]any{"ok": true, "cancelled_via": cancelledVia})

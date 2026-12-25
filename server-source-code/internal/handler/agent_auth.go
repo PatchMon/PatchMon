@@ -5,6 +5,7 @@ import (
 	"net/http"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/authfail"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/logref"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/util"
 )
@@ -20,7 +21,7 @@ type AgentHostLookup interface {
 func AuthenticateAgentKey(ctx context.Context, w http.ResponseWriter, hosts AgentHostLookup, apiID, apiKey string) *models.Host {
 	host, err := hosts.GetByApiID(ctx, apiID)
 	if authfail.Outage(err) {
-		authfail.WriteUnavailable(w, "agent credentials", err, "api_id", apiID)
+		authfail.WriteUnavailable(w, "agent credentials", err, logref.AgentKey, logref.Agent(apiID))
 		return nil
 	}
 	if err != nil || host == nil {

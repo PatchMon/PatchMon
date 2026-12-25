@@ -12,6 +12,7 @@ import (
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/agentregistry"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/logref"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 	"github.com/gorilla/websocket"
 )
@@ -98,7 +99,7 @@ func (h *AgentWSHandler) ServeWS(w http.ResponseWriter, r *http.Request) {
 
 	conn, err := h.upgrader.Upgrade(w, r, nil)
 	if err != nil {
-		slog.Warn("agent ws upgrade failed", "api_id", apiID, "error", err)
+		slog.Warn("agent ws upgrade failed", "host_id", host.ID, "error", err)
 		return
 	}
 
@@ -129,7 +130,7 @@ func (h *AgentWSHandler) ServeWS(w http.ResponseWriter, r *http.Request) {
 		ownsTeardown := h.registry.UnregisterConn(apiID, conn)
 		_ = conn.Close()
 		if !ownsTeardown {
-			slog.Debug("agent ws teardown superseded by reconnect", "api_id", apiID)
+			slog.Debug("agent ws teardown superseded by reconnect", "host_id", host.ID)
 			return
 		}
 		if h.onDisconnect != nil {
@@ -137,7 +138,7 @@ func (h *AgentWSHandler) ServeWS(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 
-	slog.Info("agent ws connected", "api_id", apiID)
+	slog.Info("agent ws connected", "host_id", host.ID, logref.AgentKey, logref.Agent(apiID))
 
 	// Configure connection
 	conn.SetReadLimit(512 * 1024) // 512KB max message
@@ -180,7 +181,7 @@ func (h *AgentWSHandler) ServeWS(w http.ResponseWriter, r *http.Request) {
 		_, message, err := conn.ReadMessage()
 		if err != nil {
 			if websocket.IsUnexpectedCloseError(err, websocket.CloseGoingAway, websocket.CloseAbnormalClosure) {
-				slog.Debug("agent ws read error", "api_id", apiID, "error", err)
+				slog.Debug("agent ws read error", "host_id", host.ID, "error", err)
 			}
 			break
 		}
@@ -200,7 +201,7 @@ func (h *AgentWSHandler) ServeWS(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	slog.Info("agent ws disconnected", "api_id", apiID)
+	slog.Info("agent ws disconnected", "host_id", host.ID)
 }
 
 var agentCapabilityRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)

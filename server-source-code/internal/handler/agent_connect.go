@@ -50,13 +50,13 @@ func NewAgentConnectHandler(db database.DBProvider, queueClient *asynq.Client, q
 			host, err := d.Queries.GetHostByApiID(ctx, apiID)
 			if err == nil {
 				if queueInspector != nil {
-					expediteComplianceScan(queueInspector, apiID, host.ID, log)
-					expediteScannerInstall(ctx, queueInspector, integrationStatus, apiID, host.ID, log)
+					expediteComplianceScan(queueInspector, host.ID, log)
+					expediteScannerInstall(ctx, queueInspector, integrationStatus, host.ID, log)
 				}
-				requestCatchUpReport(ctx, db, queueClient, apiID, host.Status, host.LastUpdate, log)
+				requestCatchUpReport(ctx, db, queueClient, host.ID, apiID, host.Status, host.LastUpdate, log)
 				if host.AutoUpdate && serverAutoUpdate(ctx, d) && !agentUpdateRecentlySent(ctx, d, host.ID) {
 					bundled := util.BundledAgentVersion(ctx, inferHostOS(host.ExpectedPlatform, host.OsType))
-					offerAgentUpdate(ctx, queueClient, apiID, host.Status, host.AgentVersion, bundled, agentUpdateDelay(apiID), log)
+					offerAgentUpdate(ctx, queueClient, host.ID, apiID, host.Status, host.AgentVersion, bundled, agentUpdateDelay(apiID), log)
 				}
 				requestSSGCheck(ctx, queueClient, host.ID, host.Status, host.ComplianceEnabled, reconnectNudgeBaseDelay+catchUpReportDelay(apiID), log)
 			}
@@ -77,18 +77,18 @@ func ChainOnAgentConnect(fns ...OnAgentConnect) OnAgentConnect {
 	}
 }
 
-func expediteComplianceScan(queueInspector *asynq.Inspector, apiID, hostID string, log *slog.Logger) {
+func expediteComplianceScan(queueInspector *asynq.Inspector, hostID string, log *slog.Logger) {
 	taskID := queue.RunScanTaskID(hostID)
 	info, err := queueInspector.GetTaskInfo(queue.QueueCompliance, taskID)
 	if err != nil || (info.State != asynq.TaskStateScheduled && info.State != asynq.TaskStateRetry) {
 		return
 	}
 	if err := queueInspector.RunTask(queue.QueueCompliance, taskID); err == nil {
-		log.Info("agent connect: expedited queued compliance scan", "api_id", apiID, "host_id", hostID)
+		log.Info("agent connect: expedited queued compliance scan", "host_id", hostID)
 	}
 }
 
-func expediteScannerInstall(ctx context.Context, queueInspector *asynq.Inspector, integrationStatus *store.IntegrationStatusStore, apiID, hostID string, log *slog.Logger) {
+func expediteScannerInstall(ctx context.Context, queueInspector *asynq.Inspector, integrationStatus *store.IntegrationStatusStore, hostID string, log *slog.Logger) {
 	if integrationStatus == nil {
 		return
 	}
@@ -101,28 +101,28 @@ func expediteScannerInstall(ctx context.Context, queueInspector *asynq.Inspector
 		return
 	}
 	if err := queueInspector.RunTask(queue.QueueCompliance, jobID); err == nil {
-		log.Info("agent connect: expedited queued scanner install", "api_id", apiID, "host_id", hostID)
+		log.Info("agent connect: expedited queued scanner install", "host_id", hostID)
 	}
 }
 
 // Agents check for updates only after a full report, which a steady host sends once a day, so without this a server
 // upgrade reaches most agents up to a day later. The worker re-checks the settings and patch-run guard before sending.
-func offerAgentUpdate(ctx context.Context, queueClient *asynq.Client, apiID, status string, agentVersion *string, bundled string, delay time.Duration, log *slog.Logger) {
+func offerAgentUpdate(ctx context.Context, queueClient *asynq.Client, hostID, apiID, status string, agentVersion *string, bundled string, delay time.Duration, log *slog.Logger) {
 	if !queue.AgentBehind(status, agentVersion, bundled) {
 		return
 	}
 	task, err := queue.NewReconnectAgentUpdateTask(apiID, hostctx.TenantHostKey(ctx), delay)
 	if err != nil {
-		log.Debug("agent connect: failed to build agent update task", "api_id", apiID, "error", err)
+		log.Debug("agent connect: failed to build agent update task", "host_id", hostID, "error", err)
 		return
 	}
 	if _, err := queueClient.Enqueue(task); err != nil {
 		if !errors.Is(err, asynq.ErrDuplicateTask) && !errors.Is(err, asynq.ErrTaskIDConflict) {
-			log.Debug("agent connect: failed to enqueue agent update", "api_id", apiID, "error", err)
+			log.Debug("agent connect: failed to enqueue agent update", "host_id", hostID, "error", err)
 		}
 		return
 	}
-	log.Debug("agent connect: offered agent update", "api_id", apiID, "agent_version", *agentVersion, "bundled_version", bundled)
+	log.Debug("agent connect: offered agent update", "host_id", hostID, "agent_version", *agentVersion, "bundled_version", bundled)
 }
 
 // An updated agent reconnects before its first report, while the host row still holds the old version.
@@ -151,7 +151,7 @@ func requestSSGCheck(ctx context.Context, queueClient *asynq.Client, hostID, sta
 
 // The agent's ticker is monotonic and does not advance across suspend, so a host
 // that slept through its interval will not report until the remainder elapses awake.
-func requestCatchUpReport(ctx context.Context, dbp database.DBProvider, queueClient *asynq.Client, apiID, status string, lastUpdate pgtype.Timestamp, log *slog.Logger) {
+func requestCatchUpReport(ctx context.Context, dbp database.DBProvider, queueClient *asynq.Client, hostID, apiID, status string, lastUpdate pgtype.Timestamp, log *slog.Logger) {
 	cutoff := store.OverdueCutoff(time.Now(), store.UpdateIntervalMinutesFromDB(ctx, dbp))
 	if !isOverdue(status, lastUpdate, cutoff) {
 		return
@@ -159,18 +159,18 @@ func requestCatchUpReport(ctx context.Context, dbp database.DBProvider, queueCli
 
 	task, err := queue.NewCatchUpReportTask(apiID, hostctx.TenantHostKey(ctx), catchUpReportDelay(apiID))
 	if err != nil {
-		log.Debug("agent connect: failed to build catch-up report task", "api_id", apiID, "error", err)
+		log.Debug("agent connect: failed to build catch-up report task", "host_id", hostID, "error", err)
 		return
 	}
 	if _, err := queueClient.Enqueue(task); err != nil {
 		if errors.Is(err, asynq.ErrDuplicateTask) || errors.Is(err, asynq.ErrTaskIDConflict) {
-			log.Debug("agent connect: catch-up report already queued", "api_id", apiID)
+			log.Debug("agent connect: catch-up report already queued", "host_id", hostID)
 			return
 		}
-		log.Debug("agent connect: failed to enqueue catch-up report", "api_id", apiID, "error", err)
+		log.Debug("agent connect: failed to enqueue catch-up report", "host_id", hostID, "error", err)
 		return
 	}
-	log.Info("agent connect: requested catch-up report", "api_id", apiID, "last_update", lastUpdate.Time)
+	log.Info("agent connect: requested catch-up report", "host_id", hostID, "last_update", lastUpdate.Time)
 }
 
 // last_update defaults to the row's creation time, so status is what excludes a

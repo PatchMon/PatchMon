@@ -221,7 +221,7 @@ func (h *SSGUpgradeHandler) ProcessTask(ctx context.Context, t *asynq.Task) erro
 	}
 
 	if !agentInTaskScope(h.registry, p.ApiID, p.Host) {
-		h.log.Warn("ssg_upgrade: agent not connected", "api_id", p.ApiID, "host_id", p.HostID)
+		h.log.Warn("ssg_upgrade: agent not connected", "host_id", p.HostID)
 		if taskID != "" && d != nil {
 			msg := "Agent not connected"
 			_ = d.Queries.UpdateJobHistoryFailed(ctx, db.UpdateJobHistoryFailedParams{JobID: taskID, ErrorMessage: &msg})
@@ -234,7 +234,7 @@ func (h *SSGUpgradeHandler) ProcessTask(ctx context.Context, t *asynq.Task) erro
 		"version": p.SSGVersion,
 	})
 	if err := sendMessageInTaskScope(h.registry, p.ApiID, p.Host, websocket.TextMessage, msg); err != nil {
-		h.log.Warn("ssg_upgrade: write failed", "api_id", p.ApiID, "error", err)
+		h.log.Warn("ssg_upgrade: write failed", "host_id", p.HostID, "error", err)
 		if taskID != "" && d != nil {
 			errMsg := "Failed to send upgrade command to agent"
 			_ = d.Queries.UpdateJobHistoryFailed(ctx, db.UpdateJobHistoryFailedParams{JobID: taskID, ErrorMessage: &errMsg})
@@ -245,7 +245,7 @@ func (h *SSGUpgradeHandler) ProcessTask(ctx context.Context, t *asynq.Task) erro
 	if taskID != "" && d != nil {
 		_ = d.Queries.UpdateJobHistoryCompleted(ctx, taskID)
 	}
-	h.log.Info("ssg_upgrade sent", "api_id", p.ApiID, "host_id", p.HostID, "version", p.SSGVersion)
+	h.log.Info("ssg_upgrade sent", "host_id", p.HostID, "version", p.SSGVersion)
 	return nil
 }
 

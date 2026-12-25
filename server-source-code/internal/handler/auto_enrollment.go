@@ -417,6 +417,18 @@ func (h *AutoEnrollmentHandler) Delete(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (h *AutoEnrollmentHandler) refuseIntegrationToken(ctx context.Context, w http.ResponseWriter, token db.AutoEnrollmentToken) bool {
+	integrationType := store.TokenIntegrationType(token.Metadata)
+	if !store.IsIntegrationType(integrationType) {
+		return false
+	}
+	if h.log != nil {
+		h.log.Warn("auto-enrollment refused: the token belongs to an integration", "token_id", token.ID, "integration_type", integrationType, "context", hostctx.TenantHostKey(ctx))
+	}
+	JSON(w, http.StatusUnauthorized, map[string]string{"error": "Invalid or inactive token"})
+	return true
+}
+
 // Enroll handles POST /auto-enrollment/enroll.
 // Auth via X-Auto-Enrollment-Key and X-Auto-Enrollment-Secret headers.
 // Body: { "friendly_name": "...", "machine_id": "...", "host_id": "...", "metadata": {...} }
@@ -449,6 +461,9 @@ func (h *AutoEnrollmentHandler) Enroll(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := bcrypt.CompareHashAndPassword([]byte(token.TokenSecret), []byte(tokenSecret)); err != nil {
 		JSON(w, http.StatusUnauthorized, map[string]string{"error": "Invalid token secret"})
+		return
+	}
+	if h.refuseIntegrationToken(ctx, w, token) {
 		return
 	}
 	if token.ExpiresAt.Valid && token.ExpiresAt.Time.Before(time.Now()) {
@@ -922,6 +937,9 @@ func (h *AutoEnrollmentHandler) ServeScript(w http.ResponseWriter, r *http.Reque
 	}
 	if err := bcrypt.CompareHashAndPassword([]byte(token.TokenSecret), []byte(tokenSecret)); err != nil {
 		JSON(w, http.StatusUnauthorized, map[string]string{"error": "Invalid token secret"})
+		return
+	}
+	if h.refuseIntegrationToken(ctx, w, token) {
 		return
 	}
 	if token.ExpiresAt.Valid && token.ExpiresAt.Time.Before(time.Now()) {

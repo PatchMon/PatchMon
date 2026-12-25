@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/PatchMon/PatchMon/server-source-code/internal/logref"
 	"github.com/gorilla/websocket"
 	redisclient "github.com/redis/go-redis/v9"
 )
@@ -539,7 +540,7 @@ func (r *Registry) snapshotPresence() error {
 			apiID := strings.TrimPrefix(k, "agent:meta:")
 			vals, err := r.rdb.HGetAll(r.distCtx, k).Result()
 			if err != nil {
-				slog.Error("agentregistry: snapshot HGetAll error", "key", k, "error", err)
+				slog.Error("agentregistry: snapshot HGetAll error", logref.AgentKey, logref.Agent(apiID), "error", err)
 				continue
 			}
 			pod := vals["pod"]

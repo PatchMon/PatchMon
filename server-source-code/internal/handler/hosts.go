@@ -1595,7 +1595,7 @@ func (h *HostsHandler) deliverPending(ctx context.Context, host *models.Host, on
 		!complianceInstallInProgress(ctx, h.queueInspector, h.integrationStatus, host.ID, host.ApiID) {
 		installQueued = h.queueScannerInstall(ctx, host)
 	}
-	slog.Info("apply-pending-config: sent apply_config to agent", "host_id", host.ID, "api_id", host.ApiID)
+	slog.Info("apply-pending-config: sent apply_config to agent", "host_id", host.ID)
 	return applySent, d, installQueued, nil
 }
 
@@ -1745,7 +1745,7 @@ func (h *HostsHandler) DeliverOnCheckin(ctx context.Context, hostID, apiID strin
 	go func() {
 		defer release()
 		defer cancel()
-		defer recoverApplyPanic("check-in delivery", "api_id", apiID)
+		defer recoverApplyPanic("check-in delivery", "host_id", hostID)
 		h.deliverRequested(bg, apiID, "check_in")
 	}()
 }
@@ -1799,7 +1799,7 @@ func (h *HostsHandler) ApplyPendingConfig(w http.ResponseWriter, r *http.Request
 		Error(w, http.StatusBadRequest, "No pending configuration changes")
 		return
 	case applyFailed:
-		slog.Error("apply-pending-config: failed", "host_id", hostID, "api_id", host.ApiID, "error", err)
+		slog.Error("apply-pending-config: failed", "host_id", hostID, "error", err)
 		Error(w, http.StatusServiceUnavailable, "Failed to send config to agent")
 		return
 	}

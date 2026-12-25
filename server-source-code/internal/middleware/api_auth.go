@@ -32,7 +32,7 @@ func apiError(w http.ResponseWriter, code int, errorMsg string) {
 // and attaches the token to the request context.
 // Pass a logger for debug-level API auth logging.
 func ApiAuth(tokens *store.AutoEnrollmentStore, log *slog.Logger) func(http.Handler) http.Handler {
-	return ApiAuthForIntegration(tokens, "api", log)
+	return ApiAuthForIntegration(tokens, store.IntegrationTypeAPI, log)
 }
 
 // ApiAuthForIntegration returns a middleware that validates Basic Auth with an API token
@@ -40,6 +40,10 @@ func ApiAuth(tokens *store.AutoEnrollmentStore, log *slog.Logger) func(http.Hand
 // and attaches the token to the request context.
 // Use for integration-specific endpoints (e.g. "gethomepage").
 func ApiAuthForIntegration(tokens *store.AutoEnrollmentStore, integrationType string, log *slog.Logger) func(http.Handler) http.Handler {
+	// A type missing from store.IsIntegrationType would still be allowed to enrol hosts.
+	if !store.IsIntegrationType(integrationType) {
+		panic("api_auth: unregistered integration type " + integrationType)
+	}
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			auth := r.Header.Get("Authorization")
@@ -76,7 +80,7 @@ func ApiAuthForIntegration(tokens *store.AutoEnrollmentStore, integrationType st
 			ctx := r.Context()
 			token, err := tokens.GetByKey(ctx, apiKey)
 			if authfail.Outage(err) {
-				authfail.WriteUnavailable(w, "api_auth", err, "path", r.URL.Path)
+				authfail.WriteUnavailable(w, "api_auth", err, "path", LogPath(r))
 				return
 			}
 			if err != nil {
@@ -103,15 +107,9 @@ func ApiAuthForIntegration(tokens *store.AutoEnrollmentStore, integrationType st
 				return
 			}
 
-			var metadata struct {
-				IntegrationType string `json:"integration_type"`
-			}
-			if len(token.Metadata) > 0 {
-				_ = json.Unmarshal(token.Metadata, &metadata)
-			}
-			if metadata.IntegrationType != integrationType {
+			if tokenType := store.TokenIntegrationType(token.Metadata); tokenType != integrationType {
 				if log != nil {
-					log.Debug("api_auth failed: wrong integration type", "path", r.URL.Path, "type", metadata.IntegrationType)
+					log.Debug("api_auth failed: wrong integration type", "path", r.URL.Path, "type", tokenType)
 				}
 				apiError(w, http.StatusUnauthorized, "Invalid API key type")
 				return

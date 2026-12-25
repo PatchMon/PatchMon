@@ -10,6 +10,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/alerts"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/logref"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/notifications"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 )
@@ -58,7 +59,7 @@ func NewAgentDisconnectHandler(
 		defer cancel()
 
 		if reconnected(ctx, apiID) {
-			log.Debug("agent disconnect: agent already reconnected, skipping host_down alert", "api_id", apiID)
+			log.Debug("agent disconnect: agent already reconnected, skipping host_down alert", logref.AgentKey, logref.Agent(apiID))
 		} else {
 			alerts.OnDisconnect(dbCtx, resolvedDB, apiID, tenantHost, disconnectedAt, emit, log)
 		}
@@ -70,7 +71,7 @@ func NewAgentDisconnectHandler(
 		host, err := hostsStore.GetByApiID(dbCtx, apiID)
 		if err != nil || host == nil {
 			if err != nil && !errors.Is(err, context.Canceled) {
-				log.Debug("agent disconnect: host lookup failed", "api_id", apiID, "error", err)
+				log.Debug("agent disconnect: host lookup failed", logref.AgentKey, logref.Agent(apiID), "error", err)
 			}
 			return
 		}
@@ -79,16 +80,16 @@ func NewAgentDisconnectHandler(
 		// agent_disconnected while the agent is actively patching discards the
 		// real outcome.
 		if reconnected(ctx, apiID) {
-			log.Debug("agent disconnect: agent already reconnected, leaving patch runs running", "api_id", apiID, "host_id", host.ID)
+			log.Debug("agent disconnect: agent already reconnected, leaving patch runs running", "host_id", host.ID)
 			return
 		}
 		count, err := patchRuns.MarkRunsAgentDisconnected(dbCtx, host.ID, "Agent disconnected during patch run")
 		if err != nil {
-			log.Warn("agent disconnect: mark runs agent_disconnected failed", "host_id", host.ID, "api_id", apiID, "error", err)
+			log.Warn("agent disconnect: mark runs agent_disconnected failed", "host_id", host.ID, "error", err)
 			return
 		}
 		if count > 0 {
-			log.Info("patching: marked runs as agent_disconnected", "count", count, "host_id", host.ID, "api_id", apiID)
+			log.Info("patching: marked runs as agent_disconnected", "count", count, "host_id", host.ID)
 		}
 	}
 }

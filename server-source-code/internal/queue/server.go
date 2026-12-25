@@ -11,6 +11,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/alerts"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/logref"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/notifications"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtime"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
@@ -34,20 +35,26 @@ type loggingHandlerImpl struct {
 }
 
 func (h *loggingHandlerImpl) ProcessTask(ctx context.Context, t *asynq.Task) error {
-	payload := string(t.Payload())
-	if len(payload) > 200 {
-		payload = payload[:200] + "..."
+	if h.log.Enabled(ctx, slog.LevelDebug) {
+		h.log.Debug("async task started", "type", h.taskType, "payload", loggedPayload(t))
 	}
-	h.log.Debug("async task started", "type", h.taskType, "payload", payload)
 	err := h.inner.ProcessTask(ctx, t)
 	if errors.Is(err, ErrRetryLater) {
 		h.log.Info("async task will retry", "type", h.taskType, "reason", err)
 	} else if err != nil {
-		h.log.Error("async task failed", "type", h.taskType, "error", err, "payload", payload)
+		h.log.Error("async task failed", "type", h.taskType, "error", err, "payload", loggedPayload(t))
 	} else {
 		h.log.Debug("async task completed", "type", h.taskType)
 	}
 	return err
+}
+
+func loggedPayload(t *asynq.Task) string {
+	payload := logref.Payload(t.Payload())
+	if len(payload) > 200 {
+		payload = payload[:200] + "..."
+	}
+	return payload
 }
 
 func retryDelay(n int, err error, t *asynq.Task) time.Duration {
