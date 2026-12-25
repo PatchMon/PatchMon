@@ -29,6 +29,7 @@ const TypeAdvanceRunSteps = "advance_run_steps"
 const (
 	snapshotUnknownLimit = 30 * time.Minute
 	guestOfflineLimit    = 15 * time.Minute
+	guestMoveLimit       = 20 * time.Minute
 	healthLimit          = 30 * time.Minute
 	runStepsUniqueWindow = 5 * time.Minute
 	maxStepsPerAdvance   = 12
@@ -339,7 +340,7 @@ func (r *stepRun) leavePre(ctx context.Context) error {
 	if err := r.q.SkipOpenPatchRunSteps(ctx, db.SkipOpenPatchRunStepsParams{PatchRunID: r.ID, Now: tz(r.now)}); err != nil {
 		return err
 	}
-	if err := store.WithdrawRunJobs(ctx, r.q, r.ID, r.now); err != nil {
+	if _, err := store.WithdrawRunJobs(ctx, r.q, r.ID, hypervisor.WindowClosed, r.now); err != nil {
 		return err
 	}
 	_, err := r.q.ReleaseUnusedRunSnapshot(ctx, db.ReleaseUnusedRunSnapshotParams{PatchRunID: &r.ID, Now: tz(r.now)})
@@ -417,6 +418,82 @@ func (r *stepRun) start(ctx context.Context, s *db.PatchRunStep, deadline pgtype
 	return err
 }
 
+func (r *stepRun) guest(ctx context.Context) (hypervisor.ActionGuest, *hypervisor.Reason, error) {
+	g, err := hypervisor.VerifiedGuest(ctx, r.q, r.HostID)
+	if !errors.Is(err, hypervisor.ErrNotVerified) {
+		return g, nil, err
+	}
+	why, err := hypervisor.Readiness(ctx, r.q, r.h.agentsIn(r.contextHost), r.now, []string{r.HostID})
+	if err != nil {
+		return g, nil, err
+	}
+	lost, known := why[r.HostID]
+	if !known {
+		lost, err = r.reason(ctx, hypervisor.LinkChanged)
+	}
+	return g, &lost, err
+}
+
+func guestLeft(code string) bool {
+	return code == hypervisor.GuestGone || code == hypervisor.GuestNotHere
+}
+
+func (r *stepRun) mayStillMove(ctx context.Context) (bool, error) {
+	s := r.steps[store.StepGuestCheck]
+	if !s.DeadlineAt.Valid {
+		_, err := r.q.SetPatchRunStepDeadline(ctx, db.SetPatchRunStepDeadlineParams{ID: s.ID, DeadlineAt: tz(r.now.Add(guestMoveLimit))})
+		return true, err
+	}
+	return r.now.Before(s.DeadlineAt.Time), nil
+}
+
+func (r *stepRun) awaitMove(ctx context.Context, s db.PatchRunStep) (bool, error) {
+	if ok, err := r.mayStillMove(ctx); err != nil || ok {
+		return false, err
+	}
+	return r.failCode(ctx, s, hypervisor.GuestGone, nil, true)
+}
+
+func (r *stepRun) proveAgain(ctx context.Context, s db.PatchRunStep) (bool, error) {
+	if ok, err := r.mayStillMove(ctx); err != nil {
+		return false, err
+	} else if !ok {
+		return r.failCode(ctx, s, hypervisor.LinkChanged, nil, true)
+	}
+	return true, r.q.RestartGuestSteps(ctx, r.ID)
+}
+
+func (r *stepRun) ask(ctx context.Context, s db.PatchRunStep, g hypervisor.ActionGuest) error {
+	var id string
+	var err error
+	if g.ByProof() {
+		if open, err := store.ProofUnderWay(ctx, r.q, r.HostID); err != nil || open != "" {
+			return err
+		}
+		id, err = store.StartProof(ctx, r.q, r.now, g.ForProof(), store.ProofFor{RunID: &r.ID})
+	} else {
+		id, err = store.StartCheck(ctx, r.q, r.now, g, r.ID)
+	}
+	if err != nil {
+		return err
+	}
+	return r.setJob(ctx, s, &id, nil)
+}
+
+func (r *stepRun) jobFailed(ctx context.Context, s db.PatchRunStep, job *db.GuestJob) (bool, error) {
+	code := hypervisor.ProofFailed
+	if job.Code != nil {
+		code = *job.Code
+	}
+	switch {
+	case job.Op == store.GuestJobReadProof && !r.h.agentsIn(r.contextHost).Online(r.ApiID):
+		code = hypervisor.GuestOffline
+	case code == hypervisor.IdentityChanged:
+		code = hypervisor.LinkChanged
+	}
+	return r.failCode(ctx, s, code, job.Error, true)
+}
+
 func (r *stepRun) guestCheck(ctx context.Context, s db.PatchRunStep) (bool, error) {
 	if s.Status == "pending" {
 		why, err := hypervisor.Readiness(ctx, r.q, r.h.agentsIn(r.contextHost), r.now, []string{r.HostID})
@@ -426,43 +503,38 @@ func (r *stepRun) guestCheck(ctx context.Context, s db.PatchRunStep) (bool, erro
 		if w, notReady := why[r.HostID]; notReady {
 			return r.fail(ctx, s, w, nil, true)
 		}
-	}
-	g, err := hypervisor.VerifiedGuest(ctx, r.q, r.HostID)
-	if errors.Is(err, hypervisor.ErrNotVerified) {
-		return r.failCode(ctx, s, hypervisor.LinkChanged, nil, true)
-	}
-	if err != nil {
-		return false, err
-	}
-	if s.Status == "pending" {
 		if err := r.start(ctx, &s, pgtype.Timestamptz{}); err != nil {
 			return false, err
 		}
-		var id string
-		if g.ByProof() {
-			id, err = store.StartProof(ctx, r.q, r.now, g.ForProof(), &r.ID, nil)
-		} else {
-			id, err = store.StartCheck(ctx, r.q, r.now, g, r.ID)
-		}
-		if err != nil {
+	}
+	var job *db.GuestJob
+	if s.JobID != nil {
+		var err error
+		if job, err = r.job(ctx, s); err != nil || job == nil {
 			return false, err
 		}
-		return false, r.setJob(ctx, s, &id, nil)
 	}
-	job, err := r.job(ctx, s)
-	if err != nil || job == nil {
+	g, lost, err := r.guest(ctx)
+	if err != nil {
 		return false, err
 	}
+	code := ""
+	if job != nil && job.Status != "succeeded" {
+		code = deref(job.Code)
+	}
 	switch {
-	case job.Status != "succeeded":
-		code := hypervisor.ProofFailed
-		if job.Code != nil {
-			code = *job.Code
-		}
-		if job.Op == store.GuestJobReadProof && !r.h.agentsIn(r.contextHost).Online(r.ApiID) {
-			code = hypervisor.GuestOffline
-		}
-		return r.failCode(ctx, s, code, job.Error, true)
+	case lost == nil && job == nil:
+		return false, r.ask(ctx, s, g)
+	case lost == nil && deref(job.GuestID) != g.GuestID():
+		return r.proveAgain(ctx, s)
+	case guestLeft(code):
+		return r.awaitMove(ctx, s)
+	case job != nil && job.Status != "succeeded":
+		return r.jobFailed(ctx, s, job)
+	case lost != nil && lost.Code == hypervisor.GuestGone:
+		return r.awaitMove(ctx, s)
+	case lost != nil:
+		return r.fail(ctx, s, *lost, nil, true)
 	case job.Op == store.GuestJobReadProof:
 		id, err := store.StartCheck(ctx, r.q, r.now, g, r.ID)
 		if err != nil {
@@ -498,50 +570,88 @@ func (r *stepRun) keepUntil() time.Time {
 	return r.now.Add(time.Duration(days) * 24 * time.Hour)
 }
 
+func (r *stepRun) provedGuest(ctx context.Context) (string, error) {
+	id := r.steps[store.StepGuestCheck].JobID
+	if id == nil {
+		return "", nil
+	}
+	job, err := r.q.GetGuestJob(ctx, *id)
+	return deref(job.GuestID), err
+}
+
 func (r *stepRun) guestSnapshot(ctx context.Context, s db.PatchRunStep) (bool, error) {
+	g, lost, err := r.guest(ctx)
+	if err != nil {
+		return false, err
+	}
+	proved, err := r.provedGuest(ctx)
+	if err != nil {
+		return false, err
+	}
+	moved := lost == nil && proved != g.GuestID()
+	left := lost != nil && lost.Code == hypervisor.GuestGone
 	if s.Status == "running" && s.SnapshotID != nil {
 		snap, err := r.q.GetGuestSnapshot(ctx, *s.SnapshotID)
 		if err != nil {
 			return false, err
 		}
 		ours := snap.RunID == r.ID
+		code := hypervisor.SnapshotFailed
+		if snap.LastCode != nil {
+			code = *snap.LastCode
+		}
 		switch snap.State {
-		case "creating", "deleting":
+		case "creating":
+			if ours && (moved || lost != nil) {
+				why := hypervisor.LinkChanged
+				if lost != nil {
+					why = lost.Code
+				}
+				if n, err := store.WithdrawRunJobs(ctx, r.q, r.ID, why, r.now); err != nil || n > 0 {
+					return n > 0, err
+				}
+			}
+			return r.waitForSnapshot(ctx, s, snap)
+		case "deleting":
 			return r.waitForSnapshot(ctx, s, snap)
 		case "present":
-			if ours {
+			switch {
+			case ours:
 				return r.haveSnapshot(ctx, s, snap)
-			}
-			if snap.NextAttemptAt.Valid {
-				code := hypervisor.SnapshotFailed
-				if snap.LastCode != nil {
-					code = *snap.LastCode
+			case s.JobID != nil:
+				return r.reuse(ctx, s, snap, moved, left)
+			case snap.NextAttemptAt.Valid && code == hypervisor.ProviderBusy && r.now.Sub(s.StartedAt.Time) < store.SnapshotBusyLimit:
+				if r.now.Before(snap.NextAttemptAt.Time) {
+					return false, nil
 				}
-				if code == hypervisor.ProviderBusy && r.now.Sub(s.StartedAt.Time) < store.SnapshotBusyLimit {
-					if r.now.Before(snap.NextAttemptAt.Time) {
-						return false, nil
-					}
-					break
-				}
+			case snap.NextAttemptAt.Valid && moved:
+				return r.proveAgain(ctx, s)
+			case snap.NextAttemptAt.Valid && (guestLeft(code) || left):
+				return r.awaitMove(ctx, s)
+			case snap.NextAttemptAt.Valid:
 				return r.failCode(ctx, s, code, snap.LastError, true)
 			}
 		case "failed":
-			if !ours {
-				break
+			switch {
+			case !ours:
+			case moved:
+				return r.proveAgain(ctx, s)
+			case guestLeft(code) || left:
+				return r.awaitMove(ctx, s)
+			case code == hypervisor.IdentityChanged:
+				return r.failCode(ctx, s, hypervisor.LinkChanged, snap.LastError, true)
+			default:
+				return r.failCode(ctx, s, code, snap.LastError, true)
 			}
-			code := hypervisor.SnapshotFailed
-			if snap.LastCode != nil {
-				code = *snap.LastCode
-			}
-			return r.failCode(ctx, s, code, snap.LastError, true)
 		}
 	}
-	g, err := hypervisor.VerifiedGuest(ctx, r.q, r.HostID)
-	if errors.Is(err, hypervisor.ErrNotVerified) {
-		return r.failCode(ctx, s, hypervisor.LinkChanged, nil, true)
-	}
-	if err != nil {
-		return false, err
+	switch {
+	case moved:
+		return r.proveAgain(ctx, s)
+	case left:
+		return r.awaitMove(ctx, s)
+	case lost != nil:
+		return r.fail(ctx, s, *lost, nil, true)
 	}
 	if err := r.start(ctx, &s, pgtype.Timestamptz{}); err != nil {
 		return false, err
@@ -554,6 +664,16 @@ func (r *stepRun) guestSnapshot(ctx context.Context, s db.PatchRunStep) (bool, e
 		if !store.SnapshotIsOf(snap, g) {
 			continue
 		}
+		if snap.State == "present" && deref(snap.NodeHostID) != g.NodeID() {
+			if !g.ByProof() {
+				continue
+			}
+			if here, err := store.MoveSnapshot(ctx, r.q, &snap, g); err != nil {
+				return false, err
+			} else if !here {
+				continue
+			}
+		}
 		switch {
 		case snap.State != "present":
 			return false, r.setJob(ctx, s, nil, &snap.ID)
@@ -563,10 +683,11 @@ func (r *stepRun) guestSnapshot(ctx context.Context, s db.PatchRunStep) (bool, e
 			}
 			return false, r.setJob(ctx, s, nil, &snap.ID)
 		}
-		if _, err := r.q.ExtendSnapshot(ctx, db.ExtendSnapshotParams{ID: snap.ID, DeleteAfter: tz(r.keepUntil())}); err != nil {
+		jobID, err := store.AskAboutSnapshot(ctx, r.q, r.now, snap, r.ID)
+		if err != nil {
 			return false, err
 		}
-		return r.haveSnapshot(ctx, s, snap)
+		return false, r.setJob(ctx, s, &jobID, &snap.ID)
 	}
 	queueUntil := r.now.Add(store.SnapshotQueueWait)
 	if r.DispatchDeadline.Valid && r.DispatchDeadline.Time.Before(queueUntil) {
@@ -580,6 +701,40 @@ func (r *stepRun) guestSnapshot(ctx context.Context, s db.PatchRunStep) (bool, e
 		return r.failCode(ctx, s, hypervisor.SnapshotExists, nil, true)
 	}
 	return false, r.setJob(ctx, s, &jobID, &snapshotID)
+}
+
+// reuse keeps the snapshot of an earlier run that did not end well, because it holds the last good state, once its node says
+// that it is still there.
+func (r *stepRun) reuse(ctx context.Context, s db.PatchRunStep, snap db.GuestSnapshot, moved, left bool) (bool, error) {
+	job, err := r.job(ctx, s)
+	if err != nil || job == nil {
+		return false, err
+	}
+	code := deref(job.Code)
+	var res struct {
+		State string `json:"state"`
+	}
+	if job.Status == "succeeded" {
+		if err := json.Unmarshal(job.Result, &res); err != nil {
+			return false, err
+		}
+	}
+	switch {
+	case moved:
+		return r.proveAgain(ctx, s)
+	case guestLeft(code) || left:
+		return r.awaitMove(ctx, s)
+	case job.Status != "succeeded":
+		return r.jobFailed(ctx, s, job)
+	case res.State == "failed":
+		return r.failCode(ctx, s, hypervisor.SnapshotFailed, nil, true)
+	case res.State != "ready":
+		return r.failCode(ctx, s, hypervisor.GuestLocked, nil, true)
+	}
+	if _, err := r.q.ExtendSnapshot(ctx, db.ExtendSnapshotParams{ID: snap.ID, DeleteAfter: tz(r.keepUntil())}); err != nil {
+		return false, err
+	}
+	return r.haveSnapshot(ctx, s, snap)
 }
 
 // waitForSnapshot gives up once nobody has known the snapshot's state for snapshotUnknownLimit.
@@ -801,6 +956,9 @@ func (h *RunStepsHandler) snapshotAlerts(ctx context.Context, d *database.DB, co
 			detail = "\nWhy: " + hypervisor.Reason{Code: *s.LastCode, HostName: s.HostName, NodeName: s.NodeName, IDLabel: s.IDLabel, ExternalID: s.ExternalID}.Message(true)
 			if *s.LastCode == hypervisor.SnapshotsNotAllowed || *s.LastCode == hypervisor.RefusedByPolicy {
 				detail += " While allow_guest_snapshots is off there, PatchMon cannot remove snapshots either."
+			}
+			if *s.LastCode == hypervisor.GuestNotHere {
+				detail += " If it moved to another node, verify its link and PatchMon removes the snapshot there. Otherwise remove it by hand."
 			}
 		}
 		if s.LastError != nil {

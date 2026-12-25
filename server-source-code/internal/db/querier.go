@@ -135,6 +135,7 @@ type Querier interface {
 	CancelActiveComplianceScansByHost(ctx context.Context, arg CancelActiveComplianceScansByHostParams) (int64, error)
 	CancelHostReboot(ctx context.Context, id string) (int64, error)
 	CancelRollout(ctx context.Context, arg CancelRolloutParams) (int64, error)
+	// A snapshot is only made of the guest that passed the proof.
 	ClaimGuestJob(ctx context.Context, arg ClaimGuestJobParams) (int64, error)
 	ClaimMCPPatchRequest(ctx context.Context, arg ClaimMCPPatchRequestParams) (ClaimMCPPatchRequestRow, error)
 	// Keep the status list in step with store.IsRetryableRunStatus.
@@ -396,6 +397,7 @@ type Querier interface {
 	DisableTfa(ctx context.Context, id string) error
 	DismissHostIdentityConflict(ctx context.Context, id string) (int64, error)
 	DoubtAccountLinkEnrolmentWaits(ctx context.Context, arg DoubtAccountLinkEnrolmentWaitsParams) error
+	DropTrustAfterMove(ctx context.Context, arg DropTrustAfterMoveParams) (int64, error)
 	EndHostReboot(ctx context.Context, arg EndHostRebootParams) (int64, error)
 	EndPatchRunBeforePatch(ctx context.Context, arg EndPatchRunBeforePatchParams) (int64, error)
 	EnsureLicenseStateRow(ctx context.Context) error
@@ -1024,6 +1026,7 @@ type Querier interface {
 	LockVulnHostSlots(ctx context.Context) error
 	LockVulnLookups(ctx context.Context) error
 	MCPHostExists(ctx context.Context, id string) (bool, error)
+	MarkGuestProved(ctx context.Context, arg MarkGuestProvedParams) error
 	MarkHostReadOnly(ctx context.Context, id string) (int64, error)
 	MarkHostRebootCancelRequested(ctx context.Context, id string) error
 	MarkHostRebootRebooting(ctx context.Context, arg MarkHostRebootRebootingParams) (int64, error)
@@ -1052,6 +1055,7 @@ type Querier interface {
 	MarkSetupCompleted(ctx context.Context) (int64, error)
 	MarkSnapshotDeleted(ctx context.Context, arg MarkSnapshotDeletedParams) (int64, error)
 	MarkSnapshotFailed(ctx context.Context, arg MarkSnapshotFailedParams) (int64, error)
+	MarkSnapshotMissing(ctx context.Context, arg MarkSnapshotMissingParams) (int64, error)
 	MarkSnapshotPresent(ctx context.Context, arg MarkSnapshotPresentParams) (int64, error)
 	// Keyed on when the run became due, not updated_at: the offline-agent retry bumps updated_at every 5 minutes.
 	// A batch run held by max_concurrent is not stalled while a sibling is under way or finished recently,
@@ -1065,6 +1069,7 @@ type Querier interface {
 	MarkVulnScanningTurnedOn(ctx context.Context, hostIds []string) error
 	MaxRolloutRing(ctx context.Context, rolloutID string) (int32, error)
 	MoveAccountLinkCluster(ctx context.Context, arg MoveAccountLinkClusterParams) (int64, error)
+	MoveSnapshotToNode(ctx context.Context, arg MoveSnapshotToNodeParams) (int64, error)
 	NextPolicyPriority(ctx context.Context) (int32, error)
 	// Who else could approve a run: an active user whose role can view hosts and manage patching, and for a run
 	// that may reboot its host also reboot hosts, as ApproveRun requires.
@@ -1072,6 +1077,7 @@ type Querier interface {
 	OverLimitCounts(ctx context.Context) (OverLimitCountsRow, error)
 	PatchBatchHasOpenWork(ctx context.Context, batchID *string) (*bool, error)
 	PolicyFireHasOtherRun(ctx context.Context, arg PolicyFireHasOtherRunParams) (bool, error)
+	PostponeSnapshotDelete(ctx context.Context, arg PostponeSnapshotDeleteParams) (int64, error)
 	PruneCalendarWindowOccurrences(ctx context.Context, arg PruneCalendarWindowOccurrencesParams) error
 	PruneLicenseDocuments(ctx context.Context) error
 	PruneOrphanVulnCves(ctx context.Context, before pgtype.Timestamptz) error
@@ -1117,6 +1123,8 @@ type Querier interface {
 	ResolveDockerImageIDs(ctx context.Context, arg ResolveDockerImageIDsParams) ([]ResolveDockerImageIDsRow, error)
 	ResolvePatchRunPendingReboot(ctx context.Context, arg ResolvePatchRunPendingRebootParams) (int64, error)
 	ResolveWindowsPatchTargets(ctx context.Context, arg ResolveWindowsPatchTargetsParams) ([]ResolveWindowsPatchTargetsRow, error)
+	// The guest is proved again on another node: its check is under way again, and the snapshot waits for it.
+	RestartGuestSteps(ctx context.Context, patchRunID string) error
 	RestoreHostAwaitingPostPatchReport(ctx context.Context, arg RestoreHostAwaitingPostPatchReportParams) (int64, error)
 	RestorePolicyHostTrigger(ctx context.Context, arg RestorePolicyHostTriggerParams) error
 	ResumeRollout(ctx context.Context, arg ResumeRolloutParams) (int64, error)
@@ -1166,6 +1174,7 @@ type Querier interface {
 	SetPatchRunFailureCause(ctx context.Context, arg SetPatchRunFailureCauseParams) (int64, error)
 	SetPatchRunPolicySnapshot(ctx context.Context, arg SetPatchRunPolicySnapshotParams) error
 	SetPatchRunRebootRequired(ctx context.Context, arg SetPatchRunRebootRequiredParams) error
+	SetPatchRunStepDeadline(ctx context.Context, arg SetPatchRunStepDeadlineParams) (int64, error)
 	SetPatchRunStepJob(ctx context.Context, arg SetPatchRunStepJobParams) (int64, error)
 	SetPendingTrial(ctx context.Context, arg SetPendingTrialParams) error
 	SetPolicyFireRollout(ctx context.Context, arg SetPolicyFireRolloutParams) error

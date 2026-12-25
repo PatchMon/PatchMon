@@ -40,6 +40,7 @@ const (
 // Codes found only while a run or a check is under way.
 const (
 	IdentityChanged  = "identity_changed"
+	GuestNotHere     = "guest_not_here"
 	ProofFailed      = "proof_failed"
 	ProviderBusy     = "provider_busy"
 	SnapshotExists   = "snapshot_exists"
@@ -157,7 +158,7 @@ func (r Reason) message(names bool) string {
 		return host + " is linked, but the link is not verified."
 	case LinkChanged, IdentityChanged:
 		return "The guest linked to " + host + " has changed."
-	case GuestGone:
+	case GuestGone, GuestNotHere:
 		return r.IDLabel + " " + r.ExternalID + " is no longer on " + node + "."
 	case NodeOffline:
 		return "The agent on " + node + " is offline."
@@ -209,7 +210,7 @@ func KnownCode(code, fallback string) string {
 	switch code {
 	case NotLinked, LinkAmbiguous, LinkNotVerified, LinkChanged, GuestGone, NodeOffline, InventoryStale, NodeAgentTooOld, HostAgentTooOld,
 		InventoryNotAllowed, SnapshotsNotAllowed, SnapshotsNotSupported, StorageUnsupported, StorageTooFull, GuestProtected, GuestLocked,
-		IdentityChanged, ProofFailed, ProviderBusy, SnapshotExists, SnapshotFailed, SnapshotTimeout, NotOurSnapshot, WindowClosed, GuestOffline, RefusedByPolicy:
+		IdentityChanged, GuestNotHere, ProofFailed, ProviderBusy, SnapshotExists, SnapshotFailed, SnapshotTimeout, NotOurSnapshot, WindowClosed, GuestOffline, RefusedByPolicy:
 		return code
 	}
 	return fallback

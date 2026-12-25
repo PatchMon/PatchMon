@@ -445,6 +445,7 @@ type GuestJob struct {
 	Proof             *string            `json:"proof"`
 	PatchRunID        *string            `json:"patch_run_id"`
 	SnapshotID        *string            `json:"snapshot_id"`
+	GuestID           *string            `json:"guest_id"`
 	RequestedByUserID *string            `json:"requested_by_user_id"`
 	Status            string             `json:"status"`
 	Code              *string            `json:"code"`
@@ -594,6 +595,7 @@ type HostHypervisorLink struct {
 	Problem          *string            `json:"problem"`
 	CreatedAt        pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt        pgtype.Timestamptz `json:"updated_at"`
+	ProvedGuestID    *string            `json:"proved_guest_id"`
 }
 
 type HostPackage struct {

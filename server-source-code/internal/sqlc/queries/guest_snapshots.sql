@@ -15,8 +15,8 @@ WHERE h.id = ANY(sqlc.arg('host_ids')::text[])
 ORDER BY h.id;
 
 -- name: InsertGuestJob :exec
-INSERT INTO guest_jobs (id, node_host_id, host_id, op, request, proof, patch_run_id, snapshot_id, requested_by_user_id, status, deadline_at, created_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'queued', $10, $11);
+INSERT INTO guest_jobs (id, node_host_id, host_id, op, request, proof, patch_run_id, snapshot_id, guest_id, requested_by_user_id, status, deadline_at, created_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'queued', $11, $12);
 
 -- name: GetGuestJob :one
 SELECT * FROM guest_jobs WHERE id = $1;
@@ -33,9 +33,12 @@ WHERE j.status = 'queued' AND j.deadline_at > sqlc.arg('now')::timestamptz
 ORDER BY j.created_at, j.id
 LIMIT 500;
 
+-- A snapshot is only made of the guest that passed the proof.
 -- name: ClaimGuestJob :execrows
 UPDATE guest_jobs SET status = 'sent', sent_at = sqlc.arg('now')::timestamptz, deadline_at = sqlc.arg('deadline_at')::timestamptz
-WHERE id = sqlc.arg('id') AND status = 'queued' AND deadline_at > sqlc.arg('now')::timestamptz;
+WHERE guest_jobs.id = sqlc.arg('id') AND guest_jobs.status = 'queued' AND guest_jobs.deadline_at > sqlc.arg('now')::timestamptz
+  AND (guest_jobs.op <> 'snapshot_create' OR EXISTS (SELECT 1 FROM host_hypervisor_links l
+      WHERE l.host_id = guest_jobs.host_id AND l.guest_id = guest_jobs.guest_id AND l.trust = 'verified' AND l.problem IS NULL AND NOT l.unlinked));
 
 -- name: UnclaimGuestJob :execrows
 UPDATE guest_jobs SET status = 'queued' WHERE id = $1 AND status = 'sent';
@@ -58,7 +61,7 @@ DELETE FROM guest_jobs WHERE status IN ('succeeded', 'failed', 'timed_out') AND 
 SELECT id FROM guest_jobs WHERE host_id = $1 AND op = $2 AND status IN ('queued', 'sent', 'started') ORDER BY created_at DESC LIMIT 1;
 
 -- name: GetLastVerifyJob :one
-SELECT * FROM guest_jobs WHERE host_id = $1 AND op = 'read_proof' AND patch_run_id IS NULL ORDER BY created_at DESC, id DESC LIMIT 1;
+SELECT * FROM guest_jobs WHERE host_id = $1 AND op = 'read_proof' AND patch_run_id IS NULL AND snapshot_id IS NULL ORDER BY created_at DESC, id DESC LIMIT 1;
 
 -- name: SnapshotHasOpenJob :one
 SELECT EXISTS (SELECT 1 FROM guest_jobs WHERE snapshot_id = sqlc.arg('snapshot_id')::text AND status IN ('queued', 'sent', 'started'));
@@ -88,6 +91,20 @@ UPDATE guest_snapshots SET state = 'failed', last_code = sqlc.arg('code'), last_
 
 -- name: AskSnapshotAgain :execrows
 UPDATE guest_snapshots SET next_attempt_at = sqlc.arg('at')::timestamptz, last_code = COALESCE(sqlc.narg('code'), last_code) WHERE id = sqlc.arg('id') AND state = 'creating';
+
+-- name: MoveSnapshotToNode :execrows
+UPDATE guest_snapshots SET node_host_id = sqlc.arg('node_host_id')::text, node_name = sqlc.arg('node_name'), attempts = 0, next_attempt_at = NULL
+WHERE guest_snapshots.id = sqlc.arg('id') AND guest_snapshots.state IN ('creating', 'present')
+  AND NOT EXISTS (SELECT 1 FROM guest_snapshots o WHERE o.id <> guest_snapshots.id AND o.node_host_id = sqlc.arg('node_host_id')::text
+      AND o.external_id = guest_snapshots.external_id AND o.state IN ('creating', 'present', 'deleting'));
+
+-- name: PostponeSnapshotDelete :execrows
+UPDATE guest_snapshots SET attempts = attempts + 1, next_attempt_at = sqlc.arg('at')::timestamptz, last_code = sqlc.arg('code'), last_error = sqlc.narg('error')
+WHERE id = sqlc.arg('id') AND state = 'present';
+
+-- name: MarkSnapshotMissing :execrows
+UPDATE guest_snapshots SET state = 'missing', deleted_at = sqlc.arg('now')::timestamptz, next_attempt_at = NULL, last_code = NULL, last_error = NULL
+WHERE id = sqlc.arg('id') AND state = 'present';
 
 -- name: ClaimSnapshotDelete :execrows
 UPDATE guest_snapshots SET state = 'deleting', next_attempt_at = NULL WHERE id = $1 AND state = 'present';
@@ -124,12 +141,13 @@ ORDER BY s.created_at, s.id LIMIT 500;
 SELECT s.* FROM guest_snapshots s
 WHERE s.state = 'present' AND s.delete_after <= sqlc.arg('now')::timestamptz AND (s.next_attempt_at IS NULL OR s.next_attempt_at <= sqlc.arg('now')::timestamptz)
   AND s.node_host_id IS NOT NULL
+  AND NOT EXISTS (SELECT 1 FROM guest_jobs j WHERE j.snapshot_id = s.id AND j.status IN ('queued', 'sent', 'started'))
   AND NOT EXISTS (SELECT 1 FROM patch_run_steps st JOIN patch_runs pr ON pr.id = st.patch_run_id
       WHERE st.snapshot_id = s.id AND pr.status = 'running' AND pr.phase IN ('pre', 'patch'))
 ORDER BY s.delete_after, s.id LIMIT 500;
 
 -- name: ListOverdueSnapshots :many
-SELECT * FROM guest_snapshots WHERE state IN ('present', 'deleting') AND delete_after < sqlc.arg('before')::timestamptz ORDER BY delete_after, id LIMIT 500;
+SELECT * FROM guest_snapshots WHERE state IN ('creating', 'present', 'deleting') AND delete_after < sqlc.arg('before')::timestamptz ORDER BY delete_after, id LIMIT 500;
 
 -- name: ListLiveSnapshotStorage :many
 SELECT s.id, s.host_id, s.host_name, s.node_host_id, s.node_name, s.external_id, g.snapshot
@@ -160,6 +178,15 @@ WHERE id = sqlc.arg('id') AND status = 'running' AND job_id IS NOT DISTINCT FROM
 UPDATE patch_run_steps SET status = sqlc.arg('status'), code = sqlc.narg('code'), detail = sqlc.narg('detail'), params = sqlc.narg('params'), snapshot_id = COALESCE(sqlc.narg('snapshot_id'), snapshot_id),
     started_at = COALESCE(started_at, sqlc.arg('now')::timestamptz), finished_at = sqlc.arg('now')::timestamptz
 WHERE id = sqlc.arg('id') AND status IN ('pending', 'running');
+
+-- name: SetPatchRunStepDeadline :execrows
+UPDATE patch_run_steps SET deadline_at = sqlc.arg('deadline_at')::timestamptz WHERE id = sqlc.arg('id') AND deadline_at IS NULL;
+
+-- The guest is proved again on another node: its check is under way again, and the snapshot waits for it.
+-- name: RestartGuestSteps :exec
+UPDATE patch_run_steps SET status = CASE kind WHEN 'guest_check' THEN 'running' ELSE 'pending' END, job_id = NULL, snapshot_id = NULL, code = NULL, detail = NULL,
+    params = NULL, finished_at = NULL, deadline_at = CASE kind WHEN 'guest_check' THEN deadline_at END
+WHERE patch_run_id = sqlc.arg('patch_run_id') AND kind IN ('guest_check', 'guest_snapshot') AND status IN ('pending', 'running', 'succeeded');
 
 -- name: SkipOpenPatchRunSteps :exec
 UPDATE patch_run_steps SET status = 'skipped', finished_at = sqlc.arg('now')::timestamptz WHERE patch_run_id = sqlc.arg('patch_run_id') AND status IN ('pending', 'running');
@@ -216,8 +243,17 @@ SELECT g.node_host_id FROM host_hypervisor_links l JOIN hypervisor_guests g ON g
 -- name: MarkLinkVerified :execrows
 UPDATE host_hypervisor_links SET trust = 'verified', verified_by = sqlc.arg('verified_by'), verified_by_user_id = sqlc.narg('verified_by_user_id'),
     verified_at = sqlc.arg('now')::timestamptz, pinned_cluster_key = sqlc.arg('pinned_cluster_key'), pinned_external_id = sqlc.arg('pinned_external_id'),
-    pinned_uuid = sqlc.narg('pinned_uuid'), pinned_uid = sqlc.narg('pinned_uid'), problem = NULL, updated_at = sqlc.arg('now')::timestamptz
+    pinned_uuid = sqlc.narg('pinned_uuid'), pinned_uid = sqlc.narg('pinned_uid'), problem = NULL, updated_at = sqlc.arg('now')::timestamptz,
+    proved_guest_id = CASE sqlc.arg('verified_by')::text WHEN 'proof' THEN guest_id END
 WHERE host_id = sqlc.arg('host_id') AND guest_id = sqlc.arg('guest_id') AND NOT unlinked;
+
+-- name: MarkGuestProved :exec
+UPDATE host_hypervisor_links SET proved_guest_id = guest_id
+WHERE host_id = sqlc.arg('host_id') AND guest_id = sqlc.arg('guest_id')::text AND trust = 'verified' AND verified_by = 'proof';
+
+-- name: DropTrustAfterMove :execrows
+UPDATE host_hypervisor_links SET trust = 'linked', verified_by = NULL, verified_by_user_id = NULL, verified_at = NULL, problem = 'changed', updated_at = sqlc.arg('now')::timestamptz
+WHERE host_id = sqlc.arg('host_id') AND guest_id = sqlc.arg('guest_id')::text AND trust = 'verified' AND proved_guest_id IS DISTINCT FROM guest_id AND proved_guest_id IS NOT NULL;
 
 -- name: MarkLinkChanged :execrows
 UPDATE host_hypervisor_links SET trust = 'linked', verified_by = NULL, verified_by_user_id = NULL, verified_at = NULL, problem = 'changed', updated_at = sqlc.arg('now')::timestamptz

@@ -42,6 +42,9 @@ func (g ActionGuest) HostName() string { return g.t.hostName }
 // NodeID is the host that runs the guest.
 func (g ActionGuest) NodeID() string { return g.t.nodeID }
 
+// GuestID is the stored guest. It is another one after the guest moved to another node.
+func (g ActionGuest) GuestID() string { return g.t.guestID }
+
 // NodeName is the name of the node.
 func (g ActionGuest) NodeName() string { return g.t.nodeName }
 

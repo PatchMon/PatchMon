@@ -1913,7 +1913,8 @@ CREATE TABLE IF NOT EXISTS host_hypervisor_links (
     unlinked BOOLEAN NOT NULL DEFAULT false,
     problem TEXT CHECK (problem IN ('ambiguous', 'changed', 'gone')),
     created_at TIMESTAMPTZ NOT NULL,
-    updated_at TIMESTAMPTZ NOT NULL
+    updated_at TIMESTAMPTZ NOT NULL,
+    proved_guest_id TEXT
 );
 
 CREATE UNIQUE INDEX IF NOT EXISTS host_hypervisor_links_guest ON host_hypervisor_links (guest_id) WHERE guest_id IS NOT NULL;
@@ -1927,6 +1928,7 @@ CREATE TABLE IF NOT EXISTS guest_jobs (
     proof TEXT,
     patch_run_id TEXT REFERENCES patch_runs(id) ON DELETE CASCADE,
     snapshot_id TEXT,
+    guest_id TEXT,
     requested_by_user_id TEXT,
     status TEXT NOT NULL DEFAULT 'queued' CHECK (status IN ('queued', 'sent', 'started', 'succeeded', 'failed', 'timed_out')),
     code TEXT,

@@ -87,6 +87,7 @@ type GuestJobMessage struct {
 
 type guestJobSpec struct {
 	op, nodeID, hostID string
+	guestID            string
 	guest              hypervisor.Identity
 	snapshot           *GuestJobSnapshot
 	snapshotID         *string
@@ -114,23 +115,37 @@ func insertGuestJob(ctx context.Context, q *db.Queries, now time.Time, s guestJo
 		deadline = now.Add(guestJobQueueWait)
 	}
 	return id, q.InsertGuestJob(ctx, db.InsertGuestJobParams{ID: id, NodeHostID: s.nodeID, HostID: s.hostID, Op: s.op, Request: raw, Proof: s.proof,
-		PatchRunID: s.runID, SnapshotID: s.snapshotID, RequestedByUserID: s.requestedBy, DeadlineAt: timestamptz(deadline), CreatedAt: timestamptz(now)})
+		PatchRunID: s.runID, SnapshotID: s.snapshotID, GuestID: nilIfEmpty(s.guestID), RequestedByUserID: s.requestedBy, DeadlineAt: timestamptz(deadline), CreatedAt: timestamptz(now)})
+}
+
+// ProofFor says what a proof is for: a run, a snapshot whose guest moved, or a person who asked to verify the link.
+type ProofFor struct {
+	RunID, SnapshotID, UserID *string
+}
+
+// ProofUnderWay reports whether a proof of the host is being read. Another would overwrite it inside the guest.
+func ProofUnderWay(ctx context.Context, q *db.Queries, hostID string) (jobID string, err error) {
+	id, err := q.GetOpenGuestJob(ctx, db.GetOpenGuestJobParams{HostID: hostID, Op: GuestJobReadProof})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	return id, err
 }
 
 // StartProof queues a job that reads a new random proof from the guest. The proof itself goes to the guest's agent.
-func StartProof(ctx context.Context, q *db.Queries, now time.Time, g hypervisor.ProofGuest, runID, requestedBy *string) (string, error) {
+func StartProof(ctx context.Context, q *db.Queries, now time.Time, g hypervisor.ProofGuest, why ProofFor) (string, error) {
 	var b [32]byte
 	if _, err := rand.Read(b[:]); err != nil {
 		return "", err
 	}
 	proof := hex.EncodeToString(b[:])
-	return insertGuestJob(ctx, q, now, guestJobSpec{op: GuestJobReadProof, nodeID: g.NodeID(), hostID: g.HostID(), guest: g.Identity(), proof: &proof,
-		runID: runID, requestedBy: requestedBy, queueUntil: now.Add(guestJobTimeouts[GuestJobReadProof])})
+	return insertGuestJob(ctx, q, now, guestJobSpec{op: GuestJobReadProof, nodeID: g.NodeID(), hostID: g.HostID(), guestID: g.GuestID(), guest: g.Identity(), proof: &proof,
+		runID: why.RunID, snapshotID: why.SnapshotID, requestedBy: why.UserID, queueUntil: now.Add(guestJobTimeouts[GuestJobReadProof])})
 }
 
 // StartCheck queues a live check of the guest and its storage.
 func StartCheck(ctx context.Context, q *db.Queries, now time.Time, g hypervisor.ActionGuest, runID string) (string, error) {
-	return insertGuestJob(ctx, q, now, guestJobSpec{op: GuestJobCheck, nodeID: g.NodeID(), hostID: g.HostID(), guest: g.Identity(), runID: &runID,
+	return insertGuestJob(ctx, q, now, guestJobSpec{op: GuestJobCheck, nodeID: g.NodeID(), hostID: g.HostID(), guestID: g.GuestID(), guest: g.Identity(), runID: &runID,
 		queueUntil: now.Add(guestJobTimeouts[GuestJobCheck])})
 }
 
@@ -154,19 +169,57 @@ func StartSnapshot(ctx context.Context, q *db.Queries, now time.Time, g hypervis
 	if err != nil || n == 0 {
 		return "", "", false, err
 	}
-	jobID, err = insertGuestJob(ctx, q, now, guestJobSpec{op: GuestJobSnapshotCreate, nodeID: nodeID, hostID: hostID, guest: g.Identity(), runID: &runID, snapshotID: &snapshotID,
+	jobID, err = insertGuestJob(ctx, q, now, guestJobSpec{op: GuestJobSnapshotCreate, nodeID: nodeID, hostID: hostID, guestID: g.GuestID(), guest: g.Identity(), runID: &runID, snapshotID: &snapshotID,
 		snapshot: &GuestJobSnapshot{Name: name, RunID: runID, DeleteAfter: deleteAfter.UTC()}, queueUntil: queueUntil})
 	return snapshotID, jobID, err == nil, err
 }
 
-func snapshotJob(ctx context.Context, q *db.Queries, now time.Time, op string, s db.GuestSnapshot) error {
+func snapshotJob(ctx context.Context, q *db.Queries, now time.Time, op string, s db.GuestSnapshot, runID *string) (string, error) {
 	g, err := hypervisor.SnapshotGuest(s)
 	if err != nil {
-		return err
+		return "", err
 	}
-	_, err = insertGuestJob(ctx, q, now, guestJobSpec{op: op, nodeID: g.NodeID(), hostID: g.HostID(), guest: g.Identity(), snapshotID: &s.ID,
+	return insertGuestJob(ctx, q, now, guestJobSpec{op: op, nodeID: g.NodeID(), hostID: g.HostID(), guest: g.Identity(), snapshotID: &s.ID, runID: runID,
 		snapshot: &GuestJobSnapshot{Name: s.Name, Ref: s.Ref, RunID: s.RunID, TakenAt: pgtime.PtrTz(s.TakenAt), DeleteAfter: s.DeleteAfter.Time.UTC()}})
-	return err
+}
+
+func AskAboutSnapshot(ctx context.Context, q *db.Queries, now time.Time, s db.GuestSnapshot, runID string) (string, error) {
+	return snapshotJob(ctx, q, now, GuestJobSnapshotStatus, s, &runID)
+}
+
+// MoveSnapshot records that a snapshot's guest, and the snapshot with it, is on the node of g now. Only a guest that has
+// just been proved may be passed. It returns false when another snapshot is recorded there under the same guest ID.
+func MoveSnapshot(ctx context.Context, q *db.Queries, s *db.GuestSnapshot, g hypervisor.ActionGuest) (bool, error) {
+	node := g.NodeID()
+	n, err := q.MoveSnapshotToNode(ctx, db.MoveSnapshotToNodeParams{ID: s.ID, NodeHostID: node, NodeName: g.NodeName()})
+	if err != nil || n == 0 {
+		return false, err
+	}
+	s.NodeHostID, s.NodeName, s.NextAttemptAt, s.Attempts = &node, g.NodeName(), pgtype.Timestamptz{}, 0
+	return true, nil
+}
+
+// followGuest asks the node that a snapshot's guest has moved to for a proof, and reports whether to wait for it. Until that
+// node has proved that it holds the guest, nothing is asked or removed there.
+func followGuest(ctx context.Context, q *db.Queries, now time.Time, s db.GuestSnapshot) (bool, error) {
+	if s.HostID == nil || s.NodeHostID == nil {
+		return false, nil
+	}
+	g, err := hypervisor.VerifiedGuest(ctx, q, *s.HostID)
+	if errors.Is(err, hypervisor.ErrNotVerified) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if g.NodeID() == *s.NodeHostID || !g.ByProof() || !SnapshotIsOf(s, g) {
+		return false, nil
+	}
+	if open, err := ProofUnderWay(ctx, q, *s.HostID); err != nil || open != "" {
+		return true, err
+	}
+	_, err = StartProof(ctx, q, now, g.ForProof(), ProofFor{SnapshotID: &s.ID})
+	return true, err
 }
 
 // GuestSnapshotsStore keeps guest jobs and snapshots.
@@ -372,9 +425,7 @@ func finishJob(ctx context.Context, q *db.Queries, job db.GuestJob, r GuestJobRe
 	}
 	switch job.Op {
 	case GuestJobReadProof:
-		if succeeded && job.PatchRunID == nil {
-			return verifyLink(ctx, q, job, now)
-		}
+		return proofEnded(ctx, q, job, status, code, r.Error, now)
 	case GuestJobSnapshotCreate, GuestJobSnapshotStatus, GuestJobSnapshotDelete:
 		if job.SnapshotID == nil {
 			return nil
@@ -389,6 +440,12 @@ func finishJob(ctx context.Context, q *db.Queries, job db.GuestJob, r GuestJobRe
 		case GuestJobSnapshotCreate:
 			return change.created(ctx, q, succeeded, !job.SentAt.Valid || neverStarted(code))
 		case GuestJobSnapshotStatus:
+			if snap.State == "present" {
+				if succeeded && res.State == "absent" {
+					return change.missing(ctx, q)
+				}
+				return nil
+			}
 			if !succeeded {
 				return change.askAgain(ctx, q)
 			}
@@ -404,7 +461,7 @@ func finishJob(ctx context.Context, q *db.Queries, job db.GuestJob, r GuestJobRe
 func neverStarted(code string) bool {
 	switch code {
 	case hypervisor.IdentityChanged, hypervisor.SnapshotsNotAllowed, hypervisor.SnapshotsNotSupported, hypervisor.StorageUnsupported, hypervisor.StorageTooFull,
-		hypervisor.GuestProtected, hypervisor.GuestLocked, hypervisor.GuestGone, hypervisor.SnapshotExists, hypervisor.RefusedByPolicy:
+		hypervisor.GuestProtected, hypervisor.GuestLocked, hypervisor.GuestGone, hypervisor.GuestNotHere, hypervisor.SnapshotExists, hypervisor.RefusedByPolicy:
 		return true
 	}
 	return false
@@ -488,23 +545,78 @@ func (c snapshotChange) answered(ctx context.Context, q *db.Queries, state strin
 }
 
 func (c snapshotChange) deleted(ctx context.Context, q *db.Queries, succeeded bool) error {
-	state := "deleted"
 	if !succeeded {
-		if c.code != hypervisor.GuestGone {
-			wait, failures := deleteRetry(c.snap.Attempts), int32(1)
-			if c.code == hypervisor.ProviderBusy {
-				wait, failures = snapshotAskEvery, 0
-			}
-			_, err := q.ReturnSnapshotDelete(ctx, db.ReturnSnapshotDeleteParams{ID: c.snap.ID, At: timestamptz(c.now.Add(wait)), Failures: failures, Code: &c.code, Error: c.error})
-			return err
+		wait, failures := deleteRetry(c.snap.Attempts), int32(1)
+		if c.code == hypervisor.ProviderBusy {
+			wait, failures = snapshotAskEvery, 0
 		}
-		state = "missing"
+		_, err := q.ReturnSnapshotDelete(ctx, db.ReturnSnapshotDeleteParams{ID: c.snap.ID, At: timestamptz(c.now.Add(wait)), Failures: failures, Code: &c.code, Error: c.error})
+		return err
 	}
-	n, err := q.MarkSnapshotDeleted(ctx, db.MarkSnapshotDeletedParams{ID: c.snap.ID, State: state, Now: timestamptz(c.now)})
+	n, err := q.MarkSnapshotDeleted(ctx, db.MarkSnapshotDeletedParams{ID: c.snap.ID, State: "deleted", Now: timestamptz(c.now)})
 	if err != nil || n == 0 {
 		return err
 	}
 	return c.audit(ctx, q, AuditGuestSnapshotDeleted, true)
+}
+
+func (c snapshotChange) missing(ctx context.Context, q *db.Queries) error {
+	n, err := q.MarkSnapshotMissing(ctx, db.MarkSnapshotMissingParams{ID: c.snap.ID, Now: timestamptz(c.now)})
+	if err != nil || n == 0 {
+		return err
+	}
+	return c.audit(ctx, q, AuditGuestSnapshotDeleted, true)
+}
+
+func proofEnded(ctx context.Context, q *db.Queries, job db.GuestJob, status, code string, jobError *string, now time.Time) error {
+	guestID := strDeref(job.GuestID)
+	switch {
+	case status == "succeeded" && job.PatchRunID == nil && job.SnapshotID == nil:
+		return verifyLink(ctx, q, job, now)
+	case status == "succeeded":
+		if err := q.MarkGuestProved(ctx, db.MarkGuestProvedParams{HostID: job.HostID, GuestID: guestID}); err != nil {
+			return err
+		}
+	case status == "failed" && code == hypervisor.ProofFailed:
+		n, err := q.DropTrustAfterMove(ctx, db.DropTrustAfterMoveParams{HostID: job.HostID, GuestID: guestID, Now: timestamptz(now)})
+		if err != nil {
+			return err
+		}
+		if n > 0 {
+			if err := auditLinkProblem(ctx, q, job, code); err != nil {
+				return err
+			}
+		}
+	}
+	if job.SnapshotID == nil {
+		return nil
+	}
+	row, err := q.LockGuestSnapshot(ctx, *job.SnapshotID)
+	snap, err := nilIfNoRows(&row, err)
+	if err != nil || snap == nil {
+		return err
+	}
+	if status == "succeeded" {
+		g, err := hypervisor.VerifiedGuest(ctx, q, job.HostID)
+		switch {
+		case errors.Is(err, hypervisor.ErrNotVerified), err == nil && (g.GuestID() != guestID || !SnapshotIsOf(*snap, g)):
+			code = hypervisor.LinkChanged
+		case err != nil:
+			return err
+		default:
+			if moved, err := MoveSnapshot(ctx, q, snap, g); err != nil || moved {
+				return err
+			}
+			code = hypervisor.SnapshotExists
+		}
+	}
+	at := timestamptz(now.Add(deleteRetry(snap.Attempts)))
+	if snap.State == "creating" {
+		_, err = q.AskSnapshotAgain(ctx, db.AskSnapshotAgainParams{ID: snap.ID, At: at})
+	} else {
+		_, err = q.PostponeSnapshotDelete(ctx, db.PostponeSnapshotDeleteParams{ID: snap.ID, At: at, Code: &code, Error: jobError})
+	}
+	return err
 }
 
 func deleteRetry(failures int32) time.Duration {
@@ -524,8 +636,12 @@ func markLinkChanged(ctx context.Context, q *db.Queries, job db.GuestJob, now ti
 	if err != nil || n == 0 {
 		return err
 	}
+	return auditLinkProblem(ctx, q, job, hypervisor.IdentityChanged)
+}
+
+func auditLinkProblem(ctx context.Context, q *db.Queries, job db.GuestJob, code string) error {
 	return insertAuditLog(ctx, q, AuditEntry{Event: AuditHypervisorLinkProblem, Success: true,
-		Metadata: map[string]any{"host_id": job.HostID, "node_host_id": job.NodeHostID, "problem": hypervisor.ProblemChanged, "automatic": true}})
+		Metadata: map[string]any{"host_id": job.HostID, "node_host_id": job.NodeHostID, "problem": hypervisor.ProblemChanged, "code": code, "automatic": true}})
 }
 
 // verifyLink trusts the link a proof was asked for, unless the link has moved to another guest since.
@@ -541,7 +657,7 @@ func verifyLink(ctx context.Context, q *db.Queries, job db.GuestJob, now time.Ti
 	if err := json.Unmarshal(job.Request, &asked); err != nil {
 		return err
 	}
-	if g.NodeID() != job.NodeHostID || !sameIdentity(asked.Guest, g.Identity()) {
+	if g.GuestID() != strDeref(job.GuestID) || g.NodeID() != job.NodeHostID || !sameIdentity(asked.Guest, g.Identity()) {
 		return nil
 	}
 	return trustLink(ctx, q, g, hypervisor.VerifiedByProof, job.RequestedByUserID, AuditEntry{ActorUserID: strDeref(job.RequestedByUserID)}, now)
@@ -581,13 +697,12 @@ func (s *GuestSnapshotsStore) Verify(ctx context.Context, hostID, userID string,
 		if err != nil {
 			return err
 		}
-		if open, err := q.GetOpenGuestJob(ctx, db.GetOpenGuestJobParams{HostID: hostID, Op: GuestJobReadProof}); err == nil {
-			id = open
-			return ErrVerifyRunning
-		} else if !errors.Is(err, pgx.ErrNoRows) {
+		if id, err = ProofUnderWay(ctx, q, hostID); err != nil {
 			return err
+		} else if id != "" {
+			return ErrVerifyRunning
 		}
-		id, err = StartProof(ctx, q, now, g, nil, nilIfEmpty(userID))
+		id, err = StartProof(ctx, q, now, g, ProofFor{UserID: nilIfEmpty(userID)})
 		return err
 	})
 	return id, err
@@ -716,6 +831,12 @@ func (s *GuestSnapshotsStore) Remove(ctx context.Context, id string, now time.Ti
 		} else if busy {
 			return ErrSnapshotInUse
 		}
+		if waits, err := followGuest(ctx, q, now, snap); err != nil {
+			return err
+		} else if waits {
+			_, err = q.SetSnapshotDeleteAfter(ctx, db.SetSnapshotDeleteAfterParams{ID: id, DeleteAfter: timestamptz(now)})
+			return err
+		}
 		return deleteSnapshot(ctx, q, snap, now)
 	})
 }
@@ -725,7 +846,8 @@ func deleteSnapshot(ctx context.Context, q *db.Queries, snap db.GuestSnapshot, n
 	if err != nil || n == 0 {
 		return err
 	}
-	return snapshotJob(ctx, q, now, GuestJobSnapshotDelete, snap)
+	_, err = snapshotJob(ctx, q, now, GuestJobSnapshotDelete, snap, nil)
+	return err
 }
 
 // DeleteSnapshot starts removing a snapshot inside a caller's transaction.
@@ -753,16 +875,23 @@ func (s *GuestSnapshotsStore) Settle(ctx context.Context, now time.Time) error {
 			if snap.NodeHostID == nil || snap.State != listed.State {
 				return nil
 			}
+			if open, err := q.SnapshotHasOpenJob(ctx, snap.ID); err != nil || open {
+				return err
+			}
 			if snap.State == "creating" {
-				if open, err := q.SnapshotHasOpenJob(ctx, snap.ID); err != nil || open {
-					return err
-				}
 				if snap.LastCode != nil && *snap.LastCode == hypervisor.ProviderBusy {
 					return tryAgain(ctx, q, snap, now)
 				}
-				return snapshotJob(ctx, q, now, GuestJobSnapshotStatus, snap)
+				if waits, err := followGuest(ctx, q, now, snap); err != nil || waits {
+					return err
+				}
+				_, err = snapshotJob(ctx, q, now, GuestJobSnapshotStatus, snap, nil)
+				return err
 			}
 			if busy, err := q.SnapshotIsInUse(ctx, snap.ID); err != nil || busy || snap.DeleteAfter.Time.After(now) {
+				return err
+			}
+			if waits, err := followGuest(ctx, q, now, snap); err != nil || waits {
 				return err
 			}
 			return deleteSnapshot(ctx, q, snap, now)
@@ -793,7 +922,7 @@ func tryAgain(ctx context.Context, q *db.Queries, snap db.GuestSnapshot, now tim
 	if err != nil {
 		return err
 	}
-	_, err = insertGuestJob(ctx, q, now, guestJobSpec{op: GuestJobSnapshotCreate, nodeID: g.NodeID(), hostID: g.HostID(), guest: g.Identity(), runID: &snap.RunID, snapshotID: &snap.ID,
+	_, err = insertGuestJob(ctx, q, now, guestJobSpec{op: GuestJobSnapshotCreate, nodeID: g.NodeID(), hostID: g.HostID(), guestID: g.GuestID(), guest: g.Identity(), runID: &snap.RunID, snapshotID: &snap.ID,
 		snapshot: &GuestJobSnapshot{Name: snap.Name, RunID: snap.RunID, DeleteAfter: snap.DeleteAfter.Time.UTC()}, queueUntil: snap.CreatedAt.Time.Add(SnapshotBusyLimit)})
 	return err
 }
@@ -836,19 +965,18 @@ func SnapshotIsOf(s db.GuestSnapshot, g hypervisor.ActionGuest) bool {
 	return was.HardwareUUID != nil || slices.ContainsFunc(was.MACs, func(m string) bool { return slices.Contains(is.MACs, m) })
 }
 
-// WithdrawRunJobs ends the jobs of a run that no node was ever sent.
-func WithdrawRunJobs(ctx context.Context, q *db.Queries, runID string, now time.Time) error {
+// WithdrawRunJobs ends the jobs of a run that no node was ever sent, and returns how many there were.
+func WithdrawRunJobs(ctx context.Context, q *db.Queries, runID, code string, now time.Time) (int, error) {
 	jobs, err := q.LockUnsentRunJobs(ctx, &runID)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	for _, j := range jobs {
-		code := hypervisor.WindowClosed
 		if err := finishJob(ctx, q, j, GuestJobResult{Status: "failed", Code: &code}, now); err != nil {
-			return err
+			return 0, err
 		}
 	}
-	return nil
+	return len(jobs), nil
 }
 
 // RunSteps returns a run's steps and the snapshot it made or reused, if any.

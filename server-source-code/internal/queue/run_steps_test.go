@@ -3,6 +3,7 @@ package queue
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -68,7 +69,7 @@ func newStepLab(t *testing.T) *stepLab {
 	l.connect(l.guest, hypervisor.CapabilityGuestProof)
 	l.exec(`UPDATE hosts SET machine_id = '5b0c0f5e-0d0b-4f0e-9a55-3f1f4c1f7f10' WHERE id = $1`, l.guest.id)
 	l.inventory(71)
-	l.exec(`UPDATE host_hypervisor_links SET trust = 'verified', verified_by = 'proof', verified_at = NOW() WHERE host_id = $1`, l.guest.id)
+	l.exec(`UPDATE host_hypervisor_links SET trust = 'verified', verified_by = 'proof', verified_at = NOW(), proved_guest_id = guest_id WHERE host_id = $1`, l.guest.id)
 	return l
 }
 
@@ -142,8 +143,13 @@ func (l *stepLab) text(sql string, args ...any) string {
 	return *v
 }
 
-// inventory sends the node's guest list, a little later than anything before it.
 func (l *stepLab) inventory(used float64) {
+	l.t.Helper()
+	l.list(l.node, true, used)
+}
+
+// list sends a node's guest list, a little later than anything before it.
+func (l *stepLab) list(node *stepAgent, hasGuest bool, used float64) {
 	l.t.Helper()
 	l.now = l.now.Add(hypervisor.MinInventoryGap)
 	limit := int32(85)
@@ -152,8 +158,11 @@ func (l *stepLab) inventory(used float64) {
 		Capabilities: hypervisor.Capabilities{List: true, Identify: true, Snapshot: true, Delete: true}, Snapshots: hypervisor.SnapshotSettings{Allowed: true, MaxUsedPercent: &limit},
 		Guests: []hypervisor.ReportedGuest{{ExternalID: "104", Kind: "vm", Name: "db-01", State: "running", HardwareUUID: &id, MACs: []string{"bc:24:11:aa:bb:cc"},
 			Snapshot: &hypervisor.GuestSnapshot{Supported: true, Storage: []hypervisor.Storage{{Name: "thin", Type: "lvmthin", UsedPercent: &used}}}}}}
+	if !hasGuest {
+		inv.Guests = nil
+	}
 	links := store.NewHypervisorsStore(l.d)
-	if _, err := links.SaveInventory(l.ctx, l.node.id, inv, l.now); err != nil {
+	if _, err := links.SaveInventory(l.ctx, node.id, inv, l.now); err != nil {
 		l.t.Fatal(err)
 	}
 	if err := links.Match(l.ctx, l.now, nil); err != nil {
@@ -620,13 +629,15 @@ func TestRunStepsSecondRun(t *testing.T) {
 			l.tick(time.Second)
 			l.ok(l.job("check"), map[string]any{"ready": true})
 			l.tick(time.Second)
+			l.noPatch()
 			if first == "completed" {
-				l.noPatch()
 				l.ok(l.job("snapshot_delete"), map[string]any{"deleted": true})
 				l.tick(time.Second)
 				l.created(l.job("snapshot_create"))
-				l.tick(time.Second)
+			} else {
+				l.ok(l.job("snapshot_status"), map[string]any{"state": "ready", "taken_at": l.now})
 			}
+			l.tick(time.Second)
 			l.patched(b)
 			if n := l.text(`SELECT count(*)::text FROM guest_snapshots WHERE state = 'present'`); n != "1" {
 				t.Errorf("%s snapshots present", n)
@@ -984,5 +995,312 @@ func TestRunStepsWindowClosesWhileTheSnapshotIsUnknown(t *testing.T) {
 			t.Errorf("code = %q", c)
 		}
 		l.ok(l.job("snapshot_delete"), map[string]any{"deleted": true})
+	}
+}
+
+// secondNode connects another node of the same cluster. It has no guest yet.
+func (l *stepLab) secondNode() *stepAgent {
+	l.t.Helper()
+	b := l.host("pve2")
+	l.connect(b, hypervisor.CapabilityGuestJobs)
+	l.list(b, false, 71)
+	return b
+}
+
+// migrate moves the guest to another node, which is l.node from then on.
+func (l *stepLab) migrate(to *stepAgent) (from *stepAgent) {
+	l.t.Helper()
+	from = l.node
+	l.list(from, false, 71)
+	l.list(to, true, 71)
+	l.node = to
+	return from
+}
+
+func (l *stepLab) idle(a *stepAgent) {
+	l.t.Helper()
+	if m := a.next(); m != nil {
+		l.t.Fatalf("the other node got %v", m)
+	}
+}
+
+func (l *stepLab) code(runID string) string {
+	l.t.Helper()
+	return l.text(`SELECT code FROM patch_run_steps WHERE patch_run_id = $1 AND status IN ('failed', 'warned') ORDER BY ordinal LIMIT 1`, runID)
+}
+
+func (l *stepLab) refuse(job map[string]any, code string) {
+	l.t.Helper()
+	if err := l.answer(job, "failed", nil, code); err != nil {
+		l.t.Fatal(err)
+	}
+}
+
+func TestRunStepsProveTheGuestAgainAfterAMove(t *testing.T) {
+	for name, before := range map[string]func(l *stepLab){
+		"after the proof": func(l *stepLab) { l.prove() },
+		"after the check": func(l *stepLab) {
+			l.prove()
+			l.tick(time.Second)
+			l.ok(l.job("check"), map[string]any{"ready": true})
+		},
+		"while the proof is read": func(l *stepLab) {
+			l.tick(0)
+			l.guest.next()
+			l.refuse(l.job("read_proof"), hypervisor.GuestGone)
+			l.tick(time.Minute)
+			l.quiet()
+		},
+		"before the snapshot is made": func(l *stepLab) {
+			l.refuse(l.toCreate(), hypervisor.GuestGone)
+			l.tick(time.Minute)
+			l.quiet()
+		},
+		"while the snapshot waits for its turn": func(l *stepLab) {
+			l.prove()
+			l.tick(time.Second)
+			l.ok(l.job("check"), map[string]any{"ready": true})
+			l.node.stop()
+			l.tick(time.Second)
+			l.noPatch()
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			l := newStepLab(t)
+			b := l.secondNode()
+			id := l.run(l.guest.id, continueAction)
+			before(l)
+			a := l.migrate(b)
+			l.tick(time.Second)
+			p := l.guest.next()
+			if p == nil || p["type"] != "guest_proof" {
+				t.Fatalf("guest got %v, want a new proof", p)
+			}
+			l.ok(l.job("read_proof"), map[string]any{"proof": p["proof"]})
+			l.tick(time.Second)
+			l.ok(l.job("check"), map[string]any{"ready": true})
+			l.tick(time.Second)
+			l.created(l.job("snapshot_create"))
+			l.tick(time.Second)
+			l.patched(id)
+			l.idle(a)
+			if got := l.text(`SELECT string_agg(st.status, ',' ORDER BY ordinal) FROM patch_run_steps st WHERE patch_run_id = $1`, id); got != "succeeded,succeeded,pending" {
+				t.Errorf("steps = %s", got)
+			}
+			if got := l.text(`SELECT string_agg(node_name, ',') FROM guest_snapshots WHERE state = 'present'`); got != "pve2" {
+				t.Errorf("snapshots on %s", got)
+			}
+		})
+	}
+}
+
+func TestRunStepsGuestThatLeftItsNodeIsNotPatched(t *testing.T) {
+	l := newStepLab(t)
+	id := l.run(l.guest.id, blockAction)
+	l.refuse(l.toCreate(), hypervisor.GuestGone)
+	l.tick(time.Second)
+	l.tick(19 * time.Minute)
+	l.quiet()
+	l.want(id, "running", "pre", "succeeded,running,pending", "failed")
+	l.tick(2 * time.Minute)
+	l.quiet()
+	l.want(id, "failed", "pre", "succeeded,failed,skipped", "failed")
+	if c := l.code(id); c != hypervisor.GuestGone {
+		t.Errorf("code = %q", c)
+	}
+	l.noNames(id)
+}
+
+func TestRunStepsGuestThatKeepsMovingIsNotPatched(t *testing.T) {
+	l := newStepLab(t)
+	other := l.secondNode()
+	id := l.run(l.guest.id, blockAction)
+	for range 6 {
+		l.prove()
+		other = l.migrate(other)
+		l.tick(5 * time.Minute)
+		if l.text(`SELECT status FROM patch_runs WHERE id = $1`, id) != "running" {
+			break
+		}
+		if p := l.guest.next(); p != nil {
+			l.node.next()
+			l.exec(`UPDATE guest_jobs SET status = 'queued', sent_at = NULL, deadline_at = $1 WHERE status = 'sent'`, l.now.Add(time.Minute))
+		}
+	}
+	l.noPatch()
+	l.want(id, "failed", "pre", "failed,skipped,skipped", "-")
+}
+
+func TestRunStepsACopiedNodeFailsTheProof(t *testing.T) {
+	for _, action := range []string{blockAction, continueAction} {
+		t.Run(strings.Split(action, `"`)[11], func(t *testing.T) {
+			l := newStepLab(t)
+			l.migrate(l.secondNode())
+			if s := l.text(`SELECT trust FROM host_hypervisor_links`); s != "verified" {
+				t.Fatalf("link is %s after the move", s)
+			}
+			id := l.run(l.guest.id, action)
+			l.tick(0)
+			l.guest.next()
+			l.refuse(l.job("read_proof"), hypervisor.ProofFailed)
+			l.tick(time.Second)
+			if s := l.text(`SELECT trust || ' ' || COALESCE(verified_by, '-') FROM host_hypervisor_links`); s != "linked -" {
+				t.Errorf("link is %q", s)
+			}
+			if n := l.text(`SELECT count(*)::text FROM audit_logs WHERE event = $1 AND details::jsonb->>'code' = 'proof_failed'`, store.AuditHypervisorLinkProblem); n != "1" {
+				t.Errorf("%s lost links audited", n)
+			}
+			if c := l.code(id); c != hypervisor.ProofFailed {
+				t.Errorf("code = %q", c)
+			}
+			if action == blockAction {
+				l.quiet()
+				return
+			}
+			l.patched(id)
+			if d := l.text(`SELECT detail FROM patch_run_steps WHERE patch_run_id = $1 AND status = 'warned'`, id); !strings.Contains(d, "could not confirm that guest 104 is db-01") {
+				t.Errorf("warning = %q", d)
+			}
+		})
+	}
+}
+
+func TestRunStepsAFailedProofWithoutAMoveKeepsTheTrust(t *testing.T) {
+	l := newStepLab(t)
+	l.run(l.guest.id, blockAction)
+	l.tick(0)
+	l.guest.next()
+	l.refuse(l.job("read_proof"), hypervisor.ProofFailed)
+	if s := l.text(`SELECT trust FROM host_hypervisor_links`); s != "verified" {
+		t.Errorf("link is %s", s)
+	}
+}
+
+// patchedOnce is a run that ended, with its snapshot still there.
+func (l *stepLab) patchedOnce(status string) string {
+	l.t.Helper()
+	id := l.run(l.guest.id, blockAction)
+	l.created(l.toCreate())
+	l.tick(time.Second)
+	l.patched(id)
+	l.finish(id, status)
+	l.tick(time.Second)
+	return id
+}
+
+func TestRunStepsSnapshotMovesWithItsGuest(t *testing.T) {
+	l := newStepLab(t)
+	b := l.secondNode()
+	id := l.patchedOnce("completed")
+	a := l.migrate(b)
+	l.inventoryLater(3*24*time.Hour + time.Minute)
+	p := l.guest.next()
+	if p == nil || p["type"] != "guest_proof" {
+		t.Fatalf("guest got %v, want a proof before the removal", p)
+	}
+	l.ok(l.job("read_proof"), map[string]any{"proof": p["proof"]})
+	l.tick(time.Second)
+	del := l.job("snapshot_delete")
+	if s := del["snapshot"].(map[string]any); s["run_id"] != id || s["taken_at"] == nil || s["ref"] != s["name"] {
+		t.Errorf("delete job = %v", s)
+	}
+	l.ok(del, map[string]any{"deleted": true})
+	l.want(id, "completed", "post", "succeeded,succeeded,succeeded", "deleted")
+	l.idle(a)
+}
+
+func TestRunStepsSnapshotStaysOpenWithoutAProofOnTheNewNode(t *testing.T) {
+	l := newStepLab(t)
+	b := l.secondNode()
+	l.patchedOnce("completed")
+	a := l.migrate(b)
+	l.inventoryLater(3*24*time.Hour + time.Minute)
+	l.guest.next()
+	l.refuse(l.job("read_proof"), hypervisor.ProofFailed)
+	state := func() string {
+		return l.text(`SELECT state || ' ' || node_name || ' ' || COALESCE(last_code, '-') || ' ' || attempts FROM guest_snapshots`)
+	}
+	if s := state(); s != "present pve1 proof_failed 1" {
+		t.Errorf("after the failed proof: %s", s)
+	}
+	l.inventoryLater(6 * time.Minute)
+	l.idle(b)
+	l.node = a
+	l.refuse(l.job("snapshot_delete"), hypervisor.GuestNotHere)
+	if s := state(); s != "present pve1 guest_not_here 2" {
+		t.Errorf("after the old node answered: %s", s)
+	}
+	if o, err := store.NewGuestSnapshotsStore(l.d).OverdueSnapshots(l.ctx, l.now.Add(24*time.Hour)); err != nil || len(o) != 1 {
+		t.Errorf("%d overdue after a day (%v)", len(o), err)
+	}
+	if n := l.text(`SELECT count(*)::text FROM audit_logs WHERE event = $1`, store.AuditGuestSnapshotDeleted); n != "0" {
+		t.Errorf("%s removals audited", n)
+	}
+}
+
+func TestRunStepsUnknownSnapshotIsAskedForOnTheNewNode(t *testing.T) {
+	l := newStepLab(t)
+	b := l.secondNode()
+	id := l.run(l.guest.id, continueAction)
+	l.toCreate()
+	l.tick(12 * time.Minute)
+	l.refuse(l.job("snapshot_status"), hypervisor.GuestNotHere)
+	a := l.migrate(b)
+	l.tick(time.Minute)
+	p := l.guest.next()
+	if p == nil || p["type"] != "guest_proof" {
+		t.Fatalf("guest got %v, want a proof", p)
+	}
+	l.ok(l.job("read_proof"), map[string]any{"proof": p["proof"]})
+	l.tick(time.Second)
+	l.ok(l.job("snapshot_status"), map[string]any{"state": "ready", "taken_at": l.now})
+	l.tick(time.Second)
+	l.patched(id)
+	l.idle(a)
+	if s := l.text(`SELECT state || ' ' || node_name FROM guest_snapshots`); s != "present pve2" {
+		t.Errorf("snapshot is %s", s)
+	}
+}
+
+func TestRunStepsReuseNeedsTheSnapshotToBeThere(t *testing.T) {
+	for state, want := range map[string]string{"ready": "", "absent": "", "creating": hypervisor.GuestLocked, "failed": hypervisor.SnapshotFailed} {
+		for _, moves := range []bool{false, true} {
+			t.Run(fmt.Sprint(state, " moved ", moves), func(t *testing.T) {
+				l := newStepLab(t)
+				b := l.secondNode()
+				first := l.patchedOnce("failed")
+				if moves {
+					l.migrate(b)
+				}
+				id := l.run(l.guest.id, blockAction)
+				l.prove()
+				l.tick(time.Second)
+				l.ok(l.job("check"), map[string]any{"ready": true})
+				l.tick(time.Second)
+				l.noPatch()
+				status := l.job("snapshot_status")
+				if status["snapshot"].(map[string]any)["run_id"] != first {
+					t.Errorf("asked about %v", status["snapshot"])
+				}
+				l.ok(status, map[string]any{"state": state, "taken_at": l.now})
+				l.tick(time.Second)
+				if want != "" {
+					l.quiet()
+					if c := l.code(id); c != want {
+						t.Errorf("code = %q, want %q", c, want)
+					}
+					return
+				}
+				if state == "absent" {
+					l.noPatch()
+					l.created(l.job("snapshot_create"))
+					l.tick(time.Second)
+				}
+				l.patched(id)
+				if got := l.text(`SELECT string_agg(state, ',' ORDER BY created_at) FROM guest_snapshots`); got != map[string]string{"ready": "present", "absent": "missing,present"}[state] {
+					t.Errorf("snapshots are %s", got)
+				}
+			})
+		}
 	}
 }

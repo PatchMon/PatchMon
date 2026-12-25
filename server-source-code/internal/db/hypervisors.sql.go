@@ -216,7 +216,7 @@ func (q *Queries) GetHypervisorGuests(ctx context.Context, ids []string) ([]GetH
 }
 
 const getHypervisorLink = `-- name: GetHypervisorLink :one
-SELECT host_id, guest_id, method, trust, verified_by, verified_by_user_id, verified_at, pinned_cluster_key, pinned_external_id, pinned_uuid, pinned_uid, unlinked, problem, created_at, updated_at FROM host_hypervisor_links WHERE host_id = $1
+SELECT host_id, guest_id, method, trust, verified_by, verified_by_user_id, verified_at, pinned_cluster_key, pinned_external_id, pinned_uuid, pinned_uid, unlinked, problem, created_at, updated_at, proved_guest_id FROM host_hypervisor_links WHERE host_id = $1
 `
 
 func (q *Queries) GetHypervisorLink(ctx context.Context, hostID string) (HostHypervisorLink, error) {
@@ -238,12 +238,13 @@ func (q *Queries) GetHypervisorLink(ctx context.Context, hostID string) (HostHyp
 		&i.Problem,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.ProvedGuestID,
 	)
 	return i, err
 }
 
 const getHypervisorLinkByGuest = `-- name: GetHypervisorLinkByGuest :one
-SELECT host_id, guest_id, method, trust, verified_by, verified_by_user_id, verified_at, pinned_cluster_key, pinned_external_id, pinned_uuid, pinned_uid, unlinked, problem, created_at, updated_at FROM host_hypervisor_links WHERE guest_id = $1
+SELECT host_id, guest_id, method, trust, verified_by, verified_by_user_id, verified_at, pinned_cluster_key, pinned_external_id, pinned_uuid, pinned_uid, unlinked, problem, created_at, updated_at, proved_guest_id FROM host_hypervisor_links WHERE guest_id = $1
 `
 
 func (q *Queries) GetHypervisorLinkByGuest(ctx context.Context, guestID *string) (HostHypervisorLink, error) {
@@ -265,6 +266,7 @@ func (q *Queries) GetHypervisorLinkByGuest(ctx context.Context, guestID *string)
 		&i.Problem,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.ProvedGuestID,
 	)
 	return i, err
 }
@@ -713,7 +715,7 @@ func (q *Queries) ListHypervisorFilterOptions(ctx context.Context) ([]ListHyperv
 }
 
 const listHypervisorLinks = `-- name: ListHypervisorLinks :many
-SELECT host_id, guest_id, method, trust, verified_by, verified_by_user_id, verified_at, pinned_cluster_key, pinned_external_id, pinned_uuid, pinned_uid, unlinked, problem, created_at, updated_at FROM host_hypervisor_links ORDER BY host_id
+SELECT host_id, guest_id, method, trust, verified_by, verified_by_user_id, verified_at, pinned_cluster_key, pinned_external_id, pinned_uuid, pinned_uid, unlinked, problem, created_at, updated_at, proved_guest_id FROM host_hypervisor_links ORDER BY host_id
 `
 
 func (q *Queries) ListHypervisorLinks(ctx context.Context) ([]HostHypervisorLink, error) {
@@ -741,6 +743,7 @@ func (q *Queries) ListHypervisorLinks(ctx context.Context) ([]HostHypervisorLink
 			&i.Problem,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.ProvedGuestID,
 		); err != nil {
 			return nil, err
 		}
@@ -753,7 +756,7 @@ func (q *Queries) ListHypervisorLinks(ctx context.Context) ([]HostHypervisorLink
 }
 
 const listLinksOfGuests = `-- name: ListLinksOfGuests :many
-SELECT l.host_id, l.guest_id, l.method, l.trust, l.verified_by, l.verified_by_user_id, l.verified_at, l.pinned_cluster_key, l.pinned_external_id, l.pinned_uuid, l.pinned_uid, l.unlinked, l.problem, l.created_at, l.updated_at FROM host_hypervisor_links l
+SELECT l.host_id, l.guest_id, l.method, l.trust, l.verified_by, l.verified_by_user_id, l.verified_at, l.pinned_cluster_key, l.pinned_external_id, l.pinned_uuid, l.pinned_uid, l.unlinked, l.problem, l.created_at, l.updated_at, l.proved_guest_id FROM host_hypervisor_links l
 JOIN hypervisor_guests g ON g.id = l.guest_id
 WHERE g.node_host_id = $1 AND g.external_id = ANY($2::text[])
 ORDER BY l.host_id
@@ -789,6 +792,7 @@ func (q *Queries) ListLinksOfGuests(ctx context.Context, arg ListLinksOfGuestsPa
 			&i.Problem,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.ProvedGuestID,
 		); err != nil {
 			return nil, err
 		}

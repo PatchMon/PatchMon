@@ -7,6 +7,7 @@ CREATE TABLE IF NOT EXISTS guest_jobs (
     proof TEXT,
     patch_run_id TEXT REFERENCES patch_runs(id) ON DELETE CASCADE,
     snapshot_id TEXT,
+    guest_id TEXT,
     requested_by_user_id TEXT,
     status TEXT NOT NULL DEFAULT 'queued' CHECK (status IN ('queued', 'sent', 'started', 'succeeded', 'failed', 'timed_out')),
     code TEXT,
@@ -75,6 +76,8 @@ CREATE TABLE IF NOT EXISTS patch_run_steps (
 );
 
 CREATE INDEX IF NOT EXISTS patch_run_steps_open ON patch_run_steps (patch_run_id) WHERE status IN ('pending', 'running');
+
+ALTER TABLE host_hypervisor_links ADD COLUMN IF NOT EXISTS proved_guest_id TEXT;
 
 ALTER TABLE patch_runs ADD COLUMN IF NOT EXISTS actions JSONB;
 ALTER TABLE patch_runs ADD COLUMN IF NOT EXISTS phase TEXT CHECK (phase IN ('pre', 'patch', 'post'));
