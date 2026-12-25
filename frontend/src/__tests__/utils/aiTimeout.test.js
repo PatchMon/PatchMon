@@ -12,4 +12,10 @@ describe("AI calls", () => {
 		call();
 		expect(post.mock.calls[0][2].timeout).toBeGreaterThan(55 * 1000);
 	});
+
+	it("testConnection sends no body, so the server sees the user leave", () => {
+		const post = vi.spyOn(api, "post").mockResolvedValue({ data: {} });
+		aiAPI.testConnection();
+		expect(post.mock.calls[0][1]).toBeUndefined();
+	});
 });

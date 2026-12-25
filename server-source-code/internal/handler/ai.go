@@ -129,8 +129,8 @@ func (h *AIHandler) UpdateSettings(w http.ResponseWriter, r *http.Request) {
 		if req.AiModel != nil {
 			s.AiModel = strOrNil(*req.AiModel)
 		}
-		if req.AiAPIKey != nil && *req.AiAPIKey != "" {
-			encrypted, err := encryptSecret(h.enc, "ai_api_key", *req.AiAPIKey)
+		if req.AiAPIKey != nil && strings.TrimSpace(*req.AiAPIKey) != "" {
+			encrypted, err := encryptSecret(h.enc, "ai_api_key", strings.TrimSpace(*req.AiAPIKey))
 			if err != nil {
 				return err
 			}

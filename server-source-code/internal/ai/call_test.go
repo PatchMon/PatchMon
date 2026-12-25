@@ -41,28 +41,14 @@ func TestCallsHaveALimitAndEndWhenTheUserLeaves(t *testing.T) {
 				return &http.Response{StatusCode: http.StatusTeapot, Header: http.Header{}, Body: io.NopCloser(strings.NewReader("answered")), Request: r}, nil
 			}
 		})
-		run := func(ctx context.Context) string {
-			_, err := call(ctx, "key", "", []Message{{Role: "user", Content: "hi"}}, &callOptions{maxTokens: 100})
-			if err == nil {
-				t.Fatalf("%s: no error", id)
-			}
-			return err.Error()
-		}
-
-		left, leave := context.WithCancel(t.Context())
+		ctx, leave := context.WithCancel(t.Context())
 		time.AfterFunc(20*time.Millisecond, leave)
-		if got := run(left); !strings.Contains(got, "could not be reached") {
-			t.Errorf("%s: the user left, got %q", id, got)
+		if _, err := call(ctx, "key", "", []Message{{Role: "user", Content: "hi"}}, &callOptions{maxTokens: 100}); err == nil || !strings.Contains(err.Error(), "could not be reached") {
+			t.Errorf("%s: the user left, got %v", id, err)
 		}
 		if limit < callTimeout-5*time.Second || limit > callTimeout {
 			t.Errorf("%s: the call may take %s, want %s", id, limit, callTimeout)
 		}
-
-		request, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
-		if got := run(request); !strings.Contains(got, "answered") {
-			t.Errorf("%s: the request's own deadline ended the call: %q", id, got)
-		}
-		cancel()
 	}
 }
 

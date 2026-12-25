@@ -820,7 +820,8 @@ export const aiAPI = {
 	getProviders: () => api.get("/ai/providers"),
 	getSettings: () => api.get("/ai/settings"), // Admin only
 	updateSettings: (data) => api.put("/ai/settings", data),
-	testConnection: () => api.post("/ai/test", {}, { timeout: AI_TIMEOUT_MS }),
+	testConnection: () =>
+		api.post("/ai/test", undefined, { timeout: AI_TIMEOUT_MS }),
 	assist: (data) => api.post("/ai/assist", data, { timeout: AI_TIMEOUT_MS }),
 	complete: (data) => api.post("/ai/complete", data),
 };

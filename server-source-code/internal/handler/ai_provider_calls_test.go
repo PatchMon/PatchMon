@@ -29,7 +29,7 @@ func TestAIErrorsShowAShortReason(t *testing.T) {
 	const key = "AIzaFAKE-0123456789_abcdef"
 	d := pgtest.OpenEmpty(t)
 	enc := testEncryption(t)
-	sealed, err := enc.Encrypt(key)
+	sealed, err := enc.Encrypt(" " + key + "\n")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -71,6 +71,9 @@ func TestAIErrorsShowAShortReason(t *testing.T) {
 				return &http.Response{StatusCode: http.StatusUnauthorized, Header: http.Header{}, Request: r,
 					Body: io.NopCloser(strings.NewReader("Incorrect key " + key + " " + strings.Repeat("é", 2000)))}, nil
 			}, name + " API error: 401 - Incorrect key [key] é", ""},
+			"not the provider": {func(r *http.Request) (*http.Response, error) {
+				return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Request: r, Body: io.NopCloser(strings.NewReader("<html>Sign in</html>"))}, nil
+			}, name + " sent an answer that PatchMon could not read. The server log has the details", "invalid character"},
 		} {
 			for route, rt := range routes {
 				label := provider + ", " + what + ", " + route
@@ -79,8 +82,8 @@ func TestAIErrorsShowAShortReason(t *testing.T) {
 					if strings.Contains(r.URL.String(), key) || r.URL.RawQuery != "" {
 						t.Errorf("%s: the URL is %s", label, r.URL)
 					}
-					if !strings.Contains(r.Header.Get("Authorization")+r.Header.Get("X-Api-Key")+r.Header.Get("X-Goog-Api-Key"), key) {
-						t.Errorf("%s: no header holds the key", label)
+					if h := r.Header.Get("Authorization") + r.Header.Get("X-Api-Key") + r.Header.Get("X-Goog-Api-Key"); strings.TrimPrefix(h, "Bearer ") != key {
+						t.Errorf("%s: the key's header is %q", label, h)
 					}
 					return c.answer(r)
 				})
@@ -106,6 +109,23 @@ func TestAIErrorsShowAShortReason(t *testing.T) {
 					t.Errorf("%s: the log says %.300q", label, l)
 				}
 			}
+		}
+	}
+}
+
+func TestAIKeyIsSavedWithoutSpaces(t *testing.T) {
+	enc := testEncryption(t)
+	settings := store.NewSettingsStore(pgtest.OpenEmpty(t))
+	h := NewAIHandler(settings, ai.NewService(enc), enc, &hostctx.RedisResolver{})
+	for _, sent := range []string{`" the-key\n"`, `"  "`} {
+		rec := httptest.NewRecorder()
+		h.UpdateSettings(rec, httptest.NewRequest(http.MethodPut, "/ai/settings", strings.NewReader(`{"ai_api_key":`+sent+`}`)))
+		s, err := settings.GetFirst(t.Context())
+		if err != nil || rec.Code != http.StatusOK || s.AiAPIKey == nil {
+			t.Fatalf("%s: %d %s, %v", sent, rec.Code, rec.Body, err)
+		}
+		if got, err := enc.Decrypt(*s.AiAPIKey); err != nil || got != "the-key" {
+			t.Errorf("after %s the key is %q, %v", sent, got, err)
 		}
 	}
 }
