@@ -74,13 +74,16 @@ func TestGuestSnapshotsMigrationUpDownUp(t *testing.T) {
 		if n := count(`SELECT count(*) FROM alert_config WHERE alert_type IN ('guest_snapshot_overdue', 'guest_storage_high') AND default_severity = 'warning'`); n != 2 {
 			t.Errorf("%d alert types", n)
 		}
+		if n := count(`SELECT count(*) FROM alert_config WHERE alert_type = 'guest_snapshot_stuck' AND default_severity = 'critical'`); n != 1 {
+			t.Errorf("%d critical alert types", n)
+		}
 		exec(fmt.Sprintf(job, "1", "create"))
 		if _, err := conn.Exec(ctx, fmt.Sprintf(job, "2", "delete")); err == nil {
 			t.Error("a node can make and remove snapshots at once")
 		}
 		migrateTo(t, pmmigrate.Open, dbURL, 127)
 		if n := count(`SELECT (SELECT count(*) FROM pg_class WHERE relname LIKE 'guest_%' OR relname LIKE 'patch_run_steps%')
-			+ (SELECT count(*) FROM alert_config WHERE alert_type LIKE 'guest_%') + (SELECT count(*) FROM information_schema.columns WHERE table_name = 'patch_runs' AND column_name IN ('actions', 'phase'))`); n != 0 {
+			+ (SELECT count(*) FROM alert_config WHERE alert_type LIKE 'guest_%') + (SELECT count(*) FROM information_schema.columns WHERE (table_name = 'patch_runs' AND column_name IN ('actions', 'phase')) OR column_name = 'proved_guest_id')`); n != 0 {
 			t.Errorf("%d things left after going down", n)
 		}
 	}

@@ -50,6 +50,9 @@ CREATE TABLE IF NOT EXISTS guest_snapshots (
     next_attempt_at TIMESTAMPTZ,
     last_code TEXT,
     last_error TEXT,
+    ask_at TIMESTAMPTZ,
+    stuck_code TEXT CHECK (stuck_code IN ('guest_locked', 'guest_paused')),
+    stuck_at TIMESTAMPTZ,
     created_at TIMESTAMPTZ NOT NULL
 );
 
@@ -84,12 +87,13 @@ ALTER TABLE patch_runs ADD COLUMN IF NOT EXISTS phase TEXT CHECK (phase IN ('pre
 
 INSERT INTO alert_config (id, alert_type, is_enabled, default_severity, auto_assign_enabled, notification_enabled, cleanup_resolved_only, category, created_at, updated_at)
 VALUES (gen_random_uuid()::TEXT, 'guest_snapshot_overdue', true, 'warning', false, true, true, 'patching', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
-       (gen_random_uuid()::TEXT, 'guest_storage_high', true, 'warning', false, true, true, 'patching', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+       (gen_random_uuid()::TEXT, 'guest_storage_high', true, 'warning', false, true, true, 'patching', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
+       (gen_random_uuid()::TEXT, 'guest_snapshot_stuck', true, 'critical', false, true, true, 'patching', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
 ON CONFLICT (alert_type) DO NOTHING;
 
 INSERT INTO notification_routes (id, destination_id, event_types, min_severity, host_group_ids, host_ids, match_rules, enabled, created_at, updated_at)
 SELECT gen_random_uuid()::TEXT, 'internal-alerts', jsonb_build_array(e.event_type), 'informational', '[]'::jsonb, '[]'::jsonb, NULL, true, NOW(), NOW()
-FROM (VALUES ('guest_snapshot_overdue'), ('guest_storage_high')) AS e(event_type)
+FROM (VALUES ('guest_snapshot_overdue'), ('guest_storage_high'), ('guest_snapshot_stuck')) AS e(event_type)
 WHERE EXISTS (SELECT 1 FROM notification_destinations WHERE id = 'internal-alerts')
   AND NOT EXISTS (
     SELECT 1 FROM notification_routes r

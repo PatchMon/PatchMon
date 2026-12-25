@@ -417,6 +417,28 @@ func TestSavingAPolicyWithHostsThatAreNotReady(t *testing.T) {
 	}
 }
 
+func TestEffectivePolicyActionsAreAlwaysAList(t *testing.T) {
+	f := newPoliciesFixture(t)
+	f.host("plain")
+	f.host("covered")
+	f.host("off")
+	p := f.create(`{"name":"Snap","settings":` + snapshotSettings + `}`)
+	for _, h := range []string{"covered", "off"} {
+		if rec := f.assign(p.ID, "host", h); rec.Code != http.StatusCreated {
+			t.Fatalf("assign: %d %s", rec.Code, rec.Body)
+		}
+	}
+	if rec := f.do(f.h.PutOverride, http.MethodPut, "/", `{"settings":{"version":1,"actions":[]}}`, "hostId", "off"); rec.Code != http.StatusOK {
+		t.Fatalf("override: %d %s", rec.Code, rec.Body)
+	}
+	for host, want := range map[string]string{"plain": `"actions":[]`, "off": `"actions":[]`,
+		"covered": `"actions":[{"phase":"pre","kind":"guest_snapshot","on_failure":"block","keep_days":3}]`} {
+		if rec := f.do(f.h.EffectivePolicy, http.MethodGet, "/", "", "hostId", host); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), want) {
+			t.Errorf("%s: %d %s, want %s", host, rec.Code, rec.Body, want)
+		}
+	}
+}
+
 func TestRunsFollowThePolicysSnapshotAction(t *testing.T) {
 	f := newPostPatchFixture(t)
 	f.h.WithReadiness(NewGuestReadiness(f.d, agentregistry.New())).WithPermissions(store.NewPermissionsStore(f.d))

@@ -25,6 +25,7 @@ type Querier interface {
 	AnyHypervisorData(ctx context.Context) (bool, error)
 	ApplyHostIntegrations(ctx context.Context, arg ApplyHostIntegrationsParams) error
 	ApplyVulnCveChange(ctx context.Context, arg ApplyVulnCveChangeParams) error
+	AskAboutStuckSnapshotAgain(ctx context.Context, arg AskAboutStuckSnapshotAgainParams) error
 	AskSnapshotAgain(ctx context.Context, arg AskSnapshotAgainParams) (int64, error)
 	// Bulk insert N host_packages rows in a single statement. Replaces the legacy
 	// InsertHostPackage and InsertHostPackageWithWUA per-row inserts — one path
@@ -159,6 +160,7 @@ type Querier interface {
 	ClearLicenseStateAtRevision(ctx context.Context, expectedRevision int64) (int64, error)
 	ClearRunOptionsIgnored(ctx context.Context, id string) error
 	ClearScheduledAt(ctx context.Context, id string) error
+	ClearSnapshotStuck(ctx context.Context, id string) error
 	ClearUserOidcLinkAllowRelink(ctx context.Context, arg ClearUserOidcLinkAllowRelinkParams) (pgtype.Timestamp, error)
 	ClearUserOidcRelinkAllowance(ctx context.Context, id string) error
 	ClearUserPortalLinkAllowRelink(ctx context.Context, arg ClearUserPortalLinkAllowRelinkParams) (pgtype.Timestamp, error)
@@ -672,6 +674,7 @@ type Querier interface {
 	GetSnapshotCreateJob(ctx context.Context, snapshotID string) (GuestJob, error)
 	GetSourceReposByPackageIDs(ctx context.Context, arg GetSourceReposByPackageIDsParams) ([]GetSourceReposByPackageIDsRow, error)
 	GetStaleContainerCountsByImageIDs(ctx context.Context, dollar_1 []string) ([]GetStaleContainerCountsByImageIDsRow, error)
+	GetStuckSnapshotOfHost(ctx context.Context, hostID *string) (GuestSnapshot, error)
 	GetSystemStatisticsDaily(ctx context.Context, arg GetSystemStatisticsDailyParams) ([]GetSystemStatisticsDailyRow, error)
 	GetSystemStatsForInsert(ctx context.Context) (GetSystemStatsForInsertRow, error)
 	GetTopFailingRulesFromScans(ctx context.Context, dollar_1 []string) ([]GetTopFailingRulesFromScansRow, error)
@@ -965,9 +968,11 @@ type Querier interface {
 	ListScheduledReportsDue(ctx context.Context, nextRunAt pgtype.Timestamp) ([]ScheduledReport, error)
 	ListSelectedHostUpdates(ctx context.Context, arg ListSelectedHostUpdatesParams) ([]ListSelectedHostUpdatesRow, error)
 	ListSessionsByUserID(ctx context.Context, userID string) ([]UserSession, error)
+	ListSnapshotsToAskAbout(ctx context.Context, now pgtype.Timestamptz) ([]GuestSnapshot, error)
 	ListSnapshotsToDelete(ctx context.Context, now pgtype.Timestamptz) ([]GuestSnapshot, error)
 	ListStalledComplianceScans(ctx context.Context, startedAt pgtype.Timestamp) ([]ListStalledComplianceScansRow, error)
 	ListStalledComplianceScansWithDetails(ctx context.Context, startedAt pgtype.Timestamp) ([]ListStalledComplianceScansWithDetailsRow, error)
+	ListStuckSnapshots(ctx context.Context) ([]GuestSnapshot, error)
 	ListSystemStatisticsByDateRange(ctx context.Context, arg ListSystemStatisticsByDateRangeParams) ([]SystemStatistic, error)
 	ListTrustedDevicesForUser(ctx context.Context, userID string) ([]UserTrustedDevice, error)
 	ListUnacknowledgedPolicyUpgradeNotes(ctx context.Context, perKind int32) ([]ListUnacknowledgedPolicyUpgradeNotesRow, error)
@@ -1057,6 +1062,7 @@ type Querier interface {
 	MarkSnapshotFailed(ctx context.Context, arg MarkSnapshotFailedParams) (int64, error)
 	MarkSnapshotMissing(ctx context.Context, arg MarkSnapshotMissingParams) (int64, error)
 	MarkSnapshotPresent(ctx context.Context, arg MarkSnapshotPresentParams) (int64, error)
+	MarkSnapshotStuck(ctx context.Context, arg MarkSnapshotStuckParams) (int64, error)
 	// Keyed on when the run became due, not updated_at: the offline-agent retry bumps updated_at every 5 minutes.
 	// A batch run held by max_concurrent is not stalled while a sibling is under way or finished recently,
 	// but only until it is older than batch_due_before, so a run for a host that never comes back still ends.
@@ -1207,7 +1213,8 @@ type Querier interface {
 	SnapshotIsInUse(ctx context.Context, snapshotID string) (bool, error)
 	SoakRollout(ctx context.Context, arg SoakRolloutParams) (int64, error)
 	StartGuestJob(ctx context.Context, arg StartGuestJobParams) (int64, error)
-	// The conditions are the guard: no patch while a step is open or a snapshot of the host is being made, removed or unknown.
+	// The conditions are the guard: no patch while a step is open, a snapshot of the host is being made, removed or unknown, or
+	// the guest may be locked or paused by one.
 	StartPatchPhase(ctx context.Context, id string) (int64, error)
 	StartPatchRunActions(ctx context.Context, id string) (int64, error)
 	StartPatchRunStep(ctx context.Context, arg StartPatchRunStepParams) (int64, error)

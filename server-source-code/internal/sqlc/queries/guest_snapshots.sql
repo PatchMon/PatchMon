@@ -109,12 +109,37 @@ WHERE id = sqlc.arg('id') AND state = 'present';
 -- name: ClaimSnapshotDelete :execrows
 UPDATE guest_snapshots SET state = 'deleting', next_attempt_at = NULL WHERE id = $1 AND state = 'present';
 
+-- name: MarkSnapshotStuck :execrows
+UPDATE guest_snapshots SET stuck_code = sqlc.arg('code'), stuck_at = COALESCE(stuck_at, sqlc.arg('now')::timestamptz),
+    next_attempt_at = CASE state WHEN 'creating' THEN sqlc.arg('ask_at')::timestamptz ELSE next_attempt_at END,
+    ask_at = CASE state WHEN 'present' THEN sqlc.arg('ask_at')::timestamptz END
+WHERE id = sqlc.arg('id') AND state IN ('creating', 'present');
+
+-- name: ClearSnapshotStuck :exec
+UPDATE guest_snapshots SET stuck_code = NULL, stuck_at = NULL, ask_at = NULL WHERE id = $1;
+
+-- name: AskAboutStuckSnapshotAgain :exec
+UPDATE guest_snapshots SET ask_at = CASE WHEN stuck_code IS NOT NULL THEN sqlc.arg('at')::timestamptz END WHERE id = sqlc.arg('id') AND state = 'present';
+
+-- name: ListSnapshotsToAskAbout :many
+SELECT s.* FROM guest_snapshots s
+WHERE s.state = 'present' AND s.ask_at <= sqlc.arg('now')::timestamptz AND s.node_host_id IS NOT NULL
+  AND NOT EXISTS (SELECT 1 FROM guest_jobs j WHERE j.snapshot_id = s.id AND j.status IN ('queued', 'sent', 'started'))
+ORDER BY s.ask_at, s.id LIMIT 500;
+
+-- name: ListStuckSnapshots :many
+SELECT * FROM guest_snapshots WHERE stuck_code IS NOT NULL AND node_host_id IS NOT NULL AND state IN ('creating', 'present', 'deleting') ORDER BY stuck_at, id LIMIT 500;
+
+-- name: GetStuckSnapshotOfHost :one
+SELECT * FROM guest_snapshots WHERE host_id = $1 AND stuck_code IS NOT NULL AND node_host_id IS NOT NULL AND state IN ('creating', 'present', 'deleting') ORDER BY stuck_at, id LIMIT 1;
+
 -- name: MarkSnapshotDeleted :execrows
 UPDATE guest_snapshots SET state = sqlc.arg('state'), deleted_at = sqlc.arg('now')::timestamptz, next_attempt_at = NULL, last_code = NULL, last_error = NULL
 WHERE id = sqlc.arg('id') AND state = 'deleting';
 
 -- name: ReturnSnapshotDelete :execrows
-UPDATE guest_snapshots SET state = 'present', attempts = attempts + sqlc.arg('failures')::int, next_attempt_at = sqlc.arg('at')::timestamptz, last_code = sqlc.narg('code'), last_error = sqlc.narg('error')
+UPDATE guest_snapshots SET state = 'present', attempts = attempts + sqlc.arg('failures')::int, next_attempt_at = sqlc.arg('at')::timestamptz, last_code = sqlc.narg('code'), last_error = sqlc.narg('error'),
+    ask_at = sqlc.narg('ask_at')::timestamptz
 WHERE id = sqlc.arg('id') AND state = 'deleting';
 
 -- name: SetSnapshotDeleteAfter :execrows
@@ -140,7 +165,7 @@ ORDER BY s.created_at, s.id LIMIT 500;
 -- name: ListSnapshotsToDelete :many
 SELECT s.* FROM guest_snapshots s
 WHERE s.state = 'present' AND s.delete_after <= sqlc.arg('now')::timestamptz AND (s.next_attempt_at IS NULL OR s.next_attempt_at <= sqlc.arg('now')::timestamptz)
-  AND s.node_host_id IS NOT NULL
+  AND s.node_host_id IS NOT NULL AND s.ask_at IS NULL AND s.stuck_code IS NULL
   AND NOT EXISTS (SELECT 1 FROM guest_jobs j WHERE j.snapshot_id = s.id AND j.status IN ('queued', 'sent', 'started'))
   AND NOT EXISTS (SELECT 1 FROM patch_run_steps st JOIN patch_runs pr ON pr.id = st.patch_run_id
       WHERE st.snapshot_id = s.id AND pr.status = 'running' AND pr.phase IN ('pre', 'patch'))
@@ -204,14 +229,16 @@ WHERE pr.id = $1 FOR UPDATE OF pr;
 -- name: StartPatchRunActions :execrows
 UPDATE patch_runs SET phase = 'pre' WHERE id = $1 AND status = 'running' AND actions IS NOT NULL AND phase IS NULL;
 
--- The conditions are the guard: no patch while a step is open or a snapshot of the host is being made, removed or unknown.
+-- The conditions are the guard: no patch while a step is open, a snapshot of the host is being made, removed or unknown, or
+-- the guest may be locked or paused by one.
 -- name: StartPatchPhase :execrows
 UPDATE patch_runs SET phase = 'patch', updated_at = NOW()
 WHERE patch_runs.id = $1 AND patch_runs.status = 'running' AND patch_runs.phase = 'pre'
   AND (patch_runs.dispatch_deadline IS NULL OR patch_runs.dispatch_deadline >= (clock_timestamp() AT TIME ZONE 'UTC'))
   AND NOT EXISTS (SELECT 1 FROM patch_run_steps st WHERE st.patch_run_id = patch_runs.id AND st.kind <> 'health_check'
       AND st.status NOT IN ('succeeded', 'warned', 'skipped'))
-  AND NOT EXISTS (SELECT 1 FROM guest_snapshots s WHERE s.host_id = patch_runs.host_id AND s.state IN ('creating', 'deleting'))
+  AND NOT EXISTS (SELECT 1 FROM guest_snapshots s WHERE s.host_id = patch_runs.host_id AND s.node_host_id IS NOT NULL
+      AND (s.state IN ('creating', 'deleting') OR (s.state = 'present' AND (s.ask_at IS NOT NULL OR s.stuck_code IS NOT NULL))))
   AND NOT EXISTS (SELECT 1 FROM guest_jobs j WHERE j.host_id = patch_runs.host_id AND j.op IN ('snapshot_create', 'snapshot_delete') AND j.status IN ('sent', 'started'));
 
 -- name: UndoPatchPhase :execrows

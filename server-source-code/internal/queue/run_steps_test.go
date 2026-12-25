@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -1301,6 +1302,203 @@ func TestRunStepsReuseNeedsTheSnapshotToBeThere(t *testing.T) {
 					t.Errorf("snapshots are %s", got)
 				}
 			})
+		}
+	}
+}
+
+func (l *stepLab) stuck(job map[string]any, state, problem string) {
+	l.t.Helper()
+	l.ok(job, map[string]any{"state": state, "taken_at": nil, "problem": problem})
+}
+
+func (l *stepLab) alertsTo(events ...string) {
+	l.t.Helper()
+	raw, _ := json.Marshal(events)
+	l.exec(`DELETE FROM notification_routes`)
+	l.exec(`INSERT INTO notification_destinations (id, channel_type, display_name) VALUES ('d', 'webhook', 'test')`)
+	l.exec(`INSERT INTO notification_routes (destination_id, event_types) VALUES ('d', $1::jsonb)`, string(raw))
+}
+
+func TestRunStepsInterruptedCreateStopsTheRunAndAlerts(t *testing.T) {
+	for _, action := range []string{blockAction, continueAction} {
+		for problem, says := range map[string]string{hypervisor.GuestLocked: "on pve1) locked", hypervisor.GuestPaused: "on pve1) paused"} {
+			t.Run(strings.Split(action, `"`)[11]+" "+problem, func(t *testing.T) {
+				l := newStepLab(t)
+				l.alertsTo("guest_snapshot_stuck")
+				id := l.run(l.guest.id, action)
+				l.refuse(l.toCreate(), hypervisor.SnapshotTimeout)
+				l.tick(time.Second)
+				l.stuck(l.job("snapshot_status"), "failed", problem)
+				l.tick(time.Second)
+				l.noPatch()
+				l.want(id, "failed", "pre", "succeeded,failed,skipped", "creating")
+				if c := l.code(id); c != problem {
+					t.Errorf("code = %q", c)
+				}
+				l.noNames(id)
+				if n := l.sentText(says); n != 1 {
+					t.Errorf("%d alerts say %q, want 1", n, says)
+				}
+				if n := l.sentText(stuckGuideURL); n != 1 || l.sentText(`"severity":"critical"`) != 1 {
+					t.Errorf("%d alerts link to the guide", n)
+				}
+
+				l.now = l.now.Add(time.Minute)
+				l.exec(`UPDATE policy_scheduler_leases SET expires_at = NOW() - INTERVAL '1 second'`)
+				l.exec(`INSERT INTO alerts (id, type, severity, title, message, metadata, is_active, created_at, updated_at)
+					SELECT 'a', 'guest_snapshot_stuck', 'critical', 't', 'm', jsonb_build_object('alert_key', id || '/' || extract(epoch FROM stuck_at)::bigint), true, NOW(), NOW() FROM guest_snapshots`)
+				l.tick(0)
+				if n := l.sent("guest_snapshot_stuck"); n != 2 {
+					t.Errorf("%d alerts after the hour, want 2", n)
+				}
+				l.stuck(l.job("snapshot_status"), "creating", problem)
+				if n := l.text(`SELECT count(*)::text FROM audit_logs WHERE event = $1`, store.AuditGuestSnapshotFailed); n != "1" {
+					t.Errorf("audited %s times", n)
+				}
+
+				again := l.run(l.guest.id, continueAction)
+				l.tick(0)
+				l.quiet()
+				if c := l.code(again); c != problem {
+					t.Errorf("a new run says %q", c)
+				}
+
+				l.tick(2 * time.Minute)
+				l.ok(l.job("snapshot_status"), map[string]any{"state": "absent", "taken_at": nil, "problem": nil})
+				l.tick(time.Second)
+				if s := l.text(`SELECT state || COALESCE(stuck_code, '-') FROM guest_snapshots`); s != "failed-" {
+					t.Errorf("snapshot is %s after the repair", s)
+				}
+				if s := l.text(`SELECT is_active::text FROM alerts WHERE id = 'a'`); s != "false" {
+					t.Error("the alert is still open after the repair")
+				}
+				l.quiet()
+				last := l.run(l.guest.id, blockAction)
+				l.created(l.toCreate())
+				l.tick(time.Second)
+				l.patched(last)
+			})
+		}
+	}
+}
+
+func TestRunStepsInterruptedDelete(t *testing.T) {
+	for name, fail := range map[string]func(l *stepLab, job map[string]any){
+		"no answer": func(l *stepLab, _ map[string]any) { l.tick(12 * time.Minute) },
+		"failed":    func(l *stepLab, job map[string]any) { l.refuse(job, hypervisor.SnapshotFailed); l.tick(time.Second) },
+		"locked":    func(l *stepLab, job map[string]any) { l.refuse(job, hypervisor.GuestLocked); l.tick(time.Second) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			l := newStepLab(t)
+			l.alertsTo("guest_snapshot_stuck")
+			l.patchedOnce("completed")
+			id := l.run(l.guest.id, continueAction)
+			l.prove()
+			l.tick(time.Second)
+			l.ok(l.job("check"), map[string]any{"ready": true})
+			l.tick(time.Second)
+			fail(l, l.job("snapshot_delete"))
+			l.noPatch()
+			l.want(id, "running", "pre", "succeeded,running,pending", "-")
+			l.stuck(l.job("snapshot_status"), "failed", hypervisor.GuestPaused)
+			l.tick(time.Second)
+			l.quiet()
+			l.want(id, "failed", "pre", "succeeded,failed,skipped", "-")
+			if c := l.code(id); c != hypervisor.GuestPaused || l.sent("guest_snapshot_stuck") != 1 {
+				t.Errorf("code = %q, %d alerts", c, l.sent("guest_snapshot_stuck"))
+			}
+			if err := store.NewGuestSnapshotsStore(l.d).Remove(l.ctx, l.text(`SELECT id FROM guest_snapshots`), l.now); err != store.ErrSnapshotInUse {
+				t.Errorf("removing it while the guest is stuck: %v", err)
+			}
+			l.inventoryLater(4 * 24 * time.Hour)
+			l.ok(l.job("snapshot_status"), map[string]any{"state": "ready", "taken_at": l.now})
+			l.tick(time.Second)
+			l.ok(l.job("snapshot_delete"), map[string]any{"deleted": true})
+			if s := l.text(`SELECT state || COALESCE(stuck_code, '-') FROM guest_snapshots`); s != "deleted-" {
+				t.Errorf("snapshot is %s", s)
+			}
+		})
+	}
+}
+
+func TestRunStepsAnotherTasksLockIsNotAnAlert(t *testing.T) {
+	l := newStepLab(t)
+	l.alertsTo("guest_snapshot_stuck")
+	l.patchedOnce("completed")
+	l.inventoryLater(3*24*time.Hour + time.Minute)
+	l.refuse(l.job("snapshot_delete"), hypervisor.GuestLocked)
+	l.tick(time.Second)
+	l.ok(l.job("snapshot_status"), map[string]any{"state": "creating", "taken_at": nil, "problem": nil})
+	l.tick(time.Minute)
+	l.quiet()
+	if n := l.sent("guest_snapshot_stuck"); n != 0 {
+		t.Errorf("%d alerts", n)
+	}
+	l.tick(5 * time.Minute)
+	l.ok(l.job("snapshot_delete"), map[string]any{"deleted": true})
+}
+
+func TestRunStepsPausedGuestIsNeverPatched(t *testing.T) {
+	l := newStepLab(t)
+	id := l.run(l.guest.id, continueAction)
+	l.prove()
+	l.tick(time.Second)
+	l.ok(l.job("check"), map[string]any{"ready": false, "code": hypervisor.GuestPaused})
+	l.tick(time.Second)
+	l.quiet()
+	l.want(id, "failed", "pre", "failed,skipped,skipped", "-")
+}
+
+func TestRunStepsEndWhenTheNodeIsRemoved(t *testing.T) {
+	for name, before := range map[string]func(l *stepLab){
+		"proof":  func(l *stepLab) { l.tick(0); l.guest.next(); l.job("read_proof") },
+		"check":  func(l *stepLab) { l.prove(); l.tick(time.Second); l.job("check") },
+		"create": func(l *stepLab) { l.toCreate() },
+	} {
+		t.Run(name, func(t *testing.T) {
+			l := newStepLab(t)
+			id := l.run(l.guest.id, blockAction)
+			before(l)
+			if err := store.NewHostsStore(l.d).Delete(l.ctx, l.node.id); err != nil {
+				t.Fatal(err)
+			}
+			l.tick(time.Second)
+			l.noPatch()
+			if s := l.text(`SELECT status || ' ' || phase FROM patch_runs WHERE id = $1`, id); s != "failed pre" {
+				t.Errorf("run is %q", s)
+			}
+			if c := l.code(id); c != hypervisor.NodeOffline {
+				t.Errorf("code = %q", c)
+			}
+		})
+	}
+}
+
+func TestSnapshotStatusFixtures(t *testing.T) {
+	for file, stuck := range map[string]string{"result_snapshot_status.json": "", "result_snapshot_status_stuck.json": "guest_locked guest_paused guest_locked"} {
+		raw, err := os.ReadFile("../hypervisor/testdata/" + file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var answers []store.GuestJobResult
+		if err := json.Unmarshal(raw, &answers); err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, a := range answers {
+			l := newStepLab(t)
+			l.run(l.guest.id, blockAction)
+			l.refuse(l.toCreate(), hypervisor.SnapshotTimeout)
+			l.tick(time.Second)
+			if _, err := store.NewGuestSnapshotsStore(l.d).Finish(l.ctx, l.job("snapshot_status")["job_id"].(string), l.node.id, a, l.now); err != nil {
+				t.Fatal(err)
+			}
+			if c := l.text(`SELECT stuck_code FROM guest_snapshots`); c != "" {
+				got = append(got, c)
+			}
+		}
+		if strings.Join(got, " ") != stuck {
+			t.Errorf("%s: stuck %v, want %q", file, got, stuck)
 		}
 	}
 }

@@ -41,6 +41,7 @@ const (
 const (
 	IdentityChanged  = "identity_changed"
 	GuestNotHere     = "guest_not_here"
+	GuestPaused      = "guest_paused"
 	ProofFailed      = "proof_failed"
 	ProviderBusy     = "provider_busy"
 	SnapshotExists   = "snapshot_exists"
@@ -111,7 +112,7 @@ func (r Reason) Params(names bool) Params {
 // Waits reports whether the reason can clear by itself.
 func (r Reason) Waits() bool {
 	switch r.Code {
-	case NodeOffline, InventoryStale, StorageTooFull, GuestLocked:
+	case NodeOffline, InventoryStale, StorageTooFull, GuestLocked, GuestPaused:
 		return true
 	}
 	return false
@@ -185,6 +186,8 @@ func (r Reason) message(names bool) string {
 		return host + " uses high availability or replication. PatchMon does not take snapshots of these yet."
 	case GuestLocked:
 		return node + " is busy with another task on " + host + "."
+	case GuestPaused:
+		return host + " is paused on " + node + "."
 	case ProofFailed:
 		return node + " could not confirm that guest " + r.ExternalID + " is " + host + "."
 	case ProviderBusy:
@@ -210,7 +213,7 @@ func KnownCode(code, fallback string) string {
 	switch code {
 	case NotLinked, LinkAmbiguous, LinkNotVerified, LinkChanged, GuestGone, NodeOffline, InventoryStale, NodeAgentTooOld, HostAgentTooOld,
 		InventoryNotAllowed, SnapshotsNotAllowed, SnapshotsNotSupported, StorageUnsupported, StorageTooFull, GuestProtected, GuestLocked,
-		IdentityChanged, GuestNotHere, ProofFailed, ProviderBusy, SnapshotExists, SnapshotFailed, SnapshotTimeout, NotOurSnapshot, WindowClosed, GuestOffline, RefusedByPolicy:
+		IdentityChanged, GuestNotHere, GuestPaused, ProofFailed, ProviderBusy, SnapshotExists, SnapshotFailed, SnapshotTimeout, NotOurSnapshot, WindowClosed, GuestOffline, RefusedByPolicy:
 		return code
 	}
 	return fallback

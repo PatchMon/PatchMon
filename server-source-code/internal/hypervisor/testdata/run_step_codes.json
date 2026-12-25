@@ -148,5 +148,50 @@
 		},
 		"started_at": "2026-12-30T02:00:01Z",
 		"finished_at": "2026-12-30T02:00:05Z"
+	},
+	{
+		"kind": "guest_check",
+		"status": "failed",
+		"code": "guest_gone",
+		"detail": null,
+		"params": {
+			"node": "pve1",
+			"id": "104",
+			"label": "VMID",
+			"n": null,
+			"m": null
+		},
+		"started_at": "2026-12-30T02:00:01Z",
+		"finished_at": "2026-12-30T02:00:05Z"
+	},
+	{
+		"kind": "guest_snapshot",
+		"status": "failed",
+		"code": "guest_locked",
+		"detail": "An interrupted snapshot left db-01 (VMID 104 on pve1) locked. PatchMon does not repair this itself and will not patch the host until someone has.",
+		"params": {
+			"node": "pve1",
+			"id": "104",
+			"label": "VMID",
+			"n": null,
+			"m": null
+		},
+		"started_at": "2026-12-30T02:00:01Z",
+		"finished_at": "2026-12-30T02:00:05Z"
+	},
+	{
+		"kind": "guest_snapshot",
+		"status": "failed",
+		"code": "guest_paused",
+		"detail": "An interrupted snapshot left db-01 (VMID 104 on pve1) paused. PatchMon does not repair this itself and will not patch the host until someone has.",
+		"params": {
+			"node": "pve1",
+			"id": "104",
+			"label": "VMID",
+			"n": null,
+			"m": null
+		},
+		"started_at": "2026-12-30T02:00:01Z",
+		"finished_at": "2026-12-30T02:00:05Z"
 	}
 ]

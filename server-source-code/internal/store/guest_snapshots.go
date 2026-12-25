@@ -370,6 +370,7 @@ func finishJob(ctx context.Context, q *db.Queries, job db.GuestJob, r GuestJobRe
 		Frozen  *bool      `json:"frozen"`
 		Mounts  *int32     `json:"uncovered_mounts"`
 		State   string     `json:"state"`
+		Problem *string    `json:"problem"`
 		Deleted bool       `json:"deleted"`
 	}
 	succeeded := r.Status == "succeeded"
@@ -440,16 +441,7 @@ func finishJob(ctx context.Context, q *db.Queries, job db.GuestJob, r GuestJobRe
 		case GuestJobSnapshotCreate:
 			return change.created(ctx, q, succeeded, !job.SentAt.Valid || neverStarted(code))
 		case GuestJobSnapshotStatus:
-			if snap.State == "present" {
-				if succeeded && res.State == "absent" {
-					return change.missing(ctx, q)
-				}
-				return nil
-			}
-			if !succeeded {
-				return change.askAgain(ctx, q)
-			}
-			return change.answered(ctx, q, res.State)
+			return change.status(ctx, q, succeeded, res.State, strDeref(res.Problem))
 		}
 		return change.deleted(ctx, q, succeeded)
 	}
@@ -461,7 +453,15 @@ func finishJob(ctx context.Context, q *db.Queries, job db.GuestJob, r GuestJobRe
 func neverStarted(code string) bool {
 	switch code {
 	case hypervisor.IdentityChanged, hypervisor.SnapshotsNotAllowed, hypervisor.SnapshotsNotSupported, hypervisor.StorageUnsupported, hypervisor.StorageTooFull,
-		hypervisor.GuestProtected, hypervisor.GuestLocked, hypervisor.GuestGone, hypervisor.GuestNotHere, hypervisor.SnapshotExists, hypervisor.RefusedByPolicy:
+		hypervisor.GuestProtected, hypervisor.GuestLocked, hypervisor.GuestPaused, hypervisor.GuestGone, hypervisor.GuestNotHere, hypervisor.SnapshotExists, hypervisor.RefusedByPolicy:
+		return true
+	}
+	return false
+}
+
+func mayBeStuck(code string) bool {
+	switch code {
+	case hypervisor.SnapshotFailed, hypervisor.SnapshotTimeout, hypervisor.GuestLocked, hypervisor.GuestPaused:
 		return true
 	}
 	return false
@@ -527,6 +527,39 @@ func (c snapshotChange) created(ctx context.Context, q *db.Queries, succeeded, n
 	return err
 }
 
+// status applies what a node says about a snapshot and its guest. While an interrupted snapshot has left the guest locked or
+// paused, nothing else about the snapshot is settled, and the node is asked until the guest is normal again.
+func (c snapshotChange) status(ctx context.Context, q *db.Queries, succeeded bool, state, problem string) error {
+	again := timestamptz(c.now.Add(snapshotAskEvery))
+	present := c.snap.State == "present"
+	switch {
+	case succeeded && (problem == hypervisor.GuestLocked || problem == hypervisor.GuestPaused):
+		c.code = problem
+		n, err := q.MarkSnapshotStuck(ctx, db.MarkSnapshotStuckParams{ID: c.snap.ID, Code: &problem, Now: timestamptz(c.now), AskAt: again})
+		if err != nil || n == 0 || c.snap.StuckCode != nil {
+			return err
+		}
+		return c.audit(ctx, q, AuditGuestSnapshotFailed, false)
+	case succeeded, c.code == hypervisor.GuestNotHere:
+		if err := q.ClearSnapshotStuck(ctx, c.snap.ID); err != nil {
+			return err
+		}
+	case present:
+		return q.AskAboutStuckSnapshotAgain(ctx, db.AskAboutStuckSnapshotAgainParams{ID: c.snap.ID, At: again})
+	}
+	switch {
+	case !succeeded && present:
+		return nil
+	case !succeeded:
+		return c.askAgain(ctx, q)
+	case !present:
+		return c.answered(ctx, q, state)
+	case state == "absent":
+		return c.missing(ctx, q)
+	}
+	return nil
+}
+
 func (c snapshotChange) answered(ctx context.Context, q *db.Queries, state string) error {
 	switch state {
 	case "ready":
@@ -550,7 +583,11 @@ func (c snapshotChange) deleted(ctx context.Context, q *db.Queries, succeeded bo
 		if c.code == hypervisor.ProviderBusy {
 			wait, failures = snapshotAskEvery, 0
 		}
-		_, err := q.ReturnSnapshotDelete(ctx, db.ReturnSnapshotDeleteParams{ID: c.snap.ID, At: timestamptz(c.now.Add(wait)), Failures: failures, Code: &c.code, Error: c.error})
+		ask := pgtype.Timestamptz{}
+		if mayBeStuck(c.code) {
+			ask = timestamptz(c.now)
+		}
+		_, err := q.ReturnSnapshotDelete(ctx, db.ReturnSnapshotDeleteParams{ID: c.snap.ID, At: timestamptz(c.now.Add(wait)), Failures: failures, Code: &c.code, Error: c.error, AskAt: ask})
 		return err
 	}
 	n, err := q.MarkSnapshotDeleted(ctx, db.MarkSnapshotDeletedParams{ID: c.snap.ID, State: "deleted", Now: timestamptz(c.now)})
@@ -823,7 +860,7 @@ func (s *GuestSnapshotsStore) Remove(ctx context.Context, id string, now time.Ti
 		if snap.State == "deleting" {
 			return nil
 		}
-		if snap.State != "present" || snap.NodeHostID == nil {
+		if snap.State != "present" || snap.NodeHostID == nil || snap.AskAt.Valid || snap.StuckCode != nil {
 			return ErrSnapshotInUse
 		}
 		if busy, err := q.SnapshotIsInUse(ctx, id); err != nil {
@@ -862,11 +899,15 @@ func (s *GuestSnapshotsStore) Settle(ctx context.Context, now time.Time) error {
 	if err != nil {
 		return err
 	}
+	ask, err := q.ListSnapshotsToAskAbout(ctx, timestamptz(now))
+	if err != nil {
+		return err
+	}
 	due, err := q.ListSnapshotsToDelete(ctx, timestamptz(now))
 	if err != nil {
 		return err
 	}
-	for _, listed := range append(unsettled, due...) {
+	for _, listed := range slices.Concat(unsettled, ask, due) {
 		if err := s.Tx(ctx, func(q *db.Queries) error {
 			snap, err := q.LockGuestSnapshot(ctx, listed.ID)
 			if err != nil {
@@ -884,6 +925,13 @@ func (s *GuestSnapshotsStore) Settle(ctx context.Context, now time.Time) error {
 				}
 				if waits, err := followGuest(ctx, q, now, snap); err != nil || waits {
 					return err
+				}
+				_, err = snapshotJob(ctx, q, now, GuestJobSnapshotStatus, snap, nil)
+				return err
+			}
+			if snap.AskAt.Valid {
+				if snap.AskAt.Time.After(now) {
+					return nil
 				}
 				_, err = snapshotJob(ctx, q, now, GuestJobSnapshotStatus, snap, nil)
 				return err
@@ -930,6 +978,15 @@ func tryAgain(ctx context.Context, q *db.Queries, snap db.GuestSnapshot, now tim
 // OverdueSnapshots lists snapshots that should have been removed more than a day ago.
 func (s *GuestSnapshotsStore) OverdueSnapshots(ctx context.Context, now time.Time) ([]db.GuestSnapshot, error) {
 	return s.db.DB(ctx).Queries.ListOverdueSnapshots(ctx, timestamptz(now.Add(-24*time.Hour)))
+}
+
+func (s *GuestSnapshotsStore) StuckSnapshots(ctx context.Context) ([]db.GuestSnapshot, error) {
+	return s.db.DB(ctx).Queries.ListStuckSnapshots(ctx)
+}
+
+func StuckSnapshotOf(ctx context.Context, q *db.Queries, hostID string) (*db.GuestSnapshot, error) {
+	row, err := q.GetStuckSnapshotOfHost(ctx, &hostID)
+	return nilIfNoRows(&row, err)
 }
 
 // SnapshotStorage lists what each guest with a snapshot last reported about its storage.

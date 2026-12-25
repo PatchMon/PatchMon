@@ -483,6 +483,9 @@ type GuestSnapshot struct {
 	NextAttemptAt   pgtype.Timestamptz `json:"next_attempt_at"`
 	LastCode        *string            `json:"last_code"`
 	LastError       *string            `json:"last_error"`
+	AskAt           pgtype.Timestamptz `json:"ask_at"`
+	StuckCode       *string            `json:"stuck_code"`
+	StuckAt         pgtype.Timestamptz `json:"stuck_at"`
 	CreatedAt       pgtype.Timestamptz `json:"created_at"`
 }
 

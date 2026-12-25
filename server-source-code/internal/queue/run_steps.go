@@ -40,6 +40,12 @@ const (
 
 	alertSnapshotOverdue = "guest_snapshot_overdue"
 	alertStorageHigh     = "guest_storage_high"
+	alertSnapshotStuck   = "guest_snapshot_stuck"
+
+	alertOncePer      = 24 * time.Hour
+	alertStuckOncePer = time.Hour
+
+	stuckGuideURL = "https://patchmon.net/docs/patchmon-admin-guide#if-a-snapshot-task-was-interrupted"
 )
 
 // RunStepsPayload names a context and, when set, one run in it.
@@ -277,6 +283,11 @@ func (r *stepRun) move(ctx context.Context) (bool, error) {
 			}
 			return false, r.end(ctx, "timed_out", why, store.WindowClosedMessage)
 		}
+		if stuck, err := store.StuckSnapshotOf(ctx, r.q, r.HostID); err != nil {
+			return false, err
+		} else if stuck != nil {
+			return false, r.end(ctx, "failed", stuckReason(*stuck), stuckText(*stuck))
+		}
 		if s := r.steps[store.StepGuestCheck]; open(s) {
 			return r.guestCheck(ctx, s)
 		}
@@ -295,6 +306,18 @@ func (r *stepRun) move(ctx context.Context) (bool, error) {
 		return false, r.health(ctx, r.steps[store.StepHealthCheck])
 	}
 	return false, nil
+}
+
+func stuckReason(s db.GuestSnapshot) hypervisor.Reason {
+	return hypervisor.Reason{Code: deref(s.StuckCode), HostID: deref(s.HostID), HostName: s.HostName, NodeID: deref(s.NodeHostID), NodeName: s.NodeName, IDLabel: s.IDLabel, ExternalID: s.ExternalID}
+}
+
+func stuckText(s db.GuestSnapshot) string {
+	left := "locked"
+	if deref(s.StuckCode) == hypervisor.GuestPaused {
+		left = "paused"
+	}
+	return fmt.Sprintf("An interrupted snapshot left %s (%s %s on %s) %s. PatchMon does not repair this itself and will not patch the host until someone has.", s.HostName, s.IDLabel, s.ExternalID, s.NodeName, left)
 }
 
 func tz(t time.Time) pgtype.Timestamptz { return pgtime.FromPtrTz(&t) }
@@ -491,7 +514,7 @@ func (r *stepRun) jobFailed(ctx context.Context, s db.PatchRunStep, job *db.Gues
 	case code == hypervisor.IdentityChanged:
 		code = hypervisor.LinkChanged
 	}
-	return r.failCode(ctx, s, code, job.Error, true)
+	return r.failCode(ctx, s, code, job.Error, code != hypervisor.GuestPaused)
 }
 
 func (r *stepRun) guestCheck(ctx context.Context, s db.PatchRunStep) (bool, error) {
@@ -552,6 +575,10 @@ func (r *stepRun) job(ctx context.Context, s db.PatchRunStep) (*db.GuestJob, err
 		return nil, nil
 	}
 	j, err := r.q.GetGuestJob(ctx, *s.JobID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		// A job goes with its node when that is removed from PatchMon.
+		return &db.GuestJob{Status: "failed", Code: strPtr(hypervisor.NodeOffline)}, nil
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -576,6 +603,9 @@ func (r *stepRun) provedGuest(ctx context.Context) (string, error) {
 		return "", nil
 	}
 	job, err := r.q.GetGuestJob(ctx, *id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
 	return deref(job.GuestID), err
 }
 
@@ -600,6 +630,9 @@ func (r *stepRun) guestSnapshot(ctx context.Context, s db.PatchRunStep) (bool, e
 		if snap.LastCode != nil {
 			code = *snap.LastCode
 		}
+		if snap.NodeHostID == nil && snap.State != "present" && snap.State != "failed" {
+			return r.failCode(ctx, s, hypervisor.NodeOffline, nil, false)
+		}
 		switch snap.State {
 		case "creating":
 			if ours && (moved || lost != nil) {
@@ -620,6 +653,8 @@ func (r *stepRun) guestSnapshot(ctx context.Context, s db.PatchRunStep) (bool, e
 				return r.haveSnapshot(ctx, s, snap)
 			case s.JobID != nil:
 				return r.reuse(ctx, s, snap, moved, left)
+			case snap.AskAt.Valid:
+				return r.waitForSnapshot(ctx, s, snap)
 			case snap.NextAttemptAt.Valid && code == hypervisor.ProviderBusy && r.now.Sub(s.StartedAt.Time) < store.SnapshotBusyLimit:
 				if r.now.Before(snap.NextAttemptAt.Time) {
 					return false, nil
@@ -661,7 +696,7 @@ func (r *stepRun) guestSnapshot(ctx context.Context, s db.PatchRunStep) (bool, e
 		return false, err
 	}
 	for _, snap := range live {
-		if !store.SnapshotIsOf(snap, g) {
+		if !store.SnapshotIsOf(snap, g) || (snap.NodeHostID == nil && snap.State != "present") {
 			continue
 		}
 		if snap.State == "present" && deref(snap.NodeHostID) != g.NodeID() {
@@ -947,7 +982,28 @@ func (h *RunStepsHandler) snapshotAlerts(ctx context.Context, d *database.DB, co
 	if err != nil {
 		return err
 	}
+	stuck, err := jobs.StuckSnapshots(ctx)
+	if err != nil {
+		return err
+	}
 	due := map[string]notifications.Event{}
+	for _, s := range stuck {
+		key := fmt.Sprintf("%s/%d", s.ID, s.StuckAt.Time.Unix())
+		ref := deref(s.HostID)
+		if ref == "" {
+			ref = deref(s.NodeHostID)
+		}
+		due[key] = notifications.Event{
+			Title:         "Guest Stuck After a Snapshot - " + s.HostName,
+			Message:       stuckText(s) + "\nHow to recover it: " + stuckGuideURL,
+			ReferenceType: "host", ReferenceID: ref,
+			Metadata: map[string]any{"alert_key": key, "host_id": deref(s.HostID), "host_name": s.HostName, "node_host_id": deref(s.NodeHostID), "node_name": s.NodeName, "external_id": s.ExternalID, "snapshot": s.Name, "code": deref(s.StuckCode)},
+		}
+	}
+	if err := h.raise(ctx, d, contextHost, alertSnapshotStuck, "critical", alertStuckOncePer, due, nil); err != nil {
+		return err
+	}
+	due = map[string]notifications.Event{}
 	for _, s := range overdue {
 		detail := ""
 		if s.NodeHostID == nil {
@@ -971,7 +1027,7 @@ func (h *RunStepsHandler) snapshotAlerts(ctx context.Context, d *database.DB, co
 			Metadata: map[string]any{"alert_key": s.ID, "host_id": deref(s.HostID), "host_name": s.HostName, "node_host_id": deref(s.NodeHostID), "node_name": s.NodeName, "external_id": s.ExternalID, "snapshot": s.Name},
 		}
 	}
-	if err := h.raise(ctx, d, contextHost, alertSnapshotOverdue, due, nil); err != nil {
+	if err := h.raise(ctx, d, contextHost, alertSnapshotOverdue, "warning", alertOncePer, due, nil); err != nil {
 		return err
 	}
 	rows, err := jobs.SnapshotStorage(ctx)
@@ -1001,11 +1057,22 @@ func (h *RunStepsHandler) snapshotAlerts(ctx context.Context, d *database.DB, co
 			}
 		}
 	}
-	return h.raise(ctx, d, contextHost, alertStorageHigh, high, keep)
+	return h.raise(ctx, d, contextHost, alertStorageHigh, "warning", alertOncePer, high, keep)
 }
 
-// raise sends an event for each key without an open alert and resolves alerts whose key is neither due nor kept.
-func (h *RunStepsHandler) raise(ctx context.Context, d *database.DB, contextHost, alertType string, due map[string]notifications.Event, keep map[string]bool) error {
+func alertKey(metadata []byte) string {
+	var meta struct {
+		Key string `json:"alert_key"`
+	}
+	if json.Unmarshal(metadata, &meta) != nil {
+		return ""
+	}
+	return meta.Key
+}
+
+// raise sends an event for each due key and resolves alerts whose key is neither due nor kept. An open alert is not sent
+// again, except a critical one: that is repeated until it is resolved.
+func (h *RunStepsHandler) raise(ctx context.Context, d *database.DB, contextHost, alertType, severity string, oncePer time.Duration, due map[string]notifications.Event, keep map[string]bool) error {
 	active, err := d.Queries.ListActiveAlertsByType(ctx, alertType)
 	if err != nil {
 		return err
@@ -1015,33 +1082,33 @@ func (h *RunStepsHandler) raise(ctx context.Context, d *database.DB, contextHost
 	}
 	alertsStore := store.NewAlertsStore(d)
 	for _, a := range active {
-		var meta struct {
-			Key string `json:"alert_key"`
-		}
-		if json.Unmarshal(a.Metadata, &meta) != nil || meta.Key == "" {
+		key := alertKey(a.Metadata)
+		if key == "" {
 			continue
 		}
-		if _, still := due[meta.Key]; !still && !keep[meta.Key] {
+		if _, still := due[key]; !still && !keep[key] {
 			if err := alertsStore.UpdateResolved(ctx, a.ID, nil); err != nil {
 				return err
 			}
 		}
-		delete(due, meta.Key)
+		if severity != "critical" {
+			delete(due, key)
+		}
 	}
 	cfg, err := alerts.GetConfigForType(ctx, d, alertType)
 	if err != nil || cfg == nil || !cfg.IsEnabled || h.emit == nil {
 		return err
 	}
 	for key, ev := range due {
-		// Without the internal alerts destination no alert row stops the next sweep, so a lease limits each event to one a day.
-		_, err := d.Queries.ClaimPolicySchedulerLease(ctx, db.ClaimPolicySchedulerLeaseParams{Name: "alert:" + alertType + ":" + key, Holder: uuid.NewString(), TtlSeconds: (24 * time.Hour).Seconds()})
+		// Without the internal alerts destination no alert row stops the next sweep, so a lease limits how often each event is sent.
+		_, err := d.Queries.ClaimPolicySchedulerLease(ctx, db.ClaimPolicySchedulerLeaseParams{Name: "alert:" + alertType + ":" + key, Holder: uuid.NewString(), TtlSeconds: oncePer.Seconds()})
 		if errors.Is(err, pgx.ErrNoRows) {
 			continue
 		}
 		if err != nil {
 			return err
 		}
-		ev.Type, ev.Severity = alertType, alerts.ResolveSeverity(ctx, d, alertType, "warning")
+		ev.Type, ev.Severity = alertType, alerts.ResolveSeverity(ctx, d, alertType, severity)
 		h.emit.EmitEvent(ctx, d, contextHost, ev)
 	}
 	return nil

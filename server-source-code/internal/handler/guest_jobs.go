@@ -194,12 +194,13 @@ type snapshotResponse struct {
 	Attempts        int32      `json:"attempts"`
 	LastCode        *string    `json:"last_code"`
 	LastError       *string    `json:"last_error"`
+	StuckCode       *string    `json:"stuck_code"`
 }
 
 func snapshotJSON(s db.GuestSnapshot) snapshotResponse {
 	return snapshotResponse{ID: s.ID, HostID: s.HostID, NodeHostID: s.NodeHostID, PatchRunID: s.PatchRunID, Name: s.Name, NodeName: s.NodeName, ExternalID: s.ExternalID, Kind: s.Kind, Platform: s.Platform, IDLabel: s.IDLabel,
 		UncoveredMounts: s.UncoveredMounts, Attempts: s.Attempts,
-		State: s.State, TakenAt: pgtime.PtrTz(s.TakenAt), DeleteAfter: s.DeleteAfter.Time.UTC(), DeletedAt: pgtime.PtrTz(s.DeletedAt), Healthy: s.Healthy, Frozen: s.Frozen, LastCode: s.LastCode, LastError: s.LastError}
+		State: s.State, TakenAt: pgtime.PtrTz(s.TakenAt), DeleteAfter: s.DeleteAfter.Time.UTC(), DeletedAt: pgtime.PtrTz(s.DeletedAt), Healthy: s.Healthy, Frozen: s.Frozen, LastCode: s.LastCode, LastError: s.LastError, StuckCode: s.StuckCode}
 }
 
 // ListSnapshots handles GET /hosts/{hostId}/guest-snapshots.
@@ -237,7 +238,7 @@ func (h *HypervisorsHandler) DeleteSnapshot(w http.ResponseWriter, r *http.Reque
 		err = h.jobs.Remove(r.Context(), id, h.now().UTC())
 	}
 	if errors.Is(err, store.ErrSnapshotInUse) {
-		JSON(w, http.StatusConflict, map[string]string{"error": "This snapshot is not there, or a patch run is using it", "code": "snapshot_in_use"})
+		JSON(w, http.StatusConflict, map[string]string{"error": "This snapshot is not there, a patch run is using it, or it has left its guest locked or paused", "code": "snapshot_in_use"})
 		return
 	}
 	if err != nil {
