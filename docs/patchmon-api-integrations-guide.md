@@ -2779,8 +2779,8 @@ The script tells Intune how to treat a failure through its exit code:
 The script is safe to run again at any point:
 
 - **The service is running:** the script exits `0` straight away. If the service exists but is stopped, the script tries to start it, and reinstalls if it will not start.
-- **The agent already has credentials** (an earlier attempt got as far as writing `credentials.yml`): the script reuses them and does not enrol again.
-- **An earlier attempt enrolled but failed before writing credentials:** the script sends the host ID it saved in `C:\ProgramData\PatchMon\intune-host-id`. Because that host has never reported, PatchMon re-issues its credentials instead of creating a duplicate.
+- **The agent already has credentials** (an earlier attempt got as far as writing `credentials.yml`): the script reuses them and does not enrol again. It uses files in `C:\ProgramData\PatchMon` only when SYSTEM or Administrators own the folder and the file, and no other account can change the file. Otherwise it installs as on a new device, and if PatchMon already has the host it reports `Host already enrolled`; the fix is in the troubleshooting table at the end of this chapter.
+- **An earlier attempt enrolled but failed before writing credentials:** the script sends the host ID it saved in the registry, under `HKLM\SOFTWARE\PatchMon`. Because that host has never reported, PatchMon re-issues its credentials instead of creating a duplicate.
 
 ### Before You Start
 

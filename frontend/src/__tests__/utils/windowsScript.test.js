@@ -30,6 +30,7 @@ describe("Windows commands", () => {
 				"PatchMon-setup-$([guid]::NewGuid())",
 				"New-Item -ItemType Directory -Path $d -ErrorAction Stop",
 				"/inheritance:r",
+				"if ($LASTEXITCODE -ne 0) { throw",
 				"https://pm.example.com/api/v1/hosts/",
 				"finally { Remove-Item -LiteralPath $d -Recurse -Force }",
 			].map((step) => command.indexOf(step));

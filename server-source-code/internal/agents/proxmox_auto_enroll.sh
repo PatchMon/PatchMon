@@ -138,6 +138,26 @@ declare -A dpkg_error_containers
 declare -A failed_containers
 info "Statistics initialized"
 
+# Usage: run_agent_install VMID API_ID API_KEY URL. Runs in the container's sh, which is busybox ash on Alpine.
+# The script is saved before it runs because piping it would take the installer's stdin.
+run_agent_install() {
+    timeout 180 pct exec "$1" -- sh -c "
+        export CURL_FLAGS='$CURL_FLAGS'
+        export PATCHMON_RUN_AS_ROOT='$run_as_root'
+        cd /
+        dir=\$(mktemp -d /tmp/patchmon.XXXXXX) || exit 1
+        trap 'rm -rf \"\$dir\"' EXIT
+        trap 'exit 1' HUP INT TERM
+        rc=0
+        curl \$CURL_FLAGS \
+            -H \"X-API-ID: $2\" \
+            -H \"X-API-KEY: $3\" \
+            -o \"\$dir/install.sh\" \
+            '$4' && sh \"\$dir/install.sh\" || rc=\$?
+        exit \$rc
+    " 2>&1 </dev/null
+}
+
 # Must stay stable across reruns: the server dedupes enrolments on machine_id and name
 derive_machine_id() {
     local line
@@ -679,21 +699,7 @@ while read -r vmid status; do
     # Reset exit code for this container
     install_exit_code=0
     
-    # Download and execute in separate steps to avoid stdin issues with piping
-    # Pass CURL_FLAGS as environment variable to container
-    # Use sh -c for POSIX compatibility (Alpine uses ash, not bash)
-    install_output=$(timeout 180 pct exec "$vmid" -- sh -c "
-        export CURL_FLAGS='$CURL_FLAGS'
-        export PATCHMON_RUN_AS_ROOT='$run_as_root'
-        cd /tmp
-        curl \$CURL_FLAGS \
-            -H \"X-API-ID: $api_id\" \
-            -H \"X-API-KEY: $api_key\" \
-            -o patchmon-install.sh \
-            '$install_url' && \
-        sh patchmon-install.sh && \
-        rm -f patchmon-install.sh
-    " 2>&1 </dev/null) || install_exit_code=$?
+    install_output=$(run_agent_install "$vmid" "$api_id" "$api_key" "$install_url") || install_exit_code=$?
 
     # Check both exit code AND success message in output for reliability
     if [[ $install_exit_code -eq 0 ]] || [[ "$install_output" == *"PatchMon Agent installation completed successfully"* ]]; then
@@ -814,19 +820,7 @@ if [[ ${#dpkg_error_containers[@]} -gt 0 ]]; then
                 info "  Retrying agent installation..."
                 
                 install_exit_code=0
-                # Pass CURL_FLAGS as environment variable to container
-                install_output=$(timeout 180 pct exec "$vmid" -- sh -c "
-                    export CURL_FLAGS='$CURL_FLAGS'
-                    export PATCHMON_RUN_AS_ROOT='$run_as_root'
-                    cd /tmp
-                    curl \$CURL_FLAGS \
-                        -H \"X-API-ID: $api_id\" \
-                        -H \"X-API-KEY: $api_key\" \
-                        -o patchmon-install.sh \
-                        '$PATCHMON_URL/api/v1/hosts/install?arch=$architecture' && \
-                    sh patchmon-install.sh && \
-                    rm -f patchmon-install.sh
-                " 2>&1 </dev/null) || install_exit_code=$?
+                install_output=$(run_agent_install "$vmid" "$api_id" "$api_key" "$PATCHMON_URL/api/v1/hosts/install?arch=$architecture") || install_exit_code=$?
                 
                 if [[ $install_exit_code -eq 0 ]] || [[ "$install_output" == *"PatchMon Agent installation completed successfully"* ]]; then
                     info "  ✓ Agent installed successfully in $name"
