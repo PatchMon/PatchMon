@@ -165,6 +165,7 @@ describe("Hosts column header filters", () => {
 	it("offers a filter on every filterable column and none on the rest", async () => {
 		renderAt("/hosts");
 		await screen.findAllByText("web-01");
+		await screen.findByRole("button", { name: "Filter Hostname" });
 		for (const label of [
 			"Name",
 			"Hostname",
@@ -303,7 +304,9 @@ describe("Hosts column header filters", () => {
 	it("debounces a text filter and supports blanks only", async () => {
 		renderAt("/hosts");
 		await screen.findAllByText("web-01");
-		fireEvent.click(screen.getByRole("button", { name: "Filter Hostname" }));
+		fireEvent.click(
+			await screen.findByRole("button", { name: "Filter Hostname" }),
+		);
 		const dialog = await screen.findByRole("dialog", {
 			name: "Filter Hostname",
 		});
