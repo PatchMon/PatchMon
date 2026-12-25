@@ -124,7 +124,9 @@ export const linkProblemText = (link, hostName) => {
 			const { names, verb } = rivals(link);
 			return {
 				text: `${hostName} is linked to ${guestOnNode(link.guest, link.node)}, but ${names} ${verb} it too.`,
-				fix: `Choose the right one. If that is ${guestTitle(link.guest)}, choose it again to keep it.`,
+				fix: link.can_verify
+					? `If ${guestTitle(link.guest)} is the right one, verify the link. If not, choose the other guest.`
+					: `Choose the right one. If that is ${guestTitle(link.guest)}, choose it again to keep it.`,
 			};
 		}
 		case "changed":
@@ -200,9 +202,9 @@ const REASONS = {
 		text: `The agent on ${node} is too old to take snapshots.`,
 		fix: `Update the agent on ${node}.`,
 	}),
-	host_agent_too_old: ({ host }) => ({
+	host_agent_too_old: ({ host, canConfirm }) => ({
 		text: `The agent on ${host} is too old to prove the link.`,
-		fix: "Update it, or confirm the link by hand.",
+		fix: canConfirm ? "Update it, or confirm the link by hand." : "Update it.",
 	}),
 	inventory_not_allowed: ({ node, platform }) => ({
 		text: `${node} does not share its guest list.`,
@@ -253,9 +255,11 @@ const REASONS = {
 		text: `${id ? `${label} ${id}` : "The guest"} is no longer on ${node}.`,
 		fix: "Find out which hypervisor has the guest now. If its link there cannot be verified, delete the snapshot in that hypervisor.",
 	}),
-	proof_failed: ({ host, node, id }) => ({
+	proof_failed: ({ host, node, id, canConfirm }) => ({
 		text: `${node} could not confirm that ${id ? `guest ${id}` : "the linked guest"} is ${host}.`,
-		fix: "Check that the right guest is linked, then verify again or confirm it by hand.",
+		fix: canConfirm
+			? "Check that the right guest is linked, then verify again or confirm it by hand."
+			: "Check that the right guest is linked, then verify again.",
 	}),
 	provider_busy: ({ node }) => ({
 		text: `${node} is already making or removing another snapshot.`,
@@ -331,6 +335,7 @@ export const reasonInfo = (code, params = {}, message = null) => {
 		label: params.label || "Guest",
 		id: params.id,
 		platform: params.platform,
+		canConfirm: params.canConfirm !== false,
 		used: params.n,
 		limit: params.m,
 	});

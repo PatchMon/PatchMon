@@ -169,6 +169,20 @@ describe("a linked host that another guest matches too", () => {
 		);
 	});
 
+	it("points to verifying where that is possible", async () => {
+		link = claimedBy([RIVAL], { can_verify: true });
+		showCard();
+		expect(
+			await screen.findByText(
+				"If VM 104 is the right one, verify the link. If not, choose the other guest.",
+			),
+		).toBeVisible();
+		expect(screen.getByRole("button", { name: "Verify" })).toBeEnabled();
+		expect(
+			screen.queryByRole("button", { name: "Confirm by hand" }),
+		).toBeNull();
+	});
+
 	it("does not offer a rival that another host holds", async () => {
 		link = claimedBy([linkAmbiguous.candidates[1]]);
 		showCard();

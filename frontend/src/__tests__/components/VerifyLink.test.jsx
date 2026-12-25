@@ -87,6 +87,13 @@ describe("VerifyLink", () => {
 		);
 	});
 
+	it("does not suggest confirming by hand when the server refuses it", () => {
+		show({ ...LINK, can_confirm: false, problem_code: "proof_failed" });
+		expect(screen.getByText(/then verify again\.$/)).toBeVisible();
+		expect(screen.queryByText(/by hand/)).toBeNull();
+		expect(screen.getByRole("button", { name: "Verify again" })).toBeEnabled();
+	});
+
 	it("says who verified it, and offers nothing to those who cannot", () => {
 		show({ ...LINK, trust: "verified", verified_by: "person" });
 		expect(screen.getByText(/confirmed this link by hand/)).toBeVisible();

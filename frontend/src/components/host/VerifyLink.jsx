@@ -253,6 +253,7 @@ const VerifyLink = ({ hostId, hostName, link, canManage }) => {
 				platform: link.node?.platform,
 				label: link.guest?.id_label,
 				id: link.guest?.external_id,
+				canConfirm: link.can_confirm,
 			})
 		: null;
 
