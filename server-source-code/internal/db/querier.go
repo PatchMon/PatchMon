@@ -22,6 +22,7 @@ type Querier interface {
 	AdvanceClockHighWater(ctx context.Context, observed pgtype.Timestamp) error
 	AdvanceRollout(ctx context.Context, arg AdvanceRolloutParams) (int64, error)
 	AnyHostNeedsDelivery(ctx context.Context) (bool, error)
+	AnyHypervisorData(ctx context.Context) (bool, error)
 	ApplyHostIntegrations(ctx context.Context, arg ApplyHostIntegrationsParams) error
 	ApplyVulnCveChange(ctx context.Context, arg ApplyVulnCveChangeParams) error
 	// Bulk insert N host_packages rows in a single statement. Replaces the legacy
@@ -225,6 +226,7 @@ type Querier interface {
 	CountMacOrVulnHosts(ctx context.Context, excludeHostID string) (int64, error)
 	CountNetworks(ctx context.Context, arg CountNetworksParams) (int32, error)
 	CountNetworksByHostID(ctx context.Context, hostID string) (int32, error)
+	CountNodeGuests(ctx context.Context, arg CountNodeGuestsParams) (CountNodeGuestsRow, error)
 	CountOpenBatchRuns(ctx context.Context, batchID *string) (int32, error)
 	CountPatchRuns(ctx context.Context, arg CountPatchRunsParams) (int64, error)
 	CountPatchRunsTotal(ctx context.Context, hostIds []string) (int64, error)
@@ -335,6 +337,11 @@ type Querier interface {
 	DeleteHostRepositoriesByHostID(ctx context.Context, hostID string) error
 	DeleteHostVulnerabilitiesForCves(ctx context.Context, ids []string) error
 	DeleteHostsByIDs(ctx context.Context, dollar_1 []string) error
+	DeleteHypervisor(ctx context.Context, hostID string) (int64, error)
+	DeleteHypervisorGuests(ctx context.Context, nodeHostID string) error
+	DeleteHypervisorGuestsNotNeeded(ctx context.Context, arg DeleteHypervisorGuestsNotNeededParams) (int64, error)
+	DeleteHypervisorLink(ctx context.Context, hostID string) error
+	DeleteHypervisorsSilentSince(ctx context.Context, since pgtype.Timestamptz) error
 	DeleteImageByID(ctx context.Context, id string) error
 	DeleteImagesByIDs(ctx context.Context, dollar_1 []string) error
 	DeleteMCPOAuthSession(ctx context.Context, arg DeleteMCPOAuthSessionParams) error
@@ -545,6 +552,10 @@ type Querier interface {
 	// package counts only for the visible page. Package-count sorting uses
 	// GetHostsWithCounts so the sort still applies across the full filtered set.
 	GetHostsWithPageCounts(ctx context.Context, arg GetHostsWithPageCountsParams) ([]GetHostsWithPageCountsRow, error)
+	GetHypervisor(ctx context.Context, hostID string) (Hypervisor, error)
+	GetHypervisorGuests(ctx context.Context, ids []string) ([]GetHypervisorGuestsRow, error)
+	GetHypervisorLink(ctx context.Context, hostID string) (HostHypervisorLink, error)
+	GetHypervisorLinkByGuest(ctx context.Context, guestID *string) (HostHypervisorLink, error)
 	// Images
 	GetImageByID(ctx context.Context, id string) (DockerImage, error)
 	GetImageCheckAggregatesByImageIDs(ctx context.Context, imageIds []string) ([]GetImageCheckAggregatesByImageIDsRow, error)
@@ -696,6 +707,7 @@ type Querier interface {
 	HostNeedsDelivery(ctx context.Context, id string) (bool, error)
 	HostRebootInProgress(ctx context.Context, hostID string) (bool, error)
 	HostsInAfterRules(ctx context.Context, hostIds []string) (bool, error)
+	HypervisorGuestsHaveIdentity(ctx context.Context, arg HypervisorGuestsHaveIdentityParams) (bool, error)
 	IncrementAutoEnrollmentHostsCreated(ctx context.Context, id string) error
 	IncrementVulnScanRequest(ctx context.Context, hostID string) (int32, error)
 	InsertAlertHistory(ctx context.Context, arg InsertAlertHistoryParams) (AlertHistory, error)
@@ -740,6 +752,7 @@ type Querier interface {
 	InsertVulnScan(ctx context.Context, arg InsertVulnScanParams) error
 	InvalidateMCPOAuthCode(ctx context.Context, signature string) (int64, error)
 	InvalidateVulnMatchCacheForCves(ctx context.Context, ids []string) error
+	IsHypervisor(ctx context.Context, hostID string) (bool, error)
 	IsVulnHostScanned(ctx context.Context, hostID string) (bool, error)
 	KeepAccountLinkEnrolments(ctx context.Context, arg KeepAccountLinkEnrolmentsParams) error
 	LicenseSeatLock(ctx context.Context) error
@@ -749,6 +762,7 @@ type Querier interface {
 	LinkUserOidcIfUnlinked(ctx context.Context, arg LinkUserOidcIfUnlinkedParams) (int64, error)
 	LinkUserPortalIfUnlinked(ctx context.Context, arg LinkUserPortalIfUnlinkedParams) (int64, error)
 	LinkUserPortalWithoutCredential(ctx context.Context, arg LinkUserPortalWithoutCredentialParams) (int64, error)
+	LinksWaitForGuest(ctx context.Context) (bool, error)
 	ListAccountLinkOutboxDue(ctx context.Context, arg ListAccountLinkOutboxDueParams) ([]AccountLinkOutbox, error)
 	ListActiveAlertsByType(ctx context.Context, type_ string) ([]ListActiveAlertsByTypeRow, error)
 	ListActiveComplianceScans(ctx context.Context) ([]ListActiveComplianceScansRow, error)
@@ -776,6 +790,7 @@ type Querier interface {
 	ListCalendarReportSchedules(ctx context.Context, reportID *string) ([]ListCalendarReportSchedulesRow, error)
 	ListCalendarWindowSetHosts(ctx context.Context) ([]CalendarWindowSetHost, error)
 	ListCalendarWindowSetsAll(ctx context.Context) ([]CalendarWindowSet, error)
+	ListCandidateGuestIDs(ctx context.Context, arg ListCandidateGuestIDsParams) ([]string, error)
 	ListComplianceProfiles(ctx context.Context) ([]ComplianceProfile, error)
 	ListComplianceQueuedScans(ctx context.Context) ([]ListComplianceQueuedScansRow, error)
 	ListComplianceResultsByScan(ctx context.Context, arg ListComplianceResultsByScanParams) ([]ListComplianceResultsByScanRow, error)
@@ -798,15 +813,19 @@ type Querier interface {
 	ListExistingHostApiIDs(ctx context.Context, dollar_1 []string) ([]string, error)
 	ListFindings(ctx context.Context, arg ListFindingsParams) ([]ListFindingsRow, error)
 	ListFreshVulnCveIDs(ctx context.Context, arg ListFreshVulnCveIDsParams) ([]string, error)
+	ListGuestsForMatching(ctx context.Context) ([]ListGuestsForMatchingRow, error)
+	ListGuestsForPicker(ctx context.Context, arg ListGuestsForPickerParams) ([]ListGuestsForPickerRow, error)
 	ListHeldVulnCves(ctx context.Context, ids []string) ([]ListHeldVulnCvesRow, error)
 	ListHostGroups(ctx context.Context) ([]HostGroup, error)
 	ListHostGroupsWithHostCount(ctx context.Context) ([]ListHostGroupsWithHostCountRow, error)
+	ListHostHypervisors(ctx context.Context, hostIds []string) ([]ListHostHypervisorsRow, error)
 	// An OR join here falls back to a nested loop over every host; keep the IN (... UNION ALL ...) form.
 	ListHostIDsForPolicies(ctx context.Context, policyIds []string) ([]string, error)
 	ListHostIDsInGroup(ctx context.Context, hostGroupID string) ([]string, error)
 	// Windows Updates are verified from run results, so their inventory rows (pending or installed KBs) are left out.
 	ListHostInstalledVersions(ctx context.Context, hostID string) ([]ListHostInstalledVersionsRow, error)
 	ListHostIntegrationStates(ctx context.Context, hostIds []string) ([]ListHostIntegrationStatesRow, error)
+	ListHostNames(ctx context.Context, ids []string) ([]ListHostNamesRow, error)
 	ListHostOptions(ctx context.Context, arg ListHostOptionsParams) ([]ListHostOptionsRow, error)
 	ListHostPackageVersions(ctx context.Context, arg ListHostPackageVersionsParams) ([]ListHostPackageVersionsRow, error)
 	// Windows Update and macOS system update rows exist only while missing; rings verify them from run results.
@@ -822,9 +841,15 @@ type Querier interface {
 	ListHostsForPackage(ctx context.Context, arg ListHostsForPackageParams) ([]ListHostsForPackageRow, error)
 	ListHostsPaginated(ctx context.Context, arg ListHostsPaginatedParams) ([]ListHostsPaginatedRow, error)
 	ListHostsReadOnlyFor(ctx context.Context, days int32) ([]ListHostsReadOnlyForRow, error)
+	ListHostsWithMACs(ctx context.Context, macs []string) ([]ListHostsWithMACsRow, error)
+	// The caller joins hosts and guests: as one query this takes seconds until the tables are analysed.
+	ListHostsWithMachineIDs(ctx context.Context, machineIds []string) ([]ListHostsWithMachineIDsRow, error)
+	ListHypervisorFilterOptions(ctx context.Context) ([]ListHypervisorFilterOptionsRow, error)
+	ListHypervisorLinks(ctx context.Context) ([]HostHypervisorLink, error)
 	ListImages(ctx context.Context, arg ListImagesParams) ([]DockerImage, error)
 	ListJobHistoryByApiID(ctx context.Context, arg ListJobHistoryByApiIDParams) ([]JobHistory, error)
 	ListKnownVulnCveIDs(ctx context.Context, ids []string) ([]string, error)
+	ListLinksOfGuests(ctx context.Context, arg ListLinksOfGuestsParams) ([]HostHypervisorLink, error)
 	ListLoopWarnedRules(ctx context.Context) ([]string, error)
 	ListMCPAdminClients(ctx context.Context) ([]ListMCPAdminClientsRow, error)
 	ListMCPHostGroups(ctx context.Context, arg ListMCPHostGroupsParams) ([]ListMCPHostGroupsRow, error)
@@ -837,6 +862,8 @@ type Querier interface {
 	ListMCPUserConnections(ctx context.Context, userID string) ([]ListMCPUserConnectionsRow, error)
 	ListNeedingUpdates(ctx context.Context) ([]ListNeedingUpdatesRow, error)
 	ListNetworks(ctx context.Context, arg ListNetworksParams) ([]DockerNetwork, error)
+	ListNodeGuestIdentities(ctx context.Context, nodeHostID string) ([]ListNodeGuestIdentitiesRow, error)
+	ListNodeGuests(ctx context.Context, arg ListNodeGuestsParams) ([]ListNodeGuestsRow, error)
 	ListNotificationDeliveryLog(ctx context.Context, arg ListNotificationDeliveryLogParams) ([]NotificationDeliveryLog, error)
 	ListNotificationDestinations(ctx context.Context) ([]NotificationDestination, error)
 	ListNotificationRoutes(ctx context.Context) ([]ListNotificationRoutesRow, error)
@@ -942,6 +969,8 @@ type Querier interface {
 	LockHostForPatchRunWrite(ctx context.Context, id string) (string, error)
 	LockHostForPolicy(ctx context.Context, id string) (bool, error)
 	LockHostGroupForPolicy(ctx context.Context, id string) (bool, error)
+	LockHypervisor(ctx context.Context, hostID string) (Hypervisor, error)
+	LockHypervisorMatching(ctx context.Context) error
 	LockMCPConsentSession(ctx context.Context, arg LockMCPConsentSessionParams) (string, error)
 	LockMCPConsentUser(ctx context.Context, id string) (string, error)
 	LockMCPOAuthAuditKey(ctx context.Context, key string) error
@@ -964,6 +993,7 @@ type Querier interface {
 	MarkHostRebootSent(ctx context.Context, arg MarkHostRebootSentParams) (int64, error)
 	MarkHostRebootsTimedOut(ctx context.Context, arg MarkHostRebootsTimedOutParams) ([]MarkHostRebootsTimedOutRow, error)
 	MarkHostReportRejected(ctx context.Context, arg MarkHostReportRejectedParams) (bool, error)
+	MarkHypervisorGuestsGone(ctx context.Context, arg MarkHypervisorGuestsGoneParams) error
 	MarkIntegrationsReapply(ctx context.Context, id string) error
 	MarkNewestHostsReadOnly(ctx context.Context, n int32) ([]MarkNewestHostsReadOnlyRow, error)
 	// User-initiated cancel from StopRun. Deliberately does NOT touch shell_output
@@ -1021,6 +1051,7 @@ type Querier interface {
 	RegenerateCalendarFeedSecret(ctx context.Context, arg RegenerateCalendarFeedSecretParams) (int64, error)
 	ReissueHostApiKey(ctx context.Context, arg ReissueHostApiKeyParams) (int64, error)
 	ReleaseAllReadOnlyHosts(ctx context.Context) ([]ReleaseAllReadOnlyHostsRow, error)
+	ReleaseHypervisorLinkGuests(ctx context.Context, hostIds []string) error
 	ReleaseOldestReadOnlyHosts(ctx context.Context, n int32) ([]ReleaseOldestReadOnlyHostsRow, error)
 	ReleasePatchRunRetry(ctx context.Context, arg ReleasePatchRunRetryParams) (int64, error)
 	ReleasePolicyFireHost(ctx context.Context, arg ReleasePolicyFireHostParams) error
@@ -1063,6 +1094,7 @@ type Querier interface {
 	SaveAccountLinkRegistration(ctx context.Context, arg SaveAccountLinkRegistrationParams) (int64, error)
 	SaveAccountLinkUser(ctx context.Context, arg SaveAccountLinkUserParams) (string, error)
 	SaveCalendarBuildState(ctx context.Context, arg SaveCalendarBuildStateParams) error
+	SaveHypervisorLink(ctx context.Context, arg SaveHypervisorLinkParams) error
 	SaveVulnFeedState(ctx context.Context, arg SaveVulnFeedStateParams) error
 	SeatHeldByDeletedMachine(ctx context.Context, machineKey string) (bool, error)
 	SetAccountLinkCluster(ctx context.Context, clusterID string) error
@@ -1131,6 +1163,7 @@ type Querier interface {
 	TryLicenseProvisionLock(ctx context.Context) (bool, error)
 	TryLockVulnEnrich(ctx context.Context) (bool, error)
 	TryLockVulnFetch(ctx context.Context) (bool, error)
+	TwinWentSilent(ctx context.Context, arg TwinWentSilentParams) (bool, error)
 	UndoPatchRunDispatch(ctx context.Context, arg UndoPatchRunDispatchParams) (int64, error)
 	UpdateAlert(ctx context.Context, id string) error
 	UpdateAlertAssignment(ctx context.Context, arg UpdateAlertAssignmentParams) error
@@ -1260,6 +1293,8 @@ type Querier interface {
 	UpsertHostFinding(ctx context.Context, arg UpsertHostFindingParams) error
 	UpsertHostPolicyOverride(ctx context.Context, arg UpsertHostPolicyOverrideParams) error
 	UpsertHostVulnerabilities(ctx context.Context, arg UpsertHostVulnerabilitiesParams) error
+	UpsertHypervisor(ctx context.Context, arg UpsertHypervisorParams) error
+	UpsertHypervisorGuests(ctx context.Context, arg UpsertHypervisorGuestsParams) error
 	UpsertMCPOAuthMetadataClient(ctx context.Context, arg UpsertMCPOAuthMetadataClientParams) (bool, error)
 	UpsertMCPSettings(ctx context.Context, arg UpsertMCPSettingsParams) (UpsertMCPSettingsRow, error)
 	UpsertPatchRunItemsFromAgent(ctx context.Context, arg UpsertPatchRunItemsFromAgentParams) error

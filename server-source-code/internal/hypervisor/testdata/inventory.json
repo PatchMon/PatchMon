@@ -1,0 +1,53 @@
+{
+	"platform": "proxmox",
+	"platform_name": "Proxmox VE",
+	"version": "9.2.41",
+	"id_label": "VMID",
+	"cluster_key": "ca:08de51238b818640ea323c360eab0c3291ed4c03d699d58c7ab283325de5028a",
+	"cluster_name": "office",
+	"node_name": "pve1",
+	"clustered": false,
+	"inventory_allowed": true,
+	"capabilities": {
+		"list": true,
+		"identify": true,
+		"snapshot": true,
+		"delete": true
+	},
+	"snapshots": {
+		"allowed": false,
+		"max_used_percent": 85
+	},
+	"guests": [
+		{
+			"external_id": "104",
+			"kind": "vm",
+			"name": "db-01",
+			"state": "running",
+			"hardware_uuid": "5b0c0f5e-0d0b-4f0e-9a55-3f1f4c1f7f10",
+			"platform_uid": "k2v9x0q7m4c8b1z6t3ha",
+			"macs": ["bc:24:11:aa:bb:cc"],
+			"snapshot": null
+		},
+		{
+			"external_id": "112",
+			"kind": "container",
+			"name": "web-02",
+			"state": "running",
+			"hardware_uuid": null,
+			"platform_uid": null,
+			"macs": ["bc:24:11:aa:bb:dd"],
+			"snapshot": null
+		},
+		{
+			"external_id": "131",
+			"kind": "vm",
+			"name": "test-7",
+			"state": "stopped",
+			"hardware_uuid": "6c1d1a6f-1e1c-4a1f-8b66-4a2a5d2a8a21",
+			"platform_uid": null,
+			"macs": ["bc:24:11:aa:bb:ee"],
+			"snapshot": null
+		}
+	]
+}

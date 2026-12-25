@@ -1,0 +1,13 @@
+{
+	"state": "none",
+	"node": null,
+	"guest": null,
+	"method": null,
+	"trust": null,
+	"verified_by": null,
+	"verified_at": null,
+	"problem": null,
+	"candidates": [],
+	"can_verify": false,
+	"can_confirm": false
+}
