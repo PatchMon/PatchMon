@@ -28,13 +28,23 @@ func (h *AuthHandler) loginAttempt(r *http.Request, username string) *loginAttem
 	return a
 }
 
+func ownPasswordKey(userID string) string { return "own-password|" + userID }
+
+// clearOwnPasswordCount is only for an administrator who has just given another user a new password. Anything the user can do alone,
+// such as ending sessions, must not clear the count, or a stolen session could start it again.
+func (h *AuthHandler) clearOwnPasswordCount(ctx context.Context, userID string) {
+	if h != nil && h.loginLockout != nil {
+		countAttempt(ctx, func(ctx context.Context) { h.loginLockout.ClearLockout(ctx, ownPasswordKey(userID)) })
+	}
+}
+
 // checkOwnPassword checks the password a signed-in user confirms an action with. When it could not check it, or this wrong one was the
 // last allowed, it answers itself. The count is per user and apart from the sign-in count, so a stolen session cannot stop its
 // owner from signing in.
 func (h *AuthHandler) checkOwnPassword(w http.ResponseWriter, r *http.Request, user *models.User, password string) (right, answered bool) {
 	a := &loginAttempt{h: h, ctx: r.Context(), refuse: writePasswordLockedResponse}
 	if h != nil && h.loginLockout != nil {
-		a.identifier = "own-password|" + user.ID
+		a.identifier = ownPasswordKey(user.ID)
 	}
 	if allowed, retryAfter := a.reserve(); !allowed {
 		writePasswordLockedResponse(w, retryAfter)

@@ -569,23 +569,22 @@ UPDATE settings SET
     max_tfa_attempts = COALESCE($19, max_tfa_attempts),
     tfa_lockout_duration_minutes = COALESCE($20, tfa_lockout_duration_minutes),
     tfa_remember_me_expires_in = COALESCE($21, tfa_remember_me_expires_in),
-    default_user_role = COALESCE(NULLIF($22::text, ''), default_user_role),
-    trust_proxy = COALESCE($23, trust_proxy),
-    rate_limit_window_ms = COALESCE($24, rate_limit_window_ms),
-    rate_limit_max = COALESCE($25, rate_limit_max),
-    auth_rate_limit_window_ms = COALESCE($26, auth_rate_limit_window_ms),
-    auth_rate_limit_max = COALESCE($27, auth_rate_limit_max),
-    agent_rate_limit_window_ms = COALESCE($28, agent_rate_limit_window_ms),
-    agent_rate_limit_max = COALESCE($29, agent_rate_limit_max),
-    password_rate_limit_window_ms = COALESCE($30, password_rate_limit_window_ms),
-    password_rate_limit_max = COALESCE($31, password_rate_limit_max),
-    auth_browser_session_cookies = COALESCE($32, auth_browser_session_cookies),
-    patch_run_stall_timeout_minutes = COALESCE($33, patch_run_stall_timeout_minutes),
-    agent_reports_retention_days = COALESCE($34, agent_reports_retention_days),
-    compliance_body_limit = COALESCE($35, compliance_body_limit),
-    agent_ping_body_limit = COALESCE($36, agent_ping_body_limit),
-    reboots_enabled = COALESCE($38, reboots_enabled)
-WHERE id = $37
+    trust_proxy = COALESCE($22, trust_proxy),
+    rate_limit_window_ms = COALESCE($23, rate_limit_window_ms),
+    rate_limit_max = COALESCE($24, rate_limit_max),
+    auth_rate_limit_window_ms = COALESCE($25, auth_rate_limit_window_ms),
+    auth_rate_limit_max = COALESCE($26, auth_rate_limit_max),
+    agent_rate_limit_window_ms = COALESCE($27, agent_rate_limit_window_ms),
+    agent_rate_limit_max = COALESCE($28, agent_rate_limit_max),
+    password_rate_limit_window_ms = COALESCE($29, password_rate_limit_window_ms),
+    password_rate_limit_max = COALESCE($30, password_rate_limit_max),
+    auth_browser_session_cookies = COALESCE($31, auth_browser_session_cookies),
+    patch_run_stall_timeout_minutes = COALESCE($32, patch_run_stall_timeout_minutes),
+    agent_reports_retention_days = COALESCE($33, agent_reports_retention_days),
+    compliance_body_limit = COALESCE($34, compliance_body_limit),
+    agent_ping_body_limit = COALESCE($35, agent_ping_body_limit),
+    reboots_enabled = COALESCE($37, reboots_enabled)
+WHERE id = $36
 `
 
 type UpdateSettingsConfigParams struct {
@@ -610,7 +609,6 @@ type UpdateSettingsConfigParams struct {
 	MaxTfaAttempts                  *int32  `json:"max_tfa_attempts"`
 	TfaLockoutDurationMinutes       *int32  `json:"tfa_lockout_duration_minutes"`
 	TfaRememberMeExpiresIn          *string `json:"tfa_remember_me_expires_in"`
-	Column22                        string  `json:"column_22"`
 	TrustProxy                      *bool   `json:"trust_proxy"`
 	RateLimitWindowMs               *int32  `json:"rate_limit_window_ms"`
 	RateLimitMax                    *int32  `json:"rate_limit_max"`
@@ -652,7 +650,6 @@ func (q *Queries) UpdateSettingsConfig(ctx context.Context, arg UpdateSettingsCo
 		arg.MaxTfaAttempts,
 		arg.TfaLockoutDurationMinutes,
 		arg.TfaRememberMeExpiresIn,
-		arg.Column22,
 		arg.TrustProxy,
 		arg.RateLimitWindowMs,
 		arg.RateLimitMax,

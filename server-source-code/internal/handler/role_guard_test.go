@@ -146,7 +146,7 @@ func TestDefaultRoleAndOidcMappingGuards(t *testing.T) {
 	d := pgtest.OpenEmpty(t)
 	perms := store.NewPermissionsStore(d)
 	settings := store.NewSettingsStore(d)
-	sh := (&SettingsHandler{settings: settings}).WithPermissions(perms)
+	sh := &SettingsHandler{settings: settings}
 	oh := &OidcHandler{cfg: &config.Config{}, settings: settings, enc: testEncryption(t)}
 	ph := NewPermissionsHandler(perms)
 

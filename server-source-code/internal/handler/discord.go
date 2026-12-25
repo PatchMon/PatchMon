@@ -565,11 +565,8 @@ func applyDiscordSettingsUpdate(s *models.Settings, req map[string]interface{}, 
 	if v, ok := getReqBool(req, "discord_oauth_enabled", "discordOauthEnabled"); ok {
 		s.DiscordOAuthEnabled = v
 	}
-	if v, ok := getReqString(req, "discord_client_id", "discordClientId"); ok {
-		s.DiscordClientID = &v
-		if v == "" {
-			s.DiscordClientID = nil
-		}
+	if v, ok := getReqStringOrEmpty(req, "discord_client_id", "discordClientId"); ok {
+		s.DiscordClientID = strOrNil(strings.TrimSpace(v))
 	}
 	if v, ok := getReqStringOrEmpty(req, "discord_client_secret", "discordClientSecret"); ok {
 		if v == "" {
@@ -582,11 +579,8 @@ func applyDiscordSettingsUpdate(s *models.Settings, req map[string]interface{}, 
 			s.DiscordClientSecret = &encrypted
 		}
 	}
-	if v, ok := getReqString(req, "discord_redirect_uri", "discordRedirectUri"); ok {
-		s.DiscordRedirectURI = &v
-		if v == "" {
-			s.DiscordRedirectURI = nil
-		}
+	if v, ok := getReqStringOrEmpty(req, "discord_redirect_uri", "discordRedirectUri"); ok {
+		s.DiscordRedirectURI = strOrNil(strings.TrimSpace(v))
 	}
 	if v, ok := getReqString(req, "discord_button_text", "discordButtonText"); ok {
 		t := v

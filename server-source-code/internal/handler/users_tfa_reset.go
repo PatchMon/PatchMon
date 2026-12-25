@@ -185,6 +185,9 @@ func (h *UsersHandler) ResetTfa(w http.ResponseWriter, r *http.Request) {
 	if h.tfaLockout != nil {
 		h.tfaLockout.ClearLockout(ctx, target.ID)
 	}
+	if tempHash != nil {
+		h.passwords.clearOwnPasswordCount(ctx, target.ID)
+	}
 	if n := h.terminals.CloseUser(ctx, target.ID, TerminalCloseAccountChanged); n > 0 && h.log != nil {
 		h.log.Info("closed SSH terminals after a two-factor reset", "user_id", target.ID, "terminals", n)
 	}

@@ -245,12 +245,6 @@ func (s *SettingsStore) UpdateConfigKey(ctx context.Context, settingsID, key str
 			return errors.New("TFA_REMEMBER_ME_EXPIRES_IN requires a string value (e.g. 30d, 7d)")
 		}
 		arg.TfaRememberMeExpiresIn = &v
-	case "DEFAULT_USER_ROLE":
-		v, ok := toStr(value)
-		if !ok {
-			return errors.New("DEFAULT_USER_ROLE requires a string value")
-		}
-		arg.Column22 = strings.TrimSpace(v)
 	case "TRUST_PROXY":
 		v, ok := toBool(value)
 		if !ok {

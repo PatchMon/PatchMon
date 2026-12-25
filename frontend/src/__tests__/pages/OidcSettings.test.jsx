@@ -18,6 +18,7 @@ const mocks = vi.hoisted(() => ({
 	confirm: vi.fn(),
 	toast: { success: vi.fn(), error: vi.fn() },
 	auth: { canLicence: false },
+	roles: [],
 	publicSettings: { admin_mode: true },
 	api: {
 		getSettings: vi.fn(),
@@ -43,7 +44,7 @@ vi.mock("../../contexts/AuthContext", () => ({
 }));
 vi.mock("../../utils/api", () => ({
 	oidcAPI: mocks.api,
-	permissionsAPI: { getRoles: () => Promise.resolve({ data: [] }) },
+	permissionsAPI: { getRoles: () => Promise.resolve({ data: mocks.roles }) },
 	portalAPI: mocks.portal,
 }));
 
@@ -62,6 +63,7 @@ const renderPage = (settings) => {
 			...settings,
 		},
 	});
+	if (!settings) mocks.api.getSettings.mockRejectedValue(new Error("down"));
 	const queryClient = new QueryClient({
 		defaultOptions: { queries: { retry: false } },
 	});
@@ -85,6 +87,37 @@ beforeEach(() => {
 	mocks.portal.getSettings.mockRejectedValue(
 		Object.assign(new Error("404"), { response: { status: 404 } }),
 	);
+});
+
+it("clears a role mapping group and shows it empty after saving", async () => {
+	const saved = { oidc_sync_roles: true, oidc_superadmin_group: "supers" };
+	mocks.roles = [{ role: "superadmin" }, { role: "admin" }];
+	renderPage(saved);
+	fireEvent.click(await screen.findByRole("button", { name: /Role Mapping/ }));
+	const group = await screen.findByDisplayValue("supers");
+	mocks.api.updateSettings.mockImplementation(async (payload) => {
+		mocks.api.getSettings.mockResolvedValue({
+			data: { callback_url: "", ...saved, oidc_superadmin_group: null },
+		});
+		return { data: payload };
+	});
+	fireEvent.change(group, { target: { value: "" } });
+	fireEvent.click(screen.getByRole("button", { name: "Apply" }));
+	await waitFor(() =>
+		expect(mocks.api.updateSettings).toHaveBeenCalledWith({
+			oidc_superadmin_group: "",
+		}),
+	);
+	await waitFor(() => expect(mocks.api.getSettings).toHaveBeenCalledTimes(2));
+	await waitFor(() => expect(group).toHaveValue(""));
+	mocks.roles = [];
+});
+
+it("sends nothing when the settings could not be loaded", async () => {
+	renderPage(null);
+	fireEvent.click(await screen.findByRole("button", { name: "Apply" }));
+	await waitFor(() => expect(mocks.toast.error).toHaveBeenCalled());
+	expect(mocks.api.updateSettings).not.toHaveBeenCalled();
 });
 
 describe("OidcSettings plan lock", () => {

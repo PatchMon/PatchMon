@@ -1121,20 +1121,20 @@ func applyOidcSettingsUpdate(s *models.Settings, req map[string]interface{}, enc
 	if v, ok := getReqBool(req, "oidc_sync_roles", "oidcSyncRoles"); ok {
 		s.OidcSyncRoles = v
 	}
-	if v, ok := getReqString(req, "oidc_admin_group", "oidcAdminGroup"); ok {
-		s.OidcAdminGroup = strOrNil(v)
+	if v, ok := getReqStringOrEmpty(req, "oidc_admin_group", "oidcAdminGroup"); ok {
+		s.OidcAdminGroup = strOrNil(strings.TrimSpace(v))
 	}
-	if v, ok := getReqString(req, "oidc_superadmin_group", "oidcSuperadminGroup"); ok {
-		s.OidcSuperadminGroup = strOrNil(v)
+	if v, ok := getReqStringOrEmpty(req, "oidc_superadmin_group", "oidcSuperadminGroup"); ok {
+		s.OidcSuperadminGroup = strOrNil(strings.TrimSpace(v))
 	}
-	if v, ok := getReqString(req, "oidc_host_manager_group", "oidcHostManagerGroup"); ok {
-		s.OidcHostManagerGroup = strOrNil(v)
+	if v, ok := getReqStringOrEmpty(req, "oidc_host_manager_group", "oidcHostManagerGroup"); ok {
+		s.OidcHostManagerGroup = strOrNil(strings.TrimSpace(v))
 	}
-	if v, ok := getReqString(req, "oidc_readonly_group", "oidcReadonlyGroup"); ok {
-		s.OidcReadonlyGroup = strOrNil(v)
+	if v, ok := getReqStringOrEmpty(req, "oidc_readonly_group", "oidcReadonlyGroup"); ok {
+		s.OidcReadonlyGroup = strOrNil(strings.TrimSpace(v))
 	}
-	if v, ok := getReqString(req, "oidc_user_group", "oidcUserGroup"); ok {
-		s.OidcUserGroup = strOrNil(v)
+	if v, ok := getReqStringOrEmpty(req, "oidc_user_group", "oidcUserGroup"); ok {
+		s.OidcUserGroup = strOrNil(strings.TrimSpace(v))
 	}
 	if v, ok := getReqBool(req, "oidc_enforce_https", "oidcEnforceHttps"); ok {
 		s.OidcEnforceHTTPS = v

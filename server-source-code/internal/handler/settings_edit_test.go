@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-chi/chi/v5"
+
 	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtest"
@@ -16,6 +18,7 @@ import (
 )
 
 func TestASettingsSaveNeverRestoresOlderSignInSettings(t *testing.T) {
+	t.Setenv("OIDC_CLIENT_ID", "pm-env")
 	ctx := context.Background()
 	d := pgtest.OpenEmpty(t)
 	settings, enc := store.NewSettingsStore(d), testEncryption(t)
@@ -25,9 +28,17 @@ func TestASettingsSaveNeverRestoresOlderSignInSettings(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	const older = `UPDATE settings SET discord_oauth_enabled = true, discord_client_id = 'old', oidc_enabled = true, oidc_issuer_url = 'https://old.example', default_user_role = 'user', signup_enabled = true`
+	const older = `UPDATE settings SET discord_oauth_enabled = true, discord_client_id = 'old', oidc_enabled = true, oidc_issuer_url = 'https://old.example', oidc_client_id = 'pm-env', default_user_role = 'admin', signup_enabled = true`
 	const newer = `UPDATE settings SET discord_oauth_enabled = false, discord_client_id = 'new', oidc_enabled = false, oidc_issuer_url = 'https://new.example', default_user_role = 'readonly', signup_enabled = false`
 	sh := &SettingsHandler{settings: settings, enc: enc}
+	env := func(key string) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			rc := chi.NewRouteContext()
+			rc.URLParams.Add("key", key)
+			sh.UpdateEnvironmentConfig(w, r.WithContext(context.WithValue(r.Context(), chi.RouteCtxKey, rc)))
+		}
+	}
+	importCfg := &config.Config{OidcEnabled: true, OidcIssuerURL: "https://old.example", OidcClientID: "pm-env", OidcEnforceHTTPS: true}
 	mh := NewMetricsHandler(settings, nil, &config.Config{})
 	for _, tc := range []struct {
 		name, body string
@@ -38,6 +49,9 @@ func TestASettingsSaveNeverRestoresOlderSignInSettings(t *testing.T) {
 		{"discord, stale form", `{"discord_button_text":"x","discord_client_id":"old"}`, (&DiscordHandler{settings: settings, enc: enc}).UpdateSettings, 403},
 		{"oidc", `{"oidc_button_text":"x"}`, (&OidcHandler{cfg: &config.Config{}, settings: settings, enc: enc}).UpdateSettings, 200},
 		{"oidc, stale form", `{"oidc_issuer_url":"https://old.example"}`, (&OidcHandler{cfg: &config.Config{}, settings: settings, enc: enc}).UpdateSettings, 403},
+		{"oidc import", ``, (&OidcHandler{cfg: importCfg, settings: settings, enc: enc}).ImportFromEnv, 403},
+		{"default role, sent again", `{"value":"admin"}`, env("DEFAULT_USER_ROLE"), 403},
+		{"another environment setting", `{"value":"debug"}`, env("LOG_LEVEL"), 200},
 		{"settings", `{"update_interval":45}`, sh.Update, 200},
 		{"logo reset", `{"logoType":"dark"}`, sh.ResetLogo, 200},
 		{"logo upload", `{"logoType":"dark","fileName":"l.png","fileContent":"iVBORw0KGgo="}`, sh.UploadLogo, 200},
@@ -121,4 +135,61 @@ func (b *bodyAfter) Read(p []byte) (int, error) {
 		b.before = nil
 	}
 	return b.Reader.Read(p)
+}
+
+func TestAnEmptyValueClearsASettingAndAnAbsentOneKeepsIt(t *testing.T) {
+	ctx := context.Background()
+	d := pgtest.OpenEmpty(t)
+	settings, enc := store.NewSettingsStore(d), testEncryption(t)
+	sh := &SettingsHandler{settings: settings, enc: enc}
+	dh := &DiscordHandler{settings: settings, enc: enc}
+	oh := &OidcHandler{cfg: &config.Config{}, settings: settings, enc: enc}
+	for _, tc := range []struct {
+		field, camel, text string
+		h                  http.HandlerFunc
+	}{
+		{"oidc_superadmin_group", "oidcSuperadminGroup", "oidc_button_text", oh.UpdateSettings},
+		{"oidc_admin_group", "oidcAdminGroup", "oidc_button_text", oh.UpdateSettings},
+		{"oidc_host_manager_group", "oidcHostManagerGroup", "oidc_button_text", oh.UpdateSettings},
+		{"oidc_readonly_group", "oidcReadonlyGroup", "oidc_button_text", oh.UpdateSettings},
+		{"oidc_user_group", "oidcUserGroup", "oidc_button_text", oh.UpdateSettings},
+		{"discord_client_id", "discordClientId", "discord_button_text", dh.UpdateSettings},
+		{"discord_redirect_uri", "discordRedirectUri", "discord_button_text", dh.UpdateSettings},
+		{"discord_client_id", "discordClientId", "discord_button_text", sh.Update},
+		{"discord_redirect_uri", "discordRedirectUri", "discord_button_text", sh.Update},
+	} {
+		put := func(role, body string) (int, map[string]any) {
+			req := httptest.NewRequest(http.MethodPut, "/", strings.NewReader(body))
+			rec := httptest.NewRecorder()
+			tc.h(rec, req.WithContext(context.WithValue(req.Context(), middleware.UserRoleKey, role)))
+			var out map[string]any
+			_ = json.Unmarshal(rec.Body.Bytes(), &out)
+			return rec.Code, out
+		}
+		stored := func() string {
+			t.Helper()
+			var v *string
+			if err := d.RawQueryRow(ctx, `SELECT `+tc.field+` FROM settings`).Scan(&v); err != nil {
+				t.Fatal(err)
+			}
+			return strVal(v, "(none)")
+		}
+		for _, key := range []string{tc.field, tc.camel} {
+			if code, _ := put("superadmin", `{"`+tc.field+`":"value"}`); code != http.StatusOK || stored() != "value" {
+				t.Fatalf("%s: set: %d %s", key, code, stored())
+			}
+			for _, body := range []string{`{"` + tc.text + `":"x"}`, `{"` + tc.text + `":"x","` + key + `":null}`} {
+				if code, _ := put("superadmin", body); code != http.StatusOK || stored() != "value" {
+					t.Errorf("%s: %s changed it: %d %s", key, body, code, stored())
+				}
+			}
+			if code, _ := put("admin", `{"`+key+`":""}`); code != http.StatusForbidden || stored() != "value" {
+				t.Errorf("%s: cleared without the permission: %d %s", key, code, stored())
+			}
+			code, out := put("superadmin", `{"`+key+`":""}`)
+			if shown, ok := out[tc.field]; code != http.StatusOK || !ok || shown != nil || stored() != "(none)" {
+				t.Errorf("%s: %d, answered %v, stored %s", key, code, shown, stored())
+			}
+		}
+	}
 }

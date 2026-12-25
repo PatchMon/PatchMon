@@ -34,21 +34,14 @@ type SettingsHandler struct {
 	cfg       *config.Config
 	resolved  *config.ResolvedConfig
 	// Per-context caches derived from the settings row, dropped on write.
-	evictors    []hostctx.HostEvictor
-	permissions *store.PermissionsStore
-	audit       *store.AuditLogsStore
-	lookupTXT   func(string) (string, error)
+	evictors  []hostctx.HostEvictor
+	audit     *store.AuditLogsStore
+	lookupTXT func(string) (string, error)
 }
 
 // WithAudit records every environment setting change in the audit log.
 func (h *SettingsHandler) WithAudit(a *store.AuditLogsStore) *SettingsHandler {
 	h.audit = a
-	return h
-}
-
-// WithPermissions wires the role store used to stop default-role changes granting more than the caller holds.
-func (h *SettingsHandler) WithPermissions(p *store.PermissionsStore) *SettingsHandler {
-	h.permissions = p
 	return h
 }
 
@@ -698,23 +691,36 @@ func (h *SettingsHandler) UpdateEnvironmentConfig(w http.ResponseWriter, r *http
 		}
 	}
 	slog.Debug("env config update", "key", key, "value", req.Value)
-	s, err := h.settings.GetFirst(r.Context())
-	if err != nil {
-		Error(w, http.StatusInternalServerError, "Failed to load settings")
-		return
-	}
-	if v, ok := req.Value.(string); ok && key == "DEFAULT_USER_ROLE" && strings.TrimSpace(v) != s.DefaultUserRole {
-		v = strings.TrimSpace(v)
-		req.Value = v
-		callerRole, _ := r.Context().Value(middleware.UserRoleKey).(string)
-		if !canGrantRole(r.Context(), h.permissions, callerRole, v) {
-			Error(w, http.StatusForbidden, "You cannot set the default role to a role you are not allowed to grant: "+v)
+	var err error
+	if key == "DEFAULT_USER_ROLE" {
+		role, ok := req.Value.(string)
+		if !ok {
+			Error(w, http.StatusBadRequest, "DEFAULT_USER_ROLE requires a string value")
 			return
 		}
+		role = strings.TrimSpace(role)
+		req.Value = role
+		_, err = h.settings.Edit(r.Context(), func(perms *store.PermissionsStore, s *models.Settings) error {
+			callerRole, _ := r.Context().Value(middleware.UserRoleKey).(string)
+			if role != s.DefaultUserRole && !canGrantRole(r.Context(), perms, callerRole, role) {
+				return settingsRefusal("You cannot set the default role to a role you are not allowed to grant: " + role)
+			}
+			s.DefaultUserRole = role
+			return nil
+		})
+	} else {
+		var s *models.Settings
+		if s, err = h.settings.GetFirst(r.Context()); err != nil {
+			Error(w, http.StatusInternalServerError, "Failed to load settings")
+			return
+		}
+		if err = h.settings.UpdateConfigKey(r.Context(), s.ID, key, req.Value); err != nil {
+			err = invalidSetting{err}
+		}
 	}
-	if err := h.settings.UpdateConfigKey(r.Context(), s.ID, key, req.Value); err != nil {
+	if err != nil {
 		slog.Error("env config update failed", "key", key, "error", err)
-		Error(w, http.StatusBadRequest, err.Error())
+		writeSettingsEditError(w, err, "Failed to update settings")
 		return
 	}
 	h.invalidateContextCaches(r.Context())
@@ -724,7 +730,7 @@ func (h *SettingsHandler) UpdateEnvironmentConfig(w http.ResponseWriter, r *http
 			slog.Warn("env config: audit write failed", "key", key, "error", err)
 		}
 	}
-	slog.Debug("env config update saved", "key", key, "settings_id", s.ID)
+	slog.Debug("env config update saved", "key", key)
 	msg := "Saved. The new value is in effect."
 	if startupOnlyConfigKeys[key] {
 		msg = "Saved. Restart the application for this change to take effect."
@@ -1158,11 +1164,11 @@ func applySettingsUpdate(s *models.Settings, req map[string]interface{}, enc *ut
 	if v, ok := getReqBool(req, "discord_oauth_enabled", "discordOauthEnabled"); ok {
 		s.DiscordOAuthEnabled = v
 	}
-	if v, ok := getReqString(req, "discord_client_id", "discordClientId"); ok {
-		s.DiscordClientID = &v
+	if v, ok := getReqStringOrEmpty(req, "discord_client_id", "discordClientId"); ok {
+		s.DiscordClientID = strOrNil(strings.TrimSpace(v))
 	}
-	if v, ok := getReqString(req, "discord_redirect_uri", "discordRedirectUri"); ok {
-		s.DiscordRedirectURI = &v
+	if v, ok := getReqStringOrEmpty(req, "discord_redirect_uri", "discordRedirectUri"); ok {
+		s.DiscordRedirectURI = strOrNil(strings.TrimSpace(v))
 	}
 	if v, ok := getReqString(req, "discord_button_text", "discordButtonText"); ok {
 		s.DiscordButtonText = &v

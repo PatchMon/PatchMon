@@ -1,21 +1,35 @@
 package server
 
 import (
+	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 )
 
+// ssoFromSettings switches the rig from OIDC environment variables, which win over the page, to settings saved on the page.
+func (r *signInRig) ssoFromSettings(t *testing.T, admin *browser, more map[string]any) {
+	t.Helper()
+	for _, k := range []string{"OIDC_ENABLED", "OIDC_ISSUER_URL", "OIDC_CLIENT_ID", "OIDC_CLIENT_SECRET", "OIDC_REDIRECT_URI", "OIDC_SCOPES"} {
+		t.Setenv(k, "")
+	}
+	body := map[string]any{"oidc_enabled": true, "oidc_issuer_url": r.idp.srv.URL, "oidc_client_id": "patchmon", "oidc_client_secret": "oidc-secret",
+		"oidc_redirect_uri": "https://" + pathsHost + "/api/v1/auth/oidc/callback", "oidc_enforce_https": false}
+	maps.Copy(body, more)
+	if rec := admin.do(http.MethodPut, "/api/v1/auth/oidc/settings", body); rec.Code != http.StatusOK {
+		t.Fatalf("SSO settings: %d %s", rec.Code, rec.Body)
+	}
+}
+
 func TestAColleaguesFirstSSOSignInNeverLandsInAnotherAccount(t *testing.T) {
 	r := newSignInRig(t, signInRigOptions{link: "off"})
 	r.account(account{name: "boss", role: "superadmin"})
 	const colleague = "ceo@example.test"
-	person := func(name, mail string) map[string]any {
-		return map[string]any{"firstName": "A", "lastName": "B", "username": name, "email": mail, "password": pathsPassword}
-	}
-	for origin, make := range map[string]func(t *testing.T) string{
-		"changed their own email": func(t *testing.T) string {
+	r.idp.groups = []string{"supers"}
+	origins := map[string]func(t *testing.T, admin *browser) string{
+		"changed their own email": func(t *testing.T, _ *browser) string {
 			id := r.account(account{name: "mallory"})
 			b := r.browser("m")
 			b.login("mallory", pathsPassword)
@@ -24,58 +38,95 @@ func TestAColleaguesFirstSSOSignInNeverLandsInAnotherAccount(t *testing.T) {
 			}
 			return id
 		},
-		"signed up with it": func(t *testing.T) string {
-			if rec := r.browser("m").do(http.MethodPost, "/api/v1/auth/signup", person("mallory", colleague)); rec.Code != http.StatusCreated {
+		"signed up with it": func(t *testing.T, _ *browser) string {
+			body := map[string]any{"firstName": "A", "lastName": "B", "username": "mallory", "email": colleague, "password": pathsPassword}
+			if rec := r.browser("m").do(http.MethodPost, "/api/v1/auth/signup", body); rec.Code != http.StatusCreated {
 				t.Fatalf("sign-up: %d %s", rec.Code, rec.Body)
 			}
 			return r.idOf("mallory")
 		},
-		"created by a user manager": func(t *testing.T) string {
-			b := r.browser("m")
-			b.login("boss", pathsPassword)
+		"created by a user manager": func(t *testing.T, admin *browser) string {
 			body := map[string]any{"username": "mallory", "email": colleague, "password": pathsPassword, "role": "user"}
-			if rec := b.do(http.MethodPost, "/api/v1/auth/admin/users", body); rec.Code != http.StatusCreated {
+			if rec := admin.do(http.MethodPost, "/api/v1/auth/admin/users", body); rec.Code != http.StatusCreated {
 				t.Fatalf("create: %d %s", rec.Code, rec.Body)
 			}
 			return r.idOf("mallory")
 		},
-	} {
-		for _, on := range []bool{false, true} {
-			name := origin + ", settings off"
-			if on {
-				name = origin + ", settings on"
+	}
+	for origin, make := range origins {
+		for n := range 8 {
+			sync, create, trust := n&1 != 0, n&2 != 0, n&4 != 0
+			for _, unverified := range []bool{false, true} {
+				if unverified && !trust {
+					continue
+				}
+				t.Run(fmt.Sprintf("%s, sync %v, create %v, trust %v, unverified %v", origin, sync, create, trust, unverified), func(t *testing.T) {
+					r.t = t
+					r.next()
+					r.exec(`DELETE FROM users WHERE username = 'mallory' OR LOWER(email) = $1`, colleague)
+					admin := r.browser("d0")
+					admin.login("boss", pathsPassword)
+					r.ssoFromSettings(t, admin, map[string]any{"oidc_sync_roles": sync, "oidc_auto_create_users": create, "oidc_trust_unverified_email": trust, "oidc_superadmin_group": "supers"})
+					id := make(t, admin)
+					r.idp.unverified = unverified
+					b := r.browser("c")
+					rec := b.sso("ceo-sub", "CEO@example.test")
+					if isSignedIn(rec) || rec.Header().Get("Location") != "/login/connect-sso" {
+						t.Fatalf("SSO: %d %s", rec.Code, rec.Header().Get("Location"))
+					}
+					untouched := func(when string) {
+						t.Helper()
+						if got := r.value(`SELECT role||':'||COALESCE(oidc_sub, '') FROM users WHERE id = $1`, id); got != "user:" {
+							t.Errorf("%s: %s", when, got)
+						}
+					}
+					untouched("after the sign-in")
+					if rec := b.do(http.MethodGet, "/api/v1/auth/oidc/link", nil); !strings.Contains(rec.Body.String(), `"username":"mallory"`) || !strings.Contains(rec.Body.String(), `"requiresPassword":true`) {
+						t.Errorf("the page does not name the account: %s", rec.Body)
+					}
+					for _, body := range []map[string]any{{}, {"password": ""}, {"password": "the-colleagues-own"}, {"token": "000000"}} {
+						if rec := b.do(http.MethodPost, "/api/v1/auth/oidc/link", body); rec.Code < 400 || isSignedIn(rec) {
+							t.Errorf("%v: %d %s", body, rec.Code, rec.Body)
+						}
+					}
+					untouched("after confirming without the account's password")
+				})
 			}
-			t.Run(name, func(t *testing.T) {
-				r.t = t
-				r.next()
-				r.exec(`DELETE FROM users WHERE username = 'mallory' OR LOWER(email) = $1`, colleague)
-				r.exec(`UPDATE settings SET oidc_enabled = true, oidc_issuer_url = $1, oidc_client_id = 'patchmon', oidc_client_secret = discord_client_secret, oidc_enforce_https = false,
-					oidc_redirect_uri = $2, oidc_sync_roles = $3, oidc_auto_create_users = $3, oidc_trust_unverified_email = $3, oidc_default_role = 'readonly'`,
-					r.idp.srv.URL, "https://"+pathsHost+"/api/v1/auth/oidc/callback", on)
-				id := make(t)
-				b := r.browser("c")
-				rec := b.sso("ceo-sub", "CEO@example.test")
-				if isSignedIn(rec) || rec.Header().Get("Location") != "/login/connect-sso" {
-					t.Fatalf("SSO: %d %s", rec.Code, rec.Header().Get("Location"))
-				}
-				untouched := func(when string) {
-					t.Helper()
-					if got := r.value(`SELECT role||':'||COALESCE(oidc_sub, '') FROM users WHERE id = $1`, id); got != "user:" {
-						t.Errorf("%s: %s", when, got)
-					}
-				}
-				untouched("after the sign-in")
-				if rec := b.do(http.MethodGet, "/api/v1/auth/oidc/link", nil); !strings.Contains(rec.Body.String(), `"username":"mallory"`) || !strings.Contains(rec.Body.String(), `"requiresPassword":true`) {
-					t.Errorf("the page does not name the account: %s", rec.Body)
-				}
-				for _, body := range []map[string]any{{}, {"password": ""}, {"password": "the-colleagues-own"}, {"token": "000000"}} {
-					if rec := b.do(http.MethodPost, "/api/v1/auth/oidc/link", body); rec.Code < 400 || isSignedIn(rec) {
-						t.Errorf("%v: %d %s", body, rec.Code, rec.Body)
-					}
-				}
-				untouched("after confirming without the account's password")
-			})
 		}
+	}
+}
+
+func TestClearingARoleMappingGroup(t *testing.T) {
+	r := newSignInRig(t, signInRigOptions{link: "off"})
+	r.account(account{name: "boss", role: "superadmin"})
+	admin := r.browser("d0")
+	admin.login("boss", pathsPassword)
+	r.ssoFromSettings(t, admin, map[string]any{"oidc_sync_roles": true, "oidc_auto_create_users": true, "oidc_default_role": "readonly", "oidc_superadmin_group": "supers", "oidc_admin_group": "admins"})
+	signIn := func(name, group string) string {
+		t.Helper()
+		r.idp.groups = []string{group}
+		if rec := r.browser(name).sso(name+"-sub", name+"@example.test"); !isSignedIn(rec) {
+			t.Fatalf("%s: %d %s", name, rec.Code, rec.Header().Get("Location"))
+		}
+		return r.value(`SELECT role FROM users WHERE oidc_sub = $1`, name+"-sub")
+	}
+	if a, b := signIn("anna", "supers"), signIn("adam", "admins"); a != "superadmin" || b != "admin" {
+		t.Fatalf("before: %s %s", a, b)
+	}
+	if rec := admin.do(http.MethodPut, "/api/v1/auth/oidc/settings", map[string]any{"oidc_superadmin_group": "", "oidc_admin_group": ""}); rec.Code != http.StatusOK {
+		t.Fatalf("clear: %d %s", rec.Code, rec.Body)
+	}
+	if rec := admin.do(http.MethodGet, "/api/v1/auth/oidc/settings", nil); !strings.Contains(rec.Body.String(), `"oidc_superadmin_group":null`) || !strings.Contains(rec.Body.String(), `"oidc_admin_group":null`) {
+		t.Errorf("the page still gets the old groups: %s", rec.Body)
+	}
+	if got := signIn("anna", "supers"); got != "superadmin" {
+		t.Errorf("a superadmin became %s", got)
+	}
+	if got := signIn("nora", "supers"); got != "readonly" {
+		t.Errorf("a new member of the old superadmin group became %s", got)
+	}
+	if got := signIn("adam", "admins"); got != "readonly" {
+		t.Errorf("a member of the old admin group stayed %s", got)
 	}
 }
 
@@ -91,8 +142,8 @@ func TestTheRelinkWindowNeedsAnEmailTheProviderVerified(t *testing.T) {
 	r.account(account{name: "boss", role: "superadmin"})
 	admin := r.browser("d0")
 	admin.login("boss", pathsPassword)
-	r.exec(`UPDATE settings SET oidc_enabled = true, oidc_issuer_url = $1, oidc_client_id = 'patchmon', oidc_client_secret = discord_client_secret, oidc_enforce_https = false,
-		oidc_redirect_uri = $2, oidc_sync_roles = true, oidc_default_role = 'readonly'`, r.idp.srv.URL, "https://"+pathsHost+"/api/v1/auth/oidc/callback")
+	r.ssoFromSettings(t, admin, map[string]any{"oidc_sync_roles": true, "oidc_superadmin_group": "supers"})
+	r.idp.groups = []string{"supers"}
 	for i, setBy := range []string{"NULL", "'self'", "'admin'", "'portal'"} {
 		name := "mallory" + string(rune('a'+i))
 		id := r.account(account{name: name, sso: name + "-sub", set: "email_set_by = " + setBy})
