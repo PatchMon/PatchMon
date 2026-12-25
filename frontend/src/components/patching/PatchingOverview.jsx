@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { RefreshCw } from "lucide-react";
 import { usePageRefresh } from "../../hooks/usePageRefresh";
 import { patchingDashboardQuery } from "../../queries/pageQueries";
+import ErrorPanel from "../ErrorPanel";
 import PageHeader, { HeaderIconButton } from "../layout/PageHeader";
 import PatchingStats from "./PatchingStats";
 import {
@@ -52,7 +53,11 @@ const PatchingOverview = () => {
 		return (
 			<>
 				{header}
-				<ErrorPanel title="Could not load patching dashboard" error={error} />
+				<ErrorPanel
+					title="Could not load patching dashboard"
+					error={error}
+					onRetry={refresh}
+				/>
 			</>
 		);
 	}

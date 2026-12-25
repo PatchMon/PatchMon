@@ -324,6 +324,11 @@ export const overLimitNotice = (status, limits) => {
 
 export const countText = (n) => Number(n).toLocaleString("en-GB");
 
+const HIDDEN_MODULES = ["msp"];
+
+export const visibleModules = (modules) =>
+	(modules ?? []).filter((m) => !HIDDEN_MODULES.includes(m?.key));
+
 export const visibleLimits = (limits) =>
 	(limits ?? []).filter(
 		(l) => l?.label && (l.flag || l.limit != null || l.used != null),

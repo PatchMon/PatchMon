@@ -216,60 +216,35 @@ describe("planCells for what the server has now", () => {
 		modules: [
 			{ key: "pmvas", state: "active" },
 			{ key: "macos", state: "active" },
-			{ key: "msp", state: "absent" },
 		],
 		support_tier: "community",
 		...extra,
 	});
-	const MSP = [
-		{ key: "pmvas", state: "active" },
-		{ key: "macos", state: "active" },
-		{ key: "msp", state: "active" },
-	];
 
 	it.each([
-		[
-			"trial",
-			licensed("pro", { trial: true }),
-			"Community support",
-			"Not included",
-		],
-		[
-			"PRO without support",
-			licensed("pro"),
-			"Community support",
-			"Not included",
-		],
+		["trial", licensed("pro", { trial: true }), "Community support"],
+		["PRO without support", licensed("pro"), "Community support"],
 		[
 			"PRO with no tier",
 			licensed("pro", { support_tier: null }),
 			"Community support",
-			"Not included",
 		],
 		[
 			"PRO, Standard",
 			licensed("pro", { support_tier: "standard" }),
 			"Standard Support, 6 tickets a year",
-			"Not included",
 		],
 		[
 			"PRO, Priority",
-			licensed("pro", { support_tier: "priority", modules: MSP }),
+			licensed("pro", { support_tier: "priority" }),
 			"Priority Support, unlimited tickets, 4-hour response in business hours",
-			"Included",
 		],
-		[
-			"MSP",
-			licensed("msp", { modules: MSP }),
-			"Unlimited support tickets",
-			"Included",
-		],
-	])("%s", (_name, status, support, msp) => {
+		["MSP", licensed("msp"), "Unlimited support tickets"],
+	])("%s", (_name, status, support) => {
 		expect(planCells(status)).toMatchObject({
 			cve: "40 hosts including Macs, unlimited scans",
 			macos: "Counted in the same 40 hosts",
 			support,
-			msp,
 		});
 	});
 
@@ -284,7 +259,6 @@ describe("planCells for what the server has now", () => {
 			cve: "Unlocked on 30 hosts, 2 scans a day",
 			macos: "Unlocked on the same 30 hosts",
 			support: "Community support",
-			msp: "Not included",
 		});
 	});
 
@@ -296,7 +270,7 @@ describe("planCells for what the server has now", () => {
 	});
 
 	it("does not list modules the licence leaves out", () => {
-		const modules = ["pmvas", "macos", "msp"].map((key) => ({
+		const modules = ["pmvas", "macos"].map((key) => ({
 			key,
 			state: "absent",
 		}));
@@ -305,7 +279,6 @@ describe("planCells for what the server has now", () => {
 			live: "No",
 			lookups: "None",
 			macos: "Not included",
-			msp: "Not included",
 		});
 	});
 
@@ -323,7 +296,7 @@ describe("planCells for what the server has now", () => {
 	])(
 		"does not call %s read-only when the ended licence never had it",
 		(key, cells) => {
-			const modules = ["pmvas", "macos", "msp"].map((k) => ({
+			const modules = ["pmvas", "macos"].map((k) => ({
 				key: k,
 				state: k === key ? "absent" : "read_only",
 			}));

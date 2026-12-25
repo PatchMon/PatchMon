@@ -644,16 +644,7 @@ func (h *AuthHandler) VerifyTfa(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if h.tfaLockout != nil {
-		locked, _ := h.tfaLockout.IsTFALocked(r.Context(), user.ID)
-		if locked {
-			h.logLoginFailure(r, "tfa_locked_out", user.Username, user.ID)
-			Error(w, http.StatusTooManyRequests, "Too many failed TFA attempts. Please try again later.")
-			return
-		}
-	}
-
-	verified, err := verifyTfaCode(r.Context(), h.users, h.tfaReplay, user, req.Token)
+	check, err := checkTfaCode(r.Context(), h.users, h.tfaReplay, h.tfaLockout, user, req.Token)
 	if err != nil {
 		if h.log != nil {
 			h.log.Error("auth: tfa verification failed", "user_id", user.ID, "error", err)
@@ -662,16 +653,21 @@ func (h *AuthHandler) VerifyTfa(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if !verified {
+	if check.refused {
+		h.logLoginFailure(r, "tfa_locked_out", user.Username, user.ID)
+		Error(w, http.StatusTooManyRequests, "Too many failed TFA attempts. Please try again later.")
+		return
+	}
+
+	if !check.ok {
 		if h.tfaLockout != nil {
-			attempts, locked := h.tfaLockout.RecordFailedAttempt(r.Context(), user.ID)
-			if locked {
+			if check.locked {
 				h.logLoginFailure(r, "invalid_tfa_code", user.Username, user.ID, "locked", true)
 				Error(w, http.StatusTooManyRequests, "Too many failed TFA attempts. Please try again later.")
 				return
 			}
 			h.logLoginFailure(r, "invalid_tfa_code", user.Username, user.ID)
-			remaining := h.getMaxTfaAttempts(r.Context()) - attempts
+			remaining := h.getMaxTfaAttempts(r.Context()) - check.attempts
 			if remaining < 0 {
 				remaining = 0
 			}
@@ -684,10 +680,6 @@ func (h *AuthHandler) VerifyTfa(w http.ResponseWriter, r *http.Request) {
 		h.logLoginFailure(r, "invalid_tfa_code", user.Username, user.ID)
 		Error(w, http.StatusUnauthorized, "Invalid verification code")
 		return
-	}
-
-	if h.tfaLockout != nil {
-		h.tfaLockout.ClearFailedAttempts(r.Context(), user.ID)
 	}
 
 	h.completeLogin(w, r, user, req.RememberMe && ssoFallback == "", ssoFallback, pending.Method)
@@ -1758,29 +1750,18 @@ func (h *AuthHandler) setFirstPassword(w http.ResponseWriter, r *http.Request, u
 			JSON(w, http.StatusBadRequest, map[string]string{"error": "Enter the code from your authenticator app", "code": "tfa_required"})
 			return
 		}
-		if h.tfaLockout != nil {
-			if locked, _ := h.tfaLockout.IsTFALocked(ctx, user.ID); locked {
-				Error(w, http.StatusTooManyRequests, "Too many failed TFA attempts. Please try again later.")
-				return
-			}
-		}
-		verified, err := verifyTfaCode(ctx, h.users, h.tfaReplay, user, token)
+		check, err := checkTfaCode(ctx, h.users, h.tfaReplay, h.tfaLockout, user, token)
 		if err != nil {
 			Error(w, http.StatusInternalServerError, "Two-factor verification unavailable")
 			return
 		}
-		if !verified {
-			if h.tfaLockout != nil {
-				if _, locked := h.tfaLockout.RecordFailedAttempt(ctx, user.ID); locked {
-					Error(w, http.StatusTooManyRequests, "Too many failed TFA attempts. Please try again later.")
-					return
-				}
-			}
-			JSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid verification code", "code": "invalid_tfa_code"})
+		if check.refused || check.locked {
+			Error(w, http.StatusTooManyRequests, "Too many failed TFA attempts. Please try again later.")
 			return
 		}
-		if h.tfaLockout != nil {
-			h.tfaLockout.ClearFailedAttempts(ctx, user.ID)
+		if !check.ok {
+			JSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid verification code", "code": "invalid_tfa_code"})
+			return
 		}
 	}
 	hash, err := bcrypt.GenerateFromPassword([]byte(newPassword), 12)
