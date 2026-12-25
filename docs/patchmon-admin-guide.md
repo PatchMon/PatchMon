@@ -1981,7 +1981,7 @@ The server moves a run through these statuses, visible as badges in the Runs & H
 | `queued` | The execution task has been enqueued on the asynq queue, waiting for the worker to pick it up. |
 | `pending_validation` | A dry-run was queued for validation but has not completed yet (the host may be offline). |
 | `validated` | The dry-run finished successfully; the run is waiting for an operator to approve it. |
-| `pending_approval` | A patch run was submitted for approval without a dry-run (e.g. a `patch_all` that cannot be dry-run). An approver needs to sign off before the run is queued. |
+| `pending_approval` | A patch run was submitted for approval without a dry-run (e.g. a `patch_all` that cannot be dry-run). Someone with `can_manage_patching` has to approve it before the run is queued: that can be the person who asked for it, unless the host's policy requires a [second person](#host-policies). |
 | `approved` | The original validation run after someone approved it. A new execution run (linked by `validation_run_id`) is created alongside this row and queued. |
 | `scheduled` | The run has been accepted but is waiting for its `run_at` timestamp (delayed or fixed-time policy). Scheduled runs do not block other runs on the host; when the window arrives the run moves to `queued`, or is cancelled if another run is still active on the host. |
 | `running` | The agent is currently executing the package manager command on the host. This is the status that opens the live WebSocket stream. |
@@ -2017,7 +2017,7 @@ A **dry-run** (also called a validation run) asks the agent to simulate the pack
 
 When the dry-run completes the run transitions to `validated` and shows you the list of packages that *would* be installed, including dependencies that were pulled in. If more packages would be installed than you originally asked for, the UI badges the run with **Extra deps** (Linux and FreeBSD `patch_package` runs only) and surfaces the full list in the run detail "Packages affected" panel so you can review before approving.
 
-**Approval** is the step that turns a validated dry-run into a real patching run. On approval:
+**Approval** is the step that turns a validated dry-run into a real patching run. By default the person who asked for a run may also approve it. Only a host policy with [four-eyes approval](#host-policies) on requires a second person. On approval:
 
 1. The validation run is marked `approved` (terminal) and preserved with its output for audit.
 2. A **new** patch run is created with `dry_run=false`, linked to the validation via `validation_run_id`.
@@ -2550,7 +2550,7 @@ Both options are available from the Runs & History table, from the Run Detail pa
 
 #### Submitting a patch_all run for approval
 
-`patch_all` can't be dry-run, but you can still route it through an approval gate. In the wizard's **Approval** step tick **Submit for approval**. The run is created in `pending_approval` status with no execution task enqueued. Anyone with `can_manage_patching` can then open Runs & History, click **Approve** on that row, and the server builds the real execution run the same way as a validated approval; on a four-eyes host that must be someone other than you. Until that happens the run sits in the DB and can also be deleted.
+`patch_all` can't be dry-run, but you can still route it through an approval gate. In the wizard's **Approval** step tick **Submit for approval**. The run is created in `pending_approval` status with no execution task enqueued. Anyone with `can_manage_patching`, including you, can then open Runs & History, click **Approve** on that row, and the server builds the real execution run the same way as a validated approval; on a four-eyes host that must be someone other than you. Until that happens the run sits in the DB and can also be deleted.
 
 #### Asking for approval when no one else can approve {#only-approver}
 
