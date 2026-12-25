@@ -13,6 +13,7 @@ import (
 )
 
 func TestAnEndlessReplyIsCutOff(t *testing.T) {
+	const serverStops, tooMuch = 64 << 20, 32 << 20
 	cert := selfSignedTLS(t)
 	withSkipVerify(t, func() {
 		for name, first := range map[string]string{
@@ -28,7 +29,7 @@ func TestAnEndlessReplyIsCutOff(t *testing.T) {
 						w = tls.Server(c, cert)
 					}
 					chunk := []byte(first)
-					for {
+					for sent.Load() < serverStops {
 						_ = c.SetWriteDeadline(time.Now().Add(5 * time.Second))
 						n, err := w.Write(chunk)
 						sent.Add(int64(n))
@@ -45,10 +46,13 @@ func TestAnEndlessReplyIsCutOff(t *testing.T) {
 				cfg.DialTimeout, cfg.SendTimeout = time.Second, time.Second
 				start := time.Now()
 				err := Send(context.Background(), cfg, testMessage)
-				if err == nil || (mode != TLSModeAuto && !errors.Is(err, errServerBytes)) {
+				if err == nil {
+					t.Fatalf("%s %s: sent", name, mode)
+				}
+				if mode != TLSModeAuto && !errors.Is(err, errServerBytes) {
 					t.Errorf("%s %s: got %.200v", name, mode, err)
 				}
-				if n := sent.Load(); n > 32<<20 || time.Since(start) > 5*time.Second {
+				if n := sent.Load(); n > tooMuch || time.Since(start) > 5*time.Second {
 					t.Errorf("%s %s: took %d bytes in %s", name, mode, n, time.Since(start))
 				}
 				if got := utf8.RuneCountInString(PublicError(err).Error()); got > maxPublicRunes+20 {
