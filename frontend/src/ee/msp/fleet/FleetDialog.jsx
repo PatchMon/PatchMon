@@ -31,6 +31,7 @@ const FleetDialog = ({
 	onClose,
 	onSubmit,
 	footer,
+	wide = false,
 	children,
 }) => {
 	const panelRef = useRef(null);
@@ -57,7 +58,7 @@ const FleetDialog = ({
 					role="dialog"
 					aria-modal="true"
 					aria-labelledby={titleId}
-					className="relative z-10 flex max-h-[90vh] w-full max-w-lg flex-col rounded-lg bg-white shadow-xl dark:bg-secondary-800"
+					className={`relative z-10 flex max-h-[90vh] w-full flex-col rounded-lg bg-white shadow-xl dark:bg-secondary-800 ${wide ? "max-w-2xl" : "max-w-lg"}`}
 				>
 					<form
 						onSubmit={submit}

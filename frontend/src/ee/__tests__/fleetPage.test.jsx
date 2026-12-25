@@ -68,6 +68,14 @@ const firstRow = async () => within(await table()).getAllByRole("row")[1];
 const click = (name, scope = screen) =>
 	fireEvent.click(scope.getByRole("button", { name }));
 const dialog = () => screen.findByRole("dialog");
+const chooseOwnServer = async () => {
+	click("Add client");
+	const question = within(await dialog());
+	fireEvent.click(question.getByRole("radio", { name: "Own server" }));
+	click("Continue", question);
+	await screen.findByLabelText("Client name");
+	return within(await dialog());
+};
 const rowButtons = (row) =>
 	within(row)
 		.queryAllByRole("button")
@@ -205,7 +213,7 @@ describe("the list", () => {
 		expect(cells[5]).toContain("Version: 2.2.0Licence: Client's own");
 		expect(
 			screen.getByText(
-				/Counts every host that reported in the last 30 days\. A moved host can count twice, and a deleted one can count for up to 30 more days\./,
+				/A host counts for 30 days after its last report\. A host moved to another server can count twice in that time, and a deleted one can count for up to 30 more days\./,
 			),
 		).toBeInTheDocument();
 		fireEvent.focus(
@@ -214,7 +222,7 @@ describe("the list", () => {
 			}),
 		);
 		expect(screen.getByRole("tooltip")).toHaveTextContent(
-			"A moved host can count twice",
+			"A host counts for 30 days after its last report.",
 		);
 	});
 
@@ -321,13 +329,12 @@ describe("the list", () => {
 		});
 		open();
 		const row = await firstRow();
-		expect(screen.getByText(/New clients cannot join yet/)).toHaveTextContent(
-			text,
-		);
+		expect(
+			screen.getByText(/You cannot make join codes yet/),
+		).toHaveTextContent(text);
 		expect(
 			screen.getByRole("link", { name: "Change the server URL" }),
 		).toHaveAttribute("href", "/settings/server-url");
-		expect(screen.getByRole("button", { name: "Add client" })).toBeDisabled();
 		expect(
 			within(row).getByRole("button", { name: /^New code/ }),
 		).toBeDisabled();
@@ -381,8 +388,7 @@ describe("adding a client", () => {
 		});
 		open();
 		await table();
-		click("Add client");
-		return { server, form: within(await dialog()) };
+		return { server, form: await chooseOwnServer() };
 	};
 	const issued = (over) => ({
 		client: client("waiting", { name: "Riverside Vets", code: openCode(over) }),
@@ -432,8 +438,7 @@ describe("adding a client", () => {
 			).not.toContain(CODE),
 		);
 
-		click("Add client");
-		expect(within(await dialog()).getByLabelText("Client name")).toHaveValue(
+		expect((await chooseOwnServer()).getByLabelText("Client name")).toHaveValue(
 			"",
 		);
 		expect(document.body.innerHTML).not.toContain(CODE);
@@ -473,6 +478,172 @@ describe("adding a client", () => {
 		expect(await form.findByRole("alert")).toHaveTextContent(text);
 		expect(screen.queryByTestId("join-code")).toBeNull();
 		expect(form.getByLabelText("Client name")).toHaveValue("Harbour Dental");
+	});
+});
+
+describe("where a client lives", () => {
+	const ADDRESS = "https://clients.example-msp.example";
+	const LOGINS = "GET /msp/clients";
+	const install = (over = {}) =>
+		client("ok", {
+			name: "Client server",
+			member: member({ address: ADDRESS, ...over }),
+		});
+	const ask = async (routes, permissions = []) => {
+		auth.permissions = ["can_manage_fleet", ...permissions];
+		const server = serve(routes);
+		open();
+		fireEvent.click(
+			(await screen.findAllByRole("button", { name: "Add client" }))[0],
+		);
+		return { server, box: within(await dialog()) };
+	};
+	const chooseShared = async (routes, permissions) => {
+		const { server, box } = await ask(routes, permissions);
+		fireEvent.click(box.getByRole("radio", { name: "Shared workspace" }));
+		click("Continue", box);
+		await screen.findByRole("button", { name: "Back" });
+		return { server, box: within(await dialog()) };
+	};
+	const HERE = ["can_view_users", "can_view_hosts"];
+
+	it("asks first, with two choices and nothing chosen", async () => {
+		const { box } = await ask({ [LIST]: fleet([install()]) });
+		expect(
+			box.getByRole("group", { name: "Where should this client live?" }),
+		).toBeInTheDocument();
+		const choices = box.getAllByRole("radio");
+		expect(choices.map((c) => c.getAttribute("aria-label"))).toEqual([
+			"Shared workspace",
+			"Own server",
+		]);
+		expect(choices.some((c) => c.checked)).toBe(false);
+		expect(box.getByRole("button", { name: "Continue" })).toBeDisabled();
+		expect(
+			box.getByText("Moving a client later means enrolling its hosts again."),
+		).toBeInTheDocument();
+		expect(box.queryByText(/own workspace|context/i)).toBeNull();
+	});
+
+	it("shows the texts for the client and goes back", async () => {
+		await ask({ [LIST]: fleet([install()]) });
+		fireEvent.keyDown(document, { key: "Escape" });
+		const form = await chooseOwnServer();
+		expect(form.getByLabelText("Client name")).toHaveAccessibleDescription(
+			"For your own team.",
+		);
+		expect(
+			form.getByText(
+				"Create the code only if your client has agreed to connect its server and knows what is shared.",
+			),
+		).toBeInTheDocument();
+		click("Back", form);
+		expect(
+			await screen.findByRole("radio", { name: "Own server" }),
+		).toBeChecked();
+	});
+
+	it("hands over to the only server there is, and creates nothing", async () => {
+		const { server, box } = await chooseShared({ [LIST]: fleet([install()]) });
+		expect(box.getByRole("combobox")).toHaveDisplayValue(
+			`Client server, ${ADDRESS}`,
+		);
+		expect(box.getAllByRole("listitem").map((li) => li.textContent)).toEqual([
+			"Add the client.",
+			"Choose its host groups.",
+			"Add its users.",
+		]);
+		const link = box.getByRole("link", {
+			name: "Open Clients on Client server in a new tab",
+		});
+		expect(link).toHaveAttribute("href", `${ADDRESS}/settings/clients`);
+		expect(link).toHaveAttribute("target", "_blank");
+		expect(link).toHaveAttribute("rel", "noopener noreferrer");
+		expect(server.count("POST /fleet/clients")).toBe(0);
+		expect(server.count(LOGINS)).toBe(0);
+	});
+
+	it("offers this server first where client logins are available", async () => {
+		const { box } = await chooseShared(
+			{ [LIST]: fleet([install()]), [LOGINS]: { logins: { state: "ready" } } },
+			HERE,
+		);
+		const pick = await box.findByRole("combobox");
+		expect(
+			within(pick)
+				.getAllByRole("option")
+				.map((o) => o.textContent),
+		).toEqual(["Choose a server", "This server", `Client server, ${ADDRESS}`]);
+		expect(box.queryByRole("link")).toBeNull();
+		fireEvent.change(pick, { target: { value: "here" } });
+		const link = box.getByRole("link", { name: "Open Clients" });
+		expect(link).toHaveAttribute("href", "/settings/clients");
+		expect(link).not.toHaveAttribute("target");
+	});
+
+	it.each([
+		["not licensed", { logins: { state: "unlicensed" } }],
+		["not in this build", { logins: { state: "unsupported" } }],
+		["not there at all", refuse(404)],
+	])(
+		"leaves this server out when client logins are %s",
+		async (_why, answer) => {
+			const { box } = await chooseShared(
+				{ [LIST]: fleet([install()]), [LOGINS]: answer },
+				HERE,
+			);
+			expect(await box.findByRole("combobox")).toHaveDisplayValue(
+				`Client server, ${ADDRESS}`,
+			);
+			expect(box.queryByText("This server")).toBeNull();
+		},
+	);
+
+	it.each([
+		["nobody joined", client("waiting", { code: openCode() })],
+		[
+			"a server waits for confirmation",
+			client("confirm", { member: unconfirmed() }),
+		],
+		["the address is not HTTPS", install({ address: "http://plain.example" })],
+		["the address is a script", install({ address: "javascript:alert(1)" })],
+		["there is no address", install({ address: null })],
+		["an address is set but not confirmed", install({ confirmed_at: null })],
+	])(
+		"has no server to choose when %s, and offers the join code",
+		async (_why, entry) => {
+			const { box } = await chooseShared({ [LIST]: fleet([entry]) });
+			expect(
+				box.getByText(/has to be in your fleet first/),
+			).toBeInTheDocument();
+			expect(box.queryByRole("combobox")).toBeNull();
+			expect(box.queryByRole("link")).toBeNull();
+			click("Add the client install", box);
+			expect(await screen.findByLabelText("Client name")).toBeInTheDocument();
+		},
+	);
+
+	it("opens the confirmed address while a new one waits", async () => {
+		const { box } = await chooseShared({
+			[LIST]: fleet([
+				{
+					...install({ new_address: "https://evil.example" }),
+					status: "address_changed",
+				},
+			]),
+		});
+		expect(box.getByRole("link")).toHaveAttribute(
+			"href",
+			`${ADDRESS}/settings/clients`,
+		);
+	});
+
+	it("blocks only the join code while this server's URL cannot be used", async () => {
+		const { box } = await ask({
+			[LIST]: fleet([install()], { home: { address: null, usable: false } }),
+		});
+		expect(box.getByRole("radio", { name: "Own server" })).toBeDisabled();
+		expect(box.getByRole("radio", { name: "Shared workspace" })).toBeEnabled();
 	});
 });
 

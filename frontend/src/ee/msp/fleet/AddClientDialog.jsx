@@ -1,21 +1,46 @@
 import { useState } from "react";
 import AddClientForm from "./AddClientForm";
+import ClientPlaceForm from "./ClientPlaceForm";
 import JoinCodeDialog from "./JoinCodeDialog";
+import SharedWorkspaceForm from "./SharedWorkspaceForm";
 
-const AddClientDialog = ({ onClose }) => {
-	const [step, setStep] = useState("details");
+const AddClientDialog = ({ homeUsable, onClose }) => {
+	const [step, setStep] = useState("place");
+	const [place, setPlace] = useState(null);
 	const [issued, setIssued] = useState(null);
 
 	if (step === "code") {
 		return <JoinCodeDialog issued={issued} onClose={onClose} />;
 	}
+	if (step === "own_server") {
+		return (
+			<AddClientForm
+				onClose={onClose}
+				onBack={() => setStep("place")}
+				onIssued={(answer) => {
+					setIssued(answer);
+					setStep("code");
+				}}
+			/>
+		);
+	}
+	if (step === "shared") {
+		return (
+			<SharedWorkspaceForm
+				homeUsable={homeUsable}
+				onAddInstall={() => setStep("own_server")}
+				onBack={() => setStep("place")}
+				onClose={onClose}
+			/>
+		);
+	}
 	return (
-		<AddClientForm
+		<ClientPlaceForm
+			place={place}
+			homeUsable={homeUsable}
+			onChoose={setPlace}
+			onContinue={() => setStep(place)}
 			onClose={onClose}
-			onIssued={(answer) => {
-				setIssued(answer);
-				setStep("code");
-			}}
 		/>
 	);
 };

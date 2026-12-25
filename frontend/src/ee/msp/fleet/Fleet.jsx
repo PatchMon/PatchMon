@@ -111,8 +111,8 @@ const HomeAddressNotice = ({ address }) => {
 	return (
 		<FleetNotice>
 			<p>
-				New clients cannot join yet, because a join code carries this server's
-				URL. {homeAddressText(address)}
+				You cannot make join codes yet, because a join code carries this
+				server's URL. {homeAddressText(address)}
 			</p>
 			<p className="mt-1">
 				{canManageSettings() ? (
@@ -176,8 +176,7 @@ const FleetPage = () => {
 		<button
 			type="button"
 			onClick={() => setDialog({ kind: "add" })}
-			disabled={!homeUsable}
-			className="btn-primary flex min-h-[44px] items-center gap-2 disabled:cursor-not-allowed disabled:opacity-50 md:min-h-0"
+			className="btn-primary flex min-h-[44px] items-center gap-2 md:min-h-0"
 		>
 			<Plus className="h-4 w-4" />
 			Add client
@@ -252,7 +251,9 @@ const FleetPage = () => {
 				</>
 			)}
 
-			{dialog?.kind === "add" && <AddClientDialog onClose={close} />}
+			{dialog?.kind === "add" && (
+				<AddClientDialog homeUsable={homeUsable} onClose={close} />
+			)}
 			{Dialog && <Dialog client={dialog.client} onClose={close} />}
 		</div>
 	);

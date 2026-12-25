@@ -8,7 +8,7 @@ import { clientErrorText, errorCode } from "./fleetText";
 import NameField, { NAME_ERRORS } from "./NameField";
 import { useFleetSave } from "./useFleetSave";
 
-const AddClientForm = ({ onClose, onIssued }) => {
+const AddClientForm = ({ onClose, onBack, onIssued }) => {
 	const [name, setName] = useState("");
 	const [confirmsItself, setConfirmsItself] = useState(false);
 	const [empty, setEmpty] = useState(false);
@@ -41,13 +41,16 @@ const AddClientForm = ({ onClose, onIssued }) => {
 			onSubmit={submit}
 			footer={
 				<>
-					<CancelButton onClick={close} />
+					<CancelButton onClick={() => !save.isPending && onBack()}>
+						Back
+					</CancelButton>
 					<SubmitButton pending={save.isPending}>Create join code</SubmitButton>
 				</>
 			}
 		>
 			<NameField
 				value={name}
+				hint="For your own team."
 				onChange={change}
 				error={empty ? "Enter a name." : nameFailed && failure}
 			/>
@@ -60,6 +63,10 @@ const AddClientForm = ({ onClose, onIssued }) => {
 					{failure}
 				</FleetNotice>
 			)}
+			<p className="text-sm text-secondary-700 dark:text-secondary-200">
+				Create the code only if your client has agreed to connect its server and
+				knows what is shared.
+			</p>
 		</FleetDialog>
 	);
 };

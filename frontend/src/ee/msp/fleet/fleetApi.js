@@ -41,6 +41,12 @@ export const fleetClientsQuery = {
 	staleTime: 10 * 1000,
 };
 
+export const clientLoginsQuery = {
+	queryKey: ["fleet", "client-logins"],
+	queryFn: () => api.get("/msp/clients").then(body),
+	staleTime: 60 * 1000,
+};
+
 export const fleetMembershipQuery = {
 	queryKey: ["fleet", "membership"],
 	queryFn: membershipAPI.get,

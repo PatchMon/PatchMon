@@ -6,7 +6,7 @@ const pick = (table, key) =>
 	Object.hasOwn(table, key ?? "") ? table[key] : undefined;
 
 export const ACTIVE_HOSTS_TEXT =
-	"Counts every host that reported in the last 30 days. A moved host can count twice, and a deleted one can count for up to 30 more days.";
+	"A host counts for 30 days after its last report. A host moved to another server can count twice in that time, and a deleted one can count for up to 30 more days.";
 
 const STATUSES = {
 	confirm: {
