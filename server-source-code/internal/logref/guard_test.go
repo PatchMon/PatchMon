@@ -13,7 +13,7 @@ import (
 )
 
 var (
-	apiIDName  = regexp.MustCompile(`(?i)^(agent_?)?api_?id$`)
+	apiIDName  = regexp.MustCompile(`(?i)^[a-z0-9_]*api_?id$`)
 	logMethods = map[string]bool{
 		"Debug": true, "Info": true, "Warn": true, "Error": true, "Log": true, "LogAttrs": true, "With": true,
 		"DebugContext": true, "InfoContext": true, "WarnContext": true, "ErrorContext": true,
@@ -28,8 +28,13 @@ func calleeName(call *ast.CallExpr) (pkg, name string) {
 	case *ast.Ident:
 		return "", f.Name
 	case *ast.SelectorExpr:
-		if x, ok := f.X.(*ast.Ident); ok {
+		switch x := f.X.(type) {
+		case *ast.Ident:
 			pkg = x.Name
+		case *ast.CallExpr:
+			if p, _ := calleeName(x); p == "slog" {
+				pkg = p
+			}
 		}
 		return pkg, f.Sel.Name
 	}
@@ -45,10 +50,39 @@ func isAPIIDKey(e ast.Expr) bool {
 	return err == nil && apiIDName.MatchString(s)
 }
 
-// rawAPIIDs returns where src logs an API ID: as a log field, as any argument of a log call, or in an error string.
-func rawAPIIDs(fset *token.FileSet, f *ast.File) []token.Position {
-	var found []token.Position
-	report := func(n ast.Node) { found = append(found, fset.Position(n.Pos())) }
+type finding struct {
+	pos     token.Position
+	problem string
+}
+
+const (
+	apiIDProblem = "logs an agent API ID; log host_id, or logref.AgentKey with logref.Agent. This guard does not follow local aliases such as id := host.ApiID"
+	pathProblem  = "logs a raw request URL on a logger that does not redact paths; use middleware.LogPath"
+)
+
+func rawURLs(call *ast.CallExpr, report func(ast.Node, string)) {
+	for _, a := range call.Args {
+		ast.Inspect(a, func(n ast.Node) bool {
+			switch x := n.(type) {
+			case *ast.CallExpr:
+				if pkg, name := calleeName(x); pkg == "logref" || name == "RedactPath" {
+					return false
+				}
+			case *ast.SelectorExpr:
+				if x.Sel.Name == "URL" || x.Sel.Name == "RequestURI" {
+					report(x, pathProblem)
+					return false
+				}
+			}
+			return true
+		})
+	}
+}
+
+func findRawLogValues(fset *token.FileSet, f *ast.File) []finding {
+	var found []finding
+	add := func(n ast.Node, problem string) { found = append(found, finding{fset.Position(n.Pos()), problem}) }
+	report := func(n ast.Node) { add(n, apiIDProblem) }
 	scan := func(n ast.Node) bool {
 		switch x := n.(type) {
 		case *ast.CallExpr:
@@ -75,7 +109,18 @@ func rawAPIIDs(fset *token.FileSet, f *ast.File) []token.Position {
 		switch x := n.(type) {
 		case *ast.CallExpr:
 			pkg, name := calleeName(x)
-			if !logMethods[name] && (pkg != "slog" || name == "New") {
+			if name == "append" && pkg == "" {
+				for _, a := range x.Args {
+					if isAPIIDKey(a) {
+						report(a)
+					}
+				}
+				return true
+			}
+			if (pkg == "slog" && name != "New") || pkg == "authfail" {
+				rawURLs(x, add)
+			}
+			if !logMethods[name] && (pkg != "slog" || name == "New") && (pkg != "errors" || name != "New") {
 				return true
 			}
 			for _, a := range x.Args {
@@ -103,7 +148,7 @@ func rawAPIIDs(fset *token.FileSet, f *ast.File) []token.Position {
 	return found
 }
 
-func TestAPIIDsAreNeverLogged(t *testing.T) {
+func TestLogCallsCarryNoRawAPIIDOrURL(t *testing.T) {
 	root := filepath.Join("..", "..")
 	files := 0
 	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
@@ -119,8 +164,8 @@ func TestAPIIDsAreNeverLogged(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		for _, pos := range rawAPIIDs(fset, f) {
-			t.Errorf("%s logs an agent API ID; log host_id, or logref.AgentKey with logref.Agent", pos)
+		for _, f := range findRawLogValues(fset, f) {
+			t.Errorf("%s %s", f.pos, f.problem)
 		}
 		return nil
 	})
@@ -132,29 +177,46 @@ func TestAPIIDsAreNeverLogged(t *testing.T) {
 	}
 }
 
-func TestGuardFindsRawAPIIDs(t *testing.T) {
+func TestGuardFindsRawValuesButNotLocalAliases(t *testing.T) {
 	for src, want := range map[string]bool{
-		`slog.Info("x", "api_id", id)`:                         true,
-		`h.log.Warn("x", "error", err, "agent", host.ApiID)`:   true,
-		`log.Debug("x", "agent", strings.ToLower(apiID))`:      true,
-		`log.With("apiId", p)`:                                 true,
-		`slog.Info("x", slog.String("api_id", id))`:            true,
-		`log.Printf("agent %s", apiID)`:                        true,
-		`_ = fmt.Errorf("no agent %s", apiID)`:                 true,
-		`authfail.WriteUnavailable(w, "x", err, "api_id", id)`: true,
-		`_ = []any{"api_id", id}`:                              true,
-		`slog.Info("x", logref.AgentKey, logref.Agent(apiID))`: false,
-		`slog.Info("x", "host_id", host.ID)`:                   false,
-		`_ = map[string]any{"api_id": host.ApiID}`:             false,
-		`_ = fmt.Sprintf("agent:meta:%s", apiID)`:              false,
-		`_, _ = d.Queries.GetHostByApiID(ctx, apiID)`:          false,
+		`slog.Info("x", "api_id", id)`:                               true,
+		`h.log.Warn("x", "error", err, "agent", host.ApiID)`:         true,
+		`log.Debug("x", "agent", strings.ToLower(apiID))`:            true,
+		`log.With("apiId", p)`:                                       true,
+		`slog.Info("x", slog.String("api_id", id))`:                  true,
+		`log.Printf("agent %s", apiID)`:                              true,
+		`_ = fmt.Errorf("no agent %s", apiID)`:                       true,
+		`authfail.WriteUnavailable(w, "x", err, "api_id", id)`:       true,
+		`_ = errors.New("no agent " + apiID)`:                        true,
+		`_ = errors.New("no agent " + host.ApiID)`:                   true,
+		`args = append(args, "api_id", id)`:                          true,
+		`slog.Info("x", append(attrs, "apiId", id)...)`:              true,
+		`slog.Info("x", "host_api_id", id)`:                          true,
+		`slog.Info("x", "agent", hostApiID)`:                         true,
+		`slog.Info("x", "path", r.URL.Path)`:                         true,
+		`slog.Info("x", "url", r.URL.String())`:                      true,
+		`slog.Info("x", "url", r.URL)`:                               true,
+		`slog.Info("x", "uri", r.RequestURI)`:                        true,
+		`slog.Default().Info("x", "path", r.URL.Path)`:               true,
+		`authfail.WriteUnavailable(w, "x", err, "path", r.URL.Path)`: true,
+		`slog.Info("x", "path", LogPath(r))`:                         false,
+		`slog.Info("x", "path", middleware.RedactPath(r.URL.Path))`:  false,
+		`log.Info("x", "path", r.URL.Path)`:                          false,
+		`_ = errors.New("missing api_id")`:                           false,
+		`id := host.ApiID; slog.Info("x", "agent", id)`:              false,
+		`_ = []any{"api_id", id}`:                                    true,
+		`slog.Info("x", logref.AgentKey, logref.Agent(apiID))`:       false,
+		`slog.Info("x", "host_id", host.ID)`:                         false,
+		`_ = map[string]any{"api_id": host.ApiID}`:                   false,
+		`_ = fmt.Sprintf("agent:meta:%s", apiID)`:                    false,
+		`_, _ = d.Queries.GetHostByApiID(ctx, apiID)`:                false,
 	} {
 		fset := token.NewFileSet()
 		f, err := parser.ParseFile(fset, "x.go", "package x\nfunc f() {\n"+src+"\n}", parser.SkipObjectResolution)
 		if err != nil {
 			t.Fatalf("%s: %v", src, err)
 		}
-		if got := len(rawAPIIDs(fset, f)) > 0; got != want {
+		if got := len(findRawLogValues(fset, f)) > 0; got != want {
 			t.Errorf("%s: found %v, want %v", src, got, want)
 		}
 	}

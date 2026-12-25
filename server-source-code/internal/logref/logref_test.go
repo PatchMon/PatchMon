@@ -26,12 +26,16 @@ func TestAgent(t *testing.T) {
 
 func TestPath(t *testing.T) {
 	for in, want := range map[string]string{
-		"/api/v1/ws/status/" + testAPIID:        "/api/v1/ws/status/" + Agent(testAPIID),
-		"/api/v1/ws/status/summary":             "/api/v1/ws/status/summary",
-		"/api/v1/ws/status":                     "/api/v1/ws/status",
-		"/api/v1/ws/status/":                    "/api/v1/ws/status/",
-		"/api/v1/hosts/0d6c1f3e":                "/api/v1/hosts/0d6c1f3e",
-		"/api/v1/calendar-feed/0d6c/secret.ics": "/api/v1/calendar-feed/[redacted]",
+		"/api/v1/ws/status/" + testAPIID:          "/api/v1/ws/status/" + Agent(testAPIID),
+		"/api/v1/ws/status/" + testAPIID + "/":    "/api/v1/ws/status/" + Agent(testAPIID),
+		"//api//v1//ws//status//" + testAPIID:     "//api//v1//ws//status//" + Agent(testAPIID),
+		"/API/v1/WS/Status/" + testAPIID:          "/API/v1/WS/Status/" + Agent(testAPIID),
+		"//API/v1/Calendar-Feed//0d6c/secret.ics": "//API/v1/Calendar-Feed/[redacted]",
+		"/api/v1/ws/status/summary":               "/api/v1/ws/status/summary",
+		"/api/v1/ws/status":                       "/api/v1/ws/status",
+		"/api/v1/ws/status/":                      "/api/v1/ws/status/",
+		"/api/v1/hosts/0d6c1f3e":                  "/api/v1/hosts/0d6c1f3e",
+		"/api/v1/calendar-feed/0d6c/secret.ics":   "/api/v1/calendar-feed/[redacted]",
 	} {
 		if got := Path(in); got != want {
 			t.Errorf("Path(%q) = %q, want %q", in, got, want)
@@ -46,11 +50,16 @@ func TestPayload(t *testing.T) {
 	for in, want := range map[string]string{
 		"":                "",
 		`{"host_id":"h"}`: `{"host_id":"h"}`,
-		`{"api_id":"` + testAPIID + `","hostId":"h"}`: `{"agent_ref":"` + Agent(testAPIID) + `","hostId":"h"}`,
-		`{"API_ID":"` + testAPIID + `"}`:              `{"agent_ref":"` + Agent(testAPIID) + `"}`,
-		`{"api_id":["` + testAPIID + `"]}`:            `{}`,
-		`"` + testAPIID + `"`:                         "[27 bytes]",
-		testAPIID:                                     "[25 bytes]",
+		`{"api_id":"` + testAPIID + `","hostId":"h"}`:            `{"agent_ref":"` + Agent(testAPIID) + `","hostId":"h"}`,
+		`{"API_ID":"` + testAPIID + `"}`:                         `{"agent_ref":"` + Agent(testAPIID) + `"}`,
+		`{"api_id":["` + testAPIID + `"]}`:                       `{}`,
+		`{"apiId":"` + testAPIID + `"}`:                          `{"agent_ref":"` + Agent(testAPIID) + `"}`,
+		`{"APIID":"` + testAPIID + `","n":12345678901234567890}`: `{"agent_ref":"` + Agent(testAPIID) + `","n":12345678901234567890}`,
+		`{"a":{"b":[{"Api_Id":"` + testAPIID + `"},7]}}`:         `{"a":{"b":[{"agent_ref":"` + Agent(testAPIID) + `"},7]}}`,
+		`[{"apiId":"` + testAPIID + `"}]`:                        `[{"agent_ref":"` + Agent(testAPIID) + `"}]`,
+		`{"api_id":"` + testAPIID + `"} x`:                       "[40 bytes]",
+		`"` + testAPIID + `"`:                                    "[27 bytes]",
+		testAPIID:                                                "[25 bytes]",
 	} {
 		if got := Payload([]byte(in)); got != want {
 			t.Errorf("Payload(%s) = %s, want %s", in, got, want)

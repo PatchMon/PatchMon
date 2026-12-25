@@ -2,19 +2,23 @@
 package logref
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"strings"
 )
 
 // AgentKey is the log field that carries Agent.
 const AgentKey = "agent_ref"
 
-const (
-	CalendarFeedPathPrefix = "/api/v1/calendar-feed/"
-	wsStatusPathPrefix     = "/api/v1/ws/status/"
+const CalendarFeedPathPrefix = "/api/v1/calendar-feed/"
+
+var (
+	calendarFeedPath = regexp.MustCompile(`(?is)^(.*?/calendar-feed/).*$`)
+	wsStatusPath     = regexp.MustCompile(`(?is)^(.*?/ws/+status/+)([^/].*)$`)
 )
 
 // Agent returns a short one-way reference to an API ID. The operator guide tells operators how to compute it.
@@ -28,37 +32,63 @@ func Agent(apiID string) string {
 
 // Path returns a request path without the credentials some routes carry in it.
 func Path(p string) string {
-	if strings.HasPrefix(p, CalendarFeedPathPrefix) {
-		return CalendarFeedPathPrefix + "[redacted]"
+	if m := calendarFeedPath.FindStringSubmatch(p); m != nil {
+		return m[1] + "[redacted]"
 	}
-	if id, ok := strings.CutPrefix(p, wsStatusPathPrefix); ok && id != "" && id != "summary" {
-		return wsStatusPathPrefix + Agent(id)
+	if m := wsStatusPath.FindStringSubmatch(p); m != nil && m[2] != "summary" {
+		return m[1] + Agent(strings.TrimRight(m[2], "/"))
 	}
 	return p
 }
 
-// Payload returns a queue task's JSON payload with its API ID replaced by an agent reference.
+// Payload returns a queue task's JSON payload with every API ID in it replaced by an agent reference.
 func Payload(b []byte) string {
 	if len(b) == 0 {
 		return ""
 	}
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(b, &fields); err != nil {
-		return fmt.Sprintf("[%d bytes]", len(b))
+	size := fmt.Sprintf("[%d bytes]", len(b))
+	if !json.Valid(b) {
+		return size
 	}
-	for k, raw := range fields {
-		if !strings.EqualFold(k, "api_id") {
-			continue
-		}
-		delete(fields, k)
-		var id string
-		if json.Unmarshal(raw, &id) == nil && id != "" {
-			fields[AgentKey], _ = json.Marshal(Agent(id))
-		}
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.UseNumber()
+	var v any
+	if err := dec.Decode(&v); err != nil {
+		return size
 	}
-	out, err := json.Marshal(fields)
+	switch v.(type) {
+	case map[string]any, []any:
+	default:
+		return size
+	}
+	redact(v)
+	out, err := json.Marshal(v)
 	if err != nil {
-		return fmt.Sprintf("[%d bytes]", len(b))
+		return size
 	}
 	return string(out)
+}
+
+func redact(v any) {
+	switch x := v.(type) {
+	case []any:
+		for _, e := range x {
+			redact(e)
+		}
+	case map[string]any:
+		ref := ""
+		for k, e := range x {
+			if !strings.EqualFold(k, "api_id") && !strings.EqualFold(k, "apiId") {
+				redact(e)
+				continue
+			}
+			delete(x, k)
+			if id, ok := e.(string); ok && id != "" {
+				ref = Agent(id)
+			}
+		}
+		if ref != "" {
+			x[AgentKey] = ref
+		}
+	}
 }

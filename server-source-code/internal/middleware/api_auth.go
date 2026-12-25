@@ -80,7 +80,7 @@ func ApiAuthForIntegration(tokens *store.AutoEnrollmentStore, integrationType st
 			ctx := r.Context()
 			token, err := tokens.GetByKey(ctx, apiKey)
 			if authfail.Outage(err) {
-				authfail.WriteUnavailable(w, "api_auth", err, "path", r.URL.Path)
+				authfail.WriteUnavailable(w, "api_auth", err, "path", LogPath(r))
 				return
 			}
 			if err != nil {
