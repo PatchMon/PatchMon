@@ -294,7 +294,7 @@ export const RebootSection = (props) => {
 				options={REBOOT_OPTIONS}
 				disabled={disabled}
 				{...bind("reboot_policy")}
-				help="Anything other than never needs the Reboot Hosts permission."
+				help="Anything other than never needs the Reboot Hosts permission. Rebooting a Proxmox VE host stops the virtual machines and containers running on it."
 			/>
 			<NumberField
 				label="Start deadline"

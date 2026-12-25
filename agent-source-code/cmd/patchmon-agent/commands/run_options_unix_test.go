@@ -22,6 +22,9 @@ func stubScript(t *testing.T, name, body string) string {
 	if err := os.WriteFile(filepath.Join(dir, name), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(filepath.Join(dir, "dpkg-query"), []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("PATH", dir)
 	return log
 }
@@ -50,7 +53,9 @@ exit 0
 	want := strings.Join([]string{
 		"apt-get [--version]",
 		"apt-get [-o] [DPkg::Lock::Timeout=120] [update] [-qq]",
+		"apt-get [-s] [-o] [quiet=0] [--with-new-pkgs] [upgrade]",
 		"apt-get [-o] [DPkg::Lock::Timeout=120] [-o] [Dpkg::Options::=--force-confdef] [-o] [Dpkg::Options::=--force-confold] [--with-new-pkgs] [upgrade] [-y]",
+		"apt-get [-s] [-o] [quiet=0] [autoremove] [--purge]",
 		"apt-get [-o] [DPkg::Lock::Timeout=120] [autoremove] [-y] [--purge]",
 		"apt-get [-o] [DPkg::Lock::Timeout=120] [clean]",
 	}, "\n")
@@ -287,6 +292,69 @@ func TestPinnedVersionsReachTheCommand(t *testing.T) {
 		req := &privileged.Request{Manager: c.manager, Kind: c.kind, Packages: []string{"a", "b"}}
 		if got := pinRefusal(req, c.versions); (got != "") != c.refused {
 			t.Errorf("%s %v: %q", c.manager, c.versions, got)
+		}
+	}
+}
+
+func TestAutoremoveIsReportedOnlyAfterItSucceeds(t *testing.T) {
+	const plan = `case " $* " in
+*" -s "*" autoremove "*) echo "0 upgraded, 0 newly installed, 1 to remove and 0 not upgraded."; echo "Remv oldlib [1.0]" ;;
+*" autoremove -y"*) exit STATUS ;;
+esac
+exit 0
+`
+	for status, reported := range map[string]bool{"0": true, "100": false} {
+		stubScript(t, "apt-get", strings.Replace(plan, "STATUS", status, 1))
+		withHostPolicy(t, privileged.Policy{Mode: privileged.ModeFull, FromFile: true, AllowPackageCleanup: true})
+		req := privileged.Request{Op: privileged.OpPkgPatch, Manager: "apt", Kind: privileged.KindAll, Autoremove: true}
+		var out bytes.Buffer
+		if err := runPatchSteps(context.Background(), &req, privileged.Grant{}, writerSink{w: &out}); err != nil {
+			t.Fatalf("%v\n%s", err, out.String())
+		}
+		if !strings.Contains(out.String(), aptCleanupMarker+"oldlib\n") {
+			t.Errorf("exit %s: the plan is not named:\n%s", status, out.String())
+		}
+		if got := strings.Contains(out.String(), aptRemovalsMarker+"oldlib\n"); got != reported {
+			t.Errorf("exit %s: reported %v, want %v:\n%s", status, got, reported, out.String())
+		}
+	}
+}
+
+func TestAptRunNeedsDpkgQuery(t *testing.T) {
+	log := stubScript(t, "apt-get", "exit 0\n")
+	if err := os.Remove(filepath.Join(filepath.Dir(log), "dpkg-query")); err != nil {
+		t.Fatal(err)
+	}
+	req := privileged.Request{Op: privileged.OpPkgPatch, Manager: "apt", Kind: privileged.KindNamed, Packages: []string{"app"}}
+	var out bytes.Buffer
+	if err := runPatchSteps(context.Background(), &req, privileged.Grant{}, writerSink{w: &out}); err == nil || !strings.Contains(err.Error(), "dpkg-query not found") {
+		t.Errorf("err = %v", err)
+	}
+	if _, err := os.Stat(log); err == nil {
+		t.Errorf("apt-get ran: %s", argv(t, log))
+	}
+}
+
+func TestAutoremoveWithoutAPlanIsReportedFromItsOutput(t *testing.T) {
+	const script = `case " $* " in
+*" -s "*" autoremove "*) exit 100 ;;
+*" autoremove -y"*) printf 'The following packages will be REMOVED:\n  oldlib libold*\n0 upgraded\n'; exit STATUS ;;
+esac
+exit 0
+`
+	for status, reported := range map[string]bool{"0": true, "100": false} {
+		stubScript(t, "apt-get", strings.Replace(script, "STATUS", status, 1))
+		withHostPolicy(t, privileged.Policy{Mode: privileged.ModeFull, FromFile: true, AllowPackageCleanup: true})
+		req := privileged.Request{Op: privileged.OpPkgPatch, Manager: "apt", Kind: privileged.KindAll, Autoremove: true}
+		var out bytes.Buffer
+		if err := runPatchSteps(context.Background(), &req, privileged.Grant{}, writerSink{w: &out}); err != nil {
+			t.Fatalf("%v\n%s", err, out.String())
+		}
+		if !strings.Contains(out.String(), aptCleanupMarker+"not known") {
+			t.Errorf("exit %s: no clean-up line, so the server reads apt's list as done:\n%s", status, out.String())
+		}
+		if got := strings.Contains(out.String(), aptRemovalsMarker+"oldlib, libold\n"); got != reported {
+			t.Errorf("exit %s: reported %v, want %v:\n%s", status, got, reported, out.String())
 		}
 	}
 }
