@@ -53,7 +53,7 @@ const GuestName = ({ guest }) => (
 	</>
 );
 
-const guestOption = (guest) => ({
+const guestOption = (guest, linkedId) => ({
 	id: guest.id,
 	guest,
 	title: <GuestName guest={guest} />,
@@ -63,6 +63,7 @@ const guestOption = (guest) => ({
 		GUEST_STATES[guest.state] && guest.state !== "unknown"
 			? guestState(guest.state).label.toLowerCase()
 			: "state unknown",
+		guest.id === linkedId && "linked now",
 	]
 		.filter(Boolean)
 		.join(", "),
@@ -77,7 +78,12 @@ const resultsOf = (query, options, more, fallback) => ({
 	retry: query.refetch,
 });
 
-export const ChooseGuestDialog = ({ host, candidates = [], onClose }) => {
+export const ChooseGuestDialog = ({
+	host,
+	candidates = [],
+	linkedId,
+	onClose,
+}) => {
 	const [term, setTerm] = useState("");
 	const name = hostLabel(host);
 	const mutation = useLinkMutation(onClose);
@@ -108,11 +114,11 @@ export const ChooseGuestDialog = ({ host, candidates = [], onClose }) => {
 			onTermChange={setTerm}
 			results={resultsOf(
 				query,
-				guests.map(guestOption),
+				guests.map((g) => guestOption(g, linkedId)),
 				(query.data?.total ?? 0) > guests.length,
 				"Could not load the guests.",
 			)}
-			suggested={candidates.map(guestOption)}
+			suggested={candidates.map((g) => guestOption(g, linkedId))}
 			suggestedLabel="Matches this host"
 			resultsLabel={candidates.length > 0 ? "Other guests" : "Guests"}
 			emptyText="There are no guests left to link."

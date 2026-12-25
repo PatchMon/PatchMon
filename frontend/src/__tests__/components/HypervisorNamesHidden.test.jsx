@@ -128,6 +128,90 @@ describe("server answers with names", () => {
 	});
 });
 
+const RIVAL = { ...linkAmbiguous.candidates[1], host: null };
+const claimedBy = (rivals, changes = {}) => ({
+	...linkLinked,
+	problem: "ambiguous",
+	candidates: [
+		{ ...linkAmbiguous.candidates[0], host: { id: "h1", name: "db-01" } },
+		...rivals,
+	],
+	...changes,
+});
+
+describe("a linked host that another guest matches too", () => {
+	it("asks a person to choose, and lets them keep the guest", async () => {
+		link = claimedBy([RIVAL]);
+		showCard();
+		expect(
+			await screen.findByText(
+				"db-01 is linked to VM 104 on pve1, but VM 131 on pve1 matches it too.",
+			),
+		).toBeVisible();
+		expect(screen.getByRole("link", { name: "pve1" })).toBeVisible();
+		expect(screen.queryByRole("button", { name: "Detect again" })).toBeNull();
+		expect(screen.getByRole("button", { name: "Unlink" })).toBeEnabled();
+		fireEvent.click(
+			screen.getByRole("button", { name: "Choose a guest to link" }),
+		);
+		const matches = await screen.findByRole("group", {
+			name: "Matches this host",
+		});
+		expect(within(matches).getAllByRole("radio")).toHaveLength(2);
+		fireEvent.click(within(matches).getByRole("radio", { name: /linked now/ }));
+		fireEvent.click(
+			within(screen.getByRole("dialog")).getByRole("button", { name: "Link" }),
+		);
+		await waitFor(() =>
+			expect(api.put).toHaveBeenCalledWith("/hosts/h1/hypervisor-link", {
+				guest_id: linkLinked.guest.id,
+			}),
+		);
+	});
+
+	it("does not offer a rival that another host holds", async () => {
+		link = claimedBy([linkAmbiguous.candidates[1]]);
+		showCard();
+		fireEvent.click(
+			await screen.findByRole("button", { name: "Choose a guest to link" }),
+		);
+		const matches = await screen.findByRole("group", {
+			name: "Matches this host",
+		});
+		expect(within(matches).getAllByRole("radio")).toHaveLength(1);
+		expect(within(matches).getByRole("radio", { name: /104/ })).toBeVisible();
+	});
+
+	it("shows a proven link as working", async () => {
+		link = claimedBy([RIVAL], { trust: "verified", verified_by: "proof" });
+		showCard();
+		expect(
+			await screen.findByText(
+				"VM 131 on pve1 matches this host too. That does not affect this link.",
+			),
+		).toBeVisible();
+		expect(screen.queryByText(/Choose the right one/)).toBeNull();
+		expect(screen.queryByRole("button", { name: "Detect again" })).toBeNull();
+		fireEvent.click(
+			screen.getByRole("button", { name: "Change the linked guest" }),
+		);
+		await screen.findByRole("dialog");
+		expect(
+			screen.queryByRole("group", { name: "Matches this host" }),
+		).toBeNull();
+	});
+
+	it("still makes sense when the other guest is not listed", async () => {
+		link = claimedBy([]);
+		showCard();
+		expect(
+			await screen.findByText(
+				"db-01 is linked to VM 104 on pve1, but another guest matches it too.",
+			),
+		).toBeVisible();
+	});
+});
+
 describe.each(["null", "missing"])("names hidden, sent as %s", (how) => {
 	const hidden = (data) => linkWithoutNames(data, how);
 
@@ -168,6 +252,24 @@ describe.each(["null", "missing"])("names hidden, sent as %s", (how) => {
 		showCard();
 		expect(await screen.findByText(text)).toBeVisible();
 		expect(screen.queryByRole("link")).toBeNull();
+		expectClean();
+	});
+
+	it("lets a person choose between guests without names", async () => {
+		link = hidden(claimedBy([RIVAL]));
+		showCard();
+		expect(
+			await screen.findByText(
+				"db-01 is linked to VM 104, but VM 131 matches it too.",
+			),
+		).toBeVisible();
+		fireEvent.click(
+			screen.getByRole("button", { name: "Choose a guest to link" }),
+		);
+		const matches = await screen.findByRole("group", {
+			name: "Matches this host",
+		});
+		expect(within(matches).getAllByRole("radio")).toHaveLength(2);
 		expectClean();
 	});
 
