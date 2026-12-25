@@ -4963,13 +4963,13 @@ The generic JSON body also carries a top-level `text` key, alongside the structu
 
 Text that comes from people or hosts (titles, messages, host names, reasons, error output) is shown literally in chat. In Slack-compatible payloads `&`, `<` and `>` are escaped, so a mention such as `<!channel>` or a link such as `<https://…|label>` inside that text is displayed as typed instead of notifying anyone or becoming a link. Discord payloads set `allowed_mentions` to none, so `@everyone`, `@here`, user and role mentions in a notification never ping.
 
-> **Blocked destination addresses.** For security, PatchMon rejects webhook and ntfy server URLs that point at the server's own loopback interface (`127.0.0.1`, `::1`) or at cloud-metadata and link-local addresses (`169.254.169.254`, the rest of `169.254.0.0/16`, `fe80::/10`, and the name `metadata.google.internal`). The URL is checked when you save the destination and again at delivery, against the address the hostname actually resolves to. Private LAN addresses (for example `10.x`, `172.16.x`, `192.168.x`) stay allowed, so you can still send notifications to an internal ntfy, Gotify or webhook receiver.
+> **Blocked destination addresses.** For security, PatchMon rejects webhook and ntfy server URLs that point at the server's own loopback interface (`127.0.0.1`, `::1`) or at cloud-metadata and link-local addresses (`169.254.169.254`, the rest of `169.254.0.0/16`, `fe80::/10`, and the name `metadata.google.internal`). The URL is checked when you save the destination and again at delivery, against the address the hostname actually resolves to. Private LAN addresses (for example `10.x`, `172.16.x`, `192.168.x`) stay allowed, so you can still send notifications to an internal ntfy, Gotify or webhook receiver, unless the server is started with `OUTBOUND_BLOCK_PRIVATE_ADDRESSES=true` (see the operator guide). Email destinations follow the same rules.
 
 #### Email (SMTP)
 
 | Field | Required | Notes |
 |-------|:--------:|-------|
-| **SMTP host** | Yes | e.g. `smtp.example.com`, `smtp.sendgrid.net`. |
+| **SMTP host** | Yes | e.g. `smtp.example.com`, `smtp.sendgrid.net`. The PatchMon server's own loopback address (`localhost`, `127.0.0.1`) is refused: for a relay on the same machine, use the machine's LAN address and let the relay listen on it. |
 | **SMTP port** | No | Defaults to `587`. Use `465` for implicit TLS, `25` for unencrypted relay (avoid). |
 | **Username** | No | SMTP auth user. Leave blank if your relay does not require it. |
 | **Password** | No | SMTP auth password. Stored encrypted. |
@@ -5474,7 +5474,7 @@ In Direct mode, the PatchMon server dials the host directly:
 4. Browser sends the `connect` message with auth credentials, terminal size, and connection mode.
 5. Server dials `host.ip` (falling back to `host.hostname`) on the chosen port, authenticates with password or private key, and starts an interactive shell.
 
-**Host key verification (trust on first use)**: host keys are now always verified against a PatchMon-managed `known_hosts` file. The first time a host is contacted its key is recorded and the connection is accepted; on later connections a key that no longer matches is rejected as a possible man-in-the-middle and the session fails. The insecure "accept any key" behaviour has been removed. In the stock Docker image this file is not on a persistent volume, so recorded keys reset when the container is recreated and the next connection re-records them. To keep keys across upgrades, set `PATCHMON_SSH_KNOWN_HOSTS` to a path on a mounted volume.
+**Host key verification (trust on first use)**: host keys are now always verified against a PatchMon-managed `known_hosts` file. The first time a host is contacted its key is recorded and the connection is accepted; on later connections a key that no longer matches is rejected as a possible man-in-the-middle and the session fails. The key is recorded against the host's ID and the SSH port, not its address, so it still applies after the host's IP or hostname changes. Keys recorded by earlier releases are carried over once, after the upgrade. The insecure "accept any key" behaviour has been removed. In the stock Docker image this file is not on a persistent volume, so recorded keys reset when the container is recreated and the next connection re-records them. To keep keys across upgrades, set `PATCHMON_SSH_KNOWN_HOSTS` to a path on a mounted volume.
 
 **Use Direct mode when:**
 - The PatchMon server has network reach to the host on the SSH port.
@@ -5489,7 +5489,7 @@ Flow:
 1. Browser → ticket + WebSocket as in Direct mode.
 2. Server receives the `connect` message with `connection_mode: "proxy"`.
 3. Server generates a 16-byte session ID, stores a proxy session record, and sends `{ "type": "ssh_proxy", "session_id": …, "host": "localhost", "port": 22, "username": … }` over the agent's existing WebSocket.
-4. The agent dials `<proxy_host>:<proxy_port>` (defaults `localhost:22`) **on its own host** and pipes the stream back to the server over the WebSocket as `ssh_proxy_data` frames. For security, `proxy_host` is restricted to the host's own registered address (its IP, hostname or interface address) or `localhost`; it cannot be used to reach other machines through the agent.
+4. The agent dials `<proxy_host>:<proxy_port>` (defaults `localhost:22`) **on its own host** and pipes the stream back to the server over the WebSocket as `ssh_proxy_data` frames. For security, the agent resolves `proxy_host` and connects only if the result is a loopback address or an address on one of the host's own network interfaces; it cannot be used to reach other machines through the agent. A public address that NAT forwards to the host is not on its interfaces, so use `localhost`. With agents older than 2.2.0, the server accepts only `localhost` and the interface addresses the agent reported.
 5. The server forwards those frames to the browser as terminal `data` events.
 
 **Agent config requirement.** Proxy mode requires `integrations.ssh-proxy-enabled: true` in the agent's `/etc/patchmon/config.yml`. This setting is not pushed from the server. It has to be set manually and the agent service restarted. If the agent rejects the request, the terminal shows *"Agent not connected"* or an agent-supplied error.
@@ -5601,8 +5601,10 @@ Server logs also record each upgrade and ticket consumption under `ssh-terminal 
 | *"Failed to parse private key"* | Key is encrypted: add the passphrase. Or the key format is unsupported; use OpenSSH or PEM PKCS#8. |
 | Windows host: *"connection refused"* or a timeout | OpenSSH Server is not installed or `sshd` is stopped, or (Direct mode) port 22 is blocked by the Windows firewall. See [Windows hosts](#web-ssh-terminal-windows). |
 | Windows host: key is rejected but the password works | The account is a local administrator, so sshd reads `C:\ProgramData\ssh\administrators_authorized_keys`, not the user's own file. Check that file and its permissions. |
-| *"host key verification failed … (possible man-in-the-middle)"* | The host presented a different SSH key than the one recorded on first use. If the host was legitimately rebuilt or its key rotated, remove its line from the PatchMon-managed `known_hosts` file and reconnect to record the new key. |
-| *"Proxy host must be the host's own address or localhost"* | In Proxy mode the agent will only connect to the host's own registered address or `localhost`. Connecting to an unrelated address through the agent is blocked by design. |
+| *"host key verification failed: this host's SSH key has changed …"* | The host presented a different SSH key than the one recorded on first use. The message shows both fingerprints and the name of the saved key. Compare the new fingerprint with the host's own (`ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` on the host). If the host was rebuilt or its key replaced, a server administrator removes the saved key with `ssh-keygen -R '<name from the message>' -f <known_hosts path>`; then reconnect to record the new key. If nobody changed the key, do not connect. |
+| *"Failed to initialise host key verification"* | The server cannot read or write its `known_hosts` file, or has not yet carried over the keys saved by an earlier release. The server log gives the reason. |
+| *"this server does not open SSH connections to private addresses"* | The server runs with private outbound addresses blocked. Use Proxy mode. |
+| *"Proxy host must be localhost or an address on one of the host's own network interfaces"*, or *"the target is not this machine"* | In Proxy mode the agent only connects to its own machine. Set **Proxy Target Host** to `localhost`. |
 
 ### Related pages
 

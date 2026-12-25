@@ -15,7 +15,6 @@ import (
 	"regexp"
 	"runtime"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1876,7 +1875,7 @@ func connectOnce(out chan<- wsMsg, backoff *time.Duration) (connected bool, err 
 	header := http.Header{}
 	header.Set("X-API-ID", apiID)
 	header.Set("X-API-KEY", apiKey)
-	caps := []string{capabilityPatchRunOptions, capabilityPinnedVersions}
+	caps := []string{capabilityPatchRunOptions, capabilityPinnedVersions, capabilitySSHProxyOwnAddress}
 	if runtime.GOOS == "darwin" {
 		caps = append(caps, capabilityMacOSConfirmedUpdates)
 	}
@@ -3703,8 +3702,7 @@ func handleSSHProxy(m wsMsg, conn *websocket.Conn) {
 	}
 
 	// Connect to SSH server
-	address := net.JoinHostPort(host, strconv.Itoa(port))
-	client, err := ssh.Dial("tcp", address, config)
+	client, err := dialOwnSSH(host, port, config)
 	if err != nil {
 		logger.WithError(err).Error("Failed to connect to SSH server")
 		sendSSHProxyError(conn, sessionID, fmt.Sprintf("Failed to connect: %v", err))

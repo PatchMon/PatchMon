@@ -163,6 +163,7 @@ func main() {
 	licSvc.SetDeps(license.Deps{Enc: enc, Audit: store.NewAuditLogsStore(licDB)})
 	ee.Register(licSvc)
 	if ctxRegistry == nil {
+		go handler.CarryOverHostKeys(ctx, store.NewHostsStore(db), "", slog)
 		go licSvc.LoadEnvFile(hostctx.WithDB(ctx, db))
 	}
 
