@@ -406,6 +406,7 @@ var aptInstRe = regexp.MustCompile(`^Inst\s+(\S+)\s+(?:\[([^\]]*)\]\s+)?\(([^\s)
 // parseAPTUpgrade parses apt/apt-get upgrade simulation output
 func (m *APTManager) parseAPTUpgrade(output string) []models.Package {
 	var packages []models.Package
+	refused := map[string]bool{}
 
 	scanner := bufio.NewScanner(strings.NewReader(output))
 	for scanner.Scan() {
@@ -424,7 +425,10 @@ func (m *APTManager) parseAPTUpgrade(output string) []models.Package {
 		packageName, currentVersion, availableVersion := match[1], match[2], match[3]
 		origins := match[4]
 		if !privileged.ValidPackageName("apt", packageName) {
-			m.logger.WithField("package", logutil.Sanitize(packageName)).Debug("Skipping an invalid package name")
+			if !refused[packageName] {
+				refused[packageName] = true
+				m.logger.WithField("package", logutil.Sanitize(packageName)).Warn("Update not reported: apt listed an invalid package name")
+			}
 			continue
 		}
 
