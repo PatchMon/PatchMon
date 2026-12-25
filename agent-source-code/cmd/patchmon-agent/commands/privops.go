@@ -175,6 +175,8 @@ func privilegedHandler(ctx context.Context, req *privileged.Request, grant privi
 		return vulninv.Collect(ctx, vulninv.Options{AgentVersion: pkgversion.Version})
 	case privileged.OpGuestList:
 		return collectGuestInventory(ctx, grant.PolicyPath)
+	case privileged.OpGuestReadProof, privileged.OpGuestCheck, privileged.OpGuestSnapshotCreate, privileged.OpGuestSnapshotStatus, privileged.OpGuestSnapshotDelete:
+		return runGuestOperation(ctx, req, grant.PolicyPath)
 	case privileged.OpDockerGrant:
 		changed, err := harden.GrantDocker(harden.Options{Logger: logger})
 		return map[string]bool{"changed": changed}, err

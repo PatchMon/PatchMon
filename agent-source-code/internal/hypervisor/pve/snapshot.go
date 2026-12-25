@@ -1,0 +1,658 @@
+package pve
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+
+	"patchmon-agent/internal/hypervisor"
+	"patchmon-agent/internal/logutil"
+)
+
+const (
+	pctPath        = "/usr/sbin/pct"
+	systemdRunPath = "/usr/bin/systemd-run"
+	systemctlPath  = "/usr/bin/systemctl"
+
+	proofPath        = "/etc/patchmon/guest-proof"
+	windowsProofPath = `C:\ProgramData\PatchMon\guest-proof`
+	maxProofOutput   = 256
+	proofTimeout     = 10 * time.Second
+
+	runMarker = "patchmon-run: "
+
+	// snapshotsOnClusters is turned off if the two-node test has not passed.
+	snapshotsOnClusters = true
+)
+
+// taskUnit holds the pvesh that creates or deletes a snapshot. Outside the helper's own cgroup it
+// survives a helper that is stopped or killed, which would otherwise leave the guest locked or frozen,
+// and its fixed name admits one task per node.
+const taskUnit = "patchmon-guest-snapshot.scope"
+
+var (
+	storageNamePattern = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9._-]{0,99}$`)
+	vmDiskPattern      = regexp.MustCompile(`^(?:(?:ide|sata|scsi|virtio)[0-9]{1,2}|efidisk[0-9]|tpmstate[0-9])$`)
+	mountPattern       = regexp.MustCompile(`^mp[0-9]{1,3}$`)
+)
+
+func hypervisorError(code, format string, args ...any) error {
+	return hypervisor.Errorf(code, format, args...)
+}
+
+type guest struct {
+	node      string
+	clustered bool
+	path      string
+	kind      string
+	id        string
+	conf      guestConfig
+	rawMounts int
+}
+
+// guest finds the requested guest on this node and requires its live identity to match the request.
+func (d *Driver) guest(ctx context.Context, want hypervisor.Identity) (*guest, error) {
+	if !externalIDPattern.MatchString(want.ExternalID) {
+		return nil, hypervisorError(hypervisor.CodeIdentityChanged, "invalid guest ID")
+	}
+	apiType := "qemu"
+	if want.Kind == hypervisor.KindContainer {
+		apiType = "lxc"
+	}
+	node, cluster, err := d.node(ctx)
+	if err != nil {
+		return nil, err
+	}
+	g := &guest{node: node, clustered: cluster != "", kind: want.Kind, id: want.ExternalID, path: "/nodes/" + node + "/" + apiType + "/" + want.ExternalID}
+	file := filepath.Join(d.root, "nodes", node, guestTypes[apiType].dir, want.ExternalID+".conf")
+	if _, err := os.Lstat(file); errors.Is(err, fs.ErrNotExist) {
+		return nil, hypervisorError(hypervisor.CodeGuestGone, "guest %s is not on this node", want.ExternalID)
+	} else if err != nil {
+		return nil, err
+	}
+	if err := d.loadConfig(ctx, g); err != nil {
+		return nil, err
+	}
+	if why := identityMismatch(g.conf, want); why != "" {
+		return nil, hypervisorError(hypervisor.CodeIdentityChanged, "guest %s is not the expected one: %s", want.ExternalID, why)
+	}
+	return g, nil
+}
+
+// loadConfig reads the running configuration; without --current pvesh shows changes that are only pending.
+func (d *Driver) loadConfig(ctx context.Context, g *guest) error {
+	var raw map[string]json.RawMessage
+	if err := d.get(ctx, &raw, g.path+"/config", "--current", "1"); err != nil {
+		return err
+	}
+	if len(raw) == 0 {
+		return errors.New("proxmox returned an empty configuration")
+	}
+	g.conf = guestConfig{}
+	g.rawMounts = 0
+	for k, v := range raw {
+		if k == "lxc" {
+			var entries [][]string
+			if err := json.Unmarshal(v, &entries); err != nil {
+				return fmt.Errorf("decoding the container's raw settings: %w", err)
+			}
+			for _, e := range entries {
+				if len(e) == 2 && e[0] == "lxc.mount.entry" && hostDirectory(e[1]) {
+					g.rawMounts++
+				}
+			}
+			continue
+		}
+		var s scalar
+		if err := json.Unmarshal(v, &s); err != nil {
+			return fmt.Errorf("decoding setting %s: %w", logutil.Sanitize(k), err)
+		}
+		g.conf[k] = string(s)
+	}
+	return nil
+}
+
+func hostDirectory(entry string) bool {
+	source, _, _ := strings.Cut(strings.TrimSpace(entry), " ")
+	if !strings.HasPrefix(source, "/") {
+		return false
+	}
+	for _, p := range []string{"/dev/", "/proc/", "/sys/"} {
+		if strings.HasPrefix(source+"/", p) {
+			return false
+		}
+	}
+	return true
+}
+
+func identityMismatch(c guestConfig, want hypervisor.Identity) string {
+	if uid := c.platformUID(); uid != nil && want.PlatformUID != "" && *uid != want.PlatformUID {
+		return "its Proxmox uid differs"
+	}
+	if want.Kind == hypervisor.KindVM {
+		if uuid := c.hardwareUUID(); uuid == nil || *uuid != want.HardwareUUID {
+			return "its UUID differs"
+		}
+		return ""
+	}
+	for _, m := range c.macs(false) {
+		if slices.Contains(want.MACs, m) {
+			return ""
+		}
+	}
+	return "it has none of the expected MAC addresses"
+}
+
+// disks returns the storages that hold the guest's disks, whether a disk is on no storage at all, and
+// the number of host directories mounted into a container.
+func disks(kind string, c guestConfig, rawMounts int) (storages []string, outside bool, mounts int) {
+	mounts = rawMounts
+	for k, v := range c {
+		volume, _, _ := strings.Cut(v, ",")
+		if kind == hypervisor.KindVM {
+			if !vmDiskPattern.MatchString(k) || property(v, "media") == "cdrom" || volume == "none" {
+				continue
+			}
+			volume = strings.TrimPrefix(volume, "file=")
+		} else {
+			if k != "rootfs" && !mountPattern.MatchString(k) {
+				continue
+			}
+			volume = strings.TrimPrefix(volume, "volume=")
+			if k != "rootfs" && strings.HasPrefix(volume, "/") {
+				mounts++
+				continue
+			}
+		}
+		name, _, ok := strings.Cut(volume, ":")
+		if !ok || !storageNamePattern.MatchString(name) {
+			outside = true
+			continue
+		}
+		if !slices.Contains(storages, name) {
+			storages = append(storages, name)
+		}
+	}
+	slices.Sort(storages)
+	return storages, outside, mounts
+}
+
+type storageConfig struct {
+	Storage  scalar `json:"storage"`
+	Type     scalar `json:"type"`
+	VG       scalar `json:"vgname"`
+	ThinPool scalar `json:"thinpool"`
+	Shared   scalar `json:"shared"`
+}
+
+type storageState struct {
+	hypervisor.Storage
+	usable bool
+}
+
+// storages reads the type and use of every storage on this node, with the metadata use of thin pools.
+func (d *Driver) storages(ctx context.Context, node string) (map[string]storageState, error) {
+	var configs []storageConfig
+	if err := d.get(ctx, &configs, "/storage"); err != nil {
+		return nil, err
+	}
+	var status []struct {
+		Storage scalar  `json:"storage"`
+		Active  scalar  `json:"active"`
+		Total   float64 `json:"total"`
+		Used    float64 `json:"used"`
+	}
+	if err := d.get(ctx, &status, "/nodes/"+node+"/storage"); err != nil {
+		return nil, err
+	}
+	thin := map[string]int{}
+	if slices.ContainsFunc(configs, func(c storageConfig) bool { return c.Type == "lvmthin" }) {
+		var pools []struct {
+			LV   scalar  `json:"lv"`
+			VG   scalar  `json:"vg"`
+			Size float64 `json:"metadata_size"`
+			Used float64 `json:"metadata_used"`
+		}
+		if err := d.get(ctx, &pools, "/nodes/"+node+"/disks/lvmthin"); err != nil {
+			return nil, err
+		}
+		for _, p := range pools {
+			if p.Size > 0 {
+				thin[string(p.VG+"/"+p.LV)] = percent(p.Used, p.Size)
+			}
+		}
+	}
+	out := map[string]storageState{}
+	for _, c := range configs {
+		s := storageState{Storage: hypervisor.Storage{Name: string(c.Storage), Type: string(c.Type)}}
+		measured := false
+		for _, st := range status {
+			if st.Storage == c.Storage && st.Active == "1" && st.Total > 0 {
+				s.UsedPercent, measured = percent(st.Used, st.Total), true
+			}
+		}
+		switch c.Type {
+		case "lvmthin":
+			meta, ok := thin[string(c.VG+"/"+c.ThinPool)]
+			if ok {
+				s.MetadataPercent = &meta
+			}
+			s.usable = measured && ok && c.Shared != "1"
+		case "zfspool":
+			s.usable = measured && c.Shared != "1"
+		}
+		out[s.Name] = s
+	}
+	return out, nil
+}
+
+func percent(used, total float64) int {
+	return int(min(max(used/total*100, 0), 100))
+}
+
+func support(kind string, c guestConfig, rawMounts int, all map[string]storageState) hypervisor.SnapshotSupport {
+	names, outside, mounts := disks(kind, c, rawMounts)
+	s := hypervisor.SnapshotSupport{UncoveredMounts: mounts, Storage: []hypervisor.Storage{}, Supported: !outside && len(names) > 0}
+	for _, n := range names {
+		st, ok := all[n]
+		if !ok {
+			st.Name = n
+		}
+		s.Storage = append(s.Storage, st.Storage)
+		s.Supported = s.Supported && ok && st.usable
+	}
+	if !s.Supported {
+		code := hypervisor.CodeStorageUnsupported
+		s.Reason = &code
+	}
+	return s
+}
+
+func (d *Driver) tooFull(storage []hypervisor.Storage) bool {
+	for _, s := range storage {
+		if s.UsedPercent >= d.maxUsedPercent || s.MetadataPercent != nil && *s.MetadataPercent >= d.maxUsedPercent {
+			return true
+		}
+	}
+	return false
+}
+
+// protected returns the IDs of guests under high availability or replication.
+func (d *Driver) protected(ctx context.Context) (map[string]bool, error) {
+	var ha []struct {
+		SID scalar `json:"sid"`
+	}
+	if err := d.get(ctx, &ha, "/cluster/ha/resources"); err != nil {
+		return nil, err
+	}
+	var jobs []struct {
+		Guest scalar `json:"guest"`
+	}
+	if err := d.get(ctx, &jobs, "/cluster/replication"); err != nil {
+		return nil, err
+	}
+	out := map[string]bool{}
+	for _, r := range ha {
+		_, id, _ := strings.Cut(string(r.SID), ":")
+		out[id] = true
+	}
+	for _, j := range jobs {
+		out[string(j.Guest)] = true
+	}
+	return out, nil
+}
+
+func (d *Driver) readiness(ctx context.Context, g *guest) (hypervisor.Readiness, error) {
+	r := hypervisor.Readiness{Locked: g.conf["lock"] != "", Storage: []hypervisor.Storage{}}
+	refuse := func(code string) (hypervisor.Readiness, error) {
+		r.Code = &code
+		return r, nil
+	}
+	if g.conf.template() || g.clustered && !snapshotsOnClusters {
+		return refuse(hypervisor.CodeNotSupported)
+	}
+	all, err := d.storages(ctx, g.node)
+	if err != nil {
+		return r, err
+	}
+	s := support(g.kind, g.conf, g.rawMounts, all)
+	r.Storage, r.UncoveredMounts = s.Storage, s.UncoveredMounts
+	protected, err := d.protected(ctx)
+	if err != nil {
+		return r, err
+	}
+	if protected[g.id] {
+		return refuse(hypervisor.CodeGuestProtected)
+	}
+	if !s.Supported {
+		return refuse(*s.Reason)
+	}
+	var feature struct {
+		Has scalar `json:"hasFeature"`
+	}
+	if err := d.get(ctx, &feature, g.path+"/feature", "--feature", "snapshot"); err != nil {
+		return r, err
+	}
+	switch {
+	case feature.Has != "1":
+		return refuse(hypervisor.CodeStorageUnsupported)
+	case d.tooFull(r.Storage):
+		return refuse(hypervisor.CodeStorageTooFull)
+	case r.Locked:
+		return refuse(hypervisor.CodeGuestLocked)
+	}
+	r.Ready = true
+	return r, nil
+}
+
+// Check implements hypervisor.Provider.
+func (d *Driver) Check(ctx context.Context, want hypervisor.Identity) (hypervisor.Readiness, error) {
+	g, err := d.guest(ctx, want)
+	if err != nil {
+		return hypervisor.Readiness{}, err
+	}
+	return d.readiness(ctx, g)
+}
+
+// ReadProof implements hypervisor.Provider.
+func (d *Driver) ReadProof(ctx context.Context, want hypervisor.Identity) (string, error) {
+	g, err := d.guest(ctx, want)
+	if err != nil {
+		return "", err
+	}
+	ctx, cancel := context.WithTimeout(ctx, proofTimeout)
+	defer cancel()
+	var content string
+	if g.kind == hypervisor.KindContainer {
+		out, err := d.run(ctx, maxProofOutput, pctPath, "exec", g.id, "--keep-env", "0", "--", "/bin/cat", proofPath)
+		if err != nil {
+			return "", hypervisorError(hypervisor.CodeProofFailed, "reading the proof from container %s: %v", g.id, err)
+		}
+		content = string(out)
+	} else {
+		file := proofPath
+		if strings.HasPrefix(g.conf["ostype"], "w") {
+			file = windowsProofPath
+		}
+		var res struct {
+			Content string `json:"content"`
+		}
+		if err := d.get(ctx, &res, g.path+"/agent/file-read", "--file", file, "--count", "256"); err != nil {
+			return "", hypervisorError(hypervisor.CodeProofFailed, "reading the proof from VM %s: %v", g.id, err)
+		}
+		content = res.Content
+	}
+	content = strings.TrimSpace(content)
+	if !hypervisor.ProofPattern.MatchString(content) {
+		return "", hypervisorError(hypervisor.CodeProofFailed, "guest %s did not return a proof", g.id)
+	}
+	return content, nil
+}
+
+type snapshotEntry struct {
+	Name        scalar `json:"name"`
+	Description scalar `json:"description"`
+	State       scalar `json:"snapstate"`
+	Time        int64  `json:"snaptime"`
+}
+
+func (e *snapshotEntry) ofRun(runID string) bool {
+	for line := range strings.Lines(string(e.Description)) {
+		if strings.TrimRight(line, "\r\n") == runMarker+runID {
+			return true
+		}
+	}
+	return false
+}
+
+func (e *snapshotEntry) takenAt() string {
+	return time.Unix(e.Time, 0).UTC().Format(time.RFC3339)
+}
+
+func (d *Driver) snapshots(ctx context.Context, g *guest) ([]snapshotEntry, error) {
+	var list []snapshotEntry
+	if err := d.get(ctx, &list, g.path+"/snapshot"); err != nil {
+		return nil, err
+	}
+	// Proxmox always lists the running state as "current", so an empty answer is not "no snapshots".
+	if !slices.ContainsFunc(list, func(e snapshotEntry) bool { return e.Name == "current" }) {
+		return nil, errors.New("proxmox returned an incomplete snapshot list")
+	}
+	return list, nil
+}
+
+func find(list []snapshotEntry, name string) *snapshotEntry {
+	for i := range list {
+		if string(list[i].Name) == name {
+			return &list[i]
+		}
+	}
+	return nil
+}
+
+func (d *Driver) taskRunning(ctx context.Context) (bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, readTimeout)
+	defer cancel()
+	out, err := d.run(ctx, maxProofOutput, systemctlPath, "show", "--property=ActiveState", "--value", taskUnit)
+	if err != nil {
+		return false, err
+	}
+	switch strings.TrimSpace(string(out)) {
+	case "inactive", "failed":
+		return false, nil
+	case "active", "activating", "deactivating", "reloading":
+		return true, nil
+	}
+	return false, errors.New("systemd did not report whether a snapshot task is running")
+}
+
+func (d *Driver) refuseWhileBusy(ctx context.Context) error {
+	busy, err := d.taskRunning(ctx)
+	if err != nil {
+		return err
+	}
+	if busy {
+		return hypervisorError(hypervisor.CodeProviderBusy, "another snapshot task is running on this node")
+	}
+	return nil
+}
+
+type taskResult struct {
+	output string
+	err    error
+}
+
+// startTask runs pvesh in its own scope and never kills it. The returned channel gets its result.
+func (d *Driver) startTask(args ...string) <-chan taskResult {
+	argv := append([]string{systemdRunPath, "--scope", "--quiet", "--collect", "--unit=" + taskUnit, "--", pveshPath}, args...)
+	done := make(chan taskResult, 1)
+	go func() {
+		out, err := d.task(append(argv, "--output-format", "json")...)
+		done <- taskResult{output: out, err: err}
+	}()
+	return done
+}
+
+// settle waits until the task has ended and done is true of the guest, whatever pvesh's exit code was.
+func (d *Driver) settle(ctx context.Context, g *guest, task <-chan taskResult, what string, done func(list []snapshotEntry) bool) (string, error) {
+	var res taskResult
+	select {
+	case <-ctx.Done():
+		return "", hypervisorError(hypervisor.CodeSnapshotTimeout, "%s did not finish in time and may still be running", what)
+	case res = <-task:
+	}
+	var last error
+	for attempt := 0; ; attempt++ {
+		list, err := d.snapshots(ctx, g)
+		if err == nil {
+			err = d.loadConfig(ctx, g)
+		}
+		last = err
+		if err == nil && g.conf["lock"] == "" {
+			if done(list) {
+				return res.output, nil
+			}
+			why := strings.TrimSpace(logutil.Sanitize(res.output))
+			if res.err != nil {
+				why = res.err.Error() + ": " + why
+			}
+			return "", hypervisorError(hypervisor.CodeSnapshotFailed, "%s failed: %s", what, why)
+		}
+		select {
+		case <-ctx.Done():
+			if last == nil {
+				last = errors.New("the guest is still locked")
+			}
+			return "", hypervisorError(hypervisor.CodeSnapshotTimeout, "%s could not be confirmed: %v", what, last)
+		case <-time.After(d.poll):
+		}
+	}
+}
+
+// CreateSnapshot implements hypervisor.Provider.
+func (d *Driver) CreateSnapshot(ctx context.Context, want hypervisor.Identity, s hypervisor.Snapshot) (hypervisor.Ref, error) {
+	if err := s.Validate(true, false); err != nil {
+		return hypervisor.Ref{}, hypervisorError(hypervisor.CodeSnapshotFailed, "%v", err)
+	}
+	if err := d.refuseWhileBusy(ctx); err != nil {
+		return hypervisor.Ref{}, err
+	}
+	g, err := d.guest(ctx, want)
+	if err != nil {
+		return hypervisor.Ref{}, err
+	}
+	r, err := d.readiness(ctx, g)
+	if err != nil {
+		return hypervisor.Ref{}, err
+	}
+	if !r.Ready {
+		return hypervisor.Ref{}, hypervisorError(*r.Code, "guest %s cannot be snapshotted: %s", g.id, *r.Code)
+	}
+	list, err := d.snapshots(ctx, g)
+	if err != nil {
+		return hypervisor.Ref{}, err
+	}
+	for _, e := range list {
+		if hypervisor.SnapshotNamePattern.MatchString(string(e.Name)) {
+			return hypervisor.Ref{}, hypervisorError(hypervisor.CodeSnapshotExists, "guest %s already has the PatchMon snapshot %s", g.id, e.Name)
+		}
+	}
+	deleteAfter, err := time.Parse(time.RFC3339, s.DeleteAfter)
+	if err != nil {
+		return hypervisor.Ref{}, err
+	}
+	description := "Taken by PatchMon before patching.\n" + runMarker + s.RunID + "\nPatchMon removes it after " + deleteAfter.UTC().Format(time.RFC3339) + ". It is safe to delete."
+	args := []string{"create", g.path + "/snapshot", "--snapname", s.Name, "--description", description}
+	if g.kind == hypervisor.KindVM {
+		args = append(args, "--vmstate", "0")
+	}
+	if err := ctx.Err(); err != nil {
+		return hypervisor.Ref{}, hypervisorError(hypervisor.CodeSnapshotTimeout, "the time limit passed before the snapshot was started")
+	}
+	var taken *snapshotEntry
+	output, err := d.settle(ctx, g, d.startTask(args...), "the snapshot", func(list []snapshotEntry) bool {
+		taken = find(list, s.Name)
+		return taken != nil && taken.State == "" && taken.Time > 0 && taken.ofRun(s.RunID)
+	})
+	if err != nil {
+		return hypervisor.Ref{}, err
+	}
+	return hypervisor.Ref{Ref: s.Name, TakenAt: taken.takenAt(), Frozen: frozen(output), UncoveredMounts: r.UncoveredMounts}, nil
+}
+
+// frozen reads Proxmox's task output: a freeze that fails is only a warning there.
+func frozen(output string) bool {
+	return strings.Contains(output, "freeze guest filesystem") &&
+		!strings.Contains(output, "unable to freeze guest fs") &&
+		!strings.Contains(output, "freezing guest fs failed")
+}
+
+// SnapshotStatus implements hypervisor.Provider.
+func (d *Driver) SnapshotStatus(ctx context.Context, want hypervisor.Identity, s hypervisor.Snapshot) (hypervisor.State, error) {
+	if err := s.Validate(false, false); err != nil {
+		return hypervisor.State{}, hypervisorError(hypervisor.CodeSnapshotFailed, "%v", err)
+	}
+	// Read before the list: a task that ends in between must not make a finished snapshot look failed.
+	busy, err := d.taskRunning(ctx)
+	if err != nil {
+		return hypervisor.State{}, err
+	}
+	g, err := d.guest(ctx, want)
+	if err != nil {
+		return hypervisor.State{}, err
+	}
+	list, err := d.snapshots(ctx, g)
+	if err != nil {
+		return hypervisor.State{}, err
+	}
+	e := find(list, s.Name)
+	if e == nil {
+		if busy {
+			return hypervisor.State{State: hypervisor.SnapshotCreating}, nil
+		}
+		return hypervisor.State{State: hypervisor.SnapshotAbsent}, nil
+	}
+	if !e.ofRun(s.RunID) {
+		return hypervisor.State{}, hypervisorError(hypervisor.CodeNotOurSnapshot, "snapshot %s was not made by this run", s.Name)
+	}
+	taken := e.takenAt()
+	st := hypervisor.State{TakenAt: &taken}
+	switch {
+	case e.State == "" && g.conf["lock"] == "":
+		st.State = hypervisor.SnapshotReady
+	case e.State == "" || busy && e.State != "delete":
+		st.State = hypervisor.SnapshotCreating
+	case busy:
+		st.State = hypervisor.SnapshotDeleting
+	default:
+		st.State = hypervisor.SnapshotFailed
+	}
+	return st, nil
+}
+
+// DeleteSnapshot implements hypervisor.Provider. A snapshot that is already gone counts as deleted.
+func (d *Driver) DeleteSnapshot(ctx context.Context, want hypervisor.Identity, s hypervisor.Snapshot) error {
+	if err := s.Validate(false, true); err != nil {
+		return hypervisorError(hypervisor.CodeNotOurSnapshot, "%v", err)
+	}
+	if s.Ref != s.Name {
+		return hypervisorError(hypervisor.CodeNotOurSnapshot, "the snapshot's name and ref differ")
+	}
+	if err := d.refuseWhileBusy(ctx); err != nil {
+		return err
+	}
+	g, err := d.guest(ctx, want)
+	if err != nil {
+		return err
+	}
+	list, err := d.snapshots(ctx, g)
+	if err != nil {
+		return err
+	}
+	e := find(list, s.Name)
+	if e == nil {
+		return nil
+	}
+	takenAt, err := time.Parse(time.RFC3339, s.TakenAt)
+	if err != nil || takenAt.Unix() != e.Time || !e.ofRun(s.RunID) {
+		return hypervisorError(hypervisor.CodeNotOurSnapshot, "snapshot %s is not the one PatchMon took for this run, so it was left alone", s.Name)
+	}
+	if g.conf["lock"] != "" {
+		return hypervisorError(hypervisor.CodeGuestLocked, "guest %s is locked by another task", g.id)
+	}
+	if ctx.Err() != nil {
+		return hypervisorError(hypervisor.CodeSnapshotTimeout, "the time limit passed before the removal was started")
+	}
+	_, err = d.settle(ctx, g, d.startTask("delete", g.path+"/snapshot/"+s.Name), "removing the snapshot", func(list []snapshotEntry) bool {
+		return find(list, s.Name) == nil
+	})
+	return err
+}

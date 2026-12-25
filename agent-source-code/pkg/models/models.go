@@ -167,6 +167,9 @@ type HostPermissions struct {
 	AllowDockerSocket   bool   `json:"allow_docker_socket"`
 	AllowVulnInventory  bool   `json:"allow_vuln_inventory"`
 	AllowGuestInventory bool   `json:"allow_guest_inventory"`
+	AllowGuestSnapshots bool   `json:"allow_guest_snapshots"`
+
+	GuestSnapshotMaxUsedPercent int `json:"guest_snapshot_max_used_percent"`
 }
 
 // ReportHashes is the four "main report" canonical hashes the agent ships

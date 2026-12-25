@@ -566,6 +566,34 @@ func (c *Client) SendGuestInventory(ctx context.Context, inv *hypervisor.Invento
 	return nil
 }
 
+// GuestJobResult is a node's answer to a guest job.
+type GuestJobResult struct {
+	Status string          `json:"status"`
+	Result json.RawMessage `json:"result"`
+	Code   *string         `json:"code"`
+	Error  *string         `json:"error"`
+	// Secret marks a result that must not be stored on the node.
+	Secret bool `json:"-"`
+}
+
+// SendGuestJobResult posts a guest job's progress or result.
+func (c *Client) SendGuestJobResult(ctx context.Context, jobID string, res *GuestJobResult) error {
+	if agentStopping() {
+		return procgroup.ErrStopping
+	}
+	body := *res
+	if len(body.Result) == 0 {
+		body.Result = json.RawMessage("{}")
+	}
+	url := fmt.Sprintf("%s/api/%s/hosts/guest-jobs/%s/result", c.config.PatchmonServer, c.config.APIVersion, jobID)
+	return c.postPatchJSON(ctx, url, body, "guest job result")
+}
+
+// GuestJobRefused reports whether the server's answer to a guest job result is final.
+func GuestJobRefused(err error) bool {
+	return patchRejected(err)
+}
+
 // SendPatchRunItems reports per-update and per-app results for a patch run. The items are kept and sent
 // again with the run's final result, so they survive a server that is unreachable now.
 func (c *Client) SendPatchRunItems(ctx context.Context, patchRunID string, items []models.PatchRunItem) error {

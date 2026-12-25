@@ -74,6 +74,9 @@ func hostPermissions() *models.HostPermissions {
 		AllowDockerSocket:   p.AllowDockerSocket,
 		AllowVulnInventory:  p.AllowVulnInventory,
 		AllowGuestInventory: p.AllowGuestInventory,
+		AllowGuestSnapshots: p.AllowGuestSnapshots,
+
+		GuestSnapshotMaxUsedPercent: p.GuestSnapshotMaxUsedPercent,
 	}
 }
 
@@ -191,6 +194,8 @@ func handleRebootHost(ctx context.Context, rebootID string, delaySeconds int) {
 			}
 		}
 	}()
+	nodeWork.RLock()
+	defer nodeWork.RUnlock()
 	pol, warnings := loadHostPolicy()
 	for _, w := range warnings {
 		logger.Warn("reboot: " + logutil.Sanitize(w))

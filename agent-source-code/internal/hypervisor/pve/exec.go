@@ -16,6 +16,7 @@ const (
 	pveshPath      = "/usr/bin/pvesh"
 	maxOutput      = 8 << 20
 	maxErrorOutput = 2000
+	maxTaskOutput  = 64 << 10
 	readTimeout    = 60 * time.Second
 )
 
@@ -61,4 +62,15 @@ func run(ctx context.Context, limit int, argv ...string) ([]byte, error) {
 		return nil, fmt.Errorf("%s: %w: %s", argv[0], err, logutil.Sanitize(strings.TrimSpace(stderr.buf.String())))
 	}
 	return stdout.buf.Bytes(), nil
+}
+
+// runTask waits for one fixed argument list without a time limit and never kills it.
+func runTask(argv ...string) (string, error) {
+	out := &cappedBuffer{limit: maxTaskOutput}
+	cmd := exec.Command(argv[0], argv[1:]...)
+	cmd.Env = commandEnv
+	cmd.Dir = "/"
+	cmd.Stdout, cmd.Stderr = out, out
+	err := cmd.Run()
+	return out.buf.String(), err
 }

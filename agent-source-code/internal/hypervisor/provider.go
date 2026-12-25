@@ -12,6 +12,16 @@ type Provider interface {
 	Describe(ctx context.Context) (Description, error)
 	// List returns the guests this node holds now, without templates.
 	List(ctx context.Context, withStorage bool) ([]Guest, error)
+	// ReadProof returns the one-time value the guest's own agent wrote inside the guest.
+	ReadProof(ctx context.Context, g Identity) (string, error)
+	// Check says whether the guest can be snapshotted now.
+	Check(ctx context.Context, g Identity) (Readiness, error)
+	// CreateSnapshot takes a snapshot and returns once it is confirmed.
+	CreateSnapshot(ctx context.Context, g Identity, s Snapshot) (Ref, error)
+	// SnapshotStatus says where a snapshot is in its life.
+	SnapshotStatus(ctx context.Context, g Identity, s Snapshot) (State, error)
+	// DeleteSnapshot removes a snapshot PatchMon took, and nothing else.
+	DeleteSnapshot(ctx context.Context, g Identity, s Snapshot) error
 }
 
 // Guest kinds.
@@ -39,9 +49,6 @@ const DefaultMaxUsedPercent = 85
 
 // ErrNone is returned on a host that runs no supported hypervisor.
 var ErrNone = errors.New("this host runs no supported hypervisor")
-
-// ErrUnsupported marks an operation the driver does not offer.
-var ErrUnsupported = errors.New("not supported by this hypervisor driver")
 
 // Capabilities is what the driver can do on this node.
 type Capabilities struct {
@@ -106,8 +113,8 @@ type Inventory struct {
 	Guests           []Guest        `json:"guests"`
 }
 
-// Collect describes the node and, when allowed, lists its guests.
-func Collect(ctx context.Context, p Provider, allowed bool) (*Inventory, error) {
+// Collect describes the node and, when allowed, lists its guests, with their storage when snapshots are allowed too.
+func Collect(ctx context.Context, p Provider, allowed bool, snapshots SnapshotPolicy) (*Inventory, error) {
 	d, err := p.Describe(ctx)
 	if err != nil {
 		return nil, err
@@ -115,13 +122,13 @@ func Collect(ctx context.Context, p Provider, allowed bool) (*Inventory, error) 
 	inv := &Inventory{
 		Description:      d,
 		InventoryAllowed: allowed,
-		Snapshots:        SnapshotPolicy{MaxUsedPercent: DefaultMaxUsedPercent},
+		Snapshots:        snapshots,
 		Guests:           []Guest{},
 	}
 	if !allowed {
 		return inv, nil
 	}
-	guests, err := p.List(ctx, false)
+	guests, err := p.List(ctx, snapshots.Allowed)
 	if err != nil {
 		return nil, err
 	}

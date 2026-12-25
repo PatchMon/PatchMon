@@ -19,6 +19,7 @@ import (
 )
 
 type fakeHypervisor struct {
+	hypervisor.Provider
 	err    error
 	guests int
 }
@@ -35,7 +36,7 @@ func useHypervisor(t *testing.T, p hypervisor.Provider, policy string) {
 	t.Helper()
 	prevProvider, prevPolicy := hypervisorProvider, loadHostPolicy
 	t.Cleanup(func() { hypervisorProvider, loadHostPolicy = prevProvider, prevPolicy })
-	hypervisorProvider = func() (hypervisor.Provider, error) {
+	hypervisorProvider = func(int) (hypervisor.Provider, error) {
 		if p == nil {
 			return nil, hypervisor.ErrNone
 		}

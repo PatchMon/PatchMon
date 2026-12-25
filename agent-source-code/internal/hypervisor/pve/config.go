@@ -37,6 +37,20 @@ func parseConfig(data []byte) guestConfig {
 	return c
 }
 
+// rawMounts counts the host directories a container mounts through raw lxc.mount.entry settings.
+func rawMounts(data []byte) int {
+	n := 0
+	for line := range strings.Lines(string(data)) {
+		if strings.HasPrefix(line, "[") {
+			break
+		}
+		if entry, ok := strings.CutPrefix(line, "lxc.mount.entry"); ok && hostDirectory(strings.TrimLeft(entry, ":= \t")) {
+			n++
+		}
+	}
+	return n
+}
+
 func property(value, key string) string {
 	for part := range strings.SplitSeq(value, ",") {
 		if k, v, ok := strings.Cut(part, "="); ok && strings.TrimSpace(k) == key {
