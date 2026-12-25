@@ -2098,7 +2098,7 @@ An existing host changes from Debian to its Proxmox name with the first report a
 
 **Before anything changes**, Patch all works out the plan and names each package it would remove. It stops, with nothing changed, if:
 
-- the plan would remove a package the host needs: `proxmox-ve`, `pve-manager`, `qemu-server`, `pve-container`, `pve-cluster`, `corosync`, `proxmox-backup`, `proxmox-backup-server`, `pmg-api`, `proxmox-mailgateway`, `zfsutils-linux`, `openssh-server` or a Ceph service (`ceph`, `ceph-base`, `ceph-mds`, `ceph-mgr`, `ceph-mon`, `ceph-osd`, `ceph-volume`, `cephfs-mirror`, `radosgw`, `rbd-mirror`)
+- the plan would remove a package the host needs: `proxmox-ve`, `pve-manager`, `qemu-server`, `pve-container`, `pve-cluster`, `corosync`, `proxmox-backup`, `proxmox-backup-server`, `pmg-api`, `proxmox-mailgateway`, `ifupdown2`, `zfsutils-linux`, `openssh-server` or a Ceph service (`ceph`, `ceph-base`, `ceph-mds`, `ceph-mgr`, `ceph-mon`, `ceph-osd`, `ceph-volume`, `cephfs-mirror`, `radosgw`, `rbd-mirror`)
 - the plan would remove the kernel that is running
 - the plan cannot be read.
 

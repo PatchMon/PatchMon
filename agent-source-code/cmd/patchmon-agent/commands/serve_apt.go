@@ -30,7 +30,7 @@ var proxmoxProtected = []string{
 	"proxmox-ve", "pve-manager", "qemu-server", "pve-container", "pve-cluster", "corosync",
 	"proxmox-backup", "proxmox-backup-server",
 	"pmg-api", "proxmox-mailgateway", "proxmox-mailgateway-container",
-	"zfsutils-linux", "openssh-server",
+	"ifupdown2", "zfsutils-linux", "openssh-server",
 	"ceph", "ceph-base", "ceph-mds", "ceph-mgr", "ceph-mon", "ceph-osd", "ceph-volume",
 	"cephfs-mirror", "radosgw", "rbd-mirror",
 }

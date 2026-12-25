@@ -43,6 +43,7 @@ func TestProtectedRemovals(t *testing.T) {
 	for name, want := range map[string]bool{
 		"proxmox-ve":                                 true,
 		"openssh-server:amd64":                       true,
+		"ifupdown2":                                  true,
 		"rbd-mirror":                                 true,
 		"ceph-osd":                                   true,
 		"proxmox-kernel-6.14.11-2-pve-signed":        true,
