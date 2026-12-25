@@ -95,7 +95,7 @@ export const linkProblemText = (link, hostName) => {
 		case "changed":
 			return {
 				text: `The guest linked to ${hostName} has changed.`,
-				fix: "Check that this is still the right guest. If it is not, choose another or detect again.",
+				fix: "Check that this is still the right guest. If it is not, choose another, or detect again to replace it with the guest that matches now.",
 			};
 		case "gone":
 			return {
@@ -103,7 +103,7 @@ export const linkProblemText = (link, hostName) => {
 					link.guest && link.node
 						? `${idLabel(link.guest)} ${link.guest.external_id} is no longer on ${link.node.name}.`
 						: `The guest linked to ${hostName} no longer exists.`,
-				fix: `Link ${hostName} again.`,
+				fix: "Choose the right guest, or detect again to look for a match.",
 			};
 		default:
 			return null;

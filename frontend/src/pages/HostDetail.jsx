@@ -368,7 +368,7 @@ const HostDetail = () => {
 	const { refresh: refreshHost, isRefreshing } =
 		usePageRefresh(hostRefreshKeys);
 
-	const { data: nodeSummary } = useQuery({
+	const { data: nodeSummary, isPending: nodeSummaryPending } = useQuery({
 		...nodeSummaryQuery(hostId),
 		enabled: !!hostId,
 	});
@@ -2145,7 +2145,7 @@ const HostDetail = () => {
 						onReboot={() => setShowRebootModal(true)}
 					/>
 
-					{!isDesktop && (
+					{!isDesktop && !nodeSummaryPending && (
 						<HypervisorCard
 							framed
 							hostId={hostId}
@@ -3088,7 +3088,7 @@ const HostDetail = () => {
 									canReboot={canReboot}
 									onReboot={() => setShowRebootModal(true)}
 								/>
-								{isDesktop && (
+								{isDesktop && !nodeSummaryPending && (
 									<HypervisorCard
 										hostId={hostId}
 										host={host}

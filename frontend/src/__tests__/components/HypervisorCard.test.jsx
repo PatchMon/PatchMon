@@ -119,10 +119,26 @@ describe("HypervisorCard", () => {
 		dashboardAPI.getHostFilterOptions.mockResolvedValue({
 			data: { hypervisors: [] },
 		});
-		show();
-		await waitFor(() =>
-			expect(screen.queryByText("Linked hypervisor")).not.toBeInTheDocument(),
+		const seen = [];
+		const { container } = show();
+		const observer = new MutationObserver(() =>
+			seen.push(container.textContent),
 		);
+		observer.observe(container, { childList: true, subtree: true });
+		await waitFor(() => expect(api.get).toHaveBeenCalled());
+		await new Promise((resolve) => setTimeout(resolve, 50));
+		observer.disconnect();
+		expect(seen.join("")).not.toMatch(/Linked hypervisor|Loading/);
+		expect(container.textContent).not.toMatch(/Linked hypervisor|Loading/);
+	});
+
+	it("does not claim success when detecting finds nothing better", async () => {
+		link = linkedTo({ problem: "changed", method: "manual" });
+		show();
+		fireEvent.click(
+			await screen.findByRole("button", { name: "Detect again" }),
+		);
+		expect(await screen.findByText(/No better match found/)).toBeVisible();
 	});
 
 	it.each([
@@ -148,6 +164,14 @@ describe("HypervisorCard", () => {
 			).toBeInTheDocument();
 		},
 	);
+
+	it("does not show a guest that is gone as running or matching", async () => {
+		link = linkedTo({ problem: "gone" });
+		show();
+		await screen.findByText(/no longer on pve1/);
+		expect(screen.queryByText("Running")).toBeNull();
+		expect(screen.queryByText(/the UUIDs match/)).toBeNull();
+	});
 
 	it("offers the guests that match and links the chosen one", async () => {
 		link = AMBIGUOUS;
@@ -177,6 +201,53 @@ describe("HypervisorCard", () => {
 		await waitFor(() =>
 			expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
 		);
+	});
+
+	it("says when another host already holds the only match, and suggests nothing that would fail", async () => {
+		link = {
+			...AMBIGUOUS,
+			candidates: [{ ...CANDIDATES[0], host: { id: "h9", name: "db-old" } }],
+		};
+		show();
+		const holder = await screen.findByRole("link", { name: "db-old" });
+		expect(holder).toHaveAttribute("href", "/hosts/h9");
+		expect(holder.closest("p")).toHaveTextContent(
+			"VM 104 on pve1 matches this host, but it is already linked to db-old.",
+		);
+		expect(screen.queryByText(/more than one guest/)).toBeNull();
+		expect(screen.queryByRole("button", { name: "Detect again" })).toBeNull();
+		fireEvent.click(
+			screen.getByRole("button", { name: "Choose a guest to link" }),
+		);
+		expect(
+			within(await screen.findByRole("dialog")).queryByRole("group", {
+				name: "Matches this host",
+			}),
+		).toBeNull();
+	});
+
+	it("does not name a holder the viewer may not see", async () => {
+		link = {
+			...AMBIGUOUS,
+			candidates: [{ ...CANDIDATES[0], host: { id: "h9" } }],
+		};
+		show();
+		expect(
+			await screen.findByText(/already linked to another host/),
+		).toBeVisible();
+	});
+
+	it("says when one free guest matches two hosts, and lets it be chosen", async () => {
+		link = { ...AMBIGUOUS, candidates: [CANDIDATES[0]] };
+		show();
+		expect(
+			await screen.findByText(
+				/VM 104 on pve1 matches this host, but it matches another host too/,
+			),
+		).toBeVisible();
+		expect(
+			screen.getByRole("button", { name: "Choose a guest to link" }),
+		).toBeEnabled();
 	});
 
 	it("searches on the server and keeps the refusal on screen", async () => {

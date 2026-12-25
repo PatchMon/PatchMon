@@ -47,6 +47,7 @@ const Warning = ({ children }) => (
 
 const LinkedGuest = ({ link }) => {
 	const { node, guest } = link;
+	const gone = link.problem === "gone";
 	return (
 		<div className="flex flex-col gap-2">
 			{node && (
@@ -75,12 +76,14 @@ const LinkedGuest = ({ link }) => {
 					<bdi className="font-medium [overflow-wrap:anywhere]">
 						{guest.name}
 					</bdi>
-					<span className={`${guestState(guest.state).badge} w-fit`}>
-						{guestState(guest.state).label}
-					</span>
+					{!gone && (
+						<span className={`${guestState(guest.state).badge} w-fit`}>
+							{guestState(guest.state).label}
+						</span>
+					)}
 				</div>
 			)}
-			<p className={TEXT}>{METHOD_SENTENCES[link.method]}</p>
+			{!gone && <p className={TEXT}>{METHOD_SENTENCES[link.method]}</p>}
 			{node && isInventoryStale(node.reported_at) && (
 				<p className="text-sm text-secondary-600 dark:text-secondary-300 [overflow-wrap:anywhere]">
 					{node.name} last sent its guest list{" "}
@@ -94,21 +97,64 @@ const LinkedGuest = ({ link }) => {
 	);
 };
 
+const guestOnNode = (guest) =>
+	`${guestTitle(guest)}${guest.node?.name ? ` on ${guest.node.name}` : ""}`;
+
+export const splitCandidates = (link) => {
+	const candidates = link?.candidates ?? [];
+	return {
+		free: candidates.filter((g) => !g.host),
+		held: candidates.filter((g) => g.host),
+	};
+};
+
+const HeldGuests = ({ held, canManage }) => (
+	<div className={`${TEXT} [overflow-wrap:anywhere]`}>
+		{held.map((guest) => (
+			<p key={guest.id}>
+				Not linked. {guestOnNode(guest)} matches this host, but it is already
+				linked to{" "}
+				{guest.host.name ? (
+					<Link
+						to={`/hosts/${encodeURIComponent(guest.host.id)}`}
+						className="font-medium text-primary-600 dark:text-primary-400 hover:underline"
+					>
+						<bdi>{guest.host.name}</bdi>
+					</Link>
+				) : (
+					"another host"
+				)}
+				.
+			</p>
+		))}
+		{canManage && (
+			<p className="mt-1">
+				If that link is wrong, unlink it on that host first. Otherwise this host
+				may be a copy of it, and you can choose another guest.
+			</p>
+		)}
+	</div>
+);
+
 const NotLinked = ({ link, canManage }) => {
 	if (link.state === "ambiguous") {
-		const ids = link.candidates.map(
-			(g) => `${guestTitle(g)}${g.node?.name ? ` on ${g.node.name}` : ""}`,
-		);
+		const { free, held } = splitCandidates(link);
+		if (free.length === 0 && held.length > 0) {
+			return <HeldGuests held={held} canManage={canManage} />;
+		}
+		const single = free.length === 1;
 		return (
 			<div className={`${TEXT} [overflow-wrap:anywhere]`}>
 				<p>
-					Not linked, because{" "}
-					{ids.length > 1 ? `${ids.length} guests` : "more than one guest"}{" "}
-					could be this host{ids.length > 0 ? `: ${ids.join("; ")}` : ""}.
+					{single
+						? `Not linked. ${guestOnNode(free[0])} matches this host, but it matches another host too.`
+						: `Not linked, because ${free.length > 1 ? `${free.length} guests` : "more than one guest"} could be this host${free.length > 0 ? `: ${free.map(guestOnNode).join("; ")}` : ""}.`}
 				</p>
 				<p className="mt-1">
 					{canManage
-						? "Choose the right one."
+						? single
+							? "Choose it if this is the right host."
+							: "Choose the right one."
 						: "Someone who can manage hosts needs to choose the right one."}
 				</p>
 			</div>
@@ -149,7 +195,9 @@ const HypervisorCard = ({
 		error,
 		refetch,
 	} = useQuery({ ...hypervisorLinkQuery(hostId), enabled: Boolean(hostId) });
-	const { data: filterOptions } = useQuery(hostFilterOptionsQuery);
+	const { data: filterOptions, isPending: optionsPending } = useQuery(
+		hostFilterOptionsQuery,
+	);
 	const name = hostLabel(host);
 
 	const settled = () => invalidateHypervisor(queryClient);
@@ -160,12 +208,12 @@ const HypervisorCard = ({
 		},
 		onSuccess: (next) => {
 			queryClient.setQueryData(hypervisorLinkQuery(hostId).queryKey, next);
-			if (next.state === "linked" && next.guest) {
+			if (next.state === "linked" && next.problem) {
+				toast.warning("No better match found. The link stays as it was.");
+			} else if (next.state === "linked" && next.guest) {
 				toast.success(`${name} is linked to ${guestTitle(next.guest)}`);
 			} else if (next.state === "ambiguous") {
-				toast.warning(
-					`${name} matches more than one guest. Choose the right one.`,
-				);
+				toast.warning(`${name} could not be linked automatically`);
 			} else {
 				toast.info("No matching guest found");
 			}
@@ -195,10 +243,12 @@ const HypervisorCard = ({
 	const noHypervisors =
 		Array.isArray(filterOptions?.hypervisors) &&
 		filterOptions.hypervisors.length === 0;
-	if (isLoading && noHypervisors) return null;
-	if (link?.state === "none" && (noHypervisors || isHypervisor)) return null;
+	const quiet = !link || link.state === "none";
+	if (quiet && (optionsPending || noHypervisors || isHypervisor)) return null;
 
 	const linked = link?.state === "linked";
+	const { free, held } = splitCandidates(link);
+	const onlyHeld = free.length === 0 && held.length > 0;
 	const problem = linked ? linkProblemText(link, name) : null;
 
 	return (
@@ -220,7 +270,7 @@ const HypervisorCard = ({
 				</h3>
 				{canManage && link && (
 					<div className="flex flex-wrap items-center gap-2">
-						{(!linked || problem) && (
+						{(linked ? problem : !onlyHeld) && (
 							<button
 								type="button"
 								onClick={() => detect.mutate()}
@@ -305,7 +355,7 @@ const HypervisorCard = ({
 			{choosing && (
 				<ChooseGuestDialog
 					host={{ ...host, id: hostId }}
-					candidates={link?.candidates}
+					candidates={free}
 					onClose={() => setChoosing(false)}
 				/>
 			)}
