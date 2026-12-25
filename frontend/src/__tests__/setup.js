@@ -1,6 +1,8 @@
-import { cleanup } from "@testing-library/react";
+import { cleanup, configure } from "@testing-library/react";
 import { afterEach, vi } from "vitest";
 import "@testing-library/jest-dom";
+
+configure({ asyncUtilTimeout: 5000 });
 
 // Cleanup after each test
 afterEach(() => {
@@ -47,6 +49,22 @@ HTMLCanvasElement.prototype.getContext = vi.fn(() => ({
 	rect: vi.fn(),
 	isPointInPath: vi.fn(() => false),
 }));
+
+// jsdom's selector engine reads .host on a node and all its parents for every CSS rule, and a link
+// parses its URL each time. Without this cache, getByRole on a page of links is slow enough to time out.
+const anchorHost = Object.getOwnPropertyDescriptor(
+	HTMLAnchorElement.prototype,
+	"host",
+);
+const hosts = new Map();
+Object.defineProperty(HTMLAnchorElement.prototype, "host", {
+	...anchorHost,
+	get() {
+		const href = this.getAttribute("href");
+		if (!hosts.has(href)) hosts.set(href, anchorHost.get.call(this));
+		return hosts.get(href);
+	},
+});
 
 // Mock WebSocket - use vi.fn() so tests can assert WebSocket.mock.calls / .mock.results
 const WebSocketImpl = class WebSocket {
