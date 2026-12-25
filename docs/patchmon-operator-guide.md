@@ -272,7 +272,7 @@ Check the [GitHub releases page](https://github.com/PatchMon/PatchMon/releases) 
 
 #### Before you upgrade to 2.2.0 {#before-you-upgrade-to-2-2-0}
 
-PatchMon 2.2.0 changes the database the first time it starts, and an earlier version will not start against the upgraded database. Do steps 1 and 2 while your current version is still running.
+PatchMon 2.2.0 changes the database the first time it starts, and an earlier version will not start against the upgraded database. Do steps 1 to 3 while your current version is still running.
 
 **1. Back up the database**
 
@@ -315,11 +315,15 @@ FROM users a JOIN users b ON LOWER(b.email) = LOWER(a.username) AND b.id <> a.id
 
 All three must return no rows. If any returns rows, resolve them now, before upgrading, with steps 1 to 3 of [Fix: Duplicate Usernames or Emails Block Startup](#fix-duplicate-usernames-or-emails). Skip step 4 of that section: there is no migration marker to clear until an upgrade has failed.
 
-**3. Remove the `guacd` service**
+**3. Check mail relays on the PatchMon server itself**
+
+If an email destination uses `localhost`, `127.0.0.1` or `::1` as its SMTP host, it keeps working on ports 25, 465, 587 and 2525. On any other port 2.2.0 refuses it: before you upgrade, move the relay to one of those ports, or use the server's LAN address as the SMTP host. When it starts, 2.2.0 logs `a saved email destination will not deliver` for each enabled destination it refuses.
+
+**4. Remove the `guacd` service**
 
 In-browser RDP has been removed and the server no longer uses the `guacd` container. Follow [Upgrading to 2.1.55: in-browser RDP removed](#upgrading-to-2-1-55-rdp-removed), which ends with the `docker compose pull` and `docker compose up -d --remove-orphans` that perform the upgrade.
 
-**4. Let the first start finish**
+**5. Let the first start finish**
 
 On its first start the new server applies its database migrations before it listens for connections, so PatchMon is unavailable until they finish. They add new tables and columns, copy your existing patch policies and each host's integration settings into Host Policies (see [the note on rollout rings](#upgrading-rollout-rings)), and add the uniqueness rules checked in step 2. No existing table or column is removed.
 
@@ -2586,7 +2590,7 @@ Settings for SCAP Security Guide content used by the compliance scanning feature
 
 | Variable | Default | Required | Description |
 |----------|---------|----------|-------------|
-| `OUTBOUND_BLOCK_PRIVATE_ADDRESSES` | `false` | No | Set to `true` to refuse connections from the PatchMon server to private, carrier-grade NAT and other non-public addresses when the destination comes from settings or host data: webhooks, ntfy, email, OIDC providers and the Web SSH Terminal in Direct mode. The address is checked when the connection opens, after DNS. Leave it off if your mail server, chat server, identity provider or hosts are on a private network. Proxy mode terminals are not affected. An outbound HTTP proxy (`HTTPS_PROXY`) on a private address is refused too. With a proxy set, PatchMon checks each destination before the request, but the proxy looks the name up again and makes the connection, so block private addresses on the proxy as well. Loopback, link-local and cloud metadata addresses are always refused for webhooks, ntfy and email. OIDC providers and Direct mode SSH may use loopback, but not link-local or cloud metadata addresses. Read from the environment only, at startup. A value that is not true or false counts as `true`. |
+| `OUTBOUND_BLOCK_PRIVATE_ADDRESSES` | `false` | No | Set to `true` to refuse connections from the PatchMon server to private, carrier-grade NAT and other non-public addresses when the destination comes from settings or host data: webhooks, ntfy, email, OIDC providers and the Web SSH Terminal in Direct mode. The address is checked when the connection opens, after DNS. Leave it off if your mail server, chat server, identity provider or hosts are on a private network. Proxy mode terminals are not affected. An outbound HTTP proxy (`HTTPS_PROXY`) on a private address is refused too. With a proxy set, PatchMon checks each destination before the request, but the proxy looks the name up again and makes the connection, so block private addresses on the proxy as well. Loopback, link-local and cloud metadata addresses are always refused for webhooks, ntfy and email, except that a mail relay on the PatchMon server itself is allowed on ports 25, 465, 587 and 2525 while this setting is off. OIDC providers and Direct mode SSH may use loopback, but not link-local or cloud metadata addresses. Read from the environment only, at startup. A value that is not true or false counts as `true`. |
 
 ---
 

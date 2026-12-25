@@ -170,9 +170,51 @@ func CarryOver(path string, hosts []HostAddress) error {
 		}
 	}
 	if b[len(b)-1] != '\n' {
-		lines[0] = "\n" + lines[0]
+		b = append(b, '\n')
 	}
-	return appendLines(path, lines...)
+	return replaceFile(path, append(b, strings.Join(lines, "\n")+"\n"...))
+}
+
+// writePins is a var so a test can stop a write half way.
+var writePins = func(f *os.File, b []byte) error {
+	_, err := f.Write(b)
+	return err
+}
+
+// replaceFile swaps in the new content in one step: a file that held the marker but not every pin
+// would make a changed key look like a first use.
+func replaceFile(path string, content []byte) error {
+	real, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return err
+	}
+	st, err := os.Stat(real)
+	if err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(real), ".known_hosts-*")
+	if err != nil {
+		return fmt.Errorf("the folder of the known_hosts file must be writable: %w", err)
+	}
+	defer func() { _ = os.Remove(tmp.Name()) }()
+	err = errors.Join(tmp.Chmod(st.Mode().Perm()), keepOwner(tmp, st))
+	if err == nil {
+		err = writePins(tmp, content)
+	}
+	if err == nil {
+		err = tmp.Sync()
+	}
+	if err = errors.Join(err, tmp.Close()); err != nil {
+		return fmt.Errorf("write known_hosts: %w", err)
+	}
+	if err := os.Rename(tmp.Name(), real); err != nil {
+		return fmt.Errorf("replace known_hosts, which cannot be mounted as a single file: %w", err)
+	}
+	if d, err := os.Open(filepath.Dir(real)); err == nil {
+		_ = d.Sync()
+		_ = d.Close()
+	}
+	return nil
 }
 
 var pinnedPortRe = regexp.MustCompile(`\]:(\d{1,5})\b`)

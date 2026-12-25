@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"testing"
 	"time"
 )
@@ -137,5 +138,57 @@ func TestProxiedRequestsCheckTheDestination(t *testing.T) {
 	blockPrivateFor(t)
 	if err := get("http://10.0.0.5/x", ipBlocked, privateBlocked); !errors.Is(err, ErrBlockedAddress) || hits != 1 {
 		t.Fatalf("private destination with the switch on: %v, %d hits", err, hits)
+	}
+}
+
+func TestMailRelayOnTheServerItself(t *testing.T) {
+	t.Cleanup(func() { Configure(false, true) })
+	check := func(name, addr string, port int, want error) {
+		t.Helper()
+		if err := ValidateMailServer(addr, port); err != want {
+			t.Errorf("%s: ValidateMailServer(%s, %d) = %v, want %v", name, addr, port, err, want)
+		}
+		if err := MailDialer(time.Second).Control("tcp", net.JoinHostPort(addr, strconv.Itoa(port)), nil); err != want {
+			t.Errorf("%s: MailDialer(%s, %d) = %v, want %v", name, addr, port, err, want)
+		}
+	}
+	for _, mode := range []struct {
+		name                string
+		block, multi, opens bool
+	}{
+		{"self-hosted", false, false, true},
+		{"multi-context with an explicit false", false, true, false},
+		{"private addresses refused", true, false, false},
+		{"multi-context", true, true, false},
+	} {
+		Configure(mode.block, mode.multi)
+		onMail, onOther := ErrBlockedAddress, ErrBlockedAddress
+		if mode.opens {
+			onMail, onOther = nil, ErrMailPort
+		}
+		for _, addr := range []string{"127.0.0.1", "127.8.9.10", "::1", "::ffff:127.0.0.1"} {
+			for _, port := range []int{25, 465, 587, 2525} {
+				check(mode.name, addr, port, onMail)
+			}
+			for _, port := range []int{22, 5432, 6379, 0} {
+				check(mode.name, addr, port, onOther)
+			}
+			if err := Dialer(time.Second).Control("tcp", net.JoinHostPort(addr, "25"), nil); !errors.Is(err, ErrBlockedAddress) {
+				t.Errorf("%s: a webhook may reach %s:25", mode.name, addr)
+			}
+		}
+		for _, addr := range []string{"0.0.0.0", "::", "169.254.169.254", "fe80::1", "fd00:ec2::254", "64:ff9b::7f00:1", "64:ff9b:1::7f00:1"} {
+			check(mode.name, addr, 25, ErrBlockedAddress)
+		}
+	}
+	if !errors.Is(ErrMailPort, ErrBlockedAddress) {
+		t.Error("ErrMailPort must count as a blocked address")
+	}
+	Configure(false, false)
+	if err := ValidateMailServer("localhost", 25); err != nil {
+		t.Errorf("localhost:25: %v", err)
+	}
+	if err := ValidateMailServer("localhost", 5432); err != ErrMailPort {
+		t.Errorf("localhost:5432: %v", err)
 	}
 }

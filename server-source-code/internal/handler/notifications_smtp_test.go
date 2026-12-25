@@ -57,6 +57,26 @@ func TestSMTPTestDestination(t *testing.T) {
 	if err := validateDestinationOutbound("email", map[string]any{"smtp_host": "10.0.0.5"}); err != nil {
 		t.Errorf("private mail server refused by default: %v", err)
 	}
+	netguard.Configure(false, false)
+	defer netguard.Configure(false, true)
+	relay := func(port string) (int, map[string]any) {
+		return call(h.CreateDestination, "", `{"channel_type":"email","display_name":"Relay","config":{"smtp_host":"127.0.0.1"`+port+`,"from":"a@example.com","to":"b@example.com"}}`)
+	}
+	for _, port := range []string{"", `,"smtp_port":25`, `,"smtp_port":2525`} {
+		if code, out := relay(port); code != http.StatusCreated {
+			t.Errorf("saving a relay on the server itself%s: %d %v", port, code, out)
+		}
+	}
+	if code, out := relay(`,"smtp_port":5432`); code != http.StatusBadRequest || !strings.Contains(out["error"].(string), "25, 465, 587 or 2525") {
+		t.Errorf("saving a relay on another port: %d %v", code, out)
+	}
+	if _, out := call(h.TestSMTP, mail, strings.Replace(loopback, `"smtp_port":25`, `"smtp_port":5432`, 1)); out["ok"] != false || !strings.Contains(out["message"].(string), "25, 465, 587 or 2525") {
+		t.Errorf("testing a relay on another port: %v", out)
+	}
+	if code, _ := call(h.CreateDestination, "", `{"channel_type":"webhook","display_name":"Hook","config":{"url":"http://127.0.0.1:25/"}}`); code != http.StatusBadRequest {
+		t.Errorf("saving a loopback webhook: %d, want 400", code)
+	}
+
 	netguard.SetBlockPrivate(true)
 	defer netguard.SetBlockPrivate(false)
 	if code, _ := call(h.CreateDestination, "", `{"channel_type":"email","display_name":"Mail","config":`+private+`}`); code != http.StatusBadRequest {

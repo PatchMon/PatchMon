@@ -54,7 +54,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	netguard.SetBlockPrivate(cfg.BlockPrivateOutbound)
+	netguard.Configure(cfg.BlockPrivateOutbound, cfg.RegistryDatabaseURL != "")
 
 	// Bootstrap logger (env-only) for migrations and pre-DB errors
 	bootstrapLog := logger.New(logger.Config{
@@ -335,6 +335,7 @@ func main() {
 
 	// Seed event-driven scheduled report chains so reports fire at their next_run_at.
 	go queue.RehydrateScheduledReports(queueClient, db, poolCache, slog)
+	go queue.WarnRefusedMailDestinations(ctx, db, poolCache, enc, slog)
 
 	// Fire an SSG update check shortly after startup so agents are notified
 	// of new SSG content immediately after a server deployment, rather than

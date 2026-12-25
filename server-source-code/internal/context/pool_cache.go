@@ -67,6 +67,7 @@ type PoolCache struct {
 	failures map[string]failedEntry
 	hostMu   sync.Map // per-host chan struct{} (capacity 1) for migration/pool creation
 	open     func(stdctx.Context, *Entry) (*database.DB, error)
+	recheck  func(*Entry) error // run on an expired pool before it is used again
 	replaced func(old *Entry)
 	last     map[string]*Entry // what each hostname last served; survives Evict
 	log      *slog.Logger
@@ -81,7 +82,7 @@ func NewPoolCache(registry *Registry, cfg *config.Config, ttlMin int, log *slog.
 	if ttl <= 0 {
 		ttl = 10 * time.Minute
 	}
-	return &PoolCache{
+	c := &PoolCache{
 		registry: registry,
 		cfg:      cfg,
 		ttl:      ttl,
@@ -93,6 +94,8 @@ func NewPoolCache(registry *Registry, cfg *config.Config, ttlMin int, log *slog.
 		grace: retireGrace, limit: retireLimit,
 		closePool: (*database.DB).Close,
 	}
+	c.recheck = c.migrate
+	return c
 }
 
 // hostLock returns a per-host lock so that only requests for the same host
@@ -150,8 +153,8 @@ func (c *PoolCache) Entry(host string) *Entry {
 	return c.registry.GetByHost(host)
 }
 
-// OnReplaced sets the function told when a hostname's context or database changed, before the new
-// pool is used.
+// OnReplaced sets the function told when a hostname's context or database changed. Other requests may
+// already be using the new pool by then.
 func (c *PoolCache) OnReplaced(f func(old *Entry)) {
 	c.mu.Lock()
 	c.replaced = f
@@ -262,48 +265,56 @@ func (c *PoolCache) acquire(ctx stdctx.Context, entry *Entry) (*database.DB, fun
 	c.mu.RLock()
 	old := c.entries[key]
 	c.mu.RUnlock()
-	next := old
 	if old.serves(entry) {
-		if c.open == nil {
-			if err := c.migrate(entry); err != nil {
+		if c.recheck != nil {
+			if err := c.recheck(entry); err != nil {
 				return nil, nil, c.recordFailure(key, identity, err)
 			}
 		}
-	} else {
-		open := c.open
-		if open == nil {
-			open = c.openPool
+		// Evict does not wait for the host lock, so old may have been retired during the recheck.
+		c.mu.Lock()
+		if c.entries[key] == old {
+			old.expiresAt = time.Now().Add(c.ttl)
+			release := old.lease()
+			delete(c.failures, key)
+			c.mu.Unlock()
+			return old.db, release, nil
 		}
-		db, err := open(ctx, entry)
-		if err != nil {
-			var me migrateError
-			if ctx.Err() != nil && !errors.As(err, &me) {
-				return nil, nil, err
-			}
-			return nil, nil, c.recordFailure(key, identity, err)
-		}
-		if db == nil {
-			return nil, nil, nil
-		}
-		next = &poolEntry{db: db, entry: entry}
+		c.mu.Unlock()
 	}
 
-	c.mu.Lock()
-	next.expiresAt = time.Now().Add(c.ttl)
+	open := c.open
+	if open == nil {
+		open = c.openPool
+	}
+	db, err := open(ctx, entry)
+	if err != nil {
+		var me migrateError
+		if ctx.Err() != nil && !errors.As(err, &me) {
+			return nil, nil, err
+		}
+		return nil, nil, c.recordFailure(key, identity, err)
+	}
+	if db == nil {
+		return nil, nil, nil
+	}
+	next := &poolEntry{db: db, entry: entry, expiresAt: time.Now().Add(c.ttl)}
 	release := next.lease()
+
+	c.mu.Lock()
 	prev, lastEntry := c.entries[key], c.last[key]
 	c.entries[key] = next
 	c.last[key] = entry
 	delete(c.failures, key)
 	replaced := c.replaced
 	c.mu.Unlock()
-	if prev != nil && prev != next {
+	if prev != nil {
 		c.retire(prev)
 	}
 	if replaced != nil && lastEntry != nil && lastEntry.Identity() != identity {
 		replaced(lastEntry)
 	}
-	return next.db, release, nil
+	return db, release, nil
 }
 
 func (c *PoolCache) retire(p *poolEntry) {
@@ -382,7 +393,7 @@ func (c *PoolCache) openPool(ctx stdctx.Context, entry *Entry) (*database.DB, er
 
 // WithOpener replaces how a context's pool is opened; tests use it to avoid a real database.
 func (c *PoolCache) WithOpener(open func(stdctx.Context, *Entry) (*database.DB, error)) *PoolCache {
-	c.open = open
+	c.open, c.recheck = open, nil
 	return c
 }
 

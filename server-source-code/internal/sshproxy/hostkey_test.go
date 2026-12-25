@@ -150,11 +150,11 @@ func TestCarryOver(t *testing.T) {
 		port int
 		key  ssh.PublicKey
 	}{{"web", 22, web}, {"web", 2222, alt}, {"db", 22, name}} {
-		if err := check(t, path, tc.id, "198.51.100.1", tc.port, tc.key); err != nil {
-			t.Errorf("%s:%d: the carried key was refused: %v", tc.id, tc.port, err)
-		}
 		if err := check(t, path, tc.id, "198.51.100.1", tc.port, other); err == nil {
 			t.Errorf("%s:%d: another key was accepted after the upgrade", tc.id, tc.port)
+		}
+		if err := check(t, path, tc.id, "198.51.100.1", tc.port, tc.key); err != nil {
+			t.Errorf("%s:%d: the carried key was refused: %v", tc.id, tc.port, err)
 		}
 	}
 
@@ -167,6 +167,62 @@ func TestCarryOver(t *testing.T) {
 	}
 	if err := check(t, path, "later", "192.0.2.10", 22, other); err != nil {
 		t.Fatalf("a new host at a reused address got the old pin: %v", err)
+	}
+}
+
+func TestCarryOverIsAllOrNothing(t *testing.T) {
+	key := testPublicKey(t)
+	line := knownhosts.Line([]string{"192.0.2.10"}, key)
+	hosts := []HostAddress{{ID: "web", Address: "192.0.2.10"}}
+	path := legacyFile(t, line)
+	if err := os.Chmod(path, 0o640); err != nil {
+		t.Fatal(err)
+	}
+	untouched := func(what string) {
+		t.Helper()
+		if b, _ := os.ReadFile(path); string(b) != line+"\n" || !NeedsCarryOver(path) {
+			t.Fatalf("%s: the file changed: %q", what, b)
+		}
+		if _, err := HostKeyCallback(path, "web", 22, nil); !errors.Is(err, ErrPinsNotCarriedOver) {
+			t.Fatalf("%s: got %v, want ErrPinsNotCarriedOver", what, err)
+		}
+	}
+
+	prev := writePins
+	defer func() { writePins = prev }()
+	writePins = func(f *os.File, b []byte) error {
+		_, _ = f.Write(b[:strings.Index(string(b), pinsMarker)+len(pinsMarker)+1])
+		return errors.New("no space left on device")
+	}
+	if err := CarryOver(path, hosts); err == nil {
+		t.Fatal("a short write was reported as done")
+	}
+	untouched("short write")
+	if left, _ := filepath.Glob(filepath.Join(filepath.Dir(path), ".known_hosts-*")); len(left) != 0 {
+		t.Fatalf("left behind: %v", left)
+	}
+	writePins = prev
+
+	if os.Geteuid() != 0 {
+		if err := os.Chmod(filepath.Dir(path), 0o500); err != nil {
+			t.Fatal(err)
+		}
+		err := CarryOver(path, hosts)
+		_ = os.Chmod(filepath.Dir(path), 0o700)
+		if err == nil || !strings.Contains(err.Error(), "must be writable") {
+			t.Fatalf("folder not writable: %v", err)
+		}
+		untouched("folder not writable")
+	}
+
+	if err := CarryOver(path, hosts); err != nil {
+		t.Fatal(err)
+	}
+	if st, err := os.Stat(path); err != nil || st.Mode().Perm() != 0o640 {
+		t.Fatalf("mode %v, %v", st.Mode(), err)
+	}
+	if err := check(t, path, "web", "192.0.2.10", 22, testPublicKey(t)); err == nil {
+		t.Fatal("another key was accepted")
 	}
 }
 

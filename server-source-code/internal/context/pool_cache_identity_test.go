@@ -315,3 +315,109 @@ func TestStaleEntryCannotTakeTheHostnameBack(t *testing.T) {
 		t.Fatal("Current must be false only for a context that lost its hostname")
 	}
 }
+
+func (r *poolRig) expire(host string) {
+	r.pc.mu.Lock()
+	if e := r.pc.entries[host]; e != nil {
+		e.expiresAt = time.Now().Add(-time.Second)
+	}
+	r.pc.mu.Unlock()
+}
+
+func TestEvictDuringTheRecheckOfAnExpiredPool(t *testing.T) {
+	const host = "acme.example"
+	for _, moves := range []bool{false, true} {
+		r := newPoolRig(t, Entry{ID: "a", Host: host, DatabaseURL: "db-a"})
+		var replaced atomic.Int32
+		r.pc.OnReplaced(func(*Entry) { replaced.Add(1) })
+		ctx := stdctx.Background()
+		old, err := r.pc.GetOrCreate(ctx, host)
+		if err != nil {
+			t.Fatal(err)
+		}
+		started, gate := make(chan struct{}), make(chan struct{})
+		r.pc.recheck = func(*Entry) error { close(started); <-gate; return nil }
+		r.expire(host)
+		got := make(chan *database.DB, 1)
+		go func() {
+			d, _ := r.pc.GetOrCreate(ctx, host)
+			got <- d
+		}()
+		<-started
+		r.pc.Evict(host)
+		if moves {
+			r.move(t, Entry{ID: "b", Host: host, DatabaseURL: "db-b"})
+		}
+		close(gate)
+		if d := <-got; d == nil || d == old {
+			t.Fatalf("moves %v: the evicted pool was handed out again", moves)
+		}
+		r.waitClosed(t, old)
+		r.pc.recheck = nil
+		d, err := r.pc.GetOrCreate(ctx, host)
+		if err != nil || r.isClosed(d) {
+			t.Fatalf("moves %v: the cache serves a closed pool (err %v)", moves, err)
+		}
+		want := "db-a"
+		if moves {
+			want = "db-b"
+		}
+		if d != r.db(want) || (replaced.Load() == 1) != moves {
+			t.Fatalf("moves %v: wrong pool, or %d moves reported", moves, replaced.Load())
+		}
+	}
+}
+
+func TestPoolCacheUnderMovesEvictionsAndExpiry(t *testing.T) {
+	const host = "acme.example"
+	a, b := Entry{ID: "a", Host: host, DatabaseURL: "db-a"}, Entry{ID: "b", Host: host, DatabaseURL: "db-b"}
+	r := newPoolRig(t, a)
+	r.pc.grace = time.Millisecond
+	r.pc.recheck = func(*Entry) error { time.Sleep(100 * time.Microsecond); return nil }
+	var wg sync.WaitGroup
+	stop := make(chan struct{})
+	for _, disturb := range []func(i int){
+		func(i int) {
+			r.src.set([]Entry{a, b}[i%2])
+			_ = r.reg.Reload(stdctx.Background())
+		},
+		func(int) { r.pc.Evict(host) },
+		func(int) { r.expire(host) },
+	} {
+		wg.Go(func() {
+			for i := 0; ; i++ {
+				select {
+				case <-stop:
+					return
+				case <-time.After(300 * time.Microsecond):
+					disturb(i)
+				}
+			}
+		})
+	}
+	var workers sync.WaitGroup
+	for range 8 {
+		workers.Go(func() {
+			for range 300 {
+				ctx, release := LeasePools(stdctx.Background())
+				e := r.pc.Entry(host)
+				d, err := r.pc.ForEntry(ctx, e)
+				if err == nil && d != nil {
+					r.mu.Lock()
+					owner, closed := r.owner[d], r.closed[d]
+					r.mu.Unlock()
+					if owner != e.DatabaseURL || closed {
+						t.Errorf("got the pool of %s for %s, closed %v", owner, e.DatabaseURL, closed)
+					}
+				}
+				release()
+			}
+		})
+	}
+	workers.Wait()
+	close(stop)
+	wg.Wait()
+	if d, err := r.pc.GetOrCreate(stdctx.Background(), host); err != nil || d == nil || r.isClosed(d) {
+		t.Fatalf("afterwards: %v, closed %v", err, r.isClosed(d))
+	}
+}

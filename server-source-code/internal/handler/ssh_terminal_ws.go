@@ -407,7 +407,7 @@ func (h *SshTerminalWSHandler) handleConnection(conn *websocket.Conn, host *mode
 			sshAddr := net.JoinHostPort(hostIPOrHostname(host), strconv.Itoa(sshPort))
 			hostKeyCB, err := sshproxy.HostKeyCallback(sshproxy.KnownHostsPath(tenantKey), host.ID, sshPort, h.log)
 			if err != nil {
-				h.log.Error("ssh-terminal host key init failed", "host_id", host.ID, "error", err)
+				h.log.Error("ssh-terminal host key init failed", "host_id", host.ID, "path", sshproxy.KnownHostsPath(tenantKey), "error", err)
 				send(map[string]string{"type": "error", "message": "Failed to initialise host key verification"})
 				continue
 			}

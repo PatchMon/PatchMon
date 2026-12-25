@@ -106,7 +106,11 @@ func validateDestinationOutbound(channelType string, cfg map[string]interface{})
 		if strings.TrimSpace(host) == "" {
 			return nil
 		}
-		return netguard.ValidateOutboundHost(host)
+		port, _ := cfg["smtp_port"].(float64)
+		if port == 0 {
+			port = 587
+		}
+		return netguard.ValidateMailServer(host, int(port))
 	}
 	raw := destinationConfigURL(channelType, cfg)
 	if strings.TrimSpace(raw) == "" {

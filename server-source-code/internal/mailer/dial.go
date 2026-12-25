@@ -12,7 +12,7 @@ import (
 )
 
 // newDialer is a var so tests can reach the in-process SMTP server on loopback.
-var newDialer = netguard.Dialer
+var newDialer = netguard.MailDialer
 
 // dialTCP connects through the outbound guard. The deadline covers the whole exchange, so a
 // server that accepts the connection and never answers cannot hold it open.

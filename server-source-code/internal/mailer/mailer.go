@@ -103,7 +103,7 @@ func (e *SendError) Unwrap() error {
 }
 
 const (
-	msgBlocked = "PatchMon does not connect to this address. Loopback, link-local and cloud metadata addresses are refused, and private addresses are too if the server is set up that way."
+	msgBlocked = "PatchMon does not connect to this address. Link-local and cloud metadata addresses are refused, and loopback and private addresses are too if the server is set up that way."
 	msgNoMail  = "No mail server answered. Check the host name, port and TLS mode, that the PatchMon server can reach it, and that its certificate matches the host name."
 )
 
@@ -113,6 +113,8 @@ func (e *SendError) PublicMessage() string {
 	switch {
 	case e == nil:
 		return ""
+	case errors.Is(e.Err, netguard.ErrMailPort):
+		return netguard.ErrMailPort.Error()
 	case errors.Is(e.Err, netguard.ErrBlockedAddress):
 		return msgBlocked
 	case e.Stage == StageDial:

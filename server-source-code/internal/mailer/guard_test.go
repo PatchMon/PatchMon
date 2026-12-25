@@ -27,7 +27,7 @@ var testMessage = Message{To: "b@example.com", Subject: "x", HTMLBody: "x"}
 
 func TestSendUsesTheOutboundGuard(t *testing.T) {
 	prev := newDialer
-	newDialer = netguard.Dialer
+	newDialer = netguard.MailDialer
 	defer func() { newDialer = prev }()
 	srv := newFakeServer(t, true, false)
 	for _, mode := range []TLSMode{TLSModeNone, TLSModeStartTLS, TLSModeTLS, TLSModeAuto} {
@@ -102,5 +102,36 @@ func TestPublicMessageKeepsAMailServersAnswer(t *testing.T) {
 	err := Send(context.Background(), testConfig(t, srv.addr, TLSModeStartTLS), testMessage)
 	if got := PublicError(err).Error(); !strings.Contains(got, "does not advertise STARTTLS") {
 		t.Fatalf("got %q", got)
+	}
+}
+
+func TestSendToARelayOnTheServerItself(t *testing.T) {
+	prev := newDialer
+	newDialer = netguard.MailDialer
+	netguard.Configure(false, false)
+	defer func() { newDialer = prev; netguard.Configure(false, true) }()
+
+	srv := newFakeServer(t, false, false)
+	err := Send(context.Background(), testConfig(t, srv.addr, TLSModeNone), testMessage)
+	var se *SendError
+	if !errors.As(err, &se) || !strings.Contains(se.PublicMessage(), "25, 465, 587 or 2525") {
+		t.Fatalf("a port that is not a mail port: %v", err)
+	}
+
+	ln, err := net.Listen("tcp", "127.0.0.1:2525")
+	if err != nil {
+		t.Skipf("port 2525 is in use: %v", err)
+	}
+	relay := &fakeSMTPServer{listener: ln}
+	relay.wg.Add(1)
+	go relay.accept()
+	defer func() { _ = ln.Close(); relay.wg.Wait() }()
+	if err := Send(context.Background(), testConfig(t, "127.0.0.1:2525", TLSModeNone), testMessage); err != nil {
+		t.Fatalf("send to a loopback relay: %v", err)
+	}
+	relay.mu.Lock()
+	defer relay.mu.Unlock()
+	if !strings.Contains(relay.body, "Subject: x") {
+		t.Fatalf("the relay got %q", relay.body)
 	}
 }

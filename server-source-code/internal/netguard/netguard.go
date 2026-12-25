@@ -13,6 +13,7 @@ import (
 	"net/netip"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -34,9 +35,16 @@ var localNAT64Prefix = netip.MustParsePrefix("64:ff9b:1::/48")
 
 var nat64Prefix = netip.MustParsePrefix("64:ff9b::/96")
 
-var blockPrivate atomic.Bool
+var blockPrivate, loopbackMail atomic.Bool
 
-// SetBlockPrivate limits every user-chosen destination to public addresses. Set once at startup from the environment.
+// Configure sets the deployment's outbound rules, once at startup. A mail relay on loopback is
+// reachable only from a server that has one context and does not refuse private addresses.
+func Configure(blockPrivateAddresses, multiContext bool) {
+	blockPrivate.Store(blockPrivateAddresses)
+	loopbackMail.Store(!multiContext)
+}
+
+// SetBlockPrivate limits every user-chosen destination to public addresses.
 func SetBlockPrivate(on bool) { blockPrivate.Store(on) }
 
 // BlockPrivate reports whether private destinations are refused.
@@ -73,18 +81,21 @@ func validateURL(raw string, refuse ...func(net.IP) bool) error {
 func ValidateOutboundHost(host string) error { return validateHost(host, ipBlocked, privateBlocked) }
 
 func validateHost(host string, refuse ...func(net.IP) bool) error {
-	refused := func(ip net.IP) bool {
-		return slices.ContainsFunc(refuse, func(f func(net.IP) bool) bool { return f(ip) })
-	}
+	return validateHostWith(host, func(ip net.IP) error {
+		if slices.ContainsFunc(refuse, func(f func(net.IP) bool) bool { return f(ip) }) {
+			return ErrBlockedAddress
+		}
+		return nil
+	})
+}
+
+func validateHostWith(host string, check func(net.IP) error) error {
 	host = strings.Trim(strings.TrimSpace(host), "[]")
 	if isBlockedHostname(host) {
 		return ErrBlockedAddress
 	}
 	if ip := net.ParseIP(host); ip != nil {
-		if refused(ip) {
-			return ErrBlockedAddress
-		}
-		return nil
+		return check(ip)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -93,8 +104,8 @@ func validateHost(host string, refuse ...func(net.IP) bool) error {
 		return nil
 	}
 	for _, a := range ips {
-		if refused(a.IP) {
-			return ErrBlockedAddress
+		if err := check(a.IP); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -124,6 +135,56 @@ func dialer(timeout time.Duration, refuse ...func(net.IP) bool) *net.Dialer {
 
 // Dialer refuses, at connect time, every address a webhook may not reach.
 func Dialer(timeout time.Duration) *net.Dialer { return dialer(timeout, ipBlocked, privateBlocked) }
+
+var mailPorts = []int{25, 465, 587, 2525}
+
+type mailPortError struct{}
+
+func (mailPortError) Error() string {
+	return "a mail relay on the PatchMon server itself must listen on port 25, 465, 587 or 2525; use the server's LAN address for any other port"
+}
+
+func (mailPortError) Is(target error) bool { return target == ErrBlockedAddress }
+
+// ErrMailPort refuses a loopback mail relay on a port that is not a mail port. It is also an ErrBlockedAddress.
+var ErrMailPort error = mailPortError{}
+
+func checkMail(ip net.IP, port int) error {
+	if ip.IsLoopback() && loopbackMail.Load() && !blockPrivate.Load() {
+		if slices.Contains(mailPorts, port) {
+			return nil
+		}
+		return ErrMailPort
+	}
+	if ipBlocked(ip) || privateBlocked(ip) {
+		return ErrBlockedAddress
+	}
+	return nil
+}
+
+// MailDialer is Dialer for SMTP: it also reaches a relay on the server itself, see Configure.
+func MailDialer(timeout time.Duration) *net.Dialer {
+	d := dialer(timeout)
+	d.Control = func(_, address string, _ syscall.RawConn) error {
+		host, port, err := net.SplitHostPort(address)
+		if err != nil {
+			return ErrBlockedAddress
+		}
+		host, _, _ = strings.Cut(host, "%")
+		ip := net.ParseIP(host)
+		n, err := strconv.Atoi(port)
+		if ip == nil || err != nil {
+			return ErrBlockedAddress
+		}
+		return checkMail(ip, n)
+	}
+	return d
+}
+
+// ValidateMailServer rejects a mail server that MailDialer would refuse. DNS resolution is best-effort.
+func ValidateMailServer(host string, port int) error {
+	return validateHostWith(host, func(ip net.IP) error { return checkMail(ip, port) })
+}
 
 // DeploymentDialer is Dialer with loopback allowed while SetBlockPrivate is off. It is for destinations
 // that may be on the server itself in a self-hosted install: an OIDC provider, or direct SSH.

@@ -4963,13 +4963,13 @@ The generic JSON body also carries a top-level `text` key, alongside the structu
 
 Text that comes from people or hosts (titles, messages, host names, reasons, error output) is shown literally in chat. In Slack-compatible payloads `&`, `<` and `>` are escaped, so a mention such as `<!channel>` or a link such as `<https://…|label>` inside that text is displayed as typed instead of notifying anyone or becoming a link. Discord payloads set `allowed_mentions` to none, so `@everyone`, `@here`, user and role mentions in a notification never ping.
 
-> **Blocked destination addresses.** For security, PatchMon rejects webhook and ntfy server URLs that point at the server's own loopback interface (`127.0.0.1`, `::1`) or at cloud-metadata and link-local addresses (`169.254.169.254`, the rest of `169.254.0.0/16`, `fe80::/10`, and the name `metadata.google.internal`). The URL is checked when you save the destination and again at delivery, against the address the hostname actually resolves to. Private LAN addresses (for example `10.x`, `172.16.x`, `192.168.x`) stay allowed, so you can still send notifications to an internal ntfy, Gotify or webhook receiver, unless the server is started with `OUTBOUND_BLOCK_PRIVATE_ADDRESSES=true` (see the operator guide). Email destinations follow the same rules.
+> **Blocked destination addresses.** For security, PatchMon rejects webhook and ntfy server URLs that point at the server's own loopback interface (`127.0.0.1`, `::1`) or at cloud-metadata and link-local addresses (`169.254.169.254`, the rest of `169.254.0.0/16`, `fe80::/10`, and the name `metadata.google.internal`). The URL is checked when you save the destination and again at delivery, against the address the hostname actually resolves to. Private LAN addresses (for example `10.x`, `172.16.x`, `192.168.x`) stay allowed, so you can still send notifications to an internal ntfy, Gotify or webhook receiver, unless the server is started with `OUTBOUND_BLOCK_PRIVATE_ADDRESSES=true` (see the operator guide). Email destinations follow the same rules, except that a mail relay on the PatchMon server itself is allowed on ports 25, 465, 587 and 2525.
 
 #### Email (SMTP)
 
 | Field | Required | Notes |
 |-------|:--------:|-------|
-| **SMTP host** | Yes | e.g. `smtp.example.com`, `smtp.sendgrid.net`. The PatchMon server's own loopback address (`localhost`, `127.0.0.1`) is refused: for a relay on the same machine, use the machine's LAN address and let the relay listen on it. |
+| **SMTP host** | Yes | e.g. `smtp.example.com`, `smtp.sendgrid.net`. A relay on the PatchMon server itself (`localhost`, `127.0.0.1`, `::1`) works on ports 25, 465, 587 and 2525. For any other port, use the server's LAN address and let the relay listen on it. In Docker, `localhost` is the PatchMon container, not the machine it runs on. |
 | **SMTP port** | No | Defaults to `587`. Use `465` for implicit TLS, `25` for unencrypted relay (avoid). |
 | **Username** | No | SMTP auth user. Leave blank if your relay does not require it. |
 | **Password** | No | SMTP auth password. Stored encrypted. |
@@ -5602,10 +5602,20 @@ Server logs also record each upgrade and ticket consumption under `ssh-terminal 
 | Windows host: *"connection refused"* or a timeout | OpenSSH Server is not installed or `sshd` is stopped, or (Direct mode) port 22 is blocked by the Windows firewall. See [Windows hosts](#web-ssh-terminal-windows). |
 | Windows host: key is rejected but the password works | The account is a local administrator, so sshd reads `C:\ProgramData\ssh\administrators_authorized_keys`, not the user's own file. Check that file and its permissions. |
 | *"host key verification failed: this host's SSH key has changed …"* | The host presented a different SSH key than the one recorded on first use. The message shows both fingerprints and the name of the saved key. Compare the new fingerprint with the host's own (`ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` on the host). If the host was rebuilt or its key replaced, a server administrator removes the saved key with `ssh-keygen -R '<name from the message>' -f <known_hosts path>`; then reconnect to record the new key. If nobody changed the key, do not connect. |
-| *"Failed to initialise host key verification"* | The server cannot read or write its `known_hosts` file, or has not yet carried over the keys saved by an earlier release. The server log gives the reason. |
+| *"Failed to initialise host key verification"* | The server cannot read or write its `known_hosts` file, or could not carry over the keys saved by an earlier release. See [Repairing the host key file](#repairing-the-host-key-file). |
 | *"This server does not open SSH connections to this host's address"* | The host's address is link-local or a cloud metadata address, or the server runs with private outbound addresses blocked. Use Proxy mode. |
 | *"No SSH server answered at the host's address"* | The port is closed, filtered or not an SSH server, or the server cannot reach the host. The server log gives the reason. |
 | *"Proxy host must be localhost or an address on one of the host's own network interfaces"*, or *"the target is not this machine"* | In Proxy mode the agent only connects to its own machine. Set **Proxy Target Host** to `localhost`. |
+
+#### Repairing the host key file {#repairing-the-host-key-file}
+
+When Direct mode shows *"Failed to initialise host key verification"*, the server log has a line starting `ssh-terminal host key init failed` or `saved SSH host keys not carried over`, with the file's `path` and the `error`.
+
+1. **`permission denied` or `read-only file system`:** make the file and its folder writable for the user the server runs as. The folder matters: the server writes a new copy beside the file and swaps it in. If only the file is mounted into the container, mount its folder instead.
+2. **An error naming a line number:** that line is damaged. Copy the file somewhere safe, then delete that line. The host it belonged to is recorded again at its next connection, so compare the fingerprint first.
+3. **Nothing in the file is worth keeping:** stop using Direct mode, move the file away and connect again. Every host is then treated as new, so compare each fingerprint at its first connection.
+
+Connect again after each change; the server does not need a restart.
 
 ### Related pages
 
