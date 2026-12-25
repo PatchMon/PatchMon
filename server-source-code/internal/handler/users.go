@@ -168,30 +168,8 @@ func (h *UsersHandler) Create(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusBadRequest, "Invalid request body")
 		return
 	}
-	req.Password = strings.TrimSpace(req.Password)
-	if len(req.Username) < 3 {
-		Error(w, http.StatusBadRequest, "Username must be at least 3 characters")
-		return
-	}
-	if usernameHasAt(req.Username) {
-		Error(w, http.StatusBadRequest, usernameAtMessage)
-		return
-	}
-	if req.Email == "" {
-		Error(w, http.StatusBadRequest, "Valid email is required")
-		return
-	}
-	req.Email = strings.TrimSpace(req.Email)
-	if !validEmail(req.Email) {
-		Error(w, http.StatusBadRequest, emailInvalidMessage)
-		return
-	}
-	if req.Password == "" {
-		Error(w, http.StatusBadRequest, "Password is required")
-		return
-	}
-	if err := ValidatePasswordPolicy(h.resolvedFor(r.Context()), req.Password); err != nil {
-		Error(w, http.StatusBadRequest, err.Error())
+	if msg := h.newUserProblem(r.Context(), req.Username, &req.Email, &req.Password); msg != "" {
+		Error(w, http.StatusBadRequest, msg)
 		return
 	}
 
@@ -347,6 +325,10 @@ func (h *UsersHandler) Update(w http.ResponseWriter, r *http.Request) {
 	if req.Role != nil {
 		trimmed := strings.TrimSpace(*req.Role)
 		req.Role = &trimmed
+		if existing.Role == models.RoleMSPClient && trimmed != existing.Role {
+			Error(w, http.StatusConflict, "This is a client user. Change their role or client on the Clients page")
+			return
+		}
 		currentUserID, _ := r.Context().Value(middleware.UserIDKey).(string)
 		// The token's role can be stale right after a demotion.
 		assignerRole := ""

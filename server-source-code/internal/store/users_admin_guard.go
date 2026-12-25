@@ -28,6 +28,8 @@ var (
 	// ErrUsernameOrEmailTaken means another user already has the username or email.
 	ErrUsernameOrEmailTaken = errors.New("username or email already exists")
 	ErrLastWayIn            = errors.New("change would leave no superadmin able to sign in")
+	// ErrReservedRole means users.role would be moved to or from models.RoleMSPClient outside the client user functions.
+	ErrReservedRole = errors.New("role is reserved for client users")
 )
 
 // SetupCompleted reports whether first-run setup has finished: the install
@@ -120,21 +122,26 @@ func (a *AdminAct) lock(ctx context.Context, q *db.Queries, id string) error {
 // CreateByAdmin creates a user while the caller may still give them that role.
 func (s *UsersStore) CreateByAdmin(ctx context.Context, u *models.User, caller CallerExpect) error {
 	return s.inAdminTx(ctx, func(q *db.Queries) error {
-		granted, err := rolePermissionsForShare(ctx, q, u.Role)
-		if err != nil {
-			return err
-		}
-		if granted == nil {
-			if err := lockSignedIn(ctx, q, caller); err != nil {
-				return err
-			}
-			return ErrRoleGone
-		}
-		if err := lockCaller(ctx, q, caller, "", u.Role); err != nil {
+		if err := lockGrant(ctx, q, caller, "", u.Role); err != nil {
 			return err
 		}
 		return q.CreateUser(ctx, userParams(u, EmailSetByAdmin))
 	})
+}
+
+// lockGrant is lockCaller for giving someone newRole, which must still exist.
+func lockGrant(ctx context.Context, q *db.Queries, caller CallerExpect, targetRole, newRole string) error {
+	granted, err := rolePermissionsForShare(ctx, q, newRole)
+	if err != nil {
+		return err
+	}
+	if granted == nil {
+		if err := lockSignedIn(ctx, q, caller); err != nil {
+			return err
+		}
+		return ErrRoleGone
+	}
+	return lockCaller(ctx, q, caller, targetRole, newRole)
 }
 
 // RoleCheck is the role permissions read under the user lock; a nil pointer means the role has no row.
@@ -168,6 +175,9 @@ func (s *UsersStore) ApplyAdminEdit(ctx context.Context, id string, expect Admin
 		newRole := ""
 		if ch.Role != nil && *ch.Role != expect.Role {
 			newRole = *ch.Role
+			if newRole == models.RoleMSPClient || expect.Role == models.RoleMSPClient {
+				return ErrReservedRole
+			}
 		}
 		b, err = lockExpected(ctx, q, id, expect, caller, newRole)
 		if err != nil {
@@ -205,40 +215,45 @@ func (s *UsersStore) ApplyAdminEdit(ctx context.Context, id string, expect Admin
 				return err
 			}
 		}
-		if b.IsActive && b.Role == "superadmin" && (!a.IsActive || a.Role != "superadmin") {
-			n, err := q.CountSuperadmins(ctx)
-			if err != nil {
-				return err
-			}
-			if n == 0 {
-				return ErrLastSuperadmin
-			}
-		}
-		if b.IsActive && isAdminRole(b.Role) && (!a.IsActive || !isAdminRole(a.Role)) {
-			n, err := q.CountAdmins(ctx)
-			if err != nil {
-				return err
-			}
-			if n == 0 {
-				return ErrLastAdmin
-			}
-		}
-		lostRole := b.IsActive && b.Role == "superadmin" && (!a.IsActive || a.Role != "superadmin")
-		movedEmail := b.IsActive && b.Role == "superadmin" && b.PortalSubject != nil && !PortalEmailsMatch(a.Email, b.Email)
-		if lostRole || movedEmail {
-			ch := wayInChange{}
-			if movedEmail {
-				ch.noPortal = id
-			}
-			return superadminCanSignIn(ctx, q, s.signInPolicy, ch)
-		}
-		return nil
+		return s.adminsRemain(ctx, q, b, a)
 	})
 	if err != nil {
 		return nil, nil, err
 	}
 	bm, am := dbUserToModel(b), dbUserToModel(a)
 	return &bm, &am, nil
+}
+
+// adminsRemain refuses an edit from b to a, already written, that leaves no active administrator or no superadmin able to sign in.
+func (s *UsersStore) adminsRemain(ctx context.Context, q *db.Queries, b, a db.User) error {
+	if b.IsActive && b.Role == "superadmin" && (!a.IsActive || a.Role != "superadmin") {
+		n, err := q.CountSuperadmins(ctx)
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return ErrLastSuperadmin
+		}
+	}
+	if b.IsActive && isAdminRole(b.Role) && (!a.IsActive || !isAdminRole(a.Role)) {
+		n, err := q.CountAdmins(ctx)
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return ErrLastAdmin
+		}
+	}
+	lostRole := b.IsActive && b.Role == "superadmin" && (!a.IsActive || a.Role != "superadmin")
+	movedEmail := b.IsActive && b.Role == "superadmin" && b.PortalSubject != nil && !PortalEmailsMatch(a.Email, b.Email)
+	if lostRole || movedEmail {
+		ch := wayInChange{}
+		if movedEmail {
+			ch.noPortal = a.ID
+		}
+		return superadminCanSignIn(ctx, q, s.signInPolicy, ch)
+	}
+	return nil
 }
 
 // DeleteKeepingAdmin deletes a user under the same lock and checks as ApplyAdminEdit.
@@ -304,6 +319,7 @@ type OidcRoleSyncResult struct {
 // writes nothing for an inactive user. When the change would remove the last
 // active superadmin or administrator it records the login with the stored role
 // kept, writes refused as an audit record, and returns ErrLastSuperadmin or ErrLastAdmin.
+// A client user keeps models.RoleMSPClient, and nobody is given it.
 func (s *UsersStore) ApplyOidcRoleSync(ctx context.Context, id string, p OidcLoginProfile, role string, refused AuditEntry) (OidcRoleSyncResult, error) {
 	var stored OidcRoleSyncResult
 	var guard error
@@ -315,6 +331,9 @@ func (s *UsersStore) ApplyOidcRoleSync(ctx context.Context, id string, p OidcLog
 		stored = OidcRoleSyncResult{Role: b.Role, IsActive: b.IsActive, PreviousRole: b.Role}
 		if !b.IsActive {
 			return nil
+		}
+		if b.Role == models.RoleMSPClient || role == models.RoleMSPClient {
+			role = b.Role
 		}
 		guard, err = oidcRoleSyncGuard(ctx, q, b, role, s.signInPolicy)
 		if err != nil {

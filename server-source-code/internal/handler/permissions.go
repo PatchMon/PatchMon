@@ -107,7 +107,7 @@ func (h *PermissionsHandler) UpdateRole(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	immutableRoles := map[string]bool{
-		"superadmin": true, "admin": true, "user": true,
+		"superadmin": true, "admin": true, "user": true, models.RoleMSPClient: true,
 	}
 	if immutableRoles[role] {
 		Error(w, http.StatusBadRequest, "Cannot modify built-in role permissions")
@@ -286,7 +286,7 @@ func (h *PermissionsHandler) DeleteRole(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	builtInRoles := map[string]bool{
-		"superadmin": true, "admin": true, "host_manager": true, "readonly": true, "user": true,
+		"superadmin": true, "admin": true, "host_manager": true, "readonly": true, "user": true, models.RoleMSPClient: true,
 	}
 	if builtInRoles[role] {
 		Error(w, http.StatusBadRequest, "Cannot delete built-in role")
