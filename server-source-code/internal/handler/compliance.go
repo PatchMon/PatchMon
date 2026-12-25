@@ -1399,6 +1399,11 @@ func (h *ComplianceHandler) CancelInstall(w http.ResponseWriter, r *http.Request
 			_ = h.jobHistory.RecordCancelledBeforeStart(r.Context(), jobID, queue.QueueCompliance, queue.TypeInstallComplianceTools, hostID, host.ApiID)
 		}
 	}
+	if h.jobHistory != nil {
+		if err := h.jobHistory.RecordCancelled(r.Context(), jobID); err != nil {
+			slog.Warn("compliance install: failed to record the cancel", "error", err, "host_id", hostID)
+		}
+	}
 	JSON(w, http.StatusOK, map[string]interface{}{
 		"success": true,
 		"message": "Cancel requested",
@@ -1693,15 +1698,13 @@ func findSSGUpgradeTasks(in *asynq.Inspector, hostID, contextHost string, payloa
 	return "", archived, nil
 }
 
-const installAgentReportWindow = 20 * time.Minute
-
 // installStatusAwaitingAgent covers the gap between the queue handing the
 // install to the agent and the agent reporting its final step.
 func installStatusAwaitingAgent(dispatchedAt, now time.Time) (status, errMsg string) {
-	if !dispatchedAt.IsZero() && now.Sub(dispatchedAt) < installAgentReportWindow {
+	if !dispatchedAt.IsZero() && now.Sub(dispatchedAt) < queue.InstallReportWindow {
 		return "active", ""
 	}
-	return "failed", "The agent did not report the install finishing. Check the agent log, then click Install Scanner to try again."
+	return "failed", queue.InstallNotReported
 }
 
 // UpgradeSSG handles POST /compliance/upgrade-ssg/:hostId.

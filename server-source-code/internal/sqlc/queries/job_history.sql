@@ -12,7 +12,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW(), NOW());
 -- Task IDs recur across runs, so only the newest row for a job_id is the current run.
 -- name: UpdateJobHistoryCompleted :exec
 UPDATE job_history
-SET status = 'completed', completed_at = NOW(), updated_at = NOW()
+SET status = 'completed', error_message = NULL, completed_at = NOW(), updated_at = NOW()
 WHERE id = (
     SELECT jh.id FROM job_history jh WHERE jh.job_id = $1 ORDER BY jh.created_at DESC LIMIT 1
 );
@@ -30,6 +30,26 @@ SET status = 'delayed', updated_at = NOW()
 WHERE id = (
     SELECT jh.id FROM job_history jh WHERE jh.job_id = $1 ORDER BY jh.created_at DESC LIMIT 1
 );
+
+-- name: ResumeDelayedJobHistory :exec
+UPDATE job_history
+SET status = 'active', attempt_number = $2, updated_at = NOW()
+WHERE status = 'delayed' AND id = (
+    SELECT jh.id FROM job_history jh WHERE jh.job_id = $1 ORDER BY jh.created_at DESC LIMIT 1
+);
+
+-- name: FailUnfinishedJobHistory :exec
+UPDATE job_history
+SET status = 'failed', error_message = $2, completed_at = NOW(), updated_at = NOW()
+WHERE status IN ('active', 'delayed') AND id = (
+    SELECT jh.id FROM job_history jh WHERE jh.job_id = $1 ORDER BY jh.created_at DESC LIMIT 1
+);
+
+-- name: FailUnansweredJobHistory :execrows
+UPDATE job_history
+SET status = 'failed', error_message = sqlc.arg(error_message), completed_at = NOW(), updated_at = NOW()
+WHERE job_name = sqlc.arg(job_name) AND status = 'active'
+  AND updated_at < NOW() - make_interval(secs => sqlc.arg(after_seconds)::double precision);
 
 -- name: HostHasJobHistory :one
 SELECT EXISTS (SELECT 1 FROM job_history WHERE host_id = $1 AND job_name = $2)::bool;
