@@ -24,6 +24,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/logger"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/migrate"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/monitor"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/netguard"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/notifications"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/policysched"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/queue"
@@ -52,6 +53,8 @@ func main() {
 		_, _ = fmt.Fprintf(os.Stderr, "[fatal] config: %v\n", err)
 		os.Exit(1)
 	}
+
+	netguard.SetBlockPrivate(cfg.BlockPrivateOutbound)
 
 	// Bootstrap logger (env-only) for migrations and pre-DB errors
 	bootstrapLog := logger.New(logger.Config{
@@ -99,6 +102,9 @@ func main() {
 	slog := log.With("version", cfg.Version, "port", cfg.Port)
 
 	slog.Info("database connected")
+	if cfg.BlockPrivateOutbound {
+		slog.Info("outbound connections to private addresses are refused", "setting", "OUTBOUND_BLOCK_PRIVATE_ADDRESSES")
+	}
 	database.LogPolicyUpgradeNotes(ctx, db, slog)
 
 	warnOidcSuperadminLockoutRisk(ctx, cfg, settingsStore, store.NewUsersStore(db), slog)

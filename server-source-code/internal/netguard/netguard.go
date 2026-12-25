@@ -1,7 +1,7 @@
-// Package netguard validates and dials outbound HTTP destinations so that
-// server-initiated requests (notification webhooks, ntfy) cannot be pointed at
+// Package netguard validates and dials outbound destinations that a user can
+// choose (webhooks, ntfy, SMTP, OIDC, direct SSH), so they cannot be pointed at
 // cloud-metadata or loopback addresses. RFC-1918 and ULA ranges stay reachable
-// so self-hosters can target internal receivers.
+// so self-hosters can target internal receivers, unless SetBlockPrivate is on.
 package netguard
 
 import (
@@ -10,8 +10,10 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -22,6 +24,16 @@ var ErrBlockedAddress = errors.New("destination address is not allowed")
 // awsMetadataV6 is the AWS instance-metadata endpoint reachable over IPv6. It is a
 // ULA address, which the policy otherwise allows, so it is denied by exact match.
 var awsMetadataV6 = net.ParseIP("fd00:ec2::254")
+
+var nat64Prefix = netip.MustParsePrefix("64:ff9b::/96")
+
+var blockPrivate atomic.Bool
+
+// SetBlockPrivate limits every user-chosen destination to public addresses. Set once at startup from the environment.
+func SetBlockPrivate(on bool) { blockPrivate.Store(on) }
+
+// BlockPrivate reports whether private destinations are refused.
+func BlockPrivate() bool { return blockPrivate.Load() }
 
 // ValidateOutboundURL rejects URLs that are unsafe to fetch from the server:
 // non-http(s) schemes, embedded userinfo, and hosts that resolve to loopback,
@@ -44,11 +56,18 @@ func ValidateOutboundURL(raw string) error {
 	if host == "" {
 		return errors.New("url host missing")
 	}
+	return ValidateOutboundHost(host)
+}
+
+// ValidateOutboundHost rejects a host name or IP literal that a guarded dial would refuse.
+// DNS resolution is best-effort; the guarded dial re-checks the connect-time IP.
+func ValidateOutboundHost(host string) error {
+	host = strings.Trim(strings.TrimSpace(host), "[]")
 	if isBlockedHostname(host) {
 		return ErrBlockedAddress
 	}
 	if ip := net.ParseIP(host); ip != nil {
-		if ipBlocked(ip) {
+		if ipBlocked(ip) || privateBlocked(ip) {
 			return ErrBlockedAddress
 		}
 		return nil
@@ -60,44 +79,78 @@ func ValidateOutboundURL(raw string) error {
 		return nil
 	}
 	for _, a := range ips {
-		if ipBlocked(a.IP) {
+		if ipBlocked(a.IP) || privateBlocked(a.IP) {
 			return ErrBlockedAddress
 		}
 	}
 	return nil
 }
 
-// GuardedClient returns an http.Client that re-checks every resolved connect-time
-// IP against the deny rules (defeating DNS rebinding) and re-validates each
-// redirect hop.
-func GuardedClient(timeout time.Duration) *http.Client {
-	dialer := &net.Dialer{
-		Timeout:   10 * time.Second,
-		KeepAlive: 30 * time.Second,
-		Control: func(_, address string, _ syscall.RawConn) error {
-			host, _, err := net.SplitHostPort(address)
-			if err != nil {
+func guard(refuse ...func(net.IP) bool) func(network, address string, _ syscall.RawConn) error {
+	return func(_, address string, _ syscall.RawConn) error {
+		host, _, err := net.SplitHostPort(address)
+		if err != nil {
+			return ErrBlockedAddress
+		}
+		host, _, _ = strings.Cut(host, "%")
+		ip := net.ParseIP(host)
+		if ip == nil {
+			return ErrBlockedAddress
+		}
+		for _, f := range refuse {
+			if f(ip) {
 				return ErrBlockedAddress
 			}
-			ip := net.ParseIP(host)
-			if ip == nil || ipBlocked(ip) {
-				return ErrBlockedAddress
-			}
-			return nil
-		},
+		}
+		return nil
 	}
-	transport := &http.Transport{
+}
+
+func dialer(timeout time.Duration, refuse ...func(net.IP) bool) *net.Dialer {
+	return &net.Dialer{Timeout: timeout, KeepAlive: 30 * time.Second, Control: guard(refuse...)}
+}
+
+// Dialer refuses, at connect time, every address a webhook may not reach.
+func Dialer(timeout time.Duration) *net.Dialer { return dialer(timeout, ipBlocked, privateBlocked) }
+
+// DeploymentDialer refuses nothing unless SetBlockPrivate is on. It is for destinations that may
+// be on loopback in a self-hosted install: an OIDC provider, or direct SSH.
+func DeploymentDialer(timeout time.Duration) *net.Dialer { return dialer(timeout, privateBlocked) }
+
+var deploymentTransport = newTransport(DeploymentDialer(30 * time.Second))
+
+// DeploymentClient is an http.Client over DeploymentDialer; every call shares one connection pool.
+func DeploymentClient() *http.Client { return &http.Client{Transport: deploymentTransport} }
+
+func newTransport(d *net.Dialer) *http.Transport {
+	return &http.Transport{
 		Proxy:                 http.ProxyFromEnvironment,
-		DialContext:           dialer.DialContext,
+		DialContext:           d.DialContext,
 		ForceAttemptHTTP2:     true,
 		MaxIdleConns:          100,
 		IdleConnTimeout:       90 * time.Second,
 		TLSHandshakeTimeout:   10 * time.Second,
 		ExpectContinueTimeout: 1 * time.Second,
 	}
+}
+
+// GuardedClient returns an http.Client that re-checks every resolved connect-time
+// IP against the deny rules (defeating DNS rebinding) and re-validates each
+// redirect hop.
+func GuardedClient(timeout time.Duration) *http.Client {
+	return guardedClient(timeout, Dialer(10*time.Second))
+}
+
+// OperatorClient is GuardedClient for a URL only the deployment's operator can set, which may
+// be on a private address even when SetBlockPrivate is on.
+func OperatorClient(timeout time.Duration) *http.Client {
+	return guardedClient(timeout, dialer(10*time.Second, ipBlocked))
+}
+
+func guardedClient(timeout time.Duration, d *net.Dialer) *http.Client {
 	return &http.Client{
 		Timeout:   timeout,
-		Transport: transport,
+		Transport: newTransport(d),
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) >= 10 {
 				return errors.New("stopped after 10 redirects")
@@ -118,8 +171,25 @@ func ipBlocked(ip net.IP) bool {
 	if ip.Equal(awsMetadataV6) {
 		return true
 	}
-	if v4 := ip.To4(); v4 != nil {
-		ip = v4
-	}
+	ip = effectiveIP(ip)
 	return ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsUnspecified()
+}
+
+func privateBlocked(ip net.IP) bool {
+	if !blockPrivate.Load() {
+		return false
+	}
+	addr, ok := netip.AddrFromSlice(effectiveIP(ip))
+	return !ok || !IsPublicAddr(addr)
+}
+
+// effectiveIP is the address a connection reaches: the IPv4 address inside a mapped or NAT64 one.
+func effectiveIP(ip net.IP) net.IP {
+	if v4 := ip.To4(); v4 != nil {
+		return v4
+	}
+	if addr, ok := netip.AddrFromSlice(ip); ok && nat64Prefix.Contains(addr) {
+		return ip[12:16]
+	}
+	return ip
 }

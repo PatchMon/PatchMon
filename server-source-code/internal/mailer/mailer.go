@@ -13,9 +13,13 @@ import (
 	"io"
 	"mime"
 	"mime/quotedprintable"
+	"net"
 	"net/mail"
+	"strconv"
 	"strings"
 	"time"
+
+	"github.com/PatchMon/PatchMon/server-source-code/internal/netguard"
 )
 
 // TLSMode selects how the client negotiates TLS with the SMTP server.
@@ -98,6 +102,43 @@ func (e *SendError) Unwrap() error {
 	return e.Err
 }
 
+const (
+	msgBlocked = "PatchMon does not connect to this address. Loopback, link-local and cloud metadata addresses are refused, and private addresses are too if the server is set up that way."
+	msgNoMail  = "No mail server answered. Check the host name, port and TLS mode, that the PatchMon server can reach it, and that its certificate matches the host name."
+)
+
+// PublicMessage describes the failure for a user. Everything that goes wrong before the other end
+// has spoken SMTP reads the same, so it does not tell a closed port from one running something else.
+func (e *SendError) PublicMessage() string {
+	switch {
+	case e == nil:
+		return ""
+	case errors.Is(e.Err, netguard.ErrBlockedAddress):
+		return msgBlocked
+	case e.Stage == StageDial:
+		return msgNoMail
+	case e.Err == nil:
+		return e.Error()
+	}
+	return e.Err.Error()
+}
+
+type publicError struct{ err *SendError }
+
+func (e publicError) Error() string {
+	return fmt.Sprintf("smtp %s: %s", e.err.Stage, e.err.PublicMessage())
+}
+func (e publicError) Unwrap() error { return e.err }
+
+// PublicError returns err with a text that may be stored where users can read it.
+func PublicError(err error) error {
+	var se *SendError
+	if errors.As(err, &se) {
+		return publicError{se}
+	}
+	return err
+}
+
 func newSendError(stage Stage, err error) *SendError {
 	return &SendError{Stage: stage, Err: err}
 }
@@ -131,7 +172,7 @@ func Send(ctx context.Context, cfg Config, msg Message) error {
 	dialCtx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
 
-	addr := fmt.Sprintf("%s:%d", cfg.Host, cfg.Port)
+	addr := net.JoinHostPort(strings.Trim(cfg.Host, "[]"), strconv.Itoa(cfg.Port))
 
 	var (
 		conn dialResult

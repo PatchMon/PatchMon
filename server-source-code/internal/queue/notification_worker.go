@@ -946,7 +946,7 @@ func (h *NotificationDeliverHandler) sendEmail(ctx context.Context, plain string
 				"tls_mode", string(mode),
 				"error", se.Err)
 		}
-		return err
+		return mailer.PublicError(err)
 	}
 	return nil
 }

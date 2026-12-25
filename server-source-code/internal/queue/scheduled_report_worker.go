@@ -395,7 +395,7 @@ func sendScheduledEmail(ctx context.Context, log *slog.Logger, plain, subject, h
 				"tls_mode", string(mode),
 				"error", se.Err)
 		}
-		return err
+		return mailer.PublicError(err)
 	}
 	return nil
 }
