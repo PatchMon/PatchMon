@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"patchmon-agent/ee/vulninv"
 	"patchmon-agent/internal/harden"
 	"patchmon-agent/internal/integrations/compliance"
 	"patchmon-agent/internal/logutil"
@@ -24,7 +25,6 @@ import (
 	"patchmon-agent/internal/privileged"
 	"patchmon-agent/internal/release"
 	"patchmon-agent/internal/system"
-	"patchmon-agent/internal/vulninv"
 	"patchmon-agent/pkg/models"
 )
 

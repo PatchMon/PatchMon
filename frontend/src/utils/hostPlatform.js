@@ -9,3 +9,14 @@ export const hostIsFreeBSD = (host) =>
 
 export const showsSELinuxStatus = (host) =>
 	Boolean(host?.selinux_status) && !hostIsWindows(host) && !hostIsFreeBSD(host);
+
+const isMacOSName = (value) => {
+	const v = (value || "").toLowerCase();
+	return v.includes("darwin") || v.includes("macos") || v.includes("mac os");
+};
+
+export const isMacOSHost = (host) =>
+	!!host &&
+	(isMacOSName(host.expected_platform) ||
+		isMacOSName(host.os_type) ||
+		(host.package_manager || "").toLowerCase() === "macos");
