@@ -107,6 +107,7 @@ If PatchMon is showing the wrong hostname (for example `http://localhost:3000` w
 2. On the login page you should now see a **Login with Discord** (or your custom label) button.
 3. Click it. Discord will ask you to authorise the `PatchMon` application.
 4. Accept. You'll be redirected back to PatchMon.
+5. If your PatchMon account has two-factor authentication on, enter the code from your authenticator app or a backup code within 5 minutes. PatchMon skips this on a device you chose to remember.
 
 #### First-login behaviour
 

@@ -201,7 +201,7 @@ func TestARefusedSessionIsNotRecordedAsASignIn(t *testing.T) {
 				t.Fatal(err)
 			}
 			rec := httptest.NewRecorder()
-			f.h.completeLogin(rec, httptest.NewRequest(http.MethodPost, "/api/v1/auth/verify-tfa", nil), u, false, "discovery returned HTTP 503")
+			f.h.completeLogin(rec, httptest.NewRequest(http.MethodPost, "/api/v1/auth/verify-tfa", nil), u, false, "discovery returned HTTP 503", "")
 			if rec.Code != http.StatusUnauthorized || len(rec.Result().Cookies()) != 0 {
 				t.Errorf("%d %s", rec.Code, rec.Body)
 			}

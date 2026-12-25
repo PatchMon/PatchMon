@@ -268,7 +268,7 @@ Password policy rules are live: you cannot save a password that fails the server
 
 **Path:** `/settings/discord-auth`
 
-Configure a Discord application as a sign-in provider. Each user can link their Discord identity from their profile page; once linked, they can sign in via the Discord button on the login page instead of typing a password.
+Configure a Discord application as a sign-in provider. Each user can link their Discord identity from their profile page; once linked, they can sign in via the Discord button on the login page instead of typing a password. A user who has two-factor authentication on is asked for their code after Discord, unless they chose to remember the device.
 
 To link Discord, a user opens **My Profile**, then **Connected Accounts**, and clicks **Link** next to Discord. PatchMon asks for the code from their authenticator app if two-factor authentication is on, or otherwise for their current password, and then sends them to Discord. An account with neither goes straight to Discord. A user who signs in with SSO but also has a PatchMon password is asked for that password when two-factor authentication is off; if they do not know it, an administrator can [reset it](#resetting-a-users-password), which signs them out, and they then sign in with SSO again and use the new password to link Discord. The user must have signed in during the last 15 minutes; if not, PatchMon asks them to sign in again first and brings them back to the page.
 
@@ -6168,7 +6168,7 @@ Two possible causes:
 
 ## Chapter 24: Two-Factor Authentication {#two-factor-authentication}
 
-PatchMon supports time-based one-time password (TOTP) two-factor authentication (2FA, sometimes called MFA) on top of the normal username / password login. Once enabled on a user's account, every sign-in asks for a 6-digit code from an authenticator app, or a one-time backup code.
+PatchMon supports time-based one-time password (TOTP) two-factor authentication (2FA, sometimes called MFA) on top of the username / password login, Discord sign-in and the client portal sign-in. Once enabled on a user's account, each of these sign-ins asks for a 6-digit code from an authenticator app, or a one-time backup code.
 
 This page covers enabling 2FA per user, using backup codes, the "Remember Me" trusted-device feature, and how admins recover an account if the user loses their authenticator.
 
@@ -6184,6 +6184,7 @@ This page covers enabling 2FA per user, using backup codes, the "Remember Me" tr
 - 2FA is **opt-in per user**. Each user decides whether to turn it on from their own profile.
 - 2FA is **not available for OIDC accounts.** If a user signs in via OIDC / SSO, their IdP is responsible for MFA. The PatchMon TFA tab is hidden on the profile page for OIDC-only accounts, and the setup endpoint refuses with *"MFA is managed by your OIDC provider"*.
 - Signing in with **Continue with your PatchMon account** on PatchMon Cloud does not skip 2FA: a user who has it turned on is asked for their code after coming back from the client portal, unless they chose to remember the device. See [Signing In with Your PatchMon Account](#signing-in-with-your-patchmon-account).
+- Signing in with **Discord** does not skip 2FA either: a user who has it turned on is asked for their code after coming back from Discord, unless they chose to remember the device. The code has to be entered within 5 minutes, and a wrong code means starting again from the sign-in page.
 - There is **no global "require 2FA for all users"** flag in the current release. Administrators cannot enforce 2FA for every account from the UI or an environment variable. If you need enforced 2FA, drive authentication through an OIDC provider that enforces MFA (e.g. Authentik, Entra ID) and set `OIDC_DISABLE_LOCAL_AUTH=true`.
 - The first-time setup wizard offers new admins the option to set up 2FA during initial account creation (Step 2 of the wizard). This is voluntary and can be skipped.
 
@@ -6211,7 +6212,7 @@ Each user enables 2FA themselves from their profile. Admins cannot enable it on 
 
 You are now shown a one-time list of **backup codes** (see next section). Save them before clicking **Done**.
 
-From now on, every password-based login will prompt for a 6-digit verification code after the password step.
+From now on, every password login will prompt for a 6-digit verification code after the password step, and every Discord or client portal sign-in will prompt for it after you come back to PatchMon.
 
 #### Backup codes: save these
 
@@ -6251,7 +6252,7 @@ When you enter your 2FA code, there's a **Remember me on this computer (skip TFA
 
 On subsequent logins from the same browser:
 
-- You still enter your password.
+- You still enter your password, or sign in with Discord or the client portal.
 - PatchMon sees the trust cookie, matches it to the database record, confirms the record belongs to you and hasn't expired, and skips the 2FA prompt.
 - A `last_used_at` timestamp on the trust record is bumped each time it's used, so you can see when each remembered device last signed in.
 

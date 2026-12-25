@@ -32,7 +32,7 @@ func TestASignInGetsTheRoleAsItIsNow(t *testing.T) {
 		n++
 		tag := string(rune('a' + n))
 		t.Run(path, func(t *testing.T) {
-			a := account{name: "role" + tag, role: "superadmin", sso: "sub-" + tag, discord: "8" + tag, portal: "contact:" + tag, twoFactor: path == "2FA code" || path == "trusted device"}
+			a := account{name: "role" + tag, role: "superadmin", sso: "sub-" + tag, discord: "8" + tag, portal: "contact:" + tag, twoFactor: pathNeedsTwoFactor[path]}
 			id := r.account(a)
 			rec := r.midway(id, `UPDATE users SET role = 'user' WHERE id = $1`, nil, start(r, a))
 			if !isSignedIn(rec) {
@@ -124,7 +124,7 @@ func TestARefusedSignInLeavesNothingBehind(t *testing.T) {
 		n++
 		tag := string(rune('a' + n))
 		t.Run(path, func(t *testing.T) {
-			a := account{name: "refused" + tag, sso: "sub-" + tag, discord: "7" + tag, portal: "contact:" + tag, twoFactor: path == "2FA code"}
+			a := account{name: "refused" + tag, sso: "sub-" + tag, discord: "7" + tag, portal: "contact:" + tag, twoFactor: pathNeedsTwoFactor[path]}
 			id := r.account(a)
 			rec := r.midway(id, `UPDATE users SET password_hash = 'reset' WHERE id = $1`, nil, start(r, a))
 			if isSignedIn(rec) {
@@ -133,7 +133,7 @@ func TestARefusedSignInLeavesNothingBehind(t *testing.T) {
 			if left := r.value(`SELECT concat((SELECT COUNT(*) FROM user_trusted_devices WHERE user_id = $1), ' ', (SELECT COUNT(*) FROM user_sessions WHERE user_id = $1), ' ', (SELECT last_login IS NULL FROM users WHERE id = $1))`, id); left != "0 0 t" {
 				t.Errorf("devices, sessions, never signed in: %s", left)
 			}
-			if rec := start(r, account{name: a.name, sso: a.sso, discord: a.discord, portal: a.portal}); path != "password" && path != "2FA code" {
+			if rec := start(r, account{name: a.name, sso: a.sso, discord: a.discord, portal: a.portal}); path != "password" && !pathNeedsTwoFactor[path] {
 				if !isSignedIn(rec()) || r.value(`SELECT (last_login IS NOT NULL)::text FROM users WHERE id = $1`, id) != "true" {
 					t.Error("signing in again failed, or was not recorded")
 				}

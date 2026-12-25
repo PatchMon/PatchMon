@@ -8,6 +8,8 @@ import (
 
 type pathStart func(r *signInRig, a account) func() *httptest.ResponseRecorder
 
+var pathNeedsTwoFactor = map[string]bool{"2FA code": true, "trusted device": true, "Discord 2FA code": true}
+
 var overtakenPaths = map[string]pathStart{
 	"password": func(r *signInRig, a account) func() *httptest.ResponseRecorder {
 		return func() *httptest.ResponseRecorder { return r.browser("d1").login(a.name, pathsPassword) }
@@ -27,6 +29,11 @@ var overtakenPaths = map[string]pathStart{
 	},
 	"Discord": func(r *signInRig, a account) func() *httptest.ResponseRecorder {
 		return func() *httptest.ResponseRecorder { return r.browser("d1").discord(a.discord, a.mail()) }
+	},
+	"Discord 2FA code": func(r *signInRig, a account) func() *httptest.ResponseRecorder {
+		b := r.browser("d1")
+		b.discord(a.discord, a.mail())
+		return func() *httptest.ResponseRecorder { return b.verifyDiscord(r.code(), false) }
 	},
 	"portal": func(r *signInRig, a account) func() *httptest.ResponseRecorder {
 		return func() *httptest.ResponseRecorder { return r.browser("d1").portal(a.portal, a.mail(), false) }
@@ -50,7 +57,7 @@ func TestNoSignInOutlivesAChange(t *testing.T) {
 				n++
 				tag := string(rune('a'+n/26)) + string(rune('a'+n%26))
 				t.Run(name+", "+path+", "+what+" changed", func(t *testing.T) {
-					a := account{name: "over" + tag, sso: "sub-" + tag, discord: "9" + tag, portal: "contact:" + tag, twoFactor: path == "2FA code" || path == "trusted device"}
+					a := account{name: "over" + tag, sso: "sub-" + tag, discord: "9" + tag, portal: "contact:" + tag, twoFactor: pathNeedsTwoFactor[path]}
 					id := r.account(a)
 					signIn := start(r, a)
 					r.exec(`UPDATE user_sessions SET is_revoked = true WHERE user_id = $1`, id)

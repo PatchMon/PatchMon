@@ -20,6 +20,9 @@ var ErrInvalidPendingLogin = errors.New("invalid or expired login ticket")
 const (
 	pendingLoginPrefix = "auth:pending_tfa:"
 	pendingLoginTTL    = 5 * time.Minute
+
+	PendingLoginTTL     = pendingLoginTTL
+	PendingLoginDiscord = "discord"
 )
 
 // PendingLoginStore holds short-lived, single-use tickets proving the first
@@ -38,12 +41,14 @@ func NewPendingLoginStore(rdb *hostctx.RedisResolver) *PendingLoginStore {
 type pendingLoginData struct {
 	UserID    string `json:"userId"`
 	Check     string `json:"check"`
+	Method    string `json:"method,omitempty"`
 	CreatedAt int64  `json:"createdAt"`
 }
 
 // PendingLogin is a used ticket.
 type PendingLogin struct {
 	UserID string
+	Method string // PendingLoginDiscord, or empty for a password or the client portal
 	check  string
 }
 
@@ -53,6 +58,14 @@ func (p PendingLogin) StillHolds(u *models.User) bool {
 }
 
 func (s *PendingLoginStore) Create(ctx context.Context, user *models.User) (string, error) {
+	return s.create(ctx, user, "")
+}
+
+func (s *PendingLoginStore) CreateDiscord(ctx context.Context, user *models.User) (string, error) {
+	return s.create(ctx, user, PendingLoginDiscord)
+}
+
+func (s *PendingLoginStore) create(ctx context.Context, user *models.User, method string) (string, error) {
 	rdb := s.rdb.RDB(ctx)
 	if rdb == nil {
 		return "", errors.New("pending login: redis not available")
@@ -67,6 +80,7 @@ func (s *PendingLoginStore) Create(ctx context.Context, user *models.User) (stri
 	raw, err := json.Marshal(pendingLoginData{
 		UserID:    user.ID,
 		Check:     signInCheck(user),
+		Method:    method,
 		CreatedAt: time.Now().UnixMilli(),
 	})
 	if err != nil {
@@ -107,5 +121,5 @@ func (s *PendingLoginStore) Consume(ctx context.Context, ticket string) (Pending
 	if data.UserID == "" {
 		return PendingLogin{}, ErrInvalidPendingLogin
 	}
-	return PendingLogin{UserID: data.UserID, check: data.Check}, nil
+	return PendingLogin{UserID: data.UserID, Method: data.Method, check: data.Check}, nil
 }

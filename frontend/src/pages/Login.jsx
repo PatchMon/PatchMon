@@ -68,6 +68,8 @@ const Login = () => {
 	useEffect(() => () => window.clearTimeout(exitTimer.current), []);
 	const location = useLocation();
 	const portalTfa = location.state?.portalTfa;
+	const [searchParams, setSearchParams] = useSearchParams();
+	const discordTfa = searchParams.get("tfa") === "discord";
 	const cameFromPortal = useRef(Boolean(portalTfa));
 	const [isSignupMode, setIsSignupMode] = useState(false);
 	const [formData, setFormData] = useState({
@@ -84,8 +86,10 @@ const Login = () => {
 	const [showPassword, setShowPassword] = useState(false);
 	const [isLoading, setIsLoading] = useState(false);
 	const [error, setError] = useState("");
-	const [requiresTfa, setRequiresTfa] = useState(Boolean(portalTfa?.tfaTicket));
-	// Single-use proof that the password step already succeeded.
+	const [requiresTfa, setRequiresTfa] = useState(
+		discordTfa || Boolean(portalTfa?.tfaTicket),
+	);
+	// Single-use proof that the password step already succeeded. Empty after Discord: the server keeps that one in a cookie.
 	const [tfaTicket, setTfaTicket] = useState(portalTfa?.tfaTicket || "");
 	const [tfaUsername, setTfaUsername] = useState(portalTfa?.username || "");
 	const [signupEnabled, setSignupEnabled] = useState(false);
@@ -111,7 +115,6 @@ const Login = () => {
 	const [oidcProcessed, setOidcProcessed] = useState(false); // Track if OIDC callback was processed
 
 	const navigate = useNavigate();
-	const [searchParams] = useSearchParams();
 	const returnTo = safeReturnTo(searchParams.get("return_to"));
 
 	useEffect(() => {
@@ -122,6 +125,21 @@ const Login = () => {
 			});
 		}
 	}, [portalTfa, location.pathname, location.search, navigate]);
+
+	const leaveTfa = () => {
+		setRequiresTfa(false);
+		setTfaTicket("");
+		setTfaData({ token: "", remember_me: false });
+		if (discordTfa) {
+			setSearchParams(
+				(params) => {
+					params.delete("tfa");
+					return params;
+				},
+				{ replace: true },
+			);
+		}
+	};
 
 	// Logo/favicon settings from login-settings (public, no auth needed)
 	const [settings, setSettings] = useState(null);
@@ -268,6 +286,7 @@ const Login = () => {
 		const oidcError = urlParams.get("error");
 		const discordSuccess = urlParams.get("discord");
 
+		if (discordTfa) clearDiscordLinkStarted();
 		if (discordLinkStarted()) {
 			if (oidcError || !signedIn) clearDiscordLinkStarted();
 			if (!signedIn) {
@@ -298,7 +317,7 @@ const Login = () => {
 			// on the next render and complete the flow.
 			navigate("/", { replace: true });
 		}
-	}, [oidcProcessed, navigate, signedIn]);
+	}, [oidcProcessed, navigate, signedIn, discordTfa]);
 
 	// Fetch latest release and social media stats
 	useEffect(() => {
@@ -568,9 +587,7 @@ const Login = () => {
 			// retry here can only fail. Only reset when the server answered: a
 			// network failure means the ticket is still good.
 			if (err.response) {
-				setRequiresTfa(false);
-				setTfaTicket("");
-				setTfaData({ token: "", remember_me: false });
+				leaveTfa();
 				setError("Your sign-in attempt expired. Please sign in again.");
 			}
 		} finally {
@@ -604,8 +621,7 @@ const Login = () => {
 	};
 
 	const handleBackToLogin = () => {
-		setRequiresTfa(false);
-		setTfaData({ token: "", remember_me: false });
+		leaveTfa();
 		setError("");
 	};
 
