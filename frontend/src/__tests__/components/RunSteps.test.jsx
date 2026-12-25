@@ -171,6 +171,107 @@ describe("RunSteps", () => {
 		);
 	});
 
+	const STUCK = run({
+		status: "failed",
+		phase: "pre",
+		steps: [
+			step("guest_check", "succeeded"),
+			step("guest_snapshot", "failed", {
+				code: "guest_paused",
+				detail: "Server text",
+				params: { node: "pve1", id: "104", label: "VMID", n: null, m: null },
+			}),
+		],
+		guest_snapshot: {
+			...SNAPSHOT,
+			state: "creating",
+			taken_at: null,
+			stuck_code: "guest_paused",
+		},
+	});
+
+	it("says once that the guest needs a person, and leads to the recovery steps", () => {
+		show(STUCK);
+		expect(screen.getByText(/its guest needs your attention/)).toBeVisible();
+		expect(screen.getByText("Interrupted")).toBeVisible();
+		expect(screen.queryByText("Being taken")).toBeNull();
+		expect(
+			screen.getAllByText(
+				"An interrupted snapshot task on pve1 left db-01 paused, so it does not run.",
+			),
+		).toHaveLength(1);
+		expect(screen.getByText(/task history/)).toBeVisible();
+		expect(
+			screen.getByRole("link", { name: /How to recover the guest/ }),
+		).toHaveAttribute(
+			"href",
+			"https://patchmon.net/docs/patchmon-admin-guide#if-a-snapshot-task-was-interrupted",
+		);
+		expect(runOutcome(STUCK).detail).toMatch(/has to recover the guest/);
+	});
+
+	it("still says what happened once the guest has been recovered", () => {
+		show({
+			...STUCK,
+			steps: [step("guest_snapshot", "failed", { code: "guest_left_locked" })],
+			guest_snapshot: { ...STUCK.guest_snapshot, stuck_code: null },
+		});
+		expect(
+			screen.getByText(
+				"An interrupted snapshot task on pve1 left db-01 locked.",
+			),
+		).toBeVisible();
+	});
+
+	it("does not call a busy guest stuck", () => {
+		const busy = run({
+			status: "failed",
+			phase: "pre",
+			steps: [step("guest_check", "failed", { code: "guest_locked" })],
+		});
+		show(busy);
+		expect(screen.getByText(/is busy with another task/)).toBeVisible();
+		expect(
+			screen.queryByRole("link", { name: /How to recover the guest/ }),
+		).toBeNull();
+		expect(runOutcome(busy).detail).toMatch(/could not take a snapshot first/);
+	});
+
+	it("says it on the snapshot when the task that deletes it was interrupted", () => {
+		show(
+			run({
+				status: "completed",
+				phase: "post",
+				guest_snapshot: {
+					...SNAPSHOT,
+					state: "deleting",
+					last_code: "snapshot_timeout",
+					stuck_code: "guest_locked",
+				},
+			}),
+		);
+		expect(screen.getByRole("alert")).toHaveTextContent(
+			"An interrupted snapshot task on pve1 left this host locked.",
+		);
+		expect(
+			screen.getByRole("link", { name: /How to recover the guest/ }),
+		).toBeVisible();
+		expect(screen.queryByText(/tries again by itself/)).toBeNull();
+	});
+
+	it("reads well when the hypervisor's name is not shared", async () => {
+		const { container } = show(
+			run({
+				status: "completed",
+				guest_snapshot: { ...SNAPSHOT, node_name: null, node_host_id: null },
+			}),
+		);
+		await userEvent.click(screen.getByText("How to go back to this snapshot"));
+		expect(screen.getByText("VM 104")).toBeVisible();
+		expect(container.textContent).toMatch(/Or as root on the hypervisor:/);
+		expect(container.textContent).not.toMatch(/null|undefined/);
+	});
+
 	it("offers no delete when the snapshot has no ID to delete", () => {
 		show(run({ guest_snapshot: { ...SNAPSHOT, id: undefined } }));
 		expect(screen.getByText(SNAPSHOT.name)).toBeVisible();

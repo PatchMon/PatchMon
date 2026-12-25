@@ -1,4 +1,4 @@
-import { reasonInfo } from "./hypervisorText";
+import { reasonInfo, stepCode } from "./hypervisorText";
 
 export const PHASE = {
 	DONE: "done",
@@ -184,7 +184,7 @@ const stepOf = (run, kind) => run.steps?.find((s) => s?.kind === kind);
 const stepReason = (run, step) => {
 	if (!step?.code) return step?.detail || null;
 	const { text } = reasonInfo(
-		step.code,
+		stepCode(run, step),
 		{
 			host: run.hosts?.friendly_name || run.hosts?.hostname,
 			node: run.guest_snapshot?.node_name,

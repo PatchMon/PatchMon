@@ -1,3 +1,6 @@
+export const STUCK_GUEST_GUIDE =
+	"https://patchmon.net/docs/patchmon-admin-guide#if-a-snapshot-task-was-interrupted";
+
 const ROLLBACK_TOOLS = { vm: "qm", container: "pct" };
 
 const rollbackCommand = (guest, name) =>
@@ -8,7 +11,10 @@ const rollbackCommand = (guest, name) =>
 const PLATFORM_TEXT = {
 	proxmox: {
 		policyPath: "/etc/patchmon/policy.yaml",
-		storageFix: "Only LVM-thin and local ZFS are supported.",
+		storageFix:
+			"PatchMon supports LVM-thin and local ZFS. Proxmox VE cannot snapshot a container with a bind mount at all, so remove the bind mount or turn the snapshot off for this host.",
+		stuckFix:
+			"In Proxmox VE, check in the guest's task history that no snapshot task is still running. Then follow the recovery steps in the guide in their order. Do not unlock a virtual machine first.",
 		rollback: ({ guest, node, name }) => ({
 			steps: [
 				`Open the Proxmox VE web interface for ${node}.`,
@@ -24,6 +30,8 @@ const PLATFORM_TEXT = {
 const NEUTRAL_TEXT = {
 	policyPath: "policy.yaml",
 	storageFix: null,
+	stuckFix:
+		"Check in the hypervisor that no snapshot task is still running for this guest. Then follow the recovery steps in the guide.",
 	rollback: ({ guest, node, name }) => ({
 		steps: [
 			`Open the hypervisor on ${node}.`,
@@ -119,6 +127,8 @@ const ERROR_TEXT = {
 		"That is not the ID of the linked guest. Look it up in the hypervisor and type it again.",
 	confirm_no_match:
 		"This link cannot be confirmed, because the host and the guest share no UUID or MAC address. If this is the wrong guest, choose another.",
+	confirm_ambiguous:
+		"This link cannot be confirmed by hand, because this host matches more than one guest. Use Verify instead.",
 	snapshot_in_use:
 		"This snapshot cannot be deleted now. A patch run is using it, or it is already gone.",
 };
@@ -185,7 +195,7 @@ const REASONS = {
 		text: `PatchMon cannot take snapshots on ${node}.`,
 	}),
 	storage_unsupported: ({ host, platform }) => ({
-		text: `A disk of ${host} is on storage PatchMon does not snapshot yet.`,
+		text: `A disk or mount of ${host} is on storage PatchMon cannot snapshot.`,
 		fix: platformText(platform).storageFix,
 	}),
 	storage_too_full: ({ host, node, used, limit }) => ({
@@ -201,6 +211,24 @@ const REASONS = {
 	guest_locked: ({ host, node }) => ({
 		text: `${node} is busy with another task on ${host}.`,
 		fix: "Try again later.",
+	}),
+	guest_left_locked: ({ host, node, platform }) => ({
+		text: `An interrupted snapshot task on ${node} left ${host} locked.`,
+		fix: platformText(platform).stuckFix,
+		guide: STUCK_GUEST_GUIDE,
+	}),
+	guest_left_paused: ({ host, node, platform }) => ({
+		text: `An interrupted snapshot task on ${node} left ${host} paused, so it does not run.`,
+		fix: platformText(platform).stuckFix,
+		guide: STUCK_GUEST_GUIDE,
+	}),
+	guest_paused: ({ host, node }) => ({
+		text: `${host} is paused on ${node}.`,
+		fix: "Check in the hypervisor why it is paused.",
+	}),
+	guest_not_here: ({ node, label, id }) => ({
+		text: `${id ? `${label} ${id}` : "The guest"} is no longer on ${node}.`,
+		fix: "Find out which hypervisor has the guest now. If its link there cannot be verified, delete the snapshot in that hypervisor.",
 	}),
 	proof_failed: ({ host, node, id }) => ({
 		text: `${node} could not confirm that ${id ? `guest ${id}` : "the linked guest"} is ${host}.`,
@@ -238,6 +266,22 @@ const REASONS = {
 		text: `${node} refused, because of its ${platformText(platform).policyPath}.`,
 		fix: "Check what that file allows.",
 	}),
+};
+
+const STUCK_CODES = new Map([
+	["guest_locked", "guest_left_locked"],
+	["guest_paused", "guest_left_paused"],
+]);
+
+export const stuckCode = (snapshot) =>
+	STUCK_CODES.get(snapshot?.stuck_code) ?? null;
+
+export const isGuestStuck = (code) => [...STUCK_CODES.values()].includes(code);
+
+export const stepCode = (run, step) => {
+	const code = step?.code ?? null;
+	const snapshot = run?.guest_snapshot;
+	return code && code === snapshot?.stuck_code ? stuckCode(snapshot) : code;
 };
 
 const REASON_ALIASES = { identity_changed: "link_changed" };
@@ -369,6 +413,7 @@ export const SNAPSHOT_STATES = {
 	deleted: { label: "Deleted", badge: "badge-secondary" },
 	failed: { label: "Failed", badge: "badge-danger" },
 	missing: { label: "No longer there", badge: "badge-warning" },
+	interrupted: { label: "Interrupted", badge: "badge-danger" },
 };
 
 export const snapshotState = (state) =>

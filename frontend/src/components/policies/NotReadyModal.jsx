@@ -131,7 +131,7 @@ const NotReadyModal = ({
 						>
 							{total === 0
 								? "Nothing has changed yet."
-								: "Nothing has changed yet. This policy takes a snapshot before patching, and PatchMon cannot take one here. Fix these hosts and check again, or decide below what happens to them."}
+								: `Nothing has changed yet. This policy takes a snapshot before patching, and PatchMon cannot take one here. Fix these hosts and check again, or ${choosable.length > 0 ? "decide below what happens to them" : "go on without a snapshot"}.`}
 						</p>
 						{changed && total > 0 && (
 							<p

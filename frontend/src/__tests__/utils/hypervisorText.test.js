@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
 	apiErrorText,
 	entryInfo,
+	isGuestStuck,
 	notReadySentences,
 	outcomeCounts,
 	platformOf,
@@ -53,8 +54,8 @@ const EXPECTED = {
 	],
 	snapshots_not_supported: ["PatchMon cannot take snapshots on pve1."],
 	storage_unsupported: [
-		"A disk of db-01 is on storage PatchMon does not snapshot yet.",
-		"Only LVM-thin and local ZFS are supported.",
+		"A disk or mount of db-01 is on storage PatchMon cannot snapshot.",
+		"PatchMon supports LVM-thin and local ZFS. Proxmox VE cannot snapshot a container with a bind mount at all, so remove the bind mount or turn the snapshot off for this host.",
 	],
 	storage_too_full: [
 		"The storage for db-01 is 91% full. The limit on pve1 is 85%.",
@@ -131,6 +132,43 @@ describe("reason texts", () => {
 			reasonInfo("storage_unsupported", { platform: "constructor" }).fix,
 		).toBeNull();
 	});
+});
+
+describe("a guest left locked or paused", () => {
+	it.each([
+		[
+			"guest_left_locked",
+			"An interrupted snapshot task on pve1 left db-01 locked.",
+		],
+		[
+			"guest_left_paused",
+			"An interrupted snapshot task on pve1 left db-01 paused, so it does not run.",
+		],
+	])("%s says what to check and leads to the guide", (code, text) => {
+		const names = { host: "db-01", node: "pve1" };
+		const known = reasonInfo(code, { ...names, platform: "proxmox" });
+		expect(isGuestStuck(code)).toBe(true);
+		expect(known.text).toBe(text);
+		expect(known.fix).toMatch(/task history/);
+		expect(known.fix).toMatch(/Do not unlock a virtual machine first/);
+		expect(known.guide).toMatch(/#if-a-snapshot-task-was-interrupted$/);
+		expect(reasonInfo(code, names).fix).not.toMatch(/proxmox/i);
+	});
+
+	it("is not the same as a guest that is busy", () => {
+		expect(isGuestStuck("guest_locked")).toBe(false);
+		expect(reasonInfo("guest_locked").guide).toBeUndefined();
+	});
+});
+
+it("says where to look when a guest moved with its snapshot", () => {
+	const info = reasonInfo("guest_not_here", {
+		node: "pve1",
+		label: "VMID",
+		id: "104",
+	});
+	expect(info.text).toBe("VMID 104 is no longer on pve1.");
+	expect(info.fix).toMatch(/which hypervisor has the guest now/);
 });
 
 describe("what happens to hosts that are not ready", () => {
@@ -232,6 +270,7 @@ describe("apiErrorText", () => {
 	it("explains the codes people meet, and passes on the rest", () => {
 		expect(text("confirm_mismatch")).toMatch(/not the ID of the linked guest/);
 		expect(text("confirm_no_match")).toMatch(/share no UUID or MAC/);
+		expect(text("confirm_ambiguous")).toMatch(/matches more than one guest/);
 		expect(text("snapshot_in_use")).toMatch(/cannot be deleted now/);
 		expect(text("other")).toBe("server");
 		expect(apiErrorText(new Error("x"), "fallback")).toBe("fallback");

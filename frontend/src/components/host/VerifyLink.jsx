@@ -18,6 +18,7 @@ import {
 	apiErrorText,
 	guestTitle,
 	idLabel,
+	onNode,
 	reasonInfo,
 } from "../../utils/hypervisorText";
 import ModalPortal from "../ui/ModalPortal";
@@ -114,8 +115,14 @@ const ConfirmLinkDialog = ({ hostId, hostName, link, onClose }) => {
 					</div>
 					<div className="px-4 sm:px-6 py-4 flex-1 overflow-y-auto flex flex-col gap-3 text-sm text-secondary-700 dark:text-secondary-200 [overflow-wrap:anywhere]">
 						<p>
-							Look at {guestTitle(guest)} (<bdi>{guest.name}</bdi>) on{" "}
-							{node?.name} and make sure it is the machine PatchMon shows as{" "}
+							Look at {guestTitle(guest)}
+							{guest.name && (
+								<>
+									{" "}
+									(<bdi>{guest.name}</bdi>)
+								</>
+							)}
+							{onNode(node)} and make sure it is the machine PatchMon shows as{" "}
 							<bdi>{hostName}</bdi>.
 						</p>
 						<p className="flex items-start gap-2 text-warning-700 dark:text-warning-300">

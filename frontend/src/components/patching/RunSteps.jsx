@@ -10,11 +10,16 @@ import { hypervisorAPI, invalidateHypervisor } from "../../utils/hypervisorApi";
 import {
 	apiErrorText,
 	guestTitle,
+	isGuestStuck,
+	onNode,
 	reasonInfo,
 	rollbackHelp,
 	snapshotState,
+	stepCode,
+	stuckCode,
 } from "../../utils/hypervisorText";
 import { failedStep, patchedWithoutSnapshot } from "../../utils/runPhases";
+import GuideLink from "../ui/GuideLink";
 
 const LABEL = "text-xs text-secondary-600 dark:text-secondary-300";
 const VALUE =
@@ -72,7 +77,7 @@ export const RollbackHelp = ({ snapshot }) => {
 				</ol>
 				{command && (
 					<p>
-						Or as root on {snapshot.node_name}:{" "}
+						Or as root on {snapshot.node_name || "the hypervisor"}:{" "}
 						<code className="rounded bg-secondary-100 dark:bg-secondary-900/60 px-2 py-1 font-mono text-xs text-secondary-900 dark:text-white">
 							{command}
 						</code>
@@ -96,13 +101,16 @@ export const SnapshotDetails = ({
 	canManage,
 	onDelete,
 	deleting,
+	stuckShown = false,
 }) => {
-	const state = snapshotState(snapshot.state);
+	const stuck = stuckCode(snapshot);
+	const code = stuck ?? snapshot.last_code;
+	const state = snapshotState(stuck ? "interrupted" : snapshot.state);
 	const present = snapshot.state === "present";
 	const mounts = snapshot.uncovered_mounts ?? 0;
-	const failure = snapshot.last_code
+	const failure = code
 		? reasonInfo(
-				snapshot.last_code,
+				code,
 				{
 					node: snapshot.node_name,
 					id: snapshot.external_id,
@@ -122,7 +130,8 @@ export const SnapshotDetails = ({
 					<span className={`${state.badge} w-fit`}>{state.label}</span>
 				</Row>
 				<Row label="Where">
-					{guestTitle(snapshot)} on {snapshot.node_name}
+					{guestTitle(snapshot)}
+					{onNode({ name: snapshot.node_name })}
 				</Row>
 				{snapshot.taken_at && (
 					<Row label="Taken">{formatDate(snapshot.taken_at)}</Row>
@@ -157,7 +166,23 @@ export const SnapshotDetails = ({
 						: `${mounts} mounted folders of this container are not part of the snapshot. Going back does not change them.`}
 				</p>
 			)}
-			{present && lastError && (
+			{stuck && !stuckShown && (
+				<div
+					role="alert"
+					className="flex items-start gap-2 text-sm text-danger-700 dark:text-danger-300"
+				>
+					<AlertTriangle className="h-4 w-4 mt-0.5 flex-shrink-0" />
+					<div className="min-w-0 [overflow-wrap:anywhere]">
+						<p className="font-medium">{failure.text}</p>
+						<p className="mt-0.5">
+							<span className="font-medium">What to do: </span>
+							{failure.fix}
+						</p>
+						<GuideLink href={failure.guide}>How to recover the guest</GuideLink>
+					</div>
+				</div>
+			)}
+			{present && lastError && !stuck && (
 				<p className="text-sm text-danger-700 dark:text-danger-300 [overflow-wrap:anywhere]">
 					PatchMon tried to delete this snapshot and could not. {lastError} It
 					tries again by itself.
@@ -204,9 +229,11 @@ const SnapshotCard = ({ run, canManage }) => {
 		(s) => s.kind !== "health_check" && s.status === "warned",
 	);
 	const problem = failed ?? warned;
+	const code = stepCode(run, problem);
+	const stuck = isGuestStuck(code);
 	const info = problem
 		? reasonInfo(
-				problem.code,
+				code,
 				{
 					host: run.hosts?.friendly_name || run.hosts?.hostname,
 					node: snapshot?.node_name,
@@ -240,9 +267,11 @@ const SnapshotCard = ({ run, canManage }) => {
 					<AlertTriangle className="h-4 w-4 mt-0.5 flex-shrink-0" />
 					<div className="min-w-0 [overflow-wrap:anywhere]">
 						<p className="font-medium">
-							{failed
-								? "This host was not patched, because no snapshot could be taken."
-								: "Patched without a snapshot."}
+							{!failed
+								? "Patched without a snapshot."
+								: stuck
+									? "This host was not patched, and its guest needs your attention."
+									: "This host was not patched, because no snapshot could be taken."}
 						</p>
 						<p className="mt-0.5">{info.text}</p>
 						{info.fix && (
@@ -253,6 +282,9 @@ const SnapshotCard = ({ run, canManage }) => {
 						)}
 						{info.line && (
 							<code className="mt-1 block font-mono text-xs">{info.line}</code>
+						)}
+						{info.guide && (
+							<GuideLink href={info.guide}>How to recover the guest</GuideLink>
 						)}
 						{run.host_id && (
 							<Link
@@ -271,6 +303,7 @@ const SnapshotCard = ({ run, canManage }) => {
 					canManage={canManage}
 					onDelete={ask}
 					deleting={pending}
+					stuckShown={stuck}
 				/>
 			) : (
 				!problem && (

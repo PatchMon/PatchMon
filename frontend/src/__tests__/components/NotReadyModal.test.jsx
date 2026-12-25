@@ -220,6 +220,8 @@ describe("the not-ready window", () => {
 			"2 hosts will be patched without a snapshot.",
 		);
 		expect(dialog).not.toHaveTextContent("will not be patched");
+		expect(dialog).toHaveTextContent("or go on without a snapshot.");
+		expect(dialog).not.toHaveTextContent("decide below");
 		expect(
 			screen.queryByRole("button", { name: /^Patch .* without/ }),
 		).toBeNull();

@@ -25,7 +25,9 @@ const HostSnapshots = ({ hostId }) => {
 			</p>
 		);
 	}
-	const current = (data ?? []).filter((s) => SHOWN.has(s.state));
+	const current = (data ?? []).filter(
+		(s) => SHOWN.has(s.state) || s.stuck_code,
+	);
 	if (current.length === 0) return null;
 	return (
 		<div className="mt-2 pt-4 border-t border-secondary-200 dark:border-secondary-600 flex flex-col gap-4">

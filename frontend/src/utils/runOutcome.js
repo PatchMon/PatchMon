@@ -1,3 +1,4 @@
+import { isGuestStuck, stepCode } from "./hypervisorText";
 import {
 	failedStep,
 	isPreparing,
@@ -244,8 +245,9 @@ export const runOutcome = (run, viewer, now = Date.now()) => {
 				return {
 					tone: "danger",
 					headline: `${host} was not patched.`,
-					detail:
-						"PatchMon could not take a snapshot first, so nothing was installed.",
+					detail: isGuestStuck(stepCode(run, failedStep(run)))
+						? "An interrupted snapshot left its guest locked or paused, so nothing was installed. Someone has to recover the guest."
+						: "PatchMon could not take a snapshot first, so nothing was installed.",
 				};
 			}
 			return {
