@@ -1,6 +1,6 @@
 name: Release Changelog
 
-# Fires when a release is published; docker/sign-release.sh publishes PRO releases after docker.yml has built them.
+# Fires when a release is published; docker/sign-release.sh publishes releases after docker.yml has built them.
 on:
   release:
     types: [published]

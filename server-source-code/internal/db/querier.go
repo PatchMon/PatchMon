@@ -229,8 +229,7 @@ type Querier interface {
 	CountOpenBatchRuns(ctx context.Context, batchID *string) (int32, error)
 	CountPatchRuns(ctx context.Context, arg CountPatchRunsParams) (int64, error)
 	CountPatchRunsTotal(ctx context.Context, hostIds []string) (int64, error)
-	// Unfinished predecessor work due by due_at. The mutual tie-break stops two after rules waiting on each other;
-	// see the design notes before changing it.
+	// Unfinished predecessor work due by due_at. The mutual tie-break stops two after rules waiting on each other.
 	CountPendingPredecessors(ctx context.Context, arg CountPendingPredecessorsParams) (int32, error)
 	CountPolicyGovernedHosts(ctx context.Context, policyID string) (CountPolicyGovernedHostsRow, error)
 	CountRepositories(ctx context.Context) (int32, error)

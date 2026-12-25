@@ -8,7 +8,7 @@ import (
 	"strings"
 	"syscall"
 
-	"patchmon-agent/internal/macos"
+	"patchmon-agent/ee/macos"
 )
 
 func resolveEndpoint() (Endpoint, bool) {

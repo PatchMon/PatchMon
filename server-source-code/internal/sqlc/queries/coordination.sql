@@ -58,8 +58,7 @@ WHERE m.host_id <> @host_id AND (
                AND COALESCE(q.scheduled_at, q.created_at) > NOW() - INTERVAL '24 hours'
                AND NOT (@is_reboot::BOOLEAN AND (COALESCE(q.scheduled_at, q.created_at), q.host_id) > (@due_at::TIMESTAMP, @host_id::TEXT))));
 
--- Unfinished predecessor work due by due_at. The mutual tie-break stops two after rules waiting on each other;
--- see the design notes before changing it.
+-- Unfinished predecessor work due by due_at. The mutual tie-break stops two after rules waiting on each other.
 -- name: CountPendingPredecessors :one
 WITH members AS (
     SELECT t.target_id AS host_id FROM coordination_rule_targets t WHERE t.rule_id = @rule_id AND t.role = 'member' AND t.target_type = 'host'

@@ -13,8 +13,9 @@ import (
 const dashboardCacheTTL = 45 * time.Second
 
 type dashboardCacheEntry struct {
-	data *ComplianceDashboard
-	exp  time.Time
+	data     *ComplianceDashboard
+	exp      time.Time
+	identity string
 }
 
 // Keyed by context.
@@ -235,10 +236,10 @@ type ComplianceDashboardProfileTypeStat struct {
 func (s *ComplianceStore) GetDashboard(ctx context.Context, hostIDs []string) (*ComplianceDashboard, error) {
 	d := s.db.DB(ctx)
 	scoped := hostIDs != nil
-	cacheKey := hostctx.TenantHostKey(ctx)
+	cacheKey, identity := hostctx.TenantHostKey(ctx), hostctx.Identity(ctx)
 	if !scoped {
 		dashboardCacheMu.Lock()
-		if e, ok := dashboardCache[cacheKey]; ok && e.data != nil && time.Now().Before(e.exp) {
+		if e, ok := dashboardCache[cacheKey]; ok && e.data != nil && e.identity == identity && time.Now().Before(e.exp) {
 			data := e.data
 			dashboardCacheMu.Unlock()
 			return data, nil
@@ -702,7 +703,7 @@ func (s *ComplianceStore) GetDashboard(ctx context.Context, hostIDs []string) (*
 
 	if !scoped {
 		dashboardCacheMu.Lock()
-		dashboardCache[cacheKey] = dashboardCacheEntry{data: out, exp: time.Now().Add(dashboardCacheTTL)}
+		dashboardCache[cacheKey] = dashboardCacheEntry{data: out, exp: time.Now().Add(dashboardCacheTTL), identity: identity}
 		dashboardCacheMu.Unlock()
 	}
 

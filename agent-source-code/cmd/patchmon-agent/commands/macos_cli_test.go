@@ -15,8 +15,8 @@ import (
 	"testing"
 	"time"
 
-	"patchmon-agent/internal/integrations/compliance/mscp"
-	"patchmon-agent/internal/macos"
+	"patchmon-agent/ee/macos"
+	"patchmon-agent/ee/mscp"
 	"patchmon-agent/pkg/models"
 )
 
@@ -206,7 +206,7 @@ func TestRenderLaunchdPlist(t *testing.T) {
 }
 
 func TestLaunchdAssociatedBundleIsTheApp(t *testing.T) {
-	data, err := os.ReadFile(filepath.Join("..", "..", "..", "packaging", "macos", "app", "Resources", "Info.plist"))
+	data, err := os.ReadFile(filepath.Join("..", "..", "..", "ee", "packaging", "macos", "app", "Resources", "Info.plist"))
 	if err != nil {
 		t.Fatal(err)
 	}

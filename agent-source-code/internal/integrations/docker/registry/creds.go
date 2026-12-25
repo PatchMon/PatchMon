@@ -17,7 +17,7 @@ import (
 	"sync"
 	"time"
 
-	"patchmon-agent/internal/macos"
+	"patchmon-agent/ee/macos"
 )
 
 const (

@@ -1,7 +1,7 @@
 package system
 
 import (
-	"patchmon-agent/internal/macos"
+	"patchmon-agent/ee/macos"
 
 	"github.com/sirupsen/logrus"
 )

@@ -10,19 +10,16 @@ import {
 } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 import { useGlassSegmented } from "../../components/glass/useGlassSegmented";
-import MacLicenceNotice from "../../components/licence/MacLicenceNotice";
 import NoLicenceBadge from "../../components/licence/NoLicenceBadge";
-import { MacOSPackageInstall, OptionToggle } from "../../components/macos/lazy";
 import ModalPortal from "../../components/ui/ModalPortal";
 import Toggle from "../../components/ui/Toggle";
 import { useDialogFocus } from "../../components/ui/useDialogFocus";
-import { useMacLicenceGate } from "../../hooks/useMacLicenceGate";
+import { MacOSPackageInstall, OptionToggle } from "../../ee/macos/lazy";
+import MacLicenceNotice from "../../ee/macos/MacLicenceNotice";
+import { MAC_TOOLS_HINT, MAC_TOOLS_LABEL } from "../../ee/macos/macosAgent";
+import { useMacLicenceGate } from "../../ee/macos/useMacLicenceGate";
 import { adminHostsAPI, formatDate, settingsAPI } from "../../utils/api";
-import {
-	isMacOSHost,
-	MAC_TOOLS_HINT,
-	MAC_TOOLS_LABEL,
-} from "../../utils/macosAgent";
+import { isMacOSHost } from "../../utils/hostPlatform";
 import { isProxmox } from "../../utils/proxmox";
 import { windowsInstallCommand } from "../../utils/windowsScript";
 import WaitingForConnection from "./WaitingForConnection";

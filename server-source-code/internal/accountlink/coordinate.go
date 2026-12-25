@@ -33,7 +33,7 @@ const (
 // A caller waits at most wait and holds no database connection meanwhile.
 func shared[T any](ctx context.Context, s *Service, key string, wait time.Duration, fn func(context.Context) (T, error)) (T, error) {
 	var zero T
-	ch := s.flight.DoChan(hostctx.TenantHostKey(ctx)+"|"+key, func() (v any, err error) {
+	ch := s.flight.DoChan(hostctx.TenantHostKey(ctx)+"|"+hostctx.Identity(ctx)+"|"+key, func() (v any, err error) {
 		wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), workLimit)
 		defer cancel()
 		defer func() {

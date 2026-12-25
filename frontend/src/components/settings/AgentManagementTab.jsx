@@ -14,7 +14,7 @@ import {
 	agentVersionAPI,
 	getGlobalTimezone,
 } from "../../utils/api";
-import { blobErrorMessage, saveBlobResponse } from "../../utils/macosAgent";
+import { blobErrorMessage, saveBlobResponse } from "../../utils/saveBlob";
 
 const AgentManagementTab = () => {
 	const [toasts, setToasts] = useState([]);
