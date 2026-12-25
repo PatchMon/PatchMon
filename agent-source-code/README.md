@@ -386,7 +386,7 @@ cmd/patchmon-agent/
     service_windows.go          Windows Service Control Manager integration
     enroll.go                   enroll command (macOS)
     launchd*.go                 service install/uninstall/status (macOS launchd)
-    patch_macos_darwin.go       macOS patch runner (Homebrew, softwareupdate)
+    patch_macos_darwin.go       macOS patch run lifecycle (plan runner in ee/macpatch)
     status_file.go              status.json for the macOS menu bar app
     sysproc_linux.go            Linux process attributes
     sysproc_freebsd.go          FreeBSD process attributes
@@ -395,13 +395,16 @@ cmd/patchmon-agent/
 ee/
   macos/                        macOS: softwareupdate, sw_vers, plist, managed preferences, reboot detection
   homebrew/                     Runs brew as the Homebrew prefix owner with a clean environment
+  macpackages/                  Homebrew, softwareupdate and App Store packages, Homebrew taps
+  macpatch/                     macOS patch runs (Homebrew, softwareupdate, App Store)
   mscp/                         NIST mSCP compliance scanner for macOS
   vulninv/                      Software inventory for the vulnerability scan
+  vulnscan/                     Vulnerability scan schedule and upload
 internal/
   config/                       Configuration and credentials management (OS-aware paths)
   client/                       HTTP client for PatchMon API
-  packages/                     Package managers (apt, dnf, pacman, apk, freebsd, windows, macos/Homebrew)
-  repositories/                 Repository detection (apt, dnf, pacman, apk, freebsd, windows, Homebrew taps)
+  packages/                     Package managers (apt, dnf, pacman, apk, freebsd, windows)
+  repositories/                 Repository detection (apt, dnf, pacman, apk, freebsd, windows)
   system/                       OS detection, system info, reboot status
   hardware/                     CPU, RAM, disk info
   network/                      Network interfaces, DNS, gateway

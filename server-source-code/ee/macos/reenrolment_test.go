@@ -1,9 +1,10 @@
-package handler
+package macos
 
 import (
 	"strings"
 	"testing"
 
+	"github.com/PatchMon/PatchMon/server-source-code/internal/handler"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 )
 
@@ -37,7 +38,7 @@ func TestCleanNoticeField(t *testing.T) {
 func TestBuildReenrolmentEvent(t *testing.T) {
 	host := &models.Host{ID: "h1", FriendlyName: "mac-mini"}
 
-	ev := buildReenrolmentEvent(host, reenrolmentNotice{
+	ev := buildReenrolmentEvent(host, handler.MacOSReenrolmentNotice{
 		NewServerURL: "https://admin:pw@other.example.com/path?token=abc",
 		MacOSUser:    "alice\n",
 		AgentVersion: "2.2.0",
@@ -58,7 +59,7 @@ func TestBuildReenrolmentEvent(t *testing.T) {
 		}
 	}
 
-	same := buildReenrolmentEvent(host, reenrolmentNotice{NewServerURL: "nonsense", SameServer: true}, "")
+	same := buildReenrolmentEvent(host, handler.MacOSReenrolmentNotice{NewServerURL: "nonsense", SameServer: true}, "")
 	if same.Severity != "informational" {
 		t.Errorf("same-server severity = %q", same.Severity)
 	}
@@ -78,7 +79,7 @@ func TestReenrolmentUsernameAllowList(t *testing.T) {
 		"unknown":               "unknown",
 		strings.Repeat("a", 65): strings.Repeat("a", 64),
 	} {
-		ev := buildReenrolmentEvent(host, reenrolmentNotice{MacOSUser: in}, "")
+		ev := buildReenrolmentEvent(host, handler.MacOSReenrolmentNotice{MacOSUser: in}, "")
 		if got := ev.Metadata["macos_user"]; got != want {
 			t.Errorf("macos_user(%q) = %q, want %q", in, got, want)
 		}
@@ -104,7 +105,7 @@ func TestReenrolmentRedactsSiblingContext(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			ev := buildReenrolmentEvent(host, reenrolmentNotice{NewServerURL: tt.url, MacOSUser: "alice"}, tt.requestHost)
+			ev := buildReenrolmentEvent(host, handler.MacOSReenrolmentNotice{NewServerURL: tt.url, MacOSUser: "alice"}, tt.requestHost)
 			if ev.Message != tt.wantMsg {
 				t.Errorf("message = %q, want %q", ev.Message, tt.wantMsg)
 			}

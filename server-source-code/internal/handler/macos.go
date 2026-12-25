@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/notifications"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/util"
 )
@@ -32,6 +33,8 @@ type MacOSHooks struct {
 	ServePkg       func(w http.ResponseWriter, r *http.Request, binDir string)
 	EnrollmentCode func(w http.ResponseWriter, r *http.Request, d MacOSDeps)
 	Profile        func(w http.ResponseWriter, r *http.Request, d MacOSDeps)
+	// ReenrolmentEvent builds the notification for a re-enrolment; requestHost is the host the agent called.
+	ReenrolmentEvent func(host *models.Host, n MacOSReenrolmentNotice, requestHost string) notifications.Event
 }
 
 var macOS MacOSHooks

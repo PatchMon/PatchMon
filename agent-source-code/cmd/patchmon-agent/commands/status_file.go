@@ -12,11 +12,11 @@ import (
 	"time"
 
 	"patchmon-agent/ee/macos"
+	"patchmon-agent/ee/macpackages"
 	"patchmon-agent/ee/mscp"
 	"patchmon-agent/internal/config"
 	"patchmon-agent/internal/integrations/docker"
 	"patchmon-agent/internal/logutil"
-	"patchmon-agent/internal/packages"
 	"patchmon-agent/internal/pkgversion"
 	"patchmon-agent/pkg/models"
 )
@@ -105,7 +105,7 @@ func complianceStatus(sum mscp.Summary, ok bool) statusCompliance {
 
 func statusCountAppStore(pkgs []models.Package) (apps, outdated int) {
 	for _, p := range pkgs {
-		if p.Category != packages.MacOSCategoryAppStore {
+		if p.Category != macpackages.MacOSCategoryAppStore {
 			continue
 		}
 		apps++

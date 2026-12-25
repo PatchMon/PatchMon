@@ -11,42 +11,16 @@ import (
 	"patchmon-agent/pkg/models"
 )
 
-func mscpScannerDetails(s *mscp.Scanner) *models.ComplianceScannerDetails {
-	osInfo := s.OSInfo()
-	return &models.ComplianceScannerDetails{
-		MSCPAvailable:     s.IsAvailable(),
-		MSCPVersion:       s.Version(),
-		MSCPOS:            s.OSLabel(),
-		AvailableProfiles: s.Profiles(),
-		OSName:            osInfo.Name,
-		OSVersion:         osInfo.Version,
-		OSFamily:          osInfo.Family,
-	}
-}
-
-func mscpComponents(s *mscp.Scanner) (map[string]string, string, string) {
-	components := map[string]string{
-		"docker-bench": "unavailable",
-		"oscap-docker": "unavailable",
-	}
-	if s.IsAvailable() {
-		components["mscp"] = "ready"
-		return components, "ready", "Compliance tools ready"
-	}
-	components["mscp"] = "failed"
-	return components, "error", "NIST mSCP unavailable: " + s.UnavailableReason()
-}
-
 func reportMSCPIntegrationStatus(ctx context.Context, httpClient *client.Client) {
 	s := mscp.New(logger)
-	components, status, message := mscpComponents(s)
+	components, status, message := s.Components()
 	if err := httpClient.SendIntegrationSetupStatus(ctx, &models.IntegrationSetupStatus{
 		Integration: "compliance",
 		Enabled:     true,
 		Status:      status,
 		Message:     message,
 		Components:  components,
-		ScannerInfo: mscpScannerDetails(s),
+		ScannerInfo: s.Details(),
 	}); err != nil {
 		logger.WithError(err).Warn("Failed to report compliance status on startup")
 		return
@@ -81,8 +55,8 @@ func runInstallMSCP() error {
 	}
 
 	if enabled {
-		components, _, _ = mscpComponents(s)
-		scannerInfo = mscpScannerDetails(s)
+		components, _, _ = s.Components()
+		scannerInfo = s.Details()
 	}
 	payload := &models.IntegrationSetupStatus{
 		Integration:   "compliance",

@@ -15,7 +15,7 @@ import (
 
 	"patchmon-agent/ee/homebrew"
 	"patchmon-agent/ee/macos"
-	"patchmon-agent/internal/packages"
+	"patchmon-agent/ee/macpackages"
 )
 
 const (
@@ -146,7 +146,7 @@ func (st *darwinState) collectBrew(ctx context.Context, inv *Inventory) error {
 	if err != nil {
 		return err
 	}
-	brew, err := packages.ParseBrewInfo(out)
+	brew, err := macpackages.ParseBrewInfo(out)
 	if err != nil {
 		return err
 	}
@@ -159,7 +159,7 @@ func (st *darwinState) collectBrew(ctx context.Context, inv *Inventory) error {
 	for _, item := range brew.Sorted() {
 		p := Package{Name: brew.ReportName(item), Version: BrewVersion(item.Installed), Source: "homebrew"}
 		var cpes []string
-		if item.Kind == packages.BrewKindFormula {
+		if item.Kind == macpackages.BrewKindFormula {
 			cpes = FormulaCPEs(item.ShortName, item.Tap, p.Version)
 			st.formulaPkg[item.ShortName] = p.Name
 			if item.Outdated && !item.Pinned && item.Available != "" {

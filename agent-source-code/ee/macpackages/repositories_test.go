@@ -1,4 +1,4 @@
-package repositories
+package macpackages
 
 import (
 	"testing"
