@@ -1323,11 +1323,11 @@ Each alert names the CVE and the hosts it is open on (up to 20, then a count). A
 
 ### Terminal
 
-Browser-based SSH session to the host, proxied through the agent. No inbound port is needed on the host; the connection is routed over the existing agent WebSocket. Typical workflow:
+Browser-based SSH session to the host. **Direct** is the default: the PatchMon server connects to the host's SSH port. **Proxy via Agent** goes through the agent's existing connection, so the host needs no inbound port. Typical workflow:
 
-1. Open the **Terminal** tab.
-2. PatchMon fetches a short-lived SSH ticket and opens a WebSocket to the agent.
-3. The agent connects to localhost SSH (or the configured target) and relays the session.
+1. Open the **Terminal** tab and choose **Direct** or **Proxy via Agent**.
+2. PatchMon fetches a short-lived SSH ticket and opens the session.
+3. In Proxy mode, the agent connects to SSH on its own host and relays the session.
 4. AI-assisted analysis is available within the terminal UI.
 
 On a Mac the connection form shows a **Connecting to a Mac** panel: turn on Remote Login, enable the agent's SSH proxy, and sign in with your macOS user name. See [Web SSH Terminal](#web-ssh-terminal).
@@ -5525,6 +5525,8 @@ In Direct mode, the PatchMon server dials the host directly:
 ### Proxy mode
 
 Proxy mode routes the SSH session through the host's existing agent WebSocket, avoiding the need to expose an SSH port inbound to PatchMon.
+
+> **Note:** Proxy mode sends your password, or your private key and passphrase, to the PatchMon agent on the host to sign in. Use it only with hosts you trust, and prefer a key that you do not use anywhere else. The connection form shows the same notice when you choose **Proxy via Agent**. In Direct mode the PatchMon server signs in itself and does not send them to the agent.
 
 Flow:
 
