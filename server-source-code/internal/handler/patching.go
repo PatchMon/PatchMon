@@ -17,6 +17,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/hypervisor"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/notifications"
@@ -71,6 +72,7 @@ type PatchingHandler struct {
 	permissions *store.PermissionsStore
 	audit       *store.AuditLogsStore
 	policies    effectivePolicies
+	readiness   *GuestReadiness
 }
 
 type effectivePolicies interface {
@@ -608,6 +610,9 @@ func (h *PatchingHandler) ServePatchOutput(w http.ResponseWriter, r *http.Reques
 			if run.DryRun {
 				msgParts = append(msgParts, "Mode: Dry Run (no changes applied)")
 			}
+			if h.patchedWithoutSnapshot(r.Context(), run) {
+				msgParts = append(msgParts, "Patched without a snapshot")
+			}
 
 			meta := map[string]interface{}{
 				"host_id":    run.HostID,
@@ -636,6 +641,9 @@ func (h *PatchingHandler) ServePatchOutput(w http.ResponseWriter, r *http.Reques
 				Metadata:      meta,
 			})
 		}
+	}
+	if ended {
+		h.advanceRunSteps(r.Context(), hostFromRequest(r), run)
 	}
 	JSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
@@ -1003,6 +1011,11 @@ func (h *PatchingHandler) GetRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	resp["items"] = patchRunItemsToResponse(items)
+	if err := h.addRunSteps(r.Context(), run, resp); err != nil {
+		h.log.Error("patching: failed to load run steps", "patch_run_id", run.ID, "error", err)
+		JSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to load patch run"})
+		return
+	}
 	resp["approval"] = h.newApprovalView(r).forRun(r.Context(), run)
 	resp["last_activity_at"] = pgTimeToISO(run.UpdatedAt)
 	h.attachPackageIDs(r.Context(), []map[string]interface{}{resp})
@@ -1219,6 +1232,12 @@ func (h *PatchingHandler) ApproveRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	plan, e := h.snapshotPlan(r.Context(), hostFromRequest(r), valRun.HostID, false)
+	if e != nil {
+		writeRunRequestError(w, e)
+		return
+	}
+
 	// Create the new patch run ID and job ID up-front so the task can reference it.
 	newRunID := uuid.New().String()
 	jobID := "patch-run-" + newRunID
@@ -1257,6 +1276,7 @@ func (h *PatchingHandler) ApproveRun(w http.ResponseWriter, r *http.Request) {
 	approveOpts.BatchID = valRun.BatchID
 	approveOpts.RunOptions = valRun.RunOptions
 	approveOpts.PackageVersions = valRun.PackageVersions
+	approveOpts.Actions = plan.actions
 	switch {
 	case valRun.DispatchDeadline.Valid:
 		deadline := valRun.DispatchDeadline.Time
@@ -1358,13 +1378,15 @@ func (h *PatchingHandler) ApproveRun(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	JSON(w, http.StatusOK, map[string]interface{}{
+	resp := map[string]interface{}{
 		"message":           msg,
 		"patch_run_id":      newRunID,
 		"validation_run_id": validationID,
 		"run_at":            runAt.UTC().Format(time.RFC3339),
 		"four_eyes":         fourEyes,
-	})
+	}
+	h.addSnapshotWarning(r.Context(), resp, plan.reason)
+	JSON(w, http.StatusOK, resp)
 }
 
 // LegacyPatchPoliciesReadOnly answers every write to the legacy /patching/policies routes, which stay readable
@@ -1618,7 +1640,9 @@ func (h *PatchingHandler) Trigger(w http.ResponseWriter, r *http.Request) {
 		writeRunRequestError(w, e)
 		return
 	}
-	JSON(w, http.StatusOK, triggerResponse(out, body.DryRun))
+	resp := triggerResponse(out, body.DryRun)
+	h.addSnapshotWarning(r.Context(), resp, out.NotReady)
+	JSON(w, http.StatusOK, resp)
 }
 
 func triggerResponse(out *triggerOutcome, dryRun bool) map[string]interface{} {
@@ -1745,7 +1769,12 @@ func (h *PatchingHandler) TriggerBulk(w http.ResponseWriter, r *http.Request) {
 		perHost.HostID = id
 		out, e := h.createTriggeredRun(r, host, &perHost, &batchID, time.Duration((offset+len(created))*stagger)*time.Second)
 		if e != nil {
-			skipped = append(skipped, map[string]string{"host_id": id, "reason": runRequestErrorMessage(e)})
+			row := map[string]string{"host_id": id, "reason": runRequestErrorMessage(e)}
+			if e.notReady != nil {
+				row["code"], row["not_ready"] = hypervisor.SnapshotNotReady, e.notReady.Code
+				row["reason"] = e.notReady.Message(h.namesHosts(r.Context()))
+			}
+			skipped = append(skipped, row)
 			continue
 		}
 		row := map[string]interface{}{"host_id": id, "patch_run_id": out.PatchRunID, "status": out.Status, "run_at": out.RunAt.UTC().Format(time.RFC3339)}
@@ -1755,6 +1784,7 @@ func (h *PatchingHandler) TriggerBulk(w http.ResponseWriter, r *http.Request) {
 		if out.SelfApproved {
 			row["self_approved"] = true
 		}
+		h.addSnapshotWarning(r.Context(), row, out.NotReady)
 		created = append(created, row)
 	}
 	JSON(w, http.StatusOK, map[string]interface{}{
@@ -1853,6 +1883,8 @@ type triggerOutcome struct {
 	FourEyes string
 	// SelfApproved is set when approval was asked for but no one else could give it, so the requester approved it.
 	SelfApproved bool
+	// NotReady is why the run may patch without the snapshot its policy asks for.
+	NotReady *hypervisor.Reason
 }
 
 func serverRunError(msg string) *runRequestError {
@@ -2085,6 +2117,11 @@ func (h *PatchingHandler) createRun(ctx context.Context, host *models.Host, body
 			"patch_delay_type": "immediate",
 		})
 	}
+	plan, e := h.snapshotPlan(ctx, origin.contextHost, host.ID, body.DryRun)
+	if e != nil {
+		return nil, e
+	}
+	createOpts.Actions = plan.actions
 	if origin.review != nil {
 		if e := origin.review(runReview{host: host, body: body, pkgNames: pkgNames, opts: createOpts, policyID: policyID, policySnapshot: policySnapshot, policyErr: policyErr, scheduleErr: schedMeta.Err, approvalRequired: fourEyes != "", policyRunAt: policyRunAt}); e != nil {
 			return nil, e
@@ -2136,7 +2173,7 @@ func (h *PatchingHandler) createRun(ctx context.Context, host *models.Host, body
 		h.log.Error("patching: create run error", "error", err)
 		return nil, serverRunError("Failed to create patch run")
 	}
-	out := &triggerOutcome{PatchRunID: patchRunID, JobID: jobID, RunAt: runAt, Delayed: delay > 0, PendingApproval: body.PendingApproval, Status: status, FourEyes: fourEyes, SelfApproved: selfApproved}
+	out := &triggerOutcome{PatchRunID: patchRunID, JobID: jobID, RunAt: runAt, Delayed: delay > 0, PendingApproval: body.PendingApproval, Status: status, FourEyes: fourEyes, SelfApproved: selfApproved, NotReady: plan.reason}
 	if body.PendingApproval {
 		return out, nil
 	}

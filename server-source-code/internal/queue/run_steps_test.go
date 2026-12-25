@@ -1,0 +1,820 @@
+package queue
+
+import (
+	"context"
+	"encoding/json"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/PatchMon/PatchMon/server-source-code/internal/agentregistry"
+	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/hypervisor"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/notifications"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtest"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
+	"github.com/alicebob/miniredis/v2"
+	"github.com/google/uuid"
+	"github.com/gorilla/websocket"
+	"github.com/hibiken/asynq"
+)
+
+const (
+	blockAction    = `[{"phase":"pre","kind":"guest_snapshot","on_failure":"block","keep_days":3}]`
+	continueAction = `[{"phase":"pre","kind":"guest_snapshot","on_failure":"continue","keep_days":3}]`
+)
+
+type stepAgent struct {
+	id   string
+	msgs chan map[string]any
+	conn *websocket.Conn
+	stop func()
+}
+
+// stepLab is a node and a guest with fake agents on real connections, and a server that can be restarted.
+type stepLab struct {
+	t     *testing.T
+	ctx   context.Context
+	d     *database.DB
+	reg   *agentregistry.Registry
+	h     *RunStepsHandler
+	patch *RunPatchHandler
+	node  *stepAgent
+	guest *stepAgent
+	now   time.Time
+	queue *asynq.Client
+	tasks *asynq.Inspector
+	emit  *notifications.Emitter
+}
+
+func newStepLab(t *testing.T) *stepLab {
+	t.Helper()
+	d := pgtest.OpenEmpty(t)
+	l := &stepLab{t: t, d: d, ctx: hostctx.WithDB(context.Background(), d), now: time.Now().UTC().Truncate(time.Millisecond)}
+	l.reg = agentregistry.New()
+	mr := miniredis.RunT(t)
+	opt := asynq.RedisClientOpt{Addr: mr.Addr()}
+	l.queue, l.tasks = asynq.NewClient(opt), asynq.NewInspector(opt)
+	l.emit = notifications.NewEmitter(l.queue, nil, slog.New(slog.DiscardHandler))
+	t.Cleanup(func() { _ = l.queue.Close(); _ = l.tasks.Close() })
+	l.restart()
+	l.node, l.guest = l.host("pve1"), l.host("db-01")
+	l.connect(l.node, hypervisor.CapabilityGuestJobs)
+	l.connect(l.guest, hypervisor.CapabilityGuestProof)
+	l.exec(`UPDATE hosts SET machine_id = '5b0c0f5e-0d0b-4f0e-9a55-3f1f4c1f7f10' WHERE id = $1`, l.guest.id)
+	l.inventory(71)
+	l.exec(`UPDATE host_hypervisor_links SET trust = 'verified', verified_by = 'proof', verified_at = NOW() WHERE host_id = $1`, l.guest.id)
+	return l
+}
+
+// restart replaces every server object, as a new process would.
+func (l *stepLab) restart() {
+	l.patch = NewRunPatchHandler(l.reg, store.NewPatchRunsStore(&hostctx.DBResolver{Default: l.d}), nil, l.queue, slog.New(slog.DiscardHandler))
+	l.h = NewRunStepsHandler(l.d, nil, l.reg, l.patch, l.emit, slog.New(slog.DiscardHandler))
+	l.h.now = func() time.Time { return l.now }
+}
+
+func (l *stepLab) host(name string) *stepAgent {
+	l.t.Helper()
+	id := uuid.NewString()
+	if err := store.NewHostsStore(l.d).Create(l.ctx, &models.Host{ID: id, FriendlyName: name, OSType: "debian", OSVersion: "13", Status: "active", ApiID: id, ApiKey: id}); err != nil {
+		l.t.Fatal(err)
+	}
+	return &stepAgent{id: id, msgs: make(chan map[string]any, 100)}
+}
+
+func (l *stepLab) connect(a *stepAgent, caps ...string) {
+	l.t.Helper()
+	up := websocket.Upgrader{}
+	ready := make(chan *websocket.Conn, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, err := up.Upgrade(w, r, nil)
+		if err == nil {
+			ready <- c
+		}
+	}))
+	client, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+	if err != nil {
+		l.t.Fatal(err)
+	}
+	a.conn = <-ready
+	l.reg.Register(a.id, true, "", caps...)
+	l.reg.SetConnection(a.id, a.conn)
+	go func() {
+		for {
+			var m map[string]any
+			if client.ReadJSON(&m) != nil {
+				return
+			}
+			a.msgs <- m
+		}
+	}()
+	a.stop = func() {
+		l.reg.Unregister(a.id)
+		_ = client.Close()
+		_ = a.conn.Close()
+		srv.Close()
+	}
+	l.t.Cleanup(a.stop)
+}
+
+func (l *stepLab) exec(sql string, args ...any) {
+	l.t.Helper()
+	if _, err := l.d.Exec(l.ctx, sql, args...); err != nil {
+		l.t.Fatalf("%s: %v", sql, err)
+	}
+}
+
+func (l *stepLab) text(sql string, args ...any) string {
+	l.t.Helper()
+	var v *string
+	if err := l.d.RawQueryRow(l.ctx, sql, args...).Scan(&v); err != nil {
+		l.t.Fatalf("%s: %v", sql, err)
+	}
+	if v == nil {
+		return ""
+	}
+	return *v
+}
+
+func (l *stepLab) inventory(used float64) {
+	l.t.Helper()
+	limit := int32(85)
+	id := "5b0c0f5e-0d0b-4f0e-9a55-3f1f4c1f7f10"
+	inv := &hypervisor.Inventory{Platform: "testhv", PlatformName: "Test", Version: "1", IDLabel: "ID", ClusterKey: "id:1", NodeName: "pve1", InventoryAllowed: true,
+		Capabilities: hypervisor.Capabilities{List: true, Identify: true, Snapshot: true, Delete: true}, Snapshots: hypervisor.SnapshotSettings{Allowed: true, MaxUsedPercent: &limit},
+		Guests: []hypervisor.ReportedGuest{{ExternalID: "104", Kind: "vm", Name: "db-01", State: "running", HardwareUUID: &id, MACs: []string{"bc:24:11:aa:bb:cc"},
+			Snapshot: &hypervisor.GuestSnapshot{Supported: true, Storage: []hypervisor.Storage{{Name: "thin", Type: "lvmthin", UsedPercent: &used}}}}}}
+	if err := store.NewHypervisorsStore(l.d).SaveInventory(l.ctx, l.node.id, inv, l.now); err != nil {
+		l.t.Fatal(err)
+	}
+}
+
+// run creates a queued run and hands it to the dispatcher.
+func (l *stepLab) run(hostID, actions string) string {
+	l.t.Helper()
+	id := uuid.NewString()
+	var raw any
+	if actions != "" {
+		raw = actions
+	}
+	l.exec(`INSERT INTO patch_runs (id, host_id, job_id, patch_type, status, actions, created_at, updated_at) VALUES ($1, $2, $1, 'patch_all', 'queued', $3::jsonb, NOW(), NOW())`, id, hostID, raw)
+	l.dispatch(id, hostID)
+	return id
+}
+
+func (l *stepLab) dispatch(runID, hostID string) {
+	l.t.Helper()
+	payload, _ := json.Marshal(RunPatchPayload{HostID: hostID, ApiID: hostID, PatchRunID: runID, PatchType: "patch_all"})
+	if err := l.patch.ProcessTask(l.ctx, asynq.NewTask(TypeRunPatch, payload)); err != nil {
+		l.t.Fatal(err)
+	}
+}
+
+// tick moves time on, restarts the server and sweeps twice, so each step is also proved to be repeatable.
+func (l *stepLab) tick(after time.Duration) {
+	l.t.Helper()
+	l.now = l.now.Add(after)
+	for range 2 {
+		l.restart()
+		if err := l.h.Sweep(l.ctx, l.d, ""); err != nil {
+			l.t.Fatal(err)
+		}
+	}
+}
+
+func (a *stepAgent) next() map[string]any {
+	select {
+	case m := <-a.msgs:
+		return m
+	case <-time.After(200 * time.Millisecond):
+		return nil
+	}
+}
+
+func (l *stepLab) job(op string) map[string]any {
+	l.t.Helper()
+	m := l.node.next()
+	if m == nil || m["op"] != op {
+		l.t.Fatalf("node got %v, want %s", m, op)
+	}
+	if extra := l.node.next(); extra != nil {
+		l.t.Fatalf("node also got %v", extra)
+	}
+	return m
+}
+
+func (l *stepLab) quiet() {
+	l.t.Helper()
+	if m := l.node.next(); m != nil {
+		l.t.Fatalf("node got %v, want nothing", m)
+	}
+	l.noPatch()
+}
+
+func (l *stepLab) noPatch() {
+	l.t.Helper()
+	for m := l.guest.next(); m != nil; m = l.guest.next() {
+		if m["type"] == "run_patch" {
+			l.t.Fatal("the guest was told to patch")
+		}
+	}
+}
+
+func (l *stepLab) answer(job map[string]any, status string, result map[string]any, code string) error {
+	l.t.Helper()
+	raw, _ := json.Marshal(result)
+	r := store.GuestJobResult{Status: status, Result: raw}
+	if code != "" {
+		r.Code = &code
+	}
+	_, err := store.NewGuestSnapshotsStore(l.d).Finish(l.ctx, job["job_id"].(string), l.node.id, r, l.now)
+	return err
+}
+
+func (l *stepLab) ok(job map[string]any, result map[string]any) {
+	l.t.Helper()
+	if err := l.answer(job, "succeeded", result, ""); err != nil {
+		l.t.Fatal(err)
+	}
+	if err := l.answer(job, "succeeded", result, ""); err != store.ErrJobNotActive {
+		l.t.Fatalf("a repeated result: %v", err)
+	}
+}
+
+func (l *stepLab) prove() {
+	l.t.Helper()
+	l.tick(0)
+	p := l.guest.next()
+	if p == nil || p["type"] != "guest_proof" {
+		l.t.Fatalf("guest got %v, want a proof", p)
+	}
+	l.ok(l.job("read_proof"), map[string]any{"proof": p["proof"]})
+}
+
+func (l *stepLab) toCreate() map[string]any {
+	l.t.Helper()
+	l.prove()
+	l.tick(time.Second)
+	l.ok(l.job("check"), map[string]any{"ready": true})
+	l.tick(time.Second)
+	return l.job("snapshot_create")
+}
+
+func (l *stepLab) created(job map[string]any) {
+	l.t.Helper()
+	name := job["snapshot"].(map[string]any)["name"]
+	l.ok(job, map[string]any{"ref": name, "taken_at": l.now.Format(time.RFC3339), "frozen": true})
+}
+
+func (l *stepLab) patched(runID string) {
+	l.t.Helper()
+	m := l.guest.next()
+	for m != nil && m["type"] == "guest_proof" {
+		m = l.guest.next()
+	}
+	if m == nil || m["type"] != "run_patch" || m["patch_run_id"] != runID {
+		l.t.Fatalf("guest got %v, want run_patch", m)
+	}
+	if extra := l.guest.next(); extra != nil {
+		l.t.Fatalf("the guest was told twice: %v", extra)
+	}
+}
+
+func (l *stepLab) want(runID, status, phase, steps, snapshot string) {
+	l.t.Helper()
+	got := l.text(`SELECT status || ' ' || COALESCE(phase, '-') || ' ' || (SELECT string_agg(st.status, ',' ORDER BY ordinal) FROM patch_run_steps st WHERE st.patch_run_id = pr.id)
+		FROM patch_runs pr WHERE id = $1`, runID)
+	if want := status + " " + phase + " " + steps; got != want {
+		l.t.Errorf("run is %q (%s), want %q", got, l.text(`SELECT error_message FROM patch_runs WHERE id = $1`, runID), want)
+	}
+	if s := l.text(`SELECT COALESCE((SELECT state FROM guest_snapshots WHERE run_id = $1), '-')`, runID); s != snapshot {
+		l.t.Errorf("snapshot is %s, want %s", s, snapshot)
+	}
+}
+
+// finish ends the run as the agent would and sends the report after it.
+func (l *stepLab) finish(runID, status string) {
+	l.t.Helper()
+	at := l.now
+	l.exec(`UPDATE patch_runs SET status = $2, started_at = $3, completed_at = $3 WHERE id = $1`, runID, status, at)
+	l.exec(`UPDATE hosts SET last_full_report_at = $2 WHERE id = $1`, l.guest.id, at.Add(time.Second))
+	l.now = l.now.Add(2 * time.Second)
+}
+
+func TestRunStepsHappyPath(t *testing.T) {
+	l := newStepLab(t)
+	id := l.run(l.guest.id, blockAction)
+	l.noPatch()
+	job := l.toCreate()
+	if job["guest"].(map[string]any)["external_id"] != "104" || job["timeout_seconds"] != 600.0 || !strings.HasPrefix(job["snapshot"].(map[string]any)["name"].(string), "patchmon-") {
+		t.Errorf("job = %v", job)
+	}
+	l.quiet()
+	l.want(id, "running", "pre", "succeeded,running,pending", "creating")
+	l.created(job)
+	l.tick(time.Second)
+	l.patched(id)
+	l.want(id, "running", "patch", "succeeded,succeeded,pending", "present")
+	l.tick(5 * time.Minute)
+	l.quiet()
+	l.finish(id, "completed")
+	l.tick(time.Second)
+	l.want(id, "completed", "post", "succeeded,succeeded,succeeded", "present")
+	if h := l.text(`SELECT healthy::text FROM guest_snapshots`); h != "true" {
+		t.Errorf("healthy = %q", h)
+	}
+	l.quiet()
+	l.inventoryLater(3*24*time.Hour + time.Minute)
+	del := l.job("snapshot_delete")
+	if s := del["snapshot"].(map[string]any); s["ref"] != s["name"] || s["taken_at"] == nil || s["run_id"] != id {
+		t.Errorf("delete job = %v", s)
+	}
+	l.ok(del, map[string]any{"deleted": true})
+	l.tick(time.Minute)
+	l.want(id, "completed", "post", "succeeded,succeeded,succeeded", "deleted")
+	l.quiet()
+	for event, want := range map[string]string{store.AuditGuestSnapshotCreated: "1", store.AuditGuestSnapshotDeleted: "1", store.AuditPatchedWithoutSnapshot: "0"} {
+		if n := l.text(`SELECT count(*)::text FROM audit_logs WHERE event = $1`, event); n != want {
+			t.Errorf("%s audited %s times, want %s", event, n, want)
+		}
+	}
+}
+
+func (l *stepLab) inventoryLater(after time.Duration) {
+	l.t.Helper()
+	l.now = l.now.Add(after)
+	l.inventory(71)
+	l.tick(0)
+}
+
+func TestRunStepsRunWithoutActionsIsUnchanged(t *testing.T) {
+	l := newStepLab(t)
+	id := l.run(l.guest.id, "")
+	l.patched(id)
+	if got := l.text(`SELECT status || COALESCE(phase, '-') || (SELECT count(*) FROM patch_run_steps) FROM patch_runs WHERE id = $1`, id); got != "running-0" {
+		t.Errorf("run = %q", got)
+	}
+	l.tick(time.Minute)
+	l.quiet()
+	n, err := store.NewPatchRunsStore(l.d).MarkRunsAgentDisconnected(l.ctx, l.guest.id, "gone")
+	if err != nil || n != 1 {
+		t.Errorf("disconnect ended %d runs (%v)", n, err)
+	}
+	stale := l.run(l.guest.id, "")
+	l.exec(`UPDATE patch_runs SET updated_at = NOW() - INTERVAL '2 hours' WHERE id = $1`, stale)
+	l.sweepStalled()
+	if s := l.text(`SELECT status FROM patch_runs WHERE id = $1`, stale); s != "timed_out" {
+		t.Errorf("stalled run is %s", s)
+	}
+}
+
+func (l *stepLab) sweepStalled() {
+	l.t.Helper()
+	h := NewPatchRunCleanupHandler(l.d, nil, slog.New(slog.DiscardHandler), func() int { return 30 })
+	if err := h.cleanupDB(l.ctx, l.d, 30, ""); err != nil {
+		l.t.Fatal(err)
+	}
+}
+
+func TestRunStepsSweepsLeavePreAlone(t *testing.T) {
+	l := newStepLab(t)
+	id := l.run(l.guest.id, blockAction)
+	l.toCreate()
+	l.exec(`UPDATE patch_runs SET updated_at = NOW() - INTERVAL '2 hours' WHERE id = $1`, id)
+	l.sweepStalled()
+	if n, err := store.NewPatchRunsStore(l.d).MarkRunsAgentDisconnected(l.ctx, l.guest.id, "gone"); err != nil || n != 0 {
+		t.Errorf("disconnect ended %d runs (%v)", n, err)
+	}
+	runs := store.NewPatchRunsStore(l.d)
+	for _, stage := range []string{"started", "completed", "failed", "cancelled"} {
+		if _, err := runs.UpdateOutput(l.ctx, id, "debian", stage, "x", "x"); err != nil {
+			t.Fatal(err)
+		}
+		l.want(id, "running", "pre", "succeeded,running,pending", "creating")
+	}
+}
+
+func TestRunStepsLostCreateResult(t *testing.T) {
+	for _, action := range []string{blockAction, continueAction} {
+		for _, state := range []string{"ready", "absent", "failed"} {
+			t.Run(strings.Split(action, `"`)[11]+" "+state, func(t *testing.T) {
+				l := newStepLab(t)
+				id := l.run(l.guest.id, action)
+				create := l.toCreate()
+				l.tick(10 * time.Minute)
+				l.quiet()
+				l.tick(2 * time.Minute)
+				status := l.job("snapshot_status")
+				if err := l.answer(create, "succeeded", map[string]any{"ref": "x", "taken_at": l.now}, ""); err != store.ErrJobNotActive {
+					t.Errorf("late result: %v", err)
+				}
+				l.ok(status, map[string]any{"state": "creating"})
+				l.quiet()
+				l.tick(2 * time.Minute)
+				l.ok(l.job("snapshot_status"), map[string]any{"state": state, "taken_at": l.now})
+				l.tick(time.Second)
+				switch {
+				case state == "ready":
+					l.patched(id)
+					l.want(id, "running", "patch", "succeeded,succeeded,pending", "present")
+				case action == blockAction:
+					l.noPatch()
+					l.want(id, "failed", "pre", "succeeded,failed,skipped", "failed")
+				default:
+					l.patched(id)
+					l.want(id, "running", "patch", "succeeded,warned,pending", "failed")
+					if n := l.text(`SELECT count(*)::text FROM audit_logs WHERE event = $1`, store.AuditPatchedWithoutSnapshot); n != "1" {
+						t.Errorf("patched without a snapshot audited %s times", n)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestRunStepsNeverPatchWhileUnknown(t *testing.T) {
+	l := newStepLab(t)
+	id := l.run(l.guest.id, continueAction)
+	l.toCreate()
+	l.tick(12 * time.Minute)
+	for range 40 {
+		if m := l.node.next(); m != nil && m["op"] != "snapshot_status" {
+			t.Fatalf("node got %v", m)
+		}
+		l.noPatch()
+		l.now = l.now.Add(2 * time.Minute)
+		l.inventory(71)
+		l.tick(0)
+	}
+	l.want(id, "failed", "pre", "succeeded,failed,skipped", "creating")
+	for m := l.node.next(); m != nil; m = l.node.next() {
+	}
+	l.tick(2 * time.Minute)
+	l.tick(2 * time.Minute)
+	l.ok(l.job("snapshot_status"), map[string]any{"state": "ready", "taken_at": l.now})
+	l.tick(time.Second)
+	l.ok(l.job("snapshot_delete"), map[string]any{"deleted": true})
+	l.want(id, "failed", "pre", "succeeded,failed,skipped", "deleted")
+}
+
+func TestRunStepsRefusals(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		drive func(l *stepLab)
+		code  string
+	}{
+		{"wrong proof", func(l *stepLab) {
+			l.tick(0)
+			if err := l.answer(l.job("read_proof"), "succeeded", map[string]any{"proof": strings.Repeat("0", 64)}, ""); err != nil {
+				l.t.Fatal(err)
+			}
+		}, hypervisor.ProofFailed},
+		{"no proof in time", func(l *stepLab) { l.tick(0); l.job("read_proof"); l.tick(2 * time.Minute) }, hypervisor.ProofFailed},
+		{"guest agent offline", func(l *stepLab) { l.guest.stop(); l.tick(0); l.tick(2 * time.Minute) }, hypervisor.GuestOffline},
+		{"identity changed", func(l *stepLab) {
+			l.tick(0)
+			if err := l.answer(l.job("read_proof"), "failed", nil, hypervisor.IdentityChanged); err != nil {
+				l.t.Fatal(err)
+			}
+		}, hypervisor.LinkChanged},
+		{"locked", func(l *stepLab) {
+			l.prove()
+			l.tick(0)
+			l.ok(l.job("check"), map[string]any{"ready": false, "code": "guest_locked"})
+		}, hypervisor.GuestLocked},
+		{"storage filled before create", func(l *stepLab) {
+			if err := l.answer(l.toCreate(), "failed", nil, hypervisor.StorageTooFull); err != nil {
+				l.t.Fatal(err)
+			}
+		}, hypervisor.StorageTooFull},
+	} {
+		for _, action := range []string{blockAction, continueAction} {
+			t.Run(tc.name+" "+strings.Split(action, `"`)[11], func(t *testing.T) {
+				l := newStepLab(t)
+				id := l.run(l.guest.id, action)
+				tc.drive(l)
+				l.tick(time.Second)
+				code := l.text(`SELECT code FROM patch_run_steps WHERE patch_run_id = $1 AND status IN ('failed', 'warned') ORDER BY ordinal LIMIT 1`, id)
+				if code != tc.code {
+					t.Errorf("code %q, want %q", code, tc.code)
+				}
+				status := l.text(`SELECT status || ' ' || phase FROM patch_runs WHERE id = $1`, id)
+				switch {
+				case action == blockAction:
+					l.noPatch()
+					if status != "failed pre" {
+						t.Errorf("run is %q", status)
+					}
+				case tc.code == hypervisor.GuestOffline:
+					l.tick(16 * time.Minute)
+					if s := l.text(`SELECT status || ' ' || phase FROM patch_runs WHERE id = $1`, id); s != "failed pre" {
+						t.Errorf("run is %q with the guest offline", s)
+					}
+				default:
+					l.patched(id)
+				}
+				if tc.code == hypervisor.LinkChanged {
+					if s := l.text(`SELECT trust || ' ' || problem FROM host_hypervisor_links WHERE host_id = $1`, l.guest.id); s != "linked changed" {
+						t.Errorf("link is %q", s)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestRunStepsNotReadyAtStart(t *testing.T) {
+	l := newStepLab(t)
+	l.inventory(91)
+	id := l.run(l.guest.id, blockAction)
+	l.tick(0)
+	l.quiet()
+	l.want(id, "failed", "pre", "failed,skipped,skipped", "-")
+	if m := l.text(`SELECT error_message FROM patch_runs WHERE id = $1`, id); m != "The storage for db-01 is 91% full. The limit on pve1 is 85%." {
+		t.Errorf("error = %q", m)
+	}
+}
+
+func TestRunStepsStopAndWindow(t *testing.T) {
+	for name, stop := range map[string]func(l *stepLab, id string){
+		"stop": func(l *stepLab, id string) {
+			if n, err := store.NewPatchRunsStore(l.d).Cancel(l.ctx, id, "Cancelled by user"); err != nil || n != 1 {
+				l.t.Fatalf("cancel: %d %v", n, err)
+			}
+		},
+		"window": func(l *stepLab, id string) {
+			l.exec(`UPDATE patch_runs SET dispatch_deadline = $2 WHERE id = $1`, id, l.now.Add(-time.Second))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			l := newStepLab(t)
+			id := l.run(l.guest.id, blockAction)
+			job := l.toCreate()
+			stop(l, id)
+			l.tick(time.Second)
+			l.quiet()
+			if s := l.text(`SELECT status FROM patch_runs WHERE id = $1`, id); s != map[string]string{"stop": "cancelled", "window": "timed_out"}[name] {
+				t.Errorf("run is %s", s)
+			}
+			l.created(job)
+			l.tick(time.Second)
+			l.noPatch()
+			l.ok(l.job("snapshot_delete"), map[string]any{"deleted": true})
+			if s := l.text(`SELECT state FROM guest_snapshots`); s != "deleted" {
+				t.Errorf("snapshot is %s", s)
+			}
+		})
+	}
+}
+
+func TestRunStepsSecondRun(t *testing.T) {
+	for _, first := range []string{"completed", "failed"} {
+		t.Run(first, func(t *testing.T) {
+			l := newStepLab(t)
+			a := l.run(l.guest.id, blockAction)
+			l.created(l.toCreate())
+			l.tick(time.Second)
+			l.patched(a)
+			l.finish(a, first)
+			l.tick(time.Second)
+			if h := l.text(`SELECT healthy::text || ' ' || (delete_after > $1::timestamptz + INTERVAL '6 days')::text FROM guest_snapshots`, l.now); h != map[string]string{"completed": "true false", "failed": "false true"}[first] {
+				t.Errorf("healthy and kept = %q", h)
+			}
+			b := l.run(l.guest.id, blockAction)
+			l.prove()
+			l.tick(time.Second)
+			l.ok(l.job("check"), map[string]any{"ready": true})
+			l.tick(time.Second)
+			if first == "completed" {
+				l.noPatch()
+				l.ok(l.job("snapshot_delete"), map[string]any{"deleted": true})
+				l.tick(time.Second)
+				l.created(l.job("snapshot_create"))
+				l.tick(time.Second)
+			}
+			l.patched(b)
+			if n := l.text(`SELECT count(*)::text FROM guest_snapshots WHERE state = 'present'`); n != "1" {
+				t.Errorf("%s snapshots present", n)
+			}
+		})
+	}
+}
+
+func TestRunStepsDeleteRetriesThenWarns(t *testing.T) {
+	l := newStepLab(t)
+	id := l.run(l.guest.id, blockAction)
+	l.created(l.toCreate())
+	l.tick(time.Second)
+	l.patched(id)
+	l.finish(id, "completed")
+	l.tick(time.Second)
+	l.inventoryLater(3*24*time.Hour + time.Minute)
+	for _, wait := range []time.Duration{5 * time.Minute, 15 * time.Minute, time.Hour, 6 * time.Hour} {
+		if err := l.answer(l.job("snapshot_delete"), "failed", nil, hypervisor.NotOurSnapshot); err != nil {
+			t.Fatal(err)
+		}
+		l.tick(wait - time.Minute)
+		l.quiet()
+		l.tick(2 * time.Minute)
+	}
+	l.job("snapshot_delete")
+	if o, err := store.NewGuestSnapshotsStore(l.d).OverdueSnapshots(l.ctx, l.now); err != nil || len(o) != 0 {
+		t.Errorf("%d overdue early (%v)", len(o), err)
+	}
+	if o, err := store.NewGuestSnapshotsStore(l.d).OverdueSnapshots(l.ctx, l.now.Add(24*time.Hour)); err != nil || len(o) != 1 {
+		t.Errorf("%d overdue after a day (%v)", len(o), err)
+	}
+}
+
+func TestRunStepsHealthWaits(t *testing.T) {
+	l := newStepLab(t)
+	id := l.run(l.guest.id, blockAction)
+	l.exec(`UPDATE patch_runs SET reboot_policy = 'always' WHERE id = $1`, id)
+	l.created(l.toCreate())
+	l.tick(time.Second)
+	l.patched(id)
+	l.finish(id, "completed")
+	l.exec(`INSERT INTO host_reboots (id, host_id, status, source, patch_run_id) VALUES ('r', $1, 'rebooting', 'patch_run', $2)`, l.guest.id, id)
+	l.tick(40 * time.Minute)
+	l.want(id, "completed", "post", "succeeded,succeeded,running", "present")
+	l.exec(`UPDATE host_reboots SET status = 'completed', completed_at = $1 WHERE id = 'r'`, l.now)
+	l.tick(time.Second)
+	l.want(id, "completed", "post", "succeeded,succeeded,succeeded", "present")
+}
+
+func TestRunStepsNodeAndGuestTakeTurns(t *testing.T) {
+	l := newStepLab(t)
+	id := l.run(l.guest.id, blockAction)
+	node := l.run(l.node.id, "")
+	if s := l.text(`SELECT status FROM patch_runs WHERE id = $1`, node); s != "queued" {
+		t.Errorf("the node's run is %s while its guest is being patched", s)
+	}
+	if n, err := store.NewPatchRunsStore(l.d).Cancel(l.ctx, id, "x"); err != nil || n != 1 {
+		t.Fatal(n, err)
+	}
+	l.dispatch(node, l.node.id)
+	if s := l.text(`SELECT status FROM patch_runs WHERE id = $1`, node); s != "running" {
+		t.Errorf("the node's run is %s", s)
+	}
+	again := l.run(l.guest.id, blockAction)
+	if s := l.text(`SELECT status || COALESCE(phase, '-') FROM patch_runs WHERE id = $1`, again); s != "queued-" {
+		t.Errorf("the guest's run is %s while its node is being patched", s)
+	}
+	l.exec(`UPDATE patch_runs SET status = 'cancelled' WHERE id = $1`, again)
+	plain := l.run(l.guest.id, "")
+	if s := l.text(`SELECT status FROM patch_runs WHERE id = $1`, plain); s != "running" {
+		t.Errorf("a guest's run without actions is %s", s)
+	}
+}
+
+func TestRunStepsNodeRestartResends(t *testing.T) {
+	l := newStepLab(t)
+	id := l.run(l.guest.id, blockAction)
+	l.node.stop()
+	l.tick(0)
+	if s := l.text(`SELECT code FROM patch_run_steps WHERE patch_run_id = $1 AND ordinal = 1`, id); s != hypervisor.NodeOffline {
+		t.Errorf("code = %q", s)
+	}
+
+	l = newStepLab(t)
+	id = l.run(l.guest.id, continueAction)
+	l.prove()
+	l.tick(0)
+	l.ok(l.job("check"), map[string]any{"ready": true})
+	l.node.stop()
+	l.tick(time.Second)
+	l.noPatch()
+	l.want(id, "running", "pre", "succeeded,running,pending", "creating")
+	l.connect(l.node, hypervisor.CapabilityGuestJobs)
+	l.tick(time.Minute)
+	l.created(l.job("snapshot_create"))
+	l.tick(time.Second)
+	l.patched(id)
+}
+
+func TestRunStepsAgentComesBackAfterADisconnect(t *testing.T) {
+	l := newStepLab(t)
+	id := l.run(l.guest.id, blockAction)
+	l.created(l.toCreate())
+	l.tick(time.Second)
+	l.patched(id)
+	runs := store.NewPatchRunsStore(l.d)
+	if n, err := runs.MarkRunsAgentDisconnected(l.ctx, l.guest.id, "gone"); err != nil || n != 1 {
+		t.Fatal(n, err)
+	}
+	l.tick(time.Second)
+	l.want(id, "agent_disconnected", "post", "succeeded,succeeded,running", "present")
+	if _, err := runs.UpdateOutput(l.ctx, id, "debian", "started", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	l.tick(time.Minute)
+	l.want(id, "running", "post", "succeeded,succeeded,running", "present")
+	l.finish(id, "completed")
+	l.tick(time.Second)
+	l.want(id, "completed", "post", "succeeded,succeeded,succeeded", "present")
+}
+
+func TestRunStepsUnhealthyAfterSilence(t *testing.T) {
+	l := newStepLab(t)
+	id := l.run(l.guest.id, blockAction)
+	l.created(l.toCreate())
+	l.tick(time.Second)
+	l.patched(id)
+	l.exec(`UPDATE patch_runs SET status = 'completed', completed_at = $2 WHERE id = $1`, id, l.now)
+	l.tick(29 * time.Minute)
+	l.want(id, "completed", "post", "succeeded,succeeded,running", "present")
+	l.tick(2 * time.Minute)
+	l.want(id, "completed", "post", "succeeded,succeeded,failed", "present")
+	if h := l.text(`SELECT healthy::text || (delete_after > $1::timestamptz + INTERVAL '6 days')::text FROM guest_snapshots`, l.now); h != "falsetrue" {
+		t.Errorf("healthy and kept = %q", h)
+	}
+}
+
+// sent counts the notifications of one type that were queued for delivery.
+func (l *stepLab) sent(event string) (n int) {
+	l.t.Helper()
+	queues, err := l.tasks.Queues()
+	if err != nil {
+		l.t.Fatal(err)
+	}
+	for _, q := range queues {
+		tasks, err := l.tasks.ListPendingTasks(q)
+		if err != nil {
+			l.t.Fatal(err)
+		}
+		for _, task := range tasks {
+			if task.Type == notifications.TypeNotificationDeliver && strings.Contains(string(task.Payload), `"`+event+`"`) {
+				n++
+			}
+		}
+	}
+	return n
+}
+
+func TestRunStepsAlerts(t *testing.T) {
+	l := newStepLab(t)
+	l.exec(`DELETE FROM notification_routes`)
+	l.exec(`INSERT INTO notification_destinations (id, channel_type, display_name) VALUES ('d', 'webhook', 'test')`)
+	l.exec(`INSERT INTO notification_routes (destination_id, event_types) VALUES ('d', '["guest_snapshot_overdue", "guest_storage_high", "patch_run_failed"]')`)
+	id := l.run(l.guest.id, blockAction)
+	l.created(l.toCreate())
+	l.tick(time.Second)
+	l.patched(id)
+	l.finish(id, "completed")
+	l.inventory(89)
+	l.tick(time.Second)
+	if n := l.sent("guest_storage_high"); n != 0 {
+		t.Errorf("%d storage alerts at 89%%", n)
+	}
+	l.inventory(90)
+	l.tick(time.Second)
+	l.tick(time.Minute)
+	if n := l.sent("guest_storage_high"); n != 1 {
+		t.Errorf("%d storage alerts at 90%%, want 1", n)
+	}
+	l.exec(`INSERT INTO alerts (id, type, severity, title, message, metadata, is_active, created_at, updated_at)
+		VALUES ('a', 'guest_storage_high', 'warning', 't', 'm', $1::jsonb, true, NOW(), NOW())`, `{"alert_key":"`+l.node.id+`/thin"}`)
+	open := func() string { return l.text(`SELECT is_active::text FROM alerts WHERE id = 'a'`) }
+	l.inventory(88)
+	l.tick(time.Second)
+	if open() != "true" {
+		t.Error("the storage alert cleared at 88%")
+	}
+	l.inventory(87)
+	l.tick(time.Second)
+	if open() != "false" {
+		t.Error("the storage alert is still open at 87%")
+	}
+	l.node.stop()
+	l.tick(4*24*time.Hour + time.Hour)
+	l.tick(time.Minute)
+	if n := l.sent("guest_snapshot_overdue"); n != 1 {
+		t.Errorf("%d overdue alerts, want 1", n)
+	}
+}
+
+func TestRunStepsStayInTheirContext(t *testing.T) {
+	l := newStepLab(t)
+	setMultiContext(t, true)
+	l.reg.Register(l.node.id, true, "other.example.com", hypervisor.CapabilityGuestJobs)
+	in := l.h.agentsIn("mine.example.com")
+	if in.Online(l.node.id) || in.HasCapability(l.node.id, hypervisor.CapabilityGuestJobs) {
+		t.Error("a node connected to another context counts as online")
+	}
+	id := uuid.NewString()
+	l.exec(`INSERT INTO patch_runs (id, host_id, job_id, patch_type, status, actions, phase, created_at, updated_at) VALUES ($1, $2, $1, 'patch_all', 'running', $3::jsonb, 'pre', NOW(), NOW())`, id, l.guest.id, blockAction)
+	l.exec(`INSERT INTO patch_run_steps (id, patch_run_id, ordinal, kind) VALUES ('1', $1, 1, 'guest_check'), ('2', $1, 2, 'guest_snapshot'), ('3', $1, 3, 'health_check')`, id)
+	if err := l.h.Sweep(l.ctx, l.d, "mine.example.com"); err != nil {
+		t.Fatal(err)
+	}
+	l.quiet()
+	if c := l.text(`SELECT code FROM patch_run_steps WHERE id = '1'`); c != hypervisor.NodeOffline {
+		t.Errorf("code = %q", c)
+	}
+}

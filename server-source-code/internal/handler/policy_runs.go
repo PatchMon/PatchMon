@@ -88,6 +88,8 @@ func (h *PatchingHandler) CreatePolicyRun(ctx context.Context, run policysched.R
 			deadline: dispatchDeadline(run), runOptions: runOptions, packageVersions: versions}})
 	if e != nil {
 		switch {
+		case e.notReady != nil:
+			return "", &policysched.NotReadyError{Code: e.notReady.Code, Reason: e.notReady.Message(true), Waits: e.notReady.Waits()}
 		case e.Status == http.StatusConflict && e.Body["code"] == policyClaimLostCode:
 			return "", policysched.ErrClaimLost
 		case e.Status == http.StatusConflict:

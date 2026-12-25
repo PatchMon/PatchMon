@@ -452,6 +452,7 @@ func (h *PatchingHandler) RetryRun(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	resp := triggerResponse(out, false)
+	h.addSnapshotWarning(r.Context(), resp, out.NotReady)
 	resp["retry_of"] = id
 	JSON(w, http.StatusOK, resp)
 }

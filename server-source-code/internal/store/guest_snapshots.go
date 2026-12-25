@@ -1,0 +1,794 @@
+package store
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"slices"
+	"time"
+
+	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/hypervisor"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtime"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgtype"
+)
+
+// Audit events for guest links and snapshots.
+const (
+	AuditHypervisorLinkVerified    = "hypervisor_link_verified"
+	AuditGuestSnapshotCreated      = "guest_snapshot_created"
+	AuditGuestSnapshotFailed       = "guest_snapshot_failed"
+	AuditGuestSnapshotDeleted      = "guest_snapshot_deleted"
+	AuditPatchedWithoutSnapshot    = "patched_without_snapshot"
+	AuditPolicySavedHostsNotReady  = "policy_saved_hosts_not_ready"
+	guestJobSlack                  = time.Minute
+	guestJobQueueWait              = 2 * time.Hour
+	snapshotAskEvery               = time.Minute
+	unhealthySnapshotKeep          = 7 * 24 * time.Hour
+	maxGuestJobError               = 2000
+	guestJobKeep                   = 30 * 24 * time.Hour
+	oneSnapshotChangePerNodeUnique = "guest_jobs_one_change_per_node"
+)
+
+// Steps of a run with actions.
+const (
+	StepGuestCheck    = "guest_check"
+	StepGuestSnapshot = "guest_snapshot"
+	StepHealthCheck   = "health_check"
+)
+
+// Guest job operations.
+const (
+	GuestJobReadProof      = "read_proof"
+	GuestJobCheck          = "check"
+	GuestJobSnapshotCreate = "snapshot_create"
+	GuestJobSnapshotStatus = "snapshot_status"
+	GuestJobSnapshotDelete = "snapshot_delete"
+)
+
+var guestJobTimeouts = map[string]time.Duration{
+	GuestJobReadProof:      45 * time.Second,
+	GuestJobCheck:          time.Minute,
+	GuestJobSnapshotCreate: 10 * time.Minute,
+	GuestJobSnapshotStatus: 30 * time.Second,
+	GuestJobSnapshotDelete: 10 * time.Minute,
+}
+
+// ErrJobNotActive is returned for a result of a job that is not open or belongs to another node.
+var ErrJobNotActive = errors.New("guest job is not active")
+
+// GuestJobSnapshot is the snapshot part of a guest job.
+type GuestJobSnapshot struct {
+	Name        string     `json:"name"`
+	Ref         *string    `json:"ref"`
+	RunID       string     `json:"run_id"`
+	TakenAt     *time.Time `json:"taken_at"`
+	DeleteAfter time.Time  `json:"delete_after"`
+}
+
+// GuestJobMessage is what a node is sent.
+type GuestJobMessage struct {
+	Type           string              `json:"type"`
+	JobID          string              `json:"job_id"`
+	Op             string              `json:"op"`
+	Guest          hypervisor.Identity `json:"guest"`
+	Snapshot       *GuestJobSnapshot   `json:"snapshot"`
+	ProofSHA256    *string             `json:"proof_sha256"`
+	TimeoutSeconds int                 `json:"timeout_seconds"`
+}
+
+type guestJobSpec struct {
+	op, nodeID, hostID string
+	guest              hypervisor.Identity
+	snapshot           *GuestJobSnapshot
+	snapshotID         *string
+	runID              *string
+	requestedBy        *string
+	proof              *string
+	// queueUntil bounds how long the job may wait for its turn; zero means guestJobQueueWait.
+	queueUntil time.Time
+}
+
+func insertGuestJob(ctx context.Context, q *db.Queries, now time.Time, s guestJobSpec) (string, error) {
+	id := uuid.NewString()
+	msg := GuestJobMessage{Type: "guest_job", JobID: id, Op: s.op, Guest: s.guest, Snapshot: s.snapshot, TimeoutSeconds: int(guestJobTimeouts[s.op] / time.Second)}
+	if s.proof != nil {
+		sum := sha256.Sum256([]byte(*s.proof))
+		h := hex.EncodeToString(sum[:])
+		msg.ProofSHA256 = &h
+	}
+	raw, err := json.Marshal(msg)
+	if err != nil {
+		return "", err
+	}
+	deadline := s.queueUntil
+	if deadline.IsZero() {
+		deadline = now.Add(guestJobQueueWait)
+	}
+	return id, q.InsertGuestJob(ctx, db.InsertGuestJobParams{ID: id, NodeHostID: s.nodeID, HostID: s.hostID, Op: s.op, Request: raw, Proof: s.proof,
+		PatchRunID: s.runID, SnapshotID: s.snapshotID, RequestedByUserID: s.requestedBy, DeadlineAt: timestamptz(deadline), CreatedAt: timestamptz(now)})
+}
+
+// StartProof queues a job that reads a new random proof from the guest. The proof itself goes to the guest's agent.
+func StartProof(ctx context.Context, q *db.Queries, now time.Time, g hypervisor.ProofGuest, runID, requestedBy *string) (string, error) {
+	var b [32]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", err
+	}
+	proof := hex.EncodeToString(b[:])
+	return insertGuestJob(ctx, q, now, guestJobSpec{op: GuestJobReadProof, nodeID: g.NodeID(), hostID: g.HostID(), guest: g.Identity(), proof: &proof,
+		runID: runID, requestedBy: requestedBy, queueUntil: now.Add(guestJobTimeouts[GuestJobReadProof])})
+}
+
+// StartCheck queues a live check of the guest and its storage.
+func StartCheck(ctx context.Context, q *db.Queries, now time.Time, g hypervisor.ActionGuest, runID string) (string, error) {
+	return insertGuestJob(ctx, q, now, guestJobSpec{op: GuestJobCheck, nodeID: g.NodeID(), hostID: g.HostID(), guest: g.Identity(), runID: &runID,
+		queueUntil: now.Add(guestJobTimeouts[GuestJobCheck])})
+}
+
+// SnapshotName is the name every PatchMon snapshot has: a node refuses any other.
+func SnapshotName(now time.Time, runID string) string {
+	return "patchmon-" + now.UTC().Format("20060102T1504") + "-" + runID[:8]
+}
+
+// StartSnapshot records a snapshot as being made and queues it. ok is false when the guest already has one.
+func StartSnapshot(ctx context.Context, q *db.Queries, now time.Time, g hypervisor.ActionGuest, runID string, deleteAfter, queueUntil time.Time) (snapshotID, jobID string, ok bool, err error) {
+	identity, err := json.Marshal(g.Identity())
+	if err != nil {
+		return "", "", false, err
+	}
+	snapshotID = uuid.NewString()
+	hostID, nodeID := g.HostID(), g.NodeID()
+	name := SnapshotName(now, runID)
+	n, err := q.InsertGuestSnapshot(ctx, db.InsertGuestSnapshotParams{ID: snapshotID, HostID: &hostID, NodeHostID: &nodeID, PatchRunID: &runID, RunID: runID,
+		HostName: g.HostName(), NodeName: g.NodeName(), ExternalID: g.Identity().ExternalID, Kind: g.Identity().Kind, Identity: identity, Name: name,
+		DeleteAfter: timestamptz(deleteAfter), CreatedAt: timestamptz(now)})
+	if err != nil || n == 0 {
+		return "", "", false, err
+	}
+	jobID, err = insertGuestJob(ctx, q, now, guestJobSpec{op: GuestJobSnapshotCreate, nodeID: nodeID, hostID: hostID, guest: g.Identity(), runID: &runID, snapshotID: &snapshotID,
+		snapshot: &GuestJobSnapshot{Name: name, RunID: runID, DeleteAfter: deleteAfter.UTC()}, queueUntil: queueUntil})
+	return snapshotID, jobID, err == nil, err
+}
+
+func snapshotJob(ctx context.Context, q *db.Queries, now time.Time, op string, s db.GuestSnapshot) error {
+	g, err := hypervisor.SnapshotGuest(s)
+	if err != nil {
+		return err
+	}
+	_, err = insertGuestJob(ctx, q, now, guestJobSpec{op: op, nodeID: g.NodeID(), hostID: g.HostID(), guest: g.Identity(), snapshotID: &s.ID,
+		snapshot: &GuestJobSnapshot{Name: s.Name, Ref: s.Ref, RunID: s.RunID, TakenAt: pgtime.PtrTz(s.TakenAt), DeleteAfter: s.DeleteAfter.Time.UTC()}})
+	return err
+}
+
+// GuestSnapshotsStore keeps guest jobs and snapshots.
+type GuestSnapshotsStore struct {
+	db database.DBProvider
+}
+
+// NewGuestSnapshotsStore creates the store.
+func NewGuestSnapshotsStore(d database.DBProvider) *GuestSnapshotsStore {
+	return &GuestSnapshotsStore{db: d}
+}
+
+// Tx runs fn in one transaction.
+func (s *GuestSnapshotsStore) Tx(ctx context.Context, fn func(q *db.Queries) error) error {
+	d := s.db.DB(ctx)
+	tx, err := d.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	if err := fn(d.Queries.WithTx(tx)); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+// Queued lists the jobs that wait to be sent.
+func (s *GuestSnapshotsStore) Queued(ctx context.Context, now time.Time) ([]db.ListQueuedGuestJobsRow, error) {
+	return s.db.DB(ctx).Queries.ListQueuedGuestJobs(ctx, timestamptz(now))
+}
+
+// Claim marks a queued job as sent. It returns false when another process took it, or when the node is already
+// making or removing a snapshot.
+func (s *GuestSnapshotsStore) Claim(ctx context.Context, id, op string, now time.Time) (bool, error) {
+	n, err := s.db.DB(ctx).Queries.ClaimGuestJob(ctx, db.ClaimGuestJobParams{ID: id, Now: timestamptz(now), DeadlineAt: timestamptz(now.Add(guestJobTimeouts[op] + guestJobSlack))})
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == oneSnapshotChangePerNodeUnique {
+		return false, nil
+	}
+	return n > 0, err
+}
+
+// Unclaim returns a job that could not be sent to the queue. A node runs a job ID once, so sending it again is safe.
+func (s *GuestSnapshotsStore) Unclaim(ctx context.Context, id string) error {
+	_, err := s.db.DB(ctx).Queries.UnclaimGuestJob(ctx, id)
+	return err
+}
+
+// GuestJobResult is what a node reports about a job.
+type GuestJobResult struct {
+	Status string          `json:"status"`
+	Result json.RawMessage `json:"result"`
+	Code   *string         `json:"code"`
+	Error  *string         `json:"error"`
+}
+
+// GuestJobEnd says what a finished job belonged to.
+type GuestJobEnd struct {
+	HostID     string
+	PatchRunID *string
+}
+
+// Started records that a node began a job.
+func (s *GuestSnapshotsStore) Started(ctx context.Context, id, nodeHostID string) error {
+	n, err := s.db.DB(ctx).Queries.StartGuestJob(ctx, db.StartGuestJobParams{ID: id, NodeHostID: nodeHostID})
+	if err == nil && n == 0 {
+		return ErrJobNotActive
+	}
+	return err
+}
+
+// Finish stores a node's result once and applies it to the link or snapshot it is about.
+func (s *GuestSnapshotsStore) Finish(ctx context.Context, id, nodeHostID string, r GuestJobResult, now time.Time) (*GuestJobEnd, error) {
+	var end *GuestJobEnd
+	err := s.Tx(ctx, func(q *db.Queries) error {
+		row, err := q.LockGuestJob(ctx, id)
+		job, err := nilIfNoRows(&row, err)
+		if err != nil {
+			return err
+		}
+		if job == nil || job.NodeHostID != nodeHostID || (job.Status != "sent" && job.Status != "started") {
+			return ErrJobNotActive
+		}
+		end = &GuestJobEnd{HostID: job.HostID, PatchRunID: job.PatchRunID}
+		return finishJob(ctx, q, *job, r, now)
+	})
+	return end, err
+}
+
+// Expire ends every job whose time is up. A job that was sent may still have run on the node.
+func (s *GuestSnapshotsStore) Expire(ctx context.Context, now time.Time) error {
+	ids, err := s.db.DB(ctx).Queries.ListExpiredGuestJobs(ctx, timestamptz(now))
+	if err != nil {
+		return err
+	}
+	for _, id := range ids {
+		if err := s.Tx(ctx, func(q *db.Queries) error {
+			row, err := q.LockGuestJob(ctx, id)
+			job, err := nilIfNoRows(&row, err)
+			if err != nil || job == nil || job.DeadlineAt.Time.After(now) || !slices.Contains([]string{"queued", "sent", "started"}, job.Status) {
+				return err
+			}
+			return finishJob(ctx, q, *job, GuestJobResult{Status: "timed_out"}, now)
+		}); err != nil {
+			return err
+		}
+	}
+	return s.db.DB(ctx).Queries.DeleteOldGuestJobs(ctx, timestamptz(now.Add(-guestJobKeep)))
+}
+
+func finishJob(ctx context.Context, q *db.Queries, job db.GuestJob, r GuestJobResult, now time.Time) error {
+	code := ""
+	if r.Code != nil {
+		code = hypervisor.KnownCode(*r.Code, hypervisor.SnapshotFailed)
+	}
+	if r.Error != nil {
+		clean := truncateRunes(sanitizeText(*r.Error), maxGuestJobError)
+		r.Error = &clean
+	}
+	var res struct {
+		Proof   string     `json:"proof"`
+		Ready   bool       `json:"ready"`
+		Code    *string    `json:"code"`
+		Ref     string     `json:"ref"`
+		TakenAt *time.Time `json:"taken_at"`
+		Frozen  *bool      `json:"frozen"`
+		State   string     `json:"state"`
+		Deleted bool       `json:"deleted"`
+	}
+	succeeded := r.Status == "succeeded"
+	if succeeded && json.Unmarshal(r.Result, &res) != nil {
+		succeeded = false
+	}
+	switch job.Op {
+	case GuestJobReadProof:
+		if succeeded = succeeded && job.Proof != nil && subtle.ConstantTimeCompare([]byte(res.Proof), []byte(*job.Proof)) == 1; !succeeded && code == "" {
+			code = hypervisor.ProofFailed
+		}
+	case GuestJobCheck:
+		if succeeded && !res.Ready {
+			succeeded, code = false, hypervisor.SnapshotFailed
+			if res.Code != nil {
+				code = hypervisor.KnownCode(*res.Code, hypervisor.SnapshotFailed)
+			}
+		}
+	case GuestJobSnapshotCreate:
+		succeeded = succeeded && res.Ref != "" && len(res.Ref) <= 128 && res.TakenAt != nil
+	case GuestJobSnapshotStatus:
+		succeeded = succeeded && slices.Contains([]string{"absent", "creating", "ready", "deleting", "failed"}, res.State) && (res.State != "ready" || res.TakenAt != nil)
+	case GuestJobSnapshotDelete:
+		succeeded = succeeded && res.Deleted
+	}
+	status := "succeeded"
+	if !succeeded {
+		status = "failed"
+		if r.Status == "timed_out" {
+			status = "timed_out"
+		}
+		if code == "" {
+			code = hypervisor.SnapshotFailed
+			if status == "timed_out" {
+				code = hypervisor.SnapshotTimeout
+			}
+		}
+	}
+	var stored []byte
+	if succeeded && job.Op != GuestJobReadProof {
+		stored = r.Result
+	}
+	if n, err := q.FinishGuestJob(ctx, db.FinishGuestJobParams{ID: job.ID, FromStatus: job.Status, Status: status, Code: nilIfEmpty(code), Error: r.Error, Result: stored, Now: timestamptz(now)}); err != nil || n == 0 {
+		return err
+	}
+	if code == hypervisor.IdentityChanged && job.Op != GuestJobSnapshotDelete && job.Op != GuestJobSnapshotStatus {
+		if err := markLinkChanged(ctx, q, job, now); err != nil {
+			return err
+		}
+	}
+	switch job.Op {
+	case GuestJobReadProof:
+		if succeeded && job.PatchRunID == nil {
+			return verifyLink(ctx, q, job, now)
+		}
+	case GuestJobSnapshotCreate, GuestJobSnapshotStatus, GuestJobSnapshotDelete:
+		if job.SnapshotID == nil {
+			return nil
+		}
+		row, err := q.LockGuestSnapshot(ctx, *job.SnapshotID)
+		snap, err := nilIfNoRows(&row, err)
+		if err != nil || snap == nil {
+			return err
+		}
+		change := snapshotChange{snap: *snap, code: code, error: r.Error, ref: res.Ref, takenAt: res.TakenAt, frozen: res.Frozen, now: now}
+		switch job.Op {
+		case GuestJobSnapshotCreate:
+			return change.created(ctx, q, succeeded, !job.SentAt.Valid || neverStarted(code))
+		case GuestJobSnapshotStatus:
+			if !succeeded {
+				return change.askAgain(ctx, q)
+			}
+			return change.answered(ctx, q, res.State)
+		}
+		return change.deleted(ctx, q, succeeded)
+	}
+	return nil
+}
+
+// neverStarted lists the refusals a node gives before it touches the guest. After any other failure the
+// snapshot may exist, so the node is asked.
+func neverStarted(code string) bool {
+	switch code {
+	case hypervisor.IdentityChanged, hypervisor.SnapshotsNotAllowed, hypervisor.SnapshotsNotSupported, hypervisor.StorageUnsupported, hypervisor.StorageTooFull,
+		hypervisor.GuestProtected, hypervisor.GuestLocked, hypervisor.GuestGone, hypervisor.ProviderBusy, hypervisor.SnapshotExists, hypervisor.RefusedByPolicy:
+		return true
+	}
+	return false
+}
+
+type snapshotChange struct {
+	snap    db.GuestSnapshot
+	code    string
+	error   *string
+	ref     string
+	takenAt *time.Time
+	frozen  *bool
+	now     time.Time
+}
+
+func (c snapshotChange) audit(ctx context.Context, q *db.Queries, event string, success bool) error {
+	meta := map[string]any{"host_name": c.snap.HostName, "node_name": c.snap.NodeName, "external_id": c.snap.ExternalID, "snapshot": c.snap.Name, "patch_run_id": c.snap.RunID}
+	if c.snap.HostID != nil {
+		meta["host_id"] = *c.snap.HostID
+	}
+	if c.snap.NodeHostID != nil {
+		meta["node_host_id"] = *c.snap.NodeHostID
+	}
+	if !success {
+		meta["code"] = c.code
+	}
+	return insertAuditLog(ctx, q, AuditEntry{Event: event, Success: success, Metadata: meta})
+}
+
+func (c snapshotChange) present(ctx context.Context, q *db.Queries) error {
+	n, err := q.MarkSnapshotPresent(ctx, db.MarkSnapshotPresentParams{ID: c.snap.ID, Ref: &c.ref, TakenAt: timestamptz(*c.takenAt), Frozen: c.frozen})
+	if err != nil || n == 0 {
+		return err
+	}
+	return c.audit(ctx, q, AuditGuestSnapshotCreated, true)
+}
+
+func (c snapshotChange) failed(ctx context.Context, q *db.Queries) error {
+	n, err := q.MarkSnapshotFailed(ctx, db.MarkSnapshotFailedParams{ID: c.snap.ID, Code: &c.code, Error: c.error})
+	if err != nil || n == 0 {
+		return err
+	}
+	return c.audit(ctx, q, AuditGuestSnapshotFailed, false)
+}
+
+func (c snapshotChange) askAgain(ctx context.Context, q *db.Queries) error {
+	_, err := q.AskSnapshotAgain(ctx, db.AskSnapshotAgainParams{ID: c.snap.ID, At: timestamptz(c.now.Add(snapshotAskEvery))})
+	return err
+}
+
+func (c snapshotChange) created(ctx context.Context, q *db.Queries, succeeded, notMade bool) error {
+	switch {
+	case succeeded:
+		return c.present(ctx, q)
+	case notMade:
+		return c.failed(ctx, q)
+	}
+	_, err := q.AskSnapshotAgain(ctx, db.AskSnapshotAgainParams{ID: c.snap.ID, At: timestamptz(c.now), Code: &c.code})
+	return err
+}
+
+func (c snapshotChange) answered(ctx context.Context, q *db.Queries, state string) error {
+	switch state {
+	case "ready":
+		if c.ref == "" {
+			c.ref = c.snap.Name
+		}
+		return c.present(ctx, q)
+	case "absent", "failed":
+		c.code = hypervisor.SnapshotFailed
+		if c.snap.LastCode != nil {
+			c.code = *c.snap.LastCode
+		}
+		return c.failed(ctx, q)
+	}
+	return c.askAgain(ctx, q)
+}
+
+func (c snapshotChange) deleted(ctx context.Context, q *db.Queries, succeeded bool) error {
+	state := "deleted"
+	if !succeeded {
+		if c.code != hypervisor.GuestGone {
+			_, err := q.ReturnSnapshotDelete(ctx, db.ReturnSnapshotDeleteParams{ID: c.snap.ID, At: timestamptz(c.now.Add(deleteRetry(c.snap.Attempts))), Code: &c.code, Error: c.error})
+			return err
+		}
+		state = "missing"
+	}
+	n, err := q.MarkSnapshotDeleted(ctx, db.MarkSnapshotDeletedParams{ID: c.snap.ID, State: state, Now: timestamptz(c.now)})
+	if err != nil || n == 0 {
+		return err
+	}
+	return c.audit(ctx, q, AuditGuestSnapshotDeleted, true)
+}
+
+func deleteRetry(failures int32) time.Duration {
+	switch failures {
+	case 0:
+		return 5 * time.Minute
+	case 1:
+		return 15 * time.Minute
+	case 2:
+		return time.Hour
+	}
+	return 6 * time.Hour
+}
+
+func markLinkChanged(ctx context.Context, q *db.Queries, job db.GuestJob, now time.Time) error {
+	n, err := q.MarkLinkChanged(ctx, db.MarkLinkChangedParams{HostID: job.HostID, Now: timestamptz(now)})
+	if err != nil || n == 0 {
+		return err
+	}
+	return insertAuditLog(ctx, q, AuditEntry{Event: AuditHypervisorLinkProblem, Success: true,
+		Metadata: map[string]any{"host_id": job.HostID, "node_host_id": job.NodeHostID, "problem": hypervisor.ProblemChanged, "automatic": true}})
+}
+
+// verifyLink trusts the link a proof was asked for, unless the link has moved to another guest since.
+func verifyLink(ctx context.Context, q *db.Queries, job db.GuestJob, now time.Time) error {
+	if err := q.LockHypervisorMatching(ctx); err != nil {
+		return err
+	}
+	g, err := hypervisor.GuestToProve(ctx, q, job.HostID)
+	if errors.Is(err, hypervisor.ErrNotVerified) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var asked GuestJobMessage
+	if err := json.Unmarshal(job.Request, &asked); err != nil {
+		return err
+	}
+	if g.NodeID() != job.NodeHostID || !sameIdentity(asked.Guest, g.Identity()) {
+		return nil
+	}
+	return trustLink(ctx, q, g, hypervisor.VerifiedByProof, job.RequestedByUserID, AuditEntry{ActorUserID: strDeref(job.RequestedByUserID)}, now)
+}
+
+func sameIdentity(a, b hypervisor.Identity) bool {
+	return a.ExternalID == b.ExternalID && a.Kind == b.Kind && strDeref(a.HardwareUUID) == strDeref(b.HardwareUUID) && strDeref(a.PlatformUID) == strDeref(b.PlatformUID) && slices.Equal(a.MACs, b.MACs)
+}
+
+func strDeref(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
+}
+
+func trustLink(ctx context.Context, q *db.Queries, g hypervisor.ProofGuest, by string, userID *string, audit AuditEntry, now time.Time) error {
+	id := g.Identity()
+	n, err := q.MarkLinkVerified(ctx, db.MarkLinkVerifiedParams{HostID: g.HostID(), GuestID: ptrTo(g.GuestID()), VerifiedBy: &by, VerifiedByUserID: userID, Now: timestamptz(now),
+		PinnedClusterKey: ptrTo(g.ClusterKey()), PinnedExternalID: &id.ExternalID, PinnedUuid: id.HardwareUUID, PinnedUid: id.PlatformUID})
+	if err != nil || n == 0 {
+		return err
+	}
+	audit.Event, audit.Success = AuditHypervisorLinkVerified, true
+	audit.Metadata = map[string]any{"host_id": g.HostID(), "node_host_id": g.NodeID(), "external_id": id.ExternalID, "verified_by": by}
+	return insertAuditLog(ctx, q, audit)
+}
+
+func ptrTo[T any](v T) *T { return &v }
+
+// ErrVerifyRunning is returned when a proof for the host is already under way.
+var ErrVerifyRunning = errors.New("a verification is already under way")
+
+// Verify asks for a proof of a host's link and returns the job.
+func (s *GuestSnapshotsStore) Verify(ctx context.Context, hostID, userID string, now time.Time) (string, error) {
+	var id string
+	err := s.Tx(ctx, func(q *db.Queries) error {
+		if err := q.LockHypervisorMatching(ctx); err != nil {
+			return err
+		}
+		g, err := hypervisor.GuestToProve(ctx, q, hostID)
+		if err != nil {
+			return err
+		}
+		if open, err := q.GetOpenGuestJob(ctx, db.GetOpenGuestJobParams{HostID: hostID, Op: GuestJobReadProof}); err == nil {
+			id = open
+			return ErrVerifyRunning
+		} else if !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		id, err = StartProof(ctx, q, now, g, nil, nilIfEmpty(userID))
+		return err
+	})
+	return id, err
+}
+
+// ErrConfirmMismatch is returned when a person typed the ID of another guest, or nothing the guest reports agrees.
+var (
+	ErrConfirmMismatch   = errors.New("the typed ID is not the ID of the linked guest")
+	ErrConfirmNoEvidence = errors.New("nothing the host reports matches the guest")
+)
+
+// Confirm trusts a link on a person's word. The host must still share a UUID or MAC with the guest.
+func (s *GuestSnapshotsStore) Confirm(ctx context.Context, hostID, guestID, externalID string, audit AuditEntry, now time.Time) error {
+	return s.Tx(ctx, func(q *db.Queries) error {
+		if err := q.LockHypervisorMatching(ctx); err != nil {
+			return err
+		}
+		g, err := hypervisor.GuestToProve(ctx, q, hostID)
+		if err != nil {
+			return err
+		}
+		if g.GuestID() != guestID {
+			return hypervisor.ErrNotVerified
+		}
+		if g.Identity().ExternalID != externalID {
+			return ErrConfirmMismatch
+		}
+		ids, err := q.ListCandidateGuestIDs(ctx, db.ListCandidateGuestIDsParams{HostID: hostID, RowLimit: maxLinkCandidates})
+		if err != nil {
+			return err
+		}
+		if !slices.Contains(ids, guestID) {
+			return ErrConfirmNoEvidence
+		}
+		return trustLink(ctx, q, g, hypervisor.VerifiedByPerson, nilIfEmpty(audit.ActorUserID), audit, now)
+	})
+}
+
+// VerifyState is what the link card needs to offer Verify and Confirm.
+type VerifyState struct {
+	CanVerify, CanConfirm bool
+	ProblemCode           string
+}
+
+// VerifyState reports whether a host's link can be verified or confirmed now, and why the last proof failed.
+func (s *GuestSnapshotsStore) VerifyState(ctx context.Context, hostID string) (VerifyState, error) {
+	q := s.db.DB(ctx).Queries
+	var st VerifyState
+	g, err := hypervisor.GuestToProve(ctx, q, hostID)
+	if errors.Is(err, hypervisor.ErrNotVerified) {
+		return st, nil
+	}
+	if err != nil {
+		return st, err
+	}
+	st.CanVerify = true
+	ids, err := q.ListCandidateGuestIDs(ctx, db.ListCandidateGuestIDsParams{HostID: hostID, RowLimit: maxLinkCandidates})
+	if err != nil {
+		return st, err
+	}
+	st.CanConfirm = slices.Contains(ids, g.GuestID())
+	row, err := q.GetLastVerifyJob(ctx, hostID)
+	last, err := nilIfNoRows(&row, err)
+	if err != nil || last == nil {
+		return st, err
+	}
+	if last.Code != nil && (last.Status == "failed" || last.Status == "timed_out") {
+		st.ProblemCode = *last.Code
+	}
+	return st, nil
+}
+
+// HostsToVerify lists the hosts linked to a node's running guests whose link is not verified.
+func (s *GuestSnapshotsStore) HostsToVerify(ctx context.Context, nodeHostID string) ([]string, error) {
+	return s.db.DB(ctx).Queries.ListHostsToVerify(ctx, nodeHostID)
+}
+
+// Snapshots lists a host's snapshots, newest first.
+func (s *GuestSnapshotsStore) Snapshots(ctx context.Context, hostID string) ([]db.GuestSnapshot, error) {
+	return s.db.DB(ctx).Queries.ListHostSnapshots(ctx, hostID)
+}
+
+// Snapshot returns one snapshot, or nil.
+func (s *GuestSnapshotsStore) Snapshot(ctx context.Context, id string) (*db.GuestSnapshot, error) {
+	row, err := s.db.DB(ctx).Queries.GetGuestSnapshot(ctx, id)
+	return nilIfNoRows(&row, err)
+}
+
+// ErrSnapshotInUse is returned when a snapshot cannot be removed because a run is using it or it is not there.
+var ErrSnapshotInUse = errors.New("the snapshot is not there or a patch run is using it")
+
+// Remove starts removing a snapshot a person no longer wants.
+func (s *GuestSnapshotsStore) Remove(ctx context.Context, id string, now time.Time) error {
+	return s.Tx(ctx, func(q *db.Queries) error {
+		snap, err := q.LockGuestSnapshot(ctx, id)
+		if err != nil {
+			return err
+		}
+		if snap.State == "deleting" {
+			return nil
+		}
+		if snap.State != "present" || snap.NodeHostID == nil {
+			return ErrSnapshotInUse
+		}
+		if busy, err := q.SnapshotIsInUse(ctx, id); err != nil {
+			return err
+		} else if busy {
+			return ErrSnapshotInUse
+		}
+		return deleteSnapshot(ctx, q, snap, now)
+	})
+}
+
+func deleteSnapshot(ctx context.Context, q *db.Queries, snap db.GuestSnapshot, now time.Time) error {
+	n, err := q.ClaimSnapshotDelete(ctx, snap.ID)
+	if err != nil || n == 0 {
+		return err
+	}
+	return snapshotJob(ctx, q, now, GuestJobSnapshotDelete, snap)
+}
+
+// DeleteSnapshot starts removing a snapshot inside a caller's transaction.
+func DeleteSnapshot(ctx context.Context, q *db.Queries, snap db.GuestSnapshot, now time.Time) error {
+	return deleteSnapshot(ctx, q, snap, now)
+}
+
+// Settle asks nodes about snapshots whose outcome is unknown and removes the ones that are due.
+func (s *GuestSnapshotsStore) Settle(ctx context.Context, now time.Time) error {
+	q := s.db.DB(ctx).Queries
+	unsettled, err := q.ListUnsettledSnapshots(ctx, timestamptz(now))
+	if err != nil {
+		return err
+	}
+	due, err := q.ListSnapshotsToDelete(ctx, timestamptz(now))
+	if err != nil {
+		return err
+	}
+	for _, listed := range append(unsettled, due...) {
+		if err := s.Tx(ctx, func(q *db.Queries) error {
+			snap, err := q.LockGuestSnapshot(ctx, listed.ID)
+			if err != nil {
+				return err
+			}
+			if snap.NodeHostID == nil || snap.State != listed.State {
+				return nil
+			}
+			if snap.State == "creating" {
+				if open, err := q.SnapshotHasOpenJob(ctx, snap.ID); err != nil || open {
+					return err
+				}
+				return snapshotJob(ctx, q, now, GuestJobSnapshotStatus, snap)
+			}
+			if busy, err := q.SnapshotIsInUse(ctx, snap.ID); err != nil || busy || snap.DeleteAfter.Time.After(now) {
+				return err
+			}
+			return deleteSnapshot(ctx, q, snap, now)
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// OverdueSnapshots lists snapshots that should have been removed more than a day ago.
+func (s *GuestSnapshotsStore) OverdueSnapshots(ctx context.Context, now time.Time) ([]db.GuestSnapshot, error) {
+	return s.db.DB(ctx).Queries.ListOverdueSnapshots(ctx, timestamptz(now.Add(-24*time.Hour)))
+}
+
+// SnapshotStorage lists what each guest with a snapshot last reported about its storage.
+func (s *GuestSnapshotsStore) SnapshotStorage(ctx context.Context) ([]db.ListLiveSnapshotStorageRow, error) {
+	return s.db.DB(ctx).Queries.ListLiveSnapshotStorage(ctx)
+}
+
+// UnhealthyUntil is how long a snapshot is kept when its run did not end well.
+func UnhealthyUntil(now time.Time) pgtype.Timestamptz {
+	return timestamptz(now.Add(unhealthySnapshotKeep))
+}
+
+// SnapshotQueueWait is how long a snapshot may wait for its node to finish the ones before it, and
+// SnapshotRetryWait how long a run waits before it asks a busy node again.
+const (
+	SnapshotQueueWait = guestJobQueueWait
+	SnapshotRetryWait = time.Minute
+)
+
+// SnapshotIsOf reports whether a stored snapshot belongs to guest g, wherever it runs now.
+func SnapshotIsOf(s db.GuestSnapshot, g hypervisor.ActionGuest) bool {
+	var was hypervisor.Identity
+	if json.Unmarshal(s.Identity, &was) != nil {
+		return false
+	}
+	is := g.Identity()
+	if was.ExternalID != is.ExternalID || was.Kind != is.Kind || strDeref(was.HardwareUUID) != strDeref(is.HardwareUUID) {
+		return false
+	}
+	if was.PlatformUID != nil && is.PlatformUID != nil {
+		return *was.PlatformUID == *is.PlatformUID
+	}
+	return was.HardwareUUID != nil || slices.ContainsFunc(was.MACs, func(m string) bool { return slices.Contains(is.MACs, m) })
+}
+
+// WithdrawRunJobs ends the jobs of a run that no node was ever sent.
+func WithdrawRunJobs(ctx context.Context, q *db.Queries, runID string, now time.Time) error {
+	jobs, err := q.LockUnsentRunJobs(ctx, &runID)
+	if err != nil {
+		return err
+	}
+	for _, j := range jobs {
+		code := hypervisor.WindowClosed
+		if err := finishJob(ctx, q, j, GuestJobResult{Status: "failed", Code: &code}, now); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// RunSteps returns a run's steps and the snapshot it made or reused, if any.
+func (s *GuestSnapshotsStore) RunSteps(ctx context.Context, runID string) ([]db.PatchRunStep, *db.GuestSnapshot, error) {
+	steps, err := s.db.DB(ctx).Queries.ListPatchRunSteps(ctx, runID)
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, st := range steps {
+		if st.SnapshotID != nil {
+			snap, err := s.Snapshot(ctx, *st.SnapshotID)
+			return steps, snap, err
+		}
+	}
+	return steps, nil, nil
+}

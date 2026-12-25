@@ -436,6 +436,52 @@ type DockerVolume struct {
 	LastChecked pgtype.Timestamp `json:"last_checked"`
 }
 
+type GuestJob struct {
+	ID                string             `json:"id"`
+	NodeHostID        string             `json:"node_host_id"`
+	HostID            string             `json:"host_id"`
+	Op                string             `json:"op"`
+	Request           []byte             `json:"request"`
+	Proof             *string            `json:"proof"`
+	PatchRunID        *string            `json:"patch_run_id"`
+	SnapshotID        *string            `json:"snapshot_id"`
+	RequestedByUserID *string            `json:"requested_by_user_id"`
+	Status            string             `json:"status"`
+	Code              *string            `json:"code"`
+	Error             *string            `json:"error"`
+	Result            []byte             `json:"result"`
+	DeadlineAt        pgtype.Timestamptz `json:"deadline_at"`
+	CreatedAt         pgtype.Timestamptz `json:"created_at"`
+	SentAt            pgtype.Timestamptz `json:"sent_at"`
+	FinishedAt        pgtype.Timestamptz `json:"finished_at"`
+}
+
+type GuestSnapshot struct {
+	ID            string             `json:"id"`
+	HostID        *string            `json:"host_id"`
+	NodeHostID    *string            `json:"node_host_id"`
+	PatchRunID    *string            `json:"patch_run_id"`
+	RunID         string             `json:"run_id"`
+	HostName      string             `json:"host_name"`
+	NodeName      string             `json:"node_name"`
+	ExternalID    string             `json:"external_id"`
+	Kind          string             `json:"kind"`
+	Identity      []byte             `json:"identity"`
+	Name          string             `json:"name"`
+	Ref           *string            `json:"ref"`
+	State         string             `json:"state"`
+	Healthy       *bool              `json:"healthy"`
+	Frozen        *bool              `json:"frozen"`
+	TakenAt       pgtype.Timestamptz `json:"taken_at"`
+	DeleteAfter   pgtype.Timestamptz `json:"delete_after"`
+	DeletedAt     pgtype.Timestamptz `json:"deleted_at"`
+	Attempts      int32              `json:"attempts"`
+	NextAttemptAt pgtype.Timestamptz `json:"next_attempt_at"`
+	LastCode      *string            `json:"last_code"`
+	LastError     *string            `json:"last_error"`
+	CreatedAt     pgtype.Timestamptz `json:"created_at"`
+}
+
 type Host struct {
 	ID                           string             `json:"id"`
 	MachineID                    *string            `json:"machine_id"`
@@ -988,6 +1034,8 @@ type PatchRun struct {
 	DeclinedAt                  pgtype.Timestamp `json:"declined_at"`
 	DeclineReason               *string          `json:"decline_reason"`
 	RetriedAsRunID              *string          `json:"retried_as_run_id"`
+	Actions                     []byte           `json:"actions"`
+	Phase                       *string          `json:"phase"`
 }
 
 type PatchRunItem struct {
@@ -1011,6 +1059,21 @@ type PatchRunItem struct {
 	CreatedAt      pgtype.Timestamp `json:"created_at"`
 	UpdatedAt      pgtype.Timestamp `json:"updated_at"`
 	Version        *string          `json:"version"`
+}
+
+type PatchRunStep struct {
+	ID         string             `json:"id"`
+	PatchRunID string             `json:"patch_run_id"`
+	Ordinal    int32              `json:"ordinal"`
+	Kind       string             `json:"kind"`
+	Status     string             `json:"status"`
+	Code       *string            `json:"code"`
+	Detail     *string            `json:"detail"`
+	JobID      *string            `json:"job_id"`
+	SnapshotID *string            `json:"snapshot_id"`
+	DeadlineAt pgtype.Timestamptz `json:"deadline_at"`
+	StartedAt  pgtype.Timestamptz `json:"started_at"`
+	FinishedAt pgtype.Timestamptz `json:"finished_at"`
 }
 
 type Policy struct {

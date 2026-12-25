@@ -521,6 +521,10 @@ func (s *sweep) advance(ctx context.Context, r db.Rollout, rp *ringPolicy) error
 		case ringRunFailed:
 			failed = append(failed, hostID+": refused")
 		default:
+			if why := s.notReady[hostID]; why != nil {
+				wait(why.Reason)
+				break
+			}
 			wait("waiting to start")
 		}
 	}
@@ -864,6 +868,9 @@ func (s *sweep) ringRun(ctx context.Context, r db.Rollout, h db.ListRolloutRingH
 			return ringRunDone, nil
 		}
 		return ringRunFailed, nil
+	}
+	if why := s.notReady[hostID]; why != nil && !why.Waits {
+		return s.finishWithout(ctx, r, h, RingHostSkipped, "host_skipped", why.Reason, platform)
 	}
 	return ringRunWaiting, nil
 }

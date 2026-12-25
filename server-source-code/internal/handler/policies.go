@@ -204,6 +204,7 @@ type PoliciesHandler struct {
 	flips       *VulnScanFlips
 	permissions *store.PermissionsStore
 	guard       *PolicyGuard
+	readiness   *GuestReadiness
 }
 
 // WithPermissions lets the handler require can_reboot_hosts and can_manage_hosts for the settings they govern.
@@ -304,6 +305,7 @@ type policyResponse struct {
 	PendingHosts    *int32          `json:"pending_hosts,omitempty"`
 	// PendingRequested counts pending hosts an Apply already covers, delivered when their agents connect.
 	PendingRequested *int32     `json:"pending_requested,omitempty"`
+	NotReadyCount    *int       `json:"not_ready_count,omitempty"`
 	CreatedAt        *time.Time `json:"created_at"`
 	UpdatedAt        *time.Time `json:"updated_at"`
 }
@@ -334,6 +336,7 @@ type policyBody struct {
 	Priority    *int32          `json:"priority"`
 	IsDefault   *bool           `json:"is_default"`
 	Settings    json.RawMessage `json:"settings"`
+	acknowledgement
 }
 
 func writeValidation(w http.ResponseWriter, fields []policy.FieldError) {
@@ -402,7 +405,7 @@ func policyInput(b policyBody) (store.PolicyInput, []policy.FieldError) {
 }
 
 func (h *PoliciesHandler) writeStoreError(w http.ResponseWriter, err error) {
-	if writePolicyPermissionError(w, err) || writeWindowGapError(w, err) {
+	if writePolicyPermissionError(w, err) || writeWindowGapError(w, err) || writeHostsNotReady(w, err) {
 		return
 	}
 	var def *store.DefaultPolicyError
@@ -502,6 +505,12 @@ func (h *PoliciesHandler) Get(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out.HostCount, out.PendingHosts, out.PendingRequested = &g.Total, &g.Pending, &g.Requested
+	notReady, err := h.notReadyCount(r.Context(), p)
+	if err != nil {
+		h.writeStoreError(w, err)
+		return
+	}
+	out.NotReadyCount = &notReady
 	JSON(w, http.StatusOK, out)
 }
 
@@ -561,7 +570,7 @@ func (h *PoliciesHandler) Overrides(w http.ResponseWriter, r *http.Request) {
 		sections := []string{}
 		if s, err := policy.Parse(row.Settings); err == nil {
 			for name, set := range map[string]bool{"schedule": s.Schedule != nil, "reboot": s.Reboot != nil, "run_options": s.RunOptions != nil,
-				"integrations": s.Integrations != nil, "approval": s.Approval != nil} {
+				"integrations": s.Integrations != nil, "approval": s.Approval != nil, "actions": s.Actions != nil} {
 				if set {
 					sections = append(sections, name)
 				}
@@ -645,8 +654,9 @@ func (h *PoliciesHandler) Update(w http.ResponseWriter, r *http.Request) {
 	if vulnSetting(cur.Settings) != vulnSetting(in.Settings) {
 		before = h.flips.Before(r.Context(), h.hostsForPolicy(r.Context(), cur))
 	}
-	p, err := h.store.UpdatePolicy(r.Context(), id, in, &windowCheck{inner: h.checkPolicy(r, cur), own: "policy:" + id, where: whereOnPolicy,
-		showHosts: h.hasPermission(r, "can_view_hosts")})
+	ready := h.readyCheck(r, &windowCheck{inner: h.checkPolicy(r, cur), own: "policy:" + id, where: whereOnPolicy,
+		showHosts: h.hasPermission(r, "can_view_hosts")}, b.acknowledgement, hostsUnderPolicy(cur), actionsFrom(id))
+	p, err := h.store.UpdatePolicy(r.Context(), id, in, ready)
 	if err != nil {
 		h.writeStoreError(w, err)
 		return
@@ -654,6 +664,7 @@ func (h *PoliciesHandler) Update(w http.ResponseWriter, r *http.Request) {
 	h.flips.After(r, before)
 	h.record(r, auditEventPolicyUpdated, map[string]any{"policy_id": p.ID, "name": p.Name, "priority": p.Priority,
 		"settings_before": json.RawMessage(settingsJSON(cur.Settings)), "settings_after": json.RawMessage(settingsJSON(p.Settings))})
+	h.recordReady(r, ready, map[string]any{"policy_id": p.ID, "name": p.Name})
 	JSON(w, http.StatusOK, policyJSON(p))
 }
 
@@ -749,6 +760,7 @@ func (h *PoliciesHandler) AddAssignment(w http.ResponseWriter, r *http.Request) 
 	var b struct {
 		TargetType string `json:"target_type"`
 		TargetID   string `json:"target_id"`
+		acknowledgement
 	}
 	if !decodeLimited(w, r, &b) {
 		return
@@ -765,7 +777,13 @@ func (h *PoliciesHandler) AddAssignment(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	before := h.flips.Before(r.Context(), h.targetHosts(r.Context(), b.TargetType, b.TargetID))
-	id, created, err := h.store.AddAssignment(r.Context(), policyID, b.TargetType, b.TargetID, h.check(r, targetLister(b.TargetType, b.TargetID)))
+	ready := h.readyCheck(r, h.check(r, targetLister(b.TargetType, b.TargetID)), b.acknowledgement, func(ctx context.Context, q *db.Queries) ([]string, error) {
+		if b.TargetType == "host" {
+			return []string{b.TargetID}, nil
+		}
+		return q.ListHostIDsInGroup(ctx, b.TargetID)
+	}, func(_ string, a policy.HostActions) bool { return a.PolicyID == policyID })
+	id, created, err := h.store.AddAssignment(r.Context(), policyID, b.TargetType, b.TargetID, ready)
 	if err != nil {
 		h.writeStoreError(w, err)
 		return
@@ -776,6 +794,7 @@ func (h *PoliciesHandler) AddAssignment(w http.ResponseWriter, r *http.Request) 
 		status = http.StatusCreated
 		h.record(r, auditEventPolicyAssignmentAdded, map[string]any{"policy_id": policyID, "target_type": b.TargetType, "target_id": b.TargetID})
 	}
+	h.recordReady(r, ready, map[string]any{"policy_id": policyID})
 	JSON(w, status, map[string]any{"id": id, "policy_id": policyID, "target_type": b.TargetType, "target_id": b.TargetID})
 }
 
@@ -834,6 +853,7 @@ func (h *PoliciesHandler) PutOverride(w http.ResponseWriter, r *http.Request) {
 	hostID := chi.URLParam(r, "hostId")
 	var b struct {
 		Settings json.RawMessage `json:"settings"`
+		acknowledgement
 	}
 	if !decodeLimited(w, r, &b) {
 		return
@@ -930,7 +950,8 @@ func (h *PoliciesHandler) PutOverride(w http.ResponseWriter, r *http.Request) {
 	if vulnSetting(oldRaw) != vulnSetting(raw) {
 		before = h.flips.Before(r.Context(), []string{hostID})
 	}
-	check := &windowCheck{inner: h.check(r, hostsOf(hostID)), own: "host:" + hostID, where: whereOnHost}
+	check := h.readyCheck(r, &windowCheck{inner: h.check(r, hostsOf(hostID)), own: "host:" + hostID, where: whereOnHost}, b.acknowledgement,
+		func(context.Context, *db.Queries) ([]string, error) { return []string{hostID}, nil }, nil)
 	if err := h.store.SetHostOverride(r.Context(), hostID, raw, check); err != nil {
 		h.writeStoreError(w, err)
 		return
@@ -938,6 +959,7 @@ func (h *PoliciesHandler) PutOverride(w http.ResponseWriter, r *http.Request) {
 	h.flips.After(r, before)
 	h.record(r, auditEventHostOverrideSet, map[string]any{"host_id": hostID,
 		"settings_before": json.RawMessage(settingsJSON(oldRaw)), "settings_after": json.RawMessage(raw)})
+	h.recordReady(r, check, map[string]any{"host_id": hostID})
 	JSON(w, http.StatusOK, map[string]any{"host_id": hostID, "settings": json.RawMessage(raw)})
 }
 

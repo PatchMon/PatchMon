@@ -19,6 +19,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 	"github.com/go-chi/chi/v5"
+	"github.com/hibiken/asynq"
 )
 
 const (
@@ -38,6 +39,8 @@ type HypervisorsHandler struct {
 	permissions *store.PermissionsStore
 	agents      agentOnlineSource
 	now         func() time.Time
+	jobs        *store.GuestSnapshotsStore
+	queue       *asynq.Client
 }
 
 // NewHypervisorsHandler creates a hypervisors handler.
@@ -117,17 +120,18 @@ type linkCandidate struct {
 }
 
 type linkResponse struct {
-	State      string          `json:"state"`
-	Node       *linkNode       `json:"node"`
-	Guest      *store.GuestRef `json:"guest"`
-	Method     *string         `json:"method"`
-	Trust      *string         `json:"trust"`
-	VerifiedBy *string         `json:"verified_by"`
-	VerifiedAt *time.Time      `json:"verified_at"`
-	Problem    *string         `json:"problem"`
-	Candidates []linkCandidate `json:"candidates"`
-	CanVerify  bool            `json:"can_verify"`
-	CanConfirm bool            `json:"can_confirm"`
+	State       string          `json:"state"`
+	Node        *linkNode       `json:"node"`
+	Guest       *store.GuestRef `json:"guest"`
+	Method      *string         `json:"method"`
+	Trust       *string         `json:"trust"`
+	VerifiedBy  *string         `json:"verified_by"`
+	VerifiedAt  *time.Time      `json:"verified_at"`
+	Problem     *string         `json:"problem"`
+	Candidates  []linkCandidate `json:"candidates"`
+	ProblemCode *string         `json:"problem_code,omitempty"`
+	CanVerify   bool            `json:"can_verify"`
+	CanConfirm  bool            `json:"can_confirm"`
 }
 
 func (h *HypervisorsHandler) online(ctx context.Context, apiID string) bool {
@@ -152,6 +156,18 @@ func (h *HypervisorsHandler) writeLink(w http.ResponseWriter, r *http.Request, h
 		out.Guest = &v.Guest.GuestRef
 		out.Method, out.Trust, out.Problem = v.Link.Method, &v.Link.Trust, v.Link.Problem
 		out.VerifiedBy, out.VerifiedAt = v.Link.VerifiedBy, v.Link.VerifiedAt
+		if h.jobs != nil {
+			st, err := h.jobs.VerifyState(r.Context(), hostID)
+			if err != nil {
+				slog.Error("hypervisor: could not load the verification", "host_id", hostID, "error", err)
+				Error(w, http.StatusInternalServerError, "Failed to load the hypervisor link")
+				return
+			}
+			out.CanVerify, out.CanConfirm = st.CanVerify, st.CanConfirm
+			if st.ProblemCode != "" {
+				out.ProblemCode = &st.ProblemCode
+			}
+		}
 	case v.Link.Problem != nil && *v.Link.Problem == hypervisor.ProblemAmbiguous:
 		out.State, out.Problem = "ambiguous", v.Link.Problem
 		for _, c := range v.Candidates {

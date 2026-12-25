@@ -101,6 +101,12 @@ func TestHypervisorRoutesNeedTheirPermissions(t *testing.T) {
 		{http.MethodDelete, host + "/hypervisor-link", "", http.StatusForbidden, http.StatusOK},
 		{http.MethodPost, host + "/hypervisor-link/detect", "", http.StatusForbidden, http.StatusOK},
 		{http.MethodGet, "/api/v1/hypervisor-guests", "", http.StatusForbidden, http.StatusOK},
+		{http.MethodPost, host + "/hypervisor-link/verify", "", http.StatusForbidden, http.StatusConflict},
+		{http.MethodPost, host + "/hypervisor-link/confirm", `{}`, http.StatusForbidden, http.StatusBadRequest},
+		{http.MethodPost, host + "/guests/verify-all", "", http.StatusForbidden, http.StatusAccepted},
+		{http.MethodGet, host + "/guest-snapshots", "", http.StatusOK, http.StatusForbidden},
+		{http.MethodPost, "/api/v1/policies/readiness", `{"host_ids":[]}`, http.StatusOK, http.StatusForbidden},
+		{http.MethodDelete, "/api/v1/guest-snapshots/" + hostID, "", http.StatusForbidden, http.StatusForbidden},
 	} {
 		if got := call(viewer, c.method, c.path, c.body); got != c.viewer {
 			t.Errorf("%s %s as a viewer: %d, want %d", c.method, c.path, got, c.viewer)
@@ -124,6 +130,16 @@ func TestHypervisorRoutesNeedTheirPermissions(t *testing.T) {
 	}
 	if got := post(apiKey); got != http.StatusOK {
 		t.Errorf("guest list: %d", got)
+	}
+	for key, want := range map[string]int{apiKey: http.StatusConflict, "wrong": http.StatusUnauthorized} {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/hosts/guest-jobs/"+hostID+"/result", strings.NewReader(`{"status":"started"}`))
+		req.Header.Set("X-API-ID", hostID)
+		req.Header.Set("X-API-KEY", key)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != want {
+			t.Errorf("job result: %d, want %d", rec.Code, want)
+		}
 	}
 	if got := post("wrong"); got != http.StatusUnauthorized {
 		t.Errorf("guest list with a wrong key: %d", got)
