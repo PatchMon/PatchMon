@@ -3015,7 +3015,7 @@ All admin endpoints require JWT authentication and "Manage Settings" permission.
 | `default_host_group_id` | string | No | `null` | UUID of host group to auto-assign |
 | `allowed_ip_ranges` | string[] | No | `[]` | IP whitelist (exact IPs or CIDR notation) |
 | `expires_at` | string | No | `null` | ISO 8601 expiration date |
-| `metadata` | object | No | `{}` | Custom metadata (e.g. `integration_type`, `environment`) |
+| `metadata` | object | No | `{}` | Custom metadata (e.g. `integration_type`, `environment`). `integration_type` defaults to `proxmox-lxc`. Tokens of type `api` and `gethomepage` authenticate those integrations only and cannot enrol hosts |
 | `scopes` | object | No | `null` | Permission scopes (only for API integration type tokens) |
 
 **Example Request:**
@@ -3243,7 +3243,7 @@ curl -s "https://patchmon.example.com/api/v1/auto-enrollment/script?type=direct-
 
 **Errors:**
 - `400 Bad Request`: Missing or invalid `type` parameter
-- `401 Unauthorized`: Missing credentials, invalid/inactive token, invalid secret, or expired token
+- `401 Unauthorized`: Missing credentials, invalid/inactive token, a token of type `api` or `gethomepage`, invalid secret, or expired token
 - `404 Not Found`: Script file not found on server
 
 #### Enroll Single Host
@@ -3349,7 +3349,7 @@ Responses from this path carry `code` and `host_id` alongside `error`, plus `fri
 | `400` | Validation errors | Missing or invalid `friendly_name` |
 | `400` | `Invalid host_id` | `host_id` is not 1 to 64 letters, digits or hyphens |
 | `401` | `Auto-enrollment credentials required` | Missing `X-Auto-Enrollment-Key` or `X-Auto-Enrollment-Secret` headers |
-| `401` | `Invalid or inactive token` | Token key not found or token is disabled |
+| `401` | `Invalid or inactive token` | Token key not found, token is disabled, or the token belongs to an integration (`metadata.integration_type` `api` or `gethomepage`). For the last case the server log says `auto-enrollment refused: the token belongs to an integration` |
 | `401` | `Invalid token secret` | Secret does not match |
 | `401` | `Token expired` | Token has passed its expiration date |
 | `403` | `IP address not authorized for this token` | Client IP not in `allowed_ip_ranges` |

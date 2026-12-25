@@ -534,7 +534,7 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 		// GetHomepage widget API (Basic Auth with auto_enrollment_tokens, integration_type "gethomepage")
 		gethomepageHandler := handler.NewGetHomepageHandler(dashboardStore)
 		r.Route("/gethomepage", func(r chi.Router) {
-			r.Use(middleware.ApiAuthForIntegration(autoEnrollmentStore, "gethomepage", log))
+			r.Use(middleware.ApiAuthForIntegration(autoEnrollmentStore, store.IntegrationTypeGetHomepage, log))
 			r.Get("/stats", gethomepageHandler.Stats)
 			r.Get("/health", gethomepageHandler.Health)
 		})
