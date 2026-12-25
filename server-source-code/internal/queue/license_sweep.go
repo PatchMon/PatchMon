@@ -70,11 +70,10 @@ func enqueueLicenseRefresh(client *asynq.Client, host string) error {
 	}
 	_, err = client.Enqueue(asynq.NewTask(TypeLicenseRefresh, payload),
 		asynq.Queue(QueueLicense),
-		asynq.TaskID("license-refresh:"+host),
 		asynq.Unique(licenseRefreshUnique),
 		asynq.MaxRetry(0),
 		asynq.Timeout(time.Minute))
-	if errors.Is(err, asynq.ErrTaskIDConflict) || errors.Is(err, asynq.ErrDuplicateTask) {
+	if errors.Is(err, asynq.ErrDuplicateTask) {
 		return nil
 	}
 	return err

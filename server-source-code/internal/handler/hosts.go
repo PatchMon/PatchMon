@@ -801,7 +801,7 @@ func (h *HostsHandler) RefreshIntegrationStatus(w http.ResponseWriter, r *http.R
 		return
 	}
 	info, err := h.queueClient.Enqueue(task)
-	if err == asynq.ErrDuplicateTask || err == asynq.ErrTaskIDConflict {
+	if errors.Is(err, asynq.ErrDuplicateTask) {
 		JSON(w, http.StatusOK, map[string]interface{}{
 			"success": true,
 			"message": "Integration status refresh already in progress",
@@ -1317,7 +1317,7 @@ func (h *HostsHandler) RequestComplianceStatus(w http.ResponseWriter, r *http.Re
 		Error(w, http.StatusInternalServerError, "Failed to create refresh integration status task")
 		return
 	}
-	if _, err := h.queueClient.Enqueue(task); err != nil && err != asynq.ErrDuplicateTask && err != asynq.ErrTaskIDConflict {
+	if _, err := h.queueClient.Enqueue(task); err != nil && !errors.Is(err, asynq.ErrDuplicateTask) {
 		Error(w, http.StatusInternalServerError, "Failed to request compliance status")
 		return
 	}

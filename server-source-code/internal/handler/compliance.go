@@ -1606,21 +1606,25 @@ func complianceInstallInProgress(ctx context.Context, inspector *asynq.Inspector
 	return status == "active"
 }
 
-// enqueueScan replaces a dead run_scan task: an archived task keeps its fixed
-// task ID and would otherwise block the host's scans until the archive expires.
 func (h *ComplianceHandler) enqueueScan(task *asynq.Task, hostID string) (*asynq.TaskInfo, error) {
-	info, err := h.queueClient.Enqueue(task)
-	if !errors.Is(err, asynq.ErrTaskIDConflict) || h.queueInspector == nil {
+	return enqueueReplacingArchived(h.queueClient, h.queueInspector, task, queue.QueueCompliance, queue.RunScanTaskID(hostID))
+}
+
+// enqueueReplacingArchived replaces a dead task: an archived task keeps its fixed
+// task ID and would otherwise block the next one until the archive expires.
+func enqueueReplacingArchived(client *asynq.Client, inspector *asynq.Inspector, task *asynq.Task, queueName, taskID string) (*asynq.TaskInfo, error) {
+	info, err := client.Enqueue(task, asynq.TaskID(taskID))
+	if !errors.Is(err, asynq.ErrTaskIDConflict) || inspector == nil {
 		return info, err
 	}
-	existing, ierr := h.queueInspector.GetTaskInfo(queue.QueueCompliance, queue.RunScanTaskID(hostID))
+	existing, ierr := inspector.GetTaskInfo(queueName, taskID)
 	if ierr != nil || existing.State != asynq.TaskStateArchived {
 		return info, err
 	}
-	if derr := h.queueInspector.DeleteTask(queue.QueueCompliance, existing.ID); derr != nil {
+	if derr := inspector.DeleteTask(queueName, existing.ID); derr != nil {
 		return info, err
 	}
-	return h.queueClient.Enqueue(task)
+	return client.Enqueue(task, asynq.TaskID(taskID))
 }
 
 // replaceDeadSSGUpgrade handles a uniqueness lock still held by an archived ssg_upgrade, which would otherwise make

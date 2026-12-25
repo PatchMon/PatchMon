@@ -277,13 +277,10 @@ func NewCatchUpReportTask(apiID, host string, delay time.Duration) (*asynq.Task,
 	), nil
 }
 
-// asynq prints task IDs in its own log.
-func refreshIntegrationStatusTaskID(apiID string) string {
-	return "refresh-integration-status-" + logref.Agent(apiID)
-}
+const refreshStatusUniqueTTL = 5 * time.Minute
 
 // NewRefreshIntegrationStatusTask creates a refresh_integration_status task.
-// Uses TaskID to deduplicate rapid successive requests for the same agent.
+// Unique drops rapid successive requests for the same agent.
 func NewRefreshIntegrationStatusTask(apiID, host string) (*asynq.Task, error) {
 	payload, err := json.Marshal(ReportNowPayload{ApiID: apiID, Host: host})
 	if err != nil {
@@ -292,7 +289,7 @@ func NewRefreshIntegrationStatusTask(apiID, host string) (*asynq.Task, error) {
 	return asynq.NewTask(TypeRefreshIntegrationStatus, payload,
 		asynq.Queue(QueueAgentCommands),
 		asynq.MaxRetry(2),
-		asynq.TaskID(refreshIntegrationStatusTaskID(apiID)),
+		asynq.Unique(refreshStatusUniqueTTL),
 	), nil
 }
 
