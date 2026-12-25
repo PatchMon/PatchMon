@@ -61,6 +61,7 @@ import {
 import HostPolicyTab from "../components/host/HostPolicyTab";
 import HostRebootCard from "../components/host/HostRebootCard";
 import HostStatusSentence from "../components/host/HostStatusSentence";
+import HypervisorCard from "../components/host/HypervisorCard";
 import InstallWarningBanner from "../components/host/InstallWarningBanner";
 import ReadOnlyHostBanner from "../components/host/ReadOnlyHostBanner";
 import ReportRejectedBanner from "../components/host/ReportRejectedBanner";
@@ -90,6 +91,7 @@ import { useToast } from "../contexts/ToastContext";
 import { useHostDetailTab } from "../hooks/useHostDetailTab";
 import { usePageRefresh } from "../hooks/usePageRefresh";
 import { useTick } from "../hooks/useTick";
+import { hostFilterOptionsQuery } from "../queries/pageQueries";
 import {
 	adminHostsAPI,
 	alertsAPI,
@@ -114,6 +116,7 @@ import {
 	showsSELinuxStatus,
 } from "../utils/hostPlatform";
 import { effectivePolicyQueryKey } from "../utils/hostPolicy";
+import { hypervisorKeys, nodeSummaryQuery } from "../utils/hypervisorApi";
 import { isMacOSHost, MACOS_PATCH_ALL_TITLE } from "../utils/macosAgent";
 import { OSIcon } from "../utils/osIcons.jsx";
 import { patchingAPI, patchRunsToast } from "../utils/patchingApi";
@@ -134,6 +137,7 @@ import { ssgContentBehind } from "../utils/ssgVersion";
 import AgentActivityTab from "./hostdetail/AgentActivityTab";
 import CredentialsModal from "./hostdetail/CredentialsModal";
 import DeleteConfirmationModal from "./hostdetail/DeleteConfirmationModal";
+import GuestsTab from "./hostdetail/GuestsTab";
 import HostPatchActions, {
 	hostSecurityPackagesKey,
 } from "./hostdetail/HostPatchActions";
@@ -353,11 +357,31 @@ const HostDetail = () => {
 			["docker", "host", hostId],
 			["patching-runs", hostId],
 			hostSecurityPackagesKey(hostId),
+			hypervisorKeys.link(hostId),
+			hypervisorKeys.guests(hostId),
 		],
 		[hostId],
 	);
 	const { refresh: refreshHost, isRefreshing } =
 		usePageRefresh(hostRefreshKeys);
+
+	const { data: nodeSummary } = useQuery({
+		...nodeSummaryQuery(hostId),
+		enabled: !!hostId,
+	});
+	const isHypervisor = Boolean(nodeSummary?.reported_at);
+	const { data: hostFilterOptions } = useQuery(hostFilterOptionsQuery);
+	const hypervisorPlatform = hostFilterOptions?.hypervisors?.find(
+		(h) => h.node_host_id === hostId,
+	)?.platform;
+	const mobileGuestsRef = useRef(null);
+	const openGuestsOnMobile =
+		!isDesktop && isHypervisor && activeTab === "guests" && Boolean(host);
+	useEffect(() => {
+		if (openGuestsOnMobile) {
+			mobileGuestsRef.current?.scrollIntoView?.({ block: "start" });
+		}
+	}, [openGuestsOnMobile]);
 
 	// Fetch global settings to check if auto-update master toggle is enabled
 	// Try public endpoint first (works for all users), fallback to full settings if user has permissions
@@ -1597,6 +1621,10 @@ const HostDetail = () => {
 		{ id: "activity", label: "Agent Activity" },
 		{ id: "notes", label: "Notes" },
 		{ id: "policy", label: "Policy" },
+		isHypervisor && {
+			id: "guests",
+			label: nodeSummary.total > 0 ? `Guests (${nodeSummary.total})` : "Guests",
+		},
 		settings?.alerts_enabled !== false && {
 			id: "reporting",
 			label: "Reporting",
@@ -2110,6 +2138,28 @@ const HostDetail = () => {
 						canReboot={canReboot}
 						onReboot={() => setShowRebootModal(true)}
 					/>
+
+					{!isDesktop && (
+						<HypervisorCard
+							framed
+							hostId={hostId}
+							host={host}
+							isHypervisor={isHypervisor}
+						/>
+					)}
+
+					{!isDesktop && isHypervisor && (
+						<div ref={mobileGuestsRef} className="card p-4 scroll-mt-20">
+							<h3 className="text-lg font-semibold text-secondary-900 dark:text-white mb-4">
+								Guests
+							</h3>
+							<GuestsTab
+								hostId={hostId}
+								host={host}
+								platform={hypervisorPlatform}
+							/>
+						</div>
+					)}
 
 					{/* Network Card */}
 					{(host.dns_servers || host.network_interfaces) && (
@@ -3032,7 +3082,22 @@ const HostDetail = () => {
 									canReboot={canReboot}
 									onReboot={() => setShowRebootModal(true)}
 								/>
+								{isDesktop && (
+									<HypervisorCard
+										hostId={hostId}
+										host={host}
+										isHypervisor={isHypervisor}
+									/>
+								)}
 							</div>
+						)}
+
+						{isDesktop && activeTab === "guests" && (
+							<GuestsTab
+								hostId={hostId}
+								host={host}
+								platform={hypervisorPlatform}
+							/>
 						)}
 
 						{/* Network Information */}
