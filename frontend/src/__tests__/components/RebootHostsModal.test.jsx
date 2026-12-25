@@ -62,6 +62,15 @@ const online = { reboot_available: true, reboot_schedulable: true };
 describe("RebootHostsModal, one host", () => {
 	beforeEach(() => vi.clearAllMocks());
 
+	it("warns that a Proxmox VE host's guests stop", () => {
+		renderModal([
+			{ id: "h1", friendly_name: "pve1", os_type: "Proxmox VE", ...online },
+		]);
+		expect(
+			screen.getByText(/stops the virtual machines and containers/),
+		).toBeTruthy();
+	});
+
 	it("reboots now with a reason and closes", async () => {
 		rebootAPI.rebootHost.mockResolvedValue({ reboot: { id: "r1" } });
 		const { onClose, onDone } = renderModal([
