@@ -244,7 +244,6 @@ describe("RunSteps", () => {
 				phase: "post",
 				guest_snapshot: {
 					...SNAPSHOT,
-					state: "deleting",
 					last_code: "snapshot_timeout",
 					stuck_code: "guest_locked",
 				},
@@ -256,7 +255,11 @@ describe("RunSteps", () => {
 		expect(
 			screen.getByRole("link", { name: /How to recover the guest/ }),
 		).toBeVisible();
+		expect(screen.getByText("Interrupted")).toBeVisible();
+		expect(screen.queryByText("Available")).toBeNull();
 		expect(screen.queryByText(/tries again by itself/)).toBeNull();
+		expect(screen.queryByText("How to go back to this snapshot")).toBeNull();
+		expect(screen.queryByRole("button", { name: /Delete/ })).toBeNull();
 	});
 
 	it("reads well when the hypervisor's name is not shared", async () => {
@@ -271,6 +274,20 @@ describe("RunSteps", () => {
 		expect(container.textContent).toMatch(/Or as root on the hypervisor:/);
 		expect(container.textContent).not.toMatch(/null|undefined/);
 	});
+
+	it.each([
+		["guest_not_here", /VMID 104 is no longer on pve1\./],
+		["proof_failed", /pve1 could not confirm that guest 104 is this host\./],
+	])(
+		"keeps the snapshot and says why when it cannot be deleted: %s",
+		(code, text) => {
+			show(run({ guest_snapshot: { ...SNAPSHOT, last_code: code } }));
+			expect(
+				screen.getByText(/tried to delete this snapshot/),
+			).toHaveTextContent(text);
+			expect(screen.getByText("Available")).toBeVisible();
+		},
+	);
 
 	it("offers no delete when the snapshot has no ID to delete", () => {
 		show(run({ guest_snapshot: { ...SNAPSHOT, id: undefined } }));

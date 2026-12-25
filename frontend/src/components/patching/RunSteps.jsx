@@ -106,13 +106,14 @@ export const SnapshotDetails = ({
 	const stuck = stuckCode(snapshot);
 	const code = stuck ?? snapshot.last_code;
 	const state = snapshotState(stuck ? "interrupted" : snapshot.state);
-	const present = snapshot.state === "present";
+	const present = snapshot.state === "present" && !stuck;
 	const mounts = snapshot.uncovered_mounts ?? 0;
 	const failure = code
 		? reasonInfo(
 				code,
 				{
 					node: snapshot.node_name,
+					label: snapshot.id_label,
 					id: snapshot.external_id,
 					platform: snapshot.platform,
 				},
@@ -182,7 +183,7 @@ export const SnapshotDetails = ({
 					</div>
 				</div>
 			)}
-			{present && lastError && !stuck && (
+			{present && lastError && (
 				<p className="text-sm text-danger-700 dark:text-danger-300 [overflow-wrap:anywhere]">
 					PatchMon tried to delete this snapshot and could not. {lastError} It
 					tries again by itself.

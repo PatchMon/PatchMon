@@ -24,5 +24,7 @@
 	"problem": "gone",
 	"candidates": [],
 	"can_verify": false,
-	"can_confirm": false
+	"can_confirm": false,
+	"problem_code": null,
+	"verifying": false
 }

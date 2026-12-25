@@ -130,7 +130,7 @@ const ERROR_TEXT = {
 	confirm_ambiguous:
 		"This link cannot be confirmed by hand, because this host matches more than one guest. Use Verify instead.",
 	snapshot_in_use:
-		"This snapshot cannot be deleted now. A patch run is using it, or it is already gone.",
+		"This snapshot cannot be deleted now. A patch run is using it, its guest was left locked or paused, or it is already gone.",
 };
 
 export const apiErrorText = (error, fallback) => {
