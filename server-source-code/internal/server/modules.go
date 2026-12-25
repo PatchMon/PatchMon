@@ -6,6 +6,7 @@ import (
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/agentregistry"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/handler"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/license"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/policy/vulngate"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
@@ -25,6 +26,7 @@ type ModuleDeps struct {
 	Log         *slog.Logger
 	// VulnScanGate is always non-nil once the server is assembled.
 	VulnScanGate vulngate.VulnScanGate
+	Users        *handler.UsersHandler
 }
 
 // ModuleRoutes mounts a module's routes: Agent under /api/v1 without user auth, User inside the session-authenticated group.

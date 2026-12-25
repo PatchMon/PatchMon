@@ -451,6 +451,7 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 		r.With(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitAgent), agentGate).Get("/compliance/ssg-version", complianceHandler.AgentSSGVersion)
 		r.With(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitAgent), agentGate).Get("/compliance/ssg-content/{filename}", complianceHandler.SSGContent)
 		modDeps := ModuleDeps{DB: dbProvider, Permissions: permissionsStore, Hosts: hostsStore, License: lic, Registry: registry, Queue: queueClient, AgentLimit: chi.Chain(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitAgent), agentGate).Handler, Log: log, VulnScanGate: policyResolver}
+		modDeps.Users = usersHandler
 		for _, m := range moduleRoutes {
 			if m.Agent != nil {
 				m.Agent(r, modDeps)
@@ -543,7 +544,7 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 		r.Group(func(r chi.Router) {
 			r.Use(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitGeneral))
 			r.Use(middleware.AuthWithSessionCheck(cfg, store.NewSessionsStore(dbProvider), cfgResolver, log))
-			r.Use(middleware.ClientScope(clientscope.Installed(), normalDB, func(ctx context.Context) bool { return lic.Has(ctx, "msp") == license.ModuleActive }))
+			r.Use(middleware.ClientScope(clientscope.Installed(), normalDB))
 			r.Use(calendarRebuild.AfterWrite)
 			// Swagger UI - JWT protected, documents integration API endpoints only
 			r.Get("/api-docs", func(w http.ResponseWriter, r *http.Request) {

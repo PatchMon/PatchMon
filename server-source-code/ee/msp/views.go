@@ -21,6 +21,9 @@ const (
 		WHERE m.host_id = %[1]s AND g.client_id <> ` + currentClient + `))`
 	hidden = `FALSE`
 
+	// clientPermissions are the only permissions a client user can hold; every other one reads as false.
+	clientPermissions = `can_view_dashboard can_view_hosts can_view_packages`
+
 	// Findings about accounts on the host can name the provider's staff.
 	shownFindings = `('firewall', 'port', 'website', 'kernel', 'unmanaged')`
 )
@@ -80,7 +83,7 @@ var clientViews = []clientView{
 		timestamp status report_type sections_sent sections_unchanged agent_execution_ms`},
 	{name: "users", where: on(ownUser, "t.id"), show: "id username first_name last_name is_active created_at updated_at"},
 	{name: "role_permissions", where: currentClient + " IS NOT NULL AND t.role = " + currentRole,
-		show: "id role can_view_dashboard can_view_hosts can_view_packages created_at updated_at"},
+		show: "id role created_at updated_at " + clientPermissions},
 	{name: "settings", where: currentClient + " IS NOT NULL", show: "id update_interval reboots_enabled created_at updated_at"},
 	{name: "msp_clients", where: "t.id = " + currentClient, show: "id name created_at updated_at"},
 	{name: "msp_client_users", where: on(ownUser, "t.user_id") + " AND t.user_id = " + currentUser, show: "user_id client_id role created_at updated_at"},

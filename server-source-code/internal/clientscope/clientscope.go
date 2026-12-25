@@ -32,6 +32,8 @@ var ErrNoClient = errors.New("client user belongs to no client")
 
 // Hook is filled by the Enterprise code. Without one, client users can reach nothing.
 type Hook interface {
+	// Licensed reports whether client users may sign in under the licence of the request's context.
+	Licensed(ctx context.Context) bool
 	// Lookup reads normal, and returns nil for a user who is not a client user.
 	Lookup(ctx context.Context, normal *database.DB, userID string) (*Scope, error)
 	// Access answers for a method and a full chi route pattern.

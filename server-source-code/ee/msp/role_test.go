@@ -81,8 +81,8 @@ func wantState(t *testing.T, d *database.DB, f func(context.Context, *database.D
 
 func clientPoolOpens(t *testing.T, d *database.DB) {
 	t.Helper()
-	hook := msp.NewScopeHook()
-	defer msp.ResetPool(hook)
+	hook := msp.NewScopeHook(nil)
+	defer msp.ResetPools(hook)
 	ctx := clientscope.With(t.Context(), clientscope.Scope{ClientID: "a", Role: "readonly", UserID: "u"})
 	c, err := hook.ClientDB(ctx, d)
 	if err != nil {

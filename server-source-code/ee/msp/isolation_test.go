@@ -469,7 +469,7 @@ func TestABrokenViewIsNoticed(t *testing.T) {
 		}
 		t.Run("rows of "+v.Name, func(t *testing.T) {
 			msp.ShowEveryRow(t, v.Name)
-			msp.ResetPool(r.hook)
+			msp.ResetPools(r.hook)
 			got := answers(t, r, r.alpha, paths)
 			extra := len(viewRows(t, r, r.alpha)[v.Name]) - len(goodRows[v.Name])
 			t.Logf("%s: %d answers changed, %d leaked another owner's marker, %d extra rows on the connection", v.Name, len(differences(good, got)), len(leaking(got, foreign)), extra)
@@ -481,7 +481,7 @@ func TestABrokenViewIsNoticed(t *testing.T) {
 	for _, name := range []string{"hosts", "host_groups", "repositories", "patch_runs", "patch_run_items", "update_history", "host_security_findings", "vuln_inventories"} {
 		t.Run("columns of "+name, func(t *testing.T) {
 			msp.ShowEveryColumn(t, name)
-			msp.ResetPool(r.hook)
+			msp.ResetPools(r.hook)
 			got := leaking(answers(t, r, r.alpha, paths), []string{private})
 			t.Logf("%s: %d answers leaked a hidden column", name, len(got))
 			if len(got) == 0 {
@@ -489,5 +489,5 @@ func TestABrokenViewIsNoticed(t *testing.T) {
 			}
 		})
 	}
-	msp.ResetPool(r.hook)
+	msp.ResetPools(r.hook)
 }

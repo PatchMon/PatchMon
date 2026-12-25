@@ -80,9 +80,10 @@ func newRig(t testing.TB, o rigOptions) *rig {
 	}
 	d := pgtest.OpenEmpty(t)
 	registerOnce.Do(func() { ee.Register(nil) })
-	hook := msp.NewScopeHook()
-	t.Cleanup(func() { msp.ResetPool(hook) })
-	r := &rig{t: t, d: d, hook: hook, reg: agentregistry.New()}
+	lic := signedLicence(t, d, o.modules)
+	hook := msp.NewScopeHook(lic)
+	t.Cleanup(func() { msp.ResetPools(hook) })
+	r := &rig{t: t, d: d, hook: hook, lic: lic, reg: agentregistry.New()}
 	msp.OnQueryError(hook, func(sql string, err error) {
 		r.mu.Lock()
 		defer r.mu.Unlock()
@@ -99,7 +100,6 @@ func newRig(t testing.TB, o rigOptions) *rig {
 	qc, qi := asynq.NewClient(qo), asynq.NewInspector(qo)
 	t.Cleanup(func() { _ = qc.Close(); _ = qi.Close() })
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	r.lic = signedLicence(t, d, o.modules)
 	enc, err := util.NewEncryption()
 	if err != nil {
 		t.Fatal(err)

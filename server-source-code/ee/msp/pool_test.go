@@ -3,7 +3,6 @@ package msp_test
 import (
 	"context"
 	"encoding/binary"
-	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -18,7 +17,6 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
-	"github.com/jackc/pgx/v5"
 
 	"github.com/PatchMon/PatchMon/server-source-code/ee/msp"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/clientscope"
@@ -103,7 +101,7 @@ func TestOneConnectionServesClientsInTurn(t *testing.T) {
 	})
 
 	t.Run("after a failed reset", func(t *testing.T) {
-		msp.ResetPool(r.hook)
+		msp.ResetPools(r.hook)
 		msp.BreakReset(r.hook)
 		d := clientDB(t, r, r.alpha)
 		before := mustSee(t, d, r.alpha)
@@ -123,7 +121,7 @@ func miniRouter(r *rig, o *owner, h http.HandlerFunc) http.Handler {
 				next.ServeHTTP(w, req.WithContext(context.WithValue(ctx, middleware.UserRoleKey, models.RoleMSPClient)))
 			})
 		})
-		g.Use(middleware.ClientScope(r.hook, r.d, func(context.Context) bool { return true }))
+		g.Use(middleware.ClientScope(r.hook, r.d))
 		g.Get("/api/v1/hosts", h)
 	})
 	return m
@@ -236,8 +234,8 @@ func TestConnectionThroughAPoolerIsRefused(t *testing.T) {
 	if st, err := msp.GetLoginState(t.Context(), d); err != nil || st.State != "unsupported" || !strings.Contains(st.Message, "pooler") {
 		t.Errorf("state behind a pooler: %+v %v", st, err)
 	}
-	hook := msp.NewScopeHook()
-	defer msp.ResetPool(hook)
+	hook := msp.NewScopeHook(nil)
+	defer msp.ResetPools(hook)
 	if _, err := hook.ClientDB(r.alpha.scoped(t.Context()), d); err == nil {
 		t.Error("a client connection opened behind a pooler")
 	}
@@ -306,25 +304,4 @@ func handshakeChanger(t *testing.T, target string) string {
 	}()
 	u.Host = ln.Addr().String()
 	return u.String()
-}
-
-func TestClientPoolBelongsToOneDatabase(t *testing.T) {
-	r := newRig(t, rigOptions{modules: allModules})
-	seedAll(r)
-	clientDB(t, r, r.alpha)
-	other, err := database.NewFromURL(t.Context(), connString(t, r.d), 1, 0, &config.Config{DBConnectTimeout: 5})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer other.Close()
-	if _, err := r.hook.ClientDB(r.alpha.scoped(t.Context()), other); err == nil {
-		t.Error("the pool served a second database")
-	}
-	entry := hostctx.WithEntry(r.alpha.scoped(t.Context()), &hostctx.Entry{Host: "a.example.com"})
-	if _, err := r.hook.ClientDB(entry, r.d); err == nil {
-		t.Error("the pool opened for a context from a registry")
-	}
-	if _, err := r.hook.Lookup(t.Context(), r.d, "nobody"); err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		t.Errorf("lookup of an unknown user: %v", err)
-	}
 }

@@ -8,7 +8,6 @@ import (
 	"strings"
 	"time"
 
-	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -110,7 +109,7 @@ func (f roleFacts) needsAdmin() LoginState {
 
 // loginState changes nothing.
 func loginState(ctx context.Context, d *database.DB) (LoginState, error) {
-	if hostctx.MultiContextEnabled() {
+	if !clientLoginsAllowed(ctx) {
 		return LoginState{State: stateUnsupported, Message: "Client logins are not available on this server."}, nil
 	}
 	tx, err := d.Begin(ctx)

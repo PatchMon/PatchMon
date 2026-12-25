@@ -26,61 +26,80 @@ const (
 )
 
 var (
-	errNoScope      = errors.New("no client on this request")
-	errMultiContext = errors.New("client logins are off while a context registry is configured")
-	errOtherDB      = errors.New("the client pool belongs to another database")
+	errNoScope        = errors.New("no client on this request")
+	errNotAllowedHere = errors.New("client logins are not allowed on this server")
 )
 
+// clientLoginsAllowed is the only place that decides whether this server may have client logins at all.
+func clientLoginsAllowed(ctx context.Context) bool {
+	return !hostctx.MultiContextEnabled() && hostctx.EntryFromContext(ctx) == nil
+}
+
+// clientPools keeps one pool per normal database, so a context can never be served from the pool of another.
+type clientPools struct {
+	mu    sync.Mutex
+	byDB  map[*database.DB]*clientPool
+	hooks testHooks
+}
+
 type clientPool struct {
-	mu     sync.Mutex
-	src    *database.DB
 	db     *database.DB
 	usable atomic.Bool
+	hooks  testHooks
+}
 
-	// Set only by tests.
+type testHooks struct {
 	maxConns int32
 	reset    string
 	failed   func(sql string, err error)
 }
 
-func (p *clientPool) get(ctx context.Context, normal *database.DB) (*database.DB, error) {
-	if hostctx.MultiContextEnabled() || hostctx.EntryFromContext(ctx) != nil {
-		return nil, errMultiContext
-	}
-	d, err := p.open(normal)
+func (ps *clientPools) get(ctx context.Context, normal *database.DB) (*database.DB, error) {
+	p, err := ps.open(normal)
 	if err != nil {
 		return nil, err
 	}
 	if !p.usable.Load() {
-		if err := d.Health(ctx); err != nil {
+		if err := p.db.Health(ctx); err != nil {
 			return nil, err
 		}
 		p.usable.Store(true)
 	}
-	return d, nil
+	return p.db, nil
 }
 
-func (p *clientPool) open(normal *database.DB) (*database.DB, error) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.db != nil {
-		if p.src != normal {
-			return nil, errOtherDB
-		}
-		return p.db, nil
+func (ps *clientPools) open(normal *database.DB) (*clientPool, error) {
+	if normal == nil {
+		return nil, database.ErrClosed
 	}
-	d, err := normal.Derive(context.Background(), p.configure)
+	ps.mu.Lock()
+	defer ps.mu.Unlock()
+	if p := ps.byDB[normal]; p != nil {
+		return p, nil
+	}
+	p := &clientPool{hooks: ps.hooks}
+	d, err := normal.Derive(context.Background(), p.configure, func() { ps.forget(normal) })
 	if err != nil {
 		return nil, err
 	}
-	p.src, p.db = normal, d
-	return d, nil
+	p.db = d
+	if ps.byDB == nil {
+		ps.byDB = map[*database.DB]*clientPool{}
+	}
+	ps.byDB[normal] = p
+	return p, nil
+}
+
+func (ps *clientPools) forget(normal *database.DB) {
+	ps.mu.Lock()
+	defer ps.mu.Unlock()
+	delete(ps.byDB, normal)
 }
 
 func (p *clientPool) configure(c *pgxpool.Config) {
 	c.MaxConns, c.MinConns, c.MinIdleConns = clientPoolMaxConns, 0, 0
-	if p.maxConns > 0 {
-		c.MaxConns = p.maxConns
+	if p.hooks.maxConns > 0 {
+		c.MaxConns = p.hooks.maxConns
 	}
 	c.MaxConnIdleTime = 2 * time.Minute
 	c.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {
@@ -121,7 +140,7 @@ func setSession(ctx context.Context, conn *pgx.Conn) (bool, error) {
 func (p *clientPool) clearSession(conn *pgx.Conn) bool {
 	ctx, cancel := context.WithTimeout(context.Background(), clientConnTimeout)
 	defer cancel()
-	sql := p.reset
+	sql := p.hooks.reset
 	if sql == "" {
 		sql = resetSessionSQL
 	}
@@ -144,8 +163,8 @@ func (t missingViewTracer) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data 
 		return
 	}
 	sql, _ := ctx.Value(tracedSQL{}).(string)
-	if t.p.failed != nil {
-		t.p.failed(sql, data.Err)
+	if t.p.hooks.failed != nil {
+		t.p.hooks.failed(sql, data.Err)
 	}
 	if pgErr.Code == "42P01" || pgErr.Code == "42501" || pgErr.Code == "42703" {
 		slog.Error("msp: a client page read something client users have no view of", "error", pgErr.Message, "code", pgErr.Code)

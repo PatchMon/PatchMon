@@ -1,4 +1,5 @@
 DROP TRIGGER IF EXISTS auto_enrollment_tokens_refuse_msp_client ON auto_enrollment_tokens;
+DROP TRIGGER IF EXISTS auto_enrollment_tokens_refuse_msp_client_update ON auto_enrollment_tokens;
 DROP TRIGGER IF EXISTS users_keep_msp_client_role ON users;
 DROP TABLE IF EXISTS msp_client_users;
 DROP TABLE IF EXISTS msp_client_groups;

@@ -18,26 +18,35 @@ func ClientRoutes() map[[2]string]clientscope.Access {
 	return out
 }
 
-// OnQueryError reports every failed query on the client connections of h.
-func OnQueryError(h clientscope.Hook, f func(sql string, err error)) { h.(*scopeHook).pool.failed = f }
+// OnQueryError reports every failed query on client connections opened from now on.
+func OnQueryError(h clientscope.Hook, f func(sql string, err error)) {
+	h.(*scopeHook).pools.hooks.failed = f
+}
 
-// ResetPool closes the client pool so the next request builds its views again.
-func ResetPool(h clientscope.Hook) {
-	p := &h.(*scopeHook).pool
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.db != nil {
+// ResetPools closes the client pools so the next request builds its views again.
+func ResetPools(h clientscope.Hook) {
+	ps := &h.(*scopeHook).pools
+	ps.mu.Lock()
+	defer ps.mu.Unlock()
+	for normal, p := range ps.byDB {
 		p.db.Close()
+		delete(ps.byDB, normal)
 	}
-	p.db, p.src = nil, nil
-	p.usable.Store(false)
+}
+
+// PoolCount is the number of databases h has a client pool for.
+func PoolCount(h clientscope.Hook) int {
+	ps := &h.(*scopeHook).pools
+	ps.mu.Lock()
+	defer ps.mu.Unlock()
+	return len(ps.byDB)
 }
 
 // OneConnection makes every client share a single connection.
-func OneConnection(h clientscope.Hook) { h.(*scopeHook).pool.maxConns = 1 }
+func OneConnection(h clientscope.Hook) { h.(*scopeHook).pools.hooks.maxConns = 1 }
 
 // BreakReset makes clearing a returned connection fail.
-func BreakReset(h clientscope.Hook) { h.(*scopeHook).pool.reset = "SELECT 1/0" }
+func BreakReset(h clientscope.Hook) { h.(*scopeHook).pools.hooks.reset = "SELECT 1/0" }
 
 type View struct{ Name, Where, Query string }
 

@@ -8,16 +8,20 @@ import (
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/clientscope"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/license"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/jackc/pgx/v5"
 )
 
 type scopeHook struct {
-	pool clientPool
+	lic   *license.Service
+	pools clientPools
 }
 
 // NewScopeHook returns the hook that limits client users to their client.
-func NewScopeHook() clientscope.Hook { return &scopeHook{} }
+func NewScopeHook(lic *license.Service) clientscope.Hook { return &scopeHook{lic: lic} }
+
+func (h *scopeHook) Licensed(ctx context.Context) bool { return ClientLoginsLicensed(ctx, h.lic) }
 
 func (h *scopeHook) Lookup(ctx context.Context, normal *database.DB, userID string) (*clientscope.Scope, error) {
 	var stored string
@@ -42,5 +46,8 @@ func (h *scopeHook) Access(method, pattern string) clientscope.Access {
 }
 
 func (h *scopeHook) ClientDB(ctx context.Context, normal *database.DB) (*database.DB, error) {
-	return h.pool.get(ctx, normal)
+	if !clientLoginsAllowed(ctx) {
+		return nil, errNotAllowedHere
+	}
+	return h.pools.get(ctx, normal)
 }

@@ -7,6 +7,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/PatchMon/PatchMon/server-source-code/ee/msp"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 )
 
@@ -61,23 +62,41 @@ func TestWithoutTheEnterpriseHookClientsReachNothing(t *testing.T) {
 	r.want(r.login(staff+"-admin"), "dashboard/host-counts", 200, `"total":6`)
 }
 
-func TestWithoutALicenceClientsAreRefusedAndStaffAreNot(t *testing.T) {
-	for name, modules := range map[string][]string{"no licence": nil, "a licence without MSP mode": {"pmvas"}} {
+func TestEitherLicenceModuleOpensClientLogins(t *testing.T) {
+	for name, c := range map[string]struct {
+		modules  []string
+		licensed bool
+	}{
+		"MSP mode alone":      {[]string{"msp"}, true},
+		"client logins alone": {[]string{"msp_clients"}, true},
+		"both":                {[]string{"msp", "msp_clients"}, true},
+		"neither":             {[]string{"pmvas"}, false},
+		"no licence":          {nil, false},
+	} {
 		t.Run(name, func(t *testing.T) {
-			r := newRig(t, rigOptions{modules: modules})
+			r := newRig(t, rigOptions{modules: c.modules})
 			seedAll(r)
-			for _, p := range []string{"auth/profile", "hosts", "settings"} {
-				r.want(r.alpha.token, p, 403, `"code":"msp_not_licensed"`)
+			if got := msp.ClientLoginsLicensed(t.Context(), r.lic); got != c.licensed {
+				t.Errorf("ClientLoginsLicensed = %v", got)
+			}
+			if c.licensed {
+				r.want(r.alpha.token, "auth/profile", 200, `"role":"patchmon_msp_client"`)
+				r.want(r.alpha.token, "hosts", 200, "alphamark-host")
+				r.want(r.alpha.token, "vulnerabilities/hosts", 402, "module_not_available")
+			} else {
+				for _, p := range []string{"auth/profile", "hosts", "settings"} {
+					r.want(r.alpha.token, p, 403, `"code":"msp_not_licensed"`)
+				}
+				if rec := r.do(r.alpha.token, http.MethodPost, "/api/v1/auth/logout", ""); rec.Code != http.StatusOK {
+					t.Errorf("sign-out without a licence: %d %s", rec.Code, rec.Body.String())
+				}
 			}
 			r.want(r.login(staff+"-admin"), "dashboard/host-counts", 200, `"total":6`)
 		})
 	}
-	t.Run("CVE pages close without their own module", func(t *testing.T) {
-		r := newRig(t, rigOptions{modules: []string{"msp"}})
-		seedAll(r)
-		r.want(r.alpha.token, "vulnerabilities/hosts", 402, "module_not_available")
-		r.want(r.alpha.token, "hosts", 200, "alphamark-host")
-	})
+	if msp.ClientLoginsLicensed(t.Context(), nil) {
+		t.Error("licensed without a licence service")
+	}
 }
 
 func TestALookupThatFailsAnswers503(t *testing.T) {

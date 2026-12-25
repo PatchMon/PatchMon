@@ -16,12 +16,12 @@ import (
 // ClientScopeCode marks a 403 for a route that client users may not call.
 const ClientScopeCode = "client_scope"
 
-// ClientUnlicensedCode marks a 403 for a client user while MSP mode is not licensed.
+// ClientUnlicensedCode marks a 403 for a client user while client logins are not licensed.
 const ClientUnlicensedCode = "msp_not_licensed"
 
 // ClientScope limits client users to the routes and hosts of their client. It must run directly after
 // AuthWithSessionCheck, because everything later reads the role and database it sets.
-func ClientScope(hook clientscope.Hook, normal database.DBProvider, licensed func(context.Context) bool) func(http.Handler) http.Handler {
+func ClientScope(hook clientscope.Hook, normal database.DBProvider) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			ctx := r.Context()
@@ -47,7 +47,7 @@ func ClientScope(hook clientscope.Hook, normal database.DBProvider, licensed fun
 				next.ServeHTTP(w, r)
 				return
 			}
-			if licensed == nil || !licensed(ctx) {
+			if !hook.Licensed(ctx) {
 				refuseClient(w, ClientUnlicensedCode)
 				return
 			}

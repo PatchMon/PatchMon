@@ -65,6 +65,11 @@ BEGIN
     RETURN NEW;
 END $$;
 DROP TRIGGER IF EXISTS auto_enrollment_tokens_refuse_msp_client ON auto_enrollment_tokens;
-CREATE TRIGGER auto_enrollment_tokens_refuse_msp_client BEFORE INSERT OR UPDATE OF created_by_user_id, is_active ON auto_enrollment_tokens
+CREATE TRIGGER auto_enrollment_tokens_refuse_msp_client BEFORE INSERT ON auto_enrollment_tokens
     FOR EACH ROW WHEN (NEW.is_active AND NEW.created_by_user_id IS NOT NULL)
+    EXECUTE FUNCTION public.auto_enrollment_tokens_refuse_msp_client();
+DROP TRIGGER IF EXISTS auto_enrollment_tokens_refuse_msp_client_update ON auto_enrollment_tokens;
+CREATE TRIGGER auto_enrollment_tokens_refuse_msp_client_update BEFORE UPDATE OF created_by_user_id, is_active, expires_at ON auto_enrollment_tokens
+    FOR EACH ROW WHEN (NEW.is_active AND NEW.created_by_user_id IS NOT NULL
+        AND (NOT OLD.is_active OR OLD.created_by_user_id IS DISTINCT FROM NEW.created_by_user_id OR OLD.expires_at IS DISTINCT FROM NEW.expires_at))
     EXECUTE FUNCTION public.auto_enrollment_tokens_refuse_msp_client();
