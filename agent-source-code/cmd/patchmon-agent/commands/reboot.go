@@ -73,6 +73,7 @@ func hostPermissions() *models.HostPermissions {
 		AllowCompliance:     p.AllowCompliance,
 		AllowDockerSocket:   p.AllowDockerSocket,
 		AllowVulnInventory:  p.AllowVulnInventory,
+		AllowGuestInventory: p.AllowGuestInventory,
 	}
 }
 

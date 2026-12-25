@@ -4,6 +4,7 @@ package client
 import (
 	"context"
 	"crypto/tls"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"patchmon-agent/internal/config"
+	"patchmon-agent/internal/hypervisor"
 	"patchmon-agent/internal/procgroup"
 	"patchmon-agent/pkg/models"
 
@@ -521,6 +523,47 @@ func (c *Client) SendRebootStatus(ctx context.Context, rebootID, status, errorMe
 	}
 	url := fmt.Sprintf("%s/api/%s/hosts/reboots/%s/status", c.config.PatchmonServer, c.config.APIVersion, rebootID)
 	return c.postPatchJSON(ctx, url, body, "reboot status")
+}
+
+// GuestInventoryError is a non-200 answer to a guest inventory.
+type GuestInventoryError struct {
+	Status int
+	Body   string
+}
+
+func (e *GuestInventoryError) Error() string {
+	return fmt.Sprintf("guest inventory failed with status %d: %s", e.Status, e.Body)
+}
+
+// SendGuestInventory posts the hypervisor's guest list to /hosts/guests.
+func (c *Client) SendGuestInventory(ctx context.Context, inv *hypervisor.Inventory) error {
+	if agentStopping() {
+		return procgroup.ErrStopping
+	}
+	body, err := json.Marshal(inv)
+	if err != nil {
+		return err
+	}
+	if len(inv.Guests) > hypervisor.MaxGuests || len(body) > hypervisor.MaxInventoryBytes {
+		return fmt.Errorf("the guest list has %d guests in %d bytes; the server takes at most %d guests in %d bytes", len(inv.Guests), len(body), hypervisor.MaxGuests, hypervisor.MaxInventoryBytes)
+	}
+	resp, err := c.client.R().
+		SetContext(ctx).
+		SetHeader("Content-Type", "application/json").
+		SetHeader("X-API-ID", c.credentials.APIID).
+		SetHeader("X-API-KEY", c.credentials.APIKey).
+		SetBody(body).
+		Post(fmt.Sprintf("%s/api/%s/hosts/guests", c.config.PatchmonServer, c.config.APIVersion))
+	if err != nil {
+		return fmt.Errorf("guest inventory request failed: %w", err)
+	}
+	if e := licenceRefusalOf(resp); e != nil {
+		return e
+	}
+	if resp.StatusCode() != 200 {
+		return &GuestInventoryError{Status: resp.StatusCode(), Body: truncateResponse(resp.String(), 200)}
+	}
+	return nil
 }
 
 // SendPatchRunItems reports per-update and per-app results for a patch run. The items are kept and sent

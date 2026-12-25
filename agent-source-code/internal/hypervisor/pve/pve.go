@@ -1,0 +1,304 @@
+// Package pve is the Proxmox VE driver. It uses pvesh and reads /etc/pve, both of which need root.
+package pve
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"slices"
+	"strconv"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+
+	"patchmon-agent/internal/hypervisor"
+)
+
+const (
+	platform     = "proxmox"
+	platformName = "Proxmox VE"
+	idLabel      = "VMID"
+
+	configRoot    = "/etc/pve"
+	maxConfigFile = 1 << 20
+
+	maxLabel = 100
+	maxName  = 255
+)
+
+var (
+	externalIDPattern = regexp.MustCompile(`^[1-9][0-9]{2,8}$`)
+	nodeNamePattern   = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$`)
+)
+
+// Driver talks to the Proxmox VE installed on this host.
+type Driver struct {
+	root string
+	run  func(ctx context.Context, limit int, argv ...string) ([]byte, error)
+}
+
+var _ hypervisor.Provider = (*Driver)(nil)
+
+// New returns the driver for this host.
+func New() *Driver {
+	return &Driver{root: configRoot, run: run}
+}
+
+// Installed reports whether this host runs Proxmox VE. It needs no privileges.
+func Installed() bool {
+	if runtime.GOOS != "linux" {
+		return false
+	}
+	bin, err := os.Stat(pveshPath)
+	if err != nil || !bin.Mode().IsRegular() {
+		return false
+	}
+	dir, err := os.Stat(configRoot)
+	return err == nil && dir.IsDir()
+}
+
+func (d *Driver) get(ctx context.Context, into any, path string, options ...string) error {
+	ctx, cancel := context.WithTimeout(ctx, readTimeout)
+	defer cancel()
+	argv := append([]string{pveshPath, "get", path}, options...)
+	out, err := d.run(ctx, maxOutput, append(argv, "--output-format", "json")...)
+	if err != nil {
+		return fmt.Errorf("reading %s from Proxmox: %w", path, err)
+	}
+	if err := json.Unmarshal(out, into); err != nil {
+		return fmt.Errorf("decoding %s from Proxmox: %w", path, err)
+	}
+	return nil
+}
+
+// scalar accepts a JSON string, number or boolean: pvesh prints numbers and flags as either.
+type scalar string
+
+func (s *scalar) UnmarshalJSON(b []byte) error {
+	var v any
+	if err := json.Unmarshal(b, &v); err != nil {
+		return err
+	}
+	switch v := v.(type) {
+	case nil:
+		*s = ""
+	case string:
+		*s = scalar(v)
+	case bool:
+		*s = "0"
+		if v {
+			*s = "1"
+		}
+	case float64:
+		*s = scalar(strconv.FormatFloat(v, 'f', -1, 64))
+	default:
+		return errors.New("expected a single value")
+	}
+	return nil
+}
+
+type clusterEntry struct {
+	Type  string `json:"type"`
+	Name  scalar `json:"name"`
+	Local scalar `json:"local"`
+}
+
+func (d *Driver) node(ctx context.Context) (name, cluster string, err error) {
+	var entries []clusterEntry
+	if err := d.get(ctx, &entries, "/cluster/status"); err != nil {
+		return "", "", err
+	}
+	for _, e := range entries {
+		switch {
+		case e.Type == "cluster":
+			cluster = label(string(e.Name), maxLabel)
+		case e.Type == "node" && e.Local == "1":
+			name = string(e.Name)
+		}
+	}
+	if !nodeNamePattern.MatchString(name) {
+		return "", "", errors.New("proxmox did not name this node")
+	}
+	return name, cluster, nil
+}
+
+// Describe implements hypervisor.Provider.
+func (d *Driver) Describe(ctx context.Context) (hypervisor.Description, error) {
+	var version struct {
+		Version scalar `json:"version"`
+	}
+	if err := d.get(ctx, &version, "/version"); err != nil {
+		return hypervisor.Description{}, err
+	}
+	node, cluster, err := d.node(ctx)
+	if err != nil {
+		return hypervisor.Description{}, err
+	}
+	key, err := d.clusterKey()
+	if err != nil {
+		return hypervisor.Description{}, err
+	}
+	desc := hypervisor.Description{
+		Platform:     platform,
+		PlatformName: platformName,
+		Version:      label(string(version.Version), maxLabel),
+		IDLabel:      idLabel,
+		ClusterKey:   key,
+		NodeName:     node,
+		Clustered:    cluster != "",
+		Capabilities: hypervisor.Capabilities{List: true},
+	}
+	if cluster != "" {
+		desc.ClusterName = &cluster
+	}
+	return desc, nil
+}
+
+func (d *Driver) clusterKey() (string, error) {
+	id, err := d.readFile("cluster-id")
+	if err == nil {
+		if key := "id:" + strings.TrimSpace(string(id)); key != "id:" && identifierPattern.MatchString(key) {
+			return key, nil
+		}
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return "", err
+	}
+	ca, err := d.readFile("pve-root-ca.pem")
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(ca)
+	return "ca:" + hex.EncodeToString(sum[:]), nil
+}
+
+func (d *Driver) readFile(elem ...string) ([]byte, error) {
+	path := filepath.Join(append([]string{d.root}, elem...)...)
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s is not a regular file", path)
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	data, err := io.ReadAll(io.LimitReader(f, maxConfigFile+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > maxConfigFile {
+		return nil, fmt.Errorf("%s is too large", path)
+	}
+	return data, nil
+}
+
+type resource struct {
+	Type   string `json:"type"`
+	Node   scalar `json:"node"`
+	VMID   scalar `json:"vmid"`
+	Name   scalar `json:"name"`
+	Status scalar `json:"status"`
+}
+
+var guestTypes = map[string]struct{ kind, dir, nameKey, fallback string }{
+	"qemu": {hypervisor.KindVM, "qemu-server", "name", "VM "},
+	"lxc":  {hypervisor.KindContainer, "lxc", "hostname", "CT "},
+}
+
+// List implements hypervisor.Provider.
+func (d *Driver) List(ctx context.Context, withStorage bool) ([]hypervisor.Guest, error) {
+	if withStorage {
+		return nil, hypervisor.ErrUnsupported
+	}
+	node, _, err := d.node(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var resources []resource
+	if err := d.get(ctx, &resources, "/cluster/resources", "--type", "vm"); err != nil {
+		return nil, err
+	}
+	guests := []hypervisor.Guest{}
+	for _, r := range resources {
+		t, known := guestTypes[r.Type]
+		id := string(r.VMID)
+		if !known || string(r.Node) != node || !externalIDPattern.MatchString(id) {
+			continue
+		}
+		data, err := d.readFile("nodes", node, t.dir, id+".conf")
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("reading the configuration of guest %s: %w", id, err)
+		}
+		conf := parseConfig(data)
+		if conf.template() {
+			continue
+		}
+		g := hypervisor.Guest{
+			ExternalID:  id,
+			Kind:        t.kind,
+			State:       guestState(string(r.Status)),
+			PlatformUID: conf.platformUID(),
+			MACs:        conf.macs(t.kind == hypervisor.KindVM),
+		}
+		for _, name := range []string{conf[t.nameKey], string(r.Name), t.fallback + id} {
+			if g.Name = label(name, maxName); g.Name != "" {
+				break
+			}
+		}
+		if t.kind == hypervisor.KindVM {
+			g.HardwareUUID = conf.hardwareUUID()
+		}
+		guests = append(guests, g)
+	}
+	// Without this check a /etc/pve that is not mounted would read as a node with no guests left.
+	if info, err := os.Stat(filepath.Join(d.root, "nodes", node)); err != nil || !info.IsDir() {
+		return nil, errors.New("the Proxmox configuration in /etc/pve is not available")
+	}
+	slices.SortFunc(guests, func(a, b hypervisor.Guest) int {
+		x, _ := strconv.Atoi(a.ExternalID)
+		y, _ := strconv.Atoi(b.ExternalID)
+		return x - y
+	})
+	return guests, nil
+}
+
+func guestState(status string) string {
+	switch status {
+	case "running":
+		return hypervisor.StateRunning
+	case "stopped":
+		return hypervisor.StateStopped
+	case "paused", "suspended", "prelaunch":
+		return hypervisor.StatePaused
+	}
+	return hypervisor.StateUnknown
+}
+
+// label drops unprintable characters and invalid UTF-8, and cuts s to limit characters.
+func label(s string, limit int) string {
+	s = strings.TrimSpace(strings.Map(func(r rune) rune {
+		if r == utf8.RuneError || !unicode.IsPrint(r) {
+			return -1
+		}
+		return r
+	}, s))
+	if r := []rune(s); len(r) > limit {
+		s = string(r[:limit])
+	}
+	return s
+}

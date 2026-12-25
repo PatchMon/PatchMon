@@ -1,0 +1,22 @@
+{
+	"platform": "proxmox",
+	"platform_name": "Proxmox VE",
+	"version": "9.2.41",
+	"id_label": "VMID",
+	"cluster_key": "id:w5qczgiem26qnwzwsoil",
+	"cluster_name": "office",
+	"node_name": "pve1",
+	"clustered": false,
+	"inventory_allowed": false,
+	"capabilities": {
+		"list": true,
+		"identify": true,
+		"snapshot": true,
+		"delete": true
+	},
+	"snapshots": {
+		"allowed": false,
+		"max_used_percent": 85
+	},
+	"guests": []
+}

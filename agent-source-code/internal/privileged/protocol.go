@@ -32,6 +32,7 @@ const (
 	OpTrustUpdate       = "trust.update"
 	OpVulnCollect       = "vuln.collect"
 	OpSystemReboot      = "system.reboot"
+	OpGuestList         = "guest.list"
 )
 
 // MaxRebootDelaySeconds bounds system.reboot's delay_seconds.
@@ -253,7 +254,7 @@ func ValidSSGVersion(v string) bool {
 func (r *Request) Validate() error {
 	allowed := map[string]bool{}
 	switch r.Op {
-	case OpVersion, OpAgentRestart, OpDockerGrant, OpDockerRevoke, OpMachineID, OpVulnCollect:
+	case OpVersion, OpAgentRestart, OpDockerGrant, OpDockerRevoke, OpMachineID, OpVulnCollect, OpGuestList:
 	case OpPkgRefresh:
 		allowed["manager"] = true
 		switch r.Manager {
@@ -390,7 +391,7 @@ func (r *Request) rejectUnused(allowed map[string]bool) error {
 // Mutating reports whether the op can change the host.
 func (r *Request) Mutating() bool {
 	switch r.Op {
-	case OpVersion, OpMachineID, OpTrustUpdate, OpVulnCollect:
+	case OpVersion, OpMachineID, OpTrustUpdate, OpVulnCollect, OpGuestList:
 		return false
 	case OpPkgPatch:
 		return !r.DryRun
