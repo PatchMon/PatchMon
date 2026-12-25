@@ -57,17 +57,22 @@ func TestAptArgs(t *testing.T) {
 		},
 		{
 			name: "package upgrade disables retries and forces conffile defaults",
-			got:  aptOnlyUpgradeArgs(false, true, []string{"curl", "git"}),
+			got:  aptOnlyUpgradeArgs(false, true, false, []string{"curl", "git"}),
 			want: []string{"-o", "Dpkg::Options::=--force-confdef", "-o", "Dpkg::Options::=--force-confold", "-o", "Acquire::Retries=0", "--only-upgrade", "install", "-y", "--", "curl", "git"},
 		},
 		{
 			name: "package upgrade keeps retries when disabled is off",
-			got:  aptOnlyUpgradeArgs(false, false, []string{"curl", "git"}),
+			got:  aptOnlyUpgradeArgs(false, false, false, []string{"curl", "git"}),
 			want: []string{"-o", "Dpkg::Options::=--force-confdef", "-o", "Dpkg::Options::=--force-confold", "--only-upgrade", "install", "-y", "--", "curl", "git"},
 		},
 		{
+			name: "package upgrade that may not remove anything",
+			got:  aptOnlyUpgradeArgs(false, false, true, []string{"curl", "git"}),
+			want: []string{"-o", "Dpkg::Options::=--force-confdef", "-o", "Dpkg::Options::=--force-confold", "--only-upgrade", "install", "-y", "--no-remove", "--", "curl", "git"},
+		},
+		{
 			name: "simulated package upgrade stays unchanged",
-			got:  aptOnlyUpgradeArgs(true, true, []string{"curl"}),
+			got:  aptOnlyUpgradeArgs(true, true, false, []string{"curl"}),
 			want: []string{"-s", "--only-upgrade", "install", "--", "curl"},
 		},
 	}
@@ -85,7 +90,7 @@ func TestAptArgsDoNotShareBacking(t *testing.T) {
 	dpkgWant := []string{"-o", "Dpkg::Options::=--force-confdef", "-o", "Dpkg::Options::=--force-confold"}
 	retriesWant := []string{"-o", "Acquire::Retries=0"}
 
-	got := aptOnlyUpgradeArgs(false, true, []string{"curl"})
+	got := aptOnlyUpgradeArgs(false, true, false, []string{"curl"})
 	for i := range got {
 		got[i] = "mutated"
 	}
@@ -96,7 +101,7 @@ func TestAptArgsDoNotShareBacking(t *testing.T) {
 		t.Fatalf("aptRetriesOff mutated: %v", aptRetriesOff)
 	}
 
-	first := aptOnlyUpgradeArgs(false, true, []string{"curl"})
+	first := aptOnlyUpgradeArgs(false, true, false, []string{"curl"})
 	second := aptUpgradeArgs(false, true, false)
 	if reflect.DeepEqual(first, second) {
 		t.Fatal("expected distinct argument lists")

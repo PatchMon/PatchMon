@@ -237,6 +237,22 @@ func TestAptContainerProxmoxFullUpgrade(t *testing.T) {
 	mustContain(t, out, "dist-upgrade -y --no-remove")
 }
 
+func TestAptContainerProxmoxPatchSelected(t *testing.T) {
+	aptHost(t, append([]testDeb{pveManager}, before...), removal)
+	out, err := aptRun(t, privileged.KindNamed, false, "pmt-plain")
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	mustContain(t, out, "install -y --no-remove -- pmt-plain\n")
+	expectVersions(t, map[string]string{"pmt-app": "1", "pmt-oldlib": "1", "pmt-plain": "2"})
+	out, err = aptRun(t, privileged.KindNamed, false, "pmt-app")
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	mustContain(t, out, oldlibMarker, "install -y -- pmt-app\n")
+	expectVersions(t, map[string]string{"pmt-app": "2", "pmt-newlib": "1", "pmt-oldlib": "", "pve-manager": "9.1.4"})
+}
+
 func TestAptContainerProxmoxRefusesProtected(t *testing.T) {
 	for _, victim := range []string{"qemu-server", "proxmox-kernel-6.14.11-2-pve-signed"} {
 		t.Run(victim, func(t *testing.T) {
