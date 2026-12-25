@@ -27,7 +27,7 @@ import {
 import { useLocation } from "react-router-dom";
 import { useAuth } from "../../contexts/AuthContext";
 import { useSettings } from "../../contexts/SettingsContext";
-import { useMspAccess } from "../../ee/msp/manage/useMspAccess";
+import { useClientsAccess } from "../../ee/msp/useClientsAccess";
 import { mcpStatusQuery } from "../../queries/pageQueries";
 import {
 	canOpenBillingPage,
@@ -258,7 +258,7 @@ export const useSettingsNavigation = () => {
 	} = useAuth();
 	const { settings } = useSettings();
 	const mayManageSettings = canManageSettings();
-	const { canView: canViewClients } = useMspAccess();
+	const { canView: canViewClients } = useClientsAccess();
 	const { data: mcpStatus } = useQuery({
 		...mcpStatusQuery,
 		enabled: mayManageSettings,

@@ -441,7 +441,9 @@ export function AppRoutes() {
 							path="clients"
 							element={
 								<ProtectedRoute requirePermission="can_view_users">
-									<MspClients />
+									<ProtectedRoute requirePermission="can_view_hosts">
+										<MspClients />
+									</ProtectedRoute>
 								</ProtectedRoute>
 							}
 						/>

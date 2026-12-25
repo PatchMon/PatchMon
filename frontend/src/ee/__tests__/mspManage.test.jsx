@@ -17,7 +17,7 @@ import {
 import { copyText } from "../../utils/clipboard";
 import { pageLoaders } from "../../utils/routePrefetch";
 import { address, openApp, pageText } from "./mspApp";
-import { createMspServer } from "./mspServer";
+import { CLIENT_USER, createMspServer } from "./mspServer";
 
 vi.mock("../../utils/clipboard", () => ({ copyText: vi.fn(async () => true) }));
 vi.mock("canvas-confetti", () => ({ default: vi.fn() }));
@@ -100,7 +100,7 @@ const clientsAnswer = (over = {}) => ({
 
 const createStaffServer = ({
 	permissions = ALL,
-	msp = "active",
+	modules = { msp: "active" },
 	clients = clientsAnswer(),
 	writes = {},
 } = {}) => {
@@ -112,7 +112,7 @@ const createStaffServer = ({
 		"GET /ws/status/summary": { connected: 1 },
 		"GET /settings": {},
 		"GET /mcp/status": { configured: false },
-		"GET /license/entitlements": { modules: { msp, pmvas: "absent" } },
+		"GET /license/entitlements": { modules },
 		"GET /permissions/roles": ROLES,
 		"GET /auth/admin/users": { data: USERS },
 		"GET /host-groups": GROUPS,
@@ -583,7 +583,7 @@ describe("who sees MSP Mode", () => {
 	});
 
 	it.each([
-		["the module is absent", { msp: "absent" }],
+		["the module is absent", { modules: { msp: "absent" } }],
 		[
 			"the caller may not view hosts",
 			{
@@ -599,7 +599,7 @@ describe("who sees MSP Mode", () => {
 	});
 
 	it("shows nothing and calls nothing without the module", async () => {
-		const { server } = createStaffServer({ msp: "absent" });
+		const { server } = createStaffServer({ modules: {} });
 		const { unmount } = openApp(server, "/settings/users");
 		await screen.findAllByText("sam@coastline.example");
 		expect(screen.queryByRole("columnheader", { name: "Client" })).toBeNull();
@@ -613,11 +613,19 @@ describe("who sees MSP Mode", () => {
 	});
 
 	it.each([
-		["without Manage Users", { ...ALL, can_manage_users: false }, "active"],
-		["without Manage Hosts", { ...ALL, can_manage_hosts: false }, "active"],
-		["with a read-only module", ALL, "read_only"],
-	])("is read-only %s", async (_name, permissions, msp) => {
-		const { server } = createStaffServer({ permissions, msp });
+		[
+			"without Manage Users",
+			{ ...ALL, can_manage_users: false },
+			{ msp: "active" },
+		],
+		[
+			"without Manage Hosts",
+			{ ...ALL, can_manage_hosts: false },
+			{ msp: "active" },
+		],
+		["with a read-only module", ALL, { msp_clients: "read_only" }],
+	])("is read-only %s", async (_name, permissions, modules) => {
+		const { server } = createStaffServer({ permissions, modules });
 		openApp(server, "/settings/clients");
 		await openClient("Coastline Cars");
 		expect(
@@ -631,13 +639,93 @@ describe("who sees MSP Mode", () => {
 		).toEqual([]);
 	});
 
-	it("keeps the page closed without View Users", async () => {
-		const { server } = createStaffServer({
-			permissions: { can_view_hosts: true },
-		});
+	it.each([
+		["msp", { msp: "active", msp_clients: "absent" }],
+		["msp_clients", { msp: "absent", msp_clients: "active" }],
+	])("opens everything with only the %s module", async (_name, modules) => {
+		const { server } = createStaffServer({ modules });
+		const { unmount } = openApp(server, "/settings/clients");
+		await row("Coastline Cars");
+		expect(screen.getByText(/clients of this shared workspace/)).toBeVisible();
+		expect(button("Add client")).toBeInTheDocument();
+		expect(navLinks()).toContain("/settings/clients");
+		unmount();
+
+		openApp(server, "/settings/users");
+		await waitFor(() =>
+			expect(
+				screen.getAllByText("sam@coastline.example")[1].closest("tr"),
+			).toHaveTextContent("Coastline Cars"),
+		);
+	});
+
+	it("says a licence is needed at the address without either module", async () => {
+		const { server } = createStaffServer({ modules: { msp: "absent" } });
+		openApp(server, "/settings/clients");
+		expect(await screen.findByText(/needs a licence/)).toBeInTheDocument();
+		expect(mspCalls(server)).toEqual([]);
+	});
+
+	it.each([
+		["View Users", { can_view_hosts: true }],
+		["View Hosts", { can_view_users: true }],
+	])("keeps the page closed without %s", async (_name, permissions) => {
+		const { server } = createStaffServer({ permissions });
 		openApp(server, "/settings/clients");
 		expect(await screen.findByText("Access Denied")).toBeInTheDocument();
 		expect(address()).toBe("/settings/clients");
-		expect(mspCalls(server)).toEqual([]);
+		expect(server.calls).not.toContain("GET /msp/clients");
+	});
+});
+
+describe("opening the Clients page before signing in", () => {
+	const signIn = async () => {
+		fireEvent.change(await screen.findByLabelText(/username or email/i), {
+			target: { value: "someone" },
+		});
+		fireEvent.change(screen.getByLabelText(/^password/i), {
+			target: { value: "Secret-1234" },
+		});
+		fireEvent.click(screen.getByRole("button", { name: /^sign in$/i }));
+	};
+	const signedOut = (server) => {
+		const { answer } = server.state;
+		server.state.answer = (route, body) =>
+			route === "GET /auth/profile"
+				? { status: 401, data: { error: "Sign in" } }
+				: answer(route, body);
+	};
+
+	beforeEach(() => sessionStorage.clear());
+
+	it("lands on it after signing in", async () => {
+		const { server } = createStaffServer();
+		signedOut(server);
+		openApp(server, "/settings/clients");
+		await waitFor(() => expect(address()).toBe("/login"));
+		await signIn();
+		await waitFor(() => expect(address()).toBe("/settings/clients"));
+		await row("Coastline Cars");
+	});
+
+	it("does not bring the next person there after a sign-out", async () => {
+		const { server } = createStaffServer();
+		openApp(server, "/settings/clients");
+		await row("Coastline Cars");
+		fireEvent.click(screen.getAllByTitle("Sign out")[0]);
+		await waitFor(() => expect(address()).toBe("/login"));
+		await signIn();
+		await waitFor(() => expect(address()).toBe("/"));
+	});
+
+	it("sends a client user to their own first page", async () => {
+		const server = createMspServer({ user: CLIENT_USER, answer: () => null });
+		signedOut(server);
+		openApp(server, "/settings/clients");
+		await waitFor(() => expect(address()).toBe("/login"));
+		await signIn();
+		await screen.findAllByTestId("client-name");
+		await waitFor(() => expect(address()).toBe("/"));
+		expect(server.refused).toEqual([]);
 	});
 });

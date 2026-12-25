@@ -1,10 +1,10 @@
 import { useQuery } from "@tanstack/react-query";
 import { isClientUser } from "../clientUser";
 import { mspClientsQuery, mspClientUsersQuery } from "../mspApi";
-import { useMspAccess } from "./useMspAccess";
+import { useClientsAccess } from "../useClientsAccess";
 
 export const useGroupClients = () => {
-	const { canView } = useMspAccess();
+	const { canView } = useClientsAccess();
 	const { data } = useQuery({ ...mspClientsQuery, enabled: canView });
 	return {
 		shown: canView,
@@ -16,7 +16,7 @@ export const useGroupClients = () => {
 };
 
 export const useUserClients = () => {
-	const { canViewUsers, canManage } = useMspAccess();
+	const { canViewUsers, canManage } = useClientsAccess();
 	const { data } = useQuery({ ...mspClientUsersQuery, enabled: canViewUsers });
 	const entryOf = (user) => data?.find((entry) => entry.user_id === user.id);
 	return {

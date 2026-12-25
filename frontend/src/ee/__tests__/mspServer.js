@@ -375,10 +375,9 @@ export const createMspServer = (options = {}) => {
 	const refused = [];
 
 	const answer = (method, url, body) => {
-		const path = new URL(url, "http://localhost").pathname.replace(
-			/^\/api\/v1/,
-			"",
-		);
+		const { host, pathname } = new URL(url, "http://localhost");
+		if (host !== "localhost") return { status: 404, data: {} };
+		const path = pathname.replace(/^\/api\/v1/, "");
 		const route = `${method.toUpperCase()} ${path}`;
 		calls.push(route);
 		const custom = state.answer?.(route, body);

@@ -10,12 +10,15 @@ import {
 import { Fragment, useState } from "react";
 import ErrorPanel from "../../../components/ErrorPanel";
 import PageHeader from "../../../components/layout/PageHeader";
-import ModuleGate from "../../../components/ModuleGate";
+import UpgradeRequiredContent from "../../../components/UpgradeRequiredContent";
 import TableShell from "../../../components/ui/TableShell";
 import Tooltip from "../../../components/ui/Tooltip";
 import { useConfirm } from "../../../contexts/ConfirmContext";
 import { useToast } from "../../../contexts/ToastContext";
+import { licenseEntitlementsQuery } from "../../../queries/pageQueries";
+import { clientsModuleState } from "../clientsModule";
 import { mspAPI, mspClientsQuery } from "../mspApi";
+import { useClientsAccess } from "../useClientsAccess";
 import {
 	EmptyState,
 	LoadingBlock,
@@ -33,7 +36,6 @@ import ClientUsers from "./ClientUsers";
 import EditClientUserModal from "./EditClientUserModal";
 import HostConflicts from "./HostConflicts";
 import LoginsState from "./LoginsState";
-import { useMspAccess } from "./useMspAccess";
 import { mspErrorText, useMspSave } from "./useMspSave";
 
 const plural = (count, one) => `${count} ${one}${count === 1 ? "" : "s"}`;
@@ -101,7 +103,7 @@ const NameToggle = ({ client, open, onToggle }) => (
 const ClientsPage = () => {
 	const confirm = useConfirm();
 	const toast = useToast();
-	const { canView, canManage } = useMspAccess();
+	const { canView, canManage } = useClientsAccess();
 	const [search, setSearch, urlSearch] = useUrlSearch("search");
 	const [openId, setOpenId] = useState(null);
 	const [modal, setModal] = useState(null);
@@ -228,12 +230,16 @@ const ClientsPage = () => {
 							)
 						}
 					>
-						Add a client and choose its host groups. Its users then sign in here
-						and see only those hosts.
+						Add the clients of this shared workspace and choose their host
+						groups. Their users then sign in here and see only those hosts.
 					</EmptyState>
 				</div>
 			) : (
 				<div className="card flex flex-col gap-4 p-4 sm:p-6">
+					<p className="text-sm text-secondary-600 dark:text-secondary-300">
+						The clients of this shared workspace. Their users sign in here and
+						see only the hosts in their client's groups.
+					</p>
 					<SearchBox
 						value={search}
 						onChange={setSearch}
@@ -349,10 +355,17 @@ const ClientsPage = () => {
 	);
 };
 
-const Clients = () => (
-	<ModuleGate module="msp">
+const Clients = () => {
+	const { data, error, isPending, refetch } = useQuery(
+		licenseEntitlementsQuery,
+	);
+	if (isPending) return <LoadingBlock />;
+	if (error) return <ErrorPanel error={error} onRetry={refetch} />;
+	return clientsModuleState(data?.modules) ? (
 		<ClientsPage />
-	</ModuleGate>
-);
+	) : (
+		<UpgradeRequiredContent module="msp_clients" />
+	);
+};
 
 export default Clients;
