@@ -203,6 +203,27 @@ const Profile = () => {
 
 	// Check if user is OIDC user
 	const isOIDCUser = user?.oidc_sub || user?.oidc_provider;
+	const providerManaged = clientMode && !isOIDCUser;
+	const accountFieldProps = (id) => ({
+		id,
+		disabled: isOIDCUser,
+		readOnly: providerManaged,
+		"aria-describedby": providerManaged ? `${id}-hint` : undefined,
+		className: `${FORM_INPUT_CLASS} pl-10 ${
+			isOIDCUser || providerManaged
+				? "bg-secondary-100 dark:bg-secondary-800 text-secondary-500 dark:text-white cursor-not-allowed"
+				: ""
+		}`,
+	});
+	const providerHint = (id) =>
+		providerManaged && (
+			<p
+				id={`${id}-hint`}
+				className="mt-1 text-xs text-secondary-500 dark:text-white"
+			>
+				Ask your provider to change this.
+			</p>
+		);
 	const settingFirstPassword = user?.can_set_first_password === true;
 	const tfaCodeId = useId();
 	const [firstPasswordCode, setFirstPasswordCode] = useState("");
@@ -293,7 +314,10 @@ const Profile = () => {
 		setMessage({ type: "", text: "" });
 
 		try {
-			const result = await updateProfile(profileData);
+			const { first_name, last_name } = profileData;
+			const result = await updateProfile(
+				clientMode ? { first_name, last_name } : profileData,
+			);
 			if (result.success) {
 				setMessage({ type: "success", text: "Profile updated successfully!" });
 			} else {
@@ -611,19 +635,14 @@ const Profile = () => {
 												<input
 													type="text"
 													name="username"
-													id={usernameId}
 													value={profileData.username}
 													onChange={handleInputChange}
-													disabled={isOIDCUser}
-													className={`${FORM_INPUT_CLASS} pl-10 ${
-														isOIDCUser
-															? "bg-secondary-100 dark:bg-secondary-800 text-secondary-500 dark:text-white cursor-not-allowed"
-															: ""
-													}`}
+													{...accountFieldProps(usernameId)}
 													required
 												/>
 												<User className="absolute left-3 top-1/2 transform -translate-y-1/2 h-4 w-4 text-secondary-400 dark:text-white" />
 											</div>
+											{providerHint(usernameId)}
 										</div>
 
 										<div>
@@ -642,19 +661,14 @@ const Profile = () => {
 												<input
 													type="email"
 													name="email"
-													id={emailId}
 													value={profileData.email}
 													onChange={handleInputChange}
-													disabled={isOIDCUser}
-													className={`${FORM_INPUT_CLASS} pl-10 ${
-														isOIDCUser
-															? "bg-secondary-100 dark:bg-secondary-800 text-secondary-500 dark:text-white cursor-not-allowed"
-															: ""
-													}`}
+													{...accountFieldProps(emailId)}
 													required
 												/>
 												<Mail className="absolute left-3 top-1/2 transform -translate-y-1/2 h-4 w-4 text-secondary-400 dark:text-white" />
 											</div>
+											{providerHint(emailId)}
 										</div>
 
 										<div>

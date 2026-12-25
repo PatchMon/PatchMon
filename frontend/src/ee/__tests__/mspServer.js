@@ -103,6 +103,7 @@ export const VIEW_ALL = {
 };
 
 const STAFF_TEXT = "STAFF ONLY TEXT";
+export const MENU_OUTDATED_COUNT = 8642;
 
 const hostRow = {
 	id: "h1",
@@ -267,7 +268,7 @@ const answers = (state) => ({
 		lastUpdated: "2026-12-25T18:00:00Z",
 	},
 	"/dashboard/navigation-stats": {
-		cards: { totalHosts: 1 },
+		cards: { totalHosts: 1, totalOutdatedPackages: MENU_OUTDATED_COUNT },
 		lastUpdated: "2026-12-25T18:00:00Z",
 	},
 	"/dashboard/host-filter-options": {

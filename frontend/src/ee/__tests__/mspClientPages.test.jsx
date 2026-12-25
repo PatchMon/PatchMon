@@ -16,7 +16,12 @@ import {
 } from "vitest";
 import { pageLoaders } from "../../utils/routePrefetch";
 import { address, openApp, pageText } from "./mspApp";
-import { CLIENT_USER, createMspServer, HIDDEN_TEXT } from "./mspServer";
+import {
+	CLIENT_USER,
+	createMspServer,
+	HIDDEN_TEXT,
+	MENU_OUTDATED_COUNT,
+} from "./mspServer";
 
 vi.mock("canvas-confetti", () => ({ default: vi.fn() }));
 vi.mock("react-chartjs-2", () => ({
@@ -45,6 +50,10 @@ const CLOSED_TEXT = [
 	/allowance/i,
 ];
 
+const MENU_OUTDATED_TEXT = new RegExp(
+	`${MENU_OUTDATED_COUNT}|${MENU_OUTDATED_COUNT.toLocaleString()}`,
+);
+
 const settle = async () => {
 	await act(async () => {
 		await new Promise((resolve) => setTimeout(resolve, 60));
@@ -64,6 +73,7 @@ const expectOnlyOpenThings = (server) => {
 	const text = pageText();
 	expect(CLOSED_TEXT.filter((closed) => closed.test(text))).toEqual([]);
 	expect(text).not.toContain(HIDDEN_TEXT);
+	expect(text).not.toMatch(MENU_OUTDATED_TEXT);
 	expect(screen.queryByText(/could not load|error loading/i)).toBeNull();
 };
 
@@ -302,6 +312,54 @@ describe("client pages", () => {
 			"Sessions",
 			"Trusted devices",
 		]);
+	});
+
+	it("own username and email are read-only, names stay editable", async () => {
+		const server = createMspServer();
+		openApp(server, "/settings/profile");
+		const username = await screen.findByLabelText("Username");
+		const email = screen.getByLabelText("Email Address");
+		for (const field of [username, email]) {
+			expect(field).toHaveAttribute("readonly");
+			expect(field).toHaveAccessibleDescription(
+				"Ask your provider to change this.",
+			);
+		}
+		expect(username).toHaveValue(CLIENT_USER.username);
+		expect(email).toHaveValue(CLIENT_USER.email);
+
+		const sent = [];
+		server.state.answer = (route, body) => {
+			if (route !== "PUT /auth/profile") return undefined;
+			sent.push(body);
+			return { status: 200, data: { user: { ...CLIENT_USER, ...body } } };
+		};
+		fireEvent.change(screen.getByLabelText("First Name"), {
+			target: { value: "Samira" },
+		});
+		fireEvent.click(screen.getByRole("button", { name: "Save Changes" }));
+		expect(
+			await screen.findByText("Profile updated successfully!"),
+		).toBeInTheDocument();
+		expect(sent).toEqual([
+			{ first_name: "Samira", last_name: CLIENT_USER.last_name },
+		]);
+	});
+
+	it("shows why the server refused a profile change", async () => {
+		const server = createMspServer();
+		openApp(server, "/settings/profile");
+		await screen.findByLabelText("Username");
+		const error =
+			"Your username and email are managed by your provider. Ask them to change it.";
+		server.state.answer = (route) =>
+			route === "PUT /auth/profile" && {
+				status: 403,
+				data: { error, code: "managed_by_provider" },
+			};
+		fireEvent.click(screen.getByRole("button", { name: "Save Changes" }));
+		expect(await screen.findByText(error)).toBeInTheDocument();
+		expect(screen.queryByText(/access is currently unavailable/i)).toBeNull();
 	});
 
 	it("first password text leaves out feeds and AI", async () => {

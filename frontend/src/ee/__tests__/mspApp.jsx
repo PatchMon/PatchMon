@@ -38,8 +38,12 @@ export const connectServer = (server) => {
 	};
 	vi.stubGlobal(
 		"fetch",
-		vi.fn(async (url, { method = "GET" } = {}) => {
-			const { status, data } = server.answer(method, String(url));
+		vi.fn(async (url, { method = "GET", body } = {}) => {
+			const { status, data } = server.answer(
+				method,
+				String(url),
+				body && JSON.parse(body),
+			);
 			return new Response(JSON.stringify(data), {
 				status,
 				headers: { "Content-Type": "application/json" },
