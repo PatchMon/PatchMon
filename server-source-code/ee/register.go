@@ -5,7 +5,9 @@ import (
 	"context"
 
 	"github.com/PatchMon/PatchMon/server-source-code/ee/macos"
+	"github.com/PatchMon/PatchMon/server-source-code/ee/msp"
 	"github.com/PatchMon/PatchMon/server-source-code/ee/vuln"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/clientscope"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/license"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 )
@@ -21,4 +23,5 @@ func Register(lic *license.Service) {
 	license.RegisterLimit(license.LimitInfo{Key: "pmvas_lookups_month", Label: "CVE lookups per month", Module: "pmvas", Pooled: true})
 	license.RegisterLimit(license.LimitInfo{Key: "pmvas_live", Label: "CVE live updates", Module: "pmvas", Flag: true})
 	vuln.Register(lic)
+	clientscope.Install(msp.NewScopeHook())
 }

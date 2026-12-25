@@ -92,6 +92,17 @@ func NewFromURL(ctx context.Context, databaseURL string, maxConns, minConns int,
 	}, nil
 }
 
+// Derive opens a second pool on the same database with its own limits and connection hooks. It does not connect.
+func (d *DB) Derive(ctx context.Context, configure func(*pgxpool.Config)) (*DB, error) {
+	poolCfg := d.pool.Config()
+	configure(poolCfg)
+	pool, err := pgxpool.NewWithConfig(ctx, poolCfg)
+	if err != nil {
+		return nil, fmt.Errorf("create pgx pool: %w", err)
+	}
+	return &DB{pool: pool, Queries: db.New(pool), cfg: d.cfg}, nil
+}
+
 // waitForDB retries connection until DB is available.
 func (d *DB) waitForDB(ctx context.Context) error {
 	maxAttempts := d.cfg.DBConnMaxAttempts
