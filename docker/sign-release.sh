@@ -1,6 +1,6 @@
 #!/bin/bash -p
-# Builds and signs a PatchMon PRO release on this machine, then publishes it. Runs only as the
-# copy docker/install-signing-kit.sh installs; run it from a PatchMon PRO clone:
+# Builds and signs a PatchMon release on this machine, then publishes it. Runs only as the
+# copy docker/install-signing-kit.sh installs; run it from a PatchMon clone:
 #   ~/.patchmon-release-signing/sign-release.sh [--repo OWNER/REPO] [--ssg-version X.Y.Z --ssg-sha512 HEX] <tag> <expected-commit-sha>
 set -euo pipefail
 set +x
@@ -180,7 +180,7 @@ trap 'rm -rf "$work"; rm -f "$record_tmp" "$bundle_tmp"' EXIT
 
 build_home="$work/home"
 mkdir -m 700 "$build_home"
-git_dir="$(cleangit rev-parse --path-format=absolute --git-common-dir 2> /dev/null)" || die "run this from a PatchMon PRO clone"
+git_dir="$(cleangit rev-parse --path-format=absolute --git-common-dir 2> /dev/null)" || die "run this from a PatchMon clone"
 remote=""
 for r in $(cleangit remote); do
   case "$(cleangit remote get-url "$r")" in

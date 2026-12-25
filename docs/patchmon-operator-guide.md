@@ -148,7 +148,7 @@ ghcr.io/patchmon/patchmon-server
 | `x.y.z` | Exact version pin (e.g. `1.5.0`) |
 | `x.y` | Latest patch in a minor series (e.g. `1.5`) |
 | `x` | Latest minor and patch in a major series (e.g. `1`) |
-| `edge` | Latest development build from the main branch. Unstable, for testing only. |
+| `edge` | Latest development build from the main branch, published separately as `ghcr.io/patchmon/patchmon-server-edge:edge`. Unstable, for testing only. |
 
 ---
 
@@ -581,7 +581,7 @@ If your version of the chart still ships with separate backend and frontend depl
 | `x.y.z` | Exact version pin (e.g. `2.0.0`) |
 | `x.y` | Latest patch in a minor series (e.g. `2.0`) |
 | `x` | Latest minor and patch in a major series (e.g. `2`) |
-| `edge` | Latest development build from the main branch. Unstable, for testing only. |
+| `edge` | Latest development build from the main branch, published separately as `ghcr.io/patchmon/patchmon-server-edge:edge`. Unstable, for testing only. |
 
 ---
 

@@ -22,7 +22,7 @@ inputs:
     default: 'true'
   notes-file:
     description: >
-      Path to release notes another job already fetched (the PRO release
+      Path to release notes another job already fetched (the release
       publish run reads them from the draft release). Used instead of the API.
     required: false
     default: ''
