@@ -774,7 +774,7 @@ func orEmpty(s, fallback string) string {
 	return fallback
 }
 
-// billingInPortal reports a Cloud context whose billing is managed in the client portal: billed through the client portal, or no billing service here.
+// billingInPortal reports a Cloud context whose billing is managed in the client portal: billed there, or no billing service here.
 func (h *SettingsHandler) billingInPortal(r *http.Request) bool {
 	if h.cfg == nil || !h.cfg.AdminMode {
 		return false

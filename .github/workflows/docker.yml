@@ -736,9 +736,7 @@ jobs:
       # and `push-to-registry: true` would then fail against a digest the
       # registry has never seen.
       PUSHED: ${{ github.event_name != 'pull_request_target' && (github.event_name != 'workflow_dispatch' || inputs.push) }}
-      # GitHub attestations API is unavailable on private org repos below the
-      # plan that includes artifact attestations. PatchMon still pushes
-      # images to GHCR; skip registry attestations here.
+      # The attestations API is not available to every copy of this repository.
       ATTESTATIONS: ${{ github.repository == 'PatchMon/PatchMon' }}
     steps:
       - name: Checkout repository

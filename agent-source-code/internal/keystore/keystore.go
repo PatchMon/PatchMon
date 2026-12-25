@@ -183,7 +183,7 @@ func sameState(a, b release.KeyState) bool {
 	return errA == nil && errB == nil && bytes.Equal(x, y)
 }
 
-// storedState also reads the older shapes listed in the design notes. Unknown fields are ignored, so a field
+// storedState also reads older shapes. Unknown fields are ignored, so a field
 // whose loss would weaken trust belongs in a separate file, and existing fields keep their shape.
 type storedState struct {
 	Format   int                   `json:"format"`
