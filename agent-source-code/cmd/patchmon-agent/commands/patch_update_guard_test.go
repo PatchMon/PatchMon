@@ -14,6 +14,7 @@ func stubAgentUpdater(t *testing.T) *int {
 		agentUpdater = prev
 		patchUpdateMu.Lock()
 		activePatchRuns, agentUpdateDeferred, agentUpdating = 0, false, false
+		patchRunsIdle = nil
 		patchUpdateMu.Unlock()
 	})
 	return &calls

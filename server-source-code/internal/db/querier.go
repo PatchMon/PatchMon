@@ -694,6 +694,9 @@ type Querier interface {
 	HostHasJobHistory(ctx context.Context, arg HostHasJobHistoryParams) (bool, error)
 	HostHasRecentCompletedJob(ctx context.Context, arg HostHasRecentCompletedJobParams) (bool, error)
 	HostInHostGroup(ctx context.Context, arg HostInHostGroupParams) (bool, error)
+	// HostHasActivePatchRun, or a cancelled or disconnected run whose end the agent has not reported: that one
+	// counts for 6 hours (the agent's own limit), until the host restarts or until a later run completes.
+	HostMayBePatching(ctx context.Context, hostID string) (bool, error)
 	HostNeedsDelivery(ctx context.Context, id string) (bool, error)
 	HostRebootInProgress(ctx context.Context, hostID string) (bool, error)
 	HostsInAfterRules(ctx context.Context, hostIds []string) (bool, error)
@@ -970,6 +973,7 @@ type Querier interface {
 	// so progress chunks the agent appended between our read and write are preserved.
 	MarkPatchRunCancelledByUser(ctx context.Context, arg MarkPatchRunCancelledByUserParams) (int64, error)
 	MarkPatchRunDispatched(ctx context.Context, id string) (int64, error)
+	MarkPatchRunEndedByAgent(ctx context.Context, id string) error
 	MarkPatchRunsAgentDisconnected(ctx context.Context, arg MarkPatchRunsAgentDisconnectedParams) (int64, error)
 	// Stall sweep. The predicate is deliberately "no activity since", NOT "started
 	// before": every progress chunk the agent streams bumps updated_at (see

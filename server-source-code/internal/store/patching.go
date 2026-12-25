@@ -1329,7 +1329,7 @@ func (s *PatchRunsStore) UndoDispatch(ctx context.Context, id, status string) er
 
 // DisruptionTx is what a dispatch reads and changes while it holds a host's disruption lock.
 type DisruptionTx interface {
-	HostHasActiveRun(ctx context.Context, hostID string) (bool, error)
+	HostMayBePatching(ctx context.Context, hostID string) (bool, error)
 	HostRebootInProgress(ctx context.Context, hostID string) (bool, error)
 	BatchAtLimit(ctx context.Context, batchID string) (bool, error)
 	ClaimRun(ctx context.Context, runID string, batchID *string) (bool, error)
@@ -1367,8 +1367,8 @@ func (s *PatchRunsStore) Disrupt(ctx context.Context, hostID string, fn func(Dis
 	return tx.Commit(ctx)
 }
 
-func (t disruptionTx) HostHasActiveRun(ctx context.Context, hostID string) (bool, error) {
-	return t.q.HostHasActivePatchRun(ctx, hostID)
+func (t disruptionTx) HostMayBePatching(ctx context.Context, hostID string) (bool, error) {
+	return t.q.HostMayBePatching(ctx, hostID)
 }
 
 func (t disruptionTx) HostRebootInProgress(ctx context.Context, hostID string) (bool, error) {
@@ -1501,6 +1501,11 @@ func (s *PatchRunsStore) BatchHasOpenWork(ctx context.Context, batchID string) (
 // HostHasActiveRun reports whether the host has a queued, validating or running patch run.
 func (s *PatchRunsStore) HostHasActiveRun(ctx context.Context, hostID string) (bool, error) {
 	return s.db.DB(ctx).Queries.HostHasActivePatchRun(ctx, hostID)
+}
+
+// MarkEndedByAgent records that the agent reported the end of the run, whatever status the run already has.
+func (s *PatchRunsStore) MarkEndedByAgent(ctx context.Context, id string) error {
+	return s.db.DB(ctx).Queries.MarkPatchRunEndedByAgent(ctx, id)
 }
 
 // MarkDispatched moves a run to running only if it is still awaiting dispatch.

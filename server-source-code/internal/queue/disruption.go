@@ -31,7 +31,7 @@ func batchHoldDelay(holds int) time.Duration {
 }
 
 type disruptionStore interface {
-	HostHasActiveRun(ctx context.Context, hostID string) (bool, error)
+	HostMayBePatching(ctx context.Context, hostID string) (bool, error)
 	HostRebootInProgress(ctx context.Context, hostID string) (bool, error)
 	BatchAtLimit(ctx context.Context, batchID string) (bool, error)
 	CoordinationHold(ctx context.Context, hostID string, reboot bool, dueAt time.Time) (*store.CoordinationHold, error)
@@ -99,12 +99,12 @@ func hostCanDisrupt(ctx context.Context, s disruptionStore, hostID, kind string,
 			}
 		}
 	case DisruptReboot:
-		busy, err := s.HostHasActiveRun(ctx, hostID)
+		busy, err := s.HostMayBePatching(ctx, hostID)
 		if err != nil {
 			return false, "", err
 		}
 		if busy {
-			return false, "a patch run is active on the host", nil
+			return false, "a patch run is active on the host, or its agent has not reported the end of one", nil
 		}
 	}
 	return true, "", nil

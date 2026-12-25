@@ -33,7 +33,7 @@ const (
 	patchRunRebootDelay       = 60
 	rebootNotPermittedMessage = "Reboot is disabled on this host by policy.yaml. Set allow_reboot: true in /etc/patchmon/policy.yaml or re-run the installer with PATCHMON_ALLOW_REBOOT=1"
 	activeRebootMessage       = "This host already has a reboot queued or in progress"
-	rebootBusyPatchMessage    = "A patch run is queued or in progress on this host. Wait for it to finish before rebooting."
+	rebootBusyPatchMessage    = "A patch run is queued or in progress on this host, or its agent has not reported the end of the last one. Wait for it to finish before rebooting."
 	agentUpdateRequiredMsg    = "Update the agent on this host to use reboots"
 	maxRebootScheduleAhead    = 30 * 24 * time.Hour
 )
@@ -254,7 +254,7 @@ func (h *HostRebootsHandler) schedule(ctx context.Context, host *models.Host, re
 		}}
 	}
 	if req.source != store.RebootSourcePatchRun {
-		busy, err := h.reboots.HostHasActivePatchRun(ctx, host.ID)
+		busy, err := h.reboots.HostMayBePatching(ctx, host.ID)
 		if err != nil {
 			h.log.Error("reboot: active patch run lookup failed", "host_id", host.ID, "error", err)
 			return nil, &runRequestError{Status: http.StatusInternalServerError, Body: map[string]interface{}{"error": "Failed to check the host's patch runs"}}

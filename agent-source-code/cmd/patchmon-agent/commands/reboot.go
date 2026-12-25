@@ -101,26 +101,32 @@ var abortReboot = func() error {
 }
 
 // runRebootHost checks the host policy, reports rebooting, then asks for the restart.
-// It holds the patch-run guard until the restart fires, so no patch run or agent update starts meanwhile.
+// It first waits for an active patch run, and keeps patch runs and agent updates out until the host goes down.
 func runRebootHost(ctx context.Context, delaySeconds int, pol privileged.Policy, runner privileged.Runner, report rebootReporter) error {
 	delay := clampRebootDelay(delaySeconds)
 	req := &privileged.Request{Op: privileged.OpSystemReboot, DelaySeconds: delay}
 	if err := pol.Check(req); err != nil {
 		return reportRebootEnd(report, rebootRefused, err)
 	}
-	end, ok := beginPatchRun()
-	if !ok {
-		return reportRebootEnd(report, rebootFailed, fmt.Errorf("reboot not started: %s", msgAgentUpdating))
+	end, err := beginReboot(ctx)
+	switch {
+	case ctx.Err() != nil && err != nil:
+		return reportRebootEnd(report, rebootCancelled, errors.New("reboot cancelled from PatchMon"))
+	case err != nil:
+		return reportRebootEnd(report, rebootFailed, fmt.Errorf("reboot not started: %w", err))
 	}
 	defer end()
 	if err := report("rebooting", "", currentBootTime()); err != nil {
 		logger.WithError(err).Warn("reboot: could not report rebooting to the server; restarting anyway")
 	}
-	_, err := runner.Run(ctx, req, nil, nil)
+	_, err = runner.Run(ctx, req, nil, nil)
 	if err == nil && countdownInAgent {
-		return waitOutCountdown(ctx, delay, report)
+		if err := waitOutCountdown(ctx, delay, report); err != nil {
+			return err
+		}
 	}
 	if err == nil {
+		waitForShutdown()
 		return nil
 	}
 	var remote *privileged.RemoteError
@@ -132,6 +138,7 @@ func runRebootHost(ctx context.Context, delaySeconds int, pol privileged.Policy,
 		return reportRebootEnd(report, rebootRefused, err)
 	case errors.Is(err, privileged.ErrHelperDisconnected), ctx.Err() != nil && !isRemote:
 		logger.WithError(err).Info("reboot: lost the helper connection after the reboot was accepted; the server completes the reboot from the next boot time")
+		waitForShutdown()
 		return err
 	}
 	return reportRebootEnd(report, rebootFailed, err)
@@ -140,12 +147,19 @@ func runRebootHost(ctx context.Context, delaySeconds int, pol privileged.Policy,
 // windowsPolicyRecheckLead is how long before the Windows countdown ends the agent checks policy.yaml again.
 const windowsPolicyRecheckLead = 3 * time.Second
 
+// rebootSettle is how long a requested restart may take to end this process.
+var rebootSettle = 5 * time.Minute
+
+func waitForShutdown() { _ = rebootSleep(context.Background(), rebootSettle) }
+
 // waitOutCountdown holds the patch-run guard through the Windows shutdown countdown, aborting it on
 // cancel or when policy.yaml no longer allows the reboot just before it fires.
 func waitOutCountdown(ctx context.Context, delay int, report rebootReporter) error {
 	abort := func(status string, cause error) error {
 		if aerr := abortReboot(); aerr != nil {
-			return reportRebootEnd(report, rebootFailed, fmt.Errorf("the reboot could not be stopped: %w", aerr))
+			err := reportRebootEnd(report, rebootFailed, fmt.Errorf("the reboot could not be stopped: %w", aerr))
+			waitForShutdown()
+			return err
 		}
 		return reportRebootEnd(report, status, cause)
 	}
@@ -189,6 +203,7 @@ func handleRebootHost(ctx context.Context, rebootID string, delaySeconds int) {
 				cancel()
 			}
 		}
+		applyDeferred()
 	}()
 	pol, warnings := loadHostPolicy()
 	for _, w := range warnings {

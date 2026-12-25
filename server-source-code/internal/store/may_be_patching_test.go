@@ -1,0 +1,129 @@
+package store
+
+import (
+	"context"
+	"testing"
+
+	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtest"
+	"github.com/google/uuid"
+)
+
+func TestHostMayBePatchingUntilTheAgentReportsTheEnd(t *testing.T) {
+	d := pgtest.OpenEmpty(t)
+	ctx := context.Background()
+	runs, reboots := NewPatchRunsStore(d), NewHostRebootsStore(d)
+
+	exec := func(t *testing.T, sql string, args ...any) {
+		t.Helper()
+		if _, err := d.Exec(ctx, sql, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	newRun := func(t *testing.T, hostID, status string) string {
+		t.Helper()
+		id := uuid.NewString()
+		if _, err := runs.CreateRun(ctx, id, hostID, id, "patch_all", nil, nil, nil, false, nil, nil, nil, nil, &CreateRunOpts{InitialStatus: status}); err != nil {
+			t.Fatal(err)
+		}
+		if status == "running" {
+			exec(t, `UPDATE patch_runs SET started_at = NOW() - INTERVAL '1 minute' WHERE id = $1`, id)
+		}
+		return id
+	}
+	cancel := func(t *testing.T, id string) {
+		t.Helper()
+		if n, err := runs.Cancel(ctx, id, "Cancelled by user"); err != nil || n != 1 {
+			t.Fatalf("cancel: %d %v", n, err)
+		}
+	}
+	disconnect := func(t *testing.T, hostID string) {
+		t.Helper()
+		if n, err := runs.MarkRunsAgentDisconnected(ctx, hostID, "gone"); err != nil || n != 1 {
+			t.Fatalf("disconnect: %d %v", n, err)
+		}
+	}
+
+	for _, tc := range []struct {
+		name string
+		prep func(t *testing.T, hostID string)
+		want bool
+	}{
+		{"no run", func(*testing.T, string) {}, false},
+		{"queued", func(t *testing.T, h string) { newRun(t, h, "queued") }, true},
+		{"running", func(t *testing.T, h string) { newRun(t, h, "running") }, true},
+		{"cancelled before it was sent", func(t *testing.T, h string) { cancel(t, newRun(t, h, "queued")) }, false},
+		{"cancelled while running", func(t *testing.T, h string) { cancel(t, newRun(t, h, "running")) }, true},
+		{"cancelled, and the agent reported the end", func(t *testing.T, h string) {
+			id := newRun(t, h, "running")
+			cancel(t, id)
+			if err := runs.MarkEndedByAgent(ctx, id); err != nil {
+				t.Fatal(err)
+			}
+		}, false},
+		{"disconnected", func(t *testing.T, h string) { newRun(t, h, "running"); disconnect(t, h) }, true},
+		{"disconnected, then completed", func(t *testing.T, h string) {
+			id := newRun(t, h, "running")
+			disconnect(t, h)
+			if ended, err := runs.UpdateOutput(ctx, id, "ubuntu", "completed", "done", ""); err != nil || !ended {
+				t.Fatalf("late report: %v %v", ended, err)
+			}
+		}, false},
+		{"disconnected and older than 6 hours", func(t *testing.T, h string) {
+			id := newRun(t, h, "running")
+			disconnect(t, h)
+			exec(t, `UPDATE patch_runs SET started_at = NOW() - INTERVAL '6 hours 1 minute' WHERE id = $1`, id)
+		}, false},
+		{"disconnected before it reported a start", func(t *testing.T, h string) {
+			id := newRun(t, h, "running")
+			exec(t, `UPDATE patch_runs SET started_at = NULL WHERE id = $1`, id)
+			disconnect(t, h)
+		}, true},
+		{"disconnected on a host up since before the run", func(t *testing.T, h string) {
+			newRun(t, h, "running")
+			disconnect(t, h)
+			exec(t, `UPDATE hosts SET boot_time = NOW() - INTERVAL '3 days' WHERE id = $1`, h)
+		}, true},
+		{"disconnected, and the host has restarted since", func(t *testing.T, h string) {
+			newRun(t, h, "running")
+			disconnect(t, h)
+			exec(t, `UPDATE hosts SET boot_time = NOW() WHERE id = $1`, h)
+		}, false},
+		{"disconnected, and a later run completed", func(t *testing.T, h string) {
+			id := newRun(t, h, "running")
+			disconnect(t, h)
+			exec(t, `UPDATE patch_runs SET started_at = NOW() - INTERVAL '1 hour' WHERE id = $1`, id)
+			later := newRun(t, h, "running")
+			if ended, err := runs.UpdateOutput(ctx, later, "ubuntu", "completed", "done", ""); err != nil || !ended {
+				t.Fatalf("later run: %v %v", ended, err)
+			}
+		}, false},
+		{"disconnected, and a later run failed", func(t *testing.T, h string) {
+			id := newRun(t, h, "running")
+			disconnect(t, h)
+			exec(t, `UPDATE patch_runs SET started_at = NOW() - INTERVAL '1 hour' WHERE id = $1`, id)
+			later := newRun(t, h, "running")
+			if ended, err := runs.UpdateOutput(ctx, later, "ubuntu", "failed", "", "dpkg is locked"); err != nil || !ended {
+				t.Fatalf("later run: %v %v", ended, err)
+			}
+		}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			hostID := insertRebootTestHost(t, d)
+			tc.prep(t, hostID)
+			got, err := reboots.HostMayBePatching(ctx, hostID)
+			if err != nil || got != tc.want {
+				t.Fatalf("HostMayBePatching = %v %v, want %v", got, err, tc.want)
+			}
+			err = runs.Disrupt(ctx, hostID, func(tx DisruptionTx) error {
+				busy, err := tx.HostMayBePatching(ctx, hostID)
+				if err == nil && busy != tc.want {
+					t.Errorf("the dispatch gate says %v, want %v", busy, tc.want)
+				}
+				return err
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}

@@ -154,7 +154,8 @@ WHERE id = $1
 -- name: MarkPatchRunCancelledByUser :execrows
 -- User-initiated cancel from StopRun. Deliberately does NOT touch shell_output
 -- so progress chunks the agent appended between our read and write are preserved.
-UPDATE patch_runs SET status = 'cancelled', error_message = $2, completed_at = NOW(), updated_at = NOW()
+UPDATE patch_runs SET status = 'cancelled', error_message = $2, completed_at = NOW(), updated_at = NOW(),
+    agent_end_pending = (status IN ('running', 'agent_disconnected'))
 WHERE id = $1
   AND status NOT IN ('cancelled','timed_out','completed','failed','validated','dry_run_completed','declined');
 
@@ -312,6 +313,20 @@ WHERE (sqlc.arg('host_id')::text = '' OR host_id = sqlc.arg('host_id'))
 
 -- name: HostHasActivePatchRun :one
 SELECT EXISTS(SELECT 1 FROM patch_runs WHERE host_id = $1 AND status IN ('queued', 'pending_validation', 'running'));
+
+-- name: HostMayBePatching :one
+-- HostHasActivePatchRun, or a cancelled or disconnected run whose end the agent has not reported: that one
+-- counts for 6 hours (the agent's own limit), until the host restarts or until a later run completes.
+SELECT (EXISTS (SELECT 1 FROM patch_runs a WHERE a.host_id = sqlc.arg('host_id') AND a.status IN ('queued', 'pending_validation', 'running'))
+    OR EXISTS (SELECT 1 FROM patch_runs pr JOIN hosts h ON h.id = pr.host_id
+        WHERE pr.host_id = sqlc.arg('host_id') AND pr.agent_end_pending AND pr.status IN ('cancelled', 'agent_disconnected')
+          AND COALESCE(pr.started_at, pr.completed_at) > NOW() - INTERVAL '6 hours'
+          AND (h.boot_time IS NULL OR h.boot_time <= COALESCE(pr.started_at, pr.completed_at))
+          AND NOT EXISTS (SELECT 1 FROM patch_runs later WHERE later.host_id = pr.host_id AND later.status = 'completed'
+              AND NOT later.dry_run AND later.started_at > COALESCE(pr.started_at, pr.completed_at))))::boolean AS may_be_patching;
+
+-- name: MarkPatchRunEndedByAgent :exec
+UPDATE patch_runs SET agent_end_pending = false WHERE id = $1 AND agent_end_pending;
 
 -- name: ListActivePatchRuns :many
 SELECT pr.*, h.friendly_name AS host_friendly_name, h.hostname AS host_hostname, h.os_type AS host_os_type, u.username AS triggered_by_username
@@ -520,7 +535,7 @@ RETURNING id, host_id, (SELECT COALESCE(NULLIF(h.friendly_name, ''), h.hostname,
 
 -- name: MarkPatchRunsAgentDisconnected :execrows
 UPDATE patch_runs
-SET status = 'agent_disconnected', error_message = $1, completed_at = NOW(), updated_at = NOW()
+SET status = 'agent_disconnected', error_message = $1, completed_at = NOW(), updated_at = NOW(), agent_end_pending = true
 WHERE host_id = $2 AND status = 'running';
 
 -- name: CreatePatchBatch :exec

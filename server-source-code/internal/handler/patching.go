@@ -440,6 +440,11 @@ func (h *PatchingHandler) ServePatchOutput(w http.ResponseWriter, r *http.Reques
 		JSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to save patch output"})
 		return
 	}
+	if isAgentFinalStage(body.Stage) {
+		if err := h.patchRuns.MarkEndedByAgent(r.Context(), patchRunID); err != nil {
+			h.log.Error("patching: failed to record that the agent ended the run", "patch_run_id", patchRunID, "error", err)
+		}
+	}
 
 	// Fan-out to any live subscribers on the in-process hub. Agent-facing
 	// stages translate into three kinds of events for the browser:
