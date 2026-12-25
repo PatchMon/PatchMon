@@ -56,15 +56,6 @@ export const PLAN_ROWS = [
 		},
 	},
 	{
-		key: "msp",
-		label: "MSP mode",
-		cells: {
-			community: "Locked",
-			registered: "Locked",
-			pro: "Sold separately, needs Priority Support",
-		},
-	},
-	{
 		key: "support",
 		label: "Support",
 		cells: {
@@ -146,8 +137,6 @@ const inactiveCells = (status) => ({
 		moduleState(status, "macos") === "absent"
 			? "Not included"
 			: "Read-only, no patching or new Macs",
-	msp:
-		moduleState(status, "msp") === "read_only" ? "Read-only" : "Not included",
 	support: "Not active",
 });
 
@@ -195,8 +184,6 @@ export const planCells = (status) => {
 	else if (moduleState(status, "macos") === "active") {
 		cells.macos = macosCell(plan, limit("pmvas"), limit("macos"));
 	}
-	if (absent("msp")) cells.msp = "Not included";
-	else if (moduleState(status, "msp") === "active") cells.msp = "Included";
 	return cells;
 };
 

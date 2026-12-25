@@ -2720,7 +2720,7 @@ PatchMon can send anonymous usage heartbeats (server version, number of hosts an
 
 **Applies to: PatchMon PRO 2.2.0+**
 
-Without a licence, PatchMon runs as **Community**: every core feature (monitoring, patching, compliance, Docker, the SSH terminal, alerts, custom roles, branding and the rest) with no host limit. A licence adds the PRO modules it includes: the macOS agent, CVE scanning, and MSP mode, which is sold separately and needs Priority Support. You manage the licence in **Settings → Licence**; see the Admin Guide, *Settings in the Web UI*, *Licence*.
+Without a licence, PatchMon runs as **Community**: every core feature (monitoring, patching, compliance, Docker, the SSH terminal, alerts, custom roles, branding and the rest) with no host limit. A licence adds the PRO modules it includes: the macOS agent and CVE scanning. You manage the licence in **Settings → Licence**; see the Admin Guide, *Settings in the Web UI*, *Licence*.
 
 These variables are read from the environment only. They are not shown or editable in **Settings → Environment**, and a change needs a server restart.
 
@@ -3976,7 +3976,7 @@ Navigate to **Inventory → Hosts** in the web UI and click **Add Host**. A four
 
 | Step | Label | What you do |
 |------|-------|-------------|
-| 1 | Choose OS | Pick Linux, FreeBSD, Windows, or macOS |
+| 1 | Choose OS | Pick Linux, Proxmox, FreeBSD, Windows or macOS |
 | 2 | Host details | Friendly name, host groups, optional integrations |
 | 3 | Copy command | Copy the generated install one-liner (on macOS, choose one of three install methods) |
 | 4 | Connection | Wait for the agent to check in |
@@ -3988,6 +3988,7 @@ Pick the OS of the target host. This determines which installer the server serve
 | OS | Installer | Binary format |
 |----|-----------|----------------|
 | **Linux** | POSIX shell script (`patchmon_install.sh`) | `patchmon-agent-linux-<arch>` |
+| **Proxmox** | The Linux script, run as root without `sudo` | `patchmon-agent-linux-<arch>` |
 | **FreeBSD** | POSIX shell script (same as Linux, with `os=freebsd` query parameter) | `patchmon-agent-freebsd-<arch>` |
 | **Windows** | PowerShell script (`patchmon_install_windows.ps1`) | `patchmon-agent-windows-<arch>.exe` |
 | **macOS** | POSIX shell script (same as Linux, with `os=darwin`), or the `PatchMonAgent.pkg` installer package | `patchmon-agent-darwin-<arch>` (the package carries a universal binary) |
@@ -4032,8 +4033,10 @@ curl -s "https://patchmon.example.com/api/v1/hosts/install?os=freebsd" \
 **Windows one-liner** (elevated PowerShell, single line):
 
 ```powershell
-Invoke-WebRequest -Uri "https://patchmon.example.com/api/v1/hosts/install?os=windows" -Headers @{"X-API-ID"="patchmon_a1b2c3d4"; "X-API-KEY"="<64-char-key>"} -UseBasicParsing -OutFile "$env:TEMP\patchmon-install.ps1"; Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force; & "$env:TEMP\patchmon-install.ps1"
+$d = "$env:ProgramFiles\PatchMon-setup-$([guid]::NewGuid())"; New-Item -ItemType Directory -Path $d -ErrorAction Stop | Out-Null; icacls.exe $d /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" | Out-Null; try { if ($LASTEXITCODE -ne 0) { throw "Could not restrict access to $d" }; Invoke-WebRequest -Uri "https://patchmon.example.com/api/v1/hosts/install?os=windows" -Headers @{"X-API-ID"="patchmon_a1b2c3d4"; "X-API-KEY"="<64-char-key>"} -UseBasicParsing -OutFile "$d\patchmon-install.ps1" -ErrorAction Stop; Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force; & "$d\patchmon-install.ps1" } finally { Remove-Item -LiteralPath $d -Recurse -Force }
 ```
+
+The command keeps the script in a new folder under `C:\Program Files` that only SYSTEM and Administrators can open, and deletes the folder afterwards. It works the same from an administrator's PowerShell and from an RMM tool that runs commands as SYSTEM.
 
 Click **Copy command**. The wizard advances to **Step 5: Connection** automatically.
 
@@ -4082,6 +4085,8 @@ The installer will:
 8. Start the service, which opens the WebSocket and sends the initial system report.
 
 On a clean host with a working network, the whole process takes 10–30 seconds.
+
+> **Proxmox VE, Backup Server and Mail Gateway:** choose **Proxmox** in the Add Host wizard and run the command as root. See "Proxmox patching" in the Admin Guide.
 
 > **Univention Corporate Server:** choose **Linux** in the Add Host wizard. The Linux install command works on UCS 5.0 and 5.2. See "Univention Corporate Server patching" in the Admin Guide.
 
@@ -5012,10 +5017,16 @@ Docker Update Check:
   Enabled: true (requires integrations.docker)
   Interval: 6 hours
 
+Package Upgrades:
+  Method: Full upgrade (dist-upgrade), because this is a Proxmox VE host
+  Detected on this host, not a setting
+
 Credentials:
   API ID: patchmon_a1b2c3d4
   API Key: Set ✅
 ```
+
+`Package Upgrades` appears on apt hosts other than Univention Corporate Server, from agent 2.2.0. Hosts that are not Proxmox show `Standard upgrade (upgrade --with-new-pkgs). Patch all never removes packages`.
 
 > **Security:** The API key is never shown. The output only confirms whether it is set.
 
@@ -5524,7 +5535,7 @@ patchmon-agent config show
   "config.yml", "credentials.yml", "patchmon-agent.log" | ForEach-Object { icacls "C:\ProgramData\PatchMon\$_" /reset /C }
   Restart-Service PatchMonAgent
   ```
-- **Install stops after `Installing agent to ...` with `An object at the specified path C:\Users\XXXXX~1.XXX does not exist`.** Windows PowerShell 5.1 cannot delete a file through an 8.3 short `TEMP` path when the profile folder name contains a dot, such as `C:\Users\j.smith`. The current installer uses the long form of `TEMP`. With an older installer, set `$env:TEMP` and `$env:TMP` to the long path (`(Get-Item $env:TEMP).FullName`) in the same session, then re-run it.
+- **Install stops after `Installing agent to ...` with `An object at the specified path C:\Users\XXXXX~1.XXX does not exist`.** Windows PowerShell 5.1 cannot delete a file through an 8.3 short `TEMP` path when the profile folder name contains a dot, such as `C:\Users\j.smith`. The current installer does not use `TEMP`: it downloads the agent to a temporary folder inside `C:\Program Files\PatchMon` and deletes it afterwards. With an older installer, set `$env:TEMP` and `$env:TMP` to the long path (`(Get-Item $env:TEMP).FullName`) in the same session, then re-run it.
 - **TLS errors against the PatchMon server.** Windows 10 pre-1903 defaults to TLS 1.0/1.1; the installer explicitly enables TLS 1.2 at the session level. For older hosts, update the .NET Framework or set the registry keys documented by Microsoft in the `SchUseStrongCrypto` KB article.
 
 ### Viewing Logs
@@ -5832,8 +5843,11 @@ curl -s https://patchmon.example.com/api/v1/hosts/remove | sudo sh
 
 ```powershell
 $ProgressPreference = 'SilentlyContinue'
-Invoke-WebRequest https://patchmon.example.com/api/v1/hosts/remove?os=windows -UseBasicParsing -OutFile "$env:TEMP\patchmon-remove.ps1"
-powershell.exe -ExecutionPolicy Bypass -File "$env:TEMP\patchmon-remove.ps1"
+$d = "$env:ProgramFiles\PatchMon-setup-$([guid]::NewGuid())"
+New-Item -ItemType Directory -Path $d | Out-Null
+Invoke-WebRequest "https://patchmon.example.com/api/v1/hosts/remove?os=windows" -UseBasicParsing -OutFile "$d\patchmon-remove.ps1"
+powershell.exe -ExecutionPolicy Bypass -File "$d\patchmon-remove.ps1"
+Remove-Item -LiteralPath $d -Recurse -Force
 ```
 
 `-OutFile` writes the script to disk byte for byte. Piping the response through `iex` makes Windows PowerShell 5.1 decode it as text first, which is a common source of parser errors.
@@ -6251,14 +6265,17 @@ curl -s https://patchmon.example.com/api/v1/hosts/remove | sudo REMOVE_BACKUPS=1
 
 ```powershell
 $ProgressPreference = 'SilentlyContinue'
-Invoke-WebRequest https://patchmon.example.com/api/v1/hosts/remove?os=windows -UseBasicParsing -OutFile "$env:TEMP\patchmon-remove.ps1"
-powershell.exe -ExecutionPolicy Bypass -File "$env:TEMP\patchmon-remove.ps1"
+$d = "$env:ProgramFiles\PatchMon-setup-$([guid]::NewGuid())"
+New-Item -ItemType Directory -Path $d | Out-Null
+Invoke-WebRequest "https://patchmon.example.com/api/v1/hosts/remove?os=windows" -UseBasicParsing -OutFile "$d\patchmon-remove.ps1"
+powershell.exe -ExecutionPolicy Bypass -File "$d\patchmon-remove.ps1"
+Remove-Item -LiteralPath $d -Recurse -Force
 ```
 
 Or download first, inspect, then run:
 
 ```powershell
-irm https://patchmon.example.com/api/v1/hosts/remove?os=windows -OutFile patchmon_remove.ps1
+irm "https://patchmon.example.com/api/v1/hosts/remove?os=windows" -OutFile patchmon_remove.ps1
 # inspect patchmon_remove.ps1
 .\patchmon_remove.ps1 -RemoveAll -Force
 ```
@@ -6970,11 +6987,22 @@ apt-based hosts (Debian, Ubuntu and derivatives) only, from agent 2.1.8. Other o
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
-| `disable_retries` | Boolean | `true` | When `true`, PatchMon patch runs call `apt-get upgrade` and `apt-get --only-upgrade install` with `-o Acquire::Retries=0`. Set to `false` to restore apt's own retry behaviour. A missing key counts as `true`. |
+| `disable_retries` | Boolean | `true` | When `true`, PatchMon patch runs call `apt-get upgrade` (`apt-get dist-upgrade` on Proxmox) and `apt-get --only-upgrade install` with `-o Acquire::Retries=0`. Set to `false` to restore apt's own retry behaviour. A missing key counts as `true`. |
 
 With retries off, apt does not retry a failed or redirected download, which protects PatchMon patch runs against CVE-2026-109518. A transient mirror failure then fails the patch run instead of being retried. `apt-get update` and dry runs keep apt's normal retries. The compliance scanner install always runs with retries off, whatever this key says. On Univention Corporate Server, **Patch all** runs `univention-upgrade`, which this setting does not cover; patching selected packages is covered.
 
 This block **is server-driven**: the value comes from **Settings → Agent Updates → Disable apt download retries**. The agent saves the server's value when it starts and when the setting changes, so a hand edit is replaced. A server older than 2.1.8 sends no value and leaves the key as it is.
+
+### Upgrade Method on Proxmox {#upgrade-method-on-proxmox}
+
+On Proxmox VE, Backup Server and Mail Gateway, the agent (2.2.0 or later) ends `config.yml` with a comment:
+
+```yaml
+# Upgrade method: Full upgrade (dist-upgrade), because this is a Proxmox VE host.
+# Detected on this host. It is not a setting.
+```
+
+It is information only. The agent's root helper detects Proxmox itself each time it patches and never reads the method from `config.yml` or the server, so changing or deleting the comment has no effect.
 
 ### How `config.yml` Is Generated
 

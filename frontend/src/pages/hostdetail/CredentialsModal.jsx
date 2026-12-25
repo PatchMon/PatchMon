@@ -23,6 +23,8 @@ import {
 	MAC_TOOLS_HINT,
 	MAC_TOOLS_LABEL,
 } from "../../utils/macosAgent";
+import { isProxmox } from "../../utils/proxmox";
+import { windowsInstallCommand } from "../../utils/windowsScript";
 import WaitingForConnection from "./WaitingForConnection";
 
 const CredentialsModal = ({ host, isOpen, onClose, plaintextApiKey }) => {
@@ -112,9 +114,10 @@ const CredentialsModal = ({ host, isOpen, onClose, plaintextApiKey }) => {
 		return qs ? `${base}?${qs}` : base;
 	};
 
-	// Helper function to build the shell command suffix (no sudo on FreeBSD/pfSense)
+	// Helper function to build the shell command suffix (no sudo on FreeBSD/pfSense and Proxmox)
 	const getShellCommand = () => {
-		const use_sudo = host?.expected_platform !== "freebsd";
+		const use_sudo =
+			host?.expected_platform !== "freebsd" && !isProxmox(host?.os_type);
 		const base = use_sudo ? "sudo sh" : "sh";
 		return forceInstall && !isMacHost ? `${base} -s -- --force` : base;
 	};
@@ -129,21 +132,14 @@ const CredentialsModal = ({ host, isOpen, onClose, plaintextApiKey }) => {
 		}
 	}, [settings?.ignore_ssl_self_signed]);
 
-	const getWindowsInstallCommand = () => {
-		const installUrl = getInstallUrl();
-		const sslBlock = windowsIgnoreSsl
-			? "[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; [Net.ServicePointManager]::ServerCertificateValidationCallback = { $true }; "
-			: "";
-		if (windowsUseCurl) {
-			const curlInsecure = windowsIgnoreSsl ? " -k" : "";
-			return `${sslBlock}curl.exe${curlInsecure} -s -H "X-API-ID: ${effectiveApiId}" -H "X-API-KEY: ${effectiveApiKey}" -o "$env:TEMP\\patchmon-install.ps1" "${installUrl}"; if ($LASTEXITCODE -eq 0) { Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force; & "$env:TEMP\\patchmon-install.ps1" } else { Write-Error "curl failed with exit code $LASTEXITCODE" }`;
-		}
-		// -OutFile writes the response bytes straight to disk. Reading
-		// $r.Content instead makes Windows PowerShell 5.1 decode the body
-		// through the Windows ANSI code page, which corrupts every non-ASCII
-		// character in the script.
-		return `${sslBlock}Invoke-WebRequest -Uri "${installUrl}" -Headers @{"X-API-ID"="${effectiveApiId}"; "X-API-KEY"="${effectiveApiKey}"} -UseBasicParsing -OutFile "$env:TEMP\\patchmon-install.ps1"; Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force; & "$env:TEMP\\patchmon-install.ps1"`;
-	};
+	const getWindowsInstallCommand = () =>
+		windowsInstallCommand({
+			installUrl: getInstallUrl(),
+			apiId: effectiveApiId,
+			apiKey: effectiveApiKey,
+			ignoreSsl: windowsIgnoreSsl,
+			useCurl: windowsUseCurl,
+		});
 
 	const getLinuxInstallCommand = () =>
 		`curl ${getCurlFlags()} "${getInstallUrl()}" -H "X-API-ID: ${effectiveApiId}" -H "X-API-KEY: ${effectiveApiKey}" | ${getShellCommand()}`;
@@ -348,6 +344,15 @@ const CredentialsModal = ({ host, isOpen, onClose, plaintextApiKey }) => {
 								<p className="text-xs md:text-sm text-primary-700 dark:text-primary-300 mb-3">
 									Copy and run this command on the target host to securely
 									install and configure the PatchMon agent:
+									{!isWindowsHost &&
+										!isMacHost &&
+										host?.expected_platform !== "freebsd" &&
+										(!host?.os_type || host.os_type === "unknown") && (
+											<>
+												{" "}
+												On a Proxmox host, run it as root and leave out sudo.
+											</>
+										)}
 								</p>
 
 								{/* Force Install Toggle (Linux/FreeBSD only) */}

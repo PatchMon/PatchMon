@@ -101,6 +101,8 @@ type cleanupStep struct {
 	noneExit1 bool
 	// needsDir skips the step with a note when this directory does not exist.
 	needsDir, missingDir string
+	// onSuccess gets the output of a step without list once it has succeeded.
+	onSuccess func(output string)
 }
 
 func runOptionsNote(msg string) string {
@@ -184,7 +186,7 @@ func cleanupPlan(manager, bin string, req *privileged.Request, lockArgs []string
 				flag = "-Rns"
 			}
 			steps = append(steps, cleanupStep{label: "pacman -Qdtq", bin: "pacman", args: []string{"-Qdtq"},
-				list: func(out string) []string { return validNames("pacman", parseLines(out)) }, dryRemove: dry, noneExit1: true,
+				list: func(out string) []string { return privileged.ValidPackageNames("pacman", parseLines(out)) }, dryRemove: dry, noneExit1: true,
 				remove: func(names []string) []string {
 					return append([]string{flag, "--noconfirm", "--"}, names...)
 				}})
@@ -217,16 +219,6 @@ func cleanupPlan(manager, bin string, req *privileged.Request, lockArgs []string
 		}
 	}
 	return steps, notes
-}
-
-func validNames(manager string, names []string) []string {
-	var out []string
-	for _, n := range names {
-		if privileged.ValidPackageName(manager, n) {
-			out = append(out, n)
-		}
-	}
-	return out
 }
 
 func parseLines(output string) []string {
@@ -347,6 +339,8 @@ func runCleanup(ctx context.Context, sink patchSink, env []string, manager strin
 			out, err := runStreamingPatchStep(ctx, sink, env, st.bin, st.args...)
 			if err != nil && (!st.simulate || !isDryRunExit1Success(err, out)) {
 				failed(st.label, err)
+			} else if st.onSuccess != nil {
+				st.onSuccess(out)
 			}
 			continue
 		}

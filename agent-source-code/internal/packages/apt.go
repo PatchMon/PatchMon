@@ -11,6 +11,9 @@ import (
 	"sync"
 	"time"
 
+	"patchmon-agent/internal/logutil"
+	"patchmon-agent/internal/privileged"
+	"patchmon-agent/internal/proxmox"
 	"patchmon-agent/pkg/models"
 
 	"github.com/sirupsen/logrus"
@@ -102,7 +105,12 @@ func (m *APTManager) GetPackages() ([]models.Package, error) {
 	go func() {
 		defer wg.Done()
 		m.logger.Debug("Getting upgradable packages...")
-		upgradeCmd, cancel := boundedCommand(collectorTimeout, packageManager, "-s", "-o", "Debug::NoLocking=1", "upgrade")
+		verb, err := aptInventoryVerb()
+		if err != nil {
+			upgradableErr = err
+			return
+		}
+		upgradeCmd, cancel := boundedCommand(collectorTimeout, packageManager, "-s", "-o", "Debug::NoLocking=1", verb)
 		defer cancel()
 		upgradeCmd.Env = append(os.Environ(), "LANG=C")
 		out, err := upgradeCmd.Output()
@@ -134,6 +142,18 @@ func (m *APTManager) GetPackages() ([]models.Package, error) {
 	return packages, nil
 }
 
+// aptInventoryVerb is the simulation that matches what Patch all runs on this host.
+func aptInventoryVerb() (string, error) {
+	_, ok, err := proxmox.Detect()
+	if err != nil {
+		return "", err
+	}
+	if ok && !IsUCS() {
+		return "dist-upgrade", nil
+	}
+	return "upgrade", nil
+}
+
 // enrichWithRepoAttribution populates SourceRepository for each package by running
 // apt-cache policy in batches and parsing the output.
 //
@@ -153,6 +173,7 @@ func (m *APTManager) enrichWithRepoAttribution(packages []models.Package) {
 	for i := range packages {
 		names[i] = packages[i].Name
 	}
+	names = privileged.ValidPackageNames("apt", names)
 
 	// Build lookup: name -> index in packages slice (multiple entries possible for same name)
 	pkgIdx := make(map[string][]int, len(packages))
@@ -207,7 +228,7 @@ func (m *APTManager) enrichWithRepoAttribution(packages []models.Package) {
 						}
 					}()
 					batch := names[br.start:br.end]
-					args := append([]string{"policy"}, batch...)
+					args := append([]string{"policy", "--"}, batch...)
 					cmd, cancel := boundedCommand(collectorTimeout, "apt-cache", args...)
 					defer cancel()
 					cmd.Env = env
@@ -406,9 +427,9 @@ func (m *APTManager) parseAPTUpgrade(output string) []models.Package {
 
 	scanner := bufio.NewScanner(strings.NewReader(output))
 	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
+		// Untrimmed: Release fields can span lines, and apt prints their continuation lines indented.
+		line := scanner.Text()
 
-		// Look for lines starting with "Inst"
 		if !strings.HasPrefix(line, "Inst ") {
 			continue
 		}
@@ -420,6 +441,10 @@ func (m *APTManager) parseAPTUpgrade(output string) []models.Package {
 		}
 		packageName, currentVersion, availableVersion := match[1], match[2], match[3]
 		origins := match[4]
+		if !privileged.ValidPackageName("apt", packageName) {
+			m.logger.WithField("package", logutil.Sanitize(packageName)).Debug("Skipping an invalid package name")
+			continue
+		}
 
 		// No current version means apt is installing this package rather than
 		// upgrading it, so there is nothing on the host to be out of date.

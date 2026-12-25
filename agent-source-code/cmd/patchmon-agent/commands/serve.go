@@ -31,6 +31,7 @@ import (
 	"patchmon-agent/internal/pkgversion"
 	"patchmon-agent/internal/privileged"
 	"patchmon-agent/internal/procgroup"
+	"patchmon-agent/internal/proxmox"
 	"patchmon-agent/internal/system"
 	"patchmon-agent/internal/utils"
 	"patchmon-agent/internal/winsec"
@@ -2575,16 +2576,24 @@ var dpkgConfOptions = []string{
 
 var aptRetriesOff = []string{"-o", "Acquire::Retries=0"}
 
-// aptUpgradeArgs builds the apt-get arguments for a full upgrade.
-func aptUpgradeArgs(dryRun, disableRetries bool) []string {
+// aptUpgradeVerb is the apt-get upgrade command, without options that depend on the run.
+func aptUpgradeVerb(full bool) []string {
+	if full {
+		return []string{"dist-upgrade"}
+	}
+	return []string{"--with-new-pkgs", "upgrade"}
+}
+
+// aptUpgradeArgs builds the apt-get arguments for upgrading every package.
+func aptUpgradeArgs(dryRun, disableRetries, full bool) []string {
 	if dryRun {
-		return []string{"-s", "--with-new-pkgs", "upgrade"}
+		return append([]string{"-s"}, aptUpgradeVerb(full)...)
 	}
 	args := slices.Clone(dpkgConfOptions)
 	if disableRetries {
 		args = append(args, aptRetriesOff...)
 	}
-	return append(args, "--with-new-pkgs", "upgrade", "-y")
+	return append(append(args, aptUpgradeVerb(full)...), "-y")
 }
 
 // ucsUpgradeArgs keeps univention-upgrade to the installed release: no App Center app updates
@@ -2769,6 +2778,7 @@ type patchEnv struct {
 	includeFreeBSDBase bool
 	ucsUpgrade         bool
 	ucsRelease         string
+	proxmox            *proxmox.Product
 }
 
 func preparePatch(req *privileged.Request) (patchEnv, string, error) {
@@ -2805,6 +2815,18 @@ func preparePatch(req *privileged.Request) (patchEnv, string, error) {
 			if msg := ucsUpgradeRefusal(pe.ucsRelease); msg != "" {
 				return pe, msg, errors.New(msg)
 			}
+		}
+		if _, err := exec.LookPath("dpkg-query"); err != nil {
+			msg := "dpkg-query not found, so PatchMon cannot tell whether this is a Proxmox host. Nothing was changed"
+			return pe, msg, errors.New(msg)
+		}
+		p, ok, err := proxmox.Detect()
+		if err != nil {
+			msg := "could not tell whether this is a Proxmox host, so nothing was changed: " + err.Error()
+			return pe, msg, errors.New(msg)
+		}
+		if ok && !packages.IsUCS() {
+			pe.proxmox = &p
 		}
 		pe.env = append(os.Environ(), "DEBIAN_FRONTEND=noninteractive")
 		pe.upgradeBin = "apt-get"
@@ -2896,6 +2918,7 @@ func runPatchSteps(ctx context.Context, req *privileged.Request, grant privilege
 		}
 	}
 	apt := func(args ...string) []string { return append(append([]string{}, lockArgs...), args...) }
+	guard := aptGuard{sink: sink, env: pe.env, proxmox: pe.proxmox}
 
 	if pe.includeFreeBSDBase {
 		if err, abort := runStep(false, "freebsd-update fetch", "freebsd-update fetch failed: %w", pe.freeBSDUpdateBin, "fetch", "--not-running-from-cron"); abort {
@@ -2923,6 +2946,10 @@ func runPatchSteps(ctx context.Context, req *privileged.Request, grant privilege
 		case "apt":
 			if err, abort := runStep(false, "apt-get update", "apt-get update failed: %w", "apt-get", apt("update", "-qq")...); abort {
 				stepErr = err
+				if proxmoxEnterpriseRefusal(lastStepOutput) {
+					sink.WriteString("[patchmon] " + proxmoxEnterpriseRefused + ".\n")
+					stepErr = errors.New(proxmoxEnterpriseRefused)
+				}
 			}
 		case "pkg":
 			if err, abort := runStep(false, "pkg update", "pkg update failed: %w", pe.upgradeBin, "update"); abort {
@@ -2940,6 +2967,13 @@ func runPatchSteps(ctx context.Context, req *privileged.Request, grant privilege
 		}
 	}
 
+	if stepErr == nil && pkgManager == "apt" {
+		var hook []string
+		if hook, stepErr = guard.hookArgs(); stepErr == nil {
+			lockArgs = append(lockArgs, hook...)
+		}
+	}
+
 	if stepErr == nil && !ownRunner {
 		if patchType == "patch_all" {
 			switch pkgManager {
@@ -2948,8 +2982,15 @@ func runPatchSteps(ctx context.Context, req *privileged.Request, grant privilege
 					if dryRun {
 						if err, abort := runStep(false, "apt-get -s dist-upgrade", "apt-get -s dist-upgrade failed: %w", "apt-get", "-s", "dist-upgrade"); abort {
 							stepErr = err
+						} else {
+							stepErr = guard.checkDryRun(ctx, lastStepOutput, "dist-upgrade")
 						}
-					} else if err, abort := runStep(false, "univention-upgrade", "univention-upgrade failed: %w", "univention-upgrade", ucsUpgradeArgs(pe.ucsRelease)...); abort {
+						break
+					}
+					if _, stepErr = guard.check(ctx, "dist-upgrade"); stepErr != nil {
+						break
+					}
+					if err, abort := runStep(false, "univention-upgrade", "univention-upgrade failed: %w", "univention-upgrade", ucsUpgradeArgs(pe.ucsRelease)...); abort {
 						stepErr = err
 					}
 					break
@@ -2962,14 +3003,31 @@ func runPatchSteps(ctx context.Context, req *privileged.Request, grant privilege
 				// this flag PatchMon reports the meta-packages as outdated,
 				// applies the patch, installs nothing, and reports them as
 				// outdated again forever.
+				full := pe.proxmox != nil
+				verb := "upgrade"
+				if full {
+					verb = "dist-upgrade"
+					sink.WriteString("[patchmon] " + pe.proxmox.UpgradeMethod() + ".\n")
+				}
 				if dryRun {
-					if err, abort := runStep(false, "apt-get -s upgrade", "apt-get -s upgrade failed: %w", "apt-get", aptUpgradeArgs(true, aptDisableRetries)...); abort {
+					if err, abort := runStep(false, "apt-get -s "+verb, "apt-get -s "+verb+" failed: %w", "apt-get", aptUpgradeArgs(true, aptDisableRetries, full)...); abort {
 						stepErr = err
+					} else {
+						stepErr = guard.checkDryRun(ctx, lastStepOutput, aptUpgradeVerb(full)...)
 					}
-				} else {
-					if err, abort := runStep(false, "apt-get upgrade", "apt-get upgrade failed: %w", "apt-get", apt(aptUpgradeArgs(false, aptDisableRetries)...)...); abort {
-						stepErr = err
-					}
+					break
+				}
+				removals, err := guard.check(ctx, aptUpgradeVerb(full)...)
+				if err != nil {
+					stepErr = err
+					break
+				}
+				args := apt(aptUpgradeArgs(false, aptDisableRetries, full)...)
+				if full && len(removals) == 0 {
+					args = append(args, "--no-remove")
+				}
+				if err, abort := runStep(false, "apt-get "+verb, "apt-get "+verb+" failed: %w", "apt-get", args...); abort {
+					stepErr = aptStepError(err, lastStepOutput)
 				}
 			case "pkg":
 				if dryRun {
@@ -3024,16 +3082,29 @@ func runPatchSteps(ctx context.Context, req *privileged.Request, grant privilege
 			}
 			switch pkgManager {
 			case "apt":
+				if pe.proxmox != nil {
+					sink.WriteString(proxmoxPartialUpgrade)
+				}
+				targets := pinned(req, "=")
 				if dryRun {
-					args := aptOnlyUpgradeArgs(true, aptDisableRetries, pinned(req, "="))
-					if err, abort := runStep(false, "apt-get -s --only-upgrade install", "apt-get -s --only-upgrade install failed: %w", "apt-get", args...); abort {
+					if err, abort := runStep(false, "apt-get -s --only-upgrade install", "apt-get -s --only-upgrade install failed: %w", "apt-get", aptOnlyUpgradeArgs(true, aptDisableRetries, targets)...); abort {
 						stepErr = err
+					} else {
+						stepErr = guard.checkDryRun(ctx, lastStepOutput, append([]string{"--only-upgrade", "install"}, targets...)...)
 					}
-				} else {
-					args := apt(aptOnlyUpgradeArgs(false, aptDisableRetries, pinned(req, "="))...)
-					if err, abort := runStep(false, "apt-get --only-upgrade install", "apt-get --only-upgrade install failed: %w", "apt-get", args...); abort {
-						stepErr = err
-					}
+					break
+				}
+				removals, err := guard.check(ctx, append([]string{"--only-upgrade", "install"}, targets...)...)
+				if err != nil {
+					stepErr = err
+					break
+				}
+				args := apt(aptOnlyUpgradeArgs(false, aptDisableRetries, targets)...)
+				if pe.proxmox != nil && len(removals) == 0 {
+					args = append(args, "--no-remove")
+				}
+				if err, abort := runStep(false, "apt-get --only-upgrade install", "apt-get --only-upgrade install failed: %w", "apt-get", args...); abort {
+					stepErr = aptStepError(err, lastStepOutput)
 				}
 			case "pkg":
 				if len(pe.freeBSDPkgTargets) > 0 {
@@ -3067,13 +3138,25 @@ func runPatchSteps(ctx context.Context, req *privileged.Request, grant privilege
 		}
 	}
 
+	var autoremoved []string
 	if stepErr == nil && req.WantsCleanup() {
 		applyCleanupVerdict(req, grant, true, sink)
+		autoremoved = guardAptAutoremove(ctx, guard, req)
 	}
 	if (stepErr == nil && req.WantsCleanup()) || (req.AptLockWaitSeconds > 0 && pkgManager != "apt") {
 		steps, notes := cleanupPlan(pkgManager, pe.upgradeBin, req, lockArgs)
 		for _, n := range notes {
 			sink.WriteString(runOptionsNote(n))
+		}
+		for i := range steps {
+			if steps[i].label == "apt-get autoremove" {
+				steps[i].onSuccess = func(output string) {
+					if len(autoremoved) == 0 {
+						autoremoved = aptRemovedPackages(output)
+					}
+					guard.report(autoremoved)
+				}
+			}
 		}
 		if stepErr == nil {
 			runCleanup(ctx, sink, pe.env, pkgManager, steps)

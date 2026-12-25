@@ -51,11 +51,15 @@ type RingSnapshot struct {
 	WaitMinutes *int32 `json:"wait_minutes"`
 }
 
-// Platform is the key a host's verified versions are kept under.
+// Platform is the key a host's verified versions are kept under. A Proxmox host shares its Debian
+// release's key, so it still follows a ring 1 made of Debian hosts.
 func Platform(packageManager *string, osType, osVersion string) string {
 	pm := ""
 	if packageManager != nil {
 		pm = *packageManager
+	}
+	if release, ok := store.ProxmoxDebianRelease(osType, osVersion); ok {
+		return fmt.Sprintf("%s|debian gnu/linux|%d", pm, release)
 	}
 	return pm + "|" + strings.ToLower(strings.TrimSpace(osType)) + "|" + MajorRelease(osType, osVersion)
 }

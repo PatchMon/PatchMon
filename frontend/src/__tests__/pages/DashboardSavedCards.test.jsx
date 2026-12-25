@@ -1,0 +1,108 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
+import { expect, it, vi } from "vitest";
+import Dashboard from "../../pages/Dashboard";
+import { dashboardAPI, dashboardPreferencesAPI } from "../../utils/api";
+
+vi.mock("canvas-confetti", () => ({ default: vi.fn() }));
+vi.mock("react-chartjs-2", () => ({
+	Bar: () => null,
+	Doughnut: () => null,
+	Line: () => null,
+	Pie: () => null,
+}));
+vi.mock("../../components/AddHostWizard", () => ({ default: () => null }));
+vi.mock("../../components/dashboard/NeedsAttention", () => ({
+	default: () => null,
+}));
+vi.mock("../../contexts/AuthContext", () => ({
+	useAuth: () => ({
+		permissions: { can_view_hosts: true, can_view_reports: true },
+		canManageHosts: () => false,
+		canManagePolicies: () => false,
+	}),
+}));
+vi.mock("../../contexts/ThemeContext", () => ({
+	useTheme: () => ({ isDark: false, isGlass: false }),
+	useThemeOptional: () => null,
+}));
+vi.mock("../../contexts/ToastContext", () => ({
+	useToast: () => ({ success: vi.fn(), error: vi.fn() }),
+}));
+
+const response = (data) => Promise.resolve({ data });
+
+it("ignores a saved Compliance Trend card and drops it on the next save", async () => {
+	vi.spyOn(dashboardAPI, "getStats").mockImplementation(() =>
+		response({
+			cards: { totalHosts: 7, totalRepos: 3 },
+			charts: { updateStatusDistribution: [], packageUpdateDistribution: [] },
+		}),
+	);
+	vi.spyOn(dashboardAPI, "getRecentCollection").mockImplementation(() =>
+		response([]),
+	);
+	vi.spyOn(dashboardPreferencesAPI, "getDefaults").mockImplementation(() =>
+		response([
+			{ cardId: "totalHosts", enabled: true, order: 0, col_span: 1 },
+			{ cardId: "totalRepos", enabled: false, order: 1, col_span: 1 },
+		]),
+	);
+	vi.spyOn(dashboardPreferencesAPI, "getLayout").mockImplementation(() =>
+		response({ stats_columns: 6, charts_columns: 4 }),
+	);
+	vi.spyOn(dashboardPreferencesAPI, "get").mockImplementation(() =>
+		response([
+			{ card_id: "complianceTrendLine", enabled: true, order: 0, col_span: 3 },
+			{ card_id: "totalHosts", enabled: true, order: 1, col_span: 1 },
+			{ card_id: "totalRepos", enabled: true, order: 2, col_span: 1 },
+		]),
+	);
+	const update = vi
+		.spyOn(dashboardPreferencesAPI, "update")
+		.mockImplementation((preferences) =>
+			response({
+				preferences: preferences.map(({ cardId, ...rest }) => ({
+					card_id: cardId,
+					...rest,
+				})),
+			}),
+		);
+
+	const { container } = render(
+		<QueryClientProvider
+			client={
+				new QueryClient({ defaultOptions: { queries: { retry: false } } })
+			}
+		>
+			<MemoryRouter>
+				<Dashboard />
+			</MemoryRouter>
+		</QueryClientProvider>,
+	);
+
+	await screen.findByText("Repositories");
+	expect(screen.getByText("Total Hosts")).toBeInTheDocument();
+	expect(screen.queryByText("Compliance Trend")).toBeNull();
+	const grids = container.querySelectorAll(".motion-stagger");
+	expect(grids).toHaveLength(1);
+	expect(grids[0].children).toHaveLength(2);
+	for (const cell of grids[0].children) {
+		expect(cell).not.toBeEmptyDOMElement();
+	}
+
+	fireEvent.click(screen.getByRole("button", { name: "Edit dashboard" }));
+	expect(screen.getAllByRole("button", { name: "Hide card" })).toHaveLength(2);
+	expect(screen.queryByRole("button", { name: "Show card" })).toBeNull();
+	fireEvent.click(screen.getByRole("button", { name: "Save order" }));
+	await waitFor(() => expect(update).toHaveBeenCalledTimes(1));
+	expect(update.mock.calls[0][0].map((c) => c.cardId)).toEqual([
+		"totalHosts",
+		"totalRepos",
+	]);
+	await waitFor(() =>
+		expect(screen.queryByRole("button", { name: "Save order" })).toBeNull(),
+	);
+	expect(screen.getByText("Total Hosts")).toBeInTheDocument();
+});
