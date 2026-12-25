@@ -10,15 +10,9 @@ PatchMon is a containerised application that monitors system patches and updates
 
 ## Images
 
-The server image is published to GHCR.
-
-- **Server**: `ghcr.io/patchmon/patchmon-server` ([packages](https://github.com/PatchMon/PatchMon/pkgs/container/patchmon-server))
-
-Community Edition images remain at [ghcr.io/patchmon/patchmon-server](https://github.com/patchmon/patchmon.net/pkgs/container/patchmon-server).
+- **Server**: [ghcr.io/patchmon/patchmon-server](https://github.com/patchmon/patchmon.net/pkgs/container/patchmon-server)
 
 ### Tags
-
-PRO release images use the same tagging scheme as Community Edition, for example `2.1.50` and `latest` on each semver release.
 
 - `latest`: The latest stable release of PatchMon
 - `x.y.z`: Full version tags (e.g. `1.2.3`) - Use this for exact version pinning.

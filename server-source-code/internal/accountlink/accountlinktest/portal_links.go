@@ -8,7 +8,7 @@ import (
 
 const portalLinksPath = "/portal-links"
 
-// portalLinks answers POST /portal-links as the client portal does. Every address is another one.
+// portalLinks answers POST /portal-links as the portal does. Every address is another one.
 type portalLinks struct {
 	asked   []map[string]string
 	address string

@@ -11,7 +11,7 @@ import (
 //
 // Not mounted on the main router: a heap dump spans every context, so
 // reachability is the control rather than a per-context permission. Reach it
-// over an SSH tunnel. See docs PROFILING.md.
+// over an SSH tunnel.
 func NewPprofServer(port int) *http.Server {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/debug/pprof/", pprof.Index)
