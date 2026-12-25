@@ -22,6 +22,7 @@ import (
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/license"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/logref"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/notifications"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/policy"
@@ -534,7 +535,7 @@ func (h *InstallHandler) ServePing(w http.ResponseWriter, r *http.Request) {
 
 	checkin, err := h.hosts.GetCheckin(r.Context(), apiID)
 	if authfail.Outage(err) {
-		authfail.WriteUnavailable(w, "ping: host check-in", err, "api_id", apiID)
+		authfail.WriteUnavailable(w, "ping: host check-in", err, logref.AgentKey, logref.Agent(apiID))
 		return
 	}
 	if err != nil || checkin == nil {

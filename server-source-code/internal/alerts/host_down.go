@@ -236,7 +236,7 @@ func OnDisconnect(ctx context.Context, d *database.DB, apiID string, tenantHost 
 		if meta != nil {
 			if hid, ok := meta["host_id"].(string); ok && hid == host.ID {
 				_ = d.Queries.UpdateAlert(ctx, a.ID)
-				log.Debug("host_down: updated existing alert on disconnect", "api_id", apiID, "host_id", host.ID)
+				log.Debug("host_down: updated existing alert on disconnect", "host_id", host.ID)
 				return
 			}
 		}
@@ -278,7 +278,7 @@ func OnDisconnect(ctx context.Context, d *database.DB, apiID string, tenantHost 
 			ReferenceType: "host", ReferenceID: host.ID,
 			Metadata: meta, ObservedAt: disconnectedAt,
 		})
-		log.Info("host_down: emitted alert event on disconnect", "api_id", apiID, "host_id", host.ID)
+		log.Info("host_down: emitted alert event on disconnect", "host_id", host.ID)
 	}
 }
 
@@ -317,13 +317,13 @@ func OnConnect(ctx context.Context, d *database.DB, apiID string, tenantHost str
 			if hid, ok := meta["host_id"].(string); ok && hid == host.ID {
 				hadAlert = true
 				if err := alertsStore.UpdateResolved(ctx, a.ID, nil); err != nil {
-					log.Debug("host_down: failed to resolve alert on connect", "api_id", apiID, "alert_id", a.ID, "error", err)
+					log.Debug("host_down: failed to resolve alert on connect", "host_id", host.ID, "alert_id", a.ID, "error", err)
 				} else {
 					_ = alertsStore.RecordHistory(ctx, a.ID, nil, "resolved", map[string]interface{}{
 						"resolved_reason": "Host reconnected via WebSocket",
 						"system_action":   true,
 					})
-					log.Info("host_down: resolved alert on connect", "api_id", apiID, "host_id", host.ID, "alert_id", a.ID)
+					log.Info("host_down: resolved alert on connect", "host_id", host.ID, "alert_id", a.ID)
 				}
 				break
 			}

@@ -2,18 +2,16 @@ package middleware
 
 import (
 	"net/http"
-	"strings"
+
+	"github.com/PatchMon/PatchMon/server-source-code/internal/logref"
 )
 
-const CalendarFeedPathPrefix = "/api/v1/calendar-feed/"
+const CalendarFeedPathPrefix = logref.CalendarFeedPathPrefix
 
 func LogPath(r *http.Request) string {
 	return RedactPath(r.URL.Path)
 }
 
 func RedactPath(p string) string {
-	if strings.HasPrefix(p, CalendarFeedPathPrefix) {
-		return CalendarFeedPathPrefix + "[redacted]"
-	}
-	return p
+	return logref.Path(p)
 }

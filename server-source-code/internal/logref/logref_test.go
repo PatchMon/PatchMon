@@ -1,0 +1,59 @@
+package logref
+
+import (
+	"regexp"
+	"strings"
+	"testing"
+)
+
+const testAPIID = "patchmon_0123456789abcdef"
+
+func TestAgent(t *testing.T) {
+	got := Agent(testAPIID)
+	if got != "2ef454685912" {
+		t.Errorf("Agent = %q", got)
+	}
+	if got != Agent(testAPIID) || got == Agent(testAPIID+"0") {
+		t.Error("the reference must be stable and differ between agents")
+	}
+	if Agent("") != "" {
+		t.Error("an empty API ID has a reference")
+	}
+	if ref := Agent("x\nlevel=ERROR msg=forged"); !regexp.MustCompile(`^[0-9a-f]{12}$`).MatchString(ref) {
+		t.Errorf("caller input reached the log value: %q", ref)
+	}
+}
+
+func TestPath(t *testing.T) {
+	for in, want := range map[string]string{
+		"/api/v1/ws/status/" + testAPIID:        "/api/v1/ws/status/" + Agent(testAPIID),
+		"/api/v1/ws/status/summary":             "/api/v1/ws/status/summary",
+		"/api/v1/ws/status":                     "/api/v1/ws/status",
+		"/api/v1/ws/status/":                    "/api/v1/ws/status/",
+		"/api/v1/hosts/0d6c1f3e":                "/api/v1/hosts/0d6c1f3e",
+		"/api/v1/calendar-feed/0d6c/secret.ics": "/api/v1/calendar-feed/[redacted]",
+	} {
+		if got := Path(in); got != want {
+			t.Errorf("Path(%q) = %q, want %q", in, got, want)
+		}
+	}
+	if got := Path("/api/v1/ws/status/" + testAPIID + "/x"); strings.Contains(got, testAPIID) {
+		t.Errorf("Path kept the API ID: %q", got)
+	}
+}
+
+func TestPayload(t *testing.T) {
+	for in, want := range map[string]string{
+		"":                "",
+		`{"host_id":"h"}`: `{"host_id":"h"}`,
+		`{"api_id":"` + testAPIID + `","hostId":"h"}`: `{"agent_ref":"` + Agent(testAPIID) + `","hostId":"h"}`,
+		`{"API_ID":"` + testAPIID + `"}`:              `{"agent_ref":"` + Agent(testAPIID) + `"}`,
+		`{"api_id":["` + testAPIID + `"]}`:            `{}`,
+		`"` + testAPIID + `"`:                         "[27 bytes]",
+		testAPIID:                                     "[25 bytes]",
+	} {
+		if got := Payload([]byte(in)); got != want {
+			t.Errorf("Payload(%s) = %s, want %s", in, got, want)
+		}
+	}
+}

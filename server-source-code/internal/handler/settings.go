@@ -16,6 +16,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/agentregistry"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/logref"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
@@ -898,7 +899,7 @@ func (h *SettingsHandler) Update(w http.ResponseWriter, r *http.Request) {
 		scope := hostctx.TenantHostKey(r.Context())
 		for _, apiID := range h.registry.GetConnectedApiIDs(scope) {
 			if err := h.registry.SendJSONScoped(apiID, scope, msg); err != nil {
-				slog.Warn("failed to push settings_update to agent", "api_id", apiID, "error", err)
+				slog.Warn("failed to push settings_update to agent", logref.AgentKey, logref.Agent(apiID), "error", err)
 			} else {
 				pushed++
 			}

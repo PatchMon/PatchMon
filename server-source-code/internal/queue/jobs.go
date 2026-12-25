@@ -13,6 +13,7 @@ import (
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/logref"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/notifications"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/util"
@@ -276,6 +277,11 @@ func NewCatchUpReportTask(apiID, host string, delay time.Duration) (*asynq.Task,
 	), nil
 }
 
+// asynq prints task IDs in its own log.
+func refreshIntegrationStatusTaskID(apiID string) string {
+	return "refresh-integration-status-" + logref.Agent(apiID)
+}
+
 // NewRefreshIntegrationStatusTask creates a refresh_integration_status task.
 // Uses TaskID to deduplicate rapid successive requests for the same agent.
 func NewRefreshIntegrationStatusTask(apiID, host string) (*asynq.Task, error) {
@@ -286,7 +292,7 @@ func NewRefreshIntegrationStatusTask(apiID, host string) (*asynq.Task, error) {
 	return asynq.NewTask(TypeRefreshIntegrationStatus, payload,
 		asynq.Queue(QueueAgentCommands),
 		asynq.MaxRetry(2),
-		asynq.TaskID("refresh-integration-status-"+apiID),
+		asynq.TaskID(refreshIntegrationStatusTaskID(apiID)),
 	), nil
 }
 
@@ -496,7 +502,7 @@ func (h *ReportNowHandler) ProcessTask(ctx context.Context, t *asynq.Task) error
 	if p.OnlyIfOverdue && d != nil {
 		overdue, id := hostStillOverdue(ctx, d, p.ApiID)
 		if !overdue {
-			h.log.Debug("report_now: host reported since catch-up was queued, dropping", "api_id", p.ApiID)
+			h.log.Debug("report_now: host reported since catch-up was queued, dropping", "host_id", id)
 			return nil
 		}
 		knownHostID = id
@@ -505,6 +511,11 @@ func (h *ReportNowHandler) ProcessTask(ctx context.Context, t *asynq.Task) error
 	taskID, _ := asynq.GetTaskID(ctx)
 	retryCount, _ := asynq.GetRetryCount(ctx)
 	attempt := int32(retryCount + 1)
+	log := h.log.With(logref.AgentKey, logref.Agent(p.ApiID))
+
+	if knownHostID != "" {
+		log = h.log.With("host_id", knownHostID)
+	}
 
 	// Log to job_history on first attempt so it persists in Agent Queue tab (like BullMQ)
 	if d != nil && taskID != "" && retryCount == 0 {
@@ -513,6 +524,7 @@ func (h *ReportNowHandler) ProcessTask(ctx context.Context, t *asynq.Task) error
 			hostID = &knownHostID
 		} else if host, err := d.Queries.GetHostByApiID(ctx, p.ApiID); err == nil {
 			hostID = &host.ID
+			log = h.log.With("host_id", host.ID)
 		}
 		apiIDPtr := &p.ApiID
 		_ = d.Queries.InsertJobHistory(ctx, db.InsertJobHistoryParams{
@@ -528,7 +540,7 @@ func (h *ReportNowHandler) ProcessTask(ctx context.Context, t *asynq.Task) error
 	}
 
 	if !agentInTaskScope(h.registry, p.ApiID, p.Host) {
-		h.log.Warn("report_now: agent not connected", "api_id", p.ApiID)
+		log.Warn("report_now: agent not connected")
 		if taskID != "" && d != nil {
 			msg := "Agent not connected"
 			_ = d.Queries.UpdateJobHistoryFailed(ctx, db.UpdateJobHistoryFailedParams{JobID: taskID, ErrorMessage: &msg})
@@ -537,14 +549,14 @@ func (h *ReportNowHandler) ProcessTask(ctx context.Context, t *asynq.Task) error
 	}
 	msg := []byte(`{"type":"report_now"}`)
 	if err := sendMessageInTaskScope(h.registry, p.ApiID, p.Host, websocket.TextMessage, msg); err != nil {
-		h.log.Warn("report_now: write failed", "api_id", p.ApiID, "error", err)
+		log.Warn("report_now: write failed", "error", err)
 		return err // Retry on write failure - don't update job_history yet
 	}
 
 	if taskID != "" && d != nil {
 		_ = d.Queries.UpdateJobHistoryCompleted(ctx, taskID)
 	}
-	h.log.Info("report_now sent", "api_id", p.ApiID)
+	log.Info("report_now sent")
 	return nil
 }
 
@@ -555,6 +567,7 @@ func sendAgentCommand(ctx context.Context, h *ReportNowHandler, p ReportNowPaylo
 		taskID = taskIDVal
 	}
 	attempt := int32(retryCount + 1)
+	log := h.log.With(logref.AgentKey, logref.Agent(p.ApiID))
 	ctx, d, err := resolveDBForHost(ctx, p.Host, h.db, h.poolCache)
 	if err != nil {
 		return err
@@ -565,6 +578,7 @@ func sendAgentCommand(ctx context.Context, h *ReportNowHandler, p ReportNowPaylo
 		var hostID *string
 		if err == nil {
 			hostID = &host.ID
+			log = h.log.With("host_id", host.ID)
 		}
 		apiIDPtr := &p.ApiID
 		_ = d.Queries.InsertJobHistory(ctx, db.InsertJobHistoryParams{
@@ -580,7 +594,7 @@ func sendAgentCommand(ctx context.Context, h *ReportNowHandler, p ReportNowPaylo
 	}
 
 	if !agentInTaskScope(h.registry, p.ApiID, p.Host) {
-		h.log.Warn(msgType+": agent not connected", "api_id", p.ApiID)
+		log.Warn(msgType + ": agent not connected")
 		if taskID != "" && d != nil {
 			msg := "Agent not connected"
 			_ = d.Queries.UpdateJobHistoryFailed(ctx, db.UpdateJobHistoryFailedParams{JobID: taskID, ErrorMessage: &msg})
@@ -589,14 +603,14 @@ func sendAgentCommand(ctx context.Context, h *ReportNowHandler, p ReportNowPaylo
 	}
 	msg := []byte(`{"type":"` + msgType + `"}`)
 	if err := sendMessageInTaskScope(h.registry, p.ApiID, p.Host, websocket.TextMessage, msg); err != nil {
-		h.log.Warn(msgType+": write failed", "api_id", p.ApiID, "error", err)
+		log.Warn(msgType+": write failed", "error", err)
 		return err
 	}
 
 	if taskID != "" && d != nil {
 		_ = d.Queries.UpdateJobHistoryCompleted(ctx, taskID)
 	}
-	h.log.Info(msgType+" sent", "api_id", p.ApiID)
+	log.Info(msgType + " sent")
 	return nil
 }
 
@@ -670,16 +684,16 @@ type hostByAPIID interface {
 
 // agentOfferStale is true when the host no longer runs an agent older than what this server bundles: it updated
 // after the offer was queued, or the server was downgraded since.
-func agentOfferStale(ctx context.Context, q hostByAPIID, apiID string, bundledVersion func(context.Context, string) string) (bool, *string, string, error) {
+func agentOfferStale(ctx context.Context, q hostByAPIID, apiID string, bundledVersion func(context.Context, string) string) (bool, db.Host, string, error) {
 	host, err := q.GetHostByApiID(ctx, apiID)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil, "", nil
+		return false, db.Host{}, "", nil
 	}
 	if err != nil {
-		return false, nil, "", err
+		return false, db.Host{}, "", err
 	}
 	bundled := bundledVersion(ctx, util.InferHostOS(host.ExpectedPlatform, host.OsType))
-	return !AgentBehind(host.Status, host.AgentVersion, bundled), host.AgentVersion, bundled, nil
+	return !AgentBehind(host.Status, host.AgentVersion, bundled), host, bundled, nil
 }
 
 // ProcessTask implements asynq.Handler.
@@ -696,22 +710,23 @@ func (h *UpdateAgentHandler) ProcessTask(ctx context.Context, t *asynq.Task) err
 	taskID, _ := asynq.GetTaskID(ctx)
 	retryCount, _ := asynq.GetRetryCount(ctx)
 	attempt := int32(retryCount + 1)
+	log := h.log.With(logref.AgentKey, logref.Agent(p.ApiID))
 
 	if !p.BypassSettings && d != nil {
-		stale, agentVersion, bundled, err := agentOfferStale(ctx, d.Queries, p.ApiID, h.bundledVersion)
+		stale, host, bundled, err := agentOfferStale(ctx, d.Queries, p.ApiID, h.bundledVersion)
 		if err != nil {
 			return err
 		}
 		if stale {
 			current := ""
-			if agentVersion != nil {
-				current = *agentVersion
+			if host.AgentVersion != nil {
+				current = *host.AgentVersion
 			}
 			if taskID != "" && retryCount > 0 {
 				msg := "Agent is already up to date"
 				_ = d.Queries.UpdateJobHistoryFailed(ctx, db.UpdateJobHistoryFailedParams{JobID: taskID, ErrorMessage: &msg})
 			}
-			h.log.Info("update_agent: dropped, agent is not behind the bundled version", "api_id", p.ApiID, "agent_version", current, "bundled_version", bundled)
+			h.log.Info("update_agent: dropped, agent is not behind the bundled version", "host_id", host.ID, "agent_version", current, "bundled_version", bundled)
 			return nil
 		}
 	}
@@ -721,6 +736,7 @@ func (h *UpdateAgentHandler) ProcessTask(ctx context.Context, t *asynq.Task) err
 		var hostID *string
 		if err == nil {
 			hostID = &host.ID
+			log = h.log.With("host_id", host.ID)
 		}
 		apiIDPtr := &p.ApiID
 		_ = d.Queries.InsertJobHistory(ctx, db.InsertJobHistoryParams{
@@ -742,7 +758,7 @@ func (h *UpdateAgentHandler) ProcessTask(ctx context.Context, t *asynq.Task) err
 			if taskID != "" && d != nil {
 				_ = d.Queries.UpdateJobHistoryFailed(ctx, db.UpdateJobHistoryFailedParams{JobID: taskID, ErrorMessage: &msg})
 			}
-			h.log.Info("update_agent: skipped", "api_id", p.ApiID, "reason", msg)
+			log.Info("update_agent: skipped", "reason", msg)
 			return nil
 		}
 		host, err := d.Queries.GetHostByApiID(ctx, p.ApiID)
@@ -753,12 +769,13 @@ func (h *UpdateAgentHandler) ProcessTask(ctx context.Context, t *asynq.Task) err
 			}
 			return nil
 		}
+		log = h.log.With("host_id", host.ID)
 		if !host.AutoUpdate {
 			msg := "Auto-update is disabled for this host"
 			if taskID != "" && d != nil {
 				_ = d.Queries.UpdateJobHistoryFailed(ctx, db.UpdateJobHistoryFailedParams{JobID: taskID, ErrorMessage: &msg})
 			}
-			h.log.Info("update_agent: skipped", "api_id", p.ApiID, "reason", msg)
+			log.Info("update_agent: skipped", "reason", msg)
 			return nil
 		}
 	}
@@ -773,13 +790,13 @@ func (h *UpdateAgentHandler) ProcessTask(ctx context.Context, t *asynq.Task) err
 			if taskID != "" {
 				_ = d.Queries.UpdateJobHistoryFailed(ctx, db.UpdateJobHistoryFailedParams{JobID: taskID, ErrorMessage: &msg})
 			}
-			h.log.Info("update_agent: skipped, patch run in progress", "api_id", p.ApiID)
+			log.Info("update_agent: skipped, patch run in progress")
 			return nil
 		}
 	}
 
 	if !agentInTaskScope(h.registry, p.ApiID, p.Host) {
-		h.log.Warn("update_agent: agent not connected", "api_id", p.ApiID)
+		log.Warn("update_agent: agent not connected")
 		if taskID != "" && d != nil {
 			msg := "Agent not connected"
 			_ = d.Queries.UpdateJobHistoryFailed(ctx, db.UpdateJobHistoryFailedParams{JobID: taskID, ErrorMessage: &msg})
@@ -788,14 +805,14 @@ func (h *UpdateAgentHandler) ProcessTask(ctx context.Context, t *asynq.Task) err
 	}
 	msg := []byte(`{"type":"update_agent"}`)
 	if err := sendMessageInTaskScope(h.registry, p.ApiID, p.Host, websocket.TextMessage, msg); err != nil {
-		h.log.Warn("update_agent: write failed", "api_id", p.ApiID, "error", err)
+		log.Warn("update_agent: write failed", "error", err)
 		return err
 	}
 
 	if taskID != "" && d != nil {
 		_ = d.Queries.UpdateJobHistoryCompleted(ctx, taskID)
 	}
-	h.log.Info("update_agent sent", "api_id", p.ApiID)
+	log.Info("update_agent sent")
 	return nil
 }
 
@@ -879,14 +896,14 @@ func activateIfScheduled(ctx context.Context, runs scheduledRunStore, log *slog.
 		if skipErr := runs.SkipScheduledRun(ctx, p.PatchRunID, scheduledRunSkippedReason); skipErr != nil {
 			return false, skipErr
 		}
-		log.Info("run_patch: host busy when scheduled window arrived, skipped run", "api_id", p.ApiID, "patch_run_id", p.PatchRunID)
+		log.Info("run_patch: host busy when scheduled window arrived, skipped run", "host_id", p.HostID, "patch_run_id", p.PatchRunID)
 		return false, nil
 	}
 	if err != nil {
 		return false, err
 	}
 	if !activated {
-		log.Info("run_patch: scheduled run changed before activation, dropping task", "api_id", p.ApiID, "patch_run_id", p.PatchRunID)
+		log.Info("run_patch: scheduled run changed before activation, dropping task", "host_id", p.HostID, "patch_run_id", p.PatchRunID)
 	}
 	return activated, nil
 }
@@ -929,7 +946,7 @@ func (h *RunPatchHandler) ProcessTask(ctx context.Context, t *asynq.Task) error 
 		// Check if the patch run still exists in the DB (user may have deleted it).
 		run, runErr := h.patchRuns.GetByID(ctx, p.PatchRunID)
 		if runErr != nil || run == nil {
-			h.log.Info("run_patch: patch run deleted or not found, dropping task", "api_id", p.ApiID, "patch_run_id", p.PatchRunID)
+			h.log.Info("run_patch: patch run deleted or not found, dropping task", "host_id", p.HostID, "patch_run_id", p.PatchRunID)
 			return nil
 		}
 
@@ -941,7 +958,7 @@ func (h *RunPatchHandler) ProcessTask(ctx context.Context, t *asynq.Task) error 
 
 		// If status has changed (e.g. cancelled, completed), don't re-queue.
 		if run.Status != status && run.Status != "queued" && run.Status != "pending_validation" {
-			h.log.Info("run_patch: run status changed, dropping task", "api_id", p.ApiID, "patch_run_id", p.PatchRunID, "status", run.Status)
+			h.log.Info("run_patch: run status changed, dropping task", "host_id", p.HostID, "patch_run_id", p.PatchRunID, "status", run.Status)
 			return nil
 		}
 
@@ -953,7 +970,7 @@ func (h *RunPatchHandler) ProcessTask(ctx context.Context, t *asynq.Task) error 
 			return err
 		}
 		if !requeued {
-			h.log.Info("run_patch: run status changed, dropping task", "api_id", p.ApiID, "patch_run_id", p.PatchRunID)
+			h.log.Info("run_patch: run status changed, dropping task", "host_id", p.HostID, "patch_run_id", p.PatchRunID)
 			return nil
 		}
 
@@ -965,11 +982,11 @@ func (h *RunPatchHandler) ProcessTask(ctx context.Context, t *asynq.Task) error 
 		_, err = h.queueClient.Enqueue(task, asynq.ProcessIn(5*time.Minute))
 		switch {
 		case errors.Is(err, asynq.ErrTaskIDConflict):
-			h.log.Debug("run_patch: retry already pending", "api_id", p.ApiID, "patch_run_id", p.PatchRunID)
+			h.log.Debug("run_patch: retry already pending", "host_id", p.HostID, "patch_run_id", p.PatchRunID)
 		case err != nil:
-			h.log.Warn("run_patch: failed to re-queue run for offline agent", "api_id", p.ApiID, "patch_run_id", p.PatchRunID, "error", err)
+			h.log.Warn("run_patch: failed to re-queue run for offline agent", "host_id", p.HostID, "patch_run_id", p.PatchRunID, "error", err)
 		default:
-			h.log.Info("run_patch: agent offline, re-queued in 5m", "api_id", p.ApiID, "patch_run_id", p.PatchRunID)
+			h.log.Info("run_patch: agent offline, re-queued in 5m", "host_id", p.HostID, "patch_run_id", p.PatchRunID)
 		}
 		return nil
 	}
@@ -983,7 +1000,7 @@ func (h *RunPatchHandler) ProcessTask(ctx context.Context, t *asynq.Task) error 
 		if run != nil {
 			status = run.Status
 		}
-		h.log.Info("run_patch: run no longer awaiting dispatch, dropping task", "api_id", p.ApiID, "patch_run_id", p.PatchRunID, "status", status)
+		h.log.Info("run_patch: run no longer awaiting dispatch, dropping task", "host_id", p.HostID, "patch_run_id", p.PatchRunID, "status", status)
 		return nil
 	}
 	// Covers runs queued before the API refused them.
@@ -991,7 +1008,7 @@ func (h *RunPatchHandler) ProcessTask(ctx context.Context, t *asynq.Task) error 
 		if err := h.patchRuns.FailRun(ctx, p.PatchRunID, store.PacmanSelectedPatchUnsupported); err != nil {
 			return err
 		}
-		h.log.Warn("run_patch: selected patching refused on a pacman host, marked failed", "api_id", p.ApiID, "patch_run_id", p.PatchRunID)
+		h.log.Warn("run_patch: selected patching refused on a pacman host, marked failed", "host_id", p.HostID, "patch_run_id", p.PatchRunID)
 		return nil
 	}
 
@@ -1008,13 +1025,13 @@ func (h *RunPatchHandler) ProcessTask(ctx context.Context, t *asynq.Task) error 
 			if err := h.patchRuns.AbortPendingItems(ctx, invalid, invalidTargetMessage); err != nil {
 				return err
 			}
-			h.log.Warn("run_patch: dropped items with an invalid identifier", "api_id", p.ApiID, "patch_run_id", p.PatchRunID, "count", len(invalid))
+			h.log.Warn("run_patch: dropped items with an invalid identifier", "host_id", p.HostID, "patch_run_id", p.PatchRunID, "count", len(invalid))
 		}
 		if len(pending) == 0 {
 			if err := h.patchRuns.FailRun(ctx, p.PatchRunID, noTargetsMessage(len(invalid))); err != nil {
 				return err
 			}
-			h.log.Warn("run_patch: windows run has no patch targets, marked failed", "api_id", p.ApiID, "patch_run_id", p.PatchRunID)
+			h.log.Warn("run_patch: windows run has no patch targets, marked failed", "host_id", p.HostID, "patch_run_id", p.PatchRunID)
 			return nil
 		}
 	}
@@ -1028,7 +1045,7 @@ func (h *RunPatchHandler) ProcessTask(ctx context.Context, t *asynq.Task) error 
 		if err := h.patchRuns.FailRun(ctx, p.PatchRunID, PinnedVersionsAgentTooOld); err != nil {
 			return err
 		}
-		h.log.Warn("run_patch: the agent cannot pin package versions, marked failed", "api_id", p.ApiID, "patch_run_id", p.PatchRunID)
+		h.log.Warn("run_patch: the agent cannot pin package versions, marked failed", "host_id", p.HostID, "patch_run_id", p.PatchRunID)
 		return nil
 	}
 	msg, err := json.Marshal(buildRunPatchMessage(p, run, windows, pending))
@@ -1069,17 +1086,17 @@ func (h *RunPatchHandler) ProcessTask(ctx context.Context, t *asynq.Task) error 
 		return h.waitToDisrupt(ctx, p, held)
 	}
 	if !claimed {
-		h.log.Info("run_patch: run no longer awaiting dispatch, dropping task", "api_id", p.ApiID, "patch_run_id", p.PatchRunID)
+		h.log.Info("run_patch: run no longer awaiting dispatch, dropping task", "host_id", p.HostID, "patch_run_id", p.PatchRunID)
 		return nil
 	}
 	if err := sendMessageInTaskScope(h.registry, p.ApiID, p.Host, websocket.TextMessage, msg); err != nil {
-		h.log.Warn("run_patch: write failed", "api_id", p.ApiID, "error", err)
+		h.log.Warn("run_patch: write failed", "host_id", p.HostID, "error", err)
 		if uerr := h.patchRuns.UndoDispatch(ctx, p.PatchRunID, run.Status); uerr != nil {
 			h.log.Warn("run_patch: failed to return run to the queue", "patch_run_id", p.PatchRunID, "error", uerr)
 		}
 		return err
 	}
-	h.log.Info("run_patch sent", "api_id", p.ApiID, "patch_run_id", p.PatchRunID)
+	h.log.Info("run_patch sent", "host_id", p.HostID, "patch_run_id", p.PatchRunID)
 	switch {
 	case optionsDropped:
 		if err := h.patchRuns.MarkRunOptionsIgnored(ctx, run.ID, store.RunOptionsAgentTooOld); err != nil {

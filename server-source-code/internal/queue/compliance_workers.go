@@ -227,7 +227,7 @@ func (h *RunScanHandler) runScan(ctx context.Context, p RunScanPayload, d *datab
 
 	if !agentInTaskScope(h.registry, p.ApiID, p.Host) {
 		if h.integrationStatus != nil && h.integrationStatus.IsComplianceScanCancelled(ctx, p.HostID) {
-			h.log.Info("run_scan: cancelled, not re-queuing", "api_id", p.ApiID, "host_id", p.HostID)
+			h.log.Info("run_scan: cancelled, not re-queuing", "host_id", p.HostID)
 			if taskID != "" && d != nil {
 				_ = d.Queries.UpdateJobHistoryCompleted(ctx, taskID)
 			}
@@ -235,7 +235,7 @@ func (h *RunScanHandler) runScan(ctx context.Context, p RunScanPayload, d *datab
 		}
 		if scanRetriesExhausted(ctx) {
 			h.log.Warn("run_scan: agent offline, max re-queue attempts reached - giving up",
-				"api_id", p.ApiID, "host_id", p.HostID)
+				"host_id", p.HostID)
 			if taskID != "" && d != nil {
 				msg := "Agent remained offline after maximum retry attempts"
 				_ = d.Queries.UpdateJobHistoryFailed(ctx, db.UpdateJobHistoryFailedParams{
@@ -244,7 +244,7 @@ func (h *RunScanHandler) runScan(ctx context.Context, p RunScanPayload, d *datab
 			}
 			return nil
 		}
-		h.log.Info("run_scan: agent offline, will retry", "api_id", p.ApiID)
+		h.log.Info("run_scan: agent offline, will retry", "host_id", p.HostID)
 		if taskID != "" && d != nil {
 			_ = d.Queries.UpdateJobHistoryDelayed(ctx, taskID)
 		}
@@ -322,16 +322,16 @@ func (h *RunScanHandler) runScan(ctx context.Context, p RunScanPayload, d *datab
 	}
 	if err := sendJSONInTaskScope(h.registry, p.ApiID, p.Host, msg); err != nil {
 		if h.integrationStatus != nil && h.integrationStatus.IsComplianceScanCancelled(ctx, p.HostID) {
-			h.log.Info("run_scan: cancelled after write failed", "api_id", p.ApiID, "host_id", p.HostID)
+			h.log.Info("run_scan: cancelled after write failed", "host_id", p.HostID)
 			if taskID != "" && d != nil {
 				_ = d.Queries.UpdateJobHistoryCompleted(ctx, taskID)
 			}
 			return nil
 		}
-		h.log.Warn("run_scan: write failed", "api_id", p.ApiID, "error", err)
+		h.log.Warn("run_scan: write failed", "host_id", p.HostID, "error", err)
 		if scanRetriesExhausted(ctx) {
 			h.log.Warn("run_scan: write failed, max re-queue attempts reached - giving up",
-				"api_id", p.ApiID, "host_id", p.HostID)
+				"host_id", p.HostID)
 			if taskID != "" && d != nil {
 				msg := "Failed to communicate with agent after maximum retry attempts"
 				_ = d.Queries.UpdateJobHistoryFailed(ctx, db.UpdateJobHistoryFailedParams{
@@ -347,7 +347,7 @@ func (h *RunScanHandler) runScan(ctx context.Context, p RunScanPayload, d *datab
 	}
 
 	if h.integrationStatus != nil && h.integrationStatus.IsComplianceScanCancelled(ctx, p.HostID) {
-		h.log.Info("run_scan: cancelled after dispatch, recalling scan", "api_id", p.ApiID, "host_id", p.HostID)
+		h.log.Info("run_scan: cancelled after dispatch, recalling scan", "host_id", p.HostID)
 		_ = sendJSONInTaskScope(h.registry, p.ApiID, p.Host, map[string]interface{}{"type": "compliance_scan_cancel"})
 		if taskID != "" && d != nil {
 			_ = d.Queries.UpdateJobHistoryCompleted(ctx, taskID)
@@ -394,7 +394,7 @@ func (h *RunScanHandler) runScan(ctx context.Context, p RunScanPayload, d *datab
 	if taskID != "" && d != nil {
 		_ = d.Queries.UpdateJobHistoryCompleted(ctx, taskID)
 	}
-	h.log.Info("run_scan: triggered", "host_id", p.HostID, "api_id", p.ApiID)
+	h.log.Info("run_scan: triggered", "host_id", p.HostID)
 	return nil
 }
 
@@ -483,7 +483,7 @@ func (h *InstallComplianceToolsHandler) ProcessTask(ctx context.Context, t *asyn
 				_ = d.Queries.UpdateJobHistoryDelayed(ctx, taskID)
 			}
 		}
-		h.log.Info("install_compliance_tools: agent not connected", "api_id", p.ApiID, "attempt", attempt)
+		h.log.Info("install_compliance_tools: agent not connected", "host_id", p.HostID, "attempt", attempt)
 		return fmt.Errorf("%s: %w", msg, ErrRetryLater)
 	}
 
