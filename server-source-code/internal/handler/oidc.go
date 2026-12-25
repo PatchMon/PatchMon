@@ -869,7 +869,7 @@ func (h *OidcHandler) ImportFromEnv(w http.ResponseWriter, r *http.Request) {
 			}
 			s.OidcClientSecret = &encrypted
 		}
-		return restrictedOidcChange(r, perms, noCustomSSO, &before, s)
+		return restrictedOidcChange(r, perms, h.cfg, noCustomSSO, &before, s)
 	})
 	if err != nil {
 		writeSettingsEditError(w, err, "Failed to import OIDC settings")
@@ -931,12 +931,12 @@ func orUser(role string) string {
 
 // restrictedOidcChange refuses a change of the provider trust settings without can_manage_superusers, of a role mapping the caller
 // may not grant, or, when noCustomSSO is set, of an own identity provider that the plan does not include.
-func restrictedOidcChange(r *http.Request, perms *store.PermissionsStore, noCustomSSO *license.Refusal, before, after *models.Settings) error {
+func restrictedOidcChange(r *http.Request, perms *store.PermissionsStore, cfg *config.Config, noCustomSSO *license.Refusal, before, after *models.Settings) error {
 	callerRole, _ := r.Context().Value(middleware.UserRoleKey).(string)
 	if oidcTrustChanged(before, after) && !canManageSuperusers(r.Context(), perms, callerRole) {
 		return settingsRefusal("Enabling SSO, or changing the SSO provider, client credentials, redirect URI, scopes, local login, the password fallback during an SSO outage, user auto-creation, email trust or role mapping, requires the Manage Superusers permission")
 	}
-	if role := ungrantableRoleChange(r.Context(), perms, callerRole, before, after); role != "" {
+	if role, refused := ungrantableRoleChange(r.Context(), perms, cfg, callerRole, before, after); refused {
 		return settingsRefusal("You cannot change the OIDC role mapping for a role you are not allowed to grant: " + role)
 	}
 	if noCustomSSO != nil && customSSOChange(before, after) {
@@ -980,7 +980,7 @@ func (h *OidcHandler) UpdateSettings(w http.ResponseWriter, r *http.Request) {
 		if err := applyOidcSettingsUpdate(s, req, h.enc); err != nil {
 			return err
 		}
-		return restrictedOidcChange(r, perms, noCustomSSO, &before, s)
+		return restrictedOidcChange(r, perms, h.cfg, noCustomSSO, &before, s)
 	})
 	if err != nil {
 		writeSettingsEditError(w, err, "Failed to update OIDC settings")
@@ -1101,12 +1101,8 @@ func applyOidcSettingsUpdate(s *models.Settings, req map[string]interface{}, enc
 	if v, ok := getReqBool(req, "oidc_auto_create_users", "oidcAutoCreateUsers"); ok {
 		s.OidcAutoCreateUsers = v
 	}
-	if v, ok := getReqString(req, "oidc_default_role", "oidcDefaultRole"); ok {
-		t := strings.TrimSpace(v)
-		if t == "" {
-			t = "user"
-		}
-		s.OidcDefaultRole = &t
+	if v, _ := getReqString(req, "oidc_default_role", "oidcDefaultRole"); strings.TrimSpace(v) != "" {
+		s.OidcDefaultRole = strOrNil(strings.TrimSpace(v))
 	}
 	if v, ok := getReqBool(req, "oidc_disable_local_auth", "oidcDisableLocalAuth"); ok {
 		s.OidcDisableLocalAuth = v

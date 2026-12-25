@@ -514,3 +514,42 @@ func TestRoleChangeRequiresOutranking(t *testing.T) {
 		}
 	}
 }
+
+func TestAnEmptyDefaultRoleCountsAsTheRoleItLeadsTo(t *testing.T) {
+	ctx := context.Background()
+	d := pgtest.OpenEmpty(t)
+	perms := store.NewPermissionsStore(d)
+	if _, err := d.Exec(ctx, `INSERT INTO role_permissions (id, role, updated_at) VALUES (gen_random_uuid()::text, 'nothing', NOW())`); err != nil {
+		t.Fatal(err)
+	}
+	value := func(v string) *string { return &v }
+	stored := func(signUp string, oidc *string) *models.Settings {
+		return &models.Settings{DefaultUserRole: signUp, OidcDefaultRole: oidc}
+	}
+	readonly := stored("readonly", value("readonly"))
+	for _, c := range []struct {
+		name, env, caller string
+		after             *models.Settings
+		role              string
+		refused           bool
+	}{
+		{"sign-up, nothing set", "", "nothing", stored("", value("readonly")), "user", true},
+		{"sign-up, nothing set", "", "readonly", stored("", value("readonly")), "user", true},
+		{"sign-up, nothing set", "", "user", stored("", value("readonly")), "", false},
+		{"sign-up, set in the environment", "host_manager", "user", stored("", value("readonly")), "host_manager", true},
+		{"sign-up, set in the environment", "host_manager", "admin", stored("", value("readonly")), "", false},
+		{"sign-up, set in the environment to admin", "admin", "admin", stored("", value("readonly")), "admin", true},
+		{"sign-up, set in the environment to a missing role", "no_such_role", "superadmin", stored("", value("readonly")), "no_such_role", true},
+		{"Discord, which gives user", "readonly", "readonly", stored("", value("readonly")), "user", true},
+		{"SSO, empty", "", "readonly", stored("readonly", value("")), "user", true},
+		{"SSO, null", "", "readonly", stored("readonly", nil), "user", true},
+		{"SSO, null", "host_manager", "user", stored("readonly", nil), "", false},
+		{"nothing changed", "host_manager", "nothing", readonly, "", false},
+	} {
+		t.Setenv("DEFAULT_USER_ROLE", c.env)
+		role, refused := ungrantableRoleChange(ctx, perms, &config.Config{DefaultUserRole: "user"}, c.caller, readonly, c.after)
+		if role != c.role || refused != c.refused {
+			t.Errorf("%s, %s: %q %v, want %q %v", c.name, c.caller, role, refused, c.role, c.refused)
+		}
+	}
+}

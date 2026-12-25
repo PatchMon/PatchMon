@@ -73,7 +73,7 @@ func TestRejectCustomSSOChangeFollowsTheRegistryEntry(t *testing.T) {
 	for _, c := range cases {
 		rec := httptest.NewRecorder()
 		req := httptest.NewRequest(http.MethodPut, "/auth/oidc/settings", nil).WithContext(c.ctx)
-		err := restrictedOidcChange(req, nil, h.lic.RefuseCustomSSO(c.ctx), c.before, c.after)
+		err := restrictedOidcChange(req, nil, nil, h.lic.RefuseCustomSSO(c.ctx), c.before, c.after)
 		rejected := err != nil
 		if rejected {
 			writeSettingsEditError(rec, err, "")

@@ -2302,13 +2302,7 @@ func (h *AuthHandler) Signup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	role := s.DefaultUserRole
-	if role == "" && h.resolved != nil {
-		role = h.resolvedFor(r.Context()).DefaultUserRole
-	}
-	if role == "" {
-		role = "user"
-	}
+	role := signUpRole(r.Context(), h.cfg, s)
 
 	hash, err := bcrypt.GenerateFromPassword([]byte(req.Password), 12)
 	if err != nil {

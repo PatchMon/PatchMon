@@ -5983,7 +5983,7 @@ PatchMon can also let users register themselves rather than having an admin invi
 
 1. Go to **Settings → Users**.
 2. Scroll to **User Registration Settings**.
-3. Turn on the **Enable user self-registration** switch.
+3. Turn on the **Enable user self-registration** switch. You can do this only if your own role may give new accounts the default role they would get, by the rule in step 4. Otherwise a message names that role and the switch goes back to off: ask a `superadmin` to turn it on.
 4. Pick a **Default role for new users**: the role that self-registered accounts are assigned. The same rule as assigning a role applies: only a `superadmin` can choose `admin` or `superadmin`, and anyone else can only choose a role whose permissions are all held by their own role. A change that breaks this rule is refused.
 
 Both changes save as soon as you make them; a confirmation message appears each time.

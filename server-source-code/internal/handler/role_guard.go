@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/authfail"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
@@ -103,21 +104,34 @@ func canManageSuperusers(ctx context.Context, perms *store.PermissionsStore, rol
 	return err == nil && p != nil && p.CanManageSuperusers
 }
 
-// ungrantableRoleChange returns the first role whose default-role or OIDC group mapping differs
-// between before and after and that callerRole may not grant, or "" if there is none.
-func ungrantableRoleChange(ctx context.Context, perms *store.PermissionsStore, callerRole string, before, after *models.Settings) string {
+func signUpRole(ctx context.Context, cfg *config.Config, s *models.Settings) string {
+	if s.DefaultUserRole != "" {
+		return s.DefaultUserRole
+	}
+	if cfg == nil {
+		return "user"
+	}
+	return orUser(config.ResolveConfig(ctx, cfg, s).DefaultUserRole)
+}
+
+// ungrantableRoleChange reports whether a default role or OIDC group mapping differs between before and after, or sign-up is turned on,
+// for a role that callerRole may not grant, and returns the first such role. An empty default counts as the role it leads to.
+func ungrantableRoleChange(ctx context.Context, perms *store.PermissionsStore, cfg *config.Config, callerRole string, before, after *models.Settings) (role string, refused bool) {
 	deref := func(p *string) string {
 		if p == nil {
 			return ""
 		}
 		return *p
 	}
+	signUp := after.DefaultUserRole != before.DefaultUserRole || after.SignupEnabled && !before.SignupEnabled
 	changes := []struct {
 		role    string
 		changed bool
 	}{
-		{after.DefaultUserRole, after.DefaultUserRole != before.DefaultUserRole},
-		{deref(after.OidcDefaultRole), deref(after.OidcDefaultRole) != deref(before.OidcDefaultRole)},
+		{signUpRole(ctx, cfg, after), signUp},
+		// Discord does not read DEFAULT_USER_ROLE.
+		{orUser(after.DefaultUserRole), signUp},
+		{orUser(deref(after.OidcDefaultRole)), deref(after.OidcDefaultRole) != deref(before.OidcDefaultRole)},
 		{"superadmin", deref(after.OidcSuperadminGroup) != deref(before.OidcSuperadminGroup)},
 		{"admin", deref(after.OidcAdminGroup) != deref(before.OidcAdminGroup)},
 		{"host_manager", deref(after.OidcHostManagerGroup) != deref(before.OidcHostManagerGroup)},
@@ -126,10 +140,10 @@ func ungrantableRoleChange(ctx context.Context, perms *store.PermissionsStore, c
 	}
 	for _, c := range changes {
 		if c.changed && !canGrantRole(ctx, perms, callerRole, c.role) {
-			return c.role
+			return c.role, true
 		}
 	}
-	return ""
+	return "", false
 }
 
 // roleOutranks reports whether callerRole is strictly above targetRole: superadmin, or covering

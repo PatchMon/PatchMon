@@ -698,7 +698,10 @@ func (h *SettingsHandler) UpdateEnvironmentConfig(w http.ResponseWriter, r *http
 			Error(w, http.StatusBadRequest, "DEFAULT_USER_ROLE requires a string value")
 			return
 		}
-		role = strings.TrimSpace(role)
+		if role = strings.TrimSpace(role); role == "" {
+			Error(w, http.StatusBadRequest, "Value is required")
+			return
+		}
 		req.Value = role
 		_, err = h.settings.Edit(r.Context(), func(perms *store.PermissionsStore, s *models.Settings) error {
 			callerRole, _ := r.Context().Value(middleware.UserRoleKey).(string)
@@ -860,7 +863,10 @@ func (h *SettingsHandler) Update(w http.ResponseWriter, r *http.Request) {
 			return invalidSetting{err}
 		}
 		callerRole, _ := r.Context().Value(middleware.UserRoleKey).(string)
-		if role := ungrantableRoleChange(r.Context(), perms, callerRole, &before, s); role != "" {
+		if role, refused := ungrantableRoleChange(r.Context(), perms, h.cfg, callerRole, &before, s); refused {
+			if s.DefaultUserRole == before.DefaultUserRole {
+				return settingsRefusal("You cannot turn on sign-up, because new accounts would get a role you are not allowed to grant: " + role)
+			}
 			return settingsRefusal("You cannot set the default role to a role you are not allowed to grant: " + role)
 		}
 		return restrictedDiscordChange(r, perms, &before, s)
@@ -1140,7 +1146,7 @@ func applySettingsUpdate(s *models.Settings, req map[string]interface{}, enc *ut
 	if v, ok := getReqBool(req, "signup_enabled", "signupEnabled"); ok {
 		s.SignupEnabled = v
 	}
-	if v, ok := getReqString(req, "default_user_role", "defaultUserRole"); ok {
+	if v, _ := getReqString(req, "default_user_role", "defaultUserRole"); strings.TrimSpace(v) != "" {
 		s.DefaultUserRole = strings.TrimSpace(v)
 	}
 	if v, ok := getReqBool(req, "ignore_ssl_self_signed", "ignoreSslSelfSigned"); ok {
