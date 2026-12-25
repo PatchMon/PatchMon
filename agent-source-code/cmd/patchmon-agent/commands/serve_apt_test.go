@@ -43,6 +43,7 @@ func TestProtectedRemovals(t *testing.T) {
 	for name, want := range map[string]bool{
 		"proxmox-ve":                                 true,
 		"openssh-server:amd64":                       true,
+		"pmg-gui":                                    true,
 		"ifupdown2":                                  true,
 		"ceph-immutable-object-cache":                true,
 		"ceph-exporter":                              true,

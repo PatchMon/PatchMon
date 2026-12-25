@@ -32,7 +32,7 @@ const proxmoxPartialUpgrade = "[patchmon] Proxmox only supports full upgrades, a
 var proxmoxProtected = []string{
 	"proxmox-ve", "pve-manager", "qemu-server", "pve-container", "pve-cluster", "corosync",
 	"proxmox-backup", "proxmox-backup-server",
-	"pmg-api", "proxmox-mailgateway", "proxmox-mailgateway-container",
+	"pmg-api", "pmg-gui", "proxmox-mailgateway", "proxmox-mailgateway-container",
 	"ifupdown2", "zfsutils-linux", "openssh-server",
 	"ceph", "ceph-base", "ceph-exporter", "ceph-immutable-object-cache", "ceph-mds", "ceph-mgr", "ceph-mon",
 	"ceph-osd", "ceph-volume", "cephfs-mirror", "libcephfs-daemon", "radosgw", "rbd-mirror",
