@@ -566,6 +566,9 @@ func applyLinkChanges(ctx context.Context, q *db.Queries, now time.Time, hostID 
 		if g, ok := info[guestID]; ok {
 			e.Metadata["node_host_id"], e.Metadata["node_name"], e.Metadata["external_id"] = g.NodeHostID, g.NodeName, g.ExternalID
 		}
+		if g, ok := info[c.ClaimedBy]; ok && event == AuditHypervisorLinkProblem {
+			e.Metadata["claimed_by_node_host_id"], e.Metadata["claimed_by_node_name"], e.Metadata["claimed_by_external_id"] = g.NodeHostID, g.NodeName, g.ExternalID
+		}
 		if method != nil {
 			e.Metadata["method"] = *method
 		}
@@ -730,7 +733,8 @@ func (s *HypervisorsStore) DetectLink(ctx context.Context, hostID string, audit 
 		if err != nil || l == nil {
 			return err == nil, err
 		}
-		if l.Unlinked || l.Problem != nil {
+		claimed := l.Problem != nil && *l.Problem == hypervisor.ProblemAmbiguous && l.Proven()
+		if l.Unlinked || (l.Problem != nil && !claimed) {
 			return true, q.DeleteHypervisorLink(ctx, hostID)
 		}
 		return true, nil
@@ -797,7 +801,6 @@ func (s *HypervisorsStore) GetLink(ctx context.Context, hostID string) (*Hypervi
 		if len(guests) > 0 {
 			v.Guest = &guests[0]
 		}
-		return v, nil
 	}
 	if l.Problem != nil && *l.Problem == hypervisor.ProblemAmbiguous {
 		ids, err := q.ListCandidateGuestIDs(ctx, db.ListCandidateGuestIDsParams{HostID: hostID, RowLimit: maxLinkCandidates})

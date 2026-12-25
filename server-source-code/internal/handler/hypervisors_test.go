@@ -900,21 +900,68 @@ func TestHypervisorGoneGuestsDoNotPileUp(t *testing.T) {
 }
 
 func TestHypervisorRivalAfterLinking(t *testing.T) {
+	for by, trust := range map[string]string{"": "linked", "person": "linked", "proof": "verified"} {
+		t.Run("verified by "+by, func(t *testing.T) {
+			l := newHVLab(t, pgtest.OpenEmpty(t))
+			fake, node, h := l.host("fake"), l.host("pve1"), l.host("db-01")
+			l.report(h, hvUUID, hvMACVM)
+			l.inventory(node, only("104"))
+			if by != "" {
+				l.exec(`UPDATE host_hypervisor_links SET trust = 'verified', verified_by = $1, verified_at = NOW()`, by)
+			}
+			claim := func(inv map[string]any) {
+				only("104")(inv)
+				g := inv["guests"].([]any)[0].(map[string]any)
+				inv["cluster_key"], g["external_id"], g["platform_uid"] = "ca:fake", "666", "fake"
+			}
+			holds := func(when, problem string) {
+				t.Helper()
+				got := l.link(h)
+				guest, _ := got["guest"].(map[string]any)
+				if got["state"] != "linked" || guest["external_id"] != "104" || got["trust"] != trust || fmt.Sprint(got["problem"]) != problem {
+					t.Fatalf("%s: %v", when, got)
+				}
+				if want := map[string]int{"ambiguous": 2}[problem]; len(got["candidates"].([]any)) != want {
+					t.Errorf("%s: candidates = %v", when, got["candidates"])
+				}
+			}
+			for range 2 {
+				l.inventory(fake, claim)
+				holds("while another node claims the guest", "ambiguous")
+			}
+			var claims int
+			if err := l.d.RawQueryRow(context.Background(), `SELECT count(*) FROM audit_logs WHERE event = $1 AND details::jsonb->>'claimed_by_node_host_id' = $2 AND details::jsonb->>'node_host_id' = $3`,
+				store.AuditHypervisorLinkProblem, fake.id, node.id).Scan(&claims); err != nil || claims != 1 {
+				t.Errorf("%d claims audited (%v)", claims, err)
+			}
+			if by == "proof" {
+				l.want(http.StatusOK, http.MethodPost, "/hosts/"+h.id+"/hypervisor-link/detect", "")
+				holds("after detecting again", "ambiguous")
+			}
+			l.inventory(fake, only())
+			holds("after the claim went away", "<nil>")
+		})
+	}
+}
+
+func TestHypervisorRealNodeReportsAfterAFalseOne(t *testing.T) {
 	l := newHVLab(t, pgtest.OpenEmpty(t))
 	fake, node, h := l.host("fake"), l.host("pve1"), l.host("db-01")
 	l.report(h, hvUUID, hvMACVM)
 	l.inventory(fake, func(inv map[string]any) {
 		only("104")(inv)
-		inv["cluster_key"], inv["guests"].([]any)[0].(map[string]any)["external_id"] = "id:fake", "666"
+		inv["cluster_key"], inv["guests"].([]any)[0].(map[string]any)["external_id"] = "ca:fake", "666"
 	})
-	if got := l.link(h); got["state"] != "linked" {
-		t.Fatalf("with one guest: %v", got)
-	}
 	l.exec(`UPDATE host_hypervisor_links SET trust = 'verified', verified_by = 'person'`)
-	l.inventory(node, nil)
+	l.inventory(node, only("104"))
 	got := l.link(h)
-	if got["state"] != "ambiguous" || len(got["candidates"].([]any)) != 2 {
-		t.Errorf("after the real node reported the same guest: %v", got)
+	if got["state"] != "linked" || got["problem"] != "ambiguous" || got["trust"] != "linked" || len(got["candidates"].([]any)) != 2 {
+		t.Fatalf("after the real node reported the same guest: %v", got)
+	}
+	free := l.want(http.StatusOK, http.MethodGet, "/hypervisor-guests?search=104", "")["guests"].([]any)[0].(map[string]any)["id"].(string)
+	got = l.want(http.StatusOK, http.MethodPut, "/hosts/"+h.id+"/hypervisor-link", `{"guest_id":"`+free+`"}`)
+	if got["guest"].(map[string]any)["external_id"] != "104" || got["problem"] != nil {
+		t.Errorf("after a person picked the real one: %v", got)
 	}
 }
 

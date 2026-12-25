@@ -121,8 +121,21 @@ func TestMatch(t *testing.T) {
 		{"two hosts swap guests in one run", []Guest{vm("a", "104", "uuid-b"), vm("b", "131", "uuid-a")}, []Edge{uuidEdge("h", "b"), uuidEdge("x", "a")},
 			[]Link{linkTo("h", a, MethodUUID, TrustLinked), linkTo("x", b, MethodUUID, TrustLinked)}, map[string]string{"h": "b uuid linked -", "x": "a uuid linked -"}},
 		{"a false guest claimed the host first", []Guest{a, with(vm("f", "900", "uuid-a"), func(g *Guest) { g.ClusterKey = "c9" })}, []Edge{bothEdge("h", "a"), bothEdge("h", "f")},
-			[]Link{linkTo("h", with(vm("f", "900", "uuid-a"), func(g *Guest) { g.ClusterKey = "c9" }), MethodUUID, TrustVerified)}, map[string]string{"h": "- - linked ambiguous"}},
-		{"a second guest with the same MAC", []Guest{c, ct("d", "113")}, []Edge{macEdge("h", "c"), macEdge("h", "d")}, []Link{linkTo("h", c, MethodMAC, TrustLinked)}, map[string]string{"h": "- - linked ambiguous"}},
+			[]Link{linkTo("h", with(vm("f", "900", "uuid-a"), func(g *Guest) { g.ClusterKey = "c9" }), MethodUUID, TrustLinked)}, map[string]string{"h": "f uuid linked ambiguous"}},
+		{"a rival by MAC beside an automatic link", []Guest{c, ct("d", "113")}, []Edge{macEdge("h", "c"), macEdge("h", "d")}, []Link{linkTo("h", c, MethodMAC, TrustLinked)}, map[string]string{"h": "c mac linked ambiguous"}},
+		{"a rival by UUID beside an automatic link", []Guest{a, vm("f", "900", "uuid-a")}, []Edge{bothEdge("h", "a"), uuidEdge("h", "f")}, []Link{linkTo("h", a, MethodUUID, TrustLinked)}, map[string]string{"h": "a uuid linked ambiguous"}},
+		{"a rival by MAC beside a proven link", []Guest{c, ct("d", "113")}, []Edge{macEdge("h", "c"), macEdge("h", "d")}, []Link{linkTo("h", c, MethodMAC, TrustVerified)}, map[string]string{"h": "c mac verified ambiguous"}},
+		{"a rival by UUID beside a proven link", []Guest{a, vm("f", "900", "uuid-a")}, []Edge{bothEdge("h", "a"), uuidEdge("h", "f")}, []Link{linkTo("h", a, MethodUUID, TrustVerified)}, map[string]string{"h": "a uuid verified ambiguous"}},
+		{"a rival beside a confirmed link", []Guest{a, vm("f", "900", "uuid-a")}, []Edge{bothEdge("h", "a"), uuidEdge("h", "f")}, []Link{person}, map[string]string{"h": "a uuid linked ambiguous"}},
+		{"a rival beside a proven pick", []Guest{c, ct("d", "113")}, []Edge{macEdge("h", "c"), macEdge("h", "d")}, []Link{linkTo("h", c, MethodManual, TrustVerified)}, map[string]string{"h": "c manual verified ambiguous"}},
+		{"the rival of a proven link goes away", []Guest{a}, []Edge{bothEdge("h", "a")}, []Link{flagged(linkTo("h", a, MethodUUID, TrustVerified), ProblemAmbiguous)}, map[string]string{"h": "a uuid verified -"}},
+		{"the rival of an automatic link goes away", []Guest{a}, []Edge{bothEdge("h", "a")}, []Link{flagged(linkTo("h", a, MethodUUID, TrustLinked), ProblemAmbiguous)}, map[string]string{"h": "a uuid linked -"}},
+		{"another guest under the ID wins over a rival", []Guest{uid(a, "new"), vm("f", "900", "uuid-a")}, []Edge{bothEdge("h", "a"), uuidEdge("h", "f")}, []Link{linkTo("h", uid(a, "old"), MethodUUID, TrustVerified)}, map[string]string{"h": "a uuid linked changed"}},
+		{"a uid that goes missing is unknown", []Guest{a}, []Edge{bothEdge("h", "a")}, []Link{linkTo("h", uid(a, "old"), MethodUUID, TrustVerified)}, map[string]string{"h": "a uuid verified -"}},
+		{"a pick whose uid goes missing", []Guest{c}, []Edge{macEdge("h", "c")}, []Link{linkTo("h", uid(c, "old"), MethodManual, TrustVerified)}, map[string]string{"h": "c manual verified -"}},
+		{"a uid goes missing as the guest moves", []Guest{gone(uid(a, "old")), onOther(a)}, []Edge{bothEdge("h", "a2")}, []Link{linkTo("h", uid(a, "old"), MethodUUID, TrustVerified)}, map[string]string{"h": "a2 uuid verified -"}},
+		{"a container whose uid goes missing as it moves needs a shared mac", []Guest{gone(uid(c, "old")), onOther(c)}, nil, []Link{linkTo("h", uid(c, "old"), MethodMAC, TrustVerified)}, map[string]string{"h": "c mac verified gone"}},
+		{"another uid after a move is another guest", []Guest{gone(uid(a, "old")), uid(onOther(a), "new")}, nil, []Link{linkTo("h", uid(a, "old"), MethodUUID, TrustVerified)}, map[string]string{"h": "a uuid verified gone"}},
 		{"a weaker match elsewhere is no rival", []Guest{a, c}, []Edge{bothEdge("h", "a"), macEdge("h", "c")}, []Link{linkTo("h", a, MethodUUID, TrustVerified)}, map[string]string{"h": "a uuid verified -"}},
 		{"a pick keeps its guest beside a rival", []Guest{c, ct("d", "113")}, []Edge{macEdge("h", "c"), macEdge("h", "d")}, []Link{linkTo("h", c, MethodManual, TrustLinked)}, map[string]string{"h": "c manual linked -"}},
 		{"the old node got a new cluster key before the guest left it", []Guest{gone(rekeyed(a)), onOther(rekeyed(a))}, []Edge{bothEdge("h", "a2")}, []Link{linkTo("h", a, MethodUUID, TrustVerified)},
@@ -170,6 +183,30 @@ func TestMatch(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestMatchKeepsThePinnedUIDWhileItIsMissing(t *testing.T) {
+	a, uid := vm("a", "104", "uuid-a"), func(g Guest, v string) Guest { g.PlatformUID = &v; return g }
+	for _, trust := range []string{TrustLinked, TrustVerified} {
+		for name, second := range map[string][]Guest{"same node": {a}, "moved": {with(uid(a, "old"), func(g *Guest) { g.Gone = true }), with(a, func(g *Guest) { g.ID = "a2" })}} {
+			l := linkTo("h", uid(a, "old"), MethodUUID, trust)
+			edges := []Edge{bothEdge("h", "a"), bothEdge("h", "a2")}
+			for _, ch := range Match(now, second, edges, []Link{l}) {
+				l = *ch.After
+			}
+			if text(l.PinnedUID) != "old" {
+				t.Errorf("%s, %s: pinned uid is %s", trust, name, text(l.PinnedUID))
+			}
+		}
+	}
+}
+
+func TestMatchNamesTheRival(t *testing.T) {
+	a, f := vm("a", "104", "uuid-a"), vm("f", "900", "uuid-a")
+	got := Match(now, []Guest{a, f}, []Edge{bothEdge("h", "a"), uuidEdge("h", "f")}, []Link{linkTo("h", a, MethodUUID, TrustVerified)})
+	if len(got) != 1 || got[0].ClaimedBy != "f" {
+		t.Errorf("changes = %+v", got)
 	}
 }
 
