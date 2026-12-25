@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -31,9 +32,13 @@ const (
 	configRoot    = "/etc/pve"
 	maxConfigFile = 1 << 20
 
+	configTimeout = 10 * time.Second
+
 	maxLabel = 100
 	maxName  = 255
 )
+
+var errConfigTimeout = errors.New("reading /etc/pve took too long")
 
 var (
 	externalIDPattern = regexp.MustCompile(`^[1-9][0-9]{2,8}$`)
@@ -53,17 +58,14 @@ func New() *Driver {
 	return &Driver{root: configRoot, run: run}
 }
 
-// Installed reports whether this host runs Proxmox VE. It needs no privileges.
+// Installed reports whether this host runs Proxmox VE. It needs no privileges and never touches /etc/pve,
+// a FUSE mount that can hang.
 func Installed() bool {
 	if runtime.GOOS != "linux" {
 		return false
 	}
 	bin, err := os.Stat(pveshPath)
-	if err != nil || !bin.Mode().IsRegular() {
-		return false
-	}
-	dir, err := os.Stat(configRoot)
-	return err == nil && dir.IsDir()
+	return err == nil && bin.Mode().IsRegular()
 }
 
 func (d *Driver) get(ctx context.Context, into any, path string, options ...string) error {
@@ -148,7 +150,7 @@ func (d *Driver) Describe(ctx context.Context) (hypervisor.Description, error) {
 	if err != nil {
 		return hypervisor.Description{}, err
 	}
-	key, err := d.clusterKey()
+	key, err := d.clusterKey(ctx)
 	if err != nil {
 		return hypervisor.Description{}, err
 	}
@@ -168,8 +170,8 @@ func (d *Driver) Describe(ctx context.Context) (hypervisor.Description, error) {
 	return desc, nil
 }
 
-func (d *Driver) clusterKey() (string, error) {
-	id, err := d.readFile("cluster-id")
+func (d *Driver) clusterKey(ctx context.Context) (string, error) {
+	id, err := d.readFile(ctx, "cluster-id")
 	if err == nil {
 		if key := "id:" + strings.TrimSpace(string(id)); key != "id:" && identifierPattern.MatchString(key) {
 			return key, nil
@@ -177,7 +179,7 @@ func (d *Driver) clusterKey() (string, error) {
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return "", err
 	}
-	ca, err := d.readFile("pve-root-ca.pem")
+	ca, err := d.readFile(ctx, "pve-root-ca.pem")
 	if err != nil {
 		return "", err
 	}
@@ -185,8 +187,46 @@ func (d *Driver) clusterKey() (string, error) {
 	return "ca:" + hex.EncodeToString(sum[:]), nil
 }
 
-func (d *Driver) readFile(elem ...string) ([]byte, error) {
+// configReads admits one reader of /etc/pve at a time. A read that hangs cannot be cancelled: it keeps its
+// place, so later reads fail at their time limit instead of piling up.
+var configReads = make(chan struct{}, 1)
+
+func onConfig[T any](ctx context.Context, read func() (T, error)) (T, error) {
+	type result struct {
+		value T
+		err   error
+	}
+	var none T
+	ctx, cancel := context.WithTimeout(ctx, configTimeout)
+	defer cancel()
+	if ctx.Err() != nil {
+		return none, errConfigTimeout
+	}
+	select {
+	case configReads <- struct{}{}:
+	case <-ctx.Done():
+		return none, errConfigTimeout
+	}
+	done := make(chan result, 1)
+	go func() {
+		defer func() { <-configReads }()
+		v, err := read()
+		done <- result{v, err}
+	}()
+	select {
+	case r := <-done:
+		return r.value, r.err
+	case <-ctx.Done():
+		return none, errConfigTimeout
+	}
+}
+
+func (d *Driver) readFile(ctx context.Context, elem ...string) ([]byte, error) {
 	path := filepath.Join(append([]string{d.root}, elem...)...)
+	return onConfig(ctx, func() ([]byte, error) { return readConfigFile(path) })
+}
+
+func readConfigFile(path string) ([]byte, error) {
 	info, err := os.Lstat(path)
 	if err != nil {
 		return nil, err
@@ -242,7 +282,7 @@ func (d *Driver) List(ctx context.Context, withStorage bool) ([]hypervisor.Guest
 		if !known || string(r.Node) != node || !externalIDPattern.MatchString(id) {
 			continue
 		}
-		data, err := d.readFile("nodes", node, t.dir, id+".conf")
+		data, err := d.readFile(ctx, "nodes", node, t.dir, id+".conf")
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
@@ -271,7 +311,8 @@ func (d *Driver) List(ctx context.Context, withStorage bool) ([]hypervisor.Guest
 		guests = append(guests, g)
 	}
 	// Without this check a /etc/pve that is not mounted would read as a node with no guests left.
-	if info, err := os.Stat(filepath.Join(d.root, "nodes", node)); err != nil || !info.IsDir() {
+	info, err := onConfig(ctx, func() (os.FileInfo, error) { return os.Stat(filepath.Join(d.root, "nodes", node)) })
+	if err != nil || !info.IsDir() {
 		return nil, errors.New("the Proxmox configuration in /etc/pve is not available")
 	}
 	slices.SortFunc(guests, func(a, b hypervisor.Guest) int {

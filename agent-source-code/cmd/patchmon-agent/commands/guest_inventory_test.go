@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -163,5 +164,77 @@ func TestGuestInventoryLoop(t *testing.T) {
 	case <-done:
 	case <-time.After(10 * time.Second):
 		t.Fatal("the loop did not stop")
+	}
+}
+
+func TestGuestReporter(t *testing.T) {
+	status, bodies := http.StatusOK, []string{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		bodies = append(bodies, string(b))
+		w.WriteHeader(status)
+	}))
+	defer srv.Close()
+	c := inventoryClient(t, srv.URL)
+	useHypervisor(t, fakeHypervisor{guests: 1}, "mode: full\n")
+	isNode := true
+	r := &guestReporter{
+		marker: filepath.Join(t.TempDir(), "guest-list-sent"),
+		isNode: func() bool { return isNode },
+		send: func(ctx context.Context) error {
+			return sendGuestInventory(ctx, privileged.Local{Handler: privilegedHandler}, c)
+		},
+		sendGone: c.SendNotAHypervisor,
+	}
+	posts := func(woken bool) int {
+		before := len(bodies)
+		r.report(woken)
+		return len(bodies) - before
+	}
+
+	// 405 is what the 2.2.0 router without this endpoint answers, because /hosts/{hostId} matches.
+	for _, old := range []int{http.StatusMethodNotAllowed, http.StatusNotFound} {
+		status = old
+		if posts(true) != 1 || !r.unavailable || posts(false) != 0 || posts(true) != 1 {
+			t.Errorf("%d: tried again without a new connection", old)
+		}
+	}
+	isNode = false
+	if posts(true) != 0 {
+		t.Error("a host that never sent a list has nothing to close")
+	}
+	isNode, status = true, http.StatusOK
+	if posts(true) != 1 {
+		t.Error("the list was not sent")
+	}
+	isNode, r.goneAfter = false, time.Hour
+	if posts(false) != 0 {
+		t.Error("a short absence, such as a package upgrade, is not a removal")
+	}
+	r.goneAfter, status = 0, http.StatusServiceUnavailable
+	restarted := &guestReporter{marker: r.marker, isNode: r.isNode, send: r.send, sendGone: r.sendGone}
+	r = restarted
+	if posts(false) == 0 {
+		t.Error("the removal was not sent after a restart")
+	}
+	status = http.StatusOK
+	if posts(false) != 1 || bodies[len(bodies)-1] != `{"hypervisor":false}` {
+		t.Errorf("sent %q", bodies[len(bodies)-1])
+	}
+	if posts(false) != 0 {
+		t.Error("the removal is sent until the server has it, then never again")
+	}
+}
+
+func TestOnlyNodesReportTheGuestKeys(t *testing.T) {
+	useHypervisor(t, nil, "mode: full\n")
+	prev := isHypervisorNode
+	t.Cleanup(func() { isHypervisorNode = prev })
+	for _, node := range []bool{false, true} {
+		isHypervisorNode = func() bool { return node }
+		b, _ := json.Marshal(hostPermissions())
+		if got := strings.Contains(string(b), "allow_guest"); got != node {
+			t.Errorf("node %t: %s", node, b)
+		}
 	}
 }
