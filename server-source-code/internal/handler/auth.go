@@ -2138,11 +2138,15 @@ func (h *AuthHandler) SetupAdmin(w http.ResponseWriter, r *http.Request) {
 	if h.log != nil {
 		h.log.Debug("auth request", "method", r.Method, "path", r.URL.Path)
 	}
-	if e := portalHandoffEntry(r.Context(), h.cfg); e != nil {
+	if err := h.users.MayCreateFirst(r.Context(), false); err != nil {
 		if h.log != nil {
-			h.log.Warn("setup-admin refused: the first administrator comes through the client portal", "host", e.Host, "ip", h.clientIP(r))
+			h.log.Warn("setup-admin refused", "reason", err, "host", hostctx.TenantHostKey(r.Context()), "ip", h.clientIP(r))
 		}
-		Error(w, http.StatusForbidden, portalMsgSetupOnly)
+		msg := portalMsgSetupOnly
+		if errors.Is(err, store.ErrFirstUserNoContext) {
+			msg = "No context matches this host"
+		}
+		Error(w, http.StatusForbidden, msg)
 		return
 	}
 	var req struct {
