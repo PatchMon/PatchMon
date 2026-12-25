@@ -47,7 +47,7 @@ func recorded(t *testing.T) *Driver {
 			t.Fatal(err)
 		}
 	}
-	if err := os.WriteFile(filepath.Join(d.root, "pve-root-ca.pem"), []byte("ca"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(d.root, "pve-root-ca.pem"), []byte(testdata(t, "pve-root-ca.txt")), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	return d
@@ -56,7 +56,7 @@ func recorded(t *testing.T) *Driver {
 func TestRecordedNode(t *testing.T) {
 	d := recorded(t)
 	desc, err := d.Describe(context.Background())
-	if err != nil || desc.Version != "9.2.21" || desc.NodeName != "pve1" || desc.Clustered || desc.ClusterName != nil || !strings.HasPrefix(desc.ClusterKey, "ca:") {
+	if err != nil || desc.Version != "9.2.21" || desc.NodeName != "pve1" || desc.Clustered || desc.ClusterName != nil || desc.ClusterKey != testCAKey {
 		t.Errorf("%+v %v", desc, err)
 	}
 	guests, err := d.List(context.Background(), true)

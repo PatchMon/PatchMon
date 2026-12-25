@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -530,6 +531,8 @@ func (c *Client) SendRebootStatus(ctx context.Context, rebootID, status, errorMe
 type GuestInventoryError struct {
 	Status int
 	Body   string
+	// RetryAfter is how long the server asked this agent to wait; zero when it did not ask.
+	RetryAfter time.Duration
 }
 
 func (e *GuestInventoryError) Error() string {
@@ -580,9 +583,25 @@ func (c *Client) postGuests(ctx context.Context, body []byte) error {
 		return e
 	}
 	if resp.StatusCode() != 200 {
-		return &GuestInventoryError{Status: resp.StatusCode(), Body: truncateResponse(resp.String(), 200)}
+		return &GuestInventoryError{
+			Status:     resp.StatusCode(),
+			Body:       truncateResponse(resp.String(), 200),
+			RetryAfter: retryAfter(resp.StatusCode(), resp.Header()),
+		}
 	}
 	return nil
+}
+
+func retryAfter(status int, header http.Header) time.Duration {
+	if status != http.StatusTooManyRequests && status != http.StatusServiceUnavailable {
+		return 0
+	}
+	secs, err := strconv.ParseInt(strings.TrimSpace(header.Get("Retry-After")), 10, 64)
+	if (err != nil && !errors.Is(err, strconv.ErrRange)) || secs < 0 {
+		return 0
+	}
+	const day = 24 * 60 * 60
+	return time.Duration(min(max(secs, 1), day)) * time.Second
 }
 
 // GuestJobResult is a node's answer to a guest job.

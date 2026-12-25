@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
@@ -174,21 +175,29 @@ func (d *Driver) Describe(ctx context.Context) (hypervisor.Description, error) {
 	return desc, nil
 }
 
+// clusterKey prefers the CA, because the upgrade to Proxmox VE 9.3 adds a cluster-id and the key must stay the same.
 func (d *Driver) clusterKey(ctx context.Context) (string, error) {
-	id, err := d.readFile(ctx, "cluster-id")
+	ca, err := d.readFile(ctx, "pve-root-ca.pem")
 	if err == nil {
-		if key := "id:" + strings.TrimSpace(string(id)); key != "id:" && identifierPattern.MatchString(key) {
-			return key, nil
+		block, _ := pem.Decode(ca)
+		if block == nil || block.Type != "CERTIFICATE" {
+			return "", errors.New("pve-root-ca.pem holds no certificate")
 		}
-	} else if !errors.Is(err, fs.ErrNotExist) {
+		sum := sha256.Sum256(block.Bytes)
+		return "ca:" + hex.EncodeToString(sum[:]), nil
+	}
+	if !errors.Is(err, fs.ErrNotExist) {
 		return "", err
 	}
-	ca, err := d.readFile(ctx, "pve-root-ca.pem")
+	id, err := d.readFile(ctx, "cluster-id")
 	if err != nil {
 		return "", err
 	}
-	sum := sha256.Sum256(ca)
-	return "ca:" + hex.EncodeToString(sum[:]), nil
+	key := "id:" + strings.TrimSpace(string(id))
+	if key == "id:" || !identifierPattern.MatchString(key) {
+		return "", errors.New("cluster-id holds no usable ID")
+	}
+	return key, nil
 }
 
 // configReads admits one reader of /etc/pve at a time. A read that hangs cannot be cancelled: it keeps its

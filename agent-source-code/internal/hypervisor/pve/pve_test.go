@@ -16,6 +16,9 @@ import (
 	"patchmon-agent/internal/hypervisor"
 )
 
+// testCAKey holds what `openssl x509 -fingerprint -sha256` prints for testdata/pve-root-ca.txt.
+const testCAKey = "ca:4be46c8e7d03988aee801e6b47c1fdc0cb9781b25016dd9bdf6071c4af29673b"
+
 type node struct {
 	*Driver
 	out   map[string]string
@@ -50,7 +53,7 @@ func newNode(t *testing.T) *node {
 		return []byte(n.out[argv[2]]), nil
 	}}
 	n.write(t, "cluster-id", "w5qczgiem26qnwzwsoil\n")
-	n.write(t, "pve-root-ca.pem", "example CA\n")
+	n.write(t, "pve-root-ca.pem", testdata(t, "pve-root-ca.txt"))
 	for id, dir := range map[string]string{"104": "qemu-server", "131": "qemu-server", "9000": "qemu-server", "112": "lxc"} {
 		n.write(t, "nodes/pve1/"+dir+"/"+id+".conf", testdata(t, id+".conf"))
 	}
@@ -77,15 +80,12 @@ func TestDescribe(t *testing.T) {
 	}
 	want := hypervisor.Description{
 		Platform: "proxmox", PlatformName: "Proxmox VE", Version: "9.2.41", IDLabel: "VMID",
-		ClusterKey: "id:w5qczgiem26qnwzwsoil", NodeName: "pve1", Capabilities: hypervisor.Capabilities{List: true, Identify: true, Snapshot: true, Delete: true},
+		ClusterKey: testCAKey, NodeName: "pve1", Capabilities: hypervisor.Capabilities{List: true, Identify: true, Snapshot: true, Delete: true},
 	}
 	if !reflect.DeepEqual(d, want) {
 		t.Errorf("standalone: %+v", d)
 	}
 	n.out["/cluster/status"] = testdata(t, "status-cluster.json")
-	if err := os.Remove(filepath.Join(n.root, "cluster-id")); err != nil {
-		t.Fatal(err)
-	}
 	d, err = n.Describe(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -93,8 +93,31 @@ func TestDescribe(t *testing.T) {
 	if !d.Clustered || d.ClusterName == nil || *d.ClusterName != "office" || d.NodeName != "pve1" {
 		t.Errorf("cluster: %+v", d)
 	}
-	if !strings.HasPrefix(d.ClusterKey, "ca:") || len(d.ClusterKey) != 67 {
-		t.Errorf("before 9.3 the key is the CA's SHA-256: %q", d.ClusterKey)
+}
+
+func TestClusterKey(t *testing.T) {
+	ca := testdata(t, "pve-root-ca.txt")
+	const id = "w5qczgiem26qnwzwsoil\n"
+	for name, c := range map[string]struct{ ca, id, want string }{
+		"before 9.3":           {ca, "", testCAKey},
+		"after the upgrade":    {ca, id, testCAKey},
+		"rewritten line ends":  {strings.ReplaceAll(ca, "\n", "\r\n") + "\n\n", id, testCAKey},
+		"no CA":                {"", id, "id:w5qczgiem26qnwzwsoil"},
+		"neither":              {"", "", ""},
+		"a CA file cut short":  {ca[:len(ca)/2], id, ""},
+		"no CA, unusable ID":   {"", "a b\n", ""},
+		"no CA, empty ID file": {"", "\n", ""},
+		"not a certificate":    {strings.ReplaceAll(ca, "CERTIFICATE", "PUBLIC KEY"), id, ""},
+	} {
+		n := &node{Driver: &Driver{root: t.TempDir()}}
+		for file, content := range map[string]string{"pve-root-ca.pem": c.ca, "cluster-id": c.id} {
+			if content != "" {
+				n.write(t, file, content)
+			}
+		}
+		if got, err := n.clusterKey(context.Background()); got != c.want || (err == nil) != (c.want != "") {
+			t.Errorf("%s: %q %v", name, got, err)
+		}
 	}
 }
 

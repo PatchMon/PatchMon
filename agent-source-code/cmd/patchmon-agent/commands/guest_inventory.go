@@ -24,6 +24,11 @@ const (
 	guestInventoryTimeout  = 5 * time.Minute
 	guestInventoryMinGap   = 30 * time.Second
 	guestInventoryJitter   = 5 * time.Second
+
+	// Both maxima together stay below guestInventoryInterval.
+	guestRetryShortest  = 10 * time.Second
+	guestRetryLongest   = 10 * time.Minute
+	guestRetryMaxJitter = 30 * time.Second
 )
 
 var isHypervisorNode = pve.Installed
@@ -91,23 +96,27 @@ type guestReporter struct {
 	// unavailable: the server has no guest lists; only a new connection is worth another try.
 	unavailable bool
 	absentSince time.Time
+	// deferred counts the answers in a row that asked this host to wait.
+	deferred int
 }
 
-func (r *guestReporter) report(woken bool) {
+// report returns how long to wait before the next try when the server asked for a wait, otherwise zero.
+func (r *guestReporter) report(woken bool) time.Duration {
 	ctx, cancel := context.WithTimeout(context.Background(), guestInventoryTimeout+time.Minute)
 	defer cancel()
 	if !r.isNode() {
-		r.reportGone(ctx)
-		return
+		return r.reportGone(ctx)
 	}
 	r.absentSince = time.Time{}
 	if r.unavailable && !woken {
-		return
+		return 0
 	}
 	err := r.send(ctx)
 	var refused *client.GuestInventoryError
 	r.unavailable = errors.As(err, &refused) && refused.NotSupported()
+	wait := r.askedToWait(err)
 	switch {
+	case wait > 0:
 	case r.unavailable:
 		logger.Debug("guest inventory: this server does not accept guest lists")
 	case err != nil:
@@ -119,35 +128,59 @@ func (r *guestReporter) report(woken bool) {
 			}
 		}
 	}
+	return wait
+}
+
+func (r *guestReporter) askedToWait(err error) time.Duration {
+	var refused *client.GuestInventoryError
+	if !errors.As(err, &refused) || refused.RetryAfter <= 0 {
+		r.deferred = 0
+		return 0
+	}
+	r.deferred++
+	wait := min(max(refused.RetryAfter, guestRetryShortest), guestRetryLongest)
+	wait += rand.N(min(wait, guestRetryMaxJitter) + 1)
+	log := logger.WithError(err).WithField("next_try_in", wait.Round(time.Second).String())
+	if r.deferred == 2 {
+		log.Warn("guest inventory: the server is still busy")
+	} else {
+		log.Debug("guest inventory: the server asked to wait")
+	}
+	return wait
 }
 
 // reportGone waits goneAfter first, because pvesh is missing for a moment while its package is upgraded.
-func (r *guestReporter) reportGone(ctx context.Context) {
+func (r *guestReporter) reportGone(ctx context.Context) time.Duration {
 	if _, err := os.Lstat(r.marker); err != nil {
-		return
+		return 0
 	}
 	if r.absentSince.IsZero() {
 		r.absentSince = time.Now()
 	}
 	if time.Since(r.absentSince) < r.goneAfter {
-		return
+		return 0
 	}
 	err := r.sendGone(ctx)
+	if wait := r.askedToWait(err); wait > 0 {
+		return wait
+	}
 	var refused *client.GuestInventoryError
 	if err != nil && (!errors.As(err, &refused) || !refused.NotSupported()) {
 		warnUnlessStopping(err, "guest inventory: could not tell the server that this host is no longer a hypervisor")
-		return
+		return 0
 	}
 	logger.Info("This host no longer runs a hypervisor; its guest list is closed")
 	if err := os.Remove(r.marker); err != nil {
 		logger.WithError(err).Warn("guest inventory: could not remove the record of a sent list")
 	}
+	return 0
 }
 
-func guestInventoryLoop(stopCh, wake <-chan struct{}, interval, minGap, jitter time.Duration, send func(woken bool)) {
+// guestInventoryLoop sends on every wake and interval, but not before a wait that send returned has passed.
+func guestInventoryLoop(stopCh, wake <-chan struct{}, interval, minGap, jitter time.Duration, send func(woken bool) time.Duration) {
 	timer := time.NewTimer(interval)
 	defer timer.Stop()
-	var last time.Time
+	var last, notBefore time.Time
 	for {
 		woken := false
 		select {
@@ -155,10 +188,7 @@ func guestInventoryLoop(stopCh, wake <-chan struct{}, interval, minGap, jitter t
 			return
 		case <-wake:
 			woken = true
-			wait := rand.N(jitter + 1)
-			if !last.IsZero() {
-				wait += max(minGap-time.Since(last), 0)
-			}
+			wait := rand.N(jitter+1) + max(minGap-time.Since(last), time.Until(notBefore), 0)
 			select {
 			case <-stopCh:
 				return
@@ -167,8 +197,11 @@ func guestInventoryLoop(stopCh, wake <-chan struct{}, interval, minGap, jitter t
 		case <-timer.C:
 		}
 		last = time.Now()
-		send(woken)
-		timer.Reset(interval)
+		next := interval
+		if wait := send(woken); wait > 0 {
+			next, notBefore = wait, time.Now().Add(wait)
+		}
+		timer.Reset(next)
 	}
 }
 
