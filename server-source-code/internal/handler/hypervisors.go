@@ -204,7 +204,7 @@ func (h *HypervisorsHandler) writeLink(w http.ResponseWriter, r *http.Request, h
 		out.Method, out.Trust, out.Problem = v.Link.Method, &v.Link.Trust, v.Link.Problem
 		out.VerifiedBy, out.VerifiedAt = v.Link.VerifiedBy, v.Link.VerifiedAt
 		if h.jobs != nil {
-			st, err := h.jobs.VerifyState(r.Context(), hostID)
+			st, err := h.jobs.VerifyState(r.Context(), hostID, h.now().UTC())
 			if err != nil {
 				slog.Error("hypervisor: could not load the verification", "host_id", hostID, "error", err)
 				Error(w, http.StatusInternalServerError, "Failed to load the hypervisor link")

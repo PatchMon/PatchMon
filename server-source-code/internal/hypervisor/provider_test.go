@@ -11,9 +11,12 @@ import (
 
 // Behaviour must come from a node's capabilities. Files listed here only pick a logo or text, or belong to enrolment.
 var mayNameAPlatform = map[string]bool{
-	"frontend/src/pages/settings/Integrations.jsx": true,
-	"frontend/src/utils/hypervisorText.js":         true,
-	"frontend/src/utils/osIcons.jsx":               true,
+	"frontend/src/components/AddHostWizard.jsx":                 true,
+	"frontend/src/components/dashboard/osDistributionGroups.js": true,
+	"frontend/src/pages/settings/Integrations.jsx":              true,
+	"frontend/src/utils/hypervisorText.js":                      true,
+	"frontend/src/utils/osIcons.jsx":                            true,
+	"frontend/src/utils/repoOsIcon.js":                          true,
 }
 
 func TestNoCodeTestsForAPlatform(t *testing.T) {

@@ -164,6 +164,8 @@ func (h *HypervisorsHandler) ConfirmLink(w http.ResponseWriter, r *http.Request)
 		JSON(w, http.StatusBadRequest, map[string]string{"error": "That is not the ID of the linked guest", "code": "confirm_mismatch"})
 	case errors.Is(err, store.ErrConfirmNoEvidence):
 		JSON(w, http.StatusConflict, map[string]string{"error": "The host and the guest share no hardware ID or MAC address, so the link cannot be confirmed", "code": "confirm_no_match"})
+	case errors.Is(err, store.ErrConfirmAmbiguous):
+		JSON(w, http.StatusConflict, map[string]string{"error": "More than one guest matches this host, so the link cannot be confirmed by hand. Use Verify instead", "code": "confirm_ambiguous"})
 	case errors.Is(err, hypervisor.ErrNotVerified):
 		JSON(w, http.StatusConflict, map[string]string{"error": "The link has changed. Load it again", "code": hypervisor.LinkChanged})
 	default:

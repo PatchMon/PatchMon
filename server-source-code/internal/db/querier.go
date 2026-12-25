@@ -835,6 +835,7 @@ type Querier interface {
 	ListFindings(ctx context.Context, arg ListFindingsParams) ([]ListFindingsRow, error)
 	ListFreshVulnCveIDs(ctx context.Context, arg ListFreshVulnCveIDsParams) ([]string, error)
 	ListGuestsForMatching(ctx context.Context) ([]ListGuestsForMatchingRow, error)
+	ListGuestsForMatchingByID(ctx context.Context, ids []string) ([]ListGuestsForMatchingByIDRow, error)
 	ListGuestsForPicker(ctx context.Context, arg ListGuestsForPickerParams) ([]ListGuestsForPickerRow, error)
 	ListHeldVulnCves(ctx context.Context, ids []string) ([]ListHeldVulnCvesRow, error)
 	ListHostGroups(ctx context.Context) ([]HostGroup, error)

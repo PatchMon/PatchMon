@@ -41,6 +41,13 @@ SELECT g.id, g.node_host_id, g.external_id, g.kind, g.hardware_uuid, g.platform_
 FROM hypervisor_guests g
 JOIN hypervisors h ON h.host_id = g.node_host_id;
 
+-- name: ListGuestsForMatchingByID :many
+SELECT g.id, g.node_host_id, g.external_id, g.kind, g.hardware_uuid, g.platform_uid, g.macs, (g.gone_at IS NOT NULL)::boolean AS gone,
+    h.cluster_key, h.node_name, h.reported_at
+FROM hypervisor_guests g
+JOIN hypervisors h ON h.host_id = g.node_host_id
+WHERE g.id = ANY(sqlc.arg('ids')::text[]);
+
 -- The caller joins hosts and guests: as one query this takes seconds until the tables are analysed.
 -- name: ListHostsWithMachineIDs :many
 SELECT id, lower(machine_id)::text AS machine_id FROM hosts WHERE lower(machine_id) = ANY(sqlc.arg('machine_ids')::text[]);

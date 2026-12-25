@@ -404,6 +404,60 @@ func (q *Queries) ListGuestsForMatching(ctx context.Context) ([]ListGuestsForMat
 	return items, nil
 }
 
+const listGuestsForMatchingByID = `-- name: ListGuestsForMatchingByID :many
+SELECT g.id, g.node_host_id, g.external_id, g.kind, g.hardware_uuid, g.platform_uid, g.macs, (g.gone_at IS NOT NULL)::boolean AS gone,
+    h.cluster_key, h.node_name, h.reported_at
+FROM hypervisor_guests g
+JOIN hypervisors h ON h.host_id = g.node_host_id
+WHERE g.id = ANY($1::text[])
+`
+
+type ListGuestsForMatchingByIDRow struct {
+	ID           string             `json:"id"`
+	NodeHostID   string             `json:"node_host_id"`
+	ExternalID   string             `json:"external_id"`
+	Kind         string             `json:"kind"`
+	HardwareUuid *string            `json:"hardware_uuid"`
+	PlatformUid  *string            `json:"platform_uid"`
+	Macs         []string           `json:"macs"`
+	Gone         bool               `json:"gone"`
+	ClusterKey   string             `json:"cluster_key"`
+	NodeName     string             `json:"node_name"`
+	ReportedAt   pgtype.Timestamptz `json:"reported_at"`
+}
+
+func (q *Queries) ListGuestsForMatchingByID(ctx context.Context, ids []string) ([]ListGuestsForMatchingByIDRow, error) {
+	rows, err := q.db.Query(ctx, listGuestsForMatchingByID, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListGuestsForMatchingByIDRow
+	for rows.Next() {
+		var i ListGuestsForMatchingByIDRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.NodeHostID,
+			&i.ExternalID,
+			&i.Kind,
+			&i.HardwareUuid,
+			&i.PlatformUid,
+			&i.Macs,
+			&i.Gone,
+			&i.ClusterKey,
+			&i.NodeName,
+			&i.ReportedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listGuestsForPicker = `-- name: ListGuestsForPicker :many
 SELECT g.id, g.external_id, g.name, g.kind, g.state, h.host_id AS node_host_id, h.platform, h.platform_name, h.id_label, h.cluster_name,
     COALESCE(NULLIF(n.friendly_name, ''), h.node_name)::text AS node_label,

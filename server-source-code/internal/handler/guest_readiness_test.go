@@ -234,6 +234,40 @@ func TestVerifyAndConfirm(t *testing.T) {
 	}
 }
 
+func TestConfirmNeedsTheOnlyMatch(t *testing.T) {
+	l := newSnapLab(t, pgtest.OpenEmpty(t))
+	link := "/hosts/" + l.db01.id + "/hypervisor-link"
+	guest := l.link(l.db01)["guest"].(map[string]any)["id"].(string)
+	confirm := func(status int, code string) {
+		t.Helper()
+		if out := l.want(status, http.MethodPost, link+"/confirm", `{"guest_id":"`+guest+`","external_id":"104"}`); code != "" && out["code"] != code {
+			t.Errorf("confirm = %v, want %s", out, code)
+		}
+	}
+	l.want(http.StatusOK, http.MethodPut, link, `{"guest_id":"`+guest+`"}`)
+	fake := l.host("fake")
+	list := func(uuid, mac string) {
+		l.inventory(fake, func(inv map[string]any) {
+			only("104")(inv)
+			inv["cluster_key"], inv["node_name"] = "ca:fake", "fake"
+			g := inv["guests"].([]any)[0].(map[string]any)
+			g["external_id"], g["hardware_uuid"], g["platform_uid"], g["macs"] = "900", uuid, "other", []any{mac}
+		})
+	}
+	for name, ids := range map[string][2]string{"same uuid": {hvUUID, "02:00:00:00:00:01"}, "same mac": {uuid.NewString(), hvMACVM}} {
+		list(ids[0], ids[1])
+		if got := l.link(l.db01); got["can_confirm"] != false || got["can_verify"] != true || got["trust"] != "linked" {
+			t.Errorf("%s: link = %v", name, got)
+		}
+		confirm(http.StatusConflict, "confirm_ambiguous")
+	}
+	list(uuid.NewString(), "02:00:00:00:00:01")
+	if got := l.link(l.db01); got["can_confirm"] != true {
+		t.Errorf("with one match again: %v", got)
+	}
+	confirm(http.StatusOK, "")
+}
+
 func TestSnapshotEndpointsOtherContextIsNotFound(t *testing.T) {
 	theirs, mine := newSnapLab(t, pgtest.OpenEmpty(t)), newSnapLab(t, pgtest.OpenEmpty(t))
 	theirs.verified(theirs.db01)

@@ -597,9 +597,27 @@ func (s *GuestSnapshotsStore) Verify(ctx context.Context, hostID, userID string,
 var (
 	ErrConfirmMismatch   = errors.New("the typed ID is not the ID of the linked guest")
 	ErrConfirmNoEvidence = errors.New("nothing the host reports matches the guest")
+	ErrConfirmAmbiguous  = errors.New("more than one guest matches the host")
 )
 
-// Confirm trusts a link on a person's word. The host must still share a UUID or MAC with the guest.
+// matchesOnly reports whether a guest shares a UUID or MAC with the host, and whether another guest does too.
+func matchesOnly(ctx context.Context, q *db.Queries, now time.Time, hostID, guestID string) (matches, others bool, err error) {
+	ids, err := q.ListCandidateGuestIDs(ctx, db.ListCandidateGuestIDsParams{HostID: hostID, RowLimit: maxLinkCandidates})
+	if err != nil {
+		return false, false, err
+	}
+	rows, err := q.ListGuestsForMatchingByID(ctx, ids)
+	if err != nil {
+		return false, false, err
+	}
+	guests := make([]hypervisor.Guest, len(rows))
+	for i, r := range rows {
+		guests[i] = matchGuest(db.ListGuestsForMatchingRow(r))
+	}
+	return slices.Contains(ids, guestID), hypervisor.OtherMatch(now, guests, guestID), nil
+}
+
+// Confirm trusts a link on a person's word. The host must still share a UUID or MAC with the guest, and with no other.
 func (s *GuestSnapshotsStore) Confirm(ctx context.Context, hostID, guestID, externalID string, audit AuditEntry, now time.Time) error {
 	return s.linkTx(ctx, now, func(q *db.Queries) error {
 		g, err := hypervisor.GuestToProve(ctx, q, hostID)
@@ -612,11 +630,13 @@ func (s *GuestSnapshotsStore) Confirm(ctx context.Context, hostID, guestID, exte
 		if g.Identity().ExternalID != externalID {
 			return ErrConfirmMismatch
 		}
-		ids, err := q.ListCandidateGuestIDs(ctx, db.ListCandidateGuestIDsParams{HostID: hostID, RowLimit: maxLinkCandidates})
-		if err != nil {
+		matches, others, err := matchesOnly(ctx, q, now, hostID, guestID)
+		switch {
+		case err != nil:
 			return err
-		}
-		if !slices.Contains(ids, guestID) {
+		case others:
+			return ErrConfirmAmbiguous
+		case !matches:
 			return ErrConfirmNoEvidence
 		}
 		return trustLink(ctx, q, g, hypervisor.VerifiedByPerson, nilIfEmpty(audit.ActorUserID), audit, now)
@@ -631,7 +651,7 @@ type VerifyState struct {
 }
 
 // VerifyState reports whether a host's link can be verified or confirmed now, and why the last proof failed.
-func (s *GuestSnapshotsStore) VerifyState(ctx context.Context, hostID string) (VerifyState, error) {
+func (s *GuestSnapshotsStore) VerifyState(ctx context.Context, hostID string, now time.Time) (VerifyState, error) {
 	q := s.db.DB(ctx).Queries
 	var st VerifyState
 	g, err := hypervisor.GuestToProve(ctx, q, hostID)
@@ -642,11 +662,11 @@ func (s *GuestSnapshotsStore) VerifyState(ctx context.Context, hostID string) (V
 		return st, err
 	}
 	st.CanVerify = true
-	ids, err := q.ListCandidateGuestIDs(ctx, db.ListCandidateGuestIDsParams{HostID: hostID, RowLimit: maxLinkCandidates})
+	matches, others, err := matchesOnly(ctx, q, now, hostID, g.GuestID())
 	if err != nil {
 		return st, err
 	}
-	st.CanConfirm = slices.Contains(ids, g.GuestID())
+	st.CanConfirm = matches && !others
 	row, err := q.GetLastVerifyJob(ctx, hostID)
 	last, err := nilIfNoRows(&row, err)
 	if err != nil || last == nil {

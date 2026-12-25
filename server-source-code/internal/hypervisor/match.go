@@ -357,7 +357,7 @@ func (m *matcher) rival(hostID string, g Guest) bool {
 			switch {
 			case id == g.ID:
 				found = true
-			case o.ClusterKey != g.ClusterKey || o.ExternalID != g.ExternalID || !sameGuest(o, g):
+			case another(o, g):
 				n++
 			}
 		}
@@ -369,6 +369,23 @@ func (m *matcher) rival(hostID string, g Guest) bool {
 		return true
 	}
 	return byMAC > 0 && (!uuidHere || !macHere)
+}
+
+// another reports whether a and b are two guests, not one that two nodes list.
+func another(a, b Guest) bool {
+	return a.ClusterKey != b.ClusterKey || a.ExternalID != b.ExternalID || !sameGuest(a, b)
+}
+
+// OtherMatch reports whether guests, all of which share an identifier with one host, has a guest there besides picked.
+func OtherMatch(now time.Time, guests []Guest, picked string) bool {
+	usable := usableGuests(now, guests)
+	g, found := usable[picked]
+	for id, o := range usable {
+		if id != picked && !o.Gone && (!found || another(o, g)) {
+			return true
+		}
+	}
+	return false
 }
 
 // unique returns the guest when exactly one host and one guest match. A UUID match beats a MAC match.
