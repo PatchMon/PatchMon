@@ -22,6 +22,7 @@ import CountUp from "../../components/glass/CountUp";
 import PageHeader, {
 	HeaderIconButton,
 } from "../../components/layout/PageHeader";
+import LicenceLimitLink from "../../components/licence/LicenceLimitLink";
 import {
 	LicencePageError,
 	LicencePageLoading,
@@ -40,7 +41,6 @@ import SegmentedControl from "../../components/ui/SegmentedControl";
 import StatPill, { statPillGridClass } from "../../components/ui/StatPill";
 import TableShell from "../../components/ui/TableShell";
 import { useDialogFocus } from "../../components/ui/useDialogFocus";
-import LicenceLimitLink from "../../components/vulnerabilities/LicenceLimitLink";
 import { useAuth } from "../../contexts/AuthContext";
 import { useConfirm } from "../../contexts/ConfirmContext";
 import { PortalLinks } from "../../contexts/PortalLinksContext";

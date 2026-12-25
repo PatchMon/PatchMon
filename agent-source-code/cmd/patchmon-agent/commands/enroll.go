@@ -17,10 +17,10 @@ import (
 	"strings"
 	"time"
 
+	"patchmon-agent/ee/macos"
 	"patchmon-agent/internal/client"
 	"patchmon-agent/internal/config"
 	"patchmon-agent/internal/logutil"
-	"patchmon-agent/internal/macos"
 	"patchmon-agent/internal/pkgversion"
 	"patchmon-agent/internal/system"
 

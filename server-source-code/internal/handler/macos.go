@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/notifications"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/util"
 )
@@ -26,12 +27,15 @@ type MacOSDeps struct {
 	Log       *slog.Logger
 }
 
-// MacOSHooks are installed by the macOS module; unset hooks refuse every darwin-specific path.
+// MacOSHooks are installed by the macOS module; an unset hook refuses its darwin-specific path,
+// except ReenrolmentEvent: the notice is accepted and no notification is sent.
 type MacOSHooks struct {
 	Refusal        func(context.Context) map[string]any
 	ServePkg       func(w http.ResponseWriter, r *http.Request, binDir string)
 	EnrollmentCode func(w http.ResponseWriter, r *http.Request, d MacOSDeps)
 	Profile        func(w http.ResponseWriter, r *http.Request, d MacOSDeps)
+	// ReenrolmentEvent builds the notification for a re-enrolment; requestHost is the host the agent called.
+	ReenrolmentEvent func(host *models.Host, n MacOSReenrolmentNotice, requestHost string) notifications.Event
 }
 
 var macOS MacOSHooks

@@ -33,7 +33,7 @@ sudo mv patchmon-agent-linux-amd64 /usr/local/bin/patchmon-agent
 
 On **Windows**, download the `.exe` binary and place it in a suitable location (e.g. `C:\Program Files\PatchMon\`).
 
-On **macOS**, install with `PatchMonAgent.pkg` or the install command from your PatchMon server. The binary lives at `/usr/local/libexec/patchmon/patchmon-agent` and runs as the LaunchDaemon `net.patchmon.agent`, managed with `patchmon-agent enroll` and `patchmon-agent service install|uninstall|status`. See `packaging/macos/README.md` for building the package.
+On **macOS**, install with `PatchMonAgent.pkg` or the install command from your PatchMon server. The binary lives at `/usr/local/libexec/patchmon/patchmon-agent` and runs as the LaunchDaemon `net.patchmon.agent`, managed with `patchmon-agent enroll` and `patchmon-agent service install|uninstall|status`. See `ee/packaging/macos/README.md` for building the package.
 
 ### From Source
 
@@ -386,19 +386,25 @@ cmd/patchmon-agent/
     service_windows.go          Windows Service Control Manager integration
     enroll.go                   enroll command (macOS)
     launchd*.go                 service install/uninstall/status (macOS launchd)
-    patch_macos_darwin.go       macOS patch runner (Homebrew, softwareupdate)
+    patch_macos_darwin.go       macOS patch run lifecycle (plan runner in ee/macpatch)
     status_file.go              status.json for the macOS menu bar app
     sysproc_linux.go            Linux process attributes
     sysproc_freebsd.go          FreeBSD process attributes
     sysproc_darwin.go           macOS process attributes
     sysproc_windows.go          Windows process attributes
+ee/
+  macos/                        macOS: softwareupdate, sw_vers, plist, managed preferences, reboot detection
+  homebrew/                     Runs brew as the Homebrew prefix owner with a clean environment
+  macpackages/                  Homebrew, softwareupdate and App Store packages, Homebrew taps
+  macpatch/                     macOS patch runs (Homebrew, softwareupdate, App Store)
+  mscp/                         NIST mSCP compliance scanner for macOS
+  vulninv/                      Software inventory for the vulnerability scan
+  vulnscan/                     Vulnerability scan schedule and upload
 internal/
   config/                       Configuration and credentials management (OS-aware paths)
   client/                       HTTP client for PatchMon API
-  packages/                     Package managers (apt, dnf, pacman, apk, freebsd, windows, macos/Homebrew)
-  repositories/                 Repository detection (apt, dnf, pacman, apk, freebsd, windows, Homebrew taps)
-  macos/                        macOS: softwareupdate, sw_vers, plist, managed preferences, reboot detection
-  homebrew/                     Runs brew as the Homebrew prefix owner with a clean environment
+  packages/                     Package managers (apt, dnf, pacman, apk, freebsd, windows)
+  repositories/                 Repository detection (apt, dnf, pacman, apk, freebsd, windows)
   system/                       OS detection, system info, reboot status
   hardware/                     CPU, RAM, disk info
   network/                      Network interfaces, DNS, gateway
@@ -406,7 +412,7 @@ internal/
   logutil/                      Log sanitisation utilities
   integrations/
     docker/                     Docker container/image/volume/network monitoring
-    compliance/                 OpenSCAP, Docker Bench, oscap-docker
+    compliance/                 OpenSCAP, Docker Bench, oscap-docker, the embedded NIST mSCP content
   constants/                    Shared constants
   utils/                        Timezone, offset calculation, utilities
   pkgversion/                   Agent version constant

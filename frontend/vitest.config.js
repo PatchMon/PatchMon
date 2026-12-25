@@ -11,7 +11,13 @@ export default defineConfig({
 		coverage: {
 			provider: "v8",
 			reporter: ["text", "json", "html"],
-			exclude: ["node_modules/", "src/__tests__/", "*.config.js", "dist/"],
+			exclude: [
+				"node_modules/",
+				"src/__tests__/",
+				"src/ee/__tests__/",
+				"*.config.js",
+				"dist/",
+			],
 		},
 	},
 });

@@ -16,10 +16,10 @@ func TestMembershipLinkFollowsTheBillingSource(t *testing.T) {
 		entry *hostctx.Entry
 		want  bool
 	}{
-		"billed by Stripe":  {&hostctx.Entry{ID: "a", BillingSource: "stripe"}, true},
-		"older registry":    {&hostctx.Entry{ID: "a"}, true},
-		"billed through the client portal":  {&hostctx.Entry{ID: "a", BillingSource: "sirius"}, false},
-		"no registry entry": {nil, true},
+		"billed by Stripe":                 {&hostctx.Entry{ID: "a", BillingSource: "stripe"}, true},
+		"older registry":                   {&hostctx.Entry{ID: "a"}, true},
+		"billed through the client portal": {&hostctx.Entry{ID: "a", BillingSource: "sirius"}, false},
+		"no registry entry":                {nil, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := httptest.NewRequest(http.MethodGet, "/api/v1/community/links", nil)

@@ -418,7 +418,7 @@ func rootRank(roots []ed25519.PublicKey, key string) int {
 }
 
 // Apply adds a newer bundle, signed by root, to the state; roots is the compiled root list, oldest first.
-// Conflicting statements never fail a bundle: revocations win, then the later root (see the design notes).
+// Conflicting statements never fail a bundle: revocations win, then the later root.
 func (st KeyState) Apply(b Bundle, root ed25519.PublicKey, roots []ed25519.PublicKey) (KeyState, error) {
 	if err := b.FitsThisBuild(); err != nil {
 		return st, err

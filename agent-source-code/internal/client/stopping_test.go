@@ -8,8 +8,8 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"patchmon-agent/ee/vulninv"
 	"patchmon-agent/internal/procgroup"
-	"patchmon-agent/internal/vulninv"
 	"patchmon-agent/pkg/models"
 )
 

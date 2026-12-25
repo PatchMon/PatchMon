@@ -1,0 +1,211 @@
+import { useMemo, useState } from "react";
+import { ChartCardHeader } from "../../components/ui/CardLinkIcon";
+import TableShell from "../../components/ui/TableShell";
+import {
+	heatIntensity,
+	hexToRgba,
+	riskMeta,
+	SEVERITIES,
+	SEVERITY_META,
+} from "./vulnUtils";
+
+const DEFAULT_ROWS = 12;
+const KEV_HEX = "#991b1b";
+
+export const THREAT_COLUMNS = [
+	...SEVERITIES.map((s) => ({
+		key: s,
+		label: SEVERITY_META[s].label,
+		short: SEVERITY_META[s].label.slice(0, 4),
+		hex: SEVERITY_META[s].hex,
+	})),
+	{ key: "unknown", label: "Unknown", short: "Unk", hex: "#64748B" },
+	{ key: "kev", label: "Known exploited", short: "KEV", hex: KEV_HEX },
+];
+
+export const sortThreatRows = (rows) =>
+	[...(rows || [])].sort(
+		(a, b) =>
+			(Number(b.risk) || 0) - (Number(a.risk) || 0) ||
+			(b.kev || 0) - (a.kev || 0) ||
+			(b.critical || 0) - (a.critical || 0) ||
+			String(a.hostname || "").localeCompare(String(b.hostname || "")),
+	);
+
+const CELL =
+	"flex items-center justify-center rounded-md h-11 sm:h-9 w-full text-xs sm:text-sm tabular-nums font-medium";
+const EMPTY_CELL =
+	"bg-secondary-100 text-secondary-400 dark:bg-white/5 dark:text-white/30";
+
+const HeatCell = ({ count, max, hex, label, onClick, darkText }) => {
+	const n = Number(count) || 0;
+	if (n <= 0) {
+		return (
+			<td className="p-0.5">
+				<span className={`${CELL} ${EMPTY_CELL}`} title={label}>
+					0
+				</span>
+			</td>
+		);
+	}
+	const intensity = heatIntensity(n, max);
+	const strong = intensity >= 0.55;
+	return (
+		<td className="p-0.5">
+			<button
+				type="button"
+				onClick={onClick}
+				disabled={!onClick}
+				aria-label={label}
+				title={label}
+				className={`${CELL} ${strong ? "" : "text-secondary-900 dark:text-white"} enabled:hover:ring-2 enabled:hover:ring-primary-500 focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary-500 transition-shadow`}
+				style={{
+					backgroundColor: hexToRgba(hex, intensity),
+					color: strong ? (darkText ? "#111827" : "#ffffff") : undefined,
+				}}
+			>
+				{n}
+			</button>
+		</td>
+	);
+};
+
+const ThreatMap = ({ rows, onCell, onHost, onViewAll }) => {
+	const [showAll, setShowAll] = useState(false);
+	const sorted = useMemo(() => sortThreatRows(rows), [rows]);
+	const columns = useMemo(
+		() =>
+			THREAT_COLUMNS.filter(
+				(c) => c.key !== "unknown" || sorted.some((r) => Number(r.unknown) > 0),
+			),
+		[sorted],
+	);
+	const max = useMemo(() => {
+		const m = {};
+		for (const c of columns) {
+			m[c.key] = Math.max(0, ...sorted.map((r) => Number(r[c.key]) || 0));
+		}
+		return m;
+	}, [sorted, columns]);
+	const visible = showAll ? sorted : sorted.slice(0, DEFAULT_ROWS);
+
+	return (
+		<div className="card p-4 sm:p-6 w-full h-full flex flex-col">
+			<ChartCardHeader
+				title="Threat map"
+				link={
+					onViewAll
+						? { onClick: onViewAll, label: "View all hosts" }
+						: undefined
+				}
+			/>
+			{sorted.length === 0 ? (
+				<div className="flex flex-1 items-center justify-center py-10 text-sm text-secondary-500 dark:text-white">
+					No scanned hosts yet
+				</div>
+			) : (
+				<TableShell unbounded className="flex-1 min-h-0">
+					<table
+						className="w-full table-fixed"
+						aria-label="Vulnerabilities by host and severity"
+					>
+						<colgroup>
+							<col className="w-[34%] sm:w-[30%]" />
+							{columns.map((c) => (
+								<col key={c.key} />
+							))}
+							<col />
+						</colgroup>
+						<thead>
+							<tr>
+								<th className="px-1 pb-1 text-left text-xs font-medium text-secondary-500 dark:text-white">
+									Host
+								</th>
+								{columns.map((c) => (
+									<th
+										key={c.key}
+										className="px-0.5 pb-1 text-left text-xs font-medium text-secondary-500 dark:text-white"
+										title={c.label}
+									>
+										<span className="block text-center">
+											<span className="sm:hidden">{c.short}</span>
+											<span className="hidden sm:inline">
+												{c.key === "kev" ? "KEV" : c.label}
+											</span>
+										</span>
+									</th>
+								))}
+								<th className="px-0.5 pb-1 text-left text-xs font-medium text-secondary-500 dark:text-white">
+									<span className="block text-center">Risk</span>
+								</th>
+							</tr>
+						</thead>
+						<tbody>
+							{visible.map((r) => {
+								const risk = Math.round(Number(r.risk) || 0);
+								const rm = riskMeta(risk);
+								const name = r.hostname || r.host_id;
+								return (
+									<tr key={r.host_id}>
+										<th scope="row" className="px-1 text-left font-normal">
+											<button
+												type="button"
+												onClick={() => onHost?.(r)}
+												className="text-left text-xs sm:text-sm font-mono text-secondary-900 dark:text-white hover:text-primary-700 dark:hover:text-primary-300 hover:underline [overflow-wrap:anywhere] min-h-[44px] sm:min-h-0"
+											>
+												{name}
+											</button>
+										</th>
+										{columns.map((c) => (
+											<HeatCell
+												key={c.key}
+												count={r[c.key]}
+												max={max[c.key]}
+												hex={c.hex}
+												darkText={c.key === "medium"}
+												label={`${name}: ${r[c.key] || 0} ${c.key === "kev" ? "known exploited" : c.label.toLowerCase()} CVEs`}
+												onClick={onCell ? () => onCell(r, c.key) : undefined}
+											/>
+										))}
+										<td className="p-0.5">
+											<span
+												className={`${CELL} font-semibold ${risk >= 40 ? "" : "text-secondary-900 dark:text-white"}`}
+												style={{
+													backgroundColor: hexToRgba(
+														rm.hex,
+														0.15 + (Math.min(risk, 100) / 100) * 0.75,
+													),
+													color: risk >= 40 ? "#ffffff" : undefined,
+												}}
+												title={`Risk ${risk} of 100 (${rm.label})`}
+											>
+												{risk}
+											</span>
+										</td>
+									</tr>
+								);
+							})}
+						</tbody>
+					</table>
+				</TableShell>
+			)}
+			<div className="mt-4 flex flex-wrap items-center justify-between gap-2 text-xs text-secondary-500 dark:text-white/70">
+				<span>
+					Darker cells hold more CVEs. Risk runs from 0 to 100 and weighs known
+					exploitation, EPSS and exposure.
+				</span>
+				{sorted.length > DEFAULT_ROWS && (
+					<button
+						type="button"
+						onClick={() => setShowAll((v) => !v)}
+						className="text-primary-600 dark:text-primary-400 hover:underline font-medium min-h-[44px] sm:min-h-0"
+					>
+						{showAll ? "Show top hosts" : `Show all ${sorted.length} hosts`}
+					</button>
+				)}
+			</div>
+		</div>
+	);
+};
+
+export default ThreatMap;
