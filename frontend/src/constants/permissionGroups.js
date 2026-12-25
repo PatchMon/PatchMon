@@ -14,6 +14,7 @@ import {
 	LayoutDashboard,
 	LifeBuoy,
 	MailCheck,
+	Network,
 	Package,
 	PackageSearch,
 	PencilRuler,
@@ -42,7 +43,7 @@ export const PERMISSION_GROUPS = [
 		id: "monitoring",
 		name: "Monitoring & Visibility",
 		description:
-			"Read-only access to dashboards, hosts, packages, reports, and logs, and the Support page",
+			"Read-only access to dashboards, hosts, packages, reports, and logs, and the Support and Fleet pages",
 		riskLevel: RISK_LEVELS.LOW,
 		icon: Eye,
 		permissions: [
@@ -89,6 +90,13 @@ export const PERMISSION_GROUPS = [
 				description: "Open the Support page and raise support requests",
 				icon: LifeBuoy,
 				defaultOn: true,
+			},
+			{
+				key: "can_view_fleet",
+				label: "View Fleet",
+				description:
+					"Open the Fleet page: every client server with its status and counts",
+				icon: Network,
 			},
 		],
 	},
@@ -194,7 +202,7 @@ export const PERMISSION_GROUPS = [
 		id: "administration",
 		name: "Administration",
 		description:
-			"Organisation-level control: users, settings, licence, billing, notifications, data export",
+			"Organisation-level control: users, settings, licence, billing, notifications, fleet, data export",
 		riskLevel: RISK_LEVELS.HIGH,
 		icon: Crown,
 		permissions: [
@@ -241,6 +249,13 @@ export const PERMISSION_GROUPS = [
 				description:
 					"Open Settings > Billing. On PatchMon Cloud, also see the billing summary and payment details",
 				icon: CreditCard,
+			},
+			{
+				key: "can_manage_fleet",
+				label: "Manage Fleet",
+				description:
+					"Add clients to the fleet, confirm the servers that join, and remove them",
+				icon: Network,
 			},
 			{
 				key: "can_export_data",
