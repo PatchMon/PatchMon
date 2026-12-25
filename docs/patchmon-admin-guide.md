@@ -211,7 +211,7 @@ Some items only appear depending on your deployment. For example, **Server URL**
 | Environment | `/settings/environment` | Read and edit server environment variables from the UI | `can_manage_settings` |
 | Branding | `/settings/branding` | Upload custom logo and favicon | `can_manage_settings` |
 | Server Version | `/settings/server-version` | Show the running version; check for updates | `can_manage_settings` |
-| Metrics | `/settings/metrics` | Anonymous telemetry, on by default; switch it off here | `can_manage_settings` |
+| Metrics | `/settings/metrics` | Usage telemetry, on by default; switch it off here | `can_manage_settings` |
 | Licence | `/settings/licence` | Edition, licence status, limits and usage; add, renew or remove a licence | `can_manage_license`; on PatchMon Cloud also `can_manage_billing` |
 | Billing | `/settings/billing` | Your plan, with buttons that open packs, payment methods and invoices in the PatchMon client portal; on PatchMon Cloud also a summary of them, where connecting your PatchMon account is available | `can_manage_billing` |
 | Support | `/settings/support` | What support your plan includes, a button to raise a request in the client portal, or your tickets where that is available on PatchMon Cloud, documentation and Discord | `can_use_support` |
@@ -439,7 +439,7 @@ The **Show GitHub Version / Release Notes on Login Screen** toggle controls the 
 **Path:** `/settings/metrics`
 **Hidden on:** PatchMon Cloud
 
-Anonymous telemetry, on by default. PatchMon sends a small heartbeat (server version, number of hosts and an anonymous instance ID) to the upstream metrics endpoint once a day. You can turn this off, regenerate your anonymous instance ID, or send a one-off payload immediately. See [Metrics and telemetry](#metrics-and-telemetry) for exactly what is sent.
+Usage telemetry, on by default. PatchMon sends a small heartbeat (server version, number of hosts and a random instance ID) to the upstream metrics endpoint once a day. You can turn this off, regenerate your instance ID, or send a one-off payload immediately. See [Metrics and telemetry](#metrics-and-telemetry) for exactly what is sent.
 
 #### Licence {#licence}
 
@@ -6535,8 +6535,9 @@ This was discussed with the community on Discord; the original conversation is p
 
 ### What we do **not** collect
 
-- **IP addresses.** IPs are not written to any log or stored when your instance reaches out to us.
 - **Host, user, or package data.** Only the three fields above, plus a random instance UUID that identifies your install across reports.
+
+Like any web server, ours sees the public IP address your instance connects from. We do not store it with your telemetry data, but it does appear in our server logs, which we use only for security and fault-finding.
 
 ---
 
@@ -6554,7 +6555,7 @@ Email <support@patchmon.net> with your UUID and we will remove your entry from t
 
 #### What happens if I regenerate my instance ID?
 
-A new instance ID appears in our reports and is counted as a new instance. We have no way to know which instance it replaced. Our website metric counts only instances active in the last 7 days, so old UUIDs drop out after a week.
+A new instance ID appears in our reports and is counted as a new instance. We have no way to know which instance it replaced. Our website metric counts only instances active in the last 7 days, so an old UUID drops out of that number after a week. Its record stays in our database until you ask us to delete it.
 
 #### Can I see the code for this?
 
