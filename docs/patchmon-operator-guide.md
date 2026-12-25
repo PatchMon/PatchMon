@@ -3967,7 +3967,7 @@ Navigate to **Inventory → Hosts** in the web UI and click **Add Host**. A four
 
 | Step | Label | What you do |
 |------|-------|-------------|
-| 1 | Choose OS | Pick Linux, FreeBSD, Windows, or macOS |
+| 1 | Choose OS | Pick Linux, Proxmox, FreeBSD, Windows or macOS |
 | 2 | Host details | Friendly name, host groups, optional integrations |
 | 3 | Copy command | Copy the generated install one-liner (on macOS, choose one of three install methods) |
 | 4 | Connection | Wait for the agent to check in |
@@ -3979,6 +3979,7 @@ Pick the OS of the target host. This determines which installer the server serve
 | OS | Installer | Binary format |
 |----|-----------|----------------|
 | **Linux** | POSIX shell script (`patchmon_install.sh`) | `patchmon-agent-linux-<arch>` |
+| **Proxmox** | The Linux script, run as root without `sudo` | `patchmon-agent-linux-<arch>` |
 | **FreeBSD** | POSIX shell script (same as Linux, with `os=freebsd` query parameter) | `patchmon-agent-freebsd-<arch>` |
 | **Windows** | PowerShell script (`patchmon_install_windows.ps1`) | `patchmon-agent-windows-<arch>.exe` |
 | **macOS** | POSIX shell script (same as Linux, with `os=darwin`), or the `PatchMonAgent.pkg` installer package | `patchmon-agent-darwin-<arch>` (the package carries a universal binary) |
@@ -4075,6 +4076,8 @@ The installer will:
 8. Start the service, which opens the WebSocket and sends the initial system report.
 
 On a clean host with a working network, the whole process takes 10–30 seconds.
+
+> **Proxmox VE, Backup Server and Mail Gateway:** choose **Proxmox** in the Add Host wizard and run the command as root. See "Proxmox patching" in the Admin Guide.
 
 > **Univention Corporate Server:** choose **Linux** in the Add Host wizard. The Linux install command works on UCS 5.0 and 5.2. See "Univention Corporate Server patching" in the Admin Guide.
 
@@ -5005,10 +5008,16 @@ Docker Update Check:
   Enabled: true (requires integrations.docker)
   Interval: 6 hours
 
+Package Upgrades:
+  Method: Full upgrade (dist-upgrade), because this is a Proxmox VE host
+  Detected on this host, not a setting
+
 Credentials:
   API ID: patchmon_a1b2c3d4
   API Key: Set ✅
 ```
+
+`Package Upgrades` appears on apt hosts other than Univention Corporate Server, from agent 2.2.0. Hosts that are not Proxmox show `Standard upgrade (upgrade --with-new-pkgs). Patch all never removes packages`.
 
 > **Security:** The API key is never shown. The output only confirms whether it is set.
 
@@ -6981,11 +6990,22 @@ apt-based hosts (Debian, Ubuntu and derivatives) only, from agent 2.1.8. Other o
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
-| `disable_retries` | Boolean | `true` | When `true`, PatchMon patch runs call `apt-get upgrade` and `apt-get --only-upgrade install` with `-o Acquire::Retries=0`. Set to `false` to restore apt's own retry behaviour. A missing key counts as `true`. |
+| `disable_retries` | Boolean | `true` | When `true`, PatchMon patch runs call `apt-get upgrade` (`apt-get dist-upgrade` on Proxmox) and `apt-get --only-upgrade install` with `-o Acquire::Retries=0`. Set to `false` to restore apt's own retry behaviour. A missing key counts as `true`. |
 
 With retries off, apt does not retry a failed or redirected download, which protects PatchMon patch runs against CVE-2026-109518. A transient mirror failure then fails the patch run instead of being retried. `apt-get update` and dry runs keep apt's normal retries. The compliance scanner install always runs with retries off, whatever this key says. On Univention Corporate Server, **Patch all** runs `univention-upgrade`, which this setting does not cover; patching selected packages is covered.
 
 This block **is server-driven**: the value comes from **Settings → Agent Updates → Disable apt download retries**. The agent saves the server's value when it starts and when the setting changes, so a hand edit is replaced. A server older than 2.1.8 sends no value and leaves the key as it is.
+
+### Upgrade Method on Proxmox {#upgrade-method-on-proxmox}
+
+On Proxmox VE, Backup Server and Mail Gateway, the agent (2.2.0 or later) ends `config.yml` with a comment:
+
+```yaml
+# Upgrade method: Full upgrade (dist-upgrade), because this is a Proxmox VE host.
+# Detected on this host. It is not a setting.
+```
+
+It is information only. The agent's root helper detects Proxmox itself each time it patches and never reads the method from `config.yml` or the server, so changing or deleting the comment has no effect.
 
 ### How `config.yml` Is Generated
 

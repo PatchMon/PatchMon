@@ -42,17 +42,17 @@ func TestAptArgs(t *testing.T) {
 	}{
 		{
 			name: "upgrade disables retries and forces conffile defaults",
-			got:  aptUpgradeArgs(false, true),
+			got:  aptUpgradeArgs(false, true, false),
 			want: []string{"-o", "Dpkg::Options::=--force-confdef", "-o", "Dpkg::Options::=--force-confold", "-o", "Acquire::Retries=0", "--with-new-pkgs", "upgrade", "-y"},
 		},
 		{
 			name: "upgrade keeps retries when disabled is off",
-			got:  aptUpgradeArgs(false, false),
+			got:  aptUpgradeArgs(false, false, false),
 			want: []string{"-o", "Dpkg::Options::=--force-confdef", "-o", "Dpkg::Options::=--force-confold", "--with-new-pkgs", "upgrade", "-y"},
 		},
 		{
 			name: "simulated upgrade stays unchanged",
-			got:  aptUpgradeArgs(true, true),
+			got:  aptUpgradeArgs(true, true, false),
 			want: []string{"-s", "--with-new-pkgs", "upgrade"},
 		},
 		{
@@ -97,7 +97,7 @@ func TestAptArgsDoNotShareBacking(t *testing.T) {
 	}
 
 	first := aptOnlyUpgradeArgs(false, true, []string{"curl"})
-	second := aptUpgradeArgs(false, true)
+	second := aptUpgradeArgs(false, true, false)
 	if reflect.DeepEqual(first, second) {
 		t.Fatal("expected distinct argument lists")
 	}
