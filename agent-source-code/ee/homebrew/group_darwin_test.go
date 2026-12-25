@@ -61,10 +61,11 @@ func assertGone(t *testing.T, pid int) {
 	}
 }
 
-func TestCommandKillsTheWholeGroupOnTimeout(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+func TestCommandKillsTheWholeGroupWhenItsContextEnds(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	wait, child := startChild(ctx, t)
+	time.AfterFunc(300*time.Millisecond, cancel)
 	start := time.Now()
 	if err := wait(); err == nil {
 		t.Fatal("the command finished without being killed")
