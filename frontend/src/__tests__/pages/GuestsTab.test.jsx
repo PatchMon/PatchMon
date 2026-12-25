@@ -28,6 +28,7 @@ import GuestsTab from "../../pages/hostdetail/GuestsTab";
 import api, { dashboardAPI } from "../../utils/api";
 import { guestList, NOT_A_HYPERVISOR } from "../fixtures/hypervisor/guests";
 import { linkedTo, NONE } from "../fixtures/hypervisor/link";
+import serverGuests from "../fixtures/hypervisor/server/guests.json";
 
 let list;
 let hostLink;
@@ -200,5 +201,16 @@ describe("GuestsTab", () => {
 		});
 		expect(row).toHaveTextContent("Not linked");
 		expect(screen.queryByRole("button", { name: /^Link/ })).toBeNull();
+	});
+
+	it("names a guest without a name by its ID", async () => {
+		const { name: _name, ...unnamed } = serverGuests.guests[2];
+		list = guestList({ guests: [unnamed] });
+		show();
+		const table = await screen.findByRole("table");
+		expect(
+			within(table).getByRole("button", { name: "Link VM 131 to a host" }),
+		).toBeVisible();
+		expect(document.body.innerHTML).not.toMatch(/undefined/);
 	});
 });
