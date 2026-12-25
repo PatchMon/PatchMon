@@ -20,7 +20,7 @@ name: patchmon
 services:
 
   server:
-    image: ghcr.io/patchmon/patchmon-server:2.1.50
+    image: ghcr.io/patchmon/patchmon-server:latest
     restart: unless-stopped
     # Stable identity for the agent presence registry. Without this the server
     # identifies itself by the container hostname, which Docker derives from the

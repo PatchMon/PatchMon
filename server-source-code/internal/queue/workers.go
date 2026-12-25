@@ -51,15 +51,30 @@ func resolveDBForHost(ctx context.Context, host string, defaultDB *database.DB, 
 	if poolCache == nil || strings.TrimSpace(host) == "" {
 		return ctx, defaultDB, nil
 	}
-	canonical := poolCache.CanonicalHost(host)
-	resolved, err := poolCache.GetOrCreate(ctx, canonical)
+	entry := poolCache.Entry(host)
+	resolved, err := poolCache.ForEntry(ctx, entry)
 	if err != nil {
 		return ctx, nil, fmt.Errorf("resolve database for %q: %w", host, err)
 	}
 	if resolved == nil {
 		return ctx, nil, fmt.Errorf("no database registered for %q: %w", host, asynq.SkipRetry)
 	}
-	return hostctx.WithEntry(ctx, &hostctx.Entry{Host: canonical}), resolved, nil
+	return hostctx.WithEntry(ctx, entry.JobEntry(host)), resolved, nil
+}
+
+// movedContext reports whether a job queued by the context with registry ID queuedBy is running in
+// another one. Jobs queued before the ID was recorded have none and are accepted.
+func movedContext(ctx context.Context, queuedBy string) bool {
+	return queuedBy != "" && hostctx.ContextID(ctx) != queuedBy
+}
+
+// leasePools keeps the pools a task uses open until it ends.
+func leasePools(next asynq.Handler) asynq.Handler {
+	return asynq.HandlerFunc(func(ctx context.Context, t *asynq.Task) error {
+		ctx, release := hostctx.LeasePools(ctx)
+		defer release()
+		return next.ProcessTask(ctx, t)
+	})
 }
 
 // Handlers read the payload host directly, so a custom domain in it is rewritten before they run.

@@ -148,7 +148,7 @@ ghcr.io/patchmon/patchmon-server
 | `x.y.z` | Exact version pin (e.g. `1.5.0`) |
 | `x.y` | Latest patch in a minor series (e.g. `1.5`) |
 | `x` | Latest minor and patch in a major series (e.g. `1`) |
-| `edge` | Latest development build from the main branch. Unstable, for testing only. |
+| `edge` | Latest development build from the main branch, published separately as `ghcr.io/patchmon/patchmon-server-edge:edge`. Unstable, for testing only. |
 
 ---
 
@@ -272,7 +272,7 @@ Check the [GitHub releases page](https://github.com/PatchMon/PatchMon/releases) 
 
 #### Before you upgrade to 2.2.0 {#before-you-upgrade-to-2-2-0}
 
-PatchMon 2.2.0 changes the database the first time it starts, and an earlier version will not start against the upgraded database. Do steps 1 and 2 while your current version is still running.
+PatchMon 2.2.0 changes the database the first time it starts, and an earlier version will not start against the upgraded database. Do steps 1 to 4 while your current version is still running.
 
 **1. Back up the database**
 
@@ -315,11 +315,19 @@ FROM users a JOIN users b ON LOWER(b.email) = LOWER(a.username) AND b.id <> a.id
 
 All three must return no rows. If any returns rows, resolve them now, before upgrading, with steps 1 to 3 of [Fix: Duplicate Usernames or Emails Block Startup](#fix-duplicate-usernames-or-emails). Skip step 4 of that section: there is no migration marker to clear until an upgrade has failed.
 
-**3. Remove the `guacd` service**
+**3. Check mail relays on the PatchMon server itself**
+
+If an email destination uses `localhost`, `127.0.0.1` or `::1` as its SMTP host, it keeps working on ports 25, 465, 587 and 2525. On any other port 2.2.0 refuses it: before you upgrade, move the relay to one of those ports, or use the server's LAN address as the SMTP host. When it starts, 2.2.0 logs `a saved email destination will not deliver` for each enabled destination it refuses.
+
+**4. Check where saved SSH host keys are kept**
+
+If you set `PATCHMON_SSH_KNOWN_HOSTS`, it must point to a file inside a mounted folder that the server can write to, for example `/data/ssh/known_hosts` with `/data/ssh` mounted. Do not mount the file on its own. 2.2.0 carries your saved keys over by writing a new file next to the old one and renaming it into place, and a file that is itself a mount cannot be replaced that way. Until the keys are carried over, the Web SSH Terminal does not connect in Direct mode, and the server logs `saved SSH host keys not carried over; direct SSH stays off until they are`.
+
+**5. Remove the `guacd` service**
 
 In-browser RDP has been removed and the server no longer uses the `guacd` container. Follow [Upgrading to 2.1.55: in-browser RDP removed](#upgrading-to-2-1-55-rdp-removed), which ends with the `docker compose pull` and `docker compose up -d --remove-orphans` that perform the upgrade.
 
-**4. Let the first start finish**
+**6. Let the first start finish**
 
 On its first start the new server applies its database migrations before it listens for connections, so PatchMon is unavailable until they finish. They add new tables and columns, copy your existing patch policies and each host's integration settings into Host Policies (see [the note on rollout rings](#upgrading-rollout-rings)), and add the uniqueness rules checked in step 2. No existing table or column is removed.
 
@@ -581,7 +589,7 @@ If your version of the chart still ships with separate backend and frontend depl
 | `x.y.z` | Exact version pin (e.g. `2.0.0`) |
 | `x.y` | Latest patch in a minor series (e.g. `2.0`) |
 | `x` | Latest minor and patch in a major series (e.g. `2`) |
-| `edge` | Latest development build from the main branch. Unstable, for testing only. |
+| `edge` | Latest development build from the main branch, published separately as `ghcr.io/patchmon/patchmon-server-edge:edge`. Unstable, for testing only. |
 
 ---
 
@@ -2582,13 +2590,21 @@ Settings for SCAP Security Guide content used by the compliance scanning feature
 
 ---
 
+### Outbound Connections
+
+| Variable | Default | Required | Description |
+|----------|---------|----------|-------------|
+| `OUTBOUND_BLOCK_PRIVATE_ADDRESSES` | `false` | No | Set to `true` to refuse connections from the PatchMon server to private, carrier-grade NAT and other non-public addresses when the destination comes from settings or host data: webhooks, ntfy, email, OIDC providers and the Web SSH Terminal in Direct mode. The address is checked when the connection opens, after DNS. Leave it off if your mail server, chat server, identity provider or hosts are on a private network. Proxy mode terminals are not affected. An outbound HTTP proxy (`HTTPS_PROXY`) on a private address is refused too. With a proxy set, PatchMon checks each destination before the request, but the proxy looks the name up again and makes the connection, so block private addresses on the proxy as well. Loopback, link-local and cloud metadata addresses are always refused for webhooks, ntfy and email, except that a mail relay on the PatchMon server itself is allowed on ports 25, 465, 587 and 2525 while this setting is off. OIDC providers and Direct mode SSH may use loopback, but not link-local or cloud metadata addresses. Read from the environment only, at startup. A value that is not true or false counts as `true`. |
+
+---
+
 ### 11. Remote Access
 
 Configuration for the in-browser SSH terminal.
 
 | Variable | Default | Required | Description |
 |----------|---------|----------|-------------|
-| `PATCHMON_SSH_KNOWN_HOSTS` | _(working directory)_ | No | Path to the PatchMon-managed SSH `known_hosts` file used to verify host keys for the Web SSH Terminal in Direct mode. Host keys are pinned on first use and a changed key is then rejected. When empty, the file lives under the server's working directory (or the OS temp directory), which is not on a persistent volume in the stock image, so pinned keys reset on container recreation. Point this at a path on a mounted volume to keep pinned keys across upgrades. |
+| `PATCHMON_SSH_KNOWN_HOSTS` | _(working directory)_ | No | Path to the PatchMon-managed SSH `known_hosts` file used to verify host keys for the Web SSH Terminal in Direct mode. Host keys are pinned on first use, by host ID and port, and a changed key is then rejected. Pins saved by address in an earlier release are carried over once after the upgrade; their old lines stay in the file. When empty, the file lives under the server's working directory (or the OS temp directory), which is not on a persistent volume in the stock image, so pinned keys reset on container recreation. Point this at a path on a mounted volume to keep pinned keys across upgrades. |
 
 ---
 
@@ -6881,7 +6897,7 @@ On macOS the same setting controls NIST mSCP scanning. The mSCP content is built
 | **Default** | `false` |
 | **Server-pushable** | No (manual edit required) |
 
-Enables browser-based SSH terminal sessions proxied through the PatchMon agent. When a user opens the SSH terminal in the PatchMon UI, the server sends the SSH connection request to the agent via WebSocket, and the agent establishes a local SSH connection on behalf of the user.
+Enables browser-based SSH terminal sessions proxied through the PatchMon agent. When a user opens the SSH terminal in the PatchMon UI, the server sends the SSH connection request to the agent via WebSocket, and the agent establishes a local SSH connection on behalf of the user. The agent connects only to its own machine: a loopback address, or an address on one of its network interfaces.
 
 ##### Why SSH Proxy Requires Manual Configuration
 

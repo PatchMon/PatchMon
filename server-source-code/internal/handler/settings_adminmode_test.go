@@ -83,3 +83,27 @@ func TestRebootsEnabledFailsClosed(t *testing.T) {
 		t.Error("a settings read error must count as reboots turned off")
 	}
 }
+
+func TestEnvironmentShowsThePrivateAddressSetting(t *testing.T) {
+	d := testDatabase(t)
+	t.Setenv("OUTBOUND_BLOCK_PRIVATE_ADDRESSES", "yes")
+	cfg := &config.Config{BlockPrivateOutbound: true}
+	h := NewSettingsHandlerWithConfig(store.NewSettingsStore(d), nil, nil, nil, "", cfg, config.ResolveConfig(context.Background(), cfg, nil))
+	rec := httptest.NewRecorder()
+	h.GetEnvironmentConfig(rec, httptest.NewRequest(http.MethodGet, "/settings/environment", nil).WithContext(hostctx.WithDB(context.Background(), d)))
+	var body struct {
+		Variables []envVarMeta `json:"variables"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("%d %s", rec.Code, rec.Body.String())
+	}
+	for _, v := range body.Variables {
+		if v.Key == "OUTBOUND_BLOCK_PRIVATE_ADDRESSES" {
+			if v.EffectiveValue != "true" || v.EnvValue != "yes" || v.Editable {
+				t.Fatalf("got %+v", v)
+			}
+			return
+		}
+	}
+	t.Fatal("the setting is not listed")
+}

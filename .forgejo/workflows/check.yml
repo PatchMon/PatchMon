@@ -311,7 +311,7 @@ jobs:
       uses: https://github.com/actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
       with:
         path: .mscp-cache
-        key: mscp-${{ hashFiles('agent-source-code/internal/integrations/compliance/mscp/gen/main.go') }}
+        key: mscp-${{ hashFiles('agent-source-code/ee/mscp/gen/main.go') }}
       if: ${{ !cancelled() }}
     - name: Download mSCP tarballs
       if: ${{ !cancelled() && (steps.mscp-cache.outputs.cache-hit != 'true') }}
@@ -324,7 +324,7 @@ jobs:
         done
     - name: Regenerate and diff embedded mSCP data
       working-directory: agent-source-code
-      run: go run ./internal/integrations/compliance/mscp/gen -check -cache "$MSCP_CACHE"
+      run: go run ./ee/mscp/gen -check -cache "$MSCP_CACHE"
       if: ${{ !cancelled() }}
   agent-test:
     name: Agent Tests
@@ -343,3 +343,49 @@ jobs:
     - name: Run tests
       working-directory: agent-source-code
       run: go test -v -race ./...
+  frontend-test:
+    name: Frontend Tests
+    runs-on: docker
+    steps:
+    - name: Checkout code
+      uses: https://github.com/actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+    - name: Set up Node
+      uses: https://github.com/actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f
+      with:
+        node-version-file: package.json
+        cache: npm
+    - name: Install dependencies
+      run: npm ci
+    - name: Run tests
+      run: npm run test:run --workspace=frontend
+  vuln-check:
+    name: Dependency vulnerabilities (npm audit, govulncheck)
+    runs-on: docker
+    steps:
+    - name: Checkout code
+      uses: https://github.com/actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+    - name: npm audit (high and critical, shipped dependencies)
+      run: npm audit --omit=dev --audit-level=high
+      if: ${{ !cancelled() }}
+    - name: Set up Go
+      uses: https://github.com/actions/setup-go@4b73464bb391d4059bd26b0524d20df3927bd417
+      with:
+        go-version-file: server-source-code/go.mod
+        cache-dependency-path: server-source-code/go.sum
+      if: ${{ !cancelled() }}
+    - name: Install govulncheck and jq
+      run: |
+        go install golang.org/x/vuln/cmd/govulncheck@v1.9.0
+        apt-get update -qq && apt-get install -y -qq jq
+        mkdir -p server-source-code/cmd/server/static/frontend/dist
+        touch server-source-code/cmd/server/static/frontend/dist/index.html
+      if: ${{ !cancelled() }}
+    - name: Govulncheck allow-list test
+      run: tools/govulncheck/check_test.sh
+      if: ${{ !cancelled() }}
+    - name: Govulncheck server
+      run: tools/govulncheck/check.sh server-source-code
+      if: ${{ !cancelled() }}
+    - name: Govulncheck agent
+      run: tools/govulncheck/check.sh agent-source-code
+      if: ${{ !cancelled() }}

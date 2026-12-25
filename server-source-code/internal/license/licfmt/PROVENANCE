@@ -1,7 +1,4 @@
-source: PatchMon licence server internal/licfmt
-commit: 7ee45c7aaa96b06fe0dd73002d50e2b8b4922246
-licfmt_last_changed: 7ee45c7aaa96b06fe0dd73002d50e2b8b4922246
-request_fixtures_commit: e87b14f222b26c7267d2736431231eb4faec5c78
+source: PatchMon licence server, internal/licfmt
 sha256 061bbfc2a025ce0f99921ebeecea8db4986f876e16c87368b55856cdc083cfee doc.go
 sha256 f4a1d77fe6b957d46637a8799cc782876460dd44c79918bb65ad186c21111c97 errors.go
 sha256 a708750b1dd431b28a3c3e2e95a4a3522e2248bfe1aaeb3afd1757f2ffb3c0be label.go

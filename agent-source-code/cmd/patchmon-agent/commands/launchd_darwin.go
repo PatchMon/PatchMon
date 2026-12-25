@@ -14,7 +14,7 @@ import (
 	"syscall"
 	"time"
 
-	"patchmon-agent/internal/macos"
+	"patchmon-agent/ee/macos"
 )
 
 func fileOwnerUID(info os.FileInfo) (uint32, bool) {

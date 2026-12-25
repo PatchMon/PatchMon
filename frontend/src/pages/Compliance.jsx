@@ -46,13 +46,13 @@ import {
 	hostComplianceStatus,
 	scanWaitsForHost,
 } from "../utils/complianceStatus";
+import { isMacOSHost } from "../utils/hostPlatform";
 import {
 	deriveReportingStateByTime,
 	hasNeverReported,
 	isReadOnlyHost,
 	READ_ONLY_LABEL,
 } from "../utils/hostStatus";
-import { isMacOSHost } from "../utils/macosAgent";
 
 const COMPLIANCE_TABS = [
 	{ id: "hosts", label: "Hosts", icon: Users },

@@ -8,7 +8,7 @@ import (
 	"runtime"
 	"time"
 
-	"patchmon-agent/internal/integrations/compliance/mscp"
+	"patchmon-agent/ee/mscp"
 	"patchmon-agent/internal/procgroup"
 	"patchmon-agent/internal/utils"
 	"patchmon-agent/pkg/models"

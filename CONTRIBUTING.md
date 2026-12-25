@@ -423,7 +423,6 @@ User-facing changes must include documentation updates in the same PR.
 
 - **README.md** - high-level project overview, quick start, deployment options.
 - **patchmon.net/docs** - full user documentation, hosted on BookStack. Sign in with GitHub; request editor access via Discord or email once you've verified.
-- **Internal docs** - in `docs/Internal documentation/` (architecture, database, OIDC, WebSocket protocol, testing, etc.).
 
 If you're adding or changing:
 
