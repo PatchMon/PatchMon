@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -63,7 +62,7 @@ func newSimulated(t *testing.T, g hypervisor.Identity) *simulated {
 		s.conf = map[string]any{"name": "db-01", "ostype": "l26", "smbios1": "uuid=" + g.HardwareUUID, "net0": "virtio=BC:24:11:AA:BB:CC,bridge=vmbr0", "meta": "ctime=1,uid=" + g.PlatformUID, "scsi0": "local-lvm:vm-104-disk-0,size=32G", "ide2": "local:iso/debian.iso,media=cdrom", "cores": 2}
 		s.replies["file"] = `{"content":"` + proof + `\n","bytes-read":65}`
 	} else {
-		s.conf = map[string]any{"hostname": "web-02", "net0": "name=eth0,hwaddr=BC:24:11:AA:BB:DD,type=veth", "rootfs": "tank:subvol-112-disk-0,size=8G", "mp0": "/mnt/media,mp=/media", "lxc": [][]string{{"lxc.mount.entry", "/srv/x srv/x none bind"}, {"lxc.mount.entry", "/dev/net/tun dev/net/tun none bind,create=file"}, {"lxc.apparmor.profile", "unconfined"}}}
+		s.conf = map[string]any{"hostname": "web-02", "net0": "name=eth0,hwaddr=BC:24:11:AA:BB:DD,type=veth", "rootfs": "tank:subvol-112-disk-0,size=8G", "mp0": "tank:subvol-112-disk-1,mp=/data", "lxc": [][]string{{"lxc.mount.entry", "/srv/x srv/x none bind"}, {"lxc.mount.entry", "/dev/net/tun dev/net/tun none bind,create=file"}, {"lxc.apparmor.profile", "unconfined"}}}
 		s.replies["file"] = proof + "\n"
 	}
 	s.onTask = func(verb string) (string, error) {
@@ -139,7 +138,7 @@ func TestCreateStatusDelete(t *testing.T) {
 			t.Fatalf("%s before: %+v %v", g.Kind, st, err)
 		}
 		ref, err := s.CreateSnapshot(ctx(t), g, newSnapshot)
-		mounts := map[string]int{"vm": 0, "container": 2}[g.Kind]
+		mounts := map[string]int{"vm": 0, "container": 1}[g.Kind]
 		if err != nil || ref != (hypervisor.Ref{Ref: snapName, TakenAt: "2026-12-30T02:00:14Z", Frozen: true, UncoveredMounts: mounts}) {
 			t.Fatalf("%s: %+v %v", g.Kind, ref, err)
 		}
@@ -258,6 +257,10 @@ func TestCreateRefusals(t *testing.T) {
 			t.Errorf("%s: started %q", name, s.tasks)
 		}
 	}
+	c := newSimulated(t, ct)
+	c.conf["mp1"] = "/mnt/media,mp=/media"
+	_, err := c.CreateSnapshot(ctx(t), ct, newSnapshot)
+	wantCode(t, "bind mount point", err, "storage_unsupported")
 	s := newSimulated(t, vm)
 	s.snaps = []map[string]any{{"name": "before-upgrade", "snaptime": 1}}
 	if _, err := s.CreateSnapshot(ctx(t), vm, newSnapshot); err != nil {
@@ -511,21 +514,11 @@ func TestListWithStorage(t *testing.T) {
 	}
 	want := []string{
 		`104 {"supported":true,"reason":null,"uncovered_mounts":0,"storage":[{"name":"local-lvm","type":"lvmthin","used_percent":71,"metadata_percent":3}]}`,
-		`112 {"supported":true,"reason":null,"uncovered_mounts":3,"storage":[{"name":"local-lvm","type":"lvmthin","used_percent":71,"metadata_percent":3}]}`,
+		`112 {"supported":false,"reason":"storage_unsupported","uncovered_mounts":3,"storage":[{"name":"local-lvm","type":"lvmthin","used_percent":71,"metadata_percent":3}]}`,
 		`131 {"supported":false,"reason":"guest_protected","uncovered_mounts":0,"storage":[]}`,
 		`140 {"supported":false,"reason":"storage_unsupported","uncovered_mounts":0,"storage":[]}`,
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("got\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
-	}
-}
-
-func TestRunTaskIgnoresNothingItIsGiven(t *testing.T) {
-	if _, err := os.Stat("/bin/echo"); err != nil {
-		t.Skip("needs /bin/echo")
-	}
-	out, err := runTask("/bin/echo", "a; $(id)\nb")
-	if err != nil || out != "a; $(id)\nb\n" {
-		t.Errorf("%q %v", out, err)
 	}
 }

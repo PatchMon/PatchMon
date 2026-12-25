@@ -5,6 +5,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"os"
 	"os/exec"
 	"strings"
 	"time"
@@ -17,6 +19,7 @@ const (
 	maxOutput      = 8 << 20
 	maxErrorOutput = 2000
 	maxTaskOutput  = 64 << 10
+	taskOutputDir  = "/run"
 	readTimeout    = 60 * time.Second
 )
 
@@ -64,13 +67,26 @@ func run(ctx context.Context, limit int, argv ...string) ([]byte, error) {
 	return stdout.buf.Bytes(), nil
 }
 
-// runTask waits for one fixed argument list without a time limit and never kills it.
+// runTask waits for one fixed argument list without a time limit and never kills it. The output goes to a
+// file: Proxmox aborts a task whose output pipe closes, which leaves the guest locked and its disks frozen.
 func runTask(argv ...string) (string, error) {
-	out := &cappedBuffer{limit: maxTaskOutput}
+	return runTaskIn(taskOutputDir, argv...)
+}
+
+func runTaskIn(dir string, argv ...string) (string, error) {
+	f, err := os.CreateTemp(dir, ".patchmon-task-*")
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = f.Close() }()
+	if err := os.Remove(f.Name()); err != nil {
+		return "", err
+	}
 	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Env = commandEnv
 	cmd.Dir = "/"
-	cmd.Stdout, cmd.Stderr = out, out
-	err := cmd.Run()
-	return out.buf.String(), err
+	cmd.Stdout, cmd.Stderr = f, f
+	err = cmd.Run()
+	out, _ := io.ReadAll(io.NewSectionReader(f, 0, maxTaskOutput))
+	return string(out), err
 }

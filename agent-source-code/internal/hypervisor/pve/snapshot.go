@@ -155,7 +155,8 @@ func identityMismatch(c guestConfig, want hypervisor.Identity) string {
 }
 
 // disks returns the storages that hold the guest's disks, whether a disk is on no storage at all, and
-// the number of host directories mounted into a container.
+// the number of host directories mounted into a container. Proxmox refuses to snapshot a container with a
+// bind mount point, but not one with a raw lxc.mount.entry.
 func disks(kind string, c guestConfig, rawMounts int) (storages []string, outside bool, mounts int) {
 	mounts = rawMounts
 	for k, v := range c {
@@ -172,6 +173,7 @@ func disks(kind string, c guestConfig, rawMounts int) (storages []string, outsid
 			volume = strings.TrimPrefix(volume, "volume=")
 			if k != "rootfs" && strings.HasPrefix(volume, "/") {
 				mounts++
+				outside = true
 				continue
 			}
 		}

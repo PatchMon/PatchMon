@@ -5,6 +5,8 @@ package pve
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -36,5 +38,22 @@ func TestRunIsBoundedAndClean(t *testing.T) {
 	}
 	if _, err := run(context.Background(), 100, "/bin/ls", "/does-not-exist"); err == nil || !strings.Contains(err.Error(), "does-not-exist") {
 		t.Errorf("stderr must be in the error: %v", err)
+	}
+}
+
+func TestRunTaskWritesToAFileNotAPipe(t *testing.T) {
+	dir := t.TempDir()
+	out, err := runTaskIn(dir, "/bin/echo", "a; $(id)\nb")
+	if err != nil || out != "a; $(id)\nb\n" {
+		t.Errorf("%q %v", out, err)
+	}
+	if out, err = runTaskIn(dir, "/bin/sh", "-c", "[ -f /dev/fd/1 ] && [ -f /dev/fd/2 ] && echo files; echo late >&2; exit 3"); err == nil || out != "files\nlate\n" {
+		t.Errorf("%q %v", out, err)
+	}
+	if left, _ := os.ReadDir(dir); len(left) != 0 {
+		t.Errorf("left %v", left)
+	}
+	if _, err := runTaskIn(filepath.Join(dir, "missing"), "/bin/echo"); err == nil {
+		t.Error("a task without a place for its output must not start")
 	}
 }

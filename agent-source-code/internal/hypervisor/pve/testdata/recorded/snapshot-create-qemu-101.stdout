@@ -1,0 +1,8 @@
+freeze guest filesystem
+snapshotting 'drive-scsi0' (lab-thin:vm-101-disk-0)
+  WARNING: You have not turned on protection against thin pools running out of space.
+  WARNING: Set activation/thin_pool_autoextend_threshold below 100 to trigger automatic extension of thin pools before they get full.
+  Logical volume "snap_vm-101-disk-0_patchmon-20261225T1700-0a1b2c3d" created.
+  WARNING: Sum of all thin volume sizes (10.00 GiB) exceeds the size of thin pool labvg/thin and the size of whole volume group (<8.00 GiB).
+thaw guest filesystem
+"UPID:pve1:00000EC4:00007C8B:6B2EA4FE:qmsnapshot:101:root@pam:"

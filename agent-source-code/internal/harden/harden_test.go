@@ -275,6 +275,23 @@ func TestHardenSystemdConvertsAndIsIdempotent(t *testing.T) {
 	}
 }
 
+func TestHardenHandsOverTheGuestFilesARootAgentWrote(t *testing.T) {
+	h := newFakeHost(t, InitSystemd)
+	files := []string{"/etc/patchmon/guest-jobs.json", "/etc/patchmon/guest-proof"}
+	for _, p := range files {
+		h.write(t, p, "{}", 0o644)
+	}
+	if _, err := Run(h.options()); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range files {
+		info, err := os.Stat(h.path(p))
+		if err != nil || h.owners[p] != [2]int{990, 990} || info.Mode().Perm() != 0o600 {
+			t.Errorf("%s: owner %v, %v %v", p, h.owners[p], info, err)
+		}
+	}
+}
+
 func TestHardenFailureLeavesAgentRunningAsRoot(t *testing.T) {
 	for _, failAt := range []string{"useradd", "systemctl enable --now patchmon-helper.socket", "systemctl daemon-reload"} {
 		t.Run(failAt, func(t *testing.T) {
