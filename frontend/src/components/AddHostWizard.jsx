@@ -21,7 +21,7 @@ import {
 	MAC_TOOLS_LABEL,
 	MACOS_PLATFORM,
 } from "../ee/macos/macosAgent";
-import { useMacLicenceGate } from "../hooks/useMacLicenceGate";
+import { useMacLicenceGate } from "../ee/macos/useMacLicenceGate";
 import {
 	adminHostsAPI,
 	dashboardAPI,

@@ -4,7 +4,7 @@ import {
 	MAC_LICENCE_MESSAGE,
 	macLicenceDestination,
 	useMacLicenceGate,
-} from "../../hooks/useMacLicenceGate";
+} from "../macos/useMacLicenceGate";
 
 const state = vi.hoisted(() => ({
 	entitlements: undefined,

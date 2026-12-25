@@ -17,7 +17,6 @@ import {
 import { useEffect, useId, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import PageHeader, { HeaderTabs } from "../../components/layout/PageHeader";
-import MacLicenceNotice from "../../components/licence/MacLicenceNotice";
 import NoLicenceBadge from "../../components/licence/NoLicenceBadge";
 import ModalPortal from "../../components/ui/ModalPortal";
 import Toggle from "../../components/ui/Toggle";
@@ -25,7 +24,8 @@ import { useDialogFocus } from "../../components/ui/useDialogFocus";
 import { useConfirm } from "../../contexts/ConfirmContext";
 import { useToast } from "../../contexts/ToastContext";
 import { MacOSProfileDownload } from "../../ee/macos/lazy";
-import { useMacLicenceGate } from "../../hooks/useMacLicenceGate";
+import MacLicenceNotice from "../../ee/macos/MacLicenceNotice";
+import { useMacLicenceGate } from "../../ee/macos/useMacLicenceGate";
 import api, { dashboardAPI, formatDate, settingsAPI } from "../../utils/api";
 
 // Checkmk CSV export: format per https://docs.checkmk.com/latest/en/hosts_setup.html#import

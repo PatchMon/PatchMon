@@ -1,8 +1,8 @@
 import { useCallback } from "react";
 import { useNavigate } from "react-router-dom";
-import { useAuth } from "../contexts/AuthContext";
-import { useToast } from "../contexts/ToastContext";
-import { LICENCE_SETTINGS_PATH } from "../utils/license";
+import { useAuth } from "../../contexts/AuthContext";
+import { useToast } from "../../contexts/ToastContext";
+import { LICENCE_SETTINGS_PATH } from "../../utils/license";
 
 export const MAC_LICENCE_MESSAGE =
 	"macOS agents need a licence. Ask an administrator to add one.";

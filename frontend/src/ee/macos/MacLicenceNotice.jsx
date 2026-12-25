@@ -1,5 +1,5 @@
 import { ArrowUpRight, Mail } from "lucide-react";
-import { MAC_LICENCE_MESSAGE } from "../../hooks/useMacLicenceGate";
+import { MAC_LICENCE_MESSAGE } from "./useMacLicenceGate";
 
 const MacLicenceNotice = ({ destination, onOpen }) => {
 	if (!destination) {

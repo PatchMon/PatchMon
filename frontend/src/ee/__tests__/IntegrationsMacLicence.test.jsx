@@ -39,7 +39,7 @@ vi.mock("react-router-dom", async (importOriginal) => ({
 	...(await importOriginal()),
 	useNavigate: () => state.navigate,
 }));
-vi.mock("../../ee/macos/lazy", () => ({
+vi.mock("../macos/lazy", () => ({
 	MacOSProfileDownload: () => <div data-testid="mac-profile-download" />,
 }));
 vi.mock("../../utils/api", () => {
