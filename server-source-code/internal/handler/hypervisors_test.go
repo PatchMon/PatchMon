@@ -5,14 +5,20 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
+	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/agentregistry"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/hypervisor"
@@ -45,7 +51,8 @@ func newHVLab(t *testing.T, d *database.DB) *hvLab {
 	links := store.NewHypervisorsStore(resolver)
 	l.h = NewHypervisorsHandler(links, hosts, store.NewPermissionsStore(resolver), l.registry)
 	l.h.now = func() time.Time { return l.now }
-	l.install = NewInstallHandler(hosts, nil, nil, store.NewReportStore(resolver), nil).WithHypervisorLinks(links)
+	l.h.matcher.now = l.h.now
+	l.install = NewInstallHandler(hosts, nil, nil, store.NewReportStore(resolver), nil).WithHypervisorLinks(links, l.h.matcher)
 	r := chi.NewRouter()
 	r.Post("/hosts/guests", l.h.ReceiveInventory)
 	r.Post("/hosts/update", l.install.ServeUpdate)
@@ -95,8 +102,10 @@ func (l *hvLab) want(status int, method, path, body string) map[string]any {
 	return out
 }
 
+// inventory sends a guest list, a little later than anything before it.
 func (l *hvLab) inventory(node hvHost, change func(inv map[string]any)) {
 	l.t.Helper()
+	l.now = l.now.Add(hypervisor.MinInventoryGap)
 	var inv map[string]any
 	if err := json.Unmarshal(hvFixture(l.t, "inventory.json"), &inv); err != nil {
 		l.t.Fatal(err)
@@ -207,7 +216,7 @@ func TestHypervisorLinksFromInventoryAndReports(t *testing.T) {
 	l.report(web02, "0123456789abcdef", hvMACCt)
 
 	linked := l.link(db01)
-	matchesFixture(t, "link_linked.json", linked)
+	matchesFixture(t, "link_linked_step_1.json", linked)
 	if linked["state"] != "linked" || linked["method"] != "uuid" || linked["trust"] != "linked" || linked["can_verify"] != false {
 		t.Errorf("db-01 link = %v", linked)
 	}
@@ -305,6 +314,8 @@ func TestHypervisorAmbiguousLink(t *testing.T) {
 	l := newHVLab(t, pgtest.OpenEmpty(t))
 	node, h := l.host("pve1"), l.host("db-01")
 	l.inventory(node, nil)
+	other := l.want(http.StatusOK, http.MethodGet, "/hypervisor-guests?search=131", "")["guests"].([]any)[0].(map[string]any)["id"].(string)
+	l.want(http.StatusOK, http.MethodPut, "/hosts/"+l.host("db-02").id+"/hypervisor-link", `{"guest_id":"`+other+`"}`)
 	l.report(h, hvUUID, hvMACOff)
 	matchesFixture(t, "link_ambiguous.json", l.link(h))
 	if n := l.audits(store.AuditHypervisorLinkProblem, h.id); n != 1 {
@@ -341,6 +352,7 @@ func TestHypervisorInventoryLimitsAndOwnership(t *testing.T) {
 		t.Error("a refused guest list changed the stored one")
 	}
 	wrong := hvHost{apiID: a.apiID, key: "wrong"}
+	l.now = l.now.Add(time.Minute)
 	if code, _ := l.call(http.MethodPost, "/hosts/guests", hvFixture(t, "inventory.json"), &wrong); code != http.StatusUnauthorized {
 		t.Errorf("wrong key: %d", code)
 	}
@@ -380,6 +392,7 @@ func TestHypervisorInventoriesInParallel(t *testing.T) {
 	nodes := []hvHost{l.host("n1"), l.host("n2"), l.host("n3"), l.host("n4")}
 	body := hvFixture(t, "inventory.json")
 	codes := make(chan int, 40)
+	stored := 0
 	for i := range 40 {
 		go func() {
 			req := httptest.NewRequest(http.MethodPost, "/hosts/guests", bytes.NewReader(body))
@@ -391,9 +404,16 @@ func TestHypervisorInventoriesInParallel(t *testing.T) {
 		}()
 	}
 	for range 40 {
-		if c := <-codes; c != http.StatusOK {
+		c := <-codes
+		if c != http.StatusOK && c != http.StatusTooManyRequests {
 			t.Errorf("inventory: %d", c)
 		}
+		if c == http.StatusOK {
+			stored++
+		}
+	}
+	if stored < len(nodes) || stored > 2*len(nodes) {
+		t.Errorf("%d lists stored from %d nodes at the same moment", stored, len(nodes))
 	}
 	var guests, links int
 	if err := l.d.RawQueryRow(context.Background(), `SELECT (SELECT count(*) FROM hypervisor_guests), (SELECT count(*) FROM host_hypervisor_links WHERE host_id = $1)`, h.id).Scan(&guests, &links); err != nil {
@@ -450,6 +470,15 @@ func TestHostsListHypervisor(t *testing.T) {
 			}
 		}
 	}
+	l.exec(`UPDATE hypervisor_guests SET gone_at = NOW() WHERE external_id = '112'`)
+	if got, _ := list(""); got["web-02"] != nil || got["db-01"] == nil {
+		t.Errorf("a host whose guest is gone still shows a hypervisor: %v", got)
+	}
+	for query, want := range map[string]int{"guest_kind=container": 0, "guest_kind=none": 2, "hypervisor=" + node.id: 1, "search=112": 0} {
+		if _, n := list(query); n != want {
+			t.Errorf("%s with a guest that is gone: %d hosts, want %d", query, n, want)
+		}
+	}
 	all, _ := list("")
 	matchesFixture(t, "hosts_row_hypervisor.json", map[string]any{"hypervisor": all["db-01"]})
 	if all["pve1"] != nil {
@@ -483,4 +512,634 @@ func TestGuestInventoryPermissionIsStored(t *testing.T) {
 	if b := (&models.HostPermissions{Mode: "full"}).Normalised(); strings.Contains(string(b), "guest") {
 		t.Errorf("a host that said nothing about guests: %s", b)
 	}
+}
+
+func (l *hvLab) exec(sql string, args ...any) {
+	l.t.Helper()
+	if _, err := l.d.Exec(context.Background(), sql, args...); err != nil {
+		l.t.Fatalf("%s: %v", sql, err)
+	}
+}
+
+func only(ids ...string) func(map[string]any) {
+	return func(inv map[string]any) {
+		var kept []any
+		for _, g := range inv["guests"].([]any) {
+			if slices.Contains(ids, g.(map[string]any)["external_id"].(string)) {
+				kept = append(kept, g)
+			}
+		}
+		inv["guests"] = kept
+	}
+}
+
+func TestHypervisorUnchangedListIsNotMatchedAgain(t *testing.T) {
+	l := newHVLab(t, pgtest.OpenEmpty(t))
+	node, h := l.host("pve1"), l.host("db-01")
+	l.report(h, hvUUID, hvMACVM)
+	l.inventory(node, nil)
+	linked := func() bool { return l.link(h)["state"] == "linked" }
+	forget := func() { l.exec(`DELETE FROM host_hypervisor_links`) }
+	forget()
+	l.now = l.now.Add(15 * time.Minute)
+	l.inventory(node, func(inv map[string]any) {
+		g := inv["guests"].([]any)[0].(map[string]any)
+		g["name"], g["state"], inv["version"] = "renamed", "stopped", "9.9"
+	})
+	if linked() {
+		t.Error("a list with the same identifiers was matched again")
+	}
+	if got := l.want(http.StatusOK, http.MethodGet, "/hosts/"+node.id+"/guests?search=renamed", ""); got["matching"] != 1.0 {
+		t.Error("the new name was not stored")
+	}
+	for name, change := range map[string]func(map[string]any){
+		"a guest went": only("104", "112"),
+		"a guest came": nil,
+		"new MAC": func(inv map[string]any) {
+			inv["guests"].([]any)[1].(map[string]any)["macs"] = []string{"bc:24:11:00:00:01"}
+		},
+		"other cluster": func(inv map[string]any) { inv["cluster_key"] = "id:other" },
+	} {
+		l.inventory(node, nil)
+		if name == "a guest came" {
+			l.inventory(node, only("104", "112"))
+		}
+		forget()
+		l.inventory(node, change)
+		if !linked() {
+			t.Errorf("%s: not matched", name)
+		}
+	}
+	forget()
+	l.now = l.now.Add(2 * time.Hour)
+	l.inventory(node, func(inv map[string]any) { inv["cluster_key"] = "id:other" })
+	if !linked() {
+		t.Error("a node that came back after a silence was not matched")
+	}
+}
+
+func TestHypervisorLinkFollowsWhenANodeGoesSilent(t *testing.T) {
+	l := newHVLab(t, pgtest.OpenEmpty(t))
+	a, b, h := l.host("pve1"), l.host("pve2"), l.host("db-01")
+	l.report(h, hvUUID, hvMACVM)
+	l.inventory(a, only("104"))
+	first := l.now
+	on := func() any { return l.link(h)["node"].(map[string]any)["name"] }
+	for range 4 {
+		l.now = l.now.Add(15 * time.Minute)
+		l.inventory(b, only("104"))
+		if l.now.Sub(first) <= hypervisor.StaleAfter && on() != "pve1" {
+			t.Fatal("the link moved while the old node may still report")
+		}
+	}
+	l.now = l.now.Add(15 * time.Minute)
+	l.inventory(b, only("104"))
+	if on() != "pve2" {
+		t.Error("the link did not follow once the old node was silent for an hour")
+	}
+}
+
+func TestHypervisorReplacedContainerLosesTrust(t *testing.T) {
+	for _, by := range []string{"proof", "person"} {
+		l := newHVLab(t, pgtest.OpenEmpty(t))
+		node, h := l.host("pve1"), l.host("web-02")
+		l.report(h, "", hvMACCt)
+		l.inventory(node, nil)
+		guest := l.link(h)["guest"].(map[string]any)["id"].(string)
+		l.want(http.StatusOK, http.MethodPut, "/hosts/"+h.id+"/hypervisor-link", `{"guest_id":"`+guest+`"}`)
+		l.exec(`UPDATE host_hypervisor_links SET trust = 'verified', verified_by = $1, verified_at = NOW()`, by)
+		l.report(h, "", "02:00:00:00:00:01")
+		l.report(h, "", hvMACCt)
+		l.exec(`UPDATE host_hypervisor_links SET trust = 'verified', verified_by = $1, verified_at = NOW(), problem = NULL`, by)
+		replaced := func(inv map[string]any) {
+			inv["guests"].([]any)[1].(map[string]any)["macs"] = []string{"bc:24:11:00:00:99"}
+		}
+		for range 2 {
+			l.inventory(node, replaced)
+			if got := l.link(h); got["trust"] != "linked" || got["problem"] != "changed" || got["method"] != "manual" {
+				t.Errorf("verified by %s, then replaced: %v", by, got)
+			}
+		}
+		if got := l.want(http.StatusOK, http.MethodPost, "/hosts/"+h.id+"/hypervisor-link/detect", ""); got["state"] != "none" {
+			t.Errorf("detect after a replaced pick: %v", got)
+		}
+	}
+}
+
+func TestHypervisorDetectReplacesABrokenPick(t *testing.T) {
+	for _, problem := range []string{"changed", "gone"} {
+		l := newHVLab(t, pgtest.OpenEmpty(t))
+		node, h := l.host("pve1"), l.host("db-01")
+		l.inventory(node, nil)
+		wrong := l.want(http.StatusOK, http.MethodGet, "/hypervisor-guests?search=131", "")["guests"].([]any)[0].(map[string]any)["id"].(string)
+		l.want(http.StatusOK, http.MethodPut, "/hosts/"+h.id+"/hypervisor-link", `{"guest_id":"`+wrong+`"}`)
+		if problem == "gone" {
+			l.inventory(node, only("104", "112"))
+		}
+		l.report(h, hvUUID, hvMACVM)
+		if got := l.link(h); got["problem"] != problem || got["method"] != "manual" {
+			t.Fatalf("%s: %v", problem, got)
+		}
+		if got := l.want(http.StatusOK, http.MethodPost, "/hosts/"+h.id+"/hypervisor-link/detect", ""); got["method"] != "uuid" || got["problem"] != nil || got["guest"].(map[string]any)["external_id"] != "104" {
+			t.Errorf("detect after %s: %v", problem, got)
+		}
+	}
+}
+
+func TestHypervisorOtherHostsRelinkedByAUserAreAutomatic(t *testing.T) {
+	l := newHVLab(t, pgtest.OpenEmpty(t))
+	node, first, second := l.host("pve1"), l.host("db-01"), l.host("clone")
+	l.exec(`INSERT INTO users (id, username, email, role, is_active, updated_at) VALUES ('u', 'u', 'u@example.com', 'admin', true, NOW())`)
+	l.report(first, hvUUID, hvMACVM)
+	l.inventory(node, nil)
+	l.report(second, hvUUID, hvMACVM)
+	if err := l.h.links.RemoveLink(hostctx.WithDB(context.Background(), l.d), first.id, store.AuditEntry{ActorUserID: "u"}, l.now); err != nil {
+		t.Fatal(err)
+	}
+	if got := l.link(second); got["state"] != "linked" {
+		t.Fatalf("the clone was not linked: %v", got)
+	}
+	who := func(event, host string) (out string) {
+		if err := l.d.RawQueryRow(context.Background(), `SELECT COALESCE(user_id, '-') || ' ' || (details::jsonb->>'automatic') FROM audit_logs WHERE event = $1 AND details::jsonb->>'host_id' = $2 ORDER BY created_at DESC LIMIT 1`, event, host).Scan(&out); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	if got := who(store.AuditHypervisorLinkRemoved, first.id); got != "u false" {
+		t.Errorf("the user's own change: %s", got)
+	}
+	if got := who(store.AuditHypervisorLinkSet, second.id); got != "- true" {
+		t.Errorf("the other host: %s", got)
+	}
+}
+
+func TestHypervisorHostDeletes(t *testing.T) {
+	l := newHVLab(t, pgtest.OpenEmpty(t))
+	node, first, second := l.host("pve1"), l.host("db-01"), l.host("clone")
+	l.report(first, hvUUID, hvMACVM)
+	l.inventory(node, nil)
+	l.report(second, hvUUID, hvMACVM)
+	if got := l.link(second); got["state"] != "ambiguous" {
+		t.Fatalf("clone: %v", got)
+	}
+	if err := store.NewHostsStore(l.d).Delete(context.Background(), first.id); err != nil {
+		t.Fatal(err)
+	}
+	if got := l.link(second); got["state"] != "linked" {
+		t.Errorf("after the other host was deleted: %v", got)
+	}
+
+	l.exec(`DELETE FROM host_hypervisor_links`)
+	l.exec(`CREATE SEQUENCE tries`)
+	l.exec(`CREATE FUNCTION deleted_meanwhile() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+		IF nextval('tries') = 1 THEN RAISE foreign_key_violation; END IF; RETURN NEW; END $$`)
+	l.exec(`CREATE TRIGGER deleted_meanwhile BEFORE INSERT ON host_hypervisor_links FOR EACH ROW EXECUTE FUNCTION deleted_meanwhile()`)
+	l.inventory(node, only("104"))
+	if got := l.link(second); got["state"] != "linked" {
+		t.Errorf("after a host was deleted during a guest list: %v", got)
+	}
+}
+
+// smallPool is an empty database with a context's default of five connections.
+func smallPool(t *testing.T) *database.DB {
+	t.Helper()
+	empty := pgtest.OpenEmpty(t)
+	ctx := context.Background()
+	var name string
+	if err := empty.RawQueryRow(ctx, `SELECT current_database()`).Scan(&name); err != nil {
+		t.Fatal(err)
+	}
+	u, err := url.Parse(os.Getenv(pgtest.EnvURL))
+	if err != nil {
+		t.Fatal(err)
+	}
+	u.Path = "/" + name
+	d, err := database.NewFromURL(ctx, u.String(), 5, 1, &config.Config{DBConnectTimeout: 5})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(d.Close)
+	return d
+}
+
+func TestHypervisorBurstLeavesThePoolFree(t *testing.T) {
+	d, ctx := smallPool(t), context.Background()
+	l := newHVLab(t, d)
+	const nodes, each = 60, 50
+	l.exec(`ALTER TABLE hosts SET (autovacuum_enabled = false)`)
+	l.exec(`ALTER TABLE hypervisor_guests SET (autovacuum_enabled = false)`)
+	l.exec(`INSERT INTO hosts (id, friendly_name, os_type, os_version, api_id, api_key, updated_at, network_interfaces)
+		SELECT 'h' || i, 'h' || i, 'debian', '13', 'h' || i, 'k' || i, NOW(), (SELECT jsonb_agg(jsonb_build_object('name', 'eth' || j, 'macAddress', 'bc:24:' || lpad(to_hex(j), 2, '0') || ':00:' || lpad(to_hex(i / 256), 2, '0') || ':' || lpad(to_hex(i % 256), 2, '0'))) FROM generate_series(1, 5) j)
+		FROM generate_series(1, 5000) i`)
+	at := time.Now().UTC()
+	send := func(changed int) time.Duration {
+		at = at.Add(time.Minute)
+		var wg sync.WaitGroup
+		done := make(chan struct{})
+		for n := range nodes {
+			inv := &hypervisor.Inventory{Platform: "testhv", PlatformName: "T", Version: "1", IDLabel: "ID", ClusterKey: fmt.Sprint("c", n), NodeName: "n", InventoryAllowed: true}
+			for g := range each {
+				i := n*each + g + 1000
+				inv.Guests = append(inv.Guests, hypervisor.ReportedGuest{ExternalID: fmt.Sprint(100 + g + changed), Kind: "container", Name: "g", State: "running", MACs: []string{fmt.Sprintf("bc:24:01:00:%02x:%02x", i/256, i%256)}})
+			}
+			wg.Go(func() {
+				ctx := hostctx.WithDB(ctx, d)
+				match, err := l.h.links.SaveInventory(ctx, fmt.Sprint("h", n+1), inv, at)
+				if err != nil {
+					t.Errorf("node %d: %v", n, err)
+				}
+				if match {
+					l.h.matcher.Request(ctx)
+				}
+			})
+		}
+		go func() { wg.Wait(); close(done) }()
+		worst := time.Duration(0)
+		for {
+			select {
+			case <-done:
+				return worst
+			case <-time.After(5 * time.Millisecond):
+			}
+			start := time.Now()
+			if _, err := d.Exec(ctx, `SELECT 1`); err != nil {
+				t.Fatal(err)
+			}
+			worst = max(worst, time.Since(start))
+		}
+	}
+	for changed, name := range []string{"first lists", "changed lists"} {
+		start := time.Now()
+		worst := send(changed)
+		t.Logf("%s: %d nodes in %s, an unrelated query waited at most %s", name, nodes, time.Since(start), worst)
+		if worst > 250*time.Millisecond {
+			t.Errorf("%s: an unrelated query waited %s", name, worst)
+		}
+	}
+	start := time.Now()
+	if worst := send(1); worst > 250*time.Millisecond {
+		t.Errorf("repeated lists: an unrelated query waited %s", worst)
+	}
+	t.Logf("repeated lists: %d nodes in %s", nodes, time.Since(start))
+}
+
+func TestHypervisorRepeatedMACsStayCheap(t *testing.T) {
+	l := newHVLab(t, smallPool(t))
+	node, victim, attacker := l.host("pve1"), l.host("web-02"), l.host("attacker")
+	mac := func(i int) string {
+		return fmt.Sprintf("bc:24:%02x:%02x:%02x:%02x", 0x20+i>>24, i>>16&255, i>>8&255, i&255)
+	}
+	guests := make([]map[string]any, 1100)
+	for i := range guests {
+		macs := make([]string, 32)
+		for j := range macs {
+			macs[j] = hvMACCt
+			if i > 0 {
+				macs[j] = mac(j)
+			}
+		}
+		guests[i] = map[string]any{"external_id": fmt.Sprint(100 + i), "kind": "container", "name": "g", "state": "running", "macs": macs}
+	}
+	guests[0]["macs"] = []string{hvMACCt, hvMACCt}
+	l.report(victim, "", hvMACCt)
+	l.inventory(node, func(inv map[string]any) { inv["guests"] = guests })
+	// 32 different addresses stay below the cap per host; one address repeated is a case of its own; 40 are above it.
+	for _, tc := range []struct{ interfaces, addresses int }{{4000, 1}, {4000, 32}, {4000, 40}, {48000, 32}} {
+		interfaces := make([]map[string]any, tc.interfaces)
+		for i := range interfaces {
+			interfaces[i] = map[string]any{"name": fmt.Sprint("eth", i), "type": "ethernet", "macAddress": mac(i % tc.addresses), "addresses": []any{}}
+		}
+		report, _ := json.Marshal(map[string]any{"packages": []map[string]any{{"name": "bash", "currentVersion": "5"}}, "hostname": "h", "osType": "debian", "osVersion": "13", "networkInterfaces": interfaces})
+		if code, out := l.call(http.MethodPost, "/hosts/update", report, &attacker); code != http.StatusOK {
+			t.Fatalf("report: %d %v", code, out)
+		}
+		start := time.Now()
+		if err := l.h.links.Match(hostctx.WithDB(context.Background(), l.d), l.now, nil); err != nil {
+			t.Fatal(err)
+		}
+		took := time.Since(start)
+		t.Logf("%d interfaces with %d addresses, a report of %d KB: matched in %s", tc.interfaces, tc.addresses, len(report)>>10, took)
+		if took > 2*time.Second {
+			t.Errorf("matching took %s", took)
+		}
+		if got := l.link(victim); got["state"] != "linked" {
+			t.Errorf("the honest host: %v", got)
+		}
+	}
+}
+
+func TestHypervisorLockedMatchingLeavesThePoolFree(t *testing.T) {
+	d, ctx := smallPool(t), context.Background()
+	l := newHVLab(t, d)
+	h := l.host("db-01")
+	nodes := make([]hvHost, 8)
+	for i := range nodes {
+		nodes[i] = l.host(fmt.Sprint("n", i))
+	}
+	held, err := d.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = held.Rollback(ctx) }()
+	if _, err := held.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext('hypervisor_matching'))`); err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	for _, n := range nodes {
+		wg.Go(func() { l.inventoryAs(n) })
+	}
+	time.Sleep(200 * time.Millisecond)
+	start := time.Now()
+	l.link(h)
+	if took := time.Since(start); took > time.Second {
+		t.Errorf("reading a link took %s while matching was locked", took)
+	}
+	_ = held.Rollback(ctx)
+	wg.Wait()
+}
+
+func (l *hvLab) inventoryAs(node hvHost) {
+	req := httptest.NewRequest(http.MethodPost, "/hosts/guests", bytes.NewReader(hvFixture(l.t, "inventory.json")))
+	req.Header.Set("X-API-ID", node.apiID)
+	req.Header.Set("X-API-KEY", node.key)
+	rec := httptest.NewRecorder()
+	l.router.ServeHTTP(rec, req.WithContext(hostctx.WithDB(context.Background(), l.d)))
+	if rec.Code != http.StatusOK {
+		l.t.Errorf("a list while matching was locked: %d %s", rec.Code, rec.Body)
+	}
+}
+
+func TestHypervisorGoneGuestsDoNotPileUp(t *testing.T) {
+	l := newHVLab(t, pgtest.OpenEmpty(t))
+	node, h := l.host("pve1"), l.host("db-01")
+	l.report(h, hvUUID, hvMACVM)
+	l.inventory(node, nil)
+	rows := func() (n int) {
+		if err := l.d.RawQueryRow(context.Background(), `SELECT count(*) FROM hypervisor_guests`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	for i := range 6 {
+		l.inventory(node, func(inv map[string]any) {
+			for j, g := range inv["guests"].([]any) {
+				g.(map[string]any)["external_id"], g.(map[string]any)["hardware_uuid"], g.(map[string]any)["macs"] = fmt.Sprint(1000+i*10+j), nil, []string{}
+			}
+		})
+	}
+	if n := rows(); n != 4 {
+		t.Errorf("%d rows after six new sets of three guests, want those three and the linked one", n)
+	}
+	if got := l.link(h); got["problem"] != "gone" {
+		t.Errorf("the linked guest: %v", got)
+	}
+	code, _ := l.call(http.MethodPost, "/hosts/guests", hvFixture(t, "inventory.json"), &node)
+	if code != http.StatusTooManyRequests {
+		t.Errorf("a second list at once: %d", code)
+	}
+}
+
+func TestHypervisorRivalAfterLinking(t *testing.T) {
+	l := newHVLab(t, pgtest.OpenEmpty(t))
+	fake, node, h := l.host("fake"), l.host("pve1"), l.host("db-01")
+	l.report(h, hvUUID, hvMACVM)
+	l.inventory(fake, func(inv map[string]any) {
+		only("104")(inv)
+		inv["cluster_key"], inv["guests"].([]any)[0].(map[string]any)["external_id"] = "id:fake", "666"
+	})
+	if got := l.link(h); got["state"] != "linked" {
+		t.Fatalf("with one guest: %v", got)
+	}
+	l.exec(`UPDATE host_hypervisor_links SET trust = 'verified', verified_by = 'person'`)
+	l.inventory(node, nil)
+	got := l.link(h)
+	if got["state"] != "ambiguous" || len(got["candidates"].([]any)) != 2 {
+		t.Errorf("after the real node reported the same guest: %v", got)
+	}
+}
+
+func TestHypervisorNodeEnds(t *testing.T) {
+	l := newHVLab(t, pgtest.OpenEmpty(t))
+	node, h := l.host("pve1"), l.host("db-01")
+	l.report(h, hvUUID, hvMACVM)
+	l.inventory(node, nil)
+	for range 2 {
+		if code, out := l.call(http.MethodPost, "/hosts/guests", []byte(`{"hypervisor": false}`), &node); code != http.StatusOK || out["ok"] != true {
+			t.Fatalf("no longer a hypervisor: %d %v", code, out)
+		}
+		if got := l.want(http.StatusOK, http.MethodGet, "/hosts/"+node.id+"/guests", ""); got["reported_at"] != nil || l.link(h)["state"] != "none" {
+			t.Errorf("the node's data is still there: %v", got)
+		}
+	}
+	l.inventory(node, nil)
+	links := l.h.links
+	ctx := hostctx.WithDB(context.Background(), l.d)
+	if err := links.Tidy(ctx, l.now.Add(hypervisor.KeepSilentNodeFor-time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if l.link(h)["state"] != "linked" {
+		t.Error("a node was forgotten too early")
+	}
+	if err := links.Tidy(ctx, l.now.Add(hypervisor.KeepSilentNodeFor+time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if l.link(h)["state"] != "none" {
+		t.Error("a node without a list for a week is still there")
+	}
+}
+
+func TestHypervisorHidesNamesWithoutViewHosts(t *testing.T) {
+	l := newHVLab(t, pgtest.OpenEmpty(t))
+	node, h, other := l.host("secret-node"), l.host("secret-host"), l.host("mine")
+	l.report(h, hvUUID, hvMACVM)
+	l.inventory(node, nil)
+	l.role = "no-such-role"
+	seen := func(v any) string { b, _ := json.Marshal(v); return string(b) }
+	clean := func(what string, v any) {
+		t.Helper()
+		for _, secret := range []string{"secret-", node.id, h.id, "db-01", "web-02", "office"} {
+			if strings.Contains(seen(v), secret) {
+				t.Errorf("%s shows %q: %s", what, secret, seen(v))
+			}
+		}
+	}
+	picker := l.want(http.StatusOK, http.MethodGet, "/hypervisor-guests", "")
+	clean("picker", picker)
+	if g := picker["guests"].([]any)[0].(map[string]any); g["host"] == nil {
+		t.Error("the picker does not say that the guest is taken")
+	}
+	if got := l.want(http.StatusOK, http.MethodGet, "/hypervisor-guests?search=db-01", ""); got["total"] != 0.0 {
+		t.Error("a search by name tells which guests exist")
+	}
+	held := picker["guests"].([]any)[0].(map[string]any)["id"].(string)
+	free := picker["guests"].([]any)[2].(map[string]any)["id"].(string)
+	clean("conflict", l.want(http.StatusConflict, http.MethodPut, "/hosts/"+other.id+"/hypervisor-link", `{"guest_id":"`+held+`"}`))
+	clean("link", l.want(http.StatusOK, http.MethodPut, "/hosts/"+other.id+"/hypervisor-link", `{"guest_id":"`+free+`"}`))
+}
+
+func TestGuestInventoryPermissionNeedsANode(t *testing.T) {
+	l := newHVLab(t, pgtest.OpenEmpty(t))
+	node := l.host("pve1")
+	stored := func() bool {
+		b, _ := json.Marshal(map[string]any{"packages": []map[string]any{{"name": "bash", "currentVersion": "5"}}, "hostname": "h", "osType": "debian", "osVersion": "13",
+			"host_permissions": map[string]any{"mode": "full", "allow_guest_inventory": true}})
+		if code, out := l.call(http.MethodPost, "/hosts/update", b, &node); code != http.StatusOK {
+			t.Fatalf("report: %d %v", code, out)
+		}
+		var v bool
+		if err := l.d.RawQueryRow(context.Background(), `SELECT COALESCE(agent_permissions ? 'allow_guest_inventory', false) FROM hosts WHERE id = $1`, node.id).Scan(&v); err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	if stored() {
+		t.Error("a host that is not a node set a node's permission")
+	}
+	l.inventory(node, nil)
+	if !stored() {
+		t.Error("a node's permission was not stored")
+	}
+}
+
+func TestHypervisorBurstLeavesOtherContextsAlone(t *testing.T) {
+	busy, calm := newHVLab(t, smallPool(t)), newHVLab(t, smallPool(t))
+	nodes := make([]hvHost, 60)
+	for i := range nodes {
+		nodes[i] = busy.host(fmt.Sprint("n", i))
+	}
+	other := calm.host("pve1")
+	calm.inventory(other, nil)
+	var wg sync.WaitGroup
+	done := make(chan struct{})
+	for _, n := range nodes {
+		wg.Go(func() { busy.inventoryAs(n) })
+	}
+	go func() { wg.Wait(); close(done) }()
+	worst, lists := time.Duration(0), 0
+	for running := true; running; lists++ {
+		start := time.Now()
+		calm.inventory(other, func(inv map[string]any) { only("104")(inv); inv["cluster_key"] = fmt.Sprint("id:", lists) })
+		worst = max(worst, time.Since(start))
+		select {
+		case <-done:
+			running = false
+		default:
+		}
+	}
+	t.Logf("%d lists of another context during the burst, the slowest in %s", lists, worst)
+	if worst > 500*time.Millisecond {
+		t.Errorf("a list of another context took %s", worst)
+	}
+}
+
+type trackedBody struct {
+	io.Reader
+	once    sync.Once
+	reading *atomic.Int32
+	most    *atomic.Int32
+}
+
+func (b *trackedBody) Read(p []byte) (int, error) {
+	b.once.Do(func() {
+		n := b.reading.Add(1)
+		for m := b.most.Load(); n > m && !b.most.CompareAndSwap(m, n); m = b.most.Load() {
+		}
+	})
+	return b.Reader.Read(p)
+}
+
+func (b *trackedBody) Close() error { return nil }
+
+func TestHypervisorWaitingListsAreNotRead(t *testing.T) {
+	d, ctx := smallPool(t), context.Background()
+	l := newHVLab(t, d)
+	first := l.host("first")
+	l.inventory(first, nil)
+	held, err := d.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := held.Exec(ctx, `SELECT 1 FROM hypervisors WHERE host_id = $1 FOR UPDATE`, first.id); err != nil {
+		t.Fatal(err)
+	}
+	l.now = l.now.Add(time.Minute)
+	nodes := []hvHost{first}
+	for i := range 40 {
+		nodes = append(nodes, l.host(fmt.Sprint("n", i)))
+	}
+	var reading, most atomic.Int32
+	var wg sync.WaitGroup
+	for i, n := range nodes {
+		wg.Go(func() {
+			req := httptest.NewRequest(http.MethodPost, "/hosts/guests", &trackedBody{Reader: bytes.NewReader(hvFixture(t, "inventory.json")), reading: &reading, most: &most})
+			req.Header.Set("X-API-ID", n.apiID)
+			req.Header.Set("X-API-KEY", n.key)
+			rec := httptest.NewRecorder()
+			l.router.ServeHTTP(rec, req.WithContext(hostctx.WithDB(ctx, d)))
+			if rec.Code != http.StatusOK {
+				t.Errorf("list %d: %d %s", i, rec.Code, rec.Body)
+			}
+		})
+		if i == 0 {
+			time.Sleep(100 * time.Millisecond)
+		}
+	}
+	time.Sleep(300 * time.Millisecond)
+	if n := most.Load(); n != 8 {
+		t.Errorf("%d lists were read while the first waited, want 8", n)
+	}
+	_ = held.Rollback(ctx)
+	wg.Wait()
+}
+
+func TestHypervisorNewClusterKeyKeepsLinksAndTrust(t *testing.T) {
+	l := newHVLab(t, pgtest.OpenEmpty(t))
+	one, two := l.host("pve1"), l.host("pve2")
+	vm, ct, picked := l.host("db-01"), l.host("web-02"), l.host("picked")
+	key := func(k string, guests func(map[string]any)) func(map[string]any) {
+		return func(inv map[string]any) {
+			inv["cluster_key"] = k
+			guests(inv)
+		}
+	}
+	const old, upgraded = "ca:0123456789abcdef", "id:w5qczgiem26qnwzwsoil"
+	l.report(vm, hvUUID, hvMACVM)
+	l.report(ct, "", hvMACCt)
+	l.inventory(one, key(old, only("104", "112", "131")))
+	l.inventory(two, key(old, only()))
+	free := l.want(http.StatusOK, http.MethodGet, "/hypervisor-guests?search=131", "")["guests"].([]any)[0].(map[string]any)["id"].(string)
+	l.want(http.StatusOK, http.MethodPut, "/hosts/"+picked.id+"/hypervisor-link", `{"guest_id":"`+free+`"}`)
+	l.exec(`UPDATE host_hypervisor_links SET trust = 'verified', verified_by = 'proof', verified_at = NOW()`)
+
+	hosts := map[string]hvHost{"uuid": vm, "mac": ct, "manual": picked}
+	check := func(when, node string) {
+		t.Helper()
+		for method, h := range hosts {
+			got := l.link(h)
+			if got["state"] != "linked" || got["trust"] != "verified" || got["problem"] != nil || got["method"] != method || got["node"].(map[string]any)["name"] != node {
+				t.Errorf("%s, linked by %s: %v", when, method, got)
+			}
+		}
+		var stale int
+		if err := l.d.RawQueryRow(context.Background(), `SELECT count(*) FROM host_hypervisor_links l JOIN hypervisor_guests g ON g.id = l.guest_id JOIN hypervisors h ON h.host_id = g.node_host_id
+			WHERE l.pinned_cluster_key IS DISTINCT FROM h.cluster_key`).Scan(&stale); err != nil || stale != 0 {
+			t.Errorf("%s: %d links pin another key (%v)", when, stale, err)
+		}
+	}
+	check("before", "pve1")
+	l.inventory(one, key(upgraded, only("104", "112", "131")))
+	check("after the first node was upgraded", "pve1")
+	l.inventory(two, key(upgraded, only()))
+	check("after both nodes were upgraded", "pve1")
+	for event, want := range map[string]int{store.AuditHypervisorLinkProblem: 0, store.AuditHypervisorLinkRemoved: 0, store.AuditHypervisorLinkSet: 1} {
+		for _, h := range hosts {
+			if n := l.audits(event, h.id); n != want {
+				t.Errorf("%s audited %d times for one host, want %d", event, n, want)
+			}
+		}
+	}
+
+	l.inventory(two, key(upgraded, only("104", "112", "131")))
+	l.inventory(one, key(upgraded, only()))
+	check("after the guests moved", "pve2")
 }

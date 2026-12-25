@@ -50,6 +50,7 @@ type InstallHandler struct {
 	notify     *notifications.Emitter
 	db         database.DBProvider
 	hvLinks    *store.HypervisorsStore
+	hvMatcher  *HypervisorMatcher
 }
 
 // WithNotifier lets a refused report raise a host_report_rejected event.
@@ -606,6 +607,7 @@ func (h *InstallHandler) ServePing(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if hasBody {
+		h.dropNodePermissions(r.Context(), checkin.ID, req.HostPermissions)
 		mp := buildMetricsParams(&req)
 		if err := h.hosts.UpdateMetrics(r.Context(), checkin.ID, mp); err != nil {
 			slog.Error("failed to update host metrics", "host_id", checkin.ID, "error", err)
@@ -1160,6 +1162,7 @@ func (h *InstallHandler) ServeUpdate(w http.ResponseWriter, r *http.Request) {
 
 	h.matchHypervisorGuest(r.Context(), host, &payload, sections)
 
+	h.dropNodePermissions(r.Context(), host.ID, payload.HostPermissions)
 	if perms := payload.HostPermissions.Normalised(); perms != nil {
 		if err := h.hosts.SetAgentPermissions(r.Context(), host.ID, perms); err != nil {
 			slog.Warn("failed to store agent permissions", "host_id", host.ID, "error", err)

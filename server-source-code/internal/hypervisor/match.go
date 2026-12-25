@@ -1,6 +1,7 @@
 package hypervisor
 
 import (
+	"maps"
 	"slices"
 	"time"
 )
@@ -93,6 +94,40 @@ type matcher struct {
 // Match works out what every link should be and returns only the differences. Running it again on its own
 // result returns nothing. A guest that a link already holds is never given to another host.
 func Match(now time.Time, guests []Guest, edges []Edge, links []Link) []Change {
+	state := make(map[string]*Link, len(links))
+	first := make(map[string]*Link, len(links))
+	for i := range links {
+		state[links[i].HostID], first[links[i].HostID] = &links[i], &links[i]
+	}
+	touched := map[string]bool{}
+	// One link that moves can free a guest for another, so this goes on until nothing moves.
+	for range maxPasses {
+		current := make([]Link, 0, len(state))
+		for _, l := range state {
+			if l != nil {
+				current = append(current, *l)
+			}
+		}
+		changes := matchOnce(now, guests, edges, current)
+		if len(changes) == 0 {
+			break
+		}
+		for _, c := range changes {
+			state[c.HostID], touched[c.HostID] = c.After, true
+		}
+	}
+	out := make([]Change, 0, len(touched))
+	for _, id := range slices.Sorted(maps.Keys(touched)) {
+		if !sameLink(first[id], state[id]) {
+			out = append(out, Change{HostID: id, Before: first[id], After: state[id]})
+		}
+	}
+	return out
+}
+
+const maxPasses = 10
+
+func matchOnce(now time.Time, guests []Guest, edges []Edge, links []Link) []Change {
 	m := &matcher{
 		guests: usableGuests(now, guests),
 		hosts:  map[string]*hostEdges{},
@@ -179,8 +214,12 @@ func Match(now time.Time, guests []Guest, edges []Edge, links []Link) []Change {
 func (m *matcher) next(l Link) *Link {
 	manual := l.Method != nil && *l.Method == MethodManual
 	if l.GuestID != nil {
-		if g, ok := m.guests[*l.GuestID]; ok && !g.Gone {
-			return m.recheck(l, g, manual)
+		if g, ok := m.guests[*l.GuestID]; ok {
+			if !g.Gone {
+				return m.recheck(l, g, manual)
+			}
+			// The guest left, but its old node may have a new key since, and the guest is looked for under that one.
+			l.PinnedClusterKey = &g.ClusterKey
 		}
 	}
 	if l.PinnedExternalID == nil {
@@ -215,6 +254,10 @@ func (m *matcher) recheck(l Link, g Guest, manual bool) *Link {
 	evidence := byUUID || byMAC
 	differs := !equal(l.PinnedUUID, g.HardwareUUID) || (l.PinnedUID != nil && !equal(l.PinnedUID, g.PlatformUID))
 	flagged := l.Problem != nil && *l.Problem == ProblemChanged
+	if !differs {
+		// A node can get a new cluster key, for example on an upgrade. The guest is the same, so only the pin follows.
+		l.PinnedClusterKey = &g.ClusterKey
+	}
 	changed := func() *Link {
 		l.DropTrust()
 		l.Problem = ptr(ProblemChanged)
@@ -230,10 +273,19 @@ func (m *matcher) recheck(l Link, g Guest, manual bool) *Link {
 				return changed()
 			}
 		}
+		// A pick needs no evidence. But a person confirmed this one because host and guest shared an identifier, and a
+		// flagged one stays flagged until they do again or someone picks again.
+		confirmed := l.Trust == TrustVerified && l.VerifiedBy != nil && *l.VerifiedBy == VerifiedByPerson
+		if !evidence && (flagged || confirmed) {
+			return changed()
+		}
 		l.Problem = nil
 		return &l
 	}
 
+	if evidence && m.rival(l.HostID, g) {
+		return &Link{HostID: l.HostID, Trust: TrustLinked, Problem: ptr(ProblemAmbiguous)}
+	}
 	switch {
 	case evidence && differs && (l.Trust == TrustVerified || flagged):
 		return changed()
@@ -293,6 +345,30 @@ func (m *matcher) evidence(hostID, guestID string) (byUUID, byMAC bool) {
 		return false, false
 	}
 	return slices.Contains(h.uuid, guestID), slices.Contains(h.mac, guestID)
+}
+
+// rival reports whether another guest matches the host at least as well as g. A guest that is on its way to another
+// node is listed by both for a while; that is the same guest, not a rival.
+func (m *matcher) rival(hostID string, g Guest) bool {
+	h := m.hosts[hostID]
+	others := func(ids []string) (n int, found bool) {
+		for _, id := range ids {
+			o := m.guests[id]
+			switch {
+			case id == g.ID:
+				found = true
+			case o.ClusterKey != g.ClusterKey || o.ExternalID != g.ExternalID || !sameGuest(o, g):
+				n++
+			}
+		}
+		return n, found
+	}
+	byUUID, uuidHere := others(h.uuid)
+	byMAC, macHere := others(h.mac)
+	if byUUID > 0 {
+		return true
+	}
+	return byMAC > 0 && (!uuidHere || !macHere)
 }
 
 // unique returns the guest when exactly one host and one guest match. A UUID match beats a MAC match.

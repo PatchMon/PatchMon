@@ -102,6 +102,40 @@ func TestParseInventoryCleans(t *testing.T) {
 	}
 }
 
+func TestInventoryDropsRepeatedMACsAndInvisibleCharacters(t *testing.T) {
+	var inv map[string]any
+	if err := json.Unmarshal(fixture(t, "inventory.json"), &inv); err != nil {
+		t.Fatal(err)
+	}
+	g := inv["guests"].([]any)[0].(map[string]any)
+	g["name"] = "\u202egnp.exe\u200b"
+	inv["node_name"] = "pve\u202e1"
+	same := make([]string, 32)
+	for i := range same {
+		same[i] = "bc:24:11:aa:bb:cc"
+	}
+	g["macs"] = same
+	raw, _ := json.Marshal(inv)
+	got, err := ParseInventory(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Guests[0].Name != "gnp.exe" || got.NodeName != "pve1" || len(got.Guests[0].MACs) != 1 {
+		t.Errorf("name %q on %q with %d MACs", got.Guests[0].Name, got.NodeName, len(got.Guests[0].MACs))
+	}
+}
+
+func TestNoLongerAHypervisor(t *testing.T) {
+	if _, err := ParseInventory([]byte(`{"hypervisor": false}`)); !errors.Is(err, ErrNotAHypervisor) {
+		t.Errorf("the message: %v", err)
+	}
+	for _, raw := range []string{`{"hypervisor": true}`, strings.Replace(string(fixture(t, "inventory.json")), "{", `{"hypervisor": false,`, 1)} {
+		if _, err := ParseInventory([]byte(raw)); err == nil || errors.Is(err, ErrNotAHypervisor) {
+			t.Errorf("%.40s: %v", raw, err)
+		}
+	}
+}
+
 func TestFixturesAreValidJSON(t *testing.T) {
 	files, _ := filepath.Glob("testdata/*.json")
 	if len(files) < 50 {

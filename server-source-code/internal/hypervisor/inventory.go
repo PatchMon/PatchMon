@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -21,11 +22,16 @@ const (
 	StaleAfter = time.Hour
 	// KeepGoneFor is how long a guest its node no longer reports is kept.
 	KeepGoneFor = 7 * 24 * time.Hour
+	// KeepSilentNodeFor is how long the guests of a node that sends no list are kept.
+	KeepSilentNodeFor = 7 * 24 * time.Hour
+	// MinInventoryGap is the shortest time between two lists of one node.
+	MinInventoryGap = 10 * time.Second
+	// MaxMACs is how many MAC addresses one guest can have.
+	MaxMACs = 32
 
 	maxText       = 100
 	maxKey        = 128
 	maxGuestName  = 255
-	maxMACs       = 32
 	maxStorage    = 256
 	maxReasonCode = 64
 )
@@ -108,16 +114,28 @@ type Storage struct {
 	MetadataPercent *float64 `json:"metadata_percent"`
 }
 
+// ErrNotAHypervisor is returned for the message an agent sends when its host stopped being a hypervisor.
+var ErrNotAHypervisor = errors.New("the host is no longer a hypervisor")
+
 // ParseInventory decodes and checks a guest list.
 func ParseInventory(raw []byte) (*Inventory, error) {
-	var inv Inventory
+	var inv struct {
+		Inventory
+		Hypervisor *bool `json:"hypervisor"`
+	}
 	if err := json.Unmarshal(raw, &inv); err != nil {
 		return nil, fmt.Errorf("decode: %w", err)
+	}
+	if inv.Hypervisor != nil {
+		if !*inv.Hypervisor && len(inv.Guests) == 0 && inv.Platform == "" {
+			return nil, ErrNotAHypervisor
+		}
+		return nil, errors.New("hypervisor is only sent as false and alone")
 	}
 	if err := inv.normalise(); err != nil {
 		return nil, err
 	}
-	return &inv, nil
+	return &inv.Inventory, nil
 }
 
 func (inv *Inventory) normalise() error {
@@ -129,6 +147,11 @@ func (inv *Inventory) normalise() error {
 	}
 	if !validKey(inv.ClusterKey) {
 		return errors.New("cluster_key is not valid")
+	}
+	for _, name := range []*string{&inv.PlatformName, &inv.NodeName, inv.ClusterName} {
+		if name != nil {
+			*name = withoutFormatting(*name)
+		}
 	}
 	if inv.ClusterName != nil && *inv.ClusterName == "" {
 		inv.ClusterName = nil
@@ -180,9 +203,11 @@ func (g *ReportedGuest) normalise(snapshotsAllowed bool) error {
 	if g.PlatformUID != nil && !validKey(*g.PlatformUID) {
 		return errors.New("platform_uid is not valid")
 	}
-	if len(g.MACs) > maxMACs {
+	if len(g.MACs) > MaxMACs {
 		return errors.New("too many macs")
 	}
+	slices.Sort(g.MACs)
+	g.MACs = slices.Compact(g.MACs)
 	for _, m := range g.MACs {
 		if !macPattern.MatchString(m) {
 			return errors.New("mac is not valid")
@@ -220,13 +245,23 @@ func validText(s string) bool {
 	return utf8.RuneCountInString(s) <= maxText && !strings.ContainsFunc(s, unicode.IsControl)
 }
 
+// withoutFormatting removes invisible characters, such as those that turn the direction of the text around them.
+func withoutFormatting(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.Is(unicode.Cf, r) {
+			return -1
+		}
+		return r
+	}, s)
+}
+
 func cleanName(s string) string {
 	s = strings.TrimSpace(strings.Map(func(r rune) rune {
 		if unicode.IsControl(r) {
 			return -1
 		}
 		return r
-	}, s))
+	}, withoutFormatting(s)))
 	if r := []rune(s); len(r) > maxGuestName {
 		s = string(r[:maxGuestName])
 	}

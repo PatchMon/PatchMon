@@ -16,7 +16,7 @@ WITH base_hosts AS (
     SELECT h.id, h.status, h.last_update, h.needs_reboot
     FROM hosts h
     WHERE ($4::text IS NULL OR h.friendly_name ILIKE '%' || $4 || '%' OR h.hostname ILIKE '%' || $4 || '%' OR h.ip ILIKE '%' || $4 || '%' OR h.os_type ILIKE '%' || $4 || '%' OR h.notes ILIKE '%' || $4 || '%'
-        OR h.id IN (SELECT hl.host_id FROM host_hypervisor_links hl JOIN hypervisor_guests hg ON hg.id = hl.guest_id WHERE hg.external_id ILIKE '%' || $4 || '%'))
+        OR h.id IN (SELECT hl.host_id FROM host_hypervisor_links hl JOIN hypervisor_guests hg ON hg.id = hl.guest_id AND hg.gone_at IS NULL WHERE hg.external_id ILIKE '%' || $4 || '%'))
     AND (
         $5::text IS NULL
         OR ($5 = 'ungrouped' AND NOT EXISTS (SELECT 1 FROM host_group_memberships hgm WHERE hgm.host_id = h.id))
@@ -51,10 +51,10 @@ WITH base_hosts AS (
     AND ($20::text IS NULL OR (CASE WHEN $20 = '' THEN COALESCE(h.hostname, '') = '' ELSE h.hostname ILIKE '%' || $20 || '%' END))
     AND ($21::text IS NULL OR (CASE WHEN $21 = '' THEN COALESCE(h.ip, '') = '' ELSE h.ip ILIKE '%' || $21 || '%' END))
     AND ($22::text IS NULL OR (CASE WHEN $22 = '' THEN COALESCE(h.notes, '') = '' ELSE h.notes ILIKE '%' || $22 || '%' END))
-    AND ($23::text IS NULL OR h.id IN (SELECT hl.host_id FROM host_hypervisor_links hl JOIN hypervisor_guests hg ON hg.id = hl.guest_id WHERE hg.node_host_id = $23))
+    AND ($23::text IS NULL OR h.id IN (SELECT hl.host_id FROM host_hypervisor_links hl JOIN hypervisor_guests hg ON hg.id = hl.guest_id AND hg.gone_at IS NULL WHERE hg.node_host_id = $23))
     AND ($24::text IS NULL OR (CASE WHEN $24 = 'none'
-        THEN h.id NOT IN (SELECT hl.host_id FROM host_hypervisor_links hl WHERE hl.guest_id IS NOT NULL)
-        ELSE h.id IN (SELECT hl.host_id FROM host_hypervisor_links hl JOIN hypervisor_guests hg ON hg.id = hl.guest_id WHERE hg.kind = $24) END))
+        THEN h.id NOT IN (SELECT hl.host_id FROM host_hypervisor_links hl JOIN hypervisor_guests hg ON hg.id = hl.guest_id AND hg.gone_at IS NULL)
+        ELSE h.id IN (SELECT hl.host_id FROM host_hypervisor_links hl JOIN hypervisor_guests hg ON hg.id = hl.guest_id AND hg.gone_at IS NULL WHERE hg.kind = $24) END))
     AND (
         $25::text IS NULL
         OR (h.api_id IN (SELECT unnest($26::text[]))) = ($25 = 'connected')
@@ -408,7 +408,7 @@ WITH base_hosts AS (
         h.compliance_scanner_status->'scanner_info'->>'ssg_version' AS ssg_version
     FROM hosts h
     WHERE ($3::text IS NULL OR h.friendly_name ILIKE '%' || $3 || '%' OR h.hostname ILIKE '%' || $3 || '%' OR h.ip ILIKE '%' || $3 || '%' OR h.os_type ILIKE '%' || $3 || '%' OR h.notes ILIKE '%' || $3 || '%'
-        OR h.id IN (SELECT hl.host_id FROM host_hypervisor_links hl JOIN hypervisor_guests hg ON hg.id = hl.guest_id WHERE hg.external_id ILIKE '%' || $3 || '%'))
+        OR h.id IN (SELECT hl.host_id FROM host_hypervisor_links hl JOIN hypervisor_guests hg ON hg.id = hl.guest_id AND hg.gone_at IS NULL WHERE hg.external_id ILIKE '%' || $3 || '%'))
     AND (
         $4::text IS NULL
         OR ($4 = 'ungrouped' AND NOT EXISTS (SELECT 1 FROM host_group_memberships hgm WHERE hgm.host_id = h.id))
@@ -443,10 +443,10 @@ WITH base_hosts AS (
     AND ($20::text IS NULL OR (CASE WHEN $20 = '' THEN COALESCE(h.hostname, '') = '' ELSE h.hostname ILIKE '%' || $20 || '%' END))
     AND ($21::text IS NULL OR (CASE WHEN $21 = '' THEN COALESCE(h.ip, '') = '' ELSE h.ip ILIKE '%' || $21 || '%' END))
     AND ($22::text IS NULL OR (CASE WHEN $22 = '' THEN COALESCE(h.notes, '') = '' ELSE h.notes ILIKE '%' || $22 || '%' END))
-    AND ($23::text IS NULL OR h.id IN (SELECT hl.host_id FROM host_hypervisor_links hl JOIN hypervisor_guests hg ON hg.id = hl.guest_id WHERE hg.node_host_id = $23))
+    AND ($23::text IS NULL OR h.id IN (SELECT hl.host_id FROM host_hypervisor_links hl JOIN hypervisor_guests hg ON hg.id = hl.guest_id AND hg.gone_at IS NULL WHERE hg.node_host_id = $23))
     AND ($24::text IS NULL OR (CASE WHEN $24 = 'none'
-        THEN h.id NOT IN (SELECT hl.host_id FROM host_hypervisor_links hl WHERE hl.guest_id IS NOT NULL)
-        ELSE h.id IN (SELECT hl.host_id FROM host_hypervisor_links hl JOIN hypervisor_guests hg ON hg.id = hl.guest_id WHERE hg.kind = $24) END))
+        THEN h.id NOT IN (SELECT hl.host_id FROM host_hypervisor_links hl JOIN hypervisor_guests hg ON hg.id = hl.guest_id AND hg.gone_at IS NULL)
+        ELSE h.id IN (SELECT hl.host_id FROM host_hypervisor_links hl JOIN hypervisor_guests hg ON hg.id = hl.guest_id AND hg.gone_at IS NULL WHERE hg.kind = $24) END))
     AND (
         $25::text IS NULL
         OR (h.api_id IN (SELECT unnest($26::text[]))) = ($25 = 'connected')
@@ -858,7 +858,7 @@ WITH base_hosts AS (
         ), '')::text AS first_group_name
     FROM hosts h
     WHERE ($5::text IS NULL OR h.friendly_name ILIKE '%' || $5 || '%' OR h.hostname ILIKE '%' || $5 || '%' OR h.ip ILIKE '%' || $5 || '%' OR h.os_type ILIKE '%' || $5 || '%' OR h.notes ILIKE '%' || $5 || '%'
-        OR h.id IN (SELECT hl.host_id FROM host_hypervisor_links hl JOIN hypervisor_guests hg ON hg.id = hl.guest_id WHERE hg.external_id ILIKE '%' || $5 || '%'))
+        OR h.id IN (SELECT hl.host_id FROM host_hypervisor_links hl JOIN hypervisor_guests hg ON hg.id = hl.guest_id AND hg.gone_at IS NULL WHERE hg.external_id ILIKE '%' || $5 || '%'))
     AND (
         $6::text IS NULL
         OR ($6 = 'ungrouped' AND NOT EXISTS (SELECT 1 FROM host_group_memberships hgm WHERE hgm.host_id = h.id))
@@ -893,10 +893,10 @@ WITH base_hosts AS (
     AND ($22::text IS NULL OR (CASE WHEN $22 = '' THEN COALESCE(h.hostname, '') = '' ELSE h.hostname ILIKE '%' || $22 || '%' END))
     AND ($23::text IS NULL OR (CASE WHEN $23 = '' THEN COALESCE(h.ip, '') = '' ELSE h.ip ILIKE '%' || $23 || '%' END))
     AND ($24::text IS NULL OR (CASE WHEN $24 = '' THEN COALESCE(h.notes, '') = '' ELSE h.notes ILIKE '%' || $24 || '%' END))
-    AND ($25::text IS NULL OR h.id IN (SELECT hl.host_id FROM host_hypervisor_links hl JOIN hypervisor_guests hg ON hg.id = hl.guest_id WHERE hg.node_host_id = $25))
+    AND ($25::text IS NULL OR h.id IN (SELECT hl.host_id FROM host_hypervisor_links hl JOIN hypervisor_guests hg ON hg.id = hl.guest_id AND hg.gone_at IS NULL WHERE hg.node_host_id = $25))
     AND ($26::text IS NULL OR (CASE WHEN $26 = 'none'
-        THEN h.id NOT IN (SELECT hl.host_id FROM host_hypervisor_links hl WHERE hl.guest_id IS NOT NULL)
-        ELSE h.id IN (SELECT hl.host_id FROM host_hypervisor_links hl JOIN hypervisor_guests hg ON hg.id = hl.guest_id WHERE hg.kind = $26) END))
+        THEN h.id NOT IN (SELECT hl.host_id FROM host_hypervisor_links hl JOIN hypervisor_guests hg ON hg.id = hl.guest_id AND hg.gone_at IS NULL)
+        ELSE h.id IN (SELECT hl.host_id FROM host_hypervisor_links hl JOIN hypervisor_guests hg ON hg.id = hl.guest_id AND hg.gone_at IS NULL WHERE hg.kind = $26) END))
     AND (
         $27::text IS NULL
         OR (h.api_id IN (SELECT unnest($28::text[]))) = ($27 = 'connected')
@@ -1213,7 +1213,7 @@ WITH base_hosts AS (
         END AS reporting_state
     FROM hosts h
     WHERE ($5::text IS NULL OR h.friendly_name ILIKE '%' || $5 || '%' OR h.hostname ILIKE '%' || $5 || '%' OR h.ip ILIKE '%' || $5 || '%' OR h.os_type ILIKE '%' || $5 || '%' OR h.notes ILIKE '%' || $5 || '%'
-        OR h.id IN (SELECT hl.host_id FROM host_hypervisor_links hl JOIN hypervisor_guests hg ON hg.id = hl.guest_id WHERE hg.external_id ILIKE '%' || $5 || '%'))
+        OR h.id IN (SELECT hl.host_id FROM host_hypervisor_links hl JOIN hypervisor_guests hg ON hg.id = hl.guest_id AND hg.gone_at IS NULL WHERE hg.external_id ILIKE '%' || $5 || '%'))
     AND (
         $6::text IS NULL
         OR ($6 = 'ungrouped' AND NOT EXISTS (SELECT 1 FROM host_group_memberships hgm WHERE hgm.host_id = h.id))
@@ -1248,10 +1248,10 @@ WITH base_hosts AS (
     AND ($22::text IS NULL OR (CASE WHEN $22 = '' THEN COALESCE(h.hostname, '') = '' ELSE h.hostname ILIKE '%' || $22 || '%' END))
     AND ($23::text IS NULL OR (CASE WHEN $23 = '' THEN COALESCE(h.ip, '') = '' ELSE h.ip ILIKE '%' || $23 || '%' END))
     AND ($24::text IS NULL OR (CASE WHEN $24 = '' THEN COALESCE(h.notes, '') = '' ELSE h.notes ILIKE '%' || $24 || '%' END))
-    AND ($25::text IS NULL OR h.id IN (SELECT hl.host_id FROM host_hypervisor_links hl JOIN hypervisor_guests hg ON hg.id = hl.guest_id WHERE hg.node_host_id = $25))
+    AND ($25::text IS NULL OR h.id IN (SELECT hl.host_id FROM host_hypervisor_links hl JOIN hypervisor_guests hg ON hg.id = hl.guest_id AND hg.gone_at IS NULL WHERE hg.node_host_id = $25))
     AND ($26::text IS NULL OR (CASE WHEN $26 = 'none'
-        THEN h.id NOT IN (SELECT hl.host_id FROM host_hypervisor_links hl WHERE hl.guest_id IS NOT NULL)
-        ELSE h.id IN (SELECT hl.host_id FROM host_hypervisor_links hl JOIN hypervisor_guests hg ON hg.id = hl.guest_id WHERE hg.kind = $26) END))
+        THEN h.id NOT IN (SELECT hl.host_id FROM host_hypervisor_links hl JOIN hypervisor_guests hg ON hg.id = hl.guest_id AND hg.gone_at IS NULL)
+        ELSE h.id IN (SELECT hl.host_id FROM host_hypervisor_links hl JOIN hypervisor_guests hg ON hg.id = hl.guest_id AND hg.gone_at IS NULL WHERE hg.kind = $26) END))
     AND (
         $27::text IS NULL
         OR (h.api_id IN (SELECT unnest($28::text[]))) = ($27 = 'connected')

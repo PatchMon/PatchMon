@@ -719,6 +719,7 @@ func (s *HostsStore) Delete(ctx context.Context, id string) error {
 	if err := d.Queries.DeleteHost(ctx, id); err != nil {
 		return err
 	}
+	matchAfterHostDelete(ctx, d)
 	if s.seats != nil {
 		s.seats.HostsChanged(ctx)
 	}
@@ -734,6 +735,7 @@ func (s *HostsStore) DeleteMany(ctx context.Context, ids []string) (int64, error
 	if err := d.Queries.DeleteHostsByIDs(ctx, ids); err != nil {
 		return 0, err
 	}
+	matchAfterHostDelete(ctx, d)
 	if s.seats != nil {
 		s.seats.HostsChanged(ctx)
 	}

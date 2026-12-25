@@ -594,6 +594,9 @@ func (s *LicenseStore) ReadOnlyFor(ctx context.Context, days int) ([]ReadOnlyHos
 // DeleteReadOnlyFor deletes a host only while it is still read-only and has been for at least days.
 func (s *LicenseStore) DeleteReadOnlyFor(ctx context.Context, hostID string, days int) (bool, error) {
 	n, err := s.db.DB(ctx).Queries.DeleteHostReadOnlyFor(ctx, db.DeleteHostReadOnlyForParams{ID: hostID, Days: safeconv.ClampToInt32(days)})
+	if n > 0 {
+		matchAfterHostDelete(ctx, s.db.DB(ctx))
+	}
 	return n > 0, err
 }
 

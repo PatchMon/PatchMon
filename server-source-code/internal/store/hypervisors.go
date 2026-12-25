@@ -1,9 +1,13 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -15,6 +19,8 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtime"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/safeconv"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
@@ -52,10 +58,71 @@ func NewHypervisorsStore(db database.DBProvider) *HypervisorsStore {
 
 func timestamptz(t time.Time) pgtype.Timestamptz { return pgtime.FromPtrTz(&t) }
 
-// matchingTx runs fn, then brings every link up to date, all under one lock per database.
-func (s *HypervisorsStore) matchingTx(ctx context.Context, now time.Time, audit AuditEntry, fn func(q *db.Queries) error) error {
-	d := s.db.DB(ctx)
+const (
+	matchingTries            = 3
+	matchingLockTimeout      = "5s"
+	matchingStatementTimeout = "10s"
+	matchingLimit            = 20 * time.Second
+)
+
+// matchingTx runs fn under one lock per database and, when fn asks for it, brings every link up to date. audit is used
+// for the links of hostID, the host a person changed; links of other hosts that change with it are automatic.
+func (s *HypervisorsStore) matchingTx(ctx context.Context, now time.Time, hostID string, audit AuditEntry, fn func(q *db.Queries) (match bool, err error)) error {
+	return matchingTx(ctx, s.db.DB(ctx), now, hostID, audit, fn)
+}
+
+func matchingTx(ctx context.Context, d *database.DB, now time.Time, hostID string, audit AuditEntry, fn func(q *db.Queries) (bool, error)) error {
+	leave, err := linkQueues.enter(ctx, d)
+	if err != nil {
+		return err
+	}
+	defer leave()
+	limited, cancel := context.WithTimeout(ctx, matchingLimit)
+	defer cancel()
+	err = retryHypervisorTx(func() error { return matchingOnce(limited, d, now, hostID, audit, fn) })
+	if err != nil && limited.Err() != nil && ctx.Err() == nil {
+		return fmt.Errorf("%w: %w", ErrMatchingBusy, err)
+	}
+	return err
+}
+
+// retryHypervisorTx tries again when a host or guest was deleted meanwhile, and names the errors of the time limits.
+func retryHypervisorTx(run func() error) error {
+	for try := 1; ; try++ {
+		err := run()
+		var pgErr *pgconn.PgError
+		if !errors.As(err, &pgErr) {
+			return err
+		}
+		switch pgErr.Code {
+		case "55P03", "57014":
+			return fmt.Errorf("%w: %w", ErrMatchingBusy, err)
+		case "23503":
+		default:
+			if !database.IsRetryable(err) {
+				return err
+			}
+		}
+		if try == matchingTries {
+			return err
+		}
+	}
+}
+
+func beginLimited(ctx context.Context, d *database.DB) (pgx.Tx, error) {
 	tx, err := d.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := tx.Exec(ctx, "SET LOCAL lock_timeout = '"+matchingLockTimeout+"'; SET LOCAL statement_timeout = '"+matchingStatementTimeout+"'"); err != nil {
+		_ = tx.Rollback(context.WithoutCancel(ctx))
+		return nil, err
+	}
+	return tx, nil
+}
+
+func matchingOnce(ctx context.Context, d *database.DB, now time.Time, hostID string, audit AuditEntry, fn func(q *db.Queries) (bool, error)) error {
+	tx, err := beginLimited(ctx, d)
 	if err != nil {
 		return err
 	}
@@ -64,20 +131,30 @@ func (s *HypervisorsStore) matchingTx(ctx context.Context, now time.Time, audit 
 	if err := q.LockHypervisorMatching(ctx); err != nil {
 		return err
 	}
-	if err := fn(q); err != nil {
+	match, err := fn(q)
+	if err != nil {
 		return err
 	}
-	if err := matchLinks(ctx, q, now, audit); err != nil {
-		return err
+	if match {
+		// With a cached generic plan the lookup by MAC address compares every address with every other.
+		setCustomPlans(ctx, tx)
+		if err := matchLinks(ctx, q, now, hostID, audit); err != nil {
+			return err
+		}
 	}
 	return tx.Commit(ctx)
 }
 
-// SaveInventory replaces the guests of one node. Only that node's rows are written.
-func (s *HypervisorsStore) SaveInventory(ctx context.Context, nodeHostID string, inv *hypervisor.Inventory, now time.Time) error {
+// ErrInventoryTooSoon is returned for a guest list that follows the node's last one too closely.
+var ErrInventoryTooSoon = errors.New("guest list sent too soon after the last one")
+
+// SaveInventory replaces the guests of one node. Only that node's rows are written, and it does not wait for matching.
+// match reports whether links must be matched again, because something they depend on changed: an identifier, the
+// cluster, which guests there are, or a node going silent or coming back.
+func (s *HypervisorsStore) SaveInventory(ctx context.Context, nodeHostID string, inv *hypervisor.Inventory, now time.Time) (match bool, err error) {
 	caps, err := json.Marshal(inv.Capabilities)
 	if err != nil {
-		return err
+		return false, err
 	}
 	type row struct {
 		ID           string                    `json:"id"`
@@ -97,32 +174,207 @@ func (s *HypervisorsStore) SaveInventory(ctx context.Context, nodeHostID string,
 	}
 	payload, err := json.Marshal(rows)
 	if err != nil {
+		return false, err
+	}
+	err = s.inventoryTx(ctx, func(q *db.Queries) error {
+		match, err = saveInventory(ctx, q, nodeHostID, inv, caps, payload, reported, now)
+		return err
+	})
+	return match, err
+}
+
+func (s *HypervisorsStore) inventoryTx(ctx context.Context, fn func(q *db.Queries) error) error {
+	d := s.db.DB(ctx)
+	leave, err := inventoryQueues.enter(ctx, d)
+	if err != nil {
 		return err
 	}
-	return s.matchingTx(ctx, now, AuditEntry{}, func(q *db.Queries) error {
-		if err := q.UpsertHypervisor(ctx, db.UpsertHypervisorParams{
-			HostID: nodeHostID, Platform: inv.Platform, PlatformName: inv.PlatformName, Version: inv.Version, IDLabel: inv.IDLabel,
-			NodeName: inv.NodeName, ClusterKey: inv.ClusterKey, ClusterName: inv.ClusterName, Clustered: inv.Clustered,
-			InventoryAllowed: inv.InventoryAllowed, SnapshotsAllowed: inv.Snapshots.Allowed, MaxUsedPercent: inv.Snapshots.MaxUsedPercent,
-			Capabilities: caps, ReportedAt: timestamptz(now),
-		}); err != nil {
+	defer leave()
+	return retryHypervisorTx(func() error {
+		tx, err := beginLimited(ctx, d)
+		if err != nil {
 			return err
 		}
-		if !inv.InventoryAllowed {
-			return q.DeleteHypervisorGuests(ctx, nodeHostID)
-		}
-		if err := q.UpsertHypervisorGuests(ctx, db.UpsertHypervisorGuestsParams{NodeHostID: nodeHostID, SeenAt: timestamptz(now), Payload: payload}); err != nil {
+		defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+		if err := fn(d.Queries.WithTx(tx)); err != nil {
 			return err
 		}
-		if err := q.MarkHypervisorGuestsGone(ctx, db.MarkHypervisorGuestsGoneParams{SeenAt: timestamptz(now), NodeHostID: nodeHostID, Reported: reported}); err != nil {
-			return err
-		}
-		return q.DeleteHypervisorGuestsGoneBefore(ctx, db.DeleteHypervisorGuestsGoneBeforeParams{NodeHostID: nodeHostID, Before: timestamptz(now.Add(-hypervisor.KeepGoneFor))})
+		return tx.Commit(ctx)
 	})
 }
 
-// MatchAfterReport runs matching when a host report changed an identifier that a known guest has.
-func (s *HypervisorsStore) MatchAfterReport(ctx context.Context, before *models.Host, machineID string, interfaces []byte, now time.Time) error {
+func saveInventory(ctx context.Context, q *db.Queries, nodeHostID string, inv *hypervisor.Inventory, caps, payload []byte, reported []string, now time.Time) (bool, error) {
+	row, err := q.LockHypervisor(ctx, nodeHostID)
+	before, err := nilIfNoRows(&row, err)
+	if err != nil {
+		return false, err
+	}
+	if before != nil && now.Sub(before.ReportedAt.Time) < hypervisor.MinInventoryGap {
+		return false, ErrInventoryTooSoon
+	}
+	known, err := q.ListNodeGuestIdentities(ctx, nodeHostID)
+	if err != nil {
+		return false, err
+	}
+	replaced, changed := compareGuests(known, inv.Guests)
+	if len(replaced) > 0 {
+		// The one write outside this node's rows. Under the lock, or a match that is running now could put the trust back.
+		if err := q.LockHypervisorMatching(ctx); err != nil {
+			return false, err
+		}
+	}
+	if before == nil || before.ClusterKey != inv.ClusterKey || now.Sub(before.ReportedAt.Time) > hypervisor.StaleAfter {
+		changed = true
+	} else if !changed {
+		// A silent node's guest may now be this node's. Each node notices that once, at its first report after.
+		if changed, err = q.TwinWentSilent(ctx, db.TwinWentSilentParams{NodeHostID: nodeHostID, ClusterKey: inv.ClusterKey,
+			After: timestamptz(before.ReportedAt.Time.Add(-hypervisor.StaleAfter)), Until: timestamptz(now.Add(-hypervisor.StaleAfter))}); err != nil {
+			return false, err
+		}
+	}
+	if err := q.UpsertHypervisor(ctx, db.UpsertHypervisorParams{
+		HostID: nodeHostID, Platform: inv.Platform, PlatformName: inv.PlatformName, Version: inv.Version, IDLabel: inv.IDLabel,
+		NodeName: inv.NodeName, ClusterKey: inv.ClusterKey, ClusterName: inv.ClusterName, Clustered: inv.Clustered,
+		InventoryAllowed: inv.InventoryAllowed, SnapshotsAllowed: inv.Snapshots.Allowed, MaxUsedPercent: inv.Snapshots.MaxUsedPercent,
+		Capabilities: caps, ReportedAt: timestamptz(now),
+	}); err != nil {
+		return false, err
+	}
+	if !inv.InventoryAllowed {
+		return changed || len(known) > 0, q.DeleteHypervisorGuests(ctx, nodeHostID)
+	}
+	if len(replaced) > 0 {
+		if err := flagReplacedGuests(ctx, q, nodeHostID, replaced, now); err != nil {
+			return false, err
+		}
+	}
+	if err := q.UpsertHypervisorGuests(ctx, db.UpsertHypervisorGuestsParams{NodeHostID: nodeHostID, SeenAt: timestamptz(now), Payload: payload}); err != nil {
+		return false, err
+	}
+	if err := q.MarkHypervisorGuestsGone(ctx, db.MarkHypervisorGuestsGoneParams{SeenAt: timestamptz(now), NodeHostID: nodeHostID, Reported: reported}); err != nil {
+		return false, err
+	}
+	expired, err := q.DeleteHypervisorGuestsNotNeeded(ctx, db.DeleteHypervisorGuestsNotNeededParams{NodeHostID: nodeHostID, Before: timestamptz(now.Add(-hypervisor.KeepGoneFor))})
+	return changed || expired > 0, err
+}
+
+// ForgetNode removes a host's hypervisor data when its agent says that the host no longer is one.
+func (s *HypervisorsStore) ForgetNode(ctx context.Context, nodeHostID string) (match bool, err error) {
+	err = s.inventoryTx(ctx, func(q *db.Queries) error {
+		n, err := q.DeleteHypervisor(ctx, nodeHostID)
+		match = n > 0
+		return err
+	})
+	return match, err
+}
+
+// Match brings every link up to date. started runs once the turn has come, before anything is read: a change that is
+// marked after it needs another run.
+func (s *HypervisorsStore) Match(ctx context.Context, now time.Time, started func()) error {
+	return s.matchingTx(ctx, now, "", AuditEntry{}, func(q *db.Queries) (bool, error) {
+		if started != nil {
+			started()
+		}
+		return q.AnyHypervisorData(ctx)
+	})
+}
+
+// Tidy removes nodes that sent no list for KeepSilentNodeFor and matches once more, so a change whose mark was lost is
+// picked up too.
+func (s *HypervisorsStore) Tidy(ctx context.Context, now time.Time) error {
+	d := s.db.DB(ctx)
+	if any, err := d.Queries.AnyHypervisorData(ctx); err != nil || !any {
+		return err
+	}
+	return s.matchingTx(ctx, now, "", AuditEntry{}, func(q *db.Queries) (bool, error) {
+		return true, q.DeleteHypervisorsSilentSince(ctx, timestamptz(now.Add(-hypervisor.KeepSilentNodeFor)))
+	})
+}
+
+// IsNode reports whether a host has sent a guest list.
+func (s *HypervisorsStore) IsNode(ctx context.Context, hostID string) (bool, error) {
+	return s.db.DB(ctx).Queries.IsHypervisor(ctx, hostID)
+}
+
+// compareGuests reports whether anything links depend on differs from what is stored, and which IDs now belong to
+// another guest that only its MAC addresses tell apart.
+func compareGuests(known []db.ListNodeGuestIdentitiesRow, reported []hypervisor.ReportedGuest) (replaced []string, changed bool) {
+	byID := make(map[string]db.ListNodeGuestIdentitiesRow, len(known))
+	present := 0
+	for _, k := range known {
+		byID[k.ExternalID] = k
+		if !k.Gone {
+			present++
+		}
+	}
+	changed = present != len(reported)
+	for _, g := range reported {
+		k, ok := byID[g.ExternalID]
+		if !ok {
+			changed = true
+			continue
+		}
+		if k.Gone || k.Kind != g.Kind || !samePtr(k.HardwareUuid, g.HardwareUUID) || !samePtr(k.PlatformUid, g.PlatformUID) || !slices.Equal(k.Macs, g.MACs) {
+			changed = true
+		}
+		unnamed := k.HardwareUuid == nil && g.HardwareUUID == nil && (k.PlatformUid == nil || g.PlatformUID == nil)
+		if unnamed && len(k.Macs) > 0 && !slices.ContainsFunc(g.MACs, func(m string) bool { return slices.Contains(k.Macs, m) }) {
+			replaced = append(replaced, g.ExternalID)
+		}
+	}
+	return replaced, changed
+}
+
+func samePtr(a, b *string) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
+}
+
+// flagReplacedGuests drops the trust of links whose guest is another one now. Matching cannot see this: the links pin
+// no MAC address.
+func flagReplacedGuests(ctx context.Context, q *db.Queries, nodeHostID string, externalIDs []string, now time.Time) error {
+	rows, err := q.ListLinksOfGuests(ctx, db.ListLinksOfGuestsParams{NodeHostID: nodeHostID, ExternalIds: externalIDs})
+	if err != nil {
+		return err
+	}
+	changes, info := []hypervisor.Change{}, map[string]db.ListGuestsForMatchingRow{}
+	guests, err := q.ListGuestsForMatching(ctx)
+	if err != nil {
+		return err
+	}
+	for _, g := range guests {
+		info[g.ID] = g
+	}
+	for _, row := range rows {
+		before := linkFromRow(row)
+		if before.Problem != nil && *before.Problem == hypervisor.ProblemChanged {
+			continue
+		}
+		after := before
+		after.DropTrust()
+		after.Problem = ptrTo(hypervisor.ProblemChanged)
+		changes = append(changes, hypervisor.Change{HostID: before.HostID, Before: &before, After: &after})
+	}
+	return applyLinkChanges(ctx, q, now, "", AuditEntry{}, changes, info)
+}
+
+func ptrTo[T any](v T) *T { return &v }
+
+// matchAfterHostDelete gives a guest that a deleted host held, or claimed, to a host that still waits for it.
+func matchAfterHostDelete(ctx context.Context, d *database.DB) {
+	waiting, err := d.Queries.LinksWaitForGuest(ctx)
+	if err == nil && waiting {
+		err = matchingTx(ctx, d, time.Now().UTC(), "", AuditEntry{}, func(*db.Queries) (bool, error) { return true, nil })
+	}
+	if err != nil {
+		slog.Warn("hypervisor: matching after a host was deleted failed", "error", err)
+	}
+}
+
+// ReportNeedsMatch reports whether a stored host report changed an identifier that a known guest has.
+func (s *HypervisorsStore) ReportNeedsMatch(ctx context.Context, before *models.Host, machineID string, interfaces []byte) (bool, error) {
 	ids := map[string]int{}
 	add := func(side int, machine string, raw []byte) {
 		if machine != "" {
@@ -142,7 +394,10 @@ func (s *HypervisorsStore) MatchAfterReport(ctx context.Context, before *models.
 	if len(interfaces) == 0 {
 		interfaces = before.NetworkInterfaces
 	}
-	add(1, oldMachine, before.NetworkInterfaces)
+	// The first report of a host: its machine ID may be known since enrolment, but was never matched.
+	if len(before.NetworkInterfaces) > 0 {
+		add(1, oldMachine, before.NetworkInterfaces)
+	}
 	add(2, machineID, interfaces)
 	uuids, macs := []string{}, []string{}
 	for id, sides := range ids {
@@ -156,13 +411,9 @@ func (s *HypervisorsStore) MatchAfterReport(ctx context.Context, before *models.
 		}
 	}
 	if len(uuids)+len(macs) == 0 {
-		return nil
+		return false, nil
 	}
-	known, err := s.db.DB(ctx).Queries.HypervisorGuestsHaveIdentity(ctx, db.HypervisorGuestsHaveIdentityParams{Uuids: uuids, Macs: macs})
-	if err != nil || !known {
-		return err
-	}
-	return s.matchingTx(ctx, now, AuditEntry{}, func(*db.Queries) error { return nil })
+	return s.db.DB(ctx).Queries.HypervisorGuestsHaveIdentity(ctx, db.HypervisorGuestsHaveIdentityParams{Uuids: uuids, Macs: macs})
 }
 
 func interfaceMACs(raw []byte) []string {
@@ -181,12 +432,12 @@ func interfaceMACs(raw []byte) []string {
 	return out
 }
 
-func matchLinks(ctx context.Context, q *db.Queries, now time.Time, audit AuditEntry) error {
+func matchLinks(ctx context.Context, q *db.Queries, now time.Time, hostID string, audit AuditEntry) error {
 	guestRows, err := q.ListGuestsForMatching(ctx)
 	if err != nil {
 		return err
 	}
-	edgeRows, err := q.ListHostsMatchingGuests(ctx)
+	edges, err := matchingEdges(ctx, q, guestRows)
 	if err != nil {
 		return err
 	}
@@ -200,18 +451,81 @@ func matchLinks(ctx context.Context, q *db.Queries, now time.Time, audit AuditEn
 		info[g.ID] = g
 		guests[i] = matchGuest(g)
 	}
-	edges := make([]hypervisor.Edge, len(edgeRows))
-	for i, e := range edgeRows {
-		edges[i] = hypervisor.Edge{HostID: e.HostID, GuestID: e.GuestID, ByUUID: e.ByUuid, ByMAC: e.ByMac}
-	}
 	links := make([]hypervisor.Link, len(linkRows))
 	for i, l := range linkRows {
 		links[i] = linkFromRow(l)
 	}
-	return applyLinkChanges(ctx, q, now, audit, hypervisor.Match(now, guests, edges, links), info)
+	return applyLinkChanges(ctx, q, now, hostID, audit, hypervisor.Match(now, guests, edges, links), info)
 }
 
-func applyLinkChanges(ctx context.Context, q *db.Queries, now time.Time, audit AuditEntry, changes []hypervisor.Change, info map[string]db.ListGuestsForMatchingRow) error {
+// matchingEdges finds the hosts that share a hardware UUID or MAC address with a guest that is there.
+func matchingEdges(ctx context.Context, q *db.Queries, guests []db.ListGuestsForMatchingRow) ([]hypervisor.Edge, error) {
+	byUUID, byMAC := map[string][]db.ListGuestsForMatchingRow{}, map[string][]db.ListGuestsForMatchingRow{}
+	for _, g := range guests {
+		if g.Gone {
+			continue
+		}
+		if g.Kind == hypervisor.KindVM && g.HardwareUuid != nil {
+			byUUID[*g.HardwareUuid] = append(byUUID[*g.HardwareUuid], g)
+		}
+		for _, m := range g.Macs {
+			byMAC[m] = append(byMAC[m], g)
+		}
+	}
+	type pair struct{ host, guest string }
+	found := map[pair]*hypervisor.Edge{}
+	edge := func(host string, g db.ListGuestsForMatchingRow) *hypervisor.Edge {
+		k := pair{host, g.ID}
+		if found[k] == nil {
+			found[k] = &hypervisor.Edge{HostID: host, GuestID: g.ID}
+		}
+		return found[k]
+	}
+	if len(byUUID) > 0 {
+		rows, err := q.ListHostsWithMachineIDs(ctx, slices.Collect(maps.Keys(byUUID)))
+		if err != nil {
+			return nil, err
+		}
+		for _, r := range rows {
+			for _, g := range byUUID[r.MachineID] {
+				if g.NodeHostID != r.ID {
+					edge(r.ID, g).ByUUID = true
+				}
+			}
+		}
+	}
+	if len(byMAC) > 0 {
+		rows, err := q.ListHostsWithMACs(ctx, slices.Collect(maps.Keys(byMAC)))
+		if err != nil {
+			return nil, err
+		}
+		shared := map[string]int{}
+		for _, r := range rows {
+			shared[r.ID]++
+		}
+		for _, r := range rows {
+			// No guest has this many network cards, so a host that reports them says nothing about which guest it is.
+			if shared[r.ID] > hypervisor.MaxMACs {
+				continue
+			}
+			for _, g := range byMAC[r.Mac] {
+				if g.NodeHostID != r.ID {
+					edge(r.ID, g).ByMAC = true
+				}
+			}
+		}
+	}
+	out := make([]hypervisor.Edge, 0, len(found))
+	for _, e := range found {
+		out = append(out, *e)
+	}
+	slices.SortFunc(out, func(a, b hypervisor.Edge) int {
+		return cmp.Or(cmp.Compare(a.HostID, b.HostID), cmp.Compare(a.GuestID, b.GuestID))
+	})
+	return out, nil
+}
+
+func applyLinkChanges(ctx context.Context, q *db.Queries, now time.Time, hostID string, audit AuditEntry, changes []hypervisor.Change, info map[string]db.ListGuestsForMatchingRow) error {
 	if len(changes) == 0 {
 		return nil
 	}
@@ -243,9 +557,12 @@ func applyLinkChanges(ctx context.Context, q *db.Queries, now time.Time, audit A
 		if event == "" {
 			continue
 		}
-		e := audit
+		e := AuditEntry{}
+		if c.HostID == hostID {
+			e = audit
+		}
 		e.Event, e.Success = event, true
-		e.Metadata = map[string]any{"host_id": c.HostID, "host_name": names[c.HostID], "automatic": audit.ActorUserID == ""}
+		e.Metadata = map[string]any{"host_id": c.HostID, "host_name": names[c.HostID], "automatic": e.ActorUserID == ""}
 		if g, ok := info[guestID]; ok {
 			e.Metadata["node_host_id"], e.Metadata["node_name"], e.Metadata["external_id"] = g.NodeHostID, g.NodeName, g.ExternalID
 		}
@@ -320,28 +637,28 @@ func currentLink(ctx context.Context, q *db.Queries, hostID string) (*hypervisor
 
 // SetLink links a host to the guest a person picked.
 func (s *HypervisorsStore) SetLink(ctx context.Context, hostID, guestID string, audit AuditEntry, now time.Time) error {
-	return s.matchingTx(ctx, now, audit, func(q *db.Queries) error {
+	return s.matchingTx(ctx, now, hostID, audit, func(q *db.Queries) (bool, error) {
 		guests, err := q.ListGuestsForMatching(ctx)
 		if err != nil {
-			return err
+			return false, err
 		}
 		i := slices.IndexFunc(guests, func(g db.ListGuestsForMatchingRow) bool { return g.ID == guestID })
 		if i < 0 || guests[i].Gone {
-			return ErrGuestNotFound
+			return false, ErrGuestNotFound
 		}
 		g := guests[i]
 		if g.NodeHostID == hostID {
-			return ErrGuestOnOwnHost
+			return false, ErrGuestOnOwnHost
 		}
 		holder, err := q.GetHypervisorLinkByGuest(ctx, &guestID)
 		if found, err := nilIfNoRows(&holder, err); err != nil {
-			return err
+			return false, err
 		} else if found != nil && found.HostID != hostID {
-			return guestLinkedError(ctx, q, found.HostID, g)
+			return false, guestLinkedError(ctx, q, found.HostID, g)
 		}
 		before, err := currentLink(ctx, q, hostID)
 		if err != nil {
-			return err
+			return false, err
 		}
 		method := hypervisor.MethodManual
 		after := hypervisor.Link{HostID: hostID, Trust: hypervisor.TrustLinked}
@@ -351,7 +668,7 @@ func (s *HypervisorsStore) SetLink(ctx context.Context, hostID, guestID string, 
 			after.Pin(matchGuest(g))
 		}
 		after.Method = &method
-		return applyLinkChanges(ctx, q, now, audit, []hypervisor.Change{{HostID: hostID, Before: before, After: &after}},
+		return true, applyLinkChanges(ctx, q, now, hostID, audit, []hypervisor.Change{{HostID: hostID, Before: before, After: &after}},
 			map[string]db.ListGuestsForMatchingRow{g.ID: g})
 	})
 }
@@ -375,17 +692,17 @@ func guestLinkedError(ctx context.Context, q *db.Queries, holderID string, g db.
 
 // RemoveLink unlinks a host and stops automatic linking for it.
 func (s *HypervisorsStore) RemoveLink(ctx context.Context, hostID string, audit AuditEntry, now time.Time) error {
-	return s.matchingTx(ctx, now, audit, func(q *db.Queries) error {
+	return s.matchingTx(ctx, now, hostID, audit, func(q *db.Queries) (bool, error) {
 		before, err := currentLink(ctx, q, hostID)
 		if err != nil || (before != nil && before.Unlinked) {
-			return err
+			return false, err
 		}
 		info, err := linkedGuestInfo(ctx, q, before)
 		if err != nil {
-			return err
+			return false, err
 		}
 		after := hypervisor.Link{HostID: hostID, Trust: hypervisor.TrustLinked, Unlinked: true}
-		return applyLinkChanges(ctx, q, now, audit, []hypervisor.Change{{HostID: hostID, Before: before, After: &after}}, info)
+		return true, applyLinkChanges(ctx, q, now, hostID, audit, []hypervisor.Change{{HostID: hostID, Before: before, After: &after}}, info)
 	})
 }
 
@@ -405,25 +722,25 @@ func linkedGuestInfo(ctx context.Context, q *db.Queries, l *hypervisor.Link) (ma
 	return nil, nil
 }
 
-// DetectLink allows automatic linking again and runs it. A link a person picked is kept.
+// DetectLink allows automatic linking again and runs it. A link that works is kept; one with a problem, picked by a
+// person or not, is replaced by what matches now.
 func (s *HypervisorsStore) DetectLink(ctx context.Context, hostID string, audit AuditEntry, now time.Time) error {
-	return s.matchingTx(ctx, now, audit, func(q *db.Queries) error {
+	return s.matchingTx(ctx, now, hostID, audit, func(q *db.Queries) (bool, error) {
 		l, err := currentLink(ctx, q, hostID)
 		if err != nil || l == nil {
-			return err
+			return err == nil, err
 		}
-		manual := l.Method != nil && *l.Method == hypervisor.MethodManual
-		if l.Unlinked || (!manual && l.Problem != nil) {
-			return q.DeleteHypervisorLink(ctx, hostID)
+		if l.Unlinked || l.Problem != nil {
+			return true, q.DeleteHypervisorLink(ctx, hostID)
 		}
-		return nil
+		return true, nil
 	})
 }
 
 // GuestNode is the node a guest runs on, as the UI shows it.
 type GuestNode struct {
-	HostID       string  `json:"host_id"`
-	Name         string  `json:"name"`
+	HostID       string  `json:"host_id,omitempty"`
+	Name         string  `json:"name,omitempty"`
 	Platform     string  `json:"platform"`
 	PlatformName string  `json:"platform_name"`
 	ClusterName  *string `json:"cluster_name"`
@@ -435,16 +752,23 @@ type GuestRef struct {
 	ExternalID string `json:"external_id"`
 	IDLabel    string `json:"id_label"`
 	Kind       string `json:"kind"`
-	Name       string `json:"name"`
+	Name       string `json:"name,omitempty"`
 	State      string `json:"state"`
 }
+
+// Unnamed is the guest for someone who may not see hosts.
+func (g GuestRef) Unnamed() GuestRef { g.Name = ""; return g }
+
+// Unnamed is the node for someone who may not see hosts.
+func (n GuestNode) Unnamed() GuestNode { n.HostID, n.Name, n.ClusterName = "", "", nil; return n }
 
 // LinkedGuest is a guest with its node.
 type LinkedGuest struct {
 	GuestRef
-	Node       GuestNode `json:"node"`
-	NodeAPIID  string    `json:"-"`
-	ReportedAt time.Time `json:"-"`
+	Node       GuestNode   `json:"node"`
+	Host       *LinkedHost `json:"host"`
+	NodeAPIID  string      `json:"-"`
+	ReportedAt time.Time   `json:"-"`
 }
 
 // HypervisorLinkView is the link of one host with everything the link card shows.
@@ -497,6 +821,7 @@ func linkedGuests(ctx context.Context, q *db.Queries, ids []string) ([]LinkedGue
 		out[i] = LinkedGuest{
 			GuestRef:  GuestRef{ID: r.ID, ExternalID: r.ExternalID, IDLabel: r.IDLabel, Kind: r.Kind, Name: r.Name, State: r.State},
 			Node:      GuestNode{HostID: r.NodeHostID, Name: r.NodeLabel, Platform: r.Platform, PlatformName: r.PlatformName, ClusterName: r.ClusterName},
+			Host:      linkedHost(r.LinkedHostID, r.LinkedHostName),
 			NodeAPIID: r.NodeApiID, ReportedAt: r.ReportedAt.Time,
 		}
 	}
@@ -505,7 +830,7 @@ func linkedGuests(ctx context.Context, q *db.Queries, ids []string) ([]LinkedGue
 
 // LinkedHost names the host linked to a guest.
 type LinkedHost struct {
-	ID   string `json:"id"`
+	ID   string `json:"id,omitempty"`
 	Name string `json:"name,omitempty"`
 }
 
@@ -575,9 +900,10 @@ type PickerGuest struct {
 	Host *LinkedHost `json:"host"`
 }
 
-// ListPickerGuests returns guests of every node for the link picker, and how many match.
-func (s *HypervisorsStore) ListPickerGuests(ctx context.Context, search string, unlinkedOnly bool, limit int) ([]PickerGuest, int, error) {
-	rows, err := s.db.DB(ctx).Queries.ListGuestsForPicker(ctx, db.ListGuestsForPickerParams{UnlinkedOnly: unlinkedOnly, Search: nilIfEmpty(search), RowLimit: safeconv.ClampToInt32(limit)})
+// ListPickerGuests returns guests of every node for the link picker, and how many match. Without names the search
+// covers guest IDs only, or it would tell what the answer leaves out.
+func (s *HypervisorsStore) ListPickerGuests(ctx context.Context, search string, names, unlinkedOnly bool, limit int) ([]PickerGuest, int, error) {
+	rows, err := s.db.DB(ctx).Queries.ListGuestsForPicker(ctx, db.ListGuestsForPickerParams{SearchNames: names, UnlinkedOnly: unlinkedOnly, Search: nilIfEmpty(search), RowLimit: safeconv.ClampToInt32(limit)})
 	if err != nil {
 		return nil, 0, err
 	}
