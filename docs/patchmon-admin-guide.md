@@ -6167,10 +6167,10 @@ You can only assign, modify, delete, or reset the password of users whose role i
 
 ### When OIDC Role Sync Is Enabled
 
-If **Settings → OIDC / SSO → Sync roles from IdP** is on, PatchMon stops letting admins manage users and roles from the UI. Instead:
+If **Settings → OIDC / SSO → Sync roles from IdP** is on, each SSO sign-in sets the user's role from their groups at your identity provider:
 
-- The **Add User** and **Add Role** buttons disappear.
-- The Users tab shows a read-only list.
+- The **Add User** and **Add Role** buttons and the **User Registration Settings** disappear.
+- You can still edit users in the Users tab. A role you change there applies at once, but the user's next SSO sign-in sets it again from their groups, or to the default role if no group matches. A `superadmin` keeps that role while no superadmin group is set. To change a role for good, change the user's groups at your identity provider.
 - The Roles tab shows a banner reminding you that group membership in your IdP drives role assignment via environment variables: `OIDC_SUPERADMIN_GROUP`, `OIDC_ADMIN_GROUP`, `OIDC_HOST_MANAGER_GROUP`, `OIDC_USER_GROUP`, `OIDC_READONLY_GROUP`.
 - Users' roles are re-evaluated on every login based on their current IdP group membership. A login that would demote the last active `superadmin`, or the last active `admin` when there is no active `superadmin`, keeps that user's current role. Before removing the last `superadmin` from the IdP superadmin group, add another user to that group and have them sign in; do the same with the admin group for the last `admin`.
 

@@ -363,7 +363,7 @@ Out of the box the widget shows three metrics:
 - **Hosts Needing Updates**
 - **Security Updates**
 
-Additional metrics can be added by editing the `mappings:` in your GetHomepage `services.yml`. See [Configuration options](#configuration-options) below.
+Additional metrics can be added by editing the `mappings:` in your GetHomepage `services.yaml`. See [Configuration options](#configuration-options) below.
 
 ---
 
@@ -404,7 +404,7 @@ A success modal is shown with:
 
 ##### Option A: Paste the copied YAML (quickest)
 
-1. Open your GetHomepage `services.yml`.
+1. Open your GetHomepage `services.yaml`.
 2. Paste the YAML block that PatchMon gave you.
 3. Save the file.
 4. Restart GetHomepage.
@@ -435,10 +435,10 @@ The YAML looks like this:
 1. Encode your credentials:
 
    ```bash
-   echo -n "YOUR_TOKEN_KEY:YOUR_TOKEN_SECRET" | base64
+   echo -n "YOUR_TOKEN_KEY:YOUR_TOKEN_SECRET" | base64 | tr -d '\n'
    ```
 
-2. Paste the widget into `services.yml`, replacing `<your_base64_credentials>` with the result:
+2. Paste the widget into `services.yaml`, replacing `<your_base64_credentials>` with the result:
 
    ```yaml
    - PatchMon:
@@ -811,7 +811,7 @@ Go to **Settings → Integrations → GetHomepage**. For each key you see:
 
 GetHomepage is not sending the `Authorization` header correctly.
 
-- Verify the `headers:` section is properly indented in `services.yml`.
+- Verify the `headers:` section is properly indented in `services.yaml`.
 - Re-encode the credentials; make sure you used `-n` with `echo` so no trailing newline ends up in the base64.
 - Confirm you're using `type: customapi`, as other widget types ignore arbitrary headers.
 
@@ -837,7 +837,7 @@ Work through this checklist:
 - Can GetHomepage reach PatchMon at all? Test with `curl` from inside the GetHomepage container: `curl -v https://patchmon.example.com/api/v1/gethomepage/health -H "Authorization: Basic ..."`
 - Is the API key active and not expired?
 - Is the base64 credential correct?
-- Is `services.yml` valid YAML? (run `yamllint services.yml` if unsure)
+- Is `services.yaml` valid YAML? (run `yamllint services.yaml` if unsure)
 - Has GetHomepage been restarted since the last change?
 - Check GetHomepage's container logs for error messages.
 
@@ -845,7 +845,7 @@ Work through this checklist:
 
 ```bash
 # Step 1: encode
-echo -n "your_key:your_secret" | base64
+echo -n "your_key:your_secret" | base64 | tr -d '\n'
 
 # Step 2: test
 curl -H "Authorization: Basic YOUR_BASE64" \
@@ -863,7 +863,7 @@ Every numeric field in the response (including `top_os_*_count`) can be used in 
 - **Give the key an expiration** and rotate it as part of your normal credential rotation.
 - **Monitor the last-used timestamp** to spot suspicious activity.
 - **One key per GetHomepage instance** if you're running several, to make rotation and revocation easier.
-- **Store `services.yml` with appropriate file permissions** on the GetHomepage host.
+- **Store `services.yaml` with appropriate file permissions** on the GetHomepage host.
 
 ---
 
@@ -3016,7 +3016,7 @@ All admin endpoints require JWT authentication and "Manage Settings" permission.
 | `max_hosts_per_day` | integer | No | `100` | Rate limit (1–1000) |
 | `default_host_group_id` | string | No | `null` | UUID of host group to auto-assign |
 | `allowed_ip_ranges` | string[] | No | `[]` | IP whitelist (exact IPs or CIDR notation) |
-| `expires_at` | string | No | `null` | ISO 8601 expiration date |
+| `expires_at` | string | No | `null` | When the token expires, in RFC 3339, for example `2026-12-31T23:59:59Z`. `2026-12-31T23:59`, without a time zone, is read as UTC. Any other format is refused with `400` |
 | `metadata` | object | No | `{}` | Custom metadata (e.g. `integration_type`, `environment`). `integration_type` defaults to `proxmox-lxc`. Tokens of type `api` and `gethomepage` authenticate those integrations only and cannot enrol hosts |
 | `scopes` | object | No | `null` | Permission scopes (only for API integration type tokens) |
 
@@ -3126,7 +3126,7 @@ All fields are optional. Only include fields you want to change.
 | `max_hosts_per_day` | integer | Updated rate limit (1–1000) |
 | `allowed_ip_ranges` | string[] | Updated IP whitelist |
 | `default_host_group_id` | string | Updated host group (set to empty string to clear) |
-| `expires_at` | string | Updated expiration date (ISO 8601) |
+| `expires_at` | string | Updated expiry, in the same formats as when you create a token (set to empty string for no expiry) |
 | `scopes` | object | Updated scopes (API integration type tokens only) |
 
 **Example Request:**
@@ -4145,7 +4145,7 @@ Fill in the following fields:
 | Field | Description | Example |
 |-------|-------------|---------|
 | **Allowed IP Addresses** | Comma-separated list of IPs or CIDR ranges that can use this credential. Leave empty for unrestricted access. | `192.168.1.100, 10.0.0.0/24` |
-| **Expiration Date** | Automatic expiration date for the credential. Leave empty for no expiration. | `2026-12-31T23:59:59` |
+| **Expiration Date** | Date and time the credential expires, in your local time. You can change or clear it later with **Edit**. Leave empty for no expiration. | `31/12/2026, 23:59` |
 | **Default Host Group** | Optionally assign a default host group | `Production` |
 
 ##### 5. Save Your Credentials

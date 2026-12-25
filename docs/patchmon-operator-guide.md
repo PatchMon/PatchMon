@@ -2535,7 +2535,7 @@ Map groups from your identity provider directly to PatchMon roles. Set `OIDC_SYN
 
 **Clearing a role mapping row.** Empty the field in the Role Mapping table and click **Apply**. It needs the same permission as setting it. With **Sync roles** on, this is what happens at the next SSO sign-in:
 
-- **Superadmin group:** people who are `superadmin` now keep that role, even if they leave the group at your identity provider, because SSO no longer manages it. Change their role in **Settings → Users** if they should not keep it; that works only while **Sync roles** is off. Group members who are not `superadmin` yet no longer become one: they get the role of their next matching group, or the default role.
+- **Superadmin group:** people who are `superadmin` now keep that role, even if they leave the group at your identity provider, because SSO no longer manages it. Change their role in **Settings → Users** if they should not keep it: the change applies at once, and their next SSO sign-in then sets their role from their groups, or to the default role if no group matches. Group members who are not `superadmin` yet no longer become one: they get the role of their next matching group, or the default role.
 - **Any other group:** its members get the role of their next matching group, or the default role. The last active administrator keeps their role.
 
 **Example: Authentik**

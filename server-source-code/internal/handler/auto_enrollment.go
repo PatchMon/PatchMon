@@ -133,6 +133,14 @@ func (h *AutoEnrollmentHandler) Create(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusBadRequest, "Token name is required (max 255 characters)")
 		return
 	}
+	var expiresAt pgtype.Timestamp
+	if req.ExpiresAt != nil {
+		var err error
+		if expiresAt, err = parseTokenExpiry(*req.ExpiresAt); err != nil {
+			Error(w, http.StatusBadRequest, err.Error())
+			return
+		}
+	}
 
 	if req.DefaultHostGroupID != nil && *req.DefaultHostGroupID != "" {
 		if _, err := h.hostGroups.GetByID(r.Context(), *req.DefaultHostGroupID); err != nil {
@@ -185,16 +193,6 @@ func (h *AutoEnrollmentHandler) Create(w http.ResponseWriter, r *http.Request) {
 	maxHostsPerDay := int32(100)
 	if req.MaxHostsPerDay != nil && *req.MaxHostsPerDay >= 1 && *req.MaxHostsPerDay <= 1000 {
 		maxHostsPerDay = *req.MaxHostsPerDay
-	}
-
-	var expiresAt pgtype.Timestamp
-	if req.ExpiresAt != nil && *req.ExpiresAt != "" {
-		// Support both RFC3339 and datetime-local format (e.g. "2026-03-15T10:00")
-		if t, err := time.Parse(time.RFC3339, *req.ExpiresAt); err == nil {
-			expiresAt = pgtime.From(t)
-		} else if t, err := time.Parse("2006-01-02T15:04", *req.ExpiresAt); err == nil {
-			expiresAt = pgtime.From(t)
-		}
 	}
 
 	allowedIPRanges := req.AllowedIPRanges
@@ -268,6 +266,21 @@ func (h *AutoEnrollmentHandler) Create(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// parseTokenExpiry reads a time without a zone as UTC, and "" as no expiry.
+func parseTokenExpiry(s string) (pgtype.Timestamp, error) {
+	if s == "" {
+		return pgtype.Timestamp{}, nil
+	}
+	t, err := time.Parse(time.RFC3339, s)
+	if err != nil {
+		t, err = time.Parse("2006-01-02T15:04", s)
+	}
+	if err != nil {
+		return pgtype.Timestamp{}, errors.New("expires_at must be a date and time such as 2026-12-31T23:59:00Z")
+	}
+	return pgtime.From(t), nil
+}
+
 // Update handles PATCH /auto-enrollment/tokens/{tokenId}
 func (h *AutoEnrollmentHandler) Update(w http.ResponseWriter, r *http.Request) {
 	tokenID := chi.URLParam(r, "tokenId")
@@ -322,10 +335,9 @@ func (h *AutoEnrollmentHandler) Update(w http.ResponseWriter, r *http.Request) {
 		allowedIPRanges = *req.AllowedIPRanges
 	}
 	if req.ExpiresAt != nil {
-		if *req.ExpiresAt == "" {
-			expiresAt = pgtype.Timestamp{}
-		} else if t, err := time.Parse(time.RFC3339, *req.ExpiresAt); err == nil {
-			expiresAt = pgtime.From(t)
+		if expiresAt, err = parseTokenExpiry(*req.ExpiresAt); err != nil {
+			Error(w, http.StatusBadRequest, err.Error())
+			return
 		}
 	}
 	if req.DefaultHostGroupID != nil {
