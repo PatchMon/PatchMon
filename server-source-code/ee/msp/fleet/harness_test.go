@@ -11,14 +11,12 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/json"
-	"errors"
 	"io"
 	"log/slog"
 	"math/big"
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"net/netip"
 	"os"
 	"strings"
 	"sync"
@@ -41,6 +39,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/license"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/license/licfmt"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/netguard"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtest"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/queue"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/server"
@@ -77,9 +76,9 @@ func (l *lockedBuffer) String() string {
 
 func TestMain(m *testing.M) {
 	license.RegisterModule(Module, "MSP mode", "Manage many customers from one server")
-	testUnit = &module{net: network{roots: world.roots, lookup: world.lookup, dialTo: world.dialTo},
+	testUnit = &module{net: network{roots: world.roots, dial: world.dial},
 		now: func() time.Time { return time.Now().UTC().Add(time.Duration(clock.Load())) }}
-	testUnit.register(nil)
+	testUnit.register(nil, false)
 	code := pgtest.Main(m)
 	if code != 0 && testing.Verbose() {
 		_, _ = os.Stderr.WriteString(logs.String())
@@ -96,14 +95,11 @@ func advance(t *testing.T, d time.Duration) {
 type fakeNet struct {
 	mu    sync.Mutex
 	addrs map[string]string
-	ips   map[string]netip.Addr
 	dials atomic.Int64
 	roots *x509.CertPool
 	ca    *x509.Certificate
 	caKey *ecdsa.PrivateKey
 }
-
-var publicIP = netip.MustParseAddr("93.184.215.14")
 
 func newFakeNet() *fakeNet {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -119,7 +115,7 @@ func newFakeNet() *fakeNet {
 	ca, _ := x509.ParseCertificate(der)
 	roots := x509.NewCertPool()
 	roots.AddCert(ca)
-	return &fakeNet{addrs: map[string]string{}, ips: map[string]netip.Addr{}, roots: roots, ca: ca, caKey: key}
+	return &fakeNet{addrs: map[string]string{}, roots: roots, ca: ca, caKey: key}
 }
 
 func (f *fakeNet) cert(names ...string) tls.Certificate {
@@ -130,26 +126,22 @@ func (f *fakeNet) cert(names ...string) tls.Certificate {
 	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}
 }
 
-func (f *fakeNet) lookup(_ context.Context, host string) ([]netip.Addr, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if ip, ok := f.ips[host]; ok {
-		return []netip.Addr{ip}, nil
-	}
-	return nil, errors.New("no such host")
-}
-
-func (f *fakeNet) dialTo(host, _ string) (string, bool) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
+func (f *fakeNet) dial(ctx context.Context, network, address string) (net.Conn, error) {
 	f.dials.Add(1)
-	return f.addrs[host], true
+	host, _, _ := net.SplitHostPort(address)
+	f.mu.Lock()
+	to, known := f.addrs[host]
+	f.mu.Unlock()
+	if !known {
+		return netguard.Dialer(callTimeout).DialContext(ctx, network, address)
+	}
+	return (&net.Dialer{Timeout: callTimeout}).DialContext(ctx, network, to)
 }
 
-func (f *fakeNet) set(host, addr string, ip netip.Addr) {
+func (f *fakeNet) set(host, addr string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.addrs[host], f.ips[host] = addr, ip
+	f.addrs[host] = addr
 }
 
 // serveTLS makes h answer on https://host/ for the members in this process.
@@ -164,7 +156,7 @@ func serveTLS(t *testing.T, host string, h http.Handler, cert *tls.Certificate) 
 	srv.TLS = &tls.Config{Certificates: []tls.Certificate{c}}
 	srv.StartTLS()
 	t.Cleanup(srv.Close)
-	world.set(host, srv.Listener.Addr().String(), publicIP)
+	world.set(host, srv.Listener.Addr().String())
 }
 
 type node struct {
@@ -320,7 +312,7 @@ func (n *node) intercept(f func(w http.ResponseWriter, r *http.Request, next htt
 
 func (n *node) direct() { n.between.Store(nil) }
 
-func (n *node) goDown() { world.set(n.host, "127.0.0.1:1", publicIP) }
+func (n *node) goDown() { world.set(n.host, "127.0.0.1:1") }
 
 type reply struct {
 	status int

@@ -14,6 +14,7 @@ import (
 const (
 	auditClientCreated   = "fleet_client_created"
 	auditClientRemoved   = "fleet_client_removed"
+	auditClientRenamed   = "fleet_client_renamed"
 	auditCodeCreated     = "fleet_code_created"
 	auditCodeCancelled   = "fleet_code_cancelled"
 	auditMemberJoined    = "fleet_member_joined"

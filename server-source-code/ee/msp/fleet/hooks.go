@@ -2,57 +2,46 @@ package fleet
 
 import (
 	"context"
-	"sync/atomic"
+
+	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
 )
 
-// Member identifies one membership to the licence hooks.
-type Member struct {
-	MembershipID string
-	InstallID    string
-	ClientID     string
+// Provided licences attach here. Every field may be nil.
+type licenceHooks struct {
+	// confirmed may be missed if the process stops: msp_fleet_members.confirmed_at is the record.
+	confirmed func(ctx context.Context, m db.MspFleetMember)
+	// ended runs after the commit and may be missed in the same way: ended_at and ended_reason are the record.
+	ended    func(ctx context.Context, m db.MspFleetMember, reason string)
+	claim    func(ctx context.Context, m db.MspFleetMember) string
+	received func(ctx context.Context, m *member, row db.MspFleetHome, claim string)
 }
 
-// LicenceHooks is where provided licences attach. Every field may be nil.
-type LicenceHooks struct {
-	// Confirmed runs on the home after the confirmation is stored. It may be missed if the process stops: msp_fleet_members.confirmed_at is the record.
-	Confirmed func(ctx context.Context, m Member)
-	// Claim runs on the home for each report of a confirmed member; a non-empty claim code goes into the answer.
-	Claim func(ctx context.Context, m Member) string
-	// Received runs on the member for a claim code in an answer.
-	Received func(ctx context.Context, homeHost, claim string)
-}
+var hooks licenceHooks
 
-var licenceHooks atomic.Pointer[LicenceHooks]
-
-// SetLicenceHooks installs the licence hooks; only ee.Register calls it.
-func SetLicenceHooks(h LicenceHooks) { licenceHooks.Store(&h) }
-
-func hooks() LicenceHooks {
-	if h := licenceHooks.Load(); h != nil {
-		return *h
-	}
-	return LicenceHooks{}
-}
-
-func runConfirmed(ctx context.Context, m Member) {
-	if h := hooks().Confirmed; h != nil {
-		h(context.WithoutCancel(ctx), m)
+func runConfirmed(ctx context.Context, m db.MspFleetMember) {
+	if hooks.confirmed != nil {
+		hooks.confirmed(context.WithoutCancel(ctx), m)
 	}
 }
 
-func claimFor(ctx context.Context, m Member) string {
-	h := hooks().Claim
-	if h == nil {
+func runEnded(ctx context.Context, m db.MspFleetMember) {
+	if hooks.ended != nil {
+		hooks.ended(context.WithoutCancel(ctx), m, deref(m.EndedReason))
+	}
+}
+
+func claimFor(ctx context.Context, m db.MspFleetMember) string {
+	if hooks.claim == nil {
 		return ""
 	}
-	if c := h(ctx, m); validRandomText(c, secretBytes) {
+	if c := hooks.claim(ctx, m); validRandomText(c, secretBytes) {
 		return c
 	}
 	return ""
 }
 
-func receiveClaim(ctx context.Context, homeHost, claim string) {
-	if h := hooks().Received; h != nil && validRandomText(claim, secretBytes) {
-		h(ctx, homeHost, claim)
+func receiveClaim(ctx context.Context, m *member, row db.MspFleetHome, claim string) {
+	if hooks.received != nil && validRandomText(claim, secretBytes) {
+		hooks.received(ctx, m, row, claim)
 	}
 }

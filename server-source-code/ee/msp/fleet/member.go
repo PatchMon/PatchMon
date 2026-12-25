@@ -325,7 +325,7 @@ func (m *member) report(ctx context.Context, row db.MspFleetHome) error {
 	n, err := m.d.Queries.AnswerFleetReport(ctx, db.AnswerFleetReportParams{ID: row.ID, ReportID: &open.ReportID, LastOkAt: pgtime.From(now),
 		NextAt: pgtime.From(now.Add(spread(clampInterval(answer.ReportInterval))))})
 	if err == nil && n == 1 && answer.Claim != "" {
-		receiveClaim(ctx, row.HomeHost, answer.Claim)
+		receiveClaim(ctx, m, row, answer.Claim)
 	}
 	return err
 }

@@ -129,3 +129,6 @@ SELECT
     (SELECT COUNT(*) FROM hosts h WHERE EXISTS (SELECT 1 FROM host_packages p WHERE p.host_id = h.id AND p.needs_update))::int AS outdated,
     (SELECT COUNT(*) FROM hosts h WHERE EXISTS (SELECT 1 FROM host_packages p WHERE p.host_id = h.id AND p.needs_update AND p.is_security_update))::int AS security,
     (SELECT COUNT(*) FROM (SELECT p.package_id FROM host_packages p WHERE p.needs_update AND p.is_security_update GROUP BY p.package_id) t)::int AS security_updates;
+
+-- name: RenameFleetClient :exec
+UPDATE msp_fleet_clients SET name = $2 WHERE id = $1 AND removed_at IS NULL;

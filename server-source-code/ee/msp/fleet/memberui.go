@@ -116,7 +116,7 @@ func (a *api) membership(w http.ResponseWriter, r *http.Request) {
 	a.answer(w, r, http.StatusOK, v, err)
 }
 
-var errBusy = &apiError{http.StatusTooManyRequests, "rate_limited", "Too many requests. Try again later."}
+var errBusy = &apiError{status: http.StatusTooManyRequests, code: "rate_limited", text: "Too many requests. Try again later."}
 
 func (a *api) oneOfFew(ctx context.Context) (release func(), ok bool) {
 	v, _ := a.m.busy.LoadOrStore(hostctx.TenantHostKey(ctx), make(chan struct{}, joinsAtOnce))
@@ -141,13 +141,13 @@ func (a *api) withCode(w http.ResponseWriter, r *http.Request, fn func(ctx conte
 	}
 	code, ok := parseJoinCode(req.Code)
 	if !ok {
-		a.answer(w, r, 0, nil, &apiError{http.StatusBadRequest, failCodeInvalid, "This is not a valid join code"})
+		a.answer(w, r, 0, nil, &apiError{status: http.StatusBadRequest, code: failCodeInvalid, text: "This is not a valid join code"})
 		return
 	}
 	release, ok := a.oneOfFew(r.Context())
 	if !ok {
 		w.Header().Set("Retry-After", "10")
-		a.answer(w, r, 0, nil, errBusy)
+		a.answer(w, r, 0, nil, naming(errBusy, code.host))
 		return
 	}
 	defer release()
@@ -157,28 +157,37 @@ func (a *api) withCode(w http.ResponseWriter, r *http.Request, fn func(ctx conte
 		return
 	}
 	out, err := fn(r.Context(), m, code)
-	a.answer(w, r, http.StatusOK, out, memberError(err, code.host))
+	a.answer(w, r, http.StatusOK, out, naming(memberError(err, code.host), code.host))
 }
 
 func (a *api) member(r *http.Request) (*member, error) {
-	return a.m.member(r.Context(), a.db(r), a.d.License, a.enc, a.d.MultiContext, a.d.Log)
+	return a.m.member(r.Context(), a.db(r), a.d.License, a.enc, a.d.Log)
+}
+
+func naming(err error, home string) error {
+	if e, ok := errors.AsType[*apiError](err); ok {
+		named := *e
+		named.home = home
+		return &named
+	}
+	return err
 }
 
 func memberError(err error, host string) error {
 	_, busy := errors.AsType[*homeBusyError](err)
 	switch {
 	case errors.Is(err, errAlreadyJoined):
-		return &apiError{http.StatusConflict, "already_joined", "Leave the current fleet first"}
+		return &apiError{status: http.StatusConflict, code: "already_joined", text: "Leave the current fleet first"}
 	case errors.Is(err, errCodeTried):
-		return &apiError{http.StatusConflict, "code_used", "This code was already used on this server"}
+		return &apiError{status: http.StatusConflict, code: "code_used", text: "This code was already used on this server"}
 	case errors.Is(err, errNotJoined):
-		return &apiError{http.StatusConflict, "not_joined", "This server is not in a fleet"}
+		return &apiError{status: http.StatusConflict, code: "not_joined", text: "This server is not in a fleet"}
 	case errors.Is(err, errNoEncryption):
-		return &apiError{http.StatusServiceUnavailable, "encryption_unavailable", "This server cannot store the fleet token safely"}
+		return &apiError{status: http.StatusServiceUnavailable, code: "encryption_unavailable", text: "This server cannot store the fleet token safely"}
 	case errors.Is(err, errHomeRefused):
-		return &apiError{http.StatusUnprocessableEntity, failCodeRefused, "The other PatchMon did not accept this code"}
+		return &apiError{status: http.StatusUnprocessableEntity, code: failCodeRefused, text: "The other PatchMon did not accept this code"}
 	case errors.Is(err, errHomeUnreachable):
-		return &apiError{http.StatusBadGateway, failUnreachable, "Could not reach " + host}
+		return &apiError{status: http.StatusBadGateway, code: failUnreachable, text: "Could not reach " + host}
 	case busy:
 		return errBusy
 	}

@@ -6,7 +6,6 @@ import (
 	"errors"
 	"log/slog"
 	"math/rand/v2"
-	"net/netip"
 	"time"
 
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
@@ -28,19 +27,12 @@ const (
 	sendSpread  = 40 * time.Second
 )
 
-func (m *module) allowedAddresses(multiContext bool) func(netip.Addr) bool {
-	if multiContext {
-		return publicOnly
-	}
-	return privateOrPublic
-}
-
-func (m *module) member(ctx context.Context, d *database.DB, lic *license.Service, enc *util.Encryption, multiContext bool, log *slog.Logger) (*member, error) {
+func (m *module) member(ctx context.Context, d *database.DB, lic *license.Service, enc *util.Encryption, log *slog.Logger) (*member, error) {
 	install, err := lic.InstallID(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return &member{d: d, ent: lic.Entitlements, enc: enc, client: homeClient{net: m.net, allow: m.allowedAddresses(multiContext)}, now: m.now, log: log, install: install}, nil
+	return &member{d: d, ent: lic.Entitlements, enc: enc, client: homeClient{net: m.net}, now: m.now, log: log, install: install}, nil
 }
 
 type worker struct {
@@ -92,9 +84,7 @@ type sweeper struct {
 func (m *module) sweeper(o queue.MuxOpts, lic *license.Service, envCode string) *sweeper {
 	s := &sweeper{worker: m.worker(o, lic)}
 	switch code, ok := parseJoinCode(envCode); {
-	case envCode == "":
-	case s.multiContext():
-		s.log.Warn(EnvJoinCode + " is ignored on a server with a context registry")
+	case envCode == "" || s.multiContext():
 	case !ok:
 		s.log.Warn(EnvJoinCode + " is not a valid join code; it is ignored")
 	default:
@@ -175,7 +165,7 @@ func (s *sender) ProcessTask(ctx context.Context, t *asynq.Task) error {
 	if err != nil {
 		return err
 	}
-	m, err := s.m.member(ctx, d, s.lic, s.enc, s.multiContext(), s.log)
+	m, err := s.m.member(ctx, d, s.lic, s.enc, s.log)
 	if err != nil {
 		return err
 	}

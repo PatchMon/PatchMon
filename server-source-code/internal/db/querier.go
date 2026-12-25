@@ -1057,6 +1057,7 @@ type Querier interface {
 	ReleasePolicySchedulerLease(ctx context.Context, arg ReleasePolicySchedulerLeaseParams) error
 	ReleaseRolloutHost(ctx context.Context, arg ReleaseRolloutHostParams) error
 	RemoveFleetClient(ctx context.Context, arg RemoveFleetClientParams) error
+	RenameFleetClient(ctx context.Context, arg RenameFleetClientParams) error
 	ReopenUserPortalRelink(ctx context.Context, arg ReopenUserPortalRelinkParams) (pgtype.Timestamp, error)
 	// The snapshot is what Apply covers: the host's settings with what is pending now merged in.
 	RequestPendingApply(ctx context.Context, hostID string) (int64, error)

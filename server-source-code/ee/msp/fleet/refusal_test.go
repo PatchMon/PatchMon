@@ -1,20 +1,21 @@
 package fleet
 
 import (
-	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
-	"net/netip"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/PatchMon/PatchMon/server-source-code/internal/netguard"
 	"github.com/google/uuid"
 )
 
@@ -76,7 +77,6 @@ func TestRefusedCodesAllLookTheSame(t *testing.T) {
 		{"used by another", home, joinPath, rawJoin(used)},
 		{"this very server", home, joinPath, ownJoin},
 		{"malformed", home, joinPath, `{"secret":`},
-		{"unknown field", home, joinPath, `{"secret":"x","extra":1}`},
 		{"bad hash", home, joinPath, bad},
 		{"too large", home, joinPath, tooLarge},
 		{"no module", bare, joinPath, rawJoin(noModule)},
@@ -274,18 +274,18 @@ func TestMalformedAndOversizedReports(t *testing.T) {
 		"not JSON":             `hello`,
 		"empty":                ``,
 		"trailing content":     edit(func(_, _ map[string]any) {}) + `{}`,
-		"unknown field":        edit(func(m, _ map[string]any) { m["hosts"] = []string{"web-1"} }),
-		"unknown summary part": edit(func(_, s map[string]any) { s["hostnames"] = []string{"web-1"} }),
 		"negative count":       edit(func(_, s map[string]any) { s["hosts"].(map[string]any)["total"] = -1 }),
 		"huge count":           edit(func(_, s map[string]any) { s["security_updates"] = maxCount + 1 }),
 		"count as text":        edit(func(_, s map[string]any) { s["security_updates"] = "3" }),
-		"licence state":        edit(func(_, s map[string]any) { s["licence"].(map[string]any)["state"] = "gold" }),
-		"licence owner":        edit(func(_, s map[string]any) { s["licence"].(map[string]any)["owner"] = "provided" }),
+		"licence state type":   edit(func(_, s map[string]any) { s["licence"].(map[string]any)["state"] = 7 }),
 		"version":              edit(func(_, s map[string]any) { s["version"] = "<b>2</b>" }),
-		"summary version":      edit(func(_, s map[string]any) { s["v"] = 2 }),
+		"summary version":      edit(func(_, s map[string]any) { s["v"] = 0 }),
 		"zero number":          edit(func(m, _ map[string]any) { m["number"] = 0 }),
 		"short id":             edit(func(m, _ map[string]any) { m["id"] = "abc" }),
 		"script address":       edit(func(m, _ map[string]any) { m["address"] = "javascript:alert(1)" }),
+		"HTTP address":         edit(func(m, _ map[string]any) { m["address"] = "http://a.example" }),
+		"address with a user":  edit(func(m, _ map[string]any) { m["address"] = "https://u@a.example" }),
+		"address with a query": edit(func(m, _ map[string]any) { m["address"] = "https://a.example?x=1" }),
 		"address with a path":  edit(func(m, _ map[string]any) { m["address"] = "https://a.example/login" }),
 		"label text":           edit(func(_, s map[string]any) { s["labels"] = []labelTotals{{Label: "a\u202eb"}} }),
 		"too many labels":      edit(func(_, s map[string]any) { s["labels"] = labels }),
@@ -333,11 +333,10 @@ func TestMemberTrustsOnlyAProperHome(t *testing.T) {
 	serveTLS(t, "huge.example.test", answer(200, "application/json", `{"name":"`+strings.Repeat("a", answerLimit)+`"}`), nil)
 	serveTLS(t, "waf.example.test", answer(403, "application/json", `{"code":"blocked"}`), nil)
 	serveTLS(t, "nothing.example.test", answer(200, "application/json", `{"name":"x"}`), nil)
-	world.set("private.example.test", "", netip.MustParseAddr("127.0.0.1"))
-	for _, host := range []string{"redirect", "wrongname", "selfsigned", "html", "huge", "waf", "nothing", "private", "missing"} {
+	for _, host := range []string{"redirect", "wrongname", "selfsigned", "html", "huge", "waf", "nothing", "missing"} {
 		text, _ := newJoinCode(host + ".example.test")
 		out := client.join(text)
-		if out.status != 502 || out.code() != "home_unreachable" || strings.Contains(string(out.body), "blocked") || strings.Contains(string(out.body), "certificate") {
+		if out.status != 502 || out.code() != "home_unreachable" || out.json["home_host"] != host+".example.test" || strings.Contains(string(out.body), "blocked") || strings.Contains(string(out.body), "certificate") {
 			t.Errorf("%s: %d %s", host, out.status, out.body)
 		}
 		client.exec(`DELETE FROM msp_fleet_homes`)
@@ -365,31 +364,16 @@ func TestAddressPolicy(t *testing.T) {
 		}
 	}()
 	_, port, _ := strings.Cut(l.Addr().String(), ":")
-	at := func(ip string) network {
-		return network{lookup: func(_ context.Context, _ string) ([]netip.Addr, error) {
-			return []netip.Addr{netip.MustParseAddr(ip)}, nil
-		}}
-	}
-	for _, c := range []struct {
-		ip            string
-		shared, alone bool
-	}{
-		{"93.184.215.14", true, true}, {"10.0.0.5", false, true}, {"192.168.1.10", false, true}, {"100.64.1.1", false, true}, {"fd12::1", false, true},
-		{"127.0.0.1", false, false}, {"::1", false, false}, {"169.254.169.254", false, false}, {"fe80::1", false, false}, {"0.0.0.0", false, false},
-		{"fd00:ec2::254", false, false}, {"::ffff:127.0.0.1", false, false}, {"224.0.0.1", false, false},
-	} {
-		addr := netip.MustParseAddr(c.ip)
-		if got := testUnit.allowedAddresses(true)(addr); got != c.shared {
-			t.Errorf("%s from a shared server: %v", c.ip, got)
-		}
-		if got := testUnit.allowedAddresses(false)(addr); got != c.alone {
-			t.Errorf("%s from a self-hosted server: %v", c.ip, got)
+	guard := netguard.Dialer(callTimeout).Control
+	for ip, want := range map[string]bool{"93.184.215.14": true, "10.0.0.5": true, "192.168.1.10": true, "fd12::1": true, "127.0.0.1": false, "::1": false, "169.254.169.254": false, "0.0.0.0": false, "fd00:ec2::254": false} {
+		if got := guard("tcp", net.JoinHostPort(ip, "443"), nil) == nil; got != want {
+			t.Errorf("%s may be dialled: %v, want %v", ip, got, want)
 		}
 	}
-	for _, multi := range []bool{true, false} {
-		err := homeClient{net: at("127.0.0.1"), allow: testUnit.allowedAddresses(multi)}.post(t.Context(), "home.example.test:"+port, lookupPath, "", lookupRequest{}, &lookupAnswer{})
-		if err == nil || !strings.Contains(err.Error(), "not allowed") {
-			t.Errorf("loopback: %v", err)
+	for _, host := range []string{"127.0.0.1", "localhost", "[::1]"} {
+		err := homeClient{}.post(t.Context(), host+":"+port, lookupPath, "", lookupRequest{}, &lookupAnswer{})
+		if !errors.Is(err, errHomeUnreachable) || !strings.Contains(err.Error(), netguard.ErrBlockedAddress.Error()) {
+			t.Errorf("%s: %v", host, err)
 		}
 	}
 	if accepted.Load() != 0 {
@@ -423,8 +407,8 @@ func TestJoinCodeText(t *testing.T) {
 func TestCleanAddress(t *testing.T) {
 	for raw, want := range map[string]string{
 		"https://a.example": "https://a.example", "https://A.example:443/": "https://a.example", "https://a.example:8443": "https://a.example:8443",
-		"http://10.0.0.5:3000": "http://10.0.0.5:3000", "http://a.example:80": "http://a.example", "http://a.example:443": "http://a.example:443", "https://a.example:80": "https://a.example:80",
-		"https://[2001:db8::1]:8443": "https://[2001:db8::1]:8443", "http://[2001:db8::1]": "http://[2001:db8::1]",
+		"https://10.0.0.5:3000": "https://10.0.0.5:3000", "https://a.example:80": "https://a.example:80", "https://[2001:db8::1]:8443": "https://[2001:db8::1]:8443",
+		"http://a.example": "", "http://10.0.0.5:3000": "", "https://": "", "https://a.example:": "", "https://a.example:x": "", "https://a.example\\@b.example": "", "https://a.example%2f": "",
 		"http://localhost:3000": "", "https://127.0.0.1": "", "https://a.example/x": "", "https://a.example?x": "", "https://a.example#x": "", "https://u:p@a.example": "",
 		"ftp://a.example": "", "javascript:alert(1)": "", "": "", "a.example": "",
 	} {

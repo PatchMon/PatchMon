@@ -7,7 +7,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/handler"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/license"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
@@ -40,6 +39,10 @@ func (a *api) publicRoutes(r chi.Router) {
 
 func (a *api) refuseUnserved(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !a.m.available(a.d.MultiContext) {
+			fleetUnavailable(w)
+			return
+		}
 		if !a.serves(r.Context()) {
 			refuse(w, r, time.Now())
 			return
@@ -83,7 +86,7 @@ func waitUntil(ctx context.Context, t time.Time) {
 }
 
 func readRequest(r *http.Request, v any) error {
-	if decodeStrict(r.Body, v) != nil {
+	if decodePeer(r.Body, v) != nil {
 		return errRefused
 	}
 	return nil
@@ -120,30 +123,28 @@ func (a *api) serveJoin(r *http.Request) (any, error) {
 		return nil, err
 	}
 	if confirmed {
-		runConfirmed(r.Context(), licenceMember(m))
+		runConfirmed(r.Context(), m)
 	}
-	return joinAnswer{MembershipID: m.ID, Name: a.homeName(r.Context()), ReportInterval: int(reportEvery / time.Second)}, nil
+	return joinAnswer{MembershipID: m.ID, Name: a.homeName(r.Context()), ReportInterval: seconds(intervalFor(m))}, nil
 }
 
-func licenceMember(m db.MspFleetMember) Member {
-	return Member{MembershipID: m.ID, InstallID: m.InstallID, ClientID: m.ClientID}
-}
+func seconds(d time.Duration) int { return int(d / time.Second) }
 
 func (a *api) serveReport(r *http.Request) (any, error) {
 	var req reportRequest
 	if err := readRequest(r, &req); err != nil {
 		return nil, err
 	}
-	m, removed, err := acceptReport(r.Context(), a.db(r), bearerToken(r), req, whoIs(r), a.m.now())
+	m, outcome, err := acceptReport(r.Context(), a.db(r), bearerToken(r), req, whoIs(r), a.m.now())
 	if err != nil {
 		return nil, err
 	}
-	if removed {
+	if outcome == reportRemoved {
 		return reportAnswer{Removed: true}, nil
 	}
-	out := reportAnswer{ReportInterval: int(reportEvery / time.Second)}
-	if m.ConfirmedAt.Valid {
-		out.Claim = claimFor(r.Context(), licenceMember(m))
+	out := reportAnswer{ReportInterval: seconds(intervalFor(m))}
+	if outcome == reportNew && m.ConfirmedAt.Valid {
+		out.Claim = claimFor(r.Context(), m)
 	}
 	return out, nil
 }

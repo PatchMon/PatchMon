@@ -32,15 +32,17 @@ const (
 
 	codeRefusedByHome = "fleet_refused"
 
-	ownerOwn  = "own"
-	ownerNone = "none"
+	ownerOwn      = "own"
+	ownerNone     = "none"
+	ownerProvided = "provided"
+	unknown       = "unknown"
 )
 
 var (
 	reVersion = regexp.MustCompile(`^[0-9A-Za-z.+-]{1,64}$`)
 
 	licenceStates = []string{string(license.StateUnlicensed), string(license.StateActive), string(license.StateGrace), string(license.StateReadOnly), string(license.StateInvalid)}
-	licenceOwners = []string{ownerOwn, ownerNone}
+	licenceOwners = []string{ownerOwn, ownerNone, ownerProvided}
 
 	// shared is what a member sends, as named to the person who joins it. Change it with summary and joinRequest.
 	shared = []string{"address", "version", "licence", "host_counts", "outdated_hosts", "security_updates"}
@@ -79,13 +81,20 @@ func validCounts(counts ...int32) bool {
 }
 
 func (s summary) valid() bool {
-	if s.V != summaryVersion || !reVersion.MatchString(s.Version) || !slices.Contains(licenceStates, s.Licence.State) || !slices.Contains(licenceOwners, s.Licence.Owner) ||
+	if s.V < summaryVersion || !reVersion.MatchString(s.Version) ||
 		!validCounts(s.Hosts.Total, s.Hosts.Active30d, s.Hosts.Outdated, s.Hosts.Security, s.SecurityUpdates) || len(s.Labels) > maxLabels {
 		return false
 	}
 	return !slices.ContainsFunc(s.Labels, func(l labelTotals) bool {
 		return l.Label == "" || cleanText(l.Label, maxNameRunes) != l.Label || !validCounts(l.Hosts, l.Outdated, l.Security)
 	})
+}
+
+func knownOr(v string, known []string) string {
+	if slices.Contains(known, v) {
+		return v
+	}
+	return unknown
 }
 
 type lookupRequest struct {
@@ -114,9 +123,10 @@ func (r joinRequest) valid() bool {
 }
 
 type joinAnswer struct {
-	MembershipID   string `json:"membership_id"`
-	Name           string `json:"name"`
-	ReportInterval int    `json:"report_interval"`
+	MembershipID    string `json:"membership_id"`
+	Name            string `json:"name"`
+	ReportInterval  int    `json:"report_interval"`
+	LicenceIncluded bool   `json:"licence_included"`
 }
 
 type reportRequest struct {
@@ -137,9 +147,7 @@ type reportAnswer struct {
 	Removed        bool   `json:"removed,omitempty"`
 }
 
-func decodeStrict(r io.Reader, v any) error {
-	dec := json.NewDecoder(r)
-	dec.DisallowUnknownFields()
+func decodeOne(dec *json.Decoder, v any) error {
 	if err := dec.Decode(v); err != nil {
 		return err
 	}
@@ -148,3 +156,12 @@ func decodeStrict(r io.Reader, v any) error {
 	}
 	return nil
 }
+
+func decodeStrict(r io.Reader, v any) error {
+	dec := json.NewDecoder(r)
+	dec.DisallowUnknownFields()
+	return decodeOne(dec, v)
+}
+
+// decodePeer ignores unknown fields, because homes and members are updated at different times.
+func decodePeer(r io.Reader, v any) error { return decodeOne(json.NewDecoder(r), v) }

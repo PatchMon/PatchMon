@@ -2,6 +2,8 @@ package fleet
 
 import (
 	"context"
+	"encoding/json"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -295,9 +297,8 @@ func TestRejoinAfterARebuildEndsTheOldMember(t *testing.T) {
 }
 
 func TestSelfConfirmingCode(t *testing.T) {
-	var confirmed []Member
-	SetLicenceHooks(LicenceHooks{Confirmed: func(_ context.Context, m Member) { confirmed = append(confirmed, m) }})
-	t.Cleanup(func() { SetLicenceHooks(LicenceHooks{}) })
+	var confirmed []db.MspFleetMember
+	setHooks(t, licenceHooks{confirmed: func(_ context.Context, m db.MspFleetMember) { confirmed = append(confirmed, m) }})
 	home, client := newNode(t, "home", "core", "msp"), newNode(t, "client")
 	id, code := home.addClient("Rollout 1", true)
 	v := home.wantStatus(id, statusWaiting)
@@ -310,7 +311,7 @@ func TestSelfConfirmingCode(t *testing.T) {
 		t.Fatalf("%s", v.body)
 	}
 	install, _ := client.lic.InstallID(t.Context())
-	if len(confirmed) != 1 || confirmed[0].InstallID != install || confirmed[0].MembershipID != home.membershipID(id) || confirmed[0].ClientID != id {
+	if len(confirmed) != 1 || confirmed[0].InstallID != install || confirmed[0].ID != home.membershipID(id) || confirmed[0].ClientID != id {
 		t.Fatalf("hook: %+v", confirmed)
 	}
 	_, late := home.addClient("Rollout 2", true)
@@ -320,29 +321,51 @@ func TestSelfConfirmingCode(t *testing.T) {
 	}
 }
 
+func setHooks(t *testing.T, h licenceHooks) {
+	t.Helper()
+	hooks = h
+	t.Cleanup(func() { hooks = licenceHooks{} })
+}
+
 func TestLicenceSeam(t *testing.T) {
 	claim := randomText(secretBytes)
-	var confirmed, asked atomic.Int64
+	var confirmed, asked int
 	var got []string
-	SetLicenceHooks(LicenceHooks{
-		Confirmed: func(context.Context, Member) { confirmed.Add(1) },
-		Claim:     func(context.Context, Member) string { asked.Add(1); return claim },
-		Received:  func(_ context.Context, host, c string) { got = append(got, host+" "+c) },
+	setHooks(t, licenceHooks{
+		confirmed: func(context.Context, db.MspFleetMember) { confirmed++ },
+		claim:     func(context.Context, db.MspFleetMember) string { asked++; return claim },
+		received: func(_ context.Context, m *member, row db.MspFleetHome, c string) {
+			got = append(got, row.HomeHost+" "+deref(row.MembershipID)+" "+c)
+			if m.d == nil {
+				t.Error("no database")
+			}
+		},
 	})
-	t.Cleanup(func() { SetLicenceHooks(LicenceHooks{}) })
 	home, client := newNode(t, "home", "core", "msp"), newNode(t, "client")
 	id, code := home.addClient("Harbour Dental", false)
 	client.mustJoin(code)
 	client.report()
-	if confirmed.Load() != 0 || asked.Load() != 0 || len(got) != 0 {
+	if confirmed != 0 || asked != 0 || len(got) != 0 {
 		t.Fatal("a member nobody confirmed reached the licence hooks")
 	}
 	home.confirm(id)
+	home.loseAnswers(reportPath, 1)
 	client.report()
-	if confirmed.Load() != 1 || !slices.Equal(got, []string{home.host + " " + claim}) {
-		t.Fatalf("confirmed %d, received %v", confirmed.Load(), got)
+	if asked != 1 || len(got) != 0 {
+		t.Fatalf("asked %d, received %v", asked, got)
 	}
-	SetLicenceHooks(LicenceHooks{Claim: func(context.Context, Member) string { return "run this" }, Received: func(context.Context, string, string) { t.Error("a value that is no claim code was passed on") }})
+	client.report()
+	if asked != 1 || len(got) != 0 {
+		t.Fatalf("a repeat of a report got a claim: asked %d, received %v", asked, got)
+	}
+	client.report()
+	if confirmed != 1 || asked != 2 || !slices.Equal(got, []string{home.host + " " + home.membershipID(id) + " " + claim}) {
+		t.Fatalf("confirmed %d, asked %d, received %v", confirmed, asked, got)
+	}
+	setHooks(t, licenceHooks{claim: func(context.Context, db.MspFleetMember) string { return "run this" },
+		received: func(context.Context, *member, db.MspFleetHome, string) {
+			t.Error("a value that is no claim code was passed on")
+		}})
 	client.report()
 }
 
@@ -535,7 +558,7 @@ func TestPermissionsAndModule(t *testing.T) {
 		body         any
 	}{
 		{"POST", "/fleet/clients", map[string]any{"name": "X"}}, {"POST", "/fleet/clients/" + id + "/code", map[string]any{}}, {"POST", "/fleet/clients/" + id + "/confirm", map[string]any{}},
-		{"POST", "/fleet/clients/" + id + "/resume", map[string]any{}}, {"POST", "/fleet/clients/" + id + "/not-ours", map[string]any{}}, {"DELETE", "/fleet/clients/" + id + "/code", nil}, {"DELETE", "/fleet/clients/" + id, nil},
+		{"PUT", "/fleet/clients/" + id, map[string]any{"name": "Z"}}, {"POST", "/fleet/clients/" + id + "/resume", map[string]any{}}, {"POST", "/fleet/clients/" + id + "/not-ours", map[string]any{}}, {"DELETE", "/fleet/clients/" + id + "/code", nil}, {"DELETE", "/fleet/clients/" + id, nil},
 	}
 	for who, want := range map[string][2]int{"": {401, 401}, "neither": {403, 403}, "viewer": {200, 403}, "manager": {200, 0}} {
 		for _, path := range []string{"/fleet/clients", "/fleet/clients/" + id} {
@@ -675,8 +698,9 @@ func TestFleetIsOffWithARegistry(t *testing.T) {
 		t.Errorf("status: %d %s", out.status, out.body)
 	}
 	for _, path := range []string{lookupPath, joinPath, reportPath, leavePath} {
-		if out := s.request("POST", path, "", `{}`, c.in()); out.status != 403 || out.code() != codeRefusedByHome {
-			t.Errorf("%s: %d %s", path, out.status, out.body)
+		started := time.Now()
+		if out := s.request("POST", path, "", `{}`, c.in()); out.status != 404 || out.code() != "fleet_unavailable" || time.Since(started) > refusalFloor/2 {
+			t.Errorf("%s: %d %s after %v", path, out.status, out.body, time.Since(started))
 		}
 	}
 	before := world.dials.Load()
@@ -688,6 +712,25 @@ func TestFleetIsOffWithARegistry(t *testing.T) {
 	sw := testUnit.sweeper(s.options(), s.lic, code)
 	if sw.envCode != nil || len(sw.contexts()) != 0 {
 		t.Error("the sweep would run")
+	}
+	for _, key := range s.redis.Keys() {
+		if strings.Contains(key, "fleet") {
+			t.Errorf("a refused route still counted against a limit: %s", key)
+		}
+	}
+	old := slog.Default()
+	var lines lockedBuffer
+	slog.SetDefault(slog.New(slog.NewTextHandler(&lines, nil)))
+	t.Cleanup(func() { slog.SetDefault(old) })
+	t.Setenv(EnvJoinCode, code)
+	if tasks := testUnit.tasks(s.lic, true); len(tasks) != 0 {
+		t.Errorf("%d jobs with a registry", len(tasks))
+	}
+	if n := strings.Count(lines.String(), EnvJoinCode+" is ignored"); n != 1 || strings.Contains(lines.String(), code) {
+		t.Errorf("%d log lines: %s", n, lines.String())
+	}
+	if tasks := testUnit.tasks(s.lic, false); len(tasks) != 2 {
+		t.Errorf("%d jobs without a registry", len(tasks))
 	}
 }
 
@@ -838,4 +881,201 @@ func TestOddBuildVersionStillReports(t *testing.T) {
 			t.Errorf("%q: %q, want %q", version, got, want)
 		}
 	}
+}
+
+func TestRenameClient(t *testing.T) {
+	home := newNode(t, "home", "core", "msp")
+	id, _ := home.addClient("Harbour Dentel", false)
+	home.addClient("Northgate Law", false)
+	put := func(body any) reply { return home.api("PUT", "/fleet/clients/"+id, body) }
+	for want, body := range map[string]any{"name_invalid": map[string]any{"name": "a\nb"}, "invalid_request": map[string]any{"name": "a", "id": "x"}, "name_taken": map[string]any{"name": "northgate LAW"}} {
+		if out := put(body); out.code() != want {
+			t.Errorf("%s: %d %s", want, out.status, out.body)
+		}
+	}
+	if out := put(map[string]string{"name": " Harbour Dental "}); out.status != 200 || out.get("client.name") != "Harbour Dental" || out.get("client.status") != statusWaiting {
+		t.Fatalf("rename: %d %s", out.status, out.body)
+	}
+	if out := put(map[string]string{"name": "HARBOUR Dental"}); out.status != 200 {
+		t.Errorf("only the case: %d %s", out.status, out.body)
+	}
+	if out := home.api("PUT", "/fleet/clients/5a0c0c3e-6f0a-4a63-9a53-6f0f4d3c1f10", map[string]string{"name": "x"}); out.code() != "client_not_found" {
+		t.Errorf("unknown client: %d %s", out.status, out.body)
+	}
+	if n := home.count(`SELECT COUNT(*) FROM audit_logs WHERE event = $1 AND details::jsonb->>'was' = 'Harbour Dentel' AND details::jsonb->>'client' = 'Harbour Dental'`, auditClientRenamed); n != 1 {
+		t.Errorf("%d audit entries for the rename", n)
+	}
+}
+
+func TestNewerMemberWithThisHome(t *testing.T) {
+	home := newNode(t, "home", "core", "msp")
+	id, code := home.addClient("Harbour Dental", true)
+	token := randomText(secretBytes)
+	join := rawJoin(code)
+	join.TokenHash = hashToken(token)
+	newer := func(v any) map[string]any {
+		b, _ := json.Marshal(v)
+		var m map[string]any
+		_ = json.Unmarshal(b, &m)
+		m["from_the_future"] = map[string]any{"note": "future-value"}
+		if s, ok := m["summary"].(map[string]any); ok {
+			s["v"], s["regions"] = 9, []string{"future-value"}
+			s["licence"] = map[string]any{"state": "future-value", "owner": "future-value", "seats": 4}
+			s["hosts"].(map[string]any)["containers"] = 12
+		}
+		return m
+	}
+	if out := home.public(lookupPath, "", newer(lookupRequest{Secret: join.Secret})); out.status != 200 {
+		t.Fatalf("lookup: %d %s", out.status, out.body)
+	}
+	if out := home.public(joinPath, "", newer(join)); out.status != 200 || out.json["licence_included"] != false {
+		t.Fatalf("join: %d %s", out.status, out.body)
+	}
+	report := newer(reportRequest{Number: 1, ID: randomText(reportIDBytes), Summary: testSummary()})
+	report["licence_request"] = map[string]any{"secret_hash": hashToken("future-value"), "last_error": nil}
+	if out := home.public(reportPath, token, report); out.status != 200 || string(out.body) != "{\"report_interval\":300}\n" {
+		t.Fatalf("report: %d %s", out.status, out.body)
+	}
+	v := home.wantStatus(id, statusOK)
+	if v.get("client.member.summary.licence.state") != "unknown" || v.get("client.member.summary.licence.owner") != "unknown" || v.get("client.member.summary.hosts.total") != 5.0 {
+		t.Errorf("%s", v.body)
+	}
+	var row string
+	home.scan(`SELECT string_agg(m::text, ' ') FROM msp_fleet_members m`, nil, &row)
+	if strings.Contains(row, "future-value") || strings.Contains(row, hashToken("future-value")) || strings.Contains(string(v.body), "future-value") {
+		t.Error("a value this version does not know was kept or shown")
+	}
+	provided := reportRequest{Number: 2, ID: randomText(reportIDBytes), Summary: testSummary()}
+	provided.Summary.Licence.Owner = ownerProvided
+	if out := home.public(reportPath, token, provided); out.status != 200 {
+		t.Fatalf("provided: %d %s", out.status, out.body)
+	}
+	if v := home.wantStatus(id, statusOK); v.get("client.member.summary.licence.owner") != "provided" {
+		t.Errorf("%s", v.body)
+	}
+	if out := home.public(leavePath, token, newer(struct{}{})); out.status != 200 {
+		t.Errorf("leave: %d %s", out.status, out.body)
+	}
+}
+
+func TestThisMemberWithANewerHome(t *testing.T) {
+	client := newNode(t, "client")
+	future := `"from_the_future":{"command":"future-value"},"run":["future-value"]`
+	answers := map[string]string{
+		lookupPath: `{"name":"Example MSP","confirms_itself":false,"licence_included":false,"expires_at":"2027-01-01T00:00:00Z",` + future + `}`,
+		joinPath:   `{"membership_id":"5a0c0c3e-6f0a-4a63-9a53-6f0f4d3c1f10","name":"Example MSP","report_interval":300,` + future + `}`,
+		reportPath: `{"report_interval":300,` + future + `}`,
+	}
+	serveTLS(t, "newer.example.test", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(answers[strings.TrimPrefix(r.URL.Path, homeAPI)]))
+	}), nil)
+	text, _ := newJoinCode("newer.example.test")
+	if out := client.api("POST", "/fleet-membership/lookup", map[string]string{"code": text}); out.status != 200 || strings.Contains(string(out.body), "future-value") {
+		t.Fatalf("lookup: %d %s", out.status, out.body)
+	}
+	client.mustJoin(text)
+	client.report()
+	if row := client.current(); row.ReportNumber != 1 || row.LastError != nil {
+		t.Fatalf("report: %+v", row)
+	}
+	var row string
+	client.scan(`SELECT string_agg(h::text, ' ') FROM msp_fleet_homes h`, nil, &row)
+	if strings.Contains(row, "future-value") {
+		t.Error("a value this version does not know was kept")
+	}
+}
+
+func TestUnreachableHomeLeavesTheCodeUsable(t *testing.T) {
+	home, client := newNode(t, "home", "core", "msp"), newNode(t, "client")
+	id, code := home.addClient("Harbour Dental", false)
+	home.loseAnswers(joinPath, joinTries)
+	if out := client.join(code); out.status != 502 || out.json["home_host"] != home.host {
+		t.Fatalf("%d %s", out.status, out.body)
+	}
+	home.direct()
+	for range 9 {
+		advance(t, time.Minute)
+		client.send("", "")
+	}
+	if v := client.must(200, "GET", "/fleet-membership", nil); v.json["state"] != "joining" || v.get("join_error.code") != "home_unreachable" {
+		t.Fatalf("after nine minutes of sweeps: %s", v.body)
+	}
+	client.mustJoin(code)
+	client.report()
+	home.wantStatus(id, statusConfirm)
+}
+
+func TestLookupAndJoinErrorsNameTheHome(t *testing.T) {
+	home, client := newNode(t, "home", "core", "msp"), newNode(t, "client")
+	unknown, _ := newJoinCode(home.host)
+	_, good := home.addClient("Harbour Dental", false)
+	want := func(path, text, code string) {
+		t.Helper()
+		if out := client.api("POST", "/fleet-membership"+path, map[string]string{"code": text}); out.code() != code || out.json["home_host"] != home.host {
+			t.Errorf("%s: %d %s", path, out.status, out.body)
+		}
+	}
+	want("/lookup", unknown, "code_refused")
+	want("/join", unknown, "code_refused")
+	want("/lookup", unknown, "code_used")
+	home.intercept(func(w http.ResponseWriter, _ *http.Request, _ http.Handler) {
+		w.WriteHeader(http.StatusTooManyRequests)
+	})
+	want("/join", good, "rate_limited")
+	if v := client.must(200, "GET", "/fleet-membership", nil); v.get("join_error.code") != "rate_limited" || v.get("join_error.home_host") != home.host {
+		t.Errorf("%s", v.body)
+	}
+	home.direct()
+	client.mustJoin(good)
+	want("/join", good, "already_joined")
+	if out := client.api("POST", "/fleet-membership/lookup", map[string]string{"code": "pmjoin1_x"}); out.code() != "code_invalid" || out.json["home_host"] != nil {
+		t.Errorf("%d %s", out.status, out.body)
+	}
+}
+
+func TestEndedHookRunsOncePerEndingAfterTheCommit(t *testing.T) {
+	home, client := newNode(t, "home", "core", "msp"), newNode(t, "client")
+	var got []string
+	setHooks(t, licenceHooks{ended: func(ctx context.Context, m db.MspFleetMember, reason string) {
+		if home.count(`SELECT COUNT(*) FROM msp_fleet_members WHERE id = $1 AND ended_reason = $2`, m.ID, reason) != 1 {
+			t.Errorf("%s was announced before it was stored", reason)
+		}
+		got = append(got, m.ID+" "+reason)
+	}})
+	id, code := home.addClient("Harbour Dental", false)
+	again := func() string {
+		return home.must(201, "POST", "/fleet/clients/"+id+"/code", map[string]bool{"confirms_itself": false}).json["code"].(string)
+	}
+	var want []string
+	expect := func(membership, reason string) {
+		t.Helper()
+		if want = append(want, membership+" "+reason); !slices.Equal(got, want) {
+			t.Fatalf("got %v, want %v", got, want)
+		}
+	}
+	client.mustJoin(code)
+	first := home.membershipID(id)
+	newNode(t, "rebuilt").mustJoin(again())
+	expect(first, reasonReplaced)
+
+	second := home.membershipID(id)
+	if out := home.api("POST", "/fleet/clients/"+id+"/not-ours", map[string]string{"membership_id": first}); out.code() != "member_changed" || len(got) != 1 {
+		t.Fatalf("a refused request: %d %s, %v", out.status, out.body, got)
+	}
+	home.must(200, "POST", "/fleet/clients/"+id+"/not-ours", map[string]string{"membership_id": second})
+	expect(second, reasonNotOurs)
+
+	client.report()
+	client.mustJoin(again())
+	third := home.membershipID(id)
+	client.must(200, "POST", "/fleet-membership/leave", nil)
+	client.report()
+	expect(third, reasonLeft)
+
+	client.mustJoin(again())
+	fourth := home.membershipID(id)
+	home.must(200, "DELETE", "/fleet/clients/"+id, nil)
+	client.report()
+	expect(fourth, reasonRemoved)
 }

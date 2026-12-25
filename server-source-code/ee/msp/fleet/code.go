@@ -8,13 +8,10 @@ import (
 	"encoding/hex"
 	"net"
 	"net/netip"
-	"net/url"
 	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
-
-	"github.com/PatchMon/PatchMon/server-source-code/internal/netguard"
 )
 
 const (
@@ -24,7 +21,6 @@ const (
 	reportIDBytes = 16
 	maxCodeLen    = 512
 	maxHostLen    = 260
-	maxAddressLen = 280
 	maxNameRunes  = 100
 )
 
@@ -167,40 +163,18 @@ func localHost(host string) bool {
 		return true
 	}
 	addr, err := netip.ParseAddr(name)
-	return err == nil && !privateOrPublic(addr)
+	return err == nil && !addr.Unmap().IsGlobalUnicast()
 }
 
-// cleanAddress returns scheme://host[:port] for a server URL another machine could open, or "".
+// cleanAddress returns https://host[:port] for a server another machine could open, or "". Open turns it into a link.
 func cleanAddress(raw string) string {
 	raw = strings.TrimSuffix(strings.TrimSpace(raw), "/")
-	if raw == "" || len(raw) > maxAddressLen {
-		return ""
-	}
-	u, err := url.Parse(raw)
-	if err != nil || u.User != nil || u.Opaque != "" || u.Path != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.Contains(raw, "#") {
-		return ""
-	}
-	host := u.Host
-	switch u.Scheme {
-	case "https":
-	case "http":
-		if u.Port() == "" {
-			host += ":80"
-		}
-	default:
-		return ""
-	}
+	host, https := strings.CutPrefix(strings.ToLower(raw), "https://")
 	clean, ok := cleanHost(host)
-	if !ok || localHost(clean) {
+	if !https || !ok || localHost(clean) {
 		return ""
 	}
-	if u.Scheme == "http" {
-		if u.Port() == "443" {
-			clean += ":443"
-		}
-		clean = strings.TrimSuffix(clean, ":80")
-	}
-	return u.Scheme + "://" + clean
+	return "https://" + clean
 }
 
 func cleanText(v string, limit int) string {
@@ -215,14 +189,3 @@ func cleanText(v string, limit int) string {
 	}
 	return v
 }
-
-// privateOrPublic refuses addresses that are never another server: loopback, link-local, metadata, multicast, unspecified.
-func privateOrPublic(addr netip.Addr) bool {
-	addr = addr.Unmap()
-	return addr.Zone() == "" && addr.IsGlobalUnicast() && addr != awsMetadataV6
-}
-
-var (
-	awsMetadataV6 = netip.MustParseAddr("fd00:ec2::254")
-	publicOnly    = netguard.IsPublicAddr
-)

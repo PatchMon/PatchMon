@@ -954,6 +954,20 @@ func (q *Queries) RemoveFleetClient(ctx context.Context, arg RemoveFleetClientPa
 	return err
 }
 
+const renameFleetClient = `-- name: RenameFleetClient :exec
+UPDATE msp_fleet_clients SET name = $2 WHERE id = $1 AND removed_at IS NULL
+`
+
+type RenameFleetClientParams struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+func (q *Queries) RenameFleetClient(ctx context.Context, arg RenameFleetClientParams) error {
+	_, err := q.db.Exec(ctx, renameFleetClient, arg.ID, arg.Name)
+	return err
+}
+
 const resumeFleetMember = `-- name: ResumeFleetMember :exec
 UPDATE msp_fleet_members SET paused_at = NULL, paused_ip = NULL, renumber = true, report_ids = '{}' WHERE id = $1
 `

@@ -46,27 +46,13 @@ func envJoinCode() string { return strings.TrimSpace(os.Getenv(EnvJoinCode)) }
 // Register installs the fleet routes and the report job.
 func Register(lic *license.Service) {
 	m := &module{now: func() time.Time { return time.Now().UTC() }}
-	m.register(lic)
+	m.register(lic, hostctx.MultiContextEnabled())
 }
 
-func (m *module) register(lic *license.Service) {
-	queue.RegisterModuleTask(queue.ModuleTask{
-		Type:   taskSweep,
-		Queue:  queueFleet,
-		Weight: 1,
-		Cron:   "* * * * *",
-		Unique: 55 * time.Second,
-		Handler: func(o queue.MuxOpts) asynq.Handler {
-			return m.sweeper(o, lic, envJoinCode())
-		},
-	})
-	queue.RegisterModuleTask(queue.ModuleTask{
-		Type:  taskSend,
-		Queue: queueFleet,
-		Handler: func(o queue.MuxOpts) asynq.Handler {
-			return &sender{worker: m.worker(o, lic), envCode: envJoinCode()}
-		},
-	})
+func (m *module) register(lic *license.Service, multiContext bool) {
+	for _, t := range m.tasks(lic, multiContext) {
+		queue.RegisterModuleTask(t)
+	}
 	server.RegisterModuleRoutes(server.ModuleRoutes{
 		Agent: func(r chi.Router, d server.ModuleDeps) { m.api(d).publicRoutes(r) },
 		User: func(r chi.Router, d server.ModuleDeps) {
@@ -75,6 +61,31 @@ func (m *module) register(lic *license.Service) {
 			a.memberRoutes(r)
 		},
 	})
+}
+
+func (m *module) tasks(lic *license.Service, multiContext bool) []queue.ModuleTask {
+	if multiContext && envJoinCode() != "" {
+		slog.Warn(EnvJoinCode + " is ignored on a server with a context registry")
+	}
+	if !m.available(multiContext) {
+		return nil
+	}
+	return []queue.ModuleTask{{
+		Type:   taskSweep,
+		Queue:  queueFleet,
+		Weight: 1,
+		Cron:   "* * * * *",
+		Unique: 55 * time.Second,
+		Handler: func(o queue.MuxOpts) asynq.Handler {
+			return m.sweeper(o, lic, envJoinCode())
+		},
+	}, {
+		Type:  taskSend,
+		Queue: queueFleet,
+		Handler: func(o queue.MuxOpts) asynq.Handler {
+			return &sender{worker: m.worker(o, lic), envCode: envJoinCode()}
+		},
+	}}
 }
 
 type api struct {
@@ -101,17 +112,22 @@ func (a *api) serves(ctx context.Context) bool {
 func (a *api) requireServed(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !a.serves(r.Context()) {
-			writeError(w, http.StatusNotFound, "fleet_unavailable", "Fleet is not available on this server")
+			fleetUnavailable(w)
 			return
 		}
 		next.ServeHTTP(w, r)
 	})
 }
 
+func fleetUnavailable(w http.ResponseWriter) {
+	writeError(w, http.StatusNotFound, "fleet_unavailable", "Fleet is not available on this server")
+}
+
 type apiError struct {
 	status int
 	code   string
 	text   string
+	home   string
 }
 
 func (e *apiError) Error() string { return e.text }
@@ -131,7 +147,11 @@ func (a *api) unavailable(w http.ResponseWriter, r *http.Request, err error) {
 func (a *api) answer(w http.ResponseWriter, r *http.Request, status int, out any, err error) {
 	w.Header().Set("Cache-Control", "no-store")
 	if e, ok := errors.AsType[*apiError](err); ok {
-		writeError(w, e.status, e.code, e.text)
+		body := map[string]string{"error": e.text, "code": e.code}
+		if e.home != "" {
+			body["home_host"] = e.home
+		}
+		handler.JSON(w, e.status, body)
 		return
 	}
 	if err != nil {
@@ -141,7 +161,7 @@ func (a *api) answer(w http.ResponseWriter, r *http.Request, status int, out any
 	handler.JSON(w, status, out)
 }
 
-var errInvalidRequest = &apiError{http.StatusBadRequest, "invalid_request", "Invalid request body"}
+var errInvalidRequest = &apiError{status: http.StatusBadRequest, code: "invalid_request", text: "Invalid request body"}
 
 func readBody(w http.ResponseWriter, r *http.Request, v any) error {
 	if decodeStrict(http.MaxBytesReader(w, r.Body, smallBodyLimit), v) != nil {

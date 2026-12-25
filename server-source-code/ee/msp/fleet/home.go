@@ -42,6 +42,18 @@ func inTx(ctx context.Context, d *database.DB, fn func(q *db.Queries) error) err
 	return tx.Commit(ctx)
 }
 
+// inEndingTx is inTx for work that can end memberships: what endMember collects is announced once the commit has succeeded.
+func inEndingTx(ctx context.Context, d *database.DB, fn func(q *db.Queries, ended *[]db.MspFleetMember) error) error {
+	var ended []db.MspFleetMember
+	if err := inTx(ctx, d, func(q *db.Queries) error { return fn(q, &ended) }); err != nil {
+		return err
+	}
+	for _, m := range ended {
+		runEnded(ctx, m)
+	}
+	return nil
+}
+
 func refuseMissing(err error) error {
 	if errors.Is(err, pgx.ErrNoRows) {
 		return errRefused
@@ -100,7 +112,7 @@ func acceptJoin(ctx context.Context, d *database.DB, req joinRequest, ownInstall
 	if err != nil {
 		return member, false, err
 	}
-	err = inTx(ctx, d, func(q *db.Queries) error {
+	err = inEndingTx(ctx, d, func(q *db.Queries, ended *[]db.MspFleetMember) error {
 		client, err := q.LockFleetClient(ctx, found.ClientID)
 		if err != nil {
 			return refuseMissing(err)
@@ -125,7 +137,7 @@ func acceptJoin(ctx context.Context, d *database.DB, req joinRequest, ownInstall
 		}
 		switch old, err := q.LockCurrentFleetMember(ctx, client.ID); {
 		case err == nil:
-			if err := endMember(ctx, q, client, old.ID, reasonReplaced, w, now); err != nil {
+			if err := endMember(ctx, q, ended, client, old, reasonReplaced, w, now); err != nil {
 				return err
 			}
 		case !errors.Is(err, pgx.ErrNoRows):
@@ -138,7 +150,7 @@ func acceptJoin(ctx context.Context, d *database.DB, req joinRequest, ownInstall
 		}
 		p := db.InsertFleetMemberParams{
 			ID: uuid.NewString(), ClientID: client.ID, CodeID: code.ID, TokenHash: req.TokenHash, InstallID: req.InstallID, JoinedAt: pgtime.From(now), LastIp: w.ip,
-			ProductVersion: req.Summary.Version, LicenceState: req.Summary.Licence.State, LicenceOwner: req.Summary.Licence.Owner,
+			ProductVersion: req.Summary.Version, LicenceState: knownOr(req.Summary.Licence.State, licenceStates), LicenceOwner: knownOr(req.Summary.Licence.Owner, licenceOwners),
 			HostsTotal: req.Summary.Hosts.Total, HostsActive30d: req.Summary.Hosts.Active30d, HostsOutdated: req.Summary.Hosts.Outdated, HostsSecurity: req.Summary.Hosts.Security,
 			SecurityUpdates: req.Summary.SecurityUpdates, Labels: labelsJSON(req.Summary),
 		}
@@ -164,11 +176,13 @@ func acceptJoin(ctx context.Context, d *database.DB, req joinRequest, ownInstall
 	return member, confirmed, nil
 }
 
-func endMember(ctx context.Context, q *db.Queries, client db.MspFleetClient, memberID, reason string, w who, now time.Time) error {
-	if err := q.EndFleetMember(ctx, db.EndFleetMemberParams{ID: memberID, EndedAt: pgtime.From(now), EndedReason: &reason}); err != nil {
+func endMember(ctx context.Context, q *db.Queries, ended *[]db.MspFleetMember, client db.MspFleetClient, m db.MspFleetMember, reason string, w who, now time.Time) error {
+	m.EndedAt, m.EndedReason = pgtime.From(now), &reason
+	if err := q.EndFleetMember(ctx, db.EndFleetMemberParams{ID: m.ID, EndedAt: m.EndedAt, EndedReason: m.EndedReason}); err != nil {
 		return err
 	}
-	meta := memberMeta(client, memberID)
+	*ended = append(*ended, m)
+	meta := memberMeta(client, m.ID)
 	meta["reason"] = reason
 	return audit(ctx, q, auditMemberEnded, w, true, meta)
 }
@@ -214,9 +228,20 @@ func addressToConfirm(m db.MspFleetMember, reported *string) *string {
 	return reported
 }
 
-func acceptReport(ctx context.Context, d *database.DB, token string, req reportRequest, w who, now time.Time) (m db.MspFleetMember, removed bool, err error) {
+type reportOutcome int
+
+const (
+	reportNew reportOutcome = iota
+	reportRepeated
+	reportRemoved
+)
+
+// intervalFor is how often the home asks this member to report.
+func intervalFor(db.MspFleetMember) time.Duration { return reportEvery }
+
+func acceptReport(ctx context.Context, d *database.DB, token string, req reportRequest, w who, now time.Time) (m db.MspFleetMember, outcome reportOutcome, err error) {
 	if !req.valid() {
-		return m, false, errRefused
+		return m, reportRepeated, errRefused
 	}
 	clash := false
 	err = inTx(ctx, d, func(q *db.Queries) error {
@@ -225,11 +250,12 @@ func acceptReport(ctx context.Context, d *database.DB, token string, req reportR
 			return err
 		}
 		if m.EndedAt.Valid {
-			removed = true
+			outcome = reportRemoved
 			return nil
 		}
 		verdict := judgeNumber(m, req.Number, req.ID)
 		if verdict == numberRepeat {
+			outcome = reportRepeated
 			return nil
 		}
 		if m.PausedAt.Valid {
@@ -248,7 +274,7 @@ func acceptReport(ctx context.Context, d *database.DB, token string, req reportR
 		}
 		return q.SaveFleetReport(ctx, db.SaveFleetReportParams{
 			ID: m.ID, ReportNumber: req.Number, ReportIds: ids, NewAddress: addressToConfirm(m, req.Address), LastReportAt: pgtime.From(now), LastIp: w.ip,
-			ProductVersion: req.Summary.Version, LicenceState: req.Summary.Licence.State, LicenceOwner: req.Summary.Licence.Owner,
+			ProductVersion: req.Summary.Version, LicenceState: knownOr(req.Summary.Licence.State, licenceStates), LicenceOwner: knownOr(req.Summary.Licence.Owner, licenceOwners),
 			HostsTotal: req.Summary.Hosts.Total, HostsActive30d: req.Summary.Hosts.Active30d, HostsOutdated: req.Summary.Hosts.Outdated, HostsSecurity: req.Summary.Hosts.Security,
 			SecurityUpdates: req.Summary.SecurityUpdates, Labels: labelsJSON(req.Summary),
 		})
@@ -256,15 +282,15 @@ func acceptReport(ctx context.Context, d *database.DB, token string, req reportR
 	if err == nil && clash {
 		err = errRefused
 	}
-	return m, removed, err
+	return m, outcome, err
 }
 
 func acceptLeave(ctx context.Context, d *database.DB, token string, w who, now time.Time) error {
-	return inTx(ctx, d, func(q *db.Queries) error {
+	return inEndingTx(ctx, d, func(q *db.Queries, ended *[]db.MspFleetMember) error {
 		m, err := lockMember(ctx, q, token)
 		if err != nil || m.EndedAt.Valid {
 			return err
 		}
-		return endMember(ctx, q, db.MspFleetClient{ID: m.ClientID}, m.ID, reasonLeft, w, now)
+		return endMember(ctx, q, ended, db.MspFleetClient{ID: m.ClientID}, m, reasonLeft, w, now)
 	})
 }

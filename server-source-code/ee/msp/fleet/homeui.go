@@ -32,14 +32,14 @@ const (
 )
 
 var (
-	errClientNotFound   = &apiError{http.StatusNotFound, "client_not_found", "Client not found"}
-	errNameInvalid      = &apiError{http.StatusBadRequest, "name_invalid", "Enter a name of 1 to 100 characters"}
-	errNameTaken        = &apiError{http.StatusConflict, "name_taken", "Another client has this name"}
-	errAddressUnusable  = &apiError{http.StatusConflict, "home_address_unusable", "Set this server's HTTPS address in Settings and list it in CORS_ORIGIN first"}
-	errNoOpenCode       = &apiError{http.StatusConflict, "no_open_code", "There is no open code to cancel"}
-	errMemberChanged    = &apiError{http.StatusConflict, "member_changed", "This client has changed. Reload and check it again"}
-	errNothingToConfirm = &apiError{http.StatusConflict, "nothing_to_confirm", "There is nothing to confirm"}
-	errNotPaused        = &apiError{http.StatusConflict, "not_paused", "This client is not paused"}
+	errClientNotFound   = &apiError{status: http.StatusNotFound, code: "client_not_found", text: "Client not found"}
+	errNameInvalid      = &apiError{status: http.StatusBadRequest, code: "name_invalid", text: "Enter a name of 1 to 100 characters"}
+	errNameTaken        = &apiError{status: http.StatusConflict, code: "name_taken", text: "Another client has this name"}
+	errAddressUnusable  = &apiError{status: http.StatusConflict, code: "home_address_unusable", text: "Set this server's HTTPS address in Settings and list it in CORS_ORIGIN first"}
+	errNoOpenCode       = &apiError{status: http.StatusConflict, code: "no_open_code", text: "There is no open code to cancel"}
+	errMemberChanged    = &apiError{status: http.StatusConflict, code: "member_changed", text: "This client has changed. Reload and check it again"}
+	errNothingToConfirm = &apiError{status: http.StatusConflict, code: "nothing_to_confirm", text: "There is nothing to confirm"}
+	errNotPaused        = &apiError{status: http.StatusConflict, code: "not_paused", text: "This client is not paused"}
 )
 
 func (a *api) homeRoutes(r chi.Router) {
@@ -53,6 +53,7 @@ func (a *api) homeRoutes(r chi.Router) {
 		r.Group(func(r chi.Router) {
 			r.Use(middleware.RequireSameOrigin, manage)
 			r.With(active).Post("/", a.createClient)
+			r.With(active).Put("/{id}", a.renameClient)
 			r.With(active).Post("/{id}/code", a.newCode)
 			r.With(readable).Delete("/{id}/code", a.cancelCode)
 			r.With(active).Post("/{id}/confirm", a.confirm)
@@ -331,8 +332,8 @@ type newCodeRequest struct {
 func (a *api) createClient(w http.ResponseWriter, r *http.Request) {
 	var req newCodeRequest
 	err := readBody(w, r, &req)
-	name := strings.TrimSpace(req.Name)
-	if err == nil && (name == "" || cleanText(name, maxNameRunes) != name) {
+	name, valid := clientName(req.Name)
+	if err == nil && !valid {
 		err = errNameInvalid
 	}
 	a.issueCode(w, r, err, req.ConfirmsItself, func(ctx context.Context, q *db.Queries, by who, now time.Time) (db.MspFleetClient, error) {
@@ -343,6 +344,34 @@ func (a *api) createClient(w http.ResponseWriter, r *http.Request) {
 			return c, err
 		}
 		return c, audit(ctx, q, auditClientCreated, by, true, map[string]any{"client_id": c.ID, "client": name})
+	})
+}
+
+func clientName(raw string) (string, bool) {
+	name := strings.TrimSpace(raw)
+	return name, name != "" && cleanText(name, maxNameRunes) == name
+}
+
+func (a *api) renameClient(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Name string `json:"name"`
+	}
+	err := readBody(w, r, &req)
+	name, valid := clientName(req.Name)
+	if err == nil && !valid {
+		err = errNameInvalid
+	}
+	if err != nil {
+		a.answer(w, r, 0, nil, err)
+		return
+	}
+	a.change(w, r, func(ctx context.Context, q *db.Queries, c db.MspFleetClient, by who, _ time.Time) error {
+		if err := q.RenameFleetClient(ctx, db.RenameFleetClientParams{ID: c.ID, Name: name}); uniqueViolation(err) {
+			return errNameTaken
+		} else if err != nil {
+			return err
+		}
+		return audit(ctx, q, auditClientRenamed, by, true, map[string]any{"client_id": c.ID, "client": name, "was": c.Name})
 	})
 }
 
@@ -460,7 +489,7 @@ func (a *api) confirm(w http.ResponseWriter, r *http.Request) {
 		a.answer(w, r, 0, nil, err)
 		return
 	}
-	var first *Member
+	var first *db.MspFleetMember
 	id := chi.URLParam(r, "id")
 	err := inTx(r.Context(), a.db(r), func(q *db.Queries) error {
 		ctx, by, now := r.Context(), whoIs(r), a.m.now()
@@ -482,8 +511,7 @@ func (a *api) confirm(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		if !m.ConfirmedAt.Valid {
-			member := licenceMember(m)
-			first = &member
+			first = &m
 		}
 		meta := memberMeta(c, m.ID)
 		meta["address"], meta["install_id"], meta["address_only"] = deref(req.Address), m.InstallID, m.ConfirmedAt.Valid
@@ -522,25 +550,31 @@ func (a *api) notOurs(w http.ResponseWriter, r *http.Request) {
 		a.answer(w, r, 0, nil, err)
 		return
 	}
-	a.change(w, r, func(ctx context.Context, q *db.Queries, c db.MspFleetClient, by who, now time.Time) error {
-		m, err := lockShownMember(ctx, q, c.ID, req.MembershipID)
+	id := chi.URLParam(r, "id")
+	err := inEndingTx(r.Context(), a.db(r), func(q *db.Queries, ended *[]db.MspFleetMember) error {
+		c, err := lockClient(r.Context(), q, id)
 		if err != nil {
 			return err
 		}
-		return endMember(ctx, q, c, m.ID, reasonNotOurs, by, now)
+		m, err := lockShownMember(r.Context(), q, c.ID, req.MembershipID)
+		if err != nil {
+			return err
+		}
+		return endMember(r.Context(), q, ended, c, m, reasonNotOurs, whoIs(r), a.m.now())
 	})
+	a.answerClient(w, r, id, err)
 }
 
 func (a *api) removeClient(w http.ResponseWriter, r *http.Request) {
 	ctx, by, now := r.Context(), whoIs(r), a.m.now()
-	err := inTx(ctx, a.db(r), func(q *db.Queries) error {
+	err := inEndingTx(ctx, a.db(r), func(q *db.Queries, ended *[]db.MspFleetMember) error {
 		c, err := lockClient(ctx, q, chi.URLParam(r, "id"))
 		if err != nil {
 			return err
 		}
 		switch m, err := q.LockCurrentFleetMember(ctx, c.ID); {
 		case err == nil:
-			if err := endMember(ctx, q, c, m.ID, reasonRemoved, by, now); err != nil {
+			if err := endMember(ctx, q, ended, c, m, reasonRemoved, by, now); err != nil {
 				return err
 			}
 		case !errors.Is(err, pgx.ErrNoRows):
