@@ -55,8 +55,8 @@ func TestCarryOverWhenTheOwnerCannotBeKept(t *testing.T) {
 	}
 	hosts := []HostAddress{{ID: "web", Address: "192.0.2.10"}}
 	line := knownhosts.Line([]string{"192.0.2.10"}, testPublicKey(t))
-	for mode, want := range map[fs.FileMode]fs.FileMode{0o640: 0o600, 0o666: 0o600, 0o440: 0o440} {
-		carried := mode != want
+	for mode, want := range map[fs.FileMode]fs.FileMode{0o640: 0o640, 0o666: 0o644, 0o660: 0o640, 0o600: 0o600, 0o440: 0o440} {
+		carried := mode != 0o440
 		if !carried && os.Geteuid() == 0 {
 			continue
 		}

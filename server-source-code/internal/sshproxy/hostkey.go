@@ -199,7 +199,7 @@ func replaceFile(path string, content []byte) error {
 	defer func() { _ = os.Remove(tmp.Name()) }()
 	err = tmp.Chmod(st.Mode().Perm())
 	if err == nil && keepOwner(tmp, st) != nil {
-		err = errors.Join(checkWritable(real), tmp.Chmod(0o600))
+		err = errors.Join(checkWritable(real), tmp.Chmod(st.Mode().Perm()&^0o022|0o600))
 	}
 	if err == nil {
 		err = writePins(tmp, content)

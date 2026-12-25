@@ -27,7 +27,26 @@ func dialTCP(ctx context.Context, addr string, timeout time.Duration) (net.Conn,
 			return nil, err
 		}
 	}
-	return conn, nil
+	return &cappedConn{Conn: conn, left: maxServerBytes}, nil
+}
+
+// maxServerBytes is all a mail server may send in one exchange, TLS included.
+const maxServerBytes = 1 << 20
+
+var errServerBytes = errors.New("the mail server sent too much data")
+
+type cappedConn struct {
+	net.Conn
+	left int
+}
+
+func (c *cappedConn) Read(p []byte) (int, error) {
+	if c.left <= 0 {
+		return 0, errServerBytes
+	}
+	n, err := c.Conn.Read(p[:min(len(p), c.left)])
+	c.left -= n
+	return n, err
 }
 
 // dialResult bundles the SMTP client with the underlying net.Conn so the

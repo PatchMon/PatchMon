@@ -237,6 +237,8 @@ func (s *Service) GetCompletion(settings *models.Settings, input, context string
 
 const maxCompletionLen = 200
 
+const maxResponseBytes = 4 << 20
+
 func unwrapCompletion(s string) string {
 	if len(s) >= 2 && (s[0] == '`' || s[0] == '"' || s[0] == '\'') && s[len(s)-1] == s[0] {
 		return s[1 : len(s)-1]
@@ -363,7 +365,7 @@ func callOpenRouter(apiKey, model string, messages []Message, opts *callOptions)
 		return "", err
 	}
 	defer func() { _ = resp.Body.Close() }()
-	data, _ := io.ReadAll(resp.Body)
+	data, _ := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes))
 	if resp.StatusCode != http.StatusOK {
 		return "", fmt.Errorf("OpenRouter API error: %d - %s", resp.StatusCode, string(data))
 	}
@@ -426,7 +428,7 @@ func callAnthropic(apiKey, model string, messages []Message, opts *callOptions) 
 		return "", err
 	}
 	defer func() { _ = resp.Body.Close() }()
-	data, _ := io.ReadAll(resp.Body)
+	data, _ := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes))
 	if resp.StatusCode != http.StatusOK {
 		return "", fmt.Errorf("anthropic API error: %d - %s", resp.StatusCode, string(data))
 	}
@@ -487,7 +489,7 @@ func callOpenAI(apiKey, model string, messages []Message, opts *callOptions) (st
 		return "", err
 	}
 	defer func() { _ = resp.Body.Close() }()
-	data, _ := io.ReadAll(resp.Body)
+	data, _ := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes))
 	if resp.StatusCode != http.StatusOK {
 		return "", fmt.Errorf("OpenAI API error: %d - %s", resp.StatusCode, string(data))
 	}
@@ -570,7 +572,7 @@ func callGemini(apiKey, model string, messages []Message, opts *callOptions) (st
 		return "", err
 	}
 	defer func() { _ = resp.Body.Close() }()
-	data, _ := io.ReadAll(resp.Body)
+	data, _ := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes))
 	if resp.StatusCode != http.StatusOK {
 		return "", fmt.Errorf("gemini API error: %d - %s", resp.StatusCode, string(data))
 	}

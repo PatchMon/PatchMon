@@ -21,6 +21,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/netguard"
 )
@@ -160,9 +161,18 @@ func (e *SendError) PublicMessage() string {
 	case e.Err == nil:
 		return e.Error()
 	case e.Stage == StageValidate, errors.As(e.Err, &reply):
-		return e.Err.Error()
+		return shorten(e.Err.Error())
 	}
-	return answeredReason(e.Err.Error())
+	return shorten(answeredReason(e.Err.Error()))
+}
+
+const maxPublicRunes = 500
+
+func shorten(s string) string {
+	if utf8.RuneCountInString(s) <= maxPublicRunes {
+		return s
+	}
+	return string([]rune(s)[:maxPublicRunes]) + "…"
 }
 
 type publicError struct{ err *SendError }
@@ -188,7 +198,7 @@ func StoredError(s string) string {
 	}
 	rest, ok := strings.CutPrefix(s, "smtp ")
 	if !ok {
-		return s
+		return shorten(s)
 	}
 	stage, msg, _ := strings.Cut(rest, ": ")
 	switch Stage(stage) {
@@ -197,10 +207,10 @@ func StoredError(s string) string {
 			return "smtp dial: " + msgNoMail
 		}
 	case StageStartTLS, StageAuth, StageSend:
-		if storedReply.MatchString(msg) {
-			return s
+		if !storedReply.MatchString(msg) {
+			msg = answeredReason(msg)
 		}
-		return "smtp " + stage + ": " + answeredReason(msg)
+		return "smtp " + stage + ": " + shorten(msg)
 	}
 	return s
 }
