@@ -2138,7 +2138,8 @@ function PatchWizardSteps({
 													)}
 													{v.status === "validated" &&
 														extraDeps.length === 0 &&
-														!v.packages_removed?.length && (
+														!v.packages_removed?.length &&
+														!v.packages_removed_truncated && (
 															<span className="inline-flex items-center gap-1 text-xs px-2 py-0.5 rounded bg-green-100 text-green-700 dark:bg-green-800 dark:text-green-200">
 																<Check className="h-3 w-3" />
 																Clean

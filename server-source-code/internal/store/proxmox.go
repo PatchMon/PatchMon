@@ -30,6 +30,10 @@ func ProxmoxDebianRelease(osType, osVersion string) (int, bool) {
 // aptRemovalsMarker must match the agent's.
 const aptRemovalsMarker = "[patchmon] Packages to be removed: "
 
+// aptCleanupMarker must match the agent's. An agent that writes it reports clean-up removals with
+// aptRemovalsMarker once they are done, so apt's own list after it is only a plan.
+const aptCleanupMarker = "[patchmon] Clean-up plans to remove: "
+
 // The output comes from the host and is parsed on every view of the run, so both limits bound the work.
 const (
 	maxRemovedPackages  = 500
@@ -59,7 +63,7 @@ func PackagesRemoved(output string) ([]string, bool) {
 		names = append(names, name)
 		return true
 	}
-	inBlock := false
+	inBlock, cleanup := false, false
 	for line := range strings.Lines(output) {
 		line = strings.TrimRight(line, "\r\n")
 		if inBlock && strings.HasPrefix(line, "  ") {
@@ -70,7 +74,10 @@ func PackagesRemoved(output string) ([]string, bool) {
 			}
 			continue
 		}
-		inBlock = line == "The following packages will be REMOVED:"
+		if strings.HasPrefix(line, aptCleanupMarker) {
+			cleanup = true
+		}
+		inBlock = !cleanup && line == "The following packages will be REMOVED:"
 		if list, ok := strings.CutPrefix(line, aptRemovalsMarker); ok {
 			for n := range strings.SplitSeq(list, ", ") {
 				if !add(n) {

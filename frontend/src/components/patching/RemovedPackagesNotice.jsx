@@ -3,8 +3,8 @@ import { removedPackagesTitle } from "../../utils/patchRun";
 import { PackageNameList } from "../PackageListDisplay";
 
 const RemovedPackagesNotice = ({ run, compact = false }) => {
-	const removed = run?.packages_removed;
-	if (!Array.isArray(removed) || removed.length === 0) return null;
+	const removed = run?.packages_removed || [];
+	if (removed.length === 0 && !run?.packages_removed_truncated) return null;
 	return (
 		<div
 			role="status"
@@ -26,7 +26,7 @@ const RemovedPackagesNotice = ({ run, compact = false }) => {
 						showIcon={false}
 					/>
 					{run.packages_removed_truncated && (
-						<p>The rest are in the shell output.</p>
+						<p>See the shell output for the full list.</p>
 					)}
 				</div>
 			</div>

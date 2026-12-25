@@ -76,7 +76,8 @@ export const skippedItemsSummary = (run) => {
 };
 
 export const removedPackagesTitle = (run) => {
-	const n = run.packages_removed.length;
+	const n = run.packages_removed?.length || 0;
+	if (n === 0) return "Some removals could not be listed";
 	const what = `${run.packages_removed_truncated ? "more than " : ""}${n} ${n === 1 ? "package" : "packages"}`;
 	switch (run.status) {
 		case "completed":

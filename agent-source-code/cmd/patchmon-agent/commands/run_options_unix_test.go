@@ -22,6 +22,9 @@ func stubScript(t *testing.T, name, body string) string {
 	if err := os.WriteFile(filepath.Join(dir, name), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(filepath.Join(dir, "dpkg-query"), []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("PATH", dir)
 	return log
 }
@@ -290,5 +293,44 @@ func TestPinnedVersionsReachTheCommand(t *testing.T) {
 		if got := pinRefusal(req, c.versions); (got != "") != c.refused {
 			t.Errorf("%s %v: %q", c.manager, c.versions, got)
 		}
+	}
+}
+
+func TestAutoremoveIsReportedOnlyAfterItSucceeds(t *testing.T) {
+	const plan = `case " $* " in
+*" -s "*" autoremove "*) echo "0 upgraded, 0 newly installed, 1 to remove and 0 not upgraded."; echo "Remv oldlib [1.0]" ;;
+*" autoremove -y"*) exit STATUS ;;
+esac
+exit 0
+`
+	for status, reported := range map[string]bool{"0": true, "100": false} {
+		stubScript(t, "apt-get", strings.Replace(plan, "STATUS", status, 1))
+		withHostPolicy(t, privileged.Policy{Mode: privileged.ModeFull, FromFile: true, AllowPackageCleanup: true})
+		req := privileged.Request{Op: privileged.OpPkgPatch, Manager: "apt", Kind: privileged.KindAll, Autoremove: true}
+		var out bytes.Buffer
+		if err := runPatchSteps(context.Background(), &req, privileged.Grant{}, writerSink{w: &out}); err != nil {
+			t.Fatalf("%v\n%s", err, out.String())
+		}
+		if !strings.Contains(out.String(), aptCleanupMarker+"oldlib\n") {
+			t.Errorf("exit %s: the plan is not named:\n%s", status, out.String())
+		}
+		if got := strings.Contains(out.String(), aptRemovalsMarker+"oldlib\n"); got != reported {
+			t.Errorf("exit %s: reported %v, want %v:\n%s", status, got, reported, out.String())
+		}
+	}
+}
+
+func TestAptRunNeedsDpkgQuery(t *testing.T) {
+	log := stubScript(t, "apt-get", "exit 0\n")
+	if err := os.Remove(filepath.Join(filepath.Dir(log), "dpkg-query")); err != nil {
+		t.Fatal(err)
+	}
+	req := privileged.Request{Op: privileged.OpPkgPatch, Manager: "apt", Kind: privileged.KindNamed, Packages: []string{"app"}}
+	var out bytes.Buffer
+	if err := runPatchSteps(context.Background(), &req, privileged.Grant{}, writerSink{w: &out}); err == nil || !strings.Contains(err.Error(), "dpkg-query not found") {
+		t.Errorf("err = %v", err)
+	}
+	if _, err := os.Stat(log); err == nil {
+		t.Errorf("apt-get ran: %s", argv(t, log))
 	}
 }

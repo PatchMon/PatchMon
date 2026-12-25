@@ -35,6 +35,8 @@ func TestPackagesRemoved(t *testing.T) {
 		{"older agent's dry run", "Remv oldlib [1.0] [app:amd64 ]\nPurg libold [1.0]\nInst app [1] (2 local [all])\n", []string{"oldlib", "libold"}},
 		{"older agent's real run", "The following packages will be REMOVED:\n  libold* oldlib\n  third\nThe following NEW packages will be installed:\n  newlib\n", []string{"libold", "oldlib", "third"}},
 		{"named once", "[patchmon] Packages to be removed: oldlib\nThe following packages will be REMOVED:\n  oldlib\n", []string{"oldlib"}},
+		{"clean-up that failed", "[patchmon] Clean-up plans to remove: oldlib\n$ apt-get autoremove -y\nThe following packages will be REMOVED:\n  oldlib\n", nil},
+		{"clean-up that worked", "[patchmon] Clean-up plans to remove: oldlib\n$ apt-get autoremove -y\nThe following packages will be REMOVED:\n  oldlib\n[patchmon] Packages to be removed: oldlib\n", []string{"oldlib"}},
 		{"nothing removed", "The following packages have been kept back:\n  app\nInst app [1] (2 local [all])\n", nil},
 		{"not a package name", "[patchmon] Packages to be removed: <b>x</b>, ok\n", []string{"ok"}},
 	} {

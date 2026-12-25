@@ -22,6 +22,9 @@ import (
 // aptRemovalsMarker must match the server's, which reads the names after it for the run page.
 const aptRemovalsMarker = "[patchmon] Packages to be removed: "
 
+// aptCleanupMarker must match the server's, which then takes clean-up removals only from aptRemovalsMarker.
+const aptCleanupMarker = "[patchmon] Clean-up plans to remove: "
+
 const proxmoxEnterpriseRefused = "the Proxmox enterprise repository refused this host (401 Unauthorized), so the package lists could not be updated and nothing was changed. That repository needs a subscription. Add a subscription key to this host, or disable the enterprise repositories (including Ceph) and add the no-subscription repository. On a Proxmox host, both are under Repositories in its web interface. Then run the patch again"
 
 const proxmoxPartialUpgrade = "[patchmon] Proxmox only supports full upgrades, and updating selected packages can leave this host partly upgraded. Use Patch all to bring it up to date.\n"
@@ -189,11 +192,11 @@ func proxmoxEnterpriseRefusal(output string) bool {
 	return false
 }
 
-// guardAptAutoremove names what the clean-up after a run would remove, and on a Proxmox host leaves
+// guardAptAutoremove names and returns what the clean-up after a run would remove, and on a Proxmox host leaves
 // the clean-up out when it would take a protected package.
-func guardAptAutoremove(ctx context.Context, g aptGuard, req *privileged.Request) {
+func guardAptAutoremove(ctx context.Context, g aptGuard, req *privileged.Request) []string {
 	if req.Manager != "apt" || !req.Autoremove || req.DryRun {
-		return
+		return nil
 	}
 	args := []string{"autoremove"}
 	if req.Purge {
@@ -201,7 +204,7 @@ func guardAptAutoremove(ctx context.Context, g aptGuard, req *privileged.Request
 	}
 	removals, err := aptPlan(ctx, g.env, args...)
 	if ctx.Err() != nil {
-		return
+		return nil
 	}
 	why := ""
 	if err != nil {
@@ -214,9 +217,12 @@ func guardAptAutoremove(ctx context.Context, g aptGuard, req *privileged.Request
 	if why != "" && g.proxmox != nil {
 		g.sink.WriteString(runOptionsNote("autoremove skipped: " + why))
 		req.Autoremove, req.Purge = false, false
-		return
+		return nil
 	}
-	g.report(removals)
+	if len(removals) > 0 {
+		g.sink.WriteString(aptCleanupMarker + strings.Join(removals, ", ") + "\n")
+	}
+	return removals
 }
 
 const aptGuardRefused = "[patchmon] Refused: "

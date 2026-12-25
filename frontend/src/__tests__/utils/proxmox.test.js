@@ -89,6 +89,17 @@ describe("removed packages", () => {
 		expect(
 			removedPackagesTitle({ ...run, packages_removed_truncated: true }),
 		).toBe("This run will remove more than 1 package");
+		const unreadable = {
+			...run,
+			packages_removed: undefined,
+			packages_removed_truncated: true,
+		};
+		expect(removedPackagesTitle(unreadable)).toBe(
+			"Some removals could not be listed",
+		);
+		expect(approvalReview(unreadable, null)).toContain(
+			"Some removals could not be listed. See the shell output.",
+		);
 	});
 
 	it("tells the approver", () => {

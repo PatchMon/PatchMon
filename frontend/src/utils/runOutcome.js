@@ -430,6 +430,8 @@ export const approvalReview = (run, viewer, now = Date.now()) => {
 				? `It will remove more than ${plural(run.packages_removed.length, "package")}. See the shell output.`
 				: `It will remove ${plural(run.packages_removed.length, "package")}: ${run.packages_removed.join(", ")}.`,
 		);
+	} else if (run.packages_removed_truncated) {
+		lines.push("Some removals could not be listed. See the shell output.");
 	} else if (
 		!checked &&
 		run.patch_type === "patch_all" &&

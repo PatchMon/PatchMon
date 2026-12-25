@@ -2816,6 +2816,10 @@ func preparePatch(req *privileged.Request) (patchEnv, string, error) {
 				return pe, msg, errors.New(msg)
 			}
 		}
+		if _, err := exec.LookPath("dpkg-query"); err != nil {
+			msg := "dpkg-query not found, so PatchMon cannot tell whether this is a Proxmox host. Nothing was changed"
+			return pe, msg, errors.New(msg)
+		}
 		p, ok, err := proxmox.Detect()
 		if err != nil {
 			msg := "could not tell whether this is a Proxmox host, so nothing was changed: " + err.Error()
@@ -3134,14 +3138,20 @@ func runPatchSteps(ctx context.Context, req *privileged.Request, grant privilege
 		}
 	}
 
+	var autoremoved []string
 	if stepErr == nil && req.WantsCleanup() {
 		applyCleanupVerdict(req, grant, true, sink)
-		guardAptAutoremove(ctx, guard, req)
+		autoremoved = guardAptAutoremove(ctx, guard, req)
 	}
 	if (stepErr == nil && req.WantsCleanup()) || (req.AptLockWaitSeconds > 0 && pkgManager != "apt") {
 		steps, notes := cleanupPlan(pkgManager, pe.upgradeBin, req, lockArgs)
 		for _, n := range notes {
 			sink.WriteString(runOptionsNote(n))
+		}
+		for i := range steps {
+			if steps[i].label == "apt-get autoremove" {
+				steps[i].onSuccess = func() { guard.report(autoremoved) }
+			}
 		}
 		if stepErr == nil {
 			runCleanup(ctx, sink, pe.env, pkgManager, steps)
