@@ -1,0 +1,6 @@
+{
+	"status": "failed",
+	"result": {},
+	"code": "snapshot_failed",
+	"error": "snapshot task ended with an error"
+}

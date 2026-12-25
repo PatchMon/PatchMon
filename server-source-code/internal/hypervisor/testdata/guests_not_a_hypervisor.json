@@ -1,0 +1,9 @@
+{
+	"total": 0,
+	"with_host": 0,
+	"matching": 0,
+	"reported_at": null,
+	"inventory_allowed": false,
+	"snapshots_allowed": false,
+	"guests": []
+}
