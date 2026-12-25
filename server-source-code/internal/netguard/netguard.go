@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -21,9 +22,15 @@ import (
 // ErrBlockedAddress is returned when a destination resolves to a denied address.
 var ErrBlockedAddress = errors.New("destination address is not allowed")
 
-// awsMetadataV6 is the AWS instance-metadata endpoint reachable over IPv6. It is a
-// ULA address, which the policy otherwise allows, so it is denied by exact match.
-var awsMetadataV6 = net.ParseIP("fd00:ec2::254")
+// Provider metadata and platform addresses outside the link-local range.
+var metadataAddrs = map[netip.Addr]bool{
+	netip.MustParseAddr("fd00:ec2::254"):   true,
+	netip.MustParseAddr("100.100.100.200"): true,
+	netip.MustParseAddr("192.0.0.192"):     true,
+}
+
+// localNAT64Prefix can embed any IPv4 address in a layout only the operator knows.
+var localNAT64Prefix = netip.MustParsePrefix("64:ff9b:1::/48")
 
 var nat64Prefix = netip.MustParsePrefix("64:ff9b::/96")
 
@@ -39,7 +46,9 @@ func BlockPrivate() bool { return blockPrivate.Load() }
 // non-http(s) schemes, embedded userinfo, and hosts that resolve to loopback,
 // link-local/cloud-metadata, or unspecified addresses. DNS resolution is
 // best-effort; the guarded client re-checks the connect-time IP.
-func ValidateOutboundURL(raw string) error {
+func ValidateOutboundURL(raw string) error { return validateURL(raw, ipBlocked, privateBlocked) }
+
+func validateURL(raw string, refuse ...func(net.IP) bool) error {
 	u, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil {
 		return fmt.Errorf("invalid url: %w", err)
@@ -56,18 +65,23 @@ func ValidateOutboundURL(raw string) error {
 	if host == "" {
 		return errors.New("url host missing")
 	}
-	return ValidateOutboundHost(host)
+	return validateHost(host, refuse...)
 }
 
 // ValidateOutboundHost rejects a host name or IP literal that a guarded dial would refuse.
 // DNS resolution is best-effort; the guarded dial re-checks the connect-time IP.
-func ValidateOutboundHost(host string) error {
+func ValidateOutboundHost(host string) error { return validateHost(host, ipBlocked, privateBlocked) }
+
+func validateHost(host string, refuse ...func(net.IP) bool) error {
+	refused := func(ip net.IP) bool {
+		return slices.ContainsFunc(refuse, func(f func(net.IP) bool) bool { return f(ip) })
+	}
 	host = strings.Trim(strings.TrimSpace(host), "[]")
 	if isBlockedHostname(host) {
 		return ErrBlockedAddress
 	}
 	if ip := net.ParseIP(host); ip != nil {
-		if ipBlocked(ip) || privateBlocked(ip) {
+		if refused(ip) {
 			return ErrBlockedAddress
 		}
 		return nil
@@ -79,7 +93,7 @@ func ValidateOutboundHost(host string) error {
 		return nil
 	}
 	for _, a := range ips {
-		if ipBlocked(a.IP) || privateBlocked(a.IP) {
+		if refused(a.IP) {
 			return ErrBlockedAddress
 		}
 	}
@@ -97,10 +111,8 @@ func guard(refuse ...func(net.IP) bool) func(network, address string, _ syscall.
 		if ip == nil {
 			return ErrBlockedAddress
 		}
-		for _, f := range refuse {
-			if f(ip) {
-				return ErrBlockedAddress
-			}
+		if slices.ContainsFunc(refuse, func(f func(net.IP) bool) bool { return f(ip) }) {
+			return ErrBlockedAddress
 		}
 		return nil
 	}
@@ -113,17 +125,41 @@ func dialer(timeout time.Duration, refuse ...func(net.IP) bool) *net.Dialer {
 // Dialer refuses, at connect time, every address a webhook may not reach.
 func Dialer(timeout time.Duration) *net.Dialer { return dialer(timeout, ipBlocked, privateBlocked) }
 
-// DeploymentDialer refuses nothing unless SetBlockPrivate is on. It is for destinations that may
-// be on loopback in a self-hosted install: an OIDC provider, or direct SSH.
-func DeploymentDialer(timeout time.Duration) *net.Dialer { return dialer(timeout, privateBlocked) }
+// DeploymentDialer is Dialer with loopback allowed while SetBlockPrivate is off. It is for destinations
+// that may be on the server itself in a self-hosted install: an OIDC provider, or direct SSH.
+func DeploymentDialer(timeout time.Duration) *net.Dialer {
+	return dialer(timeout, neverDialled, privateBlocked)
+}
 
-var deploymentTransport = newTransport(DeploymentDialer(30 * time.Second))
+var deploymentTransport = newTransport(30*time.Second, neverDialled, privateBlocked)
 
 // DeploymentClient is an http.Client over DeploymentDialer; every call shares one connection pool.
 func DeploymentClient() *http.Client { return &http.Client{Transport: deploymentTransport} }
 
-func newTransport(d *net.Dialer) *http.Transport {
-	return &http.Transport{
+// proxyChecked checks the destination itself when a request goes through an outbound proxy, whose
+// address is all the dialer sees. The proxy resolves the name itself, and its own rules apply.
+type proxyChecked struct {
+	*http.Transport
+	refuse []func(net.IP) bool
+}
+
+func (t *proxyChecked) RoundTrip(req *http.Request) (*http.Response, error) {
+	if t.Proxy != nil {
+		if p, err := t.Proxy(req); err == nil && p != nil {
+			if err := validateURL(req.URL.String(), t.refuse...); err != nil {
+				if req.Body != nil {
+					_ = req.Body.Close()
+				}
+				return nil, err
+			}
+		}
+	}
+	return t.Transport.RoundTrip(req)
+}
+
+func newTransport(timeout time.Duration, refuse ...func(net.IP) bool) *proxyChecked {
+	d := dialer(timeout, refuse...)
+	return &proxyChecked{refuse: refuse, Transport: &http.Transport{
 		Proxy:                 http.ProxyFromEnvironment,
 		DialContext:           d.DialContext,
 		ForceAttemptHTTP2:     true,
@@ -131,31 +167,31 @@ func newTransport(d *net.Dialer) *http.Transport {
 		IdleConnTimeout:       90 * time.Second,
 		TLSHandshakeTimeout:   10 * time.Second,
 		ExpectContinueTimeout: 1 * time.Second,
-	}
+	}}
 }
 
 // GuardedClient returns an http.Client that re-checks every resolved connect-time
 // IP against the deny rules (defeating DNS rebinding) and re-validates each
 // redirect hop.
 func GuardedClient(timeout time.Duration) *http.Client {
-	return guardedClient(timeout, Dialer(10*time.Second))
+	return guardedClient(timeout, ipBlocked, privateBlocked)
 }
 
 // OperatorClient is GuardedClient for a URL only the deployment's operator can set, which may
 // be on a private address even when SetBlockPrivate is on.
 func OperatorClient(timeout time.Duration) *http.Client {
-	return guardedClient(timeout, dialer(10*time.Second, ipBlocked))
+	return guardedClient(timeout, ipBlocked)
 }
 
-func guardedClient(timeout time.Duration, d *net.Dialer) *http.Client {
+func guardedClient(timeout time.Duration, refuse ...func(net.IP) bool) *http.Client {
 	return &http.Client{
 		Timeout:   timeout,
-		Transport: newTransport(d),
+		Transport: newTransport(10*time.Second, refuse...),
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) >= 10 {
 				return errors.New("stopped after 10 redirects")
 			}
-			return ValidateOutboundURL(req.URL.String())
+			return validateURL(req.URL.String(), refuse...)
 		},
 	}
 }
@@ -165,14 +201,14 @@ func isBlockedHostname(host string) bool {
 }
 
 func ipBlocked(ip net.IP) bool {
-	if ip == nil {
-		return true
-	}
-	if ip.Equal(awsMetadataV6) {
-		return true
-	}
+	return neverDialled(ip) || effectiveIP(ip).IsLoopback()
+}
+
+// neverDialled holds the addresses refused for every destination, whatever the deployment.
+func neverDialled(ip net.IP) bool {
 	ip = effectiveIP(ip)
-	return ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsUnspecified()
+	addr, ok := netip.AddrFromSlice(ip)
+	return !ok || metadataAddrs[addr] || localNAT64Prefix.Contains(addr) || ip.IsLinkLocalUnicast() || ip.IsUnspecified()
 }
 
 func privateBlocked(ip net.IP) bool {

@@ -311,6 +311,7 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 	patchRunsStore := store.NewPatchRunsStore(dbProvider)
 	var agentWsHandler *handler.AgentWSHandler
 	agentOpts := []handler.AgentWSHandlerOption{
+		handler.WithCurrentContext(poolCache.Current),
 		handler.WithOnAgentDisconnect(handler.NewAgentDisconnectHandler(dbProvider, hostsStore, patchRunsStore, registry, notifyEmit, log)),
 		handler.WithOnAgentConnect(handler.ChainOnAgentConnect(handler.NewAgentConnectHandler(dbProvider, queueClient, queueInspector, integrationStatusStore, notifyEmit, log), vulnFlips.Reconnected, hostsHandler.DeliverOnReconnect, hostRebootsHandler.DeliverOnReconnect)),
 	}
@@ -318,7 +319,7 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 		sshTerminalWSHandler = handler.NewSshTerminalWSHandler(
 			sshTicketStore, hostsStore, usersStore, store.NewSessionsStore(dbProvider), permissionsStore,
 			registry, sshProxySessions, log,
-		).WithTerminalConns(terminalConns)
+		).WithTerminalConns(terminalConns).WithCurrentContext(poolCache.Current)
 		agentWsHandler = handler.NewAgentWSHandler(
 			hostsStore, registry, sshTerminalWSHandler.HandleAgentMessage,
 			agentOpts...,

@@ -5603,7 +5603,8 @@ Server logs also record each upgrade and ticket consumption under `ssh-terminal 
 | Windows host: key is rejected but the password works | The account is a local administrator, so sshd reads `C:\ProgramData\ssh\administrators_authorized_keys`, not the user's own file. Check that file and its permissions. |
 | *"host key verification failed: this host's SSH key has changed …"* | The host presented a different SSH key than the one recorded on first use. The message shows both fingerprints and the name of the saved key. Compare the new fingerprint with the host's own (`ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` on the host). If the host was rebuilt or its key replaced, a server administrator removes the saved key with `ssh-keygen -R '<name from the message>' -f <known_hosts path>`; then reconnect to record the new key. If nobody changed the key, do not connect. |
 | *"Failed to initialise host key verification"* | The server cannot read or write its `known_hosts` file, or has not yet carried over the keys saved by an earlier release. The server log gives the reason. |
-| *"this server does not open SSH connections to private addresses"* | The server runs with private outbound addresses blocked. Use Proxy mode. |
+| *"This server does not open SSH connections to this host's address"* | The host's address is link-local or a cloud metadata address, or the server runs with private outbound addresses blocked. Use Proxy mode. |
+| *"No SSH server answered at the host's address"* | The port is closed, filtered or not an SSH server, or the server cannot reach the host. The server log gives the reason. |
 | *"Proxy host must be localhost or an address on one of the host's own network interfaces"*, or *"the target is not this machine"* | In Proxy mode the agent only connects to its own machine. Set **Proxy Target Host** to `localhost`. |
 
 ### Related pages

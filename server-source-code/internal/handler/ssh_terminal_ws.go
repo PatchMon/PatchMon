@@ -41,6 +41,7 @@ type SshTerminalWSHandler struct {
 	permissions *store.PermissionsStore
 	registry    *agentregistry.Registry
 	conns       *TerminalConns
+	current     func(context.Context) bool
 	proxySess   *sshproxy.Sessions
 	upgrader    websocket.Upgrader
 	log         *slog.Logger
@@ -83,6 +84,12 @@ func NewSshTerminalWSHandler(
 // WithTerminalConns registers each open terminal so disabling its user closes it.
 func (h *SshTerminalWSHandler) WithTerminalConns(c *TerminalConns) *SshTerminalWSHandler {
 	h.conns = c
+	return h
+}
+
+// WithCurrentContext refuses a terminal whose hostname changed context while it was being set up.
+func (h *SshTerminalWSHandler) WithCurrentContext(f func(context.Context) bool) *SshTerminalWSHandler {
+	h.current = f
 	return h
 }
 
@@ -150,6 +157,10 @@ func (h *SshTerminalWSHandler) ServeWS(w http.ResponseWriter, r *http.Request) {
 	}
 	remove := h.conns.add(r.Context(), user.ID, sessionID, closeWith)
 	defer remove()
+	if h.current != nil && !h.current(r.Context()) {
+		closeWith(TerminalCloseSessionEnded)
+		return
+	}
 	if current, err := h.users.GetByID(r.Context(), user.ID); err != nil || current == nil || !current.IsActive || current.Role != user.Role || !sameHash(current.PasswordHash, user.PasswordHash) || !h.sessionLive(r, sessionID, user.ID) {
 		closeWith(TerminalCloseAccountChanged)
 		return
@@ -423,7 +434,8 @@ func (h *SshTerminalWSHandler) handleConnection(conn *websocket.Conn, host *mode
 
 			client, err := dialSSH(sshAddr, config)
 			if err != nil {
-				send(map[string]string{"type": "error", "message": err.Error()})
+				h.log.Warn("ssh-terminal direct connection failed", "host_id", host.ID, "port", sshPort, "error", err)
+				send(map[string]string{"type": "error", "message": directSSHMessage(err)})
 				continue
 			}
 			mu.Lock()
@@ -586,9 +598,6 @@ func (h *SshTerminalWSHandler) handleConnection(conn *websocket.Conn, host *mode
 func dialSSH(addr string, config *ssh.ClientConfig) (*ssh.Client, error) {
 	conn, err := netguard.DeploymentDialer(0).Dial("tcp", addr)
 	if err != nil {
-		if errors.Is(err, netguard.ErrBlockedAddress) {
-			return nil, errors.New("this server does not open SSH connections to private addresses; use proxy mode, which goes through the host's agent")
-		}
 		return nil, err
 	}
 	c, chans, reqs, err := ssh.NewClientConn(conn, addr, config)
@@ -597,6 +606,24 @@ func dialSSH(addr string, config *ssh.ClientConfig) (*ssh.Client, error) {
 		return nil, err
 	}
 	return ssh.NewClient(c, chans, reqs), nil
+}
+
+const (
+	sshBlockedMessage     = "This server does not open SSH connections to this host's address. Use proxy mode, which goes through the host's agent"
+	sshUnreachableMessage = "No SSH server answered at the host's address. Check the port, that sshd is running and that the PatchMon server can reach the host"
+)
+
+// directSSHMessage says no more about a port that is not SSH than about a closed one.
+func directSSHMessage(err error) string {
+	var changed *sshproxy.HostKeyChangedError
+	switch {
+	case errors.Is(err, netguard.ErrBlockedAddress):
+		return sshBlockedMessage
+	case errors.As(err, &changed), strings.Contains(err.Error(), "host key"),
+		strings.Contains(err.Error(), "unable to authenticate"), strings.Contains(err.Error(), "no common algorithm"):
+		return err.Error()
+	}
+	return sshUnreachableMessage
 }
 
 type controlWriter interface {

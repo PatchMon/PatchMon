@@ -2,8 +2,10 @@ package handler
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -83,7 +85,7 @@ func TestDirectModeRefusesPrivateAddressesWhenSet(t *testing.T) {
 	netguard.SetBlockPrivate(true)
 	defer netguard.SetBlockPrivate(false)
 	ip := "127.0.0.1"
-	if typ, msg := directConnect(t, &models.Host{ID: "host-1", IP: &ip}, port); typ != "error" || !strings.Contains(msg, "use proxy mode") {
+	if typ, msg := directConnect(t, &models.Host{ID: "host-1", IP: &ip}, port); typ != "error" || !strings.Contains(msg, "Use proxy mode") {
 		t.Fatalf("got %s %s", typ, msg)
 	}
 }
@@ -108,5 +110,42 @@ func TestCarryOverHostKeysReadsTheHostList(t *testing.T) {
 	b, _ := os.ReadFile(path)
 	if !strings.HasPrefix(string(b), line) || !strings.Contains(string(b), "host-9.patchmon-host ssh-ed25519") {
 		t.Fatalf("file: %s", b)
+	}
+}
+
+func TestDirectModeSaysTheSameForAnythingThatIsNotSSH(t *testing.T) {
+	t.Setenv("PATCHMON_SSH_KNOWN_HOSTS", filepath.Join(t.TempDir(), "known_hosts"))
+	banner, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = banner.Close() }()
+	go func() {
+		for {
+			c, err := banner.Accept()
+			if err != nil {
+				return
+			}
+			_, _ = c.Write([]byte("220 secret-banner\r\n"))
+			_ = c.Close()
+		}
+	}()
+	closed, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = closed.Close()
+	ip := "127.0.0.1"
+	for name, ln := range map[string]net.Listener{"closed": closed, "not ssh": banner} {
+		if typ, msg := directConnect(t, &models.Host{ID: "host-1", IP: &ip}, ln.Addr().(*net.TCPAddr).Port); typ != "error" || msg != sshUnreachableMessage {
+			t.Errorf("%s: %s %q", name, typ, msg)
+		}
+	}
+	metadata := "169.254.169.254"
+	if typ, msg := directConnect(t, &models.Host{ID: "host-1", IP: &metadata}, 80); typ != "error" || msg != sshBlockedMessage {
+		t.Errorf("metadata: %s %q", typ, msg)
+	}
+	if got := directSSHMessage(errors.New("ssh: handshake failed: ssh: unable to authenticate, attempted methods [none password]")); !strings.Contains(got, "unable to authenticate") {
+		t.Errorf("a refused sign-in must say so: %q", got)
 	}
 }
