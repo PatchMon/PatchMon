@@ -21,6 +21,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/authfail"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/jsonlimit"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/license"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/logref"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
@@ -562,7 +563,7 @@ func (h *InstallHandler) ServePing(w http.ResponseWriter, r *http.Request) {
 	var req models.PingRequest
 	hasBody := false
 	if r.ContentLength != 0 {
-		err := json.NewDecoder(r.Body).Decode(&req)
+		err := decodeAgentBody(r, pingShape, &req)
 		switch {
 		case err == nil:
 			hasBody = true
@@ -577,6 +578,11 @@ func (h *InstallHandler) ServePing(w http.ResponseWriter, r *http.Request) {
 				h.rejectUpdate(w, r, checkin.ID, "ping", nil, http.StatusRequestEntityTooLarge,
 					fmt.Sprintf("Check-in exceeds the %s AGENT_PING_BODY_LIMIT. Raise it in Settings then Environment. A host with many mounted volumes can need this.", formatBytesEnv(tooLarge.Limit)),
 					pingStart)
+				return
+			}
+			if status, message := agentBodyRefusal(err); status == http.StatusRequestEntityTooLarge {
+				slog.Warn("ping: refused", "host_id", checkin.ID, "error", err)
+				h.rejectUpdate(w, r, checkin.ID, "ping", nil, status, message, pingStart)
 				return
 			}
 			JSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid request body"})
@@ -883,31 +889,8 @@ func (h *InstallHandler) ServeUpdateInterval(w http.ResponseWriter, r *http.Requ
 //
 // Recording the row is best-effort — the response is what matters.
 func (h *InstallHandler) rejectUpdate(w http.ResponseWriter, r *http.Request, hostID, reportType string, sectionsSent []string, status int, reason string, start time.Time) {
-	h.recordRejectedActivity(r, hostID, reportType, sectionsSent, reason, start)
+	recordRejectedActivity(h.reports, r, hostID, reportType, sectionsSent, reason, start)
 	JSON(w, status, map[string]string{"error": reason})
-}
-
-func (h *InstallHandler) recordRejectedActivity(r *http.Request, hostID, reportType string, sectionsSent []string, reason string, start time.Time) {
-	if h.reports != nil {
-		procSec := time.Since(start).Seconds()
-		var payloadKb *float64
-		if r.ContentLength > 0 {
-			v := float64(r.ContentLength) / 1024.0
-			payloadKb = &v
-		}
-		msg := reason
-		if err := h.reports.InsertActivityRow(r.Context(), store.AgentActivityInsert{
-			HostID:           hostID,
-			ReportType:       reportType,
-			SectionsSent:     sectionsSent,
-			PayloadSizeKb:    payloadKb,
-			ServerProcessing: &procSec,
-			Status:           "error",
-			ErrorMessage:     &msg,
-		}); err != nil {
-			slog.Warn("agent check-in: failed to record rejected-request activity row", "host_id", hostID, "error", err)
-		}
-	}
 }
 
 const maxReportPackages = 10000
@@ -922,7 +905,7 @@ func (h *InstallHandler) rejectOversizedReport(w http.ResponseWriter, r *http.Re
 	} else if entered {
 		h.emitReportRejected(ctx, r, host, code, message)
 	}
-	h.recordRejectedActivity(r.WithContext(ctx), host.ID, reportType, sectionsSent, message, start)
+	recordRejectedActivity(h.reports, r.WithContext(ctx), host.ID, reportType, sectionsSent, message, start)
 	body := map[string]any{"error": message, "code": code}
 	for k, v := range extra {
 		body[k] = v
@@ -986,13 +969,25 @@ func (h *InstallHandler) ServeUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var payload store.ReportPayload
-	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+	if err := decodeAgentBody(r, reportShape, &payload); err != nil {
 		var tooLarge *http.MaxBytesError
 		if errors.As(err, &tooLarge) {
 			slog.Warn("update: body exceeded AGENT_UPDATE_BODY_LIMIT", "host_id", host.ID, "limit_bytes", tooLarge.Limit)
 			h.rejectOversizedReport(w, r, host, "full", nil, store.ReportRejectedBodyTooLarge,
 				fmt.Sprintf("Report exceeds the %s AGENT_UPDATE_BODY_LIMIT. Raise it in Settings then Environment, and raise the body size limit on any reverse proxy in front of PatchMon.", formatBytesEnv(tooLarge.Limit)),
 				updateStart, map[string]any{"limit_bytes": tooLarge.Limit})
+			return
+		}
+		var tooMany *jsonlimit.LimitError
+		if errors.As(err, &tooMany) {
+			slog.Warn("update: too many entries", "host_id", host.ID, "list", tooMany.List, "limit", tooMany.Max)
+			code, message := store.ReportRejectedTooManyEntries, fmt.Sprintf("Report holds more than %d entries in %s, the most one report can hold.", tooMany.Max, tooMany.List)
+			extra := map[string]any{"list": tooMany.List, "max_entries": tooMany.Max}
+			if tooMany.List == "packages" {
+				code, message = store.ReportRejectedTooManyPackages, fmt.Sprintf("Report lists more than %d packages; one report can hold %d.", tooMany.Max, maxReportPackages)
+				extra = map[string]any{"max_packages": maxReportPackages}
+			}
+			h.rejectOversizedReport(w, r, host, "full", nil, code, message, updateStart, extra)
 			return
 		}
 		h.rejectUpdate(w, r, host.ID, "full", nil, http.StatusBadRequest, "Invalid request body", updateStart)

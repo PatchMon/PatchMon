@@ -1,7 +1,6 @@
 package handler
 
 import (
-	"encoding/json"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -117,8 +116,9 @@ func (h *IntegrationsHandler) ReceiveDockerImageChecks(w http.ResponseWriter, r 
 	}
 
 	var payload dockerImageChecksReq
-	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
-		JSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid JSON body"})
+	if err := decodeAgentBody(r, dockerImageChecksShape, &payload); err != nil {
+		status, message := agentBodyRefusal(err)
+		JSON(w, status, map[string]string{"error": message})
 		return
 	}
 	if err := validateDockerImageChecks(&payload); err != nil {

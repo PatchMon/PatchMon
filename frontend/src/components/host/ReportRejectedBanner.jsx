@@ -4,8 +4,10 @@ import { hasRejectedReport } from "../../utils/hostStatus";
 
 const ReportRejectedBanner = ({ host }) => {
 	if (!hasRejectedReport(host)) return null;
-	const tooManyPackages =
-		host.report_rejected_reason === "report_too_many_packages";
+	const limitIsFixed = [
+		"report_too_many_packages",
+		"report_too_many_entries",
+	].includes(host.report_rejected_reason);
 	const lastInventory = host.last_full_report_at
 		? formatRelativeTime(host.last_full_report_at)
 		: null;
@@ -30,7 +32,7 @@ const ReportRejectedBanner = ({ host }) => {
 						{lastInventory
 							? `The last report the server accepted arrived ${lastInventory}. `
 							: ""}
-						{tooManyPackages
+						{limitIsFixed
 							? "The agent keeps checking in and retries the report at longer intervals."
 							: "After raising the limit, press the Fetch Report button at the top of this page to send a new report now; otherwise the agent retries at longer intervals."}
 					</p>

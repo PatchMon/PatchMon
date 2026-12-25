@@ -391,6 +391,18 @@ func (h *PatchingHandler) agentRunFromRequest(w http.ResponseWriter, r *http.Req
 	return run, true
 }
 
+type patchOutputReq struct {
+	Stage          string                  `json:"stage"`
+	Output         string                  `json:"output"`
+	ErrorMessage   string                  `json:"error_message"`
+	RebootRequired *bool                   `json:"reboot_required"`
+	Items          []store.AgentItemReport `json:"items"`
+}
+
+type patchItemsReq struct {
+	Items []store.AgentItemReport `json:"items"`
+}
+
 // ServePatchOutput handles POST /patching/runs/:id/output (agent-facing, API key auth).
 func (h *PatchingHandler) ServePatchOutput(w http.ResponseWriter, r *http.Request) {
 	host, ok := h.authenticateAgent(w, r)
@@ -398,15 +410,10 @@ func (h *PatchingHandler) ServePatchOutput(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	var body struct {
-		Stage          string                  `json:"stage"`
-		Output         string                  `json:"output"`
-		ErrorMessage   string                  `json:"error_message"`
-		RebootRequired *bool                   `json:"reboot_required"`
-		Items          []store.AgentItemReport `json:"items"`
-	}
-	if err := decodeJSON(r, &body); err != nil {
-		JSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid JSON"})
+	var body patchOutputReq
+	if err := decodeAgentBody(r, patchOutputShape, &body); err != nil {
+		status, message := agentBodyRefusal(err)
+		JSON(w, status, map[string]string{"error": message})
 		return
 	}
 
@@ -761,11 +768,10 @@ func (h *PatchingHandler) ServePatchItems(w http.ResponseWriter, r *http.Request
 	if !ok {
 		return
 	}
-	var body struct {
-		Items []store.AgentItemReport `json:"items"`
-	}
-	if err := decodeJSON(r, &body); err != nil {
-		JSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid JSON"})
+	var body patchItemsReq
+	if err := decodeAgentBody(r, patchItemsShape, &body); err != nil {
+		status, message := agentBodyRefusal(err)
+		JSON(w, status, map[string]string{"error": message})
 		return
 	}
 	run, ok := h.agentRunFromRequest(w, r, host)

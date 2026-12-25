@@ -91,9 +91,12 @@ export const rejectedReportTooltip = (host, formatRelative) => {
 	if (!hasRejectedReport(host)) return "";
 	const since = formatRelative(host.report_rejected_at);
 	const reason =
-		host.report_rejected_reason === "report_too_many_packages"
-			? "it lists more packages than one report can hold"
-			: "it is larger than the server accepts";
+		{
+			report_too_many_packages:
+				"it lists more packages than one report can hold",
+			report_too_many_entries:
+				"one of its lists is longer than a report can hold",
+		}[host.report_rejected_reason] ?? "it is larger than the server accepts";
 	return `The server has refused this host's package report since ${since}, most recently because ${reason}. The agent is still checking in, but its package data is out of date.`;
 };
 
