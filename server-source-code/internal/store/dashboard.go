@@ -997,6 +997,7 @@ func (s *DashboardStore) GetHostDetail(ctx context.Context, hostID string, histo
 		// Until the agent checks in, os_type is "unknown", so the install
 		// command the UI offers can only come from the platform picked at
 		// creation time.
+		"package_manager":              host.PackageManager,
 		"expected_platform":            host.ExpectedPlatform,
 		"agent_permissions":            host.AgentPermissions,
 		"agent_permissions_updated_at": host.AgentPermissionsUpdatedAt,
