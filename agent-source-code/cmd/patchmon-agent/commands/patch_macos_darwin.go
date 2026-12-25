@@ -17,6 +17,16 @@ import (
 	"patchmon-agent/pkg/models"
 )
 
+func newMacPatchRunner(sink patchSink) *macpatch.Runner {
+	return &macpatch.Runner{
+		Logger:      logger,
+		Sink:        sink,
+		Stream:      func(cmd *exec.Cmd) (string, error) { return runStreamingPatchCmd(sink, cmd) },
+		FormatCmd:   formatCmd,
+		AgentBinary: macAgentBinary,
+	}
+}
+
 func runPatchMacOS(patchRunID, patchType string, packageNames []string, dryRun bool, scope macpackages.MacOSPatchScope) error {
 	wd := newPatchWatchdog(patchIdleTimeout, patchMaxDuration)
 	defer wd.Stop()
@@ -64,13 +74,7 @@ func runPatchMacOS(patchRunID, patchType string, packageNames []string, dryRun b
 	case plan.Empty():
 		sink.WriteString("Nothing to patch.\n")
 	default:
-		runner := &macpatch.Runner{
-			Logger:      logger,
-			Sink:        sink,
-			Stream:      func(cmd *exec.Cmd) (string, error) { return runStreamingPatchCmd(sink, cmd) },
-			FormatCmd:   formatCmd,
-			AgentBinary: macAgentBinary,
-		}
+		runner := newMacPatchRunner(sink)
 		var confirmed []models.PatchRunItem
 		stepErr = runner.RunPlan(ctx, mgr, plan, dryRun, func(it models.PatchRunItem) { confirmed = append(confirmed, it) })
 		wd.Stop()

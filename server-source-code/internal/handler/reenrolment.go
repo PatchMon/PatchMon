@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"log/slog"
 	"net/http"
 
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
@@ -32,8 +33,10 @@ func (h *HostsHandler) ReenrolmentNotice(w http.ResponseWriter, r *http.Request)
 		JSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid request body"})
 		return
 	}
-	if h.notify != nil && macOS.ReenrolmentEvent != nil {
-		if d := h.db.DB(r.Context()); d != nil {
+	if h.notify != nil {
+		if macOS.ReenrolmentEvent == nil {
+			slog.Warn("re-enrolment notice: notification not sent, the macOS module is not registered", "host_id", host.ID)
+		} else if d := h.db.DB(r.Context()); d != nil {
 			h.notify.EmitEvent(r.Context(), d, hostctx.TenantHostKey(r.Context()), macOS.ReenrolmentEvent(host, req, effectiveRequestHost(r)))
 		}
 	}

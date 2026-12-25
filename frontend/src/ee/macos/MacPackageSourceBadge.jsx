@@ -1,10 +1,10 @@
 import { ExternalLink } from "lucide-react";
 import { SiApple, SiAppstore, SiHomebrew } from "react-icons/si";
 import InfoTooltip from "../../components/ui/InfoTooltip";
+import { MAC_PACKAGE_SOURCE_LABELS } from "../../utils/packageCategory";
 import {
 	brewMetadata,
 	deprecatedOnMacsHint,
-	MAC_PACKAGE_SOURCE_LABELS,
 	macRowSource,
 	POSSIBLE_APP_STORE_UPDATE_TOOLTIP,
 	possibleAppStoreUpdate,

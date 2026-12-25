@@ -569,6 +569,7 @@ huge="$(sgit ls-tree -r -l "$want_sha" -- agent-source-code | CHANGED="$changed"
   BEGIN { n = split(ENVIRON["CHANGED"], a, "\n"); for (i = 1; i <= n; i++) c[a[i]] = 1 }
   { split($1, m, " "); if (c[$2] && m[4] + 0 > 1048576) print $2 }')"
 [ -z "$huge" ] || die "files over 1 MiB changed in agent-source-code since the review baseline: $(printf '%s\n' "$huge" | LC_ALL=C cat -v)"
+# Exempt only the ee/ path: also exempting the old path, as binaries= above does, would let a binary there through unreviewed.
 text_changed="$(grep -Ev '^$|^agent-source-code/ee/packaging/macos/app/Resources/[A-Za-z0-9_.-]+\.(pdf|png|icns)$' <<< "$changed" || true)"
 if [ -n "$text_changed" ]; then
   [ "$(awk -v c="$want_sha" '{ print c ":" $0 }' <<< "$text_changed" | sgit cat-file --batch-check='%(objecttype)' | LC_ALL=C sort -u)" = blob ] \

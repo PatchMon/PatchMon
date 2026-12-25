@@ -8,7 +8,6 @@ import {
 	macPackageSource,
 	macRowSource,
 	onlyMacHostRow,
-	packageCategoryLabel,
 	parseSkippedFromOutput,
 	possibleAppStoreUpdate,
 	safeHomepage,
@@ -42,11 +41,6 @@ describe("macPackageSource", () => {
 		expect(macPackageSource({ category: "macos-update" })).toBe("macos-update");
 		expect(macPackageSource({ category: "Windows Update" })).toBeNull();
 		expect(macPackageSource({ category: "" })).toBeNull();
-	});
-
-	it("labels known categories and passes others through", () => {
-		expect(packageCategoryLabel("cask")).toBe("Homebrew cask");
-		expect(packageCategoryLabel("libs")).toBe("libs");
 	});
 });
 

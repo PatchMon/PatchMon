@@ -54,7 +54,6 @@ import {
 	MACOS_PATCH_ALL_TITLE,
 	macRowSource,
 	onlyMacHostRow,
-	packageCategoryLabel,
 	possibleAppStoreUpdate,
 } from "../ee/macos/macosAgent";
 import { MAC_PACKAGE_SOURCE_SEGMENTS } from "../ee/macos/macSourceSegments";
@@ -63,6 +62,7 @@ import { usePageRefresh } from "../hooks/usePageRefresh";
 import { useRangeSelect } from "../hooks/useRangeSelect";
 import { dashboardAPI, packagesAPI } from "../utils/api";
 import { isMacOSHost } from "../utils/hostPlatform";
+import { packageCategoryLabel } from "../utils/packageCategory";
 import { patchRunsToast } from "../utils/patchingApi";
 import {
 	isPacmanHost,

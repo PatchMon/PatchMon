@@ -1,4 +1,5 @@
 import { isMacOSHost } from "../../utils/hostPlatform";
+import { MAC_PACKAGE_SOURCE_LABELS } from "../../utils/packageCategory";
 
 export const MACOS_PLATFORM = "macos";
 
@@ -44,20 +45,10 @@ export const copyText = async (text) => {
 export const APP_STORE_PATCH_NOTE =
 	"App Store updates are applied only when the PatchMon Agent package is installed and an administrator is logged in at the Mac and signed in to the App Store. Otherwise, update these apps through the App Store.";
 
-export const MAC_PACKAGE_SOURCE_LABELS = {
-	"app-store": "App Store",
-	formula: "Homebrew",
-	cask: "Homebrew cask",
-	"macos-update": "macOS update",
-};
-
 export const macPackageSource = (pkg) => {
 	const category = (pkg?.category || "").toLowerCase();
 	return Object.hasOwn(MAC_PACKAGE_SOURCE_LABELS, category) ? category : null;
 };
-
-export const packageCategoryLabel = (category) =>
-	MAC_PACKAGE_SOURCE_LABELS[(category || "").toLowerCase()] || category;
 
 export const POSSIBLE_APP_STORE_UPDATE_TOOLTIP =
 	"Apple's catalogue may list the iPhone/iPad version for this app; check the App Store.";
