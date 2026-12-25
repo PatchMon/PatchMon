@@ -21,6 +21,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/license"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/netguard"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/notifications"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/util"
@@ -69,6 +70,7 @@ const (
 
 type providerProbe struct {
 	issuer      string
+	identity    string
 	unreachable bool
 	reason      string
 	failures    int
@@ -87,6 +89,11 @@ type oidcContextEntry struct {
 	// True when all required fields are present, even if the provider is down.
 	configuredValid bool
 	expiresAt       time.Time
+	identity        string
+}
+
+func (e *oidcContextEntry) usable(identity string) bool {
+	return e != nil && e.identity == identity && time.Now().Before(e.expiresAt)
 }
 
 // NewOidcHandler creates a new OIDC handler.
@@ -121,12 +128,12 @@ func (h *OidcHandler) entryLock(key string) *sync.Mutex {
 // entryFor returns the OIDC entry for ctx's context, building it on first use.
 // Never nil; an unconfigured context yields a zero entry.
 func (h *OidcHandler) entryFor(ctx context.Context) *oidcContextEntry {
-	key := hostctx.TenantHostKey(ctx)
+	key, identity := hostctx.TenantHostKey(ctx), hostctx.Identity(ctx)
 
 	h.clientMu.RLock()
-	e, ok := h.entries[key]
+	e := h.entries[key]
 	h.clientMu.RUnlock()
-	if ok && e != nil && time.Now().Before(e.expiresAt) {
+	if e.usable(identity) {
 		return e
 	}
 
@@ -136,9 +143,9 @@ func (h *OidcHandler) entryFor(ctx context.Context) *oidcContextEntry {
 
 	// Re-check: another request may have built it while we waited.
 	h.clientMu.RLock()
-	e, ok = h.entries[key]
+	e = h.entries[key]
 	h.clientMu.RUnlock()
-	if ok && e != nil && time.Now().Before(e.expiresAt) {
+	if e.usable(identity) {
 		return e
 	}
 
@@ -156,12 +163,13 @@ func (h *OidcHandler) entryFor(ctx context.Context) *oidcContextEntry {
 		h.clientMu.RLock()
 		prev := h.entries[key]
 		h.clientMu.RUnlock()
-		if prev != nil {
+		if prev != nil && prev.identity == identity {
 			return prev
 		}
 		return &oidcContextEntry{expiresAt: time.Now()}
 	}
 
+	built.identity = identity
 	h.clientMu.Lock()
 	h.entries[key] = built
 	h.clientMu.Unlock()
@@ -235,10 +243,10 @@ func (h *OidcHandler) EvictHost(host string) {
 	h.probeMu.Unlock()
 }
 
-func (h *OidcHandler) cachedProbe(key, issuer string) *providerProbe {
+func (h *OidcHandler) cachedProbe(key, issuer, identity string) *providerProbe {
 	h.probeMu.Lock()
 	defer h.probeMu.Unlock()
-	if p := h.probes[key]; p != nil && p.issuer == issuer && time.Now().Before(p.expiresAt) {
+	if p := h.probes[key]; p != nil && p.issuer == issuer && p.identity == identity && time.Now().Before(p.expiresAt) {
 		return p
 	}
 	return nil
@@ -249,14 +257,14 @@ func (h *OidcHandler) cachedProbe(key, issuer string) *providerProbe {
 func (h *OidcHandler) providerUnreachable(ctx context.Context, e *oidcContextEntry) (bool, string) {
 	key := hostctx.TenantHostKey(ctx)
 	issuer := e.resolved.IssuerURL
-	if p := h.cachedProbe(key, issuer); p != nil {
+	if p := h.cachedProbe(key, issuer, e.identity); p != nil {
 		return p.unreachable, p.reason
 	}
 	v, _ := h.probeLocks.LoadOrStore(key, &sync.Mutex{})
 	lock := v.(*sync.Mutex)
 	lock.Lock()
 	defer lock.Unlock()
-	if p := h.cachedProbe(key, issuer); p != nil {
+	if p := h.cachedProbe(key, issuer, e.identity); p != nil {
 		return p.unreachable, p.reason
 	}
 
@@ -265,7 +273,7 @@ func (h *OidcHandler) providerUnreachable(ctx context.Context, e *oidcContextEnt
 	defer cancel()
 	hc := h.probeHTTP
 	if hc == nil {
-		hc = http.DefaultClient
+		hc = netguard.DeploymentClient()
 	}
 	failed, reason := e.client.ProbeDiscovery(probeCtx, hc)
 	now := time.Now()
@@ -275,10 +283,10 @@ func (h *OidcHandler) providerUnreachable(ctx context.Context, e *oidcContextEnt
 	if h.probes == nil {
 		h.probes = map[string]*providerProbe{}
 	}
-	next := &providerProbe{issuer: issuer, probedAt: now, expiresAt: now.Add(providerProbeTTL)}
+	next := &providerProbe{issuer: issuer, identity: e.identity, probedAt: now, expiresAt: now.Add(providerProbeTTL)}
 	if failed {
 		next.failures = 1
-		if prev := h.probes[key]; prev != nil && prev.issuer == issuer && prev.failures > 0 && now.Sub(prev.probedAt) < providerFailureWindow {
+		if prev := h.probes[key]; prev != nil && prev.issuer == issuer && prev.identity == e.identity && prev.failures > 0 && now.Sub(prev.probedAt) < providerFailureWindow {
 			next.failures = prev.failures + 1
 		}
 		next.unreachable = next.failures >= providerFailuresNeeded

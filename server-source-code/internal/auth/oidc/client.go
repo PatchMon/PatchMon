@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/PatchMon/PatchMon/server-source-code/internal/netguard"
 	"github.com/coreos/go-oidc/v3/oidc"
 	"golang.org/x/oauth2"
 )
@@ -156,7 +157,7 @@ func (c *Client) connect(ctx context.Context) error {
 // withCappedHTTPClient bounds every body read from the provider, including the
 // JWKS fetches go-oidc makes later with the client captured at discovery.
 func withCappedHTTPClient(ctx context.Context) context.Context {
-	base := http.DefaultClient
+	base := netguard.DeploymentClient()
 	if hc, ok := ctx.Value(oauth2.HTTPClient).(*http.Client); ok && hc != nil {
 		if _, capped := hc.Transport.(*cappedTransport); capped {
 			return ctx

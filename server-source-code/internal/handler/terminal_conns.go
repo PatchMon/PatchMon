@@ -39,7 +39,10 @@ func NewTerminalConns() *TerminalConns {
 }
 
 func terminalContextKey(ctx context.Context) string {
-	e := hostctx.EntryFromContext(ctx)
+	return terminalEntryKey(hostctx.EntryFromContext(ctx))
+}
+
+func terminalEntryKey(e *hostctx.Entry) string {
 	if e == nil {
 		return ""
 	}
@@ -90,6 +93,28 @@ func (t *TerminalConns) CloseUser(ctx context.Context, userID, reason string) in
 		go c.close(reason)
 	}
 	return len(set)
+}
+
+// CloseContext closes every terminal opened in e's context.
+func (t *TerminalConns) CloseContext(e *hostctx.Entry, reason string) {
+	if t == nil || e == nil {
+		return
+	}
+	key := terminalEntryKey(e)
+	var closing []*terminalConn
+	t.mu.Lock()
+	for k, set := range t.m {
+		if k.context == key {
+			for c := range set {
+				closing = append(closing, c)
+			}
+			delete(t.m, k)
+		}
+	}
+	t.mu.Unlock()
+	for _, c := range closing {
+		go c.close(reason)
+	}
 }
 
 // CloseSession closes the user's terminals opened from sessionID in the request's context.

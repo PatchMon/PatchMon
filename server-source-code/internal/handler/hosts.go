@@ -2045,7 +2045,7 @@ func (h *HostsHandler) BulkApplyPending(w http.ResponseWriter, r *http.Request) 
 			jobID := uuid.NewString()
 			meta["job_id"] = jobID
 			var unqueued []string
-			tasks, err := queue.NewPendingApplyTasks(queue.PendingApplyPayload{Host: hostctx.TenantHostKey(r.Context()), JobID: jobID, HostIDs: claimed,
+			tasks, err := queue.NewPendingApplyTasks(queue.PendingApplyPayload{Host: hostctx.TenantHostKey(r.Context()), ContextID: hostctx.ContextID(r.Context()), JobID: jobID, HostIDs: claimed,
 				ActorID: entry.ActorUserID, IPAddress: entry.IPAddress, UserAgent: entry.UserAgent, RequestID: entry.RequestID})
 			if err != nil {
 				unqueued = claimed
@@ -2140,7 +2140,7 @@ func (h *HostsHandler) PolicyApplyPending(w http.ResponseWriter, r *http.Request
 	for _, id := range alreadyIDs {
 		_ = h.queueForCheckIn(r.Context(), id)
 	}
-	tasks, err := queue.NewPendingApplyTasks(queue.PendingApplyPayload{Host: hostctx.TenantHostKey(r.Context()), JobID: jobID, PolicyID: p.ID, HostIDs: claimed,
+	tasks, err := queue.NewPendingApplyTasks(queue.PendingApplyPayload{Host: hostctx.TenantHostKey(r.Context()), ContextID: hostctx.ContextID(r.Context()), JobID: jobID, PolicyID: p.ID, HostIDs: claimed,
 		ActorID: entry.ActorUserID, IPAddress: entry.IPAddress, UserAgent: entry.UserAgent, RequestID: entry.RequestID})
 	if err != nil {
 		h.releaseApplyMarks(r.Context(), claimed...)
