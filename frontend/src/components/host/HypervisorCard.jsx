@@ -21,10 +21,13 @@ import {
 } from "../../utils/hypervisorApi";
 import {
 	apiErrorText,
+	claimedNote,
+	guestOnNode,
 	guestState,
 	guestTitle,
 	hostLabel,
 	idLabel,
+	isClaimed,
 	isInventoryStale,
 	linkProblemText,
 	METHOD_SENTENCES,
@@ -47,6 +50,7 @@ const Warning = ({ children }) => (
 const LinkedGuest = ({ link }) => {
 	const { node, guest } = link;
 	const gone = link.problem === "gone";
+	const note = claimedNote(link);
 	return (
 		<div className="flex flex-col gap-2">
 			{node && (
@@ -93,6 +97,7 @@ const LinkedGuest = ({ link }) => {
 				</div>
 			)}
 			{!gone && <p className={TEXT}>{METHOD_SENTENCES[link.method]}</p>}
+			{note && <p className={`${TEXT} [overflow-wrap:anywhere]`}>{note}</p>}
 			{node && isInventoryStale(node.reported_at) && (
 				<p className="text-sm text-secondary-600 dark:text-secondary-300 [overflow-wrap:anywhere]">
 					{node.name || "The hypervisor"} last sent its guest list{" "}
@@ -106,13 +111,12 @@ const LinkedGuest = ({ link }) => {
 	);
 };
 
-const guestOnNode = (guest) => `${guestTitle(guest)}${onNode(guest.node)}`;
-
 export const splitCandidates = (link) => {
 	const candidates = link?.candidates ?? [];
+	const own = link?.guest?.id;
 	return {
-		free: candidates.filter((g) => !g.host),
-		held: candidates.filter((g) => g.host),
+		free: candidates.filter((g) => !g.host || g.id === own),
+		held: candidates.filter((g) => g.host && g.id !== own),
 	};
 };
 
@@ -156,7 +160,7 @@ const NotLinked = ({ link, canManage }) => {
 				<p>
 					{single
 						? `Not linked. ${guestOnNode(free[0])} matches this host, but it matches another host too.`
-						: `Not linked, because ${free.length > 1 ? `${free.length} guests` : "more than one guest"} could be this host${free.length > 0 ? `: ${free.map(guestOnNode).join("; ")}` : ""}.`}
+						: `Not linked, because ${free.length > 1 ? `${free.length} guests` : "more than one guest"} could be this host${free.length > 0 ? `: ${free.map((g) => guestOnNode(g)).join("; ")}` : ""}.`}
 				</p>
 				<p className="mt-1">
 					{canManage
@@ -258,6 +262,8 @@ const HypervisorCard = ({
 	const { free, held } = splitCandidates(link);
 	const onlyHeld = free.length === 0 && held.length > 0;
 	const problem = linked ? linkProblemText(link, name) : null;
+	const claimed = isClaimed(link);
+	const change = linked && !(claimed && problem);
 
 	return (
 		<section
@@ -278,7 +284,7 @@ const HypervisorCard = ({
 				</h3>
 				{canManage && link && (
 					<div className="flex flex-wrap items-center gap-2">
-						{(linked ? problem : !onlyHeld) && (
+						{(linked ? problem && !claimed : !onlyHeld) && (
 							<button
 								type="button"
 								onClick={() => detect.mutate()}
@@ -298,12 +304,12 @@ const HypervisorCard = ({
 							onClick={() => setChoosing(true)}
 							disabled={busy}
 							aria-label={
-								linked ? "Change the linked guest" : "Choose a guest to link"
+								change ? "Change the linked guest" : "Choose a guest to link"
 							}
 							className={BUTTON}
 						>
 							<Link2 className="h-4 w-4" />
-							{linked ? "Change" : "Choose"}
+							{change ? "Change" : "Choose"}
 						</button>
 						{linked && (
 							<button
@@ -351,7 +357,8 @@ const HypervisorCard = ({
 			{choosing && (
 				<ChooseGuestDialog
 					host={{ ...host, id: hostId }}
-					candidates={free}
+					candidates={claimed && !problem ? [] : free}
+					linkedId={link?.guest?.id}
 					onClose={() => setChoosing(false)}
 				/>
 			)}
