@@ -1,4 +1,5 @@
 const DEBIAN_HINTS = [
+	[/\bproxmox\b/i, "proxmox", "Proxmox"],
 	[/\bubuntu\b/i, "ubuntu", "Ubuntu"],
 	[/\braspbian\b|\braspberrypi\b/i, "debian", "Raspberry Pi OS"],
 	[/\blinuxmint\b/i, "linuxmint", "Linux Mint"],

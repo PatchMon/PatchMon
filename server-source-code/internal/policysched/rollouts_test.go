@@ -430,6 +430,13 @@ func TestMajorReleaseIgnoresWhatPatchingChanges(t *testing.T) {
 		}
 	}
 	dnf := "dnf"
+	apt := "apt"
+	debian := policysched.Platform(&apt, "Debian GNU/Linux", "13 (trixie)")
+	for osType, version := range map[string]string{"Proxmox VE": "9.3.1", "Proxmox Backup Server": "4.2.9", "Proxmox Mail Gateway": "9.1.9"} {
+		if got := policysched.Platform(&apt, osType, version); got != debian {
+			t.Errorf("Platform(%s %s) = %q, want %q as for the Debian release it is built on", osType, version, got, debian)
+		}
+	}
 	if a, b := policysched.Platform(&dnf, "Rocky Linux", "9.3 (Blue Onyx)"), policysched.Platform(&dnf, "Rocky Linux", "9.8 (Blue Onyx)"); a != b || a != "dnf|rocky linux|9" {
 		t.Errorf("platform changed with a point release: %q %q", a, b)
 	}
