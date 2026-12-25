@@ -430,6 +430,45 @@ func TestGoJoseRejectsDuplicateMembers(t *testing.T) {
 	}
 }
 
+func TestKeyNamesGoJoseReadsAreRefused(t *testing.T) {
+	names := []string{
+		`\u006awk`, `j\u0077k`, `jw\u006B`, `\u006a\u0077\u006b`,
+		`jw\u212a`, "jw\u212a", `\u004awk`, "jwk ", `jwk\u0000`, "\xffjwk", "j\xffwk", "jwk2", `\\u006awk`,
+	}
+	for i := range 8 {
+		name := []byte("jwk")
+		for bit := range name {
+			if i&(1<<bit) != 0 {
+				name[bit] -= 'a' - 'A'
+			}
+		}
+		names = append(names, string(name))
+	}
+	read := 0
+	for _, name := range names {
+		header := `{"alg":"ES256","` + name + `":{"kty":"invalid"}}`
+		_, err := fjwt.ParseWithClaims(compactJWS(header, `{"sub":"test"}`), fjwt.MapClaims{}, nil)
+		var ve *fjwt.ValidationError
+		if !errors.As(err, &ve) {
+			t.Fatalf("%q: %v", name, err)
+		}
+		goJoseReads := ve.Errors&fjwt.ValidationErrorMalformed != 0
+		if goJoseReads {
+			read++
+		}
+		if refused := !boundedValue(compactJWS(header, `{"sub":"test"}`)); refused != goJoseReads {
+			t.Errorf("%q: refused %v, go-jose reads it as a key %v", name, refused, goJoseReads)
+		}
+		walked := `{"z":"\\",` + header[1:]
+		if short, full := boundedDocument([]byte(header), false), boundedDocument([]byte(walked), false); short != full {
+			t.Errorf("%q: accepted %v without the token walk, %v with it", name, short, full)
+		}
+	}
+	if read != 5 {
+		t.Errorf("go-jose read %d of the names as jwk, want the plain name and the four escaped ones", read)
+	}
+}
+
 func TestBoundedValueCostOfManyEncodedStrings(t *testing.T) {
 	var sb strings.Builder
 	sb.WriteString(`{"k":[`)
