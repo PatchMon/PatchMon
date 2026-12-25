@@ -143,6 +143,9 @@ func (s *UsersStore) GetByOidcSubOrEmail(ctx context.Context, oidcSub, email str
 
 // CreateOidcUser creates a new user from OIDC claims. Without EmailSetBy the email counts as the user's own word.
 func (s *UsersStore) CreateOidcUser(ctx context.Context, u *models.User, oidcSub, oidcProvider string, avatarURL *string) error {
+	if u.Role == models.RoleMSPClient {
+		return ErrReservedRole
+	}
 	return s.db.DB(ctx).Queries.CreateOidcUser(ctx, oidcUserParams(u, oidcSub, oidcProvider, avatarURL))
 }
 
@@ -243,6 +246,9 @@ func (s *UsersStore) CountAdmins(ctx context.Context) (int, error) {
 
 // Create creates a user who signed up with an email of their own.
 func (s *UsersStore) Create(ctx context.Context, u *models.User) error {
+	if u.Role == models.RoleMSPClient {
+		return ErrReservedRole
+	}
 	return s.db.DB(ctx).Queries.CreateUser(ctx, userParams(u, EmailSetBySelf))
 }
 
@@ -351,6 +357,9 @@ func (s *UsersStore) GetByDiscordIDOrEmail(ctx context.Context, discordID, email
 
 // CreateDiscordUser creates a new user from Discord OAuth.
 func (s *UsersStore) CreateDiscordUser(ctx context.Context, id, username, email, role string, discordID, discordUsername, discordAvatar *string, discordLinkedAt time.Time) error {
+	if role == models.RoleMSPClient {
+		return ErrReservedRole
+	}
 	d := s.db.DB(ctx)
 	now := time.Now()
 	ts := pgtime.From(now)

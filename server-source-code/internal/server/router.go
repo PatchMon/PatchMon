@@ -450,6 +450,7 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 		r.With(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitAgent), agentGate).Get("/compliance/ssg-version", complianceHandler.AgentSSGVersion)
 		r.With(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitAgent), agentGate).Get("/compliance/ssg-content/{filename}", complianceHandler.SSGContent)
 		modDeps := ModuleDeps{DB: dbProvider, Permissions: permissionsStore, Hosts: hostsStore, License: lic, Registry: registry, Queue: queueClient, AgentLimit: chi.Chain(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitAgent), agentGate).Handler, Log: log, VulnScanGate: policyResolver}
+		modDeps.Users = usersHandler
 		for _, m := range moduleRoutes {
 			if m.Agent != nil {
 				m.Agent(r, modDeps)

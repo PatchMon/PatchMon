@@ -58,6 +58,9 @@ func compareRoles(ctx context.Context, perms *store.PermissionsStore, callerRole
 	if err != nil || caller == nil {
 		return false, nil
 	}
+	if targetRole == models.RoleMSPClient {
+		return coversClientUsers(caller), nil
+	}
 	target, err := perms.GetByRole(ctx, targetRole)
 	if errors.Is(err, pgx.ErrNoRows) {
 		// UserPermissions grants full access to admin and superadmin when their row is missing.
@@ -70,6 +73,11 @@ func compareRoles(ctx context.Context, perms *store.PermissionsStore, callerRole
 		return false, nil
 	}
 	return len(missing(caller, target)) == 0, nil
+}
+
+// coversClientUsers stands in for the row that models.RoleMSPClient never has: acting on a client user needs everything one can hold.
+func coversClientUsers(caller *models.RolePermission) bool {
+	return caller.CanManageUsers && len(missingPermissions(caller, store.ClientUserCeiling())) == 0
 }
 
 // canGrantRole reports whether callerRole may give targetRole, which must exist, to someone.
@@ -169,7 +177,11 @@ func callerStillCovers(c store.RoleCheck) bool {
 	if c.Caller == nil || !c.Caller.CanManageUsers {
 		return false
 	}
-	if c.Target == nil {
+	if c.TargetRole == models.RoleMSPClient {
+		if !coversClientUsers(c.Caller) {
+			return false
+		}
+	} else if c.Target == nil {
 		if c.TargetRole == "admin" || c.TargetRole == "superadmin" {
 			return false
 		}

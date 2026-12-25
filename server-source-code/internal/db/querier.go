@@ -18,6 +18,8 @@ type Querier interface {
 	ActivateScheduledPatchRun(ctx context.Context, id string) (int64, error)
 	AddAccountLinkOutboxEnrolment(ctx context.Context, arg AddAccountLinkOutboxEnrolmentParams) error
 	AddAccountLinkOutboxGrant(ctx context.Context, arg AddAccountLinkOutboxGrantParams) error
+	// A group that already has a client is left as it is; ListGroupsOfOtherMSPClients then finds it.
+	AddMSPClientGroups(ctx context.Context, arg AddMSPClientGroupsParams) error
 	AdoptUserDiscordByEmail(ctx context.Context, arg AdoptUserDiscordByEmailParams) (int64, error)
 	AdvanceClockHighWater(ctx context.Context, observed pgtype.Timestamp) error
 	AdvanceRollout(ctx context.Context, arg AdvanceRolloutParams) (int64, error)
@@ -268,6 +270,7 @@ type Querier interface {
 	CreateHost(ctx context.Context, arg CreateHostParams) error
 	CreateHostGroup(ctx context.Context, arg CreateHostGroupParams) error
 	CreateHostReboot(ctx context.Context, arg CreateHostRebootParams) (HostReboot, error)
+	CreateMSPClient(ctx context.Context, arg CreateMSPClientParams) error
 	CreateNotificationDestination(ctx context.Context, arg CreateNotificationDestinationParams) (NotificationDestination, error)
 	CreateNotificationRoute(ctx context.Context, arg CreateNotificationRouteParams) (NotificationRoute, error)
 	CreateOidcUser(ctx context.Context, arg CreateOidcUserParams) error
@@ -338,6 +341,8 @@ type Querier interface {
 	DeleteImageByID(ctx context.Context, id string) error
 	DeleteImagesByIDs(ctx context.Context, dollar_1 []string) error
 	DeleteMCPOAuthSession(ctx context.Context, arg DeleteMCPOAuthSessionParams) error
+	DeleteMSPClient(ctx context.Context, id string) error
+	DeleteMSPClientUser(ctx context.Context, userID string) error
 	DeleteNetwork(ctx context.Context, id string) error
 	DeleteNotificationDestination(ctx context.Context, id string) error
 	DeleteNotificationRoute(ctx context.Context, id string) error
@@ -577,6 +582,9 @@ type Querier interface {
 	GetMCPSettings(ctx context.Context) (GetMCPSettingsRow, error)
 	GetMCPSettingsForShare(ctx context.Context) (GetMCPSettingsForShareRow, error)
 	GetMCPUpdateSummary(ctx context.Context, groupID string) (GetMCPUpdateSummaryRow, error)
+	GetMSPClientForShare(ctx context.Context, id string) (GetMSPClientForShareRow, error)
+	GetMSPClientForUpdate(ctx context.Context, id string) (GetMSPClientForUpdateRow, error)
+	GetMSPClientUser(ctx context.Context, userID string) (GetMSPClientUserRow, error)
 	GetNavigationStats(ctx context.Context) (GetNavigationStatsRow, error)
 	// Networks
 	GetNetworkByID(ctx context.Context, id string) (DockerNetwork, error)
@@ -798,6 +806,7 @@ type Querier interface {
 	ListExistingHostApiIDs(ctx context.Context, dollar_1 []string) ([]string, error)
 	ListFindings(ctx context.Context, arg ListFindingsParams) ([]ListFindingsRow, error)
 	ListFreshVulnCveIDs(ctx context.Context, arg ListFreshVulnCveIDsParams) ([]string, error)
+	ListGroupsOfOtherMSPClients(ctx context.Context, arg ListGroupsOfOtherMSPClientsParams) ([]string, error)
 	ListHeldVulnCves(ctx context.Context, ids []string) ([]ListHeldVulnCvesRow, error)
 	ListHostGroups(ctx context.Context) ([]HostGroup, error)
 	ListHostGroupsWithHostCount(ctx context.Context) ([]ListHostGroupsWithHostCountRow, error)
@@ -835,6 +844,10 @@ type Querier interface {
 	ListMCPOAuthAudit(ctx context.Context) ([]ListMCPOAuthAuditRow, error)
 	ListMCPPatchRequestsNamed(ctx context.Context) ([]ListMCPPatchRequestsNamedRow, error)
 	ListMCPUserConnections(ctx context.Context, userID string) ([]ListMCPUserConnectionsRow, error)
+	ListMSPClientGroups(ctx context.Context, onlyID *string) ([]ListMSPClientGroupsRow, error)
+	ListMSPClientUsers(ctx context.Context) ([]ListMSPClientUsersRow, error)
+	ListMSPClients(ctx context.Context, onlyID *string) ([]ListMSPClientsRow, error)
+	ListMSPGroupConflicts(ctx context.Context) ([]ListMSPGroupConflictsRow, error)
 	ListNeedingUpdates(ctx context.Context) ([]ListNeedingUpdatesRow, error)
 	ListNetworks(ctx context.Context, arg ListNetworksParams) ([]DockerNetwork, error)
 	ListNotificationDeliveryLog(ctx context.Context, arg ListNotificationDeliveryLogParams) ([]NotificationDeliveryLog, error)
@@ -1026,6 +1039,8 @@ type Querier interface {
 	ReleasePolicyFireHost(ctx context.Context, arg ReleasePolicyFireHostParams) error
 	ReleasePolicySchedulerLease(ctx context.Context, arg ReleasePolicySchedulerLeaseParams) error
 	ReleaseRolloutHost(ctx context.Context, arg ReleaseRolloutHostParams) error
+	RemoveMSPClientGroupsExcept(ctx context.Context, arg RemoveMSPClientGroupsExceptParams) error
+	RenameMSPClient(ctx context.Context, arg RenameMSPClientParams) error
 	ReopenUserPortalRelink(ctx context.Context, arg ReopenUserPortalRelinkParams) (pgtype.Timestamp, error)
 	// The snapshot is what Apply covers: the host's settings with what is pending now merged in.
 	RequestPendingApply(ctx context.Context, hostID string) (int64, error)
@@ -1063,6 +1078,7 @@ type Querier interface {
 	SaveAccountLinkRegistration(ctx context.Context, arg SaveAccountLinkRegistrationParams) (int64, error)
 	SaveAccountLinkUser(ctx context.Context, arg SaveAccountLinkUserParams) (string, error)
 	SaveCalendarBuildState(ctx context.Context, arg SaveCalendarBuildStateParams) error
+	SaveMSPClientUser(ctx context.Context, arg SaveMSPClientUserParams) error
 	SaveVulnFeedState(ctx context.Context, arg SaveVulnFeedStateParams) error
 	SeatHeldByDeletedMachine(ctx context.Context, machineKey string) (bool, error)
 	SetAccountLinkCluster(ctx context.Context, clusterID string) error

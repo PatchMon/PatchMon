@@ -803,6 +803,27 @@ type McpSetting struct {
 	UpdatedBy            *string            `json:"updated_by"`
 }
 
+type MspClient struct {
+	ID        string             `json:"id"`
+	Name      string             `json:"name"`
+	CreatedAt pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt pgtype.Timestamptz `json:"updated_at"`
+}
+
+type MspClientGroup struct {
+	HostGroupID string             `json:"host_group_id"`
+	ClientID    string             `json:"client_id"`
+	CreatedAt   pgtype.Timestamptz `json:"created_at"`
+}
+
+type MspClientUser struct {
+	UserID    string             `json:"user_id"`
+	ClientID  string             `json:"client_id"`
+	Role      string             `json:"role"`
+	CreatedAt pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt pgtype.Timestamptz `json:"updated_at"`
+}
+
 type MvPackageStat struct {
 	PackageID       string `json:"package_id"`
 	TotalInstalls   int32  `json:"total_installs"`
