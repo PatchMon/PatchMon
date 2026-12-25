@@ -110,6 +110,8 @@ type clusterEntry struct {
 	Type  string `json:"type"`
 	Name  scalar `json:"name"`
 	Local scalar `json:"local"`
+	// Quorate is set on the cluster entry only.
+	Quorate scalar `json:"quorate"`
 }
 
 func (d *Driver) node(ctx context.Context) (name, cluster string, err error) {
@@ -120,6 +122,9 @@ func (d *Driver) node(ctx context.Context) (name, cluster string, err error) {
 	for _, e := range entries {
 		switch {
 		case e.Type == "cluster":
+			if e.Quorate != "1" {
+				return "", "", errors.New("the Proxmox cluster has no quorum")
+			}
 			cluster = label(string(e.Name), maxLabel)
 		case e.Type == "node" && e.Local == "1":
 			name = string(e.Name)

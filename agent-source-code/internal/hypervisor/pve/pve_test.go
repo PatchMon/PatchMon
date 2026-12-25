@@ -148,6 +148,11 @@ func TestAnyFailureFailsTheList(t *testing.T) {
 		}
 	}
 	n := newNode(t)
+	n.out["/cluster/status"] = strings.Replace(testdata(t, "status-cluster.json"), `"quorate": 1`, `"quorate": 0`, 1)
+	if inv, err := hypervisor.Collect(context.Background(), n, true); err == nil {
+		t.Errorf("without quorum: %+v", inv)
+	}
+	n = newNode(t)
 	if err := os.RemoveAll(filepath.Join(n.root, "nodes")); err != nil {
 		t.Fatal(err)
 	}
