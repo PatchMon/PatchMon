@@ -380,6 +380,22 @@ public static class PatchMonAcl
 }
 '@
 
+# Windows PowerShell compiles this through TEMP and then loads the result, so only administrators may write there.
+function Import-AclHelper {
+    param([Parameter(Mandatory = $true)] [string]$BuildDir)
+    if ("PatchMonAcl" -as [type]) { return }
+    $savedTemp = $env:TEMP
+    $savedTmp = $env:TMP
+    $env:TEMP = $BuildDir
+    $env:TMP = $BuildDir
+    try {
+        Add-Type -TypeDefinition $PatchMonAclSource -Language CSharp
+    } finally {
+        $env:TEMP = $savedTemp
+        $env:TMP = $savedTmp
+    }
+}
+
 function Get-PathState {
     param([Parameter(Mandatory = $true)] [string]$Path)
     return [PatchMonAcl]::Inspect($Path)
@@ -413,6 +429,23 @@ function Test-PrivilegedOwner {
 function Remove-TreeIfPrivate {
     param([Parameter(Mandatory = $true)] [string]$Path)
     return [PatchMonAcl]::RemovePrivateTree($Path)
+}
+
+# Never $env:TEMP: any local user can create files in C:\Windows\Temp, which is TEMP when this runs as SYSTEM.
+function New-DownloadDirectory {
+    param([Parameter(Mandatory = $true)] [string]$Parent)
+    $path = Join-Path $Parent ("download-" + [guid]::NewGuid().ToString("N"))
+    New-SecureDirectory -Path $path -Sddl $PrivateDirSddl
+    return $path
+}
+
+function Remove-DownloadDirectory {
+    param([Parameter(Mandatory = $true)] [string]$Path)
+    try {
+        Remove-Item -LiteralPath $Path -Recurse -Force
+    } catch {
+        Write-Warning "Could not delete the temporary folder $Path. It is safe to delete it by hand."
+    }
 }
 
 $UnlabelledVerdict = "it has no integrity label, so an earlier installer may have adopted a folder a local user created"
@@ -605,8 +638,6 @@ Write-Host "Downloading agent from PatchMon server: $downloadURL" -ForegroundCol
 
 $binaryName = "patchmon-agent.exe"
 $targetPath = Join-Path $InstallPath $binaryName
-# PowerShell 5.1 cannot delete via an 8.3 TEMP path whose profile folder name has a dot, so use the long path.
-$tempPath = Join-Path (Get-Item -LiteralPath $env:TEMP).FullName "patchmon-agent-windows-${arch}.exe"
 
 Write-Host "Architecture: $arch" -ForegroundColor Cyan
 Write-Host "Install Path: $InstallPath" -ForegroundColor Cyan
@@ -616,6 +647,14 @@ Write-Host ""
 # Create installation directory
 Write-Host "Creating installation directory..." -ForegroundColor Yellow
 New-Item -ItemType Directory -Force -Path $InstallPath | Out-Null
+try {
+    Import-AclHelper -BuildDir $InstallPath
+    $downloadDir = New-DownloadDirectory -Parent $InstallPath
+} catch {
+    Write-Error "Could not create a download folder only SYSTEM and Administrators control in ${InstallPath}: $($_.Exception.Message)"
+    exit 1
+}
+$tempPath = Join-Path $downloadDir "patchmon-agent-windows-${arch}.exe"
 
 # Download the binary from the server
 Write-Host "Downloading PatchMon agent..." -ForegroundColor Yellow
@@ -628,6 +667,7 @@ try {
     Invoke-WebRequest -Uri $downloadURL -OutFile $tempPath -Headers $headers -UseBasicParsing -TimeoutSec 300
     Write-Host "Download completed." -ForegroundColor Green
 } catch {
+    Remove-DownloadDirectory -Path $downloadDir
     if ($APIID -and $APIKey) {
         Write-Error "Failed to download agent binary from server: $_"
     } else {
@@ -651,11 +691,9 @@ Start-Sleep -Seconds 1
 Write-Host "Securing configuration directory..." -ForegroundColor Yellow
 $firstInstall = -not (Get-Service -Name $serviceName -ErrorAction SilentlyContinue)
 try {
-    if (-not ("PatchMonAcl" -as [type])) {
-        Add-Type -TypeDefinition $PatchMonAclSource -Language CSharp
-    }
     $movedAside = Initialize-ConfigDir -Path $ConfigPath -FirstInstall $firstInstall -HaveCredentials ([bool]($APIID -and $APIKey))
 } catch {
+    Remove-DownloadDirectory -Path $downloadDir
     Write-Error "Could not create a configuration directory only SYSTEM and Administrators control at ${ConfigPath}: $($_.Exception.Message) The PatchMon service, if installed, is stopped."
     exit 1
 }
@@ -670,20 +708,17 @@ if ($movedAside) {
 
 # Copy to installation directory
 Write-Host "Installing agent to $targetPath..." -ForegroundColor Yellow
-Copy-Item -Path $tempPath -Destination $targetPath -Force
+try {
+    Copy-Item -Path $tempPath -Destination $targetPath -Force
+} finally {
+    Remove-DownloadDirectory -Path $downloadDir
+}
 
 # Clear the download marker if one was attached. Invoke-WebRequest does not
 # normally write a Zone.Identifier stream, but some endpoint protection products
 # do, and it survives an NTFS to NTFS copy, so it would follow the binary into
 # Program Files and SmartScreen would refuse to start it.
 Unblock-File -Path $targetPath -ErrorAction SilentlyContinue
-
-# Clean up temp file
-try {
-    Remove-Item -LiteralPath $tempPath -Force
-} catch {
-    Write-Warning "Could not delete the temporary file $tempPath. It is safe to delete it by hand."
-}
 
 # Create or update config file - ensure skip_ssl_verify reflects server settings
 $configFile = Join-Path $ConfigPath "config.yml"

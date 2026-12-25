@@ -228,6 +228,17 @@ func ValidPackageName(manager, name string) bool {
 	return manager != "apt" || !strings.HasSuffix(name, "-")
 }
 
+// ValidPackageNames returns the names that are safe to pass to manager as arguments.
+func ValidPackageNames(manager string, names []string) []string {
+	var out []string
+	for _, n := range names {
+		if ValidPackageName(manager, n) {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
 // ValidSSGFile reports whether name is a plain SCAP datastream basename.
 func ValidSSGFile(name string) bool {
 	return ssgFilePattern.MatchString(name)

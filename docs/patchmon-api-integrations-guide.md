@@ -2761,7 +2761,7 @@ The scripts live in [`tools/intune/`](https://github.com/PatchMon/PatchMon/tree/
 
 1. Intune runs `install.ps1` as SYSTEM. Intune starts Win32 app commands in 32-bit PowerShell, so the script relaunches itself in 64-bit PowerShell first.
 2. The script reads the device's `MachineGuid` and calls `POST /api/v1/auto-enrollment/enroll` with the computer name and that machine ID. PatchMon creates a pending host and returns its `api_id` and `api_key`.
-3. The script fetches `GET /api/v1/hosts/install?os=windows` with those credentials and runs the returned installer, the same one the **Add Host** wizard uses. That installer downloads the agent binary, writes `C:\ProgramData\PatchMon\config.yml` and `credentials.yml`, and creates the `PatchMonAgent` service.
+3. The script fetches `GET /api/v1/hosts/install?os=windows` with those credentials into a new folder under `C:\Program Files` that only SYSTEM and Administrators can open, and runs the returned installer, the same one the **Add Host** wizard uses. That installer downloads the agent binary, writes `C:\ProgramData\PatchMon\config.yml` and `credentials.yml`, and creates the `PatchMonAgent` service.
 4. The script exits `0` only when the service is running.
 
 #### Retries
@@ -2905,6 +2905,7 @@ Every message below is in `PatchMonInstall.log` on the device.
 
 - The token secret is inside the package. Anyone who can download the app from Intune, and SYSTEM on a device while the install runs, can read it. Use a dedicated token for Intune, keep **Max Hosts Per Day** close to your real rollout pace, and revoke or replace the token when the rollout ends. Revoking it does not affect hosts that are already enrolled.
 - A leaked token lets someone add hosts to PatchMon, which can use up your host allowance and block new enrolments. With a pending host's ID and its machine's `MachineGuid` as well, it can re-issue that host's credentials. It gives no access to hosts that are already reporting, or to their credentials.
+- Both scripts keep what they download in a folder named `PatchMon-setup-<id>` under `C:\Program Files`, which only SYSTEM and Administrators can open, and delete it when they finish. If you packaged these scripts from an earlier release, download them again and rebuild the package.
 - The installer locks `C:\ProgramData\PatchMon` to SYSTEM and Administrators before it writes `credentials.yml`.
 
 ---

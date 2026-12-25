@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertCircle, CheckCircle, Save, Shield, X } from "lucide-react";
 import { useEffect, useId, useState } from "react";
 import { settingsAPI } from "../../utils/api";
+import { windowsRemoveCommand } from "../../utils/windowsScript";
 import Toggle from "../ui/Toggle";
 
 const AgentUpdatesTab = () => {
@@ -87,12 +88,6 @@ const AgentUpdatesTab = () => {
 		queryFn: () => settingsAPI.getServerUrl().then((res) => res.data),
 	});
 	const serverUrl = serverUrlData?.server_url || window.location.origin;
-
-	// Built once and used for both the displayed text and the copy button. JSX
-	// collapses a multi-line literal to whitespace-separated words, which used
-	// to put a space inside the URL of the command shown on screen.
-	const windowsRemoveCommand = (extraArgs = "") =>
-		`Invoke-WebRequest -Uri "${serverUrl}/api/v1/hosts/remove?os=windows" -UseBasicParsing -OutFile "$env:TEMP\\patchmon-remove.ps1"; powershell.exe -ExecutionPolicy Bypass -File "$env:TEMP\\patchmon-remove.ps1"${extraArgs}`;
 
 	// Hydrate the form from the server, but never over unsaved edits: any
 	// refetch (returning to the tab, a sibling tab's save, a reconnect) would
@@ -738,13 +733,15 @@ const AgentUpdatesTab = () => {
 											</div>
 											<div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
 												<div className="bg-red-100 dark:bg-red-800 rounded p-2 font-mono text-xs flex-1 break-all overflow-x-auto">
-													{windowsRemoveCommand()}
+													{windowsRemoveCommand(serverUrl)}
 												</div>
 												<button
 													type="button"
 													onClick={async () => {
 														try {
-															await copyToClipboard(windowsRemoveCommand());
+															await copyToClipboard(
+																windowsRemoveCommand(serverUrl),
+															);
 															showToast(
 																"Standard removal command copied!",
 																"success",
@@ -768,14 +765,20 @@ const AgentUpdatesTab = () => {
 											</div>
 											<div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
 												<div className="bg-red-100 dark:bg-red-800 rounded p-2 font-mono text-xs flex-1 break-all overflow-x-auto">
-													{windowsRemoveCommand(" -RemoveAll -Force")}
+													{windowsRemoveCommand(
+														serverUrl,
+														" -RemoveAll -Force",
+													)}
 												</div>
 												<button
 													type="button"
 													onClick={async () => {
 														try {
 															await copyToClipboard(
-																windowsRemoveCommand(" -RemoveAll -Force"),
+																windowsRemoveCommand(
+																	serverUrl,
+																	" -RemoveAll -Force",
+																),
 															);
 															showToast(
 																"Complete removal command copied!",

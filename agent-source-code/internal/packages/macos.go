@@ -473,6 +473,8 @@ func (p *MacOSPatchPlan) addBrew(inv BrewInventory, item BrewItem) {
 	report := inv.ReportName(item)
 	action := MacOSPatchAction{Name: item.Name, ReportName: report, Version: item.Available, Kind: item.Kind}
 	switch {
+	case !ValidMacOSPackageName(item.Name):
+		p.Skipped = append(p.Skipped, MacOSSkip{Name: report, Reason: "the package name is not valid", Kind: item.Kind})
 	case item.Pinned:
 		p.Skipped = append(p.Skipped, MacOSSkip{Name: report, Reason: "pinned in Homebrew", Kind: item.Kind})
 	case item.Kind == BrewKindCask && item.PkgInstaller:
@@ -485,6 +487,10 @@ func (p *MacOSPatchPlan) addBrew(inv BrewInventory, item BrewItem) {
 }
 
 func (p *MacOSPatchPlan) addSoftwareUpdate(u macos.SoftwareUpdate) {
+	if !ValidMacOSPackageName(u.Label) {
+		p.Skipped = append(p.Skipped, MacOSSkip{Name: u.Label, Reason: "the update label is not valid", Kind: MacOSCategoryUpdate})
+		return
+	}
 	if u.RequiresRestart() {
 		p.Skipped = append(p.Skipped, MacOSSkip{Name: u.Label, Reason: "requires a restart; install it from System Settings or your MDM", Kind: MacOSCategoryUpdate})
 		return

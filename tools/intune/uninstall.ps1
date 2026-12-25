@@ -8,9 +8,22 @@ $Server = "https://patchmon.example.com"
 
 $Server = $Server.TrimEnd("/")
 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-$remover = Join-Path $env:TEMP "patchmon-remove.ps1"
-Invoke-WebRequest -Uri "$Server/api/v1/hosts/remove?os=windows" -UseBasicParsing -OutFile $remover
-& "$PSHOME\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File $remover -RemoveAll -Force | Out-Host
-$code = $LASTEXITCODE
-Remove-Item -Path $remover -Force -ErrorAction SilentlyContinue
+# Not $env:TEMP: as SYSTEM that is C:\Windows\Temp, where any local user can create files.
+function New-SetupDirectory {
+    $acl = New-Object System.Security.AccessControl.DirectorySecurity
+    $acl.SetSecurityDescriptorSddlForm("O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)")
+    $path = Join-Path ([Environment]::GetFolderPath("ProgramFiles")) ("PatchMon-setup-" + [guid]::NewGuid().ToString("N"))
+    [System.IO.Directory]::CreateDirectory($path, $acl) | Out-Null
+    return $path
+}
+
+$setupDir = New-SetupDirectory
+$remover  = Join-Path $setupDir "patchmon-remove.ps1"
+try {
+    Invoke-WebRequest -Uri "$Server/api/v1/hosts/remove?os=windows" -UseBasicParsing -OutFile $remover
+    & "$PSHOME\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File $remover -RemoveAll -Force | Out-Host
+    $code = $LASTEXITCODE
+} finally {
+    Remove-Item -LiteralPath $setupDir -Recurse -Force -ErrorAction SilentlyContinue
+}
 exit $code

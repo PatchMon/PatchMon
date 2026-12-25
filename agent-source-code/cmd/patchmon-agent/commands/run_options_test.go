@@ -88,7 +88,7 @@ i  | Main Repository | evil            | 1.0 -1                  | x86_64
 	if got := parseZypperUnneeded("No packages found.\n"); len(got) != 0 {
 		t.Errorf("zypper none = %v", got)
 	}
-	if got := validNames("pacman", parseLines("orphan1\norphan2\n-Rf\n\n")); strings.Join(got, ",") != "orphan1,orphan2" {
+	if got := privileged.ValidPackageNames("pacman", parseLines("orphan1\norphan2\n-Rf\n\n")); strings.Join(got, ",") != "orphan1,orphan2" {
 		t.Errorf("pacman orphans = %v", got)
 	}
 	if got := parseAptVersion("apt 2.4.11 (amd64)\nSupported modules:\n"); got != "2.4.11" {

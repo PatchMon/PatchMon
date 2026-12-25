@@ -30,6 +30,7 @@ import {
 	MACOS_PLATFORM,
 } from "../utils/macosAgent";
 import { invalidateHostScope } from "../utils/queryScopes";
+import { windowsInstallCommand } from "../utils/windowsScript";
 import NoLicenceBadge from "./licence/NoLicenceBadge";
 import { MacOSPackageInstall, OptionToggle } from "./macos/lazy";
 import ServerUrlCorsWarning from "./ServerUrlCorsWarning";
@@ -207,19 +208,13 @@ const AddHostWizard = ({ isOpen, onClose, onSuccess }) => {
 		includeSslBypass = false,
 		useCurl = false,
 	) => {
-		const installUrl = buildInstallUrl(false);
-		const sslBlock = includeSslBypass
-			? "[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; [Net.ServicePointManager]::ServerCertificateValidationCallback = { $true }; "
-			: "";
-		if (useCurl) {
-			const curlInsecure = includeSslBypass ? " -k" : "";
-			return `${sslBlock}curl.exe${curlInsecure} -s -H "X-API-ID: ${createdHost?.api_id}" -H "X-API-KEY: ${plaintextApiKey}" -o "$env:TEMP\\patchmon-install.ps1" "${installUrl}"; if ($LASTEXITCODE -eq 0) { Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force; & "$env:TEMP\\patchmon-install.ps1" } else { Write-Error "curl failed with exit code $LASTEXITCODE" }`;
-		}
-		// -OutFile writes the response bytes straight to disk. Reading
-		// $r.Content instead makes Windows PowerShell 5.1 decode the body
-		// through the Windows ANSI code page, which corrupts every non-ASCII
-		// character in the script.
-		return `${sslBlock}Invoke-WebRequest -Uri "${installUrl}" -Headers @{"X-API-ID"="${createdHost?.api_id}"; "X-API-KEY"="${plaintextApiKey}"} -UseBasicParsing -OutFile "$env:TEMP\\patchmon-install.ps1"; Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force; & "$env:TEMP\\patchmon-install.ps1"`;
+		return windowsInstallCommand({
+			installUrl: buildInstallUrl(false),
+			apiId: createdHost?.api_id,
+			apiKey: plaintextApiKey,
+			ignoreSsl: includeSslBypass,
+			useCurl,
+		});
 	};
 
 	const getShellCommand = (force) =>

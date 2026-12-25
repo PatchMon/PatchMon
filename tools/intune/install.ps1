@@ -14,14 +14,24 @@ $dataDir    = Join-Path $env:ProgramData "PatchMon"
 $credsFile  = Join-Path $dataDir "credentials.yml"
 $configFile = Join-Path $dataDir "config.yml"
 $hostIdFile = Join-Path $dataDir "intune-host-id"
-$installer  = Join-Path $env:TEMP "patchmon-install.ps1"
+$setupDir   = $null
 $logDir     = Join-Path $env:ProgramData "Microsoft\IntuneManagementExtension\Logs"
 $retry      = 1618
 $failed     = 1
 
 if (Test-Path $logDir) { Start-Transcript -Path (Join-Path $logDir "PatchMonInstall.log") -Append | Out-Null }
 
+# Not $env:TEMP: as SYSTEM that is C:\Windows\Temp, where any local user can create files.
+function New-SetupDirectory {
+    $acl = New-Object System.Security.AccessControl.DirectorySecurity
+    $acl.SetSecurityDescriptorSddlForm("O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)")
+    $path = Join-Path ([Environment]::GetFolderPath("ProgramFiles")) ("PatchMon-setup-" + [guid]::NewGuid().ToString("N"))
+    [System.IO.Directory]::CreateDirectory($path, $acl) | Out-Null
+    return $path
+}
+
 function Exit-Install($code) {
+    if ($setupDir) { Remove-Item -LiteralPath $setupDir -Recurse -Force -ErrorAction SilentlyContinue }
     if (Test-Path $logDir) { Stop-Transcript | Out-Null }
     exit $code
 }
@@ -59,6 +69,8 @@ if (Wait-Running) { Exit-Install 0 }
 
 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 
+$setupDir  = New-SetupDirectory
+$installer = Join-Path $setupDir "patchmon-install.ps1"
 $haveInstaller = $false
 if (Test-Path $credsFile) {
     $yaml = Get-Content -Path $credsFile -Raw
@@ -104,7 +116,6 @@ $ErrorActionPreference = "Continue"
 & "$PSHOME\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File $installer 2>&1 | ForEach-Object { "$_" } | Out-Host
 $code = $LASTEXITCODE
 $ErrorActionPreference = "Stop"
-Remove-Item -Path $installer -Force -ErrorAction SilentlyContinue
 if ($code -ne 0) {
     Write-Host "PatchMon installer exited with $code"
     Exit-Install $retry

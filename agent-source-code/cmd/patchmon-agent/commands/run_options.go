@@ -184,7 +184,7 @@ func cleanupPlan(manager, bin string, req *privileged.Request, lockArgs []string
 				flag = "-Rns"
 			}
 			steps = append(steps, cleanupStep{label: "pacman -Qdtq", bin: "pacman", args: []string{"-Qdtq"},
-				list: func(out string) []string { return validNames("pacman", parseLines(out)) }, dryRemove: dry, noneExit1: true,
+				list: func(out string) []string { return privileged.ValidPackageNames("pacman", parseLines(out)) }, dryRemove: dry, noneExit1: true,
 				remove: func(names []string) []string {
 					return append([]string{flag, "--noconfirm", "--"}, names...)
 				}})
@@ -217,16 +217,6 @@ func cleanupPlan(manager, bin string, req *privileged.Request, lockArgs []string
 		}
 	}
 	return steps, notes
-}
-
-func validNames(manager string, names []string) []string {
-	var out []string
-	for _, n := range names {
-		if privileged.ValidPackageName(manager, n) {
-			out = append(out, n)
-		}
-	}
-	return out
 }
 
 func parseLines(output string) []string {
