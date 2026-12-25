@@ -17,6 +17,9 @@ import (
 	"patchmon-agent/internal/config"
 	"patchmon-agent/internal/hypervisor"
 	"patchmon-agent/internal/privileged"
+
+	"github.com/sirupsen/logrus"
+	"github.com/sirupsen/logrus/hooks/test"
 )
 
 type fakeHypervisor struct {
@@ -138,7 +141,7 @@ func TestGuestInventoryLoop(t *testing.T) {
 	stop, wake := make(chan struct{}), make(chan struct{}, 1)
 	sent, done := make(chan bool, 10), make(chan struct{})
 	go func() {
-		guestInventoryLoop(stop, wake, 50*time.Millisecond, 0, 0, func(woken bool) { sent <- woken })
+		guestInventoryLoop(stop, wake, 50*time.Millisecond, 0, 0, func(woken bool) time.Duration { sent <- woken; return 0 })
 		close(done)
 	}()
 	receive := func() bool {
@@ -164,6 +167,137 @@ func TestGuestInventoryLoop(t *testing.T) {
 	case <-done:
 	case <-time.After(10 * time.Second):
 		t.Fatal("the loop did not stop")
+	}
+}
+
+func TestGuestInventoryLoopWaitsAsLongAsTheServerAsks(t *testing.T) {
+	const asked = 300 * time.Millisecond
+	type call struct {
+		woken bool
+		at    time.Time
+	}
+	stop, wake, calls := make(chan struct{}), make(chan struct{}, 1), make(chan call, 10)
+	defer close(stop)
+	go guestInventoryLoop(stop, wake, time.Hour, 0, 0, func(woken bool) time.Duration {
+		calls <- call{woken, time.Now()}
+		return asked
+	})
+	wake <- struct{}{}
+	next := func() call {
+		select {
+		case c := <-calls:
+			return c
+		case <-time.After(10 * time.Second):
+			t.Fatal("nothing sent")
+			return call{}
+		}
+	}
+	first := next()
+	second := next()
+	if second.woken || second.at.Sub(first.at) < asked {
+		t.Errorf("without a wake: %+v after %s", second, second.at.Sub(first.at))
+	}
+	wake <- struct{}{}
+	if third := next(); !third.woken || third.at.Sub(second.at) < asked {
+		t.Errorf("a wake came before the time the server asked for: %+v after %s", third, third.at.Sub(second.at))
+	}
+}
+
+func TestABusyServerGetsAFreshListAfterItsWait(t *testing.T) {
+	status, header, bodies := http.StatusOK, "", []string{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		bodies = append(bodies, string(b))
+		if header != "" {
+			w.Header().Set("Retry-After", header)
+		}
+		w.WriteHeader(status)
+	}))
+	defer srv.Close()
+	c := inventoryClient(t, srv.URL)
+	hook := test.NewLocal(logger)
+	t.Cleanup(func() { logger.ReplaceHooks(logrus.LevelHooks{}) })
+	marker, isNode := filepath.Join(t.TempDir(), "guest-list-sent"), true
+	start := func() *guestReporter {
+		return &guestReporter{
+			marker: marker,
+			isNode: func() bool { return isNode },
+			send: func(ctx context.Context) error {
+				return sendGuestInventory(ctx, privileged.Local{Handler: privilegedHandler}, c)
+			},
+			sendGone: c.SendNotAHypervisor,
+		}
+	}
+	guests := 0
+	report := func(r *guestReporter) (wait time.Duration, warnings int) {
+		t.Helper()
+		guests++
+		useHypervisor(t, fakeHypervisor{guests: guests}, "mode: full\n")
+		before := len(bodies)
+		hook.Reset()
+		wait = r.report(false)
+		if len(bodies) != before+1 {
+			t.Errorf("%d requests, want one", len(bodies)-before)
+		}
+		if isNode && strings.Count(bodies[len(bodies)-1], "external_id") != guests {
+			t.Errorf("the list sent is not the one of now: %s", bodies[len(bodies)-1])
+		}
+		for _, e := range hook.AllEntries() {
+			if e.Level <= logrus.WarnLevel {
+				warnings++
+			}
+		}
+		return wait, warnings
+	}
+
+	r := start()
+	if wait, _ := report(r); wait != 0 {
+		t.Fatalf("an accepted list: %s", wait)
+	}
+
+	status, header = http.StatusTooManyRequests, "10"
+	r = start()
+	if wait, warnings := report(r); wait < 10*time.Second || wait > 20*time.Second || warnings != 0 {
+		t.Errorf("a list too soon after a restart: %s, %d warnings", wait, warnings)
+	}
+
+	status, header = http.StatusServiceUnavailable, "60"
+	for i, want := range []int{1, 0, 0} {
+		if wait, warnings := report(r); wait < time.Minute || wait > 90*time.Second || warnings != want {
+			t.Errorf("answer %d in a row: %s, %d warnings, want %d", i+2, wait, warnings, want)
+		}
+	}
+	status, header = http.StatusOK, ""
+	if wait, _ := report(r); wait != 0 || r.deferred != 0 {
+		t.Errorf("after an accepted list: %s, %d", wait, r.deferred)
+	}
+
+	for _, c := range []struct {
+		status   int
+		header   string
+		min, max time.Duration
+	}{
+		{http.StatusServiceUnavailable, "0", 10 * time.Second, 20 * time.Second},
+		{http.StatusServiceUnavailable, "999999999999", 10 * time.Minute, 10*time.Minute + 30*time.Second},
+		{http.StatusServiceUnavailable, "99999999999999999999999", 10 * time.Minute, 10*time.Minute + 30*time.Second},
+		{http.StatusServiceUnavailable, "", 0, 0},
+		{http.StatusServiceUnavailable, "-5", 0, 0},
+		{http.StatusServiceUnavailable, "soon", 0, 0},
+		{http.StatusInternalServerError, "60", 0, 0},
+	} {
+		status, header = c.status, c.header
+		wait, warnings := report(start())
+		if wait < c.min || wait > c.max || wait >= guestInventoryInterval || (warnings > 0) != (c.max == 0) {
+			t.Errorf("%d with Retry-After %q: %s, %d warnings", c.status, c.header, wait, warnings)
+		}
+	}
+
+	isNode, status, header = false, http.StatusServiceUnavailable, "60"
+	if wait, warnings := report(start()); wait < time.Minute || wait > 90*time.Second || warnings != 0 {
+		t.Errorf("the removal: %s, %d warnings", wait, warnings)
+	}
+	if _, err := os.Stat(marker); err != nil {
+		t.Errorf("the removal must be sent again: %v", err)
 	}
 }
 
