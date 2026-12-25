@@ -204,15 +204,14 @@ describe("SettingsLicence states", () => {
 			"Patching and automation",
 			"CVE scanning",
 			"macOS agent",
-			"MSP mode",
 			"Support",
 			"Unlocked on 25 hosts, 1 scan a day",
 			"Packs of 10 hosts, unlimited scans",
-			"Sold separately, needs Priority Support",
 			"Standard or Priority",
 		]) {
 			expect(screen.getAllByText(text).length).toBeGreaterThan(0);
 		}
+		expect(screen.queryByText(/MSP/)).toBeNull();
 		expect(
 			screen.getAllByRole("button", { name: "Register free" }).length,
 		).toBeGreaterThan(0);
@@ -289,6 +288,29 @@ describe("SettingsLicence states", () => {
 		expect(screen.queryByText("Compare plans")).toBeNull();
 		expect(screen.queryByRole("button", { name: "Apply licence" })).toBeNull();
 		expect(screen.queryByRole("button", { name: "Buy PRO" })).toBeNull();
+	});
+
+	it("leaves MSP mode out of the module list, even when the licence carries it", async () => {
+		renderPage({
+			...base,
+			state: "active",
+			managed: true,
+			licence: { ...licence, plan: "msp", label: undefined },
+			modules: [
+				...base.modules,
+				{
+					key: "msp",
+					label: "MSP mode",
+					ee: true,
+					state: "active",
+					from: ["licence"],
+				},
+			],
+		});
+		await screen.findByText("Modules");
+		expect(screen.getAllByText("Server label one").length).toBeGreaterThan(0);
+		expect(screen.queryByText("MSP mode")).toBeNull();
+		expect(screen.getAllByText(/MSP plan/).length).toBeGreaterThan(0);
 	});
 
 	it("shows usage and the free note in the current column", async () => {
