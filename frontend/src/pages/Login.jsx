@@ -233,7 +233,6 @@ const Login = () => {
 							const data = await releaseResponse.json();
 							const releaseInfo = {
 								version: data.tag_name,
-								name: data.name,
 								publishedAt: new Date(data.published_at).toLocaleDateString(
 									"en-US",
 									{
@@ -564,11 +563,15 @@ const Login = () => {
 											</span>
 										</div>
 
-										{latestRelease.name && (
-											<h3 className="text-lg font-semibold text-white">
-												{latestRelease.name}
-											</h3>
+										{currentVersion && (
+											<p className="text-sm text-gray-300">
+												Installed version: {currentVersion}
+											</p>
 										)}
+
+										<h3 className="border-t border-white/20 pt-4 text-lg font-semibold text-white">
+											Release Notes
+										</h3>
 
 										<div className="flex items-center gap-2 text-sm text-gray-300">
 											<svg
