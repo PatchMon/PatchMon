@@ -111,7 +111,7 @@ If PatchMon is showing the wrong hostname (for example `http://localhost:3000` w
 
 #### First-login behaviour
 
-- **If a PatchMon user with the same email already exists** and the Discord email is **verified**, PatchMon automatically links the accounts. You're logged in.
+- **If a PatchMon user with the same email already exists** and the Discord email is **verified**, PatchMon links the accounts and signs you in, but only when that account has no other way in: no password, no two-factor authentication and no SSO or client portal sign-in. An account whose email came from an SSO sign-in is not linked this way either, even after its SSO identity was unlinked. In every other case sign in as usual and link Discord from your profile.
 - **If no PatchMon user exists and self-registration is on** (**Settings → Users → User Registration Settings → Enable User Self-Registration**), PatchMon creates a new account with:
   - Username: derived from the Discord username, stripped of unsafe characters, with a numeric suffix if the base name collides.
   - Email: the Discord email (or `discord_<id>@discord.local` if Discord doesn't expose an email).

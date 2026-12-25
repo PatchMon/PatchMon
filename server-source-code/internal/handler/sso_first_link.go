@@ -40,7 +40,7 @@ func hasOtherSignIn(u *models.User) bool {
 }
 
 func discordMayAdopt(u *models.User) bool {
-	return !hasOwnCredential(u) && !hasOtherSignIn(u) && u.PortalSubject == nil && !portalRelinkPending(u) && !oidcRelinkOpen(u)
+	return strVal(u.EmailSetBy, "") != store.EmailSetBySSOVerified && !hasOwnCredential(u) && !hasOtherSignIn(u) && u.PortalSubject == nil && !portalRelinkPending(u) && !oidcRelinkOpen(u)
 }
 
 func pendingLinkMethod(p *store.OidcPendingLink) string {
