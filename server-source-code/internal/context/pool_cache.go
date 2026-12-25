@@ -68,6 +68,7 @@ type PoolCache struct {
 	hostMu   sync.Map // per-host chan struct{} (capacity 1) for migration/pool creation
 	open     func(stdctx.Context, *Entry) (*database.DB, error)
 	replaced func(old *Entry)
+	last     map[string]*Entry // what each hostname last served; survives Evict
 	log      *slog.Logger
 
 	grace, limit time.Duration
@@ -86,6 +87,7 @@ func NewPoolCache(registry *Registry, cfg *config.Config, ttlMin int, log *slog.
 		ttl:      ttl,
 		entries:  make(map[string]*poolEntry),
 		failures: make(map[string]failedEntry),
+		last:     make(map[string]*Entry),
 		log:      log,
 
 		grace: retireGrace, limit: retireLimit,
@@ -247,6 +249,16 @@ func (c *PoolCache) acquire(ctx stdctx.Context, entry *Entry) (*database.DB, fun
 		return nil, nil, err
 	}
 
+	if c.registry != nil {
+		current := c.registry.GetByHost(entry.Host)
+		if current == nil {
+			return nil, nil, nil
+		}
+		if current.Identity() != identity {
+			return nil, nil, errContextMoved
+		}
+	}
+
 	c.mu.RLock()
 	old := c.entries[key]
 	c.mu.RUnlock()
@@ -279,16 +291,17 @@ func (c *PoolCache) acquire(ctx stdctx.Context, entry *Entry) (*database.DB, fun
 	c.mu.Lock()
 	next.expiresAt = time.Now().Add(c.ttl)
 	release := next.lease()
-	prev := c.entries[key]
+	prev, lastEntry := c.entries[key], c.last[key]
 	c.entries[key] = next
+	c.last[key] = entry
 	delete(c.failures, key)
 	replaced := c.replaced
 	c.mu.Unlock()
 	if prev != nil && prev != next {
 		c.retire(prev)
-		if replaced != nil && prev.entry.Identity() != identity {
-			replaced(prev.entry)
-		}
+	}
+	if replaced != nil && lastEntry != nil && lastEntry.Identity() != identity {
+		replaced(lastEntry)
 	}
 	return next.db, release, nil
 }
@@ -304,6 +317,15 @@ func (c *PoolCache) retire(p *poolEntry) {
 		c.closePool(p.db)
 	}
 	time.AfterFunc(c.grace, check)
+}
+
+// errContextMoved means the hostname passed to another context, or its database changed, after the request resolved it.
+var errContextMoved = errors.New("the hostname changed context during the request")
+
+// Current reports whether ctx's context still owns its hostname and database.
+func (c *PoolCache) Current(ctx stdctx.Context) bool {
+	e := EntryFromContext(ctx)
+	return c == nil || e == nil || c.registry.GetByHost(e.Host).Identity() == e.Identity()
 }
 
 type migrateError struct{ err error }

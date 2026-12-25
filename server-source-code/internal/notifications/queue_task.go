@@ -12,6 +12,7 @@ const QueueNotifications = "notifications"
 // NotificationDeliverPayload is the asynq task payload for outbound delivery.
 type NotificationDeliverPayload struct {
 	Host             string                 `json:"host,omitempty"`
+	ContextID        string                 `json:"context_id,omitempty"`
 	DestinationID    string                 `json:"destination_id"`
 	RouteID          string                 `json:"route_id"`
 	ChannelType      string                 `json:"channel_type"`

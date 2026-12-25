@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
@@ -219,6 +220,7 @@ func (e *Emitter) emit(ctx context.Context, d *database.DB, tenantHost string, e
 		}
 		payload := NotificationDeliverPayload{
 			Host:             tenantHost,
+			ContextID:        hostctx.ContextID(ctx),
 			DestinationID:    row.DestinationID,
 			RouteID:          row.ID,
 			ChannelType:      row.ChannelType,
@@ -284,6 +286,7 @@ func (e *Emitter) EnqueueToDestination(ctx context.Context, d *database.DB, tena
 	}
 	task, err := NewNotificationDeliverTask(NotificationDeliverPayload{
 		Host:             tenantHost,
+		ContextID:        hostctx.ContextID(ctx),
 		DestinationID:    destinationID,
 		RouteID:          "",
 		ChannelType:      dest.ChannelType,

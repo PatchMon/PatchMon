@@ -222,7 +222,7 @@ func (h *ScheduledReportRunHandler) ProcessTask(ctx context.Context, t *asynq.Ta
 			err = fmt.Errorf("unknown channel %q", dest.ChannelType)
 		}
 		if err != nil && h.log != nil {
-			h.log.Error("scheduled_report: send failed", "destination_id", did, "error", err)
+			h.log.Error("scheduled_report: send failed", "destination_id", did, "error", notifications.ErrorDetail(err))
 		}
 	}
 
@@ -316,7 +316,7 @@ func sendScheduledWebhook(ctx context.Context, plain, subject, html, csv string)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, cfg.URL, bytes.NewReader(b))
 	if err != nil {
-		return err
+		return notifications.NewDeliveryError(err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	for k, v := range cfg.Headers {
@@ -333,7 +333,7 @@ func sendScheduledWebhook(ctx context.Context, plain, subject, html, csv string)
 	client := outboundClient(45 * time.Second)
 	resp, err := client.Do(req)
 	if err != nil {
-		return err
+		return notifications.NewDeliveryError(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
@@ -440,7 +440,7 @@ func sendScheduledNtfy(ctx context.Context, plain, subject, html, csv string) er
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, serverURL, bytes.NewReader(b))
 	if err != nil {
-		return err
+		return notifications.NewDeliveryError(err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 
@@ -453,7 +453,7 @@ func sendScheduledNtfy(ctx context.Context, plain, subject, html, csv string) er
 	client := outboundClient(30 * time.Second)
 	resp, err := client.Do(req)
 	if err != nil {
-		return err
+		return notifications.NewDeliveryError(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {

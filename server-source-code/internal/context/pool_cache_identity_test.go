@@ -273,3 +273,45 @@ func settingsStub(calls *int) func(stdctx.Context) (*models.Settings, error) {
 		return &models.Settings{}, nil
 	}
 }
+
+func TestMoveAfterEvictIsReported(t *testing.T) {
+	const host = "acme.example"
+	r := newPoolRig(t, Entry{ID: "a", Host: host, DatabaseURL: "db-a"})
+	var replaced []string
+	r.pc.OnReplaced(func(old *Entry) { replaced = append(replaced, old.ID) })
+	ctx := stdctx.Background()
+	_, _ = r.pc.GetOrCreate(ctx, host)
+	r.pc.Evict(host)
+	_, _ = r.pc.GetOrCreate(ctx, host)
+	if len(replaced) != 0 {
+		t.Fatalf("a reload without a move reported %v", replaced)
+	}
+	r.pc.Evict(host)
+	r.move(t, Entry{ID: "b", Host: host, DatabaseURL: "db-b"})
+	_, _ = r.pc.GetOrCreate(ctx, host)
+	_, _ = r.pc.GetOrCreate(ctx, host)
+	if len(replaced) != 1 || replaced[0] != "a" {
+		t.Fatalf("replaced = %v, want [a]", replaced)
+	}
+}
+
+func TestStaleEntryCannotTakeTheHostnameBack(t *testing.T) {
+	const host = "acme.example"
+	r := newPoolRig(t, Entry{ID: "a", Host: host, DatabaseURL: "db-a"})
+	ctx := stdctx.Background()
+	stale := r.pc.Entry(host)
+	r.move(t, Entry{ID: "b", Host: host, DatabaseURL: "db-b"})
+	current, err := r.pc.GetOrCreate(ctx, host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d, err := r.pc.ForEntry(ctx, stale); d != nil || err == nil {
+		t.Fatalf("stale entry got %v, %v", d, err)
+	}
+	if d, err := r.pc.GetOrCreate(ctx, host); d != current || err != nil || r.opened.Load() != 1 {
+		t.Fatalf("the current pool was replaced (opened %d, err %v)", r.opened.Load(), err)
+	}
+	if r.pc.Current(WithEntry(ctx, stale)) || !r.pc.Current(WithEntry(ctx, r.pc.Entry(host))) || !r.pc.Current(ctx) || !(*PoolCache)(nil).Current(WithEntry(ctx, stale)) {
+		t.Fatal("Current must be false only for a context that lost its hostname")
+	}
+}

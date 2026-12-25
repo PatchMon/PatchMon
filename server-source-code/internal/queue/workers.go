@@ -62,6 +62,12 @@ func resolveDBForHost(ctx context.Context, host string, defaultDB *database.DB, 
 	return hostctx.WithEntry(ctx, entry.JobEntry(host)), resolved, nil
 }
 
+// movedContext reports whether a job queued by the context with registry ID queuedBy is running in
+// another one. Jobs queued before the ID was recorded have none and are accepted.
+func movedContext(ctx context.Context, queuedBy string) bool {
+	return queuedBy != "" && hostctx.ContextID(ctx) != queuedBy
+}
+
 // leasePools keeps the pools a task uses open until it ends.
 func leasePools(next asynq.Handler) asynq.Handler {
 	return asynq.HandlerFunc(func(ctx context.Context, t *asynq.Task) error {
