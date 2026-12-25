@@ -519,7 +519,7 @@ jobs:
           BINARIES_ONLY: "1"
         run: |
           set -euo pipefail
-          ./agent-source-code/packaging/macos/build-pkg.sh
+          ./agent-source-code/ee/packaging/macos/build-pkg.sh
           mkdir -p darwin-prebuilt
           cp agent-source-code/build/patchmon-agent-darwin-arm64 agent-source-code/build/patchmon-agent-darwin-amd64 darwin-prebuilt/
           codesign -dv darwin-prebuilt/* 2>&1 | grep -E '^(Executable|Identifier|Authority|Signature)='
@@ -543,7 +543,7 @@ jobs:
         env:
           VERSION: ${{ steps.ctx.outputs.version }}
           PREBUILT_MAS_DIR: ${{ runner.temp }}/mas
-        run: ./agent-source-code/packaging/macos/build-pkg.sh
+        run: ./agent-source-code/ee/packaging/macos/build-pkg.sh
 
       - name: Remove signing material
         if: always()
@@ -557,7 +557,7 @@ jobs:
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: agent-macos-pkg
-          path: agent-source-code/packaging/macos/build/PatchMonAgent.pkg
+          path: agent-source-code/ee/packaging/macos/build/PatchMonAgent.pkg
           if-no-files-found: error
 
   build-server-binaries:
@@ -736,9 +736,7 @@ jobs:
       # and `push-to-registry: true` would then fail against a digest the
       # registry has never seen.
       PUSHED: ${{ github.event_name != 'pull_request_target' && (github.event_name != 'workflow_dispatch' || inputs.push) }}
-      # GitHub attestations API is unavailable on private org repos below the
-      # plan that includes artifact attestations. PatchMon still pushes
-      # images to GHCR; skip registry attestations here.
+      # The attestations API is not available to every copy of this repository.
       ATTESTATIONS: ${{ github.repository == 'PatchMon/PatchMon' }}
     steps:
       - name: Checkout repository

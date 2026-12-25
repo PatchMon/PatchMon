@@ -2,9 +2,9 @@ import { useQueryClient } from "@tanstack/react-query";
 import { RefreshCw, Shield, Wrench } from "lucide-react";
 import { useEffect, useId, useState } from "react";
 import PatchWizard from "../../components/PatchWizard";
+import { APP_STORE_PATCH_NOTE, macRowSource } from "../../ee/macos/macosAgent";
 import { packagesAPI } from "../../utils/api";
 import { hostIsWindows } from "../../utils/hostPlatform";
-import { APP_STORE_PATCH_NOTE, macRowSource } from "../../utils/macosAgent";
 import {
 	isPacmanHost,
 	PACMAN_SELECTED_PATCH_UNSUPPORTED,

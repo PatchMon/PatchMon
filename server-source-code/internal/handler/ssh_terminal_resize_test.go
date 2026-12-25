@@ -47,11 +47,7 @@ func startTestSSHServer(t *testing.T, sizes chan<- ptySize) int {
 	}
 	t.Cleanup(func() { _ = ln.Close() })
 
-	go func() {
-		nc, err := ln.Accept()
-		if err != nil {
-			return
-		}
+	serve := func(nc net.Conn) {
 		_, chans, reqs, err := ssh.NewServerConn(nc, cfg)
 		if err != nil {
 			return
@@ -79,6 +75,15 @@ func startTestSSHServer(t *testing.T, sizes chan<- ptySize) int {
 			}()
 			go func() { _, _ = io.Copy(io.Discard, ch) }()
 		}
+	}
+	go func() {
+		for {
+			nc, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go serve(nc)
+		}
 	}()
 	return ln.Addr().(*net.TCPAddr).Port
 }
@@ -95,7 +100,7 @@ func TestDirectModeForwardsResize(t *testing.T) {
 		if err != nil {
 			return
 		}
-		h.handleConnection(conn, &models.Host{IP: &ip}, &models.User{}, "")
+		h.handleConnection(conn, &models.Host{ID: "host-1", IP: &ip}, &models.User{}, "")
 	}))
 	defer srv.Close()
 

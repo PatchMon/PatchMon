@@ -153,6 +153,17 @@ func TenantHostKey(ctx stdctx.Context) string {
 	return e.Host
 }
 
+// Identity is the Entry.Identity of ctx's context, empty when ctx has none.
+func Identity(ctx stdctx.Context) string { return EntryFromContext(ctx).Identity() }
+
+// ContextID is the registry ID of ctx's context, empty when ctx has none.
+func ContextID(ctx stdctx.Context) string {
+	if e := EntryFromContext(ctx); e != nil {
+		return e.ID
+	}
+	return ""
+}
+
 // Unlike the core module list, an unset, empty or "*" value grants nothing here.
 func EntryGrants(e *Entry, key string) bool {
 	if e == nil || e.Modules == nil || key == "" || key == "*" {

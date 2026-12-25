@@ -99,7 +99,7 @@ func (s *Service) entryFor(ctx context.Context) (*hostctx.Entry, bool) {
 		return hostctx.EntryFromContext(ctx), true
 	}
 	entry := s.registry.GetByHost(host)
-	return entry, entry != nil
+	return entry, entry != nil && entry.Identity() == s.contextIdentity(ctx, host)
 }
 
 func (s *Service) entitlementsFor(ctx context.Context) (Entitlements, bool) {

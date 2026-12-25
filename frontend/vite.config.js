@@ -16,7 +16,12 @@ export default defineConfig({
 		host: "0.0.0.0", // Listen on all interfaces
 		strictPort: true, // Exit if port is already in use
 		warmup: {
-			clientFiles: ["./src/main.jsx", "./src/App.jsx", "./src/pages/**/*.jsx"],
+			clientFiles: [
+				"./src/main.jsx",
+				"./src/App.jsx",
+				"./src/pages/**/*.jsx",
+				"./src/ee/vulnerabilities/Vulnerabilities.jsx",
+			],
 		},
 		allowedHosts: true, // Allow all hosts in development
 		proxy: {

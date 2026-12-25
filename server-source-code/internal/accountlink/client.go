@@ -80,7 +80,7 @@ type client struct {
 
 func newClient(origin, version string, hc *http.Client, contexts func() int) *client {
 	if hc == nil {
-		hc = netguard.GuardedClient(callTimeout)
+		hc = netguard.OperatorClient(callTimeout)
 	}
 	c := *hc
 	c.Timeout = callTimeout

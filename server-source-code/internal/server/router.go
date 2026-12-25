@@ -294,6 +294,14 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 	usersHandler.WithTerminalConns(terminalConns)
 	authHandler.WithTerminalConns(terminalConns)
 	permissionsHandler.WithTerminalConns(terminalConns, log)
+	if poolCache != nil {
+		poolCache.OnReplaced(func(old *hostctx.Entry) {
+			if registry != nil {
+				registry.CloseScope(old.Host)
+			}
+			terminalConns.CloseContext(old, handler.TerminalCloseSessionEnded)
+		})
+	}
 	alertsStore := store.NewAlertsStore(dbProvider)
 	alertConfigStore := store.NewAlertConfigStore(dbProvider)
 	var sshTerminalWSHandler *handler.SshTerminalWSHandler
@@ -303,6 +311,7 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 	patchRunsStore := store.NewPatchRunsStore(dbProvider)
 	var agentWsHandler *handler.AgentWSHandler
 	agentOpts := []handler.AgentWSHandlerOption{
+		handler.WithCurrentContext(poolCache.Current),
 		handler.WithOnAgentDisconnect(handler.NewAgentDisconnectHandler(dbProvider, hostsStore, patchRunsStore, registry, notifyEmit, log)),
 		handler.WithOnAgentConnect(handler.ChainOnAgentConnect(handler.NewAgentConnectHandler(dbProvider, queueClient, queueInspector, integrationStatusStore, notifyEmit, log), vulnFlips.Reconnected, hostsHandler.DeliverOnReconnect, hostRebootsHandler.DeliverOnReconnect)),
 	}
@@ -310,7 +319,7 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 		sshTerminalWSHandler = handler.NewSshTerminalWSHandler(
 			sshTicketStore, hostsStore, usersStore, store.NewSessionsStore(dbProvider), permissionsStore,
 			registry, sshProxySessions, log,
-		).WithTerminalConns(terminalConns)
+		).WithTerminalConns(terminalConns).WithCurrentContext(poolCache.Current)
 		agentWsHandler = handler.NewAgentWSHandler(
 			hostsStore, registry, sshTerminalWSHandler.HandleAgentMessage,
 			agentOpts...,
@@ -989,7 +998,7 @@ func corsOriginResolver(ctxRegistry *hostctx.Registry) middleware.OriginResolver
 		if host == "" {
 			return "", false
 		}
-		if ctxRegistry.GetByHost(host) == nil {
+		if hostctx.EntryFromContext(r.Context()) == nil && ctxRegistry.GetByHost(host) == nil {
 			return "", false
 		}
 		return middleware.EffectiveOrigin(r, host), true

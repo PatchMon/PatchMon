@@ -72,6 +72,12 @@ func (h *NotificationDeliverHandler) ProcessTask(ctx context.Context, t *asynq.T
 	if err != nil {
 		return err
 	}
+	if movedContext(ctx, p.ContextID) {
+		if h.log != nil {
+			h.log.Warn("notification_deliver: dropped, its hostname belongs to another context now", "event_type", p.EventType, "context_id", p.ContextID)
+		}
+		return nil
+	}
 	dest, err := d.Queries.GetNotificationDestinationByID(ctx, p.DestinationID)
 	if err != nil || !dest.Enabled {
 		return nil
@@ -95,7 +101,7 @@ func (h *NotificationDeliverHandler) ProcessTask(ctx context.Context, t *asynq.T
 	}
 	if err != nil {
 		if h.log != nil {
-			h.log.Error("notification_deliver", "destination_id", p.DestinationID, "error", err)
+			h.log.Error("notification_deliver", "destination_id", p.DestinationID, "error", notifications.ErrorDetail(err))
 		}
 		h.logDelivery(ctx, d, p, "failed", err, err.Error())
 		return err
@@ -801,7 +807,7 @@ func (h *NotificationDeliverHandler) sendWebhook(ctx context.Context, plain stri
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, cfg.URL, bytes.NewReader(b))
 	if err != nil {
-		return err
+		return notifications.NewDeliveryError(err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	for k, v := range cfg.Headers {
@@ -818,7 +824,7 @@ func (h *NotificationDeliverHandler) sendWebhook(ctx context.Context, plain stri
 	client := outboundClient(30 * time.Second)
 	resp, err := client.Do(req)
 	if err != nil {
-		return err
+		return notifications.NewDeliveryError(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
@@ -946,7 +952,7 @@ func (h *NotificationDeliverHandler) sendEmail(ctx context.Context, plain string
 				"tls_mode", string(mode),
 				"error", se.Err)
 		}
-		return err
+		return mailer.PublicError(err)
 	}
 	return nil
 }
@@ -1141,7 +1147,7 @@ func (h *NotificationDeliverHandler) sendNtfy(ctx context.Context, plain string,
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, serverURL, bytes.NewReader(b))
 	if err != nil {
-		return err
+		return notifications.NewDeliveryError(err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 
@@ -1154,7 +1160,7 @@ func (h *NotificationDeliverHandler) sendNtfy(ctx context.Context, plain string,
 	client := outboundClient(30 * time.Second)
 	resp, err := client.Do(req)
 	if err != nil {
-		return err
+		return notifications.NewDeliveryError(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {

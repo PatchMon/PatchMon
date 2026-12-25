@@ -58,9 +58,9 @@ export const pageLoaders = {
 	SettingsLicence: () => import("../pages/settings/SettingsLicence"),
 	SettingsBilling: () => import("../pages/settings/SettingsBilling"),
 	SettingsSupport: () => import("../pages/settings/SettingsSupport"),
-	Vulnerabilities: () => import("../pages/Vulnerabilities"),
+	Vulnerabilities: () => import("../ee/vulnerabilities/Vulnerabilities"),
 	VulnerabilitiesOverview: () =>
-		import("../components/vulnerabilities/VulnerabilitiesOverview"),
+		import("../ee/vulnerabilities/VulnerabilitiesOverview"),
 	Policies: () => import("../pages/Policies"),
 	PolicyEditor: () => import("../pages/policies/PolicyEditor"),
 	Calendar: () => import("../pages/Calendar"),
