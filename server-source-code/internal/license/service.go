@@ -41,6 +41,7 @@ type FlowError struct {
 
 	refused         string
 	rulesOutRefusal bool
+	notYetValid     bool
 }
 
 func (e *FlowError) Error() string { return e.Message }
@@ -295,7 +296,7 @@ func (s *Service) Upload(ctx context.Context, userID, text string) error {
 	}
 	doc := storedFrom(v, token, SourceFile)
 	doc.UpdatedByUserID = userID
-	if prev, err := s.store.State(ctx); err == nil && prev.ActivationTokenEnc != "" {
+	if prev, held, err := s.heldLicence(ctx); err == nil && prev.ActivationTokenEnc != "" && !held.Provided() {
 		doc.LicenceKeyEnc, doc.LicenceKeyHint = prev.LicenceKeyEnc, prev.LicenceKeyHint
 		doc.ActivationID, doc.ActivationTokenEnc = prev.ActivationID, prev.ActivationTokenEnc
 	}
@@ -753,7 +754,7 @@ func (s *Service) refresh(ctx context.Context, st *store.LicenseState) error {
 			if st.LicenceKeyEnc != "" {
 				return s.reactivate(ctx, st)
 			}
-			fail("activation_unknown", false, "", now.Add(24*time.Hour))
+			fail(renewalUnknownActivation, false, "", now.Add(24*time.Hour))
 		case errors.As(err, &se) && se.Code == "licence_inactive" && se.Reason == "revoked" && st.Source == SourceProvisioned:
 			s.clearRevoked(ctx, st)
 		case errors.As(err, &se) && se.Code == "licence_inactive":
@@ -765,7 +766,7 @@ func (s *Service) refresh(ctx context.Context, st *store.LicenseState) error {
 			if rulesOutRefusal(err) {
 				refused = ""
 			}
-			fail("upgrade_required", false, "", now.Add(24*time.Hour))
+			fail(renewalUpgradeRequired, false, "", now.Add(24*time.Hour))
 		case errors.As(err, &se) && (se.Status == http.StatusTooManyRequests || se.Status == http.StatusServiceUnavailable):
 			fail(busyError(se.Code), false, "", now.Add(clampDur(se.RetryAfter, time.Minute, 6*time.Hour)))
 		default:
@@ -779,7 +780,9 @@ func (s *Service) refresh(ctx context.Context, st *store.LicenseState) error {
 	}
 	if !v.Usable() {
 		fail("refresh_document_rejected", true, "", now.Add(backoff(st.RefreshFailures+1)))
-		return flowErr(http.StatusBadGateway, "activation_document_rejected", "The licence service returned a document this server cannot verify")
+		fe := flowErr(http.StatusBadGateway, "activation_document_rejected", "The licence service returned a document this server cannot verify")
+		fe.notYetValid = v.Reason == string(licfmt.CodeNotYetValid)
+		return fe
 	}
 	next := clampRefresh(resp.RefreshAfter, now)
 	doc := storedFrom(v, resp.Licence.Token, st.Source)
@@ -842,16 +845,16 @@ func (s *Service) reactivate(ctx context.Context, st *store.LicenseState) error 
 	}
 	switch {
 	case fe.Code == "licence_bound_elsewhere" && fe.rulesOutRefusal:
-		failure = store.RefreshFailure{Error: fe.Code, BlockedReason: "bound_elsewhere", NextRefreshAt: s.now().UTC().Add(24 * time.Hour)}
+		failure = store.RefreshFailure{Error: fe.Code, BlockedReason: blockedElsewhere, NextRefreshAt: s.now().UTC().Add(24 * time.Hour)}
 	case fe.Code == "licence_bound_elsewhere":
-		failure = store.RefreshFailure{Error: joinRefreshError(refused, fe.Code), BlockedReason: "bound_elsewhere", NextRefreshAt: s.now().UTC().Add(24 * time.Hour)}
+		failure = store.RefreshFailure{Error: joinRefreshError(refused, fe.Code), BlockedReason: blockedElsewhere, NextRefreshAt: s.now().UTC().Add(24 * time.Hour)}
 	case fe.refused != "" && fe.refused != refused:
 		failure.Error = joinRefreshError(fe.refused, inactiveError(fe.refused))
 	case fe.rulesOutRefusal && refused != "" && fe.Code == "licence_inactive":
 		reason, _ := fe.Extra["reason"].(string)
 		failure.Error = inactiveError(reason)
 	case fe.rulesOutRefusal && refused != "":
-		failure.Error = "upgrade_required"
+		failure.Error = renewalUpgradeRequired
 	default:
 		return err
 	}

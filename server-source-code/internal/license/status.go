@@ -99,6 +99,7 @@ type Status struct {
 	EnvFilePath  *string         `json:"env_file_path"`
 	SupportTier  *string         `json:"support_tier"`
 	Refused      *RefusedRenewal `json:"refused_renewal"`
+	ProvidedBy   *string         `json:"provided_by"`
 	Actions      map[string]any  `json:"actions"`
 }
 
@@ -234,10 +235,10 @@ func (s *Service) Status(ctx context.Context) (*Status, error) {
 			out.Flags = append(out.Flags, "refresh_failing")
 		}
 	}
-	if st.RefreshBlockedReason == "bound_elsewhere" {
+	if st.RefreshBlockedReason == blockedElsewhere {
 		out.Flags = append(out.Flags, "bound_elsewhere")
 	}
-	if lastError == "upgrade_required" {
+	if lastError == renewalUpgradeRequired {
 		out.Flags = append(out.Flags, "upgrade_required")
 	}
 	var notices []Notice
@@ -255,6 +256,7 @@ func (s *Service) Status(ctx context.Context) (*Status, error) {
 	}
 	out.SupportTier = visibleSupportTier(st, v)
 	out.Refused = refusedRenewal(st, v)
+	out.ProvidedBy = providedBy(v)
 	mutable := s.guardMutation(ctx) == nil && st.Source != SourceProvisioned
 	onlineOK := mutable && s.cfg.OnlineAvailable()
 	isOnline := st.Source == SourceOnline || st.Source == SourceProvisioned
@@ -263,7 +265,7 @@ func (s *Service) Status(ctx context.Context) (*Status, error) {
 		"trial":        onlineOK && v.State == StateUnlicensed && !pending,
 		"upload":       mutable,
 		"refresh":      onlineOK && isOnline,
-		"release":      mutable && st.Source != SourceNone,
+		"release":      mutable && st.Source != SourceNone && !v.Provided(),
 		"request_file": true,
 	}
 	return out, nil
@@ -328,6 +330,11 @@ func (s *Service) View(ctx context.Context, withBanner bool) EntitlementsView {
 
 func (s *Service) banner(ctx context.Context, e Entitlements) map[string]string {
 	v := e.Licence
+	if v.Reason != ReasonClockRollback {
+		if b := s.providedRefusalBanner(ctx, v); b != nil {
+			return b
+		}
+	}
 	switch {
 	case v.Reason == ReasonClockRollback:
 		return map[string]string{"level": "danger", "message": "The server clock is behind the last licence check. Correct the clock; nothing has been deleted."}

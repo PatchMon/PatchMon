@@ -33,7 +33,7 @@ func TestInstallProofRequest(t *testing.T) {
 		}
 		_, _ = w.Write([]byte(`{"proof":"pmip1_abc","expires_at":"2026-12-21T23:30:00Z"}`))
 	})
-	if got, err := c.installProof(context.Background(), "activation-token", "install-1"); err != nil || got != "pmip1_abc" {
+	if got, err := c.installProof(context.Background(), "activation-token", "install-1", ProofForPortal); err != nil || got != "pmip1_abc" {
 		t.Errorf("proof = %q, %v", got, err)
 	}
 }
@@ -59,7 +59,7 @@ func TestInstallProofRefusals(t *testing.T) {
 				w.WriteHeader(c.status)
 				_, _ = w.Write([]byte(c.body))
 			})
-			_, err := cl.installProof(context.Background(), "secret-token", "i")
+			_, err := cl.installProof(context.Background(), "secret-token", "i", ProofForPortal)
 			var pe *ProofError
 			if !errors.As(err, &pe) || pe.Code != c.code || pe.RetryAfter != c.retry {
 				t.Fatalf("err = %#v", err)
@@ -70,13 +70,13 @@ func TestInstallProofRefusals(t *testing.T) {
 		})
 	}
 	down := proofClient(t, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(502) })
-	if _, err := down.installProof(context.Background(), "t", "i"); !errors.Is(err, ErrProofUnavailable) || !errors.Is(err, ErrProofServerError) {
+	if _, err := down.installProof(context.Background(), "t", "i", ProofForPortal); !errors.Is(err, ErrProofUnavailable) || !errors.Is(err, ErrProofServerError) {
 		t.Errorf("502: %v", err)
 	}
 	gone := httptest.NewServer(http.NotFoundHandler())
 	c := newClient(Config{ServerURL: gone.URL, Online: true, allowLocalHTTP: true})
 	gone.Close()
-	if _, err := c.installProof(context.Background(), "t", "i"); !errors.Is(err, ErrProofUnavailable) || errors.Is(err, ErrProofServerError) {
+	if _, err := c.installProof(context.Background(), "t", "i", ProofForPortal); !errors.Is(err, ErrProofUnavailable) || errors.Is(err, ErrProofServerError) {
 		t.Errorf("no connection: %v", err)
 	}
 }
