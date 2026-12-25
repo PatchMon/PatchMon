@@ -426,6 +426,11 @@ function Get-RemovalResult {
     return "Partly removed: could not delete $names"
 }
 
+function Test-LeftBehind {
+    param([string[]]$Results)
+    return @($Results -match "^(Still present|Left in place|Partly removed):").Count -gt 0
+}
+
 function Remove-AgentService {
     try {
         $service = Get-Service -Name $serviceName -ErrorAction SilentlyContinue
@@ -736,3 +741,4 @@ if (-not $RemoveAll) {
 }
 
 Write-Host ""
+if (Test-LeftBehind @($serviceResult, $binaryResult, $pathResult, $configResult, $logsResult)) { exit 1 }

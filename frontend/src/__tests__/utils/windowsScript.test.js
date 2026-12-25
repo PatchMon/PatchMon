@@ -61,7 +61,7 @@ describe("Windows commands", () => {
 			expect(cleanUp).toBeGreaterThan(script);
 			expect(command.match(/\$ok = /g)).toHaveLength(2);
 			expect(command.slice(cleanUp)).toBe(
-				`} finally { Remove-Item -LiteralPath $d -Recurse -Force }; if (-not $ok) { Write-Error "The PatchMon ${action} did not finish." }`,
+				`} finally { Remove-Item -LiteralPath $d -Recurse -Force }; if (-not $ok) { throw "The PatchMon ${action} did not finish." }`,
 			);
 			expect(command).not.toMatch(/\bexit\b(?! code)/i);
 		},

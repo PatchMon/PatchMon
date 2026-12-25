@@ -353,6 +353,12 @@ if ($Remover) {
         $r = Remove-AgentBinaries -Dir $idir
         Check ($r -eq "Removed" -and -not (Test-Path -LiteralPath $bak)) "binaries that were all deleted are reported removed"
 
+        $done = "Removed", "Not found", "Preserved", "Removed with the configuration directory"
+        Check (-not (Test-LeftBehind $done) -and -not (Test-LeftBehind @("Not the agent's directory: C:\x was a link", "Not present after an error: x"))) "a removal that left nothing behind succeeds"
+        $unfinished = @("Still present: Cannot stop service", "Left in place: could not delete x", "Partly removed: 1 item(s)" | Where-Object { -not (Test-LeftBehind ($done + $_)) })
+        Check ($unfinished.Count -eq 0) "a removal that left something behind fails (missed: $($unfinished -join '; '))"
+        Check ($rtext.TrimEnd().EndsWith('if (Test-LeftBehind @($serviceResult, $binaryResult, $pathResult, $configResult, $logsResult)) { exit 1 }')) "the uninstaller ends with its result as the exit code"
+
         foreach ($f in @("Remove-Item", "Start-Sleep", "Get-Service", "Stop-Service", "sc.exe")) { Microsoft.PowerShell.Management\Remove-Item -LiteralPath "function:\$f" -ErrorAction SilentlyContinue }
     }
 

@@ -2879,7 +2879,7 @@ psexec -i -s powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\IntunePa
 
 ### Uninstalling
 
-Assign the app to a group with the **Uninstall** intent. `uninstall.ps1` stops and removes the service and deletes the agent's program files, configuration, credentials and logs. It downloads the removal script from your PatchMon server, so the server must be reachable when it runs.
+Assign the app to a group with the **Uninstall** intent. `uninstall.ps1` stops and removes the service and deletes the agent's program files, configuration, credentials and logs. It downloads the removal script from your PatchMon server, so the server must be reachable when it runs. If it has to leave something behind, such as a file another account can change, it ends with exit code `1` and Intune shows the uninstall as failed.
 
 The host record stays in PatchMon. Delete it from the host's page once the device has gone. If the same device will get the agent again later, delete the host **before** reassigning the app: otherwise PatchMon recognises the machine and refuses to enrol it a second time.
 

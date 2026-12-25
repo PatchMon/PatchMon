@@ -1,8 +1,8 @@
 // Not $env:TEMP: pasted into a SYSTEM shell or an RMM tool that is C:\Windows\Temp, where any
 // local user can create files. The install script also carries a one-time enrolment token.
-// $ok keeps the result because Remove-Item resets $?. Not exit: it closes the window this is pasted into.
+// $ok outlives Remove-Item, which resets $?. throw: Write-Error returns 0 with -File, exit closes the window this is pasted into.
 const inPrivateFolder = (action, steps) =>
-	`$ok = $false; $d = "$env:ProgramFiles\\PatchMon-setup-$([guid]::NewGuid())"; New-Item -ItemType Directory -Path $d -ErrorAction Stop | Out-Null; $global:LASTEXITCODE = 1; & "$env:SystemRoot\\System32\\icacls.exe" $d /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" | Out-Null; try { if ($LASTEXITCODE -ne 0) { throw "Could not restrict access to $d" }; ${steps} } finally { Remove-Item -LiteralPath $d -Recurse -Force }; if (-not $ok) { Write-Error "The PatchMon ${action} did not finish." }`;
+	`$ok = $false; $d = "$env:ProgramFiles\\PatchMon-setup-$([guid]::NewGuid())"; New-Item -ItemType Directory -Path $d -ErrorAction Stop | Out-Null; $global:LASTEXITCODE = 1; & "$env:SystemRoot\\System32\\icacls.exe" $d /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" | Out-Null; try { if ($LASTEXITCODE -ne 0) { throw "Could not restrict access to $d" }; ${steps} } finally { Remove-Item -LiteralPath $d -Recurse -Force }; if (-not $ok) { throw "The PatchMon ${action} did not finish." }`;
 
 const IGNORE_SSL =
 	"[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; [Net.ServicePointManager]::ServerCertificateValidationCallback = { $true }; ";
