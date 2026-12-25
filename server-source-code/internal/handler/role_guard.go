@@ -92,6 +92,17 @@ func canGrantRole(ctx context.Context, perms *store.PermissionsStore, callerRole
 	return ok
 }
 
+func canManageSuperusers(ctx context.Context, perms *store.PermissionsStore, role string) bool {
+	if role == "superadmin" {
+		return true
+	}
+	if perms == nil {
+		return false
+	}
+	p, err := perms.GetByRole(ctx, role)
+	return err == nil && p != nil && p.CanManageSuperusers
+}
+
 // ungrantableRoleChange returns the first role whose default-role or OIDC group mapping differs
 // between before and after and that callerRole may not grant, or "" if there is none.
 func ungrantableRoleChange(ctx context.Context, perms *store.PermissionsStore, callerRole string, before, after *models.Settings) string {

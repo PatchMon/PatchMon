@@ -219,7 +219,9 @@ func TestDefaultRoleAndOidcMappingGuards(t *testing.T) {
 		{"admin cannot disable local login", putOidc("admin", `{"oidc_disable_local_auth":true}`), http.StatusForbidden},
 		{"admin cannot toggle user auto-creation", putOidc("admin", `{"oidc_auto_create_users":true}`), http.StatusForbidden},
 		{"admin may toggle enforce https", putOidc("admin", `{"oidc_enforce_https":true}`), http.StatusOK},
-		{"admin may change scopes", putOidc("admin", `{"oidc_scopes":"openid email profile groups offline_access"}`), http.StatusOK},
+		{"admin cannot drop the groups scope", putOidc("admin", `{"oidc_scopes":"openid email profile"}`), http.StatusForbidden},
+		{"admin may resend the default scopes in any order", putOidc("admin", `{"oidc_scopes":" email openid  profile groups","oidc_button_text":"SSO"}`), http.StatusOK},
+		{"superadmin changes the scopes", putOidc("superadmin", `{"oidc_scopes":"openid email profile groups offline_access"}`), http.StatusOK},
 		{"admin may change presentation settings", putOidc("admin", `{"oidc_button_text":"Company SSO","oidc_issuer_url":"https://idp.example","oidc_client_id":"pm"}`), http.StatusOK},
 		{"full custom role with can_manage_superusers may repoint the issuer", putOidc("drg_full", `{"oidc_issuer_url":"https://idp2.example","oidc_host_manager_group":"ops"}`), http.StatusOK},
 		{"admin may resend the existing superadmin mapping", putOidc("admin", `{"oidc_superadmin_group":"supers","oidc_button_text":"SSO"}`), http.StatusOK},
@@ -346,6 +348,54 @@ func TestUserManagementRespectsRoleCoverage(t *testing.T) {
 	for _, c := range cases {
 		if c.got != c.want {
 			t.Errorf("%s: got %d, want %d", c.name, c.got, c.want)
+		}
+	}
+}
+
+func TestDiscordTrustSettingsRequireManageSuperusers(t *testing.T) {
+	d := pgtest.OpenEmpty(t)
+	perms := store.NewPermissionsStore(d)
+	settings := store.NewSettingsStore(d)
+	enc := testEncryption(t)
+	sh := (&SettingsHandler{settings: settings, enc: enc}).WithPermissions(perms)
+	dh := (&DiscordHandler{settings: settings, enc: enc}).WithPermissions(perms)
+	rec := httptest.NewRecorder()
+	NewPermissionsHandler(perms).UpdateRole(rec, roleCallerRequest(t, d, http.MethodPut, "disc_full", "superadmin", allPermsJSON))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("create disc_full: %d", rec.Code)
+	}
+	for route, h := range map[string]http.HandlerFunc{"discord settings": dh.UpdateSettings, "settings": sh.Update} {
+		put := func(role, body string) *httptest.ResponseRecorder {
+			req := httptest.NewRequest(http.MethodPut, "/", strings.NewReader(body))
+			rec := httptest.NewRecorder()
+			h(rec, req.WithContext(context.WithValue(req.Context(), middleware.UserRoleKey, role)))
+			return rec
+		}
+		const trusted = `{"discord_oauth_enabled":true,"discord_client_id":"cid","discord_client_secret":"s","discord_redirect_uri":"https://pm.example/cb"}`
+		if rec := put("superadmin", trusted); rec.Code != http.StatusOK {
+			t.Fatalf("%s: superadmin: %d %s", route, rec.Code, rec.Body)
+		}
+		before, err := settings.GetFirst(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, body := range []string{`{"discord_oauth_enabled":false}`, `{"discordOauthEnabled":false}`, `{"discord_client_id":"other"}`, `{"discordClientId":"other"}`,
+			`{"discord_client_secret":"other"}`, `{"discordClientSecret":"other"}`, `{"discord_client_secret":""}`, `{"discord_redirect_uri":"https://other.example/cb"}`, `{"discordRedirectUri":"https://other.example/cb"}`} {
+			if rec := put("admin", body); rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "requires the Manage Superusers permission") {
+				t.Errorf("%s: admin %s: %d %s", route, body, rec.Code, rec.Body)
+			}
+		}
+		if after, err := settings.GetFirst(context.Background()); err != nil || discordTrustChanged(before, after) {
+			t.Errorf("%s: a refused change was saved: %v", route, err)
+		}
+		if rec := put("admin", `{"discord_client_id":"cid","discord_redirect_uri":"https://pm.example/cb","discord_oauth_enabled":true,"discord_button_text":"Discord `+route+`"}`); rec.Code != http.StatusOK {
+			t.Errorf("%s: button text: %d %s", route, rec.Code, rec.Body)
+		}
+		if after, err := settings.GetFirst(context.Background()); err != nil || strVal(after.DiscordButtonText, "") != "Discord "+route {
+			t.Errorf("%s: button text not saved: %v", route, err)
+		}
+		if rec := put("disc_full", `{"discord_client_id":"cid2"}`); rec.Code != http.StatusOK {
+			t.Errorf("%s: role with can_manage_superusers: %d %s", route, rec.Code, rec.Body)
 		}
 	}
 }

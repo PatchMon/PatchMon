@@ -11,10 +11,12 @@ import {
 } from "lucide-react";
 import { useEffect, useState } from "react";
 import Toggle from "../../components/ui/Toggle";
+import { useToast } from "../../contexts/ToastContext";
 import { discordAPI } from "../../utils/api";
 
 const DiscordSettings = () => {
 	const queryClient = useQueryClient();
+	const toast = useToast();
 	const [showSecret, setShowSecret] = useState(false);
 	const [secretInput, setSecretInput] = useState("");
 	const [showSetupGuide, setShowSetupGuide] = useState(false);
@@ -51,6 +53,12 @@ const DiscordSettings = () => {
 			queryClient.invalidateQueries({ queryKey: ["discordSettings"] });
 			setSecretInput("");
 			setIsDirty(false);
+			toast.success("Discord settings saved");
+		},
+		onError: (err) => {
+			toast.error(
+				err.response?.data?.error || "Failed to save Discord settings",
+			);
 		},
 	});
 

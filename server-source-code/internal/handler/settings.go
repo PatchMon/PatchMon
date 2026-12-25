@@ -872,6 +872,9 @@ func (h *SettingsHandler) Update(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusForbidden, "You cannot set the default role to a role you are not allowed to grant: "+role)
 		return
 	}
+	if rejectRestrictedDiscordChange(w, r, h.permissions, &before, s) {
+		return
+	}
 
 	if err := h.settings.Update(r.Context(), s); err != nil {
 		Error(w, http.StatusInternalServerError, "Failed to update settings")

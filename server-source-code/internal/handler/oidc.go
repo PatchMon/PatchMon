@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -561,7 +562,10 @@ func (h *OidcHandler) finishOidcSignIn(r *http.Request, user *models.User, userI
 	return ""
 }
 
-const auditEventOidcRoleSyncRefused = "oidc_role_sync_refused"
+const (
+	auditEventOidcRoleSyncRefused = "oidc_role_sync_refused"
+	defaultOidcScopes             = "openid email profile groups"
+)
 
 func (h *OidcHandler) syncOidcRole(r *http.Request, user *models.User, userInfo *oidc.UserInfo, mapped string) (string, string) {
 	p := store.OidcLoginProfile{AvatarURL: strPtr(userInfo.Picture), FirstName: strPtr(userInfo.GivenName), LastName: strPtr(userInfo.FamilyName), VerifiedEmail: verifiedEmail(userInfo)}
@@ -839,7 +843,7 @@ func (h *OidcHandler) ImportFromEnv(w http.ResponseWriter, r *http.Request) {
 	s.OidcRedirectURI = strOrNil(strings.TrimSpace(h.cfg.OidcRedirectURI))
 	scopes := strings.TrimSpace(h.cfg.OidcScopes)
 	if scopes == "" {
-		scopes = "openid email profile groups"
+		scopes = defaultOidcScopes
 	}
 	s.OidcScopes = &scopes
 	s.OidcButtonText = strPtr(strings.TrimSpace(h.cfg.OidcButtonText))
@@ -909,6 +913,7 @@ func oidcTrustChanged(before, after *models.Settings) bool {
 		d(before.OidcClientID) != d(after.OidcClientID) ||
 		d(before.OidcClientSecret) != d(after.OidcClientSecret) ||
 		d(before.OidcRedirectURI) != d(after.OidcRedirectURI) ||
+		!slices.Equal(oidcScopes(before.OidcScopes), oidcScopes(after.OidcScopes)) ||
 		before.OidcTrustUnverifiedEmail != after.OidcTrustUnverifiedEmail ||
 		before.OidcSyncRoles != after.OidcSyncRoles ||
 		orUser(d(before.OidcDefaultRole)) != orUser(d(after.OidcDefaultRole)) ||
@@ -919,6 +924,15 @@ func oidcTrustChanged(before, after *models.Settings) bool {
 		d(before.OidcUserGroup) != d(after.OidcUserGroup)
 }
 
+func oidcScopes(p *string) []string {
+	scopes := strings.Fields(ptrOrDefault(p, ""))
+	if len(scopes) == 0 {
+		scopes = strings.Fields(defaultOidcScopes)
+	}
+	slices.Sort(scopes)
+	return slices.Compact(scopes)
+}
+
 func orUser(role string) string {
 	if role == "" {
 		return "user"
@@ -926,23 +940,12 @@ func orUser(role string) string {
 	return role
 }
 
-func (h *OidcHandler) canManageSuperusers(ctx context.Context, role string) bool {
-	if role == "superadmin" {
-		return true
-	}
-	if h.permissions == nil {
-		return false
-	}
-	p, err := h.permissions.GetByRole(ctx, role)
-	return err == nil && p != nil && p.CanManageSuperusers
-}
-
 // rejectRestrictedOidcChange writes a 403 and returns true when before -> after changes the
 // provider trust settings without can_manage_superusers, or a role mapping the caller may not grant.
 func (h *OidcHandler) rejectRestrictedOidcChange(w http.ResponseWriter, r *http.Request, before, after *models.Settings) bool {
 	callerRole, _ := r.Context().Value(middleware.UserRoleKey).(string)
-	if oidcTrustChanged(before, after) && !h.canManageSuperusers(r.Context(), callerRole) {
-		Error(w, http.StatusForbidden, "Enabling SSO, or changing the SSO provider, client credentials, redirect URI, local login, the password fallback during an SSO outage, user auto-creation, email trust or role mapping, requires the Manage Superusers permission")
+	if oidcTrustChanged(before, after) && !canManageSuperusers(r.Context(), h.permissions, callerRole) {
+		Error(w, http.StatusForbidden, "Enabling SSO, or changing the SSO provider, client credentials, redirect URI, scopes, local login, the password fallback during an SSO outage, user auto-creation, email trust or role mapping, requires the Manage Superusers permission")
 		return true
 	}
 	role := ungrantableRoleChange(r.Context(), h.permissions, callerRole, before, after)
@@ -1042,7 +1045,7 @@ func oidcSettingsResponse(s *models.Settings, secretSet *bool, configuredViaEnv 
 		"oidc_client_id":              nil,
 		"oidc_client_secret_set":      false,
 		"oidc_redirect_uri":           nil,
-		"oidc_scopes":                 "openid email profile groups",
+		"oidc_scopes":                 defaultOidcScopes,
 		"oidc_auto_create_users":      false,
 		"oidc_default_role":           "user",
 		"oidc_disable_local_auth":     false,
@@ -1063,7 +1066,7 @@ func oidcSettingsResponse(s *models.Settings, secretSet *bool, configuredViaEnv 
 		res["oidc_issuer_url"] = s.OidcIssuerURL
 		res["oidc_client_id"] = s.OidcClientID
 		res["oidc_redirect_uri"] = s.OidcRedirectURI
-		res["oidc_scopes"] = ptrOrDefault(s.OidcScopes, "openid email profile groups")
+		res["oidc_scopes"] = ptrOrDefault(s.OidcScopes, defaultOidcScopes)
 		res["oidc_auto_create_users"] = s.OidcAutoCreateUsers
 		res["oidc_default_role"] = ptrOrDefault(s.OidcDefaultRole, "user")
 		res["oidc_disable_local_auth"] = s.OidcDisableLocalAuth
@@ -1131,7 +1134,7 @@ func applyOidcSettingsUpdate(s *models.Settings, req map[string]interface{}, enc
 	if v, ok := getReqString(req, "oidc_scopes", "oidcScopes"); ok {
 		t := v
 		if t == "" {
-			t = "openid email profile groups"
+			t = defaultOidcScopes
 		}
 		s.OidcScopes = &t
 	}

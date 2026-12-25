@@ -59,7 +59,7 @@ You need:
 |------|-------|
 | A running PatchMon instance | Reachable at a fixed URL, e.g. `https://patchmon.example.com` |
 | HTTPS on the PatchMon URL | Discord requires `https://` redirect URIs in production |
-| A PatchMon admin account with `can_manage_settings` | To reach the Discord Auth settings page |
+| A PatchMon account with `can_manage_settings` and `can_manage_superusers`, for example a superadmin | The first opens the Discord Auth settings page; the second is needed to turn Discord sign-in on or off and to set the client ID, client secret and redirect URI |
 | A Discord account | To access the Discord Developer Portal |
 
 ### Step 1: Find your callback URL

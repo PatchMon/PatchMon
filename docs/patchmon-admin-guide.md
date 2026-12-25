@@ -198,7 +198,7 @@ Some items only appear depending on your deployment. For example, **Server URL**
 | Users | `/settings/users` | Create, edit, and disable accounts | `can_view_users` / `can_manage_users` |
 | Roles | `/settings/roles` | Create and edit custom RBAC roles | `can_manage_settings` |
 | My Profile | `/settings/profile` | Your own name, email, password, MFA, trusted devices | Any authenticated user |
-| Discord Auth | `/settings/discord-auth` | Configure Discord OAuth sign-in | `can_manage_settings` |
+| Discord Auth | `/settings/discord-auth` | Configure Discord OAuth sign-in | `can_manage_settings`, and `can_manage_superusers` for everything but the button text |
 | OIDC / SSO | `/settings/oidc-auth` | Configure OpenID Connect single sign-on; on PatchMon Cloud, also the **Continue with your PatchMon account** switch | `can_manage_settings` |
 | Host Groups | `/settings/host-groups` | Organise hosts into groups for policy and visibility | `can_manage_hosts` |
 | Agent Updates | `/settings/agent-config` | Global auto-update behaviour, update interval | `can_manage_settings` |
@@ -269,6 +269,8 @@ Password policy rules are live: you cannot save a password that fails the server
 **Path:** `/settings/discord-auth`
 
 Configure a Discord application as a sign-in provider. Each user can link their Discord identity from their profile page; once linked, they can sign in via the Discord button on the login page instead of typing a password. A user who has two-factor authentication on is asked for their code after Discord, unless they chose to remember the device.
+
+Turning Discord sign-in on or off, and changing the client ID, client secret or redirect URI, needs `can_manage_superusers` as well as `can_manage_settings`, because these settings decide who Discord can sign in. The button text needs only `can_manage_settings`. A refused change shows the reason and saves nothing.
 
 To link Discord, a user opens **My Profile**, then **Connected Accounts**, and clicks **Link** next to Discord. PatchMon asks for the code from their authenticator app if two-factor authentication is on, or otherwise for their current password, and then sends them to Discord. An account with neither goes straight to Discord. A user who signs in with SSO but also has a PatchMon password is asked for that password when two-factor authentication is off; if they do not know it, an administrator can [reset it](#resetting-a-users-password), which signs them out, and they then sign in with SSO again and use the new password to link Discord. The user must have signed in during the last 15 minutes; if not, PatchMon asks them to sign in again first and brings them back to the page.
 
@@ -5849,8 +5851,8 @@ Organisation-wide control.
 |----------------|-------|--------------------------|
 | `can_view_users` | View Users | See the user list and account details |
 | `can_manage_users` | Manage Users | Create, edit and delete user accounts |
-| `can_manage_superusers` | Manage Superusers | Manage `superadmin` accounts and elevated privileges, and turn OIDC / SSO on or off or change its provider, client credentials, redirect URI, local login, the password fallback during an SSO outage, user auto-creation, email trust, role sync and role mapping |
-| `can_manage_settings` | Manage Settings | System configuration, OIDC / SSO (the provider and role mapping also need `can_manage_superusers`), AI, alert config, enrollment tokens |
+| `can_manage_superusers` | Manage Superusers | Manage `superadmin` accounts and elevated privileges, and turn OIDC / SSO on or off or change its provider, client credentials, redirect URI, scopes, local login, the password fallback during an SSO outage, user auto-creation, email trust, role sync and role mapping. Also turn Discord sign-in on or off or change its client ID, client secret or redirect URI |
+| `can_manage_settings` | Manage Settings | System configuration, OIDC / SSO and Discord sign-in (the provider, scopes, role mapping and Discord application also need `can_manage_superusers`), AI, alert config, enrollment tokens |
 | `can_manage_notifications` | Manage Notifications | Configure notification destinations and routing rules |
 | `can_manage_license` | Manage licence | Activate, upload, refresh and remove the licence. Granted to `superadmin` and `admin` by default. See [Licence](#licence) |
 | `can_manage_billing` | Manage billing | Open **Settings > Billing**. On PatchMon Cloud, also see the billing summary and payment details. Granted to `superadmin` and `admin` by default. You can give it to another role only if you hold it yourself. See [Billing](#billing) |
@@ -5982,7 +5984,7 @@ Steps 1, 2 and 4 sign the user out everywhere.
 
 > You cannot reset the password of an inactive user. Reactivate them first.
 
-**Reactivating a user whose only sign-in is Discord.** Until you reset the password, the linked Discord account can sign in. If you suspect a compromise, turn off Discord sign-in in **Settings > Discord Auth** first (**Enable Discord OAuth**), and turn it back on when you have finished. This affects everybody who signs in with Discord: nobody can use it until you turn it back on, so make sure you have another way to sign in yourself.
+**Reactivating a user whose only sign-in is Discord.** Until you reset the password, the linked Discord account can sign in. If you suspect a compromise, turn off Discord sign-in in **Settings > Discord Auth** first (**Enable Discord OAuth**, which needs `can_manage_superusers`), and turn it back on when you have finished. This affects everybody who signs in with Discord: nobody can use it until you turn it back on, so make sure you have another way to sign in yourself.
 
 #### Deactivating a User
 

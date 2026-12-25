@@ -31,6 +31,7 @@ type DiscordHandler struct {
 	auth           *AuthHandler
 	enc            *util.Encryption
 	log            *slog.Logger
+	permissions    *store.PermissionsStore
 }
 
 // NewDiscordHandler creates a new Discord handler.
@@ -56,6 +57,12 @@ func NewDiscordHandler(
 		enc:            enc,
 		log:            log,
 	}
+}
+
+// WithPermissions wires the role store that decides who may change how Discord sign-in is trusted.
+func (h *DiscordHandler) WithPermissions(p *store.PermissionsStore) *DiscordHandler {
+	h.permissions = p
+	return h
 }
 
 // loadDiscordConfig loads Discord OAuth config from settings (decrypts secret).
@@ -531,8 +538,12 @@ func (h *DiscordHandler) UpdateSettings(w http.ResponseWriter, r *http.Request) 
 		Error(w, http.StatusBadRequest, "Invalid request body")
 		return
 	}
+	before := *s
 	if err := applyDiscordSettingsUpdate(s, req, h.enc); err != nil {
 		Error(w, http.StatusInternalServerError, secretEncryptionFailedMsg)
+		return
+	}
+	if rejectRestrictedDiscordChange(w, r, h.permissions, &before, s) {
 		return
 	}
 	if err := h.settings.Update(r.Context(), s); err != nil {
@@ -552,6 +563,24 @@ func (h *DiscordHandler) UpdateSettings(w http.ResponseWriter, r *http.Request) 
 		"discord_redirect_uri":      s.DiscordRedirectURI,
 		"discord_button_text":       ptrOrDefault(s.DiscordButtonText, "Login with Discord"),
 	})
+}
+
+// discordTrustChanged reports whether before -> after changes which Discord application PatchMon trusts to say who somebody is.
+func discordTrustChanged(before, after *models.Settings) bool {
+	d := func(p *string) string { return ptrOrDefault(p, "") }
+	return before.DiscordOAuthEnabled != after.DiscordOAuthEnabled ||
+		d(before.DiscordClientID) != d(after.DiscordClientID) ||
+		d(before.DiscordClientSecret) != d(after.DiscordClientSecret) ||
+		d(before.DiscordRedirectURI) != d(after.DiscordRedirectURI)
+}
+
+func rejectRestrictedDiscordChange(w http.ResponseWriter, r *http.Request, perms *store.PermissionsStore, before, after *models.Settings) bool {
+	callerRole, _ := r.Context().Value(middleware.UserRoleKey).(string)
+	if !discordTrustChanged(before, after) || canManageSuperusers(r.Context(), perms, callerRole) {
+		return false
+	}
+	Error(w, http.StatusForbidden, "Turning Discord sign-in on or off, or changing its client ID, client secret or redirect URI, requires the Manage Superusers permission")
+	return true
 }
 
 func ptrOrDefault(p *string, def string) string {
