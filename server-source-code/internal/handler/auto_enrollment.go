@@ -275,7 +275,7 @@ func parseTokenExpiry(s string) (pgtype.Timestamp, error) {
 	if err != nil {
 		t, err = time.Parse("2006-01-02T15:04", s)
 	}
-	if err != nil {
+	if year := t.UTC().Year(); err != nil || year < 1 || year > 9999 {
 		return pgtype.Timestamp{}, errors.New("expires_at must be a date and time such as 2026-12-31T23:59:00Z")
 	}
 	return pgtime.From(t), nil
@@ -284,12 +284,6 @@ func parseTokenExpiry(s string) (pgtype.Timestamp, error) {
 // Update handles PATCH /auto-enrollment/tokens/{tokenId}
 func (h *AutoEnrollmentHandler) Update(w http.ResponseWriter, r *http.Request) {
 	tokenID := chi.URLParam(r, "tokenId")
-
-	existing, err := h.tokens.GetRaw(r.Context(), tokenID)
-	if err != nil {
-		Error(w, http.StatusNotFound, "Token not found")
-		return
-	}
 
 	var req struct {
 		TokenName          *string         `json:"token_name"`
@@ -304,92 +298,72 @@ func (h *AutoEnrollmentHandler) Update(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusBadRequest, "Invalid request body")
 		return
 	}
-
-	// Start with existing values
-	tokenName := existing.TokenName
-	isActive := existing.IsActive
-	maxHostsPerDay := existing.MaxHostsPerDay
-	allowedIPRanges := existing.AllowedIpRanges
-	expiresAt := existing.ExpiresAt
-	hostGroupID := existing.DefaultHostGroupID
-	scopes := existing.Scopes
-
-	if req.TokenName != nil {
-		if *req.TokenName == "" || len(*req.TokenName) > 255 {
-			Error(w, http.StatusBadRequest, "Token name must be between 1 and 255 characters")
-			return
-		}
-		tokenName = *req.TokenName
+	if req.TokenName != nil && (*req.TokenName == "" || len(*req.TokenName) > 255) {
+		Error(w, http.StatusBadRequest, "Token name must be between 1 and 255 characters")
+		return
 	}
-	if req.IsActive != nil {
-		isActive = *req.IsActive
+	if req.MaxHostsPerDay != nil && (*req.MaxHostsPerDay < 1 || *req.MaxHostsPerDay > 1000) {
+		Error(w, http.StatusBadRequest, "Max hosts per day must be between 1 and 1000")
+		return
 	}
-	if req.MaxHostsPerDay != nil {
-		if *req.MaxHostsPerDay < 1 || *req.MaxHostsPerDay > 1000 {
-			Error(w, http.StatusBadRequest, "Max hosts per day must be between 1 and 1000")
-			return
-		}
-		maxHostsPerDay = *req.MaxHostsPerDay
-	}
-	if req.AllowedIPRanges != nil {
-		allowedIPRanges = *req.AllowedIPRanges
-	}
+	var expiresAt pgtype.Timestamp
 	if req.ExpiresAt != nil {
+		var err error
 		if expiresAt, err = parseTokenExpiry(*req.ExpiresAt); err != nil {
 			Error(w, http.StatusBadRequest, err.Error())
 			return
 		}
 	}
-	if req.DefaultHostGroupID != nil {
-		if *req.DefaultHostGroupID == "" {
-			hostGroupID = nil
-		} else {
-			if _, err := h.hostGroups.GetByID(r.Context(), *req.DefaultHostGroupID); err != nil {
-				Error(w, http.StatusBadRequest, "Host group not found")
-				return
-			}
-			if h.groupRefused(w, r, *req.DefaultHostGroupID) {
-				return
-			}
-			hostGroupID = req.DefaultHostGroupID
-		}
-	}
-
-	// Handle scopes - only for API integration tokens
-	if len(req.Scopes) > 0 && string(req.Scopes) != "null" {
-		var metaMap map[string]interface{}
-		_ = json.Unmarshal(existing.Metadata, &metaMap)
-		integrationType, _ := metaMap["integration_type"].(string)
-
-		if integrationType != "api" {
-			Error(w, http.StatusBadRequest, "Scopes can only be updated for API integration tokens")
+	if req.DefaultHostGroupID != nil && *req.DefaultHostGroupID != "" {
+		if _, err := h.hostGroups.GetByID(r.Context(), *req.DefaultHostGroupID); err != nil {
+			Error(w, http.StatusBadRequest, "Host group not found")
 			return
 		}
-		if err := validateScopes(req.Scopes); err != nil {
-			Error(w, http.StatusBadRequest, err.Error())
+		if h.groupRefused(w, r, *req.DefaultHostGroupID) {
 			return
 		}
-		scopes = req.Scopes
 	}
+	newScopes := len(req.Scopes) > 0 && string(req.Scopes) != "null"
 
-	if allowedIPRanges == nil {
-		allowedIPRanges = []string{}
-	}
-
-	now := pgtime.Now()
-	err = h.tokens.Update(r.Context(), db.UpdateAutoEnrollmentTokenParams{
-		TokenName:          tokenName,
-		IsActive:           isActive,
-		MaxHostsPerDay:     maxHostsPerDay,
-		AllowedIpRanges:    allowedIPRanges,
-		ExpiresAt:          expiresAt,
-		DefaultHostGroupID: hostGroupID,
-		Scopes:             scopes,
-		UpdatedAt:          now,
-		ID:                 tokenID,
+	err := h.tokens.Edit(r.Context(), tokenID, func(t *db.AutoEnrollmentToken) error {
+		if newScopes {
+			if store.TokenIntegrationType(t.Metadata) != store.IntegrationTypeAPI {
+				return invalidSetting{&scopeError{"Scopes can only be updated for API integration tokens"}}
+			}
+			if err := validateScopes(req.Scopes); err != nil {
+				return invalidSetting{err}
+			}
+			t.Scopes = req.Scopes
+		}
+		if req.TokenName != nil {
+			t.TokenName = *req.TokenName
+		}
+		if req.IsActive != nil {
+			t.IsActive = *req.IsActive
+		}
+		if req.MaxHostsPerDay != nil {
+			t.MaxHostsPerDay = *req.MaxHostsPerDay
+		}
+		if req.AllowedIPRanges != nil {
+			t.AllowedIpRanges = *req.AllowedIPRanges
+		}
+		if t.AllowedIpRanges == nil {
+			t.AllowedIpRanges = []string{}
+		}
+		if req.ExpiresAt != nil {
+			t.ExpiresAt = expiresAt
+		}
+		if req.DefaultHostGroupID != nil {
+			t.DefaultHostGroupID = strOrNil(*req.DefaultHostGroupID)
+		}
+		return nil
 	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		Error(w, http.StatusNotFound, "Token not found")
+		return
+	}
 	if err != nil {
-		Error(w, http.StatusInternalServerError, "Failed to update token")
+		writeSettingsEditError(w, err, "Failed to update token")
 		return
 	}
 

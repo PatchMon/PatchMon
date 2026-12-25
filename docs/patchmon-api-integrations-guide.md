@@ -413,12 +413,12 @@ The YAML looks like this:
 
 ```yaml
 - PatchMon:
-    href: https://patchmon.example.com
+    href: "https://patchmon.example.com"
     description: PatchMon Statistics
-    icon: https://patchmon.example.com/assets/favicon.svg
+    icon: "https://patchmon.example.com/assets/logo_square_default.svg"
     widget:
       type: customapi
-      url: https://patchmon.example.com/api/v1/gethomepage/stats
+      url: "https://patchmon.example.com/api/v1/gethomepage/stats"
       headers:
         Authorization: Basic <base64_encoded_credentials>
       mappings:

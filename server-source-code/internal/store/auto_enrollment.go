@@ -7,6 +7,7 @@ import (
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtime"
 )
 
 type AutoEnrollmentStore struct {
@@ -53,9 +54,37 @@ func (s *AutoEnrollmentStore) Create(ctx context.Context, arg db.CreateAutoEnrol
 	return d.Queries.CreateAutoEnrollmentToken(ctx, arg)
 }
 
-func (s *AutoEnrollmentStore) Update(ctx context.Context, arg db.UpdateAutoEnrollmentTokenParams) error {
+// Edit applies change to the locked token and saves it, unless change returns an error. change must not use another connection:
+// that could exhaust the pool while others wait for the row.
+func (s *AutoEnrollmentStore) Edit(ctx context.Context, id string, change func(t *db.AutoEnrollmentToken) error) error {
 	d := s.db.DB(ctx)
-	return d.Queries.UpdateAutoEnrollmentToken(ctx, arg)
+	tx, err := d.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	q := d.Queries.WithTx(tx)
+	t, err := q.GetAutoEnrollmentTokenForUpdate(ctx, id)
+	if err != nil {
+		return err
+	}
+	if err := change(&t); err != nil {
+		return err
+	}
+	if err := q.UpdateAutoEnrollmentToken(ctx, db.UpdateAutoEnrollmentTokenParams{
+		TokenName:          t.TokenName,
+		IsActive:           t.IsActive,
+		MaxHostsPerDay:     t.MaxHostsPerDay,
+		AllowedIpRanges:    t.AllowedIpRanges,
+		ExpiresAt:          t.ExpiresAt,
+		DefaultHostGroupID: t.DefaultHostGroupID,
+		Scopes:             t.Scopes,
+		UpdatedAt:          pgtime.Now(),
+		ID:                 id,
+	}); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 func (s *AutoEnrollmentStore) Delete(ctx context.Context, id string) error {
