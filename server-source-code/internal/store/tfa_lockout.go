@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	"strconv"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -24,6 +23,15 @@ if redis.call('PTTL', KEYS[1]) < 0 then
 	redis.call('PEXPIRE', KEYS[1], ARGV[2])
 end
 return n
+`)
+
+var lockAtLimitScript = redis.NewScript(`
+if tonumber(redis.call('GET', KEYS[1]) or '0') < tonumber(ARGV[1]) then
+	return 0
+end
+redis.call('SET', KEYS[2], ARGV[3], 'PX', ARGV[2])
+redis.call('DEL', KEYS[1])
+return 1
 `)
 
 var releaseAttemptScript = redis.NewScript(`
@@ -99,19 +107,15 @@ func (s *TfaLockoutStore) Reserve(ctx context.Context, userID string) (attempt i
 }
 
 // Fail reports whether the reserved attempt was the last one allowed, and locks the user out when it was.
+// It does not when a sign-in has cleared the count since, as when a right code is sent twice.
 func (s *TfaLockoutStore) Fail(ctx context.Context, userID string, attempt int) (locked bool) {
 	maxAttempts, lockoutDuration := s.limits(ctx)
 	rdb := s.rdb.RDB(ctx)
 	if rdb == nil || attempt < maxAttempts {
 		return false
 	}
-	keys := s.keys(ctx, userID)
-	_, _ = rdb.TxPipelined(ctx, func(p redis.Pipeliner) error {
-		p.Set(ctx, keys[1], strconv.FormatInt(time.Now().UnixMilli(), 10), lockoutDuration)
-		p.Del(ctx, keys[0])
-		return nil
-	})
-	return true
+	n, err := lockAtLimitScript.Run(ctx, rdb, s.keys(ctx, userID), maxAttempts, lockoutDuration.Milliseconds(), time.Now().UnixMilli()).Int()
+	return err == nil && n == 1
 }
 
 // Release gives a reserved attempt back when its code could not be checked.
@@ -132,14 +136,4 @@ func (s *TfaLockoutStore) ClearLockout(ctx context.Context, userID string) {
 		return
 	}
 	_ = rdb.Del(ctx, hostctx.TenantKey(ctx, TfaFailedPrefix+userID), hostctx.TenantKey(ctx, TfaLockoutPrefix+userID)).Err()
-}
-
-// ClearFailedAttempts removes failed attempt counter (call on success).
-func (s *TfaLockoutStore) ClearFailedAttempts(ctx context.Context, userID string) {
-	rdb := s.rdb.RDB(ctx)
-	if rdb == nil {
-		return
-	}
-	key := hostctx.TenantKey(ctx, TfaFailedPrefix+userID)
-	_ = rdb.Del(ctx, key).Err()
 }

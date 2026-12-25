@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -18,6 +19,7 @@ import (
 	"github.com/redis/go-redis/v9"
 
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtest"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/util"
@@ -127,21 +129,36 @@ func TestTfaAttemptsAreReservedBeforeTheCheck(t *testing.T) {
 			}
 		}
 	})
-	t.Run("a closed connection does not give the attempt back", func(t *testing.T) {
-		for n := range 5 {
-			gone, cancel := context.WithCancel(ctx)
-			attempt, allowed := lockout.Reserve(gone, u.ID)
-			cancel()
-			if attempt != n+1 || !allowed {
-				t.Fatalf("attempt %d %v", attempt, allowed)
+	t.Run("a cancelled request uses up its attempt", func(t *testing.T) {
+		for name, code := range map[string]string{"wrong code": "000000", "right code": u.backupCodes[0]} {
+			mr.FlushAll()
+			for range 20 {
+				gone, cancel := context.WithCancel(ctx)
+				cancel()
+				if got, _ := check(gone, code); got.ok {
+					t.Fatalf("%s: accepted", name)
+				}
+			}
+			if got, err := check(ctx, u.backupCodes[0]); err != nil || !got.refused {
+				t.Errorf("%s: %+v %v", name, got, err)
+			}
+			mr.FastForward(30 * time.Minute)
+			if got, err := check(ctx, "000000"); err != nil || got.refused || got.attempts != 1 {
+				t.Errorf("%s, after the lockout time: %+v %v", name, got, err)
 			}
 		}
-		if got, err := check(ctx, u.backupCodes[0]); err != nil || !got.refused {
-			t.Errorf("%+v %v", got, err)
+	})
+	t.Run("a request cancelled during the check is not given back", func(t *testing.T) {
+		mr.FlushAll()
+		for n := range 5 {
+			gone, cancel := context.WithCancel(ctx)
+			broken := store.NewUsersStore(cancelling{pgtest.Failing(errors.New("down")), cancel})
+			if got, err := checkTfaCode(gone, broken, nil, lockout, x.reload(ctx, u.ID), u.backupCodes[2]); err == nil || got.refused {
+				t.Fatalf("attempt %d: %+v %v", n+1, got, err)
+			}
 		}
-		mr.FastForward(30 * time.Minute)
-		if got, err := check(ctx, u.backupCodes[0]); err != nil || !got.ok {
-			t.Errorf("after the lockout time: %+v %v", got, err)
+		if got, err := check(ctx, "000000"); err != nil || !got.refused {
+			t.Errorf("a sixth code is checked: %+v %v", got, err)
 		}
 	})
 	t.Run("without Redis codes are still checked", func(t *testing.T) {
@@ -155,6 +172,85 @@ func TestTfaAttemptsAreReservedBeforeTheCheck(t *testing.T) {
 			t.Errorf("right code: %+v %v", got, err)
 		}
 	})
+}
+
+// cancelling ends the request when the check reaches the database.
+type cancelling struct {
+	database.DBProvider
+	cancel context.CancelFunc
+}
+
+func (c cancelling) DB(ctx context.Context) *database.DB {
+	c.cancel()
+	return c.DBProvider.DB(ctx)
+}
+
+func TestASecondSubmitOfTheRightCodeDoesNotLockOut(t *testing.T) {
+	ctx := context.Background()
+	d := pgtest.Open(t)
+	x := newTfaResetHarness(t, d, d)
+	mr := miniredis.RunT(t)
+	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() { _ = rdb.Close() })
+	resolver := &hostctx.RedisResolver{Default: rdb}
+	lockout, replay := store.NewTfaLockoutStore(resolver, nil, 5, 30), store.NewTfaReplayStore(resolver)
+	u := x.mkUser(ctx, "user", true)
+	fourAndFive := func() {
+		t.Helper()
+		mr.FlushAll()
+		for n := 1; n <= 5; n++ {
+			if got, ok := lockout.Reserve(ctx, u.ID); got != n || !ok {
+				t.Fatalf("attempt %d %v, want %d", got, ok, n)
+			}
+		}
+	}
+	free := func(what string) {
+		t.Helper()
+		if locked, _ := lockout.IsTFALocked(ctx, u.ID); locked {
+			t.Errorf("%s: locked out", what)
+		}
+		if n, ok := lockout.Reserve(ctx, u.ID); n != 1 || !ok {
+			t.Errorf("%s: the next attempt is %d %v", what, n, ok)
+		}
+	}
+
+	fourAndFive()
+	lockout.ClearLockout(ctx, u.ID)
+	if lockout.Fail(ctx, u.ID, 5) {
+		t.Error("the refused copy locks after the sign-in")
+	}
+	free("sign-in first")
+
+	fourAndFive()
+	if !lockout.Fail(ctx, u.ID, 5) {
+		t.Error("the last attempt does not lock")
+	}
+	lockout.ClearLockout(ctx, u.ID)
+	free("refused copy first")
+
+	for range 30 {
+		mr.FlushAll()
+		for range 3 {
+			if got, err := checkTfaCode(ctx, x.users, replay, lockout, u.User, "000000"); err != nil || got.ok {
+				t.Fatalf("%+v %v", got, err)
+			}
+		}
+		fresh, code := x.reload(ctx, u.ID), currentCode(t, u.secret)
+		var in atomic.Int32
+		parallel(2, func() {
+			if got, err := checkTfaCode(ctx, x.users, replay, lockout, fresh, code); err != nil {
+				t.Error(err)
+			} else if got.ok {
+				in.Add(1)
+			}
+		})
+		if in.Load() != 1 {
+			t.Fatalf("%d sign-ins, want 1", in.Load())
+		}
+		if locked, _ := lockout.IsTFALocked(ctx, u.ID); locked {
+			t.Fatal("a right code sent twice locks the user out")
+		}
+	}
 }
 
 func TestEveryTwoFactorCodeGoesThroughTheLimit(t *testing.T) {
