@@ -392,13 +392,16 @@ cmd/patchmon-agent/
     sysproc_freebsd.go          FreeBSD process attributes
     sysproc_darwin.go           macOS process attributes
     sysproc_windows.go          Windows process attributes
+ee/
+  macos/                        macOS: softwareupdate, sw_vers, plist, managed preferences, reboot detection
+  homebrew/                     Runs brew as the Homebrew prefix owner with a clean environment
+  mscp/                         NIST mSCP compliance scanner for macOS
+  vulninv/                      Software inventory for the vulnerability scan
 internal/
   config/                       Configuration and credentials management (OS-aware paths)
   client/                       HTTP client for PatchMon API
   packages/                     Package managers (apt, dnf, pacman, apk, freebsd, windows, macos/Homebrew)
   repositories/                 Repository detection (apt, dnf, pacman, apk, freebsd, windows, Homebrew taps)
-  macos/                        macOS: softwareupdate, sw_vers, plist, managed preferences, reboot detection
-  homebrew/                     Runs brew as the Homebrew prefix owner with a clean environment
   system/                       OS detection, system info, reboot status
   hardware/                     CPU, RAM, disk info
   network/                      Network interfaces, DNS, gateway
@@ -406,7 +409,7 @@ internal/
   logutil/                      Log sanitisation utilities
   integrations/
     docker/                     Docker container/image/volume/network monitoring
-    compliance/                 OpenSCAP, Docker Bench, oscap-docker
+    compliance/                 OpenSCAP, Docker Bench, oscap-docker, the embedded NIST mSCP content
   constants/                    Shared constants
   utils/                        Timezone, offset calculation, utilities
   pkgversion/                   Agent version constant

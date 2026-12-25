@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"time"
 
+	"patchmon-agent/ee/mscp"
 	"patchmon-agent/internal/client"
-	"patchmon-agent/internal/integrations/compliance/mscp"
 	"patchmon-agent/pkg/models"
 )
 

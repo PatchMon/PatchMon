@@ -3,7 +3,7 @@ package repositories
 import (
 	"testing"
 
-	"patchmon-agent/internal/homebrew"
+	"patchmon-agent/ee/homebrew"
 )
 
 func TestMacRepositories(t *testing.T) {

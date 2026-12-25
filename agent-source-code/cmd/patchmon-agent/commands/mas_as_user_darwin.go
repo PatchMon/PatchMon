@@ -3,7 +3,7 @@
 package commands
 
 import (
-	"patchmon-agent/internal/macos"
+	"patchmon-agent/ee/macos"
 
 	"github.com/spf13/cobra"
 )

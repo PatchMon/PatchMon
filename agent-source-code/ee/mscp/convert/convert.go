@@ -11,7 +11,7 @@ import (
 	"strconv"
 	"strings"
 
-	"patchmon-agent/internal/integrations/compliance/mscp"
+	"patchmon-agent/ee/mscp"
 
 	"go.yaml.in/yaml/v3"
 )

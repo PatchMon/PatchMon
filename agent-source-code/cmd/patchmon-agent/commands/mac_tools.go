@@ -8,8 +8,8 @@ import (
 	"strconv"
 	"time"
 
+	"patchmon-agent/ee/macos"
 	"patchmon-agent/internal/logutil"
-	"patchmon-agent/internal/macos"
 
 	"github.com/spf13/cobra"
 )

@@ -835,8 +835,8 @@ cmp -s "$macos_src/mas/mas-patchmon.patch" "$work/pkg/x/${agent_pkg}/Payload/mas
   || die "mas-patchmon.patch in ${pkg_name} is not agent-source-code/packaging/macos/mas/mas-patchmon.patch at ${want_sha}"
 [[ "$mas_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] && [[ "$mas_commit" =~ ^[0-9a-f]{40}$ ]] && [[ "$mas_license_sha" =~ ^[0-9a-f]{64}$ ]] \
   || die "mas.pin at ${want_sha} must hold version=X.Y.Z, commit=<40 hex> and license_sha256=<64 hex>"
-[ "$(sed -n 's/^const PatchMonTeamID = "\([A-Z0-9]\{10\}\)"$/\1/p' "$src/agent-source-code/internal/macos/mas.go")" = "$apple_team" ] \
-  || die "PatchMonTeamID in internal/macos/mas.go at ${want_sha} is not ${apple_team}, so the agents would refuse the bundled mas"
+[ "$(sed -n 's/^const PatchMonTeamID = "\([A-Z0-9]\{10\}\)"$/\1/p' "$src/agent-source-code/ee/macos/mas.go")" = "$apple_team" ] \
+  || die "PatchMonTeamID in ee/macos/mas.go at ${want_sha} is not ${apple_team}, so the agents would refuse the bundled mas"
 mas_bin="$work/pkg/x/${agent_pkg}/Payload/mas"
 [ "$(sha256_of "$work/pkg/x/${agent_pkg}/Payload/mas-LICENSE")" = "$mas_license_sha" ] || die "mas-LICENSE in ${pkg_name} is not the licence pinned in mas.pin"
 [ "$(/usr/bin/lipo -archs "$mas_bin" 2> /dev/null | tr ' ' '\n' | awk 'NF' | LC_ALL=C sort | tr '\n' ' ')" = "arm64 x86_64 " ] \

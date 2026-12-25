@@ -5,10 +5,10 @@ import (
 	"os"
 	"path/filepath"
 
+	"patchmon-agent/ee/macos"
 	"patchmon-agent/internal/config"
 	"patchmon-agent/internal/constants"
 	"patchmon-agent/internal/integrations/compliance"
-	"patchmon-agent/internal/macos"
 	"patchmon-agent/internal/pkgversion"
 	"patchmon-agent/internal/system"
 	"patchmon-agent/internal/utils"

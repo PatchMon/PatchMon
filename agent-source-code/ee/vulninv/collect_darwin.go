@@ -13,8 +13,8 @@ import (
 	"syscall"
 	"time"
 
-	"patchmon-agent/internal/homebrew"
-	"patchmon-agent/internal/macos"
+	"patchmon-agent/ee/homebrew"
+	"patchmon-agent/ee/macos"
 	"patchmon-agent/internal/packages"
 )
 

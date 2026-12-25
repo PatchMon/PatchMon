@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"patchmon-agent/internal/macos"
+	"patchmon-agent/ee/macos"
 	"patchmon-agent/internal/packages"
 	"patchmon-agent/pkg/models"
 )

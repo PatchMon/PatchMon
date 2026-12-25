@@ -15,8 +15,8 @@ import (
 	"testing"
 	"time"
 
-	"patchmon-agent/internal/integrations/compliance/mscp"
-	"patchmon-agent/internal/macos"
+	"patchmon-agent/ee/macos"
+	"patchmon-agent/ee/mscp"
 	"patchmon-agent/pkg/models"
 )
 

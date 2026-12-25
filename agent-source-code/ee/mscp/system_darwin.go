@@ -5,7 +5,6 @@ package mscp
 import (
 	"bytes"
 	"context"
-	"embed"
 	"errors"
 	"fmt"
 	"os/exec"
@@ -15,14 +14,14 @@ import (
 	"syscall"
 	"time"
 
-	"patchmon-agent/internal/macos"
+	"patchmon-agent/ee/macos"
+	content "patchmon-agent/internal/integrations/compliance/mscp"
 	"patchmon-agent/internal/procgroup"
 
 	"github.com/sirupsen/logrus"
 )
 
-//go:embed data/*.json
-var bundles embed.FS
+var bundles = content.Content
 
 const maxCheckOutput = 1 << 20
 

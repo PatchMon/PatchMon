@@ -15,10 +15,10 @@ import (
 	"sync/atomic"
 	"time"
 
+	"patchmon-agent/ee/vulninv"
 	"patchmon-agent/internal/client"
 	"patchmon-agent/internal/pkgversion"
 	"patchmon-agent/internal/privileged"
-	"patchmon-agent/internal/vulninv"
 
 	"github.com/spf13/cobra"
 )

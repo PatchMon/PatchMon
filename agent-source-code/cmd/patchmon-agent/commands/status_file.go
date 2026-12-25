@@ -11,11 +11,11 @@ import (
 	"sync"
 	"time"
 
+	"patchmon-agent/ee/macos"
+	"patchmon-agent/ee/mscp"
 	"patchmon-agent/internal/config"
-	"patchmon-agent/internal/integrations/compliance/mscp"
 	"patchmon-agent/internal/integrations/docker"
 	"patchmon-agent/internal/logutil"
-	"patchmon-agent/internal/macos"
 	"patchmon-agent/internal/packages"
 	"patchmon-agent/internal/pkgversion"
 	"patchmon-agent/pkg/models"

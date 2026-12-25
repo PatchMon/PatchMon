@@ -12,10 +12,10 @@ import (
 	"strings"
 	"time"
 
+	"patchmon-agent/ee/homebrew"
+	"patchmon-agent/ee/macos"
 	"patchmon-agent/internal/client"
-	"patchmon-agent/internal/homebrew"
 	"patchmon-agent/internal/logutil"
-	"patchmon-agent/internal/macos"
 	"patchmon-agent/internal/packages"
 	"patchmon-agent/internal/privileged"
 	"patchmon-agent/pkg/models"

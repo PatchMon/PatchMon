@@ -14,7 +14,7 @@ import (
 
 func readSHA256SUMS(t *testing.T) map[string]string {
 	t.Helper()
-	raw, err := os.ReadFile(filepath.Join("data", "SHA256SUMS"))
+	raw, err := os.ReadFile(filepath.Join("..", "..", "internal", "integrations", "compliance", "mscp", "data", "SHA256SUMS"))
 	require.NoError(t, err)
 	sums := map[string]string{}
 	for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
@@ -32,7 +32,7 @@ func hashHex(b []byte) string {
 
 func TestDataMatchesSHA256SUMS(t *testing.T) {
 	sums := readSHA256SUMS(t)
-	files, err := filepath.Glob(filepath.Join("data", "*.json"))
+	files, err := filepath.Glob(filepath.Join("..", "..", "internal", "integrations", "compliance", "mscp", "data", "*.json"))
 	require.NoError(t, err)
 	require.NotEmpty(t, files)
 	assert.Len(t, sums, len(files), "every bundle must be listed in SHA256SUMS and vice versa")

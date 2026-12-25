@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"patchmon-agent/internal/macos"
+	"patchmon-agent/ee/macos"
 )
 
 func decodePlist(t *testing.T, s string) any {

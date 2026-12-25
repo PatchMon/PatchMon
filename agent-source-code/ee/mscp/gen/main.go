@@ -1,7 +1,7 @@
 // Command gen downloads pinned mSCP releases and writes the embedded bundles
 // plus SHA256SUMS. With -check it regenerates in memory and fails on any diff.
 //
-//	go run ./internal/integrations/compliance/mscp/gen [-check] [-cache dir]
+//	go run ./ee/mscp/gen [-check] [-cache dir]
 package main
 
 import (
@@ -22,8 +22,8 @@ import (
 	"testing/fstest"
 	"time"
 
-	"patchmon-agent/internal/integrations/compliance/mscp"
-	"patchmon-agent/internal/integrations/compliance/mscp/convert"
+	"patchmon-agent/ee/mscp"
+	"patchmon-agent/ee/mscp/convert"
 )
 
 type release struct {
