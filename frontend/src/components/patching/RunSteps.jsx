@@ -160,6 +160,7 @@ export const SnapshotDetails = ({
 			)}
 			{present && <RollbackHelp snapshot={snapshot} />}
 			{present &&
+				snapshot.id &&
 				(canManage ? (
 					<button
 						type="button"

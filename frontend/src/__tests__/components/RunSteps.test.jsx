@@ -160,6 +160,12 @@ describe("RunSteps", () => {
 		);
 	});
 
+	it("offers no delete when the snapshot has no ID to delete", () => {
+		show(run({ guest_snapshot: { ...SNAPSHOT, id: undefined } }));
+		expect(screen.getByText(SNAPSHOT.name)).toBeVisible();
+		expect(screen.queryByRole("button", { name: /Delete/ })).toBeNull();
+	});
+
 	it("explains why someone without permission cannot delete it", () => {
 		show(run({ guest_snapshot: SNAPSHOT }), false);
 		expect(screen.queryByRole("button", { name: /Delete/ })).toBeNull();

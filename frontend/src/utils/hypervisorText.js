@@ -1,5 +1,9 @@
+const ROLLBACK_TOOLS = { vm: "qm", container: "pct" };
+
 const rollbackCommand = (guest, name) =>
-	`${guest.kind === "container" ? "pct" : "qm"} rollback ${guest.external_id} ${name}`;
+	Object.hasOwn(ROLLBACK_TOOLS, guest.kind ?? "")
+		? `${ROLLBACK_TOOLS[guest.kind]} rollback ${guest.external_id} ${name}`
+		: null;
 
 const PLATFORM_TEXT = {
 	proxmox: {
@@ -252,12 +256,16 @@ export const PATCHED_WITHOUT = "patched_without_snapshot";
 
 export const HIDDEN_HOST = "A host you cannot see";
 
-export const entryInfo = (entry) =>
-	reasonInfo(
+export const entryInfo = (entry) => {
+	const info = reasonInfo(
 		entry.reason,
 		{ ...entry.details, host: entry.host_name || "this host" },
 		entry.message,
 	);
+	return entry.details || !entry.message
+		? info
+		: { ...info, text: entry.message };
+};
 
 export const hostsCount = (n) => `${n} ${n === 1 ? "host" : "hosts"}`;
 

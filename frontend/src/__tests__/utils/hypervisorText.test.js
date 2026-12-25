@@ -99,6 +99,20 @@ describe("reason texts", () => {
 		).toBe("Something else.");
 	});
 
+	it("uses the server's text when the hypervisor's name is not sent apart", () => {
+		expect(
+			entryInfo({
+				host_name: "web-02",
+				reason: "snapshots_not_allowed",
+				message: "Snapshots are not allowed on pve1.",
+			}),
+		).toEqual({
+			text: "Snapshots are not allowed on pve1.",
+			fix: "As root on the hypervisor, set this line in policy.yaml:",
+			line: "allow_guest_snapshots: true",
+		});
+	});
+
 	it("names no provider for a platform it does not know", () => {
 		expect(
 			reasonInfo("snapshots_not_allowed", { node: "hv1", platform: "other" }),
@@ -186,6 +200,9 @@ describe("rollbackHelp", () => {
 		expect(rollbackHelp({ ...snapshot, kind: "container" }).command).toBe(
 			"pct rollback 104 patchmon-20261230T0200-1a2b3c4d",
 		);
+	});
+	it("never guesses the command when the kind of guest is not known", () => {
+		expect(rollbackHelp({ ...snapshot, kind: undefined }).command).toBeNull();
 	});
 	it("gives no command for a hypervisor it does not know", () => {
 		expect(rollbackHelp({ ...snapshot, platform: "other" }).command).toBeNull();
