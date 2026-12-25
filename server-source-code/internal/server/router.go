@@ -294,6 +294,14 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 	usersHandler.WithTerminalConns(terminalConns)
 	authHandler.WithTerminalConns(terminalConns)
 	permissionsHandler.WithTerminalConns(terminalConns, log)
+	if poolCache != nil {
+		poolCache.OnReplaced(func(old *hostctx.Entry) {
+			if registry != nil {
+				registry.CloseScope(old.Host)
+			}
+			terminalConns.CloseContext(old, handler.TerminalCloseSessionEnded)
+		})
+	}
 	alertsStore := store.NewAlertsStore(dbProvider)
 	alertConfigStore := store.NewAlertConfigStore(dbProvider)
 	var sshTerminalWSHandler *handler.SshTerminalWSHandler
@@ -989,7 +997,7 @@ func corsOriginResolver(ctxRegistry *hostctx.Registry) middleware.OriginResolver
 		if host == "" {
 			return "", false
 		}
-		if ctxRegistry.GetByHost(host) == nil {
+		if hostctx.EntryFromContext(r.Context()) == nil && ctxRegistry.GetByHost(host) == nil {
 			return "", false
 		}
 		return middleware.EffectiveOrigin(r, host), true

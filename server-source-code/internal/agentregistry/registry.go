@@ -144,6 +144,22 @@ func (r *Registry) SetConnection(apiID string, conn *websocket.Conn) {
 	}
 }
 
+// CloseScope closes this process's connections in scope. The agents reconnect and authenticate again.
+func (r *Registry) CloseScope(scope string) int {
+	r.mu.RLock()
+	var conns []*websocket.Conn
+	for _, c := range r.conns {
+		if c.scope == scope && c.ws != nil {
+			conns = append(conns, c.ws)
+		}
+	}
+	r.mu.RUnlock()
+	for _, c := range conns {
+		_ = c.Close()
+	}
+	return len(conns)
+}
+
 // getEntry returns the agent conn entry, or nil if no WS is live.
 func (r *Registry) getEntry(apiID string) *agentConn {
 	r.mu.RLock()
