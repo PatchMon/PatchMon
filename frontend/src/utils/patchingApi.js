@@ -1,5 +1,5 @@
+import { normaliseMacOSScope } from "../ee/macos/macosPatching";
 import api from "./api";
-import { normaliseMacOSScope } from "./macosPatching";
 import { skippedItemsSummary } from "./patchRun";
 
 const DRY_RUN_POLL_INTERVAL_MS = 2000;

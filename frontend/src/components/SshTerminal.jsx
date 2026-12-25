@@ -20,7 +20,7 @@ import {
 // Note: Auth is handled via httpOnly cookies - no need for useAuth token
 import { useSidebar } from "../contexts/SidebarContext";
 import { aiAPI, settingsAPI } from "../utils/api";
-import { isMacOSHost } from "../utils/macosAgent";
+import { isMacOSHost } from "../utils/hostPlatform";
 import { isWindowsOs } from "../utils/windowsPatching";
 import ModalPortal from "./ui/ModalPortal";
 

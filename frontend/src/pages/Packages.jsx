@@ -32,14 +32,6 @@ import CountUp from "../components/glass/CountUp";
 import CollapsibleSearch from "../components/layout/CollapsibleSearch";
 import PageHeader, { HeaderIconButton } from "../components/layout/PageHeader";
 import PageStats from "../components/layout/PageStats";
-import {
-	BrewStatusBadges,
-	DeprecatedOnMacsHint,
-	HomepageLink,
-	MacPackageSourceBadge,
-	PossibleAppStoreUpdate,
-} from "../components/macos/MacPackageSourceBadge";
-import { MAC_PACKAGE_SOURCE_SEGMENTS } from "../components/macos/macSourceSegments";
 import PatchWizard from "../components/PatchWizard";
 import MobileSelectAll from "../components/ui/MobileSelectAll";
 import ModalPortal from "../components/ui/ModalPortal";
@@ -50,19 +42,27 @@ import Tooltip from "../components/ui/Tooltip";
 import { useDialogFocus } from "../components/ui/useDialogFocus";
 import { useAuth } from "../contexts/AuthContext";
 import { useToast } from "../contexts/ToastContext";
-import { useHasMacHosts } from "../hooks/useHasMacHosts";
-import { usePageRefresh } from "../hooks/usePageRefresh";
-import { useRangeSelect } from "../hooks/useRangeSelect";
-import { dashboardAPI, packagesAPI } from "../utils/api";
+import {
+	BrewStatusBadges,
+	DeprecatedOnMacsHint,
+	HomepageLink,
+	MacPackageSourceBadge,
+	PossibleAppStoreUpdate,
+} from "../ee/macos/MacPackageSourceBadge";
 import {
 	APP_STORE_PATCH_NOTE,
-	isMacOSHost,
 	MACOS_PATCH_ALL_TITLE,
 	macRowSource,
 	onlyMacHostRow,
 	packageCategoryLabel,
 	possibleAppStoreUpdate,
-} from "../utils/macosAgent";
+} from "../ee/macos/macosAgent";
+import { MAC_PACKAGE_SOURCE_SEGMENTS } from "../ee/macos/macSourceSegments";
+import { useHasMacHosts } from "../hooks/useHasMacHosts";
+import { usePageRefresh } from "../hooks/usePageRefresh";
+import { useRangeSelect } from "../hooks/useRangeSelect";
+import { dashboardAPI, packagesAPI } from "../utils/api";
+import { isMacOSHost } from "../utils/hostPlatform";
 import { patchRunsToast } from "../utils/patchingApi";
 import {
 	isPacmanHost,

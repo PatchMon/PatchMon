@@ -13,7 +13,7 @@ vi.mock("../../contexts/ThemeContext", () => ({
 	useTheme: () => ({ isGlass: false }),
 	useThemeOptional: () => ({ isGlass: false }),
 }));
-vi.mock("../../hooks/useMacLicenceGate", () => ({
+vi.mock("../../ee/macos/useMacLicenceGate", () => ({
 	useMacLicenceGate: () => ({
 		locked: false,
 		destination: null,

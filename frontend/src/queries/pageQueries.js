@@ -1,3 +1,4 @@
+import { vulnAPI, vulnKeys } from "../ee/vulnerabilities/vulnApi";
 import {
 	ageOnArrival,
 	billingRefusal,
@@ -21,7 +22,6 @@ import { fetchMcpStatus, mcpAPI, mcpKeys } from "../utils/mcpApi";
 import { patchingAPI } from "../utils/patchingApi";
 import { coordinationAPI, policiesAPI, policyKeys } from "../utils/policiesApi";
 import { supportRefusal, withArrival } from "../utils/supportTickets";
-import { vulnAPI, vulnKeys } from "../utils/vulnApi";
 
 export const licenseEntitlementsQuery = {
 	queryKey: ["license", "entitlements"],

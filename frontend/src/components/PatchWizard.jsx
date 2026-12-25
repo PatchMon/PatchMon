@@ -35,19 +35,19 @@ import {
 import { useAuthOptional } from "../contexts/AuthContext";
 import { useThemeOptional } from "../contexts/ThemeContext";
 import { useToast } from "../contexts/ToastContext";
-import { formatDate, packagesAPI } from "../utils/api";
-import {
-	effectivePolicyQueryKey,
-	hostPolicyAPI,
-	winningPolicyText,
-} from "../utils/hostPolicy";
-import { isMacOSHost } from "../utils/macosAgent";
 import {
 	DEFAULT_MACOS_SCOPE,
 	isMacOSScopeValid,
 	MACOS_SCOPE_OPTIONS,
 	macosPatchAllSummary,
-} from "../utils/macosPatching";
+} from "../ee/macos/macosPatching";
+import { formatDate, packagesAPI } from "../utils/api";
+import { isMacOSHost } from "../utils/hostPlatform";
+import {
+	effectivePolicyQueryKey,
+	hostPolicyAPI,
+	winningPolicyText,
+} from "../utils/hostPolicy";
 import {
 	awaitsSecondApprover,
 	FOUR_EYES_WAITING_LABEL,
