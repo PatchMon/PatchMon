@@ -21,9 +21,9 @@ type Identity struct {
 }
 
 type guestTarget struct {
-	hostID, hostName, nodeID, nodeName, guestID, idLabel, clusterKey string
-	verifiedBy                                                       string
-	identity                                                         Identity
+	hostID, hostName, nodeID, nodeName, guestID, idLabel, platform, clusterKey string
+	verifiedBy                                                                 string
+	identity                                                                   Identity
 }
 
 // ActionGuest is a guest that may be checked, snapshotted or have a snapshot removed. Its fields are private so that
@@ -44,6 +44,12 @@ func (g ActionGuest) NodeID() string { return g.t.nodeID }
 
 // NodeName is the name of the node.
 func (g ActionGuest) NodeName() string { return g.t.nodeName }
+
+// Platform and IDLabel say how to show the guest.
+func (g ActionGuest) Platform() string { return g.t.platform }
+
+// IDLabel is what the platform calls the guest's ID.
+func (g ActionGuest) IDLabel() string { return g.t.idLabel }
 
 // Identity is what the node compares.
 func (g ActionGuest) Identity() Identity { return g.t.identity }
@@ -89,7 +95,7 @@ func loadTarget(ctx context.Context, q *db.Queries, hostID string) (*db.ListRead
 	if macs == nil {
 		macs = []string{}
 	}
-	t := &guestTarget{hostID: r.HostID, hostName: r.HostName, nodeID: r.NodeHostID, nodeName: r.NodeName, guestID: *r.GuestID, idLabel: r.IDLabel, clusterKey: node.ClusterKey,
+	t := &guestTarget{hostID: r.HostID, hostName: r.HostName, nodeID: r.NodeHostID, nodeName: r.NodeName, guestID: *r.GuestID, idLabel: r.IDLabel, platform: node.Platform, clusterKey: node.ClusterKey,
 		identity: Identity{ExternalID: r.ExternalID, Kind: r.Kind, HardwareUUID: r.HardwareUuid, PlatformUID: r.PlatformUid, MACs: macs}}
 	if r.VerifiedBy != nil {
 		t.verifiedBy = *r.VerifiedBy

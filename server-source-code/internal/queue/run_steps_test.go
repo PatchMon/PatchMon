@@ -233,6 +233,10 @@ func (l *stepLab) answer(job map[string]any, status string, result map[string]an
 	if code != "" {
 		r.Code = &code
 	}
+	if status == "failed" {
+		said := "agent said: storage thin on pve1 for db-01"
+		r.Error = &said
+	}
 	_, err := store.NewGuestSnapshotsStore(l.d).Finish(l.ctx, job["job_id"].(string), l.node.id, r, l.now)
 	return err
 }
@@ -283,6 +287,17 @@ func (l *stepLab) patched(runID string) {
 	}
 	if extra := l.guest.next(); extra != nil {
 		l.t.Fatalf("the guest was told twice: %v", extra)
+	}
+}
+
+// noNames checks what people who may not see hypervisors can read on a run.
+func (l *stepLab) noNames(runID string) {
+	l.t.Helper()
+	seen := l.text(`SELECT COALESCE(error_message, '') || ' ' || shell_output FROM patch_runs WHERE id = $1`, runID)
+	for _, name := range []string{"pve1", "db-01", "104", "thin", "agent said"} {
+		if strings.Contains(seen, name) {
+			l.t.Errorf("the run names %q: %s", name, seen)
+		}
 	}
 }
 
@@ -504,6 +519,7 @@ func TestRunStepsRefusals(t *testing.T) {
 				if code != tc.code {
 					t.Errorf("code %q, want %q", code, tc.code)
 				}
+				l.noNames(id)
 				status := l.text(`SELECT status || ' ' || phase FROM patch_runs WHERE id = $1`, id)
 				switch {
 				case action == blockAction:
@@ -515,6 +531,10 @@ func TestRunStepsRefusals(t *testing.T) {
 					l.tick(16 * time.Minute)
 					if s := l.text(`SELECT status || ' ' || phase FROM patch_runs WHERE id = $1`, id); s != "failed pre" {
 						t.Errorf("run is %q with the guest offline", s)
+					}
+					l.noNames(id)
+					if c := l.text(`SELECT code FROM patch_run_steps WHERE patch_run_id = $1 AND status = 'failed'`, id); c != hypervisor.GuestOffline {
+						t.Errorf("no step says why: %q", c)
 					}
 				default:
 					l.patched(id)
@@ -536,8 +556,11 @@ func TestRunStepsNotReadyAtStart(t *testing.T) {
 	l.tick(0)
 	l.quiet()
 	l.want(id, "failed", "pre", "failed,skipped,skipped", "-")
-	if m := l.text(`SELECT error_message FROM patch_runs WHERE id = $1`, id); m != "The storage for db-01 is 91% full. The limit on pve1 is 85%." {
+	if m := l.text(`SELECT error_message FROM patch_runs WHERE id = $1`, id); m != noSnapshotMessage {
 		t.Errorf("error = %q", m)
+	}
+	if m := l.text(`SELECT detail || ' ' || (params->>'node') || ' ' || (params->>'n') || ' ' || (params->>'m') FROM patch_run_steps WHERE patch_run_id = $1 AND ordinal = 1`, id); m != "The storage for db-01 is 91% full. The limit on pve1 is 85%. pve1 91 85" {
+		t.Errorf("step = %q", m)
 	}
 }
 
@@ -737,7 +760,9 @@ func TestRunStepsUnhealthyAfterSilence(t *testing.T) {
 }
 
 // sent counts the notifications of one type that were queued for delivery.
-func (l *stepLab) sent(event string) (n int) {
+func (l *stepLab) sent(event string) (n int) { return l.sentText(`"` + event + `"`) }
+
+func (l *stepLab) sentText(text string) (n int) {
 	l.t.Helper()
 	queues, err := l.tasks.Queues()
 	if err != nil {
@@ -749,7 +774,7 @@ func (l *stepLab) sent(event string) (n int) {
 			l.t.Fatal(err)
 		}
 		for _, task := range tasks {
-			if task.Type == notifications.TypeNotificationDeliver && strings.Contains(string(task.Payload), `"`+event+`"`) {
+			if task.Type == notifications.TypeNotificationDeliver && strings.Contains(string(task.Payload), text) {
 				n++
 			}
 		}
@@ -799,6 +824,29 @@ func TestRunStepsAlerts(t *testing.T) {
 	}
 }
 
+func TestRunStepsOverdueAlertSaysWhy(t *testing.T) {
+	l := newStepLab(t)
+	l.exec(`DELETE FROM notification_routes`)
+	l.exec(`INSERT INTO notification_destinations (id, channel_type, display_name) VALUES ('d', 'webhook', 'test')`)
+	l.exec(`INSERT INTO notification_routes (destination_id, event_types) VALUES ('d', '["guest_snapshot_overdue"]')`)
+	id := l.run(l.guest.id, blockAction)
+	l.created(l.toCreate())
+	l.tick(time.Second)
+	l.patched(id)
+	l.finish(id, "completed")
+	l.tick(time.Second)
+	l.inventoryLater(4*24*time.Hour + time.Hour)
+	if err := l.answer(l.job("snapshot_delete"), "failed", nil, hypervisor.RefusedByPolicy); err != nil {
+		t.Fatal(err)
+	}
+	l.exec(`DELETE FROM policy_scheduler_leases`)
+	before := l.sentText("allow_guest_snapshots is off")
+	l.tick(time.Second)
+	if n := l.sentText("allow_guest_snapshots is off"); before != 0 || n != 1 {
+		t.Errorf("%d alerts say why", n)
+	}
+}
+
 func TestRunStepsStayInTheirContext(t *testing.T) {
 	l := newStepLab(t)
 	setMultiContext(t, true)
@@ -816,5 +864,119 @@ func TestRunStepsStayInTheirContext(t *testing.T) {
 	l.quiet()
 	if c := l.text(`SELECT code FROM patch_run_steps WHERE id = '1'`); c != hypervisor.NodeOffline {
 		t.Errorf("code = %q", c)
+	}
+}
+
+func TestRunStepsBusyNode(t *testing.T) {
+	l := newStepLab(t)
+	id := l.run(l.guest.id, blockAction)
+	job := l.toCreate()
+	for range 3 {
+		if err := l.answer(job, "failed", nil, hypervisor.ProviderBusy); err != nil {
+			t.Fatal(err)
+		}
+		l.quiet()
+		l.want(id, "running", "pre", "succeeded,running,pending", "creating")
+		l.tick(2 * time.Minute)
+		job = l.job("snapshot_create")
+	}
+	if n := l.text(`SELECT count(*)::text FROM guest_snapshots`); n != "1" {
+		t.Errorf("%s snapshot records", n)
+	}
+	l.created(job)
+	l.tick(time.Second)
+	l.patched(id)
+
+	l = newStepLab(t)
+	id = l.run(l.guest.id, blockAction)
+	job = l.toCreate()
+	for range 20 {
+		if err := l.answer(job, "failed", nil, hypervisor.ProviderBusy); err != nil {
+			t.Fatal(err)
+		}
+		l.inventoryLater(2 * time.Minute)
+		if job = l.node.next(); job == nil {
+			break
+		}
+	}
+	l.tick(time.Second)
+	l.want(id, "failed", "pre", "succeeded,failed,skipped", "failed")
+	if n := l.text(`SELECT count(*)::text FROM audit_logs WHERE event = $1`, store.AuditGuestSnapshotFailed); n != "1" {
+		t.Errorf("%s failures audited", n)
+	}
+	l.noNames(id)
+}
+
+func TestRunStepsStopWhileTheNodeIsBusy(t *testing.T) {
+	l := newStepLab(t)
+	id := l.run(l.guest.id, blockAction)
+	if err := l.answer(l.toCreate(), "failed", nil, hypervisor.ProviderBusy); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := store.NewPatchRunsStore(l.d).Cancel(l.ctx, id, "Cancelled by user"); err != nil || n != 1 {
+		t.Fatal(n, err)
+	}
+	l.tick(2 * time.Minute)
+	l.quiet()
+	if s := l.text(`SELECT state FROM guest_snapshots`); s != "failed" {
+		t.Errorf("snapshot is %s", s)
+	}
+}
+
+func TestRunStepsTimeoutFromTheAgentIsUnknown(t *testing.T) {
+	l := newStepLab(t)
+	id := l.run(l.guest.id, continueAction)
+	if err := l.answer(l.toCreate(), "failed", nil, hypervisor.SnapshotTimeout); err != nil {
+		t.Fatal(err)
+	}
+	l.tick(time.Second)
+	l.noPatch()
+	l.ok(l.job("snapshot_status"), map[string]any{"state": "ready", "taken_at": l.now, "uncovered_mounts": 2})
+	l.tick(time.Second)
+	l.patched(id)
+	l.want(id, "running", "patch", "succeeded,succeeded,pending", "present")
+	if n := l.text(`SELECT uncovered_mounts::text FROM guest_snapshots`); n != "2" {
+		t.Errorf("uncovered mounts = %q", n)
+	}
+}
+
+func TestRunStepsOlderUnknownSnapshotEndsTheWait(t *testing.T) {
+	l := newStepLab(t)
+	first := l.run(l.guest.id, blockAction)
+	l.toCreate()
+	if n, err := store.NewPatchRunsStore(l.d).Cancel(l.ctx, first, "Cancelled by user"); err != nil || n != 1 {
+		t.Fatal(n, err)
+	}
+	l.node.stop()
+	l.tick(12 * time.Minute)
+	id := l.run(l.guest.id, continueAction)
+	l.tick(time.Second)
+	l.noPatch()
+	l.want(id, "running", "pre", "warned,skipped,pending", "-")
+	l.tick(29 * time.Minute)
+	l.noPatch()
+	l.tick(2 * time.Minute)
+	l.noPatch()
+	l.want(id, "failed", "pre", "warned,skipped,failed", "-")
+	l.noNames(id)
+}
+
+func TestRunStepsWindowClosesWhileTheSnapshotIsUnknown(t *testing.T) {
+	for _, action := range []string{blockAction, continueAction} {
+		l := newStepLab(t)
+		id := l.run(l.guest.id, action)
+		l.toCreate()
+		l.tick(12 * time.Minute)
+		status := l.job("snapshot_status")
+		l.exec(`UPDATE patch_runs SET dispatch_deadline = $2 WHERE id = $1`, id, l.now.Add(30*time.Second))
+		l.now = l.now.Add(time.Minute)
+		l.ok(status, map[string]any{"state": "ready", "taken_at": l.now})
+		l.tick(time.Second)
+		l.noPatch()
+		l.want(id, "timed_out", "pre", "succeeded,failed,skipped", "deleting")
+		if c := l.text(`SELECT code FROM patch_run_steps WHERE patch_run_id = $1 AND status = 'failed'`, id); c != hypervisor.WindowClosed {
+			t.Errorf("code = %q", c)
+		}
+		l.ok(l.job("snapshot_delete"), map[string]any{"deleted": true})
 	}
 }

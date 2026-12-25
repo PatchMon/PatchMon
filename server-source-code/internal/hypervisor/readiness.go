@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"strings"
 	"time"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
@@ -72,6 +73,38 @@ type Reason struct {
 	ExternalID  string
 	UsedPercent int
 	MaxPercent  int
+	// Outcome says what happens to the host while the reason lasts.
+	Outcome string
+}
+
+// Outcomes of a run on a host that is not ready.
+const (
+	OutcomeNotPatched      = "not_patched"
+	OutcomeWithoutSnapshot = "patched_without_snapshot"
+)
+
+// Params are the values a page fills a reason's text with. Unused ones are null.
+type Params struct {
+	Node  *string `json:"node"`
+	ID    *string `json:"id"`
+	Label *string `json:"label"`
+	N     *int    `json:"n"`
+	M     *int    `json:"m"`
+}
+
+// Params returns the reason's values. With names off the node is left out.
+func (r Reason) Params(names bool) Params {
+	var p Params
+	if names && r.NodeName != "" {
+		p.Node = &r.NodeName
+	}
+	if r.ExternalID != "" {
+		p.ID, p.Label = &r.ExternalID, &r.IDLabel
+	}
+	if r.UsedPercent > 0 {
+		p.N, p.M = &r.UsedPercent, &r.MaxPercent
+	}
+	return p
 }
 
 // Waits reports whether the reason can clear by itself.
@@ -100,6 +133,14 @@ func (r Reason) Fix() (kind, hostID string) {
 
 // Message is the reason in one sentence. With names off it leaves out host and node names.
 func (r Reason) Message(names bool) string {
+	s := r.message(names)
+	if rest, ok := strings.CutPrefix(s, "the hypervisor"); ok {
+		return "The hypervisor" + rest
+	}
+	return s
+}
+
+func (r Reason) message(names bool) string {
 	host, node := r.HostName, r.NodeName
 	if !names || host == "" {
 		host = "This host"
@@ -191,6 +232,16 @@ func Readiness(ctx context.Context, q *db.Queries, agents Agents, now time.Time,
 		}
 	}
 	return out, nil
+}
+
+// Describe returns code as a reason about a host, with the names of the guest and node it is linked to now.
+func Describe(ctx context.Context, q *db.Queries, hostID, code string) (Reason, error) {
+	rows, err := q.ListReadinessRows(ctx, []string{hostID})
+	if err != nil || len(rows) == 0 {
+		return Reason{Code: code, HostID: hostID}, err
+	}
+	r := rows[0]
+	return Reason{Code: code, HostID: r.HostID, HostName: r.HostName, NodeID: r.NodeHostID, NodeName: r.NodeName, IDLabel: r.IDLabel, ExternalID: r.ExternalID}, nil
 }
 
 func notReady(r db.ListReadinessRowsRow, agents Agents, now time.Time) Reason {

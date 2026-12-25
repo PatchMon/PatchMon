@@ -270,7 +270,11 @@ func (r *stepRun) move(ctx context.Context) (bool, error) {
 			return false, r.leavePre(ctx)
 		}
 		if r.DispatchDeadline.Valid && r.DispatchDeadline.Time.Before(r.now) {
-			return false, r.end(ctx, "timed_out", hypervisor.WindowClosed, store.WindowClosedMessage)
+			why, err := r.reason(ctx, hypervisor.WindowClosed)
+			if err != nil {
+				return false, err
+			}
+			return false, r.end(ctx, "timed_out", why, store.WindowClosedMessage)
 		}
 		if s := r.steps[store.StepGuestCheck]; open(s) {
 			return r.guestCheck(ctx, s)
@@ -301,8 +305,33 @@ func strPtr(s string) *string {
 	return &s
 }
 
-func (r *stepRun) reason(code string) hypervisor.Reason {
-	return hypervisor.Reason{Code: code, HostID: r.HostID, HostName: r.HostName}
+func (r *stepRun) reason(ctx context.Context, code string) (hypervisor.Reason, error) {
+	return hypervisor.Describe(ctx, r.q, r.HostID, code)
+}
+
+func (r *stepRun) failCode(ctx context.Context, s db.PatchRunStep, code string, detail *string, certain bool) (bool, error) {
+	why, err := r.reason(ctx, code)
+	if err != nil {
+		return false, err
+	}
+	return r.fail(ctx, s, why, detail, certain)
+}
+
+// What a run says when it ends before patching. People who may not see hypervisors can read a run, so these never name
+// a node, storage or guest; the step's detail does.
+const (
+	noSnapshotMessage   = "The snapshot before patching could not be taken."
+	guestOfflineMessage = "The host's agent was offline when patching should have started."
+)
+
+func runMessage(code string) string {
+	switch code {
+	case hypervisor.WindowClosed:
+		return store.WindowClosedMessage
+	case hypervisor.GuestOffline:
+		return guestOfflineMessage
+	}
+	return noSnapshotMessage
 }
 
 // leavePre ends the steps of a run that will not patch. Its snapshot, if one is made after all, is removed.
@@ -318,25 +347,32 @@ func (r *stepRun) leavePre(ctx context.Context) error {
 }
 
 // end finishes a run that never reached the guest.
-func (r *stepRun) end(ctx context.Context, status, code, message string) error {
+func (r *stepRun) end(ctx context.Context, status string, why hypervisor.Reason, detail string) error {
+	code, noted := why.Code, false
 	for _, kind := range []string{store.StepGuestCheck, store.StepGuestSnapshot} {
 		if s := r.steps[kind]; open(s) {
-			if _, err := r.q.FinishPatchRunStep(ctx, db.FinishPatchRunStepParams{ID: s.ID, Status: "failed", Code: &code, Detail: &message, Now: tz(r.now)}); err != nil {
+			if _, err := r.q.FinishPatchRunStep(ctx, db.FinishPatchRunStepParams{ID: s.ID, Status: "failed", Code: &code, Detail: &detail, Params: stepParams(why), Now: tz(r.now)}); err != nil {
 				return err
 			}
+			noted = true
 			break
 		}
 	}
-	n, err := r.q.EndPatchRunBeforePatch(ctx, db.EndPatchRunBeforePatchParams{ID: r.ID, Status: status, ErrorMessage: message})
+	n, err := r.q.EndPatchRunBeforePatch(ctx, db.EndPatchRunBeforePatchParams{ID: r.ID, Status: status, ErrorMessage: runMessage(code)})
 	if err != nil {
 		return err
 	}
 	if n > 0 {
 		r.after = append(r.after, func(ctx context.Context) {
-			EmitPatchRunFailed(ctx, r.h.emit, r.d, r.contextHost, r.ID, r.HostID, r.HostName, r.PolicyName, status, message)
+			EmitPatchRunFailed(ctx, r.h.emit, r.d, r.contextHost, r.ID, r.HostID, r.HostName, r.PolicyName, status, detail)
 		})
 	}
-	return r.leavePre(ctx)
+	if err := r.leavePre(ctx); err != nil || noted {
+		return err
+	}
+	// Both pre steps had already ended, so the reason goes on the one that was left.
+	_, err = r.q.SetSkippedStepReason(ctx, db.SetSkippedStepReasonParams{PatchRunID: r.ID, Code: &code, Detail: &detail, Params: stepParams(why)})
+	return err
 }
 
 // fail applies the policy's failure rule. With certain false nobody knows whether the guest is being snapshotted, so
@@ -347,9 +383,9 @@ func (r *stepRun) fail(ctx context.Context, s db.PatchRunStep, why hypervisor.Re
 		message += " " + *detail
 	}
 	if r.action.OnFailure != hypervisor.OnFailureContinue || !certain {
-		return false, r.end(ctx, "failed", why.Code, message)
+		return false, r.end(ctx, "failed", why, message)
 	}
-	n, err := r.q.FinishPatchRunStep(ctx, db.FinishPatchRunStepParams{ID: s.ID, Status: "warned", Code: &why.Code, Detail: &message, Now: tz(r.now)})
+	n, err := r.q.FinishPatchRunStep(ctx, db.FinishPatchRunStepParams{ID: s.ID, Status: "warned", Code: &why.Code, Detail: &message, Params: stepParams(why), Now: tz(r.now)})
 	if err != nil || n == 0 {
 		return false, err
 	}
@@ -357,6 +393,11 @@ func (r *stepRun) fail(ctx context.Context, s db.PatchRunStep, why hypervisor.Re
 		_, err = r.q.FinishPatchRunStep(ctx, db.FinishPatchRunStepParams{ID: snap.ID, Status: "skipped", Code: &why.Code, Now: tz(r.now)})
 	}
 	return true, err
+}
+
+func stepParams(why hypervisor.Reason) []byte {
+	b, _ := json.Marshal(why.Params(true))
+	return b
 }
 
 func (r *stepRun) setJob(ctx context.Context, s db.PatchRunStep, jobID, snapshotID *string) error {
@@ -388,7 +429,7 @@ func (r *stepRun) guestCheck(ctx context.Context, s db.PatchRunStep) (bool, erro
 	}
 	g, err := hypervisor.VerifiedGuest(ctx, r.q, r.HostID)
 	if errors.Is(err, hypervisor.ErrNotVerified) {
-		return r.fail(ctx, s, r.reason(hypervisor.LinkChanged), nil, true)
+		return r.failCode(ctx, s, hypervisor.LinkChanged, nil, true)
 	}
 	if err != nil {
 		return false, err
@@ -414,15 +455,14 @@ func (r *stepRun) guestCheck(ctx context.Context, s db.PatchRunStep) (bool, erro
 	}
 	switch {
 	case job.Status != "succeeded":
-		why := r.reason(hypervisor.ProofFailed)
+		code := hypervisor.ProofFailed
 		if job.Code != nil {
-			why.Code = *job.Code
+			code = *job.Code
 		}
-		why.NodeID, why.NodeName, why.ExternalID = g.NodeID(), g.NodeName(), g.Identity().ExternalID
 		if job.Op == store.GuestJobReadProof && !r.h.agentsIn(r.contextHost).Online(r.ApiID) {
-			why.Code = hypervisor.GuestOffline
+			code = hypervisor.GuestOffline
 		}
-		return r.fail(ctx, s, why, job.Error, true)
+		return r.failCode(ctx, s, code, job.Error, true)
 	case job.Op == store.GuestJobReadProof:
 		id, err := store.StartCheck(ctx, r.q, r.now, g, r.ID)
 		if err != nil {
@@ -473,12 +513,17 @@ func (r *stepRun) guestSnapshot(ctx context.Context, s db.PatchRunStep) (bool, e
 				return r.haveSnapshot(ctx, s, snap)
 			}
 			if snap.NextAttemptAt.Valid {
-				why := r.reason(hypervisor.SnapshotFailed)
+				code := hypervisor.SnapshotFailed
 				if snap.LastCode != nil {
-					why.Code = *snap.LastCode
+					code = *snap.LastCode
 				}
-				why.NodeName = snap.NodeName
-				return r.fail(ctx, s, why, snap.LastError, true)
+				if code == hypervisor.ProviderBusy && r.now.Sub(s.StartedAt.Time) < store.SnapshotBusyLimit {
+					if r.now.Before(snap.NextAttemptAt.Time) {
+						return false, nil
+					}
+					break
+				}
+				return r.failCode(ctx, s, code, snap.LastError, true)
 			}
 		case "failed":
 			if !ours {
@@ -488,20 +533,12 @@ func (r *stepRun) guestSnapshot(ctx context.Context, s db.PatchRunStep) (bool, e
 			if snap.LastCode != nil {
 				code = *snap.LastCode
 			}
-			if code == hypervisor.ProviderBusy && r.now.Sub(s.StartedAt.Time) < snapshotUnknownLimit {
-				if r.now.Sub(snap.CreatedAt.Time) < store.SnapshotRetryWait {
-					return false, nil
-				}
-				break
-			}
-			why := r.reason(code)
-			why.NodeName, why.ExternalID = snap.NodeName, snap.ExternalID
-			return r.fail(ctx, s, why, snap.LastError, true)
+			return r.failCode(ctx, s, code, snap.LastError, true)
 		}
 	}
 	g, err := hypervisor.VerifiedGuest(ctx, r.q, r.HostID)
 	if errors.Is(err, hypervisor.ErrNotVerified) {
-		return r.fail(ctx, s, r.reason(hypervisor.LinkChanged), nil, true)
+		return r.failCode(ctx, s, hypervisor.LinkChanged, nil, true)
 	}
 	if err != nil {
 		return false, err
@@ -540,20 +577,20 @@ func (r *stepRun) guestSnapshot(ctx context.Context, s db.PatchRunStep) (bool, e
 		return false, err
 	}
 	if !ok {
-		return r.fail(ctx, s, r.reason(hypervisor.SnapshotExists), nil, true)
+		return r.failCode(ctx, s, hypervisor.SnapshotExists, nil, true)
 	}
 	return false, r.setJob(ctx, s, &jobID, &snapshotID)
 }
 
 // waitForSnapshot gives up once nobody has known the snapshot's state for snapshotUnknownLimit.
 func (r *stepRun) waitForSnapshot(ctx context.Context, s db.PatchRunStep, snap db.GuestSnapshot) (bool, error) {
-	unknown := snap.State == "creating" && snap.LastCode != nil
+	unknown := snap.State == "creating" && snap.LastCode != nil && *snap.LastCode != hypervisor.ProviderBusy
 	switch {
 	case !s.DeadlineAt.Valid && (unknown || snap.RunID != r.ID):
 		_, err := r.q.SetPatchRunStepJob(ctx, db.SetPatchRunStepJobParams{ID: s.ID, JobID: s.JobID, FromJobID: s.JobID, DeadlineAt: tz(r.now.Add(snapshotUnknownLimit))})
 		return false, err
 	case s.DeadlineAt.Valid && !r.now.Before(s.DeadlineAt.Time):
-		return r.fail(ctx, s, r.reason(hypervisor.SnapshotTimeout), nil, false)
+		return r.failCode(ctx, s, hypervisor.SnapshotTimeout, nil, false)
 	}
 	return false, nil
 }
@@ -575,13 +612,13 @@ func (h *RunStepsHandler) startPatch(ctx context.Context, d *database.DB, contex
 			return err == nil, err
 		}
 	}
-	if !h.agentsIn(contextHost).Online(r.ApiID) {
-		ready := r.now
-		for _, kind := range []string{store.StepGuestCheck, store.StepGuestSnapshot} {
-			if s := r.steps[kind]; s.FinishedAt.Valid {
-				ready = s.FinishedAt.Time
-			}
+	ready := r.now
+	for _, kind := range []string{store.StepGuestCheck, store.StepGuestSnapshot} {
+		if s := r.steps[kind]; s.FinishedAt.Valid {
+			ready = s.FinishedAt.Time
 		}
+	}
+	if !h.agentsIn(contextHost).Online(r.ApiID) {
 		if r.now.Sub(ready) < guestOfflineLimit {
 			return false, nil
 		}
@@ -613,8 +650,15 @@ func (h *RunStepsHandler) startPatch(ctx context.Context, d *database.DB, contex
 		n, err := q.StartPatchPhase(ctx, r.ID)
 		started = n > 0
 		return err
-	}); err != nil || !started {
+	}); err != nil {
 		return false, err
+	}
+	if !started {
+		// An older snapshot of the host may be in a state nobody knows, so waiting for it needs an end too.
+		if r.now.Sub(ready) >= snapshotUnknownLimit {
+			return false, h.endBeforePatch(ctx, d, contextHost, r.ID, "failed", hypervisor.SnapshotTimeout)
+		}
+		return false, nil
 	}
 	if err := h.patch.send(ctx, p, m); err != nil {
 		if _, uerr := d.Queries.UndoPatchPhase(ctx, r.ID); uerr != nil {
@@ -650,7 +694,11 @@ func (h *RunStepsHandler) endBeforePatch(ctx context.Context, d *database.DB, co
 			return nil
 		}
 		r = &stepRun{LockPatchRunForStepsRow: row, h: h, q: q, d: d, contextHost: contextHost, now: h.now()}
-		return r.end(ctx, status, code, r.reason(code).Message(true))
+		why, err := r.reason(ctx, code)
+		if err != nil {
+			return err
+		}
+		return r.end(ctx, status, why, why.Message(true))
 	})
 	if err != nil || r == nil {
 		return err
@@ -747,8 +795,16 @@ func (h *RunStepsHandler) snapshotAlerts(ctx context.Context, d *database.DB, co
 	due := map[string]notifications.Event{}
 	for _, s := range overdue {
 		detail := ""
+		if s.NodeHostID == nil {
+			detail = "\nWhy: " + s.NodeName + " is no longer in PatchMon, so remove the snapshot there by hand."
+		} else if s.LastCode != nil {
+			detail = "\nWhy: " + hypervisor.Reason{Code: *s.LastCode, HostName: s.HostName, NodeName: s.NodeName, IDLabel: s.IDLabel, ExternalID: s.ExternalID}.Message(true)
+			if *s.LastCode == hypervisor.SnapshotsNotAllowed || *s.LastCode == hypervisor.RefusedByPolicy {
+				detail += " While allow_guest_snapshots is off there, PatchMon cannot remove snapshots either."
+			}
+		}
 		if s.LastError != nil {
-			detail = "\nLast error: " + *s.LastError
+			detail += "\nLast error: " + *s.LastError
 		}
 		due[s.ID] = notifications.Event{
 			Title:         "Snapshot Not Removed - " + s.HostName,

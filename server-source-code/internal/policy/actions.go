@@ -15,10 +15,15 @@ type HostActions struct {
 	PolicyID string
 }
 
-// NeedsSnapshot reports whether the host is not patched without a snapshot.
-func (a HostActions) NeedsSnapshot() bool {
-	s := hypervisor.SnapshotAction(a.Actions)
-	return s != nil && s.OnFailure != hypervisor.OnFailureContinue
+// WantsSnapshot reports whether the host's policy asks for a snapshot before patching.
+func (a HostActions) WantsSnapshot() bool { return hypervisor.SnapshotAction(a.Actions) != nil }
+
+// Outcome is what happens to the host when it cannot have the snapshot.
+func (a HostActions) Outcome() string {
+	if s := hypervisor.SnapshotAction(a.Actions); s != nil && s.OnFailure == hypervisor.OnFailureContinue {
+		return hypervisor.OutcomeWithoutSnapshot
+	}
+	return hypervisor.OutcomeNotPatched
 }
 
 // ActionsPreview replaces the actions of one policy that is being edited.

@@ -25,5 +25,6 @@
 	"candidates": [],
 	"can_verify": true,
 	"can_confirm": true,
-	"problem_code": "proof_failed"
+	"problem_code": "proof_failed",
+	"verifying": false
 }

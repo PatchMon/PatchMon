@@ -67,8 +67,8 @@ SELECT EXISTS (SELECT 1 FROM guest_jobs WHERE snapshot_id = sqlc.arg('snapshot_i
 SELECT * FROM guest_jobs WHERE snapshot_id = sqlc.arg('snapshot_id')::text AND op = 'snapshot_create' ORDER BY created_at DESC, id DESC LIMIT 1;
 
 -- name: InsertGuestSnapshot :execrows
-INSERT INTO guest_snapshots (id, host_id, node_host_id, patch_run_id, run_id, host_name, node_name, external_id, kind, identity, name, state, delete_after, created_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 'creating', $12, $13)
+INSERT INTO guest_snapshots (id, host_id, node_host_id, patch_run_id, run_id, host_name, node_name, external_id, kind, platform, id_label, identity, name, state, delete_after, created_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, 'creating', $14, $15)
 ON CONFLICT (node_host_id, external_id) WHERE state IN ('creating', 'present', 'deleting') DO NOTHING;
 
 -- name: GetGuestSnapshot :one
@@ -79,6 +79,7 @@ SELECT * FROM guest_snapshots WHERE id = $1 FOR UPDATE;
 
 -- name: MarkSnapshotPresent :execrows
 UPDATE guest_snapshots SET state = 'present', ref = sqlc.arg('ref'), taken_at = sqlc.arg('taken_at')::timestamptz, frozen = COALESCE(sqlc.narg('frozen')::boolean, frozen),
+    uncovered_mounts = COALESCE(sqlc.narg('uncovered_mounts')::int, uncovered_mounts),
     next_attempt_at = NULL, last_code = NULL, last_error = NULL
 WHERE id = sqlc.arg('id') AND state = 'creating';
 
@@ -96,7 +97,7 @@ UPDATE guest_snapshots SET state = sqlc.arg('state'), deleted_at = sqlc.arg('now
 WHERE id = sqlc.arg('id') AND state = 'deleting';
 
 -- name: ReturnSnapshotDelete :execrows
-UPDATE guest_snapshots SET state = 'present', attempts = attempts + 1, next_attempt_at = sqlc.arg('at')::timestamptz, last_code = sqlc.narg('code'), last_error = sqlc.narg('error')
+UPDATE guest_snapshots SET state = 'present', attempts = attempts + sqlc.arg('failures')::int, next_attempt_at = sqlc.arg('at')::timestamptz, last_code = sqlc.narg('code'), last_error = sqlc.narg('error')
 WHERE id = sqlc.arg('id') AND state = 'deleting';
 
 -- name: SetSnapshotDeleteAfter :execrows
@@ -156,7 +157,7 @@ UPDATE patch_run_steps SET job_id = sqlc.narg('job_id'), snapshot_id = COALESCE(
 WHERE id = sqlc.arg('id') AND status = 'running' AND job_id IS NOT DISTINCT FROM sqlc.narg('from_job_id');
 
 -- name: FinishPatchRunStep :execrows
-UPDATE patch_run_steps SET status = sqlc.arg('status'), code = sqlc.narg('code'), detail = sqlc.narg('detail'), snapshot_id = COALESCE(sqlc.narg('snapshot_id'), snapshot_id),
+UPDATE patch_run_steps SET status = sqlc.arg('status'), code = sqlc.narg('code'), detail = sqlc.narg('detail'), params = sqlc.narg('params'), snapshot_id = COALESCE(sqlc.narg('snapshot_id'), snapshot_id),
     started_at = COALESCE(started_at, sqlc.arg('now')::timestamptz), finished_at = sqlc.arg('now')::timestamptz
 WHERE id = sqlc.arg('id') AND status IN ('pending', 'running');
 
@@ -237,3 +238,10 @@ SELECT * FROM guest_snapshots WHERE host_id = $1 AND state IN ('creating', 'pres
 
 -- name: LockUnsentRunJobs :many
 SELECT * FROM guest_jobs WHERE patch_run_id = $1 AND status = 'queued' AND sent_at IS NULL ORDER BY id FOR UPDATE;
+
+-- name: RunWaitsForSnapshot :one
+SELECT EXISTS (SELECT 1 FROM patch_runs WHERE id = $1 AND status = 'running' AND phase = 'pre');
+
+-- name: SetSkippedStepReason :execrows
+UPDATE patch_run_steps SET status = 'failed', code = sqlc.arg('code'), detail = sqlc.arg('detail'), params = sqlc.arg('params')
+WHERE patch_run_id = sqlc.arg('patch_run_id') AND kind = 'health_check' AND status = 'skipped';

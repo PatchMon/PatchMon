@@ -5,6 +5,14 @@
 		"reason": "not_linked",
 		"message": "example-host is not linked to a hypervisor.",
 		"waits": false,
+		"outcome": "not_patched",
+		"params": {
+			"node": null,
+			"id": null,
+			"label": null,
+			"n": null,
+			"m": null
+		},
 		"fix": {
 			"kind": "link",
 			"host_id": "3f0e6a52-7c1b-4d8e-9a20-5b6c7d8e9f01"
@@ -16,6 +24,14 @@
 		"reason": "link_ambiguous",
 		"message": "example-host matches more than one guest.",
 		"waits": false,
+		"outcome": "not_patched",
+		"params": {
+			"node": null,
+			"id": null,
+			"label": null,
+			"n": null,
+			"m": null
+		},
 		"fix": {
 			"kind": "link",
 			"host_id": "3f0e6a52-7c1b-4d8e-9a20-5b6c7d8e9f01"
@@ -27,6 +43,14 @@
 		"reason": "link_not_verified",
 		"message": "example-host is linked, but the link is not verified.",
 		"waits": false,
+		"outcome": "not_patched",
+		"params": {
+			"node": "pve1",
+			"id": "104",
+			"label": "VMID",
+			"n": null,
+			"m": null
+		},
 		"fix": {
 			"kind": "link",
 			"host_id": "3f0e6a52-7c1b-4d8e-9a20-5b6c7d8e9f01"
@@ -38,6 +62,14 @@
 		"reason": "link_changed",
 		"message": "The guest linked to example-host has changed.",
 		"waits": false,
+		"outcome": "not_patched",
+		"params": {
+			"node": "pve1",
+			"id": "104",
+			"label": "VMID",
+			"n": null,
+			"m": null
+		},
 		"fix": {
 			"kind": "link",
 			"host_id": "3f0e6a52-7c1b-4d8e-9a20-5b6c7d8e9f01"
@@ -49,6 +81,14 @@
 		"reason": "guest_gone",
 		"message": "VMID 104 is no longer on pve1.",
 		"waits": false,
+		"outcome": "not_patched",
+		"params": {
+			"node": "pve1",
+			"id": "104",
+			"label": "VMID",
+			"n": null,
+			"m": null
+		},
 		"fix": {
 			"kind": "link",
 			"host_id": "3f0e6a52-7c1b-4d8e-9a20-5b6c7d8e9f01"
@@ -60,6 +100,14 @@
 		"reason": "node_offline",
 		"message": "The agent on pve1 is offline.",
 		"waits": true,
+		"outcome": "not_patched",
+		"params": {
+			"node": "pve1",
+			"id": "104",
+			"label": "VMID",
+			"n": null,
+			"m": null
+		},
 		"fix": {
 			"kind": "node",
 			"host_id": "8a4d2c10-1b3e-4f5a-8c7d-6e9f0a1b2c3d"
@@ -71,6 +119,14 @@
 		"reason": "inventory_stale",
 		"message": "pve1 has not sent its guest list for over an hour.",
 		"waits": true,
+		"outcome": "not_patched",
+		"params": {
+			"node": "pve1",
+			"id": "104",
+			"label": "VMID",
+			"n": null,
+			"m": null
+		},
 		"fix": {
 			"kind": "node",
 			"host_id": "8a4d2c10-1b3e-4f5a-8c7d-6e9f0a1b2c3d"
@@ -82,6 +138,14 @@
 		"reason": "node_agent_too_old",
 		"message": "The agent on pve1 is too old to take snapshots.",
 		"waits": false,
+		"outcome": "not_patched",
+		"params": {
+			"node": "pve1",
+			"id": "104",
+			"label": "VMID",
+			"n": null,
+			"m": null
+		},
 		"fix": {
 			"kind": "node",
 			"host_id": "8a4d2c10-1b3e-4f5a-8c7d-6e9f0a1b2c3d"
@@ -93,6 +157,14 @@
 		"reason": "host_agent_too_old",
 		"message": "The agent on example-host is too old to prove the link.",
 		"waits": false,
+		"outcome": "not_patched",
+		"params": {
+			"node": "pve1",
+			"id": "104",
+			"label": "VMID",
+			"n": null,
+			"m": null
+		},
 		"fix": {
 			"kind": "host",
 			"host_id": "3f0e6a52-7c1b-4d8e-9a20-5b6c7d8e9f01"
@@ -104,6 +176,14 @@
 		"reason": "inventory_not_allowed",
 		"message": "pve1 does not share its guest list.",
 		"waits": false,
+		"outcome": "not_patched",
+		"params": {
+			"node": "pve1",
+			"id": "104",
+			"label": "VMID",
+			"n": null,
+			"m": null
+		},
 		"fix": {
 			"kind": "node_policy",
 			"host_id": "8a4d2c10-1b3e-4f5a-8c7d-6e9f0a1b2c3d"
@@ -115,6 +195,14 @@
 		"reason": "snapshots_not_allowed",
 		"message": "Snapshots are not allowed on pve1.",
 		"waits": false,
+		"outcome": "not_patched",
+		"params": {
+			"node": "pve1",
+			"id": "104",
+			"label": "VMID",
+			"n": null,
+			"m": null
+		},
 		"fix": {
 			"kind": "node_policy",
 			"host_id": "8a4d2c10-1b3e-4f5a-8c7d-6e9f0a1b2c3d"
@@ -126,6 +214,14 @@
 		"reason": "snapshots_not_supported",
 		"message": "PatchMon cannot take snapshots on pve1.",
 		"waits": false,
+		"outcome": "not_patched",
+		"params": {
+			"node": "pve1",
+			"id": "104",
+			"label": "VMID",
+			"n": null,
+			"m": null
+		},
 		"fix": null
 	},
 	{
@@ -134,6 +230,14 @@
 		"reason": "storage_unsupported",
 		"message": "A disk of example-host is on storage PatchMon does not snapshot yet.",
 		"waits": false,
+		"outcome": "not_patched",
+		"params": {
+			"node": "pve1",
+			"id": "104",
+			"label": "VMID",
+			"n": null,
+			"m": null
+		},
 		"fix": null
 	},
 	{
@@ -142,6 +246,14 @@
 		"reason": "storage_too_full",
 		"message": "The storage for example-host is 91% full. The limit on pve1 is 85%.",
 		"waits": true,
+		"outcome": "not_patched",
+		"params": {
+			"node": "pve1",
+			"id": "104",
+			"label": "VMID",
+			"n": 91,
+			"m": 85
+		},
 		"fix": {
 			"kind": "node",
 			"host_id": "8a4d2c10-1b3e-4f5a-8c7d-6e9f0a1b2c3d"
@@ -153,6 +265,14 @@
 		"reason": "guest_protected",
 		"message": "example-host uses high availability or replication. PatchMon does not take snapshots of these yet.",
 		"waits": false,
+		"outcome": "not_patched",
+		"params": {
+			"node": "pve1",
+			"id": "104",
+			"label": "VMID",
+			"n": null,
+			"m": null
+		},
 		"fix": null
 	},
 	{
@@ -161,6 +281,14 @@
 		"reason": "guest_locked",
 		"message": "pve1 is busy with another task on example-host.",
 		"waits": true,
+		"outcome": "not_patched",
+		"params": {
+			"node": "pve1",
+			"id": "104",
+			"label": "VMID",
+			"n": null,
+			"m": null
+		},
 		"fix": null
 	}
 ]

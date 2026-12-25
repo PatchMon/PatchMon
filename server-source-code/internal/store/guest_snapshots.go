@@ -149,7 +149,7 @@ func StartSnapshot(ctx context.Context, q *db.Queries, now time.Time, g hypervis
 	hostID, nodeID := g.HostID(), g.NodeID()
 	name := SnapshotName(now, runID)
 	n, err := q.InsertGuestSnapshot(ctx, db.InsertGuestSnapshotParams{ID: snapshotID, HostID: &hostID, NodeHostID: &nodeID, PatchRunID: &runID, RunID: runID,
-		HostName: g.HostName(), NodeName: g.NodeName(), ExternalID: g.Identity().ExternalID, Kind: g.Identity().Kind, Identity: identity, Name: name,
+		HostName: g.HostName(), NodeName: g.NodeName(), ExternalID: g.Identity().ExternalID, Kind: g.Identity().Kind, Platform: g.Platform(), IDLabel: g.IDLabel(), Identity: identity, Name: name,
 		DeleteAfter: timestamptz(deleteAfter), CreatedAt: timestamptz(now)})
 	if err != nil || n == 0 {
 		return "", "", false, err
@@ -293,6 +293,7 @@ func finishJob(ctx context.Context, q *db.Queries, job db.GuestJob, r GuestJobRe
 		Ref     string     `json:"ref"`
 		TakenAt *time.Time `json:"taken_at"`
 		Frozen  *bool      `json:"frozen"`
+		Mounts  *int32     `json:"uncovered_mounts"`
 		State   string     `json:"state"`
 		Deleted bool       `json:"deleted"`
 	}
@@ -327,7 +328,10 @@ func finishJob(ctx context.Context, q *db.Queries, job db.GuestJob, r GuestJobRe
 		}
 		if code == "" {
 			code = hypervisor.SnapshotFailed
-			if status == "timed_out" {
+			switch {
+			case status == "timed_out" && !job.SentAt.Valid:
+				code = hypervisor.NodeOffline
+			case status == "timed_out":
 				code = hypervisor.SnapshotTimeout
 			}
 		}
@@ -358,7 +362,7 @@ func finishJob(ctx context.Context, q *db.Queries, job db.GuestJob, r GuestJobRe
 		if err != nil || snap == nil {
 			return err
 		}
-		change := snapshotChange{snap: *snap, code: code, error: r.Error, ref: res.Ref, takenAt: res.TakenAt, frozen: res.Frozen, now: now}
+		change := snapshotChange{snap: *snap, code: code, error: r.Error, ref: res.Ref, takenAt: res.TakenAt, frozen: res.Frozen, mounts: res.Mounts, now: now}
 		switch job.Op {
 		case GuestJobSnapshotCreate:
 			return change.created(ctx, q, succeeded, !job.SentAt.Valid || neverStarted(code))
@@ -378,7 +382,7 @@ func finishJob(ctx context.Context, q *db.Queries, job db.GuestJob, r GuestJobRe
 func neverStarted(code string) bool {
 	switch code {
 	case hypervisor.IdentityChanged, hypervisor.SnapshotsNotAllowed, hypervisor.SnapshotsNotSupported, hypervisor.StorageUnsupported, hypervisor.StorageTooFull,
-		hypervisor.GuestProtected, hypervisor.GuestLocked, hypervisor.GuestGone, hypervisor.ProviderBusy, hypervisor.SnapshotExists, hypervisor.RefusedByPolicy:
+		hypervisor.GuestProtected, hypervisor.GuestLocked, hypervisor.GuestGone, hypervisor.SnapshotExists, hypervisor.RefusedByPolicy:
 		return true
 	}
 	return false
@@ -391,6 +395,7 @@ type snapshotChange struct {
 	ref     string
 	takenAt *time.Time
 	frozen  *bool
+	mounts  *int32
 	now     time.Time
 }
 
@@ -409,7 +414,7 @@ func (c snapshotChange) audit(ctx context.Context, q *db.Queries, event string, 
 }
 
 func (c snapshotChange) present(ctx context.Context, q *db.Queries) error {
-	n, err := q.MarkSnapshotPresent(ctx, db.MarkSnapshotPresentParams{ID: c.snap.ID, Ref: &c.ref, TakenAt: timestamptz(*c.takenAt), Frozen: c.frozen})
+	n, err := q.MarkSnapshotPresent(ctx, db.MarkSnapshotPresentParams{ID: c.snap.ID, Ref: &c.ref, TakenAt: timestamptz(*c.takenAt), Frozen: c.frozen, UncoveredMounts: c.mounts})
 	if err != nil || n == 0 {
 		return err
 	}
@@ -433,6 +438,9 @@ func (c snapshotChange) created(ctx context.Context, q *db.Queries, succeeded, n
 	switch {
 	case succeeded:
 		return c.present(ctx, q)
+	case c.code == hypervisor.ProviderBusy:
+		_, err := q.AskSnapshotAgain(ctx, db.AskSnapshotAgainParams{ID: c.snap.ID, At: timestamptz(c.now.Add(snapshotAskEvery)), Code: &c.code})
+		return err
 	case notMade:
 		return c.failed(ctx, q)
 	}
@@ -461,7 +469,11 @@ func (c snapshotChange) deleted(ctx context.Context, q *db.Queries, succeeded bo
 	state := "deleted"
 	if !succeeded {
 		if c.code != hypervisor.GuestGone {
-			_, err := q.ReturnSnapshotDelete(ctx, db.ReturnSnapshotDeleteParams{ID: c.snap.ID, At: timestamptz(c.now.Add(deleteRetry(c.snap.Attempts))), Code: &c.code, Error: c.error})
+			wait, failures := deleteRetry(c.snap.Attempts), int32(1)
+			if c.code == hypervisor.ProviderBusy {
+				wait, failures = snapshotAskEvery, 0
+			}
+			_, err := q.ReturnSnapshotDelete(ctx, db.ReturnSnapshotDeleteParams{ID: c.snap.ID, At: timestamptz(c.now.Add(wait)), Failures: failures, Code: &c.code, Error: c.error})
 			return err
 		}
 		state = "missing"
@@ -603,6 +615,7 @@ func (s *GuestSnapshotsStore) Confirm(ctx context.Context, hostID, guestID, exte
 // VerifyState is what the link card needs to offer Verify and Confirm.
 type VerifyState struct {
 	CanVerify, CanConfirm bool
+	Verifying             bool
 	ProblemCode           string
 }
 
@@ -628,6 +641,7 @@ func (s *GuestSnapshotsStore) VerifyState(ctx context.Context, hostID string) (V
 	if err != nil || last == nil {
 		return st, err
 	}
+	st.Verifying = last.Status == "queued" || last.Status == "sent" || last.Status == "started"
 	if last.Code != nil && (last.Status == "failed" || last.Status == "timed_out") {
 		st.ProblemCode = *last.Code
 	}
@@ -712,6 +726,9 @@ func (s *GuestSnapshotsStore) Settle(ctx context.Context, now time.Time) error {
 				if open, err := q.SnapshotHasOpenJob(ctx, snap.ID); err != nil || open {
 					return err
 				}
+				if snap.LastCode != nil && *snap.LastCode == hypervisor.ProviderBusy {
+					return tryAgain(ctx, q, snap, now)
+				}
 				return snapshotJob(ctx, q, now, GuestJobSnapshotStatus, snap)
 			}
 			if busy, err := q.SnapshotIsInUse(ctx, snap.ID); err != nil || busy || snap.DeleteAfter.Time.After(now) {
@@ -723,6 +740,31 @@ func (s *GuestSnapshotsStore) Settle(ctx context.Context, now time.Time) error {
 		}
 	}
 	return nil
+}
+
+// tryAgain asks a node that was busy to make a snapshot, as long as its run still waits for it. The node refused
+// before it touched the guest, so there is nothing to look for when the time is up.
+func tryAgain(ctx context.Context, q *db.Queries, snap db.GuestSnapshot, now time.Time) error {
+	giveUp := func(code string) error {
+		return snapshotChange{snap: snap, code: code, now: now}.failed(ctx, q)
+	}
+	waits, err := q.RunWaitsForSnapshot(ctx, snap.RunID)
+	if err != nil {
+		return err
+	}
+	if !waits || snap.HostID == nil || now.Sub(snap.CreatedAt.Time) >= SnapshotBusyLimit {
+		return giveUp(hypervisor.ProviderBusy)
+	}
+	g, err := hypervisor.VerifiedGuest(ctx, q, *snap.HostID)
+	if errors.Is(err, hypervisor.ErrNotVerified) || (err == nil && (!SnapshotIsOf(snap, g) || g.NodeID() != *snap.NodeHostID)) {
+		return giveUp(hypervisor.LinkChanged)
+	}
+	if err != nil {
+		return err
+	}
+	_, err = insertGuestJob(ctx, q, now, guestJobSpec{op: GuestJobSnapshotCreate, nodeID: g.NodeID(), hostID: g.HostID(), guest: g.Identity(), runID: &snap.RunID, snapshotID: &snap.ID,
+		snapshot: &GuestJobSnapshot{Name: snap.Name, RunID: snap.RunID, DeleteAfter: snap.DeleteAfter.Time.UTC()}, queueUntil: snap.CreatedAt.Time.Add(SnapshotBusyLimit)})
+	return err
 }
 
 // OverdueSnapshots lists snapshots that should have been removed more than a day ago.
@@ -741,10 +783,10 @@ func UnhealthyUntil(now time.Time) pgtype.Timestamptz {
 }
 
 // SnapshotQueueWait is how long a snapshot may wait for its node to finish the ones before it, and
-// SnapshotRetryWait how long a run waits before it asks a busy node again.
+// SnapshotBusyLimit how long a run keeps asking a node that says it is busy.
 const (
 	SnapshotQueueWait = guestJobQueueWait
-	SnapshotRetryWait = time.Minute
+	SnapshotBusyLimit = 30 * time.Minute
 )
 
 // SnapshotIsOf reports whether a stored snapshot belongs to guest g, wherever it runs now.

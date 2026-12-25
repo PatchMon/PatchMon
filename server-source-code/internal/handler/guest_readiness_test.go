@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,7 +12,6 @@ import (
 	"time"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/agentregistry"
-	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/hypervisor"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
@@ -34,7 +34,6 @@ type snapLab struct {
 func newSnapLab(t *testing.T, d *database.DB) *snapLab {
 	t.Helper()
 	l := &snapLab{hvLab: newHVLab(t, d)}
-	l.h.WithGuestJobs(store.NewGuestSnapshotsStore(&hostctx.DBResolver{}), nil)
 	r := l.router.(chi.Router)
 	r.Post("/hosts/guest-jobs/{jobId}/result", l.h.JobResult)
 	r.Post("/hosts/{hostId}/hypervisor-link/verify", l.h.VerifyLink)
@@ -175,6 +174,10 @@ func TestVerifyAndConfirm(t *testing.T) {
 		t.Fatalf("link = %v", got)
 	}
 	job := l.want(http.StatusAccepted, http.MethodPost, link+"/verify", "")["job_id"].(string)
+	matchesFixture(t, "link_verifying.json", l.link(l.db01))
+	if got := l.link(l.db01); got["verifying"] != true {
+		t.Errorf("while the proof is under way: %v", got["verifying"])
+	}
 	if again := l.want(http.StatusAccepted, http.MethodPost, link+"/verify", "")["job_id"]; again != job {
 		t.Error("a second request started a second proof")
 	}
@@ -201,7 +204,7 @@ func TestVerifyAndConfirm(t *testing.T) {
 	if code, _ := l.result(l.node, job, answer); code != http.StatusOK {
 		t.Errorf("proof: %d", code)
 	}
-	if got := l.link(l.db01); got["trust"] != "verified" || got["verified_by"] != "proof" || got["problem_code"] != nil {
+	if got := l.link(l.db01); got["trust"] != "verified" || got["verified_by"] != "proof" || got["problem_code"] != nil || got["verifying"] != false {
 		t.Errorf("after the proof: %v", got)
 	}
 	if code, _ := l.result(l.node, job, answer); code != http.StatusConflict {
@@ -289,7 +292,17 @@ func TestSavingAPolicyWithHostsThatAreNotReady(t *testing.T) {
 	if strings.Contains(stored(), "guest_snapshot") {
 		t.Fatal("a refused save was stored")
 	}
+	matchesFixture(t, "hosts_not_ready.json", body)
+	outcome := func(m map[string]any) any { return m["hosts"].([]any)[0].(map[string]any)["outcome"] }
+	if outcome(body) != hypervisor.OutcomeNotPatched {
+		t.Errorf("outcome with block = %v", outcome(body))
+	}
 	check := body["check"].(string)
+	cont := strings.Replace(snapshotSettings, `"guest_snapshot"`, `"guest_snapshot","on_failure":"continue"`, 1)
+	rec := f.do(f.h.Update, http.MethodPut, "/policies/"+p.ID, `{"name":"Snap","settings":`+cont+`,"acknowledge":"`+check+`"}`, "policyId", p.ID)
+	if m := decode(rec); rec.Code != http.StatusConflict || outcome(m) != hypervisor.OutcomeWithoutSnapshot || m["check"] == check {
+		t.Errorf("switching to continue with the answer for block: %d %v", rec.Code, m)
+	}
 	if rec := update(`,"acknowledge":"` + strings.Repeat("0", 64) + `"`); rec.Code != http.StatusConflict {
 		t.Errorf("a wrong answer: %d", rec.Code)
 	}
@@ -312,6 +325,25 @@ func TestSavingAPolicyWithHostsThatAreNotReady(t *testing.T) {
 	if n := f.auditCount(store.AuditPolicySavedHostsNotReady); n != 1 {
 		t.Errorf("%d saves audited", n)
 	}
+	put := func(name, settings string) (int, map[string]any) {
+		rec := f.do(f.h.Update, http.MethodPut, "/policies/"+p.ID, `{"name":"`+name+`","settings":`+settings+`}`, "policyId", p.ID)
+		return rec.Code, decode(rec)
+	}
+	if code, m := put("Renamed", snapshotSettings); code != http.StatusOK {
+		t.Errorf("a rename asks again: %d %v", code, m)
+	}
+	if code, m := put("Renamed", strings.Replace(snapshotSettings, `"guest_snapshot"`, `"guest_snapshot","keep_days":7`, 1)); code != http.StatusOK {
+		t.Errorf("a longer keep time asks again: %d %v", code, m)
+	}
+	if code, m := put("Renamed", cont); code != http.StatusConflict || m["total"] != 2.0 {
+		t.Errorf("another failure rule: %d %v", code, m)
+	}
+	f.host("h5")
+	f.host("h6")
+	f.group("g", "h2", "h5", "h6")
+	if rec := f.assign(p.ID, "group", "g"); rec.Code != http.StatusConflict || decode(rec)["total"] != 2.0 {
+		t.Errorf("a group with one host the policy already covers: %d %s", rec.Code, rec.Body)
+	}
 	eff, err := policy.NewResolver(store.NewPoliciesStore(f.d)).ForHost(f.ctx, "h1")
 	if err != nil || len(eff.Actions) != 0 || eff.Sources["actions"].Kind != policy.SourceHost {
 		t.Errorf("h1 effective actions = %v from %v (%v)", eff.Actions, eff.Sources["actions"], err)
@@ -325,7 +357,7 @@ func TestSavingAPolicyWithHostsThatAreNotReady(t *testing.T) {
 	}{
 		"as saved":      {`{"policy_id":"` + p.ID + `"}`, 2},
 		"without it":    {`{"policy_id":"` + p.ID + `","actions":[]}`, 0},
-		"continue":      {`{"policy_id":"` + p.ID + `","actions":[{"phase":"pre","kind":"guest_snapshot","on_failure":"continue"}]}`, 0},
+		"continue":      {`{"policy_id":"` + p.ID + `","actions":[{"phase":"pre","kind":"guest_snapshot","on_failure":"continue"}]}`, 2},
 		"hosts only":    {`{"host_ids":["h1","h2","nope"]}`, 1},
 		"new policy":    {`{"host_ids":["h1","h2"],"actions":[{"phase":"pre","kind":"guest_snapshot"}]}`, 2},
 		"none selected": {`{"host_ids":[]}`, 0},
@@ -340,13 +372,13 @@ func TestSavingAPolicyWithHostsThatAreNotReady(t *testing.T) {
 	}
 
 	f.host("h4")
-	rec := f.assign(p.ID, "host", "h4")
+	rec = f.assign(p.ID, "host", "h4")
 	if rec.Code != http.StatusConflict || f.count(`SELECT count(*) FROM policy_assignments WHERE target_id = 'h4'`) != 0 {
 		t.Errorf("assigning an unready host: %d", rec.Code)
 	}
-	put := f.do(f.h.PutOverride, http.MethodPut, "/hosts/h4/policy-override", `{"settings":`+snapshotSettings+`}`, "hostId", "h4")
-	if put.Code != http.StatusConflict || f.count(`SELECT count(*) FROM host_policy_overrides WHERE host_id = 'h4'`) != 0 {
-		t.Errorf("an override that needs a snapshot: %d", put.Code)
+	ov := f.do(f.h.PutOverride, http.MethodPut, "/hosts/h4/policy-override", `{"settings":`+snapshotSettings+`}`, "hostId", "h4")
+	if ov.Code != http.StatusConflict || f.count(`SELECT count(*) FROM host_policy_overrides WHERE host_id = 'h4'`) != 0 {
+		t.Errorf("an override that needs a snapshot: %d", ov.Code)
 	}
 }
 
@@ -388,12 +420,28 @@ func TestRunsFollowThePolicysSnapshotAction(t *testing.T) {
 	}
 	if code, m := trigger(block, ""); code != http.StatusConflict || m["code"] != hypervisor.SnapshotNotReady || actions(block) != "-" {
 		t.Errorf("block: %d %v %s", code, m, actions(block))
-	} else if h := m["hosts"].([]any)[0].(map[string]any); h["reason"] != hypervisor.NotLinked {
-		t.Errorf("reason = %v", h)
+	} else {
+		matchesFixture(t, "snapshot_not_ready.json", m)
+		if h := m["hosts"].([]any)[0].(map[string]any); h["reason"] != hypervisor.NotLinked || h["outcome"] != hypervisor.OutcomeNotPatched {
+			t.Errorf("reason = %v", h)
+		}
 	}
 	if code, m := trigger(cont, ""); code != http.StatusOK || !strings.Contains(actions(cont), "guest_snapshot") || m["snapshot_warnings"] == nil {
 		t.Errorf("continue: %d %v %s", code, m, actions(cont))
+	} else {
+		matchesFixture(t, "snapshot_warnings.json", map[string]any{"snapshot_warnings": m["snapshot_warnings"]})
 	}
+	scheduled := insertBulkTestHost(t, f.d, "apt")
+	override(scheduled, "continue")
+	if _, err := f.h.CreatePolicyRun(f.ctx, policysched.Run{HostID: scheduled, PolicyID: "p1", PolicyName: "Nightly", RebootPolicy: "never"}); err != nil || !strings.Contains(actions(scheduled), "guest_snapshot") {
+		t.Errorf("a scheduled run with continue: %v %s", err, actions(scheduled))
+	}
+	bulk := httptest.NewRequest(http.MethodPost, "/patching/trigger/bulk", strings.NewReader(`{"host_ids":["`+block+`"],"patch_type":"patch_all"}`)).WithContext(context.WithValue(f.ctx, middleware.UserRoleKey, "superadmin"))
+	bulkRec := httptest.NewRecorder()
+	f.h.TriggerBulk(bulkRec, bulk)
+	var skipped map[string]any
+	_ = json.Unmarshal(bulkRec.Body.Bytes(), &skipped)
+	matchesFixture(t, "bulk_skipped.json", map[string]any{"skipped": skipped["skipped"]})
 	var notReady *policysched.NotReadyError
 	if _, err := f.h.CreatePolicyRun(f.ctx, policysched.Run{HostID: block, PolicyID: "p1", PolicyName: "Nightly", RebootPolicy: "never"}); !errors.As(err, &notReady) || notReady.Code != hypervisor.NotLinked || notReady.Waits {
 		t.Errorf("a scheduled run: %v", err)
@@ -409,5 +457,105 @@ func TestRunsFollowThePolicysSnapshotAction(t *testing.T) {
 	}
 	if got := actions(block); got != "none" {
 		t.Errorf("runs of the blocked host: %s", got)
+	}
+}
+
+func TestNotReadyWithoutHostPermissionNamesNothing(t *testing.T) {
+	r := hypervisor.Reason{Code: hypervisor.SnapshotsNotAllowed, HostID: "h", HostName: "db-01", NodeID: "n", NodeName: "pve1", IDLabel: "VMID", ExternalID: "104", Outcome: hypervisor.OutcomeNotPatched}
+	b, _ := json.Marshal(notReadyJSON([]hypervisor.Reason{r}, false))
+	if strings.Contains(string(b), "db-01") || strings.Contains(string(b), "pve1") {
+		t.Errorf("named without can_view_hosts: %s", b)
+	}
+	var got any
+	_ = json.Unmarshal(b, &got)
+	var want any
+	_ = json.Unmarshal(hvFixture(t, "not_ready_without_names.json"), &want)
+	sameShape(t, "not_ready_without_names", want, got)
+	for _, code := range []string{hypervisor.NotLinked, hypervisor.GuestGone, hypervisor.NodeOffline, hypervisor.InventoryStale, hypervisor.StorageTooFull, hypervisor.GuestLocked, hypervisor.ProofFailed,
+		hypervisor.ProviderBusy, hypervisor.SnapshotFailed, hypervisor.GuestOffline, hypervisor.LinkChanged, hypervisor.StorageUnsupported, hypervisor.NotOurSnapshot} {
+		r.Code, r.UsedPercent, r.MaxPercent = code, 91, 85
+		if m := r.Message(false); strings.Contains(m, "db-01") || strings.Contains(m, "pve1") || m[0] < 'A' || m[0] > 'Z' {
+			t.Errorf("%s: %q", code, m)
+		}
+	}
+}
+
+func TestNotReadyFixturesMatchTheServer(t *testing.T) {
+	type list struct {
+		Check string         `json:"check"`
+		Total int            `json:"total"`
+		Hosts []notReadyHost `json:"hosts"`
+	}
+	read := func(name string, v any) {
+		t.Helper()
+		d := json.NewDecoder(bytes.NewReader(hvFixture(t, name)))
+		d.DisallowUnknownFields()
+		if err := d.Decode(v); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+	}
+	reasons := func(hosts []notReadyHost) []hypervisor.Reason {
+		out := make([]hypervisor.Reason, len(hosts))
+		for i, h := range hosts {
+			out[i] = hypervisor.Reason{HostID: h.HostID, Code: h.Reason, Outcome: h.Outcome}
+		}
+		return out
+	}
+	checks := map[string]bool{}
+	for name, outcome := range map[string]string{"hosts_not_ready.json": hypervisor.OutcomeNotPatched, "hosts_not_ready_continue.json": hypervisor.OutcomeWithoutSnapshot} {
+		var l struct {
+			list
+			Error string `json:"error"`
+			Code  string `json:"code"`
+		}
+		read(name, &l)
+		if l.Code != hypervisor.HostsNotReady || l.Total != len(l.Hosts) || l.Error != notReadySentence(l.Total) || l.Check != notReadyCheck(reasons(l.Hosts)) {
+			t.Errorf("%s does not match what the server sends", name)
+		}
+		for _, h := range l.Hosts {
+			if h.Outcome != outcome {
+				t.Errorf("%s: outcome %q", name, h.Outcome)
+			}
+		}
+		checks[l.Check] = true
+	}
+	if len(checks) != 2 {
+		t.Error("block and continue have the same check")
+	}
+	var ready list
+	read("readiness.json", &ready)
+	if ready.Check != notReadyCheck(reasons(ready.Hosts)) {
+		t.Error("readiness.json has another check")
+	}
+	var warnings struct {
+		Items []notReadyHost `json:"snapshot_warnings"`
+	}
+	read("snapshot_warnings.json", &warnings)
+	if len(warnings.Items) != 1 || warnings.Items[0].Outcome != hypervisor.OutcomeWithoutSnapshot {
+		t.Errorf("snapshot_warnings.json = %+v", warnings.Items)
+	}
+	var all []notReadyHost
+	read("not_ready_reasons.json", &all)
+	if len(all) != 16 {
+		t.Errorf("%d reasons in the fixture", len(all))
+	}
+	for _, h := range all {
+		r := hypervisor.Reason{Code: h.Reason, HostID: h.HostID, HostName: h.HostName, Outcome: h.Outcome}
+		for dst, v := range map[*string]*string{&r.NodeName: h.Params.Node, &r.ExternalID: h.Params.ID, &r.IDLabel: h.Params.Label} {
+			if v != nil {
+				*dst = *v
+			}
+		}
+		if h.Params.N != nil && h.Params.M != nil {
+			r.UsedPercent, r.MaxPercent = *h.Params.N, *h.Params.M
+		}
+		if h.Fix != nil {
+			r.NodeID = h.Fix.HostID
+		}
+		got, _ := json.Marshal(notReadyJSON([]hypervisor.Reason{r}, true)[0])
+		want, _ := json.Marshal(h)
+		if string(got) != string(want) {
+			t.Errorf("%s:\n got %s\nwant %s", h.Reason, got, want)
+		}
 	}
 }

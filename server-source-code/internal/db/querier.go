@@ -1122,6 +1122,7 @@ type Querier interface {
 	RevokeSessionByID(ctx context.Context, arg RevokeSessionByIDParams) error
 	RevokeTrustedDeviceByID(ctx context.Context, arg RevokeTrustedDeviceByIDParams) error
 	RotateMCPOAuthRefresh(ctx context.Context, arg RotateMCPOAuthRefreshParams) (int64, error)
+	RunWaitsForSnapshot(ctx context.Context, id string) (bool, error)
 	SaveAccountLinkEnrolment(ctx context.Context, arg SaveAccountLinkEnrolmentParams) error
 	SaveAccountLinkRefresh(ctx context.Context, arg SaveAccountLinkRefreshParams) (int64, error)
 	SaveAccountLinkRegistration(ctx context.Context, arg SaveAccountLinkRegistrationParams) (int64, error)
@@ -1165,6 +1166,7 @@ type Querier interface {
 	// A ring started by an administrator gets its start time from the next sweep's clock.
 	SetRolloutRingStarted(ctx context.Context, arg SetRolloutRingStartedParams) (int64, error)
 	SetRolloutRingWindow(ctx context.Context, arg SetRolloutRingWindowParams) (int64, error)
+	SetSkippedStepReason(ctx context.Context, arg SetSkippedStepReasonParams) (int64, error)
 	SetSnapshotDeleteAfter(ctx context.Context, arg SetSnapshotDeleteAfterParams) (int64, error)
 	SetSnapshotHealthy(ctx context.Context, arg SetSnapshotHealthyParams) (int64, error)
 	SetTemporaryPassword(ctx context.Context, arg SetTemporaryPasswordParams) error

@@ -1748,7 +1748,7 @@ func (h *PatchingHandler) TriggerBulk(w http.ResponseWriter, r *http.Request) {
 	}
 	batchID, stagger := batch.ID, int(batch.StaggerSeconds)
 	created := []map[string]interface{}{}
-	skipped := []map[string]string{}
+	skipped := []any{}
 	for _, id := range ids {
 		host := byID[id]
 		if host == nil {
@@ -1769,12 +1769,11 @@ func (h *PatchingHandler) TriggerBulk(w http.ResponseWriter, r *http.Request) {
 		perHost.HostID = id
 		out, e := h.createTriggeredRun(r, host, &perHost, &batchID, time.Duration((offset+len(created))*stagger)*time.Second)
 		if e != nil {
-			row := map[string]string{"host_id": id, "reason": runRequestErrorMessage(e)}
 			if e.notReady != nil {
-				row["code"], row["not_ready"] = hypervisor.SnapshotNotReady, e.notReady.Code
-				row["reason"] = e.notReady.Message(h.namesHosts(r.Context()))
+				skipped = append(skipped, skippedNotReady{Code: hypervisor.SnapshotNotReady, notReadyHost: notReadyJSON([]hypervisor.Reason{*e.notReady}, h.namesHosts(r.Context()))[0]})
+				continue
 			}
-			skipped = append(skipped, row)
+			skipped = append(skipped, map[string]string{"host_id": id, "reason": runRequestErrorMessage(e)})
 			continue
 		}
 		row := map[string]interface{}{"host_id": id, "patch_run_id": out.PatchRunID, "status": out.Status, "run_at": out.RunAt.UTC().Format(time.RFC3339)}

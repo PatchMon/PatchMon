@@ -129,7 +129,8 @@ type linkResponse struct {
 	VerifiedAt  *time.Time      `json:"verified_at"`
 	Problem     *string         `json:"problem"`
 	Candidates  []linkCandidate `json:"candidates"`
-	ProblemCode *string         `json:"problem_code,omitempty"`
+	ProblemCode *string         `json:"problem_code"`
+	Verifying   bool            `json:"verifying"`
 	CanVerify   bool            `json:"can_verify"`
 	CanConfirm  bool            `json:"can_confirm"`
 }
@@ -163,7 +164,7 @@ func (h *HypervisorsHandler) writeLink(w http.ResponseWriter, r *http.Request, h
 				Error(w, http.StatusInternalServerError, "Failed to load the hypervisor link")
 				return
 			}
-			out.CanVerify, out.CanConfirm = st.CanVerify, st.CanConfirm
+			out.CanVerify, out.CanConfirm, out.Verifying = st.CanVerify, st.CanConfirm, st.Verifying
 			if st.ProblemCode != "" {
 				out.ProblemCode = &st.ProblemCode
 			}

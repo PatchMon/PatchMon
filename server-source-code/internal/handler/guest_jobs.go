@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
@@ -131,7 +132,7 @@ func (h *HypervisorsHandler) VerifyAll(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.advance(r.Context(), "")
-	JSON(w, http.StatusAccepted, map[string]int{"started": started})
+	JSON(w, http.StatusAccepted, map[string]int{"queued": started})
 }
 
 // ConfirmLink handles POST /hosts/{hostId}/hypervisor-link/confirm.
@@ -162,26 +163,31 @@ func (h *HypervisorsHandler) ConfirmLink(w http.ResponseWriter, r *http.Request)
 }
 
 type snapshotResponse struct {
-	ID          string     `json:"id,omitempty"`
-	HostID      *string    `json:"host_id,omitempty"`
-	NodeHostID  *string    `json:"node_host_id,omitempty"`
-	PatchRunID  *string    `json:"patch_run_id,omitempty"`
-	Name        string     `json:"name"`
-	NodeName    string     `json:"node_name"`
-	ExternalID  string     `json:"external_id"`
-	Kind        string     `json:"kind,omitempty"`
-	State       string     `json:"state"`
-	TakenAt     *time.Time `json:"taken_at"`
-	DeleteAfter time.Time  `json:"delete_after"`
-	DeletedAt   *time.Time `json:"deleted_at"`
-	Healthy     *bool      `json:"healthy"`
-	Frozen      *bool      `json:"frozen"`
-	LastCode    *string    `json:"last_code"`
-	LastError   *string    `json:"last_error"`
+	ID              string     `json:"id"`
+	HostID          *string    `json:"host_id"`
+	NodeHostID      *string    `json:"node_host_id"`
+	PatchRunID      *string    `json:"patch_run_id"`
+	Name            string     `json:"name"`
+	NodeName        string     `json:"node_name"`
+	ExternalID      string     `json:"external_id"`
+	Kind            string     `json:"kind"`
+	Platform        string     `json:"platform"`
+	IDLabel         string     `json:"id_label"`
+	State           string     `json:"state"`
+	TakenAt         *time.Time `json:"taken_at"`
+	DeleteAfter     time.Time  `json:"delete_after"`
+	DeletedAt       *time.Time `json:"deleted_at"`
+	Healthy         *bool      `json:"healthy"`
+	Frozen          *bool      `json:"frozen"`
+	UncoveredMounts *int32     `json:"uncovered_mounts"`
+	Attempts        int32      `json:"attempts"`
+	LastCode        *string    `json:"last_code"`
+	LastError       *string    `json:"last_error"`
 }
 
 func snapshotJSON(s db.GuestSnapshot) snapshotResponse {
-	return snapshotResponse{ID: s.ID, HostID: s.HostID, NodeHostID: s.NodeHostID, PatchRunID: s.PatchRunID, Name: s.Name, NodeName: s.NodeName, ExternalID: s.ExternalID, Kind: s.Kind,
+	return snapshotResponse{ID: s.ID, HostID: s.HostID, NodeHostID: s.NodeHostID, PatchRunID: s.PatchRunID, Name: s.Name, NodeName: s.NodeName, ExternalID: s.ExternalID, Kind: s.Kind, Platform: s.Platform, IDLabel: s.IDLabel,
+		UncoveredMounts: s.UncoveredMounts, Attempts: s.Attempts,
 		State: s.State, TakenAt: pgtime.PtrTz(s.TakenAt), DeleteAfter: s.DeleteAfter.Time.UTC(), DeletedAt: pgtime.PtrTz(s.DeletedAt), Healthy: s.Healthy, Frozen: s.Frozen, LastCode: s.LastCode, LastError: s.LastError}
 }
 
@@ -240,12 +246,13 @@ func (h *PatchingHandler) runSteps(ctx context.Context) *store.GuestSnapshotsSto
 }
 
 type runStepResponse struct {
-	Kind       string     `json:"kind"`
-	Status     string     `json:"status"`
-	Code       *string    `json:"code"`
-	Detail     *string    `json:"detail"`
-	StartedAt  *time.Time `json:"started_at"`
-	FinishedAt *time.Time `json:"finished_at"`
+	Kind       string          `json:"kind"`
+	Status     string          `json:"status"`
+	Code       *string         `json:"code"`
+	Detail     *string         `json:"detail"`
+	Params     json.RawMessage `json:"params"`
+	StartedAt  *time.Time      `json:"started_at"`
+	FinishedAt *time.Time      `json:"finished_at"`
 }
 
 // addRunSteps adds the phase, steps and snapshot of a run to its response.
@@ -258,7 +265,7 @@ func (h *PatchingHandler) addRunSteps(ctx context.Context, run *db.GetPatchRunBy
 			return err
 		}
 		for _, r := range rows {
-			steps = append(steps, runStepResponse{Kind: r.Kind, Status: r.Status, Code: r.Code, Detail: r.Detail, StartedAt: pgtime.PtrTz(r.StartedAt), FinishedAt: pgtime.PtrTz(r.FinishedAt)})
+			steps = append(steps, runStepResponse{Kind: r.Kind, Status: r.Status, Code: r.Code, Detail: r.Detail, Params: r.Params, StartedAt: pgtime.PtrTz(r.StartedAt), FinishedAt: pgtime.PtrTz(r.FinishedAt)})
 		}
 		if snap != nil {
 			resp["guest_snapshot"] = snapshotJSON(*snap)

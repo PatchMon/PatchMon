@@ -77,7 +77,7 @@ func (g *GuestReadiness) reasonsIn(ctx context.Context, q *db.Queries, contextHo
 	return out, nil
 }
 
-// unready lists the hosts that will not be patched because their policy wants a snapshot and they are not ready.
+// unready lists the hosts whose policy wants a snapshot that they cannot have now, each with what happens instead.
 func (g *GuestReadiness) unready(ctx context.Context, q *db.Queries, hostIDs []string, preview *policy.ActionsPreview, keep func(string, policy.HostActions) bool) ([]hypervisor.Reason, error) {
 	actions, err := policy.ActionsFor(ctx, q, hostIDs, preview)
 	if err != nil {
@@ -85,11 +85,15 @@ func (g *GuestReadiness) unready(ctx context.Context, q *db.Queries, hostIDs []s
 	}
 	var ids []string
 	for id, a := range actions {
-		if a.NeedsSnapshot() && (keep == nil || keep(id, a)) {
+		if a.WantsSnapshot() && (keep == nil || keep(id, a)) {
 			ids = append(ids, id)
 		}
 	}
-	return g.reasons(ctx, q, ids)
+	reasons, err := g.reasons(ctx, q, ids)
+	for i := range reasons {
+		reasons[i].Outcome = actions[reasons[i].HostID].Outcome()
+	}
+	return reasons, err
 }
 
 type notReadyFix struct {
@@ -97,48 +101,43 @@ type notReadyFix struct {
 	HostID string `json:"host_id"`
 }
 
-type notReadyParams struct {
-	Node        string `json:"node,omitempty"`
-	ID          string `json:"id,omitempty"`
-	Label       string `json:"label,omitempty"`
-	UsedPercent int    `json:"used_percent,omitempty"`
-	MaxPercent  int    `json:"max_percent,omitempty"`
-}
-
 type notReadyHost struct {
-	HostID   string          `json:"host_id"`
-	HostName string          `json:"host_name,omitempty"`
-	Reason   string          `json:"reason"`
-	Message  string          `json:"message"`
-	Waits    bool            `json:"waits"`
-	Fix      *notReadyFix    `json:"fix"`
-	Params   *notReadyParams `json:"params,omitempty"`
+	HostID   string            `json:"host_id"`
+	HostName string            `json:"host_name,omitempty"`
+	Reason   string            `json:"reason"`
+	Message  string            `json:"message"`
+	Waits    bool              `json:"waits"`
+	Fix      *notReadyFix      `json:"fix"`
+	Outcome  string            `json:"outcome"`
+	Params   hypervisor.Params `json:"params"`
 }
 
 func notReadyJSON(reasons []hypervisor.Reason, names bool) []notReadyHost {
 	out := make([]notReadyHost, 0, min(len(reasons), maxNotReadyHosts))
 	for _, r := range reasons[:min(len(reasons), maxNotReadyHosts)] {
-		h := notReadyHost{HostID: r.HostID, Reason: r.Code, Message: r.Message(names), Waits: r.Waits()}
+		h := notReadyHost{HostID: r.HostID, Reason: r.Code, Message: r.Message(names), Waits: r.Waits(), Outcome: r.Outcome, Params: r.Params(names)}
 		if kind, id := r.Fix(); kind != "" {
 			h.Fix = &notReadyFix{Kind: kind, HostID: id}
 		}
 		if names {
 			h.HostName = r.HostName
-			h.Params = &notReadyParams{Node: r.NodeName, ID: r.ExternalID, Label: r.IDLabel, UsedPercent: r.UsedPercent, MaxPercent: r.MaxPercent}
-			if *h.Params == (notReadyParams{}) {
-				h.Params = nil
-			}
 		}
 		out = append(out, h)
 	}
 	return out
 }
 
+// skippedNotReady is a host a bulk trigger left out because it needs a snapshot first.
+type skippedNotReady struct {
+	Code string `json:"code"`
+	notReadyHost
+}
+
 // notReadyCheck identifies a list of hosts and reasons, so an answer to an older list is refused.
 func notReadyCheck(reasons []hypervisor.Reason) string {
 	pairs := make([]string, len(reasons))
 	for i, r := range reasons {
-		pairs[i] = r.HostID + ":" + r.Code
+		pairs[i] = r.HostID + ":" + r.Code + ":" + r.Outcome
 	}
 	slices.Sort(pairs)
 	sum := sha256.Sum256([]byte(strings.Join(pairs, "\n")))
@@ -175,7 +174,7 @@ type acknowledgement struct {
 	WithoutSnapshot []string `json:"without_snapshot"`
 }
 
-// readyCheck refuses a policy write that leaves hosts unpatched, until the person answers for exactly those hosts. It
+// readyCheck refuses a policy write that leaves hosts unpatched, or patched without the snapshot it asks for, until the person answers for exactly those hosts. It
 // runs inside the write's transaction, so the answer and the overrides it asks for commit with the change or not at all.
 type readyCheck struct {
 	inner     store.PolicyWriteCheck
@@ -185,15 +184,35 @@ type readyCheck struct {
 	ack       acknowledgement
 	names     bool
 
+	before  map[string]string
 	left    []hypervisor.Reason
 	without []string
 }
 
 func (c *readyCheck) Before(ctx context.Context, q *db.Queries) error {
-	if c.inner == nil {
+	if c.inner != nil {
+		if err := c.inner.Before(ctx, q); err != nil {
+			return err
+		}
+	}
+	if c.readiness == nil {
 		return nil
 	}
-	return c.inner.Before(ctx, q)
+	ids, err := c.hosts(ctx, q)
+	if err != nil || len(ids) == 0 {
+		return err
+	}
+	actions, err := policy.ActionsFor(ctx, q, ids, nil)
+	if err != nil {
+		return err
+	}
+	c.before = make(map[string]string, len(actions))
+	for id, a := range actions {
+		if a.WantsSnapshot() {
+			c.before[id] = a.Outcome()
+		}
+	}
+	return nil
 }
 
 func (c *readyCheck) After(ctx context.Context, q *db.Queries) error {
@@ -212,7 +231,11 @@ func (c *readyCheck) After(ctx context.Context, q *db.Queries) error {
 	if ids == nil {
 		ids = []string{}
 	}
-	reasons, err := c.readiness.unready(ctx, q, ids, nil, c.keep)
+	// A host that already had this action with this failure rule is not asked about again, so a rename goes through.
+	changed := func(id string, a policy.HostActions) bool {
+		return (c.keep == nil || c.keep(id, a)) && c.before[id] != a.Outcome()
+	}
+	reasons, err := c.readiness.unready(ctx, q, ids, nil, changed)
 	if err != nil || len(reasons) == 0 {
 		return err
 	}
@@ -294,7 +317,7 @@ func actionsFrom(policyID string) func(string, policy.HostActions) bool {
 	return func(_ string, a policy.HostActions) bool { return a.Source.PolicyID == policyID }
 }
 
-// notReadyCount is how many hosts a policy leaves unpatched now.
+// notReadyCount is how many hosts of a policy cannot have its snapshot now.
 func (h *PoliciesHandler) notReadyCount(ctx context.Context, p *db.Policy) (int, error) {
 	if h.readiness == nil {
 		return 0, nil
@@ -372,8 +395,11 @@ func (h *PoliciesHandler) Readiness(w http.ResponseWriter, r *http.Request) {
 	var reasons []hypervisor.Reason
 	var err error
 	if preview != nil && b.PolicyID == "" {
-		if (policy.HostActions{Actions: preview.Actions}).NeedsSnapshot() {
+		if a := (policy.HostActions{Actions: preview.Actions}); a.WantsSnapshot() {
 			reasons, err = h.readiness.reasons(ctx, q, ids)
+			for i := range reasons {
+				reasons[i].Outcome = a.Outcome()
+			}
 		}
 	} else {
 		reasons, err = h.readiness.unready(ctx, q, ids, preview, keep)
@@ -414,7 +440,8 @@ func (g *GuestReadiness) plan(ctx context.Context, contextHost, hostID string) (
 	if err != nil || len(reasons) == 0 {
 		return p, err
 	}
-	p.reason, p.mayPatch = &reasons[0], !a.NeedsSnapshot()
+	reasons[0].Outcome = a.Outcome()
+	p.reason, p.mayPatch = &reasons[0], a.Outcome() == hypervisor.OutcomeWithoutSnapshot
 	return p, nil
 }
 

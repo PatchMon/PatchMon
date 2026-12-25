@@ -45,6 +45,7 @@ func newHVLab(t *testing.T, d *database.DB) *hvLab {
 	links := store.NewHypervisorsStore(resolver)
 	l.h = NewHypervisorsHandler(links, hosts, store.NewPermissionsStore(resolver), l.registry)
 	l.h.now = func() time.Time { return l.now }
+	l.h.WithGuestJobs(store.NewGuestSnapshotsStore(resolver), nil)
 	l.install = NewInstallHandler(hosts, nil, nil, store.NewReportStore(resolver), nil).WithHypervisorLinks(links)
 	r := chi.NewRouter()
 	r.Post("/hosts/guests", l.h.ReceiveInventory)

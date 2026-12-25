@@ -457,29 +457,32 @@ type GuestJob struct {
 }
 
 type GuestSnapshot struct {
-	ID            string             `json:"id"`
-	HostID        *string            `json:"host_id"`
-	NodeHostID    *string            `json:"node_host_id"`
-	PatchRunID    *string            `json:"patch_run_id"`
-	RunID         string             `json:"run_id"`
-	HostName      string             `json:"host_name"`
-	NodeName      string             `json:"node_name"`
-	ExternalID    string             `json:"external_id"`
-	Kind          string             `json:"kind"`
-	Identity      []byte             `json:"identity"`
-	Name          string             `json:"name"`
-	Ref           *string            `json:"ref"`
-	State         string             `json:"state"`
-	Healthy       *bool              `json:"healthy"`
-	Frozen        *bool              `json:"frozen"`
-	TakenAt       pgtype.Timestamptz `json:"taken_at"`
-	DeleteAfter   pgtype.Timestamptz `json:"delete_after"`
-	DeletedAt     pgtype.Timestamptz `json:"deleted_at"`
-	Attempts      int32              `json:"attempts"`
-	NextAttemptAt pgtype.Timestamptz `json:"next_attempt_at"`
-	LastCode      *string            `json:"last_code"`
-	LastError     *string            `json:"last_error"`
-	CreatedAt     pgtype.Timestamptz `json:"created_at"`
+	ID              string             `json:"id"`
+	HostID          *string            `json:"host_id"`
+	NodeHostID      *string            `json:"node_host_id"`
+	PatchRunID      *string            `json:"patch_run_id"`
+	RunID           string             `json:"run_id"`
+	HostName        string             `json:"host_name"`
+	NodeName        string             `json:"node_name"`
+	ExternalID      string             `json:"external_id"`
+	Kind            string             `json:"kind"`
+	Platform        string             `json:"platform"`
+	IDLabel         string             `json:"id_label"`
+	Identity        []byte             `json:"identity"`
+	Name            string             `json:"name"`
+	Ref             *string            `json:"ref"`
+	State           string             `json:"state"`
+	Healthy         *bool              `json:"healthy"`
+	Frozen          *bool              `json:"frozen"`
+	UncoveredMounts *int32             `json:"uncovered_mounts"`
+	TakenAt         pgtype.Timestamptz `json:"taken_at"`
+	DeleteAfter     pgtype.Timestamptz `json:"delete_after"`
+	DeletedAt       pgtype.Timestamptz `json:"deleted_at"`
+	Attempts        int32              `json:"attempts"`
+	NextAttemptAt   pgtype.Timestamptz `json:"next_attempt_at"`
+	LastCode        *string            `json:"last_code"`
+	LastError       *string            `json:"last_error"`
+	CreatedAt       pgtype.Timestamptz `json:"created_at"`
 }
 
 type Host struct {
@@ -1069,6 +1072,7 @@ type PatchRunStep struct {
 	Status     string             `json:"status"`
 	Code       *string            `json:"code"`
 	Detail     *string            `json:"detail"`
+	Params     []byte             `json:"params"`
 	JobID      *string            `json:"job_id"`
 	SnapshotID *string            `json:"snapshot_id"`
 	DeadlineAt pgtype.Timestamptz `json:"deadline_at"`
