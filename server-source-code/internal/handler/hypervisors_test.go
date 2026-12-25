@@ -474,3 +474,13 @@ func TestHostsListHypervisor(t *testing.T) {
 	_ = json.Unmarshal(b, &got)
 	matchesFixture(t, "hosts_filter_hypervisors.json", got)
 }
+
+func TestGuestInventoryPermissionIsStored(t *testing.T) {
+	off := false
+	if b := (&models.HostPermissions{Mode: "full", AllowGuestInventory: &off}).Normalised(); !strings.Contains(string(b), `"allow_guest_inventory":false`) {
+		t.Errorf("stored permissions = %s", b)
+	}
+	if b := (&models.HostPermissions{Mode: "full"}).Normalised(); strings.Contains(string(b), "guest") {
+		t.Errorf("a host that said nothing about guests: %s", b)
+	}
+}
