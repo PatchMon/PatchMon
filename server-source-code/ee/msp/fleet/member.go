@@ -1,0 +1,419 @@
+package fleet
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"math/rand/v2"
+	"strings"
+	"time"
+
+	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/license"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtime"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/safeconv"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/util"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+)
+
+const (
+	stateNone    = "none"
+	stateJoining = "joining"
+	stateJoined  = "joined"
+
+	withPage = "page"
+	withEnv  = "env"
+
+	reasonRefused     = "refused"
+	reasonUnreachable = "unreachable"
+	reasonCancelled   = "cancelled"
+
+	failUnreachable = "home_unreachable"
+	failRefused     = "refused"
+	failBusy        = "rate_limited"
+	failCodeRefused = "code_refused"
+	failCodeInvalid = "code_invalid"
+
+	joinTries     = 2
+	envJoinRetry  = time.Minute
+	envJoinFor    = 7 * 24 * time.Hour
+	leaveNoticeIn = 30 * 24 * time.Hour
+	maxBackoff    = 15 * time.Minute
+)
+
+var (
+	errAlreadyJoined = errors.New("fleet: already joined")
+	errCodeTried     = errors.New("fleet: this server has already tried this code")
+	errNotJoined     = errors.New("fleet: not joined")
+	errNoEncryption  = errors.New("fleet: no encryption key")
+)
+
+type member struct {
+	d       *database.DB
+	ent     func(ctx context.Context) license.Entitlements
+	enc     *util.Encryption
+	client  homeClient
+	now     func() time.Time
+	log     *slog.Logger
+	install string
+}
+
+type sealedToken struct {
+	Version int    `json:"v"`
+	Install string `json:"install"`
+	Home    string `json:"home"`
+	Token   string `json:"token"`
+}
+
+const sealVersion = 1
+
+// seal ties the token to this context and this home, because one process key serves every context.
+func (m *member) seal(home, token string) (string, error) {
+	if m.enc == nil {
+		return "", errNoEncryption
+	}
+	b, err := json.Marshal(sealedToken{Version: sealVersion, Install: m.install, Home: home, Token: token})
+	if err != nil {
+		return "", err
+	}
+	return m.enc.Encrypt(string(b))
+}
+
+func (m *member) unseal(home, stored string) (string, bool) {
+	var s sealedToken
+	if json.Unmarshal([]byte(util.DecryptStored(m.enc, stored)), &s) != nil || s.Version != sealVersion || s.Install != m.install || s.Home != home || !validRandomText(s.Token, secretBytes) {
+		return "", false
+	}
+	return s.Token, true
+}
+
+func spread(d time.Duration) time.Duration {
+	tenth := int64(d) / 10
+	return d + time.Duration(rand.Int64N(2*tenth+1)-tenth)
+}
+
+func backoff(every time.Duration, failures int32) time.Duration {
+	d := every << min(max(failures-1, 0), 10)
+	return spread(min(d, maxBackoff))
+}
+
+func clampInterval(seconds int) time.Duration {
+	return min(max(time.Duration(min(max(seconds, 0), 86400))*time.Second, minReportEvery), maxReportEvery)
+}
+
+func ownVersion() string {
+	if v := strings.TrimPrefix(config.DefaultVersion, "v"); reVersion.MatchString(v) {
+		return v
+	}
+	return "unknown"
+}
+
+func (m *member) summary(ctx context.Context) (summary, error) {
+	usage, err := store.NewLicenseStore(m.d).Usage(ctx)
+	if err != nil {
+		return summary{}, err
+	}
+	hosts, err := m.d.Queries.CountFleetHosts(ctx)
+	if err != nil {
+		return summary{}, err
+	}
+	lic := m.ent(ctx).Licence
+	owner := ownerNone
+	if lic.Payload != nil {
+		owner = ownerOwn
+	}
+	return summary{
+		V: summaryVersion, Version: ownVersion(), Licence: licenceInfo{State: string(lic.State), Owner: owner},
+		Hosts: hostCounts{Total: safeconv.ClampToInt32(usage.TotalHosts), Active30d: safeconv.ClampToInt32(usage.ActiveHosts30d),
+			Outdated: hosts.Outdated, Security: hosts.Security},
+		SecurityUpdates: hosts.SecurityUpdates,
+	}, nil
+}
+
+func (m *member) reported(ctx context.Context) (*string, summary, error) {
+	address, err := ownAddress(ctx, m.d)
+	if err != nil {
+		return nil, summary{}, err
+	}
+	s, err := m.summary(ctx)
+	return textOrNil(address), s, err
+}
+
+// begin saves the token before anything is sent, so a lost answer can be repeated with the same one.
+func (m *member) begin(ctx context.Context, code joinCode, with string, w who) (row db.MspFleetHome, token string, err error) {
+	token = randomText(secretBytes)
+	sealed, err := m.seal(code.host, token)
+	if err != nil {
+		return row, "", err
+	}
+	hash := code.hash()
+	err = inTx(ctx, m.d, func(q *db.Queries) error {
+		now := m.now()
+		cur, err := q.LockCurrentFleetHome(ctx)
+		switch {
+		case errors.Is(err, pgx.ErrNoRows):
+		case err != nil:
+			return err
+		case cur.State == stateJoined:
+			return errAlreadyJoined
+		case sameHash(cur.CodeHash, hash):
+			kept, ok := m.unseal(cur.HomeHost, deref(cur.TokenEnc))
+			if !ok {
+				return errCodeTried
+			}
+			row, token = cur, kept
+			return nil
+		}
+		if _, err := q.GetFleetHomeByCode(ctx, hash); err == nil {
+			return errCodeTried
+		} else if !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		if cur.ID != "" {
+			if err := endHome(ctx, q, cur, reasonCancelled, now); err != nil {
+				return err
+			}
+		}
+		row, err = q.InsertFleetHome(ctx, db.InsertFleetHomeParams{ID: uuid.NewString(), CodeHash: hash, HomeHost: code.host, TokenEnc: &sealed, JoinedWith: with,
+			StartedByUserID: textOrNil(w.userID), StartedAt: pgtime.From(now), NextAt: pgtime.From(now)})
+		return err
+	})
+	if uniqueViolation(err) {
+		err = errAlreadyJoined
+	}
+	return row, token, err
+}
+
+func endHome(ctx context.Context, q *db.Queries, row db.MspFleetHome, reason string, now time.Time) error {
+	p := db.EndFleetHomeParams{ID: row.ID, EndedAt: pgtime.From(now), EndedReason: &reason}
+	switch reason {
+	case reasonLeft:
+		p.TellHomeAt = p.EndedAt
+	case reasonCancelled, reasonUnreachable:
+		// A join may still be on its way: told too early, the home would accept it afterwards and keep a member that never reports.
+		p.TellHomeAt = pgtime.From(now.Add(sendTimeout))
+	}
+	n, err := q.EndFleetHome(ctx, p)
+	if err == nil && n == 0 {
+		return errNotJoined
+	}
+	return err
+}
+
+func (m *member) join(ctx context.Context, code joinCode, with string, w who) error {
+	row, token, err := m.begin(ctx, code, with, w)
+	if err != nil {
+		return err
+	}
+	address, sum, err := m.reported(ctx)
+	if err != nil {
+		return err
+	}
+	req := joinRequest{Secret: code.secret, TokenHash: hashToken(token), InstallID: m.install, Address: address, Summary: sum}
+	var answer joinAnswer
+	for try := 0; ; try++ {
+		answer = joinAnswer{}
+		err = m.client.post(ctx, row.HomeHost, joinPath, "", req, &answer)
+		if err == nil && uuid.Validate(answer.MembershipID) != nil {
+			err = unreachable("answer has no membership ID")
+		}
+		if !errors.Is(err, errHomeUnreachable) || try+1 >= joinTries || ctx.Err() != nil {
+			break
+		}
+	}
+	meta := map[string]any{"home": row.HomeHost, "with": with}
+	busy, isBusy := errors.AsType[*homeBusyError](err)
+	switch {
+	case isBusy:
+		return errors.Join(err, m.noteFailure(ctx, row, failBusy, spread(busy.after)))
+	case errors.Is(err, errHomeRefused):
+		meta["reason"] = failCodeRefused
+		return errors.Join(err, inTx(ctx, m.d, func(q *db.Queries) error {
+			failed := failCodeRefused
+			if err := q.NoteFleetHomeFailure(ctx, db.NoteFleetHomeFailureParams{ID: row.ID, LastError: &failed, LastErrorAt: pgtime.From(m.now()), State: row.State}); err != nil {
+				return err
+			}
+			if err := endHome(ctx, q, row, reasonRefused, m.now()); err != nil {
+				return err
+			}
+			return audit(ctx, q, auditFleetJoinFailed, w, false, meta)
+		}))
+	case err != nil:
+		m.log.Warn("fleet: joining failed", "home", row.HomeHost, "error", err)
+		return errors.Join(err, m.noteFailure(ctx, row, failUnreachable, backoff(envJoinRetry, row.Failures+1)))
+	}
+	return inTx(ctx, m.d, func(q *db.Queries) error {
+		now := m.now()
+		n, err := q.MarkFleetHomeJoined(ctx, db.MarkFleetHomeJoinedParams{ID: row.ID, MembershipID: &answer.MembershipID, HomeName: textOrNil(cleanText(answer.Name, maxNameRunes)),
+			JoinedAt: pgtime.From(now), NextAt: pgtime.From(now.Add(spread(clampInterval(answer.ReportInterval))))})
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return nil
+		}
+		meta["membership_id"] = answer.MembershipID
+		return audit(ctx, q, auditFleetJoined, w, true, meta)
+	})
+}
+
+func (m *member) noteFailure(ctx context.Context, row db.MspFleetHome, code string, wait time.Duration) error {
+	now := m.now()
+	return m.d.Queries.NoteFleetHomeFailure(ctx, db.NoteFleetHomeFailureParams{ID: row.ID, LastError: &code, LastErrorAt: pgtime.From(now), NextAt: pgtime.From(now.Add(wait)), State: row.State})
+}
+
+func (m *member) leave(ctx context.Context, w who) error {
+	return inTx(ctx, m.d, func(q *db.Queries) error {
+		row, err := q.LockCurrentFleetHome(ctx)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return errNotJoined
+		}
+		if err != nil {
+			return err
+		}
+		reason := reasonLeft
+		if row.State == stateJoining {
+			reason = reasonCancelled
+		}
+		if err := endHome(ctx, q, row, reason, m.now()); err != nil {
+			return err
+		}
+		return audit(ctx, q, auditFleetLeft, w, true, map[string]any{"home": row.HomeHost, "membership_id": deref(row.MembershipID), "reason": reason})
+	})
+}
+
+func (m *member) report(ctx context.Context, row db.MspFleetHome) error {
+	token, ok := m.unseal(row.HomeHost, deref(row.TokenEnc))
+	if !ok {
+		m.log.Error("fleet: the stored token cannot be read; leave the fleet and join again", "home", row.HomeHost)
+		return m.noteFailure(ctx, row, failRefused, maxBackoff)
+	}
+	address, sum, err := m.reported(ctx)
+	if err != nil {
+		return err
+	}
+	open, err := m.d.Queries.OpenFleetReport(ctx, db.OpenFleetReportParams{ID: row.ID, NewID: randomText(reportIDBytes)})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var answer reportAnswer
+	err = m.client.post(ctx, row.HomeHost, reportPath, token, reportRequest{Number: int64(open.Number), ID: open.ReportID, Address: address, Summary: sum}, &answer)
+	if err == nil && !answer.Removed && answer.ReportInterval <= 0 {
+		err = unreachable("answer has no report interval")
+	}
+	busy, isBusy := errors.AsType[*homeBusyError](err)
+	switch {
+	case isBusy:
+		return m.noteFailure(ctx, row, failBusy, spread(busy.after))
+	case errors.Is(err, errHomeRefused):
+		return m.noteFailure(ctx, row, failRefused, backoff(reportEvery, row.Failures+1))
+	case err != nil:
+		m.log.Warn("fleet: report not delivered", "home", row.HomeHost, "error", err)
+		return m.noteFailure(ctx, row, failUnreachable, backoff(reportEvery, row.Failures+1))
+	case answer.Removed:
+		return m.removedByHome(ctx, row)
+	}
+	now := m.now()
+	n, err := m.d.Queries.AnswerFleetReport(ctx, db.AnswerFleetReportParams{ID: row.ID, ReportID: &open.ReportID, LastOkAt: pgtime.From(now),
+		NextAt: pgtime.From(now.Add(spread(clampInterval(answer.ReportInterval))))})
+	if err == nil && n == 1 && answer.Claim != "" {
+		receiveClaim(ctx, m, row, answer.Claim)
+	}
+	return err
+}
+
+func (m *member) removedByHome(ctx context.Context, row db.MspFleetHome) error {
+	err := inTx(ctx, m.d, func(q *db.Queries) error {
+		if err := endHome(ctx, q, row, reasonRemoved, m.now()); err != nil {
+			return err
+		}
+		return audit(ctx, q, auditFleetRemoved, who{}, true, map[string]any{"home": row.HomeHost, "membership_id": deref(row.MembershipID)})
+	})
+	if errors.Is(err, errNotJoined) {
+		return nil
+	}
+	return err
+}
+
+func (m *member) tellHome(ctx context.Context, row db.MspFleetHome) error {
+	token, ok := m.unseal(row.HomeHost, deref(row.TokenEnc))
+	if ok && m.now().Sub(row.EndedAt.Time) < leaveNoticeIn {
+		err := m.client.post(ctx, row.HomeHost, leavePath, token, struct{}{}, &struct{}{})
+		if busy, isBusy := errors.AsType[*homeBusyError](err); isBusy {
+			return m.noteFailure(ctx, row, failBusy, spread(busy.after))
+		}
+		if errors.Is(err, errHomeUnreachable) {
+			return m.noteFailure(ctx, row, failUnreachable, backoff(reportEvery, row.Failures+1))
+		}
+	}
+	return m.d.Queries.ForgetFleetHomeToken(ctx, row.ID)
+}
+
+func (m *member) work(ctx context.Context, envCode string) error {
+	rows, err := m.d.Queries.ListDueFleetHomes(ctx, pgtime.From(m.now()))
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, row := range rows {
+		if ctx.Err() != nil {
+			break
+		}
+		switch row.State {
+		case stateJoined:
+			errs = append(errs, m.report(ctx, row))
+		case stateJoining:
+			errs = append(errs, m.repeatEnvJoin(ctx, row, envCode))
+		default:
+			errs = append(errs, m.tellHome(ctx, row))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func (m *member) repeatEnvJoin(ctx context.Context, row db.MspFleetHome, envCode string) error {
+	code, ok := parseJoinCode(envCode)
+	if !ok || !sameHash(code.hash(), row.CodeHash) || m.now().Sub(row.StartedAt.Time) > envJoinFor {
+		return inTx(ctx, m.d, func(q *db.Queries) error { return endHome(ctx, q, row, reasonUnreachable, m.now()) })
+	}
+	return ignoreHomeAnswer(m.join(ctx, code, withEnv, who{}))
+}
+
+func ignoreHomeAnswer(err error) error {
+	if errors.Is(err, errHomeRefused) || errors.Is(err, errHomeUnreachable) || errors.Is(err, errAlreadyJoined) || errors.Is(err, errCodeTried) {
+		return nil
+	}
+	if _, busy := errors.AsType[*homeBusyError](err); busy {
+		return nil
+	}
+	return err
+}
+
+func codeUntried(ctx context.Context, d *database.DB, code joinCode) (bool, error) {
+	if _, err := d.Queries.GetCurrentFleetHome(ctx); err == nil || !errors.Is(err, pgx.ErrNoRows) {
+		return false, err
+	}
+	if _, err := d.Queries.GetFleetHomeByCode(ctx, code.hash()); err == nil || !errors.Is(err, pgx.ErrNoRows) {
+		return false, err
+	}
+	return true, nil
+}
+
+func (m *member) joinFromEnv(ctx context.Context, envCode string) error {
+	code, ok := parseJoinCode(envCode)
+	if !ok {
+		return nil
+	}
+	if untried, err := codeUntried(ctx, m.d, code); err != nil || !untried {
+		return err
+	}
+	return ignoreHomeAnswer(m.join(ctx, code, withEnv, who{}))
+}
