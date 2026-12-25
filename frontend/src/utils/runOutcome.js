@@ -1,4 +1,9 @@
-import { roughSpan } from "./runPhases";
+import {
+	failedStep,
+	isPreparing,
+	patchedWithoutSnapshot,
+	roughSpan,
+} from "./runPhases";
 
 const ts = (value) => {
 	const t = Date.parse(value || "");
@@ -128,7 +133,7 @@ const scriptPackage = (line) => {
 
 export const failureExplanation = (run) => {
 	const cause = run?.failure?.cause;
-	if (!cause) return null;
+	if (!cause || failedStep(run)) return null;
 	const entry = FAILURE_CAUSES[cause] || FAILURE_CAUSES.unknown;
 	const evidence = run.failure.evidence
 		? String(run.failure.evidence).trim()
@@ -220,12 +225,29 @@ const completedOutcome = (run, host) => {
 export const runOutcome = (run, viewer, now = Date.now()) => {
 	if (!run?.status) return null;
 	const host = runHostName(run);
-	const started = ts(run.started_at) != null;
+	const started = ts(run.started_at) != null && run.phase !== "pre";
 	const failure = failureExplanation(run);
 	switch (run.status) {
-		case "completed":
-			return completedOutcome(run, host);
+		case "completed": {
+			const outcome = completedOutcome(run, host);
+			if (!patchedWithoutSnapshot(run)) return outcome;
+			return {
+				...outcome,
+				tone: outcome.tone === "danger" ? "danger" : "warning",
+				detail: ["Patched without a snapshot.", outcome.detail]
+					.filter(Boolean)
+					.join(" "),
+			};
+		}
 		case "failed":
+			if (failedStep(run)) {
+				return {
+					tone: "danger",
+					headline: `${host} was not patched.`,
+					detail:
+						"PatchMon could not take a snapshot first, so nothing was installed.",
+				};
+			}
 			return {
 				tone: "danger",
 				headline: started
@@ -280,6 +302,14 @@ export const runOutcome = (run, viewer, now = Date.now()) => {
 			};
 		}
 		case "running":
+			if (isPreparing(run)) {
+				return {
+					tone: "info",
+					headline: `Getting ready to patch ${host}.`,
+					detail:
+						"PatchMon takes a snapshot first. Nothing has been installed yet.",
+				};
+			}
 			return {
 				tone: "info",
 				headline: run.dry_run
@@ -337,7 +367,7 @@ export const QUIET_WARNING_MS = 5 * 60 * 1000;
 export const QUIET_OUTPUT_MS = 2 * 60 * 1000;
 
 export const runQuietness = (run, { lastOutputAt, now = Date.now() } = {}) => {
-	if (run?.status !== "running") return null;
+	if (run?.status !== "running" || isPreparing(run)) return null;
 	const contact = ts(run.last_activity_at || run.updated_at);
 	const output = lastOutputAt ?? null;
 	const lastHeard = Math.max(contact ?? 0, output ?? 0) || null;
@@ -524,6 +554,7 @@ export const runListSentence = (run, now = Date.now()) => {
 		case "agent_disconnected":
 			return failure ? `Likely cause: ${lowerFirst(failure.title)}.` : null;
 		case "running": {
+			if (isPreparing(run)) return "Taking a snapshot first.";
 			const start = ts(run.started_at);
 			return start == null
 				? "Installing updates."

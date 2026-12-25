@@ -18,6 +18,14 @@ export const EVENT_TYPE_OPTIONS = [
 	{ value: "host_reboot_completed", label: "Reboot completed" },
 	{ value: "host_reboot_failed", label: "Reboot failed" },
 	{ value: "rollout_halted", label: "Policy rollout halted" },
+	{
+		value: "guest_snapshot_overdue",
+		label: "Snapshot could not be deleted",
+	},
+	{
+		value: "guest_storage_high",
+		label: "Hypervisor storage nearly full",
+	},
 	{ value: "compliance_scan_completed", label: "Compliance scan completed" },
 	{ value: "compliance_scan_failed", label: "Compliance scan failed" },
 	{ value: "container_stopped", label: "Container stopped" },

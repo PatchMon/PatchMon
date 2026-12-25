@@ -11,7 +11,10 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const access = vi.hoisted(() => ({ manage: true }));
 vi.mock("../../contexts/AuthContext", () => ({
-	useAuth: () => ({ canManageHosts: () => access.manage }),
+	useAuth: () => ({
+		canManageHosts: () => access.manage,
+		canManagePatching: () => access.manage,
+	}),
 }));
 vi.mock("../../utils/api", async (importOriginal) => ({
 	...(await importOriginal()),
@@ -90,11 +93,10 @@ describe("HypervisorCard", () => {
 		).not.toBeInTheDocument();
 	});
 
-	it("says nothing about features this release does not have", async () => {
+	it("offers to verify a link that is not verified yet", async () => {
 		link = linkedTo({ can_verify: true, can_confirm: true });
-		const { container } = show();
-		await screen.findByText("VM 104");
-		expect(container.textContent).not.toMatch(/snapshot|verif/i);
+		show();
+		expect(await screen.findByRole("button", { name: "Verify" })).toBeEnabled();
 	});
 
 	it("shows a guest name as text", async () => {

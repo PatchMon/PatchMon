@@ -66,6 +66,7 @@ import {
 	useLiveFilterRefresh,
 } from "../hooks/useLiveFilterRefresh";
 import { usePageRefresh } from "../hooks/usePageRefresh";
+import { useReadinessNotice } from "../hooks/useReadinessNotice";
 import { useStableCallback } from "../hooks/useStableCallback";
 import { useTick } from "../hooks/useTick";
 import {
@@ -805,10 +806,12 @@ const Hosts = () => {
 		};
 	}, [wsApiIds, chunkedAll]);
 
+	const noticeReadiness = useReadinessNotice();
 	const bulkUpdateGroupMutation = useMutation({
 		mutationFn: ({ hostIds, groupIds }) =>
 			adminHostsAPI.bulkAddGroups(hostIds, groupIds),
-		onSuccess: () => {
+		onSuccess: (_data, { hostIds }) => {
+			noticeReadiness({ host_ids: hostIds });
 			queryClient.invalidateQueries({ queryKey: ["hosts"] });
 			setSelectedHosts([]);
 			setShowBulkAssignModal(false);
@@ -828,7 +831,8 @@ const Hosts = () => {
 	const updateHostGroupsMutation = useMutation({
 		mutationFn: ({ hostId, groupIds }) =>
 			adminHostsAPI.updateGroups(hostId, groupIds).then((res) => res.data),
-		onSuccess: () => {
+		onSuccess: (_data, { hostId }) => {
+			noticeReadiness({ host_ids: [hostId] });
 			queryClient.invalidateQueries({ queryKey: ["hosts"] });
 		},
 	});

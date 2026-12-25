@@ -1,5 +1,18 @@
-import { keepPreviousData, useQuery } from "@tanstack/react-query";
-import { AlertTriangle, Link2, RefreshCw, Search, Server } from "lucide-react";
+import {
+	keepPreviousData,
+	useMutation,
+	useQuery,
+	useQueryClient,
+} from "@tanstack/react-query";
+import {
+	AlertTriangle,
+	BadgeCheck,
+	Link2,
+	RefreshCw,
+	Search,
+	Server,
+	ShieldCheck,
+} from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { ChooseHostDialog } from "../../components/host/LinkGuestDialogs";
@@ -7,9 +20,14 @@ import Pager from "../../components/policies/Pager";
 import SegmentedControl from "../../components/ui/SegmentedControl";
 import TableShell from "../../components/ui/TableShell";
 import { useAuth } from "../../contexts/AuthContext";
+import { useToast } from "../../contexts/ToastContext";
 import { useTick } from "../../hooks/useTick";
 import { formatDate, formatRelativeTime } from "../../utils/api";
-import { hypervisorAPI, hypervisorKeys } from "../../utils/hypervisorApi";
+import {
+	hypervisorAPI,
+	hypervisorKeys,
+	invalidateHypervisor,
+} from "../../utils/hypervisorApi";
 import {
 	apiErrorText,
 	guestState,
@@ -61,6 +79,22 @@ const LinkButton = ({ guest, onLink }) => (
 		<Link2 className="h-3.5 w-3.5" />
 		Link
 	</button>
+);
+
+const LinkMethod = ({ guest }) => (
+	<span className="inline-flex flex-wrap items-center gap-x-1.5">
+		{METHOD_LABELS[guest.method]}
+		{guest.trust === "verified" ? (
+			<span className="inline-flex items-center gap-1 text-success-700 dark:text-success-300">
+				<BadgeCheck className="h-4 w-4 flex-shrink-0" />
+				Verified
+			</span>
+		) : (
+			<span className="text-secondary-600 dark:text-secondary-300">
+				Not verified
+			</span>
+		)}
+	</span>
 );
 
 const StateBadge = ({ state }) => (
@@ -121,6 +155,23 @@ const GuestsTab = ({ hostId, host, platform }) => {
 		queryFn: () => hypervisorAPI.listNodeGuests(hostId, params),
 		placeholderData: keepPreviousData,
 		refetchInterval: 60 * 1000,
+	});
+
+	const toast = useToast();
+	const queryClient = useQueryClient();
+	const verifyAll = useMutation({
+		mutationFn: () => hypervisorAPI.verifyAll(hostId),
+		onSuccess: (result) => {
+			const n = result?.queued ?? 0;
+			if (n === 0) toast.info("There are no links left to verify.");
+			else
+				toast.success(
+					`Checking ${n} ${n === 1 ? "link" : "links"}. The list updates as the answers come in.`,
+				);
+		},
+		onError: (err) =>
+			toast.error(apiErrorText(err, "Could not verify the links")),
+		onSettled: () => invalidateHypervisor(queryClient),
 	});
 
 	const name = hostLabel(host);
@@ -200,7 +251,23 @@ const GuestsTab = ({ hostId, host, platform }) => {
 						</span>
 					</p>
 				</div>
-				<div className="flex flex-col sm:flex-row sm:items-center gap-2">
+				<div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2">
+					{canManage && data.with_host > 0 && (
+						<button
+							type="button"
+							onClick={() => verifyAll.mutate()}
+							disabled={verifyAll.isPending}
+							title="PatchMon needs a verified link before it takes snapshots of a guest"
+							className="btn-outline gap-2 self-start min-h-[44px] md:min-h-0 disabled:opacity-50 disabled:cursor-not-allowed"
+						>
+							{verifyAll.isPending ? (
+								<RefreshCw className="h-4 w-4 animate-spin" />
+							) : (
+								<ShieldCheck className="h-4 w-4" />
+							)}
+							Verify all links
+						</button>
+					)}
 					<SegmentedControl
 						ariaLabel="Show guests"
 						value={filter}
@@ -227,6 +294,18 @@ const GuestsTab = ({ hostId, host, platform }) => {
 					</div>
 				</div>
 			</div>
+
+			{data.snapshots_allowed === false && (
+				<div className="text-sm text-secondary-600 dark:text-secondary-300 [overflow-wrap:anywhere]">
+					{name} does not allow PatchMon to take snapshots. To allow them, sign
+					in to {name} as root and set this line in{" "}
+					<code className="font-mono text-xs">
+						{platformText(platform).policyPath}
+					</code>
+					:{" "}
+					<code className="font-mono text-xs">allow_guest_snapshots: true</code>
+				</div>
+			)}
 
 			{isInventoryStale(data.reported_at, now) && (
 				<Notice>
@@ -279,7 +358,7 @@ const GuestsTab = ({ hostId, host, platform }) => {
 										/>
 										{guest.host && (
 											<span className="block text-xs text-secondary-600 dark:text-secondary-300">
-												Link: {METHOD_LABELS[guest.method]}
+												Link: <LinkMethod guest={guest} />
 											</span>
 										)}
 									</div>
@@ -331,7 +410,7 @@ const GuestsTab = ({ hostId, host, platform }) => {
 										</td>
 										<td className={`${TD} whitespace-nowrap`}>
 											{guest.host ? (
-												METHOD_LABELS[guest.method]
+												<LinkMethod guest={guest} />
 											) : canManage ? (
 												<LinkButton guest={guest} onLink={setLinking} />
 											) : (

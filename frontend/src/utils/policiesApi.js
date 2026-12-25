@@ -33,11 +33,12 @@ export const policiesAPI = {
 		api
 			.get(`/policies/${enc(id)}/assignments`)
 			.then((res) => res.data?.assignments ?? []),
-	addAssignment: (id, targetType, targetId) =>
+	addAssignment: (id, targetType, targetId, extra) =>
 		api
 			.post(`/policies/${enc(id)}/assignments`, {
 				target_type: targetType,
 				target_id: targetId,
+				...extra,
 			})
 			.then((res) => res.data),
 	removeAssignment: (id, assignmentId) =>
@@ -98,9 +99,9 @@ export const rolloutsAPI = {
 export const policyOverridesAPI = {
 	get: (hostId) =>
 		api.get(`/hosts/${enc(hostId)}/policy-override`).then((res) => res.data),
-	put: (hostId, settings) =>
+	put: (hostId, settings, extra) =>
 		api
-			.put(`/hosts/${enc(hostId)}/policy-override`, { settings })
+			.put(`/hosts/${enc(hostId)}/policy-override`, { settings, ...extra })
 			.then((res) => res.data),
 	delete: (hostId) => api.delete(`/hosts/${enc(hostId)}/policy-override`),
 	effective: (hostId) =>

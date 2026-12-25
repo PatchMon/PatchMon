@@ -1,0 +1,193 @@
+import { describe, expect, it } from "vitest";
+import {
+	entryInfo,
+	notReadySentences,
+	outcomeCounts,
+	reasonInfo,
+	rollbackHelp,
+	snapshotRefusalText,
+	snapshotSkipText,
+	snapshotWarningText,
+} from "../../utils/hypervisorText";
+import { REASON_ENTRIES, REPORT } from "../fixtures/hypervisor/readiness";
+
+const EXPECTED = {
+	not_linked: ["db-01 is not linked to a hypervisor.", "Link it."],
+	link_ambiguous: [
+		"db-01 matches more than one guest.",
+		"Choose the right one.",
+	],
+	link_not_verified: [
+		"db-01 is linked, but the link is not verified.",
+		"Verify the link.",
+	],
+	link_changed: [
+		"The guest linked to db-01 has changed.",
+		"Check the link and verify it again.",
+	],
+	guest_gone: ["VMID 104 is no longer on pve1.", "Link db-01 again."],
+	node_offline: ["The agent on pve1 is offline.", "Bring it back online."],
+	inventory_stale: [
+		"pve1 has not sent its guest list for over an hour.",
+		"Check the agent on pve1.",
+	],
+	node_agent_too_old: [
+		"The agent on pve1 is too old to take snapshots.",
+		"Update the agent on pve1.",
+	],
+	host_agent_too_old: [
+		"The agent on db-01 is too old to prove the link.",
+		"Update it, or confirm the link by hand.",
+	],
+	inventory_not_allowed: [
+		"pve1 does not share its guest list.",
+		"As root on pve1, set this line in /etc/patchmon/policy.yaml:",
+		"allow_guest_inventory: true",
+	],
+	snapshots_not_allowed: [
+		"Snapshots are not allowed on pve1.",
+		"As root on pve1, set this line in /etc/patchmon/policy.yaml:",
+		"allow_guest_snapshots: true",
+	],
+	snapshots_not_supported: ["PatchMon cannot take snapshots on pve1."],
+	storage_unsupported: [
+		"A disk of db-01 is on storage PatchMon does not snapshot yet.",
+		"Only LVM-thin and local ZFS are supported.",
+	],
+	storage_too_full: [
+		"The storage for db-01 is 91% full. The limit on pve1 is 85%.",
+		"Free some space.",
+	],
+	guest_protected: [
+		"db-01 uses high availability or replication. PatchMon does not take snapshots of these yet.",
+	],
+	guest_locked: [
+		"pve1 is busy with another task on db-01.",
+		"Try again later.",
+	],
+};
+
+describe("reason texts", () => {
+	it("covers every code in the fixtures", () => {
+		expect(Object.keys(EXPECTED).sort()).toEqual(
+			Object.keys(REASON_ENTRIES).sort(),
+		);
+	});
+
+	it.each(Object.entries(EXPECTED))(
+		"%s says which host, why and what to do",
+		(code, [text, fix = null, line = null]) => {
+			expect(entryInfo(REASON_ENTRIES[code])).toEqual({ text, fix, line });
+		},
+	);
+
+	it("keeps a host name exactly as it is written", () => {
+		expect(reasonInfo("guest_protected", { host: "db-01" }).text).toMatch(
+			/^db-01 /,
+		);
+	});
+
+	it("starts with a capital when the name is not known", () => {
+		expect(reasonInfo("link_ambiguous").text).toBe(
+			"This host matches more than one guest.",
+		);
+	});
+
+	it("uses the server's text for a code it does not know", () => {
+		expect(
+			entryInfo({ reason: "brand_new", message: "Something else." }).text,
+		).toBe("Something else.");
+	});
+
+	it("names no provider for a platform it does not know", () => {
+		expect(
+			reasonInfo("snapshots_not_allowed", { node: "hv1", platform: "other" }),
+		).toEqual({
+			text: "Snapshots are not allowed on hv1.",
+			fix: "As root on hv1, set this line in policy.yaml:",
+			line: "allow_guest_snapshots: true",
+		});
+		expect(
+			reasonInfo("storage_unsupported", { platform: "constructor" }).fix,
+		).toBeNull();
+	});
+});
+
+describe("what happens to hosts that are not ready", () => {
+	it("counts waiting hosts, ticked hosts and those the server patches anyway", () => {
+		expect(notReadySentences(outcomeCounts(REPORT))).toEqual([
+			"2 hosts will not be patched until they are ready.",
+		]);
+		expect(notReadySentences(outcomeCounts(REPORT, new Set(["h1"])))).toEqual([
+			"1 host will not be patched until it is ready.",
+			"1 host will be patched without a snapshot.",
+		]);
+		const anyway = {
+			total: 250,
+			hosts: REPORT.hosts.map((h) => ({
+				...h,
+				outcome: "patched_without_snapshot",
+			})),
+		};
+		expect(notReadySentences(outcomeCounts(anyway))).toEqual([
+			"250 hosts will be patched without a snapshot.",
+		]);
+	});
+
+	it("counts hosts that are not listed as waiting", () => {
+		expect(
+			outcomeCounts({ ...REPORT, total: 250 }, new Set(["h1", "h2"])),
+		).toEqual({ without: 2, waiting: 248 });
+	});
+});
+
+describe("starting a run", () => {
+	const entry = REASON_ENTRIES.not_linked;
+	it("says why nothing was patched", () => {
+		const text =
+			"Not patched, because no snapshot can be taken first. db-01 is not linked to a hypervisor. Link it.";
+		expect(
+			snapshotRefusalText({
+				response: { data: { code: "snapshot_not_ready", hosts: [entry] } },
+			}),
+		).toBe(text);
+		expect(snapshotSkipText({ ...entry, code: "snapshot_not_ready" })).toBe(
+			text,
+		);
+		expect(
+			snapshotRefusalText({ response: { data: { error: "Other" } } }),
+		).toBeNull();
+		expect(snapshotSkipText({ reason: "offline" })).toBeNull();
+	});
+
+	it("warns when a run goes on without a snapshot", () => {
+		expect(snapshotWarningText([entry])).toMatch(
+			/^This run patches without a snapshot\. db-01 is not linked/,
+		);
+		expect(snapshotWarningText([entry, entry])).toMatch(
+			/^2 hosts will be patched without a snapshot\./,
+		);
+		expect(snapshotWarningText(undefined)).toBeNull();
+	});
+});
+
+describe("rollbackHelp", () => {
+	const snapshot = {
+		platform: "proxmox",
+		kind: "vm",
+		external_id: "104",
+		node_name: "pve1",
+		name: "patchmon-20261230T0200-1a2b3c4d",
+	};
+	it("gives the command for a VM and for a container", () => {
+		expect(rollbackHelp(snapshot).command).toBe(
+			"qm rollback 104 patchmon-20261230T0200-1a2b3c4d",
+		);
+		expect(rollbackHelp({ ...snapshot, kind: "container" }).command).toBe(
+			"pct rollback 104 patchmon-20261230T0200-1a2b3c4d",
+		);
+	});
+	it("gives no command for a hypervisor it does not know", () => {
+		expect(rollbackHelp({ ...snapshot, platform: "other" }).command).toBeNull();
+	});
+});

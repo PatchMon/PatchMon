@@ -74,6 +74,34 @@ export const setSetting = (settings, section, key, value) => {
 	return next;
 };
 
+export const SNAPSHOT_DEFAULTS = {
+	phase: "pre",
+	kind: "guest_snapshot",
+	on_failure: "block",
+	keep_days: 3,
+};
+
+export const snapshotAction = (actions) =>
+	(Array.isArray(actions) ? actions : []).find(
+		(a) => a?.kind === SNAPSHOT_DEFAULTS.kind,
+	);
+
+export const setActions = (settings, actions) => {
+	const next = { ...(settings || emptySettings()) };
+	if (Array.isArray(actions)) next.actions = actions;
+	else delete next.actions;
+	return next;
+};
+
+export const actionsSummary = (actions) => {
+	const action = snapshotAction(actions);
+	if (!action) return "Off";
+	const days = action.keep_days ?? SNAPSHOT_DEFAULTS.keep_days;
+	return `On, kept for ${days} ${days === 1 ? "day" : "days"}. If it fails, ${
+		action.on_failure === "continue" ? "patch anyway" : "do not patch"
+	}`;
+};
+
 export const scheduleScope = (
 	schedule,
 	{ inherited, override = false } = {},
@@ -150,6 +178,10 @@ export const settingsForWrite = (
 	const out = { version: SETTINGS_VERSION };
 	for (const [section, value] of Object.entries(settings || {})) {
 		if (section === "version" || !value || typeof value !== "object") continue;
+		if (Array.isArray(value)) {
+			out[section] = value;
+			continue;
+		}
 		const sec =
 			section === "schedule"
 				? cleanSchedule(value, { override, inherited })
@@ -178,7 +210,8 @@ const normalise = (settings) => {
 	const out = {};
 	for (const [section, value] of Object.entries(settings || {})) {
 		if (section === "version" || !value || typeof value !== "object") continue;
-		if (Object.keys(value).length > 0) out[section] = value;
+		if (Array.isArray(value) || Object.keys(value).length > 0)
+			out[section] = value;
 	}
 	return out;
 };

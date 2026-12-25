@@ -1,8 +1,34 @@
+const rollbackCommand = (guest, name) =>
+	`${guest.kind === "container" ? "pct" : "qm"} rollback ${guest.external_id} ${name}`;
+
 const PLATFORM_TEXT = {
-	proxmox: { policyPath: "/etc/patchmon/policy.yaml" },
+	proxmox: {
+		policyPath: "/etc/patchmon/policy.yaml",
+		storageFix: "Only LVM-thin and local ZFS are supported.",
+		rollback: ({ guest, node, name }) => ({
+			steps: [
+				`Open the Proxmox VE web interface for ${node}.`,
+				`Select ${guestTitle(guest)}, then Snapshots.`,
+				`Select ${name}, then Rollback.`,
+				"Start the guest if it is not running afterwards.",
+			],
+			command: rollbackCommand(guest, name),
+		}),
+	},
 };
 
-const NEUTRAL_TEXT = { policyPath: "policy.yaml" };
+const NEUTRAL_TEXT = {
+	policyPath: "policy.yaml",
+	storageFix: null,
+	rollback: ({ guest, node, name }) => ({
+		steps: [
+			`Open the hypervisor on ${node}.`,
+			`Find ${guestTitle(guest)} and go back to the snapshot ${name}.`,
+			"Start the guest if it is not running afterwards.",
+		],
+		command: null,
+	}),
+};
 
 export const platformText = (platform) =>
 	Object.hasOwn(PLATFORM_TEXT, platform ?? "")
@@ -82,3 +108,226 @@ export const linkProblemText = (link, hostName) => {
 
 export const apiErrorText = (error, fallback) =>
 	error?.response?.data?.error || fallback;
+
+const REASONS = {
+	not_linked: ({ host }) => ({
+		text: `${host} is not linked to a hypervisor.`,
+		fix: "Link it.",
+	}),
+	link_ambiguous: ({ host }) => ({
+		text: `${host} matches more than one guest.`,
+		fix: "Choose the right one.",
+	}),
+	link_not_verified: ({ host }) => ({
+		text: `${host} is linked, but the link is not verified.`,
+		fix: "Verify the link.",
+	}),
+	link_changed: ({ host }) => ({
+		text: `The guest linked to ${host} has changed.`,
+		fix: "Check the link and verify it again.",
+	}),
+	guest_gone: ({ host, node, label, id }) => ({
+		text: id
+			? `${label} ${id} is no longer on ${node}.`
+			: `The guest linked to ${host} is no longer on ${node}.`,
+		fix: `Link ${host} again.`,
+	}),
+	node_offline: ({ node }) => ({
+		text: `The agent on ${node} is offline.`,
+		fix: "Bring it back online.",
+	}),
+	inventory_stale: ({ node }) => ({
+		text: `${node} has not sent its guest list for over an hour.`,
+		fix: `Check the agent on ${node}.`,
+	}),
+	node_agent_too_old: ({ node }) => ({
+		text: `The agent on ${node} is too old to take snapshots.`,
+		fix: `Update the agent on ${node}.`,
+	}),
+	host_agent_too_old: ({ host }) => ({
+		text: `The agent on ${host} is too old to prove the link.`,
+		fix: "Update it, or confirm the link by hand.",
+	}),
+	inventory_not_allowed: ({ node, platform }) => ({
+		text: `${node} does not share its guest list.`,
+		fix: `As root on ${node}, set this line in ${platformText(platform).policyPath}:`,
+		line: "allow_guest_inventory: true",
+	}),
+	snapshots_not_allowed: ({ node, platform }) => ({
+		text: `Snapshots are not allowed on ${node}.`,
+		fix: `As root on ${node}, set this line in ${platformText(platform).policyPath}:`,
+		line: "allow_guest_snapshots: true",
+	}),
+	snapshots_not_supported: ({ node }) => ({
+		text: `PatchMon cannot take snapshots on ${node}.`,
+	}),
+	storage_unsupported: ({ host, platform }) => ({
+		text: `A disk of ${host} is on storage PatchMon does not snapshot yet.`,
+		fix: platformText(platform).storageFix,
+	}),
+	storage_too_full: ({ host, node, used, limit }) => ({
+		text:
+			used != null && limit != null
+				? `The storage for ${host} is ${used}% full. The limit on ${node} is ${limit}%.`
+				: `The storage for ${host} is too full for a snapshot.`,
+		fix: "Free some space.",
+	}),
+	guest_protected: ({ host }) => ({
+		text: `${host} uses high availability or replication. PatchMon does not take snapshots of these yet.`,
+	}),
+	guest_locked: ({ host, node }) => ({
+		text: `${node} is busy with another task on ${host}.`,
+		fix: "Try again later.",
+	}),
+	proof_failed: ({ host, node, id }) => ({
+		text: `${node} could not confirm that ${id ? `guest ${id}` : "the linked guest"} is ${host}.`,
+		fix: "Check that the right guest is linked, then verify again or confirm it by hand.",
+	}),
+	provider_busy: ({ node }) => ({
+		text: `${node} is already making or removing another snapshot.`,
+		fix: "Try again later.",
+	}),
+	snapshot_exists: ({ host }) => ({
+		text: `${host} already has a PatchMon snapshot.`,
+		fix: "Delete that snapshot, then try again.",
+	}),
+	snapshot_failed: ({ host, node }) => ({
+		text: `The snapshot of ${host} failed.`,
+		fix: `Check the task log on ${node}.`,
+	}),
+	snapshot_timeout: ({ host, node }) => ({
+		text: `The snapshot of ${host} did not finish in time.`,
+		fix: `Check on ${node} whether it is still running.`,
+	}),
+	not_our_snapshot: ({ node }) => ({
+		text: "This snapshot was changed outside PatchMon, so PatchMon does not delete it.",
+		fix: `Delete it on ${node} if you no longer need it.`,
+	}),
+	window_closed: () => ({
+		text: "The maintenance window closed before the snapshot was ready.",
+		fix: "The next window tries again.",
+	}),
+	guest_offline: ({ host }) => ({
+		text: `${host} went offline before patching could start.`,
+		fix: "Check that it is running and its agent is connected.",
+	}),
+	refused_by_policy: ({ node, platform }) => ({
+		text: `${node} refused, because of its ${platformText(platform).policyPath}.`,
+		fix: "Check what that file allows.",
+	}),
+};
+
+const REASON_ALIASES = { identity_changed: "link_changed" };
+
+const startSentence = (text) =>
+	text.replace(
+		/^(this host|the hypervisor)\b/,
+		(m) => m.charAt(0).toUpperCase() + m.slice(1),
+	);
+
+export const reasonInfo = (code, details = {}, message = null) => {
+	const key = REASON_ALIASES[code] ?? code;
+	const make = Object.hasOwn(REASONS, key ?? "") ? REASONS[key] : null;
+	if (!make) {
+		return {
+			text: message || "PatchMon could not take a snapshot.",
+			fix: null,
+			line: null,
+		};
+	}
+	const info = make({
+		host: details.host || "this host",
+		node: details.node || "the hypervisor",
+		label: details.label || "Guest",
+		id: details.external_id,
+		platform: details.platform,
+		used: details.used_percent,
+		limit: details.limit_percent,
+	});
+	return { fix: null, line: null, ...info, text: startSentence(info.text) };
+};
+
+export const NOT_PATCHED = "not_patched";
+export const PATCHED_WITHOUT = "patched_without_snapshot";
+
+export const HIDDEN_HOST = "A host you cannot see";
+
+export const entryInfo = (entry) =>
+	reasonInfo(
+		entry.reason,
+		{ ...entry.details, host: entry.host_name || "this host" },
+		entry.message,
+	);
+
+export const hostsCount = (n) => `${n} ${n === 1 ? "host" : "hosts"}`;
+
+export const outcomeCounts = (report, withoutIds = new Set()) => {
+	const listed = report?.hosts ?? [];
+	let without = 0;
+	for (const h of listed) {
+		if (withoutIds.has(h.host_id) || h.outcome === PATCHED_WITHOUT)
+			without += 1;
+	}
+	const unlisted = Math.max(0, (report?.total ?? 0) - listed.length);
+	if (unlisted > 0 && listed.length > 0) {
+		if (listed.every((h) => h.outcome === PATCHED_WITHOUT)) without += unlisted;
+	}
+	return { without, waiting: (report?.total ?? 0) - without };
+};
+
+export const notReadySentences = ({ without, waiting }) =>
+	[
+		waiting > 0 &&
+			`${hostsCount(waiting)} will not be patched until ${waiting === 1 ? "it is" : "they are"} ready.`,
+		without > 0 && `${hostsCount(without)} will be patched without a snapshot.`,
+	].filter(Boolean);
+
+const refusedHosts = (error) => {
+	const data = error?.response?.data;
+	return data?.code === "snapshot_not_ready" && Array.isArray(data.hosts)
+		? data.hosts
+		: [];
+};
+
+const entrySentence = (entry) => {
+	const { text, fix, line } = entryInfo(entry);
+	return [text, fix, line].filter(Boolean).join(" ");
+};
+
+export const snapshotRefusalText = (error) => {
+	const data = error?.response?.data;
+	if (data?.code !== "snapshot_not_ready") return null;
+	const hosts = refusedHosts(error);
+	if (hosts.length === 0) return data.error || "Not ready for a snapshot.";
+	return `Not patched, because no snapshot can be taken first. ${hosts.map(entrySentence).join(" ")}`;
+};
+
+export const snapshotSkipText = (skipped) =>
+	skipped?.code === "snapshot_not_ready"
+		? `Not patched, because no snapshot can be taken first. ${entrySentence(skipped)}`
+		: null;
+
+export const snapshotWarningText = (warnings) => {
+	const list = (warnings ?? []).filter((w) => w?.reason);
+	if (list.length === 0) return null;
+	return `${list.length === 1 ? "This run patches without a snapshot." : `${hostsCount(list.length)} will be patched without a snapshot.`} ${entrySentence(list[0])}`;
+};
+
+export const SNAPSHOT_STATES = {
+	creating: { label: "Being taken", badge: "badge-primary" },
+	present: { label: "Available", badge: "badge-success" },
+	deleting: { label: "Being deleted", badge: "badge-secondary" },
+	deleted: { label: "Deleted", badge: "badge-secondary" },
+	failed: { label: "Failed", badge: "badge-danger" },
+	missing: { label: "No longer there", badge: "badge-warning" },
+};
+
+export const snapshotState = (state) =>
+	SNAPSHOT_STATES[state] ?? { label: "Unknown", badge: "badge-secondary" };
+
+export const rollbackHelp = (snapshot) =>
+	platformText(snapshot.platform).rollback({
+		guest: snapshot,
+		node: snapshot.node_name || "the hypervisor",
+		name: snapshot.name,
+	});

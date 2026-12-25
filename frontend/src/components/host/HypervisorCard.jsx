@@ -29,8 +29,10 @@ import {
 	linkProblemText,
 	METHOD_SENTENCES,
 } from "../../utils/hypervisorText";
+import HostSnapshots from "./HostSnapshots";
 import HypervisorLogo from "./HypervisorLogo";
 import { ChooseGuestDialog } from "./LinkGuestDialogs";
+import VerifyLink from "./VerifyLink";
 
 const TEXT = "text-sm text-secondary-700 dark:text-secondary-200";
 const BUTTON =
@@ -273,7 +275,19 @@ const HypervisorCard = ({
 						</Warning>
 					)}
 					{linked ? (
-						<LinkedGuest link={link} />
+						<>
+							<LinkedGuest link={link} />
+							{link.guest && (
+								<VerifyLink
+									key={link.guest.id}
+									hostId={hostId}
+									hostName={name}
+									link={link}
+									canManage={canManage}
+								/>
+							)}
+							<HostSnapshots hostId={hostId} />
+						</>
 					) : (
 						<NotLinked link={link} canManage={canManage} />
 					)}

@@ -90,6 +90,7 @@ import { useAuth } from "../contexts/AuthContext";
 import { useToast } from "../contexts/ToastContext";
 import { useHostDetailTab } from "../hooks/useHostDetailTab";
 import { usePageRefresh } from "../hooks/usePageRefresh";
+import { useReadinessNotice } from "../hooks/useReadinessNotice";
 import { useTick } from "../hooks/useTick";
 import { hostFilterOptionsQuery } from "../queries/pageQueries";
 import {
@@ -359,6 +360,8 @@ const HostDetail = () => {
 			hostSecurityPackagesKey(hostId),
 			hypervisorKeys.link(hostId),
 			hypervisorKeys.guests(hostId),
+			hypervisorKeys.snapshots(hostId),
+			["snapshot-readiness"],
 		],
 		[hostId],
 	);
@@ -764,10 +767,13 @@ const HostDetail = () => {
 		},
 	});
 
+	const noticeReadiness = useReadinessNotice();
 	const updateHostGroupsMutation = useMutation({
 		mutationFn: ({ hostId, groupIds }) =>
 			adminHostsAPI.updateGroups(hostId, groupIds).then((res) => res.data),
 		onSuccess: () => {
+			noticeReadiness({ host_ids: [hostId] });
+			queryClient.invalidateQueries({ queryKey: ["policies"] });
 			queryClient.invalidateQueries({ queryKey: ["host", hostId] });
 			queryClient.invalidateQueries({ queryKey: ["hosts"] });
 		},

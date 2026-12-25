@@ -23,10 +23,13 @@ import {
 	UNSET_VALUE,
 	winningPolicyText,
 } from "../../utils/hostPolicy";
+import { readinessQuery } from "../../utils/hypervisorApi";
+import { PATCHED_WITHOUT } from "../../utils/hypervisorText";
 import {
 	CONNECTED_AGENTS_NOTE,
 	pendingApplyState,
 } from "../../utils/pendingConfig";
+import { NotReadyReason } from "../policies/NotReadyList";
 import TableShell from "../ui/TableShell";
 
 const SourceBadge = ({ source }) => {
@@ -115,6 +118,12 @@ const HostPolicyTab = ({
 		enabled: !!hostId,
 	});
 
+	const { data: readiness } = useQuery({
+		...readinessQuery({ host_ids: [hostId] }),
+		enabled: Boolean(hostId) && Boolean(effective?.actions?.length),
+	});
+	const notReady = readiness?.hosts?.[0];
+
 	const pending = pendingApplyState(integrationsData);
 	const follows = winningPolicyText(effective?.winning_policy);
 	const docker = dockerAccessState(dockerStatus);
@@ -185,6 +194,19 @@ const HostPolicyTab = ({
 			)}
 
 			<div className="flex flex-col gap-3">
+				{notReady && (
+					<StatusRow
+						icon={AlertTriangle}
+						tone="warning"
+						title={
+							notReady.outcome === PATCHED_WITHOUT
+								? "This host will be patched without a snapshot"
+								: "This host will not be patched until it is ready for a snapshot"
+						}
+					>
+						<NotReadyReason entry={notReady} />
+					</StatusRow>
+				)}
 				{pending.pending && !pending.queued && (
 					<StatusRow
 						icon={Send}
