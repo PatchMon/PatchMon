@@ -28,6 +28,7 @@ import {
 	isInventoryStale,
 	linkProblemText,
 	METHOD_SENTENCES,
+	onNode,
 } from "../../utils/hypervisorText";
 import HostSnapshots from "./HostSnapshots";
 import HypervisorLogo from "./HypervisorLogo";
@@ -53,12 +54,20 @@ const LinkedGuest = ({ link }) => {
 			{node && (
 				<div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-secondary-900 dark:text-white">
 					<HypervisorLogo platform={node.platform} className="h-5 w-5" />
-					<Link
-						to={`/hosts/${encodeURIComponent(node.host_id)}?tab=guests`}
-						className="font-medium text-primary-600 hover:text-primary-700 dark:text-primary-400 dark:hover:text-primary-300 hover:underline [overflow-wrap:anywhere]"
-					>
-						<bdi>{node.name}</bdi>
-					</Link>
+					{node.host_id && node.name ? (
+						<Link
+							to={`/hosts/${encodeURIComponent(node.host_id)}?tab=guests`}
+							className="font-medium text-primary-600 hover:text-primary-700 dark:text-primary-400 dark:hover:text-primary-300 hover:underline [overflow-wrap:anywhere]"
+						>
+							<bdi>{node.name}</bdi>
+						</Link>
+					) : (
+						node.name && (
+							<bdi className="font-medium [overflow-wrap:anywhere]">
+								{node.name}
+							</bdi>
+						)
+					)}
 					<span className="text-secondary-600 dark:text-secondary-300 [overflow-wrap:anywhere]">
 						{node.platform_name}
 						{node.cluster_name ? `, cluster ${node.cluster_name}` : ""}
@@ -73,9 +82,11 @@ const LinkedGuest = ({ link }) => {
 					<span title={`${idLabel(guest)} ${guest.external_id}`}>
 						{guestTitle(guest)}
 					</span>
-					<bdi className="font-medium [overflow-wrap:anywhere]">
-						{guest.name}
-					</bdi>
+					{guest.name && (
+						<bdi className="font-medium [overflow-wrap:anywhere]">
+							{guest.name}
+						</bdi>
+					)}
 					{!gone && (
 						<span className={`${guestState(guest.state).badge} w-fit`}>
 							{guestState(guest.state).label}
@@ -86,7 +97,7 @@ const LinkedGuest = ({ link }) => {
 			{!gone && <p className={TEXT}>{METHOD_SENTENCES[link.method]}</p>}
 			{node && isInventoryStale(node.reported_at) && (
 				<p className="text-sm text-secondary-600 dark:text-secondary-300 [overflow-wrap:anywhere]">
-					{node.name} last sent its guest list{" "}
+					{node.name || "The hypervisor"} last sent its guest list{" "}
 					<span title={formatDate(node.reported_at)}>
 						{formatRelativeTime(node.reported_at)}
 					</span>
@@ -97,8 +108,7 @@ const LinkedGuest = ({ link }) => {
 	);
 };
 
-const guestOnNode = (guest) =>
-	`${guestTitle(guest)}${guest.node?.name ? ` on ${guest.node.name}` : ""}`;
+const guestOnNode = (guest) => `${guestTitle(guest)}${onNode(guest.node)}`;
 
 export const splitCandidates = (link) => {
 	const candidates = link?.candidates ?? [];
@@ -114,7 +124,7 @@ const HeldGuests = ({ held, canManage }) => (
 			<p key={guest.id}>
 				Not linked. {guestOnNode(guest)} matches this host, but it is already
 				linked to{" "}
-				{guest.host.name ? (
+				{guest.host.id && guest.host.name ? (
 					<Link
 						to={`/hosts/${encodeURIComponent(guest.host.id)}`}
 						className="font-medium text-primary-600 dark:text-primary-400 hover:underline"
@@ -234,7 +244,7 @@ const HypervisorCard = ({
 		const ok = await confirm({
 			title: "Unlink this host",
 			subtitle: null,
-			message: `${name} will no longer be shown as ${guestTitle(link.guest)}${link.node ? ` on ${link.node.name}` : ""}. PatchMon will not link it again by itself. You can choose a guest or detect again at any time.`,
+			message: `${name} will no longer be shown as ${guestTitle(link.guest)}${onNode(link.node)}. PatchMon will not link it again by itself. You can choose a guest or detect again at any time.`,
 			confirmLabel: "Unlink",
 		});
 		if (ok) unlink.mutate();

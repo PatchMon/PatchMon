@@ -73,7 +73,7 @@ const LinkButton = ({ guest, onLink }) => (
 	<button
 		type="button"
 		onClick={() => onLink(guest)}
-		aria-label={`Link ${guestTitle(guest)} ${guest.name} to a host`}
+		aria-label={`Link ${[guestTitle(guest), guest.name].filter(Boolean).join(" ")} to a host`}
 		className="btn-outline gap-1.5 px-3 py-1 text-xs min-h-[44px] md:min-h-0"
 	>
 		<Link2 className="h-3.5 w-3.5" />

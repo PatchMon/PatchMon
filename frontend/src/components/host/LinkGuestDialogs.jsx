@@ -20,6 +20,7 @@ import {
 	guestState,
 	guestTitle,
 	hostLabel,
+	onNode,
 } from "../../utils/hypervisorText";
 import PickerDialog from "../ui/PickerDialog";
 
@@ -42,7 +43,13 @@ const useLinkMutation = (onClose) => {
 
 const GuestName = ({ guest }) => (
 	<>
-		{guestTitle(guest)} <bdi>{guest.name}</bdi>
+		{guestTitle(guest)}
+		{guest.name && (
+			<>
+				{" "}
+				<bdi>{guest.name}</bdi>
+			</>
+		)}
 	</>
 );
 
@@ -190,8 +197,7 @@ export const ChooseHostDialog = ({ guest, nodeId, onClose }) => {
 						<AlertTriangle className="h-4 w-4 mt-0.5 flex-shrink-0" />
 						<span>
 							This host is already linked to {guestTitle(current.data.guest)}
-							{current.data.node ? ` on ${current.data.node.name}` : ""}.
-							Linking it here replaces that link.
+							{onNode(current.data.node)}. Linking it here replaces that link.
 						</span>
 					</p>
 				) : null

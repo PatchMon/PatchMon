@@ -28,7 +28,11 @@ import {
 	readOnlyTooltip,
 	rejectedReportTooltip,
 } from "../../utils/hostStatus";
-import { idLabel, KIND_LABELS } from "../../utils/hypervisorText";
+import {
+	idLabel,
+	KIND_LABELS,
+	UNNAMED_HYPERVISOR,
+} from "../../utils/hypervisorText";
 import { getOSDisplayName, OSIcon } from "../../utils/osIcons.jsx";
 import { rebootAvailability, withRebootHint } from "../../utils/rebootApi";
 import HostStatusPills from "../HostStatusPills";
@@ -94,15 +98,26 @@ export const COLUMN_TITLES = {
 	guest_id: "ID of this host on its hypervisor",
 };
 
-const HypervisorValue = ({ hypervisor }) => (
-	<Link
-		to={`/hosts/${encodeURIComponent(hypervisor.node_host_id)}?tab=guests`}
-		className="inline-flex items-center gap-2 text-secondary-900 dark:text-white hover:text-primary-600 dark:hover:text-primary-400 hover:underline"
-	>
-		<HypervisorLogo platform={hypervisor.platform} />
-		<bdi>{hypervisor.node_name}</bdi>
-	</Link>
-);
+const HypervisorValue = ({ hypervisor }) => {
+	const content = (
+		<>
+			<HypervisorLogo platform={hypervisor.platform} />
+			<bdi>{hypervisor.node_name || UNNAMED_HYPERVISOR}</bdi>
+		</>
+	);
+	return hypervisor.node_host_id ? (
+		<Link
+			to={`/hosts/${encodeURIComponent(hypervisor.node_host_id)}?tab=guests`}
+			className="inline-flex items-center gap-2 text-secondary-900 dark:text-white hover:text-primary-600 dark:hover:text-primary-400 hover:underline"
+		>
+			{content}
+		</Link>
+	) : (
+		<span className="inline-flex items-center gap-2 text-secondary-900 dark:text-white">
+			{content}
+		</span>
+	);
+};
 
 const NotLinked = () => (
 	<span className="text-secondary-500 dark:text-secondary-300">Not linked</span>

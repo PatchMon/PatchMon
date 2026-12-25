@@ -88,7 +88,7 @@ import {
 	hostsExportFilename,
 	hostsToCsv,
 } from "../utils/hostsExport";
-import { KIND_FILTERS } from "../utils/hypervisorText";
+import { KIND_FILTERS, UNNAMED_HYPERVISOR } from "../utils/hypervisorText";
 import { getOSDisplayName } from "../utils/osIcons.jsx";
 import { patchRunsToast } from "../utils/patchingApi";
 import { invalidateHostScope } from "../utils/queryScopes";
@@ -1445,10 +1445,12 @@ const Hosts = () => {
 	);
 
 	const hypervisorOptions = useMemo(() => {
-		const known = (hostFilterOptions?.hypervisors || []).map((h) => ({
-			value: h.node_host_id,
-			label: h.node_name,
-		}));
+		const known = (hostFilterOptions?.hypervisors || [])
+			.filter((h) => h.node_host_id)
+			.map((h) => ({
+				value: h.node_host_id,
+				label: h.node_name || UNNAMED_HYPERVISOR,
+			}));
 		const listed =
 			hypervisorFilter === "all" ||
 			known.some((h) => h.value === hypervisorFilter);
