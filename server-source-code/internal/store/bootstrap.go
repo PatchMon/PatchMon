@@ -10,7 +10,6 @@ import (
 
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/util"
-	"github.com/redis/go-redis/v9"
 )
 
 const (
@@ -68,7 +67,7 @@ func (s *BootstrapStore) GenerateToken(ctx context.Context, apiID, apiKey string
 	return token, nil
 }
 
-// ConsumeToken retrieves and deletes the bootstrap token (one-time use).
+// ConsumeToken takes the bootstrap token with GETDEL, so it works once also for exchanges sent at the same time.
 // Returns apiID, apiKey and true if valid; empty strings and false otherwise.
 func (s *BootstrapStore) ConsumeToken(ctx context.Context, token string) (apiID, apiKey string, ok bool) {
 	if token == "" {
@@ -79,14 +78,10 @@ func (s *BootstrapStore) ConsumeToken(ctx context.Context, token string) (apiID,
 		return "", "", false
 	}
 	key := hostctx.TenantKey(ctx, bootstrapPrefix+token)
-	encrypted, err := rdb.Get(ctx, key).Result()
-	if err == redis.Nil {
-		return "", "", false
-	}
+	encrypted, err := rdb.GetDel(ctx, key).Result()
 	if err != nil {
 		return "", "", false
 	}
-	_ = rdb.Del(ctx, key) // delete immediately (one-time use)
 
 	decrypted, err := s.enc.Decrypt(encrypted)
 	if err != nil {
