@@ -248,7 +248,6 @@ func dbUserSessionToModel(u db.UserSession) models.UserSession {
 	return models.UserSession{
 		ID:                u.ID,
 		UserID:            u.UserID,
-		RefreshToken:      u.RefreshToken,
 		AccessTokenHash:   u.AccessTokenHash,
 		IPAddress:         u.IpAddress,
 		UserAgent:         u.UserAgent,
@@ -268,7 +267,6 @@ func dbFindSessionWithTfaBypassRowToModel(u db.FindSessionWithTfaBypassRow) mode
 	return models.UserSession{
 		ID:                u.ID,
 		UserID:            u.UserID,
-		RefreshToken:      u.RefreshToken,
 		AccessTokenHash:   u.AccessTokenHash,
 		IPAddress:         u.IpAddress,
 		UserAgent:         u.UserAgent,

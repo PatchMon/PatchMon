@@ -299,11 +299,18 @@ const getSessionByRefreshToken = `-- name: GetSessionByRefreshToken :one
 SELECT id, user_id, refresh_token, access_token_hash, ip_address, user_agent,
     device_fingerprint, device_id, last_activity, expires_at, created_at, is_revoked,
     tfa_remember_me, tfa_bypass_until, login_count, last_login_ip, authenticated_at
-FROM user_sessions WHERE refresh_token = $1 AND is_revoked = false AND expires_at > NOW()
+FROM user_sessions
+WHERE (refresh_token = $1::text OR (refresh_token = $2::text AND refresh_token !~ '^[0-9a-f]{64}$'))
+  AND is_revoked = false AND expires_at > NOW()
 `
 
-func (q *Queries) GetSessionByRefreshToken(ctx context.Context, refreshToken string) (UserSession, error) {
-	row := q.db.QueryRow(ctx, getSessionByRefreshToken, refreshToken)
+type GetSessionByRefreshTokenParams struct {
+	RefreshTokenHash string `json:"refresh_token_hash"`
+	RefreshToken     string `json:"refresh_token"`
+}
+
+func (q *Queries) GetSessionByRefreshToken(ctx context.Context, arg GetSessionByRefreshTokenParams) (UserSession, error) {
+	row := q.db.QueryRow(ctx, getSessionByRefreshToken, arg.RefreshTokenHash, arg.RefreshToken)
 	var i UserSession
 	err := row.Scan(
 		&i.ID,
@@ -351,6 +358,21 @@ func (q *Queries) GetSessionReauthState(ctx context.Context, arg GetSessionReaut
 	var i GetSessionReauthStateRow
 	err := row.Scan(&i.Fresh, &i.AuthenticatedAt)
 	return i, err
+}
+
+const hashSessionRefreshToken = `-- name: HashSessionRefreshToken :exec
+UPDATE user_sessions SET refresh_token = $1::text WHERE id = $2 AND refresh_token = $3::text
+`
+
+type HashSessionRefreshTokenParams struct {
+	RefreshTokenHash string `json:"refresh_token_hash"`
+	ID               string `json:"id"`
+	RefreshToken     string `json:"refresh_token"`
+}
+
+func (q *Queries) HashSessionRefreshToken(ctx context.Context, arg HashSessionRefreshTokenParams) error {
+	_, err := q.db.Exec(ctx, hashSessionRefreshToken, arg.RefreshTokenHash, arg.ID, arg.RefreshToken)
+	return err
 }
 
 const listSessionsByUserID = `-- name: ListSessionsByUserID :many

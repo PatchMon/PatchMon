@@ -54,7 +54,6 @@ func (u *User) TfaEnrolmentPending() bool {
 type UserSession struct {
 	ID                string     `db:"id"`
 	UserID            string     `db:"user_id"`
-	RefreshToken      string     `db:"refresh_token"`
 	AccessTokenHash   *string    `db:"access_token_hash"`
 	IPAddress         *string    `db:"ip_address"`
 	UserAgent         *string    `db:"user_agent"`

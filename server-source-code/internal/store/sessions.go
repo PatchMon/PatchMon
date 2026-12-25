@@ -53,7 +53,7 @@ func createSession(ctx context.Context, q *db.Queries, userID, refreshToken, acc
 	arg := db.CreateSessionParams{
 		ID:                id,
 		UserID:            userID,
-		RefreshToken:      refreshToken,
+		RefreshToken:      HashRefreshToken(refreshToken),
 		AccessTokenHash:   strPtr(accessTokenHash),
 		IpAddress:         strPtr(ip),
 		UserAgent:         strPtr(userAgent),
@@ -74,7 +74,7 @@ func createSession(ctx context.Context, q *db.Queries, userID, refreshToken, acc
 		bypass = tfaBypassUntil
 	}
 	return &models.UserSession{
-		ID: id, UserID: userID, RefreshToken: refreshToken,
+		ID: id, UserID: userID,
 		AccessTokenHash: strPtr(accessTokenHash), IPAddress: strPtr(ip), UserAgent: strPtr(userAgent),
 		DeviceFingerprint: strPtr(deviceFingerprint), LastActivity: now, ExpiresAt: expiresAt,
 		CreatedAt: now, IsRevoked: false, TfaRememberMe: tfaRememberMe, TfaBypassUntil: bypass, LoginCount: 1, LastLoginIP: strPtr(ip),
@@ -204,7 +204,7 @@ func updateExistingSession(ctx context.Context, q *db.Queries, existing db.UserS
 	}
 	updateArg := db.UpdateSessionOnLoginParams{
 		ID:             existing.ID,
-		RefreshToken:   refreshToken,
+		RefreshToken:   HashRefreshToken(refreshToken),
 		LastActivity:   pgtime.From(now),
 		ExpiresAt:      pgtime.From(expiresAt),
 		IpAddress:      strPtr(ip),
@@ -219,7 +219,6 @@ func updateExistingSession(ctx context.Context, q *db.Queries, existing db.UserS
 		return nil, err
 	}
 	out := dbUserSessionToModel(existing)
-	out.RefreshToken = refreshToken
 	out.LastActivity = now
 	out.ExpiresAt = expiresAt
 	out.IPAddress = strPtr(ip)
@@ -238,12 +237,25 @@ func strPtr(s string) *string {
 	return &s
 }
 
-// GetByRefreshToken returns a session by refresh token.
+// HashRefreshToken must give the same value as migration 000125.
+func HashRefreshToken(token string) string {
+	sum := sha256.Sum256([]byte(token))
+	return hex.EncodeToString(sum[:])
+}
+
+// GetByRefreshToken returns a session by refresh token. A token stored as it is, by an older server
+// running during the upgrade, is hashed here.
 func (s *SessionsStore) GetByRefreshToken(ctx context.Context, refreshToken string) (*models.UserSession, error) {
 	d := s.db.DB(ctx)
-	u, err := d.Queries.GetSessionByRefreshToken(ctx, refreshToken)
+	hash := HashRefreshToken(refreshToken)
+	u, err := d.Queries.GetSessionByRefreshToken(ctx, db.GetSessionByRefreshTokenParams{RefreshTokenHash: hash, RefreshToken: refreshToken})
 	if err != nil {
 		return nil, err
+	}
+	if u.RefreshToken != hash {
+		if err := d.Queries.HashSessionRefreshToken(ctx, db.HashSessionRefreshTokenParams{RefreshTokenHash: hash, ID: u.ID, RefreshToken: refreshToken}); err != nil {
+			return nil, err
+		}
 	}
 	out := dbUserSessionToModel(u)
 	return &out, nil

@@ -481,7 +481,7 @@ CREATE TABLE IF NOT EXISTS system_statistics (
 CREATE TABLE IF NOT EXISTS user_sessions (
     id TEXT PRIMARY KEY,
     user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    refresh_token TEXT NOT NULL UNIQUE,
+    refresh_token TEXT NOT NULL UNIQUE, -- SHA-256 hex of the token
     access_token_hash TEXT,
     ip_address TEXT,
     user_agent TEXT,
