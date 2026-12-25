@@ -99,16 +99,19 @@ export const SnapshotDetails = ({
 	const state = snapshotState(snapshot.state);
 	const present = snapshot.state === "present";
 	const mounts = snapshot.uncovered_mounts ?? 0;
-	const lastError = snapshot.last_code
+	const failure = snapshot.last_code
 		? reasonInfo(
 				snapshot.last_code,
 				{
 					node: snapshot.node_name,
-					external_id: snapshot.external_id,
+					id: snapshot.external_id,
 					platform: snapshot.platform,
 				},
 				snapshot.last_error,
-			).text
+			)
+		: null;
+	const lastError = failure
+		? [failure.text, failure.fix, failure.line].filter(Boolean).join(" ")
 		: snapshot.last_error;
 	return (
 		<div className="flex flex-col gap-4">
@@ -141,8 +144,9 @@ export const SnapshotDetails = ({
 			)}
 			{snapshot.frozen === false && snapshot.kind === "vm" && (
 				<p className="text-sm text-secondary-600 dark:text-secondary-300">
-					The guest's files were not paused while the snapshot was taken. After
-					going back, it starts as it would after a power cut.
+					The guest's files were not paused while the snapshot was taken. If it
+					was running then, it starts after going back as it would after a power
+					cut.
 				</p>
 			)}
 			{mounts > 0 && (
@@ -201,9 +205,9 @@ const SnapshotCard = ({ run, canManage }) => {
 				{
 					host: run.hosts?.friendly_name || run.hosts?.hostname,
 					node: snapshot?.node_name,
-					external_id: snapshot?.external_id,
+					id: snapshot?.external_id,
 					platform: snapshot?.platform,
-					...problem.details,
+					...problem.params,
 				},
 				problem.detail,
 			)

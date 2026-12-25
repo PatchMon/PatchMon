@@ -13,7 +13,7 @@ const fixTarget = (entry) => {
 	return {
 		to: `/hosts/${encodeURIComponent(hostId)}${isNode ? "?tab=guests" : ""}`,
 		label: isNode
-			? `Open ${entry.details?.node || "the hypervisor"}`
+			? `Open ${entry.params?.node || "the hypervisor"}`
 			: `Open ${entry.host_name || "the host"}`,
 	};
 };

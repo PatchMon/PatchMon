@@ -171,7 +171,7 @@ const SingleHostPatchReview = ({
 			setResult({
 				response,
 				message: reviewResult({ response, hostName, preflight, formatTime }),
-				warning: snapshotWarningText(response.warnings),
+				warning: snapshotWarningText(response.snapshot_warnings),
 			});
 		} catch (err) {
 			setError(

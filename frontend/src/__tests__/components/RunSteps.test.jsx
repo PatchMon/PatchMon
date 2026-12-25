@@ -160,6 +160,17 @@ describe("RunSteps", () => {
 		);
 	});
 
+	it("says what to do when snapshots were switched off and removal is refused", () => {
+		show(
+			run({
+				guest_snapshot: { ...SNAPSHOT, last_code: "snapshots_not_allowed" },
+			}),
+		);
+		expect(screen.getByText(/tried to delete this snapshot/)).toHaveTextContent(
+			"Snapshots are not allowed on pve1. As root on pve1, set this line in /etc/patchmon/policy.yaml: allow_guest_snapshots: true",
+		);
+	});
+
 	it("offers no delete when the snapshot has no ID to delete", () => {
 		show(run({ guest_snapshot: { ...SNAPSHOT, id: undefined } }));
 		expect(screen.getByText(SNAPSHOT.name)).toBeVisible();

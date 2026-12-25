@@ -245,7 +245,7 @@ const VerifyLink = ({ hostId, hostName, link, canManage }) => {
 				node: link.node?.name,
 				platform: link.node?.platform,
 				label: link.guest?.id_label,
-				external_id: link.guest?.external_id,
+				id: link.guest?.external_id,
 			})
 		: null;
 

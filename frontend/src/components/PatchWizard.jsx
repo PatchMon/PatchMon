@@ -1200,7 +1200,7 @@ function PatchWizardSteps({
 					if (!response?.patch_run_id) {
 						throw new Error("The server did not return a run for this host");
 					}
-					noteWarnings(response.warnings);
+					noteWarnings(response.snapshot_warnings);
 					return {
 						runId: response.patch_run_id,
 						immediate: immediateFrom(response.run_at, override),
@@ -1245,7 +1245,7 @@ function PatchWizardSteps({
 			if (!response?.patch_run_id) {
 				throw new Error("The server did not return a run for this host");
 			}
-			noteWarnings(response.warnings);
+			noteWarnings(response.snapshot_warnings);
 			const awaitingApproval = awaitsSecondApprover(response);
 			const selfApproved = response.self_approved === true;
 			return {
@@ -1323,7 +1323,7 @@ function PatchWizardSteps({
 				for (const { target } of members) {
 					const row = created.get(target.hostId);
 					if (row?.patch_run_id) {
-						noteWarnings(row.warnings);
+						noteWarnings(row.snapshot_warnings);
 						const awaitingApproval = awaitsSecondApprover(row);
 						const selfApproved = row.self_approved === true;
 						attempt[target.id] = {

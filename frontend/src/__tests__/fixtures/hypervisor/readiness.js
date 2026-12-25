@@ -1,10 +1,10 @@
-const details = {
+const params = {
 	node: "pve1",
 	platform: "proxmox",
 	label: "VMID",
-	external_id: "104",
-	used_percent: null,
-	limit_percent: null,
+	id: "104",
+	n: null,
+	m: null,
 };
 
 const entry = (reason, extra = {}) => ({
@@ -15,7 +15,7 @@ const entry = (reason, extra = {}) => ({
 	waits: false,
 	outcome: "not_patched",
 	fix: { kind: "link", host_id: "h1" },
-	details,
+	params,
 	...extra,
 });
 
@@ -38,7 +38,7 @@ export const REASON_ENTRIES = {
 	storage_too_full: entry("storage_too_full", {
 		waits: true,
 		fix: NODE_FIX,
-		details: { ...details, used_percent: 91, limit_percent: 85 },
+		params: { ...params, n: 91, m: 85 },
 	}),
 	guest_protected: entry("guest_protected", { fix: null }),
 	guest_locked: entry("guest_locked", { waits: true, fix: NODE_FIX }),

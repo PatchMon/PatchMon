@@ -229,7 +229,7 @@ const startSentence = (text) =>
 		(m) => m.charAt(0).toUpperCase() + m.slice(1),
 	);
 
-export const reasonInfo = (code, details = {}, message = null) => {
+export const reasonInfo = (code, params = {}, message = null) => {
 	const key = REASON_ALIASES[code] ?? code;
 	const make = Object.hasOwn(REASONS, key ?? "") ? REASONS[key] : null;
 	if (!make) {
@@ -240,13 +240,13 @@ export const reasonInfo = (code, details = {}, message = null) => {
 		};
 	}
 	const info = make({
-		host: details.host || "this host",
-		node: details.node || "the hypervisor",
-		label: details.label || "Guest",
-		id: details.external_id,
-		platform: details.platform,
-		used: details.used_percent,
-		limit: details.limit_percent,
+		host: params.host || "this host",
+		node: params.node || "the hypervisor",
+		label: params.label || "Guest",
+		id: params.id,
+		platform: params.platform,
+		used: params.n,
+		limit: params.m,
 	});
 	return { fix: null, line: null, ...info, text: startSentence(info.text) };
 };
@@ -259,10 +259,10 @@ export const HIDDEN_HOST = "A host you cannot see";
 export const entryInfo = (entry) => {
 	const info = reasonInfo(
 		entry.reason,
-		{ ...entry.details, host: entry.host_name || "this host" },
+		{ ...entry.params, host: entry.host_name || "this host" },
 		entry.message,
 	);
-	return entry.details || !entry.message
+	return entry.params || !entry.message
 		? info
 		: { ...info, text: entry.message };
 };

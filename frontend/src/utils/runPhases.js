@@ -188,8 +188,8 @@ const stepReason = (run, step) => {
 		{
 			host: run.hosts?.friendly_name || run.hosts?.hostname,
 			node: run.guest_snapshot?.node_name,
-			external_id: run.guest_snapshot?.external_id,
-			...step.details,
+			id: run.guest_snapshot?.external_id,
+			...step.params,
 		},
 		step.detail,
 	);

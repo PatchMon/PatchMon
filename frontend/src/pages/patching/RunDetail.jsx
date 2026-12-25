@@ -217,7 +217,7 @@ const RunDetail = () => {
 			// into its detail page so the user can watch the live terminal
 			// without hunting for the new row in the runs list.
 			const res = await approveMutation.mutateAsync(id);
-			const warning = snapshotWarningText(res?.warnings);
+			const warning = snapshotWarningText(res?.snapshot_warnings);
 			if (warning) toast.warning(warning);
 			const newRunId = res?.patch_run_id;
 			const runAt = res?.run_at ? Date.parse(res.run_at) : NaN;
@@ -248,7 +248,7 @@ const RunDetail = () => {
 	const handleRetryRun = async () => {
 		try {
 			const res = await retryRunMutation.mutateAsync(id);
-			const warning = snapshotWarningText(res?.warnings);
+			const warning = snapshotWarningText(res?.snapshot_warnings);
 			if (warning) toast.warning(warning);
 			if (res?.pending_approval) {
 				toast.info(
