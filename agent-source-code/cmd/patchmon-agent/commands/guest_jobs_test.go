@@ -158,7 +158,7 @@ func TestGuestJobsAnswerAsTheContractSays(t *testing.T) {
 		"job_read_proof.json":      `{"proof":"` + testProof + `"}`,
 		"job_check.json":           `{"code":null,"locked":false,"ready":true,"storage":[],"uncovered_mounts":0}`,
 		"job_snapshot_create.json": `{"frozen":true,"ref":"patchmon-20261230T0200-1a2b3c4d","taken_at":"2026-12-30T02:00:14Z","uncovered_mounts":0}`,
-		"job_snapshot_status.json": `{"state":"absent","taken_at":null}`,
+		"job_snapshot_status.json": `{"guest_locked":false,"guest_paused":false,"state":"absent","taken_at":null}`,
 		"job_snapshot_delete.json": `{"deleted":true}`,
 	}
 	for name, result := range cases {

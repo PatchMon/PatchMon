@@ -21,6 +21,7 @@ func recorded(t *testing.T) *Driver {
 		"/version": "version", "/cluster/status": "cluster-status", "/cluster/resources": "cluster-resources-vm", "/storage": "storage",
 		"/nodes/pve1/storage": "nodes-storage", "/nodes/pve1/disks/lvmthin": "disks-lvmthin",
 		"/cluster/ha/resources": "ha-resources", "/cluster/replication": "replication",
+		"/nodes/pve1/qemu/101/status/current": "qemu-101-status",
 	}
 	for _, g := range []string{"qemu/101", "lxc/102"} {
 		name := strings.ReplaceAll(g, "/", "-")
@@ -119,6 +120,53 @@ func TestRecordedSnapshots(t *testing.T) {
 		}
 		if !frozen(testdata(t, filepath.Join("recorded", c.output))) {
 			t.Errorf("%s: the recorded task froze the guest", c.guest.ExternalID)
+		}
+	}
+}
+
+// The recorded output of these lists leaves out the description, which is added back here.
+func TestRecordedInterruptedTasks(t *testing.T) {
+	const (
+		create  = `{"name":"patchmon-20261225T1700-0a1b2c3d","snapstate":"prepare","snaptime":1798220846,"vmstate":0},`
+		remove  = `{"name":"patchmon-20261225T1700-0a1b2c3d","snapstate":"delete","snaptime":1798220846,"vmstate":0},`
+		current = `{"digest":"0ae205d35fb0b0eba9c0562568c9256f500453ef","name":"current","running":1}`
+	)
+	snap := hypervisor.Snapshot{Name: "patchmon-20261225T1700-0a1b2c3d", RunID: "0a1b2c3d-0000-4000-8000-000000000001"}
+	vm := hypervisor.Identity{ExternalID: "101", Kind: "vm", HardwareUUID: "a7efd547-ae8c-4690-b032-a759a03d515d"}
+	ct := hypervisor.Identity{ExternalID: "102", Kind: "container", MACs: []string{"bc:24:11:19:d9:34"}}
+	for _, c := range []struct {
+		name            string
+		guest           hypervisor.Identity
+		lock, list, qmp string
+		state           string
+		locked, paused  bool
+	}{
+		{"VM, create killed", vm, "snapshot", create, "save-vm", "failed", true, true},
+		{"then unlocked only", vm, "", create, "save-vm", "failed", false, true},
+		{"then removal failed", vm, "snapshot-delete", remove, "running", "failed", true, false},
+		{"then removed with force", vm, "", "", "running", "absent", false, false},
+		{"VM on ZFS that runs with frozen file systems", vm, "snapshot", create, "running", "failed", true, false},
+		{"container, create killed", ct, "snapshot", create, "", "failed", true, false},
+		{"container, removal killed", ct, "snapshot-delete", remove, "", "failed", true, false},
+	} {
+		d := recorded(t)
+		run := d.run
+		d.run = func(ctx context.Context, limit int, argv ...string) ([]byte, error) {
+			out, err := run(ctx, limit, argv...)
+			switch {
+			case err != nil:
+			case strings.HasSuffix(argv[2], "/config") && c.lock != "":
+				out = []byte(strings.Replace(string(out), "{", `{"lock":"`+c.lock+`",`, 1))
+			case strings.HasSuffix(argv[2], "/snapshot"):
+				out = []byte("[" + strings.Replace(c.list, "{", `{"description":"patchmon-run: `+snap.RunID+`",`, 1) + current + "]")
+			case strings.HasSuffix(argv[2], "/status/current"):
+				out = []byte(strings.Replace(string(out), `"qmpstatus": "running"`, `"qmpstatus": "`+c.qmp+`"`, 1))
+			}
+			return out, err
+		}
+		st, err := d.SnapshotStatus(context.Background(), c.guest, snap)
+		if err != nil || st.State != c.state || st.GuestLocked != c.locked || st.GuestPaused != c.paused {
+			t.Errorf("%s: %+v %v", c.name, st, err)
 		}
 	}
 }

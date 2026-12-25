@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"patchmon-agent/internal/hypervisor"
@@ -453,6 +454,23 @@ func find(list []snapshotEntry, name string) *snapshotEntry {
 	return nil
 }
 
+// runState returns QEMU's own state, because Proxmox's "status" says running for a paused VM.
+func (d *Driver) runState(ctx context.Context, g *guest) (string, error) {
+	if g.kind != hypervisor.KindVM {
+		return "", nil
+	}
+	var status struct {
+		QMP scalar `json:"qmpstatus"`
+	}
+	if err := d.get(ctx, &status, g.path+"/status/current"); err != nil {
+		return "", err
+	}
+	if status.QMP == "" {
+		return "", errors.New("proxmox did not report the state of the VM")
+	}
+	return string(status.QMP), nil
+}
+
 func (d *Driver) taskRunning(ctx context.Context) (bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, readTimeout)
 	defer cancel()
@@ -604,22 +622,42 @@ func (d *Driver) SnapshotStatus(ctx context.Context, want hypervisor.Identity, s
 	if err != nil {
 		return hypervisor.State{}, err
 	}
-	list, err := d.snapshots(ctx, g)
-	if err != nil {
+	var list []snapshotEntry
+	var runState string
+	readRunState := func() (err error) { runState, err = d.runState(ctx, g); return err }
+	if err := together(readRunState, func() (err error) { list, err = d.snapshots(ctx, g); return err }); err != nil {
 		return hypervisor.State{}, err
 	}
-	e := find(list, s.Name)
-	if e == nil {
-		if busy {
-			return hypervisor.State{State: hypervisor.SnapshotCreating}, nil
+	// A task that started during the reads is not one that was interrupted.
+	if !busy {
+		if busy, err = d.taskRunning(ctx); err != nil {
+			return hypervisor.State{}, err
 		}
-		return hypervisor.State{State: hypervisor.SnapshotAbsent}, nil
 	}
-	if !e.ofRun(s.RunID) {
+	e := find(list, s.Name)
+	if e != nil && !e.ofRun(s.RunID) {
 		return hypervisor.State{}, hypervisorError(hypervisor.CodeNotOurSnapshot, "snapshot %s was not made by this run", s.Name)
 	}
+	unfinished := e != nil && e.State != ""
+	var st hypervisor.State
+	st.GuestLocked, st.GuestPaused = leftBehind(busy, unfinished, g.conf["lock"], runState)
+	if st.GuestLocked || st.GuestPaused {
+		// A person's own snapshot that starts between two reads looks the same once, not twice.
+		if err := together(readRunState, func() error { return d.loadConfig(ctx, g) }); err != nil {
+			return hypervisor.State{}, err
+		}
+		locked, paused := leftBehind(busy, unfinished, g.conf["lock"], runState)
+		st.GuestLocked, st.GuestPaused = st.GuestLocked && locked, st.GuestPaused && paused
+	}
+	if e == nil {
+		st.State = hypervisor.SnapshotAbsent
+		if busy {
+			st.State = hypervisor.SnapshotCreating
+		}
+		return st, nil
+	}
 	taken := e.takenAt()
-	st := hypervisor.State{TakenAt: &taken}
+	st.TakenAt = &taken
 	switch {
 	case e.State == "" && g.conf["lock"] == "":
 		st.State = hypervisor.SnapshotReady
@@ -631,6 +669,24 @@ func (d *Driver) SnapshotStatus(ctx context.Context, want hypervisor.Identity, s
 		st.State = hypervisor.SnapshotFailed
 	}
 	return st, nil
+}
+
+func together(a, b func() error) error {
+	var wg sync.WaitGroup
+	var errA error
+	wg.Go(func() { errA = a() })
+	errB := b()
+	wg.Wait()
+	return errors.Join(errA, errB)
+}
+
+// leftBehind ignores a lock that is not from our unfinished snapshot: that is another task at work, such as a backup.
+func leftBehind(busy, unfinished bool, lock, runState string) (locked, paused bool) {
+	locked = unfinished && (lock == "snapshot" || lock == "snapshot-delete")
+	if busy || lock != "" && !locked {
+		return false, false
+	}
+	return locked, runState == "save-vm" || unfinished && runState == "paused"
 }
 
 // DeleteSnapshot implements hypervisor.Provider. A snapshot that is gone from its guest

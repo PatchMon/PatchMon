@@ -38,6 +38,7 @@ type simulated struct {
 	conf    map[string]any
 	snaps   []map[string]any
 	active  string
+	qmp     string
 	calls   []string
 	failAt  int
 	tasks   []string
@@ -61,6 +62,7 @@ func newSimulated(t *testing.T, g hypervisor.Identity) *simulated {
 		"feature":                   `{"hasFeature":1,"nodes":["pve1"]}`,
 	}}
 	if g.Kind == "vm" {
+		s.qmp = "running"
 		s.conf = map[string]any{"name": "db-01", "ostype": "l26", "smbios1": "uuid=" + g.HardwareUUID, "net0": "virtio=BC:24:11:AA:BB:CC,bridge=vmbr0", "meta": "ctime=1,uid=" + g.PlatformUID, "scsi0": "local-lvm:vm-104-disk-0,size=32G", "ide2": "local:iso/debian.iso,media=cdrom", "cores": 2}
 		s.replies["file"] = `{"content":"` + proof + `\n","bytes-read":65}`
 	} else {
@@ -103,6 +105,8 @@ func (s *simulated) answer(_ context.Context, limit int, argv ...string) ([]byte
 		out = s.conf
 	case strings.HasSuffix(path, "/snapshot"):
 		out = append([]map[string]any{{"name": "current", "description": "You are here!", "running": 1}}, s.snaps...)
+	case strings.HasSuffix(path, "/status/current"):
+		out = map[string]any{"status": "running", "qmpstatus": s.qmp}
 	case strings.HasSuffix(path, "/feature"):
 		return []byte(s.replies["feature"]), nil
 	case strings.HasSuffix(path, "/agent/file-read"):
@@ -459,14 +463,32 @@ func TestAGuestThatMovedWithItsSnapshot(t *testing.T) {
 }
 
 func TestStatus(t *testing.T) {
-	for _, c := range []struct{ snapstate, lock, unit, want string }{
-		{"", "", "inactive", "ready"},
-		{"", "snapshot", "active", "creating"},
-		{"", "backup", "inactive", "creating"},
-		{"prepare", "snapshot", "active", "creating"},
-		{"prepare", "snapshot", "inactive", "failed"},
-		{"delete", "snapshot-delete", "active", "deleting"},
-		{"delete", "snapshot-delete", "inactive", "failed"},
+	const none = "not listed"
+	for _, c := range []struct {
+		snapstate, lock, qmp, unit, want string
+		locked, paused                   bool
+	}{
+		{"", "", "running", "inactive", "ready", false, false},
+		{"", "snapshot", "running", "active", "creating", false, false},
+		{"", "backup", "running", "inactive", "creating", false, false},
+		{"prepare", "snapshot", "running", "active", "creating", false, false},
+		{"prepare", "snapshot", "save-vm", "active", "creating", false, false},
+		{"prepare", "snapshot", "running", "inactive", "failed", true, false},
+		{"prepare", "snapshot", "save-vm", "inactive", "failed", true, true},
+		{"prepare", "", "save-vm", "inactive", "failed", false, true},
+		{"prepare", "", "paused", "inactive", "failed", false, true},
+		{"prepare", "", "running", "inactive", "failed", false, false},
+		{"prepare", "backup", "paused", "inactive", "failed", false, false},
+		{"delete", "snapshot-delete", "running", "active", "deleting", false, false},
+		{"delete", "snapshot-delete", "running", "inactive", "failed", true, false},
+		{"", "", "paused", "inactive", "ready", false, false},
+		{"", "", "io-error", "inactive", "ready", false, false},
+		{"", "snapshot", "save-vm", "inactive", "creating", false, false},
+		{none, "", "stopped", "inactive", "absent", false, false},
+		{none, "", "save-vm", "inactive", "absent", false, true},
+		{none, "", "save-vm", "active", "creating", false, false},
+		{none, "snapshot", "save-vm", "inactive", "absent", false, false},
+		{none, "backup", "paused", "inactive", "absent", false, false},
 	} {
 		s, e := newSimulated(t, vm), ours()
 		if c.snapstate != "" {
@@ -475,12 +497,36 @@ func TestStatus(t *testing.T) {
 		if c.lock != "" {
 			s.conf["lock"] = c.lock
 		}
-		s.snaps, s.active = []map[string]any{e}, c.unit
-		if st, err := s.SnapshotStatus(ctx(t), vm, newSnapshot); err != nil || st.State != c.want {
+		if c.snapstate != none {
+			s.snaps = []map[string]any{e}
+		}
+		s.qmp, s.active = c.qmp, c.unit
+		st, err := s.SnapshotStatus(ctx(t), vm, newSnapshot)
+		if err != nil || st.State != c.want || st.GuestLocked != c.locked || st.GuestPaused != c.paused {
 			t.Errorf("%+v: %+v %v", c, st, err)
 		}
+		if len(s.tasks) != 0 {
+			t.Errorf("%+v: status changed something: %q", c, s.tasks)
+		}
+		for _, call := range s.calls {
+			if !strings.HasPrefix(call, pveshPath+" get ") && !strings.HasPrefix(call, systemctlPath+" show ") {
+				t.Errorf("%+v: status only reads, but ran %q", c, call)
+			}
+		}
 	}
-	s := newSimulated(t, vm)
+	s := newSimulated(t, ct)
+	e := ours()
+	e["snapstate"], s.conf["lock"] = "prepare", "snapshot"
+	s.snaps = []map[string]any{e}
+	if st, err := s.SnapshotStatus(ctx(t), ct, newSnapshot); err != nil || st.State != "failed" || !st.GuestLocked || st.GuestPaused {
+		t.Errorf("a container left locked: %+v %v", st, err)
+	}
+	s = newSimulated(t, vm)
+	s.qmp = ""
+	if st, err := s.SnapshotStatus(ctx(t), vm, newSnapshot); err == nil {
+		t.Errorf("an unknown run state is not the same as running: %+v", st)
+	}
+	s = newSimulated(t, vm)
 	s.active = "active"
 	if st, err := s.SnapshotStatus(ctx(t), vm, newSnapshot); err != nil || st.State != "creating" {
 		t.Errorf("not listed yet: %+v %v", st, err)
@@ -489,6 +535,67 @@ func TestStatus(t *testing.T) {
 	s.snaps = []map[string]any{{"name": snapName, "snaptime": 5, "description": "mine"}}
 	_, err := s.SnapshotStatus(ctx(t), vm, newSnapshot)
 	wantCode(t, "someone else's", err, "not_our_snapshot")
+}
+
+func TestATaskThatStartsDuringStatusIsNotAnInterruptedOne(t *testing.T) {
+	s, e := newSimulated(t, vm), ours()
+	e["snapstate"], s.conf["lock"], s.qmp = "prepare", "snapshot", "save-vm"
+	s.snaps = []map[string]any{e}
+	run := s.run
+	s.run = func(ctx context.Context, limit int, argv ...string) ([]byte, error) {
+		out, err := run(ctx, limit, argv...)
+		if argv[0] == systemctlPath {
+			s.mu.Lock()
+			s.active = "active"
+			s.mu.Unlock()
+		}
+		return out, err
+	}
+	if st, err := s.SnapshotStatus(ctx(t), vm, newSnapshot); err != nil || st.State != "creating" || st.GuestLocked || st.GuestPaused {
+		t.Errorf("%+v %v", st, err)
+	}
+}
+
+func TestAPersonsSnapshotDuringStatusDoesNotLookInterrupted(t *testing.T) {
+	s := newSimulated(t, vm)
+	run, read := s.run, false
+	s.run = func(ctx context.Context, limit int, argv ...string) ([]byte, error) {
+		out, err := run(ctx, limit, argv...)
+		if strings.HasSuffix(argv[2], "/config") && !read {
+			read = true
+			s.mu.Lock()
+			s.conf["lock"], s.qmp = "snapshot", "save-vm"
+			s.mu.Unlock()
+		}
+		return out, err
+	}
+	if st, err := s.SnapshotStatus(ctx(t), vm, newSnapshot); err != nil || st.State != "absent" || st.GuestLocked || st.GuestPaused {
+		t.Errorf("%+v %v", st, err)
+	}
+}
+
+func TestStatusReadsTheRunStateAndTheListTogether(t *testing.T) {
+	s := newSimulated(t, vm)
+	run, list, state := s.run, make(chan struct{}), make(chan struct{})
+	s.run = func(ctx context.Context, limit int, argv ...string) ([]byte, error) {
+		mine, other := list, state
+		switch {
+		case strings.HasSuffix(argv[2], "/status/current"):
+			mine, other = state, list
+		case !strings.HasSuffix(argv[2], "/snapshot"):
+			return run(ctx, limit, argv...)
+		}
+		close(mine)
+		select {
+		case <-other:
+			return run(ctx, limit, argv...)
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	if st, err := s.SnapshotStatus(ctx(t), vm, newSnapshot); err != nil || st.State != "absent" {
+		t.Errorf("%+v %v", st, err)
+	}
 }
 
 func TestTheLiveConfigurationKeepsNoSecrets(t *testing.T) {

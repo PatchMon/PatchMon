@@ -100,6 +100,9 @@ type Ref struct {
 type State struct {
 	State   string  `json:"state"`
 	TakenAt *string `json:"taken_at"`
+	// GuestLocked and GuestPaused are only true when an interrupted snapshot task left the guest so.
+	GuestLocked bool `json:"guest_locked"`
+	GuestPaused bool `json:"guest_paused"`
 }
 
 var (
