@@ -15,6 +15,7 @@ import (
 	"mime/quotedprintable"
 	"net"
 	"net/mail"
+	"net/textproto"
 	"regexp"
 	"slices"
 	"strconv"
@@ -116,9 +117,10 @@ const (
 )
 
 var (
-	// What may be shown word for word once the server has answered: its own replies, which start
-	// with a code, and texts from this package and net/smtp that name no address.
-	plainReason = regexp.MustCompile(`^(\d{3} |server does not advertise STARTTLS$|server offers no supported AUTH mechanism |unencrypted connection$|wrong host name$|unexpected (extra )?server challenge|smtp: )`)
+	// This package's own errors that may be shown word for word: they name no address.
+	ownReason = regexp.MustCompile(`^(server does not advertise STARTTLS$|server offers no supported AUTH mechanism \(|unencrypted connection$|wrong host name$|unexpected server challenge during PLAIN auth$|unexpected extra server challenge during LOGIN auth$)`)
+	// How a *textproto.Error, the server's own reply, was stored.
+	storedReply = regexp.MustCompile(`^\d{3} `)
 	// Release 2.0 stored email errors without a stage.
 	unstagedError = regexp.MustCompile(`^((dial|read|write) tcp|tls: |x509: |(remote|local) error: tls: |EOF$|(short|unexpected multi-line) response: |invalid response code: )`)
 )
@@ -128,7 +130,7 @@ func answeredReason(s string) string {
 		return slices.ContainsFunc(texts, func(t string) bool { return strings.Contains(s, t) })
 	}
 	switch {
-	case plainReason.MatchString(s), slices.Contains([]string{msgCertAuthority, msgCertExpired, msgCertName, msgCertInvalid}, s):
+	case ownReason.MatchString(s), slices.Contains([]string{msgCertAuthority, msgCertExpired, msgCertName, msgCertInvalid}, s):
 		return s
 	case !has("x509: "):
 		return msgBroken
@@ -145,6 +147,7 @@ func answeredReason(s string) string {
 // PublicMessage describes the failure for a user. Everything that goes wrong before the other end
 // has spoken SMTP reads the same, so it does not tell a closed port from one running something else.
 func (e *SendError) PublicMessage() string {
+	var reply *textproto.Error
 	switch {
 	case e == nil:
 		return ""
@@ -156,7 +159,7 @@ func (e *SendError) PublicMessage() string {
 		return msgNoMail
 	case e.Err == nil:
 		return e.Error()
-	case e.Stage == StageValidate:
+	case e.Stage == StageValidate, errors.As(e.Err, &reply):
 		return e.Err.Error()
 	}
 	return answeredReason(e.Err.Error())
@@ -194,6 +197,9 @@ func StoredError(s string) string {
 			return "smtp dial: " + msgNoMail
 		}
 	case StageStartTLS, StageAuth, StageSend:
+		if storedReply.MatchString(msg) {
+			return s
+		}
 		return "smtp " + stage + ": " + answeredReason(msg)
 	}
 	return s

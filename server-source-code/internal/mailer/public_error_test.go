@@ -5,7 +5,9 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
 	"net"
+	"net/textproto"
 	"strings"
 	"testing"
 	"time"
@@ -73,6 +75,27 @@ func TestPublicErrorAfterTheGreeting(t *testing.T) {
 		}
 		if got := PublicError(err).Error(); got != c.want {
 			t.Errorf("%s: %q, want %q (raw %v)", c.name, got, c.want, err)
+		}
+	}
+}
+
+func TestPublicErrorPassesOnlyRepliesAndOwnTexts(t *testing.T) {
+	reply := &textproto.Error{Code: 535, Msg: "5.7.8 no"}
+	for _, c := range []struct {
+		err  error
+		want string
+	}{
+		{reply, reply.Error()},
+		{errors.New("server does not advertise STARTTLS"), "server does not advertise STARTTLS"},
+		{errors.New("535 mail.internal is not a reply"), msgBroken},
+		{errors.New("smtp: server doesn't support AUTH"), msgBroken},
+		{textproto.ProtocolError("short response: mail.internal"), msgBroken},
+		{errors.New("something new at mail.internal"), msgBroken},
+	} {
+		for _, stage := range []Stage{StageStartTLS, StageAuth, StageSend} {
+			if got := (&SendError{Stage: stage, Err: c.err}).PublicMessage(); got != c.want {
+				t.Errorf("%s %v: %q, want %q", stage, c.err, got, c.want)
+			}
 		}
 	}
 }

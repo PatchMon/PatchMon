@@ -6,7 +6,6 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
-	"io/fs"
 	"log/slog"
 	"net"
 	"os"
@@ -199,11 +198,8 @@ func replaceFile(path string, content []byte) error {
 	}
 	defer func() { _ = os.Remove(tmp.Name()) }()
 	err = tmp.Chmod(st.Mode().Perm())
-	if err == nil {
-		err = keepOwner(tmp, st)
-		if errors.Is(err, fs.ErrPermission) {
-			err = checkWritable(real)
-		}
+	if err == nil && keepOwner(tmp, st) != nil {
+		err = errors.Join(checkWritable(real), tmp.Chmod(0o600))
 	}
 	if err == nil {
 		err = writePins(tmp, content)

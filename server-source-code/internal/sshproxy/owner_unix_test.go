@@ -55,7 +55,8 @@ func TestCarryOverWhenTheOwnerCannotBeKept(t *testing.T) {
 	}
 	hosts := []HostAddress{{ID: "web", Address: "192.0.2.10"}}
 	line := knownhosts.Line([]string{"192.0.2.10"}, testPublicKey(t))
-	for mode, carried := range map[fs.FileMode]bool{0o640: true, 0o440: false} {
+	for mode, want := range map[fs.FileMode]fs.FileMode{0o640: 0o600, 0o666: 0o600, 0o440: 0o440} {
+		carried := mode != want
 		if !carried && os.Geteuid() == 0 {
 			continue
 		}
@@ -67,8 +68,8 @@ func TestCarryOverWhenTheOwnerCannotBeKept(t *testing.T) {
 		if (err == nil) != carried || NeedsCarryOver(path) == carried {
 			t.Errorf("%v: carried over %v, %v", mode, !NeedsCarryOver(path), err)
 		}
-		if st, err := os.Stat(path); err != nil || st.Mode().Perm() != mode {
-			t.Errorf("%v: the mode is now %v, %v", mode, st.Mode(), err)
+		if st, err := os.Stat(path); err != nil || st.Mode().Perm() != want {
+			t.Errorf("%v: the mode is now %v, want %v, %v", mode, st.Mode(), want, err)
 		}
 		if left, _ := filepath.Glob(filepath.Join(filepath.Dir(path), ".known_hosts-*")); len(left) != 0 {
 			t.Errorf("%v: left behind %v", mode, left)
