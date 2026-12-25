@@ -184,6 +184,7 @@ describe("why renewals fail", () => {
 		["activation_unknown", /does not recognise this server's activation/],
 		["activation token unavailable", /could not be read/],
 		["refresh_document_rejected", /could not verify/],
+		["clock_slow", /clock is wrong/],
 	])("explains %s in plain words", (code, text) => {
 		const [notice, ...rest] = detailOf(code);
 		expect(rest).toEqual([]);

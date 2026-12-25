@@ -223,6 +223,18 @@ func uploadRefusal(v Verified) *FlowError {
 	return flowErr(http.StatusUnprocessableEntity, code, uploadMessage(code))
 }
 
+func startsLater(v Verified) bool {
+	return v.Reason == string(licfmt.CodeNotYetValid)
+}
+
+func rejectedDocument(v Verified) *FlowError {
+	msg := "The licence service returned a document this server cannot verify"
+	if startsLater(v) {
+		msg = "This server's clock is wrong: it is more than 5 minutes slow. Correct the clock, then try again."
+	}
+	return flowErr(http.StatusBadGateway, "activation_document_rejected", msg)
+}
+
 func uploadMessage(code string) string {
 	switch licfmt.Code(code) {
 	case licfmt.CodeUnknownKid:
@@ -454,7 +466,7 @@ func (s *Service) storeActivation(ctx context.Context, userID, key, source strin
 		return Verified{}, err
 	}
 	if !v.Usable() {
-		return Verified{}, flowErr(http.StatusBadGateway, "activation_document_rejected", "The licence service returned a document this server cannot verify")
+		return Verified{}, rejectedDocument(v)
 	}
 	keyEnc, err := s.encrypt(key)
 	if err != nil {
@@ -778,8 +790,12 @@ func (s *Service) refresh(ctx context.Context, st *store.LicenseState) error {
 		return err
 	}
 	if !v.Usable() {
-		fail("refresh_document_rejected", true, "", now.Add(backoff(st.RefreshFailures+1)))
-		return flowErr(http.StatusBadGateway, "activation_document_rejected", "The licence service returned a document this server cannot verify")
+		msg := "refresh_document_rejected"
+		if startsLater(v) {
+			msg = "clock_slow"
+		}
+		fail(msg, true, "", now.Add(backoff(st.RefreshFailures+1)))
+		return rejectedDocument(v)
 	}
 	next := clampRefresh(resp.RefreshAfter, now)
 	doc := storedFrom(v, resp.Licence.Token, st.Source)
@@ -1066,7 +1082,7 @@ func (s *Service) VerifyTrial(ctx context.Context, userID, code string) error {
 		return err
 	}
 	if !v.Usable() {
-		return flowErr(http.StatusBadGateway, "activation_document_rejected", "The licence service returned a document this server cannot verify")
+		return rejectedDocument(v)
 	}
 	tokEnc, err := s.encrypt(resp.ActivationToken)
 	if err != nil {

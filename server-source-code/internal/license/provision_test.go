@@ -1,6 +1,7 @@
 package license
 
 import (
+	"cmp"
 	"context"
 	"crypto/ed25519"
 	"encoding/json"
@@ -39,6 +40,7 @@ type fakeLicenceServer struct {
 	refreshUnknown atomic.Bool
 	refuseActivate atomic.Bool
 	onActivate     atomic.Value
+	issueAt        atomic.Value
 
 	mu           sync.Mutex
 	issued       []string
@@ -87,6 +89,7 @@ func newFakeLicenceServer(t *testing.T, priv ed25519.PrivateKey) *fakeLicenceSer
 		var body struct {
 			LicenceKey string            `json:"licence_key"`
 			Install    installDescriptor `json:"install"`
+			InstallID  string            `json:"install_id"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
@@ -103,11 +106,15 @@ func newFakeLicenceServer(t *testing.T, priv ed25519.PrivateKey) *fakeLicenceSer
 		}
 		f.mu.Unlock()
 		now := time.Now().UTC().Truncate(time.Second)
+		start := now.Add(-time.Minute)
+		if at, ok := f.issueAt.Load().(time.Time); ok {
+			now, start = at, at
+		}
 		p := payload([]string{"core", "macos"}, 30)
 		hosts := int(f.maxHosts.Load())
 		p.MaxHosts = &hosts
-		p.LicenceID = licenceID
-		p.InstallID, p.Issued, p.NotBefore = body.Install.InstallID, now.Add(-time.Minute), now.Add(-time.Minute)
+		p.LicenceID = cmp.Or(licenceID, testLicenceID)
+		p.InstallID, p.Issued, p.NotBefore = cmp.Or(body.Install.InstallID, body.InstallID), start, start
 		p.Expires, p.TermEnd = now.Add(30*24*time.Hour), now.Add(30*24*time.Hour)
 		tok, err := licfmt.Sign("off-unit", p, priv)
 		if err != nil {

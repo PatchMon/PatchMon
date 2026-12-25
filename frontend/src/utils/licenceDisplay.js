@@ -260,6 +260,8 @@ const REFRESH_ERROR_TEXT = {
 		"This server's stored activation could not be read, so the licence needs to be applied again.",
 	refresh_document_rejected:
 		"The licence service sent a licence this server could not verify.",
+	clock_slow:
+		"This server's clock is wrong: it is more than 5 minutes slow. Correct the clock: PatchMon tries again by itself.",
 };
 
 const refreshErrorText = (code) =>
