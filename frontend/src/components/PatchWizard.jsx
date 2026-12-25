@@ -58,7 +58,11 @@ import {
 import { singleHostReviewApplies } from "../utils/patchReview";
 import { extraDependencies } from "../utils/patchRun";
 import { scheduleSummary } from "../utils/policySettings";
-import { proxmoxRebootWarning } from "../utils/proxmox";
+import {
+	isProxmox,
+	PROXMOX_PARTIAL_UPGRADE,
+	proxmoxRebootWarning,
+} from "../utils/proxmox";
 import { REBOOT_POLICY_OPTIONS } from "../utils/rebootApi";
 import {
 	DEFAULT_WINDOWS_SCOPE,
@@ -2822,6 +2826,16 @@ function PatchWizardSteps({
 									</p>
 								</div>
 							)}
+
+							{!isPatchAll &&
+								selectedTargets.some((t) => isProxmox(t.osType)) && (
+									<div className="flex items-start gap-2 p-3 rounded-lg bg-warning-50 dark:bg-warning-900/30 border border-warning-200 dark:border-warning-700">
+										<AlertTriangle className="h-4 w-4 text-warning-600 dark:text-warning-400 mt-0.5 shrink-0" />
+										<p className="text-sm text-warning-800 dark:text-warning-200">
+											{PROXMOX_PARTIAL_UPGRADE}
+										</p>
+									</div>
+								)}
 
 							{lockPackages && selectedPkgs.length > 0 && !isPatchAll && (
 								<p className="text-xs text-secondary-500 dark:text-secondary-400 italic">

@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
+import { reviewSentences } from "../../utils/patchReview";
 import { removedPackagesTitle } from "../../utils/patchRun";
 import {
+	PROXMOX_PARTIAL_UPGRADE,
 	PROXMOX_VE_REBOOT_WARNING,
 	proxmoxRebootWarning,
 	upgradeMethod,
@@ -12,6 +14,25 @@ describe("upgradeMethod", () => {
 		expect(
 			upgradeMethod({ os_type: "Proxmox VE", package_manager: "apt" }),
 		).toBe("Full upgrade (dist-upgrade), because this is a Proxmox VE host");
+	});
+
+	it("asks for an agent update on a Proxmox host still reported as Debian", () => {
+		for (const name of ["pve-manager", "proxmox-backup-server", "pmg-api"]) {
+			expect(
+				upgradeMethod({
+					os_type: "Debian GNU/Linux",
+					package_manager: "apt",
+					host_packages: [{ packages: { name } }],
+				}),
+			).toMatch(/Update the agent to use full upgrade on this host/);
+		}
+		expect(
+			upgradeMethod({
+				os_type: "Debian GNU/Linux",
+				package_manager: "apt",
+				host_packages: [{ packages: { name: "proxmox-backup-client" } }],
+			}),
+		).not.toMatch(/Update the agent/);
 	});
 
 	it("names the standard upgrade on other apt hosts only", () => {
@@ -105,6 +126,29 @@ describe("removed packages", () => {
 	it("tells the approver", () => {
 		expect(approvalReview(run, null)).toContain(
 			"It will remove 1 package: oldlib.",
+		);
+	});
+});
+
+describe("patching selected packages", () => {
+	const sentences = (os_type, patchType) =>
+		reviewSentences({
+			hostName: "pve1",
+			patchType,
+			packageNames: ["app"],
+			preflight: { os_type, pending_updates: 1 },
+			restart: "never",
+		});
+
+	it("advises a full upgrade on Proxmox only", () => {
+		expect(sentences("Proxmox VE", "patch_package")).toContain(
+			PROXMOX_PARTIAL_UPGRADE,
+		);
+		expect(sentences("Proxmox VE", "patch_all")).not.toContain(
+			PROXMOX_PARTIAL_UPGRADE,
+		);
+		expect(sentences("Debian GNU/Linux", "patch_package")).not.toContain(
+			PROXMOX_PARTIAL_UPGRADE,
 		);
 	});
 });

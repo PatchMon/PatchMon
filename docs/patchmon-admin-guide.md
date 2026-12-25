@@ -2086,7 +2086,7 @@ If the installed version of a package breaks its own constraint in `/etc/apk/wor
 
 Proxmox VE, Proxmox Backup Server and Proxmox Mail Gateway are built on Debian. With server and agent 2.2.0 or later, PatchMon recognises them from the installed product package (`pve-manager`, `proxmox-backup-server` or `pmg-api`) and lists them under the product's name, version and logo. A Debian host with only `proxmox-backup-client` stays Debian. If Proxmox VE and Backup Server are on one host, it is listed as Proxmox VE.
 
-An existing host changes from Debian to its Proxmox name with the first report after its agent updates. It keeps its history, groups and policies. The operating system filter is exact, so a bookmarked **Debian GNU/Linux** filter no longer includes these hosts: choose the Proxmox name as well. Compliance scanning, vulnerability matching and rollout rings still treat the host as the Debian release it is built on.
+An existing host changes from Debian to its Proxmox name with the first report after its agent updates. It keeps its history, groups and policies. Until then its host page shows "Update the agent to use full upgrade on this host" under **Upgrade method**, and Patch all runs a standard upgrade. The operating system filter is exact, so a bookmarked **Debian GNU/Linux** filter no longer includes these hosts: choose the Proxmox name as well. Compliance scanning, vulnerability matching and rollout rings still treat the host as the Debian release it is built on.
 
 | Run | Command |
 |---|---|
@@ -2098,7 +2098,7 @@ An existing host changes from Debian to its Proxmox name with the first report a
 
 **Before anything changes**, Patch all works out the plan and names each package it would remove. It stops, with nothing changed, if:
 
-- the plan would remove a package the host needs: `proxmox-ve`, `pve-manager`, `qemu-server`, `pve-container`, `pve-cluster`, `corosync`, `proxmox-backup`, `proxmox-backup-server`, `pmg-api`, `proxmox-mailgateway`, `ifupdown2`, `zfsutils-linux`, `openssh-server` or a Ceph service (`ceph`, `ceph-base`, `ceph-mds`, `ceph-mgr`, `ceph-mon`, `ceph-osd`, `ceph-volume`, `cephfs-mirror`, `radosgw`, `rbd-mirror`)
+- the plan would remove a package the host needs: `proxmox-ve`, `pve-manager`, `qemu-server`, `pve-container`, `pve-cluster`, `corosync`, `proxmox-backup`, `proxmox-backup-server`, `pmg-api`, `proxmox-mailgateway`, `ifupdown2`, `zfsutils-linux`, `openssh-server` or a Ceph service (`ceph`, `ceph-base`, `ceph-exporter`, `ceph-immutable-object-cache`, `ceph-mds`, `ceph-mgr`, `ceph-mon`, `ceph-osd`, `ceph-volume`, `cephfs-mirror`, `libcephfs-daemon`, `radosgw`, `rbd-mirror`)
 - the plan would remove the kernel that is running
 - the plan cannot be read.
 
@@ -2106,7 +2106,7 @@ apt then checks its final list of changes against the same rules just before it 
 
 The usual cause is a wrong or missing package repository. Check the repositories, then run `apt-get dist-upgrade` on the host to see the full plan. The same check applies to **Patch selected**, and package clean-up is skipped if it would remove one of these packages.
 
-**Patch selected and security-only policies** install only some updates, which Proxmox does not support as a way to keep a host up to date. PatchMon runs them and says so in the output. Use **Patch all** for regular patching.
+**Patch selected and security-only policies** install only some updates, which Proxmox does not support as a way to keep a host up to date. PatchMon runs them, and says so in the patch wizard and in the output. Use **Patch all** for regular patching.
 
 **Rollout rings.** Only ring 1 runs Patch all. Later rings install selected versions, so a Proxmox host in ring 2 or later never gets a full upgrade from a rollout. Put Proxmox hosts in ring 1, or give them a policy without rings.
 

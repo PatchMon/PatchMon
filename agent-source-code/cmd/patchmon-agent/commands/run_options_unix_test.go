@@ -334,3 +334,27 @@ func TestAptRunNeedsDpkgQuery(t *testing.T) {
 		t.Errorf("apt-get ran: %s", argv(t, log))
 	}
 }
+
+func TestAutoremoveWithoutAPlanIsReportedFromItsOutput(t *testing.T) {
+	const script = `case " $* " in
+*" -s "*" autoremove "*) exit 100 ;;
+*" autoremove -y"*) printf 'The following packages will be REMOVED:\n  oldlib libold*\n0 upgraded\n'; exit STATUS ;;
+esac
+exit 0
+`
+	for status, reported := range map[string]bool{"0": true, "100": false} {
+		stubScript(t, "apt-get", strings.Replace(script, "STATUS", status, 1))
+		withHostPolicy(t, privileged.Policy{Mode: privileged.ModeFull, FromFile: true, AllowPackageCleanup: true})
+		req := privileged.Request{Op: privileged.OpPkgPatch, Manager: "apt", Kind: privileged.KindAll, Autoremove: true}
+		var out bytes.Buffer
+		if err := runPatchSteps(context.Background(), &req, privileged.Grant{}, writerSink{w: &out}); err != nil {
+			t.Fatalf("%v\n%s", err, out.String())
+		}
+		if !strings.Contains(out.String(), aptCleanupMarker+"not known") {
+			t.Errorf("exit %s: no clean-up line, so the server reads apt's list as done:\n%s", status, out.String())
+		}
+		if got := strings.Contains(out.String(), aptRemovalsMarker+"oldlib, libold\n"); got != reported {
+			t.Errorf("exit %s: reported %v, want %v:\n%s", status, got, reported, out.String())
+		}
+	}
+}

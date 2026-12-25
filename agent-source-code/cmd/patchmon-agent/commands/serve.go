@@ -3150,7 +3150,12 @@ func runPatchSteps(ctx context.Context, req *privileged.Request, grant privilege
 		}
 		for i := range steps {
 			if steps[i].label == "apt-get autoremove" {
-				steps[i].onSuccess = func() { guard.report(autoremoved) }
+				steps[i].onSuccess = func(output string) {
+					if len(autoremoved) == 0 {
+						autoremoved = aptRemovedPackages(output)
+					}
+					guard.report(autoremoved)
+				}
 			}
 		}
 		if stepErr == nil {

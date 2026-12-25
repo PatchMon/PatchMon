@@ -13,6 +13,16 @@ export const proxmoxRebootWarning = (osTypes) => {
 	return `${count} of these hosts ${count === 1 ? "is a Proxmox VE host. Rebooting it" : "are Proxmox VE hosts. Rebooting them"} stops the virtual machines and containers running there.`;
 };
 
+export const PROXMOX_PARTIAL_UPGRADE =
+	"Proxmox advises a full upgrade. Installing only some updates can leave the host partly upgraded. Use Patch all to bring it up to date.";
+
+const PRODUCT_PACKAGES = ["pve-manager", "proxmox-backup-server", "pmg-api"];
+
+const hasProxmoxPackage = (host) =>
+	(Array.isArray(host?.host_packages) ? host.host_packages : []).some((p) =>
+		PRODUCT_PACKAGES.includes(p?.packages?.name),
+	);
+
 // Agents older than full upgrade support report Proxmox hosts as Debian.
 export const upgradeMethod = (host) => {
 	if (isProxmox(host?.os_type)) {
@@ -23,6 +33,9 @@ export const upgradeMethod = (host) => {
 		/univention/i.test(String(host.os_type || ""))
 	) {
 		return null;
+	}
+	if (hasProxmoxPackage(host)) {
+		return "Standard upgrade. Update the agent to use full upgrade on this host";
 	}
 	return "Standard upgrade. Patch all never removes packages";
 };

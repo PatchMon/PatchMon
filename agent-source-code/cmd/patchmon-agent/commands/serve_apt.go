@@ -34,8 +34,8 @@ var proxmoxProtected = []string{
 	"proxmox-backup", "proxmox-backup-server",
 	"pmg-api", "proxmox-mailgateway", "proxmox-mailgateway-container",
 	"ifupdown2", "zfsutils-linux", "openssh-server",
-	"ceph", "ceph-base", "ceph-mds", "ceph-mgr", "ceph-mon", "ceph-osd", "ceph-volume",
-	"cephfs-mirror", "radosgw", "rbd-mirror",
+	"ceph", "ceph-base", "ceph-exporter", "ceph-immutable-object-cache", "ceph-mds", "ceph-mgr", "ceph-mon",
+	"ceph-osd", "ceph-volume", "cephfs-mirror", "libcephfs-daemon", "radosgw", "rbd-mirror",
 }
 
 var runningKernelPath = "/proc/sys/kernel/osrelease"
@@ -219,10 +219,30 @@ func guardAptAutoremove(ctx context.Context, g aptGuard, req *privileged.Request
 		req.Autoremove, req.Purge = false, false
 		return nil
 	}
+	if err != nil {
+		g.sink.WriteString(aptCleanupMarker + "not known, because apt could not simulate it: " + err.Error() + "\n")
+		return nil
+	}
 	if len(removals) > 0 {
 		g.sink.WriteString(aptCleanupMarker + strings.Join(removals, ", ") + "\n")
 	}
 	return removals
+}
+
+// aptRemovedPackages reads the removals from a real apt-get run's output.
+func aptRemovedPackages(output string) []string {
+	var names []string
+	inBlock := false
+	for line := range strings.Lines(output) {
+		if inBlock && strings.HasPrefix(line, "  ") {
+			for _, n := range strings.Fields(line) {
+				names = append(names, logutil.Sanitize(strings.TrimSuffix(n, "*")))
+			}
+			continue
+		}
+		inBlock = strings.HasPrefix(line, "The following packages will be REMOVED:")
+	}
+	return names
 }
 
 const aptGuardRefused = "[patchmon] Refused: "
