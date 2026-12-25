@@ -1,11 +1,11 @@
 #!/bin/sh
 #
-# Builds agent-source-code/packaging/macos/build/PatchMonAgent.pkg.
+# Builds agent-source-code/ee/packaging/macos/build/PatchMonAgent.pkg.
 #
 #   VERSION=2.1.0 ./build-pkg.sh
 #   VERSION=2.1.0 SKIP_APP=1 ./build-pkg.sh
-#   VERSION=2.1.0 SKIP_MAS=1 ./build-pkg.sh      # without the bundled mas (mas/build-mas.sh)
-#   VERSION=2.1.0 PREBUILT_MAS_DIR=dir ./build-pkg.sh  # signs dir/mas from `mas/build-mas.sh build dir` instead of building it
+#   VERSION=2.1.0 SKIP_MAS=1 ./build-pkg.sh      # without the bundled mas (packaging/macos/mas/build-mas.sh)
+#   VERSION=2.1.0 PREBUILT_MAS_DIR=dir ./build-pkg.sh  # signs dir/mas from `packaging/macos/mas/build-mas.sh build dir` instead of building it
 #   VERSION=2.1.0 \
 #     SIGN_APP_IDENTITY="Developer ID Application: Example Ltd (TEAMID)" \
 #     SIGN_INSTALLER_IDENTITY="Developer ID Installer: Example Ltd (TEAMID)" \
@@ -24,7 +24,7 @@ die() {
 }
 
 MACOS_DIR=$(cd "$(dirname "$0")" && pwd)
-AGENT_DIR=$(cd "$MACOS_DIR/../.." && pwd)
+AGENT_DIR=$(cd "$MACOS_DIR/../../.." && pwd)
 OUT_DIR="$MACOS_DIR/build"
 OUT_PKG="$OUT_DIR/PatchMonAgent.pkg"
 APP_NAME="PatchMon Agent.app"
@@ -147,9 +147,9 @@ else
         mkdir -p "$WORK/mas"
         cp "$PREBUILT_MAS_DIR/mas" "$PREBUILT_MAS_DIR/mas-LICENSE" "$PREBUILT_MAS_DIR/mas-patchmon.patch" "$WORK/mas/"
     else
-        "$MACOS_DIR/mas/build-mas.sh" build "$WORK/mas"
+        "$AGENT_DIR/packaging/macos/mas/build-mas.sh" build "$WORK/mas"
     fi
-    SIGN_APP_IDENTITY="$SIGN_APP_IDENTITY" "$MACOS_DIR/mas/build-mas.sh" sign "$WORK/mas"
+    SIGN_APP_IDENTITY="$SIGN_APP_IDENTITY" "$AGENT_DIR/packaging/macos/mas/build-mas.sh" sign "$WORK/mas"
     install -m 0755 "$WORK/mas/mas" "$AGENT_ROOT/mas"
     install -m 0644 "$WORK/mas/mas-LICENSE" "$AGENT_ROOT/mas-LICENSE"
     install -m 0644 "$WORK/mas/mas-patchmon.patch" "$AGENT_ROOT/mas-patchmon.patch"

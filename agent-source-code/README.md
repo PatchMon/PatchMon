@@ -33,7 +33,7 @@ sudo mv patchmon-agent-linux-amd64 /usr/local/bin/patchmon-agent
 
 On **Windows**, download the `.exe` binary and place it in a suitable location (e.g. `C:\Program Files\PatchMon\`).
 
-On **macOS**, install with `PatchMonAgent.pkg` or the install command from your PatchMon server. The binary lives at `/usr/local/libexec/patchmon/patchmon-agent` and runs as the LaunchDaemon `net.patchmon.agent`, managed with `patchmon-agent enroll` and `patchmon-agent service install|uninstall|status`. See `packaging/macos/README.md` for building the package.
+On **macOS**, install with `PatchMonAgent.pkg` or the install command from your PatchMon server. The binary lives at `/usr/local/libexec/patchmon/patchmon-agent` and runs as the LaunchDaemon `net.patchmon.agent`, managed with `patchmon-agent enroll` and `patchmon-agent service install|uninstall|status`. See `ee/packaging/macos/README.md` for building the package.
 
 ### From Source
 
