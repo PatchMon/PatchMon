@@ -171,6 +171,7 @@ describe("HypervisorCard", () => {
 		await screen.findByText(/no longer on pve1/);
 		expect(screen.queryByText("Running")).toBeNull();
 		expect(screen.queryByText(/the UUIDs match/)).toBeNull();
+		expect(screen.queryByText(/verified/i)).toBeNull();
 	});
 
 	it("offers the guests that match and links the chosen one", async () => {

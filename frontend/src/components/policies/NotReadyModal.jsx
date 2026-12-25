@@ -160,7 +160,6 @@ const NotReadyModal = ({
 						)}
 						{hosts.length > 0 && (
 							<NotReadyList
-								label="Hosts that are not ready"
 								hosts={hosts}
 								newIds={newIds}
 								renderChoice={(entry) =>

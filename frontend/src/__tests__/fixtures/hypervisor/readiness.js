@@ -1,6 +1,5 @@
 const params = {
 	node: "pve1",
-	platform: "proxmox",
 	label: "VMID",
 	id: "104",
 	n: null,

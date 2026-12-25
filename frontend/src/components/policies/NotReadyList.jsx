@@ -1,9 +1,10 @@
 import { ExternalLink } from "lucide-react";
 import { useAuthOptional } from "../../contexts/AuthContext";
+import { useHypervisorPlatform } from "../../hooks/useHypervisorPlatform";
 import {
 	entryInfo,
+	groupByOutcome,
 	HIDDEN_HOST,
-	PATCHED_WITHOUT,
 } from "../../utils/hypervisorText";
 
 const fixTarget = (entry) => {
@@ -20,7 +21,8 @@ const fixTarget = (entry) => {
 
 export const NotReadyReason = ({ entry }) => {
 	const canViewHosts = useAuthOptional()?.canViewHosts?.() === true;
-	const { text, fix, line } = entryInfo(entry);
+	const platform = useHypervisorPlatform(entry.fix?.host_id);
+	const { text, fix, line } = entryInfo(entry, platform);
 	const target = canViewHosts ? fixTarget(entry) : null;
 	return (
 		<div className="text-sm text-secondary-700 dark:text-secondary-200 [overflow-wrap:anywhere]">
@@ -57,7 +59,7 @@ export const NotReadyReason = ({ entry }) => {
 	);
 };
 
-const NotReadyList = ({ hosts, renderChoice, newIds, label }) => (
+const HostList = ({ hosts, renderChoice, newIds, label }) => (
 	<ul
 		aria-label={label}
 		data-glass-table
@@ -72,17 +74,33 @@ const NotReadyList = ({ hosts, renderChoice, newIds, label }) => (
 					{newIds?.has(entry.host_id) && (
 						<span className="badge-warning w-fit">New in this list</span>
 					)}
-					{entry.outcome === PATCHED_WITHOUT && (
-						<span className="badge-warning w-fit">
-							Patched without a snapshot
-						</span>
-					)}
 				</div>
 				<NotReadyReason entry={entry} />
 				{renderChoice?.(entry)}
 			</li>
 		))}
 	</ul>
+);
+
+const NotReadyList = ({ hosts, renderChoice, newIds }) => (
+	<div className="flex flex-col gap-4">
+		{groupByOutcome(hosts).map((group) => (
+			<div key={group.outcome} className="flex flex-col gap-1.5">
+				<p
+					aria-hidden="true"
+					className="text-sm font-medium text-secondary-700 dark:text-secondary-200"
+				>
+					{group.title} ({group.hosts.length})
+				</p>
+				<HostList
+					label={group.title}
+					hosts={group.hosts}
+					newIds={newIds}
+					renderChoice={renderChoice}
+				/>
+			</div>
+		))}
+	</div>
 );
 
 export default NotReadyList;

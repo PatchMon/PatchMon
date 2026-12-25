@@ -327,7 +327,7 @@ const HypervisorCard = ({
 					{linked ? (
 						<>
 							<LinkedGuest link={link} />
-							{link.guest && (
+							{link.guest && link.problem !== "gone" && (
 								<VerifyLink
 									key={link.guest.id}
 									hostId={hostId}

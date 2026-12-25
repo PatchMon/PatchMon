@@ -110,8 +110,23 @@ export const linkProblemText = (link, hostName) => {
 	}
 };
 
-export const apiErrorText = (error, fallback) =>
-	error?.response?.data?.error || fallback;
+const ERROR_TEXT = {
+	confirm_mismatch:
+		"That is not the ID of the linked guest. Look it up in the hypervisor and type it again.",
+	confirm_no_match:
+		"This link cannot be confirmed, because the host and the guest share no UUID or MAC address. If this is the wrong guest, choose another.",
+	snapshot_in_use:
+		"This snapshot cannot be deleted now. A patch run is using it, or it is already gone.",
+};
+
+export const apiErrorText = (error, fallback) => {
+	const data = error?.response?.data;
+	return (
+		(Object.hasOwn(ERROR_TEXT, data?.code ?? "") && ERROR_TEXT[data.code]) ||
+		data?.error ||
+		fallback
+	);
+};
 
 const REASONS = {
 	not_linked: ({ host }) => ({
@@ -200,8 +215,8 @@ const REASONS = {
 		fix: `Check the task log on ${node}.`,
 	}),
 	snapshot_timeout: ({ host, node }) => ({
-		text: `The snapshot of ${host} did not finish in time.`,
-		fix: `Check on ${node} whether it is still running.`,
+		text: `The snapshot of ${host} did not finish in time, and PatchMon does not know whether it still will.`,
+		fix: `Check on ${node} whether it is still running, then patch ${host} again.`,
 	}),
 	not_our_snapshot: ({ node }) => ({
 		text: "This snapshot was changed outside PatchMon, so PatchMon does not delete it.",
@@ -256,10 +271,18 @@ export const PATCHED_WITHOUT = "patched_without_snapshot";
 
 export const HIDDEN_HOST = "A host you cannot see";
 
-export const entryInfo = (entry) => {
+export const platformOf = (hypervisors, nodeHostId) => {
+	const list = hypervisors ?? [];
+	const node = list.find((h) => h.node_host_id === nodeHostId);
+	if (node) return node.platform;
+	const platforms = new Set(list.map((h) => h.platform));
+	return platforms.size === 1 ? [...platforms][0] : null;
+};
+
+export const entryInfo = (entry, platform = null) => {
 	const info = reasonInfo(
 		entry.reason,
-		{ ...entry.params, host: entry.host_name || "this host" },
+		{ platform, ...entry.params, host: entry.host_name || "this host" },
 		entry.message,
 	);
 	return entry.params || !entry.message
@@ -289,6 +312,20 @@ export const notReadySentences = ({ without, waiting }) =>
 			`${hostsCount(waiting)} will not be patched until ${waiting === 1 ? "it is" : "they are"} ready.`,
 		without > 0 && `${hostsCount(without)} will be patched without a snapshot.`,
 	].filter(Boolean);
+
+export const groupByOutcome = (hosts) =>
+	[
+		{
+			outcome: NOT_PATCHED,
+			title: "Not patched until ready",
+			hosts: hosts.filter((h) => h.outcome !== PATCHED_WITHOUT),
+		},
+		{
+			outcome: PATCHED_WITHOUT,
+			title: "Patched without a snapshot",
+			hosts: hosts.filter((h) => h.outcome === PATCHED_WITHOUT),
+		},
+	].filter((group) => group.hosts.length > 0);
 
 const refusedHosts = (error) => {
 	const data = error?.response?.data;

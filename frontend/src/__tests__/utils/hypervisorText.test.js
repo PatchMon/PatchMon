@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
+	apiErrorText,
 	entryInfo,
 	notReadySentences,
 	outcomeCounts,
+	platformOf,
 	reasonInfo,
 	rollbackHelp,
 	snapshotRefusalText,
@@ -77,7 +79,11 @@ describe("reason texts", () => {
 	it.each(Object.entries(EXPECTED))(
 		"%s says which host, why and what to do",
 		(code, [text, fix = null, line = null]) => {
-			expect(entryInfo(REASON_ENTRIES[code])).toEqual({ text, fix, line });
+			expect(entryInfo(REASON_ENTRIES[code], "proxmox")).toEqual({
+				text,
+				fix,
+				line,
+			});
 		},
 	);
 
@@ -206,5 +212,28 @@ describe("rollbackHelp", () => {
 	});
 	it("gives no command for a hypervisor it does not know", () => {
 		expect(rollbackHelp({ ...snapshot, platform: "other" }).command).toBeNull();
+	});
+});
+
+describe("platformOf", () => {
+	const pve = { node_host_id: "a", platform: "one" };
+	it("uses the node, or the only platform there is, and never guesses", () => {
+		const other = { node_host_id: "b", platform: "two" };
+		expect(platformOf([pve, other], "b")).toBe("two");
+		expect(platformOf([pve], undefined)).toBe("one");
+		expect(platformOf([pve, other], undefined)).toBeNull();
+		expect(platformOf(undefined, "a")).toBeNull();
+	});
+});
+
+describe("apiErrorText", () => {
+	const text = (code) =>
+		apiErrorText({ response: { data: { code, error: "server" } } }, "x");
+	it("explains the codes people meet, and passes on the rest", () => {
+		expect(text("confirm_mismatch")).toMatch(/not the ID of the linked guest/);
+		expect(text("confirm_no_match")).toMatch(/share no UUID or MAC/);
+		expect(text("snapshot_in_use")).toMatch(/cannot be deleted now/);
+		expect(text("other")).toBe("server");
+		expect(apiErrorText(new Error("x"), "fallback")).toBe("fallback");
 	});
 });

@@ -85,7 +85,7 @@ const NotReadyPanel = ({ policyId, count }) => {
 				) : (
 					hosts.length > 0 && (
 						<div className="max-h-96 overflow-y-auto">
-							<NotReadyList hosts={hosts} label="Hosts that are not ready" />
+							<NotReadyList hosts={hosts} />
 						</div>
 					)
 				)}

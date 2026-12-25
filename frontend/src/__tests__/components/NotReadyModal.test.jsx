@@ -1,3 +1,4 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -9,6 +10,20 @@ vi.mock("../../contexts/AuthContext", () => ({
 vi.mock("../../utils/hypervisorApi", async (importOriginal) => ({
 	...(await importOriginal()),
 	hypervisorAPI: { readiness: vi.fn() },
+}));
+
+vi.mock("../../utils/api", async (importOriginal) => ({
+	...(await importOriginal()),
+	dashboardAPI: {
+		getHostFilterOptions: () =>
+			Promise.resolve({
+				data: {
+					hypervisors: [
+						{ node_host_id: "node-1", node_name: "pve1", platform: "proxmox" },
+					],
+				},
+			}),
+	},
 }));
 
 import { useNotReadyGate } from "../../components/policies/NotReadyModal";
@@ -26,8 +41,14 @@ const Page = () => {
 	return gate.modal;
 };
 
+const Wrapped = () => (
+	<QueryClientProvider client={new QueryClient()}>
+		<Page />
+	</QueryClientProvider>
+);
+
 const show = (report = REPORT) => {
-	render(<Page />);
+	render(<Wrapped />);
 	let handled;
 	act(() => {
 		handled = gate.open(refused(report), {
@@ -51,7 +72,7 @@ beforeEach(() => {
 
 describe("the not-ready window", () => {
 	it("ignores errors that are about something else", () => {
-		render(<Page />);
+		render(<Wrapped />);
 		expect(gate.open(new Error("network"), {})).toBe(false);
 		expect(
 			gate.open({ response: { status: 409, data: { code: "other" } } }, {}),
@@ -63,7 +84,7 @@ describe("the not-ready window", () => {
 		(_code, entry) => {
 			const dialog = show({ ...REPORT, total: 1, hosts: [entry] });
 			const item = within(
-				within(dialog).getByRole("list", { name: "Hosts that are not ready" }),
+				within(dialog).getByRole("list", { name: "Not patched until ready" }),
 			).getByRole("listitem");
 			expect(item).toHaveTextContent("db-01");
 			expect(item).not.toHaveTextContent("server text");
@@ -203,6 +224,38 @@ describe("the not-ready window", () => {
 			screen.queryByRole("button", { name: /^Patch .* without/ }),
 		).toBeNull();
 		expect(button("Save, patch without a snapshot")).toBeEnabled();
+	});
+
+	it("keeps hosts with different outcomes apart, and only offers a choice where there is one", () => {
+		const dialog = show({
+			...REPORT,
+			hosts: [
+				REPORT.hosts[0],
+				{ ...REPORT.hosts[1], outcome: "patched_without_snapshot" },
+			],
+		});
+		const waiting = within(dialog).getByRole("list", {
+			name: "Not patched until ready",
+		});
+		const without = within(dialog).getByRole("list", {
+			name: "Patched without a snapshot",
+		});
+		expect(waiting).toHaveTextContent("db-01");
+		expect(within(waiting).getAllByRole("button")).toHaveLength(1);
+		expect(without).toHaveTextContent("web-02");
+		expect(within(without).queryByRole("button")).toBeNull();
+		expect(button("Save with these choices")).toBeEnabled();
+	});
+
+	it("gives the full path of the file once the kind of hypervisor is known", async () => {
+		show({
+			...REPORT,
+			hosts: [REASON_ENTRIES.snapshots_not_allowed],
+			total: 1,
+		});
+		expect(
+			await screen.findByText(/\/etc\/patchmon\/policy\.yaml/),
+		).toBeVisible();
 	});
 
 	it("says how many hosts are not listed", () => {

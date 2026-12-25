@@ -4,6 +4,7 @@ import { useId } from "react";
 import { Link } from "react-router-dom";
 import { useConfirm } from "../../contexts/ConfirmContext";
 import { useToast } from "../../contexts/ToastContext";
+import { useHypervisorPlatform } from "../../hooks/useHypervisorPlatform";
 import { formatDate, formatRelativeTime } from "../../utils/api";
 import { hypervisorAPI, invalidateHypervisor } from "../../utils/hypervisorApi";
 import {
@@ -192,6 +193,10 @@ export const SnapshotDetails = ({
 const SnapshotCard = ({ run, canManage }) => {
 	const titleId = useId();
 	const { ask, pending } = useDeleteSnapshot();
+	const platform = useHypervisorPlatform(
+		run.guest_snapshot?.node_host_id,
+		run.guest_snapshot?.platform,
+	);
 	const steps = Array.isArray(run.steps) ? run.steps : [];
 	const snapshot = run.guest_snapshot;
 	const failed = failedStep(run);
@@ -206,7 +211,7 @@ const SnapshotCard = ({ run, canManage }) => {
 					host: run.hosts?.friendly_name || run.hosts?.hostname,
 					node: snapshot?.node_name,
 					id: snapshot?.external_id,
-					platform: snapshot?.platform,
+					platform,
 					...problem.params,
 				},
 				problem.detail,
