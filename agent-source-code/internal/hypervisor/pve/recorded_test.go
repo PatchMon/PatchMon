@@ -90,9 +90,11 @@ func TestRecordedNode(t *testing.T) {
 
 func TestRecordedFreezeMessages(t *testing.T) {
 	for output, want := range map[string]bool{
-		"freeze guest filesystem\nsnapshotting 'drive-scsi0' (lab-thin:vm-101-disk-0)\nthaw guest filesystem\n":                       true,
-		"skipping guest filesystem freeze - agent configured but not running?\nsnapshotting 'drive-scsi0' (lab-thin:vm-101-disk-0)\n": false,
-		"skipping guest filesystem freeze - disabled in VM options\nsnapshotting 'drive-scsi0' (lab-thin:vm-101-disk-0)\n":            false,
+		"freeze guest filesystem\nsnapshotting 'drive-scsi0' (lab-thin:vm-101-disk-0)\nthaw guest filesystem\n":                                                                                                                   true,
+		"skipping guest filesystem freeze - agent configured but not running?\nsnapshotting 'drive-scsi0' (lab-thin:vm-101-disk-0)\n":                                                                                             false,
+		"skipping guest filesystem freeze - disabled in VM options\nsnapshotting 'drive-scsi0' (lab-thin:vm-101-disk-0)\n":                                                                                                        false,
+		"freeze guest filesystem\nunable to freeze guest fs - child process has failed to execute fsfreeze hook: exit status 1\nsnapshotting 'drive-scsi0' (lab-thin:vm-101-disk-0)\nthaw guest filesystem\nTASK OK\n":            false,
+		"freeze guest filesystem\nunable to freeze guest fs - Command guest-fsfreeze-freeze has been disabled: the command is not allowed\nsnapshotting 'drive-scsi0' (lab-thin:vm-101-disk-0)\nthaw guest filesystem\nTASK OK\n": false,
 	} {
 		if got := frozen(output); got != want {
 			t.Errorf("%q: %t", output, got)
@@ -138,16 +140,15 @@ func TestRecordedInterruptedTasks(t *testing.T) {
 		name            string
 		guest           hypervisor.Identity
 		lock, list, qmp string
-		state           string
-		locked, paused  bool
+		state, problem  string
 	}{
-		{"VM, create killed", vm, "snapshot", create, "save-vm", "failed", true, true},
-		{"then unlocked only", vm, "", create, "save-vm", "failed", false, true},
-		{"then removal failed", vm, "snapshot-delete", remove, "running", "failed", true, false},
-		{"then removed with force", vm, "", "", "running", "absent", false, false},
-		{"VM on ZFS that runs with frozen file systems", vm, "snapshot", create, "running", "failed", true, false},
-		{"container, create killed", ct, "snapshot", create, "", "failed", true, false},
-		{"container, removal killed", ct, "snapshot-delete", remove, "", "failed", true, false},
+		{"VM, create killed", vm, "snapshot", create, "save-vm", "failed", "guest_paused"},
+		{"then unlocked only", vm, "", create, "save-vm", "failed", "guest_paused"},
+		{"then removal failed", vm, "snapshot-delete", remove, "running", "failed", "guest_locked"},
+		{"then removed with force", vm, "", "", "running", "absent", ""},
+		{"VM on ZFS that runs with frozen file systems", vm, "snapshot", create, "running", "failed", "guest_locked"},
+		{"container, create killed", ct, "snapshot", create, "", "failed", "guest_locked"},
+		{"container, removal killed", ct, "snapshot-delete", remove, "", "failed", "guest_locked"},
 	} {
 		d := recorded(t)
 		run := d.run
@@ -165,7 +166,7 @@ func TestRecordedInterruptedTasks(t *testing.T) {
 			return out, err
 		}
 		st, err := d.SnapshotStatus(context.Background(), c.guest, snap)
-		if err != nil || st.State != c.state || st.GuestLocked != c.locked || st.GuestPaused != c.paused {
+		if err != nil || st.State != c.state || problem(st) != c.problem {
 			t.Errorf("%s: %+v %v", c.name, st, err)
 		}
 	}

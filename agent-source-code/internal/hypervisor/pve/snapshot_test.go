@@ -299,6 +299,16 @@ func TestCreateIsBelievedOnlyWhenProxmoxShowsIt(t *testing.T) {
 			e["snapstate"] = "prepare"
 			s.snaps, s.conf["lock"] = append(s.snaps, e), "snapshot"
 			return "", errors.New("killed")
+		}, "snapshot_failed", false},
+		"left locked, and part of the task still runs": {func(s *simulated) (string, error) {
+			e := ours()
+			e["snapstate"] = "prepare"
+			s.snaps, s.conf["lock"], s.active = append(s.snaps, e), "snapshot", "active"
+			return "", errors.New("killed")
+		}, "snapshot_timeout", false},
+		"taken, then locked by a backup": {func(s *simulated) (string, error) {
+			s.snaps, s.conf["lock"] = append(s.snaps, ours()), "backup"
+			return "", nil
 		}, "snapshot_timeout", false},
 		"half done": {func(s *simulated) (string, error) {
 			e := ours()
@@ -319,6 +329,71 @@ func TestCreateIsBelievedOnlyWhenProxmoxShowsIt(t *testing.T) {
 			wantCode(t, name, err, c.code)
 		} else if err != nil || ref.Frozen != c.frozen {
 			t.Errorf("%s: %+v %v", name, ref, err)
+		}
+	}
+}
+
+func TestATaskThatFinishesWhileItIsCheckedIsNotInterrupted(t *testing.T) {
+	s := newSimulated(t, vm)
+	s.onTask = func(string) (string, error) {
+		e := ours()
+		e["snapstate"] = "prepare"
+		s.snaps, s.conf["lock"], s.active = []map[string]any{e}, "snapshot", "active"
+		return "", errors.New("pvesh was killed, its worker was not")
+	}
+	run := s.run
+	s.run = func(ctx context.Context, limit int, argv ...string) ([]byte, error) {
+		if argv[0] == systemctlPath && len(s.tasks) == 1 {
+			s.mu.Lock()
+			s.snaps, s.active = []map[string]any{ours()}, "inactive"
+			delete(s.conf, "lock")
+			s.mu.Unlock()
+		}
+		return run(ctx, limit, argv...)
+	}
+	if ref, err := s.CreateSnapshot(ctx(t), vm, newSnapshot); err != nil || ref.Ref != snapName {
+		t.Errorf("%+v %v", ref, err)
+	}
+}
+
+func TestAnInterruptedRemovalIsReportedAndCanBeAskedAbout(t *testing.T) {
+	for _, g := range []hypervisor.Identity{vm, ct} {
+		s := newSimulated(t, g)
+		s.snaps = []map[string]any{ours()}
+		s.onTask = func(string) (string, error) {
+			s.snaps[0]["snapstate"], s.conf["lock"] = "delete", "snapshot-delete"
+			return "", errors.New("killed")
+		}
+		wantCode(t, g.Kind, s.DeleteSnapshot(ctx(t), g, oldSnapshot), "snapshot_failed")
+		st, err := s.SnapshotStatus(ctx(t), g, oldSnapshot)
+		if err != nil || st.State != "failed" || problem(st) != "guest_locked" {
+			t.Errorf("%s: %+v %v", g.Kind, st, err)
+		}
+		if len(s.tasks) != 1 {
+			t.Errorf("%s: ran %q", g.Kind, s.tasks)
+		}
+	}
+}
+
+func TestAMissingUIDIsUnknownNotAnotherGuest(t *testing.T) {
+	for _, g := range []hypervisor.Identity{vm, ct} {
+		for name, c := range map[string]struct{ meta, uid string }{
+			"not in Proxmox yet":    {"creation-qemu=11.0.3,ctime=1798218977", "kfsjwfe7lgi3aiisqf5k"},
+			"no meta at all":        {"", "kfsjwfe7lgi3aiisqf5k"},
+			"not known to PatchMon": {"rtime=1798222984806,uid=kfsjwfe7lgi3aiisqf5k", ""},
+			"on neither side":       {"", ""},
+		} {
+			s, want := newSimulated(t, g), g
+			want.PlatformUID = c.uid
+			if s.conf["meta"] = c.meta; c.meta == "" {
+				delete(s.conf, "meta")
+			}
+			if got, err := s.ReadProof(ctx(t), want); err != nil || got != proof {
+				t.Errorf("%s, %s: %v", g.Kind, name, err)
+			}
+			if r, err := s.Check(ctx(t), want); err != nil || !r.Ready {
+				t.Errorf("%s, %s: %+v %v", g.Kind, name, r, err)
+			}
 		}
 	}
 }
@@ -462,33 +537,39 @@ func TestAGuestThatMovedWithItsSnapshot(t *testing.T) {
 	}
 }
 
+func problem(st hypervisor.State) string {
+	if st.Problem == nil {
+		return ""
+	}
+	return *st.Problem
+}
+
 func TestStatus(t *testing.T) {
 	const none = "not listed"
 	for _, c := range []struct {
-		snapstate, lock, qmp, unit, want string
-		locked, paused                   bool
+		snapstate, lock, qmp, unit, want, problem string
 	}{
-		{"", "", "running", "inactive", "ready", false, false},
-		{"", "snapshot", "running", "active", "creating", false, false},
-		{"", "backup", "running", "inactive", "creating", false, false},
-		{"prepare", "snapshot", "running", "active", "creating", false, false},
-		{"prepare", "snapshot", "save-vm", "active", "creating", false, false},
-		{"prepare", "snapshot", "running", "inactive", "failed", true, false},
-		{"prepare", "snapshot", "save-vm", "inactive", "failed", true, true},
-		{"prepare", "", "save-vm", "inactive", "failed", false, true},
-		{"prepare", "", "paused", "inactive", "failed", false, true},
-		{"prepare", "", "running", "inactive", "failed", false, false},
-		{"prepare", "backup", "paused", "inactive", "failed", false, false},
-		{"delete", "snapshot-delete", "running", "active", "deleting", false, false},
-		{"delete", "snapshot-delete", "running", "inactive", "failed", true, false},
-		{"", "", "paused", "inactive", "ready", false, false},
-		{"", "", "io-error", "inactive", "ready", false, false},
-		{"", "snapshot", "save-vm", "inactive", "creating", false, false},
-		{none, "", "stopped", "inactive", "absent", false, false},
-		{none, "", "save-vm", "inactive", "absent", false, true},
-		{none, "", "save-vm", "active", "creating", false, false},
-		{none, "snapshot", "save-vm", "inactive", "absent", false, false},
-		{none, "backup", "paused", "inactive", "absent", false, false},
+		{"", "", "running", "inactive", "ready", ""},
+		{"", "snapshot", "running", "active", "creating", ""},
+		{"", "backup", "running", "inactive", "creating", ""},
+		{"prepare", "snapshot", "running", "active", "creating", ""},
+		{"prepare", "snapshot", "save-vm", "active", "creating", ""},
+		{"prepare", "snapshot", "running", "inactive", "failed", "guest_locked"},
+		{"prepare", "snapshot", "save-vm", "inactive", "failed", "guest_paused"},
+		{"prepare", "", "save-vm", "inactive", "failed", "guest_paused"},
+		{"prepare", "", "paused", "inactive", "failed", "guest_paused"},
+		{"prepare", "", "running", "inactive", "failed", ""},
+		{"prepare", "backup", "paused", "inactive", "failed", ""},
+		{"delete", "snapshot-delete", "running", "active", "deleting", ""},
+		{"delete", "snapshot-delete", "running", "inactive", "failed", "guest_locked"},
+		{"", "", "paused", "inactive", "ready", ""},
+		{"", "", "io-error", "inactive", "ready", ""},
+		{"", "snapshot", "save-vm", "inactive", "creating", ""},
+		{none, "", "stopped", "inactive", "absent", ""},
+		{none, "", "save-vm", "inactive", "absent", "guest_paused"},
+		{none, "", "save-vm", "active", "creating", ""},
+		{none, "snapshot", "save-vm", "inactive", "absent", ""},
+		{none, "backup", "paused", "inactive", "absent", ""},
 	} {
 		s, e := newSimulated(t, vm), ours()
 		if c.snapstate != "" {
@@ -502,7 +583,7 @@ func TestStatus(t *testing.T) {
 		}
 		s.qmp, s.active = c.qmp, c.unit
 		st, err := s.SnapshotStatus(ctx(t), vm, newSnapshot)
-		if err != nil || st.State != c.want || st.GuestLocked != c.locked || st.GuestPaused != c.paused {
+		if err != nil || st.State != c.want || problem(st) != c.problem {
 			t.Errorf("%+v: %+v %v", c, st, err)
 		}
 		if len(s.tasks) != 0 {
@@ -518,7 +599,7 @@ func TestStatus(t *testing.T) {
 	e := ours()
 	e["snapstate"], s.conf["lock"] = "prepare", "snapshot"
 	s.snaps = []map[string]any{e}
-	if st, err := s.SnapshotStatus(ctx(t), ct, newSnapshot); err != nil || st.State != "failed" || !st.GuestLocked || st.GuestPaused {
+	if st, err := s.SnapshotStatus(ctx(t), ct, newSnapshot); err != nil || st.State != "failed" || problem(st) != "guest_locked" {
 		t.Errorf("a container left locked: %+v %v", st, err)
 	}
 	s = newSimulated(t, vm)
@@ -551,7 +632,7 @@ func TestATaskThatStartsDuringStatusIsNotAnInterruptedOne(t *testing.T) {
 		}
 		return out, err
 	}
-	if st, err := s.SnapshotStatus(ctx(t), vm, newSnapshot); err != nil || st.State != "creating" || st.GuestLocked || st.GuestPaused {
+	if st, err := s.SnapshotStatus(ctx(t), vm, newSnapshot); err != nil || st.State != "creating" || st.Problem != nil {
 		t.Errorf("%+v %v", st, err)
 	}
 }
@@ -569,7 +650,7 @@ func TestAPersonsSnapshotDuringStatusDoesNotLookInterrupted(t *testing.T) {
 		}
 		return out, err
 	}
-	if st, err := s.SnapshotStatus(ctx(t), vm, newSnapshot); err != nil || st.State != "absent" || st.GuestLocked || st.GuestPaused {
+	if st, err := s.SnapshotStatus(ctx(t), vm, newSnapshot); err != nil || st.State != "absent" || st.Problem != nil {
 		t.Errorf("%+v %v", st, err)
 	}
 }

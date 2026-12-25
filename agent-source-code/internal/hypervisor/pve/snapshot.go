@@ -429,6 +429,10 @@ func (e *snapshotEntry) ofRun(runID string) bool {
 	return false
 }
 
+func (e *snapshotEntry) unfinished() bool {
+	return e != nil && e.State != ""
+}
+
 func (e *snapshotEntry) takenAt() string {
 	return time.Unix(e.Time, 0).UTC().Format(time.RFC3339)
 }
@@ -515,7 +519,7 @@ func (d *Driver) startTask(args ...string) <-chan taskResult {
 }
 
 // settle waits until the task has ended and done is true of the guest, whatever pvesh's exit code was.
-func (d *Driver) settle(ctx context.Context, g *guest, task <-chan taskResult, what string, done func(list []snapshotEntry) bool) (string, error) {
+func (d *Driver) settle(ctx context.Context, g *guest, task <-chan taskResult, what, name string, done func(list []snapshotEntry) bool) (string, error) {
 	var res taskResult
 	select {
 	case <-ctx.Done():
@@ -523,7 +527,8 @@ func (d *Driver) settle(ctx context.Context, g *guest, task <-chan taskResult, w
 	case res = <-task:
 	}
 	var last error
-	for attempt := 0; ; attempt++ {
+	ended := false
+	for {
 		list, err := d.snapshots(ctx, g)
 		if err == nil {
 			err = d.loadConfig(ctx, g)
@@ -538,6 +543,14 @@ func (d *Driver) settle(ctx context.Context, g *guest, task <-chan taskResult, w
 				why = res.err.Error() + ": " + why
 			}
 			return "", hypervisorError(hypervisor.CodeSnapshotFailed, "%s failed: %s", what, why)
+		}
+		// Not guest_locked: the server takes that as a refusal before anything was done.
+		if err == nil && ended && lockIsOurs(find(list, name), g.conf["lock"]) {
+			return "", hypervisorError(hypervisor.CodeSnapshotFailed, "%s was interrupted and left guest %s locked", what, g.id)
+		}
+		if !ended {
+			busy, err := d.taskRunning(ctx)
+			ended = err == nil && !busy
 		}
 		select {
 		case <-ctx.Done():
@@ -591,7 +604,7 @@ func (d *Driver) CreateSnapshot(ctx context.Context, want hypervisor.Identity, s
 		return hypervisor.Ref{}, hypervisorError(hypervisor.CodeSnapshotTimeout, "the time limit passed before the snapshot was started")
 	}
 	var taken *snapshotEntry
-	output, err := d.settle(ctx, g, d.startTask(args...), "the snapshot", func(list []snapshotEntry) bool {
+	output, err := d.settle(ctx, g, d.startTask(args...), "the snapshot", s.Name, func(list []snapshotEntry) bool {
 		taken = find(list, s.Name)
 		return taken != nil && taken.State == "" && taken.Time > 0 && taken.ofRun(s.RunID)
 	})
@@ -638,16 +651,17 @@ func (d *Driver) SnapshotStatus(ctx context.Context, want hypervisor.Identity, s
 	if e != nil && !e.ofRun(s.RunID) {
 		return hypervisor.State{}, hypervisorError(hypervisor.CodeNotOurSnapshot, "snapshot %s was not made by this run", s.Name)
 	}
-	unfinished := e != nil && e.State != ""
-	var st hypervisor.State
-	st.GuestLocked, st.GuestPaused = leftBehind(busy, unfinished, g.conf["lock"], runState)
-	if st.GuestLocked || st.GuestPaused {
+	problem := leftBehind(busy, e, g.conf["lock"], runState)
+	if problem != "" {
 		// A person's own snapshot that starts between two reads looks the same once, not twice.
 		if err := together(readRunState, func() error { return d.loadConfig(ctx, g) }); err != nil {
 			return hypervisor.State{}, err
 		}
-		locked, paused := leftBehind(busy, unfinished, g.conf["lock"], runState)
-		st.GuestLocked, st.GuestPaused = st.GuestLocked && locked, st.GuestPaused && paused
+		problem = leftBehind(busy, e, g.conf["lock"], runState)
+	}
+	var st hypervisor.State
+	if problem != "" {
+		st.Problem = &problem
 	}
 	if e == nil {
 		st.State = hypervisor.SnapshotAbsent
@@ -681,12 +695,21 @@ func together(a, b func() error) error {
 }
 
 // leftBehind ignores a lock that is not from our unfinished snapshot: that is another task at work, such as a backup.
-func leftBehind(busy, unfinished bool, lock, runState string) (locked, paused bool) {
-	locked = unfinished && (lock == "snapshot" || lock == "snapshot-delete")
-	if busy || lock != "" && !locked {
-		return false, false
+func leftBehind(busy bool, e *snapshotEntry, lock, runState string) string {
+	ours := lockIsOurs(e, lock)
+	switch {
+	case busy || lock != "" && !ours:
+		return ""
+	case runState == "save-vm" || e.unfinished() && runState == "paused":
+		return hypervisor.CodeGuestPaused
+	case ours:
+		return hypervisor.CodeGuestLocked
 	}
-	return locked, runState == "save-vm" || unfinished && runState == "paused"
+	return ""
+}
+
+func lockIsOurs(e *snapshotEntry, lock string) bool {
+	return e.unfinished() && (lock == "snapshot" || lock == "snapshot-delete")
 }
 
 // DeleteSnapshot implements hypervisor.Provider. A snapshot that is gone from its guest
@@ -723,7 +746,7 @@ func (d *Driver) DeleteSnapshot(ctx context.Context, want hypervisor.Identity, s
 	if ctx.Err() != nil {
 		return hypervisorError(hypervisor.CodeSnapshotTimeout, "the time limit passed before the removal was started")
 	}
-	_, err = d.settle(ctx, g, d.startTask("delete", g.path+"/snapshot/"+s.Name), "removing the snapshot", func(list []snapshotEntry) bool {
+	_, err = d.settle(ctx, g, d.startTask("delete", g.path+"/snapshot/"+s.Name), "removing the snapshot", s.Name, func(list []snapshotEntry) bool {
 		return find(list, s.Name) == nil
 	})
 	return err

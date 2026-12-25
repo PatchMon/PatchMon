@@ -14,6 +14,7 @@ const (
 	CodeGuestGone          = "guest_gone"
 	CodeGuestNotHere       = "guest_not_here"
 	CodeGuestLocked        = "guest_locked"
+	CodeGuestPaused        = "guest_paused"
 	CodeGuestProtected     = "guest_protected"
 	CodeNotSupported       = "snapshots_not_supported"
 	CodeStorageUnsupported = "storage_unsupported"
@@ -100,9 +101,8 @@ type Ref struct {
 type State struct {
 	State   string  `json:"state"`
 	TakenAt *string `json:"taken_at"`
-	// GuestLocked and GuestPaused are only true when an interrupted snapshot task left the guest so.
-	GuestLocked bool `json:"guest_locked"`
-	GuestPaused bool `json:"guest_paused"`
+	// Problem is CodeGuestLocked or CodeGuestPaused when an interrupted snapshot task left the guest so.
+	Problem *string `json:"problem"`
 }
 
 var (
