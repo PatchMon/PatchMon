@@ -4028,7 +4028,7 @@ Any host OS not listed has no SSG datastream available and OpenSCAP scans will b
 
 **Default per-host state:** OpenSCAP is **enabled by default** on every host that has compliance turned on. This is controlled by the `compliance_openscap_enabled` host flag, defaulted to `true` in 1.4.2 and preserved on upgrade.
 
-#### 2. Docker Bench for Security
+#### 2. Docker Bench for Security {#docker-bench}
 
 **What it is.** Docker Bench is the container-host security scanner from the Center for Internet Security. It evaluates the Docker daemon, its configuration files, running containers, images, and Swarm configuration against the [CIS Docker Benchmark](https://www.cisecurity.org/benchmark/docker). Rules are categorised into sections:
 
@@ -4047,7 +4047,11 @@ Results use a different status model from OpenSCAP: instead of pass/fail, most D
 1. The Docker integration is enabled on the host (the scanner reads the same Docker socket).
 2. Docker Bench is enabled on the per-host scanner toggle.
 
-If either is off, Docker Bench is skipped even if the binary is installed.
+If either is off, Docker Bench is skipped.
+
+**What it runs with.** The scanner is a third-party image, `jauderho/docker-bench-security` on Docker Hub. It is not part of the agent: the agent downloads it before the first scan and after an agent update that uses a newer image. Each agent release names one exact image by its digest, so a host never runs an image that release did not choose. The host needs access to Docker Hub for the download only.
+
+The container runs with the host's network and process list, reads `/etc` and `/var/lib`, and has the Docker socket, which is equivalent to root on the host. It gets the socket even when the host's `policy.yaml` has `allow_docker_socket: false`, because that key only covers the agent itself. To keep Docker Bench off a host whatever PatchMon asks for, set `allow_compliance: false` in its `policy.yaml`; this also turns OpenSCAP off there.
 
 **Default per-host state:** Docker Bench is disabled by default on every host (per 1.4.2). You must explicitly turn it on, in the host's policy or an override in **Policies**. Most hosts do not run Docker, and running Docker Bench on a host without Docker produces a long list of misleading "Docker daemon not running" failures.
 
@@ -4144,7 +4148,7 @@ A typical ad-hoc scan flows like this:
 1. An operator clicks **Run Scan** on a host (either from the Compliance Hosts tab or from the Host Detail page).
 2. The browser calls `POST /compliance/trigger/{hostId}`. The server clears any stale "cancel" flag for this host in Redis, enqueues a `run_scan` task on the `compliance` asynq queue, records in the database that the host has a scan queued (this record is what keeps the queued scan listed after a reload; it is removed when the scan starts, is cancelled or gives up), and returns the job ID. If a scan is already queued or running on the host it returns `409` with "A scan is already queued or running on this host".
 3. The task dequeues and sends a `run_scan` WebSocket command to the agent. The server updates the `compliance_scans` record to `running` status as soon as the agent confirms receipt.
-4. The agent runs one or both scanners in sequence. OpenSCAP calls `oscap xccdf eval` against the SSG datastream; Docker Bench calls `docker-bench-security` (bundled with the agent).
+4. The agent runs one or both scanners in sequence. OpenSCAP calls `oscap xccdf eval` against the SSG datastream; Docker Bench runs the `jauderho/docker-bench-security` image in a container (see [Docker Bench for Security](#docker-bench)).
 5. Each sub-scan produces structured rule results. The agent batches them into a `CompliancePayload` and submits via `POST /api/v1/compliance/scans`.
 6. The server's `ReceiveScans` handler validates API credentials, applies a 10-requests-per-minute rate limit, and writes the scan + results into the database in a single transaction. It honours the per-host `openscap_enabled` and `docker_bench_enabled` flags on the server side too, so accidental submissions from a scanner the host has disabled are rejected.
 7. On success, the server emits a `compliance_scan_completed` notification event (with per-profile summaries) and, if any scan errored, a separate `compliance_scan_failed` event. When every scan in the submission errored, only `compliance_scan_failed` is emitted. A scan that evaluated no rules at all is stored as failed with the message "No rules available for this OS", and each new submission replaces the host's previous completed or failed scan for that profile.
