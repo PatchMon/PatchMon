@@ -1813,7 +1813,7 @@ Configure tokens in **Settings → Integrations → Auto-Enrollment & API**:
 - **Expiration Date**: Auto-disable after date
 
 **Security Settings:**
-- **Max Hosts Per Day**: Rate limit (resets daily at midnight)
+- **Max Hosts Per Day**: Rate limit (resets daily at midnight UTC)
 - **Allowed IP Addresses**: Comma-separated IP whitelist
 - **Default Host Group**: Auto-assign enrolled hosts
 
@@ -3795,7 +3795,8 @@ Each auto-enrollment token has a configurable `max_hosts_per_day` limit:
 
 - **Default**: 100 hosts per day per token
 - **Range**: 1–1000 hosts per day
-- **Reset**: Daily (when the first request of a new day is received)
+- **Reset**: Daily at midnight UTC
+- **Counted**: When the host is created, together with it. Requests sent at the same time share the limit, a failed enrolment is not counted, and re-issuing credentials for an enrolled host is not counted
 - **Scope**: Per-token, not per-IP
 
 The limit counts hosts created. Re-issuing credentials for an existing host (`200`, `reenrolled: true`) is not counted and is not blocked by the limit.

@@ -24,6 +24,7 @@ type Querier interface {
 	AnyHostNeedsDelivery(ctx context.Context) (bool, error)
 	ApplyHostIntegrations(ctx context.Context, arg ApplyHostIntegrationsParams) error
 	ApplyVulnCveChange(ctx context.Context, arg ApplyVulnCveChangeParams) error
+	AutoEnrollmentDailyLimitReached(ctx context.Context, id string) (bool, error)
 	// Bulk insert N host_packages rows in a single statement. Replaces the legacy
 	// InsertHostPackage and InsertHostPackageWithWUA per-row inserts — one path
 	// now covers Linux/FreeBSD (all wua_* columns NULL) and Windows (wua_* set).
@@ -696,7 +697,6 @@ type Querier interface {
 	HostNeedsDelivery(ctx context.Context, id string) (bool, error)
 	HostRebootInProgress(ctx context.Context, hostID string) (bool, error)
 	HostsInAfterRules(ctx context.Context, hostIds []string) (bool, error)
-	IncrementAutoEnrollmentHostsCreated(ctx context.Context, id string) error
 	IncrementVulnScanRequest(ctx context.Context, hostID string) (int32, error)
 	InsertAlertHistory(ctx context.Context, arg InsertAlertHistoryParams) (AlertHistory, error)
 	InsertAuditLog(ctx context.Context, arg InsertAuditLogParams) error
@@ -1035,6 +1035,7 @@ type Querier interface {
 	RequeuePendingConfig(ctx context.Context, arg RequeuePendingConfigParams) error
 	// A run timed out because its window closed sends its host back for the next window.
 	RequeueRolloutHost(ctx context.Context, arg RequeueRolloutHostParams) (int64, error)
+	ReserveAutoEnrollmentHost(ctx context.Context, id string) (int64, error)
 	// One statement, so parallel appends get distinct stagger offsets; returns the first reserved offset.
 	ReservePatchBatchSlots(ctx context.Context, arg ReservePatchBatchSlotsParams) (int32, error)
 	ResetFailedRolloutHosts(ctx context.Context, arg ResetFailedRolloutHostsParams) (int64, error)

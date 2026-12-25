@@ -524,21 +524,16 @@ func (h *AutoEnrollmentHandler) Enroll(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Rate limit: effective hosts_created_today (reset if new day)
-	today := time.Now().Format("2006-01-02")
-	tokenResetDate := ""
-	if token.LastResetDate.Valid {
-		tokenResetDate = token.LastResetDate.Time.Format("2006-01-02")
+	full, err := h.tokens.DailyLimitReached(ctx, token.ID)
+	if err != nil {
+		if h.log != nil {
+			h.log.Error("auto-enrollment daily limit check failed", "error", err)
+		}
+		Error(w, http.StatusInternalServerError, "Failed to enroll host")
+		return
 	}
-	effectiveCreated := token.HostsCreatedToday
-	if tokenResetDate != today {
-		effectiveCreated = 0
-	}
-	if token.MaxHostsPerDay > 0 && effectiveCreated >= token.MaxHostsPerDay {
-		JSON(w, http.StatusTooManyRequests, map[string]interface{}{
-			"error":   "Rate limit exceeded",
-			"message": "Maximum hosts per day allowed for this token",
-		})
+	if full {
+		writeEnrolmentDailyLimit(w)
 		return
 	}
 
@@ -547,17 +542,18 @@ func (h *AutoEnrollmentHandler) Enroll(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := h.tokens.IncrementHostsCreated(ctx, token.ID); err != nil {
-		if h.log != nil {
-			h.log.Error("auto-enrollment increment hosts failed", "error", err)
-		}
-	}
-
 	if h.log != nil {
 		h.log.Info("Auto-enrolled host", "friendly_name", req.FriendlyName, "host_id", host.ID, "token", token.TokenName)
 	}
 
 	JSON(w, http.StatusCreated, enrolResponse("Host enrolled successfully", host, apiKey, h.hostGroupBrief(ctx, token.DefaultHostGroupID), false))
+}
+
+func writeEnrolmentDailyLimit(w http.ResponseWriter) {
+	JSON(w, http.StatusTooManyRequests, map[string]interface{}{
+		"error":   "Rate limit exceeded",
+		"message": "Maximum hosts per day allowed for this token",
+	})
 }
 
 func (h *AutoEnrollmentHandler) hostGroupBrief(ctx context.Context, groupID *string) *store.HostGroupBrief {
@@ -780,6 +776,10 @@ func (h *AutoEnrollmentHandler) createEnrolledHost(ctx context.Context, w http.R
 		groups, check = []string{*defaultGroupID}, h.guard.ApprovalsOnly(ctx, hostsOf(host.ID))
 	}
 	if err := h.hosts.CreateWithGroups(ctx, host, groups, check); err != nil {
+		if errors.Is(err, store.ErrEnrolmentDailyLimit) {
+			writeEnrolmentDailyLimit(w)
+			return nil, "", false
+		}
 		var pe *policyPermissionError
 		if errors.As(err, &pe) {
 			if pe.record != nil {
