@@ -76,6 +76,14 @@ export const clientStatus = (client) =>
 		actions: ["remove"],
 	};
 
+export const clientActions = (client) => {
+	const { actions } = clientStatus(client);
+	if (!client.code || actions.includes("cancel_code")) return actions;
+	return [...actions, "cancel_code"].sort(
+		(a, b) => (a === "remove") - (b === "remove"),
+	);
+};
+
 export const canConfirm = (client) =>
 	Boolean(client?.member) && clientStatus(client).actions.includes("confirm");
 
@@ -90,6 +98,8 @@ export const openableAddress = (address) => {
 	}
 };
 
+const LICENCE_OWNERS = { own: "Client's own", provided: "Provided by you" };
+
 const LICENCE_STATES = {
 	grace: "in its grace period",
 	read_only: "read-only",
@@ -100,10 +110,10 @@ export const licenceText = (licence) => {
 	if (!licence) return null;
 	const { state, owner } = licence;
 	if (owner === "none" || state === "unlicensed") return "None";
-	const whose =
-		owner === "own" ? "Client's own" : humaniseIdentifier(owner) || "Unknown";
+	const whose = pick(LICENCE_OWNERS, owner);
+	if (!whose) return "Unknown";
 	if (state === "active") return whose;
-	return `${whose}, ${pick(LICENCE_STATES, state) ?? humaniseIdentifier(state)}`;
+	return `${whose}, ${pick(LICENCE_STATES, state) ?? "state not known"}`;
 };
 
 export const memberPlace = (member) =>

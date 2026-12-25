@@ -34,6 +34,10 @@ vi.mock("../../contexts/AuthContext", () => ({
 			},
 			hasModule: () => ["active", "read_only"].includes(auth.msp),
 			hasPermission: has,
+			canViewUsers: () => has("can_view_users"),
+			canViewHosts: () => has("can_view_hosts"),
+			canManageUsers: () => has("can_manage_users"),
+			canManageHosts: () => has("can_manage_hosts"),
 			canManageSettings: () => has("can_manage_settings"),
 			canManageLicense: () => has("can_manage_license"),
 		};
@@ -194,6 +198,46 @@ describe("each status", () => {
 	);
 });
 
+describe("an open code next to a current member", () => {
+	const KEY = "DELETE /fleet/clients/c-1/code";
+
+	it.each(
+		STATUSES.filter(([status]) => status !== "waiting").map(
+			([status, over, , buttons]) => [status, over, buttons],
+		),
+	)("%s offers Cancel code, before Remove", async (status, over, buttons) => {
+		serve({ [LIST]: fleet([client(status, { ...over, code: openCode() })]) });
+		open();
+		const shown = rowButtons(await firstRow());
+		expect([...shown].sort()).toEqual([...buttons, "Cancel code"].sort());
+		if (buttons.includes("Remove")) expect(shown.at(-1)).toBe("Remove");
+	});
+
+	it("still works after the licence ended", async () => {
+		auth.msp = "read_only";
+		serve({
+			[LIST]: fleet([client("ok", { member: member(), code: openCode() })]),
+		});
+		open();
+		expect(rowButtons(await firstRow())).toEqual(["Cancel code", "Remove"]);
+	});
+
+	it("says that the current server stays, then cancels", async () => {
+		const server = serve({
+			[LIST]: fleet([client("ok", { member: member(), code: openCode() })]),
+			[KEY]: { client: client("ok", { member: member() }) },
+		});
+		open();
+		click(/^Cancel code/, within(await firstRow()));
+		const box = within(await dialog());
+		expect(
+			box.getByText(/The server that is in your fleet now stays/),
+		).toBeInTheDocument();
+		click("Cancel code", box);
+		await waitFor(() => expect(server.count(KEY)).toBe(1));
+	});
+});
+
 describe("the list", () => {
 	it("shows the counts, keeps the order it was given and explains the 30-day count", async () => {
 		serve({
@@ -232,7 +276,15 @@ describe("the list", () => {
 		[{ state: "read_only", owner: "own" }, "Client's own, read-only"],
 		[{ state: "invalid", owner: "own" }, "Client's own, not valid"],
 		[{ state: "unlicensed", owner: "none" }, "None"],
-		[{ state: "constructor", owner: "own" }, "Client's own, Constructor"],
+		[{ state: "active", owner: "provided" }, "Provided by you"],
+		[
+			{ state: "grace", owner: "provided" },
+			"Provided by you, in its grace period",
+		],
+		[{ state: "unknown", owner: "unknown" }, "Unknown"],
+		[{ state: "active", owner: "constructor" }, "Unknown"],
+		[{ state: "unknown", owner: "own" }, "Client's own, state not known"],
+		[{ state: "constructor", owner: "own" }, "Client's own, state not known"],
 	])("shows licence %o as %s", async (licence, text) => {
 		serve({
 			[LIST]: fleet([
@@ -934,6 +986,9 @@ describe("row actions", () => {
 		).toBeInTheDocument();
 		expect(
 			box.getByText("The code that is open now stops working."),
+		).toBeInTheDocument();
+		expect(
+			box.getByText(/only if your client has agreed to connect its server/),
 		).toBeInTheDocument();
 		expect(server.count(key)).toBe(0);
 		click("Create join code", box);

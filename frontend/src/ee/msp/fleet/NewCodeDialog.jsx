@@ -1,5 +1,6 @@
 import { KeyRound } from "lucide-react";
 import { useState } from "react";
+import CodeConsent from "./CodeConsent";
 import ConfirmsItselfToggle from "./ConfirmsItselfToggle";
 import FleetDialog, { CancelButton, SubmitButton } from "./FleetDialog";
 import FleetNotice from "./FleetNotice";
@@ -55,6 +56,7 @@ const NewCodeDialog = ({ client, onClose }) => {
 					{clientErrorText(save.error, "Could not create a code.")}
 				</FleetNotice>
 			)}
+			<CodeConsent />
 		</FleetDialog>
 	);
 };

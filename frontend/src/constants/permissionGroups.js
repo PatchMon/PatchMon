@@ -43,7 +43,7 @@ export const PERMISSION_GROUPS = [
 		id: "monitoring",
 		name: "Monitoring & Visibility",
 		description:
-			"Read-only access to dashboards, hosts, packages, reports, and logs, and the Support and Fleet pages",
+			"Read-only access to dashboards, hosts, packages, reports, and logs, and the Support page",
 		riskLevel: RISK_LEVELS.LOW,
 		icon: Eye,
 		permissions: [
@@ -90,13 +90,6 @@ export const PERMISSION_GROUPS = [
 				description: "Open the Support page and raise support requests",
 				icon: LifeBuoy,
 				defaultOn: true,
-			},
-			{
-				key: "can_view_fleet",
-				label: "View Fleet",
-				description:
-					"Open the Fleet page: every client server with its status and counts",
-				icon: Network,
 			},
 		],
 	},
@@ -249,6 +242,13 @@ export const PERMISSION_GROUPS = [
 				description:
 					"Open Settings > Billing. On PatchMon Cloud, also see the billing summary and payment details",
 				icon: CreditCard,
+			},
+			{
+				key: "can_view_fleet",
+				label: "View Fleet",
+				description:
+					"Open the Fleet page: every client's name, address, status and counts",
+				icon: Network,
 			},
 			{
 				key: "can_manage_fleet",

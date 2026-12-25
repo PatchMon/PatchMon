@@ -51,8 +51,9 @@ const ROW_ACTIONS = {
 		ask: (client) => ({
 			title: `Cancel the code for ${client.name}?`,
 			subtitle: null,
-			message:
-				"The code stops working. The client needs a new one from you to join.",
+			message: client.member
+				? "The code stops working. The server that is in your fleet now stays."
+				: "The code stops working. The client needs a new one from you to join.",
 			confirmLabel: "Cancel code",
 			cancelLabel: "Keep code",
 		}),

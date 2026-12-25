@@ -1,5 +1,6 @@
 import { Building2 } from "lucide-react";
 import { useState } from "react";
+import CodeConsent from "./CodeConsent";
 import ConfirmsItselfToggle from "./ConfirmsItselfToggle";
 import FleetDialog, { CancelButton, SubmitButton } from "./FleetDialog";
 import FleetNotice from "./FleetNotice";
@@ -63,10 +64,7 @@ const AddClientForm = ({ onClose, onBack, onIssued }) => {
 					{failure}
 				</FleetNotice>
 			)}
-			<p className="text-sm text-secondary-700 dark:text-secondary-200">
-				Create the code only if your client has agreed to connect its server and
-				knows what is shared.
-			</p>
+			<CodeConsent />
 		</FleetDialog>
 	);
 };

@@ -5,6 +5,7 @@ import {
 	NEW_ROLE_PERMISSIONS,
 	PERMISSION_GROUPS,
 	ROLE_PRESETS,
+	withPermissionDefaults,
 } from "../../constants/permissionGroups";
 
 const auth = vi.hoisted(() => ({ permissions: [] }));
@@ -83,7 +84,7 @@ describe("loading the fleet on hover", () => {
 
 describe("the fleet permissions in the role editor", () => {
 	it.each([
-		["can_view_fleet", "monitoring"],
+		["can_view_fleet", "administration"],
 		["can_manage_fleet", "administration"],
 	])("lists %s once, under %s", (key, group) => {
 		const groups = PERMISSION_GROUPS.filter((g) =>
@@ -92,11 +93,14 @@ describe("the fleet permissions in the role editor", () => {
 		expect(groups.map((g) => g.id)).toEqual([group]);
 	});
 
-	it("are off for a new role, and only an administrator manages", () => {
-		expect(NEW_ROLE_PERMISSIONS.can_view_fleet).toBe(false);
-		expect(NEW_ROLE_PERMISSIONS.can_manage_fleet).toBe(false);
-		expect(ROLE_PRESETS.readonly.can_manage_fleet).toBe(false);
-		expect(ROLE_PRESETS.operator.can_manage_fleet).toBe(false);
-		expect(ROLE_PRESETS.admin.can_manage_fleet).toBe(true);
-	});
+	it.each(["can_view_fleet", "can_manage_fleet"])(
+		"%s comes only with the Admin preset, never by itself",
+		(key) => {
+			expect(NEW_ROLE_PERMISSIONS[key]).toBe(false);
+			expect(ROLE_PRESETS.readonly[key]).toBe(false);
+			expect(ROLE_PRESETS.operator[key]).toBe(false);
+			expect(ROLE_PRESETS.admin[key]).toBe(true);
+			expect(withPermissionDefaults({ role: "ops" })).not.toHaveProperty(key);
+		},
+	);
 });

@@ -2,25 +2,24 @@ import { useQuery } from "@tanstack/react-query";
 import { Building2, ExternalLink, RefreshCw } from "lucide-react";
 import { useId, useState } from "react";
 import { Link } from "react-router-dom";
-import { useAuth } from "../../../contexts/AuthContext";
+import { CLIENTS_PATH } from "../clientsModule";
+import { mspClientsQuery } from "../mspApi";
+import { useClientsAccess } from "../useClientsAccess";
 import FleetDialog, { CancelButton } from "./FleetDialog";
 import FleetNotice from "./FleetNotice";
-import { clientLoginsQuery, fleetClientsQuery } from "./fleetApi";
+import { fleetClientsQuery } from "./fleetApi";
 import { openableAddress } from "./fleetText";
 
-const CLIENTS_PATH = "/settings/clients";
 const HERE = "here";
 const LOGINS_HERE = ["ready", "not_set_up", "needs_admin"];
 const STEPS = ["Add the client.", "Choose its host groups.", "Add its users."];
 const OPEN = "btn-primary min-h-[44px] gap-2 md:min-h-0";
 
 const useWorkspaceServers = () => {
-	const { hasPermission } = useAuth();
-	const mayOpenHere =
-		hasPermission("can_view_users") && hasPermission("can_view_hosts");
+	const { canView: mayOpenHere } = useClientsAccess();
 	const fleet = useQuery(fleetClientsQuery);
 	const logins = useQuery({
-		...clientLoginsQuery,
+		...mspClientsQuery,
 		enabled: mayOpenHere,
 		retry: false,
 	});

@@ -169,6 +169,17 @@ describe("joining", () => {
 		expect(document.querySelector("img, a")).toBeNull();
 	});
 
+	it("names the host a failed lookup could not reach", async () => {
+		open({
+			[GET]: membership(),
+			[LOOKUP]: refuse(502, "home_unreachable", { home_host: HOME.host }),
+		});
+		await enterCode();
+		expect(await screen.findByRole("alert")).toHaveTextContent(
+			`Could not reach ${HOME.host}.`,
+		);
+	});
+
 	it("asks for a code first", async () => {
 		const { server } = open({ [GET]: membership() });
 		await enterCode("");
