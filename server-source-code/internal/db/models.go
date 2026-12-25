@@ -486,6 +486,7 @@ type GuestSnapshot struct {
 	AskAt           pgtype.Timestamptz `json:"ask_at"`
 	StuckCode       *string            `json:"stuck_code"`
 	StuckAt         pgtype.Timestamptz `json:"stuck_at"`
+	StuckAnswers    int32              `json:"stuck_answers"`
 	CreatedAt       pgtype.Timestamptz `json:"created_at"`
 }
 

@@ -536,7 +536,7 @@ func (c snapshotChange) status(ctx context.Context, q *db.Queries, succeeded boo
 	case succeeded && (problem == hypervisor.GuestLocked || problem == hypervisor.GuestPaused):
 		c.code = problem
 		n, err := q.MarkSnapshotStuck(ctx, db.MarkSnapshotStuckParams{ID: c.snap.ID, Code: &problem, Now: timestamptz(c.now), AskAt: again})
-		if err != nil || n == 0 || c.snap.StuckCode != nil {
+		if err != nil || n == 0 || c.snap.StuckAnswers != 1 {
 			return err
 		}
 		return c.audit(ctx, q, AuditGuestSnapshotFailed, false)

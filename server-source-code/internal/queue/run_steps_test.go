@@ -1306,9 +1306,21 @@ func TestRunStepsReuseNeedsTheSnapshotToBeThere(t *testing.T) {
 	}
 }
 
+// stuck answers twice, a minute apart, and checks that the first answer only makes the run wait.
 func (l *stepLab) stuck(job map[string]any, state, problem string) {
 	l.t.Helper()
 	l.ok(job, map[string]any{"state": state, "taken_at": nil, "problem": problem})
+	l.tick(time.Second)
+	l.quiet()
+	if n := l.sent("guest_snapshot_stuck"); n != 0 {
+		l.t.Errorf("%d alerts after one answer", n)
+	}
+	l.tick(time.Minute)
+	l.ok(l.job("snapshot_status"), map[string]any{"state": state, "taken_at": nil, "problem": problem})
+}
+
+func leftCode(problem string) string {
+	return map[string]string{hypervisor.GuestLocked: hypervisor.GuestLeftLocked, hypervisor.GuestPaused: hypervisor.GuestLeftPaused}[problem]
 }
 
 func (l *stepLab) alertsTo(events ...string) {
@@ -1332,7 +1344,7 @@ func TestRunStepsInterruptedCreateStopsTheRunAndAlerts(t *testing.T) {
 				l.tick(time.Second)
 				l.noPatch()
 				l.want(id, "failed", "pre", "succeeded,failed,skipped", "creating")
-				if c := l.code(id); c != problem {
+				if c := l.code(id); c != leftCode(problem) {
 					t.Errorf("code = %q", c)
 				}
 				l.noNames(id)
@@ -1351,7 +1363,7 @@ func TestRunStepsInterruptedCreateStopsTheRunAndAlerts(t *testing.T) {
 				if n := l.sent("guest_snapshot_stuck"); n != 2 {
 					t.Errorf("%d alerts after the hour, want 2", n)
 				}
-				l.stuck(l.job("snapshot_status"), "creating", problem)
+				l.ok(l.job("snapshot_status"), map[string]any{"state": "creating", "taken_at": nil, "problem": problem})
 				if n := l.text(`SELECT count(*)::text FROM audit_logs WHERE event = $1`, store.AuditGuestSnapshotFailed); n != "1" {
 					t.Errorf("audited %s times", n)
 				}
@@ -1359,7 +1371,7 @@ func TestRunStepsInterruptedCreateStopsTheRunAndAlerts(t *testing.T) {
 				again := l.run(l.guest.id, continueAction)
 				l.tick(0)
 				l.quiet()
-				if c := l.code(again); c != problem {
+				if c := l.code(again); c != leftCode(problem) {
 					t.Errorf("a new run says %q", c)
 				}
 
@@ -1404,7 +1416,7 @@ func TestRunStepsInterruptedDelete(t *testing.T) {
 			l.tick(time.Second)
 			l.quiet()
 			l.want(id, "failed", "pre", "succeeded,failed,skipped", "-")
-			if c := l.code(id); c != hypervisor.GuestPaused || l.sent("guest_snapshot_stuck") != 1 {
+			if c := l.code(id); c != hypervisor.GuestLeftPaused || l.sent("guest_snapshot_stuck") != 1 {
 				t.Errorf("code = %q, %d alerts", c, l.sent("guest_snapshot_stuck"))
 			}
 			if err := store.NewGuestSnapshotsStore(l.d).Remove(l.ctx, l.text(`SELECT id FROM guest_snapshots`), l.now); err != store.ErrSnapshotInUse {
@@ -1436,6 +1448,27 @@ func TestRunStepsAnotherTasksLockIsNotAnAlert(t *testing.T) {
 	}
 	l.tick(5 * time.Minute)
 	l.ok(l.job("snapshot_delete"), map[string]any{"deleted": true})
+}
+
+func TestRunStepsOneLockedAnswerIsNotAnAlert(t *testing.T) {
+	for _, state := range []string{"ready", "absent"} {
+		l := newStepLab(t)
+		l.alertsTo("guest_snapshot_stuck")
+		id := l.run(l.guest.id, continueAction)
+		l.refuse(l.toCreate(), hypervisor.SnapshotFailed)
+		l.tick(time.Second)
+		l.ok(l.job("snapshot_status"), map[string]any{"state": "failed", "taken_at": nil, "problem": hypervisor.GuestLocked})
+		l.tick(time.Second)
+		l.noPatch()
+		l.want(id, "running", "pre", "succeeded,running,pending", "creating")
+		l.tick(time.Minute)
+		l.ok(l.job("snapshot_status"), map[string]any{"state": state, "taken_at": l.now, "problem": nil})
+		l.tick(time.Second)
+		l.patched(id)
+		if n := l.sent("guest_snapshot_stuck"); n != 0 {
+			t.Errorf("%s: %d alerts", state, n)
+		}
+	}
 }
 
 func TestRunStepsPausedGuestIsNeverPatched(t *testing.T) {

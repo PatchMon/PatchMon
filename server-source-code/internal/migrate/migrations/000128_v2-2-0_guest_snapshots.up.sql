@@ -53,6 +53,7 @@ CREATE TABLE IF NOT EXISTS guest_snapshots (
     ask_at TIMESTAMPTZ,
     stuck_code TEXT CHECK (stuck_code IN ('guest_locked', 'guest_paused')),
     stuck_at TIMESTAMPTZ,
+    stuck_answers INTEGER NOT NULL DEFAULT 0,
     created_at TIMESTAMPTZ NOT NULL
 );
 

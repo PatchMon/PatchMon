@@ -309,7 +309,11 @@ func (r *stepRun) move(ctx context.Context) (bool, error) {
 }
 
 func stuckReason(s db.GuestSnapshot) hypervisor.Reason {
-	return hypervisor.Reason{Code: deref(s.StuckCode), HostID: deref(s.HostID), HostName: s.HostName, NodeID: deref(s.NodeHostID), NodeName: s.NodeName, IDLabel: s.IDLabel, ExternalID: s.ExternalID}
+	code := hypervisor.GuestLeftLocked
+	if deref(s.StuckCode) == hypervisor.GuestPaused {
+		code = hypervisor.GuestLeftPaused
+	}
+	return hypervisor.Reason{Code: code, HostID: deref(s.HostID), HostName: s.HostName, NodeID: deref(s.NodeHostID), NodeName: s.NodeName, IDLabel: s.IDLabel, ExternalID: s.ExternalID}
 }
 
 func stuckText(s db.GuestSnapshot) string {

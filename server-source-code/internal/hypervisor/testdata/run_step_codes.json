@@ -167,7 +167,7 @@
 	{
 		"kind": "guest_snapshot",
 		"status": "failed",
-		"code": "guest_locked",
+		"code": "guest_left_locked",
 		"detail": "An interrupted snapshot left db-01 (VMID 104 on pve1) locked. PatchMon does not repair this itself and will not patch the host until someone has.",
 		"params": {
 			"node": "pve1",
@@ -182,7 +182,7 @@
 	{
 		"kind": "guest_snapshot",
 		"status": "failed",
-		"code": "guest_paused",
+		"code": "guest_left_paused",
 		"detail": "An interrupted snapshot left db-01 (VMID 104 on pve1) paused. PatchMon does not repair this itself and will not patch the host until someone has.",
 		"params": {
 			"node": "pve1",

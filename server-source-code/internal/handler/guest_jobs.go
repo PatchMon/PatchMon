@@ -198,6 +198,9 @@ type snapshotResponse struct {
 }
 
 func snapshotJSON(s db.GuestSnapshot) snapshotResponse {
+	if s.StuckAnswers < 2 {
+		s.StuckCode = nil
+	}
 	return snapshotResponse{ID: s.ID, HostID: s.HostID, NodeHostID: s.NodeHostID, PatchRunID: s.PatchRunID, Name: s.Name, NodeName: s.NodeName, ExternalID: s.ExternalID, Kind: s.Kind, Platform: s.Platform, IDLabel: s.IDLabel,
 		UncoveredMounts: s.UncoveredMounts, Attempts: s.Attempts,
 		State: s.State, TakenAt: pgtime.PtrTz(s.TakenAt), DeleteAfter: s.DeleteAfter.Time.UTC(), DeletedAt: pgtime.PtrTz(s.DeletedAt), Healthy: s.Healthy, Frozen: s.Frozen, LastCode: s.LastCode, LastError: s.LastError, StuckCode: s.StuckCode}

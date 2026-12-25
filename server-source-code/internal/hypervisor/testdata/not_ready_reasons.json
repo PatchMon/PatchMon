@@ -228,7 +228,7 @@
 		"host_id": "3f0e6a52-7c1b-4d8e-9a20-5b6c7d8e9f01",
 		"host_name": "example-host",
 		"reason": "storage_unsupported",
-		"message": "A disk of example-host is on storage PatchMon does not snapshot yet.",
+		"message": "A disk or mount of example-host is on storage PatchMon cannot snapshot.",
 		"waits": false,
 		"outcome": "not_patched",
 		"params": {

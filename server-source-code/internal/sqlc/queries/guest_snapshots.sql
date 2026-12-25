@@ -110,13 +110,13 @@ WHERE id = sqlc.arg('id') AND state = 'present';
 UPDATE guest_snapshots SET state = 'deleting', next_attempt_at = NULL WHERE id = $1 AND state = 'present';
 
 -- name: MarkSnapshotStuck :execrows
-UPDATE guest_snapshots SET stuck_code = sqlc.arg('code'), stuck_at = COALESCE(stuck_at, sqlc.arg('now')::timestamptz),
+UPDATE guest_snapshots SET stuck_code = sqlc.arg('code'), stuck_at = COALESCE(stuck_at, sqlc.arg('now')::timestamptz), stuck_answers = stuck_answers + 1,
     next_attempt_at = CASE state WHEN 'creating' THEN sqlc.arg('ask_at')::timestamptz ELSE next_attempt_at END,
     ask_at = CASE state WHEN 'present' THEN sqlc.arg('ask_at')::timestamptz END
 WHERE id = sqlc.arg('id') AND state IN ('creating', 'present');
 
 -- name: ClearSnapshotStuck :exec
-UPDATE guest_snapshots SET stuck_code = NULL, stuck_at = NULL, ask_at = NULL WHERE id = $1;
+UPDATE guest_snapshots SET stuck_code = NULL, stuck_at = NULL, stuck_answers = 0, ask_at = NULL WHERE id = $1;
 
 -- name: AskAboutStuckSnapshotAgain :exec
 UPDATE guest_snapshots SET ask_at = CASE WHEN stuck_code IS NOT NULL THEN sqlc.arg('at')::timestamptz END WHERE id = sqlc.arg('id') AND state = 'present';
@@ -127,11 +127,12 @@ WHERE s.state = 'present' AND s.ask_at <= sqlc.arg('now')::timestamptz AND s.nod
   AND NOT EXISTS (SELECT 1 FROM guest_jobs j WHERE j.snapshot_id = s.id AND j.status IN ('queued', 'sent', 'started'))
 ORDER BY s.ask_at, s.id LIMIT 500;
 
+-- One answer can catch a person who is removing the snapshot at that moment, so a guest counts as stuck after two.
 -- name: ListStuckSnapshots :many
-SELECT * FROM guest_snapshots WHERE stuck_code IS NOT NULL AND node_host_id IS NOT NULL AND state IN ('creating', 'present', 'deleting') ORDER BY stuck_at, id LIMIT 500;
+SELECT * FROM guest_snapshots WHERE stuck_answers > 1 AND node_host_id IS NOT NULL AND state IN ('creating', 'present', 'deleting') ORDER BY stuck_at, id LIMIT 500;
 
 -- name: GetStuckSnapshotOfHost :one
-SELECT * FROM guest_snapshots WHERE host_id = $1 AND stuck_code IS NOT NULL AND node_host_id IS NOT NULL AND state IN ('creating', 'present', 'deleting') ORDER BY stuck_at, id LIMIT 1;
+SELECT * FROM guest_snapshots WHERE host_id = $1 AND stuck_answers > 1 AND node_host_id IS NOT NULL AND state IN ('creating', 'present', 'deleting') ORDER BY stuck_at, id LIMIT 1;
 
 -- name: MarkSnapshotDeleted :execrows
 UPDATE guest_snapshots SET state = sqlc.arg('state'), deleted_at = sqlc.arg('now')::timestamptz, next_attempt_at = NULL, last_code = NULL, last_error = NULL

@@ -42,6 +42,8 @@ const (
 	IdentityChanged  = "identity_changed"
 	GuestNotHere     = "guest_not_here"
 	GuestPaused      = "guest_paused"
+	GuestLeftLocked  = "guest_left_locked"
+	GuestLeftPaused  = "guest_left_paused"
 	ProofFailed      = "proof_failed"
 	ProviderBusy     = "provider_busy"
 	SnapshotExists   = "snapshot_exists"
@@ -176,7 +178,7 @@ func (r Reason) message(names bool) string {
 	case SnapshotsNotSupported:
 		return "PatchMon cannot take snapshots on " + node + "."
 	case StorageUnsupported:
-		return "A disk of " + host + " is on storage PatchMon does not snapshot yet."
+		return "A disk or mount of " + host + " is on storage PatchMon cannot snapshot."
 	case StorageTooFull:
 		if r.UsedPercent == 0 {
 			return "The storage for " + host + " is too full."
@@ -188,6 +190,10 @@ func (r Reason) message(names bool) string {
 		return node + " is busy with another task on " + host + "."
 	case GuestPaused:
 		return host + " is paused on " + node + "."
+	case GuestLeftLocked:
+		return "An interrupted snapshot left " + host + " locked on " + node + "."
+	case GuestLeftPaused:
+		return "An interrupted snapshot left " + host + " paused on " + node + "."
 	case ProofFailed:
 		return node + " could not confirm that guest " + r.ExternalID + " is " + host + "."
 	case ProviderBusy:
