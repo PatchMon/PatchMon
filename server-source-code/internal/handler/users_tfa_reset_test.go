@@ -147,6 +147,12 @@ func (x *tfaResetHarness) post(ctx context.Context, actor *tfaTestUser, targetID
 	return rec
 }
 
+func (x *tfaResetHarness) failTfa(ctx context.Context, userID string) int {
+	n, _ := x.lockout.Reserve(ctx, userID)
+	x.lockout.Fail(ctx, userID, n)
+	return n
+}
+
 func (x *tfaResetHarness) reload(ctx context.Context, id string) *models.User {
 	x.t.Helper()
 	u, err := x.users.GetByID(ctx, id)
@@ -202,7 +208,7 @@ func TestAdminResetTfa(t *testing.T) {
 		x.mkSession(ctx, target.ID)
 		x.mkSession(ctx, target.ID)
 		x.mkTrustedDevice(ctx, target.ID)
-		x.lockout.RecordFailedAttempt(ctx, target.ID)
+		x.failTfa(ctx, target.ID)
 
 		rec := x.post(ctx, admin, target.ID, pw)
 		if rec.Code != http.StatusOK {
@@ -237,7 +243,7 @@ func TestAdminResetTfa(t *testing.T) {
 		if n := x.count(ctx, `SELECT count(*) FROM audit_logs WHERE event='user_tfa_reset' AND user_id=$1 AND target_user_id=$2 AND success AND request_id LIKE 'req-%'`, admin.ID, target.ID); n != 1 {
 			t.Fatalf("want one success audit row, got %d", n)
 		}
-		if attempts, _ := x.lockout.RecordFailedAttempt(ctx, target.ID); attempts != 1 {
+		if attempts := x.failTfa(ctx, target.ID); attempts != 1 {
 			t.Fatalf("target failed-attempt counter not cleared, now %d", attempts)
 		}
 	})
@@ -246,7 +252,7 @@ func TestAdminResetTfa(t *testing.T) {
 		admin := x.mkUser(ctx, "admin", false)
 		target := x.mkUser(ctx, "user", true)
 		for range 3 {
-			x.lockout.RecordFailedAttempt(ctx, target.ID)
+			x.failTfa(ctx, target.ID)
 		}
 		if locked, _ := x.lockout.IsTFALocked(ctx, target.ID); !locked {
 			t.Fatal("setup: target should be locked")

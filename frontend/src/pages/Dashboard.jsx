@@ -59,7 +59,6 @@ import {
 	ActiveBenchmarkScans,
 	COMPLIANCE_WIDGET_CARD_IDS,
 	ComplianceProfilesPie,
-	ComplianceTrendLinePlaceholder,
 	FailuresBySeverityDoughnut,
 	HostComplianceStatusBar,
 	LastScanAgeBar,
@@ -1254,9 +1253,6 @@ const Dashboard = ({ onEditModeChange }) => {
 						</div>
 					</div>
 				);
-
-			case "complianceTrendLine":
-				return <ComplianceTrendLinePlaceholder />;
 
 			case "complianceActiveBenchmarkScans":
 				return <ActiveBenchmarkScans />;

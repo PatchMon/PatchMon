@@ -19,7 +19,6 @@ ChartJS.register(
 
 export { default as ActiveBenchmarkScans } from "./ActiveBenchmarkScans";
 export { default as ComplianceProfilesPie } from "./ComplianceProfilesPie";
-export { default as ComplianceTrendLinePlaceholder } from "./ComplianceTrendLinePlaceholder";
 export { default as FailuresBySeverityDoughnut } from "./FailuresBySeverityDoughnut";
 export { default as HostComplianceStatusBar } from "./HostComplianceStatusBar";
 export { default as LastScanAgeBar } from "./LastScanAgeBar";
@@ -31,6 +30,5 @@ export const COMPLIANCE_WIDGET_CARD_IDS = [
 	"complianceFailuresBySeverity",
 	"complianceProfilesInUse",
 	"complianceLastScanAge",
-	"complianceTrendLine",
 	"complianceActiveBenchmarkScans",
 ];
