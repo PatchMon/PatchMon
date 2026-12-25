@@ -19,6 +19,8 @@ const (
 	discordAPIBase = "https://discord.com/api"
 	discordCDNBase = "https://cdn.discordapp.com"
 	discordScopes  = "identify email"
+
+	maxResponseBytes = 1 << 20
 )
 
 // Config holds Discord OAuth2 client configuration.
@@ -113,7 +115,7 @@ func (c *Config) ExchangeCode(ctx context.Context, code, codeVerifier string) (a
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes))
 	if err != nil {
 		return "", fmt.Errorf("discord: read token response: %w", err)
 	}
@@ -143,7 +145,7 @@ func GetUser(ctx context.Context, accessToken string) (*DiscordUser, error) {
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes))
 	if err != nil {
 		return nil, fmt.Errorf("discord: read user response: %w", err)
 	}
