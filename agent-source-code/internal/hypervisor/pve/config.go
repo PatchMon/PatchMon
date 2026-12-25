@@ -14,7 +14,9 @@ var (
 	macPattern        = regexp.MustCompile(`^(?:[0-9a-f]{2}:){5}[0-9a-f]{2}$`)
 	uuidPattern       = regexp.MustCompile(`^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$`)
 	identifierPattern = regexp.MustCompile(`^[A-Za-z0-9:._{}-]{1,128}$`)
-	netKeyPattern     = regexp.MustCompile(`^net([0-9]{1,2})$`)
+	// The other settings can hold secrets, such as cipassword and args, so they are never kept.
+	wantedKeyPattern = regexp.MustCompile(`^(?:name|hostname|template|smbios1|meta|lock|ostype|net[0-9]{1,2}|(?:ide|sata|scsi|virtio)[0-9]{1,2}|efidisk[0-9]|tpmstate[0-9]|rootfs|mp[0-9]{1,3})$`)
+	netKeyPattern    = regexp.MustCompile(`^net([0-9]{1,2})$`)
 )
 
 const nilUUID = "00000000-0000-0000-0000-000000000000"
@@ -30,7 +32,7 @@ func parseConfig(data []byte) guestConfig {
 		if strings.HasPrefix(line, "[") {
 			break
 		}
-		if m := configLinePattern.FindStringSubmatch(line); m != nil {
+		if m := configLinePattern.FindStringSubmatch(line); m != nil && wantedKeyPattern.MatchString(m[1]) {
 			c[m[1]] = m[2]
 		}
 	}

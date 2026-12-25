@@ -207,3 +207,38 @@ func TestMACsAreCapped(t *testing.T) {
 		t.Errorf("a container's MAC is hwaddr only: %v", got)
 	}
 }
+
+func TestOnlyTheCurrentConfigurationCounts(t *testing.T) {
+	const old = "smbios1: uuid=11111111-1111-4111-8111-111111111111\nnet0: virtio=02:00:00:00:00:02\nnet1: virtio=02:00:00:00:00:03\nmeta: uid=aaaaaaaaaaaaaaaaaaaa\ntemplate: 1\n"
+	current := testdata(t, "131.conf")
+	want := parseConfig([]byte(current))
+	for _, section := range []string{"[PENDING]", "[before-upgrade]", "[special:cloudinit]"} {
+		if got := parseConfig([]byte(current + "\n" + section + "\n" + old)); !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: %v", section, got)
+		}
+		if got := parseConfig([]byte(section + "\n" + old)); len(got) != 0 {
+			t.Errorf("%s alone: %v", section, got)
+		}
+	}
+}
+
+func TestSecretsAreNeitherKeptNorReported(t *testing.T) {
+	const secret = "s3cr3t"
+	lines := "#notes " + secret + "\ncipassword: " + secret + "\nargs: -object secret,data=" + secret + "\nciuser: " + secret + "\nsshkeys: " + secret + "\n"
+	if c := parseConfig([]byte(lines)); len(c) != 0 {
+		t.Errorf("kept %v", c)
+	}
+	n := newNode(t)
+	n.write(t, "nodes/pve1/qemu-server/104.conf", lines+testdata(t, "104.conf"))
+	inv, err := hypervisor.Collect(context.Background(), n, true, hypervisor.SnapshotPolicy{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := json.Marshal(inv); strings.Contains(string(b), secret) {
+		t.Errorf("sent %s", b)
+	}
+	n.write(t, "nodes/pve1/qemu-server/104.conf", strings.Repeat(lines, maxConfigFile/len(lines)+1))
+	if _, err := n.List(context.Background(), false); err == nil || strings.Contains(err.Error(), secret) {
+		t.Errorf("%v", err)
+	}
+}

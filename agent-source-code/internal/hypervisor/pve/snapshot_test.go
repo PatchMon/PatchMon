@@ -443,6 +443,20 @@ func TestStatus(t *testing.T) {
 	wantCode(t, "someone else's", err, "not_our_snapshot")
 }
 
+func TestTheLiveConfigurationKeepsNoSecrets(t *testing.T) {
+	s := newSimulated(t, vm)
+	s.conf["cipassword"], s.conf["args"], s.conf["description"] = "s3cr3t", "s3cr3t", "s3cr3t"
+	g, err := s.guest(ctx(t), vm)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for k, v := range g.conf {
+		if v == "s3cr3t" {
+			t.Errorf("kept %s", k)
+		}
+	}
+}
+
 func TestReadProof(t *testing.T) {
 	for _, g := range []hypervisor.Identity{vm, ct} {
 		s := newSimulated(t, g)

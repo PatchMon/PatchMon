@@ -111,9 +111,12 @@ func (d *Driver) loadConfig(ctx context.Context, g *guest) error {
 			}
 			continue
 		}
+		if !wantedKeyPattern.MatchString(k) {
+			continue
+		}
 		var s scalar
 		if err := json.Unmarshal(v, &s); err != nil {
-			return fmt.Errorf("decoding setting %s: %w", logutil.Sanitize(k), err)
+			return fmt.Errorf("decoding setting %s: %w", k, err)
 		}
 		g.conf[k] = string(s)
 	}

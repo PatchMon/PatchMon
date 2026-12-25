@@ -21,8 +21,10 @@ func TestRunIsBoundedAndClean(t *testing.T) {
 		t.Errorf("arguments must not reach a shell: %q %v", out, err)
 	}
 	start := time.Now()
-	if out, err := run(context.Background(), 100, "/usr/bin/yes"); !errors.Is(err, errOutputTooLarge) || out != nil {
-		t.Errorf("endless output: %d bytes, %v", len(out), err)
+	bounded, stop := context.WithTimeout(context.Background(), 5*time.Second)
+	defer stop()
+	if out, err := run(bounded, 100, "/usr/bin/head", "-c", "3000000", "/dev/zero"); !errors.Is(err, errOutputTooLarge) || out != nil {
+		t.Errorf("too much output: %d bytes, %v", len(out), err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()
