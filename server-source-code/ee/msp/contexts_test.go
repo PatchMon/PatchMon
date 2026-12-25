@@ -1,0 +1,149 @@
+package msp_test
+
+import (
+	"context"
+	"errors"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/go-chi/chi/v5"
+
+	"github.com/PatchMon/PatchMon/server-source-code/ee/msp"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/clientscope"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
+	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
+)
+
+type licensedHook struct{ clientscope.Hook }
+
+func (licensedHook) Licensed(context.Context) bool { return true }
+
+// seedSameIDs gives every database the same client, user, group and host IDs; only the names differ.
+func seedSameIDs(t *testing.T, d *database.DB, mark string) {
+	t.Helper()
+	for _, sql := range []string{
+		`INSERT INTO users (id, username, email, role, is_active, updated_at) VALUES ('user', '` + mark + `-user', '` + mark + `@example.com', '` + models.RoleMSPClient + `', TRUE, now())`,
+		`INSERT INTO host_groups (id, name, updated_at) VALUES ('group', '` + mark + `-group', now())`,
+		`INSERT INTO hosts (id, friendly_name, os_type, os_version, api_id, api_key, updated_at) VALUES ('host', '` + mark + `-host', 'ubuntu', '24.04', 'api', 'key', now())`,
+		`INSERT INTO host_group_memberships (id, host_id, host_group_id) VALUES ('member', 'host', 'group')`,
+		`INSERT INTO msp_clients (id, name) VALUES ('client', '` + mark + `-client')`,
+		`INSERT INTO msp_client_groups (host_group_id, client_id) VALUES ('group', 'client')`,
+		`INSERT INTO msp_client_users (user_id, client_id, role) VALUES ('user', 'client', 'readonly')`,
+	} {
+		if _, err := d.Exec(t.Context(), sql); err != nil {
+			t.Fatalf("%v in %s", err, sql)
+		}
+	}
+}
+
+func TestDatabasesWithTheSameIDsNeverCross(t *testing.T) {
+	useOwnRole(t)
+	dbs := map[string]*database.DB{}
+	for _, mark := range []string{"firstmark", "secondmark"} {
+		d, _ := installAs(t, "")
+		admin(t, wantState(t, d, msp.EnsureRole, "needs_admin").SQL)
+		wantState(t, d, msp.EnsureRole, "ready")
+		seedSameIDs(t, d, mark)
+		dbs[mark] = d
+	}
+	hook := licensedHook{msp.NewScopeHook(nil)}
+	t.Cleanup(func() { msp.ResetPools(hook.Hook) })
+
+	m := chi.NewRouter()
+	m.Use(middleware.Recovery(slog.New(slog.NewTextHandler(io.Discard, nil))))
+	m.Group(func(g chi.Router) {
+		g.Use(func(next http.Handler) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				ctx := hostctx.WithDB(r.Context(), dbs[r.Header.Get("X-Mark")])
+				ctx = context.WithValue(ctx, middleware.UserIDKey, "user")
+				next.ServeHTTP(w, r.WithContext(context.WithValue(ctx, middleware.UserRoleKey, models.RoleMSPClient)))
+			})
+		})
+		g.Use(middleware.ClientScope(hook, &hostctx.DBResolver{}))
+		g.Get("/api/v1/hosts", func(w http.ResponseWriter, r *http.Request) {
+			var names string
+			err := hostctx.DBFromContext(r.Context()).RawQueryRow(r.Context(), `SELECT (SELECT string_agg(friendly_name, ',') FROM hosts) || ' ' || (SELECT name FROM msp_clients)
+				|| ' ' || (SELECT username FROM users) || ' ' || (SELECT name FROM host_groups)`).Scan(&names)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+			_, _ = io.WriteString(w, names)
+		})
+	})
+	check := func(mark string) {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/hosts", nil)
+		req.Header.Set("X-Mark", mark)
+		rec := httptest.NewRecorder()
+		m.ServeHTTP(rec, req)
+		want := strings.ReplaceAll("%-host %-client %-user %-group", "%", mark)
+		if rec.Code != http.StatusOK || rec.Body.String() != want {
+			t.Errorf("%s: %d %q, want %q", mark, rec.Code, rec.Body.String(), want)
+		}
+	}
+	for range 5 {
+		check("firstmark")
+		check("secondmark")
+	}
+	var wg sync.WaitGroup
+	for i := range 40 {
+		wg.Go(func() {
+			for range 10 {
+				check([]string{"firstmark", "secondmark"}[i%2])
+			}
+		})
+	}
+	wg.Wait()
+	if n := msp.PoolCount(hook.Hook); n != 2 {
+		t.Errorf("%d client pools for two databases", n)
+	}
+
+	ctx := clientscope.With(t.Context(), clientscope.Scope{ClientID: "client", Role: "readonly", UserID: "user"})
+	first := dbs["firstmark"]
+	again := connString(t, first)
+	old, err := hook.ClientDB(ctx, first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first.Close()
+	if n := msp.PoolCount(hook.Hook); n != 1 {
+		t.Errorf("%d client pools after one database was closed", n)
+	}
+	if old.Health(ctx) == nil {
+		t.Error("the client pool outlived its database")
+	}
+	if _, err := hook.ClientDB(ctx, first); !errors.Is(err, database.ErrClosed) {
+		t.Errorf("client pool on a closed database: %v", err)
+	}
+	check("secondmark")
+	replaced, err := database.NewFromURL(t.Context(), again, 4, 0, &config.Config{DBConnectTimeout: 5})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(replaced.Close)
+	dbs["firstmark"] = replaced
+	check("firstmark")
+	check("secondmark")
+}
+
+func TestAContextFromARegistryIsRefusedForNow(t *testing.T) {
+	r := newRig(t, rigOptions{modules: allModules})
+	seedAll(r)
+	ctx := hostctx.WithEntry(r.alpha.scoped(t.Context()), &hostctx.Entry{Host: "a.example.com"})
+	if _, err := r.hook.ClientDB(ctx, r.d); err == nil {
+		t.Error("a client pool opened for a context from a registry")
+	}
+	for name, f := range map[string]func(context.Context, *database.DB) (msp.LoginState, error){"loginState": msp.GetLoginState, "ensureRole": msp.EnsureRole} {
+		if st, err := f(ctx, r.d); err != nil || st.State != "unsupported" {
+			t.Errorf("%s in a context: %+v %v", name, st, err)
+		}
+	}
+}

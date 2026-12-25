@@ -2,9 +2,11 @@ package database
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
@@ -24,7 +26,14 @@ type DB struct {
 	pool    *pgxpool.Pool
 	Queries *db.Queries
 	cfg     *config.Config
+
+	mu      sync.Mutex
+	closed  bool
+	derived []func()
 }
+
+// ErrClosed is returned by Derive on a database that has been closed.
+var ErrClosed = errors.New("database is closed")
 
 // NewDB creates a pgx pool and sqlc Queries with retry logic.
 func NewDB(ctx context.Context, cfg *config.Config) (*DB, error) {
@@ -92,6 +101,28 @@ func NewFromURL(ctx context.Context, databaseURL string, maxConns, minConns int,
 	}, nil
 }
 
+// Derive opens a second pool on the same database with its own limits and connection hooks. It does not connect.
+// Closing d closes the new pool too, after calling onClose.
+func (d *DB) Derive(ctx context.Context, configure func(*pgxpool.Config), onClose func()) (*DB, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.closed {
+		return nil, ErrClosed
+	}
+	poolCfg := d.pool.Config()
+	configure(poolCfg)
+	pool, err := pgxpool.NewWithConfig(ctx, poolCfg)
+	if err != nil {
+		return nil, fmt.Errorf("create pgx pool: %w", err)
+	}
+	child := &DB{pool: pool, Queries: db.New(pool), cfg: d.cfg}
+	d.derived = append(d.derived, func() {
+		onClose()
+		child.Close()
+	})
+	return child, nil
+}
+
 // waitForDB retries connection until DB is available.
 func (d *DB) waitForDB(ctx context.Context) error {
 	maxAttempts := d.cfg.DBConnMaxAttempts
@@ -132,8 +163,15 @@ func (d *DB) Health(ctx context.Context) error {
 	return d.pool.Ping(ctx)
 }
 
-// Close closes the pool.
+// Close closes the pool and every pool derived from it.
 func (d *DB) Close() {
+	d.mu.Lock()
+	derived := d.derived
+	d.closed, d.derived = true, nil
+	d.mu.Unlock()
+	for _, closeDerived := range derived {
+		closeDerived()
+	}
 	d.pool.Close()
 }
 
