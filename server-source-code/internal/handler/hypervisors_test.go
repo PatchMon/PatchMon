@@ -344,6 +344,7 @@ func TestHypervisorInventoryLimitsAndOwnership(t *testing.T) {
 		"not valid": {[]byte(`{"platform":"X"}`), http.StatusBadRequest},
 		"too large": {append([]byte(`{"platform":"`), bytes.Repeat([]byte("a"), hypervisor.MaxInventoryBytes)...), http.StatusRequestEntityTooLarge},
 	} {
+		l.now = l.now.Add(hypervisor.MinInventoryGap)
 		if code, out := l.call(http.MethodPost, "/hosts/guests", tc.body, &a); code != tc.status || out["code"] != "invalid_inventory" {
 			t.Errorf("%s: %d %v", name, code, out)
 		}
@@ -869,6 +870,69 @@ func (l *hvLab) inventoryAs(node hvHost) {
 	}
 }
 
+func TestHypervisorOneHostCannotHoldEveryPlace(t *testing.T) {
+	l := newHVLab(t, pgtest.OpenEmpty(t))
+	slow, node := l.host("slow"), l.host("pve1")
+	send := func(h hvHost, body io.Reader) int {
+		req := httptest.NewRequest(http.MethodPost, "/hosts/guests", body)
+		req.Header.Set("X-API-ID", h.apiID)
+		req.Header.Set("X-API-KEY", h.key)
+		rec := httptest.NewRecorder()
+		l.router.ServeHTTP(rec, req.WithContext(hostctx.WithDB(context.Background(), l.d)))
+		return rec.Code
+	}
+	body, writer := io.Pipe()
+	ended := make(chan int, 1)
+	go func() { ended <- send(slow, body) }()
+	if _, err := writer.Write([]byte("{")); err != nil {
+		t.Fatal(err)
+	}
+	for range 10 {
+		if code := send(slow, strings.NewReader("{}")); code != http.StatusTooManyRequests {
+			t.Errorf("a second list while the first is still coming in: %d", code)
+		}
+	}
+	if code := send(node, bytes.NewReader(hvFixture(t, "inventory.json"))); code != http.StatusOK {
+		t.Errorf("another host meanwhile: %d", code)
+	}
+	_ = writer.Close()
+	if code := <-ended; code != http.StatusBadRequest {
+		t.Errorf("the slow list: %d", code)
+	}
+	if code := send(slow, strings.NewReader("{}")); code != http.StatusTooManyRequests {
+		t.Errorf("right after a refused list: %d", code)
+	}
+	l.now = l.now.Add(hypervisor.MinInventoryGap)
+	if code := send(slow, strings.NewReader("{}")); code != http.StatusBadRequest {
+		t.Errorf("after the pause: %d", code)
+	}
+}
+
+func TestHypervisorFirstReportIsAudited(t *testing.T) {
+	l := newHVLab(t, pgtest.OpenEmpty(t))
+	node := l.host("pve1")
+	want := func(when string, n int) {
+		t.Helper()
+		if got := l.audits(store.AuditHypervisorReported, node.id); got != n {
+			t.Errorf("%s: %d entries, want %d", when, got, n)
+		}
+	}
+	l.inventory(node, nil)
+	l.inventory(node, only("104"))
+	want("after two lists", 1)
+	var meta string
+	if err := l.d.RawQueryRow(context.Background(), `SELECT concat_ws(' ', details::jsonb->>'host_name', details::jsonb->>'node_name', details::jsonb->>'platform_name', details::jsonb->>'cluster_name', details::jsonb->>'automatic') FROM audit_logs WHERE event = $1`,
+		store.AuditHypervisorReported).Scan(&meta); err != nil || meta != "pve1 pve1 Proxmox VE office true" {
+		t.Errorf("entry = %q (%v)", meta, err)
+	}
+	l.now = l.now.Add(hypervisor.MinInventoryGap)
+	if code, _ := l.call(http.MethodPost, "/hosts/guests", hvFixture(t, "inventory_not_a_hypervisor.json"), &node); code != http.StatusOK {
+		t.Fatalf("no longer a hypervisor: %d", code)
+	}
+	l.inventory(node, nil)
+	want("after it was none for a while", 2)
+}
+
 func TestHypervisorGoneGuestsDoNotPileUp(t *testing.T) {
 	l := newHVLab(t, pgtest.OpenEmpty(t))
 	node, h := l.host("pve1"), l.host("db-01")
@@ -903,7 +967,7 @@ func TestHypervisorRivalAfterLinking(t *testing.T) {
 	for by, trust := range map[string]string{"": "linked", "person": "linked", "proof": "verified"} {
 		t.Run("verified by "+by, func(t *testing.T) {
 			l := newHVLab(t, pgtest.OpenEmpty(t))
-			fake, node, h := l.host("fake"), l.host("pve1"), l.host("db-01")
+			fake, node, h := l.host("pve2"), l.host("pve1"), l.host("db-01")
 			l.report(h, hvUUID, hvMACVM)
 			l.inventory(node, only("104"))
 			if by != "" {
@@ -929,6 +993,7 @@ func TestHypervisorRivalAfterLinking(t *testing.T) {
 				l.inventory(fake, claim)
 				holds("while another node claims the guest", "ambiguous")
 			}
+			matchesFixture(t, map[string]string{"linked": "link_claimed.json", "verified": "link_claimed_verified.json"}[trust], l.link(h))
 			var claims int
 			if err := l.d.RawQueryRow(context.Background(), `SELECT count(*) FROM audit_logs WHERE event = $1 AND details::jsonb->>'claimed_by_node_host_id' = $2 AND details::jsonb->>'node_host_id' = $3`,
 				store.AuditHypervisorLinkProblem, fake.id, node.id).Scan(&claims); err != nil || claims != 1 {
@@ -937,6 +1002,9 @@ func TestHypervisorRivalAfterLinking(t *testing.T) {
 			if by == "proof" {
 				l.want(http.StatusOK, http.MethodPost, "/hosts/"+h.id+"/hypervisor-link/detect", "")
 				holds("after detecting again", "ambiguous")
+				guest := l.link(h)["guest"].(map[string]any)["id"].(string)
+				l.want(http.StatusOK, http.MethodPut, "/hosts/"+h.id+"/hypervisor-link", `{"guest_id":"`+guest+`"}`)
+				holds("after a person kept it", "ambiguous")
 			}
 			l.inventory(fake, only())
 			holds("after the claim went away", "<nil>")
@@ -971,6 +1039,7 @@ func TestHypervisorNodeEnds(t *testing.T) {
 	l.report(h, hvUUID, hvMACVM)
 	l.inventory(node, nil)
 	for range 2 {
+		l.now = l.now.Add(hypervisor.MinInventoryGap)
 		if code, out := l.call(http.MethodPost, "/hosts/guests", []byte(`{"hypervisor": false}`), &node); code != http.StatusOK || out["ok"] != true {
 			t.Fatalf("no longer a hypervisor: %d %v", code, out)
 		}

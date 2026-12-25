@@ -309,9 +309,16 @@ func TestRemovalIsOffUnlessEnabledAndRunsOnce(t *testing.T) {
 		t.Fatalf("hosts after a sweep with removal off: %d", n)
 	}
 
+	enrol(t, d, "expired too", now.Add(-9*24*time.Hour), now.Add(-31*24*time.Hour))
+	exec(t, d, `UPDATE hosts SET read_only_at = CURRENT_TIMESTAMP - interval '31 days' WHERE friendly_name = 'expired too'`)
+	var asked []string
+	svc.SetHostsRemovedHook(func(_ context.Context, host string) { asked = append(asked, host) })
 	svc.cfg.ReadOnlyRemoval, svc.cfg.ReadOnlyRemovalDays = true, 30
-	svc.Sweep(ctx, "")
-	svc.Sweep(ctx, "")
+	svc.Sweep(ctx, "a.example.com")
+	svc.Sweep(ctx, "a.example.com")
+	if len(asked) != 1 || asked[0] != "a.example.com" {
+		t.Errorf("matching asked for in %q, want one request for two removals in two sweeps", asked)
+	}
 	if n := countHosts(t, d); n != 2 {
 		t.Fatalf("hosts after two sweeps with removal on: %d", n)
 	}
@@ -320,8 +327,8 @@ func TestRemovalIsOffUnlessEnabledAndRunsOnce(t *testing.T) {
 	}
 	var audits int
 	scanOne(t, d, &audits, `SELECT count(*) FROM audit_logs WHERE event = 'license.read_only_host_removed'`)
-	if audits != 1 {
-		t.Fatalf("audit rows for one removal: %d", audits)
+	if audits != 2 {
+		t.Fatalf("audit rows for two removals: %d", audits)
 	}
 }
 

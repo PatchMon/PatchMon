@@ -94,6 +94,11 @@ func (l *Link) Proven() bool {
 	return l.Trust == TrustVerified && l.VerifiedBy != nil && *l.VerifiedBy == VerifiedByProof
 }
 
+// OnlyClaimed reports whether a proven link is flagged for nothing but another guest that matches the host too.
+func (l *Link) OnlyClaimed() bool {
+	return l.Proven() && l.Problem != nil && *l.Problem == ProblemAmbiguous
+}
+
 // DropTrust makes a link display-only.
 func (l *Link) DropTrust() {
 	l.Trust, l.VerifiedBy, l.VerifiedByUserID, l.VerifiedAt = TrustLinked, nil, nil, nil

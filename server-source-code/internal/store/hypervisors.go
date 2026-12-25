@@ -29,6 +29,7 @@ const (
 	AuditHypervisorLinkSet     = "hypervisor_link_set"
 	AuditHypervisorLinkRemoved = "hypervisor_link_removed"
 	AuditHypervisorLinkProblem = "hypervisor_link_problem"
+	AuditHypervisorReported    = "hypervisor_reported"
 )
 
 const maxLinkCandidates = 10
@@ -240,6 +241,11 @@ func saveInventory(ctx context.Context, q *db.Queries, nodeHostID string, inv *h
 	}); err != nil {
 		return false, err
 	}
+	if before == nil {
+		if err := auditNewHypervisor(ctx, q, nodeHostID, inv); err != nil {
+			return false, err
+		}
+	}
 	if !inv.InventoryAllowed {
 		return changed || len(known) > 0, q.DeleteHypervisorGuests(ctx, nodeHostID)
 	}
@@ -256,6 +262,21 @@ func saveInventory(ctx context.Context, q *db.Queries, nodeHostID string, inv *h
 	}
 	expired, err := q.DeleteHypervisorGuestsNotNeeded(ctx, db.DeleteHypervisorGuestsNotNeededParams{NodeHostID: nodeHostID, Before: timestamptz(now.Add(-hypervisor.KeepGoneFor))})
 	return changed || expired > 0, err
+}
+
+func auditNewHypervisor(ctx context.Context, q *db.Queries, nodeHostID string, inv *hypervisor.Inventory) error {
+	names, err := q.ListHostNames(ctx, []string{nodeHostID})
+	if err != nil {
+		return err
+	}
+	meta := map[string]any{"host_id": nodeHostID, "node_name": inv.NodeName, "platform_name": inv.PlatformName, "guests": len(inv.Guests), "automatic": true}
+	if len(names) > 0 {
+		meta["host_name"] = names[0].FriendlyName
+	}
+	if inv.ClusterName != nil {
+		meta["cluster_name"] = *inv.ClusterName
+	}
+	return insertAuditLog(ctx, q, AuditEntry{Event: AuditHypervisorReported, Success: true, Metadata: meta})
 }
 
 // ForgetNode removes a host's hypervisor data when its agent says that the host no longer is one.
@@ -665,7 +686,7 @@ func (s *HypervisorsStore) SetLink(ctx context.Context, hostID, guestID string, 
 		}
 		method := hypervisor.MethodManual
 		after := hypervisor.Link{HostID: hostID, Trust: hypervisor.TrustLinked}
-		if before != nil && before.GuestID != nil && *before.GuestID == guestID && before.Problem == nil {
+		if before != nil && before.GuestID != nil && *before.GuestID == guestID && (before.Problem == nil || before.OnlyClaimed()) {
 			after = *before
 		} else {
 			after.Pin(matchGuest(g))
@@ -733,8 +754,7 @@ func (s *HypervisorsStore) DetectLink(ctx context.Context, hostID string, audit 
 		if err != nil || l == nil {
 			return err == nil, err
 		}
-		claimed := l.Problem != nil && *l.Problem == hypervisor.ProblemAmbiguous && l.Proven()
-		if l.Unlinked || (l.Problem != nil && !claimed) {
+		if l.Unlinked || (l.Problem != nil && !l.OnlyClaimed()) {
 			return true, q.DeleteHypervisorLink(ctx, hostID)
 		}
 		return true, nil

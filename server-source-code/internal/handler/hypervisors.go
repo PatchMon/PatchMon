@@ -68,7 +68,7 @@ func (h *HypervisorsHandler) ReceiveInventory(w http.ResponseWriter, r *http.Req
 	refuse := func(status int, message string) {
 		JSON(w, status, map[string]string{"error": message, "code": hypervisor.CodeInvalidInventory})
 	}
-	leave, err := h.links.AdmitInventory(r.Context())
+	leave, err := h.links.AdmitInventory(r.Context(), host.ID, h.now().UTC())
 	if err != nil {
 		h.inventoryFailed(w, host.ID, err)
 		return

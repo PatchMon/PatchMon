@@ -28,6 +28,8 @@ import guestPicker from "../fixtures/hypervisor/server/guest_picker.json";
 import filterOptions from "../fixtures/hypervisor/server/hosts_filter_hypervisors.json";
 import linkAmbiguous from "../fixtures/hypervisor/server/link_ambiguous.json";
 import linkChanged from "../fixtures/hypervisor/server/link_changed.json";
+import linkClaimed from "../fixtures/hypervisor/server/link_claimed.json";
+import linkClaimedVerified from "../fixtures/hypervisor/server/link_claimed_verified.json";
 import linkGone from "../fixtures/hypervisor/server/link_gone.json";
 import linkLinked from "../fixtures/hypervisor/server/link_linked_step_1.json";
 import {
@@ -128,20 +130,14 @@ describe("server answers with names", () => {
 	});
 });
 
-const RIVAL = { ...linkAmbiguous.candidates[1], host: null };
-const claimedBy = (rivals, changes = {}) => ({
-	...linkLinked,
-	problem: "ambiguous",
-	candidates: [
-		{ ...linkAmbiguous.candidates[0], host: { id: "h1", name: "db-01" } },
-		...rivals,
-	],
-	...changes,
+const claimedBy = (rivals) => ({
+	...linkClaimed,
+	candidates: [linkClaimed.candidates[0], ...rivals],
 });
 
 describe("a linked host that another guest matches too", () => {
 	it("asks a person to choose, and lets them keep the guest", async () => {
-		link = claimedBy([RIVAL]);
+		link = linkClaimed;
 		showCard();
 		expect(
 			await screen.findByText(
@@ -164,7 +160,7 @@ describe("a linked host that another guest matches too", () => {
 		);
 		await waitFor(() =>
 			expect(api.put).toHaveBeenCalledWith("/hosts/h1/hypervisor-link", {
-				guest_id: linkLinked.guest.id,
+				guest_id: linkClaimed.guest.id,
 			}),
 		);
 	});
@@ -183,7 +179,7 @@ describe("a linked host that another guest matches too", () => {
 	});
 
 	it("shows a proven link as working", async () => {
-		link = claimedBy([RIVAL], { trust: "verified", verified_by: "proof" });
+		link = linkClaimedVerified;
 		showCard();
 		expect(
 			await screen.findByText(
@@ -256,7 +252,7 @@ describe.each(["null", "missing"])("names hidden, sent as %s", (how) => {
 	});
 
 	it("lets a person choose between guests without names", async () => {
-		link = hidden(claimedBy([RIVAL]));
+		link = hidden(linkClaimed);
 		showCard();
 		expect(
 			await screen.findByText(

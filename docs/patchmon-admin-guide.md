@@ -1169,6 +1169,24 @@ From PatchMon 2.1.4 every agent knows the ID of its host record (`host_id` in it
   - **Dismiss** the warning (requires `can_manage_hosts`). It comes back if the machines keep alternating.
   - **Regenerate credentials** (see [API Credentials](#api-credentials)) and apply them to the original machine. Any copy still using the old credentials is locked out, and the warning is cleared.
 
+#### Hypervisor {#linked-hypervisor}
+
+When the PatchMon agent runs on your Proxmox VE nodes, PatchMon matches their virtual machines and containers to your hosts, by hardware UUID or MAC address. The **Hypervisor** card then shows which node and guest this host runs on. A host without a link has no card while no node sends its guest list, or when the host is itself a hypervisor.
+
+With `can_manage_hosts` you can correct the link:
+
+- **Choose** or **Change** picks a guest by hand.
+- **Unlink** removes the link. The host stays unlinked until you choose a guest or detect again.
+- **Detect again** looks for a match.
+
+If a second guest matches the host too, the link stays and the card names the other guest, so that you can choose the right one. A copied virtual machine is a common cause. When nothing matches, the host is simply not linked, which is normal for a physical machine.
+
+A node's own host page has a **Guests** tab. It lists every guest on the node with its state and the PatchMon host it is linked to.
+
+> **Who sees guest names:** everyone with `can_view_hosts` sees the names of all guests on a node, including guests without a PatchMon agent. The list is on by default. To stop a node sending it, set `allow_guest_inventory: false` in `/etc/patchmon/policy.yaml` on that node. See "Guest list of a Proxmox VE node" in the Operator Guide for what is sent.
+
+On the Hosts page, turn on the **Hypervisor** and **VMID** columns under **Columns**, and filter by hypervisor or guest type.
+
 ### Network
 
 Visible when the agent has reported network data. Two sections:
@@ -1529,7 +1547,7 @@ Cells that start with `=`, `+`, `-` or `@` are prefixed with an apostrophe so th
 
 #### Default columns
 
-By default the Hosts table shows, in this order: Name, WebSocket, Reporting, Updates, Security, Reboot, Group, OS, Last update, Agent, Integrations and Actions, so the status and update columns fit on a laptop screen. Hostname, IP address, OS version, Config version, Auto-update, Uptime, SSG version and Notes are hidden; turn any of them on with **Columns**. If you have already arranged the columns yourself, your layout is kept. **Reset to Default** in **Columns** switches to this layout.
+By default the Hosts table shows, in this order: Name, WebSocket, Reporting, Updates, Security, Reboot, Group, OS, Last update, Agent, Integrations and Actions, so the status and update columns fit on a laptop screen. Hostname, IP address, OS version, Config version, Auto-update, Uptime, SSG version, Notes, Hypervisor and VMID are hidden; turn any of them on with **Columns**. If you have already arranged the columns yourself, your layout is kept. **Reset to Default** in **Columns** switches to this layout.
 
 #### Scrolling the table
 

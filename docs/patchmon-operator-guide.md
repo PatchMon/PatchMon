@@ -4677,6 +4677,7 @@ allow_package_cleanup: true # let policy runs remove unused packages and clean t
 allow_package_purge: false  # let that removal also delete configuration files
 allow_hooks: false          # reserved for an upcoming feature
 hooks_remote_managed: false # reserved for an upcoming feature
+allow_guest_inventory: true # Proxmox VE nodes: send PatchMon the list of guests
 revocation_url: ""              # optional HTTPS URL for signing key revocations
 ```
 
@@ -4696,6 +4697,7 @@ revocation_url: ""              # optional HTTPS URL for signing key revocations
 | `allow_package_purge` | `false` | Lets the `purge` run option also delete the configuration files of the packages `autoremove` removes (apt, and pacman's `-Rns`). Because it deletes configuration, it is off unless written as `true` in this file, in every mode, and it also needs `allow_package_cleanup`. Without it, `autoremove` still runs and keeps the files |
 | `allow_hooks` | `false` | Reserved for upcoming patch-run hook scripts. Nothing uses it yet |
 | `hooks_remote_managed` | `false` | Reserved: when hook scripts arrive, `true` will be the only way to let PatchMon change `allow_hooks` from the web interface. Nothing uses it yet |
+| `allow_guest_inventory` | `true` | Proxmox VE nodes only. Lets the agent send PatchMon the list of virtual machines and containers on the node. It is `true` in `full` mode even when the key is not in the file, which includes every node whose agent was installed before this key existed. In `security-only` and `report-only` mode it must be written as `true`. See [Guest list of a Proxmox VE node](#agent-privilege-separation) |
 | `revocation_url` | empty | An `https://` URL the helper checks, at most once every 6 hours, for a signed list of key revocations and endorsements (see [Signing key revocation](#agent-privilege-separation)). Empty turns this off; there is no default URL |
 
 If the file is missing, these defaults apply, and a file written by an older installer that lacks the newer keys gets their defaults. On macOS, installing the agent's service (by `PatchMonAgent.pkg`, the install script, or `sudo patchmon-agent service install`) on a Mac with no `policy.yaml` writes one containing only `macos_mas_drop_root: true` and `macos_appstore_install: true` (root:wheel, `0644`), so a new Mac install has both on and every other key at the default above; an existing file is never changed. The agent reports the effective values to PatchMon on every check-in, so the host page shows what the host allows. PatchMon cannot change any of these keys; you change them by editing the file on the host. These keys, except `allow_docker_socket`, also apply to hosts whose agent runs as root (FreeBSD, macOS, `run_as_root`), where the agent checks the same file itself. On Windows the file is `%ProgramData%\PatchMon\policy.yaml`, and PatchMon reboots the host with `shutdown /r /t <delay>`. Cancelling a pending reboot from PatchMon on Windows runs `shutdown /a`, which cancels any shutdown pending on the host, including one started outside PatchMon.
@@ -4709,6 +4711,20 @@ On a host where the agent runs as root (FreeBSD, macOS, and Linux with `run_as_r
 To enable Docker on a host that is already installed, set `allow_docker_socket: true` in `/etc/patchmon/policy.yaml` as root. Within a minute the agent sees the change, the helper adds `patchmon` to the `docker` group, and the agent restarts itself to pick up the group. Then turn the Docker integration on for the host in PatchMon.
 
 A file that is not owned by root, can be written by anyone else, is a symlink, or does not parse is treated as `report-only`, and `harden` will not convert the host until it is fixed.
+
+**Guest list of a Proxmox VE node**
+
+With server and agent 2.2.0 or later, the agent on a Proxmox VE node sends PatchMon the list of guests on that node, when it connects and every 15 minutes. PatchMon uses it to show which hypervisor a host runs on. For each guest it sends the ID, name, type, state, hardware UUID, MAC addresses and the ID Proxmox gives the guest internally. It does not send disks, notes, tags, IP addresses or other settings, and it leaves templates out.
+
+**The list is on by default, and everyone who can view hosts in PatchMon sees the names of all guests on the node**, including guests that have no PatchMon agent. To turn it off, set this as root in `/etc/patchmon/policy.yaml` on the node:
+
+```yaml
+allow_guest_inventory: false
+```
+
+PatchMon deletes the stored list at the agent's next report, within 15 minutes. The node still sends its name, its Proxmox version, whether it is in a cluster, the cluster's name and a fingerprint of the cluster's CA certificate.
+
+If the cluster has no quorum, or any part of the list cannot be read, the agent sends nothing and PatchMon keeps the last list. The agent's log then has a warning that starts with `guest inventory: not sent`.
 
 **Keeping the agent running as root**
 
