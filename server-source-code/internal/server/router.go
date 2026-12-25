@@ -110,7 +110,7 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 		log.Error("encryption unavailable: secret settings cannot be saved", "error", encErr)
 	}
 	signInPolicy := handler.SignInPolicy(cfg, enc)
-	usersStore.WithSignInPolicy(signInPolicy)
+	usersStore.WithSignInPolicy(signInPolicy).WithFirstUserRule(handler.FirstUserRule(cfg, ctxRegistry != nil || cfg.RegistryDatabaseURL != ""))
 	settingsStore.WithSignInPolicy(signInPolicy)
 	if lic == nil {
 		kr, _ := license.CompiledKeyring()
