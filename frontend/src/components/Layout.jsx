@@ -46,6 +46,7 @@ import { useSettings } from "../contexts/SettingsContext";
 import SidebarContext from "../contexts/SidebarContext";
 import { useTheme } from "../contexts/ThemeContext";
 import { useUpdateNotification } from "../contexts/UpdateNotificationContext";
+import { useCanOpenFleet } from "../ee/msp/fleet/fleetAccess";
 import { useCurrentItemInView } from "../hooks/useCurrentItemInView";
 import { useLeaveUnsent } from "../hooks/useLeaveUnsent";
 import { useGlobalRefresh } from "../hooks/usePageRefresh";
@@ -259,6 +260,7 @@ const Layout = ({ children }) => {
 		hasPermission,
 	} = useAuth();
 	const licenceNav = useLicenceNav();
+	const canOpenFleet = useCanOpenFleet();
 	const { settings: publicSettings, isLoading: publicSettingsLoading } =
 		useSettings();
 	const canViewHostsAllowed = canViewHosts();
@@ -407,6 +409,9 @@ const Layout = ({ children }) => {
 
 		if (canViewDashboard() || canViewHosts() || canViewReports()) {
 			nav.push({ name: "Dashboard", href: "/", icon: LayoutDashboard });
+		}
+		if (canOpenFleet) {
+			nav.push({ name: "Fleet", href: "/fleet", icon: Network });
 		}
 
 		// Assets section
@@ -1225,7 +1230,9 @@ const Layout = ({ children }) => {
 									<span className="truncate">{item.name}</span>
 								)}
 							</Link>
-							{canSearch && renderSidebarSearch(sidebarCollapsed)}
+							{canSearch &&
+								item.href === "/" &&
+								renderSidebarSearch(sidebarCollapsed)}
 						</li>
 					);
 				} else if (item.section) {
@@ -1471,7 +1478,7 @@ const Layout = ({ children }) => {
 								<item.icon className="mr-3 h-5 w-5" />
 								{item.name}
 							</Link>
-							{canSearch && renderMobileSearch(false)}
+							{canSearch && item.href === "/" && renderMobileSearch(false)}
 						</div>
 					);
 				} else if (item.section) {

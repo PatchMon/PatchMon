@@ -46,6 +46,7 @@ import { useConfirm } from "../../contexts/ConfirmContext";
 import { PortalLinks } from "../../contexts/PortalLinksContext";
 import { useSettings } from "../../contexts/SettingsContext";
 import { useToast } from "../../contexts/ToastContext";
+import FleetMembershipCard from "../../ee/msp/fleet/FleetMembershipCard";
 import { useLicenceAccount } from "../../hooks/useLicenceAccount";
 import { usePurchaseWait } from "../../hooks/usePurchaseWait";
 import { licenseEntitlementsQuery } from "../../queries/pageQueries";
@@ -1597,6 +1598,8 @@ const SettingsLicence = () => {
 					</PortalButton>
 				</SecurityCard>
 			)}
+
+			<FleetMembershipCard />
 
 			<PlanComparison
 				current={plan}

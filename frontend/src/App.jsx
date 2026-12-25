@@ -20,6 +20,7 @@ import { SettingsProvider, useSettings } from "./contexts/SettingsContext";
 import { ThemeProvider } from "./contexts/ThemeContext";
 import { ToastProvider } from "./contexts/ToastContext";
 import { UpdateNotificationProvider } from "./contexts/UpdateNotificationContext";
+import { FLEET_PERMISSIONS } from "./ee/msp/fleet/fleetAccess";
 import { useSessionHeartbeat } from "./hooks/useSessionHeartbeat";
 import Automation from "./pages/Automation";
 import Compliance from "./pages/Compliance";
@@ -77,6 +78,7 @@ const Policies = lazy(pageLoaders.Policies);
 const PolicyEditor = lazy(pageLoaders.PolicyEditor);
 const Calendar = lazy(pageLoaders.Calendar);
 const SettingsCalendar = lazy(pageLoaders.SettingsCalendar);
+const Fleet = lazy(pageLoaders.Fleet);
 
 const LicenceRoute = ({ children }) => {
 	const { settings } = useSettings();
@@ -180,6 +182,14 @@ export function AppRoutes() {
 						element={
 							<ProtectedRoute requireAnyPermissions={DASHBOARD_PERMISSIONS}>
 								<DashboardTabs />
+							</ProtectedRoute>
+						}
+					/>
+					<Route
+						path="/fleet"
+						element={
+							<ProtectedRoute requireAnyPermissions={FLEET_PERMISSIONS}>
+								<Fleet />
 							</ProtectedRoute>
 						}
 					/>

@@ -3,6 +3,7 @@ import {
 	filtersFromSaved,
 	viewRange,
 } from "../components/calendar/calendarModel";
+import { fleetClientsQuery } from "../ee/msp/fleet/fleetApi";
 import {
 	accountLinkStatusQuery,
 	alertStatsQuery,
@@ -65,6 +66,7 @@ export const pageLoaders = {
 	PolicyEditor: () => import("../pages/policies/PolicyEditor"),
 	Calendar: () => import("../pages/Calendar"),
 	SettingsCalendar: () => import("../pages/settings/SettingsCalendar"),
+	Fleet: () => import("../ee/msp/fleet/Fleet"),
 };
 
 const savedCalendarFilters = (qc) =>
@@ -128,6 +130,8 @@ const pagePrefetchers = {
 		qc.prefetchQuery(hostFilterOptionsQuery),
 	],
 	"/vulnerabilities": vulnPrefetch,
+	"/fleet": (qc) =>
+		hasCachedModule(qc, "msp") ? [qc.prefetchQuery(fleetClientsQuery)] : [],
 	"/policies": (qc) => [
 		qc.prefetchQuery(policiesListQuery),
 		qc.prefetchQuery(policyUpgradeNotesQuery),
