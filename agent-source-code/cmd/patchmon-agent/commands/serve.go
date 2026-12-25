@@ -123,6 +123,10 @@ func appendAgentKnownHost(path, hostname string, key ssh.PublicKey) error {
 	return err
 }
 
+// syncedIntegrations are the integrations the server may switch. Every other key under integrations,
+// ssh-proxy-enabled above all, is set on the host only.
+var syncedIntegrations = map[string]bool{"docker": true, "compliance": true}
+
 // syncIntegrationStatus reconciles config.yml with the integration state the
 // server reports at startup.
 //
@@ -139,6 +143,10 @@ func syncIntegrationStatus(integrationResp *models.IntegrationStatusResponse) {
 	}
 
 	for integrationName, serverEnabled := range integrationResp.Integrations {
+		if !syncedIntegrations[integrationName] {
+			logger.WithField("integration", logutil.Sanitize(integrationName)).Warn("Ignored an integration the server may not change")
+			continue
+		}
 		// The boolean cannot express on-demand, so compliance is left to the
 		// mode whenever the server sends one. A mode that failed to parse is
 		// skipped here too: falling back to the boolean would write the
