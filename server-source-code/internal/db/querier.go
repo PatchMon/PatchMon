@@ -683,6 +683,7 @@ type Querier interface {
 	HasRolloutEvent(ctx context.Context, arg HasRolloutEventParams) (bool, error)
 	HasRolloutHostEvent(ctx context.Context, arg HasRolloutHostEventParams) (bool, error)
 	HashSessionRefreshToken(ctx context.Context, arg HashSessionRefreshTokenParams) error
+	HashStoredRefreshTokens(ctx context.Context) error
 	// An accepted CVE inventory older than the moment scanning was turned on means the agent has not scanned since.
 	HostAwaitsVulnScan(ctx context.Context, apiID string) (HostAwaitsVulnScanRow, error)
 	HostExists(ctx context.Context, id string) (bool, error)

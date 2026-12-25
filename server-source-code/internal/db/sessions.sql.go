@@ -375,6 +375,16 @@ func (q *Queries) HashSessionRefreshToken(ctx context.Context, arg HashSessionRe
 	return err
 }
 
+const hashStoredRefreshTokens = `-- name: HashStoredRefreshTokens :exec
+UPDATE user_sessions SET refresh_token = encode(sha256(convert_to(refresh_token, 'UTF8')), 'hex')
+WHERE refresh_token !~ '^[0-9a-f]{64}$'
+`
+
+func (q *Queries) HashStoredRefreshTokens(ctx context.Context) error {
+	_, err := q.db.Exec(ctx, hashStoredRefreshTokens)
+	return err
+}
+
 const listSessionsByUserID = `-- name: ListSessionsByUserID :many
 SELECT id, user_id, refresh_token, access_token_hash, ip_address, user_agent,
     device_fingerprint, device_id, last_activity, expires_at, created_at, is_revoked,
