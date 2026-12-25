@@ -8,45 +8,43 @@ import {
 	upgradeMethod,
 } from "../../utils/proxmox";
 import { approvalReview } from "../../utils/runOutcome";
+import hostDetail from "../fixtures/hostDetail.json";
+
+// hostDetail.json is a GET /dashboard/hosts/:id response: a Proxmox VE host on an agent that reports Debian.
+const withPackage = (name) => ({
+	...hostDetail,
+	host_packages: [{ ...hostDetail.host_packages[0], packages: { name } }],
+});
 
 describe("upgradeMethod", () => {
-	it("names the full upgrade and why", () => {
-		expect(
-			upgradeMethod({ os_type: "Proxmox VE", package_manager: "apt" }),
-		).toBe("Full upgrade (dist-upgrade), because this is a Proxmox VE host");
+	it("asks for an agent update on a Proxmox host still reported as Debian", () => {
+		const hint =
+			"Standard upgrade. Update the agent to use full upgrade on this host";
+		expect(upgradeMethod(hostDetail)).toBe(hint);
+		expect(upgradeMethod(withPackage("proxmox-backup-server"))).toBe(hint);
+		expect(upgradeMethod(withPackage("pmg-api"))).toBe(hint);
 	});
 
-	it("asks for an agent update on a Proxmox host still reported as Debian", () => {
-		for (const name of ["pve-manager", "proxmox-backup-server", "pmg-api"]) {
-			expect(
-				upgradeMethod({
-					os_type: "Debian GNU/Linux",
-					package_manager: "apt",
-					host_packages: [{ packages: { name } }],
-				}),
-			).toMatch(/Update the agent to use full upgrade on this host/);
-		}
-		expect(
-			upgradeMethod({
-				os_type: "Debian GNU/Linux",
-				package_manager: "apt",
-				host_packages: [{ packages: { name: "proxmox-backup-client" } }],
-			}),
-		).not.toMatch(/Update the agent/);
+	it("names the full upgrade and why", () => {
+		expect(upgradeMethod({ ...hostDetail, os_type: "Proxmox VE" })).toBe(
+			"Full upgrade (dist-upgrade), because this is a Proxmox VE host",
+		);
 	});
 
 	it("names the standard upgrade on other apt hosts only", () => {
-		expect(
-			upgradeMethod({ os_type: "Debian GNU/Linux", package_manager: "apt" }),
-		).toBe("Standard upgrade. Patch all never removes packages");
-		expect(
-			upgradeMethod({ os_type: "Rocky Linux", package_manager: "dnf" }),
-		).toBeNull();
+		const debian = withPackage("proxmox-backup-client");
+		expect(upgradeMethod(debian)).toBe(
+			"Standard upgrade. Patch all never removes packages",
+		);
 		expect(
 			upgradeMethod({
-				os_type: "Univention Corporate Server",
-				package_manager: "apt",
+				...debian,
+				os_type: "Rocky Linux",
+				package_manager: "dnf",
 			}),
+		).toBeNull();
+		expect(
+			upgradeMethod({ ...debian, os_type: "Univention Corporate Server" }),
 		).toBeNull();
 	});
 });
