@@ -14,6 +14,7 @@ import (
 	"patchmon-agent/ee/macpackages"
 	"patchmon-agent/ee/macpatch"
 	"patchmon-agent/internal/client"
+	"patchmon-agent/internal/privileged"
 	"patchmon-agent/pkg/models"
 )
 
@@ -28,6 +29,9 @@ func newMacPatchRunner(sink patchSink) *macpatch.Runner {
 }
 
 func runPatchMacOS(patchRunID, patchType string, packageNames []string, dryRun bool, scope macpackages.MacOSPatchScope) error {
+	if err := refusedPatchRun(patchRunID, &privileged.Request{Op: privileged.OpPkgPatch, Manager: "macOS", DryRun: dryRun}); err != nil {
+		return err
+	}
 	wd := newPatchWatchdog(patchIdleTimeout, patchMaxDuration)
 	defer wd.Stop()
 	ctx := wd.ctx

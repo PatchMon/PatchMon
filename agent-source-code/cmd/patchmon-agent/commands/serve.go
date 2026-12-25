@@ -2659,6 +2659,9 @@ func runPatch(patchRunID, patchType string, packageNames []string, dryRun bool, 
 	pkgManager := packageMgr.DetectPackageManager()
 	req := newPatchRequest(pkgManager, patchType, packageNames, dryRun, cfgManager.GetAptDisableRetries())
 	opts.apply(req)
+	if err := refusedPatchRun(patchRunID, req); err != nil {
+		return err
+	}
 
 	wd := newPatchWatchdog(patchIdleLimit(time.Duration(req.AptLockWaitSeconds)*time.Second), patchMaxDuration)
 	defer wd.Stop()
@@ -3176,6 +3179,9 @@ var (
 // runPatchWindows runs a Windows patch run. A stop cancels searches and downloads between
 // items but never an install in progress.
 func runPatchWindows(patchRunID string, req packages.WindowsPatchRequest, parseErr string) error {
+	if err := refusedPatchRun(patchRunID, &privileged.Request{Op: privileged.OpPkgPatch, Manager: "Windows", DryRun: req.DryRun}); err != nil {
+		return err
+	}
 	runCtx, runCancel := context.WithTimeout(context.Background(), packages.WindowsRunLimit(req))
 	defer runCancel()
 	stopCtx, stopCancel := context.WithCancel(runCtx)

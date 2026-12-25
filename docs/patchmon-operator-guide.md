@@ -272,7 +272,7 @@ Check the [GitHub releases page](https://github.com/PatchMon/PatchMon/releases) 
 
 #### Before you upgrade to 2.2.0 {#before-you-upgrade-to-2-2-0}
 
-PatchMon 2.2.0 changes the database the first time it starts, and an earlier version will not start against the upgraded database. Do steps 1 to 4 while your current version is still running.
+PatchMon 2.2.0 changes the database the first time it starts, and an earlier version will not start against the upgraded database. Do steps 1 to 5 while your current version is still running.
 
 **1. Back up the database**
 
@@ -323,11 +323,22 @@ If an email destination uses `localhost`, `127.0.0.1` or `::1` as its SMTP host,
 
 If you set `PATCHMON_SSH_KNOWN_HOSTS`, it must point to a file inside a mounted folder that the server can write to, for example `/data/ssh/known_hosts` with `/data/ssh` mounted. Do not mount the file on its own. 2.2.0 carries your saved keys over by writing a new file next to the old one and renaming it into place, and a file that is itself a mount cannot be replaced that way. Until the keys are carried over, the Web SSH Terminal does not connect in Direct mode, and the server logs `saved SSH host keys not carried over; direct SSH stays off until they are`.
 
-**5. Remove the `guacd` service**
+**5. Check `policy.yaml` on hosts where the agent runs as root**
+
+The 2.2.0 agent follows `policy.yaml` in every patch run and package cache refresh, also where it runs as root: on Windows, macOS and FreeBSD, and on Linux with `run_as_root: true` or without systemd or OpenRC. A host without the file is patched as before. `mode: report-only` stops patch runs on the host, `mode: security-only` stops them unless the host uses `dnf` or `yum`, and **a file the agent does not trust counts as `report-only`**. A refused run ends as failed, and its message names the file, the reason and the fix. Look at the file before you upgrade the agents:
+
+| Platform | Command | Ready for 2.2.0 when |
+|----------|---------|----------------------|
+| Linux, FreeBSD, macOS | `sudo ls -l /etc/patchmon/policy.yaml; sudo cat /etc/patchmon/policy.yaml` | There is no such file, or the first line starts with `-rw-r--r--`, `1` and `root`, and `mode` is missing or is the one you want |
+| Windows, in PowerShell as administrator | `Get-Acl "$env:ProgramData\PatchMon\policy.yaml" \| Format-List Owner, AccessToString; Get-Content "$env:ProgramData\PatchMon\policy.yaml"` | There is no such file, or the owner is Administrators or SYSTEM, only those two have access, and `mode` is missing or is the one you want |
+
+On Linux, FreeBSD and macOS, `sudo chown 0:0 /etc/patchmon/policy.yaml && sudo chmod 644 /etc/patchmon/policy.yaml` corrects the owner and the permissions. On Windows, run the install command again after you correct the file.
+
+**6. Remove the `guacd` service**
 
 In-browser RDP has been removed and the server no longer uses the `guacd` container. Follow [Upgrading to 2.1.55: in-browser RDP removed](#upgrading-to-2-1-55-rdp-removed), which ends with the `docker compose pull` and `docker compose up -d --remove-orphans` that perform the upgrade.
 
-**6. Let the first start finish**
+**7. Let the first start finish**
 
 On its first start the new server applies its database migrations before it listens for connections, so PatchMon is unavailable until they finish. They add new tables and columns, copy your existing patch policies and each host's integration settings into Host Policies (see [the note on rollout rings](#upgrading-rollout-rings)), and add the uniqueness rules checked in step 2. No existing table or column is removed.
 
@@ -4682,7 +4693,7 @@ revocation_url: ""              # optional HTTPS URL for signing key revocations
 
 | Key | Default | Effect |
 |---|---|---|
-| `mode` | `full` | `full` allows everything the `allow_*` keys permit. `security-only` limits patch runs to security updates on `dnf` and `yum` and refuses real patch runs on other package managers; remediation, OpenSCAP installs and Docker socket access are refused unless their `allow_*` key is written in the file as `true`. `report-only` refuses every request that would change the host, including patch runs, cache refreshes, remediation and installs; inventory, dry runs and scans without remediation still work |
+| `mode` | `full` | `full` allows everything the `allow_*` keys permit. `security-only` limits patch runs to security updates on `dnf` and `yum` and refuses real patch runs on other package managers; remediation, OpenSCAP installs and Docker socket access are refused unless their `allow_*` key is written in the file as `true`. `report-only` refuses every request that would change the host, including patch runs, cache refreshes, remediation and installs; inventory, dry runs and scans without remediation still work, and so do signed agent updates and agent restarts. The mode applies to every agent when this file exists, including agents that run as root and Windows, macOS and FreeBSD agents |
 | `run_as_root` | `false` | `true` skips conversion, so the agent keeps running as root |
 | `allow_compliance` | `true` | Allows OpenSCAP and Docker Bench work. It applies to every agent when this file exists, including agents that run as root and Windows, macOS and FreeBSD agents; with no file those agents carry on as before. In `security-only` mode, OpenSCAP installs, content updates and Docker Bench need it written explicitly |
 | `allow_vuln_inventory` | `true` | Allows the helper to collect the CVE scanning inventory as root (installed packages, running programs, listening ports, firewall state, local account states, web server virtual hosts). It changes nothing on the host. In `security-only` and `report-only` mode it must be written as `true` to collect; set it to `false` to stop collection on this host. An agent that runs as root applies the same rule |
@@ -4708,7 +4719,7 @@ On a host where the agent runs as root (FreeBSD, macOS, and Linux with `run_as_r
 
 To enable Docker on a host that is already installed, set `allow_docker_socket: true` in `/etc/patchmon/policy.yaml` as root. Within a minute the agent sees the change, the helper adds `patchmon` to the `docker` group, and the agent restarts itself to pick up the group. Then turn the Docker integration on for the host in PatchMon.
 
-A file that is not owned by root, can be written by anyone else, is a symlink, or does not parse is treated as `report-only`, and `harden` will not convert the host until it is fixed.
+A file that is not owned by root, can be written by anyone else, is a symlink, or does not parse is treated as `report-only`, and `harden` will not convert the host until it is fixed. On Windows the same goes for a file that anyone other than SYSTEM and Administrators can open, and for a data directory an older installer created. Patch runs on such a host end as failed, with a message that names the file, the reason and the fix.
 
 **Keeping the agent running as root**
 
