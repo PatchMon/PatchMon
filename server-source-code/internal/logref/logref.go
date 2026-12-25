@@ -16,10 +16,12 @@ const AgentKey = "agent_ref"
 
 const CalendarFeedPathPrefix = "/api/v1/calendar-feed/"
 
-var (
-	calendarFeedPath = regexp.MustCompile(`(?is)^(.*?/calendar-feed/).*$`)
-	wsStatusPath     = regexp.MustCompile(`(?is)^(.*?/ws/+status/+)([^/].*)$`)
+const (
+	maxPath    = 512
+	maxPayload = 64 << 10
 )
+
+var secretPath = regexp.MustCompile(`(?is)^(.*?/(?:(calendar-feed/)|ws/+status/+))(.*)$`)
 
 // Agent returns a short one-way reference to an API ID. The operator guide tells operators how to compute it.
 func Agent(apiID string) string {
@@ -32,13 +34,23 @@ func Agent(apiID string) string {
 
 // Path returns a request path without the credentials some routes carry in it.
 func Path(p string) string {
-	if m := calendarFeedPath.FindStringSubmatch(p); m != nil {
+	if len(p) > maxPath {
+		return redactPath(strings.ToValidUTF8(p[:maxPath], "")) + "..."
+	}
+	return redactPath(p)
+}
+
+func redactPath(p string) string {
+	m := secretPath.FindStringSubmatch(p)
+	switch {
+	case m == nil:
+		return p
+	case m[2] != "":
 		return m[1] + "[redacted]"
+	case m[3] == "" || m[3] == "summary":
+		return p
 	}
-	if m := wsStatusPath.FindStringSubmatch(p); m != nil && m[2] != "summary" {
-		return m[1] + Agent(strings.TrimRight(m[2], "/"))
-	}
-	return p
+	return m[1] + Agent(strings.TrimRight(m[3], "/"))
 }
 
 // Payload returns a queue task's JSON payload with every API ID in it replaced by an agent reference.
@@ -47,7 +59,7 @@ func Payload(b []byte) string {
 		return ""
 	}
 	size := fmt.Sprintf("[%d bytes]", len(b))
-	if !json.Valid(b) {
+	if len(b) > maxPayload || !json.Valid(b) {
 		return size
 	}
 	dec := json.NewDecoder(bytes.NewReader(b))
