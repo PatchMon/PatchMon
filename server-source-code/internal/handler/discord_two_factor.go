@@ -13,9 +13,22 @@ const (
 	pendingTfaCookiePath = "/api/v1/auth/verify-tfa"
 )
 
+// pendingTfaCookieName has the __Host- prefix on https, so a sibling subdomain cannot set the cookie. Browsers
+// accept that prefix only with Secure, Path=/ and no Domain.
+func pendingTfaCookieName(r *http.Request) string {
+	if isSecureRequest(r) {
+		return "__Host-" + pendingTfaCookie
+	}
+	return pendingTfaCookie
+}
+
 func setPendingTfaCookie(w http.ResponseWriter, r *http.Request, ticket string, maxAge int) {
-	http.SetCookie(w, &http.Cookie{Name: pendingTfaCookie, Value: ticket, Path: pendingTfaCookiePath, MaxAge: maxAge,
-		HttpOnly: true, Secure: isSecureRequest(r), SameSite: http.SameSiteStrictMode})
+	secure, path := isSecureRequest(r), pendingTfaCookiePath
+	if secure {
+		path = "/"
+	}
+	http.SetCookie(w, &http.Cookie{Name: pendingTfaCookieName(r), Value: ticket, Path: path, MaxAge: maxAge,
+		HttpOnly: true, Secure: secure, SameSite: http.SameSiteStrictMode})
 }
 
 // CompleteDiscordLogin signs the user in after Discord has identified them, or sends them to the

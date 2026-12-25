@@ -38,7 +38,7 @@ func TestDiscordTwoFactorFollowsTheLocalAuthPolicy(t *testing.T) {
 			f.h.CompleteDiscordLogin(rec, req, u, "")
 			var pending *http.Cookie
 			for _, c := range rec.Result().Cookies() {
-				if c.Name == pendingTfaCookie {
+				if c.Name == "__Host-"+pendingTfaCookie {
 					pending = c
 				}
 			}
@@ -52,6 +52,7 @@ func TestDiscordTwoFactorFollowsTheLocalAuthPolicy(t *testing.T) {
 				t.Fatal(err)
 			}
 			req = httptest.NewRequest(http.MethodPost, "/api/v1/auth/verify-tfa", strings.NewReader(`{"token":"`+code+`"}`))
+			req.Header.Set("X-Forwarded-Proto", "https")
 			req.AddCookie(pending)
 			rec = httptest.NewRecorder()
 			f.h.VerifyTfa(rec, req)

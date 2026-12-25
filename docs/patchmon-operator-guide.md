@@ -2453,11 +2453,11 @@ The `reason` field distinguishes the failure:
 | `missing_credentials` | The request omitted the username or the password |
 | `username_too_long` | The submitted username exceeded 254 characters and was rejected before any lookup |
 | `malformed_request` | The request body was not valid JSON |
-| `local_auth_disabled` | A password sign-in or two-factor step was attempted while password sign-in is disabled |
-| `invalid_tfa_code` | The password was accepted but the two-factor code was wrong |
+| `local_auth_disabled` | A password sign-in or two-factor step was attempted while password sign-in is disabled, or the two-factor step of a Discord sign-in was attempted while the SSO provider is unreachable |
+| `invalid_tfa_code` | The password, Discord or client portal sign-in was accepted but the two-factor code was wrong |
 | `tfa_locked_out` | Refused on arrival because a two-factor lockout from earlier wrong codes is still in force |
 | `tfa_token_malformed` | The submitted two-factor code was not six alphanumeric characters |
-| `tfa_ticket_invalid` | The two-factor step was reached without a valid, unexpired ticket from the password step |
+| `tfa_ticket_invalid` | The two-factor step was reached without a valid, unexpired ticket from the password, Discord or client portal step |
 | `tfa_user_ineligible` | The ticket resolved to an account that is inactive or has no two-factor enrolled |
 
 The client never sees these reasons. An unknown username, an SSO-only account, a wrong password and a deactivated account all return the same `Invalid credentials` message and are designed to take about the same time to answer, so the response does not reveal which accounts exist. The exception is an account whose password was stored by an older PatchMon release with a cheaper hash: it answers faster until that user next signs in successfully, when PatchMon upgrades the stored hash automatically. Only a caller who supplies the correct password for a deactivated account is told `Account is disabled`.

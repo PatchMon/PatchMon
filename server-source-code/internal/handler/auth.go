@@ -606,7 +606,11 @@ func (h *AuthHandler) VerifyTfa(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ticket, fromCookie := req.TfaTicket, false
-	if c, err := r.Cookie(pendingTfaCookie); ticket == "" && err == nil && c.Value != "" {
+	if c, err := r.Cookie(pendingTfaCookieName(r)); ticket == "" && err == nil && c.Value != "" {
+		if !middleware.SameOrigin(r) {
+			middleware.WriteOriginMismatch(w)
+			return
+		}
 		ticket, fromCookie = c.Value, true
 		setPendingTfaCookie(w, r, "", -1)
 	}

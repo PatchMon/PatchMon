@@ -148,6 +148,72 @@ func TestDiscordTwoFactorTicket(t *testing.T) {
 	}
 }
 
+func TestDiscordTwoFactorTicketFromAnotherOrigin(t *testing.T) {
+	r := newSignInRig(t, signInRigOptions{contexts: true, link: "off"})
+	id := r.account(account{name: "disc", twoFactor: true, discord: "77"})
+	b := r.browser("d1")
+	r.wantCodeStep(id, b.discord("77", "disc@example.test"))
+	for _, header := range []string{"Origin", "Referer"} {
+		b.headers = map[string]string{header: "https://other.example.test"}
+		rec := b.verifyDiscord(r.code(), false)
+		if rec.Code != http.StatusForbidden || jsonField(t, rec, "code") != "origin_mismatch" || len(rec.Result().Cookies()) != 0 || r.live(id) != "0" {
+			t.Errorf("%s: %d %s %v", header, rec.Code, rec.Body, rec.Result().Cookies())
+		}
+	}
+	b.headers = map[string]string{"Origin": "https://" + pathsHost}
+	r.wantIn("the same ticket from the right origin", id, "1", b.verifyDiscord(r.code(), false))
+
+	r.mr.FlushAll()
+	b = r.browser("d2")
+	b.headers = map[string]string{"Origin": "https://other.example.test"}
+	if rec := b.verify(b.login("disc", pathsPassword), r.code(), false); !isSignedIn(rec) {
+		t.Errorf("password sign-in has no origin check: %d %s", rec.Code, rec.Body)
+	}
+}
+
+func TestDiscordTwoFactorTicketCookieOnHTTPS(t *testing.T) {
+	r := newSignInRig(t, signInRigOptions{contexts: true, link: "off"})
+	id := r.account(account{name: "disc", twoFactor: true, discord: "77"})
+	b := r.browser("d1")
+	b.headers = map[string]string{"X-Forwarded-Proto": "https"}
+	const name = "__Host-" + pendingTfaCookie
+	rec := b.discord("77", "disc@example.test")
+	var real *http.Cookie
+	for _, c := range rec.Result().Cookies() {
+		if c.Name == pendingTfaCookie {
+			t.Error("the unprefixed cookie is set on https")
+		}
+		if c.Name == name {
+			real = c
+		}
+	}
+	if real == nil || !real.Secure || !real.HttpOnly || real.Path != "/" || real.Domain != "" || real.SameSite != http.SameSiteStrictMode {
+		t.Fatalf("cookie %+v", real)
+	}
+	verify := func(cookies ...*http.Cookie) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/verify-tfa", strings.NewReader(`{"token":"`+r.code()+`"}`))
+		req.Header.Set("X-Forwarded-Host", pathsHost)
+		req.Header.Set("X-Forwarded-Proto", "https")
+		for _, c := range cookies {
+			req.AddCookie(c)
+		}
+		rec := httptest.NewRecorder()
+		r.h.ServeHTTP(rec, req)
+		return rec
+	}
+	planted := &http.Cookie{Name: pendingTfaCookie, Value: strings.Repeat("a", 64)}
+	r.wantOut("a planted cookie alone", id, 401, verify(planted))
+	rec = verify(planted, &http.Cookie{Name: name, Value: real.Value})
+	r.wantIn("a planted cookie ahead of the real one", id, "1", rec)
+	cleared := false
+	for _, c := range rec.Result().Cookies() {
+		cleared = cleared || (c.Name == name && c.MaxAge < 0 && c.Path == "/" && c.Secure)
+	}
+	if !cleared {
+		t.Errorf("the cookie is not cleared: %v", rec.Result().Cookies())
+	}
+}
+
 func TestDiscordTwoFactorKeepsTheReturnAddress(t *testing.T) {
 	r := newSignInRig(t, signInRigOptions{contexts: true, link: "off"})
 	r.account(account{name: "disc", twoFactor: true, discord: "77"})

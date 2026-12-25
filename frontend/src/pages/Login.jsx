@@ -419,9 +419,10 @@ const Login = () => {
 	}, [showGithubVersionOnLogin]); // Run once on mount
 
 	const finishLogin = () => {
+		const options = discordTfa ? [{ replace: true }] : [];
 		if (returnTo) {
 			setLeaving(true);
-			leaveForReturnTo(returnTo);
+			leaveForReturnTo(returnTo, ...options);
 			return;
 		}
 		const destination =
@@ -429,12 +430,12 @@ const Login = () => {
 		prefetchRoute(destination);
 		markShellEntrance();
 		if (!motionAllowed) {
-			navigate(destination);
+			navigate(destination, ...options);
 			return;
 		}
 		setLeaving(true);
 		exitTimer.current = window.setTimeout(
-			() => navigate(destination),
+			() => navigate(destination, ...options),
 			LOGIN_EXIT_MS,
 		);
 	};
@@ -588,7 +589,10 @@ const Login = () => {
 			// network failure means the ticket is still good.
 			if (err.response) {
 				leaveTfa();
-				setError("Your sign-in attempt expired. Please sign in again.");
+				const said = [403, 429].includes(err.response.status)
+					? err.response.data?.error || err.response.data?.message
+					: null;
+				setError(said || "Your sign-in attempt expired. Please sign in again.");
 			}
 		} finally {
 			setIsLoading(false);

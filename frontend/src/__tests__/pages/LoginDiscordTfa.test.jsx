@@ -89,14 +89,14 @@ describe("Two-factor step after Discord", () => {
 		await enterCode();
 		expect(mocks.verifyTfa).toHaveBeenCalledWith("", "123456", false, "");
 		expect(mocks.setAuthState).toHaveBeenCalledWith("jwt", {});
-		expect(mocks.navigate).toHaveBeenCalledWith("/");
+		expect(mocks.navigate).toHaveBeenCalledWith("/", { replace: true });
 	});
 
 	it("goes back to the consent page it came from", async () => {
 		mocks.verifyTfa.mockResolvedValue({ data: { token: "jwt", user: {} } });
 		await open(`/login?tfa=discord&return_to=${encodeURIComponent(CONSENT)}`);
 		await enterCode();
-		expect(mocks.leave).toHaveBeenCalledWith(CONSENT);
+		expect(mocks.leave).toHaveBeenCalledWith(CONSENT, { replace: true });
 	});
 
 	it("returns to the sign-in form when the attempt is refused or expired", async () => {
@@ -108,6 +108,20 @@ describe("Two-factor step after Discord", () => {
 		expect(screen.getByTestId("address")).toHaveTextContent(
 			`/login?return_to=${encodeURIComponent(CONSENT)}`,
 		);
+	});
+
+	it.each([
+		[429, "Too many failed TFA attempts. Please try again later."],
+		[403, "Discord sign-in is disabled. Please use SSO."],
+	])("shows what the server says on a %i", async (status, message) => {
+		mocks.verifyTfa.mockRejectedValue({
+			response: { status, data: { error: message } },
+		});
+		await open("/login?tfa=discord");
+		await enterCode();
+		expect(screen.getByText(message)).toBeInTheDocument();
+		expect(screen.queryByText(EXPIRED)).toBeNull();
+		expect(screen.queryByLabelText("Verification Code")).toBeNull();
 	});
 
 	it("keeps the step after a network failure", async () => {

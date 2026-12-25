@@ -12,14 +12,15 @@ import (
 func RequireSameOrigin(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !sameOrigin(r) {
-			writeOriginMismatch(w)
+			WriteOriginMismatch(w)
 			return
 		}
 		next.ServeHTTP(w, r)
 	})
 }
 
-func writeOriginMismatch(w http.ResponseWriter) {
+// WriteOriginMismatch answers a request that SameOrigin refuses.
+func WriteOriginMismatch(w http.ResponseWriter) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusForbidden)
 	_ = json.NewEncoder(w).Encode(map[string]string{"error": "Request origin does not match this server. Add the URL you use to reach PatchMon to CORS_ORIGIN.", "code": "origin_mismatch"})
