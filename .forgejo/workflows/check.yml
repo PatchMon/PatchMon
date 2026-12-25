@@ -41,7 +41,7 @@ jobs:
       working-directory: server-source-code
       env:
         PATCHMON_TEST_DATABASE_URL: postgresql://patchmon_test:patchmon_test@postgres:5432/patchmon_test?sslmode=disable
-      run: go test -v -race -count=1 -timeout 25m ./internal/handler
+      run: go test -v -race -gcflags=golang.org/x/crypto/blowfish=-race=false -count=1 -timeout 25m ./internal/handler
   test-slow:
     name: 'Test (server: ${{ matrix.part }})'
     runs-on: docker
@@ -90,7 +90,7 @@ jobs:
       working-directory: server-source-code
       env:
         PATCHMON_TEST_DATABASE_URL: postgresql://patchmon_test:patchmon_test@postgres:5432/patchmon_test?sslmode=disable
-      run: go test -v -race -count=1 -timeout 25m ${{ matrix.args }}
+      run: go test -v -race -gcflags=golang.org/x/crypto/blowfish=-race=false -count=1 -timeout 25m ${{ matrix.args }}
   test:
     name: 'Test (server: other packages)'
     runs-on: docker
@@ -138,7 +138,7 @@ jobs:
       working-directory: server-source-code
       env:
         PATCHMON_TEST_DATABASE_URL: postgresql://patchmon_test:patchmon_test@postgres:5432/patchmon_test?sslmode=disable
-      run: go test -v -race -count=1 -timeout 25m $(go list ./... | grep -vE '/(internal/handler|internal/calendar|internal/server|internal/policysched)$')
+      run: go test -v -race -gcflags=golang.org/x/crypto/blowfish=-race=false -count=1 -timeout 25m $(go list ./... | grep -vE '/(internal/handler|internal/calendar|internal/server|internal/policysched)$')
   server-checks:
     name: Server checks (Biome, format, lint, build)
     runs-on: docker

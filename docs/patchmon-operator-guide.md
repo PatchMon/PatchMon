@@ -2289,7 +2289,11 @@ Lockout is applied per combination of client IP address and the username that wa
 
 Because the counter is per username, a lockout does not stop an attacker who tries a different username each time. The protection against that is the auth rate limit (`AUTH_RATE_LIMIT_MAX` and `AUTH_RATE_LIMIT_WINDOW_MS`), which is applied per client IP address across all sign-in attempts.
 
-Usernames are matched case-insensitively, and the lockout counter follows the same rule, so `admin` and `Admin` are one account with one shared allowance rather than two.
+Usernames are matched case-insensitively, and the lockout counter follows the same rule, so `admin` and `Admin` are one account with one shared allowance rather than two. The name is counted as typed, so a username and its email address are counted separately.
+
+An attempt is counted before its password is checked and given back if the password could not be checked. Requests sent at the same time therefore share one allowance, and an attempt whose connection is dropped while the password is being checked still counts. When as many checks are running as there are attempts left, further requests are answered `429` straight away. A right password clears the count. Confirming an SSO sign-in and linking Discord with a password use the same allowance.
+
+The password that confirms an action while signed in (changing your password, turning off two-factor authentication, resetting another user's two-factor authentication) has its own allowance, with the same limit and duration, counted per user. Using it up does not stop that user from signing in. A right password clears it, and so does an administrator who resets the user's password; ending sessions or signing in again does not.
 
 | Variable | Default | Required | Description |
 |----------|---------|----------|-------------|
@@ -2386,8 +2390,8 @@ Rate limits protect the API from abuse. Limits are applied per IP address, split
 | `AUTH_RATE_LIMIT_MAX` | `500` | No | Maximum requests per window for authentication endpoints. |
 | `AGENT_RATE_LIMIT_WINDOW_MS` | `60000` | No | Time window for agent check-in, reporting and auto-enrolment endpoints (default: 1 minute). |
 | `AGENT_RATE_LIMIT_MAX` | `1000` | No | Maximum requests per window for agent endpoints. Increase this if you have a large number of agents checking in frequently. |
-| `PASSWORD_RATE_LIMIT_WINDOW_MS` | `900000` | No | Time window for password change and reset operations (default: 15 minutes). |
-| `PASSWORD_RATE_LIMIT_MAX` | `5` | No | Maximum password change attempts per window. Kept deliberately low to limit brute-force attacks on password reset flows. |
+| `PASSWORD_RATE_LIMIT_WINDOW_MS` | `900000` | No | Time window for changing a password, linking Discord and turning off two-factor authentication (default: 15 minutes). |
+| `PASSWORD_RATE_LIMIT_MAX` | `5` | No | Maximum attempts at these per window and client IP address, all counted together. Kept deliberately low to limit brute-force attacks on password reset flows. |
 
 The AI assistant sign-in endpoints have their own limit, `MCP_OAUTH_RATE_LIMIT_WINDOW_MS` and `MCP_OAUTH_RATE_LIMIT_MAX`, listed under [AI Assistant Access (MCP)](#19-ai-assistant-access-mcp).
 
@@ -2456,7 +2460,7 @@ The `reason` field distinguishes the failure:
 | `invalid_password` | The account exists and the password was wrong |
 | `account_disabled` | The correct password was given for a deactivated account. A wrong password for a deactivated account is logged as `invalid_password` |
 | `no_password_set` | The account has no local password, typically SSO-only |
-| `locked_out` | Refused on arrival because a lockout from earlier attempts is still in force |
+| `locked_out` | Refused on arrival because a lockout from earlier attempts is still in force, or because the attempts being checked at that moment are all that were left |
 | `busy` | Too many sign-ins were already being checked; the attempt waited about 5 seconds for a slot and was answered `503 Too many sign-in attempts, try again shortly`. It does not count towards the lockout |
 | `missing_credentials` | The request omitted the username or the password |
 | `username_too_long` | The submitted username exceeded 254 characters and was rejected before any lookup |
@@ -2497,7 +2501,7 @@ OpenID Connect configuration for Single Sign-On. When `OIDC_ENABLED=true`, the f
 | `OIDC_CLIENT_ID` | _(none)_ | If OIDC enabled | The client ID registered in your identity provider. |
 | `OIDC_CLIENT_SECRET` | _(none)_ | If OIDC enabled | The client secret from your identity provider. |
 | `OIDC_REDIRECT_URI` | _(none)_ | If OIDC enabled | The callback URL registered in your identity provider. Must be: `https://your-patchmon-url/api/v1/auth/oidc/callback` |
-| `OIDC_SCOPES` | `openid email profile groups` | No | Space-separated list of OAuth scopes to request. The `groups` scope is required for group-to-role mapping to work. |
+| `OIDC_SCOPES` | `openid email profile groups` | No | Space-separated list of OAuth scopes to request. The `groups` scope is required for group-to-role mapping to work. Changing the scopes in **Settings → OIDC / SSO** needs the **Manage Superusers** permission. |
 | `OIDC_ENFORCE_HTTPS` | `true` | No | When `true` (the default), the server rejects OIDC configurations using a non-HTTPS issuer URL. Set to `false` only in a local development environment with a non-TLS identity provider. |
 | `OIDC_TRUST_UNVERIFIED_EMAIL` | `false` | No | When `true`, PatchMon links and creates accounts even if the identity provider does not confirm the email address is verified. This reduces account-takeover protection, so only enable it if your provider cannot assert verification. See [The verified email requirement](#the-verified-email-requirement). Also settable in **Settings > OIDC**, but only when OIDC itself is configured in the UI rather than through environment variables. |
 
@@ -2535,7 +2539,12 @@ Map groups from your identity provider directly to PatchMon roles. Set `OIDC_SYN
 | `OIDC_READONLY_GROUP` | _(none)_ | No | Name of the IdP group whose members are granted the `readonly` role. |
 | `OIDC_USER_GROUP` | _(none)_ | No | Name of the IdP group whose members are granted the standard `user` role. |
 
-> **Who can change SSO trust settings in the UI:** in **Settings → OIDC / SSO** (and with **Import from .env**), turning SSO on or off, or changing the issuer URL, client ID, client secret, redirect URI, **Disable local authentication**, **Superadmin password login if SSO is down**, **Auto-create users**, **Trust unverified email**, **Sync roles**, the default role or any role mapping row, needs the `can_manage_superusers` permission, which by default only `superadmin` holds. Whoever controls these settings controls who can sign in as whom, so `can_manage_settings` alone is not enough. On top of that, a role mapping or default role can only be set to a role the editor is allowed to grant: only a `superadmin` can choose `admin` or `superadmin`. The button text, scopes and **Enforce HTTPS** stay editable with `can_manage_settings`, and the environment variables themselves are not affected. The role rule also applies to **Default Role for New Users** under **Settings → Users**.
+> **Who can change SSO trust settings in the UI:** in **Settings → OIDC / SSO** (and with **Import from .env**), turning SSO on or off, or changing the issuer URL, client ID, client secret, redirect URI, the scopes, **Disable local authentication**, **Superadmin password login if SSO is down**, **Auto-create users**, **Trust unverified email**, **Sync roles**, the default role or any role mapping row, needs the `can_manage_superusers` permission, which by default only `superadmin` holds. Whoever controls these settings controls who can sign in as whom, so `can_manage_settings` alone is not enough. On top of that, a role mapping or default role can only be set to a role the editor is allowed to grant: only a `superadmin` can choose `admin` or `superadmin`. The button text and **Enforce HTTPS** stay editable with `can_manage_settings`, and the environment variables themselves are not affected. The role rule also applies to **Default Role for New Users** under **Settings → Users**.
+
+**Clearing a role mapping row.** Empty the field in the Role Mapping table and click **Apply**. It needs the same permission as setting it. With **Sync roles** on, this is what happens at the next SSO sign-in:
+
+- **Superadmin group:** people who are `superadmin` now keep that role, even if they leave the group at your identity provider, because SSO no longer manages it. Change their role in **Settings → Users** if they should not keep it: the change applies at once, and their next SSO sign-in then sets their role from their groups, or to the default role if no group matches. Group members who are not `superadmin` yet no longer become one: they get the role of their next matching group, or the default role.
+- **Any other group:** its members get the role of their next matching group, or the default role. The last active administrator keeps their role.
 
 **Example: Authentik**
 
@@ -2706,7 +2715,7 @@ When both are empty, the server serves binaries from the `static/` path embedded
 
 ### 16. Telemetry
 
-PatchMon can send anonymous usage heartbeats (server version, number of hosts and an anonymous instance ID) to the upstream metrics endpoint once a day. This is on by default; switch it off in **Settings → Metrics**. See Metrics and telemetry for what is sent.
+PatchMon can send usage heartbeats (server version, number of hosts and a random instance ID) to the upstream metrics endpoint once a day. This is on by default; switch it off in **Settings → Metrics**. See Metrics and telemetry for what is sent.
 
 | Variable | Default | Required | Description |
 |----------|---------|----------|-------------|
@@ -3449,7 +3458,7 @@ If the new identity is a different IdP, or the user was re-created, and you are 
 
 1. Sign in as an admin, go to **Settings > Users** and click **Edit** on the user
 2. Under **SSO identity**, click **Unlink SSO identity** and confirm
-3. Ask the user to sign in with SSO again within 24 hours. The unlink grants a one-time allowance: the first verified SSO sign-in with the account's email in that time links the account to the new identity without asking for its PatchMon password, keeping its role and settings (audited as `oidc_relink_allowance_used`). The allowance needs an email the IdP has verified (even with `OIDC_TRUST_UNVERIFIED_EMAIL` on), applies only while the account's email is the one it had at the unlink, and is removed if the account is deactivated. After 24 hours, or without a matching verified email, an account with a PatchMon password or two-factor authentication goes through the **Connect your SSO sign-in** page instead (see [Account Linking](#account-linking)). The unlink itself signs the user out of every session, revokes their MCP connections and closes their SSH terminals
+3. Ask the user to sign in with SSO again within 24 hours. The unlink grants a one-time allowance: the first verified SSO sign-in with the account's email in that time links the account to the new identity without asking for its PatchMon password, keeping its role and settings (audited as `oidc_relink_allowance_used`). The allowance needs an email the IdP has verified (even with `OIDC_TRUST_UNVERIFIED_EMAIL` on), applies only while the account's email is the one it had at the unlink, and only if PatchMon has recorded, at an SSO sign-in on 2.2.0 or later, that the IdP verified that email, and is removed if the account is deactivated. After 24 hours, or without a matching verified email, an account with a PatchMon password or two-factor authentication goes through the **Connect your SSO sign-in** page instead (see [Account Linking](#account-linking)). The unlink itself signs the user out of every session, revokes their MCP connections and closes their SSH terminals
 
 You can only unlink users whose role is strictly below yours (your role holds every permission theirs grants, and at least one more), and never your own account. A superadmin can unlink anyone except themselves. The rule is stricter than for other user changes because, where SSO is the only way to sign in, unlinking an account and changing its email address hands it to whoever owns the new address.
 
@@ -7595,7 +7604,7 @@ The third query lists accounts whose username is another account's email address
 
 ##### 2. Decide which account keeps the name
 
-In each group, keep the account the person actually uses: normally the one with the most recent `last_login`, or the one that is SSO or Discord linked, since sign-in through those providers matches on email. Check the role too, so you do not leave an administrator signing in to a lesser account.
+In each group, keep the account the person actually uses: normally the one with the most recent `last_login`, or the one that is SSO or Discord linked. Check the role too, so you do not leave an administrator signing in to a lesser account.
 
 ##### 3. Rename or deactivate the others
 

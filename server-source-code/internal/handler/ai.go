@@ -9,6 +9,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/ai"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/util"
 )
@@ -113,41 +114,32 @@ var allowedProviders = map[string]bool{
 
 // UpdateSettings updates AI settings (admin only).
 func (h *AIHandler) UpdateSettings(w http.ResponseWriter, r *http.Request) {
-	s, err := h.settings.GetFirst(r.Context())
-	if err != nil {
-		Error(w, http.StatusInternalServerError, "Failed to load settings")
-		return
-	}
-
 	var req UpdateSettingsRequest
 	if err := decodeJSON(r, &req); err != nil {
 		Error(w, http.StatusBadRequest, "Invalid request body")
 		return
 	}
-
-	if req.AiEnabled != nil {
-		s.AiEnabled = *req.AiEnabled
-	}
-	if req.AiProvider != nil && allowedProviders[*req.AiProvider] {
-		s.AiProvider = *req.AiProvider
-	}
-	if req.AiModel != nil {
-		s.AiModel = req.AiModel
-		if *req.AiModel == "" {
-			s.AiModel = nil
+	s, err := h.settings.Edit(r.Context(), func(_ *store.PermissionsStore, s *models.Settings) error {
+		if req.AiEnabled != nil {
+			s.AiEnabled = *req.AiEnabled
 		}
-	}
-	if req.AiAPIKey != nil && *req.AiAPIKey != "" {
-		encrypted, err := encryptSecret(h.enc, "ai_api_key", *req.AiAPIKey)
-		if err != nil {
-			Error(w, http.StatusInternalServerError, secretEncryptionFailedMsg)
-			return
+		if req.AiProvider != nil && allowedProviders[*req.AiProvider] {
+			s.AiProvider = *req.AiProvider
 		}
-		s.AiAPIKey = &encrypted
-	}
-
-	if err := h.settings.Update(r.Context(), s); err != nil {
-		Error(w, http.StatusInternalServerError, "Failed to update settings")
+		if req.AiModel != nil {
+			s.AiModel = strOrNil(*req.AiModel)
+		}
+		if req.AiAPIKey != nil && *req.AiAPIKey != "" {
+			encrypted, err := encryptSecret(h.enc, "ai_api_key", *req.AiAPIKey)
+			if err != nil {
+				return err
+			}
+			s.AiAPIKey = &encrypted
+		}
+		return nil
+	})
+	if err != nil {
+		writeSettingsEditError(w, err, "Failed to update settings")
 		return
 	}
 

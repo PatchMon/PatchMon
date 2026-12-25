@@ -121,15 +121,6 @@ func (s *UsersStore) ClearPortalLinkRevoking(ctx context.Context, userID string,
 	return until, err
 }
 
-func (s *SettingsStore) UpdateOidcKeepingWayIn(ctx context.Context, settings *models.Settings) error {
-	return adminTx(ctx, s.db, func(q *db.Queries) error {
-		if err := q.UpdateOidcSettings(ctx, settingsToOidcParams(settings)); err != nil {
-			return err
-		}
-		return superadminCanSignIn(ctx, q, s.signInPolicy, wayInChange{})
-	})
-}
-
 // ReopenPortalRelink restarts an unlinked user's relink window; it matches nothing once the user is bound again.
 func (s *UsersStore) ReopenPortalRelink(ctx context.Context, userID string, by AdminAct) (time.Time, error) {
 	var until time.Time

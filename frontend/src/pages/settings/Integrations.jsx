@@ -27,6 +27,11 @@ import { MacOSProfileDownload } from "../../ee/macos/lazy";
 import MacLicenceNotice from "../../ee/macos/MacLicenceNotice";
 import { useMacLicenceGate } from "../../ee/macos/useMacLicenceGate";
 import api, { dashboardAPI, formatDate, settingsAPI } from "../../utils/api";
+import {
+	GETHOMEPAGE_MAPPINGS,
+	gethomepageConfig,
+} from "../../utils/gethomepage";
+import { toLocalInputValue } from "../../utils/localDateTime";
 
 // Checkmk CSV export: format per https://docs.checkmk.com/latest/en/hosts_setup.html#import
 const CHECKMK_CSV_DELIMITER = ";";
@@ -260,6 +265,12 @@ const Integrations = () => {
 
 	const server_url = serverUrlData?.server_url || window.location.origin;
 	const curl_flags = settings?.ignore_ssl_self_signed ? "-sk" : "-s";
+	const gethomepage_config =
+		new_token &&
+		gethomepageConfig(
+			server_url,
+			btoa(`${new_token.token_key}:${new_token.token_secret}`),
+		);
 
 	// biome-ignore lint/correctness/useExhaustiveDependencies: Only run on mount
 	useEffect(() => {
@@ -320,7 +331,7 @@ const Integrations = () => {
 				data.default_host_group_id = form_data.default_host_group_id;
 			}
 			if (form_data.expires_at) {
-				data.expires_at = form_data.expires_at;
+				data.expires_at = new Date(form_data.expires_at).toISOString();
 			}
 
 			// Add scopes for API credentials
@@ -388,6 +399,9 @@ const Integrations = () => {
 		}
 	};
 
+	const expiry_input = (token) =>
+		token.expires_at ? toLocalInputValue(new Date(token.expires_at)) : "";
+
 	const open_edit_modal = (token) => {
 		setEditToken(token);
 		setFormData({
@@ -395,9 +409,7 @@ const Integrations = () => {
 			max_hosts_per_day: token.max_hosts_per_day || 100,
 			default_host_group_id: token.default_host_group_id || "",
 			allowed_ip_ranges: token.allowed_ip_ranges?.join(", ") || "",
-			expires_at: token.expires_at
-				? new Date(token.expires_at).toISOString().slice(0, 16)
-				: "",
+			expires_at: expiry_input(token),
 			scopes: token.scopes || { host: [] },
 		});
 		setShowEditModal(true);
@@ -413,18 +425,13 @@ const Integrations = () => {
 				allowed_ip_ranges: form_data.allowed_ip_ranges
 					? form_data.allowed_ip_ranges.split(",").map((ip) => ip.trim())
 					: [],
+				default_host_group_id: form_data.default_host_group_id,
 			};
 
-			// Add default host group if provided
-			if (form_data.default_host_group_id) {
-				data.default_host_group_id = form_data.default_host_group_id;
-			} else {
-				data.default_host_group_id = null;
-			}
-
-			// Add expiration if provided
-			if (form_data.expires_at) {
-				data.expires_at = form_data.expires_at;
+			if (form_data.expires_at !== expiry_input(edit_token)) {
+				data.expires_at = form_data.expires_at
+					? new Date(form_data.expires_at).toISOString()
+					: "";
 			}
 
 			// Add scopes for API credentials
@@ -1402,7 +1409,7 @@ const Integrations = () => {
 									<li>
 										Add the following widget configuration to your GetHomepage{" "}
 										<code className="bg-primary-100 dark:bg-primary-900/40 px-1 py-0.5 rounded text-xs">
-											services.yml
+											services.yaml
 										</code>{" "}
 										file:
 									</li>
@@ -1410,22 +1417,10 @@ const Integrations = () => {
 
 								<div className="mt-4 p-3 bg-primary-100 dark:bg-primary-900/40 rounded border border-primary-200 dark:border-primary-700">
 									<pre className="text-xs text-primary-800 dark:text-primary-300 whitespace-pre-wrap overflow-x-auto font-mono">
-										{`- PatchMon:
-    href: ${server_url}
-    description: PatchMon Statistics
-    icon: ${server_url}/assets/logo_square_default.svg
-    widget:
-      type: customapi
-      url: ${server_url}/api/v1/gethomepage/stats
-      headers:
-        Authorization: Basic BASE64_ENCODED_CREDENTIALS
-      mappings:
-       - field: total_hosts
-          label: Total Hosts
-       - field: hosts_needing_updates
-          label: Needs Updates
-       - field: security_updates
-          label: Security Updates`}
+										{gethomepageConfig(
+											server_url,
+											"BASE64_ENCODED_CREDENTIALS",
+										)}
 									</pre>
 								</div>
 
@@ -1434,7 +1429,7 @@ const Integrations = () => {
 										<strong>How to generate BASE64_ENCODED_CREDENTIALS:</strong>
 									</p>
 									<pre className="text-xs text-blue-800 dark:text-blue-300 font-mono bg-blue-100 dark:bg-blue-900/40 p-2 rounded overflow-x-auto">
-										{`echo -n "YOUR_API_KEY:YOUR_API_SECRET" | base64`}
+										{`echo -n "YOUR_API_KEY:YOUR_API_SECRET" | base64 | tr -d '\\n'`}
 									</pre>
 									<p className="text-xs text-blue-800 dark:text-blue-300 mt-2">
 										Replace YOUR_API_KEY and YOUR_API_SECRET with your actual
@@ -1447,43 +1442,21 @@ const Integrations = () => {
 										Additional Widget Examples
 									</h4>
 									<p className="text-xs text-blue-800 dark:text-blue-300 mb-2">
-										You can create multiple widgets to display different
-										statistics:
+										To show other statistics, replace the mappings of the widget
+										above:
 									</p>
-									<div className="space-y-2 text-xs text-blue-800 dark:text-blue-300 font-mono">
-										<div className="bg-blue-100 dark:bg-blue-900/40 p-2 rounded">
-											<strong>Security Updates Widget:</strong>
-											<br />
-											type: customapi
-											<br />
-											key: security_updates
-											<br />
-											value: hosts_with_security_updates
-											<br />
-											label: Security Updates
-										</div>
-										<div className="bg-blue-100 dark:bg-blue-900/40 p-2 rounded">
-											<strong>Up-to-Date Hosts Widget:</strong>
-											<br />
-											type: customapi
-											<br />
-											key: up_to_date_hosts
-											<br />
-											value: total_hosts
-											<br />
-											label: Up-to-Date Hosts
-										</div>
-										<div className="bg-blue-100 dark:bg-blue-900/40 p-2 rounded">
-											<strong>Recent Activity Widget:</strong>
-											<br />
-											type: customapi
-											<br />
-											key: recent_updates_24h
-											<br />
-											value: total_hosts
-											<br />
-											label: Updates (24h)
-										</div>
+									<div className="space-y-2 text-xs text-blue-800 dark:text-blue-300">
+										{GETHOMEPAGE_MAPPINGS.map(({ title, yaml }) => (
+											<div
+												key={title}
+												className="bg-blue-100 dark:bg-blue-900/40 p-2 rounded"
+											>
+												<strong>{title}</strong>
+												<pre className="mt-1 font-mono overflow-x-auto">
+													{yaml}
+												</pre>
+											</div>
+										))}
 									</div>
 								</div>
 							</div>
@@ -1897,6 +1870,9 @@ const Integrations = () => {
 											}
 											className="w-full px-3 py-2 border border-secondary-300 dark:border-secondary-600 rounded-md bg-white dark:bg-secondary-700 text-secondary-900 dark:text-white"
 										/>
+										<p className="mt-1 text-xs text-secondary-500 dark:text-white">
+											Your local time
+										</p>
 									</label>
 
 									<div className="flex flex-col sm:flex-row gap-3 pt-4">
@@ -2366,26 +2342,10 @@ const Integrations = () => {
 													<button
 														type="button"
 														onClick={() => {
-															const base64Creds = btoa(
-																`${new_token.token_key}:${new_token.token_secret}`,
+															copy_to_clipboard(
+																gethomepage_config,
+																"gethomepage-config",
 															);
-															const config = `- PatchMon:
-    href: ${server_url}
-    description: PatchMon Statistics
-    icon: ${server_url}/assets/logo_square_default.svg
-    widget:
-      type: customapi
-      url: ${server_url}/api/v1/gethomepage/stats
-      headers:
-        Authorization: Basic ${base64Creds}
-      mappings:
-       - field: total_hosts
-          label: Total Hosts
-       - field: hosts_needing_updates
-          label: Needs Updates
-       - field: security_updates
-          label: Security Updates`;
-															copy_to_clipboard(config, "gethomepage-config");
 														}}
 														className="btn-primary flex items-center gap-1 px-2 py-1 text-xs"
 													>
@@ -2404,27 +2364,7 @@ const Integrations = () => {
 												</div>
 												<textarea
 													id={gethomepage_config_id}
-													value={(() => {
-														const base64Creds = btoa(
-															`${new_token.token_key}:${new_token.token_secret}`,
-														);
-														return `- PatchMon:
-    href: ${server_url}
-    description: PatchMon Statistics
-    icon: ${server_url}/assets/logo_square_default.svg
-    widget:
-      type: customapi
-      url: ${server_url}/api/v1/gethomepage/stats
-      headers:
-        Authorization: Basic ${base64Creds}
-      mappings:
-       - field: total_hosts
-          label: Total Hosts
-       - field: hosts_needing_updates
-          label: Needs Updates
-       - field: security_updates
-          label: Security Updates`;
-													})()}
+													value={gethomepage_config}
 													readOnly
 													rows={12}
 													className="w-full px-3 py-2 border border-secondary-300 dark:border-secondary-600 rounded-md bg-secondary-50 dark:bg-secondary-900 text-secondary-900 dark:text-white font-mono text-xs resize-none"
@@ -2432,7 +2372,7 @@ const Integrations = () => {
 												<p className="text-xs text-secondary-500 dark:text-white mt-1">
 													💡 Paste into your GetHomepage{" "}
 													<code className="bg-secondary-100 dark:bg-secondary-700 px-1 rounded">
-														services.yml
+														services.yaml
 													</code>
 												</p>
 											</div>
@@ -2654,6 +2594,9 @@ const Integrations = () => {
 											}
 											className="w-full px-3 py-2 border border-secondary-300 dark:border-secondary-600 rounded-md bg-white dark:bg-secondary-700 text-secondary-900 dark:text-white"
 										/>
+										<p className="mt-1 text-xs text-secondary-500 dark:text-white">
+											Your local time
+										</p>
 									</label>
 
 									<div className="flex flex-col sm:flex-row gap-3 pt-4">

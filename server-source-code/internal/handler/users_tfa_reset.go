@@ -35,6 +35,12 @@ func (h *UsersHandler) WithTfaReset(tfaLockout *store.TfaLockoutStore, audit *st
 	return h
 }
 
+// WithPasswordChecks wires the attempt limit for the passwords that confirm an action.
+func (h *UsersHandler) WithPasswordChecks(a *AuthHandler) *UsersHandler {
+	h.passwords = a
+	return h
+}
+
 type resetTfaRequest struct {
 	Password    string `json:"password"`
 	TfaToken    string `json:"tfaToken"`
@@ -91,7 +97,12 @@ func (h *UsersHandler) ResetTfa(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusForbidden, "Resetting two-factor authentication requires an account with a local password")
 		return
 	}
-	if err := bcrypt.CompareHashAndPassword([]byte(strings.TrimSpace(*actor.PasswordHash)), []byte(req.Password)); err != nil {
+	right, answered := h.passwords.checkOwnPassword(w, r, actor, req.Password)
+	if answered {
+		h.denyTfaReset(r, "password_check_refused", actorID, targetID)
+		return
+	}
+	if !right {
 		h.denyTfaReset(r, "invalid_password", actorID, targetID)
 		Error(w, http.StatusForbidden, "Your password is incorrect")
 		return
@@ -173,6 +184,9 @@ func (h *UsersHandler) ResetTfa(w http.ResponseWriter, r *http.Request) {
 	}
 	if h.tfaLockout != nil {
 		h.tfaLockout.ClearLockout(ctx, target.ID)
+	}
+	if tempHash != nil {
+		h.passwords.clearOwnPasswordCount(ctx, target.ID)
 	}
 	if n := h.terminals.CloseUser(ctx, target.ID, TerminalCloseAccountChanged); n > 0 && h.log != nil {
 		h.log.Info("closed SSH terminals after a two-factor reset", "user_id", target.ID, "terminals", n)
