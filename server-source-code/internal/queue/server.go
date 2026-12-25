@@ -168,6 +168,7 @@ func Mux(opts MuxOpts) *asynq.ServeMux {
 		mux.Handle(typ, wrap(typ, calendarRebuild))
 	}
 	mux.Handle(TypeCoordinationLoops, wrap(TypeCoordinationLoops, NewCoordinationLoopsHandler(db, opts.PoolCache, opts.RDB, opts.RedisCache, log)))
+	mux.Handle(TypeHypervisorMatch, wrap(TypeHypervisorMatch, NewHypervisorMatchHandler(db, opts.PoolCache, opts.RDB, opts.RedisCache, opts.QueueClient, log)))
 	mux.Handle(TypePendingApply, wrap(TypePendingApply, NewPendingApplyHandler(db, opts.PoolCache, opts.RDB, opts.RedisCache, opts.PendingApply, log)))
 	mux.Handle(TypeRefreshIntegrationStatus, wrap(TypeRefreshIntegrationStatus, NewRefreshIntegrationStatusHandler(registry, db, opts.PoolCache, log)))
 	mux.Handle(TypeDockerInventoryRefresh, wrap(TypeDockerInventoryRefresh, NewDockerInventoryRefreshHandler(registry, db, opts.PoolCache, log)))
@@ -329,6 +330,11 @@ func NewScheduler(opts asynq.RedisClientOpt, db *database.DB, log *slog.Logger) 
 
 	runStepsTask := asynq.NewTask(TypeAdvanceRunSteps, nil)
 	if _, err := scheduler.Register("* * * * *", runStepsTask, asynq.Queue(QueuePatching), asynq.MaxRetry(0), asynq.Unique(runStepsUniqueWindow)); err != nil {
+		return nil, err
+	}
+
+	hypervisorTask := asynq.NewTask(TypeHypervisorMatch, nil)
+	if _, err := scheduler.Register("23 * * * *", hypervisorTask, asynq.Queue(QueueAgentCommands), asynq.MaxRetry(1)); err != nil {
 		return nil, err
 	}
 

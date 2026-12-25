@@ -53,6 +53,7 @@ func TestMatch(t *testing.T) {
 		return with(g, func(g *Guest) { g.ID += "2" })
 	}
 	gone := func(g Guest) Guest { return with(g, func(g *Guest) { g.Gone = true }) }
+	rekeyed := func(g Guest) Guest { return with(g, func(g *Guest) { g.ClusterKey = "id:new" }) }
 	stale := func(g Guest) Guest {
 		return with(g, func(g *Guest) { g.NodeReportedAt = now.Add(-2 * time.Hour) })
 	}
@@ -111,6 +112,21 @@ func TestMatch(t *testing.T) {
 		{"deleted guest keeps a picked link", nil, nil, []Link{noGuest(linkTo("h", a, MethodManual, TrustLinked))}, map[string]string{"h": "- manual linked gone"}},
 		{"picked link returns with its guest", []Guest{onOther(a)}, nil, []Link{noGuest(linkTo("h", a, MethodManual, TrustLinked))}, map[string]string{"h": "a2 manual linked -"}},
 		{"a pick without evidence stays", []Guest{b}, nil, []Link{linkTo("h", b, MethodManual, TrustLinked)}, map[string]string{"h": "b manual linked -"}},
+		{"a flagged pick stays flagged without evidence", []Guest{c}, nil, []Link{flagged(linkTo("h", c, MethodManual, TrustLinked), ProblemChanged)}, map[string]string{"h": "c manual linked changed"}},
+		{"a flagged pick clears when host and guest agree again", []Guest{c}, []Edge{macEdge("h", "c")}, []Link{flagged(linkTo("h", c, MethodManual, TrustLinked), ProblemChanged)}, map[string]string{"h": "c manual linked -"}},
+		{"a confirmed pick whose MAC no longer matches", []Guest{c}, nil, []Link{confirmed(linkTo("h", c, MethodManual, TrustVerified))}, map[string]string{"h": "c manual linked changed"}},
+		{"a proven pick needs no evidence", []Guest{c}, nil, []Link{linkTo("h", c, MethodManual, TrustVerified)}, map[string]string{"h": "c manual verified -"}},
+		{"a link that moves away frees its guest in the same run", []Guest{vm("a", "104", "uuid-new"), vm("b", "131", "uuid-b")}, []Edge{uuidEdge("x", "a"), uuidEdge("h", "b")},
+			[]Link{linkTo("h", a, MethodUUID, TrustLinked), {HostID: "x", Trust: TrustLinked, Problem: ptr(ProblemAmbiguous)}}, map[string]string{"h": "b uuid linked -", "x": "a uuid linked -"}},
+		{"two hosts swap guests in one run", []Guest{vm("a", "104", "uuid-b"), vm("b", "131", "uuid-a")}, []Edge{uuidEdge("h", "b"), uuidEdge("x", "a")},
+			[]Link{linkTo("h", a, MethodUUID, TrustLinked), linkTo("x", b, MethodUUID, TrustLinked)}, map[string]string{"h": "b uuid linked -", "x": "a uuid linked -"}},
+		{"a false guest claimed the host first", []Guest{a, with(vm("f", "900", "uuid-a"), func(g *Guest) { g.ClusterKey = "c9" })}, []Edge{bothEdge("h", "a"), bothEdge("h", "f")},
+			[]Link{linkTo("h", with(vm("f", "900", "uuid-a"), func(g *Guest) { g.ClusterKey = "c9" }), MethodUUID, TrustVerified)}, map[string]string{"h": "- - linked ambiguous"}},
+		{"a second guest with the same MAC", []Guest{c, ct("d", "113")}, []Edge{macEdge("h", "c"), macEdge("h", "d")}, []Link{linkTo("h", c, MethodMAC, TrustLinked)}, map[string]string{"h": "- - linked ambiguous"}},
+		{"a weaker match elsewhere is no rival", []Guest{a, c}, []Edge{bothEdge("h", "a"), macEdge("h", "c")}, []Link{linkTo("h", a, MethodUUID, TrustVerified)}, map[string]string{"h": "a uuid verified -"}},
+		{"a pick keeps its guest beside a rival", []Guest{c, ct("d", "113")}, []Edge{macEdge("h", "c"), macEdge("h", "d")}, []Link{linkTo("h", c, MethodManual, TrustLinked)}, map[string]string{"h": "c manual linked -"}},
+		{"the old node got a new cluster key before the guest left it", []Guest{gone(rekeyed(a)), onOther(rekeyed(a))}, []Edge{bothEdge("h", "a2")}, []Link{linkTo("h", a, MethodUUID, TrustVerified)},
+			map[string]string{"h": "a2 uuid verified -"}},
 		{"a pick is flagged, not replaced", []Guest{a, b}, []Edge{bothEdge("h", "a")}, []Link{linkTo("h", b, MethodManual, TrustVerified)}, map[string]string{"h": "b manual linked changed"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -158,4 +174,5 @@ func TestMatch(t *testing.T) {
 }
 
 func flagged(l Link, problem string) Link { l.Problem = &problem; return l }
+func confirmed(l Link) Link               { l.VerifiedBy = ptr(VerifiedByPerson); return l }
 func noGuest(l Link) Link                 { l.GuestID = nil; return l }

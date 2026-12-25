@@ -72,6 +72,9 @@ func (h *HypervisorsHandler) JobResult(w http.ResponseWriter, r *http.Request) {
 		JSON(w, http.StatusConflict, map[string]string{"error": "This job is not active", "code": hypervisor.JobNotActive})
 		return
 	}
+	if matchingBusy(w, err) {
+		return
+	}
 	if err != nil {
 		slog.Error("hypervisor: could not store a job result", "host_id", host.ID, "error", err)
 		Error(w, http.StatusInternalServerError, "Failed to store the result")
@@ -96,6 +99,9 @@ func (h *HypervisorsHandler) VerifyLink(w http.ResponseWriter, r *http.Request) 
 	id, err := h.jobs.Verify(r.Context(), host.ID, linkAudit(r).ActorUserID, h.now().UTC())
 	if errors.Is(err, hypervisor.ErrNotVerified) {
 		JSON(w, http.StatusConflict, map[string]string{"error": "This link cannot be verified now. The host must be linked to a guest on a node that allows snapshots.", "code": hypervisor.NotLinked})
+		return
+	}
+	if matchingBusy(w, err) {
 		return
 	}
 	if err != nil && !errors.Is(err, store.ErrVerifyRunning) {
@@ -125,6 +131,9 @@ func (h *HypervisorsHandler) VerifyAll(w http.ResponseWriter, r *http.Request) {
 		case !errors.Is(verr, hypervisor.ErrNotVerified):
 			err = verr
 		}
+	}
+	if matchingBusy(w, err) {
+		return
 	}
 	if err != nil {
 		slog.Error("hypervisor: could not verify all guests", "host_id", host.ID, "error", err)

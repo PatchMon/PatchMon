@@ -289,8 +289,9 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 	}
 	installHandler := handler.NewInstallHandler(hostsStore, settingsStore, bootstrapStore, reportStore, log).WithLicense(lic).WithReboots(hostRebootsHandler).WithAudit(store.NewAuditLogsStore(dbProvider)).WithVulnScanFlips(vulnFlips).WithCheckinHook(hostsHandler.DeliverOnCheckin).WithNotifier(notifyEmit, dbProvider)
 	hypervisorsStore := store.NewHypervisorsStore(dbProvider)
-	installHandler.WithHypervisorLinks(hypervisorsStore)
-	hypervisorsHandler := handler.NewHypervisorsHandler(hypervisorsStore, hostsStore, permissionsStore, registry).WithGuestJobs(store.NewGuestSnapshotsStore(dbProvider), queueClient)
+	hypervisorMatcher := handler.NewHypervisorMatcher(hypervisorsStore, queueClient, redisResolver)
+	installHandler.WithHypervisorLinks(hypervisorsStore, hypervisorMatcher)
+	hypervisorsHandler := handler.NewHypervisorsHandler(hypervisorsStore, hostsStore, permissionsStore, registry).WithMatcher(hypervisorMatcher).WithGuestJobs(store.NewGuestSnapshotsStore(dbProvider), queueClient)
 	if queueClient != nil {
 		installHandler.WithPolicyScheduler(queueClient)
 	}

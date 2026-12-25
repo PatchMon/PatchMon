@@ -28,8 +28,9 @@ ON CONFLICT (node_host_id, external_id) DO UPDATE SET
 UPDATE hypervisor_guests SET gone_at = sqlc.arg('seen_at')::timestamptz
 WHERE node_host_id = sqlc.arg('node_host_id') AND gone_at IS NULL AND external_id <> ALL(sqlc.arg('reported')::text[]);
 
--- name: DeleteHypervisorGuestsGoneBefore :exec
-DELETE FROM hypervisor_guests WHERE node_host_id = $1 AND gone_at < sqlc.arg('before')::timestamptz;
+-- name: DeleteHypervisorGuestsNotNeeded :execrows
+DELETE FROM hypervisor_guests g WHERE g.node_host_id = $1 AND g.gone_at IS NOT NULL
+    AND (g.gone_at < sqlc.arg('before')::timestamptz OR NOT EXISTS (SELECT 1 FROM host_hypervisor_links l WHERE l.guest_id = g.id));
 
 -- name: DeleteHypervisorGuests :exec
 DELETE FROM hypervisor_guests WHERE node_host_id = $1;
@@ -40,31 +41,15 @@ SELECT g.id, g.node_host_id, g.external_id, g.kind, g.hardware_uuid, g.platform_
 FROM hypervisor_guests g
 JOIN hypervisors h ON h.host_id = g.node_host_id;
 
--- name: ListHostsMatchingGuests :many
-WITH host_macs AS (
-    SELECT h.id AS host_id, lower(i->>'macAddress') AS mac
-    FROM hosts h
-    CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(h.network_interfaces) = 'array' THEN h.network_interfaces ELSE '[]'::jsonb END) i
-    WHERE COALESCE(i->>'macAddress', '') <> ''
-),
-guest_macs AS (
-    SELECT g.id AS guest_id, g.node_host_id, m AS mac
-    FROM hypervisor_guests g CROSS JOIN LATERAL unnest(g.macs) m
-    WHERE g.gone_at IS NULL
-),
-pairs AS (
-    SELECT h.id AS host_id, g.id AS guest_id, true AS by_uuid
-    FROM hypervisor_guests g JOIN hosts h ON lower(h.machine_id) = g.hardware_uuid
-    WHERE g.kind = 'vm' AND g.gone_at IS NULL AND h.id <> g.node_host_id
-    UNION ALL
-    SELECT hm.host_id, gm.guest_id, false
-    FROM guest_macs gm JOIN host_macs hm ON hm.mac = gm.mac
-    WHERE hm.host_id <> gm.node_host_id
-)
-SELECT p.host_id::text AS host_id, p.guest_id::text AS guest_id, bool_or(p.by_uuid)::boolean AS by_uuid, bool_or(NOT p.by_uuid)::boolean AS by_mac
-FROM pairs p
-GROUP BY p.host_id, p.guest_id
-ORDER BY p.host_id, p.guest_id;
+-- The caller joins hosts and guests: as one query this takes seconds until the tables are analysed.
+-- name: ListHostsWithMachineIDs :many
+SELECT id, lower(machine_id)::text AS machine_id FROM hosts WHERE lower(machine_id) = ANY(sqlc.arg('machine_ids')::text[]);
+
+-- name: ListHostsWithMACs :many
+SELECT DISTINCT h.id, lower(i->>'macAddress')::text AS mac
+FROM hosts h
+CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(h.network_interfaces) = 'array' THEN h.network_interfaces ELSE '[]'::jsonb END) i
+WHERE lower(i->>'macAddress') = ANY(sqlc.arg('macs')::text[]);
 
 -- name: ListHypervisorLinks :many
 SELECT * FROM host_hypervisor_links ORDER BY host_id;
@@ -107,10 +92,13 @@ SELECT * FROM hypervisors WHERE host_id = $1;
 -- name: GetHypervisorGuests :many
 SELECT g.id, g.node_host_id, g.external_id, g.name, g.kind, g.state, g.hardware_uuid, g.platform_uid, g.macs, g.snapshot, g.gone_at,
     h.platform, h.platform_name, h.id_label, h.cluster_name, h.reported_at,
-    COALESCE(NULLIF(n.friendly_name, ''), h.node_name)::text AS node_label, n.api_id AS node_api_id
+    COALESCE(NULLIF(n.friendly_name, ''), h.node_name)::text AS node_label, n.api_id AS node_api_id,
+    host.id AS linked_host_id, host.friendly_name AS linked_host_name
 FROM hypervisor_guests g
 JOIN hypervisors h ON h.host_id = g.node_host_id
 JOIN hosts n ON n.id = g.node_host_id
+LEFT JOIN host_hypervisor_links l ON l.guest_id = g.id
+LEFT JOIN hosts host ON host.id = l.host_id
 WHERE g.id = ANY(sqlc.arg('ids')::text[])
 ORDER BY node_label, length(g.external_id), g.external_id;
 
@@ -166,8 +154,8 @@ LEFT JOIN host_hypervisor_links l ON l.guest_id = g.id
 LEFT JOIN hosts host ON host.id = l.host_id
 WHERE g.gone_at IS NULL
   AND (sqlc.arg('unlinked_only')::boolean = false OR l.host_id IS NULL)
-  AND (sqlc.narg('search')::text IS NULL OR g.name ILIKE '%' || sqlc.narg('search') || '%' OR g.external_id ILIKE '%' || sqlc.narg('search') || '%'
-    OR n.friendly_name ILIKE '%' || sqlc.narg('search') || '%')
+  AND (sqlc.narg('search')::text IS NULL OR g.external_id ILIKE '%' || sqlc.narg('search') || '%'
+    OR (sqlc.arg('search_names')::boolean AND (g.name ILIKE '%' || sqlc.narg('search') || '%' OR n.friendly_name ILIKE '%' || sqlc.narg('search') || '%')))
 ORDER BY node_label, length(g.external_id), g.external_id
 LIMIT sqlc.arg('row_limit');
 
@@ -175,7 +163,7 @@ LIMIT sqlc.arg('row_limit');
 SELECT l.host_id, g.node_host_id, g.external_id, g.kind, h.platform, h.id_label,
     COALESCE(NULLIF(n.friendly_name, ''), h.node_name)::text AS node_label
 FROM host_hypervisor_links l
-JOIN hypervisor_guests g ON g.id = l.guest_id
+JOIN hypervisor_guests g ON g.id = l.guest_id AND g.gone_at IS NULL
 JOIN hypervisors h ON h.host_id = g.node_host_id
 JOIN hosts n ON n.id = h.host_id
 WHERE l.host_id = ANY(sqlc.arg('host_ids')::text[]);
@@ -185,3 +173,40 @@ SELECT h.host_id, h.platform, COALESCE(NULLIF(n.friendly_name, ''), h.node_name)
 FROM hypervisors h
 JOIN hosts n ON n.id = h.host_id
 ORDER BY node_label, h.host_id;
+
+-- name: ListNodeGuestIdentities :many
+SELECT external_id, kind, hardware_uuid, platform_uid, macs, (gone_at IS NOT NULL)::boolean AS gone
+FROM hypervisor_guests WHERE node_host_id = $1;
+
+-- name: TwinWentSilent :one
+SELECT EXISTS (
+    SELECT 1 FROM hypervisor_guests g
+    JOIN hypervisors other ON other.cluster_key = sqlc.arg('cluster_key') AND other.host_id <> sqlc.arg('node_host_id')
+        AND other.reported_at >= sqlc.arg('after')::timestamptz AND other.reported_at < sqlc.arg('until')::timestamptz
+    JOIN hypervisor_guests twin ON twin.node_host_id = other.host_id AND twin.external_id = g.external_id AND twin.gone_at IS NULL
+    WHERE g.node_host_id = sqlc.arg('node_host_id') AND g.gone_at IS NULL
+);
+
+-- name: ListLinksOfGuests :many
+SELECT l.* FROM host_hypervisor_links l
+JOIN hypervisor_guests g ON g.id = l.guest_id
+WHERE g.node_host_id = $1 AND g.external_id = ANY(sqlc.arg('external_ids')::text[])
+ORDER BY l.host_id;
+
+-- name: LinksWaitForGuest :one
+SELECT EXISTS (SELECT 1 FROM host_hypervisor_links WHERE guest_id IS NULL AND NOT unlinked);
+
+-- name: LockHypervisor :one
+SELECT * FROM hypervisors WHERE host_id = $1 FOR UPDATE;
+
+-- name: IsHypervisor :one
+SELECT EXISTS (SELECT 1 FROM hypervisors WHERE host_id = $1);
+
+-- name: DeleteHypervisor :execrows
+DELETE FROM hypervisors WHERE host_id = $1;
+
+-- name: DeleteHypervisorsSilentSince :exec
+DELETE FROM hypervisors WHERE reported_at < sqlc.arg('since')::timestamptz;
+
+-- name: AnyHypervisorData :one
+SELECT (EXISTS (SELECT 1 FROM hypervisors) OR EXISTS (SELECT 1 FROM host_hypervisor_links))::boolean;

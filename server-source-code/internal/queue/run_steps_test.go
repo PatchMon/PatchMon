@@ -142,15 +142,21 @@ func (l *stepLab) text(sql string, args ...any) string {
 	return *v
 }
 
+// inventory sends the node's guest list, a little later than anything before it.
 func (l *stepLab) inventory(used float64) {
 	l.t.Helper()
+	l.now = l.now.Add(hypervisor.MinInventoryGap)
 	limit := int32(85)
 	id := "5b0c0f5e-0d0b-4f0e-9a55-3f1f4c1f7f10"
 	inv := &hypervisor.Inventory{Platform: "testhv", PlatformName: "Test", Version: "1", IDLabel: "ID", ClusterKey: "id:1", NodeName: "pve1", InventoryAllowed: true,
 		Capabilities: hypervisor.Capabilities{List: true, Identify: true, Snapshot: true, Delete: true}, Snapshots: hypervisor.SnapshotSettings{Allowed: true, MaxUsedPercent: &limit},
 		Guests: []hypervisor.ReportedGuest{{ExternalID: "104", Kind: "vm", Name: "db-01", State: "running", HardwareUUID: &id, MACs: []string{"bc:24:11:aa:bb:cc"},
 			Snapshot: &hypervisor.GuestSnapshot{Supported: true, Storage: []hypervisor.Storage{{Name: "thin", Type: "lvmthin", UsedPercent: &used}}}}}}
-	if err := store.NewHypervisorsStore(l.d).SaveInventory(l.ctx, l.node.id, inv, l.now); err != nil {
+	links := store.NewHypervisorsStore(l.d)
+	if _, err := links.SaveInventory(l.ctx, l.node.id, inv, l.now); err != nil {
+		l.t.Fatal(err)
+	}
+	if err := links.Match(l.ctx, l.now, nil); err != nil {
 		l.t.Fatal(err)
 	}
 }

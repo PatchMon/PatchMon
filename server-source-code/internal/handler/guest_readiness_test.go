@@ -51,6 +51,7 @@ func newSnapLab(t *testing.T, d *database.DB) *snapLab {
 
 func (l *snapLab) allowed() {
 	l.t.Helper()
+	l.now = l.now.Add(hypervisor.MinInventoryGap)
 	if code, out := l.call(http.MethodPost, "/hosts/guests", hvFixture(l.t, "inventory_snapshots_allowed.json"), &l.node); code != http.StatusOK {
 		l.t.Fatalf("inventory: %d %v", code, out)
 	}

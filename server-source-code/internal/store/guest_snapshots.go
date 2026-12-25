@@ -238,10 +238,32 @@ func (s *GuestSnapshotsStore) Started(ctx context.Context, id, nodeHostID string
 	return err
 }
 
+// linkTx runs fn, which reads and writes a link, in its turn with everything else that changes links.
+func (s *GuestSnapshotsStore) linkTx(ctx context.Context, now time.Time, fn func(q *db.Queries) error) error {
+	return matchingTx(ctx, s.db.DB(ctx), now, "", AuditEntry{}, func(q *db.Queries) (bool, error) { return false, fn(q) })
+}
+
+// changesLink reports whether a result can change the host's link.
+func changesLink(op string, r GuestJobResult) bool {
+	return op == GuestJobReadProof || (r.Code != nil && *r.Code == hypervisor.IdentityChanged)
+}
+
 // Finish stores a node's result once and applies it to the link or snapshot it is about.
 func (s *GuestSnapshotsStore) Finish(ctx context.Context, id, nodeHostID string, r GuestJobResult, now time.Time) (*GuestJobEnd, error) {
+	row, err := s.db.DB(ctx).Queries.GetGuestJob(ctx, id)
+	job, err := nilIfNoRows(&row, err)
+	if err != nil {
+		return nil, err
+	}
+	if job == nil {
+		return nil, ErrJobNotActive
+	}
+	run := s.Tx
+	if changesLink(job.Op, r) {
+		run = func(ctx context.Context, fn func(q *db.Queries) error) error { return s.linkTx(ctx, now, fn) }
+	}
 	var end *GuestJobEnd
-	err := s.Tx(ctx, func(q *db.Queries) error {
+	err = run(ctx, func(q *db.Queries) error {
 		row, err := q.LockGuestJob(ctx, id)
 		job, err := nilIfNoRows(&row, err)
 		if err != nil {
@@ -508,9 +530,6 @@ func markLinkChanged(ctx context.Context, q *db.Queries, job db.GuestJob, now ti
 
 // verifyLink trusts the link a proof was asked for, unless the link has moved to another guest since.
 func verifyLink(ctx context.Context, q *db.Queries, job db.GuestJob, now time.Time) error {
-	if err := q.LockHypervisorMatching(ctx); err != nil {
-		return err
-	}
 	g, err := hypervisor.GuestToProve(ctx, q, job.HostID)
 	if errors.Is(err, hypervisor.ErrNotVerified) {
 		return nil
@@ -551,18 +570,13 @@ func trustLink(ctx context.Context, q *db.Queries, g hypervisor.ProofGuest, by s
 	return insertAuditLog(ctx, q, audit)
 }
 
-func ptrTo[T any](v T) *T { return &v }
-
 // ErrVerifyRunning is returned when a proof for the host is already under way.
 var ErrVerifyRunning = errors.New("a verification is already under way")
 
 // Verify asks for a proof of a host's link and returns the job.
 func (s *GuestSnapshotsStore) Verify(ctx context.Context, hostID, userID string, now time.Time) (string, error) {
 	var id string
-	err := s.Tx(ctx, func(q *db.Queries) error {
-		if err := q.LockHypervisorMatching(ctx); err != nil {
-			return err
-		}
+	err := s.linkTx(ctx, now, func(q *db.Queries) error {
 		g, err := hypervisor.GuestToProve(ctx, q, hostID)
 		if err != nil {
 			return err
@@ -587,10 +601,7 @@ var (
 
 // Confirm trusts a link on a person's word. The host must still share a UUID or MAC with the guest.
 func (s *GuestSnapshotsStore) Confirm(ctx context.Context, hostID, guestID, externalID string, audit AuditEntry, now time.Time) error {
-	return s.Tx(ctx, func(q *db.Queries) error {
-		if err := q.LockHypervisorMatching(ctx); err != nil {
-			return err
-		}
+	return s.linkTx(ctx, now, func(q *db.Queries) error {
 		g, err := hypervisor.GuestToProve(ctx, q, hostID)
 		if err != nil {
 			return err
