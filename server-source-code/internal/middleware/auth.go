@@ -60,7 +60,7 @@ func AuthWithSessionCheck(cfg *config.Config, sessionsStore *store.SessionsStore
 				return
 			}
 			if source == "cookie" && changesState(r.Method) && !sameOrigin(r) {
-				writeOriginMismatch(w)
+				WriteOriginMismatch(w)
 				return
 			}
 

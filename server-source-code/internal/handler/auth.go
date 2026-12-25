@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/base64"
@@ -551,7 +552,7 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	h.completeLogin(w, r, user, false, "")
+	h.completeLogin(w, r, user, false, "", "")
 }
 
 func (h *AuthHandler) loginAttrs(r *http.Request, user *models.User) []any {
@@ -567,7 +568,7 @@ type VerifyTfaRequest struct {
 	Username   string `json:"username"`
 	Token      string `json:"token"`
 	RememberMe bool   `json:"remember_me"` // frontend sends snake_case
-	// Single-use proof of the first factor, issued by Login.
+	// Single-use proof of the first factor, issued by Login. Empty after Discord, whose ticket is in a cookie.
 	TfaTicket string `json:"tfa_ticket"`
 }
 
@@ -604,12 +605,26 @@ func (h *AuthHandler) VerifyTfa(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusInternalServerError, "Two-factor verification unavailable")
 		return
 	}
-	pending, err := h.pendingLogin.Consume(r.Context(), req.TfaTicket)
-	if err != nil {
+	ticket, fromCookie := req.TfaTicket, false
+	if c, err := r.Cookie(pendingTfaCookieName(r)); ticket == "" && err == nil && c.Value != "" {
+		if !middleware.SameOrigin(r) {
+			middleware.WriteOriginMismatch(w)
+			return
+		}
+		ticket, fromCookie = c.Value, true
+		setPendingTfaCookie(w, r, "", -1)
+	}
+	pending, err := h.pendingLogin.Consume(r.Context(), ticket)
+	if err != nil || fromCookie != (pending.Method == store.PendingLoginDiscord) {
 		// The username is whatever the client typed; the trusted identity comes
 		// from the ticket, which is exactly what failed here.
 		h.logLoginFailure(r, "tfa_ticket_invalid", "", "", "claimed_username", truncateForLog(req.Username, 64))
 		Error(w, http.StatusUnauthorized, "Login session expired, please sign in again")
+		return
+	}
+	if pending.Method == store.PendingLoginDiscord && ssoFallback != "" {
+		h.logLoginFailure(r, "local_auth_disabled", "", pending.UserID, "method", pending.Method)
+		Error(w, http.StatusForbidden, "Discord sign-in is disabled. Please use SSO.")
 		return
 	}
 
@@ -675,7 +690,7 @@ func (h *AuthHandler) VerifyTfa(w http.ResponseWriter, r *http.Request) {
 		h.tfaLockout.ClearFailedAttempts(r.Context(), user.ID)
 	}
 
-	h.completeLogin(w, r, user, req.RememberMe && ssoFallback == "", ssoFallback)
+	h.completeLogin(w, r, user, req.RememberMe && ssoFallback == "", ssoFallback, pending.Method)
 }
 
 const (
@@ -813,8 +828,8 @@ func setAuthCookiesWithRemember(w http.ResponseWriter, r *http.Request, accessTo
 	})
 }
 
-// completeLogin creates tokens (ssoFallback is why a password was allowed although SSO is required), optionally creates session for remember-me, sets cookies, returns JSON.
-func (h *AuthHandler) completeLogin(w http.ResponseWriter, r *http.Request, user *models.User, rememberMe bool, ssoFallback string) {
+// completeLogin creates tokens (ssoFallback is why a password was allowed although SSO is required, method is empty for a password), optionally creates session for remember-me, sets cookies, returns JSON.
+func (h *AuthHandler) completeLogin(w http.ResponseWriter, r *http.Request, user *models.User, rememberMe bool, ssoFallback, method string) {
 	expiresIn := h.getJwtExpiresInSeconds(r.Context())
 
 	refreshExpSec := int64(7 * 24 * 3600)
@@ -864,7 +879,7 @@ func (h *AuthHandler) completeLogin(w http.ResponseWriter, r *http.Request, user
 
 	signedIn, sessErr := h.sessions.SignIn(r.Context(), user, in)
 	if sessErr != nil {
-		h.logSessionRefused(r, "password", user, sessErr)
+		h.logSessionRefused(r, cmp.Or(method, "password"), user, sessErr)
 	}
 	if errors.Is(sessErr, store.ErrSignInChanged) {
 		Error(w, http.StatusUnauthorized, signInChangedMessage)
@@ -883,7 +898,11 @@ func (h *AuthHandler) completeLogin(w http.ResponseWriter, r *http.Request, user
 	}
 	h.recordLastLogin(r, user)
 	if h.log != nil {
-		h.log.Info("login succeeded", h.loginAttrs(r, user)...)
+		attrs := h.loginAttrs(r, user)
+		if method != "" {
+			attrs = append(attrs, "method", method)
+		}
+		h.log.Info("login succeeded", attrs...)
 	}
 	if ssoFallback != "" {
 		h.recordSSOFallbackLogin(r, user, ssoFallback)
@@ -902,26 +921,7 @@ func (h *AuthHandler) completeLogin(w http.ResponseWriter, r *http.Request, user
 
 	setAuthCookiesWithRemember(w, r, accessToken, refreshToken, expiresIn, rememberMe, h.cfg.Env, false, h.authBrowserSessionCookies(r.Context()))
 
-	// Emit user_login event
-	if h.notify != nil {
-		if d := h.db.DB(r.Context()); d != nil {
-			h.notify.EmitEvent(r.Context(), d, hostctx.TenantHostKey(r.Context()), notifications.Event{
-				Type:          "user_login",
-				Severity:      "informational",
-				Title:         "User Login",
-				Message:       "User " + user.Username + " logged in successfully.",
-				ReferenceType: "user",
-				ReferenceID:   user.ID,
-				Metadata: map[string]interface{}{
-					"user_id":    user.ID,
-					"username":   user.Username,
-					"role":       user.Role,
-					"ip_address": h.clientIP(r),
-					"user_agent": r.UserAgent(),
-				},
-			})
-		}
-	}
+	h.emitLogin(r, user, method)
 
 	resp := map[string]interface{}{
 		"message":       "Login successful",
@@ -1209,7 +1209,40 @@ func (h *AuthHandler) startOidcSession(w http.ResponseWriter, r *http.Request, u
 	return err
 }
 
-var ssoMethodLabels = map[string]string{"oidc": "OIDC", "portal": "the client portal"}
+var ssoMethodLabels = map[string]string{"oidc": "OIDC", "portal": "the client portal", store.PendingLoginDiscord: "Discord"}
+
+// loginEvent describes a sign-in. An empty method is a password.
+func (h *AuthHandler) loginEvent(r *http.Request, user *models.User, method string) notifications.Event {
+	ev := notifications.Event{
+		Type:          "user_login",
+		Severity:      "informational",
+		Title:         "User Login",
+		Message:       "User " + user.Username + " logged in successfully.",
+		ReferenceType: "user",
+		ReferenceID:   user.ID,
+		Metadata: map[string]interface{}{
+			"user_id":    user.ID,
+			"username":   user.Username,
+			"role":       user.Role,
+			"ip_address": h.clientIP(r),
+			"user_agent": r.UserAgent(),
+		},
+	}
+	if method != "" {
+		ev.Message = "User " + user.Username + " logged in via " + ssoMethodLabels[method] + "."
+		ev.Metadata["method"] = method
+	}
+	return ev
+}
+
+func (h *AuthHandler) emitLogin(r *http.Request, user *models.User, method string) {
+	if h.notify == nil {
+		return
+	}
+	if d := h.db.DB(r.Context()); d != nil {
+		h.notify.EmitEvent(r.Context(), d, hostctx.TenantHostKey(r.Context()), h.loginEvent(r, user, method))
+	}
+}
 
 // startSSOSession creates the session, sets the auth cookies and returns the session id. It has logged the error it returns.
 func (h *AuthHandler) startSSOSession(w http.ResponseWriter, r *http.Request, user *models.User, method string) (string, error) {
@@ -1238,86 +1271,8 @@ func (h *AuthHandler) startSSOSession(w http.ResponseWriter, r *http.Request, us
 	}
 	setAuthCookiesWithRemember(w, r, accessToken, refreshToken, expiresIn, false, h.cfg.Env, true, h.authBrowserSessionCookies(r.Context()))
 
-	if h.notify != nil {
-		if d := h.db.DB(r.Context()); d != nil {
-			h.notify.EmitEvent(r.Context(), d, hostctx.TenantHostKey(r.Context()), notifications.Event{
-				Type:          "user_login",
-				Severity:      "informational",
-				Title:         "User Login",
-				Message:       "User " + user.Username + " logged in via " + ssoMethodLabels[method] + ".",
-				ReferenceType: "user",
-				ReferenceID:   user.ID,
-				Metadata: map[string]interface{}{
-					"user_id":    user.ID,
-					"username":   user.Username,
-					"role":       user.Role,
-					"ip_address": h.clientIP(r),
-					"user_agent": r.UserAgent(),
-					"method":     method,
-				},
-			})
-		}
-	}
-
+	h.emitLogin(r, user, method)
 	return sessionID, nil
-}
-
-// CompleteDiscordLogin creates tokens, sets cookies, and redirects to /?discord=success.
-// Used by Discord OAuth callback after successful authentication.
-func (h *AuthHandler) CompleteDiscordLogin(w http.ResponseWriter, r *http.Request, user *models.User, returnTo string) {
-	expiresIn := h.getJwtExpiresInSeconds(r.Context())
-	refreshExpSec := int64(7 * 24 * 3600)
-	refreshToken, err := h.createRefreshToken(user.ID, user.Role, refreshExpSec)
-	if err != nil {
-		if h.log != nil {
-			h.log.Error("discord token creation failed", "user_id", user.ID, "error", err)
-		}
-		http.Redirect(w, r, "/login?error=Authentication+failed", http.StatusFound)
-		return
-	}
-	signedIn, err := h.sessions.SignIn(r.Context(), user, h.newSession(r, refreshToken, refreshExpSec))
-	if err != nil {
-		h.logSessionRefused(r, "discord", user, err)
-		http.Redirect(w, r, "/login?error=Authentication+failed", http.StatusFound)
-		return
-	}
-	h.recordLastLogin(r, user)
-	accessToken, err := h.createAccessToken(user.ID, user.Role, signedIn.Session.ID, expiresIn)
-	if err != nil {
-		if h.log != nil {
-			h.log.Error("discord token creation failed", "user_id", user.ID, "error", err)
-		}
-		http.Redirect(w, r, "/login?error=Authentication+failed", http.StatusFound)
-		return
-	}
-	setAuthCookiesWithRemember(w, r, accessToken, refreshToken, expiresIn, false, h.cfg.Env, true, h.authBrowserSessionCookies(r.Context()))
-
-	// Emit user_login event for Discord login
-	if h.notify != nil {
-		if d := h.db.DB(r.Context()); d != nil {
-			h.notify.EmitEvent(r.Context(), d, hostctx.TenantHostKey(r.Context()), notifications.Event{
-				Type:          "user_login",
-				Severity:      "informational",
-				Title:         "User Login",
-				Message:       "User " + user.Username + " logged in via Discord.",
-				ReferenceType: "user",
-				ReferenceID:   user.ID,
-				Metadata: map[string]interface{}{
-					"user_id":    user.ID,
-					"username":   user.Username,
-					"role":       user.Role,
-					"ip_address": h.clientIP(r),
-					"user_agent": r.UserAgent(),
-					"method":     "discord",
-				},
-			})
-		}
-	}
-
-	// Redirect to root (not /login) so the SPA auth bootstrap validates the fresh cookie
-	// via /auth/profile and renders the dashboard directly. Relative redirect avoids
-	// ERR_INVALID_REDIRECT from malformed CORS_ORIGIN.
-	http.Redirect(w, r, loginRedirect(returnTo, "/?discord=success"), http.StatusFound)
 }
 
 // isSecureRequest returns true if the request is over HTTPS (TLS or X-Forwarded-Proto).

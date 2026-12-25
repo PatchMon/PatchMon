@@ -12,6 +12,7 @@ export const safeReturnTo = (value) => {
 	return value;
 };
 
-export const leaveForReturnTo = (url) => {
-	window.location.assign(url);
+export const leaveForReturnTo = (url, { replace = false } = {}) => {
+	if (replace) window.location.replace(url);
+	else window.location.assign(url);
 };

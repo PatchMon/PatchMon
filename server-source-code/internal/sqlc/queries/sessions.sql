@@ -53,7 +53,16 @@ WHERE id = $1 AND user_id = $11;
 SELECT id, user_id, refresh_token, access_token_hash, ip_address, user_agent,
     device_fingerprint, device_id, last_activity, expires_at, created_at, is_revoked,
     tfa_remember_me, tfa_bypass_until, login_count, last_login_ip, authenticated_at
-FROM user_sessions WHERE refresh_token = $1 AND is_revoked = false AND expires_at > NOW();
+FROM user_sessions
+WHERE (refresh_token = sqlc.arg(refresh_token_hash)::text OR (refresh_token = sqlc.arg(refresh_token)::text AND refresh_token !~ '^[0-9a-f]{64}$'))
+  AND is_revoked = false AND expires_at > NOW();
+
+-- name: HashSessionRefreshToken :exec
+UPDATE user_sessions SET refresh_token = sqlc.arg(refresh_token_hash)::text WHERE id = sqlc.arg(id) AND refresh_token = sqlc.arg(refresh_token)::text;
+
+-- name: HashStoredRefreshTokens :exec
+UPDATE user_sessions SET refresh_token = encode(sha256(convert_to(refresh_token, 'UTF8')), 'hex')
+WHERE refresh_token !~ '^[0-9a-f]{64}$';
 
 -- name: GetSessionByID :one
 SELECT id, user_id, refresh_token, access_token_hash, ip_address, user_agent,

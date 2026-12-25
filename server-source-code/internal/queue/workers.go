@@ -324,15 +324,20 @@ func (h *SessionCleanupHandler) ProcessTask(ctx context.Context, t *asynq.Task) 
 		if err != nil {
 			return err
 		}
-		return d.Queries.DeleteExpiredSessions(ctx)
+		return cleanUpSessions(ctx, d)
 	}
 	forEachDB(ctx, h.defaultDB, h.poolCache, func(ctx context.Context, d *database.DB, host string) {
-		if err := d.Queries.DeleteExpiredSessions(ctx); err != nil {
+		if err := cleanUpSessions(ctx, d); err != nil {
 			h.log.Warn("session cleanup failed", "host", host, "error", err)
 		}
 	})
 	h.log.Info("session cleanup completed")
 	return nil
+}
+
+// cleanUpSessions also hashes refresh tokens that a server of an older release stored after migration 000125.
+func cleanUpSessions(ctx context.Context, d *database.DB) error {
+	return errors.Join(d.Queries.DeleteExpiredSessions(ctx), d.Queries.HashStoredRefreshTokens(ctx))
 }
 
 // OrphanedRepoCleanupHandler handles orphaned-repo-cleanup jobs.

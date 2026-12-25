@@ -11,20 +11,25 @@ import (
 func TestEverySignInRecordsLastLogin(t *testing.T) {
 	t.Parallel()
 
-	for name, call := range map[string]string{"recordLastLogin": "UpdateLastLogin", "completeLogin": "recordLastLogin", "startSSOSession": "recordLastLogin", "CompleteDiscordLogin": "recordLastLogin"} {
+	for name, path := range map[string]struct{ file, call string }{
+		"recordLastLogin":      {"auth.go", "UpdateLastLogin"},
+		"completeLogin":        {"auth.go", "recordLastLogin"},
+		"startSSOSession":      {"auth.go", "recordLastLogin"},
+		"CompleteDiscordLogin": {"discord_two_factor.go", "startSSOSession"},
+	} {
 		signedIn, recorded := token.NoPos, token.NoPos
-		ast.Inspect(findFunc(t, "auth.go", name), func(n ast.Node) bool {
+		ast.Inspect(findFunc(t, path.file, name), func(n ast.Node) bool {
 			if c, ok := n.(*ast.CallExpr); ok {
 				if sel, ok := c.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "SignIn" {
 					signedIn = c.Pos()
-				} else if ok && sel.Sel.Name == call {
+				} else if ok && sel.Sel.Name == path.call {
 					recorded = c.Pos()
 				}
 			}
 			return true
 		})
 		if recorded == token.NoPos || recorded < signedIn {
-			t.Errorf("%s does not call %s after the session is made", name, call)
+			t.Errorf("%s does not call %s after the session is made", name, path.call)
 		}
 	}
 }
