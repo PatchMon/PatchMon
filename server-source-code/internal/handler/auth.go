@@ -333,14 +333,11 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 		h.log.Debug("auth login attempt", "username", req.Username)
 	}
 
-	// Login lockout: check before password verification
-	if h.loginLockout != nil {
-		identifier := h.loginLockout.Identifier(h.clientIP(r), req.Username)
-		if locked, remainingSec := h.loginLockout.IsLocked(r.Context(), identifier); locked {
-			h.logLoginFailure(r, "locked_out", req.Username, "")
-			writeLoginLockedResponse(w, remainingSec)
-			return
-		}
+	attempt := h.loginAttempt(r, req.Username)
+	if allowed, retryAfter := attempt.reserve(); !allowed {
+		h.logLoginFailure(r, "locked_out", req.Username, "")
+		writeLoginLockedResponse(w, retryAfter)
+		return
 	}
 
 	user, err := h.users.GetByUsernameOrEmail(r.Context(), req.Username)
@@ -348,10 +345,12 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 		// A DB failure is not a wrong username. Counting it would let an outage
 		// lock out the very people retrying a correct password.
 		if spendPasswordCheck(r.Context(), req.Password) != nil {
+			attempt.release()
 			h.writeLoginBusy(w, r, req.Username)
 			return
 		}
 		if authfail.Outage(err) {
+			attempt.release()
 			authfail.WriteUnavailable(w, "auth login", err, "ip", h.clientIP(r))
 			return
 		}
@@ -359,13 +358,9 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 		// for names that do not exist and stops being an "account exists" signal.
 		// Deliberately no notification event: the username is unbounded attacker
 		// input and each distinct guess would write a row.
-		if h.loginLockout != nil {
-			identifier := h.loginLockout.Identifier(h.clientIP(r), req.Username)
-			if _, locked := h.loginLockout.RecordFailedAttempt(r.Context(), identifier); locked {
-				h.logLoginFailure(r, "user_not_found", req.Username, "", "locked", true)
-				writeLoginLockedResponse(w, h.lockoutRemaining(r.Context(), identifier))
-				return
-			}
+		if attempt.fail(w) {
+			h.logLoginFailure(r, "user_not_found", req.Username, "", "locked", true)
+			return
 		}
 		h.logLoginFailure(r, "user_not_found", req.Username, "")
 		Error(w, http.StatusUnauthorized, "Invalid credentials")
@@ -378,10 +373,11 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 	// identify exactly the SSO-only accounts, now that unknown usernames do lock out.
 	if user.PasswordHash == nil {
 		if spendPasswordCheck(r.Context(), req.Password) != nil {
+			attempt.release()
 			h.writeLoginBusy(w, r, req.Username)
 			return
 		}
-		if locked := h.recordLoginFailure(w, r, req.Username); locked {
+		if attempt.fail(w) {
 			h.logLoginFailure(r, "no_password_set", req.Username, user.ID, "locked", true)
 			return
 		}
@@ -396,31 +392,27 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 	password := strings.TrimSpace(req.Password)
 	if err := loginBcrypt.compare(r.Context(), hash, password); err != nil {
 		if errors.Is(err, errLoginBusy) {
+			attempt.release()
 			h.writeLoginBusy(w, r, req.Username)
 			return
 		}
-		if h.loginLockout != nil {
-			identifier := h.loginLockout.Identifier(h.clientIP(r), req.Username)
-			_, locked := h.loginLockout.RecordFailedAttempt(r.Context(), identifier)
-			if locked {
-				h.emitEventAsync(r, notifications.Event{
-					Type:          "account_locked",
-					Severity:      "error",
-					Title:         "Account Locked",
-					Message:       "Account locked due to too many failed login attempts for user " + user.Username + ".",
-					ReferenceType: "user",
-					ReferenceID:   user.ID,
-					Metadata: map[string]interface{}{
-						"user_id":    user.ID,
-						"username":   user.Username,
-						"ip_address": h.clientIP(r),
-						"user_agent": r.UserAgent(),
-					},
-				})
-				h.logLoginFailure(r, "invalid_password", req.Username, user.ID, "locked", true)
-				writeLoginLockedResponse(w, h.lockoutRemaining(r.Context(), identifier))
-				return
-			}
+		if attempt.fail(w) {
+			h.emitEventAsync(r, notifications.Event{
+				Type:          "account_locked",
+				Severity:      "error",
+				Title:         "Account Locked",
+				Message:       "Account locked due to too many failed login attempts for user " + user.Username + ".",
+				ReferenceType: "user",
+				ReferenceID:   user.ID,
+				Metadata: map[string]interface{}{
+					"user_id":    user.ID,
+					"username":   user.Username,
+					"ip_address": h.clientIP(r),
+					"user_agent": r.UserAgent(),
+				},
+			})
+			h.logLoginFailure(r, "invalid_password", req.Username, user.ID, "locked", true)
+			return
 		}
 		h.emitEventAsync(r, notifications.Event{
 			Type:          "user_login_failed",
@@ -447,7 +439,7 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 
 	// Only after the password is proven, so the message cannot confirm a disabled account to a guesser.
 	if !user.IsActive {
-		if locked := h.recordLoginFailure(w, r, req.Username); locked {
+		if attempt.fail(w) {
 			h.logLoginFailure(r, "account_disabled", req.Username, user.ID, "locked", true)
 			return
 		}
@@ -460,7 +452,7 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 		// Answered like a wrong password, so an outage is not a password oracle for ordinary accounts.
 		if user.Role != "superadmin" {
 			h.recordAuditAsync(r, auditEventSSOFallbackRefused, user, false, map[string]any{"reason": "not_superadmin", "sso_reason": localAuthFallback})
-			if locked := h.recordLoginFailure(w, r, req.Username); locked {
+			if attempt.fail(w) {
 				h.logLoginFailure(r, "sso_fallback_not_superadmin", req.Username, user.ID, "locked", true)
 				return
 			}
@@ -485,7 +477,7 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 					"reason":     localAuthFallback,
 				},
 			})
-			if locked := h.recordLoginFailure(w, r, req.Username); locked {
+			if attempt.fail(w) {
 				h.logLoginFailure(r, "sso_fallback_tfa_required", req.Username, user.ID, "sso_reason", localAuthFallback, "locked", true)
 				return
 			}
@@ -495,15 +487,11 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	attempt.succeed()
+
 	// Rehash exactly what was just verified; bcrypt cannot hash more than 72 bytes.
 	if cost, err := bcrypt.Cost([]byte(hash)); err == nil && cost < passwordBcryptCost && len(password) <= 72 {
 		h.upgradePasswordHash(r.Context(), user, password)
-	}
-
-	// Clear lockout on success
-	if h.loginLockout != nil {
-		identifier := h.loginLockout.Identifier(h.clientIP(r), req.Username)
-		h.loginLockout.ClearFailedAttempts(r.Context(), identifier)
 	}
 
 	// TFA check: if enabled, require TFA verification unless a valid device-trust
@@ -1085,23 +1073,6 @@ func (h *AuthHandler) logLoginFailure(r *http.Request, reason, username, userID 
 		attrs = append(attrs, "host", host)
 	}
 	h.log.Warn("login failed", append(attrs, extra...)...)
-}
-
-// recordLoginFailure counts an attempt against the lockout for branches that
-// reject before a password is ever checked, and writes the 429 itself when that
-// attempt is the one that trips it. Returning 401 on the trip and only 429 on
-// the request after would make the lockout arrive a request later than it does
-// for an unknown username, which is the enumeration signal this exists to close.
-func (h *AuthHandler) recordLoginFailure(w http.ResponseWriter, r *http.Request, username string) (handled bool) {
-	if h.loginLockout == nil {
-		return false
-	}
-	identifier := h.loginLockout.Identifier(h.clientIP(r), username)
-	if _, locked := h.loginLockout.RecordFailedAttempt(r.Context(), identifier); !locked {
-		return false
-	}
-	writeLoginLockedResponse(w, h.lockoutRemaining(r.Context(), identifier))
-	return true
 }
 
 // lockoutRemaining returns seconds left on a lockout, falling back to the

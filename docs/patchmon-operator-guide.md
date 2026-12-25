@@ -2283,6 +2283,8 @@ Because the counter is per username, a lockout does not stop an attacker who tri
 
 Usernames are matched case-insensitively, and the lockout counter follows the same rule, so `admin` and `Admin` are one account with one shared allowance rather than two.
 
+An attempt is counted before its password is checked and given back if the password could not be checked. Requests sent at the same time therefore share one allowance, and an attempt whose connection is dropped while the password is being checked still counts. When as many checks are running as there are attempts left, further requests are answered `429` straight away. A right password clears the count. Confirming an SSO sign-in and linking Discord with a password use the same allowance.
+
 | Variable | Default | Required | Description |
 |----------|---------|----------|-------------|
 | `MAX_LOGIN_ATTEMPTS` | `5` | No | Number of consecutive failed attempts against one username, from one client IP address, before further attempts on that combination are refused. |
@@ -2448,7 +2450,7 @@ The `reason` field distinguishes the failure:
 | `invalid_password` | The account exists and the password was wrong |
 | `account_disabled` | The correct password was given for a deactivated account. A wrong password for a deactivated account is logged as `invalid_password` |
 | `no_password_set` | The account has no local password, typically SSO-only |
-| `locked_out` | Refused on arrival because a lockout from earlier attempts is still in force |
+| `locked_out` | Refused on arrival because a lockout from earlier attempts is still in force, or because the attempts being checked at that moment are all that were left |
 | `busy` | Too many sign-ins were already being checked; the attempt waited about 5 seconds for a slot and was answered `503 Too many sign-in attempts, try again shortly`. It does not count towards the lockout |
 | `missing_credentials` | The request omitted the username or the password |
 | `username_too_long` | The submitted username exceeded 254 characters and was rejected before any lookup |
