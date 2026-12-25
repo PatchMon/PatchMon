@@ -1,22 +1,19 @@
-package packages
+package macpackages
 
 import (
 	"encoding/json"
-	"io"
 	"os"
 	"reflect"
 	"strings"
 	"testing"
 
-	"patchmon-agent/internal/macos"
+	"patchmon-agent/ee/macos"
 	"patchmon-agent/pkg/models"
-
-	"github.com/sirupsen/logrus"
 )
 
 func brewFixtureInventory(t *testing.T) BrewInventory {
 	t.Helper()
-	info, err := os.ReadFile("testdata/homebrew/info_installed.json")
+	info, err := os.ReadFile("../../internal/packages/testdata/homebrew/info_installed.json")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -24,7 +21,7 @@ func brewFixtureInventory(t *testing.T) BrewInventory {
 	if err != nil {
 		t.Fatal(err)
 	}
-	outdated, err := os.ReadFile("testdata/homebrew/outdated.json")
+	outdated, err := os.ReadFile("../../internal/packages/testdata/homebrew/outdated.json")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -251,21 +248,6 @@ func TestBrewFormulaCaskNameCollision(t *testing.T) {
 
 	if (BrewInventory{Items: map[string]BrewItem{"cask:herd": {Name: "herd", Kind: BrewKindCask}}}).ReportName(BrewItem{Name: "herd", Kind: BrewKindCask}) != "herd" {
 		t.Error("a cask without a clashing formula keeps its bare name")
-	}
-}
-
-func TestDedupePackageNames(t *testing.T) {
-	logger := logrus.New()
-	logger.SetOutput(io.Discard)
-	in := []models.Package{
-		{Name: "curl", Category: BrewKindFormula},
-		{Name: "Safari", Category: MacOSCategoryUpdate},
-		{Name: "curl", Category: BrewKindCask},
-		{Name: "wget"},
-	}
-	got := dedupePackageNames(logger, in)
-	if len(got) != 3 || got[0].Category != BrewKindFormula || got[2].Name != "wget" {
-		t.Fatalf("got %+v", got)
 	}
 }
 

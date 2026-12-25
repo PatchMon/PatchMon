@@ -6,7 +6,7 @@ import (
 	"context"
 	"time"
 
-	"patchmon-agent/internal/macos"
+	"patchmon-agent/ee/macos"
 )
 
 func installWarning() *string {

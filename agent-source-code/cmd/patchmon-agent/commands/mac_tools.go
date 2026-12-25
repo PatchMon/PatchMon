@@ -3,78 +3,21 @@ package commands
 import (
 	"context"
 	"fmt"
-	"math/rand/v2"
 	"runtime"
 	"strconv"
-	"time"
 
-	"patchmon-agent/internal/logutil"
-	"patchmon-agent/internal/macos"
+	"patchmon-agent/ee/macos"
 
 	"github.com/spf13/cobra"
 )
 
-const (
-	macToolsFailurePath = "/etc/patchmon/mac_tools_failure.json"
-	macToolsInterval    = 6 * time.Hour
-	macToolsMaxJitter   = 30 * time.Minute
-)
-
-func newMacToolsInstaller() *macos.MacToolsInstaller {
-	return &macos.MacToolsInstaller{
-		BrewPresent: macos.HomebrewPresent,
-		ConsoleUser: macos.CurrentConsoleUser,
-		IsAdmin:     macos.IsAdmin,
-		InstallHomebrew: func(ctx context.Context) error {
-			logger.Info("Installing Homebrew from its signed package...")
-			return macos.InstallHomebrewPkg(ctx, func() error {
-				cu, err := macos.CurrentConsoleUser()
-				if err != nil || !macos.IsAdmin(cu) {
-					return fmt.Errorf("%w: the administrator logged out before Homebrew could install", macos.ErrInstallDeferred)
-				}
-				return nil
-			})
-		},
-		Now:         time.Now,
-		FailurePath: macToolsFailurePath,
-		OnStatus: func(st macos.MacToolsStatus) {
-			if st.LastError != "" {
-				logger.WithField("error", logutil.Sanitize(st.LastError)).Warn("Homebrew install did not complete")
-			}
-			statusRecordMacTools(st)
-		},
-	}
-}
-
-// startMacToolsInstaller runs in the background so a slow download never
-// delays reports. The jitter spreads a fleet's first GitHub API calls.
 func startMacToolsInstaller(ctx context.Context) {
-	go func() {
-		statusRecordMacTools(newMacToolsInstaller().Snapshot(cfgManager.GetMacOSInstallTools()))
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(time.Duration(rand.Int64N(int64(macToolsMaxJitter)))):
-		}
-		for {
-			macToolsCycle(ctx)
-			select {
-			case <-ctx.Done():
-				return
-			case <-time.After(macToolsInterval):
-			}
-		}
-	}()
-}
-
-func macToolsCycle(ctx context.Context) {
-	applyManagedMacToolsPolicy()
-	inst := newMacToolsInstaller()
-	if !cfgManager.GetMacOSInstallTools() {
-		statusRecordMacTools(inst.Snapshot(false))
-		return
-	}
-	inst.Run(ctx)
+	(&macos.MacToolsSchedule{
+		Logger:      logger,
+		Enabled:     cfgManager.GetMacOSInstallTools,
+		ApplyPolicy: applyManagedMacToolsPolicy,
+		Record:      statusRecordMacTools,
+	}).Start(ctx)
 }
 
 var configSetMacToolsCmd = &cobra.Command{

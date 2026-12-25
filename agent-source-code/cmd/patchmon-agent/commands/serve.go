@@ -21,6 +21,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"patchmon-agent/ee/macpackages"
+	"patchmon-agent/ee/vulnscan"
 	"patchmon-agent/internal/client"
 	"patchmon-agent/internal/config"
 	"patchmon-agent/internal/integrations"
@@ -454,7 +456,7 @@ func runServiceLoop(stopCh <-chan struct{}) error {
 	if effectiveStopCh == nil {
 		effectiveStopCh = make(chan struct{}) // never closed
 	}
-	startVulnScheduler(effectiveStopCh, apiID)
+	vulnScanner().Start(effectiveStopCh, apiID)
 
 	for {
 		select {
@@ -560,7 +562,7 @@ func runServiceLoop(stopCh <-chan struct{}) error {
 				go refreshDockerInventory(ctx)
 			case "vuln_scan":
 				logger.Info("Running vulnerability inventory scan on server request...")
-				go runVulnScan("server request", false)
+				go vulnScanner().Run("server request", false)
 			case "docker_image_check":
 				logger.Info("Running Docker image update check on server request...")
 				go triggerDockerImageCheck(ctx)
@@ -1492,7 +1494,7 @@ type wsMsg struct {
 	packageNames       []string
 	dryRun             bool
 	windowsPatch       packages.WindowsPatchRequest
-	macosScope         packages.MacOSPatchScope
+	macosScope         macpackages.MacOSPatchScope
 	runOptions         *runOptions
 	packageVersions    map[string]string
 	patchParseError    string
@@ -1522,7 +1524,7 @@ var (
 // whose Homebrew names and softwareupdate labels need a separate validator.
 func validPatchPackageName(name string) bool {
 	if runtime.GOOS == "darwin" {
-		return packages.ValidMacOSPackageName(name)
+		return macpackages.ValidMacOSPackageName(name)
 	}
 	return validAptPackagePattern.MatchString(name) || privileged.ValidPackageName("apt", name)
 }
@@ -1880,7 +1882,7 @@ func connectOnce(out chan<- wsMsg, backoff *time.Duration) (connected bool, err 
 	if runtime.GOOS == "darwin" {
 		caps = append(caps, capabilityMacOSConfirmedUpdates)
 	}
-	vulnAnnounced := vulnCapable()
+	vulnAnnounced := vulnscan.Capable()
 	if vulnAnnounced {
 		caps = append(caps, "vuln-inventory")
 	}
@@ -1913,8 +1915,8 @@ func connectOnce(out chan<- wsMsg, backoff *time.Duration) (connected bool, err 
 	}()
 
 	go runWSPingLoop(conn, wsPingPeriod, done)
-	if vulnSupported() {
-		go watchVulnCapability(vulnAnnounced, time.Minute, vulnCapable, func() { _ = conn.Close() }, done)
+	if vulnscan.Supported() {
+		go vulnScanner().WatchCapability(vulnAnnounced, time.Minute, vulnscan.Capable, func() { _ = conn.Close() }, done)
 	}
 
 	configureWSDeadlines(conn)
@@ -2017,20 +2019,20 @@ func connectOnce(out chan<- wsMsg, backoff *time.Duration) (connected bool, err 
 			Rows       int    `json:"rows"`        // Terminal rows
 			Data       string `json:"data"`        // SSH input data
 			// run_patch fields
-			PatchRunID      string                        `json:"patch_run_id"`
-			PatchType       string                        `json:"patch_type"`
-			PackageName     string                        `json:"package_name"`
-			PackageNames    []string                      `json:"package_names"`
-			DryRun          bool                          `json:"dry_run"`
-			Targets         []packages.WindowsPatchTarget `json:"targets"`
-			IncludeUpdates  *bool                         `json:"include_updates"`
-			MacOSScope      *packages.MacOSPatchScopeJSON `json:"macos_scope"`
-			RunOptions      *runOptions                   `json:"run_options"`
-			PackageVersions map[string]string             `json:"package_versions"`
-			IncludeApps     *bool                         `json:"include_apps"`
-			RebootID        string                        `json:"reboot_id"`
-			DelaySeconds    int                           `json:"delay_seconds"`
-			Reason          string                        `json:"reason"`
+			PatchRunID      string                           `json:"patch_run_id"`
+			PatchType       string                           `json:"patch_type"`
+			PackageName     string                           `json:"package_name"`
+			PackageNames    []string                         `json:"package_names"`
+			DryRun          bool                             `json:"dry_run"`
+			Targets         []packages.WindowsPatchTarget    `json:"targets"`
+			IncludeUpdates  *bool                            `json:"include_updates"`
+			MacOSScope      *macpackages.MacOSPatchScopeJSON `json:"macos_scope"`
+			RunOptions      *runOptions                      `json:"run_options"`
+			PackageVersions map[string]string                `json:"package_versions"`
+			IncludeApps     *bool                            `json:"include_apps"`
+			RebootID        string                           `json:"reboot_id"`
+			DelaySeconds    int                              `json:"delay_seconds"`
+			Reason          string                           `json:"reason"`
 		}
 		if err := json.Unmarshal(data, &payload); err != nil {
 			logger.WithError(err).WithField("message_bytes", len(data)).Warn("Failed to parse WebSocket message")

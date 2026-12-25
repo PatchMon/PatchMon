@@ -1,6 +1,6 @@
 //go:build darwin
 
-package commands
+package macpatch
 
 import (
 	"context"
@@ -13,10 +13,37 @@ import (
 	"testing"
 	"time"
 
-	"patchmon-agent/internal/macos"
-	"patchmon-agent/internal/packages"
+	"patchmon-agent/ee/macos"
+	"patchmon-agent/ee/macpackages"
 	"patchmon-agent/pkg/models"
+
+	"github.com/sirupsen/logrus"
 )
+
+type testSink struct{ full *strings.Builder }
+
+func (s testSink) Write(p []byte) (int, error) { return s.full.Write(p) }
+func (s testSink) WriteString(str string)      { s.full.WriteString(str) }
+func (testSink) Flush()                        {}
+
+func testRunner(full *strings.Builder) *Runner {
+	sink := testSink{full}
+	logger := logrus.New()
+	logger.SetOutput(io.Discard)
+	return &Runner{
+		Logger: logger,
+		Sink:   sink,
+		Stream: func(cmd *exec.Cmd) (string, error) {
+			var out strings.Builder
+			w := io.MultiWriter(sink, &out)
+			cmd.Stdout, cmd.Stderr = w, w
+			err := cmd.Run()
+			return out.String(), err
+		},
+		FormatCmd:   func(name string, args ...string) string { return "$ " + name + " " + strings.Join(args, " ") + "\n" },
+		AgentBinary: "/usr/local/libexec/patchmon/patchmon-agent",
+	}
+}
 
 func TestMacPatchMarkerLines(t *testing.T) {
 	cases := []struct{ got, want string }{
@@ -25,29 +52,12 @@ func TestMacPatchMarkerLines(t *testing.T) {
 		{macPatchWouldInstall("curl", "8.23.0"), "PATCHMON: would-install curl 8.23.0\n"},
 		{macPatchConfirmed("Command Line Tools for Xcode 26.6-26.6", "26.6"), "PATCHMON: confirmed Command Line Tools for Xcode 26.6-26.6 26.6\n"},
 		{macPatchWouldInstall("x", "1.0 beta"), "PATCHMON: would-install x 1.0_beta\n"},
-		{macPatchSkipped("evil\nPATCHMON: installed y 1", "pinned"), "PATCHMON: skipped evil\\nPATCHMON: installed y 1: pinned\n"},
+		{SkippedLine("evil\nPATCHMON: installed y 1", "pinned"), "PATCHMON: skipped evil\\nPATCHMON: installed y 1: pinned\n"},
 	}
 	for _, c := range cases {
 		if c.got != c.want {
 			t.Errorf("got %q want %q", c.got, c.want)
 		}
-	}
-}
-
-func TestVerifyCodeSignatureAdhocRunningBinary(t *testing.T) {
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := verifyCodeSignature(self, self); err != nil {
-		t.Skipf("test binary not ad-hoc signed here: %v", err)
-	}
-	unsigned := t.TempDir() + "/unsigned"
-	if err := os.WriteFile(unsigned, []byte("#!/bin/sh\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := verifyCodeSignature(unsigned, self); err == nil {
-		t.Error("unsigned binary must be refused")
 	}
 }
 
@@ -74,17 +84,16 @@ func TestRunMacOSAppStoreSkipsWithoutBundledMas(t *testing.T) {
 			return nil, nil
 		})
 	var full strings.Builder
-	sink := newStreamSink(nil, "test-run", &full)
-	actions := []packages.MacOSPatchAction{
+	r := testRunner(&full)
+	actions := []macpackages.MacOSPatchAction{
 		{Name: "361285480", ReportName: "Keynote", Version: "15.1"},
 		{Name: "409183694", ReportName: "Pages", Version: "15.1"},
 	}
 	for _, dryRun := range []bool{false, true} {
 		full.Reset()
-		if failures := runMacOSAppStore(context.Background(), sink, nil, actions, dryRun); len(failures) != 0 {
+		if failures := r.runMacOSAppStore(context.Background(), nil, actions, dryRun); len(failures) != 0 {
 			t.Fatalf("dry run %v: unavailable App Store updates must not fail the run: %v", dryRun, failures)
 		}
-		sink.Flush()
 		lines := strings.Split(strings.TrimSuffix(full.String(), "\n"), "\n")
 		if len(lines) != 3 {
 			t.Fatalf("dry run %v: want one reason line and one skipped line per app, got %q", dryRun, lines)
@@ -111,7 +120,7 @@ func stubAppStore(t *testing.T, prepare func(context.Context) (macos.ConsoleUser
 	prepareAppStoreUpdates, appStoreUpdateCommand = prepare, command
 	appStoreDropRoot = func() bool { return false }
 	appStoreInstallFlag = func() bool { return false }
-	startAppStoreInstall = func(context.Context, macos.ConsoleUser, packages.MacOSPatchAction) (appStorePendingInstall, error) {
+	startAppStoreInstall = func(context.Context, macos.ConsoleUser, macpackages.MacOSPatchAction, string) (appStorePendingInstall, error) {
 		t.Fatal("the install step must not start")
 		return nil, nil
 	}
@@ -129,12 +138,11 @@ func TestRunMacOSAppStorePerAppRefusal(t *testing.T) {
 			return nil, fmt.Errorf("%w: /usr/local is a symlink", macos.ErrMasUntrusted)
 		})
 	var full strings.Builder
-	sink := newStreamSink(nil, "test-run", &full)
-	actions := []packages.MacOSPatchAction{{Name: "1", ReportName: "One", Version: "2"}, {Name: "2", ReportName: "Two", Version: "2"}}
-	if failures := runMacOSAppStore(context.Background(), sink, nil, actions, false); len(failures) != 0 {
+	r := testRunner(&full)
+	actions := []macpackages.MacOSPatchAction{{Name: "1", ReportName: "One", Version: "2"}, {Name: "2", ReportName: "Two", Version: "2"}}
+	if failures := r.runMacOSAppStore(context.Background(), nil, actions, false); len(failures) != 0 {
 		t.Fatalf("refused updates must not fail the run: %v", failures)
 	}
-	sink.Flush()
 	want := "PATCHMON: skipped One: invalid App Store app ID \"1\"\nPATCHMON: skipped Two: " + macos.ErrMasUntrusted.Error() + "\n"
 	if full.String() != want || len(built) != 2 {
 		t.Fatalf("got %q after building %v", full.String(), built)
@@ -153,11 +161,10 @@ func TestRunMacOSAppStoreCancelledWritesNothing(t *testing.T) {
 			return nil, nil
 		})
 	var full strings.Builder
-	sink := newStreamSink(nil, "test-run", &full)
-	if failures := runMacOSAppStore(ctx, sink, nil, []packages.MacOSPatchAction{{Name: "1", ReportName: "One", Version: "2"}}, false); len(failures) != 0 {
+	r := testRunner(&full)
+	if failures := r.runMacOSAppStore(ctx, nil, []macpackages.MacOSPatchAction{{Name: "1", ReportName: "One", Version: "2"}}, false); len(failures) != 0 {
 		t.Fatalf("got failures %v", failures)
 	}
-	sink.Flush()
 	if full.String() != "" {
 		t.Fatalf("a cancelled run must not report an integrity failure: %q", full.String())
 	}
@@ -175,21 +182,10 @@ func TestRunMacOSAppStoreDropRootUsesTheTrampoline(t *testing.T) {
 		})
 	appStoreDropRoot = func() bool { return true }
 	var full strings.Builder
-	sink := newStreamSink(nil, "test-run", &full)
-	runMacOSAppStore(context.Background(), sink, nil, []packages.MacOSPatchAction{{Name: "1", ReportName: "One", Version: "2"}}, false)
-	sink.Flush()
+	r := testRunner(&full)
+	r.runMacOSAppStore(context.Background(), nil, []macpackages.MacOSPatchAction{{Name: "1", ReportName: "One", Version: "2"}}, false)
 	if rootRuns != 0 || !strings.HasPrefix(full.String(), "App Store updates run without root") {
 		t.Fatalf("drop-root mode must not build the root command: %d runs, output %q", rootRuns, full.String())
-	}
-}
-
-func TestInstallWarningText(t *testing.T) {
-	if installWarningText(nil) != "" {
-		t.Error("a safe path must clear the warning")
-	}
-	got := installWarningText(errors.New("/usr/local/libexec is not owned by root"))
-	if !strings.HasPrefix(got, "/usr/local/libexec is not owned by root; ") || strings.Contains(got, "—") {
-		t.Errorf("got %q", got)
 	}
 }
 
@@ -207,17 +203,16 @@ func TestRunMacOSAppStoreKnownMasRefusals(t *testing.T) {
 	appStoreAutoUpdate = func() (bool, bool) { return false, true }
 	t.Cleanup(func() { appStoreAutoUpdate = macos.AppStoreAutoUpdate })
 	var full strings.Builder
-	sink := newStreamSink(nil, "test-run", &full)
-	actions := []packages.MacOSPatchAction{
+	r := testRunner(&full)
+	actions := []macpackages.MacOSPatchAction{
 		{Name: "361285480", ReportName: "Keynote", Version: "15.4"},
 		{Name: "803453959", ReportName: "Slack", Version: "4.53.280"},
 		{Name: "1", ReportName: "Other", Version: "2"},
 	}
-	failures := runMacOSAppStore(context.Background(), sink, nil, actions, false)
+	failures := r.runMacOSAppStore(context.Background(), nil, actions, false)
 	if len(failures) != 1 || !strings.HasPrefix(failures[0], "mas update Other: ") {
 		t.Fatalf("only the unknown error may fail the run: %v", failures)
 	}
-	sink.Flush()
 	for _, want := range []string{
 		"PATCHMON: skipped Keynote: " + masNotOwnedReason + "\n",
 		"PATCHMON: skipped Slack: " + masInstallerRefusedReason() + "\n",
@@ -301,13 +296,13 @@ func stubInstallStep(t *testing.T, masOutput string, dropRoot, flag bool, pendin
 		})
 	appStoreDropRoot = func() bool { return dropRoot }
 	appStoreInstallFlag = func() bool { return flag }
-	appStoreUnprivileged = func(ctx context.Context, _ macos.ConsoleUser, _ string) (*exec.Cmd, error) {
+	appStoreUnprivileged = func(ctx context.Context, _ macos.ConsoleUser, _, _ string) (*exec.Cmd, error) {
 		return exec.CommandContext(ctx, "/bin/sh", "-c", `printf '%s\n' "$0" >&2; exit 1`, masOutput), nil
 	}
 	appStoreAutoUpdate = func() (bool, bool) { return true, true }
 	t.Cleanup(func() { appStoreAutoUpdate = macos.AppStoreAutoUpdate })
 	var started []string
-	startAppStoreInstall = func(_ context.Context, _ macos.ConsoleUser, a packages.MacOSPatchAction) (appStorePendingInstall, error) {
+	startAppStoreInstall = func(_ context.Context, _ macos.ConsoleUser, a macpackages.MacOSPatchAction, _ string) (appStorePendingInstall, error) {
 		started = append(started, a.Name+"@"+a.Version)
 		if startErr != nil {
 			return nil, startErr
@@ -325,9 +320,8 @@ func runSlackAppStore(t *testing.T) (string, []string) {
 func runSlackAppStoreCtx(ctx context.Context, t *testing.T) (string, []string) {
 	t.Helper()
 	var full strings.Builder
-	sink := newStreamSink(nil, "test-run", &full)
-	failures := runMacOSAppStore(ctx, sink, nil, []packages.MacOSPatchAction{{Name: "803453959", ReportName: "Slack", Version: "4.53.280"}}, false)
-	sink.Flush()
+	r := testRunner(&full)
+	failures := r.runMacOSAppStore(ctx, nil, []macpackages.MacOSPatchAction{{Name: "803453959", ReportName: "Slack", Version: "4.53.280"}}, false)
 	return full.String(), failures
 }
 
@@ -464,10 +458,9 @@ func TestRunMacOSAppStoreReportsTheTimeLimit(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 	defer cancel()
 	var full strings.Builder
-	sink := newStreamSink(nil, "test-run", &full)
-	actions := []packages.MacOSPatchAction{{Name: "1", ReportName: "One", Version: "2"}, {Name: "2", ReportName: "Two", Version: "2"}}
-	failures := runMacOSAppStore(ctx, sink, nil, actions, false)
-	sink.Flush()
+	r := testRunner(&full)
+	actions := []macpackages.MacOSPatchAction{{Name: "1", ReportName: "One", Version: "2"}, {Name: "2", ReportName: "Two", Version: "2"}}
+	failures := r.runMacOSAppStore(ctx, nil, actions, false)
 	for _, want := range []string{"PATCHMON: skipped One: " + macPatchTimeLimit + "\n", "PATCHMON: skipped Two: " + macPatchTimeLimit + "\n"} {
 		if !strings.Contains(full.String(), want) {
 			t.Errorf("missing %q in %q", want, full.String())
@@ -492,9 +485,8 @@ func TestFinishAppStoreInstallTimeLimitAndStop(t *testing.T) {
 	} {
 		stubInstallStep(t, slackInstallerRefusal, true, true, nil, nil)
 		var full strings.Builder
-		sink := newStreamSink(nil, "test-run", &full)
-		failures := finishAppStoreInstall(c.ctx, sink, packages.MacOSPatchAction{Name: "803453959", ReportName: "Slack"}, &fakePendingInstall{err: errors.New("raw")}, nil)
-		sink.Flush()
+		r := testRunner(&full)
+		failures := r.finishAppStoreInstall(c.ctx, macpackages.MacOSPatchAction{Name: "803453959", ReportName: "Slack"}, &fakePendingInstall{err: errors.New("raw")}, nil)
 		if !strings.HasSuffix(full.String(), c.want) || len(failures) != 0 || (c.want == "" && strings.Contains(full.String(), "PATCHMON:")) {
 			t.Errorf("%s: output %q failures %v", label, full.String(), failures)
 		}
@@ -549,7 +541,7 @@ func TestRunMacOSAppStoreUserCancelIsASkip(t *testing.T) {
 func TestRunMacOSAppStoreAsksBeforeTheDownload(t *testing.T) {
 	pending := &fakePendingInstall{closeErr: &macos.AppStoreInstallError{Reason: "Slack was open; the user chose Later"}}
 	stubInstallStep(t, slackInstallerRefusal, true, true, pending, nil)
-	appStoreUnprivileged = func(ctx context.Context, _ macos.ConsoleUser, _ string) (*exec.Cmd, error) {
+	appStoreUnprivileged = func(ctx context.Context, _ macos.ConsoleUser, _, _ string) (*exec.Cmd, error) {
 		return exec.CommandContext(ctx, "/bin/sh", "-c", "echo MAS-RAN; exit 1"), nil
 	}
 	out, failures := runSlackAppStore(t)
@@ -587,7 +579,7 @@ func TestRunMacOSAppStoreReopensAfterEveryOutcome(t *testing.T) {
 
 	pending := &fakePendingInstall{}
 	stubInstallStep(t, slackInstallerRefusal, true, true, pending, nil)
-	appStoreUnprivileged = func(ctx context.Context, _ macos.ConsoleUser, _ string) (*exec.Cmd, error) {
+	appStoreUnprivileged = func(ctx context.Context, _ macos.ConsoleUser, _, _ string) (*exec.Cmd, error) {
 		return exec.CommandContext(ctx, "/bin/sleep", "5"), nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
@@ -611,13 +603,13 @@ func TestRunMacOSPlanConfirmsASoftwareUpdateFromInstallHistory(t *testing.T) {
 	readInstallHistory = func() ([]macos.InstallRecord, error) {
 		return []macos.InstallRecord{{Date: installedAt, DisplayName: "Command Line Tools for Xcode 27.0", Version: "27.0", ProcessName: "softwareupdated"}}, nil
 	}
-	plan := packages.MacOSPatchPlan{SoftwareUpdates: []packages.MacOSPatchAction{
-		{Name: "Command Line Tools for Xcode 27.0-27.0", ReportName: "Command Line Tools for Xcode 27.0-27.0", Version: "27.0", Kind: packages.MacOSCategoryUpdate, Title: "Command Line Tools for Xcode 27.0"},
-		{Name: "Safari27.0TahoeAuto-27.0", ReportName: "Safari27.0TahoeAuto-27.0", Version: "27.0", Kind: packages.MacOSCategoryUpdate, Title: "Safari"},
+	plan := macpackages.MacOSPatchPlan{SoftwareUpdates: []macpackages.MacOSPatchAction{
+		{Name: "Command Line Tools for Xcode 27.0-27.0", ReportName: "Command Line Tools for Xcode 27.0-27.0", Version: "27.0", Kind: macpackages.MacOSCategoryUpdate, Title: "Command Line Tools for Xcode 27.0"},
+		{Name: "Safari27.0TahoeAuto-27.0", ReportName: "Safari27.0TahoeAuto-27.0", Version: "27.0", Kind: macpackages.MacOSCategoryUpdate, Title: "Safari"},
 	}}
 	var full strings.Builder
 	var confirmed []models.PatchRunItem
-	if err := runMacOSPlan(context.Background(), newStreamSink(nil, "run", &full), nil, plan, false, func(it models.PatchRunItem) { confirmed = append(confirmed, it) }); err != nil {
+	if err := testRunner(&full).RunPlan(context.Background(), nil, plan, false, func(it models.PatchRunItem) { confirmed = append(confirmed, it) }); err != nil {
 		t.Fatal(err)
 	}
 	if len(confirmed) != 1 || confirmed[0].Kind != "softwareupdate" || confirmed[0].ID != "Command Line Tools for Xcode 27.0-27.0" || confirmed[0].Version != "27.0" || confirmed[0].Status != "confirmed" {

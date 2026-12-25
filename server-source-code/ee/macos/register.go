@@ -47,9 +47,10 @@ func Register(lic *license.Service) {
 			}
 			return nil
 		},
-		ServePkg:       servePkg,
-		EnrollmentCode: enrollmentCode,
-		Profile:        profile,
+		ServePkg:         servePkg,
+		EnrollmentCode:   enrollmentCode,
+		Profile:          profile,
+		ReenrolmentEvent: buildReenrolmentEvent,
 	})
 }
 

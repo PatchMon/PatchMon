@@ -1,4 +1,4 @@
-package packages
+package macpackages
 
 import (
 	"encoding/json"

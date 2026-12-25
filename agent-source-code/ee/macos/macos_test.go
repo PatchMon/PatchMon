@@ -10,7 +10,7 @@ import (
 
 func readFixture(t *testing.T, name string) string {
 	t.Helper()
-	data, err := os.ReadFile("testdata/" + name)
+	data, err := os.ReadFile("../../internal/macos/testdata/" + name)
 	if err != nil {
 		t.Fatal(err)
 	}

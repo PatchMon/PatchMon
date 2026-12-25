@@ -1,10 +1,19 @@
-package commands
+package vulnscan
 
 import (
+	"io"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/sirupsen/logrus"
 )
+
+func testScanner() *Scanner {
+	logger := logrus.New()
+	logger.SetOutput(io.Discard)
+	return &Scanner{Logger: logger}
+}
 
 func TestWatchVulnCapabilityReconnectsOnPolicyChange(t *testing.T) {
 	var capable atomic.Bool
@@ -12,7 +21,7 @@ func TestWatchVulnCapabilityReconnectsOnPolicyChange(t *testing.T) {
 	closed := make(chan struct{})
 	done := make(chan struct{})
 	defer close(done)
-	go watchVulnCapability(true, 10*time.Millisecond, capable.Load, func() { close(closed) }, done)
+	go testScanner().WatchCapability(true, 10*time.Millisecond, capable.Load, func() { close(closed) }, done)
 
 	select {
 	case <-closed:
@@ -35,7 +44,7 @@ func TestWatchVulnCapabilityIgnoresOneDisagreeingRead(t *testing.T) {
 	closed := make(chan struct{})
 	done := make(chan struct{})
 	defer close(done)
-	go watchVulnCapability(true, 5*time.Millisecond, func() bool {
+	go testScanner().WatchCapability(true, 5*time.Millisecond, func() bool {
 		select {
 		case v := <-reads:
 			return v
@@ -54,7 +63,7 @@ func TestWatchVulnCapabilityStopsWithTheConnection(t *testing.T) {
 	done := make(chan struct{})
 	finished := make(chan struct{})
 	go func() {
-		watchVulnCapability(false, 10*time.Millisecond, func() bool { return false }, func() { t.Error("closed a connection that had already ended") }, done)
+		testScanner().WatchCapability(false, 10*time.Millisecond, func() bool { return false }, func() { t.Error("closed a connection that had already ended") }, done)
 		close(finished)
 	}()
 	close(done)

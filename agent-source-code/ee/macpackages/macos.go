@@ -1,4 +1,5 @@
-package packages
+// Package macpackages collects a Mac's packages and repositories and plans its patch runs.
+package macpackages
 
 import (
 	"errors"
@@ -11,8 +12,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"patchmon-agent/internal/homebrew"
-	"patchmon-agent/internal/macos"
+	"patchmon-agent/ee/homebrew"
+	"patchmon-agent/ee/macos"
 	"patchmon-agent/internal/procgroup"
 	"patchmon-agent/pkg/models"
 
@@ -36,6 +37,7 @@ const appStoreSuffix = " (App Store)"
 const (
 	brewUpdateInterval = 6 * time.Hour
 	brewQueryTimeout   = 3 * time.Minute
+	brewUpdateTimeout  = 5 * time.Minute
 )
 
 // brewUpdateStampPath records the last `brew update`. A var so tests can move it.
@@ -205,7 +207,7 @@ func (m *MacOSManager) maybeBrewUpdate() {
 	if info, err := os.Stat(brewUpdateStampPath); err == nil && time.Since(info.ModTime()) < brewUpdateInterval {
 		return
 	}
-	if _, err := brewRun(networkCollectorTimeout, "update", "--quiet"); err != nil {
+	if _, err := brewRun(brewUpdateTimeout, "update", "--quiet"); err != nil {
 		m.logger.WithError(err).Warn("brew update failed")
 	}
 	if err := touchStamp(brewUpdateStampPath); err != nil {

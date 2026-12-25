@@ -7,7 +7,7 @@ import (
 )
 
 func TestParseTapInfoFixture(t *testing.T) {
-	data, err := os.ReadFile("testdata/tap_info.json")
+	data, err := os.ReadFile("../../internal/homebrew/testdata/tap_info.json")
 	if err != nil {
 		t.Fatal(err)
 	}

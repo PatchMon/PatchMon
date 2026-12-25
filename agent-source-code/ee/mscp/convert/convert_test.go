@@ -6,11 +6,13 @@ import (
 	"os"
 	"testing"
 
-	"patchmon-agent/internal/integrations/compliance/mscp"
+	"patchmon-agent/ee/mscp"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+const testdata = "../../../internal/integrations/compliance/mscp/convert/testdata"
 
 func mustRule(t *testing.T, b *mscp.Bundle, id string) mscp.Rule {
 	t.Helper()
@@ -27,7 +29,7 @@ func mustBaseline(t *testing.T, b *mscp.Bundle, id string) mscp.Baseline {
 }
 
 func TestConvertLegacyLayout(t *testing.T) {
-	b, err := Convert(os.DirFS("testdata/legacy"), Options{Source: "tahoe_rev3", OSMajor: 26})
+	b, err := Convert(os.DirFS(testdata+"/legacy"), Options{Source: "tahoe_rev3", OSMajor: 26})
 	require.NoError(t, err)
 	assert.Equal(t, "Tahoe Guidance, Revision 3.0", b.Version)
 	assert.Equal(t, 26, b.OSMajor)
@@ -81,7 +83,7 @@ func TestConvertLegacyLayout(t *testing.T) {
 }
 
 func TestConvertV2Layout(t *testing.T) {
-	b, err := Convert(os.DirFS("testdata/v2"), Options{Source: "release_27.0", OSMajor: 27})
+	b, err := Convert(os.DirFS(testdata+"/v2"), Options{Source: "release_27.0", OSMajor: 27})
 	require.NoError(t, err)
 	require.Len(t, b.Baselines, 2)
 	assert.Equal(t, []string{"os_gatekeeper_enable", "pwpolicy_minimum_length_enforce"}, mustBaseline(t, b, "cis_lvl1").Rules)
@@ -113,12 +115,12 @@ func TestConvertV2Layout(t *testing.T) {
 }
 
 func TestBundleDropsDiscussionAndRoundTrips(t *testing.T) {
-	for _, dir := range []string{"testdata/legacy", "testdata/v2"} {
+	for _, dir := range []string{"legacy", "v2"} {
 		major := 26
-		if dir == "testdata/v2" {
+		if dir == "v2" {
 			major = 27
 		}
-		b, err := Convert(os.DirFS(dir), Options{Source: "x", OSMajor: major})
+		b, err := Convert(os.DirFS(testdata+"/"+dir), Options{Source: "x", OSMajor: major})
 		require.NoError(t, err)
 		raw, err := json.Marshal(b)
 		require.NoError(t, err)
@@ -144,6 +146,6 @@ func TestStringifyResult(t *testing.T) {
 }
 
 func TestUnrecognisedLayout(t *testing.T) {
-	_, err := Convert(os.DirFS("testdata/v2/src"), Options{OSMajor: 27})
+	_, err := Convert(os.DirFS(testdata+"/v2/src"), Options{OSMajor: 27})
 	assert.Error(t, err)
 }
