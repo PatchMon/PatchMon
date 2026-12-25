@@ -55,26 +55,43 @@ function Get-Service {
 }
 function Invoke-WebRequest {
     param($Uri, [switch]$UseBasicParsing, $OutFile, $Headers)
+    if ($Headers) { Add-Content -Path "$env:PM_ROOT/calls" -Value "download as $($Headers['X-API-ID'])" }
     Add-Content -Path "$env:PM_ROOT/log" -Value "download $OutFile"
     if ($env:PM_FAIL -eq "download") { throw "no server" }
     Set-Content -Path $OutFile -Value "Add-Content -Path '$env:PM_ROOT/log' -Value `"ran `$PSCommandPath`"; if ('$env:PM_FAIL' -eq 'run') { exit 5 }; Set-Content -Path '$env:PM_ROOT/running' -Value x"
 }
+function Invoke-RestMethod {
+    param($Method, $Uri, [switch]$UseBasicParsing, $Headers, $ContentType, $Body)
+    Add-Content -Path "$env:PM_ROOT/calls" -Value "enrol host_id=$(($Body | ConvertFrom-Json).host_id)"
+    return [pscustomobject]@{ host = [pscustomobject]@{ id = "h-new"; api_id = "new"; api_key = "k" } }
+}
+function Get-ItemProperty { if ($env:PM_SAVED) { return [pscustomobject]@{ IntuneHostId = $env:PM_SAVED } } }
 
 '@
-$stub = 'function New-SetupDirectory { $p = Join-Path $env:PM_ROOT ("setup-" + [guid]::NewGuid()); New-Item -ItemType Directory -Path $p | Out-Null; return $p }'
+$stubs = @{
+    "New-SetupDirectory" = 'function New-SetupDirectory { $p = Join-Path $env:PM_ROOT ("setup-" + [guid]::NewGuid()); New-Item -ItemType Directory -Path $p | Out-Null; return $p }'
+    "Get-FolderSecurity" = 'function Get-FolderSecurity($path) { return @{ Owner = $env:PM_DIR_OWNER; Writers = @() } }'
+    "Get-StreamSecurity" = 'function Get-StreamSecurity($stream) { return @{ Owner = $env:PM_FILE_OWNER; Writers = @($env:PM_WRITERS -split ",") } }'
+    "Save-HostId" = 'function Save-HostId($id) { Add-Content -Path "$env:PM_ROOT/calls" -Value "saved $id" }'
+}
+$admins = "S-1-5-32-544"
+$user = "S-1-5-21-1-2-3-1001"
+$env:PM_DIR_OWNER = $admins; $env:PM_FILE_OWNER = "S-1-5-18"; $env:PM_WRITERS = "S-1-5-18,$admins"
 
-function Invoke-Intune([string]$Path, [string]$Failure) {
+function Invoke-Intune([string]$Path, [string]$Failure, [scriptblock]$Prepare) {
     $fns = Get-Functions $Path
     $case = Join-Path $Root ([guid]::NewGuid())
     New-Item -ItemType Directory -Path "$case/data/PatchMon", "$case/temp" | Out-Null
     Set-Content -Path "$case/data/PatchMon/credentials.yml" -Value "api_id: a", "api_key: b"
+    if ($Prepare) { & $Prepare "$case/data/PatchMon" }
     $text = Get-Content -Path $Path -Raw
-    if ($fns.ContainsKey("New-SetupDirectory")) { $text = $text.Replace($fns["New-SetupDirectory"].Text, $stub) }
+    foreach ($f in $stubs.Keys) { if ($fns.ContainsKey($f)) { $text = $text.Replace($fns[$f].Text, $stubs[$f]) } }
+    $text = $text -replace '(?m)^\s*\$hklm = .*$', '' -replace '(?m)^\s*\$machineId = .*$', '$machineId = "m"'
     $text = $text.Replace('"$PSHOME\powershell.exe"', '$env:PM_PWSH')
     Set-Content -Path "$case/script.ps1" -Value ($prelude + $text)
     $env:PM_ROOT = $case; $env:PM_PWSH = $Pwsh; $env:PM_FAIL = $Failure; $env:ProgramData = "$case/data"; $env:TEMP = "$case/temp"
     $out = & $Pwsh -NoProfile -NonInteractive -File "$case/script.ps1" 2>&1 | Out-String
-    return @{ Code = $LASTEXITCODE; Out = $out; Log = @(Get-Content -Path "$case/log" -ErrorAction SilentlyContinue); Left = @(Get-ChildItem -Path $case -Filter "setup-*").Count; Case = $case }
+    return @{ Code = $LASTEXITCODE; Out = $out; Log = @(Get-Content -Path "$case/log" -ErrorAction SilentlyContinue); Calls = @(Get-Content -Path "$case/calls" -ErrorAction SilentlyContinue) -join "; "; Left = @(Get-ChildItem -Path $case -Filter "setup-*").Count; Case = $case }
 }
 
 foreach ($c in @(
@@ -87,4 +104,35 @@ foreach ($c in @(
     # Unix keeps only the low byte of an exit code.
     Check ($r.Code -eq ($c.Code -band 255) -and $inSetup -and $ranIt -and $r.Left -eq 0) "$name downloads to and runs from its own directory, then removes it (exit $($r.Code), left $($r.Left), log: $($r.Log -join '; ')) $(if ($r.Code -ne ($c.Code -band 255)) { $r.Out })"
 }
+
+$kept = "download as a"
+$fresh = "enrol host_id=; saved h-new; download as new"
+foreach ($c in @(
+    @{ What = "a folder and credentials SYSTEM or Administrators own keep the host"; Want = $kept },
+    @{ What = "a folder a user owns counts as a new device"; Dir = $user; Want = $fresh },
+    @{ What = "a linked folder counts as a new device"; Want = $fresh; Prepare = { param($d) Move-Item $d "$d-real"; New-Item -ItemType SymbolicLink -Path $d -Target "$d-real" | Out-Null } },
+    @{ What = "files a user owns are not read"; File = $user; Want = $fresh; Prepare = { param($d) Set-Content "$d/intune-host-id" "planted"; Set-Content "$d/config.yml" "host_id: 'planted'" } },
+    @{ What = "files a user can change are not read"; Writers = "$admins,S-1-5-32-545"; Want = $fresh; Prepare = { param($d) Set-Content "$d/intune-host-id" "planted" } },
+    @{ What = "a host ID saved by an earlier attempt is sent"; Want = "enrol host_id=h-saved; saved h-new; download as new"; Saved = "h-saved"; Prepare = { param($d) Remove-Item "$d/credentials.yml" } },
+    @{ What = "a trusted intune-host-id file from an earlier script is sent"; Want = "enrol host_id=h-file; saved h-new; download as new"; Prepare = { param($d) Remove-Item "$d/credentials.yml"; Set-Content "$d/intune-host-id" "h-file" } },
+    @{ What = "a trusted config.yml gives the host ID"; Want = "enrol host_id=h-cfg; saved h-new; download as new"; Prepare = { param($d) Remove-Item "$d/credentials.yml"; Set-Content "$d/config.yml" "host_id: 'h-cfg'" } })) {
+    $env:PM_DIR_OWNER = if ($c.Dir) { $c.Dir } else { $admins }
+    $env:PM_FILE_OWNER = if ($c.File) { $c.File } else { "S-1-5-18" }
+    $env:PM_WRITERS = if ($c.Writers) { $c.Writers } else { "S-1-5-18,$admins" }
+    $env:PM_SAVED = $c.Saved
+    $r = Invoke-Intune $IntuneInstall "" $c.Prepare
+    Check ($r.Code -eq 0 -and $r.Calls -eq $c.Want) "$($c.What) (exit $($r.Code), calls: $($r.Calls)) $(if ($r.Code) { $r.Out })"
+}
+
+$fns = Get-Functions $IntuneInstall
+if ($fns.ContainsKey("ConvertTo-Security")) {
+    . ([scriptblock]::Create($fns["ConvertTo-Security"].Text))
+    $rules = @(@("modify", "Allow", 0x301BF), @("read", "Allow", 0x1200A9), @("genericall", "Allow", 0x10000000), @("genericread", "Allow", -2147483648), @("denied", "Deny", 0x301BF), @("append", "Allow", 0x4)) |
+        ForEach-Object { [pscustomobject]@{ IdentityReference = [pscustomobject]@{ Value = $_[0] }; AccessControlType = $_[1]; FileSystemRights = $_[2] } }
+    $acl = [pscustomobject]@{ Rules = $rules }
+    $acl | Add-Member -MemberType ScriptMethod -Name GetOwner -Value { [pscustomobject]@{ Value = "owner" } }
+    $acl | Add-Member -MemberType ScriptMethod -Name GetAccessRules -Value { $this.Rules }
+    $s = ConvertTo-Security $acl
+    Check ($s.Owner -eq "owner" -and ($s.Writers -join ",") -eq "modify,genericall,append") "only accounts allowed to change a file count as writers (got: $($s.Writers -join ','))"
+} else { Check $false "the Intune script does not read file security" }
 if ($fail) { exit 1 }

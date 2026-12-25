@@ -23,6 +23,7 @@ try {
     Invoke-WebRequest -Uri "$Server/api/v1/hosts/remove?os=windows" -UseBasicParsing -OutFile $remover
     & "$PSHOME\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File $remover -RemoveAll -Force | Out-Host
     $code = $LASTEXITCODE
+    Remove-Item -Path "HKLM:\SOFTWARE\PatchMon" -Force -ErrorAction SilentlyContinue
 } finally {
     Remove-Item -LiteralPath $setupDir -Recurse -Force -ErrorAction SilentlyContinue
 }
