@@ -25,6 +25,12 @@ import (
 	"github.com/hibiken/asynq"
 )
 
+const (
+	scheduledReportTimeout = 5 * time.Minute
+	// scheduledReportWorkTime ends rendering and sending early enough to store the run before the task's own limit.
+	scheduledReportWorkTime = scheduledReportTimeout - 30*time.Second
+)
+
 // ScheduledReportsDispatchHandler enqueues run jobs for due scheduled reports.
 type ScheduledReportsDispatchHandler struct {
 	defaultDB *database.DB
@@ -109,6 +115,7 @@ func NewScheduledReportRunTask(p ScheduledReportRunPayload, runAt time.Time) (*a
 		asynq.Queue(QueueScheduledReports),
 		asynq.MaxRetry(3),
 		asynq.TaskID(taskID),
+		asynq.Timeout(scheduledReportTimeout),
 	), nil
 }
 
@@ -123,7 +130,7 @@ func EnqueueScheduledReportAt(qc *asynq.Client, reportID, host string, runAt tim
 		return err
 	}
 	_, err = qc.Enqueue(task, asynq.ProcessAt(runAt))
-	if err == asynq.ErrDuplicateTask || err == asynq.ErrTaskIDConflict {
+	if errors.Is(err, asynq.ErrTaskIDConflict) {
 		return nil
 	}
 	return err
@@ -136,11 +143,12 @@ type ScheduledReportRunHandler struct {
 	qc        *asynq.Client
 	enc       *util.Encryption
 	log       *slog.Logger
+	workTime  time.Duration
 }
 
 // NewScheduledReportRunHandler creates the handler.
 func NewScheduledReportRunHandler(defaultDB *database.DB, poolCache *hostctx.PoolCache, qc *asynq.Client, enc *util.Encryption, log *slog.Logger) *ScheduledReportRunHandler {
-	return &ScheduledReportRunHandler{defaultDB: defaultDB, poolCache: poolCache, qc: qc, enc: enc, log: log}
+	return &ScheduledReportRunHandler{defaultDB: defaultDB, poolCache: poolCache, qc: qc, enc: enc, log: log, workTime: scheduledReportWorkTime}
 }
 
 func (h *ScheduledReportRunHandler) resolveDB(ctx context.Context, payload []byte) (context.Context, *database.DB, error) {
@@ -168,6 +176,8 @@ func (h *ScheduledReportRunHandler) ProcessTask(ctx context.Context, t *asynq.Ta
 	if !rep.Enabled {
 		return nil
 	}
+	workCtx, cancel := context.WithTimeout(ctx, h.workTime)
+	defer cancel()
 
 	// Build branding from settings for email template.
 	branding := notifications.ReportBranding{}
@@ -182,7 +192,7 @@ func (h *ScheduledReportRunHandler) ProcessTask(ctx context.Context, t *asynq.Ta
 		}
 	}
 
-	subject, htmlBody, csvBody, err := notifications.BuildScheduledReport(ctx, d, rep.Name, rep.Definition, branding)
+	subject, htmlBody, csvBody, err := notifications.BuildScheduledReport(workCtx, d, rep.Name, rep.Definition, branding)
 	if err != nil {
 		h.insertRun(ctx, d, p.ReportID, "failed", err.Error(), "")
 		return err
@@ -199,31 +209,30 @@ func (h *ScheduledReportRunHandler) ProcessTask(ctx context.Context, t *asynq.Ta
 		return fmt.Errorf("no destinations")
 	}
 
-	for _, did := range destIDs {
-		if strings.TrimSpace(did) == "" {
-			continue
+	dests, err := reportDestinations(ctx, d, destIDs)
+	if err != nil {
+		h.insertRun(ctx, d, p.ReportID, "failed", "could not read the destinations", sumHex)
+		return err
+	}
+	status, note := "completed", ""
+	if n := len(dests); n > notifications.MaxReportDestinations {
+		dests = dests[:notifications.MaxReportDestinations]
+		note = fmt.Sprintf("sent to the first %d of %d destinations", len(dests), n)
+	}
+	for i, dest := range dests {
+		if workCtx.Err() != nil {
+			status, note = "failed", fmt.Sprintf("the time limit passed before %d of %d destinations were sent to", len(dests)-i, len(dests))
+			break
 		}
-		dest, err := d.Queries.GetNotificationDestinationByID(ctx, did)
-		if err != nil || !dest.Enabled {
-			continue
+		if err := h.send(workCtx, dest, subject, htmlBody, csvBody); err != nil && h.log != nil {
+			h.log.Error("scheduled_report: send failed", "destination_id", dest.ID, "error", notifications.ErrorDetail(err))
 		}
-		plain, err := decryptNotifConfig(h.enc, dest.ConfigEncrypted)
-		if err != nil {
-			continue
-		}
-		switch strings.ToLower(dest.ChannelType) {
-		case "webhook":
-			err = sendScheduledWebhook(ctx, plain, subject, htmlBody, csvBody)
-		case "email":
-			err = sendScheduledEmail(ctx, h.log, plain, subject, htmlBody, csvBody)
-		case "ntfy":
-			err = sendScheduledNtfy(ctx, plain, subject, htmlBody, csvBody)
-		default:
-			err = fmt.Errorf("unknown channel %q", dest.ChannelType)
-		}
-		if err != nil && h.log != nil {
-			h.log.Error("scheduled_report: send failed", "destination_id", did, "error", notifications.ErrorDetail(err))
-		}
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if note != "" && h.log != nil {
+		h.log.Warn("scheduled_report: not every destination was sent to", "report_id", rep.ID, "context", p.Host, "reason", note)
 	}
 
 	now := time.Now()
@@ -240,13 +249,50 @@ func (h *ScheduledReportRunHandler) ProcessTask(ctx context.Context, t *asynq.Ta
 		LastRunAt: pgtime.From(now),
 		NextRunAt: pgtime.From(next),
 	})
-	h.insertRun(ctx, d, p.ReportID, "completed", "", sumHex)
+	h.insertRun(ctx, d, p.ReportID, status, note, sumHex)
 
 	// Self-enqueue the next run at the computed time (event-driven chain).
 	if err := EnqueueScheduledReportAt(h.qc, p.ReportID, p.Host, next); err != nil && h.log != nil {
 		h.log.Error("scheduled_report: failed to enqueue next run", "report_id", p.ReportID, "next", next, "error", err)
 	}
 	return nil
+}
+
+// reportDestinations returns the enabled destinations among ids, in the report's order and each once.
+func reportDestinations(ctx context.Context, d *database.DB, ids []string) ([]db.NotificationDestination, error) {
+	rows, err := d.Queries.ListNotificationDestinations(ctx)
+	if err != nil {
+		return nil, err
+	}
+	byID := make(map[string]db.NotificationDestination, len(rows))
+	for _, row := range rows {
+		if row.Enabled {
+			byID[row.ID] = row
+		}
+	}
+	var out []db.NotificationDestination
+	for _, id := range notifications.UniqueDestinationIDs(ids) {
+		if row, ok := byID[id]; ok {
+			out = append(out, row)
+		}
+	}
+	return out, nil
+}
+
+func (h *ScheduledReportRunHandler) send(ctx context.Context, dest db.NotificationDestination, subject, htmlBody, csvBody string) error {
+	plain, err := decryptNotifConfig(h.enc, dest.ConfigEncrypted)
+	if err != nil {
+		return err
+	}
+	switch strings.ToLower(dest.ChannelType) {
+	case "webhook":
+		return sendScheduledWebhook(ctx, plain, subject, htmlBody, csvBody)
+	case "email":
+		return sendScheduledEmail(ctx, h.log, plain, subject, htmlBody, csvBody)
+	case "ntfy":
+		return sendScheduledNtfy(ctx, plain, subject, htmlBody, csvBody)
+	}
+	return fmt.Errorf("unknown channel %q", dest.ChannelType)
 }
 
 func (h *ScheduledReportRunHandler) insertRun(ctx context.Context, d *database.DB, reportID, status, errMsg, hash string) {

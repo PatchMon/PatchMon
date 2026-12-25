@@ -5352,7 +5352,7 @@ To include host-group scoping, the user must also have `can_view_hosts` (so the 
 | **Report name** | Required. Shown in the table and as the email subject prefix. |
 | **Schedule** | Frequency + time of day. See [Schedule options](#schedule-options). |
 | **Sections** | Which blocks to include in the rendered report. See [Report sections](#report-sections). |
-| **Deliver to** | Tick every destination that should receive this report. You can send the same report to multiple destinations. |
+| **Deliver to** | Tick every destination that should receive this report, up to 20. Saving more is refused with a message that says how many to remove. |
 | **Scope to host groups** | Optional. Limit the report's per-host sections to the selected host groups. Leave empty for fleet-wide. |
 | **Top rows per section** | Numeric cap on per-host lists, defaults to **20**. |
 | **Enabled** | On by default. Disable to keep the report saved but paused. |
@@ -5396,9 +5396,9 @@ New reports default to **Executive summary + Compliance summary + Recent patch r
 
 Every tick in **Deliver to** adds a destination to the report's fan-out. At run-time, PatchMon:
 
-1. Resolves the destinations (skips disabled ones).
-2. Renders the HTML body and CSV attachment once.
-3. Sends the same payload to each destination in parallel.
+1. Renders the HTML body and CSV attachment once.
+2. Resolves the destinations (skips disabled and deleted ones).
+3. Sends the same payload to each destination once, one after another.
 
 For each channel type the payload adapts:
 
@@ -5434,14 +5434,16 @@ When the task executes, the worker:
 1. Re-reads the report row.
 2. Aborts if it has been disabled since enqueue.
 3. Renders HTML + CSV via the server's report renderer (see `internal/notifications/report_render.go`).
-4. Fans out to each destination with the same fingerprint + rate-limit + retry semantics as regular notifications.
+4. Sends it to each destination once, one after another.
 5. Updates `last_run_at` and queues the next occurrence.
 
 Because the schedule is stored as a cron string plus a timezone, daylight-saving transitions are handled by the cron library. Jobs that would fall in a skipped hour are pushed to the next valid slot; jobs repeated in a duplicate hour fire once.
 
 ### Known limits
 
-- The scheduled-report pipeline does **not** attempt full re-delivery of a whole report's fan-out on transient failure. A delivery that fails retries per-destination (up to 5 times via asynq), but the render is not re-done. In practice this means a report either reached each destination successfully (with retries covering transient issues) or ended up in the delivery log as `failed` for that destination.
+- One report goes to at most 20 destinations. A report saved with more by an earlier version keeps running and goes to the first 20 that are enabled; saving it again with more than 20 is refused until you remove some.
+- One run has five minutes for rendering and sending. When slow destinations use up that time, the ones not reached yet are left out of that run and the server log says how many. The next run is planned as usual.
+- A delivery that fails is not tried again until the next run. Use the **Play** button to send the report again to every destination.
 - There is no "skip next run" option. To skip a single run, disable the report before its scheduled time, then re-enable it afterwards.
 - Report templates are not customisable from the UI in 2.0. The rendered HTML layout is fixed; customise by choosing sections and host-group scope. Custom templates are a candidate for a future release.
 
