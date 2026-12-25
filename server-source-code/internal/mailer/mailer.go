@@ -15,6 +15,7 @@ import (
 	"mime/quotedprintable"
 	"net"
 	"net/mail"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -106,7 +107,40 @@ func (e *SendError) Unwrap() error {
 const (
 	msgBlocked = "PatchMon does not connect to this address. Link-local and cloud metadata addresses are refused, and loopback and private addresses are too if the server is set up that way."
 	msgNoMail  = "No mail server answered. Check the host name, port and TLS mode, that the PatchMon server can reach it, and that its certificate matches the host name."
+	msgBroken  = "The mail server answered, but the exchange broke off before it accepted the message. The server log has the details."
+
+	msgCertAuthority = "The mail server's certificate is signed by an authority this server does not trust."
+	msgCertExpired   = "The mail server's certificate has expired or is not valid yet."
+	msgCertName      = "The mail server's certificate does not match the configured host name."
+	msgCertInvalid   = "The mail server's certificate could not be verified. The server log has the details."
 )
+
+var (
+	// What may be shown word for word once the server has answered: its own replies, which start
+	// with a code, and texts from this package and net/smtp that name no address.
+	plainReason = regexp.MustCompile(`^(\d{3} |server does not advertise STARTTLS$|server offers no supported AUTH mechanism |unencrypted connection$|wrong host name$|unexpected (extra )?server challenge|smtp: )`)
+	// Release 2.0 stored email errors without a stage.
+	unstagedError = regexp.MustCompile(`^((dial|read|write) tcp|tls: |x509: |(remote|local) error: tls: |EOF$|(short|unexpected multi-line) response: |invalid response code: )`)
+)
+
+func answeredReason(s string) string {
+	has := func(texts ...string) bool {
+		return slices.ContainsFunc(texts, func(t string) bool { return strings.Contains(s, t) })
+	}
+	switch {
+	case plainReason.MatchString(s), slices.Contains([]string{msgCertAuthority, msgCertExpired, msgCertName, msgCertInvalid}, s):
+		return s
+	case !has("x509: "):
+		return msgBroken
+	case has("unknown authority", "not trusted"):
+		return msgCertAuthority
+	case has("expired"):
+		return msgCertExpired
+	case has("certificate is valid for", "cannot validate certificate for", "not valid for any names", "legacy Common Name"):
+		return msgCertName
+	}
+	return msgCertInvalid
+}
 
 // PublicMessage describes the failure for a user. Everything that goes wrong before the other end
 // has spoken SMTP reads the same, so it does not tell a closed port from one running something else.
@@ -122,8 +156,10 @@ func (e *SendError) PublicMessage() string {
 		return msgNoMail
 	case e.Err == nil:
 		return e.Error()
+	case e.Stage == StageValidate:
+		return e.Err.Error()
 	}
-	return e.Err.Error()
+	return answeredReason(e.Err.Error())
 }
 
 type publicError struct{ err *SendError }
@@ -142,14 +178,25 @@ func PublicError(err error) error {
 	return err
 }
 
-// StoredError replaces the raw dial error in a text that an earlier release stored.
+// StoredError gives a text that an earlier release stored the wording PublicError uses now.
 func StoredError(s string) string {
-	prefix := "smtp " + string(StageDial) + ": "
-	msg, ok := strings.CutPrefix(s, prefix)
-	if !ok || slices.Contains([]string{msgNoMail, msgBlocked, netguard.ErrMailPort.Error()}, msg) {
+	if unstagedError.MatchString(s) {
+		return "smtp dial: " + msgNoMail
+	}
+	rest, ok := strings.CutPrefix(s, "smtp ")
+	if !ok {
 		return s
 	}
-	return prefix + msgNoMail
+	stage, msg, _ := strings.Cut(rest, ": ")
+	switch Stage(stage) {
+	case StageDial:
+		if !slices.Contains([]string{msgNoMail, msgBlocked, netguard.ErrMailPort.Error()}, msg) {
+			return "smtp dial: " + msgNoMail
+		}
+	case StageStartTLS, StageAuth, StageSend:
+		return "smtp " + stage + ": " + answeredReason(msg)
+	}
+	return s
 }
 
 func newSendError(stage Stage, err error) *SendError {

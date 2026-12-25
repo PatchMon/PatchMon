@@ -90,6 +90,22 @@ func TestDirectModeRefusesPrivateAddressesWhenSet(t *testing.T) {
 	}
 }
 
+func TestDirectModeDoesNotNameTheKeyFile(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can write a read-only file")
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, "known_hosts")
+	t.Setenv("PATCHMON_SSH_KNOWN_HOSTS", path)
+	if err := os.WriteFile(path, []byte("# patchmon: pins are stored by host ID\n"), 0o400); err != nil {
+		t.Fatal(err)
+	}
+	ip := "127.0.0.1"
+	if typ, msg := directConnect(t, &models.Host{ID: "host-1", IP: &ip}, startTestSSHServer(t, make(chan ptySize, 8))); typ != "error" || msg != sshKeyFileMessage {
+		t.Fatalf("got %s %q", typ, msg)
+	}
+}
+
 func TestCarryOverHostKeysReadsTheHostList(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "known_hosts")
 	t.Setenv("PATCHMON_SSH_KNOWN_HOSTS", path)

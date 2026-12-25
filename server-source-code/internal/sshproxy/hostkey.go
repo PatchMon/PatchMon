@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"net"
 	"os"
@@ -197,7 +198,13 @@ func replaceFile(path string, content []byte) error {
 		return fmt.Errorf("the folder of the known_hosts file must be writable: %w", err)
 	}
 	defer func() { _ = os.Remove(tmp.Name()) }()
-	err = errors.Join(tmp.Chmod(st.Mode().Perm()), keepOwner(tmp, st))
+	err = tmp.Chmod(st.Mode().Perm())
+	if err == nil {
+		err = keepOwner(tmp, st)
+		if errors.Is(err, fs.ErrPermission) {
+			err = checkWritable(real)
+		}
+	}
 	if err == nil {
 		err = writePins(tmp, content)
 	}
@@ -215,6 +222,14 @@ func replaceFile(path string, content []byte) error {
 		_ = d.Close()
 	}
 	return nil
+}
+
+func checkWritable(path string) error {
+	f, err := os.OpenFile(path, os.O_WRONLY, 0)
+	if err != nil {
+		return err
+	}
+	return f.Close()
 }
 
 var pinnedPortRe = regexp.MustCompile(`\]:(\d{1,5})\b`)

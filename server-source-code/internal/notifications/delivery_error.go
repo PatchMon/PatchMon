@@ -58,8 +58,6 @@ var (
 	urlRe          = regexp.MustCompile(`(?i)([a-z][a-z0-9+.-]*)://[^\s"'<>]*`)
 	urlHostRe      = regexp.MustCompile(`(?i)^[a-z][a-z0-9+.-]*://(?:[^/?#@\s]*@)?([^/?#@\s\\]+)`)
 	storedURLError = regexp.MustCompile(`(?i)^(get|post|put|head|parse) "`)
-	// Email errors from 2.0, which had no "smtp" prefix.
-	storedMailError = regexp.MustCompile(`^((dial|read|write) tcp|tls: |x509: |(remote|local) error: tls: |EOF$|(short|unexpected multi-line) response: |invalid response code: )`)
 )
 
 func redactURLs(s string) string {
@@ -79,7 +77,7 @@ func StoredDeliveryError(s *string) *string {
 		return nil
 	}
 	out := mailer.StoredError(redactURLs(*s))
-	if storedURLError.MatchString(*s) || storedMailError.MatchString(*s) {
+	if storedURLError.MatchString(*s) {
 		out = DeliveryUnreachable
 	}
 	return &out

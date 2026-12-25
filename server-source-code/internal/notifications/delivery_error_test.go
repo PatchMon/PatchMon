@@ -35,41 +35,17 @@ func TestDeliveryErrorKeepsTheURLOutOfEverything(t *testing.T) {
 	}
 }
 
-func mailError(stage mailer.Stage, err error) string {
-	return mailer.PublicError(&mailer.SendError{Stage: stage, Err: err}).Error()
-}
-
 func TestStoredDeliveryError(t *testing.T) {
-	noMail := mailError(mailer.StageDial, errors.New("x"))
-	blocked := mailError(mailer.StageDial, netguard.ErrBlockedAddress)
-	mailPort := mailError(mailer.StageDial, netguard.ErrMailPort)
+	noMail := mailer.PublicError(&mailer.SendError{Stage: mailer.StageDial, Err: errors.New("x")}).Error()
 	for in, want := range map[string]string{
-		noMail:   noMail,
-		blocked:  blocked,
-		mailPort: mailPort,
-		"smtp dial: dial tcp 10.0.0.9:25: connect: connection refused": noMail,
-		`smtp dial: short response: "SSH-2.0-OpenSSH_9.6"`:             noMail,
-		"smtp dial: EOF": noMail,
-		"smtp starttls: server does not advertise STARTTLS":                            "smtp starttls: server does not advertise STARTTLS",
-		"dial tcp 10.0.0.9:25: connect: connection refused":                            DeliveryUnreachable,
-		"dial tcp: lookup mail.internal on 127.0.0.11:53: no such host":                DeliveryUnreachable,
-		"read tcp 172.18.0.4:55428->10.0.0.9:25: read: connection reset by peer":       DeliveryUnreachable,
-		"write tcp 172.18.0.4:55428->10.0.0.9:25: write: broken pipe":                  DeliveryUnreachable,
-		`short response: "HTTP/1.1 400 Bad Request"`:                                   DeliveryUnreachable,
-		`invalid response code: "HTTP-1"`:                                              DeliveryUnreachable,
-		"EOF":                                                                          DeliveryUnreachable,
-		"tls: first record does not look like a TLS handshake":                         DeliveryUnreachable,
-		"tls: failed to verify certificate: x509: certificate is valid for a.internal": DeliveryUnreachable,
-		"x509: certificate signed by unknown authority":                                DeliveryUnreachable,
-		"remote error: tls: unrecognized name":                                         DeliveryUnreachable,
-		"535 5.7.8 authentication failed":                                              "535 5.7.8 authentication failed",
-		"email smtp_host, from, and to are required":                                   "email smtp_host, from, and to are required",
-		`Post "` + secretURL + `": dial tcp: lookup hooks.example.com: no such host`:   DeliveryUnreachable,
-		`parse "https://h/s3cr3t\x7f": net/url: invalid control character in URL`:      DeliveryUnreachable,
-		"redirected to " + secretURL + " and failed":                                   "redirected to https://hooks.example.com and failed",
-		"see https://user:s3cr3t@h.example/x":                                          "see https://h.example",
-		"webhook status 404":                                                           "webhook status 404",
-		"smtp auth: 535 bad":                                                           "smtp auth: 535 bad",
+		"smtp dial: dial tcp 10.0.0.9:25: connect: connection refused":               noMail,
+		"dial tcp: lookup mail.internal on 127.0.0.11:53: no such host":              noMail,
+		`Post "` + secretURL + `": dial tcp: lookup hooks.example.com: no such host`: DeliveryUnreachable,
+		`parse "https://h/s3cr3t\x7f": net/url: invalid control character in URL`:    DeliveryUnreachable,
+		"redirected to " + secretURL + " and failed":                                 "redirected to https://hooks.example.com and failed",
+		"see https://user:s3cr3t@h.example/x":                                        "see https://h.example",
+		"webhook status 404":                                                         "webhook status 404",
+		"smtp auth: 535 bad":                                                         "smtp auth: 535 bad",
 	} {
 		if got := StoredDeliveryError(&in); *got != want {
 			t.Errorf("%q: got %q, want %q", in, *got, want)

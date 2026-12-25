@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net"
 	"net/http"
@@ -610,15 +611,19 @@ func dialSSH(addr string, config *ssh.ClientConfig) (*ssh.Client, error) {
 
 const (
 	sshBlockedMessage     = "This server does not open SSH connections to this host's address. Use proxy mode, which goes through the host's agent"
+	sshKeyFileMessage     = "PatchMon could not use its file of saved SSH host keys, so it did not connect. The server log has the details"
 	sshUnreachableMessage = "No SSH server answered at the host's address. Check the port, that sshd is running and that the PatchMon server can reach the host"
 )
 
 // directSSHMessage says no more about a port that is not SSH than about a closed one.
 func directSSHMessage(err error) string {
 	var changed *sshproxy.HostKeyChangedError
+	var file *fs.PathError
 	switch {
 	case errors.Is(err, netguard.ErrBlockedAddress):
 		return sshBlockedMessage
+	case errors.As(err, &file):
+		return sshKeyFileMessage
 	case errors.As(err, &changed), strings.Contains(err.Error(), "host key"),
 		strings.Contains(err.Error(), "unable to authenticate"), strings.Contains(err.Error(), "no common algorithm"):
 		return err.Error()
