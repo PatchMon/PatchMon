@@ -1,4 +1,5 @@
-# Pre-commit: run all lint, tests, and security/dependency checks.
+# Pre-commit: Biome on every commit, each other job only when a staged change is under one of its paths.
+# List every path a suite reads outside its own folder, or a change there is committed without that suite.
 # - Go: server-source-code and agent-source-code use full "make check" (fmt-check, vet, lint, test).
 # - Security: Gitleaks (secrets); vuln-check (npm audit + govulncheck for Go). CodeQL SAST runs in CI.
 # Install: npm install (runs "prepare" -> lefthook install)
@@ -24,7 +25,9 @@ pre-commit:
         (cd server-source-code && make check) || exit 1
       stage_fixed: false
       fail_text: "Server checks failed (fmt-check, vet, lint, or test). Fix in server-source-code/ and try again."
-      skip: merge
+      skip:
+        - merge
+        - run: git diff --cached --quiet -- :/server-source-code :/docker/backend.docker-entrypoint.sh :/tools/intune :/lefthook.yml
 
     agent-check:
       run: |
@@ -32,7 +35,9 @@ pre-commit:
         (cd agent-source-code && make check) || exit 1
       stage_fixed: false
       fail_text: "Agent checks failed (fmt-check, vet, lint, or test). Fix in agent-source-code/ and try again."
-      skip: merge
+      skip:
+        - merge
+        - run: git diff --cached --quiet -- :/agent-source-code :/lefthook.yml
 
     security-secrets:
       skip: true
@@ -62,7 +67,9 @@ pre-commit:
         tools/govulncheck/check.sh agent-source-code || exit 1
       stage_fixed: false
       fail_text: "Vulnerable dependencies found (npm audit or govulncheck). Fix or update dependencies."
-      skip: merge
+      skip:
+        - merge
+        - run: git diff --cached --quiet -- :/package.json :/package-lock.json :/frontend/package.json :/server-source-code/go.mod :/server-source-code/go.sum :/agent-source-code/go.mod :/agent-source-code/go.sum :/tools/govulncheck :/lefthook.yml
 
     frontend-check:
       run: |
@@ -70,4 +77,6 @@ pre-commit:
         (cd frontend && npm run test:run) || exit 1
       stage_fixed: false
       fail_text: "Frontend tests failed. Fix in frontend/ and try again."
-      skip: merge
+      skip:
+        - merge
+        - run: git diff --cached --quiet -- :/frontend :/package.json :/package-lock.json :/server-source-code/internal/auth/portalhandoff/testdata :/lefthook.yml
