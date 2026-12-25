@@ -76,30 +76,20 @@ func (h *DiscordHandler) linkCodeFits(w http.ResponseWriter, r *http.Request, us
 		linkRefused(w, http.StatusBadRequest, "tfa_required", "Enter the code from your authenticator app")
 		return false
 	}
-	const locked = "Too many failed TFA attempts. Please try again later."
-	if a.tfaLockout != nil {
-		if is, _ := a.tfaLockout.IsTFALocked(ctx, user.ID); is {
-			linkRefused(w, http.StatusTooManyRequests, "rate_limited", locked)
-			return false
-		}
-	}
-	ok, err := verifyTfaCode(ctx, a.users, a.tfaReplay, user, code)
+	check, err := checkTfaCode(ctx, a.users, a.tfaReplay, a.tfaLockout, user, code)
 	if err != nil {
 		h.linkUnavailable(w, err)
 		return false
 	}
-	if ok {
-		if a.tfaLockout != nil {
-			a.tfaLockout.ClearFailedAttempts(ctx, user.ID)
-		}
+	if check.ok {
 		return true
 	}
-	a.logLoginFailure(r, "discord_link_invalid_tfa_code", user.Username, user.ID)
-	if a.tfaLockout != nil {
-		if _, is := a.tfaLockout.RecordFailedAttempt(ctx, user.ID); is {
-			linkRefused(w, http.StatusTooManyRequests, "rate_limited", locked)
-			return false
-		}
+	if !check.refused {
+		a.logLoginFailure(r, "discord_link_invalid_tfa_code", user.Username, user.ID)
+	}
+	if check.refused || check.locked {
+		linkRefused(w, http.StatusTooManyRequests, "rate_limited", "Too many failed TFA attempts. Please try again later.")
+		return false
 	}
 	linkRefused(w, http.StatusBadRequest, "invalid_tfa_code", "Invalid verification code")
 	return false

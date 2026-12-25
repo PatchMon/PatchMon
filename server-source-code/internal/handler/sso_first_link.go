@@ -202,33 +202,26 @@ func (h *OidcHandler) ConfirmPendingLink(w http.ResponseWriter, r *http.Request)
 		}
 	}
 	if user.TfaEnabled {
-		if a.tfaLockout != nil {
-			if locked, _ := a.tfaLockout.IsTFALocked(ctx, user.ID); locked {
-				a.logLoginFailure(r, "sso_link_tfa_locked_out", user.Username, user.ID)
-				Error(w, http.StatusTooManyRequests, "Too many failed TFA attempts. Please try again later.")
-				return
-			}
-		}
-		verified, err := verifyTfaCode(ctx, a.users, a.tfaReplay, user, req.Token)
+		check, err := checkTfaCode(ctx, a.users, a.tfaReplay, a.tfaLockout, user, req.Token)
 		if err != nil {
 			Error(w, http.StatusInternalServerError, "Two-factor verification unavailable")
 			return
 		}
-		if !verified {
+		if check.refused {
+			a.logLoginFailure(r, "sso_link_tfa_locked_out", user.Username, user.ID)
+			Error(w, http.StatusTooManyRequests, "Too many failed TFA attempts. Please try again later.")
+			return
+		}
+		if !check.ok {
 			a.recordAuditAsync(r, pendingLinkRefusedEvent(pending), user, false, map[string]any{"reason": "invalid_tfa_code", "issuer": pending.Issuer, "sub": pending.Sub})
-			if a.tfaLockout != nil {
-				if _, locked := a.tfaLockout.RecordFailedAttempt(ctx, user.ID); locked {
-					a.logLoginFailure(r, "sso_link_invalid_tfa_code", user.Username, user.ID, "locked", true)
-					Error(w, http.StatusTooManyRequests, "Too many failed TFA attempts. Please try again later.")
-					return
-				}
+			if check.locked {
+				a.logLoginFailure(r, "sso_link_invalid_tfa_code", user.Username, user.ID, "locked", true)
+				Error(w, http.StatusTooManyRequests, "Too many failed TFA attempts. Please try again later.")
+				return
 			}
 			a.logLoginFailure(r, "sso_link_invalid_tfa_code", user.Username, user.ID)
 			Error(w, http.StatusUnauthorized, "Invalid verification code")
 			return
-		}
-		if a.tfaLockout != nil {
-			a.tfaLockout.ClearFailedAttempts(ctx, user.ID)
 		}
 	}
 	if identifier != "" {
