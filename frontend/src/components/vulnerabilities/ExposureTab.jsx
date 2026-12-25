@@ -70,8 +70,6 @@ export const FINDING_KINDS = [
 	},
 ];
 
-const KIND_IDS = new Set(FINDING_KINDS.map((k) => k.id));
-
 export const findingContext = (f) => {
 	const d = f?.data || {};
 	switch (f?.kind) {
@@ -311,12 +309,12 @@ const FirewallHosts = ({ hosts, findings }) => {
 	);
 };
 
-const ExposureTab = ({ section, onSection }) => {
-	const active = KIND_IDS.has(section) ? section : "port";
+const ExposureTab = ({ section, onSection, kinds = FINDING_KINDS }) => {
+	const active = kinds.some((k) => k.id === section) ? section : "port";
 	const seg = useGlassSegmented([active]);
 	const coverage = useVulnCoverage({ scope: "exposure" });
 	const results = useQueries({
-		queries: FINDING_KINDS.map((k) => ({
+		queries: kinds.map((k) => ({
 			queryKey: vulnKeys.findings(k.id),
 			queryFn: () => vulnAPI.getFindings(k.id),
 		})),
@@ -326,8 +324,8 @@ const ExposureTab = ({ section, onSection }) => {
 		queryFn: vulnAPI.getHosts,
 		enabled: active === "firewall",
 	});
-	const idx = FINDING_KINDS.findIndex((k) => k.id === active);
-	const meta = FINDING_KINDS[idx];
+	const idx = kinds.findIndex((k) => k.id === active);
+	const meta = kinds[idx];
 	const current = results[idx];
 	const rows = current.data || [];
 
@@ -339,7 +337,7 @@ const ExposureTab = ({ section, onSection }) => {
 				data-tone="soft"
 			>
 				{seg.indicator}
-				{FINDING_KINDS.map((k, i) => {
+				{kinds.map((k, i) => {
 					const Icon = k.icon;
 					return (
 						<Chip

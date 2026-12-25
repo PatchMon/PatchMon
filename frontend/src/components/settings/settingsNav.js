@@ -3,6 +3,7 @@ import {
 	BadgeCheck,
 	BarChart3,
 	Bot,
+	Building2,
 	CalendarDays,
 	Code,
 	CreditCard,
@@ -26,6 +27,7 @@ import {
 import { useLocation } from "react-router-dom";
 import { useAuth } from "../../contexts/AuthContext";
 import { useSettings } from "../../contexts/SettingsContext";
+import { useMspAccess } from "../../ee/msp/manage/useMspAccess";
 import { mcpStatusQuery } from "../../queries/pageQueries";
 import {
 	canOpenBillingPage,
@@ -64,6 +66,7 @@ export const buildSettingsNavigation = ({
 	isAdminMode,
 	mcpConfigured = false,
 	canViewAutomation = false,
+	canViewClients = false,
 }) => {
 	const nav = [];
 
@@ -73,6 +76,13 @@ export const buildSettingsNavigation = ({
 			{ name: "Users", href: "/settings/users", icon: Users },
 			{ name: "Roles", href: "/settings/roles", icon: Shield },
 		);
+	}
+	if (canViewClients) {
+		userItems.push({
+			name: "Clients",
+			href: "/settings/clients",
+			icon: Building2,
+		});
 	}
 	userItems.push({
 		name: "My Profile",
@@ -248,6 +258,7 @@ export const useSettingsNavigation = () => {
 	} = useAuth();
 	const { settings } = useSettings();
 	const mayManageSettings = canManageSettings();
+	const { canView: canViewClients } = useMspAccess();
 	const { data: mcpStatus } = useQuery({
 		...mcpStatusQuery,
 		enabled: mayManageSettings,
@@ -262,6 +273,7 @@ export const useSettingsNavigation = () => {
 		canUseSupport: hasPermission("can_use_support"),
 		isAdminMode: Boolean(settings?.admin_mode),
 		mcpConfigured: mcpStatus?.configured === true,
+		canViewClients,
 		canViewAutomation: canViewAutomationNav({
 			canViewHosts: canViewHosts?.() ?? false,
 			canViewPackages: canViewPackages?.() ?? false,

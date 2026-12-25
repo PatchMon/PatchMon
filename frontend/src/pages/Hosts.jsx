@@ -55,6 +55,8 @@ import StatPill from "../components/ui/StatPill";
 import { useDialogFocus } from "../components/ui/useDialogFocus";
 import { useAuth } from "../contexts/AuthContext";
 import { useToast } from "../contexts/ToastContext";
+import { isClientHostColumn } from "../ee/msp/client/clientHosts";
+import { useClientMode } from "../ee/msp/useClientMode";
 import { useAllHosts } from "../hooks/useAllHosts";
 import {
 	HOSTS_COLUMN_BLANK,
@@ -197,6 +199,7 @@ const Hosts = () => {
 	const connectionFilterId = useId();
 	const osFilterId = useId();
 	const osVersionFilterId = useId();
+	const clientMode = useClientMode();
 	const [showAddModal, setShowAddModal] = useState(false);
 	const [selectedHosts, setSelectedHosts] = useState([]);
 	// O(1) `.has()` lookup for the per-row "is this host selected?" check
@@ -375,45 +378,46 @@ const Hosts = () => {
 
 	// Default column config (shared for initial state and reset)
 	const default_column_config = useMemo(
-		() => [
-			{ id: "select", label: "Select", visible: true, order: 0 },
-			{ id: "host", label: "Name", visible: true, order: 1 },
-			{ id: "ws_status", label: "WebSocket", visible: true, order: 2 },
-			{ id: "status", label: "Reporting", visible: true, order: 3 },
-			{ id: "updates", label: "Updates", visible: true, order: 4 },
-			{
-				id: "security_updates",
-				label: "Security",
-				visible: true,
-				order: 5,
-			},
-			{ id: "needs_reboot", label: "Reboot", visible: true, order: 6 },
-			{ id: "group", label: "Group", visible: true, order: 7 },
-			{ id: "os", label: "OS", visible: true, order: 8 },
-			{ id: "last_update", label: "Last update", visible: true, order: 9 },
-			{ id: "agent_version", label: "Agent", visible: true, order: 10 },
-			{ id: "integrations", label: "Integrations", visible: true, order: 11 },
-			{ id: "os_version", label: "OS version", visible: false, order: 12 },
-			{ id: "hostname", label: "Hostname", visible: false, order: 13 },
-			{ id: "ip", label: "IP address", visible: false, order: 14 },
-			{
-				id: "config_version",
-				label: "Config version",
-				visible: false,
-				order: 15,
-			},
-			{
-				id: "auto_update",
-				label: "Auto-update",
-				visible: false,
-				order: 16,
-			},
-			{ id: "uptime", label: "Uptime", visible: false, order: 17 },
-			{ id: "ssg_version", label: "SSG version", visible: false, order: 18 },
-			{ id: "notes", label: "Notes", visible: false, order: 19 },
-			{ id: "actions", label: "Actions", visible: true, order: 20 },
-		],
-		[],
+		() =>
+			[
+				{ id: "select", label: "Select", visible: true, order: 0 },
+				{ id: "host", label: "Name", visible: true, order: 1 },
+				{ id: "ws_status", label: "WebSocket", visible: true, order: 2 },
+				{ id: "status", label: "Reporting", visible: true, order: 3 },
+				{ id: "updates", label: "Updates", visible: true, order: 4 },
+				{
+					id: "security_updates",
+					label: "Security",
+					visible: true,
+					order: 5,
+				},
+				{ id: "needs_reboot", label: "Reboot", visible: true, order: 6 },
+				{ id: "group", label: "Group", visible: true, order: 7 },
+				{ id: "os", label: "OS", visible: true, order: 8 },
+				{ id: "last_update", label: "Last update", visible: true, order: 9 },
+				{ id: "agent_version", label: "Agent", visible: true, order: 10 },
+				{ id: "integrations", label: "Integrations", visible: true, order: 11 },
+				{ id: "os_version", label: "OS version", visible: false, order: 12 },
+				{ id: "hostname", label: "Hostname", visible: false, order: 13 },
+				{ id: "ip", label: "IP address", visible: false, order: 14 },
+				{
+					id: "config_version",
+					label: "Config version",
+					visible: false,
+					order: 15,
+				},
+				{
+					id: "auto_update",
+					label: "Auto-update",
+					visible: false,
+					order: 16,
+				},
+				{ id: "uptime", label: "Uptime", visible: false, order: 17 },
+				{ id: "ssg_version", label: "SSG version", visible: false, order: 18 },
+				{ id: "notes", label: "Notes", visible: false, order: 19 },
+				{ id: "actions", label: "Actions", visible: true, order: 20 },
+			].filter((column) => !clientMode || isClientHostColumn(column)),
+		[clientMode],
 	);
 
 	// Column configuration: server-backed so it persists across browsers
@@ -661,7 +665,10 @@ const Hosts = () => {
 				return await settingsAPI.getPublic().then((res) => res.data);
 			} catch (error) {
 				// If public endpoint fails, try full settings (requires can_manage_settings)
-				if (error.response?.status === 403 || error.response?.status === 401) {
+				if (
+					!clientMode &&
+					(error.response?.status === 403 || error.response?.status === 401)
+				) {
 					try {
 						return await settingsAPI.get().then((res) => res.data);
 					} catch (_e) {
@@ -682,6 +689,7 @@ const Hosts = () => {
 	const { data: wsStatusSummary } = useQuery({
 		queryKey: ["wsStatusSummary"],
 		queryFn: () => dashboardAPI.getWsStatusSummary().then((res) => res.data),
+		enabled: !clientMode,
 		refetchInterval: 10000,
 		staleTime: 10000,
 	});
@@ -702,6 +710,7 @@ const Hosts = () => {
 		queryKey: ["alert-config", "host_down"],
 		queryFn: () =>
 			alertsAPI.getAlertConfigByType("host_down").then((res) => res.data.data),
+		enabled: !clientMode,
 		staleTime: 5 * 60 * 1000,
 		refetchOnWindowFocus: false,
 	});
@@ -1947,21 +1956,23 @@ const Hosts = () => {
 					<AlertTriangle className="h-4 w-4 flex-shrink-0" />
 					<span className="hidden xl:inline">Hide Stale</span>
 				</button>
-				<button
-					type="button"
-					onClick={handleExport}
-					disabled={isExporting}
-					aria-label="Export hosts as CSV"
-					title="Export the hosts matching your filters, with the visible columns, as CSV"
-					className="btn-outline flex items-center gap-1.5 sm:gap-2 px-2 xl:px-4 min-h-[44px] md:min-h-0 md:h-[38px] text-xs sm:text-sm disabled:opacity-60 disabled:cursor-wait"
-				>
-					{isExporting ? (
-						<RefreshCw className="h-4 w-4 flex-shrink-0 animate-spin" />
-					) : (
-						<Download className="h-4 w-4 flex-shrink-0" />
-					)}
-					<span className="hidden xl:inline">Export</span>
-				</button>
+				{!clientMode && (
+					<button
+						type="button"
+						onClick={handleExport}
+						disabled={isExporting}
+						aria-label="Export hosts as CSV"
+						title="Export the hosts matching your filters, with the visible columns, as CSV"
+						className="btn-outline flex items-center gap-1.5 sm:gap-2 px-2 xl:px-4 min-h-[44px] md:min-h-0 md:h-[38px] text-xs sm:text-sm disabled:opacity-60 disabled:cursor-wait"
+					>
+						{isExporting ? (
+							<RefreshCw className="h-4 w-4 flex-shrink-0 animate-spin" />
+						) : (
+							<Download className="h-4 w-4 flex-shrink-0" />
+						)}
+						<span className="hidden xl:inline">Export</span>
+					</button>
+				)}
 			</div>
 		</div>
 	);
@@ -1996,7 +2007,7 @@ const Hosts = () => {
 				}
 			/>
 
-			<PageStats count={5}>
+			<PageStats count={clientMode ? 3 : 5}>
 				<StatPill
 					icon={Server}
 					iconClass="text-primary-600"
@@ -2038,31 +2049,35 @@ const Hosts = () => {
 						navigate("/hosts?reboot=true", { replace: true });
 					}}
 				/>
-				<StatPill
-					icon={Wifi}
-					iconClass="text-success-600"
-					label="Online"
-					value={<CountUp value={wsStatusSummary?.connected ?? 0} />}
-					valueClass="text-success-700 dark:text-success-300"
-					onClick={() => handleConnectionFilterClick("connected")}
-					title="Filter hosts that are connected"
-				/>
-				<StatPill
-					icon={WifiOff}
-					iconClass="text-danger-600"
-					label="Offline"
-					value={
-						<CountUp
-							value={Math.max(
-								(hostCounts?.total ?? 0) - (wsStatusSummary?.connected ?? 0),
-								0,
-							)}
-						/>
-					}
-					valueClass="text-danger-700 dark:text-danger-300"
-					onClick={() => handleConnectionFilterClick("offline")}
-					title="Filter hosts that are offline"
-				/>
+				{!clientMode && (
+					<StatPill
+						icon={Wifi}
+						iconClass="text-success-600"
+						label="Online"
+						value={<CountUp value={wsStatusSummary?.connected ?? 0} />}
+						valueClass="text-success-700 dark:text-success-300"
+						onClick={() => handleConnectionFilterClick("connected")}
+						title="Filter hosts that are connected"
+					/>
+				)}
+				{!clientMode && (
+					<StatPill
+						icon={WifiOff}
+						iconClass="text-danger-600"
+						label="Offline"
+						value={
+							<CountUp
+								value={Math.max(
+									(hostCounts?.total ?? 0) - (wsStatusSummary?.connected ?? 0),
+									0,
+								)}
+							/>
+						}
+						valueClass="text-danger-700 dark:text-danger-300"
+						onClick={() => handleConnectionFilterClick("offline")}
+						title="Filter hosts that are offline"
+					/>
+				)}
 			</PageStats>
 
 			{/* Hosts List */}
@@ -2134,7 +2149,9 @@ const Hosts = () => {
 								<p className="text-secondary-600 dark:text-secondary-300 mb-6">
 									{canManageHosts()
 										? "Add a host to get the install command for its agent."
-										: "Ask someone who can manage hosts to add one."}
+										: clientMode
+											? "Your provider has not shared any hosts with you yet."
+											: "Ask someone who can manage hosts to add one."}
 								</p>
 								{canManageHosts() && (
 									<button
@@ -2371,7 +2388,7 @@ const Hosts = () => {
 			</BulkActionBar>
 
 			<AddHostWizard
-				isOpen={showAddModal}
+				isOpen={showAddModal && !clientMode}
 				onClose={() => setShowAddModal(false)}
 				onSuccess={() => queryClient.invalidateQueries({ queryKey: ["hosts"] })}
 			/>

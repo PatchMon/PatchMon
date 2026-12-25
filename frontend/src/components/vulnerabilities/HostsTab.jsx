@@ -9,6 +9,8 @@ import {
 } from "lucide-react";
 import { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
+import { hideHostLimits } from "../../ee/msp/client/vulnScope";
+import { useClientMode } from "../../ee/msp/useClientMode";
 import { limitReasonText, vulnAPI, vulnKeys } from "../../utils/vulnApi";
 import BulkActionBar from "../BulkActionBar";
 import MobileSelectAll from "../ui/MobileSelectAll";
@@ -83,9 +85,11 @@ const HostsTab = ({ canManage, onScan, scanning, onViewHostCves }) => {
 	const [search, setSearch, urlSearch] = useUrlSearch("q");
 	const [selected, setSelected] = useState([]);
 	const q = urlSearch.toLowerCase();
+	const clientMode = useClientMode();
 	const { data, isLoading, error, refetch } = useQuery({
 		queryKey: vulnKeys.hosts,
 		queryFn: vulnAPI.getHosts,
+		select: clientMode ? hideHostLimits : undefined,
 	});
 	const filtered = useMemo(
 		() =>
