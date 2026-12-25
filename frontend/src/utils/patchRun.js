@@ -75,6 +75,25 @@ export const skippedItemsSummary = (run) => {
 	return `${skipped.length} skipped: ${names}`;
 };
 
+export const removedPackagesTitle = (run) => {
+	const n = run.packages_removed?.length || 0;
+	if (n === 0) return "Some removals could not be listed";
+	const what = `${run.packages_removed_truncated ? "more than " : ""}${n} ${n === 1 ? "package" : "packages"}`;
+	switch (run.status) {
+		case "completed":
+			return run.dry_run
+				? `This run will remove ${what}`
+				: `This run removed ${what}`;
+		case "failed":
+		case "cancelled":
+		case "timed_out":
+		case "agent_disconnected":
+			return `This run planned to remove ${what}`;
+		default:
+			return `This run will remove ${what}`;
+	}
+};
+
 export const hasExtraDependencies = (run) =>
 	run?.status === "validated" &&
 	run.patch_type !== "patch_all" &&

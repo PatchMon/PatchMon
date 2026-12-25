@@ -20,7 +20,9 @@ import (
 	"github.com/sirupsen/logrus"
 
 	"patchmon-agent/internal/constants"
+	"patchmon-agent/internal/pkgmgr"
 	"patchmon-agent/internal/privileged"
+	"patchmon-agent/internal/proxmox"
 	"patchmon-agent/pkg/models"
 )
 
@@ -291,6 +293,13 @@ func (d *Detector) DetectOS() (osType, osVersion string, err error) {
 	osVersion = resolveLinuxOSVersion(osReleaseInfo, alpineRelease)
 	if release := ucsRelease(lsbReleaseFile); release != "" {
 		osType, osVersion = ucsOSType, release
+	} else if p, ok, err := proxmox.Detect(); err != nil {
+		if pkgmgr.Detect() == "apt" {
+			return "", "", err
+		}
+		d.logger.WithError(err).Debug("Ignoring dpkg-query: this host does not use apt")
+	} else if ok {
+		osType, osVersion = p.Name, p.Version
 	}
 
 	d.logger.WithFields(logrus.Fields{

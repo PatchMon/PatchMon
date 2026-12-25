@@ -2779,8 +2779,8 @@ The script tells Intune how to treat a failure through its exit code:
 The script is safe to run again at any point:
 
 - **The service is running:** the script exits `0` straight away. If the service exists but is stopped, the script tries to start it, and reinstalls if it will not start.
-- **The agent already has credentials** (an earlier attempt got as far as writing `credentials.yml`): the script reuses them and does not enrol again.
-- **An earlier attempt enrolled but failed before writing credentials:** the script sends the host ID it saved in `C:\ProgramData\PatchMon\intune-host-id`. Because that host has never reported, PatchMon re-issues its credentials instead of creating a duplicate.
+- **The agent already has credentials** (an earlier attempt got as far as writing `credentials.yml`): the script reuses them and does not enrol again. It uses files in `C:\ProgramData\PatchMon` only when SYSTEM or Administrators own the folder and the file, and no other account can change the file. Otherwise it installs as on a new device, and if PatchMon already has the host it reports `Host already enrolled`; the fix is in the troubleshooting table at the end of this chapter.
+- **An earlier attempt enrolled but failed before writing credentials:** the script sends the host ID it saved in the registry, under `HKLM\SOFTWARE\PatchMon`. Because that host has never reported, PatchMon re-issues its credentials instead of creating a duplicate.
 
 ### Before You Start
 
@@ -4410,7 +4410,7 @@ GET /api/v1/api/hosts?hostgroup=Production&include=stats
 | `hosts[].hostname` | string | System hostname |
 | `hosts[].ip` | string | Primary IP address |
 | `hosts[].host_groups` | array | Groups this host belongs to |
-| `hosts[].os_type` | string | Operating system type (only with `include=stats`) |
+| `hosts[].os_type` | string | Operating system type (only with `include=stats`). Proxmox hosts with agent 2.2.0 or later report `Proxmox VE`, `Proxmox Backup Server` or `Proxmox Mail Gateway`, with the product's version in `os_version`; before that they report `Debian GNU/Linux` |
 | `hosts[].os_version` | string | Operating system version (only with `include=stats`) |
 | `hosts[].last_update` | string (ISO 8601) | Timestamp of last agent update (only with `include=stats`) |
 | `hosts[].status` | string | Enrolment lifecycle state, `pending` or `active` (only with `include=stats`). See "Which status field should I use?" below |
@@ -5626,7 +5626,7 @@ An assistant asks for some of these OAuth scopes. Each one also needs role permi
 
 | Tool | What it does | Scopes required |
 |---|---|---|
-| `list_hosts` | List hosts with reporting status. Optional `search` (host name or hostname), `os` and `group_id` filters | `hosts:read` |
+| `list_hosts` | List hosts with reporting status. Optional `search` (host name or hostname), `os` and `group_id` filters. `os` is an exact match, so `Debian GNU/Linux` does not include Proxmox hosts, which report `Proxmox VE`, `Proxmox Backup Server` or `Proxmox Mail Gateway` | `hosts:read` |
 | `get_host` | One host's details and reporting status | `hosts:read` |
 | `list_host_packages` | A host's installed packages | `hosts:read`, `packages:read` |
 | `list_host_updates` | A host's packages with pending updates, with security flags | `hosts:read`, `packages:read` |
