@@ -87,6 +87,9 @@ export const guestTitle = (guest) =>
 
 export const onNode = (node) => (node?.name ? ` on ${node.name}` : "");
 
+export const guestOnNode = (guest, node = guest?.node) =>
+	`${guestTitle(guest)}${onNode(node)}`;
+
 export const hostLabel = (host) =>
 	host?.friendly_name || host?.hostname || host?.name || "This host";
 
@@ -97,13 +100,33 @@ export const isInventoryStale = (reportedAt, now = Date.now()) => {
 	return Number.isFinite(at) && now - at > STALE_AFTER_MS;
 };
 
+const rivals = (link) => {
+	const others = (link.candidates ?? []).filter((g) => g.id !== link.guest?.id);
+	return {
+		names: others.map((g) => guestOnNode(g)).join("; ") || "another guest",
+		verb: others.length > 1 ? "match" : "matches",
+	};
+};
+
+export const isClaimed = (link) =>
+	link?.state === "linked" && link.problem === "ambiguous";
+
+export const claimedNote = (link) => {
+	if (!isClaimed(link) || link.trust !== "verified") return null;
+	const { names, verb } = rivals(link);
+	return `${names.charAt(0).toUpperCase()}${names.slice(1)} ${verb} this host too. That does not affect this link.`;
+};
+
 export const linkProblemText = (link, hostName) => {
 	switch (link?.problem) {
-		case "ambiguous":
+		case "ambiguous": {
+			if (link.trust === "verified") return null;
+			const { names, verb } = rivals(link);
 			return {
-				text: `${hostName} matches more than one guest.`,
-				fix: "Choose the right one.",
+				text: `${hostName} is linked to ${guestOnNode(link.guest, link.node)}, but ${names} ${verb} it too.`,
+				fix: `Choose the right one. If that is ${guestTitle(link.guest)}, choose it again to keep it.`,
 			};
+		}
 		case "changed":
 			return {
 				text: `The guest linked to ${hostName} has changed.`,
