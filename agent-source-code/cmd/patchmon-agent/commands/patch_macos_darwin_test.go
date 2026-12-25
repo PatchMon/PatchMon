@@ -18,6 +18,9 @@ func TestMacPatchRunnerUsesTheRunsOutput(t *testing.T) {
 	sink := newChunkStreamSink(rec.send, &full)
 	defer sink.Close()
 	runner := newMacPatchRunner(sink)
+	if runner.Logger == nil || runner.FormatCmd == nil || runner.AgentBinary != macAgentBinary {
+		t.Fatalf("runner is missing a dependency: %+v", runner)
+	}
 
 	plan := macpackages.MacOSPatchPlan{SoftwareUpdates: []macpackages.MacOSPatchAction{
 		{Name: "patchmon-test-no-such-update", ReportName: "Example Update", Version: "1.2"},
