@@ -3,7 +3,7 @@
 	"platform_name": "Proxmox VE",
 	"version": "9.2.41",
 	"id_label": "VMID",
-	"cluster_key": "ca:08de51238b818640ea323c360eab0c3291ed4c03d699d58c7ab283325de5028a",
+	"cluster_key": "ca:4be46c8e7d03988aee801e6b47c1fdc0cb9781b25016dd9bdf6071c4af29673b",
 	"cluster_name": "office",
 	"node_name": "pve1",
 	"clustered": false,
