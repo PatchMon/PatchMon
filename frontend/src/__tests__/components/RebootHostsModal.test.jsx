@@ -27,8 +27,8 @@ vi.mock("../../utils/rebootApi", async (importOriginal) => {
 
 import RebootHostsModal, {
 	scheduledAtError,
-	toLocalInputValue,
 } from "../../components/reboot/RebootHostsModal";
+import { toLocalInputValue } from "../../utils/localDateTime";
 import { rebootAPI } from "../../utils/rebootApi";
 
 const renderModal = (hosts, props = {}) => {

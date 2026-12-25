@@ -168,7 +168,7 @@ func TestSSHUsername(t *testing.T) {
 	}
 }
 
-func TestProxyHostBoundToHost(t *testing.T) {
+func TestProxyTargetAllowed(t *testing.T) {
 	t.Parallel()
 
 	ip := "203.0.113.5"
@@ -186,25 +186,29 @@ func TestProxyHostBoundToHost(t *testing.T) {
 	tests := []struct {
 		name      string
 		proxyHost string
-		want      bool
+		oldAgent  bool
+		newAgent  bool
 	}{
-		{"registered ip", "203.0.113.5", true},
-		{"registered hostname", "web01.example.com", true},
-		{"hostname case insensitive", "WEB01.EXAMPLE.COM", true},
-		{"interface address with mask", "10.1.2.3", true},
-		{"localhost name", "localhost", true},
-		{"loopback v4", "127.0.0.1", true},
-		{"loopback v6", "::1", true},
-		{"unrelated internal host", "10.9.9.9", false},
-		{"cloud metadata", "169.254.169.254", false},
-		{"empty", "", false},
+		{"editable ip", "203.0.113.5", false, true},
+		{"editable hostname", "web01.example.com", false, true},
+		{"hostname case insensitive", "WEB01.EXAMPLE.COM", false, true},
+		{"interface address with mask", "10.1.2.3", true, true},
+		{"localhost name", "localhost", true, true},
+		{"loopback v4", "127.0.0.1", true, true},
+		{"loopback v6", "::1", true, true},
+		{"unrelated internal host", "10.9.9.9", false, false},
+		{"cloud metadata", "169.254.169.254", false, false},
+		{"empty", "", false, false},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			if got := proxyHostBoundToHost(host, tc.proxyHost); got != tc.want {
-				t.Fatalf("proxyHostBoundToHost(%q) = %v, want %v", tc.proxyHost, got, tc.want)
+			if got := proxyTargetAllowed(host, tc.proxyHost, false); got != tc.oldAgent {
+				t.Fatalf("agent without the check: proxyTargetAllowed(%q) = %v, want %v", tc.proxyHost, got, tc.oldAgent)
+			}
+			if got := proxyTargetAllowed(host, tc.proxyHost, true); got != tc.newAgent {
+				t.Fatalf("agent with the check: proxyTargetAllowed(%q) = %v, want %v", tc.proxyHost, got, tc.newAgent)
 			}
 		})
 	}

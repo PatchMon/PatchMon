@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
@@ -98,14 +99,28 @@ func destinationConfigURL(channelType string, cfg map[string]interface{}) string
 	}
 }
 
-// validateDestinationOutbound rejects destinations whose URL would target a
-// cloud-metadata or loopback address. RFC-1918/ULA stay allowed.
+// validateDestinationOutbound rejects destinations the outbound guard would refuse to dial.
 func validateDestinationOutbound(channelType string, cfg map[string]interface{}) error {
+	if isEmailChannel(channelType) {
+		host, _ := cfg["smtp_host"].(string)
+		if strings.TrimSpace(host) == "" {
+			return nil
+		}
+		port, _ := cfg["smtp_port"].(float64)
+		if port == 0 {
+			port = 587
+		}
+		return netguard.ValidateMailServer(host, int(port))
+	}
 	raw := destinationConfigURL(channelType, cfg)
 	if strings.TrimSpace(raw) == "" {
 		return nil
 	}
 	return netguard.ValidateOutboundURL(raw)
+}
+
+func isEmailChannel(channelType string) bool {
+	return strings.EqualFold(strings.TrimSpace(channelType), "email")
 }
 
 // CreateDestination POST /notifications/destinations
@@ -447,7 +462,7 @@ func (h *NotificationsHandler) ListDeliveryLog(w http.ResponseWriter, r *http.Re
 			"destination_id":      row.DestinationID,
 			"event_type":          row.EventType,
 			"status":              row.Status,
-			"error_message":       row.ErrorMessage,
+			"error_message":       notifications.StoredDeliveryError(row.ErrorMessage),
 			"attempt_count":       row.AttemptCount,
 			"provider_message_id": row.ProviderMessageID,
 			"created_at":          pgTime(row.CreatedAt),
@@ -548,13 +563,18 @@ func (h *NotificationsHandler) TestSMTP(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 
+	dest, err := h.q(r.Context()).GetNotificationDestinationByID(r.Context(), id)
+	if err != nil {
+		Error(w, http.StatusNotFound, "Not found")
+		return
+	}
+	if !isEmailChannel(dest.ChannelType) {
+		Error(w, http.StatusBadRequest, "Not an email destination")
+		return
+	}
+
 	cfg := override
 	if !hasOverride {
-		dest, err := h.q(r.Context()).GetNotificationDestinationByID(r.Context(), id)
-		if err != nil {
-			Error(w, http.StatusNotFound, "Not found")
-			return
-		}
 		plain := dest.ConfigEncrypted
 		if dest.ConfigEncrypted != "" && h.enc != nil {
 			if d, derr := h.enc.Decrypt(dest.ConfigEncrypted); derr == nil {
@@ -611,18 +631,13 @@ func (h *NotificationsHandler) TestSMTP(w http.ResponseWriter, r *http.Request) 
 	if err := mailer.Send(ctx, mc, msg); err != nil {
 		var se *mailer.SendError
 		if errors.As(err, &se) {
-			out := map[string]interface{}{
+			slog.Warn("smtp test failed", "destination_id", id, "stage", string(se.Stage), "tls_mode", string(mode), "error", se.Err)
+			JSON(w, http.StatusOK, map[string]interface{}{
 				"ok":       false,
 				"stage":    string(se.Stage),
 				"tls_mode": string(mode),
-				"message":  "",
-			}
-			if se.Err != nil {
-				out["message"] = se.Err.Error()
-			} else {
-				out["message"] = se.Error()
-			}
-			JSON(w, http.StatusOK, out)
+				"message":  se.PublicMessage(),
+			})
 			return
 		}
 		JSON(w, http.StatusOK, map[string]interface{}{

@@ -57,6 +57,24 @@ func RequestHypervisorMatch(ctx context.Context, rdb *redis.Client, q taskEnqueu
 	return err
 }
 
+// NewHypervisorMatchRequest returns a function that asks for one run of matching in the context it is given.
+func NewHypervisorMatchRequest(rdb *redis.Client, redisCache *hostctx.RedisCache, q *asynq.Client, log *slog.Logger) func(ctx context.Context, host string) {
+	return func(ctx context.Context, host string) {
+		client := rdb
+		if redisCache != nil && host != "" {
+			c, err := redisCache.GetOrCreate(ctx, host)
+			if err != nil {
+				log.Warn("hypervisor: could not queue matching; the hourly run will do it", "context", host, "error", err)
+				return
+			}
+			client = c
+		}
+		if err := RequestHypervisorMatch(ctx, client, q, host); err != nil {
+			log.Warn("hypervisor: could not queue matching; the hourly run will do it", "context", host, "error", err)
+		}
+	}
+}
+
 // HypervisorMatchHandler runs matching in the context each task names.
 type HypervisorMatchHandler struct {
 	defaultDB *database.DB

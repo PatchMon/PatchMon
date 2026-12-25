@@ -148,7 +148,7 @@ ghcr.io/patchmon/patchmon-server
 | `x.y.z` | Exact version pin (e.g. `1.5.0`) |
 | `x.y` | Latest patch in a minor series (e.g. `1.5`) |
 | `x` | Latest minor and patch in a major series (e.g. `1`) |
-| `edge` | Latest development build from the main branch. Unstable, for testing only. |
+| `edge` | Latest development build from the main branch, published separately as `ghcr.io/patchmon/patchmon-server-edge:edge`. Unstable, for testing only. |
 
 ---
 
@@ -272,7 +272,7 @@ Check the [GitHub releases page](https://github.com/PatchMon/PatchMon/releases) 
 
 #### Before you upgrade to 2.2.0 {#before-you-upgrade-to-2-2-0}
 
-PatchMon 2.2.0 changes the database the first time it starts, and an earlier version will not start against the upgraded database. Do steps 1 and 2 while your current version is still running.
+PatchMon 2.2.0 changes the database the first time it starts, and an earlier version will not start against the upgraded database. Do steps 1 to 4 while your current version is still running.
 
 **1. Back up the database**
 
@@ -315,11 +315,19 @@ FROM users a JOIN users b ON LOWER(b.email) = LOWER(a.username) AND b.id <> a.id
 
 All three must return no rows. If any returns rows, resolve them now, before upgrading, with steps 1 to 3 of [Fix: Duplicate Usernames or Emails Block Startup](#fix-duplicate-usernames-or-emails). Skip step 4 of that section: there is no migration marker to clear until an upgrade has failed.
 
-**3. Remove the `guacd` service**
+**3. Check mail relays on the PatchMon server itself**
+
+If an email destination uses `localhost`, `127.0.0.1` or `::1` as its SMTP host, it keeps working on ports 25, 465, 587 and 2525. On any other port 2.2.0 refuses it: before you upgrade, move the relay to one of those ports, or use the server's LAN address as the SMTP host. When it starts, 2.2.0 logs `a saved email destination will not deliver` for each enabled destination it refuses.
+
+**4. Check where saved SSH host keys are kept**
+
+If you set `PATCHMON_SSH_KNOWN_HOSTS`, it must point to a file inside a mounted folder that the server can write to, for example `/data/ssh/known_hosts` with `/data/ssh` mounted. Do not mount the file on its own. 2.2.0 carries your saved keys over by writing a new file next to the old one and renaming it into place, and a file that is itself a mount cannot be replaced that way. Until the keys are carried over, the Web SSH Terminal does not connect in Direct mode, and the server logs `saved SSH host keys not carried over; direct SSH stays off until they are`.
+
+**5. Remove the `guacd` service**
 
 In-browser RDP has been removed and the server no longer uses the `guacd` container. Follow [Upgrading to 2.1.55: in-browser RDP removed](#upgrading-to-2-1-55-rdp-removed), which ends with the `docker compose pull` and `docker compose up -d --remove-orphans` that perform the upgrade.
 
-**4. Let the first start finish**
+**6. Let the first start finish**
 
 On its first start the new server applies its database migrations before it listens for connections, so PatchMon is unavailable until they finish. They add new tables and columns, copy your existing patch policies and each host's integration settings into Host Policies (see [the note on rollout rings](#upgrading-rollout-rings)), and add the uniqueness rules checked in step 2. No existing table or column is removed.
 
@@ -581,7 +589,7 @@ If your version of the chart still ships with separate backend and frontend depl
 | `x.y.z` | Exact version pin (e.g. `2.0.0`) |
 | `x.y` | Latest patch in a minor series (e.g. `2.0`) |
 | `x` | Latest minor and patch in a major series (e.g. `2`) |
-| `edge` | Latest development build from the main branch. Unstable, for testing only. |
+| `edge` | Latest development build from the main branch, published separately as `ghcr.io/patchmon/patchmon-server-edge:edge`. Unstable, for testing only. |
 
 ---
 
@@ -2281,7 +2289,11 @@ Lockout is applied per combination of client IP address and the username that wa
 
 Because the counter is per username, a lockout does not stop an attacker who tries a different username each time. The protection against that is the auth rate limit (`AUTH_RATE_LIMIT_MAX` and `AUTH_RATE_LIMIT_WINDOW_MS`), which is applied per client IP address across all sign-in attempts.
 
-Usernames are matched case-insensitively, and the lockout counter follows the same rule, so `admin` and `Admin` are one account with one shared allowance rather than two.
+Usernames are matched case-insensitively, and the lockout counter follows the same rule, so `admin` and `Admin` are one account with one shared allowance rather than two. The name is counted as typed, so a username and its email address are counted separately.
+
+An attempt is counted before its password is checked and given back if the password could not be checked. Requests sent at the same time therefore share one allowance, and an attempt whose connection is dropped while the password is being checked still counts. When as many checks are running as there are attempts left, further requests are answered `429` straight away. A right password clears the count. Confirming an SSO sign-in and linking Discord with a password use the same allowance.
+
+The password that confirms an action while signed in (changing your password, turning off two-factor authentication, resetting another user's two-factor authentication) has its own allowance, with the same limit and duration, counted per user. Using it up does not stop that user from signing in. A right password clears it, and so does an administrator who resets the user's password; ending sessions or signing in again does not.
 
 | Variable | Default | Required | Description |
 |----------|---------|----------|-------------|
@@ -2378,8 +2390,8 @@ Rate limits protect the API from abuse. Limits are applied per IP address, split
 | `AUTH_RATE_LIMIT_MAX` | `500` | No | Maximum requests per window for authentication endpoints. |
 | `AGENT_RATE_LIMIT_WINDOW_MS` | `60000` | No | Time window for agent check-in, reporting and auto-enrolment endpoints (default: 1 minute). |
 | `AGENT_RATE_LIMIT_MAX` | `1000` | No | Maximum requests per window for agent endpoints. Increase this if you have a large number of agents checking in frequently. |
-| `PASSWORD_RATE_LIMIT_WINDOW_MS` | `900000` | No | Time window for password change and reset operations (default: 15 minutes). |
-| `PASSWORD_RATE_LIMIT_MAX` | `5` | No | Maximum password change attempts per window. Kept deliberately low to limit brute-force attacks on password reset flows. |
+| `PASSWORD_RATE_LIMIT_WINDOW_MS` | `900000` | No | Time window for changing a password, linking Discord and turning off two-factor authentication (default: 15 minutes). |
+| `PASSWORD_RATE_LIMIT_MAX` | `5` | No | Maximum attempts at these per window and client IP address, all counted together. Kept deliberately low to limit brute-force attacks on password reset flows. |
 
 The AI assistant sign-in endpoints have their own limit, `MCP_OAUTH_RATE_LIMIT_WINDOW_MS` and `MCP_OAUTH_RATE_LIMIT_MAX`, listed under [AI Assistant Access (MCP)](#19-ai-assistant-access-mcp).
 
@@ -2448,7 +2460,7 @@ The `reason` field distinguishes the failure:
 | `invalid_password` | The account exists and the password was wrong |
 | `account_disabled` | The correct password was given for a deactivated account. A wrong password for a deactivated account is logged as `invalid_password` |
 | `no_password_set` | The account has no local password, typically SSO-only |
-| `locked_out` | Refused on arrival because a lockout from earlier attempts is still in force |
+| `locked_out` | Refused on arrival because a lockout from earlier attempts is still in force, or because the attempts being checked at that moment are all that were left |
 | `busy` | Too many sign-ins were already being checked; the attempt waited about 5 seconds for a slot and was answered `503 Too many sign-in attempts, try again shortly`. It does not count towards the lockout |
 | `missing_credentials` | The request omitted the username or the password |
 | `username_too_long` | The submitted username exceeded 254 characters and was rejected before any lookup |
@@ -2489,7 +2501,7 @@ OpenID Connect configuration for Single Sign-On. When `OIDC_ENABLED=true`, the f
 | `OIDC_CLIENT_ID` | _(none)_ | If OIDC enabled | The client ID registered in your identity provider. |
 | `OIDC_CLIENT_SECRET` | _(none)_ | If OIDC enabled | The client secret from your identity provider. |
 | `OIDC_REDIRECT_URI` | _(none)_ | If OIDC enabled | The callback URL registered in your identity provider. Must be: `https://your-patchmon-url/api/v1/auth/oidc/callback` |
-| `OIDC_SCOPES` | `openid email profile groups` | No | Space-separated list of OAuth scopes to request. The `groups` scope is required for group-to-role mapping to work. |
+| `OIDC_SCOPES` | `openid email profile groups` | No | Space-separated list of OAuth scopes to request. The `groups` scope is required for group-to-role mapping to work. Changing the scopes in **Settings → OIDC / SSO** needs the **Manage Superusers** permission. |
 | `OIDC_ENFORCE_HTTPS` | `true` | No | When `true` (the default), the server rejects OIDC configurations using a non-HTTPS issuer URL. Set to `false` only in a local development environment with a non-TLS identity provider. |
 | `OIDC_TRUST_UNVERIFIED_EMAIL` | `false` | No | When `true`, PatchMon links and creates accounts even if the identity provider does not confirm the email address is verified. This reduces account-takeover protection, so only enable it if your provider cannot assert verification. See [The verified email requirement](#the-verified-email-requirement). Also settable in **Settings > OIDC**, but only when OIDC itself is configured in the UI rather than through environment variables. |
 
@@ -2527,7 +2539,12 @@ Map groups from your identity provider directly to PatchMon roles. Set `OIDC_SYN
 | `OIDC_READONLY_GROUP` | _(none)_ | No | Name of the IdP group whose members are granted the `readonly` role. |
 | `OIDC_USER_GROUP` | _(none)_ | No | Name of the IdP group whose members are granted the standard `user` role. |
 
-> **Who can change SSO trust settings in the UI:** in **Settings → OIDC / SSO** (and with **Import from .env**), turning SSO on or off, or changing the issuer URL, client ID, client secret, redirect URI, **Disable local authentication**, **Superadmin password login if SSO is down**, **Auto-create users**, **Trust unverified email**, **Sync roles**, the default role or any role mapping row, needs the `can_manage_superusers` permission, which by default only `superadmin` holds. Whoever controls these settings controls who can sign in as whom, so `can_manage_settings` alone is not enough. On top of that, a role mapping or default role can only be set to a role the editor is allowed to grant: only a `superadmin` can choose `admin` or `superadmin`. The button text, scopes and **Enforce HTTPS** stay editable with `can_manage_settings`, and the environment variables themselves are not affected. The role rule also applies to **Default Role for New Users** under **Settings → Users**.
+> **Who can change SSO trust settings in the UI:** in **Settings → OIDC / SSO** (and with **Import from .env**), turning SSO on or off, or changing the issuer URL, client ID, client secret, redirect URI, the scopes, **Disable local authentication**, **Superadmin password login if SSO is down**, **Auto-create users**, **Trust unverified email**, **Sync roles**, the default role or any role mapping row, needs the `can_manage_superusers` permission, which by default only `superadmin` holds. Whoever controls these settings controls who can sign in as whom, so `can_manage_settings` alone is not enough. On top of that, a role mapping or default role can only be set to a role the editor is allowed to grant: only a `superadmin` can choose `admin` or `superadmin`. The button text and **Enforce HTTPS** stay editable with `can_manage_settings`, and the environment variables themselves are not affected. The role rule also applies to **Default Role for New Users** under **Settings → Users**.
+
+**Clearing a role mapping row.** Empty the field in the Role Mapping table and click **Apply**. It needs the same permission as setting it. With **Sync roles** on, this is what happens at the next SSO sign-in:
+
+- **Superadmin group:** people who are `superadmin` now keep that role, even if they leave the group at your identity provider, because SSO no longer manages it. Change their role in **Settings → Users** if they should not keep it: the change applies at once, and their next SSO sign-in then sets their role from their groups, or to the default role if no group matches. Group members who are not `superadmin` yet no longer become one: they get the role of their next matching group, or the default role.
+- **Any other group:** its members get the role of their next matching group, or the default role. The last active administrator keeps their role.
 
 **Example: Authentik**
 
@@ -2582,13 +2599,21 @@ Settings for SCAP Security Guide content used by the compliance scanning feature
 
 ---
 
+### Outbound Connections
+
+| Variable | Default | Required | Description |
+|----------|---------|----------|-------------|
+| `OUTBOUND_BLOCK_PRIVATE_ADDRESSES` | `false` | No | Set to `true` to refuse connections from the PatchMon server to private, carrier-grade NAT and other non-public addresses when the destination comes from settings or host data: webhooks, ntfy, email, OIDC providers and the Web SSH Terminal in Direct mode. The address is checked when the connection opens, after DNS. Leave it off if your mail server, chat server, identity provider or hosts are on a private network. Proxy mode terminals are not affected. An outbound HTTP proxy (`HTTPS_PROXY`) on a private address is refused too. With a proxy set, PatchMon checks each destination before the request, but the proxy looks the name up again and makes the connection, so block private addresses on the proxy as well. Loopback, link-local and cloud metadata addresses are always refused for webhooks, ntfy and email, except that a mail relay on the PatchMon server itself is allowed on ports 25, 465, 587 and 2525 while this setting is off. OIDC providers and Direct mode SSH may use loopback, but not link-local or cloud metadata addresses. Read from the environment only, at startup. A value that is not true or false counts as `true`. |
+
+---
+
 ### 11. Remote Access
 
 Configuration for the in-browser SSH terminal.
 
 | Variable | Default | Required | Description |
 |----------|---------|----------|-------------|
-| `PATCHMON_SSH_KNOWN_HOSTS` | _(working directory)_ | No | Path to the PatchMon-managed SSH `known_hosts` file used to verify host keys for the Web SSH Terminal in Direct mode. Host keys are pinned on first use and a changed key is then rejected. When empty, the file lives under the server's working directory (or the OS temp directory), which is not on a persistent volume in the stock image, so pinned keys reset on container recreation. Point this at a path on a mounted volume to keep pinned keys across upgrades. |
+| `PATCHMON_SSH_KNOWN_HOSTS` | _(working directory)_ | No | Path to the PatchMon-managed SSH `known_hosts` file used to verify host keys for the Web SSH Terminal in Direct mode. Host keys are pinned on first use, by host ID and port, and a changed key is then rejected. Pins saved by address in an earlier release are carried over once after the upgrade; their old lines stay in the file. When empty, the file lives under the server's working directory (or the OS temp directory), which is not on a persistent volume in the stock image, so pinned keys reset on container recreation. Point this at a path on a mounted volume to keep pinned keys across upgrades. |
 
 ---
 
@@ -3433,7 +3458,7 @@ If the new identity is a different IdP, or the user was re-created, and you are 
 
 1. Sign in as an admin, go to **Settings > Users** and click **Edit** on the user
 2. Under **SSO identity**, click **Unlink SSO identity** and confirm
-3. Ask the user to sign in with SSO again within 24 hours. The unlink grants a one-time allowance: the first verified SSO sign-in with the account's email in that time links the account to the new identity without asking for its PatchMon password, keeping its role and settings (audited as `oidc_relink_allowance_used`). The allowance needs an email the IdP has verified (even with `OIDC_TRUST_UNVERIFIED_EMAIL` on), applies only while the account's email is the one it had at the unlink, and is removed if the account is deactivated. After 24 hours, or without a matching verified email, an account with a PatchMon password or two-factor authentication goes through the **Connect your SSO sign-in** page instead (see [Account Linking](#account-linking)). The unlink itself signs the user out of every session, revokes their MCP connections and closes their SSH terminals
+3. Ask the user to sign in with SSO again within 24 hours. The unlink grants a one-time allowance: the first verified SSO sign-in with the account's email in that time links the account to the new identity without asking for its PatchMon password, keeping its role and settings (audited as `oidc_relink_allowance_used`). The allowance needs an email the IdP has verified (even with `OIDC_TRUST_UNVERIFIED_EMAIL` on), applies only while the account's email is the one it had at the unlink, and only if PatchMon has recorded, at an SSO sign-in on 2.2.0 or later, that the IdP verified that email, and is removed if the account is deactivated. After 24 hours, or without a matching verified email, an account with a PatchMon password or two-factor authentication goes through the **Connect your SSO sign-in** page instead (see [Account Linking](#account-linking)). The unlink itself signs the user out of every session, revokes their MCP connections and closes their SSH terminals
 
 You can only unlink users whose role is strictly below yours (your role holds every permission theirs grants, and at least one more), and never your own account. A superadmin can unlink anyone except themselves. The rule is stricter than for other user changes because, where SSO is the only way to sign in, unlinking an account and changing its email address hands it to whoever owns the new address.
 
@@ -4652,6 +4677,7 @@ allow_package_cleanup: true # let policy runs remove unused packages and clean t
 allow_package_purge: false  # let that removal also delete configuration files
 allow_hooks: false          # reserved for an upcoming feature
 hooks_remote_managed: false # reserved for an upcoming feature
+allow_guest_inventory: true # Proxmox VE nodes: send PatchMon the list of guests
 revocation_url: ""              # optional HTTPS URL for signing key revocations
 ```
 
@@ -4671,6 +4697,7 @@ revocation_url: ""              # optional HTTPS URL for signing key revocations
 | `allow_package_purge` | `false` | Lets the `purge` run option also delete the configuration files of the packages `autoremove` removes (apt, and pacman's `-Rns`). Because it deletes configuration, it is off unless written as `true` in this file, in every mode, and it also needs `allow_package_cleanup`. Without it, `autoremove` still runs and keeps the files |
 | `allow_hooks` | `false` | Reserved for upcoming patch-run hook scripts. Nothing uses it yet |
 | `hooks_remote_managed` | `false` | Reserved: when hook scripts arrive, `true` will be the only way to let PatchMon change `allow_hooks` from the web interface. Nothing uses it yet |
+| `allow_guest_inventory` | `true` | Proxmox VE nodes only. Lets the agent send PatchMon the list of virtual machines and containers on the node. It is `true` in `full` mode even when the key is not in the file, which includes every node whose agent was installed before this key existed. In `security-only` and `report-only` mode it must be written as `true`. See [Guest list of a Proxmox VE node](#agent-privilege-separation) |
 | `revocation_url` | empty | An `https://` URL the helper checks, at most once every 6 hours, for a signed list of key revocations and endorsements (see [Signing key revocation](#agent-privilege-separation)). Empty turns this off; there is no default URL |
 
 If the file is missing, these defaults apply, and a file written by an older installer that lacks the newer keys gets their defaults. On macOS, installing the agent's service (by `PatchMonAgent.pkg`, the install script, or `sudo patchmon-agent service install`) on a Mac with no `policy.yaml` writes one containing only `macos_mas_drop_root: true` and `macos_appstore_install: true` (root:wheel, `0644`), so a new Mac install has both on and every other key at the default above; an existing file is never changed. The agent reports the effective values to PatchMon on every check-in, so the host page shows what the host allows. PatchMon cannot change any of these keys; you change them by editing the file on the host. These keys, except `allow_docker_socket`, also apply to hosts whose agent runs as root (FreeBSD, macOS, `run_as_root`), where the agent checks the same file itself. On Windows the file is `%ProgramData%\PatchMon\policy.yaml`, and PatchMon reboots the host with `shutdown /r /t <delay>`. Cancelling a pending reboot from PatchMon on Windows runs `shutdown /a`, which cancels any shutdown pending on the host, including one started outside PatchMon.
@@ -4684,6 +4711,20 @@ On a host where the agent runs as root (FreeBSD, macOS, and Linux with `run_as_r
 To enable Docker on a host that is already installed, set `allow_docker_socket: true` in `/etc/patchmon/policy.yaml` as root. Within a minute the agent sees the change, the helper adds `patchmon` to the `docker` group, and the agent restarts itself to pick up the group. Then turn the Docker integration on for the host in PatchMon.
 
 A file that is not owned by root, can be written by anyone else, is a symlink, or does not parse is treated as `report-only`, and `harden` will not convert the host until it is fixed.
+
+**Guest list of a Proxmox VE node**
+
+With server and agent 2.2.0 or later, the agent on a Proxmox VE node sends PatchMon the list of guests on that node, when it connects and every 15 minutes. PatchMon uses it to show which hypervisor a host runs on. For each guest it sends the ID, name, type, state, hardware UUID, MAC addresses and the ID Proxmox gives the guest internally. It does not send disks, notes, tags, IP addresses or other settings, and it leaves templates out.
+
+**The list is on by default, and everyone who can view hosts in PatchMon sees the names of all guests on the node**, including guests that have no PatchMon agent. To turn it off, set this as root in `/etc/patchmon/policy.yaml` on the node:
+
+```yaml
+allow_guest_inventory: false
+```
+
+PatchMon deletes the stored list at the agent's next report, within 15 minutes. The node still sends its name, its Proxmox version, whether it is in a cluster, the cluster's name and a fingerprint of the cluster's CA certificate.
+
+If the cluster has no quorum, or any part of the list cannot be read, the agent sends nothing and PatchMon keeps the last list. The agent's log then has a warning that starts with `guest inventory: not sent`.
 
 **Keeping the agent running as root**
 
@@ -6869,7 +6910,7 @@ On macOS the same setting controls NIST mSCP scanning. The mSCP content is built
 | **Default** | `false` |
 | **Server-pushable** | No (manual edit required) |
 
-Enables browser-based SSH terminal sessions proxied through the PatchMon agent. When a user opens the SSH terminal in the PatchMon UI, the server sends the SSH connection request to the agent via WebSocket, and the agent establishes a local SSH connection on behalf of the user.
+Enables browser-based SSH terminal sessions proxied through the PatchMon agent. When a user opens the SSH terminal in the PatchMon UI, the server sends the SSH connection request to the agent via WebSocket, and the agent establishes a local SSH connection on behalf of the user. The agent connects only to its own machine: a loopback address, or an address on one of its network interfaces.
 
 ##### Why SSH Proxy Requires Manual Configuration
 
@@ -7567,7 +7608,7 @@ The third query lists accounts whose username is another account's email address
 
 ##### 2. Decide which account keeps the name
 
-In each group, keep the account the person actually uses: normally the one with the most recent `last_login`, or the one that is SSO or Discord linked, since sign-in through those providers matches on email. Check the role too, so you do not leave an administrator signing in to a lesser account.
+In each group, keep the account the person actually uses: normally the one with the most recent `last_login`, or the one that is SSO or Discord linked. Check the role too, so you do not leave an administrator signing in to a lesser account.
 
 ##### 3. Rename or deactivate the others
 

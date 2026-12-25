@@ -145,7 +145,10 @@ func oidcHandlerWithRedirect(t *testing.T, redirectURI string) *OidcHandler {
 
 func TestOidcLoginOnTheOtherHostnameStartsOnTheRedirectHost(t *testing.T) {
 	h := oidcHandlerWithRedirect(t, "https://ctx1.example.test/api/v1/auth/oidc/callback")
-	srv := throughContext(t, []string{"patch.customer.test"}, h.Login)
+	srv := throughContext(t, []string{"patch.customer.test"}, func(w http.ResponseWriter, r *http.Request) {
+		h.entries["ctx1.example.test"].identity = hostctx.Identity(r.Context())
+		h.Login(w, r)
+	})
 
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/auth/oidc/login?return_to=%2Fhosts", nil)
 	req.Header.Set("X-Forwarded-Host", "patch.customer.test")

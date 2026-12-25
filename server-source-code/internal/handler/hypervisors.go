@@ -70,7 +70,7 @@ func (h *HypervisorsHandler) ReceiveInventory(w http.ResponseWriter, r *http.Req
 	refuse := func(status int, message string) {
 		JSON(w, status, map[string]string{"error": message, "code": hypervisor.CodeInvalidInventory})
 	}
-	leave, err := h.links.AdmitInventory(r.Context())
+	leave, err := h.links.AdmitInventory(r.Context(), host.ID, h.now().UTC())
 	if err != nil {
 		h.inventoryFailed(w, host.ID, err)
 		return
@@ -190,6 +190,12 @@ func (h *HypervisorsHandler) writeLink(w http.ResponseWriter, r *http.Request, h
 	}
 	out := linkResponse{State: "none", Candidates: []linkCandidate{}}
 	names := h.mayViewHosts(r)
+	for _, c := range v.Candidates {
+		if !names {
+			c.GuestRef, c.Node, c.Host = c.Unnamed(), c.Node.Unnamed(), unnamedHost(c.Host)
+		}
+		out.Candidates = append(out.Candidates, linkCandidate{GuestRef: c.GuestRef, Node: c.Node, Host: c.Host})
+	}
 	switch {
 	case v.Link == nil:
 	case v.Link.Unlinked:
@@ -217,12 +223,6 @@ func (h *HypervisorsHandler) writeLink(w http.ResponseWriter, r *http.Request, h
 		}
 	case v.Link.Problem != nil && *v.Link.Problem == hypervisor.ProblemAmbiguous:
 		out.State, out.Problem = "ambiguous", v.Link.Problem
-		for _, c := range v.Candidates {
-			if !names {
-				c.GuestRef, c.Node, c.Host = c.Unnamed(), c.Node.Unnamed(), unnamedHost(c.Host)
-			}
-			out.Candidates = append(out.Candidates, linkCandidate{GuestRef: c.GuestRef, Node: c.Node, Host: c.Host})
-		}
 	default:
 		out.Problem = v.Link.Problem
 	}

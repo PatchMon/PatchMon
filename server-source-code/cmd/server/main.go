@@ -24,6 +24,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/logger"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/migrate"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/monitor"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/netguard"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/notifications"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/policysched"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/queue"
@@ -52,6 +53,8 @@ func main() {
 		_, _ = fmt.Fprintf(os.Stderr, "[fatal] config: %v\n", err)
 		os.Exit(1)
 	}
+
+	netguard.Configure(cfg.BlockPrivateOutbound, cfg.RegistryDatabaseURL != "")
 
 	// Bootstrap logger (env-only) for migrations and pre-DB errors
 	bootstrapLog := logger.New(logger.Config{
@@ -99,6 +102,9 @@ func main() {
 	slog := log.With("version", cfg.Version, "port", cfg.Port)
 
 	slog.Info("database connected")
+	if cfg.BlockPrivateOutbound {
+		slog.Info("outbound connections to private addresses are refused", "setting", "OUTBOUND_BLOCK_PRIVATE_ADDRESSES")
+	}
 	database.LogPolicyUpgradeNotes(ctx, db, slog)
 
 	warnOidcSuperadminLockoutRisk(ctx, cfg, settingsStore, store.NewUsersStore(db), slog)
@@ -157,6 +163,7 @@ func main() {
 	licSvc.SetDeps(license.Deps{Enc: enc, Audit: store.NewAuditLogsStore(licDB)})
 	ee.Register(licSvc)
 	if ctxRegistry == nil {
+		go handler.CarryOverHostKeys(ctx, store.NewHostsStore(db), "", slog)
 		go licSvc.LoadEnvFile(hostctx.WithDB(ctx, db))
 	}
 
@@ -190,6 +197,7 @@ func main() {
 	queueOpts := queue.RedisOpts()
 	queueClient := queue.NewClient(queueOpts)
 	defer func() { _ = queueClient.Close() }()
+	licSvc.SetHostsRemovedHook(queue.NewHypervisorMatchRequest(rdb, redisCache, queueClient, slog))
 
 	queueInspector := asynq.NewInspector(queueOpts)
 	defer func() { _ = queueInspector.Close() }()
@@ -328,6 +336,7 @@ func main() {
 
 	// Seed event-driven scheduled report chains so reports fire at their next_run_at.
 	go queue.RehydrateScheduledReports(queueClient, db, poolCache, slog)
+	go queue.WarnRefusedMailDestinations(ctx, db, poolCache, enc, slog)
 
 	// Fire an SSG update check shortly after startup so agents are notified
 	// of new SSG content immediately after a server deployment, rather than

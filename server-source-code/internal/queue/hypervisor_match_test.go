@@ -3,6 +3,7 @@ package queue
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"testing"
 	"time"
 
@@ -11,6 +12,31 @@ import (
 	"github.com/hibiken/asynq"
 	"github.com/redis/go-redis/v9"
 )
+
+func TestHypervisorMatchAfterRemovedHostsNamesTheContext(t *testing.T) {
+	mr := miniredis.RunT(t)
+	opt := asynq.RedisClientOpt{Addr: mr.Addr()}
+	client, inspector := asynq.NewClient(opt), asynq.NewInspector(opt)
+	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() { _ = client.Close(); _ = inspector.Close(); _ = rdb.Close() })
+	ask := NewHypervisorMatchRequest(rdb, nil, client, slog.New(slog.DiscardHandler))
+	for _, host := range []string{"", "a.example.com", "a.example.com"} {
+		ask(context.Background(), host)
+	}
+	tasks, err := inspector.ListScheduledTasks(QueueAgentCommands)
+	if err != nil || len(tasks) != 2 {
+		t.Fatalf("%d runs queued (%v)", len(tasks), err)
+	}
+	hosts := map[string]bool{}
+	for _, task := range tasks {
+		var p HypervisorMatchPayload
+		_ = json.Unmarshal(task.Payload, &p)
+		hosts[p.Host] = task.Type == TypeHypervisorMatch
+	}
+	if !hosts[""] || !hosts["a.example.com"] {
+		t.Errorf("runs for %v", hosts)
+	}
+}
 
 func TestHypervisorMatchRequestsBecomeOneRun(t *testing.T) {
 	d, ctx := pgtest.OpenEmpty(t), context.Background()

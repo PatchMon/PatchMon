@@ -48,7 +48,7 @@ vi.mock("../../components/compliance/ComplianceOverview", () => ({
 vi.mock("../../components/alerting/AlertsOverview", () => ({
 	default: () => <p>Alerts overview</p>,
 }));
-vi.mock("../../components/vulnerabilities/VulnerabilitiesOverview", () => ({
+vi.mock("../../ee/vulnerabilities/VulnerabilitiesOverview", () => ({
 	default: () => <p>Vulnerabilities overview</p>,
 }));
 vi.mock("../../utils/routePrefetch", () => ({

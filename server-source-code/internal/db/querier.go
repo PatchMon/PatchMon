@@ -18,7 +18,6 @@ type Querier interface {
 	ActivateScheduledPatchRun(ctx context.Context, id string) (int64, error)
 	AddAccountLinkOutboxEnrolment(ctx context.Context, arg AddAccountLinkOutboxEnrolmentParams) error
 	AddAccountLinkOutboxGrant(ctx context.Context, arg AddAccountLinkOutboxGrantParams) error
-	AdoptUserDiscordByEmail(ctx context.Context, arg AdoptUserDiscordByEmailParams) (int64, error)
 	AdvanceClockHighWater(ctx context.Context, observed pgtype.Timestamp) error
 	AdvanceRollout(ctx context.Context, arg AdvanceRolloutParams) (int64, error)
 	AnyHostNeedsDelivery(ctx context.Context) (bool, error)
@@ -27,6 +26,8 @@ type Querier interface {
 	ApplyVulnCveChange(ctx context.Context, arg ApplyVulnCveChangeParams) error
 	AskAboutStuckSnapshotAgain(ctx context.Context, arg AskAboutStuckSnapshotAgainParams) error
 	AskSnapshotAgain(ctx context.Context, arg AskSnapshotAgainParams) (int64, error)
+	AutoEnrollmentDailyLimitReached(ctx context.Context, id string) (bool, error)
+	AutoEnrollmentTokenUsable(ctx context.Context, id string) (bool, error)
 	// Bulk insert N host_packages rows in a single statement. Replaces the legacy
 	// InsertHostPackage and InsertHostPackageWithWUA per-row inserts — one path
 	// now covers Linux/FreeBSD (all wua_* columns NULL) and Windows (wua_* set).
@@ -236,8 +237,7 @@ type Querier interface {
 	CountOpenBatchRuns(ctx context.Context, batchID *string) (int32, error)
 	CountPatchRuns(ctx context.Context, arg CountPatchRunsParams) (int64, error)
 	CountPatchRunsTotal(ctx context.Context, hostIds []string) (int64, error)
-	// Unfinished predecessor work due by due_at. The mutual tie-break stops two after rules waiting on each other;
-	// see the design notes before changing it.
+	// Unfinished predecessor work due by due_at. The mutual tie-break stops two after rules waiting on each other.
 	CountPendingPredecessors(ctx context.Context, arg CountPendingPredecessorsParams) (int32, error)
 	CountPolicyGovernedHosts(ctx context.Context, policyID string) (CountPolicyGovernedHostsRow, error)
 	CountRepositories(ctx context.Context) (int32, error)
@@ -473,6 +473,7 @@ type Querier interface {
 	GetDockerImageCheckStats(ctx context.Context) (GetDockerImageCheckStatsRow, error)
 	GetFirstComplianceProfileByType(ctx context.Context, type_ string) (ComplianceProfile, error)
 	GetFirstSettings(ctx context.Context) (Setting, error)
+	GetFirstSettingsForUpdate(ctx context.Context) (Setting, error)
 	// The policy a host would get from joining only this group; keep the ORDER BY in step with ListPolicyScheduleLayers.
 	GetGroupWinningPolicySettings(ctx context.Context, hostGroupID string) (GetGroupWinningPolicySettingsRow, error)
 	GetGuestJob(ctx context.Context, id string) (GuestJob, error)
@@ -730,7 +731,6 @@ type Querier interface {
 	HostRebootInProgress(ctx context.Context, hostID string) (bool, error)
 	HostsInAfterRules(ctx context.Context, hostIds []string) (bool, error)
 	HypervisorGuestsHaveIdentity(ctx context.Context, arg HypervisorGuestsHaveIdentityParams) (bool, error)
-	IncrementAutoEnrollmentHostsCreated(ctx context.Context, id string) error
 	IncrementVulnScanRequest(ctx context.Context, hostID string) (int32, error)
 	InsertAlertHistory(ctx context.Context, arg InsertAlertHistoryParams) (AlertHistory, error)
 	InsertAuditLog(ctx context.Context, arg InsertAuditLogParams) error
@@ -1122,6 +1122,7 @@ type Querier interface {
 	RequeuePendingConfig(ctx context.Context, arg RequeuePendingConfigParams) error
 	// A run timed out because its window closed sends its host back for the next window.
 	RequeueRolloutHost(ctx context.Context, arg RequeueRolloutHostParams) (int64, error)
+	ReserveAutoEnrollmentHost(ctx context.Context, id string) (int64, error)
 	// One statement, so parallel appends get distinct stagger offsets; returns the first reserved offset.
 	ReservePatchBatchSlots(ctx context.Context, arg ReservePatchBatchSlotsParams) (int32, error)
 	ResetFailedRolloutHosts(ctx context.Context, arg ResetFailedRolloutHostsParams) (int64, error)
@@ -1253,6 +1254,7 @@ type Querier interface {
 	UpdateCalendarWindowSet(ctx context.Context, arg UpdateCalendarWindowSetParams) error
 	UpdateComplianceRule(ctx context.Context, arg UpdateComplianceRuleParams) error
 	UpdateCoordinationRule(ctx context.Context, arg UpdateCoordinationRuleParams) (int64, error)
+	UpdateDiscordSettings(ctx context.Context, arg UpdateDiscordSettingsParams) error
 	UpdateHostApiCredentials(ctx context.Context, arg UpdateHostApiCredentialsParams) error
 	UpdateHostAutoUpdate(ctx context.Context, arg UpdateHostAutoUpdateParams) error
 	UpdateHostComplianceDefaultProfile(ctx context.Context, arg UpdateHostComplianceDefaultProfileParams) error

@@ -149,6 +149,7 @@ type Config struct {
 	HostPoolMaxConns      int
 	HostPoolMinConns      int
 	HostCacheTTLMin       int
+	BlockPrivateOutbound  bool
 
 	// OIDC (OpenID Connect / SSO)
 	OidcEnabled          bool
@@ -348,6 +349,7 @@ func Load() (*Config, error) {
 		HostPoolMinConns:      getEnvInt("HOST_POOL_MIN_CONNS", 1),
 		HostCacheTTLMin:       getEnvInt("HOST_CACHE_TTL_MINUTES", 10),
 	}
+	cfg.BlockPrivateOutbound = blockPrivateOutbound(os.Getenv("OUTBOUND_BLOCK_PRIVATE_ADDRESSES"), cfg.RegistryDatabaseURL != "")
 
 	if _, set := os.LookupEnv("MCP_CIMD_TRUSTED_HOSTS"); set {
 		slog.Warn("MCP_CIMD_TRUSTED_HOSTS is no longer read; it was replaced by MCP_CIMD_TRUSTED_PREFIXES", "prefixes", cfg.MCPCIMDTrustedPrefixes)
@@ -444,6 +446,19 @@ func splitAndTrim(v string) []string {
 // getEnvEnv returns APP_ENV if set, else NODE_ENV (for backward compatibility), else "production".
 func getEnvEnv() string {
 	return getEnv("APP_ENV", getEnv("NODE_ENV", "production"))
+}
+
+func blockPrivateOutbound(v string, multiContext bool) bool {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "":
+		return multiContext
+	case "false", "0", "no", "off":
+		return false
+	case "true", "1", "yes", "on":
+	default:
+		slog.Warn("OUTBOUND_BLOCK_PRIVATE_ADDRESSES is not true or false; private addresses are refused")
+	}
+	return true
 }
 
 func getEnvInt(key string, defaultVal int) int {

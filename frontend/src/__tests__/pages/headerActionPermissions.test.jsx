@@ -2,6 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ConfirmProvider } from "../../contexts/ConfirmContext";
 import { ToastProvider } from "../../contexts/ToastContext";
 import HostDetail from "../../pages/HostDetail";
 import Hosts from "../../pages/Hosts";
@@ -19,7 +20,7 @@ vi.mock("../../contexts/ThemeContext", () => ({
 	useThemeOptional: () => ({ isGlass: false }),
 }));
 
-vi.mock("../../hooks/useMacLicenceGate", () => ({
+vi.mock("../../ee/macos/useMacLicenceGate", () => ({
 	useMacLicenceGate: () => ({
 		locked: false,
 		destination: null,
@@ -159,9 +160,11 @@ const renderAt = (entry, element, path) => {
 		<QueryClientProvider client={queryClient}>
 			<ToastProvider>
 				<MemoryRouter initialEntries={[entry]}>
-					<Routes>
-						<Route path={path} element={element} />
-					</Routes>
+					<ConfirmProvider>
+						<Routes>
+							<Route path={path} element={element} />
+						</Routes>
+					</ConfirmProvider>
 				</MemoryRouter>
 			</ToastProvider>
 		</QueryClientProvider>,

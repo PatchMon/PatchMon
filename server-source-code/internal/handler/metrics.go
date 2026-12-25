@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 	"github.com/google/uuid"
 )
@@ -48,9 +49,13 @@ func (h *MetricsHandler) Get(w http.ResponseWriter, r *http.Request) {
 
 	// Generate anonymous ID if it doesn't exist
 	if s.MetricsAnonymousID == nil || *s.MetricsAnonymousID == "" {
-		anonymousID := uuid.New().String()
-		s.MetricsAnonymousID = &anonymousID
-		if err := h.settings.Update(r.Context(), s); err != nil {
+		s, err = h.settings.Edit(r.Context(), func(_ *store.PermissionsStore, s *models.Settings) error {
+			if s.MetricsAnonymousID == nil || *s.MetricsAnonymousID == "" {
+				s.MetricsAnonymousID = strOrNil(uuid.New().String())
+			}
+			return nil
+		})
+		if err != nil {
 			Error(w, http.StatusInternalServerError, "Failed to save anonymous ID")
 			return
 		}
@@ -85,14 +90,11 @@ func (h *MetricsHandler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s, err := h.settings.GetFirst(r.Context())
+	s, err := h.settings.Edit(r.Context(), func(_ *store.PermissionsStore, s *models.Settings) error {
+		s.MetricsEnabled = *req.MetricsEnabled
+		return nil
+	})
 	if err != nil {
-		Error(w, http.StatusInternalServerError, "Failed to load settings")
-		return
-	}
-
-	s.MetricsEnabled = *req.MetricsEnabled
-	if err := h.settings.Update(r.Context(), s); err != nil {
 		Error(w, http.StatusInternalServerError, "Failed to update metrics settings")
 		return
 	}
@@ -108,15 +110,11 @@ func (h *MetricsHandler) RegenerateID(w http.ResponseWriter, r *http.Request) {
 	if h.adminModeGuard(w) {
 		return
 	}
-	s, err := h.settings.GetFirst(r.Context())
-	if err != nil {
-		Error(w, http.StatusInternalServerError, "Failed to load settings")
-		return
-	}
-
 	newID := uuid.New().String()
-	s.MetricsAnonymousID = &newID
-	if err := h.settings.Update(r.Context(), s); err != nil {
+	if _, err := h.settings.Edit(r.Context(), func(_ *store.PermissionsStore, s *models.Settings) error {
+		s.MetricsAnonymousID = &newID
+		return nil
+	}); err != nil {
 		Error(w, http.StatusInternalServerError, "Failed to regenerate anonymous ID")
 		return
 	}
@@ -202,9 +200,7 @@ func (h *MetricsHandler) SendNow(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Update last sent timestamp
-	now := time.Now()
-	s.MetricsLastSent = &now
-	_ = h.settings.Update(r.Context(), s)
+	_ = h.settings.RecordMetricsSent(r.Context(), s.ID, time.Now())
 
 	JSON(w, http.StatusOK, map[string]interface{}{
 		"message": "Metrics sent successfully",

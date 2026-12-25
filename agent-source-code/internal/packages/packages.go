@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 
+	"patchmon-agent/ee/macpackages"
 	"patchmon-agent/internal/logutil"
 	"patchmon-agent/internal/pkgmgr"
 	"patchmon-agent/internal/textsan"
@@ -35,7 +36,7 @@ type Manager struct {
 	freebsdManager *FreeBSDManager
 	zypperManager  *ZypperManager
 	winManager     *WindowsManager
-	macosManager   *MacOSManager
+	macosManager   *macpackages.MacOSManager
 
 	windowsUpdatesOmitted bool
 }
@@ -61,7 +62,7 @@ func New(logger *logrus.Logger, cacheRefresh CacheRefreshConfig) *Manager {
 		freebsdManager: freebsdManager,
 		zypperManager:  &ZypperManager{logger: logger, refresher: cacheRefresh.Refresher, refreshMode: cacheRefresh.Mode},
 		winManager:     winManager,
-		macosManager:   NewMacOSManager(logger),
+		macosManager:   macpackages.NewMacOSManager(logger),
 	}
 }
 

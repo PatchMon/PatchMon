@@ -146,8 +146,8 @@ func TestDefaultRoleAndOidcMappingGuards(t *testing.T) {
 	d := pgtest.OpenEmpty(t)
 	perms := store.NewPermissionsStore(d)
 	settings := store.NewSettingsStore(d)
-	sh := (&SettingsHandler{settings: settings}).WithPermissions(perms)
-	oh := (&OidcHandler{cfg: &config.Config{}, settings: settings, enc: testEncryption(t)}).WithPermissions(perms)
+	sh := &SettingsHandler{settings: settings}
+	oh := &OidcHandler{cfg: &config.Config{}, settings: settings, enc: testEncryption(t)}
 	ph := NewPermissionsHandler(perms)
 
 	rec := httptest.NewRecorder()
@@ -219,7 +219,9 @@ func TestDefaultRoleAndOidcMappingGuards(t *testing.T) {
 		{"admin cannot disable local login", putOidc("admin", `{"oidc_disable_local_auth":true}`), http.StatusForbidden},
 		{"admin cannot toggle user auto-creation", putOidc("admin", `{"oidc_auto_create_users":true}`), http.StatusForbidden},
 		{"admin may toggle enforce https", putOidc("admin", `{"oidc_enforce_https":true}`), http.StatusOK},
-		{"admin may change scopes", putOidc("admin", `{"oidc_scopes":"openid email profile groups offline_access"}`), http.StatusOK},
+		{"admin cannot drop the groups scope", putOidc("admin", `{"oidc_scopes":"openid email profile"}`), http.StatusForbidden},
+		{"admin may resend the default scopes in any order", putOidc("admin", `{"oidc_scopes":" email openid  profile groups","oidc_button_text":"SSO"}`), http.StatusOK},
+		{"superadmin changes the scopes", putOidc("superadmin", `{"oidc_scopes":"openid email profile groups offline_access"}`), http.StatusOK},
 		{"admin may change presentation settings", putOidc("admin", `{"oidc_button_text":"Company SSO","oidc_issuer_url":"https://idp.example","oidc_client_id":"pm"}`), http.StatusOK},
 		{"full custom role with can_manage_superusers may repoint the issuer", putOidc("drg_full", `{"oidc_issuer_url":"https://idp2.example","oidc_host_manager_group":"ops"}`), http.StatusOK},
 		{"admin may resend the existing superadmin mapping", putOidc("admin", `{"oidc_superadmin_group":"supers","oidc_button_text":"SSO"}`), http.StatusOK},
@@ -350,6 +352,54 @@ func TestUserManagementRespectsRoleCoverage(t *testing.T) {
 	}
 }
 
+func TestDiscordTrustSettingsRequireManageSuperusers(t *testing.T) {
+	d := pgtest.OpenEmpty(t)
+	perms := store.NewPermissionsStore(d)
+	settings := store.NewSettingsStore(d)
+	enc := testEncryption(t)
+	sh := &SettingsHandler{settings: settings, enc: enc}
+	dh := &DiscordHandler{settings: settings, enc: enc}
+	rec := httptest.NewRecorder()
+	NewPermissionsHandler(perms).UpdateRole(rec, roleCallerRequest(t, d, http.MethodPut, "disc_full", "superadmin", allPermsJSON))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("create disc_full: %d", rec.Code)
+	}
+	for route, h := range map[string]http.HandlerFunc{"discord settings": dh.UpdateSettings, "settings": sh.Update} {
+		put := func(role, body string) *httptest.ResponseRecorder {
+			req := httptest.NewRequest(http.MethodPut, "/", strings.NewReader(body))
+			rec := httptest.NewRecorder()
+			h(rec, req.WithContext(context.WithValue(req.Context(), middleware.UserRoleKey, role)))
+			return rec
+		}
+		const trusted = `{"discord_oauth_enabled":true,"discord_client_id":"cid","discord_client_secret":"s","discord_redirect_uri":"https://pm.example/cb"}`
+		if rec := put("superadmin", trusted); rec.Code != http.StatusOK {
+			t.Fatalf("%s: superadmin: %d %s", route, rec.Code, rec.Body)
+		}
+		before, err := settings.GetFirst(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, body := range []string{`{"discord_oauth_enabled":false}`, `{"discordOauthEnabled":false}`, `{"discord_client_id":"other"}`, `{"discordClientId":"other"}`,
+			`{"discord_client_secret":"other"}`, `{"discordClientSecret":"other"}`, `{"discord_client_secret":""}`, `{"discord_redirect_uri":"https://other.example/cb"}`, `{"discordRedirectUri":"https://other.example/cb"}`} {
+			if rec := put("admin", body); rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "requires the Manage Superusers permission") {
+				t.Errorf("%s: admin %s: %d %s", route, body, rec.Code, rec.Body)
+			}
+		}
+		if after, err := settings.GetFirst(context.Background()); err != nil || discordTrustChanged(before, after) {
+			t.Errorf("%s: a refused change was saved: %v", route, err)
+		}
+		if rec := put("admin", `{"discord_client_id":"cid","discord_redirect_uri":"https://pm.example/cb","discord_oauth_enabled":true,"discord_button_text":"Discord `+route+`"}`); rec.Code != http.StatusOK {
+			t.Errorf("%s: button text: %d %s", route, rec.Code, rec.Body)
+		}
+		if after, err := settings.GetFirst(context.Background()); err != nil || strVal(after.DiscordButtonText, "") != "Discord "+route {
+			t.Errorf("%s: button text not saved: %v", route, err)
+		}
+		if rec := put("disc_full", `{"discord_client_id":"cid2"}`); rec.Code != http.StatusOK {
+			t.Errorf("%s: role with can_manage_superusers: %d %s", route, rec.Code, rec.Body)
+		}
+	}
+}
+
 func TestOidcTrustChangedTreatsMissingDefaultRoleAsUser(t *testing.T) {
 	t.Parallel()
 	user := "user"
@@ -366,10 +416,10 @@ func TestOidcImportFromEnvRequiresManageSuperusers(t *testing.T) {
 	t.Setenv("OIDC_CLIENT_ID", "pm-env")
 	d := pgtest.OpenEmpty(t)
 	perms := store.NewPermissionsStore(d)
-	oh := (&OidcHandler{
+	oh := &OidcHandler{
 		cfg:      &config.Config{OidcClientID: "pm-env", OidcIssuerURL: "https://env-idp.example", OidcSuperadminGroup: "env-supers"},
 		settings: store.NewSettingsStore(d),
-	}).WithPermissions(perms)
+	}
 	rec := httptest.NewRecorder()
 	NewPermissionsHandler(perms).UpdateRole(rec, roleCallerRequest(t, d, http.MethodPut, "imp_full", "superadmin", allPermsJSON))
 	if rec.Code != http.StatusOK {
@@ -461,6 +511,45 @@ func TestRoleChangeRequiresOutranking(t *testing.T) {
 	for id, want := range map[string]string{admin2: "admin", plain: "readonly", ro: "host_manager", help2: "rc_helpdesk", admin1: "admin", admin3: "user", plain2: "user"} {
 		if got := roleOf(id); got != want {
 			t.Errorf("user %s role = %q, want %q", id, got, want)
+		}
+	}
+}
+
+func TestAnEmptyDefaultRoleCountsAsTheRoleItLeadsTo(t *testing.T) {
+	ctx := context.Background()
+	d := pgtest.OpenEmpty(t)
+	perms := store.NewPermissionsStore(d)
+	if _, err := d.Exec(ctx, `INSERT INTO role_permissions (id, role, updated_at) VALUES (gen_random_uuid()::text, 'nothing', NOW())`); err != nil {
+		t.Fatal(err)
+	}
+	value := func(v string) *string { return &v }
+	stored := func(signUp string, oidc *string) *models.Settings {
+		return &models.Settings{DefaultUserRole: signUp, OidcDefaultRole: oidc}
+	}
+	readonly := stored("readonly", value("readonly"))
+	for _, c := range []struct {
+		name, env, caller string
+		after             *models.Settings
+		role              string
+		refused           bool
+	}{
+		{"sign-up, nothing set", "", "nothing", stored("", value("readonly")), "user", true},
+		{"sign-up, nothing set", "", "readonly", stored("", value("readonly")), "user", true},
+		{"sign-up, nothing set", "", "user", stored("", value("readonly")), "", false},
+		{"sign-up, set in the environment", "host_manager", "user", stored("", value("readonly")), "host_manager", true},
+		{"sign-up, set in the environment", "host_manager", "admin", stored("", value("readonly")), "", false},
+		{"sign-up, set in the environment to admin", "admin", "admin", stored("", value("readonly")), "admin", true},
+		{"sign-up, set in the environment to a missing role", "no_such_role", "superadmin", stored("", value("readonly")), "no_such_role", true},
+		{"Discord, which gives user", "readonly", "readonly", stored("", value("readonly")), "user", true},
+		{"SSO, empty", "", "readonly", stored("readonly", value("")), "user", true},
+		{"SSO, null", "", "readonly", stored("readonly", nil), "user", true},
+		{"SSO, null", "host_manager", "user", stored("readonly", nil), "", false},
+		{"nothing changed", "host_manager", "nothing", readonly, "", false},
+	} {
+		t.Setenv("DEFAULT_USER_ROLE", c.env)
+		role, refused := ungrantableRoleChange(ctx, perms, &config.Config{DefaultUserRole: "user"}, c.caller, readonly, c.after)
+		if role != c.role || refused != c.refused {
+			t.Errorf("%s, %s: %q %v, want %q %v", c.name, c.caller, role, refused, c.role, c.refused)
 		}
 	}
 }

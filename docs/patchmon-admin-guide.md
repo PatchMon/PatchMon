@@ -198,7 +198,7 @@ Some items only appear depending on your deployment. For example, **Server URL**
 | Users | `/settings/users` | Create, edit, and disable accounts | `can_view_users` / `can_manage_users` |
 | Roles | `/settings/roles` | Create and edit custom RBAC roles | `can_manage_settings` |
 | My Profile | `/settings/profile` | Your own name, email, password, MFA, trusted devices | Any authenticated user |
-| Discord Auth | `/settings/discord-auth` | Configure Discord OAuth sign-in | `can_manage_settings` |
+| Discord Auth | `/settings/discord-auth` | Configure Discord OAuth sign-in | `can_manage_settings`, and `can_manage_superusers` for everything but the button text |
 | OIDC / SSO | `/settings/oidc-auth` | Configure OpenID Connect single sign-on; on PatchMon Cloud, also the **Continue with your PatchMon account** switch | `can_manage_settings` |
 | Host Groups | `/settings/host-groups` | Organise hosts into groups for policy and visibility | `can_manage_hosts` |
 | Agent Updates | `/settings/agent-config` | Global auto-update behaviour, update interval | `can_manage_settings` |
@@ -269,6 +269,8 @@ Password policy rules are live: you cannot save a password that fails the server
 **Path:** `/settings/discord-auth`
 
 Configure a Discord application as a sign-in provider. Each user can link their Discord identity from their profile page; once linked, they can sign in via the Discord button on the login page instead of typing a password. A user who has two-factor authentication on is asked for their code after Discord, unless they chose to remember the device.
+
+Turning Discord sign-in on or off, and changing the client ID, client secret or redirect URI, needs `can_manage_superusers` as well as `can_manage_settings`, because these settings decide who Discord can sign in. The button text needs only `can_manage_settings`. A refused change shows the reason and saves nothing.
 
 To link Discord, a user opens **My Profile**, then **Connected Accounts**, and clicks **Link** next to Discord. PatchMon asks for the code from their authenticator app if two-factor authentication is on, or otherwise for their current password, and then sends them to Discord. An account with neither goes straight to Discord. A user who signs in with SSO but also has a PatchMon password is asked for that password when two-factor authentication is off; if they do not know it, an administrator can [reset it](#resetting-a-users-password), which signs them out, and they then sign in with SSO again and use the new password to link Discord. The user must have signed in during the last 15 minutes; if not, PatchMon asks them to sign in again first and brings them back to the page.
 
@@ -1167,6 +1169,24 @@ From PatchMon 2.1.4 every agent knows the ID of its host record (`host_id` in it
   - **Dismiss** the warning (requires `can_manage_hosts`). It comes back if the machines keep alternating.
   - **Regenerate credentials** (see [API Credentials](#api-credentials)) and apply them to the original machine. Any copy still using the old credentials is locked out, and the warning is cleared.
 
+#### Hypervisor {#linked-hypervisor}
+
+When the PatchMon agent runs on your Proxmox VE nodes, PatchMon matches their virtual machines and containers to your hosts, by hardware UUID or MAC address. The **Hypervisor** card then shows which node and guest this host runs on. A host without a link has no card while no node sends its guest list, or when the host is itself a hypervisor.
+
+With `can_manage_hosts` you can correct the link:
+
+- **Choose** or **Change** picks a guest by hand.
+- **Unlink** removes the link. The host stays unlinked until you choose a guest or detect again.
+- **Detect again** looks for a match.
+
+If a second guest matches the host too, the link stays and the card names the other guest, so that you can choose the right one. A copied virtual machine is a common cause. When nothing matches, the host is simply not linked, which is normal for a physical machine.
+
+A node's own host page has a **Guests** tab. It lists every guest on the node with its state and the PatchMon host it is linked to.
+
+> **Who sees guest names:** everyone with `can_view_hosts` sees the names of all guests on a node, including guests without a PatchMon agent. The list is on by default. To stop a node sending it, set `allow_guest_inventory: false` in `/etc/patchmon/policy.yaml` on that node. See "Guest list of a Proxmox VE node" in the Operator Guide for what is sent.
+
+On the Hosts page, turn on the **Hypervisor** and **VMID** columns under **Columns**, and filter by hypervisor or guest type.
+
 ### Network
 
 Visible when the agent has reported network data. Two sections:
@@ -1527,7 +1547,7 @@ Cells that start with `=`, `+`, `-` or `@` are prefixed with an apostrophe so th
 
 #### Default columns
 
-By default the Hosts table shows, in this order: Name, WebSocket, Reporting, Updates, Security, Reboot, Group, OS, Last update, Agent, Integrations and Actions, so the status and update columns fit on a laptop screen. Hostname, IP address, OS version, Config version, Auto-update, Uptime, SSG version and Notes are hidden; turn any of them on with **Columns**. If you have already arranged the columns yourself, your layout is kept. **Reset to Default** in **Columns** switches to this layout.
+By default the Hosts table shows, in this order: Name, WebSocket, Reporting, Updates, Security, Reboot, Group, OS, Last update, Agent, Integrations and Actions, so the status and update columns fit on a laptop screen. Hostname, IP address, OS version, Config version, Auto-update, Uptime, SSG version, Notes, Hypervisor and VMID are hidden; turn any of them on with **Columns**. If you have already arranged the columns yourself, your layout is kept. **Reset to Default** in **Columns** switches to this layout.
 
 #### Scrolling the table
 
@@ -1980,7 +2000,7 @@ The server moves a run through these statuses, visible as badges in the Runs & H
 | `queued` | The execution task has been enqueued on the asynq queue, waiting for the worker to pick it up. |
 | `pending_validation` | A dry-run was queued for validation but has not completed yet (the host may be offline). |
 | `validated` | The dry-run finished successfully; the run is waiting for an operator to approve it. |
-| `pending_approval` | A patch run was submitted for approval without a dry-run (e.g. a `patch_all` that cannot be dry-run). An approver needs to sign off before the run is queued. |
+| `pending_approval` | A patch run was submitted for approval without a dry-run (e.g. a `patch_all` that cannot be dry-run). Someone with `can_manage_patching` has to approve it before the run is queued: that can be the person who asked for it, unless the host's policy requires a [second person](#host-policies). |
 | `approved` | The original validation run after someone approved it. A new execution run (linked by `validation_run_id`) is created alongside this row and queued. |
 | `scheduled` | The run has been accepted but is waiting for its `run_at` timestamp (delayed or fixed-time policy). Scheduled runs do not block other runs on the host; when the window arrives the run moves to `queued`, or is cancelled if another run is still active on the host. |
 | `running` | The agent is currently executing the package manager command on the host. This is the status that opens the live WebSocket stream. |
@@ -2018,7 +2038,7 @@ When the dry-run completes the run transitions to `validated` and shows you the 
 
 **Packages a run removes.** Updating one package can make apt remove another that conflicts with it. This can happen on any apt host with **Patch selected**, a security-only policy run or package clean-up. PatchMon does not block it, except for the packages it protects on [Proxmox hosts](#proxmox-patching). From agent 2.2.0 every apt run works out the removals first and names them in its output: `[patchmon] Packages to be removed: oldlib`. The same names appear in the wizard's **Validate** step, in **Review before approving** and in a notice on the run page. Package clean-up first names its plan (`[patchmon] Clean-up plans to remove: oldlib`) and lists the packages as removed only once it has succeeded. **Patch all** cannot be dry-run on Linux, so whoever approves one does not see its removals first: they are shown once the run has started.
 
-**Approval** is the step that turns a validated dry-run into a real patching run. On approval:
+**Approval** is the step that turns a validated dry-run into a real patching run. By default the person who asked for a run may also approve it. Only a host policy with [four-eyes approval](#host-policies) on requires a second person. On approval:
 
 1. The validation run is marked `approved` (terminal) and preserved with its output for audit.
 2. A **new** patch run is created with `dry_run=false`, linked to the validation via `validation_run_id`.
@@ -2098,7 +2118,7 @@ An existing host changes from Debian to its Proxmox name with the first report a
 
 **Before anything changes**, Patch all works out the plan and names each package it would remove. It stops, with nothing changed, if:
 
-- the plan would remove a package the host needs: `proxmox-ve`, `pve-manager`, `qemu-server`, `pve-container`, `pve-cluster`, `corosync`, `proxmox-backup`, `proxmox-backup-server`, `pmg-api`, `pmg-gui`, `proxmox-mailgateway`, `ifupdown2`, `zfsutils-linux`, `openssh-server` or a Ceph service (`ceph`, `ceph-base`, `ceph-exporter`, `ceph-immutable-object-cache`, `ceph-mds`, `ceph-mgr`, `ceph-mon`, `ceph-osd`, `ceph-volume`, `cephfs-mirror`, `libcephfs-daemon`, `radosgw`, `rbd-mirror`)
+- the plan would remove a package the host needs: `proxmox-ve`, `pve-manager`, `qemu-server`, `pve-container`, `pve-cluster`, `corosync`, `proxmox-backup`, `proxmox-backup-server`, `pmg-api`, `pmg-gui`, `proxmox-mailgateway`, `proxmox-mailgateway-container`, `ifupdown2`, `zfsutils-linux`, `openssh-server` or a Ceph service (`ceph`, `ceph-base`, `ceph-exporter`, `ceph-immutable-object-cache`, `ceph-mds`, `ceph-mgr`, `ceph-mon`, `ceph-osd`, `ceph-volume`, `cephfs-mirror`, `libcephfs-daemon`, `radosgw`, `rbd-mirror`)
 - the plan would remove the kernel that is running
 - the plan cannot be read.
 
@@ -2588,7 +2608,7 @@ Both options are available from the Runs & History table, from the Run Detail pa
 
 #### Submitting a patch_all run for approval
 
-`patch_all` can't be dry-run, but you can still route it through an approval gate. In the wizard's **Approval** step tick **Submit for approval**. The run is created in `pending_approval` status with no execution task enqueued. Anyone with `can_manage_patching` can then open Runs & History, click **Approve** on that row, and the server builds the real execution run the same way as a validated approval; on a four-eyes host that must be someone other than you. Until that happens the run sits in the DB and can also be deleted.
+`patch_all` can't be dry-run, but you can still route it through an approval gate. In the wizard's **Approval** step tick **Submit for approval**. The run is created in `pending_approval` status with no execution task enqueued. Anyone with `can_manage_patching`, including you, can then open Runs & History, click **Approve** on that row, and the server builds the real execution run the same way as a validated approval; on a four-eyes host that must be someone other than you. Until that happens the run sits in the DB and can also be deleted.
 
 #### Asking for approval when no one else can approve {#only-approver}
 
@@ -5005,13 +5025,13 @@ The generic JSON body also carries a top-level `text` key, alongside the structu
 
 Text that comes from people or hosts (titles, messages, host names, reasons, error output) is shown literally in chat. In Slack-compatible payloads `&`, `<` and `>` are escaped, so a mention such as `<!channel>` or a link such as `<https://…|label>` inside that text is displayed as typed instead of notifying anyone or becoming a link. Discord payloads set `allowed_mentions` to none, so `@everyone`, `@here`, user and role mentions in a notification never ping.
 
-> **Blocked destination addresses.** For security, PatchMon rejects webhook and ntfy server URLs that point at the server's own loopback interface (`127.0.0.1`, `::1`) or at cloud-metadata and link-local addresses (`169.254.169.254`, the rest of `169.254.0.0/16`, `fe80::/10`, and the name `metadata.google.internal`). The URL is checked when you save the destination and again at delivery, against the address the hostname actually resolves to. Private LAN addresses (for example `10.x`, `172.16.x`, `192.168.x`) stay allowed, so you can still send notifications to an internal ntfy, Gotify or webhook receiver.
+> **Blocked destination addresses.** For security, PatchMon rejects webhook and ntfy server URLs that point at the server's own loopback interface (`127.0.0.1`, `::1`) or at cloud-metadata and link-local addresses (`169.254.169.254`, the rest of `169.254.0.0/16`, `fe80::/10`, and the name `metadata.google.internal`). The URL is checked when you save the destination and again at delivery, against the address the hostname actually resolves to. Private LAN addresses (for example `10.x`, `172.16.x`, `192.168.x`) stay allowed, so you can still send notifications to an internal ntfy, Gotify or webhook receiver, unless the server is started with `OUTBOUND_BLOCK_PRIVATE_ADDRESSES=true` (see the operator guide). Email destinations follow the same rules, except that a mail relay on the PatchMon server itself is allowed on ports 25, 465, 587 and 2525.
 
 #### Email (SMTP)
 
 | Field | Required | Notes |
 |-------|:--------:|-------|
-| **SMTP host** | Yes | e.g. `smtp.example.com`, `smtp.sendgrid.net`. |
+| **SMTP host** | Yes | e.g. `smtp.example.com`, `smtp.sendgrid.net`. A relay on the PatchMon server itself (`localhost`, `127.0.0.1`, `::1`) works on ports 25, 465, 587 and 2525. For any other port, use the server's LAN address and let the relay listen on it. In Docker, `localhost` is the PatchMon container, not the machine it runs on. |
 | **SMTP port** | No | Defaults to `587`. Use `465` for implicit TLS, `25` for unencrypted relay (avoid). |
 | **Username** | No | SMTP auth user. Leave blank if your relay does not require it. |
 | **Password** | No | SMTP auth password. Stored encrypted. |
@@ -5060,7 +5080,7 @@ Points worth knowing before you enable it:
 Saved email destinations have a **Send test email** button next to the standard **Test** action. Unlike **Test**, which enqueues a synthetic notification through the worker, **Send test email** performs a synchronous live SMTP probe directly from the API request and reports the result inline:
 
 - On success the toast confirms delivery and the recipients should receive a short test message.
-- On failure PatchMon reports which stage of the SMTP exchange failed: `validate` (the configuration is rejected before any network activity, for example a missing host, or a username set with TLS mode **None** without the cleartext credentials opt-in), `dial` (the TCP connection or implicit TLS handshake could not be established), `starttls` (the server did not advertise `STARTTLS` in the chosen mode), `auth` (the relay rejected the credentials, or offers neither PLAIN nor LOGIN), or `send` (the relay accepted the session but rejected the recipients or message). The toast includes the underlying error message returned by the relay.
+- On failure PatchMon reports which stage of the SMTP exchange failed: `validate` (the configuration is rejected before any network activity, for example a missing host, or a username set with TLS mode **None** without the cleartext credentials opt-in), `dial` (the TCP connection or implicit TLS handshake could not be established), `starttls` (the server did not advertise `STARTTLS` in the chosen mode, or its certificate was not accepted), `auth` (the relay rejected the credentials, or offers neither PLAIN nor LOGIN), or `send` (the relay accepted the session but rejected the recipients or message). The toast includes the relay's own reply, or says why its certificate was not accepted. For a network failure it gives a general reason, and the server log has the details.
 
 This is the fastest way to diagnose a TLS or auth misconfiguration without trawling through server logs. The probe respects the same `can_manage_notifications` permission as editing the destination.
 
@@ -5516,7 +5536,7 @@ In Direct mode, the PatchMon server dials the host directly:
 4. Browser sends the `connect` message with auth credentials, terminal size, and connection mode.
 5. Server dials `host.ip` (falling back to `host.hostname`) on the chosen port, authenticates with password or private key, and starts an interactive shell.
 
-**Host key verification (trust on first use)**: host keys are now always verified against a PatchMon-managed `known_hosts` file. The first time a host is contacted its key is recorded and the connection is accepted; on later connections a key that no longer matches is rejected as a possible man-in-the-middle and the session fails. The insecure "accept any key" behaviour has been removed. In the stock Docker image this file is not on a persistent volume, so recorded keys reset when the container is recreated and the next connection re-records them. To keep keys across upgrades, set `PATCHMON_SSH_KNOWN_HOSTS` to a path on a mounted volume.
+**Host key verification (trust on first use)**: host keys are now always verified against a PatchMon-managed `known_hosts` file. The first time a host is contacted its key is recorded and the connection is accepted; on later connections a key that no longer matches is rejected as a possible man-in-the-middle and the session fails. The key is recorded against the host's ID and the SSH port, not its address, so it still applies after the host's IP or hostname changes. Keys recorded by earlier releases are carried over once, after the upgrade. The insecure "accept any key" behaviour has been removed. In the stock Docker image this file is not on a persistent volume, so recorded keys reset when the container is recreated and the next connection re-records them. To keep keys across upgrades, set `PATCHMON_SSH_KNOWN_HOSTS` to a path on a mounted volume.
 
 **Use Direct mode when:**
 - The PatchMon server has network reach to the host on the SSH port.
@@ -5533,7 +5553,7 @@ Flow:
 1. Browser → ticket + WebSocket as in Direct mode.
 2. Server receives the `connect` message with `connection_mode: "proxy"`.
 3. Server generates a 16-byte session ID, stores a proxy session record, and sends `{ "type": "ssh_proxy", "session_id": …, "host": "localhost", "port": 22, "username": … }` over the agent's existing WebSocket.
-4. The agent dials `<proxy_host>:<proxy_port>` (defaults `localhost:22`) **on its own host** and pipes the stream back to the server over the WebSocket as `ssh_proxy_data` frames. For security, `proxy_host` is restricted to the host's own registered address (its IP, hostname or interface address) or `localhost`; it cannot be used to reach other machines through the agent.
+4. The agent dials `<proxy_host>:<proxy_port>` (defaults `localhost:22`) **on its own host** and pipes the stream back to the server over the WebSocket as `ssh_proxy_data` frames. For security, the agent resolves `proxy_host` and connects only if the result is a loopback address or an address on one of the host's own network interfaces; it cannot be used to reach other machines through the agent. A public address that NAT forwards to the host is not on its interfaces, so use `localhost`. With agents older than 2.2.0, the server accepts only `localhost` and the interface addresses the agent reported.
 5. The server forwards those frames to the browser as terminal `data` events.
 
 **Agent config requirement.** Proxy mode requires `integrations.ssh-proxy-enabled: true` in the agent's `/etc/patchmon/config.yml`. This setting is not pushed from the server. It has to be set manually and the agent service restarted. If the agent rejects the request, the terminal shows *"Agent not connected"* or an agent-supplied error.
@@ -5645,8 +5665,21 @@ Server logs also record each upgrade and ticket consumption under `ssh-terminal 
 | *"Failed to parse private key"* | Key is encrypted: add the passphrase. Or the key format is unsupported; use OpenSSH or PEM PKCS#8. |
 | Windows host: *"connection refused"* or a timeout | OpenSSH Server is not installed or `sshd` is stopped, or (Direct mode) port 22 is blocked by the Windows firewall. See [Windows hosts](#web-ssh-terminal-windows). |
 | Windows host: key is rejected but the password works | The account is a local administrator, so sshd reads `C:\ProgramData\ssh\administrators_authorized_keys`, not the user's own file. Check that file and its permissions. |
-| *"host key verification failed … (possible man-in-the-middle)"* | The host presented a different SSH key than the one recorded on first use. If the host was legitimately rebuilt or its key rotated, remove its line from the PatchMon-managed `known_hosts` file and reconnect to record the new key. |
-| *"Proxy host must be the host's own address or localhost"* | In Proxy mode the agent will only connect to the host's own registered address or `localhost`. Connecting to an unrelated address through the agent is blocked by design. |
+| *"host key verification failed: this host's SSH key has changed …"* | The host presented a different SSH key than the one recorded on first use. The message shows both fingerprints and the name of the saved key. Compare the new fingerprint with the host's own (`ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` on the host). If the host was rebuilt or its key replaced, a server administrator removes the saved key with `ssh-keygen -R '<name from the message>' -f <known_hosts path>`; then reconnect to record the new key. If nobody changed the key, do not connect. |
+| *"Failed to initialise host key verification"* or *"PatchMon could not use its file of saved SSH host keys …"* | The server cannot read or write its `known_hosts` file, or could not carry over the keys saved by an earlier release. See [Repairing the host key file](#repairing-the-host-key-file). |
+| *"This server does not open SSH connections to this host's address"* | The host's address is link-local or a cloud metadata address, or the server runs with private outbound addresses blocked. Use Proxy mode. |
+| *"No SSH server answered at the host's address"* | The port is closed, filtered or not an SSH server, or the server cannot reach the host. The server log gives the reason. |
+| *"Proxy host must be localhost or an address on one of the host's own network interfaces"*, or *"the target is not this machine"* | In Proxy mode the agent only connects to its own machine. Set **Proxy Target Host** to `localhost`. |
+
+#### Repairing the host key file {#repairing-the-host-key-file}
+
+When Direct mode shows *"Failed to initialise host key verification"* or *"PatchMon could not use its file of saved SSH host keys …"*, the server log has a line starting `ssh-terminal host key init failed`, `saved SSH host keys not carried over` or `ssh-terminal direct connection failed`, with the file's path and the `error`.
+
+1. **`permission denied` or `read-only file system`:** make the file and its folder writable for the user the server runs as. The folder matters: the server writes a new copy beside the file and swaps it in. If only the file is mounted into the container, mount its folder instead.
+2. **An error naming a line number:** that line is damaged. Copy the file somewhere safe, then delete that line. The host it belonged to is recorded again at its next connection, so compare the fingerprint first.
+3. **Nothing in the file is worth keeping:** stop using Direct mode, move the file away and connect again. Every host is then treated as new, so compare each fingerprint at its first connection.
+
+Connect again after each change; the server does not need a restart.
 
 ### Related pages
 
@@ -5893,8 +5926,8 @@ Organisation-wide control.
 |----------------|-------|--------------------------|
 | `can_view_users` | View Users | See the user list and account details |
 | `can_manage_users` | Manage Users | Create, edit and delete user accounts |
-| `can_manage_superusers` | Manage Superusers | Manage `superadmin` accounts and elevated privileges, and turn OIDC / SSO on or off or change its provider, client credentials, redirect URI, local login, the password fallback during an SSO outage, user auto-creation, email trust, role sync and role mapping |
-| `can_manage_settings` | Manage Settings | System configuration, OIDC / SSO (the provider and role mapping also need `can_manage_superusers`), AI, alert config, enrollment tokens |
+| `can_manage_superusers` | Manage Superusers | Manage `superadmin` accounts and elevated privileges, and turn OIDC / SSO on or off or change its provider, client credentials, redirect URI, scopes, local login, the password fallback during an SSO outage, user auto-creation, email trust, role sync and role mapping. Also turn Discord sign-in on or off or change its client ID, client secret or redirect URI |
+| `can_manage_settings` | Manage Settings | System configuration, OIDC / SSO and Discord sign-in (the provider, scopes, role mapping and Discord application also need `can_manage_superusers`), AI, alert config, enrollment tokens |
 | `can_manage_notifications` | Manage Notifications | Configure notification destinations and routing rules |
 | `can_manage_license` | Manage licence | Activate, upload, refresh and remove the licence. Granted to `superadmin` and `admin` by default. See [Licence](#licence) |
 | `can_manage_billing` | Manage billing | Open **Settings > Billing**. On PatchMon Cloud, also see the billing summary and payment details. Granted to `superadmin` and `admin` by default. You can give it to another role only if you hold it yourself. See [Billing](#billing) |
@@ -5981,7 +6014,7 @@ PatchMon can also let users register themselves rather than having an admin invi
 
 1. Go to **Settings → Users**.
 2. Scroll to **User Registration Settings**.
-3. Turn on the **Enable user self-registration** switch.
+3. Turn on the **Enable user self-registration** switch. You can do this only if your own role may give new accounts the default role they would get, by the rule in step 4. Otherwise a message names that role and the switch goes back to off: ask a `superadmin` to turn it on.
 4. Pick a **Default role for new users**: the role that self-registered accounts are assigned. The same rule as assigning a role applies: only a `superadmin` can choose `admin` or `superadmin`, and anyone else can only choose a role whose permissions are all held by their own role. A change that breaks this rule is refused.
 
 Both changes save as soon as you make them; a confirmation message appears each time.
@@ -6026,7 +6059,7 @@ Steps 1, 2 and 4 sign the user out everywhere.
 
 > You cannot reset the password of an inactive user. Reactivate them first.
 
-**Reactivating a user whose only sign-in is Discord.** Until you reset the password, the linked Discord account can sign in. If you suspect a compromise, turn off Discord sign-in in **Settings > Discord Auth** first (**Enable Discord OAuth**), and turn it back on when you have finished. This affects everybody who signs in with Discord: nobody can use it until you turn it back on, so make sure you have another way to sign in yourself.
+**Reactivating a user whose only sign-in is Discord.** Until you reset the password, the linked Discord account can sign in. If you suspect a compromise, turn off Discord sign-in in **Settings > Discord Auth** first (**Enable Discord OAuth**, which needs `can_manage_superusers`), and turn it back on when you have finished. This affects everybody who signs in with Discord: nobody can use it until you turn it back on, so make sure you have another way to sign in yourself.
 
 #### Deactivating a User
 
@@ -6050,11 +6083,12 @@ When a user signs in with OIDC / SSO, PatchMon binds their account to that ident
 1. Click the **Edit** (pencil) icon on the user's row.
 2. Under **SSO identity**, click **Unlink SSO identity** and confirm.
 
-Unlinking also opens a 24-hour window: the user's next SSO sign-in in that time, with a verified email address that matches the account, links the account to the new identity straight away, keeping their role and settings, without asking for the account's PatchMon password. The window is used up by that sign-in, applies only while the account's email address is the one it had at the unlink, is closed if the account is deactivated, and needs an email address the identity provider has verified (even if **Trust unverified email** is on). Once it has expired, the account behaves like any other: if it has a PatchMon password or two-factor authentication, the next SSO sign-in shows the **Connect your SSO sign-in** page and the user confirms once with the password (and authenticator code, if set); see [First SSO sign-in to an existing account](#first-sso-sign-in-to-an-existing-account). The section only appears for accounts that are linked.
+Unlinking also opens a 24-hour window: the user's next SSO sign-in in that time, with a verified email address that matches the account, links the account to the new identity straight away, keeping their role and settings, without asking for the account's PatchMon password. The window is used up by that sign-in, applies only while the account's email address is the one it had at the unlink and only if PatchMon has recorded that the identity provider verified that address, is closed if the account is deactivated, and needs an email address the identity provider has verified (even if **Trust unverified email** is on). PatchMon records that from 2.2.0 onwards, at each SSO sign-in with a verified email that matches the account. An address typed in since by the user or an administrator does not count, and neither does an account that has not signed in with SSO since the upgrade: if such an account has a PatchMon password or two-factor authentication, its user confirms once. Once the window has expired, the account behaves like any other: if it has a PatchMon password or two-factor authentication, the next SSO sign-in shows the **Connect your SSO sign-in** page and the user confirms once with the password (and authenticator code, if set); see [First SSO sign-in to an existing account](#first-sso-sign-in-to-an-existing-account). The section only appears for accounts that are linked.
 
 - You can only unlink users whose role is strictly below yours (your role holds every permission theirs grants, and at least one more), and never your own account. A superadmin can unlink anyone except themselves. This is stricter than editing, because unlinking and then changing the email address would hand an SSO-only account to someone else.
 - Unlinking signs the user out everywhere: their sessions and remembered devices end, their AI assistant (MCP) connections are revoked and any open SSH terminals close.
 - Every unlink, and every refused attempt, is written to the `audit_logs` table (event `user_oidc_unlink`, with the end of the 24-hour window as `relink_allowed_until`). The sign-in that uses the window is recorded as `oidc_relink_allowance_used`.
+- **If the user cannot confirm:** reset their password (**Reset password** on their row) and ask them to sign in with SSO again and enter the new one. For an account with two-factor authentication and no password, [reset their two-factor authentication](#admin-resets-2fa) instead; the next SSO sign-in then links it by email. An account with neither needs no confirmation.
 - During the window, whoever signs in with SSO using the account's email address gets the account, so unlink only when you are ready for the user to sign in, and ask them to do it straight away.
 - Unlinking does not lock out the SSO identity that was linked: within the window it can sign in again and relink. To keep a suspected compromised identity out, deactivate the account instead (deactivation also removes the window).
 - If **Trust unverified email** is on in **Settings > OIDC / SSO**, the verified-email check is skipped for accounts with no PatchMon password and no two-factor authentication, so whoever next signs in with that address claims such an account. Ask the user to sign in straight after you unlink. While the setting is on, superadmins cannot be unlinked.
@@ -6164,10 +6198,10 @@ You can only assign, modify, delete, or reset the password of users whose role i
 
 ### When OIDC Role Sync Is Enabled
 
-If **Settings → OIDC / SSO → Sync roles from IdP** is on, PatchMon stops letting admins manage users and roles from the UI. Instead:
+If **Settings → OIDC / SSO → Sync roles from IdP** is on, each SSO sign-in sets the user's role from their groups at your identity provider:
 
-- The **Add User** and **Add Role** buttons disappear.
-- The Users tab shows a read-only list.
+- The **Add User** and **Add Role** buttons and the **User Registration Settings** disappear.
+- You can still edit users in the Users tab. A role you change there applies at once, but the user's next SSO sign-in sets it again from their groups, or to the default role if no group matches. A `superadmin` keeps that role while no superadmin group is set. To change a role for good, change the user's groups at your identity provider.
 - The Roles tab shows a banner reminding you that group membership in your IdP drives role assignment via environment variables: `OIDC_SUPERADMIN_GROUP`, `OIDC_ADMIN_GROUP`, `OIDC_HOST_MANAGER_GROUP`, `OIDC_USER_GROUP`, `OIDC_READONLY_GROUP`.
 - Users' roles are re-evaluated on every login based on their current IdP group membership. A login that would demote the last active `superadmin`, or the last active `admin` when there is no active `superadmin`, keeps that user's current role. Before removing the last `superadmin` from the IdP superadmin group, add another user to that group and have them sign in; do the same with the admin group for the last `admin`.
 

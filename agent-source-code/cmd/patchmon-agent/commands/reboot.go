@@ -61,7 +61,7 @@ func loadWindowsPolicy(read func() ([]byte, error), labelled func() (bool, error
 func hostPermissions() *models.HostPermissions {
 	pol, _ := loadHostPolicy()
 	p := pol.Effective(reportedPrivsep(pol))
-	return &models.HostPermissions{
+	perms := &models.HostPermissions{
 		Mode:                p.Mode,
 		Privsep:             p.Privsep,
 		AllowReboot:         p.AllowReboot,
@@ -74,6 +74,10 @@ func hostPermissions() *models.HostPermissions {
 		AllowDockerSocket:   p.AllowDockerSocket,
 		AllowVulnInventory:  p.AllowVulnInventory,
 	}
+	if isHypervisorNode() {
+		perms.AllowGuestInventory = &p.AllowGuestInventory
+	}
+	return perms
 }
 
 func clampRebootDelay(seconds int) int {

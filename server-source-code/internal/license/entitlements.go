@@ -54,6 +54,7 @@ type cacheEntry struct {
 	revision  int64
 	checkedAt time.Time
 	okAt      time.Time
+	identity  string
 }
 
 // Service owns licence verification, entitlements and flows for every context in the process.
@@ -69,6 +70,7 @@ type Service struct {
 
 	refusals   *store.AgentRefusalStore
 	disconnect func(scope string, hosts []store.SeatHost)
+	removed    func(ctx context.Context, host string)
 
 	mu         sync.Mutex
 	cache      map[string]*cacheEntry
@@ -95,6 +97,13 @@ func (s *Service) EvictHost(host string) {
 	s.mu.Unlock()
 }
 
+func (s *Service) contextIdentity(ctx context.Context, host string) string {
+	if id := hostctx.Identity(ctx); id != "" {
+		return id
+	}
+	return s.registry.GetByHost(host).Identity()
+}
+
 func (s *Service) verified(ctx context.Context, host string) Verified {
 	v, err := s.verifiedErr(ctx, host)
 	if err != nil {
@@ -105,9 +114,10 @@ func (s *Service) verified(ctx context.Context, host string) Verified {
 
 func (s *Service) verifiedErr(ctx context.Context, host string) (Verified, error) {
 	now := s.now().UTC()
+	identity := s.contextIdentity(ctx, host)
 	s.mu.Lock()
 	var e *cacheEntry
-	if c := s.cache[host]; c != nil {
+	if c := s.cache[host]; c != nil && c.identity == identity {
 		snap := *c
 		e = &snap
 	}
@@ -120,14 +130,14 @@ func (s *Service) verifiedErr(ctx context.Context, host string) (Verified, error
 		if err == nil && rev == e.revision {
 			e.checkedAt = now
 			s.mu.Lock()
-			if c := s.cache[host]; c != nil && c.revision == e.revision {
+			if c := s.cache[host]; c != nil && c.identity == identity && c.revision == e.revision {
 				s.cache[host] = e
 			}
 			s.mu.Unlock()
 			return e.v, nil
 		}
 	}
-	res, err, _ := s.sf.Do(host, func() (any, error) {
+	res, err, _ := s.sf.Do(host+"\x00"+identity, func() (any, error) {
 		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 		defer cancel()
 		return s.compute(cctx, now)
@@ -138,9 +148,10 @@ func (s *Service) verifiedErr(ctx context.Context, host string) (Verified, error
 		}
 		return Verified{State: StateUnlicensed, Recompute: now.Add(time.Minute)}, err
 	}
-	ne := res.(*cacheEntry)
+	ne := *res.(*cacheEntry)
+	ne.identity = identity
 	s.mu.Lock()
-	s.cache[host] = ne
+	s.cache[host] = &ne
 	s.mu.Unlock()
 	return ne.v, nil
 }

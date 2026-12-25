@@ -124,21 +124,6 @@ func TestSSOEmailMatchNeverTakesOverAPortalAccount(t *testing.T) {
 			t.Fatalf("password=%v: oidc_sub %v portal %v", password, after.OidcSub, after.PortalSubject)
 		}
 	}
-	sub := "contact:1"
-	for _, tc := range []struct {
-		name string
-		u    models.User
-		want bool
-	}{
-		{"plain", models.User{}, true},
-		{"portal", models.User{PortalSubject: &sub}, false},
-		{"password", models.User{PasswordHash: strPtr("x")}, false},
-		{"oidc", models.User{OidcSub: strPtr("idp|x")}, false},
-	} {
-		if got := discordMayAdopt(&tc.u); got != tc.want {
-			t.Errorf("discord %s: %v", tc.name, got)
-		}
-	}
 }
 
 func TestPortalRelinkWindowAfterAnUnlink(t *testing.T) {
@@ -386,7 +371,6 @@ func TestSSOEmailLinksRecheckThePortalBindingInSQL(t *testing.T) {
 	bound := f.create("bound", "bound@example.test", false, false, true)
 	f.bind(bound, portalSub("590", "bound@example.test"))
 	plain := f.create("plain", "plain@example.test", false, false, true)
-	withPassword := f.create("pw", "pw@example.test", true, false, true)
 
 	if ok, err := f.users.LinkOidcByEmail(f.ctx, bound.ID, "idp|b", testIssuer, nil); ok || err != nil {
 		t.Fatalf("OIDC email link on a portal account: %v %v", ok, err)
@@ -398,17 +382,8 @@ func TestSSOEmailLinksRecheckThePortalBindingInSQL(t *testing.T) {
 	if ok, err := f.users.LinkOidcByRelinkAllowance(f.ctx, bound.ID, "idp|b", testIssuer, "bound@example.test", nil); ok || err != nil {
 		t.Fatalf("OIDC relink allowance on a portal account: %v %v", ok, err)
 	}
-	for _, u := range []*models.User{bound, withPassword} {
-		if ok, err := f.users.AdoptDiscordByEmail(f.ctx, u.ID, "d-"+u.Username, u.Username, nil); ok || err != nil {
-			t.Fatalf("Discord adoption of %s: %v %v", u.Username, ok, err)
-		}
-	}
 	if ok, err := f.users.LinkOidcByEmail(f.ctx, plain.ID, "idp|p", testIssuer, nil); !ok || err != nil {
 		t.Fatalf("OIDC email link on a plain account: %v %v", ok, err)
-	}
-	other := f.create("other", "other@example.test", false, false, true)
-	if ok, err := f.users.AdoptDiscordByEmail(f.ctx, other.ID, "d-other", "other", nil); !ok || err != nil {
-		t.Fatalf("Discord adoption of a plain account: %v %v", ok, err)
 	}
 	if after := f.reload(bound.ID); after.OidcSub != nil || after.DiscordID != nil {
 		t.Fatalf("portal account gained %v %v", after.OidcSub, after.DiscordID)

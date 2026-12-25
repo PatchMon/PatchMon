@@ -29,7 +29,7 @@ const (
 	pendingLinkMethodPortal = "portal"
 )
 
-// hasOwnCredential reports whether an account can sign in on its own, so an email match from SSO or Discord must not take it over.
+// hasOwnCredential reports whether an account can sign in on its own, so an email match from SSO must not take it over.
 func hasOwnCredential(u *models.User) bool {
 	return u.PasswordHash != nil || u.TfaEnabled
 }
@@ -37,10 +37,6 @@ func hasOwnCredential(u *models.User) bool {
 // hasOtherSignIn reports an OIDC or Discord binding, which belongs to that provider and must not be taken over by a portal email match.
 func hasOtherSignIn(u *models.User) bool {
 	return u.OidcSub != nil || u.OidcProvider != nil || u.DiscordID != nil
-}
-
-func discordMayAdopt(u *models.User) bool {
-	return !hasOwnCredential(u) && !hasOtherSignIn(u) && u.PortalSubject == nil && !portalRelinkPending(u) && !oidcRelinkOpen(u)
 }
 
 func pendingLinkMethod(p *store.OidcPendingLink) string {
@@ -166,14 +162,11 @@ func (h *OidcHandler) ConfirmPendingLink(w http.ResponseWriter, r *http.Request)
 	}
 	a := h.auth
 	ctx := r.Context()
-	identifier := ""
-	if a.loginLockout != nil {
-		identifier = a.loginLockout.Identifier(a.clientIP(r), user.Username)
-		if locked, remaining := a.loginLockout.IsLocked(ctx, identifier); locked {
-			a.logLoginFailure(r, "sso_link_locked_out", user.Username, user.ID)
-			writeLoginLockedResponse(w, remaining)
-			return
-		}
+	attempt := a.loginAttempt(r, user.Username)
+	if locked, retryAfter := attempt.lockedOut(); locked {
+		a.logLoginFailure(r, "sso_link_locked_out", user.Username, user.ID)
+		writeLoginLockedResponse(w, retryAfter)
+		return
 	}
 	if user.PasswordHash != nil {
 		password := strings.TrimSpace(req.Password)
@@ -181,25 +174,29 @@ func (h *OidcHandler) ConfirmPendingLink(w http.ResponseWriter, r *http.Request)
 			Error(w, http.StatusBadRequest, "Enter your PatchMon password")
 			return
 		}
+		if allowed, retryAfter := attempt.reserve(); !allowed {
+			a.logLoginFailure(r, "sso_link_locked_out", user.Username, user.ID)
+			writeLoginLockedResponse(w, retryAfter)
+			return
+		}
 		if err := loginBcrypt.compare(ctx, strings.TrimSpace(*user.PasswordHash), password); err != nil {
 			if errors.Is(err, errLoginBusy) {
+				attempt.release()
 				a.writeLoginBusy(w, r, user.Username)
 				return
 			}
 			a.recordAuditAsync(r, pendingLinkRefusedEvent(pending), user, false, map[string]any{"reason": "invalid_password", "issuer": pending.Issuer, "sub": pending.Sub})
-			if identifier != "" {
-				if _, locked := a.loginLockout.RecordFailedAttempt(ctx, identifier); locked {
-					a.emitLinkFailure(r, user, "account_locked")
-					a.logLoginFailure(r, "sso_link_invalid_password", user.Username, user.ID, "locked", true)
-					writeLoginLockedResponse(w, a.lockoutRemaining(ctx, identifier))
-					return
-				}
+			if attempt.fail(w) {
+				a.emitLinkFailure(r, user, "account_locked")
+				a.logLoginFailure(r, "sso_link_invalid_password", user.Username, user.ID, "locked", true)
+				return
 			}
 			a.emitLinkFailure(r, user, "user_login_failed")
 			a.logLoginFailure(r, "sso_link_invalid_password", user.Username, user.ID)
 			Error(w, http.StatusUnauthorized, "Incorrect password")
 			return
 		}
+		attempt.release()
 	}
 	if user.TfaEnabled {
 		check, err := checkTfaCode(ctx, a.users, a.tfaReplay, a.tfaLockout, user, req.Token)
@@ -224,9 +221,7 @@ func (h *OidcHandler) ConfirmPendingLink(w http.ResponseWriter, r *http.Request)
 			return
 		}
 	}
-	if identifier != "" {
-		a.loginLockout.ClearFailedAttempts(ctx, identifier)
-	}
+	attempt.succeed()
 	if !user.IsActive {
 		a.logLoginFailure(r, "sso_link_account_disabled", user.Username, user.ID)
 		Error(w, http.StatusUnauthorized, "Account is disabled")

@@ -64,7 +64,7 @@ jobs:
         working-directory: server-source-code
         env:
           PATCHMON_TEST_DATABASE_URL: postgresql://patchmon_test:patchmon_test@localhost:5432/patchmon_test?sslmode=disable
-        run: go test -v -race -count=1 -timeout 25m -coverprofile=coverage.out ./...
+        run: go test -v -race -gcflags=golang.org/x/crypto/blowfish=-race=false -count=1 -timeout 25m -coverprofile=coverage.out ./...
 
       - name: Generate coverage report
         working-directory: server-source-code
@@ -424,8 +424,8 @@ jobs:
           SKIP_APP: "1"
         run: |
           set -euo pipefail
-          ./agent-source-code/packaging/macos/build-pkg.sh
-          pkgutil --payload-files agent-source-code/packaging/macos/build/PatchMonAgent.pkg | tee "$RUNNER_TEMP/payload.txt"
+          ./agent-source-code/ee/packaging/macos/build-pkg.sh
+          pkgutil --payload-files agent-source-code/ee/packaging/macos/build/PatchMonAgent.pkg | tee "$RUNNER_TEMP/payload.txt"
           for f in ./patchmon-agent ./mas ./mas-LICENSE ./mas-patchmon.patch; do
             grep -qxF "$f" "$RUNNER_TEMP/payload.txt" || { echo "::error::PatchMonAgent.pkg has no $f"; exit 1; }
           done
@@ -453,7 +453,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .mscp-cache
-          key: mscp-${{ hashFiles('agent-source-code/internal/integrations/compliance/mscp/gen/main.go') }}
+          key: mscp-${{ hashFiles('agent-source-code/ee/mscp/gen/main.go') }}
 
       - name: Download mSCP tarballs
         if: steps.mscp-cache.outputs.cache-hit != 'true'
@@ -468,7 +468,7 @@ jobs:
       # gen verifies every tarball against its pinned SHA-256, cached or not.
       - name: Regenerate and diff embedded mSCP data
         working-directory: agent-source-code
-        run: go run ./internal/integrations/compliance/mscp/gen -check -cache "$MSCP_CACHE"
+        run: go run ./ee/mscp/gen -check -cache "$MSCP_CACHE"
 
   # Runs the agent on a real Windows host: unit tests compiled for Windows, the
   # embedded PowerShell executed for real, the .exe exercised as a CLI, and the

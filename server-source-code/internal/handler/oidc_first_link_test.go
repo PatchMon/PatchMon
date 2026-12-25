@@ -343,7 +343,8 @@ func TestFirstSsoSignInNeedsTheAccountOwnerToConfirm(t *testing.T) {
 	t.Run("an admin unlink lets the next SSO sign-in relink once within 24 hours", func(t *testing.T) {
 		f := newFirstLinkFixture(t)
 		hash := hardeningHash()
-		u := &models.User{Username: "moved", Email: "moved@corp.test", Role: "user", IsActive: true, PasswordHash: &hash}
+		verified := store.EmailSetBySSOVerified
+		u := &models.User{Username: "moved", Email: "moved@corp.test", Role: "user", IsActive: true, PasswordHash: &hash, EmailSetBy: &verified}
 		if err := f.users.CreateOidcUser(f.ctx, u, "old-idp-sub", testIssuer, nil); err != nil {
 			t.Fatal(err)
 		}
@@ -386,7 +387,8 @@ func TestFirstSsoSignInNeedsTheAccountOwnerToConfirm(t *testing.T) {
 	t.Run("the allowance does not follow an email change", func(t *testing.T) {
 		f := newFirstLinkFixture(t)
 		hash := hardeningHash()
-		u := &models.User{Username: "renamer", Email: "renamer@corp.test", Role: "user", IsActive: true, PasswordHash: &hash}
+		verified := store.EmailSetBySSOVerified
+		u := &models.User{Username: "renamer", Email: "renamer@corp.test", Role: "user", IsActive: true, PasswordHash: &hash, EmailSetBy: &verified}
 		if err := f.users.CreateOidcUser(f.ctx, u, "renamer-sub", testIssuer, nil); err != nil {
 			t.Fatal(err)
 		}
@@ -411,6 +413,9 @@ func TestFirstSsoSignInNeedsTheAccountOwnerToConfirm(t *testing.T) {
 		f := newFirstLinkFixture(t)
 		f.oh.entries[""].resolved.TrustUnverifiedEmail = true
 		u := f.create("unv", "unv@corp.test", true, false, true)
+		if _, err := f.d.Exec(f.ctx, `UPDATE users SET email_set_by = 'sso_verified' WHERE id = $1`, u.ID); err != nil {
+			t.Fatal(err)
+		}
 		if _, err := f.users.ClearOidcLinkRevoking(f.ctx, u.ID, store.AccessRevocation{}); err != nil {
 			t.Fatal(err)
 		}

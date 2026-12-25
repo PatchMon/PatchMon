@@ -125,11 +125,11 @@ jobs:
           ( umask 077; printf '%s\n' "$KEY_P8" > "$RUNNER_TEMP/notary.p8" )
           before="$(shasum -a 256 "$RUNNER_TEMP"/darwin/*)"
           VERSION="${TAG#v}" PREBUILT_DIR="$RUNNER_TEMP/darwin" PREBUILT_MAS_DIR="$RUNNER_TEMP/mas" NOTARY_KEY="$RUNNER_TEMP/notary.p8" \
-            ./agent-source-code/packaging/macos/build-pkg.sh
+            ./agent-source-code/ee/packaging/macos/build-pkg.sh
           rm -f "$RUNNER_TEMP/notary.p8"
           [ "$(shasum -a 256 "$RUNNER_TEMP"/darwin/*)" = "$before" ] || { echo "::error::building the pkg changed the codesigned agents"; exit 1; }
           mkdir -p "$RUNNER_TEMP/pkg"
-          cp agent-source-code/packaging/macos/build/PatchMonAgent.pkg "$RUNNER_TEMP/pkg/PatchMonAgent.pkg"
+          cp agent-source-code/ee/packaging/macos/build/PatchMonAgent.pkg "$RUNNER_TEMP/pkg/PatchMonAgent.pkg"
 
       - name: Remove signing material
         if: always()

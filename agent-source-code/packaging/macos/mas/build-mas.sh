@@ -142,9 +142,9 @@ sign() {
     xattr -c "$OUT/mas" "$OUT/mas-LICENSE" "$OUT/mas-patchmon.patch"
     if [ -n "$SIGN_APP_IDENTITY" ]; then
         TEAM=$(printf '%s' "$SIGN_APP_IDENTITY" | sed -n 's/^Developer ID Application: .* (\([A-Z0-9]\{10\}\))$/\1/p')
-        PINNED_TEAM=$(sed -n 's/^const PatchMonTeamID = "\([A-Z0-9]\{10\}\)"$/\1/p' "$AGENT_DIR/internal/macos/mas.go")
+        PINNED_TEAM=$(sed -n 's/^const PatchMonTeamID = "\([A-Z0-9]\{10\}\)"$/\1/p' "$AGENT_DIR/ee/macos/mas.go")
         [ -n "$TEAM" ] || die "SIGN_APP_IDENTITY is not a Developer ID Application identity"
-        [ "$TEAM" = "$PINNED_TEAM" ] || die "signing team $TEAM is not PatchMonTeamID ($PINNED_TEAM) in internal/macos/mas.go, so the agent would refuse this mas"
+        [ "$TEAM" = "$PINNED_TEAM" ] || die "signing team $TEAM is not PatchMonTeamID ($PINNED_TEAM) in ee/macos/mas.go, so the agent would refuse this mas"
         echo "==> Signing mas with Developer ID ($TEAM)"
         codesign --force --options runtime --timestamp --identifier "$MAS_ID" --sign "$SIGN_APP_IDENTITY" "$OUT/mas"
         REQ="identifier \"$MAS_ID\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] and certificate leaf[field.1.2.840.113635.100.6.1.13] and certificate leaf[subject.OU] = \"$TEAM\""

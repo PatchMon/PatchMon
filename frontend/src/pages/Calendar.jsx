@@ -43,7 +43,7 @@ import DashboardTabStrip, {
 import { CALENDAR_TAB_ID } from "../components/dashboard/useDashboardTabs";
 import { useGlassSegmented } from "../components/glass/useGlassSegmented";
 import PageHeader, { HeaderIconButton } from "../components/layout/PageHeader";
-import { LoadingBlock } from "../components/vulnerabilities/shared";
+import LoadingBlock from "../components/ui/LoadingBlock";
 import { useAuth } from "../contexts/AuthContext";
 import { useToast } from "../contexts/ToastContext";
 import { usePageRefresh } from "../hooks/usePageRefresh";

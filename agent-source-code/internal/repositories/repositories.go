@@ -1,6 +1,7 @@
 package repositories
 
 import (
+	"patchmon-agent/ee/macpackages"
 	"patchmon-agent/internal/pkgmgr"
 	"patchmon-agent/internal/textsan"
 	"patchmon-agent/pkg/models"
@@ -18,7 +19,7 @@ type Manager struct {
 	freebsdManager *FreeBSDManager
 	zypperManager  *ZypperManager
 	winManager     *WindowsManager
-	brewManager    *HomebrewManager
+	brewManager    *macpackages.HomebrewManager
 }
 
 // New creates a new repository manager
@@ -32,7 +33,7 @@ func New(logger *logrus.Logger) *Manager {
 		freebsdManager: NewFreeBSDManager(logger),
 		zypperManager:  NewZypperManager(logger),
 		winManager:     NewWindowsManager(logger),
-		brewManager:    NewHomebrewManager(logger),
+		brewManager:    macpackages.NewHomebrewManager(logger),
 	}
 }
 

@@ -151,7 +151,7 @@ type MuxOpts struct {
 // When log is set and LOG_LEVEL=debug, task start/complete/error are logged.
 func Mux(opts MuxOpts) *asynq.ServeMux {
 	mux := asynq.NewServeMux()
-	mux.Use(canonicalPayloadHost(opts.PoolCache))
+	mux.Use(canonicalPayloadHost(opts.PoolCache), leasePools)
 	registry, db, log := opts.Registry, opts.DB, opts.Log
 	wrap := func(typ string, h asynq.Handler) asynq.Handler { return loggingHandler(typ, h, log) }
 	mux.Handle(TypeReportNow, wrap(TypeReportNow, NewReportNowHandler(registry, db, opts.PoolCache, log)))

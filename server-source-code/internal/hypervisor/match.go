@@ -60,11 +60,13 @@ type Link struct {
 	Problem          *string
 }
 
-// Change is a link before and after matching. After is nil when the link is removed.
+// Change is a link before and after matching. After is nil when the link is removed. ClaimedBy is another guest that
+// matches the host as well as the linked one.
 type Change struct {
-	HostID string
-	Before *Link
-	After  *Link
+	HostID    string
+	Before    *Link
+	After     *Link
+	ClaimedBy string
 }
 
 // Pin records the identity of the guest a link points to.
@@ -72,6 +74,29 @@ func (l *Link) Pin(g Guest) {
 	id, key, ext := g.ID, g.ClusterKey, g.ExternalID
 	l.GuestID, l.PinnedClusterKey, l.PinnedExternalID = &id, &key, &ext
 	l.PinnedUUID, l.PinnedUID = g.HardwareUUID, g.PlatformUID
+}
+
+// repin follows the same guest. A uid that is missing now is unknown, not gone, so the old one is kept.
+func (l *Link) repin(g Guest) {
+	uid := l.PinnedUID
+	l.Pin(g)
+	if l.PinnedUID == nil {
+		l.PinnedUID = uid
+	}
+}
+
+func (l *Link) differs(g Guest) bool {
+	return !equal(l.PinnedUUID, g.HardwareUUID) || (l.PinnedUID != nil && g.PlatformUID != nil && *l.PinnedUID != *g.PlatformUID)
+}
+
+// Proven reports whether the guest itself has shown that it is the host.
+func (l *Link) Proven() bool {
+	return l.Trust == TrustVerified && l.VerifiedBy != nil && *l.VerifiedBy == VerifiedByProof
+}
+
+// OnlyClaimed reports whether a proven link is flagged for nothing but another guest that matches the host too.
+func (l *Link) OnlyClaimed() bool {
+	return l.Proven() && l.Problem != nil && *l.Problem == ProblemAmbiguous
 }
 
 // DropTrust makes a link display-only.
@@ -99,7 +124,7 @@ func Match(now time.Time, guests []Guest, edges []Edge, links []Link) []Change {
 	for i := range links {
 		state[links[i].HostID], first[links[i].HostID] = &links[i], &links[i]
 	}
-	touched := map[string]bool{}
+	touched, claims := map[string]bool{}, map[string]string{}
 	// One link that moves can free a guest for another, so this goes on until nothing moves.
 	for range maxPasses {
 		current := make([]Link, 0, len(state))
@@ -113,13 +138,13 @@ func Match(now time.Time, guests []Guest, edges []Edge, links []Link) []Change {
 			break
 		}
 		for _, c := range changes {
-			state[c.HostID], touched[c.HostID] = c.After, true
+			state[c.HostID], touched[c.HostID], claims[c.HostID] = c.After, true, c.ClaimedBy
 		}
 	}
 	out := make([]Change, 0, len(touched))
 	for _, id := range slices.Sorted(maps.Keys(touched)) {
 		if !sameLink(first[id], state[id]) {
-			out = append(out, Change{HostID: id, Before: first[id], After: state[id]})
+			out = append(out, Change{HostID: id, Before: first[id], After: state[id], ClaimedBy: claims[id]})
 		}
 	}
 	return out
@@ -172,7 +197,11 @@ func matchOnce(now time.Time, guests []Guest, edges []Edge, links []Link) []Chan
 			m.held[*after.GuestID] = hostID
 		}
 		if !sameLink(before, after) {
-			changes = append(changes, Change{HostID: hostID, Before: before, After: after})
+			c := Change{HostID: hostID, Before: before, After: after}
+			if after != nil && after.GuestID != nil && after.Problem != nil && *after.Problem == ProblemAmbiguous {
+				c.ClaimedBy, _ = m.rival(hostID, m.guests[*after.GuestID])
+			}
+			changes = append(changes, c)
 		}
 	}
 
@@ -228,11 +257,11 @@ func (m *matcher) next(l Link) *Link {
 	if g, ok := m.follow(l); ok {
 		moved := l
 		// A person compared the guest on one node. Proof is asked for again before every action, so it survives the move.
-		if l.VerifiedBy == nil || *l.VerifiedBy != VerifiedByProof {
+		if !l.Proven() {
 			moved.DropTrust()
 		}
 		moved.Problem = nil
-		moved.Pin(g)
+		moved.repin(g)
 		return &moved
 	}
 	if !manual {
@@ -252,7 +281,7 @@ func (m *matcher) next(l Link) *Link {
 func (m *matcher) recheck(l Link, g Guest, manual bool) *Link {
 	byUUID, byMAC := m.evidence(l.HostID, g.ID)
 	evidence := byUUID || byMAC
-	differs := !equal(l.PinnedUUID, g.HardwareUUID) || (l.PinnedUID != nil && !equal(l.PinnedUID, g.PlatformUID))
+	differs := l.differs(g)
 	flagged := l.Problem != nil && *l.Problem == ProblemChanged
 	if !differs {
 		// A node can get a new cluster key, for example on an upgrade. The guest is the same, so only the pin follows.
@@ -263,6 +292,7 @@ func (m *matcher) recheck(l Link, g Guest, manual bool) *Link {
 		l.Problem = ptr(ProblemChanged)
 		return &l
 	}
+	_, claimed := m.rival(l.HostID, g)
 
 	if manual {
 		if differs {
@@ -280,24 +310,33 @@ func (m *matcher) recheck(l Link, g Guest, manual bool) *Link {
 			return changed()
 		}
 		l.Problem = nil
+		if evidence && claimed && l.Proven() {
+			l.Problem = ptr(ProblemAmbiguous)
+		}
 		return &l
 	}
 
-	if evidence && m.rival(l.HostID, g) {
-		return &Link{HostID: l.HostID, Trust: TrustLinked, Problem: ptr(ProblemAmbiguous)}
-	}
 	switch {
 	case evidence && differs && (l.Trust == TrustVerified || flagged):
 		return changed()
 	case evidence:
-		if l.Trust == TrustLinked {
+		switch {
+		case differs:
 			l.Pin(g)
+		case l.Trust == TrustLinked:
+			l.repin(g)
 		}
 		l.Method = ptr(MethodMAC)
 		if byUUID {
 			l.Method = ptr(MethodUUID)
 		}
 		l.Problem = nil
+		if claimed {
+			l.Problem = ptr(ProblemAmbiguous)
+			if !l.Proven() {
+				l.DropTrust()
+			}
+		}
 		return &l
 	case !differs:
 		return changed()
@@ -322,8 +361,8 @@ func (m *matcher) follow(l Link) (Guest, bool) {
 			continue
 		}
 		switch {
-		case l.PinnedUID != nil:
-			if !equal(l.PinnedUID, g.PlatformUID) {
+		case l.PinnedUID != nil && g.PlatformUID != nil:
+			if *l.PinnedUID != *g.PlatformUID {
 				continue
 			}
 		case l.PinnedUUID == nil:
@@ -347,28 +386,34 @@ func (m *matcher) evidence(hostID, guestID string) (byUUID, byMAC bool) {
 	return slices.Contains(h.uuid, guestID), slices.Contains(h.mac, guestID)
 }
 
-// rival reports whether another guest matches the host at least as well as g. A guest that is on its way to another
-// node is listed by both for a while; that is the same guest, not a rival.
-func (m *matcher) rival(hostID string, g Guest) bool {
+// rival returns another guest that matches the host at least as well as g. A guest that is on its way to another node is
+// listed by both for a while; that is the same guest, not a rival.
+func (m *matcher) rival(hostID string, g Guest) (guestID string, found bool) {
 	h := m.hosts[hostID]
-	others := func(ids []string) (n int, found bool) {
-		for _, id := range ids {
-			o := m.guests[id]
+	if h == nil {
+		return "", false
+	}
+	other := func(ids []string) (id string, here bool) {
+		for _, i := range ids {
+			o := m.guests[i]
 			switch {
-			case id == g.ID:
-				found = true
-			case another(o, g):
-				n++
+			case i == g.ID:
+				here = true
+			case id == "" && another(o, g):
+				id = i
 			}
 		}
-		return n, found
+		return id, here
 	}
-	byUUID, uuidHere := others(h.uuid)
-	byMAC, macHere := others(h.mac)
-	if byUUID > 0 {
-		return true
+	byUUID, uuidHere := other(h.uuid)
+	byMAC, macHere := other(h.mac)
+	switch {
+	case byUUID != "":
+		return byUUID, true
+	case byMAC != "" && (!uuidHere || !macHere):
+		return byMAC, true
 	}
-	return byMAC > 0 && (!uuidHere || !macHere)
+	return "", false
 }
 
 // another reports whether a and b are two guests, not one that two nodes list.

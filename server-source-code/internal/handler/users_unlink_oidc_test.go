@@ -228,12 +228,12 @@ func TestUnlinkOidcAgainstPostgres(t *testing.T) {
 		previous := row.OidcTrustUnverifiedEmail
 		t.Cleanup(func() {
 			row.OidcTrustUnverifiedEmail = previous
-			_ = settings.UpdateOidcKeepingWayIn(ctx, row)
+			_, _ = settings.EditOidc(ctx, func(_ *store.PermissionsStore, s *models.Settings) error { *s = *row; return nil })
 		})
 		resolving := &UsersHandler{users: users, cfg: &config.Config{}, settings: settings}
 		for _, on := range []bool{false, true} {
 			row.OidcTrustUnverifiedEmail = on
-			if err := settings.UpdateOidcKeepingWayIn(ctx, row); err != nil {
+			if _, err := settings.EditOidc(ctx, func(_ *store.PermissionsStore, s *models.Settings) error { *s = *row; return nil }); err != nil {
 				t.Fatal(err)
 			}
 			if got := resolving.oidcTrustUnverifiedEmail(ctx); got != on {

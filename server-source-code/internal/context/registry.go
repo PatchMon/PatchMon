@@ -2,6 +2,7 @@ package context
 
 import (
 	stdctx "context"
+	"crypto/sha256"
 	"log/slog"
 	"net"
 	"slices"
@@ -38,6 +39,37 @@ type Entry struct {
 	Aliases   []string
 	CreatedAt time.Time
 	UpdatedAt time.Time
+
+	identity string
+}
+
+// Identity changes when the hostname passes to another context or the context's database changes.
+// Anything cached per hostname must be stored with it and ignored when it differs.
+func (e *Entry) Identity() string {
+	if e == nil {
+		return ""
+	}
+	if e.identity != "" {
+		return e.identity
+	}
+	return e.computeIdentity()
+}
+
+func (e *Entry) computeIdentity() string {
+	if e.ID == "" && e.DatabaseURL == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(e.ID + "\x00" + strings.ToLower(strings.TrimSpace(e.Host)) + "\x00" + e.DatabaseURL))
+	return string(sum[:])
+}
+
+// JobEntry is what a background job's context carries: enough to identify the context, without its limits.
+func (e *Entry) JobEntry(host string) *Entry {
+	out := &Entry{ID: e.ID, Host: e.Host, DatabaseURL: e.DatabaseURL}
+	if SameContextHost(e.Host, host) {
+		out.Host = host
+	}
+	return out
 }
 
 type CustomDomain struct {
@@ -278,6 +310,7 @@ func buildHostMap(entries []*Entry, aliases []CustomDomain, reservedHosts []stri
 		if hostKey == "" {
 			continue
 		}
+		e.identity = e.computeIdentity()
 		newMap[hostKey] = e
 		if e.ID != "" {
 			byID[e.ID] = e
