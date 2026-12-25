@@ -40,6 +40,8 @@ func dbRolePermissionToModel(r db.RolePermission) models.RolePermission {
 		CanViewCalendar:         r.CanViewCalendar,
 		CanSubscribeCalendar:    r.CanSubscribeCalendar,
 		CanUseSupport:           r.CanUseSupport,
+		CanViewFleet:            r.CanViewFleet,
+		CanManageFleet:          r.CanManageFleet,
 		CreatedAt:               pgTime(r.CreatedAt),
 		UpdatedAt:               pgTime(r.UpdatedAt),
 	}
