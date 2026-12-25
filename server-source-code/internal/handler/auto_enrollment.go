@@ -417,13 +417,13 @@ func (h *AutoEnrollmentHandler) Delete(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (h *AutoEnrollmentHandler) refuseIntegrationToken(w http.ResponseWriter, token db.AutoEnrollmentToken) bool {
+func (h *AutoEnrollmentHandler) refuseIntegrationToken(ctx context.Context, w http.ResponseWriter, token db.AutoEnrollmentToken) bool {
 	integrationType := store.TokenIntegrationType(token.Metadata)
 	if !store.IsIntegrationType(integrationType) {
 		return false
 	}
 	if h.log != nil {
-		h.log.Warn("auto-enrollment refused: the token belongs to an integration", "token_id", token.ID, "integration_type", integrationType)
+		h.log.Warn("auto-enrollment refused: the token belongs to an integration", "token_id", token.ID, "integration_type", integrationType, "context", hostctx.TenantHostKey(ctx))
 	}
 	JSON(w, http.StatusUnauthorized, map[string]string{"error": "Invalid or inactive token"})
 	return true
@@ -463,7 +463,7 @@ func (h *AutoEnrollmentHandler) Enroll(w http.ResponseWriter, r *http.Request) {
 		JSON(w, http.StatusUnauthorized, map[string]string{"error": "Invalid token secret"})
 		return
 	}
-	if h.refuseIntegrationToken(w, token) {
+	if h.refuseIntegrationToken(ctx, w, token) {
 		return
 	}
 	if token.ExpiresAt.Valid && token.ExpiresAt.Time.Before(time.Now()) {
@@ -939,7 +939,7 @@ func (h *AutoEnrollmentHandler) ServeScript(w http.ResponseWriter, r *http.Reque
 		JSON(w, http.StatusUnauthorized, map[string]string{"error": "Invalid token secret"})
 		return
 	}
-	if h.refuseIntegrationToken(w, token) {
+	if h.refuseIntegrationToken(ctx, w, token) {
 		return
 	}
 	if token.ExpiresAt.Valid && token.ExpiresAt.Time.Before(time.Now()) {

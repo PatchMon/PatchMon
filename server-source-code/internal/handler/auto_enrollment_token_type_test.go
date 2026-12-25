@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 
+	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
 	"github.com/google/uuid"
 )
 
@@ -122,5 +124,17 @@ func TestIntegrationTokensCannotReenrol(t *testing.T) {
 	}
 	if got := buf.String(); !strings.Contains(got, "integration_type=api") || !strings.Contains(got, "token_id="+id) || strings.Contains(got, key) {
 		t.Errorf("log = %q", got)
+	}
+}
+
+func TestIntegrationTokenRefusalLogsTheContext(t *testing.T) {
+	var buf bytes.Buffer
+	h := &AutoEnrollmentHandler{log: slog.New(slog.NewTextHandler(&buf, nil))}
+	ctx := hostctx.WithEntry(context.Background(), &hostctx.Entry{Host: "ctx1.example.test"})
+	if !h.refuseIntegrationToken(ctx, httptest.NewRecorder(), db.AutoEnrollmentToken{ID: "t1", Metadata: []byte(`{"integration_type":"api"}`)}) {
+		t.Fatal("an api token was accepted")
+	}
+	if !strings.Contains(buf.String(), "context=ctx1.example.test") {
+		t.Errorf("log = %s", buf.String())
 	}
 }
