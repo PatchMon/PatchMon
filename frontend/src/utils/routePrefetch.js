@@ -3,7 +3,10 @@ import {
 	filtersFromSaved,
 	viewRange,
 } from "../components/calendar/calendarModel";
+import { clientPrefetchQueries } from "../ee/msp/client/clientPrefetch";
+import { clientsModuleState } from "../ee/msp/clientsModule";
 import { fleetClientsQuery } from "../ee/msp/fleet/fleetApi";
+import { mspClientsQuery } from "../ee/msp/mspApi";
 import {
 	accountLinkStatusQuery,
 	alertStatsQuery,
@@ -48,7 +51,7 @@ export const pageLoaders = {
 	SettingsHomeRedirect: () => import("../pages/settings/SettingsHomeRedirect"),
 	Integrations: () => import("../pages/settings/Integrations"),
 	SettingsAgentConfig: () => import("../pages/settings/SettingsAgentConfig"),
-	SettingsHostGroups: () => import("../pages/settings/SettingsHostGroups"),
+	SettingsHostGroups: () => import("../ee/msp/manage/HostGroups"),
 	SettingsServerConfig: () => import("../pages/settings/SettingsServerConfig"),
 	SettingsMetrics: () => import("../pages/settings/SettingsMetrics"),
 	EnvironmentSettings: () => import("../pages/settings/EnvironmentSettings"),
@@ -67,6 +70,8 @@ export const pageLoaders = {
 	Calendar: () => import("../pages/Calendar"),
 	SettingsCalendar: () => import("../pages/settings/SettingsCalendar"),
 	Fleet: () => import("../ee/msp/fleet/Fleet"),
+	MspClients: () => import("../ee/msp/manage/Clients"),
+	MspClientRoutes: () => import("../ee/msp/client/ClientRoutes"),
 };
 
 const savedCalendarFilters = (qc) =>
@@ -156,6 +161,12 @@ const pagePrefetchers = {
 			qc.prefetchQuery({ ...alertStatsQuery, staleTime: 30 * 1000 }),
 		];
 	},
+	"/settings/clients": (qc) =>
+		clientsModuleState(
+			qc.getQueryData(licenseEntitlementsQuery.queryKey)?.modules,
+		) && permissions?.can_view_hosts === true
+			? [qc.prefetchQuery(mspClientsQuery)]
+			: [],
 	"/settings/licence": licencePrefetch,
 	"/settings/billing": billingPrefetch,
 	"/settings/support": (qc) => [
@@ -176,6 +187,7 @@ const DASHBOARD_TAB_PERMISSIONS = [
 let queryClient = null;
 let permissions = null;
 let userId = null;
+let clientMode = false;
 
 export const registerPrefetchClient = (client) => {
 	queryClient = client;
@@ -187,6 +199,10 @@ export const registerPrefetchPermissions = (next) => {
 
 export const registerPrefetchUser = (id) => {
 	userId = id ?? null;
+};
+
+export const registerPrefetchClientMode = (next) => {
+	clientMode = next;
 };
 
 const canOpenTab = (id) =>
@@ -201,6 +217,10 @@ const dashboardTabFor = (requested) =>
 
 const resolvePrefetcher = (path) => {
 	const [pathname, search = ""] = String(path).split("?");
+	if (clientMode) {
+		const queries = clientPrefetchQueries(pathname, permissions);
+		return (qc) => queries.map((query) => qc.prefetchQuery(query));
+	}
 	if (pathname === "/") {
 		const tab = dashboardTabFor(new URLSearchParams(search).get("tab"));
 		return tab ? dashboardTabPrefetchers[tab] : undefined;

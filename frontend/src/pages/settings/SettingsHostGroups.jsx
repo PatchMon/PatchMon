@@ -15,7 +15,7 @@ import TableShell from "../../components/ui/TableShell";
 import { useDialogFocus } from "../../components/ui/useDialogFocus";
 import { hostGroupsAPI } from "../../utils/api";
 
-const SettingsHostGroups = () => {
+const SettingsHostGroups = ({ groupClients = { shown: false } }) => {
 	const [showCreateModal, setShowCreateModal] = useState(false);
 	const [showEditModal, setShowEditModal] = useState(false);
 	const [selectedGroup, setSelectedGroup] = useState(null);
@@ -214,6 +214,12 @@ const SettingsHostGroups = () => {
 										</div>
 									)}
 
+									{groupClients.shown && (
+										<div className="text-sm text-secondary-900 dark:text-white">
+											Client: {groupClients.nameOf(group.id) ?? "None"}
+										</div>
+									)}
+
 									{/* Color and Hosts */}
 									<div className="flex items-center justify-between gap-3 pt-2 border-t border-secondary-200 dark:border-secondary-600">
 										<div className="flex items-center gap-2">
@@ -251,6 +257,11 @@ const SettingsHostGroups = () => {
 										<th className="px-6 py-3 text-left text-xs font-medium text-secondary-500 dark:text-white">
 											Description
 										</th>
+										{groupClients.shown && (
+											<th className="px-6 py-3 text-left text-xs font-medium text-secondary-500 dark:text-white">
+												Client
+											</th>
+										)}
 										<th className="px-6 py-3 text-left text-xs font-medium text-secondary-500 dark:text-white">
 											Color
 										</th>
@@ -288,6 +299,15 @@ const SettingsHostGroups = () => {
 													)}
 												</div>
 											</td>
+											{groupClients.shown && (
+												<td className="px-6 py-4 text-sm text-secondary-900 dark:text-white">
+													{groupClients.nameOf(group.id) ?? (
+														<span className="text-secondary-400 italic">
+															None
+														</span>
+													)}
+												</td>
+											)}
 											<td className="px-6 py-4 whitespace-nowrap">
 												<div className="flex items-center">
 													<div

@@ -45,6 +45,7 @@ import {
 	firstMacHostRow,
 	macRowSource,
 } from "../ee/macos/macosAgent";
+import { useClientMode } from "../ee/msp/useClientMode";
 import { usePageRefresh } from "../hooks/usePageRefresh";
 import { formatRelativeTime, packagesAPI } from "../utils/api";
 import { patchRunsToast } from "../utils/patchingApi";
@@ -176,7 +177,8 @@ const PackageDetail = () => {
 	const navigate = useNavigate();
 	const queryClient = useQueryClient();
 	const toast = useToast();
-	const { canManagePatching } = useAuth();
+	const { canManagePatching, canViewHosts } = useAuth();
+	const clientMode = useClientMode();
 	const [activeTab, setActiveTab] = useState("hosts");
 	const tabSegment = useGlassSegmented([activeTab]);
 	const [searchTerm, setSearchTerm] = useState("");
@@ -336,6 +338,7 @@ const PackageDetail = () => {
 	};
 
 	const handleHostClick = (hostId) => {
+		if (clientMode && !canViewHosts()) return;
 		navigate(`/hosts/${hostId}`);
 	};
 
@@ -534,17 +537,27 @@ const PackageDetail = () => {
 						Source Repositories
 					</h3>
 					<div className="flex flex-wrap gap-2">
-						{pkg.sourceRepos.map((repo) => (
-							<button
-								key={repo.repoId}
-								type="button"
-								onClick={() => navigate(`/repositories/${repo.repoId}`)}
-								className="badge-secondary hover:text-primary-600 dark:hover:text-primary-400 cursor-pointer"
-								title={repo.repoUrl}
-							>
-								{formatRepoName(repo.repoName)}
-							</button>
-						))}
+						{pkg.sourceRepos.map((repo) =>
+							clientMode ? (
+								<span
+									key={repo.repoId}
+									className="badge-secondary"
+									title={repo.repoUrl}
+								>
+									{formatRepoName(repo.repoName)}
+								</span>
+							) : (
+								<button
+									key={repo.repoId}
+									type="button"
+									onClick={() => navigate(`/repositories/${repo.repoId}`)}
+									className="badge-secondary hover:text-primary-600 dark:hover:text-primary-400 cursor-pointer"
+									title={repo.repoUrl}
+								>
+									{formatRepoName(repo.repoName)}
+								</button>
+							),
+						)}
 					</div>
 				</div>
 			)}

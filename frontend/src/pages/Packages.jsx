@@ -57,6 +57,7 @@ import {
 	possibleAppStoreUpdate,
 } from "../ee/macos/macosAgent";
 import { MAC_PACKAGE_SOURCE_SEGMENTS } from "../ee/macos/macSourceSegments";
+import { useClientMode } from "../ee/msp/useClientMode";
 import { useHasMacHosts } from "../hooks/useHasMacHosts";
 import { usePageRefresh } from "../hooks/usePageRefresh";
 import { useRangeSelect } from "../hooks/useRangeSelect";
@@ -142,7 +143,10 @@ const Packages = () => {
 	const navigate = useNavigate();
 	const queryClient = useQueryClient();
 	const toast = useToast();
-	const { canManagePatching } = useAuth();
+	const { canManagePatching, canViewDashboard, canViewHosts } = useAuth();
+	const clientMode = useClientMode();
+	const dashboardClosed = clientMode && !canViewDashboard();
+	const hostsClosed = clientMode && !canViewHosts();
 	const [searchParams, setSearchParams] = useSearchParams();
 	const searchParam = searchParams.get("search");
 	const [searchTerm, setSearchTerm] = useState(() => searchParam || "");
@@ -201,7 +205,7 @@ const Packages = () => {
 	const categoryParam = searchParams.get("category");
 	const deprecatedOnly = searchParams.get("deprecated") === "1";
 	const requestedOnly = searchParams.get("requested") === "1";
-	const hasMacHosts = useHasMacHosts();
+	const hasMacHosts = useHasMacHosts(!hostsClosed);
 
 	const setBooleanParam = (key, value) => {
 		const next = new URLSearchParams(searchParams);
@@ -265,6 +269,10 @@ const Packages = () => {
 
 	// Handle hosts click (view hosts where package is installed)
 	const handlePackageHostsClick = async (pkg) => {
+		if (hostsClosed) {
+			navigate(`/packages/${encodeURIComponent(pkg.id)}`);
+			return;
+		}
 		if (hostFilter && hostFilter !== "all") {
 			const params = new URLSearchParams();
 			params.set("selected", hostFilter);
@@ -400,6 +408,7 @@ const Packages = () => {
 	const { data: dashboardStats } = useQuery({
 		queryKey: ["dashboardStats"],
 		queryFn: () => dashboardAPI.getStats().then((res) => res.data),
+		enabled: !dashboardClosed,
 	});
 
 	const { data: categories = [] } = useQuery({
@@ -477,6 +486,7 @@ const Packages = () => {
 		queryKey: ["hostOptions", "packages"],
 		queryFn: () =>
 			dashboardAPI.getHostOptions({ limit: 5000 }).then((res) => res.data),
+		enabled: !hostsClosed,
 		staleTime: 5 * 60 * 1000, // Data stays fresh for 5 minutes
 		refetchOnWindowFocus: false, // Don't refetch when window regains focus
 	});
@@ -499,7 +509,7 @@ const Packages = () => {
 			dashboardAPI
 				.getHostDetail(hostFilter, { limit: 1 })
 				.then((res) => res.data),
-		enabled: isHostScoped,
+		enabled: isHostScoped && !hostsClosed,
 		staleTime: 60 * 1000,
 	});
 
@@ -870,11 +880,12 @@ const Packages = () => {
 
 	const outdatedPackagesCount = isHostScoped
 		? (scopedHost?.stats?.outdated_packages ?? 0)
-		: (dashboardStats?.cards?.totalOutdatedPackages ?? 0);
+		: (dashboardStats?.cards?.totalOutdatedPackages ??
+			(dashboardClosed ? "-" : 0));
 
 	const securityUpdatesCount = isHostScoped
 		? (scopedHost?.stats?.security_updates ?? 0)
-		: (dashboardStats?.cards?.securityUpdates ?? 0);
+		: (dashboardStats?.cards?.securityUpdates ?? (dashboardClosed ? "-" : 0));
 	const securityCoverage = isHostScoped
 		? null
 		: securityUpdatesCoverage(dashboardStats);
@@ -1248,7 +1259,9 @@ const Packages = () => {
 				</div>
 			)}
 
-			<PageStats count={isHostScoped ? 3 : 5}>
+			<PageStats
+				count={isHostScoped ? 3 : dashboardClosed || hostsClosed ? 4 : 5}
+			>
 				<StatPill
 					icon={Package}
 					iconClass="text-primary-600"
@@ -1323,7 +1336,7 @@ const Packages = () => {
 					}
 				/>
 
-				{!isHostScoped && (
+				{!isHostScoped && !dashboardClosed && !hostsClosed && (
 					<StatPill
 						icon={Server}
 						iconClass="text-warning-600"

@@ -11,10 +11,10 @@ import CountUp from "../glass/CountUp";
 import PageStats from "../layout/PageStats";
 import StatPill from "../ui/StatPill";
 
-const PatchingStats = ({ summary = {} }) => {
+const PatchingStats = ({ summary = {}, showPolicies = true }) => {
 	const navigate = useNavigate();
 	return (
-		<PageStats count={5}>
+		<PageStats count={showPolicies ? 5 : 4}>
 			<StatPill
 				icon={ListChecks}
 				iconClass="text-primary-600"
@@ -57,16 +57,18 @@ const PatchingStats = ({ summary = {} }) => {
 				onClick={() => navigate("/patching?tab=runs&status=failed")}
 				title="View failed runs"
 			/>
-			<StatPill
-				icon={Shield}
-				iconClass="text-secondary-600"
-				label="Host Policies"
-				short="Policies"
-				value={<ChevronRight className="h-5 w-5" />}
-				valueClass="text-primary-600 dark:text-primary-400"
-				onClick={() => navigate("/policies")}
-				title="Open Host Policies"
-			/>
+			{showPolicies && (
+				<StatPill
+					icon={Shield}
+					iconClass="text-secondary-600"
+					label="Host Policies"
+					short="Policies"
+					value={<ChevronRight className="h-5 w-5" />}
+					valueClass="text-primary-600 dark:text-primary-400"
+					onClick={() => navigate("/policies")}
+					title="Open Host Policies"
+				/>
+			)}
 		</PageStats>
 	);
 };

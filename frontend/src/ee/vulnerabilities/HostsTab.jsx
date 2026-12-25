@@ -14,6 +14,8 @@ import LicenceLimitLink from "../../components/licence/LicenceLimitLink";
 import LoadingBlock from "../../components/ui/LoadingBlock";
 import MobileSelectAll from "../../components/ui/MobileSelectAll";
 import TableShell from "../../components/ui/TableShell";
+import { hideHostLimits } from "../msp/client/vulnScope";
+import { useClientMode } from "../msp/useClientMode";
 import {
 	EmptyState,
 	ErrorPanel,
@@ -83,9 +85,11 @@ const HostsTab = ({ canManage, onScan, scanning, onViewHostCves }) => {
 	const [search, setSearch, urlSearch] = useUrlSearch("q");
 	const [selected, setSelected] = useState([]);
 	const q = urlSearch.toLowerCase();
+	const clientMode = useClientMode();
 	const { data, isLoading, error, refetch } = useQuery({
 		queryKey: vulnKeys.hosts,
 		queryFn: vulnAPI.getHosts,
+		select: clientMode ? hideHostLimits : undefined,
 	});
 	const filtered = useMemo(
 		() =>

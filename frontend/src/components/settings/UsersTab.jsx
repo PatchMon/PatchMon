@@ -28,6 +28,9 @@ import { useAuth } from "../../contexts/AuthContext";
 import { useConfirm } from "../../contexts/ConfirmContext";
 import { useSettings } from "../../contexts/SettingsContext";
 import { useToast } from "../../contexts/ToastContext";
+import { isClientUser } from "../../ee/msp/clientUser";
+import { EditClientUserModal } from "../../ee/msp/lazy";
+import { useUserClients } from "../../ee/msp/manage/useClientDirectory";
 import { mcpStatusQuery } from "../../queries/pageQueries";
 import {
 	adminUsersAPI,
@@ -175,7 +178,7 @@ const RowAction = ({
 	);
 };
 
-const DEFAULT_PASSWORD_POLICY = {
+export const DEFAULT_PASSWORD_POLICY = {
 	min_length: 8,
 	require_uppercase: true,
 	require_lowercase: true,
@@ -183,7 +186,7 @@ const DEFAULT_PASSWORD_POLICY = {
 	require_special: true,
 };
 
-const usePasswordPolicy = () =>
+export const usePasswordPolicy = () =>
 	useQuery({
 		queryKey: ["passwordPolicy"],
 		queryFn: async () => {
@@ -203,7 +206,7 @@ const usePasswordPolicy = () =>
 		staleTime: 5 * 60 * 1000,
 	});
 
-const passwordRules = (policy) =>
+export const passwordRules = (policy) =>
 	[
 		{
 			key: "length",
@@ -232,7 +235,7 @@ const passwordRules = (policy) =>
 		},
 	].filter(Boolean);
 
-const ModalShell = ({
+export const ModalShell = ({
 	title,
 	icon: Icon,
 	onClose,
@@ -297,7 +300,7 @@ const ModalShell = ({
 	);
 };
 
-const Field = ({ id, label, required, hint, error, children }) => (
+export const Field = ({ id, label, required, hint, error, children }) => (
 	<div>
 		<label htmlFor={id} className="label mb-1">
 			{label}
@@ -330,7 +333,7 @@ const Field = ({ id, label, required, hint, error, children }) => (
 	</div>
 );
 
-const fieldProps = (id, error, hint) => ({
+export const fieldProps = (id, error, hint) => ({
 	id,
 	"aria-invalid": error ? true : undefined,
 	"aria-describedby": error ? `${id}-error` : hint ? `${id}-hint` : undefined,
@@ -384,6 +387,8 @@ const UsersTab = () => {
 	const toast = useToast();
 	const [showAddModal, setShowAddModal] = useState(false);
 	const [editingUser, setEditingUser] = useState(null);
+	const [editingClientUser, setEditingClientUser] = useState(null);
+	const userClients = useUserClients();
 	const [resetPasswordUser, setResetPasswordUser] = useState(null);
 	const [resetTfaUser, setResetTfaUser] = useState(null);
 	const [mcpUser, setMcpUser] = useState(null);
@@ -654,6 +659,15 @@ const UsersTab = () => {
 	};
 
 	const handleEditUser = (user) => {
+		if (userClients.editable(user)) {
+			setEditingClientUser(user);
+			return;
+		}
+		openAccountDetails(user);
+	};
+
+	const openAccountDetails = (user) => {
+		setEditingClientUser(null);
 		// Reset editingUser first to force re-render with fresh data
 		setEditingUser(null);
 		// Use setTimeout to ensure the modal re-initializes with fresh data
@@ -745,7 +759,7 @@ const UsersTab = () => {
 										</div>
 
 										<div className="flex items-center justify-between gap-2">
-											<RoleBadge role={user.role} />
+											<RoleBadge role={userClients.roleOf(user)} />
 											<span className="inline-flex items-center gap-1.5 text-sm text-secondary-700 dark:text-secondary-200">
 												<StatusIcon active={user.is_active} />
 												<span aria-hidden="true">
@@ -755,6 +769,16 @@ const UsersTab = () => {
 										</div>
 
 										<dl className="grid grid-cols-2 gap-2 pt-2 border-t border-secondary-200 dark:border-secondary-600 text-sm">
+											{userClients.shown && (
+												<div className="col-span-2">
+													<dt className="text-secondary-500 dark:text-secondary-400">
+														Client
+													</dt>
+													<dd className="text-secondary-900 dark:text-white">
+														{userClients.nameOf(user) ?? "None, staff"}
+													</dd>
+												</div>
+											)}
 											<div>
 												<dt className="text-secondary-500 dark:text-secondary-400">
 													Created
@@ -859,6 +883,14 @@ const UsersTab = () => {
 										>
 											Role
 										</th>
+										{userClients.shown && (
+											<th
+												scope="col"
+												className="px-4 py-2.5 text-left text-xs font-medium text-secondary-500 dark:text-white"
+											>
+												Client
+											</th>
+										)}
 										<th
 											scope="col"
 											className="w-px px-3 py-2.5 text-left text-xs font-medium text-secondary-500 dark:text-white"
@@ -910,8 +942,13 @@ const UsersTab = () => {
 													</div>
 												</td>
 												<td className="px-4 py-2.5 whitespace-nowrap">
-													<RoleBadge role={user.role} />
+													<RoleBadge role={userClients.roleOf(user)} />
 												</td>
+												{userClients.shown && (
+													<td className="px-4 py-2.5 whitespace-nowrap text-sm text-secondary-900 dark:text-white">
+														{userClients.nameOf(user) ?? "-"}
+													</td>
+												)}
 												<td className="px-3 py-2.5 whitespace-nowrap">
 													<StatusIcon active={user.is_active} />
 												</td>
@@ -1013,6 +1050,14 @@ const UsersTab = () => {
 					onClose={() => setShowAddModal(false)}
 					onUserCreated={handleUserCreated}
 					roles={roles}
+				/>
+			)}
+
+			{editingClientUser && (
+				<EditClientUserModal
+					user={editingClientUser}
+					onClose={() => setEditingClientUser(null)}
+					onAccountDetails={openAccountDetails}
 				/>
 			)}
 
@@ -1165,14 +1210,14 @@ const UsersTab = () => {
 	);
 };
 
-const usernameError = (value, original) => {
+export const usernameError = (value, original) => {
 	const v = value.trim();
 	if (!v) return "Enter a username";
 	if (v.length < 3) return "Username must be at least 3 characters";
 	return usernameAtError(v, original);
 };
 
-const PasswordField = ({
+export const PasswordField = ({
 	id,
 	label,
 	name,
@@ -1792,16 +1837,18 @@ const EditUserModal = ({
 				</Field>
 			</div>
 
-			<Field id={editRoleId} label="Role">
-				<select
-					{...fieldProps(editRoleId)}
-					name="role"
-					value={formData.role}
-					onChange={handleChange}
-				>
-					<RoleOptions roles={roles} />
-				</select>
-			</Field>
+			{!isClientUser(user) && (
+				<Field id={editRoleId} label="Role">
+					<select
+						{...fieldProps(editRoleId)}
+						name="role"
+						value={formData.role}
+						onChange={handleChange}
+					>
+						<RoleOptions roles={roles} />
+					</select>
+				</Field>
+			)}
 
 			<Toggle
 				checked={formData.is_active}

@@ -94,6 +94,9 @@ import WidgetList from "../components/ui/WidgetList";
 import { useAuth } from "../contexts/AuthContext";
 import { useTheme } from "../contexts/ThemeContext";
 import { useToast } from "../contexts/ToastContext";
+import ClientNoHosts from "../ee/msp/client/ClientNoHosts";
+import { isClientCard } from "../ee/msp/client/clientDashboard";
+import { useClientMode } from "../ee/msp/useClientMode";
 import { usePageRefresh } from "../hooks/usePageRefresh";
 import { dashboardStatsQuery } from "../queries/pageQueries";
 import {
@@ -255,7 +258,9 @@ const Dashboard = ({ onEditModeChange }) => {
 	const { isDark, isGlass } = useTheme();
 	const { permissions, canManageHosts, canManagePolicies } = useAuth();
 	const [showAddHost, setShowAddHost] = useState(false);
+	const clientMode = useClientMode();
 	const cardPermitted = (cardId) =>
+		(!clientMode || isClientCard(cardId)) &&
 		isCardPermitted(cardId, permissions, WIDGET_CARD_IDS);
 
 	// First-time setup celebration
@@ -2036,7 +2041,8 @@ const Dashboard = ({ onEditModeChange }) => {
 				}
 			/>
 
-			{!dashboard_edit_mode &&
+			{!clientMode &&
+				!dashboard_edit_mode &&
 				!shouldShowGettingStarted(stats, dashboard_edit_mode) && (
 					<NeedsAttention />
 				)}
@@ -2363,6 +2369,10 @@ const Dashboard = ({ onEditModeChange }) => {
 							: null}
 					</DragOverlay>
 				</DndContext>
+			) : clientMode && shouldShowGettingStarted(stats, dashboard_edit_mode) ? (
+				<div className="card p-6 sm:p-10">
+					<ClientNoHosts />
+				</div>
 			) : shouldShowGettingStarted(stats, dashboard_edit_mode) ? (
 				<GettingStarted
 					canAddHost={canManageHosts()}

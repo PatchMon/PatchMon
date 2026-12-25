@@ -44,6 +44,8 @@ import { useConfirm } from "../contexts/ConfirmContext";
 import { useSettings } from "../contexts/SettingsContext";
 import { useTheme } from "../contexts/ThemeContext";
 import { useToast } from "../contexts/ToastContext";
+import ClientName from "../ee/msp/client/ClientName";
+import { useClientMode } from "../ee/msp/useClientMode";
 import { mcpStatusQuery } from "../queries/pageQueries";
 import {
 	authAPI,
@@ -171,12 +173,15 @@ const Profile = () => {
 	const [isLoading, setIsLoading] = useState(false);
 	const [message, setMessage] = useState({ type: "", text: "" });
 	const [newsletterLoading, setNewsletterLoading] = useState(false);
-	const { data: mcpStatus, isPending: mcpStatusPending } =
-		useQuery(mcpStatusQuery);
-	const mcpConfigured = mcpStatus?.configured === true;
+	const clientMode = useClientMode();
+	const { data: mcpStatus, isPending: mcpStatusPending } = useQuery({
+		...mcpStatusQuery,
+		enabled: !clientMode,
+	});
+	const mcpConfigured = !clientMode && mcpStatus?.configured === true;
 
 	// Self-hosted only — hidden under SaaS/managed (admin_mode === true)
-	const showNewsletterSection = !publicSettings?.admin_mode;
+	const showNewsletterSection = !clientMode && !publicSettings?.admin_mode;
 	const isNewsletterSubscribed = !!user?.newsletter_subscribed;
 	const newsletterSubscribedAt = user?.newsletter_subscribed_at;
 
@@ -438,12 +443,16 @@ const Profile = () => {
 						icon: ShieldCheck,
 					},
 				]),
-		{
-			id: "connections",
-			name: "Connected Accounts",
-			short: "Connected accounts",
-			icon: Link2,
-		},
+		...(clientMode
+			? []
+			: [
+					{
+						id: "connections",
+						name: "Connected Accounts",
+						short: "Connected accounts",
+						icon: Link2,
+					},
+				]),
 		...(mcpConfigured
 			? [
 					{
@@ -458,9 +467,9 @@ const Profile = () => {
 
 	const tabIds = tabs.map((t) => t.id).join(",");
 	useEffect(() => {
-		if (mcpStatusPending && activeTab === "applications") return;
+		if (!clientMode && mcpStatusPending && activeTab === "applications") return;
 		if (!tabIds.split(",").includes(activeTab)) setActiveTab("profile");
-	}, [tabIds, activeTab, mcpStatusPending]);
+	}, [tabIds, activeTab, mcpStatusPending, clientMode]);
 
 	const handleTabChange = (id) => {
 		setActiveTab(id);
@@ -514,24 +523,30 @@ const Profile = () => {
 							{user?.email}
 						</p>
 						<div className="mt-2">
-							<span
-								className={`inline-flex items-center px-2.5 py-0.5 rounded-md text-xs font-medium ${
-									user?.role === "superadmin"
-										? "bg-amber-100 text-amber-800 dark:bg-amber-900 dark:text-amber-200"
-										: user?.role === "admin"
-											? "bg-primary-100 text-primary-800 dark:bg-primary-900 dark:text-primary-200"
-											: user?.role === "host_manager"
-												? "bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200"
-												: user?.role === "readonly"
-													? "bg-yellow-100 text-yellow-800 dark:bg-yellow-900 dark:text-yellow-200"
-													: "bg-secondary-100 text-secondary-800 dark:bg-secondary-700 dark:text-secondary-200"
-								}`}
-							>
-								<Shield className="h-3 w-3 mr-1" />
-								{user?.role === "superadmin"
-									? "Super Admin"
-									: humaniseIdentifier(user?.role)}
-							</span>
+							{clientMode ? (
+								<div className="w-fit max-w-full">
+									<ClientName />
+								</div>
+							) : (
+								<span
+									className={`inline-flex items-center px-2.5 py-0.5 rounded-md text-xs font-medium ${
+										user?.role === "superadmin"
+											? "bg-amber-100 text-amber-800 dark:bg-amber-900 dark:text-amber-200"
+											: user?.role === "admin"
+												? "bg-primary-100 text-primary-800 dark:bg-primary-900 dark:text-primary-200"
+												: user?.role === "host_manager"
+													? "bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200"
+													: user?.role === "readonly"
+														? "bg-yellow-100 text-yellow-800 dark:bg-yellow-900 dark:text-yellow-200"
+														: "bg-secondary-100 text-secondary-800 dark:bg-secondary-700 dark:text-secondary-200"
+									}`}
+								>
+									<Shield className="h-3 w-3 mr-1" />
+									{user?.role === "superadmin"
+										? "Super Admin"
+										: humaniseIdentifier(user?.role)}
+								</span>
+							)}
 						</div>
 					</div>
 				</div>
@@ -986,8 +1001,10 @@ const Profile = () => {
 										Your account has no PatchMon password yet. Set one so you
 										can also sign in with your username and password. Setting it
 										signs you out on your other devices and removes your
-										remembered devices, AI assistant connections and calendar
-										feeds.
+										remembered devices
+										{clientMode
+											? "."
+											: ", AI assistant connections and calendar feeds."}
 									</p>
 								)}
 								<div className="space-y-4">
@@ -1181,7 +1198,7 @@ const Profile = () => {
 					)}
 
 					{/* Connected Accounts Tab */}
-					{activeTab === "connections" && (
+					{activeTab === "connections" && !clientMode && (
 						<div className="space-y-6">
 							<div>
 								<h3 className="text-lg font-medium text-secondary-900 dark:text-white mb-1">

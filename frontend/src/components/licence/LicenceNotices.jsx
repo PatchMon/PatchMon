@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { Link, useLocation } from "react-router-dom";
 import { useAuth } from "../../contexts/AuthContext";
 import { useToast } from "../../contexts/ToastContext";
+import { useClientMode } from "../../ee/msp/useClientMode";
 import { licenseStatusQuery } from "../../queries/pageQueries";
 import { refusedRenewal } from "../../utils/licenceDisplay";
 import {
@@ -46,6 +47,7 @@ export const useLicenseModuleRequired = () => {
 	const queryClient = useQueryClient();
 	const toast = useToast();
 	const { canManageLicense, entitlements } = useAuth();
+	const clientMode = useClientMode();
 	const throttleRef = useRef(null);
 	if (!throttleRef.current) throttleRef.current = createModuleToastThrottle();
 	const stateRef = useRef({});
@@ -58,6 +60,7 @@ export const useLicenseModuleRequired = () => {
 		const onRequired = (event) => {
 			const detail = event.detail ?? {};
 			queryClient.invalidateQueries({ queryKey: LICENSE_QUERY_KEY });
+			if (clientMode) return;
 			if (detail.code !== "module_not_available" || !detail.module) return;
 			if (!throttleRef.current(detail.module)) return;
 			const { canManage, catalogue } = stateRef.current;
@@ -84,7 +87,7 @@ export const useLicenseModuleRequired = () => {
 		window.addEventListener(LICENSE_MODULE_REQUIRED_EVENT, onRequired);
 		return () =>
 			window.removeEventListener(LICENSE_MODULE_REQUIRED_EVENT, onRequired);
-	}, [queryClient, toast]);
+	}, [queryClient, toast, clientMode]);
 };
 
 const REFUSED_NOTICE_PATHS = [
