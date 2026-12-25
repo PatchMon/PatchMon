@@ -147,7 +147,7 @@ func TestDefaultRoleAndOidcMappingGuards(t *testing.T) {
 	perms := store.NewPermissionsStore(d)
 	settings := store.NewSettingsStore(d)
 	sh := (&SettingsHandler{settings: settings}).WithPermissions(perms)
-	oh := (&OidcHandler{cfg: &config.Config{}, settings: settings, enc: testEncryption(t)}).WithPermissions(perms)
+	oh := &OidcHandler{cfg: &config.Config{}, settings: settings, enc: testEncryption(t)}
 	ph := NewPermissionsHandler(perms)
 
 	rec := httptest.NewRecorder()
@@ -357,8 +357,8 @@ func TestDiscordTrustSettingsRequireManageSuperusers(t *testing.T) {
 	perms := store.NewPermissionsStore(d)
 	settings := store.NewSettingsStore(d)
 	enc := testEncryption(t)
-	sh := (&SettingsHandler{settings: settings, enc: enc}).WithPermissions(perms)
-	dh := (&DiscordHandler{settings: settings, enc: enc}).WithPermissions(perms)
+	sh := &SettingsHandler{settings: settings, enc: enc}
+	dh := &DiscordHandler{settings: settings, enc: enc}
 	rec := httptest.NewRecorder()
 	NewPermissionsHandler(perms).UpdateRole(rec, roleCallerRequest(t, d, http.MethodPut, "disc_full", "superadmin", allPermsJSON))
 	if rec.Code != http.StatusOK {
@@ -416,10 +416,10 @@ func TestOidcImportFromEnvRequiresManageSuperusers(t *testing.T) {
 	t.Setenv("OIDC_CLIENT_ID", "pm-env")
 	d := pgtest.OpenEmpty(t)
 	perms := store.NewPermissionsStore(d)
-	oh := (&OidcHandler{
+	oh := &OidcHandler{
 		cfg:      &config.Config{OidcClientID: "pm-env", OidcIssuerURL: "https://env-idp.example", OidcSuperadminGroup: "env-supers"},
 		settings: store.NewSettingsStore(d),
-	}).WithPermissions(perms)
+	}
 	rec := httptest.NewRecorder()
 	NewPermissionsHandler(perms).UpdateRole(rec, roleCallerRequest(t, d, http.MethodPut, "imp_full", "superadmin", allPermsJSON))
 	if rec.Code != http.StatusOK {

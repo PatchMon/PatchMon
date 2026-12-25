@@ -2281,9 +2281,11 @@ Lockout is applied per combination of client IP address and the username that wa
 
 Because the counter is per username, a lockout does not stop an attacker who tries a different username each time. The protection against that is the auth rate limit (`AUTH_RATE_LIMIT_MAX` and `AUTH_RATE_LIMIT_WINDOW_MS`), which is applied per client IP address across all sign-in attempts.
 
-Usernames are matched case-insensitively, and the lockout counter follows the same rule, so `admin` and `Admin` are one account with one shared allowance rather than two.
+Usernames are matched case-insensitively, and the lockout counter follows the same rule, so `admin` and `Admin` are one account with one shared allowance rather than two. The name is counted as typed, so a username and its email address are counted separately.
 
 An attempt is counted before its password is checked and given back if the password could not be checked. Requests sent at the same time therefore share one allowance, and an attempt whose connection is dropped while the password is being checked still counts. When as many checks are running as there are attempts left, further requests are answered `429` straight away. A right password clears the count. Confirming an SSO sign-in and linking Discord with a password use the same allowance.
+
+The password that confirms an action while signed in (changing your password, turning off two-factor authentication, resetting another user's two-factor authentication) has its own allowance, with the same limit and duration, counted per user. Using it up does not stop that user from signing in.
 
 | Variable | Default | Required | Description |
 |----------|---------|----------|-------------|
@@ -2380,8 +2382,8 @@ Rate limits protect the API from abuse. Limits are applied per IP address, split
 | `AUTH_RATE_LIMIT_MAX` | `500` | No | Maximum requests per window for authentication endpoints. |
 | `AGENT_RATE_LIMIT_WINDOW_MS` | `60000` | No | Time window for agent check-in, reporting and auto-enrolment endpoints (default: 1 minute). |
 | `AGENT_RATE_LIMIT_MAX` | `1000` | No | Maximum requests per window for agent endpoints. Increase this if you have a large number of agents checking in frequently. |
-| `PASSWORD_RATE_LIMIT_WINDOW_MS` | `900000` | No | Time window for password change and reset operations (default: 15 minutes). |
-| `PASSWORD_RATE_LIMIT_MAX` | `5` | No | Maximum password change attempts per window. Kept deliberately low to limit brute-force attacks on password reset flows. |
+| `PASSWORD_RATE_LIMIT_WINDOW_MS` | `900000` | No | Time window for changing a password, linking Discord and turning off two-factor authentication (default: 15 minutes). |
+| `PASSWORD_RATE_LIMIT_MAX` | `5` | No | Maximum attempts at these per window and client IP address, all counted together. Kept deliberately low to limit brute-force attacks on password reset flows. |
 
 The AI assistant sign-in endpoints have their own limit, `MCP_OAUTH_RATE_LIMIT_WINDOW_MS` and `MCP_OAUTH_RATE_LIMIT_MAX`, listed under [AI Assistant Access (MCP)](#19-ai-assistant-access-mcp).
 
@@ -3435,7 +3437,7 @@ If the new identity is a different IdP, or the user was re-created, and you are 
 
 1. Sign in as an admin, go to **Settings > Users** and click **Edit** on the user
 2. Under **SSO identity**, click **Unlink SSO identity** and confirm
-3. Ask the user to sign in with SSO again within 24 hours. The unlink grants a one-time allowance: the first verified SSO sign-in with the account's email in that time links the account to the new identity without asking for its PatchMon password, keeping its role and settings (audited as `oidc_relink_allowance_used`). The allowance needs an email the IdP has verified (even with `OIDC_TRUST_UNVERIFIED_EMAIL` on), applies only while the account's email is the one it had at the unlink, and only if the IdP had verified that email for the account (one typed in since by the user or an administrator does not count), and is removed if the account is deactivated. After 24 hours, or without a matching verified email, an account with a PatchMon password or two-factor authentication goes through the **Connect your SSO sign-in** page instead (see [Account Linking](#account-linking)). The unlink itself signs the user out of every session, revokes their MCP connections and closes their SSH terminals
+3. Ask the user to sign in with SSO again within 24 hours. The unlink grants a one-time allowance: the first verified SSO sign-in with the account's email in that time links the account to the new identity without asking for its PatchMon password, keeping its role and settings (audited as `oidc_relink_allowance_used`). The allowance needs an email the IdP has verified (even with `OIDC_TRUST_UNVERIFIED_EMAIL` on), applies only while the account's email is the one it had at the unlink, and only if PatchMon has recorded, at an SSO sign-in on 2.2.0 or later, that the IdP verified that email, and is removed if the account is deactivated. After 24 hours, or without a matching verified email, an account with a PatchMon password or two-factor authentication goes through the **Connect your SSO sign-in** page instead (see [Account Linking](#account-linking)). The unlink itself signs the user out of every session, revokes their MCP connections and closes their SSH terminals
 
 You can only unlink users whose role is strictly below yours (your role holds every permission theirs grants, and at least one more), and never your own account. A superadmin can unlink anyone except themselves. The rule is stricter than for other user changes because, where SSO is the only way to sign in, unlinking an account and changing its email address hands it to whoever owns the new address.
 
@@ -7541,7 +7543,7 @@ The third query lists accounts whose username is another account's email address
 
 ##### 2. Decide which account keeps the name
 
-In each group, keep the account the person actually uses: normally the one with the most recent `last_login`, or the one that is SSO or Discord linked, since sign-in through those providers matches on email. Check the role too, so you do not leave an administrator signing in to a lesser account.
+In each group, keep the account the person actually uses: normally the one with the most recent `last_login`, or the one that is SSO or Discord linked. Check the role too, so you do not leave an administrator signing in to a lesser account.
 
 ##### 3. Rename or deactivate the others
 

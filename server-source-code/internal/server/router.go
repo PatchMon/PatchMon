@@ -171,7 +171,7 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 					"source", source)
 			}
 		}
-		oidcHandler = handler.NewOidcHandler(cfg, resolvedPtr, resolved, oidcClient, valid, store.NewOidcSessionStore(redisResolver), usersStore, authHandler, settingsStore, enc, log).WithPermissions(permissionsStore).WithLicense(lic)
+		oidcHandler = handler.NewOidcHandler(cfg, resolvedPtr, resolved, oidcClient, valid, store.NewOidcSessionStore(redisResolver), usersStore, authHandler, settingsStore, enc, log).WithLicense(lic)
 		authHandler.WithLocalAuthPolicy(oidcHandler)
 	}
 	var portalHandler *handler.PortalHandoffHandler
@@ -188,9 +188,9 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 	logPortalHandoffConfig(cfg, ctxRegistry != nil, log)
 	var discordHandler *handler.DiscordHandler
 	if rdb != nil {
-		discordHandler = handler.NewDiscordHandler(cfg, resolved, settingsStore, usersStore, store.NewDiscordSessionStore(redisResolver), dashboardPrefsStore, authHandler, enc, log).WithPermissions(permissionsStore)
+		discordHandler = handler.NewDiscordHandler(cfg, resolved, settingsStore, usersStore, store.NewDiscordSessionStore(redisResolver), dashboardPrefsStore, authHandler, enc, log)
 	}
-	tfaHandler := handler.NewTfaHandler(usersStore, store.NewSessionsStore(dbProvider), trustedDevicesStore, dbProvider, notifyEmit, log)
+	tfaHandler := handler.NewTfaHandler(usersStore, store.NewSessionsStore(dbProvider), trustedDevicesStore, dbProvider, notifyEmit, log).WithPasswordChecks(authHandler)
 	trustedDevicesHandler := handler.NewTrustedDevicesHandler(trustedDevicesStore, log)
 	userPrefsHandler := handler.NewUserPreferencesHandler(usersStore)
 	settingsHandler := handler.NewSettingsHandlerWithConfig(settingsStore, usersStore, enc, registry, cfg.AssetsDir, cfg, resolved).WithEvictors(cfgResolver, oidcHandler).WithPermissions(permissionsStore).
@@ -202,7 +202,7 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 
 	permissionsHandler := handler.NewPermissionsHandler(permissionsStore).WithAudit(auditLogsStore)
 	licenseHandler := handler.NewLicenseHandler(lic, settingsStore, permissionsStore, log)
-	usersHandler := handler.NewUsersHandler(usersStore, store.NewSessionsStore(dbProvider), trustedDevicesStore, permissionsStore, settingsStore, resolved, cfg, dbProvider, notifyEmit, log).WithConfigResolver(cfgResolver).WithTfaReset(tfaLockout, auditLogsStore, tfaReplay)
+	usersHandler := handler.NewUsersHandler(usersStore, store.NewSessionsStore(dbProvider), trustedDevicesStore, permissionsStore, settingsStore, resolved, cfg, dbProvider, notifyEmit, log).WithConfigResolver(cfgResolver).WithTfaReset(tfaLockout, auditLogsStore, tfaReplay).WithPasswordChecks(authHandler)
 	hostsStore := store.NewHostsStore(dbProvider).WithSeatPolicy(lic)
 	agentRefusals := store.NewAgentRefusalStore(redisResolver)
 	agentGate := handler.NewAgentGate(agentRefusals).Middleware
@@ -602,7 +602,7 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 			}
 			r.Get("/tfa/setup", tfaHandler.Setup)
 			r.Post("/tfa/verify-setup", tfaHandler.VerifySetup)
-			r.Post("/tfa/disable", tfaHandler.Disable)
+			r.With(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitPassword)).Post("/tfa/disable", tfaHandler.Disable)
 			r.Get("/tfa/status", tfaHandler.Status)
 			r.Post("/tfa/regenerate-backup-codes", tfaHandler.RegenerateBackupCodes)
 			if sshTicketHandler != nil {

@@ -639,8 +639,8 @@ func signInPaths(r *signInRig) {
 	r.next()
 
 	id = r.account(account{name: "adopt", noPassword: true})
-	r.wantIn("Discord adopts an account by email", id, "1", r.browser("d1").discord("99", "adopt@example.test"))
-	if got := r.value(`SELECT discord_id FROM users WHERE id = $1`, id); got != "99" {
+	r.wantOut("Discord does not adopt an account by email", id, 302, r.browser("d1").discord("99", "adopt@example.test"))
+	if got := r.value(`SELECT discord_id FROM users WHERE id = $1`, id); got != "" {
 		r.t.Errorf("Discord id %q", got)
 	}
 	r.next()

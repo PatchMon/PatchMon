@@ -7,16 +7,21 @@ import {
 	Eye,
 	EyeOff,
 	Loader2,
+	Lock,
 	X,
 } from "lucide-react";
 import { useEffect, useState } from "react";
 import Toggle from "../../components/ui/Toggle";
+import { useAuth } from "../../contexts/AuthContext";
 import { useToast } from "../../contexts/ToastContext";
 import { discordAPI } from "../../utils/api";
 
 const DiscordSettings = () => {
 	const queryClient = useQueryClient();
 	const toast = useToast();
+	const { user, hasPermission } = useAuth();
+	const mayChangeTrust =
+		user?.role === "superadmin" || hasPermission("can_manage_superusers");
 	const [showSecret, setShowSecret] = useState(false);
 	const [secretInput, setSecretInput] = useState("");
 	const [showSetupGuide, setShowSetupGuide] = useState(false);
@@ -74,11 +79,25 @@ const DiscordSettings = () => {
 	};
 
 	const handleApply = () => {
-		updateMutation.mutate({
+		const next = {
 			discord_client_id: form.discord_client_id || "",
 			discord_redirect_uri: form.discord_redirect_uri || "",
 			discord_button_text: form.discord_button_text || "Login with Discord",
-		});
+		};
+		const saved = {
+			discord_client_id: settings?.discord_client_id || "",
+			discord_redirect_uri: settings?.discord_redirect_uri || "",
+			discord_button_text:
+				settings?.discord_button_text || "Login with Discord",
+		};
+		const payload = Object.fromEntries(
+			Object.entries(next).filter(([key, value]) => saved[key] !== value),
+		);
+		if (Object.keys(payload).length === 0) {
+			setIsDirty(false);
+			return;
+		}
+		updateMutation.mutate(payload);
 	};
 
 	const handleSaveSecret = () => {
@@ -101,6 +120,18 @@ const DiscordSettings = () => {
 
 	return (
 		<div className="space-y-6">
+			{!mayChangeTrust && (
+				<div className="flex gap-3 rounded-lg p-4 border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-900/20">
+					<Lock className="h-5 w-5 flex-shrink-0 text-amber-600 dark:text-amber-400" />
+					<p className="text-sm text-amber-800 dark:text-amber-200">
+						Turning Discord sign-in on or off and changing its client ID, client
+						secret or redirect URI needs the Manage Superusers permission,
+						because these settings decide who Discord can sign in. You can still
+						change the button text.
+					</p>
+				</div>
+			)}
+
 			{/* Enable/Disable Toggle */}
 			<div className="bg-secondary-50 dark:bg-secondary-900/50 rounded-lg p-4 border border-secondary-200 dark:border-secondary-700">
 				<div className="flex items-center justify-between">
@@ -116,6 +147,7 @@ const DiscordSettings = () => {
 						checked={Boolean(settings?.discord_oauth_enabled)}
 						onChange={handleToggleEnabled}
 						loading={updateMutation.isPending}
+						disabled={!mayChangeTrust}
 						ariaLabel="Enable Discord OAuth"
 					/>
 				</div>
@@ -143,7 +175,7 @@ const DiscordSettings = () => {
 							onChange={(e) =>
 								handleFieldChange("discord_client_id", e.target.value)
 							}
-							disabled={updateMutation.isPending}
+							disabled={updateMutation.isPending || !mayChangeTrust}
 							placeholder="Enter your Discord application Client ID"
 							className="w-full px-3 py-2 bg-white dark:bg-secondary-900 border border-secondary-300 dark:border-secondary-600 rounded-md text-secondary-900 dark:text-white focus:ring-2 focus:ring-[#5865F2] focus:border-[#5865F2] placeholder-secondary-400"
 						/>
@@ -174,7 +206,7 @@ const DiscordSettings = () => {
 									type={showSecret ? "text" : "password"}
 									value={secretInput}
 									onChange={(e) => setSecretInput(e.target.value)}
-									disabled={updateMutation.isPending}
+									disabled={updateMutation.isPending || !mayChangeTrust}
 									placeholder={
 										settings?.discord_client_secret_set
 											? "Enter new secret to replace"
@@ -197,7 +229,11 @@ const DiscordSettings = () => {
 							<button
 								type="button"
 								onClick={handleSaveSecret}
-								disabled={!secretInput.trim() || updateMutation.isPending}
+								disabled={
+									!secretInput.trim() ||
+									updateMutation.isPending ||
+									!mayChangeTrust
+								}
 								className="btn-primary disabled:opacity-50 disabled:cursor-not-allowed"
 							>
 								Save
@@ -206,7 +242,7 @@ const DiscordSettings = () => {
 								<button
 									type="button"
 									onClick={handleClearSecret}
-									disabled={updateMutation.isPending}
+									disabled={updateMutation.isPending || !mayChangeTrust}
 									className="btn-danger px-3 disabled:opacity-50 disabled:cursor-not-allowed"
 									aria-label="Clear client secret"
 									title="Clear client secret"
@@ -232,7 +268,7 @@ const DiscordSettings = () => {
 							onChange={(e) =>
 								handleFieldChange("discord_redirect_uri", e.target.value)
 							}
-							disabled={updateMutation.isPending}
+							disabled={updateMutation.isPending || !mayChangeTrust}
 							placeholder="https://your-domain.com/api/v1/auth/discord/callback"
 							className="w-full px-3 py-2 bg-white dark:bg-secondary-900 border border-secondary-300 dark:border-secondary-600 rounded-md text-secondary-900 dark:text-white focus:ring-2 focus:ring-[#5865F2] focus:border-[#5865F2] placeholder-secondary-400"
 						/>

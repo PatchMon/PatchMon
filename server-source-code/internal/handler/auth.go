@@ -1660,8 +1660,9 @@ func (h *AuthHandler) ChangePassword(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusBadRequest, "Current password is required")
 		return
 	}
-	hash := strings.TrimSpace(*user.PasswordHash)
-	if err := bcrypt.CompareHashAndPassword([]byte(hash), []byte(req.CurrentPassword)); err != nil {
+	if right, answered := h.checkOwnPassword(w, r, user, req.CurrentPassword); answered {
+		return
+	} else if !right {
 		Error(w, http.StatusUnauthorized, "Current password is incorrect")
 		return
 	}

@@ -14,7 +14,6 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/util"
 	"github.com/skip2/go-qrcode"
-	"golang.org/x/crypto/bcrypt"
 )
 
 // TfaHandler handles TFA management routes (setup, verify-setup, disable, status, regenerate).
@@ -25,11 +24,18 @@ type TfaHandler struct {
 	db             database.DBProvider
 	notify         *notifications.Emitter
 	log            *slog.Logger
+	passwords      *AuthHandler
 }
 
 // NewTfaHandler creates a new TFA handler.
 func NewTfaHandler(users *store.UsersStore, sessions *store.SessionsStore, trustedDevices *store.TrustedDevicesStore, db database.DBProvider, notify *notifications.Emitter, log *slog.Logger) *TfaHandler {
 	return &TfaHandler{users: users, sessions: sessions, trustedDevices: trustedDevices, db: db, notify: notify, log: log}
+}
+
+// WithPasswordChecks wires the attempt limit for the passwords that confirm an action.
+func (h *TfaHandler) WithPasswordChecks(a *AuthHandler) *TfaHandler {
+	h.passwords = a
+	return h
 }
 
 // Setup handles GET /tfa/setup.
@@ -186,8 +192,9 @@ func (h *TfaHandler) Disable(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	hash := strings.TrimSpace(*user.PasswordHash)
-	if err := bcrypt.CompareHashAndPassword([]byte(hash), []byte(req.Password)); err != nil {
+	if right, answered := h.passwords.checkOwnPassword(w, r, user, req.Password); answered {
+		return
+	} else if !right {
 		Error(w, http.StatusUnauthorized, "Invalid password")
 		return
 	}

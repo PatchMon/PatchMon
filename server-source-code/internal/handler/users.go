@@ -40,6 +40,7 @@ type UsersHandler struct {
 	cfgResolver          *hostctx.ConfigResolver
 	cfg                  *config.Config
 	trustUnverifiedEmail func(context.Context) bool
+	passwords            *AuthHandler
 	tfaLockout           *store.TfaLockoutStore
 	audit                *store.AuditLogsStore
 	tfaReplay            *store.TfaReplayStore

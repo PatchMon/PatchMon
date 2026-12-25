@@ -40,7 +40,7 @@ You can enable either, both, or neither. They don't depend on each other.
 Let users authenticate to PatchMon with their Discord account. PatchMon supports three related flows:
 
 - **Sign in with Discord** (for users who don't yet exist): auto-creates a PatchMon account if self-registration is enabled.
-- **Sign in with Discord** (for users who do exist): auto-links by matching the verified Discord email to the user's PatchMon email.
+- **Sign in with Discord** (for users who have linked Discord): signs them in to the account they linked it to.
 - **Link Discord to an existing logged-in account**: from the Profile page, attach a Discord identity to your PatchMon account without changing your password.
 
 Everything is configured through the Settings UI. No environment variables are required; secrets are stored encrypted in the PatchMon database.
@@ -111,16 +111,16 @@ If PatchMon is showing the wrong hostname (for example `http://localhost:3000` w
 
 #### First-login behaviour
 
-- **If a PatchMon user with the same email already exists** and the Discord email is **verified**, PatchMon links the accounts and signs you in, but only when that account has no other way in: no password, no two-factor authentication and no SSO or client portal sign-in. An account whose email came from an SSO sign-in is not linked this way either, even after its SSO identity was unlinked. In every other case sign in as usual and link Discord from your profile.
+- **If a PatchMon user with the same email already exists** and the Discord email is **verified**, PatchMon does not link it or sign you in. It says "An account with this email already exists. Sign in and link Discord from Settings." Sign in as usual, then link Discord from your profile. An account with no other way in needs a password first: ask an administrator to reset it.
 - **If no PatchMon user exists and self-registration is on** (**Settings → Users → User Registration Settings → Enable User Self-Registration**), PatchMon creates a new account with:
   - Username: derived from the Discord username, stripped of unsafe characters, with a numeric suffix if the base name collides.
   - Email: the Discord email (or `discord_<id>@discord.local` if Discord doesn't expose an email).
   - Role: the **Default Role for New Users** setting.
-- **If no PatchMon user exists and self-registration is off**, the login flow redirects to `/login?error=User+not+found`. An admin must create the account first; next time, the verified-email auto-link kicks in.
+- **If no PatchMon user exists and self-registration is off**, the login flow redirects to `/login?error=User+not+found`. An admin must create the account first. The user then signs in with its password and links Discord from their profile.
 
 ### Linking Discord to an existing PatchMon account
 
-This is the safer alternative to "Sign in with Discord" for users who already have a PatchMon account. It lets them keep their username / email / password workflow and just adds a Discord badge.
+This is how users who already have a PatchMon account start using Discord. It lets them keep their username / email / password workflow and just adds a Discord badge.
 
 1. User signs in to PatchMon as normal.
 2. Clicks their avatar → **Profile**.
@@ -165,7 +165,7 @@ Someone else in PatchMon is already linked to that Discord account. Only one Pat
 
 #### First-login auto-create didn't happen
 
-Auto-create only runs when **Settings → Users → User Registration Settings → Enable User Self-Registration** is on. If it's off, pre-create the user (with a matching email) and try again.
+Auto-create only runs when **Settings → Users → User Registration Settings → Enable User Self-Registration** is on. If it's off, create the user first; they then sign in with their password and link Discord from their profile.
 
 ---
 
@@ -308,7 +308,7 @@ The webhook URL encodes the target channel. In Discord, go to server settings �
 #### OAuth login
 
 - The Discord **Client Secret** is stored encrypted in the PatchMon database using the server's encryption key (`AI_ENCRYPTION_KEY`; see the Operator Guide, *PatchMon Environment Variables Reference*, *14. Encryption Keys*). Set `AI_ENCRYPTION_KEY` explicitly in production.
-- Account linking by email is only performed when Discord reports the user's email as **verified**, to prevent account takeover via an unverified email address.
+- A Discord account is never linked by email. Only a signed-in user can link one, from their profile. Creating an account needs an email Discord reports as **verified**.
 - PatchMon uses **PKCE (S256)** for Discord OAuth2 code exchange, so the authorisation code can't be replayed even if intercepted.
 - The Discord OAuth **state** is tied to a short-lived (10-minute) session stored in Redis; it's one-time-use and bound to an HttpOnly `discord_state` cookie.
 

@@ -11,39 +11,6 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-const adoptUserDiscordByEmail = `-- name: AdoptUserDiscordByEmail :execrows
-UPDATE users SET
-    discord_id = $1, discord_username = $2, discord_avatar = $3,
-    discord_linked_at = $4, updated_at = NOW()
-WHERE id = $5 AND discord_id IS NULL AND portal_subject IS NULL
-  AND oidc_sub IS NULL AND oidc_provider IS NULL AND password_hash IS NULL AND NOT tfa_enabled
-  AND email_set_by IS DISTINCT FROM 'sso_verified'
-  AND (portal_relink_allowed_until IS NULL OR portal_relink_allowed_until <= (NOW() AT TIME ZONE 'UTC'))
-  AND (oidc_relink_allowed_until IS NULL OR oidc_relink_allowed_until <= (NOW() AT TIME ZONE 'UTC'))
-`
-
-type AdoptUserDiscordByEmailParams struct {
-	DiscordID       *string          `json:"discord_id"`
-	DiscordUsername *string          `json:"discord_username"`
-	DiscordAvatar   *string          `json:"discord_avatar"`
-	DiscordLinkedAt pgtype.Timestamp `json:"discord_linked_at"`
-	ID              string           `json:"id"`
-}
-
-func (q *Queries) AdoptUserDiscordByEmail(ctx context.Context, arg AdoptUserDiscordByEmailParams) (int64, error) {
-	result, err := q.db.Exec(ctx, adoptUserDiscordByEmail,
-		arg.DiscordID,
-		arg.DiscordUsername,
-		arg.DiscordAvatar,
-		arg.DiscordLinkedAt,
-		arg.ID,
-	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
 const clearUserOidcLinkAllowRelink = `-- name: ClearUserOidcLinkAllowRelink :one
 UPDATE users SET oidc_sub = NULL, oidc_provider = NULL,
     oidc_relink_allowed_until = (NOW() AT TIME ZONE 'UTC') + make_interval(secs => $1::int),
@@ -923,7 +890,7 @@ UPDATE users SET
     oidc_relink_allowed_until = NULL, oidc_relink_email = NULL, updated_at = NOW()
 WHERE id = $4 AND oidc_sub IS NULL AND portal_subject IS NULL AND is_active
   AND oidc_relink_allowed_until > (NOW() AT TIME ZONE 'UTC')
-  AND COALESCE(email_set_by, 'sso_verified') = 'sso_verified'
+  AND email_set_by = 'sso_verified'
   AND LOWER(email) = LOWER(oidc_relink_email)
   AND LOWER(oidc_relink_email) = LOWER($5::text)
 `

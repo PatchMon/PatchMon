@@ -39,7 +39,6 @@ type OidcHandler struct {
 	settings    *store.SettingsStore
 	enc         *util.Encryption
 	log         *slog.Logger
-	permissions *store.PermissionsStore
 	lic         *license.Service
 	portal      *PortalHandoffHandler
 
@@ -830,54 +829,50 @@ func (h *OidcHandler) ImportFromEnv(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusBadRequest, "OIDC is not configured via .env")
 		return
 	}
-	s, err := h.settings.GetFirst(r.Context())
-	if err != nil {
-		Error(w, http.StatusInternalServerError, "Failed to load settings")
-		return
-	}
-	before := *s
-	// Copy env values to settings
-	s.OidcEnabled = h.cfg.OidcEnabled
-	s.OidcIssuerURL = strOrNil(strings.TrimSpace(h.cfg.OidcIssuerURL))
-	s.OidcClientID = strOrNil(strings.TrimSpace(h.cfg.OidcClientID))
-	s.OidcRedirectURI = strOrNil(strings.TrimSpace(h.cfg.OidcRedirectURI))
-	scopes := strings.TrimSpace(h.cfg.OidcScopes)
-	if scopes == "" {
-		scopes = defaultOidcScopes
-	}
-	s.OidcScopes = &scopes
-	s.OidcButtonText = strPtr(strings.TrimSpace(h.cfg.OidcButtonText))
-	if s.OidcButtonText == nil || *s.OidcButtonText == "" {
-		t := "Login with SSO"
-		s.OidcButtonText = &t
-	}
-	s.OidcAutoCreateUsers = h.cfg.OidcAutoCreateUsers
-	defRole := strings.TrimSpace(h.cfg.OidcDefaultRole)
-	if defRole == "" {
-		defRole = "user"
-	}
-	s.OidcDefaultRole = &defRole
-	s.OidcDisableLocalAuth = h.cfg.OidcDisableLocalAuth
-	s.OidcSyncRoles = h.cfg.OidcSyncRoles
-	s.OidcAdminGroup = strOrNil(strings.TrimSpace(h.cfg.OidcAdminGroup))
-	s.OidcSuperadminGroup = strOrNil(strings.TrimSpace(h.cfg.OidcSuperadminGroup))
-	s.OidcHostManagerGroup = strOrNil(strings.TrimSpace(h.cfg.OidcHostManagerGroup))
-	s.OidcReadonlyGroup = strOrNil(strings.TrimSpace(h.cfg.OidcReadonlyGroup))
-	s.OidcUserGroup = strOrNil(strings.TrimSpace(h.cfg.OidcUserGroup))
-	s.OidcEnforceHTTPS = h.cfg.OidcEnforceHTTPS
-	s.OidcTrustUnverifiedEmail = h.cfg.OidcTrustUnverifiedEmail
-	if secret := strings.TrimSpace(h.cfg.OidcClientSecret); secret != "" {
-		encrypted, err := encryptSecret(h.enc, "oidc_client_secret", secret)
-		if err != nil {
-			Error(w, http.StatusInternalServerError, secretEncryptionFailedMsg)
-			return
+	noCustomSSO := h.lic.RefuseCustomSSO(r.Context())
+	s, err := h.settings.EditOidc(r.Context(), func(perms *store.PermissionsStore, s *models.Settings) error {
+		before := *s
+		// Copy env values to settings
+		s.OidcEnabled = h.cfg.OidcEnabled
+		s.OidcIssuerURL = strOrNil(strings.TrimSpace(h.cfg.OidcIssuerURL))
+		s.OidcClientID = strOrNil(strings.TrimSpace(h.cfg.OidcClientID))
+		s.OidcRedirectURI = strOrNil(strings.TrimSpace(h.cfg.OidcRedirectURI))
+		scopes := strings.TrimSpace(h.cfg.OidcScopes)
+		if scopes == "" {
+			scopes = defaultOidcScopes
 		}
-		s.OidcClientSecret = &encrypted
-	}
-	if h.rejectRestrictedOidcChange(w, r, &before, s) || h.rejectCustomSSOChange(w, r, &before, s) {
-		return
-	}
-	if !h.saveSettings(w, r, s, "Failed to import OIDC settings") {
+		s.OidcScopes = &scopes
+		s.OidcButtonText = strPtr(strings.TrimSpace(h.cfg.OidcButtonText))
+		if s.OidcButtonText == nil || *s.OidcButtonText == "" {
+			t := "Login with SSO"
+			s.OidcButtonText = &t
+		}
+		s.OidcAutoCreateUsers = h.cfg.OidcAutoCreateUsers
+		defRole := strings.TrimSpace(h.cfg.OidcDefaultRole)
+		if defRole == "" {
+			defRole = "user"
+		}
+		s.OidcDefaultRole = &defRole
+		s.OidcDisableLocalAuth = h.cfg.OidcDisableLocalAuth
+		s.OidcSyncRoles = h.cfg.OidcSyncRoles
+		s.OidcAdminGroup = strOrNil(strings.TrimSpace(h.cfg.OidcAdminGroup))
+		s.OidcSuperadminGroup = strOrNil(strings.TrimSpace(h.cfg.OidcSuperadminGroup))
+		s.OidcHostManagerGroup = strOrNil(strings.TrimSpace(h.cfg.OidcHostManagerGroup))
+		s.OidcReadonlyGroup = strOrNil(strings.TrimSpace(h.cfg.OidcReadonlyGroup))
+		s.OidcUserGroup = strOrNil(strings.TrimSpace(h.cfg.OidcUserGroup))
+		s.OidcEnforceHTTPS = h.cfg.OidcEnforceHTTPS
+		s.OidcTrustUnverifiedEmail = h.cfg.OidcTrustUnverifiedEmail
+		if secret := strings.TrimSpace(h.cfg.OidcClientSecret); secret != "" {
+			encrypted, err := encryptSecret(h.enc, "oidc_client_secret", secret)
+			if err != nil {
+				return err
+			}
+			s.OidcClientSecret = &encrypted
+		}
+		return restrictedOidcChange(r, perms, noCustomSSO, &before, s)
+	})
+	if err != nil {
+		writeSettingsEditError(w, err, "Failed to import OIDC settings")
 		return
 	}
 	h.evictOidcClient(r.Context())
@@ -888,12 +883,6 @@ func (h *OidcHandler) ImportFromEnv(w http.ResponseWriter, r *http.Request) {
 	}
 	callbackURL := buildOidcCallbackURL(h.cfg, s)
 	JSON(w, http.StatusOK, h.withCustomSSOLock(r.Context(), oidcSettingsResponse(s, &secretSet, config.ConfiguredViaEnv(h.cfg), config.EnvPreview(h.cfg), callbackURL)))
-}
-
-// WithPermissions wires the role store used to stop role mapping changes granting more than the caller holds.
-func (h *OidcHandler) WithPermissions(p *store.PermissionsStore) *OidcHandler {
-	h.permissions = p
-	return h
 }
 
 // oidcTrustChanged reports whether before -> after changes which identity provider PatchMon trusts
@@ -940,20 +929,20 @@ func orUser(role string) string {
 	return role
 }
 
-// rejectRestrictedOidcChange writes a 403 and returns true when before -> after changes the
-// provider trust settings without can_manage_superusers, or a role mapping the caller may not grant.
-func (h *OidcHandler) rejectRestrictedOidcChange(w http.ResponseWriter, r *http.Request, before, after *models.Settings) bool {
+// restrictedOidcChange refuses a change of the provider trust settings without can_manage_superusers, of a role mapping the caller
+// may not grant, or, when noCustomSSO is set, of an own identity provider that the plan does not include.
+func restrictedOidcChange(r *http.Request, perms *store.PermissionsStore, noCustomSSO *license.Refusal, before, after *models.Settings) error {
 	callerRole, _ := r.Context().Value(middleware.UserRoleKey).(string)
-	if oidcTrustChanged(before, after) && !canManageSuperusers(r.Context(), h.permissions, callerRole) {
-		Error(w, http.StatusForbidden, "Enabling SSO, or changing the SSO provider, client credentials, redirect URI, scopes, local login, the password fallback during an SSO outage, user auto-creation, email trust or role mapping, requires the Manage Superusers permission")
-		return true
+	if oidcTrustChanged(before, after) && !canManageSuperusers(r.Context(), perms, callerRole) {
+		return settingsRefusal("Enabling SSO, or changing the SSO provider, client credentials, redirect URI, scopes, local login, the password fallback during an SSO outage, user auto-creation, email trust or role mapping, requires the Manage Superusers permission")
 	}
-	role := ungrantableRoleChange(r.Context(), h.permissions, callerRole, before, after)
-	if role == "" {
-		return false
+	if role := ungrantableRoleChange(r.Context(), perms, callerRole, before, after); role != "" {
+		return settingsRefusal("You cannot change the OIDC role mapping for a role you are not allowed to grant: " + role)
 	}
-	Error(w, http.StatusForbidden, "You cannot change the OIDC role mapping for a role you are not allowed to grant: "+role)
-	return true
+	if noCustomSSO != nil && customSSOChange(before, after) {
+		return noCustomSSO
+	}
+	return nil
 }
 
 func (h *OidcHandler) WithLicense(l *license.Service) *OidcHandler {
@@ -963,18 +952,6 @@ func (h *OidcHandler) WithLicense(l *license.Service) *OidcHandler {
 
 func customSSOChange(before, after *models.Settings) bool {
 	return after.OidcEnabled && oidcTrustChanged(before, after)
-}
-
-func (h *OidcHandler) rejectCustomSSOChange(w http.ResponseWriter, r *http.Request, before, after *models.Settings) bool {
-	if !customSSOChange(before, after) {
-		return false
-	}
-	ref := h.lic.RefuseCustomSSO(r.Context())
-	if ref == nil {
-		return false
-	}
-	license.WriteRefusal(w, ref)
-	return true
 }
 
 func (h *OidcHandler) withCustomSSOLock(ctx context.Context, res map[string]interface{}) map[string]interface{} {
@@ -992,25 +969,21 @@ func (h *OidcHandler) UpdateSettings(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusServiceUnavailable, "Settings not available")
 		return
 	}
-	s, err := h.settings.GetFirst(r.Context())
-	if err != nil {
-		Error(w, http.StatusInternalServerError, "Failed to load settings")
-		return
-	}
 	var req map[string]interface{}
 	if err := decodeJSON(r, &req); err != nil {
 		Error(w, http.StatusBadRequest, "Invalid request body")
 		return
 	}
-	before := *s
-	if err := applyOidcSettingsUpdate(s, req, h.enc); err != nil {
-		Error(w, http.StatusInternalServerError, secretEncryptionFailedMsg)
-		return
-	}
-	if h.rejectRestrictedOidcChange(w, r, &before, s) || h.rejectCustomSSOChange(w, r, &before, s) {
-		return
-	}
-	if !h.saveSettings(w, r, s, "Failed to update OIDC settings") {
+	noCustomSSO := h.lic.RefuseCustomSSO(r.Context())
+	s, err := h.settings.EditOidc(r.Context(), func(perms *store.PermissionsStore, s *models.Settings) error {
+		before := *s
+		if err := applyOidcSettingsUpdate(s, req, h.enc); err != nil {
+			return err
+		}
+		return restrictedOidcChange(r, perms, noCustomSSO, &before, s)
+	})
+	if err != nil {
+		writeSettingsEditError(w, err, "Failed to update OIDC settings")
 		return
 	}
 	secretSet := false
@@ -1021,19 +994,6 @@ func (h *OidcHandler) UpdateSettings(w http.ResponseWriter, r *http.Request) {
 	h.evictOidcClient(r.Context())
 	callbackURL := buildOidcCallbackURL(h.cfg, s)
 	JSON(w, http.StatusOK, h.withCustomSSOLock(r.Context(), oidcSettingsResponse(s, &secretSet, config.ConfiguredViaEnv(h.cfg), config.EnvPreview(h.cfg), callbackURL)))
-}
-
-func (h *OidcHandler) saveSettings(w http.ResponseWriter, r *http.Request, after *models.Settings, failMsg string) bool {
-	err := h.settings.UpdateOidcKeepingWayIn(r.Context(), after)
-	if errors.Is(err, store.ErrLastWayIn) {
-		Error(w, http.StatusConflict, msgKeepWayIn)
-		return false
-	}
-	if err != nil {
-		Error(w, http.StatusInternalServerError, failMsg)
-		return false
-	}
-	return true
 }
 
 func oidcSettingsResponse(s *models.Settings, secretSet *bool, configuredViaEnv bool, envPreview map[string]string, callbackURL ...string) map[string]interface{} {

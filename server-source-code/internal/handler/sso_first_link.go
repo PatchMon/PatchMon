@@ -29,7 +29,7 @@ const (
 	pendingLinkMethodPortal = "portal"
 )
 
-// hasOwnCredential reports whether an account can sign in on its own, so an email match from SSO or Discord must not take it over.
+// hasOwnCredential reports whether an account can sign in on its own, so an email match from SSO must not take it over.
 func hasOwnCredential(u *models.User) bool {
 	return u.PasswordHash != nil || u.TfaEnabled
 }
@@ -37,10 +37,6 @@ func hasOwnCredential(u *models.User) bool {
 // hasOtherSignIn reports an OIDC or Discord binding, which belongs to that provider and must not be taken over by a portal email match.
 func hasOtherSignIn(u *models.User) bool {
 	return u.OidcSub != nil || u.OidcProvider != nil || u.DiscordID != nil
-}
-
-func discordMayAdopt(u *models.User) bool {
-	return strVal(u.EmailSetBy, "") != store.EmailSetBySSOVerified && !hasOwnCredential(u) && !hasOtherSignIn(u) && u.PortalSubject == nil && !portalRelinkPending(u) && !oidcRelinkOpen(u)
 }
 
 func pendingLinkMethod(p *store.OidcPendingLink) string {

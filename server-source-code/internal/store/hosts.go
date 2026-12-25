@@ -18,6 +18,9 @@ import (
 // ErrEnrolmentDailyLimit means the enrolment token has created as many hosts today as it may.
 var ErrEnrolmentDailyLimit = errors.New("the enrolment token's daily host limit is reached")
 
+// ErrEnrolmentTokenUnusable means the enrolment token was deleted, switched off or expired before the host was created.
+var ErrEnrolmentTokenUnusable = errors.New("the enrolment token can no longer be used")
+
 // HostsStore provides host access via sqlc.
 type HostsStore struct {
 	db    database.DBProvider
@@ -233,7 +236,7 @@ func (s *HostsStore) Create(ctx context.Context, h *models.Host) error {
 }
 
 // CreateWithGroups creates the host and its group memberships in one transaction, which also counts a host with an
-// enrolment token against that token's daily limit (ErrEnrolmentDailyLimit). With a check it runs
+// enrolment token against that token's daily limit (ErrEnrolmentDailyLimit) and needs the token to be usable (ErrEnrolmentTokenUnusable). With a check it runs
 // the policy write check around the memberships, so a refused group leaves no host behind.
 func (s *HostsStore) CreateWithGroups(ctx context.Context, h *models.Host, groupIDs []string, check PolicyWriteCheck) error {
 	d := s.db.DB(ctx)
@@ -296,6 +299,13 @@ func (s *HostsStore) CreateWithGroups(ctx context.Context, h *models.Host, group
 			return err
 		}
 		if n == 0 {
+			usable, err := q.AutoEnrollmentTokenUsable(ctx, *h.EnrolmentTokenID)
+			if err != nil {
+				return err
+			}
+			if !usable {
+				return ErrEnrolmentTokenUnusable
+			}
 			return ErrEnrolmentDailyLimit
 		}
 	}

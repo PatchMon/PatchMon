@@ -15,6 +15,7 @@ import (
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/license"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/license/licfmt"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtest"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 )
@@ -145,5 +146,42 @@ func TestParallelHostCreationStaysWithinTheHostLimit(t *testing.T) {
 	}
 	if f.createdToday(tokID) != f.hostsOf(tokID) {
 		t.Errorf("counted %d for %d hosts", f.createdToday(tokID), f.hostsOf(tokID))
+	}
+}
+
+type enrolHostsAfter struct {
+	*store.HostsStore
+	before func()
+}
+
+func (s enrolHostsAfter) CreateWithGroups(ctx context.Context, h *models.Host, groupIDs []string, check store.PolicyWriteCheck) error {
+	s.before()
+	return s.HostsStore.CreateWithGroups(ctx, h, groupIDs, check)
+}
+
+func TestATokenThatStopsWorkingDuringAnEnrolmentCreatesNoHost(t *testing.T) {
+	f := newEnrolFixture(t)
+	for name, change := range map[string]string{
+		"switched off": `UPDATE auto_enrollment_tokens SET is_active = false WHERE id = $1`,
+		"expired":      `UPDATE auto_enrollment_tokens SET expires_at = NOW() - INTERVAL '1 second' WHERE id = $1`,
+		"deleted":      `DELETE FROM auto_enrollment_tokens WHERE id = $1`,
+	} {
+		tokID, key, secret := f.token(5, 0)
+		f.h.hosts = enrolHostsAfter{f.hosts, func() { f.exec(change, tokID) }}
+		host := "late-" + uuid.NewString()[:8]
+		code, out := f.enrol(key, secret, map[string]any{"friendly_name": host})
+		if code != http.StatusUnauthorized || out["error"] != "Invalid or inactive token" {
+			t.Errorf("%s: %d %v", name, code, out)
+		}
+		var n int
+		if err := f.d.RawQueryRow(context.Background(), `SELECT COUNT(*) FROM hosts WHERE friendly_name = $1`, host).Scan(&n); err != nil || n != 0 {
+			t.Errorf("%s: %d hosts %v", name, n, err)
+		}
+	}
+	tokID, key, secret := f.token(5, 0)
+	f.exec(`UPDATE auto_enrollment_tokens SET expires_at = NOW() + INTERVAL '1 hour' WHERE id = $1`, tokID)
+	f.h.hosts = f.hosts
+	if code, out := f.enrol(key, secret, map[string]any{"friendly_name": "in-time"}); code != http.StatusCreated {
+		t.Errorf("a token that expires later: %d %v", code, out)
 	}
 }

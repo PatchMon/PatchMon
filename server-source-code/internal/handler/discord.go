@@ -31,7 +31,6 @@ type DiscordHandler struct {
 	auth           *AuthHandler
 	enc            *util.Encryption
 	log            *slog.Logger
-	permissions    *store.PermissionsStore
 }
 
 // NewDiscordHandler creates a new Discord handler.
@@ -57,12 +56,6 @@ func NewDiscordHandler(
 		enc:            enc,
 		log:            log,
 	}
-}
-
-// WithPermissions wires the role store that decides who may change how Discord sign-in is trusted.
-func (h *DiscordHandler) WithPermissions(p *store.PermissionsStore) *DiscordHandler {
-	h.permissions = p
-	return h
 }
 
 // loadDiscordConfig loads Discord OAuth config from settings (decrypts secret).
@@ -373,29 +366,14 @@ func (h *DiscordHandler) Callback(w http.ResponseWriter, r *http.Request) {
 		AutoSubscribeIfHosted(r.Context(), h.cfg != nil && h.cfg.AdminMode, h.users, h.log, user)
 	}
 
-	// Never adopt an account that already holds a credential: mailbox control
-	// would otherwise be enough to take it over, and PatchMon has no
-	// self-service password reset. Those users link from Settings instead.
-	if user != nil && user.DiscordID == nil && discordUser.Verified && discordUser.Email != "" {
-		if !discordMayAdopt(user) {
-			if h.log != nil {
-				h.log.Warn("discord auto-link refused: account already has its own credential or another sign-in",
-					"user_id", user.ID, "discord_id", discordUser.ID)
-			}
-			redirectTo("/login?error=An+account+with+this+email+already+exists.+Sign+in+and+link+Discord+from+Settings.")
-			return
+	// An email match never links Discord: whoever holds the mailbox would get the account. Users link it from their profile.
+	if user != nil && user.DiscordID == nil {
+		if h.log != nil {
+			h.log.Warn("discord sign-in refused: the email belongs to an account that has not linked Discord",
+				"user_id", user.ID, "discord_id", discordUser.ID)
 		}
-		existing, _ := h.users.GetByDiscordID(r.Context(), discordUser.ID)
-		if existing == nil {
-			adopted, err := h.users.AdoptDiscordByEmail(r.Context(), user.ID, discordUser.ID, discordUser.Username, avatarPtr)
-			if err != nil || !adopted {
-				redirectTo("/login?error=An+account+with+this+email+already+exists.+Sign+in+and+link+Discord+from+Settings.")
-				return
-			}
-			user.DiscordID = &discordUser.ID
-			user.DiscordUsername = &discordUser.Username
-			user.DiscordAvatar = avatarPtr
-		}
+		redirectTo("/login?error=An+account+with+this+email+already+exists.+Sign+in+and+link+Discord+from+Settings.")
+		return
 	}
 
 	if user == nil {
@@ -528,26 +506,20 @@ func (h *DiscordHandler) GetSettings(w http.ResponseWriter, r *http.Request) {
 
 // UpdateSettings handles PUT /api/v1/auth/discord/settings.
 func (h *DiscordHandler) UpdateSettings(w http.ResponseWriter, r *http.Request) {
-	s, err := h.settings.GetFirst(r.Context())
-	if err != nil {
-		Error(w, http.StatusInternalServerError, "Failed to load settings")
-		return
-	}
 	var req map[string]interface{}
 	if err := decodeJSON(r, &req); err != nil {
 		Error(w, http.StatusBadRequest, "Invalid request body")
 		return
 	}
-	before := *s
-	if err := applyDiscordSettingsUpdate(s, req, h.enc); err != nil {
-		Error(w, http.StatusInternalServerError, secretEncryptionFailedMsg)
-		return
-	}
-	if rejectRestrictedDiscordChange(w, r, h.permissions, &before, s) {
-		return
-	}
-	if err := h.settings.Update(r.Context(), s); err != nil {
-		Error(w, http.StatusInternalServerError, "Failed to update Discord settings")
+	s, err := h.settings.Edit(r.Context(), func(perms *store.PermissionsStore, s *models.Settings) error {
+		before := *s
+		if err := applyDiscordSettingsUpdate(s, req, h.enc); err != nil {
+			return err
+		}
+		return restrictedDiscordChange(r, perms, &before, s)
+	})
+	if err != nil {
+		writeSettingsEditError(w, err, "Failed to update Discord settings")
 		return
 	}
 	secretSet := false
@@ -574,13 +546,12 @@ func discordTrustChanged(before, after *models.Settings) bool {
 		d(before.DiscordRedirectURI) != d(after.DiscordRedirectURI)
 }
 
-func rejectRestrictedDiscordChange(w http.ResponseWriter, r *http.Request, perms *store.PermissionsStore, before, after *models.Settings) bool {
+func restrictedDiscordChange(r *http.Request, perms *store.PermissionsStore, before, after *models.Settings) error {
 	callerRole, _ := r.Context().Value(middleware.UserRoleKey).(string)
 	if !discordTrustChanged(before, after) || canManageSuperusers(r.Context(), perms, callerRole) {
-		return false
+		return nil
 	}
-	Error(w, http.StatusForbidden, "Turning Discord sign-in on or off, or changing its client ID, client secret or redirect URI, requires the Manage Superusers permission")
-	return true
+	return settingsRefusal("Turning Discord sign-in on or off, or changing its client ID, client secret or redirect URI, requires the Manage Superusers permission")
 }
 
 func ptrOrDefault(p *string, def string) string {

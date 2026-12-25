@@ -2,9 +2,9 @@ package server
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 )
 
 func TestAColleaguesFirstSSOSignInNeverLandsInAnotherAccount(t *testing.T) {
@@ -79,53 +79,148 @@ func TestAColleaguesFirstSSOSignInNeverLandsInAnotherAccount(t *testing.T) {
 	}
 }
 
-func TestTheRelinkWindowNeedsAnEmailTheProviderVerified(t *testing.T) {
-	r := newSignInRig(t, signInRigOptions{link: "off"})
-	r.account(account{name: "boss", role: "superadmin"})
-	id := r.account(account{name: "mallory", sso: "mallory-sub"})
-	if rec := r.browser("m").sso("mallory-sub", "mallory@example.test"); !isSignedIn(rec) {
-		t.Fatalf("SSO: %d", rec.Code)
-	}
-	admin := r.browser("d0")
-	admin.login("boss", pathsPassword)
-	if rec := admin.do(http.MethodPut, "/api/v1/auth/admin/users/"+id, map[string]any{"email": "ceo@example.test"}); rec.Code != http.StatusOK {
-		t.Fatalf("email edit: %d %s", rec.Code, rec.Body)
-	}
-	if rec := admin.do(http.MethodPost, "/api/v1/auth/admin/users/"+id+"/unlink-oidc", nil); rec.Code != http.StatusOK {
-		t.Fatalf("unlink: %d %s", rec.Code, rec.Body)
-	}
-	rec := r.browser("c").sso("ceo-sub", "ceo@example.test")
-	if isSignedIn(rec) || rec.Header().Get("Location") != "/login/connect-sso" {
-		t.Errorf("the colleague: %d %s", rec.Code, rec.Header().Get("Location"))
-	}
-	if sub := r.value(`SELECT oidc_sub FROM users WHERE id = $1`, id); sub != "" {
-		t.Errorf("linked to %s", sub)
+func (b *browser) unlinkSSO(id string) {
+	b.r.t.Helper()
+	if rec := b.do(http.MethodPost, "/api/v1/auth/admin/users/"+id+"/unlink-oidc", nil); rec.Code != http.StatusOK {
+		b.r.t.Fatalf("unlink: %d %s", rec.Code, rec.Body)
 	}
 }
 
-func TestDiscordNeverAdoptsAnAccountMadeBySSO(t *testing.T) {
+func TestTheRelinkWindowNeedsAnEmailTheProviderVerified(t *testing.T) {
 	r := newSignInRig(t, signInRigOptions{link: "off"})
 	r.account(account{name: "boss", role: "superadmin"})
-	if rec := r.browser("d1").sso("sub-1", "staff@example.test"); !isSignedIn(rec) {
-		t.Fatalf("SSO: %d %s", rec.Code, rec.Header().Get("Location"))
-	}
-	id := r.value(`SELECT id FROM users WHERE oidc_sub = 'sub-1'`)
-	refused := func(when string) {
-		t.Helper()
-		rec := r.browser("d2").discord("66", "staff@example.test")
-		if isSignedIn(rec) || !strings.HasPrefix(rec.Header().Get("Location"), "/login?error=") || r.discordOf(id) != "" {
-			t.Errorf("%s: %d %s, linked %q", when, rec.Code, rec.Header().Get("Location"), r.discordOf(id))
-		}
-	}
-	refused("linked to SSO")
 	admin := r.browser("d0")
 	admin.login("boss", pathsPassword)
-	if rec := admin.do(http.MethodPost, "/api/v1/auth/admin/users/"+id+"/unlink-oidc", nil); rec.Code != http.StatusOK {
-		t.Fatalf("unlink: %d %s", rec.Code, rec.Body)
+	r.exec(`UPDATE settings SET oidc_enabled = true, oidc_issuer_url = $1, oidc_client_id = 'patchmon', oidc_client_secret = discord_client_secret, oidc_enforce_https = false,
+		oidc_redirect_uri = $2, oidc_sync_roles = true, oidc_default_role = 'readonly'`, r.idp.srv.URL, "https://"+pathsHost+"/api/v1/auth/oidc/callback")
+	for i, setBy := range []string{"NULL", "'self'", "'admin'", "'portal'"} {
+		name := "mallory" + string(rune('a'+i))
+		id := r.account(account{name: name, sso: name + "-sub", set: "email_set_by = " + setBy})
+		admin.unlinkSSO(id)
+		rec := r.browser("c").sso("ceo-sub"+name, name+"@example.test")
+		if isSignedIn(rec) || rec.Header().Get("Location") != "/login/connect-sso" {
+			t.Errorf("email_set_by %s: %d %s", setBy, rec.Code, rec.Header().Get("Location"))
+		}
+		if got := r.value(`SELECT role||':'||COALESCE(oidc_sub, '') FROM users WHERE id = $1`, id); got != "user:" {
+			t.Errorf("email_set_by %s: %s", setBy, got)
+		}
 	}
-	refused("unlinked")
-	r.exec(`UPDATE users SET oidc_relink_allowed_until = $2 WHERE id = $1`, id, time.Now().UTC().Add(-time.Hour))
-	refused("unlinked for more than a day")
-	r.exec(`UPDATE users SET oidc_relink_allowed_until = NULL, oidc_relink_email = NULL WHERE id = $1`, id)
-	refused("without a trace of the unlink")
+	id := r.account(account{name: "edited", sso: "edited-sub"})
+	r.browser("e").sso("edited-sub", "edited@example.test")
+	if rec := admin.do(http.MethodPut, "/api/v1/auth/admin/users/"+id, map[string]any{"email": "ceo@example.test"}); rec.Code != http.StatusOK {
+		t.Fatalf("email edit: %d %s", rec.Code, rec.Body)
+	}
+	admin.unlinkSSO(id)
+	if rec := r.browser("c").sso("ceo-sub", "ceo@example.test"); isSignedIn(rec) || rec.Header().Get("Location") != "/login/connect-sso" {
+		t.Errorf("an email an administrator typed in: %d %s", rec.Code, rec.Header().Get("Location"))
+	}
+}
+
+func TestEveryUnlinkedAccountHasAWayBack(t *testing.T) {
+	r := newSignInRig(t, signInRigOptions{link: "off"})
+	r.account(account{name: "boss", role: "superadmin"})
+	admin := r.browser("d0")
+	admin.login("boss", pathsPassword)
+	unlinked := func(a account) string {
+		t.Helper()
+		a.sso, a.set = a.name+"-old", "email_set_by = NULL"
+		id := r.account(a)
+		admin.unlinkSSO(id)
+		return id
+	}
+	wantBack := func(what, id string, rec *httptest.ResponseRecorder) {
+		t.Helper()
+		if !isSignedIn(rec) || r.value(`SELECT oidc_sub FROM users WHERE id = $1`, id) == "" {
+			t.Errorf("%s: %d %s %s", what, rec.Code, rec.Header().Get("Location"), rec.Body)
+		}
+	}
+	confirm := func(b *browser, body map[string]any) *httptest.ResponseRecorder {
+		return b.do(http.MethodPost, "/api/v1/auth/oidc/link", body)
+	}
+
+	id := unlinked(account{name: "neither", noPassword: true})
+	wantBack("no password and no 2FA", id, r.browser("d1").sso("neither-new", "neither@example.test"))
+
+	id = unlinked(account{name: "codeonly", noPassword: true, twoFactor: true})
+	b := r.browser("d1")
+	if rec := b.sso("codeonly-new", "codeonly@example.test"); isSignedIn(rec) {
+		t.Error("2FA only: signed in without the code")
+	}
+	wantBack("2FA only, with the code", id, confirm(b, map[string]any{"token": r.code()}))
+
+	id = unlinked(account{name: "lostphone", noPassword: true, twoFactor: true})
+	if rec := admin.do(http.MethodPost, "/api/v1/auth/admin/users/"+id+"/reset-tfa", map[string]any{"password": pathsPassword}); rec.Code != http.StatusOK {
+		t.Fatalf("reset 2FA: %d %s", rec.Code, rec.Body)
+	}
+	wantBack("2FA only, reset by an administrator", id, r.browser("d1").sso("lostphone-new", "lostphone@example.test"))
+
+	id = unlinked(account{name: "forgot"})
+	b = r.browser("d1")
+	b.sso("forgot-new", "forgot@example.test")
+	if rec := confirm(b, map[string]any{"password": "not-it"}); isSignedIn(rec) {
+		t.Error("wrong password: signed in")
+	}
+	if rec := admin.do(http.MethodPost, "/api/v1/auth/admin/users/"+id+"/reset-password", map[string]any{"newPassword": pathsNew}); rec.Code != http.StatusOK {
+		t.Fatalf("reset password: %d %s", rec.Code, rec.Body)
+	}
+	b = r.browser("d1")
+	b.sso("forgot-new", "forgot@example.test")
+	wantBack("forgotten password, reset by an administrator", id, confirm(b, map[string]any{"password": pathsNew}))
+}
+
+func TestDiscordNeverAdoptsAnAccountByEmail(t *testing.T) {
+	r := newSignInRig(t, signInRigOptions{link: "off"})
+	r.account(account{name: "boss", role: "superadmin"})
+	admin := r.browser("d0")
+	admin.login("boss", pathsPassword)
+	refused := func(what, id, mail string) {
+		t.Helper()
+		rec := r.browser("d2").discord("66", mail)
+		if isSignedIn(rec) || !strings.HasPrefix(rec.Header().Get("Location"), "/login?error=An+account+with+this+email+already+exists") || r.discordOf(id) != "" {
+			t.Errorf("%s: %d %s, linked %q", what, rec.Code, rec.Header().Get("Location"), r.discordOf(id))
+		}
+	}
+	for i, setBy := range []string{"NULL", "'self'", "'admin'", "'portal'", "'sso_verified'"} {
+		a := account{name: "plain" + string(rune('a'+i)), noPassword: true, set: "email_set_by = " + setBy}
+		refused("email_set_by "+setBy, r.account(a), a.mail())
+	}
+	for _, a := range []account{{name: "pw"}, {name: "tfa", noPassword: true, twoFactor: true}, {name: "sso", noPassword: true, sso: "s-1"}, {name: "portal", noPassword: true, portal: "contact:1"}} {
+		refused(a.name, r.account(a), a.mail())
+	}
+
+	id := r.account(account{name: "left", noPassword: true, sso: "s-2"})
+	admin.unlinkSSO(id)
+	for _, active := range []bool{false, true} {
+		if rec := admin.do(http.MethodPut, "/api/v1/auth/admin/users/"+id, map[string]any{"is_active": active}); rec.Code != http.StatusOK {
+			t.Fatalf("is_active %v: %d %s", active, rec.Code, rec.Body)
+		}
+	}
+	if left := r.value(`SELECT oidc_relink_allowed_until::text FROM users WHERE id = $1`, id); left != "" {
+		t.Fatalf("the relink window is still open: %s", left)
+	}
+	refused("unlinked, deactivated and reactivated", id, "left@example.test")
+
+	linked := r.account(account{name: "linked", noPassword: true, discord: "77"})
+	if rec := r.browser("d1").discord("77", "another@example.test"); !isSignedIn(rec) || r.live(linked) != "1" {
+		t.Errorf("a linked user: %d %s", rec.Code, rec.Header().Get("Location"))
+	}
+	if rec := r.browser("d1").discord("78", "brandnew@example.test"); !isSignedIn(rec) || r.value(`SELECT discord_id FROM users WHERE email = 'brandnew@example.test'`) != "78" {
+		t.Errorf("a new sign-up: %d %s", rec.Code, rec.Header().Get("Location"))
+	}
+}
+
+func TestTurningOffTwoFactorIsRateLimited(t *testing.T) {
+	t.Setenv("MAX_LOGIN_ATTEMPTS", "1000")
+	t.Setenv("PASSWORD_RATE_LIMIT_MAX", "3")
+	r := newSignInRig(t, signInRigOptions{link: "off"})
+	_, b := r.signedIn(account{name: "tfa", twoFactor: true})
+	for n := 1; n <= 4; n++ {
+		want := http.StatusUnauthorized
+		if n == 4 {
+			want = http.StatusTooManyRequests
+		}
+		if rec := b.do(http.MethodPost, "/api/v1/tfa/disable", map[string]any{"password": "wrong"}); rec.Code != want {
+			t.Errorf("request %d: %d %s, want %d", n, rec.Code, rec.Body, want)
+		}
+	}
 }

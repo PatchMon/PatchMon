@@ -247,16 +247,6 @@ UPDATE users SET
     discord_linked_at = $4, updated_at = NOW()
 WHERE id = $5 AND COALESCE(discord_id, '') = '';
 
--- name: AdoptUserDiscordByEmail :execrows
-UPDATE users SET
-    discord_id = sqlc.arg(discord_id), discord_username = sqlc.arg(discord_username), discord_avatar = sqlc.narg(discord_avatar),
-    discord_linked_at = sqlc.arg(discord_linked_at), updated_at = NOW()
-WHERE id = sqlc.arg(id) AND discord_id IS NULL AND portal_subject IS NULL
-  AND oidc_sub IS NULL AND oidc_provider IS NULL AND password_hash IS NULL AND NOT tfa_enabled
-  AND email_set_by IS DISTINCT FROM 'sso_verified'
-  AND (portal_relink_allowed_until IS NULL OR portal_relink_allowed_until <= (NOW() AT TIME ZONE 'UTC'))
-  AND (oidc_relink_allowed_until IS NULL OR oidc_relink_allowed_until <= (NOW() AT TIME ZONE 'UTC'));
-
 -- name: UpdateUserDiscordUnlink :exec
 UPDATE users SET
     discord_id = NULL, discord_username = NULL, discord_avatar = NULL,
@@ -293,7 +283,7 @@ UPDATE users SET
     oidc_relink_allowed_until = NULL, oidc_relink_email = NULL, updated_at = NOW()
 WHERE id = $4 AND oidc_sub IS NULL AND portal_subject IS NULL AND is_active
   AND oidc_relink_allowed_until > (NOW() AT TIME ZONE 'UTC')
-  AND COALESCE(email_set_by, 'sso_verified') = 'sso_verified'
+  AND email_set_by = 'sso_verified'
   AND LOWER(email) = LOWER(oidc_relink_email)
   AND LOWER(oidc_relink_email) = LOWER(sqlc.arg(claim_email)::text);
 

@@ -29,6 +29,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/util"
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"golang.org/x/crypto/bcrypt"
 )
@@ -525,6 +526,10 @@ func (h *AutoEnrollmentHandler) Enroll(w http.ResponseWriter, r *http.Request) {
 	}
 
 	full, err := h.tokens.DailyLimitReached(ctx, token.ID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		JSON(w, http.StatusUnauthorized, map[string]string{"error": "Invalid or inactive token"})
+		return
+	}
 	if err != nil {
 		if h.log != nil {
 			h.log.Error("auto-enrollment daily limit check failed", "error", err)
@@ -776,6 +781,10 @@ func (h *AutoEnrollmentHandler) createEnrolledHost(ctx context.Context, w http.R
 		groups, check = []string{*defaultGroupID}, h.guard.ApprovalsOnly(ctx, hostsOf(host.ID))
 	}
 	if err := h.hosts.CreateWithGroups(ctx, host, groups, check); err != nil {
+		if errors.Is(err, store.ErrEnrolmentTokenUnusable) {
+			JSON(w, http.StatusUnauthorized, map[string]string{"error": "Invalid or inactive token"})
+			return nil, "", false
+		}
 		if errors.Is(err, store.ErrEnrolmentDailyLimit) {
 			writeEnrolmentDailyLimit(w)
 			return nil, "", false

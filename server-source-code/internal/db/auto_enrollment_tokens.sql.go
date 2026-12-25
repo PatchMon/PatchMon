@@ -23,6 +23,17 @@ func (q *Queries) AutoEnrollmentDailyLimitReached(ctx context.Context, id string
 	return column_1, err
 }
 
+const autoEnrollmentTokenUsable = `-- name: AutoEnrollmentTokenUsable :one
+SELECT EXISTS (SELECT 1 FROM auto_enrollment_tokens WHERE id = $1 AND is_active AND (expires_at IS NULL OR expires_at > NOW()))
+`
+
+func (q *Queries) AutoEnrollmentTokenUsable(ctx context.Context, id string) (bool, error) {
+	row := q.db.QueryRow(ctx, autoEnrollmentTokenUsable, id)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const createAutoEnrollmentToken = `-- name: CreateAutoEnrollmentToken :exec
 INSERT INTO auto_enrollment_tokens (
     id, token_name, token_key, token_secret,
@@ -327,7 +338,8 @@ UPDATE auto_enrollment_tokens SET
     hosts_created_today = CASE WHEN last_reset_date::date < CURRENT_DATE THEN 1 ELSE hosts_created_today + 1 END,
     last_reset_date = CASE WHEN last_reset_date::date < CURRENT_DATE THEN CURRENT_DATE ELSE last_reset_date END,
     last_used_at = NOW()
-WHERE id = $1 AND (max_hosts_per_day <= 0 OR last_reset_date < CURRENT_DATE OR hosts_created_today < max_hosts_per_day)
+WHERE id = $1 AND is_active AND (expires_at IS NULL OR expires_at > NOW())
+  AND (max_hosts_per_day <= 0 OR last_reset_date < CURRENT_DATE OR hosts_created_today < max_hosts_per_day)
 `
 
 func (q *Queries) ReserveAutoEnrollmentHost(ctx context.Context, id string) (int64, error) {

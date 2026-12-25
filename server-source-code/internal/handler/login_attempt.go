@@ -2,7 +2,12 @@ package handler
 
 import (
 	"context"
+	"errors"
 	"net/http"
+	"strconv"
+	"strings"
+
+	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 )
 
 // loginAttempt is one password check against the sign-in lockout. After reserve, exactly one of fail, release and succeed must
@@ -12,14 +17,46 @@ type loginAttempt struct {
 	ctx        context.Context
 	identifier string
 	number     int
+	refuse     func(w http.ResponseWriter, retryAfter int)
 }
 
 func (h *AuthHandler) loginAttempt(r *http.Request, username string) *loginAttempt {
-	a := &loginAttempt{h: h, ctx: r.Context()}
+	a := &loginAttempt{h: h, ctx: r.Context(), refuse: writeLoginLockedResponse}
 	if h.loginLockout != nil {
 		a.identifier = h.loginLockout.Identifier(h.clientIP(r), username)
 	}
 	return a
+}
+
+// checkOwnPassword checks the password a signed-in user confirms an action with. When it could not check it, or this wrong one was the
+// last allowed, it answers itself. The count is per user and apart from the sign-in count, so a stolen session cannot stop its
+// owner from signing in.
+func (h *AuthHandler) checkOwnPassword(w http.ResponseWriter, r *http.Request, user *models.User, password string) (right, answered bool) {
+	a := &loginAttempt{h: h, ctx: r.Context(), refuse: writePasswordLockedResponse}
+	if h != nil && h.loginLockout != nil {
+		a.identifier = "own-password|" + user.ID
+	}
+	if allowed, retryAfter := a.reserve(); !allowed {
+		writePasswordLockedResponse(w, retryAfter)
+		return false, true
+	}
+	err := loginBcrypt.compare(r.Context(), strings.TrimSpace(*user.PasswordHash), password)
+	if errors.Is(err, errLoginBusy) {
+		a.release()
+		w.Header().Set("Retry-After", "5")
+		Error(w, http.StatusServiceUnavailable, "The server is busy checking passwords. Try again shortly.")
+		return false, true
+	}
+	if err != nil {
+		return false, a.fail(w)
+	}
+	a.succeed()
+	return true, false
+}
+
+func writePasswordLockedResponse(w http.ResponseWriter, retryAfter int) {
+	w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
+	JSON(w, http.StatusTooManyRequests, map[string]any{"error": "Too many wrong passwords. Try again later.", "code": "password_locked", "remaining_seconds": retryAfter})
 }
 
 func (a *loginAttempt) lockedOut() (locked bool, retryAfter int) {
@@ -49,7 +86,7 @@ func (a *loginAttempt) fail(w http.ResponseWriter) (locked bool) {
 	}
 	countAttempt(a.ctx, func(ctx context.Context) { locked = a.h.loginLockout.Fail(ctx, a.identifier, a.number) })
 	if locked {
-		writeLoginLockedResponse(w, a.h.lockoutRemaining(a.ctx, a.identifier))
+		a.refuse(w, a.h.lockoutRemaining(a.ctx, a.identifier))
 	}
 	return locked
 }
