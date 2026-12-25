@@ -4410,7 +4410,7 @@ GET /api/v1/api/hosts?hostgroup=Production&include=stats
 | `hosts[].hostname` | string | System hostname |
 | `hosts[].ip` | string | Primary IP address |
 | `hosts[].host_groups` | array | Groups this host belongs to |
-| `hosts[].os_type` | string | Operating system type (only with `include=stats`) |
+| `hosts[].os_type` | string | Operating system type (only with `include=stats`). Proxmox hosts with agent 2.2.0 or later report `Proxmox VE`, `Proxmox Backup Server` or `Proxmox Mail Gateway`, with the product's version in `os_version`; before that they report `Debian GNU/Linux` |
 | `hosts[].os_version` | string | Operating system version (only with `include=stats`) |
 | `hosts[].last_update` | string (ISO 8601) | Timestamp of last agent update (only with `include=stats`) |
 | `hosts[].status` | string | Enrolment lifecycle state, `pending` or `active` (only with `include=stats`). See "Which status field should I use?" below |
@@ -5626,7 +5626,7 @@ An assistant asks for some of these OAuth scopes. Each one also needs role permi
 
 | Tool | What it does | Scopes required |
 |---|---|---|
-| `list_hosts` | List hosts with reporting status. Optional `search` (host name or hostname), `os` and `group_id` filters | `hosts:read` |
+| `list_hosts` | List hosts with reporting status. Optional `search` (host name or hostname), `os` and `group_id` filters. `os` is an exact match, so `Debian GNU/Linux` does not include Proxmox hosts, which report `Proxmox VE`, `Proxmox Backup Server` or `Proxmox Mail Gateway` | `hosts:read` |
 | `get_host` | One host's details and reporting status | `hosts:read` |
 | `list_host_packages` | A host's installed packages | `hosts:read`, `packages:read` |
 | `list_host_updates` | A host's packages with pending updates, with security flags | `hosts:read`, `packages:read` |

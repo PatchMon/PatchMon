@@ -20,7 +20,7 @@ import (
 
 type pageInput struct {
 	Search  string `json:"search,omitempty" jsonschema:"Case-insensitive text in host name or hostname"`
-	OS      string `json:"os,omitempty" jsonschema:"Exact OS type filter"`
+	OS      string `json:"os,omitempty" jsonschema:"Exact OS type filter, such as Debian GNU/Linux. Proxmox hosts have their own types: Proxmox VE, Proxmox Backup Server and Proxmox Mail Gateway"`
 	GroupID string `json:"group_id,omitempty" jsonschema:"Host group UUID filter"`
 	Limit   int    `json:"limit,omitempty" jsonschema:"Maximum results (1 to 100; default 50)"`
 	Offset  int    `json:"offset,omitempty" jsonschema:"Number of results to skip"`

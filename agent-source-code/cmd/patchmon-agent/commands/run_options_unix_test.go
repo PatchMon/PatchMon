@@ -50,7 +50,9 @@ exit 0
 	want := strings.Join([]string{
 		"apt-get [--version]",
 		"apt-get [-o] [DPkg::Lock::Timeout=120] [update] [-qq]",
+		"apt-get [-s] [-o] [quiet=0] [--with-new-pkgs] [upgrade]",
 		"apt-get [-o] [DPkg::Lock::Timeout=120] [-o] [Dpkg::Options::=--force-confdef] [-o] [Dpkg::Options::=--force-confold] [--with-new-pkgs] [upgrade] [-y]",
+		"apt-get [-s] [-o] [quiet=0] [autoremove] [--purge]",
 		"apt-get [-o] [DPkg::Lock::Timeout=120] [autoremove] [-y] [--purge]",
 		"apt-get [-o] [DPkg::Lock::Timeout=120] [clean]",
 	}, "\n")

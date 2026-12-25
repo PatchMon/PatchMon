@@ -1,3 +1,4 @@
+import { isProxmox } from "./proxmox";
 import { roughSpan } from "./runPhases";
 
 const ts = (value) => {
@@ -421,6 +422,21 @@ export const approvalReview = (run, viewer, now = Date.now()) => {
 	} else {
 		lines.push(
 			"Not checked first. The list is what the host has pending now, so it can change before the patch starts.",
+		);
+	}
+	if (run.packages_removed?.length > 0) {
+		lines.push(
+			run.packages_removed_truncated
+				? `It will remove more than ${plural(run.packages_removed.length, "package")}. See the shell output.`
+				: `It will remove ${plural(run.packages_removed.length, "package")}: ${run.packages_removed.join(", ")}.`,
+		);
+	} else if (
+		!checked &&
+		run.patch_type === "patch_all" &&
+		isProxmox(run.hosts?.os_type)
+	) {
+		lines.push(
+			"This is a Proxmox host, so the full upgrade can also remove packages. Which ones is not known until the run starts.",
 		);
 	}
 	const delay = run.policy_snapshot?.patch_delay_type;

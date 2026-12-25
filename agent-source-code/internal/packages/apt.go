@@ -13,6 +13,7 @@ import (
 
 	"patchmon-agent/internal/logutil"
 	"patchmon-agent/internal/privileged"
+	"patchmon-agent/internal/proxmox"
 	"patchmon-agent/pkg/models"
 
 	"github.com/sirupsen/logrus"
@@ -104,7 +105,12 @@ func (m *APTManager) GetPackages() ([]models.Package, error) {
 	go func() {
 		defer wg.Done()
 		m.logger.Debug("Getting upgradable packages...")
-		upgradeCmd, cancel := boundedCommand(collectorTimeout, packageManager, "-s", "-o", "Debug::NoLocking=1", "upgrade")
+		verb, err := aptInventoryVerb()
+		if err != nil {
+			upgradableErr = err
+			return
+		}
+		upgradeCmd, cancel := boundedCommand(collectorTimeout, packageManager, "-s", "-o", "Debug::NoLocking=1", verb)
 		defer cancel()
 		upgradeCmd.Env = append(os.Environ(), "LANG=C")
 		out, err := upgradeCmd.Output()
@@ -134,6 +140,18 @@ func (m *APTManager) GetPackages() ([]models.Package, error) {
 	m.enrichWithRepoAttribution(packages)
 
 	return packages, nil
+}
+
+// aptInventoryVerb is the simulation that matches what Patch all runs on this host.
+func aptInventoryVerb() (string, error) {
+	_, ok, err := proxmox.Detect()
+	if err != nil {
+		return "", err
+	}
+	if ok && !IsUCS() {
+		return "dist-upgrade", nil
+	}
+	return "upgrade", nil
 }
 
 // enrichWithRepoAttribution populates SourceRepository for each package by running

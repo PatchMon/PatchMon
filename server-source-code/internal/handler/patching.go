@@ -2631,6 +2631,10 @@ func patchRunToResponse(r *db.GetPatchRunByIDRow) map[string]interface{} {
 		_ = json.Unmarshal(r.PackagesAffected, &pkgs)
 		m["packages_affected"] = pkgs
 	}
+	if removed, truncated := store.PackagesRemoved(r.ShellOutput); len(removed) > 0 {
+		m["packages_removed"] = removed
+		m["packages_removed_truncated"] = truncated
+	}
 	m["hosts"] = map[string]interface{}{
 		"id":            r.HostID,
 		"friendly_name": r.HostFriendlyName,

@@ -2,6 +2,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle, Info, Power, RefreshCw, X } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 import { useToast } from "../../contexts/ToastContext";
+import { proxmoxRebootWarning } from "../../utils/proxmox";
 import {
 	clampSeconds,
 	MAX_REBOOT_REASON_LENGTH,
@@ -275,6 +276,9 @@ const RebootHostsModal = ({
 			: effectiveWhen === "delay"
 				? "Reboot after delay"
 				: "Reboot now";
+	const guestWarning = proxmoxRebootWarning(
+		(isBulk ? bulkTargets.map((a) => a.host) : [single]).map((h) => h.os_type),
+	);
 	const now = new Date();
 	const minLocal = toLocalInputValue(
 		new Date(Math.ceil((now.getTime() + 60 * 1000) / 60000) * 60000),
@@ -348,6 +352,7 @@ const RebootHostsModal = ({
 					<AlertTriangle className="h-4 w-4 text-warning-600 dark:text-warning-400 flex-shrink-0 mt-0.5" />
 					<p className="text-sm text-warning-800 dark:text-warning-200">
 						Running services and user sessions will be interrupted.
+						{guestWarning && <> {guestWarning}</>}
 					</p>
 				</div>
 				{onlySchedule && (
@@ -422,6 +427,7 @@ const RebootHostsModal = ({
 				<AlertTriangle className="h-4 w-4 text-warning-600 dark:text-warning-400 flex-shrink-0 mt-0.5" />
 				<p className="text-sm text-warning-800 dark:text-warning-200">
 					Running services and user sessions will be interrupted.
+					{guestWarning && <> {guestWarning}</>}
 				</p>
 			</div>
 			{bulkBlocked.length > 0 && (
