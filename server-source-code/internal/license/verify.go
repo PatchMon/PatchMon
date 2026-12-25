@@ -72,12 +72,16 @@ type verifyInput struct {
 	clockHighWater time.Time
 }
 
+func (in verifyInput) clockRolledBack() bool {
+	return (!in.clockHighWater.IsZero() && in.now.Before(in.clockHighWater.Add(-clockRollbackTolerance))) ||
+		(!in.highWater.IsZero() && in.now.Before(in.highWater.Add(-clockRollbackTolerance)))
+}
+
 func evaluate(in verifyInput) Verified {
 	if in.token == "" {
 		return Verified{State: StateUnlicensed, Recompute: in.now.Add(time.Hour)}
 	}
-	rollback := (!in.clockHighWater.IsZero() && in.now.Before(in.clockHighWater.Add(-clockRollbackTolerance))) ||
-		(!in.highWater.IsZero() && in.now.Before(in.highWater.Add(-clockRollbackTolerance)))
+	rollback := in.clockRolledBack()
 	opts := licfmt.Options{InstallID: in.installID, Now: in.now, HighWater: in.highWater, KnownModules: knownModules(), KnownLimits: knownLimitKeys()}
 	res, err := licfmt.Verify(in.token, in.keyring, opts)
 	if err == nil {

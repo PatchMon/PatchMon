@@ -12,6 +12,10 @@ import (
 const (
 	refusedSuspended = "suspended"
 	refusedRevoked   = "revoked"
+
+	renewalUnknownActivation = "activation_unknown"
+	renewalUpgradeRequired   = "upgrade_required"
+	blockedElsewhere         = "bound_elsewhere"
 )
 
 // RefusedRenewal tells licence managers that the licence server refused to renew the licence; it changes no entitlement.
