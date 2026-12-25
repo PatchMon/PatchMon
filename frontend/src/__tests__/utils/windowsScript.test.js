@@ -29,6 +29,7 @@ describe("Windows commands", () => {
 			const order = [
 				"PatchMon-setup-$([guid]::NewGuid())",
 				"New-Item -ItemType Directory -Path $d -ErrorAction Stop",
+				'$global:LASTEXITCODE = 1; & "$env:SystemRoot\\System32\\icacls.exe" $d',
 				"/inheritance:r",
 				"if ($LASTEXITCODE -ne 0) { throw",
 				"https://pm.example.com/api/v1/hosts/",

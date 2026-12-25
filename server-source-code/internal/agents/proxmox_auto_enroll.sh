@@ -138,24 +138,28 @@ declare -A dpkg_error_containers
 declare -A failed_containers
 info "Statistics initialized"
 
+# Headers go to curl as a config file on stdin, so keys never show in ps. Not -H @-: curl before 7.55 (RHEL 7) sends that text as is.
+curl_headers() {
+    while [ $# -gt 1 ]; do
+        printf 'header = "%s: %s"\n' "$1" "$(printf '%s' "$2" | sed 's/[\\"]/\\&/g')"
+        shift 2
+    done
+}
+
 # Usage: run_agent_install VMID API_ID API_KEY URL. Runs in the container's sh, which is busybox ash on Alpine.
 # The script is saved before it runs because piping it would take the installer's stdin.
 run_agent_install() {
-    timeout 180 pct exec "$1" -- sh -c "
-        export CURL_FLAGS='$CURL_FLAGS'
-        export PATCHMON_RUN_AS_ROOT='$run_as_root'
+    curl_headers X-API-ID "$2" X-API-KEY "$3" | timeout 180 pct exec "$1" -- sh -c '
+        export CURL_FLAGS="$1"
+        export PATCHMON_RUN_AS_ROOT="$2"
         cd /
-        dir=\$(mktemp -d /tmp/patchmon.XXXXXX) || exit 1
-        trap 'rm -rf \"\$dir\"' EXIT
-        trap 'exit 1' HUP INT TERM
+        dir=$(mktemp -d /tmp/patchmon.XXXXXX) || exit 1
+        trap '\''rm -rf "$dir"'\'' EXIT
+        trap "exit 1" HUP INT TERM
         rc=0
-        curl \$CURL_FLAGS \
-            -H \"X-API-ID: $2\" \
-            -H \"X-API-KEY: $3\" \
-            -o \"\$dir/install.sh\" \
-            '$4' && sh \"\$dir/install.sh\" || rc=\$?
-        exit \$rc
-    " 2>&1 </dev/null
+        curl $CURL_FLAGS -K - -o "$dir/install.sh" "$3" && sh "$dir/install.sh" </dev/null || rc=$?
+        exit $rc
+    ' _ "$CURL_FLAGS" "$run_as_root" "$4" 2>&1
 }
 
 # Must stay stable across reruns: the server dedupes enrolments on machine_id and name
@@ -514,9 +518,7 @@ while read -r vmid status; do
     reused_credentials=false
     if [[ -n "$existing_api_id" && -n "$existing_api_key" ]]; then
         info "  Found existing credentials ($existing_api_id), checking them with PatchMon..."
-        cred_code=$(curl $CURL_FLAGS -o /dev/null -w "%{http_code}" \
-            -H "X-API-ID: $existing_api_id" \
-            -H "X-API-KEY: $existing_api_key" \
+        cred_code=$(curl_headers X-API-ID "$existing_api_id" X-API-KEY "$existing_api_key" | curl $CURL_FLAGS -K - -o /dev/null -w "%{http_code}" \
             "$install_url" 2>/dev/null) || cred_code="000"
         case "$cred_code" in
             200)
@@ -556,9 +558,7 @@ while read -r vmid status; do
             --arg os_info "$os_info" \
             '{friendly_name: $friendly_name, machine_id: $machine_id, metadata: {vmid: $vmid, proxmox_node: $proxmox_node, ip_address: $ip_address, os_info: $os_info}} + (if $host_id != "" then {host_id: $host_id} else {} end)')
 
-        response=$(curl $CURL_FLAGS -X POST \
-            -H "X-Auto-Enrollment-Key: $AUTO_ENROLLMENT_KEY" \
-            -H "X-Auto-Enrollment-Secret: $AUTO_ENROLLMENT_SECRET" \
+        response=$(curl_headers X-Auto-Enrollment-Key "$AUTO_ENROLLMENT_KEY" X-Auto-Enrollment-Secret "$AUTO_ENROLLMENT_SECRET" | curl $CURL_FLAGS -X POST -K - \
             -H "Content-Type: application/json" \
             -d "$enroll_payload" \
             "$PATCHMON_URL/api/v1/auto-enrollment/enroll" \

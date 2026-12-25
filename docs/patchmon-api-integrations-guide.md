@@ -2869,7 +2869,7 @@ Assign the app to a small pilot group first, then widen it.
 
 - **Intune:** the app's **Device install status** shows each device. Installs normally finish a few minutes after the device next checks in.
 - **PatchMon:** new hosts appear under **Hosts**, named after the computer and placed in the token's default host group. They turn active when the installer's connectivity test reaches the server.
-- **On a device:** `install.ps1` logs every run to `C:\ProgramData\Microsoft\IntuneManagementExtension\Logs\PatchMonInstall.log`, which Intune's **Collect diagnostics** device action also gathers. The agent's own log is `C:\ProgramData\PatchMon\patchmon-agent.log`.
+- **On a device:** `install.ps1` logs every run to `C:\Windows\Logs\PatchMon\PatchMonInstall.log`, which only SYSTEM and Administrators can open. The agent's own log is `C:\ProgramData\PatchMon\patchmon-agent.log`.
 
 To test the install script on one machine without Intune, run it as SYSTEM with [PsExec](https://learn.microsoft.com/en-us/sysinternals/downloads/psexec) from an elevated prompt, then check the exit code:
 

@@ -17,18 +17,21 @@ $hostIdFile = Join-Path $dataDir "intune-host-id"
 $stateKey   = "HKLM:\SOFTWARE\PatchMon"
 $setupDir   = $null
 $adminSids  = "S-1-5-18", "S-1-5-32-544", "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464"
-$logDir     = Join-Path $env:ProgramData "Microsoft\IntuneManagementExtension\Logs"
+$logDir     = Join-Path $env:SystemRoot "Logs\PatchMon"
+$logging    = $false
 $retry      = 1618
 $failed     = 1
 
-if (Test-Path $logDir) { Start-Transcript -Path (Join-Path $logDir "PatchMonInstall.log") -Append | Out-Null }
+function New-PrivateDirectory($path) {
+    $acl = New-Object System.Security.AccessControl.DirectorySecurity
+    $acl.SetSecurityDescriptorSddlForm("O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)")
+    [System.IO.Directory]::CreateDirectory($path, $acl) | Out-Null
+}
 
 # Not $env:TEMP: as SYSTEM that is C:\Windows\Temp, where any local user can create files.
 function New-SetupDirectory {
-    $acl = New-Object System.Security.AccessControl.DirectorySecurity
-    $acl.SetSecurityDescriptorSddlForm("O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)")
     $path = Join-Path ([Environment]::GetFolderPath("ProgramFiles")) ("PatchMon-setup-" + [guid]::NewGuid().ToString("N"))
-    [System.IO.Directory]::CreateDirectory($path, $acl) | Out-Null
+    New-PrivateDirectory $path
     return $path
 }
 
@@ -44,13 +47,35 @@ function ConvertTo-Security($acl) {
 function Get-FolderSecurity($path) { return (ConvertTo-Security (Get-Acl -LiteralPath $path)) }
 function Get-StreamSecurity($stream) { return (ConvertTo-Security $stream.GetAccessControl()) }
 
+function Test-AdminFolder($path, [switch]$NoOtherWriters) {
+    $attributes = [System.IO.File]::GetAttributes($path)
+    if (-not ($attributes -band [System.IO.FileAttributes]::Directory) -or ($attributes -band [System.IO.FileAttributes]::ReparsePoint)) { return $false }
+    $security = Get-FolderSecurity $path
+    if ($NoOtherWriters -and @($security.Writers | Where-Object { $adminSids -notcontains $_ }).Count) { return $false }
+    return $adminSids -contains $security.Owner
+}
+
+function Start-Log {
+    try {
+        New-PrivateDirectory $logDir
+        if (-not (Test-AdminFolder $logDir -NoOtherWriters)) { throw "an account other than SYSTEM or Administrators can change the folder" }
+        Start-Transcript -Path (Join-Path $logDir "PatchMonInstall.log") -Append | Out-Null
+        $script:logging = $true
+    } catch {
+        Write-Host "Not writing a log to ${logDir}: $($_.Exception.Message)"
+    }
+}
+
 function Test-DataDirTrusted {
-    if (-not (Test-Path -LiteralPath $dataDir)) { return $false }
-    $attributes = [System.IO.File]::GetAttributes($dataDir)
-    $trusted = ($attributes -band [System.IO.FileAttributes]::Directory) -and -not ($attributes -band [System.IO.FileAttributes]::ReparsePoint) -and
-        $adminSids -contains (Get-FolderSecurity $dataDir).Owner
-    if (-not $trusted) { Write-Host "Ignoring ${dataDir}: SYSTEM or Administrators do not own it. Installing as on a new device." }
-    return [bool]$trusted
+    try {
+        if (-not (Test-Path -LiteralPath $dataDir)) { return $false }
+        if (Test-AdminFolder $dataDir) { return $true }
+        $reason = "SYSTEM or Administrators do not own it"
+    } catch {
+        $reason = $_.Exception.Message
+    }
+    Write-Host "Ignoring ${dataDir}: $reason. Installing as on a new device."
+    return $false
 }
 
 # The owner is checked on the open handle, so the file that is read is the file that was checked.
@@ -88,7 +113,7 @@ function Save-HostId($id) {
 
 function Exit-Install($code) {
     if ($setupDir) { Remove-Item -LiteralPath $setupDir -Recurse -Force -ErrorAction SilentlyContinue }
-    if (Test-Path $logDir) { Stop-Transcript | Out-Null }
+    if ($logging) { Stop-Transcript | Out-Null }
     exit $code
 }
 
@@ -121,6 +146,12 @@ function Get-Installer($apiId, $apiKey) {
     }
 }
 
+trap {
+    Write-Host "Install stopped: $($_.Exception.Message)"
+    Exit-Install $retry
+}
+
+Start-Log
 if (Wait-Running) { Exit-Install 0 }
 
 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12

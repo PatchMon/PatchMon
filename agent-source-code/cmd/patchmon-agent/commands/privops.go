@@ -101,6 +101,7 @@ func dnfUpgradeArgs(dryRun, security bool, skip string, packageNames []string) [
 	if skip != "" {
 		args = append(args, skip)
 	}
+	// No "--" before the names: dnf5 refuses it.
 	return append(args, packageNames...)
 }
 

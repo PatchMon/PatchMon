@@ -70,13 +70,14 @@ function Get-ItemProperty { if ($env:PM_SAVED) { return [pscustomobject]@{ Intun
 '@
 $stubs = @{
     "New-SetupDirectory" = 'function New-SetupDirectory { $p = Join-Path $env:PM_ROOT ("setup-" + [guid]::NewGuid()); New-Item -ItemType Directory -Path $p | Out-Null; return $p }'
-    "Get-FolderSecurity" = 'function Get-FolderSecurity($path) { return @{ Owner = $env:PM_DIR_OWNER; Writers = @() } }'
+    "New-PrivateDirectory" = 'function New-PrivateDirectory($path) { New-Item -ItemType Directory -Force -Path $path | Out-Null }'
+    "Get-FolderSecurity" = 'function Get-FolderSecurity($path) { if ($path -eq $logDir) { return @{ Owner = "S-1-5-18"; Writers = @($env:PM_LOG_WRITERS -split ",") } }; if ($env:PM_DIR_OWNER -eq "denied") { throw "Attempted to perform an unauthorized operation." }; return @{ Owner = $env:PM_DIR_OWNER; Writers = @() } }'
     "Get-StreamSecurity" = 'function Get-StreamSecurity($stream) { return @{ Owner = $env:PM_FILE_OWNER; Writers = @($env:PM_WRITERS -split ",") } }'
     "Save-HostId" = 'function Save-HostId($id) { Add-Content -Path "$env:PM_ROOT/calls" -Value "saved $id" }'
 }
 $admins = "S-1-5-32-544"
 $user = "S-1-5-21-1-2-3-1001"
-$env:PM_DIR_OWNER = $admins; $env:PM_FILE_OWNER = "S-1-5-18"; $env:PM_WRITERS = "S-1-5-18,$admins"
+$env:PM_DIR_OWNER = $admins; $env:PM_FILE_OWNER = "S-1-5-18"; $env:PM_WRITERS = "S-1-5-18,$admins"; $env:PM_LOG_WRITERS = "S-1-5-18,$admins"
 
 function Invoke-Intune([string]$Path, [string]$Failure, [scriptblock]$Prepare) {
     $fns = Get-Functions $Path
@@ -89,7 +90,7 @@ function Invoke-Intune([string]$Path, [string]$Failure, [scriptblock]$Prepare) {
     $text = $text -replace '(?m)^\s*\$hklm = .*$', '' -replace '(?m)^\s*\$machineId = .*$', '$machineId = "m"'
     $text = $text.Replace('"$PSHOME\powershell.exe"', '$env:PM_PWSH')
     Set-Content -Path "$case/script.ps1" -Value ($prelude + $text)
-    $env:PM_ROOT = $case; $env:PM_PWSH = $Pwsh; $env:PM_FAIL = $Failure; $env:ProgramData = "$case/data"; $env:TEMP = "$case/temp"
+    $env:PM_ROOT = $case; $env:PM_PWSH = $Pwsh; $env:PM_FAIL = $Failure; $env:ProgramData = "$case/data"; $env:SystemRoot = "$case/windows"; $env:TEMP = "$case/temp"
     $out = & $Pwsh -NoProfile -NonInteractive -File "$case/script.ps1" 2>&1 | Out-String
     return @{ Code = $LASTEXITCODE; Out = $out; Log = @(Get-Content -Path "$case/log" -ErrorAction SilentlyContinue); Calls = @(Get-Content -Path "$case/calls" -ErrorAction SilentlyContinue) -join "; "; Left = @(Get-ChildItem -Path $case -Filter "setup-*").Count; Case = $case }
 }
@@ -110,6 +111,7 @@ $fresh = "enrol host_id=; saved h-new; download as new"
 foreach ($c in @(
     @{ What = "a folder and credentials SYSTEM or Administrators own keep the host"; Want = $kept },
     @{ What = "a folder a user owns counts as a new device"; Dir = $user; Want = $fresh },
+    @{ What = "a folder that denies access counts as a new device"; Dir = "denied"; Want = $fresh },
     @{ What = "a linked folder counts as a new device"; Want = $fresh; Prepare = { param($d) Move-Item $d "$d-real"; New-Item -ItemType SymbolicLink -Path $d -Target "$d-real" | Out-Null } },
     @{ What = "files a user owns are not read"; File = $user; Want = $fresh; Prepare = { param($d) Set-Content "$d/intune-host-id" "planted"; Set-Content "$d/config.yml" "host_id: 'planted'" } },
     @{ What = "files a user can change are not read"; Writers = "$admins,S-1-5-32-545"; Want = $fresh; Prepare = { param($d) Set-Content "$d/intune-host-id" "planted" } },
@@ -121,8 +123,16 @@ foreach ($c in @(
     $env:PM_WRITERS = if ($c.Writers) { $c.Writers } else { "S-1-5-18,$admins" }
     $env:PM_SAVED = $c.Saved
     $r = Invoke-Intune $IntuneInstall "" $c.Prepare
-    Check ($r.Code -eq 0 -and $r.Calls -eq $c.Want) "$($c.What) (exit $($r.Code), calls: $($r.Calls)) $(if ($r.Code) { $r.Out })"
+    Check ($r.Code -eq 0 -and $r.Left -eq 0 -and (Test-Path "$($r.Case)/windows/Logs/PatchMon/PatchMonInstall.log") -and $r.Calls -eq $c.Want) "$($c.What) (exit $($r.Code), calls: $($r.Calls)) $(if ($r.Code) { $r.Out })"
 }
+
+$env:PM_SAVED = ""; $env:PM_LOG_WRITERS = "S-1-5-18,S-1-5-32-545"
+$r = Invoke-Intune $IntuneInstall "" $null
+Check ($r.Code -eq 0 -and $r.Out -like "*Not writing a log to*" -and -not (Test-Path "$($r.Case)/windows/Logs/PatchMon/PatchMonInstall.log")) "no log is written to a folder others can change, and the install goes on"
+$env:PM_LOG_WRITERS = "S-1-5-18"
+$stubs["Save-HostId"] = 'function Save-HostId($id) { throw "registry is read-only" }'
+$r = Invoke-Intune $IntuneInstall "" { param($d) Remove-Item "$d/credentials.yml" }
+Check ($r.Code -eq (1618 -band 255) -and $r.Left -eq 0 -and $r.Out -like "*Install stopped: registry is read-only*") "an unexpected error removes the setup folder and asks Intune to retry (exit $($r.Code), left $($r.Left))"
 
 $fns = Get-Functions $IntuneInstall
 if ($fns.ContainsKey("ConvertTo-Security")) {

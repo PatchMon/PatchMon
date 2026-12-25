@@ -1,7 +1,7 @@
 // Not $env:TEMP: pasted into a SYSTEM shell or an RMM tool that is C:\Windows\Temp, where any
 // local user can create files. The install script also carries a one-time enrolment token.
 const inPrivateFolder = (steps) =>
-	`$d = "$env:ProgramFiles\\PatchMon-setup-$([guid]::NewGuid())"; New-Item -ItemType Directory -Path $d -ErrorAction Stop | Out-Null; icacls.exe $d /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" | Out-Null; try { if ($LASTEXITCODE -ne 0) { throw "Could not restrict access to $d" }; ${steps} } finally { Remove-Item -LiteralPath $d -Recurse -Force }`;
+	`$d = "$env:ProgramFiles\\PatchMon-setup-$([guid]::NewGuid())"; New-Item -ItemType Directory -Path $d -ErrorAction Stop | Out-Null; $global:LASTEXITCODE = 1; & "$env:SystemRoot\\System32\\icacls.exe" $d /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" | Out-Null; try { if ($LASTEXITCODE -ne 0) { throw "Could not restrict access to $d" }; ${steps} } finally { Remove-Item -LiteralPath $d -Recurse -Force }`;
 
 const IGNORE_SSL =
 	"[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; [Net.ServicePointManager]::ServerCertificateValidationCallback = { $true }; ";

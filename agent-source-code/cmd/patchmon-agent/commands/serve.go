@@ -2607,13 +2607,13 @@ func ucsUpgradeRefusal(release string) string {
 // aptOnlyUpgradeArgs builds the apt-get arguments for upgrading named packages.
 func aptOnlyUpgradeArgs(dryRun, disableRetries bool, packageNames []string) []string {
 	if dryRun {
-		return append([]string{"-s", "--only-upgrade", "install"}, packageNames...)
+		return append([]string{"-s", "--only-upgrade", "install", "--"}, packageNames...)
 	}
 	args := slices.Clone(dpkgConfOptions)
 	if disableRetries {
 		args = append(args, aptRetriesOff...)
 	}
-	args = append(args, "--only-upgrade", "install", "-y")
+	args = append(args, "--only-upgrade", "install", "-y", "--")
 	return append(args, packageNames...)
 }
 

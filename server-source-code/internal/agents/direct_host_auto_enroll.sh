@@ -473,6 +473,18 @@ else
 fi
 echo ""
 
+install_script=""
+force_enrolled=true
+on_exit() {
+    rm -f "$install_script"
+    if [ "$force_enrolled" != "true" ]; then
+        restore_identity /etc/patchmon "$set_aside_dir"
+        warn "No new host was created, so the previous configuration was put back"
+    fi
+}
+trap on_exit EXIT
+trap 'exit 130' INT TERM HUP
+
 if [ "$FORCE_NEW_HOST" = "true" ]; then
     warn "FORCE_NEW_HOST=true: setting aside this machine's PatchMon credentials and host_id, a new host will be created"
     if ! set_aside_dir=$(set_aside_identity /etc/patchmon); then
@@ -481,8 +493,6 @@ if [ "$FORCE_NEW_HOST" = "true" ]; then
     if [ -n "$set_aside_dir" ]; then
         info "Previous configuration moved to $set_aside_dir"
         force_enrolled=false
-        trap 'if [ "$force_enrolled" != "true" ]; then restore_identity /etc/patchmon "$set_aside_dir"; warn "No new host was created, so the previous configuration was put back"; fi' EXIT
-        trap 'exit 130' INT TERM HUP
     fi
 fi
 
@@ -550,12 +560,18 @@ run_install() {
     fi
 }
 
+# Headers go to curl as a config file on stdin, so keys never show in ps. Not -H @-: curl before 7.55 (RHEL 7) sends that text as is.
+curl_headers() {
+    while [ $# -gt 1 ]; do
+        printf 'header = "%s: %s"\n' "$1" "$(printf '%s' "$2" | sed 's/[\\"]/\\&/g')"
+        shift 2
+    done
+}
+
 fetch_install_script() {
     install_script=$(mktemp)
     fetch_exit=0
-    fetch_code=$(curl $CURL_FLAGS -o "$install_script" -w "%{http_code}" \
-        -H "X-API-ID: $1" \
-        -H "X-API-KEY: $2" \
+    fetch_code=$(curl_headers X-API-ID "$1" X-API-KEY "$2" | curl $CURL_FLAGS -K - -o "$install_script" -w "%{http_code}" \
         "$install_url") || fetch_exit=$?
     if [ "$fetch_exit" -ne 0 ]; then
         fetch_code="000"
@@ -618,9 +634,7 @@ json_payload=$(printf '{"friendly_name":"%s","machine_id":"%s"%s,"metadata":{"ho
     "$architecture")
 
 curl_exit=0
-response=$(curl $CURL_FLAGS --show-error -X POST \
-    -H "X-Auto-Enrollment-Key: $AUTO_ENROLLMENT_KEY" \
-    -H "X-Auto-Enrollment-Secret: $AUTO_ENROLLMENT_SECRET" \
+response=$(curl_headers X-Auto-Enrollment-Key "$AUTO_ENROLLMENT_KEY" X-Auto-Enrollment-Secret "$AUTO_ENROLLMENT_SECRET" | curl $CURL_FLAGS --show-error -X POST -K - \
     -H "Content-Type: application/json" \
     -d "$json_payload" \
     "$PATCHMON_URL/api/v1/auto-enrollment/enroll" \

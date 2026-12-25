@@ -58,17 +58,17 @@ func TestAptArgs(t *testing.T) {
 		{
 			name: "package upgrade disables retries and forces conffile defaults",
 			got:  aptOnlyUpgradeArgs(false, true, []string{"curl", "git"}),
-			want: []string{"-o", "Dpkg::Options::=--force-confdef", "-o", "Dpkg::Options::=--force-confold", "-o", "Acquire::Retries=0", "--only-upgrade", "install", "-y", "curl", "git"},
+			want: []string{"-o", "Dpkg::Options::=--force-confdef", "-o", "Dpkg::Options::=--force-confold", "-o", "Acquire::Retries=0", "--only-upgrade", "install", "-y", "--", "curl", "git"},
 		},
 		{
 			name: "package upgrade keeps retries when disabled is off",
 			got:  aptOnlyUpgradeArgs(false, false, []string{"curl", "git"}),
-			want: []string{"-o", "Dpkg::Options::=--force-confdef", "-o", "Dpkg::Options::=--force-confold", "--only-upgrade", "install", "-y", "curl", "git"},
+			want: []string{"-o", "Dpkg::Options::=--force-confdef", "-o", "Dpkg::Options::=--force-confold", "--only-upgrade", "install", "-y", "--", "curl", "git"},
 		},
 		{
 			name: "simulated package upgrade stays unchanged",
 			got:  aptOnlyUpgradeArgs(true, true, []string{"curl"}),
-			want: []string{"-s", "--only-upgrade", "install", "curl"},
+			want: []string{"-s", "--only-upgrade", "install", "--", "curl"},
 		},
 	}
 
