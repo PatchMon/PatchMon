@@ -5526,6 +5526,8 @@ In Direct mode, the PatchMon server dials the host directly:
 
 Proxy mode routes the SSH session through the host's existing agent WebSocket, avoiding the need to expose an SSH port inbound to PatchMon.
 
+> **Note:** Proxy mode sends your password, or your private key and passphrase, to the PatchMon agent on the host to sign in. Use it only with hosts you trust, and prefer a key that you do not use anywhere else. The connection form shows the same notice when you choose **Proxy via Agent**. In Direct mode the PatchMon server signs in itself and does not send them to the agent.
+
 Flow:
 
 1. Browser → ticket + WebSocket as in Direct mode.
