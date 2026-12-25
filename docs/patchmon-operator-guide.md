@@ -2726,7 +2726,7 @@ When both are empty, the server serves binaries from the `static/` path embedded
 
 ### 16. Telemetry
 
-PatchMon can send anonymous usage heartbeats (server version, number of hosts and an anonymous instance ID) to the upstream metrics endpoint once a day. This is on by default; switch it off in **Settings → Metrics**. See Metrics and telemetry for what is sent.
+PatchMon can send usage heartbeats (server version, number of hosts and a random instance ID) to the upstream metrics endpoint once a day. This is on by default; switch it off in **Settings → Metrics**. See Metrics and telemetry for what is sent.
 
 | Variable | Default | Required | Description |
 |----------|---------|----------|-------------|

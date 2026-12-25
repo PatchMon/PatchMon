@@ -32,8 +32,9 @@ func IsUserIdentityConflict(err error) bool {
 
 // UsersStore provides user access.
 type UsersStore struct {
-	db           database.DBProvider
-	signInPolicy SignInPolicyFunc
+	db            database.DBProvider
+	signInPolicy  SignInPolicyFunc
+	firstUserRule FirstUserRule
 }
 
 // NewUsersStore creates a new users store.
