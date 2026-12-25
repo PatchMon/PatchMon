@@ -33,6 +33,9 @@ type fakeIdP struct {
 	nonce string
 	sub   string
 	email string
+
+	groups     []string
+	unverified bool
 }
 
 func newFakeIdP(t *testing.T) *fakeIdP {
@@ -61,7 +64,7 @@ func newFakeIdP(t *testing.T) *fakeIdP {
 		f.mu.Lock()
 		nonce := f.nonce
 		f.mu.Unlock()
-		tok := jwt.NewWithClaims(jwt.SigningMethodRS256, jwt.MapClaims{"iss": f.srv.URL, "sub": f.sub, "aud": "patchmon", "exp": time.Now().Add(time.Hour).Unix(), "iat": time.Now().Unix(), "nonce": nonce, "email": f.email, "email_verified": true})
+		tok := jwt.NewWithClaims(jwt.SigningMethodRS256, jwt.MapClaims{"iss": f.srv.URL, "sub": f.sub, "aud": "patchmon", "exp": time.Now().Add(time.Hour).Unix(), "iat": time.Now().Unix(), "nonce": nonce, "email": f.email, "email_verified": !f.unverified, "groups": f.groups})
 		tok.Header["kid"] = "k1"
 		signed, err := tok.SignedString(key)
 		if err != nil {
@@ -71,7 +74,7 @@ func newFakeIdP(t *testing.T) *fakeIdP {
 		writeJSON(w, map[string]any{"access_token": "at", "token_type": "Bearer", "expires_in": 3600, "id_token": signed})
 	})
 	mux.HandleFunc("/userinfo", func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, map[string]any{"sub": f.sub, "email": f.email, "email_verified": true})
+		writeJSON(w, map[string]any{"sub": f.sub, "email": f.email, "email_verified": !f.unverified, "groups": f.groups})
 	})
 	return f
 }

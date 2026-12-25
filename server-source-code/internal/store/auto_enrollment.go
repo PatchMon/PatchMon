@@ -42,9 +42,10 @@ func (s *AutoEnrollmentStore) UpdateLastUsedAt(ctx context.Context, id string) e
 	return d.Queries.UpdateAutoEnrollmentTokenLastUsedAt(ctx, id)
 }
 
-func (s *AutoEnrollmentStore) IncrementHostsCreated(ctx context.Context, id string) error {
+// DailyLimitReached is a cheap early answer; HostsStore.CreateWithGroups is what enforces the limit.
+func (s *AutoEnrollmentStore) DailyLimitReached(ctx context.Context, id string) (bool, error) {
 	d := s.db.DB(ctx)
-	return d.Queries.IncrementAutoEnrollmentHostsCreated(ctx, id)
+	return d.Queries.AutoEnrollmentDailyLimitReached(ctx, id)
 }
 
 func (s *AutoEnrollmentStore) Create(ctx context.Context, arg db.CreateAutoEnrollmentTokenParams) error {

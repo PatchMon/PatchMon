@@ -101,31 +101,24 @@ func (h *DiscordHandler) linkPasswordFits(w http.ResponseWriter, r *http.Request
 		linkRefused(w, http.StatusBadRequest, "password_required", "Enter your current password")
 		return false
 	}
-	who := ""
-	if a.loginLockout != nil {
-		who = a.loginLockout.Identifier(a.clientIP(r), user.Username)
-		if locked, secs := a.loginLockout.IsLocked(ctx, who); locked {
-			writeLoginLockedResponse(w, secs)
-			return false
-		}
+	attempt := a.loginAttempt(r, user.Username)
+	if allowed, retryAfter := attempt.reserve(); !allowed {
+		writeLoginLockedResponse(w, retryAfter)
+		return false
 	}
 	err := loginBcrypt.compare(ctx, strings.TrimSpace(*user.PasswordHash), password)
 	if errors.Is(err, errLoginBusy) {
+		attempt.release()
 		a.writeLoginBusy(w, r, user.Username)
 		return false
 	}
 	if err == nil {
-		if who != "" {
-			a.loginLockout.ClearFailedAttempts(ctx, who)
-		}
+		attempt.succeed()
 		return true
 	}
 	a.logLoginFailure(r, "discord_link_invalid_password", user.Username, user.ID)
-	if who != "" {
-		if _, locked := a.loginLockout.RecordFailedAttempt(ctx, who); locked {
-			writeLoginLockedResponse(w, a.lockoutRemaining(ctx, who))
-			return false
-		}
+	if attempt.fail(w) {
+		return false
 	}
 	linkRefused(w, http.StatusBadRequest, "invalid_password", "Current password is incorrect")
 	return false
