@@ -37,13 +37,6 @@ func (s *SettingsStore) GetFirst(ctx context.Context) (*models.Settings, error) 
 	return &out, nil
 }
 
-// Update updates settings by ID.
-func (s *SettingsStore) Update(ctx context.Context, settings *models.Settings) error {
-	d := s.db.DB(ctx)
-	arg := settingsToUpdateParams(settings)
-	return d.Queries.UpdateSettings(ctx, arg)
-}
-
 func (s *SettingsStore) RecordVersionCheck(ctx context.Context, settingsID string, checkedAt time.Time, latest *string, updateAvailable bool) error {
 	arg := db.RecordSettingsVersionCheckParams{ID: settingsID, LastUpdateCheck: pgtime.From(checkedAt), LatestVersion: latest}
 	if latest != nil {
@@ -57,18 +50,9 @@ func (s *SettingsStore) RecordMetricsSent(ctx context.Context, settingsID string
 }
 
 // UpdateConfigKey updates a single config key. Key must be one of the DB-backed config keys.
-// current is used to preserve values for fields not being updated (e.g. default_user_role).
-func (s *SettingsStore) UpdateConfigKey(ctx context.Context, settingsID, key string, value interface{}, current *models.Settings) error {
+func (s *SettingsStore) UpdateConfigKey(ctx context.Context, settingsID, key string, value interface{}) error {
 	d := s.db.DB(ctx)
 	arg := db.UpdateSettingsConfigParams{ID: settingsID}
-	// Preserve default_user_role when not updating it (COALESCE needs a value when param is non-nullable)
-	if key != "DEFAULT_USER_ROLE" {
-		if current != nil {
-			arg.DefaultUserRole = current.DefaultUserRole
-		} else {
-			arg.DefaultUserRole = "user"
-		}
-	}
 	switch key {
 	case "MAX_LOGIN_ATTEMPTS":
 		v, ok := toInt32(value)
@@ -261,12 +245,6 @@ func (s *SettingsStore) UpdateConfigKey(ctx context.Context, settingsID, key str
 			return errors.New("TFA_REMEMBER_ME_EXPIRES_IN requires a string value (e.g. 30d, 7d)")
 		}
 		arg.TfaRememberMeExpiresIn = &v
-	case "DEFAULT_USER_ROLE":
-		v, ok := toStr(value)
-		if !ok {
-			return errors.New("DEFAULT_USER_ROLE requires a string value")
-		}
-		arg.DefaultUserRole = strings.TrimSpace(v)
 	case "TRUST_PROXY":
 		v, ok := toBool(value)
 		if !ok {

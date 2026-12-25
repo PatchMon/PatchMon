@@ -2,6 +2,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle, Info, Power, RefreshCw, X } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 import { useToast } from "../../contexts/ToastContext";
+import { toLocalInputValue } from "../../utils/localDateTime";
 import { proxmoxRebootWarning } from "../../utils/proxmox";
 import {
 	clampSeconds,
@@ -24,11 +25,6 @@ const hostLabel = (host) =>
 const pluralHosts = (n) => `${n} ${n === 1 ? "host" : "hosts"}`;
 
 const DAY_MS = 24 * 60 * 60 * 1000;
-
-const pad = (n) => String(n).padStart(2, "0");
-
-export const toLocalInputValue = (date) =>
-	`${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
 
 export const scheduledAtError = (value, now = Date.now()) => {
 	if (!value) return "Choose a date and time.";

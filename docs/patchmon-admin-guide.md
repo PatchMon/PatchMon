@@ -198,7 +198,7 @@ Some items only appear depending on your deployment. For example, **Server URL**
 | Users | `/settings/users` | Create, edit, and disable accounts | `can_view_users` / `can_manage_users` |
 | Roles | `/settings/roles` | Create and edit custom RBAC roles | `can_manage_settings` |
 | My Profile | `/settings/profile` | Your own name, email, password, MFA, trusted devices | Any authenticated user |
-| Discord Auth | `/settings/discord-auth` | Configure Discord OAuth sign-in | `can_manage_settings` |
+| Discord Auth | `/settings/discord-auth` | Configure Discord OAuth sign-in | `can_manage_settings`, and `can_manage_superusers` for everything but the button text |
 | OIDC / SSO | `/settings/oidc-auth` | Configure OpenID Connect single sign-on; on PatchMon Cloud, also the **Continue with your PatchMon account** switch | `can_manage_settings` |
 | Host Groups | `/settings/host-groups` | Organise hosts into groups for policy and visibility | `can_manage_hosts` |
 | Agent Updates | `/settings/agent-config` | Global auto-update behaviour, update interval | `can_manage_settings` |
@@ -269,6 +269,8 @@ Password policy rules are live: you cannot save a password that fails the server
 **Path:** `/settings/discord-auth`
 
 Configure a Discord application as a sign-in provider. Each user can link their Discord identity from their profile page; once linked, they can sign in via the Discord button on the login page instead of typing a password. A user who has two-factor authentication on is asked for their code after Discord, unless they chose to remember the device.
+
+Turning Discord sign-in on or off, and changing the client ID, client secret or redirect URI, needs `can_manage_superusers` as well as `can_manage_settings`, because these settings decide who Discord can sign in. The button text needs only `can_manage_settings`. A refused change shows the reason and saves nothing.
 
 To link Discord, a user opens **My Profile**, then **Connected Accounts**, and clicks **Link** next to Discord. PatchMon asks for the code from their authenticator app if two-factor authentication is on, or otherwise for their current password, and then sends them to Discord. An account with neither goes straight to Discord. A user who signs in with SSO but also has a PatchMon password is asked for that password when two-factor authentication is off; if they do not know it, an administrator can [reset it](#resetting-a-users-password), which signs them out, and they then sign in with SSO again and use the new password to link Discord. The user must have signed in during the last 15 minutes; if not, PatchMon asks them to sign in again first and brings them back to the page.
 
@@ -1980,7 +1982,7 @@ The server moves a run through these statuses, visible as badges in the Runs & H
 | `queued` | The execution task has been enqueued on the asynq queue, waiting for the worker to pick it up. |
 | `pending_validation` | A dry-run was queued for validation but has not completed yet (the host may be offline). |
 | `validated` | The dry-run finished successfully; the run is waiting for an operator to approve it. |
-| `pending_approval` | A patch run was submitted for approval without a dry-run (e.g. a `patch_all` that cannot be dry-run). An approver needs to sign off before the run is queued. |
+| `pending_approval` | A patch run was submitted for approval without a dry-run (e.g. a `patch_all` that cannot be dry-run). Someone with `can_manage_patching` has to approve it before the run is queued: that can be the person who asked for it, unless the host's policy requires a [second person](#host-policies). |
 | `approved` | The original validation run after someone approved it. A new execution run (linked by `validation_run_id`) is created alongside this row and queued. |
 | `scheduled` | The run has been accepted but is waiting for its `run_at` timestamp (delayed or fixed-time policy). Scheduled runs do not block other runs on the host; when the window arrives the run moves to `queued`, or is cancelled if another run is still active on the host. |
 | `running` | The agent is currently executing the package manager command on the host. This is the status that opens the live WebSocket stream. |
@@ -2018,7 +2020,7 @@ When the dry-run completes the run transitions to `validated` and shows you the 
 
 **Packages a run removes.** Updating one package can make apt remove another that conflicts with it. This can happen on any apt host with **Patch selected**, a security-only policy run or package clean-up. PatchMon does not block it, except for the packages it protects on [Proxmox hosts](#proxmox-patching). From agent 2.2.0 every apt run works out the removals first and names them in its output: `[patchmon] Packages to be removed: oldlib`. The same names appear in the wizard's **Validate** step, in **Review before approving** and in a notice on the run page. Package clean-up first names its plan (`[patchmon] Clean-up plans to remove: oldlib`) and lists the packages as removed only once it has succeeded. **Patch all** cannot be dry-run on Linux, so whoever approves one does not see its removals first: they are shown once the run has started.
 
-**Approval** is the step that turns a validated dry-run into a real patching run. On approval:
+**Approval** is the step that turns a validated dry-run into a real patching run. By default the person who asked for a run may also approve it. Only a host policy with [four-eyes approval](#host-policies) on requires a second person. On approval:
 
 1. The validation run is marked `approved` (terminal) and preserved with its output for audit.
 2. A **new** patch run is created with `dry_run=false`, linked to the validation via `validation_run_id`.
@@ -2588,7 +2590,7 @@ Both options are available from the Runs & History table, from the Run Detail pa
 
 #### Submitting a patch_all run for approval
 
-`patch_all` can't be dry-run, but you can still route it through an approval gate. In the wizard's **Approval** step tick **Submit for approval**. The run is created in `pending_approval` status with no execution task enqueued. Anyone with `can_manage_patching` can then open Runs & History, click **Approve** on that row, and the server builds the real execution run the same way as a validated approval; on a four-eyes host that must be someone other than you. Until that happens the run sits in the DB and can also be deleted.
+`patch_all` can't be dry-run, but you can still route it through an approval gate. In the wizard's **Approval** step tick **Submit for approval**. The run is created in `pending_approval` status with no execution task enqueued. Anyone with `can_manage_patching`, including you, can then open Runs & History, click **Approve** on that row, and the server builds the real execution run the same way as a validated approval; on a four-eyes host that must be someone other than you. Until that happens the run sits in the DB and can also be deleted.
 
 #### Asking for approval when no one else can approve {#only-approver}
 
@@ -5906,8 +5908,8 @@ Organisation-wide control.
 |----------------|-------|--------------------------|
 | `can_view_users` | View Users | See the user list and account details |
 | `can_manage_users` | Manage Users | Create, edit and delete user accounts |
-| `can_manage_superusers` | Manage Superusers | Manage `superadmin` accounts and elevated privileges, and turn OIDC / SSO on or off or change its provider, client credentials, redirect URI, local login, the password fallback during an SSO outage, user auto-creation, email trust, role sync and role mapping |
-| `can_manage_settings` | Manage Settings | System configuration, OIDC / SSO (the provider and role mapping also need `can_manage_superusers`), AI, alert config, enrollment tokens |
+| `can_manage_superusers` | Manage Superusers | Manage `superadmin` accounts and elevated privileges, and turn OIDC / SSO on or off or change its provider, client credentials, redirect URI, scopes, local login, the password fallback during an SSO outage, user auto-creation, email trust, role sync and role mapping. Also turn Discord sign-in on or off or change its client ID, client secret or redirect URI |
+| `can_manage_settings` | Manage Settings | System configuration, OIDC / SSO and Discord sign-in (the provider, scopes, role mapping and Discord application also need `can_manage_superusers`), AI, alert config, enrollment tokens |
 | `can_manage_notifications` | Manage Notifications | Configure notification destinations and routing rules |
 | `can_manage_license` | Manage licence | Activate, upload, refresh and remove the licence. Granted to `superadmin` and `admin` by default. See [Licence](#licence) |
 | `can_manage_billing` | Manage billing | Open **Settings > Billing**. On PatchMon Cloud, also see the billing summary and payment details. Granted to `superadmin` and `admin` by default. You can give it to another role only if you hold it yourself. See [Billing](#billing) |
@@ -5994,7 +5996,7 @@ PatchMon can also let users register themselves rather than having an admin invi
 
 1. Go to **Settings → Users**.
 2. Scroll to **User Registration Settings**.
-3. Turn on the **Enable user self-registration** switch.
+3. Turn on the **Enable user self-registration** switch. You can do this only if your own role may give new accounts the default role they would get, by the rule in step 4. Otherwise a message names that role and the switch goes back to off: ask a `superadmin` to turn it on.
 4. Pick a **Default role for new users**: the role that self-registered accounts are assigned. The same rule as assigning a role applies: only a `superadmin` can choose `admin` or `superadmin`, and anyone else can only choose a role whose permissions are all held by their own role. A change that breaks this rule is refused.
 
 Both changes save as soon as you make them; a confirmation message appears each time.
@@ -6039,7 +6041,7 @@ Steps 1, 2 and 4 sign the user out everywhere.
 
 > You cannot reset the password of an inactive user. Reactivate them first.
 
-**Reactivating a user whose only sign-in is Discord.** Until you reset the password, the linked Discord account can sign in. If you suspect a compromise, turn off Discord sign-in in **Settings > Discord Auth** first (**Enable Discord OAuth**), and turn it back on when you have finished. This affects everybody who signs in with Discord: nobody can use it until you turn it back on, so make sure you have another way to sign in yourself.
+**Reactivating a user whose only sign-in is Discord.** Until you reset the password, the linked Discord account can sign in. If you suspect a compromise, turn off Discord sign-in in **Settings > Discord Auth** first (**Enable Discord OAuth**, which needs `can_manage_superusers`), and turn it back on when you have finished. This affects everybody who signs in with Discord: nobody can use it until you turn it back on, so make sure you have another way to sign in yourself.
 
 #### Deactivating a User
 
@@ -6063,11 +6065,12 @@ When a user signs in with OIDC / SSO, PatchMon binds their account to that ident
 1. Click the **Edit** (pencil) icon on the user's row.
 2. Under **SSO identity**, click **Unlink SSO identity** and confirm.
 
-Unlinking also opens a 24-hour window: the user's next SSO sign-in in that time, with a verified email address that matches the account, links the account to the new identity straight away, keeping their role and settings, without asking for the account's PatchMon password. The window is used up by that sign-in, applies only while the account's email address is the one it had at the unlink, is closed if the account is deactivated, and needs an email address the identity provider has verified (even if **Trust unverified email** is on). Once it has expired, the account behaves like any other: if it has a PatchMon password or two-factor authentication, the next SSO sign-in shows the **Connect your SSO sign-in** page and the user confirms once with the password (and authenticator code, if set); see [First SSO sign-in to an existing account](#first-sso-sign-in-to-an-existing-account). The section only appears for accounts that are linked.
+Unlinking also opens a 24-hour window: the user's next SSO sign-in in that time, with a verified email address that matches the account, links the account to the new identity straight away, keeping their role and settings, without asking for the account's PatchMon password. The window is used up by that sign-in, applies only while the account's email address is the one it had at the unlink and only if PatchMon has recorded that the identity provider verified that address, is closed if the account is deactivated, and needs an email address the identity provider has verified (even if **Trust unverified email** is on). PatchMon records that from 2.2.0 onwards, at each SSO sign-in with a verified email that matches the account. An address typed in since by the user or an administrator does not count, and neither does an account that has not signed in with SSO since the upgrade: if such an account has a PatchMon password or two-factor authentication, its user confirms once. Once the window has expired, the account behaves like any other: if it has a PatchMon password or two-factor authentication, the next SSO sign-in shows the **Connect your SSO sign-in** page and the user confirms once with the password (and authenticator code, if set); see [First SSO sign-in to an existing account](#first-sso-sign-in-to-an-existing-account). The section only appears for accounts that are linked.
 
 - You can only unlink users whose role is strictly below yours (your role holds every permission theirs grants, and at least one more), and never your own account. A superadmin can unlink anyone except themselves. This is stricter than editing, because unlinking and then changing the email address would hand an SSO-only account to someone else.
 - Unlinking signs the user out everywhere: their sessions and remembered devices end, their AI assistant (MCP) connections are revoked and any open SSH terminals close.
 - Every unlink, and every refused attempt, is written to the `audit_logs` table (event `user_oidc_unlink`, with the end of the 24-hour window as `relink_allowed_until`). The sign-in that uses the window is recorded as `oidc_relink_allowance_used`.
+- **If the user cannot confirm:** reset their password (**Reset password** on their row) and ask them to sign in with SSO again and enter the new one. For an account with two-factor authentication and no password, [reset their two-factor authentication](#admin-resets-2fa) instead; the next SSO sign-in then links it by email. An account with neither needs no confirmation.
 - During the window, whoever signs in with SSO using the account's email address gets the account, so unlink only when you are ready for the user to sign in, and ask them to do it straight away.
 - Unlinking does not lock out the SSO identity that was linked: within the window it can sign in again and relink. To keep a suspected compromised identity out, deactivate the account instead (deactivation also removes the window).
 - If **Trust unverified email** is on in **Settings > OIDC / SSO**, the verified-email check is skipped for accounts with no PatchMon password and no two-factor authentication, so whoever next signs in with that address claims such an account. Ask the user to sign in straight after you unlink. While the setting is on, superadmins cannot be unlinked.
@@ -6177,10 +6180,10 @@ You can only assign, modify, delete, or reset the password of users whose role i
 
 ### When OIDC Role Sync Is Enabled
 
-If **Settings → OIDC / SSO → Sync roles from IdP** is on, PatchMon stops letting admins manage users and roles from the UI. Instead:
+If **Settings → OIDC / SSO → Sync roles from IdP** is on, each SSO sign-in sets the user's role from their groups at your identity provider:
 
-- The **Add User** and **Add Role** buttons disappear.
-- The Users tab shows a read-only list.
+- The **Add User** and **Add Role** buttons and the **User Registration Settings** disappear.
+- You can still edit users in the Users tab. A role you change there applies at once, but the user's next SSO sign-in sets it again from their groups, or to the default role if no group matches. A `superadmin` keeps that role while no superadmin group is set. To change a role for good, change the user's groups at your identity provider.
 - The Roles tab shows a banner reminding you that group membership in your IdP drives role assignment via environment variables: `OIDC_SUPERADMIN_GROUP`, `OIDC_ADMIN_GROUP`, `OIDC_HOST_MANAGER_GROUP`, `OIDC_USER_GROUP`, `OIDC_READONLY_GROUP`.
 - Users' roles are re-evaluated on every login based on their current IdP group membership. A login that would demote the last active `superadmin`, or the last active `admin` when there is no active `superadmin`, keeps that user's current role. Before removing the last `superadmin` from the IdP superadmin group, add another user to that group and have them sign in; do the same with the admin group for the last `admin`.
 

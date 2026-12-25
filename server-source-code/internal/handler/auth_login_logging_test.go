@@ -83,14 +83,14 @@ func TestLoginCountsUnknownUsernamesTowardLockout(t *testing.T) {
 		if !ok {
 			return true
 		}
-		if sel, ok := call.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "RecordFailedAttempt" {
+		if sel, ok := call.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "fail" {
 			recorded++
 		}
 		return true
 	})
 
 	if recorded < 2 {
-		t.Errorf("Login calls RecordFailedAttempt %d time(s), want at least 2 (one for a wrong password, one for an unknown username)", recorded)
+		t.Errorf("Login uses an attempt up %d time(s), want at least 2 (one for a wrong password, one for an unknown username)", recorded)
 	}
 }
 

@@ -79,15 +79,13 @@ func TestDiscordAutoAdoptionLeavesOtherSignInsAlone(t *testing.T) {
 		t.Fatalf("portal-bound account adopted by Discord: %d %s", rec.Code, rec.Header().Get("Location"))
 	}
 	plain := f.create("plain", "plain@example.test", false, false, true)
-	if rec := f.discordSignIn(t, h, "1002", "plain@example.test"); f.reload(plain.ID).DiscordID == nil {
-		t.Fatalf("plain account not adopted: %d %s", rec.Code, rec.Header().Get("Location"))
+	if rec := f.discordSignIn(t, h, "1002", "plain@example.test"); hasCookie(rec, "token") || f.reload(plain.ID).DiscordID != nil {
+		t.Fatalf("an account without a credential adopted: %d %s", rec.Code, rec.Header().Get("Location"))
 	}
 }
 
 func TestEmailAdoptionWritesRefuseAnyOtherBindingOrCredential(t *testing.T) {
 	f := newPortalFixture(t)
-	oidcBound := f.create("oidcb", "oidcb@example.test", false, false, true)
-	f.exec(`UPDATE users SET oidc_sub = 'idp|ob', oidc_provider = 'https://idp.example.test' WHERE id = $1`, oidcBound.ID)
 	discordBound := f.create("discordb", "discordb@example.test", false, false, true)
 	f.exec(`UPDATE users SET discord_id = '3001' WHERE id = $1`, discordBound.ID)
 	withPassword := f.create("pwd", "pwd@example.test", true, false, true)
@@ -95,11 +93,6 @@ func TestEmailAdoptionWritesRefuseAnyOtherBindingOrCredential(t *testing.T) {
 	portal := f.create("portalb", "portalb@example.test", false, false, true)
 	f.bind(portal, portalSub("980", "portalb@example.test"))
 
-	for _, u := range []*models.User{oidcBound, withPassword, withTfa, portal} {
-		if ok, err := f.users.AdoptDiscordByEmail(f.ctx, u.ID, "d-"+u.Username, u.Username, nil); ok || err != nil {
-			t.Errorf("Discord adopted %s: %v %v", u.Username, ok, err)
-		}
-	}
 	for _, u := range []*models.User{discordBound, withPassword, withTfa, portal} {
 		if ok, err := f.users.LinkOidcByEmail(f.ctx, u.ID, "idp|"+u.Username, testIssuer, nil); ok || err != nil {
 			t.Errorf("OIDC email link on %s: %v %v", u.Username, ok, err)
@@ -355,9 +348,6 @@ func TestOpenPortalRelinkWindowBlocksOtherEmailAdoption(t *testing.T) {
 	if rec := f.discordSignIn(t, h, "4001", "winddiscord@example.test"); hasCookie(rec, "token") || f.reload(d.ID).DiscordID != nil {
 		t.Fatalf("Discord adopted inside a portal relink window: %d %s", rec.Code, rec.Header().Get("Location"))
 	}
-	if ok, err := f.users.AdoptDiscordByEmail(f.ctx, d.ID, "4001", "d4001", nil); ok || err != nil {
-		t.Fatalf("store adopted inside the window: %v %v", ok, err)
-	}
 
 	o := unlinked("windoidc")
 	oh := &OidcHandler{cfg: &config.Config{}, users: f.users, auth: f.auth, entries: map[string]*oidcContextEntry{"": {
@@ -370,8 +360,8 @@ func TestOpenPortalRelinkWindowBlocksOtherEmailAdoption(t *testing.T) {
 	}
 
 	f.exec(`UPDATE users SET portal_relink_allowed_until = (NOW() AT TIME ZONE 'UTC') - interval '1 minute' WHERE id IN ($1, $2)`, d.ID, o.ID)
-	if ok, err := f.users.AdoptDiscordByEmail(f.ctx, d.ID, "4001", "d4001", nil); !ok || err != nil {
-		t.Fatalf("after the window: %v %v", ok, err)
+	if rec := f.discordSignIn(t, h, "4001", "winddiscord@example.test"); hasCookie(rec, "token") || f.reload(d.ID).DiscordID != nil {
+		t.Fatalf("Discord adopted after the portal relink window: %d %s", rec.Code, rec.Header().Get("Location"))
 	}
 	if ok, err := f.users.LinkOidcByEmail(f.ctx, o.ID, "idp|wo", testIssuer, nil); !ok || err != nil {
 		t.Fatalf("after the window: %v %v", ok, err)
@@ -404,23 +394,6 @@ func TestFirstPasswordRejectsATokenIssuedBeforeTheLastSignIn(t *testing.T) {
 	}
 	if rec := put(time.Now()); rec.Code != http.StatusOK {
 		t.Fatalf("token from the new sign-in: %d %s", rec.Code, rec.Body.String())
-	}
-}
-
-func TestOpenOIDCRelinkWindowBlocksDiscordAdoption(t *testing.T) {
-	f := newPortalFixture(t)
-	h := f.discordHandler(t)
-	u := f.create("oidcwind", "oidcwind@example.test", false, false, true)
-	f.exec(`UPDATE users SET oidc_relink_allowed_until = (NOW() AT TIME ZONE 'UTC') + interval '1 hour' WHERE id = $1`, u.ID)
-	if rec := f.discordSignIn(t, h, "4101", "oidcwind@example.test"); hasCookie(rec, "token") || f.reload(u.ID).DiscordID != nil {
-		t.Fatalf("Discord adopted inside an OIDC relink window: %d %s", rec.Code, rec.Header().Get("Location"))
-	}
-	if ok, err := f.users.AdoptDiscordByEmail(f.ctx, u.ID, "4101", "d4101", nil); ok || err != nil {
-		t.Fatalf("store adopted inside the window: %v %v", ok, err)
-	}
-	f.exec(`UPDATE users SET oidc_relink_allowed_until = (NOW() AT TIME ZONE 'UTC') - interval '1 minute' WHERE id = $1`, u.ID)
-	if ok, err := f.users.AdoptDiscordByEmail(f.ctx, u.ID, "4101", "d4101", nil); !ok || err != nil {
-		t.Fatalf("after the window: %v %v", ok, err)
 	}
 }
 

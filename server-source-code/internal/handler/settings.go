@@ -34,21 +34,14 @@ type SettingsHandler struct {
 	cfg       *config.Config
 	resolved  *config.ResolvedConfig
 	// Per-context caches derived from the settings row, dropped on write.
-	evictors    []hostctx.HostEvictor
-	permissions *store.PermissionsStore
-	audit       *store.AuditLogsStore
-	lookupTXT   func(string) (string, error)
+	evictors  []hostctx.HostEvictor
+	audit     *store.AuditLogsStore
+	lookupTXT func(string) (string, error)
 }
 
 // WithAudit records every environment setting change in the audit log.
 func (h *SettingsHandler) WithAudit(a *store.AuditLogsStore) *SettingsHandler {
 	h.audit = a
-	return h
-}
-
-// WithPermissions wires the role store used to stop default-role changes granting more than the caller holds.
-func (h *SettingsHandler) WithPermissions(p *store.PermissionsStore) *SettingsHandler {
-	h.permissions = p
 	return h
 }
 
@@ -699,23 +692,39 @@ func (h *SettingsHandler) UpdateEnvironmentConfig(w http.ResponseWriter, r *http
 		}
 	}
 	slog.Debug("env config update", "key", key, "value", req.Value)
-	s, err := h.settings.GetFirst(r.Context())
-	if err != nil {
-		Error(w, http.StatusInternalServerError, "Failed to load settings")
-		return
-	}
-	if v, ok := req.Value.(string); ok && key == "DEFAULT_USER_ROLE" && strings.TrimSpace(v) != s.DefaultUserRole {
-		v = strings.TrimSpace(v)
-		req.Value = v
-		callerRole, _ := r.Context().Value(middleware.UserRoleKey).(string)
-		if !canGrantRole(r.Context(), h.permissions, callerRole, v) {
-			Error(w, http.StatusForbidden, "You cannot set the default role to a role you are not allowed to grant: "+v)
+	var err error
+	if key == "DEFAULT_USER_ROLE" {
+		role, ok := req.Value.(string)
+		if !ok {
+			Error(w, http.StatusBadRequest, "DEFAULT_USER_ROLE requires a string value")
 			return
 		}
+		if role = strings.TrimSpace(role); role == "" {
+			Error(w, http.StatusBadRequest, "Value is required")
+			return
+		}
+		req.Value = role
+		_, err = h.settings.Edit(r.Context(), func(perms *store.PermissionsStore, s *models.Settings) error {
+			callerRole, _ := r.Context().Value(middleware.UserRoleKey).(string)
+			if role != s.DefaultUserRole && !canGrantRole(r.Context(), perms, callerRole, role) {
+				return settingsRefusal("You cannot set the default role to a role you are not allowed to grant: " + role)
+			}
+			s.DefaultUserRole = role
+			return nil
+		})
+	} else {
+		var s *models.Settings
+		if s, err = h.settings.GetFirst(r.Context()); err != nil {
+			Error(w, http.StatusInternalServerError, "Failed to load settings")
+			return
+		}
+		if err = h.settings.UpdateConfigKey(r.Context(), s.ID, key, req.Value); err != nil {
+			err = invalidSetting{err}
+		}
 	}
-	if err := h.settings.UpdateConfigKey(r.Context(), s.ID, key, req.Value, s); err != nil {
+	if err != nil {
 		slog.Error("env config update failed", "key", key, "error", err)
-		Error(w, http.StatusBadRequest, err.Error())
+		writeSettingsEditError(w, err, "Failed to update settings")
 		return
 	}
 	h.invalidateContextCaches(r.Context())
@@ -725,7 +734,7 @@ func (h *SettingsHandler) UpdateEnvironmentConfig(w http.ResponseWriter, r *http
 			slog.Warn("env config: audit write failed", "key", key, "error", err)
 		}
 	}
-	slog.Debug("env config update saved", "key", key, "settings_id", s.ID)
+	slog.Debug("env config update saved", "key", key)
 	msg := "Saved. The new value is in effect."
 	if startupOnlyConfigKeys[key] {
 		msg = "Saved. Restart the application for this change to take effect."
@@ -836,12 +845,6 @@ func (h *SettingsHandler) GetPublic(w http.ResponseWriter, r *http.Request) {
 
 // Update handles PATCH or PUT /settings.
 func (h *SettingsHandler) Update(w http.ResponseWriter, r *http.Request) {
-	s, err := h.settings.GetFirst(r.Context())
-	if err != nil {
-		Error(w, http.StatusInternalServerError, "Failed to load settings")
-		return
-	}
-
 	var req map[string]interface{}
 	if err := decodeJSON(r, &req); err != nil {
 		Error(w, http.StatusBadRequest, "Invalid request body")
@@ -854,36 +857,31 @@ func (h *SettingsHandler) Update(w http.ResponseWriter, r *http.Request) {
 		delete(req, "signup_enabled")
 	}
 
-	oldInterval := s.UpdateInterval
-	oldComplianceScanInterval := s.ComplianceScanInterval
-	oldPackageCacheRefreshMode := s.PackageCacheRefreshMode
-	oldPackageCacheRefreshMaxAge := s.PackageCacheRefreshMaxAge
-	oldAptDisableRetries := s.AptDisableRetries
-	before := *s
-	if err := applySettingsUpdate(s, req, h.enc); err != nil {
-		if errors.Is(err, errSecretEncryption) {
-			Error(w, http.StatusInternalServerError, secretEncryptionFailedMsg)
-			return
+	var before models.Settings
+	s, err := h.settings.Edit(r.Context(), func(perms *store.PermissionsStore, s *models.Settings) error {
+		before = *s
+		if err := applySettingsUpdate(s, req, h.enc); err != nil {
+			return invalidSetting{err}
 		}
-		Error(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	callerRole, _ := r.Context().Value(middleware.UserRoleKey).(string)
-	if role := ungrantableRoleChange(r.Context(), h.permissions, callerRole, &before, s); role != "" {
-		Error(w, http.StatusForbidden, "You cannot set the default role to a role you are not allowed to grant: "+role)
-		return
-	}
-
-	if err := h.settings.Update(r.Context(), s); err != nil {
-		Error(w, http.StatusInternalServerError, "Failed to update settings")
+		callerRole, _ := r.Context().Value(middleware.UserRoleKey).(string)
+		if role, refused := ungrantableRoleChange(r.Context(), perms, h.cfg, callerRole, &before, s); refused {
+			if s.DefaultUserRole == before.DefaultUserRole {
+				return settingsRefusal("You cannot turn on sign-up, because new accounts would get a role you are not allowed to grant: " + role)
+			}
+			return settingsRefusal("You cannot set the default role to a role you are not allowed to grant: " + role)
+		}
+		return restrictedDiscordChange(r, perms, &before, s)
+	})
+	if err != nil {
+		writeSettingsEditError(w, err, "Failed to update settings")
 		return
 	}
 	h.invalidateContextCaches(r.Context())
 
-	intervalChanged := s.UpdateInterval != oldInterval && s.UpdateInterval > 0
-	complianceIntervalChanged := s.ComplianceScanInterval != oldComplianceScanInterval && s.ComplianceScanInterval > 0
-	cacheRefreshChanged := s.PackageCacheRefreshMode != oldPackageCacheRefreshMode || s.PackageCacheRefreshMaxAge != oldPackageCacheRefreshMaxAge
-	aptDisableRetriesChanged := s.AptDisableRetries != oldAptDisableRetries
+	intervalChanged := s.UpdateInterval != before.UpdateInterval && s.UpdateInterval > 0
+	complianceIntervalChanged := s.ComplianceScanInterval != before.ComplianceScanInterval && s.ComplianceScanInterval > 0
+	cacheRefreshChanged := s.PackageCacheRefreshMode != before.PackageCacheRefreshMode || s.PackageCacheRefreshMaxAge != before.PackageCacheRefreshMaxAge
+	aptDisableRetriesChanged := s.AptDisableRetries != before.AptDisableRetries
 	if h.registry != nil && (intervalChanged || complianceIntervalChanged || cacheRefreshChanged || aptDisableRetriesChanged) {
 		msg := map[string]interface{}{
 			"type":                          "settings_update",
@@ -1149,7 +1147,7 @@ func applySettingsUpdate(s *models.Settings, req map[string]interface{}, enc *ut
 	if v, ok := getReqBool(req, "signup_enabled", "signupEnabled"); ok {
 		s.SignupEnabled = v
 	}
-	if v, ok := getReqString(req, "default_user_role", "defaultUserRole"); ok {
+	if v, _ := getReqString(req, "default_user_role", "defaultUserRole"); strings.TrimSpace(v) != "" {
 		s.DefaultUserRole = strings.TrimSpace(v)
 	}
 	if v, ok := getReqBool(req, "ignore_ssl_self_signed", "ignoreSslSelfSigned"); ok {
@@ -1173,11 +1171,11 @@ func applySettingsUpdate(s *models.Settings, req map[string]interface{}, enc *ut
 	if v, ok := getReqBool(req, "discord_oauth_enabled", "discordOauthEnabled"); ok {
 		s.DiscordOAuthEnabled = v
 	}
-	if v, ok := getReqString(req, "discord_client_id", "discordClientId"); ok {
-		s.DiscordClientID = &v
+	if v, ok := getReqStringOrEmpty(req, "discord_client_id", "discordClientId"); ok {
+		s.DiscordClientID = strOrNil(strings.TrimSpace(v))
 	}
-	if v, ok := getReqString(req, "discord_redirect_uri", "discordRedirectUri"); ok {
-		s.DiscordRedirectURI = &v
+	if v, ok := getReqStringOrEmpty(req, "discord_redirect_uri", "discordRedirectUri"); ok {
+		s.DiscordRedirectURI = strOrNil(strings.TrimSpace(v))
 	}
 	if v, ok := getReqString(req, "discord_button_text", "discordButtonText"); ok {
 		s.DiscordButtonText = &v
@@ -1298,26 +1296,23 @@ func (h *SettingsHandler) UploadLogo(w http.ResponseWriter, r *http.Request) {
 	}
 
 	logoPath := "/api/v1/settings/logos/" + req.LogoType
-	s, err := h.settings.GetFirst(r.Context())
-	if err != nil {
-		Error(w, http.StatusInternalServerError, "Failed to load settings")
-		return
-	}
-	switch req.LogoType {
-	case "dark":
-		s.LogoDark = &logoPath
-		s.LogoDarkData = fileBuf
-		s.LogoDarkContentType = &contentType
-	case "light":
-		s.LogoLight = &logoPath
-		s.LogoLightData = fileBuf
-		s.LogoLightContentType = &contentType
-	case "favicon":
-		s.Favicon = &logoPath
-		s.FaviconData = fileBuf
-		s.FaviconContentType = &contentType
-	}
-	if err := h.settings.Update(r.Context(), s); err != nil {
+	if _, err := h.settings.Edit(r.Context(), func(_ *store.PermissionsStore, s *models.Settings) error {
+		switch req.LogoType {
+		case "dark":
+			s.LogoDark = &logoPath
+			s.LogoDarkData = fileBuf
+			s.LogoDarkContentType = &contentType
+		case "light":
+			s.LogoLight = &logoPath
+			s.LogoLightData = fileBuf
+			s.LogoLightContentType = &contentType
+		case "favicon":
+			s.Favicon = &logoPath
+			s.FaviconData = fileBuf
+			s.FaviconContentType = &contentType
+		}
+		return nil
+	}); err != nil {
 		Error(w, http.StatusInternalServerError, "Failed to update settings")
 		return
 	}
@@ -1348,26 +1343,23 @@ func (h *SettingsHandler) ResetLogo(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s, err := h.settings.GetFirst(r.Context())
-	if err != nil {
-		Error(w, http.StatusInternalServerError, "Failed to load settings")
-		return
-	}
-	switch req.LogoType {
-	case "dark":
-		s.LogoDark = nil
-		s.LogoDarkData = nil
-		s.LogoDarkContentType = nil
-	case "light":
-		s.LogoLight = nil
-		s.LogoLightData = nil
-		s.LogoLightContentType = nil
-	case "favicon":
-		s.Favicon = nil
-		s.FaviconData = nil
-		s.FaviconContentType = nil
-	}
-	if err := h.settings.Update(r.Context(), s); err != nil {
+	if _, err := h.settings.Edit(r.Context(), func(_ *store.PermissionsStore, s *models.Settings) error {
+		switch req.LogoType {
+		case "dark":
+			s.LogoDark = nil
+			s.LogoDarkData = nil
+			s.LogoDarkContentType = nil
+		case "light":
+			s.LogoLight = nil
+			s.LogoLightData = nil
+			s.LogoLightContentType = nil
+		case "favicon":
+			s.Favicon = nil
+			s.FaviconData = nil
+			s.FaviconContentType = nil
+		}
+		return nil
+	}); err != nil {
 		Error(w, http.StatusInternalServerError, "Failed to update settings")
 		return
 	}

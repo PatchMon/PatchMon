@@ -19,13 +19,18 @@ func newMiniredisLockout(t *testing.T, maxAttempts, lockoutMin int) (*LoginLocko
 	return NewLoginLockoutStore(&hostctx.RedisResolver{Default: rdb}, nil, maxAttempts, lockoutMin), mr
 }
 
-func TestRecordFailedAttemptSetsCounterTTL(t *testing.T) {
+func failedLogin(ctx context.Context, s *LoginLockoutStore, id string) (attempt int, locked bool) {
+	attempt, _ = s.Reserve(ctx, id)
+	return attempt, s.Fail(ctx, id, attempt)
+}
+
+func TestFailedAttemptSetsCounterTTL(t *testing.T) {
 	t.Parallel()
 	s, mr := newMiniredisLockout(t, 5, 15)
 	ctx := context.Background()
 	id := s.Identifier("203.0.113.9", "alice")
 
-	if n, locked := s.RecordFailedAttempt(ctx, id); n != 1 || locked {
+	if n, locked := failedLogin(ctx, s, id); n != 1 || locked {
 		t.Fatalf("first attempt = (%d, %v), want (1, false)", n, locked)
 	}
 	if ttl := mr.TTL(LoginFailedPrefix + id); ttl <= 0 || ttl > 15*time.Minute {
@@ -35,7 +40,7 @@ func TestRecordFailedAttemptSetsCounterTTL(t *testing.T) {
 
 // A counter left without a TTL (an EXPIRE lost after a successful INCR) must
 // regain one on the next attempt instead of persisting forever.
-func TestRecordFailedAttemptHealsCounterWithoutTTL(t *testing.T) {
+func TestFailedAttemptHealsCounterWithoutTTL(t *testing.T) {
 	t.Parallel()
 	s, mr := newMiniredisLockout(t, 5, 15)
 	ctx := context.Background()
@@ -49,7 +54,7 @@ func TestRecordFailedAttemptHealsCounterWithoutTTL(t *testing.T) {
 		t.Fatal("precondition: stranded counter should have no TTL")
 	}
 
-	if n, locked := s.RecordFailedAttempt(ctx, id); n != 3 || locked {
+	if n, locked := failedLogin(ctx, s, id); n != 3 || locked {
 		t.Fatalf("attempt = (%d, %v), want (3, false)", n, locked)
 	}
 	if ttl := mr.TTL(key); ttl <= 0 {
@@ -57,34 +62,34 @@ func TestRecordFailedAttemptHealsCounterWithoutTTL(t *testing.T) {
 	}
 }
 
-func TestRecordFailedAttemptKeepsWindowFixed(t *testing.T) {
+func TestFailedAttemptKeepsWindowFixed(t *testing.T) {
 	t.Parallel()
 	s, mr := newMiniredisLockout(t, 5, 15)
 	ctx := context.Background()
 	id := s.Identifier("203.0.113.9", "alice")
 	key := LoginFailedPrefix + id
 
-	s.RecordFailedAttempt(ctx, id)
+	failedLogin(ctx, s, id)
 	mr.FastForward(10 * time.Minute)
 	before := mr.TTL(key)
-	s.RecordFailedAttempt(ctx, id)
+	failedLogin(ctx, s, id)
 	if after := mr.TTL(key); after != before {
 		t.Fatalf("a later attempt re-armed the window: TTL %v -> %v", before, after)
 	}
 }
 
-func TestRecordFailedAttemptLocksAtMax(t *testing.T) {
+func TestFailedAttemptLocksAtMax(t *testing.T) {
 	t.Parallel()
 	s, mr := newMiniredisLockout(t, 3, 15)
 	ctx := context.Background()
 	id := s.Identifier("203.0.113.9", "alice")
 
 	for i := 1; i <= 2; i++ {
-		if _, locked := s.RecordFailedAttempt(ctx, id); locked {
+		if _, locked := failedLogin(ctx, s, id); locked {
 			t.Fatalf("locked early on attempt %d", i)
 		}
 	}
-	if _, locked := s.RecordFailedAttempt(ctx, id); !locked {
+	if _, locked := failedLogin(ctx, s, id); !locked {
 		t.Fatal("not locked on the third attempt")
 	}
 	if locked, remaining := s.IsLocked(ctx, id); !locked || remaining <= 0 {
