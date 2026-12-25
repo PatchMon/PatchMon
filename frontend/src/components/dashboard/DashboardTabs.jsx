@@ -7,7 +7,7 @@ import ComplianceOverview from "../compliance/ComplianceOverview";
 import PageHeader from "../layout/PageHeader";
 import { RegisterBanner } from "../licence/RegisterPrompt";
 import PatchingOverview from "../patching/PatchingOverview";
-import { LoadingBlock } from "../vulnerabilities/shared";
+import LoadingBlock from "../ui/LoadingBlock";
 import BackupPasswordReminder from "./BackupPasswordReminder";
 import DashboardTabStrip, { tabPath } from "./DashboardTabStrip";
 import {

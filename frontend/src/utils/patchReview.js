@@ -1,4 +1,4 @@
-import { isMacOSHost } from "./macosAgent";
+import { isMacOSHost } from "./hostPlatform";
 import { FOUR_EYES_APPROVAL_REQUIRED } from "./patchingApi";
 import { hostOsType, isWindowsOs } from "./windowsPatching";
 

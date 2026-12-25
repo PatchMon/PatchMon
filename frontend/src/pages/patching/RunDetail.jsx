@@ -19,7 +19,6 @@ import {
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import PageHeader from "../../components/layout/PageHeader";
-import { MacSkippedNotice } from "../../components/macos/lazy";
 import {
 	PackageListDisplay,
 	PackageNameList,
@@ -34,6 +33,7 @@ import ModalPortal from "../../components/ui/ModalPortal";
 import { useDialogFocus } from "../../components/ui/useDialogFocus";
 import { useAuthOptional } from "../../contexts/AuthContext";
 import { useToast } from "../../contexts/ToastContext";
+import { MacSkippedNotice } from "../../ee/macos/lazy";
 import { formatDate } from "../../utils/api";
 import { buildRunStreamURL, patchingAPI } from "../../utils/patchingApi";
 import { hasExtraDependencies, runMessageNotice } from "../../utils/patchRun";

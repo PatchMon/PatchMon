@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
 	hostIsFreeBSD,
 	hostIsWindows,
+	isMacOSHost,
 	showsSELinuxStatus,
 } from "../../utils/hostPlatform";
 
@@ -20,6 +21,22 @@ describe("hostIsWindows / hostIsFreeBSD", () => {
 		expect(
 			hostIsFreeBSD({ os_type: "Rocky Linux", package_manager: "dnf" }),
 		).toBe(false);
+	});
+});
+
+describe("isMacOSHost", () => {
+	it.each([
+		[{ expected_platform: "macos" }, true],
+		[{ expected_platform: "darwin" }, true],
+		[{ os_type: "macOS" }, true],
+		[{ os_type: "Mac OS X" }, true],
+		[{ package_manager: "macos" }, true],
+		[{ expected_platform: "linux", os_type: "Ubuntu" }, false],
+		[{ os_type: "Mageia" }, false],
+		[{ expected_platform: "freebsd" }, false],
+		[null, false],
+	])("%o -> %s", (host, expected) => {
+		expect(isMacOSHost(host)).toBe(expected);
 	});
 });
 
