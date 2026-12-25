@@ -2,6 +2,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { formatDistanceToNow } from "date-fns";
 import {
 	AlertTriangle,
+	BarChart3,
 	CheckCircle,
 	Clock,
 	Container,
@@ -36,6 +37,7 @@ import {
 	profileTypeLabel,
 } from "../../utils/complianceProfiles";
 import { scanWaitsForHost } from "../../utils/complianceStatus";
+import ErrorPanel from "../ErrorPanel";
 import PageHeader, { HeaderIconButton } from "../layout/PageHeader";
 import ComplianceCoverageNote from "./ComplianceCoverageNote";
 import ComplianceStats from "./ComplianceStats";
@@ -174,7 +176,11 @@ const ComplianceOverview = () => {
 		return (
 			<>
 				{header}
-				<ErrorPanel title="Could not load compliance dashboard" error={error} />
+				<ErrorPanel
+					title="Could not load compliance dashboard"
+					error={error}
+					onRetry={refresh}
+				/>
 			</>
 		);
 	}
