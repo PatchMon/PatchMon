@@ -272,7 +272,7 @@ Configure a Discord application as a sign-in provider. Each user can link their 
 
 Turning Discord sign-in on or off, and changing the client ID, client secret or redirect URI, needs `can_manage_superusers` as well as `can_manage_settings`, because these settings decide who Discord can sign in. The button text needs only `can_manage_settings`. A refused change shows the reason and saves nothing.
 
-To link Discord, a user opens **My Profile**, then **Connected Accounts**, and clicks **Link** next to Discord. PatchMon asks for the code from their authenticator app if two-factor authentication is on, or otherwise for their current password, and then sends them to Discord. An account with neither goes straight to Discord. A user who signs in with SSO but also has a PatchMon password is asked for that password when two-factor authentication is off; if they do not know it, an administrator can [reset it](#resetting-a-users-password), which signs them out, and they then sign in with SSO again and use the new password to link Discord. The user must have signed in during the last 15 minutes; if not, PatchMon asks them to sign in again first and brings them back to the page.
+To link Discord, a user opens **My Profile**, then **Connected Accounts**, and clicks **Link** next to Discord. PatchMon asks for their current password, and also for the code from their authenticator app if two-factor authentication is on, and then sends them to Discord. An account without a password is asked only for the code, and an account with neither goes straight to Discord. A user who signs in with SSO but also has a PatchMon password is asked for that password; if they do not know it, an administrator can [reset it](#resetting-a-users-password), which signs them out, and they then sign in with SSO again and use the new password to link Discord. The user must have signed in during the last 15 minutes; if not, PatchMon asks them to sign in again first and brings them back to the page.
 
 > Resetting a user's password does not remove a linked Discord account. After a suspected compromise, reset the password and then unlink Discord, as described in [Resetting a User's Password](#resetting-a-users-password).
 
@@ -6290,7 +6290,8 @@ If you think your backup codes have leaked, or you've used most of them:
 1. Go to **Profile → Multi-Factor Authentication**.
 2. Scroll to the **Backup Codes** panel.
 3. Click **Regenerate Codes**.
-4. A new set of codes is generated and shown. The old set is immediately invalidated.
+4. Enter your current password. If your account has no password, enter a code from your authenticator app or one of your backup codes instead.
+5. Click **Regenerate Codes** again. A new set of codes is generated and shown. The old set is immediately invalidated.
 
 #### Using a backup code
 

@@ -17,7 +17,7 @@ func linkRefused(w http.ResponseWriter, status int, code, message string) {
 	JSON(w, status, map[string]string{"error": message, "code": code})
 }
 
-// mayLink lets a user add Discord, a lasting way in, only after a recent sign-in and with their 2FA code or password if they have one.
+// mayLink lets a user add Discord, a lasting way in, only after a recent sign-in, with their password if they have one and their code if 2FA is on.
 // It answers the request itself when they may not.
 func (h *DiscordHandler) mayLink(w http.ResponseWriter, r *http.Request, userID string) bool {
 	ctx := r.Context()
@@ -57,10 +57,10 @@ func (h *DiscordHandler) mayLink(w http.ResponseWriter, r *http.Request, userID 
 			return false
 		}
 	}
-	if user.TfaEnabled {
-		return h.linkCodeFits(w, r, user, strings.TrimSpace(req.Token))
+	if user.PasswordHash != nil && !h.linkPasswordFits(w, r, user, strings.TrimSpace(req.CurrentPassword)) {
+		return false
 	}
-	return user.PasswordHash == nil || h.linkPasswordFits(w, r, user, strings.TrimSpace(req.CurrentPassword))
+	return !user.TfaEnabled || h.linkCodeFits(w, r, user, strings.TrimSpace(req.Token))
 }
 
 func (h *DiscordHandler) linkUnavailable(w http.ResponseWriter, err error) {

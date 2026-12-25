@@ -10,6 +10,7 @@ import (
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/notifications"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/util"
@@ -32,7 +33,7 @@ func NewTfaHandler(users *store.UsersStore, sessions *store.SessionsStore, trust
 	return &TfaHandler{users: users, sessions: sessions, trustedDevices: trustedDevices, db: db, notify: notify, log: log}
 }
 
-// WithPasswordChecks wires the attempt limit for the passwords that confirm an action.
+// WithPasswordChecks wires the attempt limits for the passwords and codes that confirm an action.
 func (h *TfaHandler) WithPasswordChecks(a *AuthHandler) *TfaHandler {
 	h.passwords = a
 	return h
@@ -254,6 +255,40 @@ func (h *TfaHandler) Status(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// ownerConfirms asks for the account's password, or for a 2FA code when it has none, and answers the request itself when that is not given.
+func (h *TfaHandler) ownerConfirms(w http.ResponseWriter, r *http.Request, user *models.User, password, code string) bool {
+	refuse := func(status int, reason, message string) bool {
+		JSON(w, status, map[string]string{"error": message, "code": reason})
+		return false
+	}
+	if user.PasswordHash != nil {
+		if password == "" {
+			return refuse(http.StatusBadRequest, "password_required", "Enter your current password")
+		}
+		right, answered := h.passwords.checkOwnPassword(w, r, user, password)
+		if !right && !answered {
+			return refuse(http.StatusUnauthorized, "invalid_password", "Invalid password")
+		}
+		return right
+	}
+	if code == "" {
+		return refuse(http.StatusBadRequest, "tfa_required", "Enter the code from your authenticator app")
+	}
+	check, err := checkTfaCode(r.Context(), h.users, h.passwords.tfaReplay, h.passwords.tfaLockout, user, code)
+	switch {
+	case err != nil:
+		if h.log != nil {
+			h.log.Error("tfa confirm code", "error", err)
+		}
+		return refuse(http.StatusServiceUnavailable, "temporarily_unavailable", "Two-factor verification unavailable")
+	case check.refused || check.locked:
+		return refuse(http.StatusTooManyRequests, "rate_limited", "Too many failed TFA attempts. Please try again later.")
+	case !check.ok:
+		return refuse(http.StatusBadRequest, "invalid_tfa_code", "Invalid verification code")
+	}
+	return true
+}
+
 // RegenerateBackupCodes handles POST /tfa/regenerate-backup-codes.
 func (h *TfaHandler) RegenerateBackupCodes(w http.ResponseWriter, r *http.Request) {
 	userID, _ := r.Context().Value(middleware.UserIDKey).(string)
@@ -269,6 +304,19 @@ func (h *TfaHandler) RegenerateBackupCodes(w http.ResponseWriter, r *http.Reques
 	}
 	if !user.TfaEnabled {
 		Error(w, http.StatusBadRequest, "Two-factor authentication is not enabled for this account")
+		return
+	}
+	var req struct {
+		Password string `json:"password"`
+		Token    string `json:"token"`
+	}
+	if r.ContentLength != 0 {
+		if err := decodeJSON(r, &req); err != nil {
+			Error(w, http.StatusBadRequest, "Invalid request body")
+			return
+		}
+	}
+	if !h.ownerConfirms(w, r, user, strings.TrimSpace(req.Password), strings.TrimSpace(req.Token)) {
 		return
 	}
 

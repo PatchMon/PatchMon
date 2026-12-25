@@ -1310,9 +1310,12 @@ const TfaTab = () => {
 	const isOIDCUser = user?.oidc_sub || user?.oidc_provider;
 	const verificationTokenId = useId();
 	const disablePasswordId = useId();
-	const [setupStep, setSetupStep] = useState("status"); // 'status', 'setup', 'verify', 'backup-codes'
+	const newCodesId = useId();
+	const newCodesHelpId = useId();
+	const [setupStep, setSetupStep] = useState("status"); // 'status', 'setup', 'verify', 'new-codes', 'backup-codes', 'disable'
 	const [verificationToken, setVerificationToken] = useState("");
 	const [password, setPassword] = useState("");
+	const [newCodesSecret, setNewCodesSecret] = useState("");
 	const [backupCodes, setBackupCodes] = useState([]);
 	const [message, setMessage] = useState({ type: "", text: "" });
 	const queryClient = useQueryClient();
@@ -1381,9 +1384,12 @@ const TfaTab = () => {
 
 	// Regenerate backup codes mutation
 	const regenerateBackupCodesMutation = useMutation({
-		mutationFn: () => tfaAPI.regenerateBackupCodes().then((res) => res.data),
+		mutationFn: (data) =>
+			tfaAPI.regenerateBackupCodes(data).then((res) => res.data),
+		onSettled: () => setNewCodesSecret(""),
 		onSuccess: (data) => {
 			setBackupCodes(data.backupCodes);
+			setSetupStep("backup-codes");
 			setMessage({
 				type: "success",
 				text: "Backup codes have been regenerated successfully!",
@@ -1426,8 +1432,19 @@ const TfaTab = () => {
 		disableMutation.mutate({ password });
 	};
 
-	const handleRegenerateBackupCodes = () => {
-		regenerateBackupCodesMutation.mutate();
+	const newCodesField = user?.has_password ? "password" : "token";
+
+	const askForNewCodes = () => {
+		setNewCodesSecret("");
+		setMessage({ type: "", text: "" });
+		setSetupStep("new-codes");
+	};
+
+	const handleRegenerateBackupCodes = (e) => {
+		e.preventDefault();
+		const value = newCodesSecret.trim();
+		if (!value) return;
+		regenerateBackupCodesMutation.mutate({ [newCodesField]: value });
 	};
 
 	const copyToClipboard = async (text) => {
@@ -1632,16 +1649,11 @@ const TfaTab = () => {
 							</p>
 							<button
 								type="button"
-								onClick={handleRegenerateBackupCodes}
-								disabled={regenerateBackupCodesMutation.isPending}
+								onClick={askForNewCodes}
 								className="btn-outline w-full sm:w-auto"
 							>
-								<RefreshCw
-									className={`h-4 w-4 mr-2 ${regenerateBackupCodesMutation.isPending ? "animate-spin" : ""}`}
-								/>
-								{regenerateBackupCodesMutation.isPending
-									? "Regenerating..."
-									: "Regenerate Codes"}
+								<RefreshCw className="h-4 w-4 mr-2" />
+								Regenerate Codes
 							</button>
 						</div>
 					)}
@@ -1758,6 +1770,77 @@ const TfaTab = () => {
 							</div>
 						</form>
 					</div>
+				</div>
+			)}
+
+			{setupStep === "new-codes" && (
+				<div className="bg-white dark:bg-secondary-800 border border-secondary-200 dark:border-secondary-600 rounded-lg p-4 md:p-6">
+					<h4 className="text-base md:text-lg font-medium text-secondary-900 dark:text-white mb-4">
+						Regenerate Backup Codes
+					</h4>
+					<p className="text-sm text-secondary-600 dark:text-white mb-4">
+						{newCodesField === "password"
+							? "Enter your password to get new backup codes."
+							: "Enter a code from your authenticator app to get new backup codes."}{" "}
+						Your current backup codes stop working.
+					</p>
+					<form onSubmit={handleRegenerateBackupCodes} className="space-y-4">
+						<div>
+							<label
+								htmlFor={newCodesId}
+								className="block text-sm font-medium text-secondary-700 dark:text-secondary-200 mb-1"
+							>
+								{newCodesField === "password"
+									? "Current Password"
+									: "Authenticator code"}
+							</label>
+							<input
+								key={newCodesField}
+								id={newCodesId}
+								{...(newCodesField === "password"
+									? { type: "password", autoComplete: "current-password" }
+									: {
+											type: "text",
+											autoComplete: "one-time-code",
+											maxLength: 6,
+											"aria-describedby": newCodesHelpId,
+										})}
+								value={newCodesSecret}
+								onChange={(e) => setNewCodesSecret(e.target.value)}
+								className="w-full px-3 py-2 border border-secondary-300 dark:border-secondary-600 rounded-md focus:outline-none focus:ring-2 focus:ring-primary-500 focus:border-primary-500 bg-white dark:bg-secondary-700 text-secondary-900 dark:text-white"
+								required
+							/>
+							{newCodesField === "token" && (
+								<p
+									id={newCodesHelpId}
+									className="mt-1 text-xs text-secondary-500 dark:text-secondary-400"
+								>
+									Six characters from your authenticator app, or a backup code.
+								</p>
+							)}
+						</div>
+						<div className="flex flex-col sm:flex-row gap-3">
+							<button
+								type="submit"
+								disabled={
+									regenerateBackupCodesMutation.isPending ||
+									!newCodesSecret.trim()
+								}
+								className="btn-primary w-full sm:w-auto"
+							>
+								{regenerateBackupCodesMutation.isPending
+									? "Regenerating..."
+									: "Regenerate Codes"}
+							</button>
+							<button
+								type="button"
+								onClick={() => setSetupStep("status")}
+								className="btn-outline w-full sm:w-auto"
+							>
+								Cancel
+							</button>
+						</div>
+					</form>
 				</div>
 			)}
 

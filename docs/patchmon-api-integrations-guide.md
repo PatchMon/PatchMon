@@ -125,7 +125,7 @@ This is how users who already have a PatchMon account start using Discord. It le
 1. User signs in to PatchMon as normal.
 2. Clicks their avatar → **Profile**.
 3. Opens **Connected Accounts** and clicks **Link** next to Discord.
-4. Confirms it is them: with a code from their authenticator app if two-factor authentication is on, or otherwise with their current password. An account with neither a password nor two-factor authentication goes straight to Discord. An account that signs in with SSO and has two-factor authentication on in PatchMon still needs the code.
+4. Confirms it is them: with their current password if the account has one, and with a code from their authenticator app if two-factor authentication is on. An account with both needs both. An account with neither goes straight to Discord.
 5. PatchMon redirects them to Discord to authorise, then back to the profile page.
 6. On success, the profile shows the Discord username and "Discord account linked successfully!". Otherwise it says why Discord was not linked.
 

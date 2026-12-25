@@ -109,8 +109,10 @@ func TestLinkingDiscordAsksWhoIsThere(t *testing.T) {
 				r.discord.as("57", "elsewhere@example.test")
 				id, b := r.signedIn(account{name: "tfa", twoFactor: true})
 				b.wantCode(http.StatusBadRequest, "tfa_required", withPassword)
-				b.wantCode(http.StatusBadRequest, "invalid_tfa_code", map[string]any{"token": "000000"})
-				if to := b.backFromDiscord(b.startLink(map[string]any{"token": r.code()})); to != discordLinkedPage || r.discordOf(id) != "57" {
+				b.wantCode(http.StatusBadRequest, "password_required", map[string]any{"token": r.code()})
+				b.wantCode(http.StatusBadRequest, "invalid_password", map[string]any{"token": r.code(), "currentPassword": "guess"})
+				b.wantCode(http.StatusBadRequest, "invalid_tfa_code", map[string]any{"token": "000000", "currentPassword": pathsPassword})
+				if to := b.backFromDiscord(b.startLink(map[string]any{"token": r.code(), "currentPassword": pathsPassword})); to != discordLinkedPage || r.discordOf(id) != "57" {
 					t.Errorf("%s, linked %q", to, r.discordOf(id))
 				}
 			})

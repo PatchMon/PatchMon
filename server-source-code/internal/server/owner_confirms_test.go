@@ -1,0 +1,137 @@
+package server
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	"github.com/pquerna/otp/totp"
+)
+
+const newCodesPath = "/api/v1/tfa/regenerate-backup-codes"
+
+func codesIn(t *testing.T, rec *httptest.ResponseRecorder) []string {
+	t.Helper()
+	var out struct {
+		Codes []string `json:"backupCodes"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &out)
+	if rec.Code != http.StatusOK || len(out.Codes) == 0 {
+		t.Fatalf("no codes: %d %s", rec.Code, rec.Body)
+	}
+	return out.Codes
+}
+
+func (b *browser) wantNewCodesRefused(id string, status int, code string, body any) {
+	b.r.t.Helper()
+	const stored = `SELECT tfa_backup_codes FROM users WHERE id = $1`
+	before := b.r.value(stored, id)
+	rec := b.do(http.MethodPost, newCodesPath, body)
+	var out map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &out)
+	if rec.Code != status || out["code"] != code || out["backupCodes"] != nil {
+		b.r.t.Errorf("%v: %d %s, want %d %s", body, rec.Code, rec.Body, status, code)
+	}
+	if b.r.value(stored, id) != before {
+		b.r.t.Errorf("%v: the stored codes changed", body)
+	}
+}
+
+func TestNewBackupCodesNeedThePasswordOrACode(t *testing.T) {
+	t.Setenv("PASSWORD_RATE_LIMIT_MAX", "1000")
+	for name, contexts := range map[string]bool{"contexts": true, "self-hosted": false} {
+		t.Run(name, func(t *testing.T) {
+			r := newSignInRig(t, signInRigOptions{contexts: contexts, link: "off"})
+			t.Run("password", func(t *testing.T) {
+				r.t = t
+				id, b := r.signedIn(account{name: "both", twoFactor: true})
+				b.wantNewCodesRefused(id, http.StatusBadRequest, "password_required", nil)
+				b.wantNewCodesRefused(id, http.StatusBadRequest, "password_required", map[string]any{"password": " "})
+				b.wantNewCodesRefused(id, http.StatusBadRequest, "password_required", map[string]any{"token": r.code()})
+				b.wantNewCodesRefused(id, http.StatusUnauthorized, "invalid_password", map[string]any{"password": "guess", "token": r.code()})
+				old := codesIn(t, b.do(http.MethodPost, newCodesPath, map[string]any{"password": pathsPassword}))
+				codes := codesIn(t, b.do(http.MethodPost, newCodesPath, map[string]any{"password": pathsPassword}))
+				other := r.browser("d2")
+				if rec := other.verify(other.login("both", pathsPassword), old[0], false); isSignedIn(rec) {
+					t.Errorf("an old backup code: %d %s", rec.Code, rec.Body)
+				}
+				if rec := other.verify(other.login("both", pathsPassword), codes[0], false); !isSignedIn(rec) {
+					t.Errorf("a new backup code: %d %s", rec.Code, rec.Body)
+				}
+			})
+			t.Run("wrong passwords lock", func(t *testing.T) {
+				r.t = t
+				id, b := r.signedIn(account{name: "guess", twoFactor: true})
+				for range 4 {
+					b.wantNewCodesRefused(id, http.StatusUnauthorized, "invalid_password", map[string]any{"password": "guess"})
+				}
+				b.wantNewCodesRefused(id, http.StatusTooManyRequests, "password_locked", map[string]any{"password": "guess"})
+				b.wantNewCodesRefused(id, http.StatusTooManyRequests, "password_locked", map[string]any{"password": pathsPassword})
+				if rec := r.browser("d2").login("guess", pathsPassword); rec.Code != http.StatusOK {
+					t.Errorf("the owner's sign-in: %d %s", rec.Code, rec.Body)
+				}
+			})
+			t.Run("no password", func(t *testing.T) {
+				r.t = t
+				id := r.account(account{name: "codeonly", noPassword: true, twoFactor: true, discord: "70"})
+				b := r.browser("d1")
+				b.discord("70", "codeonly@example.test")
+				if rec := b.verifyDiscord(r.code(), false); !isSignedIn(rec) {
+					t.Fatalf("sign-in: %d %s", rec.Code, rec.Body)
+				}
+				b.wantNewCodesRefused(id, http.StatusBadRequest, "tfa_required", nil)
+				b.wantNewCodesRefused(id, http.StatusBadRequest, "tfa_required", map[string]any{"password": pathsPassword})
+				b.wantNewCodesRefused(id, http.StatusBadRequest, "invalid_tfa_code", map[string]any{"token": "000000"})
+				codes := codesIn(t, b.do(http.MethodPost, newCodesPath, map[string]any{"token": pathsBackup}))
+				b.wantNewCodesRefused(id, http.StatusBadRequest, "invalid_tfa_code", map[string]any{"token": pathsBackup})
+				codesIn(t, b.do(http.MethodPost, newCodesPath, map[string]any{"token": codes[0]}))
+				b.wantNewCodesRefused(id, http.StatusBadRequest, "invalid_tfa_code", map[string]any{"token": codes[0]})
+			})
+		})
+	}
+}
+
+func TestASessionAloneAddsNoWayIn(t *testing.T) {
+	t.Setenv("PASSWORD_RATE_LIMIT_MAX", "1000")
+	r := newSignInRig(t, signInRigOptions{contexts: true, portal: true, link: "off"})
+	r.discord.as("77", "elsewhere@example.test")
+
+	t.Run("2FA and a password", func(t *testing.T) {
+		r.t = t
+		id, b := r.signedIn(account{name: "both", twoFactor: true})
+		b.wantNewCodesRefused(id, http.StatusBadRequest, "password_required", nil)
+		b.wantCode(http.StatusBadRequest, "password_required", map[string]any{"token": r.code()})
+		if got := r.discordOf(id); got != "" {
+			t.Errorf("linked %q", got)
+		}
+	})
+	t.Run("a password, 2FA turned on with the session", func(t *testing.T) {
+		r.t = t
+		id, b := r.signedIn(account{name: "plain"})
+		secret := jsonField(t, b.do(http.MethodGet, "/api/v1/tfa/setup", nil), "secret")
+		code, err := totp.GenerateCode(secret, time.Now().UTC())
+		if err != nil {
+			t.Fatal(err)
+		}
+		codes := codesIn(t, b.do(http.MethodPost, "/api/v1/tfa/verify-setup", map[string]any{"token": code}))
+		b.wantCode(http.StatusBadRequest, "password_required", map[string]any{"token": codes[0]})
+		b.wantCode(http.StatusBadRequest, "invalid_password", map[string]any{"token": codes[0], "currentPassword": "guess"})
+		if to := b.backFromDiscord(b.startLink(map[string]any{"token": codes[0], "currentPassword": pathsPassword})); to != discordLinkedPage || r.discordOf(id) != "77" {
+			t.Errorf("the owner, with a code that a wrong password had not used up: %s, linked %q", to, r.discordOf(id))
+		}
+	})
+	t.Run("a portal account with 2FA", func(t *testing.T) {
+		r.t = t
+		id := r.account(account{name: "portal", noPassword: true, twoFactor: true, portal: "contact:9"})
+		b := r.browser("d1")
+		if rec := b.verify(b.portal("contact:9", "portal@example.test", false), r.code(), false); !isSignedIn(rec) {
+			t.Fatalf("sign-in: %d %s", rec.Code, rec.Body)
+		}
+		b.wantNewCodesRefused(id, http.StatusBadRequest, "tfa_required", nil)
+		if rec := b.do(http.MethodPut, "/api/v1/auth/change-password", map[string]any{"newPassword": pathsNew}); rec.Code != http.StatusBadRequest || r.value(`SELECT password_hash FROM users WHERE id = $1`, id) != "" {
+			t.Errorf("first password without a code: %d %s", rec.Code, rec.Body)
+		}
+	})
+}
