@@ -918,7 +918,7 @@ run_id="$(find_run docker.yml "$last" "$out")"
 printf '%s\n' "Publish run ${run_id}"
 gh run watch "$run_id" -R "$repo" --exit-status > /dev/null || die "publish run ${run_id} failed; the draft is left unpublished"
 require_jobs "$run_id" "Verify the locally signed release" "Build release image" "Generate release SBOMs" \
-  "Publish release binaries, checksums and provenance"
+  "Attest release image" "Publish release binaries, checksums and provenance"
 
 want_assets="SHA256SUMS
 sbom-source.cdx.json

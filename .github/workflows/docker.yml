@@ -1346,6 +1346,69 @@ jobs:
             sbom-image.cdx.json
             sbom-source.cdx.json
 
+  # Holds the id-token that signs for this repository, so it never checks out or runs repository code.
+  release-attest:
+    name: Attest release image
+    needs: [release-image, release-sbom]
+    if: ${{ !cancelled() && needs.release-image.result == 'success' && needs.release-sbom.result == 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - name: Download the image digest
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: release-image-digest
+          path: ${{ runner.temp }}/image-digest/
+
+      - name: Download the SBOMs
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: sbom-server-${{ github.ref_name }}
+          path: ${{ runner.temp }}/sbom/
+
+      - name: Check the digest and the SBOM
+        id: subject
+        env:
+          DIGEST: ${{ needs.release-image.outputs.digest }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          printf '%s\n' "$DIGEST" | grep -Eqx 'sha256:[0-9a-f]{64}' || { echo "::error::no image digest"; exit 1; }
+          [ "$(cat "$RUNNER_TEMP/image-digest/digest")" = "$DIGEST" ] || { echo "::error::the recorded digest is not ${DIGEST}"; exit 1; }
+          image="${REGISTRY}/$(printf '%s' "$REPO" | tr '[:upper:]' '[:lower:]')-server"
+          jq -e --arg image "$image" --arg digest "$DIGEST" \
+            '.bomFormat == "CycloneDX" and .metadata.component.name == $image and .metadata.component.version == $digest' \
+            "$RUNNER_TEMP/sbom/sbom-image.cdx.json" > /dev/null \
+            || { echo "::error::sbom-image.cdx.json does not describe ${image}@${DIGEST}"; exit 1; }
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+
+      # The store only: push-to-registry would need a token that can write packages.
+      - name: Attest build provenance
+        if: ${{ !github.event.repository.private }}
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ steps.subject.outputs.image }}
+          subject-digest: ${{ needs.release-image.outputs.digest }}
+          push-to-registry: false
+
+      - name: Attest image SBOM
+        if: ${{ !github.event.repository.private }}
+        uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
+        with:
+          subject-name: ${{ steps.subject.outputs.image }}
+          subject-digest: ${{ needs.release-image.outputs.digest }}
+          sbom-path: ${{ runner.temp }}/sbom/sbom-image.cdx.json
+          push-to-registry: false
+
+      - name: Note the skipped attestations
+        if: ${{ github.event.repository.private }}
+        env:
+          SUBJECT: ${{ steps.subject.outputs.image }}@${{ needs.release-image.outputs.digest }}
+        run: echo "No provenance or SBOM attestation for \`${SUBJECT}\`, because this repository is private. The digest and SBOM checks passed." >> "$GITHUB_STEP_SUMMARY"
+
   release-assets:
     name: Publish release binaries, checksums and provenance
     needs: [build-server-binaries, release-image, verify-release]
@@ -1474,7 +1537,7 @@ jobs:
 
   deploy-pmon:
     name: Deploy release (canary)
-    needs: [release-image, release-assets]
+    needs: [release-image, release-attest, release-assets]
     if: github.repository == 'PatchMon/PatchMon' && github.ref_type == 'tag' && !contains(github.ref_name, '-') && (github.event_name != 'workflow_dispatch' || inputs.push)
     runs-on: ubuntu-latest
     permissions: {}

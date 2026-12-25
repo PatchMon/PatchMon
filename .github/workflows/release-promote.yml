@@ -101,6 +101,8 @@ jobs:
           # shellcheck disable=SC2086
           docker buildx imagetools create $ARGS "${IMAGE}@${DIGEST}"
           docker buildx imagetools inspect "${IMAGE}:${GITHUB_REF_NAME#v}"
+          [ "$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "${IMAGE}:${GITHUB_REF_NAME#v}")" = "$DIGEST" ] \
+            || { echo "::error::${IMAGE}:${GITHUB_REF_NAME#v} is not ${DIGEST}"; exit 1; }
 
       - name: Log out of GHCR
         if: always()
