@@ -87,6 +87,18 @@ func TestRecordedNode(t *testing.T) {
 	}
 }
 
+func TestRecordedFreezeMessages(t *testing.T) {
+	for output, want := range map[string]bool{
+		"freeze guest filesystem\nsnapshotting 'drive-scsi0' (lab-thin:vm-101-disk-0)\nthaw guest filesystem\n":                       true,
+		"skipping guest filesystem freeze - agent configured but not running?\nsnapshotting 'drive-scsi0' (lab-thin:vm-101-disk-0)\n": false,
+		"skipping guest filesystem freeze - disabled in VM options\nsnapshotting 'drive-scsi0' (lab-thin:vm-101-disk-0)\n":            false,
+	} {
+		if got := frozen(output); got != want {
+			t.Errorf("%q: %t", output, got)
+		}
+	}
+}
+
 func TestRecordedSnapshots(t *testing.T) {
 	d := recorded(t)
 	snap := hypervisor.Snapshot{Name: "patchmon-20261225T1700-0a1b2c3d", RunID: "0a1b2c3d-0000-4000-8000-000000000001"}

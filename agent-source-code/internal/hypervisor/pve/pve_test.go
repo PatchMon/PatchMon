@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"patchmon-agent/internal/hypervisor"
 )
@@ -240,5 +241,36 @@ func TestSecretsAreNeitherKeptNorReported(t *testing.T) {
 	n.write(t, "nodes/pve1/qemu-server/104.conf", strings.Repeat(lines, maxConfigFile/len(lines)+1))
 	if _, err := n.List(context.Background(), false); err == nil || strings.Contains(err.Error(), secret) {
 		t.Errorf("%v", err)
+	}
+}
+
+func TestAHungConfigReadLeavesOneReader(t *testing.T) {
+	release, started := make(chan struct{}), make(chan struct{}, 1)
+	short, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	hung := func() (int, error) { started <- struct{}{}; <-release; return 1, nil }
+	if _, err := onConfig(short, hung); !errors.Is(err, errConfigTimeout) {
+		t.Fatalf("a hung read: %v", err)
+	}
+	<-started
+	n := newNode(t)
+	for range 3 {
+		waiting, stop := context.WithTimeout(context.Background(), 20*time.Millisecond)
+		if g, err := n.List(waiting, false); !errors.Is(err, errConfigTimeout) || g != nil {
+			t.Errorf("a list behind a hung read: %v %v", g, err)
+		}
+		stop()
+	}
+	if len(started) != 0 {
+		t.Error("a second reader was started")
+	}
+	close(release)
+	if _, err := n.List(context.Background(), false); err != nil {
+		t.Errorf("after the mount came back: %v", err)
+	}
+	ended, end := context.WithCancel(context.Background())
+	end()
+	if _, err := onConfig(ended, func() (int, error) { t.Error("read after the time limit"); return 0, nil }); err == nil {
+		t.Error("the time limit is checked before each file")
 	}
 }

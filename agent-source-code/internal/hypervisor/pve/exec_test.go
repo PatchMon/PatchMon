@@ -57,3 +57,28 @@ func TestRunTaskWritesToAFileNotAPipe(t *testing.T) {
 		t.Error("a task without a place for its output must not start")
 	}
 }
+
+func TestACommandThatCannotBeStoppedIsLeftOnce(t *testing.T) {
+	prev := stopGrace
+	stopGrace = 10 * time.Millisecond
+	t.Cleanup(func() { stopGrace = prev })
+	release := make(chan struct{})
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
+	defer cancel()
+	if err := waitOrLeave(ctx, func() error { <-release; return nil }); !errors.Is(err, errCommandStuck) {
+		t.Fatalf("%v", err)
+	}
+	if _, err := run(context.Background(), 100, "/bin/echo", "x"); !errors.Is(err, errCommandStuck) {
+		t.Errorf("another command was started behind a stuck one: %v", err)
+	}
+	close(release)
+	for range 500 {
+		if stuckCommands.Load() == 0 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if _, err := run(context.Background(), 100, "/bin/echo", "x"); err != nil {
+		t.Errorf("after it ended: %v", err)
+	}
+}

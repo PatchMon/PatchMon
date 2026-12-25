@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -208,7 +210,11 @@ func TestIdentityIsCheckedOnEveryOperation(t *testing.T) {
 			s, g := newSimulated(t, c.guest), c.guest
 			s.snaps = []map[string]any{ours()}
 			c.change(s, &g)
-			wantCode(t, name+", "+op, operations(s, g)[op](ctx(t)), c.code)
+			code := c.code
+			if code == "guest_gone" && (op == "status" || op == "delete") {
+				code = "guest_not_here"
+			}
+			wantCode(t, name+", "+op, operations(s, g)[op](ctx(t)), code)
 			if len(s.tasks) != 0 {
 				t.Errorf("%s, %s: changed something: %q", name, op, s.tasks)
 			}
@@ -410,6 +416,45 @@ func TestDeleteOnlyOurOwn(t *testing.T) {
 	s.conf["scsi1"], s.replies["/cluster/ha/resources"] = "local:x", `[{"sid":"vm:104"}]`
 	if err := s.DeleteSnapshot(ctx(t), vm, oldSnapshot); err != nil {
 		t.Errorf("a guest that can no longer be snapshotted still gets its snapshot removed: %v", err)
+	}
+}
+
+func TestAGuestThatMovedWithItsSnapshot(t *testing.T) {
+	for _, g := range []hypervisor.Identity{vm, ct} {
+		s := newSimulated(t, g)
+		s.snaps = []map[string]any{ours()}
+		dir := map[string]string{"vm": "qemu-server", "container": "lxc"}[g.Kind]
+		file := filepath.Join(dir, g.ExternalID+".conf")
+		if err := os.MkdirAll(filepath.Join(s.root, "nodes", "pve2", dir), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(filepath.Join(s.root, "nodes", "pve1", file), filepath.Join(s.root, "nodes", "pve2", file)); err != nil {
+			t.Fatal(err)
+		}
+		wantCode(t, "delete on the old node", s.DeleteSnapshot(ctx(t), g, oldSnapshot), "guest_not_here")
+		_, err := s.SnapshotStatus(ctx(t), g, newSnapshot)
+		wantCode(t, "status on the old node", err, "guest_not_here")
+		if len(s.tasks) != 0 {
+			t.Errorf("the old node ran %q", s.tasks)
+		}
+		for _, c := range s.calls {
+			if strings.Contains(c, "pve2") {
+				t.Errorf("the old node reached for the new one: %s", c)
+			}
+		}
+		s.replies["/cluster/status"] = strings.ReplaceAll(s.replies["/cluster/status"], "pve1", "pve2")
+		for path, reply := range s.replies {
+			s.replies[strings.ReplaceAll(path, "pve1", "pve2")] = reply
+		}
+		if st, err := s.SnapshotStatus(ctx(t), g, newSnapshot); err != nil || st.State != "ready" {
+			t.Errorf("status on the new node: %+v %v", st, err)
+		}
+		if err := s.DeleteSnapshot(ctx(t), g, oldSnapshot); err != nil || len(s.tasks) != 1 || !strings.Contains(s.tasks[0], "/nodes/pve2/") {
+			t.Errorf("delete on the new node: %v %q", err, s.tasks)
+		}
+		if err := s.DeleteSnapshot(ctx(t), g, oldSnapshot); err != nil {
+			t.Errorf("guest here, snapshot gone: %v", err)
+		}
 	}
 }
 

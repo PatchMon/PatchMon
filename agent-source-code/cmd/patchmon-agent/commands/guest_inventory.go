@@ -6,7 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"math/rand/v2"
-	"net/http"
+	"os"
+	"path/filepath"
 	"sync/atomic"
 	"time"
 
@@ -66,25 +67,81 @@ func requestGuestInventory() {
 }
 
 func startGuestInventory(stopCh <-chan struct{}) {
-	// A server without this endpoint answers 404; only a new connection is worth another try.
-	unavailable := false
-	send := func(woken bool) {
-		if !isHypervisorNode() || unavailable && !woken {
-			return
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), guestInventoryTimeout+time.Minute)
-		defer cancel()
-		err := sendGuestInventory(ctx, privRunner(), client.New(cfgManager, logger))
-		var refused *client.GuestInventoryError
-		unavailable = errors.As(err, &refused) && refused.Status == http.StatusNotFound
-		switch {
-		case unavailable:
-			logger.Debug("guest inventory: this server does not accept guest lists")
-		case err != nil:
-			warnUnlessStopping(err, "guest inventory: not sent")
+	r := &guestReporter{
+		marker: filepath.Join(filepath.Dir(cfgManager.GetConfigFile()), "guest-list-sent"),
+		isNode: isHypervisorNode,
+		send: func(ctx context.Context) error {
+			return sendGuestInventory(ctx, privRunner(), client.New(cfgManager, logger))
+		},
+		sendGone: func(ctx context.Context) error {
+			return client.New(cfgManager, logger).SendNotAHypervisor(ctx)
+		},
+		goneAfter: guestInventoryInterval,
+	}
+	go guestInventoryLoop(stopCh, guestInventoryWake, guestInventoryInterval, guestInventoryMinGap, guestInventoryJitter, r.report)
+}
+
+type guestReporter struct {
+	// marker exists while the server may hold a guest list from this host.
+	marker         string
+	isNode         func() bool
+	send, sendGone func(context.Context) error
+	goneAfter      time.Duration
+
+	// unavailable: the server has no guest lists; only a new connection is worth another try.
+	unavailable bool
+	absentSince time.Time
+}
+
+func (r *guestReporter) report(woken bool) {
+	ctx, cancel := context.WithTimeout(context.Background(), guestInventoryTimeout+time.Minute)
+	defer cancel()
+	if !r.isNode() {
+		r.reportGone(ctx)
+		return
+	}
+	r.absentSince = time.Time{}
+	if r.unavailable && !woken {
+		return
+	}
+	err := r.send(ctx)
+	var refused *client.GuestInventoryError
+	r.unavailable = errors.As(err, &refused) && refused.NotSupported()
+	switch {
+	case r.unavailable:
+		logger.Debug("guest inventory: this server does not accept guest lists")
+	case err != nil:
+		warnUnlessStopping(err, "guest inventory: not sent")
+	default:
+		if _, err := os.Lstat(r.marker); os.IsNotExist(err) {
+			if err := os.WriteFile(r.marker, nil, 0o600); err != nil {
+				logger.WithError(err).Warn("guest inventory: could not record that a list was sent")
+			}
 		}
 	}
-	go guestInventoryLoop(stopCh, guestInventoryWake, guestInventoryInterval, guestInventoryMinGap, guestInventoryJitter, send)
+}
+
+// reportGone waits goneAfter first, because pvesh is missing for a moment while its package is upgraded.
+func (r *guestReporter) reportGone(ctx context.Context) {
+	if _, err := os.Lstat(r.marker); err != nil {
+		return
+	}
+	if r.absentSince.IsZero() {
+		r.absentSince = time.Now()
+	}
+	if time.Since(r.absentSince) < r.goneAfter {
+		return
+	}
+	err := r.sendGone(ctx)
+	var refused *client.GuestInventoryError
+	if err != nil && (!errors.As(err, &refused) || !refused.NotSupported()) {
+		warnUnlessStopping(err, "guest inventory: could not tell the server that this host is no longer a hypervisor")
+		return
+	}
+	logger.Info("This host no longer runs a hypervisor; its guest list is closed")
+	if err := os.Remove(r.marker); err != nil {
+		logger.WithError(err).Warn("guest inventory: could not remove the record of a sent list")
+	}
 }
 
 func guestInventoryLoop(stopCh, wake <-chan struct{}, interval, minGap, jitter time.Duration, send func(woken bool)) {

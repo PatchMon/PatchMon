@@ -12,6 +12,7 @@ import (
 const (
 	CodeIdentityChanged    = "identity_changed"
 	CodeGuestGone          = "guest_gone"
+	CodeGuestNotHere       = "guest_not_here"
 	CodeGuestLocked        = "guest_locked"
 	CodeGuestProtected     = "guest_protected"
 	CodeNotSupported       = "snapshots_not_supported"

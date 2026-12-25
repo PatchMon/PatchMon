@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -535,6 +536,12 @@ func (e *GuestInventoryError) Error() string {
 	return fmt.Sprintf("guest inventory failed with status %d: %s", e.Status, e.Body)
 }
 
+// NotSupported reports whether the server is too old for guest lists: /hosts/guests then matches the
+// path of a host and answers 405.
+func (e *GuestInventoryError) NotSupported() bool {
+	return e.Status == http.StatusNotFound || e.Status == http.StatusMethodNotAllowed
+}
+
 // SendGuestInventory posts the hypervisor's guest list to /hosts/guests.
 func (c *Client) SendGuestInventory(ctx context.Context, inv *hypervisor.Inventory) error {
 	if agentStopping() {
@@ -547,6 +554,18 @@ func (c *Client) SendGuestInventory(ctx context.Context, inv *hypervisor.Invento
 	if len(inv.Guests) > hypervisor.MaxGuests || len(body) > hypervisor.MaxInventoryBytes {
 		return fmt.Errorf("the guest list has %d guests in %d bytes; the server takes at most %d guests in %d bytes", len(inv.Guests), len(body), hypervisor.MaxGuests, hypervisor.MaxInventoryBytes)
 	}
+	return c.postGuests(ctx, body)
+}
+
+// SendNotAHypervisor tells the server that this host no longer runs a hypervisor, so it can drop the guests.
+func (c *Client) SendNotAHypervisor(ctx context.Context) error {
+	if agentStopping() {
+		return procgroup.ErrStopping
+	}
+	return c.postGuests(ctx, []byte(`{"hypervisor":false}`))
+}
+
+func (c *Client) postGuests(ctx context.Context, body []byte) error {
 	resp, err := c.client.R().
 		SetContext(ctx).
 		SetHeader("Content-Type", "application/json").

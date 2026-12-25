@@ -73,7 +73,7 @@ func (d *Driver) guest(ctx context.Context, want hypervisor.Identity) (*guest, e
 	}
 	g := &guest{node: node, clustered: cluster != "", kind: want.Kind, id: want.ExternalID, path: "/nodes/" + node + "/" + apiType + "/" + want.ExternalID}
 	file := filepath.Join(d.root, "nodes", node, guestTypes[apiType].dir, want.ExternalID+".conf")
-	if _, err := os.Lstat(file); errors.Is(err, fs.ErrNotExist) {
+	if _, err := onConfig(ctx, func() (os.FileInfo, error) { return os.Lstat(file) }); errors.Is(err, fs.ErrNotExist) {
 		return nil, hypervisorError(hypervisor.CodeGuestGone, "guest %s is not on this node", want.ExternalID)
 	} else if err != nil {
 		return nil, err
@@ -85,6 +85,16 @@ func (d *Driver) guest(ctx context.Context, want hypervisor.Identity) (*guest, e
 		return nil, hypervisorError(hypervisor.CodeIdentityChanged, "guest %s is not the expected one: %s", want.ExternalID, why)
 	}
 	return g, nil
+}
+
+// snapshotGuest is guest for work on an existing snapshot. A guest that is not here may have taken its
+// snapshot to another node, which is not the same as a snapshot that is gone.
+func (d *Driver) snapshotGuest(ctx context.Context, want hypervisor.Identity) (*guest, error) {
+	g, err := d.guest(ctx, want)
+	if hypervisor.CodeOf(err, "") == hypervisor.CodeGuestGone {
+		return nil, hypervisorError(hypervisor.CodeGuestNotHere, "guest %s is not on this node", want.ExternalID)
+	}
+	return g, err
 }
 
 // loadConfig reads the running configuration; without --current pvesh shows changes that are only pending.
@@ -590,7 +600,7 @@ func (d *Driver) SnapshotStatus(ctx context.Context, want hypervisor.Identity, s
 	if err != nil {
 		return hypervisor.State{}, err
 	}
-	g, err := d.guest(ctx, want)
+	g, err := d.snapshotGuest(ctx, want)
 	if err != nil {
 		return hypervisor.State{}, err
 	}
@@ -623,7 +633,8 @@ func (d *Driver) SnapshotStatus(ctx context.Context, want hypervisor.Identity, s
 	return st, nil
 }
 
-// DeleteSnapshot implements hypervisor.Provider. A snapshot that is already gone counts as deleted.
+// DeleteSnapshot implements hypervisor.Provider. A snapshot that is gone from its guest
+// counts as deleted; one whose guest is on another node does not.
 func (d *Driver) DeleteSnapshot(ctx context.Context, want hypervisor.Identity, s hypervisor.Snapshot) error {
 	if err := s.Validate(false, true); err != nil {
 		return hypervisorError(hypervisor.CodeNotOurSnapshot, "%v", err)
@@ -634,7 +645,7 @@ func (d *Driver) DeleteSnapshot(ctx context.Context, want hypervisor.Identity, s
 	if err := d.refuseWhileBusy(ctx); err != nil {
 		return err
 	}
-	g, err := d.guest(ctx, want)
+	g, err := d.snapshotGuest(ctx, want)
 	if err != nil {
 		return err
 	}
