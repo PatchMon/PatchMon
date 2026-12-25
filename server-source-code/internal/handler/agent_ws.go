@@ -33,6 +33,7 @@ type AgentWSHandler struct {
 	onSshProxyMessage OnSshProxyMessage
 	onDisconnect      OnAgentDisconnect
 	onConnect         OnAgentConnect
+	current           func(context.Context) bool
 	upgrader          websocket.Upgrader
 }
 
@@ -50,6 +51,13 @@ func WithOnAgentDisconnect(f OnAgentDisconnect) AgentWSHandlerOption {
 func WithOnAgentConnect(f OnAgentConnect) AgentWSHandlerOption {
 	return func(h *AgentWSHandler) {
 		h.onConnect = f
+	}
+}
+
+// WithCurrentContext refuses a connection whose hostname changed context while it was being set up.
+func WithCurrentContext(f func(context.Context) bool) AgentWSHandlerOption {
+	return func(h *AgentWSHandler) {
+		h.current = f
 	}
 }
 
@@ -109,6 +117,11 @@ func (h *AgentWSHandler) ServeWS(w http.ResponseWriter, r *http.Request) {
 	// can be scoped without a database round-trip. Empty in single-context mode.
 	h.registry.Register(apiID, secure, hostctx.TenantHostKey(connCtx), agentCapabilitiesHeader(r.Header.Get("X-Agent-Capabilities"))...)
 	h.registry.SetConnection(apiID, conn)
+	if h.current != nil && !h.current(connCtx) {
+		h.registry.UnregisterConn(apiID, conn)
+		_ = conn.Close()
+		return
+	}
 	if _, gated := gatedRoute(connCtx); gated {
 		if now, err := h.hosts.GetByApiID(connCtx, apiID); err == nil && now != nil && now.ReadOnlyAt != nil {
 			h.registry.UnregisterConn(apiID, conn)

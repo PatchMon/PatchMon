@@ -311,7 +311,7 @@ jobs:
       uses: https://github.com/actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
       with:
         path: .mscp-cache
-        key: mscp-${{ hashFiles('agent-source-code/internal/integrations/compliance/mscp/gen/main.go') }}
+        key: mscp-${{ hashFiles('agent-source-code/ee/mscp/gen/main.go') }}
       if: ${{ !cancelled() }}
     - name: Download mSCP tarballs
       if: ${{ !cancelled() && (steps.mscp-cache.outputs.cache-hit != 'true') }}
@@ -324,7 +324,7 @@ jobs:
         done
     - name: Regenerate and diff embedded mSCP data
       working-directory: agent-source-code
-      run: go run ./internal/integrations/compliance/mscp/gen -check -cache "$MSCP_CACHE"
+      run: go run ./ee/mscp/gen -check -cache "$MSCP_CACHE"
       if: ${{ !cancelled() }}
   agent-test:
     name: Agent Tests

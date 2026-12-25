@@ -15,7 +15,13 @@ import { DiWindows } from "react-icons/di";
 import { SiApple, SiFreebsd, SiLinux, SiProxmox } from "react-icons/si";
 import { Link, useNavigate } from "react-router-dom";
 import { useAuth } from "../contexts/AuthContext";
-import { useMacLicenceGate } from "../hooks/useMacLicenceGate";
+import { MacOSPackageInstall, OptionToggle } from "../ee/macos/lazy";
+import {
+	MAC_TOOLS_HINT,
+	MAC_TOOLS_LABEL,
+	MACOS_PLATFORM,
+} from "../ee/macos/macosAgent";
+import { useMacLicenceGate } from "../ee/macos/useMacLicenceGate";
 import {
 	adminHostsAPI,
 	dashboardAPI,
@@ -24,15 +30,9 @@ import {
 } from "../utils/api";
 import { MSCP_SCANNER_LABEL } from "../utils/complianceProfiles";
 import { isLicenseLimitError, LICENCE_SETTINGS_PATH } from "../utils/license";
-import {
-	MAC_TOOLS_HINT,
-	MAC_TOOLS_LABEL,
-	MACOS_PLATFORM,
-} from "../utils/macosAgent";
 import { invalidateHostScope } from "../utils/queryScopes";
 import { windowsInstallCommand } from "../utils/windowsScript";
 import NoLicenceBadge from "./licence/NoLicenceBadge";
-import { MacOSPackageInstall, OptionToggle } from "./macos/lazy";
 import ServerUrlCorsWarning from "./ServerUrlCorsWarning";
 import ModalPortal from "./ui/ModalPortal";
 import Toggle from "./ui/Toggle";

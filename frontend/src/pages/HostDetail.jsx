@@ -86,9 +86,10 @@ import TableShell from "../components/ui/TableShell";
 import Toggle from "../components/ui/Toggle";
 import Tooltip from "../components/ui/Tooltip";
 import { useDialogFocus } from "../components/ui/useDialogFocus";
-import HostVulnerabilitiesTab from "../components/vulnerabilities/HostVulnerabilitiesTab";
 import { useAuth } from "../contexts/AuthContext";
 import { useToast } from "../contexts/ToastContext";
+import { MACOS_PATCH_ALL_TITLE } from "../ee/macos/macosAgent";
+import HostVulnerabilitiesTab from "../ee/vulnerabilities/HostVulnerabilitiesTab";
 import { useHostDetailTab } from "../hooks/useHostDetailTab";
 import { usePageRefresh } from "../hooks/usePageRefresh";
 import { useTick } from "../hooks/useTick";
@@ -114,11 +115,11 @@ import { shortImageId } from "../utils/docker";
 import {
 	hostIsFreeBSD,
 	hostIsWindows,
+	isMacOSHost,
 	showsSELinuxStatus,
 } from "../utils/hostPlatform";
 import { effectivePolicyQueryKey } from "../utils/hostPolicy";
 import { hypervisorKeys, nodeSummaryQuery } from "../utils/hypervisorApi";
-import { isMacOSHost, MACOS_PATCH_ALL_TITLE } from "../utils/macosAgent";
 import { OSIcon } from "../utils/osIcons.jsx";
 import { patchingAPI, patchRunsToast } from "../utils/patchingApi";
 import {

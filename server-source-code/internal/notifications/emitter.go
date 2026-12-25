@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
@@ -55,6 +56,18 @@ type Event struct {
 	ReferenceID   string
 	Metadata      map[string]interface{}
 	ObservedAt    time.Time
+}
+
+var multiContextEnabled = hostctx.MultiContextEnabled
+
+// contextID ties a delivery to ctx's context. On a single-context server a job's host is only the
+// proxy's hostname, so a missing ID is worth a warning in a multi-context process alone.
+func (e *Emitter) contextID(ctx context.Context, tenantHost, eventType string) string {
+	id := hostctx.ContextID(ctx)
+	if id == "" && tenantHost != "" && e.log != nil && multiContextEnabled() {
+		e.log.Warn("notifications: queued without a context ID", "context", sanitizeLogValue(tenantHost), "event_type", sanitizeLogValue(eventType))
+	}
+	return id
 }
 
 // EmitForAlert dispatches alert notifications via matching routes.
@@ -219,6 +232,7 @@ func (e *Emitter) emit(ctx context.Context, d *database.DB, tenantHost string, e
 		}
 		payload := NotificationDeliverPayload{
 			Host:             tenantHost,
+			ContextID:        e.contextID(ctx, tenantHost, ev.Type),
 			DestinationID:    row.DestinationID,
 			RouteID:          row.ID,
 			ChannelType:      row.ChannelType,
@@ -284,6 +298,7 @@ func (e *Emitter) EnqueueToDestination(ctx context.Context, d *database.DB, tena
 	}
 	task, err := NewNotificationDeliverTask(NotificationDeliverPayload{
 		Host:             tenantHost,
+		ContextID:        e.contextID(ctx, tenantHost, ev.Type),
 		DestinationID:    destinationID,
 		RouteID:          "",
 		ChannelType:      dest.ChannelType,

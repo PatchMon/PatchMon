@@ -155,7 +155,7 @@ else
   echo "warning: PATCHMON_AGENT_SIGNING_KEY is not set, so the agent binaries are unsigned." >&2
   echo "  Agents running as the patchmon user refuse unsigned updates." >&2
 fi
-macos_pkg=agent-source-code/packaging/macos/build/PatchMonAgent.pkg
+macos_pkg=agent-source-code/ee/packaging/macos/build/PatchMonAgent.pkg
 if [ -f "$macos_pkg" ]; then
   pkg_version=""
   if command -v xar >/dev/null 2>&1; then
@@ -170,7 +170,7 @@ if [ -f "$macos_pkg" ]; then
     echo "==> Staged PatchMonAgent.pkg ($pkg_version)"
   else
     echo "warning: skipping $macos_pkg: its version '${pkg_version:-unknown}' is not $VERSION." >&2
-    echo "  Rebuild it with: VERSION=$VERSION agent-source-code/packaging/macos/build-pkg.sh" >&2
+    echo "  Rebuild it with: VERSION=$VERSION agent-source-code/ee/packaging/macos/build-pkg.sh" >&2
   fi
 fi
 

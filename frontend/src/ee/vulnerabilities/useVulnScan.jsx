@@ -1,0 +1,56 @@
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useState } from "react";
+import LicenceLimitLink from "../../components/licence/LicenceLimitLink";
+import { useToast } from "../../contexts/ToastContext";
+import {
+	invalidateVulnData,
+	scanErrorMessage,
+	scanResultMessage,
+	vulnAPI,
+} from "./vulnApi";
+
+const POLL_MS = 10000;
+const POLL_FOR_MS = 3 * 60 * 1000;
+
+export const useVulnScan = () => {
+	const queryClient = useQueryClient();
+	const toast = useToast();
+	const [pollUntil, setPollUntil] = useState(null);
+
+	useEffect(() => {
+		if (!pollUntil) return undefined;
+		const id = setInterval(() => {
+			if (Date.now() > pollUntil) {
+				setPollUntil(null);
+				return;
+			}
+			invalidateVulnData(queryClient);
+		}, POLL_MS);
+		return () => clearInterval(id);
+	}, [pollUntil, queryClient]);
+
+	const mutation = useMutation({
+		mutationFn: ({ body }) => vulnAPI.scan(body),
+		onSuccess: (res, { body, done }) => {
+			const m = scanResultMessage(res, body);
+			const content = m.licenceLink ? (
+				<span>
+					{m.text} <LicenceLimitLink />
+				</span>
+			) : (
+				m.text
+			);
+			if (m.level === "warning") toast.warning(content);
+			else toast.success(content);
+			done?.();
+			invalidateVulnData(queryClient);
+			if (res?.queued?.length) setPollUntil(Date.now() + POLL_FOR_MS);
+		},
+		onError: (error) => toast.error(scanErrorMessage(error)),
+	});
+
+	return {
+		run: (body, done) => mutation.mutate({ body, done }),
+		isPending: mutation.isPending,
+	};
+};

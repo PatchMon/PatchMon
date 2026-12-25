@@ -114,7 +114,7 @@ describe("RunDetail live to completed", () => {
 		});
 	});
 	beforeAll(async () => {
-		await import("../../components/macos/MacSkippedNotice");
+		await import("../../ee/macos/MacSkippedNotice");
 	});
 	afterEach(() => {
 		vi.unstubAllGlobals();

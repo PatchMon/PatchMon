@@ -93,7 +93,7 @@ func Middleware(registry *Registry, poolCache *PoolCache, redisCache *RedisCache
 
 			host := ForwardedHost(r)
 			entry := registry.GetByHost(host)
-			db, err := poolCache.ForEntry(r.Context(), entry)
+			db, release, err := poolCache.acquire(r.Context(), entry)
 			if err != nil {
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(http.StatusServiceUnavailable)
@@ -112,6 +112,8 @@ func Middleware(registry *Registry, poolCache *PoolCache, redisCache *RedisCache
 				})
 				return
 			}
+
+			defer release()
 
 			ctx := WithDB(r.Context(), db)
 			ctx = WithEntry(ctx, entry)

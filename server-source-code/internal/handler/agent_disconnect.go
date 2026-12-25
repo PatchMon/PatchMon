@@ -16,8 +16,7 @@ import (
 )
 
 // agentDisconnectDBTimeout bounds the DB calls that happen after a WebSocket
-// drop. The caller's ctx is the WS request context which is already cancelled
-// by the time we run, so we detach to a fresh context for these short queries.
+// drop, when the caller's ctx, the WS request context, is already cancelled.
 const agentDisconnectDBTimeout = 5 * time.Second
 
 // NewAgentDisconnectHandler returns an OnAgentDisconnect callback that:
@@ -46,16 +45,11 @@ func NewAgentDisconnectHandler(
 	}
 	return func(ctx context.Context, apiID string) {
 		disconnectedAt := time.Now()
-		// The WS-derived ctx is typically cancelled the moment we get here.
-		// context.WithTimeout on a cancelled parent is still short-circuited,
-		// so detach via context.Background and re-thread the tenant DB
-		// explicitly through the resolver to preserve tenant routing.
-		// Both alerts.OnDisconnect and the patch-run cleanup below depend on
-		// this — the previous version passed the cancelled WS ctx to alerts,
-		// silently failing every host_down alert query at boot.
+		// ctx is cancelled by now, but its values must stay: the queued alert is
+		// tied to its context by the entry they hold.
 		resolvedDB := db.DB(ctx)
 		tenantHost := hostctx.TenantHostKey(ctx)
-		dbCtx, cancel := context.WithTimeout(hostctx.WithDB(context.Background(), resolvedDB), agentDisconnectDBTimeout)
+		dbCtx, cancel := context.WithTimeout(hostctx.WithDB(context.WithoutCancel(ctx), resolvedDB), agentDisconnectDBTimeout)
 		defer cancel()
 
 		if reconnected(ctx, apiID) {

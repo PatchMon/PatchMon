@@ -1,4 +1,4 @@
-import { isMacOSHost } from "./macosAgent";
+import { isMacOSHost } from "./hostPlatform";
 import { FOUR_EYES_APPROVAL_REQUIRED } from "./patchingApi";
 import { isProxmox, PROXMOX_PARTIAL_UPGRADE } from "./proxmox";
 import { hostOsType, isWindowsOs } from "./windowsPatching";

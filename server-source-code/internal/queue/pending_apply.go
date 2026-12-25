@@ -23,6 +23,7 @@ const PendingApplyChunk = 500
 // PendingApplyPayload is one chunk of a bulk Apply, in the context named by Host.
 type PendingApplyPayload struct {
 	Host      string   `json:"host"`
+	ContextID string   `json:"context_id,omitempty"`
 	JobID     string   `json:"job_id"`
 	PolicyID  string   `json:"policy_id"`
 	HostIDs   []string `json:"host_ids"`
@@ -106,6 +107,11 @@ func (h *PendingApplyHandler) ProcessTask(ctx context.Context, t *asynq.Task) er
 	if err != nil {
 		h.releaseMarksIfFinal(ctx, p, err)
 		return err
+	}
+	if movedContext(ctx, p.ContextID) {
+		h.log.Warn("pending apply: dropped, its hostname belongs to another context now", "job_id", p.JobID, "context_id", p.ContextID)
+		h.releaseMarksIfFinal(ctx, p, asynq.SkipRetry)
+		return nil
 	}
 	ctx = hostctx.WithDB(ctx, d)
 	rdb := h.rdb

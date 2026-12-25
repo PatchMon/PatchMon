@@ -107,7 +107,7 @@ func newClient(cfg Config) *client {
 	if cfg.allowLocalHTTP {
 		hc = &http.Client{Timeout: 20 * time.Second}
 	} else {
-		hc = netguard.GuardedClient(20 * time.Second)
+		hc = netguard.OperatorClient(20 * time.Second)
 	}
 	hc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	return &client{cfg: cfg, http: hc}

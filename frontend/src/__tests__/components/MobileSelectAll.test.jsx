@@ -40,7 +40,7 @@ describe("MobileSelectAll", () => {
 		"pages/PackageDetail.jsx",
 		"pages/Patching.jsx",
 		"components/hosts/HostsGroupSection.jsx",
-		"components/vulnerabilities/HostsTab.jsx",
+		"ee/vulnerabilities/HostsTab.jsx",
 	])("%s offers select all on mobile", (file) => {
 		const source = readFileSync(resolve(__dirname, "../..", file), "utf8");
 		expect(source).toContain("<MobileSelectAll");

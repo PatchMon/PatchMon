@@ -7,7 +7,7 @@ import AddHostWizard from "../../components/AddHostWizard";
 vi.mock("../../contexts/AuthContext", () => ({
 	useAuth: () => ({ canManageLicense: () => false }),
 }));
-vi.mock("../../hooks/useMacLicenceGate", () => ({
+vi.mock("../../ee/macos/useMacLicenceGate", () => ({
 	useMacLicenceGate: () => ({
 		locked: false,
 		destination: null,
