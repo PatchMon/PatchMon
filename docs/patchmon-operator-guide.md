@@ -272,7 +272,7 @@ Check the [GitHub releases page](https://github.com/PatchMon/PatchMon/releases) 
 
 #### Before you upgrade to 2.2.0 {#before-you-upgrade-to-2-2-0}
 
-PatchMon 2.2.0 changes the database the first time it starts, and an earlier version will not start against the upgraded database. Do steps 1 to 3 while your current version is still running.
+PatchMon 2.2.0 changes the database the first time it starts, and an earlier version will not start against the upgraded database. Do steps 1 to 4 while your current version is still running.
 
 **1. Back up the database**
 
@@ -319,11 +319,15 @@ All three must return no rows. If any returns rows, resolve them now, before upg
 
 If an email destination uses `localhost`, `127.0.0.1` or `::1` as its SMTP host, it keeps working on ports 25, 465, 587 and 2525. On any other port 2.2.0 refuses it: before you upgrade, move the relay to one of those ports, or use the server's LAN address as the SMTP host. When it starts, 2.2.0 logs `a saved email destination will not deliver` for each enabled destination it refuses.
 
-**4. Remove the `guacd` service**
+**4. Check where saved SSH host keys are kept**
+
+If you set `PATCHMON_SSH_KNOWN_HOSTS`, it must point to a file inside a mounted folder that the server can write to, for example `/data/ssh/known_hosts` with `/data/ssh` mounted. Do not mount the file on its own. 2.2.0 carries your saved keys over by writing a new file next to the old one and renaming it into place, and a file that is itself a mount cannot be replaced that way. Until the keys are carried over, the Web SSH Terminal does not connect in Direct mode, and the server logs `saved SSH host keys not carried over; direct SSH stays off until they are`.
+
+**5. Remove the `guacd` service**
 
 In-browser RDP has been removed and the server no longer uses the `guacd` container. Follow [Upgrading to 2.1.55: in-browser RDP removed](#upgrading-to-2-1-55-rdp-removed), which ends with the `docker compose pull` and `docker compose up -d --remove-orphans` that perform the upgrade.
 
-**5. Let the first start finish**
+**6. Let the first start finish**
 
 On its first start the new server applies its database migrations before it listens for connections, so PatchMon is unavailable until they finish. They add new tables and columns, copy your existing patch policies and each host's integration settings into Host Policies (see [the note on rollout rings](#upgrading-rollout-rings)), and add the uniqueness rules checked in step 2. No existing table or column is removed.
 

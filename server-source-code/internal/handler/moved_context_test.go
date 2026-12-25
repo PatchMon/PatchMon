@@ -3,6 +3,7 @@ package handler
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -13,9 +14,15 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/agentregistry"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/context/hostctxtest"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/notifications"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtest"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/queue"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
+	"github.com/alicebob/miniredis/v2"
 	"github.com/gorilla/websocket"
+	"github.com/hibiken/asynq"
 )
 
 func TestOidcEntryFollowsTheContext(t *testing.T) {
@@ -110,5 +117,45 @@ func TestAgentConnectingDuringAMoveIsClosed(t *testing.T) {
 		}
 		_ = conn.Close()
 		srv.Close()
+	}
+}
+
+func TestAgentDownAlertStaysInItsContext(t *testing.T) {
+	const host = "acme.example"
+	a, b := &hostctx.Entry{ID: "a", Host: host, DatabaseURL: "db-a"}, &hostctx.Entry{ID: "b", Host: host, DatabaseURL: "db-b"}
+	dbs := map[*hostctx.Entry]*database.DB{a: pgtest.OpenEmpty(t), b: pgtest.OpenEmpty(t)}
+	opt := asynq.RedisClientOpt{Addr: miniredis.RunT(t).Addr()}
+	client, inspector := asynq.NewClient(opt), asynq.NewInspector(opt)
+	defer func() { _, _ = client.Close(), inspector.Close() }()
+
+	resolver := &hostctx.DBResolver{}
+	onDisconnect := NewAgentDisconnectHandler(resolver, store.NewHostsStore(resolver), store.NewPatchRunsStore(resolver), nil,
+		notifications.NewEmitter(client, nil, nil), slog.New(slog.DiscardHandler))
+	apiID := insertBulkTestHost(t, dbs[a], "apt")
+	run := insertRunningPatchRun(t, dbs[a], apiID)
+	ctx, cancel := context.WithCancel(hostctx.WithDB(hostctx.WithEntry(context.Background(), a), dbs[a]))
+	cancel()
+	onDisconnect(ctx, apiID)
+	if status := patchRunStatus(t, dbs[a], run); status != "agent_disconnected" {
+		t.Errorf("the host's patch run is %q", status)
+	}
+
+	tasks, err := inspector.ListPendingTasks(notifications.QueueNotifications)
+	if err != nil || len(tasks) != 1 {
+		t.Fatalf("%d alerts queued, %v", len(tasks), err)
+	}
+	for owner, want := range map[*hostctx.Entry]int{b: 0, a: 1} {
+		pools := hostctxtest.PoolCache(hostctxtest.Registry(t, owner), map[string]*database.DB{host: dbs[owner]})
+		deliver := queue.NewNotificationDeliverHandler(nil, pools, nil, nil, nil)
+		if err := deliver.ProcessTask(context.Background(), asynq.NewTask(tasks[0].Type, tasks[0].Payload)); err != nil {
+			t.Fatal(err)
+		}
+		var got int
+		if err := dbs[owner].RawQueryRow(context.Background(), `SELECT count(*) FROM alerts`).Scan(&got); err != nil {
+			t.Fatal(err)
+		}
+		if got != want {
+			t.Errorf("hostname owned by %s: %d alerts, want %d", owner.ID, got, want)
+		}
 	}
 }

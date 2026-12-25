@@ -15,6 +15,7 @@ import (
 	"mime/quotedprintable"
 	"net"
 	"net/mail"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -139,6 +140,16 @@ func PublicError(err error) error {
 		return publicError{se}
 	}
 	return err
+}
+
+// StoredError replaces the raw dial error in a text that an earlier release stored.
+func StoredError(s string) string {
+	prefix := "smtp " + string(StageDial) + ": "
+	msg, ok := strings.CutPrefix(s, prefix)
+	if !ok || slices.Contains([]string{msgNoMail, msgBlocked, netguard.ErrMailPort.Error()}, msg) {
+		return s
+	}
+	return prefix + msgNoMail
 }
 
 func newSendError(stage Stage, err error) *SendError {

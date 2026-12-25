@@ -5,6 +5,7 @@ import (
 	"net/url"
 	"regexp"
 
+	"github.com/PatchMon/PatchMon/server-source-code/internal/mailer"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/netguard"
 )
 
@@ -57,6 +58,8 @@ var (
 	urlRe          = regexp.MustCompile(`(?i)([a-z][a-z0-9+.-]*)://[^\s"'<>]*`)
 	urlHostRe      = regexp.MustCompile(`(?i)^[a-z][a-z0-9+.-]*://(?:[^/?#@\s]*@)?([^/?#@\s\\]+)`)
 	storedURLError = regexp.MustCompile(`(?i)^(get|post|put|head|parse) "`)
+	// Email errors from 2.0, which had no "smtp" prefix.
+	storedMailError = regexp.MustCompile(`^((dial|read|write) tcp|tls: |x509: |(remote|local) error: tls: |EOF$|(short|unexpected multi-line) response: |invalid response code: )`)
 )
 
 func redactURLs(s string) string {
@@ -70,13 +73,13 @@ func redactURLs(s string) string {
 }
 
 // StoredDeliveryError cleans an error_message saved by an earlier release, which held the raw
-// network error with the destination's full URL.
+// network error.
 func StoredDeliveryError(s *string) *string {
 	if s == nil {
 		return nil
 	}
-	out := redactURLs(*s)
-	if storedURLError.MatchString(*s) {
+	out := mailer.StoredError(redactURLs(*s))
+	if storedURLError.MatchString(*s) || storedMailError.MatchString(*s) {
 		out = DeliveryUnreachable
 	}
 	return &out
