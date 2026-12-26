@@ -855,7 +855,9 @@ type MspFleetFamily struct {
 	ReadAt      pgtype.Timestamp `json:"read_at"`
 	FamilyDueAt pgtype.Timestamp `json:"family_due_at"`
 	NotBefore   pgtype.Timestamp `json:"not_before"`
-	AskedAt     pgtype.Timestamp `json:"asked_at"`
+	CalledAt    pgtype.Timestamp `json:"called_at"`
+	AnsweredAt  pgtype.Timestamp `json:"answered_at"`
+	PageOpened  bool             `json:"page_opened"`
 	Notice      *string          `json:"notice"`
 	Failures    int32            `json:"failures"`
 }

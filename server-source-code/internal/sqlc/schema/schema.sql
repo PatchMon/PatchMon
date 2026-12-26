@@ -2070,7 +2070,9 @@ CREATE TABLE IF NOT EXISTS msp_fleet_family (
     read_at TIMESTAMP(3),
     family_due_at TIMESTAMP(3),
     not_before TIMESTAMP(3),
-    asked_at TIMESTAMP(3),
+    called_at TIMESTAMP(3),
+    answered_at TIMESTAMP(3),
+    page_opened BOOLEAN NOT NULL DEFAULT false,
     notice TEXT,
     failures INTEGER NOT NULL DEFAULT 0
 );

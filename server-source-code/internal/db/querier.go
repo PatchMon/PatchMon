@@ -1054,6 +1054,7 @@ type Querier interface {
 	NoteFleetHomeFailure(ctx context.Context, arg NoteFleetHomeFailureParams) error
 	NoteFleetLicenceInstall(ctx context.Context, arg NoteFleetLicenceInstallParams) (int64, error)
 	NoteFleetLicenceTry(ctx context.Context, arg NoteFleetLicenceTryParams) error
+	OpenFleetPage(ctx context.Context, calledBefore pgtype.Timestamp) error
 	OpenFleetReport(ctx context.Context, arg OpenFleetReportParams) (OpenFleetReportRow, error)
 	// Who else could approve a run: an active user whose role can view hosts and manage patching, and for a run
 	// that may reboot its host also reboot hosts, as ApproveRun requires.
@@ -1390,7 +1391,6 @@ type Querier interface {
 	UseFleetCode(ctx context.Context, arg UseFleetCodeParams) (int64, error)
 	// A value that is not a JSON boolean (including null) counts as absent; the tables' CHECK keeps others out.
 	VulnScanningEnabledForHosts(ctx context.Context, hostIds []string) ([]VulnScanningEnabledForHostsRow, error)
-	WantFleetFamily(ctx context.Context, arg WantFleetFamilyParams) error
 }
 
 var _ Querier = (*Queries)(nil)

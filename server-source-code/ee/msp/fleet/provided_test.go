@@ -418,3 +418,34 @@ func TestAMemberCannotAskForALicenceNobodyOffered(t *testing.T) {
 		t.Fatalf("a request with a bad hash: %d %s", out.status, out.body)
 	}
 }
+
+func TestAClientThatRemovesItsOwnLicenceLaterGetsTheProvidedOne(t *testing.T) {
+	for name, status := range map[string]string{"active": "active", "suspended": "suspended"} {
+		t.Run(name, func(t *testing.T) {
+			p := newProvidedWorld(t)
+			home, _ := p.home()
+			client := p.node("client")
+			own := p.activate(client, licensetest.Licence{Plan: "pro", Grace: 30})
+			p.ls.With(func() { own.Status = status })
+			_ = client.lic.Refresh(t.Context())
+			id, code := home.addProvided("Harbour Dental", true)
+			client.mustJoin(code)
+			for range 2 {
+				client.report()
+				home.sync()
+			}
+			if home.licence(id) != nil || client.heldLicence() != own.ID {
+				t.Fatalf("before: %v, holds %q", home.licence(id), client.heldLicence())
+			}
+			if err := client.lic.Release(t.Context(), "", true); err != nil {
+				t.Fatal(err)
+			}
+			client.report()
+			home.sync()
+			client.report()
+			if got := client.memberLicence(); got != "installed <nil>" {
+				t.Fatal(got)
+			}
+		})
+	}
+}

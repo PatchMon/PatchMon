@@ -315,8 +315,8 @@ func (a *api) listClients(w http.ResponseWriter, r *http.Request) {
 		a.answer(w, r, 0, nil, err)
 		return
 	}
-	a.refreshFamily(r.Context(), d)
-	family, err := loadFamily(r.Context(), d)
+	a.pageOpened(r.Context(), d)
+	family, err := loadFamily(r.Context(), d, a.m.now())
 	a.answer(w, r, http.StatusOK, map[string]any{"clients": clients, "totals": totals(clients), "family": family,
 		"home": map[string]any{"address": textOrNil(address), "usable": reachableHost(r, address) != ""}}, err)
 }
@@ -459,6 +459,11 @@ func (a *api) issueCode(w http.ResponseWriter, r *http.Request, err error, confi
 				return err
 			}
 			c.ProvideLicence = *provideLicence
+		}
+		if c.ProvideLicence {
+			if err := refusePromise(ctx, q, now); err != nil {
+				return err
+			}
 		}
 		id := uuid.NewString()
 		if err := q.InsertFleetCode(ctx, db.InsertFleetCodeParams{ID: id, ClientID: c.ID, SecretHash: code.hash(), ConfirmsItself: confirmsItself,

@@ -50,6 +50,7 @@ type fakePortal struct {
 	reasonOnAsk bool
 	hosts       map[string]int
 	before      func()
+	loseAnswers bool
 }
 
 func (f *fakePortal) with(fn func()) {
@@ -212,6 +213,9 @@ func (f *fakePortal) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if body.Family && !f.noFamily {
 		out["family"] = f.family(home)
 	}
+	if f.loseAnswers {
+		panic(http.ErrAbortHandler)
+	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(out)
 }
@@ -319,8 +323,21 @@ func (p *providedWorld) activate(n *node, l licensetest.Licence) *licensetest.Li
 
 func (p *providedWorld) home() (*node, *licensetest.Licence) {
 	p.t.Helper()
-	n := p.node("home")
+	n, l := p.newHome("home")
+	n.portalAnswered()
+	return n, l
+}
+
+// newHome has an MSP licence and has never asked the portal.
+func (p *providedWorld) newHome(name string) (*node, *licensetest.Licence) {
+	p.t.Helper()
+	n := p.node(name)
 	return n, p.activate(n, licensetest.Licence{Plan: "msp", Modules: []string{"core", "msp"}, Grace: 14})
+}
+
+func (n *node) portalAnswered() {
+	n.t.Helper()
+	n.exec(`INSERT INTO msp_fleet_family (id, answered_at) VALUES (1, NOW())`)
 }
 
 func (n *node) addProvided(name string, confirmsItself bool) (id, code string) {

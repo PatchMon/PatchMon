@@ -934,3 +934,57 @@ func TestProvidedRequestIsFlat(t *testing.T) {
 		t.Fatalf("%s, %v", raw, err)
 	}
 }
+
+func TestEntitlementsSayThatALicenceIsProvidedInEveryState(t *testing.T) {
+	x := newProvidedFixture(t)
+	view := func() (EntitlementsView, map[string]any, string) {
+		t.Helper()
+		x.svc.EvictHost("")
+		v := x.svc.View(x.ctx, false)
+		raw, err := json.Marshal(v)
+		x.must(err)
+		var body map[string]any
+		x.must(json.Unmarshal(raw, &body))
+		return v, body, string(raw)
+	}
+	without := func(name string) {
+		t.Helper()
+		if _, body, raw := view(); strings.Contains(raw, `"provided"`) {
+			t.Errorf("%s: %v", name, body["provided"])
+		}
+	}
+	without("no licence")
+	own := x.own(licensetest.Licence{Plan: "pro", Grace: 14})
+	without("an ordinary licence")
+	x.at(time.Now().Add(60 * 24 * time.Hour))
+	without("an ordinary licence that ended")
+	x.at(time.Now())
+	x.must(x.st.Clear(x.ctx, ""))
+	x.ls.With(func() { own.Token = "" })
+
+	l := x.installed()
+	in := func(state State, plan any) {
+		t.Helper()
+		v, body, raw := view()
+		if v.State != state || body["provided"] != true || body["plan"] != plan {
+			t.Errorf("%s: %s", state, raw)
+		}
+		for _, private := range []string{licensetest.Customer, "suspended", "revoked", l.ID} {
+			if strings.Contains(raw, private) {
+				t.Errorf("%s: %q is sent without can_manage_license", state, private)
+			}
+		}
+	}
+	in(StateActive, ProvidedPlan)
+	for _, reason := range []string{"suspended", "revoked"} {
+		x.ls.With(func() { l.Status = reason })
+		if err := x.svc.Refresh(x.ctx); flowCode(err) != "licence_inactive" {
+			t.Fatal(err)
+		}
+		in(StateActive, ProvidedPlan)
+	}
+	x.at(time.Now().Add(32 * 24 * time.Hour))
+	in(StateGrace, ProvidedPlan)
+	x.at(time.Now().Add(60 * 24 * time.Hour))
+	in(StateReadOnly, nil)
+}

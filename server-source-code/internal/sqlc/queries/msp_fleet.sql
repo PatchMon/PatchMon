@@ -192,23 +192,26 @@ SELECT * FROM msp_fleet_family;
 -- name: FleetSyncDue :one
 SELECT (COALESCE((SELECT not_before FROM msp_fleet_family), '-infinity') <= sqlc.arg(now)::timestamp
     AND (EXISTS (SELECT 1 FROM msp_fleet_licences WHERE next_sync_at <= sqlc.arg(now)::timestamp)
+        OR COALESCE((SELECT page_opened FROM msp_fleet_family), false)
         OR (COALESCE((SELECT family_due_at FROM msp_fleet_family), '-infinity') <= sqlc.arg(now)::timestamp
             AND EXISTS (SELECT 1 FROM msp_fleet_clients WHERE removed_at IS NULL))))::boolean;
 
 -- name: BeginFleetSync :one
-INSERT INTO msp_fleet_family (id, not_before) VALUES (1, sqlc.arg(until))
-ON CONFLICT (id) DO UPDATE SET not_before = EXCLUDED.not_before
+INSERT INTO msp_fleet_family (id, not_before, called_at) VALUES (1, sqlc.arg(until), sqlc.arg(now))
+ON CONFLICT (id) DO UPDATE SET not_before = EXCLUDED.not_before, called_at = EXCLUDED.called_at
 WHERE COALESCE(msp_fleet_family.not_before, '-infinity') <= sqlc.arg(now)::timestamp
 RETURNING *;
 
 -- name: EndFleetSync :exec
-UPDATE msp_fleet_family SET not_before = $1, notice = $2, failures = $3, family_due_at = $4, asked_at = $5;
+UPDATE msp_fleet_family SET not_before = $1, notice = $2, failures = $3, family_due_at = $4, answered_at = $5, page_opened = false;
 
 -- name: SaveFleetFamily :exec
 UPDATE msp_fleet_family SET hosts = $1, home_hosts = $2, min_hosts = $3, billed_hosts = $4, pool = $5, read_at = $6;
 
--- name: WantFleetFamily :exec
-UPDATE msp_fleet_family SET family_due_at = sqlc.arg(now) WHERE family_due_at > sqlc.arg(now) AND asked_at < sqlc.arg(asked_before);
+-- name: OpenFleetPage :exec
+INSERT INTO msp_fleet_family (id, page_opened) VALUES (1, true)
+ON CONFLICT (id) DO UPDATE SET page_opened = true
+WHERE msp_fleet_family.called_at IS NULL OR msp_fleet_family.called_at < sqlc.arg(called_before)::timestamp;
 
 -- name: InsertFleetLicenceRequest :exec
 INSERT INTO msp_fleet_licence_requests (home_id, secret_enc, secret_hash, created_at) VALUES ($1, $2, $3, $4) ON CONFLICT (home_id) DO NOTHING;

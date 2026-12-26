@@ -115,7 +115,7 @@ func TestSyncErrors(t *testing.T) {
 func TestAnOfflineHomeSaysSoWithoutACall(t *testing.T) {
 	p := newProvidedWorld(t)
 	home := newNode(t, "home", "core", "msp")
-	home.addProvided("Harbour Dental", false)
+	home.must(200, "GET", "/fleet/clients", nil)
 	home.sync()
 	if home.notice() != noticeOfflineLicence || home.waits() != time.Hour || p.portal.count() != 0 {
 		t.Fatalf("%v for %s, %d calls", home.notice(), home.waits(), p.portal.count())
@@ -244,7 +244,7 @@ func TestFamilyTotal(t *testing.T) {
 	id := p.provideTo(home, client, "Harbour Dental")
 	membership := home.membershipID(id)
 	p.portal.with(func() { p.portal.hosts[membership] = 118 })
-	home.exec(`UPDATE msp_fleet_family SET asked_at = NOW() - INTERVAL '11 minutes'`)
+	home.exec(`UPDATE msp_fleet_family SET called_at = NOW() - INTERVAL '11 minutes'`)
 	home.must(200, "GET", "/fleet/clients", nil)
 	home.sync()
 	v := home.must(200, "GET", "/fleet/clients", nil)
@@ -485,5 +485,182 @@ func TestPortalAddressFollowsTheHandoffAddress(t *testing.T) {
 	pt := newPortal()
 	if pt.origin != "https://portal.example.test" || pt.http.Timeout != portalTimeout || pt.http.CheckRedirect(nil, nil) != http.ErrUseLastResponse {
 		t.Errorf("%q", pt.origin)
+	}
+}
+
+func TestNobodyIsPromisedALicenceThatMayNotCome(t *testing.T) {
+	p := newProvidedWorld(t)
+	home, _ := p.newHome("home")
+	p.portal.refuseWith(503, `{"error":"fleet_disabled"}`)
+	home.syncIfDue("")
+	if p.portal.count() != 0 {
+		t.Fatal("a call before anybody opened the page")
+	}
+	offer := map[string]any{"name": "Harbour Dental", "provide_licence": true}
+	refused := func(code string) {
+		t.Helper()
+		if out := home.api("POST", "/fleet/clients", offer); out.status != 409 || out.code() != code || home.count(`SELECT COUNT(*) FROM msp_fleet_clients WHERE name = 'Harbour Dental'`) != 0 {
+			t.Fatalf("%d %s, want %s", out.status, out.body, code)
+		}
+	}
+	if got := home.notice(); got != noticeUnknown {
+		t.Fatalf("before any answer: %v", got)
+	}
+	refused("licences_unknown")
+	home.syncIfDue("")
+	if got := home.notice(); got != noticeSwitchedOff || p.portal.count() != 1 {
+		t.Fatalf("switched off: %v after %d calls", got, p.portal.count())
+	}
+	refused("licences_switched_off")
+	id, _ := home.addClient("Without a licence", false)
+	home.syncIfDue("")
+	if p.portal.count() != 1 {
+		t.Fatal("asked again within the hour")
+	}
+	p.portal.accept()
+	home.notice()
+	advance(t, time.Hour+time.Minute)
+	home.syncIfDue("")
+	if got := home.notice(); got != nil || p.portal.count() != 2 {
+		t.Fatalf("switched on: %v after %d calls", got, p.portal.count())
+	}
+	home.must(201, "POST", "/fleet/clients", offer)
+	home.must(201, "POST", "/fleet/clients/"+id+"/code", map[string]any{"provide_licence": true})
+
+	p.portal.refuseWith(502, "")
+	advance(t, 2*time.Hour)
+	home.syncIfDue("")
+	if got := home.notice(); got != noticeUnreachable {
+		t.Fatalf("unreachable for a moment: %v", got)
+	}
+	home.must(201, "POST", "/fleet/clients/"+id+"/code", map[string]any{"provide_licence": true})
+	advance(t, answerKept)
+	home.syncIfDue("")
+	if got := home.notice(); got != noticeUnknown {
+		t.Fatalf("no good answer for a day: %v", got)
+	}
+	for _, body := range []map[string]any{{"provide_licence": true}, {}} {
+		if out := home.api("POST", "/fleet/clients/"+id+"/code", body); out.status != 409 || out.code() != "licences_unknown" {
+			t.Fatalf("a new code that offers a licence: %d %s", out.status, out.body)
+		}
+	}
+	home.must(201, "POST", "/fleet/clients/"+id+"/code", map[string]any{"provide_licence": false})
+}
+
+func TestOpeningThePageAsksAtMostEveryTenMinutes(t *testing.T) {
+	p := newProvidedWorld(t)
+	home, _ := p.newHome("home")
+	open := func() int {
+		home.notice()
+		home.sync()
+		return p.portal.count()
+	}
+	for range 2 {
+		if n := open(); n != 1 {
+			t.Fatalf("%d calls for two visits", n)
+		}
+	}
+	advance(t, familyKept+time.Second)
+	if open() != 2 {
+		t.Fatalf("%d calls after ten minutes", p.portal.count())
+	}
+	advance(t, 3*familyEvery)
+	home.sync()
+	if p.portal.count() != 2 {
+		t.Fatal("a call without a client and without a visit")
+	}
+}
+
+func TestExistingLicencesDoNotCareAboutTheNotice(t *testing.T) {
+	p := newProvidedWorld(t)
+	home, _ := p.home()
+	client := p.node("client")
+	id, code := home.addProvided("Harbour Dental", false)
+	home.exec(`UPDATE msp_fleet_family SET answered_at = NULL`)
+	client.mustJoin(code)
+	home.confirm(id)
+	client.report()
+	home.wantLicenceState(id, licenceQueued, nil)
+	home.sync()
+	client.report()
+	if got := client.memberLicence(); got != "installed <nil>" {
+		t.Fatal(got)
+	}
+}
+
+func TestNoLicenceIsOfferedWhileTheHomeCannotProvideOne(t *testing.T) {
+	p := newProvidedWorld(t)
+	home, _ := p.home()
+	client := p.node("client")
+	id := p.provideTo(home, client, "Harbour Dental")
+	for notice, code := range map[string]string{
+		noticeOfflineLicence: "licences_unavailable", noticeNoMSPLicence: "licences_unavailable", noticeLicenceInactive: "licences_unavailable", noticeCopySuspected: "licences_unavailable",
+		noticeSwitchedOff: "licences_switched_off", noticeUnreachable: "",
+	} {
+		home.exec(`UPDATE msp_fleet_family SET notice = $1`, notice)
+		for path, body := range map[string]map[string]any{
+			"/fleet/clients":                 {"name": "Offered " + notice, "provide_licence": true},
+			"/fleet/clients/" + id + "/code": {"provide_licence": true},
+		} {
+			out := home.api("POST", path, body)
+			if code == "" && out.status != 201 || code != "" && (out.status != 409 || out.code() != code) {
+				t.Errorf("%s, %s: %d %s", notice, path, out.status, out.body)
+			}
+		}
+		home.must(201, "POST", "/fleet/clients", map[string]any{"name": "Without " + notice})
+		home.must(201, "POST", "/fleet/clients/"+id+"/code", map[string]any{"provide_licence": false})
+		home.wantLicenceState(id, licenceIssued, nil)
+		client.report()
+		if got := client.memberLicence(); got != "installed <nil>" {
+			t.Errorf("%s: %s", notice, got)
+		}
+	}
+}
+
+func TestALostPortalAnswerIsAskedForAgain(t *testing.T) {
+	p := newProvidedWorld(t)
+	home, _ := p.home()
+	client := p.node("client")
+	id, code := home.addProvided("Harbour Dental", true)
+	client.mustJoin(code)
+	client.report()
+	p.portal.with(func() { p.portal.loseAnswers = true })
+	home.sync()
+	first := p.portal.row(home.membershipID(id)).licence
+	if first == nil || home.count(`SELECT COUNT(*) FROM msp_fleet_licences WHERE claim_code IS NOT NULL`) != 0 {
+		t.Fatal("the answer was not lost")
+	}
+	home.wantLicenceState(id, licenceQueued, nil)
+	p.portal.with(func() { p.portal.loseAnswers = false })
+	client.report()
+	home.sync()
+	client.report()
+	if got := client.memberLicence(); got != "installed <nil>" || client.heldLicence() != first.ID {
+		t.Fatalf("%s with %q, want %q", got, client.heldLicence(), first.ID)
+	}
+}
+
+func TestAHomeWithoutTheModuleStillSendsEnds(t *testing.T) {
+	p := newProvidedWorld(t)
+	home, homeLicence := p.home()
+	client := p.node("client")
+	id := p.provideTo(home, client, "Harbour Dental")
+	membership := home.membershipID(id)
+	p.ls.With(func() { homeLicence.Modules = []string{"core"} })
+	if err := home.lic.Refresh(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	client.must(200, "POST", "/fleet-membership/leave", nil)
+	client.exec(`UPDATE msp_fleet_homes SET next_at = '2000-01-01'`)
+	client.send("", "")
+	calls := p.portal.count()
+	home.sync()
+	if p.portal.count() != calls+1 || p.portal.last()["family"] != false || home.count(`SELECT COUNT(*) FROM msp_fleet_licences WHERE want = 'end' AND next_sync_at IS NOT NULL`) != 1 {
+		t.Fatalf("%d calls, the last one %v", p.portal.count()-calls, p.portal.last())
+	}
+	p.ls.With(func() { homeLicence.Modules = []string{"core", "msp"} })
+	home.sync()
+	if r := p.portal.row(membership); r.state != "ended" || r.reason != reasonLeft {
+		t.Fatalf("%+v", r)
 	}
 }

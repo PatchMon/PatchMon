@@ -56,10 +56,10 @@ func (q *Queries) AskAgainForMissingFleetLicences(ctx context.Context, arg AskAg
 }
 
 const beginFleetSync = `-- name: BeginFleetSync :one
-INSERT INTO msp_fleet_family (id, not_before) VALUES (1, $1)
-ON CONFLICT (id) DO UPDATE SET not_before = EXCLUDED.not_before
+INSERT INTO msp_fleet_family (id, not_before, called_at) VALUES (1, $1, $2)
+ON CONFLICT (id) DO UPDATE SET not_before = EXCLUDED.not_before, called_at = EXCLUDED.called_at
 WHERE COALESCE(msp_fleet_family.not_before, '-infinity') <= $2::timestamp
-RETURNING id, hosts, home_hosts, min_hosts, billed_hosts, pool, read_at, family_due_at, not_before, asked_at, notice, failures
+RETURNING id, hosts, home_hosts, min_hosts, billed_hosts, pool, read_at, family_due_at, not_before, called_at, answered_at, page_opened, notice, failures
 `
 
 type BeginFleetSyncParams struct {
@@ -80,7 +80,9 @@ func (q *Queries) BeginFleetSync(ctx context.Context, arg BeginFleetSyncParams) 
 		&i.ReadAt,
 		&i.FamilyDueAt,
 		&i.NotBefore,
-		&i.AskedAt,
+		&i.CalledAt,
+		&i.AnsweredAt,
+		&i.PageOpened,
 		&i.Notice,
 		&i.Failures,
 	)
@@ -218,7 +220,7 @@ func (q *Queries) EndFleetMember(ctx context.Context, arg EndFleetMemberParams) 
 }
 
 const endFleetSync = `-- name: EndFleetSync :exec
-UPDATE msp_fleet_family SET not_before = $1, notice = $2, failures = $3, family_due_at = $4, asked_at = $5
+UPDATE msp_fleet_family SET not_before = $1, notice = $2, failures = $3, family_due_at = $4, answered_at = $5, page_opened = false
 `
 
 type EndFleetSyncParams struct {
@@ -226,7 +228,7 @@ type EndFleetSyncParams struct {
 	Notice      *string          `json:"notice"`
 	Failures    int32            `json:"failures"`
 	FamilyDueAt pgtype.Timestamp `json:"family_due_at"`
-	AskedAt     pgtype.Timestamp `json:"asked_at"`
+	AnsweredAt  pgtype.Timestamp `json:"answered_at"`
 }
 
 func (q *Queries) EndFleetSync(ctx context.Context, arg EndFleetSyncParams) error {
@@ -235,7 +237,7 @@ func (q *Queries) EndFleetSync(ctx context.Context, arg EndFleetSyncParams) erro
 		arg.Notice,
 		arg.Failures,
 		arg.FamilyDueAt,
-		arg.AskedAt,
+		arg.AnsweredAt,
 	)
 	return err
 }
@@ -274,6 +276,7 @@ func (q *Queries) FleetReleaseDone(ctx context.Context, homeID string) error {
 const fleetSyncDue = `-- name: FleetSyncDue :one
 SELECT (COALESCE((SELECT not_before FROM msp_fleet_family), '-infinity') <= $1::timestamp
     AND (EXISTS (SELECT 1 FROM msp_fleet_licences WHERE next_sync_at <= $1::timestamp)
+        OR COALESCE((SELECT page_opened FROM msp_fleet_family), false)
         OR (COALESCE((SELECT family_due_at FROM msp_fleet_family), '-infinity') <= $1::timestamp
             AND EXISTS (SELECT 1 FROM msp_fleet_clients WHERE removed_at IS NULL))))::boolean
 `
@@ -345,7 +348,7 @@ func (q *Queries) GetFleetClient(ctx context.Context, id string) (MspFleetClient
 }
 
 const getFleetFamily = `-- name: GetFleetFamily :one
-SELECT id, hosts, home_hosts, min_hosts, billed_hosts, pool, read_at, family_due_at, not_before, asked_at, notice, failures FROM msp_fleet_family
+SELECT id, hosts, home_hosts, min_hosts, billed_hosts, pool, read_at, family_due_at, not_before, called_at, answered_at, page_opened, notice, failures FROM msp_fleet_family
 `
 
 func (q *Queries) GetFleetFamily(ctx context.Context) (MspFleetFamily, error) {
@@ -361,7 +364,9 @@ func (q *Queries) GetFleetFamily(ctx context.Context) (MspFleetFamily, error) {
 		&i.ReadAt,
 		&i.FamilyDueAt,
 		&i.NotBefore,
-		&i.AskedAt,
+		&i.CalledAt,
+		&i.AnsweredAt,
+		&i.PageOpened,
 		&i.Notice,
 		&i.Failures,
 	)
@@ -1405,6 +1410,17 @@ func (q *Queries) NoteFleetLicenceTry(ctx context.Context, arg NoteFleetLicenceT
 	return err
 }
 
+const openFleetPage = `-- name: OpenFleetPage :exec
+INSERT INTO msp_fleet_family (id, page_opened) VALUES (1, true)
+ON CONFLICT (id) DO UPDATE SET page_opened = true
+WHERE msp_fleet_family.called_at IS NULL OR msp_fleet_family.called_at < $1::timestamp
+`
+
+func (q *Queries) OpenFleetPage(ctx context.Context, calledBefore pgtype.Timestamp) error {
+	_, err := q.db.Exec(ctx, openFleetPage, calledBefore)
+	return err
+}
+
 const openFleetReport = `-- name: OpenFleetReport :one
 UPDATE msp_fleet_homes SET report_id = COALESCE(report_id, $2::text)
 WHERE id = $1 AND state = 'joined'
@@ -1676,18 +1692,4 @@ func (q *Queries) UseFleetCode(ctx context.Context, arg UseFleetCodeParams) (int
 		return 0, err
 	}
 	return result.RowsAffected(), nil
-}
-
-const wantFleetFamily = `-- name: WantFleetFamily :exec
-UPDATE msp_fleet_family SET family_due_at = $1 WHERE family_due_at > $1 AND asked_at < $2
-`
-
-type WantFleetFamilyParams struct {
-	Now         pgtype.Timestamp `json:"now"`
-	AskedBefore pgtype.Timestamp `json:"asked_before"`
-}
-
-func (q *Queries) WantFleetFamily(ctx context.Context, arg WantFleetFamilyParams) error {
-	_, err := q.db.Exec(ctx, wantFleetFamily, arg.Now, arg.AskedBefore)
-	return err
 }

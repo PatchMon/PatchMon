@@ -40,6 +40,9 @@ const (
 	noticeLicenceInactive = "licence_inactive"
 	noticeCopySuspected   = "copy_suspected"
 	noticeUnreachable     = "unreachable"
+	noticeUnknown         = "unknown"
+
+	answerKept = 24 * time.Hour
 )
 
 // sendClientName decides whether the portal is told the names of the MSP's clients.
@@ -92,8 +95,8 @@ func (w *worker) syncLicences(ctx context.Context, d *database.DB, host string) 
 	if err != nil {
 		return err
 	}
-	end := db.EndFleetSyncParams{NotBefore: pgtime.From(now.Add(syncEvery)), Notice: f.Notice, FamilyDueAt: f.FamilyDueAt, AskedAt: f.AskedAt}
-	family := !f.FamilyDueAt.Valid || !f.FamilyDueAt.Time.After(now)
+	end := db.EndFleetSyncParams{NotBefore: pgtime.From(now.Add(syncEvery)), Notice: f.Notice, FamilyDueAt: f.FamilyDueAt, AnsweredAt: f.AnsweredAt}
+	family := f.PageOpened || !f.FamilyDueAt.Valid || !f.FamilyDueAt.Time.After(now)
 	if family && w.lic.ForHost(ctx, host).Module(Module) != license.ModuleActive {
 		family, end.FamilyDueAt = false, pgtime.From(now.Add(familyEvery))
 	}
@@ -101,7 +104,7 @@ func (w *worker) syncLicences(ctx context.Context, d *database.DB, host string) 
 		answer, err := w.askPortal(ctx, rows, family)
 		if err == nil {
 			err = applyAnswer(ctx, d, rows, answer, now)
-			end.Notice, end.AskedAt = nil, pgtime.From(now)
+			end.Notice, end.AnsweredAt = nil, pgtime.From(now)
 			if family {
 				end.FamilyDueAt = pgtime.From(now.Add(familyEvery))
 				if answer.Family == nil {
@@ -305,10 +308,12 @@ func saveFamily(ctx context.Context, q *db.Queries, f *familyAnswer, asked time.
 	return err
 }
 
-// refreshFamily asks for a new total when somebody opens the Fleet page. The portal gives the same one for familyKept, so it asks no sooner.
-func (a *api) refreshFamily(ctx context.Context, d *database.DB) {
-	now := a.m.now()
-	if err := d.Queries.WantFleetFamily(ctx, db.WantFleetFamilyParams{Now: pgtime.From(now), AskedBefore: pgtime.From(now.Add(-familyKept))}); err != nil {
+// pageOpened asks the portal when somebody opens the Fleet page, also before the first client. The portal gives the same total for familyKept, so it asks no sooner.
+func (a *api) pageOpened(ctx context.Context, d *database.DB) {
+	if a.d.License.Has(ctx, Module) != license.ModuleActive {
+		return
+	}
+	if err := d.Queries.OpenFleetPage(ctx, pgtime.From(a.m.now().Add(-familyKept))); err != nil {
 		a.d.Log.Warn("fleet: the total is not refreshed", "error", err)
 	}
 	a.syncSoon(ctx)

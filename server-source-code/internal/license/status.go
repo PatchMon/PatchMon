@@ -308,13 +308,14 @@ type EntitlementsView struct {
 	Plan      string                 `json:"plan,omitempty"`
 	LicenceID string                 `json:"licence_id,omitempty"`
 	Cloud     bool                   `json:"cloud"`
+	Provided  bool                   `json:"provided,omitempty"`
 }
 
 // View builds the entitlements body; the banner is only computed for licence managers.
 func (s *Service) View(ctx context.Context, withBanner bool) EntitlementsView {
 	e := s.Entitlements(ctx)
 	out := EntitlementsView{State: e.Licence.State, Trial: e.Licence.Trial(), Modules: e.Modules, Catalogue: Catalogue(), Edition: edition(e), UI: uiFlags(e),
-		Cloud: hostctx.EntryFromContext(ctx) != nil}
+		Cloud: hostctx.EntryFromContext(ctx) != nil, Provided: e.Licence.Provided()}
 	if e.Licence.Usable() && e.Licence.Payload != nil {
 		out.Label = e.Licence.Payload.Label
 		out.Plan = e.Licence.Payload.Plan

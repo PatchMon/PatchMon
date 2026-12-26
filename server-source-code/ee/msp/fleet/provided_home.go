@@ -3,6 +3,7 @@ package fleet
 import (
 	"context"
 	"errors"
+	"net/http"
 	"slices"
 	"strings"
 	"time"
@@ -210,10 +211,42 @@ type familyView struct {
 	Notice      *string    `json:"notice"`
 }
 
-func loadFamily(ctx context.Context, d *database.DB) (familyView, error) {
+// currentNotice is why licences cannot be provided at the moment, or nil. Without a good answer in the last day nobody knows whether they can.
+func currentNotice(f db.MspFleetFamily, now time.Time) *string {
+	stale := !f.AnsweredAt.Valid || now.Sub(f.AnsweredAt.Time) > answerKept
+	if stale && (f.Notice == nil || *f.Notice == noticeUnreachable) {
+		return textOrNil(noticeUnknown)
+	}
+	return f.Notice
+}
+
+var (
+	errLicencesUnknown = &apiError{status: http.StatusConflict, code: "licences_unknown", text: "PatchMon has not confirmed yet that licences can be provided"}
+	errLicencesOff     = &apiError{status: http.StatusConflict, code: "licences_switched_off", text: "Licences for clients are switched off at the moment"}
+	errLicencesBlocked = &apiError{status: http.StatusConflict, code: "licences_unavailable", text: "This server cannot provide licences at the moment"}
+)
+
+// refusePromise stops a code that offers a licence while it is not known that one can come.
+func refusePromise(ctx context.Context, q *db.Queries, now time.Time) error {
+	f, err := q.GetFleetFamily(ctx)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+	switch deref(currentNotice(f, now)) {
+	case noticeUnknown:
+		return errLicencesUnknown
+	case noticeSwitchedOff:
+		return errLicencesOff
+	case "", noticeUnreachable:
+		return nil
+	}
+	return errLicencesBlocked
+}
+
+func loadFamily(ctx context.Context, d *database.DB, now time.Time) (familyView, error) {
 	f, err := d.Queries.GetFleetFamily(ctx)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return familyView{}, err
 	}
-	return familyView{ReadAt: timeOrNil(f.ReadAt), Hosts: f.Hosts, HomeHosts: f.HomeHosts, MinHosts: f.MinHosts, BilledHosts: f.BilledHosts, Pool: f.Pool, Notice: f.Notice}, nil
+	return familyView{ReadAt: timeOrNil(f.ReadAt), Hosts: f.Hosts, HomeHosts: f.HomeHosts, MinHosts: f.MinHosts, BilledHosts: f.BilledHosts, Pool: f.Pool, Notice: currentNotice(f, now)}, nil
 }

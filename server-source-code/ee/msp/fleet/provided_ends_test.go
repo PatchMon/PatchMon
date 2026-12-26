@@ -68,8 +68,8 @@ func TestALateReleaseSparesTheNextFleetsLicence(t *testing.T) {
 	client.exec(`UPDATE msp_fleet_licence_requests SET secret_enc = NULL, release_due = true`)
 	client.exec(`UPDATE msp_fleet_homes SET state = 'ended', ended_at = NOW(), ended_reason = 'left', token_enc = NULL, next_at = NULL`)
 	client.exec(`CREATE TABLE later AS SELECT home_id, licence_id, activation_id FROM msp_fleet_licence_requests`)
-	second := p.node("second")
-	p.activate(second, licensetest.Licence{Plan: "msp", Modules: []string{"core", "msp"}, Grace: 14})
+	second, _ := p.newHome("second")
+	second.portalAnswered()
 	client.exec(`UPDATE msp_fleet_licence_requests SET release_due = false`)
 	id := p.provideTo(second, client, "Harbour Dental")
 	client.exec(`UPDATE msp_fleet_licence_requests r SET release_due = true FROM later l WHERE l.home_id = r.home_id`)
@@ -246,16 +246,18 @@ func TestAWrongSecretOrPortalClaimInstallsNothing(t *testing.T) {
 
 func TestServersOutsideAFleetSendNothing(t *testing.T) {
 	p := newProvidedWorld(t)
-	alone := p.node("alone")
-	p.activate(alone, licensetest.Licence{Plan: "msp", Modules: []string{"core", "msp"}, Grace: 14})
+	alone, _ := p.newHome("alone")
+	plain := p.node("plain")
+	p.activate(plain, licensetest.Licence{Plan: "pro", Grace: 30})
 	calls, dials := p.ls.Total(), world.dials.Load()
-	alone.must(200, "GET", "/fleet/clients", nil)
-	alone.must(200, "GET", "/fleet-membership", nil)
-	alone.send("", "")
-	alone.syncIfDue("")
-	sweep := testUnit.sweeper(alone.options(), alone.lic, "")
-	if err := sweep.ProcessTask(t.Context(), nil); err != nil {
-		t.Fatal(err)
+	plain.must(402, "GET", "/fleet/clients", nil)
+	for _, n := range []*node{alone, plain} {
+		n.must(200, "GET", "/fleet-membership", nil)
+		n.send("", "")
+		n.syncIfDue("")
+		if err := testUnit.sweeper(n.options(), n.lic, "").ProcessTask(t.Context(), nil); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if p.ls.Total() != calls || p.portal.count() != 0 || world.dials.Load() != dials {
 		t.Fatalf("%d calls to the licence server, %d to the portal, %d dials", p.ls.Total()-calls, p.portal.count(), world.dials.Load()-dials)
