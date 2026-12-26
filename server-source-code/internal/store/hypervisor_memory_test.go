@@ -93,7 +93,7 @@ func TestMatchingSkipsWhatTooManyShare(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	compared := func(when string, host string, edges int, unknown bool) {
+	compared := func(when string, host string, edges int, want string) {
 		t.Helper()
 		m, _, _ := loadCost(t, d)
 		n := 0
@@ -102,32 +102,37 @@ func TestMatchingSkipsWhatTooManyShare(t *testing.T) {
 				n++
 			}
 		}
-		if n != edges || m.evidence.Unknown[host] != unknown {
-			t.Errorf("%s: %d edges, unknown %v", when, n, m.evidence.Unknown[host])
+		got := "all compared"
+		if crowd, unknown := m.evidence.Unknown[host]; unknown {
+			got = fmt.Sprintf("crowd by UUID %v, by MAC %v", crowd.ByUUID, crowd.ByMAC)
+		}
+		if n != edges || got != want {
+			t.Errorf("%s: %d edges, %s", when, n, got)
 		}
 	}
+	const all, byHosts, byMAC, byUUID = "all compared", "crowd by UUID false, by MAC false", "crowd by UUID false, by MAC true", "crowd by UUID true, by MAC false"
 	exec(fmt.Sprintf(memHosts, oneMAC), 33)
 	exec(memNodes, 1)
 	exec(`INSERT INTO hypervisor_guests (id, node_host_id, external_id, name, kind, state, macs, first_seen_at, last_seen_at) SELECT 'g' || i, 'h1', i::text, 'g', 'container', 'running', ARRAY['02:00:00:00:00:01'], NOW(), NOW() FROM generate_series(1, 32) i`)
-	compared("33 hosts with one address", "h9", 0, true)
+	compared("33 hosts with one address", "h9", 0, byHosts)
 	exec(`UPDATE hosts SET network_interfaces = '[]' WHERE id = 'h33'`)
-	compared("32 hosts and 32 guests", "h9", 32, false)
+	compared("32 hosts and 32 guests", "h9", 32, all)
 	exec(`INSERT INTO hypervisor_guests (id, node_host_id, external_id, name, kind, state, macs, first_seen_at, last_seen_at) VALUES ('g33', 'h1', '33', 'g', 'container', 'running', ARRAY['02:00:00:00:00:01'], NOW(), NOW())`)
-	compared("33 guests with one address", "h9", 0, true)
+	compared("33 guests with one address", "h9", 0, byMAC)
 
 	exec(`UPDATE hypervisor_guests SET macs = ARRAY['02:00:00:00:01:' || lpad(to_hex(external_id::int), 2, '0')]`)
 	exec(`UPDATE hosts SET network_interfaces = (SELECT jsonb_agg(jsonb_build_object('macAddress', '02:00:00:00:01:' || lpad(to_hex(j), 2, '0'))) FROM generate_series(1, 33) j) WHERE id = 'h9'`)
-	compared("one host with 33 addresses that guests have", "h9", 0, true)
+	compared("one host with 33 addresses that guests have", "h9", 0, byMAC)
 	exec(`UPDATE hosts SET network_interfaces = network_interfaces - 0 WHERE id = 'h9'`)
-	compared("one host with 32 of them", "h9", 32, false)
+	compared("one host with 32 of them", "h9", 32, all)
 
 	exec(`UPDATE hypervisor_guests SET macs = '{}', kind = 'vm', hardware_uuid = 'one-uuid'`)
 	exec(`UPDATE hosts SET network_interfaces = '[]', machine_id = CASE WHEN id = 'h9' THEN 'ONE-UUID' END`)
-	compared("33 guests with one UUID", "h9", 0, true)
+	compared("33 guests with one UUID", "h9", 0, byUUID)
 	exec(`UPDATE hypervisor_guests SET hardware_uuid = 'other' WHERE id = 'g33'`)
-	compared("32 guests with one UUID", "h9", 32, false)
+	compared("32 guests with one UUID", "h9", 32, all)
 	exec(`UPDATE hosts SET machine_id = 'one-uuid'`)
-	compared("33 hosts with one UUID", "h9", 0, true)
+	compared("33 hosts with one UUID", "h9", 0, byHosts)
 }
 
 func TestContextGuestLimits(t *testing.T) {

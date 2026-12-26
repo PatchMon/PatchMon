@@ -353,8 +353,13 @@ func (h *HypervisorsHandler) PickerGuests(w http.ResponseWriter, r *http.Request
 	if !ok {
 		return
 	}
+	hostID := r.URL.Query().Get("host_id")
+	if !utf8.ValidString(hostID) || strings.ContainsRune(hostID, 0) {
+		Error(w, http.StatusBadRequest, "Invalid host_id")
+		return
+	}
 	names := h.mayViewHosts(r)
-	guests, total, err := h.links.ListPickerGuests(r.Context(), search, r.URL.Query().Get("host_id"), names, r.URL.Query().Get("unlinked") == "true", pageLimit(r, pickerPageLimit))
+	guests, total, err := h.links.ListPickerGuests(r.Context(), search, hostID, names, r.URL.Query().Get("unlinked") == "true", pageLimit(r, pickerPageLimit))
 	if err != nil {
 		slog.Error("hypervisor: could not list guests to pick from", "error", err)
 		Error(w, http.StatusInternalServerError, "Failed to load guests")

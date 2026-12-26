@@ -843,7 +843,8 @@ type Querier interface {
 	ListHostsForPackage(ctx context.Context, arg ListHostsForPackageParams) ([]ListHostsForPackageRow, error)
 	ListHostsPaginated(ctx context.Context, arg ListHostsPaginatedParams) ([]ListHostsPaginatedRow, error)
 	ListHostsReadOnlyFor(ctx context.Context, days int32) ([]ListHostsReadOnlyForRow, error)
-	// A row without a MAC address stands for all those of the host that are not compared, so a host never has more than most + 1 rows.
+	// Instead of a MAC address, '' stands for all those of a host that has too many, and '-' for those that too many hosts have. So a
+	// host never has more than most + 1 rows.
 	ListHostsWithMACs(ctx context.Context, arg ListHostsWithMACsParams) ([]ListHostsWithMACsRow, error)
 	// The caller joins hosts and guests: as one query this takes seconds until the tables are analysed.
 	ListHostsWithMachineIDs(ctx context.Context, machineIds []string) ([]ListHostsWithMachineIDsRow, error)

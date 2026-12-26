@@ -74,6 +74,9 @@ func TestMatch(t *testing.T) {
 		{"uuid", []Guest{a, b}, []Edge{bothEdge("h", "a")}, nil, map[string]string{"h": "a uuid linked -"}},
 		{"mac only", []Guest{c}, []Edge{macEdge("h", "c")}, nil, map[string]string{"h": "c mac linked -"}},
 		{"uuid and mac point to different guests", []Guest{a, b}, []Edge{uuidEdge("h", "a"), macEdge("h", "b")}, nil, map[string]string{"h": "- - linked ambiguous"}},
+		{"another guest has the host's MAC", []Guest{a, b}, []Edge{bothEdge("h", "a"), macEdge("h", "b")}, nil, map[string]string{"h": "- - linked ambiguous"}},
+		{"a VM has a container's UUID and MAC", []Guest{c, a}, []Edge{macEdge("h", "c"), bothEdge("h", "a")}, nil, map[string]string{"h": "- - linked ambiguous"}},
+		{"a proven link whose guest was deleted returns without trust", []Guest{onOther(a)}, []Edge{bothEdge("h", "a2")}, []Link{noGuest(linkTo("h", a, MethodUUID, TrustVerified))}, map[string]string{"h": "a2 uuid linked -"}},
 		{"two hosts claim one uuid", []Guest{a}, []Edge{uuidEdge("h", "a"), uuidEdge("x", "a")}, nil,
 			map[string]string{"h": "- - linked ambiguous", "x": "- - linked ambiguous"}},
 		{"uuid beats another host's mac", []Guest{a}, []Edge{uuidEdge("h", "a"), macEdge("x", "a")}, nil,
@@ -222,27 +225,71 @@ func TestMatchKeepsThePinnedUIDWhileItIsMissing(t *testing.T) {
 	}
 }
 
-func TestMatchKeepsWhatItCouldNotCompare(t *testing.T) {
+func TestMatchWhenNotEverythingWasCompared(t *testing.T) {
 	c, a := ct("c", "112"), vm("a", "104", "uuid-a")
+	hosts, byMAC, byUUID := Crowd{}, Crowd{ByMAC: true}, Crowd{ByUUID: true}
 	for name, tc := range map[string]struct {
+		crowd Crowd
+		edges []Edge
 		guest Guest
 		link  Link
 		want  string
 	}{
-		"proven":                     {c, linkTo("h", c, MethodMAC, TrustVerified), "c mac verified -"},
-		"automatic":                  {c, linkTo("h", c, MethodMAC, TrustLinked), "c mac linked -"},
-		"confirmed":                  {c, confirmed(linkTo("h", c, MethodManual, TrustVerified)), "c manual verified -"},
-		"claimed before":             {c, flagged(linkTo("h", c, MethodMAC, TrustVerified), ProblemAmbiguous), "c mac verified ambiguous"},
-		"back after it was gone":     {c, flagged(linkTo("h", c, MethodMAC, TrustVerified), ProblemGone), "c mac verified -"},
-		"another guest under the ID": {vm("a", "104", "uuid-new"), linkTo("h", a, MethodUUID, TrustVerified), "a uuid linked changed"},
+		"too many hosts, proven":                 {hosts, nil, c, linkTo("h", c, MethodMAC, TrustVerified), "c mac verified -"},
+		"too many hosts, automatic":              {hosts, nil, c, linkTo("h", c, MethodMAC, TrustLinked), "c mac linked -"},
+		"too many hosts, confirmed":              {hosts, nil, c, confirmed(linkTo("h", c, MethodManual, TrustVerified)), "c manual verified -"},
+		"too many hosts, claimed before":         {hosts, nil, c, flagged(linkTo("h", c, MethodMAC, TrustVerified), ProblemAmbiguous), "c mac verified ambiguous"},
+		"too many hosts, back after it was gone": {hosts, nil, c, flagged(linkTo("h", c, MethodMAC, TrustVerified), ProblemGone), "c mac verified -"},
+		"too many hosts, another guest":          {hosts, nil, vm("a", "104", "uuid-new"), linkTo("h", a, MethodUUID, TrustVerified), "a uuid linked changed"},
+
+		"too many guests, proven":                 {byMAC, nil, c, linkTo("h", c, MethodMAC, TrustVerified), "c mac verified ambiguous"},
+		"too many guests, automatic":              {byMAC, nil, c, linkTo("h", c, MethodMAC, TrustLinked), "c mac linked ambiguous"},
+		"too many guests, confirmed":              {byMAC, nil, c, confirmed(linkTo("h", c, MethodManual, TrustVerified)), "c manual linked ambiguous"},
+		"too many guests, picked":                 {byMAC, nil, c, linkTo("h", c, MethodManual, TrustLinked), "c manual linked -"},
+		"too many guests, picked and doubted":     {byMAC, nil, c, flagged(linkTo("h", c, MethodManual, TrustLinked), ProblemAmbiguous), "c manual linked ambiguous"},
+		"too many guests, back after it was gone": {byMAC, nil, c, flagged(linkTo("h", c, MethodMAC, TrustLinked), ProblemGone), "c mac linked ambiguous"},
+		"too many guests, changed before":         {byMAC, nil, c, flagged(linkTo("h", c, MethodManual, TrustLinked), ProblemChanged), "c manual linked changed"},
+		"too many guests, another guest":          {byUUID, nil, vm("a", "104", "uuid-new"), linkTo("h", a, MethodUUID, TrustVerified), "a uuid linked changed"},
+		"too many guests by UUID":                 {byUUID, []Edge{macEdge("h", "a")}, a, linkTo("h", a, MethodUUID, TrustVerified), "a uuid verified ambiguous"},
+		"too many guests by MAC, linked by UUID":  {byMAC, []Edge{uuidEdge("h", "a")}, a, linkTo("h", a, MethodUUID, TrustVerified), "a uuid verified -"},
 	} {
 		got := tc.link
-		for _, ch := range Match(now, []Guest{tc.guest}, Evidence{Unknown: map[string]bool{"h": true}}, []Link{tc.link}) {
+		for _, ch := range Match(now, []Guest{tc.guest}, Evidence{Edges: tc.edges, Unknown: map[string]Crowd{"h": tc.crowd}}, []Link{tc.link}) {
 			got = *ch.After
 		}
 		if describe(got) != tc.want {
 			t.Errorf("%s: %s, want %s", name, describe(got), tc.want)
 		}
+	}
+}
+
+func TestMatchMakesNoNewLinkWhenNotEverythingWasCompared(t *testing.T) {
+	a := vm("a", "104", "uuid-a")
+	for name, tc := range map[string]struct {
+		crowd Crowd
+		edges []Edge
+		want  string
+	}{
+		"too many hosts, no other match": {Crowd{}, nil, "none"},
+		"too many hosts, another match":  {Crowd{}, []Edge{bothEdge("h", "a")}, "- - linked ambiguous"},
+		"too many guests":                {Crowd{ByMAC: true}, nil, "- - linked ambiguous"},
+		"too many guests, another match": {Crowd{ByMAC: true}, []Edge{uuidEdge("h", "a")}, "- - linked ambiguous"},
+	} {
+		ev := Evidence{Edges: tc.edges, Unknown: map[string]Crowd{"h": tc.crowd}}
+		got := "none"
+		for _, ch := range Match(now, []Guest{a}, ev, nil) {
+			got = describe(*ch.After)
+		}
+		if got != tc.want {
+			t.Errorf("%s: %s, want %s", name, got, tc.want)
+		}
+		if l := Replacement(now, []Guest{a}, ev, []Link{flagged(linkTo("h", a, MethodUUID, TrustLinked), ProblemChanged)}, "h"); l != nil {
+			t.Errorf("%s: a replacement: %s", name, describe(*l))
+		}
+	}
+	unlinked := []Link{{HostID: "h", Trust: TrustLinked, Unlinked: true}}
+	if got := Match(now, []Guest{a}, Evidence{Unknown: map[string]Crowd{"h": {ByMAC: true}}}, unlinked); len(got) != 0 {
+		t.Errorf("an unlinked host: %+v", got)
 	}
 }
 

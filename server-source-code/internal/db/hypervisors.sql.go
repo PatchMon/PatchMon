@@ -614,7 +614,7 @@ WITH pairs AS (
 ), counted AS (
     SELECT id, mac, count(*) OVER (PARTITION BY id) AS macs, count(*) OVER (PARTITION BY mac) AS hosts FROM pairs
 )
-SELECT DISTINCT id, COALESCE(CASE WHEN macs <= $1::int AND hosts <= $1::int THEN mac END, '')::text AS mac
+SELECT DISTINCT id, (CASE WHEN macs > $1::int THEN '' WHEN hosts > $1::int THEN '-' ELSE mac END)::text AS mac
 FROM counted ORDER BY id, mac
 `
 
@@ -628,7 +628,8 @@ type ListHostsWithMACsRow struct {
 	Mac string `json:"mac"`
 }
 
-// A row without a MAC address stands for all those of the host that are not compared, so a host never has more than most + 1 rows.
+// Instead of a MAC address, ” stands for all those of a host that has too many, and '-' for those that too many hosts have. So a
+// host never has more than most + 1 rows.
 func (q *Queries) ListHostsWithMACs(ctx context.Context, arg ListHostsWithMACsParams) ([]ListHostsWithMACsRow, error) {
 	rows, err := q.db.Query(ctx, listHostsWithMACs, arg.Most, arg.Macs)
 	if err != nil {

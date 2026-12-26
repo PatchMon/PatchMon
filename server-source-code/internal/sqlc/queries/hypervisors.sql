@@ -46,7 +46,8 @@ JOIN hypervisors h ON h.host_id = g.node_host_id;
 -- name: ListHostsWithMachineIDs :many
 SELECT id, lower(machine_id)::text AS machine_id FROM hosts WHERE lower(machine_id) = ANY(sqlc.arg('machine_ids')::text[]);
 
--- A row without a MAC address stands for all those of the host that are not compared, so a host never has more than most + 1 rows.
+-- Instead of a MAC address, '' stands for all those of a host that has too many, and '-' for those that too many hosts have. So a
+-- host never has more than most + 1 rows.
 -- name: ListHostsWithMACs :many
 WITH pairs AS (
     SELECT DISTINCT h.id, lower(i->>'macAddress')::text AS mac
@@ -56,7 +57,7 @@ WITH pairs AS (
 ), counted AS (
     SELECT id, mac, count(*) OVER (PARTITION BY id) AS macs, count(*) OVER (PARTITION BY mac) AS hosts FROM pairs
 )
-SELECT DISTINCT id, COALESCE(CASE WHEN macs <= sqlc.arg('most')::int AND hosts <= sqlc.arg('most')::int THEN mac END, '')::text AS mac
+SELECT DISTINCT id, (CASE WHEN macs > sqlc.arg('most')::int THEN '' WHEN hosts > sqlc.arg('most')::int THEN '-' ELSE mac END)::text AS mac
 FROM counted ORDER BY id, mac;
 
 -- name: ListHypervisorLinks :many

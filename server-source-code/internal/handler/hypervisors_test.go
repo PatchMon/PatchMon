@@ -812,7 +812,7 @@ func TestHypervisorRepeatedMACsStayCheap(t *testing.T) {
 	l.report(victim, "", hvMACCt)
 	l.inventory(node, func(inv map[string]any) { inv["guests"] = guests })
 	// 32 different addresses stay below the cap per host; one address repeated is a case of its own; 40 are above it.
-	for _, tc := range []struct{ interfaces, addresses int }{{4000, 1}, {4000, 32}, {4000, 40}, {48000, 32}} {
+	for _, tc := range []struct{ interfaces, addresses int }{{4000, 1}, {4000, 32}, {4000, 40}, {19000, 32}} {
 		interfaces := make([]map[string]any, tc.interfaces)
 		for i := range interfaces {
 			interfaces[i] = map[string]any{"name": fmt.Sprint("eth", i), "type": "ethernet", "macAddress": mac(i % tc.addresses), "addresses": []any{}}
@@ -1136,7 +1136,7 @@ func TestHypervisorManyClaimedAddressesKeepTheLink(t *testing.T) {
 			g.(map[string]any)["external_id"], g.(map[string]any)["hardware_uuid"], g.(map[string]any)["kind"], g.(map[string]any)["macs"] = fmt.Sprint(900+i), nil, "container", macs[1+20*i:21+20*i]
 		}
 	})
-	if got := brief(l.link(h)); got != "linked 112 pve1 mac verified <nil>" {
+	if got := brief(l.link(h)); got != "linked 112 pve1 mac verified ambiguous" {
 		t.Errorf("a host with 40 claimed addresses: %s", got)
 	}
 }

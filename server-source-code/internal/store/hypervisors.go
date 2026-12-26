@@ -563,9 +563,12 @@ func (ids identifiers) find(value string) (found identifiers, compared bool) {
 	return ids[start:end], true
 }
 
+// macOfManyHosts is what ListHostsWithMACs returns for an address that more than MaxShared hosts have.
+const macOfManyHosts = "-"
+
 // matchingEvidence finds the hosts that share a hardware UUID or MAC address with a guest that is there.
 func matchingEvidence(ctx context.Context, q *db.Queries, guests []db.ListGuestsForMatchingRow) (hypervisor.Evidence, error) {
-	ev := hypervisor.Evidence{Unknown: map[string]bool{}}
+	ev := hypervisor.Evidence{Unknown: map[string]hypervisor.Crowd{}}
 	var uuids, macs identifiers
 	for i, g := range guests {
 		if g.Gone {
@@ -616,7 +619,7 @@ func matchingEvidence(ctx context.Context, q *db.Queries, guests []db.ListGuests
 		for _, r := range rows {
 			found, compared := uuids.find(r.MachineID)
 			if !compared || hosts[r.MachineID] > hypervisor.MaxShared {
-				ev.Unknown[r.ID] = true
+				ev.Unknown[r.ID] = hypervisor.Crowd{ByUUID: !compared}
 				continue
 			}
 			add(r.ID, found, func(e *hypervisor.Edge) { e.ByUUID = true })
@@ -628,13 +631,15 @@ func matchingEvidence(ctx context.Context, q *db.Queries, guests []db.ListGuests
 			return ev, err
 		}
 		for _, r := range rows {
-			found, compared := macs.find(r.Mac)
-			if r.Mac == "" || !compared {
-				ev.Unknown[r.ID] = true
+			crowd := ev.Unknown[r.ID]
+			if r.Mac == macOfManyHosts {
+				ev.Unknown[r.ID] = crowd
 				continue
 			}
-			if !add(r.ID, found, func(e *hypervisor.Edge) { e.ByMAC = true }) {
-				ev.Unknown[r.ID] = true
+			found, compared := macs.find(r.Mac)
+			if r.Mac == "" || !compared || !add(r.ID, found, func(e *hypervisor.Edge) { e.ByMAC = true }) {
+				crowd.ByMAC = true
+				ev.Unknown[r.ID] = crowd
 			}
 		}
 	}
@@ -874,7 +879,7 @@ func linkedGuestInfo(ctx context.Context, q *db.Queries, l *hypervisor.Link) (ma
 func (s *HypervisorsStore) DetectLink(ctx context.Context, hostID string, audit AuditEntry, now time.Time) error {
 	return s.matchingTx(ctx, now, hostID, audit, func(q *db.Queries) (bool, error) {
 		l, err := currentLink(ctx, q, hostID)
-		if err != nil || l == nil || (l.Problem == nil && !l.Unlinked) {
+		if err != nil || l == nil || (l.Problem == nil && !l.Unlinked) || l.OnlyClaimed() {
 			return err == nil, err
 		}
 		if l.Unlinked || l.PinnedExternalID == nil {
