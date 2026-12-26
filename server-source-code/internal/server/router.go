@@ -54,7 +54,14 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 
 	var dbProvider database.DBProvider = &hostctx.DBResolver{Default: db}
 	// Licence checks and cached settings are shared by every user, so they never read a client user's connection.
-	normalDB := hostctx.NormalDB(db, poolCache)
+	normalDB := dbProvider
+	if poolCache == nil {
+		normalDB = db
+	}
+	workspaces := poolCache.Workspaces()
+	if workspaces != nil {
+		normalDB = workspaces.NormalDB(db)
+	}
 
 	// Build a RedisResolver so stores always call .RDB(ctx) for per-context isolation.
 	redisResolver := &hostctx.RedisResolver{Default: rdb}
@@ -67,8 +74,8 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 
 	r.Use(middleware.RequestID())
 	r.Use(middleware.Recovery(log))
-	if ws := poolCache.Workspaces(); ws != nil {
-		r.Use(hostctx.WorkspaceMiddleware(ws, db, rdb))
+	if workspaces != nil {
+		r.Use(hostctx.WorkspaceMiddleware(workspaces, db, rdb))
 	} else if poolCache != nil {
 		r.Use(hostctx.Middleware(ctxRegistry, poolCache, redisCache, db, rdb, cfg.RegistryReloadSecret))
 	} else {
@@ -81,7 +88,7 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 		})
 	}
 	originResolver := corsOriginResolver(ctxRegistry)
-	if poolCache.Workspaces() != nil {
+	if workspaces != nil {
 		originResolver = workspaceOrigin
 	}
 	r.Use(middleware.CORS(resolved.CORSOrigin, originResolver))
@@ -200,7 +207,7 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 	settingsHandler := handler.NewSettingsHandlerWithConfig(settingsStore, usersStore, enc, registry, cfg.AssetsDir, cfg, resolved).WithEvictors(cfgResolver, oidcHandler).
 		WithAudit(store.NewAuditLogsStore(dbProvider))
 	// Registered here so every per-context cache exists and can be evicted.
-	if poolCache != nil && poolCache.Workspaces() == nil && cfg.RegistryReloadSecret != "" {
+	if poolCache != nil && workspaces == nil && cfg.RegistryReloadSecret != "" {
 		r.Post("/internal/reload-tenant", hostctx.ReloadHandler(poolCache, redisCache, cfg.RegistryReloadSecret, cfgResolver, oidcHandler, lic))
 	}
 
@@ -306,8 +313,8 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 			terminalConns.CloseContext(old, handler.TerminalCloseSessionEnded)
 		})
 	}
-	if ws := poolCache.Workspaces(); ws != nil {
-		ws.OnStop(func(old *hostctx.Entry) {
+	if workspaces != nil {
+		workspaces.OnStop(func(old *hostctx.Entry) {
 			for _, e := range []hostctx.HostEvictor{cfgResolver, oidcHandler, lic} {
 				e.EvictHost(old.Host)
 			}
@@ -473,7 +480,7 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 		r.With(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitAgent), agentGate, middleware.BodyLimitFor(cfgResolver, func(rc *config.ResolvedConfig) int64 { return rc.ComplianceBodyLimitBytes })).Post("/compliance/scans", complianceHandler.ReceiveScans)
 		r.With(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitAgent), agentGate).Get("/compliance/ssg-version", complianceHandler.AgentSSGVersion)
 		r.With(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitAgent), agentGate).Get("/compliance/ssg-content/{filename}", complianceHandler.SSGContent)
-		modDeps := ModuleDeps{DB: dbProvider, Permissions: permissionsStore, Hosts: hostsStore, License: lic, Registry: registry, Queue: queueClient, AgentLimit: chi.Chain(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitAgent), agentGate).Handler, Log: log, Redis: redisResolver, MultiContext: ctxRegistry != nil, Workspaces: poolCache.Workspaces(), VulnScanGate: policyResolver}
+		modDeps := ModuleDeps{DB: dbProvider, Permissions: permissionsStore, Hosts: hostsStore, License: lic, Registry: registry, Queue: queueClient, AgentLimit: chi.Chain(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitAgent), agentGate).Handler, Log: log, Redis: redisResolver, MultiContext: ctxRegistry != nil, Workspaces: workspaces, VulnScanGate: policyResolver}
 		modDeps.Users = usersHandler
 		for _, m := range moduleRoutes {
 			if m.Agent != nil {

@@ -167,7 +167,13 @@ func main() {
 	if licErr != nil {
 		fatal(slog, "licence keyring", licErr)
 	}
-	licDB := hostctx.NormalDB(db, poolCache)
+	var licDB database.DBProvider = db
+	if ctxRegistry != nil {
+		licDB = &hostctx.DBResolver{Default: db}
+	}
+	if workspaces != nil {
+		licDB = workspaces.NormalDB(db)
+	}
 	licSvc := license.NewService(store.NewLicenseStore(licDB), licKeyring, ctxRegistry, license.ConfigFromEnv(cfg.AdminMode, ctxRegistry != nil, cfg.Version), slog)
 	licSvc.SetDeps(license.Deps{Enc: enc, Audit: store.NewAuditLogsStore(licDB)})
 	ee.Register(licSvc)

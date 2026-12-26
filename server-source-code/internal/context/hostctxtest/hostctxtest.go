@@ -81,15 +81,19 @@ func (s *Source) Fail(err error) {
 	s.err = err
 }
 
-// Workspaces loads src, serves dbs by address and opens nothing else. The process is a server with workspaces until the test ends.
+// Workspaces loads src, serves dbs by address and opens nothing else. A real database needs an administrator, a zero one does not. The process is a server with workspaces until the test ends.
 func Workspaces(t testing.TB, src *Source, dbs map[string]*database.DB) *hostctx.Workspaces {
 	t.Helper()
 	ws, err := hostctx.NewWorkspaces(context.Background(), src, &config.Config{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	ws.Pools().WithOpener(func(_ context.Context, e *hostctx.Entry) (*database.DB, error) {
-		return dbs[e.Host], nil
+	ws.Pools().WithOpener(func(ctx context.Context, e *hostctx.Entry) (*database.DB, error) {
+		d := dbs[e.Host]
+		if d.MaxConns() == 0 {
+			return d, nil
+		}
+		return d, hostctx.RequireAdministrator(ctx, d)
 	})
 	t.Cleanup(hostctx.EnableWorkspaces())
 	return ws

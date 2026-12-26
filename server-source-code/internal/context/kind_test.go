@@ -62,27 +62,20 @@ func TestOnlyAMissingMarkWarns(t *testing.T) {
 }
 
 func TestNormalDB(t *testing.T) {
+	setProcess(t, true, true)
 	bg := stdctx.Background()
 	main, client, other := &database.DB{}, &database.DB{}, &database.DB{}
 	ws := &Workspaces{}
-	workspaces := &PoolCache{registry: &Registry{workspaces: ws}}
-	cloud := &PoolCache{registry: &Registry{}}
-	asClient := WithDB(WithMain(bg, ws), client)
-	inWorkspace := WithDB(WithEntry(bg, &Entry{Host: "acme.example.test"}), other)
 	for _, tc := range []struct {
 		name string
-		pc   *PoolCache
 		ctx  stdctx.Context
 		want *database.DB
 	}{
-		{"plain, client user", nil, WithDB(bg, client), main},
-		{"main, client user", workspaces, asClient, main},
-		{"workspace", workspaces, inWorkspace, other},
-		{"no context", workspaces, bg, main},
-		{"cloud", cloud, WithDB(bg, other), other},
-		{"cloud without a header", cloud, bg, main},
+		{"main, client user", WithDB(WithMain(bg, ws), client), main},
+		{"workspace", WithDB(WithEntry(bg, &Entry{Host: "acme.example.test"}), other), other},
+		{"no context", bg, main},
 	} {
-		if got := NormalDB(main, tc.pc).DB(tc.ctx); got != tc.want {
+		if got := ws.NormalDB(main).DB(tc.ctx); got != tc.want {
 			t.Errorf("%s: wrong database", tc.name)
 		}
 	}
