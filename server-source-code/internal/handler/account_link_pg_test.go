@@ -682,8 +682,9 @@ func TestStalledUploadsHoldNoDatabaseConnection(t *testing.T) {
 		go func() {
 			_ = mw.WriteField("subject", "s")
 			_ = mw.WriteField("description", "d")
-			dst, _ := mw.CreateFormFile("files[]", "a")
-			_, _ = dst.Write(make([]byte, 1<<16))
+			if dst, err := mw.CreateFormFile("files[]", "a"); err == nil {
+				_, _ = dst.Write(make([]byte, 1<<16))
+			}
 		}()
 		req, err := http.NewRequestWithContext(stop, http.MethodPost, srv.URL, pr)
 		if err != nil {
