@@ -8719,11 +8719,12 @@ From 2.2.0 the attestations are not attached to the image itself. The GitHub CLI
 
 ### Licence texts
 
-The licence of PatchMon and the licences of the third-party software in it are handed out with it:
+The licences of PatchMon and the licences of the third-party software in it are handed out with it:
 
 | What you have | Where the texts are |
 |---------------|---------------------|
-| Server image | `/app/licences/`: `LICENSE`, `LICENSE-ENTERPRISE` and `THIRD-PARTY-NOTICES` |
+| Server, however it was installed | In the web interface: **Links**, then **Licences and source code**. `patchmon-server licences` prints them, without a configuration or a database |
+| Server image | Also as files in `/app/licences/`: `LICENSE`, `LICENSE-ENTERPRISE` and `THIRD-PARTY-NOTICES` |
 | Agent, any operating system | `patchmon-agent licences` prints all of them |
 | Agent installed with `PatchMonAgent.pkg` | Also as files in `/usr/local/libexec/patchmon/` |
 

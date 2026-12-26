@@ -91,5 +91,14 @@ export default defineConfig({
 		sourcemap: process.env.NODE_ENV !== "production",
 		target: "es2018",
 		// No manual chunks - let Vite handle bundling to avoid initialization order issues
+		rollupOptions: {
+			output: {
+				// The licence texts have no extension. "patchmon-server licences" reads them under these names.
+				assetFileNames: ({ names }) =>
+					names[0]?.includes(".")
+						? "assets/[name]-[hash][extname]"
+						: "licence-texts/[name].txt",
+			},
+		},
 	},
 });
