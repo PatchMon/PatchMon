@@ -180,7 +180,7 @@
 	}
 
 	.dark .input {
-		background-color: var(--card-bg, #1e293b);
+		background-color: var(--theme-button-bg, #1e293b);
 		border-color: var(--card-border, #334155);
 		color: white;
 	}
@@ -789,6 +789,11 @@ html:not(.dark) .patchmon-mesh-bg {
 	:where([data-ui-style="glass"]).dark .input {
 		background-color: var(--glass-control-bg);
 		border-color: var(--glass-control-border);
+	}
+
+	.input:focus {
+		border-color: theme("colors.primary.500");
+		box-shadow: 0 0 0 1px theme("colors.primary.500");
 	}
 
 	:where([data-ui-style="glass"]) .badge {

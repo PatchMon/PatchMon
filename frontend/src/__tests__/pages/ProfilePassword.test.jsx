@@ -201,6 +201,41 @@ describe("Profile password for an account without one", () => {
 		expect(mocks.refetchUser).not.toHaveBeenCalled();
 	});
 
+	it("says what a password needs, and leaves the rules to the server", async () => {
+		mocks.user = { ...baseUser, has_password: true };
+		mocks.changePassword.mockResolvedValue({
+			success: false,
+			error: "password must be at least 8 characters",
+		});
+		renderAt("password");
+		const box = await screen.findByLabelText("New Password");
+		expect(box).toHaveAccessibleDescription(
+			"At least 8 characters, with an uppercase letter, a lowercase letter, a number and a special character.",
+		);
+		fill("Current Password", "old-pass-123");
+		fill("New Password", "short");
+		fill("Confirm New Password", "short");
+		expect(box).toBeValid();
+		fireEvent.click(screen.getByRole("button", { name: "Change Password" }));
+		expect(
+			await screen.findByText("password must be at least 8 characters"),
+		).toBeInTheDocument();
+		expect(screen.queryByText(/6 characters/)).toBeNull();
+	});
+
+	it("names the button that shows a password", async () => {
+		mocks.user = { ...baseUser, has_password: true };
+		renderAt("password");
+		const box = await screen.findByLabelText("New Password");
+		const show = screen.getAllByRole("button", { name: "Show password" });
+		expect(show).toHaveLength(3);
+		expect(box).toHaveAttribute("type", "password");
+		fireEvent.click(show[1]);
+		expect(box).toHaveAttribute("type", "text");
+		fireEvent.click(screen.getByRole("button", { name: "Hide password" }));
+		expect(box).toHaveAttribute("type", "password");
+	});
+
 	it("shows the server's refusal", async () => {
 		mocks.user = {
 			...baseUser,
