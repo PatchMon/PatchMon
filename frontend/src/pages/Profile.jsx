@@ -1839,7 +1839,11 @@ const TfaTab = () => {
 										})}
 								value={newCodesSecret}
 								onChange={(e) => setNewCodesSecret(e.target.value)}
-								className="w-full px-3 py-2 border border-secondary-300 dark:border-secondary-600 rounded-md focus:outline-none focus:ring-2 focus:ring-primary-500 focus:border-primary-500 bg-white dark:bg-secondary-700 text-secondary-900 dark:text-white"
+								className={`input ${
+									newCodesField === "password"
+										? "max-w-md"
+										: "w-40 text-center font-mono tracking-widest"
+								}`}
 								required
 							/>
 							{newCodesField === "token" && (
