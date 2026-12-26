@@ -289,6 +289,16 @@ func hostsListParamsFromQuery(w http.ResponseWriter, q url.Values) (store.HostsL
 		Error(w, http.StatusBadRequest, "Unsupported reporting filter")
 		return store.HostsListParams{}, false
 	}
+	guestKind, ok := liveFilterValue(q.Get("guest_kind"), "vm", "container", "none")
+	if !ok {
+		Error(w, http.StatusBadRequest, "Unsupported guest kind filter")
+		return store.HostsListParams{}, false
+	}
+	node := q.Get("hypervisor")
+	if len(node) > hostColumnFilterMaxValueLen || !utf8.ValidString(node) || strings.ContainsRune(node, 0) {
+		Error(w, http.StatusBadRequest, "Unsupported hypervisor filter")
+		return store.HostsListParams{}, false
+	}
 	return store.HostsListParams{
 		Search:      search,
 		Group:       q.Get("group"),
@@ -302,6 +312,8 @@ func hostsListParamsFromQuery(w http.ResponseWriter, q url.Values) (store.HostsL
 		Columns:     columns,
 		Connection:  connection,
 		Reporting:   reporting,
+		Hypervisor:  node,
+		GuestKind:   guestKind,
 		Sort:        sortKey,
 		Order:       order,
 	}, true

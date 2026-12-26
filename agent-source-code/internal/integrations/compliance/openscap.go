@@ -700,11 +700,7 @@ func (s *OpenSCAPScanner) UpgradeSSGContentFromServer(downloader SSGContentDownl
 		targetVersion = serverVersion
 	}
 
-	currentVersion := s.getInstalledSSGVersion()
-	if privilegedOps() != nil {
-		currentVersion = helperSSGVersion()
-	}
-	if currentVersion == targetVersion && !forceSSGInstall(downloader) {
+	if helperSSGVersion() == targetVersion && !forceSSGInstall(downloader) {
 		s.logger.Info("SSG content already at target version, skipping")
 		return nil
 	}
@@ -714,34 +710,14 @@ func (s *OpenSCAPScanner) UpgradeSSGContentFromServer(downloader SSGContentDownl
 		return fmt.Errorf("no matching SSG datastream file available on server for %s %s", s.osInfo.Name, s.osInfo.Version)
 	}
 
-	if ops := privilegedOps(); ops != nil {
-		if err := installSSGViaHelper(ctx, ops, downloader, filename, serverVersion); err != nil {
-			return err
-		}
-		s.checkAvailability()
-		s.checkContentCompatibility()
-		s.logger.WithField("version", serverVersion).Info("SSG content upgraded from server")
-		return nil
-	}
-	if err := checkLocal(&privileged.Request{Op: privileged.OpSSGUpdate}); err != nil {
-		return err
-	}
-
-	targetDir := scapContentDir
-	if err := os.MkdirAll(targetDir, 0755); err != nil {
-		return fmt.Errorf("failed to create content directory: %w", err)
-	}
-
-	destPath := filepath.Join(targetDir, filename)
 	s.logger.WithFields(logrus.Fields{"file": filename, "version": serverVersion}).Info("Downloading SSG content from server...")
-
-	if err := downloader.DownloadSSGContent(ctx, filename, destPath); err != nil {
-		return fmt.Errorf("failed to download SSG content: %w", err)
+	if ops := privilegedOps(); ops != nil {
+		err = installSignedSSG(ctx, ssgStageDir, ops.InstallSSG, downloader, filename, serverVersion)
+	} else {
+		err = s.installSignedSSGHere(ctx, downloader, filename, serverVersion)
 	}
-
-	versionFile := filepath.Join(targetDir, ".ssg-version")
-	if err := os.WriteFile(versionFile, []byte(serverVersion+"\n"), 0644); err != nil {
-		return fmt.Errorf("failed to write version marker: %w", err)
+	if err != nil {
+		return err
 	}
 
 	s.checkAvailability()
@@ -749,6 +725,22 @@ func (s *OpenSCAPScanner) UpgradeSSGContentFromServer(downloader SSGContentDownl
 
 	s.logger.WithField("version", serverVersion).Info("SSG content upgraded from server")
 	return nil
+}
+
+// installSignedSSGHere installs signed content for an agent without the helper, with the helper's own checks.
+func (s *OpenSCAPScanner) installSignedSSGHere(ctx context.Context, downloader SSGContentDownloader, filename, version string) error {
+	if err := checkLocal(&privileged.Request{Op: privileged.OpSSGUpdate}); err != nil {
+		return err
+	}
+	stage, err := os.MkdirTemp("", "patchmon-ssg-")
+	if err != nil {
+		return fmt.Errorf("failed to create SSG staging directory: %w", err)
+	}
+	defer func() { _ = os.RemoveAll(stage) }()
+	install := func(_ context.Context, file, version, signature string) error {
+		return InstallStagedSSG(s.logger, stage, file, version, signature, os.Geteuid())
+	}
+	return installSignedSSG(ctx, stage, install, downloader, filename, version)
 }
 
 // pickSSGFile selects the best datastream file for this OS from the available server files.

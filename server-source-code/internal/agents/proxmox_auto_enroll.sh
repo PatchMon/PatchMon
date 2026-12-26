@@ -138,6 +138,9 @@ declare -A dpkg_error_containers
 
 # Track all failed containers for summary
 declare -A failed_containers
+
+# Containers whose agent service somebody disabled
+declare -A switched_off_containers
 info "Statistics initialized"
 
 # Headers go to curl as a config file on stdin, so keys never show in ps. Not -H @-: curl before 7.55 (RHEL 7) sends that text as is.
@@ -151,7 +154,7 @@ curl_headers() {
 # Usage: run_agent_install VMID API_ID API_KEY URL. Runs in the container's sh, which is busybox ash on Alpine.
 # The script is saved before it runs because piping it would take the installer's stdin.
 run_agent_install() {
-    curl_headers X-API-ID "$2" X-API-KEY "$3" | timeout 180 pct exec "$1" -- sh -c '
+    curl_headers X-API-ID "$2" X-API-KEY "$3" | timeout 300 pct exec "$1" -- sh -c '
         export CURL_FLAGS="$1"
         export PATCHMON_RUN_AS_ROOT="$2"
         cd /
@@ -347,6 +350,50 @@ restore_identity() {
     return 0
 }
 
+# OpenRC reports its supervisor as started even while the agent keeps failing, so look for the agent itself.
+agent_service_running() {
+    if [ "$1" = "systemd" ]; then
+        systemctl is-active --quiet patchmon-agent.service 2>/dev/null
+    else
+        rc-service patchmon-agent status >/dev/null 2>&1 &&
+            { ! command -v pgrep >/dev/null 2>&1 || pgrep -f '^/usr/local/bin/patchmon-agent serve' >/dev/null 2>&1; }
+    fi
+}
+
+# Looks for up to 15 seconds: a service that restarts is down for 10, and a failing one is up for a moment.
+installed_service_stopped() {
+    if [ -d /run/systemd/system ] && [ -f /etc/systemd/system/patchmon-agent.service ]; then
+        _is_init=systemd
+    elif [ -f /etc/init.d/patchmon-agent ] && command -v rc-service >/dev/null 2>&1; then
+        _is_init=openrc
+    else
+        return 1
+    fi
+    _is_ok=0
+    _is_left=15
+    while [ "$_is_left" -gt 0 ]; do
+        if agent_service_running "$_is_init"; then
+            _is_ok=$((_is_ok + 1))
+            if [ "$_is_ok" -ge 3 ]; then
+                return 1
+            fi
+        else
+            _is_ok=0
+        fi
+        _is_left=$((_is_left - 1))
+        sleep 1
+    done
+    return 0
+}
+
+agent_service_disabled() {
+    if [ -d /run/systemd/system ]; then
+        ! systemctl is-enabled --quiet patchmon-agent.service 2>/dev/null
+    else
+        ! rc-update show default 2>/dev/null | grep -q patchmon-agent
+    fi
+}
+
 write_stub_config() {
     if [ -e "$1/config.yml" ] || [ -L "$1/config.yml" ]; then
         return 0
@@ -482,10 +529,32 @@ while read -r vmid status; do
     " 2>/dev/null </dev/null || echo "error")
 
     if [[ "$config_check" == "ping_success" ]]; then
+        config_check=$(timeout 40 pct exec "$vmid" -- sh -c "$(declare -f agent_service_running installed_service_stopped agent_service_disabled)
+            if ! installed_service_stopped; then echo ping_success; elif agent_service_disabled; then echo service_off; else echo service_down; fi" 2>/dev/null </dev/null || echo "ping_success")
+    fi
+    if [[ "$config_check" == "service_down" ]]; then
+        installed_server=$(identity_value "$(timeout 10 pct exec "$vmid" -- sh -c "$(declare -f patchmon_identity); patchmon_identity /etc/patchmon" 2>/dev/null </dev/null || true)" server)
+        if [[ -n "$installed_server" ]] && ! same_server "$installed_server" "$PATCHMON_URL"; then
+            info "  ⊘ The agent in $friendly_name belongs to another PatchMon server ($installed_server) - skipping"
+            ((skipped_count++)) || true
+            echo ""
+            continue
+        fi
+    fi
+
+    if [[ "$config_check" == "ping_success" ]]; then
         info "  ✓ Host already enrolled and agent ping successful - skipping enrollment"
         ((skipped_count++)) || true
         echo ""
         continue
+    elif [[ "$config_check" == "service_off" ]]; then
+        warn "  ⊘ The agent's service in $friendly_name is disabled, so somebody switched it off - skipping"
+        switched_off_containers["$vmid"]="$friendly_name"
+        ((skipped_count++)) || true
+        echo ""
+        continue
+    elif [[ "$config_check" == "service_down" ]]; then
+        warn "  ⚠ Host is enrolled, but the agent's service is not running - reinstalling"
     elif [[ "$config_check" == "ping_failed" ]]; then
         warn "  ⚠ Agent configuration exists but ping failed - repairing"
     elif [[ "$config_check" == "binary_missing" ]]; then
@@ -712,10 +781,10 @@ while read -r vmid status; do
         fi
         ((enrolled_count++)) || true
     elif [[ $install_exit_code -eq 124 ]]; then
-        warn "  ⏱ Agent installation timed out (>180s) in $friendly_name"
+        warn "  ⏱ Agent installation timed out (>300s) in $friendly_name"
         info "  Install output: $install_output"
         # Store failure details
-        failed_containers["$vmid"]="$friendly_name|Timeout (>180s)|$install_output"
+        failed_containers["$vmid"]="$friendly_name|Timeout (>300s)|$install_output"
         ((failed_count++)) || true
     else
         # Check if it's a dpkg error
@@ -724,6 +793,9 @@ while read -r vmid status; do
             dpkg_error_containers["$vmid"]="$friendly_name:$api_id:$api_key"
             # Store failure details
             failed_containers["$vmid"]="$friendly_name|dpkg error|$install_output"
+        elif [[ "$install_output" == *"its service does not run"* ]]; then
+            warn "  ✗ The agent is installed in $friendly_name, but its service does not run"
+            failed_containers["$vmid"]="$friendly_name|Agent installed, but its service does not run|$install_output"
         else
             warn "  ✗ Failed to install agent in $friendly_name (exit: $install_exit_code)"
             # Store failure details
@@ -749,6 +821,13 @@ info "Successfully Enrolled:  $enrolled_count"
 info "Skipped:                $skipped_count"
 info "Failed:                 $failed_count"
 echo ""
+if [[ ${#switched_off_containers[@]} -gt 0 ]]; then
+    warn "Skipped because the agent's service is disabled. To use one again, enable and start patchmon-agent in the container:"
+    for vmid in "${!switched_off_containers[@]}"; do
+        info "  • Container $vmid: ${switched_off_containers[$vmid]}"
+    done
+    echo ""
+fi
 
 # ===== FAILURE DETAILS =====
 if [[ ${#failed_containers[@]} -gt 0 ]]; then

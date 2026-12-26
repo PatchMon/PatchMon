@@ -16,7 +16,7 @@ func TestLongAgentTextsAreCutByTheUpgrade(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	migrateTo(t, pmmigrate.Open, dbURL, 126)
+	migrateTo(t, pmmigrate.Open, dbURL, 128)
 	for _, h := range []struct{ id, text, ifaces string }{{"long", `repeat('é<', 1000000)`, `'[{"name":"eth0"}]'`}, {"usual", `repeat('x', 500)`, `NULL`}} {
 		exec(`INSERT INTO hosts (id, friendly_name, os_type, os_version, api_id, api_key, updated_at, cpu_model, kernel_version, system_uptime, hostname, network_interfaces, compliance_scanner_status)
 			VALUES ('` + h.id + `', '` + h.id + `', 'debian', ` + h.text + `, '` + h.id + `', '` + h.id + `', NOW(), ` + h.text + `, NULL, ` + h.text + `, 'web-1', ` + h.ifaces + `,
@@ -43,7 +43,7 @@ func TestLongAgentTextsAreCutByTheUpgrade(t *testing.T) {
 		return
 	}
 	untouched := usual()
-	migrateTo(t, pmmigrate.Open, dbURL, 127)
+	migrateTo(t, pmmigrate.Open, dbURL, 129)
 	if got := usual(); got != untouched {
 		t.Errorf("rows within the limits were written: %s, before %s", got, untouched)
 	}
@@ -76,8 +76,8 @@ func TestLongAgentTextsAreCutByTheUpgrade(t *testing.T) {
 		}
 	}
 	once := versions()
-	migrateTo(t, pmmigrate.Open, dbURL, 126)
-	migrateTo(t, pmmigrate.Open, dbURL, 127)
+	migrateTo(t, pmmigrate.Open, dbURL, 128)
+	migrateTo(t, pmmigrate.Open, dbURL, 129)
 	if twice := versions(); twice != once {
 		t.Errorf("the second run wrote rows: %s, before %s", twice, once)
 	}

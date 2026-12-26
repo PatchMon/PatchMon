@@ -50,6 +50,8 @@ type InstallHandler struct {
 	onCheckin  func(ctx context.Context, hostID, apiID string)
 	notify     *notifications.Emitter
 	db         database.DBProvider
+	hvLinks    *store.HypervisorsStore
+	hvMatcher  *HypervisorMatcher
 }
 
 // WithNotifier lets a refused report raise a host_report_rejected event.
@@ -59,7 +61,7 @@ func (h *InstallHandler) WithNotifier(emit *notifications.Emitter, db database.D
 	return h
 }
 
-// WithCheckinHook runs after each authenticated ping, the agent's regular check-in; it must not block.
+// WithCheckinHook runs after each authenticated ping and each report; it must not block.
 func (h *InstallHandler) WithCheckinHook(fn func(ctx context.Context, hostID, apiID string)) *InstallHandler {
 	h.onCheckin = fn
 	return h
@@ -619,6 +621,7 @@ func (h *InstallHandler) ServePing(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if hasBody {
+		h.dropNodePermissions(r.Context(), checkin.ID, req.HostPermissions)
 		mp := buildMetricsParams(&req)
 		if err := h.hosts.UpdateMetrics(r.Context(), checkin.ID, mp); err != nil {
 			slog.Error("failed to update host metrics", "host_id", checkin.ID, "error", err)
@@ -1139,13 +1142,17 @@ func (h *InstallHandler) ServeUpdate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	var interfaces []models.NetworkInterface
+	var interfacesErr error
+	if sections.Interfaces {
+		interfaces, interfacesErr = decodeNetworkInterfaces(payload.NetworkInterfaces)
+	}
 	if hash := payload.Hashes.InterfacesHash; sections.Interfaces && hash != "" {
-		ifaces, err := decodeNetworkInterfaces(payload.NetworkInterfaces)
-		if err != nil {
+		if interfacesErr != nil {
 			reject(http.StatusBadRequest, "invalid networkInterfaces")
 			return
 		}
-		got, err := CanonicalInterfacesHash(ifaces)
+		got, err := CanonicalInterfacesHash(interfaces)
 		if err != nil {
 			reject(http.StatusInternalServerError, "hash computation failed")
 			return
@@ -1167,6 +1174,7 @@ func (h *InstallHandler) ServeUpdate(w http.ResponseWriter, r *http.Request) {
 	// (serialization) errors are automatically retried with backoff. Each
 	// retry reruns the whole transaction from scratch — see the comment near
 	// InsertUpdateHistory for why this is safe.
+	had := h.interfacesBefore(r.Context(), host.ID, &payload, sections)
 	var result *store.ProcessReportResult
 	err = database.WithRetry(r.Context(), "process_report", database.RetryConfig{}, func(ctx context.Context) error {
 		var procErr error
@@ -1179,6 +1187,9 @@ func (h *InstallHandler) ServeUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	h.matchHypervisorGuest(r.Context(), host, had, &payload, sections, interfaces)
+
+	h.dropNodePermissions(r.Context(), host.ID, payload.HostPermissions)
 	if perms := payload.HostPermissions.Normalised(); perms != nil {
 		if err := h.hosts.SetAgentPermissions(r.Context(), host.ID, perms); err != nil {
 			slog.Warn("failed to store agent permissions", "host_id", host.ID, "error", err)
@@ -1195,6 +1206,9 @@ func (h *InstallHandler) ServeUpdate(w http.ResponseWriter, r *http.Request) {
 		} else {
 			h.postPatch.ResolvePostPatchReport(r.Context(), hostFromRequest(r), host, payload.NeedsReboot, reportAge(updateStart, &payload))
 		}
+	}
+	if h.onCheckin != nil {
+		h.onCheckin(r.Context(), host.ID, host.ApiID)
 	}
 
 	if h.schedQueue != nil {

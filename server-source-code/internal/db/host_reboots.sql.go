@@ -235,6 +235,19 @@ func (q *Queries) HostRebootInProgress(ctx context.Context, hostID string) (bool
 	return exists, err
 }
 
+const hostRebootUnderWay = `-- name: HostRebootUnderWay :one
+SELECT EXISTS(SELECT 1 FROM host_reboots WHERE host_id = $1 AND (status IN ('sent', 'rebooting')
+    OR (status = 'queued' AND (source = 'patch_run' OR scheduled_at IS NULL OR scheduled_at <= NOW()))))
+`
+
+// HostRebootInProgress, or a queued reboot that is due or follows a patch run and is about to be sent.
+func (q *Queries) HostRebootUnderWay(ctx context.Context, hostID string) (bool, error) {
+	row := q.db.QueryRow(ctx, hostRebootUnderWay, hostID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const listHostReboots = `-- name: ListHostReboots :many
 SELECT r.id, r.host_id, r.status, r.source, r.patch_run_id, r.requested_by_user_id, r.delay_seconds, r.scheduled_at, r.sent_at, r.rebooting_at, r.completed_at, r.boot_time_before, r.boot_time_after, r.error_message, r.created_at, r.updated_at, r.reason, r.cancel_requested_at, u.username AS requested_by_username
 FROM host_reboots r

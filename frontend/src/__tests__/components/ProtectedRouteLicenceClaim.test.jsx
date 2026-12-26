@@ -1,6 +1,6 @@
 import { render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import ProtectedRoute from "../../components/ProtectedRoute";
 import { markDiscordReauth } from "../../utils/discordLink";
 import {
@@ -8,11 +8,16 @@ import {
 	peekLicenceClaim,
 	stashLicenceClaim,
 } from "../../utils/licenceClaimHandoff";
-import { markPortalReauth } from "../../utils/portalAssertion";
+import {
+	expectPortalReauth,
+	markPortalReauth,
+} from "../../utils/portalAssertion";
+import { memoryStorage } from "../memoryStorage";
 
 const auth = vi.hoisted(() => ({ signedIn: false }));
 vi.mock("../../contexts/AuthContext", () => ({
 	useAuth: () => ({
+		user: { id: "u1" },
 		isAuthenticated: () => auth.signedIn,
 		isLoading: false,
 		hasPermission: () => true,
@@ -105,14 +110,21 @@ describe("licence claim through sign-in", () => {
 	});
 });
 
-describe("linking Discord through a new sign-in", () => {
+describe("coming back after a new sign-in", () => {
 	beforeEach(() => {
 		sessionStorage.clear();
 		auth.signedIn = false;
 	});
 
-	it("returns to Set a Password after a new sign-in for it, once", async () => {
-		markPortalReauth();
+	afterEach(() => {
+		vi.unstubAllGlobals();
+	});
+
+	it("returns to Set a Password after a new sign-in for it, once, also in a new tab", async () => {
+		vi.stubGlobal("localStorage", memoryStorage());
+		markPortalReauth("u1");
+		sessionStorage.clear();
+		expectPortalReauth();
 		auth.signedIn = true;
 		const first = renderAt("/");
 		await waitFor(() =>
@@ -121,6 +133,14 @@ describe("linking Discord through a new sign-in", () => {
 			),
 		);
 		first.unmount();
+		renderAt("/");
+		expect(screen.getByTestId("where")).not.toHaveTextContent("tab=password");
+	});
+
+	it("does not send somebody else to Set a Password", () => {
+		vi.stubGlobal("localStorage", memoryStorage());
+		markPortalReauth("u2");
+		auth.signedIn = true;
 		renderAt("/");
 		expect(screen.getByTestId("where")).not.toHaveTextContent("tab=password");
 	});

@@ -761,6 +761,11 @@ func (h *PatchRunCleanupHandler) cleanupDB(ctx context.Context, d *database.DB, 
 	} else if n > 0 {
 		h.log.Info("patch run cleanup: stored failure causes for earlier failed runs", "context", contextHost, "runs", n)
 	}
+	if n, err := d.Queries.ExpirePatchRunAgentEnds(ctx); err != nil {
+		h.log.Warn("patch run cleanup: failed to stop waiting for agents to report the end of a run", "context", contextHost, "error", err)
+	} else if n > 0 {
+		h.log.Info("patch run cleanup: stopped waiting for agents to report the end of a run", "context", contextHost, "runs", n)
+	}
 	return h.cleanupReboots(ctx, d, contextHost)
 }
 

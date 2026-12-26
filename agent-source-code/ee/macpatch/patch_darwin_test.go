@@ -15,6 +15,7 @@ import (
 
 	"patchmon-agent/ee/macos"
 	"patchmon-agent/ee/macpackages"
+	"patchmon-agent/internal/privileged"
 	"patchmon-agent/pkg/models"
 
 	"github.com/sirupsen/logrus"
@@ -112,14 +113,13 @@ func TestRunMacOSAppStoreSkipsWithoutBundledMas(t *testing.T) {
 
 func stubAppStore(t *testing.T, prepare func(context.Context) (macos.ConsoleUser, error), command func(context.Context, macos.ConsoleUser, string) (*exec.Cmd, error)) {
 	t.Helper()
-	oldPrepare, oldCommand, oldDrop, oldFlag, oldUnpriv, oldStart, oldKept := prepareAppStoreUpdates, appStoreUpdateCommand, appStoreDropRoot, appStoreInstallFlag, appStoreUnprivileged, startAppStoreInstall, keptAppStoreRuns
+	oldPrepare, oldCommand, oldPolicy, oldUnpriv, oldStart, oldKept := prepareAppStoreUpdates, appStoreUpdateCommand, appStorePolicy, appStoreUnprivileged, startAppStoreInstall, keptAppStoreRuns
 	t.Cleanup(func() {
-		prepareAppStoreUpdates, appStoreUpdateCommand, appStoreDropRoot, appStoreInstallFlag, appStoreUnprivileged, startAppStoreInstall, keptAppStoreRuns = oldPrepare, oldCommand, oldDrop, oldFlag, oldUnpriv, oldStart, oldKept
+		prepareAppStoreUpdates, appStoreUpdateCommand, appStorePolicy, appStoreUnprivileged, startAppStoreInstall, keptAppStoreRuns = oldPrepare, oldCommand, oldPolicy, oldUnpriv, oldStart, oldKept
 	})
 	keptAppStoreRuns = func() []string { return nil }
 	prepareAppStoreUpdates, appStoreUpdateCommand = prepare, command
-	appStoreDropRoot = func() bool { return false }
-	appStoreInstallFlag = func() bool { return false }
+	appStorePolicy = privileged.DefaultPolicy
 	startAppStoreInstall = func(context.Context, macos.ConsoleUser, macpackages.MacOSPatchAction, string) (appStorePendingInstall, error) {
 		t.Fatal("the install step must not start")
 		return nil, nil
@@ -180,7 +180,7 @@ func TestRunMacOSAppStoreDropRootUsesTheTrampoline(t *testing.T) {
 			rootRuns++
 			return nil, errors.New("root path used")
 		})
-	appStoreDropRoot = func() bool { return true }
+	appStorePolicy = func() privileged.Policy { return privileged.Policy{MacOSMasDropRoot: true} }
 	var full strings.Builder
 	r := testRunner(&full)
 	r.runMacOSAppStore(context.Background(), nil, []macpackages.MacOSPatchAction{{Name: "1", ReportName: "One", Version: "2"}}, false)
@@ -294,8 +294,9 @@ func stubInstallStep(t *testing.T, masOutput string, dropRoot, flag bool, pendin
 		func(ctx context.Context, _ macos.ConsoleUser, _ string) (*exec.Cmd, error) {
 			return exec.CommandContext(ctx, "/bin/sh", "-c", `printf '%s\n' "$0" >&2; exit 1`, masOutput), nil
 		})
-	appStoreDropRoot = func() bool { return dropRoot }
-	appStoreInstallFlag = func() bool { return flag }
+	appStorePolicy = func() privileged.Policy {
+		return privileged.Policy{MacOSMasDropRoot: dropRoot, MacOSAppStoreInstall: flag}
+	}
 	appStoreUnprivileged = func(ctx context.Context, _ macos.ConsoleUser, _, _ string) (*exec.Cmd, error) {
 		return exec.CommandContext(ctx, "/bin/sh", "-c", `printf '%s\n' "$0" >&2; exit 1`, masOutput), nil
 	}
@@ -617,5 +618,19 @@ func TestRunMacOSPlanConfirmsASoftwareUpdateFromInstallHistory(t *testing.T) {
 	}
 	if !strings.Contains(full.String(), "PATCHMON: confirmed Command Line Tools for Xcode 27.0-27.0 27.0") || strings.Contains(full.String(), "PATCHMON: confirmed Safari") {
 		t.Errorf("output:\n%s", full.String())
+	}
+}
+
+func TestAppStoreUpdatesNeedATrustedPolicy(t *testing.T) {
+	stubAppStore(t,
+		func(context.Context) (macos.ConsoleUser, error) { return macos.ConsoleUser{Name: "alice"}, nil },
+		func(context.Context, macos.ConsoleUser, string) (*exec.Cmd, error) {
+			t.Fatal("mas was started with root although the policy that decides about it is not trusted")
+			return nil, nil
+		})
+	appStorePolicy = privileged.ReportOnlyPolicy
+	out, failures := runSlackAppStore(t)
+	if len(failures) != 0 || !strings.Contains(out, "PATCHMON: skipped Slack: "+appStorePolicyUntrusted) {
+		t.Fatalf("output %q failures %v", out, failures)
 	}
 }

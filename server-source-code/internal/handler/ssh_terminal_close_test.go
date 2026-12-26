@@ -213,7 +213,7 @@ func TestSsoRoleSyncChangingTheRoleClosesTerminals(t *testing.T) {
 	sync := func(u *models.User, mapped string) {
 		t.Helper()
 		r := httptest.NewRequest(http.MethodGet, "/api/v1/auth/oidc/callback", nil).WithContext(a)
-		if _, fail := h.syncOidcRole(r, u, info, mapped); fail != "" {
+		if _, fail := h.syncOidcRole(r, u, info, mapped, false); fail != "" {
 			t.Fatalf("sync: %s", fail)
 		}
 	}

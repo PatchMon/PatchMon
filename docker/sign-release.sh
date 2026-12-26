@@ -354,6 +354,13 @@ for f in agent-source-code/go.mod agent-source-code/go.sum agent-source-code/int
   agent-source-code/internal/release/edgekeys.go agent-source-code/internal/release/previewkeys.go agent-source-code/internal/release/keys.bundle; do
   grep -qxF "$f" <<< "$tracked" || die "${f} is not tracked at ${want_sha} under exactly that name"
 done
+licence_files=(LICENSE THIRD-PARTY-NOTICES)
+if grep -qxF agent-source-code/ee/LICENSE <<< "$tracked"; then licence_files+=(LICENSE-ENTERPRISE); fi
+if [ "$repo" = PatchMon/PatchMon ]; then
+  for f in LICENSE LICENSE-ENTERPRISE THIRD-PARTY-NOTICES agent-source-code/ee/LICENSE; do
+    grep -qxF "$f" <<< "$tracked" || die "${f} is not tracked at ${want_sha}; a public release needs every licence text"
+  done
+fi
 [ -n "$ssg_pin" ] || grep -qxF docker/ssg-release.pin <<< "$tracked" || die "docker/ssg-release.pin is not tracked at ${want_sha} under exactly that name"
 attr_files="$(printf '%s\n' "$tracked" | grep -iE '(^|/)\.gitattributes$' || true)"
 root_attrs='* text=auto
@@ -776,7 +783,7 @@ grep -qx "origin=Developer ID Installer: .* (${apple_team})" <<< "$pkg_gk" \
 agent_pkg="PatchMonAgent-component.pkg"
 app_pkg="PatchMonAgentApp-component.pkg"
 app_path="${app_pkg}/Payload/PatchMon Agent.app"
-pkg_layout="$(printf '%s\n' Distribution Resources Resources/conclusion.txt Resources/readme.txt Resources/welcome.txt \
+pkg_layout="$(printf '%s\n' "${licence_files[@]/#/${agent_pkg}/Payload/}" Distribution Resources Resources/conclusion.txt Resources/readme.txt Resources/welcome.txt \
   "$agent_pkg" "${agent_pkg}/Bom" "${agent_pkg}/PackageInfo" "${agent_pkg}/Payload" "${agent_pkg}/Payload/patchmon-agent" \
   "${agent_pkg}/Payload/mas" "${agent_pkg}/Payload/mas-LICENSE" "${agent_pkg}/Payload/mas-patchmon.patch" \
   "${agent_pkg}/Scripts" "${agent_pkg}/Scripts/postinstall" "${agent_pkg}/Scripts/preinstall" \
@@ -787,6 +794,10 @@ macos_src="$src/agent-source-code/ee/packaging/macos"
 for f in scripts/preinstall:"${agent_pkg}/Scripts/preinstall" scripts/postinstall:"${agent_pkg}/Scripts/postinstall" \
   resources/welcome.txt:Resources/welcome.txt resources/readme.txt:Resources/readme.txt resources/conclusion.txt:Resources/conclusion.txt; do
   cmp -s "$macos_src/${f%%:*}" "$work/pkg/x/${f#*:}" || die "${f#*:} in ${pkg_name} is not agent-source-code/ee/packaging/macos/${f%%:*} at ${want_sha}"
+done
+for f in "${licence_files[@]}"; do
+  case "$f" in LICENSE-ENTERPRISE) from=ee/LICENSE ;; *) from="$f" ;; esac
+  cmp -s "$src/agent-source-code/${from}" "$work/pkg/x/${agent_pkg}/Payload/${f}" || die "${f} in ${pkg_name} is not agent-source-code/${from} at ${want_sha}"
 done
 xml_flat() { tr '\n\t' '  ' | sed -E 's/>[[:space:]]+</></g; s/^[[:space:]]+//; s/[[:space:]]+$//'; }
 dist_bundles="<pkg-ref id=\"net.patchmon.agent.app.pkg\"><bundle-version><bundle CFBundleShortVersionString=\"${version}\" CFBundleVersion=\"${version%%-*}\" id=\"net.patchmon.agent.app\" path=\"PatchMon Agent.app\"/></bundle-version></pkg-ref><pkg-ref id=\"net.patchmon.agent.pkg\"><bundle-version/></pkg-ref>"
