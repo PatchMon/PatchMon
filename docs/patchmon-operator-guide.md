@@ -4724,7 +4724,9 @@ allow_guest_inventory: false
 
 PatchMon deletes the stored list at the agent's next report, within 15 minutes. The node still sends its name, its Proxmox version, whether it is in a cluster, the cluster's name and a fingerprint of the cluster's CA certificate.
 
-If the cluster has no quorum, or any part of the list cannot be read, the agent sends nothing and PatchMon keeps the last list. The agent's log then has a warning that starts with `guest inventory: not sent`.
+If the cluster has no quorum, or any part of the list cannot be read, the agent sends nothing. PatchMon keeps the last list for 7 days and then deletes it. The agent's log then has a warning that starts with `guest inventory: not sent`.
+
+PatchMon keeps at most 20,000 guests with 100,000 MAC addresses for all nodes together. A list that would go over that is not stored, and the server's log says so.
 
 **Keeping the agent running as root**
 
