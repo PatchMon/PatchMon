@@ -14,6 +14,7 @@ import {
 	it,
 	vi,
 } from "vitest";
+import { settingsActiveHref } from "../../components/settings/settingsNav";
 import { copyText } from "../../utils/clipboard";
 import { pageLoaders } from "../../utils/routePrefetch";
 import { address, openApp, pageText } from "./mspApp";
@@ -287,6 +288,11 @@ describe("one workspace", () => {
 		expect(actionNames()).toEqual([]);
 	});
 
+	it.each(["w1", "new"])("%s keeps Clients marked in the menu", (page) => {
+		expect(settingsActiveHref(`${LIST}/workspaces/${page}`)).toBe(LIST);
+		expect(settingsActiveHref("/settings/users")).toBe("/settings/users");
+	});
+
 	it("says so when it is not there", async () => {
 		const { mock } = createWorkspaceServer({ workspaces: [] });
 		openApp(mock, PAGE);
@@ -468,6 +474,9 @@ describe("making an own workspace", () => {
 		fireEvent.click(dialog().getByRole("button", { name: "Continue" }));
 		await screen.findByLabelText(/^Name of the client/);
 		expect(address()).toBe(NEW);
+		expect(
+			screen.getByRole("heading", { level: 1, name: "New own workspace" }),
+		).toBeInTheDocument();
 		expect(
 			screen.getByText("Room for 9 more on this database server."),
 		).toBeInTheDocument();

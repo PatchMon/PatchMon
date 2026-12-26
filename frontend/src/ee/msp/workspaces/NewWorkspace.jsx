@@ -250,6 +250,9 @@ const NewWorkspace = ({ onPassword }) => {
 				<ArrowLeft className="h-4 w-4" aria-hidden="true" />
 				Back to Clients
 			</Link>
+			<h1 className="text-lg font-semibold text-secondary-900 dark:text-white">
+				New own workspace
+			</h1>
 			{!canManage ? (
 				<div className="card p-8 text-center text-secondary-600 dark:text-secondary-300">
 					Only a superadmin can create workspaces.
