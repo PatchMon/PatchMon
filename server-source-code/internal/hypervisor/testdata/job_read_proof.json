@@ -1,0 +1,15 @@
+{
+	"type": "guest_job",
+	"job_id": "0b8f1c2d-3e4f-4a5b-9c6d-7e8f9a0b1c2d",
+	"op": "read_proof",
+	"guest": {
+		"external_id": "104",
+		"kind": "vm",
+		"hardware_uuid": "5b0c0f5e-0d0b-4f0e-9a55-3f1f4c1f7f10",
+		"platform_uid": "k2v9x0q7m4c8b1z6t3ha",
+		"macs": ["bc:24:11:aa:bb:cc"]
+	},
+	"snapshot": null,
+	"proof_sha256": "7b3d979ca8330a94fa7e9e1b466d8b99e0bcdea1ec90596c0dcc8d7ef6b4300c",
+	"timeout_seconds": 45
+}

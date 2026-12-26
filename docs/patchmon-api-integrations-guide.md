@@ -3469,7 +3469,7 @@ Content-Type: application/json
 | `configVersion` | string | No | `config_version` from the agent's `config.yml` (agent 2.1.4+). Recorded only when it starts with `N.N.N` (optionally followed by a pre-release or build suffix) and is at most 64 bytes |
 | `needsReboot` | boolean | No | Whether a reboot is required |
 | `rebootReason` | string | No | Reason a reboot is required |
-| `host_permissions` | object | No | What the host's `policy.yaml` allows (agent 2.2.0+): `mode`, `privsep`, `allow_reboot`, `allow_package_cleanup`, `allow_hooks`, `hooks_remote_managed`, `forced`, `allow_compliance`, `allow_docker_socket`, `allow_vuln_inventory`. The agent enforces the policy. The server shows it on the host page, and when `allow_compliance`, `allow_docker_socket` or `allow_vuln_inventory` is `false` it treats the matching integration as off for that host (CVE scanning included), whatever a policy in PatchMon says. A key that changes from `true` to `false` is written to the audit log (`host_permission_withdrawn`). Also accepted on `POST /api/v1/hosts/ping` |
+| `host_permissions` | object | No | What the host's `policy.yaml` allows (agent 2.2.0+): `mode`, `privsep`, `allow_reboot`, `allow_package_cleanup`, `allow_hooks`, `hooks_remote_managed`, `forced`, `allow_compliance`, `allow_docker_socket`, `allow_vuln_inventory`, and on Proxmox VE nodes `allow_guest_inventory`, which is ignored from any other host. The agent enforces the policy. The server shows it on the host page, and when `allow_compliance`, `allow_docker_socket` or `allow_vuln_inventory` is `false` it treats the matching integration as off for that host (CVE scanning included), whatever a policy in PatchMon says. A key that changes from `true` to `false` is written to the audit log (`host_permission_withdrawn`). Also accepted on `POST /api/v1/hosts/ping` |
 | `repositories` | array | No | Configured package repositories |
 | `executionTime` | string | No | Time taken to gather data |
 
@@ -3525,6 +3525,11 @@ Content-Type: application/json
 ```
 
 `hostId` (2.1.4+) is the ID of the host the credentials belong to. Agents record it in `config.yml` as `host_id` when they have none.
+
+**Errors:**
+- `400 Bad Request`: the body is not valid JSON, or its sections and contents do not match
+- `413 Request Entity Too Large`: the report is refused and the host is marked. `code` is `report_body_too_large` (over `AGENT_UPDATE_BODY_LIMIT`), `report_too_many_packages` (more than 10,000 packages), `report_too_many_entries` (another list is too long; `list` and `max_entries` say which) or `report_text_too_long` (a text has more than 1 MB; `text` names the field)
+- `503 Service Unavailable`: the server is busy with other large requests, or the licence check failed. Send the report again after the number of seconds in `Retry-After`, if there is one
 
 ### Ansible Integration Examples
 
@@ -3978,6 +3983,7 @@ The event has the title `Host Re-enrolled - <friendly name>`, the message `Re-en
 | `GET` | `/api/v1/hosts/install` | Download installation script |
 | `GET` | `/api/v1/hosts/agent/download` | Download agent binary/script (`?os=darwin&format=pkg` for the macOS installer package) |
 | `POST` | `/api/v1/hosts/update` | Report host data |
+| `POST` | `/api/v1/hosts/guests` | Send the guest list of a Proxmox VE node (agent 2.2.0+): at most 1 MiB and 2,000 guests, and at most one list every 10 seconds. `413` means that the list is too large or that PatchMon already keeps 20,000 guests; `429` and `503` come with `Retry-After` |
 | `POST` | `/api/v1/hosts/reenrolment-notice` | Tell the current server that this Mac is being re-enrolled |
 
 #### Quick Reference: curl Examples

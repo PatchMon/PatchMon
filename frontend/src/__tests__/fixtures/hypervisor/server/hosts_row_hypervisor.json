@@ -1,0 +1,10 @@
+{
+	"hypervisor": {
+		"node_host_id": "8a4d2c10-1b3e-4f5a-8c7d-6e9f0a1b2c3d",
+		"node_name": "pve1",
+		"platform": "proxmox",
+		"external_id": "104",
+		"id_label": "VMID",
+		"kind": "vm"
+	}
+}
