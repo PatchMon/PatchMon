@@ -223,7 +223,8 @@ jobs:
         run: &check-artefact |
           set -euo pipefail
           cd "$RUNNER_TEMP/$FOLDER"
-          [ -n "$SUMS" ] && [ "$(find . ! -type d -print0 | LC_ALL=C sort -z | xargs -0 sha256sum)" = "$SUMS" ] \
+          [ -n "$SUMS" ] && [ -z "$(find . ! -type d ! -type f)" ] \
+            && [ "$(find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum)" = "$SUMS" ] \
             || { echo "::error::${FOLDER} does not hold exactly the files that its job uploaded"; exit 1; }
 
       - name: Verify the draft release
