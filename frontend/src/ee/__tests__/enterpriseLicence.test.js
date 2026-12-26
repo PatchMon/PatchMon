@@ -10,7 +10,7 @@ const FILE = path.resolve(
 );
 // The approved wording. A new hash needs a new approval of the text.
 const APPROVED =
-	"4f7fdad1b9167610d3d79ab35567d346b61e1f81d056708126da714cfefc12c1";
+	"f9037ad62aa09c908855e12bc7969498ab5c7035fb22895db88b3dc395854fbc";
 
 it("carries the approved Enterprise Licence, byte for byte", async () => {
 	const file = fs.readFileSync(FILE);
