@@ -38,27 +38,29 @@ function New-SetupDirectory {
 function ConvertTo-Security($acl) {
     $sid = [System.Security.Principal.SecurityIdentifier]
     $write = 0x500D0156
+    $allowed = @($acl.GetAccessRules($true, $true, $sid) | Where-Object { $_.AccessControlType -eq "Allow" })
     return @{
-        Owner   = $acl.GetOwner($sid).Value
-        Writers = @($acl.GetAccessRules($true, $true, $sid) | Where-Object { $_.AccessControlType -eq "Allow" -and ([int]$_.FileSystemRights -band $write) } | ForEach-Object { $_.IdentityReference.Value })
+        Owner    = $acl.GetOwner($sid).Value
+        Accounts = @($allowed | ForEach-Object { $_.IdentityReference.Value })
+        Writers  = @($allowed | Where-Object { [int]$_.FileSystemRights -band $write } | ForEach-Object { $_.IdentityReference.Value })
     }
 }
 
 function Get-FolderSecurity($path) { return (ConvertTo-Security (Get-Acl -LiteralPath $path)) }
 function Get-StreamSecurity($stream) { return (ConvertTo-Security $stream.GetAccessControl()) }
 
-function Test-AdminFolder($path, [switch]$NoOtherWriters) {
+function Test-AdminFolder($path, [switch]$NoOtherAccounts) {
     $attributes = [System.IO.File]::GetAttributes($path)
     if (-not ($attributes -band [System.IO.FileAttributes]::Directory) -or ($attributes -band [System.IO.FileAttributes]::ReparsePoint)) { return $false }
     $security = Get-FolderSecurity $path
-    if ($NoOtherWriters -and @($security.Writers | Where-Object { $adminSids -notcontains $_ }).Count) { return $false }
+    if ($NoOtherAccounts -and @($security.Accounts | Where-Object { $adminSids -notcontains $_ }).Count) { return $false }
     return $adminSids -contains $security.Owner
 }
 
 function Start-Log {
     try {
         New-PrivateDirectory $logDir
-        if (-not (Test-AdminFolder $logDir -NoOtherWriters)) { throw "an account other than SYSTEM or Administrators can change the folder" }
+        if (-not (Test-AdminFolder $logDir -NoOtherAccounts)) { throw "an account other than SYSTEM or Administrators owns or can open the folder" }
         Start-Transcript -Path (Join-Path $logDir "PatchMonInstall.log") -Append | Out-Null
         $script:logging = $true
     } catch {

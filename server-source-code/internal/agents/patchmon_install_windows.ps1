@@ -439,6 +439,19 @@ function New-DownloadDirectory {
     return $path
 }
 
+# A slow first start, for example during an antivirus scan, is not a failed install.
+function Wait-AgentService {
+    param([Parameter(Mandatory = $true)] [string]$Name)
+    try {
+        $svc = Get-Service -Name $Name -ErrorAction Stop
+        if ($svc.Status -ne "Running") { Start-Service -Name $Name -ErrorAction Stop }
+        $svc.WaitForStatus("Running", "00:00:30")
+        return $true
+    } catch {
+        return $false
+    }
+}
+
 function Remove-DownloadDirectory {
     param([Parameter(Mandatory = $true)] [string]$Path)
     try {
@@ -883,12 +896,16 @@ try {
     Write-Host "  New-Service -Name $serviceName -BinaryPathName '`"$servicePath`" serve' -DisplayName '$serviceDisplayName' -StartupType Automatic" -ForegroundColor Cyan
     Write-Host "  Start-Service -Name $serviceName" -ForegroundColor Cyan
 }
+if (-not $serviceStarted) {
+    Write-Host "Waiting up to 30 seconds for the service..." -ForegroundColor Yellow
+    $serviceStarted = Wait-AgentService -Name $serviceName
+}
 
 Write-Host ""
 if ($serviceStarted) {
     Write-Host "PatchMon Agent installation completed successfully!" -ForegroundColor Green
 } else {
-    Write-Host "PatchMon Agent installation completed with warnings." -ForegroundColor Yellow
+    Write-Host "PatchMon Agent installation did not finish." -ForegroundColor Yellow
     Write-Host "The agent binary and credentials are installed, but the Windows Service could not be started." -ForegroundColor Yellow
 }
 Write-Host ""
@@ -925,4 +942,5 @@ if ($serviceStarted) {
     Write-Host ""
     Write-Host "Or run as a background task:" -ForegroundColor Yellow
     Write-Host "  Start-Process -FilePath `"$targetPath`" -ArgumentList 'serve' -WindowStyle Hidden" -ForegroundColor Cyan
+    exit 1
 }

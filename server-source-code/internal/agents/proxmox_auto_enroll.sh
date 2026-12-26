@@ -27,6 +27,8 @@ echo "[DEBUG] Script Version: $SCRIPT_VERSION ($(date +%Y-%m-%d\ %H:%M:%S))"
 PATCHMON_URL="${PATCHMON_URL:-https://patchmon.example.com}"
 AUTO_ENROLLMENT_KEY="${AUTO_ENROLLMENT_KEY:-}"
 AUTO_ENROLLMENT_SECRET="${AUTO_ENROLLMENT_SECRET:-}"
+# pct exec hands its environment to the container.
+export -n AUTO_ENROLLMENT_KEY AUTO_ENROLLMENT_SECRET
 CURL_FLAGS="${CURL_FLAGS:--s}"
 # Forwarded into each container's installer; anything but 1 means the default
 run_as_root=0

@@ -263,7 +263,7 @@ if ($Remover) {
             foreach ($n in @("config.yml", "user.yml", "patchmon-agent.log", "patchmon-agent.log.old.1", "patchmon-agent.log.old.2")) { Set-Content -LiteralPath (Join-Path $rcfg $n) -Value "x" }
             $script:keep = @{}; $script:locked = @{}; $script:treeThrows = $null; $script:owners.Clear(); $script:out.Clear()
         }
-        function Invoke-Summary([bool]$Config, [bool]$Logs) { return Remove-ConfigAndLogs -Path $rcfg -Config $Config -Logs $Logs -HelperLoaded $true }
+        function Invoke-Summary([bool]$Config, [bool]$Logs, [bool]$HelperLoaded = $true) { return Remove-ConfigAndLogs -Path $rcfg -Config $Config -Logs $Logs -HelperLoaded $HelperLoaded }
 
         Reset-SummaryCase
         $script:treeThrows = "Access to the path is denied."
@@ -305,6 +305,11 @@ if ($Remover) {
         [System.IO.Directory]::Delete($rcfg, $true)
         $r = Invoke-Summary $true $true
         Check ($r.Config -eq "Not found" -and $r.Logs -eq "Not found") "an absent config dir reports both as not found"
+        $r = Invoke-Summary $true $true $false
+        Check ($r.Config -eq "Not found" -and $r.Logs -eq "Not found") "an absent config dir is not left behind when the helper does not load (got: $($r.Config) | $($r.Logs))"
+        Reset-SummaryCase
+        $r = Invoke-Summary $true $true $false
+        Check ((Test-LeftBehind @($r.Config)) -and (Test-LeftBehind @($r.Logs)) -and (Test-Path -LiteralPath $slog)) "a config dir is left in place when the helper does not load (got: $($r.Config) | $($r.Logs))"
         $script:owners.Clear()
 
         $serviceName = "PatchMonAgent"
@@ -349,9 +354,14 @@ if ($Remover) {
         $script:locked = @{ "patchmon-agent.exe.backup.20261108" = $true }
         $r = Remove-AgentBinaries -Dir $idir
         Check ($r -eq "Partly removed: could not delete $bak" -and -not (Test-Path -LiteralPath $exe)) "a backup binary that could not be deleted is reported, not ignored (got: $r)"
+        Check ((Get-FinalResult -Result $r -StillThere (@(Get-AgentBinaries -Dir $idir).Count -gt 0)) -eq $r) "a backup binary that is still there at the end stays reported"
+        $busy = $r
         $script:locked = @{}
         $r = Remove-AgentBinaries -Dir $idir
         Check ($r -eq "Removed" -and -not (Test-Path -LiteralPath $bak)) "binaries that were all deleted are reported removed"
+        Check ((Get-FinalResult -Result $busy -StillThere (@(Get-AgentBinaries -Dir $idir).Count -gt 0)) -eq "Removed" -and (Get-FinalResult -Result "Not found" -StillThere $false) -eq "Not found") "a binary that was busy and is gone at the end counts as removed"
+        $iService = $rtext.IndexOf('$serviceResult = Get-FinalResult'); $iBinary = $rtext.IndexOf('$binaryResult = Get-FinalResult')
+        Check ($iService -gt $rtext.IndexOf('$removal = Remove-ConfigAndLogs') -and $iBinary -gt $iService -and $rtext.IndexOf('Windows Service: $serviceResult') -gt $iBinary) "the service and the binaries are looked at again before the summary"
 
         $done = "Removed", "Not found", "Preserved", "Removed with the configuration directory"
         Check (-not (Test-LeftBehind $done) -and -not (Test-LeftBehind @("Not the agent's directory: C:\x was a link", "Not present after an error: x"))) "a removal that left nothing behind succeeds"

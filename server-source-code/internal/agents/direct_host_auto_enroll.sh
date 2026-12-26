@@ -31,8 +31,12 @@ SCRIPT_VERSION="1.2.0"
 
 # ===== CONFIGURATION =====
 PATCHMON_URL="${PATCHMON_URL:-https://patchmon.example.com}"
-AUTO_ENROLLMENT_KEY="${AUTO_ENROLLMENT_KEY:-}"
-AUTO_ENROLLMENT_SECRET="${AUTO_ENROLLMENT_SECRET:-}"
+enrol_key="${AUTO_ENROLLMENT_KEY:-}"
+enrol_secret="${AUTO_ENROLLMENT_SECRET:-}"
+# unset also ends an export, so the installer and the agent do not inherit the key.
+unset AUTO_ENROLLMENT_KEY AUTO_ENROLLMENT_SECRET
+AUTO_ENROLLMENT_KEY="$enrol_key"
+AUTO_ENROLLMENT_SECRET="$enrol_secret"
 CURL_FLAGS="${CURL_FLAGS:--s}"
 FORCE_INSTALL="${FORCE_INSTALL:-false}"
 FRIENDLY_NAME="${FRIENDLY_NAME:-}" # Optional: Custom friendly name for the host

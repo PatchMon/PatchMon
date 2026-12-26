@@ -3094,11 +3094,11 @@ func runPatchSteps(ctx context.Context, req *privileged.Request, grant privilege
 					if err, abort := runStep(false, "apt-get -s --only-upgrade install", "apt-get -s --only-upgrade install failed: %w", "apt-get", aptOnlyUpgradeArgs(true, aptDisableRetries, false, targets)...); abort {
 						stepErr = err
 					} else {
-						stepErr = guard.checkDryRun(ctx, lastStepOutput, append([]string{"--only-upgrade", "install"}, targets...)...)
+						stepErr = guard.checkDryRun(ctx, lastStepOutput, append([]string{"--only-upgrade", "install", "--"}, targets...)...)
 					}
 					break
 				}
-				removals, err := guard.check(ctx, append([]string{"--only-upgrade", "install"}, targets...)...)
+				removals, err := guard.check(ctx, append([]string{"--only-upgrade", "install", "--"}, targets...)...)
 				if err != nil {
 					stepErr = err
 					break

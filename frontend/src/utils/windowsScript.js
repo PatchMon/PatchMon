@@ -20,7 +20,7 @@ export const windowsInstallCommand = ({
 	// instead makes Windows PowerShell 5.1 decode the body through the Windows
 	// ANSI code page, which corrupts every non-ASCII character in the script.
 	const steps = useCurl
-		? `curl.exe${ignoreSsl ? " -k" : ""} -s -H "X-API-ID: ${apiId}" -H "X-API-KEY: ${apiKey}" -o ${script} "${installUrl}"; if ($LASTEXITCODE -eq 0) { ${run} } else { Write-Error "curl failed with exit code $LASTEXITCODE" }`
+		? `curl.exe${ignoreSsl ? " -k" : ""} -fsS -H "X-API-ID: ${apiId}" -H "X-API-KEY: ${apiKey}" -o ${script} "${installUrl}"; if ($LASTEXITCODE -eq 0) { ${run} } else { Write-Error "curl failed with exit code $LASTEXITCODE" }`
 		: `Invoke-WebRequest -Uri "${installUrl}" -Headers @{"X-API-ID"="${apiId}"; "X-API-KEY"="${apiKey}"} -UseBasicParsing -OutFile ${script} -ErrorAction Stop; ${run}`;
 	return `${ignoreSsl ? IGNORE_SSL : ""}${inPrivateFolder("install", steps)}`;
 };

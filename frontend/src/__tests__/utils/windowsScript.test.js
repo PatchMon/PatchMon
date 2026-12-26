@@ -90,10 +90,10 @@ describe("Windows commands", () => {
 
 	it("passes the options through", () => {
 		expect(commands["install with curl"]).toContain(
-			'curl.exe -s -H "X-API-ID: id1" -H "X-API-KEY: key1" -o "$d\\patchmon-install.ps1"',
+			'curl.exe -fsS -H "X-API-ID: id1" -H "X-API-KEY: key1" -o "$d\\patchmon-install.ps1"',
 		);
 		expect(commands["install with curl ignoring SSL"]).toContain(
-			"curl.exe -k -s",
+			"curl.exe -k -fsS",
 		);
 		expect(commands["install ignoring SSL"]).toContain(
 			"ServerCertificateValidationCallback = { $true }",
