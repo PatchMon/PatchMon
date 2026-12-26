@@ -66,6 +66,7 @@ const SettingsBilling = () => {
 		Boolean(entitlements) &&
 		!account.settingsLoading &&
 		!account.unregistered &&
+		!account.provided &&
 		(!cloud || settings?.billing_portal === true);
 
 	const billing = () => {
