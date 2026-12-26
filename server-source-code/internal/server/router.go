@@ -22,6 +22,7 @@ import (
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/handler"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/jsonlimit"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/license"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/mcpserver"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
@@ -432,6 +433,7 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 		r.Use(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitGeneral))
 		r.Use(middleware.AuthWithSessionCheck(cfg, store.NewSessionsStore(dbProvider), cfgResolver, log))
 		r.Use(calendarRebuild.AfterWrite)
+		r.Use(jsonlimit.Answer)
 		r.With(middleware.RequirePermission("can_manage_settings", permissionsStore)).Post("/api/v1/ai/test", aiHandler.TestConnection)
 		r.With(middleware.RequirePermission("can_view_hosts", permissionsStore)).Post("/api/v1/ai/assist", aiHandler.Assist)
 		r.With(middleware.RequirePermission("can_view_hosts", permissionsStore)).Post("/api/v1/ai/complete", aiHandler.Complete)
@@ -566,6 +568,7 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 			r.Use(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitGeneral))
 			r.Use(middleware.AuthWithSessionCheck(cfg, store.NewSessionsStore(dbProvider), cfgResolver, log))
 			r.Use(calendarRebuild.AfterWrite)
+			r.Use(jsonlimit.Answer)
 			// Swagger UI - JWT protected, documents integration API endpoints only
 			r.Get("/api-docs", func(w http.ResponseWriter, r *http.Request) {
 				http.Redirect(w, r, r.URL.Path+"/", http.StatusMovedPermanently)

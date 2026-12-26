@@ -136,7 +136,7 @@ func (h *RepositoriesHandler) Update(w http.ResponseWriter, r *http.Request) {
 		IsActiveSnake *bool       `json:"is_active"`
 		Priority      optionalInt `json:"priority"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+	if err := decodeJSON(r, &body); err != nil {
 		Error(w, http.StatusBadRequest, "Invalid request body")
 		return
 	}
@@ -167,7 +167,7 @@ func (h *RepositoriesHandler) ToggleHostRepository(w http.ResponseWriter, r *htt
 	var body struct {
 		IsEnabled bool `json:"isEnabled"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+	if err := decodeJSON(r, &body); err != nil {
 		Error(w, http.StatusBadRequest, "Invalid request body")
 		return
 	}

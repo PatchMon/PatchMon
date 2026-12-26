@@ -1469,7 +1469,7 @@ func (h *HostsHandler) ToggleIntegration(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	var req ToggleIntegrationRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeJSON(r, &req); err != nil {
 		Error(w, http.StatusBadRequest, "Invalid request body")
 		return
 	}

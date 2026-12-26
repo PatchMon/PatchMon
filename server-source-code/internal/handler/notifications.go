@@ -551,8 +551,11 @@ func (h *NotificationsHandler) TestSMTP(w http.ResponseWriter, r *http.Request) 
 	var override testSMTPRequest
 	hasOverride := false
 	if r.Body != nil && r.ContentLength != 0 {
-		dec := json.NewDecoder(r.Body)
-		if err := dec.Decode(&override); err == nil {
+		err := decodeJSON(r, &override)
+		if refusedBody(w, err) {
+			return
+		}
+		if err == nil {
 			// AllowInsecureAuth is deliberately absent from this list. Including it would
 			// let a caller post {"allow_insecure_auth":true} alone to flip hasOverride and
 			// probe a saved destination with cleartext auth it never opted in to. Leaving

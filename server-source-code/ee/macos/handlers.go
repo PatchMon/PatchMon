@@ -1,11 +1,11 @@
 package macos
 
 import (
-	"encoding/json"
 	"net/http"
 	"time"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/handler"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/jsonlimit"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/util"
 	"github.com/go-chi/chi/v5"
@@ -13,7 +13,7 @@ import (
 )
 
 func decodeJSON(r *http.Request, v any) error {
-	return json.NewDecoder(r.Body).Decode(v)
+	return jsonlimit.NewDecoder(r).Decode(v)
 }
 
 // enrollmentCode handles POST /api/v1/hosts/{hostId}/enrollment-code.
