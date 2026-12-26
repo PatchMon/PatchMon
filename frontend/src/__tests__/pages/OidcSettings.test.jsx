@@ -301,6 +301,33 @@ describe("OidcSettings refusal when no superadmin keeps a way in", () => {
 		).toHaveAttribute("aria-checked", "false");
 	});
 
+	it("says when the server manages single sign-on, without an import", async () => {
+		renderPage({ managed_by_server: true });
+		expect(
+			await screen.findByText(/^Single sign-on is managed by the server\./),
+		).toBeVisible();
+		expect(screen.queryByRole("button", { name: "Load from .env" })).toBeNull();
+	});
+
+	it.each([
+		[true, 1],
+		[false, 0],
+	])(
+		"explains the superadmin default role: managed server %s",
+		async (managed_server, lines) => {
+			renderPage({ managed_server, oidc_sync_roles: true });
+			fireEvent.click(
+				await screen.findByRole("button", { name: "Role Mapping" }),
+			);
+			await screen.findByText("Role when no IdP group matches");
+			expect(
+				screen.queryAllByText(
+					"As the default role, superadmin counts as user.",
+				),
+			).toHaveLength(lines);
+		},
+	);
+
 	it("shows the refusal when importing from .env", async () => {
 		mocks.api.importFromEnv.mockRejectedValue(conflict());
 		renderPage({ configured_via_env: true });

@@ -1542,6 +1542,8 @@ ALTER TABLE patch_runs ADD COLUMN IF NOT EXISTS decline_reason TEXT;
 ALTER TABLE patch_runs ADD COLUMN IF NOT EXISTS retried_as_run_id TEXT REFERENCES patch_runs(id) ON DELETE SET NULL;
 CREATE INDEX IF NOT EXISTS patch_runs_retried_as_run_id
     ON patch_runs (retried_as_run_id) WHERE retried_as_run_id IS NOT NULL;
+ALTER TABLE patch_runs ADD COLUMN IF NOT EXISTS agent_end_pending BOOLEAN NOT NULL DEFAULT false;
+CREATE INDEX IF NOT EXISTS patch_runs_agent_end_pending ON patch_runs (host_id) WHERE agent_end_pending;
 
 CREATE TABLE IF NOT EXISTS policy_fires (
     policy_id TEXT NOT NULL REFERENCES policies(id) ON DELETE CASCADE,
@@ -1589,9 +1591,10 @@ CREATE TABLE IF NOT EXISTS policy_upgrade_notes (
     policy_id TEXT REFERENCES policies(id) ON DELETE SET NULL,
     policy_name TEXT NOT NULL,
     legacy_timing_kept BOOLEAN NOT NULL DEFAULT false,
-    kind TEXT NOT NULL CHECK (kind IN ('multi_group', 'legacy_integrations')),
+    kind TEXT NOT NULL CHECK (kind IN ('multi_group', 'legacy_integrations', 'patch_exclusion')),
     created_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
     acknowledged_at TIMESTAMP(3),
+    outcome TEXT,
     UNIQUE (host_id, kind)
 );
 

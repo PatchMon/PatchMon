@@ -1138,7 +1138,9 @@ func (h *ComplianceHandler) TriggerScan(w http.ResponseWriter, r *http.Request) 
 		EnableRemediation    bool    `json:"enable_remediation"`
 		FetchRemoteResources bool    `json:"fetch_remote_resources"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&req)
+	if refusedBody(w, decodeJSON(r, &req)) {
+		return
+	}
 	profileType := "all"
 	if req.ProfileType != "" {
 		profileType = req.ProfileType
@@ -1196,7 +1198,7 @@ func (h *ComplianceHandler) TriggerBulkScan(w http.ResponseWriter, r *http.Reque
 	var req struct {
 		HostIDs []string `json:"hostIds"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || len(req.HostIDs) == 0 {
+	if err := decodeJSON(r, &req); err != nil || len(req.HostIDs) == 0 {
 		Error(w, http.StatusBadRequest, "hostIds required")
 		return
 	}
@@ -1943,7 +1945,7 @@ func (h *ComplianceHandler) RemediateRule(w http.ResponseWriter, r *http.Request
 	var req struct {
 		RuleID string `json:"rule_id"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.RuleID == "" {
+	if err := decodeJSON(r, &req); err != nil || req.RuleID == "" {
 		Error(w, http.StatusBadRequest, "rule_id required")
 		return
 	}

@@ -7,7 +7,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $
 -- Agent streams progress chunks during the run, then sends the final authoritative
 -- output on the terminal stage; REPLACE (not append) so the final record is never
 -- a duplicate of the streamed progress. Only an open dry run can become validated.
-UPDATE patch_runs SET status = 'validated', shell_output = sqlc.arg('shell_output'), packages_affected = sqlc.arg('packages_affected'), error_message = COALESCE(sqlc.narg('error_message')::text, error_message), completed_at = NOW(), updated_at = NOW()
+UPDATE patch_runs SET status = 'validated', shell_output = sqlc.arg('shell_output'), packages_affected = sqlc.arg('packages_affected'), error_message = COALESCE(sqlc.narg('error_message')::text, CASE WHEN status IN ('agent_disconnected','timed_out') THEN NULL ELSE error_message END), completed_at = NOW(), updated_at = NOW()
 WHERE id = sqlc.arg('id') AND dry_run
   AND status IN ('pending_validation','running','agent_disconnected','timed_out');
 
@@ -42,6 +42,11 @@ RETURNING id, host_id;
 
 -- name: UpdatePatchRunPackagesAffected :exec
 UPDATE patch_runs SET packages_affected = $2, updated_at = NOW() WHERE id = $1;
+
+-- name: LockDeletablePatchRun :one
+SELECT id FROM patch_runs
+WHERE id = $1 AND status IN ('queued', 'pending_validation', 'pending_approval', 'validated', 'approved', 'scheduled')
+FOR UPDATE;
 
 -- name: DeletePatchRun :exec
 DELETE FROM patch_runs WHERE id = $1;
@@ -104,7 +109,7 @@ UPDATE patch_runs SET updated_at = NOW() WHERE id = $1
 -- agent_disconnected and timed_out are intentionally NOT in the guard: both are
 -- server-side "we gave up waiting" markers, so a recovering agent posting a late
 -- genuine "completed" must be able to unwedge the row and deliver the real output.
-UPDATE patch_runs SET status = 'completed', shell_output = sqlc.arg('shell_output'), error_message = COALESCE(sqlc.narg('error_message')::text, error_message), completed_at = NOW(), updated_at = NOW()
+UPDATE patch_runs SET status = 'completed', shell_output = sqlc.arg('shell_output'), error_message = COALESCE(sqlc.narg('error_message')::text, CASE WHEN status IN ('agent_disconnected','timed_out') THEN NULL ELSE error_message END), completed_at = NOW(), updated_at = NOW()
 WHERE id = sqlc.arg('id') AND NOT dry_run
   AND status IN ('queued','running','agent_disconnected','timed_out');
 
@@ -121,6 +126,14 @@ WHERE id = $1
 UPDATE patch_runs SET status = 'failed', shell_output = $2, error_message = $3, failure_cause = $4, failure_evidence = $5, completed_at = NOW(), updated_at = NOW()
 WHERE id = $1
   AND status IN ('queued','running','pending_validation','agent_disconnected','timed_out');
+
+-- name: UpdatePatchRunCutOff :execrows
+-- The agent found after a start that the run had been cut off, and never got its result. The output streamed so far
+-- stays. A queued run is not cut off: it will be sent again.
+UPDATE patch_runs SET status = 'failed', error_message = $2, failure_cause = $3, failure_evidence = $4,
+    completed_at = COALESCE(completed_at, NOW()), updated_at = NOW()
+WHERE id = $1
+  AND status IN ('running','agent_disconnected','timed_out');
 
 -- name: UpdatePatchRunCancelled :execrows
 -- Terminal cancelled state set by the agent's late "cancelled" stage report.
@@ -154,7 +167,8 @@ WHERE id = $1
 -- name: MarkPatchRunCancelledByUser :execrows
 -- User-initiated cancel from StopRun. Deliberately does NOT touch shell_output
 -- so progress chunks the agent appended between our read and write are preserved.
-UPDATE patch_runs SET status = 'cancelled', error_message = $2, completed_at = NOW(), updated_at = NOW()
+UPDATE patch_runs SET status = 'cancelled', error_message = $2, completed_at = NOW(), updated_at = NOW(),
+    agent_end_pending = (status IN ('running', 'agent_disconnected'))
 WHERE id = $1
   AND status NOT IN ('cancelled','timed_out','completed','failed','validated','dry_run_completed','declined');
 
@@ -312,6 +326,35 @@ WHERE (sqlc.arg('host_id')::text = '' OR host_id = sqlc.arg('host_id'))
 
 -- name: HostHasActivePatchRun :one
 SELECT EXISTS(SELECT 1 FROM patch_runs WHERE host_id = $1 AND status IN ('queued', 'pending_validation', 'running'));
+
+-- name: GetHoldingPatchRun :one
+-- The patch run that keeps reboots and settings back: an active one, or a cancelled, disconnected or stalled one whose
+-- end the agent has not reported. That one counts for 6 hours, until the host restarts or until a later run completes.
+SELECT pr.id, pr.status, pr.started_at,
+    (CASE WHEN pr.status IN ('queued', 'pending_validation', 'running') THEN NULL
+        ELSE COALESCE(pr.started_at, pr.completed_at) + INTERVAL '6 hours' END)::timestamp AS hold_until
+FROM patch_runs pr JOIN hosts h ON h.id = pr.host_id
+WHERE pr.host_id = sqlc.arg('host_id')
+  AND (pr.status IN ('queued', 'pending_validation', 'running')
+    OR (pr.agent_end_pending AND NOT pr.dry_run AND pr.status IN ('cancelled', 'agent_disconnected', 'timed_out')
+      AND COALESCE(pr.started_at, pr.completed_at) > NOW() - INTERVAL '6 hours'
+      AND (h.boot_time IS NULL OR h.boot_time <= COALESCE(pr.started_at, pr.completed_at))
+      AND NOT EXISTS (SELECT 1 FROM patch_runs later WHERE later.host_id = pr.host_id AND later.status = 'completed'
+          AND later.started_at > COALESCE(pr.started_at, pr.completed_at))))
+ORDER BY (pr.status IN ('queued', 'pending_validation', 'running')) DESC, pr.created_at DESC
+LIMIT 1;
+
+-- name: MarkPatchRunStopping :exec
+-- The agent has reached a limit of its own and waits for the package manager.
+UPDATE patch_runs SET agent_end_pending = true, updated_at = NOW() WHERE id = $1 AND status = 'running';
+
+-- name: MarkPatchRunEndedByAgent :exec
+UPDATE patch_runs SET agent_end_pending = false WHERE id = $1 AND agent_end_pending;
+
+-- name: ExpirePatchRunAgentEnds :execrows
+-- Keep the limit in step with GetHoldingPatchRun.
+UPDATE patch_runs SET agent_end_pending = false
+WHERE agent_end_pending AND COALESCE(started_at, completed_at, created_at) <= NOW() - INTERVAL '6 hours';
 
 -- name: ListActivePatchRuns :many
 SELECT pr.*, h.friendly_name AS host_friendly_name, h.hostname AS host_hostname, h.os_type AS host_os_type, u.username AS triggered_by_username
@@ -496,6 +539,17 @@ WHERE patch_runs.id = sqlc.arg('id') AND patch_runs.status IN ('queued', 'schedu
 RETURNING id, host_id, COALESCE(policy_name, '')::text AS policy_name,
           (SELECT COALESCE(NULLIF(h.friendly_name, ''), h.hostname, '') FROM hosts h WHERE h.id = patch_runs.host_id)::text AS host_name;
 
+-- Keep the conditions in step with CancelUnapprovedPolicyRun.
+-- name: IsUnapprovedPolicyRun :one
+SELECT EXISTS (SELECT 1 FROM patch_runs
+    WHERE id = $1 AND status IN ('queued', 'scheduled') AND NOT dry_run
+      AND policy_snapshot ->> 'source' = 'policy' AND validation_run_id IS NULL AND approved_by_user_id IS NULL)::BOOLEAN;
+
+-- name: CancelUnapprovedPolicyRun :execrows
+UPDATE patch_runs SET status = 'cancelled', error_message = @error_message, completed_at = NOW(), updated_at = NOW()
+WHERE id = @id AND status IN ('queued', 'scheduled') AND NOT dry_run
+  AND policy_snapshot ->> 'source' = 'policy' AND validation_run_id IS NULL AND approved_by_user_id IS NULL;
+
 -- name: CloseWindowForPatchRuns :many
 UPDATE patch_runs
 SET status = 'timed_out', error_message = sqlc.arg('error_message'), completed_at = NOW(), updated_at = NOW()
@@ -513,14 +567,14 @@ RETURNING id, host_id, COALESCE(policy_name, '')::text AS policy_name,
 -- every long run timed_out while it was still working and discard the real
 -- outcome the agent later reports.
 UPDATE patch_runs
-SET status = 'timed_out', error_message = sqlc.narg('error_message'), completed_at = NOW(), updated_at = NOW()
+SET status = 'timed_out', error_message = sqlc.narg('error_message'), completed_at = NOW(), updated_at = NOW(), agent_end_pending = true
 WHERE patch_runs.status = 'running'
   AND patch_runs.updated_at < sqlc.arg('stale_before')
 RETURNING id, host_id, (SELECT COALESCE(NULLIF(h.friendly_name, ''), h.hostname, '') FROM hosts h WHERE h.id = patch_runs.host_id)::text AS host_name;
 
 -- name: MarkPatchRunsAgentDisconnected :execrows
 UPDATE patch_runs
-SET status = 'agent_disconnected', error_message = $1, completed_at = NOW(), updated_at = NOW()
+SET status = 'agent_disconnected', error_message = $1, completed_at = NOW(), updated_at = NOW(), agent_end_pending = true
 WHERE host_id = $2 AND status = 'running';
 
 -- name: CreatePatchBatch :exec

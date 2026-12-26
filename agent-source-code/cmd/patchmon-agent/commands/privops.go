@@ -57,7 +57,7 @@ func privRunner() privileged.Runner {
 	if useHelper() {
 		return privileged.Client{}
 	}
-	return privileged.Local{Handler: privilegedHandler}
+	return privileged.Local{Handler: privilegedHandler, Vet: vetLocalRequest}
 }
 
 func newPatchRequest(pkgManager, patchType string, packageNames []string, dryRun, aptDisableRetries bool) *privileged.Request {
@@ -278,6 +278,8 @@ func cacheRefreshConfig() packages.CacheRefreshConfig {
 			_, err := privileged.Client{}.Run(ctx, &privileged.Request{Op: privileged.OpPkgRefresh, Manager: manager}, nil, nil)
 			return err
 		}
+	} else if _, err := vetLocalRequest(&privileged.Request{Op: privileged.OpPkgRefresh}); err != nil {
+		c.Refresher = func(context.Context, string) error { return err }
 	}
 	return c
 }

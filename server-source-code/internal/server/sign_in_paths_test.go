@@ -146,6 +146,7 @@ func newSignInRig(t *testing.T, o signInRigOptions) *signInRig {
 	var reg *hostctx.Registry
 	var pools *hostctx.PoolCache
 	if o.contexts {
+		cfg.RegistryDatabaseURL = "postgres://registry"
 		reg = hostctxtest.Registry(t, &hostctx.Entry{ID: "c1", Slug: "acme", Host: pathsHost, DatabaseURL: "postgresql://u:p@127.0.0.1:1/acme", Aliases: []string{pathsAlias}})
 		pools = hostctxtest.PoolCache(reg, map[string]*database.DB{pathsHost: r.d})
 	}
@@ -352,10 +353,15 @@ func (b *browser) discord(id, mail string) *httptest.ResponseRecorder {
 
 func (b *browser) portal(sub, mail string, owner bool) *httptest.ResponseRecorder {
 	b.r.t.Helper()
+	return b.backFromPortal(b.provider("/api/v1/auth/portal/login"), sub, mail, owner)
+}
+
+func (b *browser) backFromPortal(nonce, sub, mail string, owner bool) *httptest.ResponseRecorder {
+	b.r.t.Helper()
 	now := time.Now().Unix()
 	head, _ := json.Marshal(map[string]string{"alg": portalhandoff.Algorithm, "kid": "k1", "typ": portalhandoff.TokenType})
 	claims, _ := json.Marshal(portalhandoff.Claims{Issuer: pathsIssuer, Audience: "acme", Subject: sub, Email: mail, GivenName: "Ada", FamilyName: "Lovelace",
-		Nonce: b.provider("/api/v1/auth/portal/login"), ID: "jti-" + uuid.NewString(), IssuedAt: now, Expiry: now + 60, Owner: owner})
+		Nonce: nonce, ID: "jti-" + uuid.NewString(), IssuedAt: now, Expiry: now + 60, Owner: owner})
 	input := base64.RawURLEncoding.EncodeToString(head) + "." + base64.RawURLEncoding.EncodeToString(claims)
 	return b.do(http.MethodPost, "/api/v1/auth/portal/callback", map[string]any{"assertion": input + "." + base64.RawURLEncoding.EncodeToString(ed25519.Sign(b.r.portal, []byte(input)))})
 }
@@ -550,14 +556,21 @@ func signInPaths(r *signInRig) {
 	r.next()
 
 	rec = r.browser("d0").do(http.MethodPost, "/api/v1/auth/signup", pw("signup"))
-	id := r.idOf("signup")
-	if rec.Code != http.StatusCreated || r.live(id) != "1" {
-		r.t.Errorf("sign-up: %d %s", rec.Code, rec.Body)
+	if r.contexts {
+		if rec.Code != http.StatusForbidden || isSignedIn(rec) {
+			r.t.Errorf("sign-up: %d %s", rec.Code, rec.Body)
+		}
+		r.wantUsers("sign-up", "superadmin/1")
+	} else {
+		id := r.idOf("signup")
+		if rec.Code != http.StatusCreated || r.live(id) != "1" {
+			r.t.Errorf("sign-up: %d %s", rec.Code, rec.Body)
+		}
+		r.note("sign-up", id, rec)
 	}
-	r.note("sign-up", id, rec)
 	r.next()
 
-	id = r.account(account{name: "plain"})
+	id := r.account(account{name: "plain"})
 	b := r.browser("d1")
 	r.wantOut("wrong password", id, 401, b.login("plain", "wrong"))
 	r.wantOut("unknown user", "", 401, b.login("nobody", "wrong"))
@@ -650,7 +663,13 @@ func signInPaths(r *signInRig) {
 	r.wantIn("Discord", id, "1", b.discord("77", "disc@example.test"))
 	r.wantIn("Discord, same browser again", id, "1", b.discord("77", "disc@example.test"))
 	rec = r.browser("d1").discord("88", "discnew@example.test")
-	r.wantIn("Discord makes the account", r.value(`SELECT id FROM users WHERE discord_id = '88'`), "1", rec)
+	if made := r.value(`SELECT COALESCE((SELECT id FROM users WHERE discord_id = '88'), '')`); r.contexts {
+		if made != "" || isSignedIn(rec) {
+			r.t.Errorf("Discord made the account %q: %d %s", made, rec.Code, rec.Header().Get("Location"))
+		}
+	} else {
+		r.wantIn("Discord makes the account", made, "1", rec)
+	}
 	r.next()
 
 	for name, start := range map[string]string{"oidc": "/api/v1/auth/oidc/", "discord": "/api/v1/auth/discord/"} {

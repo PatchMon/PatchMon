@@ -193,7 +193,20 @@ func TestEveryRevocationDeletesCalendarFeeds(t *testing.T) {
 		{"password_changed", func(u string, a AccessRevocation) error { return s.UpdatePasswordRevoking(ctx, u, "h", a) }},
 		{"sessions_revoked", func(u string, a AccessRevocation) error { return s.RevokeAccess(ctx, u, a) }},
 		{"tfa_enabled", func(u string, a AccessRevocation) error { return s.UpdateTfaEnabledRevoking(ctx, u, &codes, a) }},
-		{"backup_codes_regenerated", func(u string, a AccessRevocation) error { return s.UpdateTfaBackupCodesRevoking(ctx, u, &codes, a) }},
+		{"backup_codes_regenerated", func(u string, a AccessRevocation) error {
+			sess, err := seedSession(ctx, d, u)
+			if err != nil {
+				return err
+			}
+			if _, err := d.Exec(ctx, `UPDATE users SET tfa_enabled = true WHERE id = $1`, u); err != nil {
+				return err
+			}
+			owner, err := s.GetByID(ctx, u)
+			if err != nil {
+				return err
+			}
+			return s.UpdateTfaBackupCodesRevoking(ctx, owner, sess.ID, &codes, a)
+		}},
 		{"tfa_disabled", func(u string, a AccessRevocation) error { return s.DisableTfaRevoking(ctx, u, a) }},
 		{"oidc_unlinked", func(u string, a AccessRevocation) error { _, err := s.ClearOidcLinkRevoking(ctx, u, a); return err }},
 		{"discord_unlinked", func(u string, a AccessRevocation) error {

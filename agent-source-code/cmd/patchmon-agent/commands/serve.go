@@ -123,6 +123,10 @@ func appendAgentKnownHost(path, hostname string, key ssh.PublicKey) error {
 	return err
 }
 
+// syncedIntegrations are the integrations the server may switch. Every other key under integrations,
+// ssh-proxy-enabled above all, is set on the host only.
+var syncedIntegrations = map[string]bool{"docker": true, "compliance": true}
+
 // syncIntegrationStatus reconciles config.yml with the integration state the
 // server reports at startup.
 //
@@ -139,6 +143,10 @@ func syncIntegrationStatus(integrationResp *models.IntegrationStatusResponse) {
 	}
 
 	for integrationName, serverEnabled := range integrationResp.Integrations {
+		if !syncedIntegrations[integrationName] {
+			logger.WithField("integration", logutil.Sanitize(integrationName)).Warn("Ignored an integration the server may not change")
+			continue
+		}
 		// The boolean cannot express on-demand, so compliance is left to the
 		// mode whenever the server sends one. A mode that failed to parse is
 		// skipped here too: falling back to the boolean would write the
@@ -226,6 +234,7 @@ func syncIntegrationStatus(integrationResp *models.IntegrationStatusResponse) {
 func runServiceLoop(stopCh <-chan struct{}) error {
 	if runtime.GOOS == "darwin" {
 		launchdMigratePlist()
+		startMacOSStatus(stopCh)
 		if !waitForMacOSEnrolment(stopCh) {
 			return nil
 		}
@@ -235,6 +244,7 @@ func runServiceLoop(stopCh <-chan struct{}) error {
 	// empty patchmon_server, so every call fails and the agent reports nothing.
 	// Fail visibly instead of running blind.
 	if err := cfgManager.LoadError(); err != nil {
+		statusRecordLinkDown(false, errConfigUnreadable)
 		return fmt.Errorf("config file %s could not be read, refusing to start on defaults: %w", cfgManager.GetConfigFile(), err)
 	}
 
@@ -280,6 +290,7 @@ func runServiceLoop(stopCh <-chan struct{}) error {
 	}
 
 	httpClient := client.New(cfgManager, logger)
+	loadLeftRuns(httpClient)
 	ctx := context.Background()
 	recoveryCtx, stopRecovery := context.WithCancel(ctx)
 	defer stopRecovery()
@@ -345,6 +356,7 @@ func runServiceLoop(stopCh <-chan struct{}) error {
 		applyAptDisableRetries(resp.AptDisableRetries)
 	} else if err != nil {
 		logger.WithError(err).Warn("Failed to fetch interval from server, using config value")
+		statusRecordLinkDown(false, err)
 	}
 
 	// Fetch integration status from server and sync with config.yml
@@ -569,20 +581,12 @@ func runServiceLoop(stopCh <-chan struct{}) error {
 			case "run_patch":
 				endPatchRun, ok := beginPatchRun()
 				if !ok {
-					go rejectPatchRun(m.patchRunID, msgAgentUpdating)
+					go rejectPatchRun(m.patchRunID, patchRunRefusal())
 					break
 				}
 				go func(msg wsMsg) {
 					defer endPatchRun()
-					var err error
-					switch runtime.GOOS {
-					case "windows":
-						err = runPatchWindows(msg.patchRunID, msg.windowsPatch, msg.patchParseError)
-					case "darwin":
-						err = runPatchMacOS(msg.patchRunID, msg.patchType, msg.packageNames, msg.dryRun, msg.macosScope)
-					default:
-						err = runPatch(msg.patchRunID, msg.patchType, msg.packageNames, msg.dryRun, msg.runOptions, msg.packageVersions)
-					}
+					err := runNotedPatch(msg)
 					switch {
 					case errors.Is(err, errPatchRunStopped):
 						logger.Info("Patch run stopped by user")
@@ -762,7 +766,7 @@ func runServiceLoop(stopCh <-chan struct{}) error {
 				if err := applyConfig(m.applyConfig); err != nil {
 					logger.WithError(err).Warn("apply_config failed")
 				} else {
-					logger.Info("apply_config completed, service will restart")
+					logger.Info("apply_config completed")
 				}
 			case "ssh_proxy":
 				logger.WithField("session_id", logutil.Sanitize(m.sshProxySessionID)).Info("Handling SSH proxy connection request")
@@ -1698,13 +1702,11 @@ func (cs *complianceScheduler) loop() {
 	}
 }
 
-const (
-	wsPingPeriod = 30 * time.Second
-	wsWriteWait  = 5 * time.Second
-)
+const wsWriteWait = 5 * time.Second
 
 // Overridable so tests can exercise the timeout paths without real waits.
 var (
+	wsPingPeriod       = 30 * time.Second
 	wsHandshakeTimeout = 45 * time.Second
 	wsPongWait         = 90 * time.Second
 	wsDispatchWait     = 5 * time.Second
@@ -1844,6 +1846,7 @@ func wsLoop(out chan<- wsMsg) {
 		if err != nil {
 			logger.WithError(err).Warn("ws disconnected; retrying")
 		}
+		statusRecordLinkDown(connected, err)
 		var ceiling time.Duration
 		ceiling, backoff = wsReconnectCeiling(prev, connected, time.Since(dialled))
 		time.Sleep(wsReconnectDelay(ceiling))
@@ -1917,8 +1920,11 @@ func connectOnce(out chan<- wsMsg, backoff *time.Duration) (connected bool, err 
 	}()
 
 	go runWSPingLoop(conn, wsPingPeriod, done)
+	go reportLeftRuns(done)
 	if vulnscan.Supported() {
-		go vulnScanner().WatchCapability(vulnAnnounced, time.Minute, vulnscan.Capable, func() { _ = conn.Close() }, done)
+		go vulnScanner().WatchCapability(vulnAnnounced, time.Minute, vulnscan.Capable, func() {
+			closeWhenIdle(func() { _ = conn.Close() }, done)
+		}, done)
 	}
 
 	configureWSDeadlines(conn)
@@ -2455,13 +2461,12 @@ func formatCmd(name string, args ...string) string {
 	return "$ " + strings.Join(parts, " ") + "\n"
 }
 
-// patchStepWaitDelay is how long a step allows for the process to exit and then
-// for its pipes to close. Set by tests.
+// patchStepWaitDelay is how long an ended step waits for its pipes to close. Set by tests.
 var patchStepWaitDelay = 30 * time.Second
 
 // runStreamingPatchStep executes a command, streaming its stdout+stderr into
-// the provided sink. On context cancellation it sends SIGINT and allows
-// WaitDelay for the process to clean up (rollbacks etc.) before forcing a kill.
+// the provided sink. On context cancellation it sends SIGINT and waits until
+// the package manager has finished what it had begun.
 //
 // It also returns the step's own output, stdout then stderr, each kept whole
 // rather than interleaved chronologically. The sink mixes both pipes at
@@ -2486,69 +2491,6 @@ func runStreamingPatchStepStdout(ctx context.Context, sink patchSink, env []stri
 	cmd.Env = env
 	stdout, _, err := runStreamingPatchCmdStreams(sink, cmd)
 	return stdout, err
-}
-
-func runStreamingPatchCmdStreams(sink patchSink, cmd *exec.Cmd) (string, string, error) {
-	var cancelled atomic.Bool
-	cmd.Cancel = func() error {
-		if cmd.Process == nil {
-			return nil
-		}
-		cancelled.Store(true)
-		if inOwnProcessGroup(cmd) {
-			return signalProcessGroup(cmd, procgroup.Stopping())
-		}
-		// SIGINT on Unix. Windows rejects any signal but Kill, so there the
-		// process dies when WaitDelay elapses instead.
-		return cmd.Process.Signal(os.Interrupt)
-	}
-	cmd.WaitDelay = patchStepWaitDelay
-
-	// exec must own the pipes: WaitDelay cannot close one returned by StdoutPipe.
-	outStream := &stepStream{sink: sink}
-	errStream := &stepStream{sink: sink}
-	cmd.Stdout = outStream
-	cmd.Stderr = errStream
-	setOwnProcessGroup(cmd)
-	if err := cmd.Start(); err != nil {
-		return "", "", fmt.Errorf("start: %w", err)
-	}
-
-	waitErr := cmd.Wait()
-	if cancelled.Load() && inOwnProcessGroup(cmd) {
-		_ = signalProcessGroup(cmd, true)
-	}
-	// The command exited cleanly and only its pipes outlived it, so this is not a
-	// step failure. The tail of the output is lost though, and a caller may be
-	// parsing it, so say so where an operator will see it. The notice goes to the
-	// sink rather than the returned copy, which is what gets parsed.
-	if errors.Is(waitErr, exec.ErrWaitDelay) {
-		sink.WriteString("\n[patchmon] gave up reading output: a child process is still holding it open\n")
-		waitErr = nil
-	}
-	sink.Flush()
-	return outStream.captured(), errStream.captured(), waitErr
-}
-
-// stepStream tees one of a command's output streams into the shared sink and
-// into a buffer of its own. exec gives each stream its own goroutine, so a
-// buffer has one writer and its lines stay whole even though the sink
-// interleaves the two streams.
-type stepStream struct {
-	sink patchSink
-	buf  strings.Builder
-}
-
-func (s *stepStream) Write(p []byte) (int, error) {
-	_, _ = s.sink.Write(p)
-	s.buf.Write(p)
-	return len(p), nil
-}
-
-// captured is safe to call once cmd.Wait has returned, which joins the copy
-// goroutines on every path including the WaitDelay one.
-func (s *stepStream) captured() string {
-	return s.buf.String()
 }
 
 // patchRunTrailer returns a short human-readable trailer the agent appends to
@@ -2664,6 +2606,9 @@ func runPatch(patchRunID, patchType string, packageNames []string, dryRun bool, 
 	pkgManager := packageMgr.DetectPackageManager()
 	req := newPatchRequest(pkgManager, patchType, packageNames, dryRun, cfgManager.GetAptDisableRetries())
 	opts.apply(req)
+	if err := refusedPatchRun(patchRunID, req); err != nil {
+		return err
+	}
 
 	wd := newPatchWatchdog(patchIdleLimit(time.Duration(req.AptLockWaitSeconds)*time.Second), patchMaxDuration)
 	defer wd.Stop()
@@ -2698,7 +2643,13 @@ func runPatch(patchRunID, patchType string, packageNames []string, dryRun bool, 
 	sink.activity = wd.Touch
 	sink.heartbeatWhile(wd.Running)
 
+	before := packageWork()
+	announced := announceStop(ctx, httpClient, patchRunID, dryRun, sink)
 	_, stepErr := runPatchRequest(ctx, req, sink)
+	if helperGone(stepErr) {
+		waitForPackageWork(before, sink)
+	}
+	announced()
 	wd.Stop()
 	if stepErr != nil && stepErr.Error() == packageNamesRequired && !ownPatchRunner(pkgManager) {
 		sink.Close()
@@ -2774,6 +2725,36 @@ func runPatch(patchRunID, patchType string, packageNames []string, dryRun bool, 
 		return errPatchRunStopped
 	}
 	return nil
+}
+
+// announceStop tells the server once the run is asked to end, by a user or by its own limits, because the package
+// manager may need long to finish. The returned func must be called when the run has ended.
+func announceStop(ctx context.Context, httpClient *client.Client, patchRunID string, dryRun bool, sink patchSink) (ended func()) {
+	if dryRun {
+		return func() {}
+	}
+	sent := make(chan struct{})
+	cancel := context.AfterFunc(ctx, func() {
+		defer close(sent)
+		sink.WriteString("\n[patchmon] Stopping. No further step starts. Once packages are being changed, the package manager runs to its end.\n")
+		sink.Flush()
+		sendCtx, done := context.WithTimeout(context.Background(), 30*time.Second)
+		defer done()
+		if err := httpClient.SendPatchOutput(sendCtx, patchRunID, "stopping", "", ""); err != nil {
+			logger.WithError(err).Warn("Failed to report to the server that the patch run is stopping")
+		}
+	})
+	return sync.OnceFunc(func() {
+		if !cancel() {
+			<-sent
+		}
+	})
+}
+
+// helperGone reports whether the helper ended without an answer, so that nobody waited for what it had started.
+func helperGone(err error) bool {
+	var remote *privileged.RemoteError
+	return useHelper() && err != nil && !errors.As(err, &remote)
 }
 
 type patchEnv struct {
@@ -3178,6 +3159,9 @@ var (
 // runPatchWindows runs a Windows patch run. A stop cancels searches and downloads between
 // items but never an install in progress.
 func runPatchWindows(patchRunID string, req packages.WindowsPatchRequest, parseErr string) error {
+	if err := refusedPatchRun(patchRunID, &privileged.Request{Op: privileged.OpPkgPatch, Manager: "Windows", DryRun: req.DryRun}); err != nil {
+		return err
+	}
 	runCtx, runCancel := context.WithTimeout(context.Background(), packages.WindowsRunLimit(req))
 	defer runCancel()
 	stopCtx, stopCancel := context.WithCancel(runCtx)
@@ -3271,7 +3255,7 @@ func runPatchWindows(patchRunID string, req packages.WindowsPatchRequest, parseE
 	return finalErr
 }
 
-// applyConfig applies a full config update from the server and restarts the service.
+// applyConfig applies a full config update from the server and restarts the service once no patch run needs it.
 func applyConfig(cfg map[string]interface{}) error {
 	if cfg == nil {
 		return fmt.Errorf("config is nil")
@@ -3356,7 +3340,8 @@ func applyConfig(cfg map[string]interface{}) error {
 	logger.WithFields(logutil.SanitizeMap(map[string]interface{}{"openscap": openscap, "docker_bench": dockerBench})).Info("Compliance scanner toggles updated")
 
 	logger.Info("Config updated, restarting patchmon-agent service...")
-	return restartService("", "")
+	restartWhenIdle()
+	return nil
 }
 
 // sendComplianceProgress sends a progress update via the global channel

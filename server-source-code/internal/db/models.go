@@ -937,6 +937,7 @@ type PatchRun struct {
 	DeclinedAt                  pgtype.Timestamp `json:"declined_at"`
 	DeclineReason               *string          `json:"decline_reason"`
 	RetriedAsRunID              *string          `json:"retried_as_run_id"`
+	AgentEndPending             bool             `json:"agent_end_pending"`
 }
 
 type PatchRunItem struct {
@@ -1023,6 +1024,7 @@ type PolicyUpgradeNote struct {
 	Kind             string           `json:"kind"`
 	CreatedAt        pgtype.Timestamp `json:"created_at"`
 	AcknowledgedAt   pgtype.Timestamp `json:"acknowledged_at"`
+	Outcome          *string          `json:"outcome"`
 }
 
 type ReleaseNotesAcceptance struct {

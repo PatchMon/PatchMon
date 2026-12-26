@@ -4,6 +4,7 @@ import (
 	stdctx "context"
 	"crypto/subtle"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 
@@ -73,16 +74,19 @@ func RegistryReloadHandler(registry *Registry, reloadSecret string) http.Handler
 // When X-Forwarded-Host is absent (e.g. health checks, direct connections), defaultDB and defaultRDB are injected if non-nil.
 func Middleware(registry *Registry, poolCache *PoolCache, redisCache *RedisCache, defaultDB *database.DB, defaultRDB *redis.Client, reloadSecret string) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
+		serveDefault := func(w http.ResponseWriter, r *http.Request) {
+			ctx := r.Context()
+			if defaultDB != nil {
+				ctx = WithDB(ctx, defaultDB)
+			}
+			if defaultRDB != nil {
+				ctx = WithRedis(ctx, defaultRDB)
+			}
+			next.ServeHTTP(w, r.WithContext(ctx))
+		}
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if strings.TrimSpace(ForwardedHostHeader(r)) == "" {
-				ctx := r.Context()
-				if defaultDB != nil {
-					ctx = WithDB(ctx, defaultDB)
-				}
-				if defaultRDB != nil {
-					ctx = WithRedis(ctx, defaultRDB)
-				}
-				next.ServeHTTP(w, r.WithContext(ctx))
+				serveDefault(w, r)
 				return
 			}
 
@@ -93,7 +97,15 @@ func Middleware(registry *Registry, poolCache *PoolCache, redisCache *RedisCache
 
 			host := ForwardedHost(r)
 			entry := registry.GetByHost(host)
-			db, release, err := poolCache.acquire(r.Context(), entry)
+			db, release, err := poolCache.acquire(withPatience(r.Context(), requestPatience(r)), entry)
+			if errors.Is(err, ErrUpgrading) {
+				if r.URL.Path == healthPath {
+					serveDefault(w, r)
+					return
+				}
+				writeUpgrading(w, r)
+				return
+			}
 			if err != nil {
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(http.StatusServiceUnavailable)

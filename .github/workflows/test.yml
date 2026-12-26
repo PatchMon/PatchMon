@@ -214,6 +214,34 @@ jobs:
           name: agent-coverage-report
           path: agent-source-code/coverage.html
 
+  licences:
+    name: Third-party notices
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+
+      - name: Set up Node
+        uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f
+        with:
+          node-version-file: "package.json"
+          cache: "npm"
+
+      - name: Set up Go
+        uses: actions/setup-go@4b73464bb391d4059bd26b0524d20df3927bd417
+        with:
+          go-version-file: "server-source-code/go.mod"
+          cache-dependency-path: |
+            server-source-code/go.sum
+            agent-source-code/go.sum
+
+      - name: Compare the notices with the installed dependencies
+        run: |
+          npm ci --ignore-scripts
+          (cd agent-source-code && go mod download)
+          (cd server-source-code && go mod download)
+          node tools/licences/notices.mjs --check
+
   agent-fmt-check:
     name: Agent Format Check
     runs-on: ubuntu-latest
@@ -426,7 +454,7 @@ jobs:
           set -euo pipefail
           ./agent-source-code/ee/packaging/macos/build-pkg.sh
           pkgutil --payload-files agent-source-code/ee/packaging/macos/build/PatchMonAgent.pkg | tee "$RUNNER_TEMP/payload.txt"
-          for f in ./patchmon-agent ./mas ./mas-LICENSE ./mas-patchmon.patch; do
+          for f in ./patchmon-agent ./LICENSE ./THIRD-PARTY-NOTICES ./mas ./mas-LICENSE ./mas-patchmon.patch; do
             grep -qxF "$f" "$RUNNER_TEMP/payload.txt" || { echo "::error::PatchMonAgent.pkg has no $f"; exit 1; }
           done
 

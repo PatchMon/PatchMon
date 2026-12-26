@@ -349,7 +349,7 @@ func TestMCPGrantsRevokedOnAccountSecurityEvents(t *testing.T) {
 		}},
 		{"backup_codes_regenerated", "backup_codes_regenerated", func(id, token string) *httptest.ResponseRecorder {
 			enableTfa(id)
-			return m.do("POST", "/api/v1/tfa/regenerate-backup-codes", token, "", nil)
+			return m.do("POST", "/api/v1/tfa/regenerate-backup-codes", token, `{"password":"`+mcpTestPassword+`"}`, nil)
 		}},
 	}
 	for _, c := range cases {
