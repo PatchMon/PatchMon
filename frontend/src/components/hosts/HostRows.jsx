@@ -28,6 +28,11 @@ import {
 	readOnlyTooltip,
 	rejectedReportTooltip,
 } from "../../utils/hostStatus";
+import {
+	idLabel,
+	KIND_LABELS,
+	UNNAMED_HYPERVISOR,
+} from "../../utils/hypervisorText";
 import { getOSDisplayName, OSIcon } from "../../utils/osIcons.jsx";
 import { rebootAvailability, withRebootHint } from "../../utils/rebootApi";
 import HostStatusPills from "../HostStatusPills";
@@ -35,6 +40,7 @@ import {
 	AgentVersionIndicators,
 	ConfigVersionValue,
 } from "../host/HostIdentity";
+import HypervisorLogo from "../host/HypervisorLogo";
 import InlineEdit from "../InlineEdit";
 import InlineMultiGroupEdit from "../InlineMultiGroupEdit";
 import InlineToggle from "../InlineToggle";
@@ -88,7 +94,34 @@ export const COLUMN_TITLES = {
 	security_updates: "Security updates",
 	ssg_version: "SCAP Security Guide content version",
 	last_update: "Last report received",
+	hypervisor: "Hypervisor this host runs on",
+	guest_id: "ID of this host on its hypervisor",
 };
+
+const HypervisorValue = ({ hypervisor }) => {
+	const content = (
+		<>
+			<HypervisorLogo platform={hypervisor.platform} />
+			<bdi>{hypervisor.node_name || UNNAMED_HYPERVISOR}</bdi>
+		</>
+	);
+	return hypervisor.node_host_id ? (
+		<Link
+			to={`/hosts/${encodeURIComponent(hypervisor.node_host_id)}?tab=guests`}
+			className="inline-flex items-center gap-2 text-secondary-900 dark:text-white hover:text-primary-600 dark:hover:text-primary-400 hover:underline"
+		>
+			{content}
+		</Link>
+	) : (
+		<span className="inline-flex items-center gap-2 text-secondary-900 dark:text-white">
+			{content}
+		</span>
+	);
+};
+
+const NotLinked = () => (
+	<span className="text-secondary-500 dark:text-secondary-300">Not linked</span>
+);
 
 export const CELL_DIVIDER =
 	"border-l border-secondary-200/60 dark:border-white/5";
@@ -594,6 +627,31 @@ const renderHostCell = (column, host, p) => {
 					)}
 				</div>
 			);
+		case "hypervisor":
+			return (
+				<div className="text-sm">
+					{host.hypervisor ? (
+						<HypervisorValue hypervisor={host.hypervisor} />
+					) : (
+						<NotLinked />
+					)}
+				</div>
+			);
+		case "guest_id":
+			return (
+				<div className="text-sm text-secondary-900 dark:text-white">
+					{host.hypervisor ? (
+						<span title={idLabel(host.hypervisor)}>
+							<span className="font-mono">{host.hypervisor.external_id}</span>{" "}
+							<span className="text-secondary-600 dark:text-secondary-300">
+								{KIND_LABELS[host.hypervisor.kind]}
+							</span>
+						</span>
+					) : (
+						<NotLinked />
+					)}
+				</div>
+			);
 		case "actions":
 			return (
 				<div className="flex items-center justify-center gap-2">
@@ -765,6 +823,22 @@ const HostMobileCardImpl = ({
 								<ConfigVersionValue host={host} emptyLabel="N/A" />
 							</span>
 						</div>
+					)}
+				</div>
+			)}
+
+			{(has("hypervisor") || has("guest_id")) && host.hypervisor && (
+				<div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-secondary-700 dark:text-white">
+					{has("hypervisor") && (
+						<span className="inline-flex items-center min-h-[44px]">
+							<HypervisorValue hypervisor={host.hypervisor} />
+						</span>
+					)}
+					{has("guest_id") && (
+						<span>
+							{idLabel(host.hypervisor)} {host.hypervisor.external_id},{" "}
+							{KIND_LABELS[host.hypervisor.kind]}
+						</span>
 					)}
 				</div>
 			)}

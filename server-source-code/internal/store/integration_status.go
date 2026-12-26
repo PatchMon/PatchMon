@@ -7,6 +7,7 @@ import (
 	"time"
 
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/util"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -53,7 +54,7 @@ func (s *IntegrationStatusStore) Set(ctx context.Context, apiID, integrationName
 	if rdb == nil {
 		return nil
 	}
-	b, err := json.Marshal(status)
+	b, err := util.MarshalPlain(status)
 	if err != nil {
 		return err
 	}
@@ -163,7 +164,7 @@ func (s *IntegrationStatusStore) update(ctx context.Context, apiID, integrationN
 		if !write {
 			return nil
 		}
-		b, err := json.Marshal(next)
+		b, err := util.MarshalPlain(next)
 		if err != nil {
 			return err
 		}

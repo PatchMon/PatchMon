@@ -1069,7 +1069,7 @@ The top of the page has four main areas:
 - **Status pills** (four independent indicators, each with a hover tooltip explaining what it means). A host that is read-only because the host limit is exceeded shows a single **Read-only** pill in place of **WS** and **Reporting** (see [Licence](#licence), *Read-only hosts*):
   - **WS**: WebSocket control channel state. Green when connected, amber while disconnected within the configured grace window, red once the grace window elapses. The grace window is the `host_down` alert threshold (default 30 seconds, see [Per-alert-type configuration](#per-alert-type-configuration)).
   - **Reporting**: agent report freshness. Grey ("Awaiting report") until the agent sends its very first report, then green when the agent has reported within its update interval, amber when overdue but the WebSocket is still connected (agent is alive, just hasn't pushed yet), red ("Stale") when overdue *and* the WebSocket is also disconnected.
-  - **Report rejected**: only shown when the server has refused the host's package report because it is too large (over the `AGENT_UPDATE_BODY_LIMIT` body size, or more than 10,000 packages). The agent is still checking in, so **Reporting** can stay green, but the host's package data is out of date. See [Package report refused as too large](#package-report-refused-as-too-large).
+  - **Report rejected**: only shown when the server has refused the host's package report because it is too large (over the `AGENT_UPDATE_BODY_LIMIT` body size, more than 10,000 packages, or another list or text that is too long). The agent is still checking in, so **Reporting** can stay green, but the host's package data is out of date. See [Package report refused as too large](#package-report-refused-as-too-large).
   - **Reboot pending**: only shown when the host has flagged a pending reboot (e.g. `/var/run/reboot-required`, kernel updates). For users with `can_reboot_hosts`, clicking the pill opens the reboot dialog, unless the host's `policy.yaml` disallows reboots.
   - **Updates**: grey "No package data" until the first report arrives, then green "Up to date", amber "Updates pending" (non-security only), red "Security patches required" when one or more security updates are available.
 - **Uptime** and **Last updated** relative timestamps.
@@ -1084,8 +1084,10 @@ When the server refuses a host's report for its size, the host page shows a **Pa
 
 - **Over the body size limit:** raise `AGENT_UPDATE_BODY_LIMIT` in **Settings → Environment** (and the body size limit on any reverse proxy in front of PatchMon), then press **Fetch Report** to send a new report at once.
 - **More than 10,000 packages:** one report cannot hold that many packages; raising the body limit does not help.
+- **Too many entries in another list:** the message names the list and its limit, for example `networkInterfaces`. The limits are fixed and far above what a host normally sends, so look for the cause on the host, such as thousands of network interfaces or mounts that something left behind. Remove them, then press **Fetch Report**.
+- **A text is too long:** one text in a report, such as a package description, can have 1 MB. The message names the field. The [Operator Guide](patchmon-operator-guide.md) lists the limits under *Upload / Body-Limit Errors*.
 
-After a refusal the agent keeps checking in but holds back its package report, retrying after 1 hour and then at doubling intervals up to every 12 hours, instead of uploading it on every check-in. **Fetch Report** and restarting the agent both retry straight away. The warning and badge clear as soon as a report with the package list is accepted. To be notified, route the **Host report rejected** event (see [Alerts Overview](#alerts-overview)).
+After a refusal the agent keeps checking in but holds back its package report, retrying after 1 hour and then at doubling intervals up to every 12 hours, instead of uploading it on every check-in. **Fetch Report** and restarting the agent both retry straight away. The warning and badge clear as soon as a report with the package list is accepted. A refused check-in, Docker upload or compliance scan does not raise this warning: it appears as an error, with the reason, in the host's [Agent Activity](#agent-activity). To be notified, route the **Host report rejected** event (see [Alerts Overview](#alerts-overview)).
 
 #### Action buttons (top right)
 
@@ -1173,6 +1175,26 @@ From PatchMon 2.1.4 every agent knows the ID of its host record (`host_id` in it
 - **Possible clone**: two different machines appear to be reporting with this host's credentials, typically because a VM or container was cloned after the agent was installed. Their data alternates on this one host. Give each clone its own host (the operator guide's Agent Troubleshooting chapter has the steps), then either:
   - **Dismiss** the warning (requires `can_manage_hosts`). It comes back if the machines keep alternating.
   - **Regenerate credentials** (see [API Credentials](#api-credentials)) and apply them to the original machine. Any copy still using the old credentials is locked out, and the warning is cleared.
+
+#### Linked hypervisor {#linked-hypervisor}
+
+When the PatchMon agent runs on your Proxmox VE nodes, PatchMon matches their virtual machines and containers to your hosts, by hardware UUID or MAC address. The **Linked hypervisor** card then shows which node and guest this host runs on. A host without a link shows the card only when at least one Proxmox VE node reports to PatchMon, also a node that does not share its guest list. A node has the card only when it is a guest of another node itself.
+
+With `can_manage_hosts` you can correct the link:
+
+- **Choose** or **Change** picks a guest by hand.
+- **Unlink** removes the link. The host stays unlinked until you choose a guest or detect again.
+- **Detect again** replaces the link when exactly one guest matches the host. Otherwise the link stays as it was.
+
+If a second guest matches the host too, the link stays and the card names the other guest, so that you can choose the right one. It does not do that for a guest you chose by hand. A copied virtual machine is a common cause. An exact copy on another node can take up to two hours to show, because a guest that moves is also listed by both nodes for a while. If two guests match a new host, PatchMon links neither and asks you to choose. If you choose a guest although the host matches another one, the card says so. When nothing matches, the host is simply not linked, which is normal for a physical machine.
+
+If no node lists the linked guest any more, for example because its node has been silent for 7 days, the card says so. A link that you chose usually comes back by itself when its hypervisor lists the guest again. You can also detect again, choose another guest, or unlink the host.
+
+A node's own host page has a **Guests** tab. It lists every guest on the node with its state and the PatchMon host it is linked to.
+
+> **Who sees guest names:** everyone with `can_view_hosts` sees the names of all guests on a node, including guests without a PatchMon agent. The list is on by default. To stop a node sending it, set `allow_guest_inventory: false` in `/etc/patchmon/policy.yaml` on that node. See "Guest list of a Proxmox VE node" in the Operator Guide for what is sent.
+
+On the Hosts page, turn on the **Hypervisor** and **VMID** columns under **Columns**, and filter by hypervisor or guest type.
 
 ### Network
 
@@ -1534,7 +1556,7 @@ Cells that start with `=`, `+`, `-` or `@` are prefixed with an apostrophe so th
 
 #### Default columns
 
-By default the Hosts table shows, in this order: Name, WebSocket, Reporting, Updates, Security, Reboot, Group, OS, Last update, Agent, Integrations and Actions, so the status and update columns fit on a laptop screen. Hostname, IP address, OS version, Config version, Auto-update, Uptime, SSG version and Notes are hidden; turn any of them on with **Columns**. If you have already arranged the columns yourself, your layout is kept. **Reset to Default** in **Columns** switches to this layout.
+By default the Hosts table shows, in this order: Name, WebSocket, Reporting, Updates, Security, Reboot, Group, OS, Last update, Agent, Integrations and Actions, so the status and update columns fit on a laptop screen. Hostname, IP address, OS version, Config version, Auto-update, Uptime, SSG version, Notes, Hypervisor and VMID are hidden; turn any of them on with **Columns**. If you have already arranged the columns yourself, your layout is kept. **Reset to Default** in **Columns** switches to this layout.
 
 #### Scrolling the table
 
