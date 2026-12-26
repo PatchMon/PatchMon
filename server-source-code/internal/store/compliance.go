@@ -384,8 +384,8 @@ func (s *ComplianceStore) SubmitScan(ctx context.Context, hostID string, opensca
 					return nil, fmt.Errorf("upsert compliance rule %q: %w", ruleRef, err)
 				}
 				statusVal := normalizeResultStatus(r.Status)
-				if statusVal == "" {
-					statusVal = r.Status
+				if !slices.Contains(ValidResultStatuses, statusVal) {
+					statusVal = "error"
 				}
 				_, err = q.CreateComplianceResult(ctx, db.CreateComplianceResultParams{
 					ID:          uuid.New().String(),

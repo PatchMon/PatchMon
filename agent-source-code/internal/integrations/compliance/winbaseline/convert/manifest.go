@@ -201,7 +201,7 @@ func (r resource) expect(t row, c winbaseline.Check) (winbaseline.Expr, error) {
 		e = anyOf(e, winbaseline.Expr{Op: winbaseline.OpMissing})
 	}
 	if r.Properties.Value.Tag == "!!null" {
-		return e, nil
+		return renamed(c, e), nil
 	}
 	ok, err := e.Match(r.value(c))
 	if err != nil {

@@ -27,22 +27,29 @@ func TestWindowsScanIsStoredWhateverWasThereBefore(t *testing.T) {
 	}
 	done, err := NewComplianceStore(d).SubmitScan(ctx, hostID, true, false, []SubmittedScan{{
 		ProfileName: WindowsProfileName, ProfileType: BenchmarkWindows, Status: "completed",
-		Results: []SubmittedScanResult{{RuleRef: "CCE-1-1", Title: "New", Status: "fail", Remediation: "run that"}},
+		Results: []SubmittedScanResult{
+			{RuleRef: "CCE-1-1", Title: "New", Status: "fail", Remediation: "run that"},
+			{RuleRef: "CCE-2-2", Title: "Other", Status: "constructor"},
+		},
 	}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(done) != 1 || done[0].ResultsStored != 1 {
-		t.Fatalf("stored %+v, want one scan with one result", done)
+	if len(done) != 1 || done[0].ResultsStored != 2 {
+		t.Fatalf("stored %+v, want one scan with two results", done)
 	}
 	var profileType, title string
 	var ruleText, resultText *string
 	if err := d.RawQueryRow(ctx, `SELECT p.type, r.title, r.remediation, res.remediation FROM compliance_profiles p
-		JOIN compliance_rules r ON r.profile_id = p.id JOIN compliance_results res ON res.rule_id = r.id WHERE p.id = $1`, profileID).
+		JOIN compliance_rules r ON r.profile_id = p.id JOIN compliance_results res ON res.rule_id = r.id WHERE p.id = $1 AND r.rule_ref = 'CCE-1-1'`, profileID).
 		Scan(&profileType, &title, &ruleText, &resultText); err != nil {
 		t.Fatal(err)
 	}
 	if profileType != BenchmarkWindows || title != "New" || ruleText != nil || resultText != nil {
 		t.Errorf("got type %q, title %q, remediation %v and %v", profileType, title, ruleText, resultText)
+	}
+	var status string
+	if err := d.RawQueryRow(ctx, `SELECT res.status FROM compliance_results res JOIN compliance_rules r ON r.id = res.rule_id WHERE r.rule_ref = 'CCE-2-2'`).Scan(&status); err != nil || status != "error" {
+		t.Errorf("an unknown result status is stored as %q, %v", status, err)
 	}
 }

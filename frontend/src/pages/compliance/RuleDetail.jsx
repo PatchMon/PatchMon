@@ -404,7 +404,9 @@ export default function RuleDetail() {
 							<tbody className="bg-white dark:bg-secondary-800 divide-y divide-secondary-200 dark:divide-secondary-600 text-sm">
 								{affected_hosts.map((host) => {
 									const config =
-										STATUS_CONFIG[host.status] || STATUS_CONFIG.skip;
+										(Object.hasOwn(STATUS_CONFIG, host.status) &&
+											STATUS_CONFIG[host.status]) ||
+										STATUS_CONFIG.skip;
 									const StatusIcon = config.icon;
 									const why_text =
 										host.finding ||

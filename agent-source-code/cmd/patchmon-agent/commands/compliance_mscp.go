@@ -36,13 +36,20 @@ func builtInBenchmark() (s builtInScanner, name, step string) {
 	return nil, "", ""
 }
 
+func windowsPolicyRefusal() string {
+	if runtime.GOOS == "windows" && localPolicyCheck(&privileged.Request{Op: privileged.OpOscapScan}) != nil {
+		return "The policy.yaml of this host does not allow compliance scans"
+	}
+	return ""
+}
+
 // builtInStatus adds Docker Bench on Windows, the one platform where it runs beside a built-in scanner.
 func builtInStatus(s builtInScanner) (map[string]string, string, string, *models.ComplianceScannerDetails) {
 	components, status, message := s.Components()
 	details := s.Details()
-	if runtime.GOOS == "windows" && localPolicyCheck(&privileged.Request{Op: privileged.OpOscapScan}) != nil {
+	if refused := windowsPolicyRefusal(); refused != "" {
 		return map[string]string{winbaseline.ProfileType: "unavailable", "docker-bench": "unavailable", "oscap-docker": "unavailable"},
-			"error", "The policy.yaml of this host does not allow compliance scans", &models.ComplianceScannerDetails{}
+			"error", refused, &models.ComplianceScannerDetails{}
 	}
 	if runtime.GOOS != "windows" || !cfgManager.IsIntegrationEnabled("docker") {
 		return components, status, message, details
@@ -97,6 +104,9 @@ func runInstallBuiltIn(s builtInScanner, name, step string) error {
 	if !enabled {
 		status, message, runErr = "disabled", installRefusedMessage, errComplianceDisabled
 		events = []models.InstallEvent{{Step: "complete", Status: "failed", Message: installRefusedMessage, Timestamp: now}}
+	} else if refused := windowsPolicyRefusal(); refused != "" {
+		status, message, runErr = "error", refused, errors.New(refused)
+		events = []models.InstallEvent{{Step: "complete", Status: "failed", Message: refused, Timestamp: now}}
 	} else if s.IsAvailable() {
 		events = append(events,
 			models.InstallEvent{Step: step, Status: "done", Message: fmt.Sprintf("%s %s loaded", name, s.Version()), Timestamp: now},

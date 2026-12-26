@@ -39,8 +39,23 @@ func TestData(t *testing.T) {
 				t.Errorf("%s: %d rules for %s, want at least %d", name, got, role, minRules)
 			}
 		}
+		admin := 0
 		for _, r := range b.Rules {
 			checkRule(t, name, r)
+			if r.Check.Key != AccountAdminName {
+				continue
+			}
+			admin++
+			for role, e := range r.Expect {
+				for account, want := range map[string]bool{"Administrator": false, "Administrateur": false, "Administrador": false, "srv-local": true} {
+					if ok, err := e.Match(TextValue(account)); ok != want || err != nil {
+						t.Errorf("%s %s, administrator called %s: got %v %v", name, role, account, ok, err)
+					}
+				}
+			}
+		}
+		if admin != 1 {
+			t.Errorf("%s: %d rules on the administrator name, want 1", name, admin)
 		}
 	}
 }
