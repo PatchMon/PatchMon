@@ -95,7 +95,7 @@ PatchMon uses a lightweight agent model:
 - [GitHub Repository](https://github.com/PatchMon/PatchMon)
 - [Trust Centre](https://trust.patchmon.net) (security and compliance documentation)
 
-The same links, plus the community channels, support email and Buy Me a Coffee, are one click away inside the app: click **Links** in the left sidebar, just above your username (in the mobile menu it is above your profile as well). **Licences and source code** in the same window opens a page with links to the licence texts of PatchMon and of the software in it, and to the source code. Every signed-in user can open it.
+The same links, plus the community channels, support email and Buy Me a Coffee, are one click away inside the app: click **Links** in the left sidebar, just above your username (in the mobile menu it is above your profile as well). **Licences and source code** in the same window opens a page with the licences of PatchMon, the licences of the software in it and the link to the source code. Every signed-in user can open it.
 
 ### Finding Your Way Around
 

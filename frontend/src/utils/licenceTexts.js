@@ -11,15 +11,7 @@ const [enterprise] = Object.values(
 );
 
 export const LICENCE_TEXTS = [
-	{ label: "PatchMon licence", file: "LICENSE", url: licence },
-	{
-		label: "PatchMon Enterprise Licence",
-		file: "LICENSE-ENTERPRISE",
-		url: enterprise,
-	},
-	{
-		label: "Licences of third-party software",
-		file: "THIRD-PARTY-NOTICES",
-		url: notices,
-	},
+	{ label: "Core (AGPLv3)", file: "LICENSE", url: licence },
+	{ label: "Enterprise", file: "LICENSE-ENTERPRISE", url: enterprise },
+	{ label: "Third-party software", file: "THIRD-PARTY-NOTICES", url: notices },
 ].filter((text) => text.url);

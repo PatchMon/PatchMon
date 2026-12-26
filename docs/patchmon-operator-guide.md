@@ -8732,7 +8732,7 @@ From 2.2.0 the attestations are not attached to the image itself. The GitHub CLI
 
 ### Licence texts
 
-The licence of PatchMon and the licences of the third-party software in it are handed out with it:
+The licences of PatchMon and the licences of the third-party software in it are handed out with it:
 
 | What you have | Where the texts are |
 |---------------|---------------------|
