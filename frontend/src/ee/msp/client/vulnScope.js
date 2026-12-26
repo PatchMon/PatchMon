@@ -1,8 +1,15 @@
-export const hideHostLimits = (rows) =>
-	rows.map((row) => ({ ...row, limit_reason: null, limit_value: null }));
+const NOT_KNOWN = { firewall: null, exposed: null };
 
-export const hideHostLimit = (view) =>
-	view && { ...view, host: hideHostLimits([view.host ?? {}])[0] };
+export const clientVulnHosts = (rows) =>
+	rows.map((row) => ({
+		...row,
+		limit_reason: null,
+		limit_value: null,
+		...(row.scanned === false && NOT_KNOWN),
+	}));
+
+export const clientVulnHost = (view) =>
+	view && { ...view, host: clientVulnHosts([view.host ?? {}])[0] };
 
 // The server hides accounts on the host from client users, so an empty list would read as "none found".
 export const isClientFinding = (kind) => kind.id !== "user";

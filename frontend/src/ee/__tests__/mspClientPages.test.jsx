@@ -238,6 +238,40 @@ describe("values the server leaves blank for clients", () => {
 		expect(pageText()).not.toMatch(PLAN_TEXT);
 	});
 
+	it("claims nothing about a host that was never scanned", async () => {
+		const server = createMspServer();
+		server.state.answer = answering("/vulnerabilities/hosts", [
+			{
+				...vulnHost,
+				scanned: false,
+				exposed: false,
+				firewall: { backend: "", active: false },
+			},
+			{
+				...vulnHost,
+				host_id: "h2",
+				hostname: "db-01",
+				exposed: false,
+				firewall: { backend: "none", active: false },
+			},
+		]);
+		openApp(server, "/vulnerabilities?tab=hosts");
+		const line = (name) =>
+			screen
+				.getAllByRole("link", { name })
+				.map((link) => link.closest("tr"))
+				.find(Boolean);
+		await screen.findAllByRole("link", { name: "web-01" });
+		const unscanned = within(line("web-01"));
+		expect(unscanned.getByText("Not scanned")).toBeInTheDocument();
+		expect(unscanned.getByText("Unknown")).toBeInTheDocument();
+		expect(unscanned.queryByText("None")).toBeNull();
+		expect(unscanned.queryByText("No")).toBeNull();
+		const scanned = within(line("db-01"));
+		expect(scanned.getByText("None")).toBeInTheDocument();
+		expect(scanned.getByText("No")).toBeInTheDocument();
+	});
+
 	it("a finished run without output says why it is not shown", async () => {
 		const server = createMspServer();
 		server.state.answer = answering(

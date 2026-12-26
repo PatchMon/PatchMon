@@ -30,7 +30,7 @@ import { useSettings } from "../../contexts/SettingsContext";
 import { useToast } from "../../contexts/ToastContext";
 import { isClientUser } from "../../ee/msp/clientUser";
 import { EditClientUserModal, WaitingAccounts } from "../../ee/msp/lazy";
-import NewAccountsNote from "../../ee/msp/manage/NewAccountsNote";
+import { NewAccountsNote } from "../../ee/msp/manage/NewAccountsNote";
 import {
 	useHasClients,
 	useUserClients,

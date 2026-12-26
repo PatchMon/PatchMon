@@ -16,8 +16,8 @@ import { useAuth } from "../../contexts/AuthContext";
 import { vulnActionsQuery } from "../../queries/pageQueries";
 import { hostVulnCoverageSentence } from "../../utils/securityCoverage";
 import {
+	clientVulnHost,
 	hasFailedChecks,
-	hideHostLimit,
 	isClientInventory,
 } from "../msp/client/vulnScope";
 import { useClientMode } from "../msp/useClientMode";
@@ -96,7 +96,7 @@ const HostVulnerabilitiesTab = ({ hostId, hostName }) => {
 		queryKey: vulnKeys.host(hostId),
 		queryFn: () => vulnAPI.getHost(hostId),
 		enabled: Boolean(hostId),
-		select: clientMode ? hideHostLimit : undefined,
+		select: clientMode ? clientVulnHost : undefined,
 	});
 	const actionsQ = useQuery({ ...vulnActionsQuery, enabled: !clientMode });
 

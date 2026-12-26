@@ -73,7 +73,7 @@ const ClientHostDetail = () => {
 		<Link
 			to="/hosts"
 			aria-label="Back to hosts"
-			className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center text-secondary-500 hover:text-secondary-700 dark:text-white dark:hover:text-secondary-200 md:min-h-0 md:min-w-0"
+			className="inline-flex min-h-[44px] min-w-[44px] self-start items-center justify-center text-secondary-500 hover:text-secondary-700 dark:text-white dark:hover:text-secondary-200 md:min-h-0 md:min-w-0"
 		>
 			<ArrowLeft className="h-5 w-5" />
 		</Link>
