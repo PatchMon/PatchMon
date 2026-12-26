@@ -4,7 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
-	"strconv"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -168,7 +168,9 @@ func TestAWorkspaceLearnsOnlyWhoProvidesItsLicence(t *testing.T) {
 		t.Fatalf("main: %+v", st)
 	}
 	const supportTier = `"support_tier":"priority"`
-	mains := []string{installID, term, licenceIDs, licenceKeyEnd, strconv.Itoa(licenceMacs), strconv.Itoa(licenceHosts), "6871", supportTier, "refused by", mainHost, "community", st.Licence.Kid}
+	mains := []string{installID, licenceIDs, licenceKeyEnd, supportTier, "refused by", mainHost, "community", st.Licence.Kid}
+	// Not inside a longer word: random IDs hold any four digits.
+	numbers := regexp.MustCompile(fmt.Sprintf(`(^|[^\w-])(%d|%d|6871)($|[^\w-])`, licenceMacs, licenceHosts))
 	get := func(host, token, path string) string {
 		t.Helper()
 		rec := r.send(host, token, http.MethodGet, path, nil)
@@ -181,7 +183,7 @@ func TestAWorkspaceLearnsOnlyWhoProvidesItsLicence(t *testing.T) {
 		t.Errorf("support: %s", got)
 	}
 	entitlements := get(acmeHost, token, "/api/v1/license/entitlements")
-	if !strings.Contains(entitlements, `"modules":{"core":"active","pmvas":"active"}`) || strings.Contains(entitlements, licensee) {
+	if !strings.Contains(entitlements, `"modules":{"core":"active","pmvas":"active"}`) || strings.Contains(entitlements, licensee) || strings.Contains(entitlements, term) {
 		t.Errorf("entitlements: %s", entitlements)
 	}
 	pages := 0
@@ -196,6 +198,9 @@ func TestAWorkspaceLearnsOnlyWhoProvidesItsLicence(t *testing.T) {
 				t.Errorf("%s shows %q: %.300s", path, v, answer)
 			}
 		}
+		if n := numbers.FindString(answer); n != "" {
+			t.Errorf("%s shows %s: %.300s", path, n, answer)
+		}
 		return nil
 	})
 	if err != nil || pages < 100 {
@@ -203,8 +208,8 @@ func TestAWorkspaceLearnsOnlyWhoProvidesItsLicence(t *testing.T) {
 	}
 	boss := r.tokens["root"]
 	found := get(mainHost, boss, "/api/v1/license/status") + get(mainHost, boss, "/api/v1/license/entitlements")
-	for _, v := range []string{installID, term, licenceIDs, licenceKeyEnd, strconv.Itoa(licenceMacs), "6871", supportTier} {
-		if !strings.Contains(found, v) {
+	for _, v := range []string{installID, term, licenceIDs, licenceKeyEnd, supportTier} {
+		if !strings.Contains(found, v) || len(numbers.FindAllString(found, -1)) < 2 {
 			t.Errorf("main does not show %q, so this test would not see it in a workspace", v)
 		}
 	}
