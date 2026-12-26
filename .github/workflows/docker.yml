@@ -146,14 +146,50 @@ jobs:
           name: agent-binaries
           path: agents-prebuilt/
 
-  # Release publish run (dispatched on the tag by docker/sign-release.sh). Reads the
-  # draft release, so it alone gets contents: write; it runs no repository code but the signer.
-  verify-release:
-    name: Verify the locally signed release
+  # Release publish run (dispatched on the tag by docker/sign-release.sh). GitHub shows a draft
+  # only to contents: write, so this job never checks out or runs repository code.
+  fetch-release:
+    name: Fetch the draft release
     if: github.event_name == 'workflow_dispatch' && github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/v') && inputs.release_publish
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    outputs:
+      sums: ${{ steps.fetch.outputs.sums }}
+    steps:
+      - name: Download the files and notes of the draft
+        id: fetch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          draft="$RUNNER_TEMP/draft"
+          mkdir -p "$draft/files"
+          gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" -D "$draft/files" \
+            -p 'patchmon-agent-linux-*' -p 'patchmon-agent-freebsd-*' -p 'patchmon-agent-windows-*' -p 'patchmon-agent-darwin-*' \
+            -p "ssg-content-${GITHUB_REF_NAME}.tar.gz" -p "release-signatures-${GITHUB_REF_NAME}.tar.gz" -p keys.bundle \
+            -p PatchMonAgent.pkg -p PatchMonAgent.pkg.sig
+          TAG="$GITHUB_REF_NAME" gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100" \
+            --jq '.[] | select(.tag_name == env.TAG) | .body' > "$draft/RELEASE_NOTES.md"
+          {
+            echo "sums<<EOF"
+            (cd "$draft" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum)
+            echo EOF
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Upload the draft
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: release-draft
+          path: ${{ runner.temp }}/draft/
+          if-no-files-found: error
+
+  verify-release:
+    name: Verify the locally signed release
+    needs: fetch-release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
     outputs:
       ssg_version: ${{ steps.verify.outputs.ssg_version }}
     steps:
@@ -172,23 +208,34 @@ jobs:
           go-version-file: '.ci-trusted-verify/agent-source-code/go.mod'
           cache: false
 
-      - name: Fetch and verify the draft release
+      - name: Download the draft
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: release-draft
+          path: ${{ runner.temp }}/draft/
+
+      - name: Check the draft against its download
+        env:
+          SUMS: ${{ needs.fetch-release.outputs.sums }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/draft"
+          [ -n "$SUMS" ] && [ "$(find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum)" = "$SUMS" ] \
+            || { echo "::error::the files are not the ones fetch-release downloaded"; exit 1; }
+
+      - name: Verify the draft release
         id: verify
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          in="$RUNNER_TEMP/release"
+          in="$RUNNER_TEMP/draft/files"
           out="$RUNNER_TEMP/release-verified"
           mkdir -p "$in/sigs" "$in/ssg" "$out/agents" "$out/ssg" "$RUNNER_TEMP/release-notes"
           (cd .ci-trusted-verify/agent-source-code && CGO_ENABLED=0 go build -trimpath -buildvcs=false -o "$RUNNER_TEMP/patchmon-sign" ./cmd/patchmon-sign)
           if [ -z "$("$RUNNER_TEMP/patchmon-sign" root-keys)" ]; then
             echo "::error::RootKeys is empty at ${GITHUB_SHA}; releases are refused until the root key is in the source"; exit 1
           fi
-          gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" -D "$in" \
-            -p 'patchmon-agent-linux-*' -p 'patchmon-agent-freebsd-*' -p 'patchmon-agent-windows-*' -p 'patchmon-agent-darwin-*' \
-            -p "ssg-content-${GITHUB_REF_NAME}.tar.gz" -p "release-signatures-${GITHUB_REF_NAME}.tar.gz" -p keys.bundle \
-            -p PatchMonAgent.pkg -p PatchMonAgent.pkg.sig
           prev_tag="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100" \
             --jq '.[] | select(.draft == false and any(.assets[]; .name == "keys.bundle")) | "\(.published_at) \(.tag_name)"' \
             | LC_ALL=C sort -r | head -n 1 | awk '{ print $2 }')"
@@ -245,8 +292,7 @@ jobs:
           done
           "$RUNNER_TEMP/patchmon-sign" verify --channel release --production "${bins[@]}" "$out"/ssg/ssg-*-ds.xml
           echo "ssg_version=$ssg_version" >> "$GITHUB_OUTPUT"
-          TAG="$GITHUB_REF_NAME" gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100" \
-            --jq '.[] | select(.tag_name == env.TAG) | .body' > "$RUNNER_TEMP/release-notes/RELEASE_NOTES.md"
+          cp "$RUNNER_TEMP/draft/RELEASE_NOTES.md" "$RUNNER_TEMP/release-notes/RELEASE_NOTES.md"
           case "$GITHUB_REF_NAME" in
             *-*) ;;
             *) [ -n "$(tr -d '[:space:]' < "$RUNNER_TEMP/release-notes/RELEASE_NOTES.md")" ] || { echo "::error::the draft release for ${GITHUB_REF_NAME} has no notes"; exit 1; } ;;
@@ -562,7 +608,7 @@ jobs:
 
   build-server-binaries:
     name: Build server binaries
-    needs: verify-release
+    needs: [fetch-release, verify-release]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -570,7 +616,7 @@ jobs:
     # event. This job runs `npm ci`, i.e. fork-controlled lifecycle scripts, so
     # it must stay read-only and secret-free.
     if: |
-      !cancelled() && needs.verify-release.result != 'failure' && (
+      !cancelled() && needs.fetch-release.result != 'failure' && needs.verify-release.result != 'failure' && (
       github.event_name != 'pull_request_target' ||
       github.event.pull_request.head.repo.full_name == github.repository ||
       (github.event.action == 'labeled' && github.event.label.name == 'approved-for-build'))
