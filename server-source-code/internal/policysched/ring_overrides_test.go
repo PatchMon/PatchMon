@@ -2,12 +2,14 @@ package policysched_test
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/policysched"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
@@ -282,13 +284,13 @@ func TestRingOneWithoutASuccessHaltsTheRollout(t *testing.T) {
 		ring  int
 		why   string
 	}{
-		"ring 1 has only a manual host": {func(f *fixture) { f.override("a", manualTrigger) }, 1, "a: its trigger is set to Manual"},
+		"ring 1 has only a manual host": {func(f *fixture) { f.override("a", manualTrigger) }, 1, "Set the trigger of a back and choose Resume, or cancel the rollout and change ring 1."},
 		"ring 1 has only a host that never reported": {func(f *fixture) {
 			f.exec(`UPDATE hosts SET status = 'pending' WHERE id = 'a'`)
 		}, 1, "a: the host has never reported"},
 		"ring 1 is empty": {func(f *fixture) {
 			f.exec(`UPDATE rollout_rings SET targets = '[]' WHERE ordinal = 1`)
-		}, 1, "ring 1 has no hosts"},
+		}, 1, "Add a host of this policy to ring 1 and choose Resume, or cancel the rollout."},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t)
@@ -310,8 +312,8 @@ func TestRingOneWithoutASuccessHaltsTheRollout(t *testing.T) {
 				}
 			}
 			_, status, ring, reason := f.rollout("nightly")
-			if status != policysched.RolloutHalted || ring != tc.ring || !strings.Contains(reason, tc.why) || len(halted) != 1 {
-				t.Errorf("%s in ring %d, %q, told %d times; want it halted in ring %d with %q", status, ring, reason, len(halted), tc.ring, tc.why)
+			if status != policysched.RolloutHalted || ring != tc.ring || !strings.Contains(reason, tc.why) || len(halted) != 2 {
+				t.Errorf("%s in ring %d, %q, told %d times in two nights; want it halted in ring %d with %q", status, ring, reason, len(halted), tc.ring, tc.why)
 			}
 			if n := f.hostRuns("c"); n != 0 {
 				t.Errorf("a later ring got %d runs", n)
@@ -704,5 +706,87 @@ func TestResumeAfterAFailureKeepsRingOneAsItWas(t *testing.T) {
 	}
 	if _, ring := f.ringHost(id, "b"); ring != 2 {
 		t.Errorf("b moved to ring %d", ring)
+	}
+}
+
+func TestAHaltNamesHostsAsPeopleKnowThem(t *testing.T) {
+	f := newFixture(t)
+	f.ringed("a", "b")
+	var more []string
+	for i := range 6 {
+		id := fmt.Sprintf("m%d", i)
+		more = append(more, `{"type":"host","id":"`+id+`"}`)
+		f.host(id, "")
+		f.override(id, manualTrigger)
+		f.exec(`INSERT INTO policy_assignments (policy_id, target_type, target_id) VALUES ('nightly', 'host', $1)`, id)
+	}
+	f.exec(`UPDATE hosts SET friendly_name = 'Büro ' || id WHERE id LIKE 'm%'`)
+	f.exec(`UPDATE rollout_rings SET targets = $1::jsonb WHERE ordinal = 1`, "["+strings.Join(more, ",")+"]")
+	var halted []string
+	f.nights(0, 0, &halted)
+	want := "every host in ring 1 is set to Manual, so the later rings have no verified versions to install. This policy patches nothing until you act. " +
+		"Set the trigger of Büro m0, Büro m1, Büro m2, Büro m3, Büro m4 and 1 more back and choose Resume, or cancel the rollout and change ring 1."
+	if _, _, _, reason := f.rollout("nightly"); len(halted) != 1 || halted[0] != want || reason != want {
+		t.Errorf("told %q, the page says %q", halted, reason)
+	}
+}
+
+func TestALongHaltReasonIsCutBetweenLetters(t *testing.T) {
+	f := newFixture(t)
+	f.ringed("a", "b")
+	f.exec(`UPDATE hosts SET friendly_name = repeat('ü', 1500) WHERE id = 'a'`)
+	var halted []string
+	f.nights(0, 0, &halted, "a")
+	if _, status, _, reason := f.rollout("nightly"); status != policysched.RolloutHalted || !utf8.ValidString(reason) {
+		t.Errorf("rollout %s, valid text %v", status, utf8.ValidString(reason))
+	}
+}
+
+func TestPeopleAreToldAgainOnceADayWhileARolloutIsHalted(t *testing.T) {
+	for name, settings := range map[string]string{"recurring": ringedNightly, "on available": `{"version":1,"schedule":{"trigger":"on_available"}}`} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			for _, h := range []string{"a", "b"} {
+				f.host(h, "")
+				f.pkg(h, "openssl", "1", "2")
+			}
+			f.override("a", manualTrigger)
+			f.policy("nightly", settings, "a", "b")
+			f.ring("nightly", 1, 0, `[{"type":"host","id":"a"}]`)
+			f.ring("nightly", 2, 0, `[{"type":"host","id":"b"}]`)
+			var told []string
+			for h := range 24 * 3 {
+				f.sweepWatchingHalts(window.Add(time.Duration(h)*time.Hour+time.Duration(h%7)*time.Second), &told)
+			}
+			if len(told) != 3 {
+				t.Fatalf("told %d times in three days: %q", len(told), told)
+			}
+			if !strings.Contains(told[1], "Set the trigger of a back") || !strings.HasSuffix(told[1], "The rollout is still halted, so the policy did not start a new one. Resume or cancel the rollout.") {
+				t.Errorf("reminder %q", told[1])
+			}
+			id, _, _, _ := f.rollout("nightly")
+			if err := store.NewPoliciesStore(f.d).CancelRollout(f.ctx, id, 1, nil, nil); err != nil {
+				t.Fatal(err)
+			}
+			f.exec(`DELETE FROM host_policy_overrides`)
+			f.sweepWatchingHalts(window.Add(3*24*time.Hour), &told)
+			if len(told) != 3 || f.hostRuns("a") != 1 {
+				t.Errorf("after a person acted: told %d times, runs for a %d", len(told), f.hostRuns("a"))
+			}
+		})
+	}
+}
+
+func TestARunningRolloutRemindsNobody(t *testing.T) {
+	f := newFixture(t)
+	f.ringed("a", "b")
+	var told []string
+	f.sweepWatchingHalts(window, &told)
+	f.take()
+	f.sweepWatchingHalts(nextDay.Add(-24*time.Hour+time.Minute), &told)
+	f.exec(`UPDATE rollouts SET ring_window_at = $1`, nextDay)
+	f.sweepWatchingHalts(nextDay, &told)
+	if len(told) != 0 {
+		t.Errorf("told %q", told)
 	}
 }

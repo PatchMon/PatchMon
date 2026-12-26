@@ -1068,6 +1068,8 @@ type Querier interface {
 	RevokeMCPOAuthGrantsForUser(ctx context.Context, userID string) (int64, error)
 	RevokeSessionByID(ctx context.Context, arg RevokeSessionByIDParams) error
 	RevokeTrustedDeviceByID(ctx context.Context, arg RevokeTrustedDeviceByIDParams) error
+	// The time in the event is the sweep's clock in UTC, always in the same format, so text order is time order.
+	RolloutHaltToldSince(ctx context.Context, arg RolloutHaltToldSinceParams) (bool, error)
 	RotateMCPOAuthRefresh(ctx context.Context, arg RotateMCPOAuthRefreshParams) (int64, error)
 	SaveAccountLinkEnrolment(ctx context.Context, arg SaveAccountLinkEnrolmentParams) error
 	SaveAccountLinkRefresh(ctx context.Context, arg SaveAccountLinkRefreshParams) (int64, error)

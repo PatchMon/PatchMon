@@ -860,7 +860,7 @@ func (q *Queries) ListRolloutHostIDs(ctx context.Context, rolloutID string) ([]s
 const listRolloutRingHosts = `-- name: ListRolloutRingHosts :many
 SELECT rh.id, rh.host_id, rh.ring_ordinal, rh.status, rh.patch_run_id, rh.platform, rh.planned, rh.detail, rh.claimed_at, rh.waiting_reason,
        COALESCE(pr.id, '')::TEXT AS run_id,
-       h.api_id, h.status AS host_status, h.os_type, h.os_version, h.package_manager, COALESCE(h.needs_reboot, false)::BOOLEAN AS needs_reboot,
+       COALESCE(NULLIF(h.friendly_name, ''), NULLIF(h.hostname, ''), h.id)::TEXT AS host_name, h.api_id, h.status AS host_status, h.os_type, h.os_version, h.package_manager, COALESCE(h.needs_reboot, false)::BOOLEAN AS needs_reboot,
        (h.patch_reboot_pending_boot_time IS NOT NULL)::BOOLEAN AS reboot_pending,
        (h.awaiting_post_patch_report_run_id IS NOT NULL AND h.awaiting_post_patch_report_run_id = pr.id)::BOOLEAN AS awaiting_report,
        (h.last_full_report_at IS NOT NULL AND pr.completed_at IS NOT NULL AND h.last_full_report_at > pr.completed_at)::BOOLEAN AS reported_since,
@@ -894,6 +894,7 @@ type ListRolloutRingHostsRow struct {
 	ClaimedAt        pgtype.Timestamp `json:"claimed_at"`
 	WaitingReason    *string          `json:"waiting_reason"`
 	RunID            string           `json:"run_id"`
+	HostName         string           `json:"host_name"`
 	ApiID            string           `json:"api_id"`
 	HostStatus       string           `json:"host_status"`
 	OsType           string           `json:"os_type"`
@@ -935,6 +936,7 @@ func (q *Queries) ListRolloutRingHosts(ctx context.Context, arg ListRolloutRingH
 			&i.ClaimedAt,
 			&i.WaitingReason,
 			&i.RunID,
+			&i.HostName,
 			&i.ApiID,
 			&i.HostStatus,
 			&i.OsType,
@@ -1228,6 +1230,23 @@ func (q *Queries) ResumeRollout(ctx context.Context, arg ResumeRolloutParams) (i
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const rolloutHaltToldSince = `-- name: RolloutHaltToldSince :one
+SELECT EXISTS (SELECT 1 FROM rollout_events WHERE rollout_id = $1 AND event IN ('halted', 'halt_reminded') AND detail ->> 'at' > $2::TEXT)::BOOLEAN
+`
+
+type RolloutHaltToldSinceParams struct {
+	RolloutID string `json:"rollout_id"`
+	Since     string `json:"since"`
+}
+
+// The time in the event is the sweep's clock in UTC, always in the same format, so text order is time order.
+func (q *Queries) RolloutHaltToldSince(ctx context.Context, arg RolloutHaltToldSinceParams) (bool, error) {
+	row := q.db.QueryRow(ctx, rolloutHaltToldSince, arg.RolloutID, arg.Since)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
 }
 
 const setPolicyFireRollout = `-- name: SetPolicyFireRollout :exec

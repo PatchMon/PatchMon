@@ -53,7 +53,7 @@ ON CONFLICT (rollout_id, host_id) DO NOTHING;
 -- name: ListRolloutRingHosts :many
 SELECT rh.id, rh.host_id, rh.ring_ordinal, rh.status, rh.patch_run_id, rh.platform, rh.planned, rh.detail, rh.claimed_at, rh.waiting_reason,
        COALESCE(pr.id, '')::TEXT AS run_id,
-       h.api_id, h.status AS host_status, h.os_type, h.os_version, h.package_manager, COALESCE(h.needs_reboot, false)::BOOLEAN AS needs_reboot,
+       COALESCE(NULLIF(h.friendly_name, ''), NULLIF(h.hostname, ''), h.id)::TEXT AS host_name, h.api_id, h.status AS host_status, h.os_type, h.os_version, h.package_manager, COALESCE(h.needs_reboot, false)::BOOLEAN AS needs_reboot,
        (h.patch_reboot_pending_boot_time IS NOT NULL)::BOOLEAN AS reboot_pending,
        (h.awaiting_post_patch_report_run_id IS NOT NULL AND h.awaiting_post_patch_report_run_id = pr.id)::BOOLEAN AS awaiting_report,
        (h.last_full_report_at IS NOT NULL AND pr.completed_at IS NOT NULL AND h.last_full_report_at > pr.completed_at)::BOOLEAN AS reported_since,
@@ -223,6 +223,10 @@ INSERT INTO rollout_events (id, rollout_id, event, host_id, user_id, detail) VAL
 
 -- name: HasRolloutEvent :one
 SELECT EXISTS (SELECT 1 FROM rollout_events WHERE rollout_id = @rollout_id AND event = @event)::BOOLEAN;
+
+-- The time in the event is the sweep's clock in UTC, always in the same format, so text order is time order.
+-- name: RolloutHaltToldSince :one
+SELECT EXISTS (SELECT 1 FROM rollout_events WHERE rollout_id = @rollout_id AND event IN ('halted', 'halt_reminded') AND detail ->> 'at' > @since::TEXT)::BOOLEAN;
 
 -- name: HasRolloutHostEvent :one
 SELECT EXISTS (SELECT 1 FROM rollout_events WHERE rollout_id = @rollout_id AND event = @event AND host_id = @host_id
