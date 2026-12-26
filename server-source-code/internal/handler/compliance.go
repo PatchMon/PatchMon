@@ -384,6 +384,14 @@ func (h *ComplianceHandler) ReceiveScans(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
+	for _, s := range scansToProcess {
+		if msg := store.ScanProfileProblem(s.ProfileName, s.ProfileType); msg != "" {
+			slog.Warn("compliance scan refused", "host_id", host.ID, "reason", msg)
+			JSON(w, http.StatusBadRequest, map[string]string{"error": msg})
+			return
+		}
+	}
+
 	// Convert to store format
 	storeScans := make([]store.SubmittedScan, 0, len(scansToProcess))
 	for _, s := range scansToProcess {

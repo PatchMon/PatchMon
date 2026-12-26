@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"patchmon-agent/internal/logutil"
@@ -24,6 +25,11 @@ const (
 
 	maxActualLen = 2000
 )
+
+// ErrBusy is returned while another scan runs in this process.
+var ErrBusy = errors.New("a scan of this server is already running")
+
+var running sync.Mutex
 
 // ErrUnknownProfile is returned when another profile is requested.
 var ErrUnknownProfile = errors.New("unknown Windows baseline profile")
@@ -122,6 +128,10 @@ func (s *Scanner) Run(ctx context.Context, profileID string) (*models.Compliance
 	if profileID != "" && profileID != "all" && profileID != ProfileID {
 		return nil, fmt.Errorf("%w %q (available: %s)", ErrUnknownProfile, profileID, ProfileID)
 	}
+	if !running.TryLock() {
+		return nil, ErrBusy
+	}
+	defer running.Unlock()
 	rules := s.bundle.ForRole(s.host.Role)
 	if len(rules) == 0 {
 		return nil, fmt.Errorf("the baseline has no rules for role %q", s.host.Role)
@@ -176,8 +186,14 @@ func evaluate(ctx context.Context, reader Reader, r Rule, want Expr) models.Comp
 		res.Finding = fmt.Sprintf("The value is stored as %s, Windows expects %s", v.WrongType, r.Check.Type)
 		return res
 	}
-	res.Actual = truncate(logutil.Sanitize(v.Describe(r.Check)))
 	ok, err := want.Match(v)
+	res.Actual = truncate(logutil.Sanitize(v.Describe(r.Check)))
+	if r.Check.isAccountName() {
+		res.Actual, res.Expected = "Not renamed", "Renamed"
+		if ok {
+			res.Actual = "Renamed"
+		}
+	}
 	switch {
 	case err != nil:
 		res.Status = "error"

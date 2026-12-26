@@ -30,6 +30,11 @@ var sidNames = map[string]string{
 	"S-1-5-82-3006700770-424185619-1745488364-794895919-4004696415":  "IIS APPPOOL\\DefaultAppPool",
 }
 
+// The new name of a built-in account is not reported: everyone who may read reports would see it.
+func (c Check) isAccountName() bool {
+	return c.Kind == KindAccount && (c.Key == AccountAdminName || c.Key == AccountGuestName)
+}
+
 // Where says in words where the setting is stored.
 func (c Check) Where() string {
 	switch c.Kind {

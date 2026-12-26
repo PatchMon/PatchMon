@@ -316,13 +316,12 @@ func (c *Integration) runWindowsBaseline(ctx context.Context, profileID string, 
 	if options != nil && options.EnableRemediation {
 		c.logger.Warn("Remediation is not supported on Windows in this release; running the scan without it")
 	}
-	err := checkLocal(scanRequest(nil))
-	var scan *models.ComplianceScan
-	if err == nil {
-		c.logger.Info("Running the Microsoft security baseline scan...")
-		scan, err = c.winBaseline.Run(ctx, profileID)
+	if err := checkLocal(scanRequest(nil)); err != nil {
+		return models.ComplianceScan{}, err
 	}
-	if errors.Is(err, procgroup.ErrStopping) || (err != nil && ctx.Err() != nil) {
+	c.logger.Info("Running the Microsoft security baseline scan...")
+	scan, err := c.winBaseline.Run(ctx, profileID)
+	if errors.Is(err, procgroup.ErrStopping) || errors.Is(err, winbaseline.ErrBusy) || (err != nil && ctx.Err() != nil) {
 		return models.ComplianceScan{}, err
 	}
 	if err != nil {

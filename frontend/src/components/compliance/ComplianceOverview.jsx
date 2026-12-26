@@ -32,7 +32,6 @@ import {
 	complianceDashboardQuery,
 } from "../../queries/pageQueries";
 import {
-	PROFILE_TYPE_LABELS,
 	PROFILE_TYPES,
 	profileTypeLabel,
 } from "../../utils/complianceProfiles";
@@ -310,9 +309,7 @@ const ComplianceOverview = () => {
 														: "bg-green-900/50 text-green-300"
 										}`}
 									>
-										{PROFILE_TYPE_LABELS[scan.profileType] ||
-											scan.profileType ||
-											"Scanning..."}
+										{profileTypeLabel(scan.profileType, "Scanning...")}
 									</span>
 									<span className="text-xs">
 										{scanWaitsForHost(scan) ? "Queued" : "Started"}{" "}

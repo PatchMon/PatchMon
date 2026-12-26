@@ -378,7 +378,7 @@ func (h *RunScanHandler) runScan(ctx context.Context, p RunScanPayload, d *datab
 		}
 	}
 	if effectiveProfileType == store.BenchmarkWindows || (effectiveProfileType == "all" && benchmark == store.BenchmarkWindows) {
-		prof, err := h.compliance.GetOrCreateProfile(ctx, "Windows Baseline Scan", store.BenchmarkWindows)
+		prof, err := h.compliance.GetOrCreateProfile(ctx, store.WindowsRunningProfileName, store.BenchmarkWindows)
 		if err != nil {
 			h.log.Warn("run_scan: could not resolve Windows baseline profile", "host_id", p.HostID, "error", err)
 		} else {

@@ -16,8 +16,8 @@ import { Link } from "react-router-dom";
 import { useHasMacHosts, useHasWindowsHosts } from "../../hooks/useHasMacHosts";
 import { complianceAPI } from "../../utils/complianceApi";
 import {
-	PROFILE_TYPE_LABELS,
 	profileTypeBadgeClass,
+	profileTypeLabel,
 } from "../../utils/complianceProfiles";
 import TableShell from "../ui/TableShell";
 
@@ -282,8 +282,7 @@ const ScanHistoryTab = ({ scanned_hosts }) => {
 															scan.profile_type,
 														)}`}
 													>
-														{PROFILE_TYPE_LABELS[scan.profile_type] ||
-															scan.profile_type}
+														{profileTypeLabel(scan.profile_type, "")}
 													</span>
 													<span className="text-sm text-secondary-500 dark:text-white truncate max-w-[180px]">
 														{scan.profile_name}

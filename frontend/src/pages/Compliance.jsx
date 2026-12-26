@@ -38,7 +38,6 @@ import { adminHostsAPI, settingsAPI } from "../utils/api";
 import { complianceAPI } from "../utils/complianceApi";
 import {
 	MSCP_REPORT_ONLY_NOTE,
-	PROFILE_TYPE_LABELS,
 	PROFILE_TYPES,
 	profileTypeLabel,
 	WINDOWS_REPORT_ONLY_NOTE,
@@ -590,7 +589,7 @@ const Compliance = () => {
 		if (st.is_scanning) {
 			return st.active_scan?.isPending
 				? "Starting..."
-				: PROFILE_TYPE_LABELS[st.active_scan?.profileType] || "Scanning...";
+				: profileTypeLabel(st.active_scan?.profileType, "Scanning...");
 		}
 		if (!row.last_scan_date) return "Never scanned";
 		return `${row.last_activity_title || "Scan"} · ${formatDistanceToNow(new Date(row.last_scan_date), { addSuffix: true })}`;
@@ -985,9 +984,10 @@ const Compliance = () => {
 																	<span className="text-xs font-medium">
 																		{st.active_scan?.isPending
 																			? "Starting..."
-																			: PROFILE_TYPE_LABELS[
-																					st.active_scan?.profileType
-																				] || "Scanning..."}
+																			: profileTypeLabel(
+																					st.active_scan?.profileType,
+																					"Scanning...",
+																				)}
 																	</span>
 																</span>
 															) : (

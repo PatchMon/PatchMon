@@ -90,3 +90,39 @@ func TestRunRefuses(t *testing.T) {
 		t.Error("an unavailable scanner ran")
 	}
 }
+
+func TestOneScanAtATime(t *testing.T) {
+	started, release := make(chan struct{}), make(chan struct{})
+	s := testScanner(RoleMember, fakeReader{"good": func() (Value, error) {
+		close(started)
+		<-release
+		return IntValue(1), nil
+	}})
+	first := make(chan error, 1)
+	go func() {
+		_, err := s.Run(context.Background(), "")
+		first <- err
+	}()
+	<-started
+	if _, err := testScanner(RoleMember, fakeReader{}).Run(context.Background(), ""); !errors.Is(err, ErrBusy) {
+		t.Errorf("second scan: got %v", err)
+	}
+	close(release)
+	if err := <-first; err != nil {
+		t.Errorf("first scan: %v", err)
+	}
+	if _, err := testScanner(RoleMember, fakeReader{}).Run(context.Background(), ""); err != nil {
+		t.Errorf("after the first scan: %v", err)
+	}
+}
+
+func TestAccountNamesAreNotReported(t *testing.T) {
+	r := Rule{ID: "admin", Check: Check{Kind: KindAccount, Key: AccountAdminName}}
+	want := Expr{Op: OpNot, Args: []Expr{{Op: OpEqual, Values: []string{"Administrator"}}}}
+	for name, status := range map[string]string{"secret-admin": "pass", "Administrator": "fail"} {
+		res := evaluate(context.Background(), fakeReader{AccountAdminName: func() (Value, error) { return TextValue(name), nil }}, r, want)
+		if res.Status != status || res.Actual == name || res.Actual == "" || res.Expected != "Renamed" {
+			t.Errorf("%s: %+v", name, res)
+		}
+	}
+}

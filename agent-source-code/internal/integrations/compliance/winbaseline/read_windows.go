@@ -258,6 +258,7 @@ func export(ctx context.Context, tool, name string, args func(file string) []str
 	file := filepath.Join(dir, name)
 	cmd := exec.CommandContext(ctx, filepath.Join(sys, tool), args(file)...)
 	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "TEMP="+dir, "TMP="+dir)
 	if err := cmd.Run(); err != nil {
 		if ctx.Err() != nil {
 			err = ctx.Err()

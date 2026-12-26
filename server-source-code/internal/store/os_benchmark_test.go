@@ -25,3 +25,28 @@ func TestOSBenchmark(t *testing.T) {
 		}
 	}
 }
+
+func TestScanProfileProblem(t *testing.T) {
+	for _, tc := range []struct {
+		name, profileType string
+		ok                bool
+	}{
+		{"level1_server", "openscap", true},
+		{"level1_server", "", true},
+		{"Docker Bench for Security", "docker-bench", true},
+		{"Docker image scan", "oscap-docker", true},
+		{"CIS Level 1 (via NIST mSCP mapping)", "mscp", true},
+		{WindowsProfileName, BenchmarkWindows, true},
+		{WindowsProfileName, "docker-bench", false},
+		{WindowsProfileName, "", false},
+		{WindowsRunningProfileName, BenchmarkWindows, false},
+		{WindowsRunningProfileName, "openscap", false},
+		{"level1_server", BenchmarkWindows, false},
+		{"anything", "__proto__", false},
+		{"anything", "all", false},
+	} {
+		if got := ScanProfileProblem(tc.name, tc.profileType); (got == "") != tc.ok {
+			t.Errorf("%q as %q: got %q", tc.name, tc.profileType, got)
+		}
+	}
+}

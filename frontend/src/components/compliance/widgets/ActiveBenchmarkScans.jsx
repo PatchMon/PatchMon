@@ -4,8 +4,8 @@ import { ChevronRight, RefreshCw, Shield, ShieldCheck } from "lucide-react";
 import { Link } from "react-router-dom";
 import { complianceAPI } from "../../../utils/complianceApi";
 import {
-	PROFILE_TYPE_LABELS,
 	profileTypeBadgeClass,
+	profileTypeLabel,
 } from "../../../utils/complianceProfiles";
 
 const DISPLAY_LIMIT = 5;
@@ -85,9 +85,10 @@ const ActiveBenchmarkScans = () => {
 													)}`}
 												>
 													<Shield className="h-3 w-3" />
-													{PROFILE_TYPE_LABELS[scan.profileType] ||
-														scan.profileName ||
-														"Scanning"}
+													{profileTypeLabel(
+														scan.profileType,
+														scan.profileName || "Scanning",
+													)}
 												</span>
 											</span>
 										</td>

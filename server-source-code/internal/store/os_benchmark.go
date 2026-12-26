@@ -1,5 +1,7 @@
 package store
 
+import "slices"
+
 // Scanner types that check the operating system, one per platform. They share the
 // compliance_openscap_enabled toggle.
 const (
@@ -7,6 +9,30 @@ const (
 	BenchmarkMSCP     = "mscp"
 	BenchmarkWindows  = "windows-baseline"
 )
+
+// Profile names of the Windows scanner: the one its results carry and the one of a running scan.
+const (
+	WindowsProfileName        = "Microsoft Azure security baseline (Windows Server)"
+	WindowsRunningProfileName = "Windows Baseline Scan"
+)
+
+// ScanProfileProblem explains why a submitted scan's profile name and type cannot be stored, or
+// returns an empty string. Profile names are unique across types.
+func ScanProfileProblem(name, profileType string) string {
+	if profileType != "" && !slices.Contains(submittedTypes, profileType) {
+		return "Unknown profile type"
+	}
+	if (profileType == BenchmarkWindows) != (name == WindowsProfileName) || name == WindowsRunningProfileName {
+		return "The profile name does not belong to this profile type"
+	}
+	return ""
+}
+
+func isWindowsProfile(name string) bool {
+	return name == WindowsProfileName || name == WindowsRunningProfileName
+}
+
+var submittedTypes = []string{BenchmarkOpenSCAP, "docker-bench", "oscap-docker", BenchmarkMSCP, BenchmarkWindows}
 
 var scanTypes = []string{BenchmarkOpenSCAP, "docker-bench", BenchmarkMSCP, BenchmarkWindows}
 

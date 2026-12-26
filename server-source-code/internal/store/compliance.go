@@ -112,6 +112,12 @@ func (s *ComplianceStore) GetOrCreateProfile(ctx context.Context, name, profileT
 	if err != nil {
 		return nil, err
 	}
+	if isWindowsProfile(created.Name) && created.Type != BenchmarkWindows {
+		if err := d.Queries.SetComplianceProfileType(ctx, db.SetComplianceProfileTypeParams{ID: created.ID, Type: BenchmarkWindows}); err != nil {
+			return nil, err
+		}
+		created.Type = BenchmarkWindows
+	}
 	return &models.ComplianceProfile{
 		ID:          created.ID,
 		Name:        created.Name,
@@ -212,6 +218,12 @@ func (s *ComplianceStore) SubmitScan(ctx context.Context, hostID string, opensca
 			ID:   profileRow.ID,
 			Name: profileRow.Name,
 			Type: profileRow.Type,
+		}
+		if isWindowsProfile(profile.Name) && profile.Type != BenchmarkWindows {
+			if err := q.SetComplianceProfileType(ctx, db.SetComplianceProfileTypeParams{ID: profile.ID, Type: BenchmarkWindows}); err != nil {
+				return nil, fmt.Errorf("set compliance profile type: %w", err)
+			}
+			profile.Type = BenchmarkWindows
 		}
 		// An existing profile keeps its stored type.
 		if profile.Type != "" {
@@ -343,9 +355,18 @@ func (s *ComplianceStore) SubmitScan(ctx context.Context, hostID string, opensca
 				ruleRefs = append(ruleRefs, ref)
 			}
 			slices.Sort(ruleRefs)
+			// Rule texts are shared by all hosts, and this scanner has no remediation texts.
+			if profileType == BenchmarkWindows {
+				if err := q.ClearComplianceRuleRemediation(ctx, profile.ID); err != nil {
+					return nil, fmt.Errorf("clear rule remediation: %w", err)
+				}
+			}
 
 			for _, ruleRef := range ruleRefs {
 				r := deduped[ruleRef]
+				if profileType == BenchmarkWindows {
+					r.Remediation = ""
+				}
 				ruleID, err := q.UpsertComplianceRule(ctx, db.UpsertComplianceRuleParams{
 					ID:        uuid.New().String(),
 					ProfileID: profile.ID,

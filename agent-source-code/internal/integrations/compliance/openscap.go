@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strings"
 	"time"
@@ -80,6 +81,9 @@ type OpenSCAPScanner struct {
 func NewOpenSCAPScanner(logger *logrus.Logger) *OpenSCAPScanner {
 	s := &OpenSCAPScanner{
 		logger: logger,
+	}
+	if runtime.GOOS == "windows" {
+		return s
 	}
 	s.osInfo = s.detectOS()
 	s.checkAvailability()

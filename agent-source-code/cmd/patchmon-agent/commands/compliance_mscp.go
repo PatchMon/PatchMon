@@ -11,6 +11,7 @@ import (
 	"patchmon-agent/internal/client"
 	"patchmon-agent/internal/integrations/compliance"
 	"patchmon-agent/internal/integrations/compliance/winbaseline"
+	"patchmon-agent/internal/privileged"
 	"patchmon-agent/pkg/models"
 )
 
@@ -39,6 +40,10 @@ func builtInBenchmark() (s builtInScanner, name, step string) {
 func builtInStatus(s builtInScanner) (map[string]string, string, string, *models.ComplianceScannerDetails) {
 	components, status, message := s.Components()
 	details := s.Details()
+	if runtime.GOOS == "windows" && localPolicyCheck(&privileged.Request{Op: privileged.OpOscapScan}) != nil {
+		return map[string]string{winbaseline.ProfileType: "unavailable", "docker-bench": "unavailable", "oscap-docker": "unavailable"},
+			"error", "The policy.yaml of this host does not allow compliance scans", &models.ComplianceScannerDetails{}
+	}
 	if runtime.GOOS != "windows" || !cfgManager.IsIntegrationEnabled("docker") {
 		return components, status, message, details
 	}

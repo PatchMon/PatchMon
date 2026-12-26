@@ -62,8 +62,10 @@ export const MSCP_FALLBACK_PROFILES = [
 	{ id: "800-53r5_moderate", name: "NIST 800-53r5 Moderate" },
 ];
 
+const own = (map, key) => (Object.hasOwn(map, key) ? map[key] : undefined);
+
 export const profileTypeLabel = (type, fallback = "OpenSCAP") =>
-	PROFILE_TYPE_LABELS[type] || type || fallback;
+	own(PROFILE_TYPE_LABELS, type) || type || fallback;
 
 const PROFILE_TYPE_BADGE_CLASSES = {
 	[PROFILE_TYPE_OPENSCAP]:
@@ -77,10 +79,10 @@ const PROFILE_TYPE_BADGE_CLASSES = {
 };
 
 export const profileTypeBadgeClass = (type) =>
-	PROFILE_TYPE_BADGE_CLASSES[type] ||
+	own(PROFILE_TYPE_BADGE_CLASSES, type) ||
 	PROFILE_TYPE_BADGE_CLASSES[PROFILE_TYPE_OPENSCAP];
 
-export const reportOnlyNote = (type) => REPORT_ONLY_NOTES[type];
+export const reportOnlyNote = (type) => own(REPORT_ONLY_NOTES, type);
 
 export const complianceProfileKey = (p) => p.xccdf_id || p.id;
 

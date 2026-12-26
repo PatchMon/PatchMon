@@ -1,7 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	pickComplianceProfile,
+	profileTypeBadgeClass,
+	profileTypeLabel,
 	readStoredComplianceProfile,
+	reportOnlyNote,
 	storeComplianceProfile,
 	windowsScannerNotice,
 } from "../../utils/complianceProfiles";
@@ -147,4 +150,15 @@ describe("windowsScannerNotice", () => {
 			}),
 		).toMatch(/Update the agent/);
 	});
+});
+
+describe("profile types from a host", () => {
+	it.each(["__proto__", "constructor", "toString"])(
+		"%s is shown as plain text",
+		(type) => {
+			expect(profileTypeLabel(type)).toBe(type);
+			expect(typeof profileTypeBadgeClass(type)).toBe("string");
+			expect(reportOnlyNote(type)).toBeUndefined();
+		},
+	);
 });

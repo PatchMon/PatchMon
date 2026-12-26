@@ -144,6 +144,7 @@ type Querier interface {
 	// A claim older than stale_seconds whose run never appeared was left by a sweep that died.
 	ClaimRolloutHost(ctx context.Context, arg ClaimRolloutHostParams) (int64, error)
 	ClaimVulnHostSlot(ctx context.Context, arg ClaimVulnHostSlotParams) (int64, error)
+	ClearComplianceRuleRemediation(ctx context.Context, profileID string) error
 	ClearHostComplianceHashOnEnable(ctx context.Context, arg ClearHostComplianceHashOnEnableParams) error
 	// Force a fresh docker payload on next check-in by NULLing the hash whenever
 	// the operator re-enables docker. If the agent was already streaming docker
@@ -1076,6 +1077,7 @@ type Querier interface {
 	SetAccountLinkUserScopes(ctx context.Context, arg SetAccountLinkUserScopesParams) error
 	SetAccountLinkUsersReconnectExcept(ctx context.Context, arg SetAccountLinkUsersReconnectExceptParams) error
 	SetAuditActor(ctx context.Context, actorID string) error
+	SetComplianceProfileType(ctx context.Context, arg SetComplianceProfileTypeParams) error
 	SetCoordinationLoopWarnings(ctx context.Context, arg SetCoordinationLoopWarningsParams) error
 	SetFirstPassword(ctx context.Context, arg SetFirstPasswordParams) (int64, error)
 	SetHostAgentPermissions(ctx context.Context, arg SetHostAgentPermissionsParams) error
