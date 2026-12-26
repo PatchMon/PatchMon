@@ -82,6 +82,43 @@ append_missing_keys() {
   done < env.example
 }
 
+take_join_code() {
+  local LC_ALL=C
+  [[ "$1" =~ ^[[:space:]]*(pmjoin1_[A-Za-z0-9_-]{50,})[[:space:]]*$ ]] || return 1
+  [ "${#BASH_REMATCH[1]}" -le 512 ] || return 1
+  FLEET_JOIN="${BASH_REMATCH[1]}"
+}
+
+save_join_code() {
+  env_set PATCHMON_FLEET_JOIN "$FLEET_JOIN"
+  echo "The fleet join code is saved in .env. PatchMon joins the fleet after it starts."
+}
+
+join_later() {
+  echo "Continuing without a join code. You can enter it later in PatchMon: Settings, Licence, Join a fleet."
+}
+
+ask_join_code() {
+  local answer more
+  for _ in 1 2 3; do
+    ask "Fleet join code (only if your IT provider gave you one, otherwise press Enter): " answer
+    # The rest of a paste with several lines must not reach the next prompt or the shell.
+    more=""
+    while read -r -t 1 -n 1000 -u "$PROMPT_FD" more; do
+      answer="$answer$more"
+      more=""
+    done
+    answer="$answer$more"
+    [ -n "${answer//[[:space:]]/}" ] || return 0
+    if take_join_code "$answer"; then
+      save_join_code
+      return 0
+    fi
+    echo "That is not a fleet join code. It starts with pmjoin1_. Copy the whole code."
+  done
+  join_later
+}
+
 if [ ! -f "./docker-compose.yml" ]; then
   echo "docker-compose.yml not found. Downloading from upstream..."
   if ! curl -fsSL -o docker-compose.yml "$UPSTREAM/docker/docker-compose.yml"; then
@@ -100,7 +137,10 @@ if [ ! -f "./env.example" ]; then
   echo "env.example downloaded."
 fi
 
+FLEET_JOIN=""
+NEW_ENV=true
 if [ -f .env ]; then
+  NEW_ENV=false
   echo "Updating existing .env, secrets preserved"
   append_missing_keys
 else
@@ -114,6 +154,17 @@ ensure_secret REDIS_PASSWORD 32
 ensure_secret JWT_SECRET 64
 ensure_secret SESSION_SECRET 64
 ensure_secret AI_ENCRYPTION_KEY 64
+
+if [ -n "${PATCHMON_FLEET_JOIN:-}" ]; then
+  if [ "$NEW_ENV" = false ]; then
+    echo "PATCHMON_FLEET_JOIN was not added, because .env already exists. You can enter the code in PatchMon: Settings, Licence, Join a fleet."
+  elif take_join_code "$PATCHMON_FLEET_JOIN"; then
+    save_join_code
+  else
+    echo "PATCHMON_FLEET_JOIN does not hold a fleet join code."
+    [ -n "$PROMPT_FD" ] || join_later
+  fi
+fi
 
 echo "Done. .env is ready."
 echo ""
@@ -236,6 +287,11 @@ if [ ${#cors_origins[@]} -gt 0 ]; then
   echo ""
   echo "CORS_ORIGIN will be set to: $CORS_VALUE"
   env_set CORS_ORIGIN "$CORS_VALUE"
+fi
+
+if [ "$NEW_ENV" = true ] && [ -z "$FLEET_JOIN" ]; then
+  echo ""
+  ask_join_code
 fi
 
 echo ""

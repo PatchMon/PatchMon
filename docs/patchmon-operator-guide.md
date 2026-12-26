@@ -108,7 +108,7 @@ Changes made while signed in to the web UI (saving, deleting, triggering patches
 
 After first login, go to **Settings** in the PatchMon UI to configure the server URL that agents use to connect back (protocol, host, port). These are stored in the database, not in `.env`. The Settings page is also where you configure update intervals, auto-update behaviour, and other server-level options.
 
-> **Tip:** Do not edit the `docker-compose.yml` file to add env vars. The compose file uses `env_file: .env` to pass your entire `.env` into each container. All configuration lives in `.env`.
+> **Tip:** Do not edit the `docker-compose.yml` file to add env vars. The compose file uses `env_file: .env` to pass your entire `.env` into each container, except the [fleet join code](#fleet-join-code), which only the server gets. All configuration lives in `.env`.
 
 For the full list of available environment variables (rate limiting, logging, OIDC SSO, TOTP, database pool tuning, session timeouts, and more), see the [PatchMon Environment Variables Reference](#patchmon-environment-variables-reference).
 
@@ -179,6 +179,8 @@ services:
     image: postgres:17-alpine
     restart: unless-stopped
     env_file: .env
+    environment:
+      PATCHMON_FLEET_JOIN: ""
     volumes:
       - postgres_data:/var/lib/postgresql/data
     networks:
@@ -193,6 +195,8 @@ services:
     image: redis:7-alpine
     restart: unless-stopped
     env_file: .env
+    environment:
+      PATCHMON_FLEET_JOIN: ""
     command: redis-server --requirepass ${REDIS_PASSWORD}
     volumes:
       - redis_data:/data
@@ -2749,6 +2753,7 @@ These variables are read from the environment only. They are not shown or editab
 | `PATCHMON_LICENSE_READ_ONLY_REMOVAL` | _(off)_ | No | Set to `on` (any other value leaves it off) to delete hosts that have stayed read-only for the removal period. This deletes the host and all its data and cannot be undone. Each removal is logged at warning level and written to the audit log as `license.read_only_host_removed`. |
 | `PATCHMON_LICENSE_READ_ONLY_REMOVAL_DAYS` | `30` | No | Days a host stays read-only before it is removed, 1 to 3650. Used only while removal is on. |
 | `PATCHMON_LICENSE_READ_ONLY_WARNING_DAYS` | `7` | No | Days before removal at which the warning date reported to the licence service falls, 0 up to the removal period. PatchMon itself sends no warning email. |
+| `PATCHMON_FLEET_JOIN` | _(none)_ | No | One-time join code (`pmjoin1_...`) from your IT provider. The server uses it once, after it starts, to join the provider's fleet. It does nothing on a server that is in a fleet already or has used the code, and is ignored on a multi-context server. See [Joining your IT provider's fleet](#fleet-join-code). |
 
 #### Hosts over the limit
 
@@ -2779,6 +2784,41 @@ services:
 ```
 
 To replace the licence, replace the file; the server picks it up within 15 minutes.
+
+#### Joining your IT provider's fleet {#fleet-join-code}
+
+If an IT provider looks after your PatchMon server, they can give you a join code. Each code works once, for one server. You do not need a licence to join.
+
+**Whoever controls `.env` agrees to the join.** The server does not ask again. When it joins, it gives the provider its install ID. After that it regularly sends its address, PatchMon version, licence state, host counts, and how many hosts and packages have updates waiting. It does not send host names, users or package names. To see the fleet or leave it, go to **Settings → Licence**.
+
+**One server**
+
+- **New server:** the setup script asks for the code and saves it in `.env`. If you set up by hand, add `PATCHMON_FLEET_JOIN=pmjoin1_...` to `.env` before the first start.
+- **Running server:** go to **Settings → Licence** and click **Join a fleet**. Or add the line to `.env` and run `docker compose up -d`; `docker compose restart` does not read `.env` again.
+
+A used code can stay in `.env`. It does nothing.
+
+**Many servers, with Ansible or a similar tool**
+
+Ask your provider for one code per server. Before you install, write `/opt/patchmon/.env` on each server, owned by root with mode `600`:
+
+```env
+CORS_ORIGIN=https://patchmon.client.example
+PATCHMON_FLEET_JOIN=pmjoin1_...
+```
+
+Then run `setup-docker.sh` as root. It keeps these lines, adds the other settings and generates the secrets. Write the file with your tool's copy or template module. Do not put the code in a command or in Ansible's `environment:`, because other users on the server can see it there in the process list.
+
+**Compose files from before 2.2.0**
+
+An older `docker-compose.yml` also passes the code to the database and Redis containers. `setup-docker.sh --update` does not change that file. To stop it, add this to both the `database` and the `redis` service before you put a code in `.env`:
+
+```yaml
+    environment:
+      PATCHMON_FLEET_JOIN: ""
+```
+
+> **Moving the server to a new machine:** stop the old server first (`docker compose stop server`), then copy the database, and do not start the old one again. If two servers report as one, or the new one starts from a backup older than the last report, the provider's server pauses it until the provider resumes it.
 
 #### CVE scanning
 
