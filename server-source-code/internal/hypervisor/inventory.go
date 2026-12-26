@@ -26,6 +26,12 @@ const (
 	KeepSilentNodeFor = 7 * 24 * time.Hour
 	// MinInventoryGap is the shortest time between two lists of one node.
 	MinInventoryGap = 10 * time.Second
+	// MaxShared is how many guests, or hosts, can have a hardware UUID or MAC address in common. One that more share says
+	// nothing about which is which, so it is not compared.
+	MaxShared = 32
+	// MaxContextGuests and MaxContextMACs limit what all nodes of one context keep together.
+	MaxContextGuests = 20000
+	MaxContextMACs   = 100000
 	// MaxMACs is how many MAC addresses one guest can have.
 	MaxMACs = 32
 
@@ -42,8 +48,11 @@ const (
 	KindContainer = "container"
 )
 
-// CodeInvalidInventory is the error code for a guest list that breaks the message limits.
-const CodeInvalidInventory = "invalid_inventory"
+// Error codes for guest lists: one breaks the message limits, or all nodes together have too many guests.
+const (
+	CodeInvalidInventory = "invalid_inventory"
+	CodeTooManyGuests    = "too_many_guests"
+)
 
 // ErrTooManyGuests is returned for a guest list with more than MaxGuests entries.
 var ErrTooManyGuests = errors.New("too many guests")

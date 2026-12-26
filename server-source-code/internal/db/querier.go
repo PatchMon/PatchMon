@@ -203,6 +203,7 @@ type Querier interface {
 	CountComplianceScansHistory(ctx context.Context, arg CountComplianceScansHistoryParams) (int64, error)
 	CountContainers(ctx context.Context, arg CountContainersParams) (int32, error)
 	CountContainersByImageID(ctx context.Context, imageID *string) (int32, error)
+	CountContextGuests(ctx context.Context, nodeHostID string) (CountContextGuestsRow, error)
 	// Other member hosts disrupted now: dispatched patch runs (unless reboots only), reboots in progress, a run
 	// that just finished and has no reboot row yet, and a queued post-patch reboot until it ends or expires (24 h).
 	CountCoordinationDisruptions(ctx context.Context, arg CountCoordinationDisruptionsParams) (int32, error)
@@ -841,7 +842,8 @@ type Querier interface {
 	ListHostsForPackage(ctx context.Context, arg ListHostsForPackageParams) ([]ListHostsForPackageRow, error)
 	ListHostsPaginated(ctx context.Context, arg ListHostsPaginatedParams) ([]ListHostsPaginatedRow, error)
 	ListHostsReadOnlyFor(ctx context.Context, days int32) ([]ListHostsReadOnlyForRow, error)
-	ListHostsWithMACs(ctx context.Context, macs []string) ([]ListHostsWithMACsRow, error)
+	// A row without a MAC address stands for all those of the host that are not compared, so a host never has more than most + 1 rows.
+	ListHostsWithMACs(ctx context.Context, arg ListHostsWithMACsParams) ([]ListHostsWithMACsRow, error)
 	// The caller joins hosts and guests: as one query this takes seconds until the tables are analysed.
 	ListHostsWithMachineIDs(ctx context.Context, machineIds []string) ([]ListHostsWithMachineIDsRow, error)
 	ListHypervisorFilterOptions(ctx context.Context) ([]ListHypervisorFilterOptionsRow, error)

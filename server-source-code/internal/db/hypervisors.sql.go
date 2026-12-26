@@ -22,6 +22,32 @@ func (q *Queries) AnyHypervisorData(ctx context.Context) (bool, error) {
 	return column_1, err
 }
 
+const countContextGuests = `-- name: CountContextGuests :one
+SELECT count(*) FILTER (WHERE node_host_id <> $1)::int AS others, count(*) FILTER (WHERE node_host_id = $1)::int AS own,
+    COALESCE(sum(cardinality(macs)) FILTER (WHERE node_host_id <> $1), 0)::int AS other_macs,
+    COALESCE(sum(cardinality(macs)) FILTER (WHERE node_host_id = $1), 0)::int AS own_macs
+FROM hypervisor_guests
+`
+
+type CountContextGuestsRow struct {
+	Others    int32 `json:"others"`
+	Own       int32 `json:"own"`
+	OtherMacs int32 `json:"other_macs"`
+	OwnMacs   int32 `json:"own_macs"`
+}
+
+func (q *Queries) CountContextGuests(ctx context.Context, nodeHostID string) (CountContextGuestsRow, error) {
+	row := q.db.QueryRow(ctx, countContextGuests, nodeHostID)
+	var i CountContextGuestsRow
+	err := row.Scan(
+		&i.Others,
+		&i.Own,
+		&i.OtherMacs,
+		&i.OwnMacs,
+	)
+	return i, err
+}
+
 const countNodeGuests = `-- name: CountNodeGuests :one
 SELECT COUNT(*)::int AS total, COUNT(l.host_id)::int AS with_host,
     (COUNT(*) FILTER (WHERE ($1::text = 'all'
@@ -566,19 +592,31 @@ func (q *Queries) ListHostNames(ctx context.Context, ids []string) ([]ListHostNa
 }
 
 const listHostsWithMACs = `-- name: ListHostsWithMACs :many
-SELECT DISTINCT h.id, lower(i->>'macAddress')::text AS mac
-FROM hosts h
-CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(h.network_interfaces) = 'array' THEN h.network_interfaces ELSE '[]'::jsonb END) i
-WHERE lower(i->>'macAddress') = ANY($1::text[])
+WITH pairs AS (
+    SELECT DISTINCT h.id, lower(i->>'macAddress')::text AS mac
+    FROM hosts h
+    CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(h.network_interfaces) = 'array' THEN h.network_interfaces ELSE '[]'::jsonb END) i
+    WHERE lower(i->>'macAddress') = ANY($2::text[])
+), counted AS (
+    SELECT id, mac, count(*) OVER (PARTITION BY id) AS macs, count(*) OVER (PARTITION BY mac) AS hosts FROM pairs
+)
+SELECT DISTINCT id, COALESCE(CASE WHEN macs <= $1::int AND hosts <= $1::int THEN mac END, '')::text AS mac
+FROM counted ORDER BY id, mac
 `
+
+type ListHostsWithMACsParams struct {
+	Most int32    `json:"most"`
+	Macs []string `json:"macs"`
+}
 
 type ListHostsWithMACsRow struct {
 	ID  string `json:"id"`
 	Mac string `json:"mac"`
 }
 
-func (q *Queries) ListHostsWithMACs(ctx context.Context, macs []string) ([]ListHostsWithMACsRow, error) {
-	rows, err := q.db.Query(ctx, listHostsWithMACs, macs)
+// A row without a MAC address stands for all those of the host that are not compared, so a host never has more than most + 1 rows.
+func (q *Queries) ListHostsWithMACs(ctx context.Context, arg ListHostsWithMACsParams) ([]ListHostsWithMACsRow, error) {
+	rows, err := q.db.Query(ctx, listHostsWithMACs, arg.Most, arg.Macs)
 	if err != nil {
 		return nil, err
 	}

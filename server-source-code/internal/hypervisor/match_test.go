@@ -166,7 +166,7 @@ func TestMatch(t *testing.T) {
 			}
 			apply := func() int {
 				links := slices.Collect(maps.Values(state))
-				changes := Match(now, tc.guests, tc.edges, links)
+				changes := Match(now, tc.guests, Evidence{Edges: tc.edges}, links)
 				for _, ch := range changes {
 					if ch.After == nil {
 						delete(state, ch.HostID)
@@ -209,7 +209,7 @@ func TestMatchKeepsThePinnedUIDWhileItIsMissing(t *testing.T) {
 		for name, second := range map[string][]Guest{"same node": {a}, "moved": {with(uid(a, "old"), func(g *Guest) { g.Gone = true }), with(a, func(g *Guest) { g.ID = "a2" })}} {
 			l := linkTo("h", uid(a, "old"), MethodUUID, trust)
 			edges := []Edge{bothEdge("h", "a"), bothEdge("h", "a2")}
-			for _, ch := range Match(now, second, edges, []Link{l}) {
+			for _, ch := range Match(now, second, Evidence{Edges: edges}, []Link{l}) {
 				l = *ch.After
 			}
 			if text(l.PinnedUID) != "old" {
@@ -219,9 +219,33 @@ func TestMatchKeepsThePinnedUIDWhileItIsMissing(t *testing.T) {
 	}
 }
 
+func TestMatchKeepsWhatItCouldNotCompare(t *testing.T) {
+	c, a := ct("c", "112"), vm("a", "104", "uuid-a")
+	for name, tc := range map[string]struct {
+		guest Guest
+		link  Link
+		want  string
+	}{
+		"proven":                     {c, linkTo("h", c, MethodMAC, TrustVerified), "c mac verified -"},
+		"automatic":                  {c, linkTo("h", c, MethodMAC, TrustLinked), "c mac linked -"},
+		"confirmed":                  {c, confirmed(linkTo("h", c, MethodManual, TrustVerified)), "c manual verified -"},
+		"claimed before":             {c, flagged(linkTo("h", c, MethodMAC, TrustVerified), ProblemAmbiguous), "c mac verified ambiguous"},
+		"back after it was gone":     {c, flagged(linkTo("h", c, MethodMAC, TrustVerified), ProblemGone), "c mac verified -"},
+		"another guest under the ID": {vm("a", "104", "uuid-new"), linkTo("h", a, MethodUUID, TrustVerified), "a uuid linked changed"},
+	} {
+		got := tc.link
+		for _, ch := range Match(now, []Guest{tc.guest}, Evidence{Unknown: map[string]bool{"h": true}}, []Link{tc.link}) {
+			got = *ch.After
+		}
+		if describe(got) != tc.want {
+			t.Errorf("%s: %s, want %s", name, describe(got), tc.want)
+		}
+	}
+}
+
 func TestMatchNamesTheRival(t *testing.T) {
 	a, f := vm("a", "104", "uuid-a"), vm("f", "900", "uuid-a")
-	got := Match(now, []Guest{a, f}, []Edge{bothEdge("h", "a"), uuidEdge("h", "f")}, []Link{linkTo("h", a, MethodUUID, TrustVerified)})
+	got := Match(now, []Guest{a, f}, Evidence{Edges: []Edge{bothEdge("h", "a"), uuidEdge("h", "f")}}, []Link{linkTo("h", a, MethodUUID, TrustVerified)})
 	if len(got) != 1 || got[0].ClaimedBy != "f" {
 		t.Errorf("changes = %+v", got)
 	}

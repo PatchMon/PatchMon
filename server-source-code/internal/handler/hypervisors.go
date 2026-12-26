@@ -124,6 +124,9 @@ func (h *HypervisorsHandler) inventoryFailed(w http.ResponseWriter, hostID strin
 	case errors.Is(err, store.ErrInventoryTooSoon):
 		w.Header().Set("Retry-After", strconv.Itoa(int(hypervisor.MinInventoryGap/time.Second)))
 		Error(w, http.StatusTooManyRequests, "The last guest list of this node came less than 10 seconds ago")
+	case errors.Is(err, store.ErrContextFull):
+		slog.Warn("hypervisor: guest list not stored; all nodes together have too many guests", "host_id", hostID, "max_guests", hypervisor.MaxContextGuests, "max_mac_addresses", hypervisor.MaxContextMACs)
+		JSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": "PatchMon keeps at most 20,000 guests with 100,000 MAC addresses for all hypervisors together. This guest list does not fit", "code": hypervisor.CodeTooManyGuests})
 	case errors.Is(err, store.ErrMatchingBusy):
 		w.Header().Set("Retry-After", "60")
 		Error(w, http.StatusServiceUnavailable, "Too many guest lists are waiting. Try again later")

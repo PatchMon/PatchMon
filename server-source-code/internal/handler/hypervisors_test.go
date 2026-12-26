@@ -119,11 +119,15 @@ func (l *hvLab) inventory(node hvHost, change func(inv map[string]any)) {
 	}
 }
 
-func (l *hvLab) report(h hvHost, machineID, mac string) {
+func (l *hvLab) report(h hvHost, machineID string, macs ...string) {
 	l.t.Helper()
+	cards := []map[string]any{}
+	for i, mac := range macs {
+		cards = append(cards, map[string]any{"name": fmt.Sprint("eth", i), "type": "ethernet", "macAddress": mac, "addresses": []any{}})
+	}
 	b, _ := json.Marshal(map[string]any{
 		"packages": []map[string]any{{"name": "bash", "currentVersion": "5"}}, "hostname": "h", "osType": "debian", "osVersion": "13",
-		"machineId": machineID, "networkInterfaces": []map[string]any{{"name": "eth0", "type": "ethernet", "macAddress": mac, "addresses": []any{}}},
+		"machineId": machineID, "networkInterfaces": cards,
 	})
 	if code, out := l.call(http.MethodPost, "/hosts/update", b, &h); code != http.StatusOK {
 		l.t.Fatalf("report: %d %v", code, out)
@@ -1112,6 +1116,46 @@ func TestHypervisorCopyOfAGuestIsFlagged(t *testing.T) {
 		}
 		l.inventory(step.from, only())
 	}
+}
+
+func TestHypervisorManyClaimedAddressesKeepTheLink(t *testing.T) {
+	l := newHVLab(t, pgtest.OpenEmpty(t))
+	fake, node, h := l.host("fake"), l.host("pve1"), l.host("web-02")
+	macs := []string{hvMACCt}
+	for i := range 40 {
+		macs = append(macs, fmt.Sprintf("02:42:ac:11:00:%02x", i))
+	}
+	l.report(h, "", macs...)
+	l.inventory(node, only("112"))
+	l.prove(h)
+	l.inventory(fake, func(inv map[string]any) {
+		only("104", "112")(inv)
+		inv["cluster_key"] = "ca:fake"
+		for i, g := range inv["guests"].([]any) {
+			g.(map[string]any)["external_id"], g.(map[string]any)["hardware_uuid"], g.(map[string]any)["kind"], g.(map[string]any)["macs"] = fmt.Sprint(900+i), nil, "container", macs[1+20*i:21+20*i]
+		}
+	})
+	if got := brief(l.link(h)); got != "linked 112 pve1 mac verified <nil>" {
+		t.Errorf("a host with 40 claimed addresses: %s", got)
+	}
+}
+
+func TestHypervisorFullContextRefusesMoreGuests(t *testing.T) {
+	l := newHVLab(t, pgtest.OpenEmpty(t))
+	full, node := l.host("full"), l.host("pve1")
+	l.inventory(full, only())
+	l.inventory(node, only("104"))
+	l.exec(`INSERT INTO hypervisor_guests (id, node_host_id, external_id, name, kind, state, first_seen_at, last_seen_at) SELECT 'g' || i, $1, i::text, 'g', 'vm', 'running', NOW(), NOW() FROM generate_series(1, 19998) i`, full.id)
+	l.inventory(node, only("104", "112"))
+	l.now = l.now.Add(hypervisor.MinInventoryGap)
+	code, out := l.call(http.MethodPost, "/hosts/guests", hvFixture(t, "inventory.json"), &node)
+	if code != http.StatusRequestEntityTooLarge || out["code"] != hypervisor.CodeTooManyGuests {
+		t.Errorf("a list with one guest too many: %d %v", code, out)
+	}
+	if got := l.want(http.StatusOK, http.MethodGet, "/hosts/"+node.id+"/guests", ""); got["total"] != 2.0 {
+		t.Errorf("the list from before: %v guests", got["total"])
+	}
+	l.inventory(node, only("104", "112"))
 }
 
 func TestHypervisorGuestThatArrivesWithoutItsUIDLosesTheTrust(t *testing.T) {

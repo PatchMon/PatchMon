@@ -7,8 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"maps"
 	"slices"
+	"sort"
 	"strings"
 	"time"
 
@@ -146,6 +146,27 @@ func matchingOnce(ctx context.Context, d *database.DB, now time.Time, hostID str
 	return tx.Commit(ctx)
 }
 
+// ErrContextFull is returned for a guest list that would take the context over what matching can hold.
+var ErrContextFull = errors.New("the context has too many guests")
+
+// fitsContext refuses a list that would take the context over its limits. A node may always send a list that is not longer
+// than the one it has here, so those that are in stay in.
+func fitsContext(ctx context.Context, q *db.Queries, nodeHostID string, guests []hypervisor.ReportedGuest) error {
+	n, err := q.CountContextGuests(ctx, nodeHostID)
+	if err != nil {
+		return err
+	}
+	macs := 0
+	for _, g := range guests {
+		macs += len(g.MACs)
+	}
+	if (len(guests) > int(n.Own) && len(guests)+int(n.Others) > hypervisor.MaxContextGuests) ||
+		(macs > int(n.OwnMacs) && macs+int(n.OtherMacs) > hypervisor.MaxContextMACs) {
+		return ErrContextFull
+	}
+	return nil
+}
+
 // ErrInventoryTooSoon is returned for a guest list that follows the node's last one too closely.
 var ErrInventoryTooSoon = errors.New("guest list sent too soon after the last one")
 
@@ -216,6 +237,11 @@ func saveInventory(ctx context.Context, q *db.Queries, nodeHostID string, inv *h
 	known, err := q.ListNodeGuestIdentities(ctx, nodeHostID)
 	if err != nil {
 		return false, err
+	}
+	if len(inv.Guests) > 0 {
+		if err := fitsContext(ctx, q, nodeHostID, inv.Guests); err != nil {
+			return false, err
+		}
 	}
 	replaced, changed := compareGuests(known, inv.Guests)
 	if len(replaced) > 0 {
@@ -455,10 +481,10 @@ func interfaceMACs(raw []byte) []string {
 
 // matching is everything matching looks at, as one transaction sees it.
 type matching struct {
-	guests []hypervisor.Guest
-	edges  []hypervisor.Edge
-	links  []hypervisor.Link
-	info   map[string]db.ListGuestsForMatchingRow
+	guests   []hypervisor.Guest
+	evidence hypervisor.Evidence
+	links    []hypervisor.Link
+	info     map[string]db.ListGuestsForMatchingRow
 }
 
 func loadMatching(ctx context.Context, q *db.Queries) (*matching, error) {
@@ -467,7 +493,7 @@ func loadMatching(ctx context.Context, q *db.Queries) (*matching, error) {
 		return nil, err
 	}
 	m := &matching{guests: make([]hypervisor.Guest, len(guestRows)), info: make(map[string]db.ListGuestsForMatchingRow, len(guestRows))}
-	if m.edges, err = matchingEdges(ctx, q, guestRows); err != nil {
+	if m.evidence, err = matchingEvidence(ctx, q, guestRows); err != nil {
 		return nil, err
 	}
 	linkRows, err := q.ListHypervisorLinks(ctx)
@@ -489,74 +515,128 @@ func matchLinks(ctx context.Context, q *db.Queries, now time.Time, hostID string
 	if err != nil {
 		return err
 	}
-	return applyLinkChanges(ctx, q, now, hostID, audit, hypervisor.Match(now, m.guests, m.edges, m.links), m.info)
+	return applyLinkChanges(ctx, q, now, hostID, audit, hypervisor.Match(now, m.guests, m.evidence, m.links), m.info)
 }
 
-// matchingEdges finds the hosts that share a hardware UUID or MAC address with a guest that is there.
-func matchingEdges(ctx context.Context, q *db.Queries, guests []db.ListGuestsForMatchingRow) ([]hypervisor.Edge, error) {
-	byUUID, byMAC := map[string][]db.ListGuestsForMatchingRow{}, map[string][]db.ListGuestsForMatchingRow{}
-	for _, g := range guests {
+// identifiers finds the guests with a UUID or MAC address by binary search. It holds places in the guest list, not rows.
+type identifiers []identifier
+
+type identifier struct {
+	value string
+	guest int32
+}
+
+func (ids identifiers) sorted() identifiers {
+	slices.SortFunc(ids, func(a, b identifier) int {
+		return cmp.Or(strings.Compare(a.value, b.value), cmp.Compare(a.guest, b.guest))
+	})
+	return ids
+}
+
+func (ids identifiers) values() []string {
+	var out []string
+	for i, id := range ids {
+		if i == 0 || id.value != ids[i-1].value {
+			out = append(out, id.value)
+		}
+	}
+	return out
+}
+
+// find returns the guests with an identifier. compared is false when too many share it.
+func (ids identifiers) find(value string) (found identifiers, compared bool) {
+	start := sort.Search(len(ids), func(i int) bool { return ids[i].value >= value })
+	end := start
+	for end < len(ids) && ids[end].value == value {
+		if end++; end-start > hypervisor.MaxShared {
+			return nil, false
+		}
+	}
+	return ids[start:end], true
+}
+
+// matchingEvidence finds the hosts that share a hardware UUID or MAC address with a guest that is there.
+func matchingEvidence(ctx context.Context, q *db.Queries, guests []db.ListGuestsForMatchingRow) (hypervisor.Evidence, error) {
+	ev := hypervisor.Evidence{Unknown: map[string]bool{}}
+	var uuids, macs identifiers
+	for i, g := range guests {
 		if g.Gone {
 			continue
 		}
+		at := safeconv.ClampToInt32(i)
 		if g.Kind == hypervisor.KindVM && g.HardwareUuid != nil {
-			byUUID[*g.HardwareUuid] = append(byUUID[*g.HardwareUuid], g)
+			uuids = append(uuids, identifier{*g.HardwareUuid, at})
 		}
 		for _, m := range g.Macs {
-			byMAC[m] = append(byMAC[m], g)
+			macs = append(macs, identifier{m, at})
 		}
 	}
-	type pair struct{ host, guest string }
-	found := map[pair]*hypervisor.Edge{}
-	edge := func(host string, g db.ListGuestsForMatchingRow) *hypervisor.Edge {
-		k := pair{host, g.ID}
-		if found[k] == nil {
-			found[k] = &hypervisor.Edge{HostID: host, GuestID: g.ID}
+	byHost := map[string]*[]hypervisor.Edge{}
+	edges := func(host string) *[]hypervisor.Edge {
+		if byHost[host] == nil {
+			byHost[host] = &[]hypervisor.Edge{}
 		}
-		return found[k]
+		return byHost[host]
 	}
-	if len(byUUID) > 0 {
-		rows, err := q.ListHostsWithMachineIDs(ctx, slices.Collect(maps.Keys(byUUID)))
-		if err != nil {
-			return nil, err
-		}
-		for _, r := range rows {
-			for _, g := range byUUID[r.MachineID] {
-				if g.NodeHostID != r.ID {
-					edge(r.ID, g).ByUUID = true
-				}
-			}
-		}
-	}
-	if len(byMAC) > 0 {
-		rows, err := q.ListHostsWithMACs(ctx, slices.Collect(maps.Keys(byMAC)))
-		if err != nil {
-			return nil, err
-		}
-		shared := map[string]int{}
-		for _, r := range rows {
-			shared[r.ID]++
-		}
-		for _, r := range rows {
-			// No guest has this many network cards, so a host that reports them says nothing about which guest it is.
-			if shared[r.ID] > hypervisor.MaxMACs {
+	add := func(host string, found identifiers, set func(*hypervisor.Edge)) (fits bool) {
+		list := edges(host)
+		for _, id := range found {
+			g := &guests[id.guest]
+			if g.NodeHostID == host {
 				continue
 			}
-			for _, g := range byMAC[r.Mac] {
-				if g.NodeHostID != r.ID {
-					edge(r.ID, g).ByMAC = true
+			i := slices.IndexFunc(*list, func(e hypervisor.Edge) bool { return e.GuestID == g.ID })
+			if i < 0 {
+				if len(*list) >= 2*hypervisor.MaxShared {
+					return false
 				}
+				i, *list = len(*list), append(*list, hypervisor.Edge{HostID: host, GuestID: g.ID})
+			}
+			set(&(*list)[i])
+		}
+		return true
+	}
+	if len(uuids) > 0 {
+		rows, err := q.ListHostsWithMachineIDs(ctx, uuids.sorted().values())
+		if err != nil {
+			return ev, err
+		}
+		hosts := map[string]int{}
+		for _, r := range rows {
+			hosts[r.MachineID]++
+		}
+		for _, r := range rows {
+			found, compared := uuids.find(r.MachineID)
+			if !compared || hosts[r.MachineID] > hypervisor.MaxShared {
+				ev.Unknown[r.ID] = true
+				continue
+			}
+			add(r.ID, found, func(e *hypervisor.Edge) { e.ByUUID = true })
+		}
+	}
+	if len(macs) > 0 {
+		rows, err := q.ListHostsWithMACs(ctx, db.ListHostsWithMACsParams{Macs: macs.sorted().values(), Most: hypervisor.MaxShared})
+		if err != nil {
+			return ev, err
+		}
+		for _, r := range rows {
+			found, compared := macs.find(r.Mac)
+			if r.Mac == "" || !compared {
+				ev.Unknown[r.ID] = true
+				continue
+			}
+			if !add(r.ID, found, func(e *hypervisor.Edge) { e.ByMAC = true }) {
+				ev.Unknown[r.ID] = true
 			}
 		}
 	}
-	out := make([]hypervisor.Edge, 0, len(found))
-	for _, e := range found {
-		out = append(out, *e)
+	for _, list := range byHost {
+		ev.Edges = append(ev.Edges, *list...)
 	}
-	slices.SortFunc(out, func(a, b hypervisor.Edge) int {
+	slices.SortFunc(ev.Edges, func(a, b hypervisor.Edge) int {
 		return cmp.Or(cmp.Compare(a.HostID, b.HostID), cmp.Compare(a.GuestID, b.GuestID))
 	})
-	return out, nil
+	return ev, nil
 }
 
 func applyLinkChanges(ctx context.Context, q *db.Queries, now time.Time, hostID string, audit AuditEntry, changes []hypervisor.Change, info map[string]db.ListGuestsForMatchingRow) error {
@@ -779,7 +859,7 @@ func (s *HypervisorsStore) DetectLink(ctx context.Context, hostID string, audit 
 		if err != nil {
 			return false, err
 		}
-		found := hypervisor.Replacement(now, m.guests, m.edges, m.links, hostID)
+		found := hypervisor.Replacement(now, m.guests, m.evidence, m.links, hostID)
 		if found == nil {
 			return true, nil
 		}

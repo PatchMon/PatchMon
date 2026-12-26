@@ -46,11 +46,18 @@ JOIN hypervisors h ON h.host_id = g.node_host_id;
 -- name: ListHostsWithMachineIDs :many
 SELECT id, lower(machine_id)::text AS machine_id FROM hosts WHERE lower(machine_id) = ANY(sqlc.arg('machine_ids')::text[]);
 
+-- A row without a MAC address stands for all those of the host that are not compared, so a host never has more than most + 1 rows.
 -- name: ListHostsWithMACs :many
-SELECT DISTINCT h.id, lower(i->>'macAddress')::text AS mac
-FROM hosts h
-CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(h.network_interfaces) = 'array' THEN h.network_interfaces ELSE '[]'::jsonb END) i
-WHERE lower(i->>'macAddress') = ANY(sqlc.arg('macs')::text[]);
+WITH pairs AS (
+    SELECT DISTINCT h.id, lower(i->>'macAddress')::text AS mac
+    FROM hosts h
+    CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(h.network_interfaces) = 'array' THEN h.network_interfaces ELSE '[]'::jsonb END) i
+    WHERE lower(i->>'macAddress') = ANY(sqlc.arg('macs')::text[])
+), counted AS (
+    SELECT id, mac, count(*) OVER (PARTITION BY id) AS macs, count(*) OVER (PARTITION BY mac) AS hosts FROM pairs
+)
+SELECT DISTINCT id, COALESCE(CASE WHEN macs <= sqlc.arg('most')::int AND hosts <= sqlc.arg('most')::int THEN mac END, '')::text AS mac
+FROM counted ORDER BY id, mac;
 
 -- name: ListHypervisorLinks :many
 SELECT * FROM host_hypervisor_links ORDER BY host_id;
@@ -196,6 +203,12 @@ ORDER BY l.host_id;
 
 -- name: LinksWaitForGuest :one
 SELECT EXISTS (SELECT 1 FROM host_hypervisor_links WHERE guest_id IS NULL AND NOT unlinked);
+
+-- name: CountContextGuests :one
+SELECT count(*) FILTER (WHERE node_host_id <> sqlc.arg('node_host_id'))::int AS others, count(*) FILTER (WHERE node_host_id = sqlc.arg('node_host_id'))::int AS own,
+    COALESCE(sum(cardinality(macs)) FILTER (WHERE node_host_id <> sqlc.arg('node_host_id')), 0)::int AS other_macs,
+    COALESCE(sum(cardinality(macs)) FILTER (WHERE node_host_id = sqlc.arg('node_host_id')), 0)::int AS own_macs
+FROM hypervisor_guests;
 
 -- name: LockHypervisor :one
 SELECT * FROM hypervisors WHERE host_id = $1 FOR UPDATE;

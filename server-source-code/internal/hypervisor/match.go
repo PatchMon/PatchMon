@@ -48,6 +48,13 @@ type Edge struct {
 	ByMAC   bool
 }
 
+// Evidence is what hosts and guests have in common. Unknown lists the hosts for which not everything was compared: for them a
+// missing edge does not mean that host and guest differ.
+type Evidence struct {
+	Edges   []Edge
+	Unknown map[string]bool
+}
+
 // Link is the link of one host.
 type Link struct {
 	HostID           string
@@ -116,16 +123,17 @@ func newLink(hostID string) *Link { return &Link{HostID: hostID, Trust: TrustLin
 type hostEdges struct{ uuid, mac []string }
 
 type matcher struct {
-	guests map[string]Guest
-	hosts  map[string]*hostEdges
-	byUUID map[string][]string
-	byMAC  map[string][]string
-	held   map[string]string
+	guests  map[string]Guest
+	hosts   map[string]*hostEdges
+	byUUID  map[string][]string
+	byMAC   map[string][]string
+	held    map[string]string
+	unknown map[string]bool
 }
 
 // Match works out what every link should be and returns only the differences. Running it again on its own
 // result returns nothing. A guest that a link already holds is never given to another host.
-func Match(now time.Time, guests []Guest, edges []Edge, links []Link) []Change {
+func Match(now time.Time, guests []Guest, ev Evidence, links []Link) []Change {
 	state := make(map[string]*Link, len(links))
 	first := make(map[string]*Link, len(links))
 	for i := range links {
@@ -140,7 +148,7 @@ func Match(now time.Time, guests []Guest, edges []Edge, links []Link) []Change {
 				current = append(current, *l)
 			}
 		}
-		changes := matchOnce(now, guests, edges, current)
+		changes := matchOnce(now, guests, ev, current)
 		if len(changes) == 0 {
 			break
 		}
@@ -160,20 +168,21 @@ func Match(now time.Time, guests []Guest, edges []Edge, links []Link) []Change {
 const maxPasses = 10
 
 // Replacement returns the link a host would get if it had none, or nil unless exactly one guest matches it.
-func Replacement(now time.Time, guests []Guest, edges []Edge, links []Link, hostID string) *Link {
-	if l := newMatcher(now, guests, edges, links).fresh(hostID); l != nil && l.GuestID != nil {
+func Replacement(now time.Time, guests []Guest, ev Evidence, links []Link, hostID string) *Link {
+	if l := newMatcher(now, guests, ev, links).fresh(hostID); l != nil && l.GuestID != nil {
 		return l
 	}
 	return nil
 }
 
-func newMatcher(now time.Time, guests []Guest, edges []Edge, links []Link) *matcher {
+func newMatcher(now time.Time, guests []Guest, ev Evidence, links []Link) *matcher {
 	m := &matcher{
-		guests: usableGuests(now, guests),
-		hosts:  map[string]*hostEdges{},
-		byUUID: map[string][]string{},
-		byMAC:  map[string][]string{},
-		held:   map[string]string{},
+		guests:  usableGuests(now, guests),
+		hosts:   map[string]*hostEdges{},
+		byUUID:  map[string][]string{},
+		byMAC:   map[string][]string{},
+		held:    map[string]string{},
+		unknown: ev.Unknown,
 	}
 	unlinked := map[string]bool{}
 	for _, l := range links {
@@ -184,7 +193,7 @@ func newMatcher(now time.Time, guests []Guest, edges []Edge, links []Link) *matc
 			m.held[*l.GuestID] = l.HostID
 		}
 	}
-	for _, e := range edges {
+	for _, e := range ev.Edges {
 		if g, ok := m.guests[e.GuestID]; !ok || g.Gone || unlinked[e.HostID] {
 			continue
 		}
@@ -205,8 +214,8 @@ func newMatcher(now time.Time, guests []Guest, edges []Edge, links []Link) *matc
 	return m
 }
 
-func matchOnce(now time.Time, guests []Guest, edges []Edge, links []Link) []Change {
-	m := newMatcher(now, guests, edges, links)
+func matchOnce(now time.Time, guests []Guest, ev Evidence, links []Link) []Change {
+	m := newMatcher(now, guests, ev, links)
 	var changes []Change
 	record := func(before, after *Link, hostID string) {
 		if before != nil && before.GuestID != nil && m.held[*before.GuestID] == hostID {
@@ -307,6 +316,12 @@ func (m *matcher) recheck(l Link, g Guest, manual bool) *Link {
 	if !differs {
 		// A node can get a new cluster key, for example on an upgrade. The guest is the same, so only the pin follows.
 		l.PinnedClusterKey = &g.ClusterKey
+	}
+	if !evidence && !differs && m.unknown[l.HostID] {
+		if l.Problem != nil && *l.Problem == ProblemGone {
+			l.Problem = nil
+		}
+		return &l
 	}
 	changed := func() *Link {
 		l.DropTrust()
