@@ -201,9 +201,7 @@ var directReads = map[string]int{
 	"internal/handler/install.go":                    2,
 	"internal/handler/integrations.go":               2,
 	"internal/handler/integrations_docker_checks.go": 1,
-	"internal/mcpserver/limits.go":                   1,
-	"internal/mcpserver/tools.go":                    1,
-	"ee/vuln/api.go":                                 1,
+	"internal/mcpserver/limits.go":                   2,
 }
 
 func TestRequestBodiesAreReadThroughTheLimit(t *testing.T) {

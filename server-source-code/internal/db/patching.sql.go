@@ -3126,7 +3126,8 @@ func (q *Queries) SkipScheduledPatchRun(ctx context.Context, arg SkipScheduledPa
 
 const touchPatchRunProgress = `-- name: TouchPatchRunProgress :exec
 UPDATE patch_runs SET updated_at = NOW() WHERE id = $1
-  AND status IN ('queued','running','pending_validation')
+  AND (status IN ('queued','running','pending_validation')
+    OR (agent_end_pending AND status IN ('cancelled','timed_out') AND COALESCE(started_at, completed_at) > NOW() - INTERVAL '6 hours'))
 `
 
 // An empty progress report is the agent's heartbeat while the package manager is silent.
@@ -3383,7 +3384,8 @@ UPDATE patch_runs SET updated_at = NOW(), shell_output = CASE
     ELSE shell_output || $2::text || E'\n[PatchMon keeps 2 MB of a run''s live output. The rest is left out until the run ends.]\n'
   END
 WHERE id = $1
-  AND status IN ('queued','running','pending_validation')
+  AND (status IN ('queued','running','pending_validation')
+    OR (agent_end_pending AND status IN ('cancelled','timed_out') AND COALESCE(started_at, completed_at) > NOW() - INTERVAL '6 hours'))
 `
 
 type UpdatePatchRunProgressParams struct {
@@ -3392,6 +3394,8 @@ type UpdatePatchRunProgressParams struct {
 }
 
 // 2097152 is store.MaxStoredOutput. The final result replaces this output.
+// Also takes the output of a stopped or stalled run until its agent has reported the end, for as long as
+// GetHoldingPatchRun waits for that at most. Keep the condition in step with TouchPatchRunProgress.
 func (q *Queries) UpdatePatchRunProgress(ctx context.Context, arg UpdatePatchRunProgressParams) error {
 	_, err := q.db.Exec(ctx, updatePatchRunProgress, arg.ID, arg.Output)
 	return err

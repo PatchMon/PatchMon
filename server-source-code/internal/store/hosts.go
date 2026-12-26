@@ -340,6 +340,11 @@ func (s *HostsStore) CreateWithGroups(ctx context.Context, h *models.Host, group
 		return err
 	}
 	if len(groupIDs) > 0 {
+		if h.EnrolmentTokenID != nil {
+			if _, err := tx.Exec(ctx, `SELECT set_config('patchmon.enrolment_token_id', $1, true)`, *h.EnrolmentTokenID); err != nil {
+				return err
+			}
+		}
 		if check != nil {
 			if err := check.Before(ctx, q); err != nil {
 				return err

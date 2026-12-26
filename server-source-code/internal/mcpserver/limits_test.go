@@ -15,11 +15,13 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/ory/fosite"
 	fjwt "github.com/ory/fosite/token/jwt"
 )
@@ -512,5 +514,121 @@ func TestGateRefusesBeforeBoundOAuthInputReadsBody(t *testing.T) {
 				t.Fatalf("got %d, body reads %d, calls %d", rec.Code, body.reads.Load(), p.calls.Load())
 			}
 		})
+	}
+}
+
+func (f *fixture) send(token, body string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest("POST", "/mcp", strings.NewReader(body))
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	out := httptest.NewRecorder()
+	f.s.MCP(out, req)
+	return out
+}
+
+func listHosts(arguments string) string {
+	return `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_hosts","arguments":` + arguments + `}}`
+}
+
+func repeated(item string, n int) string {
+	return "[" + strings.Repeat(item+",", n-1) + item + "]"
+}
+
+func TestCallsHaveALimit(t *testing.T) {
+	f := newPatchFixture(t)
+	const tooLarge, tooMany, tooDeep = "the server accepts at most 64 KB per call", "it holds more than 1,000 values", "it is nested more than 100 levels deep"
+	for name, c := range map[string]struct {
+		body, says string
+		id         any
+	}{
+		"a long text":      {listHosts(`{"search":"` + strings.Repeat("x", maxCallBody) + `"}`), tooLarge, 1.0},
+		"an ID after that": {`{"method":"tools/call","params":{"name":"` + strings.Repeat("x", maxCallBody) + `"},"id":1}`, tooLarge, nil},
+		"many objects":     {listHosts(`{"a":` + repeated(`{"":0}`, 500) + `}`), tooMany, 1.0},
+		"many lists":       {listHosts(`{"a":` + repeated(`[]`, 1000) + `}`), tooMany, 1.0},
+		"a batch":          {repeated(listHosts(`{}`), 200), tooMany, nil},
+		"nesting":          {listHosts(strings.Repeat("[", 100) + strings.Repeat("]", 100)), tooDeep, 1.0},
+	} {
+		out := f.send(f.token, c.body)
+		var answer struct {
+			Version string `json:"jsonrpc"`
+			ID      any    `json:"id"`
+			Error   struct {
+				Code    int    `json:"code"`
+				Message string `json:"message"`
+			} `json:"error"`
+		}
+		if err := json.Unmarshal(out.Body.Bytes(), &answer); err != nil || out.Code != http.StatusRequestEntityTooLarge || out.Header().Get("Content-Type") != "application/json" {
+			t.Errorf("%s: %d %.200s (%v)", name, out.Code, out.Body, err)
+		}
+		if answer.Version != "2.0" || answer.ID != c.id || answer.Error.Code != -32600 || answer.Error.Message != "The request is too large: "+c.says {
+			t.Errorf("%s: %.200s", name, out.Body)
+		}
+	}
+
+	names := make([]string, 100)
+	for i := range names {
+		names[i] = strings.Repeat("é", 120) + strconv.Itoa(i)
+	}
+	if out := f.callWithArgs(f.token, "preview_selected_updates", map[string]any{"host_id": f.host, "package_names": names}); out.Code != http.StatusOK || !strings.Contains(out.Body.String(), `"result"`) {
+		t.Errorf("a preview of 100 packages: %d %.200s", out.Code, out.Body)
+	}
+	if out := f.send(f.token, `[`+listHosts(`{}`)+`,`+strings.Replace(listHosts(`{"limit":1}`), `"id":1`, `"id":2`, 1)+`]`); out.Code != http.StatusOK || strings.Count(out.Body.String(), `"structuredContent"`) != 2 {
+		t.Errorf("a batch of two: %d %.200s", out.Code, out.Body)
+	}
+}
+
+func TestAClientShowsWhyACallWasRefused(t *testing.T) {
+	f := newFixture(t)
+	srv := httptest.NewServer(http.HandlerFunc(f.s.MCP))
+	defer srv.Close()
+	client := mcp.NewClient(&mcp.Implementation{Name: "test-client", Version: "1"}, nil)
+	session, err := client.Connect(context.Background(), &mcp.StreamableClientTransport{Endpoint: srv.URL, HTTPClient: &http.Client{Transport: bearerTransport{f.token(f.authorizeQuery())}}, DisableStandaloneSSE: true}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = session.Close() }()
+	for says, arguments := range map[string]map[string]any{
+		"Request Entity Too Large":                                  {"search": strings.Repeat("x", maxCallBody)},
+		"The request is too large: it holds more than 1,000 values": {"a": make([]int, 1000)},
+	} {
+		if _, err := session.CallTool(context.Background(), &mcp.CallToolParams{Name: "list_hosts", Arguments: arguments}); err == nil || !strings.Contains(err.Error(), says) {
+			t.Errorf("the client says %v, want %q", err, says)
+		}
+	}
+	if result, err := session.CallTool(context.Background(), &mcp.CallToolParams{Name: "list_hosts", Arguments: map[string]any{"limit": 1}}); err != nil || result.IsError {
+		t.Errorf("the next call: %v %+v", err, result)
+	}
+}
+
+func TestACallTakesLittleMemory(t *testing.T) {
+	f := newFixture(t)
+	token := f.token(f.authorizeQuery())
+	allocated := func(body string) int64 {
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		f.send(token, body)
+		runtime.ReadMemStats(&after)
+		return int64(after.TotalAlloc - before.TotalAlloc)
+	}
+	allocated(listHosts(`{}`))
+	normal := allocated(listHosts(`{}`))
+	padding := strings.Repeat("x", 60<<10)
+	for name, c := range map[string]struct {
+		body string
+		max  int64
+	}{
+		"small objects":     {listHosts(`{"b":"` + padding + `","a":` + repeated(`{"":0}`, 495) + `}`), 4 << 20},
+		"empty lists":       {listHosts(`{"b":"` + padding + `","a":` + repeated(`[]`, 990) + `}`), 4 << 20},
+		"1 MB of objects":   {listHosts(`{"a":` + repeated(`{"":0}`, 150_000) + `}`), 1 << 20},
+		"64 KB of objects":  {listHosts(`{"a":` + repeated(`{"":0}`, 9_000) + `}`), 1 << 20},
+		"1 MB in one text":  {listHosts(`{"search":"` + strings.Repeat("x", 1<<20) + `"}`), 1 << 20},
+		"an ordinary batch": {`[` + listHosts(`{}`) + `]`, 1 << 20},
+	} {
+		got := allocated(c.body) - normal
+		t.Logf("%s: %d KB more than the %d KB of a normal call", name, got>>10, normal>>10)
+		if got > c.max {
+			t.Errorf("%s: %d KB more than a normal call", name, got>>10)
+		}
 	}
 }

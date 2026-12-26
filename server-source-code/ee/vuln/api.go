@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/agentregistry"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/clientscope"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/handler"
@@ -695,6 +696,9 @@ func (a *api) getHost(w http.ResponseWriter, r *http.Request) {
 			resp["unmanaged"], resp["collector_errors"] = nonNil(parsed.Unmanaged), nonNil(parsed.CollectorErrors)
 		}
 	}
+	if clientscope.IsClient(ctx) {
+		resp["users"], resp["unmanaged"] = nil, nil
+	}
 	vulns, err := q.ListHostVulnerabilities(ctx, hostID)
 	if err == nil {
 		list := make([]map[string]any, 0, len(vulns))
@@ -831,7 +835,7 @@ func (a *api) triggerScan(w http.ResponseWriter, r *http.Request) {
 		HostIDs []string `json:"host_ids"`
 		All     bool     `json:"all"`
 	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil || (!req.All && len(req.HostIDs) == 0) {
+	if err := handler.DecodeJSON(r, &req); err != nil || (!req.All && len(req.HostIDs) == 0) {
 		handler.Error(w, http.StatusBadRequest, "host_ids or all is required")
 		return
 	}

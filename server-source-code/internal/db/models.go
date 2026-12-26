@@ -855,6 +855,171 @@ type McpSetting struct {
 	UpdatedBy            *string            `json:"updated_by"`
 }
 
+type MspClient struct {
+	ID        string             `json:"id"`
+	Name      string             `json:"name"`
+	CreatedAt pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt pgtype.Timestamptz `json:"updated_at"`
+}
+
+type MspClientGroup struct {
+	HostGroupID string             `json:"host_group_id"`
+	ClientID    string             `json:"client_id"`
+	CreatedAt   pgtype.Timestamptz `json:"created_at"`
+}
+
+type MspClientUser struct {
+	UserID    string             `json:"user_id"`
+	ClientID  string             `json:"client_id"`
+	Role      string             `json:"role"`
+	CreatedAt pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt pgtype.Timestamptz `json:"updated_at"`
+}
+
+type MspFleetClient struct {
+	ID              string           `json:"id"`
+	Name            string           `json:"name"`
+	CreatedByUserID *string          `json:"created_by_user_id"`
+	CreatedAt       pgtype.Timestamp `json:"created_at"`
+	RemovedAt       pgtype.Timestamp `json:"removed_at"`
+	ProvideLicence  bool             `json:"provide_licence"`
+}
+
+type MspFleetCode struct {
+	ID              string           `json:"id"`
+	ClientID        string           `json:"client_id"`
+	SecretHash      string           `json:"secret_hash"`
+	ConfirmsItself  bool             `json:"confirms_itself"`
+	CreatedByUserID *string          `json:"created_by_user_id"`
+	CreatedAt       pgtype.Timestamp `json:"created_at"`
+	ExpiresAt       pgtype.Timestamp `json:"expires_at"`
+	UsedAt          pgtype.Timestamp `json:"used_at"`
+	CancelledAt     pgtype.Timestamp `json:"cancelled_at"`
+	LicenceIncluded bool             `json:"licence_included"`
+}
+
+type MspFleetFamily struct {
+	ID           int32            `json:"id"`
+	Hosts        *int32           `json:"hosts"`
+	HomeHosts    *int32           `json:"home_hosts"`
+	MinHosts     *int32           `json:"min_hosts"`
+	BilledHosts  *int32           `json:"billed_hosts"`
+	Pool         *int32           `json:"pool"`
+	ReadAt       pgtype.Timestamp `json:"read_at"`
+	FamilyDueAt  pgtype.Timestamp `json:"family_due_at"`
+	NotBefore    pgtype.Timestamp `json:"not_before"`
+	AskedAt      pgtype.Timestamp `json:"asked_at"`
+	AnsweredAt   pgtype.Timestamp `json:"answered_at"`
+	PageOpened   bool             `json:"page_opened"`
+	Notice       *string          `json:"notice"`
+	Failures     int32            `json:"failures"`
+	ClusterID    *string          `json:"cluster_id"`
+	ActivationID *string          `json:"activation_id"`
+}
+
+type MspFleetHome struct {
+	ID              string           `json:"id"`
+	State           string           `json:"state"`
+	CodeHash        string           `json:"code_hash"`
+	HomeHost        string           `json:"home_host"`
+	HomeName        *string          `json:"home_name"`
+	TokenEnc        *string          `json:"token_enc"`
+	MembershipID    *string          `json:"membership_id"`
+	JoinedWith      string           `json:"joined_with"`
+	StartedByUserID *string          `json:"started_by_user_id"`
+	StartedAt       pgtype.Timestamp `json:"started_at"`
+	JoinedAt        pgtype.Timestamp `json:"joined_at"`
+	EndedAt         pgtype.Timestamp `json:"ended_at"`
+	EndedReason     *string          `json:"ended_reason"`
+	ReportNumber    int64            `json:"report_number"`
+	ReportID        *string          `json:"report_id"`
+	NextAt          pgtype.Timestamp `json:"next_at"`
+	LastOkAt        pgtype.Timestamp `json:"last_ok_at"`
+	LastError       *string          `json:"last_error"`
+	LastErrorAt     pgtype.Timestamp `json:"last_error_at"`
+	Failures        int32            `json:"failures"`
+	ClusterID       *string          `json:"cluster_id"`
+	NewClusterID    *string          `json:"new_cluster_id"`
+	NewClusterSince pgtype.Timestamp `json:"new_cluster_since"`
+	HomeTold        bool             `json:"home_told"`
+	ShareClients    bool             `json:"share_clients"`
+}
+
+type MspFleetLicence struct {
+	MembershipID    string           `json:"membership_id"`
+	ClientID        string           `json:"client_id"`
+	InstallID       string           `json:"install_id"`
+	SecretHash      string           `json:"secret_hash"`
+	Want            string           `json:"want"`
+	EndReason       *string          `json:"end_reason"`
+	State           string           `json:"state"`
+	Reason          *string          `json:"reason"`
+	InstallError    *string          `json:"install_error"`
+	ClaimCode       *string          `json:"claim_code"`
+	ClaimReceivedAt pgtype.Timestamp `json:"claim_received_at"`
+	ClaimWantedAt   pgtype.Timestamp `json:"claim_wanted_at"`
+	NoClaimBefore   pgtype.Timestamp `json:"no_claim_before"`
+	NextSyncAt      pgtype.Timestamp `json:"next_sync_at"`
+	Failures        int32            `json:"failures"`
+	Hosts           *int32           `json:"hosts"`
+	HostsReportedAt pgtype.Timestamp `json:"hosts_reported_at"`
+	Suspended       bool             `json:"suspended"`
+	SyncedAt        pgtype.Timestamp `json:"synced_at"`
+	CreatedAt       pgtype.Timestamp `json:"created_at"`
+}
+
+type MspFleetLicenceRequest struct {
+	HomeID       string           `json:"home_id"`
+	SecretEnc    *string          `json:"secret_enc"`
+	SecretHash   string           `json:"secret_hash"`
+	LicenceID    *string          `json:"licence_id"`
+	ActivationID *string          `json:"activation_id"`
+	LastError    *string          `json:"last_error"`
+	Refusals     int32            `json:"refusals"`
+	NextTryAt    pgtype.Timestamp `json:"next_try_at"`
+	ReleaseDue   bool             `json:"release_due"`
+	CreatedAt    pgtype.Timestamp `json:"created_at"`
+}
+
+type MspFleetMember struct {
+	ID                string           `json:"id"`
+	ClientID          string           `json:"client_id"`
+	CodeID            string           `json:"code_id"`
+	TokenHash         string           `json:"token_hash"`
+	InstallID         string           `json:"install_id"`
+	JoinedAt          pgtype.Timestamp `json:"joined_at"`
+	Address           *string          `json:"address"`
+	NewAddress        *string          `json:"new_address"`
+	ConfirmedAt       pgtype.Timestamp `json:"confirmed_at"`
+	ConfirmedByUserID *string          `json:"confirmed_by_user_id"`
+	ConfirmedByCode   bool             `json:"confirmed_by_code"`
+	EndedAt           pgtype.Timestamp `json:"ended_at"`
+	EndedReason       *string          `json:"ended_reason"`
+	ReportNumber      int64            `json:"report_number"`
+	ReportIds         []string         `json:"report_ids"`
+	Renumber          bool             `json:"renumber"`
+	LastReportAt      pgtype.Timestamp `json:"last_report_at"`
+	LastIp            string           `json:"last_ip"`
+	PausedAt          pgtype.Timestamp `json:"paused_at"`
+	PausedIp          *string          `json:"paused_ip"`
+	ProductVersion    string           `json:"product_version"`
+	LicenceState      string           `json:"licence_state"`
+	LicenceOwner      string           `json:"licence_owner"`
+	HostsTotal        int32            `json:"hosts_total"`
+	HostsActive30d    int32            `json:"hosts_active_30d"`
+	HostsOutdated     int32            `json:"hosts_outdated"`
+	HostsSecurity     int32            `json:"hosts_security"`
+	SecurityUpdates   int32            `json:"security_updates"`
+	Labels            []byte           `json:"labels"`
+	LicenceIncluded   bool             `json:"licence_included"`
+	LicenceSecretHash *string          `json:"licence_secret_hash"`
+}
+
+type MspHadClient struct {
+	Singleton bool               `json:"singleton"`
+	Since     pgtype.Timestamptz `json:"since"`
+}
+
 type MvPackageStat struct {
 	PackageID       string `json:"package_id"`
 	TotalInstalls   int32  `json:"total_installs"`
@@ -1131,6 +1296,8 @@ type RolePermission struct {
 	CanViewCalendar         bool             `json:"can_view_calendar"`
 	CanSubscribeCalendar    bool             `json:"can_subscribe_calendar"`
 	CanUseSupport           bool             `json:"can_use_support"`
+	CanViewFleet            bool             `json:"can_view_fleet"`
+	CanManageFleet          bool             `json:"can_manage_fleet"`
 	CreatedAt               pgtype.Timestamp `json:"created_at"`
 	UpdatedAt               pgtype.Timestamp `json:"updated_at"`
 }

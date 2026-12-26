@@ -19,6 +19,7 @@ const PLAN_NAMES = {
 	community: COMMUNITY_REGISTERED_LABEL,
 	pro: "PRO",
 	msp: "MSP",
+	msp_client: "PRO",
 	trial: "Trial",
 	enterprise: "Enterprise",
 	cloud_free: "Cloud Free",

@@ -13,6 +13,8 @@ import RefusedRenewalNotice from "../../components/licence/RefusedRenewalNotice"
 import RegisterAction from "../../components/licence/RegisterAction";
 import { PortalLinks } from "../../contexts/PortalLinksContext";
 import { useToast } from "../../contexts/ToastContext";
+import ProvidedCard from "../../ee/msp/fleet/ProvidedCard";
+import { providedBillingText } from "../../ee/msp/fleet/providedText";
 import { useLicenceAccount } from "../../hooks/useLicenceAccount";
 import { usePurchaseWait } from "../../hooks/usePurchaseWait";
 import { billingAPI } from "../../utils/api";
@@ -64,6 +66,7 @@ const SettingsBilling = () => {
 		Boolean(entitlements) &&
 		!account.settingsLoading &&
 		!account.unregistered &&
+		!account.provided &&
 		(!cloud || settings?.billing_portal === true);
 
 	const billing = () => {
@@ -80,6 +83,9 @@ const SettingsBilling = () => {
 			);
 		}
 		if (!entitlements || account.settingsLoading) return <LicencePageLoading />;
+		if (account.provided) {
+			return <ProvidedCard text={providedBillingText(account.provider)} />;
+		}
 		if (cloud && typeof settings?.billing_portal !== "boolean") {
 			return (
 				<LicencePageError

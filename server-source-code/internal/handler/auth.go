@@ -1495,6 +1495,14 @@ func (h *AuthHandler) UpdateProfile(w http.ResponseWriter, r *http.Request) {
 		return nil
 	}
 	ch := store.ProfileChanges{Username: extractStr("username"), Email: extractStr("email")}
+	if user.Role == models.RoleMSPClient {
+		// Checked before anything else looks at the values, so the answer never says whether another account has them.
+		if (ch.Username != nil && *ch.Username != user.Username) || (ch.Email != nil && !strings.EqualFold(*ch.Email, user.Email)) {
+			JSON(w, http.StatusForbidden, map[string]string{"error": "Your username and email are managed by your provider. Ask them to change it.", "code": "managed_by_provider"})
+			return
+		}
+		ch.Username, ch.Email = nil, nil
+	}
 	if ch.Username != nil && len(*ch.Username) < 3 {
 		Error(w, http.StatusBadRequest, "Username must be at least 3 characters")
 		return
