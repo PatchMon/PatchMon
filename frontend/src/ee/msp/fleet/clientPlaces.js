@@ -6,7 +6,7 @@ export const CLIENT_PLACES = [
 		login:
 			"View, and patch or reboot if you allow it. Same address for all your clients.",
 		note: "They can't bring their own single sign-on.",
-		next: "Choose the client install and host groups, then add users.",
+		next: "Name the client and choose its host groups, then add users.",
 	},
 	{
 		key: "own_server",

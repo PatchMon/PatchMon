@@ -2,11 +2,11 @@ import { ExternalLink } from "lucide-react";
 import { clientActions, openableAddress } from "./fleetText";
 
 const SMALL = "min-h-[44px] gap-1.5 px-2.5 py-1 md:min-h-0";
-const OUTLINE = `btn-outline ${SMALL}`;
+export const OUTLINE = `btn-outline ${SMALL}`;
 const PRIMARY = `btn-primary ${SMALL}`;
-const DANGER =
+export const DANGER =
 	"inline-flex min-h-[44px] items-center rounded-md px-2 py-1 text-sm font-medium text-danger-600 hover:bg-danger-50 hover:text-danger-700 dark:text-danger-400 dark:hover:bg-danger-900/30 dark:hover:text-danger-300 md:min-h-0";
-const OFF = "disabled:cursor-not-allowed disabled:opacity-50";
+export const OFF = "disabled:cursor-not-allowed disabled:opacity-50";
 
 const ACTIONS = {
 	confirm: { label: "Confirm", className: PRIMARY, needsLicence: true },

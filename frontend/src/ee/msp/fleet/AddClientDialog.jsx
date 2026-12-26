@@ -1,11 +1,18 @@
 import { useState } from "react";
 import AddClientForm from "./AddClientForm";
+import ClientModal from "./ClientModal";
 import ClientPlaceForm from "./ClientPlaceForm";
 import JoinCodeDialog from "./JoinCodeDialog";
 import SharedWorkspaceForm from "./SharedWorkspaceForm";
 
-const AddClientDialog = ({ homeUsable, family, onClose }) => {
-	const [step, setStep] = useState("place");
+const AddClientDialog = ({
+	homeUsable,
+	family,
+	canAddServer,
+	canAddShared,
+	onClose,
+}) => {
+	const [step, setStep] = useState(canAddServer ? "place" : "shared");
 	const [place, setPlace] = useState(null);
 	const [issued, setIssued] = useState(null);
 
@@ -25,12 +32,22 @@ const AddClientDialog = ({ homeUsable, family, onClose }) => {
 			/>
 		);
 	}
-	if (step === "shared") {
+	if (step === "shared" && canAddShared) {
+		return (
+			<ClientModal
+				onClose={onClose}
+				onOtherServer={
+					canAddServer ? () => setStep("shared_elsewhere") : undefined
+				}
+			/>
+		);
+	}
+	if (step === "shared" || step === "shared_elsewhere") {
 		return (
 			<SharedWorkspaceForm
 				homeUsable={homeUsable}
 				onAddInstall={() => setStep("own_server")}
-				onBack={() => setStep("place")}
+				onBack={() => setStep(step === "shared_elsewhere" ? "shared" : "place")}
 				onClose={onClose}
 			/>
 		);

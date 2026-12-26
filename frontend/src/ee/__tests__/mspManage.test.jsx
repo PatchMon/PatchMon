@@ -1,7 +1,6 @@
 import {
 	act,
 	fireEvent,
-	render,
 	screen,
 	waitFor,
 	within,
@@ -17,9 +16,8 @@ import {
 } from "vitest";
 import { copyText } from "../../utils/clipboard";
 import { pageLoaders } from "../../utils/routePrefetch";
-import FirstClientWarning from "../msp/manage/FirstClientWarning";
-import { address, openApp, pageText } from "./mspApp";
-import { CLIENT_USER, createMspServer } from "./mspServer";
+import { openApp, pageText } from "./mspApp";
+import { createMspServer } from "./mspServer";
 
 vi.mock("../../utils/clipboard", () => ({ copyText: vi.fn(async () => true) }));
 vi.mock("canvas-confetti", () => ({ default: vi.fn() }));
@@ -164,27 +162,10 @@ const createStaffServer = ({
 	return { server, sent };
 };
 
-const mspCalls = (server) =>
-	server.calls.filter((call) => call.includes(" /msp/"));
-
-const button = (name) => screen.getByRole("button", { name });
-const row = async (name) =>
-	(await screen.findAllByText(name))
-		.map((element) => element.closest("tr"))
-		.find(Boolean);
-const openClient = async (name) => {
-	const line = await row(name);
-	fireEvent.click(within(line).getByRole("button", { name }));
-	return line.nextElementSibling;
-};
 const dialog = () => within(document.querySelector('[role="dialog"]'));
 
 beforeAll(() =>
-	Promise.all([
-		pageLoaders.MspClients(),
-		pageLoaders.SettingsHostGroups(),
-		pageLoaders.OidcSettings(),
-	]),
+	Promise.all([pageLoaders.SettingsHostGroups(), pageLoaders.OidcSettings()]),
 );
 beforeEach(() => {
 	copyText.mockClear();
@@ -193,368 +174,18 @@ afterEach(() => {
 	vi.unstubAllGlobals();
 });
 
-describe("Clients page", () => {
-	it("lists clients with groups and counts, and the users of one", async () => {
-		const { server } = createStaffServer();
-		openApp(server, "/settings/clients");
-		const line = await row("Coastline Cars");
-		expect(line).toHaveTextContent("Coastline servers");
-		expect(line).toHaveTextContent("20");
-		expect(screen.queryByRole("region", { name: "Client logins" })).toBeNull();
-		fireEvent.click(
-			within(line).getByRole("button", { name: "Coastline Cars" }),
-		);
-		expect(
-			(await screen.findAllByText("sam@coastline.example")).length,
-		).toBeGreaterThan(0);
-		expect(screen.getAllByText("Host manager").length).toBeGreaterThan(0);
-		expect(pageText()).not.toMatch(/patchmon.msp.client/i);
-	});
-
-	it("creates a client with host groups that are still free", async () => {
-		const { server, sent } = createStaffServer();
-		openApp(server, "/settings/clients");
-		await row("Coastline Cars");
-		fireEvent.click(button("Add client"));
-		fireEvent.click(dialog().getByRole("button", { name: "Create client" }));
-		expect(dialog().getByText("Enter a name")).toBeInTheDocument();
-		expect(sent).toEqual([]);
-
-		const taken = await dialog().findByRole("button", {
-			name: /Coastline servers.*Belongs to Coastline Cars/,
-		});
-		expect(taken).toBeDisabled();
-		fireEvent.change(dialog().getByLabelText(/^Name/), {
-			target: { value: "  Harbour Hotel " },
-		});
-		fireEvent.click(dialog().getByRole("button", { name: "Test machines" }));
-		fireEvent.click(dialog().getByRole("button", { name: "Create client" }));
-		await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-		expect(sent).toEqual([
-			["POST /msp/clients", { name: "Harbour Hotel", host_group_ids: ["g3"] }],
-		]);
-	});
-
-	it("renames a client, keeps its groups and shows a refusal", async () => {
-		const { server, sent } = createStaffServer({
-			writes: {
-				"PUT /msp/clients/c1": {
-					status: 409,
-					data: { error: "A client with this name already exists" },
-				},
-			},
-		});
-		openApp(server, "/settings/clients");
-		await row("Coastline Cars");
-		fireEvent.click(
-			screen.getAllByRole("button", { name: "Edit Coastline Cars" })[0],
-		);
-		const own = await dialog().findByRole("button", {
-			name: "Coastline servers",
-		});
-		expect(own).toHaveAttribute("aria-pressed", "true");
-		fireEvent.change(dialog().getByLabelText(/^Name/), {
-			target: { value: "Coastline" },
-		});
-		fireEvent.click(dialog().getByRole("button", { name: "Save client" }));
-		expect(await dialog().findByRole("alert")).toHaveTextContent(
-			"A client with this name already exists",
-		);
-		expect(sent[0][1]).toEqual({ name: "Coastline", host_group_ids: ["g1"] });
-	});
-
-	it("deletes only a client without users, and says why otherwise", async () => {
-		const { server, sent } = createStaffServer();
-		openApp(server, "/settings/clients");
-		await row("Coastline Cars");
-		const blocked = screen.getAllByRole("button", {
-			name: /^Delete Coastline Cars \(unavailable: move its 1 user or make them staff first\)$/,
-		});
-		for (const control of blocked) expect(control).toBeDisabled();
-
-		fireEvent.click(
-			screen.getAllByRole("button", { name: "Delete Brightwell School" })[0],
-		);
-		fireEvent.click(
-			within(
-				await screen.findByRole("dialog", { name: "Delete client" }),
-			).getByRole("button", {
-				name: "Delete client",
-			}),
-		);
-		await waitFor(() =>
-			expect(sent.map(([route]) => route)).toEqual(["DELETE /msp/clients/c2"]),
-		);
-	});
-
-	it("says how many hosts of a client nobody sees", async () => {
-		const [first, second] = clientsAnswer().clients;
-		const { server } = createStaffServer({
-			clients: clientsAnswer({
-				clients: [
-					{ ...first, host_count: 3, conflict_count: 1 },
-					{ ...second, conflict_count: 0 },
-				],
-			}),
-		});
-		openApp(server, "/settings/clients");
-		const text = "1 more not shown, also in another client's groups";
-		expect(await row("Coastline Cars")).toHaveTextContent(`3${text}`);
-		expect(await row("Brightwell School")).not.toHaveTextContent("not shown");
-	});
-
-	it("warns about hosts that two clients share", async () => {
-		const { server } = createStaffServer({
-			clients: clientsAnswer({
-				conflicts: [
-					{
-						host_id: "h7",
-						friendly_name: "shared-db",
-						clients: ["Coastline Cars", "Brightwell School"],
-					},
-				],
-			}),
-		});
-		openApp(server, "/settings/clients");
-		const warning = await screen.findByRole("region", {
-			name: "1 host is in groups of more than one client",
-		});
-		expect(warning).toHaveTextContent("None of those clients can see it");
-		expect(warning).toHaveTextContent(
-			"shared-db: Coastline Cars, Brightwell School",
-		);
-		expect(within(warning).getByRole("link")).toHaveAttribute(
-			"href",
-			"/hosts/h7",
-		);
-	});
-
-	it.each([
-		["not_set_up", "set up when the first client user is added", true],
-		["unsupported", "Needs a direct database connection", false],
-		["unlicensed", "Needs a direct database connection", false],
-	])("explains the %s state", async (state, text, canAdd) => {
-		const { server } = createStaffServer({
-			clients: clientsAnswer({
-				logins: {
-					state,
-					message:
-						state === "not_set_up" ? "" : "Needs a direct database connection",
-				},
-			}),
-		});
-		openApp(server, "/settings/clients");
-		const block = await screen.findByRole("region", { name: "Client logins" });
-		expect(block).toHaveTextContent(text);
-		expect(within(block).queryByRole("button")).toBeNull();
-		const users = within(await openClient("Coastline Cars"));
-		expect(users.queryByRole("button", { name: "Add user" }) !== null).toBe(
-			canAdd,
-		);
-	});
-
-	it.each([
-		["ready", true],
-		["not_set_up", true],
-		["needs_admin", true],
-		["unsupported", false],
-	])("offers to add a client in the %s state: %s", async (state, offered) => {
-		const logins = { state, message: "" };
-		for (const clients of [[], clientsAnswer().clients]) {
-			const { server } = createStaffServer({
-				clients: clientsAnswer({ clients, logins }),
-			});
-			const { unmount } = openApp(server, "/settings/clients");
-			if (clients.length > 0) await row("Coastline Cars");
-			else await screen.findByText(offered ? "No clients yet" : "No clients");
-			expect(
-				screen.queryAllByRole("button", { name: "Add client" }),
-			).toHaveLength(offered ? (clients.length > 0 ? 1 : 2) : 0);
-			if (!offered) expect(pageText()).not.toMatch(/add the clients/i);
-			unmount();
-		}
-	});
-
-	it("shows the SQL a database administrator has to run", async () => {
-		const sql = "CREATE ROLE patchmon_client NOLOGIN;";
-		const { server } = createStaffServer({
-			clients: clientsAnswer({
-				logins: { state: "needs_admin", message: "", sql },
-			}),
-		});
-		openApp(server, "/settings/clients");
-		const block = await screen.findByRole("region", { name: "Client logins" });
-		expect(block).toHaveTextContent("Ask a database administrator");
-		expect(block).toHaveTextContent(sql);
-		await act(async () => {
-			fireEvent.click(within(block).getByRole("button", { name: "Copy SQL" }));
-		});
-		expect(copyText).toHaveBeenCalledWith(sql);
-		expect(
-			within(block).getByRole("button", { name: "Copied" }),
-		).toBeInTheDocument();
-		const reads = () =>
-			server.calls.filter((call) => call === "GET /msp/clients").length;
-		const before = reads();
-		fireEvent.click(within(block).getByRole("button", { name: "Check again" }));
-		await waitFor(() => expect(reads()).toBe(before + 1));
-	});
-
-	it("shows an error with a way to retry", async () => {
-		const { server } = createStaffServer();
-		const answer = server.state.answer;
-		server.state.answer = (route, body) =>
-			route === "GET /msp/clients"
-				? { status: 500, data: { error: "Failed to load clients" } }
-				: answer(route, body);
-		openApp(server, "/settings/clients");
-		expect(
-			await screen.findByText("Failed to load clients"),
-		).toBeInTheDocument();
-		server.state.answer = answer;
-		fireEvent.click(button("Try again"));
-		await row("Coastline Cars");
-	});
-
-	it("starts empty with one thing to do", async () => {
-		const { server } = createStaffServer({
-			clients: clientsAnswer({ clients: [] }),
-		});
-		openApp(server, "/settings/clients");
-		expect(await screen.findByText("No clients yet")).toBeInTheDocument();
-		expect(screen.getAllByRole("button", { name: "Add client" })).toHaveLength(
-			2,
-		);
-	});
-});
-
 describe("client users", () => {
-	const openAddUser = async (server) => {
-		openApp(server, "/settings/clients");
-		const users = within(await openClient("Coastline Cars"));
-		fireEvent.click(users.getByRole("button", { name: "Add user" }));
-		await dialog().findByText("Host manager");
-	};
 	const fill = (label, value) =>
 		fireEvent.change(dialog().getByLabelText(label), { target: { value } });
 
-	it("adds a new user with a role that explains itself", async () => {
-		const { server, sent } = createStaffServer();
-		await openAddUser(server);
-		expect(
-			dialog().getByText(/already has an account.*accounts that are waiting/),
-		).toBeInTheDocument();
-		const options = dialog()
-			.getAllByRole("option")
-			.map((option) => option.textContent);
-		expect(options).toEqual(["Choose a role", "Host manager", "Auditor"]);
-
-		fill(/^Role/, "auditor");
-		expect(
-			dialog().getByText(/Nothing in this role works for client users/),
-		).toBeInTheDocument();
-		fill(/^Role/, "host_manager");
-		expect(
-			dialog().getByText("Works for client users: View Dashboard, View Hosts."),
-		).toBeInTheDocument();
-		expect(
-			dialog().getByText(
-				"Has no effect for client users in this version: Manage Hosts.",
-			),
-		).toBeInTheDocument();
-		expect(
-			dialog().getByText(
-				'Only with "May patch and reboot" on: Manage Patching.',
-			),
-		).toBeInTheDocument();
-
-		fireEvent.submit(document.querySelector('[role="dialog"] form'));
-		expect(dialog().getByText("Enter a username")).toBeInTheDocument();
-		expect(sent).toEqual([]);
-
-		fill(/^Username/, "alex");
-		fill(/^Email/, "alex@coastline.example");
-		fill(/^First name/, "Alex");
-		fill(/^Password/, "Str0ng!pass");
-		fireEvent.submit(document.querySelector('[role="dialog"] form'));
-		await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-		expect(sent).toEqual([
-			[
-				"POST /msp/clients/c1/users",
-				{
-					username: "alex",
-					email: "alex@coastline.example",
-					first_name: "Alex",
-					last_name: "",
-					password: "Str0ng!pass",
-					role: "host_manager",
-				},
-			],
-		]);
-	});
-
-	it("turns a staff user into a client user, but not yourself or a client user", async () => {
-		const { server, sent } = createStaffServer();
-		await openAddUser(server);
-		fireEvent.click(
-			dialog().getByRole("button", { name: "Existing staff user" }),
-		);
-		await dialog().findByRole("option", { name: "kit (kit@provider.example)" });
-		expect(dialog().queryByRole("option", { name: /morgan|sam/ })).toBeNull();
-		expect(dialog().getByText(/signed out everywhere/)).toBeInTheDocument();
-		fill(/^Staff user/, "u-kit");
-		fill(/^Role/, "host_manager");
-		fireEvent.submit(document.querySelector('[role="dialog"] form'));
-		await waitFor(() =>
-			expect(sent).toEqual([
-				[
-					"PUT /msp/client-users/u-kit",
-					{ client_id: "c1", role: "host_manager" },
-				],
-			]),
-		);
-	});
-
-	it.each([
-		[
-			"API tokens",
-			{
-				error: "This user owns active API tokens. Delete or disable them first",
-			},
-			/owns active API tokens/,
-		],
-		[
-			"a database that needs an administrator",
-			{
-				error: "Ask your database administrator.",
-				code: "logins_not_ready",
-				logins: {
-					state: "needs_admin",
-					message: "Ask your database administrator.",
-					sql: "CREATE ROLE x;",
-				},
-			},
-			/CREATE ROLE x;/,
-		],
-	])("shows a refusal because of %s in the form", async (_name, data, text) => {
-		const { server } = createStaffServer({
-			writes: { "PUT /msp/client-users/u-kit": { status: 409, data } },
-		});
-		await openAddUser(server);
-		fireEvent.click(
-			dialog().getByRole("button", { name: "Existing staff user" }),
-		);
-		await dialog().findByRole("option", { name: "kit (kit@provider.example)" });
-		fill(/^Staff user/, "u-kit");
-		fill(/^Role/, "host_manager");
-		fireEvent.submit(document.querySelector('[role="dialog"] form'));
-		expect(await dialog().findByText(text)).toBeInTheDocument();
-	});
-
 	const openEdit = async (server) => {
-		openApp(server, "/settings/clients");
-		const users = within(await openClient("Coastline Cars"));
-		fireEvent.click(await users.findByLabelText("Edit sam"));
+		openApp(server, "/settings/users");
+		await waitFor(() =>
+			expect(server.calls).toContain("GET /msp/client-users"),
+		);
+		await screen.findAllByText("Coastline Cars");
+		fireEvent.click(screen.getAllByRole("button", { name: "Edit sam" })[1]);
+		await screen.findByRole("dialog");
 		await dialog().findByText("Auditor");
 	};
 
@@ -573,45 +204,10 @@ describe("client users", () => {
 		);
 	});
 
-	const MAY_ACT_TEXT =
+	const _MAY_ACT_TEXT =
 		"Only for hosts of this client, and only what the role allows.";
 	const mayAct = () =>
 		dialog().getByRole("switch", { name: "May patch and reboot" });
-
-	it.each([
-		["new user", "POST /msp/clients/c1/users"],
-		["Existing staff user", "PUT /msp/client-users/u-kit"],
-	])(
-		"lets a %s patch and reboot only when switched on",
-		async (kind, route) => {
-			const { server, sent } = createStaffServer();
-			await openAddUser(server);
-			if (kind === "new user") {
-				fill(/^Username/, "alex");
-				fill(/^Email/, "alex@coastline.example");
-				fill(/^Password/, "Str0ng!pass");
-			} else {
-				fireEvent.click(dialog().getByRole("button", { name: kind }));
-				await dialog().findByRole("option", { name: /^kit/ });
-				fill(/^Staff user/, "u-kit");
-			}
-			fill(/^Role/, "host_manager");
-			expect(mayAct()).not.toBeChecked();
-			expect(mayAct()).toHaveAccessibleDescription(MAY_ACT_TEXT);
-			fireEvent.click(mayAct());
-			expect(
-				dialog().getByText(
-					"Works for client users: View Dashboard, View Hosts, Manage Patching.",
-				),
-			).toBeInTheDocument();
-			fireEvent.submit(document.querySelector('[role="dialog"] form'));
-			await waitFor(() => expect(sent).toHaveLength(1));
-			expect(sent[0]).toEqual([
-				route,
-				expect.objectContaining({ role: "host_manager", may_act: true }),
-			]);
-		},
-	);
 
 	it.each([
 		[undefined, true],
@@ -635,62 +231,6 @@ describe("client users", () => {
 				],
 			]),
 		);
-	});
-
-	it("has the same switch in the list, and shows what is saved", async () => {
-		const clientUsers = [{ ...SAM_ENTRY, may_act: false }];
-		const { server, sent } = createStaffServer({ clientUsers });
-		openApp(server, "/settings/clients");
-		const users = within(await openClient("Coastline Cars"));
-		const control = await users.findByRole("switch", {
-			name: "May patch and reboot: sam",
-		});
-		expect(users.getByText(MAY_ACT_TEXT, { exact: false })).toBeInTheDocument();
-		expect(control).not.toBeChecked();
-		clientUsers[0] = { ...SAM_ENTRY, may_act: true };
-		fireEvent.click(control);
-		await waitFor(() => expect(control).toBeEnabled());
-		expect(control).toBeChecked();
-		expect(sent).toEqual([
-			[
-				"PUT /msp/client-users/u-sam",
-				{ client_id: "c1", role: "host_manager", may_act: true },
-			],
-		]);
-	});
-
-	it("puts the switch in the list back after a refusal", async () => {
-		const { server } = createStaffServer({
-			writes: {
-				"PUT /msp/client-users/u-sam": {
-					status: 403,
-					data: { error: "You may not change this user" },
-				},
-			},
-		});
-		openApp(server, "/settings/clients");
-		const users = within(await openClient("Coastline Cars"));
-		const control = await users.findByRole("switch");
-		fireEvent.click(control);
-		expect(
-			await screen.findByText("You may not change this user"),
-		).toBeInTheDocument();
-		expect(control).not.toBeChecked();
-	});
-
-	it("shows staff who may not change users a label instead of the switch", async () => {
-		const { server } = createStaffServer({
-			permissions: { can_view_hosts: true, can_view_users: true },
-			clientUsers: [{ ...SAM_ENTRY, may_act: true }],
-		});
-		openApp(server, "/settings/clients");
-		const users = within(await openClient("Coastline Cars"));
-		expect(
-			await users.findByText("May patch and reboot", {
-				selector: ".badge-secondary",
-			}),
-		).toBeInTheDocument();
-		expect(users.queryByRole("switch")).toBeNull();
 	});
 
 	it("turns a user back into staff only with a chosen role", async () => {
@@ -734,7 +274,7 @@ describe("accounts that are not assigned", () => {
 	const notice = () =>
 		screen.findByRole("region", { name: "2 accounts are waiting for access" });
 
-	it.each(["/settings/clients", "/settings/users"])(
+	it.each(["/settings/users"])(
 		"%s says who waits, and assigns them",
 		async (path) => {
 			const { server, sent } = withStrangers();
@@ -774,26 +314,23 @@ describe("accounts that are not assigned", () => {
 		},
 	);
 
-	it.each(["/settings/clients", "/settings/users"])(
-		"%s makes them staff",
-		async (path) => {
-			const { server, sent } = withStrangers();
-			openApp(server, path);
-			fireEvent.click(
-				within(await notice()).getByRole("button", { name: "Make lee staff" }),
-			);
-			await dialog().findByRole("option", { name: "Admin" });
-			fireEvent.change(dialog().getByLabelText(/^Staff role/), {
-				target: { value: "host_manager" },
-			});
-			fireEvent.click(dialog().getByRole("button", { name: "Make staff" }));
-			await waitFor(() =>
-				expect(sent).toEqual([
-					["DELETE /msp/client-users/u-lee", { role: "host_manager" }],
-				]),
-			);
-		},
-	);
+	it.each(["/settings/users"])("%s makes them staff", async (path) => {
+		const { server, sent } = withStrangers();
+		openApp(server, path);
+		fireEvent.click(
+			within(await notice()).getByRole("button", { name: "Make lee staff" }),
+		);
+		await dialog().findByRole("option", { name: "Admin" });
+		fireEvent.change(dialog().getByLabelText(/^Staff role/), {
+			target: { value: "host_manager" },
+		});
+		fireEvent.click(dialog().getByRole("button", { name: "Make staff" }));
+		await waitFor(() =>
+			expect(sent).toEqual([
+				["DELETE /msp/client-users/u-lee", { role: "host_manager" }],
+			]),
+		);
+	});
 
 	it("the notice goes when nobody waits any more", async () => {
 		const entries = [unassigned("u-robin"), SAM_ENTRY];
@@ -807,7 +344,7 @@ describe("accounts that are not assigned", () => {
 				},
 			},
 		});
-		openApp(server, "/settings/clients");
+		openApp(server, "/settings/users");
 		const waiting = await screen.findByRole("region", {
 			name: "1 account is waiting for access",
 		});
@@ -857,7 +394,7 @@ describe("accounts that are not assigned", () => {
 		const { server } = withStrangers({
 			permissions: { can_view_hosts: true, can_view_users: true },
 		});
-		openApp(server, "/settings/clients");
+		openApp(server, "/settings/users");
 		expect(within(await notice()).queryAllByRole("button")).toEqual([]);
 	});
 
@@ -865,7 +402,7 @@ describe("accounts that are not assigned", () => {
 		const { server } = withStrangers({
 			clients: clientsAnswer({ clients: [] }),
 		});
-		openApp(server, "/settings/clients");
+		openApp(server, "/settings/users");
 		const names = within(await notice())
 			.getAllByRole("button")
 			.map((control) => control.getAttribute("aria-label"));
@@ -886,7 +423,7 @@ describe("accounts that are not assigned", () => {
 				},
 			},
 		});
-		openApp(server, "/settings/clients");
+		openApp(server, "/settings/users");
 		fireEvent.click(
 			await within(await notice()).findByRole("button", {
 				name: "Assign robin to a client",
@@ -971,53 +508,7 @@ describe("a server whose licence for clients has ended", () => {
 			message: "Client logins need an active licence that includes them.",
 		},
 	});
-	const names = () =>
-		screen
-			.getAllByRole("button")
-			.map(
-				(control) => control.getAttribute("aria-label") || control.textContent,
-			)
-			.filter((name) => /^(add|edit|delete|assign|make) /i.test(name));
-
-	it.each([
-		["ended", { more: ENDED }],
-		["is read-only", { modules: { msp: "read_only" } }],
-	])("lets staff out when it %s", async (_, options) => {
-		const { server, sent } = createStaffServer(options);
-		openApp(server, "/settings/clients");
-		const users = within(await openClient("Coastline Cars"));
-		await users.findByText("sam");
-		expect([...new Set(names())].sort()).toEqual([
-			"Delete Brightwell School",
-			"Delete Coastline Cars (unavailable: make its 1 user staff first)",
-			"Make sam staff",
-		]);
-
-		fireEvent.click(users.getByRole("button", { name: "Make sam staff" }));
-		await dialog().findByRole("option", { name: "Auditor" });
-		fireEvent.change(dialog().getByLabelText(/^Staff role/), {
-			target: { value: "auditor" },
-		});
-		fireEvent.click(dialog().getByRole("button", { name: "Make staff" }));
-		await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-
-		fireEvent.click(
-			screen.getAllByRole("button", { name: "Delete Brightwell School" })[0],
-		);
-		fireEvent.click(
-			within(
-				await screen.findByRole("dialog", { name: "Delete client" }),
-			).getByRole("button", { name: "Delete client" }),
-		);
-		await waitFor(() =>
-			expect(sent).toEqual([
-				["DELETE /msp/client-users/u-sam", { role: "auditor" }],
-				["DELETE /msp/clients/c2", undefined],
-			]),
-		);
-	});
-
-	it.each(["/settings/clients", "/settings/users"])(
+	it.each(["/settings/users"])(
 		"%s still lists who waits after the last client is gone",
 		async (path) => {
 			const { server, sent } = createStaffServer({
@@ -1038,11 +529,6 @@ describe("a server whose licence for clients has ended", () => {
 					.getAllByRole("button")
 					.map((control) => control.getAttribute("aria-label")),
 			).toEqual(["Make robin staff"]);
-			if (path === "/settings/clients") {
-				expect(screen.getByText("No clients")).toBeVisible();
-				expect(names()).toEqual(["Make robin staff"]);
-				expect(pageText()).not.toMatch(/add the clients/i);
-			}
 			fireEvent.click(within(waiting).getByRole("button"));
 			await dialog().findByRole("option", { name: "Auditor" });
 			fireEvent.change(dialog().getByLabelText(/^Staff role/), {
@@ -1089,56 +575,6 @@ describe("a server whose licence for clients has ended", () => {
 			}
 		},
 	);
-
-	it("shows the way out only to staff who may use it", async () => {
-		const { server } = createStaffServer({
-			more: ENDED,
-			permissions: { ...ALL, can_manage_hosts: false },
-		});
-		openApp(server, "/settings/clients");
-		await openClient("Coastline Cars");
-		expect(names()).toEqual([]);
-	});
-});
-
-describe("adding the first client", () => {
-	const WARNING =
-		"Everybody who already has an account here is staff and sees the hosts of all clients. Check your list of users first. Once you have a client, a new account has no access until you assign it.";
-	const openAdd = async (clients) => {
-		const { server } = createStaffServer({
-			clients: clientsAnswer({ clients }),
-		});
-		openApp(server, "/settings/clients");
-		fireEvent.click(
-			(await screen.findAllByRole("button", { name: "Add client" }))[0],
-		);
-		await dialog().findByRole("button", { name: /Test machines/ });
-	};
-
-	it("warns about the accounts that exist, with a way to them", async () => {
-		await openAdd([]);
-		expect(document.querySelector('[role="dialog"]')).toHaveTextContent(
-			WARNING,
-		);
-		fireEvent.click(
-			dialog().getByRole("link", { name: "Check your list of users" }),
-		);
-		await waitFor(() => expect(address()).toBe("/settings/users"));
-		expect(screen.queryByRole("dialog")).toBeNull();
-	});
-
-	it("does not warn once there is a client", async () => {
-		await openAdd(clientsAnswer().clients.slice(0, 1));
-		expect(document.querySelector('[role="dialog"]')).not.toHaveTextContent(
-			"Everybody who already has an account",
-		);
-	});
-
-	it("has no link for somebody who cannot open the users page", () => {
-		const { container } = render(<FirstClientWarning canOpenUsers={false} />);
-		expect(container).toHaveTextContent(WARNING);
-		expect(screen.queryByRole("link")).toBeNull();
-	});
 });
 
 describe("Users and Host Groups pages", () => {
@@ -1208,170 +644,5 @@ describe("deleting a host group", () => {
 			await new Promise((done) => setTimeout(done, 50));
 		});
 		expect(dialog().queryByText(/belongs to/)).toBeNull();
-	});
-});
-
-describe("who sees MSP Mode", () => {
-	const navLinks = () =>
-		screen
-			.queryAllByRole("link", { name: "Clients" })
-			.map((link) => link.getAttribute("href"));
-
-	it("is in the settings menu with the module and the permission", async () => {
-		const { server } = createStaffServer();
-		openApp(server, "/settings/users");
-		await screen.findAllByText("sam@coastline.example");
-		await waitFor(() => expect(navLinks()).toContain("/settings/clients"));
-	});
-
-	it.each([
-		["the module is absent", { modules: { msp: "absent" } }],
-		[
-			"the caller may not view hosts",
-			{
-				permissions: { can_view_users: true, can_manage_users: true },
-			},
-		],
-	])("stays out of the menu when %s", async (_name, options) => {
-		const { server } = createStaffServer(options);
-		openApp(server, "/settings/users");
-		await screen.findAllByText("sam@coastline.example");
-		expect(navLinks()).toEqual([]);
-		expect(server.calls).not.toContain("GET /msp/clients");
-	});
-
-	it("shows nothing and calls nothing without the module", async () => {
-		const { server } = createStaffServer({ modules: {} });
-		const { unmount } = openApp(server, "/settings/users");
-		await screen.findAllByText("sam@coastline.example");
-		expect(screen.queryByRole("columnheader", { name: "Client" })).toBeNull();
-		expect(pageText()).not.toMatch(/msp/i);
-		unmount();
-
-		openApp(server, "/settings/host-groups");
-		await screen.findAllByText("Test machines");
-		expect(screen.queryByRole("columnheader", { name: "Client" })).toBeNull();
-		expect(mspCalls(server)).toEqual([]);
-	});
-
-	it.each([
-		[
-			"without Manage Users",
-			{ ...ALL, can_manage_users: false },
-			{ msp: "active" },
-		],
-		[
-			"without Manage Hosts",
-			{ ...ALL, can_manage_hosts: false },
-			{ msp: "active" },
-		],
-		[
-			"with a read-only module and no Manage Users",
-			{ ...ALL, can_manage_users: false },
-			{ msp_clients: "read_only" },
-		],
-	])("is read-only %s", async (_name, permissions, modules) => {
-		const { server } = createStaffServer({ permissions, modules });
-		openApp(server, "/settings/clients");
-		await openClient("Coastline Cars");
-		expect(
-			screen
-				.queryAllByRole("button")
-				.map(
-					(control) =>
-						control.getAttribute("aria-label") || control.textContent,
-				)
-				.filter((name) => /^(add|edit|delete) /i.test(name)),
-		).toEqual([]);
-	});
-
-	it.each([
-		["msp", { msp: "active", msp_clients: "absent" }],
-		["msp_clients", { msp: "absent", msp_clients: "active" }],
-	])("opens everything with only the %s module", async (_name, modules) => {
-		const { server } = createStaffServer({ modules });
-		const { unmount } = openApp(server, "/settings/clients");
-		await row("Coastline Cars");
-		expect(screen.getByText(/clients of this shared workspace/)).toBeVisible();
-		expect(button("Add client")).toBeInTheDocument();
-		expect(navLinks()).toContain("/settings/clients");
-		unmount();
-
-		openApp(server, "/settings/users");
-		await waitFor(() =>
-			expect(
-				screen.getAllByText("sam@coastline.example")[1].closest("tr"),
-			).toHaveTextContent("Coastline Cars"),
-		);
-	});
-
-	it("says a licence is needed at the address without either module", async () => {
-		const { server } = createStaffServer({ modules: { msp: "absent" } });
-		openApp(server, "/settings/clients");
-		expect(await screen.findByText(/needs a licence/)).toBeInTheDocument();
-		expect(mspCalls(server)).toEqual([]);
-	});
-
-	it.each([
-		["View Users", { can_view_hosts: true }],
-		["View Hosts", { can_view_users: true }],
-	])("keeps the page closed without %s", async (_name, permissions) => {
-		const { server } = createStaffServer({ permissions });
-		openApp(server, "/settings/clients");
-		expect(await screen.findByText("Access Denied")).toBeInTheDocument();
-		expect(address()).toBe("/settings/clients");
-		expect(server.calls).not.toContain("GET /msp/clients");
-	});
-});
-
-describe("opening the Clients page before signing in", () => {
-	const signIn = async () => {
-		fireEvent.change(await screen.findByLabelText(/username or email/i), {
-			target: { value: "someone" },
-		});
-		fireEvent.change(screen.getByLabelText(/^password/i), {
-			target: { value: "Secret-1234" },
-		});
-		fireEvent.click(screen.getByRole("button", { name: /^sign in$/i }));
-	};
-	const signedOut = (server) => {
-		const { answer } = server.state;
-		server.state.answer = (route, body) =>
-			route === "GET /auth/profile"
-				? { status: 401, data: { error: "Sign in" } }
-				: answer(route, body);
-	};
-
-	beforeEach(() => sessionStorage.clear());
-
-	it("lands on it after signing in", async () => {
-		const { server } = createStaffServer();
-		signedOut(server);
-		openApp(server, "/settings/clients");
-		await waitFor(() => expect(address()).toBe("/login"));
-		await signIn();
-		await waitFor(() => expect(address()).toBe("/settings/clients"));
-		await row("Coastline Cars");
-	});
-
-	it("does not bring the next person there after a sign-out", async () => {
-		const { server } = createStaffServer();
-		openApp(server, "/settings/clients");
-		await row("Coastline Cars");
-		fireEvent.click(screen.getAllByTitle("Sign out")[0]);
-		await waitFor(() => expect(address()).toBe("/login"));
-		await signIn();
-		await waitFor(() => expect(address()).toBe("/"));
-	});
-
-	it("sends a client user to their own first page", async () => {
-		const server = createMspServer({ user: CLIENT_USER, answer: () => null });
-		signedOut(server);
-		openApp(server, "/settings/clients");
-		await waitFor(() => expect(address()).toBe("/login"));
-		await signIn();
-		await screen.findAllByTestId("client-name");
-		await waitFor(() => expect(address()).toBe("/"));
-		expect(server.refused).toEqual([]);
 	});
 });

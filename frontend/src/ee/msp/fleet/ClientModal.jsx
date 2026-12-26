@@ -8,15 +8,15 @@ import {
 } from "../../../components/settings/UsersTab";
 import { useAuth } from "../../../contexts/AuthContext";
 import { hostGroupsQuery } from "../../../queries/pageQueries";
+import FormButtons from "../manage/FormButtons";
+import FormError from "../manage/FormError";
+import { mspErrorText, useMspSave } from "../manage/useMspSave";
 import { mspAPI, mspClientsQuery } from "../mspApi";
 import FirstClientWarning from "./FirstClientWarning";
-import FormButtons from "./FormButtons";
-import FormError from "./FormError";
-import { mspErrorText, useMspSave } from "./useMspSave";
 
 const SEARCH_FROM = 9;
 
-const ClientModal = ({ client, onClose }) => {
+const ClientModal = ({ client, onClose, onOtherServer }) => {
 	const nameId = useId();
 	const { canViewUsers } = useAuth();
 	const nameRef = useRef(null);
@@ -87,6 +87,21 @@ const ClientModal = ({ client, onClose }) => {
 					onChange={(e) => setName(e.target.value)}
 				/>
 			</Field>
+
+			{!client && (
+				<p className="text-sm text-secondary-600 dark:text-secondary-300">
+					The client gets a place in the shared workspace on this server.
+					{onOtherServer && (
+						<button
+							type="button"
+							onClick={onOtherServer}
+							className="ml-1 min-h-[44px] font-medium text-primary-600 underline dark:text-primary-400 md:min-h-0"
+						>
+							Add it on another server instead
+						</button>
+					)}
+				</p>
+			)}
 
 			<fieldset>
 				<legend className="label mb-1">Host groups</legend>

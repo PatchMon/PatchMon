@@ -263,7 +263,7 @@ func TestManagementAPIAnswers(t *testing.T) {
 		t.Errorf("new user: %s\nwant %s", made.body, want)
 	}
 	list := x.must(http.StatusOK, http.MethodGet, "/clients", nil)
-	want := fmt.Sprintf(`{"clients":[{"id":%q,"name":"Acme","host_groups":[{"id":%q,"name":"Acme servers"}],"host_count":1,"conflict_count":1,"user_count":1},{"id":%q,"name":"Beta","host_groups":[{"id":%q,"name":"Beta servers"}],"host_count":0,"conflict_count":1,"user_count":0}],"conflicts":[{"host_id":"h1","friendly_name":"web-h1","clients":["Acme","Beta"]}],"logins":{"state":"ready","message":""}}`, acme, g1, beta, g2)
+	want := fmt.Sprintf(`{"clients":[{"id":%q,"name":"Acme","host_groups":[{"id":%q,"name":"Acme servers"}],"host_count":1,"conflict_count":1,"user_count":1,"active_30d":1,"outdated":0,"security":0},{"id":%q,"name":"Beta","host_groups":[{"id":%q,"name":"Beta servers"}],"host_count":0,"conflict_count":1,"user_count":0,"active_30d":0,"outdated":0,"security":0}],"conflicts":[{"host_id":"h1","friendly_name":"web-h1","clients":["Acme","Beta"]}],"logins":{"state":"ready","message":""}}`, acme, g1, beta, g2)
 	if list.body != want {
 		t.Errorf("list: %s\nwant %s", list.body, want)
 	}

@@ -1,6 +1,7 @@
 import { moduleStatePresent } from "../../utils/license";
 
-export const CLIENTS_PATH = "/settings/clients";
+export const FLEET_PATH = "/fleet";
+export const OLD_CLIENTS_PATH = "/settings/clients";
 
 const CLIENT_LOGIN_MODULES = ["msp", "msp_clients"];
 

@@ -70,7 +70,6 @@ export const pageLoaders = {
 	Calendar: () => import("../pages/Calendar"),
 	SettingsCalendar: () => import("../pages/settings/SettingsCalendar"),
 	Fleet: () => import("../ee/msp/fleet/Fleet"),
-	MspClients: () => import("../ee/msp/manage/Clients"),
 	MspClientRoutes: () => import("../ee/msp/client/ClientRoutes"),
 };
 
@@ -135,8 +134,18 @@ const pagePrefetchers = {
 		qc.prefetchQuery(hostFilterOptionsQuery),
 	],
 	"/vulnerabilities": vulnPrefetch,
-	"/fleet": (qc) =>
-		hasCachedModule(qc, "msp") ? [qc.prefetchQuery(fleetClientsQuery)] : [],
+	"/fleet": (qc) => [
+		...(hasCachedModule(qc, "msp") &&
+		(permissions?.can_view_fleet === true ||
+			permissions?.can_manage_fleet === true)
+			? [qc.prefetchQuery(fleetClientsQuery)]
+			: []),
+		...(clientsPageOpens(qc.getQueryData(licenseEntitlementsQuery.queryKey)) &&
+		permissions?.can_view_users === true &&
+		permissions?.can_view_hosts === true
+			? [qc.prefetchQuery(mspClientsQuery)]
+			: []),
+	],
 	"/policies": (qc) => [
 		qc.prefetchQuery(policiesListQuery),
 		qc.prefetchQuery(policyUpgradeNotesQuery),
@@ -161,11 +170,6 @@ const pagePrefetchers = {
 			qc.prefetchQuery({ ...alertStatsQuery, staleTime: 30 * 1000 }),
 		];
 	},
-	"/settings/clients": (qc) =>
-		clientsPageOpens(qc.getQueryData(licenseEntitlementsQuery.queryKey)) &&
-		permissions?.can_view_hosts === true
-			? [qc.prefetchQuery(mspClientsQuery)]
-			: [],
 	"/settings/licence": licencePrefetch,
 	"/settings/billing": billingPrefetch,
 	"/settings/support": (qc) => [

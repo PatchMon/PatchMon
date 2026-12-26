@@ -1,14 +1,25 @@
 import { useAuth } from "../../../contexts/AuthContext";
 import { moduleStatePresent } from "../../../utils/license";
+import { useClientsAccess } from "../useClientsAccess";
 
 export const FLEET_PERMISSIONS = ["can_view_fleet", "can_manage_fleet"];
+export const FLEET_PAGE_PERMISSIONS = [...FLEET_PERMISSIONS, "can_view_users"];
+
+// The clients on this server need no msp module, only the rights that GET /msp/clients asks for.
+export const useFleetParts = () => {
+	const { entitlements, hasPermission } = useAuth();
+	const { canView } = useClientsAccess();
+	return {
+		servers:
+			moduleStatePresent(entitlements?.modules?.msp) &&
+			FLEET_PERMISSIONS.some((permission) => hasPermission(permission)),
+		shared: canView,
+	};
+};
 
 export const useCanOpenFleet = () => {
-	const { entitlements, hasPermission } = useAuth();
-	return (
-		moduleStatePresent(entitlements?.modules?.msp) &&
-		FLEET_PERMISSIONS.some((permission) => hasPermission(permission))
-	);
+	const { servers, shared } = useFleetParts();
+	return servers || shared;
 };
 
 export const useFleetAccess = () => {

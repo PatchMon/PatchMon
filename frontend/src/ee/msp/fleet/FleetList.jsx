@@ -6,8 +6,17 @@ import { formatDate, formatRelativeTime } from "../../../utils/api";
 import ClientActions from "./ClientActions";
 import { ActiveHostsInfo, Count, MUTED, TD, TH } from "./fleetCells";
 import { clientStatus, licenceText, memberPlace } from "./fleetText";
+import PlaceBadge from "./PlaceBadge";
 import { holdsLicence, providedLicence } from "./providedText";
 import ServerClients from "./ServerClients";
+import {
+	SharedActions,
+	SharedGroups,
+	SharedHosts,
+	SharedName,
+	SharedStatus,
+} from "./SharedClientCells";
+import SharedClientDetails from "./SharedClientDetails";
 
 const When = ({ at }) => (
 	<span title={formatDate(at)}>{formatRelativeTime(at)}</span>
@@ -38,6 +47,7 @@ const ClientName = ({ client, canRename, onRename }) => {
 					{!client.member.confirmed_at && " (not confirmed)"}
 				</p>
 			)}
+			<PlaceBadge place="own_server" />
 			{client.reference && (client.licence || client.provide_licence) && (
 				<p className={MUTED}>
 					Reference <span className="font-mono">{client.reference}</span>
@@ -177,20 +187,45 @@ const COLUMNS = [
 	{ label: "Hosts", info: true },
 	{ label: "Outdated hosts", short: "Outdated" },
 	{ label: "Hosts with security updates", short: "Security" },
-	{ label: "Last report" },
 ];
 
-const FleetList = ({ clients, access, busyId, onAction, onRename }) => {
+const FleetList = ({
+	rows,
+	access,
+	shared,
+	busyId,
+	onAction,
+	onRename,
+	onEdit,
+	onDelete,
+}) => {
 	const canRename = access.canManage && !access.ended;
 	const [openId, setOpenId] = useState(null);
+	const onlyShared = rows.every(({ place }) => place === "shared");
+	const columns = [
+		...COLUMNS,
+		{ label: onlyShared ? "Host groups" : "Last report" },
+	];
+	const toggle = (id) => setOpenId((current) => (current === id ? null : id));
+	const sharedActions = (client) => (
+		<SharedActions
+			client={client}
+			access={shared}
+			onEdit={onEdit}
+			onDelete={onDelete}
+		/>
+	);
+	const sharedDetails = (client) => (
+		<SharedClientDetails
+			client={client}
+			conflicts={shared.conflicts}
+			canAddUsers={shared.canAddUsers}
+		/>
+	);
 	const isOpen = (client) =>
 		openId === client.id && client.member?.client_count != null;
 	const clientsToggle = (client) => (
-		<ClientsToggle
-			client={client}
-			open={isOpen(client)}
-			onToggle={(id) => setOpenId((current) => (current === id ? null : id))}
-		/>
+		<ClientsToggle client={client} open={isOpen(client)} onToggle={toggle} />
 	);
 	const actions = (client) => (
 		<ClientActions
@@ -204,7 +239,51 @@ const FleetList = ({ clients, access, busyId, onAction, onRename }) => {
 	return (
 		<>
 			<ul className="grid gap-3 md:grid-cols-2 xl:hidden" data-glass-table>
-				{clients.map((client) => {
+				{rows.map(({ place, client }) => {
+					if (place === "shared") {
+						return (
+							<li key={client.id} className="card flex flex-col gap-3 p-4">
+								<SharedName
+									client={client}
+									open={openId === client.id}
+									onToggle={toggle}
+								/>
+								<div className="text-sm text-secondary-900 dark:text-white">
+									<SharedStatus client={client} />
+								</div>
+								<dl className="grid grid-cols-2 gap-3 text-sm text-secondary-900 dark:text-white">
+									<div>
+										<dt className={MUTED}>
+											Hosts <ActiveHostsInfo />
+										</dt>
+										<dd>
+											<SharedHosts client={client} />
+										</dd>
+									</div>
+									<div>
+										<dt className={MUTED}>Outdated hosts</dt>
+										<dd>
+											<Count value={client.outdated} tone="warning" />
+										</dd>
+									</div>
+									<div>
+										<dt className={MUTED}>Hosts with security updates</dt>
+										<dd>
+											<Count value={client.security} tone="danger" />
+										</dd>
+									</div>
+									<div>
+										<dt className={MUTED}>Host groups</dt>
+										<dd>
+											<SharedGroups client={client} />
+										</dd>
+									</div>
+								</dl>
+								{openId === client.id && sharedDetails(client)}
+								{sharedActions(client)}
+							</li>
+						);
+					}
 					const summary = client.member?.summary;
 					return (
 						<li key={client.id} className="card flex flex-col gap-3 p-4">
@@ -271,7 +350,7 @@ const FleetList = ({ clients, access, busyId, onAction, onRename }) => {
 					>
 						<thead className="bg-secondary-50 dark:bg-secondary-700">
 							<tr>
-								{COLUMNS.map(({ label, short, info }) => (
+								{columns.map(({ label, short, info }) => (
 									<th
 										key={label}
 										scope="col"
@@ -300,7 +379,56 @@ const FleetList = ({ clients, access, busyId, onAction, onRename }) => {
 							</tr>
 						</thead>
 						<tbody className="divide-y divide-secondary-200 bg-white dark:divide-secondary-600 dark:bg-secondary-800">
-							{clients.map((client) => {
+							{rows.map(({ place, client }) => {
+								if (place === "shared") {
+									const open = openId === client.id;
+									return (
+										<Fragment key={client.id}>
+											<tr className="transition-colors hover:bg-secondary-50 dark:hover:bg-secondary-700">
+												<td className={`${TD} min-w-[10.5rem] max-w-[18rem]`}>
+													<SharedName
+														client={client}
+														open={open}
+														onToggle={toggle}
+													/>
+												</td>
+												<td className={`${TD} min-w-[9rem] max-w-[14rem]`}>
+													<SharedStatus client={client} />
+												</td>
+												<td className={TD}>
+													<SharedHosts client={client} />
+												</td>
+												<td className={TD}>
+													<Count value={client.outdated} tone="warning" />
+												</td>
+												<td className={TD}>
+													<Count value={client.security} tone="danger" />
+												</td>
+												<td className={`${TD} min-w-[8.5rem] max-w-[14rem]`}>
+													{!onlyShared && (
+														<span className={MUTED}>Host groups</span>
+													)}
+													<span className="block">
+														<SharedGroups client={client} />
+													</span>
+												</td>
+												<td className={`${TD} min-w-[13.5rem]`}>
+													{sharedActions(client)}
+												</td>
+											</tr>
+											{open && (
+												<tr>
+													<td
+														colSpan={columns.length + 1}
+														className="bg-secondary-50 px-6 py-4 dark:bg-secondary-900/40"
+													>
+														{sharedDetails(client)}
+													</td>
+												</tr>
+											)}
+										</Fragment>
+									);
+								}
 								const summary = client.member?.summary;
 								return (
 									<Fragment key={client.id}>
@@ -346,7 +474,7 @@ const FleetList = ({ clients, access, busyId, onAction, onRename }) => {
 										{isOpen(client) && (
 											<tr>
 												<td
-													colSpan={COLUMNS.length + 1}
+													colSpan={columns.length + 1}
 													className="bg-secondary-50 px-6 py-4 dark:bg-secondary-900/40"
 												>
 													<ServerClients client={client} />
