@@ -45,6 +45,7 @@ type UsersHandler struct {
 	audit                *store.AuditLogsStore
 	tfaReplay            *store.TfaReplayStore
 	terminals            *TerminalConns
+	outputStreams        *TerminalConns
 	joining              func(context.Context) bool
 }
 

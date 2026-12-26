@@ -51,3 +51,13 @@ func (h *scopeHook) ClientDB(ctx context.Context, normal *database.DB) (*databas
 	}
 	return h.pools.get(ctx, normal)
 }
+
+func (h *scopeHook) HasClients(ctx context.Context, query clientscope.QueryRow) (has bool, err error) {
+	err = query(ctx, `SELECT EXISTS (SELECT 1 FROM msp_clients)`).Scan(&has)
+	return has, err
+}
+
+func (h *scopeHook) BelongsToClient(ctx context.Context, query clientscope.QueryRow, userID string) (belongs bool, err error) {
+	err = query(ctx, `SELECT EXISTS (SELECT 1 FROM msp_client_users WHERE user_id = $1)`, userID).Scan(&belongs)
+	return belongs, err
+}

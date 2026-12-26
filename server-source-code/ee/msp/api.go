@@ -47,8 +47,8 @@ type api struct {
 	ensureRole roleStateFunc
 	loginState roleStateFunc
 
-	terminals interface {
-		CloseTerminals(r *http.Request, userID string)
+	live interface {
+		CloseLiveConnections(r *http.Request, userID string)
 	}
 }
 
@@ -192,14 +192,6 @@ func mayEditClients(c store.RoleCheck) bool {
 	return mayManageClients(c) && c.Caller.CanViewUsers && c.Caller.CanViewHosts
 }
 
-func mayCreateClientUser(c store.RoleCheck) bool {
-	return mayManageClients(c) && handler.CallerStillGrants(c)
-}
-
-func mayChangeClientUser(c store.RoleCheck) bool {
-	return mayManageClients(c) && handler.CallerStillCovers(c)
-}
-
 func (a *api) createClient(w http.ResponseWriter, r *http.Request) {
 	name, groups, ok := readClient(w, r, false)
 	if !ok {
@@ -304,7 +296,7 @@ func (a *api) createUser(w http.ResponseWriter, r *http.Request) {
 	if entry := hostctx.EntryFromContext(r.Context()); entry != nil {
 		maxUsers = entry.MaxUsers
 	}
-	out, err := createClientUser(r.Context(), a.d.Users.Store(), u, chi.URLParam(r, "id"), role, maxUsers, handler.CallerExpect(r, mayCreateClientUser), handler.NewAuditEntry(r, auditUserCreated))
+	out, err := createClientUser(r.Context(), a.d.Users.Store(), u, chi.URLParam(r, "id"), role, maxUsers, handler.CallerExpect(r, mayManageClients), handler.NewAuditEntry(r, auditUserCreated))
 	if err != nil {
 		a.writeError(w, "create the user", err)
 		return
@@ -345,7 +337,7 @@ func (a *api) mayChange(w http.ResponseWriter, r *http.Request, u *models.User) 
 }
 
 func adminAct(r *http.Request, u *models.User) store.AdminAct {
-	return store.AdminAct{Expect: store.AdminEditExpect{Role: u.Role, IsActive: u.IsActive}, Caller: handler.CallerExpect(r, mayChangeClientUser)}
+	return store.AdminAct{Expect: store.AdminEditExpect{Role: u.Role, IsActive: u.IsActive}, Caller: handler.CallerExpect(r, mayManageClients)}
 }
 
 func (a *api) setUser(w http.ResponseWriter, r *http.Request) {
@@ -365,7 +357,12 @@ func (a *api) setUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	wasStaff := u.Role != models.RoleMSPClient
-	if wasStaff && !a.loginsReady(w, r) {
+	current, err := a.clients.User(r.Context(), u.ID)
+	if err != nil {
+		a.fail(w, "load the user's client", err)
+		return
+	}
+	if current == nil && !a.loginsReady(w, r) {
 		return
 	}
 	out, err := setClientUser(r.Context(), a.d.Users.Store(), u.ID, adminAct(r, u), req.ClientID, role, handler.NewAuditEntry(r, auditUserSet))
@@ -374,7 +371,7 @@ func (a *api) setUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if wasStaff {
-		a.terminals.CloseTerminals(r, u.ID)
+		a.live.CloseLiveConnections(r, u.ID)
 		a.notify(r, "user_role_changed", "warning", "User Role Changed", u, "User "+u.Username+" changed from the staff role "+u.Role+" to a user of client "+out.ClientName+" with role "+role+".",
 			map[string]any{"old_role": u.Role, "new_role": role, "client_id": out.ClientID, "changed_by": callerID(r)})
 	}
@@ -408,7 +405,7 @@ func (a *api) releaseUser(w http.ResponseWriter, r *http.Request) {
 		a.writeError(w, "change the user", err)
 		return
 	}
-	a.terminals.CloseTerminals(r, u.ID)
+	a.live.CloseLiveConnections(r, u.ID)
 	a.notify(r, "user_role_changed", "warning", "User Role Changed", u, "User "+u.Username+" changed from a client user to the staff role "+role+".",
 		map[string]any{"old_role": u.Role, "new_role": role, "changed_by": callerID(r)})
 	handler.JSON(w, http.StatusOK, map[string]string{"message": "User is now a staff user", "role": role})

@@ -98,7 +98,8 @@ func (g *PolicyGuard) For(r *http.Request, hosts hostLister) store.PolicyWriteCh
 	if g == nil {
 		return nil
 	}
-	return &automationCheck{hosts: hosts,
+	actor, _ := r.Context().Value(middleware.UserIDKey).(string)
+	return &automationCheck{hosts: hosts, actor: actor,
 		canPatch:     roleHasPermission(r, g.perms, "can_manage_patching"),
 		canReboot:    roleHasPermission(r, g.perms, "can_reboot_hosts"),
 		canHosts:     roleHasPermission(r, g.perms, "can_manage_hosts"),
@@ -194,6 +195,7 @@ func hostsOfPolicies(ids ...string) hostLister {
 
 type automationCheck struct {
 	hosts          hostLister
+	actor          string
 	canPatch       bool
 	canReboot      bool
 	canHosts       bool
@@ -207,6 +209,11 @@ type automationCheck struct {
 }
 
 func (c *automationCheck) Before(ctx context.Context, q *db.Queries) error {
+	if c.actor != "" {
+		if err := q.SetAuditActor(ctx, c.actor); err != nil {
+			return err
+		}
+	}
 	if c.hosts != nil {
 		ids, err := c.hosts(ctx, q)
 		if err != nil {

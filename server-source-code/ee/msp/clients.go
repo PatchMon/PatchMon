@@ -55,13 +55,21 @@ type clientUser struct {
 	Role       string `json:"role"`
 }
 
+// listedUser is a client user, or an account that no one has assigned yet when ClientID is nil.
+type listedUser struct {
+	UserID     string  `json:"user_id"`
+	ClientID   *string `json:"client_id"`
+	ClientName *string `json:"client_name"`
+	Role       *string `json:"role"`
+}
+
 type clientStore struct {
 	db    database.DBProvider
 	users *store.UsersStore
 }
 
-func newClientStore(db database.DBProvider) *clientStore {
-	return &clientStore{db: db, users: store.NewUsersStore(db)}
+func newClientStore(db database.DBProvider, users *store.UsersStore) *clientStore {
+	return &clientStore{db: db, users: users}
 }
 
 func (s *clientStore) List(ctx context.Context) ([]client, error) {
@@ -115,14 +123,14 @@ func (s *clientStore) Conflicts(ctx context.Context) ([]conflict, error) {
 	return out, nil
 }
 
-func (s *clientStore) Users(ctx context.Context) ([]clientUser, error) {
+func (s *clientStore) Users(ctx context.Context) ([]listedUser, error) {
 	rows, err := s.db.DB(ctx).Queries.ListMSPClientUsers(ctx)
 	if err != nil {
 		return nil, err
 	}
-	out := make([]clientUser, 0, len(rows))
+	out := make([]listedUser, 0, len(rows))
 	for _, r := range rows {
-		out = append(out, clientUser(r))
+		out = append(out, listedUser(r))
 	}
 	return out, nil
 }
@@ -188,8 +196,8 @@ func (s *clientStore) Delete(ctx context.Context, id string, caller store.Caller
 
 func (s *clientStore) write(ctx context.Context, caller store.CallerExpect, audit store.AuditEntry, change func(*db.Queries) (*client, map[string]any, error)) (*client, error) {
 	var out *client
-	err := s.users.AdminTx(ctx, func(tx *store.AdminTx) error {
-		if err := tx.CheckCaller(ctx, caller); err != nil {
+	err := s.users.AdminTx(ctx, caller, func(tx *store.AdminTx) error {
+		if err := tx.CheckCaller(ctx); err != nil {
 			return err
 		}
 		c, meta, err := change(tx.Q)

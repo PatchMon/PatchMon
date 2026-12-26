@@ -11,8 +11,8 @@ import (
 func createClientUser(ctx context.Context, users *store.UsersStore, u *models.User, clientID, role string, maxUsers *int, caller store.CallerExpect, audit store.AuditEntry) (*clientUser, error) {
 	u.Role = models.RoleMSPClient
 	var out *clientUser
-	err := users.AdminTx(ctx, func(tx *store.AdminTx) error {
-		if err := tx.CheckGrant(ctx, caller, "", role); err != nil {
+	err := users.AdminTx(ctx, caller, func(tx *store.AdminTx) error {
+		if err := tx.CheckGrant(ctx, role); err != nil {
 			return err
 		}
 		if maxUsers != nil {
@@ -57,11 +57,11 @@ func saveClientUser(ctx context.Context, tx *store.AdminTx, userID, clientID, ro
 // loses their sessions, trusted devices, calendar feeds, MCP grants and account link in the same transaction.
 func setClientUser(ctx context.Context, users *store.UsersStore, userID string, act store.AdminAct, clientID, role string, audit store.AuditEntry) (*clientUser, error) {
 	wasStaff := act.Expect.Role != models.RoleMSPClient
-	revoke := store.AccessRevocation{Sessions: wasStaff, TrustedDevices: wasStaff, AccountLink: wasStaff, By: &act,
+	revoke := store.AccessRevocation{AccountLink: wasStaff, By: &act,
 		MCP: store.MCPAuditEntry{ActorID: act.Caller.ID, Detail: "role_changed", IP: act.Caller.IP}}
 	var out *clientUser
 	err := users.ChangeRevoking(ctx, userID, revoke, func(tx *store.AdminTx) error {
-		if err := tx.CheckGrant(ctx, act.Caller, act.Expect.Role, role); err != nil {
+		if err := tx.CheckGrant(ctx, role); err != nil {
 			return err
 		}
 		if _, err := tx.Q.GetMSPClientForShare(ctx, clientID); err != nil {
@@ -77,7 +77,7 @@ func setClientUser(ctx context.Context, users *store.UsersStore, userID string, 
 			if len(tokens) > 0 {
 				return errOwnsAPITokens
 			}
-			if err := tx.SetRole(ctx, userID, act.Caller.ID, models.RoleMSPClient); err != nil {
+			if err := tx.SetRole(ctx, models.RoleMSPClient); err != nil {
 				return err
 			}
 		} else {
@@ -99,14 +99,14 @@ func setClientUser(ctx context.Context, users *store.UsersStore, userID string, 
 	return out, nil
 }
 
-// releaseClientUser turns a client user into a staff user with role and ends their sessions.
+// releaseClientUser turns a client user, or an account without a client, into a staff user with role and ends their sessions and trusted devices.
 func releaseClientUser(ctx context.Context, users *store.UsersStore, userID string, act store.AdminAct, role string, audit store.AuditEntry) error {
 	if act.Expect.Role != models.RoleMSPClient || role == models.RoleMSPClient {
 		return store.ErrReservedRole
 	}
-	revoke := store.AccessRevocation{Sessions: true, By: &act, MCP: store.MCPAuditEntry{ActorID: act.Caller.ID, Detail: "role_changed", IP: act.Caller.IP}}
+	revoke := store.AccessRevocation{By: &act, MCP: store.MCPAuditEntry{ActorID: act.Caller.ID, Detail: "role_changed", IP: act.Caller.IP}}
 	return users.ChangeRevoking(ctx, userID, revoke, func(tx *store.AdminTx) error {
-		if err := tx.CheckGrant(ctx, act.Caller, act.Expect.Role, role); err != nil {
+		if err := tx.CheckGrant(ctx, role); err != nil {
 			return err
 		}
 		meta := map[string]any{"role": role}
@@ -120,7 +120,7 @@ func releaseClientUser(ctx context.Context, users *store.UsersStore, userID stri
 		if err := tx.Q.DeleteMSPClientUser(ctx, userID); err != nil {
 			return err
 		}
-		if err := tx.SetRole(ctx, userID, act.Caller.ID, role); err != nil {
+		if err := tx.SetRole(ctx, role); err != nil {
 			return err
 		}
 		audit.TargetUserID, audit.Metadata = userID, meta

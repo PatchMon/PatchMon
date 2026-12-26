@@ -7,6 +7,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/PatchMon/PatchMon/server-source-code/internal/clientscope"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
@@ -328,6 +329,8 @@ type OidcLoginProfile struct {
 	LastName  *string
 	// VerifiedEmail is the email the identity provider verified in this sign-in, else empty.
 	VerifiedEmail string
+	// GroupRole is the role an SSO group gives, else empty. Only it can make staff of an unassigned account.
+	GroupRole string
 }
 
 // OidcRoleSyncResult is the user's role and activation as stored under the lock.
@@ -341,11 +344,11 @@ type OidcRoleSyncResult struct {
 // writes nothing for an inactive user. When the change would remove the last
 // active superadmin or administrator it records the login with the stored role
 // kept, writes refused as an audit record, and returns ErrLastSuperadmin or ErrLastAdmin.
-// A client user keeps models.RoleMSPClient, and nobody is given it.
+// A client user keeps models.RoleMSPClient, and nobody is given it. An account that holds it without a client takes p.GroupRole.
 func (s *UsersStore) ApplyOidcRoleSync(ctx context.Context, id string, p OidcLoginProfile, role string, refused AuditEntry) (OidcRoleSyncResult, error) {
 	var stored OidcRoleSyncResult
 	var guard error
-	err := s.inAdminTx(ctx, func(q *db.Queries) error {
+	err := adminPgxTx(ctx, s.db, func(tx pgx.Tx, q *db.Queries) error {
 		b, err := q.GetUserByIDForUpdate(ctx, id)
 		if err != nil {
 			return err
@@ -354,7 +357,11 @@ func (s *UsersStore) ApplyOidcRoleSync(ctx context.Context, id string, p OidcLog
 		if !b.IsActive {
 			return nil
 		}
-		if b.Role == models.RoleMSPClient || role == models.RoleMSPClient {
+		if b.Role == models.RoleMSPClient {
+			if role, err = reservedRoleAfterSSO(ctx, tx, id, p.GroupRole); err != nil {
+				return err
+			}
+		} else if role == models.RoleMSPClient {
 			role = b.Role
 		}
 		guard, err = oidcRoleSyncGuard(ctx, q, b, role, s.signInPolicy)
@@ -432,6 +439,18 @@ func (s *UsersStore) RecordOidcLoginKeepRole(ctx context.Context, id string, p O
 		return OidcRoleSyncResult{}, err
 	}
 	return stored, nil
+}
+
+func reservedRoleAfterSSO(ctx context.Context, tx pgx.Tx, userID, groupRole string) (string, error) {
+	hook := clientscope.Installed()
+	if groupRole == "" || hook == nil {
+		return models.RoleMSPClient, nil
+	}
+	belongs, err := hook.BelongsToClient(ctx, tx.QueryRow, userID)
+	if err != nil || belongs {
+		return models.RoleMSPClient, err
+	}
+	return groupRole, nil
 }
 
 func oidcRoleSyncGuard(ctx context.Context, q *db.Queries, b db.User, role string, policy SignInPolicyFunc) (refusal, err error) {
@@ -597,6 +616,10 @@ func (s *UsersStore) inAdminTx(ctx context.Context, fn func(*db.Queries) error) 
 }
 
 func adminTx(ctx context.Context, p database.DBProvider, fn func(*db.Queries) error) error {
+	return adminPgxTx(ctx, p, func(_ pgx.Tx, q *db.Queries) error { return fn(q) })
+}
+
+func adminPgxTx(ctx context.Context, p database.DBProvider, fn func(pgx.Tx, *db.Queries) error) error {
 	d := p.DB(ctx)
 	tx, err := d.Begin(ctx)
 	if err != nil {
@@ -607,7 +630,7 @@ func adminTx(ctx context.Context, p database.DBProvider, fn func(*db.Queries) er
 	if err := q.LockAdminSet(ctx); err != nil {
 		return err
 	}
-	if err := fn(q); err != nil {
+	if err := fn(tx, q); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)

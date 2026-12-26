@@ -60,9 +60,10 @@ WHERE host_group_id = ANY(sqlc.arg(group_ids)::text[]) AND client_id <> sqlc.arg
 ORDER BY host_group_id;
 
 -- name: ListMSPClientUsers :many
-SELECT u.user_id, u.client_id, c.name AS client_name, u.role
-FROM msp_client_users u JOIN msp_clients c ON c.id = u.client_id
-ORDER BY LOWER(c.name), u.user_id;
+SELECT a.id AS user_id, u.client_id, c.name AS client_name, u.role
+FROM users a LEFT JOIN msp_client_users u ON u.user_id = a.id LEFT JOIN msp_clients c ON c.id = u.client_id
+WHERE a.role = 'patchmon_msp_client'
+ORDER BY LOWER(c.name) NULLS FIRST, a.id;
 
 -- name: GetMSPClientUser :one
 SELECT u.user_id, u.client_id, c.name AS client_name, u.role

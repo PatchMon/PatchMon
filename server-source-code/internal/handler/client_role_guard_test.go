@@ -9,9 +9,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/auth/oidc"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/clientscope"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
@@ -255,14 +257,14 @@ func TestAClientUserWithoutTheMSPModuleReachesNothing(t *testing.T) {
 	}
 }
 
-func TestCloseTerminalsClosesOnlyThatUsersTerminals(t *testing.T) {
+func TestCloseLiveConnectionsClosesOnlyThatUsersTerminals(t *testing.T) {
 	conns := NewTerminalConns()
 	h := (&UsersHandler{}).WithTerminalConns(conns)
 	closed := make(chan string, 2)
 	for _, id := range []string{"a", "b"} {
 		conns.add(context.Background(), id, "s", func(string) { closed <- id })
 	}
-	h.CloseTerminals(httptest.NewRequest(http.MethodPut, "/", nil), "a")
+	h.CloseLiveConnections(httptest.NewRequest(http.MethodPut, "/", nil), "a")
 	select {
 	case id := <-closed:
 		if id != "a" {
@@ -273,5 +275,102 @@ func TestCloseTerminalsClosesOnlyThatUsersTerminals(t *testing.T) {
 	}
 	if n := conns.CloseUser(context.Background(), "b", "test"); n != 1 {
 		t.Errorf("%d terminals left for the other user, want 1", n)
+	}
+}
+
+type clientsHook struct{ clientscope.Hook }
+
+func (clientsHook) HasClients(ctx context.Context, query clientscope.QueryRow) (has bool, err error) {
+	return has, query(ctx, `SELECT EXISTS (SELECT 1 FROM msp_clients)`).Scan(&has)
+}
+
+func (clientsHook) BelongsToClient(ctx context.Context, query clientscope.QueryRow, userID string) (belongs bool, err error) {
+	return belongs, query(ctx, `SELECT EXISTS (SELECT 1 FROM msp_client_users WHERE user_id = $1)`, userID).Scan(&belongs)
+}
+
+func TestSSOAccountsNobodyAssigned(t *testing.T) {
+	ctx := context.Background()
+	d := pgtest.OpenEmpty(t)
+	before := clientscope.Installed()
+	clientscope.Install(clientsHook{})
+	t.Cleanup(func() { clientscope.Install(before) })
+	h, users := newAdminEditHandler(d, d, d)
+	h.db = d
+	super := seedEditUser(t, users, "superadmin")
+	sso := func(sync bool) *OidcHandler {
+		return &OidcHandler{cfg: &config.Config{}, users: users, entries: map[string]*oidcContextEntry{"": {
+			resolved:        &config.ResolvedOidcConfig{IssuerURL: "https://idp.example", AutoCreateUsers: true, DefaultRole: "user", SyncRoles: sync, AdminGroup: "admins"},
+			configuredValid: true, expiresAt: time.Now().Add(time.Hour),
+		}}}
+	}
+	r := httptest.NewRequest(http.MethodGet, "/api/v1/auth/oidc/callback", nil)
+	signIn := func(sync bool, sub string, groups ...string) *models.User {
+		t.Helper()
+		o, info := sso(sync), &oidc.UserInfo{Issuer: "https://idp.example", Sub: sub, Email: sub + "@client.test", EmailVerified: true, PreferredUsername: sub, Groups: groups}
+		u, fail := o.resolveOidcUser(ctx, info)
+		if u == nil {
+			t.Fatalf("%s: %s", sub, fail)
+		}
+		if fail := o.finishOidcSignIn(r, u, info); fail != "" {
+			t.Fatalf("%s: %s", sub, fail)
+		}
+		stored, err := users.GetByID(ctx, u.ID)
+		if err != nil || stored.Role != u.Role {
+			t.Fatalf("%s: session role %s, stored %+v %v", sub, u.Role, stored, err)
+		}
+		return stored
+	}
+	want := func(what string, u *models.User, role string) {
+		t.Helper()
+		if u.Role != role {
+			t.Errorf("%s: role %s, want %s", what, u.Role, role)
+		}
+	}
+	want("no clients yet", signIn(false, "early"), "user")
+
+	client := seedClientUser(t, d)
+	if _, err := d.Exec(ctx, `UPDATE users SET email = $1 || '@client.test' WHERE id = $1`, client.ID); err != nil {
+		t.Fatal(err)
+	}
+	for _, sync := range []bool{false, true} {
+		want("client user in an admin group", signIn(sync, client.ID, "admins"), models.RoleMSPClient)
+	}
+	if got := callAdmin(t, d, h.Delete, http.MethodDelete, super, client.ID, ""); got.code != http.StatusOK {
+		t.Fatalf("delete: %d %v", got.code, got.body)
+	}
+	want("the same person after their account was deleted", signIn(false, client.ID), models.RoleMSPClient)
+	want("again, with role sync and no group", signIn(true, client.ID), models.RoleMSPClient)
+	want("again, in an admin group without role sync", signIn(false, client.ID, "admins"), models.RoleMSPClient)
+	want("again, in an admin group with role sync", signIn(true, client.ID, "admins"), "admin")
+
+	want("a new account in an admin group, without role sync", signIn(false, "grouped", "admins"), "admin")
+	want("a new account in an admin group, with role sync", signIn(true, "grouped2", "admins"), "admin")
+	want("a new account in an unknown group", signIn(true, "other", "sales"), models.RoleMSPClient)
+	want("a staff account from before, without role sync", signIn(false, "early"), "user")
+}
+
+func TestTokensOfClientUsersAnswer409(t *testing.T) {
+	d := pgtest.OpenEmpty(t)
+	client := seedClientUser(t, d)
+	h := NewAutoEnrollmentHandler(store.NewAutoEnrollmentStore(d), store.NewHostGroupsStore(d), store.NewHostsStore(d), store.NewSettingsStore(d), nil, nil, &config.Config{})
+	call := func(fn http.HandlerFunc, method, id, body string) *httptest.ResponseRecorder {
+		rctx := chi.NewRouteContext()
+		rctx.URLParams.Add("tokenId", id)
+		ctx := context.WithValue(context.WithValue(context.Background(), chi.RouteCtxKey, rctx), middleware.UserIDKey, client.ID)
+		rec := httptest.NewRecorder()
+		fn(rec, httptest.NewRequest(method, "/auto-enrollment/tokens", strings.NewReader(body)).WithContext(ctx))
+		return rec
+	}
+	if rec := call(h.Create, http.MethodPost, "", `{"token_name":"t"}`); rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "client user") {
+		t.Errorf("create: %d %s", rec.Code, rec.Body)
+	}
+	if _, err := d.Exec(context.Background(), `INSERT INTO auto_enrollment_tokens (id, token_name, token_key, token_secret, created_by_user_id, is_active, allowed_ip_ranges, updated_at) VALUES ('off', 't', 'k', 's', $1, false, '{}', NOW())`, client.ID); err != nil {
+		t.Fatal(err)
+	}
+	if rec := call(h.Update, http.MethodPatch, "off", `{"is_active":true}`); rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "client user") {
+		t.Errorf("switch on: %d %s", rec.Code, rec.Body)
+	}
+	if rec := call(h.Update, http.MethodPatch, "off", `{"token_name":"renamed"}`); rec.Code != http.StatusOK {
+		t.Errorf("rename: %d %s", rec.Code, rec.Body)
 	}
 }

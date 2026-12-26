@@ -6,6 +6,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/PatchMon/PatchMon/server-source-code/internal/clientscope"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
@@ -150,6 +151,33 @@ func (s *UsersStore) CreateOidcUser(ctx context.Context, u *models.User, oidcSub
 	return s.db.DB(ctx).Queries.CreateOidcUser(ctx, oidcUserParams(u, oidcSub, oidcProvider, avatarURL))
 }
 
+// CreateSelfMadeOidcUser is CreateOidcUser for someone whom no SSO group gives a role.
+func (s *UsersStore) CreateSelfMadeOidcUser(ctx context.Context, u *models.User, oidcSub, oidcProvider string, avatarURL *string) error {
+	if err := s.selfMadeRole(ctx, &u.Role); err != nil {
+		return err
+	}
+	return s.db.DB(ctx).Queries.CreateOidcUser(ctx, oidcUserParams(u, oidcSub, oidcProvider, avatarURL))
+}
+
+// selfMadeRole takes the default role from an account nobody assigned once the database has clients, so that it is never staff.
+func (s *UsersStore) selfMadeRole(ctx context.Context, role *string) error {
+	if *role == models.RoleMSPClient {
+		return ErrReservedRole
+	}
+	hook := clientscope.Installed()
+	if hook == nil {
+		return nil
+	}
+	has, err := hook.HasClients(ctx, s.db.DB(ctx).RawQueryRow)
+	if err != nil {
+		return err
+	}
+	if has {
+		*role = models.RoleMSPClient
+	}
+	return nil
+}
+
 func oidcUserParams(u *models.User, oidcSub, oidcProvider string, avatarURL *string) db.CreateOidcUserParams {
 	if u.ID == "" {
 		u.ID = uuid.New().String()
@@ -247,8 +275,8 @@ func (s *UsersStore) CountAdmins(ctx context.Context) (int, error) {
 
 // Create creates a user who signed up with an email of their own.
 func (s *UsersStore) Create(ctx context.Context, u *models.User) error {
-	if u.Role == models.RoleMSPClient {
-		return ErrReservedRole
+	if err := s.selfMadeRole(ctx, &u.Role); err != nil {
+		return err
 	}
 	return s.db.DB(ctx).Queries.CreateUser(ctx, userParams(u, EmailSetBySelf))
 }
@@ -358,8 +386,8 @@ func (s *UsersStore) GetByDiscordIDOrEmail(ctx context.Context, discordID, email
 
 // CreateDiscordUser creates a new user from Discord OAuth.
 func (s *UsersStore) CreateDiscordUser(ctx context.Context, id, username, email, role string, discordID, discordUsername, discordAvatar *string, discordLinkedAt time.Time) error {
-	if role == models.RoleMSPClient {
-		return ErrReservedRole
+	if err := s.selfMadeRole(ctx, &role); err != nil {
+		return err
 	}
 	d := s.db.DB(ctx)
 	now := time.Now()

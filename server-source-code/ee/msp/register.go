@@ -20,7 +20,7 @@ func mount(r chi.Router, d server.ModuleDeps) {
 }
 
 func newAPI(d server.ModuleDeps) *api {
-	return &api{d: d, clients: newClientStore(d.DB), ensureRole: ensureRole, loginState: loginState, terminals: d.Users}
+	return &api{d: d, clients: newClientStore(d.DB, d.Users.Store()), ensureRole: ensureRole, loginState: loginState, live: d.Users}
 }
 
 func (a *api) routes(r chi.Router) {

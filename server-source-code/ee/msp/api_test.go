@@ -76,8 +76,8 @@ func newAPIRig(t *testing.T, modules ...string) *apiRig {
 		return x.state, nil
 	}
 	x.a = newAPI(server.ModuleDeps{DB: d, Permissions: perms, License: apiLicence(t, d, modules), Log: log, Users: users})
-	x.a.clients, x.a.ensureRole, x.a.loginState = newClientStore(x.hook), state, state
-	x.a.terminals = x
+	x.a.clients, x.a.ensureRole, x.a.loginState = newClientStore(x.hook, store.NewUsersStore(x.hook)), state, state
+	x.a.live = x
 	r := chi.NewRouter()
 	r.Use(func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -140,7 +140,9 @@ func licenceFor(t *testing.T, d *database.DB, modules []string, valid time.Durat
 	return svc
 }
 
-func (x *apiRig) CloseTerminals(_ *http.Request, id string) { x.terminals = append(x.terminals, id) }
+func (x *apiRig) CloseLiveConnections(_ *http.Request, id string) {
+	x.terminals = append(x.terminals, id)
+}
 
 func (x *apiRig) exec(sql string, args ...any) {
 	x.t.Helper()
@@ -592,8 +594,8 @@ func TestALapsedLicenceIsNamedInTheRefusal(t *testing.T) {
 
 func TestTheAPIClosesTerminalsThroughTheUsersHandler(t *testing.T) {
 	users := handler.NewUsersHandler(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
-	if a := newAPI(server.ModuleDeps{Users: users}); a.terminals != any(users) {
-		t.Errorf("terminals are closed by %p, want the server's users handler %p", a.terminals, users)
+	if a := newAPI(server.ModuleDeps{Users: users}); a.live != any(users) {
+		t.Errorf("terminals are closed by %p, want the server's users handler %p", a.live, users)
 	}
 }
 
@@ -709,6 +711,37 @@ func TestARoleThatChangesMeanwhileIsNotHandedOut(t *testing.T) {
 				t.Errorf("%s, role %s: carried out", name, when)
 			}
 		}
+	}
+}
+
+func TestAccountsNobodyAssigned(t *testing.T) {
+	x := newAPIRig(t, Module)
+	c := x.newClient("Acme")
+	first, second := x.user(models.RoleMSPClient), x.user(models.RoleMSPClient)
+	x.must(http.StatusCreated, http.MethodPost, "/clients/"+c+"/users", newUserBody("alice", "readonly"))
+	alice := x.text(`SELECT id FROM users WHERE username = 'alice'`)
+	list := x.must(http.StatusOK, http.MethodGet, "/client-users", nil)
+	for _, want := range []string{fmt.Sprintf(`{"user_id":%q,"client_id":null,"client_name":null,"role":null}`, first), fmt.Sprintf(`{"user_id":%q,"client_id":null,"client_name":null,"role":null}`, second),
+		fmt.Sprintf(`{"user_id":%q,"client_id":%q,"client_name":"Acme","role":"readonly"}`, alice, c)} {
+		if !strings.Contains(list.body, want) {
+			t.Errorf("list %s\nmisses %s", list.body, want)
+		}
+	}
+	if n := len(list.json["users"].([]any)); n != 3 {
+		t.Errorf("%d users listed", n)
+	}
+	x.state = LoginState{State: "needs_admin", Message: "m"}
+	if a := x.as(x.boss, http.MethodPut, "/client-users/"+first, map[string]any{"client_id": c, "role": "readonly"}); a.status != http.StatusConflict || a.code() != "logins_not_ready" {
+		t.Errorf("assigned before logins are ready: %d %s", a.status, a.body)
+	}
+	x.state = LoginState{State: "ready"}
+	x.must(http.StatusOK, http.MethodPut, "/client-users/"+first, map[string]any{"client_id": c, "role": "readonly"})
+	if a := x.as(first, http.MethodGet, "/me", nil); a.status != http.StatusOK || !strings.Contains(a.body, "Acme") {
+		t.Errorf("after assigning: %d %s", a.status, a.body)
+	}
+	x.must(http.StatusOK, http.MethodDelete, "/client-users/"+second, map[string]any{"role": "host_manager"})
+	if got := x.text(`SELECT role FROM users WHERE id = $1`, second); got != "host_manager" {
+		t.Errorf("made staff: %s", got)
 	}
 }
 

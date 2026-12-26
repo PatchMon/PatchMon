@@ -71,6 +71,9 @@ type PatchingHandler struct {
 	permissions *store.PermissionsStore
 	audit       *store.AuditLogsStore
 	policies    effectivePolicies
+
+	outputStreams  *TerminalConns
+	streamSessions *store.SessionsStore
 }
 
 type effectivePolicies interface {

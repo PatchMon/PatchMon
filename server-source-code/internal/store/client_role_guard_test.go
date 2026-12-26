@@ -6,12 +6,14 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/PatchMon/PatchMon/server-source-code/internal/clientscope"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
@@ -214,5 +216,120 @@ func TestEditingATokenWaitsForItsOwnersDeletion(t *testing.T) {
 	}
 	if tok, err := s.GetRaw(ctx, "tok"); err != nil || tok.TokenName != "b" || tok.CreatedByUserID != nil {
 		t.Errorf("stored %+v %v", tok, err)
+	}
+}
+
+type clientsHook struct {
+	clientscope.Hook
+	asked int
+	fail  error
+}
+
+func (h *clientsHook) HasClients(ctx context.Context, query clientscope.QueryRow) (has bool, err error) {
+	h.asked++
+	if h.fail != nil {
+		return false, h.fail
+	}
+	return has, query(ctx, `SELECT EXISTS (SELECT 1 FROM msp_clients)`).Scan(&has)
+}
+
+func (h *clientsHook) BelongsToClient(ctx context.Context, query clientscope.QueryRow, userID string) (belongs bool, err error) {
+	return belongs, query(ctx, `SELECT EXISTS (SELECT 1 FROM msp_client_users WHERE user_id = $1)`, userID).Scan(&belongs)
+}
+
+func installClientsHook(t *testing.T) *clientsHook {
+	t.Helper()
+	before, h := clientscope.Installed(), &clientsHook{}
+	clientscope.Install(h)
+	t.Cleanup(func() { clientscope.Install(before) })
+	return h
+}
+
+func TestSelfMadeAccountsAreNotStaffOnceThereAreClients(t *testing.T) {
+	ctx := context.Background()
+	d := pgtest.OpenEmpty(t)
+	users := NewUsersStore(d)
+	n := 0
+	fresh := func() *models.User {
+		n++
+		id := fmt.Sprintf("self%d", n)
+		return &models.User{ID: id, Username: "name-" + id, Email: id + "@example.com", Role: "user", IsActive: true}
+	}
+	ways := map[string]func(*models.User) error{
+		"sign-up":             func(u *models.User) error { return users.Create(ctx, u) },
+		"SSO without a group": func(u *models.User) error { return users.CreateSelfMadeOidcUser(ctx, u, "sub-"+u.ID, "idp", nil) },
+		"Discord": func(u *models.User) error {
+			return users.CreateDiscordUser(ctx, u.ID, u.Username, u.Email, u.Role, &u.ID, &u.Username, nil, time.Now())
+		},
+	}
+	check := func(when, want string) {
+		t.Helper()
+		for way, create := range ways {
+			u := fresh()
+			if err := create(u); err != nil {
+				t.Fatalf("%s, %s: %v", way, when, err)
+			}
+			if got := clientMapping(t, d, u.ID); got != want+"|none" {
+				t.Errorf("%s, %s: %s, want %s without a client", way, when, got, want)
+			}
+		}
+	}
+	check("without the Enterprise code", "user")
+	hook := installClientsHook(t)
+	check("without clients", "user")
+	if hook.asked != len(ways) {
+		t.Errorf("asked %d times for %d new accounts", hook.asked, len(ways))
+	}
+	execSQL(t, d, `INSERT INTO msp_clients (id, name) VALUES ('c', 'Acme')`)
+	check("with a client", models.RoleMSPClient)
+
+	u := fresh()
+	if err := users.CreateOidcUser(ctx, u, "grouped", "idp", nil); err != nil || clientMapping(t, d, u.ID) != "user|none" {
+		t.Errorf("a role from an SSO group: %v %s", err, clientMapping(t, d, u.ID))
+	}
+	hook.fail = errors.New("database gone")
+	for way, create := range ways {
+		u := fresh()
+		if err := create(u); !errors.Is(err, hook.fail) {
+			t.Errorf("%s when nobody can tell: %v", way, err)
+		}
+		if _, err := users.GetByID(ctx, u.ID); err == nil {
+			t.Errorf("%s when nobody can tell created the account", way)
+		}
+	}
+}
+
+func TestRoleSyncAndAccountsThatHoldTheReservedRole(t *testing.T) {
+	ctx := context.Background()
+	d := pgtest.OpenEmpty(t)
+	users := NewUsersStore(d)
+	unassigned := func() *models.User {
+		u := seedUser(t, users, "user", true)
+		execSQL(t, d, `UPDATE users SET role = $2 WHERE id = $1`, u.ID, models.RoleMSPClient)
+		return u
+	}
+	client := func() *models.User { return seedClientUser(t, d, "readonly") }
+	hook := installClientsHook(t)
+	for name, tc := range map[string]struct {
+		user        *models.User
+		mapped, grp string
+		noHook      bool
+		want        string
+	}{
+		"unassigned, group match":                     {unassigned(), "admin", "admin", false, "admin|none"},
+		"unassigned, default role":                    {unassigned(), "user", "", false, models.RoleMSPClient + "|none"},
+		"unassigned, group match, no Enterprise code": {unassigned(), "admin", "admin", true, models.RoleMSPClient + "|none"},
+		"client user, group match":                    {client(), "admin", "admin", false, models.RoleMSPClient + "|readonly"},
+		"client user, default role":                   {client(), "user", "", false, models.RoleMSPClient + "|readonly"},
+	} {
+		clientscope.Install(hook)
+		if tc.noHook {
+			clientscope.Install(nil)
+		}
+		res, err := users.ApplyOidcRoleSync(ctx, tc.user.ID, OidcLoginProfile{GroupRole: tc.grp}, tc.mapped, AuditEntry{})
+		got := clientMapping(t, d, tc.user.ID)
+		if err != nil || got != tc.want || !strings.HasPrefix(tc.want, res.Role+"|") {
+			t.Errorf("%s: stored %s, answered %s %v, want %s", name, got, res.Role, err, tc.want)
+		}
 	}
 }

@@ -292,7 +292,8 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 	}
 	sshProxySessions := sshproxy.NewSessions()
 	terminalConns := handler.NewTerminalConns()
-	usersHandler.WithTerminalConns(terminalConns)
+	outputStreams := handler.NewTerminalConns()
+	usersHandler.WithTerminalConns(terminalConns).WithOutputStreams(outputStreams)
 	authHandler.WithTerminalConns(terminalConns)
 	permissionsHandler.WithTerminalConns(terminalConns, log)
 	if poolCache != nil {
@@ -353,6 +354,7 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 	// for the stop-run endpoint. Kept as optional dependencies so unrelated
 	// call-sites don't need to thread them.
 	patchingHandler.SetStreamDependencies(patchstream.NewHub(), registry)
+	patchingHandler.WithOutputStreams(outputStreams, store.NewSessionsStore(dbProvider))
 	installHandler.WithPostPatch(patchingHandler)
 	windowsUpdatesHandler := handler.NewWindowsUpdatesHandler(hostsStore, dbProvider)
 

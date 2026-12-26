@@ -16,6 +16,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/PatchMon/PatchMon/server-source-code/internal/clientscope"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/handler"
@@ -36,6 +37,9 @@ type mspRig struct {
 func seedUser(t *testing.T, s *store.UsersStore, role string, active bool) *models.User {
 	t.Helper()
 	u := &models.User{ID: uuid.NewString(), Username: "u" + uuid.NewString(), Email: uuid.NewString() + "@example.com", Role: role, IsActive: active}
+	installed := clientscope.Installed()
+	clientscope.Install(nil)
+	defer clientscope.Install(installed)
 	if err := s.Create(context.Background(), u); err != nil {
 		t.Fatal(err)
 	}
@@ -48,7 +52,7 @@ func signedIn(t *testing.T, d *database.DB, u *models.User) store.CallerExpect {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return store.CallerExpect{ID: u.ID, SessionID: id, Role: u.Role}
+	return store.CallerExpect{ID: u.ID, SessionID: id, Role: u.Role, StillAuthorised: mayManageClients}
 }
 
 func (x *mspRig) deleteUser(u *models.User) {
@@ -63,7 +67,7 @@ func strp(s string) *string { return &s }
 func newMSPRig(t *testing.T) *mspRig {
 	t.Helper()
 	d := pgtest.OpenEmpty(t)
-	x := &mspRig{t: t, d: d, users: store.NewUsersStore(d), clients: newClientStore(d)}
+	x := &mspRig{t: t, d: d, users: store.NewUsersStore(d), clients: newClientStore(d, store.NewUsersStore(d))}
 	x.boss = seedUser(t, x.users, "superadmin", true)
 	return x
 }
@@ -342,10 +346,11 @@ func TestAStaffUserWhoBecomesAClientUserLosesTheirAccess(t *testing.T) {
 		t.Errorf("moved to another client: %s, live %s", got, x.live(u.ID))
 	}
 
+	x.exec(`INSERT INTO user_trusted_devices (id, user_id, token_hash, expires_at) VALUES ($1, $2, $1, NOW() + interval '1 day')`, uuid.NewString(), u.ID)
 	if err := releaseClientUser(context.Background(), x.users, u.ID, actOn(u, x.caller()), "host_manager", store.AuditEntry{Event: "rel", Success: true}); err != nil {
 		t.Fatal(err)
 	}
-	if got := x.mapping(u.ID); got != "host_manager|none" || !strings.HasPrefix(x.live(u.ID), "0 ") {
+	if got := x.mapping(u.ID); got != "host_manager|none" || !strings.HasPrefix(x.live(u.ID), "0 0 ") {
 		t.Errorf("back to staff: %s, live %s", got, x.live(u.ID))
 	}
 	if a := x.text(`SELECT details FROM audit_logs WHERE event = 'rel' AND target_user_id = $1`, u.ID); !strings.Contains(a, other.ID) || !strings.Contains(a, `"role":"host_manager"`) {
@@ -383,6 +388,16 @@ func TestAUserWithActiveAPITokensCannotBecomeAClientUser(t *testing.T) {
 func TestTheLastAdministratorsCannotAllBecomeClientUsers(t *testing.T) {
 	for _, role := range []string{"superadmin", "admin"} {
 		t.Run(role, func(t *testing.T) {
+			if role == "admin" {
+				x := newMSPRig(t)
+				a, b := seedUser(t, x.users, role, true), seedUser(t, x.users, role, true)
+				for _, u := range []*models.User{a, b} {
+					if err := x.toClient(u, x.client("Acme "+u.ID), "readonly", signedIn(t, x.d, a)); !errors.Is(err, store.ErrCallerChanged) || x.mapping(u.ID) != "admin|none" {
+						t.Errorf("an admin converted an admin: %v %s", err, x.mapping(u.ID))
+					}
+				}
+				return
+			}
 			x := newMSPRig(t)
 			c := x.client("Acme")
 			for round := range 10 {
@@ -402,12 +417,8 @@ func TestTheLastAdministratorsCannotAllBecomeClientUsers(t *testing.T) {
 				if left := x.text(`SELECT COUNT(*) FROM users WHERE role = $1 AND is_active`, role); left != "1" {
 					t.Fatalf("round %d: %s active left, errors %v", round, left, errs)
 				}
-				want := store.ErrLastAdmin
-				if role == "superadmin" {
-					want = store.ErrLastSuperadmin
-				}
-				if !errors.Is(errs[0], want) && !errors.Is(errs[1], want) {
-					t.Fatalf("round %d: %v, want %v", round, errs, want)
+				if !errors.Is(errs[0], store.ErrLastSuperadmin) && !errors.Is(errs[1], store.ErrLastSuperadmin) {
+					t.Fatalf("round %d: %v, want ErrLastSuperadmin", round, errs)
 				}
 				u, v := seedUser(t, x.users, role, true), seedUser(t, x.users, role, true)
 				x.exec(`UPDATE users SET is_active = false WHERE role = $1 AND id NOT IN ($2, $3)`, role, u.ID, v.ID)
