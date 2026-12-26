@@ -85,3 +85,66 @@ func TestATokenCarriesOnlyWhatItsCreatorMayDo(t *testing.T) {
 		}
 	}
 }
+
+func TestATokenOnlyGetsScopesPatchMonKnows(t *testing.T) {
+	r := newSignInRig(t, signInRigOptions{link: "off"})
+	_, boss := r.signedIn(account{name: "boss", role: "superadmin"})
+	r.exec(`INSERT INTO role_permissions (id, role, can_manage_settings, updated_at, can_view_hosts, can_view_packages, can_manage_hosts) VALUES ($1, 'manages_hosts', true, NOW(), false, false, true)`, uuid.NewString())
+	_, manages := r.signedIn(account{name: "manages", role: "manages_hosts"})
+	stored := func(id string) string {
+		return r.value(`SELECT scopes::text FROM auto_enrollment_tokens WHERE id = $1`, id)
+	}
+	edit := func(b *browser, id string, scopes any) (int, string) {
+		rec := b.do(http.MethodPatch, "/api/v1/auto-enrollment/tokens/"+id, map[string]any{"token_name": "edited", "scopes": scopes})
+		return rec.Code, rec.Body.String()
+	}
+	empty, code, body := manages.issueToken("api", map[string]any{"scopes": map[string]any{"host": []string{}}})
+	if code != http.StatusCreated {
+		t.Fatalf("create: %d %s", code, body)
+	}
+	for _, action := range []string{" get", "get ", "get\n", "\u00a0get"} {
+		scopes := map[string]any{"host": []string{action}}
+		if _, code, body := manages.issueToken("api", map[string]any{"scopes": scopes}); code != http.StatusForbidden {
+			t.Errorf("create with %q by a role that may not view hosts: %d %s", action, code, body)
+		}
+		if code, body := edit(manages, empty.id, scopes); code != http.StatusForbidden || stored(empty.id) != `{"host": []}` {
+			t.Errorf("edit to %q by a role that may not view hosts: %d %s, stored %s", action, code, body, stored(empty.id))
+		}
+		tok, code, body := boss.issueToken("api", map[string]any{"scopes": scopes})
+		if code != http.StatusCreated || stored(tok.id) != `{"host": ["get"]}` {
+			t.Errorf("create with %q by a superadmin: %d %s, stored %s", action, code, body, stored(tok.id))
+		}
+	}
+	for says, scopes := range map[string]any{
+		`Unknown scope \"*\"`:         map[string]any{"*": []string{"*"}},
+		`Unknown scope \"patching\"`:  map[string]any{"host": []string{"get"}, "patching": []string{"run"}},
+		`Unknown scope \"Host\"`:      map[string]any{"Host": []string{"get"}},
+		`Unknown action \"*\" for`:    map[string]any{"host": []string{"*"}},
+		`Unknown action \"GET\" for`:  map[string]any{"host": []string{"GET"}},
+		`Unknown action \"\" for`:     map[string]any{"host": []string{" "}},
+		"must be an array of actions": map[string]any{"host": "get"},
+		"must be strings":             map[string]any{"host": []any{1}},
+	} {
+		if _, code, body := boss.issueToken("api", map[string]any{"scopes": scopes}); code != http.StatusBadRequest || !strings.Contains(body, says) {
+			t.Errorf("create with %v: %d %s, want %s", scopes, code, body, says)
+		}
+		if code, body := edit(boss, empty.id, scopes); code != http.StatusBadRequest || !strings.Contains(body, says) || stored(empty.id) != `{"host": []}` {
+			t.Errorf("edit to %v: %d %s, want %s", scopes, code, body, says)
+		}
+	}
+
+	old, _, _ := boss.issueToken("api", nil)
+	r.exec(`UPDATE auto_enrollment_tokens SET scopes = '{"host": [" get"], "patching": ["run"]}' WHERE id = $1`, old.id)
+	if code, body := r.useToken("api", old, ""); code != http.StatusOK {
+		t.Errorf("a stored token: %d %s", code, body)
+	}
+	if code, body := edit(manages, old.id, map[string]any{"host": []string{" get"}, "patching": []string{"run"}}); code != http.StatusOK || stored(old.id) != `{"host": ["get"], "patching": ["run"]}` {
+		t.Errorf("sending back what a token has: %d %s, stored %s", code, body, stored(old.id))
+	}
+	if code, body := edit(boss, old.id, map[string]any{"host": []string{"get"}, "patching": []string{"run", "stop"}}); code != http.StatusBadRequest {
+		t.Errorf("one more unknown action: %d %s", code, body)
+	}
+	if code, body := r.useToken("api", old, ""); code != http.StatusOK {
+		t.Errorf("a stored token after an edit: %d %s", code, body)
+	}
+}

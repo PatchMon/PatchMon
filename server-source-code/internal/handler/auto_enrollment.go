@@ -178,15 +178,16 @@ func (h *AutoEnrollmentHandler) Create(w http.ResponseWriter, r *http.Request) {
 	// Validate scopes for API tokens
 	var scopesBytes []byte
 	if integrationType == "api" && len(req.Scopes) > 0 && string(req.Scopes) != "null" {
-		if err := validateScopes(req.Scopes); err != nil {
+		scopes, err := readScopes(nil, req.Scopes)
+		if err != nil {
 			Error(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		if refused := scopeRefusal(h.mayGiveHostAction(r), nil, req.Scopes); refused != "" {
+		if refused := scopeRefusal(h.mayGiveHostAction(r), nil, scopes); refused != "" {
 			Error(w, http.StatusForbidden, refused)
 			return
 		}
-		scopesBytes = req.Scopes
+		scopesBytes, _ = json.Marshal(scopes)
 	}
 
 	tokenKey, tokenSecret, hashedSecret, err := generateEnrollmentCredentials()
@@ -346,13 +347,16 @@ func (h *AutoEnrollmentHandler) Update(w http.ResponseWriter, r *http.Request) {
 			if store.TokenIntegrationType(t.Metadata) != store.IntegrationTypeAPI {
 				return invalidSetting{&scopeError{"Scopes can only be updated for API integration tokens"}}
 			}
-			if err := validateScopes(req.Scopes); err != nil {
+			var stored map[string][]string
+			_ = json.Unmarshal(t.Scopes, &stored)
+			scopes, err := readScopes(stored, req.Scopes)
+			if err != nil {
 				return invalidSetting{err}
 			}
-			if refused := scopeRefusal(may, t.Scopes, req.Scopes); refused != "" {
+			if refused := scopeRefusal(may, stored, scopes); refused != "" {
 				return settingsRefusal(refused)
 			}
-			t.Scopes = req.Scopes
+			t.Scopes, _ = json.Marshal(scopes)
 		}
 		if req.TokenName != nil {
 			t.TokenName = *req.TokenName
@@ -1061,23 +1065,41 @@ func generateEnrollmentCredentials() (tokenKey, tokenSecret, hashedSecret string
 	return tokenKey, tokenSecret, string(hash), nil
 }
 
-func validateScopes(raw json.RawMessage) error {
-	var scopes map[string]interface{}
-	if err := json.Unmarshal(raw, &scopes); err != nil {
-		return &scopeError{"Scopes must be an object"}
+var hostActions = []string{"get", "put", "patch", "update", "delete"}
+
+func hasAction(scopes map[string][]string, resource, action string) bool {
+	return slices.ContainsFunc(scopes[resource], func(a string) bool { return strings.TrimSpace(a) == action })
+}
+
+// readScopes trims the actions, and refuses a name that is not known and that the token does not have yet.
+func readScopes(stored map[string][]string, raw json.RawMessage) (map[string][]string, error) {
+	var sent map[string]interface{}
+	if err := json.Unmarshal(raw, &sent); err != nil {
+		return nil, &scopeError{"Scopes must be an object"}
 	}
-	for resource, actions := range scopes {
+	scopes := make(map[string][]string, len(sent))
+	for resource, actions := range sent {
 		arr, ok := actions.([]interface{})
 		if !ok {
-			return &scopeError{"Scopes for resource \"" + resource + "\" must be an array of actions"}
+			return nil, &scopeError{"Scopes for resource \"" + resource + "\" must be an array of actions"}
 		}
+		if _, had := stored[resource]; resource != "host" && !had {
+			return nil, &scopeError{"Unknown scope \"" + resource + "\". The only scope is host"}
+		}
+		scopes[resource] = []string{}
 		for _, a := range arr {
-			if _, ok := a.(string); !ok {
-				return &scopeError{"All actions in scopes must be strings"}
+			action, ok := a.(string)
+			if !ok {
+				return nil, &scopeError{"All actions in scopes must be strings"}
 			}
+			action = strings.TrimSpace(action)
+			if (resource != "host" || !slices.Contains(hostActions, action)) && !hasAction(stored, resource, action) {
+				return nil, &scopeError{"Unknown action \"" + action + "\" for " + resource + ". Use " + strings.Join(hostActions, ", ")}
+			}
+			scopes[resource] = append(scopes[resource], action)
 		}
 	}
-	return nil
+	return scopes, nil
 }
 
 // mayGiveHostAction reads the caller's permissions now, so that nothing else is read while a token is locked.
@@ -1093,12 +1115,9 @@ func (h *AutoEnrollmentHandler) mayGiveHostAction(r *http.Request) func(action s
 }
 
 // scopeRefusal says why the caller may not give a token a host action that before does not have, or "".
-func scopeRefusal(may func(action string) bool, before, after json.RawMessage) string {
-	var had, wanted map[string][]string
-	_ = json.Unmarshal(before, &had)
-	_ = json.Unmarshal(after, &wanted)
-	for _, action := range wanted["host"] {
-		if slices.Contains(had["host"], action) || may(action) {
+func scopeRefusal(may func(action string) bool, before, after map[string][]string) string {
+	for _, action := range after["host"] {
+		if hasAction(before, "host", action) || may(action) {
 			continue
 		}
 		if action == "get" {
