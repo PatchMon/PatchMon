@@ -950,7 +950,6 @@ type Querier interface {
 	ListMSPClientUsers(ctx context.Context) ([]ListMSPClientUsersRow, error)
 	ListMSPClients(ctx context.Context, onlyID *string) ([]ListMSPClientsRow, error)
 	ListMSPGroupConflicts(ctx context.Context) ([]ListMSPGroupConflictsRow, error)
-	// Only one row of a package has its description.
 	ListNeedingUpdates(ctx context.Context) ([]ListNeedingUpdatesRow, error)
 	// Up to 10,000 rows, so large label sets are left out. The detail query has them.
 	ListNetworks(ctx context.Context, arg ListNetworksParams) ([]ListNetworksRow, error)
