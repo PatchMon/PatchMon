@@ -63,7 +63,9 @@ esac`,
 			t.Run(kind+"/"+name, func(t *testing.T) {
 				s := map[string]string{
 					"systemctl": `case "$*" in is-enabled*) [ -z "$OFF" ] ;; *) [ -e "$UP" ] ;; esac`,
+					// Like curl, read the headers to the end: under pipefail an unread pipe fails the call.
 					"curl": record + `
+case "$*" in *"-K -"*) cat >/dev/null ;; esac
 out=; while [ $# -gt 0 ]; do [ "$1" = -o ] && out=$2; shift; done
 [ "$out" = /dev/null ] || printf '%s\n' 'echo install >> "$LOG"; ` + installer + `' > "$out"; printf 200`,
 				}
