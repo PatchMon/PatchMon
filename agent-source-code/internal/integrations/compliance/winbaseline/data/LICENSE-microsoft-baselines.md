@@ -10,7 +10,9 @@ The `windows-*.json` files in this directory are adapted from two Microsoft sour
 The exact versions are in each file's `source` field and in `gen/main.go`.
 
 Changes made: converted to JSON, reduced to setting, place, expected value and severity, severities mapped to
-high, medium and low, the account lockout rule split into three, and Microsoft's descriptions left out.
+high, medium and low, rules that several versions share given the id and title of the older versions and the severity
+of Windows Server 2025, seven registry places in the Server 2025 table corrected, default administrator names in other
+languages added, the account lockout rule split into three, and Microsoft's descriptions left out.
 
 Microsoft does not endorse PatchMon or this adaptation.
 
