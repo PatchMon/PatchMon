@@ -2,6 +2,7 @@ package license
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -80,8 +81,9 @@ func TestOnlyTheStartOfALicenceIsTolerant(t *testing.T) {
 
 type clockFixture struct {
 	*refusalFixture
-	real time.Time
-	slow time.Duration
+	real  time.Time
+	slow  time.Duration
+	codes int
 }
 
 func newClockFixture(t *testing.T, cloud bool) *clockFixture {
@@ -126,28 +128,41 @@ func (x *clockFixture) inUse(until time.Time) {
 	}
 }
 
-func (x *clockFixture) blamesTheClock(err error) {
+func (x *clockFixture) refused(err error, text string) {
 	x.t.Helper()
 	var fe *FlowError
-	if !errors.As(err, &fe) || fe.Code != "activation_document_rejected" || !strings.Contains(fe.Message, "clock is wrong") {
-		x.t.Fatalf("got %v, want a refusal that says the clock is wrong", err)
+	if !errors.As(err, &fe) || fe.Code != "activation_document_rejected" || fe.Message != text {
+		x.t.Fatalf("got %v, want %q", err, text)
 	}
 }
+
+func (x *clockFixture) claim() error {
+	return x.svc.RedeemClaim(x.ctx, "", fmt.Sprintf("%043d", x.codes), true)
+}
+
+func (x *clockFixture) trial() error {
+	expires := x.real.Add(time.Hour)
+	x.must(x.st.SetPendingTrial(x.ctx, "tr_1", &expires, "admin@example.invalid"))
+	return x.svc.VerifyTrial(x.ctx, "", "123456")
+}
+
+const (
+	clockThenRetry  = "This server's clock is wrong: it is more than 5 minutes slow. Correct the clock, then try again."
+	clockThenPortal = "This server's clock is wrong: it is more than 5 minutes slow. Correct the clock, then go back to the PatchMon portal and choose Connect my server again."
+	cannotVerify    = "The licence service returned a document this server cannot verify"
+)
 
 const month = 30 * 24 * time.Hour
 
 var installs = map[string]struct {
 	cloud bool
+	spent string
 	run   func(x *clockFixture) error
 }{
-	"licence key": {false, func(x *clockFixture) error { return x.svc.Activate(x.ctx, "", testKeyText) }},
-	"claim code":  {false, func(x *clockFixture) error { return x.svc.RedeemClaim(x.ctx, "", testClaimCode, true) }},
-	"trial": {false, func(x *clockFixture) error {
-		expires := x.real.Add(time.Hour)
-		x.must(x.st.SetPendingTrial(x.ctx, "tr_1", &expires, "admin@example.invalid"))
-		return x.svc.VerifyTrial(x.ctx, "", "123456")
-	}},
-	"provisioned": {true, func(x *clockFixture) error { return x.svc.Provision(x.ctx, testKeyText, "") }},
+	"licence key": {false, "", func(x *clockFixture) error { return x.svc.Activate(x.ctx, "", testKeyText) }},
+	"claim code":  {false, "claim_used", (*clockFixture).claim},
+	"trial":       {false, "trial_unavailable", (*clockFixture).trial},
+	"provisioned": {true, "", func(x *clockFixture) error { return x.svc.Provision(x.ctx, testKeyText, "") }},
 }
 
 func TestActivationOnASlowClock(t *testing.T) {
@@ -163,29 +178,72 @@ func TestActivationOnASlowClock(t *testing.T) {
 		t.Run(name+" 10m", func(t *testing.T) {
 			x := newClockFixture(t, install.cloud)
 			x.at(x.real, 10*time.Minute)
-			x.blamesTheClock(install.run(x))
+			text := clockThenRetry
+			if install.spent != "" {
+				text = clockThenPortal
+			}
+			x.refused(install.run(x), text)
 			if st := x.state(); st.Token != "" || st.Source != SourceNone {
 				t.Fatalf("stored %+v", st)
 			}
 			x.at(x.real, 0)
-			x.must(install.run(x))
+			if err := install.run(x); flowCode(err) != install.spent {
+				t.Fatalf("the same code or key again: %v, want %q", err, install.spent)
+			}
+			if install.spent != "" {
+				x.codes++
+				x.must(x.claim())
+			}
 			x.inUse(x.real.Add(month))
 		})
 	}
 }
 
+func TestADocumentRefusedForAnotherReasonDoesNotBlameTheClock(t *testing.T) {
+	for _, reason := range []string{"wrong_install", "bad_signature"} {
+		for name, install := range installs {
+			t.Run(reason+" "+name, func(t *testing.T) {
+				x := newClockFixture(t, install.cloud)
+				x.f.spoil.Store(reason)
+				x.refused(install.run(x), cannotVerify)
+			})
+		}
+		bothEditions(t, func(t *testing.T, cloud bool) {
+			for name, reactivate := range map[string]bool{"refresh": false, "reactivation": true} {
+				t.Run(reason+" "+name, func(t *testing.T) {
+					x := newRenewalFixture(t, cloud)
+					x.f.refreshUnknown.Store(reactivate)
+					x.f.spoil.Store(reason)
+					x.refused(x.svc.refresh(x.ctx, x.state()), cannotVerify)
+					if got := lastError(x.state()); got != "refresh_document_rejected" {
+						t.Fatalf("last_error %q", got)
+					}
+				})
+			}
+		})
+	}
+}
+
+func newRenewalFixture(t *testing.T, cloud bool) *clockFixture {
+	t.Helper()
+	x := newClockFixture(t, cloud)
+	now := x.real
+	x.at(now.Add(-10*24*time.Hour), 0)
+	install := installs["licence key"]
+	if cloud {
+		install = installs["provisioned"]
+	}
+	x.must(install.run(x))
+	x.at(now, 0)
+	return x
+}
+
 func TestRenewalOnASlowClock(t *testing.T) {
 	bothEditions(t, func(t *testing.T, cloud bool) {
-		install := installs["licence key"]
-		if cloud {
-			install = installs["provisioned"]
-		}
 		for _, slow := range []time.Duration{2 * time.Second, 4 * time.Minute} {
 			t.Run(slow.String(), func(t *testing.T) {
-				x := newClockFixture(t, cloud)
+				x := newRenewalFixture(t, cloud)
 				start := x.real
-				x.at(start.Add(-10*24*time.Hour), 0)
-				x.must(install.run(x))
 				for day := range 3 {
 					x.at(start.Add(time.Duration(day)*24*time.Hour), slow)
 					x.refresh("")
@@ -194,14 +252,11 @@ func TestRenewalOnASlowClock(t *testing.T) {
 			})
 		}
 		t.Run("10m", func(t *testing.T) {
-			x := newClockFixture(t, cloud)
-			start := x.real
-			x.at(start.Add(-10*24*time.Hour), 0)
-			x.must(install.run(x))
-			held := x.state()
+			x := newRenewalFixture(t, cloud)
+			start, held := x.real, x.state()
 
 			x.at(start, 10*time.Minute)
-			x.blamesTheClock(x.svc.refresh(x.ctx, held))
+			x.refused(x.svc.refresh(x.ctx, held), clockThenRetry)
 			after := x.state()
 			if after.Token != held.Token || !after.HighWaterAt.Equal(*held.HighWaterAt) || lastError(after) != "clock_slow" || after.RefreshFailures != 1 {
 				t.Fatalf("held %+v, after %+v", held, after)
@@ -214,6 +269,35 @@ func TestRenewalOnASlowClock(t *testing.T) {
 			x.refresh("")
 			x.inUse(start.Add(month))
 		})
+	})
+}
+
+func TestReactivationOnASlowClockBacksOff(t *testing.T) {
+	bothEditions(t, func(t *testing.T, cloud bool) {
+		x := newRenewalFixture(t, cloud)
+		audit := withAudit(t, x.svc)
+		x.f.refreshUnknown.Store(true)
+		start, held, before := x.real, x.state(), x.f.activations.Load()
+		for i, tries := range []int32{1, 1, 2, 2, 2, 3} {
+			x.at(start.Add(time.Duration(i)*4*time.Minute), 10*time.Minute)
+			x.svc.RefreshIfDue(x.ctx)
+			st := x.state()
+			if got := x.f.activations.Load() - before; got != tries || int32(st.RefreshFailures) != tries {
+				t.Fatalf("after %d minutes: %d activations, %d failures, want %d", i*4, got, st.RefreshFailures, tries)
+			}
+			if lastError(st) != "clock_slow" || st.RefreshBlockedReason != "" || st.Token != held.Token || !st.NextRefreshAt.After(x.svc.now()) {
+				t.Fatalf("after %d minutes: %+v", i*4, st)
+			}
+		}
+		if ev := audit.find("license.refresh_failing"); ev == nil || ev.Metadata["error"] != "clock_slow" {
+			t.Fatalf("audit %+v", ev)
+		}
+		if x.svc.Has(x.ctx, "macos") != ModuleActive {
+			t.Fatal("the licence held before stopped working")
+		}
+		x.at(start.Add(time.Hour), 0)
+		x.svc.RefreshIfDue(x.ctx)
+		x.inUse(x.real.Add(month))
 	})
 }
 

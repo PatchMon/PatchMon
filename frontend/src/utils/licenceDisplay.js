@@ -288,7 +288,9 @@ export const flagNotices = (status) => {
 			flag,
 			text: text[flag],
 			detail:
-				!refused && flag === "refresh_failing"
+				!refused &&
+				flag === "refresh_failing" &&
+				!(status.managed && lastError === "clock_slow")
 					? refreshErrorText(lastError)
 					: null,
 		}));

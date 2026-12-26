@@ -212,4 +212,11 @@ describe("why renewals fail", () => {
 			},
 		]);
 	});
+
+	it("does not ask a PatchMon Cloud customer to correct the clock", () => {
+		expect(detailOf("clock_slow", { managed: true })[0].detail).toBeNull();
+		expect(detailOf("unreachable", { managed: true })[0].detail).toMatch(
+			/could not be reached/,
+		);
+	});
 });

@@ -41,6 +41,7 @@ type FlowError struct {
 
 	refused         string
 	rulesOutRefusal bool
+	notYetValid     bool
 }
 
 func (e *FlowError) Error() string { return e.Message }
@@ -223,16 +224,34 @@ func uploadRefusal(v Verified) *FlowError {
 	return flowErr(http.StatusUnprocessableEntity, code, uploadMessage(code))
 }
 
-func startsLater(v Verified) bool {
-	return v.Reason == string(licfmt.CodeNotYetValid)
-}
+const (
+	documentRejected = "activation_document_rejected"
+	clockSlowText    = "This server's clock is wrong: it is more than 5 minutes slow. Correct the clock, then "
+)
 
 func rejectedDocument(v Verified) *FlowError {
-	msg := "The licence service returned a document this server cannot verify"
-	if startsLater(v) {
-		msg = "This server's clock is wrong: it is more than 5 minutes slow. Correct the clock, then try again."
+	fe := flowErr(http.StatusBadGateway, documentRejected, "The licence service returned a document this server cannot verify")
+	if v.Reason == string(licfmt.CodeNotYetValid) {
+		fe.notYetValid = true
+		fe.Message = clockSlowText + "try again."
 	}
-	return flowErr(http.StatusBadGateway, "activation_document_rejected", msg)
+	return fe
+}
+
+// afterSpentCode words a refusal for a claim or trial code, which the licence service has already used up.
+func afterSpentCode(err error) error {
+	var fe *FlowError
+	if errors.As(err, &fe) && fe.notYetValid {
+		fe.Message = clockSlowText + "go back to the PatchMon portal and choose Connect my server again."
+	}
+	return err
+}
+
+func rejectedRenewal(fe *FlowError) string {
+	if fe.notYetValid {
+		return "clock_slow"
+	}
+	return "refresh_document_rejected"
 }
 
 func uploadMessage(code string) string {
@@ -608,7 +627,7 @@ func (s *Service) redeemClaim(ctx context.Context, userID, code string) error {
 		v, err = s.settleStaleClaim(ctx, stale)
 	}
 	if err != nil {
-		return err
+		return afterSpentCode(err)
 	}
 	s.record(ctx, userID, "license.claimed", true, mergeMeta(docMeta(v, SourceOnline), map[string]any{"key_hint": keyHint(key)}))
 	if !s.sameHeldLicence(ctx, held) {
@@ -790,12 +809,9 @@ func (s *Service) refresh(ctx context.Context, st *store.LicenseState) error {
 		return err
 	}
 	if !v.Usable() {
-		msg := "refresh_document_rejected"
-		if startsLater(v) {
-			msg = "clock_slow"
-		}
-		fail(msg, true, "", now.Add(backoff(st.RefreshFailures+1)))
-		return rejectedDocument(v)
+		fe := rejectedDocument(v)
+		fail(rejectedRenewal(fe), true, "", now.Add(backoff(st.RefreshFailures+1)))
+		return fe
 	}
 	next := clampRefresh(resp.RefreshAfter, now)
 	doc := storedFrom(v, resp.Licence.Token, st.Source)
@@ -861,6 +877,12 @@ func (s *Service) reactivate(ctx context.Context, st *store.LicenseState) error 
 		failure = store.RefreshFailure{Error: fe.Code, BlockedReason: "bound_elsewhere", NextRefreshAt: s.now().UTC().Add(24 * time.Hour)}
 	case fe.Code == "licence_bound_elsewhere":
 		failure = store.RefreshFailure{Error: joinRefreshError(refused, fe.Code), BlockedReason: "bound_elsewhere", NextRefreshAt: s.now().UTC().Add(24 * time.Hour)}
+	case fe.Code == documentRejected:
+		msg := rejectedRenewal(fe)
+		if st.RefreshFailures == 0 {
+			s.record(ctx, "", "license.refresh_failing", false, map[string]any{"error": msg})
+		}
+		failure = store.RefreshFailure{Error: joinRefreshError(refused, msg), CountFailure: true, NextRefreshAt: s.now().UTC().Add(backoff(st.RefreshFailures + 1))}
 	case fe.refused != "" && fe.refused != refused:
 		failure.Error = joinRefreshError(fe.refused, inactiveError(fe.refused))
 	case fe.rulesOutRefusal && refused != "" && fe.Code == "licence_inactive":
@@ -1082,7 +1104,7 @@ func (s *Service) VerifyTrial(ctx context.Context, userID, code string) error {
 		return err
 	}
 	if !v.Usable() {
-		return rejectedDocument(v)
+		return afterSpentCode(rejectedDocument(v))
 	}
 	tokEnc, err := s.encrypt(resp.ActivationToken)
 	if err != nil {
