@@ -134,6 +134,7 @@ type Querier interface {
 	CancelActiveComplianceScansByHost(ctx context.Context, arg CancelActiveComplianceScansByHostParams) (int64, error)
 	CancelHostReboot(ctx context.Context, id string) (int64, error)
 	CancelRollout(ctx context.Context, arg CancelRolloutParams) (int64, error)
+	CancelUnapprovedPolicyRun(ctx context.Context, arg CancelUnapprovedPolicyRunParams) (int64, error)
 	ClaimMCPPatchRequest(ctx context.Context, arg ClaimMCPPatchRequestParams) (ClaimMCPPatchRequestRow, error)
 	// Keep the status list in step with store.IsRetryableRunStatus.
 	ClaimPatchRunRetry(ctx context.Context, arg ClaimPatchRunRetryParams) (int64, error)
@@ -421,6 +422,7 @@ type Querier interface {
 	GetAssignedPolicyForHost(ctx context.Context, hostID string) (GetAssignedPolicyForHostRow, error)
 	GetAutoEnrollmentTokenByID(ctx context.Context, id string) (GetAutoEnrollmentTokenByIDRow, error)
 	GetAutoEnrollmentTokenByKey(ctx context.Context, tokenKey string) (AutoEnrollmentToken, error)
+	GetAutoEnrollmentTokenForUpdate(ctx context.Context, id string) (AutoEnrollmentToken, error)
 	GetAutoEnrollmentTokenRaw(ctx context.Context, id string) (AutoEnrollmentToken, error)
 	GetCalendarBuildState(ctx context.Context) (GetCalendarBuildStateRow, error)
 	GetCalendarFeedForAuth(ctx context.Context, id string) (GetCalendarFeedForAuthRow, error)
@@ -744,6 +746,8 @@ type Querier interface {
 	InsertVulnScan(ctx context.Context, arg InsertVulnScanParams) error
 	InvalidateMCPOAuthCode(ctx context.Context, signature string) (int64, error)
 	InvalidateVulnMatchCacheForCves(ctx context.Context, ids []string) error
+	// Keep the conditions in step with CancelUnapprovedPolicyRun.
+	IsUnapprovedPolicyRun(ctx context.Context, id string) (bool, error)
 	IsVulnHostScanned(ctx context.Context, hostID string) (bool, error)
 	KeepAccountLinkEnrolments(ctx context.Context, arg KeepAccountLinkEnrolmentsParams) error
 	LicenseSeatLock(ctx context.Context) error
@@ -757,6 +761,7 @@ type Querier interface {
 	ListActiveAlertsByType(ctx context.Context, type_ string) ([]ListActiveAlertsByTypeRow, error)
 	ListActiveComplianceScans(ctx context.Context) ([]ListActiveComplianceScansRow, error)
 	ListActivePatchRuns(ctx context.Context) ([]ListActivePatchRunsRow, error)
+	ListActiveRollouts(ctx context.Context) ([]ListActiveRolloutsRow, error)
 	ListActiveSuperadminSignIns(ctx context.Context) ([]ListActiveSuperadminSignInsRow, error)
 	ListActiveTokensCreatedByUser(ctx context.Context, createdByUserID *string) ([]ListActiveTokensCreatedByUserRow, error)
 	ListActiveUsers(ctx context.Context) ([]User, error)
@@ -939,6 +944,7 @@ type Querier interface {
 	LockCalendarFeedsForUser(ctx context.Context, userID string) error
 	LockCoordinationRule(ctx context.Context, ruleID string) error
 	LockCoordinationRuleWrites(ctx context.Context) error
+	LockDeletablePatchRun(ctx context.Context, id string) (string, error)
 	// Locked before the pending row, in the same order as a policy write, which stamps hosts first.
 	LockHostForDelivery(ctx context.Context, id string) (LockHostForDeliveryRow, error)
 	LockHostForDisruption(ctx context.Context, hostID string) error
@@ -997,6 +1003,7 @@ type Querier interface {
 	MarkVulnScanningTurnedOn(ctx context.Context, hostIds []string) error
 	MaxRolloutRing(ctx context.Context, rolloutID string) (int32, error)
 	MoveAccountLinkCluster(ctx context.Context, arg MoveAccountLinkClusterParams) (int64, error)
+	MoveRolloutHostToApprovedRun(ctx context.Context, runID *string) error
 	NextPolicyPriority(ctx context.Context) (int32, error)
 	// Who else could approve a run: an active user whose role can view hosts and manage patching, and for a run
 	// that may reboot its host also reboot hosts, as ApproveRun requires.
@@ -1021,6 +1028,8 @@ type Querier interface {
 	RecordSettingsMetricsSent(ctx context.Context, arg RecordSettingsMetricsSentParams) error
 	RecordSettingsVersionCheck(ctx context.Context, arg RecordSettingsVersionCheckParams) error
 	RefusePolicyFireHost(ctx context.Context, arg RefusePolicyFireHostParams) error
+	// A run a person deletes keeps its host's claim for that window, unlike a run lost by a crash.
+	RefusePolicyFireOfRun(ctx context.Context, arg RefusePolicyFireOfRunParams) error
 	RefusePolicyHostTrigger(ctx context.Context, arg RefusePolicyHostTriggerParams) error
 	RegenerateCalendarFeedSecret(ctx context.Context, arg RegenerateCalendarFeedSecretParams) (int64, error)
 	ReissueHostApiKey(ctx context.Context, arg ReissueHostApiKeyParams) (int64, error)
@@ -1039,6 +1048,8 @@ type Querier interface {
 	RequeuePendingConfig(ctx context.Context, arg RequeuePendingConfigParams) error
 	// A run timed out because its window closed sends its host back for the next window.
 	RequeueRolloutHost(ctx context.Context, arg RequeueRolloutHostParams) (int64, error)
+	// Takes ring 1's hosts as the policy has them now, as long as no ring 1 host of the rollout was patched or failed.
+	RereadRolloutRingOne(ctx context.Context, rolloutID string) (int64, error)
 	ReserveAutoEnrollmentHost(ctx context.Context, id string) (int64, error)
 	// One statement, so parallel appends get distinct stagger offsets; returns the first reserved offset.
 	ReservePatchBatchSlots(ctx context.Context, arg ReservePatchBatchSlotsParams) (int32, error)
@@ -1063,6 +1074,8 @@ type Querier interface {
 	RevokeMCPOAuthGrantsForUser(ctx context.Context, userID string) (int64, error)
 	RevokeSessionByID(ctx context.Context, arg RevokeSessionByIDParams) error
 	RevokeTrustedDeviceByID(ctx context.Context, arg RevokeTrustedDeviceByIDParams) error
+	// The time in the event is the sweep's clock in UTC, always in the same format, so text order is time order.
+	RolloutHaltToldSince(ctx context.Context, arg RolloutHaltToldSinceParams) (bool, error)
 	RotateMCPOAuthRefresh(ctx context.Context, arg RotateMCPOAuthRefreshParams) (int64, error)
 	SaveAccountLinkEnrolment(ctx context.Context, arg SaveAccountLinkEnrolmentParams) error
 	SaveAccountLinkRefresh(ctx context.Context, arg SaveAccountLinkRefreshParams) (int64, error)
@@ -1100,6 +1113,7 @@ type Querier interface {
 	SetPolicyPriority(ctx context.Context, arg SetPolicyPriorityParams) (int64, error)
 	SetPortalSigninEnabled(ctx context.Context, arg SetPortalSigninEnabledParams) (int64, error)
 	SetRolloutHostRun(ctx context.Context, arg SetRolloutHostRunParams) (int64, error)
+	// A host whose run succeeded keeps a waiting reason until it passes the gate; without one it counts as passed.
 	SetRolloutHostStatus(ctx context.Context, arg SetRolloutHostStatusParams) (int64, error)
 	SetRolloutHostWaitingReasons(ctx context.Context, arg SetRolloutHostWaitingReasonsParams) error
 	// A ring started by an administrator gets its start time from the next sweep's clock.
@@ -1117,6 +1131,7 @@ type Querier interface {
 	SkipOpenRolloutHosts(ctx context.Context, arg SkipOpenRolloutHostsParams) (int64, error)
 	SkipPendingRolloutHosts(ctx context.Context, arg SkipPendingRolloutHostsParams) (int64, error)
 	SkipRolloutHost(ctx context.Context, arg SkipRolloutHostParams) (int64, error)
+	SkipRolloutHostOfRun(ctx context.Context, arg SkipRolloutHostOfRunParams) ([]SkipRolloutHostOfRunRow, error)
 	SkipScheduledPatchRun(ctx context.Context, arg SkipScheduledPatchRunParams) (int64, error)
 	SoakRollout(ctx context.Context, arg SoakRolloutParams) (int64, error)
 	StartRollout(ctx context.Context, arg StartRolloutParams) (int64, error)

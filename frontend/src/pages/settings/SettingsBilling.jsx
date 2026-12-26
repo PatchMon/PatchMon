@@ -16,12 +16,7 @@ import { useToast } from "../../contexts/ToastContext";
 import { useLicenceAccount } from "../../hooks/useLicenceAccount";
 import { usePurchaseWait } from "../../hooks/usePurchaseWait";
 import { billingAPI } from "../../utils/api";
-import { COMMUNITY_PLAN } from "../../utils/edition";
-import {
-	installUsage,
-	portalBaseURL,
-	startSignup,
-} from "../../utils/licenceSignup";
+import { portalBaseURL } from "../../utils/licenceSignup";
 import { licenseErrorMessage } from "../../utils/license";
 
 const Card = ({ text, children }) => (
@@ -64,24 +59,14 @@ const PaymentProviderCard = () => {
 const SettingsBilling = () => {
 	const account = useLicenceAccount();
 	const wait = usePurchaseWait();
-	const { cloud, entitlements, entitlementsQuery, settings, linkTo } = account;
+	const { cloud, entitlements, entitlementsQuery, settings } = account;
+	const inPortal =
+		Boolean(entitlements) &&
+		!account.settingsLoading &&
+		!account.unregistered &&
+		(!cloud || settings?.billing_portal === true);
 
-	const installId = account.status?.install?.install_id;
-	const buyPro = account.trialCanBuy && Boolean(installId);
-	const packsCard = (label) => (
-		<Card text="Packs are bought in the PatchMon portal, which opens in a new tab.">
-			<PortalButton
-				href={linkTo("addPacks")}
-				screen="add_packs"
-				onClick={wait.start}
-				primary
-			>
-				{label}
-			</PortalButton>
-		</Card>
-	);
-
-	const billingCard = () => {
+	const billing = () => {
 		if (!entitlements && entitlementsQuery.error) {
 			return (
 				<LicencePageError
@@ -104,12 +89,6 @@ const SettingsBilling = () => {
 				/>
 			);
 		}
-		if (cloud && !settings.billing_portal) {
-			return <PaymentProviderCard />;
-		}
-		if (!account.refused && cloud && entitlements.plan === "cloud_free") {
-			return packsCard("Add packs");
-		}
 		if (account.unregistered) {
 			return (
 				<Card text="Register this server for free to connect it to the PatchMon portal, where billing is managed.">
@@ -117,60 +96,31 @@ const SettingsBilling = () => {
 				</Card>
 			);
 		}
-		if (!account.refused && !cloud && entitlements.plan === COMMUNITY_PLAN) {
-			return packsCard("Buy packs");
-		}
+		if (!inPortal) return <PaymentProviderCard />;
 		return (
-			<Card text="Your plan, payment methods and invoices are managed in the PatchMon portal. It shows payment methods and invoices only to your Primary or Billing contact.">
-				{buyPro && (
-					<button
-						type="button"
-						onClick={() =>
-							startSignup(
-								portalBaseURL(settings),
-								installId,
-								installUsage(account.status),
-							)
-						}
-						className="btn-primary min-h-[44px]"
-					>
-						Buy PRO
-					</button>
-				)}
-				<PortalButton href={portalBaseURL(settings)} primary={!buyPro}>
-					Open in portal
-				</PortalButton>
-				<PortalButton href={linkTo("paymentMethods")} screen="payment_methods">
-					Payment methods
-				</PortalButton>
-				<PortalButton href={linkTo("invoices")} screen="invoices">
-					Invoices
-				</PortalButton>
-			</Card>
+			<HiddenWhileAway>
+				<AccountBilling
+					enabled={cloud && account.canManageBilling}
+					account={account}
+					onOpenPlan={wait.start}
+				/>
+			</HiddenWhileAway>
 		);
 	};
 
 	return (
 		<PortalLinks enabled={account.usesPortal}>
 			<div className="flex flex-col gap-6">
-				<PlanPageTitle title="Billing" account={account} />
+				<PlanPageTitle title="Billing" account={account}>
+					{inPortal && (
+						<PortalButton href={portalBaseURL(settings)} screen="home">
+							Open portal
+						</PortalButton>
+					)}
+				</PlanPageTitle>
 				<RefusedRenewalNotice account={account} />
 				<PurchaseWait wait={wait} />
-				{billingCard()}
-				{entitlements && !account.settingsLoading && (
-					<HiddenWhileAway>
-						<AccountBilling
-							portalShowsBilling={entitlements.plan !== "cloud_free"}
-							licenceTermEnd={account.status?.licence?.term_end}
-							enabled={
-								cloud &&
-								account.canManageBilling &&
-								settings?.billing_portal === true
-							}
-							invoicesHref={linkTo("invoices")}
-						/>
-					</HiddenWhileAway>
-				)}
+				{billing()}
 			</div>
 		</PortalLinks>
 	);

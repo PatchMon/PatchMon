@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -56,6 +57,13 @@ type AutoEnrollmentHandler struct {
 	cfg        *config.Config
 	guard      *PolicyGuard
 	loopNotes  *CoordinationLoopNotifier
+	perms      *store.PermissionsStore
+}
+
+// WithPermissions lets a token carry only the host scopes its creator's role covers.
+func (h *AutoEnrollmentHandler) WithPermissions(p *store.PermissionsStore) *AutoEnrollmentHandler {
+	h.perms = p
+	return h
 }
 
 // WithCoordinationLoops records when enrolment into a default group puts a host in a loop of after rules.
@@ -170,11 +178,16 @@ func (h *AutoEnrollmentHandler) Create(w http.ResponseWriter, r *http.Request) {
 	// Validate scopes for API tokens
 	var scopesBytes []byte
 	if integrationType == "api" && len(req.Scopes) > 0 && string(req.Scopes) != "null" {
-		if err := validateScopes(req.Scopes); err != nil {
+		scopes, err := readScopes(nil, req.Scopes)
+		if err != nil {
 			Error(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		scopesBytes = req.Scopes
+		if refused := scopeRefusal(h.mayGiveHostAction(r), nil, scopes); refused != "" {
+			Error(w, http.StatusForbidden, refused)
+			return
+		}
+		scopesBytes, _ = json.Marshal(scopes)
 	}
 
 	tokenKey, tokenSecret, hashedSecret, err := generateEnrollmentCredentials()
@@ -275,7 +288,8 @@ func parseTokenExpiry(s string) (pgtype.Timestamp, error) {
 	if err != nil {
 		t, err = time.Parse("2006-01-02T15:04", s)
 	}
-	if err != nil {
+	t = t.Truncate(time.Millisecond)
+	if year := t.UTC().Year(); err != nil || year < 1 || year > 9999 {
 		return pgtype.Timestamp{}, errors.New("expires_at must be a date and time such as 2026-12-31T23:59:00Z")
 	}
 	return pgtime.From(t), nil
@@ -284,12 +298,6 @@ func parseTokenExpiry(s string) (pgtype.Timestamp, error) {
 // Update handles PATCH /auto-enrollment/tokens/{tokenId}
 func (h *AutoEnrollmentHandler) Update(w http.ResponseWriter, r *http.Request) {
 	tokenID := chi.URLParam(r, "tokenId")
-
-	existing, err := h.tokens.GetRaw(r.Context(), tokenID)
-	if err != nil {
-		Error(w, http.StatusNotFound, "Token not found")
-		return
-	}
 
 	var req struct {
 		TokenName          *string         `json:"token_name"`
@@ -304,92 +312,82 @@ func (h *AutoEnrollmentHandler) Update(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusBadRequest, "Invalid request body")
 		return
 	}
-
-	// Start with existing values
-	tokenName := existing.TokenName
-	isActive := existing.IsActive
-	maxHostsPerDay := existing.MaxHostsPerDay
-	allowedIPRanges := existing.AllowedIpRanges
-	expiresAt := existing.ExpiresAt
-	hostGroupID := existing.DefaultHostGroupID
-	scopes := existing.Scopes
-
-	if req.TokenName != nil {
-		if *req.TokenName == "" || len(*req.TokenName) > 255 {
-			Error(w, http.StatusBadRequest, "Token name must be between 1 and 255 characters")
-			return
-		}
-		tokenName = *req.TokenName
+	if req.TokenName != nil && (*req.TokenName == "" || len(*req.TokenName) > 255) {
+		Error(w, http.StatusBadRequest, "Token name must be between 1 and 255 characters")
+		return
 	}
-	if req.IsActive != nil {
-		isActive = *req.IsActive
+	if req.MaxHostsPerDay != nil && (*req.MaxHostsPerDay < 1 || *req.MaxHostsPerDay > 1000) {
+		Error(w, http.StatusBadRequest, "Max hosts per day must be between 1 and 1000")
+		return
 	}
-	if req.MaxHostsPerDay != nil {
-		if *req.MaxHostsPerDay < 1 || *req.MaxHostsPerDay > 1000 {
-			Error(w, http.StatusBadRequest, "Max hosts per day must be between 1 and 1000")
-			return
-		}
-		maxHostsPerDay = *req.MaxHostsPerDay
-	}
-	if req.AllowedIPRanges != nil {
-		allowedIPRanges = *req.AllowedIPRanges
-	}
+	var expiresAt pgtype.Timestamp
 	if req.ExpiresAt != nil {
+		var err error
 		if expiresAt, err = parseTokenExpiry(*req.ExpiresAt); err != nil {
 			Error(w, http.StatusBadRequest, err.Error())
 			return
 		}
 	}
-	if req.DefaultHostGroupID != nil {
-		if *req.DefaultHostGroupID == "" {
-			hostGroupID = nil
-		} else {
-			if _, err := h.hostGroups.GetByID(r.Context(), *req.DefaultHostGroupID); err != nil {
-				Error(w, http.StatusBadRequest, "Host group not found")
-				return
-			}
-			if h.groupRefused(w, r, *req.DefaultHostGroupID) {
-				return
-			}
-			hostGroupID = req.DefaultHostGroupID
-		}
-	}
-
-	// Handle scopes - only for API integration tokens
-	if len(req.Scopes) > 0 && string(req.Scopes) != "null" {
-		var metaMap map[string]interface{}
-		_ = json.Unmarshal(existing.Metadata, &metaMap)
-		integrationType, _ := metaMap["integration_type"].(string)
-
-		if integrationType != "api" {
-			Error(w, http.StatusBadRequest, "Scopes can only be updated for API integration tokens")
+	if req.DefaultHostGroupID != nil && *req.DefaultHostGroupID != "" {
+		if _, err := h.hostGroups.GetByID(r.Context(), *req.DefaultHostGroupID); err != nil {
+			Error(w, http.StatusBadRequest, "Host group not found")
 			return
 		}
-		if err := validateScopes(req.Scopes); err != nil {
-			Error(w, http.StatusBadRequest, err.Error())
+		if h.groupRefused(w, r, *req.DefaultHostGroupID) {
 			return
 		}
-		scopes = req.Scopes
+	}
+	newScopes := len(req.Scopes) > 0 && string(req.Scopes) != "null"
+	var may func(action string) bool
+	if newScopes {
+		may = h.mayGiveHostAction(r)
 	}
 
-	if allowedIPRanges == nil {
-		allowedIPRanges = []string{}
-	}
-
-	now := pgtime.Now()
-	err = h.tokens.Update(r.Context(), db.UpdateAutoEnrollmentTokenParams{
-		TokenName:          tokenName,
-		IsActive:           isActive,
-		MaxHostsPerDay:     maxHostsPerDay,
-		AllowedIpRanges:    allowedIPRanges,
-		ExpiresAt:          expiresAt,
-		DefaultHostGroupID: hostGroupID,
-		Scopes:             scopes,
-		UpdatedAt:          now,
-		ID:                 tokenID,
+	err := h.tokens.Edit(r.Context(), tokenID, func(t *db.AutoEnrollmentToken) error {
+		if newScopes {
+			if store.TokenIntegrationType(t.Metadata) != store.IntegrationTypeAPI {
+				return invalidSetting{&scopeError{"Scopes can only be updated for API integration tokens"}}
+			}
+			var stored map[string][]string
+			_ = json.Unmarshal(t.Scopes, &stored)
+			scopes, err := readScopes(stored, req.Scopes)
+			if err != nil {
+				return invalidSetting{err}
+			}
+			if refused := scopeRefusal(may, stored, scopes); refused != "" {
+				return settingsRefusal(refused)
+			}
+			t.Scopes, _ = json.Marshal(scopes)
+		}
+		if req.TokenName != nil {
+			t.TokenName = *req.TokenName
+		}
+		if req.IsActive != nil {
+			t.IsActive = *req.IsActive
+		}
+		if req.MaxHostsPerDay != nil {
+			t.MaxHostsPerDay = *req.MaxHostsPerDay
+		}
+		if req.AllowedIPRanges != nil {
+			t.AllowedIpRanges = *req.AllowedIPRanges
+		}
+		if t.AllowedIpRanges == nil {
+			t.AllowedIpRanges = []string{}
+		}
+		if req.ExpiresAt != nil {
+			t.ExpiresAt = expiresAt
+		}
+		if req.DefaultHostGroupID != nil {
+			t.DefaultHostGroupID = strOrNil(*req.DefaultHostGroupID)
+		}
+		return nil
 	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		Error(w, http.StatusNotFound, "Token not found")
+		return
+	}
 	if err != nil {
-		Error(w, http.StatusInternalServerError, "Failed to update token")
+		writeSettingsEditError(w, err, "Failed to update token")
 		return
 	}
 
@@ -1068,23 +1066,67 @@ func generateEnrollmentCredentials() (tokenKey, tokenSecret, hashedSecret string
 	return tokenKey, tokenSecret, string(hash), nil
 }
 
-func validateScopes(raw json.RawMessage) error {
-	var scopes map[string]interface{}
-	if err := json.Unmarshal(raw, &scopes); err != nil {
-		return &scopeError{"Scopes must be an object"}
+var hostActions = []string{"get", "put", "patch", "update", "delete"}
+
+func hasAction(scopes map[string][]string, resource, action string) bool {
+	return slices.ContainsFunc(scopes[resource], func(a string) bool { return strings.TrimSpace(a) == action })
+}
+
+// readScopes trims the actions, and refuses a name that is not known and that the token does not have yet.
+func readScopes(stored map[string][]string, raw json.RawMessage) (map[string][]string, error) {
+	var sent map[string]interface{}
+	if err := json.Unmarshal(raw, &sent); err != nil {
+		return nil, &scopeError{"Scopes must be an object"}
 	}
-	for resource, actions := range scopes {
+	scopes := make(map[string][]string, len(sent))
+	for resource, actions := range sent {
 		arr, ok := actions.([]interface{})
 		if !ok {
-			return &scopeError{"Scopes for resource \"" + resource + "\" must be an array of actions"}
+			return nil, &scopeError{"Scopes for resource \"" + resource + "\" must be an array of actions"}
 		}
+		if _, had := stored[resource]; resource != "host" && !had {
+			return nil, &scopeError{"Unknown scope \"" + resource + "\". The only scope is host"}
+		}
+		scopes[resource] = []string{}
 		for _, a := range arr {
-			if _, ok := a.(string); !ok {
-				return &scopeError{"All actions in scopes must be strings"}
+			action, ok := a.(string)
+			if !ok {
+				return nil, &scopeError{"All actions in scopes must be strings"}
 			}
+			action = strings.TrimSpace(action)
+			if (resource != "host" || !slices.Contains(hostActions, action)) && !hasAction(stored, resource, action) {
+				return nil, &scopeError{"Unknown action \"" + action + "\" for " + resource + ". Use " + strings.Join(hostActions, ", ")}
+			}
+			scopes[resource] = append(scopes[resource], action)
 		}
 	}
-	return nil
+	return scopes, nil
+}
+
+// mayGiveHostAction reads the caller's permissions now, so that nothing else is read while a token is locked.
+func (h *AutoEnrollmentHandler) mayGiveHostAction(r *http.Request) func(action string) bool {
+	reads := roleHasPermission(r, h.perms, "can_view_hosts") && roleHasPermission(r, h.perms, "can_view_packages")
+	manages := roleHasPermission(r, h.perms, "can_manage_hosts")
+	return func(action string) bool {
+		if action == "get" {
+			return reads
+		}
+		return manages
+	}
+}
+
+// scopeRefusal says why the caller may not give a token a host action that before does not have, or "".
+func scopeRefusal(may func(action string) bool, before, after map[string][]string) string {
+	for _, action := range after["host"] {
+		if hasAction(before, "host", action) || may(action) {
+			continue
+		}
+		if action == "get" {
+			return "To give a token host:get, your role needs can_view_hosts and can_view_packages"
+		}
+		return "To give a token host:" + action + ", your role needs can_manage_hosts"
+	}
+	return ""
 }
 
 type scopeError struct{ msg string }

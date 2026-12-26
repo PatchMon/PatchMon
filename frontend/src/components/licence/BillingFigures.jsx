@@ -6,16 +6,15 @@ import {
 	formatMinorUnits,
 } from "../../utils/accountLink";
 import { humaniseIdentifier } from "../../utils/humanise";
-import { formatLicenceDate } from "../../utils/licenceDisplay";
 import { isInvoiceId } from "../../utils/portalOpen";
 import TableShell from "../ui/TableShell";
+import Headline from "./Headline";
 import { LicencePageError } from "./LicencePageState";
+import Panel from "./Panel";
+import PortalButton from "./PortalButton";
 import PortalLink from "./PortalLink";
-import StaleNotice from "./StaleNotice";
 
 const MAX_PAGE = 100;
-
-const CYCLE_TEXT = { annual: "Billed annually", monthly: "Billed monthly" };
 
 const INVOICE_STATUS = {
 	issued: { label: "Issued", className: "badge-primary" },
@@ -28,45 +27,6 @@ const INVOICE_STATUS = {
 const lookup = (table, key) =>
 	Object.hasOwn(table, key ?? "") ? table[key] : null;
 
-const Figure = ({ label, value, notes = [] }) => (
-	<div className="min-w-0">
-		<dt className="text-sm text-secondary-600 dark:text-secondary-300">
-			{label}
-		</dt>
-		<dd className="mt-1 break-words text-base font-medium text-secondary-900 dark:text-white">
-			{value}
-			{notes.filter(Boolean).map((note) => (
-				<span
-					key={note}
-					className="block text-sm font-normal text-secondary-600 dark:text-secondary-300"
-				>
-					{note}
-				</span>
-			))}
-		</dd>
-	</div>
-);
-
-const Renewal = ({ renewsOn, termEnd }) => {
-	if (renewsOn !== null) {
-		return (
-			<Figure
-				label="Renews on"
-				value={formatBillingDate(renewsOn) ?? "Not available"}
-			/>
-		);
-	}
-	// The server sends a missing term end as year 1.
-	const ends = Date.parse(termEnd) > 0 ? formatLicenceDate(termEnd) : null;
-	return (
-		<Figure
-			label="Renewal"
-			value="Cancelled, will not renew"
-			notes={[ends && `End date: ${ends}`]}
-		/>
-	);
-};
-
 const cardText = (card) => {
 	const brand = humaniseIdentifier(card.brand) || "Card";
 	return card.last4 ? `${brand} ending ${card.last4}` : brand;
@@ -77,27 +37,39 @@ const cardExpiry = ({ exp_month: month, exp_year: year }) =>
 		? `Expires ${String(month).padStart(2, "0")}/${year}`
 		: null;
 
-const PaymentMethod = ({ card, directDebit }) => {
-	if (!card) {
-		return (
-			<Figure
-				label="Payment method"
-				value={directDebit ? "Direct Debit" : "None on file"}
-			/>
-		);
-	}
+export const PaymentCard = ({ card, directDebit, inTrial, href }) => {
+	const view = card
+		? {
+				name: cardText(card),
+				lines: [
+					cardExpiry(card),
+					card.status &&
+						card.status !== "active" &&
+						`Card status: ${humaniseIdentifier(card.status)}`,
+					directDebit && "Direct Debit is also set up",
+				],
+			}
+		: directDebit
+			? { name: "Direct Debit", lines: [] }
+			: {
+					name: "None yet",
+					lines: [inTrial && "You don't need one during the trial."],
+				};
 	return (
-		<Figure
-			label="Payment method"
-			value={cardText(card)}
-			notes={[
-				cardExpiry(card),
-				card.status && card.status !== "active"
-					? `Card status: ${humaniseIdentifier(card.status)}`
-					: null,
-				directDebit ? "Direct Debit is also set up" : null,
-			]}
-		/>
+		<Panel title="Payment method">
+			<Headline {...view} />
+			<div className="mt-auto">
+				<PortalButton href={href} screen="payment_methods">
+					{card || directDebit ? (
+						<span>
+							Manage<span className="sr-only"> payment method</span>
+						</span>
+					) : (
+						"Add payment method"
+					)}
+				</PortalButton>
+			</div>
+		</Panel>
 	);
 };
 
@@ -228,7 +200,14 @@ const pageCount = (data) =>
 		? Math.min(Math.max(Math.ceil(data.total / data.per_page), 1), MAX_PAGE)
 		: 1;
 
-const Invoices = ({ query, summary, page, onPage, href }) => {
+export const Invoices = ({
+	query,
+	summary,
+	page,
+	onPage,
+	href,
+	beforeFirst,
+}) => {
 	const { data, error, isFetching } = query;
 	const pages = pageCount(data ?? summary);
 	const invoices = data?.invoices ?? [];
@@ -238,12 +217,19 @@ const Invoices = ({ query, summary, page, onPage, href }) => {
 			aria-labelledby="billing-invoices"
 			aria-busy={isFetching}
 		>
-			<h2
-				id="billing-invoices"
-				className="text-lg font-medium text-secondary-900 dark:text-white"
-			>
-				Invoices
-			</h2>
+			<div className="flex flex-wrap items-center justify-between gap-3">
+				<h2
+					id="billing-invoices"
+					className="text-lg font-medium text-secondary-900 dark:text-white"
+				>
+					Invoices
+				</h2>
+				<PortalButton href={href} screen="invoices">
+					<span>
+						View<span className="sr-only"> invoices</span> in portal
+					</span>
+				</PortalButton>
+			</div>
 			{!data && !isFetching && (
 				<LicencePageError
 					title="Invoices could not be loaded"
@@ -259,7 +245,9 @@ const Invoices = ({ query, summary, page, onPage, href }) => {
 			)}
 			{data && invoices.length === 0 && (
 				<p className="text-sm text-secondary-700 dark:text-secondary-200">
-					{page === 1 ? "No invoices yet." : "No invoices on this page."}
+					{page === 1
+						? `No invoices yet.${beforeFirst ? " Your first one appears here after you buy a plan." : ""}`
+						: "No invoices on this page."}
 				</p>
 			)}
 			{invoices.length > 0 && <InvoiceList invoices={invoices} href={href} />}
@@ -295,97 +283,3 @@ const Invoices = ({ query, summary, page, onPage, href }) => {
 		</section>
 	);
 };
-
-const oldestStale = (queries) =>
-	queries
-		.filter((q) => q.data && (q.data.stale || q.isRefetchError))
-		.map((q) => q.data.as_of)
-		.sort()[0];
-
-const BillingFigures = ({ link, licenceTermEnd, invoicesHref }) => {
-	const { status, summary, invoices, waitMs, refetchBilling, page, setPage } =
-		link;
-	const { data } = summary;
-	const fetching = summary.isFetching || invoices.isFetching;
-
-	if (!data) {
-		return !summary.isFetching ? (
-			<LicencePageError
-				title="Your billing details could not be loaded"
-				message={accountLinkErrorText(summary.error)}
-				onRetry={refetchBilling}
-			/>
-		) : (
-			<div
-				className="page-fallback-delayed flex items-center gap-2"
-				role="status"
-			>
-				<RefreshCw
-					className="h-5 w-5 animate-spin text-primary-600"
-					aria-hidden="true"
-				/>
-				<span className="text-sm text-secondary-700 dark:text-secondary-200">
-					Loading your billing details
-				</span>
-			</div>
-		);
-	}
-
-	const { plan, card, direct_debit: directDebit } = data;
-	const staleSince = oldestStale([summary, invoices]);
-	const { company } = status.server ?? {};
-	const { as } = status.me;
-	return (
-		<>
-			<section
-				className="card p-4 sm:p-6 flex flex-col gap-4"
-				aria-labelledby="billing-plan"
-			>
-				<h2
-					id="billing-plan"
-					className="text-lg font-medium text-secondary-900 dark:text-white"
-				>
-					Plan and payment
-				</h2>
-				{staleSince && (
-					<StaleNotice
-						since={staleSince}
-						text="The latest figures cannot be loaded at the moment."
-						waitMs={waitMs}
-						fetching={fetching}
-						onRetry={refetchBilling}
-					/>
-				)}
-				<dl className="grid gap-4 sm:grid-cols-3">
-					<Figure
-						label="Plan"
-						value={plan ? plan.name || "Not available" : "No paid plan"}
-						notes={[
-							lookup(CYCLE_TEXT, plan?.cycle) ??
-								humaniseIdentifier(plan?.cycle),
-						]}
-					/>
-					{plan && (
-						<Renewal renewsOn={plan.renews_on} termEnd={licenceTermEnd} />
-					)}
-					<PaymentMethod card={card} directDebit={directDebit === true} />
-				</dl>
-				{as && (
-					<p className="break-words text-sm text-secondary-600 dark:text-secondary-300">
-						Connected as {as}
-						{company ? ` for ${company}` : ""}.
-					</p>
-				)}
-			</section>
-			<Invoices
-				query={invoices}
-				summary={data}
-				page={page}
-				onPage={setPage}
-				href={invoicesHref}
-			/>
-		</>
-	);
-};
-
-export default BillingFigures;

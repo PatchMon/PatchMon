@@ -240,7 +240,7 @@ func (f *linkHandlerFixture) start(ctx context.Context, body string) *http.Cooki
 		f.t.Fatal(err)
 	}
 	c := rec.Result().Cookies()[0]
-	if c.Name != accountLinkCookie || !c.HttpOnly || !c.Secure || c.SameSite != http.SameSiteLaxMode || c.Path != "/api/v1/account-link/cloud" || c.MaxAge != 1200 {
+	if c.Name != accountLinkCookieName(c.Value) || !c.HttpOnly || !c.Secure || c.SameSite != http.SameSiteLaxMode || c.Path != "/api/v1/account-link/cloud" || c.MaxAge != 1200 {
 		f.t.Errorf("cookie %+v", c)
 	}
 	if u.Scheme+"://"+u.Host+u.Path != portalTestURL || u.Query().Get("ctx") != portalTestSlug || u.Query().Get("state") != c.Value {
@@ -309,6 +309,70 @@ func TestCloudConnect(t *testing.T) {
 	wantCode(t, f.complete(ana, c3, f.sign(replay)), http.StatusBadRequest, "assertion_invalid")
 }
 
+func TestTwoConnectsDoNotDisturbEachOther(t *testing.T) {
+	f := newLinkHandlerFixture(t)
+	ana := as(f.ctx, "ana", "s1")
+	first, second := f.start(ana, startBilling), f.start(ana, `{"return_path":"/settings/support"}`)
+	if first.Name == second.Name {
+		t.Fatal("both attempts use one cookie")
+	}
+	for _, step := range []struct {
+		c    *http.Cookie
+		path string
+	}{{second, "/settings/support"}, {first, "/settings/billing"}} {
+		assertion := f.sign(f.claims("contact:1", "ana@example.com", step.c.Value))
+		rec := f.post(ana, f.h.CloudComplete, `{"assertion":"`+assertion+`"}`, first, second)
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), step.path) {
+			t.Fatalf("%s: %d %s", step.path, rec.Code, rec.Body)
+		}
+		for _, c := range rec.Result().Cookies() {
+			if strings.HasPrefix(c.Name, accountLinkCookie) && (c.Name != step.c.Name || c.MaxAge >= 0 || c.Value != "") {
+				t.Errorf("%s: cookie %+v", step.path, c)
+			}
+		}
+	}
+	if n := len(f.links.calls()); n != 2 {
+		t.Errorf("%d links", n)
+	}
+}
+
+func TestCloudCompleteLeavesOtherAttemptsAlone(t *testing.T) {
+	f := newLinkHandlerFixture(t)
+	ana := as(f.ctx, "ana", "s1")
+	c := f.start(ana, startBilling)
+	good := f.sign(f.claims("contact:1", "ana@example.com", c.Value))
+	for name, assertion := range map[string]string{
+		"not a token":        "x",
+		"no nonce":           f.sign(f.claims("contact:1", "ana@example.com", "")),
+		"a stranger's nonce": f.sign(f.claims("contact:1", "ana@example.com", generateState())),
+	} {
+		rec := f.complete(ana, c, assertion)
+		wantCode(t, rec, http.StatusBadRequest, "state_invalid")
+		if n := len(rec.Result().Cookies()); n != 0 {
+			t.Errorf("%s: %d cookies", name, n)
+		}
+	}
+	forged := *c
+	forged.Value = generateState()
+	wantCode(t, f.complete(ana, &forged, good), http.StatusBadRequest, "state_invalid")
+	if rec := f.complete(ana, c, good); rec.Code != http.StatusOK {
+		t.Errorf("the attempt was used up: %d %s", rec.Code, rec.Body)
+	}
+}
+
+func TestCloudCompleteRefusesAnUnsignedAnswerWithTheRightNonce(t *testing.T) {
+	f := newLinkHandlerFixture(t)
+	ana := as(f.ctx, "ana", "s1")
+	c := f.start(ana, startBilling)
+	good := f.sign(f.claims("contact:1", "ana@example.com", c.Value))
+	unsigned := good[:strings.LastIndex(good, ".")+1] + base64.RawURLEncoding.EncodeToString(make([]byte, ed25519.SignatureSize))
+	wantCode(t, f.complete(ana, c, unsigned), http.StatusBadRequest, "assertion_invalid")
+	wantCode(t, f.complete(ana, c, good), http.StatusBadRequest, "state_invalid")
+	if len(f.links.calls()) != 0 {
+		t.Error("something was linked")
+	}
+}
+
 func TestCloudCompleteIsTiedToUserAndSession(t *testing.T) {
 	f := newLinkHandlerFixture(t)
 	for name, other := range map[string]context.Context{"another user": as(f.ctx, "bound", "s1"), "another session": as(f.ctx, "ana", "s2")} {
@@ -335,9 +399,9 @@ func TestSignInAndConnectAssertionsAreNotInterchangeable(t *testing.T) {
 		t.Fatal(err)
 	}
 	signIn := f.sign(f.claims("contact:1", "ana@example.com", state))
-	wantCode(t, f.complete(ana, &http.Cookie{Name: accountLinkCookie, Value: state}, signIn), http.StatusBadRequest, "state_invalid")
+	wantCode(t, f.complete(ana, &http.Cookie{Name: accountLinkCookieName(state), Value: state}, signIn), http.StatusBadRequest, "state_invalid")
 	c := f.start(ana, startBilling)
-	wantCode(t, f.complete(ana, c, signIn), http.StatusBadRequest, "assertion_invalid")
+	wantCode(t, f.complete(ana, c, signIn), http.StatusBadRequest, "state_invalid")
 	c = f.start(ana, startBilling)
 	if ok, err := f.h.states.ConsumeState(f.ctx, c.Value); ok || err != nil {
 		t.Errorf("a connect state passed as a sign-in state: %v %v", ok, err)

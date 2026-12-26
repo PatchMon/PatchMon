@@ -349,6 +349,8 @@ One of its database migrations adds a unique index to the `patch_runs` table, an
 
 The same release copies each host's current Docker, compliance mode, OpenSCAP and Docker Bench settings into a host override, so the upgrade changes nothing on any host. Until those settings are removed from a host's override, or the override is removed, in **Host Policies > Host overrides**, the integration settings of the host's policies do not apply to it. From 2.1.56 the **Host Policies** page lists these hosts in an upgrade-notes banner until they are acknowledged. See Host Policies in the admin guide.
 
+Patch policies are copied into Host Policies, which have no exclusions. Where the policy a host was excluded from now applies to it through a group, the upgrade to 2.2.0 sets the host's trigger to **Manual** in its own override, so no policy patches it on its own. This also happens on an install that already has Host Policies. Three kinds of excluded host are not changed: a host that a rollout ring of the policy names, a host whose override already has a schedule of its own, and a host to which that policy does not apply now, because another policy comes first or the host is not in its group. Such a host is patched if a policy with an automatic trigger applies to it, now or later. The same banner lists every excluded host with what the upgrade did, so check it before you give a policy an automatic trigger.
+
 #### Upgrading to 2.1.55: in-browser RDP removed {#upgrading-to-2-1-55-rdp-removed}
 
 PatchMon 2.1.55 no longer includes in-browser RDP for Windows hosts, and the server no longer uses the `guacd` container. Everything else, including the SSH terminal, works as before.
@@ -1966,7 +1968,7 @@ With `OIDC_SYNC_ROLES=true`, SSO sign-in sets each user's role from their identi
 
 #### Recovering administrator access {#recovering-administrator-access}
 
-If every administrator account has been lost (for example, all are deactivated, or nobody knows a superadmin password), recover access from the database. The commands below use the stock Docker Compose service name and credentials; adjust them for your deployment.
+If every administrator account has been lost (for example, all are deactivated, or nobody knows a superadmin password), recover access from the database. If an `admin` or `superadmin` can still sign in with SSO, you do not need this: set a password in **My Profile** instead (see [Password Login When the SSO Provider Is Unreachable](#sso-provider-unreachable-password-login)). The commands below use the stock Docker Compose service name and credentials; adjust them for your deployment.
 
 1. Open a `psql` session on the PatchMon database:
 
@@ -1981,7 +1983,7 @@ If every administrator account has been lost (for example, all are deactivated, 
    UPDATE users SET tfa_enabled = false, tfa_secret = NULL, tfa_backup_codes = NULL, updated_at = CURRENT_TIMESTAMP WHERE username = 'alice';
    ```
 
-   Type `\q` to leave `psql`. An SSO-only account needs nothing more: it can now sign in through your identity provider.
+   Type `\q` to leave `psql`. An SSO-only account needs nothing more: it can now sign in through your identity provider. If the provider is down as well, continue with step 3, and if **Disable local auth** is on, see [Re-enable Local Login When OIDC is Broken](#workaround-re-enable-local-login-when-oidc-is-broken).
 
 3. If nobody knows that account's password, set a new one. The password is read without being shown and handed to `psql` through an environment variable, so it never appears on a command line or in shell history. It needs `psql` 15 or later for `\getenv` (the stock image ships 17) and the `pgcrypto` extension, which needs a database role allowed to create extensions (the stock Compose user is):
 
@@ -2293,9 +2295,9 @@ Because the counter is per username, a lockout does not stop an attacker who tri
 
 Usernames are matched case-insensitively, and the lockout counter follows the same rule, so `admin` and `Admin` are one account with one shared allowance rather than two. The name is counted as typed, so a username and its email address are counted separately.
 
-An attempt is counted before its password is checked and given back if the password could not be checked. Requests sent at the same time therefore share one allowance, and an attempt whose connection is dropped while the password is being checked still counts. When as many checks are running as there are attempts left, further requests are answered `429` straight away. A right password clears the count. Confirming an SSO sign-in and linking Discord with a password use the same allowance.
+An attempt is counted before its password is checked and given back if the password could not be checked. Requests sent at the same time therefore share one allowance, and an attempt whose connection is dropped while the password is being checked still counts. When as many checks are running as there are attempts left, further requests are answered `429` straight away. A right password clears the count. Confirming an SSO sign-in with a password uses the same allowance.
 
-The password that confirms an action while signed in (changing your password, turning off two-factor authentication, resetting another user's two-factor authentication) has its own allowance, with the same limit and duration, counted per user. Using it up does not stop that user from signing in. A right password clears it, and so does an administrator who resets the user's password; ending sessions or signing in again does not.
+The password that confirms an action while signed in (changing your password, linking Discord, generating new backup codes, turning off two-factor authentication, resetting another user's two-factor authentication) has its own allowance, with the same limit and duration, counted per user. Using it up does not stop that user from signing in. A right password clears it, and so does an administrator who resets the user's password; ending sessions or signing in again does not. An account without a password confirms new backup codes with a two-factor code; wrong codes there have an allowance of their own as well, with the limits of `MAX_TFA_ATTEMPTS`.
 
 | Variable | Default | Required | Description |
 |----------|---------|----------|-------------|
@@ -2392,7 +2394,7 @@ Rate limits protect the API from abuse. Limits are applied per IP address, split
 | `AUTH_RATE_LIMIT_MAX` | `500` | No | Maximum requests per window for authentication endpoints. |
 | `AGENT_RATE_LIMIT_WINDOW_MS` | `60000` | No | Time window for agent check-in, reporting and auto-enrolment endpoints (default: 1 minute). |
 | `AGENT_RATE_LIMIT_MAX` | `1000` | No | Maximum requests per window for agent endpoints. Increase this if you have a large number of agents checking in frequently. |
-| `PASSWORD_RATE_LIMIT_WINDOW_MS` | `900000` | No | Time window for changing a password, linking Discord and turning off two-factor authentication (default: 15 minutes). |
+| `PASSWORD_RATE_LIMIT_WINDOW_MS` | `900000` | No | Time window for changing a password, linking Discord, turning off two-factor authentication and generating new backup codes (default: 15 minutes). |
 | `PASSWORD_RATE_LIMIT_MAX` | `5` | No | Maximum attempts at these per window and client IP address, all counted together. Kept deliberately low to limit brute-force attacks on password reset flows. |
 
 The AI assistant sign-in endpoints have their own limit, `MCP_OAUTH_RATE_LIMIT_WINDOW_MS` and `MCP_OAUTH_RATE_LIMIT_MAX`, listed under [AI Assistant Access (MCP)](#19-ai-assistant-access-mcp).
@@ -2469,6 +2471,7 @@ The `reason` field distinguishes the failure:
 | `malformed_request` | The request body was not valid JSON |
 | `local_auth_disabled` | A password sign-in or two-factor step was attempted while password sign-in is disabled, or the two-factor step of a Discord sign-in was attempted while the SSO provider is unreachable |
 | `invalid_tfa_code` | The password, Discord or client portal sign-in was accepted but the two-factor code was wrong |
+| `own_password_invalid` | A signed-in user confirmed an action, such as changing their password or linking Discord, with a wrong password |
 | `tfa_locked_out` | Refused on arrival because a two-factor lockout from earlier wrong codes is still in force |
 | `tfa_token_malformed` | The submitted two-factor code was not six alphanumeric characters |
 | `tfa_ticket_invalid` | The two-factor step was reached without a valid, unexpired ticket from the password, Discord or client portal step |
@@ -2581,7 +2584,7 @@ OIDC_BUTTON_TEXT=Login with Keycloak
 
 #### Client Portal Sign-in (PatchMon Cloud)
 
-These three variables let PatchMon Cloud instances accept **Continue with your PatchMon account** sign-ins from the PatchMon client portal. They have no effect on a self-hosted server: leave them unset. If any one of them is set, all three must be set and valid, or the server will not start. They are read from the environment only, at startup. See [Signing in with your PatchMon account](#signing-in-with-your-patchmon-account).
+These three variables let PatchMon Cloud instances accept **Continue with your PatchMon account** sign-ins from the PatchMon client portal. They have no effect on a self-hosted server: leave them unset. If any one of them is set, all three must be set and valid, or the server will not start. They exclude `OIDC_DISABLE_LOCAL_AUTH=true`: with both, the server does not start either. They are read from the environment only, at startup. See [Signing in with your PatchMon account](#signing-in-with-your-patchmon-account).
 
 | Variable | Default | Required | Description |
 |----------|---------|----------|-------------|
@@ -3302,6 +3305,8 @@ With local authentication disabled, an outage at your identity provider means no
 - The second factor is always asked for on this path, even on a device that was remembered earlier, and "Remember me" is ignored.
 - Self-service signup and Discord sign-in stay closed.
 
+**Prepare before an outage.** An `admin` or `superadmin` who signs in only with SSO can set a PatchMon password in **My Profile > Set a Password**, within 15 minutes of signing in. Removing them at your identity provider does not end that password, so also deactivate them in **Settings > Users**. With **Disable local auth** off, that password signs in whether or not the provider is up. With it on, the account also needs two-factor authentication in PatchMon, which an account linked to SSO cannot turn on. In that case keep a second `superadmin` that is not linked to SSO, with a password and two-factor authentication of its own, and test it before you need it.
+
 **What counts as unreachable.** PatchMon fetches your provider's discovery document (`<issuer>/.well-known/openid-configuration`) with a 3 second timeout. The provider is treated as unreachable only if that request fails at the network level (DNS failure, connection refused, timeout, TLS error) or the provider answers with an HTTP 5xx error. Any other answer, including a 404 from a mistyped issuer URL, means the provider is up, and password login stays disabled. A provider that rejects a user, wrong credentials and a misconfigured client never count.
 
 One failed check is not treated as an outage: it takes two failed checks in a row, about 5 seconds apart, so a single network blip does not open password login. A healthy result is cached for 30 seconds and an outage for 10, so a burst of sign-in attempts causes at most one request to your provider per window, and repeated logins cannot be used to probe it. After an outage, password login closes again within about 10 seconds of the provider coming back. Saving the OIDC settings clears the cached result. While the provider is unreachable, the login page shows the username and password fields again, with a notice that only superadmins with two-factor authentication can sign in.
@@ -3557,7 +3562,7 @@ What still works on such a plan:
 - **Switching SSO off.** You can switch it off at any time. You cannot switch it back on, or point it at a different provider, until your plan includes it.
 - **Discord sign-in** is separate and is not affected.
 
-To change your plan, open **Settings > Billing** and choose **Open in portal** (**Add packs** on Cloud Free), or ask the person who manages billing for your account.
+To change your plan, open **Settings > Billing** and choose **Change plan** (**Add packs** on Cloud Free, **Choose a plan** during a trial), or ask the person who manages billing for your account.
 
 #### Signing in with Your PatchMon Account (PatchMon Cloud) {#signing-in-with-your-patchmon-account}
 
@@ -4053,10 +4058,29 @@ curl -s "https://patchmon.example.com/api/v1/hosts/install?os=freebsd" \
 **Windows one-liner** (elevated PowerShell, single line):
 
 ```powershell
-$ok = $false; $d = "$env:ProgramFiles\PatchMon-setup-$([guid]::NewGuid())"; New-Item -ItemType Directory -Path $d -ErrorAction Stop | Out-Null; $global:LASTEXITCODE = 1; & "$env:SystemRoot\System32\icacls.exe" $d /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" | Out-Null; try { if ($LASTEXITCODE -ne 0) { throw "Could not restrict access to $d" }; Invoke-WebRequest -Uri "https://patchmon.example.com/api/v1/hosts/install?os=windows" -Headers @{"X-API-ID"="patchmon_a1b2c3d4"; "X-API-KEY"="<64-char-key>"} -UseBasicParsing -OutFile "$d\patchmon-install.ps1" -ErrorAction Stop; Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force; & "$d\patchmon-install.ps1"; $ok = $? } finally { Remove-Item -LiteralPath $d -Recurse -Force }; if (-not $ok) { throw "The PatchMon install did not finish." }
+$ok = $false; $d = "$env:ProgramFiles\PatchMon-setup-$([guid]::NewGuid())"; try { New-Item -ItemType Directory -Path $d -ErrorAction Stop | Out-Null; $global:LASTEXITCODE = 1; & "$env:SystemRoot\System32\icacls.exe" $d /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" | Out-Null; if ($LASTEXITCODE -ne 0) { throw "Could not restrict access to $d" }; $env:PATCHMON_API_ID = "patchmon_a1b2c3d4"; $env:PATCHMON_API_KEY = "<64-char-key>"; Invoke-WebRequest -Uri "https://patchmon.example.com/api/v1/hosts/install?os=windows" -Headers @{"X-API-ID"=$env:PATCHMON_API_ID; "X-API-KEY"=$env:PATCHMON_API_KEY; "X-PatchMon-Credentials"="env"} -UseBasicParsing -OutFile "$d\patchmon-install.ps1" -ErrorAction Stop; Unblock-File -LiteralPath "$d\patchmon-install.ps1"; try { Set-ExecutionPolicy -Scope Process -ExecutionPolicy RemoteSigned -Force } catch { }; & "$d\patchmon-install.ps1"; $ok = $? } finally { $env:PATCHMON_API_KEY = $null; if (Test-Path -LiteralPath $d) { Remove-Item -LiteralPath $d -Recurse -Force } }; if (-not $ok) { throw "The PatchMon install did not finish." }
 ```
 
 The command keeps the script in a new folder under `C:\Program Files` that only SYSTEM and Administrators can open, and deletes the folder afterwards. It works the same from an administrator's PowerShell and from an RMM tool that runs commands as SYSTEM. If the install does not finish, or the PatchMon service does not start within about 30 seconds, the command ends with an error: a window you pasted it into stays open, and `powershell.exe` returns a non-zero exit code, both with `-Command` and with `-File` for a command saved as a script. The removal commands under **Settings → Agent Updates** do the same.
+
+**Keys in PowerShell's logs.** PowerShell can write the text of commands to the event log `Microsoft-Windows-PowerShell/Operational` (event 4104), and every user who can sign in to the machine can read that log. By itself it records only commands that hold certain words, such as names of programming functions. The command that PatchMon shows you holds none of the words on PowerShell's published list, and splits one that occurs in your server's address. So copy the command from PatchMon rather than filling in your address and key on this page. These settings and tools can still put the key in a log, and nothing in the command can prevent it:
+
+- **Script block logging**, switched on by policy, records the text of every command.
+- **Module logging**, switched on by policy, can record the whole command with each step, also when it runs from a file.
+- **Transcription**, switched on by policy, records what is pasted into a window. Transcripts can go to a shared folder.
+- **`powershell.exe -Command "..."`**, as some RMM tools run it: PowerShell notes its own command line in its logs. The same goes for **`-EncodedCommand`**, whose text anyone can decode.
+
+So with an RMM tool, save the command as a script and run it with `powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File "<path>\patchmon.ps1"`. The script holds the key too: keep it in a folder that only administrators can open, and delete it after the install.
+
+If one of the points above applies and other people use the machine, treat the key as known to them and renew it after the install. On the host's page choose **Deploy Agent**, **API Credentials**, **Regenerate**, then set the new credentials in an administrator's **Command Prompt**, which PowerShell does not log:
+
+```
+"C:\Program Files\PatchMon\patchmon-agent.exe" config set-api <API_ID> <API_KEY> <SERVER_URL>
+net stop PatchMonAgent
+net start PatchMonAgent
+```
+
+To enrol many machines, use an auto-enrolment token with an **Expiration Date** on the last day of the rollout and a **Max Hosts Per Day** no higher than you need, and delete the token when you are done. Until then, whoever has its key and secret can add hosts. See the Integrations Guide, *Auto-Enrollment API Documentation* and *Deploying the Windows Agent with Microsoft Intune*.
 
 Click **Copy command**. The wizard advances to **Step 5: Connection** automatically.
 
@@ -4154,7 +4178,9 @@ Best for a single Mac where someone is sitting at it.
    Check the server address the enrolment window shows before you continue. A code opened from a link never replaces a code you have already pasted. The window warns that the code came from a link and names its server, **Enrol** is not the default button (pressing Return does not enrol), and if the code turns off certificate checking you must tick a box acknowledging that first.
 5. The app asks for an administrator password, enrols the Mac, and restarts the agent. The wizard moves on when the agent connects.
 
-An enrolment code can only be generated while the host's plaintext API key is on screen: straight after the host is created, or after **Regenerate** on **Host Detail → Deploy Agent → API Credentials**. Each code carries the server URL, a single-use bootstrap token, and your **Ignore SSL self-signed** setting. It does not contain the API key.
+If **Install Homebrew** was ticked when you generated the code, the enrolment window says "Homebrew will be installed if it is missing." The agent starts the installation within 30 minutes of enrolling. An administrator must be logged in at the Mac; if not, the agent tries again every 6 hours. After a failed installation it waits at least 24 hours, or at least an hour when GitHub's rate limit was the reason.
+
+An enrolment code can only be generated while the host's plaintext API key is on screen: straight after the host is created, or after **Regenerate** on **Host Detail → Deploy Agent → API Credentials**. Each code carries the server URL, a single-use bootstrap token, your **Ignore SSL self-signed** setting, and whether to install Homebrew. It does not contain the API key.
 
 If the server has no installer package, the download fails with "The macOS installer package is not available on this server yet". Use the Terminal method instead.
 
@@ -4215,7 +4241,9 @@ A profile deployed through MDM pre-approves the item through its managed login i
 
 #### The PatchMon Agent menu bar app
 
-The app installed by the package shows the agent's state in the menu bar (**Connected**, **Disconnected**, **Not enrolled**, **Agent not running** or **Agent not installed**), with the server, hostname, agent version, time of the last report, outdated and security update counts, whether a reboot is required, and the last error. It reads this from `/Library/Application Support/PatchMon/status.json`, which the agent writes and which never contains credentials.
+The app installed by the package shows the agent's state in the menu bar (**Connected**, **Connecting…**, **Can't connect to the server**, **Agent not responding**, **Not enrolled**, **Agent not running** or **Agent not installed**), with the server, hostname, agent version, time of the last report, outdated and security update counts, whether a reboot is required, and the last error. It reads this from `/Library/Application Support/PatchMon/status.json`, which the agent writes and which never contains credentials.
+
+When the server stops answering, the app says **Can't connect to the server** within about a minute, with the time the connection was lost and the reason, for example that the server is not accepting connections, or that it rejected the agent's credentials. The agent keeps trying and reconnects by itself. **Agent not responding** means that the agent service has stopped updating its status for more than a minute; choose **Restart Agent**.
 
 From the menu you can enrol the Mac, open PatchMon in the browser, open the agent log in Console, restart the agent (administrator password required), and turn **Launch at Login** on or off. Quitting the app does not stop the agent.
 

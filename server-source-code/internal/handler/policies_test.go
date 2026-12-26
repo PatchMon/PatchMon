@@ -442,6 +442,13 @@ func TestUpgradeNotesRoutes(t *testing.T) {
 	if rec := f.do(f.h.ListUpgradeNotes, http.MethodGet, "/", ""); !strings.Contains(rec.Body.String(), `"id":"n4"`) || strings.Contains(rec.Body.String(), "legacy_integrations") {
 		t.Errorf("ack by kind leaves the other kind: %s", rec.Body.String())
 	}
+	f.exec(`INSERT INTO policy_upgrade_notes (id, host_id, policy_name, kind) VALUES ('n5', 'h2', 'Nightly', 'patch_exclusion')`)
+	if rec := f.do(f.h.ListUpgradeNotes, http.MethodGet, "/", ""); !strings.Contains(rec.Body.String(), `"patch_exclusion":1`) {
+		t.Errorf("excluded hosts are counted: %s", rec.Body.String())
+	}
+	if rec := f.do(f.h.AcknowledgeUpgradeNotes, http.MethodPost, "/", `{"kind":"patch_exclusion"}`); !strings.Contains(rec.Body.String(), `"acknowledged":1`) {
+		t.Errorf("ack excluded hosts: %d %s", rec.Code, rec.Body.String())
+	}
 	f.exec(`INSERT INTO hosts (id, friendly_name, os_type, os_version, updated_at, api_id, api_key)
 		SELECT 'm' || n, 'many-' || n, 'linux', '1', NOW(), 'm' || n, 'm' || n FROM generate_series(1, 60) n`)
 	f.exec(`INSERT INTO host_policy_overrides (host_id, settings, legacy_copy)
