@@ -190,31 +190,39 @@ func AskAboutSnapshot(ctx context.Context, q *db.Queries, now time.Time, s db.Gu
 
 // MoveSnapshot records that a snapshot's guest, and the snapshot with it, is on the node of g now. Only a guest that has
 // just been proved may be passed. It returns false when another snapshot is recorded there under the same guest ID.
-func MoveSnapshot(ctx context.Context, q *db.Queries, s *db.GuestSnapshot, g hypervisor.ActionGuest) (bool, error) {
-	node := g.NodeID()
-	n, err := q.MoveSnapshotToNode(ctx, db.MoveSnapshotToNodeParams{ID: s.ID, NodeHostID: node, NodeName: g.NodeName()})
+func MoveSnapshot(ctx context.Context, q *db.Queries, s *db.GuestSnapshot, g hypervisor.ActionGuest, now time.Time) (bool, error) {
+	n, err := q.MoveSnapshotToNode(ctx, db.MoveSnapshotToNodeParams{ID: s.ID, NodeHostID: g.NodeID(), NodeName: g.NodeName(), Now: timestamptz(now)})
 	if err != nil || n == 0 {
 		return false, err
 	}
-	s.NodeHostID, s.NodeName, s.NextAttemptAt, s.Attempts = &node, g.NodeName(), pgtype.Timestamptz{}, 0
-	return true, nil
+	*s, err = q.GetGuestSnapshot(ctx, s.ID)
+	return err == nil, err
+}
+
+// movedTo returns a snapshot's guest when it can prove itself on another node than the one the snapshot was made on.
+func movedTo(ctx context.Context, q *db.Queries, s db.GuestSnapshot) (*hypervisor.ActionGuest, error) {
+	if s.HostID == nil || s.NodeHostID == nil {
+		return nil, nil
+	}
+	g, err := hypervisor.VerifiedGuest(ctx, q, *s.HostID)
+	if errors.Is(err, hypervisor.ErrNotVerified) {
+		return nil, nil
+	}
+	if err != nil || g.NodeID() == *s.NodeHostID || !g.ByProof() || !SnapshotIsOf(s, g) {
+		return nil, err
+	}
+	return &g, nil
 }
 
 // followGuest asks the node that a snapshot's guest has moved to for a proof, and reports whether to wait for it. Until that
 // node has proved that it holds the guest, nothing is asked or removed there.
 func followGuest(ctx context.Context, q *db.Queries, now time.Time, s db.GuestSnapshot) (bool, error) {
-	if s.HostID == nil || s.NodeHostID == nil {
-		return false, nil
-	}
-	g, err := hypervisor.VerifiedGuest(ctx, q, *s.HostID)
-	if errors.Is(err, hypervisor.ErrNotVerified) {
-		return false, nil
-	}
-	if err != nil {
+	g, err := movedTo(ctx, q, s)
+	if err != nil || g == nil {
 		return false, err
 	}
-	if g.NodeID() == *s.NodeHostID || !g.ByProof() || !SnapshotIsOf(s, g) {
-		return false, nil
+	if taken, err := q.SnapshotOfGuestOnNode(ctx, db.SnapshotOfGuestOnNodeParams{ID: s.ID, NodeHostID: g.NodeID(), ExternalID: s.ExternalID}); err != nil || taken {
+		return false, err
 	}
 	if open, err := ProofUnderWay(ctx, q, *s.HostID); err != nil || open != "" {
 		return true, err
@@ -434,7 +442,7 @@ func finishJob(ctx context.Context, q *db.Queries, job db.GuestJob, r GuestJobRe
 		}
 		row, err := q.LockGuestSnapshot(ctx, *job.SnapshotID)
 		snap, err := nilIfNoRows(&row, err)
-		if err != nil || snap == nil {
+		if err != nil || snap == nil || strDeref(snap.NodeHostID) != job.NodeHostID {
 			return err
 		}
 		change := snapshotChange{snap: *snap, code: code, error: r.Error, ref: res.Ref, takenAt: res.TakenAt, frozen: res.Frozen, mounts: res.Mounts, now: now}
@@ -615,7 +623,9 @@ func proofEnded(ctx context.Context, q *db.Queries, job db.GuestJob, status, cod
 	guestID := strDeref(job.GuestID)
 	switch {
 	case status == "succeeded" && job.PatchRunID == nil && job.SnapshotID == nil:
-		return verifyLink(ctx, q, job, now)
+		if err := verifyLink(ctx, q, job, now); err != nil {
+			return err
+		}
 	case status == "succeeded":
 		if err := q.MarkGuestProved(ctx, db.MarkGuestProvedParams{HostID: job.HostID, GuestID: guestID}); err != nil {
 			return err
@@ -632,25 +642,26 @@ func proofEnded(ctx context.Context, q *db.Queries, job db.GuestJob, status, cod
 			}
 		}
 	}
+	if status == "succeeded" {
+		if err := followProof(ctx, q, job, now); err != nil {
+			return err
+		}
+	}
 	if job.SnapshotID == nil {
 		return nil
 	}
 	row, err := q.LockGuestSnapshot(ctx, *job.SnapshotID)
 	snap, err := nilIfNoRows(&row, err)
-	if err != nil || snap == nil {
+	if err != nil || snap == nil || strDeref(snap.NodeHostID) == job.NodeHostID {
 		return err
 	}
 	if status == "succeeded" {
-		g, err := hypervisor.VerifiedGuest(ctx, q, job.HostID)
-		switch {
-		case errors.Is(err, hypervisor.ErrNotVerified), err == nil && (g.GuestID() != guestID || !SnapshotIsOf(*snap, g)):
-			code = hypervisor.LinkChanged
-		case err != nil:
+		g, err := movedTo(ctx, q, *snap)
+		if err != nil {
 			return err
-		default:
-			if moved, err := MoveSnapshot(ctx, q, snap, g); err != nil || moved {
-				return err
-			}
+		}
+		code = hypervisor.LinkChanged
+		if g != nil && g.GuestID() == guestID {
 			code = hypervisor.SnapshotExists
 		}
 	}
@@ -661,6 +672,50 @@ func proofEnded(ctx context.Context, q *db.Queries, job db.GuestJob, status, cod
 		_, err = q.PostponeSnapshotDelete(ctx, db.PostponeSnapshotDeleteParams{ID: snap.ID, At: at, Code: &code, Error: jobError})
 	}
 	return err
+}
+
+// followProof applies a fresh proof to the host's snapshots. One that was made on another node goes with its guest, and one on
+// this node gets the guest's identity of today, because the node compares it before it touches the snapshot.
+func followProof(ctx context.Context, q *db.Queries, job db.GuestJob, now time.Time) error {
+	var asked GuestJobMessage
+	if err := json.Unmarshal(job.Request, &asked); err != nil {
+		return err
+	}
+	g, err := hypervisor.VerifiedGuest(ctx, q, job.HostID)
+	if errors.Is(err, hypervisor.ErrNotVerified) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if g.GuestID() != strDeref(job.GuestID) || g.NodeID() != job.NodeHostID || !sameIdentity(asked.Guest, g.Identity()) {
+		return nil
+	}
+	live, err := q.ListLiveGuestSnapshotsForHost(ctx, &job.HostID)
+	if err != nil {
+		return err
+	}
+	for _, snap := range live {
+		if snap, err = q.LockGuestSnapshot(ctx, snap.ID); err != nil {
+			return err
+		}
+		if strDeref(snap.NodeHostID) == g.NodeID() || !SnapshotIsOf(snap, g) {
+			continue
+		}
+		if changing, err := q.SnapshotIsChanging(ctx, snap.ID); err != nil {
+			return err
+		} else if changing {
+			continue
+		}
+		if _, err := MoveSnapshot(ctx, q, &snap, g, now); err != nil {
+			return err
+		}
+	}
+	identity, err := json.Marshal(g.Identity())
+	if err != nil {
+		return err
+	}
+	return q.SetSnapshotIdentity(ctx, db.SetSnapshotIdentityParams{Identity: identity, NodeHostID: g.NodeID(), ExternalID: g.Identity().ExternalID, Kind: g.Identity().Kind, HostID: g.HostID()})
 }
 
 func deleteRetry(failures int32) time.Duration {
@@ -938,9 +993,19 @@ func certainlyAnother(s db.GuestSnapshot, is hypervisor.Identity) bool {
 	return was.Kind != is.Kind || differ(was.HardwareUUID, is.HardwareUUID) || differ(was.PlatformUID, is.PlatformUID)
 }
 
+// provenElsewhere reports whether a snapshot's guest has proved itself on another node.
+func provenElsewhere(ctx context.Context, q *db.Queries, s db.GuestSnapshot) (bool, error) {
+	g, err := movedTo(ctx, q, s)
+	if err != nil || g == nil {
+		return false, err
+	}
+	return q.GuestIsProved(ctx, g.HostID())
+}
+
 // Remove starts removing a snapshot a person no longer wants, and returns the state it is in then. When its node said that
 // the guest is not there, nothing can be removed: the snapshot is closed if the guest is nowhere in the cluster. It is also
-// closed when its node is no longer in PatchMon, because then nobody can be asked.
+// closed when its node is no longer in PatchMon, because then nobody can be asked, and when the guest is proved on another
+// node that already has a snapshot of it on record.
 func (s *GuestSnapshotsStore) Remove(ctx context.Context, id string, audit AuditEntry, now time.Time) (state string, err error) {
 	if err = s.remove(ctx, id, now); !errors.Is(err, errGuestLeft) {
 		return "deleting", err
@@ -956,7 +1021,15 @@ func closeSnapshot(ctx context.Context, q *db.Queries, id string, audit AuditEnt
 	if snap.NodeHostID == nil {
 		return recordClosed(ctx, q, snap, audit, now)
 	}
-	if snap.State != "present" || !guestLeftNode(snap) {
+	if snap.State != "present" {
+		return ErrSnapshotInUse
+	}
+	if proven, err := provenElsewhere(ctx, q, snap); err != nil {
+		return err
+	} else if proven {
+		return recordClosed(ctx, q, snap, audit, now)
+	}
+	if !guestLeftNode(snap) {
 		return ErrSnapshotInUse
 	}
 	may := func(code, node string, since *time.Time) error {
@@ -1029,7 +1102,7 @@ func (s *GuestSnapshotsStore) remove(ctx context.Context, id string, now time.Ti
 		if snap.NodeHostID == nil {
 			return errGuestLeft
 		}
-		if snap.State != "present" || snap.AskAt.Valid || snap.StuckCode != nil {
+		if snap.State != "present" {
 			return ErrSnapshotInUse
 		}
 		if waits, err := followGuest(ctx, q, now, snap); err != nil {
@@ -1037,6 +1110,14 @@ func (s *GuestSnapshotsStore) remove(ctx context.Context, id string, now time.Ti
 		} else if waits {
 			_, err = q.SetSnapshotDeleteAfter(ctx, db.SetSnapshotDeleteAfterParams{ID: id, DeleteAfter: timestamptz(now)})
 			return err
+		}
+		if proven, err := provenElsewhere(ctx, q, snap); err != nil {
+			return err
+		} else if proven {
+			return errGuestLeft
+		}
+		if snap.AskAt.Valid || snap.StuckCode != nil {
+			return ErrSnapshotInUse
 		}
 		if guestLeftNode(snap) {
 			listed, err := q.ListListedGuests(ctx, db.ListListedGuestsParams{NodeHostIds: []string{*snap.NodeHostID}, ExternalID: snap.ExternalID})
@@ -1105,6 +1186,9 @@ func (s *GuestSnapshotsStore) Settle(ctx context.Context, now time.Time) error {
 			if snap.AskAt.Valid {
 				if snap.AskAt.Time.After(now) {
 					return nil
+				}
+				if waits, err := followGuest(ctx, q, now, snap); err != nil || waits {
+					return err
 				}
 				_, err = snapshotJob(ctx, q, now, GuestJobSnapshotStatus, snap, nil)
 				return err
