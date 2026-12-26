@@ -19,6 +19,7 @@ import { runHostName, runOutcome } from "../../../utils/runOutcome";
 import { LoadingBlock } from "../vulnParts";
 import ClientRunActions from "./ClientRunActions";
 import { useClientActions } from "./clientActions";
+import { DECLINED_BY_PROVIDER, isDeclinedByProvider } from "./clientRuns";
 
 const REFRESH_MS = {
 	queued: 5000,
@@ -115,7 +116,11 @@ const ClientRunDetail = () => {
 					</h1>
 					<div className="mt-1 flex flex-wrap items-center gap-2 text-sm text-secondary-600 dark:text-white/80">
 						<PatchRunStatusBadge run={run} />
-						<span>{runOutcome(run, user)?.headline}</span>
+						<span>
+							{canPatch && isDeclinedByProvider(run)
+								? DECLINED_BY_PROVIDER
+								: runOutcome(run, user)?.headline}
+						</span>
 					</div>
 				</div>
 			</div>

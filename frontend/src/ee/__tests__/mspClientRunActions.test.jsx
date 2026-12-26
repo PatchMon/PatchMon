@@ -29,6 +29,7 @@ vi.mock("react-chartjs-2", () => ({
 const ACTIONS = ["Approve and patch", "Decline", "Stop run", "Retry"];
 const NOT_YOURS = "Your provider started this run, so only they can change it.";
 const SECOND = "This host needs a second approval from your provider.";
+const DECLINED = "Your provider declined this run. Ask them why.";
 const CAN = { can_approve: true, reason: null };
 const cannot = (reason) => ({ can_approve: false, reason });
 
@@ -152,6 +153,35 @@ describe("which buttons a run has", () => {
 		await openRun(server);
 		expect(screen.getByText(NOT_YOURS)).toBeVisible();
 		expect(actions()).toEqual([]);
+	});
+
+	it.each([
+		[true, null, ["Stop run"]],
+		[false, "sam", []],
+	])("goes by own: %s when the server sends it", async (mine, name, names) => {
+		const { server } = createServer(
+			own({ status: "queued", own: mine, triggered_by_username: name }),
+		);
+		await openRun(server);
+		expect(actions()).toEqual(names);
+		expect(screen.queryAllByText(NOT_YOURS)).toHaveLength(mine ? 0 : 1);
+	});
+
+	it.each([
+		[null, MAY_ACT, DECLINED],
+		["sam", MAY_ACT, "You declined patching coastline-web."],
+		["alex", MAY_ACT, "alex declined patching coastline-web."],
+		[null, VIEW_ALL, "Someone declined patching coastline-web."],
+	])("a run declined by %s", async (by, permissions, text) => {
+		const { server } = createServer(
+			own({ status: "declined", declined_by_username: by }),
+			{ permissions },
+		);
+		await openRun(server);
+		expect(screen.getByText(text)).toBeVisible();
+		expect(screen.queryAllByText(DECLINED)).toHaveLength(
+			text === DECLINED ? 1 : 0,
+		);
 	});
 
 	it("says nothing about a completed run of the provider", async () => {

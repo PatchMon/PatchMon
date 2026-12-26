@@ -46,6 +46,29 @@ const row = (name, over = {}) => ({
 	...over,
 });
 
+const windowsHost = (over) => ({
+	hostId: "h1",
+	currentVersion: "1.0",
+	availableVersion: "1.1",
+	needsUpdate: true,
+	isSecurityUpdate: true,
+	...over,
+});
+const windowsPackages = {
+	status: 200,
+	data: {
+		packages: [
+			{ name: "KB5031", packageHosts: [windowsHost({ patchable: true })] },
+			{
+				name: "Old app",
+				packageHosts: [
+					windowsHost({ patchable: false, notPatchableReason: "no_winget_id" }),
+				],
+			},
+		],
+	},
+};
+
 const createServer = ({
 	permissions = MAY_ACT,
 	host = HOST,
@@ -262,21 +285,21 @@ describe("patching a host", () => {
 			host: {
 				...HOST,
 				os_type: "Windows Server 2022",
-				host_packages: [
-					row("KB5031", { patchable: true }),
-					row("Old app", {
-						patchable: false,
-						not_patchable_reason: "no_winget_id",
-					}),
-				],
+				host_packages: [row("KB5031"), row("Old app")],
 			},
-			answers: started("r8", { status: "pending_validation", dry_run: true }),
+			answers: {
+				...started("r8", { status: "pending_validation", dry_run: true }),
+				"GET /packages": windowsPackages,
+			},
 		});
 		await openDialog(server, "Patch");
 		fireEvent.click(
-			dialog().getByRole("radio", { name: "Only packages I choose" }),
+			await dialog().findByRole("radio", { name: "Only packages I choose" }),
 		);
 		expect(dialog().getAllByRole("checkbox")).toHaveLength(1);
+		expect(
+			dialog().getByRole("checkbox", { name: /KB5031.*Security/ }),
+		).toBeInTheDocument();
 		fireEvent.click(
 			dialog().getByRole("radio", { name: /^All pending updates/ }),
 		);
@@ -286,6 +309,21 @@ describe("patching a host", () => {
 			patch_type: "patch_all",
 			dry_run: true,
 		});
+	});
+
+	it("offers no choice on Windows to a role without packages", async () => {
+		const { server } = createServer({
+			permissions: { ...MAY_ACT, can_view_packages: false },
+			host: { ...HOST, os_type: "Windows Server 2022" },
+			answers: { "GET /packages": windowsPackages },
+		});
+		await openDialog(server, "Patch");
+		await settle();
+		expect(dialog().getByText(/^Installs all pending Windows/)).toBeVisible();
+		expect(
+			dialog().queryByRole("radio", { name: "Only packages I choose" }),
+		).toBeNull();
+		expect(server.calls).not.toContain("GET /packages");
 	});
 
 	it("chooses no packages on Arch Linux", async () => {

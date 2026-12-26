@@ -1,7 +1,9 @@
+import { useQuery } from "@tanstack/react-query";
 import { Wrench } from "lucide-react";
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import Toggle from "../../../components/ui/Toggle";
+import { useAuth } from "../../../contexts/AuthContext";
 import { useToast } from "../../../contexts/ToastContext";
 import { patchingAPI } from "../../../utils/patchingApi";
 import { RESTART_CHOICES } from "../../../utils/patchReview";
@@ -11,7 +13,13 @@ import ClientChoice from "./ClientChoice";
 import ClientPackagePicker from "./ClientPackagePicker";
 import ClientRefusal from "./ClientRefusal";
 import { useClientAction } from "./clientActions";
-import { patchSupport, pendingPackages, restartBlocked } from "./clientPatch";
+import {
+	isWindowsHost,
+	patchSupport,
+	pendingPackages,
+	restartBlocked,
+	windowsPackagesQuery,
+} from "./clientPatch";
 
 const Hint = ({ children }) => (
 	<p className="text-sm text-secondary-600 dark:text-secondary-300">
@@ -22,17 +30,22 @@ const Hint = ({ children }) => (
 const ClientPatchDialog = ({ host, canReboot, onClose }) => {
 	const navigate = useNavigate();
 	const toast = useToast();
+	const { canViewPackages } = useAuth();
 	const [what, setWhat] = useState("all");
 	const [chosen, setChosen] = useState(() => new Set());
 	const [check, setCheck] = useState(true);
 	const [restart, setRestart] = useState("never");
 	const name = host.friendly_name || host.hostname;
-	const rows = pendingPackages(host);
+	const windows = isWindowsHost(host);
+	const { data: windowsRows } = useQuery({
+		...windowsPackagesQuery(host.id),
+		enabled: windows && canViewPackages(),
+	});
+	const rows = (windows ? windowsRows : pendingPackages(host)) ?? [];
 	const support = patchSupport(host);
+	const canChoose = support.canChoose && rows.length > 0;
 	const all = what === "all";
-	const names = rows
-		.map((row) => row.packages.name)
-		.filter((name) => chosen.has(name));
+	const names = rows.map((row) => row.name).filter((name) => chosen.has(name));
 	const canCheck = all
 		? support.canCheckAll
 		: names.length <= support.checkLimit;
@@ -72,7 +85,7 @@ const ClientPatchDialog = ({ host, canReboot, onClose }) => {
 				</>
 			}
 		>
-			{support.canChoose ? (
+			{canChoose ? (
 				<ClientChoice
 					legend="What to install"
 					value={what}
@@ -106,7 +119,7 @@ const ClientPatchDialog = ({ host, canReboot, onClose }) => {
 				/>
 			) : (
 				<Hint>
-					{support.canChoose
+					{canChoose
 						? `This patch starts without a check first. A check is possible for up to ${support.checkLimit} chosen packages.`
 						: "This patch starts without a check first."}
 				</Hint>

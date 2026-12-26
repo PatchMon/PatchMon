@@ -11,8 +11,8 @@ const DECIDABLE = ["validated", "pending_approval"];
 const STOPPABLE = ["queued", "scheduled", "pending_validation", "running"];
 
 export const runActions = (run) => {
-	// The server names only this client's own users here.
-	const own = Boolean(run.triggered_by_username);
+	// Without "own", the server still names only this client's users here.
+	const own = run.own ?? Boolean(run.triggered_by_username);
 	const decide = DECIDABLE.includes(run.status);
 	const stop = STOPPABLE.includes(run.status);
 	const retry = canRetryRun(run);
@@ -23,6 +23,13 @@ export const runActions = (run) => {
 		notYours: !own && (decide || stop || retry),
 	};
 };
+
+export const DECLINED_BY_PROVIDER =
+	"Your provider declined this run. Ask them why.";
+
+// The server names only this client's own users here too.
+export const isDeclinedByProvider = (run) =>
+	run.status === "declined" && !run.declined_by_username;
 
 const plural = (n, one) => `${n} ${one}${n === 1 ? "" : "s"}`;
 
@@ -39,7 +46,7 @@ export const reviewLines = (run, username) => {
 	const all = run.patch_type === "patch_all";
 	const by = run.triggered_by_username;
 	return [
-		`${by === username ? "You" : by} asked for this patch.`,
+		by && `${by === username ? "You" : by} asked for this patch.`,
 		all
 			? "All pending updates will be installed."
 			: `${plural(requestedPackageNames(run).length, "package")} will be installed.`,

@@ -5,9 +5,7 @@ const ClientPackagePicker = ({ rows, chosen, onChange }) => {
 	const legendId = useId();
 	const [search, setSearch] = useState("");
 	const term = search.trim().toLowerCase();
-	const shown = rows.filter((row) =>
-		row.packages.name.toLowerCase().includes(term),
-	);
+	const shown = rows.filter((row) => row.name.toLowerCase().includes(term));
 	const toggle = (name) => {
 		const next = new Set(chosen);
 		if (!next.delete(name)) next.add(name);
@@ -36,27 +34,25 @@ const ClientPackagePicker = ({ rows, chosen, onChange }) => {
 				className="max-h-60 divide-y divide-secondary-200 overflow-auto rounded-md border border-secondary-200 dark:divide-secondary-600 dark:border-secondary-600"
 			>
 				{shown.map((row) => (
-					<li key={row.id}>
+					<li key={row.name}>
 						<label className="flex min-h-[44px] cursor-pointer items-center gap-3 px-3 py-2 text-sm">
 							<input
 								type="checkbox"
-								checked={chosen.has(row.packages.name)}
-								disabled={
-									chosen.size >= MAX_PACKAGES && !chosen.has(row.packages.name)
-								}
-								onChange={() => toggle(row.packages.name)}
+								checked={chosen.has(row.name)}
+								disabled={chosen.size >= MAX_PACKAGES && !chosen.has(row.name)}
+								onChange={() => toggle(row.name)}
 								className="h-4 w-4 flex-shrink-0 accent-primary-600"
 							/>
 							<span className="min-w-0 flex-1 [overflow-wrap:anywhere]">
 								<span className="block text-secondary-900 dark:text-white">
-									{row.packages.name}
+									{row.name}
 								</span>
 								<span className="block font-mono text-xs text-secondary-600 dark:text-secondary-300">
-									{row.current_version}
-									{row.available_version && ` to ${row.available_version}`}
+									{row.current}
+									{row.available && ` to ${row.available}`}
 								</span>
 							</span>
-							{row.is_security_update && (
+							{row.security && (
 								<span className="badge-danger flex-shrink-0">Security</span>
 							)}
 						</label>
