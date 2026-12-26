@@ -13,8 +13,10 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/PatchMon/PatchMon/server-source-code/ee"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/migrate"
 )
 
@@ -63,13 +65,12 @@ func upgradeContextsCommand(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return fail(1, err)
 	}
-	if cfg.RegistryDatabaseURL == "" {
-		return fail(1, errors.New("upgrade-contexts is for servers with a context registry only; any other server upgrades its database when it starts"))
+	if cfg.RegistryDatabaseURL == "" && !cfg.MSPWorkspacesEnabled {
+		return fail(1, errors.New("upgrade-contexts is for servers with a context registry or with MSP_WORKSPACES_ENABLED only; any other server upgrades its database when it starts"))
 	}
 	if a.limit > 0 {
 		cfg.ContextMigrationLimit = a.limit
 	}
-	hostctx.EnableMultiContextChecks()
 	signals := make(chan os.Signal, 2)
 	signal.Notify(signals, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
 	signal.Ignore(syscall.SIGPIPE)
@@ -78,11 +79,11 @@ func upgradeContextsCommand(args []string, stdout, stderr io.Writer) int {
 	defer stop()
 
 	log := slog.New(slog.NewTextHandler(stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))
-	registry, err := hostctx.NewRegistry(ctx, cfg.RegistryDatabaseURL, time.Hour, log)
+	registry, closeRegistry, err := registryToUpgrade(ctx, cfg, log)
 	if err != nil {
 		return fail(1, fmt.Errorf("context registry: %s", oneLineReason(err)))
 	}
-	defer registry.Close()
+	defer closeRegistry()
 	suspended, err := registry.Suspended(ctx)
 	if err != nil {
 		return fail(1, fmt.Errorf("context registry: %s", oneLineReason(err)))
@@ -107,11 +108,39 @@ func upgradeContextsCommand(args []string, stdout, stderr io.Writer) int {
 	}
 	switch {
 	case !a.suspended && len(active) == 0:
+		if cfg.RegistryDatabaseURL == "" {
+			return fail(1, errors.New("this server has no active workspace"))
+		}
 		return fail(1, errors.New("the registry has no active context; check REGISTRY_DATABASE_URL"))
 	case failed+notDone > 0:
 		return 1
 	}
 	return 0
+}
+
+// registryToUpgrade lists the contexts of a Cloud server, or the workspaces of an install, which are in main's database.
+func registryToUpgrade(ctx context.Context, cfg *config.Config, log *slog.Logger) (*hostctx.Registry, func(), error) {
+	if cfg.RegistryDatabaseURL != "" {
+		hostctx.EnableMultiContextChecks()
+		registry, err := hostctx.NewRegistry(ctx, cfg.RegistryDatabaseURL, time.Hour, log)
+		return registry, registry.Close, err
+	}
+	hostctx.EnableWorkspaces()
+	if current, err := migrate.UpToDate(ctx, migrate.EnsureSSLMode(cfg.DatabaseURL)); err != nil {
+		return nil, nil, err
+	} else if !current {
+		return nil, nil, errors.New("the server's own database is not up to date. The server upgrades it when it starts, so start the server first")
+	}
+	db, err := database.NewDB(ctx, cfg)
+	if err != nil {
+		return nil, nil, err
+	}
+	workspaces, err := hostctx.NewWorkspaces(ctx, ee.WorkspaceSource(db, cfg), cfg, hostctx.Main{DB: db}, log)
+	if err != nil {
+		db.Close()
+		return nil, nil, err
+	}
+	return workspaces.Registry(), db.Close, nil
 }
 
 // stopOnSignal returns a context that ends with the first signal. The second one ends the process at once, except for

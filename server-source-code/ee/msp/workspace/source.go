@@ -36,7 +36,7 @@ func (s *Source) Workspaces(ctx context.Context) ([]hostctx.Workspace, error) {
 	out := make([]hostctx.Workspace, 0, len(rows))
 	for _, r := range rows {
 		w := hostctx.Workspace{ID: r.ID, Address: r.Address, State: hostctx.WorkspaceState(r.State)}
-		if w.State == hostctx.WorkspaceActive {
+		if w.State == hostctx.WorkspaceActive || w.State == hostctx.WorkspaceSuspended {
 			// Without its URL the workspace stays closed and its address reserved; the others are served.
 			if w.DatabaseURL, err = databaseURL(s.mainURL, r.DatabaseName, r.PasswordEnc, enc); err != nil {
 				slog.Error("workspace not served: its database password cannot be read, was the encryption key changed?", "workspace_id", r.ID, "address", r.Address)

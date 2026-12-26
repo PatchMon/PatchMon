@@ -15,18 +15,8 @@ import (
 // WarnRefusedMailDestinations logs each saved email destination the outbound rules refuse, so an
 // operator learns of it at startup and not from a missing alert.
 func WarnRefusedMailDestinations(ctx context.Context, defaultDB *database.DB, poolCache *hostctx.PoolCache, enc *util.Encryption, log *slog.Logger) {
-	if poolCache.Workspaces() != nil {
-		for _, host := range append([]string{""}, poolCache.ListHosts()...) {
-			lctx, release := hostctx.LeasePools(ctx)
-			if jctx, d, err := resolveDBForHost(lctx, host, defaultDB, poolCache); err == nil && d != nil {
-				warnRefusedMail(jctx, d, host, enc, log)
-			}
-			release()
-		}
-		return
-	}
 	if defaultDB != nil {
-		warnRefusedMail(ctx, defaultDB, "", enc, log)
+		warnRefusedMail(hostctx.WithMain(ctx, poolCache.Workspaces()), defaultDB, "", enc, log)
 	}
 	onceForEachContext(ctx, poolCache, func(ctx context.Context, d *database.DB, host string) { warnRefusedMail(ctx, d, host, enc, log) })
 }
