@@ -160,3 +160,40 @@ func TestTheAdminResetIsNotForYourOwnPassword(t *testing.T) {
 		}
 	}
 }
+
+func TestConfirmingAnActionNeverLocksTheSignIn(t *testing.T) {
+	t.Setenv("PASSWORD_RATE_LIMIT_MAX", "1000")
+	r := newSignInRig(t, signInRigOptions{contexts: true, link: "off"})
+	t.Run("wrong codes for new backup codes", func(t *testing.T) {
+		r.t = t
+		id := r.account(account{name: "codeonly", noPassword: true, twoFactor: true, discord: "70"})
+		b := r.browser("d1")
+		b.discord("70", "codeonly@example.test")
+		if rec := b.verifyDiscord(pathsBackup, false); !isSignedIn(rec) {
+			t.Fatalf("sign-in: %d %s", rec.Code, rec.Body)
+		}
+		for range 4 {
+			b.wantNewCodesRefused(id, http.StatusBadRequest, "invalid_tfa_code", map[string]any{"token": "000000"})
+		}
+		b.wantNewCodesRefused(id, http.StatusTooManyRequests, "rate_limited", map[string]any{"token": "000000"})
+		b.wantNewCodesRefused(id, http.StatusTooManyRequests, "rate_limited", map[string]any{"token": r.code()})
+		owner := r.browser("d2")
+		owner.discord("70", "codeonly@example.test")
+		if rec := owner.verifyDiscord(r.code(), false); !isSignedIn(rec) {
+			t.Errorf("the owner's sign-in: %d %s", rec.Code, rec.Body)
+		}
+	})
+	t.Run("wrong passwords for the Discord link", func(t *testing.T) {
+		r.t = t
+		id, b := r.signedIn(account{name: "both", twoFactor: true})
+		for range 4 {
+			b.wantCode(http.StatusBadRequest, "invalid_password", map[string]any{"currentPassword": "guess", "token": "000000"})
+		}
+		b.wantCode(http.StatusTooManyRequests, "password_locked", map[string]any{"currentPassword": "guess", "token": "000000"})
+		b.wantNewCodesRefused(id, http.StatusTooManyRequests, "password_locked", map[string]any{"password": pathsPassword})
+		owner := r.browser("d2")
+		if rec := owner.verify(owner.login("both", pathsPassword), r.code(), false); !isSignedIn(rec) {
+			t.Errorf("the owner's sign-in: %d %s", rec.Code, rec.Body)
+		}
+	})
+}

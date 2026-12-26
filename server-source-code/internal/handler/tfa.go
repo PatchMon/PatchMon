@@ -274,7 +274,7 @@ func (h *TfaHandler) ownerConfirms(w http.ResponseWriter, r *http.Request, user 
 	if code == "" {
 		return refuse(http.StatusBadRequest, "tfa_required", "Enter the code from your authenticator app")
 	}
-	check, err := checkTfaCode(r.Context(), h.users, h.passwords.tfaReplay, h.passwords.tfaLockout, user, code)
+	check, err := checkTfaCode(r.Context(), h.users, h.passwords.tfaReplay, h.passwords.tfaLockout.Apart("backup-codes"), user, code)
 	switch {
 	case err != nil:
 		if h.log != nil {

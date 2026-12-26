@@ -96,32 +96,15 @@ func (h *DiscordHandler) linkCodeFits(w http.ResponseWriter, r *http.Request, us
 }
 
 func (h *DiscordHandler) linkPasswordFits(w http.ResponseWriter, r *http.Request, user *models.User, password string) bool {
-	ctx, a := r.Context(), h.auth
 	if password == "" {
 		linkRefused(w, http.StatusBadRequest, "password_required", "Enter your current password")
 		return false
 	}
-	attempt := a.loginAttempt(r, user.Username)
-	if allowed, retryAfter := attempt.reserve(); !allowed {
-		writeLoginLockedResponse(w, retryAfter)
-		return false
+	right, answered := h.auth.checkOwnPassword(w, r, user, password)
+	if !right && !answered {
+		linkRefused(w, http.StatusBadRequest, "invalid_password", "Current password is incorrect")
 	}
-	err := loginBcrypt.compare(ctx, strings.TrimSpace(*user.PasswordHash), password)
-	if errors.Is(err, errLoginBusy) {
-		attempt.release()
-		a.writeLoginBusy(w, r, user.Username)
-		return false
-	}
-	if err == nil {
-		attempt.succeed()
-		return true
-	}
-	a.logLoginFailure(r, "discord_link_invalid_password", user.Username, user.ID)
-	if attempt.fail(w) {
-		return false
-	}
-	linkRefused(w, http.StatusBadRequest, "invalid_password", "Current password is incorrect")
-	return false
+	return right
 }
 
 // linkResult is where the browser goes after Discord.
