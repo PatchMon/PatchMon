@@ -32,8 +32,6 @@ import {
 	PORTAL_BUTTON_TEXT,
 	PORTAL_CONFIG_URL,
 	PORTAL_LOGIN_URL,
-	PORTAL_REAUTH_RETURN,
-	takePortalReauth,
 	wantsPortalAutoStart,
 } from "../utils/portalAssertion";
 import {
@@ -70,7 +68,6 @@ const Login = () => {
 	const portalTfa = location.state?.portalTfa;
 	const [searchParams, setSearchParams] = useSearchParams();
 	const discordTfa = searchParams.get("tfa") === "discord";
-	const cameFromPortal = useRef(Boolean(portalTfa));
 	const [isSignupMode, setIsSignupMode] = useState(false);
 	const [formData, setFormData] = useState({
 		username: "",
@@ -425,17 +422,15 @@ const Login = () => {
 			leaveForReturnTo(returnTo, ...options);
 			return;
 		}
-		const destination =
-			cameFromPortal.current && takePortalReauth() ? PORTAL_REAUTH_RETURN : "/";
-		prefetchRoute(destination);
+		prefetchRoute("/");
 		markShellEntrance();
 		if (!motionAllowed) {
-			navigate(destination, ...options);
+			navigate("/", ...options);
 			return;
 		}
 		setLeaving(true);
 		exitTimer.current = window.setTimeout(
-			() => navigate(destination, ...options),
+			() => navigate("/", ...options),
 			LOGIN_EXIT_MS,
 		);
 	};

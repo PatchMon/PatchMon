@@ -1,0 +1,65 @@
+{
+	"state": "linked",
+	"node": {
+		"host_id": "8a4d2c10-1b3e-4f5a-8c7d-6e9f0a1b2c3d",
+		"name": "pve1",
+		"platform": "proxmox",
+		"platform_name": "Proxmox VE",
+		"cluster_name": "office",
+		"online": true,
+		"reported_at": "2026-12-29T10:15:00Z"
+	},
+	"guest": {
+		"id": "d4b0f6a8-2c3e-4d5f-8a7b-9c0d1e2f3a4b",
+		"external_id": "104",
+		"id_label": "VMID",
+		"kind": "vm",
+		"name": "db-01",
+		"state": "running"
+	},
+	"method": "uuid",
+	"trust": "linked",
+	"verified_by": null,
+	"verified_at": null,
+	"problem": "ambiguous",
+	"candidates": [
+		{
+			"id": "d4b0f6a8-2c3e-4d5f-8a7b-9c0d1e2f3a4b",
+			"external_id": "104",
+			"id_label": "VMID",
+			"kind": "vm",
+			"name": "db-01",
+			"state": "running",
+			"node": {
+				"host_id": "8a4d2c10-1b3e-4f5a-8c7d-6e9f0a1b2c3d",
+				"name": "pve1",
+				"platform": "proxmox",
+				"platform_name": "Proxmox VE",
+				"cluster_name": "office"
+			},
+			"host": {
+				"id": "3f0e6a52-7c1b-4d8e-9a20-5b6c7d8e9f01",
+				"name": "db-01"
+			}
+		},
+		{
+			"id": "f6d2b8ca-4e50-4f71-8c9d-1e2f3a4b5c6d",
+			"external_id": "131",
+			"id_label": "VMID",
+			"kind": "vm",
+			"name": "test-7",
+			"state": "stopped",
+			"node": {
+				"host_id": "8a4d2c10-1b3e-4f5a-8c7d-6e9f0a1b2c3d",
+				"name": "pve1",
+				"platform": "proxmox",
+				"platform_name": "Proxmox VE",
+				"cluster_name": "office"
+			},
+			"host": null
+		}
+	],
+	"candidates_total": 2,
+	"can_verify": false,
+	"can_confirm": false
+}

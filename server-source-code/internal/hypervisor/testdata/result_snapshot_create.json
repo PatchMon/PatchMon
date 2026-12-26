@@ -1,0 +1,11 @@
+{
+	"status": "succeeded",
+	"result": {
+		"ref": "patchmon-20261230T0200-1a2b3c4d",
+		"taken_at": "2026-12-30T02:00:14Z",
+		"frozen": true,
+		"uncovered_mounts": 0
+	},
+	"code": null,
+	"error": null
+}

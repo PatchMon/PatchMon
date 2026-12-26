@@ -364,7 +364,7 @@ func enqueueFeedPoll(ctx context.Context, qc *asynq.Client, host string) error {
 	}
 	_, err = qc.EnqueueContext(ctx, asynq.NewTask(taskFeedPoll, b),
 		asynq.Queue(queueVulnFeed), asynq.Unique(feedPollUnique), asynq.MaxRetry(0),
-		asynq.Timeout(feedTaskTimeout), asynq.Retention(time.Hour))
+		asynq.Retention(time.Hour))
 	if errors.Is(err, asynq.ErrDuplicateTask) || errors.Is(err, asynq.ErrTaskIDConflict) {
 		return nil
 	}

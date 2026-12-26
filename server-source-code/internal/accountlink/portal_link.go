@@ -56,9 +56,9 @@ func PortalScreenFor(name, ref string) (PortalScreen, bool) {
 	return screen, true
 }
 
-// Allows reports whether somebody with these uses may open the screen.
+// Allows reports whether somebody with these uses may open the screen. Every screen needs at least one of them.
 func (p PortalScreen) Allows(u Uses) bool {
-	return (!p.Uses.Billing || u.Billing) && (!p.Uses.Support || u.Support)
+	return u.any() && (!p.Uses.Billing || u.Billing) && (!p.Uses.Support || u.Support)
 }
 
 func (s *Service) PortalLinks(ctx context.Context) bool { return s.Served(ctx) && s.cfg.PortalLinks }

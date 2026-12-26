@@ -116,6 +116,12 @@ describe("settings routes for a role with no admin permissions", () => {
 		publicSettings.value = {};
 	});
 
+	it("opens the licences without any permission", async () => {
+		auth.permissions = [];
+		renderAt("/licences");
+		expect(await screen.findByText("page:Licences")).toBeInTheDocument();
+	});
+
 	it("opens My Profile", async () => {
 		renderAt("/settings/profile");
 		expect(await screen.findByText("page:Profile")).toBeTruthy();

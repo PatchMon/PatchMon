@@ -27,6 +27,15 @@ func (s *JobHistoryStore) RecordOutcome(ctx context.Context, jobID, failure stri
 	return d.Queries.UpdateJobHistoryFailed(ctx, db.UpdateJobHistoryFailedParams{JobID: jobID, ErrorMessage: &failure})
 }
 
+// JobCancelledMessage is the reason stored for a job a user cancelled.
+const JobCancelledMessage = "Cancelled by user"
+
+// RecordCancelled fails a job that has started and not finished; a finished one keeps its outcome.
+func (s *JobHistoryStore) RecordCancelled(ctx context.Context, jobID string) error {
+	msg := JobCancelledMessage
+	return s.db.DB(ctx).Queries.FailUnfinishedJobHistory(ctx, db.FailUnfinishedJobHistoryParams{JobID: jobID, ErrorMessage: &msg})
+}
+
 func (s *JobHistoryStore) HostHasJob(ctx context.Context, hostID, jobName string) (bool, error) {
 	d := s.db.DB(ctx)
 	return d.Queries.HostHasJobHistory(ctx, db.HostHasJobHistoryParams{HostID: &hostID, JobName: jobName})

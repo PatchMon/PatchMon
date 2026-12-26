@@ -624,20 +624,9 @@ func (s *ComplianceStore) GetLatestScansByType(ctx context.Context, hostID strin
 		}
 		if sc.ProfileType == "docker-bench" {
 			// Get section breakdown for warnings
-			warnFilter := "warn"
-			rows, _ := d.Queries.ListComplianceResultsByScan(ctx, db.ListComplianceResultsByScanParams{
-				ScanID: sc.ID, Limit: 10000, Offset: 0, StatusFilter: &warnFilter, SeverityFilter: nil,
-			})
-			sectionCounts := make(map[string]int)
-			for _, r := range rows {
-				sec := "Unknown"
-				if r.Section != nil {
-					sec = *r.Section
-				}
-				sectionCounts[sec]++
-			}
-			for sec, cnt := range sectionCounts {
-				summary.SectionBreakdown = append(summary.SectionBreakdown, SectionCount{Section: sec, Count: cnt})
+			sections, _ := d.Queries.CountComplianceWarningsBySection(ctx, sc.ID)
+			for _, r := range sections {
+				summary.SectionBreakdown = append(summary.SectionBreakdown, SectionCount{Section: r.Section, Count: int(r.Count)})
 			}
 		}
 		result[sc.ProfileType] = summary

@@ -19,6 +19,11 @@ func NewPermissionsStore(db database.DBProvider) *PermissionsStore {
 	return &PermissionsStore{db: db}
 }
 
+// PermissionsStoreOn reads through q, for a check inside another store's transaction.
+func PermissionsStoreOn(q *db.Queries) *PermissionsStore {
+	return &PermissionsStore{db: fixedDB{&database.DB{Queries: q}}}
+}
+
 // GetByRole returns permissions for a role.
 func (s *PermissionsStore) GetByRole(ctx context.Context, role string) (*models.RolePermission, error) {
 	d := s.db.DB(ctx)

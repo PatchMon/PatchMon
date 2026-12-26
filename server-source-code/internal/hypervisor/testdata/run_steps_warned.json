@@ -1,0 +1,30 @@
+{
+	"phase": "patch",
+	"steps": [
+		{
+			"kind": "guest_check",
+			"status": "succeeded",
+			"code": null,
+			"detail": null,
+			"started_at": "2026-12-30T02:00:01Z",
+			"finished_at": "2026-12-30T02:00:05Z"
+		},
+		{
+			"kind": "guest_snapshot",
+			"status": "warned",
+			"code": "snapshot_failed",
+			"detail": "snapshot task ended with an error",
+			"started_at": "2026-12-30T02:00:05Z",
+			"finished_at": "2026-12-30T02:00:16Z"
+		},
+		{
+			"kind": "health_check",
+			"status": "pending",
+			"code": null,
+			"detail": null,
+			"started_at": null,
+			"finished_at": null
+		}
+	],
+	"guest_snapshot": null
+}

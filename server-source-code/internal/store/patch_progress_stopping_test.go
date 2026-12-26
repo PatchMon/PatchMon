@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtest"
@@ -60,5 +61,49 @@ func TestAStoppedRunTakesOutputUntilItsAgentReportsTheEnd(t *testing.T) {
 				t.Errorf("output %q, status %s, waiting %v; want %q, %s, %v", output, status, pending, want, tc.status, tc.pending)
 			}
 		})
+	}
+}
+
+func TestAStoppedRunKeepsNoMoreOutputThanARunningOne(t *testing.T) {
+	d := pgtest.OpenEmpty(t)
+	ctx := context.Background()
+	runs := NewPatchRunsStore(d)
+	id := uuid.NewString()
+	if _, err := d.Exec(ctx, `INSERT INTO hosts (id, friendly_name, os_type, os_version, updated_at, api_id, api_key) VALUES ($1, $1, 'linux', '1', NOW(), $1, $1)`, id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runs.CreateRun(ctx, id, id, id, "patch_all", nil, nil, nil, false, nil, nil, nil, nil, &CreateRunOpts{InitialStatus: "running"}); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := runs.Cancel(ctx, id, "Cancelled by user"); err != nil || n != 1 {
+		t.Fatalf("cancel: %d %v", n, err)
+	}
+	for range 5 {
+		if _, err := runs.UpdateOutput(ctx, id, "linux", "progress", strings.Repeat("a", 1<<20), ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const note = "The rest is left out until the run ends.]\n"
+	var stored int
+	var tail string
+	if err := d.RawQueryRow(ctx, `SELECT octet_length(shell_output), right(shell_output, $2) FROM patch_runs WHERE id = $1`, id, len(note)).Scan(&stored, &tail); err != nil {
+		t.Fatal(err)
+	}
+	if stored < MaxStoredOutput || stored > MaxStoredOutput+200 || tail != note {
+		t.Fatalf("stored %d bytes, ending in %q; want about %d and the note", stored, tail, MaxStoredOutput)
+	}
+	id = uuid.NewString()
+	if _, err := d.Exec(ctx, `INSERT INTO hosts (id, friendly_name, os_type, os_version, updated_at, api_id, api_key) VALUES ($1, $1, 'linux', '1', NOW(), $1, $1)`, id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runs.CreateRun(ctx, id, id, id, "patch_all", nil, nil, nil, false, nil, nil, nil, nil, &CreateRunOpts{InitialStatus: "running"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runs.UpdateOutput(ctx, id, "linux", StageInterrupted, "", strings.Repeat("e", 1<<20)); err != nil {
+		t.Fatal(err)
+	}
+	var text int
+	if err := d.RawQueryRow(ctx, `SELECT octet_length(error_message) FROM patch_runs WHERE id = $1`, id).Scan(&text); err != nil || text == 0 || text > 1<<16 {
+		t.Fatalf("the text of a cut-off run has %d bytes: %v", text, err)
 	}
 }

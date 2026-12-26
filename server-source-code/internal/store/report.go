@@ -1,6 +1,7 @@
 package store
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -171,6 +172,8 @@ type ReportPayload struct {
 	// WindowsUpdatesOmitted means the agent left its Windows Update rows out of this report
 	// (it could not scan during a patch run); the host's stored ones are kept.
 	WindowsUpdatesOmitted bool `json:"windowsUpdatesOmitted,omitempty"`
+	// SizeBytes is the size of the request, set by the handler.
+	SizeBytes int64 `json:"-"`
 }
 
 // ReportHashes is the four "main report" canonical hashes the agent ships
@@ -456,9 +459,9 @@ func (s *ReportStore) ProcessReport(ctx context.Context, hostID string, payload 
 	// being written; partial reports without interfaces leave hosts.ip alone.
 	if sections.Interfaces && (payload.IP != "" || len(networkInterfaces) > 0) {
 		derivedIP := ""
-		host, err := d.Queries.GetHostByID(ctx, hostID)
-		if err == nil && host.PrimaryInterface != nil && *host.PrimaryInterface != "" && len(networkInterfaces) > 0 {
-			derivedIP = ExtractIPFromInterface(networkInterfaces, *host.PrimaryInterface)
+		primary, err := d.Queries.GetHostPrimaryInterface(ctx, hostID)
+		if err == nil && primary != nil && *primary != "" && len(networkInterfaces) > 0 {
+			derivedIP = ExtractIPFromInterface(networkInterfaces, *primary)
 		}
 		if derivedIP == "" {
 			derivedIP = payload.IP
@@ -601,10 +604,7 @@ func (s *ReportStore) ProcessReport(ctx context.Context, hostID string, payload 
 		}
 	}
 
-	payloadSizeKb := 0.0
-	if raw, err := json.Marshal(payload); err == nil {
-		payloadSizeKb = float64(len(raw)) / 1024
-	}
+	payloadSizeKb := float64(payload.SizeBytes) / 1024
 
 	// Process repositories BEFORE packages so we can build lookup maps for source repo attribution.
 	reposByName := make(map[string]string)        // repo.Name -> repo ID
@@ -969,11 +969,42 @@ type packageUpsertRow struct {
 	LatestVersion *string `json:"latest_version,omitempty"`
 }
 
+// jsonRows is a jsonb parameter written row by row. It leaves <, > and & as they are: escaped, each takes six bytes.
+type jsonRows struct {
+	buf bytes.Buffer
+	enc *json.Encoder
+}
+
+func newJSONRows(size int) *jsonRows {
+	r := &jsonRows{}
+	r.buf.Grow(size)
+	r.buf.WriteByte('[')
+	r.enc = json.NewEncoder(&r.buf)
+	r.enc.SetEscapeHTML(false)
+	return r
+}
+
+func (r *jsonRows) add(row any) error {
+	if r.buf.Len() > 1 {
+		r.buf.WriteByte(',')
+	}
+	return r.enc.Encode(row)
+}
+
+func (r *jsonRows) bytes() []byte {
+	r.buf.WriteByte(']')
+	return r.buf.Bytes()
+}
+
 // buildPackageUpsertPayload encodes the package list as a jsonb array suitable
 // for the BulkUpsertPackages query. Caller must have already sorted Packages
 // by Name; this function only assembles the JSON.
 func buildPackageUpsertPayload(packages []ReportPackage) ([]byte, error) {
-	rows := make([]packageUpsertRow, 0, len(packages))
+	size := 0
+	for i := range packages {
+		size += 256 + len(packages[i].Description)
+	}
+	rows := newJSONRows(size)
 	// Duplicate names abort the whole upsert with Postgres 21000. The agent
 	// should not send them, but the ingest must not be crashable by agent data.
 	seen := make(map[string]struct{}, len(packages))
@@ -998,9 +1029,11 @@ func buildPackageUpsertPayload(packages []ReportPackage) ([]byte, error) {
 		if p.AvailableVersion != nil && *p.AvailableVersion != "" {
 			row.LatestVersion = p.AvailableVersion
 		}
-		rows = append(rows, row)
+		if err := rows.add(row); err != nil {
+			return nil, err
+		}
 	}
-	return json.Marshal(rows)
+	return rows.bytes(), nil
 }
 
 // hostPackageRow is the shape consumed by BulkInsertHostPackages.
@@ -1056,7 +1089,7 @@ func buildHostPackagesPayload(
 	reposByName, reposByURLDistComp, reposByComponent map[string]string,
 	macOS bool,
 ) ([]byte, error) {
-	rows := make([]hostPackageRow, 0, len(packages))
+	rows := newJSONRows(768 * len(packages))
 	// As above: no ON CONFLICT here, so duplicates violate
 	// UNIQUE(host_id, package_id). Kept in step with the upsert payload.
 	seen := make(map[string]struct{}, len(packages))
@@ -1136,9 +1169,11 @@ func buildHostPackagesPayload(
 				row.WUAUpdateType = p.WUAType
 			}
 		}
-		rows = append(rows, row)
+		if err := rows.add(row); err != nil {
+			return nil, err
+		}
 	}
-	return json.Marshal(rows)
+	return rows.bytes(), nil
 }
 
 const (

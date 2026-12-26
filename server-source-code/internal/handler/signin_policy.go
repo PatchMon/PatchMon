@@ -27,9 +27,9 @@ func FirstUserRule(cfg *config.Config, registry bool) store.FirstUserRule {
 	}
 }
 
-// managedServer reports a server that a platform runs for the context: managed mode, or a context from a registry.
+// managedServer reports a server that a platform runs: managed mode, or a registry of contexts, also for a request that names none of them.
 func managedServer(ctx context.Context, cfg *config.Config) bool {
-	return cfg != nil && cfg.AdminMode || hostctx.EntryFromContext(ctx) != nil
+	return cfg != nil && (cfg.AdminMode || cfg.RegistryDatabaseURL != "") || hostctx.EntryFromContext(ctx) != nil
 }
 
 func signUpOpen(ctx context.Context, cfg *config.Config, s *models.Settings) bool {

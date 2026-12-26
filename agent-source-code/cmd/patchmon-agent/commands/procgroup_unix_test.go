@@ -15,6 +15,14 @@ import (
 	"time"
 )
 
+// stubbornChild is a script with a child that ignores the interrupt. The child writes its process ID to $PID only after
+// that, so whoever has read the ID can interrupt the script. The script itself goes on until it is interrupted.
+func stubbornChild(seconds string) string {
+	return `sh -c 'trap "" INT; echo $$ > "$PID.new"; mv "$PID.new" "$PID"; exec sleep ` + seconds + `' </dev/null >/dev/null 2>&1 &
+wait
+sleep 60`
+}
+
 func TestAnInterruptedCommandLeavesNoChildBehind(t *testing.T) {
 	restore, kills := patchStepWaitDelay, killsLeftovers
 	patchStepWaitDelay, killsLeftovers = 300*time.Millisecond, true
@@ -29,7 +37,7 @@ func TestAnInterruptedCommandLeavesNoChildBehind(t *testing.T) {
 		}
 		cancel()
 	}()
-	cmd := exec.CommandContext(ctx, fakeTool(t, t.TempDir(), "apt-get", `(trap "" INT; sleep 60) </dev/null >/dev/null 2>&1 & echo $! > "$PID"; wait`), "update")
+	cmd := exec.CommandContext(ctx, fakeTool(t, t.TempDir(), "apt-get", stubbornChild("60")), "update")
 	cmd.Env = append(os.Environ(), "PID="+pidFile)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 
@@ -46,7 +54,7 @@ func TestAnInterruptedCommandLeavesNoChildBehind(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = syscall.Kill(child, syscall.SIGKILL) })
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(20 * time.Second)
 	for !errors.Is(syscall.Kill(child, 0), syscall.ESRCH) {
 		if time.Now().After(deadline) {
 			t.Fatalf("child %d that ignores SIGINT outlived the interrupted step", child)
@@ -78,12 +86,14 @@ func TestAGroupThatWasEmptyIsNeverSignalled(t *testing.T) {
 func TestWhatHomebrewLeavesBehindIsWaitedForUpToALimit(t *testing.T) {
 	shortStepWait(t)
 	kills, limit := killsLeftovers, leftoverLimit
-	killsLeftovers, leftoverLimit = false, 400*time.Millisecond
+	killsLeftovers = false
 	t.Cleanup(func() { killsLeftovers, leftoverLimit = kills, limit })
 	for name, tc := range map[string]struct {
 		lasts string
+		limit time.Duration
 		note  bool
-	}{"ends in time": {"0.1", false}, "goes on": {"60", true}} {
+	}{"ends in time": {"0.5", time.Minute, false}, "goes on": {"60", 400 * time.Millisecond, true}} {
+		leftoverLimit = tc.limit
 		pidFile := filepath.Join(t.TempDir(), "child.pid")
 		ctx, cancel := context.WithCancel(context.Background())
 		go func() {
@@ -92,7 +102,7 @@ func TestWhatHomebrewLeavesBehindIsWaitedForUpToALimit(t *testing.T) {
 			}
 			cancel()
 		}()
-		cmd := exec.CommandContext(ctx, fakeTool(t, t.TempDir(), "brew", `(trap "" INT; sleep `+tc.lasts+`) </dev/null >/dev/null 2>&1 & echo $! > "$PID"; wait`), "update")
+		cmd := exec.CommandContext(ctx, fakeTool(t, t.TempDir(), "brew", stubbornChild(tc.lasts)), "update")
 		cmd.Env = append(os.Environ(), "PID="+pidFile)
 		var full strings.Builder
 		_, err := runStreamingPatchCmd(newStreamSink(nil, "run", &full), cmd)

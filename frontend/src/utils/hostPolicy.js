@@ -338,6 +338,7 @@ export const HOST_LOCK_LABELS = {
 	allow_package_cleanup: "Package cleanup",
 	allow_package_purge: "Package purge",
 	allow_hooks: "Hooks",
+	allow_guest_inventory: "Guest list",
 };
 
 export const hostLockRows = (effective) =>
