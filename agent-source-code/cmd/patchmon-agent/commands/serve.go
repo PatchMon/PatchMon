@@ -3417,7 +3417,11 @@ func runComplianceScanWithOptions(ctx context.Context, options *models.Complianc
 	case "darwin":
 		evaluatingMsg = "Running NIST mSCP evaluation (this may take a few minutes)..."
 	case "windows":
-		evaluatingMsg = "Checking the server against Microsoft's security baseline..."
+		if options.ProfileID != "docker-bench" {
+			evaluatingMsg = "Checking the server against Microsoft's security baseline..."
+		} else {
+			evaluatingMsg = "Running Docker Bench..."
+		}
 	}
 	sendComplianceProgress("evaluating", profileName, evaluatingMsg, 15, "")
 

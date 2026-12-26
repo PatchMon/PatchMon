@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ToastProvider } from "../../contexts/ToastContext";
@@ -179,6 +179,20 @@ describe("Compliance tab on a Windows host", () => {
 		expect(screen.getByRole("button", { name: "Run scan now" })).toBeEnabled();
 		expect(screen.queryByText(NOTICE)).toBeNull();
 		expect(document.body.textContent).not.toMatch(/install scanner|SSG/i);
+	});
+
+	it("does not ask for an agent update while compliance is off", async () => {
+		adminHostsAPI.getIntegrations.mockResolvedValueOnce({
+			data: { data: { integrations: { compliance: false } } },
+		});
+		renderCompliance("Windows Server 2022", "error", {
+			components: { openscap: "failed" },
+		});
+		await waitFor(() =>
+			expect(adminHostsAPI.getIntegrationSetupStatus).toHaveBeenCalled(),
+		);
+		await screen.findAllByText("alpha");
+		expect(screen.queryByText(NOTICE)).toBeNull();
 	});
 
 	it("explains why a Windows desktop has no scan", async () => {

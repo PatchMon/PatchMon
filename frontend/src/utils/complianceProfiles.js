@@ -46,7 +46,7 @@ export const WINDOWS_FALLBACK_PROFILES = [
 ];
 
 export const windowsScannerNotice = (setupStatus) => {
-	if (!setupStatus?.status || setupStatus.enabled === false) return null;
+	if (!setupStatus?.status) return null;
 	const baseline = setupStatus.components?.[PROFILE_TYPE_WINDOWS];
 	if (baseline === "ready") return null;
 	if (baseline)

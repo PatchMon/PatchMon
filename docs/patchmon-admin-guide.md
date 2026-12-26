@@ -4083,6 +4083,8 @@ Docker Bench is not available on macOS. The toggle is hidden for Macs and a Dock
 
 **Default per-host state:** Windows uses the same `compliance_openscap_enabled` flag as OpenSCAP, so scanning is on whenever compliance is on for the server.
 
+**Docker Bench.** On a Windows host where the agent finds Docker, Docker Bench still runs beside the baseline, with its own result. If it is switched on for a host without Docker, a scan of all profiles is refused; switch it off for that host.
+
 **Older agents.** An agent that does not know this scanner has to be updated first. Until then the Compliance tab says so and scans are refused.
 
 ---

@@ -25,6 +25,7 @@ import (
 
 const (
 	exportTimeout   = 60 * time.Second
+	exportRoot      = "baseline-tmp"
 	exportDirPrefix = "pm-"
 	maxPolicyFile   = 4 << 20
 )
@@ -33,6 +34,13 @@ var exports = procgroup.NewTracker()
 
 // Stop ends a running scan and refuses new ones. The service calls it when it is stopped.
 func Stop() { exports.Stop(500 * time.Millisecond) }
+
+// CleanUp removes export folders an earlier agent process left behind.
+func CleanUp() {
+	if root, err := winsec.SecureAgentDir(exportRoot); err == nil {
+		removeExports(root, 0)
+	}
+}
 
 var accountNames = map[string]string{
 	AccountMinPasswordAge:    "MinimumPasswordAge",
@@ -90,9 +98,12 @@ func (r *hostReader) Read(ctx context.Context, c Check) (Value, error) {
 		if !ok {
 			return Value{}, fmt.Errorf("unknown account setting %q", c.Key)
 		}
-		v := r.policy.account(name)
+		v, err := r.policy.account(name)
+		if err != nil {
+			return Value{}, err
+		}
 		if c.Key == AccountAdminName || c.Key == AccountGuestName {
-			if v.Missing || v.Text == "" {
+			if v.Text == "" {
 				return Value{}, errors.New("the export does not name the account")
 			}
 			if c.Key == AccountGuestName && !englishWindows() {
@@ -205,7 +216,7 @@ func exportAuditPolicy(ctx context.Context) (map[string]int64, error) {
 	return parseAuditPolicy(data)
 }
 
-func removeStaleExports(root string) {
+func removeExports(root string, age time.Duration) {
 	entries, err := os.ReadDir(root)
 	if err != nil {
 		return
@@ -214,7 +225,7 @@ func removeStaleExports(root string) {
 		if !e.IsDir() || !strings.HasPrefix(e.Name(), exportDirPrefix) {
 			continue
 		}
-		if info, err := e.Info(); err == nil && time.Since(info.ModTime()) > 2*exportTimeout {
+		if info, err := e.Info(); err == nil && time.Since(info.ModTime()) >= age {
 			_ = os.RemoveAll(filepath.Join(root, e.Name()))
 		}
 	}
@@ -225,11 +236,11 @@ func export(ctx context.Context, tool, name string, args func(file string) []str
 	if err != nil {
 		return nil, err
 	}
-	root, err := winsec.SecureAgentDir("baseline-tmp")
+	root, err := winsec.SecureAgentDir(exportRoot)
 	if err != nil {
 		return nil, err
 	}
-	removeStaleExports(root)
+	removeExports(root, 2*exportTimeout)
 	var id [16]byte
 	if _, err := rand.Read(id[:]); err != nil {
 		return nil, err

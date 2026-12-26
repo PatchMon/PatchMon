@@ -80,7 +80,7 @@ $PrivateDirSddl = "O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"
 $DataDirSddl = $PrivateDirSddl + "S:(ML;;NW;;;HI)"
 $PrivateFileSddl = "O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)"
 $PrivilegedSids = @("S-1-5-18", "S-1-5-32-544", "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464")
-$AgentDirs = @("keys", "update", "winget-tmp")
+$AgentDirs = @("keys", "update", "winget-tmp", "baseline-tmp")
 
 $PatchMonAclSource = @'
 using System;
@@ -702,7 +702,7 @@ Get-Process -Name "patchmon-agent" -ErrorAction SilentlyContinue | Stop-Process 
 Start-Sleep -Seconds 1
 
 # A config dir found on a first install, owned by a user, replaced by a link or without the installer's label is moved
-# aside, never adopted. keys, update and winget-tmp are never re-owned here: the agent trusts them only by their label.
+# aside, never adopted. keys, update, winget-tmp and baseline-tmp are never re-owned here: the agent trusts them only by their label.
 Write-Host "Securing configuration directory..." -ForegroundColor Yellow
 $firstInstall = -not (Get-Service -Name $serviceName -ErrorAction SilentlyContinue)
 try {

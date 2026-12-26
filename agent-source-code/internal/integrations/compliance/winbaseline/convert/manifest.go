@@ -36,11 +36,16 @@ var (
 		"Windows Server must be configured to use FIPS-compliant algorithms for encryption, hashing, and signing. (STE)": {severity: "Important", expected: "= 1"},
 	}
 	// Rows the table gives for these versions although no manifest has them.
-	leftOut = map[string]bool{
-		"Enable RPC Endpoint Mapper Client Authentication":                                                         true,
-		"Accounts: Block Microsoft accounts":                                                                       true,
-		"Network Security: Allow PKU2U authentication requests to this computer to use online identities":          true,
-		"Windows Server must be configured to use FIPS-compliant algorithms for encryption, hashing, and signing.": true,
+	leftOut = map[string][]int{
+		"Enable RPC Endpoint Mapper Client Authentication":                                                         {2016, 2019, 2022},
+		"Accounts: Block Microsoft accounts":                                                                       {2019, 2022},
+		"Network Security: Allow PKU2U authentication requests to this computer to use online identities":          {2019, 2022},
+		"Windows Server must be configured to use FIPS-compliant algorithms for encryption, hashing, and signing.": {2016, 2019, 2022},
+	}
+	// Hardware rows, for which the table names no version.
+	hardware = map[string]bool{
+		"Enable boot DMA protection": true, "Enable hypervisor enforced code integrity": true, "Enable secure boot": true,
+		"Enable system guard": true, "Enable virtualization based security": true, "Set TPM version": true,
 	}
 	osRe     = regexp.MustCompile(`\*\*OS\*\*: (.*?)<br`)
 	auditSet = map[string]int64{"No Auditing": 0, "Success": 1, "Failure": 2, "Success and Failure": 3}
@@ -167,7 +172,11 @@ func Older(osYear int, md, source string, byRole map[string][]byte) (*winbaselin
 		}
 	}
 	for name, tr := range table {
-		if m := osRe.FindStringSubmatch(tr.detail); m != nil && strings.Contains(m[1], fmt.Sprintf("WS%d", osYear)) && !used[name] && !leftOut[name] {
+		m := osRe.FindStringSubmatch(tr.detail)
+		if m == nil && !used[name] && !hardware[name] {
+			return nil, fmt.Errorf("%s: the table names no version", name)
+		}
+		if m != nil && strings.Contains(m[1], fmt.Sprintf("WS%d", osYear)) && !used[name] && !slices.Contains(leftOut[name], osYear) {
 			return nil, fmt.Errorf("%s: in the table but in no manifest", name)
 		}
 	}

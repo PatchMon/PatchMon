@@ -150,7 +150,7 @@ try { Initialize-ConfigDir -Path (Join-Path $root "absent") -FirstInstall $true 
 Check ($threw -like "*already exists*something recreated it*") "a failed create names the likely cause"
 ${function:New-SecureDirectory} = $stubCreate
 
-foreach ($d in @("logs", "logs/deep", "keys", "update", "winget-tmp", "keys.untrusted-1", "planted", "logs/planted2")) { [void][System.IO.Directory]::CreateDirectory((Join-Path $cfg $d)) }
+foreach ($d in @("logs", "logs/deep", "keys", "update", "winget-tmp", "baseline-tmp", "keys.untrusted-1", "planted", "logs/planted2")) { [void][System.IO.Directory]::CreateDirectory((Join-Path $cfg $d)) }
 Set-Content -LiteralPath (Join-Path $cfg "config.yml") -Value "x"
 Set-Content -LiteralPath (Join-Path $cfg "logs/deep/a.log") -Value "x"
 Set-Content -LiteralPath (Join-Path $cfg "planted/inside") -Value "x"
@@ -162,7 +162,7 @@ $calls.Clear()
 $aside = Initialize-ConfigDir -Path $cfg -FirstInstall $false -HaveCredentials $false
 Check ($null -eq $aside -and $calls[0] -eq "lock $cfg $DataDirSddl owner=True") "an upgrade locks the trusted, labelled config dir first, requiring a privileged owner on the handle"
 Check ($calls -contains "lock $(Join-Path $cfg 'config.yml') $PrivateFileSddl" -and $calls -contains "lock $(Join-Path $cfg 'logs') $PrivateDirSddl" -and $calls -contains "lock $(Join-Path $cfg 'logs/deep/a.log') $PrivateFileSddl") "an upgrade locks the other entries recursively"
-Check (-not ($calls -match "lock .*(keys|update|winget-tmp|untrusted|linked|inner|victim|planted|user\.yml)")) "agent dirs, leftovers, links, link targets and user-owned entries are not locked"
+Check (-not ($calls -match "lock .*(keys|update|winget-tmp|baseline-tmp|untrusted|linked|inner|victim|planted|user\.yml)")) "agent dirs, leftovers, links, link targets and user-owned entries are not locked"
 Check ((@($calls -match "^warn Left .*linked") + @($calls -match "^warn Left .*inner")).Count -eq 2) "links are reported, not followed"
 $lockLogs = $calls.IndexOf("lock $(Join-Path $cfg 'logs') $PrivateDirSddl")
 $lockDeep = $calls.IndexOf("lock $(Join-Path $cfg 'logs/deep') $PrivateDirSddl")

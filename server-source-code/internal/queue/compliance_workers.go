@@ -142,6 +142,27 @@ func blockedScannerStatus(status complianceScannerStatusPayload, scanner string)
 	return "", false
 }
 
+// effectiveScanType resolves the requested type for a host whose own scanner is benchmark. It
+// reports false when nothing that was asked for is enabled.
+func effectiveScanType(requested, benchmark string, osEnabled, dockerBenchEnabled bool) (string, bool) {
+	all := requested == "" || requested == "all"
+	switch {
+	case requested == "docker-bench":
+		return requested, true
+	case benchmark == store.BenchmarkMSCP:
+		return benchmark, osEnabled
+	case !all && benchmark == store.BenchmarkWindows:
+		return benchmark, true
+	case !all:
+		return requested, true
+	case osEnabled && dockerBenchEnabled:
+		return "all", true
+	case dockerBenchEnabled:
+		return "docker-bench", true
+	}
+	return benchmark, osEnabled
+}
+
 func scannerDisplayName(scanner string) string {
 	switch scanner {
 	case "openscap":
@@ -263,36 +284,16 @@ func (h *RunScanHandler) runScan(ctx context.Context, p RunScanPayload, d *datab
 		benchmark = store.OSBenchmark(host.PackageManager, host.OsType)
 	}
 
-	effectiveProfileType := p.ProfileType
+	effectiveProfileType, enabled := effectiveScanType(p.ProfileType, benchmark, openscapEnabled, dockerBenchEnabled)
+	if !enabled {
+		h.log.Warn("run_scan: no enabled scanner, skipping", "host_id", p.HostID, "scanner", benchmark)
+		if taskID != "" && d != nil {
+			_ = d.Queries.UpdateJobHistoryCompleted(ctx, taskID)
+		}
+		return nil
+	}
 	if benchmark == store.BenchmarkMSCP {
 		dockerBenchEnabled = false
-		switch {
-		case effectiveProfileType == "docker-bench":
-		case !openscapEnabled:
-			h.log.Warn("run_scan: scanner disabled, skipping", "host_id", p.HostID, "scanner", benchmark)
-			if taskID != "" && d != nil {
-				_ = d.Queries.UpdateJobHistoryCompleted(ctx, taskID)
-			}
-			return nil
-		default:
-			effectiveProfileType = benchmark
-		}
-	} else if effectiveProfileType == "" || effectiveProfileType == "all" {
-		if openscapEnabled && !dockerBenchEnabled {
-			effectiveProfileType = benchmark
-		} else if !openscapEnabled && dockerBenchEnabled {
-			effectiveProfileType = "docker-bench"
-		} else if !openscapEnabled && !dockerBenchEnabled {
-			h.log.Warn("run_scan: both scanners disabled, skipping", "host_id", p.HostID)
-			if taskID != "" && d != nil {
-				_ = d.Queries.UpdateJobHistoryCompleted(ctx, taskID)
-			}
-			return nil
-		} else {
-			effectiveProfileType = "all"
-		}
-	} else if effectiveProfileType != "docker-bench" {
-		effectiveProfileType = benchmark
 	}
 
 	if err == nil {

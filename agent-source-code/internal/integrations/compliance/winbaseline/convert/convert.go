@@ -135,6 +135,22 @@ func finish(source string, osYear int, rules []winbaseline.Rule) (*winbaseline.B
 	return &winbaseline.Bundle{Source: source, OS: osYear, Rules: rules}, nil
 }
 
+// SameSeverity gives rules that several versions share the severity of the newest one, because the
+// server keeps one severity per rule.
+func SameSeverity(newest *winbaseline.Bundle, older ...*winbaseline.Bundle) {
+	by := map[string]string{}
+	for _, r := range newest.Rules {
+		by[r.ID] = r.Severity
+	}
+	for _, b := range older {
+		for i, r := range b.Rules {
+			if s, ok := by[r.ID]; ok {
+				b.Rules[i].Severity = s
+			}
+		}
+	}
+}
+
 func eq(v string) winbaseline.Expr {
 	return winbaseline.Expr{Op: winbaseline.OpEqual, Values: []string{v}}
 }

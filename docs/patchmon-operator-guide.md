@@ -4332,7 +4332,7 @@ The score is passes divided by the rules that were evaluated (everything except 
 
 **Full Disk Access.** Running as root does not get past macOS privacy protection. A check that reads a file macOS protects may fail or error even though the setting is correct. If you see that, grant the agent binary (`/usr/local/libexec/patchmon/patchmon-agent`) Full Disk Access, in **System Settings → Privacy & Security → Full Disk Access** or with a Privacy Preferences Policy Control payload from your MDM. PatchMon's own profile does not include one.
 
-Docker Bench is Linux-only. On a Mac the Docker Bench toggle is hidden and a Docker Bench scan is refused with "docker-bench scanner is not supported on macOS", even when Docker is running.
+Docker Bench does not run on macOS. On a Mac the Docker Bench toggle is hidden and a Docker Bench scan is refused with "docker-bench scanner is not supported on macOS", even when Docker is running.
 
 #### Docker on macOS {#macos-docker}
 

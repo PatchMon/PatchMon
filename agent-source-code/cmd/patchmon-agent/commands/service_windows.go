@@ -29,6 +29,7 @@ func (s *patchmonService) Execute(_ []string, r <-chan svc.ChangeRequest, change
 
 	// Notify SCM that we're starting
 	changes <- svc.Status{State: svc.StartPending}
+	winbaseline.CleanUp()
 
 	// Start the actual service logic in a goroutine
 	s.stopCh = make(chan struct{})
@@ -61,7 +62,7 @@ func (s *patchmonService) Execute(_ []string, r <-chan svc.ChangeRequest, change
 			case svc.Stop, svc.Shutdown:
 				changes <- svc.Status{State: svc.StopPending}
 				close(s.stopCh)
-				go winbaseline.Stop()
+				winbaseline.Stop()
 				// Wait briefly for clean shutdown
 				select {
 				case err := <-errCh:

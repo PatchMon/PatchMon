@@ -150,3 +150,35 @@ func TestRequestedComplianceScannersNeverDefaultsMacOSToOpenSCAP(t *testing.T) {
 		}
 	}
 }
+
+func TestEffectiveScanType(t *testing.T) {
+	const linux, mac, windows = "openscap", "mscp", "windows-baseline"
+	for _, tt := range []struct {
+		requested, benchmark string
+		osOn, benchOn        bool
+		want                 string
+		enabled              bool
+	}{
+		{"all", linux, true, false, linux, true},
+		{"", linux, true, true, "all", true},
+		{"all", linux, false, true, "docker-bench", true},
+		{"all", linux, false, false, linux, false},
+		{"openscap", linux, true, true, linux, true},
+		{"oscap-docker", linux, true, false, "oscap-docker", true},
+		{"all", mac, true, true, mac, true},
+		{"openscap", mac, true, false, mac, true},
+		{"all", mac, false, true, mac, false},
+		{"docker-bench", mac, true, false, "docker-bench", true},
+		{"all", windows, true, false, windows, true},
+		{"all", windows, true, true, "all", true},
+		{"all", windows, false, true, "docker-bench", true},
+		{"all", windows, false, false, windows, false},
+		{"openscap", windows, true, false, windows, true},
+		{"docker-bench", windows, true, true, "docker-bench", true},
+	} {
+		got, enabled := effectiveScanType(tt.requested, tt.benchmark, tt.osOn, tt.benchOn)
+		if got != tt.want && enabled || enabled != tt.enabled {
+			t.Errorf("%+v: got %q, %v", tt, got, enabled)
+		}
+	}
+}

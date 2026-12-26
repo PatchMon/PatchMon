@@ -15,18 +15,28 @@ func utf16File(s string) []byte {
 	return raw
 }
 
+const heldRights = "SeBackupPrivilege = *S-1-5-32-544\r\nSeChangeNotifyPrivilege = *S-1-1-0\r\nSeAuditPrivilege = *S-1-5-19\r\n" +
+	"SeAssignPrimaryTokenPrivilege = *S-1-5-19\r\nSeImpersonatePrivilege = *S-1-5-6\r\nSeCreateGlobalPrivilege = *S-1-5-6\r\n" +
+	"SeIncreaseWorkingSetPrivilege = *S-1-5-32-545\r\n"
+
 func TestParseSecurityPolicy(t *testing.T) {
-	p, err := parseSecurityPolicy(utf16File("[Unicode]\r\nUnicode=yes\r\n[System Access]\r\nMaximumPasswordAge = -1\r\nNewAdministratorName = \"Administrateur\"\r\n[Event Audit]\r\nMaximumPasswordAge = 9\r\n[Privilege Rights]\r\nSeNetworkLogonRight = *S-1-1-0,*S-1-5-32-544,svc-backup\r\nSeTcbPrivilege = \r\nSeChangeNotifyPrivilege = *S-1-1-0\r\nSeBackupPrivilege = *S-1-5-32-544\r\n"))
+	const access = "[Unicode]\r\nUnicode=yes\r\n[System Access]\r\nMaximumPasswordAge = -1\r\nLockoutBadCount = 0\r\nNewAdministratorName = \"Administrateur\"\r\nNewGuestName = \"1234\"\r\n[Event Audit]\r\nMaximumPasswordAge = 9\r\n[Version]\r\nRevision=1\r\n"
+	p, err := parseSecurityPolicy(utf16File(access + "[Privilege Rights]\r\nSeNetworkLogonRight = *S-1-1-0,*S-1-5-32-544,svc-backup\r\nSeTcbPrivilege = \r\n" + heldRights))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if v := p.account("MaximumPasswordAge"); v.Int == nil || *v.Int != -1 {
-		t.Errorf("password age: %+v", v)
+	if v, err := p.account("MaximumPasswordAge"); err != nil || v.Int == nil || *v.Int != -1 {
+		t.Errorf("password age: %+v %v", v, err)
 	}
-	if v := p.account("NewAdministratorName"); v.Text != "Administrateur" {
-		t.Errorf("administrator name: %+v", v)
+	for name, want := range map[string]string{"NewAdministratorName": "Administrateur", "NewGuestName": "1234"} {
+		if v, err := p.account(name); err != nil || v.Int != nil || v.Text != want {
+			t.Errorf("%s: %+v %v", name, v, err)
+		}
 	}
-	if v := p.account("LockoutDuration"); !v.Missing {
+	if v, err := p.account("LockoutDuration"); err != nil || !v.Missing {
+		t.Errorf("lockout duration while lockout is off: %+v %v", v, err)
+	}
+	if v, err := p.account("PasswordComplexity"); err == nil {
 		t.Errorf("a setting that was not exported: %+v", v)
 	}
 	if got := p.rights["SeNetworkLogonRight"]; !reflect.DeepEqual(got, []string{"*S-1-1-0", "*S-1-5-32-544", "svc-backup"}) {
@@ -35,10 +45,19 @@ func TestParseSecurityPolicy(t *testing.T) {
 	if got := p.rights["SeTcbPrivilege"]; len(got) != 0 {
 		t.Errorf("a right nobody holds: %v", got)
 	}
+	on, err := parseSecurityPolicy([]byte("[System Access]\r\nLockoutBadCount = 3\r\n[Privilege Rights]\r\n" + heldRights))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v, err := on.account("LockoutDuration"); err == nil {
+		t.Errorf("lockout duration missing while lockout is on: %+v", v)
+	}
+	full := access + "[Privilege Rights]\r\n" + heldRights
 	for name, data := range map[string]string{
-		"no user rights section": "[System Access]\r\nLockoutDuration = 1\r\n",
-		"empty user rights":      "[System Access]\r\nLockoutDuration = 1\r\n[Privilege Rights]\r\n",
-		"cut off user rights":    "[System Access]\r\n[Privilege Rights]\r\nSeChangeNotifyPrivilege = *S-1-1-0\r\n",
+		"no user rights section": access,
+		"empty user rights":      access + "[Privilege Rights]\r\n",
+		"cut in the last line":   full[:len(full)-4],
+		"last right missing":     full[:len(full)-len("SeIncreaseWorkingSetPrivilege = *S-1-5-32-545\r\n")],
 	} {
 		if _, err := parseSecurityPolicy([]byte(data)); err == nil {
 			t.Errorf("%s: accepted", name)

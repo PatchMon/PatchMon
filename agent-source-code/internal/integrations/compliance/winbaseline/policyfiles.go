@@ -10,8 +10,15 @@ import (
 	"unicode/utf16"
 )
 
-// Windows gives these rights to accounts on every installation, so an export without them is not complete.
-var alwaysHeld = []string{"SeChangeNotifyPrivilege", "SeBackupPrivilege"}
+// Windows gives these rights to accounts on every installation, so an export without them is not
+// complete. They are spread over the whole list, which is the last part of the file.
+var alwaysHeld = []string{
+	"SeBackupPrivilege", "SeChangeNotifyPrivilege", "SeAuditPrivilege", "SeAssignPrimaryTokenPrivilege",
+	"SeImpersonatePrivilege", "SeCreateGlobalPrivilege", "SeIncreaseWorkingSetPrivilege",
+}
+
+// Windows leaves these out of the export while account lockout is off.
+var lockoutOnly = map[string]bool{"LockoutDuration": true, "ResetLockoutCount": true}
 
 type securityPolicy struct {
 	access map[string]string
@@ -32,9 +39,13 @@ func decodeUTF16(b []byte) string {
 
 func parseSecurityPolicy(data []byte) (*securityPolicy, error) {
 	p := &securityPolicy{access: map[string]string{}, rights: map[string][]string{}}
+	text := decodeUTF16(data)
+	if !strings.HasSuffix(text, "\n") {
+		return nil, errors.New("the exported security policy is cut off")
+	}
 	section := ""
 	seen := map[string]bool{}
-	for _, line := range strings.Split(decodeUTF16(data), "\n") {
+	for _, line := range strings.Split(text, "\n") {
 		line = strings.TrimSpace(line)
 		if strings.HasPrefix(line, "[") {
 			section = strings.ToLower(line)
@@ -48,7 +59,7 @@ func parseSecurityPolicy(data []byte) (*securityPolicy, error) {
 		name, value = strings.TrimSpace(name), strings.TrimSpace(value)
 		switch section {
 		case "[system access]":
-			p.access[name] = strings.TrimSpace(strings.Trim(value, `"`))
+			p.access[name] = value
 		case "[privilege rights]":
 			p.rights[name] = splitList(value)
 		}
@@ -64,15 +75,21 @@ func parseSecurityPolicy(data []byte) (*securityPolicy, error) {
 	return p, nil
 }
 
-func (p *securityPolicy) account(name string) Value {
+func (p *securityPolicy) account(name string) (Value, error) {
 	v, ok := p.access[name]
 	if !ok {
-		return Value{Missing: true}
+		if lockoutOnly[name] && p.access["LockoutBadCount"] == "0" {
+			return Value{Missing: true}, nil
+		}
+		return Value{}, fmt.Errorf("the exported security policy has no %s", name)
+	}
+	if text, quoted := strings.CutPrefix(v, `"`); quoted {
+		return TextValue(strings.TrimSpace(strings.TrimSuffix(text, `"`))), nil
 	}
 	if n, err := strconv.ParseInt(v, 10, 64); err == nil {
-		return IntValue(n)
+		return IntValue(n), nil
 	}
-	return TextValue(v)
+	return TextValue(v), nil
 }
 
 func parseAuditPolicy(data []byte) (map[string]int64, error) {

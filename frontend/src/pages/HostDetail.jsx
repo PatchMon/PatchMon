@@ -1231,9 +1231,10 @@ const HostDetail = () => {
 		}
 	};
 
-	const windowsNotice = isWindowsHost
-		? windowsScannerNotice(complianceSetupStatus?.status)
-		: null;
+	const windowsNotice =
+		isWindowsHost && integrationsData?.data?.integrations?.compliance
+			? windowsScannerNotice(complianceSetupStatus?.status)
+			: null;
 	const windowsScannerMissing =
 		!!windowsNotice &&
 		complianceSetupStatus?.status?.status === "error" &&

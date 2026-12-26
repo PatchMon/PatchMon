@@ -73,7 +73,6 @@ func main() {
 		if err != nil {
 			log.Fatalf("Windows Server %d: %v", year, err)
 		}
-		add(files, b)
 		older = append(older, b)
 	}
 	names, err := convert.Names(all...)
@@ -84,7 +83,10 @@ func main() {
 	if err != nil {
 		log.Fatalf("Windows Server 2025: %v", err)
 	}
-	add(files, b)
+	convert.SameSeverity(b, older...)
+	for _, o := range append(older, b) {
+		add(files, o)
+	}
 
 	var sums bytes.Buffer
 	for _, year := range []int{2016, 2019, 2022, 2025} {

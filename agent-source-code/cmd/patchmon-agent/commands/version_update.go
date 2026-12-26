@@ -24,6 +24,7 @@ import (
 
 	"patchmon-agent/internal/client"
 	"patchmon-agent/internal/config"
+	"patchmon-agent/internal/integrations/compliance/winbaseline"
 	"patchmon-agent/internal/logutil"
 	"patchmon-agent/internal/pkgversion"
 	"patchmon-agent/internal/winexec"
@@ -880,6 +881,7 @@ Remove-Item -Path $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyConti
 			return nil
 		}
 		logger.Info("Windows restart script launched, exiting...")
+		winbaseline.Stop()
 		time.Sleep(500 * time.Millisecond)
 		os.Exit(0)
 		return nil
