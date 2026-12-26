@@ -13,7 +13,7 @@ import (
 type clientsHook struct{ clientscope.Hook }
 
 func (clientsHook) HasClients(ctx context.Context, query clientscope.QueryRow) (has bool, err error) {
-	return has, query(ctx, `SELECT EXISTS (SELECT 1 FROM msp_clients)`).Scan(&has)
+	return has, query(ctx, clientscope.HasClientsSQL).Scan(&has)
 }
 
 func TestAccountsPeopleMakeThemselvesOnAServerWithClients(t *testing.T) {
@@ -33,19 +33,27 @@ func TestAccountsPeopleMakeThemselvesOnAServerWithClients(t *testing.T) {
 	for _, step := range []struct {
 		tag, role string
 		status    int
-	}{{"1", "user", http.StatusOK}, {"2", models.RoleMSPClient, http.StatusForbidden}} {
-		if step.tag == "2" {
+	}{{"1", "user", http.StatusOK}, {"2", models.RoleMSPClient, http.StatusForbidden}, {"3", models.RoleMSPClient, http.StatusForbidden}} {
+		switch step.tag {
+		case "2":
 			r.exec(`INSERT INTO msp_clients (id, name) VALUES ('c', 'Acme')`)
+		case "3":
+			r.exec(`DELETE FROM users WHERE role = $1`, models.RoleMSPClient)
+			r.exec(`DELETE FROM msp_clients`)
 		}
 		for way, create := range ways {
 			b := r.browser("d-" + mails[way] + step.tag)
-			create(b, step.tag)
-			mail := mails[way] + step.tag + "@example.test"
+			who := step.tag
+			if who == "3" {
+				who = "2"
+			}
+			create(b, who)
+			mail := mails[way] + who + "@example.test"
 			if got := r.value(`SELECT role FROM users WHERE email = $1`, mail); got != step.role {
 				t.Errorf("%s, step %s: role %q, want %q", way, step.tag, got, step.role)
 			}
 			if way == "sign-up" {
-				b.login("up"+step.tag, pathsPassword)
+				b.login("up"+who, pathsPassword)
 			}
 			if rec := b.do(http.MethodGet, "/api/v1/hosts", nil); rec.Code != step.status {
 				t.Errorf("%s, step %s: hosts answered %d %s, want %d", way, step.tag, rec.Code, strings.TrimSpace(rec.Body.String()), step.status)

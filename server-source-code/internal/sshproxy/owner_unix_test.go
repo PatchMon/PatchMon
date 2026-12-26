@@ -48,6 +48,31 @@ func TestCarryOverKeepsTheOwner(t *testing.T) {
 	}
 }
 
+func TestCarryOverSetsTheModeAfterTheOwner(t *testing.T) {
+	defer func(prev func(*os.File, int, int) error) { chown = prev }(chown)
+	for _, refused := range []error{nil, syscall.EPERM} {
+		var before fs.FileMode
+		chown = func(f *os.File, _, _ int) error {
+			st, err := f.Stat()
+			if err != nil {
+				t.Fatal(err)
+			}
+			before = st.Mode().Perm()
+			return refused
+		}
+		path := legacyFile(t, knownhosts.Line([]string{"192.0.2.10"}, testPublicKey(t)))
+		if err := os.Chmod(path, 0o666); err != nil {
+			t.Fatal(err)
+		}
+		if err := CarryOver(path, []HostAddress{{ID: "web", Address: "192.0.2.10"}}); err != nil {
+			t.Fatal(err)
+		}
+		if before != 0o600 {
+			t.Errorf("refused %v: mode %v while the owner changed, want 0600", refused, before)
+		}
+	}
+}
+
 func TestCarryOverWhenTheOwnerCannotBeKept(t *testing.T) {
 	defer func(prev func(*os.File, int, int) error) { chown = prev }(chown)
 	chown = func(f *os.File, _, _ int) error {

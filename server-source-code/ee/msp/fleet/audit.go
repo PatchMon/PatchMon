@@ -23,6 +23,12 @@ const (
 	auditMemberResumed   = "fleet_member_resumed"
 	auditMemberEnded     = "fleet_member_ended"
 
+	auditLicenceRequested  = "fleet_licence_requested"
+	auditLicenceIssued     = "fleet_licence_issued"
+	auditLicenceWaiting    = "fleet_licence_waiting"
+	auditLicenceEnded      = "fleet_licence_ended"
+	auditLicenceHandedOver = "fleet_licence_handed_over"
+
 	auditFleetJoined     = "fleet_joined"
 	auditFleetJoinFailed = "fleet_join_failed"
 	auditFleetLeft       = "fleet_left"

@@ -35,8 +35,9 @@ const ProvidedTerms = ({ name }) => (
 			</li>
 			<li>If CVE scanning is on, package names and versions are sent too.</li>
 			<li>
-				{name} sees this server's address, version, licence state, and how many
-				hosts and updates it has.
+				{name} sees this server's address, installation ID, version, licence
+				state, why a licence could not be installed, and how many hosts and
+				updates it has.
 			</li>
 			<li>
 				If you leave the fleet, PRO features stop straight away. If {name} ends

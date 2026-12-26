@@ -11,6 +11,13 @@ const CLOSED_COLUMNS = new Set([
 
 export const isClientHostColumn = (column) => !CLOSED_COLUMNS.has(column.id);
 
+export const openColumnFilters = (filters, definitions) =>
+	Object.fromEntries(
+		Object.entries(definitions)
+			.filter(([id, { param }]) => !CLOSED_COLUMNS.has(id) && param in filters)
+			.map(([, { param }]) => [param, filters[param]]),
+	);
+
 export const CLIENT_STATUS_TEXT = {
 	readOnly: (host, formatRelative) =>
 		isReadOnlyHost(host)

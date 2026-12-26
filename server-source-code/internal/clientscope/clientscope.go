@@ -38,6 +38,9 @@ type QueryRow func(ctx context.Context, sql string, args ...any) pgx.Row
 // ErrBusy is returned when a client already has too many requests waiting.
 var ErrBusy = errors.New("client has too many requests waiting")
 
+// HasClientsSQL answers HasClients. The row it finds stays when the last client is deleted.
+const HasClientsSQL = `SELECT EXISTS (SELECT 1 FROM msp_had_clients)`
+
 // Hook is filled by the Enterprise code. Without one, client users can reach nothing.
 type Hook interface {
 	// Licensed reports whether client users may sign in under the licence of the request's context.
@@ -48,7 +51,7 @@ type Hook interface {
 	Access(method, pattern string) Access
 	// ClientDB returns the connection that sees only the client in ctx.
 	ClientDB(ctx context.Context, normal *database.DB) (*database.DB, error)
-	// HasClients reports whether the database has any client.
+	// HasClients reports whether the database has or ever had a client.
 	HasClients(ctx context.Context, query QueryRow) (bool, error)
 	// BelongsToClient reports whether a user is assigned to a client.
 	BelongsToClient(ctx context.Context, query QueryRow, userID string) (bool, error)

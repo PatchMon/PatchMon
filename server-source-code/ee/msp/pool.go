@@ -32,6 +32,8 @@ var (
 	errNotAllowedHere = errors.New("client logins are not allowed on this server")
 )
 
+const notAvailableHere = "Client logins are not available on this server."
+
 // clientLoginsAllowed is the only place that decides whether this server may have client logins at all.
 func clientLoginsAllowed(ctx context.Context) bool {
 	return !hostctx.MultiContextEnabled() && hostctx.EntryFromContext(ctx) == nil

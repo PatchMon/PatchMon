@@ -56,6 +56,7 @@ var (
 
 type member struct {
 	d       *database.DB
+	lic     *license.Service
 	ent     func(ctx context.Context) license.Entitlements
 	enc     *util.Encryption
 	client  homeClient
@@ -86,8 +87,13 @@ func (m *member) seal(home, token string) (string, error) {
 }
 
 func (m *member) unseal(home, stored string) (string, bool) {
+	token, ok := m.open(home, stored)
+	return token, ok && validRandomText(token, secretBytes)
+}
+
+func (m *member) open(home, stored string) (string, bool) {
 	var s sealedToken
-	if json.Unmarshal([]byte(util.DecryptStored(m.enc, stored)), &s) != nil || s.Version != sealVersion || s.Install != m.install || s.Home != home || !validRandomText(s.Token, secretBytes) {
+	if json.Unmarshal([]byte(util.DecryptStored(m.enc, stored)), &s) != nil || s.Version != sealVersion || s.Install != m.install || s.Home != home {
 		return "", false
 	}
 	return s.Token, true
@@ -107,6 +113,10 @@ func clampInterval(seconds int) time.Duration {
 	return min(max(time.Duration(min(max(seconds, 0), 86400))*time.Second, minReportEvery), maxReportEvery)
 }
 
+func reportWait(seconds int) time.Duration {
+	return min(max(spread(clampInterval(seconds)), minReportEvery), maxReportEvery)
+}
+
 func ownVersion() string {
 	if v := strings.TrimPrefix(config.DefaultVersion, "v"); reVersion.MatchString(v) {
 		return v
@@ -123,13 +133,8 @@ func (m *member) summary(ctx context.Context) (summary, error) {
 	if err != nil {
 		return summary{}, err
 	}
-	lic := m.ent(ctx).Licence
-	owner := ownerNone
-	if lic.Payload != nil {
-		owner = ownerOwn
-	}
 	return summary{
-		V: summaryVersion, Version: ownVersion(), Licence: licenceInfo{State: string(lic.State), Owner: owner},
+		V: summaryVersion, Version: ownVersion(), Licence: licenceOf(m.ent(ctx).Licence),
 		Hosts: hostCounts{Total: safeconv.ClampToInt32(usage.TotalHosts), Active30d: safeconv.ClampToInt32(usage.ActiveHosts30d),
 			Outdated: hosts.Outdated, Security: hosts.Security},
 		SecurityUpdates: hosts.SecurityUpdates,
@@ -191,12 +196,18 @@ func (m *member) begin(ctx context.Context, code joinCode, with string, w who) (
 }
 
 func endHome(ctx context.Context, q *db.Queries, row db.MspFleetHome, reason string, now time.Time) error {
-	p := db.EndFleetHomeParams{ID: row.ID, FromState: row.State, EndedAt: pgtime.From(now), EndedReason: &reason}
-	switch reason {
-	case reasonLeft, reasonRefused:
+	return endHomeOn(ctx, q, row, reason, false, now)
+}
+
+// endHomeOn ends row. On a copied database nothing leaves this server, because the membership and the licence are those of the original.
+func endHomeOn(ctx context.Context, q *db.Queries, row db.MspFleetHome, reason string, copied bool, now time.Time) error {
+	p := db.EndFleetHomeParams{ID: row.ID, FromState: row.State, EndedAt: pgtime.From(now), EndedReason: &reason, HomeTold: !copied}
+	switch {
+	case copied:
+	case reason == reasonLeft || reason == reasonRefused:
 		// A refused repeat can follow a join the home did accept, so the home is told then too.
 		p.TellHomeAt = p.EndedAt
-	case reasonCancelled, reasonUnreachable:
+	case reason == reasonCancelled || reason == reasonUnreachable:
 		// A join may still be on its way: told too early, the home would accept it afterwards and keep a member that never reports.
 		p.TellHomeAt = pgtime.From(now.Add(sendTimeout))
 	}
@@ -204,10 +215,14 @@ func endHome(ctx context.Context, q *db.Queries, row db.MspFleetHome, reason str
 	if err == nil && n == 0 {
 		return errNotJoined
 	}
-	return err
+	if err != nil {
+		return err
+	}
+	return q.DropFleetLicenceRequest(ctx, db.DropFleetLicenceRequestParams{HomeID: row.ID, Release: reason == reasonLeft && !copied})
 }
 
-func (m *member) join(ctx context.Context, code joinCode, with string, w who) error {
+// join joins the home that code names. With licence false the person was not told of a licence, so none is asked for, whatever the home answers.
+func (m *member) join(ctx context.Context, code joinCode, with string, licence bool, w who) error {
 	row, token, err := m.begin(ctx, code, with, w)
 	if err != nil {
 		return err
@@ -253,17 +268,24 @@ func (m *member) join(ctx context.Context, code joinCode, with string, w who) er
 		m.log.Warn("fleet: joining failed", "home", row.HomeHost, "error", err)
 		return errors.Join(err, m.noteFailure(ctx, row, failUnreachable, backoff(envJoinRetry, row.Failures+1)))
 	}
+	licence = licence && answer.LicenceIncluded
+	cluster := m.lic.ClusterIdentifier(ctx)
 	return inTx(ctx, m.d, func(q *db.Queries) error {
 		now := m.now()
 		n, err := q.MarkFleetHomeJoined(ctx, db.MarkFleetHomeJoinedParams{ID: row.ID, MembershipID: &answer.MembershipID, HomeName: textOrNil(cleanText(answer.Name, maxNameRunes)),
-			JoinedAt: pgtime.From(now), NextAt: pgtime.From(now.Add(spread(clampInterval(answer.ReportInterval))))})
+			JoinedAt: pgtime.From(now), NextAt: pgtime.From(now.Add(reportWait(answer.ReportInterval))), ClusterID: textOrNil(cluster)})
 		if err != nil {
 			return err
 		}
 		if n == 0 {
 			return nil
 		}
-		meta["membership_id"] = answer.MembershipID
+		if licence {
+			if err := m.wantLicence(ctx, q, row, now); err != nil {
+				return err
+			}
+		}
+		meta["membership_id"], meta["licence_included"] = answer.MembershipID, licence
 		return audit(ctx, q, auditFleetJoined, w, true, meta)
 	})
 }
@@ -273,8 +295,10 @@ func (m *member) noteFailure(ctx context.Context, row db.MspFleetHome, code stri
 	return m.d.Queries.NoteFleetHomeFailure(ctx, db.NoteFleetHomeFailureParams{ID: row.ID, LastError: &code, LastErrorAt: pgtime.From(now), NextAt: pgtime.From(now.Add(wait)), State: row.State})
 }
 
+// leave ends the membership first, so that no licence can be stored for it any more, and then gives the provided licence back.
 func (m *member) leave(ctx context.Context, w who) error {
-	return inTx(ctx, m.d, func(q *db.Queries) error {
+	cluster := m.lic.ClusterIdentifier(ctx)
+	err := inTx(ctx, m.d, func(q *db.Queries) error {
 		row, err := q.LockCurrentFleetHome(ctx)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return errNotJoined
@@ -286,11 +310,21 @@ func (m *member) leave(ctx context.Context, w who) error {
 		if row.State == stateJoining {
 			reason = reasonCancelled
 		}
-		if err := endHome(ctx, q, row, reason, m.now()); err != nil {
+		here := copied(row, cluster)
+		if err := endHomeOn(ctx, q, row, reason, here, m.now()); err != nil {
 			return err
 		}
-		return audit(ctx, q, auditFleetLeft, w, true, map[string]any{"home": row.HomeHost, "membership_id": deref(row.MembershipID), "reason": reason})
+		return audit(ctx, q, auditFleetLeft, w, true, map[string]any{"home": row.HomeHost, "membership_id": deref(row.MembershipID), "reason": reason, "home_told": !here})
 	})
+	if err != nil {
+		return err
+	}
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), releaseNow)
+	defer cancel()
+	if err := m.finishReleases(rctx); err != nil {
+		m.log.Warn("fleet: the provided licence is given back by the next sweep", "error", err)
+	}
+	return nil
 }
 
 func (m *member) report(ctx context.Context, row db.MspFleetHome) error {
@@ -303,6 +337,18 @@ func (m *member) report(ctx context.Context, row db.MspFleetHome) error {
 	if err != nil {
 		return err
 	}
+	held, ask, err := m.askForLicence(ctx, row)
+	if err != nil {
+		return err
+	}
+	if held != nil {
+		sum.Licence = *held
+	}
+	// The home ends a provided licence for good when a member says that it has its own. A copy must not say that for the original.
+	cluster := m.lic.ClusterIdentifier(ctx)
+	if sum.Licence.Owner == ownerOwn && copied(row, cluster) {
+		sum.Licence.Owner = unknown
+	}
 	open, err := m.d.Queries.OpenFleetReport(ctx, db.OpenFleetReportParams{ID: row.ID, NewID: randomText(reportIDBytes)})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
@@ -311,7 +357,7 @@ func (m *member) report(ctx context.Context, row db.MspFleetHome) error {
 		return err
 	}
 	var answer reportAnswer
-	err = m.client.post(ctx, row.HomeHost, reportPath, token, reportRequest{Number: int64(open.Number), ID: open.ReportID, Address: address, Summary: sum}, &answer)
+	err = m.client.post(ctx, row.HomeHost, reportPath, token, reportRequest{Number: int64(open.Number), ID: open.ReportID, Address: address, Summary: sum, LicenceRequest: ask}, &answer)
 	if err == nil && !answer.Removed && answer.ReportInterval <= 0 {
 		err = unreachable("answer has no report interval")
 	}
@@ -320,7 +366,7 @@ func (m *member) report(ctx context.Context, row db.MspFleetHome) error {
 	case isBusy:
 		return m.noteFailure(ctx, row, failBusy, spread(busy.after))
 	case errors.Is(err, errHomeRefused):
-		return m.noteFailure(ctx, row, failRefused, backoff(reportEvery, row.Failures+1))
+		return errors.Join(m.noteFailure(ctx, row, failRefused, backoff(reportEvery, row.Failures+1)), m.d.Queries.ForgetFleetClusterMove(ctx, row.ID))
 	case err != nil:
 		m.log.Warn("fleet: report not delivered", "home", row.HomeHost, "error", err)
 		return m.noteFailure(ctx, row, failUnreachable, backoff(reportEvery, row.Failures+1))
@@ -328,10 +374,14 @@ func (m *member) report(ctx context.Context, row db.MspFleetHome) error {
 		return m.removedByHome(ctx, row)
 	}
 	now := m.now()
+	own, next, since := settleCluster(row, cluster, now)
+	if copied(row, deref(own)) {
+		m.log.Info("fleet: the home has accepted this server on its new database cluster", "home", row.HomeHost)
+	}
 	n, err := m.d.Queries.AnswerFleetReport(ctx, db.AnswerFleetReportParams{ID: row.ID, ReportID: &open.ReportID, LastOkAt: pgtime.From(now),
-		NextAt: pgtime.From(now.Add(spread(clampInterval(answer.ReportInterval))))})
-	if err == nil && n == 1 && answer.Claim != "" {
-		receiveClaim(ctx, m, row, answer.Claim)
+		NextAt: pgtime.From(now.Add(reportWait(answer.ReportInterval))), ClusterID: own, NewClusterID: next, NewClusterSince: since})
+	if err == nil && n == 1 && ask != nil && ask.Claim && validRandomText(answer.Claim, secretBytes) {
+		return m.installLicence(ctx, row, answer.Claim)
 	}
 	return err
 }
@@ -368,7 +418,7 @@ func (m *member) work(ctx context.Context, envCode string) error {
 	if err != nil {
 		return err
 	}
-	var errs []error
+	errs := []error{m.finishReleases(ctx)}
 	for _, row := range rows {
 		if ctx.Err() != nil {
 			break
@@ -390,7 +440,7 @@ func (m *member) repeatEnvJoin(ctx context.Context, row db.MspFleetHome, envCode
 	if !ok || !sameHash(code.hash(), row.CodeHash) || m.now().Sub(row.StartedAt.Time) > envJoinFor {
 		return inTx(ctx, m.d, func(q *db.Queries) error { return endHome(ctx, q, row, reasonUnreachable, m.now()) })
 	}
-	return ignoreHomeAnswer(m.join(ctx, code, withEnv, who{}))
+	return ignoreHomeAnswer(m.join(ctx, code, withEnv, true, who{}))
 }
 
 func ignoreHomeAnswer(err error) error {
@@ -421,5 +471,5 @@ func (m *member) joinFromEnv(ctx context.Context, envCode string) error {
 	if untried, err := codeUntried(ctx, m.d, code); err != nil || !untried {
 		return err
 	}
-	return ignoreHomeAnswer(m.join(ctx, code, withEnv, who{}))
+	return ignoreHomeAnswer(m.join(ctx, code, withEnv, true, who{}))
 }

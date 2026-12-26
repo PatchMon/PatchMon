@@ -4,7 +4,9 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/url"
+	"reflect"
 	"regexp"
+	"runtime"
 	"slices"
 	"sort"
 	"strings"
@@ -52,6 +54,34 @@ func walk(t *testing.T, r *rig) []routeKey {
 		t.Fatal(err)
 	}
 	return out
+}
+
+// checkSessionRoutes finds the routes that ask for a session by their middleware, wherever they are mounted.
+func checkSessionRoutes(t *testing.T, r *rig) {
+	t.Helper()
+	name := func(mw func(http.Handler) http.Handler) string {
+		return runtime.FuncForPC(reflect.ValueOf(mw).Pointer()).Name()
+	}
+	inside, outside := 0, 0
+	err := chi.Walk(r.h.(chi.Routes), func(method, pattern string, _ http.Handler, mws ...func(http.Handler) http.Handler) error {
+		for i, mw := range mws {
+			if !strings.Contains(name(mw), "AuthWithSessionCheck") {
+				continue
+			}
+			if strings.HasPrefix(pattern, "/api/v1/ai/") || strings.HasPrefix(pattern, "/api/v1/support/") {
+				outside++
+			} else {
+				inside++
+			}
+			if i+1 == len(mws) || !strings.Contains(name(mws[i+1]), "ClientScope") {
+				t.Errorf("%s %s asks for a session and does not check for a client user directly after it", method, pattern)
+			}
+		}
+		return nil
+	})
+	if err != nil || inside < 250 || outside < 3 {
+		t.Fatalf("%d session routes and %d outside the main group: the walk is not covering the router: %v", inside, outside, err)
+	}
 }
 
 func (o *owner) ids() []string {
@@ -113,6 +143,11 @@ func TestEveryRouteAsEachClient(t *testing.T) {
 	w, shared, unmapped := seedAll(r)
 	open := msp.ClientRoutes()
 	routes := walk(t, r)
+	checkSessionRoutes(t, r)
+	r.exec(`INSERT INTO mcp_settings (id, enabled) VALUES (1, true) ON CONFLICT (id) DO UPDATE SET enabled = true`)
+	if rec := r.do("", http.MethodPost, "/oauth/authorize", ""); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("MCP is not on: %d %s", rec.Code, rec.Body.String())
+	}
 	before := tableHashes(t, r)
 	r.queryErrors()
 	for _, c := range []struct {
@@ -147,15 +182,14 @@ func TestEveryRouteAsEachClient(t *testing.T) {
 				}
 				if session {
 					closed++
-					// Support transfers check the session themselves, outside the group, and are refused by the reserved role.
-					if !refused && (rec.Code != http.StatusNotFound || !strings.HasPrefix(pattern, "/api/v1/support/")) {
+					if !refused {
 						t.Errorf("closed route as %s: %s %s: %d %s", c.me.mark, method, path, rec.Code, body)
 					}
 					break
 				}
 				elsewhere++
-				if strings.HasPrefix(pattern, "/api/v1/") && rec.Code == http.StatusOK && anon.Code != http.StatusOK && pattern != "/api/v1/auth/logout" {
-					t.Errorf("route outside the session group gives a client more than a stranger: %s %s: %d %s", method, path, rec.Code, body)
+				if rec.Code != anon.Code && !refused && pattern != "/api/v1/auth/logout" {
+					t.Errorf("route outside the session group knows the client: %s %s: %d for a stranger, %d %s", method, path, anon.Code, rec.Code, body)
 				}
 			}
 		}
@@ -511,4 +545,17 @@ func TestABrokenViewIsNoticed(t *testing.T) {
 		})
 	}
 	msp.ResetPools(r.hook)
+}
+
+func TestAClientUserSeesOnlyTheirOwnMembership(t *testing.T) {
+	r := newRig(t, rigOptions{modules: allModules})
+	seedAll(r)
+	mate := r.user("mate", "readonly", r.alpha.clientID)
+	rows := viewRows(t, r, r.alpha)
+	if got := rows["msp_client_users"]; len(got) != 1 || !strings.Contains(got[0], r.alpha.userID) {
+		t.Errorf("memberships: %v, want only that of %s", got, r.alpha.userID)
+	}
+	if got := strings.Join(rows["users"], " "); !strings.Contains(got, mate) {
+		t.Errorf("the colleague is not in the users view, so the check above proves nothing: %s", got)
+	}
 }

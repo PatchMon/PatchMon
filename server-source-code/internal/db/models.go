@@ -830,6 +830,7 @@ type MspFleetClient struct {
 	CreatedByUserID *string          `json:"created_by_user_id"`
 	CreatedAt       pgtype.Timestamp `json:"created_at"`
 	RemovedAt       pgtype.Timestamp `json:"removed_at"`
+	ProvideLicence  bool             `json:"provide_licence"`
 }
 
 type MspFleetCode struct {
@@ -842,6 +843,26 @@ type MspFleetCode struct {
 	ExpiresAt       pgtype.Timestamp `json:"expires_at"`
 	UsedAt          pgtype.Timestamp `json:"used_at"`
 	CancelledAt     pgtype.Timestamp `json:"cancelled_at"`
+	LicenceIncluded bool             `json:"licence_included"`
+}
+
+type MspFleetFamily struct {
+	ID           int32            `json:"id"`
+	Hosts        *int32           `json:"hosts"`
+	HomeHosts    *int32           `json:"home_hosts"`
+	MinHosts     *int32           `json:"min_hosts"`
+	BilledHosts  *int32           `json:"billed_hosts"`
+	Pool         *int32           `json:"pool"`
+	ReadAt       pgtype.Timestamp `json:"read_at"`
+	FamilyDueAt  pgtype.Timestamp `json:"family_due_at"`
+	NotBefore    pgtype.Timestamp `json:"not_before"`
+	AskedAt      pgtype.Timestamp `json:"asked_at"`
+	AnsweredAt   pgtype.Timestamp `json:"answered_at"`
+	PageOpened   bool             `json:"page_opened"`
+	Notice       *string          `json:"notice"`
+	Failures     int32            `json:"failures"`
+	ClusterID    *string          `json:"cluster_id"`
+	ActivationID *string          `json:"activation_id"`
 }
 
 type MspFleetHome struct {
@@ -865,6 +886,47 @@ type MspFleetHome struct {
 	LastError       *string          `json:"last_error"`
 	LastErrorAt     pgtype.Timestamp `json:"last_error_at"`
 	Failures        int32            `json:"failures"`
+	ClusterID       *string          `json:"cluster_id"`
+	NewClusterID    *string          `json:"new_cluster_id"`
+	NewClusterSince pgtype.Timestamp `json:"new_cluster_since"`
+	HomeTold        bool             `json:"home_told"`
+	ShareClients    bool             `json:"share_clients"`
+}
+
+type MspFleetLicence struct {
+	MembershipID    string           `json:"membership_id"`
+	ClientID        string           `json:"client_id"`
+	InstallID       string           `json:"install_id"`
+	SecretHash      string           `json:"secret_hash"`
+	Want            string           `json:"want"`
+	EndReason       *string          `json:"end_reason"`
+	State           string           `json:"state"`
+	Reason          *string          `json:"reason"`
+	InstallError    *string          `json:"install_error"`
+	ClaimCode       *string          `json:"claim_code"`
+	ClaimReceivedAt pgtype.Timestamp `json:"claim_received_at"`
+	ClaimWantedAt   pgtype.Timestamp `json:"claim_wanted_at"`
+	NoClaimBefore   pgtype.Timestamp `json:"no_claim_before"`
+	NextSyncAt      pgtype.Timestamp `json:"next_sync_at"`
+	Failures        int32            `json:"failures"`
+	Hosts           *int32           `json:"hosts"`
+	HostsReportedAt pgtype.Timestamp `json:"hosts_reported_at"`
+	Suspended       bool             `json:"suspended"`
+	SyncedAt        pgtype.Timestamp `json:"synced_at"`
+	CreatedAt       pgtype.Timestamp `json:"created_at"`
+}
+
+type MspFleetLicenceRequest struct {
+	HomeID       string           `json:"home_id"`
+	SecretEnc    *string          `json:"secret_enc"`
+	SecretHash   string           `json:"secret_hash"`
+	LicenceID    *string          `json:"licence_id"`
+	ActivationID *string          `json:"activation_id"`
+	LastError    *string          `json:"last_error"`
+	Refusals     int32            `json:"refusals"`
+	NextTryAt    pgtype.Timestamp `json:"next_try_at"`
+	ReleaseDue   bool             `json:"release_due"`
+	CreatedAt    pgtype.Timestamp `json:"created_at"`
 }
 
 type MspFleetMember struct {
@@ -897,6 +959,13 @@ type MspFleetMember struct {
 	HostsSecurity     int32            `json:"hosts_security"`
 	SecurityUpdates   int32            `json:"security_updates"`
 	Labels            []byte           `json:"labels"`
+	LicenceIncluded   bool             `json:"licence_included"`
+	LicenceSecretHash *string          `json:"licence_secret_hash"`
+}
+
+type MspHadClient struct {
+	Singleton bool               `json:"singleton"`
+	Since     pgtype.Timestamptz `json:"since"`
 }
 
 type MvPackageStat struct {

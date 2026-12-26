@@ -56,7 +56,7 @@ func (h *UsersHandler) CloseLiveConnections(r *http.Request, userID string) {
 	terminals := h.terminals.CloseUser(r.Context(), userID, TerminalCloseAccountChanged)
 	streams := h.outputStreams.CloseUser(r.Context(), userID, TerminalCloseAccountChanged)
 	if terminals+streams > 0 && h.log != nil {
-		h.log.Info("closed live connections after a user's role or status changed", "user_id", userID, "terminals", terminals, "output_streams", streams)
+		h.log.Info("closed live connections after an account change", "user_id", userID, "terminals", terminals, "output_streams", streams)
 	}
 }
 

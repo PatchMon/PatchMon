@@ -9,6 +9,7 @@ import (
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/license"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5"
@@ -52,6 +53,8 @@ type lastView struct {
 	Home    homeView   `json:"home"`
 	EndedAt *time.Time `json:"ended_at"`
 	Reason  string     `json:"reason"`
+	// HomeTold is false when this server left as a copy of another one. It does not say that the home could be reached.
+	HomeTold bool `json:"home_told"`
 }
 
 type membershipView struct {
@@ -64,13 +67,15 @@ type membershipView struct {
 	Shares     []string       `json:"shares"`
 	JoinError  *joinErrorView `json:"join_error"`
 	Last       *lastView      `json:"last"`
+
+	Licence *memberLicenceView `json:"licence"`
 }
 
 func viewHome(row db.MspFleetHome) homeView {
 	return homeView{Host: row.HomeHost, Name: row.HomeName}
 }
 
-func loadMembership(ctx context.Context, d *database.DB, envCode string) (membershipView, error) {
+func loadMembership(ctx context.Context, d *database.DB, lic *license.Service, envCode string) (membershipView, error) {
 	v := membershipView{Available: true, State: stateNone, Shares: shared}
 	cur, err := d.Queries.GetCurrentFleetHome(ctx)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
@@ -82,7 +87,8 @@ func loadMembership(ctx context.Context, d *database.DB, envCode string) (member
 		if cur.State == stateJoined {
 			v.JoinedAt = timeOrNil(cur.JoinedAt)
 			v.Reports = &reportsView{LastOkAt: timeOrNil(cur.LastOkAt), NextAt: timeOrNil(cur.NextAt), Failures: cur.Failures, LastError: cur.LastError}
-			return v, nil
+			v.Licence, err = viewMemberLicence(ctx, d, lic, cur.ID)
+			return v, err
 		}
 	}
 	join, err := d.Queries.GetLastFleetJoin(ctx)
@@ -103,7 +109,7 @@ func loadMembership(ctx context.Context, d *database.DB, envCode string) (member
 	if err != nil {
 		return v, err
 	}
-	v.Last = &lastView{Home: viewHome(last), EndedAt: timeOrNil(last.EndedAt), Reason: deref(last.EndedReason)}
+	v.Last = &lastView{Home: viewHome(last), EndedAt: timeOrNil(last.EndedAt), Reason: deref(last.EndedReason), HomeTold: last.HomeTold}
 	return v, nil
 }
 
@@ -112,7 +118,7 @@ func (a *api) membership(w http.ResponseWriter, r *http.Request) {
 		a.answer(w, r, http.StatusOK, membershipView{State: stateNone}, nil)
 		return
 	}
-	v, err := loadMembership(r.Context(), a.db(r), envJoinCode())
+	v, err := loadMembership(r.Context(), a.db(r), a.d.License, envJoinCode())
 	a.answer(w, r, http.StatusOK, v, err)
 }
 
@@ -133,13 +139,20 @@ type codeRequest struct {
 	Code string `json:"code"`
 }
 
-func (a *api) withCode(w http.ResponseWriter, r *http.Request, fn func(ctx context.Context, m *member, code joinCode) (any, error)) {
-	var req codeRequest
-	if err := readBody(w, r, &req); err != nil {
+func (c *codeRequest) text() string { return c.Code }
+
+// joinCodeRequest says with LicenceIncluded what the person who joins was shown.
+type joinCodeRequest struct {
+	codeRequest
+	LicenceIncluded bool `json:"licence_included"`
+}
+
+func (a *api) withCode(w http.ResponseWriter, r *http.Request, req interface{ text() string }, fn func(ctx context.Context, m *member, code joinCode) (any, error)) {
+	if err := readBody(w, r, req); err != nil {
 		a.answer(w, r, 0, nil, err)
 		return
 	}
-	code, ok := parseJoinCode(req.Code)
+	code, ok := parseJoinCode(req.text())
 	if !ok {
 		a.answer(w, r, 0, nil, &apiError{status: http.StatusBadRequest, code: failCodeInvalid, text: "This is not a valid join code"})
 		return
@@ -195,7 +208,7 @@ func memberError(err error, host string) error {
 }
 
 func (a *api) lookup(w http.ResponseWriter, r *http.Request) {
-	a.withCode(w, r, func(ctx context.Context, m *member, code joinCode) (any, error) {
+	a.withCode(w, r, &codeRequest{}, func(ctx context.Context, m *member, code joinCode) (any, error) {
 		cur, err := m.d.Queries.GetCurrentFleetHome(ctx)
 		if err == nil && cur.State == stateJoined {
 			return nil, errAlreadyJoined
@@ -233,14 +246,15 @@ func (a *api) lookup(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *api) join(w http.ResponseWriter, r *http.Request) {
-	a.withCode(w, r, func(ctx context.Context, m *member, code joinCode) (any, error) {
+	var req joinCodeRequest
+	a.withCode(w, r, &req, func(ctx context.Context, m *member, code joinCode) (any, error) {
 		// A closed browser must not cut a join in half after the home has accepted it.
 		jctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 28*time.Second)
 		defer cancel()
-		if err := m.join(jctx, code, withPage, whoIs(r)); err != nil {
+		if err := m.join(jctx, code, withPage, req.LicenceIncluded, whoIs(r)); err != nil {
 			return nil, err
 		}
-		return loadMembership(jctx, m.d, "")
+		return loadMembership(jctx, m.d, m.lic, "")
 	})
 }
 
@@ -256,6 +270,6 @@ func (a *api) leave(w http.ResponseWriter, r *http.Request) {
 	if err := enqueueSend(r.Context(), a.d.Queue, hostctx.TenantHostKey(r.Context()), 0); err != nil {
 		a.d.Log.Warn("fleet: telling the home about leaving waits for the next sweep", "error", err)
 	}
-	v, err := loadMembership(r.Context(), m.d, "")
+	v, err := loadMembership(r.Context(), m.d, m.lic, "")
 	a.answer(w, r, http.StatusOK, v, err)
 }

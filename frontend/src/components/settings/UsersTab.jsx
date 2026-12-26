@@ -32,7 +32,7 @@ import { isClientUser } from "../../ee/msp/clientUser";
 import { EditClientUserModal, WaitingAccounts } from "../../ee/msp/lazy";
 import { NewAccountsNote } from "../../ee/msp/manage/NewAccountsNote";
 import {
-	useHasClients,
+	useNewAccountsWait,
 	useUserClients,
 } from "../../ee/msp/manage/useClientDirectory";
 import { mcpStatusQuery } from "../../queries/pageQueries";
@@ -393,7 +393,7 @@ const UsersTab = () => {
 	const [editingUser, setEditingUser] = useState(null);
 	const [editingClientUser, setEditingClientUser] = useState(null);
 	const userClients = useUserClients();
-	const hasClients = useHasClients();
+	const newAccountsWait = useNewAccountsWait();
 	const [resetPasswordUser, setResetPasswordUser] = useState(null);
 	const [resetTfaUser, setResetTfaUser] = useState(null);
 	const [mcpUser, setMcpUser] = useState(null);
@@ -1195,8 +1195,8 @@ const UsersTab = () => {
 									id={`${defaultRoleId}-hint`}
 									className="mt-1 text-xs text-secondary-500 dark:text-secondary-400"
 								>
-									{hasClients
-										? "Not used while you have clients."
+									{newAccountsWait
+										? "Not used, because new accounts wait for access."
 										: "New users will be assigned this role when they register."}{" "}
 									Changes save automatically.
 								</p>

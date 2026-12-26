@@ -9,7 +9,7 @@ import { useHasClients } from "./useClientDirectory";
 
 const WaitingAccounts = () => {
 	const titleId = useId();
-	const { canManage } = useClientsAccess();
+	const { canManage, canRelease, licensed } = useClientsAccess();
 	const hasClients = useHasClients();
 	const { data: entries } = useQuery(mspClientUsersQuery);
 	const { data: users } = useQuery(usersQuery);
@@ -40,7 +40,7 @@ const WaitingAccounts = () => {
 							</h2>
 							<p className="mt-1">
 								These people made an account themselves. They see nothing until
-								you assign them to a client or make them staff.
+								you {licensed && "assign them to a client or "}make them staff.
 							</p>
 						</div>
 					</div>
@@ -54,9 +54,9 @@ const WaitingAccounts = () => {
 									<p className="truncate font-medium">{user.username}</p>
 									<p className="truncate text-xs">{user.email}</p>
 								</div>
-								{canManage && (
+								{canRelease && (
 									<div className="flex flex-wrap gap-2">
-										{hasClients && (
+										{canManage && hasClients && (
 											<button
 												type="button"
 												onClick={() => setModal({ kind: "assign", user })}

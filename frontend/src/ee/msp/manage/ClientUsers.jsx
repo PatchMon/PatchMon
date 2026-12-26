@@ -1,12 +1,20 @@
 import { useQuery } from "@tanstack/react-query";
-import { Edit, UserPlus } from "lucide-react";
+import { Edit, UserCog, UserPlus } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import { humaniseIdentifier } from "../../../utils/humanise";
 import { mspClientUsersQuery, usersQuery } from "../mspApi";
 import { MAY_ACT_LABEL, MAY_ACT_TEXT } from "./MayActField";
 import MayActSwitch from "./MayActSwitch";
 
-const ClientUsers = ({ client, canAdd, canEdit, onAdd, onEdit }) => {
+const ClientUsers = ({
+	client,
+	canAdd,
+	canEdit,
+	canRelease,
+	onAdd,
+	onEdit,
+	onRelease,
+}) => {
 	const navigate = useNavigate();
 	const { data: entries, isPending } = useQuery(mspClientUsersQuery);
 	const { data: users } = useQuery(usersQuery);
@@ -66,6 +74,17 @@ const ClientUsers = ({ client, canAdd, canEdit, onAdd, onEdit }) => {
 										className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-md text-secondary-500 hover:bg-secondary-100 hover:text-secondary-900 dark:text-secondary-300 dark:hover:bg-secondary-700 dark:hover:text-white md:h-8 md:min-h-0 md:w-8 md:min-w-0"
 									>
 										<Edit className="h-4 w-4" />
+									</button>
+								)}
+								{canRelease && !canEdit && (
+									<button
+										type="button"
+										onClick={() => onRelease(user)}
+										aria-label={`Make ${user.username} staff`}
+										className="btn-outline min-h-[44px] gap-2 md:min-h-0"
+									>
+										<UserCog className="h-4 w-4" />
+										Make staff
 									</button>
 								)}
 							</li>
