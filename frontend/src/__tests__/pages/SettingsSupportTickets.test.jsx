@@ -762,7 +762,7 @@ describe("list", () => {
 		expect(await screen.findByText(/Try again in 2 minutes/)).toBeVisible();
 		expect(screen.getByRole("button", { name: "Try again" })).toBeDisabled();
 		expect(screen.getByRole("link", { name: "New ticket" })).toBeVisible();
-		expect(screen.getByRole("link", { name: /^Open in portal/ })).toBeVisible();
+		expect(screen.getByRole("link", { name: /^Open portal/ })).toBeVisible();
 		expectHelp();
 	});
 });
@@ -836,8 +836,8 @@ describe("one ticket", () => {
 		if (state === "merged") {
 			expect(screen.getByText("Closed")).toHaveClass("badge-secondary");
 			expect(
-				screen.getAllByRole("link", { name: /^Open in portal/ }),
-			).toHaveLength(1);
+				screen.queryByRole("link", { name: /^Open in portal/ }),
+			).toBeNull();
 		}
 		expect(screen.queryByRole("textbox")).toBeNull();
 	});

@@ -213,7 +213,7 @@ Some items only appear depending on your deployment. For example, **Server URL**
 | Server Version | `/settings/server-version` | Show the running version; check for updates | `can_manage_settings` |
 | Metrics | `/settings/metrics` | Usage telemetry, on by default; switch it off here | `can_manage_settings` |
 | Licence | `/settings/licence` | Edition, licence status, limits and usage; add, renew or remove a licence | `can_manage_license`; on PatchMon Cloud also `can_manage_billing` |
-| Billing | `/settings/billing` | Your plan, with buttons that open packs, payment methods and invoices in the PatchMon client portal; on PatchMon Cloud also a summary of them, where connecting your PatchMon account is available | `can_manage_billing` |
+| Billing | `/settings/billing` | Your plan and hosts used, with buttons that open plans, packs, payment methods and invoices in the PatchMon client portal; on PatchMon Cloud also your payment method and invoices, where connecting your PatchMon account is available | `can_manage_billing` |
 | Support | `/settings/support` | What support your plan includes, a button to raise a request in the client portal, or your tickets where that is available on PatchMon Cloud, documentation and Discord | `can_use_support` |
 
 Notifications, alert channels, alert settings, and patch management policies live outside the Settings area in 2.0, see [Where alerts and patch policies live](#where-alerts-and-patch-policies-live) below.
@@ -536,19 +536,23 @@ A host that had given up its seat by not reporting for 30 days, and reports agai
 **Path:** `/settings/billing`
 **Requires:** `can_manage_billing` (**Manage billing**)
 
-Shows the name of your plan beside the page title, and the buttons for it. Prices, invoices and card details are in the PatchMon client portal. On PatchMon Cloud, a summary can also appear on this page if connecting your PatchMon account is available: see [Billing details in PatchMon](#billing-details-in-patchmon). Portal buttons open in a new tab.
+Shows the name of your plan beside the page title, with **Open portal** on the right, and below them a **Plan** card and a card for your payment method and invoices. Prices, invoices and card details are in the PatchMon client portal. On PatchMon Cloud, your payment method and invoices can also appear on this page if connecting your PatchMon account is available: see [Billing details in PatchMon](#billing-details-in-patchmon). Portal buttons open in a new tab.
 
-| Your plan | What the page offers |
+| Your plan | What the **Plan** card shows |
 |---|---|
-| Community, not registered | **Register to connect**, which registers this server for free, as **Register free** does on the Licence page, and **See prices**. Both need `can_manage_license` as well; without it, the page says that someone who can manage the licence needs to register the server first |
-| Community Registered | **Buy packs** |
-| Any other self-hosted licence | **Open in portal**, **Payment methods** and **Invoices**. During a trial, users who also have `can_manage_license` see **Buy PRO** as well |
-| A licence that is read-only or not valid | The label **Licence not active**, with the same three buttons. When a trial's term has ended, users who also have `can_manage_license` see **Buy PRO** as well |
-| A suspended or revoked licence, for users with `can_manage_license` | A notice (see [Licence](#licence)), with **Open in portal**, **Payment methods** and **Invoices** |
-| Cloud Free | **Add packs** |
-| Any other Cloud plan | **Open in portal**, **Payment methods** and **Invoices** |
+| Community, not registered | There is no card. **Register to connect** registers this server for free, as **Register free** does on the Licence page, and **See prices** opens the prices. Both need `can_manage_license` as well; without it, the page says that someone who can manage the licence needs to register the server first |
+| Community Registered | The plan and **Buy packs** |
+| Trial on your own server | **Trial in progress**, the days left and the end date. Users who also have `can_manage_license` see **Buy PRO** |
+| Any other self-hosted licence | The plan and the date the licence term ends |
+| A licence that is read-only or not valid | **Not active**, and the label **Licence not active** beside the page title. When a trial's term has ended the card says **Trial ended**, and users who also have `can_manage_license` see **Buy PRO** |
+| A suspended or revoked licence, for users with `can_manage_license` | The plan, with no purchase. A notice above it says what to do (see [Licence](#licence)) |
+| Cloud trial | **Trial in progress**, the days left, the end date and **Choose a plan**. Without a plan the workspace goes on with Cloud Free |
+| Cloud Free | The plan and **Add packs** |
+| Cloud paid | The plan and **Change plan**. If your account is connected, also how often it is billed and when it renews |
 
-The portal shows payment methods and invoices only to your company's Primary or Billing contact; anyone else is told to ask their main contact.
+Users who also have `can_manage_license` see dates and **Hosts used** on the card: the hosts active in the last 30 days and, if the plan has a limit, that limit. The number turns red when you are over it.
+
+Until PatchMon can show your payment method and invoices, the second card has **Payment methods** and **Invoices**, which open them in the client portal. The portal shows them only to your company's Primary or Billing contact; anyone else is told to ask their main contact.
 
 PatchMon Cloud accounts still paid by card through our previous payment provider see **Manage payment details** instead, until they move to the client portal.
 
@@ -560,7 +564,7 @@ This applies only to PatchMon Cloud, and only where connecting your PatchMon acc
 
 If the email address of your PatchMon account is different from the one you use in PatchMon, the page asks **Connect as** that address before it goes on. Choose **Connect** only if that account is yours. If it belongs to another user of this PatchMon, it is refused: sign out of the client portal, then connect with your own account.
 
-**What it shows.** Your plan, how often it is billed and when it renews, the brand, last four digits and expiry date of your card, or Direct Debit, and your invoices for this workspace with their dates, amount and status. An invoice that also covers other services says **Part of a larger invoice**, and its amount is the part for this workspace. Nothing can be changed here: use the portal buttons.
+**What it shows.** Your plan, how often it is billed and when it renews, the brand, last four digits and expiry date of your card, or Direct Debit, and your invoices for this workspace with their dates, amount and status. An invoice that also covers other services says **Part of a larger invoice**, and its amount is the part for this workspace. Nothing can be changed here. **Choose a plan**, **Change plan** or **Add packs**, **Add payment method** or **Manage**, and **View in portal** beside **Invoices** open the right page of the client portal. A small line at the bottom says which PatchMon account you are connected as.
 
 | The page says | What to do |
 |---|---|
@@ -606,11 +610,11 @@ This applies only to PatchMon Cloud, and only where it is switched on. Then thes
 
 | Page | What opens signed in |
 |---|---|
-| Billing | **Payment methods**, **Invoices**, **Add packs**, and **Open in portal** beside each invoice |
+| Billing | **Choose a plan**, **Change plan** and **Add packs**, **Add payment method**, **Manage** and **Payment methods**, **View in portal** and **Invoices**, and **Open in portal** beside each invoice |
 | Support | **Raise a request**, **See support plans** or **Add support**, and **Open in portal** on a ticket |
 | Licence | **Add packs** |
 
-The other portal buttons, such as **Open in portal** on the Billing page itself, open the portal as usual.
+The other portal buttons, such as **Open portal** at the top of the Billing and Support pages, open the portal as usual.
 
 It works only when all of these are true. Otherwise the same button opens the portal as usual, where you sign in yourself, so it always leads somewhere:
 
@@ -634,14 +638,14 @@ Each press makes a new address that works once and only for a short time. To ope
 
 ##### Waiting for confirmation {#waiting-for-confirmation}
 
-After you press a button that buys packs or support, or **Pay or renew** on the Licence page, PatchMon stays open and shows **Waiting for confirmation**. It checks for the change every 15 seconds for up to 10 minutes while the page is visible, and once more when you come back to the tab. Press **Check now** to check straight away, or **Dismiss** to stop. If you can manage an online licence, coming back to the tab and **Check now** also fetch it from the licence service, up to three times in all; after that they only look for a change already on this server. If nothing has changed when PatchMon stops checking and you have an online licence on a self-hosted server, use **Refresh licence now** on the Licence page, or ask your admin to. **See support plans** on a server that is not registered does not start this wait. When your plan, licence, its end date, support level or limits change, or a licence that was not active becomes active, the page says **Your plan has been updated**. Without `can_manage_license` PatchMon can only see a change of plan or support level, so extra packs on the same plan do not show as a change.
+After you press a button that buys or changes a plan, packs or support, or **Pay or renew** on the Licence page, PatchMon stays open and shows **Waiting for confirmation**. It checks for the change every 15 seconds for up to 10 minutes while the page is visible, and once more when you come back to the tab. Press **Check now** to check straight away, or **Dismiss** to stop. If you can manage an online licence, coming back to the tab and **Check now** also fetch it from the licence service, up to three times in all; after that they only look for a change already on this server. If nothing has changed when PatchMon stops checking and you have an online licence on a self-hosted server, use **Refresh licence now** on the Licence page, or ask your admin to. **See support plans** on a server that is not registered does not start this wait. When your plan, licence, its end date, support level or limits change, or a licence that was not active becomes active, the page says **Your plan has been updated**. Without `can_manage_license` PatchMon can only see a change of plan or support level, so extra packs on the same plan do not show as a change.
 
 #### Support {#support-page}
 
 **Path:** `/settings/support`
 **Requires:** `can_use_support` (**Use Support**), on for every role by default
 
-Shows the name of your plan beside the page title, and what support it includes. **Raise a request** opens the PatchMon client portal in a new tab. On PatchMon Cloud you may be able to raise and follow tickets on this page instead: see [Tickets in PatchMon](#tickets-in-patchmon).
+Shows the name of your plan beside the page title, and what support it includes. **Raise a request** opens the PatchMon client portal in a new tab. On PatchMon Cloud, **Open portal** beside the title opens the portal's start page, and you may be able to raise and follow tickets on this page instead: see [Tickets in PatchMon](#tickets-in-patchmon).
 
 | Your plan | What the page says |
 |---|---|

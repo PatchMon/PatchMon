@@ -61,7 +61,7 @@ export const TicketsCard = ({ access, cover, plansLink, note, children }) => {
 				)}
 				{note && <p>{note}</p>}
 			</div>
-			<div className="flex flex-wrap gap-2">{children}</div>
+			{children && <div className="flex flex-wrap gap-2">{children}</div>}
 		</div>
 	);
 };
