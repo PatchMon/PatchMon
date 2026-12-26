@@ -154,20 +154,20 @@ func applySource(ctx context.Context, src migrationSource, databaseURL string, o
 	if brief, ok := WithoutStatement(err); ok {
 		err = brief
 	}
-	reportRecovery(m, databaseURL, err)
+	reportRecovery(m, databaseURL, err, againCommand)
 	return before, after, err
 }
 
 // reportRecovery prints how to repair the database when the failed migration left it marked as dirty.
-func reportRecovery(m *migrate.Migrate, databaseURL string, failure error) {
+func reportRecovery(m *migrate.Migrate, databaseURL string, failure error, again string) {
 	var dirty migrate.ErrDirty
 	if errors.As(failure, &dirty) {
-		reportDirtyRecovery(os.Stderr, databaseURL, dirty.Version)
+		reportDirtyRecovery(os.Stderr, databaseURL, dirty.Version, again)
 		return
 	}
 	forgetDirtyRecovery(databaseURL)
 	if version, dirty, err := m.Version(); err == nil && dirty {
-		reportDirtyRecovery(os.Stderr, databaseURL, int(version))
+		reportDirtyRecovery(os.Stderr, databaseURL, int(version), again)
 	}
 }
 
@@ -219,7 +219,7 @@ func runSource(src migrationSource, databaseURL string, log *slog.Logger) error 
 			upErr = brief
 		}
 		fmt.Fprintf(os.Stderr, "[migrate] %s failed: %v\n", src.label, upErr)
-		reportRecovery(m, databaseURL, upErr)
+		reportRecovery(m, databaseURL, upErr, againStart)
 		return fmt.Errorf("migration up (%s): %w", src.label, upErr)
 	}
 
@@ -358,7 +358,7 @@ func dirtyRecoveryKey(databaseURL string) string {
 // not shipped in the server image, so the recovery is given as SQL. It reports
 // whether it wrote anything, which is false when the same database is already
 // known to be dirty at the same version.
-func reportDirtyRecovery(w io.Writer, databaseURL string, version int) bool {
+func reportDirtyRecovery(w io.Writer, databaseURL string, version int, again string) bool {
 	key := dirtyRecoveryKey(databaseURL)
 
 	dirtyRecoveryMu.Lock()
@@ -370,7 +370,7 @@ func reportDirtyRecovery(w io.Writer, databaseURL string, version int) bool {
 	dirtyRecoveryReported[key] = version
 	dirtyRecoveryMu.Unlock()
 
-	_, _ = fmt.Fprint(w, dirtyRecoveryMessage(databaseURL, version))
+	_, _ = fmt.Fprint(w, dirtyRecoveryMessage(databaseURL, version, again))
 	return true
 }
 
@@ -382,7 +382,13 @@ func forgetDirtyRecovery(databaseURL string) {
 	dirtyRecoveryMu.Unlock()
 }
 
-func dirtyRecoveryMessage(databaseURL string, version int) string {
+// What to do once the database is repaired.
+const (
+	againStart   = "start the server again"
+	againCommand = "run the command upgrade-contexts again. A running server\n[migrate] needs no restart: it tries again by itself within 15 minutes"
+)
+
+func dirtyRecoveryMessage(databaseURL string, version int, again string) string {
 	// Version 1 has no predecessor to roll back to, and forcing version 0 leaves
 	// the marker clean but pointing at a migration that does not exist, which is
 	// harder to recover from than the dirty state. Clearing the table is what
@@ -397,17 +403,17 @@ func dirtyRecoveryMessage(databaseURL string, version int) string {
 [migrate] Migration %d did not complete on database %q, so it is marked dirty and
 [migrate] no further migrations will run against it until that marker is cleared.
 [migrate]
-[migrate] The error logged above this block, on the run that first failed, is the
-[migrate] cause. Fix that first, then confirm migration %d left nothing behind
+[migrate] The error of the run that first failed on this database is the cause.
+[migrate] Fix that first, then confirm migration %d left nothing behind
 [migrate] (most migrations are one transaction, so a failed run rolls back, but one
 [migrate] that builds an index concurrently, or a server killed in the middle, can
 [migrate] leave partial changes). Then run this against that database:
 [migrate]
 [migrate]   %s
 [migrate]
-[migrate] and restart the server so migration %d is retried. Make sure the server
-[migrate] is on a build that fixes the cause before retrying, or it will fail again.
-`, version, databaseName(databaseURL), version, recovery, version)
+[migrate] and %s.
+[migrate] Migration %d then runs once more, and fails again if the cause is still there.
+`, version, databaseName(databaseURL), version, recovery, again, version)
 }
 
 // databaseName extracts just the database name from a DSN so the operator can

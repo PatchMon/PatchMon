@@ -2,9 +2,11 @@ package migrate_test
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"io"
 	"log/slog"
+	"net"
 	"net/url"
 	"os"
 	"regexp"
@@ -13,6 +15,8 @@ import (
 	"time"
 
 	pmmigrate "github.com/PatchMon/PatchMon/server-source-code/internal/migrate"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtest"
+	"github.com/jackc/pgx/v5"
 )
 
 func TestUpgradeAndUpToDate(t *testing.T) {
@@ -249,6 +253,9 @@ func TestAFailedMigrationIsExplainedWithoutCustomerData(t *testing.T) {
 			t.Errorf("%q is in the output:\n%s\n%s", private, reason, printed)
 		}
 	}
+	if !strings.Contains(printed, "run the command upgrade-contexts again") || strings.Contains(printed, "restart the server") {
+		t.Errorf("the advice after the repair:\n%s", printed)
+	}
 	if n := strings.Count(printed, "UPDATE schema_migrations SET version = 86, dirty = false;"); n != 1 {
 		t.Errorf("the repair is printed %d times at the first failure, want once:\n%s", n, printed)
 	}
@@ -281,5 +288,106 @@ func TestReason(t *testing.T) {
 	}
 	if got := pmmigrate.Reason(errors.New("not started")); got != "not started" {
 		t.Errorf("another error: %q", got)
+	}
+}
+
+func TestReasonNamesNoServerAndNoDatabaseUser(t *testing.T) {
+	base, err := url.Parse(os.Getenv(pgtest.EnvURL))
+	if err != nil || base.Host == "" {
+		t.Skipf("%s not set", pgtest.EnvURL)
+	}
+	change := func(f func(*url.URL)) string { u := *base; f(&u); return u.String() }
+	for name, tc := range map[string]struct{ url, want string }{
+		"nothing listens": {change(func(u *url.URL) { u.Host = "127.0.0.1:1" }), "the database server cannot be reached: connect: connection refused"},
+		"unknown name":    {change(func(u *url.URL) { u.Host = "db-internal.invalid:5432" }), "the database server was not found by its name"},
+		"unknown user":    {change(func(u *url.URL) { u.User = url.UserPassword("cust_role", "s3cr3t") }), "the database refused: password authentication failed for user (name left out) (28P01)"},
+		"unusable URL":    {"postgres://cust_role:s3cr3t@[broken/x", "check migrations: invalid database URL"},
+	} {
+		_, err := pmmigrate.UpToDate(context.Background(), tc.url)
+		if err == nil {
+			t.Errorf("%s: no error", name)
+			continue
+		}
+		if got := pmmigrate.Reason(err); got != tc.want {
+			t.Errorf("%s: %q, want %q", name, got, tc.want)
+		}
+		_, err = pgx.Connect(context.Background(), tc.url)
+		if err == nil {
+			t.Errorf("%s: no error from pgx", name)
+			continue
+		}
+		got := pmmigrate.Reason(err)
+		for _, private := range []string{"cust_role", "s3cr3t", "db-internal", "127.0.0.1"} {
+			if strings.Contains(got, private) {
+				t.Errorf("%s: the registry's driver shows %q: %q", name, private, got)
+			}
+		}
+	}
+}
+
+// keepingPooler passes one connection to Postgres and, like a pooler, keeps its own side open when the client leaves.
+func keepingPooler(t *testing.T, target string) (addr string) {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		for {
+			client, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			server, err := net.Dial("tcp", target)
+			if err != nil {
+				_ = client.Close()
+				return
+			}
+			t.Cleanup(func() { _ = server.Close() })
+			go func() { _, _ = io.Copy(client, server) }()
+			go func() {
+				head := make([]byte, 5)
+				if _, err := io.ReadFull(client, head[:4]); err != nil {
+					return
+				}
+				_, _ = server.Write(head[:4])
+				_, _ = io.CopyN(server, client, int64(binary.BigEndian.Uint32(head[:4]))-4)
+				for {
+					if _, err := io.ReadFull(client, head); err != nil || head[0] == 'X' {
+						return
+					}
+					_, _ = server.Write(head)
+					if _, err := io.CopyN(server, client, int64(binary.BigEndian.Uint32(head[1:]))-4); err != nil {
+						return
+					}
+				}
+			}()
+		}
+	}()
+	return ln.Addr().String()
+}
+
+func TestTheLockIsGivenBackBehindAPooler(t *testing.T) {
+	ctx := context.Background()
+	dbURL, conn := scratchDatabase(t)
+	u, err := url.Parse(dbURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := u.Host
+	u.Host = keepingPooler(t, target)
+	if err := pmmigrate.Run(u.String(), quiet()); err != nil {
+		t.Fatal(err)
+	}
+	var sessions, locks int
+	if err := conn.QueryRow(ctx, `SELECT count(*) - 1 FROM pg_stat_activity WHERE datname = current_database()`).Scan(&sessions); err != nil || sessions < 1 {
+		t.Fatalf("the pooler kept %d sessions open (%v), so this test proves nothing", sessions, err)
+	}
+	if err := conn.QueryRow(ctx, `SELECT count(*) FROM pg_locks l JOIN pg_database d ON d.oid = l.database WHERE l.locktype = 'advisory' AND d.datname = current_database()`).Scan(&locks); err != nil || locks != 0 {
+		t.Errorf("%d migration locks are left behind the pooler (%v), want none", locks, err)
+	}
+	if _, _, err := pmmigrate.Upgrade(ctx, dbURL, pmmigrate.UpgradeOptions{LockWait: time.Second}); err != nil {
+		t.Errorf("the next server: %v", err)
 	}
 }

@@ -2,13 +2,18 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"net/url"
 	"os"
+	"os/exec"
 	"regexp"
+	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
+	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtest"
 )
 
@@ -139,15 +144,16 @@ func TestTheFirstSignalStopsAndTheSecondEndsTheCommand(t *testing.T) {
 	var errs strings.Builder
 	ctx, stop := stopOnSignal(context.Background(), signals, &errs, func(code int) { exits <- code })
 	defer stop()
-	signals <- os.Interrupt
+	signals <- syscall.SIGHUP
 	select {
 	case <-ctx.Done():
 	case <-time.After(5 * time.Second):
 		t.Fatal("the first signal did not stop the command")
 	}
+	signals <- syscall.SIGHUP
 	select {
 	case code := <-exits:
-		t.Fatalf("the first signal ended the process with %d", code)
+		t.Fatalf("a terminal that went away ended the process with %d", code)
 	case <-time.After(100 * time.Millisecond):
 	}
 	if !strings.Contains(errs.String(), "second signal ends the command at once") {
@@ -173,4 +179,126 @@ func TestUpgradeContextsCommandRefusesAServerWithoutARegistry(t *testing.T) {
 	if code := upgradeContextsCommand([]string{"--all"}, &out, &errs); code != 2 || !strings.Contains(errs.String(), "exit codes:") {
 		t.Errorf("wrong usage: code %d, err %q", code, errs.String())
 	}
+}
+
+// TestUpgradeContextsProcess is not a test: the tests below run it as a process of its own.
+func TestUpgradeContextsProcess(t *testing.T) {
+	if os.Getenv("UPGRADE_CONTEXTS_PROCESS") == "" {
+		t.Skip("only as a child process")
+	}
+	os.Exit(upgradeContextsCommand([]string{"--limit", "1"}, os.Stdout, os.Stderr))
+}
+
+func emptyContexts(t *testing.T, n int) (registryURL string, dbs []*database.DB) {
+	t.Helper()
+	ctx := context.Background()
+	open := func() (*database.DB, string) {
+		d := pgtest.OpenEmpty(t)
+		var name string
+		if err := d.RawQueryRow(ctx, `SELECT current_database()`).Scan(&name); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := d.Exec(ctx, `DROP SCHEMA public CASCADE`); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := d.Exec(ctx, `CREATE SCHEMA public`); err != nil {
+			t.Fatal(err)
+		}
+		u, err := url.Parse(pgtest.URL(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		u.Path = "/" + name
+		return d, u.String()
+	}
+	registry, registryURL := open()
+	for _, sql := range []string{
+		`CREATE TABLE tenants (id TEXT PRIMARY KEY, slug TEXT, host TEXT UNIQUE, database_url TEXT, backend_url TEXT DEFAULT '', status TEXT, max_db_connections INT,
+			min_db_connections INT, max_users INT, max_hosts INT, modules TEXT, created_at TIMESTAMPTZ DEFAULT now(), updated_at TIMESTAMPTZ DEFAULT now())`,
+		`CREATE TABLE tenant_domains (domain TEXT, tenant_id TEXT, domain_type TEXT, status TEXT)`,
+	} {
+		if _, err := registry.Exec(ctx, sql); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := range n {
+		d, dbURL := open()
+		dbs = append(dbs, d)
+		if _, err := registry.Exec(ctx, `INSERT INTO tenants (id, slug, host, database_url, status) VALUES ($1, $1, $1 || '.example.test', $2, 'active')`, fmt.Sprintf("ctx%d", i), dbURL); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return registryURL, dbs
+}
+
+func schemaOf(d *database.DB) (version int, dirty bool) {
+	_ = d.RawQueryRow(context.Background(), `SELECT version, dirty FROM schema_migrations`).Scan(&version, &dirty)
+	return version, dirty
+}
+
+func TestTheCommandOutlivesItsTerminal(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("signals")
+	}
+	process := func(registryURL string) *exec.Cmd {
+		upgradeCommandEnv(t, registryURL)
+		cmd := exec.Command(os.Args[0], "-test.run=^TestUpgradeContextsProcess$")
+		cmd.Env = append(os.Environ(), "UPGRADE_CONTEXTS_PROCESS=1")
+		return cmd
+	}
+
+	t.Run("closed pipe", func(t *testing.T) {
+		registryURL, dbs := emptyContexts(t, 2)
+		r, w, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = r.Close()
+		cmd := process(registryURL)
+		cmd.Stdout, cmd.Stderr = w, w
+		if err := cmd.Run(); err != nil {
+			t.Errorf("the command whose output nobody reads: %v", err)
+		}
+		_ = w.Close()
+		for i, d := range dbs {
+			if version, dirty := schemaOf(d); version < 100 || dirty {
+				t.Errorf("context %d is at %d, dirty %v", i, version, dirty)
+			}
+		}
+	})
+
+	t.Run("hang-up", func(t *testing.T) {
+		registryURL, dbs := emptyContexts(t, 3)
+		cmd := process(registryURL)
+		var out strings.Builder
+		cmd.Stdout = &out
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+			if version, _ := schemaOf(dbs[0]); version > 10 {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("the command did not start to migrate")
+			}
+		}
+		for range 3 {
+			_ = cmd.Process.Signal(syscall.SIGHUP)
+			time.Sleep(10 * time.Millisecond)
+		}
+		_ = cmd.Wait()
+		if code := cmd.ProcessState.ExitCode(); code != 1 {
+			t.Errorf("exit code %d, want 1", code)
+		}
+		lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+		if last := lines[len(lines)-1]; !regexp.MustCompile(`Z stopped: [23] not done, run the command again$`).MatchString(last) || strings.Contains(out.String(), "failed after") {
+			t.Errorf("output after a hang-up:\n%s", out.String())
+		}
+		for i, d := range dbs {
+			if version, dirty := schemaOf(d); dirty {
+				t.Errorf("context %d is dirty at %d", i, version)
+			}
+		}
+	})
 }

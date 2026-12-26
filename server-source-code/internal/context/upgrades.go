@@ -41,16 +41,27 @@ func withPatience(ctx stdctx.Context, p patience) stdctx.Context {
 // At most this many requests wait for upgrades to end, in the process and for one context; the ones above are answered
 // at once. The wait comes before authentication.
 const (
-	maxHeldRequests  = 500
-	maxHeldByContext = 50
+	maxHeldRequests  = 2000
+	maxHeldByContext = 400
 )
 
 var heldRequests atomic.Int64
+
+// errOtherServer ends an upgrade because another server is working on the same database.
+var errOtherServer = fmt.Errorf("%w by another server", ErrUpgrading)
+
+// patienceLeft is ctx's patience after waited of it is used up, and whether that is enough to queue again.
+func patienceLeft(ctx stdctx.Context, waited time.Duration) (patience, bool) {
+	p, _ := ctx.Value(patienceKey{}).(patience)
+	p.running, p.queued = max(p.running-waited, 0), max(p.queued-waited, 0)
+	return p, p.queued > 0
+}
 
 type upgrade struct {
 	entry   *Entry
 	rank    int
 	held    atomic.Int64
+	slow    atomic.Bool
 	doing   atomic.Pointer[string]
 	started chan struct{}
 	done    chan struct{}
@@ -92,6 +103,7 @@ func (u *upgrade) wait(ctx stdctx.Context) error {
 			return ErrUpgrading
 		}
 	}
+	began := time.Now()
 	queued := time.NewTimer(p.queued)
 	defer queued.Stop()
 	select {
@@ -107,7 +119,7 @@ func (u *upgrade) wait(ctx stdctx.Context) error {
 	case <-ctx.Done():
 		return ctx.Err()
 	}
-	running := time.NewTimer(p.running)
+	running := time.NewTimer(p.running - time.Since(began))
 	defer running.Stop()
 	select {
 	case <-u.done:
@@ -272,7 +284,7 @@ func (q *upgradeQueue) next() {
 		q.ended.Add(1)
 		q.active[u] = true
 		close(u.started)
-		leave := processUpgrades.watch(func() { q.slow(u) })
+		leave := processUpgrades.watch(func() { u.slow.Store(true); q.slow(u) })
 		go func() {
 			defer q.ended.Done()
 			err := q.runSafely(u)
@@ -314,15 +326,17 @@ func (q *upgradeQueue) halt() []*Entry {
 	return left
 }
 
-func (q *upgradeQueue) stillRunning() string {
+// stillRunning names the running upgrades, and says whether all of them are slow, so that nothing else goes on.
+func (q *upgradeQueue) stillRunning() (names []string, stuck bool) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	var names []string
+	stuck = len(q.active) > 0
 	for u := range q.active {
 		names = append(names, u.String())
+		stuck = stuck && u.slow.Load()
 	}
 	slices.Sort(names)
-	return strings.Join(names, ", ")
+	return names, stuck
 }
 
 // StopUpgrades starts no further context upgrade and lets the running ones finish the migration they are in. A server
@@ -338,7 +352,8 @@ func (c *PoolCache) StopUpgrades(ctx stdctx.Context) error {
 	case <-done:
 		return nil
 	case <-ctx.Done():
-		return fmt.Errorf("still running, and marked as dirty if the server ends now: %s", c.upgrades.stillRunning())
+		names, _ := c.upgrades.stillRunning()
+		return fmt.Errorf("still running, and marked as dirty if the server ends now: %s", strings.Join(names, ", "))
 	}
 }
 
@@ -346,12 +361,19 @@ func (c *PoolCache) StopUpgrades(ctx stdctx.Context) error {
 type UpgradeResult struct {
 	Host string
 	// Slow is set on an extra report: the upgrade still runs, and has given its place to the next context.
-	Slow     string
+	Slow string
+	// Waiting is set on an extra report without a Host: the contexts that hold up the end.
+	Waiting  []string
 	UpToDate bool
+	// NotDone means that the upgrade was stopped before or in the middle, and nothing is wrong with the context.
+	NotDone  bool
 	From, To uint
 	Took     time.Duration
 	Err      error
 }
+
+// waitingNotice is how often UpgradeAll reports the contexts that hold up the end.
+var waitingNotice = time.Minute
 
 // UpgradeAll brings the databases of entries up to date, as many at a time as the configuration allows, and calls report
 // once for each, never at the same time. When ctx ends, the running upgrades finish the migration they are in, and the
@@ -379,8 +401,14 @@ func (c *PoolCache) UpgradeAll(ctx stdctx.Context, entries []*Entry, report func
 			left++
 		}
 	}
+	ticker := time.NewTicker(waitingNotice)
+	defer ticker.Stop()
 	for stopped := ctx.Done(); left > 0; {
 		select {
+		case <-ticker.C:
+			if names, stuck := q.stillRunning(); stuck {
+				report(UpgradeResult{Waiting: names})
+			}
 		case r := <-results:
 			if r.Slow == "" {
 				left--
@@ -390,7 +418,10 @@ func (c *PoolCache) UpgradeAll(ctx stdctx.Context, entries []*Entry, report func
 			stopped = nil
 			for _, e := range q.halt() {
 				left--
-				report(UpgradeResult{Host: e.Host, Err: errors.New("not started")})
+				report(UpgradeResult{Host: e.Host, NotDone: true, Err: errors.New("not started")})
+			}
+			if names, _ := q.stillRunning(); len(names) > 0 {
+				report(UpgradeResult{Waiting: names})
 			}
 		}
 	}
@@ -406,7 +437,7 @@ func (c *PoolCache) upgradeNow(ctx stdctx.Context, u *upgrade) (r UpgradeResult)
 	defer func() {
 		r.Took = time.Since(started)
 		if ctx.Err() != nil && errors.Is(r.Err, ctx.Err()) {
-			r.Err = errors.New("interrupted, run the command again")
+			r.NotDone, r.Err = true, errors.New("interrupted between two migrations")
 		}
 	}()
 	checkCtx, cancel := stdctx.WithTimeout(ctx, migrationCheckTimeout)

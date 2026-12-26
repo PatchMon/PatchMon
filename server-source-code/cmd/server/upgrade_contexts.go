@@ -21,7 +21,7 @@ import (
 const upgradeContextsUsage = `usage: patchmon-server upgrade-contexts [--limit <1 to 8>] [--suspended]
   --limit      how many contexts to upgrade at the same time; a running server has a limit of its own on top
   --suspended  upgrade the suspended contexts instead of the active ones; they stay suspended
-exit codes: 0 all up to date, 1 a context failed or there was nothing to read, 2 wrong usage`
+exit codes: 0 all up to date, 1 a context failed or is not done, or there was nothing to read, 2 wrong usage`
 
 type upgradeContextsArgs struct {
 	limit     int // 0 keeps the configured one
@@ -71,7 +71,8 @@ func upgradeContextsCommand(args []string, stdout, stderr io.Writer) int {
 	}
 	hostctx.EnableMultiContextChecks()
 	signals := make(chan os.Signal, 2)
-	signal.Notify(signals, syscall.SIGINT, syscall.SIGTERM)
+	signal.Notify(signals, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
+	signal.Ignore(syscall.SIGPIPE)
 	defer signal.Stop(signals)
 	ctx, stop := stopOnSignal(context.Background(), signals, stderr, os.Exit)
 	defer stop()
@@ -79,32 +80,42 @@ func upgradeContextsCommand(args []string, stdout, stderr io.Writer) int {
 	log := slog.New(slog.NewTextHandler(stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))
 	registry, err := hostctx.NewRegistry(ctx, cfg.RegistryDatabaseURL, time.Hour, log)
 	if err != nil {
-		return fail(1, fmt.Errorf("context registry: %w", err))
+		return fail(1, fmt.Errorf("context registry: %s", oneLineReason(err)))
 	}
 	defer registry.Close()
 	suspended, err := registry.Suspended(ctx)
 	if err != nil {
-		return fail(1, fmt.Errorf("context registry: %w", err))
+		return fail(1, fmt.Errorf("context registry: %s", oneLineReason(err)))
 	}
 	active := registry.Active()
 
 	out := utcLines{stdout, time.Now}
 	pools := hostctx.NewPoolCache(registry, cfg, cfg.HostCacheTTLMin, log)
 	out.printf("at most %d at a time; a server that runs has its own limit on top", cfg.ContextMigrationLimit)
+	group, entries := "active", active
 	if a.suspended {
-		failed := upgradeContexts(ctx, pools, "suspended", suspended, out)
+		group, entries = "suspended", suspended
+	}
+	failed, notDone := upgradeContexts(ctx, pools, group, entries, out)
+	if a.suspended {
 		out.printf("active: %d contexts left out; run the command without --suspended for them", len(active))
-		return min(failed, 1)
+	} else {
+		out.printf("suspended: %d contexts left out; --suspended upgrades them, and they stay suspended", len(suspended))
 	}
-	failed := upgradeContexts(ctx, pools, "active", active, out)
-	out.printf("suspended: %d contexts left out; --suspended upgrades them, and they stay suspended", len(suspended))
-	if len(active) == 0 {
+	if notDone > 0 {
+		out.printf("stopped: %d not done, run the command again", notDone)
+	}
+	switch {
+	case !a.suspended && len(active) == 0:
 		return fail(1, errors.New("the registry has no active context; check REGISTRY_DATABASE_URL"))
+	case failed+notDone > 0:
+		return 1
 	}
-	return min(failed, 1)
+	return 0
 }
 
-// stopOnSignal returns a context that ends with the first signal. The second one ends the process at once.
+// stopOnSignal returns a context that ends with the first signal. The second one ends the process at once, except for
+// SIGHUP: a terminal that goes away can send several.
 func stopOnSignal(parent context.Context, signals <-chan os.Signal, stderr io.Writer, exit func(int)) (context.Context, func()) {
 	ctx, cancel := context.WithCancel(parent)
 	go func() {
@@ -115,8 +126,12 @@ func stopOnSignal(parent context.Context, signals <-chan os.Signal, stderr io.Wr
 		}
 		_, _ = fmt.Fprintln(stderr, "stopping when the migrations that run now have ended. A second signal ends the command at once; the contexts it is working on then need a repair by hand")
 		cancel()
-		<-signals
-		exit(130)
+		for s := range signals {
+			if s != syscall.SIGHUP {
+				exit(130)
+				return
+			}
+		}
 	}()
 	return ctx, cancel
 }
@@ -130,22 +145,37 @@ func (l utcLines) printf(format string, args ...any) {
 	_, _ = fmt.Fprintf(l.w, "%s %s\n", l.now().UTC().Format("2006-01-02T15:04:05Z"), fmt.Sprintf(format, args...))
 }
 
-// upgradeContexts upgrades one group, prints a line for each context and the group's total, and returns how many failed.
-func upgradeContexts(ctx context.Context, pools *hostctx.PoolCache, group string, entries []*hostctx.Entry, out utcLines) int {
+func oneLineReason(err error) string {
+	return strings.Join(strings.Fields(migrate.Reason(err)), " ")
+}
+
+// upgradeContexts upgrades one group, prints a line for each context and the group's total, and returns how many failed
+// and how many a stop left undone.
+func upgradeContexts(ctx context.Context, pools *hostctx.PoolCache, group string, entries []*hostctx.Entry, out utcLines) (failed, notDone int) {
 	started := time.Now()
-	var n, upgraded, current, failed int
+	var n, upgraded, current int
 	pools.UpgradeAll(ctx, entries, func(r hostctx.UpgradeResult) {
 		took := r.Took.Round(100 * time.Millisecond)
-		if r.Slow != "" {
-			out.printf("%s %s: still running after %s, perhaps because another session holds a lock on its database; going on with the others", group, r.Slow, took)
+		switch {
+		case len(r.Waiting) == 1:
+			out.printf("waiting for 1 context: %s", r.Waiting[0])
+			return
+		case len(r.Waiting) > 1:
+			out.printf("waiting for %d contexts: %s", len(r.Waiting), strings.Join(r.Waiting, ", "))
+			return
+		case r.Slow != "":
+			out.printf("%s %s: still running after %s, perhaps because another session holds a lock on its database; it gives its place to the next context", group, r.Slow, took)
 			return
 		}
 		n++
 		line := ""
 		switch {
+		case r.NotDone:
+			notDone++
+			line = "not done: " + r.Err.Error()
 		case r.Err != nil:
 			failed++
-			line = fmt.Sprintf("failed after %s: %s", took, strings.Join(strings.Fields(migrate.Reason(r.Err)), " "))
+			line = fmt.Sprintf("failed after %s: %s", took, oneLineReason(r.Err))
 		case r.UpToDate:
 			current++
 			line = fmt.Sprintf("already up to date, checked in %s", took)
@@ -158,7 +188,11 @@ func upgradeContexts(ctx context.Context, pools *hostctx.PoolCache, group string
 		}
 		out.printf("%s [%d/%d] %s: %s", group, n, len(entries), r.Host, line)
 	})
-	out.printf("%s: %d contexts, %d upgraded, %d already up to date, %d failed, in %s",
-		group, len(entries), upgraded, current, failed, time.Since(started).Round(time.Second))
-	return failed
+	stopped := ""
+	if notDone > 0 {
+		stopped = fmt.Sprintf(", %d not done", notDone)
+	}
+	out.printf("%s: %d contexts, %d upgraded, %d already up to date, %d failed%s, in %s",
+		group, len(entries), upgraded, current, failed, stopped, time.Since(started).Round(time.Second))
+	return failed, notDone
 }

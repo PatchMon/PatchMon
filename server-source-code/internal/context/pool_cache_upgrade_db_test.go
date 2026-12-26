@@ -429,8 +429,11 @@ func TestUpgradeAllReportsEveryContextAndCanRunAgain(t *testing.T) {
 	cancel()
 	n := 0
 	f.cache(2).UpgradeAll(stopped, f.reg.Active(), func(r UpgradeResult) {
+		if len(r.Waiting) > 0 {
+			return
+		}
 		n++
-		if r.Err == nil {
+		if r.Err == nil || !r.NotDone {
 			t.Errorf("%s reported as done after the command was interrupted", r.Host)
 		}
 	})
@@ -494,6 +497,9 @@ func TestTheCommandUpgradesSuspendedContextsFromAnOldSchema(t *testing.T) {
 
 func TestContextsWithAForeignLockHoldUpNobodyElse(t *testing.T) {
 	setSlowUpgrade(t, 3*time.Second)
+	prev := waitingNotice
+	waitingNotice = 500 * time.Millisecond
+	t.Cleanup(func() { waitingNotice = prev })
 	f := newUpgradeFleet(t, 8)
 	ctx := stdctx.Background()
 	var locks []*pgx.Conn
@@ -508,7 +514,7 @@ func TestContextsWithAForeignLockHoldUpNobodyElse(t *testing.T) {
 		}
 		locks = append(locks, conn)
 	}
-	var slow, done []string
+	var slow, done, waiting []string
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
@@ -517,15 +523,19 @@ func TestContextsWithAForeignLockHoldUpNobodyElse(t *testing.T) {
 				slow = append(slow, r.Slow)
 				return
 			}
+			if len(r.Waiting) > 0 {
+				if waiting == nil {
+					waiting = r.Waiting
+					for _, conn := range locks {
+						_, _ = conn.Exec(ctx, `COMMIT`)
+					}
+				}
+				return
+			}
 			if r.Err != nil {
 				t.Errorf("%s: %v", r.Host, r.Err)
 			}
 			done = append(done, r.Host)
-			if len(done) == 6 {
-				for _, conn := range locks {
-					_, _ = conn.Exec(ctx, `COMMIT`)
-				}
-			}
 		})
 	}()
 	select {
@@ -535,6 +545,9 @@ func TestContextsWithAForeignLockHoldUpNobodyElse(t *testing.T) {
 	}
 	if len(done) != 8 || slices.Contains(done[:6], f.hosts[0]) || slices.Contains(done[:6], f.hosts[1]) {
 		t.Errorf("order %v, want the two locked contexts last", done)
+	}
+	if len(waiting) != 2 || !strings.HasPrefix(waiting[0], f.hosts[0]) || !strings.HasPrefix(waiting[1], f.hosts[1]) {
+		t.Errorf("contexts that hold up the end: %v, want the two locked ones", waiting)
 	}
 	for _, host := range f.hosts[:2] {
 		if !slices.ContainsFunc(slow, func(s string) bool { return strings.HasPrefix(s, host+" (core migration after ") }) {

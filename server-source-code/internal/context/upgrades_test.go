@@ -239,8 +239,8 @@ func TestAHangingUpgradeGivesItsPlaceBack(t *testing.T) {
 	if want := []string{"hang-1 (core migration after 97)", "hang-2 (core migration after 97)"}; !slices.Equal(got, want) || len(slow) != 0 {
 		t.Errorf("reported as slow: %v and %d more, want %v", got, len(slow), want)
 	}
-	if running := q.stillRunning(); running != strings.Join(got, ", ") {
-		t.Errorf("still running: %q", running)
+	if running, stuck := q.stillRunning(); !slices.Equal(running, got) || !stuck {
+		t.Errorf("still running: %q, stuck %v", running, stuck)
 	}
 	close(release)
 	q.ended.Wait()
@@ -276,7 +276,7 @@ func TestHangingUpgradesHaveATotal(t *testing.T) {
 		t.Errorf("%d upgrades more than the total of %d run", n, config.MaxContextMigrations)
 	}
 	close(release)
-	for q.stillRunning() != "" {
+	for names, _ := q.stillRunning(); len(names) > 0; names, _ = q.stillRunning() {
 		time.Sleep(5 * time.Millisecond)
 	}
 	q.ended.Wait()
@@ -391,5 +391,71 @@ func TestOnlyThePlatformAndAgentResultsWait(t *testing.T) {
 		if got != tc.want {
 			t.Errorf("%s: %+v, want %+v", tc.name, got, tc.want)
 		}
+	}
+}
+
+func TestAHeldResultQueuesAgainWhenAnotherServerUpgrades(t *testing.T) {
+	entry := &Entry{ID: "a", Host: "a.example.test", DatabaseURL: "a"}
+	c := NewPoolCache(&Registry{byHost: map[string]*Entry{entry.Host: entry}}, &config.Config{}, 0, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	var tries atomic.Int64
+	c.upgrades.run = func(stdctx.Context, *upgrade) error {
+		if tries.Add(1) < 3 {
+			time.Sleep(50 * time.Millisecond)
+			return errOtherServer
+		}
+		return nil
+	}
+	c.open = func(ctx stdctx.Context, e *Entry) (*database.DB, error) {
+		if tries.Load() >= 3 {
+			return &database.DB{}, nil
+		}
+		u, err := c.upgrades.add(ctx, e)
+		if err != nil {
+			return nil, err
+		}
+		return nil, pendingUpgrade{u}
+	}
+	page := withPatience(stdctx.Background(), patience{running: 10 * time.Second, rank: rankRequest})
+	if _, err := c.GetOrCreate(page, entry.Host); !errors.Is(err, ErrUpgrading) || tries.Load() != 1 {
+		t.Errorf("a page while another server upgrades: %v after %d tries, want ErrUpgrading after 1", err, tries.Load())
+	}
+	result := withPatience(stdctx.Background(), patience{running: 10 * time.Second, queued: 10 * time.Second, rank: rankResult})
+	if d, err := c.GetOrCreate(result, entry.Host); err != nil || d == nil || tries.Load() != 3 {
+		t.Errorf("a held result while another server upgrades: %v after %d tries", err, tries.Load())
+	}
+
+	tries.Store(-1 << 40)
+	began := time.Now()
+	short := withPatience(stdctx.Background(), patience{running: 300 * time.Millisecond, queued: 300 * time.Millisecond, rank: rankResult})
+	c.Evict(entry.Host)
+	if _, err := c.GetOrCreate(short, entry.Host); !errors.Is(err, ErrUpgrading) || time.Since(began) < 250*time.Millisecond || time.Since(began) > 2*time.Second {
+		t.Errorf("a held result whose time is over: %v after %s", err, time.Since(began))
+	}
+}
+
+func TestAHeldResultWaitsNoLongerThanItsLimit(t *testing.T) {
+	gate := make(chan struct{})
+	defer close(gate)
+	first := make(chan struct{})
+	q := newUpgradeQueue(1, func(_ stdctx.Context, u *upgrade) error {
+		if u.entry.Host == "first" {
+			<-first
+			return nil
+		}
+		<-gate
+		return nil
+	})
+	if _, err := q.add(stdctx.Background(), &Entry{ID: "first", Host: "first"}); err != nil {
+		t.Fatal(err)
+	}
+	u, err := q.add(stdctx.Background(), &Entry{ID: "b", Host: "b"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.AfterFunc(300*time.Millisecond, func() { close(first) })
+	began := time.Now()
+	err = u.wait(withPatience(stdctx.Background(), patience{running: 500 * time.Millisecond, queued: 500 * time.Millisecond, rank: rankResult}))
+	if took := time.Since(began); !errors.Is(err, ErrUpgrading) || took < 450*time.Millisecond || took > 700*time.Millisecond {
+		t.Errorf("queued for 0.3 s, then running: %v after %s, want ErrUpgrading after 0.5 s", err, took)
 	}
 }

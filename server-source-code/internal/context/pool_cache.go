@@ -244,7 +244,15 @@ func (c *PoolCache) acquire(ctx stdctx.Context, entry *Entry) (*database.DB, fun
 		if !errors.As(err, &pending) {
 			return db, release, err
 		}
-		if err := pending.wait(ctx); err != nil {
+		began := time.Now()
+		err = pending.wait(ctx)
+		if errors.Is(err, errOtherServer) {
+			if p, ok := patienceLeft(ctx, time.Since(began)); ok {
+				ctx = withPatience(ctx, p)
+				continue
+			}
+		}
+		if err != nil {
 			return nil, nil, err
 		}
 	}
@@ -457,7 +465,9 @@ func (c *PoolCache) upgrade(ctx stdctx.Context, u *upgrade) error {
 	started := time.Now()
 	from, to, err := migrate.Upgrade(ctx, c.migrationDSN(entry), u.options(upgradeLockWait))
 	switch {
-	case ctx.Err() != nil && errors.Is(err, ctx.Err()), errors.Is(err, migrate.ErrBusy):
+	case errors.Is(err, migrate.ErrBusy):
+		return errOtherServer
+	case ctx.Err() != nil && errors.Is(err, ctx.Err()):
 		return ErrUpgrading
 	case err != nil:
 		return c.recordUpgradeFailure(key, identity, err)
