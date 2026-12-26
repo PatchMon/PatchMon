@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strconv"
@@ -41,6 +42,9 @@ const (
 	agentUnitPath     = systemdDir + "/patchmon-agent.service"
 	helperSocketPath  = systemdDir + "/patchmon-helper.socket"
 	helperServicePath = systemdDir + "/patchmon-helper.service"
+	checkUnitName     = "patchmon-agent-check.service"
+	checkUnitPath     = systemdDir + "/" + checkUnitName
+	lockPath          = "/run/patchmon-harden.lock"
 	agentInitPath     = "/etc/init.d/patchmon-agent"
 	helperInitPath    = "/etc/init.d/patchmon-helper"
 	helperRunlevel    = "/etc/runlevels/default/patchmon-helper"
@@ -63,6 +67,8 @@ type Options struct {
 	Restart      func(Init) error
 	LoadPolicy   func(path string) (privileged.Policy, []string)
 	WaitReady    func(Init) error
+
+	rootOwns func(os.FileInfo) bool
 }
 
 // Result reports what Run did.
@@ -70,6 +76,8 @@ type Result struct {
 	Converted bool
 	Skipped   string
 	Init      Init
+	// ReducedSandbox is set when the agent unit was written without the options that need a mount namespace.
+	ReducedSandbox bool
 }
 
 func (o *Options) defaults() {
@@ -100,6 +108,12 @@ func (o *Options) defaults() {
 	}
 	if o.LoadPolicy == nil {
 		o.LoadPolicy = privileged.LoadPolicy
+	}
+	if o.rootOwns == nil {
+		o.rootOwns = func(info os.FileInfo) bool {
+			st, ok := info.Sys().(*syscall.Stat_t)
+			return ok && st.Uid == 0
+		}
 	}
 	if o.WaitReady == nil {
 		o.WaitReady = o.waitHelper
@@ -152,6 +166,11 @@ func Run(o Options) (Result, error) {
 		return Result{Skipped: "the agent is not installed as a systemd or OpenRC service"}, nil
 	}
 	res := Result{Init: ini}
+	unlock, err := o.lock()
+	if err != nil {
+		return res, fmt.Errorf("waiting for another conversion: %w", err)
+	}
+	defer unlock()
 
 	if o.RunAsRootEnv {
 		if err := o.writePolicyIfMissing(true); err != nil {
@@ -180,11 +199,21 @@ func Run(o Options) (Result, error) {
 	if err != nil {
 		return res, fmt.Errorf("creating the patchmon user: %w", err)
 	}
+	// Before anything else changes hands: a host that keeps its root service keeps root's files too.
+	agentService := agentInitScript
+	if ini == InitSystemd {
+		if agentService, res.ReducedSandbox, err = o.startableAgentUnit(); err != nil {
+			return res, err
+		}
+	}
 	if err := o.captureMachineID(gid); err != nil {
 		return res, fmt.Errorf("recording the machine ID: %w", err)
 	}
 	if err := o.writePolicyIfMissing(false); err != nil {
 		return res, err
+	}
+	if err := o.separatePolicy(); err != nil {
+		return res, fmt.Errorf("giving %s a file of its own: %w", privileged.PolicyPath, err)
 	}
 	written, _ := o.LoadPolicy(o.path(privileged.PolicyPath))
 	log.Info("harden: applying file ownership and modes")
@@ -200,15 +229,7 @@ func Run(o Options) (Result, error) {
 			return res, fmt.Errorf("adding patchmon to the docker group: %w", err)
 		}
 	}
-	_, markErr := os.Lstat(o.path(privileged.MarkerPath))
-	wasMarked := markErr == nil
-	if err := o.writeMarker(); err != nil {
-		return res, fmt.Errorf("writing %s: %w", privileged.MarkerPath, err)
-	}
-	if err := o.installAgent(ini); err != nil {
-		if !wasMarked {
-			_ = os.Remove(o.path(privileged.MarkerPath))
-		}
+	if err := o.installAgent(ini, agentService); err != nil {
 		return res, fmt.Errorf("switching the agent service to the patchmon user: %w", err)
 	}
 	res.Converted = true
@@ -222,6 +243,28 @@ func Run(o Options) (Result, error) {
 	return res, nil
 }
 
+// lock lets one conversion run at a time: they share the check service, and one could take the other's result for its own.
+func (o *Options) lock() (func(), error) {
+	p := o.path(lockPath)
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		return nil, err
+	}
+	f, err := os.OpenFile(p, os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	for {
+		if err = unix.Flock(int(f.Fd()), unix.LOCK_EX); !errors.Is(err, unix.EINTR) {
+			break
+		}
+	}
+	if err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	return func() { _ = f.Close() }, nil
+}
+
 func (o *Options) writePolicyIfMissing(runAsRoot bool) error {
 	p := o.path(privileged.PolicyPath)
 	if _, err := os.Lstat(p); err == nil {
@@ -233,6 +276,34 @@ func (o *Options) writePolicyIfMissing(runAsRoot bool) error {
 		return err
 	}
 	return o.writeFile(p, privileged.DefaultPolicyYAML(runAsRoot, false), 0o644, 0, 0)
+}
+
+// separatePolicy replaces a policy.yaml that has a second hard link with a copy. The link is harmless only until
+// applyLayout lets the agent's account add files to the folder. That account can already do so on a converted host,
+// so the copy is made from the open file, and only when root owns it and nobody else can write to it.
+func (o *Options) separatePolicy() error {
+	p := o.path(privileged.PolicyPath)
+	f, err := os.OpenFile(p, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if errors.Is(err, syscall.ELOOP) || errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || !info.Mode().IsRegular() || st.Nlink == 1 || !o.rootOwns(info) || info.Mode().Perm()&0o022 != 0 {
+		return nil
+	}
+	data, err := io.ReadAll(f)
+	if err != nil {
+		return err
+	}
+	return o.writeFile(p, data, 0o644, 0, 0)
 }
 
 type account struct {
@@ -408,6 +479,7 @@ func (o *Options) applyLayout(uid, gid int) error {
 		"config.yml":             {uid, gid, 0o600},
 		"credentials.yml":        {uid, gid, 0o600},
 		"known_hosts":            {uid, gid, 0o600},
+		"guest-list-sent":        {uid, gid, 0o600},
 		".last_update_timestamp": {uid, gid, 0o644},
 		"machine-id":             {0, gid, 0o640},
 	} {
@@ -429,6 +501,27 @@ func (o *Options) applyLayout(uid, gid int) error {
 		{"/var/cache", []string{"patchmon", "apk-secdb"}, uid, gid, 0o755, true},
 	} {
 		if err := o.applyDir(d.base, d.rel, d.uid, d.gid, d.mode, d.files, uid); err != nil {
+			return err
+		}
+	}
+	return o.applyPatchResults(uid, gid)
+}
+
+// applyPatchResults hands the kept patch results and run notes to the agent: one folder per enrolment, with files in it.
+func (o *Options) applyPatchResults(uid, gid int) error {
+	const name = "pending-patch-results"
+	if err := o.applyDir("/etc", []string{"patchmon", name}, uid, gid, 0o700, false, uid); err != nil {
+		return err
+	}
+	entries, err := os.ReadDir(o.path(filepath.Join(privileged.ConfigDir, name)))
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		if err := o.applyDir("/etc", []string{"patchmon", name, e.Name()}, uid, gid, 0o700, true, uid); err != nil {
 			return err
 		}
 	}
@@ -618,32 +711,136 @@ func (o *Options) waitHelper(ini Init) error {
 	}
 }
 
-func (o *Options) installAgent(ini Init) error {
-	p, content, mode := o.path(agentUnitPath), agentUnitFor(o.systemdVersion()), os.FileMode(0o644)
+// startableAgentUnit returns the agent unit this host can start, checked together with the agent's drop-ins: the
+// full one, or without mount options (reduced) when systemd cannot set those up. Any other failure is an error,
+// because a unit that does not start would leave the host without an agent.
+func (o *Options) startableAgentUnit() (unit string, reduced bool, err error) {
+	defer func() {
+		_ = o.Run("systemctl", "reset-failed", checkUnitName)
+		_ = os.Remove(o.path(checkUnitPath))
+		_ = o.Run("systemctl", "daemon-reload")
+	}()
+	dropIns, err := o.agentDropIns()
+	if err != nil {
+		return "", false, err
+	}
+	full := agentUnitFor(o.systemdVersion())
+	noMounts, fullErr := o.tryUnit(full, dropIns)
+	if fullErr == nil {
+		return full, false, nil
+	}
+	if !noMounts {
+		return "", false, fullErr
+	}
+	without := withoutMounts(full)
+	if _, err := o.tryUnit(without, dropIns); err != nil {
+		return "", false, err
+	}
+	o.Logger.WithError(fullErr).Warn("harden: this host does not let a service set up its own mounts, so the agent runs as patchmon with a reduced sandbox. In an LXC container, nesting is usually off. After changing that, run patchmon-agent harden as root")
+	return without, true, nil
+}
+
+func cannotStart(err error) error {
+	return fmt.Errorf("the agent's service would not start as the patchmon user, see journalctl -u %s; a drop-in in %s.d/ may need root: %w", checkUnitName, agentUnitPath, err)
+}
+
+// agentDropIns returns the contents of the drop-ins systemd applies to the agent's service, in order.
+func (o *Options) agentDropIns() ([]string, error) {
+	if err := o.Run("systemctl", "daemon-reload"); err != nil {
+		return nil, err
+	}
+	out, err := o.Output("systemctl", "show", "-p", "DropInPaths", "patchmon-agent.service")
+	if err != nil {
+		return nil, fmt.Errorf("reading the agent service's drop-ins: %w", err)
+	}
+	var all []string
+	for _, p := range strings.Fields(strings.TrimPrefix(strings.TrimSpace(out), "DropInPaths=")) {
+		data, err := os.ReadFile(o.path(p))
+		if err != nil {
+			return nil, fmt.Errorf("reading a drop-in of the agent service: %w", err)
+		}
+		if line := privilegedExecLine(string(data)); line != "" {
+			return nil, privilegedExecError(line)
+		}
+		all = append(all, string(data))
+	}
+	return all, nil
+}
+
+// tryUnit starts the check service for unit. noMounts is set only when systemd itself reports that it could not set up the mounts.
+func (o *Options) tryUnit(unit string, dropIns []string) (noMounts bool, err error) {
+	check, err := checkUnitFor(unit, dropIns)
+	if err != nil {
+		return false, err
+	}
+	if err := o.writeFile(o.path(checkUnitPath), []byte(check), 0o644, 0, 0); err != nil {
+		return false, err
+	}
+	if err := o.Run("systemctl", "daemon-reload"); err != nil {
+		return false, err
+	}
+	if err := o.checkEffectiveUser(checkUnitName); err != nil {
+		return false, err
+	}
+	if err := o.Run("systemctl", "start", checkUnitName); err != nil {
+		out, showErr := o.Output("systemctl", "show", "-p", "ExecMainStatus", "-p", "ExecCondition", "-p", "ExecStartPre", checkUnitName)
+		return showErr == nil && namespaceStatus.MatchString(out), cannotStart(err)
+	}
+	return false, nil
+}
+
+// namespaceStatus is systemd's exit code 226/NAMESPACE, of the main process or of one that runs before it.
+var namespaceStatus = regexp.MustCompile(`(?m)(^ExecMainStatus=|\bstatus=)226\b`)
+
+// Sandbox describes the sandbox of the agent's systemd service, or returns "" on a host without one.
+func Sandbox(o Options) string {
+	o.defaults()
+	if o.DetectInit() != InitSystemd {
+		return ""
+	}
+	switch o.agentUser(InitSystemd) {
+	case "unknown":
+		return "unknown"
+	case privileged.User:
+	default:
+		return "none, the service runs as root"
+	}
+	if data, err := os.ReadFile(o.path(agentUnitPath)); err == nil && strings.Contains(string(data), reducedSandboxNote) {
+		return "reduced: this host does not let a service set up its own mounts (in an LXC container, nesting is usually off). After changing that, run patchmon-agent harden as root"
+	}
+	return "full"
+}
+
+func (o *Options) installAgent(ini Init, content string) error {
+	p, mode := o.path(agentUnitPath), os.FileMode(0o644)
 	if ini == InitOpenRC {
-		p, content, mode = o.path(agentInitPath), agentInitScript, 0o755
+		p, mode = o.path(agentInitPath), 0o755
 	}
 	old, readErr := os.ReadFile(p)
 	if err := o.writeFile(p, []byte(content), mode, 0, 0); err != nil {
 		return err
 	}
-	if ini != InitSystemd {
-		return nil
+	var err error
+	if ini == InitSystemd {
+		if err = o.Run("systemctl", "daemon-reload"); err == nil {
+			err = o.checkEffectiveUser("patchmon-agent.service")
+		}
 	}
-	err := o.Run("systemctl", "daemon-reload")
 	if err == nil {
-		err = o.checkEffectiveUser()
+		// Last: a marker next to a root service makes the agent refuse to start.
+		if err = o.writeMarker(); err != nil {
+			err = fmt.Errorf("writing %s: %w", privileged.MarkerPath, err)
+		}
 	}
-	if err != nil {
-		if readErr == nil {
-			if rerr := o.writeFile(p, old, mode, 0, 0); rerr != nil {
-				return errors.Join(err, rerr)
-			}
+	if err != nil && readErr == nil {
+		if rerr := o.writeFile(p, old, mode, 0, 0); rerr != nil {
+			return errors.Join(err, rerr)
+		}
+		if ini == InitSystemd {
 			_ = o.Run("systemctl", "daemon-reload")
 		}
-		return err
 	}
-	return nil
+	return err
 }
 
 // systemdVersion returns the running systemd's version, or 0 when it cannot be read.
@@ -665,22 +862,26 @@ func (o *Options) systemdVersion() int {
 }
 
 // checkEffectiveUser catches a drop-in that keeps the agent root through User= or a privileged Exec prefix.
-func (o *Options) checkEffectiveUser() error {
-	out, err := o.Output("systemctl", "show", "-p", "User", "patchmon-agent.service")
+func (o *Options) checkEffectiveUser(name string) error {
+	out, err := o.Output("systemctl", "show", "-p", "User", name)
 	if err != nil {
 		return fmt.Errorf("reading the agent service's effective user: %w", err)
 	}
 	if user := strings.TrimPrefix(strings.TrimSpace(out), "User="); user != privileged.User {
-		return fmt.Errorf("patchmon-agent.service still runs as %q after the unit was rewritten; a drop-in in /etc/systemd/system/patchmon-agent.service.d/ probably sets User=. Remove it and run patchmon-agent harden again", user)
+		return fmt.Errorf("patchmon-agent.service would still run as %q; a drop-in in /etc/systemd/system/patchmon-agent.service.d/ probably sets User=. Remove it and run patchmon-agent harden again", user)
 	}
-	unit, err := o.Output("systemctl", "cat", "patchmon-agent.service")
+	unit, err := o.Output("systemctl", "cat", name)
 	if err != nil {
 		return fmt.Errorf("reading the agent service's unit files: %w", err)
 	}
 	if line := privilegedExecLine(unit); line != "" {
-		return fmt.Errorf("patchmon-agent.service has %q, which runs as root despite User=; a drop-in in /etc/systemd/system/patchmon-agent.service.d/ probably sets it. Remove it and run patchmon-agent harden again", line)
+		return privilegedExecError(line)
 	}
 	return nil
+}
+
+func privilegedExecError(line string) error {
+	return fmt.Errorf("patchmon-agent.service has %q, which runs as root despite User=; a drop-in in /etc/systemd/system/patchmon-agent.service.d/ probably sets it. Remove it and run patchmon-agent harden again", line)
 }
 
 var execDirectives = map[string]bool{
@@ -689,21 +890,7 @@ var execDirectives = map[string]bool{
 }
 
 func privilegedExecLine(unit string) string {
-	var lines []string
-	cur := ""
-	for _, raw := range strings.Split(unit, "\n") {
-		if strings.HasSuffix(raw, "\\") {
-			cur += strings.TrimSuffix(raw, "\\") + " "
-			continue
-		}
-		lines = append(lines, cur+raw)
-		cur = ""
-	}
-	if cur != "" {
-		lines = append(lines, cur)
-	}
-	for _, l := range lines {
-		line := strings.TrimSpace(l)
+	for _, line := range unitLines(unit) {
 		key, val, ok := strings.Cut(line, "=")
 		if !ok || !execDirectives[strings.TrimSpace(key)] {
 			continue
@@ -819,6 +1006,9 @@ func Status(o Options) string {
 		fmt.Fprintf(&b, "Converted by:    not converted\n")
 	}
 	fmt.Fprintf(&b, "Agent runs as:   %s\n", o.agentUser(ini))
+	if s := Sandbox(o); s != "" {
+		fmt.Fprintf(&b, "Sandbox:         %s\n", s)
+	}
 	if info, err := os.Lstat(o.path(privileged.SocketPath)); err == nil && info.Mode()&os.ModeSocket != 0 {
 		fmt.Fprintf(&b, "Helper socket:   %s (%s)\n", privileged.SocketPath, info.Mode().Perm())
 	} else {

@@ -61,6 +61,8 @@ const EXPORT_COLUMNS = {
 	security_updates: (h) => h.securityUpdatesCount ?? 0,
 	ssg_version: (h) => h.ssg_version,
 	notes: (h) => h.notes,
+	hypervisor: (h) => h.hypervisor?.node_name,
+	guest_id: (h) => h.hypervisor?.external_id,
 	last_update: (h) => h.last_update,
 };
 

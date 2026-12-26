@@ -104,6 +104,35 @@ describe("lastRebootSummary", () => {
 			lastRebootSummary({ status: "sent", cancel_requested: true }, NOW).label,
 		).toBe("Cancel requested");
 	});
+
+	it("names the patch run a queued reboot waits for", () => {
+		const held = {
+			patch_run_id: "run-1",
+			status: "cancelled",
+			started_at: "2026-12-03T10:00:00Z",
+			until: "2026-12-03T16:00:00Z",
+		};
+		const last = lastRebootSummary(
+			{ status: "queued", source: "manual", held_by: held },
+			NOW,
+		);
+		expect(last.heldRunId).toBe("run-1");
+		expect(last.held).toMatch(/was stopped and the agent has not reported/);
+		expect(last.held).toMatch(/restart the host yourself/);
+		expect(
+			lastRebootSummary(
+				{
+					status: "queued",
+					source: "manual",
+					held_by: { patch_run_id: "run-1", status: "running", until: null },
+				},
+				NOW,
+			).held,
+		).toMatch(/waits for a patch run on this host to finish/);
+		expect(
+			lastRebootSummary({ status: "queued", source: "manual" }, NOW).held,
+		).toBeNull();
+	});
 });
 
 describe("rebootAction", () => {

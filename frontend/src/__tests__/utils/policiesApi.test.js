@@ -165,7 +165,7 @@ describe("applyResultMessage", () => {
 			applyResultMessage({ status: 202, hosts: 10, hosts_already_queued: 3 })
 				.text,
 		).toBe(
-			"Applying to 7 hosts. Connected agents get the change now; offline agents get it at their next check-in. 3 were already being applied.",
+			"Applying to 7 hosts. Connected agents get the change now, offline agents at their next check-in, and hosts that are being patched or rebooted once that has finished. 3 were already being applied.",
 		);
 		expect(
 			applyResultMessage({ status: 202, hosts: 1, hosts_already_queued: 0 })

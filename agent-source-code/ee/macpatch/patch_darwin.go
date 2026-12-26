@@ -139,7 +139,10 @@ func (r *Runner) RunPlan(ctx context.Context, mgr *macpackages.MacOSManager, pla
 	return ctx.Err()
 }
 
-const macPatchUnconfirmed = "could not confirm upgrade"
+const (
+	macPatchUnconfirmed     = "could not confirm upgrade"
+	appStorePolicyUntrusted = "the agent does not trust /etc/patchmon/policy.yaml, which decides how App Store updates run"
+)
 
 var (
 	prepareAppStoreUpdates = macos.PrepareAppStoreUpdates
@@ -150,13 +153,9 @@ var (
 	appStoreAutoUpdate     = macos.AppStoreAutoUpdate
 	appStoreUnprivileged   = macos.AppStoreUnprivilegedCommand
 	keptAppStoreRuns       = macos.KeptAppStoreRuns
-	appStoreDropRoot       = func() bool {
+	appStorePolicy         = func() privileged.Policy {
 		pol, _ := privileged.LoadPolicy(privileged.PolicyPath)
-		return pol.MacOSMasDropRoot
-	}
-	appStoreInstallFlag = func() bool {
-		pol, _ := privileged.LoadPolicy(privileged.PolicyPath)
-		return pol.MacOSAppStoreInstall
+		return pol
 	}
 	startAppStoreInstall = func(ctx context.Context, cu macos.ConsoleUser, a macpackages.MacOSPatchAction, agentBinary string) (appStorePendingInstall, error) {
 		apps, err := macos.ListAppStoreApps()
@@ -206,7 +205,15 @@ func (r *Runner) runMacOSAppStore(ctx context.Context, mgr *macpackages.MacOSMan
 	if ctx.Err() != nil {
 		return nil
 	}
-	dropRoot := appStoreDropRoot()
+	pol := appStorePolicy()
+	if pol.Forced {
+		logger.Warn("Skipping App Store updates: " + appStorePolicyUntrusted)
+		for _, a := range actions {
+			sink.WriteString(SkippedLine(a.ReportName, appStorePolicyUntrusted))
+		}
+		return nil
+	}
+	dropRoot := pol.MacOSMasDropRoot
 	if dropRoot {
 		sink.WriteString("App Store updates run without root (macos_mas_drop_root in /etc/patchmon/policy.yaml)\n")
 		build = func(ctx context.Context, cu macos.ConsoleUser, adamID string) (*exec.Cmd, error) {
@@ -215,7 +222,7 @@ func (r *Runner) runMacOSAppStore(ctx context.Context, mgr *macpackages.MacOSMan
 	}
 	installOn := false
 	switch {
-	case !appStoreInstallFlag():
+	case !pol.MacOSAppStoreInstall:
 	case dropRoot:
 		installOn = true
 		sink.WriteString("The agent installs App Store packages that macOS will not let mas install (macos_appstore_install in /etc/patchmon/policy.yaml)\n")

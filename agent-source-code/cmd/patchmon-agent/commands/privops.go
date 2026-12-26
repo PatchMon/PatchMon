@@ -57,7 +57,7 @@ func privRunner() privileged.Runner {
 	if useHelper() {
 		return privileged.Client{}
 	}
-	return privileged.Local{Handler: privilegedHandler}
+	return privileged.Local{Handler: privilegedHandler, Vet: vetLocalRequest}
 }
 
 func newPatchRequest(pkgManager, patchType string, packageNames []string, dryRun, aptDisableRetries bool) *privileged.Request {
@@ -174,6 +174,8 @@ func privilegedHandler(ctx context.Context, req *privileged.Request, grant privi
 		return map[string]string{"machine_id": system.New(logger).HostMachineID()}, nil
 	case privileged.OpVulnCollect:
 		return vulninv.Collect(ctx, vulninv.Options{AgentVersion: pkgversion.Version})
+	case privileged.OpGuestList:
+		return collectGuestInventory(ctx, grant.PolicyPath)
 	case privileged.OpDockerGrant:
 		changed, err := harden.GrantDocker(harden.Options{Logger: logger})
 		return map[string]bool{"changed": changed}, err
@@ -278,6 +280,8 @@ func cacheRefreshConfig() packages.CacheRefreshConfig {
 			_, err := privileged.Client{}.Run(ctx, &privileged.Request{Op: privileged.OpPkgRefresh, Manager: manager}, nil, nil)
 			return err
 		}
+	} else if _, err := vetLocalRequest(&privileged.Request{Op: privileged.OpPkgRefresh}); err != nil {
+		c.Refresher = func(context.Context, string) error { return err }
 	}
 	return c
 }
