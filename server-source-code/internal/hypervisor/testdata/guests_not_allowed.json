@@ -1,0 +1,9 @@
+{
+	"total": 0,
+	"with_host": 0,
+	"matching": 0,
+	"reported_at": "2026-12-29T10:15:00Z",
+	"inventory_allowed": false,
+	"snapshots_allowed": false,
+	"guests": []
+}

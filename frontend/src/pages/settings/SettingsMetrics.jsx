@@ -144,22 +144,25 @@ const SettingsMetrics = () => {
 							<p className="flex items-start">
 								<CheckCircle className="h-4 w-4 mr-2 mt-0.5 flex-shrink-0" />
 								<span>
-									<strong>We do NOT collect:</strong> IP addresses, hostnames,
-									system details, or any personally identifiable information
+									<strong>We do NOT collect:</strong> hostnames, users, packages
+									or any other details of your systems
 								</span>
 							</p>
 							<p className="flex items-start">
 								<CheckCircle className="h-4 w-4 mr-2 mt-0.5 flex-shrink-0" />
 								<span>
-									<strong>We ONLY collect:</strong> An anonymous UUID (for
-									deduplication) and the number of hosts you're monitoring
+									<strong>We ONLY collect:</strong> A random ID for this server
+									(so it is counted once), the number of hosts and the PatchMon
+									version. As with any website, our server logs also show the IP
+									address your server connects from
 								</span>
 							</p>
 							<p className="flex items-start">
 								<CheckCircle className="h-4 w-4 mr-2 mt-0.5 flex-shrink-0" />
 								<span>
-									<strong>Purpose:</strong> Display a live counter on our
-									website showing global PatchMon adoption
+									<strong>Purpose:</strong> A live counter on our website, and
+									knowing how many servers run an older version if a security
+									issue is found
 								</span>
 							</p>
 							<p className="flex items-start">
@@ -192,18 +195,18 @@ const SettingsMetrics = () => {
 				<div className="flex items-start justify-between">
 					<div className="flex-1">
 						<h3 className="text-lg font-medium text-secondary-900 dark:text-white mb-2">
-							Enable Anonymous Metrics
+							Enable Usage Metrics
 						</h3>
 						<p className="text-sm text-secondary-600 dark:text-white">
-							Share anonymous usage statistics to help us showcase PatchMon's
-							global adoption. Data is sent automatically every 24 hours.
+							Share usage statistics to help us showcase PatchMon's global
+							adoption. Data is sent automatically every 24 hours.
 						</p>
 					</div>
 					<Toggle
 						checked={Boolean(metricsSettings?.metrics_enabled)}
 						onChange={(value) => toggleMetricsMutation.mutate(value)}
 						loading={toggleMetricsMutation.isPending}
-						ariaLabel="Enable Anonymous Metrics"
+						ariaLabel="Enable Usage Metrics"
 						className="ml-4"
 					/>
 				</div>
@@ -235,7 +238,7 @@ const SettingsMetrics = () => {
 				<div className="flex items-start justify-between mb-4">
 					<div>
 						<h3 className="text-lg font-medium text-secondary-900 dark:text-white mb-2">
-							Your Anonymous Instance ID
+							Your Instance ID
 						</h3>
 						<p className="text-sm text-secondary-600 dark:text-white">
 							This UUID identifies your instance without revealing any personal
@@ -318,7 +321,7 @@ const SettingsMetrics = () => {
 						<div className="flex">
 							<CheckCircle className="h-4 w-4 text-green-400 dark:text-green-300 mt-0.5" />
 							<p className="ml-2 text-sm text-green-700 dark:text-green-300">
-								Anonymous ID regenerated successfully
+								Instance ID regenerated successfully
 							</p>
 						</div>
 					</div>
@@ -364,13 +367,12 @@ const SettingsMetrics = () => {
 								Metrics are sent automatically every 24 hours when enabled
 							</li>
 							<li>
-								Only host count and version number are transmitted (no sensitive
-								data)
+								Only the instance ID, host count and version number are sent
 							</li>
-							<li>The anonymous UUID prevents duplicate counting</li>
+							<li>The instance ID prevents duplicate counting</li>
 							<li>You can regenerate your ID or opt-out at any time</li>
 							<li>
-								All collected data is displayed publicly on{" "}
+								The totals are shown publicly on{" "}
 								<a
 									href="https://patchmon.net"
 									target="_blank"

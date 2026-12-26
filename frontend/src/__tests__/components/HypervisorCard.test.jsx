@@ -35,6 +35,7 @@ import {
 	NONE,
 	UNLINKED,
 } from "../fixtures/hypervisor/link";
+import linkChanged from "../fixtures/hypervisor/server/link_changed.json";
 
 const HOST = { id: "h1", friendly_name: "db-01" };
 let link;
@@ -133,7 +134,7 @@ describe("HypervisorCard", () => {
 	});
 
 	it("does not claim success when detecting finds nothing better", async () => {
-		link = linkedTo({ problem: "changed", method: "manual" });
+		link = linkChanged;
 		show();
 		fireEvent.click(
 			await screen.findByRole("button", { name: "Detect again" }),
@@ -146,6 +147,11 @@ describe("HypervisorCard", () => {
 			"changed",
 			linkedTo({ problem: "changed" }),
 			/linked to db-01 has changed/,
+		],
+		[
+			"at odds with what matches",
+			linkedTo({ problem: "mismatch", method: "manual" }),
+			/db-01 matches another guest, not the one it is linked to/,
 		],
 		["gone", linkedTo({ problem: "gone" }), /VMID 104 is no longer on pve1/],
 		[
@@ -272,7 +278,7 @@ describe("HypervisorCard", () => {
 		});
 		await waitFor(() =>
 			expect(api.get).toHaveBeenCalledWith("/hypervisor-guests", {
-				params: { search: "104", unlinked: true, limit: 50 },
+				params: { search: "104", host_id: "h1", unlinked: true, limit: 50 },
 			}),
 		);
 		fireEvent.click(await within(dialog).findByRole("radio", { name: /104/ }));

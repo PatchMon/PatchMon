@@ -21,6 +21,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/authfail"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/jsonlimit"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/license"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/logref"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
@@ -49,6 +50,8 @@ type InstallHandler struct {
 	onCheckin  func(ctx context.Context, hostID, apiID string)
 	notify     *notifications.Emitter
 	db         database.DBProvider
+	hvLinks    *store.HypervisorsStore
+	hvMatcher  *HypervisorMatcher
 }
 
 // WithNotifier lets a refused report raise a host_report_rejected event.
@@ -262,6 +265,45 @@ func inferHostOS(expectedPlatform *string, osType string) string {
 	return util.InferHostOS(expectedPlatform, osType)
 }
 
+const unixInstallHeader = `#!/bin/sh
+export PATCHMON_URL="%s"
+export PATCHMON_OS="%s"
+export BOOTSTRAP_TOKEN="%s"
+export CURL_FLAGS="%s"
+export SKIP_SSL_VERIFY="%s"
+export FORCE_INSTALL="%s"
+export PATCHMON_HOST_ID="%s"
+%s
+# Fetch actual credentials using bootstrap token (one-time use, expires in 5 minutes)
+fetch_credentials() {
+    CREDS=$(printf '{"token": "%%s"}' "${BOOTSTRAP_TOKEN}" | curl ${CURL_FLAGS} -X POST "${PATCHMON_URL}/api/v1/hosts/bootstrap/exchange" \
+        -H "Content-Type: application/json" \
+        -d @- 2>/dev/null)
+
+    if [ -z "$CREDS" ] || echo "$CREDS" | grep -q '"error"'; then
+        CORS_CODE=$(echo "$CREDS" | grep -oE '"code":"(cors|host)_mismatch"' | cut -d'"' -f4)
+        if [ -n "$CORS_CODE" ]; then
+            echo "ERROR: The PatchMon server rejected the URL this host used (${CORS_CODE}). The hostname in Settings > Server URL must be listed in CORS_ORIGIN."
+            echo "Server response: $CREDS"
+        else
+            echo "ERROR: Failed to fetch credentials. Bootstrap token may have expired."
+            [ -n "$CREDS" ] && echo "Server response: $CREDS"
+            echo "Please request a new installation script."
+        fi
+        exit 1
+    fi
+
+    export API_ID=$(echo "$CREDS" | grep -o '"apiId":"[^"]*"' | cut -d'"' -f4)
+    export API_KEY=$(echo "$CREDS" | grep -o '"apiKey":"[^"]*"' | cut -d'"' -f4)
+
+    if [ -z "$API_ID" ] || [ -z "$API_KEY" ]; then
+        echo "ERROR: Invalid credentials received from server."
+        exit 1
+    fi
+}
+fetch_credentials
+`
+
 // ServeInstall handles GET /api/v1/hosts/install.
 // Requires X-API-ID and X-API-KEY headers. Serves the install script with env vars and bootstrap token injected.
 func (h *InstallHandler) ServeInstall(w http.ResponseWriter, r *http.Request) {
@@ -381,44 +423,7 @@ func (h *InstallHandler) ServeInstall(w http.ResponseWriter, r *http.Request) {
 		forceStr = "true"
 	}
 
-	envBlock := fmt.Sprintf(`#!/bin/sh
-export PATCHMON_URL="%s"
-export PATCHMON_OS="%s"
-export BOOTSTRAP_TOKEN="%s"
-export CURL_FLAGS="%s"
-export SKIP_SSL_VERIFY="%s"
-export FORCE_INSTALL="%s"
-export PATCHMON_HOST_ID="%s"
-%s
-# Fetch actual credentials using bootstrap token (one-time use, expires in 5 minutes)
-fetch_credentials() {
-    CREDS=$(curl ${CURL_FLAGS} -X POST "${PATCHMON_URL}/api/v1/hosts/bootstrap/exchange" \
-        -H "Content-Type: application/json" \
-        -d "{\"token\": \"${BOOTSTRAP_TOKEN}\"}" 2>/dev/null)
-
-    if [ -z "$CREDS" ] || echo "$CREDS" | grep -q '"error"'; then
-        CORS_CODE=$(echo "$CREDS" | grep -oE '"code":"(cors|host)_mismatch"' | cut -d'"' -f4)
-        if [ -n "$CORS_CODE" ]; then
-            echo "ERROR: The PatchMon server rejected the URL this host used (${CORS_CODE}). The hostname in Settings > Server URL must be listed in CORS_ORIGIN."
-            echo "Server response: $CREDS"
-        else
-            echo "ERROR: Failed to fetch credentials. Bootstrap token may have expired."
-            [ -n "$CREDS" ] && echo "Server response: $CREDS"
-            echo "Please request a new installation script."
-        fi
-        exit 1
-    fi
-
-    export API_ID=$(echo "$CREDS" | grep -o '"apiId":"[^"]*"' | cut -d'"' -f4)
-    export API_KEY=$(echo "$CREDS" | grep -o '"apiKey":"[^"]*"' | cut -d'"' -f4)
-
-    if [ -z "$API_ID" ] || [ -z "$API_KEY" ]; then
-        echo "ERROR: Invalid credentials received from server."
-        exit 1
-    fi
-}
-fetch_credentials
-`, serverURL, osParam, token, curlFlags, skipSSLVerify, forceStr, hostIDValue, archExport)
+	envBlock := fmt.Sprintf(unixInstallHeader, serverURL, osParam, token, curlFlags, skipSSLVerify, forceStr, hostIDValue, archExport)
 
 	// Remove shebang from original script and prepend env block
 	script := h.scriptBase
@@ -562,7 +567,8 @@ func (h *InstallHandler) ServePing(w http.ResponseWriter, r *http.Request) {
 	var req models.PingRequest
 	hasBody := false
 	if r.ContentLength != 0 {
-		err := json.NewDecoder(r.Body).Decode(&req)
+		done, err := decodeAgentBody(r, pingShape, &req)
+		defer done()
 		switch {
 		case err == nil:
 			hasBody = true
@@ -577,6 +583,11 @@ func (h *InstallHandler) ServePing(w http.ResponseWriter, r *http.Request) {
 				h.rejectUpdate(w, r, checkin.ID, "ping", nil, http.StatusRequestEntityTooLarge,
 					fmt.Sprintf("Check-in exceeds the %s AGENT_PING_BODY_LIMIT. Raise it in Settings then Environment. A host with many mounted volumes can need this.", formatBytesEnv(tooLarge.Limit)),
 					pingStart)
+				return
+			}
+			if status, message := agentBodyRefusal(w, err); status != http.StatusBadRequest {
+				slog.Warn("ping: refused", "host_id", checkin.ID, "error", err)
+				h.rejectUpdate(w, r, checkin.ID, "ping", nil, status, message, pingStart)
 				return
 			}
 			JSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid request body"})
@@ -605,6 +616,7 @@ func (h *InstallHandler) ServePing(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if hasBody {
+		h.dropNodePermissions(r.Context(), checkin.ID, req.HostPermissions)
 		mp := buildMetricsParams(&req)
 		if err := h.hosts.UpdateMetrics(r.Context(), checkin.ID, mp); err != nil {
 			slog.Error("failed to update host metrics", "host_id", checkin.ID, "error", err)
@@ -883,31 +895,8 @@ func (h *InstallHandler) ServeUpdateInterval(w http.ResponseWriter, r *http.Requ
 //
 // Recording the row is best-effort — the response is what matters.
 func (h *InstallHandler) rejectUpdate(w http.ResponseWriter, r *http.Request, hostID, reportType string, sectionsSent []string, status int, reason string, start time.Time) {
-	h.recordRejectedActivity(r, hostID, reportType, sectionsSent, reason, start)
+	recordRejectedActivity(h.reports, r, hostID, reportType, sectionsSent, reason, start)
 	JSON(w, status, map[string]string{"error": reason})
-}
-
-func (h *InstallHandler) recordRejectedActivity(r *http.Request, hostID, reportType string, sectionsSent []string, reason string, start time.Time) {
-	if h.reports != nil {
-		procSec := time.Since(start).Seconds()
-		var payloadKb *float64
-		if r.ContentLength > 0 {
-			v := float64(r.ContentLength) / 1024.0
-			payloadKb = &v
-		}
-		msg := reason
-		if err := h.reports.InsertActivityRow(r.Context(), store.AgentActivityInsert{
-			HostID:           hostID,
-			ReportType:       reportType,
-			SectionsSent:     sectionsSent,
-			PayloadSizeKb:    payloadKb,
-			ServerProcessing: &procSec,
-			Status:           "error",
-			ErrorMessage:     &msg,
-		}); err != nil {
-			slog.Warn("agent check-in: failed to record rejected-request activity row", "host_id", hostID, "error", err)
-		}
-	}
 }
 
 const maxReportPackages = 10000
@@ -922,7 +911,7 @@ func (h *InstallHandler) rejectOversizedReport(w http.ResponseWriter, r *http.Re
 	} else if entered {
 		h.emitReportRejected(ctx, r, host, code, message)
 	}
-	h.recordRejectedActivity(r.WithContext(ctx), host.ID, reportType, sectionsSent, message, start)
+	recordRejectedActivity(h.reports, r.WithContext(ctx), host.ID, reportType, sectionsSent, message, start)
 	body := map[string]any{"error": message, "code": code}
 	for k, v := range extra {
 		body[k] = v
@@ -986,13 +975,44 @@ func (h *InstallHandler) ServeUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var payload store.ReportPayload
-	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+	body := &countedBody{ReadCloser: r.Body}
+	r.Body = body
+	done, err := decodeAgentBody(r, reportShape, &payload)
+	defer done()
+	payload.SizeBytes = body.n
+	if err != nil {
 		var tooLarge *http.MaxBytesError
 		if errors.As(err, &tooLarge) {
 			slog.Warn("update: body exceeded AGENT_UPDATE_BODY_LIMIT", "host_id", host.ID, "limit_bytes", tooLarge.Limit)
 			h.rejectOversizedReport(w, r, host, "full", nil, store.ReportRejectedBodyTooLarge,
 				fmt.Sprintf("Report exceeds the %s AGENT_UPDATE_BODY_LIMIT. Raise it in Settings then Environment, and raise the body size limit on any reverse proxy in front of PatchMon.", formatBytesEnv(tooLarge.Limit)),
 				updateStart, map[string]any{"limit_bytes": tooLarge.Limit})
+			return
+		}
+		var tooMany *jsonlimit.LimitError
+		if errors.As(err, &tooMany) {
+			slog.Warn("update: too many entries", "host_id", host.ID, "list", tooMany.List, "limit", tooMany.Max)
+			code, message := store.ReportRejectedTooManyEntries, fmt.Sprintf("Report holds more than %d entries in %s, the most one report can hold.", tooMany.Max, tooMany.List)
+			extra := map[string]any{"list": tooMany.List, "max_entries": tooMany.Max}
+			if tooMany.List == "packages" {
+				code, message = store.ReportRejectedTooManyPackages, fmt.Sprintf("Report lists more than %d packages; one report can hold %d.", tooMany.Max, maxReportPackages)
+				extra = map[string]any{"max_packages": maxReportPackages}
+			}
+			h.rejectOversizedReport(w, r, host, "full", nil, code, message, updateStart, extra)
+			return
+		}
+		var longText *jsonlimit.TextError
+		if errors.As(err, &longText) {
+			slog.Warn("update: text too long", "host_id", host.ID, "text", longText.Text, "limit_bytes", longText.Max)
+			_, message := agentBodyRefusal(w, err)
+			h.rejectOversizedReport(w, r, host, "full", nil, store.ReportRejectedTextTooLong, message, updateStart,
+				map[string]any{"text": longText.Text, "limit_bytes": longText.Max})
+			return
+		}
+		if errors.Is(err, errServerBusy) {
+			status, message := agentBodyRefusal(w, err)
+			slog.Warn("update: no memory for the report in time", "host_id", host.ID)
+			h.rejectUpdate(w, r, host.ID, "full", nil, status, message, updateStart)
 			return
 		}
 		h.rejectUpdate(w, r, host.ID, "full", nil, http.StatusBadRequest, "Invalid request body", updateStart)
@@ -1117,13 +1137,17 @@ func (h *InstallHandler) ServeUpdate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	var interfaces []models.NetworkInterface
+	var interfacesErr error
+	if sections.Interfaces {
+		interfaces, interfacesErr = decodeNetworkInterfaces(payload.NetworkInterfaces)
+	}
 	if hash := payload.Hashes.InterfacesHash; sections.Interfaces && hash != "" {
-		ifaces, err := decodeNetworkInterfaces(payload.NetworkInterfaces)
-		if err != nil {
+		if interfacesErr != nil {
 			reject(http.StatusBadRequest, "invalid networkInterfaces")
 			return
 		}
-		got, err := CanonicalInterfacesHash(ifaces)
+		got, err := CanonicalInterfacesHash(interfaces)
 		if err != nil {
 			reject(http.StatusInternalServerError, "hash computation failed")
 			return
@@ -1146,7 +1170,7 @@ func (h *InstallHandler) ServeUpdate(w http.ResponseWriter, r *http.Request) {
 	// retry reruns the whole transaction from scratch — see the comment near
 	// InsertUpdateHistory for why this is safe.
 	var result *store.ProcessReportResult
-	err := database.WithRetry(r.Context(), "process_report", database.RetryConfig{}, func(ctx context.Context) error {
+	err = database.WithRetry(r.Context(), "process_report", database.RetryConfig{}, func(ctx context.Context) error {
 		var procErr error
 		result, procErr = h.reports.ProcessReport(ctx, host.ID, &payload, sections, payload.Hashes)
 		return procErr
@@ -1157,6 +1181,9 @@ func (h *InstallHandler) ServeUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	h.matchHypervisorGuest(r.Context(), host, &payload, sections, interfaces)
+
+	h.dropNodePermissions(r.Context(), host.ID, payload.HostPermissions)
 	if perms := payload.HostPermissions.Normalised(); perms != nil {
 		if err := h.hosts.SetAgentPermissions(r.Context(), host.ID, perms); err != nil {
 			slog.Warn("failed to store agent permissions", "host_id", host.ID, "error", err)

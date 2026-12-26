@@ -130,17 +130,16 @@ describe("server answers with names", () => {
 	});
 });
 
-const RIVAL = linkClaimed.candidates[1];
-const claimedBy = (rivals, changes = {}) => ({
+const claimedBy = (rivals) => ({
 	...linkClaimed,
 	can_verify: false,
 	candidates: [linkClaimed.candidates[0], ...rivals],
-	...changes,
+	candidates_total: 1 + rivals.length,
 });
 
 describe("a linked host that another guest matches too", () => {
 	it("asks a person to choose, and lets them keep the guest", async () => {
-		link = claimedBy([RIVAL]);
+		link = linkClaimed;
 		showCard();
 		expect(
 			await screen.findByText(
@@ -163,23 +162,33 @@ describe("a linked host that another guest matches too", () => {
 		);
 		await waitFor(() =>
 			expect(api.put).toHaveBeenCalledWith("/hosts/h1/hypervisor-link", {
-				guest_id: linkLinked.guest.id,
+				guest_id: linkClaimed.guest.id,
 			}),
 		);
 	});
 
 	it("points to verifying where that is possible", async () => {
-		link = linkClaimed;
+		link = { ...linkClaimed, can_verify: true };
 		showCard();
 		expect(
 			await screen.findByText(
-				"If VM 104 is the right one, verify the link. If not, choose the other guest.",
+				"If VM 104 is the right one, verify the link. If not, choose another guest.",
 			),
 		).toBeVisible();
 		expect(screen.getByRole("button", { name: "Verify" })).toBeEnabled();
 		expect(
 			screen.queryByRole("button", { name: "Confirm by hand" }),
 		).toBeNull();
+	});
+
+	it("says how many more guests match than it lists", async () => {
+		link = { ...linkClaimed, candidates_total: 2001 };
+		showCard();
+		expect(
+			await screen.findByText(
+				"db-01 is linked to VM 104 on pve1, but VM 131 on pve1 and 1999 more match it too.",
+			),
+		).toBeVisible();
 	});
 
 	it("does not offer a rival that another host holds", async () => {
@@ -269,7 +278,7 @@ describe.each(["null", "missing"])("names hidden, sent as %s", (how) => {
 	});
 
 	it("lets a person choose between guests without names", async () => {
-		link = hidden(claimedBy([RIVAL]));
+		link = hidden(linkClaimed);
 		showCard();
 		expect(
 			await screen.findByText(

@@ -22,6 +22,7 @@ import (
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/handler"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/hypervisor"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/license"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/mcpserver"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
@@ -39,6 +40,9 @@ import (
 	redisclient "github.com/redis/go-redis/v9"
 	httpSwagger "github.com/swaggo/http-swagger"
 )
+
+// apiTimeout is a var so a test can shorten it.
+var apiTimeout = 30 * time.Second
 
 // NewRouter creates the HTTP router with all routes and middleware.
 // frontendFS is the embedded frontend static files (static/frontend/dist); pass nil to disable SPA serving.
@@ -110,7 +114,7 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 		log.Error("encryption unavailable: secret settings cannot be saved", "error", encErr)
 	}
 	signInPolicy := handler.SignInPolicy(cfg, enc)
-	usersStore.WithSignInPolicy(signInPolicy)
+	usersStore.WithSignInPolicy(signInPolicy).WithFirstUserRule(handler.FirstUserRule(cfg, ctxRegistry != nil || cfg.RegistryDatabaseURL != ""))
 	settingsStore.WithSignInPolicy(signInPolicy)
 	if lic == nil {
 		kr, _ := license.CompiledKeyring()
@@ -171,7 +175,7 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 					"source", source)
 			}
 		}
-		oidcHandler = handler.NewOidcHandler(cfg, resolvedPtr, resolved, oidcClient, valid, store.NewOidcSessionStore(redisResolver), usersStore, authHandler, settingsStore, enc, log).WithPermissions(permissionsStore).WithLicense(lic)
+		oidcHandler = handler.NewOidcHandler(cfg, resolvedPtr, resolved, oidcClient, valid, store.NewOidcSessionStore(redisResolver), usersStore, authHandler, settingsStore, enc, log).WithLicense(lic)
 		authHandler.WithLocalAuthPolicy(oidcHandler)
 	}
 	var portalHandler *handler.PortalHandoffHandler
@@ -190,10 +194,10 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 	if rdb != nil {
 		discordHandler = handler.NewDiscordHandler(cfg, resolved, settingsStore, usersStore, store.NewDiscordSessionStore(redisResolver), dashboardPrefsStore, authHandler, enc, log)
 	}
-	tfaHandler := handler.NewTfaHandler(usersStore, store.NewSessionsStore(dbProvider), trustedDevicesStore, dbProvider, notifyEmit, log)
+	tfaHandler := handler.NewTfaHandler(usersStore, store.NewSessionsStore(dbProvider), trustedDevicesStore, dbProvider, notifyEmit, log).WithPasswordChecks(authHandler)
 	trustedDevicesHandler := handler.NewTrustedDevicesHandler(trustedDevicesStore, log)
 	userPrefsHandler := handler.NewUserPreferencesHandler(usersStore)
-	settingsHandler := handler.NewSettingsHandlerWithConfig(settingsStore, usersStore, enc, registry, cfg.AssetsDir, cfg, resolved).WithEvictors(cfgResolver, oidcHandler).WithPermissions(permissionsStore).
+	settingsHandler := handler.NewSettingsHandlerWithConfig(settingsStore, usersStore, enc, registry, cfg.AssetsDir, cfg, resolved).WithEvictors(cfgResolver, oidcHandler).
 		WithAudit(store.NewAuditLogsStore(dbProvider))
 	// Registered here so every per-context cache exists and can be evicted.
 	if poolCache != nil && cfg.RegistryReloadSecret != "" {
@@ -202,7 +206,7 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 
 	permissionsHandler := handler.NewPermissionsHandler(permissionsStore).WithAudit(auditLogsStore)
 	licenseHandler := handler.NewLicenseHandler(lic, settingsStore, permissionsStore, log)
-	usersHandler := handler.NewUsersHandler(usersStore, store.NewSessionsStore(dbProvider), trustedDevicesStore, permissionsStore, settingsStore, resolved, cfg, dbProvider, notifyEmit, log).WithConfigResolver(cfgResolver).WithTfaReset(tfaLockout, auditLogsStore, tfaReplay)
+	usersHandler := handler.NewUsersHandler(usersStore, store.NewSessionsStore(dbProvider), trustedDevicesStore, permissionsStore, settingsStore, resolved, cfg, dbProvider, notifyEmit, log).WithConfigResolver(cfgResolver).WithTfaReset(tfaLockout, auditLogsStore, tfaReplay).WithPasswordChecks(authHandler)
 	hostsStore := store.NewHostsStore(dbProvider).WithSeatPolicy(lic)
 	agentRefusals := store.NewAgentRefusalStore(redisResolver)
 	agentGate := handler.NewAgentGate(agentRefusals).Middleware
@@ -286,6 +290,10 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 		hostRebootsHandler.WithTaskInspector(queueInspector)
 	}
 	installHandler := handler.NewInstallHandler(hostsStore, settingsStore, bootstrapStore, reportStore, log).WithLicense(lic).WithReboots(hostRebootsHandler).WithAudit(store.NewAuditLogsStore(dbProvider)).WithVulnScanFlips(vulnFlips).WithCheckinHook(hostsHandler.DeliverOnCheckin).WithNotifier(notifyEmit, dbProvider)
+	hypervisorsStore := store.NewHypervisorsStore(dbProvider)
+	hypervisorMatcher := handler.NewHypervisorMatcher(hypervisorsStore, queueClient, redisResolver)
+	installHandler.WithHypervisorLinks(hypervisorsStore, hypervisorMatcher)
+	hypervisorsHandler := handler.NewHypervisorsHandler(hypervisorsStore, hostsStore, permissionsStore, registry).WithMatcher(hypervisorMatcher)
 	if queueClient != nil {
 		installHandler.WithPolicyScheduler(queueClient)
 	}
@@ -294,6 +302,14 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 	usersHandler.WithTerminalConns(terminalConns)
 	authHandler.WithTerminalConns(terminalConns)
 	permissionsHandler.WithTerminalConns(terminalConns, log)
+	if poolCache != nil {
+		poolCache.OnReplaced(func(old *hostctx.Entry) {
+			if registry != nil {
+				registry.CloseScope(old.Host)
+			}
+			terminalConns.CloseContext(old, handler.TerminalCloseSessionEnded)
+		})
+	}
 	alertsStore := store.NewAlertsStore(dbProvider)
 	alertConfigStore := store.NewAlertConfigStore(dbProvider)
 	var sshTerminalWSHandler *handler.SshTerminalWSHandler
@@ -303,6 +319,7 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 	patchRunsStore := store.NewPatchRunsStore(dbProvider)
 	var agentWsHandler *handler.AgentWSHandler
 	agentOpts := []handler.AgentWSHandlerOption{
+		handler.WithCurrentContext(poolCache.Current),
 		handler.WithOnAgentDisconnect(handler.NewAgentDisconnectHandler(dbProvider, hostsStore, patchRunsStore, registry, notifyEmit, log)),
 		handler.WithOnAgentConnect(handler.ChainOnAgentConnect(handler.NewAgentConnectHandler(dbProvider, queueClient, queueInspector, integrationStatusStore, notifyEmit, log), vulnFlips.Reconnected, hostsHandler.DeliverOnReconnect, hostRebootsHandler.DeliverOnReconnect)),
 	}
@@ -310,7 +327,7 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 		sshTerminalWSHandler = handler.NewSshTerminalWSHandler(
 			sshTicketStore, hostsStore, usersStore, store.NewSessionsStore(dbProvider), permissionsStore,
 			registry, sshProxySessions, log,
-		).WithTerminalConns(terminalConns)
+		).WithTerminalConns(terminalConns).WithCurrentContext(poolCache.Current)
 		agentWsHandler = handler.NewAgentWSHandler(
 			hostsStore, registry, sshTerminalWSHandler.HandleAgentMessage,
 			agentOpts...,
@@ -413,9 +430,20 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 			middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitGeneral),
 			middleware.AuthWithSessionCheck(cfg, store.NewSessionsStore(dbProvider), cfgResolver, log))
 	}
+	// Outside /api/v1 and its time limit, which a reasoning model can miss. Nothing is inherited here.
+	r.Group(func(r chi.Router) {
+		r.Use(middleware.HSTS(resolved.EnableHSTS))
+		r.Use(middleware.BodyLimitFor(cfgResolver, func(rc *config.ResolvedConfig) int64 { return rc.JSONBodyLimitBytes }))
+		r.Use(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitGeneral))
+		r.Use(middleware.AuthWithSessionCheck(cfg, store.NewSessionsStore(dbProvider), cfgResolver, log))
+		r.Use(calendarRebuild.AfterWrite)
+		r.With(middleware.RequirePermission("can_manage_settings", permissionsStore)).Post("/api/v1/ai/test", aiHandler.TestConnection)
+		r.With(middleware.RequirePermission("can_view_hosts", permissionsStore)).Post("/api/v1/ai/assist", aiHandler.Assist)
+		r.With(middleware.RequirePermission("can_view_hosts", permissionsStore)).Post("/api/v1/ai/complete", aiHandler.Complete)
+	})
 	r.Route("/api/v1", func(r chi.Router) {
 		r.Use(middleware.HSTS(resolved.EnableHSTS))
-		r.Use(middleware.Timeout(30 * time.Second))
+		r.Use(middleware.Timeout(apiTimeout))
 		r.Use(middleware.BodyLimitFor(cfgResolver, func(rc *config.ResolvedConfig) int64 { return rc.JSONBodyLimitBytes }))
 		notInternal := func(w http.ResponseWriter, _ *http.Request) {
 			handler.JSON(w, http.StatusNotFound, map[string]string{"error": "Not found", "code": "not_found"})
@@ -440,6 +468,7 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 		r.Get("/hosts/agent/download", installHandler.ServeAgentDownload)
 		r.With(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitAgent), agentGate, middleware.BodyLimitFor(cfgResolver, func(rc *config.ResolvedConfig) int64 { return rc.AgentPingBodyLimitBytes })).Post("/hosts/ping", installHandler.ServePing)
 		r.With(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitAgent), agentGate, middleware.BodyLimitFor(cfgResolver, func(rc *config.ResolvedConfig) int64 { return rc.AgentUpdateBodyLimitBytes })).Post("/hosts/update", installHandler.ServeUpdate)
+		r.With(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitAgent), agentGate, middleware.BodyLimitFor(cfgResolver, func(*config.ResolvedConfig) int64 { return hypervisor.MaxInventoryBytes })).Post("/hosts/guests", hypervisorsHandler.ReceiveInventory)
 		r.Post("/hosts/bootstrap/exchange", installHandler.BootstrapExchange)
 		r.With(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitAgent), middleware.BodyLimitFor(cfgResolver, func(rc *config.ResolvedConfig) int64 { return rc.AgentPingBodyLimitBytes })).Post("/hosts/reenrolment-notice", hostsHandler.ReenrolmentNotice)
 		r.With(agentGate).Get("/hosts/integrations", integrationsHandler.AgentGetIntegrationStatus)
@@ -602,7 +631,7 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 			}
 			r.Get("/tfa/setup", tfaHandler.Setup)
 			r.Post("/tfa/verify-setup", tfaHandler.VerifySetup)
-			r.Post("/tfa/disable", tfaHandler.Disable)
+			r.With(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitPassword)).Post("/tfa/disable", tfaHandler.Disable)
 			r.Get("/tfa/status", tfaHandler.Status)
 			r.Post("/tfa/regenerate-backup-codes", tfaHandler.RegenerateBackupCodes)
 			if sshTicketHandler != nil {
@@ -641,9 +670,6 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 			r.With(middleware.RequirePermission("can_manage_settings", permissionsStore)).Get("/ai/settings", aiHandler.GetSettings)
 			r.With(middleware.RequirePermission("can_manage_settings", permissionsStore)).Put("/ai/settings", aiHandler.UpdateSettings)
 			r.With(middleware.RequirePermission("can_manage_settings", permissionsStore)).Get("/ai/debug", aiHandler.GetDebug)
-			r.With(middleware.RequirePermission("can_manage_settings", permissionsStore)).Post("/ai/test", aiHandler.TestConnection)
-			r.With(middleware.RequirePermission("can_view_hosts", permissionsStore)).Post("/ai/assist", aiHandler.Assist)
-			r.With(middleware.RequirePermission("can_view_hosts", permissionsStore)).Post("/ai/complete", aiHandler.Complete)
 			r.With(middleware.RequirePermission("can_view_hosts", permissionsStore)).Get("/search", searchHandler.HandleGlobalSearch)
 			r.Get("/dashboard-preferences/defaults", dashboardPrefsHandler.GetDefaults)
 			r.Get("/dashboard-preferences/layout", dashboardPrefsHandler.GetLayout)
@@ -678,6 +704,12 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 			r.With(middleware.RequirePermission("can_manage_hosts", permissionsStore), workingHost).Post("/hosts/{hostId}/integrations/{integrationName}/toggle", hostsHandler.ToggleIntegration)
 			r.With(middleware.RequirePermission("can_view_hosts", permissionsStore)).Get("/hosts/read-only-summary", handler.ReadOnlyHostsSummary(lic))
 			r.With(middleware.RequirePermission("can_view_hosts", permissionsStore)).Get("/hosts/{hostId}", hostsHandler.GetByID)
+			r.With(middleware.RequirePermission("can_view_hosts", permissionsStore)).Get("/hosts/{hostId}/hypervisor-link", hypervisorsHandler.GetLink)
+			r.With(middleware.RequirePermission("can_manage_hosts", permissionsStore)).Put("/hosts/{hostId}/hypervisor-link", hypervisorsHandler.PutLink)
+			r.With(middleware.RequirePermission("can_manage_hosts", permissionsStore)).Delete("/hosts/{hostId}/hypervisor-link", hypervisorsHandler.DeleteLink)
+			r.With(middleware.RequirePermission("can_manage_hosts", permissionsStore)).Post("/hosts/{hostId}/hypervisor-link/detect", hypervisorsHandler.DetectLink)
+			r.With(middleware.RequirePermission("can_view_hosts", permissionsStore)).Get("/hosts/{hostId}/guests", hypervisorsHandler.ListGuests)
+			r.With(middleware.RequirePermission("can_manage_hosts", permissionsStore)).Get("/hypervisor-guests", hypervisorsHandler.PickerGuests)
 			r.With(middleware.RequirePermission("can_manage_hosts", permissionsStore)).Post("/hosts/create", hostsHandler.Create)
 			r.With(middleware.RequirePermission("can_manage_hosts", permissionsStore)).Put("/hosts/{hostId}/groups", hostsHandler.UpdateGroups)
 			r.With(middleware.RequirePermission("can_manage_hosts", permissionsStore)).Put("/hosts/bulk/groups", hostsHandler.BulkUpdateGroups)
@@ -989,7 +1021,7 @@ func corsOriginResolver(ctxRegistry *hostctx.Registry) middleware.OriginResolver
 		if host == "" {
 			return "", false
 		}
-		if ctxRegistry.GetByHost(host) == nil {
+		if hostctx.EntryFromContext(r.Context()) == nil && ctxRegistry.GetByHost(host) == nil {
 			return "", false
 		}
 		return middleware.EffectiveOrigin(r, host), true

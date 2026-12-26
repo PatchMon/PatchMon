@@ -1,0 +1,82 @@
+[
+	{
+		"kind": "guest_check",
+		"status": "failed",
+		"code": "identity_changed",
+		"detail": null,
+		"started_at": "2026-12-30T02:00:01Z",
+		"finished_at": "2026-12-30T02:00:05Z"
+	},
+	{
+		"kind": "guest_check",
+		"status": "failed",
+		"code": "proof_failed",
+		"detail": null,
+		"started_at": "2026-12-30T02:00:01Z",
+		"finished_at": "2026-12-30T02:00:05Z"
+	},
+	{
+		"kind": "guest_snapshot",
+		"status": "failed",
+		"code": "provider_busy",
+		"detail": null,
+		"started_at": "2026-12-30T02:00:01Z",
+		"finished_at": "2026-12-30T02:00:05Z"
+	},
+	{
+		"kind": "guest_snapshot",
+		"status": "failed",
+		"code": "snapshot_exists",
+		"detail": null,
+		"started_at": "2026-12-30T02:00:01Z",
+		"finished_at": "2026-12-30T02:00:05Z"
+	},
+	{
+		"kind": "guest_snapshot",
+		"status": "failed",
+		"code": "snapshot_failed",
+		"detail": null,
+		"started_at": "2026-12-30T02:00:01Z",
+		"finished_at": "2026-12-30T02:00:05Z"
+	},
+	{
+		"kind": "guest_snapshot",
+		"status": "failed",
+		"code": "snapshot_timeout",
+		"detail": null,
+		"started_at": "2026-12-30T02:00:01Z",
+		"finished_at": "2026-12-30T02:00:05Z"
+	},
+	{
+		"kind": "guest_snapshot",
+		"status": "failed",
+		"code": "not_our_snapshot",
+		"detail": null,
+		"started_at": "2026-12-30T02:00:01Z",
+		"finished_at": "2026-12-30T02:00:05Z"
+	},
+	{
+		"kind": "guest_check",
+		"status": "failed",
+		"code": "window_closed",
+		"detail": null,
+		"started_at": "2026-12-30T02:00:01Z",
+		"finished_at": "2026-12-30T02:00:05Z"
+	},
+	{
+		"kind": "guest_check",
+		"status": "failed",
+		"code": "guest_offline",
+		"detail": null,
+		"started_at": "2026-12-30T02:00:01Z",
+		"finished_at": "2026-12-30T02:00:05Z"
+	},
+	{
+		"kind": "guest_snapshot",
+		"status": "failed",
+		"code": "refused_by_policy",
+		"detail": null,
+		"started_at": "2026-12-30T02:00:01Z",
+		"finished_at": "2026-12-30T02:00:05Z"
+	}
+]

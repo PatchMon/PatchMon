@@ -79,7 +79,7 @@ func TestUpdateEnvironmentConfig_AcceptsValidBodyLimits(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := h.settings.UpdateConfigKey(context.Background(), s.ID, "COMPLIANCE_BODY_LIMIT", "abc", s); err == nil {
+	if err := h.settings.UpdateConfigKey(context.Background(), s.ID, "COMPLIANCE_BODY_LIMIT", "abc"); err == nil {
 		t.Error("store accepted COMPLIANCE_BODY_LIMIT=abc, want a validation error")
 	}
 	if s.AgentPingBodyLimit == nil || *s.AgentPingBodyLimit != "64kb" {

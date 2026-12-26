@@ -7,8 +7,8 @@ import (
 	"encoding/json"
 	"fmt"
 
+	"patchmon-agent/ee/vulninv"
 	"patchmon-agent/internal/procgroup"
-	"patchmon-agent/internal/vulninv"
 )
 
 // VulnInventoryError is a non-200 answer to a vuln inventory upload.

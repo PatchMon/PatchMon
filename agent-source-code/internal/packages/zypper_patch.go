@@ -1,7 +1,6 @@
 package packages
 
 import (
-	"bufio"
 	"fmt"
 	"maps"
 	"os"
@@ -20,14 +19,12 @@ var (
 // ZypperRolling reports whether the host is Tumbleweed or Slowroll, which are only
 // supported when updated with zypper dist-upgrade.
 func ZypperRolling() bool {
-	f, err := os.Open(zypperOSReleasePath)
+	data, err := os.ReadFile(zypperOSReleasePath)
 	if err != nil {
 		return false
 	}
-	defer func() { _ = f.Close() }()
-	scanner := bufio.NewScanner(f)
-	for scanner.Scan() {
-		if v, ok := strings.CutPrefix(strings.TrimSpace(scanner.Text()), "ID="); ok {
+	for line := range textLines(string(data)) {
+		if v, ok := strings.CutPrefix(strings.TrimSpace(line), "ID="); ok {
 			id := strings.Trim(v, `"'`)
 			return id == "opensuse-tumbleweed" || id == "opensuse-slowroll"
 		}

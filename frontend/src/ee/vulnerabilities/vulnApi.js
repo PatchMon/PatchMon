@@ -1,0 +1,239 @@
+import api from "../../utils/api";
+
+const BASE = "/vulnerabilities";
+
+export const asItems = (data) => {
+	if (Array.isArray(data)) return data;
+	if (Array.isArray(data?.items)) return data.items;
+	return [];
+};
+
+const clean = (params = {}) =>
+	Object.fromEntries(
+		Object.entries(params).filter(
+			([, v]) => v !== undefined && v !== null && v !== "" && v !== "all",
+		),
+	);
+
+export const normaliseCveRow = (row) => ({
+	...row,
+	hosts_count: row?.hosts_count ?? row?.host_count ?? row?.hosts?.length ?? 0,
+});
+
+export const normaliseCveDetail = (data) => {
+	const cve = data?.cve || {};
+	return {
+		...data,
+		cve: { ...cve, full: cve.full ?? cve.full_doc ?? null },
+		affected: data?.affected || [],
+	};
+};
+
+export const normaliseHostRow = (row) => ({
+	...row,
+	exposed:
+		typeof row?.exposed === "boolean"
+			? row.exposed
+			: Number(row?.exposed ?? row?.exposed_ports) > 0,
+});
+
+const findingRef = (f) => f?.ref ?? f?.data?.name ?? f?.data?.path ?? null;
+
+export const normaliseHostView = (data) => {
+	if (!data) return data;
+	const vulns = data.vulnerabilities || [];
+	const findings = data.findings || [];
+	const cvesByPackage = new Map();
+	for (const v of vulns) {
+		for (const name of [v.package, v.source_package]) {
+			if (!name) continue;
+			cvesByPackage.set(
+				name,
+				(cvesByPackage.get(name) || new Set()).add(v.cve_id),
+			);
+		}
+	}
+	const titlesFor = (kind, ref) =>
+		findings
+			.filter(
+				(f) =>
+					f.kind === kind &&
+					ref &&
+					(findingRef(f) === ref ||
+						String(findingRef(f) || "").split(":")[0] === ref),
+			)
+			.map((f) => f.title)
+			.filter(Boolean);
+	return {
+		...data,
+		host: normaliseHostRow(data.host || {}),
+		listening: (data.listening || []).map((l) => {
+			const cves = l.package ? cvesByPackage.get(l.package)?.size || 0 : 0;
+			return {
+				...l,
+				vulnerable: l.vulnerable ?? cves > 0,
+				cves: l.cves ?? cves,
+			};
+		}),
+		users: (data.users || []).map((u) => ({
+			...u,
+			finding_titles: titlesFor("user", u.name),
+		})),
+		unmanaged: (data.unmanaged || []).map((u) => ({
+			...u,
+			cves:
+				u.cves ??
+				findings.find((f) => f.kind === "unmanaged" && findingRef(f) === u.path)
+					?.data?.cves,
+			finding_titles: titlesFor("unmanaged", u.path),
+		})),
+	};
+};
+
+export const vulnAPI = {
+	getSummary: () => api.get(`${BASE}/summary`).then((res) => res.data),
+	getActions: () => api.get(`${BASE}/actions`).then((res) => asItems(res.data)),
+	getCves: (params = {}) =>
+		api.get(`${BASE}/cves`, { params: clean(params) }).then((res) => ({
+			...res.data,
+			items: asItems(res.data).map(normaliseCveRow),
+		})),
+	getCve: (id, { full = false } = {}) =>
+		api
+			.get(`${BASE}/cves/${encodeURIComponent(id)}`, {
+				params: full ? { full: 1 } : {},
+			})
+			.then((res) => normaliseCveDetail(res.data)),
+	getPackages: () =>
+		api.get(`${BASE}/packages`).then((res) => asItems(res.data)),
+	getHosts: () =>
+		api
+			.get(`${BASE}/hosts`)
+			.then((res) => asItems(res.data).map(normaliseHostRow)),
+	getHost: (hostId) =>
+		api
+			.get(`${BASE}/hosts/${encodeURIComponent(hostId)}`)
+			.then((res) => normaliseHostView(res.data)),
+	getFindings: (kind) =>
+		api
+			.get(`${BASE}/findings`, { params: clean({ kind }) })
+			.then((res) => asItems(res.data)),
+	getScans: () =>
+		api
+			.get(`${BASE}/scans`, { params: { page_size: 100 } })
+			.then((res) => asItems(res.data)),
+	scan: (body) => api.post(`${BASE}/scan`, body).then((res) => res.data),
+};
+
+export const SCAN_SKIP_REASONS = {
+	offline: "agent offline",
+	host_limit: "licence host limit reached",
+	daily_limit: "daily scan limit reached",
+	unsupported_os: "only Linux and macOS hosts are scanned",
+	agent_update_required: "Please update agent first",
+	policy_off: "CVE scanning is turned off in the host's policy",
+	policy_error: "could not check the host's policy, try again",
+};
+
+export const skipReasonText = (reason) =>
+	SCAN_SKIP_REASONS[reason] || reason || "not available";
+
+export const isLimitReason = (reason) =>
+	reason === "host_limit" || reason === "daily_limit";
+
+const plural = (n, one, many) => (n === 1 ? one : many);
+
+export const limitReasonText = (reason, limit) => {
+	const n = Number.isInteger(limit) ? limit : null;
+	if (reason === "host_limit") {
+		return n === null
+			? "Your licence's hosts including Macs are all in use. Add a pack to cover more."
+			: `Your licence covers ${n} ${plural(n, "host", "hosts")} including Macs. Add a pack to cover more.`;
+	}
+	if (reason === "daily_limit") {
+		return n === null
+			? "Your licence's daily CVE scan limit is reached. The next scan runs tomorrow."
+			: `Your licence allows ${n} CVE ${plural(n, "scan", "scans")} per host a day. The next scan runs tomorrow.`;
+	}
+	return skipReasonText(reason);
+};
+
+export const VULN_KEY = "vulnerabilities";
+
+export const vulnKeys = {
+	all: [VULN_KEY],
+	summary: [VULN_KEY, "summary"],
+	actions: [VULN_KEY, "actions"],
+	cves: (params) => [VULN_KEY, "cves", params],
+	cve: (id, full) => [VULN_KEY, "cve", id, full ? "full" : "stored"],
+	packages: [VULN_KEY, "packages"],
+	hosts: [VULN_KEY, "hosts"],
+	host: (hostId) => [VULN_KEY, "host", hostId],
+	findings: (kind) => [VULN_KEY, "findings", kind],
+	scans: [VULN_KEY, "scans"],
+};
+
+export const invalidateVulnData = (queryClient) =>
+	queryClient.invalidateQueries({
+		predicate: (q) => q.queryKey[0] === VULN_KEY && q.queryKey[1] !== "cve",
+	});
+
+export const scanResultMessage = (res, body) => {
+	const queued = res?.queued?.length ?? (body?.host_ids?.length || 0);
+	const skipped = res?.skipped || [];
+	const limited = skipped.find((s) => isLimitReason(s?.reason));
+	if (!queued && skipped.length) {
+		if (limited) {
+			return {
+				level: "warning",
+				text: `No scans started. ${limitReasonText(limited.reason, limited.limit)}`,
+				licenceLink: true,
+			};
+		}
+		return {
+			level: "warning",
+			text: `No scans started: ${skipReasonText(skipped[0]?.reason)}.`,
+		};
+	}
+	if (!queued) {
+		return {
+			level: "warning",
+			text: "No hosts were eligible for a scan.",
+		};
+	}
+	const base = `Scan requested for ${queued} ${queued === 1 ? "host" : "hosts"}.`;
+	if (limited) {
+		return {
+			level: "warning",
+			text: `${base} ${skipped.length} skipped. ${limitReasonText(limited.reason, limited.limit)}`,
+			licenceLink: true,
+		};
+	}
+	return {
+		level: skipped.length ? "warning" : "success",
+		text: skipped.length
+			? `${base} ${skipped.length} skipped (${skipReasonText(skipped[0]?.reason)}).`
+			: `${base} Results appear when the agents report back.`,
+	};
+};
+
+export const scanErrorMessage = (error) => {
+	const status = error?.response?.status;
+	const msg = error?.response?.data?.error;
+	const limit = error?.response?.data?.limit;
+	if (status === 429) {
+		if (Number.isInteger(limit)) return limitReasonText("daily_limit", limit);
+		return (
+			error?.response?.data?.message ||
+			msg ||
+			"Too many requests. Try again later."
+		);
+	}
+	if (status === 402 && error?.response?.data?.limit_key === "pmvas")
+		return limitReasonText("host_limit", limit);
+	if (status === 402)
+		return (
+			msg || "Your licence host limit for vulnerability scanning is reached."
+		);
+	return msg || error?.message || "Could not start the scan";
+};

@@ -20,7 +20,7 @@ vi.mock("../../contexts/ThemeContext", () => ({
 	useThemeOptional: () => ({ isGlass: false }),
 }));
 
-vi.mock("../../hooks/useMacLicenceGate", () => ({
+vi.mock("../../ee/macos/useMacLicenceGate", () => ({
 	useMacLicenceGate: () => ({
 		locked: false,
 		destination: null,
@@ -196,7 +196,7 @@ describe("Hosts filters are written to the URL", () => {
 		expect(params().get("hideStale")).toBe("true");
 
 		fireEvent.click(
-			screen.getAllByRole("button", { name: /^hostname\s*,/i })[0],
+			(await screen.findAllByRole("button", { name: /^hostname\s*,/i }))[0],
 		);
 		expect(params().get("order")).toBe("desc");
 		expect(params().has("sort")).toBe(false);

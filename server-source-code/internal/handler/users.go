@@ -40,6 +40,7 @@ type UsersHandler struct {
 	cfgResolver          *hostctx.ConfigResolver
 	cfg                  *config.Config
 	trustUnverifiedEmail func(context.Context) bool
+	passwords            *AuthHandler
 	tfaLockout           *store.TfaLockoutStore
 	audit                *store.AuditLogsStore
 	tfaReplay            *store.TfaReplayStore
@@ -704,6 +705,9 @@ func (h *UsersHandler) ResetPassword(w http.ResponseWriter, r *http.Request) {
 		}
 		Error(w, http.StatusInternalServerError, "Failed to reset password")
 		return
+	}
+	if actorID != userID {
+		h.passwords.clearOwnPasswordCount(r.Context(), userID)
 	}
 	if n := h.terminals.CloseUser(r.Context(), userID, TerminalCloseAccountChanged); n > 0 && h.log != nil {
 		h.log.Info("closed SSH terminals after a password reset", "user_id", userID, "terminals", n)

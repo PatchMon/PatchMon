@@ -31,6 +31,7 @@ import {
 	isInventoryStale,
 	linkProblemText,
 	METHOD_SENTENCES,
+	moreGuests,
 	onNode,
 } from "../../utils/hypervisorText";
 import HostSnapshots from "./HostSnapshots";
@@ -162,7 +163,7 @@ const NotLinked = ({ link, canManage }) => {
 				<p>
 					{single
 						? `Not linked. ${guestOnNode(free[0])} matches this host, but it matches another host too.`
-						: `Not linked, because ${free.length > 1 ? `${free.length} guests` : "more than one guest"} could be this host${free.length > 0 ? `: ${free.map((g) => guestOnNode(g)).join("; ")}` : ""}.`}
+						: `Not linked, because ${free.length > 1 ? `${free.length + (link.candidates_total ?? 0) - link.candidates.length} guests` : "more than one guest"} could be this host${free.length > 0 ? `: ${free.map((g) => guestOnNode(g)).join("; ")}${moreGuests(link)}` : ""}.`}
 				</p>
 				<p className="mt-1">
 					{canManage

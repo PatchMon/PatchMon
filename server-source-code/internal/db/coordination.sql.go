@@ -135,8 +135,7 @@ type CountPendingPredecessorsParams struct {
 	RuleID      string           `json:"rule_id"`
 }
 
-// Unfinished predecessor work due by due_at. The mutual tie-break stops two after rules waiting on each other;
-// see the design notes before changing it.
+// Unfinished predecessor work due by due_at. The mutual tie-break stops two after rules waiting on each other.
 func (q *Queries) CountPendingPredecessors(ctx context.Context, arg CountPendingPredecessorsParams) (int32, error) {
 	row := q.db.QueryRow(ctx, countPendingPredecessors,
 		arg.RebootsOnly,

@@ -10,6 +10,22 @@ const ALLOWED = new Set([
 	"pages/settings/Integrations.jsx",
 ]);
 
+// Proxmox as the host's own operating system, which decides how it is upgraded, not how guests are linked.
+const HOST_OS = new Set([
+	"components/AddHostWizard.jsx",
+	"components/PatchWizard.jsx",
+	"components/dashboard/osDistributionGroups.js",
+	"components/host/UpgradeMethodField.jsx",
+	"components/patching/SingleHostPatchReview.jsx",
+	"components/policies/PolicySettingsSections.jsx",
+	"components/reboot/RebootHostsModal.jsx",
+	"pages/hostdetail/CredentialsModal.jsx",
+	"utils/patchReview.js",
+	"utils/proxmox.js",
+	"utils/repoOsIcon.js",
+	"utils/runOutcome.js",
+]);
+
 const sources = (dir) =>
 	readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
 		const path = join(dir, entry.name);
@@ -26,7 +42,7 @@ describe("hypervisor platforms", () => {
 		const named = files
 			.filter((path) => /proxmox/i.test(readFileSync(path, "utf8")))
 			.map((path) => relative(SRC, path))
-			.filter((path) => !ALLOWED.has(path));
+			.filter((path) => !ALLOWED.has(path) && !HOST_OS.has(path));
 		expect(named).toEqual([]);
 	});
 });

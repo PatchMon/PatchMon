@@ -68,7 +68,7 @@ vi.mock("../../contexts/ThemeContext", () => ({
 	useThemeOptional: () => ({ isGlass: false }),
 }));
 
-vi.mock("../../hooks/useMacLicenceGate", () => ({
+vi.mock("../../ee/macos/useMacLicenceGate", () => ({
 	useMacLicenceGate: () => ({
 		locked: false,
 		destination: null,
@@ -207,6 +207,7 @@ describe("Hosts table config version", () => {
 				data: {
 					hosts_column_config: [
 						{ id: "host", visible: true, order: 1 },
+						{ id: "hostname", visible: true, order: 2 },
 						{ id: "agent_version", visible: true, order: 7 },
 					],
 				},
@@ -214,6 +215,7 @@ describe("Hosts table config version", () => {
 		);
 		renderHosts();
 		await screen.findAllByText("stale-config");
+		await screen.findAllByRole("columnheader", { name: /^hostname/i });
 		expect(
 			screen.queryByRole("columnheader", { name: /config version/i }),
 		).toBeNull();

@@ -15,6 +15,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/notifications"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/queue"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/util"
 	"github.com/hibiken/asynq"
 )
 
@@ -292,8 +293,15 @@ func (h *IntegrationsHandler) ReceiveDockerData(w http.ResponseWriter, r *http.R
 	}
 
 	var payload dockerPayloadReq
-	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
-		JSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid JSON body"})
+	done, err := decodeInLane(r, scanLane, dockerShape, &payload)
+	defer done()
+	if err != nil {
+		status, message := agentBodyRefusal(w, err)
+		if status != http.StatusBadRequest {
+			slog.Warn("docker data refused", "host_id", host.ID, "error", err)
+			recordRejectedActivity(h.reports, r, host.ID, "docker", nil, message, dockerStart)
+		}
+		JSON(w, status, map[string]string{"error": message})
 		return
 	}
 
@@ -457,8 +465,11 @@ func (h *IntegrationsHandler) ReceiveIntegrationStatus(w http.ResponseWriter, r 
 	}
 
 	var payload integrationStatusReq
-	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
-		JSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid JSON body"})
+	done, err := decodeAgentBody(r, integrationStatusShape, &payload)
+	defer done()
+	if err != nil {
+		status, message := agentBodyRefusal(w, err)
+		JSON(w, status, map[string]string{"error": message})
 		return
 	}
 
@@ -543,7 +554,7 @@ func (h *IntegrationsHandler) ReceiveIntegrationStatus(w http.ResponseWriter, r 
 	}
 
 	if payload.Integration == "compliance" {
-		statusJSON, _ := json.Marshal(statusData)
+		statusJSON, _ := util.MarshalPlain(statusData)
 		_ = h.hosts.UpdateComplianceScannerStatus(r.Context(), host.ID, statusJSON, time.Now())
 		if payload.Status == "ready" {
 			_ = h.hosts.UpdateComplianceEnabled(r.Context(), host.ID, payload.Enabled)
@@ -602,7 +613,7 @@ func (h *IntegrationsHandler) recordInstallOutcome(ctx context.Context, hostID, 
 	if err != nil || jobID == "" {
 		return
 	}
-	raw, err := json.Marshal(map[string]interface{}{"install_job_id": eventsJobID, "install_events": events})
+	raw, err := util.MarshalPlain(map[string]interface{}{"install_job_id": eventsJobID, "install_events": events})
 	if err != nil {
 		return
 	}

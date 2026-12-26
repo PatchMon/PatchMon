@@ -151,7 +151,7 @@ type MuxOpts struct {
 // When log is set and LOG_LEVEL=debug, task start/complete/error are logged.
 func Mux(opts MuxOpts) *asynq.ServeMux {
 	mux := asynq.NewServeMux()
-	mux.Use(canonicalPayloadHost(opts.PoolCache))
+	mux.Use(canonicalPayloadHost(opts.PoolCache), leasePools)
 	registry, db, log := opts.Registry, opts.DB, opts.Log
 	wrap := func(typ string, h asynq.Handler) asynq.Handler { return loggingHandler(typ, h, log) }
 	mux.Handle(TypeReportNow, wrap(TypeReportNow, NewReportNowHandler(registry, db, opts.PoolCache, log)))
@@ -168,6 +168,7 @@ func Mux(opts MuxOpts) *asynq.ServeMux {
 		mux.Handle(typ, wrap(typ, calendarRebuild))
 	}
 	mux.Handle(TypeCoordinationLoops, wrap(TypeCoordinationLoops, NewCoordinationLoopsHandler(db, opts.PoolCache, opts.RDB, opts.RedisCache, log)))
+	mux.Handle(TypeHypervisorMatch, wrap(TypeHypervisorMatch, NewHypervisorMatchHandler(db, opts.PoolCache, opts.RDB, opts.RedisCache, opts.QueueClient, log)))
 	mux.Handle(TypePendingApply, wrap(TypePendingApply, NewPendingApplyHandler(db, opts.PoolCache, opts.RDB, opts.RedisCache, opts.PendingApply, log)))
 	mux.Handle(TypeRefreshIntegrationStatus, wrap(TypeRefreshIntegrationStatus, NewRefreshIntegrationStatusHandler(registry, db, opts.PoolCache, log)))
 	mux.Handle(TypeDockerInventoryRefresh, wrap(TypeDockerInventoryRefresh, NewDockerInventoryRefreshHandler(registry, db, opts.PoolCache, log)))
@@ -322,6 +323,11 @@ func NewScheduler(opts asynq.RedisClientOpt, db *database.DB, log *slog.Logger) 
 
 	policySchedulerTask := asynq.NewTask(TypePolicyScheduler, nil)
 	if _, err := scheduler.Register("* * * * *", policySchedulerTask, asynq.Queue(QueuePolicyScheduler), asynq.MaxRetry(0), asynq.Retention(AutomationRetention)); err != nil {
+		return nil, err
+	}
+
+	hypervisorTask := asynq.NewTask(TypeHypervisorMatch, nil)
+	if _, err := scheduler.Register("23 * * * *", hypervisorTask, asynq.Queue(QueueAgentCommands), asynq.MaxRetry(1)); err != nil {
 		return nil, err
 	}
 

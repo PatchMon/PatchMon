@@ -2,13 +2,20 @@ package ai
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"log/slog"
+	"net"
 	"net/http"
+	"net/url"
 	"strings"
+	"time"
 	"unicode"
 
+	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/util"
 )
@@ -213,19 +220,19 @@ type callOptions struct {
 }
 
 // GetAssistance returns AI assistance for terminal questions.
-func (s *Service) GetAssistance(settings *models.Settings, question, context string, history []Message) (string, error) {
-	return s.callAI(settings, question, &callOptions{
+func (s *Service) GetAssistance(ctx context.Context, settings *models.Settings, question, context string, history []Message) (string, error) {
+	return s.callAI(ctx, settings, question, &callOptions{
 		maxTokens:   1024,
 		temperature: 0.7,
 	}, systemPromptAssistant, context, history)
 }
 
 // GetCompletion returns a command completion suggestion.
-func (s *Service) GetCompletion(settings *models.Settings, input, context string) (string, error) {
+func (s *Service) GetCompletion(ctx context.Context, settings *models.Settings, input, context string) (string, error) {
 	if len(strings.TrimSpace(input)) < 2 {
 		return "", nil
 	}
-	response, err := s.callAI(settings, "<typed>"+input+"</typed>", &callOptions{
+	response, err := s.callAI(ctx, settings, "<typed>"+input+"</typed>", &callOptions{
 		maxTokens:   100,
 		temperature: 0.2,
 	}, systemPromptCompletion, context, nil)
@@ -236,6 +243,79 @@ func (s *Service) GetCompletion(settings *models.Settings, input, context string
 }
 
 const maxCompletionLen = 200
+
+const maxResponseBytes = 4 << 20
+
+const maxErrorRunes = 500
+
+const callTimeout = 55 * time.Second
+
+// Redirects are not followed: the key is in a header, which would go along to the other host.
+var client = &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+
+// post makes every provider call and decodes the answer into out. Its errors are shown to users: a fixed text,
+// or the provider's own reply cut short.
+func post(ctx context.Context, provider, path, apiKey string, header map[string]string, body, out any) error {
+	name := providers[provider].name
+	ctx, cancel := context.WithTimeout(ctx, callTimeout)
+	defer cancel()
+	logged := func(err error) {
+		var ue *url.Error
+		if errors.As(err, &ue) {
+			err = ue.Err
+		}
+		if !errors.Is(err, context.Canceled) {
+			slog.Warn("AI provider call failed", "context", hostctx.TenantHostKey(ctx), "provider", name, "error", withoutKey(err.Error(), apiKey))
+		}
+	}
+	failed := func(err error) error {
+		logged(err)
+		var ne net.Error
+		if errors.As(err, &ne) && ne.Timeout() {
+			return fmt.Errorf("%s took too long to answer", name)
+		}
+		return fmt.Errorf("%s could not be reached. The server log has the details", name)
+	}
+
+	reqBody, err := json.Marshal(body)
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, providers[provider].baseURL+path, bytes.NewReader(reqBody))
+	if err != nil {
+		return failed(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	for k, v := range header {
+		req.Header.Set(k, v)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return failed(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes))
+	if err != nil {
+		return failed(err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("%s API error: %d - %s", name, resp.StatusCode, shorten(withoutKey(string(data), apiKey)))
+	}
+	if err := json.Unmarshal(data, out); err != nil {
+		logged(err)
+		return fmt.Errorf("%s sent an answer that PatchMon could not read. The server log has the details", name)
+	}
+	return nil
+}
+
+func withoutKey(s, apiKey string) string { return strings.ReplaceAll(s, apiKey, "[key]") }
+
+func shorten(s string) string {
+	if r := []rune(s); len(r) > maxErrorRunes {
+		return string(r[:maxErrorRunes]) + "…"
+	}
+	return s
+}
 
 func unwrapCompletion(s string) string {
 	if len(s) >= 2 && (s[0] == '`' || s[0] == '"' || s[0] == '\'') && s[len(s)-1] == s[0] {
@@ -284,7 +364,7 @@ func completionSuffix(input, out string) (string, bool) {
 	return suffix, true
 }
 
-func (s *Service) callAI(settings *models.Settings, prompt string, opts *callOptions, systemPrompt, context string, history []Message) (string, error) {
+func (s *Service) callAI(ctx context.Context, settings *models.Settings, prompt string, opts *callOptions, systemPrompt, context string, history []Message) (string, error) {
 	if s.enc == nil {
 		return "", fmt.Errorf("encryption not configured")
 	}
@@ -292,6 +372,7 @@ func (s *Service) callAI(settings *models.Settings, prompt string, opts *callOpt
 		return "", fmt.Errorf("AI API key not configured")
 	}
 	apiKey, err := s.enc.Decrypt(*settings.AiAPIKey)
+	apiKey = strings.TrimSpace(apiKey)
 	if err != nil || apiKey == "" {
 		return "", fmt.Errorf("failed to decrypt AI API key")
 	}
@@ -318,20 +399,20 @@ func (s *Service) callAI(settings *models.Settings, prompt string, opts *callOpt
 
 	switch provider {
 	case "openrouter":
-		return callOpenRouter(apiKey, model, messages, opts)
+		return callOpenRouter(ctx, apiKey, model, messages, opts)
 	case "anthropic":
-		return callAnthropic(apiKey, model, messages, opts)
+		return callAnthropic(ctx, apiKey, model, messages, opts)
 	case "openai":
-		return callOpenAI(apiKey, model, messages, opts)
+		return callOpenAI(ctx, apiKey, model, messages, opts)
 	case "gemini":
-		return callGemini(apiKey, model, messages, opts)
+		return callGemini(ctx, apiKey, model, messages, opts)
 	default:
 		return "", fmt.Errorf("unknown AI provider: %s", provider)
 	}
 }
 
 // OpenRouter
-func callOpenRouter(apiKey, model string, messages []Message, opts *callOptions) (string, error) {
+func callOpenRouter(ctx context.Context, apiKey, model string, messages []Message, opts *callOptions) (string, error) {
 	cfg := providers["openrouter"]
 	if model == "" {
 		model = cfg.defaultModel
@@ -348,25 +429,6 @@ func callOpenRouter(apiKey, model string, messages []Message, opts *callOptions)
 	} else if !strings.HasPrefix(model, "anthropic/") {
 		body["temperature"] = opts.temperature
 	}
-	reqBody, _ := json.Marshal(body)
-	req, err := http.NewRequest("POST", cfg.baseURL+"/chat/completions", bytes.NewReader(reqBody))
-	if err != nil {
-		return "", err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+apiKey)
-	req.Header.Set("HTTP-Referer", "https://patchmon.app")
-	req.Header.Set("X-Title", "PatchMon Terminal Assistant")
-
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return "", err
-	}
-	defer func() { _ = resp.Body.Close() }()
-	data, _ := io.ReadAll(resp.Body)
-	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("OpenRouter API error: %d - %s", resp.StatusCode, string(data))
-	}
 	var out struct {
 		Choices []struct {
 			Message struct {
@@ -375,7 +437,12 @@ func callOpenRouter(apiKey, model string, messages []Message, opts *callOptions)
 			FinishReason string `json:"finish_reason"`
 		} `json:"choices"`
 	}
-	if err := json.Unmarshal(data, &out); err != nil {
+	err := post(ctx, "openrouter", "/chat/completions", apiKey, map[string]string{
+		"Authorization": "Bearer " + apiKey,
+		"HTTP-Referer":  "https://patchmon.app",
+		"X-Title":       "PatchMon Terminal Assistant",
+	}, body, &out)
+	if err != nil {
 		return "", err
 	}
 	if len(out.Choices) == 0 {
@@ -388,7 +455,7 @@ func callOpenRouter(apiKey, model string, messages []Message, opts *callOptions)
 }
 
 // Anthropic
-func callAnthropic(apiKey, model string, messages []Message, opts *callOptions) (string, error) {
+func callAnthropic(ctx context.Context, apiKey, model string, messages []Message, opts *callOptions) (string, error) {
 	cfg := providers["anthropic"]
 	if model == "" {
 		model = cfg.defaultModel
@@ -412,24 +479,6 @@ func callAnthropic(apiKey, model string, messages []Message, opts *callOptions) 
 	if thinking, ok := anthropicThinking[model]; ok {
 		body["thinking"] = thinking
 	}
-	reqBody, _ := json.Marshal(body)
-	req, err := http.NewRequest("POST", cfg.baseURL+"/messages", bytes.NewReader(reqBody))
-	if err != nil {
-		return "", err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("x-api-key", apiKey)
-	req.Header.Set("anthropic-version", "2023-06-01")
-
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return "", err
-	}
-	defer func() { _ = resp.Body.Close() }()
-	data, _ := io.ReadAll(resp.Body)
-	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("anthropic API error: %d - %s", resp.StatusCode, string(data))
-	}
 	var out struct {
 		Content []struct {
 			Type string `json:"type"`
@@ -437,7 +486,11 @@ func callAnthropic(apiKey, model string, messages []Message, opts *callOptions) 
 		} `json:"content"`
 		StopReason string `json:"stop_reason"`
 	}
-	if err := json.Unmarshal(data, &out); err != nil {
+	err := post(ctx, "anthropic", "/messages", apiKey, map[string]string{
+		"x-api-key":         apiKey,
+		"anthropic-version": "2023-06-01",
+	}, body, &out)
+	if err != nil {
 		return "", err
 	}
 	var text strings.Builder
@@ -458,7 +511,7 @@ func callAnthropic(apiKey, model string, messages []Message, opts *callOptions) 
 }
 
 // OpenAI
-func callOpenAI(apiKey, model string, messages []Message, opts *callOptions) (string, error) {
+func callOpenAI(ctx context.Context, apiKey, model string, messages []Message, opts *callOptions) (string, error) {
 	cfg := providers["openai"]
 	if model == "" {
 		model = cfg.defaultModel
@@ -474,23 +527,6 @@ func callOpenAI(apiKey, model string, messages []Message, opts *callOptions) (st
 		body["max_tokens"] = opts.maxTokens
 		body["temperature"] = opts.temperature
 	}
-	reqBody, _ := json.Marshal(body)
-	req, err := http.NewRequest("POST", cfg.baseURL+"/chat/completions", bytes.NewReader(reqBody))
-	if err != nil {
-		return "", err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+apiKey)
-
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return "", err
-	}
-	defer func() { _ = resp.Body.Close() }()
-	data, _ := io.ReadAll(resp.Body)
-	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("OpenAI API error: %d - %s", resp.StatusCode, string(data))
-	}
 	var out struct {
 		Choices []struct {
 			Message struct {
@@ -499,7 +535,8 @@ func callOpenAI(apiKey, model string, messages []Message, opts *callOptions) (st
 			FinishReason string `json:"finish_reason"`
 		} `json:"choices"`
 	}
-	if err := json.Unmarshal(data, &out); err != nil {
+	err := post(ctx, "openai", "/chat/completions", apiKey, map[string]string{"Authorization": "Bearer " + apiKey}, body, &out)
+	if err != nil {
 		return "", err
 	}
 	if len(out.Choices) == 0 {
@@ -512,7 +549,7 @@ func callOpenAI(apiKey, model string, messages []Message, opts *callOptions) (st
 }
 
 // Gemini
-func callGemini(apiKey, model string, messages []Message, opts *callOptions) (string, error) {
+func callGemini(ctx context.Context, apiKey, model string, messages []Message, opts *callOptions) (string, error) {
 	cfg := providers["gemini"]
 	if model == "" {
 		model = cfg.defaultModel
@@ -557,23 +594,6 @@ func callGemini(apiKey, model string, messages []Message, opts *callOptions) (st
 	if systemInstruction != nil {
 		body["systemInstruction"] = systemInstruction
 	}
-	reqBody, _ := json.Marshal(body)
-	url := fmt.Sprintf("%s/models/%s:generateContent?key=%s", cfg.baseURL, model, apiKey)
-	req, err := http.NewRequest("POST", url, bytes.NewReader(reqBody))
-	if err != nil {
-		return "", err
-	}
-	req.Header.Set("Content-Type", "application/json")
-
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return "", err
-	}
-	defer func() { _ = resp.Body.Close() }()
-	data, _ := io.ReadAll(resp.Body)
-	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("gemini API error: %d - %s", resp.StatusCode, string(data))
-	}
 	var out struct {
 		Candidates []struct {
 			Content struct {
@@ -585,7 +605,8 @@ func callGemini(apiKey, model string, messages []Message, opts *callOptions) (st
 			FinishReason string `json:"finishReason"`
 		} `json:"candidates"`
 	}
-	if err := json.Unmarshal(data, &out); err != nil {
+	err := post(ctx, "gemini", "/models/"+model+":generateContent", apiKey, map[string]string{"x-goog-api-key": apiKey}, body, &out)
+	if err != nil {
 		return "", err
 	}
 	if len(out.Candidates) == 0 {

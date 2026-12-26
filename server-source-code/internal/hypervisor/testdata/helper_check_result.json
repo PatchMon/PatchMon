@@ -1,0 +1,14 @@
+{
+	"ready": true,
+	"code": null,
+	"locked": false,
+	"storage": [
+		{
+			"name": "local-lvm",
+			"type": "lvmthin",
+			"used_percent": 71,
+			"metadata_percent": 3
+		}
+	],
+	"uncovered_mounts": 0
+}

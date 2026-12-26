@@ -15,12 +15,13 @@ import (
 	"regexp"
 	"runtime"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"patchmon-agent/ee/macpackages"
+	"patchmon-agent/ee/vulnscan"
 	"patchmon-agent/internal/client"
 	"patchmon-agent/internal/config"
 	"patchmon-agent/internal/integrations"
@@ -31,6 +32,7 @@ import (
 	"patchmon-agent/internal/pkgversion"
 	"patchmon-agent/internal/privileged"
 	"patchmon-agent/internal/procgroup"
+	"patchmon-agent/internal/proxmox"
 	"patchmon-agent/internal/system"
 	"patchmon-agent/internal/utils"
 	"patchmon-agent/internal/winsec"
@@ -454,7 +456,8 @@ func runServiceLoop(stopCh <-chan struct{}) error {
 	if effectiveStopCh == nil {
 		effectiveStopCh = make(chan struct{}) // never closed
 	}
-	startVulnScheduler(effectiveStopCh, apiID)
+	vulnScanner().Start(effectiveStopCh, apiID)
+	startGuestInventory(effectiveStopCh)
 
 	for {
 		select {
@@ -560,7 +563,7 @@ func runServiceLoop(stopCh <-chan struct{}) error {
 				go refreshDockerInventory(ctx)
 			case "vuln_scan":
 				logger.Info("Running vulnerability inventory scan on server request...")
-				go runVulnScan("server request", false)
+				go vulnScanner().Run("server request", false)
 			case "docker_image_check":
 				logger.Info("Running Docker image update check on server request...")
 				go triggerDockerImageCheck(ctx)
@@ -1492,7 +1495,7 @@ type wsMsg struct {
 	packageNames       []string
 	dryRun             bool
 	windowsPatch       packages.WindowsPatchRequest
-	macosScope         packages.MacOSPatchScope
+	macosScope         macpackages.MacOSPatchScope
 	runOptions         *runOptions
 	packageVersions    map[string]string
 	patchParseError    string
@@ -1522,7 +1525,7 @@ var (
 // whose Homebrew names and softwareupdate labels need a separate validator.
 func validPatchPackageName(name string) bool {
 	if runtime.GOOS == "darwin" {
-		return packages.ValidMacOSPackageName(name)
+		return macpackages.ValidMacOSPackageName(name)
 	}
 	return validAptPackagePattern.MatchString(name) || privileged.ValidPackageName("apt", name)
 }
@@ -1876,13 +1879,16 @@ func connectOnce(out chan<- wsMsg, backoff *time.Duration) (connected bool, err 
 	header := http.Header{}
 	header.Set("X-API-ID", apiID)
 	header.Set("X-API-KEY", apiKey)
-	caps := []string{capabilityPatchRunOptions, capabilityPinnedVersions}
+	caps := []string{capabilityPatchRunOptions, capabilityPinnedVersions, capabilitySSHProxyOwnAddress}
 	if runtime.GOOS == "darwin" {
 		caps = append(caps, capabilityMacOSConfirmedUpdates)
 	}
-	vulnAnnounced := vulnCapable()
+	vulnAnnounced := vulnscan.Capable()
 	if vulnAnnounced {
 		caps = append(caps, "vuln-inventory")
+	}
+	if isHypervisorNode() {
+		caps = append(caps, capabilityGuestInventory)
 	}
 	header.Set("X-Agent-Capabilities", strings.Join(caps, ","))
 
@@ -1913,8 +1919,8 @@ func connectOnce(out chan<- wsMsg, backoff *time.Duration) (connected bool, err 
 	}()
 
 	go runWSPingLoop(conn, wsPingPeriod, done)
-	if vulnSupported() {
-		go watchVulnCapability(vulnAnnounced, time.Minute, vulnCapable, func() { _ = conn.Close() }, done)
+	if vulnscan.Supported() {
+		go vulnScanner().WatchCapability(vulnAnnounced, time.Minute, vulnscan.Capable, func() { _ = conn.Close() }, done)
 	}
 
 	configureWSDeadlines(conn)
@@ -1923,6 +1929,7 @@ func connectOnce(out chan<- wsMsg, backoff *time.Duration) (connected bool, err 
 	conn.SetReadLimit(64 * 1024)
 
 	logger.WithField("url", logutil.Sanitize(wsURL)).Info("WebSocket connected")
+	requestGuestInventory()
 
 	// Store connection globally for SSH proxy handlers
 	globalWsConnMu.Lock()
@@ -2017,20 +2024,20 @@ func connectOnce(out chan<- wsMsg, backoff *time.Duration) (connected bool, err 
 			Rows       int    `json:"rows"`        // Terminal rows
 			Data       string `json:"data"`        // SSH input data
 			// run_patch fields
-			PatchRunID      string                        `json:"patch_run_id"`
-			PatchType       string                        `json:"patch_type"`
-			PackageName     string                        `json:"package_name"`
-			PackageNames    []string                      `json:"package_names"`
-			DryRun          bool                          `json:"dry_run"`
-			Targets         []packages.WindowsPatchTarget `json:"targets"`
-			IncludeUpdates  *bool                         `json:"include_updates"`
-			MacOSScope      *packages.MacOSPatchScopeJSON `json:"macos_scope"`
-			RunOptions      *runOptions                   `json:"run_options"`
-			PackageVersions map[string]string             `json:"package_versions"`
-			IncludeApps     *bool                         `json:"include_apps"`
-			RebootID        string                        `json:"reboot_id"`
-			DelaySeconds    int                           `json:"delay_seconds"`
-			Reason          string                        `json:"reason"`
+			PatchRunID      string                           `json:"patch_run_id"`
+			PatchType       string                           `json:"patch_type"`
+			PackageName     string                           `json:"package_name"`
+			PackageNames    []string                         `json:"package_names"`
+			DryRun          bool                             `json:"dry_run"`
+			Targets         []packages.WindowsPatchTarget    `json:"targets"`
+			IncludeUpdates  *bool                            `json:"include_updates"`
+			MacOSScope      *macpackages.MacOSPatchScopeJSON `json:"macos_scope"`
+			RunOptions      *runOptions                      `json:"run_options"`
+			PackageVersions map[string]string                `json:"package_versions"`
+			IncludeApps     *bool                            `json:"include_apps"`
+			RebootID        string                           `json:"reboot_id"`
+			DelaySeconds    int                              `json:"delay_seconds"`
+			Reason          string                           `json:"reason"`
 		}
 		if err := json.Unmarshal(data, &payload); err != nil {
 			logger.WithError(err).WithField("message_bytes", len(data)).Warn("Failed to parse WebSocket message")
@@ -2575,16 +2582,24 @@ var dpkgConfOptions = []string{
 
 var aptRetriesOff = []string{"-o", "Acquire::Retries=0"}
 
-// aptUpgradeArgs builds the apt-get arguments for a full upgrade.
-func aptUpgradeArgs(dryRun, disableRetries bool) []string {
+// aptUpgradeVerb is the apt-get upgrade command, without options that depend on the run.
+func aptUpgradeVerb(full bool) []string {
+	if full {
+		return []string{"dist-upgrade"}
+	}
+	return []string{"--with-new-pkgs", "upgrade"}
+}
+
+// aptUpgradeArgs builds the apt-get arguments for upgrading every package.
+func aptUpgradeArgs(dryRun, disableRetries, full bool) []string {
 	if dryRun {
-		return []string{"-s", "--with-new-pkgs", "upgrade"}
+		return append([]string{"-s"}, aptUpgradeVerb(full)...)
 	}
 	args := slices.Clone(dpkgConfOptions)
 	if disableRetries {
 		args = append(args, aptRetriesOff...)
 	}
-	return append(args, "--with-new-pkgs", "upgrade", "-y")
+	return append(append(args, aptUpgradeVerb(full)...), "-y")
 }
 
 // ucsUpgradeArgs keeps univention-upgrade to the installed release: no App Center app updates
@@ -2604,17 +2619,20 @@ func ucsUpgradeRefusal(release string) string {
 	return ""
 }
 
-// aptOnlyUpgradeArgs builds the apt-get arguments for upgrading named packages.
-func aptOnlyUpgradeArgs(dryRun, disableRetries bool, packageNames []string) []string {
+// aptOnlyUpgradeArgs builds the apt-get arguments for upgrading named packages. Nothing may be appended to them: apt reads all that follows "--" as names.
+func aptOnlyUpgradeArgs(dryRun, disableRetries, noRemove bool, packageNames []string) []string {
 	if dryRun {
-		return append([]string{"-s", "--only-upgrade", "install"}, packageNames...)
+		return append([]string{"-s", "--only-upgrade", "install", "--"}, packageNames...)
 	}
 	args := slices.Clone(dpkgConfOptions)
 	if disableRetries {
 		args = append(args, aptRetriesOff...)
 	}
 	args = append(args, "--only-upgrade", "install", "-y")
-	return append(args, packageNames...)
+	if noRemove {
+		args = append(args, "--no-remove")
+	}
+	return append(append(args, "--"), packageNames...)
 }
 
 // pacmanSelectedPatchUnsupported must match the server's message for the same refusal.
@@ -2769,6 +2787,7 @@ type patchEnv struct {
 	includeFreeBSDBase bool
 	ucsUpgrade         bool
 	ucsRelease         string
+	proxmox            *proxmox.Product
 }
 
 func preparePatch(req *privileged.Request) (patchEnv, string, error) {
@@ -2805,6 +2824,18 @@ func preparePatch(req *privileged.Request) (patchEnv, string, error) {
 			if msg := ucsUpgradeRefusal(pe.ucsRelease); msg != "" {
 				return pe, msg, errors.New(msg)
 			}
+		}
+		if _, err := exec.LookPath("dpkg-query"); err != nil {
+			msg := "dpkg-query not found, so PatchMon cannot tell whether this is a Proxmox host. Nothing was changed"
+			return pe, msg, errors.New(msg)
+		}
+		p, ok, err := proxmox.Detect()
+		if err != nil {
+			msg := "could not tell whether this is a Proxmox host, so nothing was changed: " + err.Error()
+			return pe, msg, errors.New(msg)
+		}
+		if ok && !packages.IsUCS() {
+			pe.proxmox = &p
 		}
 		pe.env = append(os.Environ(), "DEBIAN_FRONTEND=noninteractive")
 		pe.upgradeBin = "apt-get"
@@ -2896,6 +2927,7 @@ func runPatchSteps(ctx context.Context, req *privileged.Request, grant privilege
 		}
 	}
 	apt := func(args ...string) []string { return append(append([]string{}, lockArgs...), args...) }
+	guard := aptGuard{sink: sink, env: pe.env, proxmox: pe.proxmox}
 
 	if pe.includeFreeBSDBase {
 		if err, abort := runStep(false, "freebsd-update fetch", "freebsd-update fetch failed: %w", pe.freeBSDUpdateBin, "fetch", "--not-running-from-cron"); abort {
@@ -2923,6 +2955,10 @@ func runPatchSteps(ctx context.Context, req *privileged.Request, grant privilege
 		case "apt":
 			if err, abort := runStep(false, "apt-get update", "apt-get update failed: %w", "apt-get", apt("update", "-qq")...); abort {
 				stepErr = err
+				if proxmoxEnterpriseRefusal(lastStepOutput) {
+					sink.WriteString("[patchmon] " + proxmoxEnterpriseRefused + ".\n")
+					stepErr = errors.New(proxmoxEnterpriseRefused)
+				}
 			}
 		case "pkg":
 			if err, abort := runStep(false, "pkg update", "pkg update failed: %w", pe.upgradeBin, "update"); abort {
@@ -2940,6 +2976,13 @@ func runPatchSteps(ctx context.Context, req *privileged.Request, grant privilege
 		}
 	}
 
+	if stepErr == nil && pkgManager == "apt" {
+		var hook []string
+		if hook, stepErr = guard.hookArgs(); stepErr == nil {
+			lockArgs = append(lockArgs, hook...)
+		}
+	}
+
 	if stepErr == nil && !ownRunner {
 		if patchType == "patch_all" {
 			switch pkgManager {
@@ -2948,8 +2991,15 @@ func runPatchSteps(ctx context.Context, req *privileged.Request, grant privilege
 					if dryRun {
 						if err, abort := runStep(false, "apt-get -s dist-upgrade", "apt-get -s dist-upgrade failed: %w", "apt-get", "-s", "dist-upgrade"); abort {
 							stepErr = err
+						} else {
+							stepErr = guard.checkDryRun(ctx, lastStepOutput, "dist-upgrade")
 						}
-					} else if err, abort := runStep(false, "univention-upgrade", "univention-upgrade failed: %w", "univention-upgrade", ucsUpgradeArgs(pe.ucsRelease)...); abort {
+						break
+					}
+					if _, stepErr = guard.check(ctx, "dist-upgrade"); stepErr != nil {
+						break
+					}
+					if err, abort := runStep(false, "univention-upgrade", "univention-upgrade failed: %w", "univention-upgrade", ucsUpgradeArgs(pe.ucsRelease)...); abort {
 						stepErr = err
 					}
 					break
@@ -2962,14 +3012,31 @@ func runPatchSteps(ctx context.Context, req *privileged.Request, grant privilege
 				// this flag PatchMon reports the meta-packages as outdated,
 				// applies the patch, installs nothing, and reports them as
 				// outdated again forever.
+				full := pe.proxmox != nil
+				verb := "upgrade"
+				if full {
+					verb = "dist-upgrade"
+					sink.WriteString("[patchmon] " + pe.proxmox.UpgradeMethod() + ".\n")
+				}
 				if dryRun {
-					if err, abort := runStep(false, "apt-get -s upgrade", "apt-get -s upgrade failed: %w", "apt-get", aptUpgradeArgs(true, aptDisableRetries)...); abort {
+					if err, abort := runStep(false, "apt-get -s "+verb, "apt-get -s "+verb+" failed: %w", "apt-get", aptUpgradeArgs(true, aptDisableRetries, full)...); abort {
 						stepErr = err
+					} else {
+						stepErr = guard.checkDryRun(ctx, lastStepOutput, aptUpgradeVerb(full)...)
 					}
-				} else {
-					if err, abort := runStep(false, "apt-get upgrade", "apt-get upgrade failed: %w", "apt-get", apt(aptUpgradeArgs(false, aptDisableRetries)...)...); abort {
-						stepErr = err
-					}
+					break
+				}
+				removals, err := guard.check(ctx, aptUpgradeVerb(full)...)
+				if err != nil {
+					stepErr = err
+					break
+				}
+				args := apt(aptUpgradeArgs(false, aptDisableRetries, full)...)
+				if full && len(removals) == 0 {
+					args = append(args, "--no-remove")
+				}
+				if err, abort := runStep(false, "apt-get "+verb, "apt-get "+verb+" failed: %w", "apt-get", args...); abort {
+					stepErr = aptStepError(err, lastStepOutput)
 				}
 			case "pkg":
 				if dryRun {
@@ -3024,16 +3091,26 @@ func runPatchSteps(ctx context.Context, req *privileged.Request, grant privilege
 			}
 			switch pkgManager {
 			case "apt":
+				if pe.proxmox != nil {
+					sink.WriteString(proxmoxPartialUpgrade)
+				}
+				targets := pinned(req, "=")
 				if dryRun {
-					args := aptOnlyUpgradeArgs(true, aptDisableRetries, pinned(req, "="))
-					if err, abort := runStep(false, "apt-get -s --only-upgrade install", "apt-get -s --only-upgrade install failed: %w", "apt-get", args...); abort {
+					if err, abort := runStep(false, "apt-get -s --only-upgrade install", "apt-get -s --only-upgrade install failed: %w", "apt-get", aptOnlyUpgradeArgs(true, aptDisableRetries, false, targets)...); abort {
 						stepErr = err
+					} else {
+						stepErr = guard.checkDryRun(ctx, lastStepOutput, append([]string{"--only-upgrade", "install", "--"}, targets...)...)
 					}
-				} else {
-					args := apt(aptOnlyUpgradeArgs(false, aptDisableRetries, pinned(req, "="))...)
-					if err, abort := runStep(false, "apt-get --only-upgrade install", "apt-get --only-upgrade install failed: %w", "apt-get", args...); abort {
-						stepErr = err
-					}
+					break
+				}
+				removals, err := guard.check(ctx, append([]string{"--only-upgrade", "install", "--"}, targets...)...)
+				if err != nil {
+					stepErr = err
+					break
+				}
+				args := apt(aptOnlyUpgradeArgs(false, aptDisableRetries, pe.proxmox != nil && len(removals) == 0, targets)...)
+				if err, abort := runStep(false, "apt-get --only-upgrade install", "apt-get --only-upgrade install failed: %w", "apt-get", args...); abort {
+					stepErr = aptStepError(err, lastStepOutput)
 				}
 			case "pkg":
 				if len(pe.freeBSDPkgTargets) > 0 {
@@ -3067,13 +3144,25 @@ func runPatchSteps(ctx context.Context, req *privileged.Request, grant privilege
 		}
 	}
 
+	var autoremoved []string
 	if stepErr == nil && req.WantsCleanup() {
 		applyCleanupVerdict(req, grant, true, sink)
+		autoremoved = guardAptAutoremove(ctx, guard, req)
 	}
 	if (stepErr == nil && req.WantsCleanup()) || (req.AptLockWaitSeconds > 0 && pkgManager != "apt") {
 		steps, notes := cleanupPlan(pkgManager, pe.upgradeBin, req, lockArgs)
 		for _, n := range notes {
 			sink.WriteString(runOptionsNote(n))
+		}
+		for i := range steps {
+			if steps[i].label == "apt-get autoremove" {
+				steps[i].onSuccess = func(output string) {
+					if len(autoremoved) == 0 {
+						autoremoved = aptRemovedPackages(output)
+					}
+					guard.report(autoremoved)
+				}
+			}
 		}
 		if stepErr == nil {
 			runCleanup(ctx, sink, pe.env, pkgManager, steps)
@@ -3703,8 +3792,7 @@ func handleSSHProxy(m wsMsg, conn *websocket.Conn) {
 	}
 
 	// Connect to SSH server
-	address := net.JoinHostPort(host, strconv.Itoa(port))
-	client, err := ssh.Dial("tcp", address, config)
+	client, err := dialOwnSSH(host, port, config)
 	if err != nil {
 		logger.WithError(err).Error("Failed to connect to SSH server")
 		sendSSHProxyError(conn, sessionID, fmt.Sprintf("Failed to connect: %v", err))

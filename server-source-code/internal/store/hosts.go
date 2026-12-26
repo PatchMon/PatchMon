@@ -15,6 +15,12 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+// ErrEnrolmentDailyLimit means the enrolment token has created as many hosts today as it may.
+var ErrEnrolmentDailyLimit = errors.New("the enrolment token's daily host limit is reached")
+
+// ErrEnrolmentTokenUnusable means the enrolment token was deleted, switched off or expired before the host was created.
+var ErrEnrolmentTokenUnusable = errors.New("the enrolment token can no longer be used")
+
 // HostsStore provides host access via sqlc.
 type HostsStore struct {
 	db    database.DBProvider
@@ -229,7 +235,8 @@ func (s *HostsStore) Create(ctx context.Context, h *models.Host) error {
 	return s.CreateWithGroups(ctx, h, nil, nil)
 }
 
-// CreateWithGroups creates the host and its group memberships in one transaction. With a check it runs
+// CreateWithGroups creates the host and its group memberships in one transaction, which also counts a host with an
+// enrolment token against that token's daily limit (ErrEnrolmentDailyLimit) and needs the token to be usable (ErrEnrolmentTokenUnusable). With a check it runs
 // the policy write check around the memberships, so a refused group leaves no host behind.
 func (s *HostsStore) CreateWithGroups(ctx context.Context, h *models.Host, groupIDs []string, check PolicyWriteCheck) error {
 	d := s.db.DB(ctx)
@@ -264,7 +271,7 @@ func (s *HostsStore) CreateWithGroups(ctx context.Context, h *models.Host, group
 		EnrolmentTokenID:       h.EnrolmentTokenID,
 		EnrolmentMachineID:     h.EnrolmentMachineID,
 	}
-	if s.seats == nil && len(groupIDs) == 0 {
+	if s.seats == nil && len(groupIDs) == 0 && h.EnrolmentTokenID == nil {
 		return d.Queries.CreateHost(ctx, params)
 	}
 	var seatCheck func(context.Context, SeatTx) error
@@ -284,6 +291,22 @@ func (s *HostsStore) CreateWithGroups(ctx context.Context, h *models.Host, group
 	if check != nil && len(groupIDs) > 0 {
 		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtext('policies_write'))"); err != nil {
 			return err
+		}
+	}
+	if h.EnrolmentTokenID != nil {
+		n, err := q.ReserveAutoEnrollmentHost(ctx, *h.EnrolmentTokenID)
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			usable, err := q.AutoEnrollmentTokenUsable(ctx, *h.EnrolmentTokenID)
+			if err != nil {
+				return err
+			}
+			if !usable {
+				return ErrEnrolmentTokenUnusable
+			}
+			return ErrEnrolmentDailyLimit
 		}
 	}
 	if seatCheck != nil {
@@ -719,6 +742,7 @@ func (s *HostsStore) Delete(ctx context.Context, id string) error {
 	if err := d.Queries.DeleteHost(ctx, id); err != nil {
 		return err
 	}
+	matchAfterHostDelete(ctx, d)
 	if s.seats != nil {
 		s.seats.HostsChanged(ctx)
 	}
@@ -734,6 +758,7 @@ func (s *HostsStore) DeleteMany(ctx context.Context, ids []string) (int64, error
 	if err := d.Queries.DeleteHostsByIDs(ctx, ids); err != nil {
 		return 0, err
 	}
+	matchAfterHostDelete(ctx, d)
 	if s.seats != nil {
 		s.seats.HostsChanged(ctx)
 	}
@@ -873,6 +898,8 @@ func (s *HostsStore) SetLicenseRefused(ctx context.Context, id, platform string)
 const (
 	ReportRejectedBodyTooLarge    = "report_body_too_large"
 	ReportRejectedTooManyPackages = "report_too_many_packages"
+	ReportRejectedTooManyEntries  = "report_too_many_entries"
+	ReportRejectedTextTooLong     = "report_text_too_long"
 )
 
 // MarkReportRejected flags a refused report, keeping the first refusal time; true means newly flagged.

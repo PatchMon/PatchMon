@@ -1,14 +1,15 @@
 package packages
 
 import (
-	"reflect"
+	"fmt"
 	"slices"
+	"strings"
 	"testing"
 
-	"patchmon-agent/internal/macos"
 	"patchmon-agent/pkg/models"
 
 	"github.com/sirupsen/logrus"
+	"github.com/sirupsen/logrus/hooks/test"
 )
 
 // Captured from apt 2.6.2 and 3.0.4 with a local repository whose Release fields span lines.
@@ -44,6 +45,28 @@ func TestParseAPTUpgradeNames(t *testing.T) {
 		out := m.parseAPTUpgrade("Inst " + name + " [1:1.0~rc1+b1] (1:1.0+b2 Debian:12/stable [amd64])\n")
 		if got := len(out) == 1 && out[0].Name == name && out[0].AvailableVersion == "1:1.0+b2"; got != want {
 			t.Errorf("%q accepted = %v, want %v (%+v)", name, got, want, out)
+		}
+	}
+}
+
+func TestParseAPTUpgradeWarnsOncePerRefusedName(t *testing.T) {
+	logger, hook := test.NewNullLogger()
+	m := NewAPTManager(logger, CacheRefreshConfig{})
+	const row = " [1.0] (2.0 Debian:12/stable [amd64])\n"
+	out := strings.Repeat("Inst -oPM::Marker=1"+row, 2) + "Inst jq" + row + "Inst a/b" + row
+	for run := 1; run <= 2; run++ {
+		hook.Reset()
+		if got := updateNames(m.parseAPTUpgrade(out)); !slices.Equal(got, []string{"jq"}) {
+			t.Errorf("run %d reported %q, want only jq", run, got)
+		}
+		var warned []string
+		for _, e := range hook.AllEntries() {
+			if e.Level == logrus.WarnLevel {
+				warned = append(warned, fmt.Sprint(e.Data["package"]))
+			}
+		}
+		if want := []string{"-oPM::Marker=1", "a/b"}; !slices.Equal(warned, want) {
+			t.Errorf("run %d warned about %q, want %q", run, warned, want)
 		}
 	}
 }
@@ -93,29 +116,5 @@ func TestParseUpgradablePackagesStopsAtObsoletes(t *testing.T) {
 				t.Errorf("got %q, want %q", got, want)
 			}
 		})
-	}
-}
-
-func TestPlanMacOSPatchSkipsNamesThatReadAsOptions(t *testing.T) {
-	inv := MacOSInventory{
-		Brew: BrewInventory{Items: map[string]BrewItem{
-			"formula:--x": {Name: "--x", ShortName: "--x", Kind: BrewKindFormula, Outdated: true},
-			"formula:jq":  {Name: "jq", ShortName: "jq", Kind: BrewKindFormula, Outdated: true},
-		}},
-		SoftwareUpdates: []macos.SoftwareUpdate{{Label: "--all"}, {Label: "Safari 27.1-1"}},
-	}
-	plan := PlanMacOSPatch(inv, true, nil)
-	if len(plan.Formulae) != 1 || plan.Formulae[0].Name != "jq" {
-		t.Errorf("formulae: %+v", plan.Formulae)
-	}
-	if len(plan.SoftwareUpdates) != 1 || plan.SoftwareUpdates[0].Name != "Safari 27.1-1" {
-		t.Errorf("software updates: %+v", plan.SoftwareUpdates)
-	}
-	var skipped []string
-	for _, s := range plan.Skipped {
-		skipped = append(skipped, s.Name)
-	}
-	if !reflect.DeepEqual(skipped, []string{"--x", "--all"}) {
-		t.Errorf("skipped: %q", skipped)
 	}
 }

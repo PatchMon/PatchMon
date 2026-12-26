@@ -19,7 +19,6 @@ import {
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import PageHeader from "../../components/layout/PageHeader";
-import { MacSkippedNotice } from "../../components/macos/lazy";
 import {
 	PackageListDisplay,
 	PackageNameList,
@@ -28,6 +27,7 @@ import { PatchRunStatusBadge } from "../../components/PatchRunStatusBadge";
 import ApprovalReviewCard from "../../components/patching/ApprovalReviewCard";
 import DeclineRunModal from "../../components/patching/DeclineRunModal";
 import FailureCausePanel from "../../components/patching/FailureCausePanel";
+import RemovedPackagesNotice from "../../components/patching/RemovedPackagesNotice";
 import RunItemsCard from "../../components/patching/RunItemsCard";
 import RunOutcomeCard from "../../components/patching/RunOutcomeCard";
 import RunSteps from "../../components/patching/RunSteps";
@@ -35,6 +35,7 @@ import ModalPortal from "../../components/ui/ModalPortal";
 import { useDialogFocus } from "../../components/ui/useDialogFocus";
 import { useAuthOptional } from "../../contexts/AuthContext";
 import { useToast } from "../../contexts/ToastContext";
+import { MacSkippedNotice } from "../../ee/macos/lazy";
 import { formatDate } from "../../utils/api";
 import {
 	snapshotRefusalText,
@@ -951,6 +952,8 @@ const RunDetail = () => {
 					{!notice && <MacSkippedNotice run={run} />}
 
 					<RunSteps run={run} canManage={canManage} />
+
+					<RemovedPackagesNotice run={run} />
 
 					<RunItemsCard items={run.items} />
 

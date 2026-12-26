@@ -1,11 +1,13 @@
 package handler
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net"
 	"net/http"
@@ -18,6 +20,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/agentregistry"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/netguard"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/sshproxy"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 	"github.com/gorilla/websocket"
@@ -39,6 +42,7 @@ type SshTerminalWSHandler struct {
 	permissions *store.PermissionsStore
 	registry    *agentregistry.Registry
 	conns       *TerminalConns
+	current     func(context.Context) bool
 	proxySess   *sshproxy.Sessions
 	upgrader    websocket.Upgrader
 	log         *slog.Logger
@@ -81,6 +85,12 @@ func NewSshTerminalWSHandler(
 // WithTerminalConns registers each open terminal so disabling its user closes it.
 func (h *SshTerminalWSHandler) WithTerminalConns(c *TerminalConns) *SshTerminalWSHandler {
 	h.conns = c
+	return h
+}
+
+// WithCurrentContext refuses a terminal whose hostname changed context while it was being set up.
+func (h *SshTerminalWSHandler) WithCurrentContext(f func(context.Context) bool) *SshTerminalWSHandler {
+	h.current = f
 	return h
 }
 
@@ -148,6 +158,10 @@ func (h *SshTerminalWSHandler) ServeWS(w http.ResponseWriter, r *http.Request) {
 	}
 	remove := h.conns.add(r.Context(), user.ID, sessionID, closeWith)
 	defer remove()
+	if h.current != nil && !h.current(r.Context()) {
+		closeWith(TerminalCloseSessionEnded)
+		return
+	}
 	if current, err := h.users.GetByID(r.Context(), user.ID); err != nil || current == nil || !current.IsActive || current.Role != user.Role || !sameHash(current.PasswordHash, user.PasswordHash) || !h.sessionLive(r, sessionID, user.ID) {
 		closeWith(TerminalCloseAccountChanged)
 		return
@@ -157,8 +171,30 @@ func (h *SshTerminalWSHandler) ServeWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	CarryOverHostKeys(r.Context(), h.hosts, tenantKey, h.log)
+
 	h.log.Info("ssh-terminal connected", "user", user.Username, "host", host.FriendlyName, "host_id", hostID)
 	h.handleConnection(conn, host, user, tenantKey)
+}
+
+// CarryOverHostKeys moves host keys pinned by address to the host's ID, once per context. Until it
+// succeeds, direct mode refuses to connect rather than trust a new key.
+func CarryOverHostKeys(ctx context.Context, hosts *store.HostsStore, contextHost string, log *slog.Logger) {
+	path := sshproxy.KnownHostsPath(contextHost)
+	if !sshproxy.NeedsCarryOver(path) {
+		return
+	}
+	rows, err := hosts.List(ctx)
+	if err == nil {
+		addrs := make([]sshproxy.HostAddress, 0, len(rows))
+		for i := range rows {
+			addrs = append(addrs, sshproxy.HostAddress{ID: rows[i].ID, Address: hostIPOrHostname(&rows[i])})
+		}
+		err = sshproxy.CarryOver(path, addrs)
+	}
+	if err != nil {
+		log.Error("saved SSH host keys not carried over; direct SSH stays off until they are", "path", path, "error", err)
+	}
 }
 
 func (h *SshTerminalWSHandler) remoteAccessAllowed(r *http.Request, role string) bool {
@@ -319,9 +355,9 @@ func (h *SshTerminalWSHandler) handleConnection(conn *websocket.Conn, host *mode
 					send(map[string]string{"type": "error", "message": "Invalid proxy host format"})
 					continue
 				}
-				if !proxyHostBoundToHost(host, proxyHost) {
+				if !proxyTargetAllowed(host, proxyHost, h.registry.Get(host.ApiID).HasCapability(AgentCapabilitySSHProxyOwnAddress)) {
 					h.log.Info("ssh-terminal proxy host rejected", "host_id", host.ID, "proxy_host", proxyHost)
-					send(map[string]string{"type": "error", "message": "Proxy host must be the host's own address or localhost"})
+					send(map[string]string{"type": "error", "message": "Proxy host must be localhost or an address on one of the host's own network interfaces"})
 					continue
 				}
 				if proxyPort < 1 || proxyPort > 65535 {
@@ -368,17 +404,17 @@ func (h *SshTerminalWSHandler) handleConnection(conn *websocket.Conn, host *mode
 			}
 
 			// Direct mode
-			sshAddr := net.JoinHostPort(hostIPOrHostname(host), strconv.Itoa(orInt(msg.Port, 22)))
-			hostKeyCB, err := sshproxy.TOFUHostKeyCallback(sshproxy.KnownHostsPath(tenantKey), h.log)
+			sshPort := orInt(msg.Port, 22)
+			sshAddr := net.JoinHostPort(hostIPOrHostname(host), strconv.Itoa(sshPort))
+			hostKeyCB, err := sshproxy.HostKeyCallback(sshproxy.KnownHostsPath(tenantKey), host.ID, sshPort, h.log)
 			if err != nil {
-				h.log.Error("ssh-terminal host key init failed", "host_id", host.ID, "error", err)
+				h.log.Error("ssh-terminal host key init failed", "host_id", host.ID, "path", sshproxy.KnownHostsPath(tenantKey), "error", err)
 				send(map[string]string{"type": "error", "message": "Failed to initialise host key verification"})
 				continue
 			}
 			config := &ssh.ClientConfig{
 				User:            sshUsername(msg.Username, host),
 				HostKeyCallback: hostKeyCB,
-				Timeout:         0,
 			}
 			if msg.PrivateKey != "" {
 				signer, err := ssh.ParsePrivateKey([]byte(msg.PrivateKey))
@@ -397,9 +433,10 @@ func (h *SshTerminalWSHandler) handleConnection(conn *websocket.Conn, host *mode
 				continue
 			}
 
-			client, err := ssh.Dial("tcp", sshAddr, config)
+			client, err := dialSSH(sshAddr, config)
 			if err != nil {
-				send(map[string]string{"type": "error", "message": err.Error()})
+				h.log.Warn("ssh-terminal direct connection failed", "host_id", host.ID, "port", sshPort, "error", err)
+				send(map[string]string{"type": "error", "message": directSSHMessage(err)})
 				continue
 			}
 			mu.Lock()
@@ -559,6 +596,41 @@ func (h *SshTerminalWSHandler) handleConnection(conn *websocket.Conn, host *mode
 	}
 }
 
+func dialSSH(addr string, config *ssh.ClientConfig) (*ssh.Client, error) {
+	conn, err := netguard.DeploymentDialer(0).Dial("tcp", addr)
+	if err != nil {
+		return nil, err
+	}
+	c, chans, reqs, err := ssh.NewClientConn(conn, addr, config)
+	if err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+	return ssh.NewClient(c, chans, reqs), nil
+}
+
+const (
+	sshBlockedMessage     = "This server does not open SSH connections to this host's address. Use proxy mode, which goes through the host's agent"
+	sshKeyFileMessage     = "PatchMon could not use its file of saved SSH host keys, so it did not connect. The server log has the details"
+	sshUnreachableMessage = "No SSH server answered at the host's address. Check the port, that sshd is running and that the PatchMon server can reach the host"
+)
+
+// directSSHMessage says no more about a port that is not SSH than about a closed one.
+func directSSHMessage(err error) string {
+	var changed *sshproxy.HostKeyChangedError
+	var file *fs.PathError
+	switch {
+	case errors.Is(err, netguard.ErrBlockedAddress):
+		return sshBlockedMessage
+	case errors.As(err, &file):
+		return sshKeyFileMessage
+	case errors.As(err, &changed), strings.Contains(err.Error(), "host key"),
+		strings.Contains(err.Error(), "unable to authenticate"), strings.Contains(err.Error(), "no common algorithm"):
+		return err.Error()
+	}
+	return sshUnreachableMessage
+}
+
 type controlWriter interface {
 	WriteControl(messageType int, data []byte, deadline time.Time) error
 }
@@ -669,23 +741,26 @@ func hostIPOrHostname(host *models.Host) string {
 	return "localhost"
 }
 
-// proxyHostBoundToHost reports whether proxyHost is one of the ticket host's
-// own addresses (its IP, hostname or an interface address) or a loopback
-// address. Binding the agent's proxy target to the registered host stops a
-// caller pivoting the agent into arbitrary internal infrastructure (SSRF).
-func proxyHostBoundToHost(host *models.Host, proxyHost string) bool {
+// AgentCapabilitySSHProxyOwnAddress is announced by agents that refuse any SSH proxy target that is not their own machine.
+const AgentCapabilitySSHProxyOwnAddress = "ssh-proxy-own-address"
+
+// proxyTargetAllowed reports whether the agent may be asked to dial proxyHost. Loopback and the
+// interface addresses the agent reported always are. The host's ip and hostname can be edited, so
+// they count only when the agent checks the target itself.
+func proxyTargetAllowed(host *models.Host, proxyHost string, agentChecks bool) bool {
 	candidate := strings.ToLower(strings.TrimSpace(proxyHost))
 	if candidate == "" {
 		return false
 	}
 	allowed := []string{"localhost", "127.0.0.1", "::1"}
-	if host.IP != nil {
-		allowed = append(allowed, *host.IP)
+	if agentChecks {
+		if host.IP != nil {
+			allowed = append(allowed, *host.IP)
+		}
+		if host.Hostname != nil {
+			allowed = append(allowed, *host.Hostname)
+		}
 	}
-	if host.Hostname != nil {
-		allowed = append(allowed, *host.Hostname)
-	}
-	allowed = append(allowed, hostIPOrHostname(host))
 	var ifaces []models.NetworkInterface
 	if len(host.NetworkInterfaces) > 0 {
 		_ = json.Unmarshal(host.NetworkInterfaces, &ifaces)

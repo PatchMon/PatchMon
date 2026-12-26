@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"patchmon-agent/ee/vulninv"
 	"patchmon-agent/internal/harden"
 	"patchmon-agent/internal/integrations/compliance"
 	"patchmon-agent/internal/logutil"
@@ -24,7 +25,6 @@ import (
 	"patchmon-agent/internal/privileged"
 	"patchmon-agent/internal/release"
 	"patchmon-agent/internal/system"
-	"patchmon-agent/internal/vulninv"
 	"patchmon-agent/pkg/models"
 )
 
@@ -101,6 +101,7 @@ func dnfUpgradeArgs(dryRun, security bool, skip string, packageNames []string) [
 	if skip != "" {
 		args = append(args, skip)
 	}
+	// No "--" before the names: dnf5 refuses it.
 	return append(args, packageNames...)
 }
 
@@ -173,6 +174,8 @@ func privilegedHandler(ctx context.Context, req *privileged.Request, grant privi
 		return map[string]string{"machine_id": system.New(logger).HostMachineID()}, nil
 	case privileged.OpVulnCollect:
 		return vulninv.Collect(ctx, vulninv.Options{AgentVersion: pkgversion.Version})
+	case privileged.OpGuestList:
+		return collectGuestInventory(ctx, grant.PolicyPath)
 	case privileged.OpDockerGrant:
 		changed, err := harden.GrantDocker(harden.Options{Logger: logger})
 		return map[string]bool{"changed": changed}, err

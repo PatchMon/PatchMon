@@ -40,7 +40,7 @@ You can enable either, both, or neither. They don't depend on each other.
 Let users authenticate to PatchMon with their Discord account. PatchMon supports three related flows:
 
 - **Sign in with Discord** (for users who don't yet exist): auto-creates a PatchMon account if self-registration is enabled.
-- **Sign in with Discord** (for users who do exist): auto-links by matching the verified Discord email to the user's PatchMon email.
+- **Sign in with Discord** (for users who have linked Discord): signs them in to the account they linked it to.
 - **Link Discord to an existing logged-in account**: from the Profile page, attach a Discord identity to your PatchMon account without changing your password.
 
 Everything is configured through the Settings UI. No environment variables are required; secrets are stored encrypted in the PatchMon database.
@@ -59,7 +59,7 @@ You need:
 |------|-------|
 | A running PatchMon instance | Reachable at a fixed URL, e.g. `https://patchmon.example.com` |
 | HTTPS on the PatchMon URL | Discord requires `https://` redirect URIs in production |
-| A PatchMon admin account with `can_manage_settings` | To reach the Discord Auth settings page |
+| A PatchMon account with `can_manage_settings` and `can_manage_superusers`, for example a superadmin | The first opens the Discord Auth settings page; the second is needed to turn Discord sign-in on or off and to set the client ID, client secret and redirect URI |
 | A Discord account | To access the Discord Developer Portal |
 
 ### Step 1: Find your callback URL
@@ -111,16 +111,16 @@ If PatchMon is showing the wrong hostname (for example `http://localhost:3000` w
 
 #### First-login behaviour
 
-- **If a PatchMon user with the same email already exists** and the Discord email is **verified**, PatchMon automatically links the accounts. You're logged in.
+- **If a PatchMon user with the same email already exists** and the Discord email is **verified**, PatchMon does not link it or sign you in. It says "An account with this email already exists. Sign in and link Discord from Settings." Sign in as usual, then link Discord from your profile. An account with no other way in needs a password first: ask an administrator to reset it.
 - **If no PatchMon user exists and self-registration is on** (**Settings → Users → User Registration Settings → Enable User Self-Registration**), PatchMon creates a new account with:
   - Username: derived from the Discord username, stripped of unsafe characters, with a numeric suffix if the base name collides.
   - Email: the Discord email (or `discord_<id>@discord.local` if Discord doesn't expose an email).
   - Role: the **Default Role for New Users** setting.
-- **If no PatchMon user exists and self-registration is off**, the login flow redirects to `/login?error=User+not+found`. An admin must create the account first; next time, the verified-email auto-link kicks in.
+- **If no PatchMon user exists and self-registration is off**, the login flow redirects to `/login?error=User+not+found`. An admin must create the account first. The user then signs in with its password and links Discord from their profile.
 
 ### Linking Discord to an existing PatchMon account
 
-This is the safer alternative to "Sign in with Discord" for users who already have a PatchMon account. It lets them keep their username / email / password workflow and just adds a Discord badge.
+This is how users who already have a PatchMon account start using Discord. It lets them keep their username / email / password workflow and just adds a Discord badge.
 
 1. User signs in to PatchMon as normal.
 2. Clicks their avatar → **Profile**.
@@ -165,7 +165,7 @@ Someone else in PatchMon is already linked to that Discord account. Only one Pat
 
 #### First-login auto-create didn't happen
 
-Auto-create only runs when **Settings → Users → User Registration Settings → Enable User Self-Registration** is on. If it's off, pre-create the user (with a matching email) and try again.
+Auto-create only runs when **Settings → Users → User Registration Settings → Enable User Self-Registration** is on. If it's off, create the user first; they then sign in with their password and link Discord from their profile.
 
 ---
 
@@ -308,7 +308,7 @@ The webhook URL encodes the target channel. In Discord, go to server settings �
 #### OAuth login
 
 - The Discord **Client Secret** is stored encrypted in the PatchMon database using the server's encryption key (`AI_ENCRYPTION_KEY`; see the Operator Guide, *PatchMon Environment Variables Reference*, *14. Encryption Keys*). Set `AI_ENCRYPTION_KEY` explicitly in production.
-- Account linking by email is only performed when Discord reports the user's email as **verified**, to prevent account takeover via an unverified email address.
+- A Discord account is never linked by email. Only a signed-in user can link one, from their profile. Creating an account needs an email Discord reports as **verified**.
 - PatchMon uses **PKCE (S256)** for Discord OAuth2 code exchange, so the authorisation code can't be replayed even if intercepted.
 - The Discord OAuth **state** is tied to a short-lived (10-minute) session stored in Redis; it's one-time-use and bound to an HttpOnly `discord_state` cookie.
 
@@ -363,7 +363,7 @@ Out of the box the widget shows three metrics:
 - **Hosts Needing Updates**
 - **Security Updates**
 
-Additional metrics can be added by editing the `mappings:` in your GetHomepage `services.yml`. See [Configuration options](#configuration-options) below.
+Additional metrics can be added by editing the `mappings:` in your GetHomepage `services.yaml`. See [Configuration options](#configuration-options) below.
 
 ---
 
@@ -404,7 +404,7 @@ A success modal is shown with:
 
 ##### Option A: Paste the copied YAML (quickest)
 
-1. Open your GetHomepage `services.yml`.
+1. Open your GetHomepage `services.yaml`.
 2. Paste the YAML block that PatchMon gave you.
 3. Save the file.
 4. Restart GetHomepage.
@@ -435,10 +435,10 @@ The YAML looks like this:
 1. Encode your credentials:
 
    ```bash
-   echo -n "YOUR_TOKEN_KEY:YOUR_TOKEN_SECRET" | base64
+   echo -n "YOUR_TOKEN_KEY:YOUR_TOKEN_SECRET" | base64 | tr -d '\n'
    ```
 
-2. Paste the widget into `services.yml`, replacing `<your_base64_credentials>` with the result:
+2. Paste the widget into `services.yaml`, replacing `<your_base64_credentials>` with the result:
 
    ```yaml
    - PatchMon:
@@ -811,7 +811,7 @@ Go to **Settings → Integrations → GetHomepage**. For each key you see:
 
 GetHomepage is not sending the `Authorization` header correctly.
 
-- Verify the `headers:` section is properly indented in `services.yml`.
+- Verify the `headers:` section is properly indented in `services.yaml`.
 - Re-encode the credentials; make sure you used `-n` with `echo` so no trailing newline ends up in the base64.
 - Confirm you're using `type: customapi`, as other widget types ignore arbitrary headers.
 
@@ -837,7 +837,7 @@ Work through this checklist:
 - Can GetHomepage reach PatchMon at all? Test with `curl` from inside the GetHomepage container: `curl -v https://patchmon.example.com/api/v1/gethomepage/health -H "Authorization: Basic ..."`
 - Is the API key active and not expired?
 - Is the base64 credential correct?
-- Is `services.yml` valid YAML? (run `yamllint services.yml` if unsure)
+- Is `services.yaml` valid YAML? (run `yamllint services.yaml` if unsure)
 - Has GetHomepage been restarted since the last change?
 - Check GetHomepage's container logs for error messages.
 
@@ -845,7 +845,7 @@ Work through this checklist:
 
 ```bash
 # Step 1: encode
-echo -n "your_key:your_secret" | base64
+echo -n "your_key:your_secret" | base64 | tr -d '\n'
 
 # Step 2: test
 curl -H "Authorization: Basic YOUR_BASE64" \
@@ -863,7 +863,7 @@ Every numeric field in the response (including `top_os_*_count`) can be used in 
 - **Give the key an expiration** and rotate it as part of your normal credential rotation.
 - **Monitor the last-used timestamp** to spot suspicious activity.
 - **One key per GetHomepage instance** if you're running several, to make rotation and revocation easier.
-- **Store `services.yml` with appropriate file permissions** on the GetHomepage host.
+- **Store `services.yaml` with appropriate file permissions** on the GetHomepage host.
 
 ---
 
@@ -1813,7 +1813,7 @@ Configure tokens in **Settings → Integrations → Auto-Enrollment & API**:
 - **Expiration Date**: Auto-disable after date
 
 **Security Settings:**
-- **Max Hosts Per Day**: Rate limit (resets daily at midnight)
+- **Max Hosts Per Day**: Rate limit (resets daily at midnight UTC)
 - **Allowed IP Addresses**: Comma-separated IP whitelist
 - **Default Host Group**: Auto-assign enrolled hosts
 
@@ -2771,7 +2771,7 @@ The script tells Intune how to treat a failure through its exit code:
 | Exit code | Meaning | What Intune does |
 |-----------|---------|------------------|
 | `0` | The agent is installed and the service is running | Marks the app installed |
-| `1618` | A failure that may clear by itself: a network error, the token's daily limit, a failed download, the installer failing (often Defender), or the service not starting | Retries up to three times, five minutes apart |
+| `1618` | A failure that may clear by itself: a network error, the token's daily limit, a failed download, the installer failing (often Defender), the service not starting, or an unexpected error in the script | Retries up to three times, five minutes apart |
 | `1` | PatchMon refused the enrolment (HTTP 400, 401, 403 or 409). Retrying will not help until someone fixes the cause | Marks the install failed and offers it again on its next re-evaluation, roughly every 24 hours |
 
 `1618` is in Intune's default return code list as **Retry**, so you do not need to add it. After its retries run out, Intune treats the install as failed and tries again on the 24-hour cycle.
@@ -2779,8 +2779,8 @@ The script tells Intune how to treat a failure through its exit code:
 The script is safe to run again at any point:
 
 - **The service is running:** the script exits `0` straight away. If the service exists but is stopped, the script tries to start it, and reinstalls if it will not start.
-- **The agent already has credentials** (an earlier attempt got as far as writing `credentials.yml`): the script reuses them and does not enrol again.
-- **An earlier attempt enrolled but failed before writing credentials:** the script sends the host ID it saved in `C:\ProgramData\PatchMon\intune-host-id`. Because that host has never reported, PatchMon re-issues its credentials instead of creating a duplicate.
+- **The agent already has credentials** (an earlier attempt got as far as writing `credentials.yml`): the script reuses them and does not enrol again. It uses files in `C:\ProgramData\PatchMon` only when SYSTEM or Administrators own the folder and the file, and no other account can change the file. Otherwise it installs as on a new device, and if PatchMon already has the host it reports `Host already enrolled`; the fix is in the troubleshooting table at the end of this chapter.
+- **An earlier attempt enrolled but failed before writing credentials:** the script sends the host ID it saved in the registry, under `HKLM\SOFTWARE\PatchMon`. Because that host has never reported, PatchMon re-issues its credentials instead of creating a duplicate.
 
 ### Before You Start
 
@@ -2869,7 +2869,7 @@ Assign the app to a small pilot group first, then widen it.
 
 - **Intune:** the app's **Device install status** shows each device. Installs normally finish a few minutes after the device next checks in.
 - **PatchMon:** new hosts appear under **Hosts**, named after the computer and placed in the token's default host group. They turn active when the installer's connectivity test reaches the server.
-- **On a device:** `install.ps1` logs every run to `C:\ProgramData\Microsoft\IntuneManagementExtension\Logs\PatchMonInstall.log`, which Intune's **Collect diagnostics** device action also gathers. The agent's own log is `C:\ProgramData\PatchMon\patchmon-agent.log`.
+- **On a device:** `install.ps1` logs every run to `C:\Windows\Logs\PatchMon\PatchMonInstall.log`, which only SYSTEM and Administrators can open. If that folder already exists and any other account can open it, the script writes no log there. The agent's own log is `C:\ProgramData\PatchMon\patchmon-agent.log`.
 
 To test the install script on one machine without Intune, run it as SYSTEM with [PsExec](https://learn.microsoft.com/en-us/sysinternals/downloads/psexec) from an elevated prompt, then check the exit code:
 
@@ -2879,13 +2879,13 @@ psexec -i -s powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\IntunePa
 
 ### Uninstalling
 
-Assign the app to a group with the **Uninstall** intent. `uninstall.ps1` stops and removes the service and deletes the agent's program files, configuration, credentials and logs. It downloads the removal script from your PatchMon server, so the server must be reachable when it runs.
+Assign the app to a group with the **Uninstall** intent. `uninstall.ps1` stops and removes the service and deletes the agent's program files, configuration, credentials and logs. It downloads the removal script from your PatchMon server, so the server must be reachable when it runs. If it has to leave something behind, such as a file another account can change, it ends with exit code `1` and Intune shows the uninstall as failed.
 
 The host record stays in PatchMon. Delete it from the host's page once the device has gone. If the same device will get the agent again later, delete the host **before** reassigning the app: otherwise PatchMon recognises the machine and refuses to enrol it a second time.
 
 ### Troubleshooting
 
-Every message below is in `PatchMonInstall.log` on the device.
+Every message below is in `PatchMonInstall.log` on the device. If there is no log, see the last rows of the table.
 
 | Message | Cause | Fix |
 |---------|-------|-----|
@@ -2898,7 +2898,9 @@ Every message below is in `PatchMonInstall.log` on the device.
 | `HTTP 409` with code `host_reporting` | The saved host ID belongs to a host that has already reported, for example after its credentials were regenerated in PatchMon | Reinstall with the install command on the host's page, or delete the host in PatchMon |
 | `HTTP 0`, or `Installer download failed` with a connection error | The device could not reach the server: DNS, firewall, proxy or an untrusted certificate | Check the device can open `$Server` in a browser, and deploy your CA if it is private |
 | `PatchMon installer exited with 1`, agent binary missing from `C:\Program Files\PatchMon` | Defender quarantined it | Add the exclusion described in [Before You Start](#before-you-start), then let Intune retry |
+| `PatchMon installer exited with 1`, agent binary present | The installer stopped, or the `PatchMonAgent` service did not start within 30 seconds | Read the lines above the message in the log, fix the cause and let Intune retry |
 | Intune shows the app installed but no host appears in PatchMon | A running agent from an earlier install points at another server, or uses credentials that were deleted in PatchMon | Check `patchmon_server` in `C:\ProgramData\PatchMon\config.yml`. Uninstall the old agent, then let Intune install again |
+| No `PatchMonInstall.log`, but the agent is installed | `C:\Windows\Logs\PatchMon` already existed and an account other than SYSTEM or Administrators owns it or can open it, so the script writes no log there | Delete that folder. The next run creates it again |
 | No `PatchMonInstall.log` and the scripts never run | A group policy enforces an `AllSigned` execution policy, which overrides the `Bypass` in the install command | Sign the scripts with a trusted certificate, or exclude these devices from that policy |
 
 ### Security Notes
@@ -3016,7 +3018,7 @@ All admin endpoints require JWT authentication and "Manage Settings" permission.
 | `max_hosts_per_day` | integer | No | `100` | Rate limit (1–1000) |
 | `default_host_group_id` | string | No | `null` | UUID of host group to auto-assign |
 | `allowed_ip_ranges` | string[] | No | `[]` | IP whitelist (exact IPs or CIDR notation) |
-| `expires_at` | string | No | `null` | ISO 8601 expiration date |
+| `expires_at` | string | No | `null` | When the token expires, in RFC 3339, for example `2026-12-31T23:59:59Z`. `2026-12-31T23:59`, without a time zone, is read as UTC. Any other format is refused with `400` |
 | `metadata` | object | No | `{}` | Custom metadata (e.g. `integration_type`, `environment`). `integration_type` defaults to `proxmox-lxc`. Tokens of type `api` and `gethomepage` authenticate those integrations only and cannot enrol hosts |
 | `scopes` | object | No | `null` | Permission scopes (only for API integration type tokens) |
 
@@ -3126,7 +3128,7 @@ All fields are optional. Only include fields you want to change.
 | `max_hosts_per_day` | integer | Updated rate limit (1–1000) |
 | `allowed_ip_ranges` | string[] | Updated IP whitelist |
 | `default_host_group_id` | string | Updated host group (set to empty string to clear) |
-| `expires_at` | string | Updated expiration date (ISO 8601) |
+| `expires_at` | string | Updated expiry, in the same formats as when you create a token (set to empty string for no expiry) |
 | `scopes` | object | Updated scopes (API integration type tokens only) |
 
 **Example Request:**
@@ -3467,7 +3469,7 @@ Content-Type: application/json
 | `configVersion` | string | No | `config_version` from the agent's `config.yml` (agent 2.1.4+). Recorded only when it starts with `N.N.N` (optionally followed by a pre-release or build suffix) and is at most 64 bytes |
 | `needsReboot` | boolean | No | Whether a reboot is required |
 | `rebootReason` | string | No | Reason a reboot is required |
-| `host_permissions` | object | No | What the host's `policy.yaml` allows (agent 2.2.0+): `mode`, `privsep`, `allow_reboot`, `allow_package_cleanup`, `allow_hooks`, `hooks_remote_managed`, `forced`, `allow_compliance`, `allow_docker_socket`, `allow_vuln_inventory`. The agent enforces the policy. The server shows it on the host page, and when `allow_compliance`, `allow_docker_socket` or `allow_vuln_inventory` is `false` it treats the matching integration as off for that host (CVE scanning included), whatever a policy in PatchMon says. A key that changes from `true` to `false` is written to the audit log (`host_permission_withdrawn`). Also accepted on `POST /api/v1/hosts/ping` |
+| `host_permissions` | object | No | What the host's `policy.yaml` allows (agent 2.2.0+): `mode`, `privsep`, `allow_reboot`, `allow_package_cleanup`, `allow_hooks`, `hooks_remote_managed`, `forced`, `allow_compliance`, `allow_docker_socket`, `allow_vuln_inventory`, and on Proxmox VE nodes `allow_guest_inventory`, which is ignored from any other host. The agent enforces the policy. The server shows it on the host page, and when `allow_compliance`, `allow_docker_socket` or `allow_vuln_inventory` is `false` it treats the matching integration as off for that host (CVE scanning included), whatever a policy in PatchMon says. A key that changes from `true` to `false` is written to the audit log (`host_permission_withdrawn`). Also accepted on `POST /api/v1/hosts/ping` |
 | `repositories` | array | No | Configured package repositories |
 | `executionTime` | string | No | Time taken to gather data |
 
@@ -3523,6 +3525,11 @@ Content-Type: application/json
 ```
 
 `hostId` (2.1.4+) is the ID of the host the credentials belong to. Agents record it in `config.yml` as `host_id` when they have none.
+
+**Errors:**
+- `400 Bad Request`: the body is not valid JSON, or its sections and contents do not match
+- `413 Request Entity Too Large`: the report is refused and the host is marked. `code` is `report_body_too_large` (over `AGENT_UPDATE_BODY_LIMIT`), `report_too_many_packages` (more than 10,000 packages), `report_too_many_entries` (another list is too long; `list` and `max_entries` say which) or `report_text_too_long` (a text has more than 1 MB; `text` names the field)
+- `503 Service Unavailable`: the server is busy with other large requests, or the licence check failed. Send the report again after the number of seconds in `Retry-After`, if there is one
 
 ### Ansible Integration Examples
 
@@ -3796,7 +3803,8 @@ Each auto-enrollment token has a configurable `max_hosts_per_day` limit:
 
 - **Default**: 100 hosts per day per token
 - **Range**: 1–1000 hosts per day
-- **Reset**: Daily (when the first request of a new day is received)
+- **Reset**: Daily at midnight UTC
+- **Counted**: When the host is created, together with it. Requests sent at the same time share the limit, a failed enrolment is not counted, and re-issuing credentials for an enrolled host is not counted
 - **Scope**: Per-token, not per-IP
 
 The limit counts hosts created. Re-issuing credentials for an existing host (`200`, `reenrolled: true`) is not counted and is not blocked by the limit.
@@ -3975,6 +3983,7 @@ The event has the title `Host Re-enrolled - <friendly name>`, the message `Re-en
 | `GET` | `/api/v1/hosts/install` | Download installation script |
 | `GET` | `/api/v1/hosts/agent/download` | Download agent binary/script (`?os=darwin&format=pkg` for the macOS installer package) |
 | `POST` | `/api/v1/hosts/update` | Report host data |
+| `POST` | `/api/v1/hosts/guests` | Send the guest list of a Proxmox VE node (agent 2.2.0+): at most 1 MiB and 2,000 guests, and at most one list every 10 seconds. `413` means that the list is too large or that PatchMon already keeps 20,000 guests; `429` and `503` come with `Retry-After` |
 | `POST` | `/api/v1/hosts/reenrolment-notice` | Tell the current server that this Mac is being re-enrolled |
 
 #### Quick Reference: curl Examples
@@ -4144,7 +4153,7 @@ Fill in the following fields:
 | Field | Description | Example |
 |-------|-------------|---------|
 | **Allowed IP Addresses** | Comma-separated list of IPs or CIDR ranges that can use this credential. Leave empty for unrestricted access. | `192.168.1.100, 10.0.0.0/24` |
-| **Expiration Date** | Automatic expiration date for the credential. Leave empty for no expiration. | `2026-12-31T23:59:59` |
+| **Expiration Date** | Date and time the credential expires, in your local time. You can change or clear it later with **Edit**. Leave empty for no expiration. | `31/12/2026, 23:59` |
 | **Default Host Group** | Optionally assign a default host group | `Production` |
 
 ##### 5. Save Your Credentials
@@ -4410,7 +4419,7 @@ GET /api/v1/api/hosts?hostgroup=Production&include=stats
 | `hosts[].hostname` | string | System hostname |
 | `hosts[].ip` | string | Primary IP address |
 | `hosts[].host_groups` | array | Groups this host belongs to |
-| `hosts[].os_type` | string | Operating system type (only with `include=stats`) |
+| `hosts[].os_type` | string | Operating system type (only with `include=stats`). Proxmox hosts with agent 2.2.0 or later report `Proxmox VE`, `Proxmox Backup Server` or `Proxmox Mail Gateway`, with the product's version in `os_version`; before that they report `Debian GNU/Linux` |
 | `hosts[].os_version` | string | Operating system version (only with `include=stats`) |
 | `hosts[].last_update` | string (ISO 8601) | Timestamp of last agent update (only with `include=stats`) |
 | `hosts[].status` | string | Enrolment lifecycle state, `pending` or `active` (only with `include=stats`). See "Which status field should I use?" below |
@@ -5626,7 +5635,7 @@ An assistant asks for some of these OAuth scopes. Each one also needs role permi
 
 | Tool | What it does | Scopes required |
 |---|---|---|
-| `list_hosts` | List hosts with reporting status. Optional `search` (host name or hostname), `os` and `group_id` filters | `hosts:read` |
+| `list_hosts` | List hosts with reporting status. Optional `search` (host name or hostname), `os` and `group_id` filters. `os` is an exact match, so `Debian GNU/Linux` does not include Proxmox hosts, which report `Proxmox VE`, `Proxmox Backup Server` or `Proxmox Mail Gateway` | `hosts:read` |
 | `get_host` | One host's details and reporting status | `hosts:read` |
 | `list_host_packages` | A host's installed packages | `hosts:read`, `packages:read` |
 | `list_host_updates` | A host's packages with pending updates, with security flags | `hosts:read`, `packages:read` |

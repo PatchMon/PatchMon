@@ -176,6 +176,7 @@ func TestAccountLinkUsersTriggerEndsTheLink(t *testing.T) {
 			if _, err := f.users.ClearOidcLinkRevoking(ctx, f.user.ID, AccessRevocation{MCP: MCPAuditEntry{Detail: "oidc_unlinked"}}); err != nil {
 				return err
 			}
+			f.exec(`UPDATE users SET email_set_by = 'sso_verified' WHERE id = $1`, f.user.ID)
 			f.linkAgain()
 			return done(f.users.LinkOidcByRelinkAllowance(ctx, f.user.ID, "sso-2", "oidc", f.user.Email, nil))
 		}, true},
@@ -200,9 +201,6 @@ func TestAccountLinkUsersTriggerEndsTheLink(t *testing.T) {
 			}
 			f.linkAgain()
 			return f.linkDiscord("d-2")
-		}, true},
-		"Discord linked by email": {func(f *linkFixture) error {
-			return done(f.users.AdoptDiscordByEmail(ctx, f.user.ID, "d-1", "ana", nil))
 		}, true},
 		"Discord name change": {func(f *linkFixture) error {
 			if err := f.linkDiscord("d-1"); err != nil {

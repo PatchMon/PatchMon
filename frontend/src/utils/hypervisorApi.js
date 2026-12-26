@@ -41,7 +41,7 @@ export const hypervisorAPI = {
 export const hypervisorKeys = {
 	link: (hostId) => ["hypervisor-link", hostId],
 	guests: (hostId) => ["hypervisor-node-guests", hostId],
-	search: (term) => ["hypervisor-guests", term],
+	search: (term, hostId) => ["hypervisor-guests", term, hostId],
 	readiness: (request) => ["snapshot-readiness", request],
 	snapshots: (hostId) => ["guest-snapshots", hostId],
 };

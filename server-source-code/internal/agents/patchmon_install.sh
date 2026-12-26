@@ -751,16 +751,6 @@ command_exists() {
     command -v "$1" >/dev/null 2>&1
 }
 
-run_logged() {
-    _log="$1"
-    shift
-    _rcfile=$(mktemp 2>/dev/null || echo "/tmp/patchmon_install_rc.$$")
-    { "$@" 2>&1 && _rc=0 || _rc=$?; echo "$_rc" > "$_rcfile"; } | tee "$_log"
-    _rc=$(cat "$_rcfile" 2>/dev/null || echo 1)
-    rm -f "$_rcfile"
-    return "${_rc:-1}"
-}
-
 # Function to install packages with error handling
 install_apt_packages() {
     # Space-separated list of packages
@@ -793,7 +783,7 @@ install_apt_packages() {
     fi
     
     # Try to install packages
-    if run_logged /tmp/patchmon_apt_install.log eval "$_apt_cmd"; then
+    if eval "$_apt_cmd" 2>&1; then
         success "Packages installed successfully"
         return 0
     else
@@ -930,7 +920,7 @@ install_apk_packages() {
     _apk_cmd="apk add --no-cache $_missing_packages"
     
     # Try to install packages
-    if run_logged /tmp/patchmon_apk_install.log eval "$_apk_cmd"; then
+    if eval "$_apk_cmd" 2>&1; then
         success "Packages installed successfully"
         return 0
     else
@@ -1229,12 +1219,18 @@ if [ -f "/usr/local/bin/patchmon-agent.sh" ]; then
     info "Removed old shell script agent"
 fi
 
+# Headers go to curl as a config file on stdin, so keys never show in ps. Not -H @-: curl before 7.55 (RHEL 7) sends that text as is.
+curl_headers() {
+    while [ $# -gt 1 ]; do
+        printf 'header = "%s: %s"\n' "$1" "$(printf '%s' "$2" | sed 's/[\\"]/\\&/g')"
+        shift 2
+    done
+}
+
 download_agent_binary() {
     _dl="/usr/local/bin/.patchmon-agent.download.$$"
     rm -f "$_dl"
-    if ! curl $CURL_FLAGS -fS \
-        -H "X-API-ID: $API_ID" \
-        -H "X-API-KEY: $API_KEY" \
+    if ! curl_headers X-API-ID "$API_ID" X-API-KEY "$API_KEY" | curl $CURL_FLAGS -fS -K - \
         "$PATCHMON_URL/api/v1/hosts/agent/download?arch=$ARCHITECTURE&os=$PATCHMON_OS&force=binary" \
         -o "$_dl"; then
         rm -f "$_dl"

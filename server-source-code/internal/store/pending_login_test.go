@@ -206,8 +206,8 @@ func TestPendingLogin_ConsumeUsesASingleAtomicCommand(t *testing.T) {
 		consume = consume[:end]
 	}
 
-	if !strings.Contains(consume, "GetDel(") {
-		t.Error("Consume must use GetDel: the read and delete have to be one command, " +
+	if !strings.Contains(consume, "takeOnce(") {
+		t.Error("Consume must use takeOnce: the read and delete have to be one step, " +
 			"or two requests arriving together both get a guess at the code")
 	}
 	if strings.Contains(consume, "rdb.Get(") && strings.Contains(consume, "rdb.Del(") {

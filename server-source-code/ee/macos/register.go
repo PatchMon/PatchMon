@@ -37,7 +37,11 @@ func Register(lic *license.Service) {
 		}
 		return "unlicensed"
 	})
-	handler.SetMacOS(handler.MacOSHooks{
+	handler.SetMacOS(hooks(lic))
+}
+
+func hooks(lic *license.Service) handler.MacOSHooks {
+	return handler.MacOSHooks{
 		Refusal: func(ctx context.Context) map[string]any {
 			if lic == nil {
 				return map[string]any{"error": "macOS agents need a licence with the macOS module", "code": "module_not_available", "module": Module, "state": "unlicensed"}
@@ -47,10 +51,11 @@ func Register(lic *license.Service) {
 			}
 			return nil
 		},
-		ServePkg:       servePkg,
-		EnrollmentCode: enrollmentCode,
-		Profile:        profile,
-	})
+		ServePkg:         servePkg,
+		EnrollmentCode:   enrollmentCode,
+		Profile:          profile,
+		ReenrolmentEvent: buildReenrolmentEvent,
+	}
 }
 
 func darwinHosts(ctx context.Context, tx store.SeatTx) (int, error) {

@@ -391,6 +391,18 @@ func (h *PatchingHandler) agentRunFromRequest(w http.ResponseWriter, r *http.Req
 	return run, true
 }
 
+type patchOutputReq struct {
+	Stage          string                  `json:"stage"`
+	Output         string                  `json:"output"`
+	ErrorMessage   string                  `json:"error_message"`
+	RebootRequired *bool                   `json:"reboot_required"`
+	Items          []store.AgentItemReport `json:"items"`
+}
+
+type patchItemsReq struct {
+	Items []store.AgentItemReport `json:"items"`
+}
+
 // ServePatchOutput handles POST /patching/runs/:id/output (agent-facing, API key auth).
 func (h *PatchingHandler) ServePatchOutput(w http.ResponseWriter, r *http.Request) {
 	host, ok := h.authenticateAgent(w, r)
@@ -398,15 +410,12 @@ func (h *PatchingHandler) ServePatchOutput(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	var body struct {
-		Stage          string                  `json:"stage"`
-		Output         string                  `json:"output"`
-		ErrorMessage   string                  `json:"error_message"`
-		RebootRequired *bool                   `json:"reboot_required"`
-		Items          []store.AgentItemReport `json:"items"`
-	}
-	if err := decodeJSON(r, &body); err != nil {
-		JSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid JSON"})
+	var body patchOutputReq
+	done, err := decodeAgentBody(r, patchOutputShape, &body)
+	defer done()
+	if err != nil {
+		status, message := agentBodyRefusal(w, err)
+		JSON(w, status, map[string]string{"error": message})
 		return
 	}
 
@@ -420,7 +429,6 @@ func (h *PatchingHandler) ServePatchOutput(w http.ResponseWriter, r *http.Reques
 	}
 
 	var ended, startApplied bool
-	var err error
 	if body.Stage == "started" {
 		startApplied, err = h.patchRuns.MarkStarted(r.Context(), patchRunID)
 	} else {
@@ -761,11 +769,12 @@ func (h *PatchingHandler) ServePatchItems(w http.ResponseWriter, r *http.Request
 	if !ok {
 		return
 	}
-	var body struct {
-		Items []store.AgentItemReport `json:"items"`
-	}
-	if err := decodeJSON(r, &body); err != nil {
-		JSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid JSON"})
+	var body patchItemsReq
+	done, err := decodeAgentBody(r, patchItemsShape, &body)
+	defer done()
+	if err != nil {
+		status, message := agentBodyRefusal(w, err)
+		JSON(w, status, map[string]string{"error": message})
 		return
 	}
 	run, ok := h.agentRunFromRequest(w, r, host)
@@ -2630,6 +2639,13 @@ func patchRunToResponse(r *db.GetPatchRunByIDRow) map[string]interface{} {
 		var pkgs []string
 		_ = json.Unmarshal(r.PackagesAffected, &pkgs)
 		m["packages_affected"] = pkgs
+	}
+	removed, truncated := store.PackagesRemoved(r.ShellOutput)
+	if len(removed) > 0 {
+		m["packages_removed"] = removed
+	}
+	if truncated {
+		m["packages_removed_truncated"] = true
 	}
 	m["hosts"] = map[string]interface{}{
 		"id":            r.HostID,

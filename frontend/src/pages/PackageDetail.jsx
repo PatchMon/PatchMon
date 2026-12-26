@@ -26,13 +26,6 @@ import { Link, useNavigate, useParams } from "react-router-dom";
 import CountUp from "../components/glass/CountUp";
 import { useGlassSegmented } from "../components/glass/useGlassSegmented";
 import PageHeader, { HeaderIconButton } from "../components/layout/PageHeader";
-import {
-	BrewStatusBadges,
-	HomepageLink,
-	MacPackageSourceBadge,
-	MacPackageSourceIcon,
-	PossibleAppStoreUpdate,
-} from "../components/macos/MacPackageSourceBadge";
 import PatchWizard from "../components/PatchWizard";
 import MobileSelectAll from "../components/ui/MobileSelectAll";
 import TableShell from "../components/ui/TableShell";
@@ -40,13 +33,20 @@ import Toggle from "../components/ui/Toggle";
 import Tooltip from "../components/ui/Tooltip";
 import { useAuth } from "../contexts/AuthContext";
 import { useToast } from "../contexts/ToastContext";
-import { usePageRefresh } from "../hooks/usePageRefresh";
-import { formatRelativeTime, packagesAPI } from "../utils/api";
+import {
+	BrewStatusBadges,
+	HomepageLink,
+	MacPackageSourceBadge,
+	MacPackageSourceIcon,
+	PossibleAppStoreUpdate,
+} from "../ee/macos/MacPackageSourceBadge";
 import {
 	APP_STORE_PATCH_NOTE,
 	firstMacHostRow,
 	macRowSource,
-} from "../utils/macosAgent";
+} from "../ee/macos/macosAgent";
+import { usePageRefresh } from "../hooks/usePageRefresh";
+import { formatRelativeTime, packagesAPI } from "../utils/api";
 import { patchRunsToast } from "../utils/patchingApi";
 import {
 	isPacmanHost,

@@ -65,6 +65,7 @@ import HypervisorCard from "../components/host/HypervisorCard";
 import InstallWarningBanner from "../components/host/InstallWarningBanner";
 import ReadOnlyHostBanner from "../components/host/ReadOnlyHostBanner";
 import ReportRejectedBanner from "../components/host/ReportRejectedBanner";
+import UpgradeMethodField from "../components/host/UpgradeMethodField";
 import InlineEdit from "../components/InlineEdit";
 import InlineMultiGroupEdit from "../components/InlineMultiGroupEdit";
 import PageHeader, {
@@ -85,9 +86,10 @@ import TableShell from "../components/ui/TableShell";
 import Toggle from "../components/ui/Toggle";
 import Tooltip from "../components/ui/Tooltip";
 import { useDialogFocus } from "../components/ui/useDialogFocus";
-import HostVulnerabilitiesTab from "../components/vulnerabilities/HostVulnerabilitiesTab";
 import { useAuth } from "../contexts/AuthContext";
 import { useToast } from "../contexts/ToastContext";
+import { MACOS_PATCH_ALL_TITLE } from "../ee/macos/macosAgent";
+import HostVulnerabilitiesTab from "../ee/vulnerabilities/HostVulnerabilitiesTab";
 import { useHostDetailTab } from "../hooks/useHostDetailTab";
 import { usePageRefresh } from "../hooks/usePageRefresh";
 import { useReadinessNotice } from "../hooks/useReadinessNotice";
@@ -114,11 +116,11 @@ import { shortImageId } from "../utils/docker";
 import {
 	hostIsFreeBSD,
 	hostIsWindows,
+	isMacOSHost,
 	showsSELinuxStatus,
 } from "../utils/hostPlatform";
 import { effectivePolicyQueryKey } from "../utils/hostPolicy";
 import { hypervisorKeys, nodeSummaryQuery } from "../utils/hypervisorApi";
-import { isMacOSHost, MACOS_PATCH_ALL_TITLE } from "../utils/macosAgent";
 import { OSIcon } from "../utils/osIcons.jsx";
 import { patchingAPI, patchRunsToast } from "../utils/patchingApi";
 import {
@@ -2044,6 +2046,8 @@ const HostDetail = () => {
 									</div>
 								</div>
 
+								<UpgradeMethodField host={host} />
+
 								<div>
 									<p className="text-xs text-secondary-500 dark:text-white mb-1.5">
 										Agent Version
@@ -2991,6 +2995,8 @@ const HostDetail = () => {
 											</p>
 										</div>
 									</div>
+
+									<UpgradeMethodField host={host} />
 
 									<div>
 										<p className="text-xs text-secondary-500 dark:text-white mb-1.5">

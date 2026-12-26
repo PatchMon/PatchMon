@@ -82,7 +82,7 @@ func (s *UsersStore) portalLinkTx(ctx context.Context, audit *AuditEntry, link f
 
 // CreateFirstPortalUser is CreateFirstAdmin for the owner's first sign-in through the portal hand-off, bound to the portal subject.
 func (s *UsersStore) CreateFirstPortalUser(ctx context.Context, u *models.User, subject string, audit AuditEntry) error {
-	return s.createFirst(ctx, u, audit, func(q *db.Queries) error {
+	return s.createFirst(ctx, u, true, audit, func(q *db.Queries) error {
 		if err := q.CreateUser(ctx, userParams(u, EmailSetByPortal)); err != nil {
 			return err
 		}
@@ -119,15 +119,6 @@ func (s *UsersStore) ClearPortalLinkRevoking(ctx context.Context, userID string,
 		return nil
 	})
 	return until, err
-}
-
-func (s *SettingsStore) UpdateOidcKeepingWayIn(ctx context.Context, settings *models.Settings) error {
-	return adminTx(ctx, s.db, func(q *db.Queries) error {
-		if err := q.UpdateOidcSettings(ctx, settingsToOidcParams(settings)); err != nil {
-			return err
-		}
-		return superadminCanSignIn(ctx, q, s.signInPolicy, wayInChange{})
-	})
 }
 
 // ReopenPortalRelink restarts an unlinked user's relink window; it matches nothing once the user is bound again.
@@ -254,7 +245,7 @@ func (s *PortalHandoffStore) ConsumeAccountLinkState(ctx context.Context, state 
 	if rdb == nil {
 		return nil, errPortalNoRedis
 	}
-	b, err := rdb.GetDel(ctx, portalKey(ctx, accountLinkStatePrefix, state)).Bytes()
+	raw, err := takeOnce(ctx, rdb, portalKey(ctx, accountLinkStatePrefix, state))
 	if errors.Is(err, redis.Nil) {
 		return nil, nil
 	}
@@ -262,7 +253,7 @@ func (s *PortalHandoffStore) ConsumeAccountLinkState(ctx context.Context, state 
 		return nil, err
 	}
 	var v AccountLinkState
-	if err := json.Unmarshal(b, &v); err != nil {
+	if err := json.Unmarshal([]byte(raw), &v); err != nil {
 		return nil, err
 	}
 	return &v, nil

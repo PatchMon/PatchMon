@@ -23,6 +23,7 @@
 	"verified_at": null,
 	"problem": null,
 	"candidates": [],
+	"candidates_total": 0,
 	"can_verify": false,
 	"can_confirm": false
 }

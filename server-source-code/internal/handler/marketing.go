@@ -51,7 +51,7 @@ func SubscribeToList(ctx context.Context, name, email string) error {
 		return fmt.Errorf("post to marketing list: %w", err)
 	}
 	defer func() {
-		_, _ = io.Copy(io.Discard, resp.Body)
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
 		_ = resp.Body.Close()
 	}()
 
