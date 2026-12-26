@@ -72,6 +72,9 @@ type PatchingHandler struct {
 	audit       *store.AuditLogsStore
 	policies    effectivePolicies
 	onRunEnd    func(ctx context.Context, hostID, apiID string)
+
+	outputStreams  *TerminalConns
+	streamSessions *store.SessionsStore
 }
 
 // WithRunEndHook runs fn once an agent has reported the end of a run and any reboot after it is recorded; it must not block.

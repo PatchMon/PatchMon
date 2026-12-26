@@ -60,7 +60,13 @@ const fullReferences = (full, stored) => {
 	return [...new Set(refs)].slice(0, 20);
 };
 
-const CveDrawer = ({ cveId, onClose, canManage, onPatch }) => {
+const CveDrawer = ({
+	cveId,
+	onClose,
+	canManage,
+	onPatch,
+	showAdvisory = true,
+}) => {
 	const panelRef = useRef(null);
 	const closeRef = useRef(null);
 	const queryClient = useQueryClient();
@@ -223,8 +229,9 @@ const CveDrawer = ({ cveId, onClose, canManage, onPatch }) => {
 								) : (
 									!hasFull && (
 										<p className="text-sm text-secondary-500 dark:text-white/70">
-											No summary is stored for this CVE yet. Load the full
-											advisory below to read it.
+											No summary is stored for this CVE yet.
+											{showAdvisory &&
+												" Load the full advisory below to read it."}
 										</p>
 									)
 								)}
@@ -323,65 +330,67 @@ const CveDrawer = ({ cveId, onClose, canManage, onPatch }) => {
 									)}
 								</div>
 
-								<div className="rounded-lg border border-secondary-200 dark:border-secondary-600 p-4">
-									<div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-										<div>
-											<h3 className="text-sm font-medium text-secondary-900 dark:text-white">
-												Full advisory
-											</h3>
-											<p className="text-xs text-secondary-500 dark:text-white/70 mt-0.5">
-												{hasFull ? (
-													<>
-														Stored{" "}
-														<RelativeTime
-															value={cve.full_fetched_at}
-															fallback="earlier"
-														/>
-														. It is reused for every host, so it costs nothing
-														to open again.
-													</>
-												) : canManage ? (
-													"Loads the complete record once and stores it. This uses one lookup from your monthly allowance."
-												) : (
-													"Not loaded yet. Someone with the Manage hosts permission can load it."
-												)}
-											</p>
+								{showAdvisory && (
+									<div className="rounded-lg border border-secondary-200 dark:border-secondary-600 p-4">
+										<div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+											<div>
+												<h3 className="text-sm font-medium text-secondary-900 dark:text-white">
+													Full advisory
+												</h3>
+												<p className="text-xs text-secondary-500 dark:text-white/70 mt-0.5">
+													{hasFull ? (
+														<>
+															Stored{" "}
+															<RelativeTime
+																value={cve.full_fetched_at}
+																fallback="earlier"
+															/>
+															. It is reused for every host, so it costs nothing
+															to open again.
+														</>
+													) : canManage ? (
+														"Loads the complete record once and stores it. This uses one lookup from your monthly allowance."
+													) : (
+														"Not loaded yet. Someone with the Manage hosts permission can load it."
+													)}
+												</p>
+											</div>
+											{!hasFull && canManage && (
+												<button
+													type="button"
+													onClick={() => setWantFull(true)}
+													disabled={full.isFetching}
+													className="btn-outline flex items-center gap-2 min-h-[44px] sm:min-h-[36px] whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed"
+												>
+													{full.isFetching ? (
+														<RefreshCw className="h-4 w-4 animate-spin" />
+													) : (
+														<CloudDownload className="h-4 w-4" />
+													)}
+													Load full advisory
+												</button>
+											)}
 										</div>
-										{!hasFull && canManage && (
-											<button
-												type="button"
-												onClick={() => setWantFull(true)}
-												disabled={full.isFetching}
-												className="btn-outline flex items-center gap-2 min-h-[44px] sm:min-h-[36px] whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed"
-											>
-												{full.isFetching ? (
-													<RefreshCw className="h-4 w-4 animate-spin" />
-												) : (
-													<CloudDownload className="h-4 w-4" />
-												)}
-												Load full advisory
-											</button>
+										{full.error && (
+											<div className="mt-3">
+												<ErrorPanel
+													error={full.error}
+													title="Could not load the full advisory"
+												/>
+											</div>
+										)}
+										{hasFull && (
+											<details className="mt-3">
+												<summary className="cursor-pointer text-sm text-primary-700 dark:text-primary-300 min-h-[44px] sm:min-h-0 flex items-center">
+													Show raw record
+												</summary>
+												<pre className="mt-2 max-h-80 overflow-auto rounded-md bg-secondary-50 dark:bg-black/30 p-3 text-xs text-secondary-800 dark:text-white/90">
+													{JSON.stringify(fullDoc, null, 2)}
+												</pre>
+											</details>
 										)}
 									</div>
-									{full.error && (
-										<div className="mt-3">
-											<ErrorPanel
-												error={full.error}
-												title="Could not load the full advisory"
-											/>
-										</div>
-									)}
-									{hasFull && (
-										<details className="mt-3">
-											<summary className="cursor-pointer text-sm text-primary-700 dark:text-primary-300 min-h-[44px] sm:min-h-0 flex items-center">
-												Show raw record
-											</summary>
-											<pre className="mt-2 max-h-80 overflow-auto rounded-md bg-secondary-50 dark:bg-black/30 p-3 text-xs text-secondary-800 dark:text-white/90">
-												{JSON.stringify(fullDoc, null, 2)}
-											</pre>
-										</details>
-									)}
-								</div>
+								)}
 
 								{(refs.length > 0 || nvd) && (
 									<div>

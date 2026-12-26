@@ -45,6 +45,7 @@ type UsersHandler struct {
 	audit                *store.AuditLogsStore
 	tfaReplay            *store.TfaReplayStore
 	terminals            *TerminalConns
+	outputStreams        *TerminalConns
 	joining              func(context.Context) bool
 }
 
@@ -168,30 +169,8 @@ func (h *UsersHandler) Create(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusBadRequest, "Invalid request body")
 		return
 	}
-	req.Password = strings.TrimSpace(req.Password)
-	if len(req.Username) < 3 {
-		Error(w, http.StatusBadRequest, "Username must be at least 3 characters")
-		return
-	}
-	if usernameHasAt(req.Username) {
-		Error(w, http.StatusBadRequest, usernameAtMessage)
-		return
-	}
-	if req.Email == "" {
-		Error(w, http.StatusBadRequest, "Valid email is required")
-		return
-	}
-	req.Email = strings.TrimSpace(req.Email)
-	if !validEmail(req.Email) {
-		Error(w, http.StatusBadRequest, emailInvalidMessage)
-		return
-	}
-	if req.Password == "" {
-		Error(w, http.StatusBadRequest, "Password is required")
-		return
-	}
-	if err := ValidatePasswordPolicy(h.resolvedFor(r.Context()), req.Password); err != nil {
-		Error(w, http.StatusBadRequest, err.Error())
+	if msg := h.NewUserProblem(r.Context(), req.Username, &req.Email, &req.Password); msg != "" {
+		Error(w, http.StatusBadRequest, msg)
 		return
 	}
 
@@ -347,6 +326,10 @@ func (h *UsersHandler) Update(w http.ResponseWriter, r *http.Request) {
 	if req.Role != nil {
 		trimmed := strings.TrimSpace(*req.Role)
 		req.Role = &trimmed
+		if existing.Role == models.RoleMSPClient && trimmed != existing.Role {
+			Error(w, http.StatusConflict, "This is a client user. Change their role or client on the Clients page")
+			return
+		}
 		currentUserID, _ := r.Context().Value(middleware.UserIDKey).(string)
 		// The token's role can be stale right after a demotion.
 		assignerRole := ""
@@ -449,9 +432,7 @@ func (h *UsersHandler) Update(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if roleChanged || (before.IsActive && !after.IsActive) {
-		if n := h.terminals.CloseUser(r.Context(), userID, TerminalCloseAccountChanged); n > 0 && h.log != nil {
-			h.log.Info("closed SSH terminals after a user's role or status changed", "user_id", userID, "terminals", n)
-		}
+		h.CloseLiveConnections(r, userID)
 	}
 
 	JSON(w, http.StatusOK, map[string]interface{}{
@@ -512,9 +493,7 @@ func (h *UsersHandler) Delete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if n := h.terminals.CloseUser(r.Context(), userID, TerminalCloseAccountChanged); n > 0 && h.log != nil {
-		h.log.Info("closed SSH terminals of a deleted user", "user_id", userID, "terminals", n)
-	}
+	h.CloseLiveConnections(r, userID)
 
 	JSON(w, http.StatusOK, map[string]string{"message": "User deleted successfully"})
 }
@@ -576,9 +555,7 @@ func (h *UsersHandler) UnlinkOidc(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusInternalServerError, "Failed to unlink SSO identity")
 		return
 	}
-	if n := h.terminals.CloseUser(r.Context(), userID, TerminalCloseAccountChanged); n > 0 && h.log != nil {
-		h.log.Info("closed SSH terminals after an SSO unlink", "user_id", userID, "terminals", n)
-	}
+	h.CloseLiveConnections(r, userID)
 
 	if h.log != nil {
 		h.log.Warn("oidc identity unlinked by admin",
@@ -710,9 +687,7 @@ func (h *UsersHandler) ResetPassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.passwords.clearOwnPasswordCount(r.Context(), userID)
-	if n := h.terminals.CloseUser(r.Context(), userID, TerminalCloseAccountChanged); n > 0 && h.log != nil {
-		h.log.Info("closed SSH terminals after a password reset", "user_id", userID, "terminals", n)
-	}
+	h.CloseLiveConnections(r, userID)
 
 	JSON(w, http.StatusOK, map[string]interface{}{
 		"message": "Password reset successfully",

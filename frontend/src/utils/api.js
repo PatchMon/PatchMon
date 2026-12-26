@@ -1,4 +1,6 @@
 import axios from "axios";
+import { noteClientRefusal } from "../ee/msp/clientAccess";
+import { repeatWhenFree } from "../ee/msp/clientBusy";
 import {
 	isLicenseEventResponse,
 	LICENSE_MODULE_REQUIRED_EVENT,
@@ -80,6 +82,9 @@ api.interceptors.response.use(
 	(response) => response,
 	async (error) => {
 		const status = error.response?.status;
+		noteClientRefusal(status, error.response?.data);
+		const repeated = await repeatWhenFree(error, api);
+		if (repeated) return repeated;
 		if (isLicenseEventResponse(status, error.response?.data)) {
 			window.dispatchEvent(
 				new CustomEvent(LICENSE_MODULE_REQUIRED_EVENT, {

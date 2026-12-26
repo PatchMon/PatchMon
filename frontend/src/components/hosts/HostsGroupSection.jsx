@@ -133,6 +133,7 @@ const HostsGroupSection = ({
 							onSelect={rowCtx.onSelect}
 							onNavigate={rowCtx.onNavigate}
 							onRebootHost={rowCtx.onRebootHost}
+							statusText={rowCtx.statusText}
 						/>
 					))}
 					{windowed && bottomSpacer > 0 && (
