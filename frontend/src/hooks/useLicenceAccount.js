@@ -5,7 +5,6 @@ import {
 	licenseEntitlementsQuery,
 	licenseStatusQuery,
 } from "../queries/pageQueries";
-import { PROVIDED_PLAN } from "../utils/edition";
 import {
 	isInactiveState,
 	isRunningTrial,
@@ -58,7 +57,7 @@ export const useLicenceAccount = () => {
 		refused,
 		lapsed,
 		provider,
-		provided: Boolean(provider) || entitlements?.plan === PROVIDED_PLAN,
+		provided: Boolean(provider) || entitlements?.provided === true,
 		trialCanBuy:
 			!cloud && !refused && (lapsed === "trial" || isRunningTrial(status)),
 		canManageLicence,

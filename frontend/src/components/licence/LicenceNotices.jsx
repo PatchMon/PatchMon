@@ -6,7 +6,6 @@ import { useAuth } from "../../contexts/AuthContext";
 import { useToast } from "../../contexts/ToastContext";
 import { useClientMode } from "../../ee/msp/useClientMode";
 import { licenseStatusQuery } from "../../queries/pageQueries";
-import { PROVIDED_PLAN } from "../../utils/edition";
 import { refusedRenewal } from "../../utils/licenceDisplay";
 import {
 	LICENCE_SETTINGS_PATH,
@@ -120,7 +119,7 @@ export const LicenceBanner = () => {
 		canManageLicense() &&
 			Boolean(banner?.message) &&
 			(["grace", "read_only"].includes(entitlements?.state) ||
-				entitlements?.plan === PROVIDED_PLAN) &&
+				entitlements?.provided === true) &&
 			REFUSED_NOTICE_PATHS.includes(pathname),
 		pathname,
 	);

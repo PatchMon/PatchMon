@@ -84,7 +84,8 @@ const refusal = (over = {}) => ({
 const show = (path, Page, { status = statusOf(), banner } = {}) => {
 	const ent = {
 		state: status.state,
-		plan: status.licence.plan,
+		plan: status.state === "active" ? status.licence.plan : undefined,
+		provided: status.licence.plan === "msp_client",
 		edition: "pro",
 		modules: {},
 	};
@@ -186,14 +187,18 @@ describe("Billing and Support with a provided licence", () => {
 		noPortal(container);
 	});
 
-	it.each([
-		["billing", SettingsBilling, ["can_manage_billing"]],
-		["support", SettingsSupport, ["can_use_support"]],
-	])(
-		"%s works for a role that may not read the status",
-		async (path, Page, permissions) => {
+	it.each(
+		["active", "grace", "read_only", "invalid"].flatMap((state) => [
+			["billing", state, SettingsBilling, ["can_manage_billing"]],
+			["support", state, SettingsSupport, ["can_use_support"]],
+		]),
+	)(
+		"%s, licence %s, works for a role that may not read the status",
+		async (path, state, Page, permissions) => {
 			auth.permissions = permissions;
-			const { server, container } = show(path, Page);
+			const { server, container } = show(path, Page, {
+				status: statusOf({ state }),
+			});
 			expect(
 				await screen.findByText(/provided by your IT provider/),
 			).toBeInTheDocument();
