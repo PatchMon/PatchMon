@@ -25,6 +25,8 @@ const REFRESH_MS = {
 	queued: 5000,
 	pending_validation: 5000,
 	running: 5000,
+	validated: 15000,
+	pending_approval: 15000,
 	scheduled: 30000,
 };
 

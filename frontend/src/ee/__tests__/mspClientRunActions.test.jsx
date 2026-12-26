@@ -62,7 +62,7 @@ const createServer = (theRun, { permissions = MAY_ACT, answers = {} } = {}) => {
 				sent.push([route, body]);
 			}
 			if (route === `GET /patching/runs/${theRun.id}`) {
-				return { status: 200, data: theRun };
+				return { status: 200, data: { ...theRun } };
 			}
 			if (route === "GET /patching/runs/r8") {
 				return { status: 200, data: own({ id: "r8", status: "queued" }) };
@@ -96,6 +96,7 @@ beforeEach(() => {
 });
 afterEach(() => {
 	vi.unstubAllGlobals();
+	vi.useRealTimers();
 });
 
 describe("which buttons a run has", () => {
@@ -368,6 +369,26 @@ describe("acting on a run", () => {
 		await waitFor(() => expect(address()).toBe("/patching/runs/r8"));
 		expect(await screen.findByText(text)).toBeInTheDocument();
 	});
+});
+
+describe("a run that waits for the provider", () => {
+	it.each(["pending_approval", "validated"])(
+		"shows the answer to a %s run without a reload",
+		async (status) => {
+			vi.useFakeTimers({ shouldAdvanceTime: true });
+			const theRun = own({
+				status,
+				approval: cannot("staff_approval_required"),
+			});
+			const { server } = createServer(theRun);
+			await openRun(server);
+			expect(screen.getByText(SECOND)).toBeVisible();
+			Object.assign(theRun, { status: "declined", approval: null });
+			await act(() => vi.advanceTimersByTimeAsync(16 * 1000));
+			expect(screen.getByText(DECLINED)).toBeVisible();
+			expect(actions()).toEqual([]);
+		},
+	);
 });
 
 describe("a refused action is a calm note", () => {
