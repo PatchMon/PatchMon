@@ -15,6 +15,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/agentregistry"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/hypervisor"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/notifications"
@@ -1213,6 +1214,49 @@ func TestRunStepsClosedSnapshotEndsTheOverdueAlert(t *testing.T) {
 	l.quiet()
 	if s := l.text(`SELECT is_active::text FROM alerts WHERE id = 'a'`); s != "false" {
 		t.Error("the overdue alert is still open")
+	}
+}
+
+func TestRunStepsOverdueAlertSaysThatTheDeletionFailed(t *testing.T) {
+	for code, says := range map[string]string{
+		hypervisor.SnapshotFailed: "Deleting it on pve1 failed.", hypervisor.NotOurSnapshot: "It was changed outside PatchMon.", hypervisor.GuestLocked: "is busy with another task",
+	} {
+		t.Run(code, func(t *testing.T) {
+			l := newStepLab(t)
+			l.alertsTo("guest_snapshot_overdue")
+			l.patchedOnce("completed")
+			l.exec(`UPDATE guest_snapshots SET last_code = $1, attempts = 3, next_attempt_at = $2, delete_after = $3`, code, l.now.Add(100*time.Hour), l.now.Add(-25*time.Hour))
+			l.tick(time.Second)
+			if n := l.sentText(says); n != 1 {
+				t.Errorf("%d alerts say %q", n, says)
+			}
+		})
+	}
+}
+
+// The agent never had a run that still waits for its snapshot, so nothing waits for that agent.
+func TestRunStepsWaitingRunIsNotHeldForItsAgent(t *testing.T) {
+	for phase, held := range map[string]string{"pre": "false", "patch": "true"} {
+		t.Run(phase, func(t *testing.T) {
+			l := newStepLab(t)
+			id := l.run(l.guest.id, blockAction)
+			create := l.toCreate()
+			if phase == "patch" {
+				l.created(create)
+				l.tick(time.Second)
+			} else if n, err := l.d.Queries.UpdatePatchRunCutOff(l.ctx, db.UpdatePatchRunCutOffParams{ID: id}); err != nil || n != 0 {
+				t.Errorf("%d runs cut off while waiting (%v)", n, err)
+			}
+			if s := l.text(`SELECT phase FROM patch_runs`); s != phase {
+				t.Fatalf("phase %s", s)
+			}
+			if n, err := l.d.Queries.MarkPatchRunCancelledByUser(l.ctx, db.MarkPatchRunCancelledByUserParams{ID: id}); err != nil || n != 1 {
+				t.Fatal(n, err)
+			}
+			if s := l.text(`SELECT agent_end_pending::text FROM patch_runs`); s != held {
+				t.Errorf("held for the agent: %s, want %s", s, held)
+			}
+		})
 	}
 }
 

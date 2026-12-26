@@ -640,6 +640,31 @@ func TestClosingTheSnapshotOfADestroyedGuest(t *testing.T) {
 			t.Errorf("%v, stored %s", out, state(l))
 		}
 	})
+	for _, stored := range []string{"creating", "present", "deleting"} {
+		t.Run("node removed from PatchMon while it was "+stored, func(t *testing.T) {
+			l := start(t, hypervisor.SnapshotFailed)
+			l.exec(`UPDATE guest_snapshots SET state = $1`, stored)
+			if got := l.want(http.StatusOK, http.MethodGet, "/hosts/"+l.db01.id+"/guest-snapshots", "")["snapshots"].([]any)[0].(map[string]any); got["clustered"] != true {
+				t.Errorf("clustered = %v", got["clustered"])
+			}
+			l.exec(`DELETE FROM hosts WHERE id = $1`, l.node.id)
+			l.exec(`UPDATE patch_runs SET status = 'running', phase = 'pre'`)
+			l.exec(`INSERT INTO patch_run_steps (id, patch_run_id, ordinal, kind, snapshot_id) SELECT 's', id, 9, 'guest_snapshot', $1 FROM patch_runs`, l.snap)
+			remove(l, http.StatusConflict, "snapshot_in_use")
+			l.exec(`UPDATE patch_runs SET status = 'failed'`)
+			if out := remove(l, http.StatusOK, ""); out["state"] != "missing" || state(l) != "missing" {
+				t.Errorf("%v, stored %s", out, state(l))
+			}
+			var n int
+			if err := l.d.RawQueryRow(context.Background(), `SELECT count(*) FROM audit_logs WHERE event = $1 AND details::jsonb->>'node_name' = 'pve1'`, store.AuditGuestSnapshotClosed).Scan(&n); err != nil || n != 1 {
+				t.Errorf("%d entries (%v)", n, err)
+			}
+			if got := l.want(http.StatusOK, http.MethodGet, "/hosts/"+l.db01.id+"/guest-snapshots", "")["snapshots"].([]any)[0].(map[string]any); got["clustered"] != nil || got["node_host_id"] != nil {
+				t.Errorf("after closing: %v", got)
+			}
+			remove(l, http.StatusConflict, "snapshot_in_use")
+		})
+	}
 	t.Run("another answer", func(t *testing.T) {
 		l := start(t, hypervisor.NotOurSnapshot)
 		list(l, l.node, "pve1", only())

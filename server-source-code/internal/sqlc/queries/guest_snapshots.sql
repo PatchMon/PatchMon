@@ -105,7 +105,10 @@ WHERE id = sqlc.arg('id') AND state = 'present';
 
 -- name: MarkSnapshotMissing :execrows
 UPDATE guest_snapshots SET state = 'missing', deleted_at = sqlc.arg('now')::timestamptz, next_attempt_at = NULL, last_code = NULL, last_error = NULL
-WHERE id = sqlc.arg('id') AND state = 'present';
+WHERE id = sqlc.arg('id') AND (state = 'present' OR (node_host_id IS NULL AND state IN ('creating', 'deleting')));
+
+-- name: ListClusteredNodes :many
+SELECT host_id, clustered FROM hypervisors WHERE host_id = ANY(sqlc.arg('host_ids')::text[]);
 
 -- name: ListClusterNodes :many
 SELECT h.host_id, h.inventory_allowed, h.reported_at, COALESCE(NULLIF(n.friendly_name, ''), h.node_name)::text AS node_label

@@ -20,7 +20,8 @@ import (
 	"github.com/hibiken/asynq"
 )
 
-const maxGuestJobResult = 64 << 10
+// MaxGuestJobResult is the longest answer of a node to a guest job.
+const MaxGuestJobResult = 64 << 10
 
 // WithGuestJobs lets the handler verify links and take results of guest jobs.
 func (h *HypervisorsHandler) WithGuestJobs(jobs *store.GuestSnapshotsStore, q *asynq.Client) *HypervisorsHandler {
@@ -50,7 +51,7 @@ func (h *HypervisorsHandler) JobResult(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body store.GuestJobResult
-	r.Body = http.MaxBytesReader(w, r.Body, maxGuestJobResult)
+	r.Body = http.MaxBytesReader(w, r.Body, MaxGuestJobResult)
 	if err := decodeJSON(r, &body); err != nil {
 		Error(w, http.StatusBadRequest, "Invalid JSON")
 		return
@@ -197,13 +198,21 @@ type snapshotResponse struct {
 	LastCode        *string    `json:"last_code"`
 	LastError       *string    `json:"last_error"`
 	StuckCode       *string    `json:"stuck_code"`
+	// Clustered is null when the node is no longer in PatchMon.
+	Clustered *bool `json:"clustered"`
 }
 
-func snapshotJSON(s db.GuestSnapshot) snapshotResponse {
+func snapshotJSON(s db.GuestSnapshot, clustered map[string]bool) snapshotResponse {
 	if s.StuckAnswers < 2 {
 		s.StuckCode = nil
 	}
-	return snapshotResponse{ID: s.ID, HostID: s.HostID, NodeHostID: s.NodeHostID, PatchRunID: s.PatchRunID, Name: s.Name, NodeName: s.NodeName, ExternalID: s.ExternalID, Kind: s.Kind, Platform: s.Platform, IDLabel: s.IDLabel,
+	var inCluster *bool
+	if s.NodeHostID != nil {
+		if c, known := clustered[*s.NodeHostID]; known {
+			inCluster = &c
+		}
+	}
+	return snapshotResponse{Clustered: inCluster, ID: s.ID, HostID: s.HostID, NodeHostID: s.NodeHostID, PatchRunID: s.PatchRunID, Name: s.Name, NodeName: s.NodeName, ExternalID: s.ExternalID, Kind: s.Kind, Platform: s.Platform, IDLabel: s.IDLabel,
 		UncoveredMounts: s.UncoveredMounts, Attempts: s.Attempts,
 		State: s.State, TakenAt: pgtime.PtrTz(s.TakenAt), DeleteAfter: s.DeleteAfter.Time.UTC(), DeletedAt: pgtime.PtrTz(s.DeletedAt), Healthy: s.Healthy, Frozen: s.Frozen, LastCode: s.LastCode, LastError: s.LastError, StuckCode: s.StuckCode}
 }
@@ -215,6 +224,10 @@ func (h *HypervisorsHandler) ListSnapshots(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	rows, err := h.jobs.Snapshots(r.Context(), host.ID)
+	var clustered map[string]bool
+	if err == nil {
+		clustered, err = h.jobs.Clustered(r.Context(), rows...)
+	}
 	if err != nil {
 		slog.Error("hypervisor: could not list snapshots", "host_id", host.ID, "error", err)
 		Error(w, http.StatusInternalServerError, "Failed to load snapshots")
@@ -222,7 +235,7 @@ func (h *HypervisorsHandler) ListSnapshots(w http.ResponseWriter, r *http.Reques
 	}
 	out := make([]snapshotResponse, len(rows))
 	for i, s := range rows {
-		out[i] = snapshotJSON(s)
+		out[i] = snapshotJSON(s, clustered)
 	}
 	JSON(w, http.StatusOK, map[string]any{"snapshots": out})
 }
@@ -298,7 +311,11 @@ func (h *PatchingHandler) addRunSteps(ctx context.Context, run *db.GetPatchRunBy
 			steps = append(steps, runStepResponse{Kind: r.Kind, Status: r.Status, Code: r.Code, Detail: r.Detail, Params: r.Params, StartedAt: pgtime.PtrTz(r.StartedAt), FinishedAt: pgtime.PtrTz(r.FinishedAt)})
 		}
 		if snap != nil {
-			resp["guest_snapshot"] = snapshotJSON(*snap)
+			clustered, err := s.Clustered(ctx, *snap)
+			if err != nil {
+				return err
+			}
+			resp["guest_snapshot"] = snapshotJSON(*snap, clustered)
 		}
 	}
 	resp["steps"] = steps

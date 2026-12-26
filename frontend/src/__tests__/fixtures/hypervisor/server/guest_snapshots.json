@@ -14,6 +14,7 @@
 			"last_code": null,
 			"last_error": null,
 			"stuck_code": null,
+			"clustered": true,
 			"name": "patchmon-20261230T0200-1a2b3c4d",
 			"node_name": "pve1",
 			"external_id": "104",

@@ -834,6 +834,7 @@ type Querier interface {
 	// At most two guests of each node are listed, the longest known first, so that one node cannot fill the list.
 	ListCandidateGuestIDs(ctx context.Context, arg ListCandidateGuestIDsParams) ([]ListCandidateGuestIDsRow, error)
 	ListClusterNodes(ctx context.Context, hostID string) ([]ListClusterNodesRow, error)
+	ListClusteredNodes(ctx context.Context, hostIds []string) ([]ListClusteredNodesRow, error)
 	ListComplianceProfiles(ctx context.Context) ([]ComplianceProfile, error)
 	ListComplianceQueuedScans(ctx context.Context) ([]ListComplianceQueuedScansRow, error)
 	ListComplianceResultsByScan(ctx context.Context, arg ListComplianceResultsByScanParams) ([]ListComplianceResultsByScanRow, error)

@@ -946,7 +946,11 @@ func (r *stepRun) health(ctx context.Context, s db.PatchRunStep) error {
 	case "timed_out", "agent_disconnected":
 		waiting = "The patch run ended without a result."
 	default:
-		return r.settleHealth(ctx, s, false, "", "The patch run "+r.Status+".")
+		detail := "The patch run " + r.Status + "."
+		if r.Status == "cancelled" {
+			detail = "The patch run was cancelled."
+		}
+		return r.settleHealth(ctx, s, false, "", detail)
 	}
 	if r.now.Sub(since) < healthLimit {
 		return nil
@@ -980,6 +984,20 @@ func (r *stepRun) settleHealth(ctx context.Context, s db.PatchRunStep, healthy b
 	return nil
 }
 
+// notRemovedText says why a node did not remove a snapshot. Some codes mean something else while one is made.
+func notRemovedText(s db.GuestSnapshot) string {
+	switch code := deref(s.LastCode); code {
+	case hypervisor.SnapshotFailed:
+		return "Deleting it on " + s.NodeName + " failed."
+	case hypervisor.SnapshotTimeout:
+		return "Deleting it on " + s.NodeName + " did not finish in time."
+	case hypervisor.NotOurSnapshot:
+		return "It was changed outside PatchMon."
+	default:
+		return hypervisor.Reason{Code: code, HostName: s.HostName, NodeName: s.NodeName, IDLabel: s.IDLabel, ExternalID: s.ExternalID}.Message(true)
+	}
+}
+
 func (h *RunStepsHandler) snapshotAlerts(ctx context.Context, d *database.DB, contextHost string) error {
 	jobs := h.jobs(d)
 	overdue, err := jobs.OverdueSnapshots(ctx, h.now())
@@ -1011,9 +1029,9 @@ func (h *RunStepsHandler) snapshotAlerts(ctx context.Context, d *database.DB, co
 	for _, s := range overdue {
 		detail := ""
 		if s.NodeHostID == nil {
-			detail = "\nWhy: " + s.NodeName + " is no longer in PatchMon, so remove the snapshot there by hand."
+			detail = "\nWhy: " + s.NodeName + " is no longer in PatchMon. Remove the snapshot there by hand, then delete it in PatchMon to close this alert."
 		} else if s.LastCode != nil {
-			detail = "\nWhy: " + hypervisor.Reason{Code: *s.LastCode, HostName: s.HostName, NodeName: s.NodeName, IDLabel: s.IDLabel, ExternalID: s.ExternalID}.Message(true)
+			detail = "\nWhy: " + notRemovedText(s)
 			if *s.LastCode == hypervisor.SnapshotsNotAllowed || *s.LastCode == hypervisor.RefusedByPolicy {
 				detail += " While allow_guest_snapshots is off there, PatchMon cannot remove snapshots either."
 			}

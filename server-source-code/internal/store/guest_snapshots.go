@@ -858,6 +858,25 @@ func (s *GuestSnapshotsStore) Snapshots(ctx context.Context, hostID string) ([]d
 	return s.db.DB(ctx).Queries.ListHostSnapshots(ctx, hostID)
 }
 
+// Clustered says for each node that is still in PatchMon whether it is part of a cluster.
+func (s *GuestSnapshotsStore) Clustered(ctx context.Context, snapshots ...db.GuestSnapshot) (map[string]bool, error) {
+	var ids []string
+	for _, snap := range snapshots {
+		if snap.NodeHostID != nil {
+			ids = append(ids, *snap.NodeHostID)
+		}
+	}
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	rows, err := s.db.DB(ctx).Queries.ListClusteredNodes(ctx, ids)
+	out := make(map[string]bool, len(rows))
+	for _, r := range rows {
+		out[r.HostID] = r.Clustered
+	}
+	return out, err
+}
+
 // Snapshot returns one snapshot, or nil.
 func (s *GuestSnapshotsStore) Snapshot(ctx context.Context, id string) (*db.GuestSnapshot, error) {
 	row, err := s.db.DB(ctx).Queries.GetGuestSnapshot(ctx, id)
@@ -920,7 +939,8 @@ func certainlyAnother(s db.GuestSnapshot, is hypervisor.Identity) bool {
 }
 
 // Remove starts removing a snapshot a person no longer wants, and returns the state it is in then. When its node said that
-// the guest is not there, nothing can be removed: the snapshot is closed if the guest is nowhere in the cluster.
+// the guest is not there, nothing can be removed: the snapshot is closed if the guest is nowhere in the cluster. It is also
+// closed when its node is no longer in PatchMon, because then nobody can be asked.
 func (s *GuestSnapshotsStore) Remove(ctx context.Context, id string, audit AuditEntry, now time.Time) (state string, err error) {
 	if err = s.remove(ctx, id, now); !errors.Is(err, errGuestLeft) {
 		return "deleting", err
@@ -933,7 +953,10 @@ func closeSnapshot(ctx context.Context, q *db.Queries, id string, audit AuditEnt
 	if err != nil {
 		return err
 	}
-	if snap.State != "present" || snap.NodeHostID == nil || !guestLeftNode(snap) {
+	if snap.NodeHostID == nil {
+		return recordClosed(ctx, q, snap, audit, now)
+	}
+	if snap.State != "present" || !guestLeftNode(snap) {
 		return ErrSnapshotInUse
 	}
 	may := func(code, node string, since *time.Time) error {
@@ -967,12 +990,19 @@ func closeSnapshot(ctx context.Context, q *db.Queries, id string, audit AuditEnt
 			return may(hypervisor.ClusterSilent, n.NodeLabel, &n.ReportedAt.Time)
 		}
 	}
-	if _, err := q.MarkSnapshotMissing(ctx, db.MarkSnapshotMissingParams{ID: snap.ID, Now: timestamptz(now)}); err != nil {
+	return recordClosed(ctx, q, snap, audit, now)
+}
+
+func recordClosed(ctx context.Context, q *db.Queries, snap db.GuestSnapshot, audit AuditEntry, now time.Time) error {
+	if n, err := q.MarkSnapshotMissing(ctx, db.MarkSnapshotMissingParams{ID: snap.ID, Now: timestamptz(now)}); err != nil {
 		return err
+	} else if n == 0 {
+		return ErrSnapshotInUse
 	}
 	// A guest that is restored later under the same ID has to be verified again.
 	dropped := int64(0)
 	if snap.HostID != nil {
+		var err error
 		if dropped, err = q.DropTrustOfGoneGuest(ctx, db.DropTrustOfGoneGuestParams{HostID: *snap.HostID, ExternalID: snap.ExternalID, Now: timestamptz(now)}); err != nil {
 			return err
 		}
@@ -988,15 +1018,18 @@ func (s *GuestSnapshotsStore) remove(ctx context.Context, id string, now time.Ti
 		if err != nil {
 			return err
 		}
-		if snap.State == "deleting" {
+		if snap.State == "deleting" && snap.NodeHostID != nil {
 			return nil
-		}
-		if snap.State != "present" || snap.NodeHostID == nil || snap.AskAt.Valid || snap.StuckCode != nil {
-			return ErrSnapshotInUse
 		}
 		if busy, err := q.SnapshotIsInUse(ctx, id); err != nil {
 			return err
 		} else if busy {
+			return ErrSnapshotInUse
+		}
+		if snap.NodeHostID == nil {
+			return errGuestLeft
+		}
+		if snap.State != "present" || snap.AskAt.Valid || snap.StuckCode != nil {
 			return ErrSnapshotInUse
 		}
 		if waits, err := followGuest(ctx, q, now, snap); err != nil {

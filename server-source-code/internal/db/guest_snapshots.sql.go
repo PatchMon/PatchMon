@@ -629,6 +629,35 @@ func (q *Queries) ListClusterNodes(ctx context.Context, hostID string) ([]ListCl
 	return items, nil
 }
 
+const listClusteredNodes = `-- name: ListClusteredNodes :many
+SELECT host_id, clustered FROM hypervisors WHERE host_id = ANY($1::text[])
+`
+
+type ListClusteredNodesRow struct {
+	HostID    string `json:"host_id"`
+	Clustered bool   `json:"clustered"`
+}
+
+func (q *Queries) ListClusteredNodes(ctx context.Context, hostIds []string) ([]ListClusteredNodesRow, error) {
+	rows, err := q.db.Query(ctx, listClusteredNodes, hostIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListClusteredNodesRow
+	for rows.Next() {
+		var i ListClusteredNodesRow
+		if err := rows.Scan(&i.HostID, &i.Clustered); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listExpiredGuestJobs = `-- name: ListExpiredGuestJobs :many
 SELECT id FROM guest_jobs WHERE status IN ('queued', 'sent', 'started') AND deadline_at <= $1::timestamptz ORDER BY deadline_at, id LIMIT 500
 `
@@ -1653,7 +1682,7 @@ func (q *Queries) MarkSnapshotFailed(ctx context.Context, arg MarkSnapshotFailed
 
 const markSnapshotMissing = `-- name: MarkSnapshotMissing :execrows
 UPDATE guest_snapshots SET state = 'missing', deleted_at = $1::timestamptz, next_attempt_at = NULL, last_code = NULL, last_error = NULL
-WHERE id = $2 AND state = 'present'
+WHERE id = $2 AND (state = 'present' OR (node_host_id IS NULL AND state IN ('creating', 'deleting')))
 `
 
 type MarkSnapshotMissingParams struct {
