@@ -4253,6 +4253,8 @@ API credentials use a **resource–action** scope model:
 | `get` | Read host data (list hosts, view details, stats, packages, network, system, reports, notes, integrations) |
 | `delete` | Delete hosts |
 
+You can give a credential only what your own role may do. `get` needs `can_view_hosts` and `can_view_packages`, and every other action needs `can_manage_hosts`; otherwise PatchMon answers `403` and saves nothing. The same applies to a scope you add when you edit a credential. Scopes it already has are kept.
+
 **Example scope configurations:**
 
 ```json

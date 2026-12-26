@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -56,6 +57,13 @@ type AutoEnrollmentHandler struct {
 	cfg        *config.Config
 	guard      *PolicyGuard
 	loopNotes  *CoordinationLoopNotifier
+	perms      *store.PermissionsStore
+}
+
+// WithPermissions lets a token carry only the host scopes its creator's role covers.
+func (h *AutoEnrollmentHandler) WithPermissions(p *store.PermissionsStore) *AutoEnrollmentHandler {
+	h.perms = p
+	return h
 }
 
 // WithCoordinationLoops records when enrolment into a default group puts a host in a loop of after rules.
@@ -172,6 +180,10 @@ func (h *AutoEnrollmentHandler) Create(w http.ResponseWriter, r *http.Request) {
 	if integrationType == "api" && len(req.Scopes) > 0 && string(req.Scopes) != "null" {
 		if err := validateScopes(req.Scopes); err != nil {
 			Error(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		if refused := scopeRefusal(h.mayGiveHostAction(r), nil, req.Scopes); refused != "" {
+			Error(w, http.StatusForbidden, refused)
 			return
 		}
 		scopesBytes = req.Scopes
@@ -324,6 +336,10 @@ func (h *AutoEnrollmentHandler) Update(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	newScopes := len(req.Scopes) > 0 && string(req.Scopes) != "null"
+	var may func(action string) bool
+	if newScopes {
+		may = h.mayGiveHostAction(r)
+	}
 
 	err := h.tokens.Edit(r.Context(), tokenID, func(t *db.AutoEnrollmentToken) error {
 		if newScopes {
@@ -332,6 +348,9 @@ func (h *AutoEnrollmentHandler) Update(w http.ResponseWriter, r *http.Request) {
 			}
 			if err := validateScopes(req.Scopes); err != nil {
 				return invalidSetting{err}
+			}
+			if refused := scopeRefusal(may, t.Scopes, req.Scopes); refused != "" {
+				return settingsRefusal(refused)
 			}
 			t.Scopes = req.Scopes
 		}
@@ -1059,6 +1078,35 @@ func validateScopes(raw json.RawMessage) error {
 		}
 	}
 	return nil
+}
+
+// mayGiveHostAction reads the caller's permissions now, so that nothing else is read while a token is locked.
+func (h *AutoEnrollmentHandler) mayGiveHostAction(r *http.Request) func(action string) bool {
+	reads := roleHasPermission(r, h.perms, "can_view_hosts") && roleHasPermission(r, h.perms, "can_view_packages")
+	manages := roleHasPermission(r, h.perms, "can_manage_hosts")
+	return func(action string) bool {
+		if action == "get" {
+			return reads
+		}
+		return manages
+	}
+}
+
+// scopeRefusal says why the caller may not give a token a host action that before does not have, or "".
+func scopeRefusal(may func(action string) bool, before, after json.RawMessage) string {
+	var had, wanted map[string][]string
+	_ = json.Unmarshal(before, &had)
+	_ = json.Unmarshal(after, &wanted)
+	for _, action := range wanted["host"] {
+		if slices.Contains(had["host"], action) || may(action) {
+			continue
+		}
+		if action == "get" {
+			return "To give a token host:get, your role needs can_view_hosts and can_view_packages"
+		}
+		return "To give a token host:" + action + ", your role needs can_manage_hosts"
+	}
+	return ""
 }
 
 type scopeError struct{ msg string }
