@@ -78,7 +78,8 @@ describe("Windows commands", () => {
 	it("takes the key back also when the folder cannot be created", () => {
 		for (const command of Object.values(commands)) {
 			expect(command.indexOf("try { New-Item")).toBeGreaterThan(0);
-			expect(command.match(/\btry \{/g)).toHaveLength(1);
+			const key = command.indexOf('$env:PATCHMON_API_KEY = "key1"');
+			expect(key === -1 || key > command.indexOf("try { New-Item")).toBe(true);
 		}
 	});
 
@@ -136,7 +137,7 @@ describe("Windows commands", () => {
 
 	it("takes no result from curl when the download fails", () => {
 		expect(commands["install with curl"]).toMatch(
-			/if \(\$LASTEXITCODE -eq 0\) \{ [^}]*; \$ok = \$\? \} else \{ Write-Error "curl failed with exit code \$LASTEXITCODE" \} \} finally/,
+			/if \(\$LASTEXITCODE -eq 0\) \{ Unblock-File .*; & "\$d\\patchmon-install\.ps1"; \$ok = \$\? \} else \{ Write-Error "curl failed with exit code \$LASTEXITCODE" \} \} finally/,
 		);
 	});
 

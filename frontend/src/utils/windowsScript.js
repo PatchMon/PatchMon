@@ -36,15 +36,17 @@ export const windowsInstallCommand = ({
 }) => {
 	const script = '"$d\\patchmon-install.ps1"';
 	const url = quoted(installUrl);
-	// RemoteSigned refuses a script that a security product has marked as downloaded.
-	const run = `Unblock-File -LiteralPath ${script}; Set-ExecutionPolicy -Scope Process -ExecutionPolicy RemoteSigned -Force; & ${script}; $ok = $?`;
+	// RemoteSigned refuses a script that a security product has marked as downloaded. Set-ExecutionPolicy fails under any
+	// group policy, also one that allows the script; if the policy does not, running the script says so.
+	const run = `Unblock-File -LiteralPath ${script}; try { Set-ExecutionPolicy -Scope Process -ExecutionPolicy RemoteSigned -Force } catch { }; & ${script}; $ok = $?`;
 	// -OutFile writes the response bytes straight to disk. Reading $r.Content
 	// instead makes Windows PowerShell 5.1 decode the body through the Windows
 	// ANSI code page, which corrupts every non-ASCII character in the script.
 	const steps = useCurl
 		? `curl.exe${ignoreSsl ? " -k" : ""} -fsS -H "X-API-ID: $env:PATCHMON_API_ID" -H "X-API-KEY: $env:PATCHMON_API_KEY" -H "X-PatchMon-Credentials: env" -o ${script} ${url}; if ($LASTEXITCODE -eq 0) { ${run} } else { Write-Error "curl failed with exit code $LASTEXITCODE" }`
 		: `Invoke-WebRequest -Uri ${url} -Headers @{"X-API-ID"=$env:PATCHMON_API_ID; "X-API-KEY"=$env:PATCHMON_API_KEY; "X-PatchMon-Credentials"="env"} -UseBasicParsing -OutFile ${script} -ErrorAction Stop; ${run}`;
-	return `$env:PATCHMON_API_ID = "${apiId}"; $env:PATCHMON_API_KEY = "${apiKey}"; ${ignoreSsl ? IGNORE_SSL : ""}${inPrivateFolder("install", steps, "$env:PATCHMON_API_KEY = $null; ")}`;
+	const setKey = `$env:PATCHMON_API_ID = "${apiId}"; $env:PATCHMON_API_KEY = "${apiKey}"; `;
+	return `${ignoreSsl ? IGNORE_SSL : ""}${inPrivateFolder("install", setKey + steps, "$env:PATCHMON_API_KEY = $null; ")}`;
 };
 
 export const windowsRemoveCommand = (serverUrl, extraArgs = "") =>
