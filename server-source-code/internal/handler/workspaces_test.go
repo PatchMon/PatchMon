@@ -94,9 +94,10 @@ func TestAnyOriginCannotBeSavedWithWorkspaces(t *testing.T) {
 	d := pgtest.OpenEmpty(t)
 	r := chi.NewRouter()
 	r.Patch("/{key}", NewSettingsHandlerWithConfig(store.NewSettingsStore(d), nil, nil, nil, "", &config.Config{}, &config.ResolvedConfig{}).UpdateEnvironmentConfig)
+	ctx := context.Background()
 	save := func(value string) *httptest.ResponseRecorder {
 		rec := httptest.NewRecorder()
-		r.ServeHTTP(rec, httptest.NewRequest(http.MethodPatch, "/CORS_ORIGIN", strings.NewReader(`{"value":"`+value+`"}`)))
+		r.ServeHTTP(rec, httptest.NewRequest(http.MethodPatch, "/CORS_ORIGIN", strings.NewReader(`{"value":"`+value+`"}`)).WithContext(ctx))
 		return rec
 	}
 	stored := func() (v string) {
@@ -109,7 +110,7 @@ func TestAnyOriginCannotBeSavedWithWorkspaces(t *testing.T) {
 	if rec := save("*"); rec.Code != http.StatusOK || stored() != "*" {
 		t.Errorf("a plain install: %d %s", rec.Code, rec.Body)
 	}
-	hostctxtest.Workspaces(t, hostctxtest.NewSource(), nil)
+	ctx = hostctx.WithMain(ctx, hostctxtest.Workspaces(t, hostctxtest.NewSource(), nil))
 	const mains = "https://patch.example.test"
 	if rec := save(mains); rec.Code != http.StatusOK || stored() != mains {
 		t.Errorf("main's address: %d %s", rec.Code, rec.Body)

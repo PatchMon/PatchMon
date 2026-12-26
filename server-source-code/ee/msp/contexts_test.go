@@ -2,16 +2,19 @@ package msp_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync"
 	"testing"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
 
 	"github.com/PatchMon/PatchMon/server-source-code/ee/msp"
@@ -21,6 +24,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtest"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 )
 
@@ -167,6 +171,69 @@ func TestAContextFromARegistryIsRefusedForNow(t *testing.T) {
 	for name, f := range map[string]func(context.Context, *database.DB) (msp.LoginState, error){"loginState": msp.GetLoginState, "ensureRole": msp.EnsureRole} {
 		if st, err := f(ctx, r.d); err != nil || st.State != "unsupported" {
 			t.Errorf("%s in a context: %+v %v", name, st, err)
+		}
+	}
+}
+
+// Client logins are open on main; in a workspace they stay closed.
+func TestClientUsersOnAServerWithWorkspaces(t *testing.T) {
+	own := pgtest.OpenEmpty(t)
+	r := newRig(t, rigOptions{modules: allModules, noRole: true, workspace: own})
+	checkSessionRoutes(t, r)
+	send := func(host, token, method, path, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Host = "a.example.com"
+		if host != "" {
+			req.Header.Set("X-Forwarded-Host", host)
+		}
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		rec := httptest.NewRecorder()
+		r.h.ServeHTTP(rec, req)
+		return rec
+	}
+	for host, d := range map[string]*database.DB{"": r.d, workspaceAddress: own} {
+		exec := func(sql string, args ...any) {
+			t.Helper()
+			if _, err := d.Exec(t.Context(), sql, args...); err != nil {
+				t.Fatalf("%v in %s", err, sql)
+			}
+		}
+		exec(`INSERT INTO install_state (id, setup_completed_at) VALUES (1, now()) ON CONFLICT DO NOTHING`)
+		exec(`INSERT INTO users (id, username, email, role, is_active, updated_at, password_hash) VALUES ('client-user', 'clientuser', 'client@example.test', 'readonly', true, now(), $1)`, r.hash)
+		var out struct{ Token string }
+		rec := send(host, "", http.MethodPost, "/api/v1/auth/login", `{"username":"clientuser","password":"`+testPassword+`"}`)
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil || out.Token == "" {
+			t.Fatalf("%q sign in: %d %s", host, rec.Code, rec.Body)
+		}
+		exec(`INSERT INTO msp_clients (id, name) VALUES ('client', 'Client')`)
+		exec(`UPDATE users SET role = $1 WHERE id = 'client-user'`, models.RoleMSPClient)
+		exec(`INSERT INTO msp_client_users (user_id, client_id, role) VALUES ('client-user', 'client', 'readonly')`)
+		claims := jwt.MapClaims{}
+		key := func(*jwt.Token) (any, error) { return []byte(os.Getenv("JWT_SECRET")), nil }
+		if _, err := jwt.ParseWithClaims(out.Token, claims, key); err != nil {
+			t.Fatal(err)
+		}
+		claims["role"] = models.RoleMSPClient
+		token, err := jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString([]byte(os.Getenv("JWT_SECRET")))
+		if err != nil {
+			t.Fatal(err)
+		}
+		closed := 0
+		for _, k := range walk(t, r) {
+			method, path := k[0], fill(k[1], "x")
+			if anon := send(host, "", method, path, "{}"); anon.Code != http.StatusUnauthorized || strings.TrimSpace(anon.Body.String()) != `{"error":"Unauthorized"}` {
+				continue
+			}
+			exec(`UPDATE user_sessions SET is_revoked = false`)
+			if rec := send(host, token, method, path, "{}"); rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), `"code":"client_scope"`) {
+				t.Errorf("%q %s %s: %d %s", host, method, path, rec.Code, rec.Body)
+			}
+			closed++
+		}
+		if closed < 250 {
+			t.Errorf("%q: only %d session routes", host, closed)
 		}
 	}
 }
