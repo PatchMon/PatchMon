@@ -140,6 +140,14 @@ describe("failureExplanation", () => {
 		).toBe("The install script for nginx-common failed");
 	});
 
+	it("does not ask to wait for a report after a run was cut off", () => {
+		const f = failureExplanation({
+			failure: { cause: "interrupted", evidence: "The agent stopped" },
+		});
+		expect(f.title).toBe("The agent or the host stopped during the run");
+		expect(f.nextStep).toBe("Check the packages on the host, then retry.");
+	});
+
 	it("falls back to the unknown wording for a code it does not know", () => {
 		expect(failureExplanation({ failure: { cause: "new_code" } }).title).toBe(
 			"The host gave no reason PatchMon recognises",

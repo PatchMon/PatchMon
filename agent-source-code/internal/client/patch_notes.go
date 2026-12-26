@@ -22,6 +22,8 @@ const (
 type PatchNote struct {
 	RunID     string    `json:"run_id"`
 	StartedAt time.Time `json:"started_at"`
+	// Service is true when the agent's systemd service started the run, so that systemd ends what the run started.
+	Service bool `json:"service"`
 }
 
 func (c *Client) patchNotePath(runID string) string {
@@ -29,8 +31,8 @@ func (c *Client) patchNotePath(runID string) string {
 }
 
 // NotePatchRun leaves a note on disk that the run has started.
-func (c *Client) NotePatchRun(runID string, startedAt time.Time) error {
-	raw, err := json.Marshal(PatchNote{RunID: runID, StartedAt: startedAt.UTC()})
+func (c *Client) NotePatchRun(runID string, startedAt time.Time, service bool) error {
+	raw, err := json.Marshal(PatchNote{RunID: runID, StartedAt: startedAt.UTC(), Service: service})
 	if err != nil {
 		return err
 	}
