@@ -59,12 +59,17 @@ type Auditor interface {
 type Deps struct {
 	Enc   *util.Encryption
 	Audit Auditor
+	// HTTP replaces the client for the licence service.
+	HTTP *http.Client
 }
 
 // SetDeps wires encryption and auditing.
 func (s *Service) SetDeps(d Deps) {
 	s.enc = d.Enc
 	s.audit = d.Audit
+	if d.HTTP != nil {
+		s.client.http = d.HTTP
+	}
 }
 
 func (s *Service) record(ctx context.Context, userID, event string, ok bool, meta map[string]any) {

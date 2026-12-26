@@ -6,7 +6,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -297,8 +296,6 @@ func TestRejoinAfterARebuildEndsTheOldMember(t *testing.T) {
 }
 
 func TestSelfConfirmingCode(t *testing.T) {
-	var confirmed []db.MspFleetMember
-	setHooks(t, licenceHooks{confirmed: func(_ context.Context, m db.MspFleetMember) { confirmed = append(confirmed, m) }})
 	home, client := newNode(t, "home", "core", "msp"), newNode(t, "client")
 	id, code := home.addClient("Rollout 1", true)
 	v := home.wantStatus(id, statusWaiting)
@@ -310,63 +307,11 @@ func TestSelfConfirmingCode(t *testing.T) {
 	if v.get("client.member.confirmed_by_code") != true || v.get("client.member.address") != "https://"+client.host {
 		t.Fatalf("%s", v.body)
 	}
-	install, _ := client.lic.InstallID(t.Context())
-	if len(confirmed) != 1 || confirmed[0].InstallID != install || confirmed[0].ID != home.membershipID(id) || confirmed[0].ClientID != id {
-		t.Fatalf("hook: %+v", confirmed)
-	}
 	_, late := home.addClient("Rollout 2", true)
 	advance(t, selfCodeLife+time.Minute)
 	if out := newNode(t, "late").join(late); out.code() != "code_refused" {
 		t.Errorf("after 24 hours: %d %s", out.status, out.body)
 	}
-}
-
-func setHooks(t *testing.T, h licenceHooks) {
-	t.Helper()
-	hooks = h
-	t.Cleanup(func() { hooks = licenceHooks{} })
-}
-
-func TestLicenceSeam(t *testing.T) {
-	claim := randomText(secretBytes)
-	var confirmed, asked int
-	var got []string
-	setHooks(t, licenceHooks{
-		confirmed: func(context.Context, db.MspFleetMember) { confirmed++ },
-		claim:     func(context.Context, db.MspFleetMember) string { asked++; return claim },
-		received: func(_ context.Context, m *member, row db.MspFleetHome, c string) {
-			got = append(got, row.HomeHost+" "+deref(row.MembershipID)+" "+c)
-			if m.d == nil {
-				t.Error("no database")
-			}
-		},
-	})
-	home, client := newNode(t, "home", "core", "msp"), newNode(t, "client")
-	id, code := home.addClient("Harbour Dental", false)
-	client.mustJoin(code)
-	client.report()
-	if confirmed != 0 || asked != 0 || len(got) != 0 {
-		t.Fatal("a member nobody confirmed reached the licence hooks")
-	}
-	home.confirm(id)
-	home.loseAnswers(reportPath, 1)
-	client.report()
-	if asked != 1 || len(got) != 0 {
-		t.Fatalf("asked %d, received %v", asked, got)
-	}
-	client.report()
-	if asked != 1 || len(got) != 0 {
-		t.Fatalf("a repeat of a report got a claim: asked %d, received %v", asked, got)
-	}
-	client.report()
-	if confirmed != 1 || asked != 2 || !slices.Equal(got, []string{home.host + " " + home.membershipID(id) + " " + claim}) {
-		t.Fatalf("confirmed %d, asked %d, received %v", confirmed, asked, got)
-	}
-	setHooks(t, licenceHooks{claim: func(context.Context, db.MspFleetMember) string { return "run this" },
-		received: func(context.Context, *member, db.MspFleetHome, string) {
-			t.Error("a value that is no claim code was passed on")
-		}})
-	client.report()
 }
 
 func TestChangedAddressNeedsConfirming(t *testing.T) {
@@ -729,7 +674,7 @@ func TestFleetIsOffWithARegistry(t *testing.T) {
 	if n := strings.Count(lines.String(), EnvJoinCode+" is ignored"); n != 1 || strings.Contains(lines.String(), code) {
 		t.Errorf("%d log lines: %s", n, lines.String())
 	}
-	if tasks := testUnit.tasks(s.lic, false); len(tasks) != 2 {
+	if tasks := testUnit.tasks(s.lic, false); len(tasks) != 3 {
 		t.Errorf("%d jobs without a registry", len(tasks))
 	}
 }
@@ -795,7 +740,7 @@ func TestOnlyTwoJoinsWaitAtOnce(t *testing.T) {
 }
 
 func TestReportJobIsRegistered(t *testing.T) {
-	for _, typ := range []string{taskSweep, taskSend} {
+	for _, typ := range []string{taskSweep, taskSend, taskSync} {
 		if !queue.HasModuleTask(typ) {
 			t.Errorf("%s has no handler", typ)
 		}
@@ -1032,50 +977,4 @@ func TestLookupAndJoinErrorsNameTheHome(t *testing.T) {
 	if out := client.api("POST", "/fleet-membership/lookup", map[string]string{"code": "pmjoin1_x"}); out.code() != "code_invalid" || out.json["home_host"] != nil {
 		t.Errorf("%d %s", out.status, out.body)
 	}
-}
-
-func TestEndedHookRunsOncePerEndingAfterTheCommit(t *testing.T) {
-	home, client := newNode(t, "home", "core", "msp"), newNode(t, "client")
-	var got []string
-	setHooks(t, licenceHooks{ended: func(ctx context.Context, m db.MspFleetMember, reason string) {
-		if home.count(`SELECT COUNT(*) FROM msp_fleet_members WHERE id = $1 AND ended_reason = $2`, m.ID, reason) != 1 {
-			t.Errorf("%s was announced before it was stored", reason)
-		}
-		got = append(got, m.ID+" "+reason)
-	}})
-	id, code := home.addClient("Harbour Dental", false)
-	again := func() string {
-		return home.must(201, "POST", "/fleet/clients/"+id+"/code", map[string]bool{"confirms_itself": false}).json["code"].(string)
-	}
-	var want []string
-	expect := func(membership, reason string) {
-		t.Helper()
-		if want = append(want, membership+" "+reason); !slices.Equal(got, want) {
-			t.Fatalf("got %v, want %v", got, want)
-		}
-	}
-	client.mustJoin(code)
-	first := home.membershipID(id)
-	newNode(t, "rebuilt").mustJoin(again())
-	expect(first, reasonReplaced)
-
-	second := home.membershipID(id)
-	if out := home.api("POST", "/fleet/clients/"+id+"/not-ours", map[string]string{"membership_id": first}); out.code() != "member_changed" || len(got) != 1 {
-		t.Fatalf("a refused request: %d %s, %v", out.status, out.body, got)
-	}
-	home.must(200, "POST", "/fleet/clients/"+id+"/not-ours", map[string]string{"membership_id": second})
-	expect(second, reasonNotOurs)
-
-	client.report()
-	client.mustJoin(again())
-	third := home.membershipID(id)
-	client.must(200, "POST", "/fleet-membership/leave", nil)
-	client.report()
-	expect(third, reasonLeft)
-
-	client.mustJoin(again())
-	fourth := home.membershipID(id)
-	home.must(200, "DELETE", "/fleet/clients/"+id, nil)
-	client.report()
-	expect(fourth, reasonRemoved)
 }

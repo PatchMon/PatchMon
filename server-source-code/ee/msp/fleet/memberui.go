@@ -9,6 +9,7 @@ import (
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/license"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5"
@@ -64,13 +65,15 @@ type membershipView struct {
 	Shares     []string       `json:"shares"`
 	JoinError  *joinErrorView `json:"join_error"`
 	Last       *lastView      `json:"last"`
+
+	Licence *memberLicenceView `json:"licence"`
 }
 
 func viewHome(row db.MspFleetHome) homeView {
 	return homeView{Host: row.HomeHost, Name: row.HomeName}
 }
 
-func loadMembership(ctx context.Context, d *database.DB, envCode string) (membershipView, error) {
+func loadMembership(ctx context.Context, d *database.DB, lic *license.Service, envCode string) (membershipView, error) {
 	v := membershipView{Available: true, State: stateNone, Shares: shared}
 	cur, err := d.Queries.GetCurrentFleetHome(ctx)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
@@ -82,7 +85,8 @@ func loadMembership(ctx context.Context, d *database.DB, envCode string) (member
 		if cur.State == stateJoined {
 			v.JoinedAt = timeOrNil(cur.JoinedAt)
 			v.Reports = &reportsView{LastOkAt: timeOrNil(cur.LastOkAt), NextAt: timeOrNil(cur.NextAt), Failures: cur.Failures, LastError: cur.LastError}
-			return v, nil
+			v.Licence, err = viewMemberLicence(ctx, d, lic, cur.ID)
+			return v, err
 		}
 	}
 	join, err := d.Queries.GetLastFleetJoin(ctx)
@@ -112,7 +116,7 @@ func (a *api) membership(w http.ResponseWriter, r *http.Request) {
 		a.answer(w, r, http.StatusOK, membershipView{State: stateNone}, nil)
 		return
 	}
-	v, err := loadMembership(r.Context(), a.db(r), envJoinCode())
+	v, err := loadMembership(r.Context(), a.db(r), a.d.License, envJoinCode())
 	a.answer(w, r, http.StatusOK, v, err)
 }
 
@@ -230,7 +234,7 @@ func (a *api) join(w http.ResponseWriter, r *http.Request) {
 		if err := m.join(jctx, code, withPage, whoIs(r)); err != nil {
 			return nil, err
 		}
-		return loadMembership(jctx, m.d, "")
+		return loadMembership(jctx, m.d, m.lic, "")
 	})
 }
 
@@ -246,6 +250,6 @@ func (a *api) leave(w http.ResponseWriter, r *http.Request) {
 	if err := enqueueSend(r.Context(), a.d.Queue, hostctx.TenantHostKey(r.Context()), 0); err != nil {
 		a.d.Log.Warn("fleet: telling the home about leaving waits for the next sweep", "error", err)
 	}
-	v, err := loadMembership(r.Context(), m.d, "")
+	v, err := loadMembership(r.Context(), m.d, m.lic, "")
 	a.answer(w, r, http.StatusOK, v, err)
 }

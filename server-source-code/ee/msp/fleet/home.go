@@ -42,18 +42,6 @@ func inTx(ctx context.Context, d *database.DB, fn func(q *db.Queries) error) err
 	return tx.Commit(ctx)
 }
 
-// inEndingTx is inTx for work that can end memberships: what endMember collects is announced once the commit has succeeded.
-func inEndingTx(ctx context.Context, d *database.DB, fn func(q *db.Queries, ended *[]db.MspFleetMember) error) error {
-	var ended []db.MspFleetMember
-	if err := inTx(ctx, d, func(q *db.Queries) error { return fn(q, &ended) }); err != nil {
-		return err
-	}
-	for _, m := range ended {
-		runEnded(ctx, m)
-	}
-	return nil
-}
-
 func refuseMissing(err error) error {
 	if errors.Is(err, pgx.ErrNoRows) {
 		return errRefused
@@ -104,17 +92,17 @@ func labelsJSON(s summary) []byte {
 	return b
 }
 
-func acceptJoin(ctx context.Context, d *database.DB, req joinRequest, ownInstallID string, w who, now time.Time) (member db.MspFleetMember, confirmed bool, err error) {
+func acceptJoin(ctx context.Context, d *database.DB, req joinRequest, ownInstallID string, w who, now time.Time) (member db.MspFleetMember, client db.MspFleetClient, err error) {
 	if !req.valid() || req.InstallID == ownInstallID {
-		return member, false, errRefused
+		return member, client, errRefused
 	}
 	found, err := findCode(ctx, d.Queries, req.Secret)
 	if err != nil {
-		return member, false, err
+		return member, client, err
 	}
-	err = inEndingTx(ctx, d, func(q *db.Queries, ended *[]db.MspFleetMember) error {
-		client, err := q.LockFleetClient(ctx, found.ClientID)
-		if err != nil {
+	err = inTx(ctx, d, func(q *db.Queries) error {
+		var err error
+		if client, err = q.LockFleetClient(ctx, found.ClientID); err != nil {
 			return refuseMissing(err)
 		}
 		code, err := q.LockFleetCode(ctx, found.ID)
@@ -137,7 +125,7 @@ func acceptJoin(ctx context.Context, d *database.DB, req joinRequest, ownInstall
 		}
 		switch old, err := q.LockCurrentFleetMember(ctx, client.ID); {
 		case err == nil:
-			if err := endMember(ctx, q, ended, client, old, reasonReplaced, w, now); err != nil {
+			if err := endMember(ctx, q, client, old, reasonReplaced, w, now); err != nil {
 				return err
 			}
 		case !errors.Is(err, pgx.ErrNoRows):
@@ -155,7 +143,7 @@ func acceptJoin(ctx context.Context, d *database.DB, req joinRequest, ownInstall
 			SecurityUpdates: req.Summary.SecurityUpdates, Labels: labelsJSON(req.Summary),
 		}
 		if code.ConfirmsItself {
-			p.Address, p.ConfirmedAt, p.ConfirmedByCode, confirmed = req.Address, pgtime.From(now), true, true
+			p.Address, p.ConfirmedAt, p.ConfirmedByCode = req.Address, pgtime.From(now), true
 		} else {
 			p.NewAddress = req.Address
 		}
@@ -171,17 +159,18 @@ func acceptJoin(ctx context.Context, d *database.DB, req joinRequest, ownInstall
 		return audit(ctx, q, auditMemberJoined, w, true, meta)
 	})
 	if err != nil {
-		return db.MspFleetMember{}, false, err
+		return db.MspFleetMember{}, db.MspFleetClient{}, err
 	}
-	return member, confirmed, nil
+	return member, client, nil
 }
 
-func endMember(ctx context.Context, q *db.Queries, ended *[]db.MspFleetMember, client db.MspFleetClient, m db.MspFleetMember, reason string, w who, now time.Time) error {
-	m.EndedAt, m.EndedReason = pgtime.From(now), &reason
-	if err := q.EndFleetMember(ctx, db.EndFleetMemberParams{ID: m.ID, EndedAt: m.EndedAt, EndedReason: m.EndedReason}); err != nil {
+func endMember(ctx context.Context, q *db.Queries, client db.MspFleetClient, m db.MspFleetMember, reason string, w who, now time.Time) error {
+	if err := q.EndFleetMember(ctx, db.EndFleetMemberParams{ID: m.ID, EndedAt: pgtime.From(now), EndedReason: &reason}); err != nil {
 		return err
 	}
-	*ended = append(*ended, m)
+	if err := endLicence(ctx, q, m.ID, reason, now); err != nil {
+		return err
+	}
 	meta := memberMeta(client, m.ID)
 	meta["reason"] = reason
 	return audit(ctx, q, auditMemberEnded, w, true, meta)
@@ -236,16 +225,14 @@ const (
 	reportRemoved
 )
 
-// intervalFor is how often the home asks this member to report.
-func intervalFor(db.MspFleetMember) time.Duration { return reportEvery }
-
-func acceptReport(ctx context.Context, d *database.DB, token string, req reportRequest, w who, now time.Time) (m db.MspFleetMember, outcome reportOutcome, err error) {
+// acceptReport stores a report. A claim code comes with a new report only, in the same transaction, so it is given out once.
+func acceptReport(ctx context.Context, d *database.DB, token string, req reportRequest, w who, now time.Time) (outcome reportOutcome, claim string, every time.Duration, err error) {
 	if !req.valid() {
-		return m, reportRepeated, errRefused
+		return reportRepeated, "", 0, errRefused
 	}
 	clash := false
 	err = inTx(ctx, d, func(q *db.Queries) error {
-		m, err = lockMember(ctx, q, token)
+		m, err := lockMember(ctx, q, token)
 		if err != nil {
 			return err
 		}
@@ -256,7 +243,8 @@ func acceptReport(ctx context.Context, d *database.DB, token string, req reportR
 		verdict := judgeNumber(m, req.Number, req.ID)
 		if verdict == numberRepeat {
 			outcome = reportRepeated
-			return nil
+			every, err = intervalFor(ctx, q, m.ID, req.LicenceRequest, now)
+			return err
 		}
 		if m.PausedAt.Valid {
 			return errRefused
@@ -272,25 +260,36 @@ func acceptReport(ctx context.Context, d *database.DB, token string, req reportR
 		if len(ids) > rememberIDs {
 			ids = ids[len(ids)-rememberIDs:]
 		}
-		return q.SaveFleetReport(ctx, db.SaveFleetReportParams{
+		req.Summary.Licence = licenceInfo{State: knownOr(req.Summary.Licence.State, licenceStates), Owner: knownOr(req.Summary.Licence.Owner, licenceOwners)}
+		if err := q.SaveFleetReport(ctx, db.SaveFleetReportParams{
 			ID: m.ID, ReportNumber: req.Number, ReportIds: ids, NewAddress: addressToConfirm(m, req.Address), LastReportAt: pgtime.From(now), LastIp: w.ip,
-			ProductVersion: req.Summary.Version, LicenceState: knownOr(req.Summary.Licence.State, licenceStates), LicenceOwner: knownOr(req.Summary.Licence.Owner, licenceOwners),
+			ProductVersion: req.Summary.Version, LicenceState: req.Summary.Licence.State, LicenceOwner: req.Summary.Licence.Owner,
 			HostsTotal: req.Summary.Hosts.Total, HostsActive30d: req.Summary.Hosts.Active30d, HostsOutdated: req.Summary.Hosts.Outdated, HostsSecurity: req.Summary.Hosts.Security,
 			SecurityUpdates: req.Summary.SecurityUpdates, Labels: labelsJSON(req.Summary),
-		})
+		}); err != nil {
+			return err
+		}
+		if claim, err = reportLicence(ctx, q, m, req, w, now); err != nil {
+			return err
+		}
+		every, err = intervalFor(ctx, q, m.ID, req.LicenceRequest, now)
+		return err
 	})
 	if err == nil && clash {
 		err = errRefused
 	}
-	return m, outcome, err
+	if err != nil {
+		return outcome, "", 0, err
+	}
+	return outcome, claim, every, nil
 }
 
 func acceptLeave(ctx context.Context, d *database.DB, token string, w who, now time.Time) error {
-	return inEndingTx(ctx, d, func(q *db.Queries, ended *[]db.MspFleetMember) error {
+	return inTx(ctx, d, func(q *db.Queries) error {
 		m, err := lockMember(ctx, q, token)
 		if err != nil || m.EndedAt.Valid {
 			return err
 		}
-		return endMember(ctx, q, ended, db.MspFleetClient{ID: m.ClientID}, m, reasonLeft, w, now)
+		return endMember(ctx, q, db.MspFleetClient{ID: m.ClientID}, m, reasonLeft, w, now)
 	})
 }

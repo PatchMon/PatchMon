@@ -78,7 +78,7 @@ func TestSecretsAreNeverStoredOrLoggedInTheClear(t *testing.T) {
 			tables = append(tables, name)
 		}
 		rows.Close()
-		if len(tables) != 5 {
+		if len(tables) != 8 {
 			t.Fatalf("tables %v", tables)
 		}
 		for _, table := range tables {

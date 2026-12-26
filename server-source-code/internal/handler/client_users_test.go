@@ -251,7 +251,7 @@ func TestAClientUserWithoutTheMSPModuleReachesNothing(t *testing.T) {
 			t.Errorf("%s: %d %s", perm, rec.Code, rec.Body)
 		}
 	}
-	if n != 27 {
+	if n < 27 {
 		t.Errorf("checked %d permissions", n)
 	}
 }

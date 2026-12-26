@@ -106,7 +106,11 @@ func (a *api) serveLookup(r *http.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	return lookupAnswer{Name: a.homeName(r.Context()), ConfirmsItself: c.ConfirmsItself, ExpiresAt: c.ExpiresAt.Time.UTC()}, nil
+	client, err := a.db(r).Queries.GetFleetClient(r.Context(), c.ClientID)
+	if err != nil {
+		return nil, err
+	}
+	return lookupAnswer{Name: a.homeName(r.Context()), ConfirmsItself: c.ConfirmsItself, LicenceIncluded: client.ProvideLicence, ExpiresAt: c.ExpiresAt.Time.UTC()}, nil
 }
 
 func (a *api) serveJoin(r *http.Request) (any, error) {
@@ -118,14 +122,16 @@ func (a *api) serveJoin(r *http.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	m, confirmed, err := acceptJoin(r.Context(), a.db(r), req, own, whoIs(r), a.m.now())
+	m, client, err := acceptJoin(r.Context(), a.db(r), req, own, whoIs(r), a.m.now())
 	if err != nil {
 		return nil, err
 	}
-	if confirmed {
-		runConfirmed(r.Context(), m)
+	a.syncSoon(r.Context())
+	every := reportEvery
+	if client.ProvideLicence {
+		every = minReportEvery
 	}
-	return joinAnswer{MembershipID: m.ID, Name: a.homeName(r.Context()), ReportInterval: seconds(intervalFor(m))}, nil
+	return joinAnswer{MembershipID: m.ID, Name: a.homeName(r.Context()), ReportInterval: seconds(every), LicenceIncluded: client.ProvideLicence}, nil
 }
 
 func seconds(d time.Duration) int { return int(d / time.Second) }
@@ -135,18 +141,15 @@ func (a *api) serveReport(r *http.Request) (any, error) {
 	if err := readRequest(r, &req); err != nil {
 		return nil, err
 	}
-	m, outcome, err := acceptReport(r.Context(), a.db(r), bearerToken(r), req, whoIs(r), a.m.now())
+	outcome, claim, every, err := acceptReport(r.Context(), a.db(r), bearerToken(r), req, whoIs(r), a.m.now())
 	if err != nil {
 		return nil, err
 	}
 	if outcome == reportRemoved {
 		return reportAnswer{Removed: true}, nil
 	}
-	out := reportAnswer{ReportInterval: seconds(intervalFor(m))}
-	if outcome == reportNew && m.ConfirmedAt.Valid {
-		out.Claim = claimFor(r.Context(), m)
-	}
-	return out, nil
+	a.syncSoon(r.Context())
+	return reportAnswer{ReportInterval: seconds(every), Claim: claim}, nil
 }
 
 func (a *api) serveLeave(r *http.Request) (any, error) {
@@ -154,5 +157,9 @@ func (a *api) serveLeave(r *http.Request) (any, error) {
 	if err := readRequest(r, &req); err != nil {
 		return nil, err
 	}
-	return struct{}{}, acceptLeave(r.Context(), a.db(r), bearerToken(r), whoIs(r), a.m.now())
+	if err := acceptLeave(r.Context(), a.db(r), bearerToken(r), whoIs(r), a.m.now()); err != nil {
+		return nil, err
+	}
+	a.syncSoon(r.Context())
+	return struct{}{}, nil
 }

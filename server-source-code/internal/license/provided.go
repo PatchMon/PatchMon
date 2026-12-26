@@ -140,14 +140,18 @@ func (s *Service) heldLicence(ctx context.Context) (*store.LicenseState, Verifie
 	return st, v, err
 }
 
-// JudgeProvided says whether this context may ask its fleet for a licence. installedID is the licence this membership installed, or "".
-func (s *Service) JudgeProvided(ctx context.Context, installedID string) (ProvidedVerdict, error) {
+// JudgeProvided says whether this context may ask its fleet for a licence, and returns the stored licence it judged.
+// installedID is the licence this membership installed, or "".
+func (s *Service) JudgeProvided(ctx context.Context, installedID string) (ProvidedVerdict, Verified, error) {
 	st, v, err := s.heldLicence(ctx)
 	if err != nil {
-		return "", err
+		return "", Verified{}, err
 	}
-	return s.judgeProvided(st, v, installedID), nil
+	return s.judgeProvided(st, v, installedID), v, nil
 }
+
+// OnlineAvailable reports whether this server may call the licence service.
+func (s *Service) OnlineAvailable() bool { return s.cfg.OnlineAvailable() }
 
 // NewClaimSecret makes the secret that a claim for a provided licence needs, and the hash that others may see.
 func NewClaimSecret() (secret, hash string) {

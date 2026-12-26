@@ -32,7 +32,7 @@ func (m *module) member(ctx context.Context, d *database.DB, lic *license.Servic
 	if err != nil {
 		return nil, err
 	}
-	return &member{d: d, ent: lic.Entitlements, enc: enc, client: homeClient{net: m.net}, now: m.now, log: log, install: install}, nil
+	return &member{d: d, lic: lic, ent: lic.Entitlements, enc: enc, client: homeClient{net: m.net}, now: m.now, log: log, install: install}, nil
 }
 
 type worker struct {
@@ -108,11 +108,19 @@ func (s *sweeper) ProcessTask(ctx context.Context, _ *asynq.Task) error {
 		if err == nil && !due {
 			in = rand.N(sendSpread)
 			var rows []db.MspFleetHome
-			rows, err = d.Queries.ListDueFleetHomes(hctx, pgtime.From(s.m.now()))
-			due = len(rows) > 0
+			if rows, err = d.Queries.ListDueFleetHomes(hctx, pgtime.From(s.m.now())); err == nil {
+				var releases []db.MspFleetLicenceRequest
+				releases, err = d.Queries.ListFleetReleases(hctx)
+				due = len(rows)+len(releases) > 0
+			}
 		}
 		if err == nil && due {
 			err = enqueueSend(hctx, s.queue, host, in)
+		}
+		if err == nil {
+			if due, err = d.Queries.FleetSyncDue(hctx, pgtime.From(s.m.now())); err == nil && due {
+				err = enqueueSync(hctx, s.queue, host)
+			}
 		}
 		if err != nil {
 			s.log.Warn("fleet: report not queued", "host", host, "error", err)
@@ -133,6 +141,15 @@ type sendPayload struct {
 }
 
 func enqueueSend(ctx context.Context, q *asynq.Client, host string, in time.Duration) error {
+	return enqueue(ctx, q, taskSend, host, asynq.Unique(sendTimeout+sendSpread), asynq.Timeout(sendTimeout), asynq.ProcessIn(in))
+}
+
+func enqueueSync(ctx context.Context, q *asynq.Client, host string) error {
+	return enqueue(ctx, q, taskSync, host, asynq.Unique(syncLease), asynq.Timeout(syncTimeout+10*time.Second))
+}
+
+// enqueue adds one task for one context; a task that is already waiting or running is enough.
+func enqueue(ctx context.Context, q *asynq.Client, task, host string, opts ...asynq.Option) error {
 	if q == nil {
 		return nil
 	}
@@ -140,7 +157,7 @@ func enqueueSend(ctx context.Context, q *asynq.Client, host string, in time.Dura
 	if err != nil {
 		return err
 	}
-	_, err = q.EnqueueContext(ctx, asynq.NewTask(taskSend, payload), asynq.Queue(queueFleet), asynq.Unique(sendTimeout+sendSpread), asynq.MaxRetry(0), asynq.Timeout(sendTimeout), asynq.ProcessIn(in))
+	_, err = q.EnqueueContext(ctx, asynq.NewTask(task, payload), append(opts, asynq.Queue(queueFleet), asynq.MaxRetry(0))...)
 	if errors.Is(err, asynq.ErrDuplicateTask) || errors.Is(err, asynq.ErrTaskIDConflict) {
 		return nil
 	}

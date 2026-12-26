@@ -134,10 +134,12 @@ type reportRequest struct {
 	ID      string  `json:"id"`
 	Address *string `json:"address"`
 	Summary summary `json:"summary"`
+
+	LicenceRequest *licenceRequest `json:"licence_request,omitempty"`
 }
 
 func (r reportRequest) valid() bool {
-	return r.Number > 0 && validRandomText(r.ID, reportIDBytes) && validAddress(r.Address) && r.Summary.valid()
+	return r.Number > 0 && validRandomText(r.ID, reportIDBytes) && validAddress(r.Address) && r.Summary.valid() && r.LicenceRequest.valid()
 }
 
 // reportAnswer is all a home can say to a member. Adding a field here gives a broken-into home more to say.

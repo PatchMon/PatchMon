@@ -36,6 +36,57 @@ func (q *Queries) AnswerFleetReport(ctx context.Context, arg AnswerFleetReportPa
 	return result.RowsAffected(), nil
 }
 
+const askAgainForMissingFleetLicences = `-- name: AskAgainForMissingFleetLicences :execrows
+UPDATE msp_fleet_licences SET next_sync_at = $1
+WHERE want = 'licence' AND state = 'issued' AND next_sync_at IS NULL AND synced_at < $2 AND membership_id <> ALL($3::text[])
+`
+
+type AskAgainForMissingFleetLicencesParams struct {
+	Now          pgtype.Timestamp `json:"now"`
+	SyncedBefore pgtype.Timestamp `json:"synced_before"`
+	Listed       []string         `json:"listed"`
+}
+
+func (q *Queries) AskAgainForMissingFleetLicences(ctx context.Context, arg AskAgainForMissingFleetLicencesParams) (int64, error) {
+	result, err := q.db.Exec(ctx, askAgainForMissingFleetLicences, arg.Now, arg.SyncedBefore, arg.Listed)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const beginFleetSync = `-- name: BeginFleetSync :one
+INSERT INTO msp_fleet_family (id, not_before) VALUES (1, $1)
+ON CONFLICT (id) DO UPDATE SET not_before = EXCLUDED.not_before
+WHERE COALESCE(msp_fleet_family.not_before, '-infinity') <= $2::timestamp
+RETURNING id, hosts, home_hosts, min_hosts, billed_hosts, pool, read_at, family_due_at, not_before, asked_at, notice, failures
+`
+
+type BeginFleetSyncParams struct {
+	Until pgtype.Timestamp `json:"until"`
+	Now   pgtype.Timestamp `json:"now"`
+}
+
+func (q *Queries) BeginFleetSync(ctx context.Context, arg BeginFleetSyncParams) (MspFleetFamily, error) {
+	row := q.db.QueryRow(ctx, beginFleetSync, arg.Until, arg.Now)
+	var i MspFleetFamily
+	err := row.Scan(
+		&i.ID,
+		&i.Hosts,
+		&i.HomeHosts,
+		&i.MinHosts,
+		&i.BilledHosts,
+		&i.Pool,
+		&i.ReadAt,
+		&i.FamilyDueAt,
+		&i.NotBefore,
+		&i.AskedAt,
+		&i.Notice,
+		&i.Failures,
+	)
+	return i, err
+}
+
 const cancelFleetCode = `-- name: CancelFleetCode :execrows
 UPDATE msp_fleet_codes SET cancelled_at = $2 WHERE client_id = $1 AND used_at IS NULL AND cancelled_at IS NULL
 `
@@ -91,6 +142,20 @@ func (q *Queries) CountFleetHosts(ctx context.Context) (CountFleetHostsRow, erro
 	return i, err
 }
 
+const dropFleetLicenceRequest = `-- name: DropFleetLicenceRequest :exec
+UPDATE msp_fleet_licence_requests SET secret_enc = NULL, last_error = NULL, next_try_at = NULL, release_due = ($2::boolean AND licence_id IS NOT NULL) WHERE home_id = $1
+`
+
+type DropFleetLicenceRequestParams struct {
+	HomeID  string `json:"home_id"`
+	Release bool   `json:"release"`
+}
+
+func (q *Queries) DropFleetLicenceRequest(ctx context.Context, arg DropFleetLicenceRequestParams) error {
+	_, err := q.db.Exec(ctx, dropFleetLicenceRequest, arg.HomeID, arg.Release)
+	return err
+}
+
 const endFleetHome = `-- name: EndFleetHome :execrows
 UPDATE msp_fleet_homes SET state = 'ended', ended_at = $2, ended_reason = $3, failures = 0,
     token_enc = CASE WHEN $4::timestamp IS NOT NULL THEN token_enc END,
@@ -118,6 +183,25 @@ func (q *Queries) EndFleetHome(ctx context.Context, arg EndFleetHomeParams) (int
 	return result.RowsAffected(), nil
 }
 
+const endFleetLicence = `-- name: EndFleetLicence :execrows
+UPDATE msp_fleet_licences SET want = 'end', end_reason = $2, claim_code = NULL, claim_received_at = NULL, claim_wanted_at = NULL, failures = 0, next_sync_at = $3
+WHERE membership_id = $1 AND want = 'licence' AND state <> 'ended'
+`
+
+type EndFleetLicenceParams struct {
+	MembershipID string           `json:"membership_id"`
+	EndReason    *string          `json:"end_reason"`
+	NextSyncAt   pgtype.Timestamp `json:"next_sync_at"`
+}
+
+func (q *Queries) EndFleetLicence(ctx context.Context, arg EndFleetLicenceParams) (int64, error) {
+	result, err := q.db.Exec(ctx, endFleetLicence, arg.MembershipID, arg.EndReason, arg.NextSyncAt)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const endFleetMember = `-- name: EndFleetMember :exec
 UPDATE msp_fleet_members SET ended_at = $2, ended_reason = $3 WHERE id = $1 AND ended_at IS NULL
 `
@@ -130,6 +214,29 @@ type EndFleetMemberParams struct {
 
 func (q *Queries) EndFleetMember(ctx context.Context, arg EndFleetMemberParams) error {
 	_, err := q.db.Exec(ctx, endFleetMember, arg.ID, arg.EndedAt, arg.EndedReason)
+	return err
+}
+
+const endFleetSync = `-- name: EndFleetSync :exec
+UPDATE msp_fleet_family SET not_before = $1, notice = $2, failures = $3, family_due_at = $4, asked_at = $5
+`
+
+type EndFleetSyncParams struct {
+	NotBefore   pgtype.Timestamp `json:"not_before"`
+	Notice      *string          `json:"notice"`
+	Failures    int32            `json:"failures"`
+	FamilyDueAt pgtype.Timestamp `json:"family_due_at"`
+	AskedAt     pgtype.Timestamp `json:"asked_at"`
+}
+
+func (q *Queries) EndFleetSync(ctx context.Context, arg EndFleetSyncParams) error {
+	_, err := q.db.Exec(ctx, endFleetSync,
+		arg.NotBefore,
+		arg.Notice,
+		arg.Failures,
+		arg.FamilyDueAt,
+		arg.AskedAt,
+	)
 	return err
 }
 
@@ -153,6 +260,29 @@ func (q *Queries) FindFleetCode(ctx context.Context, secretHash string) (MspFlee
 		&i.CancelledAt,
 	)
 	return i, err
+}
+
+const fleetReleaseDone = `-- name: FleetReleaseDone :exec
+UPDATE msp_fleet_licence_requests SET release_due = false WHERE home_id = $1
+`
+
+func (q *Queries) FleetReleaseDone(ctx context.Context, homeID string) error {
+	_, err := q.db.Exec(ctx, fleetReleaseDone, homeID)
+	return err
+}
+
+const fleetSyncDue = `-- name: FleetSyncDue :one
+SELECT (COALESCE((SELECT not_before FROM msp_fleet_family), '-infinity') <= $1::timestamp
+    AND (EXISTS (SELECT 1 FROM msp_fleet_licences WHERE next_sync_at <= $1::timestamp)
+        OR (COALESCE((SELECT family_due_at FROM msp_fleet_family), '-infinity') <= $1::timestamp
+            AND EXISTS (SELECT 1 FROM msp_fleet_clients WHERE removed_at IS NULL))))::boolean
+`
+
+func (q *Queries) FleetSyncDue(ctx context.Context, now pgtype.Timestamp) (bool, error) {
+	row := q.db.QueryRow(ctx, fleetSyncDue, now)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
 }
 
 const forgetFleetHomeToken = `-- name: ForgetFleetHomeToken :exec
@@ -196,6 +326,48 @@ func (q *Queries) GetCurrentFleetHome(ctx context.Context) (MspFleetHome, error)
 	return i, err
 }
 
+const getFleetClient = `-- name: GetFleetClient :one
+SELECT id, name, created_by_user_id, created_at, removed_at, provide_licence FROM msp_fleet_clients WHERE id = $1
+`
+
+func (q *Queries) GetFleetClient(ctx context.Context, id string) (MspFleetClient, error) {
+	row := q.db.QueryRow(ctx, getFleetClient, id)
+	var i MspFleetClient
+	err := row.Scan(
+		&i.ID,
+		&i.Name,
+		&i.CreatedByUserID,
+		&i.CreatedAt,
+		&i.RemovedAt,
+		&i.ProvideLicence,
+	)
+	return i, err
+}
+
+const getFleetFamily = `-- name: GetFleetFamily :one
+SELECT id, hosts, home_hosts, min_hosts, billed_hosts, pool, read_at, family_due_at, not_before, asked_at, notice, failures FROM msp_fleet_family
+`
+
+func (q *Queries) GetFleetFamily(ctx context.Context) (MspFleetFamily, error) {
+	row := q.db.QueryRow(ctx, getFleetFamily)
+	var i MspFleetFamily
+	err := row.Scan(
+		&i.ID,
+		&i.Hosts,
+		&i.HomeHosts,
+		&i.MinHosts,
+		&i.BilledHosts,
+		&i.Pool,
+		&i.ReadAt,
+		&i.FamilyDueAt,
+		&i.NotBefore,
+		&i.AskedAt,
+		&i.Notice,
+		&i.Failures,
+	)
+	return i, err
+}
+
 const getFleetHomeByCode = `-- name: GetFleetHomeByCode :one
 SELECT id, state, code_hash, home_host, home_name, token_enc, membership_id, joined_with, started_by_user_id, started_at, joined_at, ended_at, ended_reason, report_number, report_id, next_at, last_ok_at, last_error, last_error_at, failures FROM msp_fleet_homes WHERE code_hash = $1
 `
@@ -228,8 +400,61 @@ func (q *Queries) GetFleetHomeByCode(ctx context.Context, codeHash string) (MspF
 	return i, err
 }
 
+const getFleetLicence = `-- name: GetFleetLicence :one
+SELECT membership_id, client_id, install_id, secret_hash, want, end_reason, state, reason, claim_code, claim_received_at, claim_wanted_at, no_claim_before, next_sync_at, failures, hosts, hosts_reported_at, suspended, synced_at, created_at FROM msp_fleet_licences WHERE membership_id = $1
+`
+
+func (q *Queries) GetFleetLicence(ctx context.Context, membershipID string) (MspFleetLicence, error) {
+	row := q.db.QueryRow(ctx, getFleetLicence, membershipID)
+	var i MspFleetLicence
+	err := row.Scan(
+		&i.MembershipID,
+		&i.ClientID,
+		&i.InstallID,
+		&i.SecretHash,
+		&i.Want,
+		&i.EndReason,
+		&i.State,
+		&i.Reason,
+		&i.ClaimCode,
+		&i.ClaimReceivedAt,
+		&i.ClaimWantedAt,
+		&i.NoClaimBefore,
+		&i.NextSyncAt,
+		&i.Failures,
+		&i.Hosts,
+		&i.HostsReportedAt,
+		&i.Suspended,
+		&i.SyncedAt,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
+const getFleetLicenceRequest = `-- name: GetFleetLicenceRequest :one
+SELECT home_id, secret_enc, secret_hash, licence_id, activation_id, last_error, refusals, next_try_at, release_due, created_at FROM msp_fleet_licence_requests WHERE home_id = $1
+`
+
+func (q *Queries) GetFleetLicenceRequest(ctx context.Context, homeID string) (MspFleetLicenceRequest, error) {
+	row := q.db.QueryRow(ctx, getFleetLicenceRequest, homeID)
+	var i MspFleetLicenceRequest
+	err := row.Scan(
+		&i.HomeID,
+		&i.SecretEnc,
+		&i.SecretHash,
+		&i.LicenceID,
+		&i.ActivationID,
+		&i.LastError,
+		&i.Refusals,
+		&i.NextTryAt,
+		&i.ReleaseDue,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
 const getFleetMemberByCode = `-- name: GetFleetMemberByCode :one
-SELECT id, client_id, code_id, token_hash, install_id, joined_at, address, new_address, confirmed_at, confirmed_by_user_id, confirmed_by_code, ended_at, ended_reason, report_number, report_ids, renumber, last_report_at, last_ip, paused_at, paused_ip, product_version, licence_state, licence_owner, hosts_total, hosts_active_30d, hosts_outdated, hosts_security, security_updates, labels FROM msp_fleet_members WHERE code_id = $1
+SELECT id, client_id, code_id, token_hash, install_id, joined_at, address, new_address, confirmed_at, confirmed_by_user_id, confirmed_by_code, ended_at, ended_reason, report_number, report_ids, renumber, last_report_at, last_ip, paused_at, paused_ip, product_version, licence_state, licence_owner, hosts_total, hosts_active_30d, hosts_outdated, hosts_security, security_updates, labels, licence_secret_hash FROM msp_fleet_members WHERE code_id = $1
 `
 
 func (q *Queries) GetFleetMemberByCode(ctx context.Context, codeID string) (MspFleetMember, error) {
@@ -265,6 +490,7 @@ func (q *Queries) GetFleetMemberByCode(ctx context.Context, codeID string) (MspF
 		&i.HostsSecurity,
 		&i.SecurityUpdates,
 		&i.Labels,
+		&i.LicenceSecretHash,
 	)
 	return i, err
 }
@@ -436,11 +662,62 @@ func (q *Queries) InsertFleetHome(ctx context.Context, arg InsertFleetHomeParams
 	return i, err
 }
 
+const insertFleetLicence = `-- name: InsertFleetLicence :execrows
+INSERT INTO msp_fleet_licences (membership_id, client_id, install_id, secret_hash, claim_wanted_at, next_sync_at, created_at)
+VALUES ($1, $2, $3, $4, $5, $6, $6)
+ON CONFLICT (membership_id) DO NOTHING
+`
+
+type InsertFleetLicenceParams struct {
+	MembershipID  string           `json:"membership_id"`
+	ClientID      string           `json:"client_id"`
+	InstallID     string           `json:"install_id"`
+	SecretHash    string           `json:"secret_hash"`
+	ClaimWantedAt pgtype.Timestamp `json:"claim_wanted_at"`
+	NextSyncAt    pgtype.Timestamp `json:"next_sync_at"`
+}
+
+func (q *Queries) InsertFleetLicence(ctx context.Context, arg InsertFleetLicenceParams) (int64, error) {
+	result, err := q.db.Exec(ctx, insertFleetLicence,
+		arg.MembershipID,
+		arg.ClientID,
+		arg.InstallID,
+		arg.SecretHash,
+		arg.ClaimWantedAt,
+		arg.NextSyncAt,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const insertFleetLicenceRequest = `-- name: InsertFleetLicenceRequest :exec
+INSERT INTO msp_fleet_licence_requests (home_id, secret_enc, secret_hash, created_at) VALUES ($1, $2, $3, $4) ON CONFLICT (home_id) DO NOTHING
+`
+
+type InsertFleetLicenceRequestParams struct {
+	HomeID     string           `json:"home_id"`
+	SecretEnc  *string          `json:"secret_enc"`
+	SecretHash string           `json:"secret_hash"`
+	CreatedAt  pgtype.Timestamp `json:"created_at"`
+}
+
+func (q *Queries) InsertFleetLicenceRequest(ctx context.Context, arg InsertFleetLicenceRequestParams) error {
+	_, err := q.db.Exec(ctx, insertFleetLicenceRequest,
+		arg.HomeID,
+		arg.SecretEnc,
+		arg.SecretHash,
+		arg.CreatedAt,
+	)
+	return err
+}
+
 const insertFleetMember = `-- name: InsertFleetMember :one
 INSERT INTO msp_fleet_members (id, client_id, code_id, token_hash, install_id, joined_at, address, new_address, confirmed_at, confirmed_by_code,
     last_report_at, last_ip, product_version, licence_state, licence_owner, hosts_total, hosts_active_30d, hosts_outdated, hosts_security, security_updates, labels)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $6, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)
-RETURNING id, client_id, code_id, token_hash, install_id, joined_at, address, new_address, confirmed_at, confirmed_by_user_id, confirmed_by_code, ended_at, ended_reason, report_number, report_ids, renumber, last_report_at, last_ip, paused_at, paused_ip, product_version, licence_state, licence_owner, hosts_total, hosts_active_30d, hosts_outdated, hosts_security, security_updates, labels
+RETURNING id, client_id, code_id, token_hash, install_id, joined_at, address, new_address, confirmed_at, confirmed_by_user_id, confirmed_by_code, ended_at, ended_reason, report_number, report_ids, renumber, last_report_at, last_ip, paused_at, paused_ip, product_version, licence_state, licence_owner, hosts_total, hosts_active_30d, hosts_outdated, hosts_security, security_updates, labels, licence_secret_hash
 `
 
 type InsertFleetMemberParams struct {
@@ -520,6 +797,7 @@ func (q *Queries) InsertFleetMember(ctx context.Context, arg InsertFleetMemberPa
 		&i.HostsSecurity,
 		&i.SecurityUpdates,
 		&i.Labels,
+		&i.LicenceSecretHash,
 	)
 	return i, err
 }
@@ -569,8 +847,79 @@ func (q *Queries) ListDueFleetHomes(ctx context.Context, nextAt pgtype.Timestamp
 	return items, nil
 }
 
+const listDueFleetLicences = `-- name: ListDueFleetLicences :many
+SELECT l.membership_id, l.client_id, l.install_id, l.secret_hash, l.want, l.end_reason, l.state, l.reason, l.claim_code, l.claim_received_at, l.claim_wanted_at, l.no_claim_before, l.next_sync_at, l.failures, l.hosts, l.hosts_reported_at, l.suspended, l.synced_at, l.created_at, COALESCE((SELECT c.name FROM msp_fleet_clients c WHERE c.id = l.client_id), '')::text AS client_name,
+    COALESCE(l.want = 'licence' AND l.claim_wanted_at >= $2 AND (l.claim_received_at IS NULL OR l.claim_received_at < $3)
+        AND (l.no_claim_before IS NULL OR l.no_claim_before <= $4)
+        AND EXISTS (SELECT 1 FROM msp_fleet_members m WHERE m.id = l.membership_id AND m.confirmed_at IS NOT NULL AND m.paused_at IS NULL AND m.ended_at IS NULL), false)::boolean AS wants_claim
+FROM msp_fleet_licences l
+WHERE l.next_sync_at <= $4
+ORDER BY (l.want = 'end') DESC, wants_claim DESC, l.next_sync_at, l.membership_id
+LIMIT $1
+`
+
+type ListDueFleetLicencesParams struct {
+	Limit      int32            `json:"limit"`
+	AskedSince pgtype.Timestamp `json:"asked_since"`
+	CodeSince  pgtype.Timestamp `json:"code_since"`
+	Now        pgtype.Timestamp `json:"now"`
+}
+
+type ListDueFleetLicencesRow struct {
+	MspFleetLicence MspFleetLicence `json:"msp_fleet_licence"`
+	ClientName      string          `json:"client_name"`
+	WantsClaim      bool            `json:"wants_claim"`
+}
+
+func (q *Queries) ListDueFleetLicences(ctx context.Context, arg ListDueFleetLicencesParams) ([]ListDueFleetLicencesRow, error) {
+	rows, err := q.db.Query(ctx, listDueFleetLicences,
+		arg.Limit,
+		arg.AskedSince,
+		arg.CodeSince,
+		arg.Now,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListDueFleetLicencesRow
+	for rows.Next() {
+		var i ListDueFleetLicencesRow
+		if err := rows.Scan(
+			&i.MspFleetLicence.MembershipID,
+			&i.MspFleetLicence.ClientID,
+			&i.MspFleetLicence.InstallID,
+			&i.MspFleetLicence.SecretHash,
+			&i.MspFleetLicence.Want,
+			&i.MspFleetLicence.EndReason,
+			&i.MspFleetLicence.State,
+			&i.MspFleetLicence.Reason,
+			&i.MspFleetLicence.ClaimCode,
+			&i.MspFleetLicence.ClaimReceivedAt,
+			&i.MspFleetLicence.ClaimWantedAt,
+			&i.MspFleetLicence.NoClaimBefore,
+			&i.MspFleetLicence.NextSyncAt,
+			&i.MspFleetLicence.Failures,
+			&i.MspFleetLicence.Hosts,
+			&i.MspFleetLicence.HostsReportedAt,
+			&i.MspFleetLicence.Suspended,
+			&i.MspFleetLicence.SyncedAt,
+			&i.MspFleetLicence.CreatedAt,
+			&i.ClientName,
+			&i.WantsClaim,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listFleetClients = `-- name: ListFleetClients :many
-SELECT id, name, created_by_user_id, created_at, removed_at FROM msp_fleet_clients WHERE removed_at IS NULL AND ($1::text IS NULL OR id = $1) ORDER BY LOWER(name), id
+SELECT id, name, created_by_user_id, created_at, removed_at, provide_licence FROM msp_fleet_clients WHERE removed_at IS NULL AND ($1::text IS NULL OR id = $1) ORDER BY LOWER(name), id
 `
 
 func (q *Queries) ListFleetClients(ctx context.Context, id *string) ([]MspFleetClient, error) {
@@ -588,6 +937,86 @@ func (q *Queries) ListFleetClients(ctx context.Context, id *string) ([]MspFleetC
 			&i.CreatedByUserID,
 			&i.CreatedAt,
 			&i.RemovedAt,
+			&i.ProvideLicence,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listFleetLicences = `-- name: ListFleetLicences :many
+SELECT membership_id, client_id, install_id, secret_hash, want, end_reason, state, reason, claim_code, claim_received_at, claim_wanted_at, no_claim_before, next_sync_at, failures, hosts, hosts_reported_at, suspended, synced_at, created_at FROM msp_fleet_licences WHERE ($1::text IS NULL OR client_id = $1)
+`
+
+func (q *Queries) ListFleetLicences(ctx context.Context, clientID *string) ([]MspFleetLicence, error) {
+	rows, err := q.db.Query(ctx, listFleetLicences, clientID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []MspFleetLicence
+	for rows.Next() {
+		var i MspFleetLicence
+		if err := rows.Scan(
+			&i.MembershipID,
+			&i.ClientID,
+			&i.InstallID,
+			&i.SecretHash,
+			&i.Want,
+			&i.EndReason,
+			&i.State,
+			&i.Reason,
+			&i.ClaimCode,
+			&i.ClaimReceivedAt,
+			&i.ClaimWantedAt,
+			&i.NoClaimBefore,
+			&i.NextSyncAt,
+			&i.Failures,
+			&i.Hosts,
+			&i.HostsReportedAt,
+			&i.Suspended,
+			&i.SyncedAt,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listFleetReleases = `-- name: ListFleetReleases :many
+SELECT home_id, secret_enc, secret_hash, licence_id, activation_id, last_error, refusals, next_try_at, release_due, created_at FROM msp_fleet_licence_requests WHERE release_due ORDER BY created_at LIMIT 10
+`
+
+func (q *Queries) ListFleetReleases(ctx context.Context) ([]MspFleetLicenceRequest, error) {
+	rows, err := q.db.Query(ctx, listFleetReleases)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []MspFleetLicenceRequest
+	for rows.Next() {
+		var i MspFleetLicenceRequest
+		if err := rows.Scan(
+			&i.HomeID,
+			&i.SecretEnc,
+			&i.SecretHash,
+			&i.LicenceID,
+			&i.ActivationID,
+			&i.LastError,
+			&i.Refusals,
+			&i.NextTryAt,
+			&i.ReleaseDue,
+			&i.CreatedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -636,7 +1065,7 @@ func (q *Queries) ListLatestFleetCodes(ctx context.Context, clientID *string) ([
 }
 
 const listLatestFleetMembers = `-- name: ListLatestFleetMembers :many
-SELECT DISTINCT ON (m.client_id) m.id, m.client_id, m.code_id, m.token_hash, m.install_id, m.joined_at, m.address, m.new_address, m.confirmed_at, m.confirmed_by_user_id, m.confirmed_by_code, m.ended_at, m.ended_reason, m.report_number, m.report_ids, m.renumber, m.last_report_at, m.last_ip, m.paused_at, m.paused_ip, m.product_version, m.licence_state, m.licence_owner, m.hosts_total, m.hosts_active_30d, m.hosts_outdated, m.hosts_security, m.security_updates, m.labels,
+SELECT DISTINCT ON (m.client_id) m.id, m.client_id, m.code_id, m.token_hash, m.install_id, m.joined_at, m.address, m.new_address, m.confirmed_at, m.confirmed_by_user_id, m.confirmed_by_code, m.ended_at, m.ended_reason, m.report_number, m.report_ids, m.renumber, m.last_report_at, m.last_ip, m.paused_at, m.paused_ip, m.product_version, m.licence_state, m.licence_owner, m.hosts_total, m.hosts_active_30d, m.hosts_outdated, m.hosts_security, m.security_updates, m.labels, m.licence_secret_hash,
     (m.ended_at IS NULL AND EXISTS (SELECT 1 FROM msp_fleet_members o WHERE o.install_id = m.install_id AND o.ended_at IS NULL AND o.id <> m.id))::boolean AS same_server
 FROM msp_fleet_members m JOIN msp_fleet_clients c ON c.id = m.client_id
 WHERE c.removed_at IS NULL AND ($1::text IS NULL OR m.client_id = $1)
@@ -687,6 +1116,7 @@ func (q *Queries) ListLatestFleetMembers(ctx context.Context, clientID *string) 
 			&i.MspFleetMember.HostsSecurity,
 			&i.MspFleetMember.SecurityUpdates,
 			&i.MspFleetMember.Labels,
+			&i.MspFleetMember.LicenceSecretHash,
 			&i.SameServer,
 		); err != nil {
 			return nil, err
@@ -732,7 +1162,7 @@ func (q *Queries) LockCurrentFleetHome(ctx context.Context) (MspFleetHome, error
 }
 
 const lockCurrentFleetMember = `-- name: LockCurrentFleetMember :one
-SELECT id, client_id, code_id, token_hash, install_id, joined_at, address, new_address, confirmed_at, confirmed_by_user_id, confirmed_by_code, ended_at, ended_reason, report_number, report_ids, renumber, last_report_at, last_ip, paused_at, paused_ip, product_version, licence_state, licence_owner, hosts_total, hosts_active_30d, hosts_outdated, hosts_security, security_updates, labels FROM msp_fleet_members WHERE client_id = $1 AND ended_at IS NULL FOR UPDATE
+SELECT id, client_id, code_id, token_hash, install_id, joined_at, address, new_address, confirmed_at, confirmed_by_user_id, confirmed_by_code, ended_at, ended_reason, report_number, report_ids, renumber, last_report_at, last_ip, paused_at, paused_ip, product_version, licence_state, licence_owner, hosts_total, hosts_active_30d, hosts_outdated, hosts_security, security_updates, labels, licence_secret_hash FROM msp_fleet_members WHERE client_id = $1 AND ended_at IS NULL FOR UPDATE
 `
 
 func (q *Queries) LockCurrentFleetMember(ctx context.Context, clientID string) (MspFleetMember, error) {
@@ -768,12 +1198,13 @@ func (q *Queries) LockCurrentFleetMember(ctx context.Context, clientID string) (
 		&i.HostsSecurity,
 		&i.SecurityUpdates,
 		&i.Labels,
+		&i.LicenceSecretHash,
 	)
 	return i, err
 }
 
 const lockFleetClient = `-- name: LockFleetClient :one
-SELECT id, name, created_by_user_id, created_at, removed_at FROM msp_fleet_clients WHERE id = $1 AND removed_at IS NULL FOR UPDATE
+SELECT id, name, created_by_user_id, created_at, removed_at, provide_licence FROM msp_fleet_clients WHERE id = $1 AND removed_at IS NULL FOR UPDATE
 `
 
 func (q *Queries) LockFleetClient(ctx context.Context, id string) (MspFleetClient, error) {
@@ -785,6 +1216,7 @@ func (q *Queries) LockFleetClient(ctx context.Context, id string) (MspFleetClien
 		&i.CreatedByUserID,
 		&i.CreatedAt,
 		&i.RemovedAt,
+		&i.ProvideLicence,
 	)
 	return i, err
 }
@@ -810,8 +1242,39 @@ func (q *Queries) LockFleetCode(ctx context.Context, id string) (MspFleetCode, e
 	return i, err
 }
 
+const lockFleetLicence = `-- name: LockFleetLicence :one
+SELECT membership_id, client_id, install_id, secret_hash, want, end_reason, state, reason, claim_code, claim_received_at, claim_wanted_at, no_claim_before, next_sync_at, failures, hosts, hosts_reported_at, suspended, synced_at, created_at FROM msp_fleet_licences WHERE membership_id = $1 FOR UPDATE
+`
+
+func (q *Queries) LockFleetLicence(ctx context.Context, membershipID string) (MspFleetLicence, error) {
+	row := q.db.QueryRow(ctx, lockFleetLicence, membershipID)
+	var i MspFleetLicence
+	err := row.Scan(
+		&i.MembershipID,
+		&i.ClientID,
+		&i.InstallID,
+		&i.SecretHash,
+		&i.Want,
+		&i.EndReason,
+		&i.State,
+		&i.Reason,
+		&i.ClaimCode,
+		&i.ClaimReceivedAt,
+		&i.ClaimWantedAt,
+		&i.NoClaimBefore,
+		&i.NextSyncAt,
+		&i.Failures,
+		&i.Hosts,
+		&i.HostsReportedAt,
+		&i.Suspended,
+		&i.SyncedAt,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
 const lockFleetMemberByToken = `-- name: LockFleetMemberByToken :one
-SELECT id, client_id, code_id, token_hash, install_id, joined_at, address, new_address, confirmed_at, confirmed_by_user_id, confirmed_by_code, ended_at, ended_reason, report_number, report_ids, renumber, last_report_at, last_ip, paused_at, paused_ip, product_version, licence_state, licence_owner, hosts_total, hosts_active_30d, hosts_outdated, hosts_security, security_updates, labels FROM msp_fleet_members WHERE token_hash = $1 FOR UPDATE
+SELECT id, client_id, code_id, token_hash, install_id, joined_at, address, new_address, confirmed_at, confirmed_by_user_id, confirmed_by_code, ended_at, ended_reason, report_number, report_ids, renumber, last_report_at, last_ip, paused_at, paused_ip, product_version, licence_state, licence_owner, hosts_total, hosts_active_30d, hosts_outdated, hosts_security, security_updates, labels, licence_secret_hash FROM msp_fleet_members WHERE token_hash = $1 FOR UPDATE
 `
 
 func (q *Queries) LockFleetMemberByToken(ctx context.Context, tokenHash string) (MspFleetMember, error) {
@@ -847,6 +1310,7 @@ func (q *Queries) LockFleetMemberByToken(ctx context.Context, tokenHash string) 
 		&i.HostsSecurity,
 		&i.SecurityUpdates,
 		&i.Labels,
+		&i.LicenceSecretHash,
 	)
 	return i, err
 }
@@ -898,6 +1362,45 @@ func (q *Queries) NoteFleetHomeFailure(ctx context.Context, arg NoteFleetHomeFai
 		arg.LastErrorAt,
 		arg.NextAt,
 		arg.State,
+	)
+	return err
+}
+
+const noteFleetLicenceInstall = `-- name: NoteFleetLicenceInstall :execrows
+UPDATE msp_fleet_licence_requests SET licence_id = $2, activation_id = $3 WHERE home_id = $1 AND secret_enc IS NOT NULL
+`
+
+type NoteFleetLicenceInstallParams struct {
+	HomeID       string  `json:"home_id"`
+	LicenceID    *string `json:"licence_id"`
+	ActivationID *string `json:"activation_id"`
+}
+
+func (q *Queries) NoteFleetLicenceInstall(ctx context.Context, arg NoteFleetLicenceInstallParams) (int64, error) {
+	result, err := q.db.Exec(ctx, noteFleetLicenceInstall, arg.HomeID, arg.LicenceID, arg.ActivationID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const noteFleetLicenceTry = `-- name: NoteFleetLicenceTry :exec
+UPDATE msp_fleet_licence_requests SET last_error = $2, refusals = $3, next_try_at = $4 WHERE home_id = $1
+`
+
+type NoteFleetLicenceTryParams struct {
+	HomeID    string           `json:"home_id"`
+	LastError *string          `json:"last_error"`
+	Refusals  int32            `json:"refusals"`
+	NextTryAt pgtype.Timestamp `json:"next_try_at"`
+}
+
+func (q *Queries) NoteFleetLicenceTry(ctx context.Context, arg NoteFleetLicenceTryParams) error {
+	_, err := q.db.Exec(ctx, noteFleetLicenceTry,
+		arg.HomeID,
+		arg.LastError,
+		arg.Refusals,
+		arg.NextTryAt,
 	)
 	return err
 }
@@ -977,6 +1480,88 @@ func (q *Queries) ResumeFleetMember(ctx context.Context, id string) error {
 	return err
 }
 
+const saveFleetFamily = `-- name: SaveFleetFamily :exec
+UPDATE msp_fleet_family SET hosts = $1, home_hosts = $2, min_hosts = $3, billed_hosts = $4, pool = $5, read_at = $6
+`
+
+type SaveFleetFamilyParams struct {
+	Hosts       *int32           `json:"hosts"`
+	HomeHosts   *int32           `json:"home_hosts"`
+	MinHosts    *int32           `json:"min_hosts"`
+	BilledHosts *int32           `json:"billed_hosts"`
+	Pool        *int32           `json:"pool"`
+	ReadAt      pgtype.Timestamp `json:"read_at"`
+}
+
+func (q *Queries) SaveFleetFamily(ctx context.Context, arg SaveFleetFamilyParams) error {
+	_, err := q.db.Exec(ctx, saveFleetFamily,
+		arg.Hosts,
+		arg.HomeHosts,
+		arg.MinHosts,
+		arg.BilledHosts,
+		arg.Pool,
+		arg.ReadAt,
+	)
+	return err
+}
+
+const saveFleetFamilyMembers = `-- name: SaveFleetFamilyMembers :exec
+UPDATE msp_fleet_licences l SET hosts = f.hosts, hosts_reported_at = f.reported_at, suspended = f.suspended
+FROM (SELECT unnest($1::text[]) AS id, unnest($2::int[]) AS hosts, unnest($3::timestamp[]) AS reported_at, unnest($4::boolean[]) AS suspended) f
+WHERE l.membership_id = f.id
+`
+
+type SaveFleetFamilyMembersParams struct {
+	Ids        []string           `json:"ids"`
+	Hosts      []int32            `json:"hosts"`
+	ReportedAt []pgtype.Timestamp `json:"reported_at"`
+	Suspended  []bool             `json:"suspended"`
+}
+
+func (q *Queries) SaveFleetFamilyMembers(ctx context.Context, arg SaveFleetFamilyMembersParams) error {
+	_, err := q.db.Exec(ctx, saveFleetFamilyMembers,
+		arg.Ids,
+		arg.Hosts,
+		arg.ReportedAt,
+		arg.Suspended,
+	)
+	return err
+}
+
+const saveFleetLicenceAnswer = `-- name: SaveFleetLicenceAnswer :exec
+UPDATE msp_fleet_licences SET state = $2, reason = $3, claim_code = $4, claim_received_at = $5, no_claim_before = $6, next_sync_at = $7, failures = $8, suspended = $9, synced_at = $10
+WHERE membership_id = $1
+`
+
+type SaveFleetLicenceAnswerParams struct {
+	MembershipID    string           `json:"membership_id"`
+	State           string           `json:"state"`
+	Reason          *string          `json:"reason"`
+	ClaimCode       *string          `json:"claim_code"`
+	ClaimReceivedAt pgtype.Timestamp `json:"claim_received_at"`
+	NoClaimBefore   pgtype.Timestamp `json:"no_claim_before"`
+	NextSyncAt      pgtype.Timestamp `json:"next_sync_at"`
+	Failures        int32            `json:"failures"`
+	Suspended       bool             `json:"suspended"`
+	SyncedAt        pgtype.Timestamp `json:"synced_at"`
+}
+
+func (q *Queries) SaveFleetLicenceAnswer(ctx context.Context, arg SaveFleetLicenceAnswerParams) error {
+	_, err := q.db.Exec(ctx, saveFleetLicenceAnswer,
+		arg.MembershipID,
+		arg.State,
+		arg.Reason,
+		arg.ClaimCode,
+		arg.ClaimReceivedAt,
+		arg.NoClaimBefore,
+		arg.NextSyncAt,
+		arg.Failures,
+		arg.Suspended,
+		arg.SyncedAt,
+	)
+	return err
+}
+
 const saveFleetReport = `-- name: SaveFleetReport :exec
 UPDATE msp_fleet_members SET report_number = $2, report_ids = $3, renumber = false, new_address = $4, last_report_at = $5, last_ip = $6,
     product_version = $7, licence_state = $8, licence_owner = $9, hosts_total = $10, hosts_active_30d = $11, hosts_outdated = $12,
@@ -1023,6 +1608,59 @@ func (q *Queries) SaveFleetReport(ctx context.Context, arg SaveFleetReportParams
 	return err
 }
 
+const setFleetClientProvidesLicence = `-- name: SetFleetClientProvidesLicence :exec
+UPDATE msp_fleet_clients SET provide_licence = $2 WHERE id = $1
+`
+
+type SetFleetClientProvidesLicenceParams struct {
+	ID             string `json:"id"`
+	ProvideLicence bool   `json:"provide_licence"`
+}
+
+func (q *Queries) SetFleetClientProvidesLicence(ctx context.Context, arg SetFleetClientProvidesLicenceParams) error {
+	_, err := q.db.Exec(ctx, setFleetClientProvidesLicence, arg.ID, arg.ProvideLicence)
+	return err
+}
+
+const setFleetLicenceClaim = `-- name: SetFleetLicenceClaim :exec
+UPDATE msp_fleet_licences SET claim_code = $2, claim_received_at = $3, claim_wanted_at = $4, next_sync_at = $5, reason = $6 WHERE membership_id = $1
+`
+
+type SetFleetLicenceClaimParams struct {
+	MembershipID    string           `json:"membership_id"`
+	ClaimCode       *string          `json:"claim_code"`
+	ClaimReceivedAt pgtype.Timestamp `json:"claim_received_at"`
+	ClaimWantedAt   pgtype.Timestamp `json:"claim_wanted_at"`
+	NextSyncAt      pgtype.Timestamp `json:"next_sync_at"`
+	Reason          *string          `json:"reason"`
+}
+
+func (q *Queries) SetFleetLicenceClaim(ctx context.Context, arg SetFleetLicenceClaimParams) error {
+	_, err := q.db.Exec(ctx, setFleetLicenceClaim,
+		arg.MembershipID,
+		arg.ClaimCode,
+		arg.ClaimReceivedAt,
+		arg.ClaimWantedAt,
+		arg.NextSyncAt,
+		arg.Reason,
+	)
+	return err
+}
+
+const setFleetMemberLicenceHash = `-- name: SetFleetMemberLicenceHash :exec
+UPDATE msp_fleet_members SET licence_secret_hash = $2 WHERE id = $1
+`
+
+type SetFleetMemberLicenceHashParams struct {
+	ID                string  `json:"id"`
+	LicenceSecretHash *string `json:"licence_secret_hash"`
+}
+
+func (q *Queries) SetFleetMemberLicenceHash(ctx context.Context, arg SetFleetMemberLicenceHashParams) error {
+	_, err := q.db.Exec(ctx, setFleetMemberLicenceHash, arg.ID, arg.LicenceSecretHash)
+	return err
+}
+
 const useFleetCode = `-- name: UseFleetCode :execrows
 UPDATE msp_fleet_codes SET used_at = $2 WHERE id = $1 AND used_at IS NULL AND cancelled_at IS NULL
 `
@@ -1038,4 +1676,18 @@ func (q *Queries) UseFleetCode(ctx context.Context, arg UseFleetCodeParams) (int
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const wantFleetFamily = `-- name: WantFleetFamily :exec
+UPDATE msp_fleet_family SET family_due_at = $1 WHERE family_due_at > $1 AND asked_at < $2
+`
+
+type WantFleetFamilyParams struct {
+	Now         pgtype.Timestamp `json:"now"`
+	AskedBefore pgtype.Timestamp `json:"asked_before"`
+}
+
+func (q *Queries) WantFleetFamily(ctx context.Context, arg WantFleetFamilyParams) error {
+	_, err := q.db.Exec(ctx, wantFleetFamily, arg.Now, arg.AskedBefore)
+	return err
 }

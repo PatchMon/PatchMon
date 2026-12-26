@@ -132,3 +132,101 @@ SELECT
 
 -- name: RenameFleetClient :exec
 UPDATE msp_fleet_clients SET name = $2 WHERE id = $1 AND removed_at IS NULL;
+
+-- name: GetFleetClient :one
+SELECT * FROM msp_fleet_clients WHERE id = $1;
+
+-- name: SetFleetClientProvidesLicence :exec
+UPDATE msp_fleet_clients SET provide_licence = $2 WHERE id = $1;
+
+-- name: SetFleetMemberLicenceHash :exec
+UPDATE msp_fleet_members SET licence_secret_hash = $2 WHERE id = $1;
+
+-- name: InsertFleetLicence :execrows
+INSERT INTO msp_fleet_licences (membership_id, client_id, install_id, secret_hash, claim_wanted_at, next_sync_at, created_at)
+VALUES ($1, $2, $3, $4, $5, $6, $6)
+ON CONFLICT (membership_id) DO NOTHING;
+
+-- name: GetFleetLicence :one
+SELECT * FROM msp_fleet_licences WHERE membership_id = $1;
+
+-- name: LockFleetLicence :one
+SELECT * FROM msp_fleet_licences WHERE membership_id = $1 FOR UPDATE;
+
+-- name: ListFleetLicences :many
+SELECT * FROM msp_fleet_licences WHERE (sqlc.narg(client_id)::text IS NULL OR client_id = sqlc.narg(client_id));
+
+-- name: SetFleetLicenceClaim :exec
+UPDATE msp_fleet_licences SET claim_code = $2, claim_received_at = $3, claim_wanted_at = $4, next_sync_at = $5, reason = $6 WHERE membership_id = $1;
+
+-- name: EndFleetLicence :execrows
+UPDATE msp_fleet_licences SET want = 'end', end_reason = $2, claim_code = NULL, claim_received_at = NULL, claim_wanted_at = NULL, failures = 0, next_sync_at = $3
+WHERE membership_id = $1 AND want = 'licence' AND state <> 'ended';
+
+-- name: ListDueFleetLicences :many
+SELECT sqlc.embed(l), COALESCE((SELECT c.name FROM msp_fleet_clients c WHERE c.id = l.client_id), '')::text AS client_name,
+    COALESCE(l.want = 'licence' AND l.claim_wanted_at >= sqlc.arg(asked_since) AND (l.claim_received_at IS NULL OR l.claim_received_at < sqlc.arg(code_since))
+        AND (l.no_claim_before IS NULL OR l.no_claim_before <= sqlc.arg(now))
+        AND EXISTS (SELECT 1 FROM msp_fleet_members m WHERE m.id = l.membership_id AND m.confirmed_at IS NOT NULL AND m.paused_at IS NULL AND m.ended_at IS NULL), false)::boolean AS wants_claim
+FROM msp_fleet_licences l
+WHERE l.next_sync_at <= sqlc.arg(now)
+ORDER BY (l.want = 'end') DESC, wants_claim DESC, l.next_sync_at, l.membership_id
+LIMIT $1;
+
+-- name: SaveFleetLicenceAnswer :exec
+UPDATE msp_fleet_licences SET state = $2, reason = $3, claim_code = $4, claim_received_at = $5, no_claim_before = $6, next_sync_at = $7, failures = $8, suspended = $9, synced_at = $10
+WHERE membership_id = $1;
+
+-- name: SaveFleetFamilyMembers :exec
+UPDATE msp_fleet_licences l SET hosts = f.hosts, hosts_reported_at = f.reported_at, suspended = f.suspended
+FROM (SELECT unnest(sqlc.arg(ids)::text[]) AS id, unnest(sqlc.arg(hosts)::int[]) AS hosts, unnest(sqlc.arg(reported_at)::timestamp[]) AS reported_at, unnest(sqlc.arg(suspended)::boolean[]) AS suspended) f
+WHERE l.membership_id = f.id;
+
+-- name: AskAgainForMissingFleetLicences :execrows
+UPDATE msp_fleet_licences SET next_sync_at = sqlc.arg(now)
+WHERE want = 'licence' AND state = 'issued' AND next_sync_at IS NULL AND synced_at < sqlc.arg(synced_before) AND membership_id <> ALL(sqlc.arg(listed)::text[]);
+
+-- name: GetFleetFamily :one
+SELECT * FROM msp_fleet_family;
+
+-- name: FleetSyncDue :one
+SELECT (COALESCE((SELECT not_before FROM msp_fleet_family), '-infinity') <= sqlc.arg(now)::timestamp
+    AND (EXISTS (SELECT 1 FROM msp_fleet_licences WHERE next_sync_at <= sqlc.arg(now)::timestamp)
+        OR (COALESCE((SELECT family_due_at FROM msp_fleet_family), '-infinity') <= sqlc.arg(now)::timestamp
+            AND EXISTS (SELECT 1 FROM msp_fleet_clients WHERE removed_at IS NULL))))::boolean;
+
+-- name: BeginFleetSync :one
+INSERT INTO msp_fleet_family (id, not_before) VALUES (1, sqlc.arg(until))
+ON CONFLICT (id) DO UPDATE SET not_before = EXCLUDED.not_before
+WHERE COALESCE(msp_fleet_family.not_before, '-infinity') <= sqlc.arg(now)::timestamp
+RETURNING *;
+
+-- name: EndFleetSync :exec
+UPDATE msp_fleet_family SET not_before = $1, notice = $2, failures = $3, family_due_at = $4, asked_at = $5;
+
+-- name: SaveFleetFamily :exec
+UPDATE msp_fleet_family SET hosts = $1, home_hosts = $2, min_hosts = $3, billed_hosts = $4, pool = $5, read_at = $6;
+
+-- name: WantFleetFamily :exec
+UPDATE msp_fleet_family SET family_due_at = sqlc.arg(now) WHERE family_due_at > sqlc.arg(now) AND asked_at < sqlc.arg(asked_before);
+
+-- name: InsertFleetLicenceRequest :exec
+INSERT INTO msp_fleet_licence_requests (home_id, secret_enc, secret_hash, created_at) VALUES ($1, $2, $3, $4) ON CONFLICT (home_id) DO NOTHING;
+
+-- name: GetFleetLicenceRequest :one
+SELECT * FROM msp_fleet_licence_requests WHERE home_id = $1;
+
+-- name: NoteFleetLicenceInstall :execrows
+UPDATE msp_fleet_licence_requests SET licence_id = $2, activation_id = $3 WHERE home_id = $1 AND secret_enc IS NOT NULL;
+
+-- name: NoteFleetLicenceTry :exec
+UPDATE msp_fleet_licence_requests SET last_error = $2, refusals = $3, next_try_at = $4 WHERE home_id = $1;
+
+-- name: DropFleetLicenceRequest :exec
+UPDATE msp_fleet_licence_requests SET secret_enc = NULL, last_error = NULL, next_try_at = NULL, release_due = (sqlc.arg(release)::boolean AND licence_id IS NOT NULL) WHERE home_id = $1;
+
+-- name: ListFleetReleases :many
+SELECT * FROM msp_fleet_licence_requests WHERE release_due ORDER BY created_at LIMIT 10;
+
+-- name: FleetReleaseDone :exec
+UPDATE msp_fleet_licence_requests SET release_due = false WHERE home_id = $1;

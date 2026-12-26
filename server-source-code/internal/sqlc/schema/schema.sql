@@ -1946,7 +1946,8 @@ CREATE TABLE IF NOT EXISTS msp_fleet_clients (
     name TEXT NOT NULL,
     created_by_user_id TEXT,
     created_at TIMESTAMP(3) NOT NULL,
-    removed_at TIMESTAMP(3)
+    removed_at TIMESTAMP(3),
+    provide_licence BOOLEAN NOT NULL DEFAULT false
 );
 
 CREATE UNIQUE INDEX IF NOT EXISTS msp_fleet_clients_name ON msp_fleet_clients (LOWER(name)) WHERE removed_at IS NULL;
@@ -1996,6 +1997,7 @@ CREATE TABLE IF NOT EXISTS msp_fleet_members (
     hosts_security INTEGER NOT NULL,
     security_updates INTEGER NOT NULL,
     labels JSONB,
+    licence_secret_hash TEXT,
     CHECK ((ended_at IS NULL) = (ended_reason IS NULL))
 );
 
@@ -2030,3 +2032,60 @@ CREATE TABLE IF NOT EXISTS msp_fleet_homes (
 );
 
 CREATE UNIQUE INDEX IF NOT EXISTS msp_fleet_homes_current ON msp_fleet_homes ((true)) WHERE state <> 'ended';
+
+CREATE TABLE IF NOT EXISTS msp_fleet_licences (
+    membership_id TEXT PRIMARY KEY,
+    client_id TEXT NOT NULL,
+    install_id TEXT NOT NULL,
+    secret_hash TEXT NOT NULL,
+    want TEXT NOT NULL DEFAULT 'licence' CHECK (want IN ('licence', 'end')),
+    end_reason TEXT CHECK (end_reason IN ('removed', 'left', 'own_licence', 'replaced')),
+    state TEXT NOT NULL DEFAULT 'queued' CHECK (state IN ('queued', 'waiting', 'issued', 'ended')),
+    reason TEXT,
+    claim_code TEXT,
+    claim_received_at TIMESTAMP(3),
+    claim_wanted_at TIMESTAMP(3),
+    no_claim_before TIMESTAMP(3),
+    next_sync_at TIMESTAMP(3),
+    failures INTEGER NOT NULL DEFAULT 0,
+    hosts INTEGER,
+    hosts_reported_at TIMESTAMP(3),
+    suspended BOOLEAN NOT NULL DEFAULT false,
+    synced_at TIMESTAMP(3),
+    created_at TIMESTAMP(3) NOT NULL,
+    CHECK ((want = 'end') = (end_reason IS NOT NULL)),
+    CHECK ((claim_code IS NULL) = (claim_received_at IS NULL)),
+    CHECK (claim_code IS NULL OR want = 'licence')
+);
+
+CREATE INDEX IF NOT EXISTS msp_fleet_licences_due ON msp_fleet_licences (next_sync_at) WHERE next_sync_at IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS msp_fleet_family (
+    id INTEGER PRIMARY KEY DEFAULT 1 CHECK (id = 1),
+    hosts INTEGER,
+    home_hosts INTEGER,
+    min_hosts INTEGER,
+    billed_hosts INTEGER,
+    pool INTEGER,
+    read_at TIMESTAMP(3),
+    family_due_at TIMESTAMP(3),
+    not_before TIMESTAMP(3),
+    asked_at TIMESTAMP(3),
+    notice TEXT,
+    failures INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS msp_fleet_licence_requests (
+    home_id TEXT PRIMARY KEY REFERENCES msp_fleet_homes(id) ON DELETE CASCADE,
+    secret_enc TEXT,
+    secret_hash TEXT NOT NULL,
+    licence_id TEXT,
+    activation_id TEXT,
+    last_error TEXT,
+    refusals INTEGER NOT NULL DEFAULT 0,
+    next_try_at TIMESTAMP(3),
+    release_due BOOLEAN NOT NULL DEFAULT false,
+    created_at TIMESTAMP(3) NOT NULL,
+    CHECK ((licence_id IS NULL) = (activation_id IS NULL)),
+    CHECK (NOT release_due OR (licence_id IS NOT NULL AND secret_enc IS NULL))
+);

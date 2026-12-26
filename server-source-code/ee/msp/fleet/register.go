@@ -29,8 +29,9 @@ const Module = "msp"
 const EnvJoinCode = "PATCHMON_FLEET_JOIN"
 
 type module struct {
-	net network
-	now func() time.Time
+	net    network
+	portal portal
+	now    func() time.Time
 	// registryAllowed lets a fleet run next to a context registry; only tests set it.
 	registryAllowed bool
 	busy            sync.Map
@@ -45,7 +46,7 @@ func envJoinCode() string { return strings.TrimSpace(os.Getenv(EnvJoinCode)) }
 
 // Register installs the fleet routes and the report job.
 func Register(lic *license.Service) {
-	m := &module{now: func() time.Time { return time.Now().UTC() }}
+	m := &module{portal: newPortal(), now: func() time.Time { return time.Now().UTC() }}
 	m.register(lic, hostctx.MultiContextEnabled())
 }
 
@@ -84,6 +85,12 @@ func (m *module) tasks(lic *license.Service, multiContext bool) []queue.ModuleTa
 		Queue: queueFleet,
 		Handler: func(o queue.MuxOpts) asynq.Handler {
 			return &sender{worker: m.worker(o, lic), envCode: envJoinCode()}
+		},
+	}, {
+		Type:  taskSync,
+		Queue: queueFleet,
+		Handler: func(o queue.MuxOpts) asynq.Handler {
+			return &syncer{worker: m.worker(o, lic)}
 		},
 	}}
 }

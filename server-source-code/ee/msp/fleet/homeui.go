@@ -103,14 +103,17 @@ type memberView struct {
 }
 
 type clientView struct {
-	ID             string      `json:"id"`
-	Name           string      `json:"name"`
-	CreatedAt      time.Time   `json:"created_at"`
-	Status         string      `json:"status"`
-	NeedsAttention bool        `json:"needs_attention"`
-	Code           *codeView   `json:"code"`
-	Member         *memberView `json:"member"`
-	Ended          *endedView  `json:"ended"`
+	ID             string       `json:"id"`
+	Name           string       `json:"name"`
+	CreatedAt      time.Time    `json:"created_at"`
+	Status         string       `json:"status"`
+	NeedsAttention bool         `json:"needs_attention"`
+	Code           *codeView    `json:"code"`
+	Member         *memberView  `json:"member"`
+	Ended          *endedView   `json:"ended"`
+	ProvideLicence bool         `json:"provide_licence"`
+	Reference      *string      `json:"reference"`
+	Licence        *licenceView `json:"licence"`
 }
 
 type totalsView struct {
@@ -169,8 +172,11 @@ func memberStatus(m *memberView) string {
 	return statusOK
 }
 
-func viewClient(c db.MspFleetClient, code *db.MspFleetCode, last *db.ListLatestFleetMembersRow, now time.Time) clientView {
-	v := clientView{ID: c.ID, Name: c.Name, CreatedAt: c.CreatedAt.Time.UTC()}
+func viewClient(c db.MspFleetClient, code *db.MspFleetCode, last *db.ListLatestFleetMembersRow, licences map[string]db.MspFleetLicence, now time.Time) clientView {
+	v := clientView{ID: c.ID, Name: c.Name, CreatedAt: c.CreatedAt.Time.UTC(), ProvideLicence: c.ProvideLicence}
+	if last != nil {
+		v.Reference = textOrNil(reference(last.MspFleetMember.ID))
+	}
 	if code != nil && codeOpen(*code, now) {
 		v.Code = &codeView{ExpiresAt: code.ExpiresAt.Time.UTC(), ConfirmsItself: code.ConfirmsItself, CreatedAt: code.CreatedAt.Time.UTC()}
 	}
@@ -178,6 +184,9 @@ func viewClient(c db.MspFleetClient, code *db.MspFleetCode, last *db.ListLatestF
 		v.Member = viewMember(last.MspFleetMember, last.SameServer, now)
 		v.Status = memberStatus(v.Member)
 		v.NeedsAttention = v.Status != statusOK
+		if l, ok := licences[last.MspFleetMember.ID]; ok {
+			v.Licence = viewLicence(l)
+		}
 		return v
 	}
 	if last != nil {
@@ -209,6 +218,14 @@ func loadClients(ctx context.Context, d *database.DB, id *string, now time.Time)
 	if err != nil {
 		return nil, err
 	}
+	rows, err := d.Queries.ListFleetLicences(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	licences := make(map[string]db.MspFleetLicence, len(rows))
+	for _, l := range rows {
+		licences[l.MembershipID] = l
+	}
 	codeOf, memberOf := make(map[string]*db.MspFleetCode, len(codes)), make(map[string]*db.ListLatestFleetMembersRow, len(members))
 	for i := range codes {
 		codeOf[codes[i].ClientID] = &codes[i]
@@ -218,7 +235,7 @@ func loadClients(ctx context.Context, d *database.DB, id *string, now time.Time)
 	}
 	out := make([]clientView, 0, len(clients))
 	for _, c := range clients {
-		out = append(out, viewClient(c, codeOf[c.ID], memberOf[c.ID], now))
+		out = append(out, viewClient(c, codeOf[c.ID], memberOf[c.ID], licences, now))
 	}
 	slices.SortStableFunc(out, func(a, b clientView) int {
 		switch {
@@ -294,7 +311,13 @@ func (a *api) listClients(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	address, err := ownAddress(r.Context(), d)
-	a.answer(w, r, http.StatusOK, map[string]any{"clients": clients, "totals": totals(clients),
+	if err != nil {
+		a.answer(w, r, 0, nil, err)
+		return
+	}
+	a.refreshFamily(r.Context(), d)
+	family, err := loadFamily(r.Context(), d)
+	a.answer(w, r, http.StatusOK, map[string]any{"clients": clients, "totals": totals(clients), "family": family,
 		"home": map[string]any{"address": textOrNil(address), "usable": reachableHost(r, address) != ""}}, err)
 }
 
@@ -327,6 +350,7 @@ func (a *api) getClient(w http.ResponseWriter, r *http.Request) {
 type newCodeRequest struct {
 	Name           string `json:"name"`
 	ConfirmsItself bool   `json:"confirms_itself"`
+	ProvideLicence bool   `json:"provide_licence"`
 }
 
 func (a *api) createClient(w http.ResponseWriter, r *http.Request) {
@@ -336,7 +360,7 @@ func (a *api) createClient(w http.ResponseWriter, r *http.Request) {
 	if err == nil && !valid {
 		err = errNameInvalid
 	}
-	a.issueCode(w, r, err, req.ConfirmsItself, func(ctx context.Context, q *db.Queries, by who, now time.Time) (db.MspFleetClient, error) {
+	a.issueCode(w, r, err, req.ConfirmsItself, &req.ProvideLicence, func(ctx context.Context, q *db.Queries, by who, now time.Time) (db.MspFleetClient, error) {
 		c := db.MspFleetClient{ID: uuid.NewString(), Name: name}
 		if err := q.InsertFleetClient(ctx, db.InsertFleetClientParams{ID: c.ID, Name: name, CreatedByUserID: textOrNil(by.userID), CreatedAt: pgtime.From(now)}); uniqueViolation(err) {
 			return c, errNameTaken
@@ -377,11 +401,12 @@ func (a *api) renameClient(w http.ResponseWriter, r *http.Request) {
 
 func (a *api) newCode(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		ConfirmsItself bool `json:"confirms_itself"`
+		ConfirmsItself bool  `json:"confirms_itself"`
+		ProvideLicence *bool `json:"provide_licence"`
 	}
 	err := readBody(w, r, &req)
 	id := chi.URLParam(r, "id")
-	a.issueCode(w, r, err, req.ConfirmsItself, func(ctx context.Context, q *db.Queries, _ who, now time.Time) (db.MspFleetClient, error) {
+	a.issueCode(w, r, err, req.ConfirmsItself, req.ProvideLicence, func(ctx context.Context, q *db.Queries, _ who, now time.Time) (db.MspFleetClient, error) {
 		c, err := lockClient(ctx, q, id)
 		if err != nil {
 			return c, err
@@ -402,7 +427,7 @@ func lockClient(ctx context.Context, q *db.Queries, id string) (db.MspFleetClien
 	return c, err
 }
 
-func (a *api) issueCode(w http.ResponseWriter, r *http.Request, err error, confirmsItself bool, client func(ctx context.Context, q *db.Queries, by who, now time.Time) (db.MspFleetClient, error)) {
+func (a *api) issueCode(w http.ResponseWriter, r *http.Request, err error, confirmsItself bool, provideLicence *bool, client func(ctx context.Context, q *db.Queries, by who, now time.Time) (db.MspFleetClient, error)) {
 	ctx, d, by, now := r.Context(), a.db(r), whoIs(r), a.m.now()
 	var host string
 	if err == nil {
@@ -429,12 +454,18 @@ func (a *api) issueCode(w http.ResponseWriter, r *http.Request, err error, confi
 		if c, err = client(ctx, q, by, now); err != nil {
 			return err
 		}
+		if provideLicence != nil && *provideLicence != c.ProvideLicence {
+			if err := q.SetFleetClientProvidesLicence(ctx, db.SetFleetClientProvidesLicenceParams{ID: c.ID, ProvideLicence: *provideLicence}); err != nil {
+				return err
+			}
+			c.ProvideLicence = *provideLicence
+		}
 		id := uuid.NewString()
 		if err := q.InsertFleetCode(ctx, db.InsertFleetCodeParams{ID: id, ClientID: c.ID, SecretHash: code.hash(), ConfirmsItself: confirmsItself,
 			CreatedByUserID: textOrNil(by.userID), CreatedAt: pgtime.From(now), ExpiresAt: pgtime.From(expires)}); err != nil {
 			return err
 		}
-		return audit(ctx, q, auditCodeCreated, by, true, map[string]any{"client_id": c.ID, "client": c.Name, "code_id": id, "confirms_itself": confirmsItself, "expires_at": expires})
+		return audit(ctx, q, auditCodeCreated, by, true, map[string]any{"client_id": c.ID, "client": c.Name, "code_id": id, "confirms_itself": confirmsItself, "provide_licence": c.ProvideLicence, "expires_at": expires})
 	})
 	var view clientView
 	if err == nil {
@@ -489,7 +520,6 @@ func (a *api) confirm(w http.ResponseWriter, r *http.Request) {
 		a.answer(w, r, 0, nil, err)
 		return
 	}
-	var first *db.MspFleetMember
 	id := chi.URLParam(r, "id")
 	err := inTx(r.Context(), a.db(r), func(q *db.Queries) error {
 		ctx, by, now := r.Context(), whoIs(r), a.m.now()
@@ -510,16 +540,16 @@ func (a *api) confirm(w http.ResponseWriter, r *http.Request) {
 		if err := q.ConfirmFleetMember(ctx, db.ConfirmFleetMemberParams{ID: m.ID, UserID: textOrNil(by.userID), ConfirmedAt: pgtime.From(now)}); err != nil {
 			return err
 		}
-		if !m.ConfirmedAt.Valid {
-			first = &m
+		if !m.ConfirmedAt.Valid && m.LicenceSecretHash != nil {
+			if err := requestLicence(ctx, q, c, m, licenceRequest{SecretHash: *m.LicenceSecretHash}, by, now); err != nil {
+				return err
+			}
 		}
 		meta := memberMeta(c, m.ID)
 		meta["address"], meta["install_id"], meta["address_only"] = deref(req.Address), m.InstallID, m.ConfirmedAt.Valid
 		return audit(ctx, q, auditMemberConfirmed, by, true, meta)
 	})
-	if err == nil && first != nil {
-		runConfirmed(r.Context(), *first)
-	}
+	a.syncSoon(r.Context())
 	a.answerClient(w, r, id, err)
 }
 
@@ -551,7 +581,7 @@ func (a *api) notOurs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := chi.URLParam(r, "id")
-	err := inEndingTx(r.Context(), a.db(r), func(q *db.Queries, ended *[]db.MspFleetMember) error {
+	err := inTx(r.Context(), a.db(r), func(q *db.Queries) error {
 		c, err := lockClient(r.Context(), q, id)
 		if err != nil {
 			return err
@@ -560,21 +590,22 @@ func (a *api) notOurs(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		return endMember(r.Context(), q, ended, c, m, reasonNotOurs, whoIs(r), a.m.now())
+		return endMember(r.Context(), q, c, m, reasonNotOurs, whoIs(r), a.m.now())
 	})
+	a.syncSoon(r.Context())
 	a.answerClient(w, r, id, err)
 }
 
 func (a *api) removeClient(w http.ResponseWriter, r *http.Request) {
 	ctx, by, now := r.Context(), whoIs(r), a.m.now()
-	err := inEndingTx(ctx, a.db(r), func(q *db.Queries, ended *[]db.MspFleetMember) error {
+	err := inTx(ctx, a.db(r), func(q *db.Queries) error {
 		c, err := lockClient(ctx, q, chi.URLParam(r, "id"))
 		if err != nil {
 			return err
 		}
 		switch m, err := q.LockCurrentFleetMember(ctx, c.ID); {
 		case err == nil:
-			if err := endMember(ctx, q, ended, c, m, reasonRemoved, by, now); err != nil {
+			if err := endMember(ctx, q, c, m, reasonRemoved, by, now); err != nil {
 				return err
 			}
 		case !errors.Is(err, pgx.ErrNoRows):
@@ -588,5 +619,6 @@ func (a *api) removeClient(w http.ResponseWriter, r *http.Request) {
 		}
 		return audit(ctx, q, auditClientRemoved, by, true, map[string]any{"client_id": c.ID, "client": c.Name})
 	})
+	a.syncSoon(ctx)
 	a.answer(w, r, http.StatusOK, map[string]any{"removed": true}, err)
 }

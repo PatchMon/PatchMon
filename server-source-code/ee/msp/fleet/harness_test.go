@@ -263,12 +263,24 @@ func emptyDatabase(t *testing.T, address string) *database.DB {
 // newNode starts a whole server on https://<name>.example.test with its own database, Redis, licence and encryption key.
 func newNode(t *testing.T, name string, modules ...string) *node {
 	t.Helper()
+	return newNodeWith(t, name, license.Config{}, nil, modules...)
+}
+
+func newNodeWith(t *testing.T, name string, licCfg license.Config, licHTTP *http.Client, modules ...string) *node {
+	t.Helper()
 	host := name + "-" + uuid.NewString()[:8] + ".example.test"
 	cfg := nodeEnv(t, host)
 	n := &node{t: t, host: host, d: emptyDatabase(t, "https://"+host)}
 	resolver := &hostctx.DBResolver{Default: n.d}
 	kr, _ := licenceKeys()
-	n.lic = license.NewService(store.NewLicenseStore(resolver), kr, nil, license.Config{}, testLog)
+	n.lic = license.NewService(store.NewLicenseStore(resolver), kr, nil, licCfg, testLog)
+	if licHTTP != nil {
+		enc, err := util.NewEncryption()
+		if err != nil {
+			t.Fatal(err)
+		}
+		n.lic.SetDeps(license.Deps{Enc: enc, HTTP: licHTTP})
+	}
 	if len(modules) > 0 {
 		licenceFor(t, context.Background(), n.lic, "Example MSP", modules...)
 	}
