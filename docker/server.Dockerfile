@@ -78,6 +78,8 @@ COPY --from=ssg-content /ssg-content ./ssg-content/
 # Scripts are not copied: they are go:embed'ed into the server binary.
 COPY --chmod=755 agents-prebuilt/patchmon-agent-* agents-prebuilt/PatchMonAgent.pk[g] agents-prebuilt/keys.bundl[e] ./agents/
 
+COPY LICENSE LICENSE-ENTERPRIS[E] THIRD-PARTY-NOTICES ./licences/
+
 # Entrypoint starts server (no volume copy; agents served from image)
 COPY --chmod=755 docker/backend.docker-entrypoint.sh ./entrypoint.sh
 

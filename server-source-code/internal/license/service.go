@@ -1013,11 +1013,17 @@ func (s *Service) Release(ctx context.Context, userID string, localOnly bool) er
 	if st.Source == SourceProvisioned {
 		return flowErr(http.StatusForbidden, "license_managed", "The licence on this server is managed by PatchMon Cloud")
 	}
-	if _, held, err := s.heldLicence(ctx); err != nil {
+	_, held, err := s.heldLicence(ctx)
+	if err != nil {
 		return err
-	} else if held.Provided() {
+	}
+	if inFleet, err := s.heldByFleet(ctx, held); err != nil {
+		return err
+	} else if inFleet {
 		return flowErr(http.StatusConflict, "leave_fleet_instead", "This licence is provided through a fleet. Leave the fleet instead.")
 	}
+	// Releasing would end the licence for good, and without a fleet nobody knows whether another server still uses it.
+	localOnly = localOnly || held.Provided()
 	if st.ActivationTokenEnc != "" && !localOnly && s.cfg.OnlineAvailable() {
 		token, _ := s.decrypt(st.ActivationTokenEnc)
 		if token != "" {

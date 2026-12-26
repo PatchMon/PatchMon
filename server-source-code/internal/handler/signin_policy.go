@@ -27,9 +27,10 @@ func FirstUserRule(cfg *config.Config, registry bool) store.FirstUserRule {
 	}
 }
 
-// managedServer reports a server that somebody else runs for the context: managed mode, a context from a registry, or a workspace.
+// managedServer reports a server that somebody else runs for the context: managed mode, a registry of contexts, also for a request that names none of
+// them, or a workspace.
 func managedServer(ctx context.Context, cfg *config.Config) bool {
-	return cfg != nil && cfg.AdminMode || hostctx.EntryFromContext(ctx) != nil || inWorkspace(ctx)
+	return cfg != nil && (cfg.AdminMode || cfg.RegistryDatabaseURL != "") || hostctx.EntryFromContext(ctx) != nil || inWorkspace(ctx)
 }
 
 func signUpOpen(ctx context.Context, cfg *config.Config, s *models.Settings) bool {

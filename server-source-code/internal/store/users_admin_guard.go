@@ -343,6 +343,8 @@ type OidcLoginProfile struct {
 	VerifiedEmail string
 	// GroupRole is the role an SSO group gives, else empty. Only it can make staff of an unassigned account.
 	GroupRole string
+	// OnlyKeepsSuperadmin turns a synced superadmin role into user for anybody who is not a superadmin under the lock.
+	OnlyKeepsSuperadmin bool
 }
 
 // OidcRoleSyncResult is the user's role and activation as stored under the lock.
@@ -350,6 +352,7 @@ type OidcRoleSyncResult struct {
 	Role         string
 	IsActive     bool
 	PreviousRole string
+	MappedRole   string
 }
 
 // ApplyOidcRoleSync records an SSO login and sets the user's role to role. It
@@ -365,18 +368,23 @@ func (s *UsersStore) ApplyOidcRoleSync(ctx context.Context, id string, p OidcLog
 		if err != nil {
 			return err
 		}
-		stored = OidcRoleSyncResult{Role: b.Role, IsActive: b.IsActive, PreviousRole: b.Role}
+		mapped := role
+		if p.OnlyKeepsSuperadmin && role == "superadmin" && b.Role != "superadmin" {
+			mapped = "user"
+		}
+		stored = OidcRoleSyncResult{Role: b.Role, IsActive: b.IsActive, PreviousRole: b.Role, MappedRole: mapped}
 		if !b.IsActive {
 			return nil
 		}
 		if b.Role == models.RoleMSPClient {
-			if role, err = reservedRoleAfterSSO(ctx, tx, id, p.GroupRole); err != nil {
+			if mapped, err = reservedRoleAfterSSO(ctx, tx, id, p.GroupRole); err != nil {
 				return err
 			}
-		} else if role == models.RoleMSPClient {
-			role = b.Role
+		} else if mapped == models.RoleMSPClient {
+			mapped = b.Role
 		}
-		guard, err = oidcRoleSyncGuard(ctx, q, b, role, s.signInPolicy)
+		stored.MappedRole = mapped
+		guard, err = oidcRoleSyncGuard(ctx, q, b, mapped, s.signInPolicy)
 		if err != nil {
 			return err
 		}
@@ -386,9 +394,9 @@ func (s *UsersStore) ApplyOidcRoleSync(ctx context.Context, id string, p OidcLog
 				FirstName:     p.FirstName,
 				LastName:      p.LastName,
 				VerifiedEmail: p.VerifiedEmail,
-				Role:          role,
+				Role:          mapped,
 				ID:            id,
-			}); err != nil || b.Role == role {
+			}); err != nil || b.Role == mapped {
 				return err
 			}
 			if err := q.RevokeAllSessionsForUser(ctx, id); err != nil {
@@ -410,7 +418,7 @@ func (s *UsersStore) ApplyOidcRoleSync(ctx context.Context, id string, p OidcLog
 		for k, v := range refused.Metadata {
 			md[k] = v
 		}
-		md["stored_role"], md["mapped_role"], md["reason"] = b.Role, role, guard.Error()
+		md["stored_role"], md["mapped_role"], md["reason"] = b.Role, mapped, guard.Error()
 		refused.Metadata = md
 		refused.TargetUserID = id
 		return insertAuditLog(ctx, q, refused)
@@ -422,7 +430,7 @@ func (s *UsersStore) ApplyOidcRoleSync(ctx context.Context, id string, p OidcLog
 		return stored, guard
 	}
 	if stored.IsActive {
-		stored.Role = role
+		stored.Role = stored.MappedRole
 	}
 	return stored, nil
 }

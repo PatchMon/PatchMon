@@ -3,6 +3,7 @@ package commands
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"patchmon-agent/internal/config"
@@ -186,5 +187,38 @@ func TestSyncIntegrationStatusKeepsScannerToggles(t *testing.T) {
 	}
 	if got := m.GetComplianceMode(); got != config.ComplianceOnDemand {
 		t.Fatalf("compliance mode = %q, want %q", got, config.ComplianceOnDemand)
+	}
+}
+
+func TestSyncChangesOnlyDockerAndCompliance(t *testing.T) {
+	m := withTestConfig(t, "false")
+	syncIntegrationStatus(&models.IntegrationStatusResponse{Success: true, Integrations: map[string]bool{
+		"docker":            true,
+		"compliance":        true,
+		"ssh-proxy-enabled": true,
+		"anything-else":     true,
+	}})
+	if !m.IsIntegrationEnabled("docker") || !m.IsIntegrationEnabled("compliance") {
+		t.Fatal("docker and compliance must follow the server")
+	}
+	for _, name := range []string{"ssh-proxy-enabled", "anything-else"} {
+		if m.IsIntegrationEnabled(name) {
+			t.Errorf("the server switched %s on", name)
+		}
+	}
+	data, err := os.ReadFile(m.GetConfigFile())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "anything-else") {
+		t.Errorf("config.yml took a key the server made up:\n%s", data)
+	}
+
+	if err := m.SetIntegrationEnabled("ssh-proxy-enabled", true); err != nil {
+		t.Fatal(err)
+	}
+	syncIntegrationStatus(&models.IntegrationStatusResponse{Success: true, Integrations: map[string]bool{"ssh-proxy-enabled": false}})
+	if !m.IsIntegrationEnabled("ssh-proxy-enabled") {
+		t.Error("the server switched off a setting that belongs to the host")
 	}
 }

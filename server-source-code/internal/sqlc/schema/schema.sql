@@ -1544,6 +1544,8 @@ ALTER TABLE patch_runs ADD COLUMN IF NOT EXISTS decline_reason TEXT;
 ALTER TABLE patch_runs ADD COLUMN IF NOT EXISTS retried_as_run_id TEXT REFERENCES patch_runs(id) ON DELETE SET NULL;
 CREATE INDEX IF NOT EXISTS patch_runs_retried_as_run_id
     ON patch_runs (retried_as_run_id) WHERE retried_as_run_id IS NOT NULL;
+ALTER TABLE patch_runs ADD COLUMN IF NOT EXISTS agent_end_pending BOOLEAN NOT NULL DEFAULT false;
+CREATE INDEX IF NOT EXISTS patch_runs_agent_end_pending ON patch_runs (host_id) WHERE agent_end_pending;
 
 CREATE TABLE IF NOT EXISTS policy_fires (
     policy_id TEXT NOT NULL REFERENCES policies(id) ON DELETE CASCADE,

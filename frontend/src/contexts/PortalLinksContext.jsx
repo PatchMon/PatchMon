@@ -10,7 +10,8 @@ import { useSettings } from "./SettingsContext";
 const PortalLinksContext = createContext(null);
 
 // The portal shows the billing screens only to its Primary and Billing contacts, who are the ones it gives this scope.
-const mayOpen = (screen, { billing, support, scopes }) => {
+const mayOpen = (screen, { billing, support, scopes, home }) => {
+	if (screen === "home") return home && (billing || support);
 	if (screen === "raise_request") return support;
 	return screen === "ticket"
 		? support && scopes.includes("tickets")
@@ -40,13 +41,14 @@ export const PortalLinks = ({ enabled, children }) => {
 	const signedIn = opensSignedIn(status);
 	const portalUrl = status?.portal_url;
 	const scopes = status?.me?.scopes;
+	const home = status?.portal_home === true;
 	const billing = hasPermission("can_manage_billing");
 	const support = hasPermission("can_use_support");
 	const value = useMemo(() => {
 		if (!signedIn) return null;
 		const { queryKey } = accountLinkStatusQuery(userId);
 		return {
-			opens: (screen) => mayOpen(screen, { billing, support, scopes }),
+			opens: (screen) => mayOpen(screen, { billing, support, scopes, home }),
 			open: (screen, reference, href) =>
 				openInPortal({
 					href,
@@ -67,6 +69,7 @@ export const PortalLinks = ({ enabled, children }) => {
 		signedIn,
 		portalUrl,
 		scopes,
+		home,
 		billing,
 		support,
 		userId,

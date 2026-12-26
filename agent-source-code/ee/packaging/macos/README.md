@@ -1,6 +1,6 @@
 # macOS installer package
 
-`build-pkg.sh` produces `build/PatchMonAgent.pkg`: a universal (arm64 + x86_64) agent at `/usr/local/libexec/patchmon/patchmon-agent`, the agent's own `mas` at `/usr/local/libexec/patchmon/mas` (with `mas-LICENSE`), plus `/Applications/PatchMon Agent.app`. Needs macOS with Xcode command line tools, Go, and network access to GitHub for `mas`.
+`build-pkg.sh` produces `build/PatchMonAgent.pkg`: a universal (arm64 + x86_64) agent at `/usr/local/libexec/patchmon/patchmon-agent`, the agent's own `mas` at `/usr/local/libexec/patchmon/mas` (with `mas-LICENSE`), the licence texts beside them (`LICENSE`, `THIRD-PARTY-NOTICES` and, where the source has `ee/LICENSE`, `LICENSE-ENTERPRISE`), plus `/Applications/PatchMon Agent.app`. Needs macOS with Xcode command line tools, Go, and network access to GitHub for `mas`.
 
 ## Build
 

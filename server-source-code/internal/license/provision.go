@@ -128,7 +128,7 @@ func (s *Service) releasePrevious(ctx context.Context, prev *store.LicenseState)
 
 // joinedOn returns the cluster on which prev came from a fleet, or "" for a licence that did not.
 func (s *Service) joinedOn(ctx context.Context, prev *store.LicenseState) (string, error) {
-	lookup := registeredJoinedOn()
+	lookup := registeredFleet().JoinedOn
 	if lookup == nil || prev.ActivationID == "" {
 		return "", nil
 	}
@@ -137,6 +137,15 @@ func (s *Service) joinedOn(ctx context.Context, prev *store.LicenseState) (strin
 		return "", err
 	}
 	return lookup(ctx, s.store.Database(ctx), prev.ActivationID)
+}
+
+// heldByFleet reports whether v is provided by a fleet that this server is still in, so that only leaving ends it.
+func (s *Service) heldByFleet(ctx context.Context, v Verified) (bool, error) {
+	joined := registeredFleet().Joined
+	if !v.Provided() || joined == nil {
+		return false, nil
+	}
+	return joined(ctx, s.store.Database(ctx))
 }
 
 // PlatformRefresh renews the request's context licence now, on behalf of the platform.

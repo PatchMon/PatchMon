@@ -948,6 +948,12 @@
 						"required": true,
 						"schema": { "type": "string" }
 					},
+					{
+						"name": "X-PatchMon-Credentials",
+						"in": "header",
+						"description": "Windows only. With env, the script holds no one-time token and takes the credentials from PATCHMON_API_ID and PATCHMON_API_KEY in its environment.",
+						"schema": { "type": "string", "enum": ["env"] }
+					},
 					{ "name": "force", "in": "query", "schema": { "type": "string" } },
 					{ "name": "arch", "in": "query", "schema": { "type": "string" } }
 				],

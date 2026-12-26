@@ -14,6 +14,7 @@ import (
 	"patchmon-agent/ee/macpackages"
 	"patchmon-agent/ee/macpatch"
 	"patchmon-agent/internal/client"
+	"patchmon-agent/internal/privileged"
 	"patchmon-agent/pkg/models"
 )
 
@@ -28,6 +29,9 @@ func newMacPatchRunner(sink patchSink) *macpatch.Runner {
 }
 
 func runPatchMacOS(patchRunID, patchType string, packageNames []string, dryRun bool, scope macpackages.MacOSPatchScope) error {
+	if err := refusedPatchRun(patchRunID, &privileged.Request{Op: privileged.OpPkgPatch, Manager: "macOS", DryRun: dryRun}); err != nil {
+		return err
+	}
 	wd := newPatchWatchdog(patchIdleTimeout, patchMaxDuration)
 	defer wd.Stop()
 	ctx := wd.ctx
@@ -48,6 +52,7 @@ func runPatchMacOS(patchRunID, patchType string, packageNames []string, dryRun b
 	defer sink.Close()
 	sink.activity = wd.Touch
 	sink.heartbeatWhile(wd.Running)
+	announced := announceStop(ctx, httpClient, patchRunID, dryRun, sink)
 
 	mgr := macpackages.NewMacOSManager(logger)
 	mgr.SetAppStoreLookupEnabled(cfgManager.GetAppStoreLookupEnabled())
@@ -77,6 +82,7 @@ func runPatchMacOS(patchRunID, patchType string, packageNames []string, dryRun b
 		runner := newMacPatchRunner(sink)
 		var confirmed []models.PatchRunItem
 		stepErr = runner.RunPlan(ctx, mgr, plan, dryRun, func(it models.PatchRunItem) { confirmed = append(confirmed, it) })
+		announced()
 		wd.Stop()
 		if len(confirmed) > 0 {
 			itemsCtx, itemsCancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -86,6 +92,7 @@ func runPatchMacOS(patchRunID, patchType string, packageNames []string, dryRun b
 			itemsCancel()
 		}
 	}
+	announced()
 	wd.Stop()
 	if terr := wd.TimeoutErr(); terr != nil {
 		sink.WriteString("\n[patchmon] " + terr.Error() + "\n")

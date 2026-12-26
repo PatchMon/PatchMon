@@ -5,6 +5,7 @@ import { pageLoaders } from "../../utils/routePrefetch";
 import AlertsOverview from "../alerting/AlertsOverview";
 import ComplianceOverview from "../compliance/ComplianceOverview";
 import PageHeader from "../layout/PageHeader";
+import ConnectBanner from "../licence/ConnectBanner";
 import { RegisterBanner } from "../licence/RegisterPrompt";
 import PatchingOverview from "../patching/PatchingOverview";
 import LoadingBlock from "../ui/LoadingBlock";
@@ -64,6 +65,7 @@ const DashboardTabs = () => {
 		<>
 			<RegisterBanner />
 			{!editingOverview && <BackupPasswordReminder />}
+			{!editingOverview && <ConnectBanner />}
 			{ready && !editingOverview && stripTabs.length > 1 && (
 				<PageHeader
 					toolbar={

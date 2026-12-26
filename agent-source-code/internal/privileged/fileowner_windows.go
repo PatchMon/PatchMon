@@ -23,3 +23,7 @@ func openPolicyFile(path string) (*os.File, error) {
 func extraHardLinks(fs.FileInfo) bool {
 	return false
 }
+
+func rootOnlyDir(string) bool {
+	return false
+}
