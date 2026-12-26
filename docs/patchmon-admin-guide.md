@@ -701,7 +701,7 @@ PatchMon then remembers the browser for 180 days, for tickets only. In another b
 
 ###### Using tickets {#using-tickets}
 
-**Tickets used.** The page shows how many tickets this workspace has used in its licence year, and when that year starts and ends. Going over the number in your plan never blocks a ticket. Replies do not count. If the count cannot be read, the page says so.
+**Tickets used.** The page shows how many tickets this workspace has used in its licence year, and when that year starts and ends. Going over the number in your plan never blocks a ticket. Replies do not count. If the count cannot be read, the page says so; with unlimited tickets it leaves the number out.
 
 **Your tickets.** The list shows the tickets you raised for this workspace, open ones or all of them. It does not show tickets raised by your colleagues or tickets about anything else: those are in the client portal. Open a ticket to read its messages, download its files and reply. Files are downloaded, never opened in PatchMon. If support joins a colleague's ticket to yours, PatchMon leaves out that colleague's messages and files. If support joins your ticket to another one, it shows as **Closed** and the page says so. A closed ticket cannot be answered: raise a new one. If your plan no longer includes support tickets, you cannot raise a new one here, but your earlier tickets stay in the list and you can still reply to them.
 
