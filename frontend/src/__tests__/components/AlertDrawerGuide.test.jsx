@@ -51,7 +51,7 @@ const show = async (type) => {
 describe("AlertDrawer guide", () => {
 	it("leads from a stuck guest to the recovery steps", async () => {
 		await show("guest_snapshot_stuck");
-		expect(screen.getByText("Guest left locked or paused")).toBeVisible();
+		expect(screen.getByText("Guest stuck after a snapshot")).toBeVisible();
 		expect(
 			screen.getByRole("link", { name: /How to recover the guest/ }),
 		).toHaveAttribute(

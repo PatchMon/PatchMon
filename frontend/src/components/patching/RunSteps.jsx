@@ -131,7 +131,7 @@ export const RollbackHelp = ({ snapshot }) => {
 
 const UNSETTLED = new Set(["creating", "present", "deleting"]);
 
-const keptLongerReason = (runStatus) => {
+const keptReason = (runStatus) => {
 	switch (runStatus) {
 		case "cancelled":
 			return "This run was stopped.";
@@ -152,11 +152,16 @@ export const SnapshotDetails = ({
 	stuckShown = false,
 	runStatus,
 	unused = false,
+	earlier = false,
 }) => {
 	const stuck = stuckCode(snapshot);
-	const state = snapshotState(stuck ? "interrupted" : snapshot.state);
+	const live = UNSETTLED.has(snapshot.state);
+	const orphan = live && nodeIsGone(snapshot);
+	const known = stuck ? "stuck" : snapshot.state;
+	const state = snapshotState(
+		orphan && snapshot.state !== "present" ? "unknown" : known,
+	);
 	const present = snapshot.state === "present" && !stuck;
-	const orphan = UNSETTLED.has(snapshot.state) && nodeIsGone(snapshot);
 	const mounts = snapshot.uncovered_mounts ?? 0;
 	const problem = stuck
 		? reasonInfo(stuck, {
@@ -188,15 +193,23 @@ export const SnapshotDetails = ({
 					</Row>
 				)}
 			</dl>
-			{unused && !stuck && UNSETTLED.has(snapshot.state) && (
+			{earlier && live && !stuck && !orphan && (
+				<p className="text-sm text-secondary-700 dark:text-secondary-200">
+					This snapshot was taken for an earlier run.
+				</p>
+			)}
+			{unused && !stuck && !orphan && live && (
 				<p className="text-sm text-secondary-700 dark:text-secondary-200">
 					Nothing was patched, so PatchMon deletes this snapshot.
 				</p>
 			)}
 			{present && snapshot.healthy === false && (
 				<p className="text-sm text-warning-700 dark:text-warning-300">
-					{keptLongerReason(runStatus)} PatchMon keeps the snapshot for longer,
-					so that you can go back.
+					{keptReason(runStatus)} PatchMon keeps the snapshot
+					{snapshot.delete_after
+						? ` until ${formatDate(snapshot.delete_after)}`
+						: ""}
+					, so that you can go back.
 				</p>
 			)}
 			{snapshot.frozen === false && snapshot.kind === "vm" && (
@@ -293,6 +306,7 @@ const SnapshotCard = ({ run, canManage }) => {
 	);
 	const steps = Array.isArray(run.steps) ? run.steps : [];
 	const snapshot = run.guest_snapshot;
+	const own = snapshot?.patch_run_id === run.id;
 	const failed = failedStep(run);
 	const warned = steps.find(
 		(s) => s.kind !== "health_check" && s.status === "warned",
@@ -375,8 +389,9 @@ const SnapshotCard = ({ run, canManage }) => {
 					onDelete={ask}
 					deleting={pending}
 					stuckShown={stuck}
-					runStatus={run.status}
-					unused={endedBeforePatching(run)}
+					runStatus={own ? run.status : undefined}
+					unused={own && endedBeforePatching(run)}
+					earlier={Boolean(snapshot.patch_run_id) && !own}
 				/>
 			) : (
 				!problem && (

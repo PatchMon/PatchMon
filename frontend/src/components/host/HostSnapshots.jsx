@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import { useAuth } from "../../contexts/AuthContext";
 import { hypervisorAPI, hypervisorKeys } from "../../utils/hypervisorApi";
+import { nodeIsGone } from "../../utils/hypervisorText";
 import { SnapshotDetails, useDeleteSnapshot } from "../patching/RunSteps";
 
 const SHOWN = new Set(["creating", "present", "deleting"]);
@@ -14,7 +15,9 @@ const HostSnapshots = ({ hostId }) => {
 		queryFn: () => hypervisorAPI.listSnapshots(hostId),
 		staleTime: 30 * 1000,
 		refetchInterval: (query) =>
-			query.state.data?.some((s) => s.state !== "present" && SHOWN.has(s.state))
+			query.state.data?.some(
+				(s) => s.state !== "present" && SHOWN.has(s.state) && !nodeIsGone(s),
+			)
 				? 5000
 				: false,
 	});

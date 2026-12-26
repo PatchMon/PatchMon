@@ -1,4 +1,4 @@
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
 	AlertTriangle,
 	BadgeCheck,
@@ -12,42 +12,22 @@ import { formatDate } from "../../utils/api";
 import {
 	hypervisorAPI,
 	hypervisorKeys,
+	hypervisorLinkQuery,
 	invalidateHypervisor,
 } from "../../utils/hypervisorApi";
 import {
 	apiErrorText,
 	guestTitle,
 	idLabel,
+	isVerifyReason,
 	onNode,
-	reasonInfo,
+	verifyReason,
 } from "../../utils/hypervisorText";
 import ModalPortal from "../ui/ModalPortal";
 import { useDialogFocus } from "../ui/useDialogFocus";
 
 const POLL_MS = 2000;
-const POLL_LIMIT_MS = 60 * 1000;
-
-const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-
-export const pollVerification = async (hostId, isActive, onLink) => {
-	const deadline = Date.now() + POLL_LIMIT_MS;
-	while (isActive() && Date.now() < deadline) {
-		await wait(POLL_MS);
-		if (!isActive()) return "stopped";
-		let link;
-		try {
-			link = await hypervisorAPI.getLink(hostId);
-		} catch {
-			continue;
-		}
-		if (!isActive()) return "stopped";
-		onLink(link);
-		if (link.trust === "verified") return "verified";
-		if (link.state !== "linked") return "unlinked";
-		if (link.problem_code && link.verifying !== true) return "failed";
-	}
-	return "timeout";
-};
+const SLOW_MS = 60 * 1000;
 
 const ConfirmLinkDialog = ({ hostId, hostName, link, onClose }) => {
 	const titleId = useId();
@@ -192,42 +172,67 @@ const verifiedText = (link) => {
 		: `PatchMon proved that this guest is this host${when}.`;
 };
 
+const useSlow = (busy) => {
+	const [slow, setSlow] = useState(false);
+	useEffect(() => {
+		setSlow(false);
+		if (!busy) return undefined;
+		const timer = setTimeout(() => setSlow(true), SLOW_MS);
+		return () => clearTimeout(timer);
+	}, [busy]);
+	return slow;
+};
+
 const VerifyLink = ({ hostId, hostName, link, canManage }) => {
 	const queryClient = useQueryClient();
-	const [checking, setChecking] = useState(false);
-	const [result, setResult] = useState(null);
+	const [asking, setAsking] = useState(false);
+	const [refusal, setRefusal] = useState(null);
 	const [confirming, setConfirming] = useState(false);
-	const active = useRef(true);
+	const verifying = link.verifying === true;
+	const busy = asking || verifying;
+	const slow = useSlow(busy);
+	useQuery({
+		...hypervisorLinkQuery(hostId),
+		enabled: verifying,
+		refetchInterval: POLL_MS,
+	});
+
+	const wasVerifying = useRef(verifying);
 	useEffect(() => {
-		active.current = true;
-		return () => {
-			active.current = false;
-		};
-	}, []);
+		if (wasVerifying.current && !verifying) invalidateHypervisor(queryClient);
+		wasVerifying.current = verifying;
+	}, [verifying, queryClient]);
+
+	const reason = (code) => {
+		const { text, fix } = verifyReason(code, {
+			host: hostName,
+			node: link.node?.name,
+			platform: link.node?.platform,
+			label: link.guest?.id_label,
+			id: link.guest?.external_id,
+			canConfirm: link.can_confirm,
+		});
+		return [text, fix].filter(Boolean).join(" ");
+	};
 
 	const verify = async () => {
-		setChecking(true);
-		setResult(null);
+		setAsking(true);
+		setRefusal(null);
 		try {
 			await hypervisorAPI.verify(hostId);
-			const outcome = await pollVerification(
-				hostId,
-				() => active.current,
-				(next) => queryClient.setQueryData(hypervisorKeys.link(hostId), next),
+			queryClient.setQueryData(
+				hypervisorKeys.link(hostId),
+				(old) => old && { ...old, verifying: true, problem_code: null },
 			);
-			if (!active.current) return;
-			setResult(
-				outcome === "timeout"
-					? "PatchMon got no answer within a minute. Try again."
-					: null,
-			);
-			invalidateHypervisor(queryClient);
 		} catch (err) {
-			if (active.current) {
-				setResult(apiErrorText(err, "Could not verify the link."));
-			}
+			const code = err?.response?.data?.code;
+			setRefusal(
+				isVerifyReason(code)
+					? reason(code)
+					: apiErrorText(err, "Could not verify the link."),
+			);
 		} finally {
-			if (active.current) setChecking(false);
+			setAsking(false);
 		}
 	};
 
@@ -245,17 +250,8 @@ const VerifyLink = ({ hostId, hostName, link, canManage }) => {
 		);
 	}
 
-	const busy = checking || link.verifying === true;
-	const failure = link.problem_code
-		? reasonInfo(link.problem_code, {
-				host: hostName,
-				node: link.node?.name,
-				platform: link.node?.platform,
-				label: link.guest?.id_label,
-				id: link.guest?.external_id,
-				canConfirm: link.can_confirm,
-			})
-		: null;
+	const problem =
+		refusal ?? (link.problem_code ? reason(link.problem_code) : null);
 
 	return (
 		<div className="flex flex-col gap-2">
@@ -264,17 +260,17 @@ const VerifyLink = ({ hostId, hostName, link, canManage }) => {
 				guest is this host.
 			</p>
 			<div aria-live="polite">
-				{!busy && (failure || result) && (
+				{!busy && problem && (
 					<p className="text-sm text-danger-700 dark:text-danger-300 [overflow-wrap:anywhere]">
-						{failure
-							? [failure.text, failure.fix].filter(Boolean).join(" ")
-							: result}
+						{problem}
 					</p>
 				)}
 				{busy && (
 					<p className="flex items-center gap-2 text-sm text-secondary-700 dark:text-secondary-200">
 						<RefreshCw className="h-4 w-4 animate-spin" />
-						Checking. This can take up to a minute.
+						{slow
+							? "No answer yet. PatchMon is still checking."
+							: "Checking. This can take up to a minute."}
 					</p>
 				)}
 			</div>
@@ -288,10 +284,10 @@ const VerifyLink = ({ hostId, hostName, link, canManage }) => {
 							className="btn-primary gap-2 min-h-[44px] md:min-h-0 disabled:opacity-50 disabled:cursor-not-allowed"
 						>
 							<ShieldCheck className="h-4 w-4" />
-							{failure || result ? "Verify again" : "Verify"}
+							{problem ? "Verify again" : "Verify"}
 						</button>
 					)}
-					{link.can_confirm && (failure || result || !link.can_verify) && (
+					{link.can_confirm && (problem || !link.can_verify) && (
 						<button
 							type="button"
 							onClick={() => setConfirming(true)}

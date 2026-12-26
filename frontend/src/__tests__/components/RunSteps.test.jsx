@@ -193,7 +193,7 @@ describe("RunSteps", () => {
 	it("says once that the guest needs a person, and leads to the recovery steps", () => {
 		show(STUCK);
 		expect(screen.getByText(/its guest needs your attention/)).toBeVisible();
-		expect(screen.getByText("Interrupted")).toBeVisible();
+		expect(screen.getByText("Needs attention")).toBeVisible();
 		expect(screen.queryByText("Being taken")).toBeNull();
 		expect(
 			screen.getAllByText(
@@ -221,6 +221,34 @@ describe("RunSteps", () => {
 				"An interrupted snapshot task on pve1 left db-01 locked.",
 			),
 		).toBeVisible();
+	});
+
+	it.each([
+		[
+			"guest_frozen",
+			"The file systems of db-01 may still be frozen after a snapshot task on pve1, so the guest can stand still.",
+			/may still be frozen after a snapshot, so nothing was installed/,
+		],
+		[
+			"task_hanging",
+			"A snapshot task for db-01 on pve1 has been running for more than 10 minutes. The guest can stand still until it ends.",
+			/does not end, so nothing was installed/,
+		],
+	])("says what a person has to look at: %s", (code, text, outcome) => {
+		const bad = {
+			...STUCK,
+			steps: [step("guest_snapshot", "failed", { code, detail: "Server" })],
+			guest_snapshot: { ...STUCK.guest_snapshot, stuck_code: code },
+		};
+		const { container } = show(bad);
+		expect(screen.getAllByText(text)).toHaveLength(1);
+		expect(screen.getByText(/its guest needs your attention/)).toBeVisible();
+		expect(
+			screen.getByRole("link", { name: /How to recover the guest/ }),
+		).toBeVisible();
+		expect(runOutcome(bad).detail).toMatch(outcome);
+		expect(container.textContent).not.toMatch(/PatchMon (repairs|thaws|stops)/);
+		expect(screen.queryByRole("button", { name: /Delete/ })).toBeNull();
 	});
 
 	it("does not call a busy guest stuck", () => {
@@ -255,7 +283,7 @@ describe("RunSteps", () => {
 		expect(
 			screen.getByRole("link", { name: /How to recover the guest/ }),
 		).toBeVisible();
-		expect(screen.getByText("Interrupted")).toBeVisible();
+		expect(screen.getByText("Needs attention")).toBeVisible();
 		expect(screen.queryByText("Available")).toBeNull();
 		expect(screen.queryByText(/tries again by itself/)).toBeNull();
 		expect(screen.queryByText("How to go back to this snapshot")).toBeNull();

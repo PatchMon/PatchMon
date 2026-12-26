@@ -25,7 +25,7 @@ export const EVENT_TYPE_OPTIONS = [
 	},
 	{
 		value: "guest_snapshot_stuck",
-		label: "Guest left locked or paused",
+		label: "Guest stuck after a snapshot",
 	},
 	{
 		value: "guest_storage_high",

@@ -15,6 +15,10 @@ const PLATFORM_TEXT = {
 			"PatchMon supports LVM-thin and local ZFS. Proxmox VE cannot snapshot a container with a bind mount at all, so remove the bind mount or turn the snapshot off for this host.",
 		stuckFix:
 			"In Proxmox VE, check in the guest's task history that no snapshot task is still running. Then follow the recovery steps in the guide in their order. Do not unlock a virtual machine first.",
+		frozenFix:
+			"In Proxmox VE, check whether its file systems are frozen and thaw them. The guide has the steps.",
+		hangingFix:
+			"In Proxmox VE, open the guest's task history and read the log of the snapshot task to see what it waits for. The guide says what to do then. PatchMon does not stop the task.",
 		rollback: ({ guest, node, name }) => ({
 			steps: [
 				`Open the Proxmox VE web interface for ${node}.`,
@@ -30,6 +34,10 @@ const PLATFORM_TEXT = {
 const NEUTRAL_TEXT = {
 	policyPath: "policy.yaml",
 	storageFix: null,
+	frozenFix:
+		"Check in the hypervisor whether the file systems of this guest are frozen, and thaw them.",
+	hangingFix:
+		"Check in the hypervisor what the snapshot task waits for. PatchMon does not stop the task.",
 	stuckFix:
 		"Check in the hypervisor that no snapshot task is still running for this guest. Then follow the recovery steps in the guide.",
 	rollback: ({ guest, node, name }) => ({
@@ -172,7 +180,7 @@ const ERROR_TEXT = {
 	confirm_other_host:
 		"This link cannot be confirmed by hand, because another host matches this guest too. Use Verify instead.",
 	snapshot_in_use:
-		"This snapshot cannot be deleted now. A patch run is using it, its guest was left locked or paused, or it is already gone.",
+		"This snapshot cannot be deleted now. A patch run is using it, its guest needs attention first, or it is already gone.",
 };
 
 export const apiErrorText = (error, fallback) => {
@@ -276,6 +284,16 @@ const REASONS = {
 		text: `${id ? `${label} ${id}` : "The guest"} is no longer on ${node}.`,
 		fix: "Find out which hypervisor has the guest now. If its link there cannot be verified, delete the snapshot in that hypervisor.",
 	}),
+	guest_frozen: ({ host, node, platform }) => ({
+		text: `The file systems of ${host} may still be frozen after a snapshot task on ${node}, so the guest can stand still.`,
+		fix: platformText(platform).frozenFix,
+		guide: STUCK_GUEST_GUIDE,
+	}),
+	task_hanging: ({ host, node, platform }) => ({
+		text: `A snapshot task for ${host} on ${node} has been running for more than 10 minutes. The guest can stand still until it ends.`,
+		fix: platformText(platform).hangingFix,
+		guide: STUCK_GUEST_GUIDE,
+	}),
 	proof_failed: ({ host, node, id, canConfirm }) => ({
 		text: `${node} could not confirm that ${id ? `guest ${id}` : "the linked guest"} is ${host}.`,
 		fix: canConfirm
@@ -354,6 +372,8 @@ export const nodeIsGone = (snapshot) =>
 const STUCK_CODES = new Map([
 	["guest_locked", "guest_left_locked"],
 	["guest_paused", "guest_left_paused"],
+	["guest_frozen", "guest_frozen"],
+	["task_hanging", "task_hanging"],
 ]);
 
 export const stuckCode = (snapshot) =>
@@ -370,6 +390,26 @@ export const stepCode = (run, step) => {
 	const snapshot = run?.guest_snapshot;
 	return code && code === snapshot?.stuck_code ? stuckCode(snapshot) : code;
 };
+
+const VERIFY_REASONS = {
+	guest_offline: ({ host }) => ({
+		text: `The agent on ${host} is offline, so PatchMon cannot check the link.`,
+		fix: "Check that the host is running and its agent is connected, then verify again.",
+	}),
+};
+
+const VERIFY_CODES = new Set([
+	"guest_offline",
+	"host_agent_too_old",
+	"node_offline",
+]);
+
+export const isVerifyReason = (code) => VERIFY_CODES.has(code);
+
+export const verifyReason = (code, params) =>
+	Object.hasOwn(VERIFY_REASONS, code ?? "")
+		? VERIFY_REASONS[code]({ host: params.host || "this host" })
+		: reasonInfo(code, params);
 
 const REASON_ALIASES = { identity_changed: "link_changed" };
 
@@ -501,7 +541,7 @@ export const SNAPSHOT_STATES = {
 	deleted: { label: "Deleted", badge: "badge-secondary" },
 	failed: { label: "Failed", badge: "badge-danger" },
 	missing: { label: "No longer there", badge: "badge-warning" },
-	interrupted: { label: "Interrupted", badge: "badge-danger" },
+	stuck: { label: "Needs attention", badge: "badge-danger" },
 };
 
 export const snapshotState = (state) =>

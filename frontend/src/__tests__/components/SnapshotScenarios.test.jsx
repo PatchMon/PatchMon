@@ -129,7 +129,7 @@ describe("a run that someone stops", () => {
 		show(stopped);
 		expect(
 			screen.getByText(
-				"This run was stopped. PatchMon keeps the snapshot for longer, so that you can go back.",
+				/^This run was stopped\. PatchMon keeps the snapshot until .+2099.+, so that you can go back\.$/,
 			),
 		).toBeVisible();
 		expect(screen.getByText("How to go back to this snapshot")).toBeVisible();
@@ -215,6 +215,32 @@ describe("a maintenance window that closes first", () => {
 	});
 });
 
+describe("a run with the snapshot of an earlier run", () => {
+	const kept = run({
+		status: "timed_out",
+		phase: "pre",
+		failure: { cause: "window_closed" },
+		steps: [
+			step("guest_check", "succeeded"),
+			step("guest_snapshot", "failed", "window_closed", "x"),
+		],
+		guest_snapshot: { ...SNAPSHOT, patch_run_id: "r0", healthy: false },
+	});
+
+	it("does not say that it is deleted, and shows how to go back", () => {
+		const card = show(kept);
+		expect(card).toHaveTextContent(
+			"This snapshot was taken for an earlier run.",
+		);
+		expect(card).not.toHaveTextContent(/deletes this snapshot/);
+		expect(card).toHaveTextContent(
+			/The last run did not finish, or the host was not healthy after it\. PatchMon keeps the snapshot until .+2099/,
+		);
+		expect(card).not.toHaveTextContent(/for longer/);
+		expect(screen.getByText("How to go back to this snapshot")).toBeVisible();
+	});
+});
+
 describe("a snapshot that cannot be deleted", () => {
 	const due = (changes) => ({
 		...SNAPSHOT,
@@ -280,7 +306,9 @@ describe("a snapshot that cannot be deleted", () => {
 			expect(card).toHaveTextContent(
 				"pve1 is no longer in PatchMon, so PatchMon cannot delete this snapshot. Remove it there by hand, then delete it here to close its record.",
 			);
-			expect(card).not.toHaveTextContent(/tries again/);
+			expect(card).not.toHaveTextContent(
+				/tries again|Being taken|Being deleted/,
+			);
 			await userEvent.click(
 				screen.getByRole("button", { name: /^Delete snapshot/ }),
 			);
