@@ -3700,7 +3700,7 @@ vault_patchmon_token_secret: "def456ghi789..."
 | `400` | Bad Request | Validation errors, invalid host group, invalid script type |
 | `401` | Unauthorized | Missing, invalid, or expired credentials |
 | `402` | Payment Required | The licence does not cover the request, for example its host limit is reached |
-| `403` | Forbidden | IP address not in token's whitelist |
+| `403` | Forbidden | IP address not among the token's allowed addresses |
 | `404` | Not Found | Token or resource not found |
 | `409` | Conflict | Enrolment refused; see the `code` field |
 | `429` | Too Many Requests | Token's daily host creation limit exceeded, or enrolment re-issue cooldown (`reenrol_cooldown`) |
@@ -3776,7 +3776,7 @@ The enrolment endpoints also share the agent rate limit, per IP address: `AGENT_
 
 #### IP Restrictions
 
-Tokens support IP whitelisting with both exact IPs and CIDR notation:
+Tokens can be limited to exact IP addresses and CIDR ranges:
 
 ```json
 {
@@ -5441,7 +5441,7 @@ Every client below follows the same pattern: you give it the MCP URL, it opens P
 
 Claude (claude.ai, Claude Desktop and the mobile apps) adds PatchMon as a custom connector:
 
-1. In Claude, open **Customise → Connectors**, click **+ Add**, then **Add custom connector**. On a Team or Enterprise plan, an organisation owner adds the connector under **Organization settings → Connectors** first, and members then click **Connect** on it.
+1. In Claude, open **Customize → Connectors**, click **+ Add**, then **Add custom connector**. On a Team or Enterprise plan, an organisation owner adds the connector under **Organization settings → Connectors** first, and members then click **Connect** on it.
 2. Paste the MCP URL and add the connector.
 3. Claude opens PatchMon in your browser. Sign in and click **Allow access**.
 

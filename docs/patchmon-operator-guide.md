@@ -1832,7 +1832,7 @@ services:
 
 Set `CORS_ORIGIN=https://patchmon.example.com` in `.env`, then run `docker compose up -d`. The last label is the port inside the container, so change it if you set `PORT`.
 
-The stock compose file also publishes port 3000 on the host. Block that port in your firewall, or, with Docker Compose 2.24.4 or later, add `ports: !reset []` under `server:` in the override file so that only Traefik is reachable.
+The stock compose file also publishes port 3000 on the host. Block that port in your firewall, or, with a current Docker Compose, add `ports: !reset []` under `server:` in the override file so that only Traefik is reachable. `docker compose config` shows whether your version understands it.
 
 Traefik passes WebSockets through without extra settings.
 
@@ -2019,11 +2019,12 @@ If every administrator account has been lost (for example, all are deactivated, 
    docker compose exec database psql -v ON_ERROR_STOP=1 -U patchmon_user -d patchmon_db
    ```
 
-2. Pick an existing account to restore (`alice` below), then promote and reactivate it and turn off its two-factor authentication, so a lost authenticator does not keep you out:
+2. Pick an existing account to restore (`alice` below), then promote and reactivate it, turn off its two-factor authentication, so a lost authenticator does not keep you out, and make PatchMon forget the devices it remembered:
 
    ```sql
    UPDATE users SET role = 'superadmin', is_active = true, updated_at = CURRENT_TIMESTAMP WHERE username = 'alice';
    UPDATE users SET tfa_enabled = false, tfa_secret = NULL, tfa_backup_codes = NULL, updated_at = CURRENT_TIMESTAMP WHERE username = 'alice';
+   UPDATE user_trusted_devices SET is_revoked = true WHERE user_id = (SELECT id FROM users WHERE username = 'alice');
    ```
 
    Type `\q` to leave `psql`. An SSO-only account needs nothing more: it can now sign in through your identity provider. If the provider is down as well, continue with step 3, and if **Disable local auth** is on, see [Re-enable Local Login When OIDC is Broken](#workaround-re-enable-local-login-when-oidc-is-broken).
