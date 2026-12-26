@@ -10,6 +10,7 @@ import {
 	licenceText,
 	memberPlace,
 } from "./fleetText";
+import { holdsLicence, providedLicence } from "./providedText";
 
 const TH =
 	"px-3 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white whitespace-nowrap";
@@ -43,6 +44,11 @@ const ClientName = ({ client, canRename, onRename }) => {
 				<p className={`${MUTED} [overflow-wrap:anywhere]`}>
 					{place}
 					{!client.member.confirmed_at && " (not confirmed)"}
+				</p>
+			)}
+			{client.reference && (client.licence || client.provide_licence) && (
+				<p className={MUTED}>
+					Reference <span className="font-mono">{client.reference}</span>
 				</p>
 			)}
 		</div>
@@ -87,6 +93,7 @@ const ClientStatus = ({ client }) => {
 				<p className={MUTED}>
 					{member ? "New code" : "Code"} ends <When at={code.expires_at} />
 					{code.confirms_itself && ", confirms itself"}
+					{client.provide_licence && ", with a licence"}
 				</p>
 			)}
 		</div>
@@ -104,12 +111,17 @@ const Count = ({ value, tone }) =>
 		</span>
 	);
 
-const HostCount = ({ summary }) => (
+const HostCount = ({ client, summary }) => (
 	<>
 		<Count value={summary?.hosts?.total} />
 		{summary?.hosts?.active_30d != null && (
 			<span className={`${MUTED} block whitespace-nowrap`}>
 				{summary.hosts.active_30d} in 30 days
+			</span>
+		)}
+		{holdsLicence(client) && client.licence.hosts != null && (
+			<span className={`${MUTED} block whitespace-nowrap`}>
+				{client.licence.hosts} on your licence
 			</span>
 		)}
 	</>
@@ -139,6 +151,18 @@ const LastReport = ({ client }) => {
 				</span>
 			)}
 		</>
+	);
+};
+
+const LicenceText = ({ client }) => {
+	const provided = providedLicence(client);
+	if (!provided) return licenceText(client.member?.summary?.licence) ?? "-";
+	return provided.attention ? (
+		<span className="text-warning-700 dark:text-warning-300">
+			{provided.text}
+		</span>
+	) : (
+		provided.text
 	);
 };
 
@@ -191,7 +215,7 @@ const FleetList = ({ clients, access, busyId, onAction, onRename }) => {
 											Hosts <ActiveHostsInfo />
 										</dt>
 										<dd>
-											<HostCount summary={summary} />
+											<HostCount client={client} summary={summary} />
 										</dd>
 									</div>
 									<div>
@@ -221,7 +245,7 @@ const FleetList = ({ clients, access, busyId, onAction, onRename }) => {
 									<div>
 										<dt className={MUTED}>Licence</dt>
 										<dd>
-											<Text value={licenceText(summary?.licence)} />
+											<LicenceText client={client} />
 										</dd>
 									</div>
 								</dl>
@@ -282,11 +306,11 @@ const FleetList = ({ clients, access, busyId, onAction, onRename }) => {
 												onRename={onRename}
 											/>
 										</td>
-										<td className={`${TD} min-w-[10rem]`}>
+										<td className={`${TD} min-w-[9rem]`}>
 											<ClientStatus client={client} />
 										</td>
 										<td className={TD}>
-											<HostCount summary={summary} />
+											<HostCount client={client} summary={summary} />
 										</td>
 										<td className={TD}>
 											<Count value={summary?.hosts?.outdated} tone="warning" />
@@ -294,16 +318,20 @@ const FleetList = ({ clients, access, busyId, onAction, onRename }) => {
 										<td className={TD}>
 											<SecurityCount summary={summary} />
 										</td>
-										<td className={`${TD} min-w-[9rem] max-w-[14rem]`}>
+										<td className={`${TD} min-w-[8.5rem] max-w-[14rem]`}>
 											<LastReport client={client} />
 											{summary && (
 												<div className={`${MUTED} [overflow-wrap:anywhere]`}>
 													<p>Version: {summary.version ?? "-"}</p>
-													<p>Licence: {licenceText(summary.licence) ?? "-"}</p>
+													<p>
+														Licence: <LicenceText client={client} />
+													</p>
 												</div>
 											)}
 										</td>
-										<td className={`${TD} min-w-[12rem]`}>{actions(client)}</td>
+										<td className={`${TD} min-w-[13.5rem]`}>
+											{actions(client)}
+										</td>
 									</tr>
 								);
 							})}

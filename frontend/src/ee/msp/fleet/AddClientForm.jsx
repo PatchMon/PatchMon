@@ -7,12 +7,16 @@ import FleetNotice from "./FleetNotice";
 import { fleetAPI } from "./fleetApi";
 import { clientErrorText, errorCode } from "./fleetText";
 import NameField, { NAME_ERRORS } from "./NameField";
+import ProvideLicenceToggle from "./ProvideLicenceToggle";
+import { canProvide, provideField } from "./providedText";
 import { useFleetSave } from "./useFleetSave";
 
-const AddClientForm = ({ onClose, onBack, onIssued }) => {
+const AddClientForm = ({ family, onClose, onBack, onIssued }) => {
 	const [name, setName] = useState("");
+	const [provide, setProvide] = useState(true);
 	const [confirmsItself, setConfirmsItself] = useState(false);
 	const [empty, setEmpty] = useState(false);
+	const withLicence = provide && canProvide(family);
 	const save = useFleetSave(fleetAPI.create, { onSuccess: onIssued });
 	const failure =
 		save.error && clientErrorText(save.error, "Could not add the client.");
@@ -25,7 +29,11 @@ const AddClientForm = ({ onClose, onBack, onIssued }) => {
 		if (save.isPending) return;
 		setEmpty(!name.trim());
 		if (name.trim()) {
-			save.mutate({ name: name.trim(), confirms_itself: confirmsItself });
+			save.mutate({
+				name: name.trim(),
+				confirms_itself: confirmsItself,
+				...provideField(family, provide),
+			});
 		}
 	};
 	const change = (value) => {
@@ -55,7 +63,13 @@ const AddClientForm = ({ onClose, onBack, onIssued }) => {
 				onChange={change}
 				error={empty ? "Enter a name." : nameFailed && failure}
 			/>
+			<ProvideLicenceToggle
+				checked={provide}
+				onChange={setProvide}
+				family={family}
+			/>
 			<ConfirmsItselfToggle
+				withLicence={withLicence}
 				checked={confirmsItself}
 				onChange={setConfirmsItself}
 			/>

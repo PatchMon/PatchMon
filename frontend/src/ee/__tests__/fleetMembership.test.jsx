@@ -256,6 +256,115 @@ describe("joining", () => {
 	});
 });
 
+describe("a join that brings a licence", () => {
+	const found = (over) => lookupAnswer({ licence_included: true, ...over });
+
+	it("shows the agreed points, with the provider's name", async () => {
+		open({ [GET]: membership(), [LOOKUP]: found() });
+		await reachConfirm();
+		const terms = within(
+			screen.getByRole("region", { name: "The licence you get" }),
+		);
+		expect(
+			terms.getByText("Example MSP provides a PRO licence for this server."),
+		).toBeInTheDocument();
+		expect(terms.getAllByRole("listitem")).toHaveLength(5);
+		for (const text of [
+			/About once a day, this server tells PatchMon \(9 Technology Group Ltd\) its installation ID, version, number of hosts and number of active users\. PatchMon also sees its IP address\. No host names or user names are sent\./,
+			/If CVE scanning is on, package names and versions are sent too\./,
+			/Example MSP sees this server's address, version, licence state, and how many hosts and updates it has\./,
+			/If you leave the fleet, PRO features stop straight away\. If Example MSP ends the licence, they stop within 37 days\. PatchMon and your data stay\./,
+			/Your contract for this licence is with Example MSP\. Ask them for support\./,
+			/By joining you accept the PatchMon Enterprise Licence for the PRO features\./,
+		]) {
+			expect(terms.getByText(text)).toBeInTheDocument();
+		}
+		expect(terms.getByRole("link", { name: "Privacy Policy" })).toHaveAttribute(
+			"href",
+			"https://patchmon.net/legal/privacy-policy",
+		);
+		expect(screen.queryByText(/Your licence stays as it is/)).toBeNull();
+		expect(screen.getByText(/it keeps that one/)).toBeInTheDocument();
+	});
+
+	it("uses the host when the provider has no name", async () => {
+		open({
+			[GET]: membership(),
+			[LOOKUP]: found({ home: { ...HOME, name: null } }),
+		});
+		await reachConfirm();
+		expect(
+			screen.getByText(`${HOME.host} provides a PRO licence for this server.`),
+		).toBeInTheDocument();
+	});
+
+	it("says nothing about it without a licence", async () => {
+		open({ [GET]: membership(), [LOOKUP]: lookupAnswer() });
+		await reachConfirm();
+		expect(
+			screen.queryByRole("region", { name: "The licence you get" }),
+		).toBeNull();
+	});
+
+	it.each([
+		["env", 1],
+		["page", 0],
+	])(
+		"repeats the points on the Licence page after a join by %s",
+		async (how, times) => {
+			open({
+				[GET]: joined({
+					joined_with: how,
+					licence: { state: "installed", last_error: null },
+				}),
+			});
+			await screen.findByRole("button", { name: "Leave fleet" });
+			expect(
+				screen.queryAllByRole("region", { name: "The licence you get" }),
+			).toHaveLength(times);
+		},
+	);
+
+	it.each([
+		[
+			"on_its_way",
+			null,
+			/^Licence on its way from patchmon\.example-msp\.example\. If it takes more than a day, ask them\.$/,
+		],
+		["on_its_way", "claim_refused", /could not install the licence/],
+		["on_its_way", "licence_service_unreachable", /tries again by itself/],
+		["on_its_way", "upgrade_required", /Update PatchMon on this server/],
+		["on_its_way", "online_disabled", /switched off on this server/],
+		["on_its_way", "clock_wrong", /clock is wrong/],
+		["own", null, /has its own licence, so it does not use one/],
+		[
+			"own_suspended",
+			null,
+			/which is suspended\. Remove it to use the one from/,
+		],
+		["own_file", null, /PATCHMON_LICENSE_FILE\. Remove that first/],
+		["clock_wrong", null, /clock is wrong/],
+		["upgrade_required", null, /Update PatchMon on this server/],
+	])("explains %s %s", async (state, error, text) => {
+		open({ [GET]: joined({ licence: { state, last_error: error } }) });
+		expect(await screen.findByText(text)).toBeInTheDocument();
+	});
+
+	it.each([
+		[
+			"installed",
+			"PRO features stop straight away, unless you apply your own licence first.",
+		],
+		["own", "Your hosts, data and licence stay as they are."],
+	])("Leave says what happens to a licence that is %s", async (state, text) => {
+		open({ [GET]: joined({ licence: { state, last_error: null } }) });
+		fireEvent.click(await screen.findByRole("button", { name: "Leave fleet" }));
+		expect(
+			(await dialog()).getByText(/stops sending its summary/),
+		).toHaveTextContent(text);
+	});
+});
+
 describe("the states of the card", () => {
 	it("shows a join with no answer yet, and cancels it", async () => {
 		let current = membership({ state: "joining", home: HOME });

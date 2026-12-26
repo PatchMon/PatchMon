@@ -1,0 +1,142 @@
+import { formatLicenceDate } from "../../../utils/licenceDisplay";
+
+const pick = (table, key) =>
+	Object.hasOwn(table, key ?? "") ? table[key] : undefined;
+
+const FAMILY_NOTICES = {
+	switched_off:
+		"Licences for clients are switched off at the moment. Servers that already have one keep working.",
+	offline_licence:
+		"This server has an offline licence. It needs an online one before it can provide licences for clients.",
+	no_msp_licence:
+		"This server's licence does not include licences for clients. Contact us.",
+	licence_inactive:
+		"This server's licence is not active, so it cannot provide new licences for clients.",
+	copy_suspected:
+		"This server's licence seems to be in use on two servers, so new licences for clients wait. Contact us.",
+	unreachable:
+		"The PatchMon portal did not answer. New licences and changes are sent again by themselves.",
+};
+
+export const familyNoticeText = (family) =>
+	pick(FAMILY_NOTICES, family?.notice);
+
+export const canProvide = (family) =>
+	Boolean(family) && (!family.notice || family.notice === "unreachable");
+
+export const provideField = (family, provide) =>
+	family ? { provide_licence: provide && canProvide(family) } : {};
+
+export const overPool = (family) =>
+	family?.hosts != null && family.pool != null && family.hosts > family.pool;
+
+export const familyText = ({ hosts, home_hosts: home, min_hosts: min }) =>
+	[
+		`Hosts on your licence: ${home} on this server and ${hosts - home} on servers that you provide a licence for. Clients with their own licence are not counted.`,
+		min > hosts && `Your minimum is ${min} hosts.`,
+	]
+		.filter(Boolean)
+		.join(" ");
+
+const ON_ITS_WAY = { text: "On its way" };
+const WAITING = {
+	overdue: "Waiting: your account has an unpaid invoice.",
+	review: "Waiting for PatchMon to approve this licence.",
+};
+
+export const providedLicence = ({ licence, member }) => {
+	const reported = member?.summary?.licence?.owner;
+	if (!licence || !member) return null;
+	const { state, reason } = licence;
+	const attention = (text) => ({ text, attention: true });
+	if (reason === "mismatch") {
+		return attention(
+			"This server changed since it joined. Make a new code for this client.",
+		);
+	}
+	if (state === "ended") {
+		if (reason === "cloud") {
+			return attention(
+				"This is a PatchMon Cloud workspace. It can't use a licence from you.",
+			);
+		}
+		return reported === "own"
+			? null
+			: attention(
+					"This client's licence has ended. Make a new code to provide one again.",
+				);
+	}
+	if (reason === "suspended") {
+		return attention("Paused by PatchMon. Contact us.");
+	}
+	if (state === "waiting") {
+		const why = pick(WAITING, reason);
+		return why ? attention(why) : ON_ITS_WAY;
+	}
+	return state === "issued" && reported === "provided" ? null : ON_ITS_WAY;
+};
+
+export const holdsLicence = (client) =>
+	Boolean(client.licence) && client.licence.state !== "ended";
+
+export const LICENCE_ENDS_TEXT =
+	"The licence you provide ends too, and its PRO features stop within 37 days.";
+
+const TRY_ERRORS = {
+	claim_refused: (home) =>
+		`This server could not install the licence. Ask ${home} about it.`,
+	licence_service_unreachable: () =>
+		"This server could not reach the PatchMon licence service. It tries again by itself.",
+	upgrade_required: () => "Update PatchMon on this server to use the licence.",
+	online_disabled: () =>
+		"Online licences are switched off on this server, so it cannot get the licence.",
+	clock_wrong: () =>
+		"This server's clock is wrong. Correct it, and the licence follows by itself.",
+};
+
+const MEMBER_STATES = {
+	own: (home) =>
+		`This server has its own licence, so it does not use one from ${home}.`,
+	own_suspended: (home) =>
+		`This server has its own licence, which is suspended. Remove it to use the one from ${home}.`,
+	own_file: (home) =>
+		`This server's licence comes from PATCHMON_LICENSE_FILE. Remove that first to use the one from ${home}.`,
+	clock_wrong: TRY_ERRORS.clock_wrong,
+	upgrade_required: TRY_ERRORS.upgrade_required,
+};
+
+export const memberLicenceText = (licence, home) => {
+	if (licence?.state === "on_its_way") {
+		const problem = pick(TRY_ERRORS, licence.last_error)?.(home);
+		return {
+			text: `Licence on its way from ${home}. If it takes more than a day, ask them.`,
+			problem,
+		};
+	}
+	const text = pick(MEMBER_STATES, licence?.state)?.(home);
+	return text ? { text } : null;
+};
+
+const PROVIDER = "your IT provider";
+
+export const providedByText = (provider) =>
+	`Licence provided by ${provider || PROVIDER}`;
+
+export const providedSupportText = (provider) =>
+	`Your licence is provided by ${provider || PROVIDER}. Ask them for support.`;
+
+export const providedBillingText = (provider) =>
+	`Your licence is provided by ${provider || PROVIDER}, so there is nothing to pay here. Ask them about billing.`;
+
+export const providedRefusalText = (refused, provider) => {
+	const end = formatLicenceDate(refused.features_end);
+	return [
+		end &&
+			(refused.features_active
+				? `PRO features stay on until ${end}.`
+				: `PRO features stopped on ${end}.`),
+		`Contact ${provider || PROVIDER}, who provides it, or apply your own licence.`,
+	]
+		.filter(Boolean)
+		.join(" ");
+};

@@ -465,7 +465,7 @@ describe("adding a client", () => {
 
 		expect(await screen.findByTestId("join-code")).toHaveTextContent(CODE);
 		expect(server.sent("POST /fleet/clients")).toEqual([
-			{ name: "Riverside Vets", confirms_itself: true },
+			{ name: "Riverside Vets", confirms_itself: true, provide_licence: true },
 		]);
 		const shown = within(await dialog());
 		expect(shown.getByText(/It cannot be shown again/)).toBeInTheDocument();
@@ -993,7 +993,9 @@ describe("row actions", () => {
 		expect(server.count(key)).toBe(0);
 		click("Create join code", box);
 		expect(await screen.findByTestId("join-code")).toHaveTextContent(CODE);
-		expect(server.sent(key)).toEqual([{ confirms_itself: false }]);
+		expect(server.sent(key)).toEqual([
+			{ confirms_itself: false, provide_licence: false },
+		]);
 	});
 
 	it("shows why a new code was refused", async () => {

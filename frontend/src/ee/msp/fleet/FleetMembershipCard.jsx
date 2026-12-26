@@ -14,6 +14,8 @@ import {
 	reportErrorText,
 } from "./fleetText";
 import JoinFleetDialog, { ShareList } from "./JoinFleetDialog";
+import ProvidedTerms from "./ProvidedTerms";
+import { memberLicenceText } from "./providedText";
 
 const REFRESH_MS = { joining: 5 * 1000, joined: 60 * 1000 };
 
@@ -36,7 +38,7 @@ const Fact = ({ label, title, children }) => (
 );
 
 const Joined = ({ membership }) => {
-	const { home, reports } = membership;
+	const { home, reports, licence } = membership;
 	return (
 		<div className="flex flex-col gap-3">
 			<p className={MUTED}>
@@ -57,6 +59,7 @@ const Joined = ({ membership }) => {
 					{reportErrorText(reports.last_error, home.host)}
 				</FleetNotice>
 			)}
+			<MemberLicence licence={licence} home={home} />
 			<dl className="grid grid-cols-1 gap-3 sm:grid-cols-3">
 				<Fact label="Joined" title={formatDate(membership.joined_at)}>
 					{formatRelativeTime(membership.joined_at)}
@@ -86,8 +89,21 @@ const Joined = ({ membership }) => {
 					<ShareList shares={membership.shares} />
 				</div>
 			</details>
+			{licence && membership.joined_with === "env" && (
+				<ProvidedTerms name={home.name || home.host} />
+			)}
 		</div>
 	);
+};
+
+const MemberLicence = ({ licence, home }) => {
+	const about = memberLicenceText(licence, home.host);
+	return about ? (
+		<FleetNotice tone={about.problem ? "warning" : "info"}>
+			<p>{about.text}</p>
+			{about.problem && <p className="mt-1">{about.problem}</p>}
+		</FleetNotice>
+	) : null;
 };
 
 const TITLES = { joining: "Joining a fleet", joined: "Fleet" };
@@ -153,7 +169,11 @@ const FleetMembershipCard = () => {
 		const agreed = await confirm({
 			title: "Leave this fleet?",
 			subtitle: null,
-			message: `This server stops sending its summary to ${home.host}. Your hosts, data and licence stay as they are. To join again you need a new code.`,
+			message: `This server stops sending its summary to ${home.host}. ${
+				membership.licence?.state === "installed"
+					? "PRO features stop straight away, unless you apply your own licence first. Your hosts and data stay."
+					: "Your hosts, data and licence stay as they are."
+			} To join again you need a new code.`,
 			confirmLabel: "Leave fleet",
 		});
 		if (agreed) leave.mutate();

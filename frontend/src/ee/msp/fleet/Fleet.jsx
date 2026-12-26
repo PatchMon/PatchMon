@@ -27,6 +27,12 @@ import {
 	memberPlace,
 } from "./fleetText";
 import NewCodeDialog from "./NewCodeDialog";
+import {
+	familyNoticeText,
+	holdsLicence,
+	LICENCE_ENDS_TEXT,
+	overPool,
+} from "./providedText";
 import RenameClientDialog from "./RenameClientDialog";
 import { useFleetSave } from "./useFleetSave";
 
@@ -39,6 +45,9 @@ const DIALOGS = {
 
 const openCodeText = (client) =>
 	client.code ? " The code that is open now stops working." : "";
+
+const licenceEndText = (client) =>
+	holdsLicence(client) ? ` ${LICENCE_ENDS_TEXT}` : "";
 
 const ROW_ACTIONS = {
 	resume: {
@@ -63,7 +72,7 @@ const ROW_ACTIONS = {
 		done: (client) => `Server removed from ${client.name}`,
 		ask: (client) => ({
 			title: "Not this client's server?",
-			message: `The membership of the server at ${memberPlace(client.member)} ends for good and it stops reporting to you. ${client.name} stays on the list, so you can send a new code.`,
+			message: `The membership of the server at ${memberPlace(client.member)} ends for good and it stops reporting to you.${licenceEndText(client)} ${client.name} stays on the list, so you can send a new code.`,
 			confirmLabel: "Not ours",
 		}),
 	},
@@ -73,7 +82,7 @@ const ROW_ACTIONS = {
 		ask: (client) => ({
 			title: `Remove ${client.name}?`,
 			message: client.member
-				? `The membership of the server at ${memberPlace(client.member)} ends and it stops reporting to you. The client keeps its own PatchMon, hosts and licence.${openCodeText(client)}`
+				? `The membership of the server at ${memberPlace(client.member)} ends and it stops reporting to you. The client keeps its own PatchMon${holdsLicence(client) ? " and hosts" : ", hosts and licence"}.${licenceEndText(client)}${openCodeText(client)}`
 				: `The entry leaves your list.${openCodeText(client)}`,
 			confirmLabel: "Remove client",
 		}),
@@ -145,6 +154,24 @@ const LicenceEndedNotice = () => {
 				</p>
 			)}
 		</FleetNotice>
+	);
+};
+
+const FamilyNotices = ({ family, clients }) => {
+	const notice = familyNoticeText(family);
+	const provides = clients.some(
+		(client) => client.licence || client.provide_licence,
+	);
+	return (
+		<>
+			{notice && provides && <FleetNotice>{notice}</FleetNotice>}
+			{overPool(family) && (
+				<FleetNotice>
+					You use {family.hosts} of {family.pool} hosts. Nothing is switched
+					off. Talk to us about more.
+				</FleetNotice>
+			)}
+		</>
 	);
 };
 
@@ -239,7 +266,8 @@ const FleetPage = () => {
 						</div>
 					) : (
 						<>
-							<FleetTotals totals={data.totals} />
+							<FamilyNotices family={data.family} clients={data.clients} />
+							<FleetTotals totals={data.totals} family={data.family} />
 							<FleetList
 								clients={data.clients}
 								access={{ canManage, ended, homeUsable }}
@@ -253,9 +281,15 @@ const FleetPage = () => {
 			)}
 
 			{dialog?.kind === "add" && (
-				<AddClientDialog homeUsable={homeUsable} onClose={close} />
+				<AddClientDialog
+					homeUsable={homeUsable}
+					family={data?.family}
+					onClose={close}
+				/>
 			)}
-			{Dialog && <Dialog client={dialog.client} onClose={close} />}
+			{Dialog && (
+				<Dialog client={dialog.client} family={data?.family} onClose={close} />
+			)}
 		</div>
 	);
 };

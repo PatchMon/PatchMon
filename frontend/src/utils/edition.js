@@ -15,10 +15,13 @@ const COMMUNITY_BADGE = {
 	community: true,
 };
 
+export const PROVIDED_PLAN = "msp_client";
+
 const PLAN_NAMES = {
 	community: COMMUNITY_REGISTERED_LABEL,
 	pro: "PRO",
 	msp: "MSP",
+	[PROVIDED_PLAN]: "PRO",
 	trial: "Trial",
 	enterprise: "Enterprise",
 	cloud_free: "Cloud Free",
