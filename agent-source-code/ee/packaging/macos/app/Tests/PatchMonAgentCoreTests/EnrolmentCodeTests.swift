@@ -22,6 +22,15 @@ private func encode(_ json: String) -> String {
         #expect(!code.skipSSLVerify)
     }
 
+    @Test(arguments: [
+        (#"{"url":"https://a.b","token":"t","mac_tools":true}"#, true),
+        (#"{"url":"https://a.b","token":"t","mac_tools":false}"#, false),
+        (#"{"url":"https://a.b","token":"t"}"#, false),
+    ])
+    func decodesInstallHomebrew(json: String, expected: Bool) throws {
+        #expect(try EnrolmentCode.decode(encode(json)).installMacTools == expected)
+    }
+
     @Test func toleratesWhitespaceAndPadding() throws {
         let padded = Data(#"{"url":"https://a.b","token":"t"}"#.utf8).base64EncodedString()
         let code = try EnrolmentCode.decode("  \n\(padded)\n ")

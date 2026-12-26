@@ -65,6 +65,41 @@ func (r *signInRig) finished(ctx context.Context, done <-chan *httptest.Response
 	}
 }
 
+// inOrder holds the user row until first and then second are waiting for it, and they get it in that order.
+func (r *signInRig) inOrder(id string, first, second func() *httptest.ResponseRecorder) (one, two *httptest.ResponseRecorder) {
+	r.t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	tx, err := r.d.Begin(ctx)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	if _, err := tx.Exec(ctx, `SELECT 1 FROM users WHERE id = $1 FOR NO KEY UPDATE`, id); err != nil {
+		r.t.Fatal(err)
+	}
+	queue := func(waiting string, request func() *httptest.ResponseRecorder) <-chan *httptest.ResponseRecorder {
+		done := make(chan *httptest.ResponseRecorder, 1)
+		go func() { done <- request() }()
+		for r.value(`SELECT COUNT(*)::text FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`) != waiting {
+			select {
+			case rec := <-done:
+				r.t.Fatalf("did not wait for the user row: %d %s", rec.Code, rec.Body)
+			case <-ctx.Done():
+				r.t.Fatal("never reached the user row")
+			case <-time.After(10 * time.Millisecond):
+			}
+		}
+		return done
+	}
+	d1 := queue("1", first)
+	d2 := queue("2", second)
+	if err := tx.Commit(ctx); err != nil {
+		r.t.Fatal(err)
+	}
+	return r.finished(ctx, d1), r.finished(ctx, d2)
+}
+
 func TestAPasswordChangeDoesNotUndoAReset(t *testing.T) {
 	t.Setenv("PASSWORD_RATE_LIMIT_MAX", "1000")
 	r := newSignInRig(t, signInRigOptions{contexts: true, link: "off"})
