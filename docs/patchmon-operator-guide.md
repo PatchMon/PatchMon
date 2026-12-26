@@ -422,6 +422,7 @@ The upgrade is complete when `docker compose logs server` shows a `[migrate]` li
 - **Gemini.** The Gemini API key is now sent in a request header. If you use Gemini, we recommend creating a new key after upgrading.
 - **Intune.** Download `install.ps1` and `uninstall.ps1` again, build the package again and upload it to the same app. A package built earlier keeps the old scripts. See *Deploying the Windows Agent with Microsoft Intune* in the API & Integrations Guide.
 - **Sign-in settings.** Changing the Discord sign-in settings or the SSO scopes now needs the **Manage Superusers** permission as well as **Manage Settings**. The built-in `admin` role does not have it; `superadmin` does.
+- **Hosts you had excluded from a patch policy.** Host Policies have no exclusions. The **Host Policies** page lists each of these hosts with what the upgrade did. Read the list before you give a policy an automatic trigger: see [below](#upgrading-rollout-rings).
 - **Rollout rings.** If you already use Host Policies with rollout rings, open each policy and check its first ring. A rollout leaves out hosts whose trigger is **Manual**. If the first ring holds only such hosts, the policy patches nothing until you add another host to the ring or change the trigger.
 - **Proxmox hosts.** Once their agent is updated, they are listed as Proxmox VE, Proxmox Backup Server or Proxmox Mail Gateway instead of Debian. Change saved filters and integrations that look for `Debian`.
 - **Log searches.** Server logs name an agent by `host_id` or by a short `agent_ref` instead of its API ID. See [Following One Agent in the Server Log](#following-one-agent-in-the-server-log).
@@ -8568,7 +8569,7 @@ Every PatchMon release publishes a software bill of materials (SBOM) and a signe
 - **What is inside this build?** The SBOM lists the components and their versions.
 - **Where did this build come from?** The provenance attestation is a signed statement, produced inside the GitHub Actions run that built the artefact, binding the artefact to the exact source commit and workflow that produced it.
 
-The SBOM is required of us under the EU Cyber Resilience Act (Annex I, Part II). The provenance attestation is not mandated by that regulation, but it is what most supply chain reviews ask for, so we publish both.
+The EU Cyber Resilience Act will require manufacturers to draw up an SBOM (Annex I, Part II) from 11 December 2027. It does not require them to publish it, and it does not ask for a provenance attestation. We publish both already, because they help you check what you deploy.
 
 You do not need any of this to run PatchMon. It matters if you are subject to supply chain policy, are completing a security questionnaire, or simply want to confirm that the image you pulled is the one we built.
 

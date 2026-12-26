@@ -468,7 +468,7 @@ const HostDetail = () => {
 			: isWindowsHost
 				? "Install pending Windows updates and winget app upgrades on this host"
 				: isFreeBSDHost
-					? "Run FreeBSD base-system and pkg updates on this host"
+					? "Run pkg updates on this host"
 					: isMacOSHost(host)
 						? MACOS_PATCH_ALL_TITLE
 						: "Run system package updates on this host";
