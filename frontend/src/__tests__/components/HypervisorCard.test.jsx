@@ -32,6 +32,7 @@ import {
 	NONE,
 	UNLINKED,
 } from "../fixtures/hypervisor/link";
+import linkChanged from "../fixtures/hypervisor/server/link_changed.json";
 
 const HOST = { id: "h1", friendly_name: "db-01" };
 let link;
@@ -131,7 +132,7 @@ describe("HypervisorCard", () => {
 	});
 
 	it("does not claim success when detecting finds nothing better", async () => {
-		link = linkedTo({ problem: "changed", method: "manual" });
+		link = linkChanged;
 		show();
 		fireEvent.click(
 			await screen.findByRole("button", { name: "Detect again" }),

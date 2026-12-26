@@ -353,7 +353,7 @@ func (q *Queries) ListCandidateGuestIDs(ctx context.Context, arg ListCandidateGu
 
 const listGuestsForMatching = `-- name: ListGuestsForMatching :many
 SELECT g.id, g.node_host_id, g.external_id, g.kind, g.hardware_uuid, g.platform_uid, g.macs, (g.gone_at IS NOT NULL)::boolean AS gone,
-    h.cluster_key, h.node_name, h.reported_at
+    g.first_seen_at, h.cluster_key, h.node_name, h.reported_at
 FROM hypervisor_guests g
 JOIN hypervisors h ON h.host_id = g.node_host_id
 `
@@ -367,6 +367,7 @@ type ListGuestsForMatchingRow struct {
 	PlatformUid  *string            `json:"platform_uid"`
 	Macs         []string           `json:"macs"`
 	Gone         bool               `json:"gone"`
+	FirstSeenAt  pgtype.Timestamptz `json:"first_seen_at"`
 	ClusterKey   string             `json:"cluster_key"`
 	NodeName     string             `json:"node_name"`
 	ReportedAt   pgtype.Timestamptz `json:"reported_at"`
@@ -390,6 +391,7 @@ func (q *Queries) ListGuestsForMatching(ctx context.Context) ([]ListGuestsForMat
 			&i.PlatformUid,
 			&i.Macs,
 			&i.Gone,
+			&i.FirstSeenAt,
 			&i.ClusterKey,
 			&i.NodeName,
 			&i.ReportedAt,
@@ -1057,7 +1059,8 @@ FROM jsonb_to_recordset($3::jsonb)
 ON CONFLICT (node_host_id, external_id) DO UPDATE SET
     name = EXCLUDED.name, kind = EXCLUDED.kind, state = EXCLUDED.state, hardware_uuid = EXCLUDED.hardware_uuid,
     platform_uid = EXCLUDED.platform_uid, macs = EXCLUDED.macs, snapshot = EXCLUDED.snapshot,
-    last_seen_at = EXCLUDED.last_seen_at, gone_at = NULL
+    last_seen_at = EXCLUDED.last_seen_at, gone_at = NULL,
+    first_seen_at = CASE WHEN hypervisor_guests.gone_at IS NULL THEN hypervisor_guests.first_seen_at ELSE EXCLUDED.first_seen_at END
 `
 
 type UpsertHypervisorGuestsParams struct {

@@ -22,7 +22,8 @@ FROM jsonb_to_recordset(sqlc.arg('payload')::jsonb)
 ON CONFLICT (node_host_id, external_id) DO UPDATE SET
     name = EXCLUDED.name, kind = EXCLUDED.kind, state = EXCLUDED.state, hardware_uuid = EXCLUDED.hardware_uuid,
     platform_uid = EXCLUDED.platform_uid, macs = EXCLUDED.macs, snapshot = EXCLUDED.snapshot,
-    last_seen_at = EXCLUDED.last_seen_at, gone_at = NULL;
+    last_seen_at = EXCLUDED.last_seen_at, gone_at = NULL,
+    first_seen_at = CASE WHEN hypervisor_guests.gone_at IS NULL THEN hypervisor_guests.first_seen_at ELSE EXCLUDED.first_seen_at END;
 
 -- name: MarkHypervisorGuestsGone :exec
 UPDATE hypervisor_guests SET gone_at = sqlc.arg('seen_at')::timestamptz
@@ -37,7 +38,7 @@ DELETE FROM hypervisor_guests WHERE node_host_id = $1;
 
 -- name: ListGuestsForMatching :many
 SELECT g.id, g.node_host_id, g.external_id, g.kind, g.hardware_uuid, g.platform_uid, g.macs, (g.gone_at IS NOT NULL)::boolean AS gone,
-    h.cluster_key, h.node_name, h.reported_at
+    g.first_seen_at, h.cluster_key, h.node_name, h.reported_at
 FROM hypervisor_guests g
 JOIN hypervisors h ON h.host_id = g.node_host_id;
 

@@ -32,8 +32,13 @@ type Guest struct {
 	MACs           []string
 	Gone           bool
 	ClusterKey     string
+	FirstSeenAt    time.Time
 	NodeReportedAt time.Time
 }
+
+// copyAfter is how long two nodes may list one guest before it counts as two. A guest that moves is listed by both only
+// until its old node reports again.
+const copyAfter = 30 * time.Minute
 
 // Edge says which identifiers one host shares with one guest.
 type Edge struct {
@@ -67,6 +72,8 @@ type Change struct {
 	Before    *Link
 	After     *Link
 	ClaimedBy string
+	// ByPerson says that someone chose this link, which is recorded also when the guest stays the same.
+	ByPerson bool
 }
 
 // Pin records the identity of the guest a link points to.
@@ -152,7 +159,15 @@ func Match(now time.Time, guests []Guest, edges []Edge, links []Link) []Change {
 
 const maxPasses = 10
 
-func matchOnce(now time.Time, guests []Guest, edges []Edge, links []Link) []Change {
+// Replacement returns the link a host would get if it had none, or nil unless exactly one guest matches it.
+func Replacement(now time.Time, guests []Guest, edges []Edge, links []Link, hostID string) *Link {
+	if l := newMatcher(now, guests, edges, links).fresh(hostID); l != nil && l.GuestID != nil {
+		return l
+	}
+	return nil
+}
+
+func newMatcher(now time.Time, guests []Guest, edges []Edge, links []Link) *matcher {
 	m := &matcher{
 		guests: usableGuests(now, guests),
 		hosts:  map[string]*hostEdges{},
@@ -187,7 +202,11 @@ func matchOnce(now time.Time, guests []Guest, edges []Edge, links []Link) []Chan
 			m.byMAC[e.GuestID] = append(m.byMAC[e.GuestID], e.HostID)
 		}
 	}
+	return m
+}
 
+func matchOnce(now time.Time, guests []Guest, edges []Edge, links []Link) []Change {
+	m := newMatcher(now, guests, edges, links)
 	var changes []Change
 	record := func(before, after *Link, hostID string) {
 		if before != nil && before.GuestID != nil && m.held[*before.GuestID] == hostID {
@@ -256,15 +275,17 @@ func (m *matcher) next(l Link) *Link {
 	}
 	if g, ok := m.follow(l); ok {
 		moved := l
-		// A person compared the guest on one node. Proof is asked for again before every action, so it survives the move.
-		if !l.Proven() {
+		// A person compared the guest on one node. Proof is asked for again before every action, so it survives the move,
+		// unless the guest arrives without the uid it had.
+		if !l.Proven() || (l.PinnedUID != nil && g.PlatformUID == nil) {
 			moved.DropTrust()
 		}
 		moved.Problem = nil
 		moved.repin(g)
 		return &moved
 	}
-	if !manual {
+	// A proven link waits for its own guest: any host can claim to have a guest that matches.
+	if !manual && !l.Proven() {
 		if f := m.fresh(l.HostID); f != nil && f.GuestID != nil {
 			return f
 		}
@@ -306,12 +327,16 @@ func (m *matcher) recheck(l Link, g Guest, manual bool) *Link {
 		// A pick needs no evidence. But a person confirmed this one because host and guest shared an identifier, and a
 		// flagged one stays flagged until they do again or someone picks again.
 		confirmed := l.Trust == TrustVerified && l.VerifiedBy != nil && *l.VerifiedBy == VerifiedByPerson
+		doubted := l.Problem != nil && *l.Problem == ProblemAmbiguous
 		if !evidence && (flagged || confirmed) {
 			return changed()
 		}
 		l.Problem = nil
-		if evidence && claimed && l.Proven() {
+		if evidence && claimed && (l.Trust == TrustVerified || doubted) {
 			l.Problem = ptr(ProblemAmbiguous)
+			if !l.Proven() {
+				l.DropTrust()
+			}
 		}
 		return &l
 	}
@@ -341,10 +366,13 @@ func (m *matcher) recheck(l Link, g Guest, manual bool) *Link {
 	case !differs:
 		return changed()
 	}
+	if l.Proven() || flagged {
+		return changed()
+	}
 	if f := m.fresh(l.HostID); f != nil && f.GuestID != nil {
 		return f
 	}
-	if l.Trust == TrustVerified || flagged {
+	if l.Trust == TrustVerified {
 		return changed()
 	}
 	return m.fresh(l.HostID)
@@ -387,7 +415,7 @@ func (m *matcher) evidence(hostID, guestID string) (byUUID, byMAC bool) {
 }
 
 // rival returns another guest that matches the host at least as well as g. A guest that is on its way to another node is
-// listed by both for a while; that is the same guest, not a rival.
+// listed by both for a while; that is the same guest, not a rival, until both go on listing it.
 func (m *matcher) rival(hostID string, g Guest) (guestID string, found bool) {
 	h := m.hosts[hostID]
 	if h == nil {
@@ -399,7 +427,7 @@ func (m *matcher) rival(hostID string, g Guest) (guestID string, found bool) {
 			switch {
 			case i == g.ID:
 				here = true
-			case id == "" && (o.ClusterKey != g.ClusterKey || o.ExternalID != g.ExternalID || !sameGuest(o, g)):
+			case id == "" && (o.ClusterKey != g.ClusterKey || o.ExternalID != g.ExternalID || !sameGuest(o, g) || copied(o, g)):
 				id = i
 			}
 		}
@@ -414,6 +442,15 @@ func (m *matcher) rival(hostID string, g Guest) (guestID string, found bool) {
 		return byMAC, true
 	}
 	return "", false
+}
+
+func copied(a, b Guest) bool {
+	since := a.FirstSeenAt
+	if b.FirstSeenAt.After(since) {
+		since = b.FirstSeenAt
+	}
+	since = since.Add(copyAfter)
+	return a.NodeReportedAt.After(since) && b.NodeReportedAt.After(since)
 }
 
 // unique returns the guest when exactly one host and one guest match. A UUID match beats a MAC match.

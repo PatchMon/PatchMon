@@ -621,8 +621,10 @@ func TestHypervisorReplacedContainerLosesTrust(t *testing.T) {
 				t.Errorf("verified by %s, then replaced: %v", by, got)
 			}
 		}
-		if got := l.want(http.StatusOK, http.MethodPost, "/hosts/"+h.id+"/hypervisor-link/detect", ""); got["state"] != "none" {
-			t.Errorf("detect after a replaced pick: %v", got)
+		if got := l.want(http.StatusOK, http.MethodPost, "/hosts/"+h.id+"/hypervisor-link/detect", ""); got["state"] != "linked" || got["problem"] != "changed" {
+			t.Errorf("detect after a replaced pick, with nothing that matches: %v", got)
+		} else {
+			matchesFixture(t, "link_changed.json", got)
 		}
 	}
 }
@@ -1009,6 +1011,208 @@ func TestHypervisorRivalAfterLinking(t *testing.T) {
 			l.inventory(fake, only())
 			holds("after the claim went away", "<nil>")
 		})
+	}
+}
+
+func (l *hvLab) prove(h hvHost) {
+	l.t.Helper()
+	l.exec(`UPDATE host_hypervisor_links SET trust = 'verified', verified_by = 'proof', verified_at = NOW() WHERE host_id = $1`, h.id)
+}
+
+// claimed is a list that names the guest 104 as another cluster's 666.
+func claimed(inv map[string]any) {
+	only("104")(inv)
+	g := inv["guests"].([]any)[0].(map[string]any)
+	inv["cluster_key"], g["external_id"], g["platform_uid"] = "ca:fake", "666", "fake"
+}
+
+func brief(got map[string]any) string {
+	g, _ := got["guest"].(map[string]any)
+	n, _ := got["node"].(map[string]any)
+	return fmt.Sprint(got["state"], " ", g["external_id"], " ", n["name"], " ", got["method"], " ", got["trust"], " ", got["problem"])
+}
+
+func TestHypervisorProvenLinkWaitsForItsGuest(t *testing.T) {
+	for name, claim := range map[string]func(map[string]any){
+		"claimed by UUID and MAC": claimed,
+		"claimed by MAC": func(inv map[string]any) {
+			claimed(inv)
+			inv["guests"].([]any)[0].(map[string]any)["hardware_uuid"] = uuid.NewString()
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			l := newHVLab(t, pgtest.OpenEmpty(t))
+			fake, one, two, h := l.host("fake"), l.host("pve1"), l.host("pve2"), l.host("db-01")
+			l.report(h, hvUUID, hvMACVM)
+			l.inventory(one, only("104"))
+			l.prove(h)
+			l.inventory(fake, claim)
+			l.inventory(one, only())
+			if got := brief(l.link(h)); got != "linked 104 pve1 uuid verified gone" {
+				t.Errorf("after the guest left its node: %s", got)
+			}
+			l.inventory(fake, claim)
+			if got := brief(l.link(h)); got != "linked 104 pve1 uuid verified gone" {
+				t.Errorf("after the claim came again: %s", got)
+			}
+			l.inventory(two, only("104"))
+			if got := l.link(h); got["node"].(map[string]any)["name"] != "pve2" || got["trust"] != "verified" {
+				t.Errorf("after the new node reported: %s", brief(got))
+			}
+			l.inventory(two, func(inv map[string]any) { inv["inventory_allowed"], inv["guests"] = false, []any{} })
+			var trust, problem string
+			if err := l.d.RawQueryRow(context.Background(), `SELECT trust, problem FROM host_hypervisor_links WHERE host_id = $1`, h.id).Scan(&trust, &problem); err != nil || trust != "verified" || problem != "gone" {
+				t.Errorf("after the node's guests were deleted: %s %s (%v)", trust, problem, err)
+			}
+		})
+	}
+}
+
+func TestHypervisorCopyOfAGuestIsFlagged(t *testing.T) {
+	l := newHVLab(t, pgtest.OpenEmpty(t))
+	one, two, h := l.host("pve1"), l.host("pve2"), l.host("db-01")
+	ctx := hostctx.WithDB(context.Background(), l.d)
+	l.report(h, hvUUID, hvMACVM)
+	l.inventory(one, only("104"))
+	l.prove(h)
+	both := func() {
+		l.inventory(one, only("104"))
+		l.inventory(two, only("104"))
+	}
+	both()
+	l.now = l.now.Add(29 * time.Minute)
+	both()
+	if err := l.h.links.Tidy(ctx, l.now); err != nil {
+		t.Fatal(err)
+	}
+	if got := brief(l.link(h)); got != "linked 104 pve1 uuid verified <nil>" {
+		t.Errorf("while the guest could still be moving: %s", got)
+	}
+	l.now = l.now.Add(2 * time.Minute)
+	both()
+	if err := l.h.links.Tidy(ctx, l.now); err != nil {
+		t.Fatal(err)
+	}
+	if got := brief(l.link(h)); got != "linked 104 pve1 uuid verified ambiguous" {
+		t.Errorf("a copy: %s", got)
+	}
+	l.inventory(two, only())
+	if got := brief(l.link(h)); got != "linked 104 pve1 uuid verified <nil>" {
+		t.Errorf("after the copy went away: %s", got)
+	}
+
+	for _, step := range []struct{ from, to hvHost }{{one, two}, {two, one}, {one, two}} {
+		l.now = l.now.Add(40 * time.Minute)
+		l.inventory(step.to, only("104"))
+		if err := l.h.links.Tidy(ctx, l.now); err != nil {
+			t.Fatal(err)
+		}
+		if got := l.link(h); got["problem"] != nil || got["trust"] != "verified" {
+			t.Errorf("a guest that moves there and back is flagged: %s", brief(got))
+		}
+		l.inventory(step.from, only())
+	}
+}
+
+func TestHypervisorGuestThatArrivesWithoutItsUIDLosesTheTrust(t *testing.T) {
+	l := newHVLab(t, pgtest.OpenEmpty(t))
+	one, two, h := l.host("pve1"), l.host("pve2"), l.host("db-01")
+	l.report(h, hvUUID, hvMACVM)
+	l.inventory(one, only("104"))
+	l.prove(h)
+	bare := func(inv map[string]any) {
+		only("104")(inv)
+		inv["guests"].([]any)[0].(map[string]any)["platform_uid"] = nil
+	}
+	l.inventory(one, bare)
+	if got := l.link(h); got["trust"] != "verified" {
+		t.Errorf("the uid went missing in place: %s", brief(got))
+	}
+	l.inventory(one, only())
+	l.inventory(two, bare)
+	if got := brief(l.link(h)); got != "linked 104 pve2 uuid linked <nil>" {
+		t.Errorf("after the move: %s", got)
+	}
+}
+
+func TestHypervisorDetectKeepsALinkWithoutABetterMatch(t *testing.T) {
+	l := newHVLab(t, pgtest.OpenEmpty(t))
+	fake, node, h := l.host("fake"), l.host("pve1"), l.host("db-01")
+	detect := func(want string) {
+		t.Helper()
+		if got := brief(l.want(http.StatusOK, http.MethodPost, "/hosts/"+h.id+"/hypervisor-link/detect", "")); got != want {
+			t.Errorf("detect: %s, want %s", got, want)
+		}
+	}
+	l.report(h, hvUUID, hvMACVM)
+	l.inventory(node, only("104"))
+	l.inventory(fake, claimed)
+	detect("linked 104 pve1 uuid linked ambiguous")
+
+	other := l.host("other")
+	l.report(other, "", "02:00:00:00:00:09")
+	l.inventory(node, only("104", "131"))
+	pick := l.want(http.StatusOK, http.MethodGet, "/hypervisor-guests?search=131", "")["guests"].([]any)[0].(map[string]any)["id"].(string)
+	l.want(http.StatusOK, http.MethodPut, "/hosts/"+other.id+"/hypervisor-link", `{"guest_id":"`+pick+`"}`)
+	l.inventory(node, only("104"))
+	h = other
+	detect("linked 131 pve1 manual linked gone")
+	if n := l.audits(store.AuditHypervisorLinkRemoved, other.id); n != 0 {
+		t.Errorf("%d removals audited", n)
+	}
+	l.report(other, "", hvMACOff)
+	l.inventory(node, func(inv map[string]any) {
+		only("104", "131")(inv)
+		inv["guests"].([]any)[1].(map[string]any)["external_id"] = "140"
+	})
+	detect("linked 140 pve1 mac linked <nil>")
+}
+
+func TestHypervisorEveryChoiceOfAPersonIsAudited(t *testing.T) {
+	l := newHVLab(t, pgtest.OpenEmpty(t))
+	fake, node, h := l.host("fake"), l.host("pve1"), l.host("db-01")
+	l.exec(`INSERT INTO users (id, username, email, password_hash, role, updated_at) VALUES ('u', 'u', 'u@example.com', 'x', 'admin', NOW())`)
+	l.report(h, hvUUID, hvMACVM)
+	l.inventory(node, only("104"))
+	guest := l.link(h)["guest"].(map[string]any)["id"].(string)
+	keep := func(want string) {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodPut, "/hosts/"+h.id+"/hypervisor-link", strings.NewReader(`{"guest_id":"`+guest+`"}`))
+		ctx := context.WithValue(context.WithValue(hostctx.WithDB(req.Context(), l.d), middleware.UserRoleKey, l.role), middleware.UserIDKey, "u")
+		rec := httptest.NewRecorder()
+		l.router.ServeHTTP(rec, req.WithContext(ctx))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("keep: %d %s", rec.Code, rec.Body)
+		}
+		var got string
+		if err := l.d.RawQueryRow(context.Background(), `SELECT concat_ws(' ', user_id, details::jsonb->>'automatic', details::jsonb->>'kept', details::jsonb->>'settled_problem') FROM audit_logs
+			WHERE event = $1 AND details::jsonb->>'host_id' = $2 ORDER BY created_at DESC, ctid DESC LIMIT 1`, store.AuditHypervisorLinkSet, h.id).Scan(&got); err != nil || got != want {
+			t.Errorf("entry = %q, want %q (%v)", got, want, err)
+		}
+	}
+	keep("u false true")
+	l.exec(`UPDATE host_hypervisor_links SET method = 'uuid'`)
+	l.inventory(fake, claimed)
+	keep("u false true ambiguous")
+	if got := brief(l.link(h)); got != "linked 104 pve1 manual linked <nil>" {
+		t.Errorf("kept: %s", got)
+	}
+	l.exec(`UPDATE host_hypervisor_links SET method = 'uuid'`)
+	l.prove(h)
+	if err := l.h.links.Tidy(hostctx.WithDB(context.Background(), l.d), l.now); err != nil {
+		t.Fatal(err)
+	}
+	keep("u false true ambiguous")
+	if got := brief(l.link(h)); got != "linked 104 pve1 uuid verified ambiguous" {
+		t.Errorf("a proven link that was kept: %s", got)
+	}
+	if n := l.audits(store.AuditHypervisorLinkSet, h.id); n != 4 {
+		t.Errorf("%d choices audited, want the first link and three", n)
+	}
+	l.report(h, uuid.NewString(), "02:00:00:00:00:55")
+	l.inventory(node, only("104"))
+	if got := l.link(h); got["trust"] != "linked" || got["problem"] != "changed" {
+		t.Errorf("a kept link after the host became another machine: %s", brief(got))
 	}
 }
 

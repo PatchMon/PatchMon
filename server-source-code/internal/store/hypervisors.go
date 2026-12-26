@@ -453,30 +453,43 @@ func interfaceMACs(raw []byte) []string {
 	return out
 }
 
-func matchLinks(ctx context.Context, q *db.Queries, now time.Time, hostID string, audit AuditEntry) error {
+// matching is everything matching looks at, as one transaction sees it.
+type matching struct {
+	guests []hypervisor.Guest
+	edges  []hypervisor.Edge
+	links  []hypervisor.Link
+	info   map[string]db.ListGuestsForMatchingRow
+}
+
+func loadMatching(ctx context.Context, q *db.Queries) (*matching, error) {
 	guestRows, err := q.ListGuestsForMatching(ctx)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	edges, err := matchingEdges(ctx, q, guestRows)
-	if err != nil {
-		return err
+	m := &matching{guests: make([]hypervisor.Guest, len(guestRows)), info: make(map[string]db.ListGuestsForMatchingRow, len(guestRows))}
+	if m.edges, err = matchingEdges(ctx, q, guestRows); err != nil {
+		return nil, err
 	}
 	linkRows, err := q.ListHypervisorLinks(ctx)
 	if err != nil {
+		return nil, err
+	}
+	for i, g := range guestRows {
+		m.info[g.ID], m.guests[i] = g, matchGuest(g)
+	}
+	m.links = make([]hypervisor.Link, len(linkRows))
+	for i, l := range linkRows {
+		m.links[i] = linkFromRow(l)
+	}
+	return m, nil
+}
+
+func matchLinks(ctx context.Context, q *db.Queries, now time.Time, hostID string, audit AuditEntry) error {
+	m, err := loadMatching(ctx, q)
+	if err != nil {
 		return err
 	}
-	guests := make([]hypervisor.Guest, len(guestRows))
-	info := make(map[string]db.ListGuestsForMatchingRow, len(guestRows))
-	for i, g := range guestRows {
-		info[g.ID] = g
-		guests[i] = matchGuest(g)
-	}
-	links := make([]hypervisor.Link, len(linkRows))
-	for i, l := range linkRows {
-		links[i] = linkFromRow(l)
-	}
-	return applyLinkChanges(ctx, q, now, hostID, audit, hypervisor.Match(now, guests, edges, links), info)
+	return applyLinkChanges(ctx, q, now, hostID, audit, hypervisor.Match(now, m.guests, m.edges, m.links), m.info)
 }
 
 // matchingEdges finds the hosts that share a hardware UUID or MAC address with a guest that is there.
@@ -575,6 +588,9 @@ func applyLinkChanges(ctx context.Context, q *db.Queries, now time.Time, hostID 
 			return err
 		}
 		event, guestID, method, problem := linkEvent(c)
+		if c.ByPerson {
+			event, guestID, method, problem = AuditHypervisorLinkSet, deref(c.After.GuestID), c.After.Method, nil
+		}
 		if event == "" {
 			continue
 		}
@@ -596,6 +612,12 @@ func applyLinkChanges(ctx context.Context, q *db.Queries, now time.Time, hostID 
 		if problem != nil {
 			e.Metadata["problem"] = *problem
 		}
+		if c.ByPerson && c.Before != nil {
+			e.Metadata["kept"] = deref(c.Before.GuestID) == guestID
+			if c.Before.Problem != nil {
+				e.Metadata["settled_problem"] = *c.Before.Problem
+			}
+		}
 		if err := insertAuditLog(ctx, q, e); err != nil {
 			return err
 		}
@@ -610,12 +632,6 @@ func linkEvent(c hypervisor.Change) (event, guestID string, method, problem *str
 	}
 	if c.After != nil {
 		after = *c.After
-	}
-	deref := func(p *string) string {
-		if p == nil {
-			return ""
-		}
-		return *p
 	}
 	switch old, cur := deref(before.GuestID), deref(after.GuestID); {
 	case after.Problem != nil && deref(after.Problem) != deref(before.Problem):
@@ -633,7 +649,7 @@ func linkEvent(c hypervisor.Change) (event, guestID string, method, problem *str
 
 func matchGuest(g db.ListGuestsForMatchingRow) hypervisor.Guest {
 	return hypervisor.Guest{ID: g.ID, ExternalID: g.ExternalID, HardwareUUID: g.HardwareUuid, PlatformUID: g.PlatformUid, MACs: g.Macs,
-		Gone: g.Gone, ClusterKey: g.ClusterKey, NodeReportedAt: g.ReportedAt.Time}
+		Gone: g.Gone, ClusterKey: g.ClusterKey, FirstSeenAt: g.FirstSeenAt.Time, NodeReportedAt: g.ReportedAt.Time}
 }
 
 func linkFromRow(l db.HostHypervisorLink) hypervisor.Link {
@@ -686,13 +702,15 @@ func (s *HypervisorsStore) SetLink(ctx context.Context, hostID, guestID string, 
 		}
 		method := hypervisor.MethodManual
 		after := hypervisor.Link{HostID: hostID, Trust: hypervisor.TrustLinked}
-		if before != nil && before.GuestID != nil && *before.GuestID == guestID && (before.Problem == nil || before.OnlyClaimed()) {
+		if before != nil && deref(before.GuestID) == guestID && (before.Problem == nil || before.OnlyClaimed()) {
 			after = *before
 		} else {
 			after.Pin(matchGuest(g))
 		}
-		after.Method = &method
-		return true, applyLinkChanges(ctx, q, now, hostID, audit, []hypervisor.Change{{HostID: hostID, Before: before, After: &after}},
+		if !after.Proven() {
+			after.Method = &method
+		}
+		return true, applyLinkChanges(ctx, q, now, hostID, audit, []hypervisor.Change{{HostID: hostID, Before: before, After: &after, ByPerson: true}},
 			map[string]db.ListGuestsForMatchingRow{g.ID: g})
 	})
 }
@@ -746,18 +764,26 @@ func linkedGuestInfo(ctx context.Context, q *db.Queries, l *hypervisor.Link) (ma
 	return nil, nil
 }
 
-// DetectLink allows automatic linking again and runs it. A link that works is kept; one with a problem, picked by a
-// person or not, is replaced by what matches now.
+// DetectLink allows automatic linking again and runs it. A link with a problem, picked by a person or not, is replaced when
+// exactly one guest matches the host now. Otherwise it stays as it is.
 func (s *HypervisorsStore) DetectLink(ctx context.Context, hostID string, audit AuditEntry, now time.Time) error {
 	return s.matchingTx(ctx, now, hostID, audit, func(q *db.Queries) (bool, error) {
 		l, err := currentLink(ctx, q, hostID)
-		if err != nil || l == nil {
+		if err != nil || l == nil || (l.Problem == nil && !l.Unlinked) {
 			return err == nil, err
 		}
-		if l.Unlinked || (l.Problem != nil && !l.OnlyClaimed()) {
+		if l.Unlinked || l.PinnedExternalID == nil {
 			return true, q.DeleteHypervisorLink(ctx, hostID)
 		}
-		return true, nil
+		m, err := loadMatching(ctx, q)
+		if err != nil {
+			return false, err
+		}
+		found := hypervisor.Replacement(now, m.guests, m.edges, m.links, hostID)
+		if found == nil {
+			return true, nil
+		}
+		return true, applyLinkChanges(ctx, q, now, hostID, audit, []hypervisor.Change{{HostID: hostID, Before: l, After: found, ByPerson: true}}, m.info)
 	})
 }
 
