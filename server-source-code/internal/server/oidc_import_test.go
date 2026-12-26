@@ -13,8 +13,9 @@ func TestSSOSettingsFromTheEnvironmentAreForSelfHostedServers(t *testing.T) {
 		contexts  bool
 		code      int
 	}{
-		"self-hosted": {"", false, http.StatusOK},
-		"managed":     {"on", true, http.StatusForbidden},
+		"self-hosted":      {"", false, http.StatusOK},
+		"managed":          {"on", true, http.StatusForbidden},
+		"several contexts": {"", true, http.StatusForbidden},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Setenv("ADMIN_MODE", c.adminMode)
