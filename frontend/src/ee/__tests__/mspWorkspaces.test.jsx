@@ -395,3 +395,271 @@ describe("the first password", () => {
 		).toEqual([]);
 	});
 });
+describe("making an own workspace", () => {
+	const NEW = "/settings/clients/workspaces/new";
+	const PASSWORD = "First-Pass-1";
+	const check = (over = {}) => ({
+		id: "k1",
+		address: "acme.example.com",
+		state: "waiting",
+		link: "https://acme.example.com/api/v1/msp/address-check/abc",
+		problem: "connect",
+		message: "This server could not open the address by itself.",
+		expires_at: "2026-12-26T12:00:00Z",
+		...over,
+	});
+	const passed = check({
+		state: "passed",
+		problem: null,
+		message: "The address reaches this server.",
+	});
+	const ok = (data, status = 200) => ({ status, data });
+	const setUp = (over = {}) =>
+		createWorkspaceServer({
+			workspaces: [],
+			...over,
+			writes: {
+				"POST /msp/workspaces/address-checks": ok({ check: passed }),
+				...over.writes,
+			},
+		});
+	const type = (label, value) =>
+		fireEvent.change(screen.getByLabelText(label), { target: { value } });
+	const fill = () => {
+		type(/^Name of the client/, " Acme Ltd ");
+		type(/^First name/, "Ana");
+		type(/^Last name/, "Reed");
+		type(/^Username/, "ana");
+		type(/^Email/, "ana@acme.example");
+	};
+	const checkAddress = async (name = "acme.example.com") => {
+		type(/^Address/, name);
+		fireEvent.click(button("Check address"));
+		await screen.findByRole("button", { name: "Check again" });
+	};
+	const open = async (app) => {
+		const view = openApp(app.mock, NEW);
+		await screen.findByLabelText(/^Name of the client/);
+		return view;
+	};
+	const create = () => fireEvent.click(button("Create workspace"));
+	const seconds = (count) =>
+		act(async () => {
+			await vi.advanceTimersByTimeAsync(count * 1000);
+		});
+
+	it("goes from the Clients page to a ready workspace with its password", async () => {
+		vi.useFakeTimers({ shouldAdvanceTime: true });
+		const app = setUp();
+		app.state.writes["POST /msp/workspaces"] = {
+			get status() {
+				app.state.workspaces = [creating(1)];
+				return 202;
+			},
+			data: { workspace: creating(0), password: PASSWORD },
+		};
+		openApp(app.mock, LIST);
+		await screen.findByText("No clients yet");
+		await waitFor(() =>
+			expect(app.mock.calls).toContain("GET /msp/workspaces"),
+		);
+		fireEvent.click(screen.getAllByRole("button", { name: "Add client" })[0]);
+		fireEvent.click(dialog().getByRole("radio", { name: "Own workspace" }));
+		fireEvent.click(dialog().getByRole("button", { name: "Continue" }));
+		await screen.findByLabelText(/^Name of the client/);
+		expect(address()).toBe(NEW);
+		expect(
+			screen.getByText("Room for 9 more on this database server."),
+		).toBeInTheDocument();
+		fill();
+		await checkAddress();
+		expect(
+			screen.getByText("The address reaches this server."),
+		).toBeInTheDocument();
+		create();
+		await waitFor(() => expect(address()).toBe(PAGE));
+		expect(app.sent.at(-1)).toEqual([
+			"POST /msp/workspaces",
+			{
+				name: "Acme Ltd",
+				address: "acme.example.com",
+				check_id: "k1",
+				administrator: {
+					first_name: "Ana",
+					last_name: "Reed",
+					username: "ana",
+					email: "ana@acme.example",
+				},
+			},
+		]);
+		expect(await screen.findByText(/in progress/)).toBeInTheDocument();
+		expect(pageText()).not.toContain(PASSWORD);
+		app.state.workspaces = [workspace()];
+		await seconds(3);
+		expect(screen.getByText(PASSWORD)).toBeInTheDocument();
+		expect(screen.getByText("https://acme.example.com")).toBeInTheDocument();
+	});
+
+	it("sends nothing until everything is filled in and the address is checked", async () => {
+		const app = setUp();
+		await open(app);
+		create();
+		for (const text of [
+			"Enter the name of the client",
+			"Check the address first, until it is green",
+			"Enter a first name",
+			"Enter a last name",
+			"Enter a username",
+		]) {
+			expect(screen.getByText(text)).toBeInTheDocument();
+		}
+		expect(app.sent).toEqual([]);
+		fill();
+		type(/^Address/, "acme.example.com");
+		create();
+		expect(app.sent).toEqual([]);
+	});
+
+	it("asks for a new check when the address changes", async () => {
+		const app = setUp();
+		await open(app);
+		fill();
+		await checkAddress();
+		type(/^Address/, "other.example.com");
+		expect(screen.queryByText("The address reaches this server.")).toBeNull();
+		create();
+		expect(
+			screen.getByText("Check the address first, until it is green"),
+		).toBeInTheDocument();
+		expect(app.sent).toHaveLength(1);
+	});
+
+	it("waits for the browser's own check, then turns green by itself", async () => {
+		vi.useFakeTimers({ shouldAdvanceTime: true });
+		const app = setUp({
+			writes: {
+				"POST /msp/workspaces/address-checks": ok({ check: check() }),
+				"GET /msp/workspaces/address-checks/k1": ok({ check: check() }),
+			},
+		});
+		await open(app);
+		await checkAddress();
+		expect(
+			screen.getByText("This server could not open the address by itself."),
+		).toBeInTheDocument();
+		const link = screen.getByRole("link", { name: /Check from this browser/ });
+		expect(link).toHaveAttribute("href", check().link);
+		expect(link).toHaveAttribute("rel", "noopener noreferrer");
+		app.state.writes["GET /msp/workspaces/address-checks/k1"] = ok({
+			check: passed,
+		});
+		await seconds(3);
+		expect(
+			screen.getByText("The address reaches this server."),
+		).toBeInTheDocument();
+		const asked = app.mock.calls.length;
+		await seconds(10);
+		expect(
+			app.mock.calls.slice(asked).filter((call) => call.includes("checks")),
+		).toEqual([]);
+	});
+
+	it("says when a check has ended, and stops asking", async () => {
+		vi.useFakeTimers({ shouldAdvanceTime: true });
+		const app = setUp({
+			writes: {
+				"POST /msp/workspaces/address-checks": ok({ check: check() }),
+				"GET /msp/workspaces/address-checks/k1": {
+					status: 404,
+					data: {
+						code: "check_not_found",
+						error: "This check has ended. Start a new one.",
+					},
+				},
+			},
+		});
+		await open(app);
+		await checkAddress();
+		await seconds(5);
+		expect(
+			screen.getByText("This check has ended. Start a new one."),
+		).toBeInTheDocument();
+		const asked = app.mock.calls.length;
+		await seconds(20);
+		expect(
+			app.mock.calls.slice(asked).filter((call) => call.includes("checks")),
+		).toEqual([]);
+	});
+
+	it.each([
+		["name_in_use", "Another workspace has that name", /^Name of the client/],
+		["check_missing", "Check the address first.", /^Address/],
+	])(
+		"shows the refusal %s at its field and keeps the form",
+		async (code, error, label) => {
+			const app = setUp({
+				writes: {
+					"POST /msp/workspaces": { status: 409, data: { code, error } },
+				},
+			});
+			await open(app);
+			fill();
+			await checkAddress();
+			create();
+			await waitFor(() =>
+				expect(screen.getByLabelText(label)).toHaveAccessibleDescription(error),
+			);
+			expect(screen.getByLabelText(/^Username/)).toHaveValue("ana");
+			expect(address()).toBe(NEW);
+		},
+	);
+
+	it.each([
+		["invalid_administrator", 400, "Username may only contain letters"],
+		["busy", 409, "Another workspace is being created or deleted."],
+	])("shows the refusal %s", async (code, status, error) => {
+		const app = setUp({
+			writes: { "POST /msp/workspaces": { status, data: { code, error } } },
+		});
+		await open(app);
+		fill();
+		await checkAddress();
+		create();
+		expect(await screen.findByText(error)).toBeInTheDocument();
+	});
+
+	it("refuses an address the server refuses", async () => {
+		const error = "This server itself uses that address";
+		const app = setUp({
+			writes: {
+				"POST /msp/workspaces/address-checks": {
+					status: 409,
+					data: { code: "address_is_main", error },
+				},
+			},
+		});
+		await open(app);
+		type(/^Address/, "main.example.com");
+		fireEvent.click(button("Check address"));
+		expect(await screen.findByText(error)).toBeInTheDocument();
+	});
+
+	it("cannot be sent while the server has no room", async () => {
+		const message = "The database server has no room for another workspace.";
+		const app = setUp({ server: { state: "full", message, room: 0 } });
+		await open(app);
+		expect(screen.getByText(message)).toBeInTheDocument();
+		expect(button("Create workspace")).toBeDisabled();
+	});
+
+	it("is not there for staff who are no superadmin, or on a server without it", async () => {
+		const looker = setUp({ canManage: false });
+		const { unmount } = openApp(looker.mock, NEW);
+		expect(
+			await screen.findByText("Only a superadmin can create workspaces."),
+		).toBeInTheDocument();
+		unmount();
+		openApp(setUp({ workspaces: null }).mock, NEW);
+		await waitFor(() => expect(address()).toBe(LIST));
+	});
+});

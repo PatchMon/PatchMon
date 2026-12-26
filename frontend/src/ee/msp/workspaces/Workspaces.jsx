@@ -6,6 +6,7 @@ import UpgradeRequiredContent from "../../../components/UpgradeRequiredContent";
 import { licenseEntitlementsQuery } from "../../../queries/pageQueries";
 import { CLIENTS_PATH, clientsModuleState } from "../clientsModule";
 import { LoadingBlock } from "../vulnParts";
+import NewWorkspace from "./NewWorkspace";
 import WorkspacePage from "./WorkspacePage";
 
 const Workspaces = () => {
@@ -20,6 +21,7 @@ const Workspaces = () => {
 	}
 	return (
 		<Routes>
+			<Route path="new" element={<NewWorkspace onPassword={setFirst} />} />
 			<Route
 				path=":id"
 				element={<WorkspacePage first={first} onPassword={setFirst} />}
