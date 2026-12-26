@@ -1542,7 +1542,7 @@ func (t disruptionTx) MarkRebootSent(ctx context.Context, id string, bootTime *t
 	return n > 0, err
 }
 
-// LinkedNode is the hypervisor node a host is linked to, or "".
+// LinkedNode is the hypervisor node a host has a verified link to, or "".
 func (s *PatchRunsStore) LinkedNode(ctx context.Context, hostID string) (string, error) {
 	id, err := s.db.DB(ctx).Queries.GetLinkedNodeID(ctx, hostID)
 	if errors.Is(err, pgx.ErrNoRows) {

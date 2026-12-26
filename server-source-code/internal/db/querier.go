@@ -721,6 +721,8 @@ type Querier interface {
 	GlobalSearch(ctx context.Context, arg GlobalSearchParams) ([]GlobalSearchRow, error)
 	GlobalSearchCounts(ctx context.Context, arg GlobalSearchCountsParams) (GlobalSearchCountsRow, error)
 	GroupsInAfterRules(ctx context.Context, groupIds []string) (bool, error)
+	// Node and guest wait for each other only over a verified link, and for a run of at most 6 hours, as in GetHoldingPatchRun: a host
+	// can claim to be a guest, and can keep a run going.
 	GuestOfHostIsPatching(ctx context.Context, nodeHostID string) (bool, error)
 	HaltRollout(ctx context.Context, arg HaltRolloutParams) (int64, error)
 	HasEnabledAfterRules(ctx context.Context) (bool, error)

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/agentregistry"
@@ -700,7 +701,14 @@ func (r *stepRun) guestSnapshot(ctx context.Context, s db.PatchRunStep) (bool, e
 		return false, err
 	}
 	for _, snap := range live {
-		if !store.SnapshotIsOf(snap, g) || (snap.NodeHostID == nil && snap.State != "present") {
+		if !store.SnapshotIsOf(snap, g) {
+			continue
+		}
+		// A person or the clean-up may be removing it right now, and has checked already that no run uses it.
+		if snap, err = r.q.LockGuestSnapshot(ctx, snap.ID); err != nil {
+			return false, err
+		}
+		if !slices.Contains([]string{"creating", "present", "deleting"}, snap.State) || (snap.NodeHostID == nil && snap.State != "present") {
 			continue
 		}
 		if snap.State == "present" && deref(snap.NodeHostID) != g.NodeID() {

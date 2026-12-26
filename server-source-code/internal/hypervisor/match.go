@@ -303,7 +303,9 @@ func (m *matcher) next(l Link) *Link {
 		if !l.Proven() || l.GuestID == nil || (l.PinnedUID != nil && g.PlatformUID == nil) {
 			moved.DropTrust()
 		}
-		moved.Problem = nil
+		if byUUID, byMAC := m.evidence(l.HostID, g.ID); l.Problem == nil || *l.Problem != ProblemChanged || byUUID || byMAC {
+			moved.Problem = nil
+		}
 		moved.repin(g)
 		return &moved
 	}

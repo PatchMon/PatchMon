@@ -3362,8 +3362,8 @@ To go back, open the patch run and follow **How to go back to this snapshot**. P
 
 **Delete snapshot** on the patch run or the host page deletes it sooner (needs `can_manage_patching`).
 
-- **If you deleted the guest in Proxmox VE,** its snapshot went with it, but PatchMon keeps the record and an alert. Select **Delete snapshot** in PatchMon too. It then closes the record, unless a node of the cluster may still have the guest.
-- **Before you set `allow_guest_snapshots` to `false`,** or delete a node from PatchMon, delete the snapshots of its guests in PatchMon. After that it can no longer remove them. Their names start with `patchmon-`, so you can also delete them in Proxmox VE.
+- **If you deleted the guest in Proxmox VE,** its snapshot went with it, but PatchMon keeps the record and an alert. Select **Delete snapshot** in PatchMon too. It then closes the record, unless a node of the cluster may still have the guest. PatchMon only knows the nodes that run its agent, so check the other nodes of the cluster first.
+- **Before you set `allow_guest_snapshots` to `false`,** or delete a node from PatchMon, delete the snapshots of its guests in PatchMon. After that it can no longer remove them. Their names start with `patchmon-`, so you can also delete them in Proxmox VE. If the node is already gone from PatchMon, delete the snapshot in Proxmox VE by hand first, then select **Delete snapshot** in PatchMon to close its record.
 
 #### If a snapshot task was interrupted {#if-a-snapshot-task-was-interrupted}
 
