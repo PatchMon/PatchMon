@@ -118,7 +118,7 @@ func (w *Workers) Start(h asynq.Handler) error {
 		if pool == PoolCritical {
 			handler = limitCriticalJobs(h)
 		}
-		errs = append(errs, srv.Start(shareWorkers(newPoolLine(poolWorkers[pool], w.closing), handler)))
+		errs = append(errs, srv.Start(shareWorkers(newPoolLine(poolWorkers[pool], PoolQueues(pool), w.closing), handler)))
 	}
 	return errors.Join(errs...)
 }

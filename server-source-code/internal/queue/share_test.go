@@ -3,6 +3,7 @@ package queue
 import (
 	"context"
 	"fmt"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -66,7 +67,7 @@ func TestStuckJobsOfOneContextLeaveWorkersForTheOthers(t *testing.T) {
 	}
 }
 
-func TestAJobWithoutTriesLeftRunsOverTheShare(t *testing.T) {
+func TestAJobOnItsLastTryMayRunOverTheShare(t *testing.T) {
 	setMultiContext(t, true)
 	mr, client, inspector := newMiniredisClient(t)
 	release := make(chan struct{})
@@ -76,15 +77,166 @@ func TestAJobWithoutTriesLeftRunsOverTheShare(t *testing.T) {
 		<-release
 		return nil
 	}))
-	defer close(release)
-	for i := range contextWorkers + 1 {
-		if _, err := client.Enqueue(asynq.NewTask(TypeRunPatch, fmt.Appendf(nil, `{"host":"ctx-a.example.com","n":%d}`, i)), asynq.Queue(QueuePatching), asynq.MaxRetry(0)); err != nil {
+	queueOne := func(n, tries int) {
+		t.Helper()
+		if _, err := client.Enqueue(asynq.NewTask(TypeRunPatch, fmt.Appendf(nil, `{"host":"ctx-a.example.com","n":%d}`, n)), asynq.Queue(QueuePatching), asynq.MaxRetry(tries)); err != nil {
 			t.Fatal(err)
 		}
+	}
+	for i := range contextWorkers {
+		queueOne(i, 1)
 		waitStarted(t, started, TypeRunPatch)
 	}
+	for i := range lastTryWorkers {
+		queueOne(10+i, 0)
+		waitStarted(t, started, TypeRunPatch)
+	}
+	queueOne(20, 0)
+	waitFor(t, "the last job to be at hand", func() bool {
+		active, err := inspector.ListActiveTasks(QueuePatching)
+		return err == nil && len(active) == contextWorkers+lastTryWorkers+1
+	})
+	time.Sleep(300 * time.Millisecond)
+	if len(started) != 0 {
+		t.Error("a context holds more workers than its share and the ones for last tries")
+	}
+	close(release)
+	waitStarted(t, started, TypeRunPatch)
 	if info, err := inspector.GetQueueInfo(QueuePatching); err != nil || info.Archived != 0 {
 		t.Errorf("%+v (%v)", info, err)
+	}
+}
+
+func queueSweeps(t *testing.T, client *asynq.Client, contexts int) {
+	t.Helper()
+	for i := range contexts {
+		task, err := NewPolicySchedulerContextTask(fmt.Sprintf("ctx-%d.example.com", i))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := client.Enqueue(task); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestJobsWithOneTryNeverRunWithoutAWorker(t *testing.T) {
+	setMultiContext(t, true)
+	share, pool := shareWait, poolWait
+	shareWait, poolWait = 20*time.Millisecond, 40*time.Millisecond
+	t.Cleanup(func() { shareWait, poolWait = share, pool })
+	mr, client, inspector := newMiniredisClient(t)
+	const contexts = 60
+	var mu sync.Mutex
+	running, most, runs := 0, 0, map[string]int{}
+	quietWorkers(t, mr.Addr(), asynq.HandlerFunc(func(_ context.Context, task *asynq.Task) error {
+		mu.Lock()
+		running++
+		most = max(most, running)
+		runs[string(task.Payload())]++
+		mu.Unlock()
+		time.Sleep(100 * time.Millisecond)
+		mu.Lock()
+		running--
+		mu.Unlock()
+		return nil
+	}))
+	queueSweeps(t, client, contexts)
+	waitFor(t, "every context to be swept", func() bool {
+		info, err := inspector.GetQueueInfo(QueuePolicyScheduler)
+		return err == nil && info.Completed == contexts
+	})
+	mu.Lock()
+	defer mu.Unlock()
+	if most > poolWorkers[PoolCritical] || len(runs) != contexts {
+		t.Errorf("%d jobs at once in a pool of %d, %d of %d contexts swept", most, poolWorkers[PoolCritical], len(runs), contexts)
+	}
+	for sweep, n := range runs {
+		if n != 1 {
+			t.Errorf("%s ran %d times", sweep, n)
+		}
+	}
+}
+
+func TestJobsWithOneTryGoBackAtAShutdown(t *testing.T) {
+	setMultiContext(t, true)
+	mr, client, inspector := newMiniredisClient(t)
+	release := make(chan struct{})
+	var started atomic.Int32
+	w := quietWorkers(t, mr.Addr(), asynq.HandlerFunc(func(context.Context, *asynq.Task) error {
+		started.Add(1)
+		<-release
+		return nil
+	}))
+	workers := poolWorkers[PoolCritical]
+	const waiting = 15
+	queueSweeps(t, client, workers+waiting)
+	waitFor(t, "every job to be at hand", func() bool {
+		active, err := inspector.ListActiveTasks(QueuePolicyScheduler)
+		return err == nil && len(active) == workers+waiting
+	})
+	done := make(chan struct{})
+	go func() { w.Shutdown(); close(done) }()
+	<-w.closing
+	close(release)
+	<-done
+	info, err := inspector.GetQueueInfo(QueuePolicyScheduler)
+	if err != nil || info.Pending != waiting || info.Completed != workers || info.Archived != 0 {
+		t.Errorf("%+v (%v), want %d jobs back in the queue", info, err, waiting)
+	}
+	if n := int(started.Load()); n != workers {
+		t.Errorf("%d jobs started, want %d", n, workers)
+	}
+}
+
+func TestAJobThatStillWaitsCoversItsNextCopy(t *testing.T) {
+	setMultiContext(t, true)
+	mr, client, inspector := newMiniredisClient(t)
+	release := make(chan struct{})
+	var sweeps atomic.Int32
+	quietWorkers(t, mr.Addr(), asynq.HandlerFunc(func(_ context.Context, task *asynq.Task) error {
+		if tenantHostFromPayload(task.Payload()) == "ctx-late.example.com" {
+			sweeps.Add(1)
+			return nil
+		}
+		<-release
+		return nil
+	}))
+	queueSweeps(t, client, poolWorkers[PoolCritical])
+	waitFor(t, "the pool to be full", func() bool {
+		active, err := inspector.ListActiveTasks(QueuePolicyScheduler)
+		return err == nil && len(active) == poolWorkers[PoolCritical]
+	})
+	for range 3 {
+		if _, err := client.Enqueue(asynq.NewTask(TypePolicySchedulerContext, []byte(`{"host":"ctx-late.example.com"}`)), asynq.Queue(QueuePolicyScheduler), asynq.MaxRetry(0)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	waitFor(t, "one of the three to wait", func() bool {
+		info, err := inspector.GetQueueInfo(QueuePolicyScheduler)
+		return err == nil && info.Pending == 0 && info.Active == poolWorkers[PoolCritical]+1
+	})
+	close(release)
+	waitFor(t, "the queue to be empty", func() bool {
+		info, err := inspector.GetQueueInfo(QueuePolicyScheduler)
+		return err == nil && info.Pending+info.Active == 0
+	})
+	if n := sweeps.Load(); n != 1 {
+		t.Errorf("the context was swept %d times, want once", n)
+	}
+}
+
+func TestTheLineServesQueuesByTheirWeight(t *testing.T) {
+	p := newPoolLine(1, map[string]int{"light": 1, "heavy": 3}, make(chan struct{}))
+	stuck := &contextShare{limit: 1, running: 1}
+	p.line = []*job{{queue: "heavy", canReturn: true, of: stuck}, {queue: "light", of: &contextShare{limit: 1}}, {queue: "light", of: &contextShare{limit: 1}}, {queue: "heavy", of: &contextShare{limit: 1}}}
+	picks := map[int]int{}
+	const rounds = 10000
+	for range rounds {
+		picks[p.next()]++
+	}
+	if picks[1]+picks[3] != rounds || picks[3] < rounds*70/100 || picks[3] > rounds*80/100 {
+		t.Errorf("picked %v, want the first job that may start of each queue, 1 to 3", picks)
 	}
 }
 

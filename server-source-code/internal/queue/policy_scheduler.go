@@ -14,7 +14,8 @@ import (
 )
 
 // The minute tick (TypePolicyScheduler, empty payload) queues one TypePolicySchedulerContext task per
-// context, each with its own timeout; they share the critical worker pool. TypePolicyHostCheck is the report hook.
+// context; they share the critical worker pool. TypePolicyHostCheck is the report hook. ProcessTask limits both: with
+// asynq.Timeout the wait for a worker would count.
 const (
 	TypePolicyScheduler        = "policy-scheduler"
 	TypePolicySchedulerContext = "policy-scheduler-context"
@@ -48,7 +49,7 @@ func NewPolicySchedulerContextTask(contextHost string) (*asynq.Task, error) {
 		return nil, err
 	}
 	return asynq.NewTask(TypePolicySchedulerContext, b, asynq.Queue(QueuePolicyScheduler), asynq.MaxRetry(0),
-		asynq.Unique(policySweepUnique), asynq.Timeout(policySweepTimeout), asynq.Retention(time.Hour)), nil
+		asynq.Unique(policySweepUnique), asynq.Retention(time.Hour)), nil
 }
 
 // NewPolicySchedulerHostTask checks one host's on-available trigger, coalescing reports a minute apart.
@@ -58,7 +59,7 @@ func NewPolicySchedulerHostTask(contextHost, hostID string) (*asynq.Task, error)
 		return nil, err
 	}
 	return asynq.NewTask(TypePolicyHostCheck, b, asynq.Queue(QueuePolicyHostCheck), asynq.MaxRetry(1),
-		asynq.Unique(time.Minute), asynq.Timeout(policyHostCheckTimeout), asynq.Retention(time.Hour)), nil
+		asynq.Unique(time.Minute), asynq.Retention(time.Hour)), nil
 }
 
 // PolicySchedulerHandler handles the three policy scheduler task types.

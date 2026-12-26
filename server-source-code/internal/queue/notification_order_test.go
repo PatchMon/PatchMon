@@ -69,6 +69,8 @@ func TestARecoveryIsSentAfterItsAlert(t *testing.T) {
 	rdb := goredis.NewClient(&goredis.Options{Addr: mr.Addr()})
 	t.Cleanup(func() { _ = rdb.Close() })
 	quietWorkers(t, mr.Addr(), NewNotificationDeliverHandler(d, nil, nil, rdb, discardLog()))
+	letGo := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(letGo)
 	emit := notifications.NewEmitter(client, rdb, discardLog())
 	for _, ev := range []notifications.Event{hostEvent("host_down", "h1"), hostEvent("host_recovered", "h1"), hostEvent("host_down", "h2")} {
 		if !emit.EmitEventChecked(t.Context(), d, "", ev) {
@@ -80,7 +82,7 @@ func TestARecoveryIsSentAfterItsAlert(t *testing.T) {
 	if got() != "host_down h2" {
 		t.Fatalf("sent %q while the first alert was still on its way", got())
 	}
-	close(release)
+	letGo()
 	waitFor(t, "the recovery", func() bool { return got() == "host_down h2, host_down h1, host_recovered h1" })
 }
 

@@ -141,16 +141,17 @@ func tenantHostFromPayload(payload []byte) string {
 // When there is no poolCache (single-context), only defaultDB is processed.
 // The tenantHost passed to fn is the domain (Entry.Host), matching TenantKey's prefix.
 func forEachDB(ctx context.Context, defaultDB *database.DB, poolCache *hostctx.PoolCache, fn func(context.Context, *database.DB, string)) {
-	fn(ctx, defaultDB, "")
 	if poolCache == nil {
+		fn(ctx, defaultDB, "")
 		return
 	}
-	for _, host := range poolCache.ListHosts() {
-		hctx, d, _ := resolveDBForHost(ctx, host, nil, poolCache)
-		if d == nil {
-			continue
-		}
-		fn(hctx, d, host)
+	name, _ := asynq.GetQueueName(ctx)
+	for _, host := range append([]string{""}, poolCache.ListHosts()...) {
+		guarded(name, host, slog.Default(), func() {
+			if hctx, d, _ := resolveDBForHost(ctx, host, defaultDB, poolCache); d != nil || host == "" {
+				fn(hctx, d, host)
+			}
+		})
 	}
 }
 

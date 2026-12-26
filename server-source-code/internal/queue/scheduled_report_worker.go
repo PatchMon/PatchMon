@@ -90,19 +90,7 @@ func (h *ScheduledReportsDispatchHandler) ProcessTask(ctx context.Context, t *as
 		h.processDB(ctx, d, tenantHostFromPayload(payload))
 		return nil
 	}
-	if h.poolCache == nil {
-		h.processDB(ctx, h.defaultDB, "")
-		return nil
-	}
-	h.processDB(ctx, h.defaultDB, "")
-	hosts := h.poolCache.ListHosts()
-	for _, host := range hosts {
-		hctx, d, _ := resolveDBForHost(ctx, host, nil, h.poolCache)
-		if d == nil {
-			continue
-		}
-		h.processDB(hctx, d, host)
-	}
+	forEachDB(ctx, h.defaultDB, h.poolCache, h.processDB)
 	return nil
 }
 
