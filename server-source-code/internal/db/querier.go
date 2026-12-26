@@ -1299,6 +1299,7 @@ type Querier interface {
 	UpsertHostFinding(ctx context.Context, arg UpsertHostFindingParams) error
 	UpsertHostPolicyOverride(ctx context.Context, arg UpsertHostPolicyOverrideParams) error
 	UpsertHostVulnerabilities(ctx context.Context, arg UpsertHostVulnerabilitiesParams) error
+	// With not_stored_at set, the guests and their reported_at stay as they were.
 	UpsertHypervisor(ctx context.Context, arg UpsertHypervisorParams) error
 	UpsertHypervisorGuests(ctx context.Context, arg UpsertHypervisorGuestsParams) error
 	UpsertMCPOAuthMetadataClient(ctx context.Context, arg UpsertMCPOAuthMetadataClientParams) (bool, error)

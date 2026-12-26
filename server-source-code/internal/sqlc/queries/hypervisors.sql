@@ -1,16 +1,19 @@
 -- name: LockHypervisorMatching :exec
 SELECT pg_advisory_xact_lock(hashtext('hypervisor_matching'));
 
+-- With not_stored_at set, the guests and their reported_at stay as they were.
 -- name: UpsertHypervisor :exec
 INSERT INTO hypervisors (host_id, platform, platform_name, version, id_label, node_name, cluster_key, cluster_name,
-    clustered, inventory_allowed, snapshots_allowed, max_used_percent, capabilities, reported_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+    clustered, inventory_allowed, snapshots_allowed, max_used_percent, capabilities, reported_at, not_stored_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
 ON CONFLICT (host_id) DO UPDATE SET
     platform = EXCLUDED.platform, platform_name = EXCLUDED.platform_name, version = EXCLUDED.version,
     id_label = EXCLUDED.id_label, node_name = EXCLUDED.node_name, cluster_key = EXCLUDED.cluster_key,
     cluster_name = EXCLUDED.cluster_name, clustered = EXCLUDED.clustered,
     inventory_allowed = EXCLUDED.inventory_allowed, snapshots_allowed = EXCLUDED.snapshots_allowed,
-    max_used_percent = EXCLUDED.max_used_percent, capabilities = EXCLUDED.capabilities, reported_at = EXCLUDED.reported_at;
+    max_used_percent = EXCLUDED.max_used_percent, capabilities = EXCLUDED.capabilities,
+    reported_at = CASE WHEN EXCLUDED.not_stored_at IS NULL THEN EXCLUDED.reported_at ELSE hypervisors.reported_at END,
+    not_stored_at = EXCLUDED.not_stored_at;
 
 -- name: UpsertHypervisorGuests :exec
 INSERT INTO hypervisor_guests (id, node_host_id, external_id, name, kind, state, hardware_uuid, platform_uid, macs, snapshot,
@@ -38,7 +41,7 @@ DELETE FROM hypervisor_guests WHERE node_host_id = $1;
 
 -- name: ListGuestsForMatching :many
 SELECT g.id, g.node_host_id, g.external_id, g.kind, g.hardware_uuid, g.platform_uid, g.macs, (g.gone_at IS NOT NULL)::boolean AS gone,
-    g.first_seen_at, h.cluster_key, h.node_name, h.reported_at
+    g.first_seen_at, h.cluster_key, h.node_name, GREATEST(h.reported_at, h.not_stored_at)::timestamptz AS reported_at
 FROM hypervisor_guests g
 JOIN hypervisors h ON h.host_id = g.node_host_id;
 
@@ -198,7 +201,8 @@ FROM hypervisor_guests WHERE node_host_id = $1;
 SELECT EXISTS (
     SELECT 1 FROM hypervisor_guests g
     JOIN hypervisors other ON other.cluster_key = sqlc.arg('cluster_key') AND other.host_id <> sqlc.arg('node_host_id')
-        AND other.reported_at >= sqlc.arg('after')::timestamptz AND other.reported_at < sqlc.arg('until')::timestamptz
+        AND GREATEST(other.reported_at, other.not_stored_at) >= sqlc.arg('after')::timestamptz
+        AND GREATEST(other.reported_at, other.not_stored_at) < sqlc.arg('until')::timestamptz
     JOIN hypervisor_guests twin ON twin.node_host_id = other.host_id AND twin.external_id = g.external_id AND twin.gone_at IS NULL
     WHERE g.node_host_id = sqlc.arg('node_host_id') AND g.gone_at IS NULL
 );
@@ -228,7 +232,7 @@ SELECT EXISTS (SELECT 1 FROM hypervisors WHERE host_id = $1);
 DELETE FROM hypervisors WHERE host_id = $1;
 
 -- name: DeleteHypervisorsSilentSince :exec
-DELETE FROM hypervisors WHERE reported_at < sqlc.arg('since')::timestamptz;
+DELETE FROM hypervisors WHERE GREATEST(reported_at, not_stored_at) < sqlc.arg('since')::timestamptz;
 
 -- name: AnyHypervisorData :one
 SELECT (EXISTS (SELECT 1 FROM hypervisors) OR EXISTS (SELECT 1 FROM host_hypervisor_links))::boolean;

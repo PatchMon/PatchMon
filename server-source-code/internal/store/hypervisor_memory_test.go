@@ -169,4 +169,7 @@ func TestContextGuestLimits(t *testing.T) {
 	exec(`UPDATE hypervisor_guests SET macs = ARRAY['a', 'b', 'c', 'd', 'e'] WHERE node_host_id <> 'h11'`)
 	want("addresses that still fit", "h11", list(40, 1), true)
 	want("too many addresses", "h11", list(40, 2), false)
+	exec(`UPDATE hypervisor_guests SET macs = '{}'`)
+	want("a node's whole share", "h11", list(40, 250), true)
+	want("more than a node's share", "h11", append(list(40, 250), list(1, 1)...), false)
 }

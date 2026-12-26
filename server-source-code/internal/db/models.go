@@ -670,6 +670,7 @@ type Hypervisor struct {
 	MaxUsedPercent   *int32             `json:"max_used_percent"`
 	Capabilities     []byte             `json:"capabilities"`
 	ReportedAt       pgtype.Timestamptz `json:"reported_at"`
+	NotStoredAt      pgtype.Timestamptz `json:"not_stored_at"`
 }
 
 type HypervisorGuest struct {

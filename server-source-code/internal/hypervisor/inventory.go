@@ -33,6 +33,8 @@ const (
 	// MaxContextGuests and MaxContextMACs limit what all nodes of one context keep together.
 	MaxContextGuests = 20000
 	MaxContextMACs   = 100000
+	// MaxNodeMACs keeps a few nodes from using up MaxContextMACs.
+	MaxNodeMACs = 10000
 	// MaxMACs is how many MAC addresses one guest can have.
 	MaxMACs = 32
 
