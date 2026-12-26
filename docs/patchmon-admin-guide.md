@@ -2567,7 +2567,7 @@ This is the richer flow and the one to use for anything security-sensitive. The 
 
     If the server has not dispatched the dry-run to the agent within 30 seconds, the host is shown as **Offline**; it will patch without validation, by approving that pending validation, once the host is back. Once the server has dispatched it to the agent, the wizard waits for the result, which matters on Windows where a Windows Update search can take several minutes. If the agent drops its connection meanwhile, the host shows **Agent reconnecting** until it returns. After 25 minutes the host is shown as **Still running**.
 
-    You can close the wizard or choose **Continue without waiting** at any point. Dry-runs already sent carry on and their results appear in Runs & History. Hosts still validating are left out when you submit; patch them from Runs & History once validation finishes. If you change the package selection after validating, a validated host is patched with the new selection without validation, and an offline host is left out until you cancel or delete its old validation in Runs & History.
+    You can close the wizard or choose **Continue without waiting** at any point. Dry-runs already sent carry on and their results appear in Runs & History. Hosts still validating are left out when you submit; patch them from Runs & History once validation finishes. A host whose dry-run failed, was cancelled or declined, or had not started when you moved on is also left out: the **Submit** step names it with the reason, and **Patch <host> anyway** on its card patches it without a passed dry-run. If you change the package selection after validating, a validated host is patched with the new selection without validation, and an offline host is left out until you cancel or delete its old validation in Runs & History.
 5. When the dry-run completes, the run transitions to `validated` and the wizard shows:
     - The final **Packages affected** list (what would be installed, always a superset of the original request because of dependency resolution).
     - An **Extra deps** badge if dependency resolution pulled in packages you didn't originally ask for.
@@ -2623,9 +2623,9 @@ Same as Flow B, but starting from the **Packages** page. The wizard discovers wh
 1. Navigate to **Packages** → click the package name → **Patch this package**.
 2. The wizard opens at **Hosts**. Tick the hosts you want to patch, or **Select all**.
 3. Click **Next** to **Validate**. The wizard fans out dry-runs across the selected hosts with a bounded concurrency pool (5 at a time by default) to avoid hammering the queue.
-4. When every host has reached a terminal validation state, you see a per-host results table. Hosts with failed dry-runs are flagged so you can exclude them from the approval step or retry them.
+4. When every host has reached a terminal validation state, you see a per-host results table. A host whose dry-run failed is left out when you submit, unless you tick **Patch <host> anyway** on the **Submit** step. **Re-run validation** repeats the dry-run on every selected host.
 5. **Timing** lets you pick a per-host policy override, useful when your fleet mixes policies.
-6. **Submit** fires `POST /patching/runs/{id}/approve` once per validated run. The UI tracks failures in a bulk-approve result banner when you come back to Runs & History.
+6. **Submit** names the hosts it leaves out and why. It fires `POST /patching/runs/{id}/approve` once per validated run and starts a new run on each host you ticked without one. The UI tracks failures in a bulk-approve result banner when you come back to Runs & History.
 
 ---
 
