@@ -112,7 +112,23 @@ var allowedProviders = map[string]bool{
 	"openrouter": true, "anthropic": true, "openai": true, "gemini": true,
 }
 
-// UpdateSettings updates AI settings (admin only).
+// setAIProvider changes the provider. A stored key belongs to the old one, so without a new key it goes.
+func setAIProvider(s *models.Settings, provider string, newKey bool) {
+	current := s.AiProvider
+	if current == "" {
+		current = "openrouter"
+	}
+	if provider != current && !newKey {
+		removeAIKey(s)
+	}
+	s.AiProvider = provider
+}
+
+func removeAIKey(s *models.Settings) {
+	s.AiAPIKey, s.AiEnabled = nil, false
+}
+
+// UpdateSettings updates AI settings (admin only). An empty ai_api_key removes the stored key.
 func (h *AIHandler) UpdateSettings(w http.ResponseWriter, r *http.Request) {
 	var req UpdateSettingsRequest
 	if err := decodeJSON(r, &req); err != nil {
@@ -124,7 +140,10 @@ func (h *AIHandler) UpdateSettings(w http.ResponseWriter, r *http.Request) {
 			s.AiEnabled = *req.AiEnabled
 		}
 		if req.AiProvider != nil && allowedProviders[*req.AiProvider] {
-			s.AiProvider = *req.AiProvider
+			setAIProvider(s, *req.AiProvider, req.AiAPIKey != nil && strings.TrimSpace(*req.AiAPIKey) != "")
+		}
+		if req.AiAPIKey != nil && *req.AiAPIKey == "" {
+			removeAIKey(s)
 		}
 		if req.AiModel != nil {
 			s.AiModel = strOrNil(*req.AiModel)

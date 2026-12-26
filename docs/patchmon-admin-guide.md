@@ -5697,7 +5697,7 @@ Four providers are supported in 2.0, each with a curated list of models:
 
 If a saved model has since been retired by its provider, PatchMon uses that provider's default model instead, so the assistant keeps working without you re-saving the settings. A saved model that is no longer in the list but still served by its provider (for example Gemini 2.5, which Google now offers only to accounts that used it before) stays selected until you pick another.
 
-Pick one provider per PatchMon deployment. To change providers, edit the AI settings. The API key is cleared automatically when you switch, and you'll be asked to enter a new one for the new provider.
+Pick one provider per PatchMon deployment. To change providers, edit the AI settings. A stored key belongs to its provider: when you switch, PatchMon asks first, then removes the key and turns the assistant off. Save a key for the new provider, then turn **Enable AI Assistant** back on.
 
 ### Availability
 
@@ -5718,7 +5718,7 @@ Go to **Settings → AI Terminal Assistant**.
 
 #### 1. Pick your provider
 
-Use the **Provider** dropdown. The **Model** dropdown below it repopulates with that provider's models and auto-selects the provider's default. Changing the provider immediately clears the stored API key (because keys belong to one provider each).
+Use the **Provider** dropdown. The **Model** dropdown below it repopulates with that provider's models and auto-selects the provider's default. Changing the provider removes the stored API key (a key belongs to one provider) and turns the assistant off; PatchMon asks before it does so.
 
 #### 2. Enter your API key
 
@@ -5735,13 +5735,15 @@ Paste the key into the **API Key** field and click **Save**. PatchMon encrypts t
 
 > **API Key Needs to be Re-entered.** If PatchMon later fails to decrypt the stored key (for example, because `SESSION_SECRET` was rotated or was inconsistent across restarts), the settings page shows a yellow banner. Re-enter the key to clear it.
 
+To take a key out without entering another, click **Remove key**. That also turns the assistant off.
+
 #### 3. Test the connection
 
 Click **Test Connection**. The server sends a one-sentence round-trip to the configured provider and checks the response. A green check plus *"AI connection test successful"* confirms everything works; a red error means the key is wrong, the model is unavailable, or the provider is unreachable from the PatchMon server.
 
 #### 4. Enable the assistant
 
-Flip the **Enable AI Assistant** toggle at the top of the page. Until this is on, the chat panel inside the SSH terminal is hidden for everyone.
+Flip the **Enable AI Assistant** toggle at the top of the page. It can be turned on once a key is saved. Until this is on, the chat panel inside the SSH terminal is hidden for everyone.
 
 ### Using the assistant in a terminal
 
@@ -5805,7 +5807,7 @@ These values match the product defaults in `internal/ai/service.go` and are not 
 
 - **Per-deployment**: the admin toggle in **Settings → AI Terminal Assistant**. Off = panel is hidden for everyone.
 - **Per-user** (soft): any user can simply keep the panel closed. There is no per-user opt-out flag.
-- **Emergency off**: clear the API key in **Settings → AI Terminal Assistant**. The server-side AI endpoints return `400 AI API key not configured` and the panel surfaces that error.
+- **Emergency off**: turn off **Enable AI Assistant** in **Settings → AI Terminal Assistant**, or click **Remove key**, which does the same and deletes the stored key. The server-side AI endpoints then return `400 AI assistant is not enabled`. If the key may have leaked, revoke it at the provider as well.
 
 ### Troubleshooting
 
