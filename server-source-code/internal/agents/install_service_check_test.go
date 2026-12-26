@@ -125,6 +125,13 @@ func TestAServiceCountsAsStoppedOnlyAfterFifteenSeconds(t *testing.T) {
 	}
 }
 
+// Up to 90 s for the sandbox check and 60 s for the service, on top of the package manager.
+func TestProxmoxGivesTheInstallerFiveMinutes(t *testing.T) {
+	if fn := extractShellFunc(t, ProxmoxAutoEnrollScript, "run_agent_install"); !strings.Contains(fn, "timeout 300 pct exec") {
+		t.Errorf("the installer has less than 300 seconds:\n%s", fn)
+	}
+}
+
 func TestInstallerLeavesAnAgentOfAnotherServerAlone(t *testing.T) {
 	fn := extractShellFunc(t, PatchmonInstallScript, "installed_for_this_server")
 	for config, want := range map[string]string{

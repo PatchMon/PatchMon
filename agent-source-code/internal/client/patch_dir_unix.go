@@ -26,7 +26,7 @@ func (c *Client) checkPatchDir() error {
 			return err
 		}
 		if st, ok := info.Sys().(*syscall.Stat_t); !ok || !info.IsDir() || !patchDirOwned(st) || info.Mode().Perm()&0o022 != 0 {
-			return fmt.Errorf("%s is a link or another account can change it, so it is not used. Remove it, and the agent creates it again", dir)
+			return fmt.Errorf("%w: %s. This is usually left by a conversion to the patchmon user that did not finish. The reason is in the harden message of the last agent start: fix it and restart the agent", errPatchDirRefused, dir)
 		}
 	}
 	return nil

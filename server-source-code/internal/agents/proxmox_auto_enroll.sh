@@ -154,7 +154,7 @@ curl_headers() {
 # Usage: run_agent_install VMID API_ID API_KEY URL. Runs in the container's sh, which is busybox ash on Alpine.
 # The script is saved before it runs because piping it would take the installer's stdin.
 run_agent_install() {
-    curl_headers X-API-ID "$2" X-API-KEY "$3" | timeout 180 pct exec "$1" -- sh -c '
+    curl_headers X-API-ID "$2" X-API-KEY "$3" | timeout 300 pct exec "$1" -- sh -c '
         export CURL_FLAGS="$1"
         export PATCHMON_RUN_AS_ROOT="$2"
         cd /
@@ -781,10 +781,10 @@ while read -r vmid status; do
         fi
         ((enrolled_count++)) || true
     elif [[ $install_exit_code -eq 124 ]]; then
-        warn "  ⏱ Agent installation timed out (>180s) in $friendly_name"
+        warn "  ⏱ Agent installation timed out (>300s) in $friendly_name"
         info "  Install output: $install_output"
         # Store failure details
-        failed_containers["$vmid"]="$friendly_name|Timeout (>180s)|$install_output"
+        failed_containers["$vmid"]="$friendly_name|Timeout (>300s)|$install_output"
         ((failed_count++)) || true
     else
         # Check if it's a dpkg error

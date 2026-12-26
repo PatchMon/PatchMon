@@ -1162,6 +1162,7 @@ func TestUnitLinesReadsLikeSystemd(t *testing.T) {
 
 func TestConversionsRunOneAtATime(t *testing.T) {
 	h := newFakeHost(t, InitSystemd)
+	h.refuses = map[string]string{"PrivateTmp=": "ExecMainStatus=226\n"}
 	var mu sync.Mutex
 	inside, both := 0, false
 	convert := func() error {
@@ -1204,5 +1205,8 @@ func TestConversionsRunOneAtATime(t *testing.T) {
 	}
 	if both {
 		t.Error("two conversions ran at the same time")
+	}
+	if !strings.HasPrefix(h.read(t, agentUnitPath), reducedSandboxNote) {
+		t.Error("a host that cannot set up mounts got the full unit")
 	}
 }

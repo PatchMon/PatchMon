@@ -4,8 +4,12 @@ package client
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -94,6 +98,39 @@ func TestRootRefusesAResultsFolderOfAnotherAccount(t *testing.T) {
 			entries, err := os.ReadDir(victim)
 			if err != nil || len(entries) != 2 || entries[0].Name() != "daemon.json" || entries[1].Name() != "setup.run" {
 				t.Errorf("root changed the linked folder: %v %v", entries, err)
+			}
+		})
+	}
+}
+
+func TestARefusedResultsFolderDoesNotFailADeliveredResult(t *testing.T) {
+	for name, tc := range map[string]struct {
+		status int
+		failed bool
+	}{"server took it": {http.StatusOK, false}, "server refused it": {http.StatusInternalServerError, true}} {
+		t.Run(name, func(t *testing.T) {
+			var posts atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				posts.Add(1)
+				w.WriteHeader(tc.status)
+			}))
+			defer srv.Close()
+			c := newTestClient(t, srv.URL)
+			c.client.SetRetryCount(0)
+			c.patchStateDir = filepath.Join(t.TempDir(), "results")
+			if err := os.MkdirAll(c.patchOutboxDir(), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			asRoot(t, func(*syscall.Stat_t) bool { return false })
+			err := c.SendPatchFinal(context.Background(), "run-1", "completed", "output", "", nil)
+			if (err != nil) != tc.failed || posts.Load() == 0 {
+				t.Errorf("err = %v after %d posts, want failed = %v", err, posts.Load(), tc.failed)
+			}
+			if tc.failed && !strings.Contains(err.Error(), "conversion to the patchmon user that did not finish") {
+				t.Errorf("the error does not name the cause: %v", err)
+			}
+			if entries, err := os.ReadDir(c.patchOutboxDir()); err != nil || len(entries) != 0 {
+				t.Errorf("root wrote into the refused folder: %v %v", entries, err)
 			}
 		})
 	}

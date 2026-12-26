@@ -83,6 +83,9 @@ func terminalPatchStage(stage string) bool {
 	return false
 }
 
+// errPatchDirRefused does not fail a result that the server has taken.
+var errPatchDirRefused = errors.New("root does not keep patch results in a folder that is a link or that another account can change")
+
 func (c *Client) patchOutboxDir() string {
 	identity := sha256.Sum256([]byte(c.config.PatchmonServer + "\x00" + c.config.APIVersion + "\x00" + c.credentials.APIID))
 	return filepath.Join(c.patchStateDir, fmt.Sprintf("%x", identity))
@@ -166,6 +169,9 @@ func (c *Client) sendDurablePatchBody(ctx context.Context, runID string, data js
 			}
 		}
 		return errors.Join(saveErr, postErr)
+	}
+	if errors.Is(saveErr, errPatchDirRefused) {
+		return nil
 	}
 	if saveErr != nil {
 		return saveErr
