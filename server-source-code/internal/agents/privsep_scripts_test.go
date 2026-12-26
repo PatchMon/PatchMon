@@ -436,6 +436,77 @@ func noPrivateDirsLeft(t *testing.T, dir string) {
 	}
 }
 
+func ownedPolicyFuncs(t *testing.T) string {
+	t.Helper()
+	return extractShellFunc(t, PatchmonInstallScript, "owned_entry") + extractShellFunc(t, PatchmonInstallScript, "root_only_dir") + extractShellFunc(t, PatchmonInstallScript, "owned_policy")
+}
+
+func TestASecondLinkToThePolicyOnlyCountsWhereOthersCanAddFiles(t *testing.T) {
+	me := strconv.Itoa(os.Getuid())
+	src := `id() { echo 0; }
+ls() { command ls "$@" | sed "s/ ` + me + ` / 0 /"; }
+` + ownedPolicyFuncs(t) + `if owned_policy "$1"; then echo yes; else echo no; fi`
+	closed := func(dir string) bool {
+		for p := dir; p != "/"; p = filepath.Dir(p) {
+			if fi, err := os.Stat(p); err != nil || fi.Mode().Perm()&0o022 != 0 {
+				return false
+			}
+		}
+		return true
+	}
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !closed(base) { // /tmp is open to everybody on Linux
+		home, _ := os.UserHomeDir()
+		if base, err = os.MkdirTemp(home, ".patchmon-test-"); err != nil || !closed(base) {
+			t.Skipf("no folder only this user can write to: %v", err)
+		}
+		t.Cleanup(func() { _ = os.RemoveAll(base) })
+	}
+	for _, sh := range shells(t) {
+		t.Run(filepath.Base(sh), func(t *testing.T) {
+			above, err := os.MkdirTemp(base, "etc-")
+			if err != nil {
+				t.Fatal(err)
+			}
+			dir := filepath.Join(above, "patchmon")
+			policy := filepath.Join(dir, "policy.yaml")
+			if err := os.Mkdir(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(policy, []byte("mode: full\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			check := func(when, path, want string) {
+				t.Helper()
+				if got := strings.TrimSpace(runShell(t, sh, src, path)); got != want {
+					t.Errorf("%s: %q, want %q", when, got, want)
+				}
+			}
+			check("one link", policy, "yes")
+			if err := os.Link(policy, filepath.Join(above, "elsewhere")); err != nil {
+				t.Fatal(err)
+			}
+			check("a second link, folders only root writes to", policy, "yes")
+			if err := os.Symlink("policy.yaml", filepath.Join(dir, "link")); err != nil {
+				t.Fatal(err)
+			}
+			check("a symlink", filepath.Join(dir, "link"), "no")
+			for _, open := range []string{dir, above} {
+				if err := os.Chmod(open, 0o777); err != nil {
+					t.Fatal(err)
+				}
+				check("a second link, others write to "+filepath.Base(open), policy, "no")
+				if err := os.Chmod(open, 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
 func TestOwnedEntry(t *testing.T) {
 	fn := extractShellFunc(t, PatchmonInstallScript, "owned_entry")
 	for _, sh := range shells(t) {
@@ -1133,7 +1204,7 @@ func TestSweepPrivateDirs(t *testing.T) {
 }
 
 func TestWriteRunAsRootPolicy(t *testing.T) {
-	fn := extractShellFunc(t, PatchmonInstallScript, "owned_entry") + extractShellFunc(t, PatchmonInstallScript, "refuse_symlink") + extractShellFunc(t, PatchmonInstallScript, "write_run_as_root_policy")
+	fn := ownedPolicyFuncs(t) + extractShellFunc(t, PatchmonInstallScript, "refuse_symlink") + extractShellFunc(t, PatchmonInstallScript, "write_run_as_root_policy")
 	for _, sh := range shells(t) {
 		t.Run(filepath.Base(sh), func(t *testing.T) {
 			dir := t.TempDir()

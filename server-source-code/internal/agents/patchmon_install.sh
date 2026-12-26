@@ -198,6 +198,24 @@ EOT
     esac
 }
 
+# True when only this user can create or replace anything on the way to $1
+root_only_dir() {
+    _ro=$(cd -P -- "$1" 2>/dev/null && pwd -P) || return 1
+    while owned_entry d "$_ro"; do
+        if [ "$_ro" = / ]; then return 0; fi
+        _ro=${_ro%/*}
+        if [ -z "$_ro" ]; then _ro=/; fi
+    done
+    return 1
+}
+
+# Any user may hard link policy.yaml, so a second link counts only where others can add files
+owned_policy() {
+    owned_entry - "$1" && return 0
+    if [ -L "$1" ] || [ ! -f "$1" ]; then return 1; fi
+    [ "$(ls -ldn -- "$1" 2>/dev/null | awk '{ print $3 }')" = "$(id -u)" ] && root_only_dir "${1%/*}"
+}
+
 refuse_symlink() {
     if [ -L "$1" ]; then
         error "$1 is a symlink; refusing to write through it. Remove it and run the installer again."
@@ -237,8 +255,8 @@ apply_policy_env() {
     fi
     _policy=/etc/patchmon/policy.yaml
     refuse_symlink "$_policy"
-    if [ -e "$_policy" ] && ! owned_entry - "$_policy"; then
-        error "$_policy is not a regular file owned by root with a single link, so it was left as it is. Check it, replace it with a root-owned copy, and run the installer again."
+    if [ -e "$_policy" ] && ! owned_policy "$_policy"; then
+        error "$_policy is not a regular file owned by root, or it has a second link in a folder others can write to, so it was left as it is. Check it, replace it with a root-owned copy, and run the installer again."
     fi
     _pdir=$(mktemp -d "/etc/patchmon/.policy.$$.XXXXXX") || error "Cannot create a temporary directory in /etc/patchmon"
     _ptmp="$_pdir/policy.yaml"
@@ -1285,14 +1303,14 @@ fi
 write_run_as_root_policy() {
     _policy=/etc/patchmon/policy.yaml
     refuse_symlink "$_policy"
-    if [ -e "$_policy" ] && ! owned_entry - "$_policy"; then
-        error "$_policy is not a regular file owned by root with a single link, so it was left as it is. Check it, replace it with a root-owned copy, and run the installer again."
+    if [ -e "$_policy" ] && ! owned_policy "$_policy"; then
+        error "$_policy is not a regular file owned by root, or it has a second link in a folder others can write to, so it was left as it is. Check it, replace it with a root-owned copy, and run the installer again."
     fi
     _pdir=$(mktemp -d "/etc/patchmon/.policy.$$.XXXXXX") || error "Cannot create a temporary directory in /etc/patchmon"
     _ptmp="$_pdir/policy.yaml"
-    if owned_entry - "$_policy" && grep -q '^run_as_root:' "$_policy"; then
+    if owned_policy "$_policy" && grep -q '^run_as_root:' "$_policy"; then
         sed 's/^run_as_root:.*/run_as_root: true/' "$_policy" > "$_ptmp"
-    elif owned_entry - "$_policy"; then
+    elif owned_policy "$_policy"; then
         cat "$_policy" > "$_ptmp"
         printf '\nrun_as_root: true\n' >> "$_ptmp"
     else
