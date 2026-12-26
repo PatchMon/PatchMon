@@ -197,9 +197,13 @@ func replaceFile(path string, content []byte) error {
 		return fmt.Errorf("the folder of the known_hosts file must be writable: %w", err)
 	}
 	defer func() { _ = os.Remove(tmp.Name()) }()
-	err = tmp.Chmod(st.Mode().Perm())
-	if err == nil && keepOwner(tmp, st) != nil {
-		err = errors.Join(checkWritable(real), tmp.Chmod(st.Mode().Perm()&^0o022|0o600))
+	mode := st.Mode().Perm()
+	if keepOwner(tmp, st) != nil {
+		mode = mode&^0o022 | 0o600
+		err = checkWritable(real)
+	}
+	if err == nil {
+		err = tmp.Chmod(mode)
 	}
 	if err == nil {
 		err = writePins(tmp, content)

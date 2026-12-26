@@ -1,6 +1,7 @@
 package license
 
 import (
+	"cmp"
 	"context"
 	"crypto/ed25519"
 	"encoding/json"
@@ -39,11 +40,22 @@ type fakeLicenceServer struct {
 	refreshUnknown atomic.Bool
 	refuseActivate atomic.Bool
 	onActivate     atomic.Value
+	issueAt        atomic.Value
+	spoil          atomic.Value
 
 	mu           sync.Mutex
 	issued       []string
 	released     []string
 	tokenLicence map[string]string
+	spent        map[string]bool
+}
+
+func (f *fakeLicenceServer) spend(code string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	was := f.spent[code]
+	f.spent[code] = true
+	return !was
 }
 
 func (f *fakeLicenceServer) tokens() (issued, released []string) {
@@ -54,7 +66,7 @@ func (f *fakeLicenceServer) tokens() (issued, released []string) {
 
 func newFakeLicenceServer(t *testing.T, priv ed25519.PrivateKey) *fakeLicenceServer {
 	t.Helper()
-	f := &fakeLicenceServer{tokenLicence: map[string]string{}}
+	f := &fakeLicenceServer{tokenLicence: map[string]string{}, spent: map[string]bool{}}
 	f.maxHosts.Store(10)
 	f.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.calls.Add(1)
@@ -87,8 +99,20 @@ func newFakeLicenceServer(t *testing.T, priv ed25519.PrivateKey) *fakeLicenceSer
 		var body struct {
 			LicenceKey string            `json:"licence_key"`
 			Install    installDescriptor `json:"install"`
+			InstallID  string            `json:"install_id"`
+			Code       string            `json:"code"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&body)
+		if body.Code != "" && !f.spend(r.URL.Path+" "+body.Code) {
+			status, code := http.StatusGone, "claim_used"
+			if r.URL.Path != "/v1/claims/redeem" {
+				status, code = http.StatusConflict, "trial_unavailable"
+			}
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(status)
+			_ = json.NewEncoder(w).Encode(map[string]string{"code": code})
+			return
+		}
 		token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 		f.mu.Lock()
 		licenceID := f.tokenLicence[token]
@@ -103,13 +127,24 @@ func newFakeLicenceServer(t *testing.T, priv ed25519.PrivateKey) *fakeLicenceSer
 		}
 		f.mu.Unlock()
 		now := time.Now().UTC().Truncate(time.Second)
+		start := now.Add(-time.Minute)
+		if at, ok := f.issueAt.Load().(time.Time); ok {
+			now, start = at, at
+		}
 		p := payload([]string{"core", "macos"}, 30)
 		hosts := int(f.maxHosts.Load())
 		p.MaxHosts = &hosts
-		p.LicenceID = licenceID
-		p.InstallID, p.Issued, p.NotBefore = body.Install.InstallID, now.Add(-time.Minute), now.Add(-time.Minute)
+		p.LicenceID = cmp.Or(licenceID, testLicenceID)
+		p.InstallID, p.Issued, p.NotBefore = cmp.Or(body.Install.InstallID, body.InstallID), start, start
 		p.Expires, p.TermEnd = now.Add(30*24*time.Hour), now.Add(30*24*time.Hour)
-		tok, err := licfmt.Sign("off-unit", p, priv)
+		key := priv
+		switch spoil, _ := f.spoil.Load().(string); spoil {
+		case "wrong_install":
+			p.InstallID = testInstall
+		case "bad_signature":
+			key = ed25519.NewKeyFromSeed(make([]byte, ed25519.SeedSize))
+		}
+		tok, err := licfmt.Sign("off-unit", p, key)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
