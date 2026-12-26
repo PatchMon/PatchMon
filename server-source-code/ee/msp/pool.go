@@ -52,6 +52,7 @@ type testHooks struct {
 	maxConns int32
 	reset    string
 	failed   func(sql string, err error)
+	ran      func(sql string)
 }
 
 func (ps *clientPools) get(ctx context.Context, normal *database.DB) (*database.DB, error) {
@@ -158,11 +159,14 @@ func (t missingViewTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, dat
 }
 
 func (t missingViewTracer) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
+	sql, _ := ctx.Value(tracedSQL{}).(string)
+	if t.p.hooks.ran != nil {
+		t.p.hooks.ran(sql)
+	}
 	var pgErr *pgconn.PgError
 	if !errors.As(data.Err, &pgErr) {
 		return
 	}
-	sql, _ := ctx.Value(tracedSQL{}).(string)
 	if t.p.hooks.failed != nil {
 		t.p.hooks.failed(sql, data.Err)
 	}

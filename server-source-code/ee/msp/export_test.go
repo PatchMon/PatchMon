@@ -23,6 +23,9 @@ func OnQueryError(h clientscope.Hook, f func(sql string, err error)) {
 	h.(*scopeHook).pools.hooks.failed = f
 }
 
+// OnQuery reports every query on client connections opened from now on.
+func OnQuery(h clientscope.Hook, f func(sql string)) { h.(*scopeHook).pools.hooks.ran = f }
+
 // ResetPools closes the client pools so the next request builds its views again.
 func ResetPools(h clientscope.Hook) {
 	ps := &h.(*scopeHook).pools
@@ -48,12 +51,15 @@ func OneConnection(h clientscope.Hook) { h.(*scopeHook).pools.hooks.maxConns = 1
 // BreakReset makes clearing a returned connection fail.
 func BreakReset(h clientscope.Hook) { h.(*scopeHook).pools.hooks.reset = "SELECT 1/0" }
 
-type View struct{ Name, Where, Query string }
+type View struct {
+	Name, Where, Query string
+	Optional           bool
+}
 
 func Views() []View {
 	var out []View
 	for _, v := range clientViews {
-		out = append(out, View{v.name, v.where, v.query})
+		out = append(out, View{v.name, v.where, v.query, v.optional})
 	}
 	return out
 }
@@ -75,6 +81,9 @@ func changeView(t testing.TB, name string, change func(*clientView)) {
 func ShowEveryRow(t testing.TB, name string) {
 	changeView(t, name, func(v *clientView) {
 		v.where = "TRUE"
+		if v.with != "" {
+			v.with, v.computed, v.show = "", nil, v.show+" latest_version"
+		}
 		if v.query != "" {
 			v.query = "SELECT * FROM public." + v.name
 		}

@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/alerts"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/clientscope"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
@@ -130,7 +131,9 @@ type approvalView struct {
 	h         *PatchingHandler
 	userID    string
 	canManage bool
-	must      map[string]mustDiffer
+	// policyUnknown is set for client users, whose connection has no policies.
+	policyUnknown bool
+	must          map[string]mustDiffer
 }
 
 type mustDiffer struct {
@@ -153,7 +156,7 @@ func (h *PatchingHandler) roleHas(r *http.Request, perm string) bool {
 
 func (h *PatchingHandler) newApprovalView(r *http.Request) *approvalView {
 	userID, _ := r.Context().Value(middleware.UserIDKey).(string)
-	return &approvalView{h: h, userID: userID, canManage: h.roleHas(r, "can_manage_patching"), must: map[string]mustDiffer{}}
+	return &approvalView{h: h, userID: userID, canManage: h.roleHas(r, "can_manage_patching"), policyUnknown: clientscope.IsClient(r.Context()), must: map[string]mustDiffer{}}
 }
 
 type batchApprovalPolicies interface {
@@ -163,7 +166,7 @@ type batchApprovalPolicies interface {
 // prefetch resolves approval.approver_must_differ for the hosts of the awaiting runs in one batch.
 func (v *approvalView) prefetch(ctx context.Context, runs []*db.GetPatchRunByIDRow) {
 	b, ok := v.h.policies.(batchApprovalPolicies)
-	if !ok {
+	if !ok || v.policyUnknown {
 		return
 	}
 	var ids []string
@@ -200,6 +203,14 @@ func (v *approvalView) mustNow(ctx context.Context, hostID string) (bool, error)
 func (v *approvalView) forRun(ctx context.Context, run *db.GetPatchRunByIDRow) map[string]interface{} {
 	if !awaitingApprovalStatuses[run.Status] {
 		return nil
+	}
+	pinned := run.ApprovalRequiredByPolicy != nil && *run.ApprovalRequiredByPolicy
+	if v.policyUnknown && !pinned {
+		reason := "unknown"
+		if !v.canManage {
+			reason = "no_permission"
+		}
+		return map[string]interface{}{"can_approve": false, "reason": reason, "second_person_required": nil}
 	}
 	outcome, err := v.h.fourEyesWith(ctx, run, v.userID, v.mustNow)
 	if err != nil {

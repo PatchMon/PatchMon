@@ -57,6 +57,11 @@ func main() {
 		seqs = []sequence{core, ee}
 	}
 
+	if args[0] == "up" || args[0] == "down" {
+		if _, err := ourmigrate.DropLeftoverClientViews(dbURL); err != nil {
+			fmt.Fprintln(os.Stderr, "could not remove client views left by a database crash:", err)
+		}
+	}
 	for _, s := range seqs {
 		if err := run(s, dbURL, args); err != nil {
 			fail(err.Error())

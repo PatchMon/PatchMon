@@ -8,6 +8,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/go-chi/chi/v5"
@@ -31,10 +32,10 @@ POST:tfa/verify-setup POST:tfa/disable GET:tfa/status POST:tfa/regenerate-backup
 GET:dashboard-preferences PUT:dashboard-preferences GET:dashboard-preferences/defaults GET:dashboard-preferences/layout PUT:dashboard-preferences/layout
 GET:settings/public
 GET:permissions/user-permissions GET:msp/me GET:dashboard/stats GET:dashboard/navigation-stats GET:dashboard/host-filter-options GET:dashboard/hosts
-GET:dashboard/hosts/facets GET:dashboard/host-counts GET:dashboard/hosts/{hostId} GET:dashboard/packages GET:dashboard/package-trends
-GET:dashboard/recent-collection GET:hosts GET:hosts/options GET:hosts/{hostId} GET:ws/status GET:ws/status/{apiId} GET:host-groups
+GET:dashboard/hosts/facets GET:dashboard/host-counts GET:dashboard/hosts/{hostId}
+GET:dashboard/recent-collection GET:hosts/options GET:ws/status GET:ws/status/{apiId} GET:host-groups
 GET:packages GET:packages/categories/list GET:packages/{packageId} GET:packages/{packageId}/activity GET:packages/{packageId}/hosts
-GET:patching/dashboard GET:patching/runs GET:patching/runs/active GET:patching/runs/{id} GET:patching/windows-updates/{hostId}
+GET:patching/dashboard GET:patching/runs GET:patching/runs/{id}
 GET:vulnerabilities/summary GET:vulnerabilities/cves GET:vulnerabilities/cves/{id} GET:vulnerabilities/packages GET:vulnerabilities/hosts
 GET:vulnerabilities/hosts/{hostId} GET:vulnerabilities/findings`)
 
@@ -113,6 +114,7 @@ func TestEveryRouteAsEachClient(t *testing.T) {
 	open := msp.ClientRoutes()
 	routes := walk(t, r)
 	before := tableHashes(t, r)
+	r.queryErrors()
 	for _, c := range []struct {
 		me    *owner
 		other *owner
@@ -156,6 +158,9 @@ func TestEveryRouteAsEachClient(t *testing.T) {
 					t.Errorf("route outside the session group gives a client more than a stranger: %s %s: %d %s", method, path, rec.Code, body)
 				}
 			}
+		}
+		for _, e := range r.queryErrors() {
+			t.Errorf("as %s, query failed on the client connection: %s", c.me.mark, e)
 		}
 		var live bool
 		if err := r.d.RawQueryRow(t.Context(), `SELECT NOT is_revoked FROM user_sessions WHERE id = $1`, c.other.sessionID).Scan(&live); err != nil || !live {
@@ -204,12 +209,12 @@ func tableHashes(t *testing.T, r *rig) map[string]string {
 // pageRequests is every kind of request the open pages make, with IDs of o.
 func pageRequests(o *owner) []string {
 	host, api, q := o.hosts[0], o.apis[0], url.QueryEscape(o.mark)
-	out := strings.Fields(`permissions/user-permissions dashboard/stats dashboard/navigation-stats dashboard/host-filter-options dashboard/hosts
+	out := strings.Fields(`msp/me permissions/user-permissions dashboard/stats dashboard/navigation-stats dashboard/host-filter-options dashboard/hosts
 		dashboard/hosts?limit=50 dashboard/hosts?limit=50&connection=connected dashboard/hosts?limit=50&connection=offline dashboard/hosts?limit=50&reporting=reporting
 		dashboard/hosts?limit=50&filter=needsUpdates dashboard/hosts?limit=50&reboot=true dashboard/hosts?limit=50&group=ungrouped
-		dashboard/host-counts dashboard/packages dashboard/package-trends dashboard/package-trends?days=1 dashboard/recent-collection
-		hosts hosts/options host-groups packages packages?needsUpdate=true packages?isSecurityUpdate=true packages?isSecurityUpdate=false packages?deprecated=true
-		packages?sort=status&order=desc packages?sort=category packages?sort=packageHosts packages/categories/list patching/dashboard patching/runs patching/runs/active
+		dashboard/host-counts dashboard/recent-collection
+		hosts/options host-groups packages packages?needsUpdate=true packages?isSecurityUpdate=true packages?isSecurityUpdate=false packages?deprecated=true
+		packages?sort=status&order=desc packages?sort=category packages?sort=packageHosts packages/categories/list patching/dashboard patching/runs
 		patching/runs?sort_by=started_at patching/runs?sort_by=started_at&sort_dir=asc patching/runs?sort_by=completed_at patching/runs?sort_by=completed_at&sort_dir=asc
 		patching/runs?sort_by=status patching/runs?sort_by=status&sort_dir=desc patching/runs?sort_dir=asc
 		patching/runs?status=pending_approval vulnerabilities/summary vulnerabilities/cves vulnerabilities/packages vulnerabilities/hosts vulnerabilities/findings`)
@@ -219,8 +224,8 @@ func pageRequests(o *owner) []string {
 	for _, c := range []string{"os", "os_version", "agent_version", "config_version", "ssg_version", "auto_update", "needs_reboot", "group", "integrations", "connection", "reporting"} {
 		out = append(out, "dashboard/hosts/facets?column="+c)
 	}
-	out = append(out, "ws/status?apiIds="+strings.Join(o.apis, ","), "ws/status/"+api, "hosts/"+host, "dashboard/hosts/"+host, "dashboard/package-trends?hostId="+host,
-		"dashboard/package-trends?days=1&hostId="+host, "patching/windows-updates/"+host, "vulnerabilities/hosts/"+host, "vulnerabilities/cves/"+strings.ToUpper(o.cve),
+	out = append(out, "ws/status?apiIds="+strings.Join(o.apis, ","), "ws/status/"+api, "dashboard/hosts/"+host,
+		"vulnerabilities/hosts/"+host, "vulnerabilities/cves/"+strings.ToUpper(o.cve),
 		"vulnerabilities/cves?host_id="+host, "vulnerabilities/cves?search="+q, "vulnerabilities/findings?host_id="+host,
 		"packages/"+o.pkgID, "packages/"+o.mark+"-pkg", "packages/"+o.pkgID+"/hosts", "packages/"+o.pkgID+"/activity", "packages/"+o.mark+"-pkg/activity",
 		"packages/"+o.pkgID+"/hosts?search="+q, "packages/common-pkg/hosts?search="+q, "packages?search="+q, "packages?host="+host, "packages?repository="+o.repoID, "packages?category="+q+"-cat",
@@ -301,6 +306,14 @@ func TestClientPagesAnswerWithTheClientsOwnData(t *testing.T) {
 	marks := []string{r.beta.mark, shared.mark, unmapped.mark, staff, private}
 	paths := pageRequests(r.alpha)
 	r.queryErrors()
+	var read strings.Builder
+	var mu sync.Mutex
+	msp.ResetPools(r.hook)
+	msp.OnQuery(r.hook, func(sql string) {
+		mu.Lock()
+		defer mu.Unlock()
+		read.WriteString(sql + "\n")
+	})
 	for _, p := range paths {
 		rec := r.do(r.alpha.token, http.MethodGet, "/api/v1/"+p, "")
 		if rec.Code != http.StatusOK {
@@ -313,16 +326,24 @@ func TestClientPagesAnswerWithTheClientsOwnData(t *testing.T) {
 	for _, e := range r.queryErrors() {
 		t.Errorf("query failed on the client connection: %s", e)
 	}
+	msp.ResetPools(r.hook)
+	msp.OnQuery(r.hook, nil)
+	for _, v := range msp.Views() {
+		if !v.Optional && !regexp.MustCompile(`(?i)(from|join)\s+`+v.Name+`\b`).MatchString(read.String()) {
+			t.Errorf("no open page reads the view %s", v.Name)
+		}
+	}
 	for p, want := range map[string]string{
 		"dashboard/host-counts":               `"total":2`,
-		"hosts":                               "alphamark-host",
+		"hosts/options":                       "alphamark-host",
+		"msp/me":                              `"client_name":"alphamark-client"`,
+		"packages/" + r.alpha.pkgID:           `"latest_version":"2-alphamark"`,
 		"dashboard/hosts?limit=50":            `"total":2`,
 		"host-groups":                         `"_count":{"hosts":2}`,
 		"packages":                            "alphamark-pkg",
 		"packages/common-pkg/hosts?limit=50":  `"total":2`,
 		"packages/categories/list":            "alphamark-cat",
 		"patching/runs":                       `"total":8`,
-		"patching/runs/active":                "alphamark-host",
 		"patching/runs/" + r.alpha.runs[0]:    `"triggered_by_username":"alphamark-user"`,
 		"patching/runs/" + r.alpha.runs[1]:    `"cause":"network"`,
 		"vulnerabilities/hosts":               "alphamark-host",
@@ -444,7 +465,7 @@ func TestEachViewHoldsOnlyTheClientsRows(t *testing.T) {
 		for name, want := range map[string]int{
 			"hosts": 2, "host_groups": 1, "host_group_memberships": 2, "host_packages": 4, "packages": 2, "mv_package_stats": 2, "repositories": 1, "patch_runs": 8,
 			"patch_run_items": 8, "update_history": 2, "users": 1, "role_permissions": 1, "settings": 1, "msp_clients": 1, "msp_client_users": 1, "system_statistics": 0,
-			"policies": 0, "host_vulnerabilities": 2, "host_security_findings": 6, "vuln_host_state": 2, "vuln_cves": 1, "vuln_risk_history": 2, "vuln_inventories": 2,
+			"host_vulnerabilities": 2, "host_security_findings": 6, "vuln_host_state": 2, "vuln_cves": 1, "vuln_risk_history": 2, "vuln_inventories": 2,
 		} {
 			if len(got[name]) != want {
 				t.Errorf("view %s of %s has %d rows, want %d", name, c.me.mark, len(got[name]), want)

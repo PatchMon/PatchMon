@@ -24,6 +24,9 @@ func NewScopeHook(lic *license.Service) clientscope.Hook { return &scopeHook{lic
 func (h *scopeHook) Licensed(ctx context.Context) bool { return ClientLoginsLicensed(ctx, h.lic) }
 
 func (h *scopeHook) Lookup(ctx context.Context, normal *database.DB, userID string) (*clientscope.Scope, error) {
+	if !clientLoginsAllowed(ctx) {
+		return nil, nil
+	}
 	var stored string
 	var clientID, role *string
 	err := normal.RawQueryRow(ctx, `SELECT u.role, c.client_id, c.role FROM users u LEFT JOIN msp_client_users c ON c.user_id = u.id WHERE u.id = $1`, userID).

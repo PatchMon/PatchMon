@@ -50,11 +50,23 @@ func Install(h Hook) { installed = h }
 // Installed returns the hook, or nil in a build without one.
 func Installed() Hook { return installed }
 
+// Every client view depends on ViewAnchor, and a session with client views holds SessionLock shared.
+const (
+	ViewAnchor        = "public.patchmon_client_views"
+	SessionLock int64 = 0x6d73705f76696577
+)
+
 type contextKey struct{}
 
 // With returns ctx limited to s.
 func With(ctx context.Context, s Scope) context.Context {
 	return context.WithValue(ctx, contextKey{}, s)
+}
+
+// IsClient reports whether ctx is a client user's request.
+func IsClient(ctx context.Context) bool {
+	_, ok := From(ctx)
+	return ok
 }
 
 // From returns the scope of a client user's request; ok is false for staff.

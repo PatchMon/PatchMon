@@ -68,7 +68,7 @@ func TestDatabasesWithTheSameIDsNeverCross(t *testing.T) {
 			})
 		})
 		g.Use(middleware.ClientScope(hook, &hostctx.DBResolver{}))
-		g.Get("/api/v1/hosts", func(w http.ResponseWriter, r *http.Request) {
+		g.Get("/api/v1/hosts/options", func(w http.ResponseWriter, r *http.Request) {
 			var names string
 			err := hostctx.DBFromContext(r.Context()).RawQueryRow(r.Context(), `SELECT (SELECT string_agg(friendly_name, ',') FROM hosts) || ' ' || (SELECT name FROM msp_clients)
 				|| ' ' || (SELECT username FROM users) || ' ' || (SELECT name FROM host_groups)`).Scan(&names)
@@ -80,7 +80,7 @@ func TestDatabasesWithTheSameIDsNeverCross(t *testing.T) {
 		})
 	})
 	check := func(mark string) {
-		req := httptest.NewRequest(http.MethodGet, "/api/v1/hosts", nil)
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/hosts/options", nil)
 		req.Header.Set("X-Mark", mark)
 		rec := httptest.NewRecorder()
 		m.ServeHTTP(rec, req)
@@ -140,6 +140,9 @@ func TestAContextFromARegistryIsRefusedForNow(t *testing.T) {
 	ctx := hostctx.WithEntry(r.alpha.scoped(t.Context()), &hostctx.Entry{Host: "a.example.com"})
 	if _, err := r.hook.ClientDB(ctx, r.d); err == nil {
 		t.Error("a client pool opened for a context from a registry")
+	}
+	if s, err := r.hook.Lookup(ctx, nil, r.alpha.userID); s != nil || err != nil {
+		t.Errorf("lookup in a context: %+v %v", s, err)
 	}
 	for name, f := range map[string]func(context.Context, *database.DB) (msp.LoginState, error){"loginState": msp.GetLoginState, "ensureRole": msp.EnsureRole} {
 		if st, err := f(ctx, r.d); err != nil || st.State != "unsupported" {
