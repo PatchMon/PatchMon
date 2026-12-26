@@ -176,7 +176,7 @@ This page is the map of the Settings area: what each page does, which permission
 
 ### How to reach Settings
 
-Click **Settings** in the **System** section of the left sidebar, or go directly to `/settings`. **Automation**, the page of scheduled background jobs, is under **Settings > Server** (its address is still `/automation`, and the sidebar shows the settings menu while you are on it); it is listed for roles that can view hosts, packages or reports, and not on PatchMon Cloud. The `/settings` address takes you to the first settings page you can use: **Server URL** if you have `can_manage_settings`, **Users** if you can view users, **Host Groups** if you can manage hosts, and **My Profile** otherwise.
+Click **Settings** in the **System** section of the left sidebar, or go directly to `/settings`. **Automation**, the page of scheduled background jobs, is under **Settings > Server** (its address is still `/automation`, and the sidebar shows the settings menu while you are on it); it is listed for roles that can view hosts, packages or reports, and not on PatchMon Cloud. The `/settings` address takes you to the first settings page you can use: **Server URL** if you have `can_manage_settings` (**Branding** on PatchMon Cloud), **Users** if you can view users, **Host Groups** if you can manage hosts, and **My Profile** otherwise.
 
 While you are in Settings, the left sidebar shows the settings menu in place of the main menu, and settings pages use the full width of the screen. To leave Settings, click **Main Menu** at the top of the sidebar: it takes you back to the page you were on before you opened Settings, or to the Dashboard. Each section of the settings menu opens and closes with its heading; the section holding the page you are on starts open, and PatchMon remembers which sections you open or close in this browser. The heading of the section that contains the current page is highlighted, whether the section is open or closed. When the sidebar is collapsed to icons, each section shows as one icon: it opens the page you are on if you are already in that section, and otherwise the section's first page. On a phone, the settings menu is in the slide-out sidebar (open it with the menu button at the top left). Search stays available from anywhere with **Cmd+K** or **Ctrl+K**.
 
@@ -514,7 +514,7 @@ On PatchMon Cloud the page keeps its simpler layout: the status card, included u
 
 Leave `PATCHMON_LICENSE_FILE` unset for now. Offline licence files are not available yet, so the server ignores the file, and while the variable is set you cannot add a licence on this page. On PatchMon Cloud the page is read-only and says **Your licence is managed by PatchMon Cloud**. Payment is on its own page, [Billing](#billing). The **Licence** item in the main menu shows your licence's label, such as **Cloud Pro** or **Cloud Free**, or **Cloud** when the licence has no label. See the Operator Guide, *PatchMon Environment Variables Reference*, *18. Licensing*.
 
-**When a licence ends.** After the expiry date a licence with a grace period keeps working until that period ends. A trial may have no grace period: its PRO features then stop as soon as it ends. After that, PRO modules turn **Read-only**: nothing is deleted and core features are unaffected, including patching on any number of hosts, and the licence's limits no longer apply. Macs that are already enrolled keep reporting, but new Macs cannot enrol and Macs cannot be patched.
+**When a licence ends.** After the expiry date a licence with a grace period keeps working until that period ends. A trial may have no grace period: its PRO features then stop as soon as it ends. After that, PRO modules turn **Read-only**: nothing is deleted and core features are unaffected, including patching on any number of hosts, and the licence's limits no longer apply. Macs that are already enrolled keep reporting, but new Macs cannot enrol and Macs cannot be patched. A Mac that has not reported for 30 days is treated like a new one when it comes back.
 
 **Over a limit.** A licence never limits the core hosts of a self-hosted install, whatever the licence says: a trial or paid licence only adds PRO modules and their limits. Only PRO module limits, such as **macOS agents**, apply. When a module limit is reached, new hosts that would use that module are, depending on the licence, either refused with HTTP 402 (`module_limit_reached`) or accepted with a warning in the server log. Hosts already enrolled keep working either way, and the Licence page names the module limit you are over.
 
@@ -894,7 +894,7 @@ The Windows command must be run in an **elevated PowerShell** (Run as Administra
 
 Macs need a PatchMon PRO licence with the macOS module. Without it, the **macOS** tile shows **No licence**. Clicking it opens the **Licence** settings if you can manage the licence; otherwise you are told to ask an administrator to add one. See [Licence](#licence).
 
-For a Mac, step 3 shows three install methods instead of one command. The wizard starts waiting for the agent as soon as this step opens and moves on by itself when the agent connects, so you do not need to copy anything to reach the waiting screen.
+For a Mac, step 3 shows three install methods instead of one command. The wizard starts waiting for the agent as soon as this step opens and moves on by itself when the agent connects, so you do not need to copy anything to reach the waiting screen. **Install Homebrew** is ticked by default: the agent then installs Homebrew if it is missing. Untick it if you do not want that.
 
 **Installer package.** Click **Download installer (PatchMonAgent.pkg)** and open it on the Mac. It installs the agent and the PatchMon Agent menu bar app. Then click **Get enrolment code**:
 
@@ -3574,9 +3574,9 @@ These figures come from the `/docker/dashboard` endpoint and are refreshed every
 
 ### Tab Strip
 
-Six tabs. Each has a counter badge to show at a glance how big the fleet is across that dimension:
+Six tabs:
 
-- **Stacks**: containers grouped by their Compose project / stack label.
+- **Stacks**: containers grouped by their Compose project.
 - **Containers**: every container on every host.
 - **Images**: every image on every host.
 - **Volumes**: every volume on every host.
@@ -3587,12 +3587,7 @@ Clicking a tab resets the page's search field and sets a sensible default sort f
 
 #### Stacks tab
 
-Groups running containers by their Compose project / stack label. Each group card shows:
-
-- Stack name.
-- Number of containers in the stack, broken down by status.
-- Host the stack runs on. Stacks with the same name on different hosts are shown as one.
-- Links to the individual containers and their images.
+Groups containers by their Compose project, in one table: the stack's name, its services, how many of them run, and the host. Open a row to see its containers. Containers that belong to no project are listed below as standalone. Stacks with the same name on different hosts are shown as one.
 
 Use this tab when you think in terms of "my `wordpress` stack" rather than "individual containers".
 
@@ -3600,16 +3595,15 @@ Use this tab when you think in terms of "my `wordpress` stack" rather than "indi
 
 One row per container. Columns include:
 
-- **Name**: click to open the container detail page (`/docker/containers/:id`).
-- **Image**: the image tag, with registry-aware linking (click a Docker Hub image to jump to Docker Hub, GHCR to GitHub, etc.).
-- **Status**: colour-coded badge: **running** (green), **exited** (red), **paused** (yellow), **restarting** (blue), or plain for other states.
-- **Host**: friendly name of the host the container lives on. Click to jump to the per-host Docker view.
-- Optional columns: created timestamp, ports, state transitions.
+- **Container Name**: click to open the container detail page (`/docker/containers/:id`).
+- **Image**, **Tag** and **Source**: the source links to the image's registry where PatchMon recognises it.
+- **Status**: colour-coded badge.
+- **Host**: friendly name of the host the container lives on.
 
 Filters:
 
 - Search across name, image, and host.
-- **Status** filter: All, Running, Exited, Paused, Restarting.
+- **Status** filter: All Statuses, Running, Exited, Paused, Restarting, Removed.
 - Sort by name, image, status (with secondary sort by name within status), or host.
 
 Actions:
@@ -3620,9 +3614,8 @@ Actions:
 
 One row per image. Rows show:
 
-- Repository + tag (and registry link when recognised).
-- Size.
-- Source (Docker Hub, GHCR, GitLab, Quay, ECR, ACR, GCR, local, private, unknown) as a coloured badge.
+- Repository and tag.
+- Source (for example Docker Hub, GitHub, GitLab, Quay.io, AWS ECR, private or local).
 - Container count: how many containers on which hosts reference this image.
 - Update status: a badge such as **Update available** or **Up to date**, plus a **Recreate needed** badge when containers on some host are still running an older copy. See [Image Update Checks](#image-update-checks) for what each status means.
 
@@ -3636,10 +3629,9 @@ Clicking an image opens `/docker/images/:id`: the image detail page with a list 
 
 One row per volume with:
 
-- Name, driver (`local`, `nfs`, custom).
-- Mountpoint on the host.
+- Name, driver and size (when Docker reports it).
+- How many containers use it, or **Unused**.
 - Host the volume lives on.
-- Container count: how many containers mount it.
 
 Filter by **Driver** and search. Click a volume name to open `/docker/volumes/:id`, which shows which containers currently mount it, along with the host.
 
@@ -3647,10 +3639,9 @@ Filter by **Driver** and search. Click a volume name to open `/docker/volumes/:i
 
 One row per network with:
 
-- Name, driver (`bridge`, `host`, `overlay`, `macvlan`, `none`, custom), scope.
-- IPAM subnet / gateway.
-- Host the network exists on.
+- Name, driver, scope and flags.
 - Container count.
+- Host the network exists on.
 
 Filter by **Driver** and search. Click a network name to open `/docker/networks/:id` with container membership.
 
@@ -3665,8 +3656,7 @@ Use this tab as the starting point when you want to focus on a single host rathe
 The URL `/docker/hosts/:id` (and the row link on the **Hosts** tab) opens a view scoped to one host. It shows:
 
 - The host's friendly name, hostname, and a link back to the main Host Detail page.
-- Container and image counts, running / exited / paused breakdowns.
-- The host's container list, grouped by stack where available, with each container's update status.
+- The host's container list, with each container's update status.
 - Every image on the host, including images no container uses, with the update status this host reported for each.
 - A **Check for updates** button (requires `can_manage_hosts`) that runs the image update check on this host now. The agent must be connected.
 
@@ -3678,13 +3668,13 @@ Each Docker resource has its own detail page. They follow the same pattern: top 
 
 #### Container detail: `/docker/containers/:id`
 
-Shows the container's name, image, status, ports, host, created and started timestamps, restart count, restart policy, command and entrypoint, labels, mounts, and networks. The **Update Status** field shows **Recreate needed** when a newer image for the container's tag is already on the host, otherwise the update status of the container's image on that host.
+Shows the container's image, tag, source, state, port mappings, container and image ID, when it was created, started and last checked, and its restart count. The **Update Status** field shows **Recreate needed** when a newer image for the container's tag is already on the host, otherwise the update status of the container's image on that host.
 
 A **Similar containers** strip at the bottom lists other containers using the same image across the fleet, useful for "is this `redis:7` running anywhere else?" questions.
 
 #### Image detail: `/docker/images/:id`
 
-Shows repository, tag, digest, size, architecture, OS, labels, history (layers), and the registry link.
+Shows repository, tag, source, digest, image ID, when it was created and when its update was last checked.
 
 Below, two lists:
 
@@ -3695,11 +3685,11 @@ An update check table lists, for each host, the status, the digest of the image 
 
 #### Volume detail: `/docker/volumes/:id`
 
-Shows driver, mountpoint, size (when Docker reports it), labels, and options. The **Containers using this volume** list shows where it is mounted.
+Shows driver, scope, mount point, size (when Docker reports it), labels, options and the host. The **Containers using this volume** list shows where it is mounted.
 
 #### Network detail: `/docker/networks/:id`
 
-Shows driver, scope, IPAM configuration, and options. The **Containers attached** list shows what's connected to the network.
+Shows driver, scope, flags, IPAM configuration, labels and the host. The **Containers attached** list shows what's connected to the network.
 
 ### Image Update Checks {#image-update-checks}
 
@@ -4147,7 +4137,7 @@ On the same Integrations → Compliance panel you'll find two checkboxes:
 - **OpenSCAP**: default `on`. Tick to have the agent run OpenSCAP CIS scans during each scheduled and on-demand scan.
 - **Docker Bench**: default `off`. Tick only for hosts that actually run Docker and where the Docker integration is enabled.
 
-These toggles are also reflected in the Hosts-tab **Scanners** column (`OpenSCAP`, `Docker`, `OpenSCAP, Docker`, or `-` if nothing is enabled).
+The **Scanners** column of the Hosts tab shows which integrations are on for the host, not these two switches.
 
 #### Default profile
 
@@ -4319,7 +4309,7 @@ The **Hosts** tab shows a row per compliance-enabled host. This is your work lis
 | Passed / Failed / Skipped | Click the count to deep-link into the Scan Results tab, filtered by this host and that status. |
 | Scanner status | `Scanned`, `Enabled`, or `-`; whether the agent has actually produced a scan, has the scanner enabled without results, or has no scanner integration active. |
 | Mode | `Scheduled`, `On-demand`, or `Disabled`: this host's `compliance_mode`. |
-| Scanners | Which scanners are enabled per host: `OpenSCAP`, `Docker`, `OpenSCAP, Docker`, or `-`. Macs show `mSCP` in place of `OpenSCAP`. |
+| Scanners | Which integrations are on for the host: `OpenSCAP`, `Docker`, `OpenSCAP, Docker`, or `-`. Macs show `mSCP` in place of `OpenSCAP`. The column does not show whether a single scanner is switched off. |
 
 Clicking any Passed / Failed / Skipped number pivots you straight into the Scan Results tab with the host and status filters applied, so "click the 12 Failed for hostA" gets you a filtered rule list for that host's latest scan.
 

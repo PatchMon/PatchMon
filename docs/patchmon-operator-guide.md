@@ -4202,7 +4202,7 @@ Best for a single Mac where someone is sitting at it.
 
 If **Install Homebrew** was ticked when you generated the code, the enrolment window says "Homebrew will be installed if it is missing." The agent starts the installation within 30 minutes of enrolling. An administrator must be logged in at the Mac; if not, the agent tries again every 6 hours. After a failed installation it waits at least 24 hours, or at least an hour when GitHub's rate limit was the reason.
 
-An enrolment code can only be generated while the host's plaintext API key is on screen: straight after the host is created, or after **Regenerate** on **Host Detail → Deploy Agent → API Credentials**. Each code carries the server URL, a single-use bootstrap token, your **Ignore SSL self-signed** setting, and whether to install Homebrew. It does not contain the API key.
+An enrolment code can only be generated while the host's plaintext API key is on screen: straight after the host is created, or after **Regenerate** on the host's page (the key icon **View host credentials**, then **Quick Install**). Each code carries the server URL, a single-use bootstrap token, your **Ignore SSL self-signed** setting, and whether to install Homebrew. It does not contain the API key.
 
 If the server has no installer package, the download fails with "The macOS installer package is not available on this server yet". Use the Terminal method instead.
 
@@ -4302,7 +4302,7 @@ When an enrolled Mac is re-enrolled (`enroll --force`, or **Re-enrol…** in the
 
 The notice is best effort. If the current server cannot be reached within 10 seconds, re-enrolment still goes ahead, and `enroll` prints "notice: could not notify the current PatchMon server of this re-enrolment" with the reason. First enrolments send no notice.
 
-The alert type is `host_reenrolled`. It is on by default and routed to Internal Alerts; route it to other channels from **Settings → Alert Channels** (see the Admin Guide, *Alerts Overview*).
+The alert type is `host_reenrolled`. It is on by default and routed to Internal Alerts; add a rule in **Reporting → Event Rules** to send it to other channels (see the Admin Guide, *Alerts Overview*).
 
 #### macOS file locations
 
@@ -8323,7 +8323,7 @@ sudo cat /etc/patchmon/credentials.yml
 ```bash
 # Reconfigure using the credentials shown at enrolment time.
 # If you don't have them, regenerate from the UI:
-#   Hosts -> <host> -> Show Credentials -> Regenerate
+#   Hosts -> <host> -> key icon (View host credentials) -> Quick Install -> Regenerate
 sudo patchmon-agent config set-api <API_ID> <API_KEY> <SERVER_URL>
 ```
 
