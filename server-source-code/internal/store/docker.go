@@ -195,7 +195,7 @@ func (s *DockerStore) ListContainers(ctx context.Context, params ContainerListPa
 		hostMap[h.ID] = h
 	}
 
-	annotated := convertContainers(containers)
+	annotated := convertListedContainers(containers)
 	if err := annotateContainers(ctx, d.Queries, annotated); err != nil {
 		return nil, 0, err
 	}
@@ -419,6 +419,14 @@ func (s *DockerStore) GetImage(ctx context.Context, id string) (*ImageDetail, er
 		TotalContainers: len(containers),
 		TotalHosts:      len(hosts),
 	}, nil
+}
+
+func convertListedContainers(rows []db.ListContainersRow) []models.DockerContainer {
+	out := make([]models.DockerContainer, len(rows))
+	for i := range rows {
+		out[i] = dbDockerContainerToModel(db.DockerContainer(rows[i]))
+	}
+	return out
 }
 
 func convertContainers(dc []db.DockerContainer) []models.DockerContainer {
@@ -667,7 +675,7 @@ func (s *DockerStore) ListVolumes(ctx context.Context, params VolumeListParams) 
 	out := make([]VolumeWithHost, len(volumes))
 	for i := range volumes {
 		out[i] = VolumeWithHost{
-			DockerVolume: dbDockerVolumeToModel(volumes[i]),
+			DockerVolume: dbDockerVolumeToModel(db.DockerVolume(volumes[i])),
 			Hosts:        hostMap[volumes[i].HostID],
 		}
 	}
@@ -773,7 +781,7 @@ func (s *DockerStore) ListNetworks(ctx context.Context, params NetworkListParams
 	out := make([]NetworkWithHost, len(networks))
 	for i := range networks {
 		out[i] = NetworkWithHost{
-			DockerNetwork: dbDockerNetworkToModel(networks[i]),
+			DockerNetwork: dbDockerNetworkToModel(db.DockerNetwork(networks[i])),
 			Hosts:         hostMap[networks[i].HostID],
 		}
 	}

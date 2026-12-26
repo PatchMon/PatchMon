@@ -201,6 +201,7 @@ type Querier interface {
 	CountComplianceResultsByScan(ctx context.Context, arg CountComplianceResultsByScanParams) (int64, error)
 	CountComplianceScansByHost(ctx context.Context, hostID string) (int64, error)
 	CountComplianceScansHistory(ctx context.Context, arg CountComplianceScansHistoryParams) (int64, error)
+	CountComplianceWarningsBySection(ctx context.Context, scanID string) ([]CountComplianceWarningsBySectionRow, error)
 	CountContainers(ctx context.Context, arg CountContainersParams) (int32, error)
 	CountContainersByImageID(ctx context.Context, imageID *string) (int32, error)
 	// Other member hosts disrupted now: dispatched patch runs (unless reboots only), reboots in progress, a run
@@ -429,6 +430,7 @@ type Querier interface {
 	GetComplianceResultSeverityBreakdown(ctx context.Context, scanID string) ([]GetComplianceResultSeverityBreakdownRow, error)
 	GetComplianceResultSeverityBreakdownForScans(ctx context.Context, dollar_1 []string) ([]GetComplianceResultSeverityBreakdownForScansRow, error)
 	GetComplianceResultStatusBreakdown(ctx context.Context, scanID string) ([]GetComplianceResultStatusBreakdownRow, error)
+	// One row for each host, so the texts are cut here. The results of a scan have them whole.
 	GetComplianceResultsForRuleFromScans(ctx context.Context, arg GetComplianceResultsForRuleFromScansParams) ([]GetComplianceResultsForRuleFromScansRow, error)
 	GetComplianceRuleByID(ctx context.Context, id string) (GetComplianceRuleByIDRow, error)
 	GetComplianceRuleByProfileAndRef(ctx context.Context, arg GetComplianceRuleByProfileAndRefParams) (ComplianceRule, error)
@@ -787,7 +789,8 @@ type Querier interface {
 	ListComplianceRulesByProfile(ctx context.Context, profileID string) ([]ComplianceRule, error)
 	ListComplianceScansByHost(ctx context.Context, arg ListComplianceScansByHostParams) ([]ListComplianceScansByHostRow, error)
 	ListComplianceScansHistory(ctx context.Context, arg ListComplianceScansHistoryParams) ([]ListComplianceScansHistoryRow, error)
-	ListContainers(ctx context.Context, arg ListContainersParams) ([]DockerContainer, error)
+	// Up to 10,000 rows, so large label sets are left out. The detail query has them.
+	ListContainers(ctx context.Context, arg ListContainersParams) ([]ListContainersRow, error)
 	ListCoordinationRuleNames(ctx context.Context, ids []string) ([]ListCoordinationRuleNamesRow, error)
 	ListCoordinationRuleTargets(ctx context.Context, ruleIds []string) ([]ListCoordinationRuleTargetsRow, error)
 	ListCoordinationRules(ctx context.Context) ([]CoordinationRule, error)
@@ -842,14 +845,15 @@ type Querier interface {
 	ListMCPPatchRequestsNamed(ctx context.Context) ([]ListMCPPatchRequestsNamedRow, error)
 	ListMCPUserConnections(ctx context.Context, userID string) ([]ListMCPUserConnectionsRow, error)
 	ListNeedingUpdates(ctx context.Context) ([]ListNeedingUpdatesRow, error)
-	ListNetworks(ctx context.Context, arg ListNetworksParams) ([]DockerNetwork, error)
+	// Up to 10,000 rows, so large label sets are left out. The detail query has them.
+	ListNetworks(ctx context.Context, arg ListNetworksParams) ([]ListNetworksRow, error)
 	ListNotificationDeliveryLog(ctx context.Context, arg ListNotificationDeliveryLogParams) ([]NotificationDeliveryLog, error)
 	ListNotificationDestinations(ctx context.Context) ([]NotificationDestination, error)
 	ListNotificationRoutes(ctx context.Context) ([]ListNotificationRoutesRow, error)
 	ListNotificationRoutesForEvent(ctx context.Context, dollar_1 string) ([]ListNotificationRoutesForEventRow, error)
 	ListOrphanedContainers(ctx context.Context) ([]ListOrphanedContainersRow, error)
 	ListOrphanedImages(ctx context.Context) ([]ListOrphanedImagesRow, error)
-	ListOrphanedPackages(ctx context.Context) ([]ListOrphanedPackagesRow, error)
+	ListOrphanedPackages(ctx context.Context) ([]string, error)
 	ListOrphanedRepositories(ctx context.Context) ([]ListOrphanedRepositoriesRow, error)
 	ListOtherUserEmails(ctx context.Context, arg ListOtherUserEmailsParams) ([]string, error)
 	// Keep the winner's ORDER BY in step with GetAssignedPolicyForHost.
@@ -866,6 +870,7 @@ type Querier interface {
 	ListPatchRunItems(ctx context.Context, patchRunID string) ([]PatchRunItem, error)
 	// The 'status' filter is a comma-separated list of statuses. The pseudo-value
 	// 'active' matches the in-flight runs that block a host: queued, pending_validation, running.
+	// No list of runs reads shell_output: one run can have 2 MB. GetPatchRunByID does.
 	ListPatchRuns(ctx context.Context, arg ListPatchRunsParams) ([]ListPatchRunsRow, error)
 	ListPatchRunsByPackage(ctx context.Context, arg ListPatchRunsByPackageParams) ([]ListPatchRunsByPackageRow, error)
 	ListPatchRunsByStatus(ctx context.Context, hostIds []string) ([]ListPatchRunsByStatusRow, error)
@@ -920,7 +925,8 @@ type Querier interface {
 	ListUpdateHistoryByDateRange(ctx context.Context, arg ListUpdateHistoryByDateRangeParams) ([]ListUpdateHistoryByDateRangeRow, error)
 	ListUserIDsByRole(ctx context.Context, role string) ([]string, error)
 	ListUsers(ctx context.Context, arg ListUsersParams) ([]User, error)
-	ListVolumes(ctx context.Context, arg ListVolumesParams) ([]DockerVolume, error)
+	// Up to 10,000 rows, so large label sets are left out. The detail query has them.
+	ListVolumes(ctx context.Context, arg ListVolumesParams) ([]ListVolumesRow, error)
 	ListVulnCveHostSample(ctx context.Context, arg ListVulnCveHostSampleParams) ([]ListVulnCveHostSampleRow, error)
 	ListVulnCveIDsAfter(ctx context.Context, arg ListVulnCveIDsAfterParams) ([]string, error)
 	ListVulnCveInfo(ctx context.Context, ids []string) ([]ListVulnCveInfoRow, error)

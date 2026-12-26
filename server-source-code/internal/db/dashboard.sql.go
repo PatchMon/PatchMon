@@ -686,7 +686,7 @@ func (q *Queries) GetHostPackageStats(ctx context.Context, hostID string) (GetHo
 const getHostPackagesForScopedApi = `-- name: GetHostPackagesForScopedApi :many
 SELECT hp.id, hp.host_id, hp.package_id, hp.current_version, hp.available_version,
     hp.needs_update, hp.is_security_update, hp.last_checked,
-    p.name as pkg_name, p.description as pkg_description, p.category as pkg_category
+    p.name as pkg_name, COALESCE((CASE WHEN octet_length(p.description) <= 4096 THEN p.description ELSE left(p.description, 1000) || ' [...]' END), '')::text AS pkg_description, p.category as pkg_category
 FROM host_packages hp
 JOIN packages p ON p.id = hp.package_id
 WHERE hp.host_id = $1
@@ -703,7 +703,7 @@ type GetHostPackagesForScopedApiRow struct {
 	IsSecurityUpdate bool             `json:"is_security_update"`
 	LastChecked      pgtype.Timestamp `json:"last_checked"`
 	PkgName          string           `json:"pkg_name"`
-	PkgDescription   *string          `json:"pkg_description"`
+	PkgDescription   string           `json:"pkg_description"`
 	PkgCategory      *string          `json:"pkg_category"`
 }
 

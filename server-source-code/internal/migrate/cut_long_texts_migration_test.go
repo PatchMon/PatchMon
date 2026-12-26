@@ -16,14 +16,14 @@ func TestLongAgentTextsAreCutByTheUpgrade(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	migrateTo(t, pmmigrate.Open, dbURL, 125)
+	migrateTo(t, pmmigrate.Open, dbURL, 126)
 	for _, h := range []struct{ id, text, ifaces string }{{"long", `repeat('é<', 1000000)`, `'[{"name":"eth0"}]'`}, {"usual", `repeat('x', 500)`, `NULL`}} {
 		exec(`INSERT INTO hosts (id, friendly_name, os_type, os_version, api_id, api_key, updated_at, cpu_model, kernel_version, system_uptime, hostname, network_interfaces, compliance_scanner_status)
 			VALUES ('` + h.id + `', '` + h.id + `', 'debian', ` + h.text + `, '` + h.id + `', '` + h.id + `', NOW(), ` + h.text + `, NULL, ` + h.text + `, 'web-1', ` + h.ifaces + `,
 			jsonb_build_object('status', 'ready', 'install_events', jsonb_build_array(jsonb_build_object('message', ` + h.text + `))))`)
 		exec(`INSERT INTO docker_containers (id, host_id, container_id, name, image_name, status, created_at, updated_at, labels) VALUES ('` + h.id + `', '` + h.id + `', 'c', 'n', 'i', 'running', NOW(), NOW(),
 			jsonb_build_object('a', ` + h.text + `))`)
-		exec(`INSERT INTO patch_runs (id, host_id, job_id, patch_type, status, shell_output, created_at, updated_at) VALUES ('` + h.id + `', '` + h.id + `', 'j', 'patch_all', 'completed', repeat(` + h.text + `, 4), NOW(), NOW())`)
+		exec(`INSERT INTO patch_runs (id, host_id, job_id, patch_type, status, error_message, shell_output, created_at, updated_at) VALUES ('` + h.id + `', '` + h.id + `', 'j', 'patch_all', 'failed', ` + h.text + `, repeat(` + h.text + `, 4), NOW(), NOW())`)
 		exec(`INSERT INTO packages (id, name, description, updated_at) VALUES ('` + h.id + `', '` + h.id + `', ` + h.text + `, NOW())`)
 	}
 	versions := func() (v string) {
@@ -43,7 +43,7 @@ func TestLongAgentTextsAreCutByTheUpgrade(t *testing.T) {
 		return
 	}
 	untouched := usual()
-	migrateTo(t, pmmigrate.Open, dbURL, 126)
+	migrateTo(t, pmmigrate.Open, dbURL, 127)
 	if got := usual(); got != untouched {
 		t.Errorf("rows within the limits were written: %s, before %s", got, untouched)
 	}
@@ -62,6 +62,7 @@ func TestLongAgentTextsAreCutByTheUpgrade(t *testing.T) {
 		`SELECT count(*) FROM hosts WHERE id = 'long' AND network_interfaces = '[{"name":"eth0"}]'`:                   1,
 		`SELECT count(*) FROM hosts WHERE id = 'long' AND compliance_scanner_status = '{"status":"ready"}'`:           1,
 		`SELECT count(*) FROM docker_containers WHERE id = 'long' AND labels IS NULL`:                                 1,
+		`SELECT length(error_message) FROM patch_runs WHERE id = 'long'`:                                              16384,
 		`SELECT length(description) FROM packages WHERE id = 'long'`:                                                  131072,
 		`SELECT count(*) FROM patch_runs WHERE id = 'long' AND shell_output LIKE '%The rest was left out%'`:           1,
 		`SELECT length(os_version) FROM hosts WHERE id = 'usual'`:                                                     500,
@@ -75,8 +76,8 @@ func TestLongAgentTextsAreCutByTheUpgrade(t *testing.T) {
 		}
 	}
 	once := versions()
-	migrateTo(t, pmmigrate.Open, dbURL, 125)
 	migrateTo(t, pmmigrate.Open, dbURL, 126)
+	migrateTo(t, pmmigrate.Open, dbURL, 127)
 	if twice := versions(); twice != once {
 		t.Errorf("the second run wrote rows: %s, before %s", twice, once)
 	}
