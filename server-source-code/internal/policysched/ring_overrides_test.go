@@ -1,6 +1,10 @@
 package policysched_test
 
 import (
+	"context"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -91,13 +95,14 @@ func TestARolloutLeavesOutHostsSetToManual(t *testing.T) {
 
 func TestAHostSetToManualDuringARolloutIsLeftOutOfItsRing(t *testing.T) {
 	f := newFixture(t)
-	for _, h := range []string{"a", "b", "c"} {
+	for _, h := range []string{"a", "b", "b2", "c"} {
 		f.host(h, "")
 		f.pkg(h, "openssl", "1", "2")
 	}
-	f.policy("nightly", ringedNightly, "a", "b", "c")
+	f.pkg("b2", "openssl", "2", "2")
+	f.policy("nightly", ringedNightly, "a", "b", "b2", "c")
 	f.ring("nightly", 1, 0, `[{"type":"host","id":"a"}]`)
-	f.ring("nightly", 2, 0, `[{"type":"host","id":"b"}]`)
+	f.ring("nightly", 2, 0, `[{"type":"host","id":"b"},{"type":"host","id":"b2"}]`)
 	f.ring("nightly", 3, 0, `[{"type":"host","id":"c"}]`)
 	f.sweep(window, "", "")
 	f.finishRuns("completed", "a")
@@ -219,13 +224,14 @@ func TestARingHostWithItsOwnWindowGoesBackWhenThatWindowCloses(t *testing.T) {
 	if runs := f.take(); hostsOf(runs) != "b" {
 		t.Fatalf("outside a's window: %q, want b only", hostsOf(runs))
 	}
+	f.finishRuns("completed", "b")
+	f.pkg("b", "openssl", "2", "2")
 	own := time.Date(2026, 6, 1, 22, 5, 0, 0, time.UTC)
 	f.sweep(own, "", "")
 	if runs := f.take(); hostsOf(runs) != "a" {
 		t.Fatalf("in a's window: %q", hostsOf(runs))
 	}
 	f.exec(`UPDATE patch_runs SET status = 'timed_out', error_message = $1 WHERE host_id = 'a'`, store.WindowClosedMessage)
-	f.finishRuns("completed", "b")
 	f.sweep(own.Add(30*time.Minute), "", "")
 	id, status, _, reason := f.rollout("avail")
 	if st, _ := f.ringHost(id, "a"); st != policysched.RingHostPending || status != policysched.RolloutRunning {
@@ -257,5 +263,205 @@ func TestRingRunsFollowTheHostsOwnApprovalScopeAndReboot(t *testing.T) {
 	}
 	if b := runs[1]; b.PendingApproval || b.Security || b.RebootPolicy != "always" {
 		t.Errorf("b must follow the policy: %+v", b)
+	}
+}
+
+func (f *fixture) sweepWatchingHalts(at time.Time, halted *[]string, offline ...string) {
+	f.t.Helper()
+	deps := f.deps(at)
+	deps.HostOnline = func(apiID, _ string) bool { return !slices.Contains(offline, apiID) }
+	deps.RolloutHalted = func(_ context.Context, _, _, reason string) { *halted = append(*halted, reason) }
+	if _, err := policysched.Sweep(f.ctx, f.d, "", "", deps); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+func TestARingWithoutASuccessHaltsTheRollout(t *testing.T) {
+	for name, tc := range map[string]struct {
+		setup func(f *fixture)
+		ring  int
+		why   string
+	}{
+		"ring 1 has only a manual host": {func(f *fixture) { f.override("a", manualTrigger) }, 1, "a: its trigger is set to Manual"},
+		"ring 1 has only a host that never reported": {func(f *fixture) {
+			f.exec(`UPDATE hosts SET status = 'pending' WHERE id = 'a'`)
+		}, 1, "a: the host has never reported"},
+		"ring 1 is empty": {func(f *fixture) {
+			f.exec(`UPDATE rollout_rings SET targets = '[]' WHERE ordinal = 1`)
+		}, 1, "it has no hosts"},
+		"ring 2 has only a manual host": {func(f *fixture) { f.override("b", manualTrigger) }, 2, "b: its trigger is set to Manual"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			for _, h := range []string{"a", "b", "c"} {
+				f.host(h, "")
+				f.pkg(h, "openssl", "1", "2")
+			}
+			f.policy("nightly", ringedNightly, "a", "b", "c")
+			for i, h := range []string{"a", "b", "c"} {
+				f.ring("nightly", i+1, 0, `[{"type":"host","id":"`+h+`"}]`)
+			}
+			tc.setup(f)
+			var halted []string
+			for _, at := range []time.Time{window, window.Add(time.Minute), window.Add(2 * time.Minute), nextDay, nextDay.Add(time.Minute)} {
+				f.sweepWatchingHalts(at, &halted)
+				for _, r := range f.take() {
+					f.finishRuns("completed", r.HostID)
+					f.pkg(r.HostID, "openssl", "2", "2")
+				}
+			}
+			_, status, ring, reason := f.rollout("nightly")
+			if status != policysched.RolloutHalted || ring != tc.ring || !strings.Contains(reason, tc.why) || len(halted) != 1 {
+				t.Errorf("%s in ring %d, %q, told %d times; want it halted in ring %d with %q", status, ring, reason, len(halted), tc.ring, tc.why)
+			}
+			if n := f.hostRuns("c"); n != 0 {
+				t.Errorf("a later ring got %d runs", n)
+			}
+		})
+	}
+}
+
+func TestResumeTriesHostsAgainThatWereLeftOut(t *testing.T) {
+	f := newFixture(t)
+	for _, h := range []string{"a", "b"} {
+		f.host(h, "")
+		f.pkg(h, "openssl", "1", "2")
+	}
+	f.override("a", manualTrigger)
+	f.policy("nightly", ringedNightly, "a", "b")
+	f.ring("nightly", 1, 0, `[{"type":"host","id":"a"}]`)
+	f.ring("nightly", 2, 0, `[{"type":"host","id":"b"}]`)
+	f.sweep(window, "", "")
+	id, status, _, _ := f.rollout("nightly")
+	if status != policysched.RolloutHalted {
+		t.Fatalf("rollout %s", status)
+	}
+	f.exec(`DELETE FROM host_policy_overrides WHERE host_id = 'a'`)
+	if err := store.NewPoliciesStore(f.d).ResumeRollout(f.ctx, id, 1, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	f.sweep(window.Add(time.Minute), "", "")
+	if runs := f.take(); hostsOf(runs) != "a" {
+		t.Errorf("after the resume: %q, want a", hostsOf(runs))
+	}
+}
+
+func TestAHostWaitingForItsOwnWindowDoesNotStopTheRingsWait(t *testing.T) {
+	f := newFixture(t)
+	for _, h := range []string{"b", "c", "z"} {
+		f.host(h, "")
+		f.pkg(h, "openssl", "1", "2")
+	}
+	f.override("z", `"schedule":{"recurrence":"monthly","monthday":28,"window_start":"22:00","window_minutes":30}`)
+	f.policy("nightly", ringedNightly, "b", "c", "z")
+	f.ring("nightly", 1, 0, `[{"type":"host","id":"b"},{"type":"host","id":"z"}]`)
+	f.ring("nightly", 2, 0, `[{"type":"host","id":"c"}]`)
+	f.sweep(window, "", "")
+	f.take()
+	f.finishRuns("completed", "b")
+	f.pkg("b", "openssl", "2", "2")
+	var halted []string
+	f.sweepWatchingHalts(window.Add(time.Hour), &halted, "b")
+	if len(halted) != 0 {
+		t.Fatalf("halted within the ring's wait: %v", halted)
+	}
+	f.sweepWatchingHalts(window.Add(3*time.Hour), &halted, "b")
+	if _, status, _, reason := f.rollout("nightly"); status != policysched.RolloutHalted || !strings.Contains(reason, "b: offline") {
+		t.Errorf("%s %q, want it halted because b is offline", status, reason)
+	}
+}
+
+func TestARingHostWithItsOwnWindowWaitsForItsRingsTurn(t *testing.T) {
+	f := newFixture(t)
+	for _, h := range []string{"a", "z"} {
+		f.host(h, "")
+		f.pkg(h, "openssl", "1", "2")
+	}
+	f.override("z", `"schedule":{"window_start":"02:30","window_minutes":600}`)
+	f.policy("nightly", ringedNightly, "a", "z")
+	f.ring("nightly", 1, 0, `[{"type":"host","id":"a"}]`)
+	f.ring("nightly", 2, 0, `[{"type":"host","id":"z"}]`)
+	f.sweep(window, "", "")
+	f.take()
+	f.finishRuns("completed", "a")
+	f.pkg("a", "openssl", "2", "2")
+	f.sweep(window.Add(time.Minute), "", "")
+	f.sweep(window.Add(40*time.Minute), "", "")
+	if runs := f.take(); len(runs) != 0 {
+		t.Fatalf("ring 2 starts in the policy's next window, not in z's window of today: %+v", runs)
+	}
+	f.sweep(nextDay.Add(40*time.Minute), "", "")
+	if runs := f.take(); hostsOf(runs) != "z" {
+		t.Errorf("once ring 2 has started, z runs in its own window: %q", hostsOf(runs))
+	}
+}
+
+func TestUpdatesOnAManualHostStartNoRollout(t *testing.T) {
+	f := newFixture(t)
+	f.host("a", "")
+	f.host("b", "")
+	f.pkg("a", "openssl", "1", "2")
+	f.override("a", manualTrigger)
+	f.policy("avail", `{"version":1,"schedule":{"trigger":"on_available"}}`, "a", "b")
+	f.ring("avail", 1, 0, `[{"type":"host","id":"a"},{"type":"host","id":"b"}]`)
+	f.sweep(window, "", "")
+	if n := f.count(`SELECT count(*) FROM rollouts`); n != 0 {
+		t.Errorf("rollouts: %d", n)
+	}
+}
+
+func TestARingRunCancelledBecauseItsHostIsManualLeavesTheHostOut(t *testing.T) {
+	f := newFixture(t)
+	for _, h := range []string{"a", "b"} {
+		f.host(h, "")
+		f.pkg(h, "openssl", "1", "2")
+	}
+	f.policy("nightly", ringedNightly, "a", "b")
+	f.ring("nightly", 1, 0, `[{"type":"host","id":"a"},{"type":"host","id":"b"}]`)
+	f.sweep(window, "", "")
+	f.take()
+	f.exec(`UPDATE patch_runs SET status = 'cancelled', error_message = $1 WHERE host_id = 'a'`, store.ManualTriggerMessage)
+	f.finishRuns("completed", "b")
+	f.sweep(window.Add(time.Minute), "", "")
+	id, status, _, reason := f.rollout("nightly")
+	if st, _ := f.ringHost(id, "a"); st != policysched.RingHostSkipped || status != policysched.RolloutCompleted {
+		t.Errorf("a: %s %q, rollout %s %q", st, f.ringDetail(id, "a"), status, reason)
+	}
+}
+
+func TestTheUpgradeKeepsAnExcludedRingOneHostPatching(t *testing.T) {
+	f := newFixture(t)
+	for _, h := range []string{"canary", "web"} {
+		f.host(h, "")
+		f.pkg(h, "openssl", "1", "2")
+	}
+	f.group("servers", "canary", "web")
+	f.policy("nightly", ringedNightly)
+	f.exec(`INSERT INTO policy_assignments (policy_id, target_type, target_id) VALUES ('nightly', 'group', 'servers')`)
+	f.exec(`INSERT INTO patch_policies (id, name, patch_delay_type, updated_at) VALUES ('nightly', 'Nightly', 'immediate', NOW())`)
+	f.exec(`INSERT INTO patch_policy_exclusions (id, patch_policy_id, host_id, updated_at) VALUES ('e', 'nightly', 'canary', NOW())`)
+	f.ring("nightly", 1, 0, `[{"type":"host","id":"canary"}]`)
+	f.ring("nightly", 2, 0, `[{"type":"group","id":"servers"}]`)
+	files, err := filepath.Glob("../migrate/migrations/*_patch_exclusions.up.sql")
+	if err != nil || len(files) != 1 {
+		t.Fatalf("%v %v", files, err)
+	}
+	up, err := os.ReadFile(files[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.exec(string(up))
+	for _, at := range []time.Time{window, window.Add(time.Minute), nextDay, nextDay.Add(time.Minute)} {
+		f.sweep(at, "", "")
+		for _, r := range f.take() {
+			f.finishRuns("completed", r.HostID)
+			f.pkg(r.HostID, "openssl", "2", "2")
+		}
+	}
+	if f.hostRuns("canary") != 1 || f.hostRuns("web") != 1 {
+		t.Errorf("runs after the upgrade: canary %d, web %d", f.hostRuns("canary"), f.hostRuns("web"))
+	}
+	if n := f.count(`SELECT count(*) FROM policy_upgrade_notes WHERE host_id = 'canary' AND outcome = 'ring'`); n != 1 {
+		t.Error("no note for the ring host")
 	}
 }

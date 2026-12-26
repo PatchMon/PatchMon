@@ -994,7 +994,7 @@ func (h *PoliciesHandler) ListUpgradeNotes(w http.ResponseWriter, r *http.Reques
 	out := make([]map[string]any, 0, len(notes))
 	for _, n := range notes {
 		out = append(out, map[string]any{"id": n.ID, "host_id": n.HostID, "friendly_name": n.HostFriendlyName, "policy_id": n.PolicyID, "policy_name": n.PolicyName,
-			"legacy_timing_kept": n.LegacyTimingKept, "kind": n.Kind, "created_at": tsPtr(n.CreatedAt.Time, n.CreatedAt.Valid)})
+			"legacy_timing_kept": n.LegacyTimingKept, "kind": n.Kind, "outcome": n.Outcome, "created_at": tsPtr(n.CreatedAt.Time, n.CreatedAt.Valid)})
 	}
 	JSON(w, http.StatusOK, map[string]any{"notes": out, "counts": counts, "per_kind_limit": upgradeNotesPerKind})
 }
@@ -1031,7 +1031,7 @@ func (h *PoliciesHandler) AcknowledgeUpgradeNotes(w http.ResponseWriter, r *http
 		return
 	}
 	if n > 0 {
-		h.record(r, auditEventUpgradeNotesAcked, map[string]any{"count": n})
+		h.record(r, auditEventUpgradeNotesAcked, map[string]any{"count": n, "kind": b.Kind})
 	}
 	JSON(w, http.StatusOK, map[string]any{"acknowledged": n})
 }

@@ -1,6 +1,7 @@
 package policysched_test
 
 import (
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -97,5 +98,65 @@ func TestDeletingAnApprovedRingRunLeavesItsHostOut(t *testing.T) {
 	id, _, _, _ := f.rollout("nightly")
 	if st, _ := f.ringHost(id, "a"); st != policysched.RingHostSkipped {
 		t.Errorf("a: %s", st)
+	}
+}
+
+func TestDeletingARequestThatAlreadyHasItsRunLeavesTheRunInTheRollout(t *testing.T) {
+	f := newFixture(t)
+	f.host("a", "")
+	f.pkg("a", "openssl", "1", "2")
+	f.policy("nightly", ringedNightly, "a")
+	f.ring("nightly", 1, 0, `[{"type":"host","id":"a"}]`)
+	f.sweep(window, "", "")
+	asked := f.take()[0].RunID
+	f.exec(`INSERT INTO users (id, username, email, updated_at) VALUES ('u', 'u', 'u@example.com', NOW())`)
+	f.exec(`UPDATE patch_runs SET status = 'approved' WHERE id = $1`, asked)
+	f.exec(`INSERT INTO patch_runs (id, host_id, job_id, patch_type, status, validation_run_id, approved_by_user_id, policy_snapshot, updated_at)
+	        SELECT 'approved-run', host_id, 'j2', patch_type, 'running', id, 'u', policy_snapshot, NOW() FROM patch_runs WHERE id = $1`, asked)
+	f.deleteRun(asked, "a")
+	f.ageClaims()
+	f.sweep(window.Add(10*time.Minute), "", "")
+	id, status, _, reason := f.rollout("nightly")
+	if st, _ := f.ringHost(id, "a"); st != policysched.RingHostRunning || status != policysched.RolloutRunning {
+		t.Fatalf("a: %s %q, rollout %s %q", st, f.ringDetail(id, "a"), status, reason)
+	}
+	f.finishRuns("completed", "a")
+	f.pkg("a", "openssl", "2", "2")
+	f.sweep(window.Add(11*time.Minute), "", "")
+	if st, _ := f.ringHost(id, "a"); st != policysched.RingHostSucceeded {
+		t.Errorf("a after its run: %s", st)
+	}
+}
+
+func TestDeletingTheRunOfAnApprovedRequestKeepsTheWindowCovered(t *testing.T) {
+	f := newFixture(t)
+	f.host("a", "")
+	f.policy("nightly", daily0200, "a")
+	f.sweep(window, "", "")
+	asked := f.take()[0].RunID
+	f.exec(`UPDATE patch_runs SET status = 'approved' WHERE id = $1`, asked)
+	f.exec(`INSERT INTO patch_runs (id, host_id, job_id, patch_type, status, validation_run_id, policy_snapshot, updated_at)
+	        SELECT 'approved-run', host_id, 'j2', patch_type, 'scheduled', id, policy_snapshot, NOW() FROM patch_runs WHERE id = $1`, asked)
+	f.deleteRun("approved-run", "a")
+	f.exec(`DELETE FROM patch_runs WHERE id = $1`, asked)
+	f.ageClaims()
+	f.sweep(window.Add(10*time.Minute), "", "")
+	if again := f.take(); len(again) != 0 {
+		t.Errorf("queued again: %+v", again)
+	}
+}
+
+func TestARunThatHasStartedIsNotDeleted(t *testing.T) {
+	f := newFixture(t)
+	f.host("a", "")
+	f.policy("nightly", daily0200, "a")
+	f.sweep(window, "", "")
+	run := f.take()[0].RunID
+	f.exec(`UPDATE patch_runs SET status = 'running' WHERE id = $1`, run)
+	if err := store.NewPatchRunsStore(f.d).Delete(f.ctx, run, "a", nil); !errors.Is(err, store.ErrRunNotDeletable) {
+		t.Errorf("err = %v", err)
+	}
+	if n := f.count(`SELECT count(*) FROM patch_runs r JOIN policy_fire_hosts c ON c.patch_run_id = r.id WHERE c.refusal IS NULL`); n != 1 {
+		t.Error("the run and its claim must stay as they were")
 	}
 }

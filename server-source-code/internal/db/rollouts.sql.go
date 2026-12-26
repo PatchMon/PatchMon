@@ -1089,6 +1089,17 @@ func (q *Queries) MaxRolloutRing(ctx context.Context, rolloutID string) (int32, 
 	return column_1, err
 }
 
+const moveRolloutHostToApprovedRun = `-- name: MoveRolloutHostToApprovedRun :exec
+UPDATE rollout_ring_hosts rh SET patch_run_id = a.id, updated_at = NOW()
+FROM patch_runs a
+WHERE a.validation_run_id = $1 AND rh.patch_run_id = $1 AND rh.host_id = a.host_id
+`
+
+func (q *Queries) MoveRolloutHostToApprovedRun(ctx context.Context, runID *string) error {
+	_, err := q.db.Exec(ctx, moveRolloutHostToApprovedRun, runID)
+	return err
+}
+
 const releaseRolloutHost = `-- name: ReleaseRolloutHost :exec
 UPDATE rollout_ring_hosts SET status = 'pending', patch_run_id = NULL, claimed_at = NULL, updated_at = NOW()
 WHERE id = $1 AND patch_run_id = $2
@@ -1127,16 +1138,18 @@ const resetFailedRolloutHosts = `-- name: ResetFailedRolloutHosts :execrows
 UPDATE rollout_ring_hosts rh SET status = 'pending', patch_run_id = NULL, claimed_at = NULL, detail = NULL, updated_at = NOW()
 WHERE rh.rollout_id = $1 AND rh.ring_ordinal = $2
   AND (rh.status = 'failed'
+       OR (rh.status = 'skipped' AND rh.detail = ANY($3::TEXT[]))
        OR (rh.status = 'running' AND EXISTS (SELECT 1 FROM patch_runs r WHERE r.id = rh.patch_run_id AND r.status IN ('failed', 'timed_out', 'cancelled', 'skipped', 'agent_disconnected', 'declined'))))
 `
 
 type ResetFailedRolloutHostsParams struct {
-	RolloutID   string `json:"rollout_id"`
-	RingOrdinal int32  `json:"ring_ordinal"`
+	RolloutID    string   `json:"rollout_id"`
+	RingOrdinal  int32    `json:"ring_ordinal"`
+	RetrySkipped []string `json:"retry_skipped"`
 }
 
 func (q *Queries) ResetFailedRolloutHosts(ctx context.Context, arg ResetFailedRolloutHostsParams) (int64, error) {
-	result, err := q.db.Exec(ctx, resetFailedRolloutHosts, arg.RolloutID, arg.RingOrdinal)
+	result, err := q.db.Exec(ctx, resetFailedRolloutHosts, arg.RolloutID, arg.RingOrdinal, arg.RetrySkipped)
 	if err != nil {
 		return 0, err
 	}

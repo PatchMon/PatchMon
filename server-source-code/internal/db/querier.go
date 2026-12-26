@@ -134,6 +134,7 @@ type Querier interface {
 	CancelActiveComplianceScansByHost(ctx context.Context, arg CancelActiveComplianceScansByHostParams) (int64, error)
 	CancelHostReboot(ctx context.Context, id string) (int64, error)
 	CancelRollout(ctx context.Context, arg CancelRolloutParams) (int64, error)
+	CancelUnapprovedPolicyRun(ctx context.Context, arg CancelUnapprovedPolicyRunParams) (int64, error)
 	ClaimMCPPatchRequest(ctx context.Context, arg ClaimMCPPatchRequestParams) (ClaimMCPPatchRequestRow, error)
 	// Keep the status list in step with store.IsRetryableRunStatus.
 	ClaimPatchRunRetry(ctx context.Context, arg ClaimPatchRunRetryParams) (int64, error)
@@ -740,6 +741,8 @@ type Querier interface {
 	InsertVulnScan(ctx context.Context, arg InsertVulnScanParams) error
 	InvalidateMCPOAuthCode(ctx context.Context, signature string) (int64, error)
 	InvalidateVulnMatchCacheForCves(ctx context.Context, ids []string) error
+	// Keep the conditions in step with CancelUnapprovedPolicyRun.
+	IsUnapprovedPolicyRun(ctx context.Context, id string) (bool, error)
 	IsVulnHostScanned(ctx context.Context, hostID string) (bool, error)
 	KeepAccountLinkEnrolments(ctx context.Context, arg KeepAccountLinkEnrolmentsParams) error
 	LicenseSeatLock(ctx context.Context) error
@@ -935,6 +938,7 @@ type Querier interface {
 	LockCalendarFeedsForUser(ctx context.Context, userID string) error
 	LockCoordinationRule(ctx context.Context, ruleID string) error
 	LockCoordinationRuleWrites(ctx context.Context) error
+	LockDeletablePatchRun(ctx context.Context, id string) (string, error)
 	// Locked before the pending row, in the same order as a policy write, which stamps hosts first.
 	LockHostForDelivery(ctx context.Context, id string) (LockHostForDeliveryRow, error)
 	LockHostForDisruption(ctx context.Context, hostID string) error
@@ -993,6 +997,7 @@ type Querier interface {
 	MarkVulnScanningTurnedOn(ctx context.Context, hostIds []string) error
 	MaxRolloutRing(ctx context.Context, rolloutID string) (int32, error)
 	MoveAccountLinkCluster(ctx context.Context, arg MoveAccountLinkClusterParams) (int64, error)
+	MoveRolloutHostToApprovedRun(ctx context.Context, runID *string) error
 	NextPolicyPriority(ctx context.Context) (int32, error)
 	// Who else could approve a run: an active user whose role can view hosts and manage patching, and for a run
 	// that may reboot its host also reboot hosts, as ApproveRun requires.

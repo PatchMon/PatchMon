@@ -54,9 +54,9 @@ LEFT JOIN LATERAL (
 ) w ON true;
 
 -- name: ListUnacknowledgedPolicyUpgradeNotes :many
-SELECT x.id, x.host_id, x.policy_id, x.policy_name, x.legacy_timing_kept, x.kind, x.created_at, x.host_friendly_name
+SELECT x.id, x.host_id, x.policy_id, x.policy_name, x.legacy_timing_kept, x.kind, x.outcome, x.created_at, x.host_friendly_name
 FROM (
-    SELECT n.id, n.host_id, n.policy_id, n.policy_name, n.legacy_timing_kept, n.kind, n.created_at, h.friendly_name AS host_friendly_name,
+    SELECT n.id, n.host_id, n.policy_id, n.policy_name, n.legacy_timing_kept, n.kind, n.outcome, n.created_at, h.friendly_name AS host_friendly_name,
            row_number() OVER (PARTITION BY n.kind ORDER BY n.created_at, n.host_id) AS rn
     FROM policy_upgrade_notes n JOIN hosts h ON h.id = n.host_id
     WHERE n.acknowledged_at IS NULL

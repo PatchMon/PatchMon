@@ -180,7 +180,8 @@ func (s *PoliciesStore) rolloutAction(ctx context.Context, id string, fromRing i
 }
 
 // ResumeRollout restarts a halted rollout's current ring: failed hosts, and hosts whose run ended badly,
-// get a new run and the ring's wait starts again.
+// get a new run, hosts left out for something a person can change are looked at again, and the ring's wait
+// starts again.
 func (s *PoliciesStore) ResumeRollout(ctx context.Context, id string, fromRing int32, userID *string, check RolloutCheck) error {
 	return s.rolloutAction(ctx, id, fromRing, check, func(q *db.Queries, r *db.Rollout) error {
 		if r.Status != "halted" {
@@ -190,7 +191,8 @@ func (s *PoliciesStore) ResumeRollout(ctx context.Context, id string, fromRing i
 		if _, err := q.SupersedeDisconnectedRolloutRuns(ctx, db.SupersedeDisconnectedRolloutRunsParams{RolloutID: id, RingOrdinal: r.CurrentRing, ErrorMessage: &superseded, FailureCause: patchfailure.AgentDisconnected}); err != nil {
 			return err
 		}
-		reset, err := q.ResetFailedRolloutHosts(ctx, db.ResetFailedRolloutHostsParams{RolloutID: id, RingOrdinal: r.CurrentRing})
+		reset, err := q.ResetFailedRolloutHosts(ctx, db.ResetFailedRolloutHostsParams{RolloutID: id, RingOrdinal: r.CurrentRing,
+			RetrySkipped: []string{RolloutSkippedManual, RolloutSkippedNeverReported, RolloutSkippedOtherPolicy}})
 		if err != nil {
 			return err
 		}
@@ -202,6 +204,13 @@ func (s *PoliciesStore) ResumeRollout(ctx context.Context, id string, fromRing i
 }
 
 const ringTimeoutHalt = " did not pass within "
+
+// Why a rollout leaves a host out until somebody changes it; a resume tries these hosts again.
+const (
+	RolloutSkippedManual        = "its trigger is set to Manual, so a rollout does not patch it"
+	RolloutSkippedNeverReported = "the host has never reported, so it cannot be patched"
+	RolloutSkippedOtherPolicy   = "the host is no longer under this policy"
+)
 
 // SupersededDisconnectedRunMessage ends a run whose agent disconnected once a resume retries its host.
 const SupersededDisconnectedRunMessage = "Superseded by a retry after the agent disconnected"

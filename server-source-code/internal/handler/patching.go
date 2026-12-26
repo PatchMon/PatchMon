@@ -1556,7 +1556,12 @@ func (h *PatchingHandler) DeleteRun(w http.ResponseWriter, r *http.Request) {
 			_ = h.queueInspector.DeleteTask(queue.QueuePatching, retryID)
 		}
 	}
-	if err := h.patchRuns.Delete(r.Context(), id, run.HostID, actorID(r)); err != nil {
+	err = h.patchRuns.Delete(r.Context(), id, run.HostID, actorID(r))
+	if errors.Is(err, store.ErrRunNotDeletable) {
+		JSON(w, http.StatusBadRequest, map[string]string{"error": "The run has started or ended meanwhile, so it was not deleted"})
+		return
+	}
+	if err != nil {
 		h.log.Error("patching: delete run error", "patch_run_id", id, "error", err)
 		JSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to delete patch run"})
 		return

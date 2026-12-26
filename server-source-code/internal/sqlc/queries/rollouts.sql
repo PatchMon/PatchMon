@@ -116,11 +116,17 @@ WHERE rh.rollout_id = @rollout_id AND rh.ring_ordinal = @ring_ordinal AND rh.pat
 UPDATE rollout_ring_hosts rh SET status = 'pending', patch_run_id = NULL, claimed_at = NULL, detail = NULL, updated_at = NOW()
 WHERE rh.rollout_id = @rollout_id AND rh.ring_ordinal = @ring_ordinal
   AND (rh.status = 'failed'
+       OR (rh.status = 'skipped' AND rh.detail = ANY(@retry_skipped::TEXT[]))
        OR (rh.status = 'running' AND EXISTS (SELECT 1 FROM patch_runs r WHERE r.id = rh.patch_run_id AND r.status IN ('failed', 'timed_out', 'cancelled', 'skipped', 'agent_disconnected', 'declined'))));
 
 -- name: SkipRolloutHost :execrows
 UPDATE rollout_ring_hosts SET status = 'skipped', detail = @detail, updated_at = NOW()
 WHERE rollout_id = @rollout_id AND host_id = @host_id AND ring_ordinal = @ring_ordinal AND status IN ('pending', 'running', 'failed', 'succeeded');
+
+-- name: MoveRolloutHostToApprovedRun :exec
+UPDATE rollout_ring_hosts rh SET patch_run_id = a.id, updated_at = NOW()
+FROM patch_runs a
+WHERE a.validation_run_id = @run_id AND rh.patch_run_id = @run_id AND rh.host_id = a.host_id;
 
 -- name: SkipRolloutHostOfRun :many
 UPDATE rollout_ring_hosts rh SET status = 'skipped', detail = @detail, updated_at = NOW()

@@ -52,13 +52,22 @@ const TABS = [
 	{ id: "overrides", label: "Host overrides", icon: Server },
 ];
 
+const EXCLUSION_OUTCOMES = {
+	set_to_manual: "Its trigger is now Manual.",
+	ring: "Not changed, because a rollout ring names this host: it is patched with its ring.",
+	own_schedule:
+		"Not changed, because its override has a schedule of its own: it is patched by it.",
+	not_applied:
+		"Not changed, because that policy does not apply to it now. It would be patched if that changes.",
+};
+
 const NOTE_KINDS = {
 	patch_exclusion: {
 		title: (n) =>
 			`${n} ${n === 1 ? "host was" : "hosts were"} excluded from a patch policy before the upgrade`,
-		body: "Host Policies have no exclusions, so the upgrade set the trigger of these hosts to Manual in a host override: no policy patches them on its own. To let a host follow its policy, set the trigger in its override to Inherit. If it should follow another policy than the one it was excluded from, assign that policy to the host itself first.",
+		body: "Host Policies have no exclusions. Where the policy a host was excluded from now applies to it, the upgrade set its trigger to Manual in a host override, so no policy patches it on its own. Some hosts were left as they are: the list says which and why. Set the trigger of a host to Manual if no policy should patch it, or to Inherit if it should follow its policy.",
 		detail: (note) =>
-			`Was excluded from ${note.policy_name}, trigger set to Manual`,
+			`Was excluded from ${note.policy_name}. ${EXCLUSION_OUTCOMES[note.outcome] ?? EXCLUSION_OUTCOMES.set_to_manual}`,
 	},
 	multi_group: {
 		title: (n) =>
@@ -70,7 +79,7 @@ const NOTE_KINDS = {
 	legacy_integrations: {
 		title: (n) =>
 			`${n} ${n === 1 ? "host keeps its" : "hosts keep their"} integration settings from before the upgrade`,
-		body: "The upgrade copied each host's Docker, compliance mode, OpenSCAP and Docker Bench settings into a host override, so nothing changed on the host. While the override sets them, the integration settings of the host's policies do not apply to it. To let a host follow its policy, remove those settings from its override, or remove the override.",
+		body: "The upgrade copied each host's Docker, compliance mode, OpenSCAP and Docker Bench settings into a host override, so nothing changed on the host. While the override sets them, the integration settings of the host's policies do not apply to it. To let a host follow its policy, remove those settings from its override, or remove the override. Removing the override also removes a Manual trigger set in it.",
 		detail: () => "Integration settings kept in its host override",
 	},
 };

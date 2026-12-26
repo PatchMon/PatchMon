@@ -37,9 +37,18 @@ describe("upgrade notes", () => {
 					friendly_name: "prod-db-01",
 					policy_name: "Nightly",
 					kind: "patch_exclusion",
+					outcome: "set_to_manual",
+				},
+				{
+					id: "n2",
+					host_id: "h2",
+					friendly_name: "canary-01",
+					policy_name: "Nightly",
+					kind: "patch_exclusion",
+					outcome: "ring",
 				},
 			],
-			counts: { patch_exclusion: 1 },
+			counts: { patch_exclusion: 2 },
 		});
 		acknowledge.mockResolvedValue({ acknowledged: 1 });
 	});
@@ -55,7 +64,7 @@ describe("upgrade notes", () => {
 		);
 		expect(
 			await screen.findByText(
-				"1 host was excluded from a patch policy before the upgrade",
+				"2 hosts were excluded from a patch policy before the upgrade",
 			),
 		).toBeInTheDocument();
 		await user.click(screen.getByRole("button", { name: "Show hosts" }));
@@ -64,7 +73,10 @@ describe("upgrade notes", () => {
 			"/policies?tab=overrides&host=h1",
 		);
 		expect(
-			screen.getByText("Was excluded from Nightly, trigger set to Manual"),
+			screen.getByText("Was excluded from Nightly. Its trigger is now Manual."),
+		).toBeInTheDocument();
+		expect(
+			screen.getByText(/a rollout ring names this host/),
 		).toBeInTheDocument();
 		await user.click(screen.getByRole("button", { name: "Acknowledge" }));
 		expect(acknowledge).toHaveBeenCalledWith("patch_exclusion");

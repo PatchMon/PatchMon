@@ -1592,6 +1592,7 @@ CREATE TABLE IF NOT EXISTS policy_upgrade_notes (
     kind TEXT NOT NULL CHECK (kind IN ('multi_group', 'legacy_integrations', 'patch_exclusion')),
     created_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
     acknowledged_at TIMESTAMP(3),
+    outcome TEXT,
     UNIQUE (host_id, kind)
 );
 
