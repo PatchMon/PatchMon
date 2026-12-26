@@ -313,6 +313,26 @@ describe("an opened client of the shared workspace", () => {
 		expect(warning).toHaveTextContent("None of those clients can see it");
 	});
 
+	it.each([
+		["Open in Users", false],
+		["Add user", true],
+	])("%s leads to the Users page of this client", async (link, adds) => {
+		await open();
+		const details = await openClient("Coastline Cars");
+		fireEvent.click(details.getByRole("link", { name: link }));
+		await waitFor(() => expect(address()).toMatch(/^\/settings\/users/));
+		expect(address()).toContain("client=c1");
+		await screen.findAllByText("sam@coastline.example");
+		expect(screen.queryByText("kit@provider.example")).toBeNull();
+		if (adds) {
+			await screen.findByRole("dialog");
+			expect(await dialog().findByLabelText(/^Client/)).toHaveValue("c1");
+		} else {
+			expect(screen.queryByRole("dialog")).toBeNull();
+		}
+		expect(screen.queryByRole("link", { name: "Clients" })).toBeNull();
+	});
+
 	it("is changed and deleted here, with a reason when it cannot be", async () => {
 		const { sent } = await open({
 			writes: {
