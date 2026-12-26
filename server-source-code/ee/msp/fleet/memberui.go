@@ -69,6 +69,8 @@ type membershipView struct {
 	Last       *lastView      `json:"last"`
 
 	Licence *memberLicenceView `json:"licence"`
+	// LeavesOnlyHere is true while this server counts as a copy: leaving tells nobody and keeps the licence.
+	LeavesOnlyHere bool `json:"leaves_only_here"`
 }
 
 func viewHome(row db.MspFleetHome) homeView {
@@ -87,6 +89,7 @@ func loadMembership(ctx context.Context, d *database.DB, lic *license.Service, e
 		if cur.State == stateJoined {
 			v.JoinedAt = timeOrNil(cur.JoinedAt)
 			v.Reports = &reportsView{LastOkAt: timeOrNil(cur.LastOkAt), NextAt: timeOrNil(cur.NextAt), Failures: cur.Failures, LastError: cur.LastError}
+			v.LeavesOnlyHere = copied(cur, lic.ClusterIdentifier(ctx))
 			v.Licence, err = viewMemberLicence(ctx, d, lic, cur.ID)
 			return v, err
 		}

@@ -34,7 +34,7 @@ var (
 	packageQuery = runPackageQuery
 )
 
-// InstallStagedSSG installs agent-staged content into the helper's own directory once its signature verifies.
+// InstallStagedSSG installs staged content into PatchMon's own content directory once its signature verifies.
 func InstallStagedSSG(logger *logrus.Logger, stageDir, file, version, signature string, ownerUID int) error {
 	if !privileged.ValidSSGFile(file) {
 		return fmt.Errorf("invalid SSG file name %q", file)

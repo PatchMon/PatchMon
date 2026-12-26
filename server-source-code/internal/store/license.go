@@ -40,6 +40,7 @@ type LicenseState struct {
 	TrialEmail            string
 	UpdatedAt             *time.Time
 	SupportTier           string
+	UpdatedByUserID       string
 }
 
 // InstallIdentity is the immutable identity of one context's database.
@@ -207,6 +208,7 @@ func (s *LicenseStore) State(ctx context.Context) (*LicenseState, error) {
 		TrialEmail:            strOrEmpty(r.TrialEmail),
 		UpdatedAt:             tsPtr(r.UpdatedAt),
 		SupportTier:           strOrEmpty(r.SupportTier),
+		UpdatedByUserID:       strOrEmpty(r.UpdatedByUserID),
 	}, nil
 }
 

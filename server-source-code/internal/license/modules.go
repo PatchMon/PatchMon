@@ -48,12 +48,12 @@ var coreModules = []ModuleInfo{
 }
 
 type registry struct {
-	mu       sync.RWMutex
-	modules  []ModuleInfo
-	limits   []LimitInfo
-	uiFlags  map[string]func(Entitlements) string
-	joinedOn JoinedOn
-	install  []string
+	mu      sync.RWMutex
+	modules []ModuleInfo
+	limits  []LimitInfo
+	uiFlags map[string]func(Entitlements) string
+	fleet   Fleet
+	install []string
 }
 
 var reg = &registry{}
@@ -94,20 +94,25 @@ func installModules() []string {
 	return reg.install
 }
 
-// JoinedOn returns the database cluster on which this server joined the fleet that a provided licence came from, or "" when that is not known.
-type JoinedOn func(ctx context.Context, d *database.DB, activationID string) (cluster string, err error)
-
-// RegisterJoinedOn sets the lookup that keeps a copied server from ending the licence of the original; only ee.Register calls it.
-func RegisterJoinedOn(fn JoinedOn) {
-	reg.mu.Lock()
-	defer reg.mu.Unlock()
-	reg.joinedOn = fn
+// Fleet is what this package asks about the fleet a provided licence came from.
+type Fleet struct {
+	// JoinedOn returns the database cluster on which this server joined it, or "" when that is not known. It keeps a copied server from ending the licence of the original.
+	JoinedOn func(ctx context.Context, d *database.DB, activationID string) (cluster string, err error)
+	// Joined reports whether this server is in a fleet now.
+	Joined func(ctx context.Context, d *database.DB) (bool, error)
 }
 
-func registeredJoinedOn() JoinedOn {
+// RegisterFleet sets these lookups; only ee.Register calls it.
+func RegisterFleet(f Fleet) {
+	reg.mu.Lock()
+	defer reg.mu.Unlock()
+	reg.fleet = f
+}
+
+func registeredFleet() Fleet {
 	reg.mu.RLock()
 	defer reg.mu.RUnlock()
-	return reg.joinedOn
+	return reg.fleet
 }
 
 // RegisterLimit adds a licence limit key; only ee.Register calls it.

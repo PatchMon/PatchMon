@@ -11,6 +11,7 @@ import (
 	"time"
 
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/license/licensetest"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/license/licfmt"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
@@ -845,6 +846,8 @@ func TestAServerWithoutAFleetMakesNoNewCall(t *testing.T) {
 }
 
 func TestProvidedLicenceStatusAndNotice(t *testing.T) {
+	RegisterFleet(Fleet{Joined: func(context.Context, *database.DB) (bool, error) { return true, nil }})
+	t.Cleanup(func() { RegisterFleet(Fleet{}) })
 	x := newProvidedFixture(t)
 	x.own(licensetest.Licence{Plan: "pro"})
 	s, err := x.svc.Status(x.ctx)
@@ -1076,17 +1079,39 @@ func TestAnUnclearAnswerToAReactivationKeepsTheSuspension(t *testing.T) {
 	}
 }
 
-func TestAProvidedLicenceIsNotReleasedOutsideItsFleet(t *testing.T) {
+func TestAProvidedLicenceIsReleasedByLeavingItsFleet(t *testing.T) {
+	inFleet, broken := true, error(nil)
+	RegisterFleet(Fleet{Joined: func(context.Context, *database.DB) (bool, error) { return inFleet, broken }})
+	t.Cleanup(func() { RegisterFleet(Fleet{}) })
 	for _, localOnly := range []bool{false, true} {
 		x := newProvidedFixture(t)
+		offered := func() any {
+			s, err := x.svc.Status(x.ctx)
+			x.must(err)
+			return s.Actions["release"]
+		}
 		l := x.installed()
-		if err := x.svc.Release(x.ctx, "", localOnly); flowCode(err) != "leave_fleet_instead" || len(x.ls.Releases) != 0 {
-			t.Fatalf("local only %v: %v, releases %v", localOnly, err, x.ls.Releases)
+		inFleet = true
+		if err := x.svc.Release(x.ctx, "", localOnly); flowCode(err) != "leave_fleet_instead" || offered() != false {
+			t.Fatalf("in the fleet, local only %v: %v, offered %v", localOnly, err, offered())
 		}
 		x.inUse(l)
+		inFleet, broken = false, errors.New("database")
+		if err := x.svc.Release(x.ctx, "", localOnly); err == nil {
+			t.Fatal("released without knowing about the fleet")
+		}
+		x.inUse(l)
+		broken = nil
+		if offered() != true {
+			t.Fatal("not offered without a fleet")
+		}
+		if err := x.svc.Release(x.ctx, "", localOnly); err != nil || x.state().Token != "" || x.ls.Count("/v1/release") != 0 || x.ls.StatusOf(l) != "active" {
+			t.Fatalf("without a fleet, local only %v: %v, %d releases, licence %s", localOnly, err, x.ls.Count("/v1/release"), x.ls.StatusOf(l))
+		}
+		inFleet = true
 		own := x.own(licensetest.Licence{Plan: "pro"})
-		if err := x.svc.Release(x.ctx, "", localOnly); err != nil || x.state().Token != "" {
-			t.Fatalf("local only %v: release of %s: %v", localOnly, own.ID, err)
+		if err := x.svc.Release(x.ctx, "", localOnly); err != nil || x.state().Token != "" || (own.Install == "") == localOnly {
+			t.Fatalf("a licence of its own, local only %v: %v, bound to %q", localOnly, err, own.Install)
 		}
 	}
 }

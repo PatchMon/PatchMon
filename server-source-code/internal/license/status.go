@@ -275,12 +275,16 @@ func (s *Service) Status(ctx context.Context) (*Status, error) {
 	mutable := s.guardMutation(ctx) == nil && st.Source != SourceProvisioned
 	onlineOK := mutable && s.cfg.OnlineAvailable()
 	isOnline := st.Source == SourceOnline || st.Source == SourceProvisioned
+	inFleet, err := s.heldByFleet(ctx, v)
+	if err != nil {
+		return out, err
+	}
 	out.Actions = map[string]any{
 		"activate":     onlineOK,
 		"trial":        onlineOK && v.State == StateUnlicensed && !pending,
 		"upload":       mutable,
 		"refresh":      onlineOK && isOnline,
-		"release":      mutable && st.Source != SourceNone && !v.Provided(),
+		"release":      mutable && st.Source != SourceNone && !inFleet,
 		"request_file": true,
 	}
 	return out, nil

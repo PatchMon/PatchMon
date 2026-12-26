@@ -34,13 +34,16 @@ func TestAServerIsACopyWhenOnlyTheClusterChanged(t *testing.T) {
 		f      db.MspFleetFamily
 		copied bool
 	}{
-		{serverID{"111", "act_1"}, stored, false},
-		{serverID{"222", "act_1"}, stored, true},
-		{serverID{"", "act_1"}, stored, true},
-		{serverID{"222", "act_2"}, stored, false},
-		{serverID{"222", ""}, stored, false},
-		{serverID{"222", "act_1"}, db.MspFleetFamily{ActivationID: textOrNil("act_1")}, false},
-		{serverID{"222", "act_1"}, db.MspFleetFamily{}, false},
+		{serverID{"111", "act_1", true}, stored, false},
+		{serverID{"222", "act_1", true}, stored, true},
+		{serverID{"", "act_1", true}, stored, true},
+		{serverID{"222", "act_2", true}, stored, false},
+		{serverID{"222", "act_2", false}, stored, true},
+		{serverID{"111", "act_2", false}, stored, false},
+		{serverID{"222", "act_2", false}, db.MspFleetFamily{}, false},
+		{serverID{"222", "", true}, stored, false},
+		{serverID{"222", "act_1", true}, db.MspFleetFamily{ActivationID: textOrNil("act_1")}, false},
+		{serverID{"222", "act_1", true}, db.MspFleetFamily{}, false},
 	} {
 		if got := c.me.copied(c.f); got != c.copied {
 			t.Errorf("%+v against %v %v: %v", c.me, c.f.ClusterID, c.f.ActivationID, got)
@@ -58,7 +61,7 @@ func TestACopyOfTheHomeSendsNothing(t *testing.T) {
 		home.scan(`SELECT COALESCE(cluster_id, ''), COALESCE(activation_id, '') FROM msp_fleet_family`, nil, &cluster, &activation)
 		return cluster, activation
 	}
-	first, _ := home.lic.ActivationID(context.Background())
+	first, _, _ := home.lic.Activation(context.Background())
 	if cluster, activation := saved(); cluster != home.cluster() || activation != first || first == "" {
 		t.Fatalf("saved %q %q", cluster, activation)
 	}
@@ -83,7 +86,7 @@ func TestACopyOfTheHomeSendsNothing(t *testing.T) {
 	}
 	home.must(201, "POST", "/fleet/clients", map[string]any{"name": "Without"})
 
-	if err := home.lic.Activate(context.Background(), "", own.Key); err != nil {
+	if err := home.lic.Activate(context.Background(), "a person", own.Key); err != nil {
 		t.Fatal(err)
 	}
 	if got := home.notice(); got != noticeUnknown {
@@ -104,6 +107,40 @@ func TestACopyOfTheHomeSendsNothing(t *testing.T) {
 	}
 }
 
+func TestACopyOfTheHomeStaysOneWhenItActivatesByItself(t *testing.T) {
+	p := newProvidedWorld(t)
+	home, own := p.home()
+	client := p.node("client")
+	id := p.provideTo(home, client, "Harbour Dental")
+	membership := home.membershipID(id)
+	home.exec(`UPDATE msp_fleet_family SET cluster_id = 'the original'`)
+	home.must(200, "DELETE", "/fleet/clients/"+id, nil)
+	before, byPerson, _ := home.lic.Activation(context.Background())
+	p.ls.With(func() { own.Token = "pma1_of_the_original" })
+	if err := home.lic.Refresh(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	after, _, _ := home.lic.Activation(context.Background())
+	home.sync()
+	if after == before || home.notice() != noticeServerCopied || p.portal.row(membership).state != licenceIssued {
+		t.Fatalf("activation %s then %s (by a person %v), notice %v, at the portal %s", before, after, byPerson, home.notice(), p.portal.row(membership).state)
+	}
+
+	home.must(200, "POST", "/license/activate", map[string]string{"licence_key": own.Key})
+	home.sync()
+	if home.notice() != nil || p.portal.row(membership).state != licenceEnded {
+		t.Fatalf("a home that moved, after its key was entered: notice %v, at the portal %s", home.notice(), p.portal.row(membership).state)
+	}
+	p.ls.With(func() { own.Token = "pma1_lost" })
+	if err := home.lic.Refresh(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	home.sync()
+	if home.notice() != nil {
+		t.Fatalf("it activated again by itself on its own cluster: notice %v", home.notice())
+	}
+}
+
 func TestAHomeAsksAgainSoonAfterItsKeyWasEntered(t *testing.T) {
 	p := newProvidedWorld(t)
 	home, own := p.home()
@@ -111,7 +148,7 @@ func TestAHomeAsksAgainSoonAfterItsKeyWasEntered(t *testing.T) {
 	home.sync()
 	home.exec(`UPDATE msp_fleet_family SET cluster_id = 'the original', family_due_at = NOW() + INTERVAL '50 minutes', page_opened = true`)
 	home.sync()
-	if err := home.lic.Activate(context.Background(), "", own.Key); err != nil {
+	if err := home.lic.Activate(context.Background(), "a person", own.Key); err != nil {
 		t.Fatal(err)
 	}
 	calls := p.portal.count()
@@ -145,6 +182,9 @@ func TestACopyOfAMemberLeavesOnlyHere(t *testing.T) {
 			client.report()
 			if home.wantStatus(id, statusOK); client.state() != stateJoined {
 				t.Fatal("a copy must go on reporting")
+			}
+			if v := client.must(200, "GET", "/fleet-membership", nil); v.json["leaves_only_here"] != c.copied {
+				t.Fatalf("the page does not say what leaving does: %s", v.body)
 			}
 			out := client.must(200, "POST", "/fleet-membership/leave", nil)
 			client.exec(`UPDATE msp_fleet_homes SET next_at = '2000-01-01' WHERE next_at IS NOT NULL`)

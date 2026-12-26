@@ -15,9 +15,9 @@ const FAMILY_NOTICES = {
 	licence_inactive:
 		"This server's licence is not active, so it cannot provide new licences for clients.",
 	copy_suspected:
-		"This server's licence seems to be in use on two servers, so new licences for clients wait. Contact us.",
+		"This server's licence seems to be in use on two servers, so new and ended licences for clients wait. On the right server, choose Connect my server in the portal, or enter the licence key again. That also shuts the copy out.",
 	server_copied:
-		"This looks like a copy of another server, so it sends nothing about client licences. If you moved PatchMon here, enter your licence key again under Licence.",
+		"This looks like a copy of another server, so it sends nothing about client licences. If you moved PatchMon here, choose Connect my server in the portal, or enter your licence key again under Licence.",
 	unreachable:
 		"The PatchMon portal did not answer. New licences and changes are sent again by themselves.",
 };
@@ -58,6 +58,7 @@ export const familyText = ({ hosts, home_hosts: home, min_hosts: min }) =>
 		.join(" ");
 
 const ON_ITS_WAY = { text: "On its way" };
+const OWN_OR_MOVED = { text: "Uses its own licence, or was moved" };
 const WAITING = {
 	overdue: "Waiting: your account has an unpaid invoice.",
 	review: "Waiting for PatchMon to approve this licence.",
@@ -115,7 +116,10 @@ export const providedLicence = ({ licence, member }) => {
 		if (why) return attention(why);
 	}
 	if (state === "issued" && reported === "provided") return null;
-	return pick(INSTALL_ERRORS, licence.install_error) ?? ON_ITS_WAY;
+	return (
+		pick(INSTALL_ERRORS, licence.install_error) ??
+		(reported === "unknown" ? OWN_OR_MOVED : ON_ITS_WAY)
+	);
 };
 
 export const holdsLicence = (client) =>
@@ -123,6 +127,26 @@ export const holdsLicence = (client) =>
 
 export const LICENCE_ENDS_TEXT =
 	"The licence you provide ends too, and its PRO features stop within 37 days.";
+
+export const leaveText = ({ home, licence, leaves_only_here: onlyHere }) => {
+	const provided = licence?.state === "installed";
+	const text = [`This server stops sending its summary to ${home.host}.`];
+	if (onlyHere) {
+		text.push(
+			`It was moved or restored from a backup, so ${home.host} is not told. Ask them to remove it from their fleet.`,
+			provided
+				? "The licence they provide stays on this server until you choose Remove licence. A day after a move, leaving works as usual again."
+				: "Your hosts, data and licence stay as they are.",
+		);
+	} else {
+		text.push(
+			provided
+				? "PRO features stop straight away, unless you apply your own licence first. Your hosts and data stay."
+				: "Your hosts, data and licence stay as they are.",
+		);
+	}
+	return [...text, "To join again you need a new code."].join(" ");
+};
 
 const askAfterADay = (whom) => `If it takes more than a day, ask ${whom}.`;
 

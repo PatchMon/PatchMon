@@ -34,7 +34,7 @@ func TestSsoRoleSyncKeepingALastAdministratorRaisesAnEvent(t *testing.T) {
 	}
 
 	super := seedEditUser(t, users, "superadmin")
-	if role, fail := h.syncOidcRole(r, super, info, "user"); role != "superadmin" || fail != "" {
+	if role, fail := h.syncOidcRole(r, super, info, "user", false); role != "superadmin" || fail != "" {
 		t.Fatalf("refused demotion: %q %q", role, fail)
 	}
 	select {
@@ -48,12 +48,12 @@ func TestSsoRoleSyncKeepingALastAdministratorRaisesAnEvent(t *testing.T) {
 	}
 
 	second := seedEditUser(t, users, "superadmin")
-	if role, fail := h.syncOidcRole(r, second, info, "admin"); role != "admin" || fail != "" {
+	if role, fail := h.syncOidcRole(r, second, info, "admin", false); role != "admin" || fail != "" {
 		t.Fatalf("allowed demotion: %q %q", role, fail)
 	}
 	none()
 	u := seedEditUser(t, users, "user")
-	if _, fail := h.syncOidcRole(r, u, info, "user"); fail != "" {
+	if _, fail := h.syncOidcRole(r, u, info, "user", false); fail != "" {
 		t.Fatalf("unchanged role: %q", fail)
 	}
 	none()

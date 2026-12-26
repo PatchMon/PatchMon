@@ -17,7 +17,7 @@ import {
 } from "./fleetText";
 import JoinFleetDialog, { ShareList } from "./JoinFleetDialog";
 import ProvidedTerms from "./ProvidedTerms";
-import { clockIsExplained, memberLicenceText } from "./providedText";
+import { clockIsExplained, leaveText, memberLicenceText } from "./providedText";
 
 const REFRESH_MS = { joining: 5 * 1000, joined: 60 * 1000 };
 
@@ -172,11 +172,7 @@ const FleetMembershipCard = () => {
 		const agreed = await confirm({
 			title: "Leave this fleet?",
 			subtitle: null,
-			message: `This server stops sending its summary to ${home.host}. ${
-				membership.licence?.state === "installed"
-					? "PRO features stop straight away, unless you apply your own licence first. Your hosts and data stay."
-					: "Your hosts, data and licence stay as they are."
-			} To join again you need a new code.`,
+			message: leaveText(membership),
 			confirmLabel: "Leave fleet",
 		});
 		if (agreed) leave.mutate();

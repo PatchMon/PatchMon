@@ -79,7 +79,7 @@ var clientViews = []clientView{
 		show: "id"},
 	{name: "patch_runs", where: on(ownHost, "t.host_id"), show: `id host_id job_id patch_type package_name package_names packages_affected package_versions
 		status dry_run started_at completed_at scheduled_at dispatch_deadline created_at updated_at validation_run_id retried_as_run_id
-		reboot_required reboot_policy windows_include_updates windows_include_apps macos_scope failure_cause declined_at approval_required_by_policy`,
+		reboot_required reboot_policy windows_include_updates windows_include_apps macos_scope failure_cause declined_at approval_required_by_policy agent_end_pending`,
 		computed: map[string]string{
 			"triggered_by_user_id":          ownUserID("triggered_by_user_id"),
 			"approved_by_user_id":           ownUserID("approved_by_user_id"),

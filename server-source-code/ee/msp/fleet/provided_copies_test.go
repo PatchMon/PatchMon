@@ -140,7 +140,8 @@ func TestSettleCluster(t *testing.T) {
 		"almost a day":                     {row(moving, ago(movedAfter-time.Second), recent), "new", "old", "new", ago(movedAfter - time.Second)},
 		"a day":                            {row(moving, ago(movedAfter), recent), "new", "new", "", none},
 		"a day, last report just in time":  {row(moving, ago(movedAfter), ago(movedPause)), "new", "new", "", none},
-		"a day with a gap":                 {row(moving, ago(movedAfter), ago(movedPause+time.Second)), "new", "old", "new", ago(0)},
+		"a day with a gap":                 {row(moving, ago(movedAfter), ago(movedPause+time.Second)), "new", "old", "new", ago(movedAfter - movedPause - time.Second)},
+		"a day beside the gap":             {row(moving, ago(movedAfter+10*time.Hour), ago(10*time.Hour)), "new", "new", "", none},
 		"a day, clock set back":            {row(moving, ago(movedAfter), ago(-time.Minute)), "new", "old", "new", ago(0)},
 		"a day, but on yet another":        {row(moving, ago(movedAfter), recent), "third", "old", "third", ago(0)},
 		"a day without a readable cluster": {row(textOrNil(""), ago(movedAfter), recent), "", "", "", none},
@@ -207,7 +208,6 @@ func TestTheDayOfAMovedServerStartsAgain(t *testing.T) {
 			client.report()
 			home.direct()
 		}, true},
-		"after four hours without a report": {func(_, client *node) { advance(client.t, 4*time.Hour) }, true},
 		"not when the home is away for an hour": {func(home, client *node) {
 			home.intercept(func(w http.ResponseWriter, _ *http.Request, _ http.Handler) { w.WriteHeader(http.StatusBadGateway) })
 			client.report()
@@ -231,6 +231,90 @@ func TestTheDayOfAMovedServerStartsAgain(t *testing.T) {
 			client.reportHourly(3)
 			if !client.onItsOwnCluster() {
 				t.Fatal("never moved")
+			}
+		})
+	}
+}
+
+func TestAMovedServerThatIsOffAtNightSettles(t *testing.T) {
+	p := newProvidedWorld(t)
+	home, _ := p.home()
+	client := p.node("client")
+	id := p.provideTo(home, client, "Harbour Dental")
+	membership := home.membershipID(id)
+	client.becomeACopy()
+	client.report()
+	p.activate(client, licensetest.Licence{Plan: "pro", Grace: 30})
+	client.reportHourly(12)
+	advance(t, 11*time.Hour)
+	client.reportHourly(1)
+	if v := home.clientView(id); v.get("client.member.summary.licence.owner") != unknown || client.onItsOwnCluster() {
+		t.Fatalf("after twelve hours and a night: %s", v.body)
+	}
+	client.reportHourly(11)
+	if client.onItsOwnCluster() {
+		t.Fatal("the night counts as accepted")
+	}
+	client.reportHourly(2)
+	home.sync()
+	if r := p.portal.row(membership); !client.onItsOwnCluster() || r.state != licenceEnded || r.reason != endOwnLicence {
+		t.Fatalf("on its own cluster %v, at the portal %s %s", client.onItsOwnCluster(), r.state, r.reason)
+	}
+}
+
+func TestACopyThatWasOffDoesNotSettleOverTheOriginal(t *testing.T) {
+	home, client, id := joined(t)
+	client.report()
+	client.becomeACopy()
+	token, number := client.secretOf(), client.current().ReportNumber
+	original := func() int {
+		number++
+		return home.public(reportPath, token, reportRequest{Number: number, ID: randomText(reportIDBytes), Summary: testSummary()}).status
+	}
+	client.reportHourly(12)
+	original()
+	home.must(200, "POST", "/fleet/clients/"+id+"/resume", map[string]any{"membership_id": home.membershipID(id)})
+	if got := original(); got != 200 {
+		t.Fatalf("the original after Resume: %d", got)
+	}
+	advance(t, 13*time.Hour)
+	client.report()
+	if client.onItsOwnCluster() {
+		t.Fatal("settled with the hours it was off")
+	}
+	original()
+	client.reportHourly(13)
+	if client.onItsOwnCluster() {
+		t.Fatal("settled beside the original")
+	}
+}
+
+func TestAProvidedLicenceWithoutAFleetCanBeRemoved(t *testing.T) {
+	for name, end := range map[string]func(home, client *node, id string){
+		"removed by the MSP": func(home, client *node, id string) {
+			home.must(200, "DELETE", "/fleet/clients/"+id, nil)
+			client.report()
+		},
+		"left while it counted as a copy": func(_, client *node, _ string) {
+			client.becomeACopy()
+			client.must(200, "POST", "/fleet-membership/leave", nil)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := newProvidedWorld(t)
+			home, _ := p.home()
+			client := p.node("client")
+			id := p.provideTo(home, client, "Harbour Dental")
+			if v := client.must(200, "GET", "/license/status", nil); v.get("actions.release") != false {
+				t.Fatalf("Remove licence is offered in the fleet: %s", v.body)
+			}
+			end(home, client, id)
+			if v := client.must(200, "GET", "/license/status", nil); client.state() != stateNone || v.get("actions.release") != true {
+				t.Fatalf("Remove licence is not offered without a fleet: %s", v.body)
+			}
+			out := client.api("POST", "/license/release", map[string]bool{"local_only": false})
+			if out.status != 200 || client.heldLicence() != "" || p.ls.Count("/v1/release") != 0 {
+				t.Fatalf("%d %s, holds %q, %d releases", out.status, out.body, client.heldLicence(), p.ls.Count("/v1/release"))
 			}
 		})
 	}

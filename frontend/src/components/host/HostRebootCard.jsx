@@ -141,6 +141,19 @@ const HostRebootCard = ({
 									{last.reason}
 								</span>
 							)}
+							{last.held && (
+								<span className="text-sm text-warning-700 dark:text-warning-300">
+									{last.held}{" "}
+									{last.heldRunId && (
+										<Link
+											to={`/patching/runs/${encodeURIComponent(last.heldRunId)}`}
+											className="font-medium underline"
+										>
+											Open the patch run
+										</Link>
+									)}
+								</span>
+							)}
 							{last.error && (
 								<span className="text-sm text-danger-700 dark:text-danger-300">
 									{last.error}

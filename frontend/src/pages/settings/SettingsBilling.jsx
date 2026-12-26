@@ -66,6 +66,7 @@ const SettingsBilling = () => {
 		Boolean(entitlements) &&
 		!account.settingsLoading &&
 		!account.unregistered &&
+		!account.provided &&
 		(!cloud || settings?.billing_portal === true);
 
 	const billing = () => {
@@ -118,7 +119,7 @@ const SettingsBilling = () => {
 			<div className="flex flex-col gap-6">
 				<PlanPageTitle title="Billing" account={account}>
 					{inPortal && (
-						<PortalButton href={portalBaseURL(settings)}>
+						<PortalButton href={portalBaseURL(settings)} screen="home">
 							Open portal
 						</PortalButton>
 					)}

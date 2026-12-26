@@ -35,6 +35,9 @@ func rebootHarness(t *testing.T, runErr error) (*fakeRebootRunner, *[]string, re
 		logger = logrus.New()
 		logger.SetOutput(io.Discard)
 	}
+	settle := rebootSettle
+	rebootSettle = 0
+	t.Cleanup(func() { rebootSettle = settle })
 	var sent []string
 	runner := &fakeRebootRunner{err: runErr, seen: &sent}
 	report := func(status, _ string, _ *time.Time) error {
@@ -136,7 +139,7 @@ func TestRunRebootHostWindowsCountdown(t *testing.T) {
 	held := false
 	rebootSleep = func(ctx context.Context, _ time.Duration) error {
 		patchUpdateMu.Lock()
-		held = activePatchRuns > 0
+		held = rebootsActive > 0
 		patchUpdateMu.Unlock()
 		return ctx.Err()
 	}
