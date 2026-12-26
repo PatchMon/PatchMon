@@ -1,6 +1,7 @@
 package server
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -253,6 +254,50 @@ func TestSignUpSignsTheBrowserIn(t *testing.T) {
 			}
 			if rec := r.browser("d2").signUp("ana"); rec.Code != http.StatusConflict || isSignedIn(rec) {
 				t.Errorf("a taken name: %d %s", rec.Code, rec.Body)
+			}
+		})
+	}
+}
+
+func TestManagedModeCreatesNoAccountBySignUp(t *testing.T) {
+	for name, c := range map[string]struct {
+		adminMode string
+		contexts  bool
+		open      bool
+	}{
+		"managed":          {"on", true, false},
+		"several contexts": {"", true, true},
+		"self-hosted":      {"", false, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("ADMIN_MODE", c.adminMode)
+			r := newSignInRig(t, signInRigOptions{contexts: c.contexts, link: "off"})
+			r.account(account{name: "boss", role: "superadmin"})
+			r.account(account{name: "linked", noPassword: true, discord: "77"})
+			if got := r.value(`SELECT signup_enabled::text FROM settings`); got != "true" {
+				t.Fatalf("stored setting %s", got)
+			}
+			for page, field := range map[string]string{"/api/v1/auth/signup-enabled": "signupEnabled", "/api/v1/settings/login-settings": "signup_enabled"} {
+				if body := r.browser("d1").do(http.MethodGet, page, nil).Body.String(); !strings.Contains(body, fmt.Sprintf(`"%s":%v`, field, c.open)) {
+					t.Errorf("%s: %s", page, body)
+				}
+			}
+			want := "superadmin,user/0"
+			if c.open {
+				want = "superadmin,user,user,user/0"
+			}
+			if rec := r.browser("d1").signUp("ana"); (rec.Code == http.StatusCreated) != c.open || (!c.open && rec.Code != http.StatusForbidden) {
+				t.Errorf("sign-up: %d %s", rec.Code, rec.Body)
+			}
+			if rec := r.browser("d2").discord("78", "new@example.test"); isSignedIn(rec) != c.open {
+				t.Errorf("a new Discord visitor: %d %s", rec.Code, rec.Header().Get("Location"))
+			}
+			r.wantUsers("sign-up and Discord", want)
+			if rec := r.browser("d3").discord("77", "linked@example.test"); !isSignedIn(rec) {
+				t.Errorf("a linked Discord user: %d %s", rec.Code, rec.Header().Get("Location"))
+			}
+			if rec := r.browser("d4").login("boss", pathsPassword); !isSignedIn(rec) {
+				t.Errorf("password: %d %s", rec.Code, rec.Body)
 			}
 		})
 	}

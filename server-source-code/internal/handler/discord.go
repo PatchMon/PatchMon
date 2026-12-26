@@ -307,7 +307,7 @@ func (h *DiscordHandler) Callback(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Auto-create user if signup enabled
-	if user == nil && s != nil && s.SignupEnabled {
+	if user == nil && signUpOpen(h.cfg, s) {
 		baseUsername := usernameSanitize.ReplaceAllString(discordUser.Username, "")
 		if len(baseUsername) > 32 {
 			baseUsername = baseUsername[:32]

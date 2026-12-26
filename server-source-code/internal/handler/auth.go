@@ -2099,7 +2099,7 @@ func (h *AuthHandler) SignupEnabled(w http.ResponseWriter, r *http.Request) {
 		JSON(w, http.StatusOK, map[string]bool{"signupEnabled": false})
 		return
 	}
-	JSON(w, http.StatusOK, map[string]bool{"signupEnabled": s.SignupEnabled})
+	JSON(w, http.StatusOK, map[string]bool{"signupEnabled": signUpOpen(h.cfg, s)})
 }
 
 const (
@@ -2261,7 +2261,7 @@ func (h *AuthHandler) Signup(w http.ResponseWriter, r *http.Request) {
 		authfail.WriteUnavailable(w, "auth signup: settings", err)
 		return
 	}
-	if err != nil || s == nil || !s.SignupEnabled {
+	if err != nil || !signUpOpen(h.cfg, s) {
 		Error(w, http.StatusForbidden, "User signup is currently disabled")
 		return
 	}

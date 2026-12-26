@@ -27,6 +27,11 @@ func FirstUserRule(cfg *config.Config, registry bool) store.FirstUserRule {
 	}
 }
 
+// signUpOpen is never true in managed mode, where nobody can see or change the stored setting.
+func signUpOpen(cfg *config.Config, s *models.Settings) bool {
+	return s != nil && s.SignupEnabled && (cfg == nil || !cfg.AdminMode)
+}
+
 // firstUserRefusal is what to tell a visitor whom the FirstUserRule refused; err may be anything else.
 func firstUserRefusal(err error) (message string, refused bool) {
 	switch {
