@@ -104,7 +104,7 @@ describe("server answers with names", () => {
 		showCard();
 		expect(
 			await screen.findByText(
-				/VM 104 on pve1 matches this host, but it matches another host too/,
+				/VM 104 on pve1 matches this host, but .+ does too\./,
 			),
 		).toBeVisible();
 		fireEvent.click(

@@ -730,6 +730,8 @@ func applyLinkChanges(ctx context.Context, q *db.Queries, now time.Time, hostID 
 		e.Metadata = map[string]any{"host_id": c.HostID, "host_name": names[c.HostID], "automatic": e.ActorUserID == ""}
 		if g, ok := info[guestID]; ok {
 			e.Metadata["node_host_id"], e.Metadata["node_name"], e.Metadata["external_id"] = g.NodeHostID, g.NodeName, g.ExternalID
+		} else if guestID == "" && c.Before != nil && c.Before.PinnedExternalID != nil {
+			e.Metadata["external_id"] = *c.Before.PinnedExternalID
 		}
 		if g, ok := info[c.ClaimedBy]; ok && event == AuditHypervisorLinkProblem {
 			e.Metadata["claimed_by_node_host_id"], e.Metadata["claimed_by_node_name"], e.Metadata["claimed_by_external_id"] = g.NodeHostID, g.NodeName, g.ExternalID
@@ -778,7 +780,7 @@ func linkEvent(c hypervisor.Change) (event, guestID string, method, problem *str
 		return AuditHypervisorLinkProblem, cur, after.Method, after.Problem
 	case cur != "" && cur != old:
 		return AuditHypervisorLinkSet, cur, after.Method, nil
-	case old != "" && cur == "", after.Unlinked && !before.Unlinked:
+	case old != "" && cur == "", after.Unlinked && !before.Unlinked, c.After == nil && before.PinnedExternalID != nil:
 		return AuditHypervisorLinkRemoved, old, before.Method, nil
 	}
 	return "", "", nil, nil

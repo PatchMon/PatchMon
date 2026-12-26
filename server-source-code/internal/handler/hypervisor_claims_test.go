@@ -1,12 +1,14 @@
 package handler
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"testing"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/hypervisor"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtest"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 )
 
 func falseGuest(id, kind, uuid string, macs ...string) map[string]any {
@@ -173,6 +175,67 @@ func TestHypervisorProvenLinkLosesItsTrustWithItsGuestsEntry(t *testing.T) {
 	l.exec(`DELETE FROM hosts WHERE id = $1`, node.id)
 	l.inventory(copied, only("104"))
 	l.expect("a copy on another node", h, "linked 104 pve2 uuid linked <nil>")
+}
+
+func TestHypervisorRebuiltContainerIsLinkedToItsNewHost(t *testing.T) {
+	for _, proven := range []bool{false, true} {
+		l := newHVLab(t, pgtest.OpenEmpty(t))
+		node, old := l.host("pve1"), l.host("web-02")
+		l.report(old, "", hvMACCt)
+		l.inventory(node, only("112"))
+		if proven {
+			l.prove(old)
+		}
+		rebuilt := func(inv map[string]any) {
+			only("112")(inv)
+			g := inv["guests"].([]any)[0].(map[string]any)
+			g["macs"], g["platform_uid"] = []string{hvMACOff}, nil
+		}
+		l.exec(`UPDATE hypervisor_guests SET platform_uid = NULL`)
+		l.exec(`UPDATE host_hypervisor_links SET pinned_uid = NULL`)
+		l.inventory(node, rebuilt)
+		l.expect("before the new host reports", old, "linked 112 pve1 mac linked changed")
+		if got := l.link(old)["verified_at"]; got != nil {
+			t.Errorf("a link without trust was verified at %v", got)
+		}
+		fresh := l.host("web-02b")
+		l.report(fresh, "", hvMACOff)
+		if proven {
+			l.expect("the old host, once proven", old, "linked 112 pve1 mac linked changed")
+			l.expect("the new host beside it", fresh, hvAmbiguous)
+			continue
+		}
+		l.expect("the old host", old, hvUnlinked)
+		l.expect("the new host", fresh, "linked 112 pve1 mac linked <nil>")
+	}
+}
+
+func TestHypervisorLinksThatEndWithTheListAreAudited(t *testing.T) {
+	l := newHVLab(t, pgtest.OpenEmpty(t))
+	node, vm, ct := l.host("pve1"), l.host("db-01"), l.host("web-02")
+	l.report(vm, hvUUID, hvMACVM)
+	l.report(ct, "", hvMACCt)
+	l.inventory(node, only("104", "112"))
+	guest := l.link(ct)["guest"].(map[string]any)["id"].(string)
+	l.want(http.StatusOK, http.MethodPut, "/hosts/"+ct.id+"/hypervisor-link", `{"guest_id":"`+guest+`"}`)
+	l.inventory(node, func(inv map[string]any) { inv["inventory_allowed"], inv["guests"] = false, []any{} })
+	entry := func(event string, h hvHost, want string) {
+		t.Helper()
+		var got string
+		if err := l.d.RawQueryRow(context.Background(), `SELECT string_agg(details::jsonb->>'external_id', ', ') FROM audit_logs WHERE event = $1 AND details::jsonb->>'host_id' = $2`, event, h.id).Scan(&got); err != nil || got != want {
+			t.Errorf("%s of %s: %q, want %q (%v)", event, h.apiID, got, want, err)
+		}
+	}
+	entry(store.AuditHypervisorLinkRemoved, vm, "104")
+	entry(store.AuditHypervisorLinkProblem, ct, "112")
+	matchesFixture(t, "link_waiting.json", l.link(ct))
+	if got := l.link(ct); got["state"] != "none" || got["problem"] != "gone" {
+		t.Errorf("a pick that waits for its guest: %v", got)
+	}
+	l.want(http.StatusOK, http.MethodDelete, "/hosts/"+ct.id+"/hypervisor-link", "")
+	entry(store.AuditHypervisorLinkRemoved, ct, "112")
+	l.inventory(node, only("104", "112"))
+	l.expect("after unlinking", ct, "unlinked <nil> <nil> <nil> <nil> <nil>")
 }
 
 func TestHypervisorPickerRefusesABrokenHostID(t *testing.T) {

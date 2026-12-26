@@ -1173,7 +1173,7 @@ From PatchMon 2.1.4 every agent knows the ID of its host record (`host_id` in it
 
 #### Linked hypervisor {#linked-hypervisor}
 
-When the PatchMon agent runs on your Proxmox VE nodes, PatchMon matches their virtual machines and containers to your hosts, by hardware UUID or MAC address. The **Linked hypervisor** card then shows which node and guest this host runs on. A host without a link shows the card only when at least one Proxmox VE node reports to PatchMon, also a node that does not share its guest list. A node itself has no card.
+When the PatchMon agent runs on your Proxmox VE nodes, PatchMon matches their virtual machines and containers to your hosts, by hardware UUID or MAC address. The **Linked hypervisor** card then shows which node and guest this host runs on. A host without a link shows the card only when at least one Proxmox VE node reports to PatchMon, also a node that does not share its guest list. A node has the card only when it is a guest of another node itself.
 
 With `can_manage_hosts` you can correct the link:
 
@@ -1181,7 +1181,7 @@ With `can_manage_hosts` you can correct the link:
 - **Unlink** removes the link. The host stays unlinked until you choose a guest or detect again.
 - **Detect again** replaces the link when exactly one guest matches the host. Otherwise the link stays as it was.
 
-If a second guest matches the host too, the link stays and the card names the other guest, so that you can choose the right one. A copied virtual machine is a common cause. If you choose a guest although the host matches another one, the card says so. When nothing matches, the host is simply not linked, which is normal for a physical machine.
+If a second guest matches the host too, the link stays and the card names the other guest, so that you can choose the right one. It does not do that for a guest you chose by hand. A copied virtual machine is a common cause. An exact copy on another node can take up to two hours to show, because a guest that moves is also listed by both nodes for a while. If two guests match a new host, PatchMon links neither and asks you to choose. If you choose a guest although the host matches another one, the card says so. When nothing matches, the host is simply not linked, which is normal for a physical machine.
 
 A node's own host page has a **Guests** tab. It lists every guest on the node with its state and the PatchMon host it is linked to.
 

@@ -33,6 +33,7 @@ import {
 	UNLINKED,
 } from "../fixtures/hypervisor/link";
 import linkChanged from "../fixtures/hypervisor/server/link_changed.json";
+import linkWaiting from "../fixtures/hypervisor/server/link_waiting.json";
 
 const HOST = { id: "h1", friendly_name: "db-01" };
 let link;
@@ -153,9 +154,9 @@ describe("HypervisorCard", () => {
 		],
 		["gone", linkedTo({ problem: "gone" }), /VMID 104 is no longer on pve1/],
 		[
-			"gone, guest no longer known",
-			linkedTo({ problem: "gone", guest: null }),
-			/The guest linked to db-01 no longer exists/,
+			"waiting for a guest that no node lists",
+			linkWaiting,
+			/The guest linked to db-01 is no longer in any guest list/,
 		],
 	])(
 		"explains a link that is %s and offers a way out",
@@ -174,6 +175,31 @@ describe("HypervisorCard", () => {
 		show();
 		await screen.findByText(/no longer on pve1/);
 		expect(screen.queryByText("Running")).toBeNull();
+		expect(screen.queryByText(/the UUIDs match/)).toBeNull();
+	});
+
+	it("lets a person end a link that waits for its guest", async () => {
+		link = linkWaiting;
+		dashboardAPI.getHostFilterOptions.mockResolvedValue({
+			data: { hypervisors: [] },
+		});
+		show();
+		fireEvent.click(await screen.findByRole("button", { name: "Unlink" }));
+		const dialog = await screen.findByRole("dialog", {
+			name: "Unlink this host",
+		});
+		expect(dialog).toHaveTextContent(
+			"PatchMon will no longer wait for the guest of db-01.",
+		);
+		expect(screen.queryByText(/normal for a physical machine/)).toBeNull();
+		fireEvent.click(within(dialog).getByRole("button", { name: "Unlink" }));
+		await waitFor(() => expect(api.delete).toHaveBeenCalledTimes(1));
+	});
+
+	it("does not say that a changed guest matches", async () => {
+		link = linkedTo({ problem: "changed" });
+		show();
+		await screen.findByText(/linked to db-01 has changed/);
 		expect(screen.queryByText(/the UUIDs match/)).toBeNull();
 	});
 

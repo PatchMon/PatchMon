@@ -29,6 +29,7 @@ import {
 	idLabel,
 	isClaimed,
 	isInventoryStale,
+	isWaiting,
 	linkProblemText,
 	METHOD_SENTENCES,
 	moreGuests,
@@ -51,6 +52,7 @@ const Warning = ({ children }) => (
 const LinkedGuest = ({ link }) => {
 	const { node, guest } = link;
 	const gone = link.problem === "gone";
+	const matched = link.method === "manual" || link.problem !== "changed";
 	const note = claimedNote(link);
 	return (
 		<div className="flex flex-col gap-2">
@@ -97,7 +99,9 @@ const LinkedGuest = ({ link }) => {
 					)}
 				</div>
 			)}
-			{!gone && <p className={TEXT}>{METHOD_SENTENCES[link.method]}</p>}
+			{!gone && matched && (
+				<p className={TEXT}>{METHOD_SENTENCES[link.method]}</p>
+			)}
 			{note && <p className={`${TEXT} [overflow-wrap:anywhere]`}>{note}</p>}
 			{node && isInventoryStale(node.reported_at) && (
 				<p className="text-sm text-secondary-600 dark:text-secondary-300 [overflow-wrap:anywhere]">
@@ -161,7 +165,7 @@ const NotLinked = ({ link, canManage }) => {
 			<div className={`${TEXT} [overflow-wrap:anywhere]`}>
 				<p>
 					{single
-						? `Not linked. ${guestOnNode(free[0])} matches this host, but it matches another host too.`
+						? `Not linked. ${guestOnNode(free[0])} matches this host, but ${held.length > 0 ? `${held.map((g) => guestOnNode(g)).join("; ")} does too` : "it matches another host too"}.`
 						: `Not linked, because ${free.length > 1 ? `${free.length + (link.candidates_total ?? 0) - link.candidates.length} guests` : "more than one guest"} could be this host${free.length > 0 ? `: ${free.map((g) => guestOnNode(g)).join("; ")}${moreGuests(link)}` : ""}.`}
 				</p>
 				<p className="mt-1">
@@ -248,7 +252,7 @@ const HypervisorCard = ({
 		const ok = await confirm({
 			title: "Unlink this host",
 			subtitle: null,
-			message: `${name} will no longer be shown as ${guestTitle(link.guest)}${onNode(link.node)}. PatchMon will not link it again by itself. You can choose a guest or detect again at any time.`,
+			message: `${link.guest ? `${name} will no longer be shown as ${guestTitle(link.guest)}${onNode(link.node)}.` : `PatchMon will no longer wait for the guest of ${name}.`} PatchMon will not link it again by itself. You can choose a guest or detect again at any time.`,
 			confirmLabel: "Unlink",
 		});
 		if (ok) unlink.mutate();
@@ -257,13 +261,14 @@ const HypervisorCard = ({
 	const noHypervisors =
 		Array.isArray(filterOptions?.hypervisors) &&
 		filterOptions.hypervisors.length === 0;
-	const quiet = !link || link.state === "none";
+	const waiting = isWaiting(link);
+	const quiet = !link || (link.state === "none" && !waiting);
 	if (quiet && (optionsPending || noHypervisors || isHypervisor)) return null;
 
 	const linked = link?.state === "linked";
 	const { free, held } = splitCandidates(link);
 	const onlyHeld = free.length === 0 && held.length > 0;
-	const problem = linked ? linkProblemText(link, name) : null;
+	const problem = linked || waiting ? linkProblemText(link, name) : null;
 	const claimed = isClaimed(link);
 	const change = linked && !(claimed && problem);
 
@@ -313,7 +318,7 @@ const HypervisorCard = ({
 							<Link2 className="h-4 w-4" />
 							{change ? "Change" : "Choose"}
 						</button>
-						{linked && (
+						{(linked || waiting) && (
 							<button
 								type="button"
 								onClick={askUnlink}
@@ -340,9 +345,8 @@ const HypervisorCard = ({
 							{canManage && <p className="mt-1">{problem.fix}</p>}
 						</Warning>
 					)}
-					{linked ? (
-						<LinkedGuest link={link} />
-					) : (
+					{linked && <LinkedGuest link={link} />}
+					{!linked && !waiting && (
 						<NotLinked link={link} canManage={canManage} />
 					)}
 				</div>

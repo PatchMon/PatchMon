@@ -63,7 +63,8 @@ type Crowd struct {
 	ByMAC  bool
 }
 
-// Link is the link of one host.
+// Link is the link of one host. VerifiedAt stays when the trust is dropped: a link that was verified once does not give way to
+// another host by itself.
 type Link struct {
 	HostID           string
 	GuestID          *string
@@ -123,7 +124,7 @@ func (l *Link) OnlyClaimed() bool {
 
 // DropTrust makes a link display-only.
 func (l *Link) DropTrust() {
-	l.Trust, l.VerifiedBy, l.VerifiedByUserID, l.VerifiedAt = TrustLinked, nil, nil, nil
+	l.Trust, l.VerifiedBy, l.VerifiedByUserID = TrustLinked, nil, nil
 }
 
 func newLink(hostID string) *Link { return &Link{HostID: hostID, Trust: TrustLinked} }
@@ -352,7 +353,7 @@ func (m *matcher) recheck(l Link, g Guest, manual bool) *Link {
 		if differs {
 			return changed()
 		}
-		if !evidence {
+		if !evidence && !flagged {
 			if other, _, ok := m.unique(l.HostID); ok && other != g.ID {
 				l.Problem = ptr(ProblemAmbiguous)
 				if !l.Proven() {
@@ -402,6 +403,9 @@ func (m *matcher) recheck(l Link, g Guest, manual bool) *Link {
 		}
 		return &l
 	case !differs:
+		if l.VerifiedAt == nil && m.matchesOther(l.HostID, g.ID) {
+			return m.fresh(l.HostID)
+		}
 		return changed()
 	}
 	if l.Proven() || flagged {
@@ -469,6 +473,11 @@ func (m *matcher) evidence(hostID, guestID string) (byUUID, byMAC bool) {
 		return false, false
 	}
 	return slices.Contains(h.uuid, guestID), slices.Contains(h.mac, guestID)
+}
+
+// matchesOther reports whether a host other than this one matches the guest.
+func (m *matcher) matchesOther(hostID, guestID string) bool {
+	return slices.ContainsFunc(slices.Concat(m.byUUID[guestID], m.byMAC[guestID]), func(h string) bool { return h != hostID })
 }
 
 // rival returns another guest that matches the host at least as well as g. A guest that is on its way to another node is
