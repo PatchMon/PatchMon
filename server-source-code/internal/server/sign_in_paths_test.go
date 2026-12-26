@@ -37,6 +37,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtest"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/testnet"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/util"
 )
 
@@ -103,9 +104,8 @@ func (d *discordStub) RoundTrip(r *http.Request) (*http.Response, error) {
 
 func newSignInRig(t *testing.T, o signInRigOptions) *signInRig {
 	t.Helper()
-	r := &signInRig{t: t, contexts: o.contexts, hashes: map[int]string{}, idp: newFakeIdP(t), discord: &discordStub{next: http.DefaultTransport}}
-	http.DefaultTransport = r.discord
-	t.Cleanup(func() { http.DefaultTransport = r.discord.next })
+	r := &signInRig{t: t, contexts: o.contexts, hashes: map[int]string{}, idp: newFakeIdP(t), discord: &discordStub{next: testnet.Current()}}
+	t.Cleanup(testnet.Stub(r.discord))
 	pub, priv, err := ed25519.GenerateKey(nil)
 	if err != nil {
 		t.Fatal(err)
