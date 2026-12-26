@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"slices"
@@ -110,11 +111,16 @@ func (v *VulnScanFlips) Reconnected(ctx context.Context, apiID string) {
 	}
 	for _, t := range tasks {
 		_, err := v.queue.EnqueueContext(context.WithoutCancel(ctx), t, asynq.ProcessIn(reconnectScanDelay),
-			asynq.TaskID("policy-vuln-reconnect:"+scope+":"+hostID), asynq.Unique(reconnectScanUnique), asynq.Retention(reconnectScanUnique))
+			asynq.TaskID(reconnectScanTaskID(scope, hostID, time.Now())), asynq.Unique(reconnectScanUnique), asynq.Retention(reconnectScanUnique))
 		if err != nil && !errors.Is(err, asynq.ErrTaskIDConflict) && !errors.Is(err, asynq.ErrDuplicateTask) {
 			slog.Warn("agent connect: could not queue a CVE scan", "host_id", hostID, "error", err)
 		}
 	}
+}
+
+// The hour in the ID keeps a task left in the archive from blocking the host's later scans.
+func reconnectScanTaskID(scope, hostID string, now time.Time) string {
+	return fmt.Sprintf("policy-vuln-reconnect:%s:%s:%d", scope, hostID, now.Unix()/int64(reconnectScanUnique/time.Second))
 }
 
 // NewVulnScanFlips creates the shared flip check.
@@ -342,7 +348,7 @@ func writeValidation(w http.ResponseWriter, fields []policy.FieldError) {
 
 func decodeLimited(w http.ResponseWriter, r *http.Request, v any) bool {
 	r.Body = http.MaxBytesReader(w, r.Body, maxPolicyBody)
-	if err := json.NewDecoder(r.Body).Decode(v); err != nil {
+	if err := decodeJSON(r, v); err != nil {
 		Error(w, http.StatusBadRequest, "Invalid JSON body")
 		return false
 	}

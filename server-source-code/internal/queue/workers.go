@@ -206,39 +206,13 @@ func (h *HostStatusMonitorHandler) ProcessTask(ctx context.Context, t *asynq.Tas
 		return nil
 	}
 
-	// Multi-host: process defaultDB first, then all registry hosts in parallel
 	var totalCreated atomic.Int64
-	if n, err := alerts.ProcessHostStatusMonitor(ctx, h.defaultDB, "", h.registry, h.emit, h.log); err == nil {
-		totalCreated.Add(int64(n))
-	}
-
-	hosts := h.poolCache.ListHosts()
-	if len(hosts) == 0 {
-		h.log.Info("host status monitor completed", "alerts_created", totalCreated.Load(), "hosts_processed", 1)
-		return nil
-	}
-
-	sem := make(chan struct{}, hostStatusMonitorConcurrency)
-	var wg sync.WaitGroup
-	for _, host := range hosts {
-		host := host
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			sem <- struct{}{}
-			defer func() { <-sem }()
-			hctx, db, _ := resolveDBForHost(ctx, host, nil, h.poolCache)
-			if db == nil {
-				return
-			}
-			if n, err := alerts.ProcessHostStatusMonitor(hctx, db, host, h.registry, h.emit, h.log); err == nil {
-				totalCreated.Add(int64(n))
-			}
-		}()
-	}
-	wg.Wait()
-
-	h.log.Info("host status monitor completed", "alerts_created", totalCreated.Load(), "hosts_processed", len(hosts)+1)
+	processed := sweepContexts(ctx, TypeHostStatusMonitor, h.defaultDB, h.poolCache, h.log, func(ctx context.Context, d *database.DB, host string) {
+		if n, err := alerts.ProcessHostStatusMonitor(ctx, d, host, h.registry, h.emit, h.log); err == nil {
+			totalCreated.Add(int64(n))
+		}
+	})
+	h.log.Info("host status monitor completed", "alerts_created", totalCreated.Load(), "hosts_processed", processed)
 	return nil
 }
 
@@ -633,10 +607,17 @@ func (h *ComplianceScanCleanupHandler) ProcessTask(ctx context.Context, t *asynq
 func (h *ComplianceScanCleanupHandler) cleanupDB(ctx context.Context, d *database.DB) error {
 	pgThreshold := pgtime.From(time.Now().Add(-3 * time.Hour))
 	msg := "Scan terminated automatically after running for more than 3 hours"
-	return d.Queries.UpdateStalledComplianceScans(ctx, db.UpdateStalledComplianceScansParams{
+	scansErr := d.Queries.UpdateStalledComplianceScans(ctx, db.UpdateStalledComplianceScansParams{
 		StartedAt:    pgThreshold,
 		ErrorMessage: &msg,
 	})
+	notReported := InstallNotReported
+	_, installsErr := d.Queries.FailUnansweredJobHistory(ctx, db.FailUnansweredJobHistoryParams{
+		JobName:      TypeInstallComplianceTools,
+		ErrorMessage: &notReported,
+		AfterSeconds: InstallReportWindow.Seconds(),
+	})
+	return errors.Join(scansErr, installsErr)
 }
 
 const undispatchedPatchRunExpiry = 24 * time.Hour
@@ -687,7 +668,7 @@ func (h *PatchRunCleanupHandler) ProcessTask(ctx context.Context, t *asynq.Task)
 		}
 		return nil
 	}
-	forEachDB(ctx, h.defaultDB, h.poolCache, func(ctx context.Context, d *database.DB, host string) {
+	sweepContexts(ctx, TypePatchRunCleanup, h.defaultDB, h.poolCache, h.log, func(ctx context.Context, d *database.DB, host string) {
 		if err := h.cleanupDB(ctx, d, stallMin, host); err != nil {
 			h.log.Warn("patch run cleanup failed", "context", host, "error", err)
 		}

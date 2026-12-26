@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -126,9 +128,9 @@ func isEmailChannel(channelType string) bool {
 // CreateDestination POST /notifications/destinations
 func (h *NotificationsHandler) CreateDestination(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		ChannelType string                 `json:"channel_type"`
-		DisplayName string                 `json:"display_name"`
-		Config      map[string]interface{} `json:"config"`
+		ChannelType string                 `json:"channel_type" max:"50"`
+		DisplayName string                 `json:"display_name" max:"255"`
+		Config      map[string]interface{} `json:"config" max:"65536"`
 		Enabled     *bool                  `json:"enabled"`
 	}
 	if err := decodeJSON(r, &req); err != nil || req.ChannelType == "" || req.DisplayName == "" {
@@ -173,8 +175,8 @@ func (h *NotificationsHandler) UpdateDestination(w http.ResponseWriter, r *http.
 		return
 	}
 	var req struct {
-		DisplayName string                 `json:"display_name"`
-		Config      map[string]interface{} `json:"config"`
+		DisplayName string                 `json:"display_name" max:"255"`
+		Config      map[string]interface{} `json:"config" max:"65536"`
 		Enabled     *bool                  `json:"enabled"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
@@ -302,11 +304,11 @@ func jsonOrEmpty(b []byte) json.RawMessage {
 func (h *NotificationsHandler) CreateRoute(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		DestinationID string                 `json:"destination_id"`
-		EventTypes    []string               `json:"event_types"`
-		MinSeverity   string                 `json:"min_severity"`
-		HostGroupIDs  []string               `json:"host_group_ids"`
-		HostIDs       []string               `json:"host_ids"`
-		MatchRules    map[string]interface{} `json:"match_rules"`
+		EventTypes    []string               `json:"event_types" max:"16384"`
+		MinSeverity   string                 `json:"min_severity" max:"50"`
+		HostGroupIDs  []string               `json:"host_group_ids" max:"1048576"`
+		HostIDs       []string               `json:"host_ids" max:"1048576"`
+		MatchRules    map[string]interface{} `json:"match_rules" max:"16384"`
 		Enabled       *bool                  `json:"enabled"`
 	}
 	if err := decodeJSON(r, &req); err != nil || req.DestinationID == "" {
@@ -359,11 +361,11 @@ func (h *NotificationsHandler) UpdateRoute(w http.ResponseWriter, r *http.Reques
 	id := chi.URLParam(r, "id")
 	var req struct {
 		DestinationID string                 `json:"destination_id"`
-		EventTypes    []string               `json:"event_types"`
-		MinSeverity   string                 `json:"min_severity"`
-		HostGroupIDs  []string               `json:"host_group_ids"`
-		HostIDs       []string               `json:"host_ids"`
-		MatchRules    map[string]interface{} `json:"match_rules"`
+		EventTypes    []string               `json:"event_types" max:"16384"`
+		MinSeverity   string                 `json:"min_severity" max:"50"`
+		HostGroupIDs  []string               `json:"host_group_ids" max:"1048576"`
+		HostIDs       []string               `json:"host_ids" max:"1048576"`
+		MatchRules    map[string]interface{} `json:"match_rules" max:"16384"`
 		Enabled       *bool                  `json:"enabled"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
@@ -551,8 +553,11 @@ func (h *NotificationsHandler) TestSMTP(w http.ResponseWriter, r *http.Request) 
 	var override testSMTPRequest
 	hasOverride := false
 	if r.Body != nil && r.ContentLength != 0 {
-		dec := json.NewDecoder(r.Body)
-		if err := dec.Decode(&override); err == nil {
+		err := decodeJSON(r, &override)
+		if refusedBody(w, err) {
+			return
+		}
+		if err == nil {
 			// AllowInsecureAuth is deliberately absent from this list. Including it would
 			// let a caller post {"allow_insecure_auth":true} alone to flip hasOverride and
 			// probe a saved destination with cleartext auth it never opted in to. Leaving
@@ -699,14 +704,34 @@ func (h *NotificationsHandler) ListScheduledReports(w http.ResponseWriter, r *ht
 	JSON(w, http.StatusOK, out)
 }
 
+// reportDestinations returns the IDs to store: each existing destination once. It answers the request when there are too many.
+func (h *NotificationsHandler) reportDestinations(w http.ResponseWriter, r *http.Request, ids []string) ([]byte, bool) {
+	rows, err := h.q(r.Context()).ListNotificationDestinations(r.Context())
+	if err != nil {
+		Error(w, http.StatusInternalServerError, "Failed to read the destinations")
+		return nil, false
+	}
+	exists := make(map[string]bool, len(rows))
+	for _, row := range rows {
+		exists[row.ID] = true
+	}
+	ids = slices.DeleteFunc(notifications.UniqueDestinationIDs(ids), func(id string) bool { return !exists[id] })
+	if len(ids) > notifications.MaxReportDestinations {
+		Error(w, http.StatusBadRequest, fmt.Sprintf("A report can be sent to at most %d destinations. This one has %d: remove some and save again.", notifications.MaxReportDestinations, len(ids)))
+		return nil, false
+	}
+	b, _ := json.Marshal(ids)
+	return b, true
+}
+
 // CreateScheduledReport POST /notifications/scheduled-reports
 func (h *NotificationsHandler) CreateScheduledReport(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Name           string                 `json:"name"`
-		CronExpr       string                 `json:"cron_expr"`
+		Name           string                 `json:"name" max:"255"`
+		CronExpr       string                 `json:"cron_expr" max:"255"`
 		Enabled        *bool                  `json:"enabled"`
-		Definition     map[string]interface{} `json:"definition"`
-		DestinationIDs []string               `json:"destination_ids"`
+		Definition     map[string]interface{} `json:"definition" max:"524288"`
+		DestinationIDs []string               `json:"destination_ids" max:"65536"`
 	}
 	if err := decodeJSON(r, &req); err != nil || req.Name == "" {
 		Error(w, http.StatusBadRequest, "name required")
@@ -721,7 +746,14 @@ func (h *NotificationsHandler) CreateScheduledReport(w http.ResponseWriter, r *h
 	if len(def) == 0 || string(def) == "null" {
 		def = []byte("{}")
 	}
-	dest, _ := json.Marshal(req.DestinationIDs)
+	if err := notifications.CheckReportDefinition(def); err != nil {
+		Error(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	dest, ok := h.reportDestinations(w, r, req.DestinationIDs)
+	if !ok {
+		return
+	}
 	en := true
 	if req.Enabled != nil {
 		en = *req.Enabled
@@ -758,11 +790,11 @@ func (h *NotificationsHandler) CreateScheduledReport(w http.ResponseWriter, r *h
 func (h *NotificationsHandler) UpdateScheduledReport(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	var req struct {
-		Name           string                 `json:"name"`
-		CronExpr       string                 `json:"cron_expr"`
+		Name           string                 `json:"name" max:"255"`
+		CronExpr       string                 `json:"cron_expr" max:"255"`
 		Enabled        *bool                  `json:"enabled"`
-		Definition     map[string]interface{} `json:"definition"`
-		DestinationIDs []string               `json:"destination_ids"`
+		Definition     map[string]interface{} `json:"definition" max:"524288"`
+		DestinationIDs []string               `json:"destination_ids" max:"65536"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		Error(w, http.StatusBadRequest, "Invalid JSON")
@@ -794,10 +826,17 @@ func (h *NotificationsHandler) UpdateScheduledReport(w http.ResponseWriter, r *h
 	def := ex.Definition
 	if req.Definition != nil {
 		def, _ = json.Marshal(req.Definition)
+		if err := notifications.CheckReportDefinition(def); err != nil {
+			Error(w, http.StatusBadRequest, err.Error())
+			return
+		}
 	}
 	dest := ex.DestinationIds
 	if req.DestinationIDs != nil {
-		dest, _ = json.Marshal(req.DestinationIDs)
+		var ok bool
+		if dest, ok = h.reportDestinations(w, r, req.DestinationIDs); !ok {
+			return
+		}
 	}
 	nextAt := ex.NextRunAt
 	if req.CronExpr != "" {

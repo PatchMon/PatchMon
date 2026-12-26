@@ -301,11 +301,11 @@ func newPendingHost(friendlyName, machineID, apiID, apiKeyHash string) *models.H
 // Create handles POST /hosts/create.
 func (h *HostsHandler) Create(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		FriendlyName      string   `json:"friendly_name"`
+		FriendlyName      string   `json:"friendly_name" max:"255"`
 		HostGroupIds      []string `json:"hostGroupIds"`
 		DockerEnabled     *bool    `json:"docker_enabled"`
 		ComplianceEnabled *bool    `json:"compliance_enabled"`
-		ExpectedPlatform  *string  `json:"expected_platform"`
+		ExpectedPlatform  *string  `json:"expected_platform" max:"100"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		Error(w, http.StatusBadRequest, "Invalid request body")
@@ -481,7 +481,7 @@ func (h *HostsHandler) reloadHost(r *http.Request, hostID string, fallback *mode
 func (h *HostsHandler) UpdateFriendlyName(w http.ResponseWriter, r *http.Request) {
 	hostID := chi.URLParam(r, "hostId")
 	var req struct {
-		FriendlyName string `json:"friendly_name"`
+		FriendlyName string `json:"friendly_name" max:"255"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		Error(w, http.StatusBadRequest, "Invalid request body")
@@ -513,7 +513,7 @@ func (h *HostsHandler) UpdateFriendlyName(w http.ResponseWriter, r *http.Request
 func (h *HostsHandler) UpdateNotes(w http.ResponseWriter, r *http.Request) {
 	hostID := chi.URLParam(r, "hostId")
 	var req struct {
-		Notes *string `json:"notes"`
+		Notes *string `json:"notes" max:"10000"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		Error(w, http.StatusBadRequest, "Invalid request body")
@@ -542,7 +542,7 @@ func (h *HostsHandler) UpdateConnection(w http.ResponseWriter, r *http.Request) 
 	hostID := chi.URLParam(r, "hostId")
 	var req struct {
 		IP       *string `json:"ip"`
-		Hostname *string `json:"hostname"`
+		Hostname *string `json:"hostname" max:"255"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		Error(w, http.StatusBadRequest, "Invalid request body")
@@ -574,7 +574,7 @@ func (h *HostsHandler) UpdateConnection(w http.ResponseWriter, r *http.Request) 
 func (h *HostsHandler) SetPrimaryInterface(w http.ResponseWriter, r *http.Request) {
 	hostID := chi.URLParam(r, "hostId")
 	var req struct {
-		InterfaceName *string `json:"interface_name"`
+		InterfaceName *string `json:"interface_name" max:"255"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		Error(w, http.StatusBadRequest, "Invalid request body")
@@ -734,13 +734,22 @@ func (h *HostsHandler) FetchReport(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusInternalServerError, "Failed to create fetch report task")
 		return
 	}
-	if _, err := h.queueClient.Enqueue(task); err != nil {
+	if _, err := h.queueClient.Enqueue(task); err != nil && !errors.Is(err, asynq.ErrDuplicateTask) {
 		Error(w, http.StatusInternalServerError, "Failed to enqueue fetch report")
 		return
 	}
 	JSON(w, http.StatusOK, map[string]interface{}{
 		"message": "Fetch report requested",
 		"success": true,
+	})
+}
+
+func eachOnce(ids []string) []string {
+	seen := make(map[string]bool, len(ids))
+	return slices.DeleteFunc(slices.Clone(ids), func(id string) bool {
+		dup := seen[id]
+		seen[id] = true
+		return dup
 	})
 }
 
@@ -762,7 +771,7 @@ func (h *HostsHandler) FetchReportBulk(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	enqueued := 0
-	for _, hostID := range req.HostIDs {
+	for _, hostID := range eachOnce(req.HostIDs) {
 		host, err := h.hosts.GetByID(r.Context(), hostID)
 		if err != nil || host == nil {
 			continue
@@ -771,7 +780,7 @@ func (h *HostsHandler) FetchReportBulk(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			continue
 		}
-		if _, err := h.queueClient.Enqueue(task); err != nil {
+		if _, err := h.queueClient.Enqueue(task); err != nil && !errors.Is(err, asynq.ErrDuplicateTask) {
 			continue
 		}
 		enqueued++
@@ -801,7 +810,7 @@ func (h *HostsHandler) RefreshIntegrationStatus(w http.ResponseWriter, r *http.R
 		return
 	}
 	info, err := h.queueClient.Enqueue(task)
-	if err == asynq.ErrDuplicateTask || err == asynq.ErrTaskIDConflict {
+	if errors.Is(err, asynq.ErrDuplicateTask) {
 		JSON(w, http.StatusOK, map[string]interface{}{
 			"success": true,
 			"message": "Integration status refresh already in progress",
@@ -1317,7 +1326,7 @@ func (h *HostsHandler) RequestComplianceStatus(w http.ResponseWriter, r *http.Re
 		Error(w, http.StatusInternalServerError, "Failed to create refresh integration status task")
 		return
 	}
-	if _, err := h.queueClient.Enqueue(task); err != nil && err != asynq.ErrDuplicateTask && err != asynq.ErrTaskIDConflict {
+	if _, err := h.queueClient.Enqueue(task); err != nil && !errors.Is(err, asynq.ErrDuplicateTask) {
 		Error(w, http.StatusInternalServerError, "Failed to request compliance status")
 		return
 	}
@@ -1469,7 +1478,7 @@ func (h *HostsHandler) ToggleIntegration(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	var req ToggleIntegrationRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeJSON(r, &req); err != nil {
 		Error(w, http.StatusBadRequest, "Invalid request body")
 		return
 	}

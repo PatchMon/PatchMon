@@ -63,6 +63,9 @@ func retryDelay(n int, err error, t *asynq.Task) time.Duration {
 	if errors.Is(err, hostctx.ErrUpgrading) {
 		return upgradeRetryDelay
 	}
+	if errors.Is(err, errContextBusy) {
+		return contextBusyDelay
+	}
 	switch t.Type() {
 	case TypeRunScan:
 		return complianceScanRetryDelay
@@ -70,50 +73,6 @@ func retryDelay(n int, err error, t *asynq.Task) time.Duration {
 		return complianceInstallRetryDelay
 	}
 	return asynq.DefaultRetryDelayFunc(n, err, t)
-}
-
-// NewServer creates an Asynq server with registered handlers.
-func NewServer(opts asynq.RedisClientOpt, registry *agentregistry.Registry, db *database.DB, log *slog.Logger) *asynq.Server {
-	queues := map[string]int{
-		QueueAgentCommands:               3,
-		QueueHostStatus:                  3,
-		QueueAlertCleanup:                1,
-		QueueSessionCleanup:              1,
-		QueueOrphanedRepoCleanup:         1,
-		QueueOrphanedPkgCleanup:          1,
-		QueueDockerInvCleanup:            1,
-		QueueSystemStatistics:            1,
-		QueueVersionUpdateCheck:          1,
-		QueueComplianceScanCleanup:       1,
-		QueuePatchRunCleanup:             1,
-		QueueAgentReportsCleanup:         1,
-		QueuePackageStatsRefresh:         1,
-		QueueSSGUpdateCheck:              1,
-		QueueUpdateThresholdMonitor:      1,
-		QueueCompliance:                  2,
-		QueuePatching:                    2,
-		notifications.QueueNotifications: 2,
-		QueueScheduledReports:            1,
-		QueueMetricsSend:                 1,
-		QueueLicense:                     1,
-		QueueAccountLink:                 1,
-		QueuePolicyScheduler:             1,
-		QueuePolicyHostCheck:             1,
-		QueueCalendar:                    1,
-	}
-	for _, t := range moduleTasks {
-		if t.Queue != "" {
-			queues[t.Queue] = max(t.Weight, 1)
-		}
-	}
-	srv := asynq.NewServer(opts, asynq.Config{
-		Concurrency:    10,
-		RetryDelayFunc: retryDelay,
-		IsFailure:      isFailure,
-		Queues:         queues,
-	})
-
-	return srv
 }
 
 // MuxOpts configures the queue mux.
@@ -284,7 +243,7 @@ func NewScheduler(opts asynq.RedisClientOpt, db *database.DB, log *slog.Logger) 
 	}
 
 	hostStatusTask := asynq.NewTask(TypeHostStatusMonitor, nil)
-	if _, err := scheduler.Register(minutesToCron(hostDownInterval), hostStatusTask, asynq.Queue(QueueHostStatus), asynq.Retention(AutomationRetention)); err != nil {
+	if _, err := scheduler.Register(minutesToCron(hostDownInterval), hostStatusTask, asynq.Queue(QueueHostStatus), asynq.Unique(waitingUniqueTTL), asynq.Retention(AutomationRetention)); err != nil {
 		return nil, err
 	}
 
@@ -336,7 +295,7 @@ func NewScheduler(opts asynq.RedisClientOpt, db *database.DB, log *slog.Logger) 
 	}
 
 	patchRunCleanupTask := asynq.NewTask(TypePatchRunCleanup, nil)
-	if _, err := scheduler.Register("*/10 * * * *", patchRunCleanupTask, asynq.Queue(QueuePatchRunCleanup), asynq.Retention(AutomationRetention)); err != nil {
+	if _, err := scheduler.Register("*/10 * * * *", patchRunCleanupTask, asynq.Queue(QueuePatchRunCleanup), asynq.Unique(waitingUniqueTTL), asynq.Retention(AutomationRetention)); err != nil {
 		return nil, err
 	}
 

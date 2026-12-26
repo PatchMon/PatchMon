@@ -143,6 +143,7 @@ type Querier interface {
 	ClaimPolicySchedulerLease(ctx context.Context, arg ClaimPolicySchedulerLeaseParams) (string, error)
 	// A claim older than stale_seconds whose run never appeared was left by a sweep that died.
 	ClaimRolloutHost(ctx context.Context, arg ClaimRolloutHostParams) (int64, error)
+	ClaimScheduledReportRun(ctx context.Context, arg ClaimScheduledReportRunParams) (int64, error)
 	ClaimVulnHostSlot(ctx context.Context, arg ClaimVulnHostSlotParams) (int64, error)
 	ClearHostComplianceHashOnEnable(ctx context.Context, arg ClearHostComplianceHashOnEnableParams) error
 	// Force a fresh docker payload on next check-in by NULLing the hash whenever
@@ -393,11 +394,14 @@ type Querier interface {
 	ExpireAccountLinkUsers(ctx context.Context, now pgtype.Timestamp) error
 	ExpirePatchRunPendingReboots(ctx context.Context) ([]ExpirePatchRunPendingRebootsRow, error)
 	FailStaleVulnScans(ctx context.Context, before pgtype.Timestamptz) error
+	FailUnansweredJobHistory(ctx context.Context, arg FailUnansweredJobHistoryParams) (int64, error)
+	FailUnfinishedJobHistory(ctx context.Context, arg FailUnfinishedJobHistoryParams) error
 	FindSessionByUserAndDevice(ctx context.Context, arg FindSessionByUserAndDeviceParams) (UserSession, error)
 	FindSessionByUserAndDeviceID(ctx context.Context, arg FindSessionByUserAndDeviceIDParams) (UserSession, error)
 	FindSessionWithTfaBypass(ctx context.Context, arg FindSessionWithTfaBypassParams) (FindSessionWithTfaBypassRow, error)
 	FindValidTrustedDevice(ctx context.Context, arg FindValidTrustedDeviceParams) (UserTrustedDevice, error)
 	FinishMCPPatchRequest(ctx context.Context, arg FinishMCPPatchRequestParams) error
+	FinishScheduledReportRun(ctx context.Context, arg FinishScheduledReportRunParams) error
 	FinishVulnScan(ctx context.Context, arg FinishVulnScanParams) error
 	GetAcceptedVersionsByUserID(ctx context.Context, userID string) ([]string, error)
 	GetAccountLinkEnrolment(ctx context.Context, userID string) (AccountLinkEnrolment, error)
@@ -1046,6 +1050,7 @@ type Querier interface {
 	ResolveWindowsPatchTargets(ctx context.Context, arg ResolveWindowsPatchTargetsParams) ([]ResolveWindowsPatchTargetsRow, error)
 	RestoreHostAwaitingPostPatchReport(ctx context.Context, arg RestoreHostAwaitingPostPatchReportParams) (int64, error)
 	RestorePolicyHostTrigger(ctx context.Context, arg RestorePolicyHostTriggerParams) error
+	ResumeDelayedJobHistory(ctx context.Context, arg ResumeDelayedJobHistoryParams) error
 	ResumeRollout(ctx context.Context, arg ResumeRolloutParams) (int64, error)
 	RetryAccountLinkOutbox(ctx context.Context, arg RetryAccountLinkOutboxParams) error
 	RevokeAllSessionsForUser(ctx context.Context, userID string) error

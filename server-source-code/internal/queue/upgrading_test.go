@@ -2,8 +2,10 @@ package queue
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -154,3 +156,91 @@ func TestAJobOnItsLastTryIsNotLostToAnUpgrade(t *testing.T) {
 		t.Errorf("%d jobs archived (%v), want none", len(archived), err)
 	}
 }
+
+func TestTheWorkersLetJobsWaitForAnUpgrade(t *testing.T) {
+	mr, client, inspector := newMiniredisClient(t)
+	pools := upgradingPools(t)
+	quietWorkers(t, mr.Addr(), Mux(MuxOpts{PoolCache: pools, QueueClient: client, DB: &database.DB{}, Log: discardLog()}))
+	const jobs = 3 * contextWorkers
+	for i := range jobs {
+		task, err := NewReportNowTask(fmt.Sprintf("api-%d", i), "upgrading.example.test")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := client.Enqueue(task); err != nil {
+			t.Fatal(err)
+		}
+	}
+	byUpgrade := func() (n int) {
+		tasks, err := inspector.ListRetryTasks(QueueAgentCommands)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, task := range tasks {
+			if task.Retried != 0 || retryTaskState(task) != "delayed" {
+				t.Fatalf("a waiting job used %d tries and shows as %s: %s", task.Retried, retryTaskState(task), task.LastErr)
+			}
+			if DisplayTaskError(task.LastErr) == hostctx.ErrUpgrading.Error() {
+				n++
+			}
+		}
+		return n
+	}
+	waitFor(t, "every job to wait for the upgrade", func() bool { return byUpgrade() == jobs })
+	if info, err := inspector.GetQueueInfo(QueueAgentCommands); err != nil || info.Archived != 0 || info.Failed != 0 {
+		t.Errorf("%+v (%v)", info, err)
+	}
+}
+
+func TestAReportOnItsLastTryKeepsItsRunThroughAnUpgrade(t *testing.T) {
+	mr, client, inspector := newMiniredisClient(t)
+	quietWorkers(t, mr.Addr(), Mux(MuxOpts{PoolCache: upgradingPools(t), QueueClient: client, DB: &database.DB{}, Log: discardLog()}))
+	const id = "scheduled-report-run-rep-1"
+	payload := `{"report_id":"rep","host":"upgrading.example.test"}`
+	if _, err := client.Enqueue(asynq.NewTask(TypeScheduledReportRun, []byte(payload)), asynq.Queue(QueueScheduledReports), asynq.MaxRetry(3), asynq.TaskID(id)); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the report to wait", func() bool { tasks, _ := inspector.ListRetryTasks(QueueScheduledReports); return len(tasks) == 1 })
+
+	lastTry := &queuedTasks{}
+	ctx := context.Background()
+	done := make(chan error, 1)
+	srv := asynq.NewServer(asynq.RedisClientOpt{Addr: mr.Addr()}, asynq.Config{Concurrency: 1, Queues: map[string]int{"last-try": 1}, LogLevel: asynq.FatalLevel, IsFailure: isFailure,
+		DelayedTaskCheckInterval: 20 * time.Millisecond, RetryDelayFunc: func(int, error, *asynq.Task) time.Duration { return time.Millisecond }})
+	tries := 0
+	if err := srv.Start(waitForUpgrade(lastTry)(asynq.HandlerFunc(func(context.Context, *asynq.Task) error {
+		if tries++; tries == 1 {
+			return errors.New("no connection")
+		}
+		defer func() { done <- nil }()
+		return hostctx.ErrUpgrading
+	}))); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(srv.Shutdown)
+	if _, err := client.EnqueueContext(ctx, asynq.NewTask(TypeScheduledReportRun, []byte(payload)), asynq.Queue("last-try"), asynq.MaxRetry(1), asynq.TaskID(id)); err != nil {
+		t.Fatal(err)
+	}
+	<-done
+	waitFor(t, "the copy", func() bool { return lastTry.len() == 1 })
+	var p ScheduledReportRunPayload
+	if err := json.Unmarshal(lastTry.first().Payload(), &p); err != nil || p.RunID != id || p.ReportID != "rep" || p.Host != "upgrading.example.test" {
+		t.Errorf("the copy names run %q (%v), want %q", p.RunID, err, id)
+	}
+}
+
+type queuedTasks struct {
+	mu    sync.Mutex
+	tasks []*asynq.Task
+}
+
+func (q *queuedTasks) EnqueueContext(_ context.Context, t *asynq.Task, _ ...asynq.Option) (*asynq.TaskInfo, error) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.tasks = append(q.tasks, t)
+	return &asynq.TaskInfo{}, nil
+}
+
+func (q *queuedTasks) len() int { q.mu.Lock(); defer q.mu.Unlock(); return len(q.tasks) }
+
+func (q *queuedTasks) first() *asynq.Task { q.mu.Lock(); defer q.mu.Unlock(); return q.tasks[0] }

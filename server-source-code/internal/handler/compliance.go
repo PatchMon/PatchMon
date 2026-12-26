@@ -1130,7 +1130,9 @@ func (h *ComplianceHandler) TriggerScan(w http.ResponseWriter, r *http.Request) 
 		EnableRemediation    bool    `json:"enable_remediation"`
 		FetchRemoteResources bool    `json:"fetch_remote_resources"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&req)
+	if refusedBody(w, decodeJSON(r, &req)) {
+		return
+	}
 	profileType := "all"
 	if req.ProfileType != "" {
 		profileType = req.ProfileType
@@ -1188,7 +1190,7 @@ func (h *ComplianceHandler) TriggerBulkScan(w http.ResponseWriter, r *http.Reque
 	var req struct {
 		HostIDs []string `json:"hostIds"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || len(req.HostIDs) == 0 {
+	if err := decodeJSON(r, &req); err != nil || len(req.HostIDs) == 0 {
 		Error(w, http.StatusBadRequest, "hostIds required")
 		return
 	}
@@ -1204,7 +1206,7 @@ func (h *ComplianceHandler) TriggerBulkScan(w http.ResponseWriter, r *http.Reque
 	enqueued := 0
 	skipped := 0
 	skipErrors := make([]map[string]string, 0)
-	for _, hostID := range req.HostIDs {
+	for _, hostID := range eachOnce(req.HostIDs) {
 		host := hostByID[hostID]
 		if host == nil {
 			skipped++
@@ -1397,6 +1399,11 @@ func (h *ComplianceHandler) CancelInstall(w http.ResponseWriter, r *http.Request
 		if err := h.queueInspector.DeleteTask(queue.QueueCompliance, jobID); err == nil && infoErr == nil && h.jobHistory != nil &&
 			(info.State == asynq.TaskStatePending || info.State == asynq.TaskStateScheduled) {
 			_ = h.jobHistory.RecordCancelledBeforeStart(r.Context(), jobID, queue.QueueCompliance, queue.TypeInstallComplianceTools, hostID, host.ApiID)
+		}
+	}
+	if h.jobHistory != nil {
+		if err := h.jobHistory.RecordCancelled(r.Context(), jobID); err != nil {
+			slog.Warn("compliance install: failed to record the cancel", "error", err, "host_id", hostID)
 		}
 	}
 	JSON(w, http.StatusOK, map[string]interface{}{
@@ -1606,21 +1613,25 @@ func complianceInstallInProgress(ctx context.Context, inspector *asynq.Inspector
 	return status == "active"
 }
 
-// enqueueScan replaces a dead run_scan task: an archived task keeps its fixed
-// task ID and would otherwise block the host's scans until the archive expires.
 func (h *ComplianceHandler) enqueueScan(task *asynq.Task, hostID string) (*asynq.TaskInfo, error) {
-	info, err := h.queueClient.Enqueue(task)
-	if !errors.Is(err, asynq.ErrTaskIDConflict) || h.queueInspector == nil {
+	return enqueueReplacingArchived(h.queueClient, h.queueInspector, task, queue.QueueCompliance, queue.RunScanTaskID(hostID))
+}
+
+// enqueueReplacingArchived replaces a dead task: an archived task keeps its fixed
+// task ID and would otherwise block the next one until the archive expires.
+func enqueueReplacingArchived(client *asynq.Client, inspector *asynq.Inspector, task *asynq.Task, queueName, taskID string) (*asynq.TaskInfo, error) {
+	info, err := client.Enqueue(task, asynq.TaskID(taskID))
+	if !errors.Is(err, asynq.ErrTaskIDConflict) || inspector == nil {
 		return info, err
 	}
-	existing, ierr := h.queueInspector.GetTaskInfo(queue.QueueCompliance, queue.RunScanTaskID(hostID))
+	existing, ierr := inspector.GetTaskInfo(queueName, taskID)
 	if ierr != nil || existing.State != asynq.TaskStateArchived {
 		return info, err
 	}
-	if derr := h.queueInspector.DeleteTask(queue.QueueCompliance, existing.ID); derr != nil {
+	if derr := inspector.DeleteTask(queueName, existing.ID); derr != nil {
 		return info, err
 	}
-	return h.queueClient.Enqueue(task)
+	return client.Enqueue(task, asynq.TaskID(taskID))
 }
 
 // replaceDeadSSGUpgrade handles a uniqueness lock still held by an archived ssg_upgrade, which would otherwise make
@@ -1689,15 +1700,13 @@ func findSSGUpgradeTasks(in *asynq.Inspector, hostID, contextHost string, payloa
 	return "", archived, nil
 }
 
-const installAgentReportWindow = 20 * time.Minute
-
 // installStatusAwaitingAgent covers the gap between the queue handing the
 // install to the agent and the agent reporting its final step.
 func installStatusAwaitingAgent(dispatchedAt, now time.Time) (status, errMsg string) {
-	if !dispatchedAt.IsZero() && now.Sub(dispatchedAt) < installAgentReportWindow {
+	if !dispatchedAt.IsZero() && now.Sub(dispatchedAt) < queue.InstallReportWindow {
 		return "active", ""
 	}
-	return "failed", "The agent did not report the install finishing. Check the agent log, then click Install Scanner to try again."
+	return "failed", queue.InstallNotReported
 }
 
 // UpgradeSSG handles POST /compliance/upgrade-ssg/:hostId.
@@ -1939,7 +1948,7 @@ func (h *ComplianceHandler) RemediateRule(w http.ResponseWriter, r *http.Request
 	var req struct {
 		RuleID string `json:"rule_id"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.RuleID == "" {
+	if err := decodeJSON(r, &req); err != nil || req.RuleID == "" {
 		Error(w, http.StatusBadRequest, "rule_id required")
 		return
 	}

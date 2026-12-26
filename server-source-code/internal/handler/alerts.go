@@ -258,7 +258,7 @@ func (h *AlertsHandler) PerformAction(w http.ResponseWriter, r *http.Request) {
 	}
 	var req struct {
 		Action   string                 `json:"action"`
-		Metadata map[string]interface{} `json:"metadata"`
+		Metadata map[string]interface{} `json:"metadata" max:"16384"`
 	}
 	if err := decodeJSON(r, &req); err != nil || req.Action == "" {
 		Error(w, http.StatusBadRequest, "Invalid request body")

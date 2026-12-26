@@ -4362,14 +4362,14 @@ Hosts in `Enabled` mode with OpenSCAP ticked, on Debian, Ubuntu, RHEL-family or 
 2. The agent saves the new settings and restarts. The server also queues an install job whenever the applied settings leave compliance on with OpenSCAP ticked and the host has not reported a working OpenSCAP scanner: compliance or OpenSCAP has just been switched on, the host was switched from `On-Demand` to `Enabled` without a scanner, or an earlier install failed. No job is queued if an install is already running or the host last reported OpenSCAP as working. Ticking only Docker Bench does not queue an install; use **Install Scanner** for that. The job starts as soon as the agent has restarted and reconnected (or after 30 seconds at the latest), and the Compliance tab shows it as waiting until then. Hosts whose package manager can't install OpenSCAP (Windows, FreeBSD, Alpine and Arch) are skipped.
 3. If the agent is not connected yet, the install job waits and retries every 30 seconds, up to twice, and runs straight away when the agent reconnects. While it waits, the host's queue shows it as delayed. If the agent still hasn't connected, it reports a failure. If it fails, click **Install Scanner** (or **Retry install**) on the Host Detail Compliance tab. The UI calls `POST /api/v1/compliance/install-scanner/{hostId}`, which returns `409` while an install is already running on the host; cancel that install first to start another. Clicking **Apply** on the host's integration settings also queues the install again while the scanner is not ready.
 4. Either way the server enqueues an install task, and the worker sends an install message to the agent.
-5. The agent installs the OpenSCAP scanner with the host's own package manager, then downloads SSG content from the server via `GET /api/v1/compliance/ssg-content/{filename}`. Progress events are reported back to Redis and surfaced in the UI via `GET /compliance/install-job/{hostId}`, which returns the current state plus a per-step message and progress percent. The states are `none` (no install has been requested), `waiting`, `active`, `completed`, `failed`, and `unknown` when the job can no longer be found. The state stays `active` until the agent reports its final step; if it hasn't reported within 20 minutes, the state becomes `failed`. The job history entry is updated from the same final step, including when it arrives after the install worker has stopped waiting. A `failed` state also carries an `error` field with the reason. While the install job is waiting or running, the host's compliance status reads **Installing**, even if the restarted agent briefly reports the scanner as missing; the agent's own report is returned in `reported_status`.
+5. The agent installs the OpenSCAP scanner with the host's own package manager, then downloads SSG content from the server via `GET /api/v1/compliance/ssg-content/{filename}`. Progress events are reported back to Redis and surfaced in the UI via `GET /compliance/install-job/{hostId}`, which returns the current state plus a per-step message and progress percent. The states are `none` (no install has been requested), `waiting`, `active`, `completed`, `failed`, and `unknown` when the job can no longer be found. The state stays `active` until the agent reports its final step; if it hasn't reported within 20 minutes, the state becomes `failed`. The install job itself ends as soon as the command is sent. Its history entry stays active until the agent reports its final step, and an hourly clean-up marks it failed when the agent has not reported within 20 minutes. A `failed` state also carries an `error` field with the reason. While the install job is waiting or running, the host's compliance status reads **Installing**, even if the restarted agent briefly reports the scanner as missing; the agent's own report is returned in `reported_status`.
 6. When the install completes, the Run Scan button becomes active.
 
 The scanner package name is not the same on every release, so the agent asks the archive which one it has rather than assuming. Debian 12 and newer, and Ubuntu 24.04 and newer, provide `openscap-scanner` plus `openscap-common`; Debian 10 and Ubuntu 22.04 provide `libopenscap8` instead. RHEL-family hosts use `openscap-scanner` and SUSE hosts use `openscap-utils`.
 
 Content is handled separately from the scanner, and a host that gets one without the other is not a failure. Ubuntu's own `ssg-debderived` package only carries datastreams for earlier Ubuntu releases (on Ubuntu 26.04 it ships the 22.04 and 24.04 files), so the datastream for the running Ubuntu release comes from the PatchMon server. The install only fails outright when the host ends up with no working `oscap` binary.
 
-Install can be cancelled mid-flight from the same UI via `POST /api/v1/compliance/install-scanner/{hostId}/cancel`.
+Install can be cancelled mid-flight from the same UI via `POST /api/v1/compliance/install-scanner/{hostId}/cancel`. Its history entry then reads "Cancelled by user", and a new install can be started straight away. An agent that has already begun finishes the packages it is installing.
 
 #### Platforms where the scanner cannot be installed
 
@@ -5352,9 +5352,9 @@ To include host-group scoping, the user must also have `can_view_hosts` (so the 
 | **Report name** | Required. Shown in the table and as the email subject prefix. |
 | **Schedule** | Frequency + time of day. See [Schedule options](#schedule-options). |
 | **Sections** | Which blocks to include in the rendered report. See [Report sections](#report-sections). |
-| **Deliver to** | Tick every destination that should receive this report. You can send the same report to multiple destinations. |
+| **Deliver to** | Tick every destination that should receive this report, up to 20. Saving more is refused with a message that says how many the report has. |
 | **Scope to host groups** | Optional. Limit the report's per-host sections to the selected host groups. Leave empty for fleet-wide. |
-| **Top rows per section** | Numeric cap on per-host lists, defaults to **20**. |
+| **Top rows per section** | Numeric cap on per-host lists, defaults to **20**, at most **500**. |
 | **Enabled** | On by default. Disable to keep the report saved but paused. |
 
 4. Click **Create**.
@@ -5396,9 +5396,14 @@ New reports default to **Executive summary + Compliance summary + Recent patch r
 
 Every tick in **Deliver to** adds a destination to the report's fan-out. At run-time, PatchMon:
 
-1. Resolves the destinations (skips disabled ones).
-2. Renders the HTML body and CSV attachment once.
-3. Sends the same payload to each destination in parallel.
+1. Renders the HTML body and CSV attachment once.
+2. Resolves the destinations (skips disabled and deleted ones).
+3. Sends the same payload to each destination once, one after another.
+4. Plans the next run. This happens at every end, also when the report could not be built or has no destination that is switched on.
+
+A report that was already being sent when the server stopped is not sent again. Its next run happens as scheduled.
+
+A report that comes to more than 10 MB is not sent. The server log says so on the line `scheduled_report: not sent`. Choose fewer sections, fewer rows per section or a smaller host group.
 
 For each channel type the payload adapts:
 
@@ -5434,14 +5439,16 @@ When the task executes, the worker:
 1. Re-reads the report row.
 2. Aborts if it has been disabled since enqueue.
 3. Renders HTML + CSV via the server's report renderer (see `internal/notifications/report_render.go`).
-4. Fans out to each destination with the same fingerprint + rate-limit + retry semantics as regular notifications.
+4. Sends it to each destination once, one after another.
 5. Updates `last_run_at` and queues the next occurrence.
 
 Because the schedule is stored as a cron string plus a timezone, daylight-saving transitions are handled by the cron library. Jobs that would fall in a skipped hour are pushed to the next valid slot; jobs repeated in a duplicate hour fire once.
 
 ### Known limits
 
-- The scheduled-report pipeline does **not** attempt full re-delivery of a whole report's fan-out on transient failure. A delivery that fails retries per-destination (up to 5 times via asynq), but the render is not re-done. In practice this means a report either reached each destination successfully (with retries covering transient issues) or ended up in the delivery log as `failed` for that destination.
+- One report goes to at most 20 destinations. A report saved with more by an earlier version keeps running and goes to the first 20 that are enabled; saving it again with more than 20 is refused until you remove some.
+- One run has five minutes for rendering and sending. When slow destinations use up that time, the ones not reached yet are left out of that run and the server log says how many. The next run is planned as usual.
+- A delivery that fails is not tried again until the next run. Use the **Play** button to send the report again to every destination.
 - There is no "skip next run" option. To skip a single run, disable the report before its scheduled time, then re-enable it afterwards.
 - Report templates are not customisable from the UI in 2.0. The rendered HTML layout is fixed; customise by choosing sections and host-group scope. Custom templates are a candidate for a future release.
 

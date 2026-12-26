@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/agentregistry"
@@ -70,8 +71,13 @@ func TestAHostOfflineWhenScanningTurnedOnScansOnceWhenItReconnects(t *testing.T)
 	if len(q.tasks) != 2 {
 		t.Fatalf("only h can scan: %+v", q.tasks)
 	}
-	if len(q.taskIDs) != 2 || q.taskIDs[0] != q.taskIDs[1] || q.taskIDs[0] != "policy-vuln-reconnect:ctx-a.example.com:h" {
-		t.Errorf("each reconnect scan carries the host's task ID, so the queue keeps one: %v", q.taskIDs)
+	for _, id := range q.taskIDs {
+		if !strings.HasPrefix(id, "policy-vuln-reconnect:ctx-a.example.com:h:") {
+			t.Errorf("each reconnect scan carries the host's task ID, so the queue keeps one: %v", q.taskIDs)
+		}
+	}
+	if len(q.taskIDs) != 2 {
+		t.Errorf("task IDs %v, want one for each reconnect", q.taskIDs)
 	}
 	for _, p := range q.tasks {
 		if p.Host != "ctx-a.example.com" || !slices.Equal(p.HostIDs, []string{"h"}) {
