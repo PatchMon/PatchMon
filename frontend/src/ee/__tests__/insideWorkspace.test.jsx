@@ -295,6 +295,31 @@ describe("inside an own workspace", () => {
 		expect(pageText()).not.toMatch(BUY);
 	});
 
+	it("the environment page does not talk about a file only the provider has", async () => {
+		openInside("/settings/environment", {
+			writes: {
+				"GET /settings/environment": {
+					status: 200,
+					data: {
+						variables: [
+							{
+								key: "TIMEZONE",
+								category: "server",
+								editable: true,
+								effectiveSource: "default",
+								effectiveValue: "UTC",
+							},
+						],
+					},
+				},
+			},
+		});
+		expect(
+			await screen.findByText(/Most changes apply straight away/),
+		).toBeInTheDocument();
+		expect(pageText()).not.toMatch(/\.env|restart/);
+	});
+
 	it("the users page has no sign-up switch and no client column", async () => {
 		const { mock } = openInside("/settings/users");
 		await screen.findAllByText("morgan@provider.example");
