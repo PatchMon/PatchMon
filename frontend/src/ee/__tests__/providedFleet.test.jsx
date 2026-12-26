@@ -159,10 +159,13 @@ describe("Provide the licence on Add client", () => {
 		["offline_licence", /offline licence/],
 		["no_msp_licence", /does not include licences for clients/],
 		["licence_inactive", /is not active/],
-		["copy_suspected", /in use on two servers/],
+		[
+			"copy_suspected",
+			"This server's licence seems to be in use on two servers, so new and ended licences for clients wait. On the right server, choose Connect my server in the portal, or enter the licence key again. That also shuts the copy out.",
+		],
 		[
 			"server_copied",
-			"This looks like a copy of another server, so it sends nothing about client licences. If you moved PatchMon here, enter your licence key again under Licence.",
+			"This looks like a copy of another server, so it sends nothing about client licences. If you moved PatchMon here, choose Connect my server in the portal, or enter your licence key again under Licence.",
 		],
 	])("is off and locked on %s, with the reason", async (notice, text) => {
 		const server = open({
@@ -358,6 +361,13 @@ describe("the licence of each client", () => {
 		],
 		["waiting", { reason: "constructor" }, "none", "Licence: On its way"],
 		["issued", {}, "none", "Licence: On its way"],
+		["issued", {}, "unknown", "Licence: Uses its own licence, or was moved"],
+		[
+			"waiting",
+			{ reason: "review" },
+			"unknown",
+			"Licence: Waiting for PatchMon to approve this licence.",
+		],
 		[
 			"issued",
 			{ install_error: "claim_refused" },

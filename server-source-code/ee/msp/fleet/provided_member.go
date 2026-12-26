@@ -26,7 +26,7 @@ const (
 	busyTries     = 3
 	busyPause     = 2 * time.Second
 
-	// movedAfter is how long a home has to accept reports from another cluster until this server counts as moved. After a gap of movedPause it starts again.
+	// movedAfter is how long a home has to accept reports from another cluster until this server counts as moved. A gap longer than movedPause is not counted.
 	movedAfter = 24 * time.Hour
 	movedPause = 3 * maxReportEvery
 )
@@ -166,6 +166,14 @@ func joinedOn(ctx context.Context, d *database.DB, activationID string) (cluster
 	return cluster, err
 }
 
+func inFleet(ctx context.Context, d *database.DB) (bool, error) {
+	row, err := d.Queries.GetCurrentFleetHome(ctx)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	return row.State == stateJoined, err
+}
+
 // copied counts a cluster that cannot be read any more as another one.
 func copied(row db.MspFleetHome, cluster string) bool {
 	return row.ClusterID != nil && *row.ClusterID != cluster
@@ -178,11 +186,15 @@ func settleCluster(row db.MspFleetHome, cluster string, now time.Time) (own, nex
 		return row.ClusterID, nil, pgtype.Timestamp{}
 	}
 	pause := now.Sub(row.LastOkAt.Time)
-	if !row.NewClusterSince.Valid || deref(row.NewClusterID) != cluster || pause < 0 || pause > movedPause {
+	if !row.NewClusterSince.Valid || deref(row.NewClusterID) != cluster || pause < 0 {
 		return row.ClusterID, &cluster, pgtime.From(now)
 	}
-	if now.Sub(row.NewClusterSince.Time) < movedAfter {
-		return row.ClusterID, &cluster, row.NewClusterSince
+	since = row.NewClusterSince
+	if pause > movedPause {
+		since = pgtime.From(since.Time.Add(pause))
+	}
+	if now.Sub(since.Time) < movedAfter {
+		return row.ClusterID, &cluster, since
 	}
 	return textOrNil(cluster), nil, pgtype.Timestamp{}
 }
