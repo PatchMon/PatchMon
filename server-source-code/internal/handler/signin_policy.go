@@ -5,10 +5,26 @@ import (
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/auth/oidc"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
+	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/util"
 )
+
+// FirstUserRule applies only where a registry lists the contexts; without one, the first visitor sets the install up.
+func FirstUserRule(cfg *config.Config, registry bool) store.FirstUserRule {
+	return func(ctx context.Context, portalOwner bool) error {
+		switch {
+		case !registry:
+			return nil
+		case hostctx.EntryFromContext(ctx) == nil:
+			return store.ErrFirstUserNoContext
+		case !portalOwner && cfg.PortalHandoffConfigured():
+			return store.ErrFirstUserPortalOnly
+		}
+		return nil
+	}
+}
 
 // SignInPolicy applies only where the client portal hand-off applies; self-hosted installs keep their behaviour.
 func SignInPolicy(cfg *config.Config, enc *util.Encryption) store.SignInPolicyFunc {
