@@ -118,7 +118,8 @@ export const LicenceBanner = () => {
 	const covered = useRefusedNoticeShown(
 		canManageLicense() &&
 			Boolean(banner?.message) &&
-			["grace", "read_only"].includes(entitlements?.state) &&
+			(["grace", "read_only"].includes(entitlements?.state) ||
+				entitlements?.provided === true) &&
 			REFUSED_NOTICE_PATHS.includes(pathname),
 		pathname,
 	);

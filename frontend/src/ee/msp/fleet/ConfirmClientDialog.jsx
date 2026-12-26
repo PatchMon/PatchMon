@@ -128,6 +128,12 @@ const ConfirmClientDialog = ({ client: opened, onClose }) => {
 				<Seen label="IP address of its last report">{member.ip}</Seen>
 				<Seen label="Hosts">{member.summary?.hosts?.total ?? "-"}</Seen>
 			</dl>
+			{!moved && client.provide_licence && (
+				<p className="text-sm text-secondary-700 dark:text-secondary-200">
+					Confirming also asks for its licence. That goes on your account, and
+					its hosts go on your bill.
+				</p>
+			)}
 			{member.same_server && (
 				<FleetNotice>
 					The same server is already in your fleet as another client.

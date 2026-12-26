@@ -85,15 +85,25 @@ func codeOpen(c db.MspFleetCode, now time.Time) bool {
 	return !c.UsedAt.Valid && !c.CancelledAt.Valid && now.Before(c.ExpiresAt.Time)
 }
 
-func lookupCode(ctx context.Context, d *database.DB, req lookupRequest, now time.Time) (db.MspFleetCode, error) {
-	c, err := findCode(ctx, d.Queries, req.Secret)
+func mayLookUp(ctx context.Context, d *database.DB, c db.MspFleetCode, req lookupRequest, now time.Time) error {
+	if codeOpen(c, now) {
+		return nil
+	}
+	if !c.UsedAt.Valid || !validHash(req.TokenHash) {
+		return errRefused
+	}
+	m, err := d.Queries.GetFleetMemberByCode(ctx, c.ID)
 	if err != nil {
-		return c, err
+		return refuseMissing(err)
 	}
-	if !codeOpen(c, now) {
-		return c, errRefused
+	if !repeatsJoin(c, m, req.TokenHash, now) {
+		return errRefused
 	}
-	return c, nil
+	return nil
+}
+
+func repeatsJoin(c db.MspFleetCode, m db.MspFleetMember, tokenHash string, now time.Time) bool {
+	return sameHash(m.TokenHash, tokenHash) && !m.EndedAt.Valid && now.Sub(c.UsedAt.Time) <= joinRepeatFor
 }
 
 func labelsJSON(s summary) []byte {
@@ -104,13 +114,9 @@ func labelsJSON(s summary) []byte {
 	return b
 }
 
-func acceptJoin(ctx context.Context, d *database.DB, req joinRequest, ownInstallID string, w who, now time.Time) (member db.MspFleetMember, confirmed bool, err error) {
-	if !req.valid() || req.InstallID == ownInstallID {
+func acceptJoin(ctx context.Context, d *database.DB, found db.MspFleetCode, req joinRequest, ownInstallID string, w who, now time.Time) (member db.MspFleetMember, confirmed bool, err error) {
+	if req.InstallID == ownInstallID {
 		return member, false, errRefused
-	}
-	found, err := findCode(ctx, d.Queries, req.Secret)
-	if err != nil {
-		return member, false, err
 	}
 	err = inEndingTx(ctx, d, func(q *db.Queries, ended *[]db.MspFleetMember) error {
 		client, err := q.LockFleetClient(ctx, found.ClientID)
@@ -126,7 +132,7 @@ func acceptJoin(ctx context.Context, d *database.DB, req joinRequest, ownInstall
 			if err != nil {
 				return refuseMissing(err)
 			}
-			if !sameHash(m.TokenHash, req.TokenHash) || m.InstallID != req.InstallID || m.EndedAt.Valid || now.Sub(code.UsedAt.Time) > joinRepeatFor {
+			if m.InstallID != req.InstallID || !repeatsJoin(code, m, req.TokenHash, now) {
 				return errRefused
 			}
 			member = m
@@ -206,6 +212,14 @@ func judgeNumber(m db.MspFleetMember, number int64, id string) numberVerdict {
 	return numberClash
 }
 
+func findMember(ctx context.Context, q *db.Queries, token string) (string, error) {
+	if !validRandomText(token, secretBytes) {
+		return "", errRefused
+	}
+	id, err := q.FindFleetMemberByToken(ctx, hashToken(token))
+	return id, refuseMissing(err)
+}
+
 func lockMember(ctx context.Context, q *db.Queries, token string) (db.MspFleetMember, error) {
 	if !validRandomText(token, secretBytes) {
 		return db.MspFleetMember{}, errRefused
@@ -240,9 +254,6 @@ const (
 func intervalFor(db.MspFleetMember) time.Duration { return reportEvery }
 
 func acceptReport(ctx context.Context, d *database.DB, token string, req reportRequest, w who, now time.Time) (m db.MspFleetMember, outcome reportOutcome, err error) {
-	if !req.valid() {
-		return m, reportRepeated, errRefused
-	}
 	clash := false
 	err = inTx(ctx, d, func(q *db.Queries) error {
 		m, err = lockMember(ctx, q, token)

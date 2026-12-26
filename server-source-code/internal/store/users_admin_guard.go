@@ -7,6 +7,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/PatchMon/PatchMon/server-source-code/internal/clientscope"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
@@ -15,6 +16,10 @@ import (
 var (
 	// ErrSetupCompleted means first-run setup has already created a user on this install.
 	ErrSetupCompleted = errors.New("first-run setup already completed")
+	// ErrFirstUserNoContext means the request names no registered context to set up.
+	ErrFirstUserNoContext = errors.New("no registered context to set up")
+	// ErrFirstUserPortalOnly means the first user of this context comes through the client portal.
+	ErrFirstUserPortalOnly = errors.New("the first user comes through the client portal")
 	// ErrLastSuperadmin means the change would leave no active superadmin.
 	ErrLastSuperadmin = errors.New("change would leave no active superadmin")
 	// ErrLastAdmin means the change would leave no active admin or superadmin.
@@ -32,6 +37,21 @@ var (
 	ErrReservedRole = errors.New("role is reserved for client users")
 )
 
+// FirstUserRule returns ErrFirstUserNoContext or ErrFirstUserPortalOnly where the first user may not be created this way.
+type FirstUserRule func(ctx context.Context, portalOwner bool) error
+
+func (s *UsersStore) WithFirstUserRule(rule FirstUserRule) *UsersStore {
+	s.firstUserRule = rule
+	return s
+}
+
+func (s *UsersStore) MayCreateFirst(ctx context.Context, portalOwner bool) error {
+	if s.firstUserRule == nil {
+		return nil
+	}
+	return s.firstUserRule(ctx, portalOwner)
+}
+
 // SetupCompleted reports whether first-run setup has finished: the install
 // latch is set, or any user exists.
 func (s *UsersStore) SetupCompleted(ctx context.Context) (bool, error) {
@@ -45,19 +65,22 @@ func (s *UsersStore) SetupCompleted(ctx context.Context) (bool, error) {
 // CreateFirstAdmin creates the install's first user and sets the setup latch
 // in one transaction, returning ErrSetupCompleted if setup has already run.
 func (s *UsersStore) CreateFirstAdmin(ctx context.Context, u *models.User, audit AuditEntry) error {
-	return s.createFirst(ctx, u, audit, func(q *db.Queries) error {
+	return s.createFirst(ctx, u, false, audit, func(q *db.Queries) error {
 		return q.CreateUser(ctx, userParams(u, EmailSetBySelf))
 	})
 }
 
 // CreateFirstOidcUser is CreateFirstAdmin for a user created on first SSO login.
 func (s *UsersStore) CreateFirstOidcUser(ctx context.Context, u *models.User, oidcSub, oidcProvider string, avatarURL *string, audit AuditEntry) error {
-	return s.createFirst(ctx, u, audit, func(q *db.Queries) error {
+	return s.createFirst(ctx, u, false, audit, func(q *db.Queries) error {
 		return q.CreateOidcUser(ctx, oidcUserParams(u, oidcSub, oidcProvider, avatarURL))
 	})
 }
 
-func (s *UsersStore) createFirst(ctx context.Context, u *models.User, audit AuditEntry, insert func(*db.Queries) error) error {
+func (s *UsersStore) createFirst(ctx context.Context, u *models.User, portalOwner bool, audit AuditEntry, insert func(*db.Queries) error) error {
+	if err := s.MayCreateFirst(ctx, portalOwner); err != nil {
+		return err
+	}
 	return s.inAdminTx(ctx, func(q *db.Queries) error {
 		done, err := q.SetupCompleted(ctx)
 		if err != nil {
@@ -306,6 +329,8 @@ type OidcLoginProfile struct {
 	LastName  *string
 	// VerifiedEmail is the email the identity provider verified in this sign-in, else empty.
 	VerifiedEmail string
+	// GroupRole is the role an SSO group gives, else empty. Only it can make staff of an unassigned account.
+	GroupRole string
 }
 
 // OidcRoleSyncResult is the user's role and activation as stored under the lock.
@@ -319,11 +344,11 @@ type OidcRoleSyncResult struct {
 // writes nothing for an inactive user. When the change would remove the last
 // active superadmin or administrator it records the login with the stored role
 // kept, writes refused as an audit record, and returns ErrLastSuperadmin or ErrLastAdmin.
-// A client user keeps models.RoleMSPClient, and nobody is given it.
+// A client user keeps models.RoleMSPClient, and nobody is given it. An account that holds it without a client takes p.GroupRole.
 func (s *UsersStore) ApplyOidcRoleSync(ctx context.Context, id string, p OidcLoginProfile, role string, refused AuditEntry) (OidcRoleSyncResult, error) {
 	var stored OidcRoleSyncResult
 	var guard error
-	err := s.inAdminTx(ctx, func(q *db.Queries) error {
+	err := adminPgxTx(ctx, s.db, func(tx pgx.Tx, q *db.Queries) error {
 		b, err := q.GetUserByIDForUpdate(ctx, id)
 		if err != nil {
 			return err
@@ -332,7 +357,11 @@ func (s *UsersStore) ApplyOidcRoleSync(ctx context.Context, id string, p OidcLog
 		if !b.IsActive {
 			return nil
 		}
-		if b.Role == models.RoleMSPClient || role == models.RoleMSPClient {
+		if b.Role == models.RoleMSPClient {
+			if role, err = reservedRoleAfterSSO(ctx, tx, id, p.GroupRole); err != nil {
+				return err
+			}
+		} else if role == models.RoleMSPClient {
 			role = b.Role
 		}
 		guard, err = oidcRoleSyncGuard(ctx, q, b, role, s.signInPolicy)
@@ -410,6 +439,18 @@ func (s *UsersStore) RecordOidcLoginKeepRole(ctx context.Context, id string, p O
 		return OidcRoleSyncResult{}, err
 	}
 	return stored, nil
+}
+
+func reservedRoleAfterSSO(ctx context.Context, tx pgx.Tx, userID, groupRole string) (string, error) {
+	hook := clientscope.Installed()
+	if groupRole == "" || hook == nil {
+		return models.RoleMSPClient, nil
+	}
+	belongs, err := hook.BelongsToClient(ctx, tx.QueryRow, userID)
+	if err != nil || belongs {
+		return models.RoleMSPClient, err
+	}
+	return groupRole, nil
 }
 
 func oidcRoleSyncGuard(ctx context.Context, q *db.Queries, b db.User, role string, policy SignInPolicyFunc) (refusal, err error) {
@@ -575,6 +616,10 @@ func (s *UsersStore) inAdminTx(ctx context.Context, fn func(*db.Queries) error) 
 }
 
 func adminTx(ctx context.Context, p database.DBProvider, fn func(*db.Queries) error) error {
+	return adminPgxTx(ctx, p, func(_ pgx.Tx, q *db.Queries) error { return fn(q) })
+}
+
+func adminPgxTx(ctx context.Context, p database.DBProvider, fn func(pgx.Tx, *db.Queries) error) error {
 	d := p.DB(ctx)
 	tx, err := d.Begin(ctx)
 	if err != nil {
@@ -585,7 +630,7 @@ func adminTx(ctx context.Context, p database.DBProvider, fn func(*db.Queries) er
 	if err := q.LockAdminSet(ctx); err != nil {
 		return err
 	}
-	if err := fn(q); err != nil {
+	if err := fn(tx, q); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)

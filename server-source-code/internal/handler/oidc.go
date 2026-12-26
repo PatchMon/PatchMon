@@ -576,6 +576,9 @@ const (
 
 func (h *OidcHandler) syncOidcRole(r *http.Request, user *models.User, userInfo *oidc.UserInfo, mapped string) (string, string) {
 	p := store.OidcLoginProfile{AvatarURL: strPtr(userInfo.Picture), FirstName: strPtr(userInfo.GivenName), LastName: strPtr(userInfo.FamilyName), VerifiedEmail: verifiedEmail(userInfo)}
+	if user.Role == models.RoleMSPClient {
+		p.GroupRole = h.groupRole(r.Context(), userInfo.Groups)
+	}
 	refused := newAuditEntry(r, auditEventOidcRoleSyncRefused, user.ID, user.ID, false, nil)
 	res, err := h.users.ApplyOidcRoleSync(r.Context(), user.ID, p, mapped, refused)
 	role := res.Role
@@ -717,6 +720,11 @@ func (h *OidcHandler) resolveOidcUser(ctx context.Context, userInfo *oidc.UserIn
 	if user == nil {
 		if h.log != nil {
 			h.log.Error("oidc user not found and auto-create disabled", "email", userInfo.Email)
+		}
+		if errors.Is(h.users.MayCreateFirst(ctx, false), store.ErrFirstUserPortalOnly) {
+			if done, err := h.users.SetupCompleted(ctx); err == nil && !done {
+				return nil, "/login?error=" + url.QueryEscape(portalMsgSetupOnly)
+			}
 		}
 		return nil, "/login?error=Unable+to+sign+in+with+this+account"
 	}
@@ -1295,6 +1303,18 @@ func (h *OidcHandler) oidcSuperadminGroup(ctx context.Context) string {
 	return strings.TrimSpace(h.cfg.OidcSuperadminGroup)
 }
 
+// groupRole is the role that an SSO group gives, or "" when none matches.
+func (h *OidcHandler) groupRole(ctx context.Context, groups []string) string {
+	if r := h.resolvedSnapshot(ctx); r != nil {
+		noDefault := *r
+		noDefault.DefaultRole = ""
+		return mapGroupsToRoleFromResolved(groups, &noDefault)
+	}
+	noDefault := *h.cfg
+	noDefault.OidcDefaultRole = ""
+	return mapGroupsToRoleFromConfig(groups, &noDefault)
+}
+
 func (h *OidcHandler) mapGroupsToRole(ctx context.Context, groups []string) string {
 	if r := h.resolvedSnapshot(ctx); r != nil {
 		return mapGroupsToRoleFromResolved(groups, r)
@@ -1499,8 +1519,12 @@ func (h *OidcHandler) createOidcUser(ctx context.Context, info *oidc.UserInfo) *
 			return nil
 		}
 	}
+	create := h.users.CreateOidcUser
+	if h.groupRole(ctx, info.Groups) == "" {
+		create = h.users.CreateSelfMadeOidcUser
+	}
 	u := newUser(role)
-	if err := h.users.CreateOidcUser(ctx, u, info.Sub, issuer, strPtr(info.Picture)); err != nil {
+	if err := create(ctx, u, info.Sub, issuer, strPtr(info.Picture)); err != nil {
 		if h.log != nil {
 			if store.IsUserIdentityConflict(err) {
 				h.log.Warn("oidc create user refused: username or email already in use", "email", info.Email)

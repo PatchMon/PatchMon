@@ -41,6 +41,9 @@ RETURNING *;
 -- name: GetFleetMemberByCode :one
 SELECT * FROM msp_fleet_members WHERE code_id = $1;
 
+-- name: FindFleetMemberByToken :one
+SELECT id FROM msp_fleet_members WHERE token_hash = $1;
+
 -- name: LockFleetMemberByToken :one
 SELECT * FROM msp_fleet_members WHERE token_hash = $1 FOR UPDATE;
 
@@ -62,11 +65,12 @@ UPDATE msp_fleet_members SET paused_at = $2, paused_ip = $3 WHERE id = $1 AND pa
 -- name: ResumeFleetMember :exec
 UPDATE msp_fleet_members SET paused_at = NULL, paused_ip = NULL, renumber = true, report_ids = '{}' WHERE id = $1;
 
--- name: ConfirmFleetMember :exec
+-- name: ConfirmFleetMember :one
 UPDATE msp_fleet_members SET address = COALESCE(new_address, address), new_address = NULL,
     confirmed_by_user_id = CASE WHEN confirmed_at IS NULL THEN sqlc.narg(user_id)::text ELSE confirmed_by_user_id END,
     confirmed_at = COALESCE(confirmed_at, sqlc.arg(confirmed_at))
-WHERE id = sqlc.arg(id) AND ended_at IS NULL;
+WHERE id = sqlc.arg(id) AND ended_at IS NULL
+RETURNING *;
 
 -- name: ListLatestFleetMembers :many
 SELECT DISTINCT ON (m.client_id) sqlc.embed(m),
@@ -107,7 +111,7 @@ UPDATE msp_fleet_homes SET failures = failures + 1, last_error = $2, last_error_
 UPDATE msp_fleet_homes SET state = 'ended', ended_at = $2, ended_reason = $3, failures = 0,
     token_enc = CASE WHEN sqlc.narg(tell_home_at)::timestamp IS NOT NULL THEN token_enc END,
     next_at = sqlc.narg(tell_home_at)::timestamp
-WHERE id = $1 AND state <> 'ended';
+WHERE id = $1 AND state = sqlc.arg(from_state) AND state <> 'ended';
 
 -- name: ForgetFleetHomeToken :exec
 UPDATE msp_fleet_homes SET token_enc = NULL, next_at = NULL WHERE id = $1 AND state = 'ended';

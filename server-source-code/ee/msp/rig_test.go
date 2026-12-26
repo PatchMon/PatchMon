@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -41,7 +42,10 @@ import (
 
 const testPassword = "Client-Scope-Pass-9!"
 
-var registerOnce sync.Once
+var (
+	registerOnce   sync.Once
+	registeredHook clientscope.Hook
+)
 
 type rig struct {
 	t     testing.TB
@@ -79,7 +83,7 @@ func newRig(t testing.TB, o rigOptions) *rig {
 		t.Fatal(err)
 	}
 	d := pgtest.OpenEmpty(t)
-	registerOnce.Do(func() { ee.Register(nil) })
+	registerOnce.Do(func() { ee.Register(nil); registeredHook = clientscope.Installed() })
 	lic := signedLicence(t, d, o.modules)
 	hook := msp.NewScopeHook(lic)
 	t.Cleanup(func() { msp.ResetPools(hook) })
@@ -141,11 +145,15 @@ func signedLicence(t testing.TB, d *database.DB, modules []string) *license.Serv
 	}
 	now := time.Now().UTC().Truncate(time.Second)
 	hosts := 5000
+	limits := map[string]int{}
+	if slices.Contains(modules, "pmvas") {
+		limits["pmvas_scans_day"] = 5
+	}
 	tok, err := licfmt.Sign("off-unit", &licfmt.Payload{
 		Customer: "Example Ltd", CustomerID: "cus_00000000000000000000000001", DocID: "ldoc_00000000000000000000000001",
 		LicenceID: "lic_00000000000000000000000001", InstallID: id.InstallID,
 		Issued: now.Add(-time.Hour), NotBefore: now.Add(-time.Hour), Expires: now.Add(30 * 24 * time.Hour), TermEnd: now.Add(30 * 24 * time.Hour),
-		GraceDays: 14, MaxHosts: &hosts, Mode: licfmt.ModeOffline, Modules: append([]string{"core"}, modules...), Plan: "community", V: licfmt.Version, OverLimit: licfmt.OverLimitWarn,
+		GraceDays: 14, MaxHosts: &hosts, Mode: licfmt.ModeOffline, Modules: append([]string{"core"}, modules...), Plan: "community", V: licfmt.Version, OverLimit: licfmt.OverLimitWarn, Limits: limits,
 	}, priv)
 	if err != nil {
 		t.Fatal(err)
@@ -179,15 +187,16 @@ func (r *rig) insert(table string, row map[string]any) {
 
 func (r *rig) user(name, role, clientID string) (id string) {
 	r.t.Helper()
+	first := name + "-first"
+	u := &models.User{ID: uuid.NewString(), Username: name, Email: name + "@example.com", FirstName: &first, Role: "user", IsActive: true, PasswordHash: &r.hash}
+	if err := store.NewUsersStore(r.d).Create(context.Background(), u); err != nil {
+		r.t.Fatal(err)
+	}
 	stored := role
 	if clientID != "" {
 		stored = models.RoleMSPClient
 	}
-	first := name + "-first"
-	u := &models.User{ID: uuid.NewString(), Username: name, Email: name + "@example.com", FirstName: &first, Role: stored, IsActive: true, PasswordHash: &r.hash}
-	if err := store.NewUsersStore(r.d).Create(context.Background(), u); err != nil {
-		r.t.Fatal(err)
-	}
+	r.exec(`UPDATE users SET role = $1 WHERE id = $2`, stored, u.ID)
 	if clientID != "" {
 		r.insert("msp_client_users", map[string]any{"user_id": u.ID, "client_id": clientID, "role": role})
 	}

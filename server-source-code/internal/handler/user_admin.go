@@ -5,8 +5,6 @@ import (
 	"net/http"
 	"strings"
 
-	"golang.org/x/crypto/bcrypt"
-
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
@@ -14,18 +12,10 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 )
 
-// The exported functions here let ee/msp manage client users with the checks the Users page makes.
+// The exported functions here let modules manage users with the checks the Users page makes.
 
-type NewUserFields struct {
-	Username  string
-	Email     string
-	Password  string
-	FirstName *string
-	LastName  *string
-}
-
-// newUserProblem trims email and password, and returns why the fields cannot make a user, or "".
-func (h *UsersHandler) newUserProblem(ctx context.Context, username string, email, password *string) string {
+// NewUserProblem trims email and password, and returns why the fields cannot make a user, or "".
+func (h *UsersHandler) NewUserProblem(ctx context.Context, username string, email, password *string) string {
 	*password = strings.TrimSpace(*password)
 	if len(username) < 3 {
 		return "Username must be at least 3 characters"
@@ -49,19 +39,6 @@ func (h *UsersHandler) newUserProblem(ctx context.Context, username string, emai
 	return ""
 }
 
-// NewUser returns an active user without a role, or the problem with the fields.
-func (h *UsersHandler) NewUser(ctx context.Context, f NewUserFields) (u *models.User, problem string, err error) {
-	if problem := h.newUserProblem(ctx, f.Username, &f.Email, &f.Password); problem != "" {
-		return nil, problem, nil
-	}
-	hash, err := bcrypt.GenerateFromPassword([]byte(f.Password), 12)
-	if err != nil {
-		return nil, "", err
-	}
-	hashStr := string(hash)
-	return &models.User{Username: f.Username, Email: f.Email, PasswordHash: &hashStr, IsActive: true, FirstName: f.FirstName, LastName: f.LastName}, "", nil
-}
-
 func (h *UsersHandler) Store() *store.UsersStore { return h.users }
 
 func (h *UsersHandler) MayGrantRole(r *http.Request, role string) bool {
@@ -74,10 +51,18 @@ func (h *UsersHandler) MayChangeRoleOf(r *http.Request, target *models.User) boo
 	return roleOutranks(r.Context(), h.permissions, callerRole, target.Role)
 }
 
-func (h *UsersHandler) CloseTerminals(r *http.Request, userID string) {
-	if n := h.terminals.CloseUser(r.Context(), userID, TerminalCloseAccountChanged); n > 0 && h.log != nil {
-		h.log.Info("closed SSH terminals after a user's role or status changed", "user_id", userID, "terminals", n)
+// CloseLiveConnections closes the SSH terminals and patch output streams a user has open.
+func (h *UsersHandler) CloseLiveConnections(r *http.Request, userID string) {
+	terminals := h.terminals.CloseUser(r.Context(), userID, TerminalCloseAccountChanged)
+	streams := h.outputStreams.CloseUser(r.Context(), userID, TerminalCloseAccountChanged)
+	if terminals+streams > 0 && h.log != nil {
+		h.log.Info("closed live connections after a user's role or status changed", "user_id", userID, "terminals", terminals, "output_streams", streams)
 	}
+}
+
+func (h *UsersHandler) WithOutputStreams(streams *TerminalConns) *UsersHandler {
+	h.outputStreams = streams
+	return h
 }
 
 func (h *UsersHandler) Notify(r *http.Request, ev notifications.Event) {
@@ -93,10 +78,6 @@ func CallerExpect(r *http.Request, still func(store.RoleCheck) bool) store.Calle
 	callerRole, _ := r.Context().Value(middleware.UserRoleKey).(string)
 	return callerExpect(r, callerRole, still)
 }
-
-func CallerStillCovers(c store.RoleCheck) bool { return callerStillCovers(c) }
-
-func CallerStillGrants(c store.RoleCheck) bool { return callerStillGrants(c) }
 
 // NewAuditEntry is a successful audit record of the caller's request. Target and metadata are for the store to fill in.
 func NewAuditEntry(r *http.Request, event string) store.AuditEntry {

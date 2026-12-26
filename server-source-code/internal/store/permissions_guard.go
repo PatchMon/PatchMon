@@ -83,3 +83,9 @@ func (s *PermissionsStore) roleTx(ctx context.Context, caller CallerExpect, role
 		return write(q, rc)
 	})
 }
+
+// ClientUserCeiling is every permission a client user can ever hold, whatever their role grants to staff.
+func ClientUserCeiling() *models.RolePermission {
+	return &models.RolePermission{Role: models.RoleMSPClient, CanViewDashboard: true, CanViewHosts: true, CanViewPackages: true,
+		CanManagePatching: true, CanRebootHosts: true, CanManageHosts: true}
+}

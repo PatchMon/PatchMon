@@ -99,6 +99,8 @@ func knownOr(v string, known []string) string {
 
 type lookupRequest struct {
 	Secret string `json:"secret"`
+	// TokenHash is sent when this server has already sent a join with the code and lost the answer.
+	TokenHash string `json:"token_hash,omitempty"`
 }
 
 type lookupAnswer struct {

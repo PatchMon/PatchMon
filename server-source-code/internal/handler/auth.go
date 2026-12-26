@@ -1487,6 +1487,14 @@ func (h *AuthHandler) UpdateProfile(w http.ResponseWriter, r *http.Request) {
 		return nil
 	}
 	ch := store.ProfileChanges{Username: extractStr("username"), Email: extractStr("email")}
+	if user.Role == models.RoleMSPClient {
+		// Checked before anything else looks at the values, so the answer never says whether another account has them.
+		if (ch.Username != nil && *ch.Username != user.Username) || (ch.Email != nil && !strings.EqualFold(*ch.Email, user.Email)) {
+			JSON(w, http.StatusForbidden, map[string]string{"error": "Your username and email are managed by your provider. Ask them to change it.", "code": "managed_by_provider"})
+			return
+		}
+		ch.Username, ch.Email = nil, nil
+	}
 	if ch.Username != nil && len(*ch.Username) < 3 {
 		Error(w, http.StatusBadRequest, "Username must be at least 3 characters")
 		return
@@ -2138,11 +2146,15 @@ func (h *AuthHandler) SetupAdmin(w http.ResponseWriter, r *http.Request) {
 	if h.log != nil {
 		h.log.Debug("auth request", "method", r.Method, "path", r.URL.Path)
 	}
-	if e := portalHandoffEntry(r.Context(), h.cfg); e != nil {
+	if err := h.users.MayCreateFirst(r.Context(), false); err != nil {
 		if h.log != nil {
-			h.log.Warn("setup-admin refused: the first administrator comes through the client portal", "host", e.Host, "ip", h.clientIP(r))
+			h.log.Warn("setup-admin refused", "reason", err, "host", hostctx.TenantHostKey(r.Context()), "ip", h.clientIP(r))
 		}
-		Error(w, http.StatusForbidden, portalMsgSetupOnly)
+		msg := portalMsgSetupOnly
+		if errors.Is(err, store.ErrFirstUserNoContext) {
+			msg = "No context matches this host"
+		}
+		Error(w, http.StatusForbidden, msg)
 		return
 	}
 	var req struct {

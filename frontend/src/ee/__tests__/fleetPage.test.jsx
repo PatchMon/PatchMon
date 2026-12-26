@@ -34,6 +34,10 @@ vi.mock("../../contexts/AuthContext", () => ({
 			},
 			hasModule: () => ["active", "read_only"].includes(auth.msp),
 			hasPermission: has,
+			canViewUsers: () => has("can_view_users"),
+			canViewHosts: () => has("can_view_hosts"),
+			canManageUsers: () => has("can_manage_users"),
+			canManageHosts: () => has("can_manage_hosts"),
 			canManageSettings: () => has("can_manage_settings"),
 			canManageLicense: () => has("can_manage_license"),
 		};
@@ -111,7 +115,7 @@ const STATUSES = [
 			}),
 		},
 		"Paused",
-		["Resume", "Remove"],
+		["Resume", "New code", "Remove"],
 		true,
 	],
 	[
@@ -194,6 +198,46 @@ describe("each status", () => {
 	);
 });
 
+describe("an open code next to a current member", () => {
+	const KEY = "DELETE /fleet/clients/c-1/code";
+
+	it.each(
+		STATUSES.filter(([status]) => status !== "waiting").map(
+			([status, over, , buttons]) => [status, over, buttons],
+		),
+	)("%s offers Cancel code, before Remove", async (status, over, buttons) => {
+		serve({ [LIST]: fleet([client(status, { ...over, code: openCode() })]) });
+		open();
+		const shown = rowButtons(await firstRow());
+		expect([...shown].sort()).toEqual([...buttons, "Cancel code"].sort());
+		if (buttons.includes("Remove")) expect(shown.at(-1)).toBe("Remove");
+	});
+
+	it("still works after the licence ended", async () => {
+		auth.msp = "read_only";
+		serve({
+			[LIST]: fleet([client("ok", { member: member(), code: openCode() })]),
+		});
+		open();
+		expect(rowButtons(await firstRow())).toEqual(["Cancel code", "Remove"]);
+	});
+
+	it("says that the current server stays, then cancels", async () => {
+		const server = serve({
+			[LIST]: fleet([client("ok", { member: member(), code: openCode() })]),
+			[KEY]: { client: client("ok", { member: member() }) },
+		});
+		open();
+		click(/^Cancel code/, within(await firstRow()));
+		const box = within(await dialog());
+		expect(
+			box.getByText(/The server that is in your fleet now stays/),
+		).toBeInTheDocument();
+		click("Cancel code", box);
+		await waitFor(() => expect(server.count(KEY)).toBe(1));
+	});
+});
+
 describe("the list", () => {
 	it("shows the counts, keeps the order it was given and explains the 30-day count", async () => {
 		serve({
@@ -232,7 +276,15 @@ describe("the list", () => {
 		[{ state: "read_only", owner: "own" }, "Client's own, read-only"],
 		[{ state: "invalid", owner: "own" }, "Client's own, not valid"],
 		[{ state: "unlicensed", owner: "none" }, "None"],
-		[{ state: "constructor", owner: "own" }, "Client's own, Constructor"],
+		[{ state: "active", owner: "provided" }, "Provided by you"],
+		[
+			{ state: "grace", owner: "provided" },
+			"Provided by you, in its grace period",
+		],
+		[{ state: "unknown", owner: "unknown" }, "Unknown"],
+		[{ state: "active", owner: "constructor" }, "Unknown"],
+		[{ state: "unknown", owner: "own" }, "Client's own, state not known"],
+		[{ state: "constructor", owner: "own" }, "Client's own, state not known"],
 	])("shows licence %o as %s", async (licence, text) => {
 		serve({
 			[LIST]: fleet([
@@ -243,6 +295,32 @@ describe("the list", () => {
 		const cells = within(await firstRow()).getAllByRole("cell");
 		expect(cells[5]).toHaveTextContent(new RegExp(`Licence: ${text}$`));
 	});
+
+	it.each([
+		["198.51.100.9", "Reports came from 203.0.113.20 and 198.51.100.9."],
+		["203.0.113.20", "Both reports came from 203.0.113.20."],
+	])(
+		"names both sides of a pause and accuses neither, %s",
+		async (ip, text) => {
+			serve({
+				[LIST]: fleet([
+					client("paused", {
+						member: member({ paused: { at: "2026-12-25T19:50:00Z", ip } }),
+					}),
+				]),
+			});
+			open();
+			const row = await firstRow();
+			expect(row).toHaveTextContent(text);
+			expect(row).not.toHaveTextContent(/other server|copy at|intruder/i);
+			fireEvent.focus(
+				within(row).getByRole("button", { name: 'About the status "Paused"' }),
+			);
+			expect(screen.getByRole("tooltip")).toHaveTextContent(
+				/One of them may be a copy, a restored backup or an attacker\..*make a new code for the right one/,
+			);
+		},
+	);
 
 	it("marks a repeated server, a code that confirmed itself and an open rejoin code", async () => {
 		serve({
@@ -317,9 +395,11 @@ describe("the list", () => {
 	});
 
 	it.each([
-		["http://10.0.0.5:3000", "it has to start with https://"],
 		["https://patchmon.example-msp.example", "not listed in CORS_ORIGIN"],
-		[null, "This server has no URL set."],
+		[
+			null,
+			"This server's URL in Settings is missing, or it does not start with https://.",
+		],
 	])("explains why a code cannot carry %s", async (address, text) => {
 		auth.permissions = ["can_manage_fleet", "can_manage_settings"];
 		serve({
@@ -396,6 +476,15 @@ describe("adding a client", () => {
 		expires_at: "2027-01-01T19:30:00Z",
 	});
 
+	it("says what a code that confirms itself lets in", async () => {
+		const { form } = await start(issued());
+		expect(
+			form.getByRole("switch", { name: "Code confirms itself" }),
+		).toHaveAccessibleDescription(
+			/Whoever uses the code first is accepted as this client without a check, including the address behind Open/,
+		);
+	});
+
 	it("asks for a name first", async () => {
 		const { server, form } = await start(issued());
 		click("Create join code", form);
@@ -413,7 +502,7 @@ describe("adding a client", () => {
 
 		expect(await screen.findByTestId("join-code")).toHaveTextContent(CODE);
 		expect(server.sent("POST /fleet/clients")).toEqual([
-			{ name: "Riverside Vets", confirms_itself: true },
+			{ name: "Riverside Vets", confirms_itself: true, provide_licence: true },
 		]);
 		const shown = within(await dialog());
 		expect(shown.getByText(/It cannot be shown again/)).toBeInTheDocument();
@@ -935,10 +1024,15 @@ describe("row actions", () => {
 		expect(
 			box.getByText("The code that is open now stops working."),
 		).toBeInTheDocument();
+		expect(
+			box.getByText(/only if your client has agreed to connect its server/),
+		).toBeInTheDocument();
 		expect(server.count(key)).toBe(0);
 		click("Create join code", box);
 		expect(await screen.findByTestId("join-code")).toHaveTextContent(CODE);
-		expect(server.sent(key)).toEqual([{ confirms_itself: false }]);
+		expect(server.sent(key)).toEqual([
+			{ confirms_itself: false, provide_licence: false },
+		]);
 	});
 
 	it("shows why a new code was refused", async () => {

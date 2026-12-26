@@ -76,12 +76,8 @@ func newAPIRig(t *testing.T, modules ...string) *apiRig {
 		return x.state, nil
 	}
 	x.a = newAPI(server.ModuleDeps{DB: d, Permissions: perms, License: apiLicence(t, d, modules), Log: log, Users: users})
-	x.a.clients, x.a.ensureRole, x.a.loginState = store.NewMSPClientsStore(x.hook), state, state
-	closeTerminals := x.a.closeTerminals
-	x.a.closeTerminals = func(r *http.Request, id string) {
-		x.terminals = append(x.terminals, id)
-		closeTerminals(r, id)
-	}
+	x.a.clients, x.a.ensureRole, x.a.loginState = newClientStore(x.hook, store.NewUsersStore(x.hook)), state, state
+	x.a.live = x
 	r := chi.NewRouter()
 	r.Use(func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -101,6 +97,11 @@ func newAPIRig(t *testing.T, modules ...string) *apiRig {
 }
 
 func apiLicence(t *testing.T, d *database.DB, modules []string) *license.Service {
+	t.Helper()
+	return licenceFor(t, d, modules, 30*24*time.Hour, 14)
+}
+
+func licenceFor(t *testing.T, d *database.DB, modules []string, valid time.Duration, graceDays int) *license.Service {
 	t.Helper()
 	ctx := context.Background()
 	st := store.NewLicenseStore(d)
@@ -127,8 +128,8 @@ func apiLicence(t *testing.T, d *database.DB, modules []string) *license.Service
 	tok, err := licfmt.Sign("off-unit", &licfmt.Payload{
 		Customer: "Example Ltd", CustomerID: "cus_00000000000000000000000001", DocID: "ldoc_00000000000000000000000001",
 		LicenceID: "lic_00000000000000000000000001", InstallID: id.InstallID,
-		Issued: now.Add(-time.Hour), NotBefore: now.Add(-time.Hour), Expires: now.Add(30 * 24 * time.Hour), TermEnd: now.Add(30 * 24 * time.Hour),
-		GraceDays: 14, MaxHosts: &hosts, Mode: licfmt.ModeOffline, Modules: append([]string{"core"}, modules...), Plan: "community", OverLimit: licfmt.OverLimitWarn, V: licfmt.Version,
+		Issued: now.Add(-time.Hour), NotBefore: now.Add(-time.Hour), Expires: now.Add(valid), TermEnd: now.Add(valid),
+		GraceDays: graceDays, MaxHosts: &hosts, Mode: licfmt.ModeOffline, Modules: append([]string{"core"}, modules...), Plan: "community", OverLimit: licfmt.OverLimitWarn, V: licfmt.Version,
 	}, priv)
 	if err != nil {
 		t.Fatal(err)
@@ -137,6 +138,10 @@ func apiLicence(t *testing.T, d *database.DB, modules []string) *license.Service
 		t.Fatal(err)
 	}
 	return svc
+}
+
+func (x *apiRig) CloseLiveConnections(_ *http.Request, id string) {
+	x.terminals = append(x.terminals, id)
 }
 
 func (x *apiRig) exec(sql string, args ...any) {
@@ -258,14 +263,14 @@ func TestManagementAPIAnswers(t *testing.T) {
 		t.Errorf("new user: %s\nwant %s", made.body, want)
 	}
 	list := x.must(http.StatusOK, http.MethodGet, "/clients", nil)
-	want := fmt.Sprintf(`{"clients":[{"id":%q,"name":"Acme","host_groups":[{"id":%q,"name":"Acme servers"}],"host_count":2,"user_count":1},{"id":%q,"name":"Beta","host_groups":[{"id":%q,"name":"Beta servers"}],"host_count":1,"user_count":0}],"conflicts":[{"host_id":"h1","friendly_name":"web-h1","clients":["Acme","Beta"]}],"logins":{"state":"ready","message":""}}`, acme, g1, beta, g2)
+	want := fmt.Sprintf(`{"clients":[{"id":%q,"name":"Acme","host_groups":[{"id":%q,"name":"Acme servers"}],"host_count":1,"conflict_count":1,"user_count":1},{"id":%q,"name":"Beta","host_groups":[{"id":%q,"name":"Beta servers"}],"host_count":0,"conflict_count":1,"user_count":0}],"conflicts":[{"host_id":"h1","friendly_name":"web-h1","clients":["Acme","Beta"]}],"logins":{"state":"ready","message":""}}`, acme, g1, beta, g2)
 	if list.body != want {
 		t.Errorf("list: %s\nwant %s", list.body, want)
 	}
 	if u := x.must(http.StatusOK, http.MethodGet, "/client-users", nil); u.body != fmt.Sprintf(`{"users":[{"user_id":%q,"client_id":%q,"client_name":"Acme","role":"readonly"}]}`, alice, acme) {
 		t.Errorf("users: %s", u.body)
 	}
-	if u := x.must(http.StatusOK, http.MethodPut, "/clients/"+beta, map[string]any{"name": "Beta Ltd", "host_group_ids": []string{}}); u.body != fmt.Sprintf(`{"client":{"id":%q,"name":"Beta Ltd","host_groups":[],"host_count":0,"user_count":0}}`, beta) {
+	if u := x.must(http.StatusOK, http.MethodPut, "/clients/"+beta, map[string]any{"name": "Beta Ltd", "host_group_ids": []string{}}); u.body != fmt.Sprintf(`{"client":{"id":%q,"name":"Beta Ltd","host_groups":[],"host_count":0,"conflict_count":0,"user_count":0}}`, beta) {
 		t.Errorf("update: %s", u.body)
 	}
 	staff := x.user("user")
@@ -566,6 +571,34 @@ func TestEitherModuleLicensesClientLogins(t *testing.T) {
 	}
 }
 
+func TestALapsedLicenceIsNamedInTheRefusal(t *testing.T) {
+	for _, module := range []string{"msp", "msp_clients"} {
+		t.Run(module, func(t *testing.T) {
+			x := newAPIRig(t, module)
+			x.a.d.License = licenceFor(t, x.d, []string{module}, 2*time.Second, 0)
+			for end := time.Now().Add(20 * time.Second); x.a.d.License.Has(context.Background(), module) != license.ModuleReadOnly; time.Sleep(100 * time.Millisecond) {
+				if time.Now().After(end) {
+					t.Fatalf("the licence did not lapse: %s", x.a.d.License.Has(context.Background(), module))
+				}
+			}
+			a := x.as(x.boss, http.MethodPost, "/clients", map[string]any{"name": "Acme"})
+			if want := `{"code":"module_not_available","error":"Client logins need an active licence that includes them.","module":"` + module + `","state":"read_only"}`; a.status != http.StatusPaymentRequired || a.body != want {
+				t.Errorf("%d %s, want 402 %s", a.status, a.body, want)
+			}
+			if st := x.must(http.StatusOK, http.MethodGet, "/clients", nil).json["logins"].(map[string]any)["state"]; st != "unlicensed" {
+				t.Errorf("state %v", st)
+			}
+		})
+	}
+}
+
+func TestTheAPIClosesTerminalsThroughTheUsersHandler(t *testing.T) {
+	users := handler.NewUsersHandler(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	if a := newAPI(server.ModuleDeps{Users: users}); a.live != any(users) {
+		t.Errorf("terminals are closed by %p, want the server's users handler %p", a.live, users)
+	}
+}
+
 func TestNobodyBecomesAClientUserBeforeLoginsAreReady(t *testing.T) {
 	x := newAPIRig(t, Module)
 	writes := x.writes()
@@ -678,6 +711,37 @@ func TestARoleThatChangesMeanwhileIsNotHandedOut(t *testing.T) {
 				t.Errorf("%s, role %s: carried out", name, when)
 			}
 		}
+	}
+}
+
+func TestAccountsNobodyAssigned(t *testing.T) {
+	x := newAPIRig(t, Module)
+	c := x.newClient("Acme")
+	first, second := x.user(models.RoleMSPClient), x.user(models.RoleMSPClient)
+	x.must(http.StatusCreated, http.MethodPost, "/clients/"+c+"/users", newUserBody("alice", "readonly"))
+	alice := x.text(`SELECT id FROM users WHERE username = 'alice'`)
+	list := x.must(http.StatusOK, http.MethodGet, "/client-users", nil)
+	for _, want := range []string{fmt.Sprintf(`{"user_id":%q,"client_id":null,"client_name":null,"role":null}`, first), fmt.Sprintf(`{"user_id":%q,"client_id":null,"client_name":null,"role":null}`, second),
+		fmt.Sprintf(`{"user_id":%q,"client_id":%q,"client_name":"Acme","role":"readonly"}`, alice, c)} {
+		if !strings.Contains(list.body, want) {
+			t.Errorf("list %s\nmisses %s", list.body, want)
+		}
+	}
+	if n := len(list.json["users"].([]any)); n != 3 {
+		t.Errorf("%d users listed", n)
+	}
+	x.state = LoginState{State: "needs_admin", Message: "m"}
+	if a := x.as(x.boss, http.MethodPut, "/client-users/"+first, map[string]any{"client_id": c, "role": "readonly"}); a.status != http.StatusConflict || a.code() != "logins_not_ready" {
+		t.Errorf("assigned before logins are ready: %d %s", a.status, a.body)
+	}
+	x.state = LoginState{State: "ready"}
+	x.must(http.StatusOK, http.MethodPut, "/client-users/"+first, map[string]any{"client_id": c, "role": "readonly"})
+	if a := x.as(first, http.MethodGet, "/me", nil); a.status != http.StatusOK || !strings.Contains(a.body, "Acme") {
+		t.Errorf("after assigning: %d %s", a.status, a.body)
+	}
+	x.must(http.StatusOK, http.MethodDelete, "/client-users/"+second, map[string]any{"role": "host_manager"})
+	if got := x.text(`SELECT role FROM users WHERE id = $1`, second); got != "host_manager" {
+		t.Errorf("made staff: %s", got)
 	}
 }
 

@@ -20,6 +20,8 @@ type fakeHook struct {
 	lookup, dbErr  error
 	access         clientscope.Access
 	db             *database.DB
+	enter          error
+	left           bool
 	method, routed string
 	unlicensed     bool
 }
@@ -39,6 +41,16 @@ func (f *fakeHook) ClientDB(context.Context, *database.DB) (*database.DB, error)
 	return f.db, f.dbErr
 }
 
+func (*fakeHook) HasClients(context.Context, clientscope.QueryRow) (bool, error) { return false, nil }
+
+func (*fakeHook) BelongsToClient(context.Context, clientscope.QueryRow, string) (bool, error) {
+	return false, nil
+}
+
+func (f *fakeHook) Enter(context.Context, *database.DB) (func(), error) {
+	return func() { f.left = true }, f.enter
+}
+
 func TestClientScope(t *testing.T) {
 	normal, client := &database.DB{}, &database.DB{}
 	member := &clientscope.Scope{ClientID: "c", Role: "readonly", UserID: "u"}
@@ -50,20 +62,24 @@ func TestClientScope(t *testing.T) {
 		seenRole string
 		seenDB   *database.DB
 	}{
-		"staff without a hook":              {nil, "admin", 200, "", "admin", normal},
-		"reserved role without a hook":      {nil, models.RoleMSPClient, 403, ClientScopeCode, "", nil},
-		"staff":                             {&fakeHook{unlicensed: true}, "admin", 200, "", "admin", normal},
-		"reserved role with no client":      {&fakeHook{}, models.RoleMSPClient, 403, ClientScopeCode, "", nil},
-		"stored reserved role, stale token": {&fakeHook{lookup: clientscope.ErrNoClient}, "admin", 403, ClientScopeCode, "", nil},
-		"lookup failed for staff":           {&fakeHook{lookup: errors.New("down")}, "admin", 503, "", "", nil},
-		"not licensed":                      {&fakeHook{scope: member, access: clientscope.OwnAccount, unlicensed: true}, models.RoleMSPClient, 403, ClientUnlicensedCode, "", nil},
-		"closed route":                      {&fakeHook{scope: member}, models.RoleMSPClient, 403, ClientScopeCode, "", nil},
-		"unknown access value":              {&fakeHook{scope: member, access: 9}, models.RoleMSPClient, 403, ClientScopeCode, "", nil},
-		"own account":                       {&fakeHook{scope: member, access: clientscope.OwnAccount}, models.RoleMSPClient, 200, "", "readonly", normal},
-		"client pool":                       {&fakeHook{scope: member, access: clientscope.ClientPool, db: client}, models.RoleMSPClient, 200, "", "readonly", client},
-		"client with a staff token":         {&fakeHook{scope: member, access: clientscope.ClientPool, db: client}, "superadmin", 200, "", "readonly", client},
-		"client pool failed":                {&fakeHook{scope: member, access: clientscope.ClientPool, dbErr: errors.New("down")}, models.RoleMSPClient, 503, "", "", nil},
-		"client pool missing":               {&fakeHook{scope: member, access: clientscope.ClientPool}, models.RoleMSPClient, 503, "", "", nil},
+		"staff without a hook":         {nil, "admin", 200, "", "admin", normal},
+		"reserved role without a hook": {nil, models.RoleMSPClient, 403, ClientScopeCode, "", nil},
+		"staff":                        {&fakeHook{unlicensed: true}, "admin", 200, "", "admin", normal},
+		"reserved role with no client": {&fakeHook{}, models.RoleMSPClient, 403, ClientScopeCode, "", nil},
+		"unassigned, stale token":      {&fakeHook{lookup: clientscope.ErrNoClient}, "admin", 403, ClientUnassignedCode, "", nil},
+		"unassigned":                   {&fakeHook{lookup: clientscope.ErrNoClient}, models.RoleMSPClient, 403, ClientUnassignedCode, "", nil},
+		"unassigned and not licensed":  {&fakeHook{lookup: clientscope.ErrNoClient, unlicensed: true}, models.RoleMSPClient, 403, ClientUnlicensedCode, "", nil},
+		"client busy":                  {&fakeHook{scope: member, access: clientscope.ClientPool, db: client, enter: clientscope.ErrBusy}, models.RoleMSPClient, 429, ClientBusyCode, "", nil},
+		"no turn":                      {&fakeHook{scope: member, access: clientscope.ClientPool, db: client, enter: errors.New("down")}, models.RoleMSPClient, 503, "", "", nil},
+		"lookup failed for staff":      {&fakeHook{lookup: errors.New("down")}, "admin", 503, "", "", nil},
+		"not licensed":                 {&fakeHook{scope: member, access: clientscope.OwnAccount, unlicensed: true}, models.RoleMSPClient, 403, ClientUnlicensedCode, "", nil},
+		"closed route":                 {&fakeHook{scope: member}, models.RoleMSPClient, 403, ClientScopeCode, "", nil},
+		"unknown access value":         {&fakeHook{scope: member, access: 9}, models.RoleMSPClient, 403, ClientScopeCode, "", nil},
+		"own account":                  {&fakeHook{scope: member, access: clientscope.OwnAccount}, models.RoleMSPClient, 200, "", "readonly", normal},
+		"client pool":                  {&fakeHook{scope: member, access: clientscope.ClientPool, db: client}, models.RoleMSPClient, 200, "", "readonly", client},
+		"client with a staff token":    {&fakeHook{scope: member, access: clientscope.ClientPool, db: client}, "superadmin", 200, "", "readonly", client},
+		"client pool failed":           {&fakeHook{scope: member, access: clientscope.ClientPool, dbErr: errors.New("down")}, models.RoleMSPClient, 503, "", "", nil},
+		"client pool missing":          {&fakeHook{scope: member, access: clientscope.ClientPool}, models.RoleMSPClient, 503, "", "", nil},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var role string
@@ -88,6 +104,9 @@ func TestClientScope(t *testing.T) {
 			m.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/x", nil))
 			if rec.Code != c.status || (c.code != "" && !strings.Contains(rec.Body.String(), `"code":"`+c.code+`"`)) {
 				t.Fatalf("%d %s", rec.Code, rec.Body.String())
+			}
+			if f, ok := c.hook.(*fakeHook); ok && f.left != (c.seenDB == client) {
+				t.Errorf("turn given back: %v", f.left)
 			}
 			if role != c.seenRole || db != c.seenDB || scoped != (c.seenRole == "readonly") {
 				t.Errorf("handler saw role %q, scoped %v, client database %v", role, scoped, db == client)
