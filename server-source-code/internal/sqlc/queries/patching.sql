@@ -60,6 +60,22 @@ LEFT JOIN users au ON pr.approved_by_user_id = au.id
 LEFT JOIN users du ON pr.declined_by_user_id = du.id
 WHERE pr.id = $1;
 
+-- name: GetPatchRunWithoutOutput :one
+-- For the reports of an agent: it can send hundreds of pieces while the run has 2 MB of output. Same columns as GetPatchRunByID.
+SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_names, pr.status, ''::text AS shell_output, pr.error_message,
+    pr.started_at, pr.completed_at, pr.scheduled_at, pr.triggered_by_user_id, pr.approved_by_user_id, pr.dry_run, pr.packages_affected, pr.policy_id,
+    pr.policy_name, pr.policy_snapshot, pr.validation_run_id, pr.created_at, pr.updated_at, pr.reboot_required, pr.windows_include_updates,
+    pr.windows_include_apps, pr.macos_scope, pr.reboot_policy, pr.batch_id, pr.dispatch_deadline, pr.run_options, pr.package_versions,
+    pr.approval_required_by_policy, pr.requested_by_user_id_snapshot, pr.requested_by_username_snapshot, pr.failure_cause, pr.failure_evidence,
+    pr.declined_by_user_id, pr.declined_at, pr.decline_reason, pr.retried_as_run_id,
+    h.friendly_name AS host_friendly_name, h.hostname AS host_hostname, h.os_type AS host_os_type, h.package_manager AS host_package_manager, u.username AS triggered_by_username, au.username AS approved_by_username, du.username AS declined_by_username
+FROM patch_runs pr
+LEFT JOIN hosts h ON pr.host_id = h.id
+LEFT JOIN users u ON pr.triggered_by_user_id = u.id
+LEFT JOIN users au ON pr.approved_by_user_id = au.id
+LEFT JOIN users du ON pr.declined_by_user_id = du.id
+WHERE pr.id = $1;
+
 -- name: GetPatchRunByIDSimple :one
 SELECT * FROM patch_runs WHERE id = $1;
 

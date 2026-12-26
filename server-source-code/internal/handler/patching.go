@@ -372,7 +372,7 @@ func (h *PatchingHandler) agentRunFromRequest(w http.ResponseWriter, r *http.Req
 		JSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid patch run ID"})
 		return nil, false
 	}
-	run, err := h.patchRuns.GetByID(r.Context(), patchRunID)
+	run, err := h.patchRuns.GetWithoutOutput(r.Context(), patchRunID)
 	if err != nil {
 		if h.log != nil {
 			h.log.Error("agent patch run lookup failed", "patch_run_id", patchRunID, "error", err)

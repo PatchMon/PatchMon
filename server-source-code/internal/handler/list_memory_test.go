@@ -2,14 +2,19 @@ package handler
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"strings"
 	"testing"
 
+	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
 )
 
 // Every list of patch runs must stay small when each run keeps the most output it can.
@@ -164,5 +169,81 @@ func TestComplianceOverviewsReadLittle(t *testing.T) {
 	detail, err := compliance.GetRuleDetail(t.Context(), rule)
 	if err != nil || len(detail.AffectedHosts) != 1 || detail.AffectedHosts[0].Finding == nil || *detail.AffectedHosts[0].Finding != strings.Repeat("é", 4000) || detail.AffectedHosts[0].Actual != nil {
 		t.Errorf("rule detail: %v", err)
+	}
+}
+
+// A host can hold 13 MB of inventory. What runs for every request of its agent, and for many hosts at once, must not read it.
+func TestAgentRequestsAndGroupsReadCompactHosts(t *testing.T) {
+	f := newPostPatchFixture(t)
+	hosts := store.NewHostsStore(f.d)
+	groupID := uuid.NewString()
+	if _, err := f.d.Exec(f.ctx, `INSERT INTO host_groups (id, name, created_at, updated_at) VALUES ($1, $1, NOW(), NOW())`, groupID); err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	var agent *models.Host
+	for range 25 {
+		agent = newTestHost(t, hosts, "active")
+		ids = append(ids, agent.ID)
+	}
+	for _, sql := range []string{
+		`UPDATE hosts SET network_interfaces = jsonb_build_array(jsonb_build_object('name', repeat('<', 4500000))), disk_details = jsonb_build_array(jsonb_build_object('name', repeat('<', 4500000))),
+			compliance_scanner_status = jsonb_build_object('status', 'ready', 'install_events', jsonb_build_array(jsonb_build_object('message', repeat('<', 4500000)))) WHERE id = ANY($1)`,
+		`INSERT INTO host_group_memberships (id, host_id, host_group_id, created_at) SELECT gen_random_uuid()::text, h, '` + groupID + `', NOW() FROM unnest($1::text[]) h`,
+	} {
+		if _, err := f.d.Exec(f.ctx, sql, ids); err != nil {
+			t.Fatal(err)
+		}
+	}
+	runID := f.runningRun(agent.ID, "never")
+	if _, err := f.d.Exec(f.ctx, `UPDATE patch_runs SET shell_output = repeat('<', 2097152) WHERE id = $1`, runID); err != nil {
+		t.Fatal(err)
+	}
+	groups := NewHostGroupsHandler(store.NewHostGroupsStore(f.d), hosts)
+	for name, read := range map[string]func() error{
+		"100 requests of one agent": func() error {
+			kept := make([]*models.Host, 100)
+			for i := range kept {
+				if kept[i] = AuthenticateAgentKey(f.ctx, httptest.NewRecorder(), hosts, agent.ApiID, agent.ApiKey); kept[i] == nil {
+					return errors.New("refused")
+				}
+			}
+			runtime.KeepAlive(kept)
+			return nil
+		},
+		"100 pieces of output": func() error {
+			kept := make([]*db.GetPatchRunByIDRow, 100)
+			for i := range kept {
+				run, err := store.NewPatchRunsStore(f.d).GetWithoutOutput(f.ctx, runID)
+				if err != nil || run == nil || run.ShellOutput != "" || run.HostID != agent.ID || run.Status != "running" {
+					return fmt.Errorf("run %+v, %v", run, err)
+				}
+				kept[i] = run
+			}
+			runtime.KeepAlive(kept)
+			return nil
+		},
+		"bulk actions": func() error {
+			list, err := hosts.GetByIDs(f.ctx, ids)
+			if err == nil && (len(list) != 25 || string(list[0].ComplianceScannerStatus) != `{"status": "ready"}`) {
+				return fmt.Errorf("%d hosts, scanner %s", len(list), list[0].ComplianceScannerStatus)
+			}
+			return err
+		},
+		"group page": func() error {
+			r := chi.NewRouter()
+			r.Get("/{id}/hosts", groups.GetHosts)
+			rec := httptest.NewRecorder()
+			r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/"+groupID+"/hosts", nil).WithContext(f.ctx))
+			if n := strings.Count(rec.Body.String(), `"friendly_name"`); rec.Code != http.StatusOK || n != 25 {
+				return fmt.Errorf("%d, %d hosts", rec.Code, n)
+			}
+			return nil
+		},
+	} {
+		var err error
+		if live := peakHeap(func() { err = read() }); err != nil || live > 8*mib {
+			t.Errorf("%s: %d MiB more heap, %v", name, live/mib, err)
+		}
 	}
 }

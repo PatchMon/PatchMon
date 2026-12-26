@@ -581,7 +581,7 @@ func (h *HostsHandler) SetPrimaryInterface(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	host, err := h.hosts.GetByID(r.Context(), hostID)
+	host, err := h.hosts.GetWithInventory(r.Context(), hostID)
 	if err != nil || host == nil {
 		Error(w, http.StatusNotFound, "Host not found")
 		return
@@ -1239,7 +1239,7 @@ func (h *HostsHandler) GetIntegrationStatus(w http.ResponseWriter, r *http.Reque
 		Error(w, http.StatusBadRequest, "Invalid integration name")
 		return
 	}
-	host, err := h.hosts.GetByID(r.Context(), hostID)
+	host, err := h.hosts.GetWithInventory(r.Context(), hostID)
 	if err != nil || host == nil {
 		Error(w, http.StatusNotFound, "Host not found")
 		return
