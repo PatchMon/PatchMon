@@ -286,8 +286,8 @@ const REASONS = {
 		text: `${id ? `${label} ${id}` : "The guest"} is no longer on ${node}.`,
 		fix: "Find out which hypervisor has the guest now. If its link there cannot be verified, delete the snapshot in that hypervisor.",
 	}),
-	guest_frozen: ({ platform, ...at }) => ({
-		text: `After a snapshot, the file systems of ${hostAsGuest(at)} may still be frozen, so programs in it cannot write. PatchMon does not repair this and patches nothing on this host until they are thawed.`,
+	guest_frozen: ({ platform, thawed, ...at }) => ({
+		text: `After a snapshot, the file systems of ${hostAsGuest(at)} may still be frozen, so programs in it cannot write. PatchMon does not repair this and patches nothing on this host until they are thawed.${thawed === null ? " PatchMon does not know whether the guest is running again." : ""}`,
 		fix: platformText(platform).frozenFix,
 		guide: STUCK_GUEST_GUIDE,
 	}),
@@ -438,6 +438,7 @@ export const reasonInfo = (code, params = {}, message = null) => {
 		label: params.label || "Guest",
 		id: params.id,
 		since: params.since,
+		thawed: params.thawed,
 		platform: params.platform,
 		canConfirm: params.canConfirm !== false,
 		used: params.n,

@@ -251,6 +251,31 @@ describe("RunSteps", () => {
 		expect(screen.queryByRole("button", { name: /Delete/ })).toBeNull();
 	});
 
+	it.each([
+		[null, true],
+		[false, false],
+		[undefined, false],
+	])(
+		"says when it is not known whether the guest runs again (thawed: %s)",
+		(thawed, said) => {
+			const { container } = show({
+				...STUCK,
+				steps: [step("guest_snapshot", "failed", { code: "guest_frozen" })],
+				guest_snapshot: {
+					...STUCK.guest_snapshot,
+					stuck_code: "guest_frozen",
+					thawed,
+				},
+			});
+			expect(container.textContent).toMatch(/may still be frozen/);
+			expect(
+				/does not know whether the guest is running again/.test(
+					container.textContent,
+				),
+			).toBe(said);
+		},
+	);
+
 	it("does not call a busy guest stuck", () => {
 		const busy = run({
 			status: "failed",
