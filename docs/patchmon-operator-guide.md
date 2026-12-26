@@ -349,6 +349,8 @@ One of its database migrations adds a unique index to the `patch_runs` table, an
 
 The same release copies each host's current Docker, compliance mode, OpenSCAP and Docker Bench settings into a host override, so the upgrade changes nothing on any host. Until those settings are removed from a host's override, or the override is removed, in **Host Policies > Host overrides**, the integration settings of the host's policies do not apply to it. From 2.1.56 the **Host Policies** page lists these hosts in an upgrade-notes banner until they are acknowledged. See Host Policies in the admin guide.
 
+Patch policies are copied into Host Policies, which have no exclusions. Where the policy a host was excluded from now applies to it through a group, the upgrade to 2.2.0 sets the host's trigger to **Manual** in its own override, so no policy patches it on its own. This also happens on an install that already has Host Policies. Three kinds of excluded host are not changed: a host that a rollout ring of the policy names, a host whose override already has a schedule of its own, and a host to which that policy does not apply now, because another policy comes first or the host is not in its group. Such a host is patched if a policy with an automatic trigger applies to it, now or later. The same banner lists every excluded host with what the upgrade did, so check it before you give a policy an automatic trigger.
+
 #### Upgrading to 2.1.55: in-browser RDP removed {#upgrading-to-2-1-55-rdp-removed}
 
 PatchMon 2.1.55 no longer includes in-browser RDP for Windows hosts, and the server no longer uses the `guacd` container. Everything else, including the SSH terminal, works as before.
@@ -3558,7 +3560,7 @@ What still works on such a plan:
 - **Switching SSO off.** You can switch it off at any time. You cannot switch it back on, or point it at a different provider, until your plan includes it.
 - **Discord sign-in** is separate and is not affected.
 
-To change your plan, open **Settings > Billing** and choose **Open in portal** (**Add packs** on Cloud Free), or ask the person who manages billing for your account.
+To change your plan, open **Settings > Billing** and choose **Change plan** (**Add packs** on Cloud Free, **Choose a plan** during a trial), or ask the person who manages billing for your account.
 
 #### Signing in with Your PatchMon Account (PatchMon Cloud) {#signing-in-with-your-patchmon-account}
 
@@ -4155,7 +4157,9 @@ Best for a single Mac where someone is sitting at it.
    Check the server address the enrolment window shows before you continue. A code opened from a link never replaces a code you have already pasted. The window warns that the code came from a link and names its server, **Enrol** is not the default button (pressing Return does not enrol), and if the code turns off certificate checking you must tick a box acknowledging that first.
 5. The app asks for an administrator password, enrols the Mac, and restarts the agent. The wizard moves on when the agent connects.
 
-An enrolment code can only be generated while the host's plaintext API key is on screen: straight after the host is created, or after **Regenerate** on **Host Detail → Deploy Agent → API Credentials**. Each code carries the server URL, a single-use bootstrap token, and your **Ignore SSL self-signed** setting. It does not contain the API key.
+If **Install Homebrew** was ticked when you generated the code, the enrolment window says "Homebrew will be installed if it is missing." The agent starts the installation within 30 minutes of enrolling. An administrator must be logged in at the Mac; if not, the agent tries again every 6 hours. After a failed installation it waits at least 24 hours, or at least an hour when GitHub's rate limit was the reason.
+
+An enrolment code can only be generated while the host's plaintext API key is on screen: straight after the host is created, or after **Regenerate** on **Host Detail → Deploy Agent → API Credentials**. Each code carries the server URL, a single-use bootstrap token, your **Ignore SSL self-signed** setting, and whether to install Homebrew. It does not contain the API key.
 
 If the server has no installer package, the download fails with "The macOS installer package is not available on this server yet". Use the Terminal method instead.
 

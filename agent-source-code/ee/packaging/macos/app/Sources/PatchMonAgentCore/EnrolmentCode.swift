@@ -4,6 +4,7 @@ public struct EnrolmentCode: Equatable, Sendable {
     public let serverURL: URL
     public let token: String
     public let skipSSLVerify: Bool
+    public let installMacTools: Bool
 
     public enum DecodeError: Error, Equatable {
         case empty
@@ -19,6 +20,7 @@ public struct EnrolmentCode: Equatable, Sendable {
         let url: String
         let token: String
         let skip_ssl_verify: Bool?
+        let mac_tools: Bool?
     }
 
     static let maxLength = 8192
@@ -32,7 +34,12 @@ public struct EnrolmentCode: Equatable, Sendable {
         let token = payload.token.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !token.isEmpty, !token.contains(where: \.isNewline) else { throw .missingToken }
         let url = try validateServerURL(payload.url)
-        return EnrolmentCode(serverURL: url, token: token, skipSSLVerify: payload.skip_ssl_verify ?? false)
+        return EnrolmentCode(
+            serverURL: url,
+            token: token,
+            skipSSLVerify: payload.skip_ssl_verify ?? false,
+            installMacTools: payload.mac_tools ?? false
+        )
     }
 
     public static func validateServerURL(_ string: String) throws(DecodeError) -> URL {

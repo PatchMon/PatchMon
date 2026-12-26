@@ -1,14 +1,49 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertCircle, CheckCircle, Save, Shield, X } from "lucide-react";
+import {
+	AlertCircle,
+	CheckCircle,
+	Copy,
+	RefreshCw,
+	Save,
+	Shield,
+	X,
+} from "lucide-react";
 import { useEffect, useId, useState } from "react";
 import { settingsAPI } from "../../utils/api";
 import { windowsRemoveCommand } from "../../utils/windowsScript";
 import Toggle from "../ui/Toggle";
 
+const CARD = "card p-4 sm:p-6";
+const CARD_TITLE = "text-lg font-medium text-secondary-900 dark:text-white";
+const CARD_TEXT =
+	"mt-1 max-w-2xl text-sm text-secondary-600 dark:text-secondary-300";
+const CARD_HELP =
+	"mt-3 max-w-2xl text-xs text-secondary-500 dark:text-secondary-300";
+const TOGGLE_ROW =
+	"flex max-w-2xl items-start justify-between gap-4 xl:max-w-none";
+const CODE =
+	"rounded bg-secondary-200 px-1 py-0.5 text-xs dark:bg-secondary-700";
+
+const choiceClass = (selected) =>
+	`rounded-md border px-3 py-1.5 text-xs font-medium min-h-[44px] md:min-h-0 ${
+		selected
+			? "bg-primary-600 text-white border-primary-600"
+			: "bg-white dark:bg-secondary-700 text-secondary-700 dark:text-secondary-200 border-secondary-300 dark:border-secondary-600 hover:bg-secondary-50 dark:hover:bg-secondary-600"
+	}`;
+
+const cadenceText = (minutes) => {
+	if (minutes < 60) return `${minutes} minute${minutes === 1 ? "" : "s"}`;
+	const hours = Math.floor(minutes / 60);
+	const rest = minutes % 60;
+	return `${hours} hour${hours === 1 ? "" : "s"}${rest ? ` ${rest} min` : ""}`;
+};
+
 const AgentUpdatesTab = () => {
 	const updateIntervalId = useId();
 	const autoUpdateId = useId();
 	const aptDisableRetriesId = useId();
+	const maxAgeId = useId();
+	const uninstallTitleId = useId();
 	const [formData, setFormData] = useState({
 		updateInterval: 60,
 		autoUpdate: false,
@@ -16,6 +51,7 @@ const AgentUpdatesTab = () => {
 		packageCacheRefreshMaxAge: 60,
 		aptDisableRetries: true,
 	});
+	const [typed, setTyped] = useState({});
 	const [uninstallOs, setUninstallOs] = useState("linux");
 	const [errors, setErrors] = useState({});
 	const [isDirty, setIsDirty] = useState(false);
@@ -170,6 +206,42 @@ const AgentUpdatesTab = () => {
 		}
 	};
 
+	const typedMinutes = (field, min) => {
+		const finish = () => {
+			const minutes = Number.parseInt(typed[field], 10);
+			setTyped({});
+			if (!Number.isNaN(minutes)) {
+				handleInputChange(field, Math.min(1440, Math.max(min, minutes)));
+			}
+		};
+		return {
+			value: typed[field] ?? formData[field],
+			onChange: (e) => {
+				setTyped({ [field]: e.target.value });
+				setIsDirty(true);
+			},
+			onBlur: finish,
+			onKeyDown: (e) => {
+				if (e.key === "Enter") finish();
+			},
+		};
+	};
+
+	const typedInterval = Number.parseInt(typed.updateInterval, 10);
+	const interval = Number.isNaN(typedInterval)
+		? formData.updateInterval
+		: normalizeInterval(typedInterval);
+
+	const copyCommand = async (kind, command) => {
+		try {
+			await copyToClipboard(command);
+			showToast(`${kind} removal command copied!`, "success");
+		} catch (err) {
+			console.error("Failed to copy:", err);
+			showToast("Failed to copy to clipboard", "error");
+		}
+	};
+
 	const validateForm = () => {
 		const newErrors = {};
 
@@ -191,6 +263,36 @@ const AgentUpdatesTab = () => {
 			updateSettingsMutation.mutate(formData);
 		}
 	};
+
+	const removeWithCurl = `curl ${settings?.ignore_ssl_self_signed ? "-sk" : "-s"} ${serverUrl}/api/v1/hosts/remove | sudo`;
+	const uninstallCommands =
+		uninstallOs === "windows"
+			? [
+					{
+						kind: "Standard",
+						title: "Standard Removal (preserves config/logs):",
+						command: windowsRemoveCommand(serverUrl),
+					},
+					{
+						kind: "Complete",
+						title: "Complete Removal (config + logs):",
+						command: windowsRemoveCommand(serverUrl, " -RemoveAll -Force"),
+						note: "Removes: Windows Service, binaries, configuration, logs, and backup files",
+					},
+				]
+			: [
+					{
+						kind: "Standard",
+						title: "Standard Removal (preserves backups):",
+						command: `${removeWithCurl} sh`,
+					},
+					{
+						kind: "Complete",
+						title: "Complete Removal (includes backups):",
+						command: `${removeWithCurl} REMOVE_BACKUPS=1 sh`,
+						note: "This removes: binaries, systemd/OpenRC/launchd services, configuration files, logs, crontab entries, and backup files",
+					},
+				];
 
 	if (isLoading) {
 		return (
@@ -256,6 +358,7 @@ const AgentUpdatesTab = () => {
 					<button
 						type="button"
 						onClick={() => setToast(null)}
+						aria-label="Close message"
 						className={`flex-shrink-0 rounded-lg p-1 transition-colors ${
 							toast.type === "success"
 								? "hover:bg-green-100 dark:hover:bg-green-800 text-green-600 dark:text-green-400"
@@ -280,298 +383,220 @@ const AgentUpdatesTab = () => {
 				</div>
 			)}
 
-			<form className="space-y-6">
-				{/* Update Interval */}
-				<div>
-					<label
-						htmlFor={updateIntervalId}
-						className="block text-sm font-medium text-secondary-700 dark:text-secondary-200 mb-2"
-					>
-						Agent Update Interval (minutes)
-					</label>
-
-					{/* Numeric input (concise width) */}
-					<div className="flex items-center gap-2">
-						<input
-							id={updateIntervalId}
-							type="number"
-							min="5"
-							max="1440"
-							step="5"
-							value={formData.updateInterval}
-							onChange={(e) => {
-								const val = parseInt(e.target.value, 10);
-								if (!Number.isNaN(val)) {
-									handleInputChange(
-										"updateInterval",
-										Math.min(1440, Math.max(5, val)),
-									);
-								} else {
-									handleInputChange("updateInterval", 60);
-								}
-							}}
-							className={`w-28 border rounded-md shadow-sm focus:ring-primary-500 focus:border-primary-500 bg-white dark:bg-secondary-700 text-secondary-900 dark:text-white ${
-								errors.updateInterval
-									? "border-red-300 dark:border-red-500"
-									: "border-secondary-300 dark:border-secondary-600"
-							}`}
-							placeholder="60"
-						/>
-					</div>
-
-					{/* Quick presets */}
-					<div className="mt-3 flex flex-wrap items-center gap-2">
-						{[5, 10, 15, 30, 45, 60, 120, 180, 360, 720, 1440].map((m) => (
-							<button
-								key={m}
-								type="button"
-								onClick={() => handleInputChange("updateInterval", m)}
-								className={`px-2 md:px-3 py-1 md:py-1.5 rounded-md text-xs font-medium border ${
-									formData.updateInterval === m
-										? "bg-primary-600 text-white border-primary-600"
-										: "bg-white dark:bg-secondary-700 text-secondary-700 dark:text-secondary-200 border-secondary-300 dark:border-secondary-600 hover:bg-secondary-50 dark:hover:bg-secondary-600"
+			<form className="space-y-6" onSubmit={(e) => e.preventDefault()}>
+				<div className="grid grid-cols-1 gap-6 xl:grid-cols-2">
+					<div className={CARD}>
+						<h3 className={CARD_TITLE}>
+							<label htmlFor={updateIntervalId}>
+								Agent Update Interval (minutes)
+							</label>
+						</h3>
+						<p className={CARD_TEXT}>
+							This affects new installations and will update existing ones when
+							they next reach out.
+						</p>
+						<div className="mt-4 flex flex-wrap items-center gap-3">
+							<input
+								id={updateIntervalId}
+								type="number"
+								min="5"
+								max="1440"
+								step="5"
+								{...typedMinutes("updateInterval", 5)}
+								className={`input w-28 min-h-[44px] md:min-h-0 ${
+									errors.updateInterval
+										? "border-danger-500 dark:border-danger-400"
+										: ""
 								}`}
-								aria-label={`Set ${m} minutes`}
-							>
-								{m % 60 === 0 ? `${m / 60}h` : `${m}m`}
-							</button>
-						))}
-					</div>
-
-					{/* Range slider */}
-					<div className="mt-4">
+								placeholder="60"
+							/>
+							<p className="text-sm text-secondary-600 dark:text-secondary-300">
+								<span className="font-medium">Effective cadence:</span>{" "}
+								{cadenceText(interval)}
+							</p>
+						</div>
+						{errors.updateInterval && (
+							<p className="mt-1 text-sm text-danger-600 dark:text-danger-400">
+								{errors.updateInterval}
+							</p>
+						)}
+						<div className="mt-3 flex flex-wrap gap-1.5">
+							{[5, 10, 15, 30, 45, 60, 120, 180, 360, 720, 1440].map((m) => (
+								<button
+									key={m}
+									type="button"
+									onClick={() => handleInputChange("updateInterval", m)}
+									className={choiceClass(interval === m)}
+									aria-pressed={interval === m}
+									aria-label={`Set ${m} minutes`}
+								>
+									{m % 60 === 0 ? `${m / 60}h` : `${m}m`}
+								</button>
+							))}
+						</div>
 						<input
 							type="range"
 							min="5"
 							max="1440"
 							step="5"
-							value={formData.updateInterval}
-							onChange={(e) => {
-								const raw = parseInt(e.target.value, 10);
-								handleInputChange("updateInterval", normalizeInterval(raw));
-							}}
-							className="w-full accent-primary-600"
+							value={interval}
+							onChange={(e) =>
+								handleInputChange("updateInterval", e.target.value)
+							}
+							className="mt-4 block w-full max-w-md accent-primary-600 dark:accent-primary-400"
 							aria-label="Update interval slider"
 						/>
 					</div>
 
-					{errors.updateInterval && (
-						<p className="mt-1 text-sm text-red-600 dark:text-red-400">
-							{errors.updateInterval}
-						</p>
-					)}
-
-					{/* Helper text */}
-					<div className="mt-2 text-sm text-secondary-600 dark:text-white">
-						<span className="font-medium">Effective cadence:</span> {(() => {
-							const mins = parseInt(formData.updateInterval, 10) || 60;
-							if (mins < 60) return `${mins} minute${mins === 1 ? "" : "s"}`;
-							const hrs = Math.floor(mins / 60);
-							const rem = mins % 60;
-							return `${hrs} hour${hrs === 1 ? "" : "s"}${rem ? ` ${rem} min` : ""}`;
-						})()}
-					</div>
-
-					<p className="mt-1 text-xs text-secondary-500 dark:text-white">
-						This affects new installations and will update existing ones when
-						they next reach out.
-					</p>
-				</div>
-
-				{/* Auto-Update Setting (Master Toggle) */}
-				<div className="flex items-start justify-between gap-4 p-4 bg-secondary-50 dark:bg-secondary-800/50 rounded-lg border border-secondary-200 dark:border-secondary-700">
-					<div className="flex-1">
-						<div className="flex items-center gap-2">
-							<label
-								htmlFor={autoUpdateId}
-								className="text-sm font-medium text-secondary-900 dark:text-secondary-100"
-							>
-								Enable Automatic Agent Updates
-							</label>
-							<span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-primary-100 text-primary-800 dark:bg-primary-900/50 dark:text-primary-300">
-								Master
-							</span>
-						</div>
-						<p className="mt-1 text-sm text-secondary-500 dark:text-white">
-							Master switch for all agent auto-updates. Per-host toggles in the
-							dashboard control individual agents. Enabling a host toggle will
-							automatically enable this master switch.
-						</p>
-					</div>
-					<Toggle
-						id={autoUpdateId}
-						checked={Boolean(formData.autoUpdate)}
-						onChange={(value) => handleInputChange("autoUpdate", value)}
-					/>
-				</div>
-
-				{/* Host Package Cache Refresh */}
-				<div className="p-4 bg-secondary-50 dark:bg-secondary-800/50 rounded-lg border border-secondary-200 dark:border-secondary-700">
-					<div className="mb-3">
-						<h3 className="text-sm font-medium text-secondary-900 dark:text-secondary-100">
-							Host Package Cache Refresh
-						</h3>
-						<p className="mt-1 text-sm text-secondary-500 dark:text-white">
+					<div className={CARD}>
+						<h3 className={CARD_TITLE}>Host Package Cache Refresh</h3>
+						<p className={CARD_TEXT}>
 							Controls whether agents refresh the host's package cache (e.g.{" "}
-							<code className="text-xs bg-secondary-200 dark:bg-secondary-700 px-1 py-0.5 rounded">
-								apt update
-							</code>
-							) before collecting package data.
+							<code className={CODE}>apt update</code>) before collecting
+							package data.
 						</p>
-					</div>
-
-					{/* Mode selector */}
-					<div className="flex flex-wrap gap-2 mb-3">
-						{[
-							{ value: "always", label: "Refresh every time" },
-							{ value: "if_stale", label: "Refresh if stale" },
-							{ value: "never", label: "Don't refresh" },
-						].map((option) => (
-							<button
-								key={option.value}
-								type="button"
-								onClick={() => {
-									handleInputChange("packageCacheRefreshMode", option.value);
-								}}
-								className={`px-3 py-1.5 rounded-md text-xs font-medium border ${
-									formData.packageCacheRefreshMode === option.value
-										? "bg-primary-600 text-white border-primary-600"
-										: "bg-white dark:bg-secondary-700 text-secondary-700 dark:text-secondary-200 border-secondary-300 dark:border-secondary-600 hover:bg-secondary-50 dark:hover:bg-secondary-600"
-								}`}
-							>
-								{option.label}
-							</button>
-						))}
-					</div>
-
-					{/* Max age input — visible only when mode is if_stale */}
-					{formData.packageCacheRefreshMode === "if_stale" && (
-						<div className="mt-3">
-							<label className="block text-sm font-medium text-secondary-700 dark:text-secondary-200 mb-2">
-								Maximum cache age (minutes)
-							</label>
-							<div className="flex items-center gap-2">
+						<div className="mt-4 flex flex-wrap gap-1.5">
+							{[
+								{ value: "always", label: "Refresh every time" },
+								{ value: "if_stale", label: "Refresh if stale" },
+								{ value: "never", label: "Don't refresh" },
+							].map((option) => (
+								<button
+									key={option.value}
+									type="button"
+									onClick={() =>
+										handleInputChange("packageCacheRefreshMode", option.value)
+									}
+									className={choiceClass(
+										formData.packageCacheRefreshMode === option.value,
+									)}
+									aria-pressed={
+										formData.packageCacheRefreshMode === option.value
+									}
+								>
+									{option.label}
+								</button>
+							))}
+						</div>
+						{formData.packageCacheRefreshMode === "if_stale" && (
+							<div className="mt-4">
+								<label htmlFor={maxAgeId} className="label">
+									Maximum cache age (minutes)
+								</label>
 								<input
+									id={maxAgeId}
 									type="number"
 									min="1"
 									max="1440"
 									step="1"
-									value={formData.packageCacheRefreshMaxAge}
-									onChange={(e) => {
-										const val = parseInt(e.target.value, 10);
-										if (!Number.isNaN(val)) {
-											handleInputChange(
-												"packageCacheRefreshMaxAge",
-												Math.min(1440, Math.max(1, val)),
-											);
-										}
-									}}
-									className="w-28 border rounded-md shadow-sm focus:ring-primary-500 focus:border-primary-500 bg-white dark:bg-secondary-700 text-secondary-900 dark:text-white border-secondary-300 dark:border-secondary-600"
+									{...typedMinutes("packageCacheRefreshMaxAge", 1)}
+									className="input mt-1 w-28 min-h-[44px] md:min-h-0"
 								/>
+								<div className="mt-3 flex flex-wrap gap-1.5">
+									{[15, 30, 60, 120, 360].map((m) => (
+										<button
+											key={m}
+											type="button"
+											onClick={() =>
+												handleInputChange("packageCacheRefreshMaxAge", m)
+											}
+											className={choiceClass(
+												formData.packageCacheRefreshMaxAge === m,
+											)}
+											aria-pressed={formData.packageCacheRefreshMaxAge === m}
+											aria-label={`Set maximum cache age to ${m} minutes`}
+										>
+											{m >= 60 ? `${m / 60}h` : `${m}m`}
+										</button>
+									))}
+								</div>
+								<p className={CARD_HELP}>
+									The agent will only run a cache refresh if the host's package
+									cache is older than this value.
+								</p>
 							</div>
-							<div className="mt-2 flex flex-wrap gap-2">
-								{[15, 30, 60, 120, 360].map((m) => (
-									<button
-										key={m}
-										type="button"
-										onClick={() =>
-											handleInputChange("packageCacheRefreshMaxAge", m)
-										}
-										className={`px-2 py-1 rounded-md text-xs font-medium border ${
-											formData.packageCacheRefreshMaxAge === m
-												? "bg-primary-600 text-white border-primary-600"
-												: "bg-white dark:bg-secondary-700 text-secondary-700 dark:text-secondary-200 border-secondary-300 dark:border-secondary-600 hover:bg-secondary-50 dark:hover:bg-secondary-600"
-										}`}
-									>
-										{m >= 60 ? `${m / 60}h` : `${m}m`}
-									</button>
-								))}
-							</div>
-							<p className="mt-1 text-xs text-secondary-500 dark:text-white">
-								The agent will only run a cache refresh if the host's package
-								cache is older than this value.
-							</p>
-						</div>
-					)}
-
-					<p className="mt-3 text-xs text-secondary-500 dark:text-white">
-						{formData.packageCacheRefreshMode === "always" &&
-							"The agent will always refresh the package cache before collecting updates. This ensures the most accurate data but adds time to each report."}
-						{formData.packageCacheRefreshMode === "if_stale" &&
-							"The agent will only refresh the cache if it is older than the specified maximum age. Balances accuracy with performance."}
-						{formData.packageCacheRefreshMode === "never" &&
-							"The agent will never refresh the package cache. It relies on the host's own update schedule (e.g. systemd timers, cron). Fastest but may report stale data."}
-					</p>
-				</div>
-
-				<div className="flex items-start justify-between gap-4 p-4 bg-secondary-50 dark:bg-secondary-800/50 rounded-lg border border-secondary-200 dark:border-secondary-700">
-					<div className="flex-1">
-						<label
-							htmlFor={aptDisableRetriesId}
-							className="text-sm font-medium text-secondary-900 dark:text-secondary-100"
-						>
-							Disable apt download retries
-						</label>
-						<p className="mt-1 text-sm text-secondary-500 dark:text-white">
-							On Debian and Ubuntu hosts, PatchMon patch runs use{" "}
-							<code className="text-xs bg-secondary-200 dark:bg-secondary-700 px-1 py-0.5 rounded">
-								Acquire::Retries=0
-							</code>
-							. This closes the CVE-2026-109518 package-swap window, where an
-							on-path attacker can swap a package when apt retries a redirected
-							download. Recommended. Turn it off only if your mirrors are
-							unreliable: a transient download failure then fails the patch run
-							instead of being retried.
-						</p>
-						<p className="mt-1 text-xs text-secondary-500 dark:text-white">
-							Applies to PatchMon patch runs on hosts running agent 2.1.8 or
-							later. The compliance scanner install always uses it. Saving here
-							replaces any per-host apt.disable_retries value in config.yml when
-							an agent restarts or this setting changes. Updating apt itself is
-							still required.
+						)}
+						<p className={CARD_HELP}>
+							{formData.packageCacheRefreshMode === "always" &&
+								"The agent will always refresh the package cache before collecting updates. This ensures the most accurate data but adds time to each report."}
+							{formData.packageCacheRefreshMode === "if_stale" &&
+								"The agent will only refresh the cache if it is older than the specified maximum age. Balances accuracy with performance."}
+							{formData.packageCacheRefreshMode === "never" &&
+								"The agent will never refresh the package cache. It relies on the host's own update schedule (e.g. systemd timers, cron). Fastest but may report stale data."}
 						</p>
 					</div>
-					<button
-						type="button"
-						id={aptDisableRetriesId}
-						role="switch"
-						aria-checked={formData.aptDisableRetries}
-						onClick={() =>
-							handleInputChange(
-								"aptDisableRetries",
-								!formData.aptDisableRetries,
-							)
-						}
-						className={`relative inline-flex h-6 w-11 flex-shrink-0 cursor-pointer rounded-md border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-2 ${
-							formData.aptDisableRetries
-								? "bg-primary-600 dark:bg-primary-500"
-								: "bg-secondary-200 dark:bg-secondary-600"
-						}`}
-					>
-						<span
-							className={`pointer-events-none inline-block h-5 w-5 transform rounded-md bg-white shadow ring-0 transition duration-200 ease-in-out ${
-								formData.aptDisableRetries ? "translate-x-5" : "translate-x-0"
-							}`}
-						/>
-					</button>
+
+					<div className={CARD}>
+						<div className={TOGGLE_ROW}>
+							<div className="min-w-0">
+								<div className="flex flex-wrap items-center gap-2">
+									<h3 className={CARD_TITLE}>
+										<label htmlFor={autoUpdateId}>
+											Enable Automatic Agent Updates
+										</label>
+									</h3>
+									<span className="badge-primary">Master</span>
+								</div>
+								<p className={CARD_TEXT}>
+									Master switch for all agent auto-updates. Per-host toggles in
+									the dashboard control individual agents. Enabling a host
+									toggle will automatically enable this master switch.
+								</p>
+							</div>
+							<Toggle
+								id={autoUpdateId}
+								checked={Boolean(formData.autoUpdate)}
+								onChange={(value) => handleInputChange("autoUpdate", value)}
+							/>
+						</div>
+					</div>
+
+					<div className={CARD}>
+						<div className={TOGGLE_ROW}>
+							<div className="min-w-0">
+								<h3 className={CARD_TITLE}>
+									<label htmlFor={aptDisableRetriesId}>
+										Disable apt download retries
+									</label>
+								</h3>
+								<p className={CARD_TEXT}>
+									On Debian and Ubuntu hosts, PatchMon patch runs use{" "}
+									<code className={CODE}>Acquire::Retries=0</code>. This closes
+									the CVE-2026-109518 package-swap window, where an on-path
+									attacker can swap a package when apt retries a redirected
+									download. Recommended. Turn it off only if your mirrors are
+									unreliable: a transient download failure then fails the patch
+									run instead of being retried.
+								</p>
+								<p className={CARD_HELP}>
+									Applies to PatchMon patch runs on hosts running agent 2.1.8 or
+									later. The compliance scanner install always uses it. Saving
+									here replaces any per-host apt.disable_retries value in
+									config.yml when an agent restarts or this setting changes.
+									Updating apt itself is still required.
+								</p>
+							</div>
+							<Toggle
+								id={aptDisableRetriesId}
+								checked={formData.aptDisableRetries}
+								onChange={(value) =>
+									handleInputChange("aptDisableRetries", value)
+								}
+							/>
+						</div>
+					</div>
 				</div>
 
-				{/* Save Button */}
-				<div className="flex flex-col items-end gap-2">
-					<p className="text-sm text-secondary-600 dark:text-secondary-400">
-						Note: This will push out the change to each connected agent
-						immediately. Their report schedule will update without restarting
-						the service.
-					</p>
+				<div className="flex flex-col gap-3 sm:flex-row sm:items-center">
 					<button
 						type="button"
 						onClick={handleSave}
 						disabled={!isDirty || updateSettingsMutation.isPending}
-						className="btn-primary w-full sm:w-auto disabled:opacity-50 disabled:cursor-not-allowed"
+						className="btn-primary w-full flex-shrink-0 sm:w-auto min-h-[44px] md:min-h-0 disabled:opacity-50 disabled:cursor-not-allowed"
 					>
 						{updateSettingsMutation.isPending ? (
 							<>
-								<div className="animate-spin rounded-full h-4 w-4 border-b-2 border-white mr-2"></div>
+								<RefreshCw className="h-4 w-4 mr-2 animate-spin" />
 								Deploying...
 							</>
 						) : (
@@ -581,6 +606,11 @@ const AgentUpdatesTab = () => {
 							</>
 						)}
 					</button>
+					<p className="max-w-lg text-sm text-secondary-600 dark:text-secondary-300">
+						Note: This will push out the change to each connected agent
+						immediately. Their report schedule will update without restarting
+						the service.
+					</p>
 				</div>
 
 				{updateSettingsMutation.isSuccess && (
@@ -597,219 +627,74 @@ const AgentUpdatesTab = () => {
 				)}
 			</form>
 
-			{/* Uninstall Instructions */}
-			<div className="bg-red-50 dark:bg-red-900 border border-red-200 dark:border-red-700 rounded-md p-4">
-				<div className="flex">
-					<Shield className="h-5 w-5 text-red-400 dark:text-red-300" />
-					<div className="ml-3">
-						<h3 className="text-sm font-medium text-red-800 dark:text-red-200">
-							Agent Uninstall Command
-						</h3>
-						<div className="mt-2 text-sm text-red-700 dark:text-red-300">
-							<p className="mb-3">To completely remove PatchMon from a host:</p>
-
-							{/* OS Selector */}
-							<div className="flex gap-2 mb-3">
+			<section
+				className={`${CARD} border border-danger-200 dark:border-danger-700/60`}
+				aria-labelledby={uninstallTitleId}
+			>
+				<h3
+					id={uninstallTitleId}
+					className={`${CARD_TITLE} flex items-center gap-2`}
+				>
+					<Shield
+						className="h-5 w-5 flex-shrink-0 text-danger-600 dark:text-danger-400"
+						aria-hidden="true"
+					/>
+					Agent Uninstall Command
+				</h3>
+				<p className={CARD_TEXT}>To completely remove PatchMon from a host:</p>
+				<div className="mt-4 flex flex-wrap gap-1.5">
+					{[
+						{ value: "linux", label: "Linux / macOS / Unix" },
+						{ value: "windows", label: "Windows" },
+					].map((os) => (
+						<button
+							key={os.value}
+							type="button"
+							onClick={() => setUninstallOs(os.value)}
+							className={choiceClass(uninstallOs === os.value)}
+							aria-pressed={uninstallOs === os.value}
+						>
+							{os.label}
+						</button>
+					))}
+				</div>
+				{uninstallOs === "windows" && (
+					<p className={CARD_HELP}>Run PowerShell as Administrator.</p>
+				)}
+				<div className="mt-4 grid grid-cols-1 gap-6 xl:grid-cols-2">
+					{uninstallCommands.map(({ kind, title, command, note }) => (
+						<div key={title} className="min-w-0">
+							<p className="text-sm font-medium text-secondary-900 dark:text-white">
+								{title}
+							</p>
+							<div className="mt-1 flex flex-col gap-2 sm:flex-row sm:items-start">
+								<code className="block min-w-0 flex-1 break-words rounded-md border border-secondary-200 bg-secondary-50 px-3 py-2 font-mono text-xs leading-5 text-secondary-900 dark:border-secondary-600 dark:bg-secondary-900/40 dark:text-white">
+									{command}
+								</code>
 								<button
 									type="button"
-									onClick={() => setUninstallOs("linux")}
-									className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors ${
-										uninstallOs === "linux"
-											? "bg-red-500 text-white"
-											: "bg-red-200 dark:bg-red-800 text-red-800 dark:text-red-200 hover:bg-red-300 dark:hover:bg-red-700"
-									}`}
+									onClick={() => copyCommand(kind, command)}
+									className="btn-outline flex-shrink-0 gap-2 min-h-[44px] md:min-h-0"
 								>
-									Linux / macOS / Unix
-								</button>
-								<button
-									type="button"
-									onClick={() => setUninstallOs("windows")}
-									className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors ${
-										uninstallOs === "windows"
-											? "bg-red-500 text-white"
-											: "bg-red-200 dark:bg-red-800 text-red-800 dark:text-red-200 hover:bg-red-300 dark:hover:bg-red-700"
-									}`}
-								>
-									Windows
+									<Copy className="h-4 w-4" aria-hidden="true" />
+									<span>
+										Copy
+										<span className="sr-only">
+											{" "}
+											{kind.toLowerCase()} removal command
+										</span>
+									</span>
 								</button>
 							</div>
-
-							{uninstallOs === "linux" && (
-								<>
-									{/* Agent Removal Script - Standard */}
-									<div className="mb-3">
-										<div className="space-y-2">
-											<div className="text-xs font-semibold text-red-700 dark:text-red-300 mb-1">
-												Standard Removal (preserves backups):
-											</div>
-											<div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
-												<div className="bg-red-100 dark:bg-red-800 rounded p-2 font-mono text-xs flex-1 break-all overflow-x-auto">
-													curl {settings?.ignore_ssl_self_signed ? "-sk" : "-s"}{" "}
-													{serverUrl}/api/v1/hosts/remove | sudo sh
-												</div>
-												<button
-													type="button"
-													onClick={async () => {
-														try {
-															const curlFlags = settings?.ignore_ssl_self_signed
-																? "-sk"
-																: "-s";
-															await copyToClipboard(
-																`curl ${curlFlags} ${serverUrl}/api/v1/hosts/remove | sudo sh`,
-															);
-															showToast(
-																"Standard removal command copied!",
-																"success",
-															);
-														} catch (err) {
-															console.error("Failed to copy:", err);
-															showToast("Failed to copy to clipboard", "error");
-														}
-													}}
-													className="px-3 py-2 bg-red-200 dark:bg-red-700 text-red-800 dark:text-red-200 rounded text-xs hover:bg-red-300 dark:hover:bg-red-600 transition-colors flex-shrink-0 whitespace-nowrap"
-												>
-													Copy
-												</button>
-											</div>
-										</div>
-									</div>
-
-									{/* Agent Removal Script - Complete */}
-									<div className="mb-3">
-										<div className="space-y-2">
-											<div className="text-xs font-semibold text-red-700 dark:text-red-300 mb-1">
-												Complete Removal (includes backups):
-											</div>
-											<div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
-												<div className="bg-red-100 dark:bg-red-800 rounded p-2 font-mono text-xs flex-1 break-all overflow-x-auto">
-													curl {settings?.ignore_ssl_self_signed ? "-sk" : "-s"}{" "}
-													{serverUrl}/api/v1/hosts/remove | sudo
-													REMOVE_BACKUPS=1 sh
-												</div>
-												<button
-													type="button"
-													onClick={async () => {
-														try {
-															const curlFlags = settings?.ignore_ssl_self_signed
-																? "-sk"
-																: "-s";
-															await copyToClipboard(
-																`curl ${curlFlags} ${serverUrl}/api/v1/hosts/remove | sudo REMOVE_BACKUPS=1 sh`,
-															);
-															showToast(
-																"Complete removal command copied!",
-																"success",
-															);
-														} catch (err) {
-															console.error("Failed to copy:", err);
-															showToast("Failed to copy to clipboard", "error");
-														}
-													}}
-													className="px-3 py-2 bg-red-200 dark:bg-red-700 text-red-800 dark:text-red-200 rounded text-xs hover:bg-red-300 dark:hover:bg-red-600 transition-colors flex-shrink-0 whitespace-nowrap"
-												>
-													Copy
-												</button>
-											</div>
-											<div className="text-xs text-red-600 dark:text-red-400">
-												This removes: binaries, systemd/OpenRC/launchd services,
-												configuration files, logs, crontab entries, and backup
-												files
-											</div>
-										</div>
-									</div>
-								</>
-							)}
-
-							{uninstallOs === "windows" && (
-								<>
-									<p className="mb-2 text-xs">
-										Run PowerShell as Administrator.
-									</p>
-									{/* Windows - Standard Removal */}
-									<div className="mb-3">
-										<div className="space-y-2">
-											<div className="text-xs font-semibold text-red-700 dark:text-red-300 mb-1">
-												Standard Removal (preserves config/logs):
-											</div>
-											<div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
-												<div className="bg-red-100 dark:bg-red-800 rounded p-2 font-mono text-xs flex-1 break-all overflow-x-auto">
-													{windowsRemoveCommand(serverUrl)}
-												</div>
-												<button
-													type="button"
-													onClick={async () => {
-														try {
-															await copyToClipboard(
-																windowsRemoveCommand(serverUrl),
-															);
-															showToast(
-																"Standard removal command copied!",
-																"success",
-															);
-														} catch (_err) {
-															showToast("Failed to copy to clipboard", "error");
-														}
-													}}
-													className="px-3 py-2 bg-red-200 dark:bg-red-700 text-red-800 dark:text-red-200 rounded text-xs hover:bg-red-300 dark:hover:bg-red-600 transition-colors flex-shrink-0 whitespace-nowrap"
-												>
-													Copy
-												</button>
-											</div>
-										</div>
-									</div>
-									{/* Windows - Complete Removal */}
-									<div className="mb-3">
-										<div className="space-y-2">
-											<div className="text-xs font-semibold text-red-700 dark:text-red-300 mb-1">
-												Complete Removal (config + logs):
-											</div>
-											<div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
-												<div className="bg-red-100 dark:bg-red-800 rounded p-2 font-mono text-xs flex-1 break-all overflow-x-auto">
-													{windowsRemoveCommand(
-														serverUrl,
-														" -RemoveAll -Force",
-													)}
-												</div>
-												<button
-													type="button"
-													onClick={async () => {
-														try {
-															await copyToClipboard(
-																windowsRemoveCommand(
-																	serverUrl,
-																	" -RemoveAll -Force",
-																),
-															);
-															showToast(
-																"Complete removal command copied!",
-																"success",
-															);
-														} catch (_err) {
-															showToast("Failed to copy to clipboard", "error");
-														}
-													}}
-													className="px-3 py-2 bg-red-200 dark:bg-red-700 text-red-800 dark:text-red-200 rounded text-xs hover:bg-red-300 dark:hover:bg-red-600 transition-colors flex-shrink-0 whitespace-nowrap"
-												>
-													Copy
-												</button>
-											</div>
-											<div className="text-xs text-red-600 dark:text-red-400">
-												Removes: Windows Service, binaries, configuration, logs,
-												and backup files
-											</div>
-										</div>
-									</div>
-								</>
-							)}
-
-							<p className="mt-2 text-xs text-red-700 dark:text-red-400">
-								⚠️ Standard removal preserves backup files (and config/logs on
-								Windows). Use complete removal to delete everything.
-							</p>
+							{note && <p className={CARD_HELP}>{note}</p>}
 						</div>
-					</div>
+					))}
 				</div>
-			</div>
+				<p className={CARD_HELP}>
+					Standard removal preserves backup files (and config/logs on Windows).
+					Use complete removal to delete everything.
+				</p>
+			</section>
 		</div>
 	);
 };

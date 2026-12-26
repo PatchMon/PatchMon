@@ -101,6 +101,9 @@ struct EnrolView: View {
                         Label("TLS certificate verification will be disabled.", systemImage: "exclamationmark.triangle.fill")
                             .foregroundStyle(.orange)
                     }
+                    if code.installMacTools {
+                        Label("Homebrew will be installed if it is missing.", systemImage: "shippingbox")
+                    }
                     if model.replacing {
                         replaceConfirmation(newServer: code.serverURL.absoluteString)
                     }

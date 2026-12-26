@@ -51,9 +51,13 @@ func TestOnlyThePortalOwnerSetsUpAContext(t *testing.T) {
 			"Discord": func(b *browser) *httptest.ResponseRecorder { return b.discord("50", "first@example.test") },
 			"sign-up": func(b *browser) *httptest.ResponseRecorder { return b.signUp("first") },
 		} {
+			want := says
+			if closed := map[string]string{"Discord": "Unable to sign in with this account", "sign-up": "User signup is currently disabled"}[door]; host == pathsHost && closed != "" {
+				want = closed
+			}
 			rec := open(r.from(host))
 			said, _ := url.QueryUnescape(rec.Header().Get("Location"))
-			if isSignedIn(rec) || !strings.Contains(said+rec.Body.String(), says) || (rec.Code != http.StatusForbidden && !strings.HasPrefix(said, "/login?error=")) {
+			if isSignedIn(rec) || !strings.Contains(said+rec.Body.String(), want) || (rec.Code != http.StatusForbidden && !strings.HasPrefix(said, "/login?error=")) {
 				t.Errorf("first %s from host %q: %d %s %s", door, host, rec.Code, said, rec.Body)
 			}
 			r.wantUsers("first "+door+" from host "+host, "/0")
@@ -71,13 +75,6 @@ func TestOnlyThePortalOwnerSetsUpAContext(t *testing.T) {
 		t.Errorf("SSO sign-in after set-up: %d %s", rec.Code, rec.Header().Get("Location"))
 	}
 	r.wantUsers("SSO sign-in after set-up", "superadmin,user/1")
-	if rec := r.browser("d3").signUp("second"); rec.Code != http.StatusCreated {
-		t.Errorf("sign-up after set-up: %d %s", rec.Code, rec.Body)
-	}
-	if rec := r.browser("d4").discord("51", "third@example.test"); !isSignedIn(rec) {
-		t.Errorf("Discord after set-up: %d %s", rec.Code, rec.Header().Get("Location"))
-	}
-	r.wantUsers("sign-up and Discord after set-up", "superadmin,user,user,user/1")
 }
 
 func TestTheOwnerSetsUpAContextWhilePortalSignInIsOff(t *testing.T) {
@@ -193,8 +190,8 @@ func TestARegistryWithoutTheHandoffStillNeedsAContext(t *testing.T) {
 	}{
 		{"set-up", func(b *browser) *httptest.ResponseRecorder { return b.setupAdmin("first") }, "superadmin/1"},
 		{"SSO", func(b *browser) *httptest.ResponseRecorder { return b.sso("first-sub", "first@example.test") }, "superadmin/1"},
-		{"sign-up", func(b *browser) *httptest.ResponseRecorder { return b.signUp("first") }, "user/0"},
-		{"Discord", func(b *browser) *httptest.ResponseRecorder { return b.discord("50", "first@example.test") }, "user/0"},
+		{"sign-up", func(b *browser) *httptest.ResponseRecorder { return b.signUp("first") }, "/0"},
+		{"Discord", func(b *browser) *httptest.ResponseRecorder { return b.discord("50", "first@example.test") }, "/0"},
 	} {
 		create := door.create
 		t.Run(door.name, func(t *testing.T) {
@@ -205,7 +202,7 @@ func TestARegistryWithoutTheHandoffStillNeedsAContext(t *testing.T) {
 				}
 				r.wantUsers("host "+host, "/0")
 			}
-			if rec := create(r.browser("d1")); !isSignedIn(rec) && rec.Code != http.StatusCreated {
+			if rec := create(r.browser("d1")); isSignedIn(rec) != (door.want != "/0") {
 				t.Errorf("registered context: %d %s", rec.Code, rec.Body)
 			}
 			r.wantUsers("registered context", door.want)
@@ -236,26 +233,22 @@ func TestSelfHostedFirstSetUpIsOpenToTheFirstVisitor(t *testing.T) {
 }
 
 func TestSignUpSignsTheBrowserIn(t *testing.T) {
-	for name, contexts := range map[string]bool{"contexts": true, "self-hosted": false} {
-		t.Run(name, func(t *testing.T) {
-			r := newSignInRig(t, signInRigOptions{contexts: contexts, link: "off"})
-			r.account(account{name: "boss", role: "superadmin"})
-			b := r.browser("d1")
-			rec := b.signUp("ana")
-			if rec.Code != http.StatusCreated || !isSignedIn(rec) {
-				t.Fatalf("sign-up: %d %s", rec.Code, rec.Body)
-			}
-			if rec := b.do(http.MethodGet, "/api/v1/auth/profile", nil); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"username":"ana"`) {
-				t.Errorf("the next request: %d %s", rec.Code, rec.Body)
-			}
-			delete(b.cookies, "token")
-			if rec := b.do(http.MethodPost, "/api/v1/auth/refresh", nil); !isSignedIn(rec) {
-				t.Errorf("refresh: %d %s", rec.Code, rec.Body)
-			}
-			if rec := r.browser("d2").signUp("ana"); rec.Code != http.StatusConflict || isSignedIn(rec) {
-				t.Errorf("a taken name: %d %s", rec.Code, rec.Body)
-			}
-		})
+	r := newSignInRig(t, signInRigOptions{link: "off"})
+	r.account(account{name: "boss", role: "superadmin"})
+	b := r.browser("d1")
+	rec := b.signUp("ana")
+	if rec.Code != http.StatusCreated || !isSignedIn(rec) {
+		t.Fatalf("sign-up: %d %s", rec.Code, rec.Body)
+	}
+	if rec := b.do(http.MethodGet, "/api/v1/auth/profile", nil); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"username":"ana"`) {
+		t.Errorf("the next request: %d %s", rec.Code, rec.Body)
+	}
+	delete(b.cookies, "token")
+	if rec := b.do(http.MethodPost, "/api/v1/auth/refresh", nil); !isSignedIn(rec) {
+		t.Errorf("refresh: %d %s", rec.Code, rec.Body)
+	}
+	if rec := r.browser("d2").signUp("ana"); rec.Code != http.StatusConflict || isSignedIn(rec) {
+		t.Errorf("a taken name: %d %s", rec.Code, rec.Body)
 	}
 }
 
@@ -266,7 +259,7 @@ func TestManagedModeCreatesNoAccountBySignUp(t *testing.T) {
 		open      bool
 	}{
 		"managed":          {"on", true, false},
-		"several contexts": {"", true, true},
+		"several contexts": {"", true, false},
 		"self-hosted":      {"", false, true},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -274,6 +267,7 @@ func TestManagedModeCreatesNoAccountBySignUp(t *testing.T) {
 			r := newSignInRig(t, signInRigOptions{contexts: c.contexts, link: "off"})
 			r.account(account{name: "boss", role: "superadmin"})
 			r.account(account{name: "linked", noPassword: true, discord: "77"})
+			r.exec(`UPDATE settings SET default_user_role = 'superadmin'`)
 			if got := r.value(`SELECT signup_enabled::text FROM settings`); got != "true" {
 				t.Fatalf("stored setting %s", got)
 			}
@@ -284,7 +278,7 @@ func TestManagedModeCreatesNoAccountBySignUp(t *testing.T) {
 			}
 			want := "superadmin,user/0"
 			if c.open {
-				want = "superadmin,user,user,user/0"
+				want = "superadmin,superadmin,superadmin,user/0"
 			}
 			if rec := r.browser("d1").signUp("ana"); (rec.Code == http.StatusCreated) != c.open || (!c.open && rec.Code != http.StatusForbidden) {
 				t.Errorf("sign-up: %d %s", rec.Code, rec.Body)
@@ -296,9 +290,55 @@ func TestManagedModeCreatesNoAccountBySignUp(t *testing.T) {
 			if rec := r.browser("d3").discord("77", "linked@example.test"); !isSignedIn(rec) {
 				t.Errorf("a linked Discord user: %d %s", rec.Code, rec.Header().Get("Location"))
 			}
-			if rec := r.browser("d4").login("boss", pathsPassword); !isSignedIn(rec) {
+			b := r.browser("d4")
+			if rec := b.login("boss", pathsPassword); !isSignedIn(rec) {
 				t.Errorf("password: %d %s", rec.Code, rec.Body)
 			}
+			if body := b.do(http.MethodGet, "/api/v1/settings/public", nil).Body.String(); !strings.Contains(body, fmt.Sprintf(`"signup_available":%v`, c.open)) {
+				t.Errorf("public settings: %s", body)
+			}
+			if rec := b.do(http.MethodPost, "/api/v1/auth/admin/users", map[string]any{"username": "made", "email": "made@example.test", "password": pathsPassword, "role": "user"}); rec.Code != http.StatusCreated {
+				t.Errorf("an account made by an administrator: %d %s", rec.Code, rec.Body)
+			}
 		})
+	}
+}
+
+func TestAStoredDefaultRoleMakesNoSuperadminOnAManagedServer(t *testing.T) {
+	for name, contexts := range map[string]bool{"managed": true, "self-hosted": false} {
+		for _, sync := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, role sync %v", name, sync), func(t *testing.T) {
+				r := newSignInRig(t, signInRigOptions{contexts: contexts, link: "off"})
+				r.account(account{name: "boss", role: "superadmin"})
+				admin := r.browser("d0")
+				admin.login("boss", pathsPassword)
+				r.ssoFromSettings(t, admin, map[string]any{"oidc_sync_roles": sync, "oidc_auto_create_users": true, "oidc_default_role": "superadmin", "oidc_superadmin_group": "supers"})
+				through := "superadmin"
+				if contexts {
+					through = "user"
+				}
+				r.account(account{name: "old", role: "superadmin", noPassword: true, sso: "old"})
+				r.account(account{name: "plain", role: "readonly", noPassword: true, sso: "plain"})
+				unsynced := through
+				if !sync {
+					unsynced = "readonly"
+				}
+				for _, c := range []struct{ sub, group, want string }{
+					{"new", "staff", through},
+					{"new", "staff", through},
+					{"chief", "supers", "superadmin"},
+					{"old", "staff", "superadmin"},
+					{"plain", "staff", unsynced},
+				} {
+					r.idp.groups = []string{c.group}
+					if rec := r.browser("d1").sso(c.sub, c.sub+"@example.test"); !isSignedIn(rec) {
+						t.Fatalf("%s: %d %s", c.sub, rec.Code, rec.Header().Get("Location"))
+					}
+					if got := r.value(`SELECT role FROM users WHERE oidc_sub = $1`, c.sub); got != c.want {
+						t.Errorf("%s in %s: %s, want %s", c.sub, c.group, got, c.want)
+					}
+				}
+			})
+		}
 	}
 }

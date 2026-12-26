@@ -67,7 +67,7 @@ func TestOidcHandler_ResolvedAccessorsAreRaceFree(t *testing.T) {
 		func() { _ = h.oidcAutoCreateUsers(ctx) },
 		func() { _ = h.oidcSyncRoles(ctx) },
 		func() { _ = h.oidcSuperadminGroup(ctx) },
-		func() { _ = h.mapGroupsToRole(ctx, []string{"admins", "users"}) },
+		func() { _ = h.mapGroupsToRole(ctx, []string{"admins", "users"}, "") },
 	}
 	for _, read := range readers {
 		wg.Add(1)

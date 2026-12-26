@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -101,6 +102,49 @@ func TestAdminActionsNeedAnAdministratorWhoStillIsOne(t *testing.T) {
 				}
 				if r.value(`SELECT COUNT(*)::text FROM users WHERE id = $1`, id) != "1" || r.value(look, id) != before {
 					t.Error("the action was carried out")
+				}
+			})
+		}
+	}
+}
+
+// Whichever of the two gets the user row first, the other administrator's password stands.
+func TestAnAdministratorsOwnChangeDoesNotUndoAnotherAdministratorsReset(t *testing.T) {
+	t.Setenv("PASSWORD_RATE_LIMIT_MAX", "1000")
+	const given = "Set-By-An-Admin-9!"
+	r := newSignInRig(t, signInRigOptions{contexts: true, link: "off"})
+	_, keeper := r.signedIn(account{name: "keeper", role: "superadmin"})
+	for _, role := range []string{"superadmin", "admin"} {
+		for order, second := range map[string]int{"reset first": http.StatusUnauthorized, "own change first": http.StatusOK} {
+			t.Run(role+", "+order, func(t *testing.T) {
+				a := account{name: role + "-" + strings.Fields(order)[0], role: role}
+				id, b := r.account(a), r.browser("d-"+a.name)
+				if rec := b.login(a.name, pathsPassword); !isSignedIn(rec) {
+					t.Fatalf("%d %s", rec.Code, rec.Body)
+				}
+				own := func(current string) func() *httptest.ResponseRecorder {
+					return func() *httptest.ResponseRecorder {
+						return b.do(http.MethodPut, "/api/v1/auth/change-password", map[string]any{"currentPassword": current, "newPassword": pathsNew})
+					}
+				}
+				requests := []func() *httptest.ResponseRecorder{func() *httptest.ResponseRecorder {
+					return keeper.do(http.MethodPost, "/api/v1/auth/admin/users/"+id+"/reset-password", map[string]any{"newPassword": given})
+				}, own(pathsPassword)}
+				if order == "own change first" {
+					slices.Reverse(requests)
+				}
+				one, two := r.inOrder(id, requests[0], requests[1])
+				if one.Code != http.StatusOK || two.Code != second || r.live(id) != "0" {
+					t.Errorf("%d %s, then %d %s, %s live sessions", one.Code, one.Body, two.Code, two.Body, r.live(id))
+				}
+				if rec := own(given)(); rec.Code != http.StatusUnauthorized {
+					t.Errorf("again with the ended session: %d %s", rec.Code, rec.Body)
+				}
+				if rec := b.login(a.name, given); !isSignedIn(rec) {
+					t.Fatalf("the new password: %d %s", rec.Code, rec.Body)
+				}
+				if rec := own(given)(); rec.Code != http.StatusOK {
+					t.Errorf("signed in again: %d %s", rec.Code, rec.Body)
 				}
 			})
 		}
