@@ -380,6 +380,8 @@ On Linux hosts with systemd or OpenRC, the 2.2.0 agent runs as the user `patchmo
 
 This also works in containers. Where a container does not let a service set up its own mounts, such as a privileged LXC container with nesting turned off, the agent runs as `patchmon` with a smaller sandbox, and you do not have to prepare anything. See [Agent Privilege Separation (Linux)](#agent-privilege-separation).
 
+On a host where `systemctl` is installed but systemd is not running, as in some containers, the agent can stay down after its update to 2.2.0. [Start it once by hand](#agent-down-without-running-systemd).
+
 **Docker monitoring stops on these hosts until you allow it.** The host's Docker status then says that `policy.yaml` blocks it. To allow it, run this on each host whose containers you want to see:
 
 ```bash
@@ -4972,7 +4974,7 @@ patchmon-agent [command] [flags]
 | `enroll` | Enrol this Mac and write `config.yml` and `credentials.yml` (macOS only). Refused on an enrolled Mac while [enrolment is locked](#macos-enrolment-lock) | Yes |
 | `service install` / `service uninstall` | Install and start, or stop and remove, the launchd service (macOS only). `service uninstall` is refused while enrolment is locked | Yes |
 | `service status` | Print the launchd service state as JSON, including `enrolment_locked` (macOS only) | No |
-| `licences` | Print the licence of the agent and the licences of the third-party software in it | No |
+| `licences` | Print the licences of the agent and of the third-party software in it | No |
 | `--version` | Print the agent version. A flag, not a subcommand | No |
 
 On Linux with systemd or OpenRC the agent runs as the user `patchmon` by default. On such a host `serve`, `check-version` and `update-agent` stop with "this host runs the PatchMon agent as the patchmon user, so this command is refused as root". Restart the service instead of running `serve`, and use **Force Agent Version Upgrade** on the host page to update.
@@ -5552,6 +5554,16 @@ sudo /usr/local/bin/patchmon-agent serve &
 # Restart the agent
 sudo pkill -f 'patchmon-agent serve' && sudo /usr/local/bin/patchmon-agent serve &
 ```
+
+##### The Agent Stays Down After the Update to 2.2.0 {#agent-down-without-running-systemd}
+
+This concerns hosts where `systemctl` is installed but systemd is not running, as in some containers. The old agent performs the restart during the update to 2.2.0, and it can fail there. If the host stays offline in PatchMon after the update, start the agent once as root:
+
+```bash
+/usr/local/bin/patchmon-agent serve &
+```
+
+Restarting the host or container works as well if `crontab -l`, run as root, shows the `@reboot` entry above and cron runs there. From 2.2.0 on, the agent restarts itself on such hosts.
 
 ---
 
