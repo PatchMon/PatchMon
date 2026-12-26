@@ -199,11 +199,11 @@ Some items only appear depending on your deployment. For example, **Server URL**
 |---|---|---|---|
 | Users | `/settings/users` | Create, edit, and disable accounts | `can_view_users` / `can_manage_users` |
 | Roles | `/settings/roles` | Create and edit custom RBAC roles | `can_manage_settings` |
-| My Profile | `/settings/profile` | Your own name, email, password, MFA, trusted devices | Any authenticated user |
+| My Profile | `/settings/profile` | Your own name, email address, look of the app, password, two-factor authentication, sessions, trusted devices and connected accounts | Any authenticated user |
 | Discord Auth | `/settings/discord-auth` | Configure Discord OAuth sign-in | `can_manage_settings`, and `can_manage_superusers` for everything but the button text |
 | OIDC / SSO | `/settings/oidc-auth` | Configure OpenID Connect single sign-on; on PatchMon Cloud, also the **Continue with your PatchMon account** switch | `can_manage_settings` |
 | Host Groups | `/settings/host-groups` | Organise hosts into groups for policy and visibility | `can_manage_hosts` |
-| Agent Updates | `/settings/agent-config` | Global auto-update behaviour, update interval | `can_manage_settings` |
+| Agent Updates | `/settings/agent-config` | Update interval, package cache refresh, automatic agent updates, apt download retries, uninstall commands | `can_manage_settings` |
 | Agent Version | `/settings/agent-version` | Check and manage bundled agent binary versions | `can_manage_settings` |
 | API integrations | `/settings/integrations` | Auto-enrolment tokens, Proxmox LXC, getHomepage, etc. | `can_manage_settings` |
 | AI Terminal | `/settings/ai-terminal` | Configure AI provider for SSH terminal assist | `can_manage_settings` |
@@ -256,14 +256,18 @@ The `superadmin`, `admin` and `user` roles cannot be edited. The other two built
 
 **Path:** `/settings/profile`
 
-Your own account settings. Every authenticated user has access. Covers:
+Your own account settings. Every authenticated user has access. The tabs at the top of the page:
 
-- First name, last name, email
-- Password change (rate-limited; by default 5 attempts per 15-minute window). On PatchMon Cloud, an account that signs in only through the client portal sees **Set a Password** instead, with no current-password field, until it has a password. It needs a sign-in within the last 15 minutes (otherwise sign in again with **Continue with your PatchMon account**) and your authenticator code if two-factor authentication is on; setting it signs you out on your other devices, as a password change does. The dashboard reminds you to do this: see [Set a Backup Password](#backup-password)
-- **Two-Factor Authentication**: enable or disable TOTP, regenerate backup codes
-- **Trusted Devices**: list and revoke "remember this device" exemptions from MFA challenges
-- **Theme**: light or dark mode, and colour theme
-- **Appearance**: interface style (**Glass**, the default, with frosted panels, a softly moving colour backdrop tinted by your colour theme, and gentle motion, or **Classic**, the original look) and, in Glass, a **Reduce motion** switch that turns off its animations. Glass also respects your operating system's reduced-motion setting. Both are saved to your account, so they follow you between browsers
+- **Profile**: your username, email address and name. If your account is linked to SSO, these come from your identity provider and cannot be changed here. Below them is **Appearance**:
+  - light or dark mode
+  - **Interface style**: **Glass**, the default, with frosted panels, a softly moving colour backdrop tinted by your colour theme, and gentle motion, or **Classic**, the original look. In Glass, **Reduce motion** turns off its animations. Glass also respects your operating system's reduced-motion setting. Both are saved to your account, so they follow you between browsers
+  - the colour theme
+- **Password**: change your password (rate-limited; by default 5 attempts per 15-minute window). On PatchMon Cloud, an account that signs in only through the client portal sees **Set a Password** instead, with no current-password field, until it has a password. It needs a sign-in within the last 15 minutes (otherwise sign in again with **Continue with your PatchMon account**) and your authenticator code if two-factor authentication is on; setting it signs you out on your other devices, as a password change does. The dashboard reminds you to do this: see [Set a Backup Password](#backup-password)
+- **Multi-factor**: turn two-factor authentication on or off, and regenerate backup codes. Not shown if your account is linked to SSO
+- **Sessions**: where you are signed in. End one session, or all the others with **Revoke All Other Sessions**
+- **Trusted devices**: devices that skip the two-factor code. Forget one, or all of them. Not shown if your account is linked to SSO
+- **Connected accounts**: link or unlink Discord
+- **Connected applications**: AI assistants you connected to PatchMon. Shown only when the server has [MCP](#ai-assistant-access-mcp) enabled
 
 Password policy rules are live: you cannot save a password that fails the server's policy. Spaces at the start or end of a password are ignored, both when it is set and when you sign in, and the policy is checked on the password without them. See PatchMon Environment Variables Reference: Password Policy.
 
@@ -275,11 +279,11 @@ Configure a Discord application as a sign-in provider. Each user can link their 
 
 Turning Discord sign-in on or off, and changing the client ID, client secret or redirect URI, needs `can_manage_superusers` as well as `can_manage_settings`, because these settings decide who Discord can sign in. The button text needs only `can_manage_settings`. A refused change shows the reason and saves nothing.
 
-To link Discord, a user opens **My Profile**, then **Connected Accounts**, and clicks **Link** next to Discord. PatchMon asks for their current password, and also for the code from their authenticator app if two-factor authentication is on, and then sends them to Discord. An account without a password is asked only for the code, and an account with neither goes straight to Discord. A user who signs in with SSO but also has a PatchMon password is asked for that password; if they do not know it, an administrator can [reset it](#resetting-a-users-password), which signs them out, and they then sign in with SSO again and use the new password to link Discord. The user must have signed in during the last 15 minutes; if not, PatchMon asks them to sign in again first and brings them back to the page.
+To link Discord, a user opens **My Profile**, then **Connected accounts**, and clicks **Link** next to Discord. PatchMon asks for their current password, and also for the code from their authenticator app if two-factor authentication is on, and then sends them to Discord. An account without a password is asked only for the code, and an account with neither goes straight to Discord. A user who signs in with SSO but also has a PatchMon password is asked for that password; if they do not know it, an administrator can [reset it](#resetting-a-users-password), which signs them out, and they then sign in with SSO again and use the new password to link Discord. The user must have signed in during the last 15 minutes; if not, PatchMon asks them to sign in again first and brings them back to the page.
 
 > Resetting a user's password does not remove a linked Discord account. After a suspected compromise, reset the password and then unlink Discord, as described in [Resetting a User's Password](#resetting-a-users-password).
 
-Discord Auth is intentionally less feature-rich than OIDC SSO. There is no group-to-role mapping and no enforced-SSO mode. If **Enable user self-registration** is on in **Settings > Users**, anybody who signs in with Discord and has no PatchMon account gets a new one with the default role. With it off, Discord only signs in people who already have an account. Use Discord for communities and small teams; use OIDC SSO for everything else.
+Discord Auth is intentionally less feature-rich than OIDC SSO. There is no group-to-role mapping and no enforced-SSO mode. If **Enable user self-registration** is on in **Settings > Users**, anybody who signs in with Discord and has no PatchMon account gets a new one with the default role. With it off, and always on PatchMon Cloud, Discord only signs in people who already have an account. Use Discord for communities and small teams; use OIDC SSO for everything else.
 
 When **Disable local auth** is on in **OIDC / SSO**, Discord sign-in is turned off as well, so SSO is the only way in. The Discord button is hidden, and Discord logins are refused before any account is created. Users can still link a Discord identity to their profile, but cannot sign in with it until local authentication is enabled again.
 
@@ -294,7 +298,7 @@ The toggles at the top of the page that control password sign-in:
 - **Disable local auth**: once SSO is fully configured, the login page shows only the SSO button and the server refuses password sign-in and self-service signup. On PatchMon Cloud it also blocks **Continue with your PatchMon account**, so PatchMon refuses to turn it on (or to turn SSO on while it is set) until at least one active superadmin has signed in with SSO: otherwise an instance whose superadmins use only the client portal would have no way in. If the stored client secret can't be decrypted with the server's encryption key (for example after the operator changes `AI_ENCRYPTION_KEY`), PatchMon treats SSO as not configured, so password sign-in and, on PatchMon Cloud, **Continue with your PatchMon account** work again and admins aren't locked out. Enter the client secret again to restore SSO. On PatchMon Cloud, while **Disable local auth** is on and no active superadmin has signed in with SSO, PatchMon refuses the secret: turn **Disable local auth** off, enter the secret, sign in with SSO as a superadmin, then turn it back on. See [SSO stops working after the encryption key changes](https://patchmon.net/docs/patchmon-operator-guide#sso-after-encryption-key-change) in the operator guide.
 - **Superadmin password login if SSO is down**: only matters while **Disable local auth** is on. Off by default. When on, superadmins who have two-factor authentication set up can sign in with their PatchMon password while your identity provider cannot be reached (a network failure, or the provider returning a server error). Nobody else can. Each such sign-in raises a `sso_fallback_login` event. Changing this setting needs the Manage Superusers permission. Anyone who can cut PatchMon off from your provider and holds a superadmin's password and second factor can get in this way, so only enable it if that risk is acceptable. See [Password Login When the SSO Provider Is Unreachable](https://patchmon.net/docs/patchmon-operator-guide#sso-provider-unreachable-password-login) in the operator guide.
 
-On PatchMon Cloud, connecting your own identity provider depends on your plan. If your plan does not include it, this page shows a notice and its settings cannot be changed. Sign-in through a provider that is already set up keeps working, and you can still switch SSO off, but you cannot change it or switch it back on. Discord sign-in is not affected. On a self-hosted server SSO is always available. See [SSO on PatchMon Cloud](https://patchmon.net/docs/patchmon-operator-guide#sso-on-patchmon-cloud) in the operator guide.
+On PatchMon Cloud, connecting your own identity provider depends on your plan. If your plan does not include it, this page shows a notice and its settings cannot be changed. Sign-in through a provider that is already set up keeps working, and you can still switch SSO off, but you cannot change it or switch it back on. Discord sign-in is not affected. On PatchMon Cloud, `superadmin` as the default role counts as `user`: to make somebody a superadmin through SSO, use the superadmin group. On a self-hosted server SSO is always available. See [SSO on PatchMon Cloud](https://patchmon.net/docs/patchmon-operator-guide#sso-on-patchmon-cloud) in the operator guide.
 
 On PatchMon Cloud the page also starts with a **PatchMon account sign-in** panel. Its **Continue with your PatchMon account** switch is on by default: the sign-in page then shows a **Continue with your PatchMon account** button, which signs users in with the account they use for the client portal (see [Signing In with Your PatchMon Account](#signing-in-with-your-patchmon-account)). **Open PatchMon** in the client portal starts this sign-in by itself, so users arrive signed in; if it is cancelled or fails, they see the normal sign-in page. Turning the switch off hides the button and refuses any sign-in that has already started from the client portal. Only a superadmin can change it; anyone else who can open this page sees it read-only. The button is never offered while **Disable local auth** is on, whatever the switch says. The panel is not shown on a self-hosted server, and is not affected by whether your plan includes your own identity provider. PatchMon refuses to turn the switch off while no active superadmin could sign in another way (with SSO, or with a PatchMon password while **Disable local auth** is off), with the message "Sign-in through the client portal cannot be turned off while no active superadmin could sign in another way. Connect a superadmin to SSO first, or set a PatchMon password for one if local authentication is not disabled."
 
@@ -314,11 +318,14 @@ Groups are the primary way to organise hosts for patching policies, alert routin
 
 **Path:** `/settings/agent-config`
 
-Controls how and when PatchMon agents talk to the server and update themselves:
+Controls how and when PatchMon agents talk to the server and update themselves. Each setting has its own card. **Save and deploy** below the cards saves them all, and connected agents get the new interval, refresh and apt settings straight away.
 
-- **Update interval**: how often agents perform a check-in (default: 60 minutes); hosts with the WebSocket channel open pick up interval changes live. Choose a preset or type the minutes: a number between two allowed intervals moves to the nearest one when you leave the box. From v2.0.3 each tick is a hash-gated check-in: the agent ships content hashes per section, and the server only requests full content for sections whose hash has changed. Steady-state cycles are a few KB instead of a few MB.
-- **Auto-update behaviour**: global on/off for automatic agent binary updates. Per-host overrides live on the host detail page.
+- **Agent Update Interval (minutes)**: how often agents perform a check-in (default: 60 minutes). Choose a preset, use the slider or type the minutes: a number between two allowed intervals moves to the nearest one when you leave the box. From v2.0.3 each tick is a hash-gated check-in: the agent ships content hashes per section, and the server only requests full content for sections whose hash has changed. Steady-state cycles are a few KB instead of a few MB.
+- **Host Package Cache Refresh**: whether agents refresh the host's package lists, as `apt update` does, before they collect package data. **Refresh every time** is the default and the most accurate. **Refresh if stale** refreshes only when the lists are older than the **Maximum cache age** you set. **Don't refresh** relies on the host's own update schedule, so the data may be old. The choice is meant for apt hosts. Other package managers refresh in their own way; there, only **Don't refresh** changes anything, and only on dnf, yum and zypper hosts where the agent runs as the `patchmon` user.
+- **Enable Automatic Agent Updates**: the master switch for automatic agent updates. Each host also has its own switch, on the host's page and in the hosts list. If you turn a host's switch on while the master switch is off, PatchMon asks whether to turn on both.
 - **Disable apt download retries**: on by default. On apt-based hosts (Debian, Ubuntu and derivatives) running agent 2.1.8 or later, PatchMon patch runs call `apt-get --with-new-pkgs upgrade` (`apt-get dist-upgrade` on Proxmox) and `apt-get --only-upgrade install` with `-o Acquire::Retries=0`, so apt does not retry a failed or redirected download. This protects patch runs against CVE-2026-109518; you still need to update `apt` itself. Turn it off only if your mirrors are unreliable: with retries off, a transient download failure fails the patch run instead of being retried. Connected agents receive a change straight away and every agent picks up the current value when it starts, replacing any per-host `apt.disable_retries` in `config.yml`. `apt-get update`, dry runs and manual or unattended-upgrades runs are not affected. The compliance scanner install always runs with retries off, whatever this setting says. On Univention Corporate Server, **Patch all** runs `univention-upgrade`, which this setting does not cover; patching selected packages is covered.
+
+The **Agent Uninstall Command** card at the bottom has the commands that remove the agent from a host, with your server's address filled in. Choose **Linux / macOS / Unix** or **Windows**. On Windows, **Standard Removal** keeps the configuration and logs, and **Complete Removal** deletes them too. See [Agent Removal](https://patchmon.net/docs/patchmon-operator-guide#agent-removal) in the operator guide.
 
 #### Agent Version
 
@@ -566,7 +573,15 @@ This applies only to PatchMon Cloud, and only where connecting your PatchMon acc
 
 If the email address of your PatchMon account is different from the one you use in PatchMon, the page asks **Connect as** that address before it goes on. Choose **Connect** only if that account is yours. If it belongs to another user of this PatchMon, it is refused: sign out of the client portal, then connect with your own account.
 
-**What it shows.** Your plan, how often it is billed and when it renews, the brand, last four digits and expiry date of your card, or Direct Debit, and your invoices for this workspace with their dates, amount and status. An invoice that also covers other services says **Part of a larger invoice**, and its amount is the part for this workspace. Nothing can be changed here. **Choose a plan**, **Change plan** or **Add packs**, **Add payment method** or **Manage**, and **View in portal** beside **Invoices** open the right page of the client portal. A small line at the bottom says which PatchMon account you are connected as.
+**What it shows.** Three parts, each with its own button that opens the right page of the client portal. Nothing can be changed here.
+
+| Part | What you see | Button |
+|---|---|---|
+| **Plan** | Your plan, how often it is billed and when it renews | **Choose a plan**, **Change plan** or **Add packs**. There is no button when our team manages your paid plan |
+| **Payment method** | The brand, last four digits and expiry date of your card, or Direct Debit. **None yet** if you have neither | **Add payment method** or **Manage** |
+| **Invoices** | The invoices for this workspace, with their date, due date, amount and status | **View in portal** |
+
+An invoice that also covers other services says **Part of a larger invoice**, and its amount is the part for this workspace. A small line at the bottom says which PatchMon account you are connected as.
 
 | The page says | What to do |
 |---|---|
@@ -5746,7 +5761,7 @@ Click **Create user**. If a field is missing or invalid, the dialog says which o
 
 #### Self-Service Sign-Up
 
-PatchMon can also let users register themselves rather than having an admin invite them.
+On a self-hosted server, PatchMon can also let users register themselves rather than having an admin invite them. This is not available on PatchMon Cloud, where **User Registration Settings** is not shown.
 
 1. Go to **Settings → Users**.
 2. Scroll to **User Registration Settings**.
@@ -6012,7 +6027,7 @@ Each user enables 2FA themselves from their profile. Admins cannot enable it on 
 
 1. Sign in to PatchMon with your username and password.
 2. Click your avatar (top-right) → **Profile**.
-3. Open the **Multi-Factor Authentication** tab.
+3. Open the **Multi-factor** tab.
 4. Click **Enable TFA**.
 5. A QR code appears. Scan it with your authenticator app of choice. Known-good options:
    - **Authy**
@@ -6043,7 +6058,7 @@ After enabling 2FA, PatchMon generates a batch of single-use backup codes. These
 
 If you think your backup codes have leaked, or you've used most of them:
 
-1. Go to **Profile → Multi-Factor Authentication**.
+1. Go to **Profile → Multi-factor**.
 2. Scroll to the **Backup Codes** panel.
 3. Click **Regenerate Codes**.
 4. Enter your current password. If your account has no password, enter a code from your authenticator app or one of your backup codes instead.
@@ -6087,7 +6102,7 @@ The default lifetime is **30 days**. On a self-hosted server you can change `TFA
 
 #### Reviewing your trusted devices
 
-1. Go to **Profile → Trusted Devices**.
+1. Go to **Profile → Trusted devices**.
 2. You'll see a list with, for each device:
    - **Label** (best-effort device name derived from the user agent)
    - **User agent**
@@ -6099,7 +6114,7 @@ The default lifetime is **30 days**. On a self-hosted server you can change `TFA
 
 To stop a specific device skipping 2FA (for example, an old laptop you're decommissioning):
 
-1. **Profile → Trusted Devices**.
+1. **Profile → Trusted devices**.
 2. Find the device in the list and click **Forget this device**.
 3. Confirm.
 
@@ -6121,7 +6136,7 @@ Use this after a suspected account compromise or after losing a device.
 
 To turn 2FA back off on your own account:
 
-1. **Profile → Multi-Factor Authentication**.
+1. **Profile → Multi-factor**.
 2. Click **Disable TFA**.
 3. Enter your password to confirm.
 4. Click **Disable TFA**.
@@ -6156,7 +6171,7 @@ After any wrong code you go back to the sign-in page with *"Your sign-in attempt
 When you bring up a brand-new PatchMon instance and complete the setup wizard, **Step 2 (Multi-Factor Authentication)** offers two choices:
 
 - **Setup MFA now:** scan a QR code and register an authenticator for the brand-new admin account before finishing the wizard. You'll also capture your backup codes.
-- **Skip (I'll do it later):** the admin account is created without 2FA. You can turn it on later from **Profile → Multi-Factor Authentication**.
+- **Skip (I'll do it later):** the admin account is created without 2FA. You can turn it on later from **Profile → Multi-factor**.
 
 There is no "enforce for everyone" option in the wizard. This decision is always per-user.
 
@@ -6170,7 +6185,7 @@ If the user still has a backup code, they can recover on their own. Otherwise an
 
 Ask them to sign in with a backup code (see [Using a backup code](#using-a-backup-code)). Once they're in, they can:
 
-1. **Profile → Multi-Factor Authentication → Disable TFA** to remove the old authenticator secret entirely, and then re-enable with the new phone.
+1. **Profile → Multi-factor → Disable TFA** to remove the old authenticator secret entirely, and then re-enable with the new phone.
 2. Or **Regenerate Codes** to get a fresh set of backup codes without touching the authenticator.
 
 #### Option B: An administrator resets the user's 2FA {#admin-resets-2fa}
@@ -6424,7 +6439,7 @@ PatchMon revokes all of a user's AI assistant connections when one of these happ
 | The user is deactivated | **Settings → Users**, edit the user, **Account active** off |
 | The user's role changes | **Settings → Users**, or the user's next SSO sign-in when SSO role sync changes it |
 | The user's password is changed or reset | **My Profile**, or **Reset password** in **Settings → Users** |
-| Two-factor authentication is turned on or off, or backup codes are regenerated | **My Profile → Multi-Factor Authentication** |
+| Two-factor authentication is turned on or off, or backup codes are regenerated | **My Profile → Multi-factor** |
 | An administrator resets the user's two-factor authentication | **Settings → Users**, **Reset 2FA** |
 | The user signs out of all other sessions | **My Profile**, **Revoke All Other Sessions** |
 | The user sets a first password (accounts that sign in only through the client portal, and administrators who use SSO or Discord) | **My Profile**, **Set a Password** |

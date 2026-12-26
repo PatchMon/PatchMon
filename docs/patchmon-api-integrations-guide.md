@@ -39,7 +39,7 @@ You can enable either, both, or neither. They don't depend on each other.
 
 Let users authenticate to PatchMon with their Discord account. PatchMon supports three related flows:
 
-- **Sign in with Discord** (for users who don't yet exist): auto-creates a PatchMon account if self-registration is enabled.
+- **Sign in with Discord** (for users who don't yet exist): auto-creates a PatchMon account if self-registration is enabled. Not available on PatchMon Cloud.
 - **Sign in with Discord** (for users who have linked Discord): signs them in to the account they linked it to.
 - **Link Discord to an existing logged-in account**: from the Profile page, attach a Discord identity to your PatchMon account without changing your password.
 
@@ -48,7 +48,7 @@ Everything is configured through the Settings UI. No environment variables are r
 ### What you'll end up with
 
 - An additional **Login with Discord** button on the PatchMon login page.
-- Optional automatic account creation on first Discord login (driven by the PatchMon signup setting).
+- Optional automatic account creation on first Discord login (driven by the PatchMon signup setting). Not available on PatchMon Cloud.
 - A Discord avatar and username visible on each user's profile.
 
 ### Before you begin
@@ -112,11 +112,11 @@ PatchMon builds it from `CORS_ORIGIN`. If `CORS_ORIGIN` lists more than one addr
 #### First-login behaviour
 
 - **If a PatchMon user with the same email already exists** and the Discord email is **verified**, PatchMon does not link it or sign you in. It says "An account with this email already exists. Sign in and link Discord from Settings." Sign in as usual, then link Discord from your profile. An account with no other way in needs a password first: ask an administrator to reset it.
-- **If no PatchMon user exists and self-registration is on** (**Settings → Users → User Registration Settings → Enable user self-registration**), PatchMon creates a new account with:
+- **If no PatchMon user exists and self-registration is on** (**Settings → Users → User Registration Settings → Enable user self-registration**, not available on PatchMon Cloud), PatchMon creates a new account with:
   - Username: derived from the Discord username, stripped of unsafe characters, with a numeric suffix if the base name collides.
   - Email: the Discord email. Discord must report it as verified, or PatchMon refuses the sign-in.
   - Role: the **Default role for new users** setting.
-- **If no PatchMon user exists and self-registration is off**, PatchMon returns to the sign-in page with "Unable to sign in with this account". An admin must create the account first. The user then signs in with its password and links Discord from their profile.
+- **If no PatchMon user exists and self-registration is off**, as it always is on PatchMon Cloud, PatchMon returns to the sign-in page with "Unable to sign in with this account". An admin must create the account first. The user then signs in with its password and links Discord from their profile.
 
 ### Linking Discord to an existing PatchMon account
 
@@ -124,12 +124,12 @@ This is how users who already have a PatchMon account start using Discord. It le
 
 1. User signs in to PatchMon as normal.
 2. Clicks their avatar → **Profile**.
-3. Opens **Connected Accounts** and clicks **Link** next to Discord.
+3. Opens **Connected accounts** and clicks **Link** next to Discord.
 4. Confirms it is them: with their current password if the account has one, and with a code from their authenticator app if two-factor authentication is on. An account with both needs both. An account with neither goes straight to Discord.
 5. PatchMon redirects them to Discord to authorise, then back to the profile page.
 6. On success, the profile shows the Discord username and "Discord account linked successfully!". Otherwise it says why Discord was not linked.
 
-The sign-in must be less than 15 minutes old. If it is older, PatchMon shows **Sign in again**, which signs the user out and brings them back to **Connected Accounts** after they sign in. Signing out before Discord sends the browser back also stops the link.
+The sign-in must be less than 15 minutes old. If it is older, PatchMon shows **Sign in again**, which signs the user out and brings them back to **Connected accounts** after they sign in. Signing out before Discord sends the browser back also stops the link.
 
 A linked Discord account is never replaced. To use another one, unlink the current one first.
 
@@ -166,7 +166,7 @@ Someone else in PatchMon is already linked to that Discord account. Only one Pat
 
 #### First-login auto-create didn't happen
 
-Auto-create only runs when **Settings → Users → User Registration Settings → Enable user self-registration** is on. If it's off, create the user first; they then sign in with their password and link Discord from their profile.
+Auto-create only runs when **Settings → Users → User Registration Settings → Enable user self-registration** is on. If it's off, create the user first; they then sign in with their password and link Discord from their profile. PatchMon Cloud has no self-registration, so Discord never creates an account there.
 
 ---
 
@@ -324,7 +324,7 @@ The webhook URL encodes the target channel. In Discord, go to server settings �
 | Create / edit Discord OAuth app | [Discord Developer Portal](https://discord.com/developers/applications) |
 | Enable Discord login in PatchMon | **Settings → Discord Auth** |
 | Sign in via Discord | Login page → **Login with Discord** button |
-| Link existing account to Discord | **Profile → Connected Accounts → Discord → Link** |
+| Link existing account to Discord | **Profile → Connected accounts → Discord → Link** |
 | Create Discord webhook | Server → Settings → Integrations → Webhooks |
 | Add webhook to PatchMon | **Reporting → Destinations → Add destination → Webhook** |
 | Route events to Discord | **Reporting → Event Rules** |
