@@ -23,7 +23,7 @@ func TestRefresherReplacesBrewUpdate(t *testing.T) {
 	m := NewMacOSManager(logger)
 	asked := 0
 	m.SetRefresher(func(context.Context, string) error { asked++; return errors.New("refused") })
-	m.maybeBrewUpdate()
+	m.RefreshHomebrew()
 	if asked != 1 || ran {
 		t.Fatalf("refresher asked %d times, brew ran: %v", asked, ran)
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"strings"
 	"testing"
@@ -231,4 +232,45 @@ func TestAnUnansweredRebootEndsAsFailedAndFreesTheHost(t *testing.T) {
 		t.Fatal("patch runs are still refused after the reboot was given up")
 	}
 	end()
+}
+
+func TestLostHelperKeepsPatchRunsOutUntilTheRestart(t *testing.T) {
+	resetPatchGuard(t)
+	prev := rebootSleep
+	t.Cleanup(func() { rebootSleep = prev })
+	refused := false
+	rebootSleep = func(context.Context, time.Duration) error {
+		_, ok := beginPatchRun()
+		refused = !ok
+		return nil
+	}
+	runner, _, report := rebootHarness(t, fmt.Errorf("%w before system.reboot finished: EOF", privileged.ErrHelperDisconnected))
+	_ = runRebootHost(t.Context(), 5, privileged.DefaultPolicy(), runner, report)
+	if !refused {
+		t.Fatal("a patch run could start although the helper had accepted the reboot")
+	}
+}
+
+func TestDeferredUpdateRunsOnceTheRebootHasEnded(t *testing.T) {
+	resetPatchGuard(t)
+	fakeOutputServer(t)
+	rootAgent(t, "allow_reboot: false\n")
+	updates := stubAgentUpdater(t)
+	pendingNow := rebootsPending
+	rebootsPending = func() bool {
+		_, ok := pendingReboots.Load(testRunID)
+		return ok
+	}
+	t.Cleanup(func() { rebootsPending = pendingNow })
+	ctx, ok := registerReboot(testRunID)
+	if !ok {
+		t.Fatal("reboot not registered")
+	}
+	if deferred, _ := updateAgentUnlessPatching(); !deferred {
+		t.Fatal("update not deferred")
+	}
+	handleRebootHost(ctx, testRunID, 5)
+	if *updates != 1 {
+		t.Fatalf("updates after the refused reboot = %d, want 1", *updates)
+	}
 }

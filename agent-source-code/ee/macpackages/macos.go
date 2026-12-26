@@ -109,7 +109,7 @@ func (m *MacOSManager) Inventory(refresh bool) (MacOSInventory, error) {
 	if err := brewStatus(); err == nil {
 		inv.BrewAvailable = true
 		if refresh {
-			m.maybeBrewUpdate()
+			m.RefreshHomebrew()
 		}
 		inv.Brew, brewErr = m.brewInventory()
 		if brewErr != nil && !agentStopping() {
@@ -205,9 +205,9 @@ func (inv MacOSInventory) AppStoreReportName(e AppStoreEntry) string {
 	return e.App.Name
 }
 
-// maybeBrewUpdate runs `brew update` at most every brewUpdateInterval. It only
+// RefreshHomebrew runs `brew update` at most every brewUpdateInterval. It only
 // runs as root, where the timestamp can be persisted.
-func (m *MacOSManager) maybeBrewUpdate() {
+func (m *MacOSManager) RefreshHomebrew() {
 	if m.refresher != nil {
 		if err := m.refresher(context.Background(), "brew"); err != nil {
 			m.logger.WithError(err).Warn("Failed to update Homebrew")
