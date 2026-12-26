@@ -265,7 +265,7 @@ func receiveDockerData(ctx context.Context, q *db.Queries, hostID string, payloa
 		}
 	}
 
-	oldContainers, err := q.GetContainersByHostID(ctx, hostID)
+	oldContainers, err := q.ListContainerStatesByHostID(ctx, hostID)
 	if err != nil {
 		return nil, err
 	}

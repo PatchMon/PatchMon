@@ -73,6 +73,9 @@ WHERE host_id = $1 AND NOT (container_id = ANY(sqlc.arg(container_ids)::text[]))
 -- name: GetContainersByImageID :many
 SELECT * FROM docker_containers WHERE image_id = $1 AND id != $2 LIMIT 10;
 
+-- name: ListContainerStatesByHostID :many
+SELECT container_id, name, status FROM docker_containers WHERE host_id = $1;
+
 -- name: GetContainersByHostID :many
 SELECT * FROM docker_containers WHERE host_id = $1 ORDER BY name ASC;
 

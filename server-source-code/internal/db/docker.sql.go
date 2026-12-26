@@ -1245,6 +1245,36 @@ func (q *Queries) InsertDockerImageFromContainer(ctx context.Context, arg Insert
 	return id, err
 }
 
+const listContainerStatesByHostID = `-- name: ListContainerStatesByHostID :many
+SELECT container_id, name, status FROM docker_containers WHERE host_id = $1
+`
+
+type ListContainerStatesByHostIDRow struct {
+	ContainerID string `json:"container_id"`
+	Name        string `json:"name"`
+	Status      string `json:"status"`
+}
+
+func (q *Queries) ListContainerStatesByHostID(ctx context.Context, hostID string) ([]ListContainerStatesByHostIDRow, error) {
+	rows, err := q.db.Query(ctx, listContainerStatesByHostID, hostID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListContainerStatesByHostIDRow
+	for rows.Next() {
+		var i ListContainerStatesByHostIDRow
+		if err := rows.Scan(&i.ContainerID, &i.Name, &i.Status); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listContainers = `-- name: ListContainers :many
 SELECT id, host_id, container_id, name, image_id, image_name, image_tag, status, state, (CASE WHEN octet_length(ports::text) <= 4096 THEN ports END)::jsonb AS ports,
     (CASE WHEN octet_length(labels::text) <= 4096 THEN labels WHEN labels IS NOT NULL THEN jsonb_strip_nulls(jsonb_build_object(

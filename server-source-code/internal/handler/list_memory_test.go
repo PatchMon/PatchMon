@@ -247,3 +247,20 @@ func TestAgentRequestsAndGroupsReadCompactHosts(t *testing.T) {
 		}
 	}
 }
+
+func TestADockerUploadDoesNotReadStoredLabels(t *testing.T) {
+	d, hosts := identityDB(t)
+	host := newTestHost(t, hosts, "active")
+	if _, err := d.Exec(t.Context(), `INSERT INTO docker_containers (id, host_id, container_id, name, image_name, status, created_at, updated_at, labels, ports)
+		SELECT 'labels-' || n || $1, $1, 'c' || n, 'c', 'i', 'running', NOW(), NOW(), jsonb_build_object('x', repeat('<', 65536)), jsonb_build_object('p', repeat('<', 65536)) FROM generate_series(1, 300) n`, host.ID); err != nil {
+		t.Fatal(err)
+	}
+	docker := NewIntegrationsHandler(hosts, store.NewDockerStore(d), nil, d, nil, store.NewReportStore(d), nil)
+	req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"containers":[{"container_id":"c1","name":"c","image_name":"i","status":"exited"}]}`))
+	req.Header.Set("X-API-ID", host.ApiID)
+	req.Header.Set("X-API-KEY", host.ApiKey)
+	rec := httptest.NewRecorder()
+	if live := peakHeap(func() { docker.ReceiveDockerData(rec, req) }); rec.Code != http.StatusOK || live > 8*mib {
+		t.Errorf("%d %s, %d MiB more heap", rec.Code, rec.Body, live/mib)
+	}
+}
