@@ -11,7 +11,7 @@ import (
 )
 
 func TestApplyPolicyEnvWritesAllowDockerSocket(t *testing.T) {
-	fn := extractShellFunc(t, PatchmonInstallScript, "owned_entry") + extractShellFunc(t, PatchmonInstallScript, "refuse_symlink") +
+	fn := ownedPolicyFuncs(t) + extractShellFunc(t, PatchmonInstallScript, "refuse_symlink") +
 		extractShellFunc(t, PatchmonInstallScript, "policy_env_bool") + extractShellFunc(t, PatchmonInstallScript, "apply_policy_env")
 	for _, sh := range shells(t) {
 		t.Run(filepath.Base(sh), func(t *testing.T) {
@@ -66,7 +66,7 @@ func TestInstallScriptConfigIgnoresAllowDocker(t *testing.T) {
 }
 
 func TestApplyPolicyEnvHandlesSpacingAndRefusesUnsafeLines(t *testing.T) {
-	fn := extractShellFunc(t, PatchmonInstallScript, "owned_entry") + extractShellFunc(t, PatchmonInstallScript, "refuse_symlink") +
+	fn := ownedPolicyFuncs(t) + extractShellFunc(t, PatchmonInstallScript, "refuse_symlink") +
 		extractShellFunc(t, PatchmonInstallScript, "policy_env_bool") + extractShellFunc(t, PatchmonInstallScript, "apply_policy_env")
 	for _, sh := range shells(t) {
 		t.Run(filepath.Base(sh), func(t *testing.T) {

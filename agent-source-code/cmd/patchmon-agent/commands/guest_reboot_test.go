@@ -1,0 +1,181 @@
+//go:build !windows
+
+package commands
+
+import (
+	"context"
+	"errors"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"patchmon-agent/internal/hypervisor"
+	"patchmon-agent/internal/privileged"
+)
+
+func startBlockedSnapshot(t *testing.T) (release func()) {
+	t.Helper()
+	hv := &snapshotHypervisor{block: make(chan struct{}), started: make(chan struct{})}
+	useHypervisor(t, hv, allowed)
+	r, _ := newJobRunner(t, filepath.Join(t.TempDir(), "jobs.json"))
+	done := make(chan struct{})
+	go func() {
+		r.process(contractJob(t, "job_snapshot_create.json"))
+		close(done)
+	}()
+	<-hv.started
+	released := false
+	release = func() {
+		if !released {
+			released = true
+			close(hv.block)
+			<-done
+		}
+	}
+	t.Cleanup(release)
+	return release
+}
+
+func TestARebootWaitsForAGuestSnapshot(t *testing.T) {
+	resetPatchGuard(t)
+	release := startBlockedSnapshot(t)
+	g := startGuardedReboot(t.Context(), t)
+	select {
+	case <-g.asked:
+		t.Fatal("the node was asked to restart while a snapshot was being taken")
+	case r := <-g.reports:
+		t.Fatalf("reported %+v while a snapshot was being taken", r)
+	case <-time.After(100 * time.Millisecond):
+	}
+	release()
+	if err := g.wait(t); err != nil || len(g.asked) != 1 {
+		t.Fatalf("the reboot did not start after the snapshot: %v", err)
+	}
+}
+
+func TestARebootThatWaitsForAGuestSnapshotCanBeCancelled(t *testing.T) {
+	resetPatchGuard(t)
+	fakeOutputServer(t)
+	startBlockedSnapshot(t)
+	ctx, ok := registerReboot(testRunID)
+	if !ok {
+		t.Fatal("reboot not registered")
+	}
+	done := make(chan struct{})
+	go func() {
+		handleRebootHost(ctx, testRunID, 5)
+		close(done)
+	}()
+	handleRebootCancel(testRunID)
+	select {
+	case <-done:
+	case <-time.After(20 * time.Second):
+		t.Fatal("a cancelled reboot waits for the snapshot")
+	}
+}
+
+func TestARebootSaysWhichGuestWorkItGaveUpOn(t *testing.T) {
+	resetPatchGuard(t)
+	startBlockedSnapshot(t)
+	rebootPatchWait = 10 * time.Millisecond
+	g := startGuardedReboot(t.Context(), t)
+	if g.wait(t) == nil || len(g.asked) != 0 {
+		t.Fatal("the node was asked to restart while a snapshot was being taken")
+	}
+	if r := <-g.reports; r.status != rebootFailed || !strings.Contains(r.message, "a snapshot of a guest is still being taken") {
+		t.Fatalf("reported %+v", r)
+	}
+}
+
+func TestASnapshotJobBehindAPendingRebootIsRefusedAtOnce(t *testing.T) {
+	resetPatchGuard(t)
+	hv := &snapshotHypervisor{}
+	useHypervisor(t, hv, allowed)
+	rebootsPending = func() bool { return true }
+	for _, name := range []string{"job_snapshot_create.json", "job_snapshot_delete.json"} {
+		r, js := newJobRunner(t, filepath.Join(t.TempDir(), "jobs.json"))
+		r.process(contractJob(t, name))
+		if got := js.finals(); hv.count() != 0 || len(got) != 1 || !strings.Contains(got[0], "provider_busy") || !strings.Contains(got[0], "about to restart") {
+			t.Errorf("%s: %v", name, got)
+		}
+	}
+	if activePatchRuns != 0 {
+		t.Error("a refused job keeps the reboot waiting")
+	}
+}
+
+func performTestReboot(ctx context.Context, t *testing.T, duringCountdown func()) (commands int, err error) {
+	t.Helper()
+	prevSleep, prevCommand := rebootSleep, runRebootCommand
+	t.Cleanup(func() { rebootSleep, runRebootCommand = prevSleep, prevCommand })
+	rebootSleep = func(context.Context, time.Duration) error { duringCountdown(); return nil }
+	runRebootCommand = func(context.Context, []string) error { commands++; return nil }
+	err = performReboot(ctx, 5, "")
+	return commands, err
+}
+
+func TestNoRestartWhileASnapshotTaskOutlivesItsAgent(t *testing.T) {
+	resetPatchGuard(t)
+	useHypervisor(t, &snapshotHypervisor{}, allowed)
+	prev := guestTaskRunning
+	t.Cleanup(func() { guestTaskRunning = prev })
+	for name, c := range map[string]struct {
+		busy  bool
+		err   error
+		wants string
+	}{
+		"task running":   {true, nil, "a snapshot of a guest is still being taken"},
+		"no answer":      {false, errors.New("no answer from systemd"), "no answer from systemd"},
+		"nothing at all": {false, nil, ""},
+	} {
+		guestTaskRunning = func(context.Context) (bool, error) { return c.busy, c.err }
+		n, err := performTestReboot(t.Context(), t, func() {})
+		if c.wants == "" {
+			if n != 1 || err != nil {
+				t.Errorf("%s: %d restarts, %v", name, n, err)
+			}
+			continue
+		}
+		if n != 0 || err == nil || !strings.Contains(err.Error(), c.wants) {
+			t.Errorf("%s: %d restarts, %v", name, n, err)
+		}
+	}
+	ctx, disconnect := context.WithCancel(t.Context())
+	guestTaskRunning = func(ctx context.Context) (bool, error) { return false, ctx.Err() }
+	if n, err := performTestReboot(ctx, t, disconnect); n != 1 || err != nil {
+		t.Errorf("the agent disconnected after the countdown: %d restarts, %v", n, err)
+	}
+	guestTaskRunning = prev
+	guestMutating.Store(true)
+	n, err := performTestReboot(t.Context(), t, func() {})
+	guestMutating.Store(false)
+	if n != 0 || err == nil {
+		t.Errorf("the helper itself takes a snapshot: %d restarts, %v", n, err)
+	}
+}
+
+func TestNoSnapshotDuringTheCountdownOfARestart(t *testing.T) {
+	resetPatchGuard(t)
+	hv := &snapshotHypervisor{}
+	useHypervisor(t, hv, allowed)
+	for _, op := range []string{privileged.OpGuestSnapshotCreate, privileged.OpGuestSnapshotDelete} {
+		name := map[string]string{privileged.OpGuestSnapshotCreate: "job_snapshot_create.json", privileged.OpGuestSnapshotDelete: "job_snapshot_delete.json"}[op]
+		req, err := contractJob(t, name).request()
+		if err != nil {
+			t.Fatal(err)
+		}
+		n, err := performTestReboot(t.Context(), t, func() {
+			if _, err := runGuestOperation(t.Context(), req, ""); hypervisor.CodeOf(err, "") != hypervisor.CodeProviderBusy {
+				t.Errorf("%s during the countdown: %v", op, err)
+			}
+		})
+		if n != 1 || err != nil || hv.count() != 0 {
+			t.Errorf("%s: %d restarts, %v, %d calls", op, n, err, hv.count())
+		}
+	}
+	req, _ := contractJob(t, "job_snapshot_create.json").request()
+	if _, err := runGuestOperation(t.Context(), req, ""); err != nil {
+		t.Errorf("after a restart that did not happen: %v", err)
+	}
+}

@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 
+	"patchmon-agent/internal/hypervisor"
 	"patchmon-agent/internal/release"
 )
 
@@ -33,6 +34,12 @@ const (
 	OpVulnCollect       = "vuln.collect"
 	OpSystemReboot      = "system.reboot"
 	OpGuestList         = "guest.list"
+
+	OpGuestReadProof      = "guest.read_proof"
+	OpGuestCheck          = "guest.check"
+	OpGuestSnapshotCreate = "guest.snapshot_create"
+	OpGuestSnapshotStatus = "guest.snapshot_status"
+	OpGuestSnapshotDelete = "guest.snapshot_delete"
 )
 
 // MaxRebootDelaySeconds bounds system.reboot's delay_seconds.
@@ -96,6 +103,9 @@ type Request struct {
 	AptLockWaitSeconds int `json:"apt_lock_wait_seconds,omitempty"`
 	// Versions pins named packages to exact versions, package name to version (apt, dnf, yum).
 	Versions map[string]string `json:"versions,omitempty"`
+	// Guest and Snapshot say which guest and snapshot a guest operation means; the helper compares them with the live ones.
+	Guest    *hypervisor.Identity `json:"guest,omitempty"`
+	Snapshot *hypervisor.Snapshot `json:"snapshot,omitempty"`
 }
 
 var packageVersionPattern = regexp.MustCompile(`^(?:[0-9]+:)?[0-9][A-Za-z0-9.+~_-]{0,127}$`)
@@ -157,6 +167,7 @@ type Event struct {
 	D      string          `json:"d,omitempty"`
 	Code   int             `json:"code,omitempty"`
 	Error  string          `json:"error,omitempty"`
+	Reason string          `json:"reason,omitempty"`
 	Result json.RawMessage `json:"result,omitempty"`
 }
 
@@ -345,6 +356,24 @@ func (r *Request) Validate() error {
 		}
 	case OpDockerBench:
 		allowed["pull_only"] = true
+	case OpGuestReadProof, OpGuestCheck, OpGuestSnapshotCreate, OpGuestSnapshotStatus, OpGuestSnapshotDelete:
+		allowed["guest"] = true
+		if r.Guest == nil {
+			return badRequest("%s: a guest is required", r.Op)
+		}
+		if err := r.Guest.Validate(); err != nil {
+			return badRequest("%s: %v", r.Op, err)
+		}
+		if r.Op == OpGuestReadProof || r.Op == OpGuestCheck {
+			break
+		}
+		allowed["snapshot"] = true
+		if r.Snapshot == nil {
+			return badRequest("%s: a snapshot is required", r.Op)
+		}
+		if err := r.Snapshot.Validate(r.Op == OpGuestSnapshotCreate, r.Op == OpGuestSnapshotDelete); err != nil {
+			return badRequest("%s: %v", r.Op, err)
+		}
 	case OpSystemReboot:
 		allowed["delay_seconds"] = true
 		if r.DelaySeconds < 0 || r.DelaySeconds > MaxRebootDelaySeconds {
@@ -379,6 +408,8 @@ func (r *Request) rejectUnused(allowed map[string]bool) error {
 		"clean_cache":           r.CleanCache,
 		"apt_lock_wait_seconds": r.AptLockWaitSeconds != 0,
 		"versions":              len(r.Versions) > 0,
+		"guest":                 r.Guest != nil,
+		"snapshot":              r.Snapshot != nil,
 	}
 	for field, isSet := range set {
 		if isSet && !allowed[field] {
@@ -388,10 +419,20 @@ func (r *Request) rejectUnused(allowed map[string]bool) error {
 	return nil
 }
 
+// DetachedOp reports whether op goes on when the agent that asked for it disconnects.
+func DetachedOp(op string) bool {
+	return op == OpGuestSnapshotCreate || op == OpGuestSnapshotDelete
+}
+
+// Detached is DetachedOp for r.
+func (r *Request) Detached() bool {
+	return DetachedOp(r.Op)
+}
+
 // Mutating reports whether the op can change the host.
 func (r *Request) Mutating() bool {
 	switch r.Op {
-	case OpVersion, OpMachineID, OpTrustUpdate, OpVulnCollect, OpGuestList:
+	case OpVersion, OpMachineID, OpTrustUpdate, OpVulnCollect, OpGuestList, OpGuestReadProof, OpGuestCheck, OpGuestSnapshotStatus:
 		return false
 	case OpPkgPatch:
 		return !r.DryRun

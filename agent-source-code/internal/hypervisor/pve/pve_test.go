@@ -80,7 +80,7 @@ func TestDescribe(t *testing.T) {
 	}
 	want := hypervisor.Description{
 		Platform: "proxmox", PlatformName: "Proxmox VE", Version: "9.2.41", IDLabel: "VMID",
-		ClusterKey: testCAKey, NodeName: "pve1", Capabilities: hypervisor.Capabilities{List: true},
+		ClusterKey: testCAKey, NodeName: "pve1", Capabilities: hypervisor.Capabilities{List: true, Identify: true, Snapshot: true, Delete: true},
 	}
 	if !reflect.DeepEqual(d, want) {
 		t.Errorf("standalone: %+v", d)
@@ -135,14 +135,11 @@ func TestList(t *testing.T) {
 	if string(got) != want {
 		t.Errorf("got  %s\nwant %s", got, want)
 	}
-	if _, err := n.List(context.Background(), true); !errors.Is(err, hypervisor.ErrUnsupported) {
-		t.Errorf("storage is not in this driver: %v", err)
-	}
 }
 
 func TestOnlyFixedReadCommandsRun(t *testing.T) {
 	n := newNode(t)
-	if _, err := hypervisor.Collect(context.Background(), n, true); err != nil {
+	if _, err := hypervisor.Collect(context.Background(), n, true, hypervisor.SnapshotPolicy{}); err != nil {
 		t.Fatal(err)
 	}
 	allowed := []string{
@@ -166,14 +163,14 @@ func TestAnyFailureFailsTheList(t *testing.T) {
 			} else {
 				n.out[path] = broken
 			}
-			if inv, err := hypervisor.Collect(context.Background(), n, true); err == nil {
+			if inv, err := hypervisor.Collect(context.Background(), n, true, hypervisor.SnapshotPolicy{}); err == nil {
 				t.Errorf("%s answering %q: got %+v", path, broken, inv)
 			}
 		}
 	}
 	n := newNode(t)
 	n.out["/cluster/status"] = strings.Replace(testdata(t, "status-cluster.json"), `"quorate": 1`, `"quorate": 0`, 1)
-	if inv, err := hypervisor.Collect(context.Background(), n, true); err == nil {
+	if inv, err := hypervisor.Collect(context.Background(), n, true, hypervisor.SnapshotPolicy{}); err == nil {
 		t.Errorf("without quorum: %+v", inv)
 	}
 	n = newNode(t)
@@ -257,7 +254,7 @@ func TestSecretsAreNeitherKeptNorReported(t *testing.T) {
 	}
 	n := newNode(t)
 	n.write(t, "nodes/pve1/qemu-server/104.conf", lines+testdata(t, "104.conf"))
-	inv, err := hypervisor.Collect(context.Background(), n, true)
+	inv, err := hypervisor.Collect(context.Background(), n, true, hypervisor.SnapshotPolicy{})
 	if err != nil {
 		t.Fatal(err)
 	}

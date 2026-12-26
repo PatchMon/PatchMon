@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 
 	"patchmon-agent/internal/privileged"
@@ -274,6 +275,23 @@ func TestHardenSystemdConvertsAndIsIdempotent(t *testing.T) {
 	}
 	if strings.Count(h.read(t, "/etc/passwd"), "\npatchmon:") != 1 {
 		t.Error("user created twice")
+	}
+}
+
+func TestHardenHandsOverTheGuestFilesARootAgentWrote(t *testing.T) {
+	h := newFakeHost(t, InitSystemd)
+	files := []string{"/etc/patchmon/guest-jobs.json", "/etc/patchmon/guest-proof"}
+	for _, p := range files {
+		h.write(t, p, "{}", 0o644)
+	}
+	if _, err := Run(h.options()); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range files {
+		info, err := os.Stat(h.path(p))
+		if err != nil || h.owners[p] != [2]int{990, 990} || info.Mode().Perm() != 0o600 {
+			t.Errorf("%s: owner %v, %v %v", p, h.owners[p], info, err)
+		}
 	}
 }
 
@@ -666,5 +684,91 @@ func TestRevokeDocker(t *testing.T) {
 	h.write(t, "/etc/group", "docker:x:998:patchmon\n", 0o644)
 	if _, err := RevokeDocker(h.options()); err == nil {
 		t.Fatal("no removal tool must be an error, not a silent success")
+	}
+}
+
+func TestHardenGivesAPolicyWithASecondLinkAFileOfItsOwn(t *testing.T) {
+	const settings = "mode: security-only\n"
+	for _, linked := range []bool{true, false} {
+		h := newFakeHost(t, InitSystemd)
+		h.write(t, privileged.PolicyPath, settings, 0o644)
+		before, err := os.Lstat(h.path(privileged.PolicyPath))
+		if err != nil {
+			t.Fatal(err)
+		}
+		backup := h.path("/root-backup-policy.yaml")
+		if linked {
+			if err := os.Link(h.path(privileged.PolicyPath), backup); err != nil {
+				t.Fatal(err)
+			}
+		}
+		opts := h.options()
+		chown, opened := opts.Chown, false
+		opts.Chown = func(f *os.File, uid, gid int) error {
+			if f.Name() == h.path(privileged.ConfigDir) {
+				opened = true
+				if info, err := os.Lstat(h.path(privileged.PolicyPath)); err != nil || info.Sys().(*syscall.Stat_t).Nlink != 1 {
+					t.Errorf("the folder is opened while the policy has a second link: %v", err)
+				}
+			}
+			return chown(f, uid, gid)
+		}
+		if res, err := Run(opts); err != nil || !res.Converted {
+			t.Fatalf("res=%+v err=%v", res, err)
+		}
+		after, err := os.Lstat(h.path(privileged.PolicyPath))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if st := after.Sys().(*syscall.Stat_t); st.Nlink != 1 || after.Mode() != 0o644 || h.read(t, privileged.PolicyPath) != settings {
+			t.Fatalf("linked=%v: %d links, mode %v", linked, st.Nlink, after.Mode())
+		}
+		if os.SameFile(before, after) == linked {
+			t.Fatalf("linked=%v: same file = %v", linked, !linked)
+		}
+		if linked {
+			if info, err := os.Lstat(backup); err != nil || !os.SameFile(before, info) || h.read(t, "/root-backup-policy.yaml") != settings {
+				t.Fatalf("the other link changed: %v", err)
+			}
+		}
+		if !opened {
+			t.Fatal("the folder's rights were never set")
+		}
+	}
+}
+
+func TestHardenHandsThePatchResultsToTheAgent(t *testing.T) {
+	const results = "/etc/patchmon/pending-patch-results"
+	agent := [2]int{990, 990}
+	h := newFakeHost(t, InitSystemd)
+	h.write(t, results+"/enrolment/run.json", "{}", 0o600)
+	h.write(t, results+"/enrolment/run.run", "{}", 0o600)
+	h.write(t, "/etc/shadow", "secret", 0o600)
+	if err := os.Symlink(h.path("/etc/shadow"), h.path(results+"/enrolment/link.json")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(h.path("/etc"), h.path(results+"/elsewhere")); err != nil {
+		t.Fatal(err)
+	}
+	if res, err := Run(h.options()); err != nil || !res.Converted {
+		t.Fatalf("res=%+v err=%v", res, err)
+	}
+	for _, p := range []string{results, results + "/enrolment", results + "/enrolment/run.json", results + "/enrolment/run.run"} {
+		if h.owners[p] != agent {
+			t.Errorf("%s owned by %v, want %v", p, h.owners[p], agent)
+		}
+	}
+	for p, mode := range map[string]os.FileMode{results: 0o700, results + "/enrolment": 0o700, results + "/enrolment/run.run": 0o600} {
+		if info, err := os.Lstat(h.path(p)); err != nil || info.Mode().Perm() != mode {
+			t.Errorf("%s: %v %v, want %v", p, info, err, mode)
+		}
+	}
+	if _, ok := h.owners["/etc/shadow"]; ok {
+		t.Error("a symlink was followed")
+	}
+
+	fresh := newFakeHost(t, InitSystemd)
+	if _, err := Run(fresh.options()); err != nil || fresh.owners[results] != agent {
+		t.Fatalf("a host without results: owner %v, %v", fresh.owners[results], err)
 	}
 }

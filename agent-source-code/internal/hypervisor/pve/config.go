@@ -15,7 +15,7 @@ var (
 	uuidPattern       = regexp.MustCompile(`^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$`)
 	identifierPattern = regexp.MustCompile(`^[A-Za-z0-9:._{}-]{1,128}$`)
 	// The other settings can hold secrets, such as cipassword and args, so they are never kept.
-	wantedKeyPattern = regexp.MustCompile(`^(?:name|hostname|template|smbios1|meta|net[0-9]{1,2})$`)
+	wantedKeyPattern = regexp.MustCompile(`^(?:name|hostname|template|smbios1|meta|lock|ostype|net[0-9]{1,2}|(?:ide|sata|scsi|virtio)[0-9]{1,2}|efidisk[0-9]|tpmstate[0-9]|rootfs|mp[0-9]{1,3})$`)
 	netKeyPattern    = regexp.MustCompile(`^net([0-9]{1,2})$`)
 )
 
@@ -37,6 +37,20 @@ func parseConfig(data []byte) guestConfig {
 		}
 	}
 	return c
+}
+
+// rawMounts counts the host directories a container mounts through raw lxc.mount.entry settings.
+func rawMounts(data []byte) int {
+	n := 0
+	for line := range strings.Lines(string(data)) {
+		if strings.HasPrefix(line, "[") {
+			break
+		}
+		if entry, ok := strings.CutPrefix(line, "lxc.mount.entry"); ok && hostDirectory(strings.TrimLeft(entry, ":= \t")) {
+			n++
+		}
+	}
+	return n
 }
 
 func property(value, key string) string {

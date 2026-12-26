@@ -83,6 +83,9 @@ func showDiagnostics() error {
 	}
 	fmt.Printf("\n")
 
+	fmt.Print(hostPolicyReport())
+	fmt.Printf("\n")
+
 	// Network Connectivity & API Credentials
 	fmt.Printf("Network Connectivity & API Credentials:\n")
 	fmt.Printf("  Server URL: %s\n", cfg.PatchmonServer)

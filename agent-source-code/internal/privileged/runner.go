@@ -32,11 +32,20 @@ type Handler func(ctx context.Context, req *Request, grant Grant, stdout, stderr
 // Local runs requests in this process. It is the transport for an agent that is root.
 type Local struct {
 	Handler Handler
+	// Vet checks each request against the host policy before it runs; nil allows every request.
+	Vet func(req *Request) (Grant, error)
 }
 
 // Run implements Runner.
 func (l Local) Run(ctx context.Context, req *Request, stdout, stderr io.Writer) (json.RawMessage, error) {
-	res, err := l.Handler(ctx, req, Grant{}, orDiscard(stdout), orDiscard(stderr))
+	var grant Grant
+	if l.Vet != nil {
+		var err error
+		if grant, err = l.Vet(req); err != nil {
+			return nil, err
+		}
+	}
+	res, err := l.Handler(ctx, req, grant, orDiscard(stdout), orDiscard(stderr))
 	if err != nil {
 		return nil, err
 	}
@@ -65,7 +74,12 @@ func orDiscard(w io.Writer) io.Writer {
 type RemoteError struct {
 	Code int
 	Msg  string
+	// Reason is the reason code of a guest operation, or empty.
+	Reason string
 }
+
+// ReasonCode returns the reason code the helper gave.
+func (e *RemoteError) ReasonCode() string { return e.Reason }
 
 func (e *RemoteError) Error() string {
 	if e.Msg != "" {
@@ -147,7 +161,7 @@ func (c Client) Run(ctx context.Context, req *Request, stdout, stderr io.Writer)
 			_, _ = io.WriteString(stderr, ev.D)
 		case EventExit:
 			if ev.Code != 0 || ev.Error != "" {
-				remote := &RemoteError{Code: ev.Code, Msg: ev.Error}
+				remote := &RemoteError{Code: ev.Code, Msg: ev.Error, Reason: ev.Reason}
 				if ctx.Err() != nil {
 					return nil, errors.Join(ctx.Err(), remote)
 				}

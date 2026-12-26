@@ -94,6 +94,10 @@ export const FAILURE_CAUSES = {
 		nextStep:
 			"Check that the host is up and the agent is running. The result is not known until the host reports again.",
 	},
+	interrupted: {
+		title: "The agent or the host stopped during the run",
+		nextStep: "Check the packages on the host, then retry.",
+	},
 	timed_out: {
 		title: "The host stopped reporting and the run timed out",
 		nextStep: "Check that the host is reachable, then retry.",

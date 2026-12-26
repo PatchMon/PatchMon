@@ -50,13 +50,17 @@ var (
 type Driver struct {
 	root string
 	run  func(ctx context.Context, limit int, argv ...string) ([]byte, error)
+	task func(argv ...string) (string, error)
+	poll time.Duration
+
+	maxUsedPercent int
 }
 
 var _ hypervisor.Provider = (*Driver)(nil)
 
-// New returns the driver for this host.
-func New() *Driver {
-	return &Driver{root: configRoot, run: run}
+// New returns the driver for this host. It takes no snapshot on a storage used to maxUsedPercent or more.
+func New(maxUsedPercent int) *Driver {
+	return &Driver{root: configRoot, run: run, task: runTask, poll: 2 * time.Second, maxUsedPercent: maxUsedPercent}
 }
 
 // Installed reports whether this host runs Proxmox VE. It needs no privileges and never touches /etc/pve,
@@ -163,7 +167,7 @@ func (d *Driver) Describe(ctx context.Context) (hypervisor.Description, error) {
 		ClusterKey:   key,
 		NodeName:     node,
 		Clustered:    cluster != "",
-		Capabilities: hypervisor.Capabilities{List: true},
+		Capabilities: hypervisor.Capabilities{List: true, Identify: true, Snapshot: cluster == "" || snapshotsOnClusters, Delete: true},
 	}
 	if cluster != "" {
 		desc.ClusterName = &cluster
@@ -273,12 +277,19 @@ var guestTypes = map[string]struct{ kind, dir, nameKey, fallback string }{
 
 // List implements hypervisor.Provider.
 func (d *Driver) List(ctx context.Context, withStorage bool) ([]hypervisor.Guest, error) {
-	if withStorage {
-		return nil, hypervisor.ErrUnsupported
-	}
 	node, _, err := d.node(ctx)
 	if err != nil {
 		return nil, err
+	}
+	var storages map[string]storageState
+	var protected map[string]bool
+	if withStorage {
+		if storages, err = d.storages(ctx, node); err != nil {
+			return nil, err
+		}
+		if protected, err = d.protected(ctx); err != nil {
+			return nil, err
+		}
 	}
 	var resources []resource
 	if err := d.get(ctx, &resources, "/cluster/resources", "--type", "vm"); err != nil {
@@ -316,6 +327,14 @@ func (d *Driver) List(ctx context.Context, withStorage bool) ([]hypervisor.Guest
 		}
 		if t.kind == hypervisor.KindVM {
 			g.HardwareUUID = conf.hardwareUUID()
+		}
+		if withStorage {
+			s := support(t.kind, conf, rawMounts(data), storages)
+			if protected[id] {
+				code := hypervisor.CodeGuestProtected
+				s.Supported, s.Reason = false, &code
+			}
+			g.Snapshot = &s
 		}
 		guests = append(guests, g)
 	}

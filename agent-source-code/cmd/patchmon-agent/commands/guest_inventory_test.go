@@ -23,6 +23,7 @@ import (
 )
 
 type fakeHypervisor struct {
+	hypervisor.Provider
 	err    error
 	guests int
 }
@@ -39,7 +40,7 @@ func useHypervisor(t *testing.T, p hypervisor.Provider, policy string) {
 	t.Helper()
 	prevProvider, prevPolicy := hypervisorProvider, loadHostPolicy
 	t.Cleanup(func() { hypervisorProvider, loadHostPolicy = prevProvider, prevPolicy })
-	hypervisorProvider = func() (hypervisor.Provider, error) {
+	hypervisorProvider = func(int) (hypervisor.Provider, error) {
 		if p == nil {
 			return nil, hypervisor.ErrNone
 		}
@@ -367,7 +368,7 @@ func TestOnlyNodesReportTheGuestKeys(t *testing.T) {
 	for _, node := range []bool{false, true} {
 		isHypervisorNode = func() bool { return node }
 		b, _ := json.Marshal(hostPermissions())
-		if got := strings.Contains(string(b), "allow_guest"); got != node {
+		if got := strings.Contains(string(b), "guest"); got != node {
 			t.Errorf("node %t: %s", node, b)
 		}
 	}

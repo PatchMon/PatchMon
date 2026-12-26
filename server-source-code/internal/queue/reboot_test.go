@@ -25,8 +25,11 @@ type fakeRebootStore struct {
 }
 
 func (f *fakeRebootStore) Get(context.Context, string) (*db.HostReboot, error) { return f.reboot, nil }
-func (f *fakeRebootStore) HostHasActiveRun(context.Context, string) (bool, error) {
-	return f.busy, nil
+func (f *fakeRebootStore) PatchRunHold(context.Context, string) (*store.RunHold, error) {
+	if f.busy {
+		return &store.RunHold{RunID: "run", Status: "running"}, nil
+	}
+	return nil, nil
 }
 func (f *fakeRebootStore) HostRebootInProgress(context.Context, string) (bool, error) {
 	return false, nil

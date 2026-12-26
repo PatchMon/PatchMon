@@ -186,6 +186,9 @@ func Run(o Options) (Result, error) {
 	if err := o.writePolicyIfMissing(false); err != nil {
 		return res, err
 	}
+	if err := o.separatePolicy(); err != nil {
+		return res, fmt.Errorf("giving %s a file of its own: %w", privileged.PolicyPath, err)
+	}
 	written, _ := o.LoadPolicy(o.path(privileged.PolicyPath))
 	log.Info("harden: applying file ownership and modes")
 	if err := o.applyLayout(uid, gid); err != nil {
@@ -233,6 +236,24 @@ func (o *Options) writePolicyIfMissing(runAsRoot bool) error {
 		return err
 	}
 	return o.writeFile(p, privileged.DefaultPolicyYAML(runAsRoot, false), 0o644, 0, 0)
+}
+
+// separatePolicy replaces a policy.yaml that has a second hard link with a copy. The link is harmless only until
+// applyLayout lets the agent's account add files to the folder.
+func (o *Options) separatePolicy() error {
+	p := o.path(privileged.PolicyPath)
+	info, err := os.Lstat(p)
+	if err != nil {
+		return err
+	}
+	if st, ok := info.Sys().(*syscall.Stat_t); !info.Mode().IsRegular() || ok && st.Nlink == 1 {
+		return nil
+	}
+	data, err := os.ReadFile(p)
+	if err != nil {
+		return err
+	}
+	return o.writeFile(p, data, 0o644, 0, 0)
 }
 
 type account struct {
@@ -408,6 +429,8 @@ func (o *Options) applyLayout(uid, gid int) error {
 		"config.yml":             {uid, gid, 0o600},
 		"credentials.yml":        {uid, gid, 0o600},
 		"known_hosts":            {uid, gid, 0o600},
+		"guest-jobs.json":        {uid, gid, 0o600},
+		"guest-proof":            {uid, gid, 0o600},
 		"guest-list-sent":        {uid, gid, 0o600},
 		".last_update_timestamp": {uid, gid, 0o644},
 		"machine-id":             {0, gid, 0o640},
@@ -430,6 +453,27 @@ func (o *Options) applyLayout(uid, gid int) error {
 		{"/var/cache", []string{"patchmon", "apk-secdb"}, uid, gid, 0o755, true},
 	} {
 		if err := o.applyDir(d.base, d.rel, d.uid, d.gid, d.mode, d.files, uid); err != nil {
+			return err
+		}
+	}
+	return o.applyPatchResults(uid, gid)
+}
+
+// applyPatchResults hands the kept patch results and run notes to the agent: one folder per enrolment, with files in it.
+func (o *Options) applyPatchResults(uid, gid int) error {
+	const name = "pending-patch-results"
+	if err := o.applyDir("/etc", []string{"patchmon", name}, uid, gid, 0o700, false, uid); err != nil {
+		return err
+	}
+	entries, err := os.ReadDir(o.path(filepath.Join(privileged.ConfigDir, name)))
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		if err := o.applyDir("/etc", []string{"patchmon", name, e.Name()}, uid, gid, 0o700, true, uid); err != nil {
 			return err
 		}
 	}

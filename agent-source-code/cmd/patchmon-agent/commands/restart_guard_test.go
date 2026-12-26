@@ -18,6 +18,7 @@ func withRestartGuard(t *testing.T) (restarts *int, reboot *bool) {
 	reset := func() {
 		patchUpdateMu.Lock()
 		activePatchRuns, agentUpdateDeferred, agentUpdating, agentRestartDeferred = 0, false, false, false
+		patchRunsIdle, rebootsActive = nil, 0
 		patchUpdateMu.Unlock()
 	}
 	reset()
