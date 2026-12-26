@@ -525,7 +525,7 @@ func (h *OidcHandler) finishOidcSignIn(r *http.Request, user *models.User, userI
 	effectiveRole := user.Role // preserve existing role by default
 	syncRole := false
 	if h.oidcSyncRoles(r.Context()) {
-		mappedRole := h.mapGroupsToRole(r.Context(), userInfo.Groups)
+		mappedRole := h.mapGroupsToRole(r.Context(), userInfo.Groups, user.Role)
 		if h.log != nil && len(userInfo.Groups) == 0 {
 			h.log.Warn("oidc no groups in token", "email", userInfo.Email, "hint", "Create a Scope Mapping in Authentik to add 'groups' claim")
 		}
@@ -835,7 +835,7 @@ func (h *OidcHandler) GetSettings(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *OidcHandler) managed(ctx context.Context) bool {
-	return h.cfg != nil && h.cfg.AdminMode || hostctx.EntryFromContext(ctx) != nil
+	return managedServer(ctx, h.cfg)
 }
 
 // configuredViaEnv and envPreview say nothing on a managed server, where the environment is the platform's and not the context's.
@@ -1324,9 +1324,14 @@ func (h *OidcHandler) oidcSuperadminGroup(ctx context.Context) string {
 	return strings.TrimSpace(h.cfg.OidcSuperadminGroup)
 }
 
-func (h *OidcHandler) mapGroupsToRole(ctx context.Context, groups []string) string {
+// mapGroupsToRole never makes anybody a superadmin through the default role that a context on a managed server has stored.
+func (h *OidcHandler) mapGroupsToRole(ctx context.Context, groups []string, current string) string {
 	if r := h.resolvedSnapshot(ctx); r != nil {
-		return mapGroupsToRoleFromResolved(groups, r)
+		resolved := *r
+		if !r.ConfiguredViaEnv && r.DefaultRole == "superadmin" && current != "superadmin" && h.managed(ctx) {
+			resolved.DefaultRole = "user"
+		}
+		return mapGroupsToRoleFromResolved(groups, &resolved)
 	}
 	return mapGroupsToRoleFromConfig(groups, h.cfg)
 }
@@ -1464,7 +1469,7 @@ func (h *OidcHandler) createOidcUser(ctx context.Context, info *oidc.UserInfo) *
 			break
 		}
 	}
-	role := h.mapGroupsToRole(ctx, info.Groups)
+	role := h.mapGroupsToRole(ctx, info.Groups, "")
 	if h.log != nil && len(info.Groups) == 0 && h.oidcSyncRoles(ctx) {
 		h.log.Warn("oidc no groups in token for new user", "email", info.Email, "hint", "Create a Scope Mapping in Authentik to add 'groups' claim")
 	}
