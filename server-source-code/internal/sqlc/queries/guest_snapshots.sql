@@ -260,6 +260,8 @@ WHERE patch_runs.id = $1 AND patch_runs.status = 'running' AND patch_runs.phase 
   AND (patch_runs.dispatch_deadline IS NULL OR patch_runs.dispatch_deadline >= (clock_timestamp() AT TIME ZONE 'UTC'))
   AND NOT EXISTS (SELECT 1 FROM patch_run_steps st WHERE st.patch_run_id = patch_runs.id AND st.kind <> 'health_check'
       AND st.status NOT IN ('succeeded', 'warned', 'skipped'))
+  AND NOT EXISTS (SELECT 1 FROM patch_run_steps st LEFT JOIN guest_snapshots s ON s.id = st.snapshot_id
+      WHERE st.patch_run_id = patch_runs.id AND st.kind = 'guest_snapshot' AND st.status = 'succeeded' AND s.state IS DISTINCT FROM 'present')
   AND NOT EXISTS (SELECT 1 FROM guest_snapshots s WHERE s.host_id = patch_runs.host_id AND s.node_host_id IS NOT NULL
       AND (s.state IN ('creating', 'deleting') OR (s.state = 'present' AND (s.ask_at IS NOT NULL OR s.stuck_code IS NOT NULL))))
   AND NOT EXISTS (SELECT 1 FROM guest_jobs j WHERE j.host_id = patch_runs.host_id AND j.op IN ('snapshot_create', 'snapshot_delete') AND j.status IN ('sent', 'started'));
@@ -277,18 +279,22 @@ UPDATE patch_runs SET phase = 'post' WHERE id = $1 AND phase = 'patch' AND statu
 -- name: GetRunReboot :one
 SELECT status, completed_at FROM host_reboots WHERE patch_run_id = $1 ORDER BY created_at DESC, id DESC LIMIT 1;
 
+-- Node and guest wait for each other only over a verified link, and for a run of at most 6 hours, as in GetHoldingPatchRun: a host
+-- can claim to be a guest, and can keep a run going.
 -- name: GuestOfHostIsPatching :one
 SELECT EXISTS (SELECT 1 FROM patch_runs pr
-    JOIN host_hypervisor_links l ON l.host_id = pr.host_id
+    JOIN host_hypervisor_links l ON l.host_id = pr.host_id AND l.trust = 'verified'
     JOIN hypervisor_guests g ON g.id = l.guest_id
-    WHERE g.node_host_id = $1 AND pr.status = 'running' AND pr.phase IN ('pre', 'patch'));
+    WHERE g.node_host_id = $1 AND pr.status = 'running' AND pr.phase IN ('pre', 'patch')
+      AND NOT EXISTS (SELECT 1 FROM patch_run_steps st WHERE st.patch_run_id = pr.id AND st.started_at <= NOW() - INTERVAL '6 hours'));
 
 -- name: HostIsPatchingOrRebooting :one
-SELECT (EXISTS (SELECT 1 FROM patch_runs WHERE patch_runs.host_id = sqlc.arg('host_id') AND patch_runs.status = 'running')
+SELECT (EXISTS (SELECT 1 FROM patch_runs WHERE patch_runs.host_id = sqlc.arg('host_id') AND patch_runs.status = 'running'
+        AND COALESCE(patch_runs.started_at, NOW()) > NOW() - INTERVAL '6 hours')
     OR EXISTS (SELECT 1 FROM host_reboots WHERE host_reboots.host_id = sqlc.arg('host_id') AND host_reboots.status IN ('sent', 'rebooting')))::boolean;
 
 -- name: GetLinkedNodeID :one
-SELECT g.node_host_id FROM host_hypervisor_links l JOIN hypervisor_guests g ON g.id = l.guest_id WHERE l.host_id = $1;
+SELECT g.node_host_id FROM host_hypervisor_links l JOIN hypervisor_guests g ON g.id = l.guest_id WHERE l.host_id = $1 AND l.trust = 'verified';
 
 -- name: MarkLinkVerified :execrows
 UPDATE host_hypervisor_links SET trust = 'verified', verified_by = sqlc.arg('verified_by'), verified_by_user_id = sqlc.narg('verified_by_user_id'),

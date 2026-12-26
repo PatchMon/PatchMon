@@ -715,6 +715,97 @@ func TestRunStepsNodeAndGuestTakeTurns(t *testing.T) {
 	}
 }
 
+func TestRunStepsOnlyAVerifiedLinkMakesTheOtherWait(t *testing.T) {
+	status := func(l *stepLab, id string) string {
+		return l.text(`SELECT status FROM patch_runs WHERE id = $1`, id)
+	}
+	for trust, want := range map[string]string{"linked": "running", "verified": "queued"} {
+		t.Run(trust, func(t *testing.T) {
+			l := newStepLab(t)
+			l.run(l.guest.id, blockAction)
+			l.exec(`UPDATE host_hypervisor_links SET trust = $1`, trust)
+			if s := status(l, l.run(l.node.id, "")); s != want {
+				t.Errorf("the node's run is %s, want %s", s, want)
+			}
+			l.exec(`UPDATE patch_runs SET status = 'cancelled'`)
+			l.run(l.node.id, "")
+			if s := status(l, l.run(l.guest.id, continueAction)); s != want {
+				t.Errorf("the guest's run is %s, want %s", s, want)
+			}
+		})
+	}
+	for age, want := range map[string]string{"5 hours": "queued", "7 hours": "running"} {
+		t.Run("a run of "+age, func(t *testing.T) {
+			l := newStepLab(t)
+			l.run(l.guest.id, blockAction)
+			l.tick(0)
+			l.exec(`UPDATE patch_run_steps SET started_at = NOW() - $1::interval WHERE started_at IS NOT NULL`, age)
+			if s := status(l, l.run(l.node.id, "")); s != want {
+				t.Errorf("the node's run is %s, want %s", s, want)
+			}
+			l.exec(`UPDATE patch_runs SET status = 'cancelled'`)
+			l.exec(`UPDATE patch_runs SET started_at = NOW() - $2::interval WHERE id = $1`, l.run(l.node.id, ""), age)
+			if s := status(l, l.run(l.guest.id, blockAction)); s != want {
+				t.Errorf("the guest's run is %s, want %s", s, want)
+			}
+		})
+	}
+}
+
+func TestRunStepsSnapshotRemovedAsARunTakesItOver(t *testing.T) {
+	l := newStepLab(t)
+	l.patchedOnce("failed")
+	id := l.run(l.guest.id, continueAction)
+	l.prove()
+	l.tick(time.Second)
+	removal, err := l.d.Begin(l.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = removal.Rollback(l.ctx) }()
+	if _, err := removal.Exec(l.ctx, `UPDATE guest_snapshots SET state = 'deleting'`); err != nil {
+		t.Fatal(err)
+	}
+	l.ok(l.job("check"), map[string]any{"ready": true})
+	swept := make(chan error, 1)
+	go func() { swept <- l.h.Sweep(l.ctx, l.d, "") }()
+	select {
+	case err := <-swept:
+		t.Fatalf("the run did not wait for the removal (%v)", err)
+	case <-time.After(300 * time.Millisecond):
+	}
+	if err := removal.Commit(l.ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-swept; err != nil {
+		t.Fatal(err)
+	}
+	l.quiet()
+	if s := l.text(`SELECT status || ' ' || (job_id IS NULL)::text FROM patch_run_steps WHERE patch_run_id = $1 AND kind = 'guest_snapshot'`, id); s != "running true" {
+		t.Errorf("the step is %s, want it to wait for the removal", s)
+	}
+}
+
+func TestRunStepsNoPatchOnceTheSnapshotIsGone(t *testing.T) {
+	for _, state := range []string{"missing", "deleted", "failed"} {
+		t.Run(state, func(t *testing.T) {
+			l := newStepLab(t)
+			id := l.run(l.guest.id, blockAction)
+			l.created(l.toCreate())
+			l.exec(`UPDATE patch_run_steps SET status = 'succeeded', finished_at = $1 WHERE kind = 'guest_snapshot'`, l.now)
+			l.exec(`UPDATE guest_snapshots SET state = $1`, state)
+			l.tick(time.Second)
+			l.noPatch()
+			l.want(id, "running", "pre", "succeeded,succeeded,pending", state)
+			l.tick(31 * time.Minute)
+			l.noPatch()
+			if s := l.text(`SELECT status FROM patch_runs WHERE id = $1`, id); s != "failed" {
+				t.Errorf("the run is %s", s)
+			}
+		})
+	}
+}
+
 func TestRunStepsNodeRestartResends(t *testing.T) {
 	l := newStepLab(t)
 	id := l.run(l.guest.id, blockAction)
