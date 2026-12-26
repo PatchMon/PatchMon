@@ -1,3 +1,5 @@
+import { formatDate } from "./api";
+
 export const STUCK_GUEST_GUIDE =
 	"https://patchmon.net/docs/patchmon-admin-guide#if-a-snapshot-task-was-interrupted";
 
@@ -286,6 +288,10 @@ const REASONS = {
 		text: `${id ? `${label} ${id}` : "The guest"} is no longer on ${node}.`,
 		fix: "Find out which hypervisor has the guest now. If its link there cannot be verified, delete the snapshot in that hypervisor.",
 	}),
+	node_busy: ({ node }) => ({
+		text: `${node} is still being patched or restarted. PatchMon takes no snapshot there until that has ended.`,
+		fix: "Patch this host again when that has ended.",
+	}),
 	guest_frozen: ({ platform, thawed, ...at }) => ({
 		text: `After a snapshot, the file systems of ${hostAsGuest(at)} may still be frozen, so programs in it cannot write. PatchMon does not repair this and patches nothing on this host until they are thawed.${thawed === null ? " PatchMon does not know whether the guest is running again." : ""}`,
 		fix: platformText(platform).frozenFix,
@@ -437,7 +443,7 @@ export const reasonInfo = (code, params = {}, message = null) => {
 		node: params.node || "the hypervisor",
 		label: params.label || "Guest",
 		id: params.id,
-		since: params.since,
+		since: params.since && formatDate(params.since),
 		thawed: params.thawed,
 		platform: params.platform,
 		canConfirm: params.canConfirm !== false,

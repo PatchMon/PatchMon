@@ -169,7 +169,7 @@ export const SnapshotDetails = ({
 				node: snapshot.node_name,
 				label: snapshot.id_label,
 				id: snapshot.external_id,
-				since: snapshot.stuck_at && formatDate(snapshot.stuck_at),
+				since: snapshot.stuck_at,
 				thawed: snapshot.thawed,
 				platform: snapshot.platform,
 			})
@@ -327,7 +327,7 @@ const SnapshotCard = ({ run, canManage }) => {
 					node: snapshot?.node_name,
 					label: snapshot?.id_label,
 					id: snapshot?.external_id,
-					since: snapshot?.stuck_at && formatDate(snapshot.stuck_at),
+					since: snapshot?.stuck_at,
 					thawed: snapshot?.thawed,
 					platform,
 					...problem.params,

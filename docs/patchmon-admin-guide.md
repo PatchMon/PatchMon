@@ -3352,6 +3352,8 @@ PatchMon takes no snapshot when the storage is 85% full or more. You can change 
 
 With either choice, PatchMon never patches while a snapshot is still being taken or its state is not known.
 
+While a node is being patched or restarted, PatchMon takes no snapshot there. A run waits up to 2 hours for its node. After that, the choice above applies.
+
 When you save a policy, an assignment or a host override, PatchMon lists the hosts that are not ready, why, and what to do. Nothing has changed at that point. You can fix them and check again, go on as they are, or tick hosts to patch without a snapshot. Ticked hosts get a host override that turns the snapshot off. The policy page and each host's **Policy** tab keep showing hosts that are not ready.
 
 #### Keeping a snapshot and going back

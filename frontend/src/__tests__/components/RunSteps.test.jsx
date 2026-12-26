@@ -12,6 +12,7 @@ vi.mock("../../utils/hypervisorApi", async (importOriginal) => ({
 import RunSteps from "../../components/patching/RunSteps";
 import { ConfirmProvider } from "../../contexts/ConfirmContext";
 import { ToastProvider } from "../../contexts/ToastContext";
+import { formatDate } from "../../utils/api";
 import { hypervisorAPI } from "../../utils/hypervisorApi";
 import { failureExplanation, runOutcome } from "../../utils/runOutcome";
 import { runPhases } from "../../utils/runPhases";
@@ -275,6 +276,44 @@ describe("RunSteps", () => {
 			).toBe(said);
 		},
 	);
+
+	it("gives the start of a hanging task in local time everywhere", () => {
+		const since = "2026-12-30T02:00:00Z";
+		const bad = {
+			...STUCK,
+			steps: [
+				step("guest_snapshot", "failed", {
+					code: "task_hanging",
+					params: { node: "pve1", id: "104", label: "VMID", since },
+				}),
+			],
+			guest_snapshot: { ...STUCK.guest_snapshot, stuck_code: "task_hanging" },
+		};
+		const { container } = show(bad);
+		const text = `has been running since ${formatDate(since)} and does not end`;
+		expect(container).toHaveTextContent(text);
+		expect(runPhases(bad).find((p) => p.id === "snapshot").note).toContain(
+			text,
+		);
+	});
+
+	it("says that the node is busy", () => {
+		show(
+			run({
+				status: "failed",
+				phase: "pre",
+				steps: [
+					step("guest_check", "failed", {
+						code: "node_busy",
+						params: { node: "pve1" },
+					}),
+				],
+			}),
+		);
+		expect(
+			screen.getByText(/^pve1 is still being patched or restarted\./),
+		).toBeVisible();
+	});
 
 	it("does not call a busy guest stuck", () => {
 		const busy = run({
