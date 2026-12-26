@@ -213,7 +213,7 @@ const Profile = () => {
 			isOIDCUser || providerManaged
 				? "bg-secondary-100 dark:bg-secondary-800 text-secondary-500 dark:text-white cursor-not-allowed"
 				: ""
-		}`,
+		} ${providerManaged ? "!bg-secondary-100 dark:!bg-secondary-800" : ""}`,
 	});
 	const providerHint = (id) =>
 		providerManaged && (

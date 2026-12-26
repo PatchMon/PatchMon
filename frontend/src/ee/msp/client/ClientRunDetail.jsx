@@ -59,7 +59,7 @@ const ClientRunDetail = () => {
 		<Link
 			to="/patching"
 			aria-label="Back to Patching"
-			className="inline-flex min-h-[44px] min-w-[44px] flex-shrink-0 items-center justify-center text-secondary-500 hover:text-secondary-700 dark:text-white dark:hover:text-secondary-200 md:min-h-0 md:min-w-0"
+			className="inline-flex min-h-[44px] min-w-[44px] self-start flex-shrink-0 items-center justify-center text-secondary-500 hover:text-secondary-700 dark:text-white dark:hover:text-secondary-200 md:min-h-0 md:min-w-0"
 		>
 			<ArrowLeft className="h-5 w-5" />
 		</Link>

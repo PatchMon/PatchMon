@@ -22,7 +22,7 @@ import { useAuth } from "../../contexts/AuthContext";
 import { useConfirm } from "../../contexts/ConfirmContext";
 import { useSettings } from "../../contexts/SettingsContext";
 import { useToast } from "../../contexts/ToastContext";
-import NewAccountsNote from "../../ee/msp/manage/NewAccountsNote";
+import { NewSsoAccountsNote } from "../../ee/msp/manage/NewAccountsNote";
 import { oidcAPI, permissionsAPI } from "../../utils/api";
 
 const SSO_FALLBACK_DOCS_URL =
@@ -483,12 +483,7 @@ const OidcSettings = () => {
 					{/* Auto-create users */}
 					<ToggleCard
 						label="Auto-create users"
-						description={
-							<>
-								Create users on first OIDC login
-								<NewAccountsNote sso />
-							</>
-						}
+						description="Create users on first OIDC login"
 						checked={form.oidc_auto_create_users}
 						onChange={() =>
 							handleFieldChange(
@@ -512,6 +507,7 @@ const OidcSettings = () => {
 						disabled={formDisabled}
 					/>
 				</div>
+				<NewSsoAccountsNote />
 				{form.oidc_trust_unverified_email && (
 					<div className="mt-4 p-3 rounded-md bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800">
 						<p className="text-sm font-medium text-amber-800 dark:text-amber-200">

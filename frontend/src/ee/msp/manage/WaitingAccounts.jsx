@@ -42,43 +42,43 @@ const WaitingAccounts = () => {
 								These people made an account themselves. They see nothing until
 								you assign them to a client or make them staff.
 							</p>
-							<ul className="mt-2 max-h-64 divide-y divide-warning-200 overflow-auto dark:divide-warning-700">
-								{waiting.map((user) => (
-									<li
-										key={user.id}
-										className="flex flex-wrap items-center gap-x-4 gap-y-2 py-2"
-									>
-										<div className="min-w-0 flex-1">
-											<p className="truncate font-medium">{user.username}</p>
-											<p className="truncate text-xs">{user.email}</p>
-										</div>
-										{canManage && (
-											<div className="flex flex-wrap gap-2">
-												{hasClients && (
-													<button
-														type="button"
-														onClick={() => setModal({ kind: "assign", user })}
-														aria-label={`Assign ${user.username} to a client`}
-														className="btn-outline min-h-[44px] md:min-h-0"
-													>
-														Assign to a client
-													</button>
-												)}
-												<button
-													type="button"
-													onClick={() => setModal({ kind: "staff", user })}
-													aria-label={`Make ${user.username} staff`}
-													className="btn-outline min-h-[44px] md:min-h-0"
-												>
-													Make staff
-												</button>
-											</div>
-										)}
-									</li>
-								))}
-							</ul>
 						</div>
 					</div>
+					<ul className="mt-3 max-h-80 divide-y divide-warning-200 overflow-auto dark:divide-warning-700 sm:ml-8">
+						{waiting.map((user) => (
+							<li
+								key={user.id}
+								className="flex flex-wrap items-center gap-x-4 gap-y-2 py-2"
+							>
+								<div className="w-full min-w-0 sm:w-auto sm:flex-1">
+									<p className="truncate font-medium">{user.username}</p>
+									<p className="truncate text-xs">{user.email}</p>
+								</div>
+								{canManage && (
+									<div className="flex flex-wrap gap-2">
+										{hasClients && (
+											<button
+												type="button"
+												onClick={() => setModal({ kind: "assign", user })}
+												aria-label={`Assign ${user.username} to a client`}
+												className="btn-outline min-h-[44px] md:min-h-0"
+											>
+												Assign to a client
+											</button>
+										)}
+										<button
+											type="button"
+											onClick={() => setModal({ kind: "staff", user })}
+											aria-label={`Make ${user.username} staff`}
+											className="btn-outline min-h-[44px] md:min-h-0"
+										>
+											Make staff
+										</button>
+									</div>
+								)}
+							</li>
+						))}
+					</ul>
 				</section>
 			)}
 			{modal?.kind === "assign" && (
