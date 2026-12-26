@@ -292,9 +292,11 @@ func (h *IntegrationsHandler) ReceiveDockerData(w http.ResponseWriter, r *http.R
 	}
 
 	var payload dockerPayloadReq
-	if err := decodeAgentBody(r, dockerShape, &payload); err != nil {
-		status, message := agentBodyRefusal(err)
-		if status == http.StatusRequestEntityTooLarge {
+	done, err := decodeAgentBody(r, dockerShape, &payload)
+	defer done()
+	if err != nil {
+		status, message := agentBodyRefusal(w, err)
+		if status != http.StatusBadRequest {
 			slog.Warn("docker data refused", "host_id", host.ID, "error", err)
 			recordRejectedActivity(h.reports, r, host.ID, "docker", nil, message, dockerStart)
 		}
@@ -462,8 +464,10 @@ func (h *IntegrationsHandler) ReceiveIntegrationStatus(w http.ResponseWriter, r 
 	}
 
 	var payload integrationStatusReq
-	if err := decodeAgentBody(r, integrationStatusShape, &payload); err != nil {
-		status, message := agentBodyRefusal(err)
+	done, err := decodeAgentBody(r, integrationStatusShape, &payload)
+	defer done()
+	if err != nil {
+		status, message := agentBodyRefusal(w, err)
 		JSON(w, status, map[string]string{"error": message})
 		return
 	}

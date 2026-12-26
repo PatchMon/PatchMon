@@ -563,7 +563,8 @@ func (h *InstallHandler) ServePing(w http.ResponseWriter, r *http.Request) {
 	var req models.PingRequest
 	hasBody := false
 	if r.ContentLength != 0 {
-		err := decodeAgentBody(r, pingShape, &req)
+		done, err := decodeAgentBody(r, pingShape, &req)
+		defer done()
 		switch {
 		case err == nil:
 			hasBody = true
@@ -580,7 +581,7 @@ func (h *InstallHandler) ServePing(w http.ResponseWriter, r *http.Request) {
 					pingStart)
 				return
 			}
-			if status, message := agentBodyRefusal(err); status == http.StatusRequestEntityTooLarge {
+			if status, message := agentBodyRefusal(w, err); status != http.StatusBadRequest {
 				slog.Warn("ping: refused", "host_id", checkin.ID, "error", err)
 				h.rejectUpdate(w, r, checkin.ID, "ping", nil, status, message, pingStart)
 				return
@@ -969,7 +970,9 @@ func (h *InstallHandler) ServeUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var payload store.ReportPayload
-	if err := decodeAgentBody(r, reportShape, &payload); err != nil {
+	done, err := decodeAgentBody(r, reportShape, &payload)
+	defer done()
+	if err != nil {
 		var tooLarge *http.MaxBytesError
 		if errors.As(err, &tooLarge) {
 			slog.Warn("update: body exceeded AGENT_UPDATE_BODY_LIMIT", "host_id", host.ID, "limit_bytes", tooLarge.Limit)
@@ -988,6 +991,12 @@ func (h *InstallHandler) ServeUpdate(w http.ResponseWriter, r *http.Request) {
 				extra = map[string]any{"max_packages": maxReportPackages}
 			}
 			h.rejectOversizedReport(w, r, host, "full", nil, code, message, updateStart, extra)
+			return
+		}
+		if errors.Is(err, errServerBusy) {
+			status, message := agentBodyRefusal(w, err)
+			slog.Warn("update: no memory for the report in time", "host_id", host.ID)
+			h.rejectUpdate(w, r, host.ID, "full", nil, status, message, updateStart)
 			return
 		}
 		h.rejectUpdate(w, r, host.ID, "full", nil, http.StatusBadRequest, "Invalid request body", updateStart)
@@ -1141,7 +1150,7 @@ func (h *InstallHandler) ServeUpdate(w http.ResponseWriter, r *http.Request) {
 	// retry reruns the whole transaction from scratch — see the comment near
 	// InsertUpdateHistory for why this is safe.
 	var result *store.ProcessReportResult
-	err := database.WithRetry(r.Context(), "process_report", database.RetryConfig{}, func(ctx context.Context) error {
+	err = database.WithRetry(r.Context(), "process_report", database.RetryConfig{}, func(ctx context.Context) error {
 		var procErr error
 		result, procErr = h.reports.ProcessReport(ctx, host.ID, &payload, sections, payload.Hashes)
 		return procErr

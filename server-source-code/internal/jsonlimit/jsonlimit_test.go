@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unsafe"
 )
 
 type item struct {
@@ -149,6 +150,28 @@ func TestForNeedsALimitForEveryList(t *testing.T) {
 	}
 	if msg := panicOf(func() { For[[]int](nil) }); msg == "" {
 		t.Error("a type that is not a struct was accepted")
+	}
+	type opaque struct {
+		One  selfDecoding   `json:"one"`
+		Many []selfDecoding `json:"many"`
+	}
+	if msg := panicOf(func() { For[opaque](map[string]int{"many": 1}) }); !strings.Contains(msg, "many holds a type that decodes itself, one decodes itself") {
+		t.Errorf("types that decode themselves: %q", msg)
+	}
+}
+
+type selfDecoding struct{ entries []int }
+
+func (s *selfDecoding) UnmarshalJSON(b []byte) error { return json.Unmarshal(b, &s.entries) }
+
+func TestSize(t *testing.T) {
+	shape := For[body](limits)
+	counts, err := shape.Count([]byte(`{"items":[{"tags":["a","b"]},{}],"raw":[0,0],"plain":{"name":"p"}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := shape.Size(counts), int64(2*unsafe.Sizeof(item{})+2*unsafe.Sizeof("")+2*openEntry); got != want {
+		t.Errorf("size = %d, want %d", got, want)
 	}
 }
 

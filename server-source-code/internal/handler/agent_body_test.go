@@ -12,9 +12,13 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
+	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/jsonlimit"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 )
@@ -33,7 +37,9 @@ func filledBody(open, el, end string, size int) string {
 
 func decodeText[T any](shape *jsonlimit.Shape[T], body string) error {
 	var v T
-	return decodeAgentBody(httptest.NewRequest(http.MethodPost, "/", strings.NewReader(body)), shape, &v)
+	done, err := decodeAgentBody(httptest.NewRequest(http.MethodPost, "/", strings.NewReader(body)), shape, &v)
+	done()
+	return err
 }
 
 func TestAgentBodyListLimits(t *testing.T) {
@@ -92,7 +98,7 @@ func TestDecodeAgentBodyEmptyAndInvalid(t *testing.T) {
 	}
 	for _, b := range []string{`{`, `{"metrics":5}`, `[1]`, `{} {}`} {
 		err := decodeText(pingShape, b)
-		if status, _ := agentBodyRefusal(err); err == nil || errors.Is(err, io.EOF) || status != http.StatusBadRequest {
+		if status, _ := agentBodyRefusal(httptest.NewRecorder(), err); err == nil || errors.Is(err, io.EOF) || status != http.StatusBadRequest {
 			t.Errorf("%q: err = %v, status %d", b, err, status)
 		}
 	}
@@ -127,8 +133,31 @@ func TestRefusedAgentBodyCostsLittleMoreThanItsSize(t *testing.T) {
 			t.Errorf("%s: err = %v", tc.name, err)
 		}
 		t.Logf("%s: %d MiB body, %d MiB allocated", tc.name, len(tc.body)/mib, got/mib)
-		if got > uint64(7*len(tc.body)) {
+		if got > uint64(len(tc.body))+mib {
 			t.Errorf("%s: refusing a %d MiB body allocated %d MiB", tc.name, len(tc.body)/mib, got/mib)
+		}
+	}
+}
+
+func TestAcceptedAgentBodyCostsAFewTimesItsSize(t *testing.T) {
+	report := func(b string) error { return decodeText(reportShape, b) }
+	compliance := func(b string) error { return decodeText(complianceShape, b) }
+	genuineReport, genuineScan := string(hostReportOf(t, 7438)), string(scanUploadOf(t, 2))
+	for _, tc := range []struct {
+		name, body string
+		most       int
+		decode     func(string) error
+	}{
+		{"large report", genuineReport, 4 * len(genuineReport), report},
+		{"large scan upload", genuineScan, 4 * len(genuineScan), compliance},
+		{"packages at the limit", listBody(`{"packages":[`, `{}`, `]}`, 40000), 32 * mib, report},
+		{"results at the limit", listBody(`{"scans":[{"results":[`, `{}`, `]}]}`, 50000), 64 * mib, compliance},
+	} {
+		var err error
+		got := allocated(func() { err = tc.decode(tc.body) })
+		t.Logf("%s: %.1f MiB body, %.1f MiB allocated", tc.name, float64(len(tc.body))/mib, float64(got)/mib)
+		if err != nil || got > uint64(tc.most) {
+			t.Errorf("%s: err = %v, %d MiB allocated, want at most %d MiB", tc.name, err, got/mib, tc.most/mib)
 		}
 	}
 }
@@ -277,7 +306,154 @@ func TestRefusedListsShowOnTheHost(t *testing.T) {
 func TestPatchResultWithManyItemsStillCounts(t *testing.T) {
 	var body patchOutputReq
 	raw := []byte(listBody(`{"stage":"completed","output":"done","items":[`, `{"kind":"wua","id":"x","status":"installed"}`, `]}`, 10*store.MaxItemsPerReport))
-	if err := decodeAgentBody(httptest.NewRequest(http.MethodPost, "/", bytes.NewReader(raw)), patchOutputShape, &body); err != nil || body.Stage != "completed" {
+	done, err := decodeAgentBody(httptest.NewRequest(http.MethodPost, "/", bytes.NewReader(raw)), patchOutputShape, &body)
+	defer done()
+	if err != nil || body.Stage != "completed" {
 		t.Fatalf("a final result with %d items was refused: %v", 10*store.MaxItemsPerReport, err)
+	}
+}
+
+func shrinkBudgets(t *testing.T, bodies, decoded int64, wait time.Duration) {
+	t.Helper()
+	oldBodies, oldDecoded, oldWait := agentBodies, agentDecoded, agentBodyWait
+	agentBodies, agentDecoded, agentBodyWait = newBodyBudget(bodies), newBodyBudget(decoded), wait
+	t.Cleanup(func() { agentBodies, agentDecoded, agentBodyWait = oldBodies, oldDecoded, oldWait })
+}
+
+func TestAgentBodiesShareMemoryPerContext(t *testing.T) {
+	d, hosts := identityDB(t)
+	install := NewInstallHandler(hosts, store.NewSettingsStore(d), nil, store.NewReportStore(d), nil)
+	inContext := func(name string, serve http.HandlerFunc) *httptest.Server {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			serve(w, r.WithContext(hostctx.WithEntry(r.Context(), &hostctx.Entry{ID: name, Host: name + ".example.test"})))
+		}))
+		t.Cleanup(srv.Close)
+		return srv
+	}
+	a, b := inContext("a", install.ServeUpdate), inContext("b", install.ServeUpdate)
+	body := string(hostReportOf(t, 1000))
+	const limit = 32 * mib
+
+	for _, tc := range []struct {
+		name string
+		hold func() *bodyBudget
+	}{
+		{"bodies", func() *bodyBudget { return agentBodies }},
+		{"decoded", func() *bodyBudget { return agentDecoded }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			shrinkBudgets(t, limit, limit, 300*time.Millisecond)
+			release := mustAcquire(t, tc.hold(), "a.example.test", limit/2)
+			host := newTestHost(t, hosts, "active")
+			req, _ := http.NewRequest(http.MethodPost, a.URL, strings.NewReader(body))
+			req.Header.Set("X-API-ID", host.ApiID)
+			req.Header.Set("X-API-KEY", host.ApiKey)
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = resp.Body.Close()
+			if resp.StatusCode != http.StatusServiceUnavailable || resp.Header.Get("Retry-After") != "30" {
+				t.Errorf("full context: %d, Retry-After %q", resp.StatusCode, resp.Header.Get("Retry-After"))
+			}
+			if state, kind, message := lastActivity(t, d, host.ID); state != "error" || kind != "full" || !strings.Contains(message, "busy") {
+				t.Errorf("activity row = (%s, %s, %q)", state, kind, message)
+			}
+			if got := reportRejection(t, d, host.ID); got.at != nil {
+				t.Errorf("a busy server flagged the host's report as rejected: %+v", got)
+			}
+			if status, out := postReport(t, b.URL, host, body); status != http.StatusOK {
+				t.Errorf("another context: %d %v", status, out)
+			}
+
+			agentBodyWait = 20 * time.Second
+			go func() {
+				time.Sleep(50 * time.Millisecond)
+				release()
+			}()
+			if status, out := postReport(t, a.URL, host, body); status != http.StatusOK {
+				t.Errorf("after waiting: %d %v", status, out)
+			}
+			for _, bad := range []string{
+				`{"packages":[{"name":` + strings.Repeat("1", 100<<10) + `}]}`, `{"packages":[` + strings.Repeat(" ", 100<<10) + `}`,
+				listBody(`{"packages":[`, `0`, `]}`, 40001), listBody(`{"packages":[`, `{"name":"a"}`, `]}`, maxReportPackages+1),
+			} {
+				if status, _ := postReport(t, a.URL, host, bad); status < 400 || status >= 500 {
+					t.Errorf("a bad report got %d", status)
+				}
+			}
+			for name, budget := range map[string]*bodyBudget{"bodies": agentBodies, "decoded": agentDecoded} {
+				if budget.used != 0 || len(budget.waiting) != 0 || len(budget.contexts) != 0 {
+					t.Errorf("%s: %d bytes, %d waiting, %d contexts left over", name, budget.used, len(budget.waiting), len(budget.contexts))
+				}
+			}
+		})
+	}
+}
+
+func TestCheckInsDoNotWaitForLargeReports(t *testing.T) {
+	d, hosts := identityDB(t)
+	shrinkBudgets(t, mib, mib, time.Millisecond)
+	mustAcquire(t, agentBodies, "", mib)
+	mustAcquire(t, agentDecoded, "", mib)
+	h := NewInstallHandler(hosts, store.NewSettingsStore(d), nil, store.NewReportStore(d), nil)
+	disks := listBody(`{"metrics":{"diskDetails":[`, `{"name":"/dev/mapper/vg0-data","size":"100G","mountpoint":"/srv/data/volume"}`, `]}}`, 100)
+	if out := ping(t, h, newTestHost(t, hosts, "active"), disks); out["hashGate"] != true {
+		t.Errorf("a %d KiB check-in with both budgets full: %v", len(disks)>>10, out)
+	}
+}
+
+func TestChunkedAgentBodies(t *testing.T) {
+	body := filledBody(`{"packages":[`, `{"name":"bash","currentVersion":"5.2"}`, `]}`, mib)
+	for _, text := range []string{"", body} {
+		req := httptest.NewRequest(http.MethodPost, "/", io.MultiReader(strings.NewReader(text)))
+		if req.ContentLength != -1 {
+			t.Fatalf("test request has a length: %d", req.ContentLength)
+		}
+		var v store.ReportPayload
+		done, err := decodeAgentBody(req, reportShape, &v)
+		done()
+		if text == "" && !errors.Is(err, io.EOF) || text != "" && (err != nil || len(v.Packages) == 0) {
+			t.Errorf("%d bytes: %v, %d packages", len(text), err, len(v.Packages))
+		}
+	}
+}
+
+type watchedBody struct {
+	io.Reader
+	most int64
+}
+
+func (b *watchedBody) Read(p []byte) (int, error) {
+	b.most = max(b.most, agentBodies.used)
+	return b.Reader.Read(p)
+}
+
+func (b *watchedBody) Close() error { return nil }
+
+func TestALargeBodyReservesNoMoreThanItsRouteAllows(t *testing.T) {
+	res := hostctx.NewConfigResolver(&config.Config{}, &config.ResolvedConfig{AgentUpdateBodyLimitBytes: 5 * mib}, nil)
+	for _, tc := range []struct {
+		name            string
+		declared, sends int64
+		want            int64
+	}{
+		{"declared", 2 * mib, 2 * mib, 2 * mib},
+		{"no length", -1, 2 * mib, 5 * mib},
+		{"declared above the limit", 1 << 40, 6 * mib, 5 * mib},
+	} {
+		shrinkBudgets(t, 64*mib, 64*mib, time.Second)
+		body := &watchedBody{Reader: strings.NewReader(filledBody(`{"packages":[{"name":"`, `x`, `"}]}`, int(tc.sends)))}
+		var err error
+		middleware.BodyLimitFor(res, func(c *config.ResolvedConfig) int64 { return c.AgentUpdateBodyLimitBytes })(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+			var v store.ReportPayload
+			var done func()
+			done, err = decodeAgentBody(r, reportShape, &v)
+			done()
+		})).ServeHTTP(httptest.NewRecorder(), &http.Request{Method: http.MethodPost, Body: body, ContentLength: tc.declared})
+		var tooLarge *http.MaxBytesError
+		if body.most != tc.want || errors.As(err, &tooLarge) != (tc.sends > 5*mib) || agentBodies.used != 0 {
+			t.Errorf("%s: %d bytes reserved, want %d; err = %v; %d left over", tc.name, body.most, tc.want, err, agentBodies.used)
+		}
 	}
 }

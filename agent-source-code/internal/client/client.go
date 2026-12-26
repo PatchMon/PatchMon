@@ -372,14 +372,16 @@ func (c *Client) SendComplianceData(ctx context.Context, payload *models.Complia
 		"scans":  len(payload.Scans),
 	}).Debug("Sending compliance data to server")
 
-	resp, err := c.client.R().
-		SetContext(ctx).
-		SetHeader("Content-Type", "application/json").
-		SetHeader("X-API-ID", c.credentials.APIID).
-		SetHeader("X-API-KEY", c.credentials.APIKey).
-		SetBody(payload).
-		SetResult(&models.ComplianceResponse{}).
-		Post(url)
+	resp, err := againWhenBusy(ctx, func() (*resty.Response, error) {
+		return c.client.R().
+			SetContext(ctx).
+			SetHeader("Content-Type", "application/json").
+			SetHeader("X-API-ID", c.credentials.APIID).
+			SetHeader("X-API-KEY", c.credentials.APIKey).
+			SetBody(payload).
+			SetResult(&models.ComplianceResponse{}).
+			Post(url)
+	})
 
 	if err != nil {
 		return nil, fmt.Errorf("compliance data request failed: %w", err)

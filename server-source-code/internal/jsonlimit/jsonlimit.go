@@ -12,7 +12,11 @@ import (
 	"time"
 )
 
-const maxDepth = 32
+const (
+	maxDepth = 32
+	// openEntry is about what an entry of a map or a free-form value takes in memory.
+	openEntry = 40
+)
 
 var (
 	// ErrInvalid is returned for a body that is not JSON.
@@ -31,6 +35,9 @@ func (e *LimitError) Error() string {
 	return fmt.Sprintf("too many entries in %s (at most %d)", e.List, e.Max)
 }
 
+// Counts is the number of entries in each list of a body, by the path of the list.
+type Counts map[string]int
+
 // Shape is the lists of T and the most entries each may hold.
 type Shape[T any] struct {
 	root *node
@@ -38,6 +45,7 @@ type Shape[T any] struct {
 
 type node struct {
 	path  string
+	size  int64
 	limit int
 	list  bool
 	open  bool
@@ -124,9 +132,13 @@ func (b *builder) field(parent *node, name string, t reflect.Type, depth int) {
 		n.list = true
 		switch el := deref(t.Elem()); {
 		case el == timeType:
+		case el == rawMessage:
+			n.open = true
+		case reflect.PointerTo(el).Implements(unmarshaler):
+			b.problems = append(b.problems, n.path+" holds a type that decodes itself")
 		case el.Kind() == reflect.Struct:
 			b.fields(n, el, depth+1)
-		case el == rawMessage, el.Kind() == reflect.Map, el.Kind() == reflect.Interface, el.Kind() == reflect.Slice, el.Kind() == reflect.Array:
+		case el.Kind() == reflect.Map, el.Kind() == reflect.Interface, el.Kind() == reflect.Slice, el.Kind() == reflect.Array:
 			n.open = true
 		}
 	case t.Kind() == reflect.Struct:
@@ -138,6 +150,10 @@ func (b *builder) field(parent *node, name string, t reflect.Type, depth int) {
 		return
 	}
 	if n.list || n.open {
+		n.size = openEntry
+		if !n.open {
+			n.size = int64(t.Elem().Size())
+		}
 		limit, ok := b.limits[n.path]
 		if !ok || limit <= 0 {
 			b.problems = append(b.problems, n.path+" has no limit")
@@ -150,17 +166,35 @@ func (b *builder) field(parent *node, name string, t reflect.Type, depth int) {
 	parent.kids[name] = n
 }
 
-// Decode checks raw and decodes it into v. Lists outside other lists are sized once, from their counts.
+// Decode counts the entries of raw and decodes it into v.
 func (s *Shape[T]) Decode(raw []byte, v *T) error {
 	counts, err := s.Count(raw)
 	if err != nil {
 		return err
 	}
+	return s.DecodeCounted(raw, counts, v)
+}
+
+// DecodeCounted decodes raw into v once Count has accepted it. Lists outside other lists are sized once, from their counts.
+func (s *Shape[T]) DecodeCounted(raw []byte, counts Counts, v *T) error {
 	size(s.root, reflect.ValueOf(v).Elem(), counts)
 	return json.Unmarshal(raw, v)
 }
 
-func size(parent *node, v reflect.Value, counts map[string]int) {
+// Size is what the counted lists take in memory once decoded, without their text.
+func (s *Shape[T]) Size(counts Counts) int64 {
+	return s.root.total(counts)
+}
+
+func (n *node) total(counts Counts) int64 {
+	sum := int64(counts[n.path]) * n.size
+	for _, kid := range n.kids {
+		sum += kid.total(counts)
+	}
+	return sum
+}
+
+func size(parent *node, v reflect.Value, counts Counts) {
 	for f, fv := range v.Fields() {
 		name, _, _ := strings.Cut(f.Tag.Get("json"), ",")
 		n := parent.kids[name]
@@ -182,12 +216,12 @@ type frame struct {
 }
 
 // Count walks raw without decoding it and returns the entries at each path, or a LimitError at the first list above its limit.
-func (s *Shape[T]) Count(raw []byte) (map[string]int, error) {
+func (s *Shape[T]) Count(raw []byte) (Counts, error) {
 	if !json.Valid(raw) {
 		return nil, ErrInvalid
 	}
 	stack := make([]frame, 0, maxDepth)
-	counts := map[string]int{}
+	counts := Counts{}
 	enter := func() (*node, error) {
 		if len(stack) == 0 {
 			return s.root, nil

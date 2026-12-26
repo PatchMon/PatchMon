@@ -25,6 +25,14 @@ func BodyLimit(limit int64) func(http.Handler) http.Handler {
 
 type unlimitedBodyKey struct{}
 
+type bodyLimitKey struct{}
+
+// BodyLimitOf is the limit BodyLimitFor set for the request, or 0.
+func BodyLimitOf(ctx context.Context) int64 {
+	limit, _ := ctx.Value(bodyLimitKey{}).(int64)
+	return limit
+}
+
 // BodyLimitFor limits the request body using the calling context's setting.
 // MaxBytesReader composes rather than replaces, so rewrapping the stashed
 // original is what lets a route limit raise, not just tighten, a group limit.
@@ -47,6 +55,7 @@ func BodyLimitFor(cfgResolver *hostctx.ConfigResolver, pick func(*config.Resolve
 			} else {
 				r = r.WithContext(context.WithValue(r.Context(), unlimitedBodyKey{}, body))
 			}
+			r = r.WithContext(context.WithValue(r.Context(), bodyLimitKey{}, limit))
 			r.Body = http.MaxBytesReader(w, body, limit)
 			next.ServeHTTP(w, r)
 		})

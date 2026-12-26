@@ -311,8 +311,10 @@ func (h *ComplianceHandler) ReceiveScans(w http.ResponseWriter, r *http.Request)
 	}
 
 	var payload complianceScanPayload
-	if err := decodeAgentBody(r, complianceShape, &payload); err != nil {
-		status, message := agentBodyRefusal(err)
+	done, err := decodeAgentBody(r, complianceShape, &payload)
+	defer done()
+	if err != nil {
+		status, message := agentBodyRefusal(w, err)
 		var tooLarge *http.MaxBytesError
 		var tooMany *jsonlimit.LimitError
 		switch {
@@ -321,7 +323,7 @@ func (h *ComplianceHandler) ReceiveScans(w http.ResponseWriter, r *http.Request)
 		case errors.As(err, &tooMany):
 			message = fmt.Sprintf("Scan results hold more than %d entries in %s, the most one upload can hold. A scan carries one result per rule.", tooMany.Max, tooMany.List)
 		}
-		if status == http.StatusRequestEntityTooLarge {
+		if status != http.StatusBadRequest {
 			slog.Warn("compliance: scan results refused", "host_id", host.ID, "error", err)
 			recordRejectedActivity(h.reports, r, host.ID, "compliance", nil, message, scanStart)
 		}

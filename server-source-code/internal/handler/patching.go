@@ -411,8 +411,10 @@ func (h *PatchingHandler) ServePatchOutput(w http.ResponseWriter, r *http.Reques
 	}
 
 	var body patchOutputReq
-	if err := decodeAgentBody(r, patchOutputShape, &body); err != nil {
-		status, message := agentBodyRefusal(err)
+	done, err := decodeAgentBody(r, patchOutputShape, &body)
+	defer done()
+	if err != nil {
+		status, message := agentBodyRefusal(w, err)
 		JSON(w, status, map[string]string{"error": message})
 		return
 	}
@@ -427,7 +429,6 @@ func (h *PatchingHandler) ServePatchOutput(w http.ResponseWriter, r *http.Reques
 	}
 
 	var ended, startApplied bool
-	var err error
 	if body.Stage == "started" {
 		startApplied, err = h.patchRuns.MarkStarted(r.Context(), patchRunID)
 	} else {
@@ -769,8 +770,10 @@ func (h *PatchingHandler) ServePatchItems(w http.ResponseWriter, r *http.Request
 		return
 	}
 	var body patchItemsReq
-	if err := decodeAgentBody(r, patchItemsShape, &body); err != nil {
-		status, message := agentBodyRefusal(err)
+	done, err := decodeAgentBody(r, patchItemsShape, &body)
+	defer done()
+	if err != nil {
+		status, message := agentBodyRefusal(w, err)
 		JSON(w, status, map[string]string{"error": message})
 		return
 	}

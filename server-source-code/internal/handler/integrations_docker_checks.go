@@ -116,8 +116,10 @@ func (h *IntegrationsHandler) ReceiveDockerImageChecks(w http.ResponseWriter, r 
 	}
 
 	var payload dockerImageChecksReq
-	if err := decodeAgentBody(r, dockerImageChecksShape, &payload); err != nil {
-		status, message := agentBodyRefusal(err)
+	done, err := decodeAgentBody(r, dockerImageChecksShape, &payload)
+	defer done()
+	if err != nil {
+		status, message := agentBodyRefusal(w, err)
 		JSON(w, status, map[string]string{"error": message})
 		return
 	}

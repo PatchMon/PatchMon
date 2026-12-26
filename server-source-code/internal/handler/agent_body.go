@@ -2,14 +2,18 @@ package handler
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"time"
 
+	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/jsonlimit"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 )
@@ -46,23 +50,94 @@ var (
 	patchItemsShape  = jsonlimit.For[patchItemsReq](map[string]int{"items": maxAgentItemEntries})
 )
 
-// decodeAgentBody reads an agent's request body into v once every list in it is within its limit. An empty body is io.EOF.
-func decodeAgentBody[T any](r *http.Request, shape *jsonlimit.Shape[T], v *T) error {
-	raw, err := io.ReadAll(r.Body)
-	if err != nil {
-		return err
-	}
-	if len(bytes.TrimSpace(raw)) == 0 {
-		return io.EOF
-	}
-	return shape.Decode(raw, v)
+const (
+	// freeBody and freeDecoded are what a request may hold without a place in a budget, so that check-ins never wait behind large reports.
+	freeBody    = 64 << 10
+	freeDecoded = 256 << 10
+	// maxAgentBody is the highest body limit that can be set.
+	maxAgentBody = 32 << 20
+	// While a request is handled, its text and its lists are each held several times: decoded, as hash input and as database rows.
+	textCopies = 4
+	listCopies = 5
+)
+
+var (
+	agentBodies  = newBodyBudget(memoryShare(4, 2*maxAgentBody, 256<<20))
+	agentDecoded = newBodyBudget(memoryShare(2, 128<<20, 1<<30))
+	// Agents give up after 30 seconds, and a request can wait twice.
+	agentBodyWait = 10 * time.Second
+)
+
+func waitForMemory(r *http.Request, b *bodyBudget, size int64) (release func(), err error) {
+	ctx, cancel := context.WithTimeout(r.Context(), agentBodyWait)
+	defer cancel()
+	return b.acquire(ctx, hostctx.TenantHostKey(r.Context()), size)
 }
 
+// decodeAgentBody reads an agent's request body into v once every list in it is within its limit and there is memory for it.
+// The caller always calls done, once it is finished with v. An empty body is io.EOF.
+func decodeAgentBody[T any](r *http.Request, shape *jsonlimit.Shape[T], v *T) (done func(), err error) {
+	raw, release, err := readAgentBody(r)
+	defer release()
+	if err != nil {
+		return func() {}, err
+	}
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return func() {}, io.EOF
+	}
+	counts, err := shape.Count(raw)
+	if err != nil {
+		return func() {}, err
+	}
+	done = func() {}
+	if size := textCopies*int64(len(raw)) + listCopies*shape.Size(counts); size > freeDecoded {
+		if done, err = waitForMemory(r, agentDecoded, size); err != nil {
+			return func() {}, err
+		}
+	}
+	return done, shape.DecodeCounted(raw, counts, v)
+}
+
+// readAgentBody returns the whole body. The caller calls release when it is finished with raw.
+func readAgentBody(r *http.Request) (raw []byte, release func(), err error) {
+	release = func() {}
+	declared := r.ContentLength
+	var head bytes.Buffer
+	if declared > 0 {
+		head.Grow(int(min(declared, freeBody)) + bytes.MinRead)
+	}
+	if _, err := io.CopyN(&head, r.Body, freeBody); err != nil {
+		if err == io.EOF {
+			return head.Bytes(), release, nil
+		}
+		return nil, release, err
+	}
+	size := int64(maxAgentBody)
+	if limit := middleware.BodyLimitOf(r.Context()); limit > 0 {
+		size = min(size, limit)
+	}
+	if declared > 0 {
+		size = min(size, declared)
+	}
+	if release, err = waitForMemory(r, agentBodies, size); err != nil {
+		return nil, func() {}, err
+	}
+	body := bytes.NewBuffer(make([]byte, 0, size+bytes.MinRead))
+	_, _ = head.WriteTo(body)
+	_, err = body.ReadFrom(r.Body)
+	return body.Bytes(), release, err
+}
+
+const agentBusyRetryAfter = 30
+
 // agentBodyRefusal is the answer to an agent whose body decodeAgentBody did not accept.
-func agentBodyRefusal(err error) (status int, message string) {
+func agentBodyRefusal(w http.ResponseWriter, err error) (status int, message string) {
 	var size *http.MaxBytesError
 	var list *jsonlimit.LimitError
 	switch {
+	case errors.Is(err, errServerBusy):
+		w.Header().Set("Retry-After", strconv.Itoa(agentBusyRetryAfter))
+		return http.StatusServiceUnavailable, "The server is busy with other large requests. Try again later."
 	case errors.As(err, &size):
 		return http.StatusRequestEntityTooLarge, fmt.Sprintf("The request is larger than %s, the most the server accepts here.", formatBytesEnv(size.Limit))
 	case errors.As(err, &list):
