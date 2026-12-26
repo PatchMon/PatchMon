@@ -907,6 +907,14 @@ jobs:
           username: ${{ github.repository_owner }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Require every licence text in the public source
+        if: github.repository == 'PatchMon/PatchMon' && github.event_name != 'pull_request_target'
+        run: &licence-texts |
+          set -euo pipefail
+          for f in LICENSE LICENSE-ENTERPRISE THIRD-PARTY-NOTICES agent-source-code/ee/LICENSE; do
+            [ -s "$f" ] && [ ! -L "$f" ] || { echo "::error::${f} is missing; the image and the agents must carry it"; exit 1; }
+          done
+
       - name: Set up QEMU
         uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130
         with:
@@ -1306,6 +1314,10 @@ jobs:
           if [ -e agents-prebuilt/keys.bundle ]; then "$RUNNER_TEMP/patchmon-sign" verify-bundle --release agents-prebuilt/keys.bundle; fi
           rm -rf .ci-trusted-verify
 
+      - name: Require every licence text in the public source
+        if: github.repository == 'PatchMon/PatchMon'
+        run: *licence-texts
+
       - name: Set up QEMU
         uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130
         with:
@@ -1353,7 +1365,7 @@ jobs:
           provenance: false
           outputs: type=image,name=${{ steps.img.outputs.ghcr }},push-by-digest=true,name-canonical=true,push=true,compression=gzip,force-compression=true
 
-      - name: Check the image carries the verified macOS package
+      - name: Check the image carries the verified macOS package and the licence texts
         env:
           IMAGE: ${{ steps.img.outputs.ghcr }}@${{ steps.build.outputs.digest }}
         run: |
@@ -1361,7 +1373,11 @@ jobs:
           docker pull --quiet --platform linux/amd64 "$IMAGE" > /dev/null
           cid="$(docker create --platform linux/amd64 "$IMAGE")"
           docker cp "$cid:/app/agents/PatchMonAgent.pkg" "$RUNNER_TEMP/image-PatchMonAgent.pkg"
+          docker cp "$cid:/app/licences" "$RUNNER_TEMP/image-licences"
           docker rm "$cid" > /dev/null
+          for f in LICENSE LICENSE-ENTERPRISE THIRD-PARTY-NOTICES; do
+            [ ! -e "$f" ] || cmp -s "$f" "$RUNNER_TEMP/image-licences/$f" || { echo "::error::/app/licences/$f in the release image is not the file in the source"; exit 1; }
+          done
           cmp -s "$RUNNER_TEMP/image-PatchMonAgent.pkg" agents-prebuilt/PatchMonAgent.pkg \
             || { echo "::error::/app/agents/PatchMonAgent.pkg in the release image is not the verified package"; exit 1; }
 

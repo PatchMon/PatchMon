@@ -6,6 +6,9 @@ What gets installed
   /usr/local/libexec/patchmon/mas
       The open-source mas App Store client (MIT licence, in mas-LICENSE beside it), which the agent uses to update App Store apps. PatchMon's changes to it are in mas-patchmon.patch beside it.
 
+  /usr/local/libexec/patchmon/LICENSE and THIRD-PARTY-NOTICES
+      The licence of the agent and those of the software in it. "patchmon-agent licences" prints them too.
+
   /Applications/PatchMon Agent.app
       A menu bar app that shows the agent's status and lets you enrol this Mac.
 
