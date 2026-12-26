@@ -993,6 +993,7 @@ func customSSOChange(before, after *models.Settings) bool {
 func (h *OidcHandler) withCustomSSOLock(ctx context.Context, res map[string]interface{}) map[string]interface{} {
 	locked := !h.lic.CustomSSOAllowed(ctx)
 	res["custom_sso_locked"] = locked
+	res["managed_by_server"] = h.managed(ctx) && config.ConfiguredViaEnv(h.cfg)
 	if u := h.lic.CustomSSOUpgradeURL(); locked && u != "" {
 		res["upgrade_url"] = u
 	}
