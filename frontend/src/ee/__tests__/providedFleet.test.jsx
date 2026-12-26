@@ -363,25 +363,45 @@ describe("the licence of each client", () => {
 			"issued",
 			{ install_error: "upgrade_required" },
 			"none",
-			"Licence: Update PatchMon on this client's server, so that it can install the licence.",
+			"Licence: This client has to update PatchMon before it can use the licence.",
 		],
 		[
 			"queued",
 			{ install_error: "online_disabled" },
 			"none",
-			"Licence: Online licences are switched off on this client's server, so it cannot get the licence.",
+			"Licence: Online licences are switched off on this client's server.",
 		],
 		[
 			"issued",
 			{ install_error: "clock_wrong" },
 			"none",
-			"Licence: The clock of this client's server is wrong. Correct it, then the licence can be installed.",
+			"Licence: The clock of this client's server is wrong. It has to be corrected first.",
 		],
 		[
 			"issued",
 			{ install_error: "licence_service_unreachable" },
 			"none",
-			"Licence: On its way. The client's server could not reach the PatchMon licence service yet.",
+			"Licence: This client's server cannot reach the PatchMon licence service. It tries again by itself.",
+		],
+		["issued", { install_error: "constructor" }, "none", "Licence: On its way"],
+		["queued", { install_error: "new_word" }, "none", "Licence: On its way"],
+		[
+			"queued",
+			{ reason: "mismatch", install_error: "clock_wrong" },
+			"none",
+			"Licence: This server changed since it joined. Make a new code for this client.",
+		],
+		[
+			"issued",
+			{ reason: "suspended", install_error: "clock_wrong" },
+			"none",
+			"Licence: Paused by PatchMon. Contact us.",
+		],
+		[
+			"ended",
+			{ install_error: "clock_wrong" },
+			"none",
+			"Licence: This client's licence has ended. Make a new code to provide one again.",
 		],
 		[
 			"waiting",
@@ -419,6 +439,18 @@ describe("the licence of each client", () => {
 		open({ [LIST]: fleet([provided(state, over, owner)]) });
 		const cells = within(await row()).getAllByRole("cell");
 		expect(cells[5].textContent.endsWith(text)).toBe(true);
+	});
+
+	it.each([
+		["claim_refused", true],
+		["licence_service_unreachable", false],
+		["upgrade_required", true],
+		["online_disabled", true],
+		["clock_wrong", true],
+	])("marks %s as something to act on: %s", async (word, marked) => {
+		open({ [LIST]: fleet([provided("issued", { install_error: word })]) });
+		const cell = within(await row()).getAllByRole("cell")[5];
+		expect(cell.querySelector(".text-warning-700") !== null).toBe(marked);
 	});
 
 	it("shows the reference and the hosts on the MSP's licence", async () => {

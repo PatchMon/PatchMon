@@ -62,17 +62,25 @@ const WAITING = {
 };
 
 const INSTALL_ERRORS = {
-	claim_refused:
-		"This client's server could not install the licence. Contact us.",
-	upgrade_required:
-		"Update PatchMon on this client's server, so that it can install the licence.",
-	online_disabled:
-		"Online licences are switched off on this client's server, so it cannot get the licence.",
-	clock_wrong:
-		"The clock of this client's server is wrong. Correct it, then the licence can be installed.",
-};
-const NOT_REACHED = {
-	text: "On its way. The client's server could not reach the PatchMon licence service yet.",
+	claim_refused: {
+		text: "This client's server could not install the licence. Contact us.",
+		attention: true,
+	},
+	licence_service_unreachable: {
+		text: "This client's server cannot reach the PatchMon licence service. It tries again by itself.",
+	},
+	upgrade_required: {
+		text: "This client has to update PatchMon before it can use the licence.",
+		attention: true,
+	},
+	online_disabled: {
+		text: "Online licences are switched off on this client's server.",
+		attention: true,
+	},
+	clock_wrong: {
+		text: "The clock of this client's server is wrong. It has to be corrected first.",
+		attention: true,
+	},
 };
 
 export const providedLicence = ({ licence, member }) => {
@@ -104,12 +112,8 @@ export const providedLicence = ({ licence, member }) => {
 		const why = pick(WAITING, reason);
 		if (why) return attention(why);
 	}
-	const failed = pick(INSTALL_ERRORS, licence.install_error);
-	if (failed) return attention(failed);
 	if (state === "issued" && reported === "provided") return null;
-	return licence.install_error === "licence_service_unreachable"
-		? NOT_REACHED
-		: ON_ITS_WAY;
+	return pick(INSTALL_ERRORS, licence.install_error) ?? ON_ITS_WAY;
 };
 
 export const holdsLicence = (client) =>
