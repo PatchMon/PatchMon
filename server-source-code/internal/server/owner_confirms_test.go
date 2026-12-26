@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -134,4 +135,28 @@ func TestASessionAloneAddsNoWayIn(t *testing.T) {
 			t.Errorf("first password without a code: %d %s", rec.Code, rec.Body)
 		}
 	})
+}
+
+func TestTheAdminResetIsNotForYourOwnPassword(t *testing.T) {
+	r := newSignInRig(t, signInRigOptions{contexts: true, portal: true, link: "off"})
+	for _, a := range []account{
+		{name: "boss", role: "superadmin"},
+		{name: "adam", role: "admin"},
+		{name: "ssoadmin", role: "admin", noPassword: true, sso: "sso-admin"},
+	} {
+		id, b := r.signedIn(a)
+		const now = `SELECT COALESCE(password_hash, '') FROM users WHERE id = $1`
+		before := r.value(now, id)
+		rec := b.do(http.MethodPost, "/api/v1/auth/admin/users/"+id+"/reset-password", map[string]any{"newPassword": pathsNew})
+		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "Use My Profile") || r.value(now, id) != before || r.live(id) != "1" {
+			t.Errorf("%s, own account: %d %s, %s live sessions", a.name, rec.Code, rec.Body, r.live(id))
+		}
+		other := r.account(account{name: "of" + a.name})
+		if rec := b.do(http.MethodPost, "/api/v1/auth/admin/users/"+other+"/reset-password", map[string]any{"newPassword": pathsNew}); rec.Code != http.StatusOK {
+			t.Errorf("%s, somebody else: %d %s", a.name, rec.Code, rec.Body)
+		}
+		if rec := r.browser("d5").login("of"+a.name, pathsNew); !isSignedIn(rec) {
+			t.Errorf("%s, sign-in with the new password: %d %s", a.name, rec.Code, rec.Body)
+		}
+	}
 }

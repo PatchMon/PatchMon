@@ -123,7 +123,7 @@ func TestOnlyAnAdministratorsPasswordResetClearsTheOwnPasswordCount(t *testing.T
 	if !lockedOut(u) {
 		t.Error("signing in or ending sessions cleared the count")
 	}
-	if rec := reset(u, u); rec.Code != http.StatusOK {
+	if rec := reset(u, u); rec.Code != http.StatusBadRequest {
 		t.Fatalf("resetting your own password: %d %s", rec.Code, rec.Body)
 	}
 	if !lockedOut(u) {
