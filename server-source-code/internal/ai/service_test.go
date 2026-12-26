@@ -44,7 +44,7 @@ func TestCallAnthropicSkipsThinkingBlocks(t *testing.T) {
 	withAnthropicServer(t, func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = io.WriteString(w, `{"content":[{"type":"thinking","thinking":"","signature":"x"},{"type":"text","text":"ls -la"}]}`)
 	})
-	got, err := callAnthropic("key", "claude-sonnet-5-5", []Message{{Role: "user", Content: "hi"}}, &callOptions{maxTokens: 100})
+	got, err := callAnthropic(t.Context(), "key", "claude-sonnet-5-5", []Message{{Role: "user", Content: "hi"}}, &callOptions{maxTokens: 100})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -115,7 +115,7 @@ func TestCallAnthropicThinkingConfig(t *testing.T) {
 				_ = json.NewDecoder(r.Body).Decode(&body)
 				_, _ = io.WriteString(w, `{"content":[{"type":"text","text":"ok"}]}`)
 			})
-			if _, err := callAnthropic("key", c.model, []Message{{Role: "user", Content: "hi"}}, &callOptions{maxTokens: 100}); err != nil {
+			if _, err := callAnthropic(t.Context(), "key", c.model, []Message{{Role: "user", Content: "hi"}}, &callOptions{maxTokens: 100}); err != nil {
 				t.Fatal(err)
 			}
 			got := ""
@@ -139,7 +139,7 @@ func TestCallAnthropicErrorsWhenThinkingExhaustsTokens(t *testing.T) {
 	withAnthropicServer(t, func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = io.WriteString(w, `{"content":[{"type":"thinking","thinking":"","signature":"x"}],"stop_reason":"max_tokens"}`)
 	})
-	if _, err := callAnthropic("key", "claude-opus-5-5", []Message{{Role: "user", Content: "hi"}}, &callOptions{maxTokens: 100}); err == nil {
+	if _, err := callAnthropic(t.Context(), "key", "claude-opus-5-5", []Message{{Role: "user", Content: "hi"}}, &callOptions{maxTokens: 100}); err == nil {
 		t.Fatal("expected an error when no text is returned")
 	}
 }
@@ -148,7 +148,7 @@ func TestCallAnthropicErrorsOnRefusal(t *testing.T) {
 	withAnthropicServer(t, func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = io.WriteString(w, `{"content":[],"stop_reason":"refusal"}`)
 	})
-	if _, err := callAnthropic("key", "claude-sonnet-5-5", []Message{{Role: "user", Content: "hi"}}, &callOptions{maxTokens: 100}); err == nil {
+	if _, err := callAnthropic(t.Context(), "key", "claude-sonnet-5-5", []Message{{Role: "user", Content: "hi"}}, &callOptions{maxTokens: 100}); err == nil {
 		t.Fatal("expected an error for a refusal")
 	}
 }
@@ -164,7 +164,7 @@ func TestCallOpenRouterOmitsTemperatureForClaude(t *testing.T) {
 		patched := orig
 		patched.baseURL = srv.URL
 		providers["openrouter"] = patched
-		_, err := callOpenRouter("key", model, []Message{{Role: "user", Content: "hi"}}, &callOptions{maxTokens: 100, temperature: 0.3})
+		_, err := callOpenRouter(t.Context(), "key", model, []Message{{Role: "user", Content: "hi"}}, &callOptions{maxTokens: 100, temperature: 0.3})
 		providers["openrouter"] = orig
 		srv.Close()
 		if err != nil {
@@ -243,7 +243,7 @@ func TestCallGeminiRequestByModel(t *testing.T) {
 				_ = json.NewDecoder(r.Body).Decode(&body)
 				_, _ = io.WriteString(w, `{"candidates":[{"content":{"parts":[{"text":"ok"}]}}]}`)
 			})
-			if _, err := callGemini("key", c.model, []Message{{Role: "user", Content: "hi"}}, &callOptions{maxTokens: 100, temperature: 0.2}); err != nil {
+			if _, err := callGemini(t.Context(), "key", c.model, []Message{{Role: "user", Content: "hi"}}, &callOptions{maxTokens: 100, temperature: 0.2}); err != nil {
 				t.Fatal(err)
 			}
 			gen, _ := body["generationConfig"].(map[string]any)
@@ -268,7 +268,7 @@ func TestCallGeminiSkipsThoughtParts(t *testing.T) {
 	withProviderServer(t, "gemini", func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = io.WriteString(w, `{"candidates":[{"content":{"parts":[{"text":"thinking","thought":true},{"text":"ls ","thoughtSignature":"x"},{"text":"-la"}]}}]}`)
 	})
-	got, err := callGemini("key", "gemini-3.8-flash", []Message{{Role: "user", Content: "hi"}}, &callOptions{maxTokens: 100})
+	got, err := callGemini(t.Context(), "key", "gemini-3.8-flash", []Message{{Role: "user", Content: "hi"}}, &callOptions{maxTokens: 100})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -281,7 +281,7 @@ func TestCallGeminiErrorsWhenThinkingExhaustsTokens(t *testing.T) {
 	withProviderServer(t, "gemini", func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = io.WriteString(w, `{"candidates":[{"content":{"parts":[]},"finishReason":"MAX_TOKENS"}]}`)
 	})
-	if _, err := callGemini("key", "gemini-3.8-flash", []Message{{Role: "user", Content: "hi"}}, &callOptions{maxTokens: 100}); err == nil {
+	if _, err := callGemini(t.Context(), "key", "gemini-3.8-flash", []Message{{Role: "user", Content: "hi"}}, &callOptions{maxTokens: 100}); err == nil {
 		t.Fatal("expected an error when no text is returned")
 	}
 }
@@ -304,7 +304,7 @@ func TestCallOpenAIRequestByModel(t *testing.T) {
 				_ = json.NewDecoder(r.Body).Decode(&body)
 				_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"ok"}}]}`)
 			})
-			if _, err := callOpenAI("key", c.model, []Message{{Role: "user", Content: "hi"}}, &callOptions{maxTokens: 100, temperature: 0.2}); err != nil {
+			if _, err := callOpenAI(t.Context(), "key", c.model, []Message{{Role: "user", Content: "hi"}}, &callOptions{maxTokens: 100, temperature: 0.2}); err != nil {
 				t.Fatal(err)
 			}
 			if body[c.wantLimit] != c.wantTokens {
@@ -325,7 +325,7 @@ func TestCallOpenAIErrorsWhenReasoningExhaustsTokens(t *testing.T) {
 	withProviderServer(t, "openai", func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = io.WriteString(w, `{"choices":[{"message":{"content":""},"finish_reason":"length"}]}`)
 	})
-	if _, err := callOpenAI("key", "gpt-5.6-sol", []Message{{Role: "user", Content: "hi"}}, &callOptions{maxTokens: 100}); err == nil {
+	if _, err := callOpenAI(t.Context(), "key", "gpt-5.6-sol", []Message{{Role: "user", Content: "hi"}}, &callOptions{maxTokens: 100}); err == nil {
 		t.Fatal("expected an error when no text is returned")
 	}
 }
@@ -336,7 +336,7 @@ func TestCallOpenRouterReasoningForGemini3(t *testing.T) {
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"ok"}}]}`)
 	})
-	if _, err := callOpenRouter("key", "google/gemini-3.8-flash", []Message{{Role: "user", Content: "hi"}}, &callOptions{maxTokens: 100, temperature: 0.2}); err != nil {
+	if _, err := callOpenRouter(t.Context(), "key", "google/gemini-3.8-flash", []Message{{Role: "user", Content: "hi"}}, &callOptions{maxTokens: 100, temperature: 0.2}); err != nil {
 		t.Fatal(err)
 	}
 	if r, _ := body["reasoning"].(map[string]any); r["effort"] != "low" {
@@ -354,7 +354,7 @@ func TestCallOpenRouterErrorsWhenReasoningExhaustsTokens(t *testing.T) {
 	withProviderServer(t, "openrouter", func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = io.WriteString(w, `{"choices":[{"message":{"content":""},"finish_reason":"length"}]}`)
 	})
-	if _, err := callOpenRouter("key", "google/gemini-3.8-flash", []Message{{Role: "user", Content: "hi"}}, &callOptions{maxTokens: 100}); err == nil {
+	if _, err := callOpenRouter(t.Context(), "key", "google/gemini-3.8-flash", []Message{{Role: "user", Content: "hi"}}, &callOptions{maxTokens: 100}); err == nil {
 		t.Fatal("expected an error when no text is returned")
 	}
 }
@@ -365,7 +365,7 @@ func TestCallOpenRouterNoReasoningForGPT4o(t *testing.T) {
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"ok"}}]}`)
 	})
-	if _, err := callOpenRouter("key", "openai/gpt-4o", []Message{{Role: "user", Content: "hi"}}, &callOptions{maxTokens: 100, temperature: 0.2}); err != nil {
+	if _, err := callOpenRouter(t.Context(), "key", "openai/gpt-4o", []Message{{Role: "user", Content: "hi"}}, &callOptions{maxTokens: 100, temperature: 0.2}); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok := body["reasoning"]; ok {

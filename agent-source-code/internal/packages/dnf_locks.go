@@ -1,7 +1,6 @@
 package packages
 
 import (
-	"bufio"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -54,14 +53,12 @@ func DNFIsDNF5() bool {
 }
 
 func iniSettings(path string, fn func(key, value string)) bool {
-	f, err := os.Open(path)
+	data, err := os.ReadFile(path)
 	if err != nil {
 		return false
 	}
-	defer func() { _ = f.Close() }()
-	scanner := bufio.NewScanner(f)
-	for scanner.Scan() {
-		key, value, ok := strings.Cut(scanner.Text(), "=")
+	for line := range textLines(string(data)) {
+		key, value, ok := strings.Cut(line, "=")
 		if !ok {
 			continue
 		}

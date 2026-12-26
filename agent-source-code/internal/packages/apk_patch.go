@@ -145,7 +145,10 @@ func APKUpgradeArgs(simulate bool, packageNames []string) []string {
 	} else {
 		args = append(args, "--wait", APKLockWaitSeconds)
 	}
-	return append(args, packageNames...)
+	if len(packageNames) == 0 {
+		return args
+	}
+	return append(append(args, "--"), packageNames...)
 }
 
 // APKUpdateArgs refreshes the indexes past any caching proxy, waiting for a concurrent apk.

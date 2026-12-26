@@ -5815,6 +5815,9 @@ These values match the product defaults in `internal/ai/service.go` and are not 
 | *"Rate limit exceeded. Please wait a moment."* | 30 requests/minute cap hit for your user. Back off and retry. |
 | Test connection fails with `401` from provider | API key is wrong or revoked. Re-issue and re-enter. |
 | Test connection fails with `404 model not found` | The model listed in PatchMon is not available on your account. Switch to a different model in the dropdown. |
+| *"… could not be reached"* | The PatchMon server could not connect to the provider. Check its internet access, DNS and outbound proxy. The server log has the reason, on the line `AI provider call failed`. |
+| *"… took too long to answer"* | The provider did not answer within 55 seconds: try again, ask a narrower question or choose a faster model. If it happens every time, the connection itself may be timing out, for example because a firewall drops it. Check that the PatchMon server can reach the provider. |
+| *"… sent an answer that PatchMon could not read"* | Something other than the provider probably answered, such as an outbound proxy's sign-in page. The server log has the reason. |
 | Replies are truncated mid-sentence | Response hit the 1024-token cap. Ask a narrower follow-up or paste a smaller context. |
 
 ### Related pages
