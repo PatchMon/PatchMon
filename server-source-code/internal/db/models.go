@@ -894,6 +894,7 @@ type MspFleetLicence struct {
 	EndReason       *string          `json:"end_reason"`
 	State           string           `json:"state"`
 	Reason          *string          `json:"reason"`
+	InstallError    *string          `json:"install_error"`
 	ClaimCode       *string          `json:"claim_code"`
 	ClaimReceivedAt pgtype.Timestamp `json:"claim_received_at"`
 	ClaimWantedAt   pgtype.Timestamp `json:"claim_wanted_at"`

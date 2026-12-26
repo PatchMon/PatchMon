@@ -186,6 +186,7 @@ func viewClient(c db.MspFleetClient, code *db.MspFleetCode, last *db.ListLatestF
 		v.NeedsAttention = v.Status != statusOK
 		if l, ok := licences[last.MspFleetMember.ID]; ok {
 			v.Licence = viewLicence(l)
+			v.NeedsAttention = v.NeedsAttention || v.Licence.needsHelp()
 		}
 		return v
 	}
@@ -546,7 +547,7 @@ func (a *api) confirm(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		if !m.ConfirmedAt.Valid && m.LicenceSecretHash != nil {
-			if err := requestLicence(ctx, q, c, m, licenceRequest{SecretHash: *m.LicenceSecretHash}, by, now); err != nil {
+			if err := requestLicence(ctx, q, c, m, &licenceRequest{SecretHash: *m.LicenceSecretHash}, by, now); err != nil {
 				return err
 			}
 		}

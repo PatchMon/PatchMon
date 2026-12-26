@@ -143,8 +143,8 @@ UPDATE msp_fleet_clients SET provide_licence = $2 WHERE id = $1;
 UPDATE msp_fleet_members SET licence_secret_hash = $2 WHERE id = $1;
 
 -- name: InsertFleetLicence :execrows
-INSERT INTO msp_fleet_licences (membership_id, client_id, install_id, secret_hash, claim_wanted_at, next_sync_at, created_at)
-VALUES ($1, $2, $3, $4, $5, $6, $6)
+INSERT INTO msp_fleet_licences (membership_id, client_id, install_id, secret_hash, install_error, claim_wanted_at, next_sync_at, created_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $7)
 ON CONFLICT (membership_id) DO NOTHING;
 
 -- name: GetFleetLicence :one
@@ -157,10 +157,10 @@ SELECT * FROM msp_fleet_licences WHERE membership_id = $1 FOR UPDATE;
 SELECT * FROM msp_fleet_licences WHERE (sqlc.narg(client_id)::text IS NULL OR client_id = sqlc.narg(client_id));
 
 -- name: SetFleetLicenceClaim :exec
-UPDATE msp_fleet_licences SET claim_code = $2, claim_received_at = $3, claim_wanted_at = $4, next_sync_at = $5, reason = $6 WHERE membership_id = $1;
+UPDATE msp_fleet_licences SET claim_code = $2, claim_received_at = $3, claim_wanted_at = $4, next_sync_at = $5, reason = $6, install_error = $7 WHERE membership_id = $1;
 
 -- name: EndFleetLicence :execrows
-UPDATE msp_fleet_licences SET want = 'end', end_reason = $2, claim_code = NULL, claim_received_at = NULL, claim_wanted_at = NULL, failures = 0, next_sync_at = $3
+UPDATE msp_fleet_licences SET want = 'end', end_reason = $2, install_error = NULL, claim_code = NULL, claim_received_at = NULL, claim_wanted_at = NULL, failures = 0, next_sync_at = $3
 WHERE membership_id = $1 AND want = 'licence' AND state <> 'ended';
 
 -- name: ListDueFleetLicences :many
@@ -174,7 +174,7 @@ ORDER BY (l.want = 'end') DESC, wants_claim DESC, l.next_sync_at, l.membership_i
 LIMIT $1;
 
 -- name: SaveFleetLicenceAnswer :exec
-UPDATE msp_fleet_licences SET state = $2, reason = $3, claim_code = $4, claim_received_at = $5, no_claim_before = $6, next_sync_at = $7, failures = $8, suspended = $9, synced_at = $10
+UPDATE msp_fleet_licences SET state = $2, reason = $3, install_error = CASE WHEN $2 = 'ended' THEN NULL ELSE install_error END, claim_code = $4, claim_received_at = $5, no_claim_before = $6, next_sync_at = $7, failures = $8, suspended = $9, synced_at = $10
 WHERE membership_id = $1;
 
 -- name: SaveFleetFamilyMembers :exec

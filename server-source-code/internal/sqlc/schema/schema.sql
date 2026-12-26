@@ -2042,6 +2042,7 @@ CREATE TABLE IF NOT EXISTS msp_fleet_licences (
     end_reason TEXT CHECK (end_reason IN ('removed', 'left', 'own_licence', 'replaced')),
     state TEXT NOT NULL DEFAULT 'queued' CHECK (state IN ('queued', 'waiting', 'issued', 'ended')),
     reason TEXT,
+    install_error TEXT,
     claim_code TEXT,
     claim_received_at TIMESTAMP(3),
     claim_wanted_at TIMESTAMP(3),

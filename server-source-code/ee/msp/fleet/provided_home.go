@@ -44,6 +44,16 @@ type licenceRequest struct {
 
 func (l *licenceRequest) valid() bool { return l == nil || validHash(l.SecretHash) }
 
+// installError is why the member could not install its licence, in a word this home knows, or nil.
+func (l *licenceRequest) installError() *string {
+	if l == nil || !slices.Contains(installErrors, deref(l.LastError)) {
+		return nil
+	}
+	return l.LastError
+}
+
+var installErrors = []string{tryClaimRefused, tryUnreachable, tryUpgrade, tryOffline, tryClock}
+
 func codeUsable(l db.MspFleetLicence, now time.Time) bool {
 	return l.ClaimCode != nil && now.Sub(l.ClaimReceivedAt.Time) < claimKept
 }
@@ -79,7 +89,7 @@ func reportLicence(ctx context.Context, q *db.Queries, m db.MspFleetMember, req 
 		if err != nil {
 			return "", err
 		}
-		return "", requestLicence(ctx, q, client, m, *ask, w, now)
+		return "", requestLicence(ctx, q, client, m, ask, w, now)
 	}
 	if err != nil || closed(l) {
 		return "", err
@@ -88,13 +98,13 @@ func reportLicence(ctx context.Context, q *db.Queries, m db.MspFleetMember, req 
 	if ask == nil && own.Owner == ownerOwn && (own.State == string(license.StateActive) || own.State == string(license.StateGrace)) {
 		return "", endLicence(ctx, q, m.ID, endOwnLicence, now)
 	}
-	p := db.SetFleetLicenceClaimParams{MembershipID: m.ID, ClaimCode: l.ClaimCode, ClaimReceivedAt: l.ClaimReceivedAt, NextSyncAt: l.NextSyncAt, Reason: l.Reason}
+	p := db.SetFleetLicenceClaimParams{MembershipID: m.ID, ClaimCode: l.ClaimCode, ClaimReceivedAt: l.ClaimReceivedAt, NextSyncAt: l.NextSyncAt, Reason: l.Reason, InstallError: ask.installError()}
 	switch {
 	case ask == nil:
 		p.ClaimCode, p.ClaimReceivedAt = nil, pgtype.Timestamp{}
 	case !sameHash(l.SecretHash, ask.SecretHash):
 		why := whyMismatch
-		p.ClaimCode, p.ClaimReceivedAt, p.NextSyncAt, p.Reason = nil, pgtype.Timestamp{}, pgtype.Timestamp{}, &why
+		p.ClaimCode, p.ClaimReceivedAt, p.NextSyncAt, p.Reason, p.InstallError = nil, pgtype.Timestamp{}, pgtype.Timestamp{}, &why, nil
 	case !ask.Claim:
 	case codeUsable(l, now):
 		claim, p.ClaimCode, p.ClaimReceivedAt = *l.ClaimCode, nil, pgtype.Timestamp{}
@@ -114,11 +124,11 @@ func reportLicence(ctx context.Context, q *db.Queries, m db.MspFleetMember, req 
 }
 
 // requestLicence queues a licence for a confirmed member, when its client entry provides one.
-func requestLicence(ctx context.Context, q *db.Queries, client db.MspFleetClient, m db.MspFleetMember, ask licenceRequest, w who, now time.Time) error {
+func requestLicence(ctx context.Context, q *db.Queries, client db.MspFleetClient, m db.MspFleetMember, ask *licenceRequest, w who, now time.Time) error {
 	if !client.ProvideLicence {
 		return nil
 	}
-	p := db.InsertFleetLicenceParams{MembershipID: m.ID, ClientID: client.ID, InstallID: m.InstallID, SecretHash: ask.SecretHash, NextSyncAt: pgtime.From(now)}
+	p := db.InsertFleetLicenceParams{MembershipID: m.ID, ClientID: client.ID, InstallID: m.InstallID, SecretHash: ask.SecretHash, InstallError: ask.installError(), NextSyncAt: pgtime.From(now)}
 	if ask.Claim {
 		p.ClaimWantedAt = pgtime.From(now)
 	}
@@ -183,6 +193,7 @@ func reference(membershipID string) string {
 type licenceView struct {
 	State          string     `json:"state"`
 	Reason         *string    `json:"reason"`
+	InstallError   *string    `json:"install_error"`
 	Hosts          *int32     `json:"hosts"`
 	LastReportedAt *time.Time `json:"last_reported_at"`
 }
@@ -191,7 +202,7 @@ type licenceView struct {
 var shownReasons = []string{"overdue", "review", whyMismatch, "cloud"}
 
 func viewLicence(l db.MspFleetLicence) *licenceView {
-	v := &licenceView{State: l.State, Hosts: l.Hosts, LastReportedAt: timeOrNil(l.HostsReportedAt)}
+	v := &licenceView{State: l.State, InstallError: l.InstallError, Hosts: l.Hosts, LastReportedAt: timeOrNil(l.HostsReportedAt)}
 	switch {
 	case l.State == licenceIssued && l.Suspended:
 		v.Reason = textOrNil(whySuspended)
@@ -199,6 +210,11 @@ func viewLicence(l db.MspFleetLicence) *licenceView {
 		v.Reason = l.Reason
 	}
 	return v
+}
+
+// needsHelp reports whether somebody has to do something before the licence can be installed.
+func (v *licenceView) needsHelp() bool {
+	return v.InstallError != nil && *v.InstallError != tryUnreachable
 }
 
 type familyView struct {

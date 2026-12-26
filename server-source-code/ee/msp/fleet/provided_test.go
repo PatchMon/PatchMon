@@ -449,3 +449,101 @@ func TestAClientThatRemovesItsOwnLicenceLaterGetsTheProvidedOne(t *testing.T) {
 		})
 	}
 }
+
+func TestTheHomeShowsWhyALicenceWasNotInstalled(t *testing.T) {
+	p := newProvidedWorld(t)
+	home, _ := p.home()
+	id, code := home.addProvided("Harbour Dental", false)
+	token := randomText(secretBytes)
+	join := rawJoin(code)
+	join.TokenHash = hashToken(token)
+	if out := home.public(joinPath, "", join); out.status != 200 {
+		t.Fatalf("join: %d %s", out.status, out.body)
+	}
+	number := int64(0)
+	say := func(want int, ask *licenceRequest) {
+		t.Helper()
+		number++
+		sum := testSummary()
+		sum.Licence = licenceInfo{State: string(license.StateUnlicensed), Owner: ownerNone}
+		if out := home.public(reportPath, token, reportRequest{Number: number, ID: randomText(reportIDBytes), Summary: sum, LicenceRequest: ask}); out.status != want {
+			t.Fatalf("report: %d %s", out.status, out.body)
+		}
+	}
+	with := func(word string) *licenceRequest {
+		return &licenceRequest{SecretHash: hashToken("x"), LastError: &word}
+	}
+	shows := func(what string, word any, attention bool) {
+		t.Helper()
+		l := home.licence(id)
+		if v := home.clientView(id); l == nil || l["install_error"] != word || v.get("client.needs_attention") != attention {
+			t.Fatalf("%s: %v, needs attention %v", what, l, v.get("client.needs_attention"))
+		}
+	}
+	say(200, with(tryClock))
+	if home.licence(id) != nil || home.count(`SELECT COUNT(*) FROM msp_fleet_licences`) != 0 {
+		t.Fatal("a member nobody confirmed has a licence row")
+	}
+	home.confirm(id)
+	home.exec(`UPDATE msp_fleet_members SET new_address = NULL`)
+	shows("only confirmed", nil, false)
+	for word, attention := range map[string]bool{tryClaimRefused: true, tryUpgrade: true, tryOffline: true, tryClock: true, tryUnreachable: false} {
+		say(200, with(word))
+		shows(word, word, attention)
+		if state := home.licence(id)["state"]; state != licenceQueued {
+			t.Errorf("%s changed the state to %v", word, state)
+		}
+	}
+	say(200, with(tryClock))
+	say(200, with("format the disk"))
+	shows("an unknown word", nil, false)
+	say(200, with(tryClock))
+	say(200, &licenceRequest{SecretHash: hashToken("x")})
+	shows("a report without an error", nil, false)
+	say(200, with(tryClock))
+	say(200, nil)
+	shows("a report without a request", nil, false)
+
+	say(200, with(tryUpgrade))
+	home.exec(`UPDATE msp_fleet_members SET paused_at = NOW(), paused_ip = '192.0.2.1'`)
+	say(403, with(tryClock))
+	if l := home.licence(id); l["install_error"] != tryUpgrade {
+		t.Fatalf("a paused member changed it: %v", l)
+	}
+	home.exec(`UPDATE msp_fleet_members SET paused_at = NULL, paused_ip = NULL`)
+	say(200, with(tryUpgrade))
+	home.sync()
+	shows("after a sync", tryUpgrade, true)
+	p.portal.with(func() { p.portal.rows[home.membershipID(id)].state = "ended" })
+	home.exec(`UPDATE msp_fleet_licences SET next_sync_at = NOW() - INTERVAL '1 minute'`)
+	home.sync()
+	home.wantLicenceState(id, licenceEnded, nil)
+	shows("ended by PatchMon", nil, false)
+}
+
+func TestAnInstallErrorGoesAwayWithTheInstall(t *testing.T) {
+	p := newProvidedWorld(t)
+	home, _ := p.home()
+	client := p.node("client")
+	id, code := home.addProvided("Harbour Dental", true)
+	client.mustJoin(code)
+	client.report()
+	home.sync()
+	p.ls.With(func() {
+		p.ls.Refuse["/v1/claims/redeem"] = licensetest.Refusal{Status: 422, Code: "no_acceptable_key"}
+	})
+	client.report()
+	client.report()
+	if l := home.licence(id); l["install_error"] != tryUpgrade {
+		t.Fatalf("%v", l)
+	}
+	p.ls.With(func() { delete(p.ls.Refuse, "/v1/claims/redeem") })
+	client.exec(`UPDATE msp_fleet_licence_requests SET next_try_at = NULL`)
+	client.report()
+	home.sync()
+	client.report()
+	client.report()
+	if l := home.licence(id); client.memberLicence() != "installed <nil>" || l["install_error"] != nil || l["state"] != licenceIssued {
+		t.Fatalf("%s, %v", client.memberLicence(), l)
+	}
+}
