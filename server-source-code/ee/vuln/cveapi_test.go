@@ -254,3 +254,14 @@ func TestIDsRejected(t *testing.T) {
 		t.Error("a 500 is not a rejected filter")
 	}
 }
+
+type panicTransport struct{}
+
+func (panicTransport) RoundTrip(*http.Request) (*http.Response, error) { panic("boom") }
+
+func TestAPanicWhileOneCVEIsLookedUpFailsThatCVE(t *testing.T) {
+	m := &matcher{api: &cveapiClient{base: "http://cveapi.test", http: &http.Client{Transport: panicTransport{}}}, log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	if _, err := m.enrichOne(t.Context(), credential{}, "CVE-2026-0001"); err == nil || !strings.Contains(err.Error(), "boom") {
+		t.Fatalf("err = %v", err)
+	}
+}

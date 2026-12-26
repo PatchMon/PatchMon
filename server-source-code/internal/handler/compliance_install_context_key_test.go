@@ -22,7 +22,7 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
-func TestInstallWorkerSeesAgentReportBehindForwardedHost(t *testing.T) {
+func TestInstallWorkerSeesACancelBehindForwardedHost(t *testing.T) {
 	ctx := context.Background()
 	d := pgtest.Open(t)
 	hosts := store.NewHostsStore(d)
@@ -88,20 +88,22 @@ func TestInstallWorkerSeesAgentReportBehindForwardedHost(t *testing.T) {
 				t.Fatalf("task host = %q, want %q", payload.Host, tc.wantTaskHost)
 			}
 
-			if err := status.Set(reqCtx, host.ApiID, "compliance", map[string]interface{}{
-				"status": "ready",
-				"install_events": []interface{}{
-					map[string]interface{}{"step": "complete", "status": "done", "message": "Installation complete"},
-				},
-			}); err != nil {
+			if err := status.SetComplianceInstallCancel(reqCtx, resp.JobID); err != nil {
 				t.Fatal(err)
 			}
-
-			worker := queue.NewInstallComplianceToolsHandler(reg, nil, nil, rc, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
-			runCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-			defer cancel()
-			if err := worker.ProcessTask(runCtx, asynq.NewTask(queue.TypeInstallComplianceTools, info.Payload)); err != nil {
-				t.Fatalf("worker did not see the agent's final report: %v", err)
+			worker := queue.NewInstallComplianceToolsHandler(reg, d, nil, rc, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
+			srv := asynq.NewServer(opt, asynq.Config{Concurrency: 1, Queues: map[string]int{queue.QueueCompliance: 1}, LogLevel: asynq.FatalLevel, ShutdownTimeout: time.Second})
+			if err := srv.Start(worker); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(srv.Shutdown)
+			t.Cleanup(func() { _, _ = d.Exec(ctx, `DELETE FROM job_history WHERE job_id = $1`, resp.JobID) })
+			var rowStatus, message string
+			for deadline := time.Now().Add(6 * time.Second); time.Now().Before(deadline) && message == ""; time.Sleep(20 * time.Millisecond) {
+				_ = d.RawQueryRow(ctx, `SELECT status, COALESCE(error_message, '') FROM job_history WHERE job_id = $1`, resp.JobID).Scan(&rowStatus, &message)
+			}
+			if rowStatus != "failed" || message != store.JobCancelledMessage {
+				t.Fatalf("the worker did not see the cancel: %q %q", rowStatus, message)
 			}
 		})
 	}

@@ -1,24 +1,37 @@
 package queue
 
 import (
+	"slices"
 	"time"
 
 	"github.com/hibiken/asynq"
 )
 
-// ModuleTask is a task type an Enterprise module handles on its own queue.
+// ModuleTask is a task type an Enterprise module handles, on its own queue or one of queueTable.
 type ModuleTask struct {
-	Type    string
-	Queue   string
+	Type  string
+	Queue string
+	// Pool serves the module's own queue; empty means PoolSlow. Tasks sharing a queue must agree.
+	Pool    Pool
 	Weight  int
 	Handler func(MuxOpts) asynq.Handler
 	Cron    string
 	Unique  time.Duration
 }
 
+func (t ModuleTask) pool() Pool {
+	if t.Pool == "" {
+		return PoolSlow
+	}
+	return t.Pool
+}
+
 var moduleTasks []ModuleTask
 
-// RegisterModuleTask adds a module task; only ee.Register calls it, before NewServer and Mux.
+// ModuleTasks returns the registered module tasks.
+func ModuleTasks() []ModuleTask { return slices.Clone(moduleTasks) }
+
+// RegisterModuleTask adds a module task; only ee.Register calls it, before NewWorkers and Mux.
 func RegisterModuleTask(t ModuleTask) {
 	moduleTasks = append(moduleTasks, t)
 }

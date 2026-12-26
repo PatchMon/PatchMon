@@ -956,7 +956,7 @@ func UpdateIntervalMinutes(ctx context.Context, s *DashboardStore) int {
 func (s *DashboardStore) GetHostDetail(ctx context.Context, hostID string, historyLimit, historyOffset int) (map[string]interface{}, error) {
 	d := s.db.DB(ctx)
 	hostsStore := NewHostsStore(s.db)
-	host, err := hostsStore.GetByID(ctx, hostID)
+	host, err := hostsStore.GetWithInventory(ctx, hostID)
 	if err != nil || host == nil {
 		return nil, err
 	}
@@ -1146,7 +1146,8 @@ func (s *DashboardStore) GetRecentCollection(ctx context.Context, limit int) ([]
 	}
 	out := make([]HostSummary, len(rows))
 	for i := range rows {
-		out[i] = NewHostSummary(dbHostToModel(rows[i]))
+		h := listedHost(db.ListHostsRow(rows[i]))
+		out[i] = NewHostSummary(&h)
 	}
 	return out, nil
 }

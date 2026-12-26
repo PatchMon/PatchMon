@@ -63,6 +63,9 @@ var nullsTrailingOnSortKey = map[string]bool{
 // requested sort key + direction. Both inputs are validated against the
 // whitelist so the caller never injects raw user input into the SQL.
 // The returned clause already includes the (name, id) tiebreaker.
+// Lists show the start of a very long description; the package page has all of it.
+const shortDescriptionSQL = `(CASE WHEN octet_length(p.description) <= 4096 THEN p.description ELSE left(p.description, 1000) || ' [...]' END)`
+
 func resolvePackagesListSort(sortKey, sortDir string) string {
 	col, ok := packagesListSortColumn[sortKey]
 	if !ok {
@@ -308,7 +311,7 @@ func listPackagesSQL(filters packagesListFilters, sortKey, sortDir string, limit
 	if hostScoped(filters) {
 		var hostJoin string
 		hostJoin, args = hostPackagesJoinSQL(filters, args)
-		b.WriteString(`SELECT p.id, p.name, p.description, p.category,
+		b.WriteString(`SELECT p.id, p.name, ` + shortDescriptionSQL + ` AS description, p.category,
        CASE WHEN hph.needs_update THEN COALESCE(hph.available_version, p.latest_version)
             ELSE hph.current_version
        END AS latest_version,
@@ -331,7 +334,7 @@ FROM packages p
 		b.WriteString(`
 WHERE `)
 	} else {
-		b.WriteString(`SELECT p.id, p.name, p.description, p.category, p.latest_version, p.created_at,
+		b.WriteString(`SELECT p.id, p.name, ` + shortDescriptionSQL + ` AS description, p.category, p.latest_version, p.created_at,
        COALESCE(s.total_installs, 0)::int   AS total_installs,
        COALESCE(s.updates_needed, 0)::int   AS updates_needed,
        COALESCE(s.security_updates, 0)::int AS security_updates,

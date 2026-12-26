@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"sort"
+	"time"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/agentregistry"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
@@ -19,8 +20,11 @@ import (
 
 type scanAgents interface {
 	Get(apiID string) agentregistry.ConnectionInfo
-	SendJSONScoped(apiID, scope string, v any) error
+	SendJSONScopedWithTimeout(apiID, scope string, v any, timeout time.Duration) error
 }
+
+// scanSendTimeout keeps one agent that stopped reading from holding up the scans of the others.
+const scanSendTimeout = 5 * time.Second
 
 type scanLicence interface {
 	Refuse(ctx context.Context, key string) *license.Refusal
@@ -148,7 +152,7 @@ func startPolicyScans(agents scanAgents, dbp database.DBProvider, lic scanLicenc
 				continue
 			}
 			_ = q.SetVulnManualRequest(ctx, s.HostID)
-			if err := agents.SendJSONScoped(s.ApiID, info.Scope, map[string]any{"type": "vuln_scan"}); err != nil {
+			if err := agents.SendJSONScopedWithTimeout(s.ApiID, info.Scope, map[string]any{"type": "vuln_scan"}, scanSendTimeout); err != nil {
 				continue
 			}
 			sent = append(sent, s.HostID)

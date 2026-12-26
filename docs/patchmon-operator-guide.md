@@ -2336,6 +2336,8 @@ All timeout values are in seconds unless otherwise noted.
 
 The default of 30 suits up to about 50 hosts. Above that, the server logs `database connection pool may be undersized for current host count` at startup with a recommended value, about 1.5 connections per host. Postgres allows 100 connections by default, so raise `max_connections` in Postgres before you set a limit near or above that.
 
+Background jobs share this limit with the pages and the agents. The server runs up to 20 jobs at once: 10 for work that must start on time, such as patch runs, reboots, policy schedules and host status, and 10 for slower work, such as compliance, scheduled reports, notifications and CVE scans. Each job uses one connection most of the time, so on a busy server keep the limit well above 20.
+
 ---
 
 ### 4. Authentication and Sessions
@@ -7945,7 +7947,7 @@ PatchMon caps JSON request bodies to protect against memory exhaustion. Four sep
 
 | Env var | Default | What it caps |
 |---------|---------|---------------|
-| `JSON_BODY_LIMIT` | `5` (MB) | Every non-agent JSON endpoint (UI API, settings, etc.). |
+| `JSON_BODY_LIMIT` | `5` (MB) | Every endpoint without a limit of its own: UI API and settings, and also Docker data and patch results from agents. Above 8 MB it changes nothing for the output of a patch run, which has a fixed limit of 8 MB. |
 | `AGENT_UPDATE_BODY_LIMIT` | `5` (MB) | `POST /api/v1/hosts/update` only: the agent report payload. |
 | `COMPLIANCE_BODY_LIMIT` | `20` (MB) | `POST /api/v1/compliance/scans` only: OpenSCAP and Docker Bench results. |
 | `AGENT_PING_BODY_LIMIT` | `64` (KB) | `POST /api/v1/hosts/ping` only. |
@@ -7994,21 +7996,34 @@ The server counts the entries of every list in an agent's upload before it reads
 
 | Upload | Most entries |
 |--------|--------------|
-| Host report | 10,000 packages, 10,000 repositories, 1,000 DNS servers. Network interfaces and disks: 100,000 each, counting every value inside them, which is about 5,000 interfaces |
+| Host report | 10,000 packages, 10,000 repositories, 1,000 DNS servers. Network interfaces: 300,000 values, which is about 15,000 interfaces with one address each. Disks: 100,000 values |
 | Check-in | 20,000 disks |
 | Compliance scan | 5,000 scans and 50,000 rule results in one upload |
 | Docker | 10,000 containers, 20,000 images, 20,000 volumes, 10,000 networks, 200,000 container labels |
-| Patch results | 5,000 updates |
+| Patch results | 200 updates. The server leaves the updates out of a longer final result and keeps the rest of it. Above 5,000 it refuses the upload |
 
 One text in an upload can have 1 MB, and the output of a patch run 8 MB. The longest rule text in the OpenSCAP content that ships with PatchMon has about 55 KB.
 
-A refused host report shows on the host page (see [Package report refused as too large](https://patchmon.net/docs/patchmon-admin-guide#package-report-refused-as-too-large) in the Admin Guide). The others appear as an error in the host's Agent Activity. A host that reaches one of these limits usually has a fault of its own, such as leftover network interfaces or volumes.
+What the server stores is shorter still. It cuts a longer text and does not refuse the upload:
+
+| Text | Most it keeps |
+|------|---------------|
+| Host details such as CPU model, kernel and uptime, package and repository names, versions, image names | 512 bytes |
+| Host name | 255 bytes |
+| Web addresses, reboot reason | 1 KB |
+| Package description | 128 KB |
+| Rule description, finding, expected and actual value | 64 KB |
+| Rule remediation | 256 KB |
+| Labels of one container, volume or network | 64 KB together, 8 KB for one value |
+| Output of a patch run | 2 MB: the start and the end, with a line where the middle was left out |
+
+A refused host report shows on the host page (see [Package report refused as too large](https://patchmon.net/docs/patchmon-admin-guide#package-report-refused-as-too-large) in the Admin Guide). Refused check-ins, Docker data and compliance scans appear as an error in the host's Agent Activity. Refused patch results are only in the agent's log. A host that reaches one of these limits usually has a fault of its own, such as leftover network interfaces or volumes.
 
 #### Large Uploads at the Same Time
 
-The server sets aside a fixed amount of memory for large agent uploads. When it is in use, further uploads wait, and after 10 seconds they get a 503 with a `Retry-After` header. An upload that is still arriving after 5 seconds also gets the 503 if another one waits for its place. The agent sends its host report and Docker data again at the next check-in. It tries a compliance upload up to three times, and after that a scheduled scan runs again at the next check-in, while a scan started by hand shows as failed and can be started again.
+The server sets aside a fixed amount of memory for large agent uploads. When it is in use, further uploads wait, and after about 20 seconds they get a 503 with a `Retry-After` header. An upload that is still arriving after 5 seconds also gets the 503 once another one has waited 5 seconds for its place. The agent sends its host report and Docker data again at the next check-in. It tries a compliance upload up to three times, and after that a scheduled scan runs again at the next check-in, while a scan started by hand shows as failed and can be started again.
 
-Host reports have their own share of this memory, so that compliance scans and Docker data, which take longer to store, do not hold them up. Ordinary check-ins do not need any of it.
+Host reports, compliance scans with Docker data, and patch results each have their own share of this memory, so that they do not hold up each other. Check-ins of up to 64 KB do not need any of it.
 
 If agents often get this 503, give the server more memory: set `GOMEMLIMIT` in `.env`, for example `GOMEMLIMIT=1GiB`, and run `docker compose up -d`. The memory for uploads grows with it, up to a `GOMEMLIMIT` of `2GiB`. Below `256MiB` it stays the same.
 
@@ -8719,11 +8734,12 @@ From 2.2.0 the attestations are not attached to the image itself. The GitHub CLI
 
 ### Licence texts
 
-The licence of PatchMon and the licences of the third-party software in it are handed out with it:
+The licences of PatchMon and the licences of the third-party software in it are handed out with it:
 
 | What you have | Where the texts are |
 |---------------|---------------------|
-| Server image | `/app/licences/`: `LICENSE`, `LICENSE-ENTERPRISE` and `THIRD-PARTY-NOTICES` |
+| Server, however it was installed | In the web interface: **Links**, then **Licences and source code**. `patchmon-server licences` prints them, without a configuration or a database |
+| Server image | Also as files in `/app/licences/`: `LICENSE`, `LICENSE-ENTERPRISE` and `THIRD-PARTY-NOTICES` |
 | Agent, any operating system | `patchmon-agent licences` prints all of them |
 | Agent installed with `PatchMonAgent.pkg` | Also as files in `/usr/local/libexec/patchmon/` |
 

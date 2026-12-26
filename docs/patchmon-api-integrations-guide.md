@@ -4640,7 +4640,7 @@ curl -u "patchmon_ae_abc123:your_secret_here" \
 | `packages` | array | Array of package objects |
 | `packages[].id` | string (UUID) | Host-package record identifier |
 | `packages[].name` | string | Package name |
-| `packages[].description` | string | Package description |
+| `packages[].description` | string | Package description. One of more than 4 KB is shortened to its first 1,000 characters and ends with `[...]` |
 | `packages[].category` | string | Package category |
 | `packages[].current_version` | string | Currently installed version |
 | `packages[].available_version` | string \| null | Available update version (null if up to date) |

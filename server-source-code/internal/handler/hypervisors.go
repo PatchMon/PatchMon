@@ -424,12 +424,27 @@ func (h *InstallHandler) WithHypervisorLinks(s *store.HypervisorsStore, m *Hyper
 	return h
 }
 
-func (h *InstallHandler) matchHypervisorGuest(ctx context.Context, before *models.Host, payload *store.ReportPayload, sections store.ReportSections, interfaces []models.NetworkInterface) {
+func reportsInterfaces(payload *store.ReportPayload, sections store.ReportSections) bool {
+	return sections.Interfaces && len(payload.NetworkInterfaces) > 0
+}
+
+func (h *InstallHandler) interfacesBefore(ctx context.Context, hostID string, payload *store.ReportPayload, sections store.ReportSections) store.ReportedInterfaces {
+	if h.hvLinks == nil {
+		return store.ReportedInterfaces{}
+	}
+	had, err := h.hvLinks.InterfacesBefore(ctx, hostID, reportsInterfaces(payload, sections))
+	if err != nil {
+		slog.Warn("hypervisor: could not read the interfaces of a host", "host_id", hostID, "error", err)
+	}
+	return had
+}
+
+func (h *InstallHandler) matchHypervisorGuest(ctx context.Context, before *models.Host, had store.ReportedInterfaces, payload *store.ReportPayload, sections store.ReportSections, interfaces []models.NetworkInterface) {
 	if h.hvLinks == nil {
 		return
 	}
 	var macs []string
-	if sections.Interfaces && len(payload.NetworkInterfaces) > 0 {
+	if reportsInterfaces(payload, sections) {
 		macs = make([]string, 0, len(interfaces))
 		for i := range interfaces {
 			if mac := interfaces[i].MACAddress; mac != "" {
@@ -437,7 +452,7 @@ func (h *InstallHandler) matchHypervisorGuest(ctx context.Context, before *model
 			}
 		}
 	}
-	match, err := h.hvLinks.ReportNeedsMatch(ctx, before, payload.MachineID, macs)
+	match, err := h.hvLinks.ReportNeedsMatch(ctx, before, had, payload.MachineID, macs)
 	if err != nil {
 		slog.Warn("hypervisor: could not check a report for guests", "host_id", before.ID, "error", err)
 		return

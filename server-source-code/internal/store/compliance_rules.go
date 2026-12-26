@@ -287,9 +287,9 @@ func (s *ComplianceStore) GetRuleDetail(ctx context.Context, ruleID string) (*Ru
 			FriendlyName: r.FriendlyName,
 			IP:           r.Ip,
 			Status:       r.Status,
-			Finding:      r.Finding,
-			Actual:       r.Actual,
-			Expected:     r.Expected,
+			Finding:      nonEmpty(r.Finding),
+			Actual:       nonEmpty(r.Actual),
+			Expected:     nonEmpty(r.Expected),
 			ScanDate:     scanDate,
 		})
 	}

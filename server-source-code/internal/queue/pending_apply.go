@@ -48,7 +48,7 @@ func NewPendingApplyTask(p PendingApplyPayload) (*asynq.Task, error) {
 	if err != nil {
 		return nil, err
 	}
-	return asynq.NewTask(TypePendingApply, b, asynq.Queue(QueueAgentCommands), asynq.MaxRetry(1)), nil
+	return asynq.NewTask(TypePendingApply, b, asynq.Queue(QueueContextWork), asynq.MaxRetry(1)), nil
 }
 
 // PendingApplyFunc applies one chunk; ctx carries the chunk's context and its database.
